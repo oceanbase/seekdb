@@ -33,7 +33,6 @@
 #include "lib/allocator/ob_safe_arena.h"
 #include "data_plane/ddl/ob_direct_insert.h"
 
-
 namespace oceanbase
 {
 
@@ -48,7 +47,7 @@ public:
       : gctx_(gctx),
         sqc_arg_(arg),
         sqc_ctx_(arg),
-        allocator_(common::ObModIds::OB_SQL_PX),
+        allocator_(),
         local_worker_factory_(gctx, allocator_),
         thread_worker_factory_(gctx, allocator_),
         is_single_tsc_leaf_dfo_(false),

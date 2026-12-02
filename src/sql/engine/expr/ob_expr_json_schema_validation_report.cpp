@@ -92,7 +92,6 @@ int ObExprJsonSchemaValidationReport::eval_json_schema_validation_report(const O
   ObEvalCtx::TempAllocGuard tmp_alloc_g(ctx);
   
   MultimodeAlloctor temp_allocator(tmp_alloc_g.get_allocator());
-  lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("JSONModule"));
 
   if (OB_ISNULL(info)) {
     // schema is not const

@@ -837,7 +837,6 @@ int ObAlterTableResolver::resolve_index_column_list(rust::Slice<const peg::Node>
   return ret;
 }
 
-
 int ObAlterTableResolver::add_sort_column(const obcall::ObColumnSortItem &sort_column,
                                           obcall::ObCreateIndexArg &index_arg)
 {
@@ -1411,7 +1410,7 @@ int ObAlterTableResolver::resolve_drop_index(const peg::Node &node)
         } else if (table_schema_->is_parent_table() || table_schema_->is_child_table()) {
           const ObTableSchema *index_table_schema = NULL;
           ObString index_table_name;
-          ObArenaAllocator allocator(ObModIds::OB_SCHEMA);
+          ObArenaAllocator allocator;
           bool has_other_indexes_on_same_cols = false;
           if (OB_FAIL(ObTableSchema::build_index_table_name(allocator,
                                                             table_schema_->get_table_id(),
@@ -1862,7 +1861,7 @@ int ObAlterTableResolver::resolve_index_visibility(const peg::Node &node)
   }
   if (OB_SUCC(ret) && (table_schema_->is_parent_table() || table_schema_->is_child_table())) {
     ObString index_table_name;
-    ObArenaAllocator names(ObModIds::OB_SCHEMA);
+    ObArenaAllocator names;
     const ObTableSchema *index_schema = nullptr;
     OZ(ObTableSchema::build_index_table_name(names, table_schema_->get_table_id(), index_name, index_table_name));
     if (OB_SUCC(ret) && OB_FAIL(schema_checker_->get_table_schema(
@@ -2240,7 +2239,6 @@ int ObAlterTableResolver::check_dup_foreign_keys_exist(
   ObSEArray<uint64_t, 4> child_column_ids;
   ObSEArray<uint64_t, 4> parent_column_ids;
   const ObTableSchema *parent_table_schema = NULL;
-
 
   if (OB_ISNULL(schema_guard)) {
     ret = OB_ERR_UNEXPECTED;
@@ -3020,8 +3018,6 @@ int ObAlterTableResolver::check_modify_column_allowed(
   }
   return ret;
 }
-
-
 
 int ObAlterTableResolver::check_alter_geo_column_allowed(const share::schema::AlterColumnSchema &alter_column_schema,
                                                          const share::schema::ObColumnSchemaV2 &origin_col_schema)

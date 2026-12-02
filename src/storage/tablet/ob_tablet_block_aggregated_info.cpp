@@ -64,9 +64,9 @@ int ObBlockInfoSet::init(
       const int64_t shared_data_bucket_num)
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(meta_block_info_set_.create(meta_bucket_num, "ObBlockInfoSet", "ObBlockSetNode"))) {
-  } else if (OB_FAIL(data_block_info_set_.create(data_bucket_num, "ObBlockInfoSet", "ObBlockSetNode"))) {
-  } else if (OB_FAIL(shared_data_block_info_map_.create(shared_data_bucket_num, "ObBlockInfoMap", "ObBlockMapNode"))) {
+  if (OB_FAIL(meta_block_info_set_.create(meta_bucket_num))) {
+  } else if (OB_FAIL(data_block_info_set_.create(data_bucket_num))) {
+  } else if (OB_FAIL(shared_data_block_info_map_.create(shared_data_bucket_num))) {
   }
   return ret;
 }

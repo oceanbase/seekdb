@@ -97,7 +97,7 @@ int ObExprUnixTimestamp::calc_result_type_literal(ObExprResType &type,
       type.set_scale(scale);
     }
   } else {
-    ObArenaAllocator oballocator(ObModIds::BLOCK_ALLOC); // is this ok?
+    ObArenaAllocator oballocator; // is this ok?
     ObCastCtx cast_ctx(&oballocator,
                        NULL,
                        0,

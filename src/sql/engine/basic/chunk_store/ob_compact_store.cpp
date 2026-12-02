@@ -221,7 +221,6 @@ int ObCompactStore::init_batch_ctx(const int64_t col_cnt, const int64_t max_batc
 
 int ObCompactStore::init(const int64_t mem_limit,
                          const int64_t mem_ctx_id,
-                         const char *label,
                          const bool enable_dump,
                          const uint32_t row_extra_size,
                          const bool enable_trunc,
@@ -230,7 +229,7 @@ int ObCompactStore::init(const int64_t mem_limit,
 {
   int ret = OB_SUCCESS;
   inited_ = true;
-  OZ(ObTempBlockStore::init(mem_limit, enable_dump, mem_ctx_id, label, compress_type, enable_trunc));
+  OZ(ObTempBlockStore::init(mem_limit, enable_dump, mem_ctx_id, compress_type, enable_trunc));
   OZ(block_reader_.init(this));
   if (OB_NOT_NULL(exprs)) {
     OZ(row_meta_.init(*exprs, row_extra_size));

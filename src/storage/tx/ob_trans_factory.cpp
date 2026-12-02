@@ -14,7 +14,6 @@
  * limitations under the License.
  */
 
-
 #include "ob_trans_factory.h"
 #include "lib/worker.h"
 #include "query/session/ob_session_access.h"
@@ -89,7 +88,7 @@ ObLSTxCtxMgr *ObLSTxCtxMgrFactory::alloc()
 {
   void *ptr = NULL;
   ObLSTxCtxMgr *partition_trans_ctx_mgr = NULL;
-  ObMemAttr memattr(ObModIds::OB_PARTITION_TRANS_CTX_MGR, ObCtxIds::TRANS_CTX_MGR_ID);
+  ObMemAttr memattr(ObCtxIds::TRANS_CTX_MGR_ID);
   if (REACH_TIME_INTERVAL(TRANS_MEM_STAT_INTERVAL)) {
     TRANS_LOG(INFO, "ObLSTxCtxMgr statistics",
       K_(alloc_count), K_(release_count), "used", alloc_count_ - release_count_);
@@ -124,10 +123,9 @@ ObTxCommitCallbackTask *ObTxCommitCallbackTaskFactory::alloc()
   if (REACH_TIME_INTERVAL(TRANS_MEM_STAT_INTERVAL)) {
     TRANS_LOG(INFO, "trans factory statistics",
               "object_name", "ObTxCommitCallbackTask",
-              "label", "ObModIds::OB_END_TRANS_CB_TASK",
               K_(alloc_count), K_(release_count), "used", alloc_count_ - release_count_);
   }
-  auto *task = rp_alloc(ObTxCommitCallbackTask, ObModIds::OB_END_TRANS_CB_TASK);
+  auto *task = rp_alloc(ObTxCommitCallbackTask);
   if (nullptr != task) {
     (void)ATOMIC_FAA(&alloc_count_, 1);
   }
@@ -140,14 +138,14 @@ void ObTxCommitCallbackTaskFactory::release(ObTxCommitCallbackTask *object)
     TRANS_LOG_RET(WARN, OB_ERR_UNEXPECTED, "object is null", KP(object));
   } else {
     object->destroy();
-    rp_free(object, ObModIds::OB_END_TRANS_CB_TASK);
+    rp_free(object);
     (void)ATOMIC_FAA(&release_count_, 1);
   }
 }
 
 void *MultiTxDataFactory::alloc(const int64_t len)
 {
-  return server_malloc(len, "MultiTxData");
+  return server_malloc(len);
 }
 
 void MultiTxDataFactory::free(void *ptr)

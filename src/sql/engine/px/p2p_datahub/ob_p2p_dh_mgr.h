@@ -62,7 +62,7 @@ public:
   {
     int ret = OB_SUCCESS;
     void *ptr = nullptr;
-    if (OB_ISNULL(ptr = (ob_malloc(sizeof(T), attr)))) {
+    if (OB_ISNULL(ptr = (ob_malloc(sizeof(T))))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
       SQL_LOG(WARN, "failed to alloc memory for p2p dh msg", K(ret));
     } else {

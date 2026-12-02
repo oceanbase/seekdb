@@ -395,7 +395,7 @@ int64_t ObDropVecIndexTask::get_serialize_param_size() const
 
 int ObDropVecIndexTask::update_task_message()
 {
-  return persist_task_message("ObVecReBuild", nullptr);
+  return persist_task_message(nullptr);
 }
 
 int ObDropVecIndexTask::check_switch_succ()

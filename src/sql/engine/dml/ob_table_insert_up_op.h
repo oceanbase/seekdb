@@ -88,7 +88,7 @@ public:
       conflict_checker_(ctx.get_allocator(),
                         eval_ctx_,
                         MY_SPEC.conflict_checker_ctdef_),
-      insert_up_row_store_("InsertUpRow"),
+      insert_up_row_store_(),
       is_ignore_(false),
       snapshot_state_(WITHOUT_SNAPSHOT_OPT_STATE),
       has_guarantee_last_insert_id_(false)

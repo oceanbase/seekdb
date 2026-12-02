@@ -42,7 +42,7 @@ public:
     int64_t end_;
     void* base_[0];
   };
-  ObLinkArray(): label_(nullptr), seg_size_(0), head_(0, 0) {}
+  ObLinkArray(): seg_size_(0), head_(0, 0) {}
   ~ObLinkArray() { destroy(); }
   void destroy() {
     Seg* p = NULL;
@@ -51,13 +51,11 @@ public:
       destroy_seg(p);
     }
   }
-  int init(int64_t seg_size, const lib::ObLabel &label) {
+  int init(int64_t seg_size) {
     int ret = OB_SUCCESS;
     if (seg_size * sizeof(void*) < sizeof(Seg) + sizeof(void*)) {
       ret = OB_INVALID_ARGUMENT;
     } else {
-      label_ = label;
-      
       seg_size_ = (seg_size * sizeof(void*)- sizeof(Seg))/sizeof(void*);
     }
     return ret;
@@ -108,7 +106,7 @@ private:
     return next;
   }
   Seg* create_seg(int64_t start, int64_t size) {
-    Seg* p = (Seg*)ob_malloc(sizeof(Seg) + size * sizeof(void*), "LinkArray");
+    Seg* p = (Seg*)ob_malloc(sizeof(Seg) + size * sizeof(void*));
     if (NULL != p) {
       new(p)Seg(start, size);
       memset(p->base_, 0, size * sizeof(void*));
@@ -119,8 +117,6 @@ private:
     ob_free(s);
   }
 private:
-  lib::ObLabel label_;
-  
   int64_t seg_size_;
   Seg head_;
 };
@@ -186,8 +182,8 @@ public:
     memset(lock_, 0, sizeof(lock_));
   }
   ~ObPtrArrayWrapper() {}
-  int create(int64_t bucket_num, const char *bucket_label) {
-    return array_.init(bucket_num * sizeof(void*), bucket_label);
+  int create(int64_t bucket_num) {
+    return array_.init(bucket_num * sizeof(void*));
   }
   iterator begin() {
     Seg* seg = array_.head();

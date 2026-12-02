@@ -97,7 +97,7 @@ static int dispatch_(int64_t timeout_us, std::function<int()> fn,
   int ret = OB_SUCCESS;
   
   
-  ExRpcTask *task = OB_NEW(ExRpcTask, ObMemAttr("ExRpcTask"));
+  ExRpcTask *task = OB_NEW(ExRpcTask);
   if (OB_ISNULL(task)) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else {

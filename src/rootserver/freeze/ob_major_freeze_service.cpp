@@ -124,7 +124,7 @@ int ObMajorFreezeService::alloc_local_major_freeze(const bool append_mode)
   if (FAILEDx(check_inner_stat())) {
   } else if (OB_NOT_NULL(local_major_freeze_)) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (nullptr == (buf = common::ob_malloc(len, ObMemAttr("LocalMajFreeze")))) {
+  } else if (nullptr == (buf = common::ob_malloc(len, ObMemAttr()))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else if (FALSE_IT(local_major_freeze_ = new(buf) ObLocalMajorFreeze{})) {
     // impossible

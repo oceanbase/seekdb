@@ -97,7 +97,7 @@ int ObTextAvgDocLenEstimator::cast_number_to_double(const number::ObNumber &num,
   ObObj src_obj, dest_obj;
   src_obj.set_number(num);
   
-  ObArenaAllocator alloc("TxtNum2Dbl", OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator alloc(OB_MALLOC_NORMAL_BLOCK_SIZE);
   ObCastCtx cast_ctx(&alloc, nullptr, CM_NONE, ObCharset::get_system_collation());
   if (OB_FAIL(ObObjCaster::to_type(ObDoubleType, cast_ctx, src_obj, dest_obj))) {
   } else if (OB_FAIL(dest_obj.get_double(result))) {

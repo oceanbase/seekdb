@@ -61,7 +61,7 @@ ObCompactionMemoryContext::ObCompactionMemoryContext(
     common::ObArenaAllocator &allocator)
   : arena_(allocator),
     ctx_id_(ObCtxIds::DEFAULT_CTX_ID),
-    inner_arena_("SafeArena", OB_MALLOC_NORMAL_BLOCK_SIZE),
+    inner_arena_(OB_MALLOC_NORMAL_BLOCK_SIZE),
     safe_arena_(inner_arena_),
     free_lock_(),
     free_alloc_(),
@@ -76,10 +76,10 @@ ObCompactionMemoryContext::ObCompactionMemoryContext(
     common::ObArenaAllocator &allocator)
   : arena_(allocator),
     ctx_id_(ObCtxIds::DEFAULT_CTX_ID),
-    inner_arena_("SafeArena", OB_MALLOC_NORMAL_BLOCK_SIZE, ctx_id_),
+    inner_arena_(OB_MALLOC_NORMAL_BLOCK_SIZE, ctx_id_),
     safe_arena_(inner_arena_),
     free_lock_(),
-    free_alloc_("FreeAlloc"),
+    free_alloc_(),
     mem_monitor_(),
     mem_peak_total_(0),
     is_reserve_mode_(false)
@@ -104,18 +104,12 @@ void ObCompactionMemoryContext::inner_init(const ObTabletMergeDagParam &param)
           ? ObCtxIds::MERGE_RESERVE_CTX_ID
           : ObCtxIds::MERGE_NORMAL_CTX_ID;
 
-  lib::ObMemAttr arena_attr("MemCtx", ctx_id_);
-  lib::ObMemAttr free_attr("FreeMemCtx", ctx_id_);
+  lib::ObMemAttr arena_attr(ctx_id_);
+  lib::ObMemAttr free_attr(ctx_id_);
 
   if (is_mini_merge(param.merge_type_)) {
-    arena_attr.label_ = "MiniSafeMemCtx";
-    free_attr.label_ = "MiniFreeMem";
   } else if (is_major_merge_type(param.merge_type_)) {
-    arena_attr.label_ =  "MajorSafeMemCtx";
-    free_attr.label_ = "MajorFreeMem";
   } else if (is_minor_merge_type(param.merge_type_)) {
-    arena_attr.label_ =  "MinorSafeMemCtx";
-    free_attr.label_ = "MinorFreeMem";
   } else {
     // not compaction ctx
     ctx_id_ = ObCtxIds::DEFAULT_CTX_ID;

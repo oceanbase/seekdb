@@ -321,7 +321,6 @@ public:
 
   int init(int64_t mem_limit,
            int64_t mem_ctx_id = common::ObCtxIds::DEFAULT_CTX_ID,
-           const char *label = common::ObModIds::OB_SQL_ROW_STORE,
            uint32_t row_extend_size = 0);
 
   void reset();
@@ -370,7 +369,7 @@ public:
   void set_allocator(common::ObIAllocator &alloc) { allocator_ = &alloc; }
   void set_dir_id(int64_t dir_id) { dir_id_ = dir_id; }
 
-  TO_STRING_KV(K_(label), K_(ctx_id),  K_(mem_limit), K_(mem_hold),
+  TO_STRING_KV(K_(ctx_id),  K_(mem_limit), K_(mem_hold),
       K_(save_row_cnt), K_(row_cnt), K_(fd), K_(file_size), K(blk_mem_list_.get_size()));
 
 private:
@@ -409,7 +408,6 @@ private:
   inline bool has_index_block() const { return nullptr != idx_blk_; }
 private:
   bool inited_;
-  const char *label_;
   int64_t ctx_id_;
   int64_t mem_limit_;
   BlockBuffer blkbuf_; // current BlockBuffer for add row, the last one in blk_mem_list_

@@ -555,7 +555,7 @@ int ObXmlElement::Validate_XML_Tree_Legitimacy(ObXmlNode* node, int8_t operator_
   ObXmlElement::NsArray ns_array;
   if (OB_ISNULL(node)) {    // report error
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(ns_map.create(64, "XML_PARENT_NS"))) {
+  } else if (OB_FAIL(ns_map.create(64))) {
   } else if (OB_FAIL(get_valid_ns_from_parent(ns_map, node))) {
   } else {
     for (NsMap::iterator it = ns_map.begin(); OB_SUCC(ret) && it != ns_map.end(); it++) {

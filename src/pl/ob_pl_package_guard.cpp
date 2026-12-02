@@ -39,10 +39,7 @@ ObPLPackageGuard::~ObPLPackageGuard()
 int ObPLPackageGuard::init()
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(map_.create(
-        common::hash::cal_next_prime(256),
-        common::ObModIds::OB_HASH_BUCKET,
-        common::ObModIds::OB_HASH_NODE))) {
+  if (OB_FAIL(map_.create(common::hash::cal_next_prime(256)))) {
   }
   return ret;
 }

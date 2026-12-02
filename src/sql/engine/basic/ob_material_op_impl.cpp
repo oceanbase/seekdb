@@ -30,7 +30,7 @@ ObMaterialOpImpl::ObMaterialOpImpl(ObMonitorNode &op_monitor_info)
   got_first_row_(false),
   exec_ctx_(nullptr),
   mem_context_(nullptr),
-  datum_store_(ObModIds::OB_HASH_NODE_GROUP_ROWS),
+  datum_store_(),
   datum_store_it_(),
   eval_ctx_(nullptr),
   profile_(ObSqlWorkAreaType::HASH_WORK_AREA),
@@ -78,7 +78,7 @@ int ObMaterialOpImpl::init(ObEvalCtx *eval_ctx,
     io_event_observer_ = observer;
     if (OB_ISNULL(mem_context_)) {
       lib::ContextParam param;
-      param.set_mem_attr(ObModIds::OB_SQL_SORT_ROW, ObCtxIds::WORK_AREA)
+      param.set_mem_attr(ObCtxIds::WORK_AREA)
         .set_malloc_backing(get_workarea_backing_allocator())
         .set_properties(lib::USE_TL_PAGE_OPTIONAL);
       if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(mem_context_, param))) {
@@ -162,7 +162,6 @@ int ObMaterialOpImpl::finish_add_row()
   }
   return ret;
 }
-
 
 int ObMaterialOpImpl::before_add_row()
 {

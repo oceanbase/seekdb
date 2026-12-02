@@ -73,9 +73,7 @@ int ObStatCollectorOp::inner_open()
         false/*in_local_order*/,
         true/*need_rewind*/))) {
     } else if (FALSE_IT(sort_impl_.set_io_event_observer(&io_event_observer_))) {
-    } else if (OB_FAIL(partition_row_count_map_.create(DEFAULT_HASH_MAP_BUCKETS_COUNT,
-        "StatPartBucket",
-        "StatPartNode"))) {
+    } else if (OB_FAIL(partition_row_count_map_.create(DEFAULT_HASH_MAP_BUCKETS_COUNT))) {
     }
   }
   return ret;

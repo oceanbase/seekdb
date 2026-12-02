@@ -83,7 +83,7 @@ int ObExprLeft::calc_result_type2(ObExprResType &type,
     const ObObj &result_len_obj = type2.get_param();
     ObObj int_obj;
     ObExprCtx tmp_expr_ctx;
-    ObArenaAllocator allocator(common::ObModIds::OB_SQL_EXPR_CALC);
+    ObArenaAllocator allocator;
     tmp_expr_ctx.calc_buf_ = &allocator;
     tmp_expr_ctx.cast_mode_ = type_ctx.get_cast_mode();
     if (OB_FAIL(cast_param_type(result_len_obj, tmp_expr_ctx, int_obj))) {
@@ -151,7 +151,6 @@ int calc_left_expr(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &res_datum)
   }
   return ret;
 }
-
 
 int ObExprLeft::cg_expr(ObExprCGCtx &expr_cg_ctx, const ObRawExpr &raw_expr,
                             ObExpr &rt_expr) const

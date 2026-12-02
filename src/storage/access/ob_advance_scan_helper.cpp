@@ -24,7 +24,7 @@ using namespace blocksstable;
 namespace storage
 {
 ObAdvanceScanHelper::ObAdvanceScanHelper(const ObStorageDatumUtils &datum_utils)
-  : range_alloc_("ADVANCE_RANGE", OB_MALLOC_NORMAL_BLOCK_SIZE),
+  : range_alloc_(OB_MALLOC_NORMAL_BLOCK_SIZE),
     is_inited_(false),
     left_border_reached_(false),
     micro_start_(-1),

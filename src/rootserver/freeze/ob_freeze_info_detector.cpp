@@ -66,7 +66,7 @@ int ObMajorMergeInfoDetector::init(
     major_merge_info_mgr_ = &major_merge_info_mgr;
     snapshot_gc_scn_renewer_ = &snapshot_gc_scn_renewer;
     major_scheduler_idling_ = &major_scheduler_idling;
-    if (OB_FAIL(timer_.init("FrzInfoDetTimer", ObMemAttr("FrzInfoDet")))) {
+    if (OB_FAIL(timer_.init("FrzInfoDetTimer", ObMemAttr()))) {
     } else {
       is_inited_ = true;
       LOG_INFO("freeze info detector init succ");

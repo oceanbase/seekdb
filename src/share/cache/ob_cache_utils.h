@@ -118,7 +118,7 @@ public:
   ObFixedHashMap();
   virtual ~ObFixedHashMap();
 
-  int init(const int64_t bucket_num, const int64_t node_num, const lib::ObLabel &label);
+  int init(const int64_t bucket_num, const int64_t node_num);
   void destroy();
   void reuse();
 
@@ -157,21 +157,20 @@ ObFixedHashMap<Key, Value, HashFunc>::~ObFixedHashMap()
 
 template <typename Key, typename Value, typename HashFunc>
 int ObFixedHashMap<Key, Value, HashFunc>::init(int64_t bucket_num,
-                                               const int64_t node_num, const lib::ObLabel &label)
+                                               const int64_t node_num)
 {
   int ret = common::OB_SUCCESS;
   ObMemAttr attr;
-  attr.label_ = label;
   if (inited_) {
     ret = common::OB_INIT_TWICE;
     SHARE_LOG(WARN, "init twice", K(ret));
-  } else if (bucket_num <= 0 || node_num <= 0 || !label.is_valid()) {
+  } else if (bucket_num <= 0 || node_num <= 0) {
     ret = common::OB_INVALID_ARGUMENT;
-    SHARE_LOG(WARN, "invalid arguments", K(ret), K(bucket_num), K(node_num), K(label));
-  } else if (NULL == (buckets_ = static_cast<Node **>(common::ob_malloc(sizeof(Node *) * bucket_num, attr)))) {
+    SHARE_LOG(WARN, "invalid arguments", K(ret), K(bucket_num), K(node_num));
+  } else if (NULL == (buckets_ = static_cast<Node **>(common::ob_malloc(sizeof(Node *) * bucket_num)))) {
     ret = common::OB_ALLOCATE_MEMORY_FAILED;
     SHARE_LOG(WARN, "allocate memory failed", K(ret), K(bucket_num), K(attr));
-  } else if (NULL == (nodes_ = static_cast<Node *>(common::ob_malloc(sizeof(Node) * node_num, attr)))) {
+  } else if (NULL == (nodes_ = static_cast<Node *>(common::ob_malloc(sizeof(Node) * node_num)))) {
     ret = common::OB_ALLOCATE_MEMORY_FAILED;
     SHARE_LOG(WARN, "allocate memory failed", K(ret), K(node_num), K(attr));
   } else {
@@ -381,7 +380,7 @@ class ObFreeHeap
 public:
   ObFreeHeap();
   virtual ~ObFreeHeap();
-  int init(const int64_t count, const char *label);
+  int init(const int64_t count);
   void destroy();
 
   int sbrk(T *&buf);
@@ -409,17 +408,16 @@ ObFreeHeap<T>::~ObFreeHeap()
 }
 
 template <typename T>
-int ObFreeHeap<T>::init(const int64_t count, const char *label)
+int ObFreeHeap<T>::init(const int64_t count)
 {
   int ret = common::OB_SUCCESS;
   if (inited_) {
     ret = common::OB_INIT_TWICE;
     SHARE_LOG(WARN, "init twice", K(ret));
-  } else if (count <= 0 || nullptr == label) {
+  } else if (count <= 0) {
     ret = common::OB_INVALID_ARGUMENT;
-    SHARE_LOG(WARN, "invalid arguments", K(ret), K(count), K(label));
+    SHARE_LOG(WARN, "invalid arguments", K(ret), K(count));
   } else {
-    allocator_.set_label(label);
     buf_ = static_cast<T *>(allocator_.alloc(sizeof(T) * count));
     if (NULL == buf_) {
       ret = common::OB_ALLOCATE_MEMORY_FAILED;
@@ -496,7 +494,7 @@ public:
   ObSimpleFixedArray();
   virtual ~ObSimpleFixedArray();
 
-  int init(const int64_t capacity, const char *label);
+  int init(const int64_t capacity);
   void reuse();
   void destroy();
 protected:
@@ -525,17 +523,16 @@ ObSimpleFixedArray<T>::~ObSimpleFixedArray()
 }
 
 template <typename T>
-int ObSimpleFixedArray<T>::init(const int64_t capacity, const char *label)
+int ObSimpleFixedArray<T>::init(const int64_t capacity)
 {
   int ret = common::OB_SUCCESS;
   if (inited_) {
     ret = common::OB_INIT_TWICE;
     SHARE_LOG(WARN, "init twice", K(ret));
-  } else if (capacity <= 0 || nullptr == label) {
+  } else if (capacity <= 0) {
     ret = common::OB_INVALID_ARGUMENT;
-    SHARE_LOG(WARN, "invalid arguments", K(ret), K(capacity), K(label));
+    SHARE_LOG(WARN, "invalid arguments", K(ret), K(capacity));
   } else {
-    local_allocator_.set_label(label);
     this->set_allocator(&local_allocator_);
     ret = this->common::ObFixedArrayImpl<T, common::ObArenaAllocator>::init(capacity);
     if (OB_FAIL(ret)) {
@@ -609,7 +606,6 @@ public:
 private:
   int64_t washable_size_;
 };
-
 
 }//end namespace common
 }//end namespace oceanbase

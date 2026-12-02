@@ -32,7 +32,7 @@ using namespace oceanbase::rootserver;
 
 ObColumnRedefinitionTask::ObColumnRedefinitionTask()
   : ObDDLRedefinitionTask(ObDDLType::DDL_COLUMN_REDEFINITION), has_rebuild_index_(false), has_rebuild_constraint_(false), has_rebuild_foreign_key_(false), 
-    allocator_(lib::ObLabel("RedefTask"))
+    allocator_()
 {
 }
 
@@ -128,7 +128,6 @@ int ObColumnRedefinitionTask::init(const ObDDLTaskRecord &task_record)
   }
   return ret;
 }
-
 
 // Update the local SSTable complement status.
 int ObColumnRedefinitionTask::update_complete_sstable_job_status(const common::ObTabletID &tablet_id,
@@ -397,7 +396,7 @@ int ObColumnRedefinitionTask::copy_table_dependent_objects(const ObDDLTaskStatus
   int ret = OB_SUCCESS;
   if (OB_UNLIKELY(!is_inited_)) {
     ret = OB_NOT_INIT;
-  } else if (!dependent_task_result_map_.created() && OB_FAIL(dependent_task_result_map_.create(MAX_DEPEND_OBJECT_COUNT, lib::ObLabel("DepTasMap")))) {
+  } else if (!dependent_task_result_map_.created() && OB_FAIL(dependent_task_result_map_.create(MAX_DEPEND_OBJECT_COUNT))) {
   } else {
     if (OB_FAIL(copy_table_indexes())) {
     } else if (OB_FAIL(copy_table_constraints())) {

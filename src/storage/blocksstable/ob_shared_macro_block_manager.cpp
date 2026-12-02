@@ -111,13 +111,13 @@ int ObSharedMacroBlockMgr::init(storage_io::BlockOwner &blocks)
     ret = OB_INIT_TWICE;
   } else if (OB_FAIL(common_header.set_attr(ObMacroBlockCommonHeader::MacroBlockType::SharedSSTableData))) {
   } else if (OB_ISNULL(common_header_buf_ = reinterpret_cast<char*>(ob_malloc(header_size_,
-      ObMemAttr(ObModIds::OB_MACRO_FILE))))) {
+      ObMemAttr())))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else if (FALSE_IT(MEMSET(common_header_buf_, 9, header_size_))) {
   } else if (OB_FAIL(common_header.build_serialized_header(common_header_buf_, common_header.get_serialize_size()))) {
-  } else if (OB_FAIL(block_used_size_.init("ShareBlksMap"))) {
+  } else if (OB_FAIL(block_used_size_.init())) {
   } else if (OB_FAIL(defragment_timer_.init(
-      "SSTableDefrag", ObMemAttr("SSTableDefrag")))) {
+      "SSTableDefrag", ObMemAttr()))) {
   } else {
     blocks_ = &blocks;
     is_inited_ = true;
@@ -373,8 +373,8 @@ int ObSharedMacroBlockMgr::get_recyclable_blocks(ObIAllocator &allocator, ObIArr
 int ObSharedMacroBlockMgr::defragment()
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator task_allocator("SSTDefragTask", OB_MALLOC_NORMAL_BLOCK_SIZE);
-  ObArenaAllocator iter_allocator("SSTDefragIter", OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator task_allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator iter_allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
   ObFixedArray<MacroBlockId, ObIAllocator> macro_ids(task_allocator);
   ObHasNestedTableFilterOp op;
   ObTabletIterator tablet_iter(*(::oceanbase::share::server_service<::oceanbase::storage::ObStorageMetaMemMgr>()), iter_allocator, &op);
@@ -458,7 +458,7 @@ int ObSharedMacroBlockMgr::update_tablet(
     ObIndexBlockRebuilder &index_block_rebuilder)
 {
   int ret = OB_SUCCESS;
-  common::ObArenaAllocator allocator("ShareBlkUpTab");
+  common::ObArenaAllocator allocator;
   ObSArray<ObITable *> new_sstables;
   ObTableStoreIterator table_store_iter;
   const uint64_t data_version = DATA_CURRENT_VERSION;
@@ -487,7 +487,7 @@ int ObSharedMacroBlockMgr::update_tablet(
       const int64_t data_block_count = meta_handle.get_sstable_meta().get_data_macro_block_count();
       ObMacroIdIterator id_iterator;
       MacroBlockId macro_id;
-      ObArenaAllocator tmp_arena("ShrBlkMgrTmp");
+      ObArenaAllocator tmp_arena;
       ObStorageSchema *storage_schema = nullptr;
       if (OB_FAIL(tablet_handle.get_obj()->load_storage_schema(tmp_arena, storage_schema))) {
       } else if (storage_schema->is_column_info_simplified()) {
@@ -665,7 +665,7 @@ int ObSharedMacroBlockMgr::prepare_data_desc(
           end_scn))) {
     }
   } else {
-    ObArenaAllocator tmp_arena("ShrBlkMgrTmp");
+    ObArenaAllocator tmp_arena;
     ObStorageSchema *storage_schema = nullptr;
     if (OB_FAIL(tablet.load_storage_schema(tmp_arena, storage_schema))) {
     }

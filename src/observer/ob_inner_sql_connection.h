@@ -95,7 +95,6 @@ class ObInnerSQLConnection
     : public sql::ObIInnerSQLConnection
 {
 public:
-  static constexpr const char LABEL[] = "RPInnerSqlConn";
   using SavedValue = sql::ObIInnerSQLConnection::SavedValue;
 
   // Worker and session timeout may be altered in sql execution, restore to origin value after execution.

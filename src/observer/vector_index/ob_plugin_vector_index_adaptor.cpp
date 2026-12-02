@@ -185,11 +185,11 @@ ObVectorQueryAdaptorResultContext::~ObVectorQueryAdaptorResultContext() {
   flag_ = PVQP_MAX;
   if (OB_NOT_NULL(bitmaps_)) {
     if (OB_NOT_NULL(bitmaps_->insert_bitmap_)) {
-      lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapADPA"));
+      lib::VectorIndexAllocGuard malloc_guard;
       roaring::api::roaring64_bitmap_free(bitmaps_->insert_bitmap_);
     }
     if (OB_NOT_NULL(bitmaps_->delete_bitmap_)) {
-      lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapADPB"));
+      lib::VectorIndexAllocGuard malloc_guard;
       roaring::api::roaring64_bitmap_free(bitmaps_->delete_bitmap_);
     }
   }
@@ -222,7 +222,7 @@ int ObVectorQueryAdaptorResultContext::init_bitmaps()
     } else {
       bitmaps->insert_bitmap_ = nullptr;
       bitmaps->delete_bitmap_ = nullptr;
-      lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapADPC"));
+      lib::VectorIndexAllocGuard malloc_guard;
       CROARING_TRY_CATCH(bitmaps->insert_bitmap_ = roaring::api::roaring64_bitmap_create());
       if (OB_SUCC(ret) && OB_ISNULL(bitmaps->insert_bitmap_)) {
         ret = OB_ALLOCATE_MEMORY_FAILED;
@@ -239,12 +239,12 @@ int ObVectorQueryAdaptorResultContext::init_bitmaps()
     if (OB_FAIL(ret)) {
       if (OB_NOT_NULL(bitmaps)) {
         if (OB_NOT_NULL(bitmaps->insert_bitmap_)) {
-          lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapADPA"));
+          lib::VectorIndexAllocGuard malloc_guard;
           roaring::api::roaring64_bitmap_free(bitmaps->insert_bitmap_);
           bitmaps->insert_bitmap_ = nullptr;
         }
         if (OB_NOT_NULL(bitmaps->delete_bitmap_)) {
-          lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapADPB"));
+          lib::VectorIndexAllocGuard malloc_guard;
           roaring::api::roaring64_bitmap_free(bitmaps->delete_bitmap_);
           bitmaps->delete_bitmap_ = nullptr;
         }
@@ -295,7 +295,6 @@ int ObVectorQueryAdaptorResultContext::init_prefilter(void *adaptor, double sele
   }
   return ret;
 }
-
 
 bool ObVectorQueryAdaptorResultContext::is_prefilter_valid()
 {
@@ -367,12 +366,12 @@ void free_memdata_resource(ObVectorIndexRecordType type,
   LOG_INFO("free memdata", K(type), KP(memdata), K(allocator), K(lbt())); // remove later
   if (OB_NOT_NULL(memdata->bitmap_)) {
     if (OB_NOT_NULL(memdata->bitmap_->insert_bitmap_)) {
-      lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapADPD"));
+      lib::VectorIndexAllocGuard malloc_guard;
       roaring::api::roaring64_bitmap_free(memdata->bitmap_->insert_bitmap_);
       memdata->bitmap_->insert_bitmap_ = nullptr;
     }
     if (OB_NOT_NULL(memdata->bitmap_->delete_bitmap_)) {
-      lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapADPE"));
+      lib::VectorIndexAllocGuard malloc_guard;
       roaring::api::roaring64_bitmap_free(memdata->bitmap_->delete_bitmap_);
       memdata->bitmap_->delete_bitmap_ = nullptr;
     }
@@ -600,7 +599,6 @@ int ObPluginVectorIndexAdaptor::set_param(ObString init_str, int64_t dim)
   return ret;
 }
 
-
 int ObPluginVectorIndexAdaptor::get_dim(int64_t &dim)
 {
   INIT_SUCC(ret);
@@ -764,7 +762,6 @@ int ObPluginVectorIndexAdaptor::init_mem_data(ObVectorIndexRecordType type, ObVe
     if (!incr_data_->is_inited()) {
       if (OB_FAIL(incr_data_->mem_ctx_->init(parent_mem_ctx_, all_vsag_use_mem_))) {
       } else if (param->type_ == VIAT_IPIVF) {
-        lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIndexVsagADP"));
         if (OB_FAIL(obvectorutil::create_index(incr_data_->index_,
                                                       param->type_,
                                                       DATATYPE_SPARSE,
@@ -779,7 +776,6 @@ int ObPluginVectorIndexAdaptor::init_mem_data(ObVectorIndexRecordType type, ObVe
         ObVectorIndexAlgorithmType build_type = enforce_type == VIAT_MAX ? param->type_ : enforce_type;
         // Note. sq/bq must use hgraph to build incr index.
         build_type = build_type == VIAT_HNSW_SQ || build_type == VIAT_HNSW_BQ ? VIAT_HGRAPH : build_type;
-        lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIndexVsagADP"));
         if (OB_FAIL(obvectorutil::create_index(incr_data_->index_,
                                                       build_type,
                                                       DATATYPE_FLOAT32,
@@ -800,7 +796,7 @@ int ObPluginVectorIndexAdaptor::init_mem_data(ObVectorIndexRecordType type, ObVe
                   (get_allocator()->alloc(sizeof(ObVectorIndexRoaringBitMap))))) {
         ret = OB_ALLOCATE_MEMORY_FAILED;
       } else {
-        lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapADPF"));
+        lib::VectorIndexAllocGuard malloc_guard;
         CROARING_TRY_CATCH(incr_data_->bitmap_->insert_bitmap_ = roaring::api::roaring64_bitmap_create());
         if (OB_FAIL(ret)) {
         } else if (OB_ISNULL(incr_data_->bitmap_->insert_bitmap_)) {
@@ -826,7 +822,7 @@ int ObPluginVectorIndexAdaptor::init_mem_data(ObVectorIndexRecordType type, ObVe
                                           (get_allocator()->alloc(sizeof(ObVectorIndexRoaringBitMap))))) {
         ret = OB_ALLOCATE_MEMORY_FAILED;
       } else {
-        lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapADPG"));
+        lib::VectorIndexAllocGuard malloc_guard;
         CROARING_TRY_CATCH(vbitmap_data_->bitmap_->insert_bitmap_ = roaring::api::roaring64_bitmap_create());
         if (OB_FAIL(ret)) {
         } else if (OB_ISNULL(vbitmap_data_->bitmap_->insert_bitmap_)) {
@@ -853,7 +849,6 @@ int ObPluginVectorIndexAdaptor::init_mem_data(ObVectorIndexRecordType type, ObVe
       } else {
         ObVectorIndexAlgorithmType build_type = enforce_type == VIAT_MAX ? param->type_ : enforce_type;
         int64_t build_metric = param->type_ == VIAT_HNSW_SQ ? ObVectorIndexUtil::get_hnswsq_type_metric(param->m_) : param->m_;
-        lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIndexVsagADP"));
         if(is_sparse_vector_index_type()) {
           if (OB_FAIL(obvectorutil::create_index(snap_data_->index_,
                   param->type_,
@@ -907,7 +902,6 @@ int ObPluginVectorIndexAdaptor::init_snap_data_without_lock(ObVectorIndexAlgorit
     } else {
       ObVectorIndexAlgorithmType build_type = enforce_type == VIAT_MAX ? param->type_ : enforce_type;
       int64_t build_metric = param->type_ == VIAT_HNSW_SQ ? ObVectorIndexUtil::get_hnswsq_type_metric(param->m_) : param->m_;
-      lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIndexVsagADP"));
 
       if (is_sparse_vector_index_type()) {
         const char* DATATYPE_SPARSE = "sparse";
@@ -965,8 +959,8 @@ int ObPluginVectorIndexAdaptor::init_hnswsq_mem_data()
     } else if (OB_ISNULL(snap_data_->extra_info_buf_ = OB_NEWx(ObVecExtraInfoBuffer, allocator_))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else {
-      snap_data_->vid_array_->set_attr(ObMemAttr("VecIdxHNSWSQ"));
-      snap_data_->vec_array_->set_attr(ObMemAttr("VecIdxHNSWSQ"));
+      snap_data_->vid_array_->set_attr(ObMemAttr());
+      snap_data_->vec_array_->set_attr(ObMemAttr());
       snap_data_->set_inited();
     }
     if (OB_FAIL(ret)) {
@@ -994,7 +988,6 @@ void *ObPluginVectorIndexAdaptor::get_snap_index()
   }
   return res;
 }
-
 
 const roaring::api::roaring64_bitmap_t *ObPluginVectorIndexAdaptor::get_vbitmap_ibitmap()
 {
@@ -1121,8 +1114,6 @@ int ObPluginVectorIndexAdaptor::init_vbitmap_scn_after_snapshot_build(const shar
   return ret;
 }
 
-
-
 bool ObPluginVectorIndexAdaptor::is_pruned_read_index_id()
 {
   bool b_ret = false;
@@ -1146,7 +1137,7 @@ int ObPluginVectorIndexAdaptor::handle_insert_incr_table_rows(blocksstable::ObDa
   } else {
     uint64_t del_vid_count = 0;
     uint64_t *del_vids = nullptr;
-    ObArenaAllocator tmp_allocator("VectorAdaptor", OB_MALLOC_NORMAL_BLOCK_SIZE);
+    ObArenaAllocator tmp_allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
     if (OB_ISNULL(del_vids = static_cast<uint64_t *>(tmp_allocator.alloc(sizeof(uint64_t) * row_count)))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     }
@@ -1161,7 +1152,7 @@ int ObPluginVectorIndexAdaptor::handle_insert_incr_table_rows(blocksstable::ObDa
       }
     }
     if (OB_SUCC(ret)) {
-      lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapADPH"));
+      lib::VectorIndexAllocGuard malloc_guard;
       TCWLockGuard lock_guard(incr_data_->bitmap_rwlock_);
       for (int64_t i = 0; OB_SUCC(ret) && i < del_vid_count; i++) {
         CROARING_TRY_CATCH(roaring::api::roaring64_bitmap_remove(incr_data_->bitmap_->insert_bitmap_, del_vids[i]));
@@ -1182,7 +1173,7 @@ int ObPluginVectorIndexAdaptor::handle_insert_embedded_table_rows(blocksstable::
   int64_t dim = 0;
   int64_t extra_info_actual_size = 0;
   int64_t extra_info_column_count = extra_info_id_types.count();
-  ObArenaAllocator tmp_allocator("VectorAdaptor", OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator tmp_allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
   if (OB_ISNULL(rows)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(check_tablet_valid(VIRT_EMBEDDED))) {
@@ -1255,7 +1246,6 @@ int ObPluginVectorIndexAdaptor::handle_insert_embedded_table_rows(blocksstable::
       }
     }
     if (OB_SUCC(ret) && incr_vid_count > 0) {
-      lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIndexVsagADP"));
       if (OB_FAIL(obvectorutil::add_index(incr_data_->index_,
                                               vectors,
                                               incr_vids,
@@ -1265,7 +1255,7 @@ int ObPluginVectorIndexAdaptor::handle_insert_embedded_table_rows(blocksstable::
       }
     }
     if (OB_SUCC(ret)) {
-      lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapADPH"));
+      lib::VectorIndexAllocGuard malloc_guard;
       TCWLockGuard lock_guard(incr_data_->bitmap_rwlock_);
       incr_data_->set_vid_bound(vid_bound);
       for (int64_t i = 0; OB_SUCC(ret) && i < incr_vid_count; i++) {
@@ -1369,7 +1359,7 @@ int ObPluginVectorIndexAdaptor::insert_rows(blocksstable::ObDatumRow *rows,
   int64_t dim = 0;
   int64_t extra_info_actual_size = 0;
   int64_t extra_info_column_count = extra_info_id_types.count();
-  ObArenaAllocator tmp_allocator("VectorAdaptor", OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator tmp_allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
   ObVectorIndexParam *param = nullptr;
   if (OB_ISNULL(rows)) {
     ret = OB_ERR_UNEXPECTED;
@@ -1507,7 +1497,6 @@ int ObPluginVectorIndexAdaptor::insert_rows(blocksstable::ObDatumRow *rows,
       }
     }
     if (OB_SUCC(ret) && incr_vid_count > 0) {
-      lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIndexVsagADP"));
       if (is_sparse_vector_index_type()) {
         if (OB_FAIL(obvectorutil::add_index(incr_data_->index_,
                                               lens,
@@ -1529,7 +1518,7 @@ int ObPluginVectorIndexAdaptor::insert_rows(blocksstable::ObDatumRow *rows,
       }
     }
     if (OB_SUCC(ret)) {
-      lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapADPH"));
+      lib::VectorIndexAllocGuard malloc_guard;
       TCWLockGuard lock_guard(incr_data_->bitmap_rwlock_);
       incr_data_->set_vid_bound(vid_bound);
       for (int64_t i = 0; OB_SUCC(ret) && i < incr_vid_count; i++) {
@@ -1557,7 +1546,7 @@ int ObPluginVectorIndexAdaptor::add_extra_valid_vid(
   if (OB_ISNULL(ctx)) {
     ret = OB_ERR_UNEXPECTED;
   } else {
-    lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapADPI"));
+    lib::VectorIndexAllocGuard malloc_guard;
     ret = ctx->pre_filter_->add(vid);
   }
 
@@ -1677,7 +1666,7 @@ int ObPluginVectorIndexAdaptor::add_snap_index(float *vectors, int64_t *vids, Ob
   int64_t dim = 0;
   int64_t extra_info_actual_size = 0;
   ObVectorIndexParam *param = nullptr;
-  ObArenaAllocator tmp_allocator("VectorAdaptor", OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator tmp_allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
   if (OB_ISNULL(snap_data_)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(check_tablet_valid(VIRT_SNAP))) {
@@ -1707,7 +1696,6 @@ int ObPluginVectorIndexAdaptor::add_snap_index(float *vectors, int64_t *vids, Ob
             OB_FAIL(ObVecExtraInfo::extra_infos_to_buf(tmp_allocator, extra_objs, extra_column_count,
                                                        param->extra_info_actual_size_, num, extra_info_buf))) {
         } else {
-          lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIndexVsagADP"));
           if (!is_sparse_vector_index_type()) {
             if (OB_FAIL(obvectorutil::add_index(snap_data_->index_, vectors, vids, dim, extra_info_buf, num))) {
             }
@@ -1731,7 +1719,6 @@ int ObPluginVectorIndexAdaptor::add_snap_index(float *vectors, int64_t *vids, Ob
         } else {
           if (snap_data_->has_build_sq_) {
             // directly write into index
-            lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIndexVsagADP"));
             if (OB_FAIL(obvectorutil::add_index(snap_data_->index_, vectors, vids, dim, extra_info_buf, num))) {
             } else {
               LOG_INFO("HgraphIndex add into hnswsq index success", K(ret), K(dim), K(num), K(vids[0]), K(vids[num - 1]));
@@ -1771,7 +1758,6 @@ int ObPluginVectorIndexAdaptor::add_snap_index(float *vectors, int64_t *vids, Ob
                  If thread a acquires the lock_guard and creates an index (i.e., snap_data_->index_ != null),
                  then when thread b waits for thread a to release the lock_guard, it will find that snap_data_->index_ != null.
                  At this point, thread a should call add_index to write the data; otherwise, the data will be lost. */
-              lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIndexVsagADP"));
               if (OB_FAIL(obvectorutil::add_index(snap_data_->index_, vectors, vids, dim, extra_info_buf, num))) {
               } else {
                 LOG_INFO("HgraphIndex add into hnswsq index success", K(ret), K(dim), K(num), K(vids[0]), K(vids[num - 1]));
@@ -1802,7 +1788,6 @@ int ObPluginVectorIndexAdaptor::build_hnswsq_index(ObVectorIndexParam *param)
     } else if (OB_FAIL(snap_data_->mem_ctx_->init(parent_mem_ctx_, all_vsag_use_mem_))) {
     } else {
       LOG_INFO("HgraphIndex build hnswsq index success", K(ret), K(param->dim_), K(vid_array->count()));
-      lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIndexVsagADP"));
       if (OB_FAIL(ret)) {
       }else if (OB_FAIL(obvectorutil::create_index(snap_data_->index_,
                                              param->type_,
@@ -2013,7 +1998,6 @@ int ObPluginVectorIndexAdaptor::check_snap_hnswsq_index()
     } else {
       ObVectorIndexAlgorithmType build_type = param->extra_info_actual_size_ > 0 ?  VIAT_HGRAPH : VIAT_HNSW;
       int64_t build_metric = param->type_ == VIAT_HNSW_SQ ? ObVectorIndexUtil::get_hnswsq_type_metric(param->m_) : param->m_;
-      lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIndexVsagADP"));
       if (OB_FAIL(ret)) {
       } else if (OB_FAIL(obvectorutil::create_index(snap_data_->index_,
                                              build_type,
@@ -2091,7 +2075,7 @@ int ObPluginVectorIndexAdaptor::check_delta_buffer_table_readnext_status(ObVecto
       } else if (op.length() != 1) {
         ret = OB_ERR_UNEXPECTED;
       } else {
-        lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapADPI"));
+        lib::VectorIndexAllocGuard malloc_guard;
         if (op.ptr()[0] == sql::ObVecIndexDMLIterator::VEC_DELTA_INSERT[0]) {
           // if vid is not in delete_bitmap, add to insert_bitmap
           if (!roaring::api::roaring64_bitmap_contains(ctx->bitmaps_->delete_bitmap_, vid)) {
@@ -2145,7 +2129,7 @@ int ObPluginVectorIndexAdaptor::write_into_delta_mem(ObVectorQueryAdaptorResultC
     TCWLockGuard lock_guard(incr_data_->mem_data_rwlock_);
     if (check_if_complete_delta(ctx->bitmaps_->insert_bitmap_, count)) {
       char *extra_info_buf = nullptr;
-      ObArenaAllocator tmp_allocator("VectorAdaptor", OB_MALLOC_NORMAL_BLOCK_SIZE);
+      ObArenaAllocator tmp_allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
       if (OB_SUCC(ret) && OB_NOT_NULL(extra_objs) && extra_column_count > 0) {
         int64_t extra_info_actual_size = 0;
         if (OB_FAIL(get_extra_info_actual_size(extra_info_actual_size))) {
@@ -2154,7 +2138,6 @@ int ObPluginVectorIndexAdaptor::write_into_delta_mem(ObVectorQueryAdaptorResultC
                                                               extra_info_actual_size, count, extra_info_buf))) {
         }
       }
-      lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIndexVsagADP"));
       if (OB_SUCC(ret)) {
         if (!is_sparse_vector_index_type()) {
           if (OB_FAIL(obvectorutil::add_index(incr_data_->index_,
@@ -2175,7 +2158,7 @@ int ObPluginVectorIndexAdaptor::write_into_delta_mem(ObVectorQueryAdaptorResultC
         }
       }
       if (OB_SUCC(ret)) {
-        lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapADPJ"));
+        lib::VectorIndexAllocGuard malloc_guard;
         TCWLockGuard lock_guard(incr_data_->bitmap_rwlock_);
         for (int64_t i = 0; OB_SUCC(ret) && i < count; i++) {
           CROARING_TRY_CATCH(roaring::api::roaring64_bitmap_add(incr_data_->bitmap_->insert_bitmap_, vids[i]));
@@ -2200,7 +2183,7 @@ int ObPluginVectorIndexAdaptor::complete_delta_buffer_table_data(ObVectorQueryAd
   ObVidBound vid_bound;
 
   int count = 0;
-  ObArenaAllocator tmp_allocator("VectorAdaptor", OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator tmp_allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
   if (OB_ISNULL(ctx)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (ctx->get_vec_cnt() == 0) {
@@ -2353,7 +2336,7 @@ int ObPluginVectorIndexAdaptor::check_index_id_table_readnext_status(ObVectorQue
         OB_ISNULL(ctx->bitmaps_->delete_bitmap_)) {
       ret = OB_ERR_UNEXPECTED;
     } else if (is_mem_data_init_atomic(VIRT_BITMAP)) {
-      lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapADPQ"));
+      lib::VectorIndexAllocGuard malloc_guard;
       TCRLockGuard rd_mem_lock_guard(vbitmap_data_->mem_data_rwlock_);
       TCRLockGuard rd_bitmap_lock_guard(vbitmap_data_->bitmap_rwlock_);
       if (vbitmap_data_->scn_ <= query_scn && is_pruned_read_index_id()) {
@@ -2397,7 +2380,7 @@ int ObPluginVectorIndexAdaptor::check_index_id_table_readnext_status(ObVectorQue
     // Original logic: non-async mode (sync mode or non-heap table: no incremental path)
     bool bitmap_from_cache = false;
     if (is_mem_data_init_atomic(VIRT_BITMAP)) {
-      lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapADPQ"));
+      lib::VectorIndexAllocGuard malloc_guard;
       TCRLockGuard rd_mem_lock_guard(vbitmap_data_->mem_data_rwlock_);
       TCRLockGuard rd_bitmap_lock_guard(vbitmap_data_->bitmap_rwlock_);
       if (read_scn <= vbitmap_data_->scn_ && vbitmap_data_->scn_ <= query_scn) {
@@ -2545,7 +2528,7 @@ int ObPluginVectorIndexAdaptor::build_temp_bitmap_from_index_id_table(
              OB_ISNULL(ctx->bitmaps_->delete_bitmap_)) {
     ret = OB_ERR_UNEXPECTED;
   } else {
-    lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapAsync"));
+    lib::VectorIndexAllocGuard malloc_guard;
 
     // First process the first_row which has already been read
     if (first_row->get_column_count() < 3) {
@@ -2625,7 +2608,7 @@ int ObPluginVectorIndexAdaptor::write_into_index_mem(int64_t dim, SCN read_scn,
   INIT_SUCC(ret);
   TCWLockGuard lock_guard(vbitmap_data_->mem_data_rwlock_);
   if (read_scn > vbitmap_data_->scn_) {
-    lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapADPK"));
+    lib::VectorIndexAllocGuard malloc_guard;
     TCWLockGuard wr_vbit_bitmap_lock_guard(vbitmap_data_->bitmap_rwlock_);
     roaring::api::roaring64_bitmap_t *ibitmap = vbitmap_data_->bitmap_->insert_bitmap_;
     roaring::api::roaring64_bitmap_t *dbitmap = vbitmap_data_->bitmap_->delete_bitmap_;
@@ -2746,7 +2729,7 @@ int ObPluginVectorIndexAdaptor::complete_index_mem_data(SCN read_scn,
     }
 
     if (OB_SUCC(ret)) {
-      lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapADPQ"));
+      lib::VectorIndexAllocGuard malloc_guard;
       for (int64_t i = 0; OB_SUCC(ret) && i < i_vids.count(); ++i) {
         CROARING_TRY_CATCH(roaring64_bitmap_add(ctx->bitmaps_->insert_bitmap_, i_vids.at(i)));
       }
@@ -2835,8 +2818,8 @@ int ObPluginVectorIndexAdaptor::complete_index_mem_data_incremental(ObVectorQuer
     // async query path. Must outlive revert_scan_iter() below; declared at the
     // very top of this scope so it covers the iterator lifecycle.
     // Declared before the malloc hook guard so its chunks keep their own tag.
-    ObArenaAllocator tmp_allocator("VecIdxQryScan", OB_MALLOC_NORMAL_BLOCK_SIZE);
-    lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapADPK"));
+    ObArenaAllocator tmp_allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
+    lib::VectorIndexAllocGuard malloc_guard;
     const SCN last_dml_scn = OB_NOT_NULL(incr_data_) ? incr_data_->last_dml_scn_ : SCN();
     // 1. Read lock and copy out vbitmap_data_ (scn + bitmap) first, use copy for all subsequent ops
     {
@@ -2973,7 +2956,7 @@ int ObPluginVectorIndexAdaptor::complete_index_mem_data_incremental(ObVectorQuer
 int ObPluginVectorIndexAdaptor::refresh_bitmap_background()
 {
   INIT_SUCC(ret);
-  common::ObArenaAllocator tmp_alloc(common::ObMemAttr("BGBitmapRefresh"));
+  common::ObArenaAllocator tmp_alloc(common::ObMemAttr());
   ObVectorQueryAdaptorResultContext ctx(0, &tmp_alloc, &tmp_alloc);
   ObArray<uint64_t> i_vids;
   share::SCN snapshot_scn;
@@ -3001,7 +2984,7 @@ int ObPluginVectorIndexAdaptor::update_incr_bitmap(const int64_t *vids, int64_t 
   } else if (OB_ISNULL(vids) || count <= 0) {
     // nothing to do
   } else {
-    lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapADPH"));
+    lib::VectorIndexAllocGuard malloc_guard;
     TCWLockGuard lock_guard(incr_data_->bitmap_rwlock_);
     for (int64_t i = 0; OB_SUCC(ret) && i < count; i++) {
       CROARING_TRY_CATCH(roaring::api::roaring64_bitmap_add(
@@ -3046,7 +3029,7 @@ int ObPluginVectorIndexAdaptor::prepare_delta_mem_data(roaring::api::roaring64_b
   } else {
     roaring::api::roaring64_bitmap_t *andnot_bitmap = nullptr;
     if (OB_SUCC(ret)) {
-      lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapADPL"));
+      lib::VectorIndexAllocGuard malloc_guard;
       TCRLockGuard rd_bitmap_lock_guard(incr_data_->bitmap_rwlock_);
       CROARING_TRY_CATCH(andnot_bitmap = roaring64_bitmap_andnot(gene_bitmap, delta_bitmap));
       if (OB_FAIL(ret)) {
@@ -3058,7 +3041,7 @@ int ObPluginVectorIndexAdaptor::prepare_delta_mem_data(roaring::api::roaring64_b
     } else {
       // The query bitmap may already contain IDs read from the index table.
       // Materialize the union once, retaining all explicitly requested IDs.
-      lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapADPL"));
+      lib::VectorIndexAllocGuard malloc_guard;
       for (int64_t i = 0; OB_SUCC(ret) && i < i_vids.count(); ++i) {
         CROARING_TRY_CATCH(roaring64_bitmap_add(andnot_bitmap, i_vids.at(i)));
       }
@@ -3078,7 +3061,7 @@ int ObPluginVectorIndexAdaptor::prepare_delta_mem_data(roaring::api::roaring64_b
                            ObVectorParamData::VI_PARAM_DATA_BATCH_SIZE : bitmap_cnt;
       roaring::api::roaring64_iterator_t *bitmap_iter = nullptr;
       {
-        lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapADPM"));
+        lib::VectorIndexAllocGuard malloc_guard;
         CROARING_TRY_CATCH(bitmap_iter = roaring64_iterator_create(andnot_bitmap));
       }
       if (OB_FAIL(ret)) {
@@ -3130,14 +3113,14 @@ int ObPluginVectorIndexAdaptor::prepare_delta_mem_data(roaring::api::roaring64_b
       }
 
       if (OB_NOT_NULL(bitmap_iter)) {
-        lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapADPN"));
+        lib::VectorIndexAllocGuard malloc_guard;
         roaring64_iterator_free(bitmap_iter);
         bitmap_iter = nullptr;
       }
 
     }
     if (OB_NOT_NULL(andnot_bitmap)) {
-      lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapADPO"));
+      lib::VectorIndexAllocGuard malloc_guard;
       roaring64_bitmap_free(andnot_bitmap);
       andnot_bitmap = nullptr;
     }
@@ -3218,14 +3201,14 @@ int ObPluginVectorIndexAdaptor::merge_and_generate_bitmap(ObVectorQueryAdaptorRe
     iFilter = *(ctx->pre_filter_);
     dFilter = iFilter;
   } else if (ctx->bitmap_view_ready_ || !is_mem_data_init_atomic(VIRT_BITMAP)) {
-    lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapADPP"));
+    lib::VectorIndexAllocGuard malloc_guard;
     ibitmap = ctx->bitmaps_->insert_bitmap_;
     dbitmap = ctx->bitmaps_->delete_bitmap_;
     CROARING_TRY_CATCH(roaring64_bitmap_andnot_inplace(ibitmap, dbitmap));
     iFilter.set_roaring_bitmap(ibitmap);
     dFilter.set_roaring_bitmap(dbitmap);
   } else {
-    lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapADPQ"));
+    lib::VectorIndexAllocGuard malloc_guard;
     ibitmap = ctx->bitmaps_->insert_bitmap_;
     dbitmap = ctx->bitmaps_->delete_bitmap_;
 #ifndef NDEBUG
@@ -3258,7 +3241,7 @@ int ObPluginVectorIndexAdaptor::print_bitmap(roaring::api::roaring64_bitmap_t *b
 {
   INIT_SUCC(ret);
   if (OB_NOT_NULL(bitmap)) {
-    ObArenaAllocator tmp_allocator("VectorAdaptor", OB_MALLOC_NORMAL_BLOCK_SIZE);
+    ObArenaAllocator tmp_allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
     uint64_t bitmap_cnt = roaring64_bitmap_get_cardinality(bitmap);
     uint64_t *nums = nullptr;
     if (bitmap_cnt == 0) {
@@ -3282,7 +3265,7 @@ int ObPluginVectorIndexAdaptor::print_bitmap(roaring::api::roaring64_bitmap_t *b
 void ObPluginVectorIndexAdaptor::print_sparse_vectors(uint32_t *lens, uint32_t *dims, float *vals, int64_t count)
 {
   if (count != 0) {
-    ObArenaAllocator tmp_allocator("VectorAdaptor", OB_MALLOC_NORMAL_BLOCK_SIZE);
+    ObArenaAllocator tmp_allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
     uint32_t pos = 0;
     for (int i = 0; i < count; i++) {
       ObStringBuffer buffer(&tmp_allocator);
@@ -3311,7 +3294,7 @@ int ObPluginVectorIndexAdaptor::vsag_query_vids(float *vector,
     distance = nullptr;
   } else {
     if (is_sparse_vector_index_type()) {
-      ObArenaAllocator tmp_allocator("VectorAdaptor", OB_MALLOC_NORMAL_BLOCK_SIZE);
+      ObArenaAllocator tmp_allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
       uint32_t sparse_byte_lens[1];
       sparse_byte_lens[0] = sparse_byte_len;
       uint32_t *sparse_lens;
@@ -3404,7 +3387,7 @@ int ObPluginVectorIndexAdaptor::vsag_query_vids(ObVectorQueryAdaptorResultContex
   uint32_t *sparse_lens = nullptr;
   uint32_t *sparse_dims = nullptr;
   float *sparse_vals = nullptr;
-  ObArenaAllocator tmp_allocator("VectorAdaptor", OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator tmp_allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
 
   if (is_sparse_vector_index_type()) {
     ObString vector_str = query_cond->query_vector_;
@@ -3475,7 +3458,6 @@ int ObPluginVectorIndexAdaptor::vsag_query_vids(ObVectorQueryAdaptorResultContex
   ifilter.is_snap_ = false;
   dfilter.is_snap_ = false;
   if (OB_SUCC(ret)) {
-    lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIndexVsagADP"));
     TCRLockGuard lock_guard(incr_data_->mem_data_rwlock_);
     if (is_sparse_vector_index_type() && is_mem_data_init_atomic(VIRT_INC) &&
       OB_FAIL(obvectorutil::knn_search(get_incr_index(),
@@ -3546,7 +3528,6 @@ int ObPluginVectorIndexAdaptor::vsag_query_vids(ObVectorQueryAdaptorResultContex
     }
   }
   if (OB_SUCC(ret)) {
-    lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIndexVsagADP"));
     TCRLockGuard lock_guard(snap_data_->mem_data_rwlock_);
     ifilter.is_snap_ = true;
     dfilter.is_snap_ = true;
@@ -3756,7 +3737,6 @@ int ObPluginVectorIndexAdaptor::query_next_result(ObVectorQueryAdaptorResultCont
     }
 
     if (OB_SUCC(ret)) {
-      lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIndexVsagADP"));
       TCRLockGuard lock_guard(incr_data_->mem_data_rwlock_);
       if (incr_cnt > 0 && is_mem_data_init_atomic(VIRT_INC)) {
         if (OB_FAIL(obvectorutil::knn_search(get_incr_index(),
@@ -3787,7 +3767,6 @@ int ObPluginVectorIndexAdaptor::query_next_result(ObVectorQueryAdaptorResultCont
       }
     }
     if (OB_SUCC(ret)) {
-      lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIndexVsagADP"));
       TCRLockGuard lock_guard(snap_data_->mem_data_rwlock_);
 
       bool is_pre_filter = ctx->is_prefilter_valid();
@@ -3954,7 +3933,7 @@ int ObPluginVectorIndexAdaptor::deserialize_snap_data(ObVectorQueryConditions *q
   ObVectorIndexAlgorithmType index_type;
   ObString key_prefix;
   ObTableScanIterator *table_scan_iter = static_cast<ObTableScanIterator *>(query_cond->row_iter_);
-  ObArenaAllocator tmp_allocator("VectorAdaptor", OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator tmp_allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
   ObArenaAllocator allocator;
   if (OB_ISNULL(table_scan_iter) || OB_ISNULL(query_cond)) {
     ret = OB_ERR_UNEXPECTED;
@@ -4006,7 +3985,6 @@ int ObPluginVectorIndexAdaptor::try_init_snap_data(ObVectorIndexAlgorithmType ac
   LOG_INFO("HgraphIndex vector index try init snap data without lock", K(ret), K(type_), K(actual_type));
   return ret;
 }
-
 
 int ObPluginVectorIndexAdaptor::set_tablet_id(ObVectorIndexRecordType type, ObTabletID tablet_id)
 {
@@ -4368,7 +4346,6 @@ void ObPluginVectorIndexAdaptor::output_bitmap(roaring::api::roaring64_bitmap_t 
   tmp_allocator.reset();
 }
 
-
 int ObPluginVectorIndexAdaptor::get_incr_vsag_mem_hold()
 {
   int64_t size = 0;
@@ -4377,7 +4354,6 @@ int ObPluginVectorIndexAdaptor::get_incr_vsag_mem_hold()
   }
   return size;
 }
-
 
 int ObPluginVectorIndexAdaptor::get_snap_vsag_mem_hold()
 {
@@ -4446,7 +4422,7 @@ void ObHnswBitmapFilter::reset()
   // release memory
   if (OB_NOT_NULL(bitmap_)) {
     if (type_ == FilterType::ROARING_BITMAP) {
-      lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapADPR"));
+      lib::VectorIndexAllocGuard malloc_guard;
       roaring::api::roaring64_bitmap_free(roaring_bitmap_);
     } else {
       if (OB_NOT_NULL(allocator_)) {
@@ -4532,7 +4508,7 @@ int ObHnswBitmapFilter::init(const int64_t &min, const int64_t &max)
     capacity_ = (capacity_ + 7) / 8 * 8;
     base_ = min;
     if (capacity_ > NORMAL_BITMAP_MAX_SIZE || capacity_ == 0) {
-      lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapADPR"));
+      lib::VectorIndexAllocGuard malloc_guard;
       CROARING_TRY_CATCH(roaring_bitmap_ = roaring::api::roaring64_bitmap_create());
       if (OB_SUCC(ret)) {
         type_ = FilterType::ROARING_BITMAP;
@@ -4591,7 +4567,7 @@ int ObHnswBitmapFilter::upgrade_to_roaring_bitmap()
 {
   int ret = OB_SUCCESS;
   roaring::api::roaring64_bitmap_t *new_bitmap = nullptr;
-  lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapADPR"));
+  lib::VectorIndexAllocGuard malloc_guard;
   CROARING_TRY_CATCH(new_bitmap = roaring::api::roaring64_bitmap_create());
   if (OB_SUCC(ret) && OB_ISNULL(new_bitmap)) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
@@ -4739,7 +4715,6 @@ void *ObVsagSearchAlloc::Reallocate(void* p, vsag::AllocatorSize size)
   }
   return new_ptr;
 }
-
 
 };
 };

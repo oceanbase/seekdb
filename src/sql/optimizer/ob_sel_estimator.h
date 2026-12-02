@@ -123,7 +123,7 @@ class ObSelEstimatorFactory
 {
 public:
   explicit ObSelEstimatorFactory()
-    : allocator_("ObOptSel"),
+    : allocator_(),
       estimator_store_(allocator_)
   {}
 

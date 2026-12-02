@@ -31,7 +31,7 @@ namespace storage
 {
 ObTabletTruncateInfoReader::ObTabletTruncateInfoReader()
   : is_inited_(false),
-    allocator_("mds_range_iter"),
+    allocator_(),
     iter_()
 {
 }

@@ -2475,7 +2475,7 @@ namespace share
   cpp_f.write("{\n")
   cpp_f.write("  int ret = OB_SUCCESS;\n")
   bucket_cnt = len(lob_aux_ids)/2
-  cpp_f.write("  if (OB_FAIL(inner_lob_map.create(%d, ObModIds::OB_INNER_LOB_HASH_SET))) {\n" % bucket_cnt);
+  cpp_f.write("  if (OB_FAIL(inner_lob_map.create(%d))) {\n" % bucket_cnt);
   cpp_f.write("    SERVER_LOG(WARN, \"fail to create inner lob map\", K(ret));\n")
   cpp_f.write("  } else {\n")
   cpp_f.write("    for (int64_t i = 0; OB_SUCC(ret) && i < ARRAYSIZEOF(lob_aux_table_mappings); ++i) {\n")

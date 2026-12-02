@@ -414,7 +414,7 @@ public:
   public:
     explicit GroupConcatExtraResult(common::ObIAllocator &alloc, ObMonitorNode &op_monitor_info) :
       HashBasedDistinctExtraResult(alloc, op_monitor_info), row_count_(0), iter_idx_(0),
-      row_store_(ObModIds::OB_SQL_AGGR_FUN_GROUP_CONCAT), sort_op_(NULL), separator_datum_(NULL),
+      row_store_(), sort_op_(NULL), separator_datum_(NULL),
       bool_mark_(alloc)
     {}
     virtual ~GroupConcatExtraResult();
@@ -711,7 +711,6 @@ public:
 public:
   ObAggregateProcessor(ObEvalCtx &eval_ctx,
                        ObIArray<ObAggrInfo> &aggr_infos,
-                       const lib::ObLabel &label,
                        ObMonitorNode &op_monitor_info);
   ~ObAggregateProcessor() { destroy(); };
 

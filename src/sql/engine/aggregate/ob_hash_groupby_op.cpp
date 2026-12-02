@@ -193,19 +193,18 @@ int ObHashGroupByOp::inner_open()
   int ret = OB_SUCCESS;
   reset();
   void *store_row_buf = nullptr;
-  ObMemAttr bucket_attr("GbyPMapBkt");
-  ObMemAttr node_attr("GbyPMapBktNod");
+  ObMemAttr bucket_attr;
+  ObMemAttr node_attr;
   if (OB_FAIL(ObGroupByOp::inner_open())) {
   } else if (OB_FAIL(eval_ctx_.get_datum_access_ctx(datum_access_ctx_))) {
-  } else if (OB_FAIL(ObSqlMemMgrProcessor::init_work_area_context(mem_context_, ObModIds::OB_HASH_NODE_GROUP_ROWS))) {
+  } else if (OB_FAIL(ObSqlMemMgrProcessor::init_work_area_context(mem_context_))) {
   } else if (!local_group_rows_.is_inited()) {
     //create bucket
     int64_t est_group_cnt = MY_SPEC.est_group_cnt_;
     int64_t est_hash_mem_size = 0;
     int64_t estimate_mem_size = 0;
     int64_t init_size = 0;
-    ObMemAttr attr(ObModIds::OB_HASH_NODE_GROUP_ROWS,
-                   ObCtxIds::WORK_AREA);
+    ObMemAttr attr(ObCtxIds::WORK_AREA);
     if (OB_FAIL(ObPxEstimateSizeUtil::get_px_size(&ctx_,
                                                   MY_SPEC.px_est_size_factor_,
                                                   est_group_cnt,
@@ -237,11 +236,7 @@ int ObHashGroupByOp::inner_open()
                 &MY_SPEC.cmp_funcs_,
                 init_size))) {
     } else if (OB_FAIL(sql_mem_processor_.update_used_mem_size(get_mem_used_size()))) {
-    } else if (OB_FAIL(group_store_.init(0,
-            ObCtxIds::WORK_AREA,
-            ObModIds::OB_HASH_NODE_GROUP_ROWS,
-            false /* disable dump */,
-            0))) {
+    } else if (OB_FAIL(group_store_.init(0, ObCtxIds::WORK_AREA, false /* disable dump */, 0))) {
     } else if (MY_SPEC.by_pass_enabled_ && OB_FAIL(init_by_pass_op())) {
     } else if (bypass_ctrl_.by_pass_ctrl_enabled_ && MY_SPEC.skew_detection_enabled_
                && OB_FAIL(popular_map_.create(SKEW_HEAP_SIZE * 2, bucket_attr, node_attr))) {
@@ -374,11 +369,7 @@ int ObHashGroupByOp::init_group_store()
 {
   int ret = OB_SUCCESS;
   group_store_.reset();
-  if (OB_FAIL(group_store_.init(0,
-          ObCtxIds::WORK_AREA,
-          ObModIds::OB_HASH_NODE_GROUP_ROWS,
-          false /* disable dump */,
-          0))) {
+  if (OB_FAIL(group_store_.init(0, ObCtxIds::WORK_AREA, false /* disable dump */, 0))) {
   } else {
     group_store_.set_dir_id(sql_mem_processor_.get_dir_id());
     group_store_.set_callback(&sql_mem_processor_);
@@ -1067,7 +1058,6 @@ int ObHashGroupByOp::alloc_group_row(const int64_t group_id, ObGroupRowItem &ite
   return ret;
 }
 
-
 int ObHashGroupByOp::init_group_row_item(const uint64_t &hash_val,
                                          ObGroupRowItem *&gr_row_item)
 {
@@ -1272,9 +1262,7 @@ int ObHashGroupByOp::setup_dump_env(const int64_t part_id, const int64_t input_r
     MEMSET(parts, 0, sizeof(parts[0]) * part_cnt);
     part_shift_ += min(__builtin_ctz(part_cnt), 8);
     if (OB_SUCC(ret) && NULL == bloom_filter) {
-      ModulePageAllocator mod_alloc(
-          ObModIds::OB_HASH_NODE_GROUP_ROWS,
-          ObCtxIds::WORK_AREA);
+      ModulePageAllocator mod_alloc(ObCtxIds::WORK_AREA);
       mod_alloc.set_allocator(&mem_context_->get_malloc_allocator());
       void *mem = mem_context_->get_malloc_allocator().alloc(sizeof(ObGbyBloomFilter));
       if (OB_ISNULL(mem)) {
@@ -1301,11 +1289,7 @@ int ObHashGroupByOp::setup_dump_env(const int64_t part_id, const int64_t input_r
         parts[i]->part_id_ = part_id + 1;
         parts[i]->part_shift_ = part_shift_;
         const int64_t extra_size = sizeof(uint64_t); // for hash value
-        if (OB_FAIL(parts[i]->datum_store_.init(1,
-            ObCtxIds::WORK_AREA,
-            ObModIds::OB_HASH_NODE_GROUP_ROWS,
-            true /* enable dump */,
-            extra_size))) {
+        if (OB_FAIL(parts[i]->datum_store_.init(1, ObCtxIds::WORK_AREA, true /* enable dump */, extra_size))) {
         } else {
           parts[i]->datum_store_.set_dir_id(sql_mem_processor_.get_dir_id());
           parts[i]->datum_store_.set_callback(&sql_mem_processor_);
@@ -2872,7 +2856,6 @@ int ObGroupRowHashTable::add_hashval_to_llc_map(LlcEstimate &llc_est)
   }
   return ret;
 }
-
 
 int ObHashGroupByOp::check_llc_ndv()
 {

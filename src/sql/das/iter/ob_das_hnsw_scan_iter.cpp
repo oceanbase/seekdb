@@ -43,7 +43,6 @@ using namespace share;
 namespace sql
 {
 
-
 int ObDASHNSWScanIter::reuse_pre_filter_by_type()
 {
   int ret = OB_SUCCESS;
@@ -193,7 +192,7 @@ int ObDASHNSWScanIter::inner_init(ObDASIterParam &param)
 
     if (OB_ISNULL(mem_context_)) {
       lib::ContextParam param;
-      param.set_mem_attr("HNSW", ObCtxIds::DEFAULT_CTX_ID);
+      param.set_mem_attr(ObCtxIds::DEFAULT_CTX_ID);
       if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(mem_context_, param))) {
       }
     }
@@ -1183,7 +1182,7 @@ int ObDASHNSWScanIter::process_empty_filter_fallback(
   } else if (filter->type_ == ObHnswBitmapFilter::ROARING_BITMAP) {
     filter_count = roaring64_bitmap_get_cardinality(filter->roaring_bitmap_);
     {
-      lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapFB"));
+      lib::VectorIndexAllocGuard malloc_guard;
       CROARING_TRY_CATCH(bitmap_iter = roaring64_iterator_create(filter->roaring_bitmap_));
     }
     if (OB_SUCC(ret) && OB_ISNULL(bitmap_iter)) {
@@ -1255,7 +1254,7 @@ int ObDASHNSWScanIter::process_empty_filter_fallback(
     process_batch();
   }
   if (OB_NOT_NULL(bitmap_iter)) {
-    lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapFB"));
+    lib::VectorIndexAllocGuard malloc_guard;
     roaring64_iterator_free(bitmap_iter);
   }
 
@@ -1424,7 +1423,7 @@ int ObDASHNSWScanIter::build_brute_force_result_iterator_bq(ObPluginVectorIndexA
       if (OB_SUCC(ret)) {
         int64_t idx = 0;
         hash::ObHashMap<int64_t, bool> added_vids;
-        if (OB_FAIL(added_vids.create(total_size, "BQResultDedup"))) {
+        if (OB_FAIL(added_vids.create(total_size))) {
         } else {
           for (int64_t i = 0; i < incr_size && OB_SUCC(ret); ++i) {
             int64_t vid = incr_heap.at(i);
@@ -1529,7 +1528,6 @@ int ObDASHNSWScanIter::process_adaptor_state_pre_filter_brute_force_bq(
   return ret;
 }
 
-
 int ObDASHNSWScanIter::process_adaptor_state_pre_filter(
     ObVectorQueryAdaptorResultContext *ada_ctx,
     ObPluginVectorIndexAdaptor* adaptor,
@@ -1609,7 +1607,6 @@ int ObDASHNSWScanIter::process_adaptor_state_pre_filter(
   }
   return ret;
 }
-
 
 int ObDASHNSWScanIter::build_extra_info_rowkey(const ObRowkey &rowkey, ObRowkey &extra_rowkey)
 {
@@ -1710,7 +1707,7 @@ int ObDASHNSWScanIter::process_adaptor_state_pre_filter_with_rowkey(
               // do not choose brue force, just add vids to bitmap
               if (go_brute_force_) {
                 go_brute_force_ = false;
-                lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapADPI"));
+                lib::VectorIndexAllocGuard malloc_guard;
                 for (int j = 0; OB_SUCC(ret) && j < brute_cnt; ++j) {
                   if (OB_FAIL(adaptor->add_extra_valid_vid_without_malloc_guard(ada_ctx, vids[j]))) {
                   }
@@ -1750,7 +1747,7 @@ int ObDASHNSWScanIter::process_adaptor_state_pre_filter_with_rowkey(
               is_pre_filter_end = true;
               go_brute_force_ = false;
             } else {
-              lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapADPI"));
+              lib::VectorIndexAllocGuard malloc_guard;
 
               // first, add vids into bitmap
               if (go_brute_force_) {
@@ -2057,7 +2054,7 @@ int ObDASHNSWScanIter::get_vid_from_idx_filter(
           // do not choose brue force, just add vids to bitmap
           if (go_brute_force_) {
             go_brute_force_ = false;
-            lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapADPI"));
+            lib::VectorIndexAllocGuard malloc_guard;
             for (int j = 0; OB_SUCC(ret) && j < brute_cnt; ++j) {
               if (OB_FAIL(adaptor->add_extra_valid_vid_without_malloc_guard(ada_ctx, vids[j]))) {
               }
@@ -2103,7 +2100,7 @@ int ObDASHNSWScanIter::get_vid_from_idx_filter(
             }
           }
         } else {
-          lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapADPI"));
+          lib::VectorIndexAllocGuard malloc_guard;
           // first, add vids into bitmap
           if (go_brute_force_) {
             go_brute_force_ = false;
@@ -2199,7 +2196,7 @@ int ObDASHNSWScanIter::get_pk_increment_from_idx_filter(
           // do not choose brue force, just add vids to bitmap
           if (go_brute_force_) {
             go_brute_force_ = false;
-            lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapADPI"));
+            lib::VectorIndexAllocGuard malloc_guard;
             for (int j = 0; OB_SUCC(ret) && j < brute_cnt; ++j) {
               if (OB_FAIL(adaptor->add_extra_valid_vid_without_malloc_guard(ada_ctx, vids[j]))) {
               }
@@ -2249,7 +2246,7 @@ int ObDASHNSWScanIter::get_pk_increment_from_idx_filter(
             // do not choose brue force, just add vids to bitmap
             if (go_brute_force_) {
               go_brute_force_ = false;
-              lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapADPI"));
+              lib::VectorIndexAllocGuard malloc_guard;
               for (int j = 0; OB_SUCC(ret) && j < brute_cnt; ++j) {
                 if (OB_FAIL(adaptor->add_extra_valid_vid_without_malloc_guard(ada_ctx, vids[j]))) {
                 }
@@ -2278,8 +2275,8 @@ int ObDASHNSWScanIter::init_rel_map(ObPluginVectorIndexAdaptor* adaptor)
   if (rel_map_.created()) {
     rel_map_.reuse();
   } else {
-    ObMemAttr bucket_attr("HnswRelMap");
-    ObMemAttr node_attr("HnswRelMap");
+    ObMemAttr bucket_attr;
+    ObMemAttr node_attr;
     if (OB_FAIL(rel_map_.create(MAX_HNSW_BRUTE_FORCE_SIZE, bucket_attr, node_attr))) {
     }
   }
@@ -3205,7 +3202,6 @@ int ObDASHNSWScanIter::get_extra_idx_in_outexprs(ObIArray<int64_t> &extra_in_row
   }
   return ret;
 }
-
 
 int ObDASHNSWScanIter::prepare_extra_objs(ObIAllocator &allocator, ObObj *&objs)
 {

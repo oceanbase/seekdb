@@ -76,7 +76,6 @@ ObSimpleOutlineSchema &ObSimpleOutlineSchema::operator =(const ObSimpleOutlineSc
   return *this;
 }
 
-
 void ObSimpleOutlineSchema::reset()
 {
   ObSchema::reset();
@@ -119,24 +118,24 @@ int64_t ObSimpleOutlineSchema::get_convert_size() const
 }
 
 ObOutlineMgr::ObOutlineMgr()
-    : local_allocator_(lib::ObMemAttr(ObModIds::OB_SCHEMA_GETTER_GUARD, ObCtxIds::SCHEMA_SERVICE)),
+    : local_allocator_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
       allocator_(local_allocator_),
-      outline_infos_(0, NULL, lib::ObMemAttr(ObModIds::OB_SCHEMA_OUTLINE_INFO_VECTOR, ObCtxIds::SCHEMA_SERVICE)),
-      outline_id_map_(lib::ObMemAttr(ObModIds::OB_SCHEMA_OUTLINE_ID_MAP, ObCtxIds::SCHEMA_SERVICE)),
-      outline_name_map_(lib::ObMemAttr(ObModIds::OB_SCHEMA_OUTLINE_NAME_MAP, ObCtxIds::SCHEMA_SERVICE)),
-      signature_map_(lib::ObMemAttr(ObModIds::OB_SCHEMA_OUTLINE_SQL_MAP, ObCtxIds::SCHEMA_SERVICE)),
-      sql_id_map_(lib::ObMemAttr(ObModIds::OB_SCHEMA_OUTLINE_SQL_MAP, ObCtxIds::SCHEMA_SERVICE))
+      outline_infos_(0, NULL, lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
+      outline_id_map_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
+      outline_name_map_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
+      signature_map_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
+      sql_id_map_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE))
 {
 }
 
 ObOutlineMgr::ObOutlineMgr(ObIAllocator &allocator)
-    : local_allocator_(lib::ObMemAttr(ObModIds::OB_SCHEMA_GETTER_GUARD, ObCtxIds::SCHEMA_SERVICE)),
+    : local_allocator_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
       allocator_(allocator),
-      outline_infos_(0, NULL, lib::ObMemAttr(ObModIds::OB_SCHEMA_OUTLINE_INFO_VECTOR, ObCtxIds::SCHEMA_SERVICE)),
-      outline_id_map_(lib::ObMemAttr(ObModIds::OB_SCHEMA_OUTLINE_ID_MAP, ObCtxIds::SCHEMA_SERVICE)),
-      outline_name_map_(lib::ObMemAttr(ObModIds::OB_SCHEMA_OUTLINE_NAME_MAP, ObCtxIds::SCHEMA_SERVICE)),
-      signature_map_(lib::ObMemAttr(ObModIds::OB_SCHEMA_OUTLINE_SQL_MAP, ObCtxIds::SCHEMA_SERVICE)),
-      sql_id_map_(lib::ObMemAttr(ObModIds::OB_SCHEMA_OUTLINE_SQL_MAP, ObCtxIds::SCHEMA_SERVICE))
+      outline_infos_(0, NULL, lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
+      outline_id_map_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
+      outline_name_map_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
+      signature_map_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
+      sql_id_map_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE))
 {
 }
 
@@ -153,7 +152,6 @@ int ObOutlineMgr::init()
   } else if (OB_FAIL(signature_map_.init())) {
   } else if (OB_FAIL(sql_id_map_.init())) {
   }
-
 
   return ret;
 }
@@ -174,7 +172,6 @@ void ObOutlineMgr::reset()
     sql_id_map_.clear();
   }
 }
-
 
 int ObOutlineMgr::assign(const ObOutlineMgr &other)
 {
@@ -266,7 +263,6 @@ int ObOutlineMgr::add_outlines(const ObIArray<ObSimpleOutlineSchema> &outline_sc
 
   return ret;
 }
-
 
 int ObOutlineMgr::add_outline(const ObSimpleOutlineSchema &outline_schema)
 {

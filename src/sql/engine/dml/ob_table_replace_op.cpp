@@ -143,7 +143,6 @@ int ObTableReplaceOp::inner_open()
     //do nothing
   } else if (OB_FAIL(replace_row_store_.init(UINT64_MAX,
                                              ObCtxIds::DEFAULT_CTX_ID,
-                                             "replace_row_store",
                                              false/*enable_dump*/))) {
   } else if (OB_FAIL(inner_open_with_das())) {
   } else {
@@ -180,8 +179,7 @@ OB_INLINE int ObTableReplaceOp::inner_open_with_das()
     // init update das_ref
     ObMemAttr mem_attr;
     
-    mem_attr.label_ = "SqlReplaceInto";
-    replace_rtctx_.das_ref_.set_expr_frame_info(expr_frame_info);
+replace_rtctx_.das_ref_.set_expr_frame_info(expr_frame_info);
     replace_rtctx_.das_ref_.set_mem_attr(mem_attr);
   }
   return ret;

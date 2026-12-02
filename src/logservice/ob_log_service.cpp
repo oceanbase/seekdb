@@ -154,7 +154,7 @@ int ObLogService::enable_replay(const LSN &lsn, const SCN &scn)
   } else {
     const int64_t threads = std::clamp<int64_t>(
         std::max<int64_t>(1, replay_thread_quota_) * share::server_cpu_count(), 1, REPLAY_TASK_QUEUE_SIZE);
-    auto *executor = OB_NEW(ReplayExecutor, "ReplaySrv", std::move(*runtime), *log_storage_, threads);
+    auto *executor = OB_NEW(ReplayExecutor, std::move(*runtime), *log_storage_, threads);
     if (OB_ISNULL(executor)) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else {
@@ -162,7 +162,7 @@ int ObLogService::enable_replay(const LSN &lsn, const SCN &scn)
         // Redo handlers may query replay progress from the moment they start.
         ObLockGuard<ObSpinLock> lock(replay_status_lock_);
         replay_service_ = std::shared_ptr<ReplayExecutor>(executor, [](ReplayExecutor *ptr) {
-          OB_DELETE(ReplayExecutor, "ReplaySrv", ptr);
+          OB_DELETE(ReplayExecutor, ptr);
         });
         replay_phase_ = ReplayPhase::Active;
       }

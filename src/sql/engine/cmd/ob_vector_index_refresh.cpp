@@ -106,7 +106,7 @@ int ObVectorIndexRefresher::get_table_row_count(const ObString &db_name,
     SMART_VAR(ObMySQLProxy::MySQLResult, res) {
       common::sqlclient::ObMySQLResult *result = nullptr;
       ObSqlString sql;
-      ObArenaAllocator allocator(common::ObMemAttr("VecIndexSQL"));
+      ObArenaAllocator allocator(ObMemAttr());
       ObString escaped_db_name;
       ObString escaped_table_name;
       if (OB_FAIL(ObSQLUtils::generate_new_name_with_escape_character(
@@ -187,7 +187,7 @@ int ObVectorIndexRefresher::get_vector_index_col_names(
       ret = OB_ERR_UNEXPECTED;
     }
   }
-  ObArenaAllocator allocator(common::ObMemAttr("VecIndexSQL"));
+  ObArenaAllocator allocator(ObMemAttr());
   for (int64_t i = 0; i < col_name_array.count() && OB_SUCC(ret); i++) {
     bool last_col = (i == (col_name_array.count() - 1));
     ObString &cur_col_name = col_name_array.at(i);
@@ -308,7 +308,7 @@ int ObVectorIndexRefresher::do_refresh() {
                timeout_ctx.set_trx_timeout_us(DDL_INNER_SQL_EXECUTE_TIMEOUT))) {
   } else if (OB_FAIL(timeout_ctx.set_timeout(DDL_INNER_SQL_EXECUTE_TIMEOUT))) {
   } else if (domain_table_schema->is_vec_delta_buffer_type()) {
-    ObArenaAllocator allocator(common::ObMemAttr("VecIndexSQL"));
+    ObArenaAllocator allocator(ObMemAttr());
     ObString escaped_db_name;
     ObString escaped_domain_table_name;
     ObString escaped_index_id_table_name;
@@ -473,7 +473,7 @@ int ObVectorIndexRefresher::do_rebuild() {
   // 1. get base_table row count ( if need )
   // 2. get domain_table row count (if need )
   // 3. get index_id_table row count (if need)
-  ObArenaAllocator allocator(common::ObMemAttr("RebuildVecIdx"));
+  ObArenaAllocator allocator(ObMemAttr());
   ObString idx_parameters;
   if (OB_FAIL(ret)) {
   } else if (OB_FAIL(schema_guard.get_table_schema( refresh_ctx_->base_tb_id_, base_table_schema))) {

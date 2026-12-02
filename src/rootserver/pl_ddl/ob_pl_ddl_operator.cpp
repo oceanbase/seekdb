@@ -41,7 +41,6 @@ ObPLDDLOperator::~ObPLDDLOperator()
 {
 }
 
-
 // functions for managing routine
 int ObPLDDLOperator::create_routine(share::schema::ObRoutineInfo &routine_info,
                                     common::ObMySQLTransaction &trans,
@@ -563,7 +562,7 @@ int ObPLDDLOperator::restore_trigger(const share::schema::ObTriggerInfo &trigger
   
   const ObDatabaseSchema *database_schema = NULL;
   ObSEArray<ObRecycleObject, 1> recycle_objects;
-  ObArenaAllocator allocator(ObModIds::OB_SCHEMA);
+  ObArenaAllocator allocator;
   ObString new_trigger_name;
   int64_t new_schema_version = OB_INVALID_VERSION;
   ObTriggerInfo new_trigger_info;
@@ -657,7 +656,7 @@ int ObPLDDLOperator::rebuild_trigger_on_rename(const share::schema::ObTriggerInf
 {
   int ret = OB_SUCCESS;
   ObSchemaService *schema_service = schema_service_.get_schema_service();
-  ObArenaAllocator allocator(ObModIds::OB_SCHEMA);
+  ObArenaAllocator allocator;
   ObTriggerInfo rebuilt_trigger(&allocator);
   int64_t new_schema_version = OB_INVALID_VERSION;
   OV (OB_NOT_NULL(schema_service));
@@ -810,7 +809,6 @@ int ObPLDDLOperator::build_recyclebin_restore_object_name(const SchemaType &obje
   }
   return ret;
 }
-
 
 } // namespace rootserver
 } // namespace oceanbase

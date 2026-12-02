@@ -47,7 +47,6 @@ using namespace blocksstable;
 namespace rootserver
 {
 
-
 ObDDLTaskKey::ObDDLTaskKey()
   : object_id_(OB_INVALID_ID), schema_version_(0)
 {
@@ -99,7 +98,6 @@ bool ObDDLTaskID::operator==(const ObDDLTaskID &other) const
 {
   return task_id_ == other.task_id_;
 }
-
 
 int ObDDLTaskID::assign(const ObDDLTaskID &other)
 {
@@ -239,7 +237,6 @@ int ObFTSDDLChildTaskInfo::deep_copy_from_other(
 
 OB_SERIALIZE_MEMBER(ObFTSDDLChildTaskInfo, index_name_, table_id_, task_id_);
 
-
 int ObVecIndexDDLChildTaskInfo::deep_copy_from_other(
     const ObVecIndexDDLChildTaskInfo &other,
     common::ObIAllocator &allocator)
@@ -248,7 +245,6 @@ int ObVecIndexDDLChildTaskInfo::deep_copy_from_other(
 }
 
 OB_SERIALIZE_MEMBER(ObVecIndexDDLChildTaskInfo, index_name_, table_id_);
-
 
 int ObDDLTask::cleanup()
 {
@@ -458,10 +454,10 @@ static int check_vec_drop_index_finish(const int64_t task_id,
   return ret;
 }
 
-int ObDDLTask::persist_task_message(const lib::ObLabel &label, common::ObISQLClient *proxy)
+int ObDDLTask::persist_task_message(common::ObISQLClient *proxy)
 {
   int ret = OB_SUCCESS;
-  common::ObArenaAllocator allocator(label);
+  common::ObArenaAllocator allocator;
   const int64_t serialize_param_size = get_serialize_param_size();
   char *buf = nullptr;
   int64_t pos = 0;
@@ -1361,7 +1357,7 @@ int check_trans_end(const ObArray<SendItem> &send_array,
   pending_tx_id.reset();
   if (OB_UNLIKELY(send_array.empty())) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(result_map.create(send_array.count(), "check_trans_map"))) {
+  } else if (OB_FAIL(result_map.create(send_array.count()))) {
   } else {
     // seekdb: all tablets are local, call handler directly in one batch.
     arg.tablets_.reuse();
@@ -1674,7 +1670,6 @@ int ObDDLWaitTransEndCtx::get_snapshot_check_list(
   }
   return ret;
 }
-
 
 /***************         ObDDLWaitColumnChecksumCtx        *************/
 
@@ -2005,7 +2000,6 @@ void ObDDLTaskRecord::reset()
   ddl_stmt_str_.reset();
 }
 
-
 /*****************          ObDDLTaskRecordOperator             ****************/
 int ObDDLTaskRecordOperator::update_task_status(
     common::ObISQLClient &proxy,
@@ -2137,7 +2131,6 @@ int ObDDLTaskRecordOperator::update_message(
   }
   return ret;
 }
-
 
 int ObDDLTaskRecordOperator::update_parent_task_message(
     const int64_t parent_task_id,
@@ -2462,7 +2455,7 @@ int ObDDLTaskRecordOperator::update_schedule_info(
     ObSqlString schedule_info_hex;
     ObSqlString sql_string;
     int64_t affected_rows = 0;
-    ObArenaAllocator arena(ObMemAttr("ddl_slice_idem"));
+    ObArenaAllocator arena(ObMemAttr());
     if (OB_ISNULL(buf = static_cast<char *>(arena.alloc(buf_len)))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else if (OB_FAIL(ddl_slice_info.serialize(buf, buf_len, pos))) {
@@ -2485,7 +2478,7 @@ int ObDDLTaskRecordOperator::get_or_insert_schedule_info(const int64_t task_id,
     bool &is_idempotent_mode)
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator arena(ObMemAttr("put_ddl_slice"));
+  ObArenaAllocator arena(ObMemAttr());
   ObDDLSliceInfo persistent_slice_info;
   ObMySQLTransaction trans;
   is_idempotent_mode = false;
@@ -2497,7 +2490,7 @@ int ObDDLTaskRecordOperator::get_or_insert_schedule_info(const int64_t task_id,
   }
   if (OB_SUCC(ret) && is_idempotent_mode) {
     // merge slice info from input params and the persistent one
-    ObArenaAllocator arena(ObMemAttr("ddl_sched_info"));
+    ObArenaAllocator arena(ObMemAttr());
     ObDDLSliceInfo copied_input_slice_info;
     ObDDLSliceInfo output_slice_info;
     ObDDLSliceInfo total_slice_info;
@@ -2711,7 +2704,7 @@ int ObDDLTaskRecordOperator::check_has_conflict_ddl(
         ret = OB_ERR_UNEXPECTED;
       } else {
         ObDDLTaskRecord task_record;
-        ObArenaAllocator allocator("DdlTaskRec");
+        ObArenaAllocator allocator;
         while (OB_SUCC(ret) && !has_conflict_ddl && OB_SUCC(result->next())) {
           allocator.reuse();
           if (OB_FAIL(fill_task_record(result, allocator, task_record))) {
@@ -2823,7 +2816,7 @@ int ObDDLTaskRecordOperator::check_has_index_task(
     ret = OB_INVALID_ARGUMENT;
   } else {
     if (ObVecIndexBuildTask::is_rebuild_dense_vec_index_task(index_schema)) {
-      ObArenaAllocator allocator(ObModIds::OB_SCHEMA);
+      ObArenaAllocator allocator;
       if (OB_FAIL(check_rebuild_index_task_exist(data_table_id, index_table_id, proxy, allocator, has_index_task))) {
       }
     }
@@ -3200,7 +3193,6 @@ int ObDDLTaskRecordOperator::select_for_update(
   }
   return ret;
 }
-
 
 int ObDDLTaskRecordOperator::kill_inner_sql(
     common::ObMySQLProxy &proxy, 

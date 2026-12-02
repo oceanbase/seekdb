@@ -46,7 +46,7 @@ int ObIncrementalStatEstimator::derive_split_gather_stats(ObExecContext &ctx,
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(THIS_WORKER.check_status())) {
   } else {
-    ObArenaAllocator allocator("IncrementStats", OB_MALLOC_NORMAL_BLOCK_SIZE);
+    ObArenaAllocator allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
     ObSEArray<ObOptTableStat *, 4> cur_table_stats;
     ObSEArray<ObOptColumnStat *, 4> cur_column_stats;
     ObSEArray<ObOptStat, 4> part_opt_stats;

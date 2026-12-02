@@ -213,7 +213,7 @@ int ObTabletAutoincSeqService::batch_get_tablet_autoinc_seq(
       ObTabletAutoincSeqCopyParam &param = params.at(i);
       const ObTabletID &src_tablet_id = param.src_tablet_id_;
       ObTabletHandle tablet_handle;
-      ObArenaAllocator allocator("BatchGetSeq");
+      ObArenaAllocator allocator;
       ObBucketHashRLockGuard lock_guard(bucket_lock_, src_tablet_id.hash());
       if (OB_UNLIKELY(!src_tablet_id.is_valid() || !param.dest_tablet_id_.is_valid())) {
         tmp_ret = OB_INVALID_ARGUMENT;
@@ -303,7 +303,7 @@ int ObTabletAutoincSeqService::batch_set_tablet_autoinc_seq_in_trans(
     mds::BufferCtx &ctx)
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator allocator(common::ObMemAttr("SetAutoSeq"));
+  ObArenaAllocator allocator(ObMemAttr());
   if (OB_UNLIKELY(params.empty())) {
     ret = OB_INVALID_ARGUMENT;
   }

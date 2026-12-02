@@ -745,7 +745,7 @@ int ObTabletBindingMdsHelper::register_mds_(
     ret = OB_ERR_UNEXPECTED;
   } else {
     const int64_t size = arg.get_serialize_size();
-    ObArenaAllocator allocator("TblBind");
+    ObArenaAllocator allocator;
     char *buf = nullptr;
     int64_t pos = 0;
     if (OB_ISNULL(buf = static_cast<char *>(allocator.alloc(size)))) {

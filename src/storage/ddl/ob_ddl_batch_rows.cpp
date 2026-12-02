@@ -28,7 +28,7 @@ using namespace share::schema;
 using namespace sql;
 
 ObDDLBatchRows::ObDDLBatchRows()
-  : allocator_("DDL_BatchRows"),
+  : allocator_(),
     vectors_(),
     max_batch_size_(0),
     row_flag_(),

@@ -107,7 +107,6 @@ public:
   bool ddl_need_retry_at_executor_;
 };
 
-
 struct ObDDLTaskInfo final
 {
 public:
@@ -541,7 +540,7 @@ public:
       task_type_(task_type), trace_id_(), sub_task_trace_id_(0), object_id_(0), schema_version_(0), dst_schema_version_(0),
       target_object_id_(0), task_status_(share::ObDDLTaskStatus::PREPARE), snapshot_version_(0), ret_code_(OB_SUCCESS), task_id_(0),
       parent_task_id_(0), task_version_(0), parallelism_(0),
-      allocator_(lib::ObLabel("DdlTask")), err_code_occurence_cnt_(0),
+      allocator_(), err_code_occurence_cnt_(0),
       longops_stat_(nullptr), gmt_create_(0), stat_info_(), delay_schedule_time_(0), next_schedule_ts_(0),
       execution_id_(-1), start_time_(0), data_format_version_(0), is_pre_split_(false), wait_trans_ctx_(), is_unique_index_(false),
       is_global_index_(false)
@@ -677,7 +676,7 @@ protected:
   int delete_task_record_and_stop_retry();
   void notify_parent_task_on_finish();
   int finish_index_cleanup();
-  int persist_task_message(const lib::ObLabel &label, common::ObISQLClient *proxy);
+  int persist_task_message(common::ObISQLClient *proxy);
   int wait_failed_vec_index_drop(const int64_t drop_index_task_id,
                                  bool &drop_index_task_submitted,
                                  bool &is_finish);
@@ -888,6 +887,5 @@ private:
 
 } // end namespace rootserver
 } // end namespace oceanbase
-
 
 #endif//OCEANBASE_ROOTSERVER_OB_DDL_TASK_H_

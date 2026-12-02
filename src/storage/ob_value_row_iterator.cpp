@@ -33,7 +33,7 @@ namespace storage
 ObValueRowIterator::ObValueRowIterator()
     : ObDatumRowIterator(),
       is_inited_(false),
-      allocator_("ObValueRowAlloc"),
+      allocator_(),
       rows_(),
       cur_idx_(0)
 {
@@ -146,7 +146,7 @@ ObRowGetter::ObRowGetter(ObIAllocator &allocator, ObTablet &tablet)
     allocator_(allocator),
     cached_iter_node_(nullptr)
 {
-  output_projector_.set_attr(ObMemAttr("RowGetter"));
+  output_projector_.set_attr(ObMemAttr());
 }
 
 ObRowGetter::~ObRowGetter()

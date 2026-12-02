@@ -71,7 +71,7 @@ ObBaseLeakChecker<Key, Value>::~ObBaseLeakChecker()
 template<typename Key, typename Value>
 int ObBaseLeakChecker<Key, Value>::init()
 {
-  ObMemAttr attr("leakChecker", ObCtxIds::DEFAULT_CTX_ID);
+  ObMemAttr attr(ObCtxIds::DEFAULT_CTX_ID);
   int ret = checker_info_.init(attr);
   if (OB_FAIL(ret)) {
   } else {

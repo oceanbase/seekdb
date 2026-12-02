@@ -286,7 +286,6 @@ int ObCreatePackageResolver::resolve_invoke_accessible(rust::Slice<const peg::No
   return ret;
 }
 
-
 int ObCreatePackageResolver::resolve_functions_spec(const ObPackageInfo &package_info,
                                                     ObIArray<ObRoutineInfo> &routine_list,
                                                     const ObPLRoutineTable &routine_table,
@@ -447,8 +446,7 @@ int ObCreatePackageBodyResolver::resolve(const peg::Node &parse_tree)
 
     lib::ContextParam param;
     lib::MemoryContext memory_context;
-    OX (param.set_mem_attr(ObModIds::OB_PL_TEMP,
-                           ObCtxIds::DEFAULT_CTX_ID)
+    OX (param.set_mem_attr(ObCtxIds::DEFAULT_CTX_ID)
         .set_properties(lib::USE_TL_PAGE_OPTIONAL)
         .set_page_size(OB_MALLOC_MIDDLE_BLOCK_SIZE));
     CK (OB_NOT_NULL(CURRENT_CONTEXT));
@@ -538,7 +536,6 @@ int ObCreatePackageBodyResolver::resolve(const peg::Node &parse_tree)
                 OZ (routine_infos.push_back(&routine_spec_infos.at(i)));
               }
             }
-
 
             OZ (update_routine_route_sql(*allocator_, *session_info_, routine_list,
                                          spec_routine_table, body_routine_table, routine_infos));

@@ -1064,7 +1064,6 @@ int ObRawExprUtils::rebuild_expr_params(ObUDFInfo &udf_info,
   return ret;
 }
 
-
 int ObRawExprUtils::function_alias(ObRawExprFactory &expr_factory, ObSysFunRawExpr *&expr)
 {
   int ret = OB_SUCCESS;
@@ -1549,7 +1548,6 @@ int ObRawExprUtils::build_generated_column_expr(ObRawExprFactory &expr_factory,
   return ret;
 }
 
-
 int ObRawExprUtils::build_raw_expr(ObRawExprFactory &expr_factory,
                                    const ObSQLSessionInfo &session_info,
                                    const peg::Node &node,
@@ -1668,7 +1666,7 @@ int ObRawExprUtils::check_generated_column_expr_str(const common::ObString &expr
                                                     const ObTableSchema &table_schema)
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator allocator(ObModIds::OB_SQL_EXPR);
+  ObArenaAllocator allocator;
   ObRawExprFactory expr_factory(allocator);
   ObRawExpr *expr = NULL;
   ObArray<ObQualifiedName> columns;
@@ -1724,7 +1722,6 @@ int ObRawExprUtils::build_pad_expr_recursively(ObRawExprFactory &expr_factory,
   }
   return ret;
 }
-
 
 // compare two raw expressions
 bool ObRawExprUtils::is_same_raw_expr(const ObRawExpr *src, const ObRawExpr *dst)
@@ -1860,7 +1857,6 @@ int ObRawExprUtils::replace_ref_column(ObRawExpr *&raw_expr,
   }
   return ret;
 }
-
 
 int ObRawExprUtils::replace_ref_column(ObIArray<ObRawExpr *>&exprs, ObRawExpr *from, ObRawExpr *to,
                                        const ObIArray<ObRawExpr*> *except_exprs)
@@ -2291,7 +2287,6 @@ int ObRawExprUtils::extract_column_exprs(const ObIArray<ObRawExpr*> &exprs,
   return ret;
 }
 
-
 int ObRawExprUtils::extract_column_ids(const ObIArray<ObRawExpr*> &exprs,
                                        common::ObIArray<uint64_t> &column_ids)
 {
@@ -2345,7 +2340,6 @@ int ObRawExprUtils::extract_table_ids(const ObRawExpr *raw_expr, common::ObIArra
   }
   return ret;
 }
-
 
 int ObRawExprUtils::try_add_cast_expr_above(ObRawExprFactory *expr_factory,
                                             const ObSQLSessionInfo *session,
@@ -3456,7 +3450,6 @@ int ObRawExprUtils::build_const_uint_expr(ObRawExprFactory &expr_factory, ObObjT
   return ret;
 }
 
-
 int ObRawExprUtils::build_const_double_expr(ObRawExprFactory &expr_factory, ObObjType type, double value, ObConstRawExpr *&expr)
 {
   int ret = OB_SUCCESS;
@@ -3801,7 +3794,6 @@ int ObRawExprUtils::build_nvl_expr(ObRawExprFactory &expr_factory, const ColumnI
   }
   return ret;
 }
-
 
 int ObRawExprUtils::build_lnnvl_expr(ObRawExprFactory &expr_factory,
                                      ObRawExpr *param_expr,
@@ -4461,7 +4453,6 @@ bool ObRawExprUtils::is_same_column_ref(const ObRawExpr *column_ref1, const ObRa
   return bret;
 }
 
-
 ObCollationLevel ObRawExprUtils::get_column_collation_level(const common::ObObjType &type)
 {
   if (ob_is_string_type(type)
@@ -4610,7 +4601,6 @@ int ObRawExprUtils::is_expr_comparable(const ObRawExpr *expr, bool &can_be)
   return ret;
 }
 
-
 uint32_t ObRawExprUtils::calc_column_result_flag(const ObColumnSchemaV2 &column_schema)
 {
   uint32_t flag = 0;
@@ -4643,7 +4633,6 @@ uint32_t ObRawExprUtils::calc_column_result_flag(const ObColumnSchemaV2 &column_
   }
   return flag;
 }
-
 
 int ObRawExprUtils::need_wrap_to_string(const ObRawExprResType &src_res_type,
                                         ObObjType calc_type,
@@ -4819,7 +4808,6 @@ int ObRawExprUtils::find_alias_expr(ObRawExpr *expr, ObAliasRefRawExpr *&alias_e
   }
   return ret;
 }
-
 
 int ObRawExprUtils::find_flag_rec(const ObRawExpr *expr, ObExprInfoFlag flag, bool &is_found)
 {
@@ -5908,7 +5896,6 @@ int ObRawExprUtils::build_common_aggr_expr(ObRawExprFactory &expr_factory,
   return ret;
 }
 // Specifically used in limit_expr/offset_expr, used to construct case when limit_expr < 0 then 0 else limit_expr end
-
 
 int ObRawExprUtils::build_or_exprs(ObRawExprFactory &expr_factory,
                                   const ObIArray<ObRawExpr*> &exprs,

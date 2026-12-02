@@ -151,7 +151,7 @@ int ObPLDDLService::create_routine(ObRoutineInfo &routine_info,
     } else if (replace) {
     } else {
       const ObSysVarSchema *sys_var = NULL;
-      ObMalloc alloc(ObModIds::OB_TEMP_VARIABLES);
+      ObMalloc alloc;
       ObObj val;
       if (OB_FAIL(schema_guard.get_system_variable(SYS_VAR_AUTOMATIC_SP_PRIVILEGES, sys_var))) {
       } else if (OB_ISNULL(sys_var)) {
@@ -384,7 +384,7 @@ int ObPLDDLService::drop_routine(const ObRoutineInfo &routine_info,
     } else if (OB_FAIL(pl_operator.drop_routine(routine_info, trans, error_info, ddl_stmt_str))) {
     } else {
       const ObSysVarSchema *sys_var = NULL;
-      ObMalloc alloc(ObModIds::OB_TEMP_VARIABLES);
+      ObMalloc alloc;
       ObObj val;
       if (OB_FAIL(schema_guard.get_system_variable(SYS_VAR_AUTOMATIC_SP_PRIVILEGES, sys_var))) {
       } else if (OB_ISNULL(sys_var)) {

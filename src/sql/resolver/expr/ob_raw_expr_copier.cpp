@@ -188,7 +188,7 @@ int ObRawExprCopier::add_expr(const ObRawExpr *from,
   if (OB_ISNULL(from) || OB_ISNULL(to)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_UNLIKELY(!copied_exprs_.created())) {
-    if (OB_FAIL(copied_exprs_.create(64, ObModIds::OB_SQL_COMPILE))) {
+    if (OB_FAIL(copied_exprs_.create(64))) {
     } else if (OB_FAIL(new_exprs_.create(64))) {
     }
   }

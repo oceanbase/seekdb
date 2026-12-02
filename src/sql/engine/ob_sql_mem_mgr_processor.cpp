@@ -27,7 +27,7 @@ using namespace omt;
 namespace sql {
 
 int ObSqlMemMgrProcessor::init_work_area_context(
-    lib::MemoryContext &context, const lib::ObLabel &label)
+    lib::MemoryContext &context)
 {
   int ret = OB_SUCCESS;
   if (nullptr == context) {

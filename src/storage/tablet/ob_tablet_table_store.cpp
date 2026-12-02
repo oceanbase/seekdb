@@ -1168,7 +1168,7 @@ OB_INLINE int ObTabletTableStore::check_major_sstable_empty(const share::SCN &dd
 OB_INLINE int ObTabletTableStore::check_ddl_complete(const ObTablet &tablet, bool &is_empty) const
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator arena(ObMemAttr("DdlCom_Sto"));
+  ObArenaAllocator arena(ObMemAttr());
   ObTabletDDLCompleteMdsUserData data;
   if (OB_FAIL(tablet.get_ddl_complete(share::SCN::max_scn(), arena, data))) {
     if (OB_EMPTY_RESULT == ret) {

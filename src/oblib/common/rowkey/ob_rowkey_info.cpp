@@ -101,12 +101,12 @@ bool ObRowkeyColumn::operator==(const ObRowkeyColumn &other) const
 }
 
 ObRowkeyInfo::ObRowkeyInfo()
-    : columns_(NULL), size_(0), capacity_(0), arena_(ObModIds::OB_SCHEMA_ROW_KEY), allocator_(&arena_)
+    : columns_(NULL), size_(0), capacity_(0), arena_(), allocator_(&arena_)
 {
 }
 
 ObRowkeyInfo::ObRowkeyInfo(ObIAllocator *allocator)
-    : columns_(NULL), size_(0), capacity_(0), arena_(ObModIds::OB_SCHEMA_ROW_KEY), allocator_(allocator)
+    : columns_(NULL), size_(0), capacity_(0), arena_(), allocator_(allocator)
 {
 }
 
@@ -163,7 +163,6 @@ int ObRowkeyInfo::get_column_id(const int64_t index, uint64_t &column_id) const
   }
   return ret;
 }
-
 
 int ObRowkeyInfo::get_index(const uint64_t column_id, int64_t &index, ObRowkeyColumn &column) const
 {
@@ -311,12 +310,10 @@ int ObRowkeyInfo::reserve(const int64_t capacity)
   return ret;
 }
 
-
 bool ObRowkeyInfo::is_valid() const
 {
   return NULL != columns_ && size_ > 0 && size_ <= capacity_;
 }
-
 
 int64_t ObRowkeyInfo::get_convert_size() const
 {
@@ -419,7 +416,6 @@ int ObRowkeyInfo::get_column_ids(ObIArray<uint64_t> &column_ids) const
   }
   return ret;
 }
-
 
 int ObRowkeyInfo::get_spatial_col_id_by_type(uint64_t &column_id, ObObjType type) const
 {

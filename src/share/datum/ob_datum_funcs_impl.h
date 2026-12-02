@@ -279,7 +279,6 @@ struct ObNullSafeDecintCmp
   }
 };
 
-
 OB_INLINE uint64_t datum_varchar_hash(const ObDatum &datum,
                                              const ObCollationType cs_type,
                                              const bool calc_end_space,
@@ -336,7 +335,7 @@ OB_INLINE int datum_lob_locator_hash(const ObDatum &datum,
     res = seed;
   } else {
     ObString inrow_data = datum.get_string();
-    common::ObArenaAllocator allocator(ObModIds::OB_LOB_READER, OB_MALLOC_NORMAL_BLOCK_SIZE);
+    common::ObArenaAllocator allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
     // all lob tc can use longtext type for lob iter
     if (OB_FAIL(datum_lob_locator_get_string(
             datum, allocator, inrow_data, access_ctx))) {
@@ -736,7 +735,7 @@ struct DatumStrHashCalculator<CS_TYPE_UTF8MB4_BIN, calc_end_space, T, true /* is
   {
     int ret = OB_SUCCESS;
     ObString inrow_data = datum.get_string();
-    common::ObArenaAllocator allocator(ObModIds::OB_LOB_READER, OB_MALLOC_NORMAL_BLOCK_SIZE);
+    common::ObArenaAllocator allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
     // all lob tc can use longtext type for lob iter
     if (OB_FAIL(datum_lob_locator_get_string(
             datum, allocator, inrow_data, access_ctx))) {
@@ -902,7 +901,6 @@ struct InitBasicFuncArray
   }
 };
 
-
 // init helpers
 template<ObCollationType col>
 struct CollationDefined
@@ -1039,7 +1037,6 @@ struct InitStrCmpArray<IDX, true>
   }
 };
 
-
 template<int IDX>
 using str_cmp_initer = InitStrCmpArray<IDX, CollationDefined<static_cast<ObCollationType>(IDX)>::value_>;
 
@@ -1055,7 +1052,7 @@ struct DatumJsonHashCalculator : public DefHashMethod<T>
     int ret = OB_SUCCESS;
     common::ObString j_bin_str;
     res = 0;
-    common::ObArenaAllocator allocator(ObModIds::OB_LOB_READER, OB_MALLOC_NORMAL_BLOCK_SIZE);
+    common::ObArenaAllocator allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
     ObTextStringIter str_iter(ObJsonType, CS_TYPE_BINARY, datum.get_string(), HAS_LOB_HEADER);
     const ObLobReadOptions *options =
         OB_ISNULL(access_ctx) ? nullptr : access_ctx->lob_read_options_;
@@ -1217,7 +1214,6 @@ struct InitGeoCmpArray
     funcs[1][1] = Def::defined_ ? &Cmp<1, 1>::cmp : NULL;
   }
 };
-
 
 template <typename T>
 OB_INLINE int calc_fixed_double_hash(const ObDatum &datum,

@@ -252,7 +252,7 @@ int ObRuntimeDDLService::init_system_variables(
   const int64_t params_capacity = share::ObSysVarMeta::ALL_SYS_VARS_COUNT;
   int64_t var_amount = ObSysVariables::get_amount();
 
-  ObMalloc alloc(ObModIds::OB_TEMP_VARIABLES);
+  ObMalloc alloc;
   ObPtrGuard<ObSysParam, share::ObSysVarMeta::ALL_SYS_VARS_COUNT> sys_params_guard(alloc);
   sys_variable_schema.reset();
 

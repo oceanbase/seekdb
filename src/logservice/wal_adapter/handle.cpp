@@ -178,7 +178,7 @@ int Handle::register_file_size_cb(FsyncCallback *fs_cb)
     ret = OB_NOT_SUPPORTED;
     WAL_LOG(WARN, "Handle has register_file_size_cb, not support regist repeatedly", K(ret), K(fs_cb_), K(fs_cb));
   } else {
-    FsyncCallbackNode *fs_cb_node = SERVER_NEW(FsyncCallbackNode, "WalFsyncCb", fs_cb);
+    FsyncCallbackNode *fs_cb_node = SERVER_NEW(FsyncCallbackNode, fs_cb);
     if (NULL == fs_cb_node) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else if (OB_FAIL(wal_handle_impl_->register_file_size_cb(fs_cb_node))) {
@@ -186,7 +186,7 @@ int Handle::register_file_size_cb(FsyncCallback *fs_cb)
       fs_cb_ = fs_cb_node;
     }
     if (OB_FAIL(ret)) {
-      SERVER_DELETE(FsyncCallbackNode, "WalFsyncCb", fs_cb_);
+      SERVER_DELETE(FsyncCallbackNode, fs_cb_);
       fs_cb_ = NULL;
     }
   }
@@ -200,7 +200,7 @@ int Handle::unregister_file_size_cb()
   if (NULL == fs_cb_) {
   } else if (OB_FAIL(wal_handle_impl_->unregister_file_size_cb(fs_cb_))) {
   } else {
-      SERVER_DELETE(FsyncCallbackNode, "WalFsyncCb", fs_cb_);
+      SERVER_DELETE(FsyncCallbackNode, fs_cb_);
     fs_cb_ = NULL;
   }
   return ret;

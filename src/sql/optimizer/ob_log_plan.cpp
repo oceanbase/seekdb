@@ -3848,7 +3848,6 @@ int ObLogPlan::prepare_three_stage_info(const ObIArray<ObRawExpr *> &group_by_ex
                        helper.aggr_code_expr_))) {
   }
 
-
   for (int64_t i = 0; OB_SUCC(ret) && i < aggr_items.count(); ++i) {
     ObAggFunRawExpr *aggr = aggr_items.at(i);
     if (OB_ISNULL(aggr) || OB_UNLIKELY(!aggr->is_param_distinct())) {
@@ -7654,7 +7653,6 @@ int ObLogPlan::compute_subplan_filter_random_shuffle_info(ObLogicalOperator* top
   return ret;
 }
 
-
 int ObLogPlan::check_if_all_match_all(const ObIArray<ObLogicalOperator*> &ops,
                                       bool &is_all_match_all)
 {
@@ -8055,7 +8053,6 @@ int ObLogPlan::candi_allocate_filter(const ObIArray<ObRawExpr*> &filter_exprs)
   return ret;
 }
 
-
 int ObLogPlan::plan_tree_traverse(const TraverseOp &operation, void *ctx)
 {
   int ret = OB_SUCCESS;
@@ -8111,7 +8108,7 @@ int ObLogPlan::plan_tree_traverse(const TraverseOp &operation, void *ctx)
       }
       case ALLOC_EXPR: {
         if (OB_FAIL(set_use_batch_for_table_scan(get_plan_root(), true, false))) {
-        } else if (OB_FAIL(alloc_expr_ctx.flattern_expr_map_.create(128, "ExprAlloc"))) {
+        } else if (OB_FAIL(alloc_expr_ctx.flattern_expr_map_.create(128))) {
         } else {
           ctx = &alloc_expr_ctx;
         }
@@ -8391,7 +8388,6 @@ int ObLogPlan::extract_onetime_exprs(ObRawExpr *expr,
   }
   return ret;
 }
-
 
 int ObLogPlan::update_plans_interesting_order_info(ObIArray<CandidatePlan> &candidate_plans,
                                                    const int64_t check_scope)
@@ -10225,7 +10221,7 @@ int ObLogPlan::calc_and_set_exec_pwj_map(TableAccessConstraintContext &access_co
     const int64_t tbl_count = access_constraint.base_table_constraints_.count();
     SMART_VAR(ObStrictPwjComparer, strict_pwj_comparer) {
       PWJTabletIdMap pwj_map;
-      if (OB_FAIL(pwj_map.create(8, ObModIds::OB_PLAN_EXECUTE))) {
+      if (OB_FAIL(pwj_map.create(8))) {
       }
       for (int64_t i = 0; OB_SUCC(ret) && i < strict_cons.count(); ++i) {
         const ObPwjConstraint *pwj_cons = strict_cons.at(i);
@@ -10488,7 +10484,6 @@ const ColumnItem *ObLogPlan::get_column_item_by_id(uint64_t table_id, uint64_t c
   }
   return column_item;
 }
-
 
 int ObLogPlan::get_column_exprs(uint64_t table_id, ObIArray<ObColumnRefRawExpr*> &column_exprs) const
 {

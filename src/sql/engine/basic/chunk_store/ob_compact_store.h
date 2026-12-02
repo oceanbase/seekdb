@@ -45,7 +45,6 @@ public:
   void rescan();
   int init(const int64_t mem_limit,
            const int64_t mem_ctx_id = common::ObCtxIds::DEFAULT_CTX_ID,
-           const char *label = common::ObModIds::OB_SQL_ROW_STORE,
            const bool enable_dump = true,
            const uint32_t row_extra_size = 0,
            const bool enable_trunc = true,

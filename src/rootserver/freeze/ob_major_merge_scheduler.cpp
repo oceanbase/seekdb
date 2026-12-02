@@ -85,7 +85,7 @@ int ObMajorMergeScheduler::init(
   if (IS_INIT) {
     ret = OB_INIT_TWICE;
   } else {
-    if (OB_ISNULL(buf = common::ob_malloc(sizeof(ObMajorMergeProgressChecker), ObMemAttr("mrg_prog_cker")))) {
+    if (OB_ISNULL(buf = common::ob_malloc(sizeof(ObMajorMergeProgressChecker), ObMemAttr()))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else {
       progress_checker_ = new(buf) ObMajorMergeProgressChecker(stop_);

@@ -113,7 +113,7 @@ int ObInfoSchemaSessionStatusTable::inner_get_next_row(ObNewRow *&row)
     SERVER_LOG(WARN, "allocator is NULL or gloabl_ctx_ or cur_session_ is NULL", K(ret),
                KP(allocator_), KP(global_ctx_), KP(cur_session_));
   } else {
-    ret = read_status_row(row, ObModIds::OB_HASH_BUCKET_SESSION_STATUS_MAP);
+    ret = read_status_row(row);
   }
   return ret;
 }

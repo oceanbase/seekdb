@@ -54,7 +54,7 @@ ObOptimizerStatsGatheringOp::ObOptimizerStatsGatheringOp(ObExecContext &exec_ctx
     osg_col_stats_map_(),
     part_map_(),
     piece_msg_(),
-    arena_("ObOptStatGather")
+    arena_()
 {
 }
 
@@ -113,12 +113,8 @@ int ObOptimizerStatsGatheringOp::inner_open()
     
     sample_helper_.init(MY_SPEC.online_sample_rate_);
     int64_t map_size = MY_SPEC.column_ids_.count();
-    if (OB_FAIL(table_stats_map_.create(map_size,
-        "TabStatBucket",
-        "TabStatNode"))) {
-    } else if (OB_FAIL(osg_col_stats_map_.create(map_size,
-        "ColStatBucket",
-        "ColStatNode"))) {
+    if (OB_FAIL(table_stats_map_.create(map_size))) {
+    } else if (OB_FAIL(osg_col_stats_map_.create(map_size))) {
     }
     LOG_TRACE("succeed to open optimizer_stats_gathering op",
               K(ret), K(map_size), K(MY_SPEC.column_ids_.count()), K(MY_SPEC.table_id_));
@@ -481,8 +477,7 @@ int ObOptimizerStatsGatheringOp::get_col_stat_map(ColStatIndMap &col_stat_map)
     ret = OB_ERR_UNEXPECTED;
     LOG_WARN("has been created");
   } else if (OB_FAIL(col_stat_map.create(osg_col_stats_map_.size() == 0 ?
-                                         1 : osg_col_stats_map_.size(),
-                                         "ColStatMap"))) {
+                                         1 : osg_col_stats_map_.size()))) {
   } else {
     FOREACH_X(it, osg_col_stats_map_, OB_SUCC(ret)) {
       ObOptOSGColumnStat *osg_col_stat = NULL;

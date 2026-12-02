@@ -156,7 +156,7 @@ int create_das_text_retrieval_engine(
 
 ObDASTRMergeIter::ObDASTRMergeIter()
   : ObDASIter(ObDASIterType::DAS_ITER_TEXT_RETRIEVAL_MERGE),
-    engine_allocator_(lib::ObMemAttr("DASRetrieval"), OB_MALLOC_NORMAL_BLOCK_SIZE),
+    engine_allocator_(ObMemAttr(), OB_MALLOC_NORMAL_BLOCK_SIZE),
     engine_(nullptr),
     is_inited_(false)
 {}
@@ -312,7 +312,7 @@ int ObDASTRMergeIter::build_query_tokens(
     storage::ObFTParseHelper analyzer;
     storage::ObFTWordMap terms;
     if (OB_FAIL(analyzer.init(&allocator, parser_config.name_, parser_config.properties_))) {
-    } else if (OB_FAIL(terms.create(MAX(text.length() / 10, 2), ObMemAttr("FTWordMap")))) {
+    } else if (OB_FAIL(terms.create(MAX(text.length() / 10, 2), ObMemAttr()))) {
     } else if (OB_FAIL(analyzer.segment(search->obj_meta_, text.ptr(), text.length(), length, terms))) {
     } else {
       for (auto it = terms.begin(); OB_SUCC(ret) && it != terms.end(); ++it) {

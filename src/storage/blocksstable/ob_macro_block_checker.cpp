@@ -105,7 +105,7 @@ int ObSSTableMacroBlockChecker::check_sstable_macro_block(
     const ObMacroBlockCommonHeader &common_header)
 {
   int ret = OB_SUCCESS;
-  compaction::ObLocalArena iter_allocator_temp("MaBlkChecker");
+  compaction::ObLocalArena iter_allocator_temp;
   ObMacroBlockRowBareIterator macro_iter(iter_allocator_temp);
   if (OB_FAIL(macro_iter.open(macro_block_buf, macro_block_buf_size))) {
   } else {
@@ -200,7 +200,7 @@ int ObSSTableMacroBlockChecker::check_logical_checksum(
     const int64_t buf_size)
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator allocator(ObModIds::OB_MACRO_BLOCK_CHECKER);
+  ObArenaAllocator allocator;
   ObSSTableMacroBlockHeader sstable_header;
   ObMicroBlockBareIterator micro_iter;
   const int64_t *column_checksum_in_header = nullptr;

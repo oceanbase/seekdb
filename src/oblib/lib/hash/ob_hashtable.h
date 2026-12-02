@@ -795,7 +795,7 @@ private:
   DISALLOW_COPY_AND_ASSIGN(ObHashTable);
 
 public:
-  ObHashTable() : default_bucket_allocer_(ObModIds::OB_HASH_BUCKET),
+  ObHashTable() : default_bucket_allocer_(),
                   allocer_(NULL),
                   bucket_allocer_(&default_bucket_allocer_),
                   bucket_num_(0),
@@ -1164,7 +1164,6 @@ public:
     }
     return ret;
   }
-
 
   int get_refactored(const _key_type &key,
           const _value_type *&value,

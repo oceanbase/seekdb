@@ -303,14 +303,10 @@ int ObSubSchemaCtx::init()
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_ISNULL(storage = OB_NEWx(Storage, &allocator_))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (OB_FAIL(storage->subschema_reverse_map_.create(SUBSCHEMA_BUCKET_NUM,
-                                                           "SubSchemaRev",
-                                                           "SubSchemaRev"))) {
-  } else if (OB_FAIL(storage->enum_set_meta_reverse_map_.create(SUBSCHEMA_BUCKET_NUM,
-                                                               "SubSchemaRev",
-                                                               "SubSchemaRev"))) {
+  } else if (OB_FAIL(storage->subschema_reverse_map_.create(SUBSCHEMA_BUCKET_NUM))) {
+  } else if (OB_FAIL(storage->enum_set_meta_reverse_map_.create(SUBSCHEMA_BUCKET_NUM))) {
   } else {
-    storage->subschema_array_.set_attr(ObMemAttr("SubSchemaHash"));
+    storage->subschema_array_.set_attr(ObMemAttr());
     used_subschema_id_ = MAX_NON_RESERVED_SUBSCHEMA_ID;
     storage_ = storage;
   }

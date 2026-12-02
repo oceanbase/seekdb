@@ -42,7 +42,7 @@ public:
     ObScheduleTabletCnt *schedule_tablet_cnt,
     const ObAdaptiveMergePolicy::AdaptiveMergeReason merge_reason = ObAdaptiveMergePolicy::NONE,
     const int64_t least_medium_snapshot = 0)
-    : allocator_("MediumSchedule"),
+    : allocator_(),
       ls_(ls),
       tablet_handle_(tablet_handle),
       weak_read_ts_(weak_read_ts.get_val_for_tx()),

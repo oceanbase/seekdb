@@ -230,7 +230,7 @@ int ObSetConfigResolver::resolve(const peg::Node &statement)
               && OB_SUCCESS != session_info_->get_collation_connection(collation)) {
             collation = ObCharset::get_default_collation(ObCharset::get_default_charset());
           }
-          ObArenaAllocator allocator(ObModIds::OB_SQL_COMPILE);
+          ObArenaAllocator allocator;
           ObCastCtx cast_ctx(&allocator, nullptr, 0, CM_NONE, collation, nullptr);
           ObString text;
           if (OB_SUCC(ret)) { EXPR_GET_VARCHAR_V2(value, text); }

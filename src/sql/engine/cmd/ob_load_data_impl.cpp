@@ -53,8 +53,6 @@ const char *log_file_column_names = "\nBatchId\tLineNum\tType\tErrCode\tErrMsg\t
 const char *log_file_row_fmt = "%" PRId64 "\t%" PRId64 "\t%s\t%d\t%.*s\t\n";
 static const int64_t WAIT_INTERVAL_US = 1 * 1000 * 1000;  //1s
 
-
-
 int ObLoadDataBase::make_parameterize_stmt(ObExecContext &ctx,
                                            ObSqlString &insertsql,
                                            ParamStore &param_store,
@@ -309,7 +307,6 @@ int ObInsertValueGenerator::gen_insert_values(ObIArray<ObString> &insert_values,
   }
   return ret;
 }
-
 
 int ObInsertValueGenerator::set_params(ObString &insert_header, ObCollationType cs_type, int64_t sql_mode)
 {
@@ -597,11 +594,8 @@ int ObLoadDataSPImpl::gen_load_table_column_desc(ObExecContext &ctx,
     }
   }
 
-
   return ret;
 }
-
-
 
 void ObCSVFormats::init(const ObDataInFileStruct &file_formats)
 {
@@ -630,7 +624,7 @@ void ObCSVFormats::init(const ObDataInFileStruct &file_formats)
 ObShuffleTaskHandle::ObShuffleTaskHandle(ObExecContext &main_exec_ctx,
                                          ObDataFragMgr &main_datafrag_mgr,
                                          ObBitSet<> &main_string_values)
-  : allocator(ObMemAttr(ObModIds::OB_SQL_LOAD_DATA)),
+  : allocator(ObMemAttr()),
     exec_ctx(main_exec_ctx),
     data_buffer(NULL),
     escape_buffer(NULL),
@@ -638,7 +632,7 @@ ObShuffleTaskHandle::ObShuffleTaskHandle(ObExecContext &main_exec_ctx,
     datafrag_mgr(main_datafrag_mgr),
     string_values(main_string_values)
 {
-  attr = ObMemAttr(ObModIds::OB_SQL_LOAD_DATA);
+  attr = ObMemAttr();
 }
 
 ObShuffleTaskHandle::~ObShuffleTaskHandle()
@@ -656,7 +650,7 @@ int ObShuffleTaskHandle::expand_buf(const int64_t max_size, const int64_t to_buf
     ret = OB_SIZE_OVERFLOW;
   } else {
     char *buf = NULL;
-    if (OB_ISNULL(buf = static_cast<char*>(ob_malloc(new_size * 2, attr)))) {
+    if (OB_ISNULL(buf = static_cast<char*>(ob_malloc(new_size * 2)))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else {
       if (OB_NOT_NULL(data_buffer)) {
@@ -681,7 +675,7 @@ int ObLoadDataSPImpl::exec_shuffle(int64_t task_id, ObShuffleTaskHandle *handle)
   ObArrayHashMap<ObTabletID, ObDataFrag *> part_buf_mgr;
   ObSEArray<ObString, 32> insert_values;
   int64_t parsed_line_num = 0;
-  ObStringBuf str_buf("LoadDataStrBuf", OB_MALLOC_MIDDLE_BLOCK_SIZE);
+  ObStringBuf str_buf(OB_MALLOC_MIDDLE_BLOCK_SIZE);
   // To call part_buf_mgr.for_each, an anonymous function is used, & references the external frag_mgr
   auto save_frag = [&] (ObTabletID tablet_id, ObDataFrag *frag) -> bool
   {
@@ -714,12 +708,12 @@ int ObLoadDataSPImpl::exec_shuffle(int64_t task_id, ObShuffleTaskHandle *handle)
       || OB_ISNULL(handle->exec_ctx.get_sql_ctx())) {
     ret = OB_INVALID_ARGUMENT;
 //  } else if (FALSE_IT(handle->exec_ctx.get_allocator().reuse())) {
-  } else if (OB_FAIL(part_buf_mgr.init(ObMemAttr(ObModIds::OB_SQL_LOAD_DATA),
+  } else if (OB_FAIL(part_buf_mgr.init(ObMemAttr(),
                                        handle->datafrag_mgr.get_total_part_cnt()))) {
   } else if (OB_FAIL(insert_values.prepare_allocate(
                        handle->generator.get_insert_exprs().count()))) {
   } else if (OB_ISNULL(expr_buf = ob_malloc(handle->data_buffer->get_buffer_size() + sizeof(ObLoadFileBuffer),
-                                            ObMemAttr(ObModIds::OB_SQL_LOAD_DATA)))) {
+                                            ObMemAttr()))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else {
     handle->err_records.reuse();
@@ -870,7 +864,7 @@ int ObLoadDataSPImpl::exec_insert(ObInsertTask &task)
 {
   int ret = OB_SUCCESS;
   int64_t sql_buff_len_init = OB_MALLOC_BIG_BLOCK_SIZE; //2M
-  ObMemAttr attr(ObModIds::OB_SQL_LOAD_DATA);
+  ObMemAttr attr;
   ObSqlString sql_str;
   ObSEArray<ObString, 1> single_row_values;
   sql_str.set_attr(attr);
@@ -942,7 +936,6 @@ int ObLoadDataSPImpl::exec_insert(ObInsertTask &task)
                                                      affected_rows,
                                                      &param))) {
   }
-
 
   return ret;
 }
@@ -1489,7 +1482,6 @@ int ObPartDataFragMgr::next_insert_task(int64_t batch_row_count, ObInsertTask &t
 
   task.row_count_ = batch_row_count;
 
-
   return ret;
 }
 
@@ -1510,7 +1502,6 @@ int ObDataFragMgr::free_unused_datafrag()
 
   return ret;
 }
-
 
 int ObDataFragMgr::clear_all_datafrag()
 {
@@ -1571,7 +1562,6 @@ int ObDataFragMgr::init(ObExecContext &ctx, uint64_t table_id)
 
   if (OB_SUCC(ret)) {
     
-    attr_.label_ = common::ObModIds::OB_SQL_LOAD_DATA;
     //attr_.ctx_id_ = common::ObCtxIds::WORK_AREA;
     total_alloc_cnt_ = 0;
     total_free_cnt_ = 0;
@@ -1592,7 +1582,7 @@ int ObDataFragMgr::create_datafrag(ObDataFrag *&frag, int64_t min_len) {
   void *buf = NULL;
   int64_t min_alloc_size = sizeof(ObDataFrag) + min_len;
 
-  if (OB_ISNULL(buf = ob_malloc(min_alloc_size, attr_))) {
+  if (OB_ISNULL(buf = ob_malloc(min_alloc_size))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else {
     frag = new(buf) ObDataFrag(min_alloc_size);
@@ -1763,7 +1753,7 @@ int ObLoadDataSPImpl::ToolBox::build_calc_partid_expr(ObExecContext &ctx,
       } else {
         field_expr->set_data_type(ObVarcharType);
         field_expr->set_collation_type(load_args.file_cs_type_);
-        field_expr->set_column_attr("__field", ObCharsetUtils::get_const_str(CS_TYPE_UTF8MB4_BIN, '0' + i));
+        field_expr->set_column_attr(ObCharsetUtils::get_const_str(CS_TYPE_UTF8MB4_BIN, '0' + i));
         if (OB_FAIL(field_expr->add_flag(IS_COLUMN))) {
         } else if (OB_FAIL(field_exprs.push_back(field_expr))) {
         }
@@ -1848,7 +1838,6 @@ int ObLoadDataSPImpl::ToolBox::build_calc_partid_expr(ObExecContext &ctx,
       }
     }
 
-
     LOG_DEBUG("LOAD DATA check insert info",
               K(column_convert_exprs), K(column_exprs), KPC(calc_partid_expr),
               KPC(part_expr), KPC(subpart_expr),
@@ -1926,7 +1915,7 @@ int ObLoadDataSPImpl::ToolBox::init(ObExecContext &ctx, ObLoadDataStmt &load_stm
     num_of_file_column = load_stmt.get_field_or_var_list().count();
     num_of_table_column = insert_infos.count();
     if (OB_ISNULL(buf = ob_malloc(ObLoadFileBuffer::MAX_BUFFER_SIZE,
-                                         ObMemAttr(ObModIds::OB_SQL_LOAD_DATA)))) {
+                                         ObMemAttr()))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else if (FALSE_IT(expr_buffer = new(buf) ObLoadFileBuffer(
                           ObLoadFileBuffer::MAX_BUFFER_SIZE - sizeof(ObLoadFileBuffer)))) {
@@ -1938,7 +1927,6 @@ int ObLoadDataSPImpl::ToolBox::init(ObExecContext &ctx, ObLoadDataStmt &load_stm
     ctx.get_my_session()->set_cur_phy_plan(&plan);
     OX(ctx.reference_my_plan(&plan));
     OZ(ctx.init_phy_op(1));
-
 
     if (OB_SUCC(ret) && load_args.part_level_ != PARTITION_LEVEL_ZERO) {
       if (OB_FAIL(build_calc_partid_expr(ctx, load_stmt, calc_tablet_id_expr))) {
@@ -2029,7 +2017,6 @@ int ObLoadDataSPImpl::ToolBox::init(ObExecContext &ctx, ObLoadDataStmt &load_stm
   const int64_t file_id_len = 6;
   int64_t cur_ts = ObTimeUtil::current_time();
 
-
   if (OB_SUCC(ret)) {
     char *buf = NULL;
     static const char* loadlog_str = "log/obloaddata.log.";
@@ -2056,7 +2043,7 @@ int ObLoadDataSPImpl::ToolBox::init(ObExecContext &ctx, ObLoadDataStmt &load_stm
   if (OB_SUCC(ret)) {
     const int64_t fake_file_size = (file_size > 0) ? file_size : (2 << 30); // use 2G as default in load local mode
     int64_t max_task_count = (fake_file_size / ObLoadFileBuffer::MAX_BUFFER_SIZE + 1) * 2;
-    file_buf_row_num.set_attr(ObMemAttr(ObModIds::OB_SQL_LOAD_DATA));
+    file_buf_row_num.set_attr(ObMemAttr());
     if (OB_FAIL(file_buf_row_num.reserve(max_task_count))) {
     }
   }

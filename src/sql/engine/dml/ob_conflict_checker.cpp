@@ -125,7 +125,6 @@ bool ObTabletSnapshotMaping::operator==(const ObTabletSnapshotMaping &other) con
   return tablet_id_ == other.tablet_id_;
 }
 
-
 bool ObConflictValue::operator==(const ObConflictValue &other) const
 {
   return current_datum_row_ == other.current_datum_row_;
@@ -167,7 +166,7 @@ int ObConflictRowMapCtx::init_conflict_map(int64_t replace_row_cnt, int64_t rowk
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else if (NULL == (objs = static_cast<ObObj*>(allocator_->alloc(sizeof(ObObj)* rowkey_cnt)))){
       ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else if (OB_FAIL(conflict_map_.create(bucket_num, ObModIds::OB_HASH_BUCKET))) {
+    } else if (OB_FAIL(conflict_map_.create(bucket_num))) {
     } else {
       rowkey_->assign(objs, rowkey_cnt);
     }
@@ -205,9 +204,7 @@ int ObConflictChecker::create_rowkey_check_hashset(int64_t replace_row_cnt)
       int64_t real_row_buckets = replace_row_cnt * 10;
       const int64_t max_bucket_num = real_row_buckets > MAX_ROWKEY_CHECKER_DISTINCT_BUCKET_NUM ?
           MAX_ROWKEY_CHECKER_DISTINCT_BUCKET_NUM : real_row_buckets;
-      if (OB_FAIL(conflict_range_dist_ctx->create(max_bucket_num,
-                                          "DmlConflictDisBu",
-                                          "DmlConflictDisNo"))) {
+      if (OB_FAIL(conflict_range_dist_ctx->create(max_bucket_num))) {
       } else {
         conflict_range_dist_ctx_ = conflict_range_dist_ctx;
       }
@@ -241,7 +238,6 @@ int ObConflictChecker::init_conflict_checker(const ObExprFrameInfo *expr_frame_i
   if (OB_SUCC(ret)) {
     ObMemAttr mem_attr;
     
-    mem_attr.label_ = "SqlConflictCkr";
     das_ref_.set_expr_frame_info(expr_frame_info);
     // Here attention is needed
     das_ref_.set_mem_attr(mem_attr);
@@ -257,7 +253,7 @@ int ObConflictChecker::get_tmp_string_buffer(ObIAllocator *&allocator)
   allocator = nullptr;
   if (OB_ISNULL(tmp_mem_ctx_)) {
     lib::ContextParam param;
-    param.set_mem_attr("ConflictRowkey", ObCtxIds::DEFAULT_CTX_ID)
+    param.set_mem_attr(ObCtxIds::DEFAULT_CTX_ID)
         .set_properties(lib::USE_TL_PAGE_OPTIONAL);
     if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(tmp_mem_ctx_, param))) {
     }

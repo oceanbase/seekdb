@@ -176,7 +176,6 @@ void ObIDiagnoseInfoMgr::add_compaction_info_param(char *buf, const int64_t buf_
 }
 
 int ObIDiagnoseInfoMgr::init(bool with_map,
-           const char* basic_label,
            const int64_t page_size,
            int64_t max_size)
 {
@@ -184,23 +183,17 @@ int ObIDiagnoseInfoMgr::init(bool with_map,
   if (IS_INIT) {
     ret = OB_INIT_TWICE;
     STORAGE_LOG(WARN, "ObIDiagnoseInfoMgr has already been initiated", K(ret));
-  } else if (OB_ISNULL(basic_label)) {
-    ret = OB_INVALID_ARGUMENT;
-    STORAGE_LOG(WARN, "invalid argument", K(ret), K(basic_label));
   } else {
-    (void)snprintf(pool_label_, sizeof(pool_label_), "%s%s", basic_label, "Mgr");
     page_size_ = std::max(page_size, static_cast<int64_t>(INFO_PAGE_SIZE_LIMIT));
     max_size = upper_align(max_size, page_size_);
     if (OB_FAIL(allocator_.init(lib::ObMallocAllocator::get_instance(),
                                     page_size_,
-                                    lib::ObMemAttr(pool_label_),
+                                    lib::ObMemAttr(),
                                     0,
                                     max_size,
                                     max_size))) {
     } else if (with_map) {
-      (void)snprintf(bucket_label_, sizeof(bucket_label_), "%s%s", basic_label, "Bkt");
-      (void)snprintf(node_label_, sizeof(node_label_), "%s%s", basic_label, "Node");
-      if (OB_FAIL(info_map_.create(INFO_BUCKET_LIMIT, bucket_label_, node_label_))) {
+      if (OB_FAIL(info_map_.create(INFO_BUCKET_LIMIT))) {
       }
     }
   }
@@ -470,7 +463,7 @@ int ObIDiagnoseInfoMgr::purge_with_rw_lock(bool batch_purge)
 int ObScheduleSuspectInfoMgr::server_module_init(ObScheduleSuspectInfoMgr *&schedule_suspect_info)
 {
   int64_t max_size = cal_max();
-  return schedule_suspect_info->init(true, "SuspectInfo", INFO_PAGE_SIZE, max_size);
+  return schedule_suspect_info->init(true, INFO_PAGE_SIZE, max_size);
 }
 
 int64_t ObScheduleSuspectInfoMgr::cal_max()
@@ -1171,7 +1164,7 @@ int ObCompactionDiagnoseMgr::diagnose_tablet_medium_merge(
   const ObTabletID &tablet_id = tablet.get_tablet_meta().tablet_id_;
   const int64_t last_major_snapshot_version = tablet.get_last_major_snapshot_version();
   int64_t max_sync_medium_scn = 0;
-  ObArenaAllocator allocator("GetMediumList", OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
   const compaction::ObMediumCompactionInfoList *medium_list = nullptr;
   if (tablet_id.is_ls_inner_tablet()) {
     // do nothing

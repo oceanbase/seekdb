@@ -32,7 +32,7 @@ using namespace oceanbase::rootserver;
 ObTableRedefinitionTask::ObTableRedefinitionTask()
   : ObDDLRedefinitionTask(ObDDLType::DDL_TABLE_REDEFINITION),
     has_rebuild_index_(false), has_rebuild_constraint_(false), has_rebuild_foreign_key_(false),
-    allocator_(lib::ObLabel("RedefTask")),
+    allocator_(),
     is_copy_indexes_(true), is_copy_triggers_(true), is_copy_constraints_(true), is_copy_foreign_keys_(true),
     is_ignore_errors_(false), is_do_finish_(false), use_heap_table_ddl_plan_(false),
     is_ddl_retryable_(true), has_rebuild_domain_indexes_(false)
@@ -105,7 +105,6 @@ int ObTableRedefinitionTask::init(const ObTableSchema* src_table_schema,
 int ObTableRedefinitionTask::init(const ObDDLTaskRecord &task_record)
 {
   int ret = OB_SUCCESS;
-
 
   int64_t src_schema_version = 0;
   int64_t dst_schema_version = 0;
@@ -607,7 +606,7 @@ int ObTableRedefinitionTask::copy_table_dependent_objects(const ObDDLTaskStatus 
   int ret = OB_SUCCESS;
   if (OB_UNLIKELY(!is_inited_)) {
     ret = OB_NOT_INIT;
-  } else if (!dependent_task_result_map_.created() && OB_FAIL(dependent_task_result_map_.create(MAX_DEPEND_OBJECT_COUNT, lib::ObLabel("DepTasMap")))) {
+  } else if (!dependent_task_result_map_.created() && OB_FAIL(dependent_task_result_map_.create(MAX_DEPEND_OBJECT_COUNT))) {
   } else {
     if (get_is_copy_indexes() && OB_FAIL(copy_table_indexes())) {
     } else if (get_is_copy_constraints() && OB_FAIL(copy_table_constraints())) {
@@ -907,7 +906,6 @@ int ObTableRedefinitionTask::deserialize_params_from_message(const char *buf, co
       K(copy_indexes), K(copy_triggers), K(copy_constraints), K(copy_foreign_keys), K(ignore_errors), K(do_finish), K(*this));
   return ret;
 }
-
 
 int ObTableRedefinitionTask::collect_longops_stat(ObLongopsValue &value)
 {

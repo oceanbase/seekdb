@@ -417,8 +417,8 @@ int ObCreateViewResolver::check_privilege_needed(ObCreateTableStmt &stmt,
                        OB_PRIV_DROP, is_sys_table);
   if (OB_ISNULL(session_info_)) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(select_tables.create(8, "DDLResolver"))) {
-  } else if (OB_FAIL(any_tables.create(8, "DDLResolver"))) {
+  } else if (OB_FAIL(select_tables.create(8))) {
+  } else if (OB_FAIL(any_tables.create(8))) {
   } else if (OB_FAIL(get_need_priv_tables(select_stmt, select_tables, any_tables, cte_privs))) {
   }
   if (OB_SUCC(ret)) {

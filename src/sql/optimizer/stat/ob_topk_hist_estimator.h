@@ -90,10 +90,10 @@ class ObTopKFrequencyHistograms
       used_list_(),
       free_list_(),
       topk_map_(),
-      topk_buf_("OptTopkHistbuf"),
+      topk_buf_(),
       use_first_alloc_(true),
-      obj_buf1_("OptTopObjbuf1"),
-      obj_buf2_("OptTopObjbuf2"),
+      obj_buf1_(),
+      obj_buf2_(),
       by_pass_(false),
       disuse_cnt_(0),
       obj_memory_limit_(0),
@@ -102,8 +102,8 @@ class ObTopKFrequencyHistograms
       
       
       
-      used_list_.set_attr(lib::ObMemAttr("ObTopkUsedlist"));
-      free_list_.set_attr(lib::ObMemAttr("ObTopkfreelist"));
+      used_list_.set_attr(ObMemAttr());
+      free_list_.set_attr(ObMemAttr());
     }
 
     int read_result(const ObObj &result_obj);

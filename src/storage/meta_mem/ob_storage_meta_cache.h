@@ -282,7 +282,7 @@ int ObStorageMetaValue::bypass_process_storage_meta(
     const int64_t size)
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator tmp_allocator(common::ObMemAttr("ProcMetaVaule"));
+  ObArenaAllocator tmp_allocator(ObMemAttr());
   int64_t pos = 0;
   T t;
   t.bind_block_file(block_file);

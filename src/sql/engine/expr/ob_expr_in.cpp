@@ -1060,7 +1060,6 @@ int ObExprInOrNotIn::eval_in_with_row(const ObExpr &expr,
     }
   }
 
-
   #undef LEFT_ROW
   #undef LEFT_ROW_ELE
   #undef RIGHT_ROW
@@ -1081,7 +1080,6 @@ int ObExprInOrNotIn::eval_in_with_row(const ObExpr &expr,
   }
   return ret;
 }
-
 
 int ObExprInOrNotIn::eval_in_without_row(const ObExpr &expr,
                                         ObEvalCtx &ctx,

@@ -452,7 +452,7 @@ int ObSSTableIndexScanner::init(
   } else if (OB_UNLIKELY(!sstable.is_valid() || !scan_range.is_valid() || !scan_param.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
   } else if (sstable.is_empty()) {
-  } else if (OB_FAIL(block_io_allocator_.init(nullptr, OB_MALLOC_MIDDLE_BLOCK_SIZE, lib::ObMemAttr("SSTIdxScanIO")))) {
+  } else if (OB_FAIL(block_io_allocator_.init(nullptr, OB_MALLOC_MIDDLE_BLOCK_SIZE, ObMemAttr()))) {
   } else if (OB_FAIL(init_level_scanners(scan_range, scan_param, sstable, scan_allocator))) {
   } else if (OB_FAIL(init_index_row(scan_param, scan_allocator))) {
   }

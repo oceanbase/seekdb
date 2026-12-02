@@ -33,12 +33,6 @@ class ObTablet;
 
 #ifndef OCEANBASE_STORAGE_META_OBJ_POOL_COMMON_TYPES_
 #define OCEANBASE_STORAGE_META_OBJ_POOL_COMMON_TYPES_
-class RPMetaObjLabel
-{
-public:
-  static constexpr const char LABEL[] = "MetaObj";
-};
-
 class ObMetaObjBufferHeader final
 {
 public:
@@ -168,15 +162,14 @@ public:
 
 template <typename T>
 class ObStorageMetaObjPool
-    : public common::ObBaseResourcePool<T, RPMetaObjLabel>,
+    : public common::ObBaseResourcePool<T>,
       public ObIStorageMetaObjPool
 {
 private:
-  typedef common::ObBaseResourcePool<T, RPMetaObjLabel> BasePool;
+  typedef common::ObBaseResourcePool<T> BasePool;
 public:
   ObStorageMetaObjPool(
       const int64_t max_free_list_num,
-      const lib::ObLabel &label,
       const uint64_t ctx_id,
       TryWashTabletFunc *wash_func = nullptr,
       const bool allow_over_max_free_num = true);
@@ -285,19 +278,18 @@ void ObStorageMetaObjPool<T>::free_node_(typename BasePool::Node *ptr)
 template <class T>
 ObStorageMetaObjPool<T>::ObStorageMetaObjPool(
     const int64_t max_free_list_num,
-    const lib::ObLabel &label,
     const uint64_t ctx_id,
     TryWashTabletFunc *wash_func,
     const bool allow_over_max_free_num)
-  : ObBaseResourcePool<T, RPMetaObjLabel>(max_free_list_num, &allocator_,
-      lib::ObMemAttr(label, ctx_id)),
+  : ObBaseResourcePool<T>(max_free_list_num, &allocator_,
+      lib::ObMemAttr(ctx_id)),
       wash_func_(wash_func),
       used_obj_cnt_(0),
       allow_over_max_free_num_(allow_over_max_free_num)
 {
   int ret = OB_SUCCESS;
   if (OB_FAIL(allocator_.init(lib::ObMallocAllocator::get_instance(), common::OB_MALLOC_MIDDLE_BLOCK_SIZE,
-      lib::ObMemAttr(label, ctx_id)))) {
+      lib::ObMemAttr(ctx_id)))) {
   }
   abort_unless(OB_SUCCESS == ret);
 }
@@ -305,7 +297,7 @@ ObStorageMetaObjPool<T>::ObStorageMetaObjPool(
 template <class T>
 ObStorageMetaObjPool<T>::~ObStorageMetaObjPool()
 {
-  ObBaseResourcePool<T, RPMetaObjLabel>::destroy();
+  ObBaseResourcePool<T>::destroy();
 }
 
 } // end namespace storage

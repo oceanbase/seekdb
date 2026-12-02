@@ -44,7 +44,7 @@ public:
       if (REACH_TIME_INTERVAL(1000 * 1000)) {
         _OB_LOG_RET(WARN, common::OB_ALLOCATE_MEMORY_FAILED, "block alloc over limit, limit=%" PRId64 " alloc_size=%" PRId64 "", limit_, size);
       }
-    } else if (NULL == (ret = (void*)ob_malloc(size, attr))) {
+    } else if (NULL == (ret = (void*)ob_malloc(size))) {
       ATOMIC_AAF(&hold_, -size);
     } else {}
     return ret;

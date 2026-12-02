@@ -175,7 +175,7 @@ int ObDMLService::check_column_type(const ExprFixedArray &dml_row,
 {
   int ret = OB_SUCCESS;
   CK(dml_row.count() >= column_infos.count());
-  ObArenaAllocator tmp_allocator(ObModIds::OB_LOB_ACCESS_BUFFER, OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator tmp_allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
   ObUserLoggingCtx::Guard logging_ctx_guard(*dml_op.get_exec_ctx().get_user_logging_ctx());
   dml_op.get_exec_ctx().set_cur_rownum(row_num);
   for (int64_t i = 0; OB_SUCC(ret) && i < column_infos.count(); ++i) {
@@ -408,9 +408,7 @@ int ObDMLService::create_rowkey_check_hashset(int64_t estimate_row,
       // Not enough memory, here the limit is set to 64k to prevent out of memory errors
       const int64_t max_bucket_num = match_rows > ObDMLBaseCtDef::MAX_ROWKEY_DISTINCT_BUCKET_NUM ?
                               ObDMLBaseCtDef::MAX_ROWKEY_DISTINCT_BUCKET_NUM : match_rows;
-      if (OB_FAIL(rowkey_dist_ctx->create(max_bucket_num,
-                                      ObModIds::OB_DML_CHECK_ROWKEY_DISTINCT_BUCKET,
-                                      ObModIds::OB_DML_CHECK_ROWKEY_DISTINCT_NODE))) {
+      if (OB_FAIL(rowkey_dist_ctx->create(max_bucket_num))) {
       }
     }
   } else {
@@ -1011,7 +1009,6 @@ int ObDMLService::split_upd_to_del_and_ins(const ObUpdCtDef &upd_ctdef,
   }
   return ret;
 }
-
 
 /*
  * Note: During the update process,
@@ -1776,7 +1773,6 @@ int ObDMLService::add_related_index_info(const DASRuntimeTabletAccess &tablet_ac
   }
   return ret;
 }
-
 
 int ObDMLService::copy_heap_table_hidden_pk(ObEvalCtx &eval_ctx,
                                             const ObUpdCtDef &upd_ctdef)

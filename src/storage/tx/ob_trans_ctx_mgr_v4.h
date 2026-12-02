@@ -74,11 +74,11 @@ namespace transaction
 
 // Is used to store and travserse all TxCtx's Stat information;
 typedef common::ObSimpleIterator<ObTxStat,
-        ObModIds::OB_TRANS_VIRTUAL_TABLE_TRANS_STAT, 16> ObTxStatIterator;
+        16> ObTxStatIterator;
 
 // Is used to travserse all TxCtx's lock information
 typedef common::ObSimpleIterator<ObTxLockStat,
-        ObModIds::OB_TRANS_VIRTUAL_TABLE_TRANS_STAT, 16> ObTxLockStatIterator;
+        16> ObTxLockStatIterator;
 
 typedef share::ObLightHashMap<ObTransID, ObTransCtx, TransCtxAlloc, common::SpinRWLock, 1 << 14 /*single LS bucket_num*/> ObLSTxCtxMap;
 
@@ -462,7 +462,6 @@ private:
   // A thread-safe hashmap, used to find and traverse TxCtx in this ObLSTxCtxMgr
   ObLSTxCtxMap ls_tx_ctx_map_;
 
-
   // The tx table associated with this ObLSTxCtxMgr
   ObTxTable *tx_table_;
   // The Lock Table associate with this ObLSTxCtxMgr
@@ -630,9 +629,7 @@ public:
 
   TO_STRING_KV(K(is_inited_), KP(this));
 
-
   ObLSTxCtxMgr &get_tx_ctx_manager() { return *tx_ctx_mgr_; }
-
 
 private:
   int stop_context_manager_(const bool graceful);

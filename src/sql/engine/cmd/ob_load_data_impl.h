@@ -132,7 +132,7 @@ struct ObInsertResult
 {
   ObInsertResult()
     : exec_ret_(common::OB_SUCCESS), err_line_no_(0), need_wait_minor_freeze_(false),
-      allocator_("LoadDataResult")
+      allocator_()
   {}
   void reset()
   {
@@ -753,8 +753,8 @@ public:
                     total_wait_secs_(0),
 
                     //allocators
-                    expr_calc_allocator_("LoadData"),
-                    array_allocator_("LoadData"),
+                    expr_calc_allocator_(),
+                    array_allocator_(),
 
                     //tools
                     table_access_plan_(expr_calc_allocator_),

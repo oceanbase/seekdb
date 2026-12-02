@@ -565,10 +565,10 @@ bool ObSortOpImpl::Compare::operator()(
 ObSortOpImpl::ObSortOpImpl() :
   inited_(false), local_merge_sort_(false), need_rewind_(false), got_first_row_(false),
   sorted_(false), enable_encode_sortkey_(false),
-  page_allocator_("PartSortBucket", ObCtxIds::WORK_AREA), mem_context_(NULL),
+  page_allocator_(ObCtxIds::WORK_AREA), mem_context_(NULL),
   mem_entify_guard_(mem_context_), sort_collations_(nullptr),
   sort_cmp_funs_(nullptr), eval_ctx_(nullptr), datum_access_ctx_(nullptr),
-  datum_store_(ObModIds::OB_SQL_SORT_ROW),
+  datum_store_(),
   inmem_row_size_(0), mem_check_interval_mask_(1), row_idx_(0), heap_iter_begin_(false),
   imms_heap_(NULL), ems_heap_(NULL), next_stored_row_func_(&ObSortOpImpl::array_next_stored_row),
   input_rows_(OB_INVALID_ID), input_width_(OB_INVALID_ID),
@@ -585,10 +585,10 @@ ObSortOpImpl::ObSortOpImpl() :
 ObSortOpImpl::ObSortOpImpl(ObMonitorNode &op_monitor_info)
   : inited_(false), local_merge_sort_(false), need_rewind_(false),
     got_first_row_(false), sorted_(false), enable_encode_sortkey_(false),
-    page_allocator_("PartSortBucket", ObCtxIds::WORK_AREA), mem_context_(NULL),
+    page_allocator_(ObCtxIds::WORK_AREA), mem_context_(NULL),
     mem_entify_guard_(mem_context_), sort_collations_(nullptr),
     sort_cmp_funs_(nullptr), eval_ctx_(nullptr), datum_access_ctx_(nullptr),
-    datum_store_(ObModIds::OB_SQL_SORT_ROW), inmem_row_size_(0), mem_check_interval_mask_(1),
+    datum_store_(), inmem_row_size_(0), mem_check_interval_mask_(1),
     row_idx_(0), heap_iter_begin_(false), imms_heap_(NULL), ems_heap_(NULL),
     next_stored_row_func_(&ObSortOpImpl::array_next_stored_row),
     input_rows_(OB_INVALID_ID), input_width_(OB_INVALID_ID),
@@ -743,16 +743,13 @@ int ObSortOpImpl::init(
     is_fetch_with_ties_ = is_fetch_with_ties;
     int64_t batch_size = eval_ctx_->max_batch_size_;
     lib::ContextParam param;
-    param.set_mem_attr(ObModIds::OB_SQL_SORT_ROW, ObCtxIds::WORK_AREA)
+    param.set_mem_attr(ObCtxIds::WORK_AREA)
       .set_malloc_backing(get_workarea_backing_allocator())
       .set_properties(lib::USE_TL_PAGE_OPTIONAL);
     if (NULL == mem_context_ && OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(mem_context_, param))) {
     } else if (NULL == mem_context_) {
       ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(datum_store_.init(
-        INT64_MAX, ObCtxIds::WORK_AREA, ObModIds::OB_SQL_SORT_ROW,
-        false /*+ disable dump */,
-        0, /* row_extra_size */
+    } else if (OB_FAIL(datum_store_.init(INT64_MAX, ObCtxIds::WORK_AREA, false /*+ disable dump */, 0, /* row_extra_size */
         default_block_size))) {
     } else if (use_heap_sort_ && OB_FAIL(init_topn())) {
     } else if (use_heap_sort_ && nullptr != pd_topn_filter_info && pd_topn_filter_info->enabled_
@@ -768,7 +765,7 @@ int ObSortOpImpl::init(
     } else {
       page_allocator_.set_allocator(&mem_context_->get_malloc_allocator());
       quick_sort_array_.set_block_allocator(
-        ModulePageAllocator(mem_context_->get_malloc_allocator(), "SortOpRows"));
+        ModulePageAllocator(mem_context_->get_malloc_allocator()));
       datum_store_.set_dir_id(sql_mem_processor_.get_dir_id());
       datum_store_.set_allocator(mem_context_->get_malloc_allocator());
       datum_store_.set_io_event_observer(io_event_observer_);
@@ -948,9 +945,7 @@ int ObSortOpImpl::build_chunk(const int64_t level, Input &input, int64_t extra_s
   } else if (OB_ISNULL(chunk = OB_NEWx(ObSortOpChunk,
       (&mem_context_->get_malloc_allocator()), level, use_compact_store()))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (OB_FAIL(chunk->datum_store_.init(1, ObCtxIds::WORK_AREA, ObModIds::OB_SQL_SORT_ROW,
-                        true/*+ enable dump */, extra_size/* for InMemoryTopnSort */, true,
-                        compress_type_, sort_exprs_))) {
+  } else if (OB_FAIL(chunk->datum_store_.init(1, ObCtxIds::WORK_AREA, true/*+ enable dump */, extra_size/* for InMemoryTopnSort */, true, compress_type_, sort_exprs_))) {
   } else {
     chunk->datum_store_.set_dir_id(sql_mem_processor_.get_dir_id());
     chunk->datum_store_.set_allocator(mem_context_->get_malloc_allocator());
@@ -2704,7 +2699,7 @@ ObPrefixSortImpl::ObPrefixSortImpl(ObMonitorNode &op_monitor_info) : ObSortOpImp
     prev_row_(nullptr), next_prefix_row_store_(), next_prefix_row_(nullptr),
     child_(nullptr), self_op_(nullptr), sort_row_count_(nullptr),
     selector_(nullptr), selector_size_(0), sort_prefix_rows_(0),
-    immediate_prefix_store_(ObModIds::OB_SQL_SORT_ROW, &get_workarea_backing_allocator()),
+    immediate_prefix_store_(&get_workarea_backing_allocator()),
     immediate_prefix_rows_(nullptr), immediate_prefix_pos_(0), brs_(NULL)
 {
 }
@@ -2795,9 +2790,7 @@ int ObPrefixSortImpl::init(const int64_t prefix_pos,
           mem_context_->get_malloc_allocator().alloc(batch_size * sizeof(*immediate_prefix_rows_));
       if (NULL == selector_ || NULL == immediate_prefix_rows_) {
         ret = OB_ALLOCATE_MEMORY_FAILED;
-      } else if (OB_FAIL(immediate_prefix_store_.init(
-                  INT64_MAX, ObCtxIds::WORK_AREA, ObModIds::OB_SQL_SORT_ROW,
-                  false /*+ disable dump */))) {
+      } else if (OB_FAIL(immediate_prefix_store_.init(INT64_MAX, ObCtxIds::WORK_AREA, false /*+ disable dump */))) {
       } else if (OB_FAIL(brs_holder_.init(all_exprs, *eval_ctx))) {
       } else if (OB_FAIL(fetch_rows_batch(all_exprs))) {
       }

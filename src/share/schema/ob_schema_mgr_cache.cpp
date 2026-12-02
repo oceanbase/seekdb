@@ -137,8 +137,8 @@ int ObSchemaMgrCache::init(int64_t init_cached_num)
     ret = OB_INVALID_ARGUMENT;
   } else {
     max_cached_num_ = init_cached_num;
-    const lib::ObMemAttr attr("SchemaMgrCache", ObCtxIds::SCHEMA_SERVICE);
-    void *ptr = ob_malloc(sizeof(ObSchemaMgrItem[MAX_SCHEMA_SLOT_NUM]), attr);
+    const lib::ObMemAttr attr(ObCtxIds::SCHEMA_SERVICE);
+    void *ptr = ob_malloc(sizeof(ObSchemaMgrItem[MAX_SCHEMA_SLOT_NUM]));
     if (NULL == ptr) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
       LOG_ERROR("alloc mem failed", K(ret));

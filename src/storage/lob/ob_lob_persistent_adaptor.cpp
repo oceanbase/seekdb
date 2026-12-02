@@ -99,7 +99,7 @@ int ObPersistentLobApator::get_meta_table_dml_param(const ObTableDMLParam *&tabl
 int ObPersistentLobApator::init_table_param()
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator tmp_allocator("TmpLobPersist", OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator tmp_allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
   ObSEArray<uint64_t, 6> meta_column_ids;
   HEAP_VAR(ObTableSchema, meta_schema, &tmp_allocator) {
     if (ATOMIC_LOAD(&table_param_inited_)) {

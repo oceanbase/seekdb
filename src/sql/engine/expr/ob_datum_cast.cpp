@@ -546,7 +546,6 @@ static OB_INLINE int common_int_number(const ObExpr &expr,
   return ret;
 }
 
-
 static OB_INLINE int common_int_date(const ObExpr &expr,
                            const int64_t in_val,
                            ObDatum &res_datum)
@@ -580,7 +579,6 @@ static OB_INLINE int common_int_mdate(const ObExpr &expr,
   }
   return ret;
 }
-
 
 static OB_INLINE int common_int_time(const ObExpr &expr,
                            const int64_t in_val,
@@ -1132,7 +1130,6 @@ static OB_INLINE int common_string_datetime(const ObExpr &expr,
   return ret;
 }
 
-
 static OB_INLINE int common_string_mdatetime(const ObExpr &expr,
                                             const ObString &in_str,
                                             ObEvalCtx &ctx,
@@ -1172,7 +1169,6 @@ static OB_INLINE int common_string_mdatetime(const ObExpr &expr,
   }
   return ret;
 }
-
 
 static OB_INLINE int common_bit_datetime(const ObExpr &expr, const ObDatum *child_res, ObDatum &res_datum,
                              ObEvalCtx &ctx)
@@ -1875,7 +1871,6 @@ int ObDataTypeCastUtil::common_floating_decimalint_wrap<double>(const double in_
                                                                     int16_t &scale,
                                                                     int16_t &precision);
 
-
 template <typename IN_TYPE>
 static int common_floating_string(const ObExpr &expr,
                                   const IN_TYPE in_val,
@@ -2444,7 +2439,6 @@ CAST_FUNC_NAME(int, mdatetime)
   return ret;
 }
 
-
 CAST_FUNC_NAME(int, date)
 {
   EVAL_ARG()
@@ -2474,7 +2468,6 @@ CAST_FUNC_NAME(int, time)
   }
   return ret;
 }
-
 
 CAST_FUNC_NAME(int, year)
 {
@@ -3271,7 +3264,6 @@ CAST_FUNC_NAME(text, mdatetime)
   return ret;
 }
 
-
 CAST_FUNC_NAME(text, date)
 {
   EVAL_STRING_ARG()
@@ -3297,7 +3289,6 @@ CAST_FUNC_NAME(text, mdate)
   }
   return ret;
 }
-
 
 CAST_FUNC_NAME(text, time)
 {
@@ -3666,7 +3657,6 @@ CAST_FUNC_NAME(number, mdatetime)
   }
   return ret;
 }
-
 
 CAST_FUNC_NAME(number, date)
 {
@@ -4230,7 +4220,6 @@ CAST_FUNC_NAME(double, mdate)
   return ret;
 }
 
-
 CAST_FUNC_NAME(double, time)
 {
   EVAL_ARG()
@@ -4410,7 +4399,6 @@ CAST_FUNC_NAME(mdatetime, int)
   }
   return ret;
 }
-
 
 CAST_FUNC_NAME(datetime, uint)
 {
@@ -4611,7 +4599,6 @@ CAST_FUNC_NAME(mdatetime, number)
   return ret;
 }
 
-
 CAST_FUNC_NAME(datetime, datetime)
 {
   EVAL_ARG()
@@ -4796,7 +4783,6 @@ CAST_FUNC_NAME(mdatetime, mdate)
   }
   return ret;
 }
-
 
 CAST_FUNC_NAME(datetime, time)
 {
@@ -5223,7 +5209,6 @@ CAST_FUNC_NAME(mdate, int)
   return ret;
 }
 
-
 CAST_FUNC_NAME(date, uint)
 {
   EVAL_ARG()
@@ -5589,7 +5574,6 @@ CAST_FUNC_NAME(mdate, text)
   return ret;
 }
 
-
 CAST_FUNC_NAME(date, bit)
 {
   EVAL_ARG()
@@ -5606,7 +5590,6 @@ CAST_FUNC_NAME(date, bit)
   }
   return ret;
 }
-
 
 CAST_FUNC_NAME(mdate, bit)
 {
@@ -5799,7 +5782,6 @@ CAST_FUNC_NAME(mdate, geometry)
   }
   return ret;
 }
-
 
 CAST_FUNC_NAME(year, int)
 {
@@ -6156,7 +6138,6 @@ CAST_FUNC_NAME(bit, datetime)
   return ret;
 }
 
-
 CAST_FUNC_NAME(bit, mdatetime)
 {
   EVAL_ARG()
@@ -6166,7 +6147,6 @@ CAST_FUNC_NAME(bit, mdatetime)
   }
   return ret;
 }
-
 
 CAST_FUNC_NAME(bit, date)
 {
@@ -6729,7 +6709,6 @@ CAST_FUNC_NAME(enumset_inner, year)
   return ret;
 }
 
-
 CAST_FUNC_NAME(enumset_inner, bit)
 {
   EVAL_ARG() {
@@ -6797,7 +6776,6 @@ CAST_FUNC_NAME(enumset_inner, time)
   }
   return ret;
 }
-
 
 CAST_FUNC_NAME(enumset_inner, string)
 {
@@ -8211,7 +8189,6 @@ CAST_FUNC_NAME(geometry, mdate)
   return ret;
 }
 
-
 CAST_FUNC_NAME(geometry, time)
 {
   EVAL_STRING_ARG()
@@ -8625,7 +8602,6 @@ CAST_FUNC_NAME(string, collection)
   return ret;
 }
 
-
 CAST_FUNC_NAME(pl_extend, string)
 {
   EVAL_STRING_ARG()
@@ -8635,7 +8611,6 @@ CAST_FUNC_NAME(pl_extend, string)
   return ret;
 }
 
-
 CAST_FUNC_NAME(sql_udt, pl_extend)
 {
   // Convert sql udt type to pl udt type, currently only some system defined types are supported
@@ -8643,7 +8618,6 @@ CAST_FUNC_NAME(sql_udt, pl_extend)
   ret = OB_NOT_SUPPORTED;
   return ret;
 }
-
 
 CAST_FUNC_NAME(pl_extend, sql_udt)
 {
@@ -8837,7 +8811,6 @@ CAST_ENUMSET_FUNC_NAME(uint, set)
   }
   return ret;
 }
-
 
 CAST_ENUMSET_FUNC_NAME(float, enum)
 {
@@ -9281,7 +9254,6 @@ CAST_ENUMSET_FUNC_NAME(mdatetime, set)
   return ret;
 }
 
-
 CAST_ENUMSET_FUNC_NAME(date, enum)
 {
   EVAL_ARG() {
@@ -9365,7 +9337,6 @@ CAST_ENUMSET_FUNC_NAME(mdate, set)
   }
   return ret;
 }
-
 
 CAST_ENUMSET_FUNC_NAME(time, enum)
 {
@@ -10237,7 +10208,6 @@ int time_usec_scale_check(const ObCastMode &cast_mode,
   }
   return ret;
 }
-
 
 int time_scale_check(const ObCastMode &cast_mode,
                      const ObAccuracy &accuracy,
@@ -12145,7 +12115,7 @@ int ob_obj_to_ob_time_with_date(const ObObj& obj,
       break;
     }
     case ObTextTC: {
-      ObArenaAllocator lob_allocator(ObModIds::OB_LOB_ACCESS_BUFFER, OB_MALLOC_NORMAL_BLOCK_SIZE);
+      ObArenaAllocator lob_allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
       ObString val;
       if (OB_FAIL(common::lob_helper::read_real_string_data(
               &lob_allocator, obj, val, nullptr))) {
@@ -12197,7 +12167,6 @@ int ob_obj_to_ob_time_with_date(const ObObj& obj,
   return ret;
 }
 
-
 int ob_obj_to_ob_time_without_date(const ObObj &obj, const ObTimeZoneInfo *tz_info, ObTime &ob_time)
 {
   int ret = OB_SUCCESS;
@@ -12243,7 +12212,7 @@ int ob_obj_to_ob_time_without_date(const ObObj &obj, const ObTimeZoneInfo *tz_in
       break;
     }
     case ObTextTC: {
-      ObArenaAllocator lob_allocator(ObModIds::OB_LOB_ACCESS_BUFFER, OB_MALLOC_NORMAL_BLOCK_SIZE);
+      ObArenaAllocator lob_allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
       ObString val;
       if (OB_FAIL(common::lob_helper::read_real_string_data(
               &lob_allocator, obj, val, nullptr))) {
@@ -12308,7 +12277,6 @@ int ob_obj_to_ob_time_without_date(const ObObj &obj, const ObTimeZoneInfo *tz_in
   return ret;
 }
 
-
 int get_obj_zero_value(const ObObjType expect_type, ObCollationType expect_cs_type, ObObj &zero_obj)
 {
   int ret = OB_SUCCESS;
@@ -12367,9 +12335,6 @@ int get_obj_zero_value(const ObObjType expect_type, ObCollationType expect_cs_ty
   }
   return ret;
 }
-
-
-
 
 }  // namespace sql
 }  // namespace oceanbase

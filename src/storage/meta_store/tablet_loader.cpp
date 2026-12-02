@@ -277,7 +277,7 @@ int TabletLoader::load_discrete_tablets(const ObIArray<TabletLoadRange> &range_a
   int ret = OB_SUCCESS;
   char *buf = nullptr;
   int64_t buf_len = 0;
-  ObArenaAllocator io_allocator("DiscreteRep", OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator io_allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
 
   for (int64_t i = 0; OB_SUCC(ret) && i < range_arr.count(); i++) {
     for (int64_t idx = range_arr.at(i).first; OB_SUCC(ret) && idx < range_arr.at(i).second; idx++) {

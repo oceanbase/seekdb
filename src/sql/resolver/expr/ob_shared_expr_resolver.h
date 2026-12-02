@@ -64,7 +64,7 @@ class ObSharedExprResolver
 {
 public:
   ObSharedExprResolver(ObQueryCtx *query_ctx)
-    : allocator_("MergeSharedExpr"),
+    : allocator_(),
       scope_id_(0),
       query_ctx_(query_ctx),
       disable_share_const_level_(0)

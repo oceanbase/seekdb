@@ -312,7 +312,7 @@ ObCoreTableProxy::ObCoreTableProxy(
   const char *table_name,
   ObISQLClient &sql_client)
   : table_name_(table_name), sql_client_(&sql_client), load_for_update_(false),
-    cur_idx_(-1), all_row_(), allocator_(ObModIds::OB_CORE_TABLE_PROXY)
+    cur_idx_(-1), all_row_(), allocator_()
 {
 }
 
@@ -341,7 +341,6 @@ int ObCoreTableProxy::load_for_update()
   }
   return ret;
 }
-
 
 int ObCoreTableProxy::load(const bool for_update)
 {
@@ -677,8 +676,6 @@ int ObCoreTableProxy::incremental_replace_row(const ObIArray<UpdateCell> &cells,
 
   return ret;
 }
-
-
 
 int ObCoreTableProxy::delete_row(const ObIArray<UpdateCell> &cells, int64_t &affected_rows)
 {

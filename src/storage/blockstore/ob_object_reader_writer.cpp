@@ -474,7 +474,7 @@ int ObObjectLinkIter::get_next_block(ObIAllocator &allocator, char *&buf, int64_
 int ObObjectLinkIter::get_next_macro_id(MacroBlockId &macro_id)
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator allocator("share_block");
+  ObArenaAllocator allocator;
   ObObjectReadHandle block_handle;
   if (IS_NOT_INIT) {
     ret = OB_NOT_INIT;
@@ -567,7 +567,7 @@ struct ObObjectReaderWriter::ObObjectWriteSession final
 {
 public:
   ObObjectWriteSession()
-    : data_("SHARE_BLOCK", 0, false, false/*use_fixed_blk*/),
+    : data_( 0, false, false/*use_fixed_blk*/),
       clean_object_handle_(), clean_offset_(0), clean_align_offset_(0),
       clean_hanging_(false), has_clean_state_(false)
   {}

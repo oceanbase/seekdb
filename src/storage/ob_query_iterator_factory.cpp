@@ -48,19 +48,15 @@ void ObQueryIteratorFactory::print_count()
   }
 }
 
-
-
-
 ObValueRowIterator *ObQueryIteratorFactory::get_insert_dup_iter()
 {
   print_count();
-  ObValueRowIterator *iter = rp_alloc(ObValueRowIterator, ObModIds::OB_VALUE_ROW_ITER);
+  ObValueRowIterator *iter = rp_alloc(ObValueRowIterator);
   if (NULL != iter) {
     (void)ATOMIC_FAA(&insert_dup_alloc_count_, 1);
   }
   return iter;
 }
-
 
 // no need to invoked reset() in the following free_XXX,
 // since rp_free() will invoke reset() for the corresponding object
@@ -69,12 +65,10 @@ void ObQueryIteratorFactory::free_insert_dup_iter(blocksstable::ObDatumRowIterat
 {
   if (OB_LIKELY(NULL != iter)) {
     (void)ATOMIC_FAA(&insert_dup_release_count_, 1);
-    rp_free(static_cast<ObValueRowIterator *>(iter), ObModIds::OB_VALUE_ROW_ITER);
+    rp_free(static_cast<ObValueRowIterator *>(iter));
     iter = NULL;
   }
 }
-
-
 
 } // namespace storage
 } // namespace oceanbase

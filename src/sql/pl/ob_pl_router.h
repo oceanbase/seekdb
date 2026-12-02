@@ -40,7 +40,7 @@ public:
       sql_proxy_(sql_proxy),
       pl_sql_runtime_(pl_sql_runtime),
       pl_engine_(pl_engine),
-      inner_allocator_(ObModIds::OB_PL_TEMP, OB_MALLOC_NORMAL_BLOCK_SIZE),
+      inner_allocator_(OB_MALLOC_NORMAL_BLOCK_SIZE),
       expr_factory_(inner_allocator_) {}
   virtual ~ObPLRouter() {}
 
@@ -62,9 +62,7 @@ private:
   sql::ObRawExprFactory expr_factory_;
 };
 
-
 }
 };
-
 
 #endif /* OCEANBASE_SRC_PL_OB_PL_ROUTER_H_ */

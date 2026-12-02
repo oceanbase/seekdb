@@ -39,7 +39,7 @@ using namespace storage;
 TextRetrievalScan::TextRetrievalScan()
   : ObDASIter(ObDASIterType::DAS_ITER_TEXT_RETRIEVAL_MERGE),
     mem_context_(nullptr),
-    myself_allocator_(lib::ObMemAttr("SRMergeIterSelf"), OB_MALLOC_NORMAL_BLOCK_SIZE),
+    myself_allocator_(lib::ObMemAttr(), OB_MALLOC_NORMAL_BLOCK_SIZE),
     ir_ctdef_(nullptr),
     ir_rtdef_(nullptr),
     tx_desc_(nullptr),
@@ -279,7 +279,7 @@ int TextRetrievalScan::init_das_iter_scan_param(const ObTabletID &tablet_id,
   } else {
 
 
-    scan_param.key_ranges_.set_attr(ObMemAttr("ScanParamKR"));
+    scan_param.key_ranges_.set_attr(ObMemAttr());
     scan_param.tx_lock_timeout_ = rtdef->tx_lock_timeout_;
     scan_param.index_id_ = ctdef->ref_table_id_;
     scan_param.is_get_ = false; // scan

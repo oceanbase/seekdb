@@ -38,10 +38,10 @@ int ObMdsService::server_module_init(ObMdsService *&mds_service)
     ret = OB_INIT_TWICE;
     MDS_LOG(ERROR, "init MDS service twice!", KR(ret), KPC(mds_service));
   } else if (MDS_FAIL(mds_service->recyle_timer_.init(
-      "MdsTRecyle", common::ObMemAttr("MdsTRecyle")))) {
+      "MdsTRecyle", common::ObMemAttr()))) {
     MDS_LOG(WARN, "fail to init MdsServiceRecycle timer", K(ret));
   } else if (MDS_FAIL(mds_service->dump_status_timer_.init(
-      "MdsTDump", common::ObMemAttr("MdsTDump")))) {
+      "MdsTDump", common::ObMemAttr()))) {
     MDS_LOG(WARN, "fail to init MdsServiceDumpStatus timer", K(ret));
   } else {
     mds_service->is_inited_ = true;
@@ -339,7 +339,6 @@ int ObMdsAllocator::init()
   // TODO : @gengli new ctx id?
 
   mem_attr.ctx_id_ = ObCtxIds::MDS_DATA_ID;
-  mem_attr.label_ = "MdsTable";
   ObSharedMemAllocMgr *share_mem_alloc_mgr = ::oceanbase::share::server_service<::oceanbase::share::ObSharedMemAllocMgr>();
   throttle_tool_ = &(share_mem_alloc_mgr->share_resource_throttle_tool());
   MDS_TG(10_ms);
@@ -358,7 +357,6 @@ int ObMdsAllocator::init()
   return ret;
 }
 
-
 }  // namespace share
 }  // namespace oceanbase
 
@@ -372,10 +370,9 @@ int ObVectorAllocator::init()
   int ret = OB_SUCCESS;
 
   lib::ContextParam param;
-  param.set_mem_attr("VectorIndex", ObCtxIds::VECTOR_CTX_ID)
+  param.set_mem_attr(ObCtxIds::VECTOR_CTX_ID)
     .set_properties(lib::ADD_CHILD_THREAD_SAFE | lib::ALLOC_THREAD_SAFE | lib::RETURN_MALLOC_DEFAULT)
     .set_page_size(OB_MALLOC_MIDDLE_BLOCK_SIZE)
-    .set_label("VectorIndex");
   MDS_TG(10_ms);
   if (IS_INIT){
     ret = OB_INIT_TWICE;
@@ -388,7 +385,6 @@ int ObVectorAllocator::init()
 
   return ret;
 }
-
 
 }  // namespace share
 }  // namespace oceanbase

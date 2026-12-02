@@ -4785,7 +4785,6 @@ def_table_schema(
 
   normal_columns = [
     ('trace_id', 'varchar:OB_MAX_TRACE_ID_BUFFER_SIZE'),
-    ('owner', 'varchar:OB_MODULE_NAME_LENGTH'),
     ('start_time' ,'timestamp'),
     ('expire_time','timestamp'),
     ('hold_memory', 'int'),

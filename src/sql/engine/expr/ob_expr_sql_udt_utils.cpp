@@ -131,7 +131,6 @@ int ObSqlUdtNullBitMap::check_bitmap_pos(uint32_t pos, bool &is_set)
   return ret;
 }
 
-
 int ObSqlUdtNullBitMap::set_bitmap_pos(uint32_t pos)
 {
   int ret = OB_SUCCESS;
@@ -171,8 +170,6 @@ int ObSqlUdtNullBitMap::assign(ObSqlUdtNullBitMap &src, uint32_t pos, uint32_t b
 
 // convert sql_udt to string by type
 
-
-
 int ObSqlUdtUtils::convert_sql_udt_to_string(ObObj &sql_udt_obj,
                                              common::ObIAllocator *allocator,
                                              sql::ObExecContext *exec_context,
@@ -194,7 +191,7 @@ int ObSqlUdtUtils::convert_collection_to_string(ObExecContext &exec_ctx,
   ObIArrayType *arr_obj = NULL;
   ObString coll_data = coll_obj.get_string();
   ObStringBuffer buf(allocator);
-  ObArenaAllocator lob_allocator(ObModIds::OB_LOB_ACCESS_BUFFER, OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator lob_allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
   ObCollectionArrayType *arr_type = static_cast<ObCollectionArrayType *>(coll_meta.collection_meta_);
   if (OB_FAIL(sql::ObTextStringHelper::read_real_string_data(exec_ctx, &lob_allocator,
                                                         ObLongTextType,
@@ -212,11 +209,6 @@ int ObSqlUdtUtils::convert_collection_to_string(ObExecContext &exec_ctx,
   return ret;
 }
 
-
-
-
-
-
 int ObSqlUdtUtils::cast_sql_record_to_pl_record(sql::ObExecContext *exec_ctx,
                                                 ObObj &result,
                                                 ObString &udt_data,
@@ -226,7 +218,6 @@ int ObSqlUdtUtils::cast_sql_record_to_pl_record(sql::ObExecContext *exec_ctx,
   ret = OB_NOT_SUPPORTED;
   return ret;
 }
-
 
 int ObSqlUdtMetaUtils::generate_udt_meta_from_schema(ObSchemaGetterGuard *schema_guard,
                                                      ObSubSchemaCtx *subschema_ctx,

@@ -423,7 +423,7 @@ ObOptimizerTraceImpl::append(const T* expr)
   char *buf = NULL;
   int64_t buf_len = OB_MAX_SQL_LENGTH;
   int64_t pos = 0;
-  common::ObArenaAllocator allocator("OptimizerTrace");
+  common::ObArenaAllocator allocator;
   if (OB_ISNULL(buf = (char*)allocator.alloc(buf_len))) {
     ret = OB_ERR_UNEXPECTED;
     //LOG_WARN("failed to alloc buffer", K(ret));
@@ -448,7 +448,7 @@ ObOptimizerTraceImpl::append(const T* value)
   int ret = OB_SUCCESS;
   ObString sql;
   ObObjPrintParams print_params;
-  common::ObArenaAllocator allocator("OptimizerTrace");
+  common::ObArenaAllocator allocator;
   // TODO: @zhenling, use a valid schema guard in each query
   if (OB_FAIL(ObSQLUtils::reconstruct_sql(allocator,
                                           value,

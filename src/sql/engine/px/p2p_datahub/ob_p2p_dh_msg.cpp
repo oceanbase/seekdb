@@ -68,7 +68,6 @@ int ObP2PDatahubMsgBase::init(int64_t p2p_dh_id,
   is_ready_ = false;
   is_empty_ = true;
   
-  allocator_.set_label("ObP2PDHMsg");
   return ret;
 }
 
@@ -86,7 +85,6 @@ int ObP2PDatahubMsgBase::assign(const ObP2PDatahubMsgBase &msg)
   is_ready_ = msg.check_ready();
   is_empty_ = msg.is_empty();
   
-  allocator_.set_label("ObP2PDHMsg");
   return ret;
 }
 

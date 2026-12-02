@@ -42,7 +42,7 @@ public:
       : task_id_(task_id), data_table_id_(data_table_id), dest_table_id_(dest_table_id),
         schema_version_(schema_version), snapshot_version_(snapshot_version), execution_id_(execution_id),
         trace_id_(trace_id), parallelism_(parallelism), is_partitioned_local_index_task_(is_partitioned_local_index_task),
-        allocator_("IdxSSTBuildTask"), is_retryable_ddl_(is_retryable_ddl)
+        allocator_(), is_retryable_ddl_(is_retryable_ddl)
   {
     set_retry_times(0);
   }

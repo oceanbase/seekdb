@@ -284,7 +284,7 @@ private:
 
 public:
   ObFastParserResult()
-    : inner_alloc_("FastParserRes"),
+    : inner_alloc_(),
       parameterized_params_(&inner_alloc_),
       cache_params_(NULL),
       values_token_pos_(0)

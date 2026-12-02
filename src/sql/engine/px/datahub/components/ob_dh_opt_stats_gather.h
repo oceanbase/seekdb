@@ -43,7 +43,7 @@ public:
   ObOptStatsGatherPieceMsg() :
     column_stats_(),
     table_stats_(),
-    arena_("ObOSGPieceMsg"),
+    arena_(),
     target_osg_id_(0) {};
   ~ObOptStatsGatherPieceMsg() { reset(); };
   void reset() {

@@ -27,7 +27,6 @@ class ObWrapperAllocator: public ObIAllocator
 {
 public:
   explicit ObWrapperAllocator(ObIAllocator *alloc): alloc_(alloc) {};
-  explicit ObWrapperAllocator(const lib::ObLabel &label): alloc_(NULL) {UNUSED(label);};
   explicit ObWrapperAllocator(ObIAllocator &alloc): alloc_(&alloc) { } // for ObArray::ObArray()
   ObWrapperAllocator(): alloc_(NULL) {};
   virtual ~ObWrapperAllocator() {};
@@ -78,8 +77,6 @@ class ObWrapperAllocatorWithAttr: public ObWrapperAllocator
 public:
   explicit ObWrapperAllocatorWithAttr(ObIAllocator *alloc, ObMemAttr attr = ObMemAttr())
     : ObWrapperAllocator(alloc), mem_attr_(attr) {};
-  explicit ObWrapperAllocatorWithAttr(const lib::ObLabel &label)
-    : ObWrapperAllocator(NULL), mem_attr_() { mem_attr_.label_ = label; };
   explicit ObWrapperAllocatorWithAttr(ObIAllocator &alloc, ObMemAttr attr = ObMemAttr())
     : ObWrapperAllocator(&alloc), mem_attr_(attr) {} // for ObArray::ObArray()
   ObWrapperAllocatorWithAttr(): ObWrapperAllocator(), mem_attr_() {};

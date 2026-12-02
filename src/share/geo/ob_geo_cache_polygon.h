@@ -35,9 +35,9 @@ public:
   ObRingsRtree(ModulePageAllocator& page_allocator,  ObCacheSegModuleArena& seg_mode_arena) :
   rtrees_arena_(DEFAULT_PAGE_SIZE_GEO, page_allocator),
   int_arena_(COUNT_DEFAULT_PAGE_SIZE, page_allocator),
-  rtrees_(&rtrees_arena_, common::ObModIds::OB_MODULE_PAGE_ALLOCATOR),
-  ring_count_(&int_arena_, common::ObModIds::OB_MODULE_PAGE_ALLOCATOR),
-  ring_segments_(&seg_mode_arena, common::ObModIds::OB_MODULE_PAGE_ALLOCATOR),
+  rtrees_(&rtrees_arena_),
+  ring_count_(&int_arena_),
+  ring_segments_(&seg_mode_arena),
   poly_count_(0),
   inited_(false) {}
   ~ObRingsRtree() {
@@ -66,9 +66,9 @@ public:
       lAnalyzer_(nullptr),
       pAnalyzer_(nullptr),
       seg_mode_arena_(DEFAULT_PAGE_SIZE_GEO, page_allocator_),
-      segments_(&seg_mode_arena_, common::ObModIds::OB_MODULE_PAGE_ALLOCATOR),
+      segments_(&seg_mode_arena_),
       line_segments_(page_allocator_, point_mode_arena_),
-      input_vertexes_(&point_mode_arena_, common::ObModIds::OB_MODULE_PAGE_ALLOCATOR),
+      input_vertexes_(&point_mode_arena_),
       rings_rtree_(page_allocator_, seg_mode_arena_),
       check_valid_(false),
       is_valid_(false) {}

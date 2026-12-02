@@ -772,7 +772,7 @@ int StandbyRpcService::fetch_macro_block(
           arg.copy_macro_range_info_, arg.data_version_, arg.backfill_tx_scn_, io_timeout_ms_, *tablet))) {
         LOG_ERROR("failed to init copy macro block ob producer", K(ret), K(arg));
       }
-      common::ObArenaAllocator header_allocator("MacroBlkHeader");
+      common::ObArenaAllocator header_allocator;
       while (OB_SUCC(ret)) {
         if (writer->cancelled()) {
           ret = OB_CANCELED;
@@ -1081,8 +1081,8 @@ int StandbyRpcService::get_promotion_boundary(
         LOG_WARN("only a stable standby may relay a promotion boundary",
             K(ret), K(server_info));
       } else {
-        common::ObArenaAllocator before_allocator("BoundarySrc");
-        common::ObArenaAllocator after_allocator("BoundaryChk");
+        common::ObArenaAllocator before_allocator;
+        common::ObArenaAllocator after_allocator;
         common::ObString source_before;
         common::ObString source_after;
         common::ObAddr source_addr;

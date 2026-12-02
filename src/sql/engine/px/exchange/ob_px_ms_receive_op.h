@@ -188,7 +188,7 @@ private:
   public:
     explicit LocalOrderInput()
       : MergeSortInput(nullptr, nullptr, false),
-        datum_store_("PxMSRecvLocal")
+        datum_store_()
       {
         get_row_store_ = &datum_store_;
         add_row_store_ = &datum_store_;

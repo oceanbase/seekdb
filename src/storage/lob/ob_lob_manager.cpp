@@ -68,8 +68,8 @@ static int is_store_char_len(ObLobAccessParam& param, int64_t store_chunk_size, 
 int ObLobManager::server_module_new(ObLobManager *&m) {
   int ret = OB_SUCCESS;
   
-  auto attr = lib::ObMemAttr("LobManager");
-  m = OB_NEW(ObLobManager, attr);
+  auto attr = ObMemAttr();
+  m = OB_NEW(ObLobManager);
   if (OB_ISNULL(m)) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
   }
@@ -82,14 +82,14 @@ int ObLobManager::init()
 {
   int ret = OB_SUCCESS;
   
-  lib::ObMemAttr mem_attr("LobAllocator", ObCtxIds::LOB_CTX_ID);
+  lib::ObMemAttr mem_attr(ObCtxIds::LOB_CTX_ID);
   if (IS_INIT) {
     ret = OB_INIT_TWICE;
   } else if (OB_FAIL(allocator_.init(lib::ObMallocAllocator::get_instance(), OB_MALLOC_MIDDLE_BLOCK_SIZE, mem_attr))) {
   } else if (OB_FAIL(ext_info_log_allocator_.init(
       lib::ObMallocAllocator::get_instance(),
       OB_MALLOC_NORMAL_BLOCK_SIZE,
-      lib::ObMemAttr("ExtInfoLog", ObCtxIds::LOB_CTX_ID)))) {
+      ObMemAttr(ObCtxIds::LOB_CTX_ID)))) {
   } else {
     OB_ASSERT(sizeof(ObLobCommon) == sizeof(uint32));
     lob_ctx_.lob_meta_mngr_ = &meta_manager_;
@@ -268,7 +268,7 @@ int ObLobManager::query_inrow_get_iter(
   if (OB_UNLIKELY(data.length() < byte_offset + byte_len)) {
     ret = OB_SIZE_OVERFLOW;
   } else {
-    ObLobInRowQueryIter* iter = OB_NEW(ObLobInRowQueryIter, ObMemAttr("LobQueryIter"));
+    ObLobInRowQueryIter* iter = OB_NEW(ObLobInRowQueryIter);
     if (OB_ISNULL(iter)) {
       ret = OB_ERR_UNEXPECTED;
     } else if (OB_FAIL(iter->open(data, byte_offset, byte_len, param.coll_type_, scan_backward))) {
@@ -299,7 +299,7 @@ int ObLobManager::query(
       } else if (OB_FAIL(query_inrow_get_iter(param, data, param.offset_, param.scan_backward_, result))) {
         if (OB_NOT_NULL(result)) {
           result->reset();
-          OB_DELETE(ObLobQueryIter, "unused", result);
+          OB_DELETE(ObLobQueryIter, result);
           result = nullptr;
         }
       }
@@ -314,7 +314,7 @@ int ObLobManager::query(
       if (OB_FAIL(query_inrow_get_iter(param, data, param.offset_, param.scan_backward_, result))) {
         if (OB_NOT_NULL(result)) {
           result->reset();
-          OB_DELETE(ObLobQueryIter, "unused", result);
+          OB_DELETE(ObLobQueryIter, result);
           result = nullptr;
         }
       }
@@ -327,7 +327,7 @@ int ObLobManager::query(
 int ObLobManager::query(ObString& data, ObLobQueryIter *&result)
 {
   INIT_SUCC(ret);
-  ObLobInRowQueryIter* iter = OB_NEW(ObLobInRowQueryIter, ObMemAttr("LobQueryIter"));
+  ObLobInRowQueryIter* iter = OB_NEW(ObLobInRowQueryIter);
   if (OB_ISNULL(iter)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(iter->open(data, 0, data.length(), CS_TYPE_BINARY, false))) {
@@ -457,7 +457,7 @@ int ObLobManager::compare(ObLobLocatorV2& lob_left,
                           ObLobCompareParams& cmp_params,
                           int64_t& result) {
   INIT_SUCC(ret);
-  ObArenaAllocator tmp_allocator("LobCmp", OB_MALLOC_MIDDLE_BLOCK_SIZE);
+  ObArenaAllocator tmp_allocator(OB_MALLOC_MIDDLE_BLOCK_SIZE);
   ObLobManager *lob_mngr = ::oceanbase::share::server_service<::oceanbase::storage::ObLobManager>();
   if (OB_ISNULL(lob_mngr)) {
     ret = OB_ERR_UNEXPECTED;
@@ -591,11 +591,11 @@ int ObLobManager::compare(ObLobAccessParam& param_left,
   }
   if (OB_NOT_NULL(iter_left)) {
     iter_left->reset();
-    OB_DELETE(ObLobQueryIter, "unused", iter_left);
+    OB_DELETE(ObLobQueryIter, iter_left);
   }
   if (OB_NOT_NULL(iter_right)) {
     iter_right->reset();
-    OB_DELETE(ObLobQueryIter, "unused", iter_right);
+    OB_DELETE(ObLobQueryIter, iter_right);
   }
   return ret;
 }
@@ -777,7 +777,7 @@ int ObLobManager::append(
     ObLobLocatorV2 &lob)
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator tmp_allocator("LobTmp", OB_MALLOC_MIDDLE_BLOCK_SIZE);
+  ObArenaAllocator tmp_allocator(OB_MALLOC_MIDDLE_BLOCK_SIZE);
   param.set_tmp_allocator(&tmp_allocator);
 
   bool is_char = param.coll_type_ != common::ObCollationType::CS_TYPE_BINARY;
@@ -1027,7 +1027,7 @@ int ObLobManager::append(
     ObString& data)
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator tmp_allocator("LobTmp", OB_MALLOC_MIDDLE_BLOCK_SIZE);
+  ObArenaAllocator tmp_allocator(OB_MALLOC_MIDDLE_BLOCK_SIZE);
   param.set_tmp_allocator(&tmp_allocator);
   bool save_is_reverse = param.scan_backward_;
   uint64_t save_param_len = param.len_;
@@ -1476,7 +1476,7 @@ int ObLobManager::write_inrow(ObLobAccessParam& param, ObLobLocatorV2& lob, uint
       }
       if (OB_NOT_NULL(iter)) {
         iter->reset();
-        OB_DELETE(ObLobQueryIter, "unused", iter);
+        OB_DELETE(ObLobQueryIter, iter);
       }
     }
   }
@@ -1510,7 +1510,7 @@ int ObLobManager::write_outrow(ObLobAccessParam& param, ObLobLocatorV2& lob, uin
 
   if (OB_NOT_NULL(iter)) {
     iter->reset();
-    OB_DELETE(ObLobQueryIter, "unused", iter);
+    OB_DELETE(ObLobQueryIter, iter);
   }
   return ret;
 }
@@ -1749,7 +1749,7 @@ int ObLobManager::append_outrow(
     // finish query, release resource
     if (OB_NOT_NULL(iter)) {
       iter->reset();
-      OB_DELETE(ObLobQueryIter, "unused", iter);
+      OB_DELETE(ObLobQueryIter, iter);
     }
   }
   return ret;
@@ -2279,7 +2279,7 @@ int ObLobManager::get_next_block_inner(common::ObLobTextIterCtx &ctx,
         state = common::TEXTSTRING_ITER_END; // iter finished
         ObLobQueryIter *query_iter = static_cast<ObLobQueryIter *>(ctx.read_cursor_);
         query_iter->reset();
-        OB_DELETE(ObLobQueryIter, "unused", query_iter);
+        OB_DELETE(ObLobQueryIter, query_iter);
         ctx.read_cursor_ = nullptr;
         ret = OB_SUCCESS;
       } else {
@@ -2338,7 +2338,7 @@ void ObLobManager::free_lob_query_iter(common::ObLobTextIterCtx &ctx)
   if (OB_NOT_NULL(ctx.read_cursor_)) {
     ObLobQueryIter *query_iter = static_cast<ObLobQueryIter *>(ctx.read_cursor_);
     query_iter->reset();
-    OB_DELETE(ObLobQueryIter, "unused", query_iter);
+    OB_DELETE(ObLobQueryIter, query_iter);
     ctx.read_cursor_ = nullptr;
   }
 }

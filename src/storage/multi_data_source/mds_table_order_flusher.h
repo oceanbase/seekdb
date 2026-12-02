@@ -40,13 +40,12 @@ namespace mds
 
 struct MdsFlusherModulePageAllocator : public ModulePageAllocator {
   // just forward to parent
-  MdsFlusherModulePageAllocator(const lib::ObLabel &label = "MdsFlusherArray",
+  MdsFlusherModulePageAllocator(
                                 int64_t ctx_id = 0)
-  : ModulePageAllocator(ObMemAttr(label, ctx_id)) {}
-  MdsFlusherModulePageAllocator(const lib::ObMemAttr &attr) : ModulePageAllocator("MdsFlusherArray") {}
-  explicit MdsFlusherModulePageAllocator(ObIAllocator &allocator,
-                                         const lib::ObLabel &label = "MdsFlusherArray")
-  : ModulePageAllocator(allocator, label) {}
+  : ModulePageAllocator(ObMemAttr(ctx_id)) {}
+  MdsFlusherModulePageAllocator(const lib::ObMemAttr &attr) : ModulePageAllocator(attr) {}
+  explicit MdsFlusherModulePageAllocator(ObIAllocator &allocator)
+  : ModulePageAllocator(allocator) {}
   virtual ~MdsFlusherModulePageAllocator() {}
   void *alloc(const int64_t size) { return ModulePageAllocator::alloc(size); }
   void *alloc(const int64_t size, const ObMemAttr &attr);

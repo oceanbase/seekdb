@@ -70,9 +70,9 @@ public:
     col_stat_(NULL),
     min_val_(T_MIN_VAL),
     max_val_(T_MAX_VAL),
-    inner_min_allocator_("OptOSGMin"),
-    inner_max_allocator_("OptOSGMax"),
-    inner_allocator_("OptOSG"),
+    inner_min_allocator_(),
+    inner_max_allocator_(),
+    inner_allocator_(),
     allocator_(inner_allocator_),
     datum_access_ctx_(NULL)
   {
@@ -84,9 +84,9 @@ public:
     col_stat_(NULL),
     min_val_(T_MIN_VAL),
     max_val_(T_MAX_VAL),
-    inner_min_allocator_("OptOSGMin"),
-    inner_max_allocator_("OptOSGMax"),
-    inner_allocator_("OptOSG"),
+    inner_min_allocator_(),
+    inner_max_allocator_(),
+    inner_allocator_(),
     allocator_(alloc),
     datum_access_ctx_(NULL)
   {

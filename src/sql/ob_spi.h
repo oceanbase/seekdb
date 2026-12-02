@@ -166,7 +166,7 @@ public:
       need_end_nested_stmt_(EST_NEED_NOT),
       mem_context_(nullptr),
       mem_context_destroy_guard_(mem_context_),
-      allocator_(ObModIds::OB_PL_TEMP, OB_MALLOC_NORMAL_BLOCK_SIZE),
+      allocator_(OB_MALLOC_NORMAL_BLOCK_SIZE),
       result_set_(NULL),
       plan_cache_access_service_(NULL),
       sql_ctx_(),
@@ -688,12 +688,10 @@ public:
                                  pl::ObPLCursorInfo &cursor);
 
 
-
   static int spi_set_collection(const pl::ObPLINS *ns,
                                   pl::ObPLCollection &coll,
                                   int64_t n,
                                   bool extend_mode = false);
-
 
 
   static int spi_process_resignal(pl::ObPLExecCtx *ctx,
@@ -800,7 +798,6 @@ private:
 
   static int calc_obj_access_expr(pl::ObPLExecCtx *ctx, const ObSqlExpression &expr, ObObjParam &result);
 
-
   static int set_variable(pl::ObPLExecCtx *ctx,
                           const sql::ObSetVar::SetScopeType scope,
                           const ObString &name,
@@ -837,7 +834,6 @@ private:
                                ObSPIPrepareResult &prepare_result,
                                const peg::Node &origin,
                                const ObString &origin_source);
-
 
   static int spi_inner_execute(pl::ObPLExecCtx *ctx,
                                ObIAllocator &out_param_alloc,
@@ -985,7 +981,6 @@ private:
 
   static int store_datum(int64_t &current_addr, const ObObj &obj, ObSQLSessionInfo *session_info, ObIAllocator *alloc);
 
-
   static const ObInfixExprItem &get_first_expr_item(const ObSqlExpression &expr);
 
   static int get_result_type(pl::ObPLExecCtx &ctx, const ObSqlExpression &expr, ObExprResType &type);
@@ -1130,7 +1125,5 @@ struct ObPLSubPLSqlTimeGuard
 
 }
 }
-
-
 
 #endif /* OCEANBASE_SRC_SQL_OB_SPI_H_ */

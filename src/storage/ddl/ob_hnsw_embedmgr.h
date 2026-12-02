@@ -110,7 +110,7 @@ class ObTaskBatchInfo
 public:
   explicit ObTaskBatchInfo(common::ObILobReadService &lob_read_service)
     : lob_read_service_(lob_read_service),
-      allocator_("TaskBatch", OB_MALLOC_NORMAL_BLOCK_SIZE),
+      allocator_(OB_MALLOC_NORMAL_BLOCK_SIZE),
       results_(),
       batch_size_(0),
       current_count_(0),
@@ -249,7 +249,7 @@ private:
 class ObEmbeddingTaskMgr
 {
 public:
-  ObEmbeddingTaskMgr() : allocator_("EmbedTaskMgr", OB_MALLOC_NORMAL_BLOCK_SIZE),
+  ObEmbeddingTaskMgr() : allocator_(OB_MALLOC_NORMAL_BLOCK_SIZE),
                          embedding_handler_(nullptr), slot_ring_(), ring_capacity_(9),
                          cfg_(), is_inited_(false), is_failed_(false) {}
   ~ObEmbeddingTaskMgr();

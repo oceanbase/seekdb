@@ -100,7 +100,7 @@ void ObIndexBlockTreePath::reset()
 int ObIndexBlockTreePath::init()
 {
   int ret = OB_SUCCESS;
-  ObMemAttr mem_attr("IdxBlkTreePath");
+  ObMemAttr mem_attr;
   if (OB_FAIL(allocator_.init(
       lib::ObMallocAllocator::get_instance(),
       OB_MALLOC_MIDDLE_BLOCK_SIZE,

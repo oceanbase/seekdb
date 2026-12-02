@@ -66,7 +66,7 @@ ObMPConnect::ObMPConnect(const oceanbase::share::ObGlobalContext &gctx)
       client_ip_(),
       db_name_(),
       deser_ret_(OB_SUCCESS),
-      allocator_(ObModIds::OB_SQL_REQUEST),
+      allocator_(),
       asr_mem_pool_(&allocator_)
 {
   client_ip_buf_[0] = '\0';
@@ -130,7 +130,7 @@ int ObMPConnect::init_process_single_stmt(const ObMultiStmtItem &multi_stmt_item
   observer::ObReqTimeGuard req_timeinfo_guard;
   //Do not change the order of SqlCtx and Allocator. ObSqlCtx uses the resultset's allocator to
   //allocate memory for ObSqlCtx::base_constraints_. The allocator must be deconstructed after sqlctx. 
-  ObArenaAllocator allocator(ObModIds::OB_SQL_SESSION);
+  ObArenaAllocator allocator;
   ObSqlCtx ctx;
   ctx.exec_type_ = MpQuery;
   if (OB_FAIL(init_process_var(ctx, multi_stmt_item, session))) {
@@ -174,7 +174,7 @@ int ObMPConnect::init_connect_process(ObString &init_sql,
 {
   int ret = OB_SUCCESS;
   ObSEArray<ObString, 4> queries;
-  ObArenaAllocator allocator(ObModIds::OB_SQL_PARSER);
+  ObArenaAllocator allocator;
   ObParser parser(allocator, session.get_sql_mode());
   ObMPParseStat parse_stat;
   ret = parser.split_multiple_stmt(init_sql, queries, parse_stat);
@@ -292,7 +292,6 @@ int ObMPConnect::process()
       }
       disconnect();
     }
-
 
     LOG_INFO("MySQL LOGIN", "direct_client_ip", client_ip_buf, K_(client_ip),
              K_(user_name), K(host_name),
@@ -574,7 +573,7 @@ int ObMPConnect::get_conn_id(uint32_t &conn_id) const
     if (key_str == kv.key_) {
       ObObj value;
       value.set_varchar(kv.value_);
-      ObArenaAllocator allocator(ObModIds::OB_SQL_EXPR);
+      ObArenaAllocator allocator;
       ObCastCtx cast_ctx(&allocator, NULL, CM_NONE, ObCharset::get_system_collation());
       EXPR_GET_UINT32_V2(value, conn_id);
       if (OB_FAIL(ret)) {

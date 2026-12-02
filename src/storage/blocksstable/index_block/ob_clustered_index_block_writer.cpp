@@ -35,9 +35,9 @@ ObClusteredIndexBlockWriter::ObClusteredIndexBlockWriter()
       macro_writer_(nullptr),
       micro_writer_(nullptr),
       task_allocator_(nullptr),
-      row_allocator_("ClusteredIdxRow"),
-      macro_block_io_allocator_("clusteredIdxIO"),
-      decompress_allocator_("clusteredDecom"),
+      row_allocator_(),
+      macro_block_io_allocator_(),
+      decompress_allocator_(),
       last_rowkey_(),
       is_inited_(false)
 {
@@ -368,7 +368,7 @@ int ObClusteredIndexBlockWriter::make_clustered_index_micro_block_with_rewrite(
     const MacroBlockId &macro_id)
 {
   int ret = OB_SUCCESS;
-  compaction::ObLocalArena temp_allocator("MakeClusterMic");
+  compaction::ObLocalArena temp_allocator;
   ObMicroBlockReaderHelper micro_reader_helper;
   ObIMicroBlockReader *micro_block_reader = nullptr;
   ObMicroBlockHeader micro_block_header;
@@ -450,7 +450,7 @@ int ObClusteredIndexBlockWriter::make_clustered_index_micro_block_with_reuse(
     const MacroBlockId &macro_id)
 {
   int ret = OB_SUCCESS;
-  compaction::ObLocalArena temp_allocator("MakeClusterMic");
+  compaction::ObLocalArena temp_allocator;
   ObMicroBlockHeader micro_block_header;
   const ObStorageDatumUtils *datum_utils;
   ObIndexBlockRowScanner index_block_row_scanner;
@@ -477,7 +477,7 @@ int ObClusteredIndexBlockWriter::make_clustered_index_micro_block_with_reuse(
   // `ObIndexBlockTreeCursor` (dispatch IO + reuse clustered micro block is worse).
   const int64_t rowkey_column_count = micro_block_header.rowkey_column_count_;
   ObMicroIndexInfo index_info;
-  ObArenaAllocator row_key_allocator(common::ObMemAttr("MakeClustRK"));
+  ObArenaAllocator row_key_allocator(ObMemAttr());
   while (OB_SUCC(ret)) {
     row_key_allocator.reuse();
     ObIndexBlockRowDesc clustered_row_desc;

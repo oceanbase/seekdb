@@ -25,10 +25,9 @@
  */
 
 #define DEFINE_THROTTLE_UNIT_NAME(throttle_name) \
-  static const lib::ObLabel throttle_unit_name() \
+  static const char *throttle_unit_name() \
   { \
-    static lib::ObLabel label(#throttle_name); \
-    return label; \
+    return #throttle_name; \
   }
 
 #define DEFINE_CUSTOM_FUNC_FOR_THROTTLE(throttle_name) \
@@ -61,10 +60,9 @@ namespace share {
 // This Macor will expand as follows :
 //
 // struct FakeAllocatorForTxShare {
-//   static const lib::ObLabel throttle_unit_name()
+//   static const char *throttle_unit_name()
 //   {
-//     lib::ObLabel label("TxShare");
-//     return label;
+//     return "TxShare";
 //   }
 //   static int64_t resource_unit_size();
 //   static void init_throttle_config(int64_t &resource_limit, int64_t &trigger_percentage, int64_t &max_duration);

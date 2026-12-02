@@ -144,7 +144,7 @@ int ObPushDownTopNFilterMsg::deep_copy_msg(ObP2PDatahubMsgBase *&dest_msg)
 {
   int ret = OB_SUCCESS;
   ObPushDownTopNFilterMsg *new_topn_msg = nullptr;
-  ObMemAttr attr("TOPNVECMSG");
+  ObMemAttr attr;
   if (OB_FAIL(PX_P2P_DH.alloc_msg<ObPushDownTopNFilterMsg>(attr, new_topn_msg))) {
   } else if (OB_FAIL(new_topn_msg->assign(*this))) {
   } else {

@@ -109,9 +109,9 @@ inline bool ObTableFdItem::is_table_fd_item() const { return true; }
 class ObExprFdItem : public ObFdItem
 {
 public:
-  ObExprFdItem() : ObFdItem(), inner_alloc_("ExprFdItem"), child_exprs_(&inner_alloc_) {}
+  ObExprFdItem() : ObFdItem(), inner_alloc_(), child_exprs_(&inner_alloc_) {}
   ObExprFdItem(const bool is_unique, ObRawExprSet *parent_exprs)
-    : ObFdItem(is_unique, parent_exprs), inner_alloc_("ExprFdItem"),
+    : ObFdItem(is_unique, parent_exprs), inner_alloc_(),
       child_exprs_(&inner_alloc_) {}
   virtual ~ObExprFdItem() {}
 

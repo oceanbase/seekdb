@@ -16,7 +16,6 @@
 
 #define USING_LOG_PREFIX SQL_SESSION
 
-
 #include "rust/config.h"
 #include <inttypes.h>
 #include "ob_basic_session_info.h"
@@ -35,7 +34,6 @@
 #include "sql/engine/ob_physical_plan.h"
 #include "share/ob_server_struct.h"
 #include "common/number/ob_number_v2.h"
-
 
 using namespace oceanbase::common;
 using namespace oceanbase::share;
@@ -79,23 +77,23 @@ ObBasicSessionInfo::ObBasicSessionInfo()
       cached_runtime_config_version_(0),
       block_allocator_(SMALL_BLOCK_SIZE, common::OB_MALLOC_NORMAL_BLOCK_SIZE - 32,
                        // Here subtracting 32 is to adapt to the ObMalloc alignment rule, preventing memory allocation exceeding 8k
-                       ObMalloc(lib::ObMemAttr(ObModIds::OB_SQL_SESSION_SBLOCK))),
+                       ObMalloc(lib::ObMemAttr())),
       ps_session_info_allocator_(sizeof(ObPsSessionInfo), common::OB_MALLOC_NORMAL_BLOCK_SIZE - 32,
                                  // Here subtracting 32 is to adapt to the ObMalloc alignment rule, preventing memory allocation exceeding 8k
-                                 ObMalloc(lib::ObMemAttr("PsSessionInfo"))),
+                                 ObMalloc(lib::ObMemAttr())),
       cursor_info_allocator_(sizeof(pl::ObPLServerCursorInfo), common::OB_MALLOC_NORMAL_BLOCK_SIZE - 32,
-                             ObMalloc(lib::ObMemAttr("SessCursorInfo"))),
+                             ObMalloc(lib::ObMemAttr())),
       package_info_allocator_(sizeof(pl::ObPLPackageState), common::OB_MALLOC_NORMAL_BLOCK_SIZE - 32,
-                              ObMalloc(lib::ObMemAttr("SessPackageInfo"))),
-      sess_level_name_pool_(lib::ObMemAttr(ObModIds::OB_SQL_SESSION), OB_MALLOC_NORMAL_BLOCK_SIZE),
-      conn_level_name_pool_(lib::ObMemAttr(ObModIds::OB_SQL_SESSION), OB_MALLOC_NORMAL_BLOCK_SIZE),
+                              ObMalloc(lib::ObMemAttr())),
+      sess_level_name_pool_(lib::ObMemAttr(), OB_MALLOC_NORMAL_BLOCK_SIZE),
+      conn_level_name_pool_(lib::ObMemAttr(), OB_MALLOC_NORMAL_BLOCK_SIZE),
       json_pl_mngr_(0),
       trans_flags_(),
       sql_scope_flags_(),
       need_reset_package_(false),
-      base_sys_var_alloc_(ObMemAttr(ObModIds::OB_SQL_SESSION), OB_MALLOC_NORMAL_BLOCK_SIZE),
-      inc_sys_var_alloc1_(ObMemAttr(ObModIds::OB_SQL_SESSION), OB_MALLOC_NORMAL_BLOCK_SIZE),
-      inc_sys_var_alloc2_(ObMemAttr(ObModIds::OB_SQL_SESSION), OB_MALLOC_NORMAL_BLOCK_SIZE),
+      base_sys_var_alloc_(ObMemAttr(), OB_MALLOC_NORMAL_BLOCK_SIZE),
+      inc_sys_var_alloc1_(ObMemAttr(), OB_MALLOC_NORMAL_BLOCK_SIZE),
+      inc_sys_var_alloc2_(ObMemAttr(), OB_MALLOC_NORMAL_BLOCK_SIZE),
       current_buf_index_(0),
       bucket_allocator_wrapper_(&block_allocator_),
       user_var_val_map_(SMALL_BLOCK_SIZE, ObWrapperAllocator(&block_allocator_)),
@@ -122,7 +120,7 @@ ObBasicSessionInfo::ObBasicSessionInfo()
       capability_(),
       changed_sys_vars_(),
       changed_user_vars_(),
-      changed_var_pool_(ObMemAttr(ObModIds::OB_SQL_SESSION), OB_MALLOC_NORMAL_BLOCK_SIZE),
+      changed_var_pool_(ObMemAttr(), OB_MALLOC_NORMAL_BLOCK_SIZE),
       is_database_changed_(false),
       debug_sync_actions_(),
       debug_sync_broadcaster_(nullptr),
@@ -157,7 +155,7 @@ ObBasicSessionInfo::ObBasicSessionInfo()
   ssl_cipher_buff_[0] = '\0';
   inc_sys_var_alloc_[0] = &inc_sys_var_alloc1_;
   inc_sys_var_alloc_[1] = &inc_sys_var_alloc2_;
-  influence_plan_var_indexs_.set_attr(ObMemAttr("PlanVaIdx"));
+  influence_plan_var_indexs_.set_attr(ObMemAttr());
   thread_name_[0] = '\0';
 }
 
@@ -348,7 +346,6 @@ void ObBasicSessionInfo::reset(bool skip_sys_var)
   is_deserialized_ = false;
   CHAR_CARRAY_INIT(runtime_);
 
-
   user_id_ = OB_INVALID_ID;
   client_version_.reset();
   driver_version_.reset();
@@ -515,7 +512,6 @@ const common::ObString ObBasicSessionInfo::get_runtime_name() const
   return ObString::make_string(runtime_);
 }
 
-
 int ObBasicSessionInfo::set_user(const ObString &user_name, const ObString &host_name, const uint64_t user_id)
 {
   int ret = OB_SUCCESS;
@@ -624,8 +620,6 @@ const ObLogIdLevelMap *ObBasicSessionInfo::get_log_id_level_map() const
 {
   return (log_id_level_map_valid_ ? (&log_id_level_map_) : NULL);
 }
-
-
 
 int ObBasicSessionInfo::set_default_database(const ObString &database_name,
                                              const ObCollationType coll_type/*= CS_TYPE_INVALID */)
@@ -787,7 +781,6 @@ int ObBasicSessionInfo::get_global_sys_variable(ObIAllocator &calc_buf,
   return ret;
 }
 
-
 ObBasicSysVar *ObBasicSessionInfo::get_sys_var(const int64_t idx)
 {
   ObBasicSysVar *var = NULL;
@@ -810,7 +803,7 @@ int ObBasicSessionInfo::init_system_variables(const bool print_info_log, const b
   int64_t var_flag = ObSysVarFlag::NONE;
   int64_t var_amount = ObSysVariables::get_amount();
   ObObj casted_value;
-  ObArenaAllocator calc_buf(ObModIds::OB_SQL_SESSION);
+  ObArenaAllocator calc_buf;
   ObCastCtx cast_ctx(&calc_buf, NULL, CM_NONE, ObCharset::get_system_collation());
   for (int64_t i = 0; OB_SUCC(ret) && i < var_amount; ++i) {
     name.assign_ptr(const_cast<char*>(ObSysVariables::get_name(i).ptr()),
@@ -954,7 +947,7 @@ int ObBasicSessionInfo::init_essential_system_variables_by_id(const bool print_i
   ObObj max_val;
   ObObjType var_type = ObNullType;
   int64_t var_flag = ObSysVarFlag::NONE;
-  ObArenaAllocator calc_buf(ObModIds::OB_SQL_SESSION);
+  ObArenaAllocator calc_buf;
 
   // only load essential system variables
   for (int64_t i = 0; OB_SUCC(ret) && i < ESSENTIAL_SYS_VARS_COUNT; ++i) {
@@ -1528,7 +1521,7 @@ int ObBasicSessionInfo::update_sys_variable(const ObString &var, const ObString 
     in_obj.set_collation_type(ObCharset::get_system_collation());
     const ObObj *out_obj = NULL;
     ObObj buf_obj;
-    ObArenaAllocator calc_buf(ObModIds::OB_SQL_SESSION);
+    ObArenaAllocator calc_buf;
     ObDataTypeCastParams dtc_params = get_dtc_params();
     ObCastCtx cast_ctx(&calc_buf, &dtc_params, CM_NONE, ObCharset::get_system_collation());
     if (OB_FAIL(ObObjCaster::to_type(sys_var->get_data_type(), cast_ctx, in_obj, buf_obj, out_obj))) {
@@ -1735,7 +1728,6 @@ void ObBasicSessionInfo::defragment_sys_variable_to(ObArray<std::pair<int64_t, O
 
 }
 
-
 int ObBasicSessionInfo::get_sys_variable_by_name(const ObString &var, ObBasicSysVar *&val) const
 {
   int ret = OB_SUCCESS;
@@ -1894,7 +1886,6 @@ void ObBasicSessionInfo::set_current_trace_id(const common::ObCurTraceId::TraceI
   }
 }
 
-
 void ObBasicSessionInfo::reset_cur_phy_plan_to_null()
 {
   cur_phy_plan_ = NULL;
@@ -1907,7 +1898,7 @@ int ObBasicSessionInfo::start_show_trace_recording()
     destroy_show_trace_buffer();
   } else {
     if (OB_ISNULL(show_trace_buf_)) {
-      show_trace_buf_ = OB_NEW(ObShowTraceSessionBuffer, ObMemAttr("ShowTrace"));
+      show_trace_buf_ = OB_NEW(ObShowTraceSessionBuffer);
       if (OB_ISNULL(show_trace_buf_)) {
         ret = OB_ALLOCATE_MEMORY_FAILED;
       }
@@ -1959,7 +1950,7 @@ void ObBasicSessionInfo::get_cur_sql_id(char *sql_id_buf, int64_t sql_id_buf_siz
 
 #define PROCESS_SESSION_INT_VARIABLE(sys_var)                                             \
     do {                                                                                  \
-      ObArenaAllocator allocator(ObModIds::OB_SQL_SESSION);                             \
+      ObArenaAllocator allocator;                             \
       int64_t val_int = 0;                                                                    \
       ObCastCtx cast_ctx(&allocator, NULL, CM_NONE, CS_TYPE_INVALID);                   \
       EXPR_GET_INT64_V2(val, val_int);                                                    \
@@ -2191,7 +2182,7 @@ OB_INLINE int ObBasicSessionInfo::process_session_variable(ObSysVarClassType var
         sys_vars_cache_.set_timestamp(0);
       } else {
         const ObObj *res_obj = NULL;
-        ObArenaAllocator allocator(common::ObModIds::OB_SQL_EXPR_CALC);
+        ObArenaAllocator allocator;
         number::ObNumber value;
         number::ObNumber unit;
         if (OB_FAIL(unit.from(static_cast<int64_t>(USECS_PER_SEC * 10),
@@ -2613,7 +2604,6 @@ int ObBasicSessionInfo::fill_sys_vars_cache_base_value(
   return ret;
 }
 
-
 int ObBasicSessionInfo::process_session_variable_fast()
 {
   int ret = OB_SUCCESS;
@@ -2949,7 +2939,6 @@ int ObBasicSessionInfo::get_pl_block_timeout(int64_t &pl_block_timeout) const
   return OB_SUCCESS;
 }
 
-
 int ObBasicSessionInfo::get_group_concat_max_len(uint64_t &group_concat_max_len) const
 {
   return get_uint64_sys_var(SYS_VAR_GROUP_CONCAT_MAX_LEN, group_concat_max_len);
@@ -2978,7 +2967,6 @@ int ObBasicSessionInfo::get_ob_ivf_nprobes(uint64_t &ob_ivf_nprobes) const
 {
   return get_uint64_sys_var(SYS_VAR_OB_IVF_NPROBES, ob_ivf_nprobes);
 }
-
 
 int ObBasicSessionInfo::get_sql_quote_show_create(bool &sql_quote_show_create) const
 {
@@ -3417,7 +3405,6 @@ OB_DEF_DESERIALIZE(ObBasicSessionInfo)
         }
       }
 
-
     }
   }
 
@@ -3627,7 +3614,7 @@ int ObBasicSessionInfo::load_all_sys_vars(const ObSysVariableSchema &sys_var_sch
     OZ (sys_var_fac_.create_all_sys_vars());
   }
   OX (influence_plan_var_indexs_.reset());
-  ObArenaAllocator calc_buf(ObModIds::OB_SQL_SESSION);
+  ObArenaAllocator calc_buf;
   for (int64_t i = 0; OB_SUCC(ret) && i < get_sys_var_count(); i++) {
     ObSysVarClassType sys_var_id = ObSysVariables::get_sys_var_id(i);
     const ObSysVarSchema *sys_var = NULL;
@@ -3893,9 +3880,6 @@ int ObBasicSessionInfo::get_character_set_results(ObCharsetType &character_set_r
   return OB_SUCCESS;
 }
 
-
-
-
 int ObBasicSessionInfo::get_collation_database(ObCollationType &collation_database) const
 {
   return get_collation_sys_var(SYS_VAR_COLLATION_DATABASE, collation_database);
@@ -3905,8 +3889,6 @@ int ObBasicSessionInfo::get_collation_server(ObCollationType &collation_server) 
 {
   return get_collation_sys_var(SYS_VAR_COLLATION_SERVER, collation_server);
 }
-
-
 
 int ObBasicSessionInfo::get_nlj_batching_enabled(bool &v) const
 {
@@ -3970,7 +3952,6 @@ int ObBasicSessionInfo::get_px_shared_hash_join(bool &shared_hash_join) const
   return ret;
 }
 
-
 int ObBasicSessionInfo::get_secure_file_priv(ObString &v) const
 {
   return get_string_sys_var(SYS_VAR_SECURE_FILE_PRIV, v);
@@ -4028,7 +4009,6 @@ ObTxIsolationLevel ObBasicSessionInfo::get_tx_isolation() const
   return isolation;
 }
 
-
 void ObBasicSessionInfo::set_tx_isolation(ObTxIsolationLevel isolation)
 {
   if (isolation == ObTxIsolationLevel::INVALID) {
@@ -4051,7 +4031,6 @@ void ObBasicSessionInfo::reset_tx_read_only()
 {
   next_tx_read_only_ = -1;
 }
-
 
 int ObBasicSessionInfo::check_tx_read_only_privilege(const ObSqlTraits &sql_traits)
 {
@@ -4127,7 +4106,7 @@ int ObBasicSessionInfo::store_query_string_(const ObString &stmt, int64_t& buf_l
       buf_len = 0;
     }
     int64_t len = MAX(MIN_CUR_QUERY_LEN, truncated_len + 1);
-    char *buf = reinterpret_cast<char*>(ob_malloc(len, ObMemAttr(ObModIds::OB_SQL_SESSION_QUERY_SQL)));
+    char *buf = reinterpret_cast<char*>(ob_malloc(len, ObMemAttr()));
     if (OB_ISNULL(buf)) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else {
@@ -4158,7 +4137,7 @@ int ObBasicSessionInfo::store_query_string_(const ObString &stmt)
       thread_data_.cur_query_buf_len_ = 0;
     }
     int64_t len = MAX(MIN_CUR_QUERY_LEN, truncated_len + 1);
-    char *buf = reinterpret_cast<char*>(ob_malloc(len, ObMemAttr(ObModIds::OB_SQL_SESSION_QUERY_SQL)));
+    char *buf = reinterpret_cast<char*>(ob_malloc(len, ObMemAttr()));
     if (OB_ISNULL(buf)) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else {
@@ -4195,7 +4174,6 @@ void ObBasicSessionInfo::reset_top_query_string()
     thread_data_.top_query_len_ = 0;
   }
 }
-
 
 const char *ObBasicSessionInfo::get_session_state_str()const
 {
@@ -4356,7 +4334,6 @@ int ObBasicSessionInfo::set_session_state_(ObSQLSessionState state)
   return ret;
 }
 
-
 // check the status of the session
 // ATTENTION: the function only focus on the state
 // will cause the query and session to be killed.
@@ -4445,7 +4422,7 @@ int ObBasicSessionInfo::base_save_session(BaseSavedValue &saved_value, bool skip
       ob_free(saved_value.cur_query_);
     }
     int64_t len = MAX(MIN_CUR_QUERY_LEN, truncated_len + 1);
-    saved_value.cur_query_ = reinterpret_cast<char*>(ob_malloc(len, ObMemAttr(ObModIds::OB_SQL_SESSION_QUERY_SQL)));
+    saved_value.cur_query_ = reinterpret_cast<char*>(ob_malloc(len, ObMemAttr()));
     if (OB_ISNULL(saved_value.cur_query_)) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
       saved_value.cur_query_buf_len_ = 0;
@@ -4618,7 +4595,6 @@ int ObBasicSessionInfo::set_end_stmt()
   return ret;
 }
 
-
 int ObBasicSessionInfo::merge_stmt_tables()
 {
   int ret = OB_SUCCESS;
@@ -4632,8 +4608,6 @@ int ObBasicSessionInfo::merge_stmt_tables()
   }
   return ret;
 }
-
-
 
 int ObBasicSessionInfo::set_time_zone(const ObString &str_val, const bool is_oralce_mode,
                                      const bool check_timezone_valid)
@@ -4962,9 +4936,6 @@ observer::ObSMConnection *ObBasicSessionInfo::get_sm_connection()
   return conn;
 }
 
-
-
-
 bool ObBasicSessionInfo::has_active_autocommit_trans(transaction::ObTransID & trans_id)
 {
   bool ac = false;
@@ -4999,7 +4970,7 @@ int ObBasicSessionInfo::ensure_sys_var_loaded(const ObSysVarClassType sys_var_id
   
     ObBasicSessionInfo *mutable_this = const_cast<ObBasicSessionInfo*>(this);
 
-    ObArenaAllocator calc_buf(ObModIds::OB_SQL_SESSION);
+    ObArenaAllocator calc_buf;
     ObObj type;
     ObObj value;
     ObObj min_val;

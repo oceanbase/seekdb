@@ -79,7 +79,7 @@ public:
       conflict_checker_(ctx.get_allocator(),
                         eval_ctx_,
                         MY_SPEC.conflict_checker_ctdef_),
-      replace_row_store_("ReplaceRow"),
+      replace_row_store_(),
       replace_rtctx_(eval_ctx_, ctx, *this),
       snapshot_state_(WITHOUT_SNAPSHOT_OPT_STATE)
   {}

@@ -755,11 +755,10 @@ namespace oceanbase
 namespace share
 {
 
-OB_WEAK_SYMBOL int ObTxDataAllocator::init(const char *label)
+OB_WEAK_SYMBOL int ObTxDataAllocator::init()
 {
   int ret = OB_SUCCESS;
   ObMemAttr mem_attr;
-  mem_attr.label_ = label;
   mem_attr.ctx_id_ = ObCtxIds::TX_DATA_TABLE;
   ObSharedMemAllocMgr *share_mem_alloc_mgr = ::oceanbase::share::server_service<::oceanbase::share::ObSharedMemAllocMgr>();
   throttle_tool_ = &(share_mem_alloc_mgr->share_resource_throttle_tool());

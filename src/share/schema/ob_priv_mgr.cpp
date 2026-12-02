@@ -30,37 +30,37 @@ using namespace common;
 using namespace common::hash;
 
 ObPrivMgr::ObPrivMgr()
-  : local_allocator_(lib::ObMemAttr(ObModIds::OB_SCHEMA_GETTER_GUARD, ObCtxIds::SCHEMA_SERVICE)),
+  : local_allocator_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
     allocator_(local_allocator_),
-    db_privs_(0, NULL, lib::ObMemAttr(ObModIds::OB_SCHEMA_PRIV_DB_PRIVS, ObCtxIds::SCHEMA_SERVICE)),
-    table_privs_(0, NULL, lib::ObMemAttr(ObModIds::OB_SCHEMA_PRIV_TABLE_PRIVS, ObCtxIds::SCHEMA_SERVICE)),
-    table_priv_map_(lib::ObMemAttr(ObModIds::OB_SCHEMA_PRIV_TABLE_PRIV_MAP, ObCtxIds::SCHEMA_SERVICE)),
-    routine_privs_(0, NULL, lib::ObMemAttr("PRIV_ROUTINE", ObCtxIds::SCHEMA_SERVICE)),
-    routine_priv_map_(lib::ObMemAttr("PRIV_ROUTINE", ObCtxIds::SCHEMA_SERVICE)),
-    column_privs_sort_by_name_(0, NULL, lib::ObMemAttr("PRIV_COL_NAME", ObCtxIds::SCHEMA_SERVICE)),
-    column_privs_sort_by_id_(0, NULL, lib::ObMemAttr("PRIV_COL_ID", ObCtxIds::SCHEMA_SERVICE)),
-    obj_privs_(0, NULL, lib::ObMemAttr(ObModIds::OB_SCHEMA_PRIV_OBJ_PRIVS, ObCtxIds::SCHEMA_SERVICE)),
-    obj_priv_map_(lib::ObMemAttr(ObModIds::OB_SCHEMA_PRIV_OBJ_PRIV_MAP, ObCtxIds::SCHEMA_SERVICE)),
-    sys_privs_(0, NULL, lib::ObMemAttr(ObModIds::OB_SCHEMA_PRIV_SYS_PRIVS, ObCtxIds::SCHEMA_SERVICE)),
-    obj_mysql_privs_(0, NULL, lib::ObMemAttr("PRIV_OBJ_MYSQL", ObCtxIds::SCHEMA_SERVICE)),
-    obj_mysql_priv_map_(lib::ObMemAttr("PRIV_OBJ_MYSQL", ObCtxIds::SCHEMA_SERVICE))
+    db_privs_(0, NULL, lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
+    table_privs_(0, NULL, lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
+    table_priv_map_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
+    routine_privs_(0, NULL, lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
+    routine_priv_map_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
+    column_privs_sort_by_name_(0, NULL, lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
+    column_privs_sort_by_id_(0, NULL, lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
+    obj_privs_(0, NULL, lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
+    obj_priv_map_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
+    sys_privs_(0, NULL, lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
+    obj_mysql_privs_(0, NULL, lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
+    obj_mysql_priv_map_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE))
 {}
 
 ObPrivMgr::ObPrivMgr(ObIAllocator &allocator)
-  : local_allocator_(lib::ObMemAttr(ObModIds::OB_SCHEMA_GETTER_GUARD, ObCtxIds::SCHEMA_SERVICE)),
+  : local_allocator_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
     allocator_(allocator),
-    db_privs_(0, NULL, lib::ObMemAttr(ObModIds::OB_SCHEMA_PRIV_DB_PRIVS, ObCtxIds::SCHEMA_SERVICE)),
-    table_privs_(0, NULL, lib::ObMemAttr(ObModIds::OB_SCHEMA_PRIV_TABLE_PRIVS, ObCtxIds::SCHEMA_SERVICE)),
-    table_priv_map_(lib::ObMemAttr(ObModIds::OB_SCHEMA_PRIV_TABLE_PRIV_MAP, ObCtxIds::SCHEMA_SERVICE)),
-    routine_privs_(0, NULL, lib::ObMemAttr("PRIV_ROUTINE", ObCtxIds::SCHEMA_SERVICE)),
-    routine_priv_map_(lib::ObMemAttr("PRIV_ROUTINE", ObCtxIds::SCHEMA_SERVICE)),
-    column_privs_sort_by_name_(0, NULL, lib::ObMemAttr("PRIV_COL_NAME", ObCtxIds::SCHEMA_SERVICE)),
-    column_privs_sort_by_id_(0, NULL, lib::ObMemAttr("PRIV_COL_ID", ObCtxIds::SCHEMA_SERVICE)),
-    obj_privs_(0, NULL, lib::ObMemAttr(ObModIds::OB_SCHEMA_PRIV_OBJ_PRIVS, ObCtxIds::SCHEMA_SERVICE)),
-    obj_priv_map_(lib::ObMemAttr(ObModIds::OB_SCHEMA_PRIV_OBJ_PRIV_MAP, ObCtxIds::SCHEMA_SERVICE)),
-    sys_privs_(0, NULL, lib::ObMemAttr(ObModIds::OB_SCHEMA_PRIV_SYS_PRIVS, ObCtxIds::SCHEMA_SERVICE)),
-    obj_mysql_privs_(0, NULL, lib::ObMemAttr("PRIV_OBJ_MYSQL", ObCtxIds::SCHEMA_SERVICE)),
-    obj_mysql_priv_map_(lib::ObMemAttr("PRIV_OBJ_MYSQL", ObCtxIds::SCHEMA_SERVICE))
+    db_privs_(0, NULL, lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
+    table_privs_(0, NULL, lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
+    table_priv_map_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
+    routine_privs_(0, NULL, lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
+    routine_priv_map_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
+    column_privs_sort_by_name_(0, NULL, lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
+    column_privs_sort_by_id_(0, NULL, lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
+    obj_privs_(0, NULL, lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
+    obj_priv_map_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
+    sys_privs_(0, NULL, lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
+    obj_mysql_privs_(0, NULL, lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
+    obj_mysql_priv_map_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE))
 {}
 
 ObPrivMgr::~ObPrivMgr()
@@ -276,7 +276,6 @@ int ObPrivMgr::add_db_privs(const common::ObIArray<ObDBPriv> &db_privs)
   return ret;
 }
 
-
 int ObPrivMgr::add_db_priv(const ObDBPriv &db_priv)
 {
   int ret = OB_SUCCESS;
@@ -429,7 +428,6 @@ int ObPrivMgr::add_sys_privs(const common::ObIArray<ObSysPriv> &sys_privs)
   return ret;
 }
 
-
 int ObPrivMgr::add_sys_priv(const ObSysPriv &sys_priv)
 {
   int ret = OB_SUCCESS;
@@ -540,7 +538,6 @@ int ObPrivMgr::add_table_privs(const common::ObIArray<ObTablePriv> &table_privs)
   return ret;
 }
 
-
 int ObPrivMgr::add_table_priv(const ObTablePriv &table_priv)
 {
   int ret = OB_SUCCESS;
@@ -599,8 +596,6 @@ int ObPrivMgr::add_column_privs(const common::ObIArray<ObColumnPriv> &column_pri
 
   return ret;
 }
-
-
 
 int ObPrivMgr::add_routine_priv(const ObRoutinePriv &routine_priv)
 {
@@ -1114,7 +1109,6 @@ int ObPrivMgr::get_column_priv_in_db(const uint64_t user_id,
   return ret;
 }
 
-
 int ObPrivMgr::get_column_priv_by_id(const uint64_t priv_id,
                                      const ObColumnPriv *&column_priv) const
 {
@@ -1285,7 +1279,6 @@ int ObPrivMgr::get_table_privs_in_runtime(ObIArray<const ObTablePriv *> &table_p
 
   return ret;
 }
-
 
 int ObPrivMgr::get_table_privs_in_user(const uint64_t user_id,
                                        ObIArray<const ObTablePriv *> &table_privs) const
@@ -1491,7 +1484,6 @@ int ObPrivMgr::get_sys_priv_in_grantee(const uint64_t grantee_id,
 
   return ret;
 }
-
 
 int ObPrivMgr::get_schema_statistics(const ObSchemaType schema_type, ObSchemaStatisticsInfo &schema_info) const
 {

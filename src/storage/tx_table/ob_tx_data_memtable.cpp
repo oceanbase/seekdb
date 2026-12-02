@@ -107,7 +107,6 @@ void ObTxDataMemtable::init_arena_allocator_()
 {
   ObMemAttr attr;
   
-  attr.label_ = "MEMTABLE_ARENA";
   attr.ctx_id_ = ObCtxIds::TX_DATA_TABLE;
   arena_allocator_.set_attr(attr);
   ObSharedMemAllocMgr *manager =

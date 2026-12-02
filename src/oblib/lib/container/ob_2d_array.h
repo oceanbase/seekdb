@@ -38,7 +38,7 @@ template <typename T, int max_block_size = OB_MALLOC_BIG_BLOCK_SIZE,
 class Ob2DArray
 {
 public:
-  Ob2DArray(const BlockAllocatorT &alloc = BlockAllocatorT(ObModIds::OB_2D_ARRAY));
+  Ob2DArray(const BlockAllocatorT &alloc = BlockAllocatorT());
   virtual ~Ob2DArray();
 
   virtual int init(const int64_t new_size);
@@ -69,8 +69,6 @@ public:
   inline const BlockAllocatorT &get_block_allocator() const { return block_alloc_; }
   
   void set_ctx_id(int64_t ctx_id) { block_alloc_.set_ctx_id(ctx_id); }
-  void set_label(const lib::ObLabel &label) { block_alloc_.set_label(label); };
-
   virtual bool empty() const;
 
   static uint32_t magic_offset_bits() { return offsetof(Ob2DArray, magic_) * 8; }
@@ -231,7 +229,6 @@ inline int Ob2DArray<T, max_block_size, BlockAllocatorT, auto_free,
   }
   return ret;
 }
-
 
 template <typename T, int max_block_size,
           typename BlockAllocatorT, bool auto_free,

@@ -93,7 +93,6 @@ int ObPxMSCoordOp::inner_open()
   if (OB_FAIL(open_and_setup_loop_proc())) {
   } else {
     select_scheduler(msg_proc_, serial_scheduler_, parallel_scheduler_);
-    alloc_.set_label(common::ObModIds::OB_SQL_PX);
     
     metric_.set_id(MY_SPEC.id_);
   }
@@ -439,7 +438,6 @@ int ObPxMSCoordOp::next_row(ObReceiveRowReader &reader, bool &wait_next_msg)
            K(wait_next_msg));
   return ret;
 }
-
 
 } // end namespace sql
 } // end namespace oceanbase

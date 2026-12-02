@@ -34,14 +34,13 @@ ObDtlChannelMemManager::ObDtlChannelMemManager(ObDtlMemManager &mem_mgr) :
 int ObDtlChannelMemManager::init()
 {
   int ret = OB_SUCCESS;
-  ObMemAttr attr("SqlDtlBuf");
+  ObMemAttr attr;
   if (OB_FAIL(allocator_.init(
                 lib::ObMallocAllocator::get_instance(),
                 OB_MALLOC_NORMAL_BLOCK_SIZE,
                 attr))) {
-  } else if (OB_FAIL(free_queue_.init(MAX_CAPACITY, "SqlDtlQueue"))) {
+  } else if (OB_FAIL(free_queue_.init(MAX_CAPACITY))) {
   } else {
-    allocator_.set_label("SqlDtlBuf");
   }
   if (OB_FAIL(ret)) {
     allocator_.reset();

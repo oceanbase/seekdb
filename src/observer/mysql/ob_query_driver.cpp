@@ -407,7 +407,7 @@ int ObQueryDriver::process_lob_locator_results(ObObj& value,
     ObLobLocatorV2 loc(value.get_string(), value.has_lob_header());
     if (loc.is_null()) { // maybe v1 empty lob
     } else { // lob locator v2
-      ObArenaAllocator tmp_alloc("LobRead", OB_MALLOC_NORMAL_BLOCK_SIZE);
+      ObArenaAllocator tmp_alloc(OB_MALLOC_NORMAL_BLOCK_SIZE);
       ObTextStringIter instr_iter(value);
       if (OB_FAIL(ObTextStringHelper::build_text_iter(
               instr_iter, *exec_ctx, allocator, &tmp_alloc))) {
@@ -459,7 +459,7 @@ int ObQueryDriver::convert_text_value_charset(ObObj& value,
         // get full data, buffer size is full byte length * ObCharset::CharConvertFactorNum
         ObString data_str = value.get_string();
         int64_t lob_data_byte_len = data_str.length();
-        ObArenaAllocator tmp_alloc("LobRead", OB_MALLOC_NORMAL_BLOCK_SIZE);
+        ObArenaAllocator tmp_alloc(OB_MALLOC_NORMAL_BLOCK_SIZE);
         if (!value.has_lob_header()) {
         } else {
           ObLobLocatorV2 loc(raw_str, value.has_lob_header());

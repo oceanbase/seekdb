@@ -63,16 +63,16 @@ int ObCheckPointService::start()
 {
   int ret = OB_SUCCESS;
   if (OB_FAIL(checkpoint_timer_.set_run_wrapper_with_ret(share::server_runtime()))) {
-  } else if (OB_FAIL(checkpoint_timer_.init("TxCkpt", ObMemAttr("CheckPointTimer")))) {
+  } else if (OB_FAIL(checkpoint_timer_.init("TxCkpt", ObMemAttr()))) {
   } else if (OB_FAIL(checkpoint_timer_.schedule(checkpoint_task_, CHECKPOINT_INTERVAL, true))) {
   } else if (OB_FAIL(traversal_flush_timer_.set_run_wrapper_with_ret(share::server_runtime()))) {
-  } else if (OB_FAIL(traversal_flush_timer_.init("Flush", ObMemAttr("FlushTimer")))) {
+  } else if (OB_FAIL(traversal_flush_timer_.init("Flush", ObMemAttr()))) {
   } else if (OB_FAIL(traversal_flush_timer_.schedule(traversal_flush_task_, TRAVERSAL_FLUSH_INTERVAL, true))) {
   } else if (OB_FAIL(check_clog_disk_usage_timer_.set_run_wrapper_with_ret(share::server_runtime()))) {
-  } else if (OB_FAIL(check_clog_disk_usage_timer_.init("CKClogDisk", ObMemAttr("DiskUsageTimer")))) {
+  } else if (OB_FAIL(check_clog_disk_usage_timer_.init("CKClogDisk", ObMemAttr()))) {
   } else if (OB_FAIL(check_clog_disk_usage_timer_.schedule(check_clog_disk_usage_task_, CHECK_CLOG_USAGE_INTERVAL, true))) {
   } else if (OB_FAIL(advance_ckpt_timer_.set_run_wrapper_with_ret(share::server_runtime()))) {
-  } else if (OB_FAIL(advance_ckpt_timer_.init("AdvanceCKPT", ObMemAttr("AdvanceTimer")))) {
+  } else if (OB_FAIL(advance_ckpt_timer_.init("AdvanceCKPT", ObMemAttr()))) {
   } else if (OB_FAIL(advance_ckpt_timer_.schedule(advance_ckpt_task_, TRY_ADVANCE_CKPT_INTERVAL, true))) {
   }
   return ret;

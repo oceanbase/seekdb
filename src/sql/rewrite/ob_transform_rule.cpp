@@ -375,7 +375,7 @@ int ObTransformRule::evaluate_cost(common::ObIArray<ObParentDMLStmt> &parent_stm
     lib::ContextParam param;
     ObTransformerImpl trans(ctx_);
     int64_t start_time_us = ObTimeUtil::current_time();
-    param.set_mem_attr("CostBasedRewrit",
+    param.set_mem_attr(
                        ObCtxIds::DEFAULT_CTX_ID)
        .set_properties(lib::USE_TL_PAGE_OPTIONAL)
        .set_page_size(OB_MALLOC_NORMAL_BLOCK_SIZE);

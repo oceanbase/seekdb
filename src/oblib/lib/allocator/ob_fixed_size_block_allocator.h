@@ -44,7 +44,7 @@ class ObFixedSizeBlockAllocator
 {
 public:
   virtual ~ObFixedSizeBlockAllocator();
-  int init(const int64_t block_num, const lib::ObLabel &label = ObModIds::OB_FIXED_SIZE_BLOCK_ALLOCATOR);
+  int init(const int64_t block_num);
   void destroy();
 
   static ObFixedSizeBlockAllocator &get_instance();
@@ -129,14 +129,14 @@ ObFixedSizeBlockAllocator<SIZE>::ObFixedSizeBlockAllocator() :
     lock_(common::ObLatchIds::FIXED_SIZE_ALLOCATOR_LOCK),
     total_block_num_(0),
     max_block_num_(0),
-    allocator_(ObMemAttr(ObModIds::OB_FIXED_SIZE_BLOCK_ALLOCATOR)),
+    allocator_(ObMemAttr()),
     free_blocks_(),
     block_buf_list_(allocator_)
 {
 }
 
 template<int64_t SIZE>
-int ObFixedSizeBlockAllocator<SIZE>::init(const int64_t block_num, const lib::ObLabel &label)
+int ObFixedSizeBlockAllocator<SIZE>::init(const int64_t block_num)
 {
   int ret = OB_SUCCESS;
   if (IS_INIT) {
@@ -147,7 +147,7 @@ int ObFixedSizeBlockAllocator<SIZE>::init(const int64_t block_num, const lib::Ob
     COMMON_LOG(WARN, "invalid argument", K(ret), K(block_num));
   } else if (OB_FAIL(init_max_block_num())) {
   } else {
-    ObMemAttr attr(label);
+    ObMemAttr attr;
     ObSpinLockGuard guard(lock_);
     if (IS_NOT_INIT) {
       if (OB_FAIL(free_blocks_.init(max_block_num_, global_default_allocator, attr))) {
@@ -336,7 +336,6 @@ int ObFixedSizeBlockAllocator<SIZE>::expand(const int64_t block_num)
 
   return ret;
 }
-
 
 template<int64_t SIZE>
 bool ObFixedSizeBlockAllocator<SIZE>::contains_internal(void* ptr) const

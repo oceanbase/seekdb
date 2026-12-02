@@ -177,7 +177,6 @@ struct Equal
   }
 };
 
-
 /* Share Memory Manager Mode. Default. */
 /* In this mode, all Hash Maps with the same Key and Value share */
 /* the same Memory Manager. */
@@ -360,9 +359,6 @@ private:
   static const double LOAD_FCT_DEF_U_LMT;
   static const double LOAD_FCT_DEF_L_LMT;
   static const uint64_t LOAD_FCT_REFR_LMT = 100; // Refresh load factor periodically. Worst case: 6400 ops trigger one update.
-  /* Mod id for ob_malloc. */
-  static constexpr const char *LABEL = ObModIds::OB_LINEAR_HASH_MAP;
-
 public:
   ObLinearHashMap()
     : init_(false),
@@ -398,7 +394,7 @@ public:
   // Set m_seg_sz = 0 to disable micro-segment.
   // dir_init_sz is the initial size of directory, it doubles when overflows.
   int init(const ObMemAttr &mem_attr);
-  int init(const lib::ObLabel &label = LABEL);
+  int init();
   int init(uint64_t m_seg_sz, uint64_t s_seg_sz, uint64_t dir_init_sz, const ObMemAttr &mem_attr);
   int destroy();
   // Load factor control.
@@ -574,9 +570,6 @@ private:
 };
 
 template <typename Key, typename Value, typename MemMgrTag>
-constexpr const char *ObLinearHashMap<Key, Value, MemMgrTag>::LABEL;
-
-template <typename Key, typename Value, typename MemMgrTag>
 template <typename Dummy>
 int ObLinearHashMap<Key, Value, MemMgrTag>::HashMapMemMgr<UniqueMemMgrTag, Dummy>::init()
 {
@@ -650,12 +643,12 @@ template <typename Key, typename Value, typename MemMgrTag>
 int ObLinearHashMap<Key, Value, MemMgrTag>::HashMapMemMgrCore::init()
 {
   int ret = OB_SUCCESS;
-  dir_alloc_.set_attr(ObMemAttr("LinearHashMapDi"));
-  cnter_alloc_.set_attr(ObMemAttr("LinearHashMapCn"));
-  map_array_.set_attr(ObMemAttr("HashMapArray"));
+  dir_alloc_.set_attr(ObMemAttr());
+  cnter_alloc_.set_attr(ObMemAttr());
+  map_array_.set_attr(ObMemAttr());
   // Init node alloc.
   ret = node_alloc_.init(static_cast<int64_t>(sizeof(Node)),
-                         ObMemAttr("LinearHashMapNo"));
+                         ObMemAttr());
   if (OB_FAIL(ret)) {
   }
   return ret;
@@ -894,9 +887,9 @@ int ObLinearHashMap<Key, Value, MemMgrTag>::init(const ObMemAttr &mem_attr)
 }
 
 template <typename Key, typename Value, typename MemMgrTag>
-int ObLinearHashMap<Key, Value, MemMgrTag>::init(const lib::ObLabel &label /*=RUNTIME_ID*/)
+int ObLinearHashMap<Key, Value, MemMgrTag>::init()
 {
-  return init(ObMemAttr(label));
+  return init(ObMemAttr());
 }
 
 template <typename Key, typename Value, typename MemMgrTag>
@@ -1645,7 +1638,6 @@ void ObLinearHashMap<Key, Value, MemMgrTag>::init_haz_()
   seg_ref_ = mem_mgr_.get_external_ref();
 }
 
-
 template <typename Key, typename Value, typename MemMgrTag>
 typename ObLinearHashMap<Key, Value, MemMgrTag>::Bucket*
 ObLinearHashMap<Key, Value, MemMgrTag>::load_haz_seg_(Bucket* &seg_ref)
@@ -1905,7 +1897,6 @@ int ObLinearHashMap<Key, Value, MemMgrTag>::do_insert_(const Key &key, const Val
   }
   return ret;
 }
-
 
 template <typename Key, typename Value, typename MemMgrTag>
 template <typename Function>

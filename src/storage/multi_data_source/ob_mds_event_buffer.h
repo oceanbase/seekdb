@@ -238,10 +238,9 @@ private:
 struct ObMdsEventBuffer {
   struct DefaultAllocator : public ObIAllocator
   {
-    void *alloc(const int64_t size)  { return ob_malloc(size, "MDS"); }
-    void *alloc(const int64_t size, const ObMemAttr &attr) { return ob_malloc(size, attr); }
+    void *alloc(const int64_t size)  { return ob_malloc(size); }
+    void *alloc(const int64_t size, const ObMemAttr &attr) { return ob_malloc(size); }
     void free(void *ptr) { ob_free(ptr); }
-    void set_label(const lib::ObLabel &) {}
     static DefaultAllocator &get_instance() { static DefaultAllocator alloc; return alloc; }
     static int64_t get_alloc_times() { return ATOMIC_LOAD(&get_instance().alloc_times_); }
     static int64_t get_free_times() { return ATOMIC_LOAD(&get_instance().free_times_); }
@@ -253,7 +252,7 @@ struct ObMdsEventBuffer {
   struct Singleton {
     int init() {
       int ret = OB_SUCCESS;
-      if (OB_FAIL(mds_event_cache_.init("MdsEventCache", DefaultAllocator::get_instance(), 0, 128_MB, 8192))) {// not enable
+      if (OB_FAIL(mds_event_cache_.init(DefaultAllocator::get_instance(), 0, 128_MB, 8192))) {// not enable
         ret = OB_SUCCESS;
         OCCAM_LOG(WARN, "init failed", KR(ret));
       } else {

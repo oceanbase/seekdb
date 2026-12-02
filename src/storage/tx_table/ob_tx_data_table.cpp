@@ -57,7 +57,7 @@ int ObTxDataTable::init(ObLS *ls, ObTxCtxTable *tx_ctx_table)
   } else if (OB_FAIL(init_tx_data_read_schema_())) {
   } else {
     calc_upper_trans_version_cache_.commit_versions_.array_.set_attr(
-      ObMemAttr("CommitVersions"));
+      ObMemAttr());
 
     ls_ = ls;
     memtable_mgr_ = static_cast<ObTxDataMemtableMgr *>(memtable_mgr_handle.get_memtable_mgr());
@@ -73,8 +73,6 @@ int ObTxDataTable::init(ObLS *ls, ObTxCtxTable *tx_ctx_table)
 int ObTxDataTable::init_arena_allocator_()
 {
   ObMemAttr mem_attr;
-  mem_attr.label_ = "TX_DATA_ARENA";
-  
   mem_attr.ctx_id_ = ObCtxIds::TX_DATA_TABLE;
   arena_allocator_.set_attr(mem_attr);
   ObSharedMemAllocMgr *manager =

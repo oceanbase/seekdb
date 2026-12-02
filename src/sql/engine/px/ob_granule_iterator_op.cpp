@@ -44,7 +44,6 @@ void ObGIOpInput::set_deserialize_allocator(common::ObIAllocator *allocator)
   deserialize_allocator_ = allocator;
 }
 
-
 int ObGIOpInput::add_tablet_access_keys(common::ObIArray<const ObTableScanSpec*> &tscs)
 {
   int ret = OB_SUCCESS;
@@ -1106,9 +1105,7 @@ int ObGranuleIteratorOp::try_build_tablet2part_id_map()
       ret = OB_SCHEMA_ERROR;
     } else if (PARTITION_LEVEL_TWO != table_schema->get_part_level()) {
       ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(tablet2part_id_map_.create(max(1, table_schema->get_all_part_num()),
-                                                  "GITabletMap",
-                                                  ObModIds::OB_HASH_NODE))) {
+    } else if (OB_FAIL(tablet2part_id_map_.create(max(1, table_schema->get_all_part_num())))) {
     } else {
       ObPartitionSchemaIter iter(*table_schema, CHECK_PARTITION_MODE_NORMAL);
       ObPartitionSchemaIter::Info info;
@@ -1358,7 +1355,7 @@ int ObGranuleIteratorOp::init_rescan_tasks_info()
       // no use optimization if parallelism_ is greater than tablet count.
       rescan_tasks_info_.use_opt_ = false;
     } else {
-      const ObMemAttr attr("GIRescanTaskMap");
+      const ObMemAttr attr;
       int64_t bucket_num = tablet_cnt / parallelism_ * 2;
       if (OB_FAIL(rescan_tasks_info_.rescan_tasks_map_.create(bucket_num, attr))) {
       }

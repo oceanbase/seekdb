@@ -376,17 +376,15 @@ int ObPlanCache::init(
   if (!inited_) {
     access_service_ = &access_service;
     ObPCMemPctConf default_conf;
-    ObMemAttr attr("PlanCache", ObCtxIds::PLAN_CACHE_CTX_ID);
+    ObMemAttr attr(ObCtxIds::PLAN_CACHE_CTX_ID);
     lib::ContextParam param;
     param.set_properties(lib::ADD_CHILD_THREAD_SAFE | lib::ALLOC_THREAD_SAFE)
       .set_mem_attr(attr);
     if (OB_FAIL(ROOT_CONTEXT->CREATE_CONTEXT(root_context_, param))) {
     } else if (OB_FAIL(co_mgr_.init(hash_bucket, this))) {
-    } else if (OB_FAIL(cache_key_node_map_.create(hash::cal_next_prime(hash_bucket),
-                                                  ObModIds::OB_HASH_BUCKET_PLAN_CACHE,
-                                                  ObModIds::OB_HASH_NODE_PLAN_CACHE))) {
+    } else if (OB_FAIL(cache_key_node_map_.create(hash::cal_next_prime(hash_bucket)))) {
     } else if (FALSE_IT(evict_task_.plan_cache_ = this)) {
-    } else if (OB_FAIL(evict_timer_.init("PlanCacheEvict", ObMemAttr("PlanCacheEvict")))) {
+    } else if (OB_FAIL(evict_timer_.init("PlanCacheEvict", ObMemAttr()))) {
     } else if (OB_FAIL(evict_timer_.schedule(evict_task_, config::plan_cache_evict_interval(), true))) {
     } else if (OB_FAIL(set_mem_conf(default_conf))) {
     } else {
@@ -1076,7 +1074,6 @@ int ObPlanCache::get_cache_obj(ObILibCacheCtx &ctx,
   return ret;
 }
 
-
 int ObPlanCache::get_value(ObILibCacheKey *key,
                            ObILibCacheNode *&node,
                            ObLibCacheAtomicOp &op)
@@ -1181,7 +1178,6 @@ int ObPlanCache::cache_evict_plan_by_sql_id(uint64_t db_id, common::ObString sql
   }
   return ret;
 }
-
 
 // Delete the cache according to the evict mechanism
 // 1. calc evict_num : (mem_used - mem_lwm) / (mem_used / cache_value_count)

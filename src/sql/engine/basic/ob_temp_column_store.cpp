@@ -290,8 +290,7 @@ int ObTempColumnStore::init(const IVectorPtrs &vectors,
   col_cnt_ = vectors.count();
   max_batch_size_ = max_batch_size;
   ObTempBlockStore::set_inner_allocator_attr(mem_attr);
-  OZ(ObTempBlockStore::init(mem_limit, enable_dump, mem_attr.ctx_id_,
-                            mem_attr_.label_, compressor_type));
+  OZ(ObTempBlockStore::init(mem_limit, enable_dump, mem_attr.ctx_id_, compressor_type));
   OZ(init_batch_ctx(vectors));
   inited_ = true;
   return ret;

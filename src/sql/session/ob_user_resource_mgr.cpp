@@ -30,21 +30,21 @@ static const char *MEMORY_LABEL = "UserResourceMgr";
 
 void ObConnectResAlloc::free_value(ObConnectResource* tz_info)
 {
-  OB_DELETE(ObConnectResource, MEMORY_LABEL, tz_info);
+  OB_DELETE(ObConnectResource, tz_info);
   tz_info = NULL;
 }
 
 ObConnectResHashNode* ObConnectResAlloc::alloc_node(ObConnectResource* value)
 {
   
-  ObMemAttr attr(MEMORY_LABEL);
-  return OB_NEW(ObConnectResHashNode, attr);
+  ObMemAttr attr;
+  return OB_NEW(ObConnectResHashNode);
 }
 
 void ObConnectResAlloc::free_node(ObConnectResHashNode* node)
 {
   if (NULL != node) {
-    OB_DELETE(ObConnectResHashNode, MEMORY_LABEL, node);
+    OB_DELETE(ObConnectResHashNode, node);
     node = NULL;
   }
 }
@@ -64,7 +64,7 @@ int ObConnectResourceMgr::init(ObMultiVersionSchemaService &schema_service, comm
   int ret = OB_SUCCESS;
   if (OB_UNLIKELY(inited_)) {
     ret = OB_INIT_TWICE;
-  } else if (OB_FAIL(user_res_map_.init("UserResCtrl"))) {
+  } else if (OB_FAIL(user_res_map_.init())) {
   } else {
     schema_service_ = &schema_service;
     timer_ = &timer;
@@ -120,8 +120,8 @@ int ObConnectResourceMgr::get_or_insert_user_resource(const uint64_t user_id,
     if (OB_ENTRY_NOT_EXIST == ret) {
       ret = OB_SUCCESS;
       // not exist, alloc and insert
-      ObMemAttr attr(MEMORY_LABEL);
-      if (OB_ISNULL(user_res = OB_NEW(ObConnectResource, attr))) {
+      ObMemAttr attr;
+      if (OB_ISNULL(user_res = OB_NEW(ObConnectResource))) {
         ret = OB_ALLOCATE_MEMORY_FAILED;
       } else {
         user_res->cur_connections_ = 0;
@@ -131,7 +131,7 @@ int ObConnectResourceMgr::get_or_insert_user_resource(const uint64_t user_id,
       }
       if (OB_FAIL(ret)) {
       } else if (OB_FAIL(user_res_map_.insert_and_get(user_key, user_res))) {
-        OB_DELETE(ObConnectResource, MEMORY_LABEL, user_res);
+        OB_DELETE(ObConnectResource, user_res);
         user_res = NULL;
         // 1. user resouce already exist because of concurrent insert, just get it.
         // 2. may also fail because of oom.

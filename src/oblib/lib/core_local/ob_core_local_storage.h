@@ -63,7 +63,6 @@ public:
   inline int cas_value(void * & old_val, void * & new_val);
 } CACHE_ALIGNED;
 
-
 template <class T>
 ObCoreLocalStorage<T>::ObCoreLocalStorage() : val_array_(NULL), core_num_(0), array_len_(0), is_inited_(false) {}
 
@@ -90,8 +89,7 @@ int ObCoreLocalStorage<T>::init(int64_t array_len/* = INT64_MAX*/)
     array_len_ = array_len;
   }
   if (OB_SUCC(ret)) {
-    if (NULL == (val_array_ = ob_malloc(ITEM_SIZE * array_len_,
-                                        ObModIds::OB_CORE_LOCAL_STORAGE))) {
+    if (NULL == (val_array_ = ob_malloc(ITEM_SIZE * array_len_))) {
       LIB_LOG(ERROR, "ob_malloc failed", K(ITEM_SIZE * array_len_));
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else {

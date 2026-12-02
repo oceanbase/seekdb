@@ -50,7 +50,7 @@ public:
   ObTxDataAllocator()
       : is_inited_(false), throttle_tool_(nullptr), block_alloc_(), slice_allocator_() {}
   ~ObTxDataAllocator() { reset(); }
-  int init(const char* label);
+  int init();
   void *alloc(const bool enable_throttle = true, const int64_t abs_expire_time = 0);
   void reset();
   int64_t hold() const;

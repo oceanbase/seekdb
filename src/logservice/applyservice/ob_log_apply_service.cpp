@@ -902,7 +902,7 @@ int ObLogApplyService::init(Env *wal_env,
       common::APPLY_TASK_QUEUE_SIZE + 1,
       "ApplySrv"))) {
   } else if (OB_FAIL(common::ObLinkQueueThreadPool::set_adaptive_thread(1, 1))) {
-  } else if (OB_FAIL(lock_.init(ObMemAttr("ApplyStatus")))) {
+  } else if (OB_FAIL(lock_.init(ObMemAttr()))) {
   } else {
     is_inited_ = true;
     CLOG_LOG(INFO, "ObLogApplyService init success", K(is_inited_));
@@ -975,14 +975,14 @@ int ObLogApplyService::create_status()
 {
   int ret = OB_SUCCESS;
   ObApplyStatus *apply_status = NULL;
-  ObMemAttr attr(ObModIds::OB_LOG_APPLY_STATUS);
+  ObMemAttr attr;
   if (IS_NOT_INIT) {
     ret = OB_NOT_INIT;
     CLOG_LOG(ERROR, "apply service not init", K(ret));
   } else if (false == ATOMIC_LOAD(&is_running_)) {
     ret = OB_STATE_NOT_MATCH;
     CLOG_LOG(ERROR, "apply service has been stopped", K(ret));
-  } else if (NULL == (apply_status = static_cast<ObApplyStatus*>(server_malloc(sizeof(ObApplyStatus), attr)))){
+  } else if (NULL == (apply_status = static_cast<ObApplyStatus*>(server_malloc(sizeof(ObApplyStatus))))){
     ret = OB_ALLOCATE_MEMORY_FAILED;
     CLOG_LOG(WARN, "failed to alloc apply status", K(ret));
   } else {

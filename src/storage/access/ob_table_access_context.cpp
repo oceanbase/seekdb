@@ -46,7 +46,7 @@ ObTableAccessContext::ObTableAccessContext()
     trans_version_range_(),
     range_array_pos_(nullptr),
     merge_scn_(),
-    lob_allocator_(ObModIds::OB_LOB_READER, OB_MALLOC_NORMAL_BLOCK_SIZE),
+    lob_allocator_(OB_MALLOC_NORMAL_BLOCK_SIZE),
     lob_locator_helper_(nullptr),
     cached_iter_node_(nullptr),
     stmt_iter_pool_(nullptr),
@@ -357,8 +357,7 @@ int ObTableAccessContext::init_scan_allocator(ObTableScanParam &scan_param)
   } else {
     if (scan_mem_ == nullptr) {
       lib::ContextParam param;
-      param.set_mem_attr(ObModIds::OB_TABLE_SCAN_ITER,
-                        ObCtxIds::DEFAULT_CTX_ID)
+      param.set_mem_attr(ObCtxIds::DEFAULT_CTX_ID)
         .set_properties(lib::USE_TL_PAGE_OPTIONAL);
       if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(scan_mem_, param))) {
       }

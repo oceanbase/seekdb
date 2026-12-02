@@ -400,7 +400,7 @@ int ObMicroBlockHandleMgr::init(const bool enable_prefetch_limiting, ObTableScan
       ObQueryFlag& query_flag)
 {
   int ret = OB_SUCCESS;
-  lib::ObMemAttr mem_attr("MicroBlockIO");
+  lib::ObMemAttr mem_attr;
   if (IS_INIT) {
     ret = OB_INIT_TWICE;
   } else if (OB_FAIL(block_io_allocator_.init(nullptr, OB_MALLOC_MIDDLE_BLOCK_SIZE, mem_attr))) {

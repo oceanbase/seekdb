@@ -203,7 +203,6 @@ int ObExprJsonQuery::eval_json_query(const ObExpr &expr, ObEvalCtx &ctx, ObDatum
   ObEvalCtx::TempAllocGuard tmp_alloc_g(ctx);
   
   MultimodeAlloctor temp_allocator(tmp_alloc_g.get_allocator());
-  lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("JSONModule"));
   int64_t dst_len = OB_MAX_TEXT_LENGTH;
   int8_t use_wrapper = 0;
   bool is_json_arr = false;
@@ -374,7 +373,6 @@ int ObExprJsonQuery::eval_json_query(const ObExpr &expr, ObEvalCtx &ctx, ObDatum
   return ret;
 }
 
-
 int ObExprJsonQuery::check_enable_cast_index_array(ObIJsonBase* json_base, bool disable_container, ObObjType dest_type)
 {
   int ret = OB_SUCCESS;
@@ -487,7 +485,6 @@ int ObExprJsonQuery::set_multivalue_result(bool is_result_array,
 
     // 2. do sort
     if (OB_SUCC(ret) && is_result_array && OB_NOT_NULL(obj_array)) {
-      lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("JSONMultivalue"));
       ObJsonObjectCompare cmp;
       lib::ob_sort(obj_array, obj_array + element_count, cmp);
     }

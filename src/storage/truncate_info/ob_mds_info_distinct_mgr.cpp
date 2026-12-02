@@ -33,7 +33,7 @@ ObMdsInfoDistinctMgr::ObMdsInfoDistinctMgr()
       distinct_array_(),
       is_inited_(false)
 {
-  distinct_array_.set_attr(ObMemAttr("TrunDisArr"));
+  distinct_array_.set_attr(ObMemAttr());
 }
 
 int ObMdsInfoDistinctMgr::init(

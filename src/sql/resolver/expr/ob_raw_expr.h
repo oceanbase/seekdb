@@ -3401,7 +3401,6 @@ private:
   DISALLOW_COPY_AND_ASSIGN(ObOpRawExpr);
 };
 
-
 inline const ObRawExpr *ObOpRawExpr::get_param_expr(int64_t index) const
 {
   const ObRawExpr *expr = NULL;
@@ -3690,7 +3689,6 @@ public:
     pl_agg_udf_expr_(NULL)
   {
     set_expr_class(EXPR_AGGR);
-    order_items_.set_label(common::ObModIds::OB_SQL_AGGR_FUNC_ARR);
   }
   ObAggFunRawExpr(common::ObIAllocator &alloc)
     : ObRawExpr(alloc),
@@ -3703,7 +3701,6 @@ public:
     pl_agg_udf_expr_(NULL)
   {
     set_expr_class(EXPR_AGGR);
-    order_items_.set_label(common::ObModIds::OB_SQL_AGGR_FUNC_ARR);
   }
   ObAggFunRawExpr(const common::ObSEArray<ObRawExpr *, 1, common::ModulePageAllocator, true> &real_param_exprs,
                   bool is_distinct, ObItemType expr_type = T_INVALID)
@@ -3717,7 +3714,6 @@ public:
     pl_agg_udf_expr_(NULL)
   {
     set_expr_class(EXPR_AGGR);
-    order_items_.set_label(common::ObModIds::OB_SQL_AGGR_FUNC_ARR);
   }
   virtual ~ObAggFunRawExpr() {}
   int assign(const ObRawExpr &other) override;
@@ -4649,8 +4645,6 @@ public:
   ObWindow()
     : has_frame_orig_(false)
   {
-    partition_exprs_.set_label(common::ObModIds::OB_SQL_WINDOW_FUNC);
-    order_items_.set_label(common::ObModIds::OB_SQL_WINDOW_FUNC);
   }
   inline int set_partition_exprs(const common::ObIArray<ObRawExpr *> &exprs)
   { return partition_exprs_.assign(exprs); }
@@ -4829,7 +4823,6 @@ private:
   common::ObString table_name_;
   DISALLOW_COPY_AND_ASSIGN(ObPseudoColumnRawExpr);
 };
-
 
 // Operator pseudo column to carry operator data to above operators.
 // e.g.:
@@ -5088,7 +5081,6 @@ public:
     return ret;
   }
 
-
   inline void destory()
   {
     if (OB_NOT_NULL(proxy_)) {
@@ -5132,7 +5124,6 @@ int ObRawExprFactory::create_raw_expr<ObSysFunRawExpr>(ObItemType expr_type, ObS
 
 template <>
 int ObRawExprFactory::create_raw_expr<ObOpRawExpr>(ObItemType expr_type, ObOpRawExpr *&raw_expr);
-
 
 class ObRawExprPointer {
 public:

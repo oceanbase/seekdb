@@ -116,7 +116,7 @@ LatchStatAlloc &get_latch_stat_alloc()
   {
     Wrapper()
     {
-      instance_.set_attr(ObMemAttr("LatchStat"));
+      instance_.set_attr(ObMemAttr());
       instance_.set_leak_check(false);
     }
     LatchStatAlloc instance_;

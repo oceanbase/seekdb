@@ -17,7 +17,6 @@
 #define USING_LOG_PREFIX SQL_ENG
 #include "sql/engine/expr/ob_expr_repeat.h"
 
-
 #include "sql/engine/ob_exec_context.h"
 #include "sql/engine/expr/ob_expr_lob_utils.h"
 
@@ -30,7 +29,6 @@ namespace sql
 {
 }
 }
-
 
 ObExprRepeat::ObExprRepeat(ObIAllocator &alloc)
     : ObStringExprOperator(alloc, T_FUN_SYS_REPEAT, N_REPEAT, 2, VALID_FOR_GENERATED_COL)
@@ -62,7 +60,7 @@ int ObExprRepeat::calc_result_type2(ObExprResType &type,
       res_type = ObVarcharType;
     } else if (count.is_literal() && !count.is_null()) {
       const ObObj &obj = count.get_param();
-      ObArenaAllocator alloc(ObModIds::OB_SQL_RES_TYPE);
+      ObArenaAllocator alloc;
       const ObDataTypeCastParams dtc_params = type_ctx.get_dtc_params();
       int64_t cur_time = 0;
       ObCastMode cast_mode = CM_NONE;
@@ -107,7 +105,6 @@ int ObExprRepeat::calc_result_type2(ObExprResType &type,
   }
   return ret;
 }
-
 
 int ObExprRepeat::repeat(ObString &output,
                          bool &is_null,

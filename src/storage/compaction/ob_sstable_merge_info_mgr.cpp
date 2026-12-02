@@ -78,11 +78,9 @@ int ObSSTableMergeInfoMgr::init(const int64_t page_size)
   } else {
     int64_t max_size = cal_max();
     if (OB_FAIL(major_info_pool_.init(false,
-                                      "MajorMerge",
                                       page_size,
                                       max_size * (100 - MINOR_MEMORY_PERCENTAGE) / 100))) {
     } else if (OB_FAIL(minor_info_pool_.init(false,
-                                      "MinorMerge",
                                       page_size,
                                       max_size * MINOR_MEMORY_PERCENTAGE / 100))) {
     } else {

@@ -105,7 +105,7 @@ int ObDDLMacroBlockWriter::init(
     if (OB_FAIL(ret)) {
     } else if (OB_FAIL(ObDDLStorageWriteUtil::get_ddl_write_stat(param, table_key, ddl_write_stat))) {
     } else if (OB_ISNULL(ddl_redo_callback_ = ddl_redo_callback = OB_NEW(
-                           ObDDLRedoLogWriterCallback, ObMemAttr("ddl_redo_cb")))) {
+                           ObDDLRedoLogWriterCallback))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
       LOG_WARN("fail to new ObDDLRedoLogWriterCallback", KR(ret));
     } else {
@@ -175,6 +175,6 @@ void ObDDLMacroBlockWriter::reset()
   is_inited_ = false;
   data_desc_.reset();
   index_builder_.reset();
-  OB_DELETE(ObIMacroBlockFlushCallback, ObMemAttr("ddl_redo_cb"), ddl_redo_callback_);
+  OB_DELETE(ObIMacroBlockFlushCallback, ddl_redo_callback_);
   macro_block_writer_.reset();
 }

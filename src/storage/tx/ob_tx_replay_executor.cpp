@@ -440,7 +440,7 @@ int ObTxReplayExecutor::replay_redo_in_memtable_(ObTxRedoLog &redo, const bool s
   if (OB_ISNULL(mmi_ptr_)) {
     if (nullptr
         == (mmi_ptr_ = static_cast<ObMemtableMutatorIterator *>(
-                ob_malloc(sizeof(ObMemtableMutatorIterator), "TxReplay")))) {
+                ob_malloc(sizeof(ObMemtableMutatorIterator))))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
       TRANS_LOG(WARN, "[Replay Tx] alloc memtable mutator iterator failed", K(ret));
     } else {

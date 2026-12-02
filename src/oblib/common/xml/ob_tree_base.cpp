@@ -21,12 +21,10 @@
 namespace oceanbase {
 namespace common {
 
-
 struct ObLibNodePtrEqual {
   ObLibNodePtrEqual(ObLibTreeNodeBase* target) {
     target_ = target;
   }
-
 
   ObLibTreeNodeBase* target_;
 };
@@ -413,7 +411,6 @@ int ObLibContainerNode::alter_member_sort_policy(bool actived)
   bool is_do_scan = false;
   bool is_do_sort = false;
 
-
   if (actived && is_lazy_sort()) {
     is_do_scan = true;
     is_do_sort = true;
@@ -563,7 +560,6 @@ int ObLibContainerNode::get_range(int64_t start, int64_t end, ObIArray<ObLibTree
 
   return ret;
 }
-
 
 int64_t ObLibContainerNode::size() const
 {
@@ -744,7 +740,6 @@ int ObLibContainerNode::remove(int64_t pos)
 
   return ret;
 }
-
 
 int ObLibContainerNode::remove_from_sequent_container(int64_t pos)
 {
@@ -950,7 +945,7 @@ int ObLibContainerNode::extend()
       if (OB_ISNULL(sorted_children_)) {
         ret = OB_ALLOCATE_MEMORY_FAILED;
       } else {
-        new (sorted_children_) ObLibTreeNodeVector(&ctx_->mode_arena_, common::ObModIds::OB_MODULE_PAGE_ALLOCATOR);
+        new (sorted_children_) ObLibTreeNodeVector(&ctx_->mode_arena_);
       }
     }
     
@@ -959,7 +954,7 @@ int ObLibContainerNode::extend()
       if (OB_ISNULL(children_)) {
         ret = OB_ALLOCATE_MEMORY_FAILED;
       } else {
-        new (children_) ObLibTreeNodeVector(&ctx_->mode_arena_, common::ObModIds::OB_MODULE_PAGE_ALLOCATOR);
+        new (children_) ObLibTreeNodeVector(&ctx_->mode_arena_);
       }
     }
 

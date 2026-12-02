@@ -854,7 +854,7 @@ int ObVecIVFIndexBuildTask::build_dependent_task_result_map(
 {
   int ret = OB_SUCCESS;
   if (!dependent_task_result_map_.created() &&
-      OB_FAIL(dependent_task_result_map_.create(OB_VEC_IVF_MAX_BUILD_CHILD_TASK_NUM, lib::ObLabel("DepTasMap")))) {
+      OB_FAIL(dependent_task_result_map_.create(OB_VEC_IVF_MAX_BUILD_CHILD_TASK_NUM))) {
   } else {
     ret = ObDomainIndexBuilderUtil::restore_dependent_tasks(dependent_task_result_map_, tasks);
   }
@@ -899,7 +899,6 @@ int64_t ObVecIVFIndexBuildTask::get_serialize_param_size() const
       + serialization::encoded_length_i64(drop_index_task_id_)
       + serialization::encoded_length_i8(is_rebuild_index);
 }
-
 
 int ObVecIVFIndexBuildTask::collect_longops_stat(ObLongopsValue &value)
 {
@@ -1187,7 +1186,7 @@ int ObVecIVFIndexBuildTask::cleanup_impl()
 
 int ObVecIVFIndexBuildTask::update_task_message(common::ObISQLClient &proxy)
 {
-  return persist_task_message("ObVecIndexBuild", &proxy);
+  return persist_task_message(&proxy);
 }
 
 } // end namespace rootserver

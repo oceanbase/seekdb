@@ -125,7 +125,7 @@ ObAllVirtualTabletSSTableMacroInfo::ObAllVirtualTabletSSTableMacroInfo(storage_i
   : ObVirtualTableScannerIterator(),
     block_file_(block_file),
     tablet_iter_(nullptr),
-    tablet_allocator_("VTTable"),
+    tablet_allocator_(),
     tablet_handle_(),
     cols_desc_(),
     table_store_iter_(),

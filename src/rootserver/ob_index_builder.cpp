@@ -80,7 +80,7 @@ int ObIndexBuilder::drop_index_on_failed(const ObDropIndexArg &arg, obcall::ObDr
   int ret = OB_SUCCESS;
   
   const bool is_index = false;
-  ObArenaAllocator allocator(ObModIds::OB_SCHEMA);
+  ObArenaAllocator allocator;
   const ObTableSchema *data_table_schema = NULL;
   ObSchemaGetterGuard schema_guard;
   bool is_db_in_recyclebin = false;
@@ -110,7 +110,7 @@ int ObIndexBuilder::drop_index_on_failed(const ObDropIndexArg &arg, obcall::ObDr
     ObDDLOperator ddl_operator(ddl_service_.get_schema_service(), ddl_service_.get_sql_proxy());
     ObDDLSQLTransaction trans(&ddl_service_.get_schema_service());
     int64_t refreshed_schema_version = 0;
-    ObArenaAllocator allocator(lib::ObLabel("DdlTaskTmp"));
+    ObArenaAllocator allocator;
     ObDDLTaskRecord task_record;
 
     bool has_index_task = false;
@@ -177,7 +177,7 @@ int ObIndexBuilder::drop_index(const ObDropIndexArg &const_arg, obcall::ObDropIn
   int ret = OB_SUCCESS;
   
   const bool is_index = false;
-  ObArenaAllocator allocator(ObModIds::OB_SCHEMA);
+  ObArenaAllocator allocator;
   const ObTableSchema *table_schema = NULL;
   ObSchemaGetterGuard schema_guard;
   bool is_db_in_recyclebin = false;
@@ -280,7 +280,7 @@ int ObIndexBuilder::drop_index(const ObDropIndexArg &const_arg, obcall::ObDropIn
       ObDDLOperator ddl_operator(ddl_service_.get_schema_service(), ddl_service_.get_sql_proxy());
       ObDDLSQLTransaction trans(&ddl_service_.get_schema_service());
       int64_t refreshed_schema_version = 0;
-      ObArenaAllocator allocator(lib::ObLabel("DdlTaskTmp"));
+      ObArenaAllocator allocator;
       ObDDLTaskRecord task_record;
       bool has_other_domain_index = false;
       const bool is_vec_spiv_index = index_table_schema->is_vec_spiv_index_aux();
@@ -474,7 +474,7 @@ int ObIndexBuilder::do_create_global_index(
   ObArray<ObColumnSchemaV2 *> gen_columns;
   const bool global_index_without_column_info = false;
   ObDDLTaskRecord task_record;
-  ObArenaAllocator allocator(lib::ObLabel("DdlTaskTmp"));
+  ObArenaAllocator allocator;
   HEAP_VARS_2((ObTableSchema, new_table_schema),
               (obcall::ObCreateIndexArg, new_arg)) {
     ObTableSchema &index_schema = new_arg.index_schema_;
@@ -624,7 +624,6 @@ int ObIndexBuilder::submit_build_index_task(
   }
   return ret;
 }
-
 
 // if index_schemas has delta_buffer_table, than index_ith = domain_index_ith, ohterwide, index_ith = 0;
 // ivfflat: centroid_ith, cid_vector_ith, rowkey_cid_ith
@@ -1184,7 +1183,7 @@ int ObIndexBuilder::do_create_local_index(
   int ret = OB_SUCCESS;
   ObSEArray<ObColumnSchemaV2 *, 1> gen_columns;
   ObDDLTaskRecord task_record;
-  ObArenaAllocator allocator(lib::ObLabel("DdlTaskTmp"));
+  ObArenaAllocator allocator;
   HEAP_VARS_4((ObTableSchema, index_schema),
               (ObTableSchema, new_table_schema),
               (obcall::ObCreateIndexArg, my_arg),
@@ -1666,7 +1665,7 @@ int ObIndexBuilder::set_basic_infos(const ObCreateIndexArg &arg,
     ret = OB_INVALID_ARGUMENT;
   } else {
     ObString index_table_name = arg.index_name_;
-    ObArenaAllocator allocator(ObModIds::OB_SCHEMA);
+    ObArenaAllocator allocator;
     const uint64_t table_schema_id = data_schema.get_table_id();
     if (table_schema_id != ((OB_INVALID_ID == arg.data_table_id_) ? table_schema_id : arg.data_table_id_)) {
       // need to check if the data table ids are the same when data table id is specified
@@ -1765,7 +1764,6 @@ int ObIndexBuilder::set_index_table_options(const obcall::ObCreateIndexArg &arg,
   return ret;
 }
 
-
 int ObIndexBuilder::set_local_index_partition_schema(const share::schema::ObTableSchema &data_schema,
                                                      share::schema::ObTableSchema &index_schema)
 {
@@ -1857,7 +1855,6 @@ bool ObIndexBuilder::ignore_error_code_for_domain_index(
   }
   return ignore;
 }
-
 
 }//end namespace rootserver
 }//end namespace oceanbase

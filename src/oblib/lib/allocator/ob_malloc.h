@@ -121,33 +121,26 @@ void *ob_malloc_align(
 void ob_free_align(void *ptr);
 
 // Deprecated interface
-inline void *ob_malloc(const int64_t nbyte, const lib::ObLabel &label)
+inline void *ob_malloc(const int64_t nbyte)
 {
-  ObMemAttr attr;
-  attr.label_ = label;
-  return ob_malloc(nbyte, attr);
+  return ob_malloc(nbyte, ObMemAttr());
 }
 
 // Deprecated interface
 void *ob_malloc_align(
     const int64_t alignment,
-    const int64_t nbyte, const lib::ObLabel &label);
+    const int64_t nbyte);
 
 ////////////////////////////////////////////////////////////////
 class ObMalloc : public ObIAllocator
 {
 public:
   ObMalloc() {};
-  explicit ObMalloc(const lib::ObLabel &label)
-  {
-    memattr_.label_ = label;
-  };
   explicit ObMalloc(ObMemAttr attr)
     : memattr_(attr)
   {}
   virtual ~ObMalloc() {};
 public:
-  void set_label(const lib::ObLabel &label) {memattr_.label_ = label;};
   void set_attr(const ObMemAttr &attr) { memattr_ = attr; }
   void *alloc(const int64_t sz)
   {
@@ -265,16 +258,14 @@ class ObMemBuf
 public:
   ObMemBuf()
     : buf_ptr_(NULL),
-      buf_size_(OB_MALLOC_NORMAL_BLOCK_SIZE),
-      label_(ObModIds::OB_MOD_DO_NOT_USE_ME)
+      buf_size_(OB_MALLOC_NORMAL_BLOCK_SIZE)
   {
 
   }
 
   explicit ObMemBuf(const int64_t default_size)
     : buf_ptr_(NULL),
-      buf_size_(default_size),
-      label_(ObModIds::OB_MOD_DO_NOT_USE_ME)
+      buf_size_(default_size)
   {
 
   }
@@ -297,12 +288,11 @@ public:
     return buf_size_;
   }
 
-  int ensure_space(const int64_t size, const lib::ObLabel &label = nullptr);
+  int ensure_space(const int64_t size);
 
 private:
   char *buf_ptr_;
   int64_t buf_size_;
-  lib::ObLabel label_;
 };
 
 class ObRawBufAllocatorWrapper : public ObIAllocator
@@ -349,10 +339,10 @@ void ob_delete(T *&ptr)
 extern "C" void *ob_zalloc(const int64_t nbyte);
 extern "C" void ob_zfree(void *ptr);
 
-#define OB_NEW(T, label, ...)                  \
+#define OB_NEW(T, ...)                  \
   ({                                            \
     T* ret = NULL;                              \
-    void *buf = oceanbase::common::ob_malloc(sizeof(T), label); \
+    void *buf = oceanbase::common::ob_malloc(sizeof(T)); \
     if (OB_NOT_NULL(buf))                       \
     {                                           \
       ret = new(buf) T(__VA_ARGS__);            \
@@ -360,10 +350,10 @@ extern "C" void ob_zfree(void *ptr);
     ret;                                        \
   })
 
-#define OB_NEW_ALIGN32(T, label, ...)          \
+#define OB_NEW_ALIGN32(T, ...)          \
   ({                                            \
     T* ret = NULL;                              \
-    void *buf = ob_malloc_align(32, sizeof(T), label);   \
+    void *buf = ob_malloc_align(32, sizeof(T));   \
     if (OB_NOT_NULL(buf))                       \
     {                                           \
       ret = new(buf) T(__VA_ARGS__);            \
@@ -398,7 +388,7 @@ extern "C" void ob_zfree(void *ptr);
     ret;                                        \
   })
 
-#define OB_DELETE(T, label, ptr)               \
+#define OB_DELETE(T, ptr)               \
   do{                                           \
     if (NULL != ptr)                            \
     {                                           \
@@ -408,7 +398,7 @@ extern "C" void ob_zfree(void *ptr);
     }                                           \
   } while(0)
 
-#define OB_DELETE_ALIGN32(T, label, ptr)       \
+#define OB_DELETE_ALIGN32(T, ptr)       \
   do{                                           \
     if (NULL != ptr)                            \
     {                                           \
@@ -428,6 +418,5 @@ extern "C" void ob_zfree(void *ptr);
       ptr = NULL;                               \
     }                                           \
   } while(0)                                    \
-
 
 #endif /* OCEANBASE_SRC_COMMON_OB_MALLOC_H_ */

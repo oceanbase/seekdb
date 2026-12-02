@@ -33,9 +33,9 @@ class ObPredicateDeduce {
 
 public:
   ObPredicateDeduce(ObDMLStmt &stmt) : stmt_(stmt) {
-    graph_.set_attr(ObMemAttr("Graph"));
-    type_safety_.set_attr(ObMemAttr("TypeSafety"));
-    topo_order_.set_attr(ObMemAttr("TopoOrder"));
+    graph_.set_attr(ObMemAttr());
+    type_safety_.set_attr(ObMemAttr());
+    topo_order_.set_attr(ObMemAttr());
   }
 
   int add_predicate(ObRawExpr *pred, bool &is_added);

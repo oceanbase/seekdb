@@ -234,8 +234,8 @@ int ObDDLRowFileGenerator::init(
     } else {
       row_file_arr_.at(0) = nullptr;
       if (is_generation_sync_output) {
-        row_file_arr_for_output_ = OB_NEW(ObArray<ObDDLRowFile *>, ObMemAttr("DDLRowFiles"));
-        sync_chunk_data_ = OB_NEW(ObChunk, ObMemAttr("ChunkDataOutput"));
+        row_file_arr_for_output_ = OB_NEW(ObArray<ObDDLRowFile *>);
+        sync_chunk_data_ = OB_NEW(ObChunk);
         if (OB_UNLIKELY(nullptr == row_file_arr_for_output_ || nullptr == sync_chunk_data_)) {
           ret = OB_ALLOCATE_MEMORY_FAILED;
         }
@@ -267,7 +267,7 @@ int ObDDLRowFileGenerator::append_batch(
     output_chunk.reset();
     ObDDLRowFile *&row_file = row_file_arr_.at(0);
     if (nullptr == row_file) {
-      row_file = OB_NEW(ObDDLRowFile, ObMemAttr("DDLRowFile"));
+      row_file = OB_NEW(ObDDLRowFile);
       if (OB_UNLIKELY(nullptr == row_file)) {
         ret = OB_ALLOCATE_MEMORY_FAILED;
       } else if (OB_FAIL(row_file->open(all_column_schema_its_,
@@ -322,8 +322,8 @@ int ObDDLRowFileGenerator::try_generate_output_chunk(
           }
         } else {
           if (nullptr == chunk_data || nullptr == row_files_ptr) {
-            chunk_data = OB_NEW(ObChunk, ObMemAttr("DDLRowChunk"));
-            row_files_ptr = OB_NEW(ObArray<ObDDLRowFile *>, ObMemAttr("DDLRowFiles"));
+            chunk_data = OB_NEW(ObChunk);
+            row_files_ptr = OB_NEW(ObArray<ObDDLRowFile *>);
             if (OB_UNLIKELY(nullptr == chunk_data || nullptr == row_files_ptr)) {
               ret = OB_ALLOCATE_MEMORY_FAILED;
             }

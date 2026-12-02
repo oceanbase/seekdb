@@ -592,9 +592,7 @@ int ObPxCoordInfo::init()
 {
   int ret = OB_SUCCESS;
   const int64_t bucket_num = 32;
-  if (OB_FAIL(p2p_dfo_map_.create(bucket_num,
-      "PxDfoMapKey",
-      "PxDfoMapNode"))) {
+  if (OB_FAIL(p2p_dfo_map_.create(bucket_num))) {
   }
   return ret;
 }

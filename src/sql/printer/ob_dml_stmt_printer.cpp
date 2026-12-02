@@ -1053,7 +1053,7 @@ int ObDMLStmtPrinter::print_limit()
     if (OB_SUCC(ret)) {
       if (NULL != offset_expr) {
         if (NULL != print_params_.exec_ctx_) {
-          ObArenaAllocator allocator("PrintDMLStmt");
+          ObArenaAllocator allocator;
           ObObj result;
           bool got_result = false;
           if (!offset_expr->is_static_const_expr()) {
@@ -1079,7 +1079,7 @@ int ObDMLStmtPrinter::print_limit()
     if (OB_SUCC(ret)) {
       if (NULL != limit_expr) {
         if (NULL != print_params_.exec_ctx_) {
-          ObArenaAllocator allocator("PrintDMLStmt");
+          ObArenaAllocator allocator;
           ObObj result;
           bool got_result = false;
           if (!limit_expr->is_static_const_expr()) {

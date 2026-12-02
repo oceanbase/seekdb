@@ -30,7 +30,7 @@ using namespace oceanbase::rootserver;
 
 ObDDLRetryTask::ObDDLRetryTask()
   : ObDDLTask(share::DDL_INVALID), ddl_arg_(nullptr), local_management_service_(nullptr), affected_rows_(0),
-    forward_user_message_(), allocator_(lib::ObLabel("RedefTask")), is_schema_change_done_(false)
+    forward_user_message_(), allocator_(), is_schema_change_done_(false)
 {
 }
 

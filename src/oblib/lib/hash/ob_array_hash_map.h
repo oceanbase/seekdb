@@ -62,7 +62,7 @@ public:
       ret = OB_INVALID_ARGUMENT;
     } else if (is_inited()) {
       ret = OB_INIT_TWICE;
-    } else if (NULL == (items_ = static_cast<Item *>(ob_malloc(capacity * sizeof(Item), attr)))) {
+    } else if (NULL == (items_ = static_cast<Item *>(ob_malloc(capacity * sizeof(Item))))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else {
       capacity_ = capacity;
@@ -71,10 +71,9 @@ public:
     return ret;
   }
 
-  int init(const lib::ObLabel label, int64_t capacity)
+  int init(int64_t capacity)
   {
     ObMemAttr attr;
-    attr.label_ = label;
     return init(attr, capacity);
   }
 

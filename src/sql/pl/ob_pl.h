@@ -460,7 +460,7 @@ struct ObPLExecCtx : public ObPLINS
       allocator_(allocator), exec_ctx_(exec_ctx), params_(params),
       result_(result), status_(status), func_(func),
       in_function_(in_function), pl_ctx_(NULL), guard_(guard),
-      local_expr_alloc_("PLBlockExpr", OB_MALLOC_NORMAL_BLOCK_SIZE),
+      local_expr_alloc_(OB_MALLOC_NORMAL_BLOCK_SIZE),
       ai_endpoint_admin_(ai_endpoint_admin),
       resource_limit_calculator_(resource_limit_calculator)
   {

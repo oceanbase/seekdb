@@ -49,7 +49,7 @@ public:
       ObMySQLTransaction &trans,
       int64_t schema_version)
                 : trans_(trans),
-                  allocator_("TbtDrop"),
+                  allocator_(),
                   tablet_ids_(NULL),
                   schema_version_(schema_version),
                   inited_(false) {}

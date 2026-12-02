@@ -291,8 +291,8 @@ int ObStorageObjectHandle::set_macro_block_id(storage_io::BlockOwner &blocks, co
 
 ObStorageObjectsHandle::ObStorageObjectsHandle()
 {
-  macro_id_list_.set_attr(ObMemAttr("MacroIdList"));
-  holds_.set_attr(ObMemAttr("MacroHolds"));
+  macro_id_list_.set_attr(ObMemAttr());
+  holds_.set_attr(ObMemAttr());
 }
 
 ObStorageObjectsHandle::~ObStorageObjectsHandle() = default;

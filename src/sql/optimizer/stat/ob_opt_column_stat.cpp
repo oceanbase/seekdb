@@ -187,7 +187,7 @@ ObOptColumnStat::ObOptColumnStat()
       last_analyzed_(0),
       cs_type_(CS_TYPE_INVALID),
       total_col_len_(0),
-      inner_allocator_("ObOptColumnStat"),
+      inner_allocator_(),
       allocator_(inner_allocator_)
 {
   min_value_.set_null();
@@ -212,7 +212,7 @@ ObOptColumnStat::ObOptColumnStat(ObIAllocator &allocator)
       last_analyzed_(0),
       cs_type_(CS_TYPE_INVALID),
       total_col_len_(0),
-      inner_allocator_("ObOptColumnStat"),
+      inner_allocator_(),
       allocator_(allocator)
 {
   min_value_.set_null();

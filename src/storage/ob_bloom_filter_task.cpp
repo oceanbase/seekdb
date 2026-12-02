@@ -31,7 +31,6 @@ using namespace oceanbase::common::hash;
 using namespace oceanbase::blocksstable;
 using namespace share;
 
-
 /*
  * ObBloomFilterBuildTask
  * */
@@ -47,7 +46,7 @@ ObBloomFilterBuildTask::ObBloomFilterBuildTask(
       macro_id_(macro_id),
       macro_handle_(),
       prefix_len_(prefix_len),
-      allocator_(ObModIds::OB_BLOOM_FILTER)
+      allocator_()
 {
   abort_unless(OB_SUCCESS == macro_handle_.set_macro_block_id(blocks_, macro_id));
 }
@@ -134,7 +133,7 @@ int ObBloomFilterBuildTask::build_bloom_filter()
         macro_id_, prefix_len_), need_build))) {
     } else if (!need_build) {
       //already in cache,do nothing
-    } else if (OB_ISNULL(buf = ob_malloc(sizeof(ObMacroBlockRowBareIterator), ObModIds::OB_BLOOM_FILTER))) {
+    } else if (OB_ISNULL(buf = ob_malloc(sizeof(ObMacroBlockRowBareIterator)))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
       LOG_ERROR("Fail to allocate memory, ", "size", sizeof(ObMacroBlockRowBareIterator), K(ret));
     } else {

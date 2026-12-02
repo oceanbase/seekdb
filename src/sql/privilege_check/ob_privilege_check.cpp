@@ -1707,7 +1707,7 @@ int ObPrivilegeCheck::check_maintenance_priv(const ObSqlCtx &ctx,
     ret = OB_INVALID_ARGUMENT;
   } else if (!session->is_real_inner_session()) {
     ObSessionPrivInfo session_priv;
-    ObArenaAllocator allocator(ObModIds::OB_TEMP_VARIABLES);
+    ObArenaAllocator allocator;
     ObStmtNeedPrivs required(allocator);
     ObNeedPriv need_priv;
     need_priv.db_ = database_name;
@@ -1812,7 +1812,6 @@ int ObPrivilegeCheck::get_stmt_need_privs(const ObSessionPrivInfo &session_priv,
   }
   return ret;
 }
-
 
 int ObPrivilegeCheck::one_level_stmt_need_priv(const ObSessionPrivInfo &session_priv,
                                                const ObStmt *basic_stmt,
@@ -1944,7 +1943,6 @@ bool ObPrivilegeCheck::check_password_expired_time(int64_t password_last_changed
   }
   return is_expired;
 }
-
 
 #undef ADD_NEED_PRIV
 

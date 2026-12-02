@@ -29,7 +29,7 @@ namespace common
 
 ObKVCacheMap::ObKVCacheMap()
     : is_inited_(false),
-      bucket_allocator_(ObMemAttr("CACHE_MAP_BKT", ObCtxIds::DEFAULT_CTX_ID)),
+      bucket_allocator_(ObMemAttr(ObCtxIds::DEFAULT_CTX_ID)),
       node_allocator_(),
       bucket_num_(0),
       bucket_size_(0),
@@ -58,10 +58,10 @@ int ObKVCacheMap::init(
     ret = OB_INVALID_ARGUMENT;
     COMMON_LOG(WARN, "Invalid arguments, ", K(bucket_num), K(store), K(inst_map), K(ret));
   } else if (OB_FAIL(bucket_lock_.init(bucket_num,
-      ObLatchIds::KV_CACHE_BUCKET_LOCK, ObMemAttr("CACHE_MAP_LOCK", ObCtxIds::DEFAULT_CTX_ID)))) {
+      ObLatchIds::KV_CACHE_BUCKET_LOCK, ObMemAttr(ObCtxIds::DEFAULT_CTX_ID)))) {
   } else if (OB_FAIL(global_hazard_station_.init(HAZARD_STATION_WAITING_THRESHOLD, HAZARD_STATION_SLOT_NUM))) {
   } else if (OB_FAIL(node_allocator_.init(OB_MALLOC_MIDDLE_BLOCK_SIZE,
-                                          ObMemAttr("CACHE_MAP_NODE"),
+                                          ObMemAttr(),
                                           1))) {
   } else {
     bucket_size_ = DEFAULT_BUCKET_SIZE;

@@ -620,7 +620,7 @@ public:
   using Base = ObSEArrayImpl<T, 0, BlockAllocatorT, auto_free>;
   using Base::Base;
   ObTMArray(int64_t block_size = std::min(static_cast<int64_t>(4 * sizeof(T)), OB_MALLOC_NORMAL_BLOCK_SIZE),
-        const BlockAllocatorT &alloc = BlockAllocatorT("TMArray"));
+        const BlockAllocatorT &alloc = BlockAllocatorT());
 };
 
 template<typename T, typename BlockAllocatorT, bool auto_free>
@@ -640,7 +640,7 @@ class ObTMSegmentArray final : public Ob2DArray<T, max_block_size, BlockAllocato
           BlockPointerArrayT>
 {
 public:
-  ObTMSegmentArray(const BlockAllocatorT &alloc = BlockAllocatorT("TMSegmentArray"));
+  ObTMSegmentArray(const BlockAllocatorT &alloc = BlockAllocatorT());
   int assign(const ObTMSegmentArray &other) { return this->inner_assign(other); }
 };
 

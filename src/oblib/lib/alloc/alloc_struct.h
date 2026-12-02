@@ -48,108 +48,30 @@ static ssize_t get_page_size()
   return ob_get_page_size();
 }
 
-enum ObAllocPrio
-{
-  OB_NORMAL_ALLOC,
-  OB_HIGH_ALLOC
-};
-
-
-struct ObLabel
-{
-  static constexpr uint32_t MAX_LENGTH = 15;
-
-  ObLabel()
-    : str_(nullptr)
-  {}
-  template<std::size_t N>
-  ObLabel(const char (&str)[N])
-  {
-    STATIC_ASSERT(N - 1 <= MAX_LENGTH,
-        "label length longer than 15 is not allowed!");
-    str_ = str;
-  }
-  template <typename T, typename DUMP_T=
-            typename std::enable_if<std::is_convertible<T, const char*>::value>::type>
-  ObLabel(T str)
-  {
-    str_ = str;
-  }
-  // The caller needs to ensure that it ends with'\0'
-  template<std::size_t N>
-  ObLabel& operator=(const char (&str)[N])
-  {
-    STATIC_ASSERT(N - 1 <= MAX_LENGTH,
-        "label length longer than 15 is not allowed!");
-    str_ = str;
-    return *this;
-  }
-  template <typename T, typename DUMP_T=
-            typename std::enable_if<std::is_convertible<T, const char*>::value>::type>
-  ObLabel& operator=(T str)
-  {
-    str_ = str;
-    return *this;
-  }
-  bool operator==(const ObLabel &other) const;
-  template<typename T>
-  bool operator==(const T &t) const
-  {
-    return operator==(ObLabel(t));
-  }
-  template<typename T>
-  bool operator!=(const T &t) const
-  {
-    return !(*this == t);
-  }
-  // for format print
-  operator const char*() const;
-  bool is_valid() const { return nullptr != str_ && '\0' != str_[0]; }
-  int64_t to_string(char *buf, const int64_t buf_len) const;
-  const char *str_;
-};
-
 struct ObMemAttr
 {
-  ObLabel label_;
   uint64_t ctx_id_;
-  int32_t sub_ctx_id_;
-  ObAllocPrio prio_;
-  explicit ObMemAttr(
-    ObLabel label = ObLabel(),
-    uint64_t ctx_id = 0,
-    ObAllocPrio prio = OB_NORMAL_ALLOC)
-      : label_(label),
-        ctx_id_(ctx_id),
-        prio_(prio),
-        alloc_extra_info_(false)
+  explicit ObMemAttr(uint64_t ctx_id = 0)
+      : ctx_id_(ctx_id)
   {}
   int64_t to_string(char* buf, const int64_t buf_len) const;
-public:
-  union { //FARM COMPAT WHITELIST
-    char padding__[4];
-    struct {
-      struct {
-        uint8_t alloc_extra_info_ : 1;
-      };
-    };
-  };
 };
 
-// Retained because third-party adapters use the thread-local attribute as
-// their own propagation channel even though jemalloc does not consume labels.
-class ObMallocHookAttrGuard
+// Marks roaring-bitmap allocations that should be charged to the vector index
+// instead of the shared roaring memory pool. jemalloc does not consume labels,
+// so this is an explicit flag rather than a memory-label prefix.
+class VectorIndexAllocGuard
 {
 public:
-  explicit ObMallocHookAttrGuard(const ObMemAttr& attr);
-  ~ObMallocHookAttrGuard();
-  static ObMemAttr &get_tl_mem_attr()
-  {
-    static thread_local ObMemAttr tl_mem_attr("glibc_malloc", ObCtxIds::GLIBC);
-    return tl_mem_attr;
-  }
+  VectorIndexAllocGuard() { ++depth(); }
+  ~VectorIndexAllocGuard() { --depth(); }
+  static bool active() { return depth() > 0; }
 private:
-  ObMemAttr old_attr_;
+  static int &depth()
+  {
+    static thread_local int depth = 0;
+    return depth;
+  }
 };
 
 } // end namespace lib

@@ -68,8 +68,7 @@ class ObTransIDService;
 class ObITxLogParam;
 
 // iterate transaction module memory usage status
-typedef common::ObSimpleIterator<ObTransMemoryStat,
-    ObModIds::OB_TRANS_VIRTUAL_TABLE_MEMORY_STAT, 16> ObTransMemStatIterator;
+typedef common::ObSimpleIterator<ObTransMemoryStat, 16> ObTransMemStatIterator;
 class KillTransArg
 {
 public:

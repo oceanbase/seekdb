@@ -127,8 +127,8 @@ namespace guard
 
 struct DefaultSharedGuardAllocator : public ObIAllocator {
   void *alloc(const int64_t size) override {
-    static lib::ObMemAttr attr("ObGuard");
-    return ob_malloc(size, attr);
+    static lib::ObMemAttr attr;
+    return ob_malloc(size);
   }
   void* alloc(const int64_t size, const ObMemAttr &attr) override {
     UNUSED(attr);

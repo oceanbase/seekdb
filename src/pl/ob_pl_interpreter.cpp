@@ -782,7 +782,7 @@ static int exec_call(ObPLExecCtx *ctx, const ObPLCallStmt *s)
     common::ob_reset_tsi_warning_buffer();
   }
   const int64_t argc = OB_SUCC(ret) ? s->get_params().count() : 0;
-  ObArenaAllocator tmp_alloc(GET_PL_MOD_STRING(PL_MOD_IDX::OB_PL_ARENA), OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator tmp_alloc(OB_MALLOC_NORMAL_BLOCK_SIZE);
   ObObjParam **argv = NULL;
   ObObjParam *storage = NULL;  // independent temps backing every actual
   if (OB_SUCC(ret) && argc > 0) {
@@ -1069,7 +1069,7 @@ static int exec_execute(ObPLExecCtx *ctx, const ObPLExecuteStmt *s)
   const ObDataType *types = type_count > 0 ? &s->get_data_type().at(0) : NULL;
   const bool *not_null = s->get_not_null_flags().count() > 0 ? &s->get_not_null_flags().at(0) : NULL;
   const int64_t *ranges = s->get_pl_integer_ranges().count() > 0 ? &s->get_pl_integer_ranges().at(0) : NULL;
-  ObArenaAllocator tmp_alloc(GET_PL_MOD_STRING(PL_MOD_IDX::OB_PL_ARENA), OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator tmp_alloc(OB_MALLOC_NORMAL_BLOCK_SIZE);
   ObObjParam **params = NULL;
   ObObjParam *storage = NULL;  // independent temps backing every USING actual
   if (OB_SUCC(ret) && param_count > 0) {

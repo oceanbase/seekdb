@@ -34,8 +34,8 @@ int ObDtlMemManager::init()
   int ret = OB_SUCCESS;
   char *buf = nullptr;
   hash_cnt_ = next_pow2(::oceanbase::config::_px_chunklist_count_ratio()) * HASH_CNT;
-  ObMemAttr attr("SqlDtlMgr");
-  buf = reinterpret_cast<char*>(ob_malloc(hash_cnt_ * sizeof(ObDtlChannelMemManager), attr));
+  ObMemAttr attr;
+  buf = reinterpret_cast<char*>(ob_malloc(hash_cnt_ * sizeof(ObDtlChannelMemManager)));
   if (nullptr == buf) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else if (OB_FAIL(mem_mgrs_.reserve(hash_cnt_))) {

@@ -212,7 +212,7 @@ int ObDDLTabletMergeDagParamV2::init(const bool for_major,
   }
 
   if (OB_FAIL(ret)) {
-  } else if (OB_FAIL(merge_ctx->slice_sstables_.create(DDL_SLICE_BUCKET_NUM, ObMemAttr("Ddl_Mrg_Task")))) {
+  } else if (OB_FAIL(merge_ctx->slice_sstables_.create(DDL_SLICE_BUCKET_NUM, ObMemAttr()))) {
   } else {
     if (for_major) {
       table_key_.table_type_ = ObITable::TableType::MAJOR_SSTABLE;
@@ -365,7 +365,7 @@ int ObDDLTabletMergeDagParamV2::init_slice_sstable_array(hash::ObHashSet<int64_t
 
   if (OB_FAIL(ret)) {
   } else if (OB_FAIL(merge_ctx->fifo_.init(lib::ObMallocAllocator::get_instance(), OB_MALLOC_MIDDLE_BLOCK_SIZE,
-                                           ObMemAttr("ddl_tblt_prm")))) {
+                                           ObMemAttr()))) {
   }
   
   for (hash::ObHashSet<int64_t>::const_iterator iter = slice_idxes.begin(); OB_SUCC(ret) && iter != slice_idxes.end(); iter++) {
@@ -399,7 +399,7 @@ int ObDDLTabletMergeDagParamV2::init_slice_sstable_array(hash::ObHashSet<int64_t
 int ObDDLMergeBucketLock::init()
 {
   const int64_t bucket_count = 1007;
-  return hash_set_.create(bucket_count, ObMemAttr("DdlMrgBck"));
+  return hash_set_.create(bucket_count, ObMemAttr());
 }
 
 int ObDDLMergeBucketLock::lock(const ObTabletID &tablet_id)

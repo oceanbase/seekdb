@@ -111,8 +111,8 @@ public:
       table_(&table),
       tmp_table_(NULL),
       table_array_(NULL),
-      current_allocator_("ScheRetri"),
-      another_allocator_("ScheRetri"),
+      current_allocator_(),
+      another_allocator_(),
       current_schema_(&current_allocator_),
       another_schema_(&another_allocator_)
     {}
@@ -122,8 +122,8 @@ public:
       table_(NULL),
       tmp_table_(NULL),
       table_array_(&tables),
-      current_allocator_("ScheRetri"),
-      another_allocator_("ScheRetri"),
+      current_allocator_(),
+      another_allocator_(),
       current_schema_(&current_allocator_),
       another_schema_(&another_allocator_)
     {}
@@ -182,8 +182,8 @@ public:
       table_array_(NULL),
       partition_(NULL),
       is_subpart_template_(is_subpart_template),
-      current_allocator_("SubScheRetri"),
-      another_allocator_("SubScheRetri"),
+      current_allocator_(),
+      another_allocator_(),
       current_schema_(&current_allocator_),
       another_schema_(&another_allocator_)
     {}
@@ -196,8 +196,8 @@ public:
       table_array_(&tables),
       partition_(NULL),
       is_subpart_template_(is_subpart_template),
-      current_allocator_("SubScheRetri"),
-      another_allocator_("SubScheRetri"),
+      current_allocator_(),
+      another_allocator_(),
       current_schema_(&current_allocator_),
       another_schema_(&another_allocator_)
     {}

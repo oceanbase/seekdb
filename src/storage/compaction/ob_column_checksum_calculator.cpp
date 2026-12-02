@@ -24,7 +24,7 @@ using namespace oceanbase::compaction;
 using namespace oceanbase::share::schema;
 
 ObColumnChecksumCalculator::ObColumnChecksumCalculator()
-  : is_inited_(false), allocator_(ObModIds::OB_SSTABLE_CHECKSUM_CALCULATOR),
+  : is_inited_(false), allocator_(),
     column_checksum_(NULL), column_cnt_(0)
 {
 }

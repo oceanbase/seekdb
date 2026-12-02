@@ -44,7 +44,6 @@ namespace schema
 // Defined in observer/omt/ob_server_runtime_controller.cpp from the schema-slot configuration.
 int64_t get_max_schema_slot_num_for_add_schema(const int64_t default_val);
 
-
 const char *ObMultiVersionSchemaService::print_refresh_schema_mode(const RefreshSchemaMode mode)
 {
   const char *mode_str= "UNKNOWN";
@@ -71,14 +70,13 @@ const char *ObMultiVersionSchemaService::print_refresh_schema_mode(const Refresh
   return mode_str;
 }
 
-
 ///////////////////////////////////////////////////////
 
 #define dbg_construct_task 0
 
 ObSchemaConstructTask::ObSchemaConstructTask()
 {
-  schema_tasks_.set_attr(ObMemAttr("SchemaTasks", ObCtxIds::SCHEMA_SERVICE));
+  schema_tasks_.set_attr(ObMemAttr(ObCtxIds::SCHEMA_SERVICE));
   (void)pthread_mutex_init(&schema_mutex_, NULL);
   (void)pthread_cond_init(&schema_cond_, NULL);
 }
@@ -321,7 +319,7 @@ int ObMultiVersionSchemaService::get_schema(const ObSchemaMgr *mgr,
       ret = OB_SUCCESS;
 
       ObSchema *tmp_schema = NULL;
-      ObArenaAllocator allocator(ObModIds::OB_TEMP_VARIABLES);
+      ObArenaAllocator allocator;
       bool has_hit = false;
       // Use this to mark whether the schema exists in the specified version
       bool not_exist = false;
@@ -627,7 +625,6 @@ int ObMultiVersionSchemaService::get_runtime_schema_guard(
 
   return ret;
 }
-
 
 int ObMultiVersionSchemaService::get_full_runtime_schema_guard(
     ObSchemaGetterGuard &guard,
@@ -1025,7 +1022,6 @@ int ObMultiVersionSchemaService::init_system_runtime_user_schema()
   SMART_VAR(ObSysVariableSchema, sys_variable) {
     HEAP_VAR(ObUserInfo, sys_user) {
 
-
       runtime_schema.set_schema_version(OB_CORE_SCHEMA_VERSION);
 
       
@@ -1075,8 +1071,8 @@ int ObMultiVersionSchemaService::broadcast_runtime_schema(const common::ObIArray
     } else {
     }
   }
-  auto attr = lib::ObMemAttr("BroFullSchema", ObCtxIds::SCHEMA_SERVICE);
-  ObArenaAllocator allocator(attr);
+  auto attr = lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE);
+  ObArenaAllocator allocator;
   ObArray<ObSimpleTableSchemaV2*> simple_table_schemas(
                   common::OB_MALLOC_NORMAL_BLOCK_SIZE,
                   common::ModulePageAllocator(allocator));
@@ -1453,7 +1449,6 @@ int ObMultiVersionSchemaService::async_refresh_schema(const int64_t schema_versi
   return ret;
 }
 
-
 // Refresh the server runtime schema to the version stored in the inner tables.
 int ObMultiVersionSchemaService::refresh_and_add_schema(bool check_bootstrap/* = false*/,
                                                         common::ObIArray<share::schema::ObTableSchema> *table_schemas/* = nullptr*/)
@@ -1481,7 +1476,7 @@ int ObMultiVersionSchemaService::refresh_and_add_schema(bool check_bootstrap/* =
       }
 
       // Keep temporary schema-refresh allocations in the server runtime context.
-      ObArenaAllocator allocator(ObModIds::OB_MODULE_PAGE_ALLOCATOR, OB_MALLOC_BIG_BLOCK_SIZE);
+      ObArenaAllocator allocator(OB_MALLOC_BIG_BLOCK_SIZE);
       ObSchemaStackAllocatorGuard guard(&allocator);
 
       if (OB_FAIL(ret)) {
@@ -1672,7 +1667,6 @@ int ObMultiVersionSchemaService::check_outline_exist_with_sql_id(const uint64_t 
   }
   return ret;
 }
-
 
 //-----------For managing privileges-----------
 
@@ -2299,7 +2293,7 @@ int ObMultiVersionSchemaService::get_tablet_to_table_history(const ObIArray<ObTa
       if (OB_UNLIKELY(schema_version <= 0
           || !ObSchemaService::is_formal_version(schema_version))) {
         ret = OB_INVALID_ARGUMENT;
-      } else if (OB_FAIL(tablet_map.create(BUCKET_NUM, "TbtTbPair", "TbtTbPair"))) {
+      } else if (OB_FAIL(tablet_map.create(BUCKET_NUM))) {
       }
 
       // fetch result
@@ -2672,7 +2666,6 @@ int ObMultiVersionSchemaService::batch_fetch_tablet_to_table_history_(const ObIA
   }
   return ret;
 }
-
 
 }//end of namespace schema
 }//end of namespace share

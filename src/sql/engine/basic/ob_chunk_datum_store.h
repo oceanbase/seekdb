@@ -916,13 +916,12 @@ public:
   static const int32_t DATUM_SIZE = sizeof(common::ObDatum);
   static const int64_t OLD_WORK_AREA_ID = 21;
 
-  explicit ObChunkDatumStore(const lib::ObLabel &label, common::ObIAllocator *alloc = NULL);
+  explicit ObChunkDatumStore(common::ObIAllocator *alloc = NULL);
 
   virtual ~ObChunkDatumStore() { reset(); }
 
   int init(int64_t mem_limit,
       int64_t mem_ctx_id = common::ObCtxIds::DEFAULT_CTX_ID,
-      const char *label = common::ObModIds::OB_SQL_CHUNK_ROW_STORE,
       bool enable_dump = true,
       uint32_t row_extra_size = 0,
       int64_t default_block_size = BLOCK_SIZE);
@@ -1022,7 +1021,7 @@ public:
   // The current strategy for dir id is that the upper-level logic (usually an operator) applies for it uniformly, and then sets it over
   void set_dir_id(int64_t dir_id) { io_.dir_id_ = dir_id; }
   int alloc_dir_id();
-  TO_STRING_KV(K_(label), K_(ctx_id),  K_(mem_limit),
+  TO_STRING_KV(K_(ctx_id),  K_(mem_limit),
       K_(row_cnt), K_(file_size), K_(enable_dump));
 
   int append_datum_store(const ObChunkDatumStore &other_store);
@@ -1035,7 +1034,6 @@ public:
   }
   
   int64_t get_mem_ctx_id() const { return ctx_id_;}
-  const char* get_label() const { return label_; }
   void free_tmp_dump_blk();
   inline void set_io_event_observer(ObIOEventObserver *observer)
   {
@@ -1108,7 +1106,6 @@ private:
 private:
   bool inited_;
   
-  const char *label_;
   int64_t ctx_id_;
   int64_t mem_limit_;
 

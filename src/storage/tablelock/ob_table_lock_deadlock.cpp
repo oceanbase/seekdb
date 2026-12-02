@@ -93,10 +93,10 @@ static int alloc_buffers(char *&buffer, char *&buffer2)
 {
   int ret = OB_SUCCESS;
   if (OB_UNLIKELY(nullptr == (buffer =
-      (char*)ob_malloc(DEFAULT_LOCK_DEADLOCK_BUFFER_LENGTH, "deadlockCB")))) {
+      (char*)ob_malloc(DEFAULT_LOCK_DEADLOCK_BUFFER_LENGTH)))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else if (OB_UNLIKELY(nullptr == (buffer2 =
-      (char*)ob_malloc(DEFAULT_LOCK_DEADLOCK_BUFFER_LENGTH, "deadlockCB")))) {
+      (char*)ob_malloc(DEFAULT_LOCK_DEADLOCK_BUFFER_LENGTH)))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else {
     // do nothing

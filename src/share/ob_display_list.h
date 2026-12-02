@@ -141,7 +141,6 @@ public:
   virtual int parse_from_display_str(const common::ObString &str) = 0;
 };
 
-
 // ObDisplayList: a list which can convert to string or parse from string
 template<typename T, int64_t LOCAL_ARRAY_SIZE = 1, typename BlockAllocatorT = ModulePageAllocator, bool auto_free = false>
 class ObDisplayList : public common::ObSEArrayImpl<T, LOCAL_ARRAY_SIZE, BlockAllocatorT, auto_free>
@@ -151,19 +150,14 @@ public:
   using common::ObSEArrayImpl<T, LOCAL_ARRAY_SIZE, BlockAllocatorT, auto_free>::ObSEArrayImpl;
 
   ObDisplayList(int64_t block_size = OB_MALLOC_NORMAL_BLOCK_SIZE,
-      const BlockAllocatorT &alloc = BlockAllocatorT("DisplayList")) :
+      const BlockAllocatorT &alloc = BlockAllocatorT()) :
       common::ObSEArrayImpl<T, LOCAL_ARRAY_SIZE, BlockAllocatorT, auto_free>(block_size, alloc)
   {}
 
-  // specify label
-  ObDisplayList(const lib::ObLabel &label) :
-      common::ObSEArrayImpl<T, LOCAL_ARRAY_SIZE, BlockAllocatorT, auto_free>(label, OB_MALLOC_NORMAL_BLOCK_SIZE)
-  {}
-
-  // specify allocator and label
-  ObDisplayList(ObIAllocator &alloc, const lib::ObLabel &label) :
+  // specify allocator
+  ObDisplayList(ObIAllocator &alloc) :
       common::ObSEArrayImpl<T, LOCAL_ARRAY_SIZE, BlockAllocatorT, auto_free>
-      (OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator(alloc, label))
+      (OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator(alloc))
   {}
 
   // to display string

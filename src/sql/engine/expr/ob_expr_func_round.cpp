@@ -111,7 +111,7 @@ int ObExprFuncRound::set_res_scale_prec(ObExprTypeCtx &type_ctx, ObExprResType *
     } else if (2 == param_num && params[1].is_literal()
                && !params[0].is_integer_type()) {
       const ObObj &obj = params[1].get_param();
-      ObArenaAllocator oballocator(ObModIds::BLOCK_ALLOC);
+      ObArenaAllocator oballocator;
       ObCastMode cast_mode = CM_NONE;
       ObCollationType cast_coll_type = type_ctx.get_coll_type();
       const ObDataTypeCastParams dtc_params = type_ctx.get_dtc_params();

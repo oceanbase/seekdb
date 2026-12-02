@@ -57,8 +57,6 @@ bool ObReqQueue::push(ObRequest *req, int max_queue_len, bool block)
   return bret;
 }
 
-
-
 int ObReqQueue::process_task(ObLink *task)
 {
   int ret = OB_SUCCESS;
@@ -67,7 +65,7 @@ int ObReqQueue::process_task(ObLink *task)
     LOG_ERROR("queue pop NULL task", K(task), K(ret), K(qhandler_));
   } else {
     lib::ContextParam param;
-    param.set_mem_attr(ObModIds::OB_ROOT_CONTEXT)
+    param.set_mem_attr()
       .set_properties(USE_TL_PAGE_OPTIONAL);
     CREATE_WITH_TEMP_CONTEXT(param) {
       ObRequest *req = static_cast<ObRequest *>(task);

@@ -168,7 +168,7 @@ int ObSQLSessionInfo::init(uint32_t sessid,
   if (OB_FAIL(ObBasicSessionInfo::init(sessid, bucket_allocator, tz_info))) {
   } else if (!is_acquire_from_pool() &&
              OB_FAIL(package_state_map_.create(hash::cal_next_prime(4),
-                                               ObMemAttr("PackStateMap")))) {
+                                               ObMemAttr()))) {
   } else {
     sess_create_time_ = ObTimeUtility::current_time();
     is_inited_ = true;

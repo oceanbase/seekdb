@@ -353,7 +353,7 @@ int FixedTinyAllocator<T>::prepare_block()
   Block *new_block = nullptr;
   SList<T> list;
 
-  if (OB_ISNULL(new_block = (Block*)ob_malloc(OB_MALLOC_NORMAL_BLOCK_SIZE, attr_))) {
+  if (OB_ISNULL(new_block = (Block*)ob_malloc(OB_MALLOC_NORMAL_BLOCK_SIZE))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
     COMMON_LOG(WARN, "failed to allocate new block", K(ret), K(attr_));
   } else {

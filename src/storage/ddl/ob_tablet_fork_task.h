@@ -221,7 +221,7 @@ public:
   int init(ObTabletForkParam &param, ObTabletForkCtx &ctx, storage::ObITable *sstable);
 
 protected:
-  ObTabletForkSSTableTask(ObITaskType type, const lib::ObLabel &label);
+  explicit ObTabletForkSSTableTask(ObITaskType type);
   ~ObTabletForkSSTableTask() override;
 
   bool is_inited_;

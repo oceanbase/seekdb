@@ -88,7 +88,7 @@ int ObSNDDLMergeHelperV2::set_ddl_complete(ObIDag *dag, ObTablet &tablet, ObDDLT
 {
   int ret = OB_SUCCESS;
   ObTabletDDLCompleteArg complete_arg;
-  ObArenaAllocator allocator(ObMemAttr("MrgHlpArg"));
+  ObArenaAllocator allocator(ObMemAttr());
   ObDDLKvMgrHandle ddl_kv_mgr_handle;
   ObStorageSchema *storage_schema = nullptr;
   ObWriteTabletParam *tablet_param = nullptr;
@@ -153,7 +153,7 @@ int ObSNDDLMergeHelperV2::process_prepare_task(ObIDag *dag,
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(ddl_merge_param.get_tablet_param(target_tablet_id, tablet_param))) {
   } else if (FALSE_IT(for_major = ddl_merge_param.for_major_)) {
-  } else if (OB_FAIL(slice_idxes.create(DDL_SLICE_BUCKET_NUM, ObMemAttr("slice_idx_set")))) {
+  } else if (OB_FAIL(slice_idxes.create(DDL_SLICE_BUCKET_NUM, ObMemAttr()))) {
   } else if (OB_FAIL(ddl_merge_param.get_merge_ctx(merge_ctx))) {
   } else if (OB_ISNULL(merge_ctx)) {
     ret = OB_ERR_UNEXPECTED;
@@ -175,7 +175,7 @@ int ObSNDDLMergeHelperV2::process_prepare_task(ObIDag *dag,
   if (OB_FAIL(ret)) {
   } else if (nullptr != first_major_sstable) {          /* if major exist, do nothing */
   } else if (for_major) {
-    ObArenaAllocator arena(ObMemAttr("DDL_Mrg_Pre"));
+    ObArenaAllocator arena(ObMemAttr());
     ObTabletDDLCompleteMdsUserData user_data;
     if (OB_FAIL(tablet_handle.get_obj()->get_ddl_complete(share::SCN::max_scn(), arena, user_data))) {
       if (OB_EMPTY_RESULT == ret) {
@@ -304,7 +304,7 @@ int ObSNDDLMergeHelperV2::merge_slice(ObIDag *dag,
 
   ObTabletDDLParam ddl_param;
 
-  ObArenaAllocator arena(ObMemAttr("merge_slice"));
+  ObArenaAllocator arena(ObMemAttr());
   ObTabletDDLCompleteMdsUserData ddl_data;
 
   if (OB_ISNULL(dag) || start_slice_idx < 0 || end_slice_idx < start_slice_idx) {

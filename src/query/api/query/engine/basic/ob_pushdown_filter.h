@@ -1017,7 +1017,7 @@ public:
   }
   inline int create(int param_num)
   {
-    ObMemAttr attr(common::ObModIds::OB_HASH_BUCKET);
+    ObMemAttr attr;
     return set_.create(param_num, attr);
   }
   inline int64_t count() const

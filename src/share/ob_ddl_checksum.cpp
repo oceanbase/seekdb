@@ -508,8 +508,8 @@ int ObDDLChecksumOperator::check_column_checksum(
   if (OB_UNLIKELY(execution_id < 0 || OB_INVALID_ID == data_table_id
         || OB_INVALID_ID == index_table_id || OB_INVALID_ID == ddl_task_id)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(data_table_column_checksums.create(OB_MAX_COLUMN_NUMBER / 2, ObModIds::OB_SSTABLE_CREATE_INDEX))) {
-  } else if (OB_FAIL(index_table_column_checksums.create(OB_MAX_COLUMN_NUMBER / 2, ObModIds::OB_SSTABLE_CREATE_INDEX))) {
+  } else if (OB_FAIL(data_table_column_checksums.create(OB_MAX_COLUMN_NUMBER / 2))) {
+  } else if (OB_FAIL(index_table_column_checksums.create(OB_MAX_COLUMN_NUMBER / 2))) {
   } else if (OB_FAIL(get_table_column_checksum(execution_id, data_table_id,
     ddl_task_id, is_unique_index_checking, data_table_column_checksums, sql_proxy))) {
   } else if (OB_FAIL(get_table_column_checksum(execution_id, index_table_id,
@@ -558,8 +558,8 @@ int ObDDLChecksumOperator::check_column_checksum_without_execution_id(
   if (OB_UNLIKELY(OB_INVALID_ID == data_table_id
         || OB_INVALID_ID == index_table_id || OB_INVALID_ID == ddl_task_id || !sql_proxy.is_inited())) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(data_table_column_checksums.create(OB_MAX_COLUMN_NUMBER / 2, ObModIds::OB_SSTABLE_CREATE_INDEX))) {
-  } else if (OB_FAIL(index_table_column_checksums.create(OB_MAX_COLUMN_NUMBER / 2, ObModIds::OB_SSTABLE_CREATE_INDEX))) {
+  } else if (OB_FAIL(data_table_column_checksums.create(OB_MAX_COLUMN_NUMBER / 2))) {
+  } else if (OB_FAIL(index_table_column_checksums.create(OB_MAX_COLUMN_NUMBER / 2))) {
   } else if (OB_FAIL(get_table_column_checksum_without_execution_id(schema_service, data_table_id, index_table_id,
     ddl_task_id, is_unique_index_checking, data_table_column_checksums, sql_proxy))) {
   } else if (OB_FAIL(get_table_column_checksum_without_execution_id(schema_service, index_table_id, index_table_id,

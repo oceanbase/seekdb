@@ -413,9 +413,9 @@ int ObPluginVectorIndexUtils::read_vector_info(ObPluginVectorIndexAdaptor *adapt
 
   SMART_VARS_2((storage::ObTableScanParam, vid_id_scan_param), 
                (storage::ObTableScanParam, data_scan_param)) {
-    ObArenaAllocator vid_id_scan_allocator("VecIdxTaskSC1", OB_MALLOC_NORMAL_BLOCK_SIZE);
-    ObArenaAllocator data_scan_allocator("VecIdxTaskSC2", OB_MALLOC_NORMAL_BLOCK_SIZE);
-    ObArenaAllocator batch_temp_allocator("VecIdxTaskSC3", OB_MALLOC_NORMAL_BLOCK_SIZE);
+    ObArenaAllocator vid_id_scan_allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
+    ObArenaAllocator data_scan_allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
+    ObArenaAllocator batch_temp_allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
     uint32_t alloc_size = (ada_ctx.get_count() > ObVectorParamData::VI_PARAM_DATA_BATCH_SIZE) 
                           ? ObVectorParamData::VI_PARAM_DATA_BATCH_SIZE
                           : ada_ctx.get_count(); 
@@ -700,7 +700,7 @@ int ObPluginVectorIndexUtils::try_sync_snapshot_memdata(ObPluginVectorIndexAdapt
       } else if (OB_FAIL(iter_table_rescan(snapshot_scan_param, table_scan_iter))) {
       } else {
   
-        ObArenaAllocator tmp_allocator("VectorAdaptor", OB_MALLOC_NORMAL_BLOCK_SIZE);
+        ObArenaAllocator tmp_allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
         ObHNSWDeserializeCallback::CbParam param(
             snapshot_idx_iter, &tmp_allocator, lob_read_options);
     
@@ -789,7 +789,7 @@ int ObPluginVectorIndexUtils::refresh_adp_from_table(
           extra_info_actual_size > 0
               ? ObPluginVectorIndexUtils::get_extra_column_count(inc_table_param, delta_type)
               : 0;
-      ObArenaAllocator tmp_allocator("VectorAdaptor", OB_MALLOC_NORMAL_BLOCK_SIZE);
+      ObArenaAllocator tmp_allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
       ObVectorQueryAdaptorResultContext ada_ctx(extra_info_column_count, &allocator, &tmp_allocator);
       if (OB_FAIL(adapter->check_delta_buffer_table_readnext_status(&ada_ctx, delta_buf_iter,target_scn))) {
       } else if (OB_FAIL(try_sync_vbitmap_memdata(adapter, target_scn, allocator, ada_ctx))) {
@@ -813,7 +813,7 @@ int ObPluginVectorIndexUtils::query_need_refresh_memdata(
     const common::ObLobReadOptions &lob_read_options)
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator allocator("VectorAdaptor", OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
   SCN target_scn;
   if (OB_ISNULL(adapter)) {
     ret = OB_ERR_UNEXPECTED;

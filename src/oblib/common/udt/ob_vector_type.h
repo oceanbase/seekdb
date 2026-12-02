@@ -496,7 +496,7 @@ int ObVectorData<T>::distinct(ObIAllocator &alloc, ObIArrayType *&output) const
     if (OB_ISNULL(vec_ptr)) {
       ret = OB_ERR_ARRAY_TYPE_MISMATCH;
       OB_LOG(WARN, "invalid array type", K(ret), K(arr_ptr->get_format()));
-    } else if (OB_FAIL(elem_set.create(this->length_, ObMemAttr("ArrayDistSet")))) {
+    } else if (OB_FAIL(elem_set.create(this->length_, ObMemAttr()))) {
     } else {
       for (uint32_t i = 0; i < this->length_ && OB_SUCC(ret); ++i) {
         ObString val(sizeof(data_[i]), reinterpret_cast<char *>(&data_[i]));
@@ -573,7 +573,7 @@ int ObVectorData<T>::except(ObIAllocator &alloc, ObIArrayType *arr2, ObIArrayTyp
     ret = OB_ERR_ARRAY_TYPE_MISMATCH;
     OB_LOG(WARN, "invalid array type", K(ret), K(arr_ptr->get_format()), K(arr2->get_format()));
   } else if (OB_FAIL(elem_set.create(arr2_bin_ptr->length_ + this->length_, 
-                                  ObMemAttr("ArrayDistSet")))) {
+                                  ObMemAttr()))) {
   } else {
     for (uint32_t i = 0; i < arr2_bin_ptr->length_ && OB_SUCC(ret); ++i) {
       ObString val(sizeof(float), arr2_bin_ptr->get_data() + i * sizeof(float));
@@ -615,7 +615,7 @@ int ObVectorData<T>::unionize(ObIAllocator &alloc, ObIArrayType **arr, uint32_t 
     } else if (arr_bin_ptr->size() == 0) {
       // skip
     } else if (!elem_set.created() && OB_FAIL(elem_set.create(arr_bin_ptr->length_, 
-                                            ObMemAttr("ArrayDistSet")))) {
+                                            ObMemAttr()))) {
       OB_LOG(WARN, "failed to create cellid set", K(ret));
     } else if (OB_FAIL(this->push_not_in_set(arr_bin_ptr, elem_set, arr_contain_null, false))) {
     }
@@ -639,7 +639,7 @@ int ObVectorData<T>::intersect(ObIAllocator &alloc, ObIArrayType **arr, uint32_t
     } else if (arr_bin_ptr ->size() == 0) {
       is_null_res = true;
     } else if (!elem_map.created() && elem_map.create(arr_bin_ptr->length_,
-                                      ObMemAttr("ArrayDistMap"))) {
+                                      ObMemAttr())) {
       OB_LOG(WARN, "failed to create cellid map", K(ret));
     } else {
       bool arr_contain_null = false;

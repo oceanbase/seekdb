@@ -310,7 +310,6 @@ struct ObGetListPartMapKey
   }
 };
 
-
 template<>
 struct ObGetListPartMapKey<ObListPartMapKey, ObListPartMapValue *>
 {
@@ -684,7 +683,6 @@ public:
                                   const ObIArray<ObObjectID> *part_ids,
                                   const ObTempExpr *se_gen_col_expr) const;
 
-
   void set_use_das(bool use_das) { access_meta_.use_dist_das_ = use_das; }
   bool use_das() const { return access_meta_.use_dist_das_; }
   void set_is_das_empty_part(bool das_empty_part) { access_meta_.das_empty_part_ = das_empty_part; }
@@ -817,7 +815,6 @@ private:
                                       common::ObIArray<common::ObTabletID> &tablet_ids,
                                       common::ObIArray<common::ObObjectID> &partition_ids,
                                       const common::ObIArray<common::ObObjectID> *part_ids = NULL) const;
-
 
   int calc_partition_ids_by_calc_node(ObExecContext &exec_ctx,
                                       ObDASTabletMapper &tablet_mapper,
@@ -1057,7 +1054,6 @@ private:
                               common::ObIAllocator &allocator,
                               common::ObIArray<common::ObNewRange*> &new_ranges,
                               bool &all_part) const;
-
 
   int get_list_value_node(const ObPartitionLevel part_level,
                          const ColumnIArray &partition_columns,

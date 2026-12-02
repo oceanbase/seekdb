@@ -100,7 +100,7 @@ void *ProtectedStackAllocator::__alloc(const uint64_t ctx_id,
   void *ptr = nullptr;
 
   const ssize_t ps = page_size();
-  ObMemAttr attr("CoStack", ctx_id);
+  ObMemAttr attr(ctx_id);
   // page at bottom will be used as guard-page
   char *buffer = (char *)ob_malloc(size, attr);
   if (OB_ISNULL(buffer)) {

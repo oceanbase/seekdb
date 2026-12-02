@@ -104,7 +104,6 @@ ObIDMap<T, ID_TYPE, TSI_HOLD_NUM>::ObIDMap() : num_(1),
                                                free_list_()
 {
   
-  memattr_.label_ = ObModIds::ID_MAP;
 }
 
 template<typename T, typename ID_TYPE, int64_t TSI_HOLD_NUM>

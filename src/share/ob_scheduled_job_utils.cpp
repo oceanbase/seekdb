@@ -35,7 +35,7 @@ int ObScheduledJobUtils::get_time_zone_offset(const ObSysVariableSchema &sys_var
   } else if (OB_ISNULL(sysvar_schema)) {
     ret = OB_ERR_UNEXPECTED;
   } else {
-    ObArenaAllocator calc_buf(ObModIds::OB_SQL_PARSER);
+    ObArenaAllocator calc_buf;
     char *buf = NULL;
     int32_t buf_len = sysvar_schema->get_value().length();
     if (OB_ISNULL(buf = static_cast<char*>(calc_buf.alloc(buf_len)))) {

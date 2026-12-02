@@ -422,7 +422,7 @@ int ObRoutineSqlService::gen_routine_param_dml(
 {
   int ret = OB_SUCCESS;
   ObString bin_extended_type_info;
-  ObArenaAllocator allocator(ObModIds::OB_SCHEMA_OB_SCHEMA_ARENA);
+  ObArenaAllocator allocator;
   if (ob_is_enum_or_set_type(routine_param.get_param_type().get_obj_type())) {
     char *extended_type_info_buf = NULL;
     int64_t pos = 0;

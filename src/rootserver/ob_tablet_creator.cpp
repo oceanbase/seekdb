@@ -112,7 +112,7 @@ int ObBatchCreateTabletHelper::init(
   int ret = OB_SUCCESS;
   const int64_t bucket_count = hash::cal_next_prime(100);
   if (OB_FAIL(batch_arg_.init_create_tablet(major_frozen_scn, need_check_tablet_cnt))) {
-  } else if (OB_FAIL(table_schemas_map_.create(bucket_count, "CreateTablet", "CreateTablet"))) {
+  } else if (OB_FAIL(table_schemas_map_.create(bucket_count))) {
   }
   return ret;
 }

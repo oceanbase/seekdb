@@ -52,7 +52,6 @@ public:
       COMMON_LOG(WARN, "init twice");
     } else {
 
-      alloc_.set_label("ObSmallHashSet");
       if (OB_FAIL(expand(capacity))) {
       } else {
         inited_ = true;

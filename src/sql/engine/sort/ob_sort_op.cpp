@@ -338,7 +338,7 @@ int ObSortOp::scan_all_then_sort()
   int ret = OB_SUCCESS;
   SMART_VAR(ObCompactStore, cache_store) {
     if (OB_FAIL(cache_store.init(2 * 1024 * 1024,
-        ObCtxIds::DEFAULT_CTX_ID, "SORT_CACHE_CTX", true/*enable dump*/, 0, true,
+        ObCtxIds::DEFAULT_CTX_ID, true/*enable dump*/, 0, true,
         MY_SPEC.compress_type_, &MY_SPEC.all_exprs_))) {
     } else if (OB_FAIL(cache_store.alloc_dir_id())) {
     }
@@ -385,7 +385,7 @@ int ObSortOp::scan_all_then_sort_batch()
   int ret = OB_SUCCESS;
   SMART_VAR(ObCompactStore, cache_store) {
     if (OB_FAIL(cache_store.init(16 * 1024,
-        ObCtxIds::DEFAULT_CTX_ID, "SORT_CACHE_CTX", true/*enable dump*/, 0, true,
+        ObCtxIds::DEFAULT_CTX_ID, true/*enable dump*/, 0, true,
         MY_SPEC.compress_type_, &MY_SPEC.all_exprs_))) {
     } else if (OB_FAIL(cache_store.alloc_dir_id())) {
     }

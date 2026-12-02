@@ -27,7 +27,7 @@ using namespace compaction;
 namespace storage
 {
 ObPhysicalCopyTask::ObCopyMacroBlockHelperReader::ObCopyMacroBlockHelperReader()
-  : allocator_("HelperMacReader"),
+  : allocator_(),
     helper_(nullptr),
     is_inited_(false)
 {
@@ -289,7 +289,7 @@ int ObPhysicalCopyTask::get_macro_block_reader_(
     LOG_WARN("copy ctx/helper/macro range info should not be NULL", K(ret), KP(copy_ctx_), KP(copy_macro_range_info_));
   } else {
     // Helper-driven macro block reader: copy a task-local helper via copy_for_task(), and own its lifecycle.
-    ObCopyMacroBlockHelperReader *tmp_reader = OB_NEW(ObCopyMacroBlockHelperReader, "HelperMacReader");
+    ObCopyMacroBlockHelperReader *tmp_reader = OB_NEW(ObCopyMacroBlockHelperReader);
     if (OB_ISNULL(tmp_reader)) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
       LOG_WARN("failed to alloc helper macro reader", K(ret));
@@ -300,7 +300,7 @@ int ObPhysicalCopyTask::get_macro_block_reader_(
       if (OB_FAIL(tmp_reader->init(copy_ctx_->helper_, copy_table_key_, *copy_macro_range_info_,
                                    backfill_tx_scn, data_version))) {
         LOG_WARN("failed to init helper macro reader", K(ret));
-        OB_DELETE(ObCopyMacroBlockHelperReader, "HelperMacReader", tmp_reader);
+        OB_DELETE(ObCopyMacroBlockHelperReader, tmp_reader);
         tmp_reader = nullptr;
       } else {
         reader = tmp_reader;
@@ -327,7 +327,7 @@ int ObPhysicalCopyTask::get_macro_block_writer_(
     ret = OB_ERR_UNEXPECTED;
     LOG_WARN("src sstable param is null", K(ret), KP(finish_task_));
   } else {
-    tmp_writer = OB_NEW(ObStandbyRestoreLocalMacroBlockWriter, "StandbyMacro");
+    tmp_writer = OB_NEW(ObStandbyRestoreLocalMacroBlockWriter);
 
     if (OB_ISNULL(tmp_writer)) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
@@ -352,7 +352,7 @@ void ObPhysicalCopyTask::free_macro_block_reader_(ObICopyMacroBlockReader *&read
 {
   if (OB_NOT_NULL(reader)) {
     ObCopyMacroBlockHelperReader *helper_reader = static_cast<ObCopyMacroBlockHelperReader *>(reader);
-    OB_DELETE(ObCopyMacroBlockHelperReader, "HelperMacReader", helper_reader);
+    OB_DELETE(ObCopyMacroBlockHelperReader, helper_reader);
     reader = nullptr;
   }
 }
@@ -362,7 +362,7 @@ void ObPhysicalCopyTask::free_macro_block_writer_(ObStandbyRestoreMacroBlockWrit
   if (OB_NOT_NULL(writer)) {
     ObStandbyRestoreLocalMacroBlockWriter *local_writer =
         static_cast<ObStandbyRestoreLocalMacroBlockWriter *>(writer);
-    OB_DELETE(ObStandbyRestoreLocalMacroBlockWriter, "StandbyMacro", local_writer);
+    OB_DELETE(ObStandbyRestoreLocalMacroBlockWriter, local_writer);
     writer = nullptr;
   }
 }

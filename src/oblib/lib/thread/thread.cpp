@@ -257,7 +257,7 @@ void* Thread::__th_start(void *arg)
       LOG_ERROR("null ptr", K(ret));
     } else if (OB_FAIL(ROOT_CONTEXT->CREATE_CONTEXT(*mem_context,
                        ContextParam().set_properties(RETURN_MALLOC_DEFAULT)
-                                     .set_label("ThreadRoot")))) {
+                                     ))) {
     } else {
       WITH_CONTEXT(*mem_context) {
 #if !defined(__APPLE__)

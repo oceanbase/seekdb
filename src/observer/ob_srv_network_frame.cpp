@@ -91,7 +91,7 @@ int ObSrvNetworkFrame::start()
     LOG_ERROR("invalid mysql_port_mode", KR(ret), K(port_mode));
   }
   obmysql::global_sql_nio_server =
-      OB_NEW(obmysql::ObSqlNioServer, "SqlNio",
+      OB_NEW(obmysql::ObSqlNioServer,
               obmysql::global_sm_conn_callback);
   if (OB_FAIL(ret)) {
   } else if (NULL == obmysql::global_sql_nio_server) {

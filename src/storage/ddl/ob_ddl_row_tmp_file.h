@@ -95,7 +95,7 @@ public:
     sync_chunk_data_(nullptr),
     spool_factory_(nullptr)
   {
-    row_file_arr_.set_attr(ObMemAttr("DDLRowFiles"));
+    row_file_arr_.set_attr(ObMemAttr());
   }
   ~ObDDLRowFileGenerator()
   {

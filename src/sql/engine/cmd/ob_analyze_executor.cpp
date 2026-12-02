@@ -74,7 +74,7 @@ int ObAnalyzeExecutor::execute(ObExecContext &ctx, ObAnalyzeStmt &stmt)
         if (OB_UNLIKELY(params.count() != 1)) {
           ret = OB_ERR_UNEXPECTED;
         } else {
-          ObArenaAllocator tmp_alloc("DeleteStats", OB_MALLOC_NORMAL_BLOCK_SIZE);
+          ObArenaAllocator tmp_alloc(OB_MALLOC_NORMAL_BLOCK_SIZE);
           params.at(0).allocator_ = &tmp_alloc;//use the temp allocator to free memory after delete stats.
           if (OB_FAIL(ObDbmsStatsLockUnlock::check_stat_locked(ctx, params.at(0)))) {
           } else if (OB_FAIL(ObDbmsStatsExecutor::delete_table_stats(ctx, params.at(0), cascade_columns))) {
@@ -94,7 +94,7 @@ int ObAnalyzeExecutor::execute(ObExecContext &ctx, ObAnalyzeStmt &stmt)
           int64_t i = 0;
           for (; OB_SUCC(ret) && i < params.count(); ++i) {
             ObTableStatParam &param = params.at(i);
-            ObArenaAllocator tmp_alloc("OptStatGather", OB_MALLOC_NORMAL_BLOCK_SIZE);
+            ObArenaAllocator tmp_alloc(OB_MALLOC_NORMAL_BLOCK_SIZE);
             param.allocator_ = &tmp_alloc;//use the temp allocator to free memory after gather stats.
             start_time = ObTimeUtility::current_time();
             ObOptStatGatherStat gather_stat(task_info);

@@ -367,7 +367,7 @@ void ObBaseIndexBlockDumper::clean_status()
 
 ////////////////////////////////////// Index Block Loader //////////////////////////////////////////
 ObIndexBlockLoader::ObIndexBlockLoader()
-    : macro_io_handle_(), micro_reader_helper_(), cur_micro_block_(), micro_iter_(), row_allocator_("IndexBlkLoader"),
+    : macro_io_handle_(), micro_reader_helper_(), cur_micro_block_(), micro_iter_(), row_allocator_(),
       micro_reader_(nullptr), index_block_info_(nullptr), macro_id_array_(nullptr), io_allocator_(nullptr), micro_buf_(nullptr),
       curr_block_row_idx_(-1), curr_block_row_cnt_(-1), cur_block_idx_(-1), prefetch_idx_(-1),
       data_version_(0), is_inited_(false)

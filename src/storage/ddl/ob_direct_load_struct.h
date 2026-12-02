@@ -242,7 +242,7 @@ public:
       data_format_version_(0),
       snapshot_version_(0),
       table_key_(),
-      arena_(ObMemAttr("DDL_Mrg_Par")),
+      arena_(ObMemAttr()),
       user_data_()
   { }
   bool is_valid() const

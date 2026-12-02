@@ -119,7 +119,7 @@ const static int HASH_CMP_UNKNOWN = 1;
   }
   int create(int param_num)
   {
-    ObMemAttr attr(common::ObModIds::OB_HASH_BUCKET);
+    ObMemAttr attr;
     return map_.create(param_num * 2, attr);
   }
   int set_refactored(const Row<T> &row);

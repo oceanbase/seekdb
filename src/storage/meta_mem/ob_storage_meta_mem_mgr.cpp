@@ -193,7 +193,7 @@ int ObStorageMetaMemMgr::server_module_new(
   int ret = OB_SUCCESS;
 
 
-  meta_mem_mgr = OB_NEW(ObStorageMetaMemMgr, ObMemAttr("MetaMemMgr"), block_file);
+  meta_mem_mgr = OB_NEW(ObStorageMetaMemMgr, block_file);
   if (OB_ISNULL(meta_mem_mgr)) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
   }
@@ -203,19 +203,19 @@ int ObStorageMetaMemMgr::server_module_new(
 int ObStorageMetaMemMgr::init()
 {
   int ret = OB_SUCCESS;
-  const lib::ObMemAttr map_attr("TabletMap");
+  const lib::ObMemAttr map_attr;
   const int64_t mem_limit = 4 * 1024 * 1024 * 1024LL;
   const int64_t bucket_num = cal_adaptive_bucket_num();
   const int64_t pin_set_bucket_num = common::hash::cal_next_prime(DEFAULT_BUCKET_NUM);
   if (OB_UNLIKELY(is_inited_)) {
     ret = OB_INIT_TWICE;
-  } else if (OB_FAIL(bucket_lock_.init(bucket_num, ObLatchIds::BLOCK_MANAGER_LOCK, "T3MBucket"))) {
+  } else if (OB_FAIL(bucket_lock_.init(bucket_num, ObLatchIds::BLOCK_MANAGER_LOCK))) {
   } else if (OB_FAIL(full_tablet_creator_.init())) {
   } else if (OB_FAIL(tablet_map_.init(bucket_num, map_attr, TOTAL_LIMIT, HOLD_LIMIT,
         common::OB_MALLOC_NORMAL_BLOCK_SIZE))) {
   } else if (OB_FAIL(external_tablet_cnt_map_.init(193))) {
   } else if (OB_FAIL(flying_tablet_map_.init())) {
-  } else if (OB_FAIL(meta_cache_io_allocator_.init(OB_MALLOC_MIDDLE_BLOCK_SIZE, "StorMetaCacheIO", mem_limit))) {
+  } else if (OB_FAIL(meta_cache_io_allocator_.init(OB_MALLOC_MIDDLE_BLOCK_SIZE, mem_limit))) {
   } else {
     init_pool_arr();
   }
@@ -243,7 +243,7 @@ int ObStorageMetaMemMgr::start()
   int ret = OB_SUCCESS;
   if (OB_UNLIKELY(!is_inited_)) {
     ret = OB_NOT_INIT;
-  } else if (OB_FAIL(gc_timer_.init("StorageMetaMem", ObMemAttr("StorageMetaMem")))) {
+  } else if (OB_FAIL(gc_timer_.init("StorageMetaMem", ObMemAttr()))) {
   } else if (OB_FAIL(gc_timer_.schedule(table_gc_task_, TABLE_GC_INTERVAL_US, true/*repeat*/))) {
   } else if (OB_FAIL(gc_timer_.schedule(tablet_gc_task_, TABLE_GC_INTERVAL_US, true/*repeat*/))) {
   } else {
@@ -329,7 +329,7 @@ int ObStorageMetaMemMgr::push_table_into_gc_queue(ObITable *table, const ObITabl
 {
   int ret = OB_SUCCESS;
   const int64_t size = sizeof(TableGCItem);
-  const ObMemAttr attr("TableGCItem");
+  const ObMemAttr attr;
   TableGCItem *item = nullptr;
   static const int64_t SLEEP_TS = 100_ms;
   static const int64_t MAX_RETRY_TIMES = 1000; // about 100s
@@ -346,7 +346,7 @@ int ObStorageMetaMemMgr::push_table_into_gc_queue(ObITable *table, const ObITabl
     LOG_ERROR("should not recycle sstable", K(ret), K(table_type), KPC(table));
   } else {
     do {
-      if (OB_ISNULL(item = (TableGCItem *)ob_malloc(size, attr))) {
+      if (OB_ISNULL(item = (TableGCItem *)ob_malloc(size))) {
         ret = OB_ALLOCATE_MEMORY_FAILED;
         LOG_ERROR("fail to allocate memory for TableGCItem", K(ret), K(size));
       } else {
@@ -516,16 +516,14 @@ int ObStorageMetaMemMgr::prepare_gc_memtable_set_(memtable::ObMemtableSet *&memt
 {
   int ret = OB_SUCCESS;
   if (OB_ISNULL(memtable_set)) {
-    const ObMemAttr attr("memtable_set");
+    const ObMemAttr attr;
     void *buf = nullptr;
     memtable::ObMemtableSet *tmp_memtable_set = nullptr;
-    if (OB_ISNULL(buf = ob_malloc(sizeof(memtable::ObMemtableSet), attr))) {
+    if (OB_ISNULL(buf = ob_malloc(sizeof(memtable::ObMemtableSet)))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else if (OB_ISNULL(tmp_memtable_set = new (buf) ObMemtableSet())) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else if (OB_FAIL(tmp_memtable_set->create(1024,
-                                                "MemtableSetBkt",
-                                                "MemtableSetNode"))) {
+    } else if (OB_FAIL(tmp_memtable_set->create(1024))) {
     } else {
       memtable_set = tmp_memtable_set;
     }
@@ -734,7 +732,7 @@ int ObStorageMetaMemMgr::get_min_end_scn_for_ls(
     SCN &min_end_scn_from_old)
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator allocator(common::ObMemAttr("GetMinScn"));
+  ObArenaAllocator allocator(ObMemAttr());
   ObTabletPointerHandle ptr_handle(tablet_map_);
   ObTabletHandle handle;
   min_end_scn_from_latest.set_max();
@@ -828,7 +826,7 @@ int ObStorageMetaMemMgr::scan_all_version_tablets(const ObTabletMapKey &key, con
 {
   int ret = OB_SUCCESS;
   ObTablet *cur_tablet = nullptr;
-  ObArenaAllocator allocator(common::ObMemAttr("ScanTablets"));
+  ObArenaAllocator allocator(ObMemAttr());
   ObTabletPointerHandle ptr_handle(tablet_map_);
   ObTabletHandle handle;
 
@@ -2111,7 +2109,7 @@ int ObStorageMetaMemMgr::try_wash_tablet(const std::type_info &type_info, void *
   } else if (is_large && OB_FAIL(acquire_tablet(ObTabletPoolType::TP_NORMAL, tablet_handle))) {
   } else {
     tablet_handle.set_wash_priority(WashTabletPriority::WTP_LOW);
-    ObArenaAllocator allocator(common::ObMemAttr("WashTablet"));
+    ObArenaAllocator allocator(ObMemAttr());
     CandidateTabletInfo info;
     time_guard.click("prepare");
     SpinWLockGuard guard(wash_lock_);
@@ -2147,7 +2145,7 @@ ObT3mTabletMapIterator::ObT3mTabletMapIterator(ObStorageMetaMemMgr &t3m)
     tablet_items_(),
     idx_(0)
 {
-  tablet_items_.set_attr(lib::ObMemAttr("TabletItems"));
+  tablet_items_.set_attr(ObMemAttr());
 }
 
 ObT3mTabletMapIterator::~ObT3mTabletMapIterator()
@@ -2164,7 +2162,7 @@ void ObT3mTabletMapIterator::reset()
 int ObT3mTabletMapIterator::fetch_tablet_item()
 {
   int ret = OB_SUCCESS;
-  ObMemAttr attr = ObMemAttr("TabletIterSE");
+  ObMemAttr attr = ObMemAttr();
   tablet_items_.set_attr(attr);
   FetchTabletItemOp fetch_op(tablet_map_, tablet_items_);
   if (OB_UNLIKELY(tablet_items_.count() > 0)) {

@@ -79,7 +79,7 @@ int ObAllVirtualMdsNodeStat::inner_get_next_row(common::ObNewRow *&row)
       MDS_LOG(WARN, "tablet_id must be specified", KR(ret), K(*this));
     } else {
       char *temp_buffer = nullptr;
-      if (OB_ISNULL(temp_buffer = (char *)server_malloc(BUFFER_SIZE, "VirMdsStat"))) {
+      if (OB_ISNULL(temp_buffer = (char *)server_malloc(BUFFER_SIZE))) {
         ret = OB_ALLOCATE_MEMORY_FAILED;
         MDS_LOG(WARN, "fail to alloc buffer", K(*this));
       } else {

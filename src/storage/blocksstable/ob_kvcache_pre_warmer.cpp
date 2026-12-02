@@ -212,7 +212,7 @@ int ObDataBlockCachePreWarmer::do_put_kvpair(
 
 ObIndexBlockCachePreWarmer::ObIndexBlockCachePreWarmer(const int64_t fixed_percentage)
   : ObDataBlockCachePreWarmer(fixed_percentage),
-    allocator_("IdxBlkPreWarmer", OB_MALLOC_MIDDLE_BLOCK_SIZE),
+    allocator_(OB_MALLOC_MIDDLE_BLOCK_SIZE),
     idx_transformer_(),
     key_(),
     value_()

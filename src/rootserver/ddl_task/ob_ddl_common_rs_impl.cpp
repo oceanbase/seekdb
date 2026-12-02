@@ -219,7 +219,6 @@ int ObDDLTaskUtil::construct_domain_index_arg(ObSchemaGetterGuard &schema_guard,
     create_index_arg.table_name_ = ObString(table_schema->get_table_name_str());
     create_index_arg.database_name_ = ObString(database_schema->get_database_name_str());
 
-
     if (ObDDLType::DDL_REBUILD_INDEX == task.get_task_type()) {
       // Only rebuild-index tasks reuse existing table ids. Offline domain-index
       // rebuild during table/column redefinition still goes through normal
@@ -499,7 +498,7 @@ int ObDDLTaskUtil::generate_build_replica_sql(const int64_t data_table_id,
       }
 
       if (OB_SUCC(ret)) {
-        ObArenaAllocator allocator("ObDDLTmp");
+        ObArenaAllocator allocator;
         ObString new_dest_database_name;
         ObString new_dest_table_name;
         ObString new_source_table_name;
@@ -848,10 +847,9 @@ int ObDDLTaskUtil::check_and_cancel_single_replica_dag(
     common::ObArray<common::ObTabletID> src_tablet_ids;
     common::ObArray<common::ObTabletID> dst_tablet_ids;
 
-
     if (OB_FAIL(ObDDLUtil::get_tablets(*GCTX.schema_service_, table_id, src_tablet_ids))) {
     } else if (OB_FAIL(ObDDLUtil::get_tablets(*GCTX.schema_service_, target_table_id, dst_tablet_ids))) {
-    } else if (OB_FAIL(check_dag_exit_tablets_map.create(CHECK_DAG_EXIT_BUCKET_NUM, lib::ObLabel("DDLChkDagMap")))) {
+    } else if (OB_FAIL(check_dag_exit_tablets_map.create(CHECK_DAG_EXIT_BUCKET_NUM))) {
     } else {
       for (int64_t i = 0; OB_SUCC(ret) && i < src_tablet_ids.count(); i++) {
         if (OB_FAIL(check_dag_exit_tablets_map.set_refactored(src_tablet_ids.at(i), dst_tablet_ids.at(i)))) {
@@ -864,7 +862,6 @@ int ObDDLTaskUtil::check_and_cancel_single_replica_dag(
     common::hash::ObHashMap<common::ObTabletID, common::ObTabletID> ::const_iterator iter =
       check_dag_exit_tablets_map.begin();
     ObArray<common::ObTabletID> dag_not_exist_tablets;
-
 
     for (; OB_SUCC(ret) && iter != check_dag_exit_tablets_map.end(); iter++) {
       const common::ObTabletID &src_tablet_id = iter->first;
@@ -931,7 +928,7 @@ int ObDDLTaskUtil::generate_partition_names(const common::ObIArray<ObString> &pa
 {
   int ret = OB_SUCCESS;
   const char quote = '`';
-  ObArenaAllocator tmp_allocator("ObDDLTmp");
+  ObArenaAllocator tmp_allocator;
   partition_names.reset();
   ObSqlString sql_partition_names;
   if (OB_UNLIKELY(partition_names_array.count() < 1)) {
@@ -967,7 +964,7 @@ int ObDDLTaskUtil::check_target_partition_is_running(const ObString &running_sql
 {
   int ret = OB_SUCCESS;
   const char quote = '`';
-  ObArenaAllocator tmp_allocator("ObDDLTmp");
+  ObArenaAllocator tmp_allocator;
   ObString escaped_partition_name;
   ObSqlString sql_partition_name;
   ObString tmp_name;
@@ -1038,7 +1035,7 @@ int ObDDLTaskUtil::check_table_empty(
     SMART_VAR(ObMySQLProxy::MySQLResult, res) {
       common::sqlclient::ObMySQLResult *result = nullptr;
       ObSqlString ddl_schema_hint_str;
-      ObArenaAllocator allocator("ObDDLTmp");
+      ObArenaAllocator allocator;
       ObString new_table_name;
       ObString new_database_name;
       if (OB_FAIL(ret)) {

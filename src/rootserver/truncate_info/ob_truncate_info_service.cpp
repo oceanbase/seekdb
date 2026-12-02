@@ -350,7 +350,7 @@ int ObTruncatePartKeyInfo::get_ref_column_id_array(
 ObTruncateInfoService::ObTruncateInfoService(
     const obcall::ObAlterTableArg &arg,
     const ObTableSchema &data_table_schema)
-    : allocator_("truncateInfoSer"),
+    : allocator_(),
       loop_allocator_(),
       arg_(arg),
       data_table_schema_(data_table_schema),
