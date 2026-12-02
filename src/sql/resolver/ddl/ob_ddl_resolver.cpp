@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX SQL_RESV
 #include "rust/config.h"
+#include "rust/sql_command.h"
 #include <inttypes.h>
 #include "ob_ddl_resolver.h"
 #include "data_plane/blocksstable/ob_index_block_util.h"
@@ -1318,14 +1319,46 @@ int ObDDLResolver::resolve_column_definition(ObColumnSchemaV2 &column,
     if (OB_FAIL(ObSQLUtils::check_enable_decimalint(session_info_, enable_decimalint_type))) {
     } else if (OB_FAIL(ObSQLUtils::check_enable_mysql_compatible_dates(session_info_, true,
                               enable_mysql_compatible_dates))) {
-    } else if (OB_FAIL(ObResolverUtils::resolve_data_type(*type_node,
-                                                   column.get_column_name_str(),
-                                                   data_type,
-                                                   false,
-                                                   session_info_->get_session_nls_params(),
-                                                   enable_decimalint_type,
-                                                   enable_mysql_compatible_dates,
-                                                   convert_real_to_decimal))) {
+    } else {
+      const auto bound = command::bind_decimal_column_type(*type_node, enable_decimalint_type, convert_real_to_decimal);
+      using Kind = command::DecimalColumnKind;
+      const ObString name = column.get_column_name_str();
+      ObCStringHelper identifier;
+      switch (bound.kind) {
+        case Kind::Other:
+          ret = ObResolverUtils::resolve_data_type(*type_node, name, data_type, false,
+              session_info_->get_session_nls_params(), enable_decimalint_type,
+              enable_mysql_compatible_dates, convert_real_to_decimal);
+          break;
+        case Kind::Signed:
+        case Kind::Unsigned:
+        case Kind::DecimalInt:
+          data_type.set_obj_type(bound.kind == Kind::DecimalInt ? ObDecimalIntType
+              : bound.kind == Kind::Unsigned ? ObUNumberType : ObNumberType);
+          data_type.set_precision(static_cast<int16_t>(bound.precision));
+          data_type.set_scale(static_cast<int16_t>(bound.scale));
+          data_type.set_zero_fill(bound.zerofill);
+          break;
+        case Kind::InvalidParameter:
+          ret = OB_INVALID_ARGUMENT;
+          _LOG_USER_MSG(USER_ERROR, OB_INVALID_ARGUMENT, "Type parameter '%.*s' is outside the unsigned integer range",
+              static_cast<int>(bound.parameter.size()), reinterpret_cast<const char *>(bound.parameter.data()));
+          break;
+        case Kind::PrecisionTooLarge:
+          ret = OB_ERR_TOO_BIG_PRECISION;
+          LOG_USER_ERROR(OB_ERR_TOO_BIG_PRECISION, static_cast<int>(std::min<uint64_t>(bound.precision, INT16_MAX)),
+              identifier.convert(name), OB_MAX_DECIMAL_PRECISION);
+          break;
+        case Kind::ScaleTooLarge:
+          ret = OB_ERR_TOO_BIG_SCALE;
+          LOG_USER_ERROR(OB_ERR_TOO_BIG_SCALE, static_cast<int>(std::min<uint64_t>(bound.scale, INT16_MAX)),
+              identifier.convert(name), OB_MAX_DECIMAL_SCALE);
+          break;
+        case Kind::ScaleExceedsPrecision:
+          ret = OB_ERR_M_BIGGER_THAN_D;
+          LOG_USER_ERROR(OB_ERR_M_BIGGER_THAN_D, identifier.convert(name));
+          break;
+      }
     }
 
     if (OB_SUCC(ret)) {

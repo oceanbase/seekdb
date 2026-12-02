@@ -8,3 +8,4 @@ publish = false
 cxx = "=1.0.202"
 config = { path = "../config" }
 sql-parser = { path = "../sql-parser" }
+sql-decimal = { path = "../sql-decimal" }

@@ -1,0 +1,14 @@
+CREATE TABLE decimal_definition (v DECIMAL(5,2));
+SELECT column_name, column_type, numeric_precision, numeric_scale, is_nullable FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'decimal_definition' ORDER BY ordinal_position;
+--error 1426
+CREATE TABLE bad_precision (v DECIMAL(66,31));
+--error 1425
+CREATE TABLE bad_scale (v DECIMAL(5,31));
+--error 1427
+CREATE TABLE bad_order (v DECIMAL(4,5));
+ALTER TABLE decimal_definition ADD COLUMN z DECIMAL(0,0) UNSIGNED;
+ALTER TABLE decimal_definition MODIFY v DECIMAL(7,3) NOT NULL;
+--error 1427
+ALTER TABLE decimal_definition MODIFY v DECIMAL(2,3);
+SELECT column_name, column_type, numeric_precision, numeric_scale, is_nullable FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'decimal_definition' ORDER BY ordinal_position;
+DROP TABLE decimal_definition;

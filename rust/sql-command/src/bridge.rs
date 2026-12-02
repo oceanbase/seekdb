@@ -142,6 +142,24 @@ use std::time::Duration;
 
 #[cxx::bridge(namespace = "oceanbase::sql::command")]
 mod ffi {
+    enum DecimalColumnKind {
+        Other,
+        Signed,
+        Unsigned,
+        DecimalInt,
+        InvalidParameter,
+        PrecisionTooLarge,
+        ScaleTooLarge,
+        ScaleExceedsPrecision,
+    }
+    struct DecimalColumnResult {
+        kind: DecimalColumnKind,
+        precision: u64,
+        scale: u64,
+        zerofill: bool,
+        parameter: Vec<u8>,
+    }
+
     enum TaskWaitMode {
         Observe,
         SchemaChange,
@@ -2452,6 +2470,12 @@ mod ffi {
             self: &TableAlterationBinding,
             ctx: Pin<&mut AlterTableExecutionAdapter>,
         ) -> i32;
+
+        fn bind_decimal_column_type(
+            node: &Node,
+            enable_decimal_int: bool,
+            convert_real_to_decimal: bool,
+        ) -> DecimalColumnResult;
 
         type TableCreationBinding;
         fn bind_table_creation(
@@ -6228,6 +6252,51 @@ impl CreateTableService for CreateTableServiceWire<'_> {
 }
 
 struct TableCreationBinding(Result<Option<TableCreation>, TableCreationBindError<i32>>);
+
+fn bind_decimal_column_type(
+    node: &Node,
+    enable_decimal_int: bool,
+    convert_real_to_decimal: bool,
+) -> ffi::DecimalColumnResult {
+    use crate::column_definition::{ColumnTypeError, DecimalColumnType, DecimalStorage};
+    use ffi::DecimalColumnKind as Kind;
+    use sql_decimal::DeclarationError;
+
+    let mut result = ffi::DecimalColumnResult {
+        kind: Kind::Other,
+        precision: 0,
+        scale: 0,
+        zerofill: false,
+        parameter: Vec::new(),
+    };
+    match DecimalColumnType::bind(node, enable_decimal_int, convert_real_to_decimal) {
+        Ok(None) => {}
+        Ok(Some(column)) => {
+            result.kind = match column.storage {
+                DecimalStorage::Signed => Kind::Signed,
+                DecimalStorage::Unsigned => Kind::Unsigned,
+                DecimalStorage::DecimalInt => Kind::DecimalInt,
+            };
+            result.precision = u64::from(column.ty.precision());
+            result.scale = u64::from(column.ty.scale());
+            result.zerofill = column.zerofill;
+        }
+        Err(ColumnTypeError::InvalidParameter(text)) => {
+            result.kind = Kind::InvalidParameter;
+            result.parameter = text.to_vec();
+        }
+        Err(ColumnTypeError::InvalidDeclaration(error, precision, scale)) => {
+            result.kind = match error {
+                DeclarationError::PrecisionTooLarge => Kind::PrecisionTooLarge,
+                DeclarationError::ScaleTooLarge => Kind::ScaleTooLarge,
+                DeclarationError::ScaleExceedsPrecision => Kind::ScaleExceedsPrecision,
+            };
+            result.precision = precision;
+            result.scale = scale;
+        }
+    }
+    result
+}
 
 fn bind_table_creation(
     statement: &Node,
