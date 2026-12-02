@@ -49,6 +49,7 @@ mod ffi {
         Subquery,
         Window,
         DateUnit,
+        HexLiteral,
     }
 
     enum BindStatus {
@@ -230,6 +231,7 @@ mod ffi {
         LongText,
         Bit,
         Json,
+        HexString,
     }
 
     struct CatalogColumn {
@@ -855,6 +857,7 @@ fn column_type(fact: ffi::TypeFacts) -> ColumnType {
             ffi::CatalogScalar::LongText => ScalarType::LongText,
             ffi::CatalogScalar::Bit => ScalarType::Bit,
             ffi::CatalogScalar::Json => ScalarType::Json,
+            ffi::CatalogScalar::HexString => ScalarType::HexString,
             _ => unreachable!("catalog reader emits a supported scalar type"),
         },
         nullable: fact.nullable,
@@ -1832,10 +1835,10 @@ impl EncodedExpressions {
                 (ExpressionKind::DateUnit, offset, length, 0, 0)
             }
             Expression::Literal(literal) => {
-                let kind = if literal.ty.scalar == crate::types::ScalarType::Varchar {
-                    ExpressionKind::TextLiteral
-                } else {
-                    ExpressionKind::DecimalLiteral
+                let kind = match literal.ty.scalar {
+                    crate::types::ScalarType::Varchar => ExpressionKind::TextLiteral,
+                    crate::types::ScalarType::HexString => ExpressionKind::HexLiteral,
+                    _ => ExpressionKind::DecimalLiteral,
                 };
                 let offset = self.literal_bytes.len();
                 let length = literal.bytes.len() as u64;

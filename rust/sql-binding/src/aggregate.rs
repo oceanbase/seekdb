@@ -220,7 +220,7 @@ fn numeric_result(mut ty: ColumnType, average: bool, div_precision_increment: i1
             }
             return ty;
         }
-        Character | Varchar | TinyText | Text | MediumText | LongText | Json => {
+        Character | Varchar | TinyText | Text | MediumText | LongText | Json | HexString => {
             ty.scalar = Float64;
             ty.scale = if ty.scale >= 0 {
                 ty.scale.saturating_add(increment)

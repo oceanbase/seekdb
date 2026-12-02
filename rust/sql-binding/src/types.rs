@@ -17,6 +17,8 @@ use sql_types::{
     IntegerWidth::{Bits8, Bits16, Bits24, Bits32, Bits64},
 };
 
+pub(crate) const BINARY_COLLATION: u16 = 63;
+
 #[derive(Clone, Copy, PartialEq)]
 pub struct ColumnType {
     pub scalar: ScalarType,
@@ -54,6 +56,7 @@ pub enum ScalarType {
     LongText,
     Bit,
     Json,
+    HexString,
 }
 
 impl ScalarType {

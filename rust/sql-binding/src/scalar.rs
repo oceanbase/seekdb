@@ -22,7 +22,7 @@ use crate::grouping::bind_column_reference;
 use crate::namespace::{bind_column, bind_outer_column, bind_subquery, Namespace};
 use crate::predicate::PredicateInput;
 use crate::tail::{output_column, OutputReference};
-use crate::types::{ColumnType, ScalarType};
+use crate::types::{ColumnType, ScalarType, BINARY_COLLATION};
 use crate::window::WindowInput;
 use crate::{
     integral_literal_precision, ordinary_column_path, Arithmetic, ArithmeticOperator, BindError, BitwiseOperator,
@@ -30,7 +30,6 @@ use crate::{
     QueryContext,
 };
 
-const BINARY_COLLATION: u16 = 63;
 const UTF8MB4_BIN_COLLATION: u16 = 46;
 pub(crate) const MAX_EXPRESSION_DEPTH: usize = 64;
 
@@ -114,6 +113,21 @@ impl<'sql> OperandInput<'sql> {
             }
             if literal.kind == LiteralKind::String && literal.charset.is_empty() {
                 return text_literal(literal.text, context).map(Self::Constant);
+            }
+            if literal.kind == LiteralKind::Binary && literal.charset.is_empty() {
+                let bytes = sql_parser::decode_binary_literal(literal.text, literal.binary_notation);
+                return Some(Self::Constant(Expression::Literal(Box::new(crate::BoundLiteral {
+                    ty: ColumnType {
+                        scalar: ScalarType::HexString,
+                        nullable: false,
+                        precision: -1,
+                        scale: 0,
+                        length: i32::try_from(bytes.len()).ok()?,
+                        length_in_characters: false,
+                        collation: BINARY_COLLATION,
+                    },
+                    bytes,
+                }))));
             }
             return numeric_literal(
                 literal.kind,
@@ -580,7 +594,10 @@ fn inferred_string_cast_length(
     }
     let ty = value.scalar_type()?;
     let literal_length = match value {
-        Expression::Literal(literal) if ty.scalar == Varchar => {
+        Expression::Literal(literal) if ty.scalar == HexString && literal.bytes.is_empty() => {
+            return Some((-1, false));
+        }
+        Expression::Literal(literal) if matches!(ty.scalar, Varchar | HexString) => {
             let bytes = &literal.bytes;
             let size = if collation == BINARY_COLLATION {
                 bytes.len()
@@ -619,7 +636,7 @@ fn inferred_string_cast_length(
         Date | MysqlDate => 10,
         Year => 4,
         Bit => (i32::from(if ty.scale > 0 { ty.scale } else { 64 }) + 7) / 8,
-        Varchar | Character | TinyText | Text | MediumText | LongText | Json => {
+        Varchar | Character | TinyText | Text | MediumText | LongText | Json | HexString => {
             return Some((ty.length, ty.length_in_characters));
         }
         Untyped => return None,
@@ -643,7 +660,7 @@ fn integer_cast_metadata(value: &Expression) -> Option<(i16, bool)> {
                 i32::from(ty.precision.max(default))
             }
         }
-        ScalarType::Character | ScalarType::Varchar => ty.length,
+        ScalarType::Character | ScalarType::Varchar | ScalarType::HexString => ty.length,
         ScalarType::Decimal | ScalarType::UnsignedDecimal | ScalarType::CompactDecimal
             if ty.precision > 0 && ty.scale >= 0 =>
         {

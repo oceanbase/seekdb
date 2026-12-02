@@ -30,6 +30,8 @@
 #include "sql/rewrite/ob_transform_utils.h"
 #include "sql/resolver/cmd/ob_load_data_stmt.h"
 #include "sql/resolver/expr/numeric_literal.h"
+#include "sql/resolver/expr/literal_decode_options.h"
+#include "sql/plan_cache/literal_token.h"
 #include "sql/engine/expr/ob_json_param_type.h"
 
 #include "sql/executor/ob_memory_tracker.h"
@@ -828,6 +830,7 @@ std::optional<binding::CatalogScalar> catalog_scalar(ObObjType type)
     case ObMySQLDateTimeType: return Scalar::MysqlDateTime;
     case ObCharType: return Scalar::Character;
     case ObVarcharType: return Scalar::Varchar;
+    case ObHexStringType: return Scalar::HexString;
     case ObTinyTextType: return Scalar::TinyText;
     case ObTextType: return Scalar::Text;
     case ObMediumTextType: return Scalar::MediumText;
@@ -1521,6 +1524,7 @@ int BoundExpressions::lower(const binding::ExpressionBinding &value, ObRawExpr *
       OZ(lower_bound_constant(value, params, expr));
       break;
     case Kind::TextLiteral:
+    case Kind::HexLiteral:
     case Kind::DecimalLiteral: {
       CK(value.relation <= bound.literal_bytes.size(),
          value.integer <= bound.literal_bytes.size() - value.relation,
@@ -2369,10 +2373,16 @@ int lower_bound_literal(binding::ExpressionKind kind, const ObString &text, ObRe
 {
   int ret = OB_SUCCESS;
   const bool is_text = kind == binding::ExpressionKind::TextLiteral;
+  const bool is_hex = kind == binding::ExpressionKind::HexLiteral;
   ObObjParam value;
   ObString literal_prefix;
   auto &allocator = params.expr_factory_->get_allocator();
-  if (is_text) {
+  if (is_hex) {
+    ObString owned;
+    OZ(ob_write_string(allocator, text, owned));
+    const LiteralToken literal{peg::LiteralKind::Binary, 0, owned, {}, false, 0};
+    OZ(ObResolverUtils::resolve_literal(literal, LiteralDecodeOptions{}, allocator, value, literal_prefix));
+  } else if (is_text) {
     ObCollationType collation = CS_TYPE_INVALID;
     ObString owned;
     value.set_result_flag(NOT_NULL_FLAG);
@@ -2395,7 +2405,7 @@ int lower_bound_literal(binding::ExpressionKind kind, const ObString &text, ObRe
   }
 
   ObConstRawExpr *expr = nullptr;
-  OZ(params.expr_factory_->create_raw_expr(is_text ? T_VARCHAR : T_NUMBER, expr));
+  OZ(params.expr_factory_->create_raw_expr(is_hex ? T_HEX_STRING : is_text ? T_VARCHAR : T_NUMBER, expr));
   CK(OB_NOT_NULL(expr));
   if (OB_SUCC(ret)) {
     expr->set_value(value);

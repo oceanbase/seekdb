@@ -527,5 +527,11 @@ fn comparable_expressions(left: &Expression, right: &Expression) -> bool {
     let (Some(left), Some(right)) = (left.scalar_type(), right.scalar_type()) else {
         return true;
     };
-    same_comparison_type(left, right) || (left.scalar.is_numeric() && right.scalar.is_numeric())
+    same_comparison_type(left, right)
+        || (left.scalar.is_numeric() && right.scalar.is_numeric())
+        || (left.collation == crate::types::BINARY_COLLATION && right.collation == crate::types::BINARY_COLLATION && matches!(
+            (left.scalar, right.scalar),
+            (ScalarType::HexString, ScalarType::Varchar | ScalarType::Character)
+                | (ScalarType::Varchar | ScalarType::Character, ScalarType::HexString)
+        ))
 }
