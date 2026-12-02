@@ -1594,8 +1594,11 @@ int ObPLExecState::execute()
   constexpr size_t STEP_BUDGET = 10000;
   const auto step = [&] {
     const auto *zone = ctx.exec_ctx_->get_my_session()->get_timezone_info();
-    return zone == nullptr ? runtime::step(executor, frame, STEP_BUDGET)
-                           : runtime::step_with_time_zone(executor, frame, STEP_BUDGET, *zone);
+    const auto *plan = ctx.exec_ctx_->get_physical_plan_ctx();
+    const int64_t statement_timestamp = plan == nullptr ? 0 : plan->get_cur_time().get_datetime();
+    return zone == nullptr
+        ? runtime::step(executor, frame, STEP_BUDGET, statement_timestamp)
+        : runtime::step_with_time_zone(executor, frame, STEP_BUDGET, statement_timestamp, *zone);
   };
   ret = ObSPIService::spi_check_early_exit(&ctx);
   auto result = ret == OB_SUCCESS ? step()
@@ -1865,6 +1868,9 @@ int ObPLExecState::execute()
         break;
       case Kind::InvalidTemporal:
         ret = OB_INVALID_DATE_VALUE;
+        break;
+      case Kind::UnexpectedTimeZoneTransition:
+        ret = OB_ERR_UNEXPECTED_TZ_TRANSITION;
         break;
       case Kind::Overflow: {
         ret = OB_OPERATE_OVERFLOW;

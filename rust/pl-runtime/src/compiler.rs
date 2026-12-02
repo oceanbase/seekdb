@@ -2195,7 +2195,8 @@ impl<'a> Binder<'a> {
     ) -> Result<NodeId, CompileError> {
         let expected = match self.input_type(input)? {
             Some(SqlType::Temporal(source)) if target.converts_from_without_context(source)
-                || target.converts_using_time_zone(source) => source,
+                || target.converts_using_time_zone(source)
+                || target.converts_using_statement_date(source) => source,
             _ => target,
         };
         self.bind_input(input, Some(SqlType::Temporal(expected)))

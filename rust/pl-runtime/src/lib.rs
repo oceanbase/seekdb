@@ -369,11 +369,11 @@ enum Progress {
 }
 
 impl Frame {
-    fn run_one(&mut self, zone: Option<&dyn sql_scalar::TimestampTimeZone>) -> Result<Progress, Fault> {
+    fn run_one(&mut self, context: sql_scalar::TemporalContext<'_>) -> Result<Progress, Fault> {
         let Some(statement) = self.program.instructions.get(self.next) else {
             return Ok(Progress::Return { returned: Return::FellThrough, consume_warning: false });
         };
-        let eval = |expression| self.program.expressions.evaluate_with_time_zone(expression, &self.locals, zone);
+        let eval = |expression| self.program.expressions.evaluate_with_context(expression, &self.locals, context);
         let mut next = self.next + 1;
         match statement {
             Instruction::Assign { slot, expression } => {
@@ -644,18 +644,18 @@ impl Runtime {
     }
 
     pub fn step(&mut self, id: FrameId, budget: usize) -> Result<Event, ProtocolError> {
-        self.step_with_time_zone(id, budget, None)
+        self.step_with_context(id, budget, sql_scalar::TemporalContext::default())
     }
 
-    pub fn step_with_time_zone(
-        &mut self, id: FrameId, budget: usize, zone: Option<&dyn sql_scalar::TimestampTimeZone>,
+    pub fn step_with_context(
+        &mut self, id: FrameId, budget: usize, context: sql_scalar::TemporalContext<'_>,
     ) -> Result<Event, ProtocolError> {
         let frame = self.current(id)?;
         if frame.pending.is_some() {
             return Err(ProtocolError::WrongReply);
         }
         for _ in 0..budget {
-            match frame.run_one(zone) {
+            match frame.run_one(context) {
                 Ok(Progress::Running) => {}
                 Ok(Progress::ClearDiagnostics) => return Ok(Event::ClearDiagnostics),
                 Ok(Progress::WarningConsumed) => return Ok(Event::WarningConsumed),

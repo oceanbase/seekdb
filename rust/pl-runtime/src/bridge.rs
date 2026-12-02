@@ -350,6 +350,7 @@ mod ffi {
         CursorNotOpen,
         DivisionByZero,
         InvalidTemporal,
+        UnexpectedTimeZoneTransition,
         SqlError,
         CaseNotFound,
         SignalError,
@@ -470,8 +471,10 @@ mod ffi {
             row_start: usize,
             row_fields: Vec<Scalar>,
         ) -> u64;
-        fn step(runtime: &mut Runtime, frame: u64, budget: usize) -> StepResult;
-        fn step_with_time_zone(runtime: &mut Runtime, frame: u64, budget: usize, zone: &ObTimeZoneInfo) -> StepResult;
+        fn step(runtime: &mut Runtime, frame: u64, budget: usize, statement_timestamp: i64) -> StepResult;
+        fn step_with_time_zone(
+            runtime: &mut Runtime, frame: u64, budget: usize, statement_timestamp: i64, zone: &ObTimeZoneInfo,
+        ) -> StepResult;
         fn capture_handler_warning_count(runtime: &mut Runtime, frame: u64, count: u32) -> StackedDiagnostics;
         fn stacked_diagnostics(runtime: &Runtime, frame: u64, ordinal: u64) -> StackedDiagnostics;
         fn resume(
@@ -1523,6 +1526,9 @@ impl From<Event> for ffi::StepResult {
             Event::Complete(Err(Fault::Scalar(sql_scalar::Error::InvalidTemporal))) => {
                 Self::new(Kind::InvalidTemporal)
             }
+            Event::Complete(Err(Fault::Scalar(sql_scalar::Error::UnexpectedTimeZoneTransition))) => {
+                Self::new(Kind::UnexpectedTimeZoneTransition)
+            }
             Event::Complete(Err(Fault::Scalar(sql_scalar::Error::StringTooLong))) => {
                 Self::new(Kind::StringTooLong)
             }
@@ -1572,9 +1578,11 @@ impl From<Event> for ffi::StepResult {
     }
 }
 
-fn step(runtime: &mut Runtime, frame: u64, budget: usize) -> ffi::StepResult {
-    runtime
-        .step(FrameId(frame), budget)
+fn step(runtime: &mut Runtime, frame: u64, budget: usize, statement_timestamp: i64) -> ffi::StepResult {
+    runtime.step_with_context(
+        FrameId(frame), budget,
+        sql_scalar::TemporalContext { time_zone: None, statement_timestamp: Some(statement_timestamp) },
+    )
         .map_or_else(|_| ffi::StepResult::new(ffi::StepKind::Invalid), Into::into)
 }
 
@@ -1600,9 +1608,12 @@ impl sql_scalar::TimestampTimeZone for ffi::ObTimeZoneInfo {
 }
 
 fn step_with_time_zone(
-    runtime: &mut Runtime, frame: u64, budget: usize, zone: &ffi::ObTimeZoneInfo,
+    runtime: &mut Runtime, frame: u64, budget: usize, statement_timestamp: i64, zone: &ffi::ObTimeZoneInfo,
 ) -> ffi::StepResult {
-    runtime.step_with_time_zone(FrameId(frame), budget, Some(zone))
+    runtime.step_with_context(
+        FrameId(frame), budget,
+        sql_scalar::TemporalContext { time_zone: Some(zone), statement_timestamp: Some(statement_timestamp) },
+    )
         .map_or_else(|_| ffi::StepResult::new(ffi::StepKind::Invalid), Into::into)
 }
 

@@ -348,6 +348,11 @@ pub(crate) fn scalar_condition(error: sql_scalar::Error) -> Option<Condition> {
         }
         Error::DivisionByZero => (1365, *b"22012", Box::from(&b"Divided by zero"[..])),
         Error::InvalidTemporal => (1292, *b"22007", Box::from(&b"Incorrect value"[..])),
+        Error::UnexpectedTimeZoneTransition => (
+            5297,
+            *b"HY000",
+            Box::from(&b"unexpected time zone info transition"[..]),
+        ),
         Error::StringTooLong => (4019, *b"HY000", Box::from(&b"Size overflow"[..])),
         Error::ValueTooLong => (1406, *b"22001", Box::from(&b"Data too long for column"[..])),
         Error::DataTruncated => (1265, *b"01000", Box::from(&b"Data truncated for argument"[..])),
