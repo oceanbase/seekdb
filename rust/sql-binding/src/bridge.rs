@@ -272,7 +272,7 @@ mod ffi {
         filter_diagnostic: Diagnostic,
         tail_diagnostic: Diagnostic,
         assignments: Vec<AssignmentBinding>,
-        into_variables: Vec<IntoVariable>,
+        output_target: Vec<OutputTargetBinding>,
         operations: Vec<OperationBinding>,
         operands: Vec<ExpressionBinding>,
         literal_bytes: Vec<u8>,
@@ -299,6 +299,35 @@ mod ffi {
 
     struct IntoVariable {
         name: Vec<u8>,
+    }
+
+    struct OutputTargetBinding {
+        variables: Vec<IntoVariable>,
+        file: Vec<FileOutputBinding>,
+    }
+
+    struct FileOutputBinding {
+        dumpfile: bool,
+        has_charset: bool,
+        charset: Vec<u8>,
+        fields: Vec<FileFieldBinding>,
+        optionally_enclosed: bool,
+        invalid_delimiter: bool,
+    }
+
+    enum FileFieldKind {
+        Name,
+        FieldTerminated,
+        Enclosed,
+        Escaped,
+        LineTerminated,
+    }
+
+    struct FileFieldBinding {
+        kind: FileFieldKind,
+        parameter: i64,
+        bytes: Vec<u8>,
+        binary: bool,
     }
 
     enum InsertSourceKind {
@@ -428,7 +457,7 @@ mod ffi {
         lowercase_table_names: bool,
         safe_updates: bool,
         allow_union_values: bool,
-        allow_into_variables: bool,
+        allow_into: bool,
         connection_collation: u16,
         utf8_connection: bool,
         order_parameter: OrderParameterMode,
@@ -743,7 +772,7 @@ unsafe fn bind_statement(
             lowercase_table_names: modes.lowercase_table_names,
             allow_union_values: modes.allow_union_values,
             allow_inserted_values: false,
-            allow_into_variables: modes.allow_into_variables,
+            allow_into: modes.allow_into,
             values_target: &values_target,
             connection_collation: modes.connection_collation,
             utf8_connection: modes.utf8_connection,
@@ -781,7 +810,7 @@ fn empty_binding() -> ffi::StatementBinding {
         filter_diagnostic: empty_diagnostic(BindStatus::Unsupported),
         tail_diagnostic: empty_diagnostic(BindStatus::Unsupported),
         assignments: Vec::new(),
-        into_variables: Vec::new(),
+        output_target: Vec::new(),
         operations: Vec::new(),
         operands: Vec::new(),
         literal_bytes: Vec::new(),
@@ -816,6 +845,38 @@ fn encode_derived(query: crate::BoundQuery<'_>, aliases: Vec<&[u8]>) -> ffi::Der
     }
 }
 
+fn encode_output_target(target: crate::OutputTarget) -> ffi::OutputTargetBinding {
+    use crate::{FileFieldKind, OutputTarget};
+    match target {
+        OutputTarget::Variables(names) => ffi::OutputTargetBinding {
+            variables: names.into_iter().map(|name| ffi::IntoVariable { name }).collect(),
+            file: Vec::new(),
+        },
+        OutputTarget::File(file) => ffi::OutputTargetBinding {
+            variables: Vec::new(),
+            file: vec![ffi::FileOutputBinding {
+                dumpfile: file.dumpfile,
+                has_charset: file.charset.is_some(),
+                charset: file.charset.unwrap_or_default(),
+                fields: file.fields.into_iter().map(|field| ffi::FileFieldBinding {
+                    kind: match field.kind {
+                        FileFieldKind::Name => ffi::FileFieldKind::Name,
+                        FileFieldKind::FieldTerminated => ffi::FileFieldKind::FieldTerminated,
+                        FileFieldKind::Enclosed => ffi::FileFieldKind::Enclosed,
+                        FileFieldKind::Escaped => ffi::FileFieldKind::Escaped,
+                        FileFieldKind::LineTerminated => ffi::FileFieldKind::LineTerminated,
+                    },
+                    parameter: field.parameter.map_or(-1, |index| index as i64),
+                    bytes: field.bytes,
+                    binary: field.binary,
+                }).collect(),
+                optionally_enclosed: file.optionally_enclosed,
+                invalid_delimiter: file.invalid_delimiter,
+            }],
+        },
+    }
+}
+
 fn encode_statement(statement: BoundStatement<'_, i32>) -> ffi::StatementBinding {
     encode_with_insert_update(statement, None)
 }
@@ -840,8 +901,7 @@ fn encode_with_insert_update(
     let mut values = Vec::new();
     let (relations, projection, filter) = match statement {
         BoundStatement::Query(query) => {
-            result.into_variables = query.into_variables.into_iter()
-                .map(|name| ffi::IntoVariable { name }).collect();
+            result.output_target.extend(query.output_target.map(encode_output_target));
             if let Some(set) = query.set {
                 result.set_operator = set.operator;
                 match set.input {

@@ -14,6 +14,7 @@
 
 #define USING_LOG_PREFIX SQL_RESV
 #include "sql/resolver/dml/ob_select_resolver.h"
+#include "sql/resolver/dml/sql_binding_adapter.h"
 #include "sql/resolver/parameterization_result.h"
 #include "sql/resolver/cmd/ob_load_data_stmt.h"
 #include "sql/engine/cmd/ob_load_data_parser.h"
@@ -27,6 +28,33 @@ namespace oceanbase::sql {
 using namespace common;
 
 namespace {
+int set_output_literal(ObIAllocator &allocator, const ObString &text,
+                       ObCollationType collation, ObObj &value)
+{
+  int ret = OB_SUCCESS;
+  ObString owned;
+  OZ(ob_write_string(allocator, text, owned));
+  OX(value.set_varchar(owned));
+  OX(value.set_collation_type(collation));
+  return ret;
+}
+
+int set_output_charset(const ObString &charset, ObSelectIntoItem &item)
+{
+  int ret = OB_SUCCESS;
+  const auto charset_type = ObCharset::charset_type(charset.trim());
+  if (charset_type == CHARSET_INVALID) {
+    ret = OB_ERR_UNKNOWN_CHARSET;
+    LOG_USER_ERROR(OB_ERR_UNKNOWN_CHARSET, charset.length(), charset.ptr());
+  } else if (charset_type == CHARSET_UTF16) {
+    ret = OB_NOT_SUPPORTED;
+    LOG_USER_ERROR(OB_NOT_SUPPORTED, "upload data using utf16");
+  } else {
+    item.cs_type_ = ObCharset::get_default_collation(charset_type);
+  }
+  return ret;
+}
+
 int resolve_output_size(const peg::Node &node, int64_t &size)
 {
   int ret = OB_SUCCESS;
@@ -62,17 +90,13 @@ int ObSelectResolver::resolve_output_literal(const peg::Node &node, ObObj &value
     value.set_unknown(binding->parameter_index);
   } else {
     const auto literal = peg::expression_literal(node);
-    ObString owned;
     if (literal.binary_notation != peg::BinaryNotation::None) {
       const auto bytes = peg::decode_binary_literal(literal.text, literal.binary_notation);
-      OZ(ob_write_string(*allocator_,
-          ObString(bytes.size(), reinterpret_cast<const char *>(bytes.data())), owned));
-      value.set_varchar(owned);
-      value.set_collation_type(CS_TYPE_BINARY);
+      OZ(set_output_literal(*allocator_,
+          ObString(bytes.size(), reinterpret_cast<const char *>(bytes.data())), CS_TYPE_BINARY, value));
     } else {
-      OZ(ob_write_string(*allocator_, syntax_text(literal.text), owned));
-      value.set_varchar(owned);
-      value.set_collation_type(params_.session_info_->get_local_collation_connection());
+      OZ(set_output_literal(*allocator_, syntax_text(literal.text),
+          params_.session_info_->get_local_collation_connection(), value));
     }
   }
   return ret;
@@ -134,6 +158,52 @@ int ObSelectResolver::resolve_output_file_options(rust::Slice<const peg::Node> o
   return ret;
 }
 
+int ObSelectResolver::lower_bound_file_output(const binding::FileOutputBinding &output,
+                                              ObSelectIntoItem &item)
+{
+  using Kind = binding::FileFieldKind;
+  int ret = OB_SUCCESS;
+  item.into_type_ = output.dumpfile ? T_INTO_DUMPFILE : T_INTO_OUTFILE;
+  item.is_optional_ = output.optionally_enclosed;
+  const auto collation = params_.session_info_->get_local_collation_connection();
+  for (const auto &field : output.fields) {
+    if (OB_FAIL(ret)) { break; }
+    ObObj value;
+    if (field.parameter >= 0) {
+      value.set_unknown(field.parameter);
+    } else {
+      const auto bytes = rust::Slice<const uint8_t>(field.bytes.data(), field.bytes.size());
+      OZ(set_output_literal(*allocator_, syntax_text(bytes), field.binary ? CS_TYPE_BINARY : collation, value));
+    }
+    switch (field.kind) {
+      case Kind::Name: {
+        OX(item.outfile_name_ = value);
+        if (output.has_charset) {
+          const auto bytes = rust::Slice<const uint8_t>(output.charset.data(), output.charset.size());
+          OZ(set_output_charset(syntax_text(bytes), item));
+        }
+        break;
+      }
+      case Kind::FieldTerminated:
+        OX(item.field_str_ = value);
+        break;
+      case Kind::LineTerminated:
+        OX(item.line_str_ = value);
+        break;
+      case Kind::Enclosed:
+      case Kind::Escaped:
+        value.meta_.set_char();
+        value.set_collation_type(collation);
+        OX((field.kind == Kind::Enclosed ? item.closed_cht_ : item.escaped_cht_) = value);
+        break;
+    }
+  }
+  if (OB_SUCC(ret) && output.invalid_delimiter) {
+    ret = OB_WRONG_FIELD_TERMINATORS;
+  }
+  return ret;
+}
+
 int ObSelectResolver::resolve_file_output(const peg::FileOutputDefinition &output,
                                           ObSelectIntoItem &into_item)
 {
@@ -146,17 +216,7 @@ int ObSelectResolver::resolve_file_output(const peg::FileOutputDefinition &outpu
     OZ(resolve_output_format(output.external_format, into_item));
   } else if (OB_SUCC(ret)) {
     if (output.has_charset) {
-      ObCharsetType charset_type = CHARSET_INVALID;
-      const ObString charset(syntax_text(output.charset));
-      if (CHARSET_INVALID == (charset_type = ObCharset::charset_type(charset.trim()))) {
-        ret = OB_ERR_UNKNOWN_CHARSET;
-        LOG_USER_ERROR(OB_ERR_UNKNOWN_CHARSET, charset.length(), charset.ptr());
-      } else if (CHARSET_UTF16 == charset_type) {
-        ret = OB_NOT_SUPPORTED;
-        LOG_USER_ERROR(OB_NOT_SUPPORTED, "upload data using utf16");
-      } else {
-        into_item.cs_type_ = ObCharset::get_default_collation(charset_type);
-      }
+      OZ(set_output_charset(syntax_text(output.charset), into_item));
     }
     OZ(resolve_output_fields(output.fields, into_item));
     if (OB_SUCC(ret)) {

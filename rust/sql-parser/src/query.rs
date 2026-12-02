@@ -301,7 +301,7 @@ impl<'a> Delete<'a> {
 }
 
 impl<'a> Query<'a> {
-    pub fn has_only_binding_clauses(self, allow_into_variables: bool) -> bool {
+    pub fn has_only_binding_clauses(self, allow_into: bool) -> bool {
         self.0.children.iter().all(|node| {
             matches!(
                 node.kind,
@@ -318,7 +318,9 @@ impl<'a> Query<'a> {
                     | Kind::UnionAll
                     | Kind::Intersect
                     | Kind::Except
-            ) || (allow_into_variables && matches!(node.kind, Kind::IntoVariables | Kind::TrailingIntoVariables))
+            ) || (allow_into && matches!(node.kind,
+                Kind::IntoVariables | Kind::TrailingIntoVariables | Kind::IntoOutfile
+                    | Kind::TrailingIntoOutfile | Kind::IntoDumpfile | Kind::TrailingIntoDumpfile))
         })
     }
 
@@ -326,6 +328,12 @@ impl<'a> Query<'a> {
         let target = into(self.0)?;
         matches!(target.kind, Kind::IntoVariables | Kind::TrailingIntoVariables)
             .then(|| list(target, Kind::IntoVariableList))
+    }
+
+    pub fn into_file(self) -> Option<(crate::IntoKind, crate::FileOutputDefinition<'a>)> {
+        let kind = crate::select_into::query_into_kind(self.0);
+        matches!(kind, crate::IntoKind::Outfile | crate::IntoKind::Dumpfile)
+            .then(|| (kind, crate::select_into::file_output_definition(self.0)))
     }
 
     pub fn projections(self) -> impl ExactSizeIterator<Item = Projection<'a>> + 'a {

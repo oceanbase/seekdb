@@ -2205,7 +2205,7 @@ int ObSelectResolver::lower_bound_set(const binding::StatementBinding &bound,
   }
   CK(!bound.recursive_set || (OB_NOT_NULL(cte) && bound.set_branches.size() == 2));
   OZ(set_stmt_set_type(statement, bound.set_operator));
-  OZ(lower_bound_into_variables(bound));
+  OZ(lower_bound_output_target(bound));
   const bool values = bound.values_count != 0;
   BoundExpressions expressions{catalog, *statement, params_, bound, *this, {}, outer, {}, ctes};
   if (values) {
@@ -2505,7 +2505,7 @@ int ObSelectResolver::lower_bound_query(const binding::StatementBinding &result,
     OX(select_stmt->set_has_top_limit(!result.limit.empty()));
     has_top_limit_ = false;
   }
-  OZ(lower_bound_into_variables(result));
+  OZ(lower_bound_output_target(result));
   if (grouped) {
     OZ(select_stmt->formalize_stmt(session_info_));
     OZ(check_group_by());
@@ -4279,10 +4279,11 @@ int ObSelectResolver::resolve_named_windows_clause(rust::Slice<const peg::Node> 
   return ret;
 }
 
-int ObSelectResolver::lower_bound_into_variables(const binding::StatementBinding &bound)
+int ObSelectResolver::lower_bound_output_target(const binding::StatementBinding &bound)
 {
   int ret = OB_SUCCESS;
-  if (!bound.into_variables.empty()) {
+  if (!bound.output_target.empty()) {
+    const auto &target = bound.output_target[0];
     current_scope_ = T_INTO_SCOPE;
     auto *select = get_select_stmt();
     CK(OB_NOT_NULL(select), OB_NOT_NULL(allocator_));
@@ -4293,15 +4294,19 @@ int ObSelectResolver::lower_bound_into_variables(const binding::StatementBinding
     }
     if (OB_SUCC(ret)) {
       auto *item = new (buffer) ObSelectIntoItem();
-      item->into_type_ = T_INTO_VARIABLES;
-      for (const auto &variable : bound.into_variables) {
-        ObString owned;
-        const auto bytes = rust::Slice<const uint8_t>(variable.name.data(), variable.name.size());
-        OZ(ob_write_string(*allocator_, syntax_text(bytes), owned));
-        OZ(item->user_vars_.push_back(owned));
-        if (OB_FAIL(ret)) { break; }
+      if (!target.file.empty()) {
+        OZ(lower_bound_file_output(target.file[0], *item));
+      } else {
+        item->into_type_ = T_INTO_VARIABLES;
+        for (const auto &variable : target.variables) {
+          ObString owned;
+          const auto bytes = rust::Slice<const uint8_t>(variable.name.data(), variable.name.size());
+          OZ(ob_write_string(*allocator_, syntax_text(bytes), owned));
+          OZ(item->user_vars_.push_back(owned));
+          if (OB_FAIL(ret)) { break; }
+        }
+        OZ(apply_into_variable_casts(*select));
       }
-      OZ(apply_into_variable_casts(*select));
       OX(select->set_select_into(item));
     }
   }

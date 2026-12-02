@@ -107,7 +107,7 @@ pub(crate) fn load_data_definition(node: &Node) -> LoadDataDefinition<'_> {
     }
 }
 
-pub(crate) fn load_format_option(node: &Node) -> LoadFormatOption<'_> {
+pub fn load_format_option(node: &Node) -> LoadFormatOption<'_> {
     LoadFormatOption {
         kind: match node.kind {
             Kind::LoadFieldTerminated => LoadFormatKind::FieldTerminated,

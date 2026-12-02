@@ -544,7 +544,10 @@ fn binds_top_level_select_into_user_variables_in_projection_order() {
     let bound = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
         .unwrap()
         .unwrap();
-    assert_eq!(bound.into_variables, [b"upper".to_vec(), b"lower".to_vec()]);
+    let Some(OutputTarget::Variables(variables)) = bound.output_target else {
+        panic!("expected variable destinations");
+    };
+    assert_eq!(variables, [b"upper".to_vec(), b"lower".to_vec()]);
     assert_eq!(bound.projection.len(), 2);
 
     let nested = b"SELECT * FROM (SELECT Id INTO @var FROM db.tab) AS invalid";
@@ -552,6 +555,27 @@ fn binds_top_level_select_into_user_variables_in_projection_order() {
     assert!(bind_query(parsed.root(), nested, QueryContext::default(), &TestCatalog)
         .unwrap()
         .is_none());
+}
+
+#[test]
+fn binds_file_delimiters_and_preserves_a_later_terminator_override() {
+    let sql = b"SELECT 7 INTO OUTFILE 'output' FIELDS ENCLOSED BY 'xx' TERMINATED BY x'7c' \
+        LINES STARTING BY 'prefix' TERMINATED BY x'0a'";
+    let parsed = parse_query(sql);
+    let bound = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+        .unwrap()
+        .unwrap();
+    let Some(OutputTarget::File(file)) = bound.output_target else {
+        panic!("expected a file destination");
+    };
+    assert!(!file.invalid_delimiter);
+    let [name, field, line] = file.fields.as_slice() else {
+        panic!("expected filename and two delimiters");
+    };
+    assert!(matches!(name.kind, FileFieldKind::Name) && name.bytes == b"output");
+    assert!(matches!(field.kind, FileFieldKind::FieldTerminated) && field.bytes == b"|");
+    assert!(matches!(line.kind, FileFieldKind::LineTerminated) && line.bytes == b"\n");
+    assert!(field.binary && line.binary);
 }
 
 #[test]

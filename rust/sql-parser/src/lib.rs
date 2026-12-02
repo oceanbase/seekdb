@@ -71,6 +71,7 @@ pub use bridge::ffi::{
     ShowFilter, LiteralReference, StatisticsScope, StatisticsSizeKind, StatisticsColumnKind,
 };
 pub use node::Node;
+pub use load_data::load_format_option;
 pub use parser::{parse, Parsed};
 pub use diagnostic::ParseFailure;
 pub use inspect::syntax_literals;

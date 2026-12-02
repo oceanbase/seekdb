@@ -20,6 +20,7 @@ mod cte;
 mod grouping;
 mod insert;
 mod namespace;
+mod output;
 mod parameters;
 mod predicate;
 mod scalar;
@@ -46,6 +47,7 @@ pub use aggregate::{Aggregate, AggregateFunction};
 pub use arithmetic::{Arithmetic, ArithmeticOperator};
 pub use grouping::{BindingWarning, BoundGrouping};
 pub use insert::{BoundInsert, BoundInsertSource, InsertAssignments, InsertRow, InsertRows, WriteColumn};
+pub use output::{FileField, FileFieldKind, FileOutput, OutputTarget};
 use namespace::Namespace;
 pub use parameters::{
     BoundParameter, ParameterFacts, ParameterLookup, ParameterType, ProjectionTemplate,
@@ -76,7 +78,7 @@ pub struct QueryContext<'a> {
     pub lowercase_table_names: bool,
     pub allow_union_values: bool,
     pub allow_inserted_values: bool,
-    pub allow_into_variables: bool,
+    pub allow_into: bool,
     pub values_target: &'a [ValuesTargetColumn<'a>],
     pub connection_collation: u16,
     pub utf8_connection: bool,
@@ -97,7 +99,7 @@ impl Default for QueryContext<'_> {
             lowercase_table_names: false,
             allow_union_values: true,
             allow_inserted_values: false,
-            allow_into_variables: true,
+            allow_into: true,
             values_target: &[],
             connection_collation: 45,
             utf8_connection: true,
@@ -130,7 +132,7 @@ pub struct BoundDelete<'sql> {
 }
 
 pub struct BoundQuery<'sql> {
-    pub into_variables: Vec<Vec<u8>>,
+    pub output_target: Option<OutputTarget>,
     pub projection: Vec<OutputColumn<'sql>>,
     pub relations: Vec<BoundRelation<'sql>>,
     pub sources: Sources,
@@ -394,23 +396,18 @@ fn bind_root_query<'sql, C: BindingCatalog>(
     catalog: &C,
     insert: Option<&mut insert::InsertSelect<'sql, C::Error>>,
 ) -> Result<Option<BoundQuery<'sql>>, BindError<C::Error>> {
-    let into_variables = if context.allow_into_variables && insert.is_none() {
-        let variables = syntax.as_query().and_then(|query| query.into_variables());
-        let Some(variables) = variables.unwrap_or_default().iter().map(|variable| {
-            let name = variable.as_text();
-            (variable.kind() == NodeKind::UserVariable && name.is_ascii())
-                .then(|| name.to_ascii_lowercase())
-        }).collect::<Option<Vec<_>>>() else {
+    let output_target = if context.allow_into && insert.is_none() {
+        let Some(target) = output::bind_target(syntax, context) else {
             return Ok(None);
         };
-        variables
+        target
     } else {
-        Vec::new()
+        None
     };
     let deferred_child_checks = Cell::new(false);
     let result = bind_query_with_output(
         syntax, original_sql, context, catalog, 0, &deferred_child_checks, None, None,
-        QueryUse::Select, insert, into_variables,
+        QueryUse::Select, insert, output_target,
     );
     if result.is_err() && deferred_child_checks.get() {
         // Child grouping validation and warnings must precede any enclosing diagnostic.
@@ -434,7 +431,7 @@ fn bind_query_block<'sql, C: BindingCatalog>(
 ) -> Result<Option<BoundQuery<'sql>>, BindError<C::Error>> {
     bind_query_with_output(
         syntax, original_sql, context, catalog, depth, deferred_child_checks, parent, ctes,
-        usage, None, Vec::new(),
+        usage, None, None,
     )
 }
 
@@ -450,14 +447,14 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
     ctes: Option<&CteScope<'_, 'sql>>,
     usage: QueryUse,
     insert: Option<&mut insert::InsertSelect<'sql, C::Error>>,
-    into_variables: Vec<Vec<u8>>,
+    output_target: Option<OutputTarget>,
 ) -> Result<Option<BoundQuery<'sql>>, BindError<C::Error>> {
     if depth >= 32 {
         return Ok(None);
     }
     let Some(query) = syntax
         .as_query()
-        .filter(|query| query.has_only_binding_clauses(!into_variables.is_empty()))
+        .filter(|query| query.has_only_binding_clauses(output_target.is_some()))
     else {
         return Ok(None);
     };
@@ -468,7 +465,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
     if let Some(set) = query.set_query() {
         return set::bind_set(query, set, query_scope, context, catalog).map(|result| {
             result.map(|mut bound| {
-                bound.into_variables = into_variables;
+                bound.output_target = output_target;
                 bound
             })
         });
@@ -711,7 +708,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
         insert.bind(&namespace, context, catalog);
     }
     Ok(Some(BoundQuery {
-        into_variables,
+        output_target,
         projection,
         relations: scope.into_iter().map(|table| table.relation).collect(),
         sources,
