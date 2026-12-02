@@ -34,6 +34,7 @@ public:
       values_(alloc),
       column_names_(alloc),
       is_strict_json_desc_(alloc),
+      bound_decimal_columns_(alloc),
       str_values_array_(alloc),
       contain_ab_param_(0),
       ins_values_batch_opt_(false),
@@ -48,6 +49,7 @@ public:
   common::ObFixedArray<ObExpr *, common::ObIAllocator> values_;
   common::ObFixedArray<common::ObString, common::ObIAllocator> column_names_;
   common::ObFixedArray<bool, common::ObIAllocator> is_strict_json_desc_;
+  common::ObFixedArray<bool, common::ObIAllocator> bound_decimal_columns_;
   common::ObFixedArray<ObStrValues, common::ObIAllocator> str_values_array_;
   int64_t contain_ab_param_;
   bool ins_values_batch_opt_;

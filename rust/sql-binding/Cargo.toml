@@ -7,3 +7,4 @@ publish = false
 [dependencies]
 cxx = "=1.0.202"
 sql-parser = { path = "../sql-parser" }
+sql-decimal = { path = "../sql-decimal" }

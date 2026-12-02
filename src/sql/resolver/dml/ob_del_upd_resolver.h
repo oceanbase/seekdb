@@ -25,7 +25,7 @@ namespace oceanbase
 namespace sql
 {
 
-namespace binding { struct AssignmentBinding; }
+namespace binding { struct AssignmentBinding; struct DecimalTarget; }
 
 // all assignments of one table
 struct ObTableAssignment
@@ -164,13 +164,15 @@ protected:
                                                uint64_t base_table_id,
                                                const ObDMLStmt *stmt);
 
-  int generate_column_conv_function(ObInsertTableInfo &table_info);
+  int generate_column_conv_function(ObInsertTableInfo &table_info,
+                                    rust::Slice<const binding::DecimalTarget> decimal_targets);
 
   virtual int find_value_desc(ObInsertTableInfo &table_info, uint64_t column_id, ObRawExpr *&column_ref);
 
   int build_column_conv_function_with_value_desc(ObInsertTableInfo& table_info,
                                                  const int64_t idx,
-                                                 ObRawExpr *column_ref);
+                                                 ObRawExpr *column_ref,
+                                                 const binding::DecimalTarget *decimal_target);
 
   int build_column_conv_function_with_default_expr(ObInsertTableInfo& table_info, const int64_t idx);
 

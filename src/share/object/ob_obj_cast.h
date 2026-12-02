@@ -79,6 +79,7 @@ class ObIObjCastRuntime;
 #define CM_CONST_TO_DECIMAL_INT_UP       (1ULL << 21)
 #define CM_INTERNAL_CAST_IGNORE          (1ULL << 23)
 #define CM_DEMOTE_CAST                   (1ULL << 24)
+#define CM_BOUND_DECIMAL_ASSIGNMENT      (1ULL << 25)
 // string->integer(int/uint) when default rounding (round to nearest) is performed,
 // If this flag is set, truncation (round to zero) will be performed
 // ceil(round to +inf) and floor(round to -inf) are not currently supported

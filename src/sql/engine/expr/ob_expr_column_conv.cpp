@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX SQL_ENG
 #include "sql/engine/expr/ob_expr_column_conv.h"
+#include "sql/engine/expr/ob_bound_decimal_assignment.h"
 #include "data_plane/encoding/ob_ascii_util.h"
 #include "sql/engine/expr/ob_datum_cast.h"
 #include "sql/engine/expr/ob_expr_type_to_str.h"
@@ -307,6 +308,15 @@ static OB_INLINE int column_convert_datum_accuracy_check(const ObExpr &expr,
 {
   int ret = OB_SUCCESS;
   int warning = OB_SUCCESS;
+  if ((cast_mode & CM_BOUND_DECIMAL_ASSIGNMENT) != 0 && ob_is_decimal_int_tc(expr.datum_meta_.type_)) {
+    ObDecimalIntBuilder assigned;
+    OZ(binding::assign_decimal_value(
+        datum_for_check.get_decimal_int(), datum_for_check.get_int_bytes(),
+        expr.args_[4]->datum_meta_.scale_, expr.datum_meta_.scale_, expr.datum_meta_.precision_,
+        cast_mode, assigned, ctx.exec_ctx_.get_user_logging_ctx(), false));
+    OX(datum.set_decimal_int(assigned.get_decimal_int(), assigned.get_int_bytes()));
+    return ret;
+  }
   const int64_t max_accuracy_len = static_cast<int64_t>(expr.max_length_);
   const int64_t str_len_byte = static_cast<int64_t>(datum_for_check.len_);
   if (OB_FAIL(datum_accuracy_check(expr,
@@ -513,7 +523,7 @@ int ObExprColumnConv::column_convert_batch(const ObExpr &expr,
                                                                                  is_strict, max_accuracy_len, cast_mode,
                                                                                  eval_flags, vals, results,
                                                                                  batch_info_guard))) {
-      } else if (is_decimal_int_tc
+      } else if (is_decimal_int_tc && (cast_mode & CM_BOUND_DECIMAL_ASSIGNMENT) == 0
                  && OB_SUCCESS != (ret = inner_loop_for_convert_batch<PARAM_TC::DECIMAL_INT_TC>(expr, ctx, skip, batch_size,
                                                                                          is_strict, max_accuracy_len, cast_mode,
                                                                                          eval_flags, vals, results,

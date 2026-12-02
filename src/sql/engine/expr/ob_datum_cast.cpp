@@ -22,11 +22,13 @@
 #include "lib/utility/alloc_assist.h"
 #define memmem ob_memmem
 #endif
+#include "rust/sql_binding.h"
 #include "share/object/ob_decint_scale_util.h"
 #include "share/object/ob_obj_cast_util.h"
 #include "share/ob_lob_access_utils.h"
 #include "share/ob_json_access_utils.h"
 #include "sql/engine/expr/ob_datum_cast.h"
+#include "sql/engine/expr/ob_bound_decimal_assignment.h"
 #include "sql/engine/expr/ob_obj_cast_runtime.h"
 #include "query/engine/expr/ob_decimal_int_scale.h"
 #include "share/object/ob_array_cast.h"
@@ -1673,16 +1675,67 @@ static OB_INLINE int common_decimalint_string(const ObExpr &expr, const ObDatum 
   return ret;
 }
 
+int binding::assign_decimal_value(const ObDecimalInt *decint, int32_t int_bytes,
+                                  ObScale in_scale, ObScale out_scale, ObPrecision out_prec,
+                                  uint64_t cast_mode, ObDecimalIntBuilder &value,
+                                  const ObUserLoggingCtx *user_logging_ctx, bool defer_range_error)
+{
+  int ret = OB_SUCCESS;
+  CK(OB_NOT_NULL(decint), int_bytes > 0 && int_bytes <= sizeof(int512_t),
+     in_scale >= 0 && in_scale <= UINT8_MAX, out_prec >= 0 && out_prec <= UINT8_MAX,
+     out_scale >= 0 && out_scale <= UINT8_MAX);
+  if (OB_SUCC(ret)) {
+    const auto *source = reinterpret_cast<const uint8_t *>(decint);
+    const auto result = binding::assign_insert_decimal(
+        rust::Slice<const uint8_t>(source, int_bytes), in_scale, out_prec, out_scale,
+        CM_IS_WARN_ON_FAIL(cast_mode));
+    if (result.truncated) {
+      ObDataTypeCastUtil::log_user_error_warning(
+          user_logging_ctx, OB_ERR_DATA_TRUNCATED, ObString(), ObString(), cast_mode);
+    }
+    const auto size = wide::ObDecimalIntConstValue::get_int_bytes_by_precision(out_prec);
+    if (result.status == binding::DecimalAssignmentStatus::OutOfRange) {
+      if (defer_range_error) {
+        // VALUES evaluates source columns in input order. The write operator
+        // checks destination columns in table order, including the primary key.
+        const auto *sentinel = (source[int_bytes - 1] & 0x80) != 0
+            ? wide::ObDecimalIntConstValue::get_min_lower(out_prec)
+            : wide::ObDecimalIntConstValue::get_max_upper(out_prec);
+        value.from(sentinel, size);
+      } else {
+        ret = OB_DATA_OUT_OF_RANGE;
+      }
+    } else {
+      uint8_t bytes[sizeof(int512_t)];
+      CK(result.status == binding::DecimalAssignmentStatus::Assigned,
+         !result.bytes.empty(), size <= sizeof(bytes), result.bytes.size() <= size);
+      if (OB_SUCC(ret)) {
+        const auto last = result.bytes[result.bytes.size() - 1];
+        MEMSET(bytes, (last & 0x80) != 0 ? 0xff : 0, size);
+        MEMCPY(bytes, result.bytes.data(), result.bytes.size());
+        value.from(reinterpret_cast<const ObDecimalInt *>(bytes), size);
+      }
+    }
+  }
+  return ret;
+}
+
 int ObDatumCast::common_scale_decimalint(const ObDecimalInt *decint, const int32_t int_bytes,
                                          const ObScale in_scale, const ObScale out_scale,
                                          const ObPrecision out_prec, const ObCastMode cast_mode,
                                          ObDecimalIntBuilder &val,
                                          const ObUserLoggingCtx *user_logging_ctx)
 {
+  if ((cast_mode & CM_BOUND_DECIMAL_ASSIGNMENT) != 0 && CM_IS_COLUMN_CONVERT(cast_mode)
+      && !CM_IS_CONST_TO_DECIMAL_INT(cast_mode) && in_scale >= 0 && in_scale <= UINT8_MAX) {
+    return binding::assign_decimal_value(decint, int_bytes, in_scale, out_scale, out_prec,
+                                         cast_mode, val, user_logging_ctx, true);
+  }
   ObSqlObjCastRuntime runtime(user_logging_ctx);
   return common::decint_scale::scale_decimalint(
       decint, int_bytes, in_scale, out_scale, out_prec, cast_mode, val, &runtime);
 }
+
 int check_decimalint_accuracy(const ObCastMode cast_mode,
                               const ObDecimalInt *res_decint, const int32_t int_bytes,
                               const ObPrecision precision, const ObScale scale,

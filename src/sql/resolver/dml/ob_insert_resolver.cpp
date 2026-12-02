@@ -127,12 +127,16 @@ int ObInsertResolver::resolve_insert_clause(const peg::Node &query)
     } else { /*do nothing*/ }
   }
 
+  rust::Slice<const binding::DecimalTarget> decimal_targets;
+  if (!bound.insert_source.empty() && bound.insert_source[0].kind == binding::InsertSourceKind::Rows) {
+    const auto &targets = bound.insert_source[0].decimal_targets;
+    decimal_targets = {targets.data(), targets.size()};
+  }
   if (OB_FAIL(ret)) {
   } else if (OB_FAIL(generate_autoinc_params(insert_stmt->get_insert_table_info()))) {
-  } else if (OB_FAIL(generate_column_conv_function(insert_stmt->get_insert_table_info()))) {
+  } else if (OB_FAIL(generate_column_conv_function(insert_stmt->get_insert_table_info(), decimal_targets))) {
   } else if (OB_FAIL(replace_gen_col_dependent_col(insert_stmt->get_insert_table_info()))) {
   }
-  
 
   if (OB_SUCC(ret)) {
     if (!peg::insert_on_duplicate(query).empty() && // resolve assignments

@@ -1,0 +1,76 @@
+SET @saved_sql_mode = @@sql_mode;
+SET sql_mode = 'STRICT_TRANS_TABLES';
+CREATE TABLE binding_decimal (id INT PRIMARY KEY, a DECIMAL(5,2), b DECIMAL(20,8));
+INSERT INTO binding_decimal(a,id,b) VALUES(1.235,1,123456789.123456785);
+Warnings:
+Warning	1265	Data truncated for column 'a' at row 1
+Warning	1265	Data truncated for column 'b' at row 1
+SHOW WARNINGS;
+Level	Code	Message
+Warning	1265	Data truncated for column 'a' at row 1
+Warning	1265	Data truncated for column 'b' at row 1
+INSERT INTO binding_decimal(id,a,b) VALUES(2,1.230,NULL);
+SHOW WARNINGS;
+Level	Code	Message
+INSERT INTO binding_decimal(id,a) VALUES(3,999.995);
+ERROR 22003: Out of range value for column 'a' at row 1
+SHOW WARNINGS;
+Level	Code	Message
+Error	1264	Out of range value for column 'a' at row 1
+Warning	1265	Data truncated for column 'a' at row 1
+INSERT INTO binding_decimal(id,a) VALUES(3,1.239),(4,-999.995);
+ERROR 22003: Out of range value for column 'a' at row 2
+SHOW WARNINGS;
+Level	Code	Message
+Error	1264	Out of range value for column 'a' at row 2
+Warning	1265	Data truncated for column 'a' at row 1
+Warning	1265	Data truncated for column 'a' at row 2
+PREPARE binding_decimal_ps FROM 'INSERT INTO binding_decimal(id,a) VALUES(?,?)';
+SET @row_id = 5, @input = '2.345';
+EXECUTE binding_decimal_ps USING @row_id,@input;
+Warnings:
+Warning	1265	Data truncated for column 'a' at row 1
+SHOW WARNINGS;
+Level	Code	Message
+Warning	1265	Data truncated for column 'a' at row 1
+SET @row_id = 6, @input = '999.995';
+EXECUTE binding_decimal_ps USING @row_id,@input;
+ERROR 22003: Out of range value for column 'a' at row 1
+SHOW WARNINGS;
+Level	Code	Message
+Error	1264	Out of range value for column 'a' at row 1
+Warning	1265	Data truncated for column 'a' at row 1
+SET sql_mode = '';
+EXECUTE binding_decimal_ps USING @row_id,@input;
+Warnings:
+Warning	1265	Data truncated for column 'a' at row 1
+SHOW WARNINGS;
+Level	Code	Message
+Warning	1265	Data truncated for column 'a' at row 1
+SET @row_id = 7, @input = NULL;
+EXECUTE binding_decimal_ps USING @row_id,@input;
+SHOW WARNINGS;
+Level	Code	Message
+INSERT INTO binding_decimal(id,a,b) VALUES(8,-999.995,-123456789.123456785);
+Warnings:
+Warning	1265	Data truncated for column 'a' at row 1
+Warning	1265	Data truncated for column 'b' at row 1
+SHOW WARNINGS;
+Level	Code	Message
+Warning	1265	Data truncated for column 'a' at row 1
+Warning	1265	Data truncated for column 'b' at row 1
+INSERT INTO binding_decimal(id,a) VALUES(9,1000.00);
+SHOW WARNINGS;
+Level	Code	Message
+SELECT id,a,b FROM binding_decimal ORDER BY id;
+id	a	b
+1	1.24	123456789.12345679
+2	1.23	NULL
+5	2.35	NULL
+6	999.99	NULL
+7	NULL	NULL
+8	-999.99	-123456789.12345679
+9	999.99	NULL
+DEALLOCATE PREPARE binding_decimal_ps;
+DROP TABLE binding_decimal;
+SET sql_mode = @saved_sql_mode;

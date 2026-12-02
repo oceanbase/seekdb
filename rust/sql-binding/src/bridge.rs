@@ -485,8 +485,27 @@ mod ffi {
         Assignments,
     }
 
+    struct DecimalTarget {
+        id: u64,
+        precision: u8,
+        scale: u8,
+    }
+
+    enum DecimalAssignmentStatus {
+        Assigned,
+        OutOfRange,
+        InvalidTarget,
+    }
+
+    struct DecimalAssignmentResult {
+        status: DecimalAssignmentStatus,
+        bytes: Vec<u8>,
+        truncated: bool,
+    }
+
     struct InsertSourceBinding {
         kind: InsertSourceKind,
+        decimal_targets: Vec<DecimalTarget>,
         column_order: Vec<usize>,
         row_ends: Vec<usize>,
         values: Vec<ExpressionBinding>,
@@ -654,6 +673,14 @@ mod ffi {
     }
 
     extern "Rust" {
+        fn assign_insert_decimal(
+            coefficient: &[u8],
+            scale: u8,
+            precision: u8,
+            target_scale: u8,
+            clamp: bool,
+        ) -> DecimalAssignmentResult;
+
         fn plan_named_windows(definitions: &[Node]) -> NamedWindowPlan;
 
         fn canonical_window_frame(
@@ -956,6 +983,34 @@ fn plan_named_windows(definitions: &[sql_parser::Node]) -> ffi::NamedWindowPlan 
         |error| diagnostic(BindError::Window(error)),
     );
     ffi::NamedWindowPlan { order, diagnostic }
+}
+
+fn assign_insert_decimal(
+    coefficient: &[u8],
+    scale: u8,
+    precision: u8,
+    target_scale: u8,
+    clamp: bool,
+) -> ffi::DecimalAssignmentResult {
+    use sql_decimal::{AssignmentContext, AssignmentMode, Decimal, DecimalType, assign_decimal};
+    use ffi::DecimalAssignmentStatus;
+    let Ok(target) = DecimalType::new(precision, target_scale) else {
+        return ffi::DecimalAssignmentResult {
+            status: DecimalAssignmentStatus::InvalidTarget,
+            bytes: Vec::new(),
+            truncated: false,
+        };
+    };
+    let input = Decimal::from_storage_coefficient(coefficient, scale);
+    let assigned = assign_decimal(Some(&input), target, AssignmentContext {
+        mode: if clamp { AssignmentMode::Clamp } else { AssignmentMode::Strict },
+        warn_on_truncation: true,
+    });
+    let (status, bytes) = match assigned.value {
+        Ok(Some(value)) => (DecimalAssignmentStatus::Assigned, value.storage_coefficient()),
+        _ => (DecimalAssignmentStatus::OutOfRange, Vec::new()),
+    };
+    ffi::DecimalAssignmentResult { status, bytes, truncated: assigned.warning.is_some() }
 }
 
 fn window_frame_status(error: crate::window_frame::FrameError) -> ffi::BindStatus {
@@ -1587,6 +1642,7 @@ struct EncodedExpressions {
 fn empty_insert_source(kind: ffi::InsertSourceKind) -> ffi::InsertSourceBinding {
     ffi::InsertSourceBinding {
         kind,
+        decimal_targets: Vec::new(),
         column_order: Vec::new(),
         row_ends: Vec::new(),
         values: Vec::new(),
@@ -1660,6 +1716,11 @@ impl EncodedExpressions {
         use crate::InsertRow;
         let mut result = ffi::InsertSourceBinding {
             column_order: source.column_order,
+            decimal_targets: source.decimal_targets.into_iter().map(|target| ffi::DecimalTarget {
+                id: target.id,
+                precision: target.ty.precision(),
+                scale: target.ty.scale(),
+            }).collect(),
             row_ends: Vec::with_capacity(source.rows.len()),
             ..empty_insert_source(ffi::InsertSourceKind::Rows)
         };

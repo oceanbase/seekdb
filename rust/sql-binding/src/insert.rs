@@ -231,7 +231,13 @@ pub struct WriteColumn {
     pub ty: ColumnType,
 }
 
+pub struct DecimalTarget {
+    pub id: u64,
+    pub ty: sql_decimal::DecimalType,
+}
+
 pub struct InsertRows<E> {
+    pub decimal_targets: Vec<DecimalTarget>,
     /// Positions in the user-supplied target order, with generated columns last.
     pub column_order: Vec<usize>,
     pub rows: Vec<InsertRow<E>>,
@@ -499,7 +505,17 @@ fn bind_rows<'sql, C: BindingCatalog>(
             break;
         }
     }
-    Some(InsertRows { column_order, rows })
+    let decimal_targets = columns.iter().filter_map(|column| {
+        if column.generated || column.ty.scalar != crate::types::ScalarType::CompactDecimal {
+            return None;
+        }
+        let ty = sql_decimal::DecimalType::new(
+            column.ty.precision.try_into().ok()?,
+            column.ty.scale.try_into().ok()?,
+        ).ok()?;
+        Some(DecimalTarget { id: column.id, ty })
+    }).collect();
+    Some(InsertRows { column_order, rows, decimal_targets })
 }
 
 fn is_insert_scalar(operand: &OperandInput<'_>) -> bool {

@@ -604,7 +604,8 @@ public:
                                     const ObSQLSessionInfo *session_info,
                                     bool is_generated_column = false,
                                     const ObLocalSessionVar *local_vars = NULL,
-                                    int64_t local_var_id = OB_INVALID_INDEX_INT64);
+                                    int64_t local_var_id = OB_INVALID_INDEX_INT64,
+                                    uint64_t assignment_mode = 0);
   static int build_column_conv_expr(const ObSQLSessionInfo *session_info,
                                     ObRawExprFactory &expr_factory,
                                     const common::ObObjType &type,
@@ -617,7 +618,8 @@ public:
                                     bool is_in_pl = false,
                                     bool is_generated_column = false,
                                     const ObLocalSessionVar *local_vars = NULL,
-                                    int64_t local_var_id = OB_INVALID_INDEX_INT64);
+                                    int64_t local_var_id = OB_INVALID_INDEX_INT64,
+                                    uint64_t assignment_mode = 0);
   static int build_var_int_expr(ObRawExprFactory &expr_factory,
                                 ObConstRawExpr *&expr);
   static int build_default_expr(ObRawExprFactory &expr_factory,

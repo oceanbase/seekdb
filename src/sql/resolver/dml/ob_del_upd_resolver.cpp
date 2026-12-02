@@ -1645,7 +1645,8 @@ int ObDelUpdResolver::view_pullup_column_ref_exprs_recursively(ObRawExpr *&expr,
   return ret;
 }
 
-int ObDelUpdResolver::generate_column_conv_function(ObInsertTableInfo &table_info)
+int ObDelUpdResolver::generate_column_conv_function(
+    ObInsertTableInfo &table_info, rust::Slice<const binding::DecimalTarget> decimal_targets)
 {
   int ret = OB_SUCCESS;
   ObDelUpdStmt* del_upd_stmt = get_del_upd_stmt();
@@ -1668,7 +1669,15 @@ int ObDelUpdResolver::generate_column_conv_function(ObInsertTableInfo &table_inf
       } else if (OB_ISNULL(column_ref)) {
         if (OB_FAIL(build_column_conv_function_with_default_expr(table_info, i))) {
         }
-      } else if (OB_FAIL(build_column_conv_function_with_value_desc(table_info, i, column_ref))) {
+      } else {
+        const binding::DecimalTarget *decimal_target = nullptr;
+        for (const auto &target : decimal_targets) {
+          if (target.id == column_id) {
+            decimal_target = &target;
+            break;
+          }
+        }
+        OZ(build_column_conv_function_with_value_desc(table_info, i, column_ref, decimal_target));
       }
     } //end for
   }
@@ -1718,7 +1727,8 @@ int ObDelUpdResolver::find_value_desc(ObInsertTableInfo &table_info,
 
 int ObDelUpdResolver::build_column_conv_function_with_value_desc(ObInsertTableInfo& table_info,
                                                                  const int64_t idx,
-                                                                 ObRawExpr *column_ref)
+                                                                 ObRawExpr *column_ref,
+                                                                 const binding::DecimalTarget *decimal_target)
 {
   int ret = OB_SUCCESS;
   ObDelUpdStmt *del_upd_stmt = get_del_upd_stmt();
@@ -1766,6 +1776,14 @@ int ObDelUpdResolver::build_column_conv_function_with_value_desc(ObInsertTableIn
       }
     }
     if (OB_FAIL(ret)) {
+    } else if (!skip_convert && decimal_target != nullptr) {
+      const auto &column = *column_item->get_expr();
+      CK(ob_is_decimal_int_tc(column.get_data_type()),
+         column.get_accuracy().get_precision() == decimal_target->precision,
+         column.get_accuracy().get_scale() == decimal_target->scale);
+      OZ(ObRawExprUtils::build_column_conv_expr(*params_.expr_factory_, *params_.allocator_,
+            column, column_ref, session_info_, false, nullptr, OB_INVALID_INDEX_INT64,
+            CM_BOUND_DECIMAL_ASSIGNMENT));
     } else if (!skip_convert && OB_FAIL(add_additional_function_according_to_type(column_item, column_ref,
                                         T_INSERT_SCOPE,
                                         ObObjMeta::is_binary(tbl_col->get_data_type(),
