@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use sql_types::{IntegerType::{Signed, Unsigned}, IntegerWidth::{Bits8, Bits16, Bits24, Bits32, Bits64}};
 use crate::types::ScalarType;
 use crate::{
     bind_statement as bind_native_statement,
@@ -793,16 +794,16 @@ fn table_lookup(facts: ffi::TableFacts) -> Result<RelationLookup, i32> {
 fn column_type(fact: ffi::TypeFacts) -> ColumnType {
     ColumnType {
         scalar: match fact.scalar {
-            ffi::CatalogScalar::Signed8 => ScalarType::Signed8,
-            ffi::CatalogScalar::Signed16 => ScalarType::Signed16,
-            ffi::CatalogScalar::Signed24 => ScalarType::Signed24,
-            ffi::CatalogScalar::Signed32 => ScalarType::Signed32,
-            ffi::CatalogScalar::Signed64 => ScalarType::Signed64,
-            ffi::CatalogScalar::Unsigned8 => ScalarType::Unsigned8,
-            ffi::CatalogScalar::Unsigned16 => ScalarType::Unsigned16,
-            ffi::CatalogScalar::Unsigned24 => ScalarType::Unsigned24,
-            ffi::CatalogScalar::Unsigned32 => ScalarType::Unsigned32,
-            ffi::CatalogScalar::Unsigned64 => ScalarType::Unsigned64,
+            ffi::CatalogScalar::Signed8 => ScalarType::Integer(Signed(Bits8)),
+            ffi::CatalogScalar::Signed16 => ScalarType::Integer(Signed(Bits16)),
+            ffi::CatalogScalar::Signed24 => ScalarType::Integer(Signed(Bits24)),
+            ffi::CatalogScalar::Signed32 => ScalarType::Integer(Signed(Bits32)),
+            ffi::CatalogScalar::Signed64 => ScalarType::Integer(Signed(Bits64)),
+            ffi::CatalogScalar::Unsigned8 => ScalarType::Integer(Unsigned(Bits8)),
+            ffi::CatalogScalar::Unsigned16 => ScalarType::Integer(Unsigned(Bits16)),
+            ffi::CatalogScalar::Unsigned24 => ScalarType::Integer(Unsigned(Bits24)),
+            ffi::CatalogScalar::Unsigned32 => ScalarType::Integer(Unsigned(Bits32)),
+            ffi::CatalogScalar::Unsigned64 => ScalarType::Integer(Unsigned(Bits64)),
             ffi::CatalogScalar::Float32 => ScalarType::Float32,
             ffi::CatalogScalar::Float64 => ScalarType::Float64,
             ffi::CatalogScalar::UnsignedFloat32 => ScalarType::UnsignedFloat32,

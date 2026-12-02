@@ -15,7 +15,7 @@
 use sql_parser::Node;
 
 use crate::scalar::OperandInput;
-use crate::set::{is_null_output, merge_types, numeric_accuracy};
+use crate::set::{is_null_output, merge_types, numeric_accuracy, promote_small_integer};
 use crate::types::{ColumnType, ScalarType};
 use crate::{BindError, BindingCatalog, ColumnScope, Expression, Namespace, QueryContext};
 
@@ -136,7 +136,7 @@ fn result_type<'a>(values: impl Iterator<Item = &'a Expression>) -> Option<Optio
             continue;
         }
         let ty = value.scalar_type()?;
-        let exact = ty.scalar.integer_signedness().is_some()
+        let exact = ty.scalar.integer().is_some()
             || matches!(
                 ty.scalar,
                 ScalarType::Decimal | ScalarType::UnsignedDecimal | ScalarType::CompactDecimal
@@ -164,7 +164,7 @@ fn result_type<'a>(values: impl Iterator<Item = &'a Expression>) -> Option<Optio
     if let Some(ty) = &mut merged {
         ty.nullable = nullable;
         if ty.scalar.is_numeric() {
-            ty.scalar = ty.scalar.promote_small_integer();
+            ty.scalar = promote_small_integer(ty.scalar);
             let precision = integral.checked_add(fractional)?;
             if ty.scalar == ScalarType::CompactDecimal && precision > 65 {
                 return None;

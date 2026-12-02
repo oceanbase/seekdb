@@ -17,6 +17,11 @@ use sql_parser::{
     query::{Query, SetQuery},
 };
 
+use sql_types::{
+    IntegerType::{self, Signed, Unsigned},
+    IntegerWidth::{Bits8, Bits16, Bits24, Bits32, Bits64},
+};
+
 use crate::{
     BindError, BindingCatalog, BoundParameter, BoundQuery, ColumnType, Expression, OutputColumn,
     ParameterType, QueryContext, QueryUse, SelectOptions, Sources, bind_query_block,
@@ -266,7 +271,7 @@ pub(crate) fn merge_types(
     let (mut left, right) = match (left, right) {
         (Some(left), Some(right)) => (left, right),
         (Some(mut ty), None) | (None, Some(mut ty)) => {
-            ty.scalar = ty.scalar.promote_small_integer();
+            ty.scalar = promote_small_integer(ty.scalar);
             ty.nullable = true;
             return Some(Some(ty));
         }
@@ -281,9 +286,9 @@ pub(crate) fn merge_types(
     {
         return Some(Some(left));
     }
-    if left.scalar.integer_signedness().is_some() && right.scalar.integer_signedness().is_some() {
+    if let (Some(left_integer), Some(right_integer)) = (left.scalar.integer(), right.scalar.integer()) {
         left.precision = numeric_accuracy(left).0.max(numeric_accuracy(right).0);
-        left.scalar = merge_integers(left.scalar, right.scalar);
+        left.scalar = merge_integers(left_integer, right_integer);
         left.length = left.length.max(right.length);
     } else if let Some(scalar) = decimal_merge(left.scalar, right.scalar) {
         let (left_digits, left_scale) = numeric_accuracy(left);
@@ -308,20 +313,20 @@ pub(crate) fn merge_types(
 }
 
 pub(crate) fn numeric_accuracy(ty: ColumnType) -> (i16, i16) {
-    use ScalarType::*;
-    let precision = match ty.scalar {
-        Signed8 => 4,
-        Signed16 => 6,
-        Signed24 => 9,
-        Signed32 => 11,
-        Signed64 | Unsigned64 => 20,
-        Unsigned8 => 3,
-        Unsigned16 => 5,
-        Unsigned24 => 8,
-        Unsigned32 => 10,
-        _ => return (ty.precision - ty.scale, ty.scale),
-    };
-    (ty.precision.max(precision), 0)
+    match ty.scalar.integer() {
+        Some(integer) => (ty.precision.max(crate::types::integer_display_precision(integer)), 0),
+        None => (ty.precision - ty.scale, ty.scale),
+    }
+}
+
+pub(crate) fn promote_small_integer(ty: ScalarType) -> ScalarType {
+    match ty {
+        ScalarType::Integer(Signed(Bits8 | Bits16 | Bits24)) => ScalarType::Integer(Signed(Bits32)),
+        ScalarType::Integer(Unsigned(Bits8 | Bits16 | Bits24)) => {
+            ScalarType::Integer(Unsigned(Bits32))
+        }
+        _ => ty,
+    }
 }
 
 fn decimal_merge(left: ScalarType, right: ScalarType) -> Option<ScalarType> {
@@ -336,13 +341,13 @@ fn decimal_merge(left: ScalarType, right: ScalarType) -> Option<ScalarType> {
                     Decimal
                 })
             }
-            integer if integer.integer_signedness().is_some() => Some(match left {
-                UnsignedDecimal if integer.integer_signedness() == Some(true) => Decimal,
+            Integer(integer) => Some(match left {
+                UnsignedDecimal if matches!(integer, Signed(_)) => Decimal,
                 decimal => decimal,
             }),
             _ => None,
         }
-    } else if left.integer_signedness().is_some() {
+    } else if left.integer().is_some() {
         decimal_merge(right, left)
     } else {
         None
@@ -355,7 +360,7 @@ fn merge_varchar_integer(left: ColumnType, right: ColumnType) -> Option<ColumnTy
     } else {
         (right, left)
     };
-    if string.scalar != ScalarType::Varchar || integer.scalar.integer_signedness().is_none() {
+    if string.scalar != ScalarType::Varchar || integer.scalar.integer().is_none() {
         return None;
     }
     string.length = string.length.max(i32::from(numeric_accuracy(integer).0));
@@ -363,20 +368,20 @@ fn merge_varchar_integer(left: ColumnType, right: ColumnType) -> Option<ColumnTy
     Some(string)
 }
 
-fn merge_integers(left: ScalarType, right: ScalarType) -> ScalarType {
-    use ScalarType::*;
+fn merge_integers(left: IntegerType, right: IntegerType) -> ScalarType {
+    use ScalarType::{Decimal, Integer};
     if left == right {
-        return left;
+        return Integer(left);
     }
-    match (left.integer_signedness(), right.integer_signedness()) {
-        (Some(true), Some(true)) if left == Signed64 || right == Signed64 => Signed64,
-        (Some(true), Some(true)) => Signed32,
-        (Some(false), Some(false)) if left == Unsigned64 || right == Unsigned64 => Unsigned64,
-        (Some(false), Some(false)) => Unsigned32,
-        _ if left == Unsigned64 || right == Unsigned64 => Decimal,
-        _ if matches!(left, Signed64 | Unsigned32) || matches!(right, Signed64 | Unsigned32) => {
-            Signed64
+    match (left, right) {
+        (Signed(Bits64), Signed(_)) | (Signed(_), Signed(Bits64)) => Integer(Signed(Bits64)),
+        (Signed(_), Signed(_)) => Integer(Signed(Bits32)),
+        (Unsigned(Bits64), Unsigned(_)) | (Unsigned(_), Unsigned(Bits64)) => Integer(Unsigned(Bits64)),
+        (Unsigned(_), Unsigned(_)) => Integer(Unsigned(Bits32)),
+        (Unsigned(Bits64), _) | (_, Unsigned(Bits64)) => Decimal,
+        (Signed(Bits64) | Unsigned(Bits32), _) | (_, Signed(Bits64) | Unsigned(Bits32)) => {
+            Integer(Signed(Bits64))
         }
-        _ => Signed32,
+        _ => Integer(Signed(Bits32)),
     }
 }

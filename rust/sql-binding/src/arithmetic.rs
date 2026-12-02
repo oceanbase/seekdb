@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use sql_types::{IntegerType::{Signed, Unsigned}, IntegerWidth::Bits64};
 use sql_parser::BinaryOperator;
 
 use crate::types::{ColumnType, ScalarType};
@@ -130,8 +131,8 @@ fn exact_result(
         _ => left.signed || right.signed,
     };
     let scalar = match (integer, signed) {
-        (true, true) => ScalarType::Signed64,
-        (true, false) => ScalarType::Unsigned64,
+        (true, true) => ScalarType::Integer(Signed(Bits64)),
+        (true, false) => ScalarType::Integer(Unsigned(Bits64)),
         (false, true) => ScalarType::Decimal,
         (false, false) => ScalarType::UnsignedDecimal,
     };
@@ -178,7 +179,7 @@ impl ArithmeticOperand {
                 nullable: true,
             });
         };
-        let integer = ty.scalar.integer_signedness();
+        let integer = ty.scalar.integer().map(|ty| matches!(ty, Signed(_)));
         let exact = integer
             .or(match ty.scalar {
                 ScalarType::Decimal | ScalarType::CompactDecimal => Some(true),

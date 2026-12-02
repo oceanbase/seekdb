@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use sql_types::{IntegerType::Signed, IntegerWidth::Bits64};
 use sql_parser::{AggregateQuantifier, Node, NodeKind};
 
 use crate::scalar::{OperandInput, MAX_EXPRESSION_DEPTH};
@@ -146,7 +147,7 @@ pub(crate) fn result_type(
     use AggregateFunction::{Avg, Count, Max, Min, Sum};
     if function == Count {
         return Some(ColumnType {
-            scalar: ScalarType::Signed64,
+            scalar: ScalarType::Integer(Signed(Bits64)),
             nullable: true,
             precision: 20,
             scale: 0,
@@ -201,15 +202,7 @@ fn numeric_result(mut ty: ColumnType, average: bool, div_precision_increment: i1
 
     let increment = if average { div_precision_increment } else { 0 };
     let width = match ty.scalar {
-        Signed8 => 4,
-        Signed16 => 6,
-        Signed24 => 9,
-        Signed32 => 11,
-        Signed64 | Unsigned64 => 20,
-        Unsigned8 => 3,
-        Unsigned16 => 5,
-        Unsigned24 => 8,
-        Unsigned32 => 10,
+        Integer(integer) => crate::types::integer_display_precision(integer),
         Float32 | UnsignedFloat32 | Float64 | UnsignedFloat64 => {
             ty.scalar = Float64;
             if ty.scale >= 0 {
@@ -240,7 +233,7 @@ fn numeric_result(mut ty: ColumnType, average: bool, div_precision_increment: i1
         }
         _ => ty.precision,
     };
-    let max_precision = if ty.scalar.integer_signedness().is_some() {
+    let max_precision = if ty.scalar.integer().is_some() {
         65
     } else {
         81

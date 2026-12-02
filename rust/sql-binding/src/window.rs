@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use sql_types::{IntegerType::{Signed, Unsigned}, IntegerWidth::Bits64};
 use sql_parser::{AggregateQuantifier, Node, NodeKind, NthOrigin, NullTreatment};
 use sql_parser::{expression::WindowSpec, query::SortDirection};
 
@@ -133,7 +134,7 @@ impl WindowFunction {
     ) -> Option<ColumnType> {
         let (scalar, precision, scale, length, nullable) = match self {
             Self::PercentRank | Self::CumeDist => (ScalarType::Float64, -1, -1, -1, false),
-            Self::Ntile => (ScalarType::Signed64, 20, 0, 20, true),
+            Self::Ntile => (ScalarType::Integer(Signed(Bits64)), 20, 0, 20, true),
             Self::FirstValue | Self::LastValue | Self::NthValue | Self::Lead | Self::Lag => {
                 let mut ty = arguments.first()?.scalar_type()?;
                 ty.nullable = true;
@@ -143,7 +144,7 @@ impl WindowFunction {
                 return aggregate::result_type(function, arguments.first(), context);
             }
             Self::RowNumber | Self::Rank | Self::DenseRank => {
-                (ScalarType::Unsigned64, 20, 0, 20, false)
+                (ScalarType::Integer(Unsigned(Bits64)), 20, 0, 20, false)
             }
         };
         Some(ColumnType {
@@ -386,7 +387,7 @@ fn offset_value_type(arguments: &[Expression]) -> Option<Option<ColumnType>> {
         !matches!(
             ty.scalar,
             ScalarType::Decimal | ScalarType::UnsignedDecimal | ScalarType::CompactDecimal
-        ) && ty.scalar.integer_signedness().is_none()
+        ) && ty.scalar.integer().is_none()
     }) {
         return None;
     }
@@ -394,7 +395,7 @@ fn offset_value_type(arguments: &[Expression]) -> Option<Option<ColumnType>> {
     let Some(mut ty) = result else {
         return Some(None);
     };
-    ty.scalar = ty.scalar.promote_small_integer();
+    ty.scalar = crate::set::promote_small_integer(ty.scalar);
     // A compact decimal window result can exceed the set merge precision cap.
     if ty.scalar == ScalarType::CompactDecimal && ty.precision >= 65 && left != right {
         return None;

@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use sql_types::{IntegerType::Signed, IntegerWidth::Bits32};
 use sql_parser::{BinaryOperator, Node};
 
 use crate::namespace::Namespace;
@@ -107,7 +108,7 @@ impl Predicate {
         ) && self
             .any_operand(|value| value.scalar_type().is_none_or(|ty| ty.nullable));
         ColumnType {
-            scalar: ScalarType::Signed32,
+            scalar: ScalarType::Integer(Signed(Bits32)),
             nullable,
             precision: 1,
             scale: 0,

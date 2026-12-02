@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use sql_types::{IntegerType::{Signed, Unsigned}, IntegerWidth::{Bits8, Bits64}};
 use sql_parser::{LiteralKind, Node, ParameterLoweringKind};
 
 use crate::aggregate::AggregateInput;
@@ -367,10 +368,10 @@ impl Expression {
             }) => return Some(*ty),
             Self::SignedInteger {
                 length, precision, ..
-            } => (ScalarType::Signed64, *length, *precision),
+            } => (ScalarType::Integer(Signed(Bits64)), *length, *precision),
             Self::UnsignedInteger {
                 length, precision, ..
-            } => (ScalarType::Unsigned64, *length, *precision),
+            } => (ScalarType::Integer(Unsigned(Bits64)), *length, *precision),
             Self::Arithmetic(expression) => return Some(expression.ty),
             Self::Case(case) => return case.ty,
             Self::Literal(literal) => return Some(literal.ty),
@@ -378,7 +379,7 @@ impl Expression {
             Self::Window(window) => return window.ty(),
             Self::OutputColumn { ty, .. } | Self::OuterOutput { ty, .. } | Self::Subquery { ty, .. } => return *ty,
             Self::Predicate(predicate) => return Some(predicate.ty()),
-            Self::Boolean(_) => (ScalarType::Signed8, 1, 1),
+            Self::Boolean(_) => (ScalarType::Integer(Signed(Bits8)), 1, 1),
             Self::Null | Self::DateUnit(_) | Self::Parameter(_) | Self::Row(_) | Self::Quantified { .. } => return None,
         };
         Some(ColumnType {
