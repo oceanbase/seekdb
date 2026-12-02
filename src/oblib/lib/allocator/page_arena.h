@@ -73,6 +73,11 @@ struct DefaultPageAllocator: public ObIAllocator
   {
     return ob_malloc(size, attr);
   }
+  void *alloc_page(const int64_t size)
+  {
+    return lib::ObMallocAllocator::get_instance()->alloc_page(size, attr_);
+  }
+  int64_t page_alignment() const { return lib::ObMallocAllocator::PAGE_ALIGNMENT; }
   void free(void *p) { ob_free(p); }
   void freed(const int64_t sz) {UNUSED(sz); /* mostly for effcient bulk stat reporting */ }
   void set_label(const lib::ObLabel &label) {attr_.label_ = label;};
@@ -123,6 +128,15 @@ struct ModulePageAllocator: public ObIAllocator
   {
     return nullptr == allocator_ ? ob_malloc(size, attr) : allocator_->alloc(size, attr);
   }
+  void *alloc_page(const int64_t size)
+  {
+    return nullptr == allocator_
+        ? lib::ObMallocAllocator::get_instance()->alloc_page(size, attr_) : alloc(size);
+  }
+  int64_t page_alignment() const
+  {
+    return nullptr == allocator_ ? lib::ObMallocAllocator::PAGE_ALIGNMENT : 1;
+  }
   void free(void *p)
   {
     if (nullptr == allocator_) {
@@ -155,6 +169,12 @@ class PageArena
 {
 private: // types
   typedef PageArena<CharT, PageAllocatorT> Self;
+  // Page backings can opt in by supplying both the allocation and its alignment.
+  static constexpr bool HAS_ALIGNED_PAGE_BACKING =
+      requires (PageAllocatorT &allocator, const PageAllocatorT &const_allocator, int64_t size) {
+        allocator.alloc_page(size);
+        const_allocator.page_alignment();
+      };
 
   struct Page
   {
@@ -164,20 +184,21 @@ private: // types
     Page *next_page_;
     char *alloc_end_;
     const char *page_end_;
-    char buf_[0];
 
     Page() : magic_(MAGIC), next_page_(0), alloc_end_(), page_end_()
     {}
     explicit Page(const char *end)
         : magic_(MAGIC), next_page_(0), alloc_end_(), page_end_(end)
     {
-      alloc_end_ = buf_;
+      alloc_end_ = data();
     }
 
     inline int64_t remain() const { return page_end_ - alloc_end_; }
-    inline int64_t used() const { return alloc_end_ - buf_ ; }
-    inline int64_t raw_size() const { return page_end_ - buf_ + sizeof(Page); }
-    inline int64_t reuse_size() const { return page_end_ - buf_; }
+    inline char *data() { return reinterpret_cast<char *>(this) + sizeof(Page); }
+    inline const char *data() const { return reinterpret_cast<const char *>(this) + sizeof(Page); }
+    inline int64_t used() const { return alloc_end_ - data(); }
+    inline int64_t raw_size() const { return page_end_ - reinterpret_cast<const char *>(this); }
+    inline int64_t reuse_size() const { return page_end_ - data(); }
 
     inline CharT *alloc(int64_t sz)
     {
@@ -194,7 +215,7 @@ private: // types
 
     inline void reuse()
     {
-      alloc_end_ = buf_;
+      alloc_end_ = data();
     }
   };
 
@@ -305,12 +326,17 @@ private: // helpers
   Page *alloc_new_page(const int64_t sz)
   {
     Page *page = NULL;
-    void *ptr = page_allocator_.alloc(sz);
+    void *ptr;
+    if constexpr (HAS_ALIGNED_PAGE_BACKING) {
+      ptr = page_allocator_.alloc_page(sz);
+    } else {
+      ptr = page_allocator_.alloc(sz);
+    }
 
     if (NULL != ptr) {
       page  = new(ptr) Page((char *)ptr + sz);
       if (memory_sanity_enabled()) {
-        memory_sanity_poison(page->buf_, page->page_end_ - page->buf_);
+        memory_sanity_poison(page->data(), page->page_end_ - page->data());
       }
       total_  += sz;
       ++pages_;
@@ -325,7 +351,7 @@ private: // helpers
   void free_page(Page *page)
   {
     if (memory_sanity_enabled()) {
-      memory_sanity_unpoison(page->buf_, sanity_page_end(page) - page->buf_);
+      memory_sanity_unpoison(page->data(), sanity_page_end(page) - page->data());
     }
     page_allocator_.free(page);
   }
@@ -392,6 +418,9 @@ private: // helpers
 
   CharT *alloc_big(const int64_t sz)
   {
+    if (sz <= 0 || sz > INT64_MAX - static_cast<int64_t>(sizeof(Page))) {
+      return nullptr;
+    }
     CharT *ptr = NULL;
     // big enough object to have their own page
     Page *p = alloc_new_page(sz + sizeof(Page));
@@ -582,33 +611,34 @@ public: // API
     assert(alignment > 0 && alignment < UINT32_MAX);
     assert(ob_is_power_of_two(static_cast<uint32_t>(alignment)));
     if (sz > 0 && sz <= INT64_MAX - (alignment - 1)) {
-      const int64_t max_adjusted_size = sz + alignment - 1;
       ensure_cur_page();
       if (NULL != cur_page_) {
         int64_t consumed_size = 0;
         ret = alloc_aligned_from_page(cur_page_, sz, alignment, consumed_size);
-        if (NULL == ret && is_normal_overflow(max_adjusted_size)) {
-          Page *new_page = extend_page(page_size_);
-          if (NULL != new_page) {
-            cur_page_ = new_page;
-          }
-          if (NULL != cur_page_) {
-            ret = alloc_aligned_from_page(cur_page_, sz, alignment,
-                                          consumed_size);
-          }
-        } else if (NULL == ret && lookup_next_page(max_adjusted_size)) {
-          ret =
-              alloc_aligned_from_page(cur_page_, sz, alignment, consumed_size);
-        }
         if (NULL == ret) {
-          CharT *raw = alloc_big(max_adjusted_size);
-          if (NULL != raw) {
-            const int64_t align_offset = get_align_offset(raw, alignment);
-            ret = reinterpret_cast<CharT *>(reinterpret_cast<char *>(raw) +
-                                            align_offset);
-            // The large page reserves worst-case alignment padding, but only
-            // the actual prefix before the aligned result is user-consumed.
-            consumed_size = sz + align_offset;
+          int64_t padding = alignment - 1;
+          if constexpr (HAS_ALIGNED_PAGE_BACKING) {
+            if (alignment <= page_allocator_.page_alignment()) {
+              padding = (alignment - (sizeof(Page) & (alignment - 1))) & (alignment - 1);
+            }
+          }
+          const int64_t required_size = sz + padding;
+          if (is_normal_overflow(required_size)) {
+            Page *new_page = extend_page(page_size_);
+            if (NULL != new_page) {
+              cur_page_ = new_page;
+              ret = alloc_aligned_from_page(cur_page_, sz, alignment, consumed_size);
+            }
+          } else if (lookup_next_page(required_size)) {
+            ret = alloc_aligned_from_page(cur_page_, sz, alignment, consumed_size);
+          }
+          if (NULL == ret) {
+            CharT *raw = alloc_big(required_size);
+            if (NULL != raw) {
+              const int64_t align_offset = get_align_offset(raw, alignment);
+              ret = reinterpret_cast<CharT *>(reinterpret_cast<char *>(raw) + align_offset);
+              consumed_size = sz + align_offset;
+            }
           }
         }
         if (NULL != ret) {
@@ -718,8 +748,8 @@ public: // API
       page = NULL;
     }
     if (NULL != remain_page && memory_sanity_enabled()) {
-      memory_sanity_poison(remain_page->buf_,
-                           sanity_page_end(remain_page) - remain_page->buf_);
+      memory_sanity_poison(remain_page->data(),
+                           sanity_page_end(remain_page) - remain_page->data());
     }
     header_ = cur_page_ = remain_page;
     if (NULL == cur_page_) {
@@ -783,8 +813,8 @@ public: // API
     if (memory_sanity_enabled()) {
       Page *remain_page = header_;
       while (NULL != remain_page) {
-        memory_sanity_poison(remain_page->buf_,
-                             sanity_page_end(remain_page) - remain_page->buf_);
+      memory_sanity_poison(remain_page->data(),
+                             sanity_page_end(remain_page) - remain_page->data());
         remain_page = remain_page->next_page_;
       }
     }
@@ -891,7 +921,7 @@ public: // API
     if (memory_sanity_enabled()) {
       Page *page = header_;
       while (NULL != page) {
-        memory_sanity_poison(page->buf_, sanity_page_end(page) - page->buf_);
+        memory_sanity_poison(page->data(), sanity_page_end(page) - page->data());
         page = page->next_page_;
       }
     }
