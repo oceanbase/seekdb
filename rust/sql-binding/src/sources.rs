@@ -481,6 +481,7 @@ pub(crate) fn query_output_column(
         id: index as u64,
         name: name.to_vec(),
         star_visible: true,
+        not_null_for_read: !ty.nullable,
         generated: false,
         ty,
     }

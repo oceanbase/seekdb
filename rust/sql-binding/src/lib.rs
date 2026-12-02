@@ -54,7 +54,7 @@ pub use cte::{BoundCommonTable, CommonTableRef};
 use cte::CteScope;
 use sql_parser::{expression::CastTarget, query::NamedTable, Node, NodeKind, ParameterEffects};
 pub use temporal::{
-    BoundTemporalLiteral, TemporalConversionError, TemporalConverter, TemporalKind, TemporalValue,
+    BoundTemporalLiteral, TemporalLiteralValue, TemporalConversionError, TemporalConverter, TemporalKind, TemporalValue,
 };
 
 pub use aggregate::{Aggregate, AggregateFunction};

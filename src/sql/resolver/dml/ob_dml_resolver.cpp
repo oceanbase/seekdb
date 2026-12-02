@@ -4749,23 +4749,8 @@ int ObDMLResolver::resolve_not_null_date_column_is_null(ObRawExpr *&expr, const 
       || OB_ISNULL(expr) || OB_ISNULL(col_type)) {
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(params_.expr_factory_->create_raw_expr(T_OP_EQ, equal_expr))) {
-  } else if (col_type->is_date() &&
-             OB_FAIL(ObRawExprUtils::build_const_date_expr(*params_.expr_factory_,
-                                                           ObTimeConverter::ZERO_DATE,
-                                                           zero_date))) {
-  } else if (col_type->is_datetime() &&
-             OB_FAIL(ObRawExprUtils::build_const_datetime_expr(*params_.expr_factory_,
-                                                               ObTimeConverter::ZERO_DATETIME,
-                                                               zero_date))) {
-  } else if (col_type->is_mysql_date() &&
-             OB_FAIL(ObRawExprUtils::build_const_mysql_date_expr(*params_.expr_factory_,
-                                                                 ObTimeConverter::MYSQL_ZERO_DATE,
-                                                                 zero_date))) {
-  } else if (col_type->is_mysql_datetime() &&
-             OB_FAIL(ObRawExprUtils::build_const_mysql_datetime_expr(*params_.expr_factory_,
-                                                               ObTimeConverter::MYSQL_ZERO_DATETIME,
-                                                               zero_date))) {
-  }else if (OB_ISNULL(equal_expr) || OB_ISNULL(zero_date)) {
+  } else if (OB_FAIL(ObRawExprUtils::build_zero_date_expr(*params_.expr_factory_, col_type->get_type(), zero_date))) {
+  } else if (OB_ISNULL(equal_expr) || OB_ISNULL(zero_date)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(equal_expr->set_param_exprs(expr->get_param_expr(0), zero_date))) {
   } else if (OB_FAIL(param_exprs.push_back(expr))) {

@@ -117,6 +117,29 @@ pub enum Predicate {
 }
 
 impl Predicate {
+    fn null_test(operand: Expression, negated: bool, location: ColumnScope, scope: &Namespace<'_, '_>) -> Self {
+        let zero = match &operand {
+            Expression::Column(ValueRef::Column(reference)) if location == ColumnScope::Where && !negated => {
+                let table = &scope.tables[reference.relation.0];
+                crate::BoundTemporalLiteral::zero_date(reference.ty.scalar).filter(|_| {
+                    matches!(table.relation, crate::BoundRelation::Table(_))
+                        && table.columns.iter().any(|column| column.id == reference.id && column.not_null_for_read)
+                })
+            }
+            _ => None,
+        };
+        let Some(zero) = zero else { return Self::NullTest { operand, negated }; };
+        // Outer joins still need the ordinary null test for null-extended rows.
+        let null = Self::NullTest { operand: operand.clone(), negated: false };
+        let equal = Self::Compare {
+            operator: Comparison::Equal, left: operand, right: Expression::TemporalLiteral(zero),
+        };
+        Self::Logical {
+            operator: LogicalOperator::Or,
+            operands: vec![Expression::Predicate(Box::new(null)), Expression::Predicate(Box::new(equal))],
+        }
+    }
+
     pub(crate) fn membership(subject: Expression, mut values: Vec<Expression>, negated: bool) -> Self {
         if values.len() == 1 {
             Self::Compare {
@@ -316,10 +339,7 @@ impl<'sql> PredicateInput<'sql> {
             };
         }
         let predicate = match self {
-            Self::NullTest(value, negated) => Predicate::NullTest {
-                operand: bind!(value),
-                negated: *negated,
-            },
+            Self::NullTest(value, negated) => Predicate::null_test(bind!(value), *negated, location, scope),
             Self::Truth(value) => Predicate::Truth(bind!(value)),
             Self::Not(value) => {
                 let value = bind!(value);

@@ -349,8 +349,8 @@ impl<'sql> OperandInput<'sql> {
                 ))?;
                 let decoded = converter.convert(*kind, text).map_err(BindError::TemporalConversion)?;
                 let (value, scale) = match decoded {
-                    TemporalValue::Valid { value, scale } => (Ok(value), scale),
-                    TemporalValue::Invalid => (Err((*text).into()), 0),
+                    TemporalValue::Valid { value, scale } => (crate::TemporalLiteralValue::Encoded(value), scale),
+                    TemporalValue::Invalid => (crate::TemporalLiteralValue::Invalid((*text).into()), 0),
                 };
                 Expression::TemporalLiteral(BoundTemporalLiteral { kind: *kind, value, scale })
             }

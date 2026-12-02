@@ -55,6 +55,7 @@ mod ffi {
         IntroducedHexLiteral,
         TemporalLiteral,
         InvalidTemporalLiteral,
+        ZeroDate,
         UserVariable,
     }
 
@@ -272,6 +273,7 @@ mod ffi {
         id: u64,
         name: Vec<u8>,
         star_visible: bool,
+        not_null_for_read: bool,
         generated: bool,
         ty: TypeFacts,
     }
@@ -1214,6 +1216,7 @@ fn table_lookup(facts: ffi::TableFacts) -> Result<RelationLookup, i32> {
                     id: column.id,
                     name: column.name,
                     star_visible: column.star_visible,
+                    not_null_for_read: column.not_null_for_read,
                     generated: column.generated,
                     ty: column_type(column.ty),
                 })
@@ -2347,8 +2350,9 @@ impl EncodedExpressions {
                 temporal_kind = literal.kind.into();
                 temporal_scale = literal.scale;
                 match literal.value {
-                    Ok(value) => (ExpressionKind::TemporalLiteral, 0, value as u64, 0, 0),
-                    Err(text) => {
+                    crate::TemporalLiteralValue::Encoded(value) => (ExpressionKind::TemporalLiteral, 0, value as u64, 0, 0),
+                    crate::TemporalLiteralValue::ZeroDate => (ExpressionKind::ZeroDate, 0, 0, 0, 0),
+                    crate::TemporalLiteralValue::Invalid(text) => {
                         let offset = self.literal_bytes.len();
                         let length = text.len() as u64;
                         self.literal_bytes.extend_from_slice(&text);

@@ -469,7 +469,7 @@ fn bind_temporal_literals_with_an_explicit_value_converter() {
     let parsed = parse_query(sql);
     let query = bind_query(parsed.root(), sql, context, &TestCatalog).ok().flatten().expect("defer invalid value");
     assert!(matches!(&query.projection[0].expression, Expression::TemporalLiteral(value)
-        if matches!(&value.value, Err(text) if text.as_ref() == b"2026-02-29")));
+        if matches!(&value.value, TemporalLiteralValue::Invalid(text) if text.as_ref() == b"2026-02-29")));
 
     let sql = b"SELECT TIMESTAMP '2024-02-29'";
     let parsed = parse_query(sql);
@@ -520,6 +520,7 @@ fn test_table(name: TableName<'_>) -> RelationLookup {
                     id: 16 + i as u64,
                     name: name.as_bytes().to_vec(),
                     star_visible: true,
+                    not_null_for_read: !nullable,
                     generated: false,
                     ty: ColumnType {
                         scalar: ScalarType::Integer(integer),
@@ -533,6 +534,11 @@ fn test_table(name: TableName<'_>) -> RelationLookup {
                 })
                 .collect(),
         })
+    } else if name.database == b"db" && name.name == b"dates" {
+        let RelationLookup::Table(mut table) = test_table(TableName { database: b"db", name: b"tab" }) else { unreachable!() };
+        table.columns[0].ty.scalar = ScalarType::MysqlDateTime;
+        table.columns[0].not_null_for_read = true;
+        RelationLookup::Table(table)
     } else if name.database == b"db" && name.name == b"tab" {
         RelationLookup::Table(Table {
             id: 910,
@@ -543,6 +549,7 @@ fn test_table(name: TableName<'_>) -> RelationLookup {
                     id: 19,
                     name: b"Id".to_vec(),
                     star_visible: true,
+                    not_null_for_read: false,
                     generated: false,
                     ty: ColumnType {
                         scalar: ScalarType::Integer(Signed(Bits32)),
@@ -558,6 +565,7 @@ fn test_table(name: TableName<'_>) -> RelationLookup {
                     id: 20,
                     name: b"secret".to_vec(),
                     star_visible: false,
+                    not_null_for_read: true,
                     generated: true,
                     ty: ColumnType {
                         scalar: ScalarType::Integer(Signed(Bits64)),
@@ -574,6 +582,24 @@ fn test_table(name: TableName<'_>) -> RelationLookup {
     } else {
         RelationLookup::Missing
     }
+}
+
+#[test]
+fn zero_date_in_a_where_clause_keeps_null_extended_rows() {
+    let sql = b"SELECT r.id IS NULL FROM db.dates l LEFT JOIN db.dates r ON l.id=r.id WHERE r.id IS NULL";
+    let parsed = parse_query(sql);
+    let bound = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog).unwrap().unwrap();
+    assert!(matches!(&bound.projection[0].expression, Expression::Predicate(test)
+        if matches!(test.as_ref(), Predicate::NullTest { negated: false, .. })));
+    let [Predicate::Logical { operator: LogicalOperator::Or, operands }] = bound.filter.as_slice() else {
+        panic!("expected the zero-date WHERE predicate");
+    };
+    assert!(matches!(&operands[0], Expression::Predicate(test)
+        if matches!(test.as_ref(), Predicate::NullTest { negated: false, .. })));
+    assert!(matches!(&operands[1], Expression::Predicate(test)
+        if matches!(test.as_ref(), Predicate::Compare { operator: Comparison::Equal,
+            right: Expression::TemporalLiteral(BoundTemporalLiteral { kind: TemporalKind::MysqlDateTime,
+                value: TemporalLiteralValue::ZeroDate, .. }), .. })));
 }
 
 #[test]

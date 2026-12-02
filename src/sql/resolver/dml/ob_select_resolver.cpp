@@ -1010,7 +1010,7 @@ binding::TableFacts binding::CatalogReader::read_table_facts(const ObTableSchema
           column->get_accuracy().get_length_semantics() == LS_CHAR,
           static_cast<uint16_t>(column->get_collation_type())};
       facts.columns.push_back(CatalogColumn{column->get_column_id(),
-          copy_name(column->get_column_name_str()), !column->is_invisible_column(),
+          copy_name(column->get_column_name_str()), !column->is_invisible_column(), column->is_not_null_for_read(),
           column->is_generated_column(), type});
     }
   }
@@ -1590,6 +1590,13 @@ static int lower_scalar_leaf(const binding::ExpressionBinding &value,
     case Kind::UnsignedInteger:
       OZ(lower_bound_constant(value, params, expr));
       break;
+    case Kind::ZeroDate: {
+      ObConstRawExpr *zero = nullptr;
+      OZ(ObRawExprUtils::build_zero_date_expr(*params.expr_factory_,
+                                             temporal_value_type(value.temporal_kind), zero));
+      OX(expr = zero);
+      break;
+    }
     case Kind::TemporalLiteral:
       OZ(lower_bound_temporal_literal(value, params, expr));
       break;

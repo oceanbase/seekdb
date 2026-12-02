@@ -3490,6 +3490,17 @@ int ObRawExprUtils::build_const_number_expr(ObRawExprFactory &expr_factory,
   return ret;
 }
 
+int ObRawExprUtils::build_zero_date_expr(ObRawExprFactory &factory, ObObjType type, ObConstRawExpr *&expr)
+{
+  switch (type) {
+    case ObDateType: return build_const_date_expr(factory, ObTimeConverter::ZERO_DATE, expr);
+    case ObDateTimeType: return build_const_datetime_expr(factory, ObTimeConverter::ZERO_DATETIME, expr);
+    case ObMySQLDateType: return build_const_mysql_date_expr(factory, ObTimeConverter::MYSQL_ZERO_DATE, expr);
+    case ObMySQLDateTimeType: return build_const_mysql_datetime_expr(factory, ObTimeConverter::MYSQL_ZERO_DATETIME, expr);
+    default: return OB_INVALID_ARGUMENT;
+  }
+}
+
 int ObRawExprUtils::build_const_datetime_expr(ObRawExprFactory &expr_factory,
                                               int64_t int_value,
                                               ObConstRawExpr *&expr){
