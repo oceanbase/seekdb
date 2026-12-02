@@ -1981,6 +1981,7 @@ ObItemType bound_operation_type(binding::OperationKind kind)
     case Kind::Or: return T_OP_OR;
     case Kind::Xor: return T_OP_XOR;
     case Kind::Not: return T_OP_NOT;
+    case Kind::Substring: return T_FUN_SYS_SUBSTR;
     case Kind::CastSigned:
     case Kind::CastUnsigned:
     case Kind::CastDecimal:
@@ -2228,6 +2229,13 @@ int BoundExpressions::lower_operation(const binding::OperationBinding &operation
     OZ(lower_scalar_cast(operation, params, lower_value, expr));
   } else if (kind == Kind::Case || kind == Kind::ArgumentCase) {
     OZ(lower_case_operation(operation, bound.operands, type, *params.expr_factory_, lower_value, expr));
+  } else if (kind == Kind::Substring) {
+    ObSysFunRawExpr *function = nullptr;
+    OZ(params.expr_factory_->create_raw_expr(type, function));
+    OX(function->set_func_name(ObString::make_string("substr")));
+    OZ(function->init_param_exprs(operation.operand_count));
+    OZ(append_operation_operands(operation, bound.operands, lower_value, *function));
+    OX(expr = function);
   } else if (operation.aggregation != binding::Aggregation::None) {
     OZ(lower_aggregate(operation, type, expr));
   } else if (kind == Kind::And || kind == Kind::Or || kind == Kind::Xor || kind == Kind::Row) {

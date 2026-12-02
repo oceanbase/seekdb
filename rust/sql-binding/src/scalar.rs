@@ -85,6 +85,7 @@ pub(crate) enum OperandInput<'sql> {
     ViewVariable,
     Arithmetic(ArithmeticOperator, Box<[Self; 2]>),
     Bitwise(BitwiseOperator, Box<[Self]>),
+    Substring(Box<[Self]>),
     Cast { value: Box<Self>, target: CastTarget, charset: &'sql [u8] },
     Case(Box<CaseInput<'sql>>),
     Aggregate(AggregateInput<'sql>),
@@ -227,6 +228,11 @@ impl<'sql> OperandInput<'sql> {
         if depth == MAX_EXPRESSION_DEPTH {
             return None;
         }
+        if let Some(arguments) = node.substring_arguments() {
+            let operands = arguments.iter().map(|arg| Self::read_nested(arg, context, false, depth + 1))
+                .collect::<Option<Box<[_]>>>()?;
+            return Some(Self::Substring(operands));
+        }
         if let Some(cast) = node.scalar_cast() {
             let value = Self::read_nested(cast.value, context, false, depth + 1)?;
             return Some(Self::Cast {
@@ -281,7 +287,7 @@ impl<'sql> OperandInput<'sql> {
         match self {
             Self::Column(_) | Self::InsertedColumn(_) => true,
             Self::Arithmetic(_, operands) => operands.iter().any(Self::references_column),
-            Self::Bitwise(_, operands) => operands.iter().any(Self::references_column),
+            Self::Bitwise(_, operands) | Self::Substring(operands) => operands.iter().any(Self::references_column),
             Self::Cast { value, .. } => value.references_column(),
             Self::Case(case) => case.references_column(),
             Self::Aggregate(aggregate) => aggregate.references_column(),
@@ -402,6 +408,15 @@ impl<'sql> OperandInput<'sql> {
                         collation: BINARY_COLLATION,
                     }),
                 }
+            }
+            Self::Substring(operands) => {
+                let mut values = Vec::with_capacity(operands.len());
+                for operand in operands {
+                    let Some(value) = operand.bind(scope, context, location, parameters)? else { return Ok(None) };
+                    values.push(value);
+                }
+                let Some(ty) = substring_type(&values) else { return Ok(None) };
+                Expression::Substring { operands: values.into_boxed_slice(), ty }
             }
             Self::Aggregate(aggregate) => return aggregate.bind(scope, context, location, parameters),
             Self::Window(window) => return window.bind(scope, context, location, parameters),
@@ -541,7 +556,7 @@ impl Expression {
                 expression.left.uses_parameter() || expression.right.uses_parameter()
             }
             Self::Case(case) => case.expressions().any(Self::uses_parameter),
-            Self::Bitwise { operands, .. } => operands.iter().any(Self::uses_parameter),
+            Self::Bitwise { operands, .. } | Self::Substring { operands, .. } => operands.iter().any(Self::uses_parameter),
             Self::Negate(value) | Self::Cast { value, .. } => value.uses_parameter(),
             Self::Aggregate(aggregate) => aggregate.arguments.iter().any(Expression::uses_parameter),
             Self::Window(window) => window.expressions().any(Expression::uses_parameter),
@@ -557,7 +572,7 @@ impl Expression {
             Self::Subquery { .. } | Self::Quantified { .. } => true,
             Self::Arithmetic(operation) => operation.left.uses_query_scope(scope) || operation.right.uses_query_scope(scope),
             Self::Case(case) => case.expressions().any(|value| value.uses_query_scope(scope)),
-            Self::Bitwise { operands, .. } => operands.iter().any(|value| value.uses_query_scope(scope)),
+            Self::Bitwise { operands, .. } | Self::Substring { operands, .. } => operands.iter().any(|value| value.uses_query_scope(scope)),
             Self::Negate(value) | Self::Cast { value, .. } => value.uses_query_scope(scope),
             Self::Window(window) => window.expressions().any(|value| value.uses_query_scope(scope)),
             Self::Predicate(test) => test.any_operand(|expr| expr.uses_query_scope(scope)),
@@ -574,7 +589,7 @@ impl Expression {
                 expression.left.has_aggregate(scope) || expression.right.has_aggregate(scope)
             }
             Self::Case(case) => case.expressions().any(|value| value.has_aggregate(scope)),
-            Self::Bitwise { operands, .. } => operands.iter().any(|value| value.has_aggregate(scope)),
+            Self::Bitwise { operands, .. } | Self::Substring { operands, .. } => operands.iter().any(|value| value.has_aggregate(scope)),
             Self::Negate(value) | Self::Cast { value, .. } => value.has_aggregate(scope),
             Self::Predicate(predicate) => predicate.any_operand(|value| value.has_aggregate(scope)),
             Self::Row(items) => items.iter().any(|value| value.has_aggregate(scope)),
@@ -587,7 +602,7 @@ impl Expression {
             Self::Window(_) => true,
             Self::Arithmetic(value) => value.left.has_window(scope) || value.right.has_window(scope),
             Self::Case(case) => case.expressions().any(|value| value.has_window(scope)),
-            Self::Bitwise { operands, .. } => operands.iter().any(|value| value.has_window(scope)),
+            Self::Bitwise { operands, .. } | Self::Substring { operands, .. } => operands.iter().any(|value| value.has_window(scope)),
             Self::Negate(value) | Self::Cast { value, .. } => value.has_window(scope),
             Self::Predicate(predicate) => predicate.any_operand(|value| value.has_window(scope)),
             Self::Row(items) => items.iter().any(|value| value.has_window(scope)),
@@ -615,6 +630,7 @@ impl Expression {
             } => (ScalarType::Integer(Unsigned(Bits64)), *length, *precision),
             Self::Arithmetic(expression) => return expression.ty,
             Self::Cast { output, .. } => return output.scalar_type(),
+            Self::Substring { ty, .. } => return Some(*ty),
             Self::Bitwise { ty, .. } => return *ty,
             Self::Case(case) => return case.ty,
             Self::Literal(literal) => return Some(literal.ty),
@@ -637,6 +653,37 @@ impl Expression {
             collation: BINARY_COLLATION,
         })
     }
+}
+
+fn substring_type(operands: &[Expression]) -> Option<ColumnType> {
+    let (input, start, length) = match operands {
+        [input, start] => (input, start, None),
+        [input, start, length] => (input, start, Some(length)),
+        _ => return None,
+    };
+    if !matches!(input, Expression::Column(_) | Expression::OuterColumn { .. }
+        | Expression::OutputColumn { .. } | Expression::OuterOutput { .. }) {
+        return None;
+    }
+    let ty = input.scalar_type()?;
+    if !matches!(ty.scalar, ScalarType::Character | ScalarType::Varchar) {
+        return None;
+    }
+    let Expression::SignedInteger { value: start, .. } = start else { return None };
+    let width = i64::from(ty.length);
+    let count = match length {
+        Some(Expression::SignedInteger { value, .. }) => *value,
+        Some(_) => return None,
+        None => width,
+    };
+    let length = if count <= 0 || *start > width || width <= 0 {
+        0
+    } else if *start > 0 {
+        count.min(width - *start + 1)
+    } else {
+        width
+    };
+    Some(ColumnType { scalar: ScalarType::Varchar, length: length as i32, ..ty })
 }
 
 impl BitwiseOperator {

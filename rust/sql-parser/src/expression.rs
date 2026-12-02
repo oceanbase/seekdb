@@ -378,6 +378,15 @@ pub(crate) fn aggregate_quantifier(aggregate: &Node) -> AggregateQuantifier {
 }
 
 impl Node {
+    pub fn substring_arguments(&self) -> Option<&[Node]> {
+        let call = self.unparenthesized();
+        if call.kind != Kind::Function || !call_qualifiers(call).is_empty() || call_name(call) != "substr" {
+            return None;
+        }
+        let arguments = call_arguments(call);
+        matches!(arguments.len(), 2 | 3).then_some(arguments)
+    }
+
     pub fn aggregate_call(&self) -> (Kind, &[Node], AggregateQuantifier) {
         let node = self.unparenthesized();
         (node.kind(), call_arguments(node), aggregate_quantifier(node))

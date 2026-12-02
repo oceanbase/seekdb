@@ -531,7 +531,7 @@ fn is_insert_scalar(operand: &OperandInput<'_>, allow_predicate: bool) -> bool {
         OperandInput::Arithmetic(_, operands) => operands
             .iter()
             .all(|operand| is_insert_scalar(operand, allow_predicate)),
-        OperandInput::Bitwise(_, operands) => operands
+        OperandInput::Bitwise(_, operands) | OperandInput::Substring(operands) => operands
             .iter()
             .all(|operand| is_insert_scalar(operand, allow_predicate)),
         OperandInput::Cast { value, .. } => is_insert_scalar(value, allow_predicate),
