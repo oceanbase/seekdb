@@ -156,8 +156,14 @@ mod ffi {
         setting: VariableSetting,
     }
 
+    enum FirstUseError {
+        None,
+        UnsupportedIteration,
+    }
+
     struct BodyCompilation {
         status: BodyStatus,
+        first_use_error: FirstUseError,
         name: Vec<u8>,
         precision: u64,
         scale: u64,
@@ -1135,12 +1141,13 @@ fn compile_body(
     result_type: ffi::RoutineType,
     options: ffi::BodyOptions,
 ) -> ffi::BodyCompilation {
-    use crate::compiler::{compile_routine, CommandKind, CompileError, CompileOptions, Parameter};
+    use crate::compiler::{compile_routine, CommandKind, CompileError, CompileOptions, FirstUseError, Parameter};
     use ffi::BodyStatus;
     use sql_decimal::DeclarationError;
 
     let mut result = ffi::BodyCompilation {
         status: BodyStatus::Unsupported,
+        first_use_error: ffi::FirstUseError::None,
         name: Vec::new(),
         precision: 0,
         scale: 0,
@@ -1235,7 +1242,12 @@ fn compile_body(
                 }
             }).collect();
             result.cursor_slots = body.cursor_slots;
-            result.program.0 = Some(Arc::new(body.program));
+            match body.program {
+                Ok(program) => result.program.0 = Some(Arc::new(program)),
+                Err(FirstUseError::UnsupportedIteration) => {
+                    result.first_use_error = ffi::FirstUseError::UnsupportedIteration;
+                }
+            }
             result.outputs = body.outputs;
             result.has_return = body.has_return;
             result.has_handlers = body.has_handlers;

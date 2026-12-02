@@ -1454,6 +1454,9 @@ int ObPLFunction::compile_native_body(const share::schema::ObRoutineInfo &routin
   if (const int error = prepare_routine_sql(context, compilation->sql_commands, commands); error != OB_SUCCESS) {
     return error;
   }
+  if (compilation->first_use_error == runtime::FirstUseError::UnsupportedIteration) {
+    return OB_NOT_SUPPORTED;
+  }
   native_routine_ = OB_NEWx(NativeRoutine, (&get_allocator()), std::move(compilation->program),
       std::move(compilation->outputs), std::move(commands), std::vector<NativeRowField>(),
       compilation->has_handlers, false, compilation->cursor_slots);

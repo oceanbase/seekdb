@@ -77,7 +77,7 @@ fn compiled_temporal_assignments_preserve_the_value_domain_and_use_routine_preci
             Some(SqlType::Temporal(to)), CompileOptions { fractional_seconds_mode: mode, ..COMPILE_OPTIONS },
         )?.unwrap();
         let mut runtime = Runtime::default();
-        let frame = runtime.enter(Arc::new(body.program), vec![value]).unwrap();
+        let frame = runtime.enter(Arc::new(body.program.unwrap()), vec![value]).unwrap();
         let Event::Complete(Ok(completion)) = runtime.step(frame, 100).unwrap() else {
             panic!("{source} should complete without host SQL");
         };
@@ -162,7 +162,7 @@ fn compiled_temporal_choices_keep_null_and_only_convert_the_selected_value() {
             source, SqlMode::default(), ParseMode::Routine, StackBounds { low: 0, high: usize::MAX },
         ).unwrap_or_else(|_| panic!("stored function should parse"));
         Arc::new(compile_routine(parsed.root(), source, params, Some(result), COMPILE_OPTIONS)
-            .unwrap().unwrap().program)
+            .unwrap().unwrap().program.unwrap())
     };
     let run = |program: &Arc<Program>, values| {
         let mut runtime = Runtime::default();
@@ -252,7 +252,7 @@ fn compiled_civil_time_conversions_preserve_dates_and_cast_precision() {
     let program = Arc::new(compile_routine(
         parsed.root(), source, &parameters, None,
         CompileOptions { fractional_seconds_mode: FractionalSecondsMode::Truncate, ..COMPILE_OPTIONS },
-    ).unwrap().unwrap().program);
+    ).unwrap().unwrap().program.unwrap());
     let date = CalendarDate { year: 2024, month: 2, day: 31 };
     let calendar = Temporal::CalendarDateTime(CalendarDateTime {
         date, hour: 23, minute: 59, second: 59, microsecond: 999_999,
@@ -339,7 +339,7 @@ fn timestamp_conversion_reacquires_the_time_zone_after_sql() {
             CompileOptions { date_representation, ..COMPILE_OPTIONS },
         ).unwrap().unwrap();
         let mut runtime = Runtime::default();
-        let frame = runtime.enter(Arc::new(body.program), vec![stamp.clone()]).unwrap();
+        let frame = runtime.enter(Arc::new(body.program.unwrap()), vec![stamp.clone()]).unwrap();
         let request = loop {
             let context = TemporalContext { time_zone: Some(&Offset(0)), ..TemporalContext::default() };
             match runtime.step_with_context(frame, 100, context).unwrap() {
@@ -401,7 +401,7 @@ fn local_timestamp_gap_respects_calendar_conversion_mode() {
             CompileOptions { overflow, ..COMPILE_OPTIONS },
         ).unwrap().unwrap();
         let mut runtime = Runtime::default();
-        let frame = runtime.enter(Arc::new(body.program), vec![Value::Temporal(input)]).unwrap();
+        let frame = runtime.enter(Arc::new(body.program.unwrap()), vec![Value::Temporal(input)]).unwrap();
         let context = TemporalContext { time_zone: Some(&Gap), ..TemporalContext::default() };
         let Event::Complete(result) = runtime.step_with_context(frame, 100, context).unwrap() else {
             panic!("time-zone conversion should complete without host SQL");
@@ -449,7 +449,7 @@ fn timestamp_choices_compare_each_pair_in_the_legacy_domain() {
         let options = CompileOptions { date_representation: DateRepresentation::Calendar, ..COMPILE_OPTIONS };
         let body = compile_routine(parsed.root(), source, &parameters, Some(integer), options).unwrap().unwrap();
         let mut runtime = Runtime::default();
-        let frame = runtime.enter(Arc::new(body.program), vec![
+        let frame = runtime.enter(Arc::new(body.program.unwrap()), vec![
             Value::Temporal(Temporal::Timestamp(Some(1_730_611_800_123_456))),
             Value::Temporal(Temporal::Timestamp(Some(1_730_615_400_123_456))),
             wall,
@@ -477,6 +477,52 @@ fn timestamp_choices_compare_each_pair_in_the_legacy_domain() {
         Value::Temporal(Temporal::CalendarDateTime(CalendarDateTime { hour: 0, ..local })),
         Value::Signed(0),
     );
+}
+
+#[test]
+fn handler_wrapped_iterate_has_a_first_use_error_even_when_unreachable() {
+    use crate::compiler::{FirstUseError, compile_routine};
+    use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
+
+    for (handler, jump, rejected) in [
+        ("CONTINUE", "ITERATE", true),
+        ("CONTINUE", "LEAVE", false),
+        ("EXIT", "ITERATE", false),
+    ] {
+        let sql = format!("BEGIN
+          DECLARE {handler} HANDLER FOR SQLWARNING SET @iterated=2;
+          SET @iterated=1;
+          mark: WHILE 1=0 DO {jump} mark; END WHILE;
+        END");
+        let source = sql.as_bytes();
+        let parsed = parse(
+            source, SqlMode::default(), ParseMode::Routine, StackBounds { low: 0, high: usize::MAX },
+        ).unwrap();
+        let body = compile_routine(parsed.root(), source, &[], None, COMPILE_OPTIONS)
+            .unwrap().expect("the routine can be registered");
+        assert_eq!(matches!(body.program, Err(FirstUseError::UnsupportedIteration)), rejected);
+    }
+}
+
+#[test]
+fn handler_wrapped_iterate_allows_later_create_diagnostics() {
+    use crate::compiler::{CompileError, compile_routine};
+    use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
+
+    let source = b"BEGIN
+      DECLARE CONTINUE HANDLER FOR SQLWARNING SET @iterated=2;
+      mark: WHILE 1=0 DO
+        ITERATE mark;
+      END WHILE;
+      SET @iterated=label_probe_missing_value;
+    END";
+    let parsed = parse(
+        source, SqlMode::default(), ParseMode::Routine, StackBounds { low: 0, high: usize::MAX },
+    ).unwrap();
+    assert!(matches!(
+        compile_routine(parsed.root(), source, &[], None, COMPILE_OPTIONS),
+        Err(CompileError::UnknownSource(name)) if name == b"label_probe_missing_value"
+    ));
 }
 
 #[test]
@@ -512,7 +558,7 @@ fn bare_set_prefers_the_local_scope_and_can_use_a_runtime_value() {
         if name.eq_ignore_ascii_case(b"time_zone")));
 
     let mut runtime = Runtime::default();
-    let frame = runtime.enter(Arc::new(body.program), vec![Value::Text(Arc::from(&b"+05:30"[..]), text)]).unwrap();
+    let frame = runtime.enter(Arc::new(body.program.unwrap()), vec![Value::Text(Arc::from(&b"+05:30"[..]), text)]).unwrap();
     for command in 0..2 {
         let Event::Sql(request) = runtime.step(frame, 100).unwrap() else {
             panic!("expected a session assignment");
@@ -581,7 +627,7 @@ fn named_set_binds_numeric_literals_with_their_sql_types() {
     assert_eq!(fraction.inputs, [SqlType::Decimal(DecimalType::new(5, 2).unwrap())]);
 
     let mut runtime = Runtime::default();
-    let frame = runtime.enter(Arc::new(body.program), vec![]).unwrap();
+    let frame = runtime.enter(Arc::new(body.program.unwrap()), vec![]).unwrap();
     for command in 0..4 {
         let request = loop {
             match runtime.step(frame, 100).unwrap() {
@@ -637,7 +683,7 @@ fn mixed_set_preserves_assignment_order_and_skips_the_rest_after_an_error() {
         if name == b"seen"));
     assert!(matches!(&default.kind, CommandKind::Setting { name, scope: SettingScope::Session, is_default: true }
         if name == b"time_zone"));
-    let program = Arc::new(body.program);
+    let program = Arc::new(body.program.unwrap());
     for (fail, warn) in [(false, false), (true, false), (false, true)] {
         let mut runtime = Runtime::default();
         let frame = runtime.enter(Arc::clone(&program), vec![]).unwrap();
@@ -754,7 +800,7 @@ fn compiled_diagnostics_project_local_slots_and_request_the_active_condition() {
     assert!(sql.contains(":2 = MYSQL_ERRNO, @saved_state = RETURNED_SQLSTATE"), "{sql}");
 
     let mut runtime = Runtime::default();
-    let frame = runtime.enter(Arc::new(body.program), vec![]).unwrap();
+    let frame = runtime.enter(Arc::new(body.program.unwrap()), vec![]).unwrap();
     let mut requests = 0;
     loop {
         match runtime.step(frame, 100).unwrap() {
@@ -817,7 +863,7 @@ fn time_casts_use_the_current_statement_date_and_report_zone_transition_errors()
             CompileOptions { date_representation, overflow: OverflowPolicy::Clamp, ..COMPILE_OPTIONS },
         ).unwrap().unwrap();
         let mut runtime = Runtime::default();
-        let frame = runtime.enter(Arc::new(compiled.program), vec![Value::Temporal(Temporal::Time(duration))]).unwrap();
+        let frame = runtime.enter(Arc::new(compiled.program.unwrap()), vec![Value::Temporal(Temporal::Time(duration))]).unwrap();
         let context = TemporalContext {
             time_zone: Some(zone),
             statement_timestamp: Some(1_704_670_200_000_000),
@@ -876,7 +922,7 @@ fn compiles_real_assignments_into_integer_and_decimal_slots() {
         .unwrap()
         .unwrap();
     let mut runtime = Runtime::default();
-    let frame = runtime.enter(Arc::new(body.program), vec![
+    let frame = runtime.enter(Arc::new(body.program.unwrap()), vec![
         Value::Float64(1.005), Value::Float32(-0.5), Value::Null, Value::Null, Value::Null,
     ]).unwrap();
     assert_eq!(
@@ -920,7 +966,7 @@ fn compiles_bit_declarations_and_preserves_the_value_domain() {
     let body = compile_routine(parsed.root(), source, &parameters, None, COMPILE_OPTIONS)
         .unwrap()
         .unwrap();
-    let program = Arc::new(body.program);
+    let program = Arc::new(body.program.unwrap());
     for (source, expected) in [
         (Value::Bit(257), Value::Signed(1)),
         (Value::Bit(1), Value::Signed(0)),
@@ -969,7 +1015,7 @@ fn bit_arithmetic_preserves_the_unsigned_operand_and_exact_decimal_result() {
         .unwrap();
     let mut runtime = Runtime::default();
     let frame = runtime.enter(
-        Arc::new(body.program), vec![Value::Bit(u64::MAX), Value::Signed(-1), Value::Null, Value::Null],
+        Arc::new(body.program.unwrap()), vec![Value::Bit(u64::MAX), Value::Signed(-1), Value::Null, Value::Null],
     ).unwrap();
     assert_eq!(
         runtime.step(frame, 100),
@@ -1022,7 +1068,7 @@ fn bit_predicates_keep_exact_magnitudes_and_compare_in_and_case_pairwise() {
     let body = compile_routine(parsed.root(), source, &parameters, None, COMPILE_OPTIONS)
         .unwrap()
         .unwrap();
-    let program = Arc::new(body.program);
+    let program = Arc::new(body.program.unwrap());
     for (bit, integer, decimal, double, expected) in [
         (u64::MAX, i64::MAX, b"18446744073709551615.01".as_slice(), 0.0, [0, 0, 0, 1]),
         (1 << 53 | 1, 1 << 53, b"9007199254740993.00", 0.0, [1, 0, 0, 1]),
@@ -1082,7 +1128,7 @@ fn mixed_bit_choices_follow_case_and_ifnull_result_types() {
     let body = compile_routine(parsed.root(), source, &parameters, None, COMPILE_OPTIONS)
         .unwrap()
         .unwrap();
-    let program = Arc::new(body.program);
+    let program = Arc::new(body.program.unwrap());
     for (bit_in, signed_in, selected) in [
         (Value::Bit(u64::MAX), Value::Signed(-1), b"18446744073709551615.00".as_slice()),
         (Value::Bit(u64::MAX), Value::Null, b"18446744073709551615.00"),
@@ -1137,7 +1183,7 @@ fn compiles_and_runs_a_decimal_procedure_from_stored_source() {
     let value = |text: &[u8]| Value::Decimal(Arc::new(Decimal::from_sql_text(text).unwrap()));
     let mut runtime = Runtime::default();
     let frame = runtime
-        .enter(Arc::new(compiled.program), vec![value(b"12.3456"), Value::Null])
+        .enter(Arc::new(compiled.program.unwrap()), vec![value(b"12.3456"), Value::Null])
         .unwrap();
     assert_eq!(
         runtime.step(frame, 100),
@@ -1179,7 +1225,7 @@ fn compiled_select_into_binds_scope_slots_and_consumes_the_reply() {
     assert_eq!(compiled.sql_commands[0].outputs, [SqlType::Decimal(DecimalType::new(10, 4).unwrap())]);
     let value = |text: &[u8]| Value::Decimal(Arc::new(Decimal::from_sql_text(text).unwrap()));
     let mut runtime = Runtime::default();
-    let frame = runtime.enter(Arc::new(compiled.program), vec![value(b"2"), Value::Null]).unwrap();
+    let frame = runtime.enter(Arc::new(compiled.program.unwrap()), vec![value(b"2"), Value::Null]).unwrap();
     let query = run_to_query(&mut runtime, frame);
     assert_eq!((query.command, query.bindings), (0, vec![value(b"2")]));
     assert_eq!(
@@ -1227,7 +1273,7 @@ fn repeat_iterate_checks_until_before_reentering_the_body() {
         .expect("stored procedure should bind")
         .expect("labeled repeat should compile");
     let mut runtime = Runtime::default();
-    let frame = runtime.enter(Arc::new(compiled.program), vec![Value::Null]).unwrap();
+    let frame = runtime.enter(Arc::new(compiled.program.unwrap()), vec![Value::Null]).unwrap();
     assert_eq!(
         runtime.step(frame, 100),
         Ok(Event::Complete(Ok(Completion {
@@ -1263,7 +1309,7 @@ fn compiled_membership_returns_signed_truth_and_stops_on_a_match() {
         .expect("membership should bind")
         .expect("membership should compile without a SQL host");
     assert!(compiled.sql_commands.is_empty());
-    let program = Arc::new(compiled.program);
+    let program = Arc::new(compiled.program.unwrap());
     for (needle, bound, expected) in [
         (1, i64::MAX, Value::Signed(0)),
         (2, 1, Value::Signed(0)),
@@ -1308,7 +1354,7 @@ fn compiled_integer_casts_and_bitwise_assignment_keep_runtime_bits() {
         .expect("integer casts should bind")
         .expect("integer bit expressions should compile without a SQL host");
     assert!(compiled.sql_commands.is_empty());
-    let program = Arc::new(compiled.program);
+    let program = Arc::new(compiled.program.unwrap());
     for (source, expected) in [
         (Value::Signed(-1), Value::Signed(i64::MAX)),
         (Value::Signed(20), Value::Signed(10)),
@@ -1370,7 +1416,7 @@ fn compiled_case_without_else_returns_case_not_found() {
         .expect("stored procedure should bind")
         .expect("CASE should compile");
     let mut runtime = Runtime::default();
-    let frame = runtime.enter(Arc::new(compiled.program), vec![]).unwrap();
+    let frame = runtime.enter(Arc::new(compiled.program.unwrap()), vec![]).unwrap();
     assert_eq!(runtime.step(frame, 100), Ok(Event::Complete(Err(Fault::CaseNotFound))));
 }
 
@@ -1445,7 +1491,7 @@ fn compiled_cursor_captures_its_binding_at_open() {
         .expect("cursor should compile");
     let mut runtime = Runtime::default();
     let commands = compiled.sql_commands;
-    let frame = runtime.enter(Arc::new(compiled.program), vec![]).unwrap();
+    let frame = runtime.enter(Arc::new(compiled.program.unwrap()), vec![]).unwrap();
     let opened = run_to_query(&mut runtime, frame);
     assert_eq!(commands[opened.command as usize].sql, b"SELECT n FROM figures WHERE n >= :0");
     assert_eq!(opened.bindings, [Value::Signed(3)]);
