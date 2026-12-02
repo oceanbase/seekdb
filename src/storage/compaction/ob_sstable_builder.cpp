@@ -15,6 +15,7 @@
  */
 
 #define USING_LOG_PREFIX STORAGE_COMPACTION
+#include "storage/blocksstable/ob_storage_object_rw_info.h"
 #include "rust/config.h"
 #include "ob_sstable_builder.h"
 #include "storage/compaction/ob_basic_tablet_merge_ctx.h"
@@ -48,7 +49,7 @@ int ObSSTableRebuildMicroBlockIter::prefetch()
       read_info.macro_block_id_ = macro_id_array_.at(prefetch_idx_);
       
 
-      if (OB_FAIL(ObObjectManager::async_read_object(read_info, macro_io_handle))) {
+      if (OB_FAIL(macro_io_handle.async_read(blocks_, read_info))) {
       }
     } else {
       break;
@@ -360,7 +361,7 @@ int ObSSTableRebuilder::rebuild_macro_block(const ObIArray<MacroBlockId> &macro_
     ret = OB_ERR_UNEXPECTED;
     STORAGE_LOG(WARN, "unexpected null read info", K(ret));
   } else {
-    ObSSTableRebuildMicroBlockIter micro_iter(macro_id_array, *index_read_info_);
+    ObSSTableRebuildMicroBlockIter micro_iter(data_store_desc_.get_desc().block_file(), macro_id_array, *index_read_info_);
     {
       blocksstable::ObDataMacroBlockMeta macro_meta;
       int64_t macro_id_idx = 0;

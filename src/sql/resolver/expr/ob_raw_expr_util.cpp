@@ -6394,57 +6394,6 @@ bool ObRawExprUtils::is_column_ref_skip_implicit_cast(const ObRawExpr *expr)
 }
 
 
-int ObRawExprUtils::build_bm25_expr(ObRawExprFactory &expr_factory,
-                                    ObRawExpr *related_doc_cnt,
-                                    ObRawExpr *related_token_cnt,
-                                    ObRawExpr *total_doc_cnt,
-                                    ObRawExpr *doc_length,
-                                    ObRawExpr *avg_doc_token_cnt,
-                                    ObOpRawExpr *&bm25,
-                                    const bool use_avg_doc_token_cnt_pseudo_column,
-                                    const ObSQLSessionInfo *session)
-{
-  int ret = OB_SUCCESS;
-  ObConstRawExpr *approx_avg_token_cnt = nullptr;
-  ObOpRawExpr *bm25_expr = nullptr;
-  ObOpPseudoColumnRawExpr *token_weight = nullptr;
-  ObRawExprResType token_weight_res_type;
-  token_weight_res_type.set_type(ObDoubleType);
-  token_weight_res_type.set_accuracy(ObAccuracy::MAX_ACCURACY[ObDoubleType]);
-  constexpr double mock_approx_avg_cnt = 10;
-  if (!use_avg_doc_token_cnt_pseudo_column &&
-      OB_FAIL(build_const_double_expr(expr_factory, ObDoubleType, mock_approx_avg_cnt, approx_avg_token_cnt))) {
-  } else if (OB_FAIL(expr_factory.create_raw_expr(T_FUN_SYS_BM25, bm25_expr))) {
-  } else if (OB_ISNULL(bm25_expr)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(ObRawExprUtils::build_op_pseudo_column_expr(
-      expr_factory,
-      T_PSEUDO_COLUMN,
-      "token_weight_expr",
-      token_weight_res_type,
-      token_weight))) {
-  } else {
-
-    OZ(bm25_expr->init_param_exprs(6));
-    OZ(bm25_expr->add_param_expr(related_doc_cnt));
-    OZ(bm25_expr->add_param_expr(total_doc_cnt));
-    OZ(bm25_expr->add_param_expr(doc_length));
-    OZ(bm25_expr->add_param_expr(token_weight));
-  }
-  if (OB_SUCC(ret)) {
-    if (use_avg_doc_token_cnt_pseudo_column) {
-      OZ(bm25_expr->add_param_expr(avg_doc_token_cnt));
-    } else {
-      OZ(approx_avg_token_cnt->formalize(session));
-      OZ(bm25_expr->add_param_expr(approx_avg_token_cnt));
-    }
-    OZ(bm25_expr->add_param_expr(related_token_cnt));
-    OZ(bm25_expr->formalize(session));
-    OX(bm25 = bm25_expr);
-  }
-  return ret;
-}
-
 int ObRawExprUtils::extract_match_against_filters(const ObIArray<ObRawExpr *> &filters,
                                                   ObIArray<ObRawExpr *> &other_filters,
                                                   ObIArray<ObRawExpr *> &match_filters)

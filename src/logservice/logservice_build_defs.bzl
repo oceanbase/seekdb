@@ -19,15 +19,6 @@ LOGSERVICE_UNITY_GROUPS = [
             "src/logservice/localservice/ob_local_log_handler_set.cpp",
             "src/logservice/replayservice/ob_log_replay_service.cpp",
             "src/logservice/replayservice/ob_replay_handler.cpp",
-            "src/logservice/replayservice/ob_replay_status.cpp",
-        ],
-    ),
-    struct(
-        name = "ob_logservice_common_util_0",
-        language = "c++",
-        srcs = [
-            "src/logservice/ob_log_allocator.cpp",
-            "src/logservice/ob_log_allocator_mgr.cpp",
         ],
     ),
     struct(

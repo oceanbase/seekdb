@@ -45,16 +45,6 @@ int ob_pthread_create(void **ptr, void *(*start_routine) (void *), void *arg)
   }
   return ret;
 }
-void ob_pthread_join(void *ptr)
-{
-  if (OB_NOT_NULL(ptr)) {
-    ObPThread *thread = (ObPThread*) ptr;
-    thread->wait();
-    OB_LOG(INFO, "ob_pthread_join succeed", KP(thread));
-    OB_DELETE(ObPThread, "PThread", thread);
-  }
-}
-
 int ob_pthread_tryjoin_np(void *ptr)
 {
   int ret = OB_SUCCESS;

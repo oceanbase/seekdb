@@ -21,11 +21,12 @@
 #include "share/io_request.h"
 #include "share/schema/ob_table_schema.h"
 #include "storage/access/ob_table_read_info.h"
-#include "storage/blocksstable/ob_block_manager.h"
+#include "storage/blocksstable/ob_storage_object_handle.h"
+#include "storage/blocksstable/ob_storage_object_rw_info.h"
+#include "storage/blocksstable/ob_block_sstable_struct.h"
 #include "storage/blocksstable/index_block/ob_index_block_tree_cursor.h"
 #include "storage/blocksstable/ob_macro_block_reader.h"
 #include "storage/blocksstable/index_block/ob_index_block_dual_meta_iterator.h"
-#include "storage/blocksstable/ob_block_manager.h"
 
 namespace oceanbase
 {

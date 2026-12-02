@@ -49,13 +49,14 @@ const uint64_t ObLS::INNER_TABLET_ID_LIST[TOTAL_INNER_TABLET_NUM] = {
     common::ObTabletID::LS_LOCK_TABLET_ID,
 };
 
-ObLS::ObLS()
+ObLS::ObLS(storage_io::BlockOwner &block_file)
   : ls_tx_svr_(this),
     replay_handler_(),
     ls_freezer_(this),
     ls_sync_tablet_seq_handler_(),
     ls_ddl_log_handler_(),
     vector_idx_scheduler_(nullptr),
+    block_file_(block_file),
     is_inited_(false),
     running_state_(),
     switch_epoch_(0),
@@ -396,21 +397,10 @@ int ObLS::start_local_log_(const int64_t deadline_us, const bool activate_handle
 {
   int ret = OB_SUCCESS;
   wal::LSN end_lsn;
-  bool reached = false;
   logservice::ObLogService *log_service = ::oceanbase::share::server_service<::oceanbase::logservice::ObLogService>();
   if (OB_FAIL(log_handler_.get_end_lsn(end_lsn))) {
-  }
-  while (OB_SUCC(ret) && !reached) {
-    if (OB_FAIL(log_service->is_replayed_to(end_lsn, reached))) {
-    } else if (!reached && ObTimeUtility::current_time() >= deadline_us) {
-      ret = OB_TIMEOUT;
-      LOG_WARN("wait local replay timed out", K(ret), K(end_lsn), K(deadline_us));
-    } else if (!reached) {
-      ob_usleep(50 * 1000);
-    }
-  }
-  if (OB_SUCC(ret) && OB_FAIL(log_service->finish_replay(deadline_us))) {
-    LOG_WARN("finish local replay failed", K(ret));
+  } else if (OB_FAIL(log_service->finish_replay(end_lsn, deadline_us))) {
+    LOG_WARN("finish local replay failed", K(ret), K(end_lsn), K(deadline_us));
   }
   if (OB_SUCC(ret)) {
     // Local recovery has drained its replay tasks. Close the replay cache now;

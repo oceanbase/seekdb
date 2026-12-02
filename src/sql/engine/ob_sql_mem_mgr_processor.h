@@ -20,7 +20,6 @@
 #include "share/rc/ob_server_runtime.h"
 #include "share/rc/ob_server_runtime.h"
 #include "ob_sql_memory_manager.h"
-#include "sql/engine/basic/ob_chunk_row_store.h"
 
 namespace oceanbase {
 namespace sql {

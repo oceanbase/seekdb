@@ -4,7 +4,6 @@ QUERY_API_INTERFACE_HEADERS = [
     "api/query/das/ob_block_max_spec_access.h",
     "api/query/das/ob_das_id_protocol.h",
     "api/query/das/ob_das_iter_access.h",
-    "api/query/das/ob_fts_eval_node_access.h",
     "api/query/engine/aggregate/ob_aggregate_util.h",
     "api/query/engine/basic/ob_batch_result_holder.h",
     "api/query/engine/basic/ob_encoded_sort_row.h",

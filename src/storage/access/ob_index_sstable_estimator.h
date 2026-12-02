@@ -141,6 +141,7 @@ private:
   blocksstable::ObMicroBlockData index_block_data_;
   const ObIndexSSTableEstimateContext &context_;
   ObArenaAllocator allocator_;
+  storage_io::BlockOwner *block_file_ = nullptr;
 };
 
 }

@@ -61,8 +61,8 @@ impl Drop for Directory {
     }
 }
 
-fn index(value: u64) -> BlockIndex {
-    BlockIndex::new(value).unwrap()
+fn id(index: u64) -> BlockId {
+    BlockId::new(index, 0).unwrap()
 }
 
 #[test]
@@ -105,9 +105,10 @@ fn invalid_header_and_checksum_remain_distinct() {
 #[test]
 fn recovery_reads_before_marking_and_preserves_live_blocks() {
     let directory = Directory::new();
+    let live = BlockId::new(2, 90).unwrap();
     let owner = directory.open(4, false);
     owner
-        .region(index(2), 0..BLOCK)
+        .region(live, 0..BLOCK)
         .unwrap()
         .write_at(b"recovered", 17)
         .result
@@ -115,14 +116,20 @@ fn recovery_reads_before_marking_and_preserves_live_blocks() {
     owner.sync().unwrap();
     drop(owner);
     let mut reopened = directory.open(99, true);
-    let region = reopened.region(index(2), 17..26).unwrap();
+    let region = reopened.region(live, 17..26).unwrap();
     let mut bytes = [0; 9];
     assert_eq!(region.read_at(&mut bytes, 0).bytes, 9);
     assert_eq!(&bytes, b"recovered");
-    reopened.mark(&[index(2), index(2)]).unwrap();
+    reopened.mark(&[live, live]).unwrap();
     let ready = reopened.finish_marking().unwrap();
     assert_eq!(ready.snapshot().capacity, BLOCK * 4);
-    assert_eq!(ready.allocate_many(10).unwrap(), [index(1), index(3)]);
+    let fresh = ready.allocate_many(10).unwrap();
+    assert_eq!(indices(&fresh), [1, 3]);
+    assert_eq!(fresh[0].generation(), live.generation() + 1);
+    assert!(matches!(
+        ready.region(id(2), 17..26),
+        Err(BlockError::StaleBlock(2))
+    ));
     assert!(matches!(ready.allocate(), Err(BlockError::Exhausted)));
     region.read_at(&mut bytes, 0).result.unwrap();
     assert_eq!(&bytes, b"recovered");
@@ -181,13 +188,13 @@ fn direct_block_file_reopens_and_transfers_aligned_regions() {
 fn failed_marking_cannot_publish_partial_live_set() {
     let directory = Directory::new();
     let mut owner = directory.open(4, false);
-    owner.mark(&[index(1)]).unwrap();
+    owner.mark(&[id(1)]).unwrap();
     assert!(matches!(
-        owner.mark(&[index(2), index(4)]),
+        owner.mark(&[id(2), id(4)]),
         Err(BlockError::InvalidBlock(4))
     ));
     assert!(matches!(
-        owner.mark(&[index(3)]),
+        owner.mark(&[id(3)]),
         Err(BlockError::MarkingAborted)
     ));
     assert!(matches!(
@@ -195,14 +202,56 @@ fn failed_marking_cannot_publish_partial_live_set() {
         Err(BlockError::MarkingAborted)
     ));
     let mut owner = directory.open(4, false);
-    owner.mark(&[index(1)]).unwrap();
+    owner.mark(&[id(1)]).unwrap();
     owner.abort_marking();
     owner.restart_marking();
-    owner.mark(&[index(2)]).unwrap();
+    owner.mark(&[id(2)]).unwrap();
     assert_eq!(
-        owner.finish_marking().unwrap().allocate_many(4).unwrap(),
-        [index(1), index(3)]
+        indices(&owner.finish_marking().unwrap().allocate_many(4).unwrap()),
+        [1, 3]
     );
+}
+
+#[test]
+fn conflicting_recovery_identities_prevent_reuse() {
+    let directory = Directory::new();
+    let mut owner = directory.open(2, false);
+    let live = BlockId::new(1, 70).unwrap();
+    owner.mark(&[live]).unwrap();
+    assert!(matches!(
+        owner.mark(&[id(1)]),
+        Err(BlockError::StaleBlock(1))
+    ));
+    assert!(matches!(
+        owner.finish_marking(),
+        Err(BlockError::MarkingAborted)
+    ));
+}
+
+#[test]
+fn recovered_group_owns_blocks_across_startup_and_reader_lifetimes() {
+    let directory = Directory::new();
+    let mut recovery = directory.open(2, false);
+    let id = BlockId::new(1, 70).unwrap();
+    let durable = recovery.recover(&[data_member(id)]).unwrap();
+    let reader = durable.clone();
+    let ready = recovery.finish_marking().unwrap();
+    assert!(matches!(ready.allocate(), Err(BlockError::Exhausted)));
+    drop(durable);
+    assert!(ready.region(id, 0..1).is_ok());
+    drop(reader);
+    let replacement = ready.allocate().unwrap();
+    assert_eq!(replacement.index(), id.index());
+    assert_eq!(replacement.generation(), id.generation() + 1);
+    assert!(matches!(ready.region(id, 0..1), Err(BlockError::StaleBlock(1))));
+}
+
+fn data_member(id: BlockId) -> BlockMember {
+    BlockMember { id, kind: BlockKind::Data }
+}
+
+fn indices(blocks: &[BlockId]) -> Vec<u64> {
+    blocks.iter().map(|block| block.index()).collect()
 }
 
 #[test]
@@ -210,38 +259,36 @@ fn allocation_is_fifo_and_returns_short_batches() {
     let directory = Directory::new();
     let owner = directory.open(4, false).finish_marking().unwrap();
     assert_eq!(owner.allocate_many(0).unwrap(), []);
-    assert_eq!(
-        owner.allocate_many(20).unwrap(),
-        [index(1), index(2), index(3)]
-    );
-    owner.release(index(2)).unwrap();
-    owner.release(index(1)).unwrap();
+    let allocated = owner.allocate_many(20).unwrap();
+    assert_eq!(indices(&allocated), [1, 2, 3]);
+    owner.release(allocated[1]).unwrap();
+    owner.release(allocated[0]).unwrap();
     assert!(matches!(
-        owner.release(index(1)),
+        owner.release(allocated[0]),
         Err(BlockError::NotAllocated(1))
     ));
-    assert_eq!(owner.allocate_many(20).unwrap(), [index(2), index(1)]);
+    assert_eq!(indices(&owner.allocate_many(20).unwrap()), [2, 1]);
     assert!(matches!(
-        owner.release(index(u32::MAX as u64 + 2)),
+        owner.release(id(u32::MAX as u64 + 2)),
         Err(BlockError::InvalidBlock(_))
     ));
-    assert!(BlockIndex::new(0).is_err());
+    assert!(BlockId::new(0, 0).is_err());
 }
 
 #[test]
 fn recovery_lease_delays_reuse_when_marking_does_not_keep_block() {
     let directory = Directory::new();
     let owner = directory.open(3, true);
-    let region = owner.region(index(1), 0..BLOCK).unwrap();
+    let region = owner.region(id(1), 0..BLOCK).unwrap();
     let retained = region.subregion(4..8).unwrap().clone();
     let owner = owner.finish_marking().unwrap();
     assert_eq!(owner.snapshot().pending_release_blocks, 1);
-    assert_eq!(owner.allocate().unwrap(), index(2));
+    assert_eq!(owner.allocate().unwrap().index(), 2);
     assert!(matches!(owner.allocate(), Err(BlockError::Exhausted)));
     drop(region);
     assert!(matches!(owner.allocate(), Err(BlockError::Exhausted)));
     drop(retained);
-    assert_eq!(owner.allocate().unwrap(), index(1));
+    assert_eq!(owner.allocate().unwrap().index(), 1);
     assert_eq!(owner.snapshot().pending_release_blocks, 0);
 }
 
@@ -267,8 +314,18 @@ fn late_write_cannot_cross_release_and_reallocation() {
     worker.join().unwrap();
     assert!(matches!(owner.allocate(), Err(BlockError::Exhausted)));
     drop(second);
-    assert_eq!(owner.allocate().unwrap(), block);
-    let next = owner.region(block, 0..BLOCK).unwrap();
+    let replacement = owner.allocate().unwrap();
+    assert_eq!(replacement.index(), block.index());
+    assert_ne!(replacement.generation(), block.generation());
+    assert!(matches!(
+        owner.region(block, 0..BLOCK),
+        Err(BlockError::StaleBlock(1))
+    ));
+    assert!(matches!(
+        owner.release(block),
+        Err(BlockError::StaleBlock(1))
+    ));
+    let next = owner.region(replacement, 0..BLOCK).unwrap();
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         let mut bytes = [0xff; 19];
@@ -411,17 +468,18 @@ fn block_reuse_waits_for_last_clone_or_subregion() {
     assert_eq!(owner.snapshot().pending_release_blocks, 1);
     assert!(matches!(owner.allocate(), Err(BlockError::Exhausted)));
     drop(last);
-    assert_eq!(owner.allocate().unwrap(), block);
+    let replacement = owner.allocate().unwrap();
+    assert_eq!(replacement.index(), block.index());
     assert_eq!(owner.snapshot().pending_release_blocks, 0);
     owner.reclaim_released();
     assert!(matches!(owner.allocate(), Err(BlockError::Exhausted)));
     assert!(matches!(
-        owner.release(block).unwrap(),
+        owner.release(replacement).unwrap(),
         ReleaseOutcome::Reusable {
             reclamation_error: None
         }
     ));
-    assert_eq!(owner.allocate().unwrap(), block);
+    assert_eq!(owner.allocate().unwrap().index(), block.index());
     assert!(matches!(owner.allocate(), Err(BlockError::Exhausted)));
 }
 
@@ -430,7 +488,7 @@ fn region_outlives_owner_and_rejects_out_of_bounds_io() {
     let directory = Directory::new();
     let owner = directory.open(3, false).finish_marking().unwrap();
     let block = owner.allocate().unwrap();
-    assert!(owner.region(index(u32::MAX as u64 + 2), 0..1).is_err());
+    assert!(owner.region(id(u32::MAX as u64 + 2), 0..1).is_err());
     assert!(owner.region(block, 1..BLOCK + 1).is_err());
     let region = owner.region(block, 8..12).unwrap();
     drop(owner);
@@ -508,7 +566,10 @@ fn reopening_through_an_alias_waits_for_all_regions_to_retire() {
         .result
         .unwrap();
     assert_eq!(&data, b"last write");
-    assert_eq!(owner.finish_marking().unwrap().allocate().unwrap(), block);
+    assert_eq!(
+        owner.finish_marking().unwrap().allocate().unwrap().index(),
+        block.index()
+    );
 }
 
 #[test]
@@ -524,13 +585,11 @@ fn growth_preserves_free_order_and_data() {
         .unwrap();
     owner.release(first).unwrap();
     owner.grow(BLOCK * 6, SpaceBudget::default()).unwrap();
-    assert_eq!(
-        owner.allocate_many(9).unwrap(),
-        [index(2), index(3), index(1), index(4), index(5)]
-    );
+    let allocated = owner.allocate_many(9).unwrap();
+    assert_eq!(indices(&allocated), [2, 3, 1, 4, 5]);
     let mut bytes = [0; 4];
     owner
-        .region(first, 0..BLOCK)
+        .region(allocated[2], 0..BLOCK)
         .unwrap()
         .read_at(&mut bytes, 0)
         .result
@@ -561,13 +620,11 @@ fn failed_growth_does_not_publish_capacity_and_retry_preserves_tail() {
     assert_eq!(owner.snapshot(), before);
     assert_eq!(fs::metadata(directory.path()).unwrap().len(), BLOCK * 5);
     owner.grow(BLOCK * 5, SpaceBudget::default()).unwrap();
-    assert_eq!(
-        owner.allocate_many(9).unwrap(),
-        [index(1), index(2), index(3), index(4)]
-    );
+    let allocated = owner.allocate_many(9).unwrap();
+    assert_eq!(indices(&allocated), [1, 2, 3, 4]);
     let mut bytes = [0; 4];
     owner
-        .region(index(4), 0..BLOCK)
+        .region(allocated[3], 0..BLOCK)
         .unwrap()
         .read_at(&mut bytes, 0)
         .result
@@ -705,7 +762,7 @@ fn opening_valid_existing_file_never_extends_or_removes_it() {
     let directory = Directory::new();
     let owner = directory.open(3, false);
     owner
-        .region(index(1), 0..BLOCK)
+        .region(id(1), 0..BLOCK)
         .unwrap()
         .write_at(b"live", 0)
         .result
@@ -1079,7 +1136,6 @@ fn growth_policy(max_blocks: u64) -> GrowthPolicy {
     GrowthPolicy {
         max_bytes: BLOCK * max_blocks,
         next_bytes: 0,
-        usage_upper_percent: 90,
     }
 }
 
@@ -1090,7 +1146,7 @@ fn allocation_grows_on_exhaustion_and_observes_changed_policy() {
     let first = owner
         .allocate_with_growth(growth_policy(2), SpaceBudget::default())
         .unwrap();
-    assert_eq!(first, index(1));
+    assert_eq!(first.index(), 1);
     assert!(matches!(
         owner.allocate_with_growth(growth_policy(2), SpaceBudget::default()),
         Err(BlockError::Exhausted)
@@ -1098,7 +1154,7 @@ fn allocation_grows_on_exhaustion_and_observes_changed_policy() {
     let second = owner
         .allocate_with_growth(growth_policy(3), SpaceBudget::default())
         .unwrap();
-    assert_eq!(second, index(2));
+    assert_eq!(second.index(), 2);
     assert_eq!(owner.snapshot().capacity, BLOCK * 3);
     let before = owner.snapshot();
     let mut unaligned_limit = growth_policy(3);
@@ -1131,10 +1187,61 @@ fn allocation_reclaims_retired_lease_before_trying_growth() {
     assert_eq!(
         owner
             .allocate_with_growth(growth_policy(4), impossible_budget)
-            .unwrap(),
-        first
+            .unwrap()
+            .index(),
+        first.index()
     );
     assert_eq!(owner.snapshot().capacity, BLOCK * 2);
+}
+
+#[test]
+fn published_group_and_inflight_read_keep_block_alive_after_writer_drops() {
+    let directory = Directory::new();
+    let owner = directory.open(2, false).finish_marking().unwrap();
+    let (id, writer) = owner
+        .allocate_owned(growth_policy(2), SpaceBudget::default())
+        .unwrap();
+    owner.region(id, 0..4).unwrap().write_at(b"keep", 0).result.unwrap();
+    let published = owner.hold(&[data_member(id), data_member(id)]).unwrap();
+    published.set_published(true);
+    assert_eq!(owner.snapshot().published_data_blocks, 1);
+    let reader = published.clone();
+    drop(writer);
+    published.set_published(false);
+    drop(published);
+    assert_eq!(owner.snapshot().published_data_blocks, 0);
+    assert!(matches!(owner.allocate(), Err(BlockError::Exhausted)));
+    let read = owner.region(id, 0..4).unwrap();
+    drop(reader);
+    assert!(matches!(
+        owner.check_usage(0, 2 * BLOCK, SpaceBudget::default(), 90),
+        Err(BlockError::Exhausted)
+    ));
+    assert!(matches!(owner.allocate(), Err(BlockError::Exhausted)));
+    let mut bytes = [0; 4];
+    read.read_at(&mut bytes, 0).result.unwrap();
+    assert_eq!(&bytes, b"keep");
+    drop(read);
+    assert_eq!(
+        owner.check_usage(0, 2 * BLOCK, SpaceBudget::default(), 90).unwrap(),
+        50
+    );
+    let next = owner.allocate().unwrap();
+    assert_eq!(next.index(), id.index());
+    assert_ne!(next, id);
+}
+
+#[test]
+fn failed_group_hold_does_not_keep_earlier_blocks() {
+    let directory = Directory::new();
+    let owner = directory.open(3, false).finish_marking().unwrap();
+    let (first, writer) = owner
+        .allocate_owned(growth_policy(3), SpaceBudget::default())
+        .unwrap();
+    let later = BlockId::new(2, first.generation()).unwrap();
+    assert!(matches!(owner.hold(&[data_member(first), data_member(later)]), Err(BlockError::NotAllocated(2))));
+    drop(writer);
+    assert_eq!(indices(&owner.allocate_many(2).unwrap()), [2, 1]);
 }
 
 #[test]
@@ -1185,7 +1292,7 @@ fn concurrent_allocations_grow_without_duplicate_blocks_or_exceeding_limit() {
             .collect();
         tasks
             .into_iter()
-            .map(|task| task.join().unwrap().get())
+            .map(|task| task.join().unwrap().index())
             .collect::<Vec<_>>()
     });
     allocated.sort_unstable();
@@ -1238,26 +1345,6 @@ fn manual_resize_rounds_preserves_data_and_does_not_require_auto_growth() {
     assert_eq!(&bytes, b"keep");
     drop(owner);
     assert_eq!(directory.open(2, false).snapshot().capacity, BLOCK * 5);
-}
-
-#[test]
-fn periodic_growth_leaves_healthy_capacity_unchanged_then_refills_low_space() {
-    let directory = Directory::new();
-    let owner = directory.open(20, false).finish_marking().unwrap();
-    owner
-        .extend_if_needed(growth_policy(40), SpaceBudget::default())
-        .unwrap();
-    assert_eq!(owner.snapshot().capacity, BLOCK * 20);
-    let allocated = owner.allocate_many(12).unwrap();
-    assert_eq!(allocated.len(), 12);
-    owner
-        .extend_if_needed(growth_policy(40), SpaceBudget::default())
-        .unwrap();
-    assert_eq!(owner.snapshot().capacity, BLOCK * 40);
-    assert_eq!(owner.snapshot().free_blocks, 27);
-    for block in allocated {
-        assert!(owner.region(block, 0..BLOCK).is_ok());
-    }
 }
 
 #[test]

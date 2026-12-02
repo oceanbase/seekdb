@@ -15,7 +15,9 @@
 mod bridge;
 mod env;
 mod format;
+pub mod replay;
 mod stream;
 
 pub use env::Env;
+pub use format::Error;
 pub use stream::{Cursor, Next, Stream};

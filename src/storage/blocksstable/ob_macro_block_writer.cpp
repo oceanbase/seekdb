@@ -16,7 +16,7 @@
 
 #define USING_LOG_PREFIX STORAGE
 
-#include "storage/blocksstable/ob_block_manager.h"
+#include "storage/blocksstable/ob_storage_object_rw_info.h"
 #include "rust/config.h"
 #include "ob_macro_block_writer.h"
 #include "ob_imacro_block_flush_callback.h"
@@ -381,7 +381,7 @@ int ObMacroBlockWriter::ObDefaultMacroBlockFlusher::write_disk(ObMacroBlock& mac
     }
   }
   if (OB_FAIL(ret)) {
-  } else if (OB_FAIL(macro_block_writer_->post_flush_normal_macro_block(macro_block, macro_handle_->get_macro_id()))) {
+  } else if (OB_FAIL(macro_block_writer_->post_flush_normal_macro_block(macro_block, *macro_handle_))) {
   } else if (need_flush_macro) {
     macro_block.print_flush_log(*macro_handle_);
   }
@@ -1781,9 +1781,10 @@ int ObMacroBlockWriter::post_flush_small_sstable_data_macro_block(
 }
 
 int ObMacroBlockWriter::post_flush_normal_macro_block(const ObMacroBlock &macro_block,
-                                                      const MacroBlockId &macro_block_id)
+                                                      const ObStorageObjectHandle &handle)
 {
   int ret = OB_SUCCESS;
+  const MacroBlockId &macro_block_id = handle.get_macro_id();
   const bool need_alloc_block = is_alloc_block_needed();
   if (OB_UNLIKELY(!macro_block_id.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
@@ -1791,7 +1792,7 @@ int ObMacroBlockWriter::post_flush_normal_macro_block(const ObMacroBlock &macro_
   } else if (OB_NOT_NULL(builder_)
       && OB_FAIL(builder_->append_meta_row_to_dumper(macro_block_id))) {
     STORAGE_LOG(WARN, "builder fail to append meta to to dumper.", K(ret));
-  } else if (need_alloc_block && OB_FAIL(block_write_ctx_.add_macro_block_id(macro_block_id))) {
+  } else if (need_alloc_block && OB_FAIL(block_write_ctx_.add_macro_block(handle))) {
     STORAGE_LOG(WARN, "fail to add macro id", K(ret), "macro id", macro_block_id);
   } else if (OB_FAIL(prewarm_and_cluster_micro_blocks(macro_block, macro_block_id))) {
   }
@@ -1816,7 +1817,7 @@ int ObMacroBlockWriter::flush_reuse_macro_block(const ObDataMacroBlockMeta &macr
 {
   int ret = OB_SUCCESS;
   const MacroBlockId &macro_id = macro_meta.get_macro_id();
-  if (OB_FAIL(block_write_ctx_.add_macro_block_id(macro_id))) {
+  if (OB_FAIL(block_write_ctx_.add_macro_block_id(data_store_desc_->block_file(), macro_id))) {
   } else {
     block_write_ctx_.increment_old_block_count();
     FLOG_INFO("Async reuse macro block", K(macro_meta.end_key_), "macro_block_id", macro_id, K(macro_meta));
@@ -1845,7 +1846,7 @@ int ObMacroBlockWriter::check_write_complete(const MacroBlockId &macro_block_id)
 
   ObStorageObjectReadInfo read_info;
   read_info.offset_ = 0;
-  read_info.size_ = OB_STORAGE_OBJECT_MGR.get_macro_block_size();
+  read_info.size_ = OB_DEFAULT_MACRO_BLOCK_SIZE;
   read_info.io_desc_.set_mode(ObIOMode::READ);
   read_info.io_desc_.set_sys_module_id(ObIOModule::SSTABLE_MACRO_BLOCK_WRITE_IO);
   read_info.io_timeout_ms_ = std::max(config::_data_storage_io_timeout() / 1000, DEFAULT_IO_WAIT_TIME_MS);
@@ -1853,8 +1854,8 @@ int ObMacroBlockWriter::check_write_complete(const MacroBlockId &macro_block_id)
   
 
   ObStorageObjectHandle read_handle;
-  if (OB_FAIL(OB_SERVER_BLOCK_MGR.fsync_block())) {
-  } else if (OB_FAIL(ObObjectManager::async_read_object(read_info, read_handle))) {
+  if (OB_FAIL(convert_block_status(data_store_desc_->block_file().sync_blocks()))) {
+  } else if (OB_FAIL(read_handle.async_read(data_store_desc_->block_file(), read_info))) {
   } else if (OB_FAIL(read_handle.wait())) {
   } else if (OB_FAIL(ObSSTableMacroBlockChecker::check(
       read_handle.get_buffer(),
@@ -1964,12 +1965,6 @@ int ObMacroBlockWriter::alloc_block()
 {
   int ret = OB_SUCCESS;
   ObStorageObjectHandle &macro_handle = macro_handles_[current_index_];
-  ObStorageObjectOpt storage_opt;
-  if (data_store_desc_->is_for_index_or_meta()) {
-    storage_opt.set_meta_macro_object_opt();
-  } else {
-    storage_opt.set_data_macro_object_opt();
-  }
   if (macro_handle.get_macro_id().is_valid()) {
     ret = OB_ERR_UNEXPECTED;
     STORAGE_LOG(WARN, "block maybe wrong, should never valid macro id.", K(macro_handle));
@@ -1977,7 +1972,7 @@ int ObMacroBlockWriter::alloc_block()
     ret = OB_ERR_UNEXPECTED;
     STORAGE_LOG(INFO, "block maybe wrong", K(macro_handle));
 
-  } else if (OB_FAIL(OB_STORAGE_OBJECT_MGR.alloc_object(storage_opt, macro_handle))) {
+  } else if (OB_FAIL(macro_handle.allocate(data_store_desc_->block_file()))) {
   }
   return ret;
 }

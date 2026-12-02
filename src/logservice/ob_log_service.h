@@ -19,10 +19,10 @@
 
 #include "common/ob_role.h"
 #include "lib/ob_define.h"
+#include <memory>
 #include "applyservice/ob_log_apply_service.h"
 #include "share/log/types/log_define.h"
 #include "localservice/ob_local_log_handler_set.h"
-#include "replayservice/ob_log_replay_service.h"
 #include "ob_i_log_storage.h"
 #include "ob_log_handler.h"
 
@@ -31,7 +31,6 @@ namespace oceanbase
 namespace common
 {
 class ObAddr;
-class ObILogAllocator;
 }
 
 namespace share
@@ -47,6 +46,17 @@ class Env;
 
 namespace logservice
 {
+
+class ReplayExecutor;
+struct LSReplayStat
+{
+  wal::LSN end_lsn_;
+  bool enabled_;
+  wal::LSN unsubmitted_lsn_;
+  share::SCN unsubmitted_scn_;
+  int64_t pending_cnt_;
+  TO_STRING_KV(K(end_lsn_), K(enabled_), K(unsubmitted_lsn_), K(unsubmitted_scn_), K(pending_cnt_));
+};
 
 class ObLogService
 {
@@ -71,7 +81,6 @@ public:
   int init(int64_t wal_disk_soft_target,
            const char *base_dir,
            const common::ObAddr &self,
-           common::ObILogAllocator *alloc_mgr,
            ObILogStorage *log_storage,
            bool is_shared_storage_mode,
            int64_t replay_thread_quota);
@@ -110,9 +119,7 @@ public:
   int get_min_unreplayed_scn(share::SCN &scn);
   int enable_replay(const wal::LSN &lsn, const share::SCN &scn);
   int disable_replay();
-  int finish_replay(int64_t deadline_us);
-  // Query live replay progress; returns OB_STATE_NOT_MATCH after status retirement.
-  int is_replayed_to(const wal::LSN &target_lsn, bool &reached);
+  int finish_replay(const wal::LSN &target, int64_t deadline_us);
   int block_submit_replay();
   int unblock_submit_replay();
   ObLogApplyService *get_log_apply_service()  { return &apply_service_; }
@@ -121,27 +128,23 @@ public:
 
 private:
   void destroy_replay_();
-  int get_replay_status_(ObReplayStatusGuard &guard) const;
+  std::shared_ptr<ReplayExecutor> replay_executor_() const;
   int create_ls_(const wal::BaseInfo &wal_base_info,
                  ObLogHandler &log_handler);
   int get_unrecyclable_log_disk_size(int64_t &unrecyclable_log_disk_size);
 private:
   bool is_inited_;
-  bool is_running_;
   bool enable_shared_storage_;
 
   common::ObAddr self_;
   wal::Env *wal_env_;
-  common::ObILogAllocator *alloc_mgr_;
 
   ObLogApplyService apply_service_;
   lib::ObMutex replay_lock_;
   mutable common::ObSpinLock replay_status_lock_;
-  // Protected by replay_status_lock_; only published while the executor exists.
-  ObReplayStatus *replay_status_;
-  bool replay_enabled_;
-  bool replay_handoff_complete_;
-  ObLogReplayService *replay_service_;
+  enum class ReplayPhase { Disabled, Active, HandedOff };
+  ReplayPhase replay_phase_;
+  std::shared_ptr<ReplayExecutor> replay_service_;
   int64_t replay_thread_quota_;
   ObILogStorage *log_storage_;
   ObSpinLock update_wal_opts_lock_;

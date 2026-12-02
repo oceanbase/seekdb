@@ -341,7 +341,7 @@ OBSERVER_MAIN_SOURCES = [
 ]
 
 OBSERVER_RETRIEVAL_COMPOSITION_SOURCES = [
-    "src/observer/composition/retrieval/ob_das_legacy_tr_merge_iter.cpp",
+    "src/observer/composition/retrieval/text_retrieval_scan.cpp",
 ]
 
 OBSERVER_STANDALONE_SOURCES = [

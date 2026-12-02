@@ -2297,41 +2297,8 @@ def_table_schema(
 
 # __wr_sql_plan_aux_key2snapshot # removed
 
-def_table_schema(
-  owner = 'youchuan.yc',
-  table_name = '__ft_dict_ik_utf8',
-  table_id = '1116',
-  table_type = 'SYSTEM_TABLE',
-    gm_columns = [],
-    rowkey_columns = [
-    ('word', 'varchar:2048')
-  ],
-  normal_columns = []
-  )
-
-def_table_schema(
-  owner = 'youchuan.yc',
-  table_name = '__ft_stopword_ik_utf8',
-  table_id = '1117',
-  table_type = 'SYSTEM_TABLE',
-    gm_columns = [],
-    rowkey_columns = [
-    ('word', 'varchar:2048')
-  ],
-  normal_columns = []
-  )
-
-def_table_schema(
-  owner = 'youchuan.yc',
-  table_name = '__ft_quantifier_ik_utf8',
-  table_id = '1118',
-  table_type = 'SYSTEM_TABLE',
-    gm_columns = [],
-    rowkey_columns = [
-    ('word', 'varchar:2048')
-  ],
-  normal_columns = []
-  )
+# 1116–1118: retired UTF-8 IK dictionary, stopword, and quantifier tables.
+# The analyzer uses bundled dictionaries.
 
 # 534: __ft_dict_ik_gbk
 # 535: __ft_stopword_ik_gbk

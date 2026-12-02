@@ -270,26 +270,12 @@ public:
       common::ObObj &default_value,
       const common::ObTimeZoneInfoWrap &tz_info_wrap,
       common::ObIAllocator &allocator);
-  static int get_udt_column_default_values(const ObObj &default_value,
-                                           const common::ObTimeZoneInfoWrap &tz_info_wrap,
-                                           ObIAllocator &allocator,
-                                           ObColumnSchemaV2 &column,
-                                           const ObSQLMode sql_mode,
-                                           ObSQLSessionInfo *session_info,
-                                           ObSchemaChecker *schema_checker,
-                                           common::ObISrsProvider *srs_provider,
-                                           common::ObILobReadService *lob_read_service,
-                                           ObObj &extend_result,
-                                           obcall::ObDDLArg &ddl_arg);
   static int ob_add_ddl_dependency(const uint64_t schema_id,
                                    const ObSchemaType schema_type,
                                    const int64_t schema_version,
                                    obcall::ObDDLArg &ddl_arg);
   static int ob_add_ddl_dependency(const pl::ObPLDependencyTable & dependency_table,
                                    obcall::ObDDLArg &ddl_arg);
-  static int add_default_expr_dependency(ObRawExpr *expr,
-                                         ObSchemaChecker *schema_checker,
-                                         obcall::ObDDLArg &ddl_arg);
   static int adjust_string_column_length_within_max(
       share::schema::ObColumnSchemaV2 &column);
   static int adjust_number_decimal_column_accuracy_within_max(share::schema::ObColumnSchemaV2 &column);

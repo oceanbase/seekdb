@@ -237,6 +237,8 @@ public:
   ObIndexTreeRootBlockDesc data_root_desc_;
   common::ObSEArray<MacroBlockId, DEFAULT_MACRO_BLOCK_CNT> data_block_ids_;
   common::ObSEArray<MacroBlockId, DEFAULT_MACRO_BLOCK_CNT> other_block_ids_;
+  common::ObSEArray<BlockHold, DEFAULT_MACRO_BLOCK_CNT> data_block_holds_;
+  common::ObSEArray<BlockHold, DEFAULT_MACRO_BLOCK_CNT> other_block_holds_;
   int64_t index_blocks_cnt_;
   int64_t data_blocks_cnt_;
   int64_t micro_block_cnt_;
@@ -538,6 +540,7 @@ public:
     {}
     ~ObMacroMetaIter() = default;
     int init(
+        storage_io::BlockOwner &blocks,
         common::ObIAllocator &allocator,
         IndexTreeRootCtxList &roots,
         const int64_t meta_row_column_count,
@@ -606,6 +609,7 @@ public:
 
 public:
   static int load_single_macro_block(
+      storage_io::BlockOwner &blocks,
       const ObDataMacroBlockMeta &macro_meta,
       const int64_t nested_size,
       const int64_t nested_offset,

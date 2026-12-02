@@ -20,7 +20,6 @@ cn_word_table	CREATE TABLE `cn_word_table` (
   FULLTEXT KEY `fts_ik_text` (`text`) WITH PARSER ik PARSER_PROPERTIES=(ik_mode="smart") BLOCK_SIZE 16384,
   FULLTEXT KEY `fts_ik_note` (`note`) WITH PARSER ik PARSER_PROPERTIES=(ik_mode="smart") BLOCK_SIZE 16384
 ) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
-==ik dict load when memory is not enough will be frequentialy failed, so we use small batch to insert to avoid timeout when memory is not enough=========
 INSERT INTO cn_word_table (title, text, note) VALUES
 ('晨曦中的问候', '在每一个新的早晨，当第一缕阳光洒进窗户，一句温暖的“你好”可以为新的一天定下积极的基调。无论是对家人、同事还是陌生人，一句简单的问候都能够传递出关怀与尊重，让对方感受到一天的美好从这里开始。', '日常礼仪');
 INSERT INTO cn_word_table (title, text, note) VALUES
@@ -33,8 +32,6 @@ INSERT INTO cn_word_table (title, text, note) VALUES
 ('求知若渴', '学习是一场永无止境的旅程，对于知识的渴望驱使着人们不断探索未知的世界。无论是通过书本、网络课程还是实践操作，每一个新学到的知识点都能为我们打开一扇通往更广阔天地的大门。这种追求不仅丰富了个人的精神世界，也为社会的进步贡献了一份力量。', '教育学习');
 INSERT INTO cn_word_table (title, text, note) VALUES
 ('幸福时刻', '每个人对于幸福的定义都不尽相同，它可以是一顿丰盛的家庭晚餐，也可以是一次说走就走的旅行。重要的是，在这些看似平凡的瞬间里，我们能够感受到内心的平静与满足。分享这些时刻，不仅能让自己的生活更加多彩，也能将这份喜悦传递给身边的人。', '生活感悟');
-alter system flush kvcache cache='dict_cache';
-==ik dict load when memory is not enough will be frequentialy failed, so we need to wait a little longger==
 INSERT INTO cn_word_table (title, text, note) VALUES
 ('和谐世界', '和平与发展是当今世界的主题，但局部冲突依然存在。维护世界和平需要各国人民共同努力，以对话代替对抗，用合作促进共赢。一个和谐的世界不仅是人类共同的愿望，也是实现可持续发展的必要条件。让我们携手构建一个人类命运共同体，共同创造更加美好的未来。', '社会议题'),
 ('自然之美', '大自然以其无穷的魅力吸引着无数人为之倾倒。从雄伟壮观的山脉到广袤无垠的大海，从四季变换的森林到繁星闪烁的夜空，每一处风景都是大自然的艺术品。走进自然，不仅能让人放松身心，更能激发人们对环境保护的责任感。', '环境描写');

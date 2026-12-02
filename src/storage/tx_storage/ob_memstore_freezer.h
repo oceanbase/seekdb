@@ -158,7 +158,7 @@ public:
   void report_freezer_source_events();
 
   // used for replay to check whether can enqueue another replay task
-  bool is_replay_pending_log_too_large(const int64_t pending_size);
+  int64_t replay_memstore_headroom();
   // If the runtime's freeze process is slowed, we will only freeze one time every
   // SLOW_FREEZE_INTERVAL.
   // set the global freeze process slowed. used while the tablet's max memtable

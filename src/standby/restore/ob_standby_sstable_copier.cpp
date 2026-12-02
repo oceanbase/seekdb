@@ -110,6 +110,7 @@ int ObStandbySSTableCopier::init(
 }
 
 int ObStandbySSTableCopier::prepare_replay_base(
+    const standby::IStandbyHost &host,
     share::SCN &restore_checkpoint_scn,
     wal::BaseInfo &wal_base_info,
     share::SCN &source_end_scn)
@@ -129,7 +130,7 @@ int ObStandbySSTableCopier::prepare_replay_base(
     ret = OB_INIT_TWICE;
   } else if (OB_FAIL(init_helper_(ls_view_helper_))) {
     LOG_WARN("failed to init ls view helper", K(ret), K_(src));
-  } else if (OB_FAIL(ls_view_helper_.check_restore_precondition())) {
+  } else if (OB_FAIL(ls_view_helper_.check_restore_precondition(host))) {
     LOG_WARN("standby restore precondition check failed", K(ret), K_(src));
   } else if (OB_FAIL(ls_view_helper_.init_for_ls_view())) {
     LOG_WARN("failed to initialize source ls view", K(ret), K_(src));

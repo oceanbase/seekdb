@@ -28,8 +28,7 @@
 #include "sql/rewrite/ob_query_range_define.h"
 #include "sql/engine/expr/ob_expr_result_type_util.h"
 #include "sql/engine/px/ob_px_util.h"
-#include "sql/das/iter/ob_das_text_retrieval_eval_node.h"
-#include "rust/sql_parser.h"
+#include "sql/das/iter/sparse_retrieval/ob_das_fts_query.h"
 using namespace oceanbase;
 using namespace sql;
 using namespace oceanbase::common;
@@ -16603,53 +16602,17 @@ int ObJoinOrder::get_query_tokens_by_boolean_mode(ObMatchFunRawExpr *match_expr,
                                                   ObIArray<ObConstRawExpr*> &query_tokens)
 {
   int ret = OB_SUCCESS;
-  const ObString &search_text_string = result.get_string();
-  const ObCollationType &cs_type = match_expr->get_search_key()->get_collation_type();
-  const ObCollationType dst_type = ObCollationType::CS_TYPE_UTF8MB4_GENERAL_CI;
-
-  if (search_text_string.length() != 0) {
-    ObString str_dest;
-    if (cs_type != dst_type) {
-      ObString tmp_out;
-      if (OB_FAIL(ObCharset::tolower(cs_type, search_text_string, tmp_out, *allocator_))) {
-      } else if (OB_FAIL(common::ObCharset::charset_convert(*allocator_, tmp_out, cs_type, dst_type, str_dest))) {
-      }
-    } else if (OB_FAIL(ObCharset::tolower(cs_type, search_text_string, str_dest, *allocator_))){
-    }
-
-    if (OB_SUCC(ret)) {
-      const auto parsed = peg::parse_search_query(rust::Slice<const uint8_t>(
-          reinterpret_cast<const uint8_t *>(str_dest.ptr()), str_dest.length()));
-      if (!parsed->error().empty()) {
-        ret = OB_ERR_PARSER_SYNTAX;
-      } else if (!parsed->root().children().empty()) {
-        ObFtsEvalNode *parant_node =nullptr;
-        hash::ObHashMap<ObString, int32_t> tokens_map;
-        const int64_t ft_word_bkt_cnt = MAX(search_text_string.length() / 10, 2);
-        ObArray<ObString> query_token;
-        bool dummy_has_duplicate_boolean_tokens = false;
-        if (OB_FAIL(tokens_map.create(ft_word_bkt_cnt, common::ObMemAttr("FTWordMap")))) {
-        } else if (OB_FAIL(ObFtsEvalNode::fts_boolean_node_create(parant_node, parsed->root(), cs_type, *allocator_, query_token, tokens_map, dummy_has_duplicate_boolean_tokens))) {
-        } else {
-          for (hash::ObHashMap<ObString, int32_t>::const_iterator iter = tokens_map.begin();
-              OB_SUCC(ret) && iter != tokens_map.end();
-              ++iter) {
-            const ObString &token = iter->first;
-            ObString token_string;
-            ObConstRawExpr *token_expr = NULL;
-            if (OB_FAIL(ob_write_string(*allocator_, token, token_string))) {
-            } else if (OB_FAIL(ObRawExprUtils::build_const_string_expr(*OPT_CTX.get_exec_ctx()->get_expr_factory(),
-                                                                      ObVarcharType,
-                                                                      token_string,
-                                                                      cs_type,
-                                                                      token_expr))) {
-            } else if (OB_FAIL(query_tokens.push_back(token_expr))) {
-            }
-          }
-        }
-        if (OB_NOT_NULL(parant_node)) {
-          parant_node->release();
-        }
+  const auto collation = match_expr->get_search_key()->get_collation_type();
+  ObSEArray<ObString, 16> tokens;
+  if (OB_FAIL(prepare_special_fts_query(result.get_string(), collation,
+                                       fulltext::QuerySyntax::Boolean, false,
+                                       *allocator_, tokens, nullptr, nullptr, nullptr))) {
+  } else {
+    for (int64_t i = 0; OB_SUCC(ret) && i < tokens.count(); ++i) {
+      ObConstRawExpr *token_expr = nullptr;
+      if (OB_FAIL(ObRawExprUtils::build_const_string_expr(*OPT_CTX.get_exec_ctx()->get_expr_factory(),
+                                                        ObVarcharType, tokens.at(i), collation, token_expr))) {
+      } else if (OB_FAIL(query_tokens.push_back(token_expr))) {
       }
     }
   }

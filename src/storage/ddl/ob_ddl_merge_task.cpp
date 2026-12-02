@@ -615,7 +615,7 @@ int ObTabletDDLUtil::prepare_index_data_desc(const ObTablet &tablet,
   const bool micro_index_clustered = tablet.get_tablet_meta().micro_index_clustered_;
   if (OB_UNLIKELY(!tablet_id.is_valid() || snapshot_version <= 0 || data_format_version <= 0 || OB_ISNULL(storage_schema))) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(data_desc.init(true/*is_ddl*/,
+  } else if (OB_FAIL(data_desc.init(tablet.block_file(), true/*is_ddl*/,
                                     *storage_schema,
                                     tablet_id,
                                     table_key.is_minor_sstable() ? compaction::MINOR_MERGE : compaction::MAJOR_MERGE,
@@ -724,7 +724,8 @@ int ObTabletDDLUtil::create_ddl_sstable(
     ObTabletCreateSSTableParam param;
     if (OB_FAIL(param.init_for_ddl(sstable_index_builder, ddl_param, first_ddl_sstable,
         *storage_schema, macro_block_column_count, create_schema_version_on_tablet, macro_id_array))) {
-    } else if (OB_FAIL(ObTabletCreateDeleteHelper::create_sstable<ObSSTable>(param, allocator, sstable_handle))) {
+    } else if (OB_FAIL(ObTabletCreateDeleteHelper::create_sstable<ObSSTable>(
+        tablet.block_file(), param, allocator, sstable_handle))) {
     }
     if (OB_SUCC(ret)) {
       LOG_INFO("create ddl sstable success", K(ddl_param), K(sstable_handle),

@@ -21,10 +21,11 @@
 
 namespace oceanbase
 {
+namespace share { class SCN; }
+namespace wal { class LSN; }
 namespace logservice
 {
 class ObLogHandler;
-class ObLogReplayTask;
 
 // Storage operations demanded by the log runtime.  The Logservice module owns
 // this port; Storage implements it and Observer binds the two lifetimes.
@@ -33,9 +34,10 @@ class ObILogStorage
 public:
   virtual ~ObILogStorage() = default;
 
-  virtual int replay(ObLogReplayTask *replay_task) = 0;
+  virtual int replay(int16_t type, const char *payload, int64_t size,
+                     const wal::LSN &lsn, const share::SCN &scn) = 0;
   virtual int wait_append_sync() = 0;
-  virtual bool is_replay_pending_log_too_large(int64_t pending_size) = 0;
+  virtual int64_t replay_memstore_headroom() = 0;
   virtual int get_log_handler(ObLogHandler *&log_handler) = 0;
   virtual int get_unrecyclable_log_disk_size(int64_t &unrecyclable_log_disk_size) = 0;
 };

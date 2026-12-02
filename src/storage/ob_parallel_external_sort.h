@@ -18,7 +18,6 @@
 #define OCEANBASE_STORAGE_OB_PARALLEL_EXTERNAL_SORT_H_
 
 #include "rust/config.h"
-#include "blocksstable/ob_block_manager.h"
 #include "share/ob_define.h"
 #include "share/rc/ob_server_runtime.h"
 #include "lib/container/ob_array.h"
@@ -223,14 +222,14 @@ int ObFragmentWriterV2<T>::open(const int64_t buf_size, const int64_t expire_tim
   if (OB_UNLIKELY(is_inited_)) {
     ret = common::OB_INIT_TWICE;
     STORAGE_LOG(WARN, "ObFragmentWriter has already been inited", K(ret));
-  } else if (buf_size <OB_STORAGE_OBJECT_MGR.get_macro_block_size()
+  } else if (buf_size <OB_DEFAULT_MACRO_BLOCK_SIZE
       || buf_size % DIO_ALIGN_SIZE != 0
       || expire_timestamp < 0) {
     ret = common::OB_INVALID_ARGUMENT;
     STORAGE_LOG(WARN, "invalid argument", K(ret), K(buf_size), K(expire_timestamp));
   } else {
     dir_id_ = dir_id;
-    const int64_t align_buf_size = common::lower_align(buf_size,OB_STORAGE_OBJECT_MGR.get_macro_block_size());
+    const int64_t align_buf_size = common::lower_align(buf_size,OB_DEFAULT_MACRO_BLOCK_SIZE);
     if (NULL == (buf_ = static_cast<char *>(allocator_.alloc(align_buf_size)))) {
       ret = common::OB_ALLOCATE_MEMORY_FAILED;
       STORAGE_LOG(WARN, "fail to allocate buffer", K(ret), K(align_buf_size));
@@ -506,7 +505,7 @@ int ObFragmentReaderV2<T>::init(const int64_t fd, const int64_t dir_id, const in
       dir_id_ = dir_id;
       
       is_first_prefetch_ = true;
-      buf_size_ = common::lower_align(buf_size,OB_STORAGE_OBJECT_MGR.get_macro_block_size());
+      buf_size_ = common::lower_align(buf_size,OB_DEFAULT_MACRO_BLOCK_SIZE);
       is_inited_ = true;
     }
   }
@@ -1742,7 +1741,7 @@ int ObExternalSort<T, Compare>::init(
     const int64_t mem_limit, const int64_t file_buf_size, const int64_t expire_timestamp, Compare *compare)
 {
   int ret = common::OB_SUCCESS;
-  int64_t macro_block_size = OB_STORAGE_OBJECT_MGR.get_macro_block_size();
+  int64_t macro_block_size = OB_DEFAULT_MACRO_BLOCK_SIZE;
   if (OB_UNLIKELY(is_inited_)) {
     ret = common::OB_INIT_TWICE;
     STORAGE_LOG(WARN, "ObExternalSort has already been inited", K(ret));

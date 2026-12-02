@@ -35,14 +35,7 @@ ObMacroBlocksWriteCtx::~ObMacroBlocksWriteCtx()
 
 void ObMacroBlocksWriteCtx::clear()
 {
-  int ret = OB_SUCCESS;
-  if (OB_SUCC(ret)) {
-   for (int64_t i = 0; i < macro_block_list_.count(); ++i) {
-     if (OB_FAIL(OB_STORAGE_OBJECT_MGR.dec_ref(macro_block_list_.at(i)))) {
-     }
-   }
-  }
-
+  holds_.reset();
   macro_block_list_.reset();
   use_old_macro_block_count_ = 0;
 }
@@ -63,7 +56,7 @@ int ObMacroBlocksWriteCtx::set(ObMacroBlocksWriteCtx &src)
   }
 
   for (int64_t i = 0; OB_SUCC(ret) && i < src.macro_block_list_.count(); ++i) {
-    if (OB_FAIL(add_macro_block_id(src.macro_block_list_.at(i)))) {
+    if (OB_FAIL(add_macro_block_id(src.macro_block_list_.at(i), src.holds_.at(i)))) {
     }
   }
 
@@ -97,46 +90,41 @@ int ObMacroBlocksWriteCtx::deep_copy(ObMacroBlocksWriteCtx *&dst, ObIAllocator &
   return ret;
 }
 
-int ObMacroBlocksWriteCtx::get_macro_id_array(ObIArray<MacroBlockId> &block_ids)
+int ObMacroBlocksWriteCtx::append_blocks(ObIArray<MacroBlockId> &ids, ObIArray<BlockHold> &holds) const
 {
   int ret = OB_SUCCESS;
-  const int64_t start = block_ids.count();
   for (int64_t i = 0; OB_SUCC(ret) && i < macro_block_list_.count(); ++i) {
-    MacroBlockId &block_id= macro_block_list_.at(i);
-    if (OB_FAIL(block_ids.push_back(block_id))) {
-    } else if (OB_FAIL(OB_STORAGE_OBJECT_MGR.inc_ref(block_id))) {
-      block_ids.pop_back();
-      LOG_ERROR("failed to inc macro block ref cnt", K(ret));
+    if (OB_FAIL(ids.push_back(macro_block_list_.at(i)))) {
+    } else if (OB_FAIL(holds.push_back(holds_.at(i)))) {
+      ids.pop_back();
     }
   }
   return ret;
 }
 
-int ObMacroBlocksWriteCtx::add_macro_block_id(const MacroBlockId &macro_block_id)
+int ObMacroBlocksWriteCtx::add_macro_block_id(storage_io::BlockOwner &blocks, const MacroBlockId &id)
+{
+  BlockHold hold;
+  const int ret = retain_block(blocks, id, hold);
+  return ret == OB_SUCCESS ? add_macro_block_id(id, hold) : ret;
+}
+
+int ObMacroBlocksWriteCtx::add_macro_block_id(const MacroBlockId &id, const BlockHold &hold)
 {
   int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!macro_block_id.is_valid())) {
+  if (!id.is_valid() || !hold) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(macro_block_list_.push_back(macro_block_id))) {
-  } else {
-    if (OB_FAIL(OB_STORAGE_OBJECT_MGR.inc_ref(macro_block_id))) {
-    }
-    if (OB_FAIL(ret)) {
-      macro_block_list_.pop_back();
-    }
+  } else if (OB_FAIL(macro_block_list_.push_back(id))) {
+  } else if (OB_FAIL(holds_.push_back(hold))) {
+    macro_block_list_.pop_back();
   }
   return ret;
 }
 
-int ObMacroBlocksWriteCtx::pop_macro_block_id(MacroBlockId &macro_block_id)
+int ObMacroBlocksWriteCtx::pop_macro_block_id(MacroBlockId &id)
 {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(macro_block_list_.empty())) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_WARN("unexpect macro block list", K(macro_block_list_));
-  } else if (OB_FAIL(macro_block_list_.pop_back(macro_block_id))) {
-  } else if (OB_FAIL(OB_STORAGE_OBJECT_MGR.dec_ref(macro_block_id))) {
-  }
+  const int ret = macro_block_list_.pop_back(id);
+  if (ret == OB_SUCCESS) { holds_.pop_back(); }
   return ret;
 }
 

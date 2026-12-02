@@ -79,6 +79,7 @@ grouped_unity_cc_library(
     implementation_deps = [
         ":_textual_optimizer_map_inputs",
         ":optimizer_internal_headers",
+        "//rust:fulltext_headers",
         "//rust:config_headers",
         "//src/data_plane:optimizer_storage_service",
         "//src/data_plane:parallel_range_task_planner",

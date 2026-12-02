@@ -152,6 +152,7 @@ public:
   virtual ~ObSSTableCopyFinishTask();
   int init(
       const ObPhysicalCopyTaskInitParam &init_param);
+  storage_io::BlockOwner &block_file() const;
   ObPhysicalCopyCtx *get_copy_ctx() { return &copy_ctx_; }
   const ObMigrationSSTableParam *get_sstable_param() { return sstable_param_; }
   int get_next_macro_block_copy_info(

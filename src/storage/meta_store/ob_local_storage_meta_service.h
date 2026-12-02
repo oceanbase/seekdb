@@ -31,8 +31,8 @@ public:
   ObLocalStorageMetaService(const ObLocalStorageMetaService &) = delete;
   ObLocalStorageMetaService &operator=(const ObLocalStorageMetaService &) = delete;
 
-  static int server_module_init(ObLocalStorageMetaService *&meta_service);
-  int init();
+  static int server_module_init(ObLocalStorageMetaService *&meta_service, storage_io::BlockOwner &blocks);
+  int init(storage_io::BlockOwner &blocks);
   void destroy();
   int read_from_disk(
       const ObMetaDiskAddr &addr,
@@ -43,6 +43,7 @@ public:
   ObObjectReaderWriter &get_object_raw_reader_writer() { return object_raw_rwriter_; }
 
 private:
+  storage_io::BlockOwner *blocks_ = nullptr;
   bool is_inited_ = false;
   ObObjectReaderWriter object_rwriter_;
   ObObjectReaderWriter object_raw_rwriter_;

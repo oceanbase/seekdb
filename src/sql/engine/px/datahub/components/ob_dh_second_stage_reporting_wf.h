@@ -21,7 +21,6 @@
 #include "sql/engine/px/datahub/ob_dh_dtl_proc.h"
 #include "sql/engine/px/datahub/ob_dh_msg_ctx.h"
 #include "sql/engine/px/datahub/ob_dh_msg_provider.h"
-#include "sql/engine/basic/ob_chunk_row_store.h"
 #include "sql/engine/basic/ob_chunk_datum_store.h"
 
 namespace oceanbase

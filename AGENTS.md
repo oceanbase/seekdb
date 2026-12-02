@@ -41,6 +41,36 @@
 
 - Unless a task explicitly states otherwise, all features target newly deployed clusters and do not require backward compatibility with previous product versions. This applies to persisted data and indexes, storage formats, interfaces, protocols, configuration, and observable behavior. Do not preserve legacy designs solely for compatibility or treat the absence of backward compatibility alone as a defect or migration blocker; evaluate new designs on their own correctness, simplicity, and maintainability.
 
+## Refactoring
+
+- Pin what the code does.
+- Change the structure.
+- Prove the behavior did not change.
+
+## Development Practices
+
+### Keep a Log
+
+- Keep a log of every action you take and the reason you took it.
+- Report that log upon completion.
+
+### Guard the Context Window
+
+- Keep the main thread small.
+- Send the bulk elsewhere, and keep the summary.
+
+### Worktree Cleanup
+
+- Confirm a worktree is unused before removal. Preserve evidence and
+  update its links if it moves.
+- Keep worktrees with uncommitted changes pending a decision.
+
+### Commit and Push
+
+- Commit often in small steps. Put prerequisites first.
+- In every commit message, say why, what changed, and how you verified it.
+- Push at the end.
+
 ## Code Review
 
 - For pull request or diff review tasks, read and follow `.agents/skills/code-review/SKILL.md`.
@@ -56,6 +86,17 @@
 - Validate other components through integration tests, mysqltest cases, or actual execution instead of adding unit tests. Use the repository's established test suites and test directories where applicable.
 - Keep test-only and benchmark-only files out of `tools/`.
 - Validate tool and script changes by running the relevant commands and inspecting their outputs or generated artifacts.
+
+### Test Behavior, Not Implementation
+
+- The test calls the code the way its user does and checks the result that user would see.
+- If the test would still pass when every function returned nothing, throw it out.
+
+### Mutation Testing
+
+- Try focused mutation testing on supported code. Fill coverage gaps,
+  catch surviving changes that affect behavior, and remove confirmed dead
+  code.
 
 ### Downstream integration tests
 
