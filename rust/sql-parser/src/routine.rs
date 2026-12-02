@@ -33,19 +33,19 @@ pub fn block_statements(node: &Node) -> &[Node] {
     }
 }
 
-pub(crate) fn labeled_body(node: &Node) -> &Node {
+pub fn labeled_body(node: &Node) -> &Node {
     &node.children[1]
 }
 
-pub(crate) fn block_label(node: &Node) -> &Node {
+pub fn block_label(node: &Node) -> &Node {
     &node.children[0]
 }
 
-pub(crate) fn block_has_end_label(node: &Node) -> bool {
+pub fn block_has_end_label(node: &Node) -> bool {
     node.children[2].kind != Kind::Missing
 }
 
-pub(crate) fn block_end_label(node: &Node) -> &Node {
+pub fn block_end_label(node: &Node) -> &Node {
     &node.children[2]
 }
 
@@ -89,7 +89,7 @@ pub fn control_alternative(node: &Node) -> &Node {
     &node.children[2].children[0]
 }
 
-pub(crate) fn case_branches(node: &Node) -> &[Node] {
+pub fn case_branches(node: &Node) -> &[Node] {
     &node.children[1].children
 }
 
@@ -97,15 +97,15 @@ pub fn return_expression(node: &Node) -> &Node {
     &node.children[0]
 }
 
-pub(crate) fn loop_target(node: &Node) -> &Node {
+pub fn loop_target(node: &Node) -> &Node {
     &node.children[0]
 }
 
-pub(crate) fn cursor_name(node: &Node) -> &Node {
+pub fn cursor_name(node: &Node) -> &Node {
     &node.children[0]
 }
 
-pub(crate) fn cursor_query(node: &Node) -> &Node {
+pub fn cursor_query(node: &Node) -> &Node {
     &node.children[3]
 }
 
@@ -116,7 +116,7 @@ pub(crate) fn cursor_fetch_target(mut value: Node) -> Node {
     value
 }
 
-pub(crate) fn cursor_fetch_targets(node: &Node) -> &[Node] {
+pub fn cursor_fetch_targets(node: &Node) -> &[Node] {
     &node.children[1].children[0].children
 }
 
@@ -161,19 +161,19 @@ pub fn condition_error_code(node: &Node) -> u64 {
     node.children[0].value
 }
 
-pub(crate) fn signal_has_condition(node: &Node) -> bool {
+pub fn signal_has_condition(node: &Node) -> bool {
     node.children[0].kind != Kind::Missing
 }
 
-pub(crate) fn signal_condition(node: &Node) -> &Node {
+pub fn signal_condition(node: &Node) -> &Node {
     &node.children[0]
 }
 
-pub(crate) fn signal_items(node: &Node) -> &[Node] {
+pub fn signal_items(node: &Node) -> &[Node] {
     &node.children[1].children
 }
 
-pub(crate) fn signal_item_name(node: &Node) -> &str {
+pub fn signal_item_name(node: &Node) -> &str {
     match node.value {
         0 => "CLASS_ORIGIN",
         1 => "SUBCLASS_ORIGIN",
@@ -191,7 +191,7 @@ pub(crate) fn signal_item_name(node: &Node) -> &str {
     }
 }
 
-pub(crate) fn signal_item_expression(node: &Node) -> &Node {
+pub fn signal_item_expression(node: &Node) -> &Node {
     &node.children[0]
 }
 

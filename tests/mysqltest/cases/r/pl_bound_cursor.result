@@ -8,3 +8,18 @@ CALL cursor_collect(2, @total);
 SELECT @total AS after_error;
 after_error
 12
+CALL nested_cursor_shadow(@outer_value, @inner_value);
+SELECT @outer_value, @inner_value;
+@outer_value	@inner_value
+1	2
+CALL nested_cursor_reentry(@reentry_value);
+ERROR 24000: Cursor is already open
+SELECT @reentry_value;
+@reentry_value
+NULL
+START TRANSACTION;
+CALL cursor_lock(@locked_result);
+SELECT @locked_result;
+@locked_result
+2
+ROLLBACK;

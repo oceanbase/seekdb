@@ -74,6 +74,10 @@ impl Node {
         }
     }
 
+    pub fn explicit_collation(&self) -> Option<(&Node, &[u8])> {
+        (self.kind == Kind::SetCollation).then(|| (collation_argument(self), collation_name(self)))
+    }
+
     pub fn as_literal(&self) -> Option<ExpressionLiteral<'_>> {
         is_literal(self).then(|| expression_literal(self))
     }
@@ -249,29 +253,29 @@ pub(crate) fn like_has_escape(expression: &Node) -> bool {
 pub(crate) fn like_escape(expression: &Node) -> &Node {
     &expression.children[2]
 }
-pub(crate) fn predicate_negated(expression: &Node) -> bool {
+pub fn predicate_negated(expression: &Node) -> bool {
     expression.value != 0
 }
-pub(crate) fn predicate_subject(expression: &Node) -> &Node {
+pub fn predicate_subject(expression: &Node) -> &Node {
     &expression.children[0]
 }
-pub(crate) fn between_lower(expression: &Node) -> &Node {
+pub fn between_lower(expression: &Node) -> &Node {
     &expression.children[1]
 }
-pub(crate) fn between_upper(expression: &Node) -> &Node {
+pub fn between_upper(expression: &Node) -> &Node {
     &expression.children[2]
 }
-pub(crate) fn is_test(expression: &Node) -> &Node {
+pub fn is_test(expression: &Node) -> &Node {
     &expression.children[1]
 }
-pub(crate) fn membership_source(expression: &Node) -> MembershipSource {
+pub fn membership_source(expression: &Node) -> MembershipSource {
     if expression.children[1].kind == Kind::Select {
         MembershipSource::Query
     } else {
         MembershipSource::Expressions
     }
 }
-pub(crate) fn membership_expressions(expression: &Node) -> &[Node] {
+pub fn membership_expressions(expression: &Node) -> &[Node] {
     &expression.children[1].children
 }
 pub(crate) fn membership_query(expression: &Node) -> &Node {
@@ -433,25 +437,25 @@ impl<'a> CaseExpression<'a> {
     }
 }
 
-pub(crate) fn case_has_operand(expression: &Node) -> bool {
+pub fn case_has_operand(expression: &Node) -> bool {
     expression.children[0].kind != Kind::Missing
 }
-pub(crate) fn case_operand(expression: &Node) -> &Node {
+pub fn case_operand(expression: &Node) -> &Node {
     &expression.children[0]
 }
-pub(crate) fn case_arms(expression: &Node) -> &[Node] {
+pub fn case_arms(expression: &Node) -> &[Node] {
     list(expression, Kind::WhenList)
 }
-pub(crate) fn case_has_else(expression: &Node) -> bool {
+pub fn case_has_else(expression: &Node) -> bool {
     expression.children[2].kind != Kind::DefaultNull
 }
-pub(crate) fn case_else(expression: &Node) -> &Node {
+pub fn case_else(expression: &Node) -> &Node {
     &expression.children[2]
 }
-pub(crate) fn case_condition(arm: &Node) -> &Node {
+pub fn case_condition(arm: &Node) -> &Node {
     &arm.children[0]
 }
-pub(crate) fn case_result(arm: &Node) -> &Node {
+pub fn case_result(arm: &Node) -> &Node {
     &arm.children[1]
 }
 pub(crate) fn cast_argument(cast: &Node) -> &Node {
@@ -499,6 +503,29 @@ pub struct CastSyntax<'a> {
 }
 
 impl Node {
+    /// An unquoted, unqualified function call without modifiers.
+    pub fn unqualified_call(&self) -> Option<(&str, &[Node])> {
+        let call = self.unparenthesized();
+        if !matches!(call.kind, Kind::Function | Kind::If) || call.children.len() != 2 {
+            return None;
+        }
+        let [name] = child(call, Kind::CallName)?.children.as_slice() else {
+            return None;
+        };
+        if name.value != 0 {
+            return None;
+        }
+        Some((name.text.as_str(), call_arguments(call)))
+    }
+
+    pub fn modulo_arguments(&self) -> Option<&[Node; 2]> {
+        let (name, arguments) = self.unqualified_call()?;
+        if !name.eq_ignore_ascii_case("mod") {
+            return None;
+        }
+        arguments.try_into().ok()
+    }
+
     pub fn scalar_cast(&self) -> Option<CastSyntax<'_>> {
         use sql_types::{DecimalType, IntegerType, IntegerWidth::Bits64, SqlType};
 
@@ -565,6 +592,25 @@ impl Node {
             _ => return None,
         };
         Some(CastSyntax { value: cast_argument(node), target, charset: &[] })
+    }
+
+    pub fn integer_cast(&self) -> Option<(&Node, sql_types::IntegerType)> {
+        use sql_types::{IntegerType, IntegerWidth::Bits64};
+
+        let node = self.unparenthesized();
+        if node.kind != Kind::Cast || cast_ignore(node) || cast_array(node) {
+            return None;
+        }
+        let target = cast_target(node);
+        if target.kind != Kind::CastType {
+            return None;
+        }
+        let integer = match type_syntax(target).name {
+            TypeName::Signed => IntegerType::Signed(Bits64),
+            TypeName::Unsigned => IntegerType::Unsigned(Bits64),
+            _ => return None,
+        };
+        Some((cast_argument(node), integer))
     }
 }
 

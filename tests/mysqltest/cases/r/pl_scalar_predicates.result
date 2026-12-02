@@ -25,3 +25,23 @@ short_circuit	even_parity	odd_parity
 NULL	0	1
 SELECT xor_order(1,9223372036854775807);
 ERROR 22003: BIGINT value is out of range in ''(9223372036854775807 + 1)''
+CALL native_logic(9223372036854775807,NULL,@logic_result);
+SELECT @logic_result;
+@logic_result
+2
+CALL native_logic(9223372036854775807,0,@logic_result);
+SELECT @logic_result;
+@logic_result
+1
+CALL native_membership(1,0.00,@logic_result);
+SELECT @logic_result;
+@logic_result
+20
+CALL native_membership(3,-1.01,@logic_result);
+SELECT @logic_result;
+@logic_result
+43
+CALL native_membership(NULL,NULL,@logic_result);
+SELECT @logic_result;
+@logic_result
+1

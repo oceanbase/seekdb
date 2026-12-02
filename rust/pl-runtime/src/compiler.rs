@@ -12,30 +12,53 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{Address, Handler, Instruction, Matcher, Program, Slot};
-use sql_decimal::{Decimal, DecimalType, DeclarationError};
+use crate::{
+    Address, CursorAction, Handler, Instruction, Matcher, Program, SignalOperands, SignalTarget,
+    Slot,
+};
+use sql_decimal::{Decimal, DecimalArithmeticType, DecimalType, DeclarationError};
 use sql_parser::{
     bind_integer_declaration, embedded_sql_symbols,
-    expression::{parenthesized_expression, type_syntax},
-    query::{assignment_target, assignment_value, name_is_wildcard, name_parts},
-    rewrite_routine_sql,
-    routine::{
-        block_declarations, block_statements, condition_declaration_value, condition_error_code,
-        condition_is_sqlstate, condition_name, condition_sqlstate, control_alternative,
-        control_body, control_condition, control_has_alternative, declaration_default,
-        declaration_has_default, declaration_names, declaration_type, handler_body,
-        handler_conditions, handler_continues, return_expression, routine_body,
-        routine_sql_statement,
+    expression::{
+        between_lower, between_upper, case_arms, case_condition, case_else, case_has_else,
+        case_has_operand, case_operand, case_result, is_test, membership_expressions,
+        membership_source, parenthesized_expression, predicate_negated, predicate_subject,
+        type_syntax,
     },
-    routine_sql_targets, setting_assignments, BinaryOperator, IntegerDeclaration,
-    IntegerDeclarationError, LiteralKind, Node, NodeKind, SqlSymbolBinding, TypeName,
-    UnaryOperator,
+    is_supported_cursor_query,
+    query::{assignment_target, assignment_value, name_is_wildcard, name_parts},
+    rewrite_cursor_query, rewrite_routine_sql,
+    routine::{
+        block_declarations, block_end_label, block_has_end_label, block_label, block_statements,
+        case_branches, condition_declaration_value, condition_error_code, condition_is_sqlstate,
+        condition_name, condition_sqlstate, control_alternative, control_body, control_condition,
+        control_has_alternative, cursor_fetch_targets, cursor_name, cursor_query,
+        declaration_default, declaration_has_default, declaration_names, declaration_type,
+        handler_body, handler_conditions, handler_continues, labeled_body, loop_target,
+        return_expression, routine_body, routine_sql_statement, signal_condition,
+        signal_has_condition, signal_item_expression, signal_item_name, signal_items,
+    },
+    routine_sql_targets, setting_assignments, BinaryOperator, EmbeddedSql, IntegerDeclaration,
+    IntegerDeclarationError, LiteralKind, MembershipSource, Node, NodeKind, SqlSymbolBinding,
+    TypeName, UnaryOperator,
 };
 use sql_scalar::{
-    BinaryOp, Comparison, IntegerType, Node as Expr, NodeId, OverflowPolicy,
-    Program as Expressions, SqlType, Value,
+    BinaryOp, BitwiseOp, CaseSelector, CollationCoercibility, Comparison, DecimalOp,
+    DivisionByZero, IntegerOperation, IntegerType, IntegerWidth, Node as Expr, NodeId,
+    OverflowPolicy, Program as Expressions, SqlCollation, SqlType, TextCollation, TextType, Truth,
+    Value, VarcharType,
 };
 use std::{collections::HashMap, ops::Range, sync::Arc};
+
+#[derive(Clone, Copy)]
+pub struct CompileOptions {
+    pub overflow: OverflowPolicy,
+    pub no_unsigned_subtraction: bool,
+    pub division_by_zero: DivisionByZero,
+    pub div_precision_increment: Option<u8>,
+    pub invalid_signal_item_code: i32,
+    pub connection_collation: Option<TextCollation>,
+}
 
 pub struct Parameter<'a> {
     pub name: &'a [u8],
@@ -54,12 +77,19 @@ pub enum CompileError {
     IntegerWidthTooLarge(Vec<u8>),
     InvalidIntegerParameter(Vec<u8>),
     DuplicateVariable(Vec<u8>),
+    LabelMismatch(Vec<u8>),
+    DuplicateLabel,
     UnknownTarget(Vec<u8>),
     UnknownSource(Vec<u8>),
     ReturnOutsideFunction,
     DuplicateCondition(Vec<u8>),
+    DuplicateCursor(Vec<u8>),
+    UnknownCursor(Vec<u8>),
     UnknownCondition(Vec<u8>),
     DuplicateHandler,
+    InvalidSignalCondition,
+    DuplicateSignalItem(&'static str),
+    ResignalOutsideHandler,
     BadSqlState(Vec<u8>),
     DeclarationAfterHandler,
     Unsupported,
@@ -71,24 +101,164 @@ pub struct CompiledBody {
     pub outputs: Vec<Slot>,
     pub has_return: bool,
     pub has_handlers: bool,
+    pub has_signal: bool,
     pub sql_commands: Vec<BoundSql>,
+    pub cursor_slots: usize,
+}
+
+pub enum CommandKind {
+    Sql,
+    Cursor(CursorAction, Slot),
 }
 
 pub struct BoundSql {
+    pub kind: CommandKind,
+    pub route_position: Option<Address>,
     pub sql: Vec<u8>,
     pub inputs: Vec<SqlType>,
     pub outputs: Vec<SqlType>,
 }
 
+const MAX_SCALAR_SOURCE_DEPTH: usize = 60;
+const SIGNED_BIGINT: SqlType = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+const UNSIGNED_BIGINT: SqlType = SqlType::Integer(IntegerType::Unsigned(IntegerWidth::Bits64));
+
+#[derive(Clone, Copy)]
+enum ArithmeticType {
+    Null,
+    Integer(IntegerType),
+    Decimal(DecimalArithmeticType),
+}
+
+impl ArithmeticType {
+    fn value_type(self) -> Option<SqlType> {
+        match self {
+            Self::Null => None,
+            Self::Integer(ty) => Some(SqlType::Integer(ty)),
+            Self::Decimal(ty) => Some(SqlType::Decimal(ty.calculation_type())),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ChoiceType {
+    Numeric(ArithmeticType),
+    Text(VarcharType),
+}
+
+impl ChoiceType {
+    fn value_type(self) -> Option<SqlType> {
+        match self {
+            Self::Numeric(ty) => ty.value_type(),
+            Self::Text(ty) => Some(SqlType::Varchar(ty)),
+        }
+    }
+
+    fn text_type(self) -> Option<TextType> {
+        match self {
+            Self::Text(ty) => Some(ty.text),
+            Self::Numeric(_) => None,
+        }
+    }
+}
+
 enum Input<'a> {
     Variable(&'a [u8]),
     Literal(Value),
+    String(&'a [u8], u32),
+    Collate(Box<Input<'a>>, TextCollation),
     Integer(i128),
+    Arithmetic(IntegerOperation, Box<[Input<'a>; 2]>),
+    Quotient(Box<[Input<'a>; 2]>),
+    Bitwise(BitwiseOp, Box<[Input<'a>; 2]>),
+    InvertBits(Box<Input<'a>>),
+    NegateInteger(Box<Input<'a>>),
+    IntegerCast(IntegerType, Box<Input<'a>>),
+    Predicate(Box<Predicate<'a>>),
+    Choice(Box<Choice<'a>>),
+}
+
+enum Choice<'a> {
+    Case {
+        selector: Option<Input<'a>>,
+        arms: Vec<[Input<'a>; 2]>,
+        otherwise: Option<Input<'a>>,
+    },
+    FirstNonNull(Vec<Input<'a>>),
+}
+
+impl<'a> Choice<'a> {
+    fn decode(node: &'a Node, depth: usize) -> Option<Self> {
+        let decode = |operand| Input::decode_at(operand, depth);
+        if node.kind() == NodeKind::Case {
+            let selector = if case_has_operand(node) {
+                Some(decode(case_operand(node))?)
+            } else {
+                None
+            };
+            let otherwise = if case_has_else(node) {
+                Some(decode(case_else(node))?)
+            } else {
+                None
+            };
+            let arms = case_arms(node)
+                .iter()
+                .map(|arm| Some([decode(case_condition(arm))?, decode(case_result(arm))?]))
+                .collect::<Option<Vec<_>>>()?;
+            return Some(Self::Case {
+                selector,
+                arms,
+                otherwise,
+            });
+        }
+        let (name, arguments) = node.unqualified_call()?;
+        if name.eq_ignore_ascii_case("if") {
+            let [condition, yes, no] = arguments else {
+                return None;
+            };
+            return Some(Self::Case {
+                selector: None,
+                arms: vec![[decode(condition)?, decode(yes)?]],
+                otherwise: Some(decode(no)?),
+            });
+        }
+        if (name.eq_ignore_ascii_case("ifnull") && arguments.len() == 2)
+            || (name.eq_ignore_ascii_case("coalesce") && !arguments.is_empty())
+        {
+            return arguments
+                .iter()
+                .map(decode)
+                .collect::<Option<Vec<_>>>()
+                .map(Self::FirstNonNull);
+        }
+        None
+    }
+}
+
+enum LogicalOperator {
+    And,
+    Or,
+    Xor,
 }
 
 enum Predicate<'a> {
-    Truth(Input<'a>),
     Compare(Comparison, Input<'a>, Input<'a>),
+    Logical(LogicalOperator, [Input<'a>; 2]),
+    Not(Input<'a>),
+    Is {
+        subject: Input<'a>,
+        expected: Truth,
+        negated: bool,
+    },
+    Between {
+        operands: [Input<'a>; 3],
+        negated: bool,
+    },
+    In {
+        subject: Input<'a>,
+        members: Vec<Input<'a>>,
+        negated: bool,
+    },
 }
 
 struct Declaration<'a> {
@@ -98,13 +268,21 @@ struct Declaration<'a> {
 }
 
 enum DeclaredType<'a> {
-    Decimal { precision: u64, scale: u64 },
+    Decimal {
+        precision: u64,
+        scale: u64,
+    },
     Integer(Result<IntegerDeclaration, IntegerDeclarationError<'a>>),
+    Varchar {
+        max_chars: u32,
+        collation: Option<TextCollation>,
+    },
 }
 
 enum BlockDeclaration<'a> {
     Local(Declaration<'a>),
     Condition(&'a [u8], &'a Node),
+    Cursor(&'a [u8], &'a Node),
     Handler {
         continues: bool,
         conditions: &'a [Node],
@@ -112,22 +290,141 @@ enum BlockDeclaration<'a> {
     },
 }
 
+enum SignalItem<'a> {
+    Errno(Input<'a>),
+    Message(Value),
+}
+
+struct SignalStatement<'a> {
+    resignal: bool,
+    condition: Option<&'a Node>,
+    items: Vec<SignalItem<'a>>,
+}
+
+impl<'a> SignalStatement<'a> {
+    fn decode(node: &'a Node) -> Option<Self> {
+        let items = signal_items(node)
+            .iter()
+            .map(|item| {
+                let value = signal_item_expression(item);
+                match signal_item_name(item) {
+                    "MYSQL_ERRNO" => match Input::decode(value)? {
+                        input @ (Input::Variable(_) | Input::Literal(Value::Null)) => {
+                            Some(SignalItem::Errno(input))
+                        }
+                        Input::Integer(value) if i32::try_from(value).is_ok() => {
+                            Some(SignalItem::Errno(Input::Integer(value)))
+                        }
+                        _ => None,
+                    },
+                    "MESSAGE_TEXT" => {
+                        let literal = value.as_literal()?;
+                        match literal.kind {
+                            LiteralKind::String => {
+                                Some(SignalItem::Message(Value::Binary(Arc::from(literal.text))))
+                            }
+                            LiteralKind::Null => Some(SignalItem::Message(Value::Null)),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                }
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(Self {
+            resignal: node.kind() == NodeKind::PlResignal,
+            condition: signal_has_condition(node).then(|| signal_condition(node)),
+            items,
+        })
+    }
+}
+
+struct Label<'a> {
+    start: &'a [u8],
+    end: Option<&'a [u8]>,
+}
+
+enum LoopCondition<'a> {
+    Always,
+    While(Input<'a>),
+    Until(Input<'a>),
+}
+
+enum CaseTest<'a> {
+    Equal(Input<'a>),
+    Predicate(Input<'a>),
+}
+
+struct CaseStatement<'a> {
+    selector: Option<Input<'a>>,
+    arms: Vec<(CaseTest<'a>, Vec<Statement<'a>>)>,
+    alternative: Option<Vec<Statement<'a>>>,
+}
+
+impl<'a> CaseStatement<'a> {
+    fn decode(node: &'a Node, depth: usize) -> Option<Self> {
+        let selector = control_condition(node);
+        let selector = if selector.kind() == NodeKind::Missing {
+            None
+        } else {
+            Some(Input::decode(selector)?)
+        };
+        let arms = case_branches(node)
+            .iter()
+            .map(|arm| {
+                let condition = control_condition(arm);
+                let test = if selector.is_some() {
+                    CaseTest::Equal(Input::decode(condition)?)
+                } else {
+                    CaseTest::Predicate(Input::decode(condition)?)
+                };
+                Some((test, Statement::decode_list(control_body(arm), depth)?))
+            })
+            .collect::<Option<_>>()?;
+        let alternative = if control_has_alternative(node) {
+            Some(Statement::decode_list(control_alternative(node), depth)?)
+        } else {
+            None
+        };
+        Some(Self {
+            selector,
+            arms,
+            alternative,
+        })
+    }
+}
+
 enum Statement<'a> {
-    Block(Block<'a>),
+    Block {
+        label: Option<Label<'a>>,
+        block: Block<'a>,
+    },
     Set(Vec<(&'a [u8], Input<'a>)>),
     Return(Input<'a>),
+    Signal(SignalStatement<'a>),
+    Case(CaseStatement<'a>),
+    Cursor {
+        name: &'a [u8],
+        action: CursorAction,
+        targets: Vec<&'a [u8]>,
+    },
     Sql {
         statement: &'a Node,
         targets: Vec<&'a [u8]>,
     },
     If {
-        condition: Predicate<'a>,
+        condition: Input<'a>,
         body: Vec<Statement<'a>>,
         alternative: Vec<Statement<'a>>,
     },
-    While {
-        condition: Predicate<'a>,
+    Loop {
+        label: Option<Label<'a>>,
+        condition: LoopCondition<'a>,
         body: Vec<Statement<'a>>,
+    },
+    LoopControl {
+        label: &'a [u8],
+        iterate: bool,
     },
 }
 
@@ -149,6 +446,9 @@ impl<'a> Block<'a> {
                 NodeKind::PlDeclaration => {
                     Some(BlockDeclaration::Local(Declaration::decode(node)?))
                 }
+                NodeKind::PlCursor if is_supported_cursor_query(cursor_query(node)) => Some(
+                    BlockDeclaration::Cursor(identifier(cursor_name(node))?, cursor_query(node)),
+                ),
                 NodeKind::PlConditionDeclaration => Some(BlockDeclaration::Condition(
                     identifier(condition_name(node))?,
                     condition_declaration_value(node),
@@ -181,9 +481,27 @@ impl<'a> Statement<'a> {
     }
 
     fn decode(statement: &'a Node, depth: usize) -> Option<Self> {
+        let (label, statement) = match statement.kind() {
+            NodeKind::PlLabeledBlock | NodeKind::PlLabeledControl => {
+                let start = identifier(block_label(statement))?;
+                let end = if block_has_end_label(statement) {
+                    Some(identifier(block_end_label(statement))?)
+                } else {
+                    None
+                };
+                (Some(Label { start, end }), labeled_body(statement))
+            }
+            _ => (None, statement),
+        };
         match statement.kind() {
-            NodeKind::PlBlock => Some(Self::Block(Block::decode(statement, depth)?)),
+            NodeKind::PlBlock => Some(Self::Block {
+                label,
+                block: Block::decode(statement, depth)?,
+            }),
             NodeKind::PlReturn => Some(Self::Return(Input::decode(return_expression(statement))?)),
+            NodeKind::PlSignal | NodeKind::PlResignal => {
+                Some(Self::Signal(SignalStatement::decode(statement)?))
+            }
             NodeKind::PlSql => {
                 let targets = routine_sql_targets(statement)?;
                 Some(Self::Sql {
@@ -203,6 +521,25 @@ impl<'a> Statement<'a> {
                     .collect::<Option<_>>()?;
                 Some(Self::Set(assignments))
             }
+            NodeKind::PlOpen | NodeKind::PlFetch | NodeKind::PlClose => {
+                let (action, targets) = match statement.kind() {
+                    NodeKind::PlOpen => (CursorAction::Open, Vec::new()),
+                    NodeKind::PlClose => (CursorAction::Close, Vec::new()),
+                    _ => (
+                        CursorAction::Fetch,
+                        cursor_fetch_targets(statement)
+                            .iter()
+                            .map(identifier)
+                            .collect::<Option<_>>()?,
+                    ),
+                };
+                Some(Self::Cursor {
+                    name: identifier(cursor_name(statement))?,
+                    action,
+                    targets,
+                })
+            }
+            NodeKind::PlCase => Some(Self::Case(CaseStatement::decode(statement, depth + 1)?)),
             NodeKind::PlIf => {
                 let alternative = if control_has_alternative(statement) {
                     Self::decode_list(control_alternative(statement), depth + 1)?
@@ -210,14 +547,30 @@ impl<'a> Statement<'a> {
                     Vec::new()
                 };
                 Some(Self::If {
-                    condition: Predicate::decode(control_condition(statement))?,
+                    condition: Input::decode(control_condition(statement))?,
                     body: Self::decode_list(control_body(statement), depth + 1)?,
                     alternative,
                 })
             }
-            NodeKind::PlWhile => Some(Self::While {
-                condition: Predicate::decode(control_condition(statement))?,
-                body: Self::decode_list(control_body(statement), depth + 1)?,
+            NodeKind::PlWhile | NodeKind::PlLoop | NodeKind::PlRepeat => {
+                let condition = match statement.kind() {
+                    NodeKind::PlWhile => {
+                        LoopCondition::While(Input::decode(control_condition(statement))?)
+                    }
+                    NodeKind::PlRepeat => {
+                        LoopCondition::Until(Input::decode(control_condition(statement))?)
+                    }
+                    _ => LoopCondition::Always,
+                };
+                Some(Self::Loop {
+                    label,
+                    condition,
+                    body: Self::decode_list(control_body(statement), depth + 1)?,
+                })
+            }
+            NodeKind::PlLeave | NodeKind::PlIterate => Some(Self::LoopControl {
+                label: identifier(loop_target(statement))?,
+                iterate: statement.kind() == NodeKind::PlIterate,
             }),
             _ => None,
         }
@@ -241,6 +594,25 @@ impl<'a> Declaration<'a> {
                 DeclaredType::Decimal {
                     precision: syntax.precision,
                     scale: syntax.scale,
+                }
+            }
+            Ok(None)
+                if syntax.name == TypeName::VarChar
+                    && syntax.argument_count == 1
+                    && syntax.length <= 65_535
+                    && !syntax.binary
+                    && (!syntax.has_charset || syntax.charset.eq_ignore_ascii_case(b"utf8mb4")) =>
+            {
+                let collation = if syntax.has_collation {
+                    Some(TextCollation::from_sql_name(syntax.collation)?)
+                } else if syntax.has_charset {
+                    Some(TextCollation::Utf8mb4GeneralCi)
+                } else {
+                    None
+                };
+                DeclaredType::Varchar {
+                    max_chars: syntax.length as u32,
+                    collation,
                 }
             }
             Ok(None) => return None,
@@ -279,26 +651,110 @@ fn strip_parentheses(mut node: &Node) -> &Node {
 
 impl<'a> Input<'a> {
     fn decode(node: &'a Node) -> Option<Self> {
+        Self::decode_at(node, 0)
+    }
+
+    fn decode_at(node: &'a Node, depth: usize) -> Option<Self> {
+        // Leave room for the enclosing comparison or assignment in the scalar program.
+        if depth >= MAX_SCALAR_SOURCE_DEPTH {
+            return None;
+        }
         let node = strip_parentheses(node);
+        if let Some((operand, name)) = node.explicit_collation() {
+            return Some(Self::Collate(
+                Box::new(Self::decode_at(operand, depth + 1)?),
+                TextCollation::from_sql_name(name)?,
+            ));
+        }
+        if let Some(choice) = Choice::decode(node, depth + 1) {
+            return Some(Self::Choice(Box::new(choice)));
+        }
+        if let Some(predicate) = Predicate::decode(node, depth + 1) {
+            return Some(Self::Predicate(Box::new(predicate)));
+        }
+        if let Some([left, right]) = node.modulo_arguments() {
+            return Some(Self::Arithmetic(
+                IntegerOperation::Mod,
+                Box::new([
+                    Self::decode_at(left, depth + 1)?,
+                    Self::decode_at(right, depth + 1)?,
+                ]),
+            ));
+        }
+        if let Some((operand, target)) = node.integer_cast() {
+            return Some(Self::IntegerCast(
+                target,
+                Box::new(Self::decode_at(operand, depth + 1)?),
+            ));
+        }
+        if let Some(binary) = node.as_binary() {
+            let operands = || {
+                Some(Box::new([
+                    Self::decode_at(binary.left(), depth + 1)?,
+                    Self::decode_at(binary.right(), depth + 1)?,
+                ]))
+            };
+            return Some(match binary.operator() {
+                BinaryOperator::Add => Self::Arithmetic(IntegerOperation::Add, operands()?),
+                BinaryOperator::Subtract => Self::Arithmetic(IntegerOperation::Sub, operands()?),
+                BinaryOperator::Multiply => Self::Arithmetic(IntegerOperation::Mul, operands()?),
+                BinaryOperator::IntegerDivide => {
+                    Self::Arithmetic(IntegerOperation::Div, operands()?)
+                }
+                BinaryOperator::Modulo => Self::Arithmetic(IntegerOperation::Mod, operands()?),
+                BinaryOperator::Divide => Self::Quotient(operands()?),
+                BinaryOperator::BitAnd => Self::Bitwise(BitwiseOp::And, operands()?),
+                BinaryOperator::BitOr => Self::Bitwise(BitwiseOp::Or, operands()?),
+                BinaryOperator::BitXor => Self::Bitwise(BitwiseOp::Xor, operands()?),
+                BinaryOperator::ShiftLeft => Self::Bitwise(BitwiseOp::LeftShift, operands()?),
+                BinaryOperator::ShiftRight => Self::Bitwise(BitwiseOp::RightShift, operands()?),
+                _ => return None,
+            });
+        }
         if let Some(name) = identifier(node) {
             return Some(Self::Variable(name));
         }
+        let bare_string = node.kind() == NodeKind::String;
         let (node, sign) = match node.as_unary() {
-            Some(unary) if unary.operator() == UnaryOperator::Minus => (unary.operand(), "-"),
-            Some(unary) if unary.operator() == UnaryOperator::Plus => (unary.operand(), ""),
-            Some(_) => return None,
+            Some(unary) => {
+                let operand = unary.operand();
+                match unary.operator() {
+                    UnaryOperator::Minus if operand.as_literal().is_some() => (operand, "-"),
+                    UnaryOperator::Minus => {
+                        return Some(Self::NegateInteger(Box::new(Self::decode_at(
+                            operand,
+                            depth + 1,
+                        )?)));
+                    }
+                    UnaryOperator::Plus => (operand, ""),
+                    UnaryOperator::BitwiseNot => {
+                        return Some(Self::InvertBits(Box::new(Self::decode_at(
+                            operand,
+                            depth + 1,
+                        )?)));
+                    }
+                    _ => return None,
+                }
+            }
             None => (node, ""),
         };
         let literal = node.as_literal()?;
         let value = match literal.kind {
             LiteralKind::Null if sign.is_empty() => Value::Null,
+            LiteralKind::String if bare_string => {
+                let text = std::str::from_utf8(literal.text).ok()?;
+                return Some(Self::String(
+                    literal.text,
+                    u32::try_from(text.chars().count()).ok()?,
+                ));
+            }
             LiteralKind::Decimal => {
                 let value = std::str::from_utf8(literal.text).ok()?;
                 Value::Decimal(Arc::new(
                     Decimal::from_sql_text(format!("{sign}{value}").as_bytes()).ok()?,
                 ))
             }
-            LiteralKind::Integer | LiteralKind::Unsigned => {
+            LiteralKind::Integer | LiteralKind::Unsigned | LiteralKind::Boolean => {
                 let magnitude = i128::from(literal.integer);
                 return Some(Self::Integer(if sign == "-" {
                     -magnitude
@@ -313,11 +769,64 @@ impl<'a> Input<'a> {
 }
 
 impl<'a> Predicate<'a> {
-    fn decode(node: &'a Node) -> Option<Self> {
-        let node = strip_parentheses(node);
-        let Some(binary) = node.as_binary() else {
-            return Input::decode(node).map(Self::Truth);
+    fn decode(node: &'a Node, child_depth: usize) -> Option<Self> {
+        let decode = |node| Input::decode_at(node, child_depth);
+        if let Some(unary) = node.as_unary() {
+            if unary.operator() == UnaryOperator::LogicalNot {
+                return Some(Self::Not(decode(unary.operand())?));
+            }
+        }
+        match node.kind() {
+            NodeKind::Is => {
+                let test = is_test(node).as_literal()?;
+                let expected = match test.kind {
+                    LiteralKind::Null => Truth::Unknown,
+                    LiteralKind::Boolean if test.integer == 0 => Truth::False,
+                    LiteralKind::Boolean => Truth::True,
+                    _ => return None,
+                };
+                return Some(Self::Is {
+                    subject: decode(predicate_subject(node))?,
+                    expected,
+                    negated: predicate_negated(node),
+                });
+            }
+            NodeKind::Between => {
+                return Some(Self::Between {
+                    operands: [
+                        decode(predicate_subject(node))?,
+                        decode(between_lower(node))?,
+                        decode(between_upper(node))?,
+                    ],
+                    negated: predicate_negated(node),
+                });
+            }
+            NodeKind::In if membership_source(node) == MembershipSource::Expressions => {
+                let members = membership_expressions(node)
+                    .iter()
+                    .map(decode)
+                    .collect::<Option<Vec<_>>>()?;
+                return Some(Self::In {
+                    subject: decode(predicate_subject(node))?,
+                    members,
+                    negated: predicate_negated(node),
+                });
+            }
+            _ => {}
+        }
+        let binary = node.as_binary()?;
+        let logical = match binary.operator() {
+            BinaryOperator::LogicalAnd => Some(LogicalOperator::And),
+            BinaryOperator::LogicalOr => Some(LogicalOperator::Or),
+            BinaryOperator::LogicalXor => Some(LogicalOperator::Xor),
+            _ => None,
         };
+        if let Some(operation) = logical {
+            return Some(Self::Logical(
+                operation,
+                [decode(binary.left())?, decode(binary.right())?],
+            ));
+        }
         let comparison = match binary.operator() {
             BinaryOperator::Equal => Comparison::Eq,
             BinaryOperator::NotEqual => Comparison::Ne,
@@ -330,8 +839,8 @@ impl<'a> Predicate<'a> {
         };
         Some(Self::Compare(
             comparison,
-            Input::decode(binary.left())?,
-            Input::decode(binary.right())?,
+            decode(binary.left())?,
+            decode(binary.right())?,
         ))
     }
 }
@@ -346,6 +855,7 @@ struct Binding {
 struct Scope<'a> {
     variables: HashMap<Vec<u8>, Binding>,
     conditions: HashMap<Vec<u8>, &'a Node>,
+    cursors: HashMap<Vec<u8>, CursorBinding>,
 }
 
 struct BoundHandler {
@@ -376,17 +886,41 @@ impl BoundHandler {
     }
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum LabelKind {
+    Block,
+    Loop,
+    HandlerWrappedLoop,
+}
+
+struct LabelScope<'a> {
+    name: &'a [u8],
+    kind: LabelKind,
+    leaves: Vec<Address>,
+    iterations: Vec<Address>,
+}
+
+struct CursorBinding {
+    slot: Slot,
+    open_command: crate::SqlId,
+    bindings: Box<[NodeId]>,
+}
+
 struct Binder<'a> {
     scopes: Vec<Scope<'a>>,
     slots: usize,
     instructions: Vec<Instruction>,
     expressions: Vec<Expr>,
-    overflow: OverflowPolicy,
+    options: CompileOptions,
     return_type: Option<SqlType>,
     source: &'a [u8],
     sql_commands: Vec<BoundSql>,
     handlers: Vec<BoundHandler>,
     active_handlers: Vec<usize>,
+    handler_depth: usize,
+    labels: Vec<LabelScope<'a>>,
+    visible_label_start: usize,
+    closed_labels: Vec<(&'a [u8], LabelKind)>,
 }
 
 impl<'a> Binder<'a> {
@@ -430,8 +964,354 @@ impl<'a> Binder<'a> {
                 .lookup(name)
                 .map(|binding| Some(binding.ty))
                 .ok_or_else(|| CompileError::UnknownSource(name.to_vec())),
+            Input::String(_, max_chars) => {
+                let collation = self
+                    .options
+                    .connection_collation
+                    .ok_or(CompileError::Unsupported)?;
+                Ok(Some(SqlType::Varchar(VarcharType {
+                    max_chars: *max_chars,
+                    text: TextType::utf8mb4(collation, CollationCoercibility::Coercible),
+                })))
+            }
+            Input::Collate(operand, collation) => {
+                let Some(SqlType::Varchar(mut ty)) = self.input_type(operand)? else {
+                    return Err(CompileError::Unsupported);
+                };
+                ty.text = TextType::utf8mb4(*collation, CollationCoercibility::Explicit);
+                Ok(Some(SqlType::Varchar(ty)))
+            }
+            Input::Arithmetic(operation, operands) => Ok(self
+                .arithmetic_operation(*operation, operands)?
+                .1
+                .value_type()),
+            Input::Quotient(operands) => Ok(Some(SqlType::Decimal(
+                self.quotient_type(operands)?.calculation_type(),
+            ))),
+            Input::Choice(choice) => Ok(self.choice_type(choice)?.value_type()),
+            Input::Bitwise(..) | Input::InvertBits(_) => Ok(Some(UNSIGNED_BIGINT)),
+            Input::Predicate(_) | Input::NegateInteger(_) => Ok(Some(SIGNED_BIGINT)),
+            Input::IntegerCast(ty, _) => Ok(Some(SqlType::Integer(*ty))),
             _ => Ok(None),
         }
+    }
+
+    fn arithmetic_operation(
+        &self,
+        operation: IntegerOperation,
+        operands: &[Input<'_>; 2],
+    ) -> Result<(BinaryOp, ArithmeticType), CompileError> {
+        let [left_operand, right_operand] = operands;
+        let left = self.arithmetic_operand_type(left_operand)?;
+        let right = self.arithmetic_operand_type(right_operand)?;
+        if matches!(left, ArithmeticType::Decimal(_)) || matches!(right, ArithmeticType::Decimal(_))
+        {
+            let left = Self::decimal_arithmetic_type(left_operand, left);
+            let right = Self::decimal_arithmetic_type(right_operand, right);
+            let (operation, result) = match operation {
+                IntegerOperation::Add => (DecimalOp::Add, left.add_sub(right)),
+                IntegerOperation::Sub => (DecimalOp::Sub, left.add_sub(right)),
+                IntegerOperation::Mul => (DecimalOp::Mul, left.multiply(right)),
+                _ => return Err(CompileError::Unsupported),
+            };
+            let ty = result.map_err(|_| CompileError::Unsupported)?;
+            return Ok((
+                BinaryOp::Decimal(operation, ty.calculation_type()),
+                ArithmeticType::Decimal(ty),
+            ));
+        }
+        let is_unsigned = |ty| matches!(ty, ArithmeticType::Integer(IntegerType::Unsigned(_)));
+        let unsigned = match operation {
+            IntegerOperation::Mod => is_unsigned(left),
+            IntegerOperation::Sub if self.options.no_unsigned_subtraction => false,
+            _ => is_unsigned(left) || is_unsigned(right),
+        };
+        let zero = self.options.division_by_zero;
+        if unsigned {
+            return Ok((
+                BinaryOp::Unsigned(operation, zero),
+                ArithmeticType::Integer(IntegerType::Unsigned(IntegerWidth::Bits64)),
+            ));
+        }
+        let operation = match operation {
+            IntegerOperation::Add => BinaryOp::AddSigned,
+            IntegerOperation::Sub => BinaryOp::SubSigned,
+            IntegerOperation::Mul => BinaryOp::MulSigned,
+            IntegerOperation::Div => BinaryOp::DivSigned(zero),
+            IntegerOperation::Mod => BinaryOp::ModSigned(zero),
+        };
+        Ok((
+            operation,
+            ArithmeticType::Integer(IntegerType::Signed(IntegerWidth::Bits64)),
+        ))
+    }
+
+    fn quotient_type(
+        &self,
+        operands: &[Input<'_>; 2],
+    ) -> Result<DecimalArithmeticType, CompileError> {
+        let [left, right] = operands;
+        let left = Self::decimal_arithmetic_type(left, self.arithmetic_operand_type(left)?);
+        let right = Self::decimal_arithmetic_type(right, self.arithmetic_operand_type(right)?);
+        let increment = self
+            .options
+            .div_precision_increment
+            .ok_or(CompileError::Unsupported)?;
+        left.divide(right, increment)
+            .map_err(|_| CompileError::Unsupported)
+    }
+
+    fn arithmetic_operand_type(&self, input: &Input<'_>) -> Result<ArithmeticType, CompileError> {
+        match self.choice_operand_type(input)? {
+            ChoiceType::Numeric(ty) => Ok(ty),
+            ChoiceType::Text(_) => Err(CompileError::Unsupported),
+        }
+    }
+
+    fn decimal_arithmetic_type(input: &Input<'_>, ty: ArithmeticType) -> DecimalArithmeticType {
+        let digits = match (input, ty) {
+            (_, ArithmeticType::Decimal(ty)) => return ty,
+            (Input::Integer(value), _) => value.unsigned_abs().checked_ilog10().unwrap_or(0) + 1,
+            (_, ArithmeticType::Integer(IntegerType::Signed(width))) => {
+                (width.unsigned_max() >> 1).ilog10() + 1
+            }
+            (_, ArithmeticType::Integer(IntegerType::Unsigned(width))) => {
+                width.unsigned_max().ilog10() + 1
+            }
+            (_, ArithmeticType::Null) => 1,
+        };
+        DecimalType::new(digits as u8, 0)
+            .expect("integer precision fits DECIMAL")
+            .into()
+    }
+
+    fn choice_type(&self, choice: &Choice<'_>) -> Result<ChoiceType, CompileError> {
+        match choice {
+            Choice::Case {
+                arms, otherwise, ..
+            } => self.merge_choice_types(arms.iter().map(|arm| &arm[1]).chain(otherwise.as_ref())),
+            Choice::FirstNonNull(values) => self.merge_choice_types(values.iter()),
+        }
+    }
+
+    fn choice_operand_type(&self, input: &Input<'_>) -> Result<ChoiceType, CompileError> {
+        let numeric = match input {
+            Input::Literal(Value::Decimal(value)) => {
+                ArithmeticType::Decimal(value.exact_type().into())
+            }
+            Input::Arithmetic(operation, operands) => {
+                self.arithmetic_operation(*operation, operands)?.1
+            }
+            Input::Quotient(operands) => ArithmeticType::Decimal(self.quotient_type(operands)?),
+            Input::Choice(choice) => return self.choice_type(choice),
+            _ => {
+                let ty = match self.input_type(input)? {
+                    Some(ty) => Some(ty),
+                    None => self.integer_operand_type(input)?,
+                };
+                match ty {
+                    Some(SqlType::Varchar(ty)) => return Ok(ChoiceType::Text(ty)),
+                    Some(SqlType::Decimal(ty)) => ArithmeticType::Decimal(ty.into()),
+                    Some(SqlType::Integer(ty)) => ArithmeticType::Integer(ty),
+                    None => ArithmeticType::Null,
+                }
+            }
+        };
+        Ok(ChoiceType::Numeric(numeric))
+    }
+
+    fn merge_text_types(
+        left: VarcharType,
+        right: VarcharType,
+    ) -> Result<VarcharType, CompileError> {
+        Ok(VarcharType {
+            text: left
+                .text
+                .merge_utf8mb4(right.text)
+                .ok_or(CompileError::Unsupported)?,
+            max_chars: left.max_chars.max(right.max_chars),
+        })
+    }
+
+    fn merge_choice_types<'b>(
+        &self,
+        values: impl Iterator<Item = &'b Input<'b>>,
+    ) -> Result<ChoiceType, CompileError> {
+        let mut result = ArithmeticType::Null;
+        let mut decimal = None;
+        let mut text = None;
+        for value in values {
+            let ty = match self.choice_operand_type(value)? {
+                ChoiceType::Text(ty) => {
+                    text = Some(match text {
+                        Some(previous) => Self::merge_text_types(previous, ty)?,
+                        None => ty,
+                    });
+                    continue;
+                }
+                ChoiceType::Numeric(ty) => ty,
+            };
+            if matches!(ty, ArithmeticType::Null) {
+                continue;
+            }
+            let bound = Self::decimal_arithmetic_type(value, ty);
+            decimal = Some(match decimal {
+                Some(previous) => bound
+                    .choice(previous)
+                    .map_err(|_| CompileError::Unsupported)?,
+                None => bound,
+            });
+            result = match (result, ty) {
+                (ArithmeticType::Null, ty) => ty,
+                (ArithmeticType::Integer(left), ArithmeticType::Integer(right)) => {
+                    use IntegerType::{Signed, Unsigned};
+                    match (left, right) {
+                        (Signed(left), Signed(right)) => {
+                            ArithmeticType::Integer(Signed(if left as u8 >= right as u8 {
+                                left
+                            } else {
+                                right
+                            }))
+                        }
+                        (Unsigned(left), Unsigned(right)) => {
+                            ArithmeticType::Integer(Unsigned(if left as u8 >= right as u8 {
+                                left
+                            } else {
+                                right
+                            }))
+                        }
+                        (Signed(_), Unsigned(IntegerWidth::Bits64))
+                        | (Unsigned(IntegerWidth::Bits64), Signed(_)) => {
+                            ArithmeticType::Decimal(bound)
+                        }
+                        _ => ArithmeticType::Integer(Signed(IntegerWidth::Bits64)),
+                    }
+                }
+                _ => ArithmeticType::Decimal(bound),
+            };
+        }
+        match (text, result) {
+            (Some(ty), ArithmeticType::Null) => Ok(ChoiceType::Text(ty)),
+            (Some(_), _) => Err(CompileError::Unsupported),
+            (None, ArithmeticType::Decimal(_)) => Ok(ChoiceType::Numeric(ArithmeticType::Decimal(
+                decimal.ok_or(CompileError::InvalidProgram)?,
+            ))),
+            (None, ty) => Ok(ChoiceType::Numeric(ty)),
+        }
+    }
+
+    fn bind_choice_value(
+        &mut self,
+        input: &Input<'_>,
+        target: ChoiceType,
+    ) -> Result<NodeId, CompileError> {
+        let source = self.choice_operand_type(input)?;
+        let id = self.bind_input(input, source.value_type())?;
+        let (ChoiceType::Numeric(source), ChoiceType::Numeric(target)) = (source, target) else {
+            return Ok(id);
+        };
+        let convert = match (source, target) {
+            (ArithmeticType::Integer(_), ArithmeticType::Decimal(_)) => Expr::IntegerToDecimal(id),
+            (
+                ArithmeticType::Integer(IntegerType::Unsigned(_)),
+                ArithmeticType::Integer(IntegerType::Signed(_)),
+            ) => Expr::ReinterpretInteger {
+                input: id,
+                signed: true,
+            },
+            _ => return Ok(id),
+        };
+        Ok(self.emit_expression(convert))
+    }
+
+    fn bind_choice(&mut self, choice: &Choice<'_>, ty: ChoiceType) -> Result<Expr, CompileError> {
+        match choice {
+            Choice::Case {
+                selector,
+                arms,
+                otherwise,
+            } => {
+                let (selector, selector_type) = if let Some(input) = selector {
+                    let ty = self.merge_choice_types(
+                        std::iter::once(input).chain(arms.iter().map(|arm| &arm[0])),
+                    )?;
+                    let id = self.bind_choice_value(input, ty)?;
+                    (
+                        Some(CaseSelector {
+                            input: id,
+                            collation: Self::native_text_collation(ty.text_type())?,
+                        }),
+                        ty,
+                    )
+                } else {
+                    (None, ChoiceType::Numeric(ArithmeticType::Null))
+                };
+                let arms = arms
+                    .iter()
+                    .map(|[condition, value]| {
+                        Ok((
+                            if selector.is_some() {
+                                self.bind_choice_value(condition, selector_type)?
+                            } else {
+                                self.bind_condition(condition)?
+                            },
+                            self.bind_choice_value(value, ty)?,
+                        ))
+                    })
+                    .collect::<Result<Vec<_>, CompileError>>()?;
+                let otherwise = otherwise
+                    .as_ref()
+                    .map(|value| self.bind_choice_value(value, ty))
+                    .transpose()?;
+                Ok(Expr::Case {
+                    selector,
+                    arms,
+                    otherwise,
+                    text_type: ty.text_type(),
+                })
+            }
+            Choice::FirstNonNull(inputs) => Ok(Expr::FirstNonNull {
+                inputs: inputs
+                    .iter()
+                    .map(|value| self.bind_choice_value(value, ty))
+                    .collect::<Result<_, _>>()?,
+                text_type: ty.text_type(),
+            }),
+        }
+    }
+
+    fn check_input_type(target: Option<SqlType>, source: SqlType) -> Result<(), CompileError> {
+        match (target, source) {
+            (None, _)
+            | (Some(SqlType::Decimal(_)), SqlType::Decimal(_))
+            | (Some(SqlType::Varchar(_)), SqlType::Varchar(_))
+            | (
+                Some(SqlType::Integer(IntegerType::Signed(_))),
+                SqlType::Integer(IntegerType::Signed(_)),
+            )
+            | (
+                Some(SqlType::Integer(IntegerType::Unsigned(_))),
+                SqlType::Integer(IntegerType::Unsigned(_)),
+            ) => Ok(()),
+            _ => Err(CompileError::Unsupported),
+        }
+    }
+
+    fn integer_operand_type(&self, input: &Input<'_>) -> Result<Option<SqlType>, CompileError> {
+        match input {
+            Input::Integer(value) if i64::try_from(*value).is_ok() => Ok(Some(SIGNED_BIGINT)),
+            Input::Integer(value) if u64::try_from(*value).is_ok() => Ok(Some(UNSIGNED_BIGINT)),
+            Input::Literal(Value::Null) => Ok(None),
+            _ => match self.input_type(input)? {
+                ty @ Some(SqlType::Integer(_)) => Ok(ty),
+                _ => Err(CompileError::Unsupported),
+            },
+        }
+    }
+
+    fn bind_integer_operand(&mut self, input: &Input<'_>) -> Result<NodeId, CompileError> {
+        let ty = self.integer_operand_type(input)?;
+        self.bind_input(input, ty)
     }
 
     fn bind_input(
@@ -444,44 +1324,110 @@ impl<'a> Binder<'a> {
                 let binding = self
                     .lookup(name)
                     .ok_or_else(|| CompileError::UnknownSource(name.to_vec()))?;
-                match (target, binding.ty) {
-                    (None, _)
-                    | (Some(SqlType::Decimal(_)), SqlType::Decimal(_))
-                    | (
-                        Some(SqlType::Integer(IntegerType::Signed(_))),
-                        SqlType::Integer(IntegerType::Signed(_)),
-                    )
-                    | (
-                        Some(SqlType::Integer(IntegerType::Unsigned(_))),
-                        SqlType::Integer(IntegerType::Unsigned(_)),
-                    ) => Expr::Input(binding.slot),
-                    _ => return Err(CompileError::Unsupported),
-                }
+                Self::check_input_type(target, binding.ty)?;
+                Expr::Input(binding.slot)
             }
             Input::Literal(value) => {
-                if !value.is_null() && matches!(target, Some(SqlType::Integer(_))) {
+                if !value.is_null()
+                    && matches!(target, Some(SqlType::Integer(_) | SqlType::Varchar(_)))
+                {
                     return Err(CompileError::Unsupported);
                 }
                 Expr::Constant(value.clone())
             }
+            Input::String(bytes, _) => {
+                let Some(ty @ SqlType::Varchar(source)) = self.input_type(input)? else {
+                    return Err(CompileError::InvalidProgram);
+                };
+                Self::check_input_type(target, ty)?;
+                Expr::Constant(Value::Text(Arc::from(*bytes), source.text))
+            }
+            Input::Collate(operand, _) => {
+                let Some(ty @ SqlType::Varchar(source)) = self.input_type(input)? else {
+                    return Err(CompileError::InvalidProgram);
+                };
+                Self::check_input_type(target, ty)?;
+                Expr::ToUtf8Text {
+                    input: self.bind_input(operand, Some(ty))?,
+                    target: source.text,
+                }
+            }
+            Input::Predicate(predicate) => {
+                Self::check_input_type(target, SIGNED_BIGINT)?;
+                self.bind_predicate(predicate)?
+            }
+            Input::Choice(choice) => {
+                let ty = self.choice_type(choice)?;
+                if let Some(ty) = ty.value_type() {
+                    Self::check_input_type(target, ty)?;
+                }
+                self.bind_choice(choice, ty)?
+            }
+            Input::Arithmetic(operation, operands) => {
+                let (operation, ty) = self.arithmetic_operation(*operation, operands)?;
+                Self::check_input_type(
+                    target,
+                    ty.value_type().ok_or(CompileError::InvalidProgram)?,
+                )?;
+                let [left, right] = operands.as_ref();
+                let left_type = self.arithmetic_operand_type(left)?.value_type();
+                let right_type = self.arithmetic_operand_type(right)?.value_type();
+                let left = self.bind_input(left, left_type)?;
+                let right = self.bind_input(right, right_type)?;
+                Expr::Binary(operation, left, right)
+            }
+            Input::Quotient(operands) => {
+                let ty = self.quotient_type(operands)?.calculation_type();
+                Self::check_input_type(target, SqlType::Decimal(ty))?;
+                let [left, right] = operands.as_ref();
+                let left_type = self.arithmetic_operand_type(left)?.value_type();
+                let right_type = self.arithmetic_operand_type(right)?.value_type();
+                let left = self.bind_input(left, left_type)?;
+                let right = self.bind_input(right, right_type)?;
+                Expr::Binary(
+                    BinaryOp::Decimal(DecimalOp::DivTruncate(self.options.division_by_zero), ty),
+                    left,
+                    right,
+                )
+            }
+            Input::Bitwise(operation, operands) => {
+                Self::check_input_type(target, UNSIGNED_BIGINT)?;
+                let [left, right] = operands.as_ref();
+                let left = self.bind_integer_operand(left)?;
+                let right = self.bind_integer_operand(right)?;
+                Expr::Binary(BinaryOp::Bitwise(*operation), left, right)
+            }
+            Input::InvertBits(input) => {
+                Self::check_input_type(target, UNSIGNED_BIGINT)?;
+                Expr::InvertBits(self.bind_integer_operand(input)?)
+            }
+            Input::NegateInteger(input) => {
+                Self::check_input_type(target, SIGNED_BIGINT)?;
+                Expr::NegateInteger(self.bind_input(input, Some(SIGNED_BIGINT))?)
+            }
+            Input::IntegerCast(ty, input) => {
+                Self::check_input_type(target, SqlType::Integer(*ty))?;
+                Expr::ReinterpretInteger {
+                    input: self.bind_integer_operand(input)?,
+                    signed: matches!(ty, IntegerType::Signed(_)),
+                }
+            }
             Input::Integer(value) => Expr::Constant(match target {
+                Some(SqlType::Varchar(_)) => return Err(CompileError::Unsupported),
                 Some(SqlType::Integer(IntegerType::Signed(_))) => {
                     Value::Signed((*value).try_into().map_err(|_| CompileError::Unsupported)?)
                 }
                 Some(SqlType::Integer(IntegerType::Unsigned(_))) => {
                     Value::Unsigned((*value).try_into().map_err(|_| CompileError::Unsupported)?)
                 }
-                _ => Value::Decimal(Arc::new(
-                    Decimal::from_sql_text(value.to_string().as_bytes())
-                        .map_err(|_| CompileError::InvalidProgram)?,
-                )),
+                _ => Value::Decimal(Arc::new(Decimal::from_integer(*value))),
             }),
         };
         Ok(self.emit_expression(expression))
     }
 
     fn coerce(&mut self, target: SqlType, input: NodeId) -> NodeId {
-        self.emit_expression(Expr::assignment(input, target, self.overflow))
+        self.emit_expression(Expr::assignment(input, target, self.options.overflow))
     }
 
     fn assign(&mut self, target: Binding, input: NodeId) {
@@ -504,6 +1450,18 @@ impl<'a> Binder<'a> {
                         error,
                     }
                 })?)
+            }
+            DeclaredType::Varchar {
+                max_chars,
+                collation,
+            } => {
+                let collation = collation
+                    .or(self.options.connection_collation)
+                    .ok_or(CompileError::Unsupported)?;
+                SqlType::Varchar(VarcharType {
+                    max_chars,
+                    text: TextType::utf8mb4(collation, CollationCoercibility::Implicit),
+                })
             }
             DeclaredType::Integer(Ok(declaration)) => SqlType::Integer(declaration.ty),
             DeclaredType::Integer(Err(IntegerDeclarationError::DisplayWidthTooLarge)) => {
@@ -537,12 +1495,15 @@ impl<'a> Binder<'a> {
         let enclosing_count = self.active_handlers.len();
         let mut handlers = Vec::new();
         let mut skip_handlers = None;
+        let mut declared_cursor = false;
         for declaration in block.declarations {
             match declaration {
-                BlockDeclaration::Local(local) if skip_handlers.is_none() => {
+                BlockDeclaration::Local(local) if skip_handlers.is_none() && !declared_cursor => {
                     self.bind_local(local)?
                 }
-                BlockDeclaration::Condition(name, node) if skip_handlers.is_none() => {
+                BlockDeclaration::Condition(name, node)
+                    if skip_handlers.is_none() && !declared_cursor =>
+                {
                     let scope = self.scopes.last_mut().ok_or(CompileError::InvalidProgram)?;
                     if scope
                         .conditions
@@ -551,6 +1512,16 @@ impl<'a> Binder<'a> {
                     {
                         return Err(CompileError::DuplicateCondition(name.to_vec()));
                     }
+                }
+                BlockDeclaration::Cursor(name, query) if skip_handlers.is_none() => {
+                    self.declare_cursor(name, query)?;
+                    declared_cursor = true;
+                }
+                BlockDeclaration::Cursor(..) => return Err(CompileError::Unsupported),
+                BlockDeclaration::Local(_) | BlockDeclaration::Condition(..)
+                    if skip_handlers.is_none() =>
+                {
+                    return Err(CompileError::Unsupported);
                 }
                 BlockDeclaration::Handler {
                     continues,
@@ -564,7 +1535,12 @@ impl<'a> Binder<'a> {
                     });
                     let entry = self.instructions.len();
                     self.scopes.push(Scope::default());
+                    self.handler_depth += 1;
+                    let visible_label_start = self.visible_label_start;
+                    self.visible_label_start = self.labels.len();
                     self.bind_statements(body)?;
+                    self.visible_label_start = visible_label_start;
+                    self.handler_depth -= 1;
                     self.scopes.pop();
                     self.instructions.push(Instruction::EndHandler);
                     let mut filters = Vec::with_capacity(conditions.len());
@@ -610,36 +1586,107 @@ impl<'a> Binder<'a> {
         Ok(())
     }
 
+    fn lookup_condition(&self, name: &[u8]) -> Result<&'a Node, CompileError> {
+        let key = name.to_ascii_lowercase();
+        self.scopes
+            .iter()
+            .rev()
+            .find_map(|scope| scope.conditions.get(&key).copied())
+            .ok_or_else(|| CompileError::UnknownCondition(name.to_vec()))
+    }
+
+    fn bind_sqlstate(node: &Node) -> Result<[u8; 5], CompileError> {
+        let state = condition_sqlstate(node);
+        <[u8; 5]>::try_from(state)
+            .ok()
+            .filter(|state| {
+                !state.starts_with(b"00")
+                    && state
+                        .iter()
+                        .all(|byte| byte.is_ascii_digit() || byte.is_ascii_uppercase())
+            })
+            .ok_or_else(|| CompileError::BadSqlState(state.to_vec()))
+    }
+
     fn bind_matcher(&self, node: &Node) -> Result<Matcher, CompileError> {
         let node = match node.kind() {
             NodeKind::SqlException => return Ok(Matcher::Exception),
             NodeKind::SqlWarning => return Ok(Matcher::Warning),
             NodeKind::SqlNotFound => return Ok(Matcher::NotFound),
-            NodeKind::Ident => {
-                let name = node.as_text();
-                let key = name.to_ascii_lowercase();
-                self.scopes
-                    .iter()
-                    .rev()
-                    .find_map(|scope| scope.conditions.get(&key).copied())
-                    .ok_or_else(|| CompileError::UnknownCondition(name.to_vec()))?
-            }
+            NodeKind::Ident => self.lookup_condition(node.as_text())?,
             NodeKind::PlCondition => node,
             _ => return Err(CompileError::InvalidProgram),
         };
         if condition_is_sqlstate(node) {
-            let state = condition_sqlstate(node);
-            let code = <[u8; 5]>::try_from(state).ok().filter(|state| {
-                !state.starts_with(b"00")
-                    && state
-                        .iter()
-                        .all(|byte| byte.is_ascii_digit() || byte.is_ascii_uppercase())
-            });
-            code.map(Matcher::SqlState)
-                .ok_or_else(|| CompileError::BadSqlState(state.to_vec()))
+            Self::bind_sqlstate(node).map(Matcher::SqlState)
         } else {
             Ok(Matcher::ErrorNumber(condition_error_code(node) as u32))
         }
+    }
+
+    fn bind_signal(&mut self, statement: SignalStatement<'a>) -> Result<(), CompileError> {
+        let sqlstate = statement
+            .condition
+            .map(|node| {
+                let node = if node.kind() == NodeKind::Ident {
+                    self.lookup_condition(node.as_text())?
+                } else {
+                    node
+                };
+                if !condition_is_sqlstate(node) {
+                    return Err(CompileError::InvalidSignalCondition);
+                }
+                Self::bind_sqlstate(node)
+            })
+            .transpose()?;
+        if statement.resignal && self.handler_depth == 0 && sqlstate.is_none() {
+            return Err(CompileError::ResignalOutsideHandler);
+        }
+        let mut mysql_errno = None;
+        let mut message = None;
+        let int32 = SqlType::Integer(IntegerType::Signed(sql_scalar::IntegerWidth::Bits32));
+        for item in statement.items {
+            let (destination, expression, name) = match item {
+                SignalItem::Errno(value) => {
+                    if let Some(ty) = self.input_type(&value)? {
+                        use sql_scalar::IntegerWidth::Bits64;
+                        if !matches!(ty, SqlType::Integer(IntegerType::Signed(width)) if width != Bits64)
+                        {
+                            return Err(CompileError::Unsupported);
+                        }
+                    }
+                    (
+                        &mut mysql_errno,
+                        self.bind_input(&value, Some(int32))?,
+                        "MYSQL_ERRNO",
+                    )
+                }
+                SignalItem::Message(value) => (
+                    &mut message,
+                    self.emit_expression(Expr::Constant(value)),
+                    "MESSAGE_TEXT",
+                ),
+            };
+            if destination.replace(expression).is_some() {
+                return Err(CompileError::DuplicateSignalItem(name));
+            }
+        }
+        let target = if statement.resignal {
+            if self.handler_depth == 0 {
+                return Err(CompileError::ResignalOutsideHandler);
+            }
+            SignalTarget::Resignal(sqlstate)
+        } else {
+            SignalTarget::Signal(sqlstate.ok_or(CompileError::InvalidProgram)?)
+        };
+        self.instructions
+            .push(Instruction::SignalFromExpressions(SignalOperands {
+                target,
+                mysql_errno,
+                message,
+                invalid_item_code: self.options.invalid_signal_item_code,
+            }));
+        Ok(())
     }
 
     fn protect(&mut self, range: Range<Address>, resume: Address) {
@@ -652,24 +1699,361 @@ impl<'a> Binder<'a> {
         }
     }
 
-    fn bind_condition(&mut self, predicate: &Predicate<'_>) -> Result<NodeId, CompileError> {
-        match predicate {
-            Predicate::Truth(input) => self.bind_input(input, None),
+    fn bind_condition(&mut self, input: &Input<'_>) -> Result<NodeId, CompileError> {
+        if matches!(self.input_type(input)?, Some(SqlType::Varchar(_))) {
+            return Err(CompileError::Unsupported);
+        }
+        self.bind_input(input, None)
+    }
+
+    fn native_text_collation(
+        text: Option<TextType>,
+    ) -> Result<Option<TextCollation>, CompileError> {
+        match text.map(|ty| ty.collation) {
+            Some(SqlCollation::Native(collation)) => Ok(Some(collation)),
+            Some(SqlCollation::Other(_)) => Err(CompileError::Unsupported),
+            None => Ok(None),
+        }
+    }
+
+    fn comparison_type(
+        left: Option<SqlType>,
+        right: Option<SqlType>,
+    ) -> Result<Option<SqlType>, CompileError> {
+        match (left, right) {
+            (Some(SqlType::Varchar(left)), Some(SqlType::Varchar(right))) => {
+                Ok(Some(SqlType::Varchar(Self::merge_text_types(left, right)?)))
+            }
+            (Some(l), Some(r))
+                if matches!(l, SqlType::Varchar(_)) || matches!(r, SqlType::Varchar(_)) =>
+            {
+                Err(CompileError::Unsupported)
+            }
+            _ => {
+                Self::check_comparable(left, right)?;
+                Ok(left.or(right))
+            }
+        }
+    }
+
+    fn comparison_collation(ty: Option<SqlType>) -> Result<Option<TextCollation>, CompileError> {
+        match ty {
+            Some(SqlType::Varchar(ty)) => Self::native_text_collation(Some(ty.text)),
+            _ => Ok(None),
+        }
+    }
+
+    fn bind_predicate(&mut self, predicate: &Predicate<'_>) -> Result<Expr, CompileError> {
+        Ok(match predicate {
+            Predicate::Logical(operation, operands) => {
+                let children = operands
+                    .iter()
+                    .map(|operand| self.bind_condition(operand))
+                    .collect::<Result<Vec<_>, _>>()?;
+                match operation {
+                    LogicalOperator::And => Expr::And(children),
+                    LogicalOperator::Or => Expr::Or(children),
+                    LogicalOperator::Xor => Expr::Xor(children),
+                }
+            }
+            Predicate::Not(subject) => {
+                let child = self.bind_condition(subject)?;
+                Expr::Not(child)
+            }
+            Predicate::Is {
+                subject,
+                expected,
+                negated,
+            } => {
+                let input = if *expected == Truth::Unknown {
+                    self.bind_input(subject, None)?
+                } else {
+                    self.bind_condition(subject)?
+                };
+                match (expected, negated) {
+                    (Truth::Unknown, false) => Expr::IsNull(input),
+                    (Truth::Unknown, true) => Expr::IsNotNull(input),
+                    _ => Expr::IsTruth {
+                        input,
+                        expected: *expected,
+                        negated: *negated,
+                    },
+                }
+            }
             Predicate::Compare(operation, left, right) => {
                 let left_type = self.input_type(left)?;
                 let right_type = self.input_type(right)?;
-                if matches!(
-                    (left_type, right_type),
-                    (Some(SqlType::Decimal(_)), Some(SqlType::Integer(_)))
-                        | (Some(SqlType::Integer(_)), Some(SqlType::Decimal(_)))
-                ) {
-                    return Err(CompileError::Unsupported);
-                }
+                let comparison_type = Self::comparison_type(left_type, right_type)?;
+                let operator = Self::comparison_collation(comparison_type)?
+                    .map_or(BinaryOp::Compare(*operation), |collation| {
+                        BinaryOp::CompareText(*operation, collation)
+                    });
                 let left = self.bind_input(left, left_type.or(right_type))?;
                 let right = self.bind_input(right, right_type.or(left_type))?;
-                Ok(self.emit_expression(Expr::Binary(BinaryOp::Compare(*operation), left, right)))
+                Expr::Binary(operator, left, right)
+            }
+            Predicate::Between { operands, negated } => {
+                let ty = self.compound_comparison_type(operands.iter())?;
+                let [value, lower, upper] = operands;
+                Expr::Between {
+                    input: self.bind_input(value, ty)?,
+                    lower: self.bind_input(lower, ty)?,
+                    upper: self.bind_input(upper, ty)?,
+                    collation: Self::comparison_collation(ty)?,
+                    negated: *negated,
+                }
+            }
+            Predicate::In {
+                subject,
+                members,
+                negated,
+            } => {
+                let ty = self.compound_comparison_type(std::iter::once(subject).chain(members))?;
+                let input = self.bind_input(subject, ty)?;
+                let members = members
+                    .iter()
+                    .map(|member| self.bind_input(member, ty))
+                    .collect::<Result<Vec<_>, _>>()?;
+                Expr::In {
+                    input,
+                    members,
+                    collation: Self::comparison_collation(ty)?,
+                    negated: *negated,
+                }
+            }
+        })
+    }
+
+    fn compound_comparison_type<'b>(
+        &self,
+        operands: impl IntoIterator<Item = &'b Input<'a>>,
+    ) -> Result<Option<SqlType>, CompileError>
+    where
+        'a: 'b,
+    {
+        operands
+            .into_iter()
+            .try_fold(None, |comparison_type, operand| {
+                Self::comparison_type(comparison_type, self.input_type(operand)?)
+            })
+    }
+
+    fn check_comparable(left: Option<SqlType>, right: Option<SqlType>) -> Result<(), CompileError> {
+        if matches!(
+            (left, right),
+            (Some(SqlType::Decimal(_)), Some(SqlType::Integer(_)))
+                | (Some(SqlType::Integer(_)), Some(SqlType::Decimal(_)))
+        ) {
+            return Err(CompileError::Unsupported);
+        }
+        Ok(())
+    }
+
+    fn bind_case(&mut self, statement: CaseStatement<'a>) -> Result<(), CompileError> {
+        let mut checks = Vec::new();
+        let selector = if let Some(input) = statement.selector {
+            let mut ty = self.input_type(&input)?;
+            if ty.is_none() && matches!(input, Input::Integer(_)) {
+                for (test, _) in &statement.arms {
+                    if let CaseTest::Equal(value) = test {
+                        ty = self.input_type(value)?;
+                        if ty.is_some() {
+                            break;
+                        }
+                    }
+                }
+            }
+            if matches!(ty, Some(SqlType::Varchar(_))) {
+                return Err(CompileError::Unsupported);
+            }
+            let expression = self.bind_input(&input, ty)?;
+            let slot = self.slots;
+            self.slots += 1;
+            checks.push(self.instructions.len());
+            self.instructions
+                .push(Instruction::Assign { slot, expression });
+            let is_null = matches!(input, Input::Literal(Value::Null));
+            Some((self.emit_expression(Expr::Input(slot)), ty, is_null))
+        } else {
+            None
+        };
+
+        let mut completed = Vec::with_capacity(statement.arms.len());
+        for (test, body) in statement.arms {
+            let condition = match test {
+                CaseTest::Equal(value) => {
+                    let (selector, ty, is_null) =
+                        selector.as_ref().ok_or(CompileError::InvalidProgram)?;
+                    let value_type = self.input_type(&value)?;
+                    if matches!(value_type, Some(SqlType::Varchar(_))) {
+                        return Err(CompileError::Unsupported);
+                    }
+                    Self::check_comparable(*ty, value_type)?;
+                    if ty.is_none() && matches!(value_type, Some(SqlType::Integer(_))) && !is_null {
+                        return Err(CompileError::Unsupported);
+                    }
+                    let value = self.bind_input(&value, value_type.or(*ty))?;
+                    self.emit_expression(Expr::Binary(
+                        BinaryOp::Compare(Comparison::Eq),
+                        *selector,
+                        value,
+                    ))
+                }
+                CaseTest::Predicate(predicate) => self.bind_condition(&predicate)?,
+            };
+            let branch = self.instructions.len();
+            checks.push(branch);
+            self.instructions.push(Instruction::Branch {
+                condition,
+                otherwise: 0,
+            });
+            self.bind_statements(body)?;
+            completed.push(self.instructions.len());
+            self.instructions.push(Instruction::Jump(0));
+            self.instructions[branch] = Instruction::Branch {
+                condition,
+                otherwise: self.instructions.len(),
+            };
+        }
+        if let Some(body) = statement.alternative {
+            self.bind_statements(body)?;
+        } else {
+            checks.push(self.instructions.len());
+            self.instructions.push(Instruction::CaseNotFound);
+        }
+        let end = self.instructions.len();
+        for address in completed {
+            self.instructions[address] = Instruction::Jump(end);
+        }
+        for address in checks {
+            self.protect(address..address + 1, end);
+        }
+        Ok(())
+    }
+
+    fn begin_label(&mut self, label: &Label<'a>, kind: LabelKind) -> Result<(), CompileError> {
+        if let Some(end) = label.end {
+            if !end.eq_ignore_ascii_case(label.start) {
+                return Err(CompileError::LabelMismatch(end.to_vec()));
             }
         }
+        if self.labels[self.visible_label_start..]
+            .iter()
+            .any(|scope| scope.name == label.start)
+        {
+            return Err(CompileError::DuplicateLabel);
+        }
+        self.labels.push(LabelScope {
+            name: label.start,
+            kind,
+            leaves: Vec::new(),
+            iterations: Vec::new(),
+        });
+        Ok(())
+    }
+
+    fn end_label(&mut self, iterate_at: Address) -> Result<(), CompileError> {
+        let scope = self.labels.pop().ok_or(CompileError::InvalidProgram)?;
+        self.closed_labels.push((scope.name, scope.kind));
+        let end = self.instructions.len();
+        for address in scope.leaves {
+            self.instructions[address] = Instruction::Jump(end);
+        }
+        for address in scope.iterations {
+            self.instructions[address] = Instruction::Jump(iterate_at);
+        }
+        Ok(())
+    }
+
+    fn bind_loop(
+        &mut self,
+        label: Option<Label<'a>>,
+        condition: LoopCondition<'a>,
+        body: Vec<Statement<'a>>,
+    ) -> Result<(), CompileError> {
+        if let Some(label) = &label {
+            let wrapped = !matches!(condition, LoopCondition::Always)
+                && self
+                    .active_handlers
+                    .iter()
+                    .any(|&index| self.handlers[index].continues);
+            let kind = if wrapped {
+                LabelKind::HandlerWrappedLoop
+            } else {
+                LabelKind::Loop
+            };
+            self.begin_label(label, kind)?;
+        }
+        let entry = self.instructions.len();
+        let while_condition = if let LoopCondition::While(ref predicate) = condition {
+            let condition = self.bind_condition(predicate)?;
+            self.instructions.push(Instruction::Branch {
+                condition,
+                otherwise: 0,
+            });
+            Some(condition)
+        } else {
+            None
+        };
+        self.bind_statements(body)?;
+        let test = self.instructions.len();
+        let iterate_at = if let LoopCondition::Until(predicate) = condition {
+            let condition = self.bind_condition(&predicate)?;
+            self.instructions.push(Instruction::Branch {
+                condition,
+                otherwise: entry,
+            });
+            self.protect(test..test + 1, test + 1);
+            test
+        } else {
+            self.instructions.push(Instruction::Jump(entry));
+            entry
+        };
+        if let Some(condition) = while_condition {
+            let end = self.instructions.len();
+            self.instructions[entry] = Instruction::Branch {
+                condition,
+                otherwise: end,
+            };
+            self.protect(entry..entry + 1, end);
+        }
+        if label.is_some() {
+            self.end_label(iterate_at)?;
+        }
+        Ok(())
+    }
+
+    fn bind_loop_control(&mut self, label: &[u8], iterate: bool) -> Result<(), CompileError> {
+        let scope = self.labels[self.visible_label_start..]
+            .iter_mut()
+            .rev()
+            .find(|scope| {
+                (!iterate || scope.kind != LabelKind::Block)
+                    && label.eq_ignore_ascii_case(scope.name)
+            });
+        let Some(scope) = scope else {
+            // The old resolver sometimes accepts an ended label at CREATE and
+            // only the cold compiler rejects the jump. Preserve that boundary.
+            if self.closed_labels.iter().any(|(name, kind)| {
+                (!iterate || *kind != LabelKind::Block) && label.eq_ignore_ascii_case(name)
+            }) {
+                return Err(CompileError::Unsupported);
+            }
+            return Err(CompileError::LabelMismatch(label.to_vec()));
+        };
+        if iterate && scope.kind == LabelKind::HandlerWrappedLoop {
+            // The legacy resolver puts this label on the handler's synthetic
+            // block. Its lowering rejects ITERATE at the first CALL.
+            return Err(CompileError::Unsupported);
+        }
+        let address = self.instructions.len();
+        self.instructions.push(Instruction::Jump(0));
+        if iterate {
+            scope.iterations.push(address);
+        } else {
+            scope.leaves.push(address);
+        }
+        Ok(())
     }
 
     fn bind_statements(&mut self, statements: Vec<Statement<'a>>) -> Result<(), CompileError> {
@@ -677,10 +2061,37 @@ impl<'a> Binder<'a> {
             let start = self.instructions.len();
             let mut protected_end = None;
             match statement {
-                Statement::Block(block) => {
+                Statement::Block { label, block } => {
+                    if let Some(label) = &label {
+                        self.begin_label(label, LabelKind::Block)?;
+                    }
                     self.bind_block(block)?;
+                    if label.is_some() {
+                        self.end_label(0)?;
+                    }
                     continue;
                 }
+                Statement::Loop {
+                    label,
+                    condition,
+                    body,
+                } => {
+                    self.bind_loop(label, condition, body)?;
+                    continue;
+                }
+                Statement::LoopControl { label, iterate } => {
+                    self.bind_loop_control(label, iterate)?
+                }
+                Statement::Case(statement) => {
+                    self.bind_case(statement)?;
+                    continue;
+                }
+                Statement::Signal(statement) => self.bind_signal(statement)?,
+                Statement::Cursor {
+                    name,
+                    action,
+                    targets,
+                } => self.bind_cursor(name, action, &targets)?,
                 Statement::Sql { statement, targets } => self.bind_sql(statement, &targets)?,
                 Statement::Return(input) => {
                     let target = self
@@ -722,21 +2133,6 @@ impl<'a> Binder<'a> {
                     self.instructions[skip_alternative] =
                         Instruction::Jump(self.instructions.len());
                 }
-                Statement::While { condition, body } => {
-                    let condition = self.bind_condition(&condition)?;
-                    let branch = self.instructions.len();
-                    self.instructions.push(Instruction::Branch {
-                        condition,
-                        otherwise: 0,
-                    });
-                    protected_end = Some(self.instructions.len());
-                    self.bind_statements(body)?;
-                    self.instructions.push(Instruction::Jump(branch));
-                    self.instructions[branch] = Instruction::Branch {
-                        condition,
-                        otherwise: self.instructions.len(),
-                    };
-                }
             }
             let end = self.instructions.len();
             self.protect(start..protected_end.unwrap_or(end), end);
@@ -744,7 +2140,11 @@ impl<'a> Binder<'a> {
         Ok(())
     }
 
-    fn bind_sql(&mut self, statement: &Node, targets: &[&[u8]]) -> Result<(), CompileError> {
+    fn rewrite_sql(
+        &self,
+        statement: &'a Node,
+        cursor: bool,
+    ) -> Result<EmbeddedSql<'a>, CompileError> {
         let span = statement.span();
         if self.source.get(span.start..span.end).is_none() {
             return Err(CompileError::Unsupported);
@@ -759,34 +2159,137 @@ impl<'a> Binder<'a> {
                 })
             })
             .collect();
-        let rewritten = rewrite_routine_sql(statement, self.source, &symbols)
-            .ok_or(CompileError::Unsupported)?;
-        let mut bindings = Vec::with_capacity(rewritten.bindings.len());
-        let mut inputs = Vec::with_capacity(rewritten.bindings.len());
-        for reference in rewritten.bindings {
-            let binding = identifier(reference.node)
-                .and_then(|name| self.lookup(name))
-                .ok_or(CompileError::Unsupported)?;
-            bindings.push(self.emit_expression(Expr::Input(binding.slot)));
-            inputs.push(binding.ty);
+        if cursor {
+            rewrite_cursor_query(statement, self.source, &symbols)
+        } else {
+            rewrite_routine_sql(statement, self.source, &symbols)
         }
-        let destinations = targets
+        .ok_or(CompileError::Unsupported)
+    }
+
+    fn sql_inputs(
+        &mut self,
+        rewritten: &EmbeddedSql<'_>,
+    ) -> Result<(Box<[NodeId]>, Vec<SqlType>), CompileError> {
+        rewritten
+            .bindings
+            .iter()
+            .map(|reference| {
+                let binding = identifier(reference.node)
+                    .and_then(|name| self.lookup(name))
+                    .ok_or(CompileError::Unsupported)?;
+                Ok((self.emit_expression(Expr::Input(binding.slot)), binding.ty))
+            })
+            .collect::<Result<(Vec<_>, Vec<_>), _>>()
+            .map(|(bindings, types)| (bindings.into_boxed_slice(), types))
+    }
+
+    fn sql_outputs(&self, targets: &[&[u8]]) -> Result<Vec<Binding>, CompileError> {
+        targets
             .iter()
             .map(|name| self.lookup(name).ok_or(CompileError::Unsupported))
-            .collect::<Result<Vec<_>, _>>()?;
+            .collect()
+    }
+
+    fn add_sql(&mut self, sql: BoundSql) -> Result<crate::SqlId, CompileError> {
         let command = self
             .sql_commands
             .len()
             .try_into()
             .map_err(|_| CompileError::InvalidProgram)?;
-        self.sql_commands.push(BoundSql {
+        self.sql_commands.push(sql);
+        Ok(command)
+    }
+
+    fn bind_sql(&mut self, statement: &'a Node, targets: &[&[u8]]) -> Result<(), CompileError> {
+        let rewritten = self.rewrite_sql(statement, false)?;
+        let (bindings, inputs) = self.sql_inputs(&rewritten)?;
+        let destinations = self.sql_outputs(targets)?;
+        let command = self.add_sql(BoundSql {
+            kind: CommandKind::Sql,
+            route_position: Some(self.instructions.len()),
             sql: rewritten.sql,
             inputs,
             outputs: destinations.iter().map(|binding| binding.ty).collect(),
-        });
+        })?;
         self.instructions.push(Instruction::Sql {
             command,
-            bindings: bindings.into_boxed_slice(),
+            bindings,
+            outputs: destinations.iter().map(|binding| binding.slot).collect(),
+        });
+        Ok(())
+    }
+
+    fn declare_cursor(&mut self, name: &[u8], query: &'a Node) -> Result<(), CompileError> {
+        let key = name.to_ascii_lowercase();
+        let scope = self.scopes.last().ok_or(CompileError::InvalidProgram)?;
+        if scope.cursors.contains_key(&key) {
+            return Err(CompileError::DuplicateCursor(name.to_vec()));
+        }
+        if self.lookup(name).is_some() {
+            return Err(CompileError::Unsupported);
+        }
+        let slot = self.slots;
+        self.slots += 1;
+        let rewritten = self.rewrite_sql(query, true)?;
+        let (bindings, inputs) = self.sql_inputs(&rewritten)?;
+        let open_command = self.add_sql(BoundSql {
+            kind: CommandKind::Cursor(CursorAction::Open, slot),
+            route_position: None,
+            sql: rewritten.sql,
+            inputs,
+            outputs: Vec::new(),
+        })?;
+        let scope = self.scopes.last_mut().ok_or(CompileError::InvalidProgram)?;
+        scope.cursors.insert(
+            key,
+            CursorBinding {
+                slot,
+                open_command,
+                bindings,
+            },
+        );
+        Ok(())
+    }
+
+    fn bind_cursor(
+        &mut self,
+        name: &[u8],
+        action: CursorAction,
+        targets: &[&[u8]],
+    ) -> Result<(), CompileError> {
+        let key = name.to_ascii_lowercase();
+        let cursor = self
+            .scopes
+            .iter()
+            .rev()
+            .find_map(|scope| scope.cursors.get(&key))
+            .ok_or_else(|| CompileError::UnknownCursor(name.to_vec()))?;
+        let slot = cursor.slot;
+        let destinations = self.sql_outputs(targets)?;
+        let (command, bindings) = if action == CursorAction::Open {
+            if self.handler_depth == 0 {
+                // The declaration checks the query, but routing follows the first OPEN.
+                self.sql_commands[cursor.open_command as usize]
+                    .route_position
+                    .get_or_insert(self.instructions.len());
+            }
+            (cursor.open_command, cursor.bindings.clone())
+        } else {
+            let command = self.add_sql(BoundSql {
+                kind: CommandKind::Cursor(action, slot),
+                route_position: None,
+                sql: Vec::new(),
+                inputs: Vec::new(),
+                outputs: destinations.iter().map(|binding| binding.ty).collect(),
+            })?;
+            (command, Box::default())
+        };
+        self.instructions.push(Instruction::Cursor {
+            slot,
+            action,
+            command,
+            bindings,
             outputs: destinations.iter().map(|binding| binding.slot).collect(),
         });
         Ok(())
@@ -800,7 +2303,7 @@ pub fn compile_routine(
     source: &[u8],
     parameters: &[Parameter<'_>],
     return_type: Option<SqlType>,
-    overflow: OverflowPolicy,
+    options: CompileOptions,
 ) -> Result<Option<CompiledBody>, CompileError> {
     let root = if matches!(
         syntax.kind(),
@@ -812,7 +2315,17 @@ pub fn compile_routine(
     };
     if !matches!(
         root.kind(),
-        NodeKind::PlBlock | NodeKind::PlReturn | NodeKind::PlSql
+        NodeKind::PlBlock
+            | NodeKind::PlReturn
+            | NodeKind::PlSql
+            | NodeKind::PlSignal
+            | NodeKind::PlResignal
+            | NodeKind::PlLabeledBlock
+            | NodeKind::PlLabeledControl
+            | NodeKind::PlLoop
+            | NodeKind::PlRepeat
+            | NodeKind::PlWhile
+            | NodeKind::PlCase
     ) {
         return Ok(None);
     }
@@ -820,7 +2333,7 @@ pub fn compile_routine(
         return Ok(None);
     };
     if return_type.is_none()
-        && matches!(&statement, Statement::Block(block)
+        && matches!(&statement, Statement::Block { label: None, block }
         if block.declarations.is_empty() && block.statements.is_empty())
     {
         return Ok(None);
@@ -830,12 +2343,16 @@ pub fn compile_routine(
         slots: 0,
         instructions: Vec::new(),
         expressions: Vec::new(),
-        overflow,
+        options,
         return_type,
         source,
         sql_commands: Vec::new(),
         handlers: Vec::new(),
         active_handlers: Vec::new(),
+        handler_depth: 0,
+        labels: Vec::new(),
+        visible_label_start: 0,
+        closed_labels: Vec::new(),
     };
     let mut outputs = Vec::new();
     for parameter in parameters {
@@ -855,8 +2372,15 @@ pub fn compile_routine(
         .instructions
         .iter()
         .any(|instruction| matches!(instruction, Instruction::Return(_)));
-    let expressions =
-        Expressions::prepare(binder.expressions).map_err(|_| CompileError::InvalidProgram)?;
+    let has_signal = binder
+        .instructions
+        .iter()
+        .any(|instruction| matches!(instruction, Instruction::SignalFromExpressions(_)));
+    let expressions = match Expressions::prepare(binder.expressions) {
+        Ok(expressions) => expressions,
+        Err(sql_scalar::Error::ProgramLimit) => return Ok(None),
+        Err(_) => return Err(CompileError::InvalidProgram),
+    };
     let handlers: Vec<_> = binder
         .handlers
         .into_iter()
@@ -871,11 +2395,14 @@ pub fn compile_routine(
     )
     .and_then(|program| program.with_handlers(handlers))
     .map_err(|_| CompileError::InvalidProgram)?;
+    let cursor_slots = program.cursor_slots;
     Ok(Some(CompiledBody {
         program,
         outputs,
         has_return,
         has_handlers,
+        has_signal,
         sql_commands: binder.sql_commands,
+        cursor_slots,
     }))
 }

@@ -60,6 +60,7 @@ pub enum Instruction {
     },
     Return(Option<NodeId>),
     Raise(Condition),
+    CaseNotFound,
     Signal(Signal),
     Resignal(Resignal),
     SignalFromExpressions(SignalOperands),
@@ -163,6 +164,7 @@ impl Program {
                         && signal.message.is_none_or(valid_expr)
                 }
                 Instruction::Raise(_)
+                | Instruction::CaseNotFound
                 | Instruction::Signal(_)
                 | Instruction::Resignal(_)
                 | Instruction::ClearDiagnostics
@@ -275,6 +277,7 @@ pub enum Fault {
     Scalar(sql_scalar::Error),
     Sql(Condition),
     Signal(Condition),
+    CaseNotFound,
     Cancelled,
     Cursor(CursorError),
     InvalidProgram,
@@ -419,6 +422,7 @@ impl Frame {
                 return Ok(Progress::Return { returned, consume_warning });
             }
             Instruction::Raise(condition) => return Err(Fault::Sql(condition.clone())),
+            Instruction::CaseNotFound => return Err(Fault::CaseNotFound),
             Instruction::Signal(signal) => return Self::raise_user_condition(signal.condition()),
             Instruction::Resignal(resignal) => {
                 let handler = self.handlers.last().ok_or(Fault::InvalidProgram)?;
@@ -697,6 +701,13 @@ impl Runtime {
                     }
                     self.frames.pop();
                     return Ok(Event::Complete(Err(Fault::Scalar(error))));
+                }
+                Err(Fault::CaseNotFound) => {
+                    if frame.handle(conditions::case_not_found(), false).is_ok() {
+                        return Ok(Event::HandlerBoundary);
+                    }
+                    self.frames.pop();
+                    return Ok(Event::Complete(Err(Fault::CaseNotFound)));
                 }
                 Err(Fault::Cursor(error)) => {
                     if frame.handle(error.condition(), false).is_ok() {

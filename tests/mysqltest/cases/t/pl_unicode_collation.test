@@ -21,6 +21,18 @@ BEGIN
  SET entry=input;
  RETURN entry;
 END//
+CREATE FUNCTION unicode_choice(src VARCHAR(20), other VARCHAR(20)) RETURNS VARCHAR(20) DETERMINISTIC
+BEGIN
+ DECLARE result VARCHAR(20) DEFAULT COALESCE(src,other);
+ RETURN CASE result WHEN 'straße' THEN 'matched' ELSE IFNULL(result,'中😀') END;
+END//
+CREATE PROCEDURE unicode_width(IN src VARCHAR(20), OUT result VARCHAR(2))
+BEGIN
+ DECLARE local_value VARCHAR(2);
+ DECLARE CONTINUE HANDLER FOR SQLSTATE '22001' SET local_value='NO';
+ SET local_value=src;
+ SET result=local_value;
+END//
 DELIMITER ;//
 --enable_query_log
 SELECT unicode_compare('Straße','strasse') AS expansion, unicode_compare('é','e') AS accent,
@@ -34,7 +46,21 @@ CALL unicode_word(NULL,@bytes);
 SELECT @bytes;
 SELECT HEX(unicode_enum('strasse')) AS expanded_label, HEX(unicode_enum('é')) AS accent_label;
 --disable_query_log
+SET NAMES utf8mb4 COLLATE utf8mb4_bin;
+--enable_query_log
+SELECT unicode_choice('STRASSE','w') AS matched, unicode_choice(NULL,'é') AS other_value,
+ unicode_choice(NULL,NULL) AS default_value;
+CALL unicode_width('中😀',@width);
+SELECT @width, LENGTH(@width), CHAR_LENGTH(@width);
+CALL unicode_width('中😀  ',@width);
+SHOW WARNINGS;
+SELECT @width;
+CALL unicode_width('中😀a',@width);
+SELECT @width;
+--disable_query_log
 DROP FUNCTION unicode_compare;
 DROP PROCEDURE unicode_word;
 DROP FUNCTION unicode_enum;
+DROP FUNCTION unicode_choice;
+DROP PROCEDURE unicode_width;
 --enable_query_log

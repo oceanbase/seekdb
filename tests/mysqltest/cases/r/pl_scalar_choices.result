@@ -14,3 +14,8 @@ ERROR 22003: BIGINT value is out of range in ''(9223372036854775807 + 1)''
 SELECT choice_text('AbC') AS case_insensitive, choice_text('missing') AS missing, choice_text(NULL) AS null_selector;
 case_insensitive	missing	null_selector
 1	NULL	NULL
+SELECT choice_null_selector(NULL,9223372036854775807) AS skipped_when;
+skipped_when
+3
+SELECT choice_null_selector(1,9223372036854775807);
+ERROR 22003: BIGINT value is out of range in ''(9223372036854775807 + 1)''

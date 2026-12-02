@@ -19,7 +19,7 @@ use sql_scalar::{
     BinaryOp, BitwiseOp, CalendarDate, CalendarDateTime, CaseSelector, CollationCoercibility,
     Comparison, DecimalDisplay, DecimalOp, DecimalType, DivisionByZero, EnumSetInner, EnumSetKind, EnumSetType,
     FloatingOperation, IntegerOperation, IntegerType, IntegerWidth, Node, OverflowPolicy, SqlCollation, Temporal,
-    SqlType, TextCollation, TextType, Truth, Value,
+    SqlType, TextCollation, TextType, Truth, Value, VarcharType,
 };
 use std::sync::Arc;
 
@@ -30,6 +30,15 @@ mod ffi {
         #[namespace = "oceanbase::sql::peg"]
         #[cxx_name = "Node"]
         type SyntaxNode = sql_parser::Node;
+    }
+
+    struct BodyOptions {
+        strict: bool,
+        no_unsigned_subtraction: bool,
+        division_by_zero_is_error: bool,
+        div_precision_increment: i64,
+        invalid_signal_item_code: i32,
+        connection_collation: ScalarKind,
     }
 
     struct RoutineParameter {
@@ -47,12 +56,19 @@ mod ffi {
         IntegerWidthTooLarge,
         InvalidIntegerParameter,
         DuplicateVariable,
+        LabelMismatch,
+        DuplicateLabel,
         UnknownTarget,
         UnknownSource,
         ReturnOutsideFunction,
         DuplicateCondition,
+        DuplicateCursor,
+        UnknownCursor,
         UnknownCondition,
         DuplicateHandler,
+        InvalidSignalCondition,
+        DuplicateSignalItem,
+        ResignalOutsideHandler,
         BadSqlState,
         DeclarationAfterHandler,
         InvalidProgram,
@@ -63,6 +79,7 @@ mod ffi {
         Signed,
         Unsigned,
         Decimal,
+        Varchar,
     }
 
     struct RoutineType {
@@ -70,9 +87,14 @@ mod ffi {
         width: u8,
         precision: u8,
         scale: u8,
+        max_chars: u32,
+        text_collation: ScalarKind,
     }
 
     struct BoundSql {
+        op: StatementOp,
+        cursor: usize,
+        route_position: usize,
         sql: Vec<u8>,
         inputs: Vec<RoutineType>,
         outputs: Vec<RoutineType>,
@@ -87,7 +109,9 @@ mod ffi {
         outputs: Vec<usize>,
         has_return: bool,
         has_handlers: bool,
+        has_signal: bool,
         sql_commands: Vec<BoundSql>,
+        cursor_slots: usize,
     }
 
     enum ScalarKind {
@@ -282,12 +306,14 @@ mod ffi {
         Overflow,
         ValueOutOfRange,
         StringTooLong,
+        ValueTooLong,
         DataTruncated,
         NegationOverflow,
         CursorAlreadyOpen,
         CursorNotOpen,
         DivisionByZero,
         SqlError,
+        CaseNotFound,
         SignalError,
         Warning,
         Cancelled,
@@ -383,7 +409,7 @@ mod ffi {
             source: &[u8],
             parameters: &[RoutineParameter],
             result_type: RoutineType,
-            strict: bool,
+            options: BodyOptions,
         ) -> BodyCompilation;
         fn prepare(
             expressions: &[ExpressionSpec],
@@ -926,23 +952,49 @@ fn decode_routine_type(spec: &ffi::RoutineType) -> Option<SqlType> {
         Kind::Signed => SqlType::Integer(IntegerType::Signed(IntegerWidth::from_bits(spec.width)?)),
         Kind::Unsigned => SqlType::Integer(IntegerType::Unsigned(IntegerWidth::from_bits(spec.width)?)),
         Kind::Decimal => SqlType::Decimal(DecimalType::new(spec.precision, spec.scale).ok()?),
+        Kind::Varchar => SqlType::Varchar(VarcharType {
+            max_chars: spec.max_chars,
+            text: TextType::utf8mb4(
+                native_collation(spec.text_collation)?,
+                CollationCoercibility::Implicit,
+            ),
+        }),
         _ => return None,
     })
 }
 
 fn encode_routine_type(ty: SqlType) -> ffi::RoutineType {
-    use ffi::RoutineTypeKind as Kind;
+    use ffi::{RoutineTypeKind as Kind, ScalarKind};
+    let mut spec = ffi::RoutineType {
+        kind: Kind::Absent, width: 0, precision: 0, scale: 0,
+        max_chars: 0, text_collation: ScalarKind::Null,
+    };
     match ty {
-        SqlType::Integer(IntegerType::Signed(width)) => ffi::RoutineType {
-            kind: Kind::Signed, width: width as u8, precision: 0, scale: 0,
-        },
-        SqlType::Integer(IntegerType::Unsigned(width)) => ffi::RoutineType {
-            kind: Kind::Unsigned, width: width as u8, precision: 0, scale: 0,
-        },
-        SqlType::Decimal(ty) => ffi::RoutineType {
-            kind: Kind::Decimal, width: 0, precision: ty.precision(), scale: ty.scale(),
-        },
+        SqlType::Integer(ty) => {
+            let (kind, width) = match ty {
+                IntegerType::Signed(width) => (Kind::Signed, width),
+                IntegerType::Unsigned(width) => (Kind::Unsigned, width),
+            };
+            spec.kind = kind;
+            spec.width = width as u8;
+        }
+        SqlType::Decimal(ty) => {
+            spec.kind = Kind::Decimal;
+            spec.precision = ty.precision();
+            spec.scale = ty.scale();
+        }
+        SqlType::Varchar(ty) => {
+            spec.kind = Kind::Varchar;
+            spec.max_chars = ty.max_chars;
+            spec.text_collation = match ty.text.collation {
+                SqlCollation::Native(TextCollation::Utf8mb4Bin) => ScalarKind::Utf8mb4Bin,
+                SqlCollation::Native(TextCollation::Utf8mb4GeneralCi) => ScalarKind::Utf8mb4GeneralCi,
+                SqlCollation::Native(TextCollation::Utf8mb4UnicodeCi) => ScalarKind::Utf8mb4UnicodeCi,
+                SqlCollation::Other(_) => ScalarKind::Null,
+            };
+        }
     }
+    spec
 }
 
 fn compile_body(
@@ -950,9 +1002,9 @@ fn compile_body(
     source: &[u8],
     parameters: &[ffi::RoutineParameter],
     result_type: ffi::RoutineType,
-    strict: bool,
+    options: ffi::BodyOptions,
 ) -> ffi::BodyCompilation {
-    use crate::compiler::{compile_routine, CompileError, Parameter};
+    use crate::compiler::{compile_routine, CommandKind, CompileError, CompileOptions, Parameter};
     use ffi::BodyStatus;
     use sql_decimal::DeclarationError;
 
@@ -965,7 +1017,9 @@ fn compile_body(
         outputs: Vec::new(),
         has_return: false,
         has_handlers: false,
+        has_signal: false,
         sql_commands: Vec::new(),
+        cursor_slots: 0,
     };
     let parameters = parameters.iter().map(|parameter| {
         Some(Parameter {
@@ -984,19 +1038,38 @@ fn compile_body(
     } else {
         return result;
     };
-    let overflow = if strict { OverflowPolicy::Error } else { OverflowPolicy::Clamp };
-    result.status = match compile_routine(syntax, source, &parameters, return_type, overflow) {
+    let options = CompileOptions {
+        overflow: if options.strict { OverflowPolicy::Error } else { OverflowPolicy::Clamp },
+        no_unsigned_subtraction: options.no_unsigned_subtraction,
+        division_by_zero: if options.division_by_zero_is_error { DivisionByZero::Error } else { DivisionByZero::Null },
+        div_precision_increment: u8::try_from(options.div_precision_increment).ok(),
+        invalid_signal_item_code: options.invalid_signal_item_code,
+        connection_collation: native_collation(options.connection_collation),
+    };
+    result.status = match compile_routine(syntax, source, &parameters, return_type, options) {
         Ok(None) | Err(CompileError::Unsupported) => BodyStatus::Unsupported,
         Ok(Some(body)) => {
-            result.sql_commands = body.sql_commands.into_iter().map(|query| ffi::BoundSql {
-                sql: query.sql,
-                inputs: query.inputs.into_iter().map(encode_routine_type).collect(),
-                outputs: query.outputs.into_iter().map(encode_routine_type).collect(),
+            result.sql_commands = body.sql_commands.into_iter().map(|query| {
+                use crate::CursorAction;
+                use ffi::StatementOp as Op;
+                let (op, cursor) = match query.kind {
+                    CommandKind::Sql => (Op::Sql, 0),
+                    CommandKind::Cursor(CursorAction::Open, slot) => (Op::CursorOpen, slot),
+                    CommandKind::Cursor(CursorAction::Fetch, slot) => (Op::CursorFetch, slot),
+                    CommandKind::Cursor(CursorAction::Close, slot) => (Op::CursorClose, slot),
+                };
+                ffi::BoundSql {
+                    op, cursor, route_position: query.route_position.unwrap_or(usize::MAX), sql: query.sql,
+                    inputs: query.inputs.into_iter().map(encode_routine_type).collect(),
+                    outputs: query.outputs.into_iter().map(encode_routine_type).collect(),
+                }
             }).collect();
+            result.cursor_slots = body.cursor_slots;
             result.program.0 = Some(Arc::new(body.program));
             result.outputs = body.outputs;
             result.has_return = body.has_return;
             result.has_handlers = body.has_handlers;
+            result.has_signal = body.has_signal;
             BodyStatus::Compiled
         }
         Err(CompileError::Declaration { name, precision, scale, error }) => {
@@ -1022,6 +1095,11 @@ fn compile_body(
             result.name = name;
             BodyStatus::DuplicateVariable
         }
+        Err(CompileError::LabelMismatch(name)) => {
+            result.name = name;
+            BodyStatus::LabelMismatch
+        }
+        Err(CompileError::DuplicateLabel) => BodyStatus::DuplicateLabel,
         Err(CompileError::UnknownTarget(name)) => {
             result.name = name;
             BodyStatus::UnknownTarget
@@ -1032,6 +1110,14 @@ fn compile_body(
         }
         Err(CompileError::InvalidProgram) => BodyStatus::InvalidProgram,
         Err(CompileError::ReturnOutsideFunction) => BodyStatus::ReturnOutsideFunction,
+        Err(CompileError::DuplicateCursor(name)) => {
+            result.name = name;
+            BodyStatus::DuplicateCursor
+        }
+        Err(CompileError::UnknownCursor(name)) => {
+            result.name = name;
+            BodyStatus::UnknownCursor
+        }
         Err(CompileError::DuplicateCondition(name)) => {
             result.name = name;
             BodyStatus::DuplicateCondition
@@ -1044,6 +1130,12 @@ fn compile_body(
             result.name = state;
             BodyStatus::BadSqlState
         }
+        Err(CompileError::InvalidSignalCondition) => BodyStatus::InvalidSignalCondition,
+        Err(CompileError::DuplicateSignalItem(name)) => {
+            result.name = name.as_bytes().to_vec();
+            BodyStatus::DuplicateSignalItem
+        }
+        Err(CompileError::ResignalOutsideHandler) => BodyStatus::ResignalOutsideHandler,
         Err(CompileError::DuplicateHandler) => BodyStatus::DuplicateHandler,
         Err(CompileError::DeclarationAfterHandler) => BodyStatus::DeclarationAfterHandler,
     };
@@ -1263,6 +1355,7 @@ impl From<Event> for ffi::StepResult {
             Event::Complete(Err(Fault::Scalar(error @ (
                 sql_scalar::Error::Overflow { .. }
                 | sql_scalar::Error::UnsignedOverflow { .. }
+                | sql_scalar::Error::SignedSubtractOverflow { .. }
                 | sql_scalar::Error::MixedIntegerOverflow { .. }
                 | sql_scalar::Error::FloatingOverflow { .. }
             )))) => {
@@ -1283,6 +1376,9 @@ impl From<Event> for ffi::StepResult {
             }
             Event::Complete(Err(Fault::Scalar(sql_scalar::Error::StringTooLong))) => {
                 Self::new(Kind::StringTooLong)
+            }
+            Event::Complete(Err(Fault::Scalar(sql_scalar::Error::ValueTooLong))) => {
+                Self::new(Kind::ValueTooLong)
             }
             Event::Complete(Err(Fault::Scalar(sql_scalar::Error::DataTruncated))) => {
                 Self::new(Kind::DataTruncated)
@@ -1306,6 +1402,7 @@ impl From<Event> for ffi::StepResult {
                 condition: condition.into(),
                 ..Self::new(Kind::SignalError)
             },
+            Event::Complete(Err(Fault::CaseNotFound)) => Self::new(Kind::CaseNotFound),
             Event::Complete(Err(Fault::Cancelled)) => Self::new(Kind::Cancelled),
             Event::Complete(Err(Fault::Cursor(crate::CursorError::AlreadyOpen))) => {
                 Self::new(Kind::CursorAlreadyOpen)

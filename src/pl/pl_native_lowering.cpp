@@ -939,10 +939,7 @@ private:
       const bool unsigned_division = spec.op == ExpressionOp::DivUnsigned || spec.op == ExpressionOp::ModUnsigned;
       if (unsigned_division || spec.op == ExpressionOp::DivSigned || spec.op == ExpressionOp::ModSigned
           || spec.op == ExpressionOp::DivFloating) {
-        const auto mode = session_.get_sql_mode();
-        const auto statement = session_.get_stmt_type();
-        spec.strict = is_error_for_division_by_zero(mode) && is_strict_mode(mode) && !session_.is_ignore_stmt()
-            && (statement == stmt::T_INSERT || statement == stmt::T_REPLACE || statement == stmt::T_UPDATE);
+        spec.strict = native_division_by_zero_is_error(session_);
       }
       const bool integer_bits = spec.op == ExpressionOp::BitAnd || spec.op == ExpressionOp::BitOr
           || spec.op == ExpressionOp::BitXor || spec.op == ExpressionOp::BitLeftShift

@@ -13,14 +13,24 @@
 // limitations under the License.
 
 use super::*;
-use sql_scalar::{BinaryOp, Comparison, Node};
+use crate::compiler::CompileOptions;
+use sql_scalar::{BinaryOp, Comparison, DivisionByZero, Node, OverflowPolicy};
+
+const COMPILE_OPTIONS: CompileOptions = CompileOptions {
+    overflow: OverflowPolicy::Error,
+    no_unsigned_subtraction: false,
+    division_by_zero: DivisionByZero::Null,
+    div_precision_increment: Some(4),
+    invalid_signal_item_code: 0,
+    connection_collation: Some(sql_scalar::TextCollation::Utf8mb4UnicodeCi),
+};
 
 #[test]
 fn compiles_and_runs_a_decimal_procedure_from_stored_source() {
     use crate::compiler::{compile_routine, Parameter};
     use sql_decimal::{Decimal, DecimalType};
     use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
-    use sql_scalar::{OverflowPolicy, SqlType};
+    use sql_scalar::SqlType;
 
     let parameter_type = DecimalType::new(12, 4).unwrap();
     let parameters = [
@@ -38,7 +48,7 @@ fn compiles_and_runs_a_decimal_procedure_from_stored_source() {
         ParseMode::Routine,
         StackBounds { low: 0, high: usize::MAX },
     ).unwrap_or_else(|_| panic!("stored procedure should parse"));
-    let compiled = compile_routine(parsed.root(), stored_source, &parameters, None, OverflowPolicy::Error)
+    let compiled = compile_routine(parsed.root(), stored_source, &parameters, None, COMPILE_OPTIONS)
         .expect("stored procedure should bind")
         .expect("stored procedure should be supported");
     let value = |text: &[u8]| Value::Decimal(Arc::new(Decimal::from_sql_text(text).unwrap()));
@@ -62,7 +72,7 @@ fn compiled_select_into_binds_scope_slots_and_consumes_the_reply() {
     use crate::compiler::{compile_routine, Parameter};
     use sql_decimal::{Decimal, DecimalType};
     use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
-    use sql_scalar::{OverflowPolicy, SqlType};
+    use sql_scalar::SqlType;
 
     let ty = DecimalType::new(5, 2).unwrap();
     let parameters = [
@@ -78,7 +88,7 @@ fn compiled_select_into_binds_scope_slots_and_consumes_the_reply() {
         source, SqlMode::default(), ParseMode::Routine,
         StackBounds { low: 0, high: usize::MAX },
     ).unwrap_or_else(|_| panic!("stored procedure should parse"));
-    let compiled = compile_routine(parsed.root(), source, &parameters, None, OverflowPolicy::Error)
+    let compiled = compile_routine(parsed.root(), source, &parameters, None, COMPILE_OPTIONS)
         .unwrap()
         .expect("SELECT INTO should compile");
     assert_eq!(compiled.sql_commands[0].sql, b"SELECT f.amount FROM figures f WHERE f.id = :0");
@@ -102,6 +112,183 @@ fn compiled_select_into_binds_scope_slots_and_consumes_the_reply() {
             consume_warning: false,
         }))),
     );
+}
+
+#[test]
+fn repeat_iterate_checks_until_before_reentering_the_body() {
+    use crate::compiler::{compile_routine, Parameter};
+    use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
+    use sql_scalar::{IntegerType, IntegerWidth, SqlType};
+
+    let parameters = [Parameter {
+        name: b"result",
+        ty: SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits32)),
+        output: true,
+    }];
+    let source = b"PROCEDURE p(OUT result INT) BEGIN
+        SET result = 0;
+        again: REPEAT
+            IF result = 0 THEN
+                SET result = 1;
+                ITERATE AGAIN;
+            END IF;
+            SET result = 99;
+            LEAVE again;
+        UNTIL result = 1 END REPEAT again;
+    END";
+    let parsed = parse(
+        source, SqlMode::default(), ParseMode::Routine,
+        StackBounds { low: 0, high: usize::MAX },
+    ).unwrap_or_else(|_| panic!("stored procedure should parse"));
+    let compiled = compile_routine(parsed.root(), source, &parameters, None, COMPILE_OPTIONS)
+        .expect("stored procedure should bind")
+        .expect("labeled repeat should compile");
+    let mut runtime = Runtime::default();
+    let frame = runtime.enter(Arc::new(compiled.program), vec![Value::Null]).unwrap();
+    assert_eq!(
+        runtime.step(frame, 100),
+        Ok(Event::Complete(Ok(Completion {
+            returned: Return::FellThrough,
+            outputs: vec![Value::Signed(1)],
+            restore_diagnostics: false,
+            consume_warning: false,
+        }))),
+    );
+}
+
+#[test]
+fn compiled_membership_returns_signed_truth_and_stops_on_a_match() {
+    use crate::compiler::{Parameter, compile_routine};
+    use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
+    use sql_scalar::{IntegerType, IntegerWidth, SqlType};
+
+    let ty = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    let parameters = [
+        Parameter { name: b"needle", ty, output: false },
+        Parameter { name: b"bound", ty, output: false },
+        Parameter { name: b"result", ty, output: true },
+    ];
+    let source = b"PROCEDURE p(IN needle BIGINT, IN bound BIGINT, OUT result BIGINT) BEGIN
+        DECLARE member BIGINT DEFAULT needle NOT IN (1, bound + 1, NULL);
+        SET result = member;
+    END";
+    let parsed = parse(
+        source, SqlMode::default(), ParseMode::Routine,
+        StackBounds { low: 0, high: usize::MAX },
+    ).unwrap_or_else(|_| panic!("stored procedure should parse"));
+    let compiled = compile_routine(parsed.root(), source, &parameters, None, COMPILE_OPTIONS)
+        .expect("membership should bind")
+        .expect("membership should compile without a SQL host");
+    assert!(compiled.sql_commands.is_empty());
+    let program = Arc::new(compiled.program);
+    for (needle, bound, expected) in [
+        (1, i64::MAX, Value::Signed(0)),
+        (2, 1, Value::Signed(0)),
+        (2, 3, Value::Null),
+    ] {
+        let mut runtime = Runtime::default();
+        let frame = runtime
+            .enter(Arc::clone(&program), vec![Value::Signed(needle), Value::Signed(bound), Value::Null])
+            .unwrap();
+        assert_eq!(
+            runtime.step(frame, 100),
+            Ok(Event::Complete(Ok(Completion {
+                returned: Return::FellThrough,
+                outputs: vec![expected],
+                restore_diagnostics: false,
+                consume_warning: false,
+            }))),
+        );
+    }
+}
+
+#[test]
+fn compiled_integer_casts_and_bitwise_assignment_keep_runtime_bits() {
+    use crate::compiler::{Parameter, compile_routine};
+    use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
+    use sql_scalar::{IntegerType, IntegerWidth, SqlType};
+
+    let ty = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    let parameters = [
+        Parameter { name: b"source", ty, output: false },
+        Parameter { name: b"result", ty, output: true },
+    ];
+    let source = b"PROCEDURE p(IN source BIGINT, OUT result BIGINT) BEGIN
+        DECLARE bits BIGINT UNSIGNED DEFAULT CAST(source AS UNSIGNED);
+        SET result = CAST(bits >> 1 AS SIGNED);
+    END";
+    let parsed = parse(
+        source, SqlMode::default(), ParseMode::Routine,
+        StackBounds { low: 0, high: usize::MAX },
+    ).unwrap_or_else(|_| panic!("stored procedure should parse"));
+    let compiled = compile_routine(parsed.root(), source, &parameters, None, COMPILE_OPTIONS)
+        .expect("integer casts should bind")
+        .expect("integer bit expressions should compile without a SQL host");
+    assert!(compiled.sql_commands.is_empty());
+    let program = Arc::new(compiled.program);
+    for (source, expected) in [
+        (Value::Signed(-1), Value::Signed(i64::MAX)),
+        (Value::Signed(20), Value::Signed(10)),
+        (Value::Null, Value::Null),
+    ] {
+        let mut runtime = Runtime::default();
+        let frame = runtime.enter(Arc::clone(&program), vec![source, Value::Null]).unwrap();
+        assert_eq!(
+            runtime.step(frame, 100),
+            Ok(Event::Complete(Ok(Completion {
+                returned: Return::FellThrough,
+                outputs: vec![expected],
+                restore_diagnostics: false,
+                consume_warning: false,
+            }))),
+        );
+    }
+}
+
+#[test]
+fn oversized_membership_uses_the_legacy_compiler() {
+    use crate::compiler::{Parameter, compile_routine};
+    use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
+    use sql_scalar::{IntegerType, IntegerWidth, SqlType};
+
+    let ty = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    let parameters = [Parameter { name: b"needle", ty, output: false }];
+    let source = format!(
+        "FUNCTION f(needle BIGINT) RETURNS BIGINT BEGIN RETURN needle IN ({}1); END",
+        "1,".repeat(65_535)
+    );
+    let parsed = parse(
+        source.as_bytes(), SqlMode::default(), ParseMode::Routine,
+        StackBounds { low: 0, high: usize::MAX },
+    ).unwrap_or_else(|_| panic!("stored function should parse"));
+    assert!(
+        compile_routine(parsed.root(), source.as_bytes(), &parameters, Some(ty), COMPILE_OPTIONS)
+            .expect("the evaluator limit should not reject the function")
+            .is_none()
+    );
+}
+
+#[test]
+fn compiled_case_without_else_returns_case_not_found() {
+    use crate::compiler::compile_routine;
+    use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
+
+    let source = b"PROCEDURE p() BEGIN
+        DECLARE result INT DEFAULT 0;
+        CASE 1
+            WHEN 2 THEN SET result = 99;
+        END CASE;
+    END";
+    let parsed = parse(
+        source, SqlMode::default(), ParseMode::Routine,
+        StackBounds { low: 0, high: usize::MAX },
+    ).unwrap_or_else(|_| panic!("stored procedure should parse"));
+    let compiled = compile_routine(parsed.root(), source, &[], None, COMPILE_OPTIONS)
+        .expect("stored procedure should bind")
+        .expect("CASE should compile");
+    let mut runtime = Runtime::default();
+    let frame = runtime.enter(Arc::new(compiled.program), vec![]).unwrap();
+    assert_eq!(runtime.step(frame, 100), Ok(Event::Complete(Err(Fault::CaseNotFound))));
 }
 
 fn expressions() -> Expressions {
@@ -152,6 +339,37 @@ fn run_to_query(runtime: &mut Runtime, frame: FrameId) -> SqlRequest {
             event => panic!("expected SQL request, got {event:?}"),
         }
     }
+}
+
+#[test]
+fn compiled_cursor_captures_its_binding_at_open() {
+    use crate::compiler::compile_routine;
+    use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
+
+    let source = b"PROCEDURE p() BEGIN
+        DECLARE minimum INT DEFAULT 1;
+        DECLARE cur CURSOR FOR SELECT n FROM figures WHERE n >= minimum;
+        SET minimum = 3;
+        OPEN cur;
+        CLOSE cur;
+    END";
+    let parsed = parse(
+        source, SqlMode::default(), ParseMode::Routine,
+        StackBounds { low: 0, high: usize::MAX },
+    ).unwrap_or_else(|_| panic!("stored procedure should parse"));
+    let compiled = compile_routine(parsed.root(), source, &[], None, COMPILE_OPTIONS)
+        .expect("cursor should bind")
+        .expect("cursor should compile");
+    let mut runtime = Runtime::default();
+    let commands = compiled.sql_commands;
+    let frame = runtime.enter(Arc::new(compiled.program), vec![]).unwrap();
+    let opened = run_to_query(&mut runtime, frame);
+    assert_eq!(commands[opened.command as usize].sql, b"SELECT n FROM figures WHERE n >= :0");
+    assert_eq!(opened.bindings, [Value::Signed(3)]);
+    runtime.resume(opened.id, SqlReply::Values(vec![]), WarningWindow::default()).unwrap();
+    let closed = run_to_query(&mut runtime, frame);
+    assert_ne!(opened.command, closed.command);
+    assert!(closed.bindings.is_empty());
 }
 
 #[test]

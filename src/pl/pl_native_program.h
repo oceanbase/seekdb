@@ -201,8 +201,9 @@ struct NativeSqlPrepareContext
   ObPLFunctionAST &ast_;
 };
 
+bool native_division_by_zero_is_error(const sql::ObSQLSessionInfo &session);
 int compile_routine_body(const share::schema::ObRoutineInfo &routine, const sql::ParsedSql &syntax,
-                         ObSQLMode mode, std::optional<runtime::BodyCompilation> &result);
+                         const sql::ObSQLSessionInfo &session, std::optional<runtime::BodyCompilation> &result);
 int prepare_routine_sql(NativeSqlPrepareContext &context,
                             const rust::Vec<runtime::BoundSql> &sql_commands,
                             std::vector<NativeCommand> &commands,

@@ -20,6 +20,7 @@ pub use sql_decimal::DecimalType;
 pub enum SqlType {
     Integer(IntegerType),
     Decimal(DecimalType),
+    Varchar(VarcharType),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -52,4 +53,115 @@ impl IntegerWidth {
 pub enum IntegerType {
     Signed(IntegerWidth),
     Unsigned(IntegerWidth),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TextType {
+    pub collation: SqlCollation,
+    pub coercibility: CollationCoercibility,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SqlCollation {
+    Native(TextCollation),
+    Other(u16),
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[repr(u8)]
+pub enum CollationCoercibility {
+    Explicit = 0,
+    None = 1,
+    Implicit = 2,
+    SystemConstant = 3,
+    Coercible = 4,
+    Numeric = 5,
+    Ignorable = 6,
+    Invalid = 7,
+}
+
+impl TryFrom<u8> for CollationCoercibility {
+    type Error = ();
+
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        Ok(match value {
+            0 => Self::Explicit,
+            1 => Self::None,
+            2 => Self::Implicit,
+            3 => Self::SystemConstant,
+            4 => Self::Coercible,
+            5 => Self::Numeric,
+            6 => Self::Ignorable,
+            7 => Self::Invalid,
+            _ => return Err(()),
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TextCollation {
+    Utf8mb4Bin,
+    Utf8mb4GeneralCi,
+    Utf8mb4UnicodeCi,
+}
+
+impl TextCollation {
+    pub fn from_sql_name(name: &[u8]) -> Option<Self> {
+        if name.eq_ignore_ascii_case(b"utf8mb4_bin") {
+            Some(Self::Utf8mb4Bin)
+        } else if name.eq_ignore_ascii_case(b"utf8mb4_general_ci") {
+            Some(Self::Utf8mb4GeneralCi)
+        } else if name.eq_ignore_ascii_case(b"utf8mb4_unicode_ci") {
+            Some(Self::Utf8mb4UnicodeCi)
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct VarcharType {
+    pub max_chars: u32,
+    pub text: TextType,
+}
+
+impl TextType {
+    pub const fn utf8mb4(collation: TextCollation, coercibility: CollationCoercibility) -> Self {
+        Self {
+            collation: SqlCollation::Native(collation),
+            coercibility,
+        }
+    }
+
+    /// Merge supported collations of the same character set. A comparison
+    /// with conflicting equal-strength nonbinary collations needs SQL diagnostics.
+    pub fn merge_utf8mb4(self, other: Self) -> Option<Self> {
+        use CollationCoercibility::{Explicit, Invalid};
+        use TextCollation::Utf8mb4Bin;
+        let (SqlCollation::Native(left), SqlCollation::Native(right)) =
+            (self.collation, other.collation)
+        else {
+            return None;
+        };
+        if self.coercibility == Invalid || other.coercibility == Invalid {
+            return None;
+        }
+        if self.coercibility < other.coercibility {
+            return Some(self);
+        }
+        if other.coercibility < self.coercibility {
+            return Some(other);
+        }
+        if left == right {
+            return Some(self);
+        }
+        if self.coercibility == Explicit {
+            return None;
+        }
+        match (left, right) {
+            (Utf8mb4Bin, _) => Some(self),
+            (_, Utf8mb4Bin) => Some(other),
+            _ => None,
+        }
+    }
 }

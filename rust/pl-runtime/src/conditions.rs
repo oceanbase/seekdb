@@ -34,6 +34,18 @@ pub struct Condition {
     pub internal: bool,
 }
 
+pub(crate) fn case_not_found() -> Condition {
+    Condition {
+        code: 0,
+        mysql_errno: 1339,
+        diagnostic_code: None,
+        sqlstate: *b"20000",
+        message: Box::from(&b"Case not found for CASE statement"[..]),
+        severity: Severity::Error,
+        internal: false,
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Signal {
     pub sqlstate: [u8; 5],
@@ -297,6 +309,7 @@ pub(crate) fn scalar_overflow(error: sql_scalar::Error) -> Option<(&'static str,
             let operator = operation.sql_operator();
             ("BIGINT UNSIGNED", format!("{left} {operator} {right}"))
         }
+        Error::SignedSubtractOverflow { left, right } => ("BIGINT", format!("{left} - {right}")),
         Error::MixedIntegerOverflow { operation, signed, unsigned, signed_left } => {
             let operator = operation.sql_operator();
             let expression = if signed_left {
@@ -326,6 +339,7 @@ pub(crate) fn scalar_condition(error: sql_scalar::Error) -> Option<Condition> {
     let (mysql_errno, sqlstate, message) = match error {
         Error::Overflow { .. }
         | Error::UnsignedOverflow { .. }
+        | Error::SignedSubtractOverflow { .. }
         | Error::MixedIntegerOverflow { .. }
         | Error::FloatingOverflow { .. } => {
             let (ty, expression) = scalar_overflow(error)?;
@@ -333,6 +347,7 @@ pub(crate) fn scalar_condition(error: sql_scalar::Error) -> Option<Condition> {
             (1690, *b"22003", message.into_bytes().into_boxed_slice())
         }
         Error::DivisionByZero => (1365, *b"22012", Box::from(&b"Divided by zero"[..])),
+        Error::ValueTooLong => (1406, *b"22001", Box::from(&b"Data too long for column"[..])),
         Error::DataTruncated => (1265, *b"01000", Box::from(&b"Data truncated for argument"[..])),
         Error::NegationOverflow => (1690, *b"22003", Box::from(&b"value is out of range"[..])),
         Error::SignedOutOfRange { .. }

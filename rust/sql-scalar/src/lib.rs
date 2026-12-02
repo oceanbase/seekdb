@@ -22,9 +22,11 @@ mod bridge;
 mod collation;
 mod enumset;
 mod temporal;
-pub use collation::{CollationCoercibility, SqlCollation, TextCollation, TextType};
 pub use sql_decimal::{Decimal, DecimalDisplay, DecimalError};
-pub use sql_types::{DecimalType, IntegerType, IntegerWidth, SqlType};
+pub use sql_types::{
+    CollationCoercibility, DecimalType, IntegerType, IntegerWidth, SqlCollation, SqlType,
+    TextCollation, TextType, VarcharType,
+};
 pub use enumset::{EnumSetInner, EnumSetKind, EnumSetType};
 pub use temporal::{CalendarDate, CalendarDateTime, Temporal};
 
@@ -157,7 +159,7 @@ impl ValueRef<'_> {
             (Self::Binary(left), ValueRef::Binary(right)) => left.cmp(right),
             (Self::Text(left, ty), ValueRef::Text(right, right_ty)) if ty.collation == right_ty.collation => {
                 match ty.collation {
-                    SqlCollation::Native(collation) => collation.compare(left, right),
+                    SqlCollation::Native(collation) => collation::compare(collation, left, right),
                     SqlCollation::Other(_) => return Err(Error::TypeMismatch),
                 }
             }
@@ -190,7 +192,7 @@ impl ValueRef<'_> {
         match collation {
             None => self.compare(right),
             Some(collation) => match (self, right) {
-                (Self::Text(left, _), ValueRef::Text(right, _)) => Ok(collation.compare(left, right)),
+                (Self::Text(left, _), ValueRef::Text(right, _)) => Ok(collation::compare(collation, left, right)),
                 _ => Err(Error::TypeMismatch),
             },
         }
@@ -245,6 +247,7 @@ impl From<Truth> for Value {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
     InvalidProgram,
+    ProgramLimit,
     MissingInput,
     TypeMismatch,
     Overflow {
@@ -257,6 +260,7 @@ pub enum Error {
         left: u64,
         right: u64,
     },
+    SignedSubtractOverflow { left: i128, right: i128 },
     MixedIntegerOverflow {
         operation: IntegerOperation,
         signed: i64,
@@ -271,6 +275,7 @@ pub enum Error {
     },
     DivisionByZero,
     StringTooLong,
+    ValueTooLong,
     DataTruncated,
     NegationOverflow,
     FloatOutOfRange,
@@ -362,7 +367,10 @@ impl IntegerOperation {
             Self::Sub if signed_left => signed - unsigned,
             Self::Sub => unsigned - signed,
             Self::Mul => signed * unsigned,
-            Self::Div | Self::Mod => return None,
+            Self::Div if signed_left => signed.checked_div(unsigned)?,
+            Self::Div => unsigned.checked_div(signed)?,
+            Self::Mod if !signed_left => unsigned.checked_rem(signed)?,
+            Self::Mod => return None,
         };
         u64::try_from(result).ok()
     }
@@ -372,6 +380,15 @@ impl IntegerOperation {
 pub enum DivisionByZero {
     Null,
     Error,
+}
+
+impl DivisionByZero {
+    fn result(self) -> Result<Value, Error> {
+        match self {
+            Self::Null => Ok(Value::Null),
+            Self::Error => Err(Error::DivisionByZero),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -419,6 +436,7 @@ pub enum DecimalOp {
     Sub,
     Mul,
     Div(DivisionByZero),
+    DivTruncate(DivisionByZero),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -486,6 +504,16 @@ pub enum BitwiseOp {
     RightShift,
 }
 
+fn decimal_operand(value: &Value) -> Result<std::borrow::Cow<'_, Decimal>, Error> {
+    use std::borrow::Cow;
+    match value {
+        Value::Decimal(value) => Ok(Cow::Borrowed(value)),
+        Value::Signed(value) => Ok(Cow::Owned(Decimal::from_integer(i128::from(*value)))),
+        Value::Unsigned(value) => Ok(Cow::Owned(Decimal::from_integer(i128::from(*value)))),
+        _ => Err(Error::TypeMismatch),
+    }
+}
+
 impl BinaryOp {
     fn skips_null_right(self) -> bool {
         match self {
@@ -529,17 +557,17 @@ impl BinaryOp {
                 return Ok(Value::Unsigned(bits));
             }
             Decimal(operation, ty) => {
-                let (Value::Decimal(left), Value::Decimal(right)) = (left, right) else {
-                    return Err(Error::TypeMismatch);
-                };
+                let left = decimal_operand(left)?;
+                let right = decimal_operand(right)?;
                 let result = match operation {
-                    DecimalOp::Add => left.add(right, ty),
-                    DecimalOp::Sub => left.sub(right, ty),
-                    DecimalOp::Mul => left.mul(right, ty),
-                    DecimalOp::Div(DivisionByZero::Null) if right.is_zero() => {
-                        return Ok(Value::Null);
+                    DecimalOp::Add => left.add(&right, ty),
+                    DecimalOp::Sub => left.sub(&right, ty),
+                    DecimalOp::Mul => left.mul(&right, ty),
+                    DecimalOp::Div(zero) | DecimalOp::DivTruncate(zero) if right.is_zero() => {
+                        return zero.result();
                     }
-                    DecimalOp::Div(_) => left.div(right, ty),
+                    DecimalOp::Div(_) => left.div(&right, ty),
+                    DecimalOp::DivTruncate(_) => left.div_truncate(&right, ty),
                 };
                 return match result {
                     Ok(value) => Ok(Value::Decimal(Arc::new(value))),
@@ -547,7 +575,25 @@ impl BinaryOp {
                     Err(error) => Err(Error::Decimal(error)),
                 };
             }
+            SubSigned if matches!(left, Value::Unsigned(_)) || matches!(right, Value::Unsigned(_)) => {
+                let as_integer = |value: &Value| match value {
+                    Value::Signed(value) => Ok(i128::from(*value)),
+                    Value::Unsigned(value) => Ok(i128::from(*value)),
+                    _ => Err(Error::TypeMismatch),
+                };
+                let (left, right) = (as_integer(left)?, as_integer(right)?);
+                return i64::try_from(left - right)
+                    .map(Value::Signed)
+                    .map_err(|_| Error::SignedSubtractOverflow { left, right });
+            }
             AddSigned | SubSigned | MulSigned | DivSigned(_) | ModSigned(_) => {
+                if let (ModSigned(policy), Value::Signed(left), Value::Unsigned(right)) = (self, left, right) {
+                    return if *right == 0 {
+                        policy.result()
+                    } else {
+                        Ok(Value::Signed((i128::from(*left) % i128::from(*right)) as i64))
+                    };
+                }
                 let (Value::Signed(left), Value::Signed(right)) = (left, right) else {
                     return Err(Error::TypeMismatch);
                 };
@@ -556,10 +602,7 @@ impl BinaryOp {
                     SubSigned => IntegerOperation::Sub,
                     MulSigned => IntegerOperation::Mul,
                     DivSigned(policy) | ModSigned(policy) if *right == 0 => {
-                        return match policy {
-                            DivisionByZero::Null => Ok(Value::Null),
-                            DivisionByZero::Error => Err(Error::DivisionByZero),
-                        };
+                        return policy.result();
                     }
                     DivSigned(_) => IntegerOperation::Div,
                     ModSigned(_) => IntegerOperation::Mod,
@@ -577,8 +620,13 @@ impl BinaryOp {
                     _ => None,
                 };
                 if let Some((signed, unsigned, signed_left)) = mixed {
-                    if matches!(operation, IntegerOperation::Div | IntegerOperation::Mod) {
+                    if matches!(operation, IntegerOperation::Mod) && signed_left {
                         return Err(Error::TypeMismatch);
+                    }
+                    if matches!(operation, IntegerOperation::Div | IntegerOperation::Mod)
+                        && (if signed_left { unsigned == 0 } else { signed == 0 })
+                    {
+                        return policy.result();
                     }
                     return operation
                         .checked_mixed_unsigned(signed, unsigned, signed_left)
@@ -589,10 +637,7 @@ impl BinaryOp {
                     return Err(Error::TypeMismatch);
                 };
                 if *right == 0 && matches!(operation, IntegerOperation::Div | IntegerOperation::Mod) {
-                    return match policy {
-                        DivisionByZero::Null => Ok(Value::Null),
-                        DivisionByZero::Error => Err(Error::DivisionByZero),
-                    };
+                    return policy.result();
                 }
                 return operation
                     .checked_unsigned(*left, *right)
@@ -712,6 +757,11 @@ pub enum Node {
         text_type: Option<TextType>,
         max_bytes: usize,
     },
+    AssignVarchar {
+        input: NodeId,
+        target: VarcharType,
+        overflow: OverflowPolicy,
+    },
     ToUtf8Text {
         input: NodeId,
         target: TextType,
@@ -728,6 +778,7 @@ pub enum Node {
     },
     NegateInteger(NodeId),
     InvertBits(NodeId),
+    IntegerToDecimal(NodeId),
     AssignDecimal {
         input: NodeId,
         target: DecimalType,
@@ -763,6 +814,7 @@ impl Node {
         match target {
             SqlType::Integer(target) => Self::CastInteger { input, target, overflow },
             SqlType::Decimal(target) => Self::AssignDecimal { input, target, overflow },
+            SqlType::Varchar(target) => Self::AssignVarchar { input, target, overflow },
         }
     }
 }
@@ -789,7 +841,7 @@ impl Program {
                 depth = depth.max(child_depth + 1);
                 size += child_size;
                 if depth > MAX_DEPTH || size > MAX_EVALUATION_NODES {
-                    return Err(Error::InvalidProgram);
+                    return Err(Error::ProgramLimit);
                 }
                 Ok(())
             };
@@ -814,6 +866,7 @@ impl Program {
                 | Node::IsNotNull(child)
                 | Node::NegateInteger(child)
                 | Node::InvertBits(child)
+                | Node::IntegerToDecimal(child)
                 | Node::TryInteger(child)
                 | Node::ByteLength(child)
                 | Node::CharacterLength(child)
@@ -858,6 +911,7 @@ impl Program {
                 | Node::CastEnumSet { input, .. }
                 | Node::EnumSetToText { input, .. }
                 | Node::EnumSetToInner { input, .. }
+                | Node::AssignVarchar { input, .. }
                 | Node::ToUtf8Text { input, .. }
                 | Node::ToFloat { input, .. } => visit(*input)?,
             }
@@ -1064,6 +1118,42 @@ impl Program {
                     Ok(Value::Binary(Arc::from(bytes)))
                 }
             }
+            Node::AssignVarchar { input, target, overflow } => {
+                let value = child(*input)?;
+                match value {
+                    Value::Null => Ok(value),
+                    Value::Text(bytes, source)
+                        if matches!((target.text.collation, source.collation),
+                            (SqlCollation::Native(_), SqlCollation::Native(_))) =>
+                    {
+                        let mut remaining = bytes.as_ref();
+                        // Every encoded character occupies at least one byte.
+                        if remaining.len() > target.max_chars as usize {
+                            for _ in 0..target.max_chars {
+                                if remaining.is_empty() {
+                                    break;
+                                }
+                                let width =
+                                    collation::decode_utf8(remaining).map_or(1, |(_, width)| width);
+                                remaining = &remaining[width..];
+                            }
+                        } else {
+                            remaining = &[];
+                        }
+                        if remaining.is_empty() {
+                            Ok(Value::Text(bytes, target.text))
+                        } else if *overflow == OverflowPolicy::Error
+                            && (target.max_chars == 0 || remaining.iter().any(|&byte| byte != b' '))
+                        {
+                            Err(Error::ValueTooLong)
+                        } else {
+                            let length = bytes.len() - remaining.len();
+                            Ok(Value::Text(Arc::from(&bytes[..length]), target.text))
+                        }
+                    }
+                    _ => Err(Error::TypeMismatch),
+                }
+            }
             Node::ToUtf8Text { input, target } => {
                 let bytes = match child(*input)? {
                     Value::Null => return Ok(Value::Null),
@@ -1107,6 +1197,12 @@ impl Program {
                     Ok(Value::Unsigned(!value.as_ref().integer_bits()?))
                 }
             }
+            Node::IntegerToDecimal(input) => match child(*input)? {
+                Value::Null => Ok(Value::Null),
+                Value::Signed(value) => Ok(Value::Decimal(Arc::new(Decimal::from_integer(i128::from(value))))),
+                Value::Unsigned(value) => Ok(Value::Decimal(Arc::new(Decimal::from_integer(i128::from(value))))),
+                _ => Err(Error::TypeMismatch),
+            },
             Node::AssignDecimal { input, target, overflow } => {
                 let value = child(*input)?;
                 let source = match &value {
@@ -1132,11 +1228,16 @@ impl Program {
                     child(selector.input).map(|value| (value, selector.collation))
                 }).transpose()?;
                 let mut selected = *otherwise;
-                for &(condition, value) in arms {
+                let candidates = if selector.as_ref().is_some_and(|(value, _)| value.is_null()) {
+                    &[][..]
+                } else {
+                    arms.as_slice()
+                };
+                for &(condition, value) in candidates {
                     let condition = child(condition)?;
                     let matches = match &selector {
                         None => condition.truth()? == Truth::True,
-                        Some((selector, _)) if selector.is_null() || condition.is_null() => false,
+                        Some(_) if condition.is_null() => false,
                         Some((selector, collation)) => selector.as_ref()
                             .compare_with_collation(condition.as_ref(), *collation)? == Ordering::Equal,
                     };

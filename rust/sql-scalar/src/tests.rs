@@ -19,6 +19,50 @@ fn signed(value: i64) -> Node {
 }
 
 #[test]
+fn mixed_integer_operators_use_the_declared_result_sign() {
+    let strict = DivisionByZero::Error;
+    let program = Program::prepare(vec![
+        Node::Input(0),
+        Node::Input(1),
+        Node::Binary(BinaryOp::Unsigned(IntegerOperation::Div, strict), 0, 1),
+        Node::Binary(BinaryOp::ModSigned(strict), 0, 1),
+        Node::Binary(BinaryOp::Unsigned(IntegerOperation::Mod, strict), 0, 1),
+        Node::Binary(BinaryOp::SubSigned, 0, 1),
+    ])
+    .unwrap();
+
+    assert_eq!(
+        program.evaluate(2, &[Value::Signed(-1), Value::Unsigned(4)]),
+        Ok(Value::Unsigned(0)),
+    );
+    assert_eq!(
+        program.evaluate(2, &[Value::Signed(-11), Value::Unsigned(4)]),
+        Err(Error::MixedIntegerOverflow {
+            operation: IntegerOperation::Div,
+            signed: -11,
+            unsigned: 4,
+            signed_left: true,
+        }),
+    );
+    assert_eq!(
+        program.evaluate(2, &[Value::Unsigned(1), Value::Signed(0)]),
+        Err(Error::DivisionByZero),
+    );
+    assert_eq!(
+        program.evaluate(3, &[Value::Signed(i64::MIN), Value::Unsigned(u64::MAX)]),
+        Ok(Value::Signed(i64::MIN)),
+    );
+    assert_eq!(
+        program.evaluate(4, &[Value::Unsigned(11), Value::Signed(i64::MIN)]),
+        Ok(Value::Unsigned(11)),
+    );
+    assert_eq!(
+        program.evaluate(5, &[Value::Unsigned(u64::MAX - 1), Value::Unsigned(u64::MAX)]),
+        Ok(Value::Signed(-1)),
+    );
+}
+
+#[test]
 fn unicode_collation_expands_weights_and_applies_sql_space_padding() {
     let collation = TextCollation::Utf8mb4UnicodeCi;
     for (left, right, expected) in [
@@ -31,9 +75,9 @@ fn unicode_collation_expands_weights_and_applies_sql_space_padding() {
         ("😀", "🚀", Ordering::Equal),
         ("", "\0", Ordering::Equal),
     ] {
-        assert_eq!(collation.compare(left.as_bytes(), right.as_bytes()), expected);
+        assert_eq!(crate::collation::compare(collation, left.as_bytes(), right.as_bytes()), expected);
     }
-    assert_eq!(collation.compare_no_pad(b"a ", b"a"), Ordering::Greater);
+    assert_eq!(crate::collation::compare_no_pad(collation, b"a ", b"a"), Ordering::Greater);
 }
 
 #[test]
@@ -100,6 +144,12 @@ fn logical_nodes_preserve_nulls_and_short_circuit() {
             otherwise: Some(3),
             text_type: None,
         },
+        Node::Case {
+            selector: Some(CaseSelector { input: 0, collation: None }),
+            arms: vec![(3, 1)],
+            otherwise: Some(2),
+            text_type: None,
+        },
     ])
     .unwrap();
 
@@ -112,6 +162,7 @@ fn logical_nodes_preserve_nulls_and_short_circuit() {
         (9, Ok(Value::Null)),
         (10, Ok(Value::Signed(1))),
         (11, Ok(Value::Signed(0))),
+        (12, Ok(Value::Signed(1))),
     ] {
         assert_eq!(program.evaluate(root, &[]), expected, "root {root}");
     }
@@ -219,7 +270,7 @@ fn resolved_comparisons_keep_integer_precision_and_binary_bytes() {
 }
 
 #[test]
-fn malformed_programs_are_rejected_at_preparation() {
+fn preparation_rejects_malformed_programs_and_limits_work() {
     assert!(matches!(
         Program::prepare(vec![Node::Not(0)]),
         Err(Error::InvalidProgram)
@@ -229,15 +280,73 @@ fn malformed_programs_are_rejected_at_preparation() {
     nodes.extend((0..MAX_DEPTH).map(Node::Not));
     assert!(matches!(
         Program::prepare(nodes),
-        Err(Error::InvalidProgram)
+        Err(Error::ProgramLimit)
     ));
 
     let mut shared = vec![signed(1)];
     shared.extend((0..16).map(|node| Node::Binary(BinaryOp::AddSigned, node, node)));
     assert!(matches!(
         Program::prepare(shared),
-        Err(Error::InvalidProgram)
+        Err(Error::ProgramLimit)
     ));
+}
+
+#[test]
+fn decimal_arithmetic_preserves_the_carry_and_full_width_integer_operand() {
+    let left = Decimal::from_sql_text(b"0.2345").unwrap();
+    assert_eq!(left.exact_type(), DecimalType::new(4, 4).unwrap());
+    let right = Decimal::from_integer(i128::from(u64::MAX));
+    let result_type = left.exact_type().exact_add_sub_type(right.exact_type()).unwrap();
+    assert_eq!(result_type, DecimalType::new(25, 4).unwrap());
+    assert!(
+        DecimalType::new(65, 0).unwrap().exact_add_sub_type(left.exact_type()).is_err()
+    );
+    let program = Program::prepare(vec![
+        Node::Input(0),
+        Node::Input(1),
+        Node::Binary(BinaryOp::Decimal(DecimalOp::Add, result_type), 0, 1),
+    ])
+    .unwrap();
+    assert_eq!(
+        program.evaluate(2, &[Value::Decimal(Arc::new(left)), Value::Unsigned(u64::MAX)]),
+        Ok(Value::Decimal(Arc::new(
+            Decimal::from_sql_text(b"18446744073709551615.2345").unwrap(),
+        ))),
+    );
+}
+
+#[test]
+fn nested_division_uses_sql_scale_and_retains_the_full_operand_value() {
+    let operand = sql_decimal::DecimalArithmeticType::from(DecimalType::new(8, 2).unwrap());
+    let inner = operand.divide(operand, 4).unwrap();
+    let outer = inner.divide(operand, 4).unwrap();
+    assert_eq!(inner.sql_scale(), 6);
+    assert_eq!(outer.sql_scale(), 10);
+    assert_eq!(outer.calculation_type().scale(), 18);
+
+    let inherited = inner.multiply(DecimalType::new(1, 0).unwrap().into()).unwrap();
+    assert_eq!(inherited.divide(operand, 4).unwrap().calculation_type().scale(), 18);
+    assert_eq!(operand.divide(inner, 4).unwrap().calculation_type().precision(), 42);
+}
+
+#[test]
+fn sql_division_truncates_at_the_calculation_scale_before_assignment() {
+    let left = DecimalType::new(8, 2).unwrap();
+    let left = sql_decimal::DecimalArithmeticType::from(left);
+    let ty = left.divide(left, 4).unwrap().calculation_type();
+    assert_eq!(ty.scale(), 18);
+    let destination = DecimalType::new(12, 4).unwrap();
+    let program = Program::prepare(vec![
+        Node::Input(0),
+        Node::Input(1),
+        Node::Binary(BinaryOp::Decimal(DecimalOp::DivTruncate(DivisionByZero::Null), ty), 0, 1),
+        Node::assignment(2, SqlType::Decimal(destination), OverflowPolicy::Error),
+    ]).unwrap();
+    let value = |text: &[u8]| Value::Decimal(Arc::new(Decimal::from_sql_text(text).unwrap()));
+    let input = [value(b"-1.00"), value(b"6.00")];
+    assert_eq!(program.evaluate(2, &input), Ok(value(b"-0.166666666666666666")));
+    assert_eq!(program.evaluate(3, &input), Ok(value(b"-0.1667")));
+    assert_eq!(program.evaluate(2, &[value(b"1.00"), Value::Signed(0)]), Ok(Value::Null));
 }
 
 #[test]
@@ -389,12 +498,12 @@ fn utf8_binary_collation_orders_utf8_bytes_and_compares_missing_bytes_as_spaces(
     use crate::TextCollation::Utf8mb4Bin;
     use std::cmp::Ordering::{Equal, Greater, Less};
 
-    assert_eq!(Utf8mb4Bin.compare(b"abc ", b"abc"), Equal);
-    assert_eq!(Utf8mb4Bin.compare(b"abc\0", b"abc"), Less);
-    assert_eq!(Utf8mb4Bin.compare(b"abc", b"abc \0"), Greater);
-    assert_eq!(Utf8mb4Bin.compare(b"A", b"a"), Less);
-    assert_eq!(Utf8mb4Bin.compare("é".as_bytes(), "海".as_bytes()), Less);
-    assert_eq!(Utf8mb4Bin.compare("海x".as_bytes(), "海".as_bytes()), Greater);
+    assert_eq!(crate::collation::compare(Utf8mb4Bin, b"abc ", b"abc"), Equal);
+    assert_eq!(crate::collation::compare(Utf8mb4Bin, b"abc\0", b"abc"), Less);
+    assert_eq!(crate::collation::compare(Utf8mb4Bin, b"abc", b"abc \0"), Greater);
+    assert_eq!(crate::collation::compare(Utf8mb4Bin, b"A", b"a"), Less);
+    assert_eq!(crate::collation::compare(Utf8mb4Bin, "é".as_bytes(), "海".as_bytes()), Less);
+    assert_eq!(crate::collation::compare(Utf8mb4Bin, "海x".as_bytes(), "海".as_bytes()), Greater);
 }
 
 #[test]
@@ -402,12 +511,12 @@ fn utf8_general_collation_uses_seekdb_weights_for_case_and_accents() {
     use crate::TextCollation::Utf8mb4GeneralCi;
     use std::cmp::Ordering::{Equal, Greater, Less};
 
-    assert_eq!(Utf8mb4GeneralCi.compare("café ".as_bytes(), b"CAFE"), Equal);
-    assert_eq!(Utf8mb4GeneralCi.compare("Å".as_bytes(), b"a"), Equal);
-    assert_eq!(Utf8mb4GeneralCi.compare("海".as_bytes(), "你".as_bytes()), Greater);
-    assert_eq!(Utf8mb4GeneralCi.compare("😀".as_bytes(), "𠮷".as_bytes()), Equal);
-    assert_eq!(Utf8mb4GeneralCi.compare(b"A\0", b"a"), Less);
-    assert_eq!(Utf8mb4GeneralCi.compare(b"A\xff", b"a\xfe"), Greater);
+    assert_eq!(crate::collation::compare(Utf8mb4GeneralCi, "café ".as_bytes(), b"CAFE"), Equal);
+    assert_eq!(crate::collation::compare(Utf8mb4GeneralCi, "Å".as_bytes(), b"a"), Equal);
+    assert_eq!(crate::collation::compare(Utf8mb4GeneralCi, "海".as_bytes(), "你".as_bytes()), Greater);
+    assert_eq!(crate::collation::compare(Utf8mb4GeneralCi, "😀".as_bytes(), "𠮷".as_bytes()), Equal);
+    assert_eq!(crate::collation::compare(Utf8mb4GeneralCi, b"A\0", b"a"), Less);
+    assert_eq!(crate::collation::compare(Utf8mb4GeneralCi, b"A\xff", b"a\xfe"), Greater);
 }
 
 #[test]
@@ -441,4 +550,27 @@ fn calendar_zero_values_and_nulls_have_separate_ordering() {
     let datetime = CalendarDateTime { date: invalid_day, ..CalendarDateTime::default() };
     let later = CalendarDateTime { microsecond: 1, ..datetime };
     assert_eq!(Temporal::CalendarDateTime(datetime).compare(Temporal::CalendarDateTime(later)), Some(Ordering::Less));
+}
+
+#[test]
+fn varchar_assignment_measures_characters_and_retains_target_collation() {
+    let target = VarcharType {
+        max_chars: 2,
+        text: TextType::utf8mb4(TextCollation::Utf8mb4Bin, CollationCoercibility::Implicit),
+    };
+    let program = Program::prepare(vec![
+        Node::Input(0),
+        Node::assignment(0, SqlType::Varchar(target), OverflowPolicy::Error),
+        Node::assignment(0, SqlType::Varchar(target), OverflowPolicy::Clamp),
+    ]).unwrap();
+    let input = |text: &str| Value::Text(
+        Arc::from(text.as_bytes()),
+        TextType::utf8mb4(TextCollation::Utf8mb4UnicodeCi, CollationCoercibility::Coercible),
+    );
+    let narrowed = Value::Text(Arc::from("中😀".as_bytes()), target.text);
+    assert_eq!(program.evaluate(1, &[input("中😀")]), Ok(narrowed.clone()));
+    assert_eq!(program.evaluate(1, &[input("中😀  ")]), Ok(narrowed.clone()));
+    assert_eq!(program.evaluate(1, &[input("中😀é")]), Err(Error::ValueTooLong));
+    assert_eq!(program.evaluate(2, &[input("中😀é")]), Ok(narrowed));
+    assert_eq!(program.evaluate(1, &[Value::Null]), Ok(Value::Null));
 }

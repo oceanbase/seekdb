@@ -22,3 +22,21 @@ NULL
 SELECT HEX(unicode_enum('strasse')) AS expanded_label, HEX(unicode_enum('é')) AS accent_label;
 expanded_label	accent_label
 53747261C39F65	65
+SELECT unicode_choice('STRASSE','w') AS matched, unicode_choice(NULL,'é') AS other_value,
+unicode_choice(NULL,NULL) AS default_value;
+matched	other_value	default_value
+matched	é	中😀
+CALL unicode_width('中😀',@width);
+SELECT @width, LENGTH(@width), CHAR_LENGTH(@width);
+@width	LENGTH(@width)	CHAR_LENGTH(@width)
+中😀	7	2
+CALL unicode_width('中😀  ',@width);
+SHOW WARNINGS;
+Level	Code	Message
+SELECT @width;
+@width
+中😀
+CALL unicode_width('中😀a',@width);
+SELECT @width;
+@width
+NO

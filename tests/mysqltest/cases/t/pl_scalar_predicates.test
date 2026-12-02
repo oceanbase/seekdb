@@ -29,6 +29,25 @@ CREATE FUNCTION xor_order(a BIGINT, b BIGINT) RETURNS BIGINT DETERMINISTIC
 BEGIN
  RETURN a XOR (b + 1);
 END//
+CREATE PROCEDURE native_logic(IN a BIGINT, IN unknown_input INT, OUT result INT)
+BEGIN
+  SET result=0;
+  IF FALSE AND a+1>0 THEN SET result=99; END IF;
+  IF TRUE OR a+1>0 THEN SET result=1; END IF;
+  IF (unknown_input XOR 1) IS UNKNOWN AND NOT (unknown_input IS FALSE) THEN
+    SET result=result+1;
+  END IF;
+END//
+CREATE PROCEDURE native_membership(IN a INT, IN value_to_test DECIMAL(8,2), OUT result INT)
+BEGIN
+  DECLARE matches INT DEFAULT a NOT IN (1,2,NULL);
+  SET result=0;
+  WHILE a BETWEEN result AND 3 AND result<4 DO
+    SET result=result+1;
+  END WHILE;
+  SET result=result*10+(matches IS NULL);
+  IF value_to_test NOT BETWEEN -1.00 AND 1.00 THEN SET result=result+2; END IF;
+END//
 DELIMITER ;//
 --enable_query_log
 SELECT numeric_between(1,1,4) AS inclusive, numeric_between(7,NULL,4) AS false_result,
@@ -46,7 +65,19 @@ SELECT xor_order(NULL,9223372036854775807) AS short_circuit, xor_order(1,1) AS e
  xor_order(0,1) AS odd_parity;
 --error 1690
 SELECT xor_order(1,9223372036854775807);
+CALL native_logic(9223372036854775807,NULL,@logic_result);
+SELECT @logic_result;
+CALL native_logic(9223372036854775807,0,@logic_result);
+SELECT @logic_result;
+CALL native_membership(1,0.00,@logic_result);
+SELECT @logic_result;
+CALL native_membership(3,-1.01,@logic_result);
+SELECT @logic_result;
+CALL native_membership(NULL,NULL,@logic_result);
+SELECT @logic_result;
 --disable_query_log
+DROP PROCEDURE native_membership;
+DROP PROCEDURE native_logic;
 DROP FUNCTION numeric_between;
 DROP FUNCTION text_not_between;
 DROP FUNCTION bound_order;

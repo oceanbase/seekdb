@@ -8,7 +8,12 @@ BEGIN
 END//
 CREATE FUNCTION signed_rem(numerator BIGINT, denominator BIGINT) RETURNS BIGINT
 BEGIN
-  RETURN numerator MOD denominator;
+  RETURN MOD(numerator, denominator);
+END//
+CREATE PROCEDURE mixed_div_rem(IN numerator BIGINT, IN denominator BIGINT UNSIGNED,
+  OUT quotient BIGINT UNSIGNED, OUT remainder BIGINT)
+BEGIN
+  SET quotient=numerator DIV denominator, remainder=numerator % denominator;
 END//
 DELIMITER ;//
 --enable_query_log
@@ -22,7 +27,14 @@ SELECT @q, @r;
 SELECT signed_rem(-9223372036854775808, -1) AS valid_remainder;
 --error 1690
 CALL signed_div_rem(-9223372036854775808, -1, @q, @r);
+CALL mixed_div_rem(-1,4,@q,@r);
+SELECT @q,@r;
+--error 1690
+CALL mixed_div_rem(-11,4,@q,@r);
+CALL mixed_div_rem(11,0,@q,@r);
+SELECT @q,@r;
 --disable_query_log
+DROP PROCEDURE mixed_div_rem;
 DROP PROCEDURE signed_div_rem;
 DROP FUNCTION signed_rem;
 SET sql_mode = @original_mode;

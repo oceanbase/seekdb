@@ -96,12 +96,87 @@ impl DecimalType {
         Self::declare(precision.into(), scale.into()).map_err(|_| DecimalError::InvalidType)
     }
 
+    /// Result of addition or subtraction when the full result fits a DECIMAL.
+    pub fn exact_add_sub_type(self, rhs: Self) -> Result<Self, DecimalError> {
+        let scale = self.scale.max(rhs.scale);
+        let integral = (self.precision - self.scale).max(rhs.precision - rhs.scale);
+        Self::new(integral + 1 + scale, scale)
+    }
+
+    /// Result of multiplication when no rounding or precision reduction is needed.
+    pub fn exact_product_type(self, rhs: Self) -> Result<Self, DecimalError> {
+        Self::new(self.precision + rhs.precision, self.scale + rhs.scale)
+    }
+
     pub fn precision(self) -> u8 {
         self.precision
     }
 
     pub fn scale(self) -> u8 {
         self.scale
+    }
+}
+
+/// A DECIMAL expression carries the SQL scale used for subsequent type
+/// deduction and the full calculation type used for evaluation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DecimalArithmeticType {
+    calculation: DecimalType,
+    sql_scale: u8,
+}
+
+impl From<DecimalType> for DecimalArithmeticType {
+    fn from(ty: DecimalType) -> Self {
+        Self { calculation: ty, sql_scale: ty.scale }
+    }
+}
+
+impl DecimalArithmeticType {
+    pub fn calculation_type(self) -> DecimalType {
+        self.calculation
+    }
+
+    pub fn sql_scale(self) -> u8 {
+        self.sql_scale
+    }
+
+    pub fn choice(self, rhs: Self) -> Result<Self, DecimalError> {
+        let left = self.calculation;
+        let right = rhs.calculation;
+        let scale = left.scale.max(right.scale);
+        let integral = (left.precision - left.scale).max(right.precision - right.scale);
+        Ok(Self {
+            calculation: DecimalType::new(integral + scale, scale)?,
+            sql_scale: self.sql_scale.max(rhs.sql_scale),
+        })
+    }
+
+    pub fn add_sub(self, rhs: Self) -> Result<Self, DecimalError> {
+        Ok(Self {
+            calculation: self.calculation.exact_add_sub_type(rhs.calculation)?,
+            sql_scale: self.sql_scale.max(rhs.sql_scale),
+        })
+    }
+
+    pub fn multiply(self, rhs: Self) -> Result<Self, DecimalError> {
+        Ok(Self {
+            calculation: self.calculation.exact_product_type(rhs.calculation)?,
+            sql_scale: self.sql_scale + rhs.sql_scale,
+        })
+    }
+
+    pub fn divide(self, rhs: Self, increment: u8) -> Result<Self, DecimalError> {
+        if increment > MAX_SCALE {
+            return Err(DecimalError::InvalidType);
+        }
+        let round_up = |scale: u8| scale.div_ceil(9) * 9;
+        let scale = (round_up(self.sql_scale) + round_up(rhs.sql_scale))
+            .max(round_up(self.sql_scale + rhs.sql_scale + increment));
+        let integral = self.calculation.precision - self.calculation.scale + rhs.calculation.scale;
+        Ok(Self {
+            calculation: DecimalType::new((integral + scale).max(1), scale)?,
+            sql_scale: (self.sql_scale + increment).min(MAX_SCALE),
+        })
     }
 }
 
@@ -193,6 +268,16 @@ impl Decimal {
         Self::quantize(coefficient, scale as u8, ty)
     }
 
+    pub fn from_integer(value: i128) -> Self {
+        Self { coefficient: BigInt::from(value), scale: 0, display: DecimalDisplay::Inferred }
+    }
+
+    /// Smallest DECIMAL type that holds this value at its current scale.
+    pub fn exact_type(&self) -> DecimalType {
+        let digits = self.coefficient.magnitude().to_str_radix(10).len() as u8;
+        DecimalType { precision: digits.max(self.scale), scale: self.scale }
+    }
+
     pub fn coefficient(&self) -> &BigInt {
         &self.coefficient
     }
@@ -279,19 +364,32 @@ impl Decimal {
     }
 
     pub fn div(&self, rhs: &Self, ty: DecimalType) -> Result<Self, DecimalError> {
+        self.divide_with(rhs, ty, round_quotient)
+    }
+
+    pub fn div_truncate(&self, rhs: &Self, ty: DecimalType) -> Result<Self, DecimalError> {
+        self.divide_with(rhs, ty, |numerator, denominator| numerator / denominator)
+    }
+
+    fn divide_with(
+        &self,
+        rhs: &Self,
+        ty: DecimalType,
+        quotient: impl FnOnce(BigInt, &BigInt) -> BigInt,
+    ) -> Result<Self, DecimalError> {
         if rhs.is_zero() {
             return Err(DecimalError::DivisionByZero);
         }
         let numerator_scale = ty.scale + rhs.scale;
-        let quotient = if numerator_scale >= self.scale {
-            round_quotient(self.coefficient_at(numerator_scale), &rhs.coefficient)
+        let coefficient = if numerator_scale >= self.scale {
+            quotient(self.coefficient_at(numerator_scale), &rhs.coefficient)
         } else {
-            round_quotient(
+            quotient(
                 self.coefficient.clone(),
                 &rhs.coefficient_at(self.scale - ty.scale),
             )
         };
-        Self::from_coefficient(quotient, ty)
+        Self::from_coefficient(coefficient, ty)
     }
 
     fn coefficient_at(&self, scale: u8) -> BigInt {

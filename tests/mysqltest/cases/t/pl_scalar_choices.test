@@ -19,6 +19,10 @@ CREATE FUNCTION choice_text(input VARCHAR(16)) RETURNS BIGINT DETERMINISTIC
 BEGIN
  RETURN CASE input WHEN 'abc' THEN 1 WHEN 'z' THEN 2 END;
 END//
+CREATE FUNCTION choice_null_selector(a BIGINT, b BIGINT) RETURNS BIGINT DETERMINISTIC
+BEGIN
+ RETURN CASE a WHEN b + 1 THEN 1 ELSE 3 END;
+END//
 DELIMITER ;//
 --enable_query_log
 SELECT choice_eval(NULL,4) AS null_input, choice_eval(2,8) AS positive,
@@ -29,7 +33,11 @@ SELECT choice_lazy(6,9223372036854775807) AS kept, choice_lazy(0,922337203685477
 --error 1690
 SELECT choice_lazy(1,9223372036854775807);
 SELECT choice_text('AbC') AS case_insensitive, choice_text('missing') AS missing, choice_text(NULL) AS null_selector;
+SELECT choice_null_selector(NULL,9223372036854775807) AS skipped_when;
+--error 1690
+SELECT choice_null_selector(1,9223372036854775807);
 --disable_query_log
+DROP FUNCTION choice_null_selector;
 DROP FUNCTION choice_eval;
 DROP FUNCTION choice_simple;
 DROP FUNCTION choice_lazy;

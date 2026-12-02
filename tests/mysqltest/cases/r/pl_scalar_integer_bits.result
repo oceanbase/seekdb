@@ -26,3 +26,16 @@ short_circuit
 NULL
 SELECT bitand_order(1,9223372036854775807);
 ERROR 22003: BIGINT value is out of range in ''(9223372036854775807 + 1)''
+CALL typed_bits(15,5,@result);
+SELECT @result;
+@result
+5
+CALL typed_bits(NULL,5,@result);
+SELECT @result;
+@result
+NULL
+CALL typed_bits(255,255,@result);
+ERROR 22003: Out of range value for column
+SHOW WARNINGS;
+Level	Code	Message
+Error	1264	Out of range value for column

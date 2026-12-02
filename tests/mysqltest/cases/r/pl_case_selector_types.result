@@ -10,3 +10,19 @@ CALL case_selector_types(NULL,NULL,@label,@amount,@null);
 SELECT @label,@amount,@null;
 @label	@amount	@null
 0	0	1
+CALL native_numeric_case(1.2400,@matched);
+SELECT @matched;
+@matched
+1
+CALL native_numeric_case(NULL,@matched);
+SELECT @matched;
+@matched
+3
+CALL native_case_handler(0,@matched);
+SELECT @matched;
+@matched
+8
+CALL native_case_handler(1,@matched);
+SELECT @matched;
+@matched
+12
