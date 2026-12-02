@@ -1438,9 +1438,9 @@ fn binds_decimal_and_utf8_literals_in_constant_union_rows() {
         panic!("expected VALUES rows");
     };
     assert!(matches!(&rows[0], Expression::Literal(value)
-        if value.bytes == b"0.08" && value.ty.precision == 2 && value.ty.scale == 2));
+        if value.bytes.as_ref() == b"0.08" && value.ty.precision == 2 && value.ty.scale == 2));
     assert!(matches!(&rows[1], Expression::Literal(value)
-        if value.bytes == "ø".as_bytes() && value.ty.length == 1 && value.ty.collation == 45));
+        if value.bytes.as_ref() == "ø".as_bytes() && value.ty.length == 1 && value.ty.collation == 45));
     assert!(matches!(&rows[2], Expression::Literal(value) if value.ty.precision == 4));
 }
 

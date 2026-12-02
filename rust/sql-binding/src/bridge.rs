@@ -1848,7 +1848,7 @@ impl EncodedExpressions {
                 literal_collation = literal.ty.collation;
                 let offset = self.literal_bytes.len();
                 let length = literal.bytes.len() as u64;
-                self.literal_bytes.extend(literal.bytes);
+                self.literal_bytes.extend_from_slice(&literal.bytes);
                 (kind, offset, length, 0, 0)
             }
             Expression::Parameter(BoundParameter::Prepare { index }) => {

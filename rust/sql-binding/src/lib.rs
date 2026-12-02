@@ -259,7 +259,7 @@ pub enum Expression {
 
 #[derive(Clone, PartialEq)]
 pub struct BoundLiteral {
-    pub bytes: Vec<u8>,
+    pub bytes: Box<[u8]>,
     pub ty: ColumnType,
     pub form: LiteralForm,
 }

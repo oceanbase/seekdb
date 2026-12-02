@@ -147,7 +147,7 @@ impl<'sql> OperandInput<'sql> {
                         length_in_characters: false,
                         collation: BINARY_COLLATION,
                     },
-                    bytes,
+                    bytes: bytes.into_boxed_slice(),
                 }))));
             }
             return numeric_literal(
@@ -703,7 +703,7 @@ fn text_literal(text: Cow<'_, [u8]>, collation: u16, utf8: bool, form: LiteralFo
         return None;
     };
     Some(Expression::Literal(Box::new(crate::BoundLiteral {
-        bytes: text.into_owned(),
+        bytes: text.into_owned().into_boxed_slice(),
         form,
         ty: ColumnType {
             scalar: ScalarType::Varchar,
@@ -736,7 +736,7 @@ fn decimal_literal(text: &[u8], context: QueryContext<'_>) -> Option<Expression>
         return None;
     }
     Some(Expression::Literal(Box::new(crate::BoundLiteral {
-        bytes: text.to_vec(),
+        bytes: text.into(),
         form: LiteralForm::Decimal,
         ty: ColumnType {
             scalar: if context.decimal_literals {
