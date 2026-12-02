@@ -1,5 +1,7 @@
 # OceanBase seekdb Development Guide
 
+[Official seekdb website](https://www.seekdb.ai/)
+
 ## About this guide
 
 * **The target audience** of this guide is OceanBase seekdb contributors, both new and experienced.
