@@ -1638,6 +1638,8 @@ int BoundExpressions::lower_window(const binding::WindowBinding &window, ObRawEx
     case binding::WindowFunction::CumeDist: type = T_WIN_FUN_CUME_DIST; break;
     case binding::WindowFunction::Ntile: type = T_WIN_FUN_NTILE; break;
     case binding::WindowFunction::NthValue: type = T_WIN_FUN_NTH_VALUE; break;
+    case binding::WindowFunction::Lead: type = T_WIN_FUN_LEAD; break;
+    case binding::WindowFunction::Lag: type = T_WIN_FUN_LAG; break;
   }
   CK(stmt.is_select_stmt(), type != T_INVALID);
   ObWinFunRawExpr *result = nullptr;

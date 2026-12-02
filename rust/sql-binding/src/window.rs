@@ -34,14 +34,17 @@ pub enum WindowFunction {
     FirstValue,
     LastValue,
     NthValue,
+    Lead,
+    Lag,
 }
 
 impl WindowFunction {
-    fn argument_count(self) -> usize {
+    fn accepts_arguments(self, count: usize) -> bool {
         match self {
-            Self::Ntile | Self::FirstValue | Self::LastValue => 1,
-            Self::NthValue => 2,
-            _ => 0,
+            Self::Ntile | Self::FirstValue | Self::LastValue => count == 1,
+            Self::NthValue => count == 2,
+            Self::Lead | Self::Lag => (1..=3).contains(&count),
+            _ => count == 0,
         }
     }
 
@@ -112,6 +115,9 @@ impl Window {
                 ty.nullable = true;
                 return Some(ty);
             }
+            WindowFunction::Lead | WindowFunction::Lag => {
+                return offset_value_type(&self.arguments).flatten();
+            }
             WindowFunction::RowNumber | WindowFunction::Rank | WindowFunction::DenseRank => {
                 (ScalarType::Unsigned64, 20, 0, 20, false)
             }
@@ -170,12 +176,14 @@ impl<'sql> WindowInput<'sql> {
             NodeKind::FirstValue => WindowFunction::FirstValue,
             NodeKind::LastValue => WindowFunction::LastValue,
             NodeKind::NthValue => WindowFunction::NthValue,
+            NodeKind::Lead => WindowFunction::Lead,
+            NodeKind::Lag => WindowFunction::Lag,
             _ => return None,
         };
         let argument_count = arguments.len();
         let mut inputs = Vec::new();
         let mut nonconstant_position = false;
-        if argument_count == function.argument_count() && quantifier == AggregateQuantifier::Default
+        if function.accepts_arguments(argument_count) && quantifier == AggregateQuantifier::Default
         {
             for (index, argument) in arguments.iter().enumerate() {
                 let argument = OperandInput::read_nested(argument, context, false, depth + 1)?;
@@ -223,7 +231,7 @@ impl<'sql> WindowInput<'sql> {
         {
             return Err(BindError::Window(WindowError::InvalidPlacement));
         }
-        if self.argument_count != self.function.argument_count() {
+        if !self.function.accepts_arguments(self.argument_count) {
             return Err(BindError::Window(WindowError::ArgumentCount(
                 self.name.to_vec(),
             )));
@@ -277,6 +285,12 @@ impl<'sql> WindowInput<'sql> {
                 precision: 1,
             });
         }
+        if matches!(self.function, WindowFunction::Lead | WindowFunction::Lag)
+            && arguments.len() == 3
+            && offset_value_type(&arguments).is_none()
+        {
+            return Ok(None);
+        }
         Ok(Some(Expression::Window(Box::new(Window {
             function: self.function,
             arguments,
@@ -288,6 +302,51 @@ impl<'sql> WindowInput<'sql> {
             ignore_nulls: self.ignore_nulls,
         }))))
     }
+}
+
+fn offset_value_type(arguments: &[Expression]) -> Option<Option<ColumnType>> {
+    let value = arguments.first()?;
+    let value_type = value.scalar_type();
+    let Some(default) = arguments.get(2) else {
+        return Some(value_type.map(|ty| ColumnType {
+            nullable: true,
+            ..ty
+        }));
+    };
+    let input = |value: &Expression| {
+        if crate::set::is_null_output(value) {
+            Some(None)
+        } else {
+            value.scalar_type().map(Some)
+        }
+    };
+    let left = input(value)?;
+    let right = input(default)?;
+    if left.into_iter().chain(right).any(|ty| {
+        !matches!(
+            ty.scalar,
+            ScalarType::Decimal | ScalarType::UnsignedDecimal | ScalarType::CompactDecimal
+        ) && ty.scalar.integer_signedness().is_none()
+    }) {
+        return None;
+    }
+    let result = crate::set::merge_types(left, right)?;
+    let Some(mut ty) = result else {
+        return Some(None);
+    };
+    ty.scalar = match ty.scalar {
+        ScalarType::Signed8 | ScalarType::Signed16 | ScalarType::Signed24 => ScalarType::Signed32,
+        ScalarType::Unsigned8 | ScalarType::Unsigned16 | ScalarType::Unsigned24 => {
+            ScalarType::Unsigned32
+        }
+        scalar => scalar,
+    };
+    // A compact decimal window result can exceed the set merge precision cap.
+    if ty.scalar == ScalarType::CompactDecimal && ty.precision >= 65 && left != right {
+        return None;
+    }
+    ty.nullable = true;
+    Some(Some(ty))
 }
 
 fn is_name_error<E>(error: &BindError<E>) -> bool {

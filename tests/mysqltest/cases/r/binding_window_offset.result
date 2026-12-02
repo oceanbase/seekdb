@@ -1,0 +1,83 @@
+CREATE TABLE binding_offset (id INT PRIMARY KEY, grp INT, val DECIMAL(6,2));
+INSERT INTO binding_offset VALUES (1,1,2.50),(2,1,2.50),(3,1,NULL),(4,2,4.50),(5,2,3.50),(6,NULL,6.50);
+SELECT id,LEAD(val) OVER (PARTITION BY grp ORDER BY id) AS n,
+LAG(val,1) OVER (PARTITION BY grp ORDER BY id) AS p
+FROM binding_offset ORDER BY id;
+id	n	p
+1	2.50	NULL
+2	NULL	2.50
+3	NULL	2.50
+4	3.50	NULL
+5	NULL	4.50
+6	NULL	NULL
+SELECT id,LEAD(val,2) IGNORE NULLS OVER (ORDER BY id) AS n,
+LAG(val) RESPECT NULLS OVER (ORDER BY id) AS p
+FROM binding_offset ORDER BY id;
+id	n	p
+1	4.50	NULL
+2	3.50	2.50
+3	3.50	2.50
+4	6.50	NULL
+5	NULL	4.50
+6	NULL	3.50
+SELECT id,LEAD(val,1,0) OVER w AS n,LAG(val,1,15.50) OVER w AS p
+FROM binding_offset WINDOW w AS (ORDER BY id ROWS 2 PRECEDING) ORDER BY id;
+id	n	p
+1	2.50	15.50
+2	NULL	2.50
+3	4.50	2.50
+4	3.50	NULL
+5	6.50	4.50
+6	0.00	3.50
+SELECT id,n FROM (SELECT id,LAG(id,2,1.50) OVER (ORDER BY id) AS n FROM binding_offset) d ORDER BY id;
+id	n
+1	1.50
+2	1.50
+3	1.00
+4	2.00
+5	3.00
+6	4.00
+CREATE TABLE binding_offset_copy AS
+SELECT id,LEAD(val,1,0) OVER (ORDER BY id) AS n FROM binding_offset;
+SELECT column_name AS name,column_type AS type,is_nullable AS is_nullable FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='binding_offset_copy' ORDER BY ordinal_position;
+name	type	is_nullable
+id	int(11)	NO
+n	decimal(22,2)	YES
+SELECT * FROM binding_offset_copy ORDER BY id;
+id	n
+1	2.50
+2	NULL
+3	4.50
+4	3.50
+5	6.50
+6	0.00
+DROP TABLE binding_offset_copy;
+SELECT id,LEAD(val,-1) OVER (ORDER BY id) FROM binding_offset ORDER BY id;
+ERROR HY000: argument '-1' is out of range
+SELECT id,LAG(val,NULL) OVER (ORDER BY id) FROM binding_offset ORDER BY id;
+ERROR HY000: argument is out of range
+SELECT id,LEAD() OVER (ORDER BY id) FROM binding_offset;
+ERROR 42000: Incorrect parameter count in the call to native function 'lead'
+SELECT id,LAG(DISTINCT val) OVER (ORDER BY id) FROM binding_offset;
+ERROR 42000: Incorrect parameters in the call to native function 'LAG'
+PREPARE binding_offset_ps FROM 'SELECT id,LEAD(val,?,?) OVER (ORDER BY id) AS n FROM binding_offset ORDER BY id';
+SET @binding_position=2,@binding_default=0;
+EXECUTE binding_offset_ps USING @binding_position,@binding_default;
+id	n
+1	NULL
+2	4.50
+3	3.50
+4	6.50
+5	0.00
+6	0.00
+SET @binding_position=1,@binding_default=NULL;
+EXECUTE binding_offset_ps USING @binding_position,@binding_default;
+id	n
+1	2.50
+2	NULL
+3	4.50
+4	3.50
+5	6.50
+6	NULL
+DEALLOCATE PREPARE binding_offset_ps;
+DROP TABLE binding_offset;

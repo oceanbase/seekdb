@@ -347,6 +347,8 @@ mod ffi {
         CumeDist,
         Ntile,
         NthValue,
+        Lead,
+        Lag,
     }
 
     struct WindowFrame {
@@ -1663,6 +1665,8 @@ impl EncodedExpressions {
             crate::WindowFunction::Ntile => ffi::WindowFunction::Ntile,
             crate::WindowFunction::FirstValue | crate::WindowFunction::LastValue
             | crate::WindowFunction::NthValue => ffi::WindowFunction::NthValue,
+            crate::WindowFunction::Lead => ffi::WindowFunction::Lead,
+            crate::WindowFunction::Lag => ffi::WindowFunction::Lag,
         };
         let argument_count = window.arguments.len() as u8;
         let mut operands = window.arguments;

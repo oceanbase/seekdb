@@ -259,7 +259,10 @@ fn set_input_type(expression: &Expression, pull_up: bool) -> Option<Option<Colum
     })
 }
 
-fn merge_types(left: Option<ColumnType>, right: Option<ColumnType>) -> Option<Option<ColumnType>> {
+pub(crate) fn merge_types(
+    left: Option<ColumnType>,
+    right: Option<ColumnType>,
+) -> Option<Option<ColumnType>> {
     let (mut left, right) = match (left, right) {
         (Some(left), Some(right)) => (left, right),
         (Some(mut ty), None) | (None, Some(mut ty)) => {
