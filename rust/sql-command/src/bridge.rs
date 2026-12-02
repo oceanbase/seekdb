@@ -6766,18 +6766,22 @@ impl<'a> ffi::BoundColumnType<'a> {
     }
 
     fn integer(ty: crate::column_definition::IntegerColumnType) -> Self {
-        use crate::column_definition::IntegerSize;
         use ffi::IntegerColumnSize as Size;
+        use sql_types::{IntegerType, IntegerWidth};
+        let (width, is_unsigned) = match ty.ty {
+            IntegerType::Signed(width) => (width, false),
+            IntegerType::Unsigned(width) => (width, true),
+        };
         Self {
             kind: ffi::ColumnTypeKind::Integer,
-            integer_size: match ty.size {
-                IntegerSize::Tiny => Size::Tiny,
-                IntegerSize::Small => Size::Small,
-                IntegerSize::Medium => Size::Medium,
-                IntegerSize::Regular => Size::Regular,
-                IntegerSize::Big => Size::Big,
+            integer_size: match width {
+                IntegerWidth::Bits8 => Size::Tiny,
+                IntegerWidth::Bits16 => Size::Small,
+                IntegerWidth::Bits24 => Size::Medium,
+                IntegerWidth::Bits32 => Size::Regular,
+                IntegerWidth::Bits64 => Size::Big,
             },
-            is_unsigned: ty.unsigned,
+            is_unsigned,
             precision: ty.display_width,
             zerofill: ty.zerofill,
             ..Self::other()

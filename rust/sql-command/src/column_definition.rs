@@ -13,7 +13,11 @@
 // limitations under the License.
 
 use sql_decimal::{DecimalType, DeclarationError};
-use sql_parser::{Node, NodeKind, TypeName, TypeSyntax};
+use sql_parser::{
+    bind_integer_declaration, type_parameter_integer_part, IntegerDeclarationError, Node, NodeKind,
+    TypeName, TypeSyntax,
+};
+use sql_types::{IntegerType, IntegerWidth};
 
 #[derive(Clone, Copy)]
 pub enum DecimalStorage {
@@ -28,18 +32,8 @@ pub struct DecimalColumnType {
     pub zerofill: bool,
 }
 
-#[derive(Clone, Copy)]
-pub enum IntegerSize {
-    Tiny,
-    Small,
-    Medium,
-    Regular,
-    Big,
-}
-
 pub struct IntegerColumnType {
-    pub size: IntegerSize,
-    pub unsigned: bool,
+    pub ty: IntegerType,
     pub display_width: i16,
     pub zerofill: bool,
 }
@@ -114,7 +108,7 @@ pub enum ColumnType<'a> {
     Character(CharacterColumnType<'a>),
 }
 
-pub const DISPLAY_WIDTH_LIMIT: i16 = 255;
+pub use sql_parser::INTEGER_DISPLAY_WIDTH_LIMIT as DISPLAY_WIDTH_LIMIT;
 pub const FLOATING_SCALE_LIMIT: i16 = 30;
 pub const TEMPORAL_SCALE_LIMIT: i16 = 6;
 pub const BIT_WIDTH_LIMIT: i16 = 64;
@@ -139,58 +133,34 @@ fn parse_digits(digits: &[u8]) -> u64 {
     })
 }
 
-fn integer_part(parameter: &Node) -> Result<Option<u64>, ColumnTypeError<'_>> {
-    if parameter.kind() != NodeKind::Number {
-        return Ok(None);
+impl<'a> From<IntegerDeclarationError<'a>> for ColumnTypeError<'a> {
+    fn from(error: IntegerDeclarationError<'a>) -> Self {
+        match error {
+            IntegerDeclarationError::InvalidParameter(text) => Self::InvalidParameter(text),
+            IntegerDeclarationError::DisplayWidthTooLarge => Self::DisplayWidthTooLarge,
+        }
     }
-    let text = parameter.as_text();
-    let Some(point) = text.iter().position(|&byte| byte == b'.') else {
-        return Err(ColumnTypeError::InvalidParameter(text));
-    };
-    Ok(Some(parse_digits(&text[..point])))
 }
 
 impl IntegerColumnType {
     fn from_syntax<'a>(syntax: &TypeSyntax<'a>) -> Result<Option<Self>, ColumnTypeError<'a>> {
-        use IntegerSize::*;
-        let size = match syntax.name {
-            TypeName::TinyInteger | TypeName::Boolean => Tiny,
-            TypeName::SmallInteger => Small,
-            TypeName::MediumInteger => Medium,
-            TypeName::Integer => Regular,
-            TypeName::BigInteger | TypeName::Signed | TypeName::Unsigned => Big,
-            _ => return Ok(None),
+        use IntegerType::*;
+        use IntegerWidth::*;
+        let Some(declaration) = bind_integer_declaration(syntax)? else {
+            return Ok(None);
         };
-        let unsigned = syntax.is_unsigned || syntax.zerofill || syntax.name == TypeName::Unsigned;
-        let mut length = syntax.length;
-        for (index, parameter) in syntax.parameters.iter().enumerate() {
-            if let Some(value) = integer_part(parameter)? {
-                if index == 0 {
-                    length = value;
-                }
-            }
-        }
-        // The legacy accuracy stores integer display width as a signed 16-bit value.
-        let declared_width = if syntax.name == TypeName::Boolean { 1 } else { length as i16 };
-        let display_width = if declared_width > 0 {
-            declared_width
-        } else {
-            match (size, unsigned) {
-                (Tiny, false) => 4,
-                (Tiny, true) => 3,
-                (Small, false) => 6,
-                (Small, true) => 5,
-                (Medium, false) => 9,
-                (Medium, true) => 8,
-                (Regular, false) => 11,
-                (Regular, true) => 10,
-                (Big, _) => 20,
-            }
-        };
-        if display_width > DISPLAY_WIDTH_LIMIT {
-            return Err(ColumnTypeError::DisplayWidthTooLarge);
-        }
-        Ok(Some(Self { size, unsigned, display_width, zerofill: syntax.zerofill }))
+        let display_width = declaration.declared_display_width.unwrap_or(match declaration.ty {
+            Signed(Bits8) => 4,
+            Unsigned(Bits8) => 3,
+            Signed(Bits16) => 6,
+            Unsigned(Bits16) => 5,
+            Signed(Bits24) => 9,
+            Unsigned(Bits24) => 8,
+            Signed(Bits32) => 11,
+            Unsigned(Bits32) => 10,
+            Signed(Bits64) | Unsigned(Bits64) => 20,
+        });
+        Ok(Some(Self { ty: declaration.ty, display_width, zerofill: syntax.zerofill }))
     }
 }
 
@@ -235,7 +205,7 @@ fn numeric_parameters<'a>(
     let mut precision = if syntax.has_precision { syntax.precision } else { default_precision };
     let mut scale = syntax.scale;
     for (parameter, value) in syntax.parameters.iter().zip([&mut precision, &mut scale]) {
-        if let Some(integer) = integer_part(parameter)? {
+        if let Some(integer) = type_parameter_integer_part(parameter)? {
             *value = integer;
         }
     }
@@ -249,7 +219,7 @@ fn temporal_type<'a>(
     use TemporalStorage::*;
     let mut scale = syntax.scale;
     if let Some(parameter) = syntax.parameters.first() {
-        if let Some(value) = integer_part(parameter)? {
+        if let Some(value) = type_parameter_integer_part(parameter)? {
             scale = value;
         }
     }
@@ -272,7 +242,7 @@ fn temporal_type<'a>(
 
 fn bit_width<'a>(syntax: &TypeSyntax<'a>) -> Result<i16, ColumnTypeError<'a>> {
     let width = match syntax.parameters.first() {
-        Some(parameter) => integer_part(parameter)?.unwrap_or(syntax.length),
+        Some(parameter) => type_parameter_integer_part(parameter)?.unwrap_or(syntax.length),
         None => 1,
     };
     if width > BIT_WIDTH_LIMIT as u64 {

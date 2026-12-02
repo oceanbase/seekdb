@@ -1838,6 +1838,7 @@ dependencies = [
  "cxx",
  "sql-decimal",
  "sql-parser",
+ "sql-types",
 ]
 
 [[package]]
