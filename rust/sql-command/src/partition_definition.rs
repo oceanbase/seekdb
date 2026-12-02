@@ -30,10 +30,82 @@ pub enum SubpartitionLayout {
     Individual,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct SubpartitionPreparation {
+    pub mark_two_levels: bool,
+    pub use_template: Option<bool>,
+    pub bind_individual: bool,
+}
+
+impl SubpartitionLayout {
+    pub(crate) fn preparation(self) -> SubpartitionPreparation {
+        let (mark_two_levels, use_template, bind_individual) = match self {
+            Self::None => (false, None, false),
+            Self::ExplicitTemplate => (false, Some(true), false),
+            Self::InferredTemplate => (true, Some(true), false),
+            Self::Individual => (false, Some(false), true),
+        };
+        SubpartitionPreparation { mark_two_levels, use_template, bind_individual }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SubpartitionFamily {
+    Hash,
+    Range,
+    List,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum SubpartitionElementsPlan {
+    Hash,
+    Range,
+    List,
+    DefaultHash(i64),
+    DefaultRange(i64),
+    DefaultList,
+    Skip,
+    Invalid,
+    UnexpectedValuesIn,
+    RequiresValuesIn,
+}
+
+pub(crate) fn plan_subpartition_elements(
+    family: Option<SubpartitionFamily>,
+    first: Option<SubpartitionFamily>,
+    hash_count: i64,
+    key_width: i64,
+    alter_add: bool,
+) -> SubpartitionElementsPlan {
+    use SubpartitionElementsPlan as Plan;
+    use SubpartitionFamily::{Hash, List, Range};
+
+    if alter_add {
+        match (family, first) {
+            (Some(Range), Some(List)) => return Plan::UnexpectedValuesIn,
+            (Some(List), Some(Range)) => return Plan::RequiresValuesIn,
+            (Some(Range | List), _) => (),
+            _ => return Plan::Skip,
+        }
+    }
+
+    match (family, first) {
+        (Some(Range), None) => Plan::DefaultRange(key_width),
+        (Some(List), None) => Plan::DefaultList,
+        (_, None) if hash_count > 0 => Plan::DefaultHash(hash_count),
+        (_, None) => Plan::Invalid,
+        (None, _) => Plan::Skip,
+        (Some(Hash), Some(Hash)) => Plan::Hash,
+        (Some(Range), Some(Range)) => Plan::Range,
+        (Some(List), Some(List)) => Plan::List,
+        _ => Plan::Invalid,
+    }
+}
+
 pub struct PartitionLevel<'a> {
     pub syntax: PartitionSyntax<'a>,
     pub count: Result<i64, CountError>,
-    pub individual_hash_count: i64,
+    pub individual_hash_count: Option<i64>,
 }
 
 pub struct PartitionDefinition<'a> {
@@ -135,7 +207,8 @@ impl<'a> PartitionLevel<'a> {
         } else {
             Ok(explicit)
         };
-        Self { syntax, count, individual_hash_count: specified.unwrap_or(1) }
+        let individual_hash_count = Some(specified.unwrap_or(1)).filter(|count| *count > 0);
+        Self { syntax, count, individual_hash_count }
     }
 }
 
@@ -159,5 +232,31 @@ impl<'a> PartitionDefinition<'a> {
             subpartition_layout,
             max_count,
         })
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn individual_defaults_use_each_family_and_bound_width() {
+        use SubpartitionElementsPlan as Plan;
+        use SubpartitionFamily::*;
+        assert_eq!(plan_subpartition_elements(Some(Hash), None, 3, 2, false), Plan::DefaultHash(3));
+        assert_eq!(plan_subpartition_elements(Some(Hash), None, 0, 2, false), Plan::Invalid);
+        assert_eq!(plan_subpartition_elements(Some(Range), None, 0, 2, false), Plan::DefaultRange(2));
+        assert_eq!(plan_subpartition_elements(Some(List), None, 0, 2, false), Plan::DefaultList);
+    }
+
+    #[test]
+    fn adding_a_subpartition_preserves_the_direction_of_value_diagnostics() {
+        use SubpartitionElementsPlan as Plan;
+        use SubpartitionFamily::*;
+        assert_eq!(plan_subpartition_elements(Some(Range), Some(List), 0, 0, true), Plan::UnexpectedValuesIn);
+        assert_eq!(plan_subpartition_elements(Some(List), Some(Range), 0, 0, true), Plan::RequiresValuesIn);
+        assert_eq!(plan_subpartition_elements(Some(Range), Some(List), 0, 0, false), Plan::Invalid);
+        assert_eq!(plan_subpartition_elements(Some(Hash), Some(Hash), 0, 0, true), Plan::Skip);
     }
 }

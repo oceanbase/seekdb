@@ -2023,16 +2023,8 @@ int ObAlterTableResolver::resolve_add_subpartition(
       ret = OB_ERR_UNEXPECTED;
     } else if (OB_FAIL(resolve_stored_partition_function(orig_table_schema, true,
         alter_stmt->get_subpart_fun_exprs(), dummy_part_keys))) {
-    } else if (subpart_option.is_range_part()
-               && elements[0].kind == command::PartitionElementKind::List) {
-      ret = OB_ERR_SUBPARTITION_NOT_EXPECT_VALUES_IN;
-    } else if (subpart_option.is_list_part()
-               && elements[0].kind == command::PartitionElementKind::Range) {
-      ret = OB_ERR_SUBPARTITION_EXPECT_VALUES_IN;
-    } else if (subpart_option.is_range_part() || subpart_option.is_list_part()) {
-      if (OB_FAIL(resolve_subpartition_elements(alter_stmt, elements,
-                                               alter_table_schema, cur_partition))) {
-      }
+    } else if (OB_FAIL(resolve_subpartition_elements(alter_stmt, elements,
+        alter_table_schema, cur_partition, true))) {
     }
     if (OB_SUCC(ret)) {
       alter_table_schema.set_part_level(orig_table_schema.get_part_level());

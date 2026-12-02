@@ -2020,11 +2020,34 @@ mod ffi {
         Zero,
         Limit,
     }
-    enum PartitionTemplate {
-        None,
-        Explicit,
-        Inferred,
-        Individual,
+    struct SubpartitionPreparation {
+        mark_two_levels: bool,
+        set_template: bool,
+        use_template: bool,
+        bind_individual: bool,
+    }
+    enum SubpartitionFamily {
+        Hash,
+        Range,
+        List,
+        Unknown,
+    }
+    enum SubpartitionElementsAction {
+        Hash,
+        Range,
+        List,
+        DefaultHash,
+        DefaultRange,
+        DefaultList,
+        Skip,
+        Invalid,
+        UnexpectedValuesIn,
+        RequiresValuesIn,
+    }
+    struct SubpartitionElementsPlan {
+        action: SubpartitionElementsAction,
+        count: i64,
+        value_width: i64,
     }
     enum PartitionElementKind {
         Hash,
@@ -2229,12 +2252,13 @@ mod ffi {
         span_end: usize,
         count_status: PartitionCountStatus,
         count: i64,
+        has_individual_hash_count: bool,
         individual_hash_count: i64,
         implicit_key: bool,
     }
     struct BoundPartition<'a> {
         levels: Vec<BoundPartitionLevel<'a>>,
-        subpartition_mode: PartitionTemplate,
+        subpartition: SubpartitionPreparation,
         max_count: i64,
     }
 
@@ -4397,6 +4421,8 @@ mod ffi {
             reader: &PartitionKeyCoverageReader, partitioned: bool, has_primary_key: bool,
             partition_keys: usize, subpartition_keys: usize,
         ) -> PartitionCoverageResult;
+        fn plan_subpartition_elements(family: SubpartitionFamily, elements: &[BoundPartitionElement<'_>],
+            hash_count: i64, key_width: i64, alter_add: bool) -> SubpartitionElementsPlan;
         fn preflight_partition_names(elements: &[BoundPartitionElement<'_>], limit: usize) -> PartitionNameResult;
         unsafe fn bind_partition_values<'a>(element: &BoundPartitionElement<'a>, key_count: usize) -> PartitionValuePlan<'a>;
         fn bind_partition_value_type(family: PartitionFamily, facts: PartitionValueTypeFacts) -> PartitionValueTypeAction;
@@ -10036,25 +10062,67 @@ fn partition_level_wire<'a>(level: &PartitionLevel<'a>) -> ffi::BoundPartitionLe
         span_end: level.syntax.span.end,
         count_status,
         count: level.count.unwrap_or_default(),
-        individual_hash_count: level.individual_hash_count,
+        has_individual_hash_count: level.individual_hash_count.is_some(),
+        individual_hash_count: level.individual_hash_count.unwrap_or_default(),
         implicit_key: level.syntax.implicit_key(),
     }
 }
 
 fn partition_wire<'a>(definition: Option<&PartitionDefinition<'a>>) -> ffi::BoundPartition<'a> {
-    use ffi::PartitionTemplate as Template;
-    let Some(definition) = definition else {
-        return ffi::BoundPartition { levels: Vec::new(), subpartition_mode: Template::None, max_count: 0 };
+    let mut levels = Vec::new();
+    let (layout, max_count) = if let Some(definition) = definition {
+        levels.push(partition_level_wire(&definition.primary));
+        levels.extend(definition.secondary.as_ref().map(partition_level_wire));
+        (definition.subpartition_layout, definition.max_count)
+    } else {
+        (SubpartitionLayout::None, 0)
     };
-    let mut levels = vec![partition_level_wire(&definition.primary)];
-    levels.extend(definition.secondary.as_ref().map(partition_level_wire));
-    let template = match definition.subpartition_layout {
-        SubpartitionLayout::None => Template::None,
-        SubpartitionLayout::ExplicitTemplate => Template::Explicit,
-        SubpartitionLayout::InferredTemplate => Template::Inferred,
-        SubpartitionLayout::Individual => Template::Individual,
+    let plan = layout.preparation();
+    let subpartition = ffi::SubpartitionPreparation {
+        mark_two_levels: plan.mark_two_levels,
+        set_template: plan.use_template.is_some(),
+        use_template: plan.use_template.unwrap_or_default(),
+        bind_individual: plan.bind_individual,
     };
-    ffi::BoundPartition { levels, subpartition_mode: template, max_count: definition.max_count }
+    ffi::BoundPartition { levels, subpartition, max_count }
+}
+
+fn plan_subpartition_elements(
+    family: ffi::SubpartitionFamily, elements: &[ffi::BoundPartitionElement<'_>],
+    hash_count: i64, key_width: i64, alter_add: bool,
+) -> ffi::SubpartitionElementsPlan {
+    use crate::partition_definition::{self, SubpartitionElementsPlan as Plan, SubpartitionFamily as Family};
+    use ffi::SubpartitionElementsAction as Action;
+    let family = match family {
+        ffi::SubpartitionFamily::Hash => Some(Family::Hash),
+        ffi::SubpartitionFamily::Range => Some(Family::Range),
+        ffi::SubpartitionFamily::List => Some(Family::List),
+        _ => None,
+    };
+    let first = elements.first().and_then(|element| match element.kind {
+        ffi::PartitionElementKind::Hash => Some(Family::Hash),
+        ffi::PartitionElementKind::Range => Some(Family::Range),
+        ffi::PartitionElementKind::List => Some(Family::List),
+        _ => None,
+    });
+    if !elements.is_empty() && first.is_none() {
+        return ffi::SubpartitionElementsPlan { action: Action::Invalid, count: 0, value_width: 0 };
+    }
+    let (action, count, value_width) = match
+        partition_definition::plan_subpartition_elements(family, first, hash_count, key_width, alter_add)
+    {
+        Plan::Hash => (Action::Hash, 0, 0),
+        Plan::Range => (Action::Range, 0, 0),
+        Plan::List => (Action::List, 0, 0),
+        Plan::DefaultHash(count) => (Action::DefaultHash, count, 0),
+        Plan::DefaultRange(width) => (Action::DefaultRange, 1, width),
+        Plan::DefaultList => (Action::DefaultList, 1, 1),
+        Plan::Skip => (Action::Skip, 0, 0),
+        Plan::Invalid => (Action::Invalid, 0, 0),
+        Plan::UnexpectedValuesIn => (Action::UnexpectedValuesIn, 0, 0),
+        Plan::RequiresValuesIn => (Action::RequiresValuesIn, 0, 0),
+    };
+    ffi::SubpartitionElementsPlan { action, count, value_width }
 }
 
 fn bind_optional_partition(node: Option<&Node>) -> ffi::BoundPartition<'_> {

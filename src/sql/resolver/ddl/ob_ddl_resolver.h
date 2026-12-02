@@ -62,6 +62,7 @@ struct BoundForeignKey;
 struct BoundPartition;
 struct BoundPartitionLevel;
 struct BoundPartitionElement;
+struct SubpartitionElementsPlan;
 struct PartitionValuePlan;
 struct PrimaryKeyTypeFacts;
 enum class PrimaryKeyDiagnostic : uint8_t;
@@ -542,7 +543,8 @@ protected:
   int resolve_subpartition_elements(ObPartitionedStmt *stmt,
                                     const rust::Vec<command::BoundPartitionElement> &elements,
                                     share::schema::ObTableSchema &table_schema,
-                                    share::schema::ObPartition *partition);
+                                    share::schema::ObPartition *partition,
+                                    bool alter_add = false);
 
   int resolve_partition_element(const command::BoundPartitionElement &definition,
                              ObString &partition_name,
@@ -627,15 +629,9 @@ protected:
                                     share::schema::ObTableSchema &table_schema,
                                     share::schema::ObPartition *partition);
 
-  int generate_default_range_subpart(ObPartitionedStmt *stmt,
-                                     ObTableSchema &table_schema,
-                                     ObPartition *partition,
-                                     ObIArray<ObRawExpr *> &range_value_exprs);
-
-  int generate_default_list_subpart(ObPartitionedStmt *stmt,
-                                    ObTableSchema &table_schema,
-                                    ObPartition *partition,
-                                    ObIArray<ObRawExpr *> &list_value_exprs);
+  int generate_default_value_subpart(ObPartitionedStmt *stmt,
+      ObTableSchema &table_schema, ObPartition &partition,
+      const command::SubpartitionElementsPlan &plan, ObIArray<ObRawExpr *> &values);
 
   int finalize_partition_layout(ObPartitionedStmt *stmt,
                                 share::schema::ObTableSchema &table_schema, int64_t max_count);
