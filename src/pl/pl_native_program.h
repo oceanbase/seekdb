@@ -110,9 +110,15 @@ struct NativeSqlScalar
   bool returns_value_;
 };
 
+struct NativeVariableTarget
+{
+  common::ObString name_;
+  sql::ObSetVar::SetScopeType scope_;
+};
+
 struct NativeSessionAssignment
 {
-  int64_t target_expression_;
+  std::variant<int64_t, NativeVariableTarget> target_;
   bool is_default_;
   std::optional<NativeSqlScalar> sql_value_;
 };

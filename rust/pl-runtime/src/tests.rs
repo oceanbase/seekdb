@@ -477,6 +477,100 @@ fn timestamp_choices_compare_each_pair_in_the_legacy_domain() {
 }
 
 #[test]
+fn mixed_set_preserves_assignment_order_and_skips_the_rest_after_an_error() {
+    use crate::compiler::{CommandKind, Parameter, SettingScope, compile_routine};
+    use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
+    use sql_scalar::{IntegerType, IntegerWidth, SqlType};
+
+    let source = b"BEGIN
+      DECLARE CONTINUE HANDLER FOR 1298 SET caught=1;
+      SET caught=0;
+      SET observed=1, @@session.time_zone='+05:30', observed=2, @seen=observed;
+      SET SESSION time_zone=DEFAULT;
+    END";
+    let ty = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    let parameters = [
+        Parameter { name: b"observed", ty, output: true },
+        Parameter { name: b"caught", ty, output: true },
+    ];
+    let parsed = parse(
+        source, SqlMode::default(), ParseMode::Routine, StackBounds { low: 0, high: usize::MAX },
+    ).unwrap_or_else(|error| panic!("SET routine failed to parse: {error:?}"));
+    let body = compile_routine(parsed.root(), source, &parameters, None, COMPILE_OPTIONS)
+        .unwrap().expect("SET should compile");
+    let [session, user, default] = body.sql_commands.as_slice() else {
+        panic!("each nonlocal assignment should have one host command");
+    };
+    assert!(matches!(&session.kind, CommandKind::Setting { name, scope: SettingScope::Session, is_default: false }
+        if name == b"time_zone"));
+    assert!(matches!(&user.kind, CommandKind::Setting { name, scope: SettingScope::User, is_default: false }
+        if name == b"seen"));
+    assert!(matches!(&default.kind, CommandKind::Setting { name, scope: SettingScope::Session, is_default: true }
+        if name == b"time_zone"));
+    let program = Arc::new(body.program);
+    for fail in [false, true] {
+        let mut runtime = Runtime::default();
+        let frame = runtime.enter(Arc::clone(&program), vec![]).unwrap();
+        let mut commands = Vec::new();
+        loop {
+            match runtime.step(frame, 100).unwrap() {
+                Event::CheckStatus | Event::HandlerExited => {}
+                Event::HandlerBoundary => {
+                    assert_eq!(runtime.capture_handler_warning_count(frame, 1).unwrap().condition.mysql_errno, 1298);
+                }
+                Event::Sql(request) => {
+                    commands.push(request.command);
+                    let reply = match request.command {
+                        0 => {
+                            assert!(matches!(&request.bindings[..], [Value::Text(value, _)] if &**value == b"+05:30"));
+                            if fail {
+                                SqlReply::Failure {
+                                    condition: Condition {
+                                        code: 0,
+                                        mysql_errno: 1298,
+                                        diagnostic_code: None,
+                                        sqlstate: *b"HY000",
+                                        message: Box::from(&b"Unknown time zone"[..]),
+                                        severity: Severity::Error,
+                                        internal: false,
+                                    },
+                                    written: Vec::new(),
+                                }
+                            } else {
+                                SqlReply::Values(vec![])
+                            }
+                        }
+                        1 => {
+                            assert_eq!(request.bindings, [Value::Signed(2)]);
+                            SqlReply::Values(vec![])
+                        }
+                        2 => {
+                            assert!(request.bindings.is_empty());
+                            SqlReply::Values(vec![])
+                        }
+                        _ => panic!("unexpected SET command"),
+                    };
+                    if let Some(event) = runtime.resume(request.id, reply, WarningWindow::default()).unwrap() {
+                        assert!(fail && matches!(event, Event::HandlerBoundary));
+                        assert_eq!(runtime.capture_handler_warning_count(frame, 1).unwrap().condition.mysql_errno, 1298);
+                    }
+                }
+                Event::Complete(Ok(result)) => {
+                    assert_eq!(commands, if fail { vec![0, 2] } else { vec![0, 1, 2] });
+                    assert_eq!(result.outputs, if fail {
+                        [Value::Signed(1), Value::Signed(1)]
+                    } else {
+                        [Value::Signed(2), Value::Signed(0)]
+                    });
+                    break;
+                }
+                event => panic!("unexpected SET event {event:?}"),
+            }
+        }
+    }
+}
+
+#[test]
 fn compiled_diagnostics_project_local_slots_and_request_the_active_condition() {
     use crate::compiler::{CommandKind, Parameter, compile_routine};
     use sql_parser::{ParseMode, SqlMode, StackBounds, parse};

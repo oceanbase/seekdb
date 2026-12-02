@@ -24,7 +24,7 @@ use sql_parser::{
         between_lower, between_upper, case_arms, case_condition, case_else, case_has_else,
         case_has_operand, case_operand, case_result, is_test, membership_expressions,
         membership_source, parenthesized_expression, predicate_negated, predicate_subject,
-        type_syntax,
+        type_syntax, variable_name,
     },
     is_supported_cursor_query,
     query::{assignment_target, assignment_value, name_is_wildcard, name_parts},
@@ -39,7 +39,7 @@ use sql_parser::{
         return_expression, routine_sql_statement, signal_condition,
         signal_has_condition, signal_item_expression, signal_item_name, signal_items,
     },
-    routine_sql_targets, setting_assignments, BinaryOperator, EmbeddedSql, IntegerDeclaration,
+    routine_sql_targets, setting_assignments, setting_scope, BinaryOperator, EmbeddedSql, IntegerDeclaration,
     IntegerDeclarationError, LiteralKind, MembershipSource, Node, NodeKind, SqlSymbolBinding,
     TemporalDeclarationError, TypeName, UnaryOperator,
 };
@@ -125,7 +125,15 @@ pub struct CompiledBody {
 pub enum CommandKind {
     Sql,
     Diagnostics { stacked: bool, slots: Vec<Slot> },
+    Setting { name: Vec<u8>, scope: SettingScope, is_default: bool },
     Cursor(CursorAction, Slot),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SettingScope {
+    User,
+    Session,
+    Global,
 }
 
 pub struct BoundSql {
@@ -587,7 +595,7 @@ enum Statement<'a> {
         label: Option<Label<'a>>,
         block: Block<'a>,
     },
-    Set(Vec<(&'a [u8], Input<'a>)>),
+    Set(Vec<Assignment<'a>>),
     Return(Input<'a>),
     Signal(SignalStatement<'a>),
     Case(CaseStatement<'a>),
@@ -614,6 +622,38 @@ enum Statement<'a> {
         label: &'a [u8],
         iterate: bool,
     },
+}
+
+enum Assignment<'a> {
+    Local { name: &'a [u8], value: Input<'a> },
+    Setting { name: &'a [u8], scope: SettingScope, value: Option<Input<'a>> },
+}
+
+impl<'a> Assignment<'a> {
+    fn decode(assignment: &'a Node) -> Option<Self> {
+        let target = assignment_target(assignment);
+        let value = assignment_value(assignment);
+        let scope = match target.kind() {
+            NodeKind::UserVariable => SettingScope::User,
+            NodeKind::SystemVariable if setting_scope(assignment) == sql_parser::VariableScope::Global => {
+                SettingScope::Global
+            }
+            NodeKind::SystemVariable => SettingScope::Session,
+            _ => return Some(Self::Local { name: identifier(target)?, value: Input::decode(value)? }),
+        };
+        let name = variable_name(target).as_bytes();
+        if name.is_empty() || !name.iter().all(|byte| byte.is_ascii_alphanumeric()
+            || matches!(byte, b'_' | b'$')
+            || (scope == SettingScope::User && *byte == b'.'))
+        {
+            return None;
+        }
+        let value = match value.kind() {
+            NodeKind::Default if scope != SettingScope::User => None,
+            _ => Some(Input::decode(value)?),
+        };
+        Some(Self::Setting { name, scope, value })
+    }
 }
 
 struct Block<'a> {
@@ -700,12 +740,7 @@ impl<'a> Statement<'a> {
             NodeKind::VariableSet => {
                 let assignments = setting_assignments(statement)
                     .iter()
-                    .map(|assignment| {
-                        Some((
-                            identifier(assignment_target(assignment))?,
-                            Input::decode(assignment_value(assignment))?,
-                        ))
-                    })
+                    .map(Assignment::decode)
                     .collect::<Option<_>>()?;
                 Some(Self::Set(assignments))
             }
@@ -3158,15 +3193,18 @@ impl<'a> Binder<'a> {
                     self.instructions.push(Instruction::Return(Some(result)));
                 }
                 Statement::Set(assignments) => {
-                    for (name, input) in assignments {
-                        let target = self
-                            .lookup(name)
-                            .ok_or_else(|| CompileError::UnknownTarget(name.to_vec()))?;
-                        let expression = self.bind_assignment(&input, target.ty)?;
-                        self.instructions.push(Instruction::Assign {
-                            slot: target.slot,
-                            expression,
-                        });
+                    for assignment in assignments {
+                        match assignment {
+                            Assignment::Local { name, value } => {
+                                let target = self.lookup(name)
+                                    .ok_or_else(|| CompileError::UnknownTarget(name.to_vec()))?;
+                                let expression = self.bind_assignment(&value, target.ty)?;
+                                self.instructions.push(Instruction::Assign { slot: target.slot, expression });
+                            }
+                            Assignment::Setting { name, scope, value } => {
+                                self.bind_setting(name, scope, value.as_ref())?;
+                            }
+                        }
                     }
                 }
                 Statement::If {
@@ -3261,6 +3299,30 @@ impl<'a> Binder<'a> {
             .map_err(|_| CompileError::InvalidProgram)?;
         self.sql_commands.push(sql);
         Ok(command)
+    }
+
+    fn bind_setting(&mut self, name: &[u8], scope: SettingScope, value: Option<&Input<'a>>) -> Result<(), CompileError> {
+        let (bindings, inputs) = match value {
+            None => (Box::default(), Vec::new()),
+            Some(value) => {
+                let ty = match self.input_type(value)? {
+                    Some(ty) => ty,
+                    None if matches!(value, Input::Literal(Value::Null)) => SIGNED_BIGINT,
+                    None => return Err(CompileError::Unsupported),
+                };
+                let input = self.bind_input(value, Some(ty))?;
+                (Box::from([input]), vec![ty])
+            }
+        };
+        let command = self.add_sql(BoundSql {
+            kind: CommandKind::Setting { name: name.to_vec(), scope, is_default: value.is_none() },
+            route_position: None,
+            sql: Vec::new(),
+            inputs,
+            outputs: Vec::new(),
+        })?;
+        self.instructions.push(Instruction::Sql { command, bindings, outputs: Box::default() });
+        Ok(())
     }
 
     fn bind_sql(&mut self, statement: &'a Node, targets: &[&[u8]]) -> Result<(), CompileError> {
@@ -3391,6 +3453,7 @@ pub fn compile_routine(
             | NodeKind::PlSql
             | NodeKind::PlSignal
             | NodeKind::PlResignal
+            | NodeKind::VariableSet
             | NodeKind::PlLabeledBlock
             | NodeKind::PlLabeledControl
             | NodeKind::PlLoop

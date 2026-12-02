@@ -84,7 +84,7 @@ pub use lex::{decode_binary_literal, identifier_requires_quotes, normalize_numer
 
 pub use defaults::{default_expression, default_literal, default_arguments, DefaultArguments};
 
-pub use command::setting_assignments;
+pub use command::{setting_assignments, setting_scope};
 
 mod integer_declaration;
 pub use integer_declaration::{

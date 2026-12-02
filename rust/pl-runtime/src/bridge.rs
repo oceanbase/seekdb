@@ -127,6 +127,19 @@ mod ffi {
         text_collation: ScalarKind,
     }
 
+    enum SettingScope {
+        None,
+        User,
+        Session,
+        Global,
+    }
+
+    struct VariableSetting {
+        scope: SettingScope,
+        name: Vec<u8>,
+        is_default: bool,
+    }
+
     struct BoundSql {
         op: StatementOp,
         cursor: usize,
@@ -136,6 +149,7 @@ mod ffi {
         outputs: Vec<RoutineType>,
         diagnostic_slots: Vec<usize>,
         stacked_diagnostics: bool,
+        setting: VariableSetting,
     }
 
     struct BodyCompilation {
@@ -1176,9 +1190,25 @@ fn compile_body(
         Ok(Some(body)) => {
             result.sql_commands = body.sql_commands.into_iter().map(|query| {
                 use crate::CursorAction;
+                use crate::compiler::SettingScope;
                 use ffi::StatementOp as Op;
+                let mut setting = ffi::VariableSetting {
+                    scope: ffi::SettingScope::None, name: Vec::new(), is_default: false,
+                };
                 let (op, cursor, diagnostic_slots, stacked_diagnostics) = match query.kind {
                     CommandKind::Sql => (Op::Sql, 0, Vec::new(), false),
+                    CommandKind::Setting { name, scope, is_default } => {
+                        setting = ffi::VariableSetting {
+                            scope: match scope {
+                                SettingScope::User => ffi::SettingScope::User,
+                                SettingScope::Session => ffi::SettingScope::Session,
+                                SettingScope::Global => ffi::SettingScope::Global,
+                            },
+                            name,
+                            is_default,
+                        };
+                        (Op::Sql, 0, Vec::new(), false)
+                    }
                     CommandKind::Diagnostics { stacked, slots } => (Op::Sql, 0, slots, stacked),
                     CommandKind::Cursor(action, slot) => {
                         let op = match action {
@@ -1195,6 +1225,7 @@ fn compile_body(
                     outputs: query.outputs.into_iter().map(|ty| encode_routine_type(ty, calendar_dates)).collect(),
                     diagnostic_slots,
                     stacked_diagnostics,
+                    setting,
                 }
             }).collect();
             result.cursor_slots = body.cursor_slots;

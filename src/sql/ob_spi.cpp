@@ -1223,27 +1223,7 @@ int ObSPIService::spi_set_variable(ObPLExecCtx *ctx,
             scope = static_cast<ObSetVar::SetScopeType>(expr->get_expr_items().at(2).get_obj().get_int());
           }
         }
-        if (OB_SUCC(ret) && T_OP_GET_USER_VAR == expr_type && !is_default) {
-          // Re-issuing the assignment as SET @x = <literal> normalizes the
-          // evaluated value exactly like the SQL path, but that synthetic
-          // statement owns a diagnostics area of its own. Give it a scratch
-          // buffer so its reset/warnings cannot erase the conditions produced
-          // by evaluating the RHS. On failure keep the scratch contents: the
-          // error message and SQLSTATE are reported from there.
-          ObWarningBuffer *outer_wb = ob_get_tsi_warning_buffer();
-          ObWarningBuffer inner_wb;
-          if (OB_NOT_NULL(outer_wb)) {
-            ob_setup_tsi_warning_buffer(&inner_wb);
-          }
-          ret = set_variable(ctx, scope, name, *value, is_default);
-          if (OB_NOT_NULL(outer_wb)) {
-            ob_setup_tsi_warning_buffer(outer_wb);
-            if (OB_FAIL(ret)) {
-              *outer_wb = inner_wb;
-            }
-          }
-        } else if (OB_SUCC(ret) && OB_FAIL(set_variable(ctx, scope, name, *value, is_default))) {
-        }
+        OZ (spi_set_named_variable(ctx, scope, name, *value, is_default));
       }
     } else if (T_OP_GET_PACKAGE_VAR == expr_type) {
       OV (5 <= expr->get_expr_items().count(), OB_ERR_UNEXPECTED, expr->get_expr_items().count());
@@ -1274,6 +1254,28 @@ int ObSPIService::spi_set_variable(ObPLExecCtx *ctx,
   }
 
   SET_SPI_STATUS;
+  return ret;
+}
+
+int ObSPIService::spi_set_named_variable(ObPLExecCtx *ctx, ObSetVar::SetScopeType scope,
+                                        const ObString &name, const ObObjParam &value, bool is_default)
+{
+  if (scope != ObSetVar::SET_SCOPE_NEXT_TRANS || is_default) {
+    return set_variable(ctx, scope, name, value, is_default);
+  }
+  // A synthetic user-variable SET preserves diagnostics from evaluating its value.
+  ObWarningBuffer *outer = ob_get_tsi_warning_buffer();
+  ObWarningBuffer scratch;
+  if (outer != nullptr) {
+    ob_setup_tsi_warning_buffer(&scratch);
+  }
+  const int ret = set_variable(ctx, scope, name, value, is_default);
+  if (outer != nullptr) {
+    ob_setup_tsi_warning_buffer(outer);
+    if (ret != OB_SUCCESS) {
+      *outer = scratch;
+    }
+  }
   return ret;
 }
 

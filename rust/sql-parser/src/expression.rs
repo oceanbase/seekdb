@@ -571,7 +571,7 @@ pub(crate) fn type_value(target: &Node) -> &Node {
 pub(crate) fn type_members(target: &Node) -> &[Node] {
     list(target, Kind::StringList)
 }
-pub(crate) fn variable_name(expression: &Node) -> &str {
+pub fn variable_name(expression: &Node) -> &str {
     if matches!(
         expression.kind,
         Kind::GetUserVariable | Kind::UserAssignment
