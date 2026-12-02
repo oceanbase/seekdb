@@ -360,6 +360,10 @@ impl Node {
             .then(|| (window_function(node), WindowSpec(window_definition(node))))
     }
 
+    pub fn window_modifiers(&self) -> (NullTreatment, NthOrigin) {
+        (window_null_treatment(self), window_nth_origin(self))
+    }
+
     pub fn call_name(&self) -> &str {
         call_name(self)
     }

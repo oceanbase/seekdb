@@ -12,12 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use sql_parser::{AggregateQuantifier, FrameUnit, Node, NodeKind};
+use sql_parser::{AggregateQuantifier, FrameUnit, Node, NodeKind, NthOrigin, NullTreatment};
 use sql_parser::{expression::WindowSpec, query::SortDirection};
 
 use crate::scalar::{MAX_EXPRESSION_DEPTH, OperandInput};
 use crate::types::{ColumnType, ScalarType};
-use crate::window_frame::{self, ExplicitFrame, Frame, FrameError};
+use crate::window_frame::{self, BoundFrame, ExplicitFrame, Frame, FrameError, FrameInput};
 use crate::{
     BindError, BindingCatalog, BoundOrder, ColumnScope, Expression, Namespace, QueryContext,
     ValueRef,
@@ -31,11 +31,26 @@ pub enum WindowFunction {
     PercentRank,
     CumeDist,
     Ntile,
+    FirstValue,
+    LastValue,
+    NthValue,
 }
 
 impl WindowFunction {
     fn argument_count(self) -> usize {
-        usize::from(self == Self::Ntile)
+        match self {
+            Self::Ntile | Self::FirstValue | Self::LastValue => 1,
+            Self::NthValue => 2,
+            _ => 0,
+        }
+    }
+
+    fn uses_frame(self) -> bool {
+        matches!(self, Self::FirstValue | Self::LastValue | Self::NthValue)
+    }
+
+    fn requires_constant(self, index: usize) -> bool {
+        self == Self::Ntile || (self == Self::NthValue && index == 1)
     }
 }
 
@@ -45,7 +60,10 @@ pub struct Window {
     pub arguments: Vec<Expression>,
     pub specification: BoundWindowSpec,
     pub frame: Frame,
+    pub frame_offsets: [Option<Box<Expression>>; 2],
     pub frame_written: bool,
+    pub from_first: bool,
+    pub ignore_nulls: bool,
 }
 
 #[derive(Clone, Default, PartialEq)]
@@ -62,6 +80,7 @@ pub enum WindowError {
     PositionalOrder,
     ArgumentCount(Vec<u8>),
     ArgumentQuantifier(Vec<u8>),
+    NonConstantPosition,
     TooManyDefinitions,
     MissingDefinition,
     CyclicDefinition,
@@ -79,19 +98,25 @@ impl Window {
             .iter()
             .chain(&self.specification.partition)
             .chain(self.specification.order.iter().map(|key| &key.expression))
+            .chain(self.frame_offsets.iter().flatten().map(Box::as_ref))
     }
 
-    pub(crate) fn ty(&self) -> ColumnType {
+    pub(crate) fn ty(&self) -> Option<ColumnType> {
         let (scalar, precision, scale, length, nullable) = match self.function {
             WindowFunction::PercentRank | WindowFunction::CumeDist => {
                 (ScalarType::Float64, -1, -1, -1, false)
             }
             WindowFunction::Ntile => (ScalarType::Signed64, 20, 0, 20, true),
+            WindowFunction::FirstValue | WindowFunction::LastValue | WindowFunction::NthValue => {
+                let mut ty = self.arguments.first()?.scalar_type()?;
+                ty.nullable = true;
+                return Some(ty);
+            }
             WindowFunction::RowNumber | WindowFunction::Rank | WindowFunction::DenseRank => {
                 (ScalarType::Unsigned64, 20, 0, 20, false)
             }
         };
-        ColumnType {
+        Some(ColumnType {
             scalar,
             nullable,
             precision,
@@ -99,7 +124,7 @@ impl Window {
             length,
             length_in_characters: false,
             collation: 63,
-        }
+        })
     }
 }
 
@@ -110,11 +135,14 @@ pub(crate) struct WindowInput<'sql> {
     arguments: Vec<OperandInput<'sql>>,
     quantifier: AggregateQuantifier,
     specification: WindowSpecInput<'sql>,
+    from_first: bool,
+    ignore_nulls: bool,
+    nonconstant_position: bool,
 }
 
 struct ResolvedWindowSpec {
     keys: BoundWindowSpec,
-    frame: Frame,
+    frame: BoundFrame,
 }
 
 struct WindowSpecInput<'sql> {
@@ -122,7 +150,7 @@ struct WindowSpecInput<'sql> {
     partition: Vec<OperandInput<'sql>>,
     order: Vec<(OperandInput<'sql>, bool)>,
     first_sort: Option<&'sql Node>,
-    frame: Option<ExplicitFrame>,
+    frame: Option<FrameInput<'sql>>,
 }
 
 impl<'sql> WindowInput<'sql> {
@@ -139,32 +167,46 @@ impl<'sql> WindowInput<'sql> {
             NodeKind::PercentRank => WindowFunction::PercentRank,
             NodeKind::CumeDist => WindowFunction::CumeDist,
             NodeKind::Ntile => WindowFunction::Ntile,
+            NodeKind::FirstValue => WindowFunction::FirstValue,
+            NodeKind::LastValue => WindowFunction::LastValue,
+            NodeKind::NthValue => WindowFunction::NthValue,
             _ => return None,
         };
         let argument_count = arguments.len();
         let mut inputs = Vec::new();
+        let mut nonconstant_position = false;
         if argument_count == function.argument_count() && quantifier == AggregateQuantifier::Default
         {
-            for argument in arguments {
+            for (index, argument) in arguments.iter().enumerate() {
                 let argument = OperandInput::read_nested(argument, context, false, depth + 1)?;
-                if !is_constant_argument(&argument) {
-                    return None;
+                if function.requires_constant(index) && !is_constant_argument(&argument) {
+                    if function != WindowFunction::NthValue
+                        || !matches!(argument, OperandInput::Column(_))
+                    {
+                        return None;
+                    }
+                    nonconstant_position = true;
                 }
                 inputs.push(argument);
             }
         }
+        let (nulls, origin) = call.window_modifiers();
         Some(Self {
             function,
             name: call.call_name().as_bytes(),
+            nonconstant_position,
+            from_first: function != WindowFunction::LastValue && origin != NthOrigin::Last,
+            ignore_nulls: nulls == NullTreatment::Ignore,
             argument_count,
             arguments: inputs,
             quantifier,
-            specification: WindowSpecInput::read(spec, context, depth + 1)?,
+            specification: WindowSpecInput::read(spec, context, depth + 1, function.uses_frame())?,
         })
     }
 
     pub(crate) fn references_column(&self) -> bool {
         self.specification.references_column()
+            || self.arguments.iter().any(OperandInput::references_column)
     }
 
     pub(crate) fn bind<E>(
@@ -191,27 +233,70 @@ impl<'sql> WindowInput<'sql> {
                 self.name.to_vec(),
             )));
         }
-        let mut arguments = Vec::with_capacity(self.arguments.len());
-        for argument in &self.arguments {
-            let Some(argument) = argument.bind(scope, context, location, catalog)? else {
-                return Ok(None);
-            };
-            arguments.push(argument);
-        }
-        let Some(specification) = self
-            .specification
-            .bind(None, scope, context, location, catalog)?
-        else {
-            return Ok(None);
+        let inputs = Namespace {
+            query_windows: false,
+            ..*scope
         };
+        let mut arguments = Vec::with_capacity(self.arguments.len());
+        let mut unresolved_name = None;
+        for argument in &self.arguments {
+            match argument.bind(&inputs, context, location, catalog) {
+                Ok(Some(argument)) => arguments.push(argument),
+                Ok(None) => return Ok(None),
+                Err(error) if is_name_error(&error) => {
+                    unresolved_name.get_or_insert(error);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        if self.nonconstant_position {
+            return Err(BindError::Window(WindowError::NonConstantPosition));
+        }
+        let specification = self.specification.bind(
+            None,
+            !self.function.uses_frame(),
+            scope,
+            context,
+            location,
+            catalog,
+        );
+        let specification = match (specification, unresolved_name) {
+            (Ok(None), _) => return Ok(None),
+            (Ok(Some(_)), Some(error)) => return Err(error),
+            (Err(error), Some(first)) if is_name_error(&error) => return Err(first),
+            (Err(error), _) => return Err(error),
+            (Ok(Some(specification)), None) => specification,
+        };
+        if matches!(
+            self.function,
+            WindowFunction::FirstValue | WindowFunction::LastValue
+        ) {
+            arguments.push(Expression::SignedInteger {
+                value: 1,
+                length: 1,
+                precision: 1,
+            });
+        }
         Ok(Some(Expression::Window(Box::new(Window {
             function: self.function,
             arguments,
             specification: specification.keys,
-            frame: specification.frame,
+            frame: specification.frame.shape,
+            frame_offsets: specification.frame.offsets,
             frame_written: self.specification.frame.is_some(),
+            from_first: self.from_first,
+            ignore_nulls: self.ignore_nulls,
         }))))
     }
+}
+
+fn is_name_error<E>(error: &BindError<E>) -> bool {
+    matches!(
+        error,
+        BindError::UnknownColumn(..)
+            | BindError::AmbiguousColumn(..)
+            | BindError::QualifiedUsingColumn
+    )
 }
 
 fn is_constant_argument(argument: &OperandInput<'_>) -> bool {
@@ -223,14 +308,19 @@ fn is_constant_argument(argument: &OperandInput<'_>) -> bool {
 }
 
 impl<'sql> WindowSpecInput<'sql> {
-    fn read(spec: WindowSpec<'sql>, context: QueryContext<'_>, depth: usize) -> Option<Self> {
+    fn read(
+        spec: WindowSpec<'sql>,
+        context: QueryContext<'_>,
+        depth: usize,
+        allow_placeholder: bool,
+    ) -> Option<Self> {
         let reference = spec.reference().map(Node::as_text);
         if reference.is_some_and(|name| !name.is_ascii()) {
             return None;
         }
         let operand = |node| OperandInput::read_nested(node, context, false, depth);
         let frame = match spec.frame() {
-            Some(frame) => Some(window_frame::read_literal_frame(frame)?),
+            Some(frame) => Some(FrameInput::read(frame, context, depth, allow_placeholder)?),
             None => None,
         };
         Some(Self {
@@ -264,6 +354,7 @@ impl<'sql> WindowSpecInput<'sql> {
     fn bind<E>(
         &self,
         name: Option<&[u8]>,
+        ignores_frame: bool,
         scope: &Namespace<'_, 'sql>,
         context: QueryContext<'_>,
         location: ColumnScope,
@@ -294,7 +385,7 @@ impl<'sql> WindowSpecInput<'sql> {
                 }));
             }
             result = inherited.specification.clone();
-            inherited_frame = inherited.frame;
+            inherited_frame = inherited.frame.as_ref();
         }
         if self.order.iter().any(|(key, _)| {
             matches!(
@@ -305,16 +396,20 @@ impl<'sql> WindowSpecInput<'sql> {
             return Err(BindError::Window(WindowError::PositionalOrder));
         }
         let written = self.frame.is_some();
-        let explicit = self.frame.or(inherited_frame.map(|frame| ExplicitFrame {
-            unit: frame.unit,
-            start: frame.start,
-            end: Some(frame.end),
-        }));
+        let explicit = self
+            .frame
+            .as_ref()
+            .map(|frame| frame.shape)
+            .or(inherited_frame.map(|frame| ExplicitFrame {
+                unit: frame.shape.unit,
+                start: frame.shape.start,
+                end: Some(frame.shape.end),
+            }));
         let frame = window_frame::normalize(
             explicit,
             written,
             result.order.len() + self.order.len(),
-            name.is_none(),
+            ignores_frame,
         );
 
         let bind = |input: &OperandInput<'sql>| -> Result<Option<Expression>, BindError<E>> {
@@ -322,12 +417,7 @@ impl<'sql> WindowSpecInput<'sql> {
                 .bind(scope, context, location, catalog)
                 .map_err(|error| {
                     match (error, frame) {
-                        (
-                            BindError::UnknownColumn(..)
-                            | BindError::AmbiguousColumn(..)
-                            | BindError::QualifiedUsingColumn,
-                            Err(frame_error),
-                        ) => {
+                        (error, Err(frame_error)) if is_name_error(&error) => {
                             // Frame checks run before resolving the names of partition and order keys.
                             BindError::Window(WindowError::Frame(frame_error))
                         }
@@ -382,9 +472,27 @@ impl<'sql> WindowSpecInput<'sql> {
         {
             return Ok(None);
         }
+        let mut offsets = [None, None];
+        if !ignores_frame {
+            if let Some(source) = &self.frame {
+                for (offset, input) in offsets.iter_mut().zip(&source.offsets) {
+                    if let Some(input) = input {
+                        let Some(value) = bind(input)? else {
+                            return Ok(None);
+                        };
+                        *offset = Some(Box::new(value));
+                    }
+                }
+            } else if let Some(inherited) = inherited_frame {
+                offsets = inherited.offsets.clone();
+            }
+        }
         Ok(Some(ResolvedWindowSpec {
             keys: result,
-            frame,
+            frame: BoundFrame {
+                shape: frame,
+                offsets,
+            },
         }))
     }
 }
@@ -392,7 +500,7 @@ impl<'sql> WindowSpecInput<'sql> {
 pub(crate) struct NamedWindow<'sql> {
     name: &'sql [u8],
     specification: BoundWindowSpec,
-    frame: Option<Frame>,
+    frame: Option<BoundFrame>,
 }
 
 pub(crate) fn named_window_columns(windows: &[NamedWindow<'_>]) -> Vec<ValueRef> {
@@ -440,7 +548,7 @@ pub(crate) fn bind_named_windows<'sql, E>(
     let mut windows = Vec::with_capacity(order.len());
     for index in order {
         let (name, spec) = named_window(&definitions[index]);
-        let Some(input) = WindowSpecInput::read(spec, context, 0) else {
+        let Some(input) = WindowSpecInput::read(spec, context, 0, false) else {
             return Ok(None);
         };
         let names = Namespace {
@@ -450,6 +558,7 @@ pub(crate) fn bind_named_windows<'sql, E>(
         };
         let Some(specification) = input.bind(
             Some(name),
+            false,
             &names,
             context,
             ColumnScope::NamedWindow,

@@ -17,25 +17,8 @@ use sql_parser::{
     expression::{FrameEndpoint, WindowFrame},
 };
 
-pub(crate) fn read_literal_frame(frame: WindowFrame<'_>) -> Option<ExplicitFrame> {
-    fn supported(endpoint: &FrameEndpoint<'_>) -> bool {
-        endpoint.interval_unit.is_none()
-            && endpoint.offset.is_none_or(|offset| {
-                offset.as_literal().is_some_and(|value| {
-                    matches!(value.kind, LiteralKind::Integer | LiteralKind::Unsigned)
-                })
-            })
-    }
-
-    if !supported(&frame.start) || frame.end.as_ref().is_some_and(|end| !supported(end)) {
-        return None;
-    }
-    Some(ExplicitFrame {
-        unit: frame.unit,
-        start: frame.start.kind,
-        end: frame.end.map(|end| end.kind),
-    })
-}
+use crate::scalar::OperandInput;
+use crate::{Expression, QueryContext};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Frame {
@@ -49,6 +32,61 @@ pub(crate) struct ExplicitFrame {
     pub unit: FrameUnit,
     pub start: FrameBound,
     pub end: Option<FrameBound>,
+}
+
+#[derive(Clone)]
+pub(crate) struct BoundFrame {
+    pub shape: Frame,
+    pub offsets: [Option<Box<Expression>>; 2],
+}
+
+pub(crate) struct FrameInput<'sql> {
+    pub shape: ExplicitFrame,
+    pub offsets: [Option<Box<OperandInput<'sql>>>; 2],
+}
+
+impl<'sql> FrameInput<'sql> {
+    pub(crate) fn read(
+        frame: WindowFrame<'sql>,
+        context: QueryContext<'_>,
+        depth: usize,
+        allow_placeholder: bool,
+    ) -> Option<Self> {
+        let operand = |end: FrameEndpoint<'sql>| {
+            if end.interval_unit.is_some() {
+                return None;
+            }
+            match end.offset {
+                Some(node) => {
+                    let value = node.as_literal()?;
+                    if matches!(value.kind, LiteralKind::Integer | LiteralKind::Unsigned)
+                        || (allow_placeholder && value.kind == LiteralKind::Placeholder)
+                    {
+                        Some(Some(Box::new(OperandInput::read_nested(
+                            node, context, false, depth,
+                        )?)))
+                    } else {
+                        None
+                    }
+                }
+                None => Some(None),
+            }
+        };
+        let shape = ExplicitFrame {
+            unit: frame.unit,
+            start: frame.start.kind,
+            end: frame.end.as_ref().map(|end| end.kind),
+        };
+        let start = operand(frame.start)?;
+        let end = match frame.end {
+            Some(end) => operand(end)?,
+            None => None,
+        };
+        Some(Self {
+            shape,
+            offsets: [start, end],
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug)]

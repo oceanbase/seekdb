@@ -92,6 +92,7 @@ mod ffi {
         PositionalWindowOrder,
         WindowArgumentCount,
         WindowArgumentQuantifier,
+        NonConstantWindowPosition,
         TooManyNamedWindows,
         MissingWindowDefinition,
         CyclicWindowDefinition,
@@ -345,6 +346,7 @@ mod ffi {
         PercentRank,
         CumeDist,
         Ntile,
+        NthValue,
     }
 
     struct WindowFrame {
@@ -363,6 +365,8 @@ mod ffi {
         frame: WindowFrame,
         frame_written: bool,
         argument_count: u8,
+        from_first: bool,
+        ignore_nulls: bool,
         first_argument: usize,
         partition: Vec<ExpressionBinding>,
         order: Vec<OrderBinding>,
@@ -915,6 +919,7 @@ fn diagnostic(error: BindError<i32>) -> ffi::Diagnostic {
                     diagnostic.name = name;
                     BindStatus::WindowArgumentQuantifier
                 }
+                WindowError::NonConstantPosition => BindStatus::NonConstantWindowPosition,
                 WindowError::TooManyDefinitions => BindStatus::TooManyNamedWindows,
                 WindowError::MissingDefinition => BindStatus::MissingWindowDefinition,
                 WindowError::CyclicDefinition => BindStatus::CyclicWindowDefinition,
@@ -1600,9 +1605,13 @@ impl EncodedExpressions {
             crate::WindowFunction::PercentRank => ffi::WindowFunction::PercentRank,
             crate::WindowFunction::CumeDist => ffi::WindowFunction::CumeDist,
             crate::WindowFunction::Ntile => ffi::WindowFunction::Ntile,
+            crate::WindowFunction::FirstValue | crate::WindowFunction::LastValue
+            | crate::WindowFunction::NthValue => ffi::WindowFunction::NthValue,
         };
         let argument_count = window.arguments.len() as u8;
-        let first_argument = self.push_operands(window.arguments);
+        let mut operands = window.arguments;
+        operands.extend(window.frame_offsets.into_iter().flatten().map(|offset| *offset));
+        let first_argument = self.push_operands(operands);
         let crate::BoundWindowSpec { partition, order, sort_text, .. } = window.specification;
         let partition = partition.into_iter().map(|key| self.expression(key)).collect();
         let order = self.order(order);
@@ -1612,6 +1621,8 @@ impl EncodedExpressions {
             frame: window.frame.into(),
             frame_written: window.frame_written,
             argument_count,
+            from_first: window.from_first,
+            ignore_nulls: window.ignore_nulls,
             first_argument,
             partition,
             order,

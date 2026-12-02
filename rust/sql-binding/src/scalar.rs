@@ -355,7 +355,7 @@ impl Expression {
             Self::Arithmetic(expression) => return Some(expression.ty),
             Self::Literal(literal) => return Some(literal.ty),
             Self::Aggregate(aggregate) => return aggregate.ty,
-            Self::Window(window) => return Some(window.ty()),
+            Self::Window(window) => return window.ty(),
             Self::OutputColumn { ty, .. } | Self::OuterOutput { ty, .. } | Self::Subquery { ty, .. } => return *ty,
             Self::Predicate(predicate) => return Some(predicate.ty()),
             Self::Boolean(_) => (ScalarType::Signed8, 1, 1),

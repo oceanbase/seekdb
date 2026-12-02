@@ -36,6 +36,7 @@ class ObDMLStmt;
 class ObDMLResolver;
 class ObConstRawExpr;
 class ObRawExpr;
+class ObRawExprFactory;
 class ObColumnRefRawExpr;
 class ObSQLSessionInfo;
 struct ObResolverParams;
@@ -60,6 +61,7 @@ int bind(const peg::Node &syntax, const ObResolverParams &params,
          const InsertSelectUpdate *insert = nullptr, bool allow_found_rows = false);
 int report_error(const Diagnostic &result);
 void lower_window_frame(const WindowFrame &frame, ObWindow &window);
+int lower_window_offsets(ObRawExprFactory &factory, ObWindow &window);
 
 int initialize_column(const share::schema::ObTableSchema &table_schema,
                       const share::schema::ObColumnSchemaV2 &column_schema,

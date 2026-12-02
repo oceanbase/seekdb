@@ -1256,6 +1256,9 @@ int binding::report_error(const Diagnostic &result)
       LOG_USER_ERROR(OB_ERR_WRONG_PARAMETERS_TO_NATIVE_FCT, name.length(), name.ptr());
       return OB_ERR_WRONG_PARAMETERS_TO_NATIVE_FCT;
     }
+    case Status::NonConstantWindowPosition:
+      LOG_USER_ERROR(OB_INVALID_ARGUMENT, "nth_value");
+      return OB_INVALID_ARGUMENT;
     case Status::TooManyNamedWindows:
       LOG_USER_ERROR(OB_NOT_SUPPORTED, "named windows more than 127");
       return OB_NOT_SUPPORTED;
@@ -1634,13 +1637,15 @@ int BoundExpressions::lower_window(const binding::WindowBinding &window, ObRawEx
     case binding::WindowFunction::PercentRank: type = T_WIN_FUN_PERCENT_RANK; break;
     case binding::WindowFunction::CumeDist: type = T_WIN_FUN_CUME_DIST; break;
     case binding::WindowFunction::Ntile: type = T_WIN_FUN_NTILE; break;
+    case binding::WindowFunction::NthValue: type = T_WIN_FUN_NTH_VALUE; break;
   }
   CK(stmt.is_select_stmt(), type != T_INVALID);
   ObWinFunRawExpr *result = nullptr;
   OZ(params.expr_factory_->create_raw_expr(T_WINDOW_FUNCTION, result));
   if (OB_SUCC(ret)) {
     result->set_func_type(type);
-    result->set_is_from_first(true);
+    result->set_is_from_first(window.from_first);
+    result->set_is_ignore_null(window.ignore_nulls);
     binding::lower_window_frame(window.frame, *result);
     result->set_has_frame_orig(window.frame_written);
   }
@@ -1663,6 +1668,19 @@ int BoundExpressions::lower_window(const binding::WindowBinding &window, ObRawEx
     OZ(lower_order(key, item));
     OZ(result->get_order_items().push_back(item));
   }
+  size_t offset_index = first + window.argument_count;
+  if (OB_SUCC(ret)) {
+    Bound *ends[] = {&result->get_upper(), &result->get_lower()};
+    for (auto *end : ends) {
+      if (end->type_ == BOUND_INTERVAL) {
+        CK(offset_index < bound.operands.size());
+        OZ(lower(bound.operands[offset_index], end->interval_expr_));
+        OX(end->is_nmb_literal_ = true);
+        ++offset_index;
+      }
+    }
+  }
+  OZ(binding::lower_window_offsets(*params.expr_factory_, *result));
   OZ(ob_write_string(*params.allocator_, syntax_text(window.sort_text), result->sort_str_));
   ObSEArray<ObWinFunRawExpr *, 1> windows;
   OZ(windows.push_back(result));

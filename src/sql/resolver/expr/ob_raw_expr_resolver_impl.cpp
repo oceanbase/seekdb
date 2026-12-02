@@ -3789,6 +3789,19 @@ static int lower_range_offset(ObRawExprFactory &factory, ObRawExpr &key, Bound &
   return ret;
 }
 
+int binding::lower_window_offsets(ObRawExprFactory &factory, ObWindow &window)
+{
+  int ret = OB_SUCCESS;
+  if (window.get_window_type() == WINDOW_RANGE &&
+      (window.get_upper().interval_expr_ != nullptr || window.get_lower().interval_expr_ != nullptr)) {
+    const auto &orders = window.get_order_items();
+    CK(orders.count() == 1, OB_NOT_NULL(orders.at(0).expr_));
+    OZ(lower_range_offset(factory, *orders.at(0).expr_, window.get_upper()));
+    OZ(lower_range_offset(factory, *orders.at(0).expr_, window.get_lower()));
+  }
+  return ret;
+}
+
 int ObRawExprResolverImpl::check_and_canonicalize_window_expr(ObRawExpr *expr)
 {
   int ret = OB_SUCCESS;
@@ -3805,12 +3818,7 @@ int ObRawExprResolverImpl::check_and_canonicalize_window_expr(ObRawExpr *expr)
         window.has_frame_orig(), orders.count(), should_not_contain_window_clause(window.get_func_type()));
     if (result.status == binding::BindStatus::Bound) {
       binding::lower_window_frame(result.frame, window);
-      if (result.frame.unit == peg::FrameUnit::Range &&
-          (window.get_upper().interval_expr_ != nullptr || window.get_lower().interval_expr_ != nullptr)) {
-        CK(orders.count() == 1, OB_NOT_NULL(orders.at(0).expr_));
-        OZ(lower_range_offset(ctx_.expr_factory_, *orders.at(0).expr_, window.get_upper()));
-        OZ(lower_range_offset(ctx_.expr_factory_, *orders.at(0).expr_, window.get_lower()));
-      }
+      OZ(binding::lower_window_offsets(ctx_.expr_factory_, window));
     } else {
       binding::Diagnostic diagnostic;
       diagnostic.status = result.status;

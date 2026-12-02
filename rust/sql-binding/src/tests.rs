@@ -122,7 +122,7 @@ fn binds_ranking_window_to_input_columns_and_keeps_window_scope() {
             nulls_first: false,
         }]
     ));
-    assert!(window.ty().scalar == ScalarType::Unsigned64 && !window.ty().nullable);
+    assert!(matches!(window.ty(), Some(ColumnType { scalar: ScalarType::Unsigned64, nullable: false, .. })));
 
     let sql = b"SELECT ROW_NUMBER() OVER (PARTITION BY missing ORDER BY 1) FROM db.tab";
     let parsed = parse_query(sql);
@@ -135,6 +135,24 @@ fn binds_ranking_window_to_input_columns_and_keeps_window_scope() {
 #[test]
 fn ntile_produces_a_nullable_signed_column_in_a_derived_table() {
     let sql = b"SELECT n FROM (SELECT NTILE(?) OVER (ORDER BY Id) AS n FROM db.tab) d";
+    let parsed = parse_query(sql);
+    let query = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        query.projection[0].expression.scalar_type(),
+        Some(ColumnType {
+            scalar: ScalarType::Signed64,
+            nullable: true,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn nth_value_preserves_its_input_type_and_extends_nullability() {
+    let sql = b"SELECT n FROM (SELECT NTH_VALUE(secret,?) FROM LAST
+        OVER (ORDER BY Id ROWS 2 PRECEDING) AS n FROM db.tab) d";
     let parsed = parse_query(sql);
     let query = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
         .unwrap()
