@@ -36,7 +36,7 @@ namespace sql {
 
 namespace
 {
-class WorkAreaBackingAllocator final : public ObIAllocator
+class WorkAreaBackingAllocator final : public ObMallocAllocator
 {
 public:
   void *alloc(const int64_t size) override
@@ -51,7 +51,6 @@ public:
     return ptr;
   }
 
-  using ObIAllocator::alloc_align;
   void *alloc_align(const int64_t size, const int64_t align) override
   {
     if (!is_valid_alloc_alignment(align) || align > 16) {
@@ -116,7 +115,7 @@ private:
 WorkAreaBackingAllocator workarea_backing_allocator;
 }
 
-ObIAllocator &get_workarea_backing_allocator()
+ObMallocAllocator &get_workarea_backing_allocator()
 {
   return workarea_backing_allocator;
 }

@@ -182,7 +182,7 @@ typedef ObMalloc ObTCMalloc;
 class MemoryContextMalloc final : public ObIAllocator
 {
 public:
-  explicit MemoryContextMalloc(const ObMemAttr &attr, ObIAllocator *backing = nullptr)
+  explicit MemoryContextMalloc(const ObMemAttr &attr, lib::ObMallocAllocator *backing = nullptr)
     : attr_(attr),
       backing_(backing),
       live_bytes_(0)
@@ -203,15 +203,10 @@ public:
 
   void *alloc_align(const int64_t size, const int64_t align) override
   {
-    return alloc_align(size, align, attr_);
-  }
-
-  void *alloc_align(const int64_t size, const int64_t align, const ObMemAttr &attr) override
-  {
     if (!is_valid_alloc_alignment(align) || align > 16) {
       return nullptr;
     }
-    void *ptr = aligned_backing().alloc_align(size, 16, attr);
+    void *ptr = aligned_backing().alloc_align(size, 16);
     live_bytes_.fetch_add(ob_malloc_aligned_usable_size(ptr, 16), std::memory_order_relaxed);
     return ptr;
   }
@@ -253,7 +248,7 @@ public:
   int64_t used() const override { return total(); }
 
 private:
-  ObIAllocator &aligned_backing() const
+  lib::ObMallocAllocator &aligned_backing() const
   {
     return backing_ == nullptr ? *lib::ObMallocAllocator::get_instance() : *backing_;
   }
@@ -292,7 +287,7 @@ private:
 
 private:
   ObMemAttr attr_;
-  ObIAllocator *backing_;
+  lib::ObMallocAllocator *backing_;
   std::atomic<int64_t> live_bytes_;
 };
 

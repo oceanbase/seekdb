@@ -16,14 +16,13 @@
 
 #pragma once
 
+#include "lib/alloc/ob_malloc_allocator.h"
+
 namespace oceanbase {
-namespace common {
-class ObIAllocator;
-}
 namespace sql {
 
 // The backing owns the process-wide count. Free its blocks through the same allocator.
-common::ObIAllocator &get_workarea_backing_allocator();
+lib::ObMallocAllocator &get_workarea_backing_allocator();
 
 } // namespace sql
 } // namespace oceanbase

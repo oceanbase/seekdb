@@ -240,7 +240,7 @@ public:
     return *this;
   }
   // The backing must outlive the context and return individually freeable malloc blocks.
-  ContextParam &set_malloc_backing(common::ObIAllocator &backing)
+  ContextParam &set_malloc_backing(ObMallocAllocator &backing)
   {
     malloc_backing_ = &backing;
     return *this;
@@ -250,7 +250,7 @@ private:
   ObMemAttr attr_;
   int64_t page_size_;
   int parallel_;
-  common::ObIAllocator *malloc_backing_;
+  ObMallocAllocator *malloc_backing_;
 };
 
 struct StaticInfo
