@@ -41,8 +41,9 @@ use sql_parser::{
     routine_sql_targets, setting_assignments,
 };
 use sql_scalar::{
-    BinaryOp, BitwiseOp, Comparison, DivisionByZero, IntegerOperation, IntegerType, IntegerWidth,
-    Node as Expr, NodeId, OverflowPolicy, Program as Expressions, SqlType, Truth, Value,
+    BinaryOp, BitwiseOp, Comparison, DecimalOp, DivisionByZero, IntegerOperation, IntegerType,
+    IntegerWidth, Node as Expr, NodeId, OverflowPolicy, Program as Expressions, SqlType, Truth,
+    Value,
 };
 use std::{collections::HashMap, ops::Range, sync::Arc};
 
@@ -829,9 +830,21 @@ impl<'a> Binder<'a> {
         operation: IntegerOperation,
         operands: &[Input<'_>; 2],
     ) -> Result<(BinaryOp, SqlType), CompileError> {
-        let [left, right] = operands;
-        let left = self.integer_operand_type(left)?;
-        let right = self.integer_operand_type(right)?;
+        let [left_operand, right_operand] = operands;
+        let left = self.arithmetic_operand_type(left_operand)?;
+        let right = self.arithmetic_operand_type(right_operand)?;
+        if matches!(left, Some(SqlType::Decimal(_))) || matches!(right, Some(SqlType::Decimal(_))) {
+            let left = Self::decimal_arithmetic_type(left_operand, left);
+            let right = Self::decimal_arithmetic_type(right_operand, right);
+            let (operation, result) = match operation {
+                IntegerOperation::Add => (DecimalOp::Add, left.exact_add_sub_type(right)),
+                IntegerOperation::Sub => (DecimalOp::Sub, left.exact_add_sub_type(right)),
+                IntegerOperation::Mul => (DecimalOp::Mul, left.exact_product_type(right)),
+                _ => return Err(CompileError::Unsupported),
+            };
+            let ty = result.map_err(|_| CompileError::Unsupported)?;
+            return Ok((BinaryOp::Decimal(operation, ty), SqlType::Decimal(ty)));
+        }
         let is_unsigned = |ty| matches!(ty, Some(SqlType::Integer(IntegerType::Unsigned(_))));
         let unsigned = match operation {
             IntegerOperation::Mod => is_unsigned(left),
@@ -850,6 +863,31 @@ impl<'a> Binder<'a> {
             IntegerOperation::Mod => BinaryOp::ModSigned(zero),
         };
         Ok((operation, SIGNED_BIGINT))
+    }
+
+    fn arithmetic_operand_type(&self, input: &Input<'_>) -> Result<Option<SqlType>, CompileError> {
+        if let Input::Literal(Value::Decimal(value)) = input {
+            return Ok(Some(SqlType::Decimal(value.exact_type())));
+        }
+        match self.input_type(input)? {
+            Some(ty) => Ok(Some(ty)),
+            None => self.integer_operand_type(input),
+        }
+    }
+
+    fn decimal_arithmetic_type(input: &Input<'_>, ty: Option<SqlType>) -> DecimalType {
+        let digits = match (input, ty) {
+            (_, Some(SqlType::Decimal(ty))) => return ty,
+            (Input::Integer(value), _) => value.unsigned_abs().checked_ilog10().unwrap_or(0) + 1,
+            (_, Some(SqlType::Integer(IntegerType::Signed(width)))) => {
+                (width.unsigned_max() >> 1).ilog10() + 1
+            }
+            (_, Some(SqlType::Integer(IntegerType::Unsigned(width)))) => {
+                width.unsigned_max().ilog10() + 1
+            }
+            (_, None) => 1,
+        };
+        DecimalType::new(digits as u8, 0).expect("integer precision fits DECIMAL")
     }
 
     fn check_input_type(target: Option<SqlType>, source: SqlType) -> Result<(), CompileError> {
@@ -912,8 +950,10 @@ impl<'a> Binder<'a> {
                 let (operation, ty) = self.arithmetic_operation(*operation, operands)?;
                 Self::check_input_type(target, ty)?;
                 let [left, right] = operands.as_ref();
-                let left = self.bind_integer_operand(left)?;
-                let right = self.bind_integer_operand(right)?;
+                let left_type = self.arithmetic_operand_type(left)?;
+                let right_type = self.arithmetic_operand_type(right)?;
+                let left = self.bind_input(left, left_type)?;
+                let right = self.bind_input(right, right_type)?;
                 Expr::Binary(operation, left, right)
             }
             Input::Bitwise(operation, operands) => {
@@ -945,10 +985,7 @@ impl<'a> Binder<'a> {
                 Some(SqlType::Integer(IntegerType::Unsigned(_))) => {
                     Value::Unsigned((*value).try_into().map_err(|_| CompileError::Unsupported)?)
                 }
-                _ => Value::Decimal(Arc::new(
-                    Decimal::from_sql_text(value.to_string().as_bytes())
-                        .map_err(|_| CompileError::InvalidProgram)?,
-                )),
+                _ => Value::Decimal(Arc::new(Decimal::from_integer(*value))),
             }),
         };
         Ok(self.emit_expression(expression))
