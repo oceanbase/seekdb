@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{Instruction, Program, Slot};
+use crate::{Address, Handler, Instruction, Matcher, Program, Slot};
 use sql_decimal::{Decimal, DecimalType, DeclarationError};
 use sql_parser::{
     embedded_sql_symbols,
@@ -20,9 +20,12 @@ use sql_parser::{
     query::{assignment_target, assignment_value, name_is_wildcard, name_parts},
     rewrite_routine_sql,
     routine::{
-        block_declarations, block_statements, control_alternative, control_body, control_condition,
-        control_has_alternative, declaration_default, declaration_has_default, declaration_names,
-        declaration_type, return_expression, routine_body, routine_sql_statement,
+        block_declarations, block_statements, condition_declaration_value, condition_error_code,
+        condition_is_sqlstate, condition_name, condition_sqlstate, control_alternative,
+        control_body, control_condition, control_has_alternative, declaration_default,
+        declaration_has_default, declaration_names, declaration_type, handler_body,
+        handler_conditions, handler_continues, return_expression, routine_body,
+        routine_sql_statement,
     },
     routine_sql_targets, setting_assignments, BinaryOperator, LiteralKind, Node, NodeKind,
     SqlSymbolBinding, TypeName, UnaryOperator,
@@ -30,7 +33,7 @@ use sql_parser::{
 use sql_scalar::{
     BinaryOp, Comparison, Node as Expr, NodeId, OverflowPolicy, Program as Expressions, Value,
 };
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, ops::Range, sync::Arc};
 
 pub struct Parameter<'a> {
     pub name: &'a [u8],
@@ -50,6 +53,11 @@ pub enum CompileError {
     UnknownTarget(Vec<u8>),
     UnknownSource(Vec<u8>),
     ReturnOutsideFunction,
+    DuplicateCondition(Vec<u8>),
+    UnknownCondition(Vec<u8>),
+    DuplicateHandler,
+    BadSqlState(Vec<u8>),
+    DeclarationAfterHandler,
     UnsupportedSql,
     InvalidProgram,
 }
@@ -58,6 +66,7 @@ pub struct CompiledBody {
     pub program: Program,
     pub outputs: Vec<Slot>,
     pub has_return: bool,
+    pub has_handlers: bool,
     pub sql_commands: Vec<BoundSql>,
 }
 
@@ -84,6 +93,16 @@ struct Declaration<'a> {
     default: Option<Input<'a>>,
 }
 
+enum BlockDeclaration<'a> {
+    Local(Declaration<'a>),
+    Condition(&'a [u8], &'a Node),
+    Handler {
+        continues: bool,
+        conditions: &'a [Node],
+        body: Vec<Statement<'a>>,
+    },
+}
+
 enum Statement<'a> {
     Block(Block<'a>),
     Set(Vec<(&'a [u8], Input<'a>)>),
@@ -104,7 +123,7 @@ enum Statement<'a> {
 }
 
 struct Block<'a> {
-    declarations: Vec<Declaration<'a>>,
+    declarations: Vec<BlockDeclaration<'a>>,
     statements: Vec<Statement<'a>>,
 }
 
@@ -117,7 +136,21 @@ impl<'a> Block<'a> {
         }
         let declarations = block_declarations(node)
             .iter()
-            .map(Declaration::decode)
+            .map(|node| match node.kind() {
+                NodeKind::PlDeclaration => {
+                    Some(BlockDeclaration::Local(Declaration::decode(node)?))
+                }
+                NodeKind::PlConditionDeclaration => Some(BlockDeclaration::Condition(
+                    identifier(condition_name(node))?,
+                    condition_declaration_value(node),
+                )),
+                NodeKind::PlHandler => Some(BlockDeclaration::Handler {
+                    continues: handler_continues(node),
+                    conditions: handler_conditions(node),
+                    body: Statement::decode_list(handler_body(node), depth + 1)?,
+                }),
+                _ => None,
+            })
             .collect::<Option<_>>()?;
         let statements = Statement::decode_list(node, depth + 1)?;
         Some(Self {
@@ -290,8 +323,42 @@ struct Binding {
     ty: DecimalType,
 }
 
+#[derive(Default)]
+struct Scope<'a> {
+    variables: HashMap<Vec<u8>, Binding>,
+    conditions: HashMap<Vec<u8>, &'a Node>,
+}
+
+struct BoundHandler {
+    conditions: Box<[Matcher]>,
+    protected: Vec<(Range<Address>, Address)>,
+    body: Range<Address>,
+    depth: usize,
+    continues: bool,
+    exit: Address,
+}
+
+impl BoundHandler {
+    fn into_handlers(self) -> impl Iterator<Item = Handler> {
+        self.protected
+            .into_iter()
+            .map(move |(protected, after_statement)| Handler {
+                protected,
+                depth: self.depth,
+                entry: self.body.start,
+                body_end: self.body.end,
+                resume: if self.continues {
+                    after_statement
+                } else {
+                    self.exit
+                },
+                conditions: self.conditions.clone(),
+            })
+    }
+}
+
 struct Binder<'a> {
-    scopes: Vec<HashMap<Vec<u8>, Binding>>,
+    scopes: Vec<Scope<'a>>,
     slots: usize,
     instructions: Vec<Instruction>,
     expressions: Vec<Expr>,
@@ -299,11 +366,17 @@ struct Binder<'a> {
     return_type: Option<DecimalType>,
     source: &'a [u8],
     sql_commands: Vec<BoundSql>,
+    handlers: Vec<BoundHandler>,
+    active_handlers: Vec<usize>,
 }
 
-impl Binder<'_> {
+impl<'a> Binder<'a> {
     fn declare(&mut self, name: &[u8], ty: DecimalType) -> Result<Binding, CompileError> {
-        let scope = self.scopes.last_mut().ok_or(CompileError::InvalidProgram)?;
+        let scope = &mut self
+            .scopes
+            .last_mut()
+            .ok_or(CompileError::InvalidProgram)?
+            .variables;
         let key = name.to_ascii_lowercase();
         if scope.contains_key(&key) {
             return Err(CompileError::DuplicateVariable(name.to_vec()));
@@ -322,7 +395,7 @@ impl Binder<'_> {
         self.scopes
             .iter()
             .rev()
-            .find_map(|scope| scope.get(&key))
+            .find_map(|scope| scope.variables.get(&key))
             .copied()
     }
 
@@ -360,31 +433,152 @@ impl Binder<'_> {
         });
     }
 
-    fn bind_block(&mut self, block: Block<'_>) -> Result<(), CompileError> {
-        self.scopes.push(HashMap::new());
-        for declaration in block.declarations {
-            let ty = DecimalType::declare(declaration.precision, declaration.scale).map_err(
-                |error| CompileError::Declaration {
+    fn bind_local(&mut self, declaration: Declaration<'a>) -> Result<(), CompileError> {
+        let before = self.instructions.len();
+        let ty =
+            DecimalType::declare(declaration.precision, declaration.scale).map_err(|error| {
+                CompileError::Declaration {
                     name: declaration.names[0].to_vec(),
                     precision: declaration.precision,
                     scale: declaration.scale,
                     error,
-                },
-            )?;
-            let default = declaration
-                .default
-                .as_ref()
-                .map(|input| self.bind_input(input))
-                .transpose()?
-                .unwrap_or_else(|| self.emit_expression(Expr::Constant(Value::Null)));
-            for name in declaration.names {
-                let binding = self.declare(name, ty)?;
-                self.assign(binding, default);
+                }
+            })?;
+        let default = declaration
+            .default
+            .as_ref()
+            .map(|input| self.bind_input(input))
+            .transpose()?
+            .unwrap_or_else(|| self.emit_expression(Expr::Constant(Value::Null)));
+        for name in declaration.names {
+            let binding = self.declare(name, ty)?;
+            self.assign(binding, default);
+        }
+        let after = self.instructions.len();
+        self.protect(before..after, after);
+        Ok(())
+    }
+
+    fn bind_block(&mut self, block: Block<'a>) -> Result<(), CompileError> {
+        self.scopes.push(Scope::default());
+        let depth = self.scopes.len();
+        let start = self.instructions.len();
+        let enclosing_count = self.active_handlers.len();
+        let mut handlers = Vec::new();
+        let mut skip_handlers = None;
+        for declaration in block.declarations {
+            match declaration {
+                BlockDeclaration::Local(local) if skip_handlers.is_none() => {
+                    self.bind_local(local)?
+                }
+                BlockDeclaration::Condition(name, node) if skip_handlers.is_none() => {
+                    let scope = self.scopes.last_mut().ok_or(CompileError::InvalidProgram)?;
+                    if scope
+                        .conditions
+                        .insert(name.to_ascii_lowercase(), node)
+                        .is_some()
+                    {
+                        return Err(CompileError::DuplicateCondition(name.to_vec()));
+                    }
+                }
+                BlockDeclaration::Handler {
+                    continues,
+                    conditions,
+                    body,
+                } => {
+                    let declarations_end = *skip_handlers.get_or_insert_with(|| {
+                        let position = self.instructions.len();
+                        self.instructions.push(Instruction::Jump(0));
+                        position
+                    });
+                    let entry = self.instructions.len();
+                    self.scopes.push(Scope::default());
+                    self.bind_statements(body)?;
+                    self.scopes.pop();
+                    self.instructions.push(Instruction::EndHandler);
+                    let mut filters = Vec::with_capacity(conditions.len());
+                    for condition in conditions {
+                        let matcher = self.bind_matcher(condition)?;
+                        if filters.contains(&matcher)
+                            || handlers.iter().any(|&index: &usize| {
+                                self.handlers[index].conditions.contains(&matcher)
+                            })
+                        {
+                            return Err(CompileError::DuplicateHandler);
+                        }
+                        filters.push(matcher);
+                    }
+                    let protected = if !continues && start < declarations_end {
+                        vec![(start..declarations_end, declarations_end)]
+                    } else {
+                        Vec::new()
+                    };
+                    handlers.push(self.handlers.len());
+                    self.handlers.push(BoundHandler {
+                        conditions: filters.into_boxed_slice(),
+                        protected,
+                        body: entry..self.instructions.len(),
+                        depth,
+                        continues,
+                        exit: 0,
+                    });
+                }
+                _ => return Err(CompileError::DeclarationAfterHandler),
             }
         }
+        if let Some(skip) = skip_handlers {
+            self.instructions[skip] = Instruction::Jump(self.instructions.len());
+        }
+        self.active_handlers.extend(handlers.iter().copied());
         self.bind_statements(block.statements)?;
+        self.active_handlers.truncate(enclosing_count);
+        for index in handlers {
+            self.handlers[index].exit = self.instructions.len();
+        }
         self.scopes.pop();
         Ok(())
+    }
+
+    fn bind_matcher(&self, node: &Node) -> Result<Matcher, CompileError> {
+        let node = match node.kind() {
+            NodeKind::SqlException => return Ok(Matcher::Exception),
+            NodeKind::SqlWarning => return Ok(Matcher::Warning),
+            NodeKind::SqlNotFound => return Ok(Matcher::NotFound),
+            NodeKind::Ident => {
+                let name = node.as_text();
+                let key = name.to_ascii_lowercase();
+                self.scopes
+                    .iter()
+                    .rev()
+                    .find_map(|scope| scope.conditions.get(&key).copied())
+                    .ok_or_else(|| CompileError::UnknownCondition(name.to_vec()))?
+            }
+            NodeKind::PlCondition => node,
+            _ => return Err(CompileError::InvalidProgram),
+        };
+        if condition_is_sqlstate(node) {
+            let state = condition_sqlstate(node);
+            let code = <[u8; 5]>::try_from(state).ok().filter(|state| {
+                !state.starts_with(b"00")
+                    && state
+                        .iter()
+                        .all(|byte| byte.is_ascii_digit() || byte.is_ascii_uppercase())
+            });
+            code.map(Matcher::SqlState)
+                .ok_or_else(|| CompileError::BadSqlState(state.to_vec()))
+        } else {
+            Ok(Matcher::ErrorNumber(condition_error_code(node) as u32))
+        }
+    }
+
+    fn protect(&mut self, range: Range<Address>, resume: Address) {
+        if !range.is_empty() {
+            for &handler in &self.active_handlers {
+                self.handlers[handler]
+                    .protected
+                    .push((range.clone(), resume));
+            }
+        }
     }
 
     fn bind_condition(&mut self, predicate: &Predicate<'_>) -> Result<NodeId, CompileError> {
@@ -398,10 +592,15 @@ impl Binder<'_> {
         }
     }
 
-    fn bind_statements(&mut self, statements: Vec<Statement<'_>>) -> Result<(), CompileError> {
+    fn bind_statements(&mut self, statements: Vec<Statement<'a>>) -> Result<(), CompileError> {
         for statement in statements {
+            let start = self.instructions.len();
+            let mut protected_end = None;
             match statement {
-                Statement::Block(block) => self.bind_block(block)?,
+                Statement::Block(block) => {
+                    self.bind_block(block)?;
+                    continue;
+                }
                 Statement::Sql { statement, targets } => self.bind_sql(statement, &targets)?,
                 Statement::Return(input) => {
                     let target = self
@@ -431,6 +630,7 @@ impl Binder<'_> {
                         condition,
                         otherwise: 0,
                     });
+                    protected_end = Some(self.instructions.len());
                     self.bind_statements(body)?;
                     let skip_alternative = self.instructions.len();
                     self.instructions.push(Instruction::Jump(0));
@@ -449,6 +649,7 @@ impl Binder<'_> {
                         condition,
                         otherwise: 0,
                     });
+                    protected_end = Some(self.instructions.len());
                     self.bind_statements(body)?;
                     self.instructions.push(Instruction::Jump(branch));
                     self.instructions[branch] = Instruction::Branch {
@@ -457,6 +658,8 @@ impl Binder<'_> {
                     };
                 }
             }
+            let end = self.instructions.len();
+            self.protect(start..protected_end.unwrap_or(end), end);
         }
         Ok(())
     }
@@ -543,7 +746,7 @@ pub fn compile_routine(
         return Ok(None);
     }
     let mut binder = Binder {
-        scopes: vec![HashMap::new()],
+        scopes: vec![Scope::default()],
         slots: 0,
         instructions: Vec::new(),
         expressions: Vec::new(),
@@ -551,6 +754,8 @@ pub fn compile_routine(
         return_type,
         source,
         sql_commands: Vec::new(),
+        handlers: Vec::new(),
+        active_handlers: Vec::new(),
     };
     let mut outputs = Vec::new();
     for parameter in parameters {
@@ -572,17 +777,25 @@ pub fn compile_routine(
         .any(|instruction| matches!(instruction, Instruction::Return(_)));
     let expressions =
         Expressions::prepare(binder.expressions).map_err(|_| CompileError::InvalidProgram)?;
+    let handlers: Vec<_> = binder
+        .handlers
+        .into_iter()
+        .flat_map(BoundHandler::into_handlers)
+        .collect();
+    let has_handlers = !handlers.is_empty();
     let program = Program::prepare(
         binder.instructions,
         expressions,
         outputs.clone(),
         binder.slots,
     )
+    .and_then(|program| program.with_handlers(handlers))
     .map_err(|_| CompileError::InvalidProgram)?;
     Ok(Some(CompiledBody {
         program,
         outputs,
         has_return,
+        has_handlers,
         sql_commands: binder.sql_commands,
     }))
 }

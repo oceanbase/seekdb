@@ -39,4 +39,28 @@ SELECT @total AS caught_warning;
 DROP PROCEDURE native_handler;
 DROP PROCEDURE native_exit_handler;
 DROP PROCEDURE native_warning_handler;
+CREATE TABLE decimal_handler_rows (id DECIMAL(8,0) PRIMARY KEY);
+INSERT INTO decimal_handler_rows VALUES (1);
+DELIMITER //;
+CREATE PROCEDURE decimal_scoped_handler(
+    OUT was_caught DECIMAL(8,0), OUT was_exited DECIMAL(8,0), OUT was_resumed DECIMAL(8,0))
+BEGIN
+  DECLARE key_collision CONDITION FOR 1062;
+  DECLARE CONTINUE HANDLER FOR key_collision SET was_caught = 10;
+  SET was_caught = 0;
+  INSERT INTO decimal_handler_rows VALUES (1);
+  SET was_resumed = 1;
+  BEGIN
+    DECLARE EXIT HANDLER FOR NOT FOUND SET was_exited = 11;
+    SELECT id INTO was_exited FROM decimal_handler_rows WHERE id = 999;
+    SET was_exited = 99;
+  END;
+END//
+DELIMITER ;//
+CALL decimal_scoped_handler(@caught, @exited, @resumed);
+--enable_query_log
+SELECT @caught AS handled_duplicate, @exited AS exited_block, @resumed AS ran_successor;
+--disable_query_log
+DROP PROCEDURE decimal_scoped_handler;
+DROP TABLE decimal_handler_rows;
 --enable_query_log

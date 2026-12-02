@@ -49,6 +49,11 @@ mod ffi {
         UnknownTarget,
         UnknownSource,
         ReturnOutsideFunction,
+        DuplicateCondition,
+        UnknownCondition,
+        DuplicateHandler,
+        BadSqlState,
+        DeclarationAfterHandler,
         InvalidProgram,
     }
 
@@ -71,6 +76,7 @@ mod ffi {
         program: Box<PreparedRoutine>,
         outputs: Vec<usize>,
         has_return: bool,
+        has_handlers: bool,
         sql_commands: Vec<BoundSql>,
     }
 
@@ -925,6 +931,7 @@ fn compile_body(
         program: Box::new(PreparedRoutine(None)),
         outputs: Vec::new(),
         has_return: false,
+        has_handlers: false,
         sql_commands: Vec::new(),
     };
     let parameters = parameters.iter().map(|parameter| {
@@ -960,6 +967,7 @@ fn compile_body(
             result.program.0 = Some(Arc::new(body.program));
             result.outputs = body.outputs;
             result.has_return = body.has_return;
+            result.has_handlers = body.has_handlers;
             BodyStatus::Compiled
         }
         Err(CompileError::Declaration { name, precision, scale, error }) => {
@@ -986,6 +994,20 @@ fn compile_body(
         }
         Err(CompileError::InvalidProgram) => BodyStatus::InvalidProgram,
         Err(CompileError::ReturnOutsideFunction) => BodyStatus::ReturnOutsideFunction,
+        Err(CompileError::DuplicateCondition(name)) => {
+            result.name = name;
+            BodyStatus::DuplicateCondition
+        }
+        Err(CompileError::UnknownCondition(name)) => {
+            result.name = name;
+            BodyStatus::UnknownCondition
+        }
+        Err(CompileError::BadSqlState(state)) => {
+            result.name = state;
+            BodyStatus::BadSqlState
+        }
+        Err(CompileError::DuplicateHandler) => BodyStatus::DuplicateHandler,
+        Err(CompileError::DeclarationAfterHandler) => BodyStatus::DeclarationAfterHandler,
     };
     result
 }

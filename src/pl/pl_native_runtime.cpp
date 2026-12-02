@@ -1038,6 +1038,21 @@ int compile_routine_body(const share::schema::ObRoutineInfo &routine, const Pars
     case BodyStatus::ReturnOutsideFunction:
       LOG_USER_ERROR(OB_ER_SP_BADRETURN);
       return OB_ER_SP_BADRETURN;
+    case BodyStatus::DuplicateCondition:
+      LOG_USER_ERROR(OB_ERR_SP_DUP_CONDITION, name.length(), name.ptr());
+      return OB_ERR_SP_DUP_CONDITION;
+    case BodyStatus::UnknownCondition:
+      LOG_USER_ERROR(OB_ERR_SP_COND_MISMATCH, name.length(), name.ptr());
+      return OB_ERR_SP_COND_MISMATCH;
+    case BodyStatus::BadSqlState:
+      LOG_USER_ERROR(OB_ER_SP_BAD_SQLSTATE, name.length(), name.ptr());
+      return OB_ER_SP_BAD_SQLSTATE;
+    case BodyStatus::DuplicateHandler:
+      LOG_USER_ERROR(OB_ERR_SP_DUP_HANDLER);
+      return OB_ERR_SP_DUP_HANDLER;
+    case BodyStatus::DeclarationAfterHandler:
+      LOG_USER_ERROR(OB_ER_SP_VARCOND_AFTER_CURSHNDLR);
+      return OB_ER_SP_VARCOND_AFTER_CURSHNDLR;
     default:
       return OB_ERR_UNEXPECTED;
   }
@@ -1150,7 +1165,7 @@ int ObPLFunction::compile_native_body(const share::schema::ObRoutineInfo &routin
   }
   native_routine_ = OB_NEWx(NativeRoutine, (&get_allocator()), std::move(compilation->program),
       std::move(compilation->outputs), std::move(commands), std::vector<NativeRowField>(),
-      false, false, 0);
+      compilation->has_handlers, false, 0);
   return native_routine_ == nullptr ? OB_ALLOCATE_MEMORY_FAILED : OB_SUCCESS;
 }
 

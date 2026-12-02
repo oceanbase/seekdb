@@ -120,27 +120,27 @@ pub(crate) fn cursor_fetch_targets(node: &Node) -> &[Node] {
     &node.children[1].children[0].children
 }
 
-pub(crate) fn handler_conditions(node: &Node) -> &[Node] {
+pub fn handler_conditions(node: &Node) -> &[Node] {
     &node.children[0].children
 }
 
-pub(crate) fn handler_body(node: &Node) -> &Node {
+pub fn handler_body(node: &Node) -> &Node {
     &node.children[1]
 }
 
-pub(crate) fn handler_continues(node: &Node) -> bool {
+pub fn handler_continues(node: &Node) -> bool {
     node.value == 1
 }
 
-pub(crate) fn condition_name(node: &Node) -> &Node {
+pub fn condition_name(node: &Node) -> &Node {
     &node.children[0]
 }
 
-pub(crate) fn condition_declaration_value(node: &Node) -> &Node {
+pub fn condition_declaration_value(node: &Node) -> &Node {
     &node.children[1]
 }
 
-pub(crate) fn condition_is_sqlstate(node: &Node) -> bool {
+pub fn condition_is_sqlstate(node: &Node) -> bool {
     match node.kind {
         Kind::SqlState => true,
         Kind::PlCondition => node.children[0].kind == Kind::SqlState,
@@ -148,7 +148,7 @@ pub(crate) fn condition_is_sqlstate(node: &Node) -> bool {
     }
 }
 
-pub(crate) fn condition_sqlstate(node: &Node) -> &[u8] {
+pub fn condition_sqlstate(node: &Node) -> &[u8] {
     let state = if node.kind == Kind::PlCondition {
         &node.children[0]
     } else {
@@ -157,7 +157,7 @@ pub(crate) fn condition_sqlstate(node: &Node) -> &[u8] {
     state.children[0].text.as_bytes()
 }
 
-pub(crate) fn condition_error_code(node: &Node) -> u64 {
+pub fn condition_error_code(node: &Node) -> u64 {
     node.children[0].value
 }
 
