@@ -442,9 +442,15 @@ pub(crate) fn cast_array(cast: &Node) -> bool {
     cast.value & 2 != 0
 }
 
+pub struct NumericCastSyntax<'a> {
+    pub value: &'a Node,
+    pub target: sql_types::SqlType,
+    pub zero_decimal_precision: bool,
+}
+
 impl Node {
-    pub fn integer_cast(&self) -> Option<(&Node, sql_types::IntegerType)> {
-        use sql_types::{IntegerType, IntegerWidth::Bits64};
+    pub fn numeric_cast(&self) -> Option<NumericCastSyntax<'_>> {
+        use sql_types::{DecimalType, IntegerType, IntegerWidth::Bits64, SqlType};
 
         let node = self.unparenthesized();
         if node.kind != Kind::Cast || cast_ignore(node) || cast_array(node) {
@@ -454,12 +460,24 @@ impl Node {
         if target.kind != Kind::CastType {
             return None;
         }
-        let integer = match type_syntax(target).name {
-            TypeName::Signed => IntegerType::Signed(Bits64),
-            TypeName::Unsigned => IntegerType::Unsigned(Bits64),
+        let syntax = type_syntax(target);
+        let mut zero_decimal_precision = false;
+        let target = match syntax.name {
+            TypeName::Signed => SqlType::Integer(IntegerType::Signed(Bits64)),
+            TypeName::Unsigned => SqlType::Integer(IntegerType::Unsigned(Bits64)),
+            TypeName::Decimal => {
+                let precision = if syntax.has_precision { syntax.precision } else { 10 };
+                let scale = if syntax.has_scale { syntax.scale } else { 0 };
+                if precision == 0 && scale != 0 {
+                    return None;
+                }
+                zero_decimal_precision = precision == 0;
+                let precision = if zero_decimal_precision { 10 } else { precision };
+                SqlType::Decimal(DecimalType::new(precision.try_into().ok()?, scale.try_into().ok()?).ok()?)
+            }
             _ => return None,
         };
-        Some((cast_argument(node), integer))
+        Some(NumericCastSyntax { value: cast_argument(node), target, zero_decimal_precision })
     }
 }
 

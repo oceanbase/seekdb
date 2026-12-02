@@ -1,0 +1,28 @@
+CREATE TABLE binding_decimal_cast (id INT PRIMARY KEY, n BIGINT, d DECIMAL(8,2));
+INSERT INTO binding_decimal_cast VALUES(1,-1,1.50),(2,9223372036854775807,-2.50),(3,NULL,NULL);
+SELECT id,CAST(d AS DECIMAL) AS a,CAST(d AS DECIMAL(5,1)) AS b FROM binding_decimal_cast ORDER BY id;
+SELECT CAST(2.55 AS DECIMAL(6,2)) AS a,CAST(2.55 AS DECIMAL(0)) AS b,CAST(NULL AS DECIMAL(5,2)) AS c;
+SELECT CAST('999.995' AS DECIMAL(5,2)) AS a,CAST('-999.995' AS DECIMAL(5,2)) AS b;
+SHOW WARNINGS;
+--error 1427
+SELECT CAST(1 AS DECIMAL(2,3));
+--error 1426
+SELECT CAST(1 AS DECIMAL(66,2));
+--error 1425
+SELECT CAST(1 AS DECIMAL(40,31));
+SELECT id,v,v+0.75 AS a FROM
+(SELECT id,CAST(n AS DECIMAL(25,4)) AS v FROM binding_decimal_cast) q ORDER BY id;
+CREATE VIEW binding_decimal_cast_v AS
+SELECT id,CAST(d AS DECIMAL(5,2)) AS a,CAST(d AS DECIMAL(0)) AS b FROM binding_decimal_cast;
+SELECT * FROM binding_decimal_cast_v ORDER BY id;
+DROP VIEW binding_decimal_cast_v;
+PREPARE binding_decimal_cast_ps FROM 'SELECT CAST(? AS DECIMAL(5,2)) AS v';
+SET @binding_cast_value='999.995';
+EXECUTE binding_decimal_cast_ps USING @binding_cast_value;
+SET @binding_cast_value=NULL;
+EXECUTE binding_decimal_cast_ps USING @binding_cast_value;
+DEALLOCATE PREPARE binding_decimal_cast_ps;
+UPDATE binding_decimal_cast SET d=CAST('12.255' AS DECIMAL(5,2)) WHERE id=3;
+INSERT INTO binding_decimal_cast(id,d) VALUES(5,CAST('12.045' AS DECIMAL(5,2)));
+SELECT id,d FROM binding_decimal_cast ORDER BY id;
+DROP TABLE binding_decimal_cast;

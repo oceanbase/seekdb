@@ -178,6 +178,7 @@ mod ffi {
         ArgumentCase,
         CastSigned,
         CastUnsigned,
+        CastDecimal,
     }
 
     enum CatalogScalar {
@@ -616,6 +617,8 @@ mod ffi {
     struct OperationBinding {
         kind: OperationKind,
         distinct: bool,
+        cast_precision: i16,
+        cast_scale: i16,
         left: ExpressionBinding,
         right: ExpressionBinding,
         first_operand: usize,
@@ -1893,12 +1896,19 @@ impl EncodedExpressions {
                 );
                 return self.push_operation(binding);
             }
-            Expression::IntegerCast { value, target, .. } => {
-                let kind = match target {
-                    Signed(_) => ffi::OperationKind::CastSigned,
-                    Unsigned(_) => ffi::OperationKind::CastUnsigned,
+            Expression::Cast { value, target, zero_decimal_precision, .. } => {
+                let (kind, precision, scale) = match target {
+                    sql_types::SqlType::Integer(Signed(_)) => (ffi::OperationKind::CastSigned, 0, 0),
+                    sql_types::SqlType::Integer(Unsigned(_)) => (ffi::OperationKind::CastUnsigned, 0, 0),
+                    sql_types::SqlType::Decimal(decimal) => (
+                        ffi::OperationKind::CastDecimal,
+                        if zero_decimal_precision { 0 } else { i16::from(decimal.precision()) },
+                        i16::from(decimal.scale()),
+                    ),
                 };
-                let binding = self.operation(kind, *value, Expression::Null, Vec::new());
+                let mut binding = self.operation(kind, *value, Expression::Null, Vec::new());
+                binding.cast_precision = precision;
+                binding.cast_scale = scale;
                 return self.push_operation(binding);
             }
             Expression::Aggregate(aggregate) => {
@@ -2008,6 +2018,8 @@ impl EncodedExpressions {
         ffi::OperationBinding {
             kind,
             distinct: false,
+            cast_precision: 0,
+            cast_scale: 0,
             left,
             right,
             first_operand,

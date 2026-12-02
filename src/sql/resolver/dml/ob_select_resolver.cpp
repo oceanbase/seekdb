@@ -1444,7 +1444,7 @@ struct BoundExpressions {
   int lower_window(const binding::WindowBinding &window, ObRawExpr *&expr);
   int share(ObRawExpr *&expr);
   int lower_operation(const binding::OperationBinding &operation, ObRawExpr *&expr);
-  int lower_integer_cast(const binding::ExpressionBinding &input, bool unsigned_target, ObRawExpr *&expr);
+  int lower_cast(const binding::OperationBinding &operation, ObRawExpr *&expr);
   int lower_case(const binding::OperationBinding &operation, ObItemType type, ObRawExpr *&expr);
   int lower_aggregate(const binding::OperationBinding &operation, ObItemType type, ObRawExpr *&expr);
   int create_aggregate(ObItemType type, size_t first, size_t count,
@@ -1862,8 +1862,8 @@ int BoundExpressions::lower_operation(const binding::OperationBinding &operation
   ObOpRawExpr *node = nullptr;
   const Kind kind = operation.kind;
   const ObItemType type = bound_operation_type(kind);
-  if (kind == Kind::CastSigned || kind == Kind::CastUnsigned) {
-    OZ(lower_integer_cast(operation.left, kind == Kind::CastUnsigned, expr));
+  if (kind == Kind::CastSigned || kind == Kind::CastUnsigned || kind == Kind::CastDecimal) {
+    OZ(lower_cast(operation, expr));
   } else if (kind == Kind::Case || kind == Kind::ArgumentCase) {
     OZ(lower_case(operation, type, expr));
   } else if (IS_AGGR_FUN(type)) {
@@ -1916,10 +1916,17 @@ int BoundExpressions::lower_operation(const binding::OperationBinding &operation
   return ret;
 }
 
-int BoundExpressions::lower_integer_cast(const binding::ExpressionBinding &input,
-                                         bool unsigned_target, ObRawExpr *&expr)
+int BoundExpressions::lower_cast(const binding::OperationBinding &operation, ObRawExpr *&expr)
 {
+  using Kind = binding::OperationKind;
   int ret = OB_SUCCESS;
+  ObObjType type = ObMaxType;
+  switch (operation.kind) {
+    case Kind::CastSigned: type = ObIntType; break;
+    case Kind::CastUnsigned: type = ObUInt64Type; break;
+    case Kind::CastDecimal: type = ObNumberType; break;
+    default: ret = OB_ERR_UNEXPECTED; break;
+  }
   ObRawExpr *value = nullptr;
   ObConstRawExpr *descriptor = nullptr;
   ObSysFunRawExpr *cast = nullptr;
@@ -1930,11 +1937,11 @@ int BoundExpressions::lower_integer_cast(const binding::ExpressionBinding &input
     OZ(params.session_info_->get_collation_connection(collation));
   }
   ObRawExprResType target;
-  target.set_type(unsigned_target ? ObUInt64Type : ObIntType);
+  target.set_type(type);
   target.set_collation_type(collation);
-  target.set_precision(0);
-  target.set_scale(0);
-  OZ(lower(input, value));
+  target.set_precision(operation.cast_precision);
+  target.set_scale(operation.cast_scale);
+  OZ(lower(operation.left, value));
   OZ(ObRawExprUtils::create_type_expr(*params.expr_factory_, descriptor, target));
   OZ(params.expr_factory_->create_raw_expr(T_FUN_SYS_CAST, cast));
   OX(cast->set_func_name(ObString::make_string("cast")));

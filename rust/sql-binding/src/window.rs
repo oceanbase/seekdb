@@ -636,7 +636,7 @@ pub(crate) fn named_window_columns(windows: &[NamedWindow<'_>]) -> Vec<ValueRef>
                     collect(value, columns);
                 }
             }
-            Expression::IntegerCast { value, .. } => collect(value, columns),
+            Expression::Cast { value, .. } => collect(value, columns),
             Expression::Predicate(predicate) => {
                 predicate.any_operand(|operand| {
                     collect(operand, columns);
