@@ -82,6 +82,14 @@ struct IndexDefinitionAdapter;
 struct IndexTableResult;
 struct IndexQualifierResult;
 struct IndexColumnInput;
+struct IndexResolverNames;
+struct IndexCatalogNames;
+struct IndexNameCatalogFact;
+size_t index_name_character_width(rust::Slice<const uint8_t> bytes) noexcept;
+bool index_name_byte_is_space(uint8_t byte) noexcept;
+bool resolver_index_name_exists(const IndexResolverNames &names, rust::Slice<const uint8_t> candidate) noexcept;
+IndexNameCatalogFact read_catalog_index_name(const IndexCatalogNames &names,
+    rust::Slice<const uint8_t> candidate) noexcept;
 struct IndexOptionsResult;
 struct BoundIndexOptions;
 struct BoundPartition;

@@ -1411,8 +1411,8 @@ int ObAlterTableResolver::resolve_add_index(const command::BoundAlterIndex &defi
                 ret = OB_ERR_UNEXPECTED;
                 SQL_RESV_LOG(WARN, "size of index columns is less than 1", K(ret));
               } else {
-                ObString first_column_name = cnt_func_index ? ObString::make_string("functional_index") : input_index_columns_name.at(0);
-                if (OB_FAIL(generate_index_name(index_name, current_index_name_set_, first_column_name))) {
+                if (OB_FAIL(select_generated_index_name(index_name, current_index_name_set_,
+                    input_index_columns_name.at(0), cnt_func_index))) {
                 }
                 if (OB_SUCC(ret)) {
                   ObIndexNameHashWrapper index_key(index_name);
@@ -1429,12 +1429,8 @@ int ObAlterTableResolver::resolve_add_index(const command::BoundAlterIndex &defi
             } else {
               {
                 OZ(ob_write_string(*allocator_, syntax_text(definition.name), create_index_arg->index_name_));
-                ObCollationType cs_type = CS_TYPE_INVALID;
                 if (OB_FAIL(ret)) {
-                } else if (OB_UNLIKELY(NULL == session_info_)) {
-                  ret = OB_ERR_UNEXPECTED;
-                } else if (OB_FAIL(session_info_->get_collation_connection(cs_type))) {
-                } else if (OB_FAIL(ObSQLUtils::check_index_name(cs_type, create_index_arg->index_name_))) {
+                } else if (OB_FAIL(check_index_name(create_index_arg->index_name_))) {
                 } else {
                   create_index_arg->index_schema_.set_name_generated_type(GENERATED_TYPE_USER);
                 }
@@ -2308,13 +2304,8 @@ int ObAlterTableResolver::apply_renamed_index(const ObString &old_name, const Ob
   int ret = OB_SUCCESS;
   {
     {
-      ObString checked_name(new_name);
-      ObCollationType cs_type = CS_TYPE_INVALID;
       ObRenameIndexArg *rename_index_arg = NULL;
-      if (OB_ISNULL(session_info_)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(session_info_->get_collation_connection(cs_type))) {
-      } else if (OB_FAIL(ObSQLUtils::check_index_name(cs_type, checked_name))) {
+      if (OB_FAIL(check_index_name(new_name))) {
       } else {
         ObString ori_index_name;
         ObString new_index_name;

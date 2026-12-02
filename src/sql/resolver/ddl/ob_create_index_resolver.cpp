@@ -135,10 +135,8 @@ int IndexDefinitionAdapter::lower_name(rust::Slice<const uint8_t> input)
 {
   int ret = OB_SUCCESS;
   ObString index_name;
-  ObCollationType collation = CS_TYPE_INVALID;
   if (OB_FAIL(ob_write_string(*resolver.allocator_, index_definition_text(input), index_name))) {
-  } else if (OB_FAIL(resolver.session_info_->get_collation_connection(collation))) {
-  } else if (OB_FAIL(ObSQLUtils::check_index_name(collation, index_name))) {
+  } else if (OB_FAIL(resolver.check_index_name(index_name))) {
   } else {
     stmt->set_index_name(index_name);
   }

@@ -76,6 +76,10 @@ namespace wal
 {
   struct BaseInfo;
 }
+namespace sql::command
+{
+struct IndexCatalogNames;
+}
 namespace rootserver
 {
 class ObDDLOperator;
@@ -89,6 +93,7 @@ class ObDDLService : public query::ObIAuxIndexSchemaChecker
 {
 public:
   friend class ObPLDDLService;
+  friend struct sql::command::IndexCatalogNames;
   ObDDLService();
   virtual ~ObDDLService() {}
 
@@ -1645,7 +1650,7 @@ private:
   typedef common::hash::ObPlacementHashSet<share::schema::ObIndexNameHashWrapper, common::OB_MAX_COLUMN_NUMBER> DropIndexNameHashSet;
   typedef common::hash::ObPlacementHashSet<share::schema::ObIndexNameHashWrapper, common::OB_MAX_COLUMN_NUMBER> RenameIndexNameHashSet;
   typedef common::hash::ObPlacementHashSet<share::schema::ObIndexNameHashWrapper, common::OB_MAX_COLUMN_NUMBER> AlterIndexNameHashSet;
-  int generate_index_name(obcall::ObCreateIndexArg &create_index_arg,
+  int assign_generated_index_name(obcall::ObCreateIndexArg &create_index_arg,
                           const share::schema::ObTableSchema &origin_table_schema,
                           const AddIndexNameHashSet &add_index_name_set,
                           const DropIndexNameHashSet &drop_index_name_set,

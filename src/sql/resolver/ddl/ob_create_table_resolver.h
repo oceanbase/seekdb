@@ -88,7 +88,8 @@ private:
   int set_index_option_to_arg();
   int set_storing_column();
   int apply_index(const command::CreationIndex &index);
-  int resolve_index_name(const common::ObString *name, const common::ObString &first_column_name);
+  int resolve_index_name(const common::ObString *name,
+      const common::ObString &first_column_name, bool functional);
   ObRawExpr* find_gen_col_expr(const uint64_t column_id);
   int get_resolve_stats_from_table_schema(const share::schema::ObTableSchema &table_schema,
                                           ObArray<ObColumnResolveStat> &stats);
@@ -108,7 +109,6 @@ private:
   common::hash::ObPlacementHashSet<share::schema::ObColumnNameHashWrapper, common::OB_MAX_COLUMN_NUMBER> column_name_set_;
   obcall::ObCreateIndexArg index_arg_;
   IndexNameSet current_index_name_set_;
-  common::hash::ObHashSet<share::schema::ObIndexNameHashWrapper> index_aux_name_set_;
   common::ObSEArray<GenColExpr, 5> gen_col_exprs_;//store generated column and dependent exprs
   common::ObSEArray<ObRawExpr *, 5> constraint_exprs_;//store constraint exprs
   common::ObSEArray<ObString, 16> cols_with_nullable_specified_;//store cols with explicitly specified defination for CTAS
