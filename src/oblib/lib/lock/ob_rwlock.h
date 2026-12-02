@@ -17,10 +17,6 @@
 #ifndef OB_RW_LOCK_H
 #define OB_RW_LOCK_H
 
-#ifndef _WIN32
-#include <pthread.h>
-#endif
-
 // Windows winspool.h defines NO_PRIORITY macro, undefine it
 #ifdef _WIN32
 #ifdef NO_PRIORITY
@@ -28,21 +24,15 @@
 #endif
 #endif
 
-#ifdef _WIN32
-#include <shared_mutex>
 #include <errno.h>
-#endif
+#include <shared_mutex>
 
 namespace oceanbase
 {
 namespace obsys
 {
 
-#ifdef _WIN32
 typedef std::shared_mutex rwlock_type_t;
-#else
-typedef pthread_rwlock_t rwlock_type_t;
-#endif
 
 template <class T>
 class ObLockGuardBase
