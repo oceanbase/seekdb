@@ -26,6 +26,7 @@ pub enum SqlType {
     Varbinary(BinaryStringType),
     Char(CharacterType),
     Binary(BinaryStringType),
+    Temporal(TemporalType),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -164,6 +165,64 @@ impl BitType {
 
     pub const fn max_value(self) -> u64 {
         u64::MAX >> (Self::MAX_WIDTH - self.width())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct FractionalSecondsPrecision(u8);
+
+impl FractionalSecondsPrecision {
+    pub const MAX: u8 = 6;
+
+    pub fn new(digits: u64) -> Option<Self> {
+        (digits <= u64::from(Self::MAX)).then_some(Self(digits as u8))
+    }
+
+    pub const fn digits(self) -> u8 {
+        self.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TemporalType {
+    Date,
+    DateTime(FractionalSecondsPrecision),
+    Time(FractionalSecondsPrecision),
+    Timestamp(FractionalSecondsPrecision),
+    Year,
+}
+
+impl TemporalType {
+    pub fn same_kind(self, other: Self) -> bool {
+        std::mem::discriminant(&self) == std::mem::discriminant(&other)
+    }
+
+    pub fn converts_from_without_context(self, source: Self) -> bool {
+        use TemporalType::*;
+        self.same_kind(source)
+            || matches!((source, self), (Date, DateTime(_) | Time(_)) | (DateTime(_), Date | Time(_)))
+    }
+
+    pub fn common_choice_type(self, other: Self) -> Option<Self> {
+        use TemporalType::*;
+        Some(match (self, other) {
+            (Date, Date) => Date,
+            (Year, Year) => Year,
+            (DateTime(left), DateTime(right)) => DateTime(left.max(right)),
+            (Time(left), Time(right)) => Time(left.max(right)),
+            (Timestamp(left), Timestamp(right)) => Timestamp(left.max(right)),
+            (Date, DateTime(precision)) | (DateTime(precision), Date) => DateTime(precision),
+            _ => return None,
+        })
+    }
+
+    pub const fn fractional_seconds(self) -> Option<FractionalSecondsPrecision> {
+        match self {
+            Self::Date | Self::Year => None,
+            Self::DateTime(precision) | Self::Time(precision) | Self::Timestamp(precision) => {
+                Some(precision)
+            }
+        }
     }
 }
 

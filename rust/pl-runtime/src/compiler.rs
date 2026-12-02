@@ -18,7 +18,8 @@ use crate::{
 };
 use sql_decimal::{Decimal, DecimalArithmeticType, DecimalType, DeclarationError};
 use sql_parser::{
-    bind_bit_declaration, bind_integer_declaration, decode_binary_literal, embedded_sql_symbols,
+    bind_bit_declaration, bind_integer_declaration, bind_temporal_declaration, decode_binary_literal,
+    embedded_sql_symbols,
     expression::{
         between_lower, between_upper, case_arms, case_condition, case_else, case_has_else,
         case_has_operand, case_operand, case_result, is_test, membership_expressions,
@@ -40,14 +41,14 @@ use sql_parser::{
     },
     routine_sql_targets, setting_assignments, BinaryOperator, EmbeddedSql, IntegerDeclaration,
     IntegerDeclarationError, LiteralKind, MembershipSource, Node, NodeKind, SqlSymbolBinding,
-    TypeName, UnaryOperator,
+    TemporalDeclarationError, TypeName, UnaryOperator,
 };
 use sql_scalar::{
     BinaryOp, BinaryStringType, BitType, BitwiseOp, CaseSelector, CharacterAssignment, CharacterType,
     CollationCoercibility, Comparison, DecimalOp, DivisionByZero, FloatingDeclarationError,
-    FloatingOperation, FloatingType, FloatingWidth, IntegerOperation, IntegerType, IntegerWidth,
-    Node as Expr, NodeId, OverflowPolicy,
-    Program as Expressions, SqlCollation, SqlType, TextCollation, TextType, Truth, Value,
+    FloatingOperation, FloatingType, FloatingWidth, FractionalSecondsMode, IntegerOperation,
+    IntegerType, IntegerWidth, Node as Expr, NodeId, OverflowPolicy, Program as Expressions,
+    SqlCollation, SqlType, TemporalType, TextCollation, TextType, Truth, Value,
 };
 use std::{collections::HashMap, ops::Range, sync::Arc};
 
@@ -60,6 +61,7 @@ pub struct CompileOptions {
     pub invalid_signal_item_code: i32,
     pub connection_collation: Option<TextCollation>,
     pub pad_char_to_full_length: bool,
+    pub fractional_seconds_mode: FractionalSecondsMode,
 }
 
 pub struct Parameter<'a> {
@@ -82,6 +84,7 @@ pub enum CompileError {
         scale: Option<u64>,
         error: FloatingDeclarationError,
     },
+    TemporalPrecisionTooLarge { name: Vec<u8>, precision: u64 },
     StringWidthTooLarge {
         name: Vec<u8>,
         limit: u32,
@@ -232,6 +235,7 @@ impl StringType {
 enum ChoiceType {
     Numeric(ArithmeticType),
     Bit(BitType),
+    Temporal(TemporalType),
     String { ty: StringType, fixed: bool },
 }
 
@@ -240,6 +244,7 @@ impl ChoiceType {
         match self {
             Self::Numeric(ty) => ty.value_type(),
             Self::Bit(ty) => Some(SqlType::Bit(ty)),
+            Self::Temporal(ty) => Some(SqlType::Temporal(ty)),
             Self::String { ty, fixed: false } => Some(ty.sql_type()),
             Self::String { ty, fixed: true } => Some(match ty {
                 StringType::Text(ty) => SqlType::Char(ty),
@@ -251,7 +256,7 @@ impl ChoiceType {
     fn text_type(self) -> Option<TextType> {
         match self {
             Self::String { ty, .. } => ty.text_type(),
-            Self::Numeric(_) | Self::Bit(_) => None,
+            Self::Numeric(_) | Self::Bit(_) | Self::Temporal(_) => None,
         }
     }
 }
@@ -285,6 +290,7 @@ enum Input<'a> {
     InvertBits(Box<Input<'a>>),
     Negate(Box<Input<'a>>),
     IntegerCast(IntegerType, Box<Input<'a>>),
+    TemporalCast(TemporalType, Box<Input<'a>>),
     Predicate(Box<Predicate<'a>>),
     Choice(Box<Choice<'a>>),
     TextBuiltin(Box<TextBuiltin<'a>>),
@@ -436,6 +442,7 @@ struct Declaration<'a> {
 
 enum DeclaredType<'a> {
     Bit(Result<BitType, IntegerDeclarationError<'a>>),
+    Temporal(Result<TemporalType, TemporalDeclarationError<'a>>),
     Decimal {
         precision: u64,
         scale: u64,
@@ -819,7 +826,7 @@ impl<'a> Declaration<'a> {
                     fixed: syntax.name == TypeName::Binary,
                 }
             }
-            Ok(None) => return None,
+            Ok(None) => DeclaredType::Temporal(bind_temporal_declaration(&syntax).transpose()?),
         };
         let names = declaration_names(node)
             .iter()
@@ -890,6 +897,12 @@ impl<'a> Input<'a> {
         }
         if let Some((operand, target)) = node.integer_cast() {
             return Some(Self::IntegerCast(
+                target,
+                Box::new(Self::decode_at(operand, depth + 1)?),
+            ));
+        }
+        if let Some((operand, target)) = node.temporal_cast() {
+            return Some(Self::TemporalCast(
                 target,
                 Box::new(Self::decode_at(operand, depth + 1)?),
             ));
@@ -1225,6 +1238,7 @@ impl<'a> Binder<'a> {
                 }))
             }
             Input::IntegerCast(ty, _) => Ok(Some(SqlType::Integer(*ty))),
+            Input::TemporalCast(ty, _) => Ok(Some(SqlType::Temporal(*ty))),
             _ => Ok(None),
         }
     }
@@ -1254,6 +1268,7 @@ impl<'a> Binder<'a> {
                 })
             }
             ChoiceType::Bit(_)
+            | ChoiceType::Temporal(_)
             | ChoiceType::Numeric(ArithmeticType::Decimal(_) | ArithmeticType::Floating(_)) => {
                 return Err(CompileError::Unsupported)
             }
@@ -1476,7 +1491,7 @@ impl<'a> Binder<'a> {
         match self.choice_operand_type(input)? {
             ChoiceType::Numeric(ty) => Ok(ty),
             ChoiceType::Bit(_) => Ok(ArithmeticType::Integer(IntegerType::Unsigned(IntegerWidth::Bits64))),
-            ChoiceType::String { .. } => Err(CompileError::Unsupported),
+            ChoiceType::String { .. } | ChoiceType::Temporal(_) => Err(CompileError::Unsupported),
         }
     }
 
@@ -1557,6 +1572,7 @@ impl<'a> Binder<'a> {
                     Some(SqlType::Integer(ty)) => ArithmeticType::Integer(ty),
                     Some(SqlType::Floating(ty)) => ArithmeticType::Floating(ty),
                     Some(SqlType::Bit(ty)) => return Ok(ChoiceType::Bit(ty)),
+                    Some(SqlType::Temporal(ty)) => return Ok(ChoiceType::Temporal(ty)),
                     None => ArithmeticType::Null,
                 }
             }
@@ -1573,6 +1589,7 @@ impl<'a> Binder<'a> {
         let mut decimal = None;
         let mut string: Option<StringType> = None;
         let mut bit: Option<BitType> = None;
+        let mut temporal: Option<TemporalType> = None;
         let mut all_strings_fixed = true;
         let mut floating = None;
         let mut result_scale = Some(0);
@@ -1593,6 +1610,15 @@ impl<'a> Binder<'a> {
                     }
                     continue;
                 }
+                ChoiceType::Temporal(ty) => {
+                    temporal = Some(match temporal {
+                        Some(previous) => previous
+                            .common_choice_type(ty)
+                            .ok_or(CompileError::Unsupported)?,
+                        None => ty,
+                    });
+                    continue;
+                }
             };
             result_scale = result_scale.zip(ty.scale()).map(|(previous, next)| previous.max(next));
             match ty {
@@ -1607,6 +1633,17 @@ impl<'a> Binder<'a> {
             }
             let bound = Self::decimal_arithmetic_type(value, ty);
             result = Self::merge_exact_choice(result, ty, &mut decimal, bound)?;
+        }
+        if let Some(ty) = temporal {
+            return if string.is_none()
+                && bit.is_none()
+                && floating.is_none()
+                && matches!(result, ArithmeticType::Null)
+            {
+                Ok(ChoiceType::Temporal(ty))
+            } else {
+                Err(CompileError::Unsupported)
+            };
         }
         if let Some(ty) = bit {
             if string.is_some() {
@@ -1707,10 +1744,10 @@ impl<'a> Binder<'a> {
         let (source_type, bit) = match source {
             ChoiceType::Numeric(ty) => (Some(ty), false),
             ChoiceType::Bit(_) => (Some(ArithmeticType::Integer(IntegerType::Unsigned(IntegerWidth::Bits64))), true),
-            ChoiceType::String { .. } => (None, false),
+            ChoiceType::String { .. } | ChoiceType::Temporal(_) => (None, false),
         };
         let (Some(source_type), ChoiceType::Numeric(target)) = (source_type, target) else {
-            return Ok(self.coerce_string_to_binary(id, source.value_type(), target.value_type()));
+            return Ok(self.coerce_compatible_value(id, source.value_type(), target.value_type()));
         };
         let convert = match (source_type, target) {
             (source, ArithmeticType::Floating(target)) if target.width == FloatingWidth::Double => {
@@ -1760,7 +1797,7 @@ impl<'a> Binder<'a> {
         let ty = self.choice_operand_type(input)?;
         match ty {
             ChoiceType::Numeric(_) | ChoiceType::Bit(_) => Ok(ty.value_type()),
-            ChoiceType::String { .. } => Err(CompileError::Unsupported),
+            ChoiceType::String { .. } | ChoiceType::Temporal(_) => Err(CompileError::Unsupported),
         }
     }
 
@@ -1871,6 +1908,7 @@ impl<'a> Binder<'a> {
 
     fn check_input_type(target: Option<SqlType>, source: SqlType) -> Result<(), CompileError> {
         match (target, source) {
+            (Some(SqlType::Temporal(target)), SqlType::Temporal(source)) if target.same_kind(source) => Ok(()),
             (Some(SqlType::Floating(target)), SqlType::Floating(source)) if target == source => Ok(()),
             (None, _)
             | (Some(SqlType::Decimal(_)), SqlType::Decimal(_))
@@ -2066,13 +2104,22 @@ impl<'a> Binder<'a> {
                     signed: matches!(ty, IntegerType::Signed(_)),
                 }
             }
+            Input::TemporalCast(ty, input) => {
+                Self::check_input_type(target, SqlType::Temporal(*ty))?;
+                Expr::AssignTemporal {
+                    input: self.bind_temporal_input(input, *ty)?,
+                    target: *ty,
+                    mode: FractionalSecondsMode::Round,
+                }
+            }
             Input::Integer(value) => Expr::Constant(match target {
                 Some(
                     SqlType::Varchar(_)
                     | SqlType::Varbinary(_)
                     | SqlType::Char(_)
                     | SqlType::Binary(_)
-                    | SqlType::Bit(_),
+                    | SqlType::Bit(_)
+                    | SqlType::Temporal(_),
                 ) => return Err(CompileError::Unsupported),
                 Some(SqlType::Integer(IntegerType::Signed(_))) => {
                     Value::Signed((*value).try_into().map_err(|_| CompileError::Unsupported)?)
@@ -2107,26 +2154,45 @@ impl<'a> Binder<'a> {
             SqlType::Integer(_) | SqlType::Decimal(_) | SqlType::Bit(_) => {
                 self.bind_numeric_assignment_input(input, target)?.0
             }
+            SqlType::Temporal(ty) => self.bind_temporal_input(input, ty)?,
             _ => self.bind_input(input, Some(target))?,
         };
         let overflow = self.options.overflow;
-        let expression = if let SqlType::Char(width) = target {
-            if self.input_type(input)? == Some(target) {
-                // An already resolved CHAR of the same width and collation is copied as is.
-                return Ok(input_id);
+        let expression = match target {
+            SqlType::Char(width) => {
+                if self.input_type(input)? == Some(target) {
+                    // An already resolved CHAR of the same width and collation is copied as is.
+                    return Ok(input_id);
+                }
+                Expr::AssignCharacter {
+                    input: input_id,
+                    target: width,
+                    overflow,
+                    assignment: CharacterAssignment::Fixed {
+                        pad: self.options.pad_char_to_full_length,
+                    },
+                }
             }
-            Expr::AssignCharacter {
+            SqlType::Temporal(target) => Expr::AssignTemporal {
                 input: input_id,
-                target: width,
-                overflow,
-                assignment: CharacterAssignment::Fixed {
-                    pad: self.options.pad_char_to_full_length,
-                },
-            }
-        } else {
-            Expr::assignment(input_id, target, overflow)
+                target,
+                mode: self.options.fractional_seconds_mode,
+            },
+            _ => Expr::assignment(input_id, target, overflow),
         };
         Ok(self.emit_expression(expression))
+    }
+
+    fn bind_temporal_input(
+        &mut self,
+        input: &Input<'_>,
+        target: TemporalType,
+    ) -> Result<NodeId, CompileError> {
+        let expected = match self.input_type(input)? {
+            Some(SqlType::Temporal(source)) if target.converts_from_without_context(source) => source,
+            _ => target,
+        };
+        self.bind_input(input, Some(SqlType::Temporal(expected)))
     }
 
     fn bind_numeric_assignment_input(
@@ -2161,6 +2227,20 @@ impl<'a> Binder<'a> {
             DeclaredType::Bit(Err(IntegerDeclarationError::InvalidParameter(text)))
             | DeclaredType::Integer(Err(IntegerDeclarationError::InvalidParameter(text))) => {
                 return Err(CompileError::InvalidIntegerParameter(text.to_vec()));
+            }
+            DeclaredType::Temporal(Ok(ty)) => SqlType::Temporal(ty),
+            DeclaredType::Temporal(Err(TemporalDeclarationError::FractionalPrecisionTooLarge(precision))) => {
+                return Err(CompileError::TemporalPrecisionTooLarge {
+                    name: declaration.names[0].to_vec(), precision,
+                });
+            }
+            DeclaredType::Temporal(Err(TemporalDeclarationError::InvalidParameter(error))) => {
+                return Err(match error {
+                    IntegerDeclarationError::InvalidParameter(value) => {
+                        CompileError::InvalidIntegerParameter(value.to_vec())
+                    }
+                    _ => CompileError::Unsupported,
+                });
             }
             DeclaredType::Floating { width, unsigned, precision, scale } => {
                 let ty = match FloatingType::declare(width, unsigned, precision, scale) {
@@ -2464,10 +2544,8 @@ impl<'a> Binder<'a> {
     }
 
     fn bind_condition(&mut self, input: &Input<'_>) -> Result<NodeId, CompileError> {
-        if self
-            .input_type(input)?
-            .and_then(StringType::from_sql_type)
-            .is_some()
+        let ty = self.input_type(input)?;
+        if matches!(ty, Some(SqlType::Temporal(_))) || ty.and_then(StringType::from_sql_type).is_some()
         {
             return Err(CompileError::Unsupported);
         }
@@ -2489,6 +2567,10 @@ impl<'a> Binder<'a> {
         right: Option<SqlType>,
     ) -> Result<Option<SqlType>, CompileError> {
         if let (Some(left), Some(right)) = (left, right) {
+            if let (SqlType::Temporal(left), SqlType::Temporal(right)) = (left, right) {
+                return left.common_choice_type(right).map(|ty| Some(SqlType::Temporal(ty)))
+                    .ok_or(CompileError::Unsupported);
+            }
             match (
                 StringType::from_sql_type(left),
                 StringType::from_sql_type(right),
@@ -2507,22 +2589,26 @@ impl<'a> Binder<'a> {
         Ok(left.or(right))
     }
 
-    fn coerce_string_to_binary(
+    fn coerce_compatible_value(
         &mut self,
         input: NodeId,
         source: Option<SqlType>,
         target: Option<SqlType>,
     ) -> NodeId {
-        if matches!(
-            (source, target),
+        match (source, target) {
             (
                 Some(SqlType::Varchar(_) | SqlType::Char(_)),
-                Some(SqlType::Varbinary(_) | SqlType::Binary(_))
-            )
-        ) {
-            self.emit_expression(Expr::ToBinary(input))
-        } else {
-            input
+                Some(SqlType::Varbinary(_) | SqlType::Binary(_)),
+            ) => self.emit_expression(Expr::ToBinary(input)),
+            (
+                Some(SqlType::Temporal(TemporalType::Date)),
+                Some(SqlType::Temporal(target @ TemporalType::DateTime(_))),
+            ) => self.emit_expression(Expr::AssignTemporal {
+                input,
+                target,
+                mode: self.options.fractional_seconds_mode,
+            }),
+            _ => input,
         }
     }
 
@@ -2534,11 +2620,13 @@ impl<'a> Binder<'a> {
         if target == Some(DOUBLE) {
             return self.bind_as_double(input);
         }
-        if matches!(target, Some(SqlType::Varbinary(_) | SqlType::Binary(_))) {
+        if matches!(target, Some(SqlType::Varbinary(_) | SqlType::Binary(_)
+            | SqlType::Temporal(TemporalType::DateTime(_)))) {
             let source = self.input_type(input)?;
-            if matches!(source, Some(SqlType::Varchar(_) | SqlType::Char(_))) {
+            if matches!(source, Some(SqlType::Varchar(_) | SqlType::Char(_)
+                | SqlType::Temporal(TemporalType::Date))) {
                 let id = self.bind_input(input, source)?;
-                return Ok(self.coerce_string_to_binary(id, source, target));
+                return Ok(self.coerce_compatible_value(id, source, target));
             }
         }
         self.bind_input(input, target)
@@ -2646,8 +2734,8 @@ impl<'a> Binder<'a> {
                 let right = self.bind_input(right, right_type.or(left_type))?;
                 Expr::Binary(
                     operator,
-                    self.coerce_string_to_binary(left, left_type, comparison_type),
-                    self.coerce_string_to_binary(right, right_type, comparison_type),
+                    self.coerce_compatible_value(left, left_type, comparison_type),
+                    self.coerce_compatible_value(right, right_type, comparison_type),
                 )
             }
             Predicate::Between { operands, negated } => {
@@ -2748,6 +2836,8 @@ impl<'a> Binder<'a> {
             (left, right),
             (Some(SqlType::Decimal(_)), Some(SqlType::Integer(_)))
                 | (Some(SqlType::Integer(_)), Some(SqlType::Decimal(_)))
+                | (Some(SqlType::Temporal(_)), Some(_))
+                | (Some(_), Some(SqlType::Temporal(_)))
         ) {
             return Err(CompileError::Unsupported);
         }
@@ -2819,6 +2909,7 @@ impl<'a> Binder<'a> {
                                         | SqlType::Varbinary(_)
                                         | SqlType::Char(_)
                                         | SqlType::Binary(_)
+                                        | SqlType::Temporal(_)
                                 )
                             )
                             && !is_null
@@ -2841,8 +2932,8 @@ impl<'a> Binder<'a> {
                         } else {
                             let candidate = self.bind_input(&value, value_type.or(*ty))?;
                             (
-                                self.coerce_string_to_binary(*selector, *ty, comparison_type),
-                                self.coerce_string_to_binary(candidate, value_type, comparison_type),
+                                self.coerce_compatible_value(*selector, *ty, comparison_type),
+                                self.coerce_compatible_value(candidate, value_type, comparison_type),
                             )
                         };
                         self.emit_expression(Expr::CaseWhenEqual {

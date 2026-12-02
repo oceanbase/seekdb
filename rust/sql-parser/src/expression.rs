@@ -530,15 +530,7 @@ impl Node {
     pub fn scalar_cast(&self) -> Option<CastSyntax<'_>> {
         use sql_types::{DecimalType, IntegerType, IntegerWidth::Bits64};
 
-        let node = self.unparenthesized();
-        if node.kind != Kind::Cast || cast_ignore(node) || cast_array(node) {
-            return None;
-        }
-        let target = cast_target(node);
-        if target.kind != Kind::CastType {
-            return None;
-        }
-        let syntax = type_syntax(target);
+        let (value, syntax) = self.cast_parts()?;
         if matches!(syntax.name, TypeName::Char | TypeName::Binary | TypeName::VarBinary) {
             let length = match syntax.parameters.first() {
                 None => -1,
@@ -557,7 +549,7 @@ impl Node {
                 _ => StringCastKind::BinaryOperator,
             };
             return Some(CastSyntax {
-                value: cast_argument(node),
+                value,
                 target: CastTarget::String { length, kind },
                 charset: syntax.charset,
             });
@@ -591,26 +583,37 @@ impl Node {
             TypeName::Year => temporal(TemporalCastKind::Year, syntax.length),
             _ => return None,
         };
-        Some(CastSyntax { value: cast_argument(node), target, charset: &[] })
+        Some(CastSyntax { value, target, charset: &[] })
     }
 
-    pub fn integer_cast(&self) -> Option<(&Node, sql_types::IntegerType)> {
-        use sql_types::{IntegerType, IntegerWidth::Bits64};
-
+    fn cast_parts(&self) -> Option<(&Node, TypeSyntax<'_>)> {
         let node = self.unparenthesized();
         if node.kind != Kind::Cast || cast_ignore(node) || cast_array(node) {
             return None;
         }
         let target = cast_target(node);
-        if target.kind != Kind::CastType {
-            return None;
-        }
-        let integer = match type_syntax(target).name {
+        (target.kind == Kind::CastType).then(|| (cast_argument(node), type_syntax(target)))
+    }
+
+    pub fn integer_cast(&self) -> Option<(&Node, sql_types::IntegerType)> {
+        use sql_types::{IntegerType, IntegerWidth::Bits64};
+
+        let (argument, target) = self.cast_parts()?;
+        let integer = match target.name {
             TypeName::Signed => IntegerType::Signed(Bits64),
             TypeName::Unsigned => IntegerType::Unsigned(Bits64),
             _ => return None,
         };
-        Some((cast_argument(node), integer))
+        Some((argument, integer))
+    }
+
+    pub fn temporal_cast(&self) -> Option<(&Node, sql_types::TemporalType)> {
+        let (argument, target) = self.cast_parts()?;
+        if !matches!(target.name, TypeName::Date | TypeName::DateTime | TypeName::Time) {
+            return None;
+        }
+        let ty = crate::bind_temporal_declaration(&target).ok().flatten()?;
+        Some((argument, ty))
     }
 }
 
