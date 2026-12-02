@@ -1830,6 +1830,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "sql-decimal"
+version = "0.1.0"
+dependencies = [
+ "num-bigint",
+]
+
+[[package]]
 name = "sql-nio"
 version = "0.1.0"
 dependencies = [
