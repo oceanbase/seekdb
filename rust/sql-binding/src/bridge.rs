@@ -763,6 +763,18 @@ mod ffi {
         detail: i32,
     }
 
+    struct LoadSeparator {
+        kind: LoadFormatKind,
+        bytes: Vec<u8>,
+    }
+
+    struct LoadFormatBinding {
+        valid: bool,
+        optionally_enclosed: bool,
+        non_ascii: bool,
+        separators: Vec<LoadSeparator>,
+    }
+
     struct LoadHintsBinding<'a> {
         timeout: i64,
         parallel_threads: i64,
@@ -833,6 +845,8 @@ mod ffi {
         type ParameterEffects = sql_parser::ParameterEffects;
         #[namespace = "oceanbase::sql::peg"]
         type SetOperator = sql_parser::SetOperator;
+        #[namespace = "oceanbase::sql::peg"]
+        type LoadFormatKind = sql_parser::LoadFormatKind;
         #[namespace = "oceanbase::sql::peg"]
         type FrameUnit = sql_parser::FrameUnit;
         #[namespace = "oceanbase::sql::peg"]
@@ -918,6 +932,7 @@ mod ffi {
         fn bind_query_options(syntax: &[Node], allow_found_rows: bool) -> SelectOptionsResult;
         fn bind_query_lock(query: &Node) -> QueryLockBinding;
         fn bind_partitions(nodes: &[Node], table: &TableSchemaReader) -> PartitionBinding;
+        fn bind_load_format(statement: &Node, no_default_escape: bool) -> LoadFormatBinding;
         fn bind_load_hints(nodes: &[Node], maximum_timeout: i64) -> LoadHintsBinding<'_>;
         fn bind_load_input_fields(
             inputs: &[Node],
@@ -1002,6 +1017,16 @@ fn folded_identifier(name: &[u8]) -> Vec<u8> {
     let length = ffi::fold_identifier(&mut folded);
     folded.truncate(length);
     folded
+}
+
+fn bind_load_format(statement: &sql_parser::Node, no_default_escape: bool) -> ffi::LoadFormatBinding {
+    match crate::LoadFileFormat::bind(statement, no_default_escape) {
+        Some(format) => ffi::LoadFormatBinding {
+            valid: true, optionally_enclosed: format.optionally_enclosed, non_ascii: format.non_ascii,
+            separators: format.separators.into_iter().map(|(kind, bytes)| ffi::LoadSeparator { kind, bytes }).collect(),
+        },
+        None => ffi::LoadFormatBinding { valid: false, optionally_enclosed: false, non_ascii: false, separators: Vec::new() },
+    }
 }
 
 fn bind_load_hints(nodes: &[sql_parser::Node], maximum_timeout: i64) -> ffi::LoadHintsBinding<'_> {

@@ -164,6 +164,14 @@ pub fn bind_file<'sql>(
     Some(output)
 }
 
+pub(crate) fn file_literal_bytes(literal: &sql_parser::ExpressionLiteral<'_>) -> Vec<u8> {
+    if literal.binary_notation == BinaryNotation::None {
+        literal.text.to_vec()
+    } else {
+        decode_binary_literal(literal.text, literal.binary_notation)
+    }
+}
+
 fn bind_field(kind: FileFieldKind, syntax: &Node, effects: Option<&ParameterEffects>) -> Option<FileField> {
     let parameter = effects.and_then(|effects| effects.binding(syntax))
         .map(|binding| binding.parameter_index);
@@ -174,10 +182,8 @@ fn bind_field(kind: FileFieldKind, syntax: &Node, effects: Option<&ParameterEffe
     let binary = literal.binary_notation != BinaryNotation::None;
     let bytes = if parameter.is_some() {
         Vec::new()
-    } else if binary {
-        decode_binary_literal(literal.text, literal.binary_notation)
     } else {
-        literal.text.to_vec()
+        file_literal_bytes(&literal)
     };
     Some(FileField { kind, parameter, bytes, binary })
 }

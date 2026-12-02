@@ -14,7 +14,7 @@
 
 use crate::{
     bridge::ffi::{
-        LoadDataDefinition, LoadDuplicate, LoadFormatKind, LoadFormatOption, LoadLocation,
+        LoadDataDefinition, LoadDuplicate, LoadFormatKind, LoadLocation,
     },
     node::{Kind, Node},
     query::{assignment_target, assignment_value, child, list},
@@ -81,6 +81,10 @@ pub enum LoadHint<'sql> {
 }
 
 impl Node {
+    pub fn load_format_options(&self) -> Option<impl Iterator<Item = LoadFormatOption<'_>>> {
+        (self.kind == Kind::LoadData).then(|| list(self, Kind::LoadFormats).iter().map(load_format_option))
+    }
+
     pub fn load_partitions(&self) -> Option<&[Node]> {
         (self.kind == Kind::LoadData).then(|| list(self, Kind::LoadPartitions))
     }
@@ -145,7 +149,6 @@ pub(crate) fn load_data_definition(node: &Node) -> LoadDataDefinition<'_> {
         default_charset: charset.is_none_or(|n| n.kind == Kind::Default),
         charset: charset.map_or(&[][..], |n| n.text.as_bytes()),
         ignore_rows: child(node, Kind::LoadIgnoreRows).map_or(&[], |n| n.children.as_slice()),
-        format_options: list(node, Kind::LoadFormats),
         input_fields: node.load_data_input_fields().unwrap(),
         assignments: list(node, Kind::AssignList),
         partitions: node.load_partitions().unwrap(),
@@ -156,6 +159,11 @@ pub(crate) fn load_data_definition(node: &Node) -> LoadDataDefinition<'_> {
             .windows(9)
             .any(|part| part.eq_ignore_ascii_case(b"access_id")),
     }
+}
+
+pub struct LoadFormatOption<'a> {
+    pub kind: LoadFormatKind,
+    pub value: &'a Node,
 }
 
 pub fn load_format_option(node: &Node) -> LoadFormatOption<'_> {

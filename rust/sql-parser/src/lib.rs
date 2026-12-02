@@ -66,12 +66,12 @@ pub use bridge::ffi::{
     IndexMethod, PartitionKind, PartitionValues, ReferenceEvent, ReferenceAction,
     TableOrganization, TableRowFormat, TableDefinition, ColumnDefinition,
     IndexDefinition, PartitionDefinition, PartitionElement, ForeignKeyDefinition, ReferentialAction,
-    LoadDataDefinition, LoadDuplicate, LoadLocation, LoadFormatKind, LoadFormatOption,
+    LoadDataDefinition, LoadDuplicate, LoadLocation, LoadFormatKind,
     IntoKind,
     ShowFilter, LiteralReference, StatisticsScope, StatisticsSizeKind, StatisticsColumnKind,
 };
 pub use node::Node;
-pub use load_data::{load_format_option, LoadHint};
+pub use load_data::{load_format_option, LoadFormatOption, LoadHint};
 pub use select_into::{
     ExternalFormatKind, ExternalFormatOption, FileOption, FileOptionKind, FileOutputDefinition,
     external_format_option, file_option,

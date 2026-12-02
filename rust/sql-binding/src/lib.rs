@@ -66,7 +66,7 @@ pub use insert::{BoundInsert, BoundInsertSource, InsertAssignments, InsertRow, I
 pub use load::{
     bind_load_assignment_target, bind_load_fields, bind_load_set_value, BoundLoadColumn, BoundLoadField,
     bind_load_hints, BoundLoadHints, LoadHintWarning, LoadColumn, LoadColumnIdentity, LoadFieldError,
-    LoadFieldScope, LoadNames,
+    LoadFieldScope, LoadFileFormat, LoadNames,
 };
 pub use lock::QueryLock;
 pub use partition::PartitionSelection;

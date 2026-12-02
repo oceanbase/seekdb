@@ -1792,12 +1792,9 @@ pub(crate) mod ffi {
 
     enum LoadLocation { Server, Client }
     enum LoadDuplicate { Stop, Ignore, Replace }
+    #[derive(Debug)]
     enum LoadFormatKind {
         FieldTerminated, Enclosed, OptionallyEnclosed, Escaped, LineStarting, LineTerminated,
-    }
-    struct LoadFormatOption<'a> {
-        kind: LoadFormatKind,
-        value: &'a Node,
     }
     struct LoadDataDefinition<'a> {
         table: &'a Node,
@@ -1809,7 +1806,6 @@ pub(crate) mod ffi {
         default_charset: bool,
         charset: &'a [u8],
         ignore_rows: &'a [Node],
-        format_options: &'a [Node],
         input_fields: &'a [Node],
         assignments: &'a [Node],
         partitions: &'a [Node],
@@ -2610,7 +2606,6 @@ pub(crate) mod ffi {
         fn hint_load_batch_size(hint: &Node) -> &Node;
         fn query_into_kind(query: &Node) -> IntoKind;
         unsafe fn load_data_definition<'a>(node: &'a Node) -> LoadDataDefinition<'a>;
-        unsafe fn load_format_option<'a>(node: &'a Node) -> LoadFormatOption<'a>;
         fn hint_topk_minimum(hint: &Node) -> &Node;
         fn hint_topk_precision(hint: &Node) -> &Node;
         fn hint_sampling_level(hint: &Node) -> &Node;
@@ -2641,7 +2636,7 @@ use crate::access::{
     account_rename_target, account_renames, privilege_columns,
     privilege_name,
 };
-use crate::load_data::{load_data_definition, load_format_option};
+use crate::load_data::load_data_definition;
 use crate::select_into::query_into_kind;
 use crate::defaults::{default_expression, default_literal, default_arguments, DefaultArguments};
 use crate::fts::{parse_search_query, SearchNode, SearchTree};

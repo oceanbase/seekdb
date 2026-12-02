@@ -41,14 +41,6 @@ bool has_wildcard(const ObString &path)
   return false;
 }
 
-bool non_ascii(const ObString &text)
-{
-  for (int32_t i = 0; i < text.length(); ++i) {
-    if (!ob_isascii(text[i])) { return true; }
-  }
-  return false;
-}
-
 int report_load_field_error(binding::LoadFieldsStatus status, const ObString &name,
                             const ObString &table_name)
 {
@@ -161,14 +153,6 @@ int LoadDataResolver::resolve(const peg::Node &node)
       }
     }
     if (OB_SUCC(ret)) {
-      ObDataInFileStruct &formats = statement->get_data_struct_in_file();
-      bool no_default_escape = false;
-      IS_NO_BACKSLASH_ESCAPES(session_info_->get_sql_mode(), no_default_escape);
-      if (no_default_escape) {
-        formats.field_escaped_char_ = INT64_MAX;
-        formats.field_escaped_str_ = "";
-      }
-      OZ(resolve_formats(definition.format_options, formats));
       const int64_t rows = static_cast<int64_t>(ignore_rows);
       arguments.ignore_rows_ = rows > 0 ? rows : 0;
     }
@@ -183,20 +167,10 @@ int LoadDataResolver::resolve(const peg::Node &node)
         && arguments.load_file_storage_ == ObLoadFileLocation::CLIENT_DISK) {
       arguments.dupl_action_ = ObLoadDupActionType::LOAD_IGNORE;
     }
-    OZ(validate_stmt(*statement));
+    OZ(resolve_formats(node, statement->get_data_struct_in_file()));
+    OX(arguments.is_csv_format_ = true);
   }
   return ret;
-}
-
-int LoadDataResolver::copy_literal(const peg::Node &node, ObString &value)
-{
-  const auto literal = peg::expression_literal(node);
-  if (literal.binary_notation != peg::BinaryNotation::None) {
-    const auto bytes = peg::decode_binary_literal(literal.text, literal.binary_notation);
-    return ob_write_string(*allocator_,
-        ObString(bytes.size(), reinterpret_cast<const char *>(bytes.data())), value, true);
-  }
-  return ob_write_string(*allocator_, syntax_text(literal.text), value, true);
 }
 
 int LoadDataResolver::resolve_filename(const peg::Node &filename, ObLoadDataStmt &statement)
@@ -204,7 +178,7 @@ int LoadDataResolver::resolve_filename(const peg::Node &filename, ObLoadDataStmt
   int ret = OB_SUCCESS;
   ObLoadArgument &arguments = statement.get_load_arguments();
   ObString file_name;
-  OZ(copy_literal(filename, file_name));
+  OZ(ob_write_string(*allocator_, syntax_text(filename.text()), file_name, true));
   if (OB_SUCC(ret) && file_name.empty()) {
     if (arguments.load_file_storage_ != ObLoadFileLocation::CLIENT_DISK) {
       ret = OB_FILE_NOT_EXIST;
@@ -317,60 +291,30 @@ int LoadDataResolver::resolve_table(const peg::Node &table, ObLoadDataStmt &stat
   return ret;
 }
 
-int LoadDataResolver::resolve_formats(rust::Slice<const peg::Node> options, ObDataInFileStruct &formats)
+int LoadDataResolver::resolve_formats(const peg::Node &node, ObDataInFileStruct &formats)
 {
   int ret = OB_SUCCESS;
-  for (const auto &node : options) {
+  bool no_default_escape = false;
+  IS_NO_BACKSLASH_ESCAPES(session_info_->get_sql_mode(), no_default_escape);
+  const auto bound = binding::bind_load_format(node, no_default_escape);
+  if (!bound.valid) { return OB_WRONG_FIELD_TERMINATORS; }
+  if (bound.non_ascii) { LOG_WARN("LOAD DATA NON_ASCII_SEPARATOR not fully supported"); }
+  formats.is_opt_field_enclosed_ = bound.optionally_enclosed;
+  for (const auto &separator : bound.separators) {
+    ObString value;
+    OZ(ob_write_string(*allocator_, syntax_text(separator.bytes), value, true));
     if (OB_FAIL(ret)) { break; }
-    const auto option = peg::load_format_option(node);
-    switch (option.kind) {
-      case peg::LoadFormatKind::FieldTerminated:
-        OZ(copy_literal(option.value, formats.field_term_str_));
-        break;
-      case peg::LoadFormatKind::OptionallyEnclosed:
-        formats.is_opt_field_enclosed_ = true;
-        [[fallthrough]];
-      case peg::LoadFormatKind::Enclosed:
-        OZ(copy_literal(option.value, formats.field_enclosed_str_));
-        break;
-      case peg::LoadFormatKind::Escaped:
-        OZ(copy_literal(option.value, formats.field_escaped_str_));
-        break;
-      case peg::LoadFormatKind::LineStarting:
-        OZ(copy_literal(option.value, formats.line_start_str_));
-        break;
-      case peg::LoadFormatKind::LineTerminated:
-        OZ(copy_literal(option.value, formats.line_term_str_));
-        break;
-      default:
-        ret = OB_ERR_UNEXPECTED;
-        break;
+    switch (separator.kind) {
+      case peg::LoadFormatKind::FieldTerminated: formats.field_term_str_ = value; break;
+      case peg::LoadFormatKind::Enclosed: formats.field_enclosed_str_ = value; break;
+      case peg::LoadFormatKind::Escaped: formats.field_escaped_str_ = value; break;
+      case peg::LoadFormatKind::LineStarting: formats.line_start_str_ = value; break;
+      case peg::LoadFormatKind::LineTerminated: formats.line_term_str_ = value; break;
+      default: return OB_ERR_UNEXPECTED;
     }
   }
-  return ret;
-}
-
-int LoadDataResolver::validate_stmt(ObLoadDataStmt &statement)
-{
-  int ret = OB_SUCCESS;
-  ObDataInFileStruct &formats = statement.get_data_struct_in_file();
-  if (formats.field_enclosed_str_.length() > 1 || formats.field_escaped_str_.length() > 1
-      || formats.field_term_str_.length() > ObLoadDataStmt::MAX_DELIMIT_STR_LEN
-      || formats.line_term_str_.length() > ObLoadDataStmt::MAX_DELIMIT_STR_LEN
-      || formats.line_start_str_.length() > ObLoadDataStmt::MAX_DELIMIT_STR_LEN) {
-    ret = OB_WRONG_FIELD_TERMINATORS;
-  } else {
-    if (non_ascii(formats.field_enclosed_str_) || non_ascii(formats.field_escaped_str_)
-        || non_ascii(formats.field_term_str_) || non_ascii(formats.line_term_str_)
-        || non_ascii(formats.line_start_str_)) {
-      LOG_WARN("LOAD DATA NON_ASCII_SEPARATOR not fully supported");
-    }
-    formats.field_enclosed_char_ = formats.field_enclosed_str_.empty()
-        ? INT64_MAX : static_cast<int64_t>(formats.field_enclosed_str_[0]);
-    formats.field_escaped_char_ = formats.field_escaped_str_.empty()
-        ? INT64_MAX : static_cast<int64_t>(formats.field_escaped_str_[0]);
-    statement.get_load_arguments().is_csv_format_ = true;
-  }
+  formats.field_enclosed_char_ = formats.field_enclosed_str_.empty() ? INT64_MAX : formats.field_enclosed_str_[0];
+  formats.field_escaped_char_ = formats.field_escaped_str_.empty() ? INT64_MAX : formats.field_escaped_str_[0];
   return ret;
 }
 

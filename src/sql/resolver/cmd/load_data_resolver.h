@@ -30,7 +30,7 @@ private:
   int resolve_filename(const peg::Node &filename, ObLoadDataStmt &statement);
   int resolve_table(const peg::Node &table, ObLoadDataStmt &statement,
                     const share::schema::ObTableSchema *&schema);
-  int resolve_formats(rust::Slice<const peg::Node> options, ObDataInFileStruct &formats);
+  int resolve_formats(const peg::Node &node, ObDataInFileStruct &formats);
   int resolve_fields(rust::Slice<const peg::Node> fields, common::ObNameCaseMode case_mode,
                      const share::schema::ObTableSchema &schema, ObLoadDataStmt &statement);
   int resolve_assignments(rust::Slice<const peg::Node> assignments, common::ObNameCaseMode case_mode,
@@ -39,8 +39,6 @@ private:
                               const common::ObString &name, ObLoadDataStmt &statement,
                               ObColumnRefRawExpr *&column);
   int resolve_hints(rust::Slice<const peg::Node> hints, ObLoadDataStmt &statement);
-  int copy_literal(const peg::Node &node, common::ObString &value);
-  int validate_stmt(ObLoadDataStmt &statement);
   int local_infile_enabled(bool &enabled) const;
   int check_trigger_constraint(const share::schema::ObTableSchema *schema);
 };
