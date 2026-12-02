@@ -35,7 +35,7 @@ use sql_parser::{
         control_has_alternative, cursor_fetch_targets, cursor_name, cursor_query,
         declaration_default, declaration_has_default, declaration_names, declaration_type,
         handler_body, handler_conditions, handler_continues, labeled_body, loop_target,
-        return_expression, routine_body, routine_sql_statement, signal_condition,
+        return_expression, routine_sql_statement, signal_condition,
         signal_has_condition, signal_item_expression, signal_item_name, signal_items,
     },
     routine_sql_targets, setting_assignments, BinaryOperator, EmbeddedSql, IntegerDeclaration,
@@ -93,6 +93,7 @@ pub enum CompileError {
     UnknownTarget(Vec<u8>),
     UnknownSource(Vec<u8>),
     ReturnOutsideFunction,
+    NestedRoutineDefinition,
     DuplicateCondition(Vec<u8>),
     DuplicateCursor(Vec<u8>),
     UnknownCursor(Vec<u8>),
@@ -2988,7 +2989,7 @@ impl<'a> Binder<'a> {
     }
 }
 
-/// Compile a routine whose formal parameters and result type are already registered.
+/// Compile the stored body of a routine whose formal parameters and result type are registered.
 /// Returns `None` for bodies outside the currently supported subset.
 pub fn compile_routine(
     syntax: &Node,
@@ -2997,14 +2998,13 @@ pub fn compile_routine(
     return_type: Option<SqlType>,
     options: CompileOptions,
 ) -> Result<Option<CompiledBody>, CompileError> {
-    let root = if matches!(
+    if matches!(
         syntax.kind(),
         NodeKind::CreateProcedure | NodeKind::CreateFunction
     ) {
-        routine_body(syntax)
-    } else {
-        syntax
-    };
+        return Err(CompileError::NestedRoutineDefinition);
+    }
+    let root = syntax;
     if !matches!(
         root.kind(),
         NodeKind::PlBlock

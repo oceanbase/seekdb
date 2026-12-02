@@ -66,6 +66,7 @@ mod ffi {
         UnknownTarget,
         UnknownSource,
         ReturnOutsideFunction,
+        NestedRoutineDefinition,
         DuplicateCondition,
         DuplicateCursor,
         UnknownCursor,
@@ -1180,6 +1181,7 @@ fn compile_body(
         }
         Err(CompileError::InvalidProgram) => BodyStatus::InvalidProgram,
         Err(CompileError::ReturnOutsideFunction) => BodyStatus::ReturnOutsideFunction,
+        Err(CompileError::NestedRoutineDefinition) => BodyStatus::NestedRoutineDefinition,
         Err(CompileError::DuplicateCursor(name)) => {
             result.name = name;
             BodyStatus::DuplicateCursor

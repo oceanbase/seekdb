@@ -1,3 +1,9 @@
+CREATE PROCEDURE outer_p() CREATE FUNCTION inner_f() RETURNS DOUBLE RETURN 2.3;
+ERROR 2F003: Can't create a routine from within another routine
+CREATE PROCEDURE outer_procedure() CREATE PROCEDURE inner_p() SET @nested_result=1;
+ERROR 2F003: Can't create a routine from within another routine
+CREATE PROCEDURE ordinary_return() RETURN 2.3;
+ERROR 42000: RETURN is only allowed in a FUNCTION
 SET @handled_return = 0, @handled_if = 0;
 SELECT return_warn(7);
 return_warn(7)

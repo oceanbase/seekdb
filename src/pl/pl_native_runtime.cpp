@@ -1193,6 +1193,9 @@ int compile_routine_body(const share::schema::ObRoutineInfo &routine, const Pars
     case BodyStatus::ReturnOutsideFunction:
       LOG_USER_ERROR(OB_ER_SP_BADRETURN);
       return OB_ER_SP_BADRETURN;
+    case BodyStatus::NestedRoutineDefinition:
+      LOG_USER_ERROR(OB_ER_SP_NO_RECURSIVE_CREATE);
+      return OB_ER_SP_NO_RECURSIVE_CREATE;
     case BodyStatus::DuplicateCursor:
       LOG_USER_ERROR(OB_ERR_SP_DUP_CURSOR, name.length(), name.ptr());
       return OB_ERR_SP_DUP_CURSOR;

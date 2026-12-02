@@ -27,6 +27,28 @@ const COMPILE_OPTIONS: CompileOptions = CompileOptions {
 };
 
 #[test]
+fn stored_body_rejects_nested_create_without_binding_its_return() {
+    use crate::compiler::{CompileError, compile_routine};
+    use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
+
+    for (source, expected) in [
+        (b"CREATE FUNCTION inner_f() RETURNS DOUBLE RETURN 2.3".as_slice(), true),
+        (b"CREATE PROCEDURE inner_p() SET @nested_result=1".as_slice(), true),
+        (b"RETURN 2.3".as_slice(), false),
+    ] {
+        let parsed = parse(
+            source, SqlMode::default(), ParseMode::Routine, StackBounds { low: 0, high: usize::MAX },
+        ).unwrap_or_else(|_| panic!("stored body should parse"));
+        let result = compile_routine(parsed.root(), source, &[], None, COMPILE_OPTIONS);
+        if expected {
+            assert!(matches!(result, Err(CompileError::NestedRoutineDefinition)));
+        } else {
+            assert!(matches!(result, Err(CompileError::ReturnOutsideFunction)));
+        }
+    }
+}
+
+#[test]
 fn compiles_and_runs_a_decimal_procedure_from_stored_source() {
     use crate::compiler::{compile_routine, Parameter};
     use sql_decimal::{Decimal, DecimalType};
