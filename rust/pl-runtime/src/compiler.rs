@@ -17,17 +17,15 @@ use sql_decimal::{Decimal, DecimalType, DeclarationError};
 use sql_parser::{
     embedded_sql_symbols,
     expression::{parenthesized_expression, type_syntax},
-    query::{
-        assignment_target, assignment_value, name_is_wildcard, name_parts, query_into_variables,
-    },
-    rewrite_routine_select,
+    query::{assignment_target, assignment_value, name_is_wildcard, name_parts},
+    rewrite_routine_sql,
     routine::{
         block_declarations, block_statements, control_alternative, control_body, control_condition,
         control_has_alternative, declaration_default, declaration_has_default, declaration_names,
         declaration_type, return_expression, routine_body, routine_sql_statement,
     },
-    setting_assignments, BinaryOperator, LiteralKind, Node, NodeKind, SqlSymbolBinding, TypeName,
-    UnaryOperator,
+    routine_sql_targets, setting_assignments, BinaryOperator, LiteralKind, Node, NodeKind,
+    SqlSymbolBinding, TypeName, UnaryOperator,
 };
 use sql_scalar::{
     BinaryOp, Comparison, Node as Expr, NodeId, OverflowPolicy, Program as Expressions, Value,
@@ -60,10 +58,10 @@ pub struct CompiledBody {
     pub program: Program,
     pub outputs: Vec<Slot>,
     pub has_return: bool,
-    pub queries: Vec<BoundQuery>,
+    pub sql_commands: Vec<BoundSql>,
 }
 
-pub struct BoundQuery {
+pub struct BoundSql {
     pub sql: Vec<u8>,
     pub inputs: Vec<DecimalType>,
     pub outputs: Vec<DecimalType>,
@@ -90,7 +88,7 @@ enum Statement<'a> {
     Block(Block<'a>),
     Set(Vec<(&'a [u8], Input<'a>)>),
     Return(Input<'a>),
-    Query {
+    Sql {
         statement: &'a Node,
         targets: Vec<&'a [u8]>,
     },
@@ -145,15 +143,8 @@ impl<'a> Statement<'a> {
             NodeKind::PlBlock => Some(Self::Block(Block::decode(statement, depth)?)),
             NodeKind::PlReturn => Some(Self::Return(Input::decode(return_expression(statement))?)),
             NodeKind::PlSql => {
-                let query = routine_sql_statement(statement);
-                if query.kind() != NodeKind::Select {
-                    return None;
-                }
-                let targets = query_into_variables(query);
-                if targets.is_empty() {
-                    return None;
-                }
-                Some(Self::Query {
+                let targets = routine_sql_targets(statement)?;
+                Some(Self::Sql {
                     statement,
                     targets: targets.iter().map(identifier).collect::<Option<_>>()?,
                 })
@@ -307,7 +298,7 @@ struct Binder<'a> {
     overflow: OverflowPolicy,
     return_type: Option<DecimalType>,
     source: &'a [u8],
-    queries: Vec<BoundQuery>,
+    sql_commands: Vec<BoundSql>,
 }
 
 impl Binder<'_> {
@@ -411,7 +402,7 @@ impl Binder<'_> {
         for statement in statements {
             match statement {
                 Statement::Block(block) => self.bind_block(block)?,
-                Statement::Query { statement, targets } => self.bind_query(statement, &targets)?,
+                Statement::Sql { statement, targets } => self.bind_sql(statement, &targets)?,
                 Statement::Return(input) => {
                     let target = self
                         .return_type
@@ -470,7 +461,7 @@ impl Binder<'_> {
         Ok(())
     }
 
-    fn bind_query(&mut self, statement: &Node, targets: &[&[u8]]) -> Result<(), CompileError> {
+    fn bind_sql(&mut self, statement: &Node, targets: &[&[u8]]) -> Result<(), CompileError> {
         let span = statement.span();
         if self.source.get(span.start..span.end).is_none() {
             return Err(CompileError::UnsupportedSql);
@@ -485,7 +476,7 @@ impl Binder<'_> {
                 })
             })
             .collect();
-        let rewritten = rewrite_routine_select(statement, self.source, &symbols)
+        let rewritten = rewrite_routine_sql(statement, self.source, &symbols)
             .ok_or(CompileError::UnsupportedSql)?;
         let mut bindings = Vec::with_capacity(rewritten.bindings.len());
         let mut inputs = Vec::with_capacity(rewritten.bindings.len());
@@ -501,11 +492,11 @@ impl Binder<'_> {
             .map(|name| self.lookup(name).ok_or(CompileError::UnsupportedSql))
             .collect::<Result<Vec<_>, _>>()?;
         let command = self
-            .queries
+            .sql_commands
             .len()
             .try_into()
             .map_err(|_| CompileError::InvalidProgram)?;
-        self.queries.push(BoundQuery {
+        self.sql_commands.push(BoundSql {
             sql: rewritten.sql,
             inputs,
             outputs: destinations.iter().map(|binding| binding.ty).collect(),
@@ -559,7 +550,7 @@ pub fn compile_routine(
         overflow,
         return_type,
         source,
-        queries: Vec::new(),
+        sql_commands: Vec::new(),
     };
     let mut outputs = Vec::new();
     for parameter in parameters {
@@ -592,6 +583,6 @@ pub fn compile_routine(
         program,
         outputs,
         has_return,
-        queries: binder.queries,
+        sql_commands: binder.sql_commands,
     }))
 }

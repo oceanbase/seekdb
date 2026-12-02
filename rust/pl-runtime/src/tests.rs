@@ -81,9 +81,9 @@ fn compiled_select_into_binds_scope_slots_and_consumes_the_reply() {
     let compiled = compile_routine(parsed.root(), source, &parameters, None, OverflowPolicy::Error)
         .unwrap()
         .expect("SELECT INTO should compile");
-    assert_eq!(compiled.queries[0].sql, b"SELECT f.amount FROM figures f WHERE f.id = :0");
-    assert_eq!(compiled.queries[0].inputs, [ty]);
-    assert_eq!(compiled.queries[0].outputs, [DecimalType::new(10, 4).unwrap()]);
+    assert_eq!(compiled.sql_commands[0].sql, b"SELECT f.amount FROM figures f WHERE f.id = :0");
+    assert_eq!(compiled.sql_commands[0].inputs, [ty]);
+    assert_eq!(compiled.sql_commands[0].outputs, [DecimalType::new(10, 4).unwrap()]);
     let value = |text: &[u8]| Value::Decimal(Arc::new(Decimal::from_sql_text(text).unwrap()));
     let mut runtime = Runtime::default();
     let frame = runtime.enter(Arc::new(compiled.program), vec![value(b"2"), Value::Null]).unwrap();

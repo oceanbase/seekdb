@@ -31,6 +31,7 @@
 #include "share/system_variable/ob_sys_var_meta.h"
 #include "sql/engine/dml/ob_trigger_handler.h"
 #include "sql/engine/expr/ob_expr_lob_utils.h"
+#include "sql/resolver/ob_stmt.h"
 
 #include <algorithm>
 #include "sql/ob_spi.h"
@@ -1042,13 +1043,13 @@ int compile_routine_body(const share::schema::ObRoutineInfo &routine, const Pars
   }
 }
 
-int prepare_routine_queries(NativeSqlPrepareContext &context,
-                            const rust::Vec<runtime::BoundQuery> &queries,
+int prepare_routine_sql(NativeSqlPrepareContext &context,
+                            const rust::Vec<runtime::BoundSql> &sql_commands,
                             std::vector<NativeCommand> &commands,
                             ObString *route_sql)
 {
   int ret = OB_SUCCESS;
-  if (queries.empty()) {
+  if (sql_commands.empty()) {
     return ret;
   }
   CK (OB_NOT_NULL(context.runtime_));
@@ -1063,16 +1064,17 @@ int prepare_routine_queries(NativeSqlPrepareContext &context,
     type.set_scale(spec.scale);
     return type;
   };
-  for (const auto &query : queries) {
+  for (const auto &command : sql_commands) {
     if (OB_FAIL(ret)) {
       break;
     }
-    const ObString text(query.sql.size(), reinterpret_cast<const char *>(query.sql.data()));
+    const ObString text(command.sql.size(), reinterpret_cast<const char *>(command.sql.data()));
     NativeSql sql{{}, {}, stmt::T_NONE, false, {}, {}, {}, false};
     OZ (ob_write_string(context.allocator_, text, sql.text_));
     OZ (ObSPIService::prepare_bound_sql(context.allocator_, context.session_, *context.runtime_,
                                        sql.text_, sql.prepared_text_, sql.kind_, sql.for_update_));
-    CK (sql.kind_ == stmt::T_SELECT);
+    const bool writes_data = ObStmt::is_dml_write_stmt(sql.kind_);
+    CK (command.outputs.empty() ? writes_data : sql.kind_ == stmt::T_SELECT);
     ParsedSql parsed;
     OZ (parser.parse_pl_sql(sql.text_, parsed));
     CK (OB_NOT_NULL(parsed.statement()));
@@ -1092,7 +1094,7 @@ int prepare_routine_queries(NativeSqlPrepareContext &context,
       if (has_table && routing_query.empty()) {
         routing_query = sql.text_;
       }
-      if (sql.for_update_) {
+      if (writes_data || sql.for_update_) {
         context.ast_.set_modifies_sql_data();
       } else if (!context.ast_.is_modifies_sql_data()) {
         if (has_table) {
@@ -1102,12 +1104,12 @@ int prepare_routine_queries(NativeSqlPrepareContext &context,
         }
       }
       std::vector<NativeBinding> bindings;
-      bindings.reserve(query.inputs.size());
-      for (const auto &input : query.inputs) {
+      bindings.reserve(command.inputs.size());
+      for (const auto &input : command.inputs) {
         const auto type = decimal_type(input);
         bindings.push_back({type.get_meta_type(), type.get_accuracy(), false});
       }
-      for (const auto &output : query.outputs) {
+      for (const auto &output : command.outputs) {
         sql.outputs_.types_.push_back(decimal_type(output));
         sql.outputs_.enum_labels_.push_back(nullptr);
       }
@@ -1133,7 +1135,7 @@ int ObPLFunction::compile_native_body(const share::schema::ObRoutineInfo &routin
     return OB_INIT_TWICE;
   }
   std::vector<NativeCommand> commands;
-  if (const int error = prepare_routine_queries(context, compilation->queries, commands); error != OB_SUCCESS) {
+  if (const int error = prepare_routine_sql(context, compilation->sql_commands, commands); error != OB_SUCCESS) {
     return error;
   }
   native_routine_ = OB_NEWx(NativeRoutine, (&get_allocator()), std::move(compilation->program),

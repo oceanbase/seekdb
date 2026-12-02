@@ -203,8 +203,8 @@ struct NativeSqlPrepareContext
 
 int compile_routine_body(const share::schema::ObRoutineInfo &routine, const sql::ParsedSql &syntax,
                          ObSQLMode mode, std::optional<runtime::BodyCompilation> &result);
-int prepare_routine_queries(NativeSqlPrepareContext &context,
-                            const rust::Vec<runtime::BoundQuery> &queries,
+int prepare_routine_sql(NativeSqlPrepareContext &context,
+                            const rust::Vec<runtime::BoundSql> &sql_commands,
                             std::vector<NativeCommand> &commands,
                             common::ObString *route_sql = nullptr);
 bool is_native_trigger_body(const ObPLFunction &function);

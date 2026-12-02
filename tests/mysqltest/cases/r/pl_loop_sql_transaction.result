@@ -7,3 +7,18 @@ writes_after_rollback
 SELECT pl_double_value(7) AS doubled, pl_double_value(NULL) AS null_result;
 doubled	null_result
 14	NULL
+SELECT id, amount FROM pl_decimal_entries;
+id	amount
+1	24.70
+SELECT COUNT(*) AS rows_after_rollback FROM pl_decimal_entries;
+rows_after_rollback
+0
+SELECT id, amount FROM pl_decimal_entries;
+id	amount
+2	98.76
+SELECT COUNT(*) AS rows_after_delete FROM pl_decimal_entries;
+rows_after_delete
+0
+SELECT id, amount FROM pl_decimal_entries;
+id	amount
+2	9.12

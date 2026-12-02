@@ -64,19 +64,30 @@ pub fn rewrite_embedded_sql<'a>(
     rewrite_sql_region(statement, sql, symbols, origin, 0..sql.len())
 }
 
-/// Rewrite a SELECT INTO directly in the parser's expanded routine source.
-pub fn rewrite_routine_select<'a>(
-    body_statement: &'a Node,
-    source: &[u8],
-    symbols: &[SqlSymbolBinding<'_>],
-) -> Option<EmbeddedSql<'a>> {
+/// Return the procedural destinations for a supported embedded statement.
+pub fn routine_sql_targets(body_statement: &Node) -> Option<&[Node]> {
     if body_statement.kind != Kind::PlSql {
         return None;
     }
     let statement = crate::routine::routine_sql_statement(body_statement);
-    if statement.kind != Kind::Select || crate::query::query_into_variables(statement).is_empty() {
-        return None;
+    match statement.kind {
+        Kind::Select => {
+            let targets = crate::query::query_into_variables(statement);
+            (!targets.is_empty()).then_some(targets)
+        }
+        Kind::Insert | Kind::Replace | Kind::Update | Kind::Delete => Some(&[]),
+        _ => None,
     }
+}
+
+/// Rewrite an embedded SQL statement directly in the parser's expanded routine source.
+pub fn rewrite_routine_sql<'a>(
+    body_statement: &'a Node,
+    source: &[u8],
+    symbols: &[SqlSymbolBinding<'_>],
+) -> Option<EmbeddedSql<'a>> {
+    routine_sql_targets(body_statement)?;
+    let statement = crate::routine::routine_sql_statement(body_statement);
     let range = body_statement.start..body_statement.end;
     source.get(range.clone())?;
     Some(rewrite_sql_region(statement, source, symbols, statement, range))
@@ -226,7 +237,7 @@ mod tests {
                 parameter: 0,
             })
             .collect();
-        let rewritten = rewrite_routine_select(sql, source, &bindings)
+        let rewritten = rewrite_routine_sql(sql, source, &bindings)
             .expect("SELECT INTO should be rewritten");
         assert!(rewritten.parameters_match);
         assert_eq!(rewritten.bindings.len(), 1);

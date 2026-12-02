@@ -37,4 +37,47 @@ ROLLBACK;
 DROP PROCEDURE pl_loop_and_write;
 DROP FUNCTION pl_double_value;
 DROP TABLE pl_loop_writes;
+CREATE TABLE pl_decimal_entries (id DECIMAL(8,0) PRIMARY KEY, amount DECIMAL(10,2));
+DELIMITER //;
+CREATE PROCEDURE pl_decimal_write(IN entry_id DECIMAL(8,0), IN delta DECIMAL(10,2))
+BEGIN
+  INSERT INTO pl_decimal_entries VALUES (entry_id, delta);
+  UPDATE pl_decimal_entries SET amount = amount + delta WHERE id = entry_id;
+END//
+CREATE PROCEDURE pl_decimal_replace(IN entry_id DECIMAL(8,0), IN new_amount DECIMAL(10,2))
+  REPLACE INTO pl_decimal_entries VALUES (entry_id, new_amount)//
+CREATE PROCEDURE pl_decimal_delete(IN entry_id DECIMAL(8,0))
+  DELETE FROM pl_decimal_entries WHERE id = entry_id//
+DELIMITER ;//
+START TRANSACTION;
+CALL pl_decimal_write(1, 12.35);
+--enable_query_log
+SELECT id, amount FROM pl_decimal_entries;
+--disable_query_log
+ROLLBACK;
+--enable_query_log
+SELECT COUNT(*) AS rows_after_rollback FROM pl_decimal_entries;
+--disable_query_log
+START TRANSACTION;
+CALL pl_decimal_write(2, 4.56);
+COMMIT;
+START TRANSACTION;
+SAVEPOINT before_changes;
+CALL pl_decimal_replace(2, 98.76);
+--enable_query_log
+SELECT id, amount FROM pl_decimal_entries;
+--disable_query_log
+CALL pl_decimal_delete(2);
+--enable_query_log
+SELECT COUNT(*) AS rows_after_delete FROM pl_decimal_entries;
+--disable_query_log
+ROLLBACK TO SAVEPOINT before_changes;
+--enable_query_log
+SELECT id, amount FROM pl_decimal_entries;
+--disable_query_log
+ROLLBACK;
+DROP PROCEDURE pl_decimal_write;
+DROP PROCEDURE pl_decimal_replace;
+DROP PROCEDURE pl_decimal_delete;
+DROP TABLE pl_decimal_entries;
 --enable_query_log

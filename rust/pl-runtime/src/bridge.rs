@@ -57,7 +57,7 @@ mod ffi {
         scale: u8,
     }
 
-    struct BoundQuery {
+    struct BoundSql {
         sql: Vec<u8>,
         inputs: Vec<DecimalSpec>,
         outputs: Vec<DecimalSpec>,
@@ -71,7 +71,7 @@ mod ffi {
         program: Box<PreparedRoutine>,
         outputs: Vec<usize>,
         has_return: bool,
-        queries: Vec<BoundQuery>,
+        sql_commands: Vec<BoundSql>,
     }
 
     enum ScalarKind {
@@ -925,7 +925,7 @@ fn compile_body(
         program: Box::new(PreparedRoutine(None)),
         outputs: Vec::new(),
         has_return: false,
-        queries: Vec::new(),
+        sql_commands: Vec::new(),
     };
     let parameters = parameters.iter().map(|parameter| {
         Some(Parameter {
@@ -952,7 +952,7 @@ fn compile_body(
                 precision: ty.precision(),
                 scale: ty.scale(),
             };
-            result.queries = body.queries.into_iter().map(|query| ffi::BoundQuery {
+            result.sql_commands = body.sql_commands.into_iter().map(|query| ffi::BoundSql {
                 sql: query.sql,
                 inputs: query.inputs.into_iter().map(decimal_spec).collect(),
                 outputs: query.outputs.into_iter().map(decimal_spec).collect(),

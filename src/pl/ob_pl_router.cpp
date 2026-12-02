@@ -210,7 +210,7 @@ int ObPLRouter::simple_resolve(ObPLFunctionAST &func_ast, ObString &route_sql, b
         }
         NativeSqlPrepareContext context{inner_allocator_, session_info_, schema_guard_, pl_sql_runtime_, func_ast};
         std::vector<NativeCommand> commands;
-        OZ (prepare_routine_queries(context, compilation->queries, commands, &route_sql));
+        OZ (prepare_routine_sql(context, compilation->sql_commands, commands, &route_sql));
         LOG_TRACE("compiled PL body in Rust", "phase", "create", "routine", routine_info_.get_routine_name(), K(ret));
       }
     }
