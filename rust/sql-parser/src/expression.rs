@@ -49,6 +49,10 @@ impl Node {
         (self.kind == Kind::Unary).then_some(Unary(self))
     }
 
+    pub fn explicit_collation(&self) -> Option<(&Node, &[u8])> {
+        (self.kind == Kind::SetCollation).then(|| (collation_argument(self), collation_name(self)))
+    }
+
     pub fn as_literal(&self) -> Option<ExpressionLiteral<'_>> {
         is_literal(self).then(|| expression_literal(self))
     }

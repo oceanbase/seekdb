@@ -22,6 +22,7 @@ const COMPILE_OPTIONS: CompileOptions = CompileOptions {
     division_by_zero: DivisionByZero::Null,
     div_precision_increment: Some(4),
     invalid_signal_item_code: 0,
+    connection_collation: Some(sql_scalar::TextCollation::Utf8mb4UnicodeCi),
 };
 
 #[test]

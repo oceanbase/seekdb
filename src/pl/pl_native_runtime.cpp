@@ -966,23 +966,30 @@ constexpr struct {
 
 runtime::RoutineType to_routine_type(const ObDataType &type)
 {
+  using runtime::ScalarKind;
+  const auto collation = native_text_kind(type.get_collation_type());
+  // MySQL routine declarations record the width without a length qualifier.
+  // The PL character cast uses that width in characters for non-binary VARCHAR.
+  if (type.get_obj_type() == ObVarcharType && collation != ScalarKind::Null && type.get_length() >= 0) {
+    return {RoutineTypeKind::Varchar, 0, 0, 0, static_cast<uint32_t>(type.get_length()), collation};
+  }
   if (!type.is_zero_fill()) {
     for (const auto &entry : integer_types) {
       if (type.get_obj_type() == entry.signed_type) {
-        return {RoutineTypeKind::Signed, entry.width, 0, 0};
+        return {RoutineTypeKind::Signed, entry.width, 0, 0, 0, ScalarKind::Null};
       }
       if (type.get_obj_type() == entry.unsigned_type) {
-        return {RoutineTypeKind::Unsigned, entry.width, 0, 0};
+        return {RoutineTypeKind::Unsigned, entry.width, 0, 0, 0, ScalarKind::Null};
       }
     }
     if (is_native_decimal(type.get_meta_type())
         && type.get_precision() > 0 && type.get_precision() <= UINT8_MAX
         && type.get_scale() >= 0 && type.get_scale() <= UINT8_MAX) {
       return {RoutineTypeKind::Decimal, 0, static_cast<uint8_t>(type.get_precision()),
-              static_cast<uint8_t>(type.get_scale())};
+              static_cast<uint8_t>(type.get_scale()), 0, ScalarKind::Null};
     }
   }
-  return {RoutineTypeKind::Absent, 0, 0, 0};
+  return {RoutineTypeKind::Absent, 0, 0, 0, 0, ScalarKind::Null};
 }
 
 ObDataType from_routine_type(const runtime::RoutineType &spec)
@@ -993,6 +1000,16 @@ ObDataType from_routine_type(const runtime::RoutineType &spec)
     meta.set_number();
     type.set_precision(spec.precision);
     type.set_scale(spec.scale);
+  } else if (spec.kind == RoutineTypeKind::Varchar) {
+    using runtime::ScalarKind;
+    const auto collation = spec.text_collation == ScalarKind::Utf8mb4Bin ? CS_TYPE_UTF8MB4_BIN
+        : spec.text_collation == ScalarKind::Utf8mb4GeneralCi ? CS_TYPE_UTF8MB4_GENERAL_CI
+        : CS_TYPE_UTF8MB4_UNICODE_CI;
+    meta.set_varchar();
+    meta.set_collation_type(collation);
+    meta.set_collation_level(CS_LEVEL_IMPLICIT);
+    type.set_length_semantics(LS_CHAR);
+    type.set_length(spec.max_chars);
   } else {
     for (const auto &entry : integer_types) {
       if (entry.width == spec.width) {
@@ -1027,7 +1044,7 @@ int compile_routine_body(const share::schema::ObRoutineInfo &routine, const Pars
     return OB_SUCCESS;
   }
   std::vector<runtime::RoutineParameter> parameters;
-  runtime::RoutineType result_type{RoutineTypeKind::Absent, 0, 0, 0};
+  runtime::RoutineType result_type{RoutineTypeKind::Absent, 0, 0, 0, 0, runtime::ScalarKind::Null};
   const auto &routine_parameters = routine.get_routine_params();
   parameters.reserve(routine_parameters.count());
   for (int64_t index = 0; index < routine_parameters.count(); ++index) {
@@ -1068,7 +1085,8 @@ int compile_routine_body(const share::schema::ObRoutineInfo &routine, const Pars
       is_no_unsigned_subtraction(mode),
       native_division_by_zero_is_error(session),
       div_precision_increment,
-      OB_ERR_WRONG_VALUE_FOR_VAR};
+      OB_ERR_WRONG_VALUE_FOR_VAR,
+      native_text_kind(session.get_local_collation_connection())};
   auto compilation = runtime::compile_body(*syntax.statement(),
                                            {reinterpret_cast<const uint8_t *>(source.ptr()), static_cast<size_t>(source.length())},
                                            {parameters.data(), parameters.size()},
@@ -1700,6 +1718,9 @@ int ObPLExecState::execute()
         break;
       case Kind::StringTooLong:
         ret = OB_SIZE_OVERFLOW;
+        break;
+      case Kind::ValueTooLong:
+        ret = OB_ERR_DATA_TOO_LONG;
         break;
       case Kind::DataTruncated:
         ret = OB_ERR_DATA_TRUNCATED;

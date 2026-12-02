@@ -19,7 +19,7 @@ use sql_scalar::{
     BinaryOp, BitwiseOp, CalendarDate, CalendarDateTime, CaseSelector, CollationCoercibility,
     Comparison, DecimalDisplay, DecimalOp, DecimalType, DivisionByZero, EnumSetInner, EnumSetKind, EnumSetType,
     FloatingOperation, IntegerOperation, IntegerType, IntegerWidth, Node, OverflowPolicy, SqlCollation, Temporal,
-    SqlType, TextCollation, TextType, Truth, Value,
+    SqlType, TextCollation, TextType, Truth, Value, VarcharType,
 };
 use std::sync::Arc;
 
@@ -38,6 +38,7 @@ mod ffi {
         division_by_zero_is_error: bool,
         div_precision_increment: i64,
         invalid_signal_item_code: i32,
+        connection_collation: ScalarKind,
     }
 
     struct RoutineParameter {
@@ -78,6 +79,7 @@ mod ffi {
         Signed,
         Unsigned,
         Decimal,
+        Varchar,
     }
 
     struct RoutineType {
@@ -85,6 +87,8 @@ mod ffi {
         width: u8,
         precision: u8,
         scale: u8,
+        max_chars: u32,
+        text_collation: ScalarKind,
     }
 
     struct BoundSql {
@@ -302,6 +306,7 @@ mod ffi {
         Overflow,
         ValueOutOfRange,
         StringTooLong,
+        ValueTooLong,
         DataTruncated,
         NegationOverflow,
         CursorAlreadyOpen,
@@ -947,23 +952,49 @@ fn decode_routine_type(spec: &ffi::RoutineType) -> Option<SqlType> {
         Kind::Signed => SqlType::Integer(IntegerType::Signed(IntegerWidth::from_bits(spec.width)?)),
         Kind::Unsigned => SqlType::Integer(IntegerType::Unsigned(IntegerWidth::from_bits(spec.width)?)),
         Kind::Decimal => SqlType::Decimal(DecimalType::new(spec.precision, spec.scale).ok()?),
+        Kind::Varchar => SqlType::Varchar(VarcharType {
+            max_chars: spec.max_chars,
+            text: TextType::utf8mb4(
+                native_collation(spec.text_collation)?,
+                CollationCoercibility::Implicit,
+            ),
+        }),
         _ => return None,
     })
 }
 
 fn encode_routine_type(ty: SqlType) -> ffi::RoutineType {
-    use ffi::RoutineTypeKind as Kind;
+    use ffi::{RoutineTypeKind as Kind, ScalarKind};
+    let mut spec = ffi::RoutineType {
+        kind: Kind::Absent, width: 0, precision: 0, scale: 0,
+        max_chars: 0, text_collation: ScalarKind::Null,
+    };
     match ty {
-        SqlType::Integer(IntegerType::Signed(width)) => ffi::RoutineType {
-            kind: Kind::Signed, width: width as u8, precision: 0, scale: 0,
-        },
-        SqlType::Integer(IntegerType::Unsigned(width)) => ffi::RoutineType {
-            kind: Kind::Unsigned, width: width as u8, precision: 0, scale: 0,
-        },
-        SqlType::Decimal(ty) => ffi::RoutineType {
-            kind: Kind::Decimal, width: 0, precision: ty.precision(), scale: ty.scale(),
-        },
+        SqlType::Integer(ty) => {
+            let (kind, width) = match ty {
+                IntegerType::Signed(width) => (Kind::Signed, width),
+                IntegerType::Unsigned(width) => (Kind::Unsigned, width),
+            };
+            spec.kind = kind;
+            spec.width = width as u8;
+        }
+        SqlType::Decimal(ty) => {
+            spec.kind = Kind::Decimal;
+            spec.precision = ty.precision();
+            spec.scale = ty.scale();
+        }
+        SqlType::Varchar(ty) => {
+            spec.kind = Kind::Varchar;
+            spec.max_chars = ty.max_chars;
+            spec.text_collation = match ty.text.collation {
+                SqlCollation::Native(TextCollation::Utf8mb4Bin) => ScalarKind::Utf8mb4Bin,
+                SqlCollation::Native(TextCollation::Utf8mb4GeneralCi) => ScalarKind::Utf8mb4GeneralCi,
+                SqlCollation::Native(TextCollation::Utf8mb4UnicodeCi) => ScalarKind::Utf8mb4UnicodeCi,
+                SqlCollation::Other(_) => ScalarKind::Null,
+            };
+        }
     }
+    spec
 }
 
 fn compile_body(
@@ -1013,6 +1044,7 @@ fn compile_body(
         division_by_zero: if options.division_by_zero_is_error { DivisionByZero::Error } else { DivisionByZero::Null },
         div_precision_increment: u8::try_from(options.div_precision_increment).ok(),
         invalid_signal_item_code: options.invalid_signal_item_code,
+        connection_collation: native_collation(options.connection_collation),
     };
     result.status = match compile_routine(syntax, source, &parameters, return_type, options) {
         Ok(None) | Err(CompileError::Unsupported) => BodyStatus::Unsupported,
@@ -1344,6 +1376,9 @@ impl From<Event> for ffi::StepResult {
             }
             Event::Complete(Err(Fault::Scalar(sql_scalar::Error::StringTooLong))) => {
                 Self::new(Kind::StringTooLong)
+            }
+            Event::Complete(Err(Fault::Scalar(sql_scalar::Error::ValueTooLong))) => {
+                Self::new(Kind::ValueTooLong)
             }
             Event::Complete(Err(Fault::Scalar(sql_scalar::Error::DataTruncated))) => {
                 Self::new(Kind::DataTruncated)

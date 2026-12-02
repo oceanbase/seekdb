@@ -22,9 +22,11 @@ mod bridge;
 mod collation;
 mod enumset;
 mod temporal;
-pub use collation::{CollationCoercibility, SqlCollation, TextCollation, TextType};
 pub use sql_decimal::{Decimal, DecimalDisplay, DecimalError};
-pub use sql_types::{DecimalType, IntegerType, IntegerWidth, SqlType};
+pub use sql_types::{
+    CollationCoercibility, DecimalType, IntegerType, IntegerWidth, SqlCollation, SqlType,
+    TextCollation, TextType, VarcharType,
+};
 pub use enumset::{EnumSetInner, EnumSetKind, EnumSetType};
 pub use temporal::{CalendarDate, CalendarDateTime, Temporal};
 
@@ -157,7 +159,7 @@ impl ValueRef<'_> {
             (Self::Binary(left), ValueRef::Binary(right)) => left.cmp(right),
             (Self::Text(left, ty), ValueRef::Text(right, right_ty)) if ty.collation == right_ty.collation => {
                 match ty.collation {
-                    SqlCollation::Native(collation) => collation.compare(left, right),
+                    SqlCollation::Native(collation) => collation::compare(collation, left, right),
                     SqlCollation::Other(_) => return Err(Error::TypeMismatch),
                 }
             }
@@ -190,7 +192,7 @@ impl ValueRef<'_> {
         match collation {
             None => self.compare(right),
             Some(collation) => match (self, right) {
-                (Self::Text(left, _), ValueRef::Text(right, _)) => Ok(collation.compare(left, right)),
+                (Self::Text(left, _), ValueRef::Text(right, _)) => Ok(collation::compare(collation, left, right)),
                 _ => Err(Error::TypeMismatch),
             },
         }
@@ -273,6 +275,7 @@ pub enum Error {
     },
     DivisionByZero,
     StringTooLong,
+    ValueTooLong,
     DataTruncated,
     NegationOverflow,
     FloatOutOfRange,
@@ -754,6 +757,11 @@ pub enum Node {
         text_type: Option<TextType>,
         max_bytes: usize,
     },
+    AssignVarchar {
+        input: NodeId,
+        target: VarcharType,
+        overflow: OverflowPolicy,
+    },
     ToUtf8Text {
         input: NodeId,
         target: TextType,
@@ -806,6 +814,7 @@ impl Node {
         match target {
             SqlType::Integer(target) => Self::CastInteger { input, target, overflow },
             SqlType::Decimal(target) => Self::AssignDecimal { input, target, overflow },
+            SqlType::Varchar(target) => Self::AssignVarchar { input, target, overflow },
         }
     }
 }
@@ -902,6 +911,7 @@ impl Program {
                 | Node::CastEnumSet { input, .. }
                 | Node::EnumSetToText { input, .. }
                 | Node::EnumSetToInner { input, .. }
+                | Node::AssignVarchar { input, .. }
                 | Node::ToUtf8Text { input, .. }
                 | Node::ToFloat { input, .. } => visit(*input)?,
             }
@@ -1106,6 +1116,42 @@ impl Program {
                     Ok(Value::Text(Arc::from(bytes), *text_type))
                 } else {
                     Ok(Value::Binary(Arc::from(bytes)))
+                }
+            }
+            Node::AssignVarchar { input, target, overflow } => {
+                let value = child(*input)?;
+                match value {
+                    Value::Null => Ok(value),
+                    Value::Text(bytes, source)
+                        if matches!((target.text.collation, source.collation),
+                            (SqlCollation::Native(_), SqlCollation::Native(_))) =>
+                    {
+                        let mut remaining = bytes.as_ref();
+                        // Every encoded character occupies at least one byte.
+                        if remaining.len() > target.max_chars as usize {
+                            for _ in 0..target.max_chars {
+                                if remaining.is_empty() {
+                                    break;
+                                }
+                                let width =
+                                    collation::decode_utf8(remaining).map_or(1, |(_, width)| width);
+                                remaining = &remaining[width..];
+                            }
+                        } else {
+                            remaining = &[];
+                        }
+                        if remaining.is_empty() {
+                            Ok(Value::Text(bytes, target.text))
+                        } else if *overflow == OverflowPolicy::Error
+                            && (target.max_chars == 0 || remaining.iter().any(|&byte| byte != b' '))
+                        {
+                            Err(Error::ValueTooLong)
+                        } else {
+                            let length = bytes.len() - remaining.len();
+                            Ok(Value::Text(Arc::from(&bytes[..length]), target.text))
+                        }
+                    }
+                    _ => Err(Error::TypeMismatch),
                 }
             }
             Node::ToUtf8Text { input, target } => {

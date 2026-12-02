@@ -75,9 +75,9 @@ fn unicode_collation_expands_weights_and_applies_sql_space_padding() {
         ("😀", "🚀", Ordering::Equal),
         ("", "\0", Ordering::Equal),
     ] {
-        assert_eq!(collation.compare(left.as_bytes(), right.as_bytes()), expected);
+        assert_eq!(crate::collation::compare(collation, left.as_bytes(), right.as_bytes()), expected);
     }
-    assert_eq!(collation.compare_no_pad(b"a ", b"a"), Ordering::Greater);
+    assert_eq!(crate::collation::compare_no_pad(collation, b"a ", b"a"), Ordering::Greater);
 }
 
 #[test]
@@ -498,12 +498,12 @@ fn utf8_binary_collation_orders_utf8_bytes_and_compares_missing_bytes_as_spaces(
     use crate::TextCollation::Utf8mb4Bin;
     use std::cmp::Ordering::{Equal, Greater, Less};
 
-    assert_eq!(Utf8mb4Bin.compare(b"abc ", b"abc"), Equal);
-    assert_eq!(Utf8mb4Bin.compare(b"abc\0", b"abc"), Less);
-    assert_eq!(Utf8mb4Bin.compare(b"abc", b"abc \0"), Greater);
-    assert_eq!(Utf8mb4Bin.compare(b"A", b"a"), Less);
-    assert_eq!(Utf8mb4Bin.compare("é".as_bytes(), "海".as_bytes()), Less);
-    assert_eq!(Utf8mb4Bin.compare("海x".as_bytes(), "海".as_bytes()), Greater);
+    assert_eq!(crate::collation::compare(Utf8mb4Bin, b"abc ", b"abc"), Equal);
+    assert_eq!(crate::collation::compare(Utf8mb4Bin, b"abc\0", b"abc"), Less);
+    assert_eq!(crate::collation::compare(Utf8mb4Bin, b"abc", b"abc \0"), Greater);
+    assert_eq!(crate::collation::compare(Utf8mb4Bin, b"A", b"a"), Less);
+    assert_eq!(crate::collation::compare(Utf8mb4Bin, "é".as_bytes(), "海".as_bytes()), Less);
+    assert_eq!(crate::collation::compare(Utf8mb4Bin, "海x".as_bytes(), "海".as_bytes()), Greater);
 }
 
 #[test]
@@ -511,12 +511,12 @@ fn utf8_general_collation_uses_seekdb_weights_for_case_and_accents() {
     use crate::TextCollation::Utf8mb4GeneralCi;
     use std::cmp::Ordering::{Equal, Greater, Less};
 
-    assert_eq!(Utf8mb4GeneralCi.compare("café ".as_bytes(), b"CAFE"), Equal);
-    assert_eq!(Utf8mb4GeneralCi.compare("Å".as_bytes(), b"a"), Equal);
-    assert_eq!(Utf8mb4GeneralCi.compare("海".as_bytes(), "你".as_bytes()), Greater);
-    assert_eq!(Utf8mb4GeneralCi.compare("😀".as_bytes(), "𠮷".as_bytes()), Equal);
-    assert_eq!(Utf8mb4GeneralCi.compare(b"A\0", b"a"), Less);
-    assert_eq!(Utf8mb4GeneralCi.compare(b"A\xff", b"a\xfe"), Greater);
+    assert_eq!(crate::collation::compare(Utf8mb4GeneralCi, "café ".as_bytes(), b"CAFE"), Equal);
+    assert_eq!(crate::collation::compare(Utf8mb4GeneralCi, "Å".as_bytes(), b"a"), Equal);
+    assert_eq!(crate::collation::compare(Utf8mb4GeneralCi, "海".as_bytes(), "你".as_bytes()), Greater);
+    assert_eq!(crate::collation::compare(Utf8mb4GeneralCi, "😀".as_bytes(), "𠮷".as_bytes()), Equal);
+    assert_eq!(crate::collation::compare(Utf8mb4GeneralCi, b"A\0", b"a"), Less);
+    assert_eq!(crate::collation::compare(Utf8mb4GeneralCi, b"A\xff", b"a\xfe"), Greater);
 }
 
 #[test]
@@ -550,4 +550,27 @@ fn calendar_zero_values_and_nulls_have_separate_ordering() {
     let datetime = CalendarDateTime { date: invalid_day, ..CalendarDateTime::default() };
     let later = CalendarDateTime { microsecond: 1, ..datetime };
     assert_eq!(Temporal::CalendarDateTime(datetime).compare(Temporal::CalendarDateTime(later)), Some(Ordering::Less));
+}
+
+#[test]
+fn varchar_assignment_measures_characters_and_retains_target_collation() {
+    let target = VarcharType {
+        max_chars: 2,
+        text: TextType::utf8mb4(TextCollation::Utf8mb4Bin, CollationCoercibility::Implicit),
+    };
+    let program = Program::prepare(vec![
+        Node::Input(0),
+        Node::assignment(0, SqlType::Varchar(target), OverflowPolicy::Error),
+        Node::assignment(0, SqlType::Varchar(target), OverflowPolicy::Clamp),
+    ]).unwrap();
+    let input = |text: &str| Value::Text(
+        Arc::from(text.as_bytes()),
+        TextType::utf8mb4(TextCollation::Utf8mb4UnicodeCi, CollationCoercibility::Coercible),
+    );
+    let narrowed = Value::Text(Arc::from("中😀".as_bytes()), target.text);
+    assert_eq!(program.evaluate(1, &[input("中😀")]), Ok(narrowed.clone()));
+    assert_eq!(program.evaluate(1, &[input("中😀  ")]), Ok(narrowed.clone()));
+    assert_eq!(program.evaluate(1, &[input("中😀é")]), Err(Error::ValueTooLong));
+    assert_eq!(program.evaluate(2, &[input("中😀é")]), Ok(narrowed));
+    assert_eq!(program.evaluate(1, &[Value::Null]), Ok(Value::Null));
 }

@@ -16,76 +16,26 @@ use std::cmp::Ordering;
 
 mod unicode;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct TextType {
-    pub collation: SqlCollation,
-    pub coercibility: CollationCoercibility,
-}
+use sql_types::TextCollation::{self, Utf8mb4Bin, Utf8mb4GeneralCi, Utf8mb4UnicodeCi};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SqlCollation {
-    Native(TextCollation),
-    Other(u16),
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[repr(u8)]
-pub enum CollationCoercibility {
-    Explicit = 0,
-    None = 1,
-    Implicit = 2,
-    SystemConstant = 3,
-    Coercible = 4,
-    Numeric = 5,
-    Ignorable = 6,
-    Invalid = 7,
-}
-
-impl TryFrom<u8> for CollationCoercibility {
-    type Error = ();
-
-    fn try_from(value: u8) -> Result<Self, Self::Error> {
-        Ok(match value {
-            0 => Self::Explicit,
-            1 => Self::None,
-            2 => Self::Implicit,
-            3 => Self::SystemConstant,
-            4 => Self::Coercible,
-            5 => Self::Numeric,
-            6 => Self::Ignorable,
-            7 => Self::Invalid,
-            _ => return Err(()),
-        })
+pub(crate) fn compare(collation: TextCollation, left: &[u8], right: &[u8]) -> Ordering {
+    match collation {
+        Utf8mb4Bin => {
+            let common = left.len().min(right.len());
+            left[..common]
+                .cmp(&right[..common])
+                .then_with(|| compare_pad_space(&left[common..], &right[common..]))
+        }
+        Utf8mb4GeneralCi => compare_general_ci(left, right, true),
+        Utf8mb4UnicodeCi => unicode::compare(left, right, true),
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum TextCollation {
-    Utf8mb4Bin,
-    Utf8mb4GeneralCi,
-    Utf8mb4UnicodeCi,
-}
-
-impl TextCollation {
-    pub fn compare(self, left: &[u8], right: &[u8]) -> Ordering {
-        match self {
-            Self::Utf8mb4Bin => {
-                let common = left.len().min(right.len());
-                left[..common]
-                    .cmp(&right[..common])
-                    .then_with(|| compare_pad_space(&left[common..], &right[common..]))
-            }
-            Self::Utf8mb4GeneralCi => compare_general_ci(left, right, true),
-            Self::Utf8mb4UnicodeCi => unicode::compare(left, right, true),
-        }
-    }
-
-    pub(crate) fn compare_no_pad(self, left: &[u8], right: &[u8]) -> Ordering {
-        match self {
-            Self::Utf8mb4Bin => left.cmp(right),
-            Self::Utf8mb4GeneralCi => compare_general_ci(left, right, false),
-            Self::Utf8mb4UnicodeCi => unicode::compare(left, right, false),
-        }
+pub(crate) fn compare_no_pad(collation: TextCollation, left: &[u8], right: &[u8]) -> Ordering {
+    match collation {
+        Utf8mb4Bin => left.cmp(right),
+        Utf8mb4GeneralCi => compare_general_ci(left, right, false),
+        Utf8mb4UnicodeCi => unicode::compare(left, right, false),
     }
 }
 

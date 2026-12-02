@@ -172,7 +172,7 @@ impl EnumSetType {
     }
 
     fn find_label(&self, bytes: &[u8]) -> Option<usize> {
-        self.labels.iter().position(|label| self.collation.compare_no_pad(bytes, label) == Ordering::Equal)
+        self.labels.iter().position(|label| crate::collation::compare_no_pad(self.collation, bytes, label) == Ordering::Equal)
     }
 }
 
