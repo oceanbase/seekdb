@@ -22,22 +22,22 @@ mod recovery;
 mod txn;
 
 pub use change_stream::{
-    BatchCheckpoint, ChangeBatch, ChangeBootstrap, ChangeCheckpoint, ChangeCheckpointKey, ChangeCommit, ChangeEvent,
-    ChangePoll, ChangeReader, ChangeStream, ChangedRow, CommittedChanges, ExternalWalRecord, NetChanges,
+    BatchCheckpoint, ChangeCheckpoint, ChangeCheckpointKey, ChangeCommit, ChangePoll, ChangeStream,
+    ChangedRow, CommittedChanges, NetChanges,
 };
 pub use checkpoint::{
-    Checkpoint, CommittedRow, FrozenCheckpoint, FrozenTablet, TabletFreezeBoundary, TabletPublication,
+    Checkpoint, FrozenTablet, TabletFreezeBoundary, TabletPublication,
 };
 pub use log::{EffectKind, StorageEffect};
 pub use mvcc::{
     Dml, FrozenTabletData, FrozenTabletRow, Mutation, PhysicalRowVersion, PointChange, RowData,
-    RowSource, ScanChange, ScanRange, ScanRow, TabletId, VersionRef, Visibility, VisibleVersion,
+    RowSource, ScanChange, ScanRange, TabletId, VisibleVersion,
 };
 pub use recovery::{Recovery, ReplayEffectCommit};
 pub use txn::{
     HeldObjectLock, LockObject, ObjectLock, ObjectLockAction, ObjectLockKind, ObjectLockMode, ObjectLockOwner,
     BaseRow, CommitProgress, DmlCounts, EffectCommit, Engine, Error, InsertBase, Isolation, LockRelease, Outcome,
-    OutcomeReclamation, ParallelLaunch, ParallelLockWait, ParallelStatement, PartitionWriteBranch, PhysicalReadLease, ReadTransaction, Reader, Result, Savepoint, SavepointScope, SchemaLockMode, SchemaResource,
+    ParallelLaunch, ParallelLockWait, ParallelStatement, PartitionWriteBranch, PhysicalReadLease, ReadTransaction, Reader, Result, Savepoint, SavepointScope, SchemaLockMode, SchemaResource,
     Snapshot, SnapshotId, Statement, TabletWriteBarrier, Transaction, TransactionActivity, TxId, WriteBranch, WriteReservationId, WriteTarget,
 };
 

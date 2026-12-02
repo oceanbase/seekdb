@@ -14,13 +14,13 @@
 
 use std::{collections::BTreeMap, num::NonZeroU64, sync::Arc};
 
-use wal::{crc64, BaseInfo, BLOCK_SIZE, MAX_LOG_BODY_SIZE};
+use wal::{crc64, BaseInfo, MAX_LOG_BODY_SIZE};
 
 use crate::{
     log::{row_data_len, Decoder},
-    mvcc::{order_committed_versions, CommittedVersion, FrozenRow, FrozenTabletRow, TabletRowsExport},
+    mvcc::{FrozenRow, FrozenTabletRow, TabletRowsExport},
     txn::{OBJECT_LOCK_SIZE, Outcome, State, TxEntry},
-    Error, HeldObjectLock, ObjectLock, Result, RowData, SnapshotId, TabletId, TxId, WriteReservationId,
+    Error, HeldObjectLock, ObjectLock, Result, SnapshotId, TabletId, TxId, WriteReservationId,
 };
 
 const MAGIC: &[u8; 8] = b"TXNCKPT1";
@@ -47,20 +47,11 @@ pub struct Checkpoint {
 }
 
 /// An immutable view of transaction state at an applied WAL cutoff.
-pub struct FrozenCheckpoint {
+pub(crate) struct FrozenCheckpoint {
     owner: Arc<()>,
     generation: u64,
     position: BaseInfo,
     state: FrozenState,
-}
-
-/// A complete value or a deletion at a committed version in the frozen view.
-#[derive(Debug, PartialEq, Eq)]
-pub struct CommittedRow<'a> {
-    pub tablet: TabletId,
-    pub key: &'a [u8],
-    pub data: RowData<&'a [u8]>,
-    pub version: u64,
 }
 
 /// A read-only export of one tablet at an applied WAL cutoff.
@@ -68,11 +59,10 @@ pub struct CommittedRow<'a> {
 /// Rows are ordered by key, then descending commit version. Consuming a row
 /// releases the cursor's reference to its bytes.
 pub struct FrozenTablet {
-    boundary: TabletFreezeBoundary,
+    pub boundary: TabletFreezeBoundary,
     latest_version: u64,
-    row_count: usize,
     logical_row_delta: Option<i64>,
-    rows: std::vec::IntoIter<FrozenTabletRow>,
+    pub rows: std::vec::IntoIter<FrozenTabletRow>,
 }
 
 impl FrozenTablet {
@@ -87,7 +77,6 @@ impl FrozenTablet {
         Self {
             boundary: TabletFreezeBoundary { owner, tablet, position, lower_exclusive },
             latest_version,
-            row_count: export.rows.len(),
             logical_row_delta: export.logical_row_delta,
             rows: export.rows.into_iter(),
         }
@@ -99,11 +88,6 @@ impl FrozenTablet {
 
     pub fn lower_exclusive(&self) -> u64 {
         self.boundary.lower_exclusive
-    }
-
-    /// Whether no row of this interval has been consumed.
-    pub fn at_start(&self) -> bool {
-        self.rows.len() == self.row_count
     }
 
     pub fn applied_position(&self) -> BaseInfo {
@@ -118,20 +102,6 @@ impl FrozenTablet {
 
     pub fn latest_version(&self) -> u64 {
         self.latest_version
-    }
-
-    pub fn publication_boundary(&self) -> &TabletFreezeBoundary {
-        &self.boundary
-    }
-
-    #[cfg(feature = "cxx-bridge")]
-    pub(crate) fn into_parts(self) -> (TabletFreezeBoundary, std::vec::IntoIter<FrozenTabletRow>) {
-        (self.boundary, self.rows)
-    }
-
-    /// Access rows that have not yet been consumed by the iterator.
-    pub fn remaining_rows(&self) -> &[FrozenTabletRow] {
-        self.rows.as_slice()
     }
 }
 
@@ -166,14 +136,6 @@ impl TabletPublication {
             } else {
                 self.through > required.through && self.replay_lsn > required.replay_lsn
             }
-    }
-}
-
-impl Iterator for FrozenTablet {
-    type Item = FrozenTabletRow;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        self.rows.next()
     }
 }
 
@@ -249,88 +211,9 @@ impl FrozenCheckpoint {
         Self { owner, generation, position, state }
     }
 
-    /// The applied WAL position shared by the exported rows and recovery image.
-    pub fn applied_position(&self) -> BaseInfo {
-        self.position
-    }
-
-    /// The last commit version visible at the cutoff.
-    pub fn latest_version(&self) -> u64 {
-        self.state.latest_version
-    }
-
-    /// Iterate over finalized versions in (lower_exclusive, latest_version].
-    /// Rows are grouped by tablet and key, then ordered by descending commit version.
-    /// For each key written multiple times in one commit, only the final non-undone
-    /// mutation is exported. Active writes remain in the recovery image.
-    pub fn committed_rows_after(
-        &self,
-        lower_exclusive: u64,
-    ) -> Result<impl Iterator<Item = CommittedRow<'_>>> {
-        if lower_exclusive > self.latest_version() {
-            return Err(Error::InvalidVersion);
-        }
-        if self.state.discarded_versions.iter().any(|(tablet, &through)| {
-            lower_exclusive < through && !self.state.retired_tablets.contains_key(tablet)
-        }) {
-            return Err(Error::PhysicalMergeRequired);
-        }
-        let transactions = &self.state.transactions;
-        let rows = if lower_exclusive == self.latest_version() {
-            &[]
-        } else {
-            self.state.rows.as_slice()
-        };
-        let mut keys =
-            rows.chunk_by(|left, right| left.tablet == right.tablet && left.key == right.key);
-        let mut versions: Vec<CommittedVersion<&FrozenRow>> = Vec::new();
-        Ok(std::iter::from_fn(move || loop {
-            if let Some(CommittedVersion { version, row, .. }) = versions.pop() {
-                return Some(CommittedRow {
-                    tablet: row.tablet,
-                    key: &row.key,
-                    data: row.data.as_deref(),
-                    version,
-                });
-            }
-            let chain = keys.next()?;
-            if self.state.retired_tablets.contains_key(&chain[0].tablet) {
-                continue;
-            }
-            versions.extend(chain.iter().filter_map(|row| {
-                let index = transactions
-                    .binary_search_by_key(&row.tx, |transaction| transaction.id)
-                    .expect("frozen row has a transaction");
-                let tx = &transactions[index];
-                match tx.outcome {
-                    Outcome::Committed { version }
-                        if version > lower_exclusive && !tx.is_undone(row.sequence) =>
-                    {
-                        Some(CommittedVersion {
-                            version,
-                            sequence: row.sequence,
-                            row,
-                        })
-                    }
-                    _ => None,
-                }
-            }));
-            order_committed_versions(&mut versions);
-        }))
-    }
-
     /// Encode the complete recovery image, including undecided transactions.
-    pub fn into_checkpoint(self) -> Checkpoint {
+    pub(crate) fn into_checkpoint(self) -> Checkpoint {
         Checkpoint::encode(self.owner, self.generation, self.position, self.state)
-    }
-}
-
-impl FrozenTransaction {
-    fn is_undone(&self, sequence: u64) -> bool {
-        let before = self.undo.partition_point(|&(after, _)| after < sequence);
-        self.undo[..before]
-            .last()
-            .is_some_and(|&(_, through)| sequence <= through)
     }
 }
 
@@ -343,16 +226,8 @@ impl Checkpoint {
         self.position.prev_scn
     }
 
-    pub fn recyclable_lsn(&self) -> u64 {
-        self.replay_lsn() / BLOCK_SIZE * BLOCK_SIZE
-    }
-
     pub fn bytes(&self) -> &[u8] {
         &self.image
-    }
-
-    pub fn into_bytes(self) -> Vec<u8> {
-        self.image
     }
 
     fn encode(owner: Arc<()>, generation: u64, position: BaseInfo, state: FrozenState) -> Self {
@@ -397,7 +272,6 @@ impl Checkpoint {
             put_number(&mut image, entry.sequence);
             let (tag, version) = match entry.outcome {
                 Outcome::Active => (0, 0),
-                Outcome::IntentDurable => (1, 0),
                 Outcome::Committed { version } => (2, version),
                 Outcome::Aborted => (3, 0),
             };
@@ -541,8 +415,6 @@ impl Checkpoint {
         let mut state = State::default();
         state.latest_version = reader.u64()?;
         state.reserved_until = reader.u64()?;
-        // As in cold log recovery, skip the unused suffix of the last ID reservation.
-        state.last_id = state.reserved_until;
         if state.latest_version > position.prev_scn {
             return Err(Error::InvalidCheckpoint);
         }
@@ -561,7 +433,6 @@ impl Checkpoint {
             let version = reader.u64()?;
             entry.outcome = match (tag, version) {
                 (0, 0) => Outcome::Active,
-                (1, 0) if entry.part > 0 => Outcome::IntentDurable,
                 (2, version)
                     if entry.part > 0 && version > 0 && version <= state.latest_version =>
                 {

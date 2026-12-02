@@ -1307,7 +1307,6 @@ int ObTabletForkUtil::check_satisfy_fork_condition(
     ret = OB_ERR_UNEXPECTED;
   } else {
     const share::ObForkTabletInfo &fork_info = tablet_handle.get_obj()->get_tablet_meta().fork_info_;
-    const bool rust_transactions = ls->get_ls_meta().get_transaction_format() == TransactionFormat::RUST_V1;
     if (fork_info.get_fork_src_tablet_id().is_valid() && !fork_info.is_complete()) {
       // Current tablet still carries an incomplete fork mark, wait and retry later.
       is_satisfied = false;
@@ -1323,7 +1322,7 @@ int ObTabletForkUtil::check_satisfy_fork_condition(
         const ObTableHandleV2 &memtable_handle = memtable_handles.at(i);
         if (OB_ISNULL(memtable_handle.get_table())) {
           ret = OB_ERR_UNEXPECTED;
-        } else if (rust_transactions && memtable_handle.get_table()->is_empty()) {
+        } else if (memtable_handle.get_table()->is_empty()) {
           continue;
         } else {
           const int64_t memtable_start_scn = memtable_handle.get_table()->get_start_scn().get_val_for_tx();

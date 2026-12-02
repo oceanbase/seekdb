@@ -694,12 +694,6 @@ native_tx::Code TransactionRowBatch::write_statement(
       as_bytes(bytes_));
 }
 
-void TransactionRowBatch::reuse()
-{
-  writes_.reuse();
-  bytes_.reuse();
-}
-
 int TransactionRowBatch::decode_row(const ::rust::Slice<const uint8_t> bytes,
                                     const ObIArray<ObColDesc> &projection, ObIAllocator &allocator,
                                     ObDatumRow &row, const bool require_full_projection)

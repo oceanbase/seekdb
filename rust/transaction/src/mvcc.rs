@@ -130,15 +130,6 @@ impl<'a> Mutation<'a> {
             dml: None,
         }
     }
-
-    /// Retain the original storage rowkey when the ordered key is not reversible.
-    pub fn delete_with_row_key(key: &'a [u8], row_key: &'a [u8]) -> Self {
-        Self {
-            key,
-            data: RowData::Delete(Some(row_key)),
-            dml: None,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -165,12 +156,6 @@ impl ScanRange<'_> {
             _ => Ok(false),
         }
     }
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub struct ScanRow {
-    pub key: Vec<u8>,
-    pub value: Vec<u8>,
 }
 
 /// A visible version to merge with a separately stored, committed base row.
@@ -229,42 +214,6 @@ impl VisibleVersion {
             PhysicalRowVersion::Exact(physical) if version < physical => Ok(RowSource::Physical),
             _ => Err(Error::PhysicalMergeRequired),
         }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct VersionRef {
-    pub transaction: TxId,
-    pub sequence: u64,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Visibility {
-    Invisible,
-    Pending,
-    OwnWrite,
-    Committed { version: u64 },
-}
-
-pub(crate) fn resolve_version(view: ReadView, entry: &TxEntry, row: VersionRef) -> Visibility {
-    if entry.rolled_back(row.sequence) {
-        return Visibility::Invisible;
-    }
-    if let Some(own) = view.transaction {
-        if own.tx == row.transaction {
-            return if row.sequence <= own.sequence {
-                Visibility::OwnWrite
-            } else {
-                Visibility::Invisible
-            };
-        }
-    }
-    match entry.outcome {
-        Outcome::Committed { version } if version <= view.version => {
-            Visibility::Committed { version }
-        }
-        Outcome::Active | Outcome::IntentDurable => Visibility::Pending,
-        _ => Visibility::Invisible,
     }
 }
 
@@ -341,19 +290,6 @@ pub(crate) struct FrozenRow {
     pub key: Arc<[u8]>,
     pub data: RowData<Arc<[u8]>>,
     pub was_present: Option<bool>,
-}
-
-pub(crate) struct CommittedVersion<T> {
-    pub version: u64,
-    pub sequence: u64,
-    pub row: T,
-}
-
-// Sort oldest-first, retaining the final mutation of each commit.
-// The export walks the result backwards.
-pub(crate) fn order_committed_versions<T>(versions: &mut Vec<CommittedVersion<T>>) {
-    versions.sort_unstable_by_key(|row| (row.version, Reverse(row.sequence)));
-    versions.dedup_by_key(|row| row.version);
 }
 
 impl Rows {
@@ -544,7 +480,7 @@ impl Rows {
         &mut self,
         tablet: TabletId,
         through: u64,
-        physical_after: Option<u64>,
+        physical_after: u64,
         version_budget: NonZeroUsize,
         transactions: &mut BTreeMap<TxId, TxEntry>,
         discarded_through: &mut u64,
@@ -560,34 +496,22 @@ impl Rows {
         let mut remaining = version_budget.get();
         while let Some((key, chain)) = keys.next() {
             remaining = remaining.saturating_sub(chain.len());
-            let interval = match physical_after {
-                Some(after) => Some((after, through)),
-                None if chain.len() > 1 => chain
-                    .iter()
-                    .filter_map(|row| committed_at(row, &transactions[&row.tx]))
-                    .filter(|&version| version <= through)
-                    .max()
-                    .map(|anchor| (0, anchor - 1)),
-                None => None,
-            };
-            if let Some((after, through)) = interval {
-                reclaimed.extend(
-                    chain
-                        .extract_if(.., |row| {
-                            let entry = transactions.get_mut(&row.tx).unwrap();
-                            if let Some(version) =
-                                committed_at(row, entry).filter(|&version| after < version && version <= through)
-                            {
-                                *discarded_through = (*discarded_through).max(version);
-                                entry.row_count -= 1;
-                                true
-                            } else {
-                                false
-                            }
-                        })
-                        .map(|row| row.data),
-                );
-            }
+            reclaimed.extend(
+                chain
+                    .extract_if(.., |row| {
+                        let entry = transactions.get_mut(&row.tx).unwrap();
+                        if let Some(version) =
+                            committed_at(row, entry).filter(|&version| physical_after < version && version <= through)
+                        {
+                            *discarded_through = (*discarded_through).max(version);
+                            entry.row_count -= 1;
+                            true
+                        } else {
+                            false
+                        }
+                    })
+                    .map(|row| row.data),
+            );
             if chain.is_empty() {
                 empty_keys.push(Arc::clone(key));
             }
@@ -658,24 +582,22 @@ impl Rows {
                     && version <= through
                     && row.sequence <= entry.sequence
                     && !entry.is_undone(row.sequence))
-                .then_some(CommittedVersion {
-                    version,
-                    sequence: row.sequence,
-                    row,
-                })
+                .then_some((version, row))
             }));
-            let was_present = versions.iter().min_by_key(|row| (row.version, row.sequence))
-                .and_then(|first| first.row.was_present);
-            order_committed_versions(&mut versions);
-            let mut delta = versions.last().and_then(|last| {
-                was_present.map(|before| i8::from(last.row.data.as_deref().value().is_some()) - i8::from(before))
+            let was_present = versions.iter().min_by_key(|(version, row)| (*version, row.sequence))
+                .and_then(|(_, row)| row.was_present);
+            // Keep the final mutation for each commit. Export newest versions first.
+            versions.sort_unstable_by_key(|(version, row)| (*version, Reverse(row.sequence)));
+            versions.dedup_by_key(|(version, _)| *version);
+            let mut delta = versions.last().and_then(|(_, last)| {
+                was_present.map(|before| i8::from(last.data.as_deref().value().is_some()) - i8::from(before))
             });
             if !versions.is_empty() {
                 export.logical_row_delta = export.logical_row_delta.zip(delta)
                     .map(|(sum, delta)| sum + i64::from(delta));
             }
-            for version in versions.drain(..).rev() {
-                let data = match &version.row.data {
+            for (version, row) in versions.drain(..).rev() {
+                let data = match &row.data {
                     RowData::Value(value) => FrozenTabletData::Value(Arc::clone(value)),
                     RowData::Delete(Some(key)) => FrozenTabletData::Delete(Arc::clone(key)),
                     RowData::Delete(None) => return Err(Error::PhysicalMergeRequired),
@@ -683,7 +605,7 @@ impl Rows {
                 export.rows.push(FrozenTabletRow {
                     key: Arc::clone(key),
                     data,
-                    version: version.version,
+                    version,
                     logical_row_delta: delta.take(),
                 });
             }
@@ -857,14 +779,17 @@ fn visible<'a>(
     transactions: &BTreeMap<TxId, TxEntry>,
 ) -> Option<(Option<&'a [u8]>, VisibleVersion)> {
     versions.iter().rev().find_map(|row| {
-        let reference = VersionRef {
-            transaction: row.tx,
-            sequence: row.sequence,
-        };
-        let version = match resolve_version(view, &transactions[&row.tx], reference) {
-            Visibility::OwnWrite => VisibleVersion::OwnWrite,
-            Visibility::Committed { version } => VisibleVersion::Committed { version },
-            Visibility::Invisible | Visibility::Pending => return None,
+        let entry = &transactions[&row.tx];
+        if entry.rolled_back(row.sequence) {
+            return None;
+        }
+        let version = match view.transaction {
+            Some(own) if own.tx == row.tx && row.sequence <= own.sequence => VisibleVersion::OwnWrite,
+            Some(own) if own.tx == row.tx => return None,
+            _ => match entry.outcome {
+                Outcome::Committed { version } if version <= view.version => VisibleVersion::Committed { version },
+                _ => return None,
+            },
         };
         Some((row.data.as_deref().value(), version))
     })

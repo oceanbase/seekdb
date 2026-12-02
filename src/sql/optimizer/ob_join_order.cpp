@@ -17,7 +17,6 @@
 #define USING_LOG_PREFIX SQL_JO
 #include "rust/config.h"
 #include "ob_join_order.h"
-#include "data_plane/transaction/ob_tx_control.h"
 #include "sql/optimizer/ob_skyline_prunning.h"
 #include "sql/optimizer/ob_log_table_scan.h"
 #include "sql/rewrite/ob_transform_utils.h"
@@ -1331,8 +1330,7 @@ int ObJoinOrder::check_can_use_vec_primary_opt(const uint64_t ref_table_id,
 // The post-filter path uses index-ID rows visible at the Rust snapshot.
 static bool use_snapshot_bound_async_search(const ObTableSchema &index)
 {
-  return index.is_vec_hnsw_index() && ObVectorIndexUtil::is_sync_mode_async(index.get_index_params())
-      && data_plane::local_transaction_engine_selected();
+  return index.is_vec_hnsw_index() && ObVectorIndexUtil::is_sync_mode_async(index.get_index_params());
 }
 
 static bool is_semantic_vector_search(const ObRawExpr &expr)

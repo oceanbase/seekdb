@@ -1805,8 +1805,7 @@ int ObPartitionExchange::build_single_table_rw_defensive_(const ObIArray<common:
     const int64_t abs_timeout_us = THIS_WORKER.is_timeout_ts_valid() ? THIS_WORKER.get_timeout_ts()
                                                                      : ObTimeUtility::current_time() + config::rpc_timeout();
     if (OB_FAIL(ObTabletBindingMdsHelper::modify_tablet_binding_for_rw_defensive(tablet_ids, schema_version, abs_timeout_us, trans))) {
-    } else if (data_plane::local_transaction_engine_selected()
-               && OB_FAIL(ObTabletBindingMdsHelper::modify_tablet_binding_for_write_defensive(
+    } else if (OB_FAIL(ObTabletBindingMdsHelper::modify_tablet_binding_for_write_defensive(
                    tablet_ids, schema_version, abs_timeout_us, trans))) {
     }
   }

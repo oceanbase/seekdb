@@ -251,8 +251,7 @@ int ObDDLTaskUtil::get_domain_index_share_table_snapshot(const ObTableSchema *ta
   bool need_update_snapshot = false;
   if (OB_ISNULL(local_management_service) || OB_ISNULL(table_schema) || OB_ISNULL(index_schema)) {
     ret = OB_ERR_SYS;
-  } else if (data_plane::local_transaction_engine_selected()
-             && create_index_arg.is_offline_rebuild_ && table_schema->is_user_hidden_table()
+  } else if (create_index_arg.is_offline_rebuild_ && table_schema->is_user_hidden_table()
              && (is_local_fts_index(create_index_arg.index_type_)
                  || is_multivalue_index_aux(create_index_arg.index_type_))) {
     // The auxiliary tasks pin their snapshots when their catalog records are created.

@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX RS
 
+#include "storage/multi_data_source/ob_transaction_data_source.h"
 #include "data_plane/transaction/ob_tx_control.h"
 #include "share/rc/ob_server_runtime.h"
 #include <inttypes.h>
@@ -4548,9 +4549,8 @@ int ObDDLService::lock_table(ObMySQLTransaction &trans,
       || table_schema.is_sys_table()) {
   } else if (OB_ISNULL(conn)) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (data_plane::local_transaction_engine_selected()
-             && OB_FAIL(ObDDLTaskRecordOperator::check_no_index_build(trans, table_id))) {
-  } else if (data_plane::local_transaction_engine_selected() && owner_id.is_default()
+  } else if (OB_FAIL(ObDDLTaskRecordOperator::check_no_index_build(trans, table_id))) {
+  } else if (owner_id.is_default()
              && lock_priority == ObTableLockPriority::NORMAL && timeout_us == 0) {
     ObTabletIDArray tablet_ids;
     if (OB_FAIL(table_schema.get_tablet_ids(tablet_ids))) {
@@ -4577,7 +4577,7 @@ int ObDDLService::lock_tables_of_database_for_drop(
                   const bool use_tablet_retirement)
 {
   int ret = OB_SUCCESS;
-  const bool rust_engine = data_plane::local_transaction_engine_selected();
+
   ObSchemaGetterGuard schema_guard;
   
   const uint64_t database_id = database_schema.get_database_id();
@@ -4595,7 +4595,7 @@ int ObDDLService::lock_tables_of_database_for_drop(
         ret = OB_ERR_UNEXPECTED;
       } else if (!table_schema->check_can_do_ddl()) {
         ret = OB_NOT_SUPPORTED;
-      } else if (rust_engine) {
+      } else {
         // Permanent drops reserve each Tablet when staging its removal.
         if (table_schema->has_tablet() && !table_schema->is_aux_table()
             && !table_schema->is_sys_table() &&
@@ -4607,7 +4607,6 @@ int ObDDLService::lock_tables_of_database_for_drop(
                      OB_FAIL(lock_tablets(trans, table_schema->get_table_id(), tablet_ids))) {
           }
         }
-      } else if (OB_FAIL(lock_table(trans, *table_schema))) {
       }
     }
   }
@@ -4808,8 +4807,7 @@ int ObDDLService::create_aux_index_task_(
     param.data_format_version_ = data_format_version;
     param.ddl_need_retry_at_executor_ = (share::schema::is_rowkey_doc_aux(create_index_arg.index_type_) || share::schema::is_vec_rowkey_vid_type(create_index_arg.index_type_))
                                         && !create_index_arg.is_offline_rebuild_;
-    const bool holds_native_snapshot = data_plane::local_transaction_engine_selected()
-        && parent_task_id > 0 && (idx_schema->is_vec_hnsw_index() || idx_schema->is_vec_ivf_index());
+    const bool holds_native_snapshot = parent_task_id > 0 && (idx_schema->is_vec_hnsw_index() || idx_schema->is_vec_ivf_index());
     param.new_snapshot_version_ = holds_native_snapshot ? 0 : snapshot_version;
     if (OB_FAIL(ObSysDDLSchedulerUtil::create_ddl_task(param, trans, task_record))) {
       if (OB_ENTRY_EXIST == ret) {
@@ -4938,8 +4936,7 @@ int ObDDLService::create_aux_index(
                                                 data_format_version,
                                                 trans,
                                                 task_record))) {
-      } else if (data_plane::local_transaction_engine_selected()
-                 && (is_local_fts_index(index_schema.get_index_type()) || index_schema.is_multivalue_index_aux())
+      } else if ((is_local_fts_index(index_schema.get_index_type()) || index_schema.is_multivalue_index_aux())
                  && !create_index_arg.is_offline_rebuild_
                  && OB_FAIL(ObDDLTaskRecordOperator::stage_index_build_snapshot(
                      trans, *data_schema, index_schema.get_schema_version(), task_record.task_id_))) {
@@ -4950,7 +4947,6 @@ int ObDDLService::create_aux_index(
       }
     }
     if (OB_SUCC(ret) && result.ddl_task_id_ > 0
-        && data_plane::local_transaction_engine_selected()
         && create_index_arg.is_offline_rebuild_ && data_schema->is_user_hidden_table()
         && (is_local_fts_index(create_index_arg.index_type_) || is_multivalue_index_aux(create_index_arg.index_type_))) {
       uint64_t hold_id = 0;
@@ -4981,42 +4977,6 @@ int ObDDLService::create_aux_index(
   return ret;
 }
 
-int ObDDLService::lock_tables_in_recyclebin(const ObDatabaseSchema &database_schema,
-                                            ObMySQLTransaction &trans)
-{
-  int ret = OB_SUCCESS;
-  ObSchemaGetterGuard schema_guard;
-  ObArray<ObRecycleObject> recycle_objs;
-  ObSchemaService *schema_service = nullptr;
-  
-  const uint64_t database_id = database_schema.get_database_id();
-  if (OB_ISNULL(schema_service_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_ISNULL(schema_service = schema_service_->get_schema_service())) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(schema_service->fetch_recycle_objects_of_db(database_id,
-                                                                 trans,
-                                                                 recycle_objs))) {
-  } else if (OB_FAIL(schema_service_->get_runtime_schema_guard(schema_guard))) {
-  } else {
-    for (int64_t i = 0; OB_SUCC(ret) && i < recycle_objs.count(); ++i) {
-      const ObRecycleObject &recycle_obj = recycle_objs.at(i);
-      const ObSimpleTableSchemaV2* table_schema = NULL;
-      if (OB_FAIL(schema_guard.get_simple_table_schema(
-          recycle_obj.get_table_id(), table_schema))) {
-      } else if (OB_ISNULL(table_schema)) {
-        ret = OB_TABLE_NOT_EXIST;
-        ObCStringHelper helper;
-        LOG_USER_ERROR(OB_TABLE_NOT_EXIST, helper.convert(database_schema.get_database_name_str()),
-                       helper.convert(recycle_obj.get_object_name()));
-      } else if (OB_FAIL(lock_table(trans, *table_schema))) {
-      }
-    }
-  }
-  return ret;
-}
-
-
 int ObDDLService::create_index_tablet(const ObTableSchema &index_schema,
                                       ObMySQLTransaction &trans,
                                       share::schema::ObSchemaGetterGuard &schema_guard,
@@ -5027,8 +4987,7 @@ int ObDDLService::create_index_tablet(const ObTableSchema &index_schema,
   int ret = OB_SUCCESS;
   
   SCN frozen_scn;
-  const bool use_transaction_scn = data_plane::local_transaction_engine_selected()
-      && (index_schema.is_index_local_storage()
+  const bool use_transaction_scn = (index_schema.is_index_local_storage()
           || share::schema::is_index_support_empty_table_opt(index_schema.get_index_type()));
   if (OB_FAIL(check_inner_stat())) {
   } else if (!index_schema.is_index_table() || data_format_version <= 0) {
@@ -5237,8 +5196,7 @@ int ObDDLService::alter_table_index(obcall::ObAlterTableArg &alter_table_arg,
               }
 
               const bool need_rowkey_doc = (doc_id_type == ObDocIDType::TABLET_SEQUENCE);
-              const bool native_rowkey_doc = data_plane::local_transaction_engine_selected()
-                  && (create_index_arg->index_type_ == INDEX_TYPE_FTS_INDEX_LOCAL
+              const bool native_rowkey_doc = (create_index_arg->index_type_ == INDEX_TYPE_FTS_INDEX_LOCAL
                       || is_multivalue_index_aux(create_index_arg->index_type_))
                   && !create_index_arg->is_offline_rebuild_;
               bool rowkey_doc_exist = false;
@@ -10106,8 +10064,7 @@ int ObDDLService::alter_table_partitions(const obcall::ObAlterTableArg &alter_ta
   } else if (adds_partition && orig_table_schema.is_global_index_table()) {
     ret = OB_NOT_SUPPORTED;
   } else if (adds_partition && OB_FAIL(ObDDLLock::lock_for_add_partition_in_trans(orig_table_schema, trans))) {
-  } else if (!adds_partition && data_plane::local_transaction_engine_selected()
-             && OB_FAIL(ObDDLLock::lock_for_common_ddl_in_trans(orig_table_schema, false, trans))) {
+  } else if (!adds_partition && OB_FAIL(ObDDLLock::lock_for_common_ddl_in_trans(orig_table_schema, false, trans))) {
   } else if (obcall::ObAlterTableArg::ADD_PARTITION == op_type) {
     if (OB_FAIL(gen_inc_table_schema_for_add_part(orig_table_schema, inc_table_schema))) {
     } else if (OB_FAIL(generate_object_id_for_partition_schema(inc_table_schema))) {
@@ -10465,7 +10422,7 @@ int ObDDLService::alter_table_in_trans(obcall::ObAlterTableArg &alter_table_arg,
 
       bool is_only_add_index_on_empty_table = false;
       bool has_table_rewrite = false;
-      const bool rust_engine = data_plane::local_transaction_engine_selected();
+
       ObDDLSQLTransaction trans(schema_service_);
       ObTableLockOwnerID owner_id;
       int64_t timeout_us = 0;
@@ -10476,7 +10433,7 @@ int ObDDLService::alter_table_in_trans(obcall::ObAlterTableArg &alter_table_arg,
         //do nothing
       } else if (OB_FAIL(schema_guard.get_schema_version(refreshed_schema_version))) {
       } else if (OB_FAIL(trans.start(sql_proxy_, refreshed_schema_version))) {
-      } else if (rust_engine && (!alter_table_arg.is_inner_ || check_task_id > 0)
+      } else if ((!alter_table_arg.is_inner_ || check_task_id > 0)
                  && orig_table_schema->is_user_table()
                  && (alter_table_arg.is_alter_columns_ || alter_table_arg.is_alter_partitions_
                      || alter_table_arg.is_convert_to_character_
@@ -10484,7 +10441,7 @@ int ObDDLService::alter_table_in_trans(obcall::ObAlterTableArg &alter_table_arg,
                      || is_rename_and_need_table_lock)
                  && OB_FAIL(ObDDLTaskRecordOperator::check_no_check_validation(
                      trans, orig_table_schema->get_table_id(), check_task_id))) {
-      } else if (rust_engine && orig_table_schema->is_user_table() && orig_table_schema->has_tablet()
+      } else if (orig_table_schema->is_user_table() && orig_table_schema->has_tablet()
                  && (alter_table_arg.is_alter_columns_ || alter_table_arg.is_alter_partitions_
                      || !alter_table_schema.alter_option_bitset_.is_empty()
                      || alter_table_arg.alter_constraint_type_ != obcall::ObAlterTableArg::CONSTRAINT_NO_OPERATION)
@@ -10493,7 +10450,7 @@ int ObDDLService::alter_table_in_trans(obcall::ObAlterTableArg &alter_table_arg,
                      has_table_rewrite))) {
       } else if (has_table_rewrite) {
         ret = OB_EAGAIN;
-      } else if (rust_engine && orig_table_schema->is_user_table() && orig_table_schema->has_tablet()
+      } else if (orig_table_schema->is_user_table() && orig_table_schema->has_tablet()
                  && (alter_table_arg.is_alter_columns_ || alter_table_arg.is_alter_partitions_
                      || alter_table_arg.is_convert_to_character_)
                  && OB_FAIL(ObDDLTaskRecordOperator::check_no_index_build(trans, orig_table_schema->get_table_id()))) {
@@ -10564,7 +10521,7 @@ int ObDDLService::alter_table_in_trans(obcall::ObAlterTableArg &alter_table_arg,
           const bool require_strict_binary_format = share::ObDDLUtil::use_idempotent_mode() && alter_table_arg.need_progressive_merge();
           // The column path checks its own binary-format barrier. The merge
           // round computed for a column-only ALTER needs no second lock.
-          if ((!rust_engine || (require_strict_binary_format && !column_only_alter))
+          if (require_strict_binary_format && !column_only_alter
               && OB_FAIL(ObDDLLock::lock_for_common_ddl_in_trans(*orig_table_schema, require_strict_binary_format, trans))) {
           }
         }
@@ -10873,8 +10830,7 @@ int ObDDLService::alter_table_in_trans(obcall::ObAlterTableArg &alter_table_arg,
               ObCreateIndexArg *create_index_arg = static_cast<ObCreateIndexArg *>(index_arg);
               ObTableSchema &index_schema = create_index_arg->index_schema_;
               // Native builds acquire their snapshot after the replacement Tablets are published.
-              const bool native_partition_rebuild = data_plane::local_transaction_engine_selected()
-                  && ObIndexArg::REBUILD_INDEX == index_arg->index_action_type_
+              const bool native_partition_rebuild = ObIndexArg::REBUILD_INDEX == index_arg->index_action_type_
                   && !del_tablet_ids.empty() && is_index_support_empty_table_opt(index_schema.get_index_type());
               const ObTableSchema *build_data_schema = native_partition_rebuild ? &new_table_schema : orig_table_schema;
               if (INDEX_TYPE_PRIMARY == create_index_arg->index_type_ ||
@@ -10951,7 +10907,7 @@ int ObDDLService::alter_table_in_trans(obcall::ObAlterTableArg &alter_table_arg,
                                         &alter_table_arg.allocator_,
                                         &const_alter_table_arg);
               if (OB_FAIL(ObSysDDLSchedulerUtil::create_ddl_task(param, trans, task_record))) {
-              } else if (!(rust_engine && ddl_type == DDL_CHECK_CONSTRAINT)
+              } else if (ddl_type != DDL_CHECK_CONSTRAINT
                          && (OB_FAIL(owner_id.convert_from_value(ObLockOwnerType::DEFAULT_OWNER_TYPE,
                                                                  task_record.task_id_))
                              || OB_FAIL(ObDDLLock::lock_for_common_ddl(new_table_schema, owner_id, trans)))) {
@@ -11489,8 +11445,7 @@ int ObDDLService::do_offline_ddl_in_trans(obcall::ObAlterTableArg &alter_table_a
       ObTableLockOwnerID owner_id;
       if (OB_FAIL(schema_guard.get_schema_version(refreshed_schema_version))) {
       } else if (OB_FAIL(trans.start(sql_proxy_, refreshed_schema_version))) {
-      } else if (data_plane::local_transaction_engine_selected()
-                 && orig_table_schema->is_user_table() && orig_table_schema->has_tablet()
+      } else if (orig_table_schema->is_user_table() && orig_table_schema->has_tablet()
                  && OB_FAIL(ObDDLTaskRecordOperator::check_no_index_build(trans, orig_table_schema->get_table_id()))) {
       } else if (OB_FAIL(ObDDLTask::fetch_new_task_id(*GCTX.sql_proxy_, task_id))) {
       } else if (OB_FAIL(owner_id.convert_from_value(ObLockOwnerType::DEFAULT_OWNER_TYPE,
@@ -13726,8 +13681,6 @@ int ObDDLService::create_user_hidden_table(const ObTableSchema &orig_table_schem
 {
   int ret = OB_SUCCESS;
   
-  const bool bind_in_catalog = bind_tablets && data_plane::local_transaction_engine_selected();
-  const bool create_legacy_binding = bind_tablets && !bind_in_catalog;
   ObArray<ObTableSchema> aux_table_schemas;
   ObSEArray<const ObTableSchema*, 3> schemas; // 1(hidden_table) + 2(aux_lob_table)
   ObSEArray<bool, 3> need_create_empty_majors;
@@ -13798,30 +13751,13 @@ int ObDDLService::create_user_hidden_table(const ObTableSchema &orig_table_schem
                   table_schema->get_table_id(), last_schema_version))) {
       }
     }
-    // when need bind tablets, schemas array only store aux tables, need remove data schema
-    if (OB_SUCC(ret) && create_legacy_binding) {
-      if (OB_FAIL(schemas.remove(0)) || OB_FAIL(need_create_empty_majors.remove(0))) {
-        LOG_ERROR("failed to remove data schema.", K(ret));
-      }
-    }
-
     if (OB_SUCC(ret) && hidden_table_schema.has_tablet()) {
-      if (!create_legacy_binding && OB_FAIL(table_creator.add_create_tablets_of_tables_arg(
+      if (OB_FAIL(table_creator.add_create_tablets_of_tables_arg(
               schemas,
-              data_format_version,
-              need_create_empty_majors/*need_create_empty_major_sstable*/))) {
-      } else if (create_legacy_binding && OB_FAIL(table_creator.add_create_bind_tablets_of_hidden_table_arg(
-              orig_table_schema,
-              hidden_table_schema,
-              data_format_version))) {
-      } else if (create_legacy_binding && schemas.count() > 0 &&
-              OB_FAIL(table_creator.add_create_tablets_of_local_aux_tables_arg(
-              schemas,
-              &hidden_table_schema,
               data_format_version,
               need_create_empty_majors/*need_create_empty_major_sstable*/))) {
       } else if (OB_FAIL(table_creator.execute())) {
-      } else if (bind_in_catalog) {
+      } else if (bind_tablets) {
         // The hidden root and its LOB Tablets were staged together. Publish
         // the source-to-hidden association at the same catalog decision.
         ObArray<ObTabletID> orig_tablet_ids;
@@ -16258,9 +16194,6 @@ int ObDDLService::new_truncate_table_in_trans(const ObIArray<const ObTableSchema
     before_fetch_schema  = ObTimeUtility::current_time();
     LOG_INFO("truncate cost after truncate part and update attribute", KR(ret), "cost_ts", before_fetch_schema - tablet_cost);
 
-    if (FAILEDx(trans.register_ddl_trans_signal())) {
-    }
-
     if (OB_SUCC(ret)) {
       
       ddl_res.schema_id_ = new_table_schemas.at(0)->get_table_id();
@@ -16508,7 +16441,7 @@ int ObDDLService::new_truncate_table(const obcall::ObTruncateTableArg &arg,
   
   uint64_t database_id = OB_INVALID_ID;
   uint64_t table_id = OB_INVALID_ID;
-  const bool rust_engine = data_plane::local_transaction_engine_selected();
+
   // if need 1503 boundary
   bool need_end_signal = false;
   bool enable_query_stash = false;
@@ -16545,32 +16478,19 @@ int ObDDLService::new_truncate_table(const obcall::ObTruncateTableArg &arg,
     ObRefreshSchemaStatus schema_status;
     
     int64_t before_table_lock = ObTimeUtility::current_time();
-    bool lock_table_not_allow = false;
     LOG_INFO("truncate cost after trans start, lock database name, lock table name, and check_db_table_is_exist", KR(ret), "cost_ts", before_table_lock - start_time);
     // try lock
     if (OB_FAIL(ObDDLHelper::obj_lock_obj_id(trans, table_id, transaction::tablelock::EXCLUSIVE))) {
-    } else if (rust_engine && OB_FAIL(ObDDLTaskRecordOperator::check_no_check_validation(trans, table_id))) {
-    } else if (rust_engine && OB_FAIL(ObDDLTaskRecordOperator::check_no_index_build(trans, table_id))) {
+    } else if (OB_FAIL(ObDDLTaskRecordOperator::check_no_check_validation(trans, table_id))) {
+    } else if (OB_FAIL(ObDDLTaskRecordOperator::check_no_index_build(trans, table_id))) {
     // The catalog transaction reserves old Tablet writes when it stages their retirement.
-    } else if (!rust_engine && OB_FAIL(ObInnerConnectionLockUtil::lock_table(table_id,
-                                                                          EXCLUSIVE,
-                                                                          0,
-                                                                          conn))) {
-      // for error code convert
-      if (OB_OP_NOT_ALLOW == ret) {
-        ret = OB_SUCCESS;
-        lock_table_not_allow = true;
-      }
     }
     int64_t after_table_lock = ObTimeUtility::current_time();
     LOG_INFO("truncate cost after lock table id and lock table", KR(ret), "cost_ts", after_table_lock - before_table_lock);
     if (FAILEDx(schema_service->get_db_schema_from_inner_table(schema_status, database_id, database_schema_array, trans))){
     } else if (OB_FAIL(schema_service->get_full_table_schema_from_inner_table(schema_status, table_id, orig_table_schema, allocator, trans))) {
     } else if (OB_FAIL(check_table_schema_is_legal(arg, database_schema_array.at(0), orig_table_schema, arg.foreign_key_checks_, trans))) {
-    } else if (lock_table_not_allow) {
-      ret = OB_OP_NOT_ALLOW;
-    }// get index and lob schema
-    else if (OB_FAIL(get_index_lob_table_schema(orig_table_schema, schema_status,
+    } else if (OB_FAIL(get_index_lob_table_schema(orig_table_schema, schema_status,
                                             table_schema_array, allocator, trans))) {
     }
     int64_t after_get_schema =  ObTimeUtility::current_time();
@@ -17123,7 +17043,7 @@ int ObDDLService::drop_table_in_trans(
     } else if (OB_ISNULL(sql_trans)
         && OB_FAIL(trans.start(sql_proxy_, refreshed_schema_version))) {
       LOG_ERROR("start transaction failed", KR(ret), K(refreshed_schema_version));
-    } else if (data_plane::local_transaction_engine_selected() && table_schema.is_user_table()
+    } else if (table_schema.is_user_table()
                && !table_schema.is_user_hidden_table()
                && OB_FAIL(ObDDLTaskRecordOperator::check_no_check_validation(trans, table_schema.get_table_id()))) {
     } else if (!table_schema.is_aux_table()) {
@@ -17725,8 +17645,6 @@ int ObDDLService::purge_table(
     } else if (OB_ISNULL(pr_trans)
         && OB_FAIL(trans.start(sql_proxy_, refreshed_schema_version))) {
       LOG_ERROR("start transaction failed", KR(ret), K(refreshed_schema_version));
-    } else if (!data_plane::local_transaction_engine_selected() &&
-               OB_FAIL(lock_table(OB_ISNULL(pr_trans) ? trans : *pr_trans, *table_schema))) {
     } else if (OB_FAIL(ddl_operator.purge_table_with_aux_table(*table_schema,
         schema_guard,
         OB_ISNULL(pr_trans) ? trans : *pr_trans,
@@ -17852,8 +17770,6 @@ int ObDDLService::purge_database(
       LOG_ERROR("start transaction failed", KR(ret), K(refreshed_schema_version));
     } else if (OB_FAIL(lock_tables_of_database_for_drop(*database_schema, OB_ISNULL(pr_trans) ? trans : *pr_trans,
                                                        true /* use_tablet_retirement */))) {
-    } else if (!data_plane::local_transaction_engine_selected() &&
-               OB_FAIL(lock_tables_in_recyclebin(*database_schema, OB_ISNULL(pr_trans) ? trans : *pr_trans))) {
     } else if (OB_FAIL(ddl_operator.purge_database_in_recyclebin(*database_schema,
                                                                  OB_ISNULL(pr_trans) ? trans : *pr_trans,
                                                                  &arg.ddl_stmt_str_))) {
@@ -18292,7 +18208,7 @@ int ObDDLService::drop_table_impl_(const ObDropTableArg &drop_table_arg, const o
     ObDDLSQLTransaction trans(schema_service_);
     DropTableIdHashSet drop_table_set;
     const int64_t drop_table_count = drop_table_arg.tables_.count();
-    const bool rust_engine = data_plane::local_transaction_engine_selected();
+
     if (OB_FAIL(drop_table_set.create(drop_table_count))) {
     } else if (TMP_TABLE == drop_table_arg.table_type_
         || TMP_TABLE_ALL == drop_table_arg.table_type_) {
@@ -18328,14 +18244,13 @@ int ObDDLService::drop_table_impl_(const ObDropTableArg &drop_table_arg, const o
         } else if (OB_ISNULL(table_schema)) {
           ret = OB_ERR_UNEXPECTED;
         } else if (OB_FAIL(drop_table_set.set_refactored(table_schema->get_table_id()))) {
-        } else if (rust_engine) {
+        } else {
           if (drop_table_arg.table_type_ == USER_TABLE && table_schema->has_tablet()
               && !table_schema->is_sys_table()
               && OB_FAIL(ObDDLTaskRecordOperator::check_no_index_build(trans, table_schema->get_table_id()))) {
           }
           // Tablet retirement and recycle-bin moves each reserve writes in the
           // catalog transaction that performs the operation.
-        } else if (OB_FAIL(lock_table(trans, *table_schema))) {
         }
       }
     }
@@ -19222,8 +19137,6 @@ int ObDDLService::drop_database(const ObDropDatabaseArg &arg,
       ObDDLSQLTransaction &actual_trans = OB_ISNULL(ora_user_trans) ? trans : *ora_user_trans;
       // lock table when drop data table
       if (OB_FAIL(lock_tables_of_database_for_drop(*db_schema, actual_trans, !arg.to_recyclebin_))) {
-      } else if (!arg.to_recyclebin_ && !data_plane::local_transaction_engine_selected() &&
-                 OB_FAIL(lock_tables_in_recyclebin(*db_schema, actual_trans))) {
       }
 
       if (OB_SUCC(ret) && arg.to_recyclebin_ && !is_inner_db(db_schema->get_database_id())) {
@@ -22178,11 +22091,6 @@ int ObDDLSQLTransaction::end(const bool commit)
     }
   }
 
-  if (OB_SUCC(ret) && commit) {
-    if (FAILEDx(register_ddl_trans_signal())) {
-    }
-  }
-
   // Set the normal schema watermark only after all schema operations have
   // finished and, for parallel DDL, wait_task_ready() has granted this
   // transaction permission to commit. Updating the shared core-table row in
@@ -22196,16 +22104,12 @@ int ObDDLSQLTransaction::end(const bool commit)
     const int64_t final_schema_version = tsi_oper->last_operation_schema_version_;
     if (OB_UNLIKELY(final_schema_version <= 0)) {
       ret = OB_ERR_UNEXPECTED;
-    } else if (data_plane::local_transaction_engine_selected()) {
+    } else {
       char signal[sizeof(final_schema_version)];
       int64_t pos = 0;
       if (OB_FAIL(ObGlobalStatProxy::advance_normal_schema_version(*this, final_schema_version))) {
       } else if (OB_FAIL(serialization::encode_i64(signal, sizeof(signal), pos, final_schema_version))) {
       } else if (OB_FAIL(register_tx_data(transaction::ObTxDataSourceType::DDL_TRANS, signal, pos))) {
-      }
-    } else {
-      ObGlobalStatProxy proxy(*this);
-      if (OB_FAIL(proxy.set_normal_schema_version(final_schema_version))) {
       }
     }
   }
@@ -22216,21 +22120,6 @@ int ObDDLSQLTransaction::end(const bool commit)
   ret = OB_SUCC(ret) ? tmp_ret : ret;
   // Clear runtime_ for success or failure
   
-  return ret;
-}
-
-int ObDDLSQLTransaction::register_ddl_trans_signal()
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!is_started())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (!data_plane::local_transaction_engine_selected()) {
-    const char signal = '\0';
-    if (OB_FAIL(register_tx_data(transaction::ObTxDataSourceType::DDL_TRANS,
-                                &signal,
-                                sizeof(signal)))) {
-    }
-  }
   return ret;
 }
 

@@ -137,8 +137,7 @@ void ObCheckPointService::ObCheckpointTask::runTimerTask()
   } else if (OB_ISNULL(cs_service =
           share::server_service<query::ObIChangeStreamService>())) {
     ret = OB_NOT_INIT;
-  } else if (OB_FAIL(cs_service->get_min_dep_lsn(cs_min_dep_lsn,
-                 tenant_ls->get_ls_meta().get_transaction_format() == TransactionFormat::RUST_V1))) {
+  } else if (OB_FAIL(cs_service->get_wal_recycle_limit(cs_min_dep_lsn))) {
   } else {
     checkpoint_lsn = tenant_ls->get_clog_base_lsn();
     if (cs_min_dep_lsn < checkpoint_lsn) {

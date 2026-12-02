@@ -25,7 +25,8 @@ rust_test(
 
 rust_test(
     name = "native_wal_test",
-    srcs = ["tests/native_wal.rs"],
+    srcs = ["src/test_support.rs", "tests/native_wal.rs"],
+    crate_root = "tests/native_wal.rs",
     edition = crate_edition(),
     deps = [":transaction", "//rust/wal:wal"],
 )

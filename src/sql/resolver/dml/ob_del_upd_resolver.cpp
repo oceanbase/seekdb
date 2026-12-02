@@ -24,7 +24,6 @@
 #include "sql/parser/parse_malloc.h"
 #include "query/vector/ob_vector_index_util.h"
 #include "sql/das/ob_domain_id.h"
-#include "data_plane/transaction/ob_tx_control.h"
 #include "sql/engine/expr/ob_expr_json_func_helper.h"
 
 namespace oceanbase
@@ -3061,8 +3060,7 @@ int ObDelUpdResolver::resolve_json_partial_update_flag(ObIArray<ObTableAssignmen
       if (OB_SUCC(ret) && ! has_rowkey_update) {
         uint32_t lob_threshold = 0;
         const TableItem *table = get_stmt()->get_table_item_by_id(table_assign.table_id_);
-        if (data_plane::local_transaction_engine_selected()
-            && table != nullptr && table->is_basic_table()) {
+        if (table != nullptr && table->is_basic_table()) {
           const ObTableSchema *schema = nullptr;
           if (OB_FAIL(schema_checker_->get_table_schema(table->ref_id_, schema))) {
           } else if (schema != nullptr && schema->get_lob_inrow_threshold() > 0) {

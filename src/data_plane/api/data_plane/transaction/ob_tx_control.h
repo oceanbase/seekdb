@@ -269,7 +269,6 @@ struct TabletDmlCounts
 int take_local_dml_stats(std::vector<TabletDmlCounts> &stats);
 int restore_local_dml_stats(const std::vector<TabletDmlCounts> &stats);
 
-bool local_transaction_engine_selected();
 int collect_local_object_locks(common::ObIArray<transaction::tablelock::ObTableLockOp> &locks);
 bool supports_local_transaction_key_type(const common::ObObjMeta &meta);
 

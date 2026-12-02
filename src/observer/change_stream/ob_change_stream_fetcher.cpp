@@ -108,7 +108,6 @@ ObCSFetcher::ObCSFetcher()
     running_mode_(IDLE),
     pending_ready_schema_version_(0),
     async_schema_state_(),
-    current_processing_tx_id_(),
     schema_publish_signal_(nullptr),
     observed_schema_publish_epoch_(0)
 {
@@ -322,7 +321,7 @@ int ObCSFetcher::open_native_source_()
     }
   } else {
     auto cursor = lease.get()->open_seeded_row_change_cursor(
-        CHANGE_POSITION_TABLET, change_position_key(), {});
+        CHANGE_POSITION_TABLET, change_position_key());
     if (OB_FAIL(native_source_error(cursor->status()))) {
       LOG_WARN("CSFetcher: could not open durable row source", KR(ret), "code", cursor->status());
     } else {
@@ -495,7 +494,7 @@ int ObCSFetcher::consume_native_source_()
   }
   if (OB_SUCC(ret)) {
     auto reader = source.cursor_->dispatch(entry.lsn);
-    auto proposal = source.cursor_->prepare_batch(1, entry);
+    auto proposal = source.cursor_->prepare_batch(entry.lsn);
     if (OB_FAIL(native_source_error(reader->status()))) {
     } else if (OB_FAIL(native_source_error(proposal->status()))) {
     } else {
@@ -511,7 +510,7 @@ int ObCSFetcher::consume_native_source_()
         source.commit_scn_ = entry.scn;
         // Publish the already handled prefix before this batch. Its own
         // WAL entry advances the frontier only after destination commit.
-        ATOMIC_STORE(&completed_end_lsn_, entry.completed_end_lsn);
+        ATOMIC_STORE(&completed_end_lsn_, entry.lsn);
       }
     }
   }
@@ -1047,11 +1046,6 @@ int ObCSFetcher::refresh_async_schema_state_(bool &iter_ready)
     }
   }
   return ret;
-}
-
-transaction::ObTransID ObCSFetcher::get_current_processing_tx_id() const
-{
-  return current_processing_tx_id_;
 }
 
 int64_t ObCSFetcher::get_current_processing_tx_count() const

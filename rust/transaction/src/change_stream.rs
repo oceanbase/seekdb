@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet},
     num::{NonZeroU64, NonZeroUsize},
     sync::Arc,
 };
@@ -23,7 +23,7 @@ use wal::{Cursor, EntryPosition, Next, ReadRetention, Stream};
 use crate::{
     log::{self, Decoded},
     txn::{Decision, insert_range, range_contains},
-    Dml, Engine, Error, Mutation, Result, RowData, Snapshot, Statement, StorageEffect, TabletId,
+    Dml, Engine, Error, Mutation, Result, RowData, Snapshot, Statement, TabletId,
     Transaction, TxId,
 };
 
@@ -35,32 +35,6 @@ pub struct ChangeCheckpoint {
     pub delivered_through_lsn: u64,
     /// Published catalog version immediately before the next delivery.
     pub catalog_version: u64,
-}
-
-/// A source seed and a pinned WAL cursor at its matching delivery boundary.
-pub struct ChangeBootstrap {
-    snapshot: Snapshot,
-    stream: ChangeStream,
-    checkpoint: ChangeCheckpoint,
-}
-
-impl ChangeBootstrap {
-    pub(crate) fn new(snapshot: Snapshot, stream: ChangeStream, checkpoint: ChangeCheckpoint) -> Self {
-        Self { snapshot, stream, checkpoint }
-    }
-
-    pub fn snapshot(&self) -> &Snapshot {
-        &self.snapshot
-    }
-
-    pub fn checkpoint(&self) -> ChangeCheckpoint {
-        self.checkpoint
-    }
-
-    /// Keep the bootstrap alive through the destination commit, then start reading.
-    pub fn into_stream(self) -> ChangeStream {
-        self.stream
-    }
 }
 
 /// The consumer's checkpoint row in a destination tablet managed by the Rust
@@ -78,17 +52,6 @@ impl ChangeCheckpointKey<'_> {
         rows[0].as_deref().map(ChangeCheckpoint::decode).transpose()
     }
 
-    /// Stage the first cursor position alongside the destination seed rows.
-    pub fn initialize(
-        self,
-        engine: &Engine,
-        tx: &Transaction,
-        statement: &Statement,
-        seed: &ChangeBootstrap,
-    ) -> Result<()> {
-        self.stage_position(engine, tx, statement, None, seed.checkpoint())
-    }
-
     /// Stage the proposed position alongside the destination effects. Roll
     /// back the statement if staging fails. Commit before acknowledging the
     /// source cursor. Reload the position if the commit outcome was uncertain.
@@ -97,10 +60,10 @@ impl ChangeCheckpointKey<'_> {
         engine: &Engine,
         tx: &Transaction,
         statement: &Statement,
-        expected: Option<ChangeCheckpoint>,
+        expected: ChangeCheckpoint,
         batch: &BatchCheckpoint,
     ) -> Result<()> {
-        self.stage_position(engine, tx, statement, expected, batch.position())
+        self.stage_position(engine, tx, statement, Some(expected), batch.position())
     }
 
     pub(crate) fn stage_position(
@@ -137,11 +100,7 @@ impl ChangeCheckpoint {
         let checkpoint = Self {
             replay_lsn: u64::from_le_bytes(*replay),
             delivered_through_lsn: u64::from_le_bytes(*delivered),
-            catalog_version: if catalog.is_empty() {
-                0
-            } else {
-                u64::from_le_bytes(catalog.try_into().map_err(|_| Error::InvalidCheckpoint)?)
-            },
+            catalog_version: u64::from_le_bytes(catalog.try_into().map_err(|_| Error::InvalidCheckpoint)?),
         };
         if checkpoint.replay_lsn > checkpoint.delivered_through_lsn {
             return Err(Error::InvalidCheckpoint);
@@ -158,46 +117,23 @@ pub struct ChangeCommit {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ExternalWalRecord {
-    pub service: u16,
-    pub scn: u64,
-    pub lsn: u64,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ChangeEvent {
-    Commit(ChangeCommit),
-    External(ExternalWalRecord),
-}
-
-impl ChangeEvent {
-    fn lsn(self) -> u64 {
-        match self {
-            Self::Commit(commit) => commit.lsn,
-            Self::External(record) => record.lsn,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChangePoll {
-    Ready(ChangeEvent),
+    Ready(ChangeCommit),
     CaughtUp,
     Yielded,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct ChangedRow {
-    pub sequence: u64,
     pub key: Vec<u8>,
     pub data: RowData<Vec<u8>>,
     pub dml: Option<Dml<Vec<u8>>>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub struct ChangeBatch {
-    pub tablet: TabletId,
-    pub rows: Vec<ChangedRow>,
+pub(crate) struct ChangeBatch {
+    pub(crate) tablet: TabletId,
+    pub(crate) rows: Vec<ChangedRow>,
 }
 
 enum RedoEntry {
@@ -214,7 +150,6 @@ struct PendingChanges {
     first_lsn: u64,
     part: u64,
     sequence: u64,
-    intent: bool,
     redo: Vec<RedoEntry>,
     partial_redo: Option<PartialRedo>,
     tablets: BTreeSet<TabletId>,
@@ -227,7 +162,6 @@ impl PendingChanges {
             first_lsn,
             part: 0,
             sequence: 0,
-            intent: false,
             redo: Vec::new(),
             partial_redo: None,
             tablets: BTreeSet::new(),
@@ -257,37 +191,25 @@ impl Pending {
 enum Delivery {
     Commit(ChangeCommit, Arc<PendingChanges>),
     Schema(ChangeCommit, NonZeroU64),
-    External(ExternalWalRecord),
 }
 
 impl Delivery {
-    fn event(&self) -> ChangeEvent {
+    fn commit(&self) -> ChangeCommit {
         match self {
-            Self::Commit(commit, _) | Self::Schema(commit, _) => ChangeEvent::Commit(*commit),
-            Self::External(record) => ChangeEvent::External(*record),
-        }
-    }
-
-    fn first_lsn(&self) -> u64 {
-        match self {
-            Self::Commit(_, changes) => changes.first_lsn,
-            Self::Schema(commit, _) => commit.lsn,
-            Self::External(record) => record.lsn,
+            Self::Commit(commit, _) | Self::Schema(commit, _) => *commit,
         }
     }
 }
 
 /// A committed transaction with an independent lease on its WAL redo.
 ///
-/// Can be moved to a worker and read repeatedly in bounded batches. Keeping
-/// this lease does not persist the consumer's resume position.
+/// Move this lease to a worker to read the same commit on each retry.
 #[must_use]
 pub struct CommittedChanges {
     wal: Stream,
     stream: Arc<()>,
     commit: ChangeCommit,
     changes: Arc<PendingChanges>,
-    schema_version: Option<NonZeroU64>,
     _retention: ReadRetention,
 }
 
@@ -300,24 +222,18 @@ impl CommittedChanges {
         self.changes.first_lsn
     }
 
-    pub fn schema_version(&self) -> Option<NonZeroU64> {
-        self.schema_version
-    }
-
-    /// Read the net changes of this commit. For typed DML, each key carries
-    /// the first before-image and the last value or delete key. An insert that
-    /// is deleted in the same commit vanishes. An untyped mutation makes that
-    /// key's before-image unknown. The raw change iterator retains every
-    /// surviving operation for consumers that need statement order.
+    /// Read the net changes of this commit. Typed DML keeps the first
+    /// before-image and the last value or delete key. An insert followed by
+    /// a delete vanishes. An untyped mutation makes the before-image unknown.
     pub fn net_changes(&self) -> Result<NetChanges> {
         let mut rows = BTreeMap::new();
         for batch in self.changes() {
             let ChangeBatch { tablet, rows: batch } = batch?;
-            for ChangedRow { sequence, key, data, dml } in batch {
+            for ChangedRow { key, data, dml } in batch {
                 use std::collections::btree_map::Entry;
                 match rows.entry((tablet, key)) {
                     Entry::Vacant(row) => {
-                        row.insert(NetRow { before: BeforeRow::from_dml(dml), sequence, data });
+                        row.insert(NetRow { before: BeforeRow::from_dml(dml), data });
                     }
                     Entry::Occupied(mut row) => {
                         let row = row.get_mut();
@@ -328,7 +244,6 @@ impl CommittedChanges {
                         {
                             return Err(Error::InvalidLog);
                         }
-                        row.sequence = sequence;
                         row.data = data;
                     }
                 }
@@ -337,12 +252,7 @@ impl CommittedChanges {
         Ok(NetChanges { rows: rows.into_iter() })
     }
 
-    pub fn into_reader(self) -> ChangeReader {
-        let cursor = self.wal.cursor(self.commit.lsn, false);
-        ChangeReader { changes: self, cursor, next: 0 }
-    }
-
-    pub fn changes(&self) -> impl Iterator<Item = Result<ChangeBatch>> + '_ {
+    fn changes(&self) -> impl Iterator<Item = Result<ChangeBatch>> + '_ {
         read_batches(&self.wal, self.commit, &self.changes)
     }
 }
@@ -365,7 +275,6 @@ impl BeforeRow {
 
 struct NetRow {
     before: BeforeRow,
-    sequence: u64,
     data: RowData<Vec<u8>>,
 }
 
@@ -378,7 +287,7 @@ impl Iterator for NetChanges {
     type Item = (TabletId, ChangedRow);
 
     fn next(&mut self) -> Option<Self::Item> {
-        for ((tablet, key), NetRow { before, sequence, data }) in self.rows.by_ref() {
+        for ((tablet, key), NetRow { before, data }) in self.rows.by_ref() {
             let dml = match (before, &data) {
                 (BeforeRow::Missing, RowData::Delete(_)) => continue,
                 (BeforeRow::Missing, RowData::Value(_)) => Some(Dml::Insert),
@@ -386,50 +295,17 @@ impl Iterator for NetChanges {
                 (BeforeRow::Present(before), RowData::Delete(_)) => Some(Dml::Delete { before }),
                 (BeforeRow::Unknown, _) => None,
             };
-            return Some((tablet, ChangedRow { sequence, key, data, dml }));
+            return Some((tablet, ChangedRow { key, data, dml }));
         }
         None
     }
 }
 
-/// A rewindable, owned reader over one commit's retained redo.
-pub struct ChangeReader {
-    changes: CommittedChanges,
-    cursor: Cursor,
-    next: usize,
-}
-
-impl ChangeReader {
-    /// The commit and WAL lease backing this reader stay fixed across retries.
-    pub fn committed_changes(&self) -> &CommittedChanges {
-        &self.changes
-    }
-
-    pub fn next_batch(&mut self) -> Result<Option<ChangeBatch>> {
-        let changes = &self.changes;
-        while let Some(entry) = changes.changes.redo.get(self.next) {
-            let batch = read_batch(&mut self.cursor, entry, changes.commit, &changes.changes)?;
-            self.next += 1;
-            if !batch.rows.is_empty() {
-                return Ok(Some(batch));
-            }
-        }
-        Ok(None)
-    }
-
-    pub fn rewind(&mut self) {
-        self.next = 0;
-    }
-}
-
-/// A proposed durable position for the oldest dispatched batch.
-/// Acknowledgement retains this exact position even if polling advanced.
+/// A proposed durable position after the current commit.
 #[must_use]
 pub struct BatchCheckpoint {
     stream: Arc<()>,
-    count: NonZeroUsize,
-    first: ChangeCommit,
-    last: ChangeCommit,
+    commit: ChangeCommit,
     position: ChangeCheckpoint,
     _retention: ReadRetention,
 }
@@ -439,29 +315,9 @@ impl BatchCheckpoint {
         self.position
     }
 
-    /// Check that a single-commit dispatch carries its own progress proposal.
     pub fn covers_only(&self, changes: &CommittedChanges) -> bool {
-        self.count == NonZeroUsize::MIN && self.first == changes.commit
-            && Arc::ptr_eq(&self.stream, &changes.stream)
+        self.commit == changes.commit && Arc::ptr_eq(&self.stream, &changes.stream)
     }
-}
-
-struct DispatchedCommit {
-    commit: ChangeCommit,
-    first_lsn: u64,
-    catalog_before: u64,
-}
-
-struct DiscardedRange {
-    after_commit: u64,
-    first_lsn: u64,
-    end_lsn: u64,
-}
-
-enum RecordedCommit {
-    Pending,
-    Discarded(u64),
-    Ready(PendingChanges),
 }
 
 /// A native, WAL-backed cursor for ordered transaction changes.
@@ -473,13 +329,9 @@ pub struct ChangeStream {
     scanned_through_lsn: u64,
     resume: ChangeCheckpoint,
     catalog_version: u64,
-    catalog_before_delivery: u64,
-    external_services: BTreeSet<u16>,
     catalog_only: bool,
     pending: Pending,
     delivery: Option<Delivery>,
-    dispatched: VecDeque<DispatchedCommit>,
-    discarded: VecDeque<DiscardedRange>,
     dispatch_identity: Arc<()>,
     failure: Option<Error>,
 }
@@ -496,46 +348,6 @@ impl ChangeStream {
     /// A fresh reader starts at the beginning of the WAL. Resumed readers use
     /// the checkpoint of the same stream. A missing prefix is an error.
     pub fn open(wal: Stream, checkpoint: ChangeCheckpoint) -> Result<Self> {
-        Self::open_with_services(wal, checkpoint, [])
-    }
-
-    /// Resume from a retained WAL position after durably applying all events
-    /// through `applied_scn`. Redo for undecided or unapplied transactions must
-    /// still be present at or after `replay_lsn`.
-    pub fn open_after_scn(wal: Stream, replay_lsn: u64, applied_scn: u64) -> Result<Self> {
-        let mut stream = Self::open(
-            wal,
-            ChangeCheckpoint {
-                replay_lsn,
-                delivered_through_lsn: replay_lsn,
-                catalog_version: 0,
-            },
-        )?;
-        if applied_scn > stream.wal.progress().map_err(Error::Wal)?.end_scn {
-            return Err(Error::InvalidCheckpoint);
-        }
-        let start = match stream.wal.locate_by_scn(applied_scn) {
-            Ok(segment) => segment.max(replay_lsn),
-            Err(wal::Error::OutLower) => return Ok(stream),
-            Err(error) => return Err(Error::Wal(error)),
-        };
-        let mut cursor = stream.wal.cursor(start, false);
-        while cursor.next(applied_scn).map_err(Error::Wal)? == Next::Entry {
-            stream.resume.delivered_through_lsn = cursor.end_lsn();
-        }
-        Ok(stream)
-    }
-
-    /// Deliver selected external service records in WAL order with native commits.
-    ///
-    /// Use the same subscriptions when reopening a checkpoint. If processing
-    /// a service record leaves dependencies on earlier records, the caller
-    /// must retain and persist those dependencies before acknowledgement.
-    pub fn open_with_services(
-        wal: Stream,
-        checkpoint: ChangeCheckpoint,
-        services: impl IntoIterator<Item = u16>,
-    ) -> Result<Self> {
         let progress = wal.progress().map_err(Error::Wal)?;
         if checkpoint.replay_lsn > checkpoint.delivered_through_lsn
             || checkpoint.delivered_through_lsn > progress.end_lsn
@@ -553,32 +365,22 @@ impl ChangeStream {
             scanned_through_lsn: checkpoint.replay_lsn,
             resume: checkpoint,
             catalog_version: checkpoint.catalog_version,
-            catalog_before_delivery: checkpoint.catalog_version,
-            external_services: services.into_iter().collect(),
             catalog_only: false,
             pending: Pending::default(),
             delivery: None,
-            dispatched: VecDeque::new(),
-            discarded: VecDeque::new(),
             dispatch_identity: Arc::new(()),
             failure: None,
         })
     }
 
-    /// Subscribe to native catalog publications and selected opaque services.
-    /// Start at a retained entry boundary after installing the catalog seed.
-    /// Native row contents and undecided redo are outside this subscription.
-    pub fn open_catalog(
-        wal: Stream,
-        start_lsn: u64,
-        services: impl IntoIterator<Item = u16>,
-    ) -> Result<Self> {
+    /// Start catalog delivery at a retained entry boundary.
+    pub fn open_catalog(wal: Stream, start_lsn: u64) -> Result<Self> {
         let checkpoint = ChangeCheckpoint {
             replay_lsn: start_lsn,
             delivered_through_lsn: start_lsn,
             catalog_version: 0,
         };
-        let mut stream = Self::open_with_services(wal, checkpoint, services)?;
+        let mut stream = Self::open(wal, checkpoint)?;
         stream.catalog_only = true;
         Ok(stream)
     }
@@ -595,8 +397,8 @@ impl ChangeStream {
     }
 
     #[cfg(feature = "cxx-bridge")]
-    pub(crate) fn current_event(&self) -> Option<ChangeEvent> {
-        self.delivery.as_ref().map(Delivery::event)
+    pub(crate) fn current_commit(&self) -> Option<ChangeCommit> {
+        self.delivery.as_ref().map(Delivery::commit)
     }
 
     /// The caller supplies the completed shared replay frontier. Local tracked
@@ -612,7 +414,7 @@ impl ChangeStream {
 
     fn poll_inner(&mut self, replayed_through: u64, budget: NonZeroUsize) -> Result<ChangePoll> {
         if let Some(delivery) = &self.delivery {
-            return Ok(ChangePoll::Ready(delivery.event()));
+            return Ok(ChangePoll::Ready(delivery.commit()));
         }
         let frontier = self
             .wal
@@ -649,52 +451,28 @@ impl ChangeStream {
                     version: self.cursor.scn(),
                     lsn,
                 };
-                match record(
+                record(
                     &mut self.pending,
                     commit,
                     part,
                     event,
                     self.resume.delivered_through_lsn,
                     self.cursor.entry_position().ok_or(Error::InvalidLog)?,
-                )? {
-                    RecordedCommit::Ready(changes) => Some(Delivery::Commit(commit, Arc::new(changes))),
-                    RecordedCommit::Discarded(first_lsn) => {
-                        self.record_discarded(first_lsn, lsn);
-                        None
-                    }
-                    _ => None,
-                }
-            } else if lsn >= self.resume.delivered_through_lsn {
-                log::service_type(payload)
-                    .filter(|service| self.external_services.contains(service))
-                    .map(|service| Delivery::External(ExternalWalRecord {
-                        service,
-                        scn: self.cursor.scn(),
-                        lsn,
-                    }))
+                )?
+                .map(|changes| Delivery::Commit(commit, Arc::new(changes)))
             } else {
                 None
             };
-            self.catalog_before_delivery = self.catalog_version;
             if let Some(version) = published_catalog {
                 self.catalog_version = self.catalog_version.max(version.get());
             }
             if let Some(delivery) = delivery {
-                result = ChangePoll::Ready(delivery.event());
+                result = ChangePoll::Ready(delivery.commit());
                 self.delivery = Some(delivery);
                 break;
             }
         }
         Ok(result)
-    }
-
-    /// Repeatable until acknowledge. Each item reads one bounded WAL redo batch.
-    pub fn changes(&self) -> Result<impl Iterator<Item = Result<ChangeBatch>> + '_> {
-        self.check_running()?;
-        let Some(Delivery::Commit(commit, changes)) = &self.delivery else {
-            return Err(Error::InvalidHandle);
-        };
-        Ok(read_batches(&self.wal, *commit, changes))
     }
 
     /// Tablets named by the current commit's redo. Rolled-back rows can
@@ -707,9 +485,9 @@ impl ChangeStream {
         Ok(changes.tablets.iter().copied())
     }
 
-    /// Take a read lease on the current commit for an independent consumer.
-    /// The cursor still delivers this commit until it is acknowledged.
-    pub fn retain_commit(&self, commit: ChangeCommit) -> Result<CommittedChanges> {
+    /// Lease the current commit for a worker. Acknowledge its checkpoint
+    /// before polling for the next commit.
+    pub fn dispatch_commit(&self, commit: ChangeCommit) -> Result<CommittedChanges> {
         self.check_running()?;
         let Some(Delivery::Commit(current, changes)) = &self.delivery else {
             return Err(Error::InvalidHandle);
@@ -717,7 +495,6 @@ impl ChangeStream {
         if *current != commit {
             return Err(Error::InvalidHandle);
         }
-        let schema_version = self.schema_version()?;
         let retention = self
             .wal
             .retain_for_read(changes.first_lsn)
@@ -727,150 +504,84 @@ impl ChangeStream {
             stream: Arc::clone(&self.dispatch_identity),
             commit,
             changes: Arc::clone(changes),
-            schema_version,
             _retention: retention,
         })
     }
 
-    /// Transfer a read lease to a worker and let polling advance to the next event.
-    /// Persist and acknowledge dispatched commits in delivery order. The caller
-    /// limits outstanding work and keeps the lease for any worker retries.
-    pub fn dispatch_commit(&mut self, commit: ChangeCommit) -> Result<CommittedChanges> {
-        let lease = self.retain_commit(commit)?;
-        self.dispatched.push_back(DispatchedCommit {
-            commit,
-            first_lsn: lease.first_lsn(),
-            catalog_before: self.catalog_before_delivery,
-        });
-        self.delivery = None;
-        Ok(lease)
-    }
-
-    /// Read the storage effects for the pending commit, in application order.
-    pub fn effects(&self) -> Result<Vec<StorageEffect<&[u8]>>> {
-        self.check_running()?;
-        let Some(Delivery::Commit(_, _) | Delivery::Schema(_, _)) = &self.delivery else {
-            return Err(Error::InvalidHandle);
-        };
-        match log::decode(self.cursor.payload())?.2 {
-            Decoded::CommitEffects(effects) => Ok(effects),
-            Decoded::Decision(Decision::Commit) => Ok(Vec::new()),
-            _ => Err(Error::InvalidLog),
-        }
-    }
-
-    /// The catalog version installed by the pending commit, when it marks DDL.
-    pub fn schema_version(&self) -> Result<Option<NonZeroU64>> {
+    /// The schema version on the catalog cursor's current delivery.
+    pub fn schema_version(&self) -> Result<NonZeroU64> {
         self.check_running()?;
         match self.delivery {
-            Some(Delivery::Schema(_, version)) => Ok(Some(version)),
-            _ => Ok(log::max_schema_version(&self.effects()?)),
+            Some(Delivery::Schema(_, version)) => Ok(version),
+            _ => Err(Error::InvalidHandle),
         }
     }
 
-    /// Borrow the opaque WAL payload until the current delivery is acknowledged.
-    pub fn external_payload(&self, record: ExternalWalRecord) -> Result<&[u8]> {
+    /// Consume the catalog boundary after applying its schema version.
+    pub fn acknowledge_catalog(&mut self, commit: ChangeCommit) -> Result<()> {
         self.check_running()?;
-        if self.delivery.as_ref().map(Delivery::event) != Some(ChangeEvent::External(record)) {
+        if !matches!(self.delivery, Some(Delivery::Schema(current, _)) if current == commit) {
             return Err(Error::InvalidHandle);
         }
-        Ok(self.cursor.payload())
-    }
-
-    /// The resume position to persist with the current synchronous delivery.
-    /// A dispatched commit must be acknowledged through a batch checkpoint.
-    pub fn checkpoint_after(&self, event: ChangeEvent) -> Result<ChangeCheckpoint> {
-        self.check_running()?;
-        if !self.dispatched.is_empty() || self.delivery.as_ref().map(Delivery::event) != Some(event) {
-            return Err(Error::InvalidHandle);
-        }
-        Ok(self.resume_position(0, None))
-    }
-
-    /// Release the current synchronous delivery after its effects and position are durable.
-    pub fn acknowledge(&mut self, event: ChangeEvent) -> Result<()> {
-        let checkpoint = self.checkpoint_after(event)?;
-        self.retain_checkpoint(checkpoint)?;
+        self.retain_checkpoint(self.resume_position())?;
         self.delivery = None;
         Ok(())
     }
 
-    /// Skip an event with no destination effects. Keep the durable WAL lease
-    /// until a later batch or scan checkpoint includes this delivery. Reopening
-    /// an earlier checkpoint can deliver the event again.
-    pub fn skip(&mut self, event: ChangeEvent) -> Result<()> {
+    /// Skip a commit with no destination effects. A later durable checkpoint
+    /// releases the WAL prefix that covers it.
+    pub fn skip(&mut self, commit: ChangeCommit) -> Result<()> {
         self.check_running()?;
-        let delivery = self.delivery.as_ref().filter(|delivery| delivery.event() == event)
-            .ok_or(Error::InvalidHandle)?;
-        self.record_discarded(delivery.first_lsn(), self.scanned_through_lsn);
+        if !matches!(self.delivery, Some(Delivery::Commit(current, _)) if current == commit) {
+            return Err(Error::InvalidHandle);
+        }
         self.delivery = None;
         Ok(())
     }
 
-    /// Propose a restart position for a batch containing the oldest `count`
-    /// dispatched commits. Persist it atomically with all of the batch's effects.
-    pub fn checkpoint_after_batch(
-        &self,
-        count: NonZeroUsize,
-        last: ChangeCommit,
-    ) -> Result<BatchCheckpoint> {
+    /// Propose the restart position after applying the current commit.
+    pub fn checkpoint_after_batch(&self, commit: ChangeCommit) -> Result<BatchCheckpoint> {
         self.check_running()?;
-        let Some(first) = self.dispatched.front() else {
-            return Err(Error::InvalidHandle);
-        };
-        if self.dispatched.get(count.get() - 1).map(|dispatch| dispatch.commit) != Some(last) {
+        if !matches!(self.delivery, Some(Delivery::Commit(current, _)) if current == commit) {
             return Err(Error::InvalidHandle);
         }
-        let position = self.resume_position(count.get(), self.delivery.as_ref());
+        let position = self.resume_position();
         let retention = self.wal.retain_for_read(position.replay_lsn).map_err(Error::Wal)?;
         Ok(BatchCheckpoint {
             stream: Arc::clone(&self.dispatch_identity),
-            count,
-            first: first.commit,
-            last,
+            commit,
             position,
             _retention: retention,
         })
     }
 
-    /// Release the dispatched prefix once its proposed position and effects are durable.
+    /// Acknowledge the current commit once its effects and position are durable.
     pub fn acknowledge_batch(&mut self, checkpoint: &BatchCheckpoint) -> Result<()> {
         self.check_running()?;
         if !Arc::ptr_eq(&self.dispatch_identity, &checkpoint.stream)
-            || self.dispatched.front().map(|dispatch| dispatch.commit) != Some(checkpoint.first)
-            || self.dispatched.get(checkpoint.count.get() - 1).map(|dispatch| dispatch.commit)
-                != Some(checkpoint.last)
+            || !matches!(self.delivery, Some(Delivery::Commit(current, _)) if current == checkpoint.commit)
         {
             return Err(Error::InvalidHandle);
         }
         self.retain_checkpoint(checkpoint.position)?;
-        self.dispatched.drain(..checkpoint.count.get());
+        self.delivery = None;
         Ok(())
     }
 
-    /// Exclusive end of the scanned prefix that needs no further delivery.
-    /// This position alone does not authorize WAL reclamation.
-    pub fn completed_end_lsn(&self) -> Result<u64> {
-        self.check_running()?;
-        Ok(self.delivery_boundary(0, self.delivery.as_ref()))
-    }
-
-    /// Proposed resume position through the last acknowledged delivery.
-    /// Any dispatched or current delivery is returned again after reopening.
+    /// The proposed scan position when delivery is idle.
     pub fn checkpoint(&self) -> Result<ChangeCheckpoint> {
         self.check_running()?;
-        Ok(self.resume_position(0, self.delivery.as_ref()))
+        if self.delivery.is_some() {
+            return Err(Error::InvalidHandle);
+        }
+        Ok(self.resume_position())
     }
 
     pub(crate) fn recyclable_scan_checkpoint(
         &self,
         previous: ChangeCheckpoint,
     ) -> Result<Option<ChangeCheckpoint>> {
-        self.check_running()?;
-        if self.delivery.is_some() || !self.dispatched.is_empty() {
-            return Err(Error::InvalidHandle);
-        }
-        let next = self.resume_position(0, None);
+        let next = self.checkpoint()?;
         Ok((next.replay_lsn / wal::BLOCK_SIZE > previous.replay_lsn / wal::BLOCK_SIZE)
             .then_some(next))
     }
@@ -884,53 +595,17 @@ impl ChangeStream {
         self.retain_checkpoint(checkpoint)
     }
 
-    fn delivery_boundary(&self, acknowledged: usize, delivery: Option<&Delivery>) -> u64 {
-        self.dispatched
-            .get(acknowledged)
-            .map(|dispatch| dispatch.commit.lsn)
-            .or_else(|| delivery.map(|delivery| delivery.event().lsn()))
-            .unwrap_or(self.scanned_through_lsn)
-            .max(self.resume.delivered_through_lsn)
-    }
-
-    fn resume_position(&self, acknowledged: usize, delivery: Option<&Delivery>) -> ChangeCheckpoint {
-        let mut outstanding = self
-            .dispatched
-            .iter()
-            .skip(acknowledged)
-            .map(|dispatch| (ChangeEvent::Commit(dispatch.commit), dispatch.first_lsn, dispatch.catalog_before))
-            .chain(delivery.map(|delivery| (delivery.event(), delivery.first_lsn(), self.catalog_before_delivery)));
-        let first = outstanding.next();
-        let delivered_through_lsn = self.delivery_boundary(acknowledged, delivery);
+    fn resume_position(&self) -> ChangeCheckpoint {
         let replay_lsn = self
             .pending
             .first_records
             .first()
             .copied()
-            .into_iter()
-            .chain(first.into_iter().chain(outstanding).map(|(_, first_lsn, _)| first_lsn))
-            .chain(self.discarded.iter()
-                .filter(|commit| commit.end_lsn >= delivered_through_lsn)
-                .map(|commit| commit.first_lsn))
-            .fold(self.scanned_through_lsn, u64::min);
+            .unwrap_or(self.scanned_through_lsn);
         ChangeCheckpoint {
             replay_lsn,
-            delivered_through_lsn,
-            catalog_version: first.map_or(self.catalog_version, |(_, _, catalog)| catalog),
-        }
-    }
-
-    fn record_discarded(&mut self, first_lsn: u64, end_lsn: u64) {
-        // Group non-deliveries between worker commits. Restart can cross their
-        // outcomes while the delivery boundary is still at an older commit.
-        let Some(after) = self.dispatched.back().map(|dispatch| dispatch.commit.lsn) else {
-            return;
-        };
-        if let Some(range) = self.discarded.back_mut().filter(|range| range.after_commit == after) {
-            range.first_lsn = range.first_lsn.min(first_lsn);
-            range.end_lsn = end_lsn;
-        } else {
-            self.discarded.push_back(DiscardedRange { after_commit: after, first_lsn, end_lsn });
+            delivered_through_lsn: self.scanned_through_lsn.max(self.resume.delivered_through_lsn),
+            catalog_version: self.catalog_version,
         }
     }
 
@@ -947,9 +622,6 @@ impl ChangeStream {
             self.retention = retention;
             self.retained_lsn = checkpoint.replay_lsn;
         }
-        while self.discarded.front().is_some_and(|commit| commit.end_lsn < checkpoint.delivered_through_lsn) {
-            self.discarded.pop_front();
-        }
         Ok(())
     }
 }
@@ -961,15 +633,15 @@ fn record(
     event: Decoded<'_>,
     delivered_through: u64,
     position: EntryPosition,
-) -> Result<RecordedCommit> {
+) -> Result<Option<PendingChanges>> {
     if matches!(event, Decoded::ReserveIds(_) | Decoded::FreezeBoundary | Decoded::HistoryFloor(_)) {
-        return Ok(RecordedCommit::Pending);
+        return Ok(None);
     }
     let id = commit.transaction;
     let historical = commit.lsn < delivered_through;
     if !pending.transactions.contains_key(&id) && part != 1 {
         return if historical {
-            Ok(RecordedCommit::Pending)
+            Ok(None)
         } else {
             Err(Error::InvalidLog)
         };
@@ -987,7 +659,7 @@ fn record(
     }
     match event {
         Decoded::Redo { tablet, first, rows }
-            if !tx.intent && tx.sequence.checked_add(1) == Some(first) =>
+            if tx.sequence.checked_add(1) == Some(first) =>
         {
             tx.sequence = tx
                 .sequence
@@ -997,7 +669,7 @@ fn record(
             tx.tablets.insert(tablet);
         }
         Decoded::RedoChunk(chunk)
-            if !tx.intent && tx.sequence.checked_add(1) == Some(chunk.first) =>
+            if tx.sequence.checked_add(1) == Some(chunk.first) =>
         {
             if tx.partial_redo.is_none() {
                 tx.partial_redo = Some(PartialRedo {
@@ -1015,42 +687,28 @@ fn record(
             }
         }
         Decoded::Undo { after, through }
-            if !tx.intent && after < through && through == tx.sequence =>
+            if after < through && through == tx.sequence =>
         {
             insert_range(&mut tx.undo, after, through);
         }
         Decoded::BranchUndo(ranges)
-            if !tx.intent && ranges.last().is_some_and(|range| range.through <= tx.sequence) =>
+            if ranges.last().is_some_and(|range| range.through <= tx.sequence) =>
         {
             for range in ranges {
                 insert_range(&mut tx.undo, range.after, range.through);
             }
         }
-        Decoded::Decision(Decision::Intent) if !tx.intent => tx.intent = true,
-        Decoded::Decision(Decision::Abort) if !tx.intent => {
-            let first_lsn = tx.first_lsn;
+        Decoded::Decision(Decision::Abort) => {
             pending.remove(id);
-            if !historical {
-                return Ok(RecordedCommit::Discarded(first_lsn));
-            }
         }
         Decoded::Decision(Decision::Commit) | Decoded::CommitEffects(_) => {
             let has_effects = matches!(event, Decoded::CommitEffects(_));
-            if has_effects && tx.intent {
-                return Err(Error::InvalidLog);
-            }
             let tx = pending.remove(id).ok_or(Error::InvalidLog)?;
-            return Ok(if historical {
-                RecordedCommit::Pending
-            } else if has_effects || tx.has_changes() {
-                RecordedCommit::Ready(tx)
-            } else {
-                RecordedCommit::Discarded(tx.first_lsn)
-            });
+            return Ok((!historical && (has_effects || tx.has_changes())).then_some(tx));
         }
         _ => return Err(Error::InvalidLog),
     }
-    Ok(RecordedCommit::Pending)
+    Ok(None)
 }
 
 fn read_batches<'a>(
@@ -1131,7 +789,6 @@ fn decode_batch(event: Decoded<'_>, changes: &PendingChanges) -> Result<ChangeBa
         .filter_map(|(index, mutation)| {
             let sequence = first + index as u64;
             (!range_contains(&changes.undo, sequence)).then(|| ChangedRow {
-                sequence,
                 key: mutation.key.to_vec(),
                 data: mutation.data.map(<[u8]>::to_vec),
                 dml: mutation.dml.map(|dml| dml.map(<[u8]>::to_vec)),

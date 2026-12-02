@@ -263,7 +263,7 @@ public:
       int64_t abs_timeout_us) override;
   int wait_for_native_index_writes(
       const common::ObTabletID &tablet, int64_t schema_version, int64_t abs_timeout_us) override;
-  int get_min_dep_lsn(wal::LSN &min_dep_lsn, bool rust_transactions) override;
+  int get_wal_recycle_limit(wal::LSN &min_dep_lsn) override;
 
 public:
   //Refer to ObPurgeCompletedMonitorInfoTask

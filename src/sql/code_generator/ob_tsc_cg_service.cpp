@@ -16,7 +16,6 @@
 
 #define USING_LOG_PREFIX SQL_CG
 #include "ob_tsc_cg_service.h"
-#include "data_plane/transaction/ob_tx_control.h"
 #include "sql/code_generator/ob_static_engine_cg.h"
 #include "sql/engine/table/ob_table_scan_op.h"
 #include "query/vector/ob_vector_index_util.h"
@@ -1949,16 +1948,8 @@ int ObTscCgService::generate_text_ir_ctdef(const ObLogTableScan &op,
     root_ctdef = ir_scan_ctdef;
     if (OB_FAIL(generate_text_ir_spec_exprs(tr_info, *ir_scan_ctdef))) {
     } else {
-      const ObCostTableScanInfo *est_cost_info = op.get_est_cost_info();
-      int partition_row_cnt = 0;
-      if (data_plane::local_transaction_engine_selected() || nullptr == est_cost_info
-          || nullptr == est_cost_info->table_meta_info_
-          || 0 == est_cost_info->table_meta_info_->part_count_) {
-        // Count through the query snapshot when physical estimates can omit transactional documents.
-      } else {
-        partition_row_cnt = est_cost_info->table_meta_info_->table_row_count_ / est_cost_info->table_meta_info_->part_count_;
-      }
-      ir_scan_ctdef->estimated_total_doc_cnt_ = partition_row_cnt;
+      // Count through the query snapshot so unflushed documents are included.
+      ir_scan_ctdef->estimated_total_doc_cnt_ = 0;
       if (tr_info.match_expr_->get_columns_boosts().count() > 0) {
         if (tr_info.column_boost_idx_ < 0 || tr_info.column_boost_idx_ >= tr_info.match_expr_->get_columns_boosts().count()) {
           ret = OB_ERR_UNEXPECTED;

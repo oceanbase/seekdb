@@ -72,12 +72,6 @@ public:
       const uint64_t data_format_version,
       const common::ObIArray<bool> &need_create_empty_majors);
 
-  // create tablets of hidden table from original table, used by ddl table redefinition
-  int add_create_bind_tablets_of_hidden_table_arg(
-      const share::schema::ObTableSchema &orig_table_schema,
-      const share::schema::ObTableSchema &hidden_table_schema,
-      const uint64_t data_format_version);
-
   // create tablets in a table
   //
   // @param [in] table_schema, table schema for creating tablets

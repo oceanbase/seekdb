@@ -1136,7 +1136,7 @@ OB_INLINE int ObTableScanOp::init_das_scan_rtdef(const ObDASScanCtDef &das_ctdef
   if (OB_SUCC(ret)) {
     if (OB_FAIL(tsc_ctdef.snapshot_item_.set_snapshot_query_info(eval_ctx_, das_rtdef))) {
     } else if (das_rtdef.fb_snapshot_.is_valid() && my_session->get_ddl_info().is_ddl()
-               && MY_SPEC.plan_->get_ddl_task_id() > 0 && data_plane::local_transaction_engine_selected()) {
+               && MY_SPEC.plan_->get_ddl_task_id() > 0) {
       transaction::ObTxReadSnapshot held;
       if (OB_FAIL(data_plane::open_held_local_snapshot(
           my_session->get_ddl_info().get_snapshot_hold_id(MY_SPEC.plan_->get_ddl_task_id()),

@@ -1379,8 +1379,7 @@ int ObDDLWaitTransEndCtx::try_wait(bool &is_trans_end, int64_t &snapshot_version
   int64_t tablet_count = 0;
   is_trans_end = false;
   snapshot_version = 0;
-  if (is_inited_ && wait_type_ == WAIT_SCHEMA_TRANS && need_wait_trans_end
-      && data_plane::local_transaction_engine_selected()) {
+  if (is_inited_ && wait_type_ == WAIT_SCHEMA_TRANS && need_wait_trans_end) {
     ObArray<ObTabletID> tablets;
     ObArray<int64_t> positions;
     transaction::ObTxReadSnapshot view;
@@ -3366,7 +3365,7 @@ int ObDDLTaskRecordOperator::lock_index_build_task(
 {
   const auto type = index_schema.get_index_type();
   const bool build_owns_publication = build_snapshot_hold_id >= 0;
-  native_task = data_plane::local_transaction_engine_selected() && task_id > 0
+  native_task = task_id > 0
       && (build_owns_publication ? build_snapshot_hold_id > 0
           : (is_index_support_empty_table_opt(type) || index_schema.is_spatial_index()
               || is_local_fts_index(type) || is_multivalue_index_aux(type)));

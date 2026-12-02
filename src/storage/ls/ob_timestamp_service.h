@@ -42,9 +42,6 @@ public:
   static const int64_t TIMESTAMP_PREALLOCATED_RANGE = 10LL * 1000L * 1000L * 1000L;
   static const int64_t TIMESTAMP_RECOVERY_SAFETY_RANGE = 2 * TIMESTAMP_PREALLOCATED_RANGE;
   int get_timestamp(int64_t &gts);
-  int64_t get_limited_id() const { return limited_id_; }
-  static share::SCN get_sts_start_scn(const share::SCN &max_ls_scn)
-  { return share::SCN::plus(max_ls_scn, TIMESTAMP_RECOVERY_SAFETY_RANGE); };
 private:
   // last timestamp retrieved from the local timestamp service, in nanoseconds
   int64_t last_gts_;

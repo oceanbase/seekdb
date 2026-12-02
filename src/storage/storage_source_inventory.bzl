@@ -551,7 +551,6 @@ STORAGE_UNITY_GROUPS = [
             "src/storage/multi_data_source/adapter_define/mds_dump_kv_wrapper.cpp",
             "src/storage/multi_data_source/adapter_define/mds_dump_node.cpp",
             "src/storage/multi_data_source/runtime_utility/common_define.cpp",
-            "src/storage/multi_data_source/runtime_utility/mds_factory.cpp",
             "src/storage/multi_data_source/runtime_utility/mds_retry_control.cpp",
             "src/storage/multi_data_source/ob_mds_table_merge_dag.cpp",
             "src/storage/multi_data_source/ob_mds_table_merge_dag_param.cpp",
@@ -637,7 +636,6 @@ STORAGE_UNITY_GROUPS = [
         srcs = [
             "src/storage/tablet/ob_tablet_create_delete_mds_user_data.cpp",
             "src/storage/tablet/ob_tablet_create_mds_helper.cpp",
-            "src/storage/tablet/ob_tablet_delete_mds_helper.cpp",
             "src/storage/tablet/ob_tablet_delete_replay_executor.cpp",
             "src/storage/tablet/ob_tablet_ddl_complete_replay_executor.cpp",
             "src/storage/tablet/ob_tablet_full_medium_info.cpp",
@@ -730,15 +728,7 @@ STORAGE_UNITY_GROUPS = [
         language = "c++",
         srcs = [
             "src/storage/ls/ob_trans_id_service.cpp",
-            "src/storage/concurrency_control/ob_tx_stat.cpp",
             "src/storage/ls/ob_ts_mgr.cpp",
-        ],
-    ),
-    struct(
-        name = "ob_storage_transaction_mds_0",
-        language = "c++",
-        srcs = [
-            "src/storage/multi_data_source/ob_transaction_data_source.cpp",
         ],
     ),
     struct(

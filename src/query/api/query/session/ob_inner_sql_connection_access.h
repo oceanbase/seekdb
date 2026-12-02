@@ -38,7 +38,6 @@ class ObSQLSessionInfo;
 namespace transaction
 {
 enum class ObTxDataSourceType : int64_t;
-struct ObRegisterMdsFlag;
 namespace tablelock
 {
 class ObLockObjRequest;
@@ -86,12 +85,6 @@ public:
       const char *buffer,
       int64_t buffer_size);
 
-  static int register_multi_data_source(
-      common::sqlclient::ObISQLConnection *connection,
-      transaction::ObTxDataSourceType type,
-      const char *buffer,
-      int64_t buffer_size,
-      const transaction::ObRegisterMdsFlag &flag);
 };
 
 } // namespace query

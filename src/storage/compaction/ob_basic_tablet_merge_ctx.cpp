@@ -903,7 +903,6 @@ int ObBasicTabletMergeCtx::build_update_table_store_param(
   param.sstable_ = sstable;
   param.allow_duplicate_sstable_ = false;
   if (sstable != nullptr && is_major_or_meta_merge_type(merge_type)
-      && get_ls()->get_ls_meta().get_transaction_format() == storage::TransactionFormat::RUST_V1
       && static_param_.schema_->is_user_data_table()) {
     param.expected_tablet_ = get_tablet();
   }

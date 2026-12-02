@@ -110,8 +110,7 @@ int ObStandbySSTableCopier::init(
 int ObStandbySSTableCopier::prepare_replay_base(
     share::SCN &restore_checkpoint_scn,
     wal::BaseInfo &wal_base_info,
-    share::SCN &source_end_scn,
-    TransactionFormat &source_transaction_format)
+    share::SCN &source_end_scn)
 {
   int ret = OB_SUCCESS;
   static const int64_t RPC_TIMEOUT_US = 60L * 1000L * 1000L;
@@ -147,8 +146,7 @@ int ObStandbySSTableCopier::prepare_replay_base(
   } else if (!result.is_valid()) {
     ret = OB_ERR_UNEXPECTED;
     LOG_WARN("source returned invalid wal replay base", K(ret), K_(src), K(arg), K(result));
-  } else if (source_ls_meta_.get_transaction_format() == TransactionFormat::RUST_V1
-             && source_ls_meta_.get_clog_base_lsn() < result.wal_base_info_.curr_lsn_
+  } else if (source_ls_meta_.get_clog_base_lsn() < result.wal_base_info_.curr_lsn_
              && restore_checkpoint_scn <= result.wal_base_info_.prev_log_info_.scn_) {
     // The source recycled WAL past the checkpoint captured with this LS view.
     ret = OB_ERR_OUT_OF_LOWER_BOUND;
@@ -157,7 +155,6 @@ int ObStandbySSTableCopier::prepare_replay_base(
   } else {
     wal_base_info = result.wal_base_info_;
     source_end_scn = result.source_end_scn_;
-    source_transaction_format = source_ls_meta_.get_transaction_format();
     replay_base_prepared_ = true;
     LOG_INFO("prepared standby physical replay base",
         K_(src), K(restore_checkpoint_scn), K(wal_base_info), K(result.source_end_scn_));

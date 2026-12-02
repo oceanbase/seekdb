@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX STORAGE
 
+#include "storage/multi_data_source/ob_transaction_data_source.h"
 #include "ob_tablet_binding_helper.h"
 #include "data_plane/transaction/ob_tx_control.h"
 #include "query/session/ob_inner_sql_connection_access.h"
@@ -673,8 +674,7 @@ int ObTabletBindingMdsHelper::modify_tablet_binding_for_unbind(
   if (OB_SUCC(ret) && OB_INVALID_VERSION != redefined_schema_version) {
     ObSetRwDefensiveOp op(redefined_schema_version);
     if (OB_FAIL(modify_tablet_binding_(hidden_tablet_ids, abs_timeout_us, op, trans))) {
-    } else if (data_plane::local_transaction_engine_selected()
-               && OB_FAIL(modify_tablet_binding_for_write_defensive(
+    } else if (OB_FAIL(modify_tablet_binding_for_write_defensive(
                    orig_tablet_ids, redefined_schema_version, abs_timeout_us, trans))) {
       // Reject writes planned against the old table after the task releases its reservation.
     }
@@ -705,15 +705,12 @@ int ObTabletBindingMdsHelper::modify_tablet_binding_for_write_defensive(const Ob
   if (OB_UNLIKELY(OB_INVALID_VERSION == schema_version)) {
     ret = OB_INVALID_ARGUMENT;
   } else if (tablet_ids.empty()) {
-  } else if (data_plane::local_transaction_engine_selected()) {
+  } else {
     ret = query::ObInnerSQLConnectionAccess::stage_write_schema(
         trans.get_connection(), tablet_ids, schema_version);
     if (OB_TRY_LOCK_ROW_CONFLICT == ret) {
       ret = OB_EAGAIN;
     }
-  } else {
-    ObSetWriteDefensiveOp op(schema_version);
-    ret = modify_tablet_binding_(tablet_ids, abs_timeout_us, op, trans);
   }
   return ret;
 }

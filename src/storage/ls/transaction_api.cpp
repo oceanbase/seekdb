@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "storage/multi_data_source/ob_transaction_data_source.h"
 #include <new>
 
 #include "data_plane/transaction/ob_tx_control.h"
@@ -238,13 +239,6 @@ int set_local_read_view(::rust::Box<native_tx::SnapshotHandle> view,
   return ret;
 }
 
-bool uses_local_transaction_engine(storage::ObLSService *service)
-{
-  storage::ObLS *ls = nullptr;
-  return service != nullptr && common::OB_SUCCESS == service->get_ls(ls)
-      && ls->get_ls_meta().get_transaction_format() == storage::TransactionFormat::RUST_V1;
-}
-
 class LocalReadTransaction final : public ILocalTransaction
 {
 public:
@@ -458,7 +452,6 @@ public:
     if (outcome.code == native_tx::Code::Ok) {
       switch (outcome.state) {
         case native_tx::ResultState::Active: return "ACTIVE";
-        case native_tx::ResultState::IntentDurable: return "IN_TERMINATE";
         case native_tx::ResultState::Committed: return "COMMITTED";
         case native_tx::ResultState::Aborted: return "ABORTED";
         default: break;
@@ -1381,11 +1374,6 @@ int begin_engine_transaction(storage::ObLSService &service, const transaction::O
 
 } // namespace
 
-bool local_transaction_engine_selected()
-{
-  return uses_local_transaction_engine(share::server_service<storage::ObLSService>());
-}
-
 int take_local_dml_stats(std::vector<TabletDmlCounts> &stats)
 {
   using namespace common;
@@ -1393,7 +1381,8 @@ int take_local_dml_stats(std::vector<TabletDmlCounts> &stats)
   storage::TransactionEngineLease lease;
   int ret = OB_SUCCESS;
   stats.clear();
-  if (!uses_local_transaction_engine(service)) {
+  if (service == nullptr) {
+    ret = OB_NOT_INIT;
   } else if (OB_FAIL(service->lease_transaction_engine(lease, INT64_MAX))) {
   } else {
     const auto batch = lease.get()->take_dml_stats();
@@ -1415,7 +1404,9 @@ int restore_local_dml_stats(const std::vector<TabletDmlCounts> &stats)
   auto *service = share::server_service<storage::ObLSService>();
   storage::TransactionEngineLease lease;
   int ret = OB_SUCCESS;
-  if (stats.empty() || !uses_local_transaction_engine(service)) {
+  if (stats.empty()) {
+  } else if (service == nullptr) {
+    ret = OB_NOT_INIT;
   } else if (OB_FAIL(service->lease_transaction_engine(lease, INT64_MAX))) {
   } else {
     std::vector<native_tx::TabletDmlCounts> pending;
@@ -1554,8 +1545,8 @@ int begin_change_stream_transaction(const int64_t deadline_us,
   using namespace common;
   writer = nullptr;
   auto *service = share::server_service<storage::ObLSService>();
-  if (!uses_local_transaction_engine(service)) {
-    return OB_NOT_SUPPORTED;
+  if (service == nullptr) {
+    return OB_NOT_INIT;
   }
   const int64_t now = ObTimeUtility::current_time();
   if (deadline_us <= now) {
@@ -1733,7 +1724,6 @@ int iterate_local_observer_tx_stat(transaction::ObTxStatIterator &iter)
     for (size_t i = 0; OB_SUCC(ret) && i < activity.transactions.size(); ++i) {
       const auto &entry = activity.transactions[i];
       transaction::ObTxStat stat;
-      stat.is_inited_ = true;
       stat.tx_id_ = transaction::ObTransID(static_cast<int64_t>(entry.id));
       stat.session_id_ = entry.client_id;
       stat.has_write_state_ = entry.has_writes;
@@ -1742,9 +1732,6 @@ int iterate_local_observer_tx_stat(transaction::ObTxStatIterator &iter)
       stat.has_read_version_ = entry.has_read_version;
       stat.read_version_ = entry.read_version;
       stat.last_op_sn_ = static_cast<int64_t>(entry.sequence);
-      const auto state = entry.state == native_tx::ResultState::IntentDurable
-          ? transaction::ObTxState::PREPARE : transaction::ObTxState::INIT;
-      stat.state_ = static_cast<int64_t>(state);
       ret = iter.push(stat);
     }
   }

@@ -318,41 +318,8 @@ int ObForkTableTask::deep_copy_fork_table_arg(const obcall::ObForkTableArg &arg)
 
 int ObForkTableTask::wait_freeze_end(const ObDDLTaskStatus next_task_status)
 {
-  if (data_plane::local_transaction_engine_selected()) {
-    // The committed create effect has already written the source snapshot to its SSTables.
-    return switch_status(next_task_status, true, OB_SUCCESS);
-  }
-  int ret = OB_SUCCESS;
-  ObSchemaGetterGuard schema_guard;
-  ObSEArray<ObTabletID, 4> src_tablet_ids;  
-  const int64_t start_ts = ObTimeUtility::current_time();
-  
-  if (OB_FAIL(get_schema_guard(schema_guard))) {
-  } else if (OB_FAIL(ObForkTableUtil::collect_tablet_ids_from_table(schema_guard, object_id_, src_tablet_ids))) {
-  } else if (OB_FAIL(storage::ObTabletForkUtil::freeze_tablets(src_tablet_ids))) {
-  }
-
-  if (OB_SUCC(ret)) {
-    ObTableForkFreezeLog freeze_log;
-    SCN free_log_scn;
-    if (OB_FAIL(freeze_log.tablet_ids_.assign(src_tablet_ids))) {
-    } else if (OB_UNLIKELY(!freeze_log.is_valid())) {
-      ret = OB_INVALID_ARGUMENT;
-    } else if (OB_FAIL(ObDDLRedoLogWriter::write_auto_fork_log(ObDDLClogType::DDL_TABLE_FORK_FREEZE_LOG,
-                                                               logservice::ObReplayBarrierType::NO_NEED_BARRIER,
-                                                               freeze_log,
-                                                               free_log_scn))) {
-    } else {
-      LOG_INFO("fork table freeze stage done", K(task_id_), K(free_log_scn),
-          "src_table_id", object_id_, "tablet_cnt", src_tablet_ids.count(),
-          "cost_us", ObTimeUtility::current_time() - start_ts);
-    }
-  }
-
-  if (OB_SUCC(ret) && OB_FAIL(switch_status(next_task_status, true, ret))) {
-  }
-
-  return ret;
+  // The committed create effect has already written the source snapshot to its SSTables.
+  return switch_status(next_task_status, true, OB_SUCCESS);
 }
 
 int ObForkTableTask::build_data(const ObDDLTaskStatus next_task_status)

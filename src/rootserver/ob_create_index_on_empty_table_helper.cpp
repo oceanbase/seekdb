@@ -48,9 +48,7 @@ int ObCreateIndexOnEmptyTableHelper::check_create_index_on_empty_table_opt(
                                                   sql_mode,
                                                   is_create_index_on_empty_table_opt))) {
   } else if (!is_create_index_on_empty_table_opt) {
-  } else if (OB_FAIL(data_plane::local_transaction_engine_selected()
-                        ? ddl_service.lock_partitions(trans, table_schema)
-                        : ddl_service.lock_table(trans, table_schema))) {
+  } else if (OB_FAIL(ddl_service.lock_partitions(trans, table_schema))) {
     if (OB_TRY_LOCK_ROW_CONFLICT == ret || OB_ERR_EXCLUSIVE_LOCK_CONFLICT == ret || OB_EAGAIN == ret) {
       ret = OB_SUCCESS;
       is_create_index_on_empty_table_opt = false;

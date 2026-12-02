@@ -331,9 +331,8 @@ int ObTabletCreator::execute()
                                         K(batch_arg->batch_arg_), "cost_ts", end_time - start_time);
         if (OB_SUCC(ret) && batch_arg->batch_arg_.set_binding_info_outside_create()) {
           const int64_t start_time = ObTimeUtility::current_time();
-          const bool existing_lob_only = data_plane::local_transaction_engine_selected();
           if (OB_FAIL(storage::ObTabletBindingMdsHelper::modify_tablet_binding_for_create(
-              batch_arg->batch_arg_, ctx.get_abs_timeout(), trans_, existing_lob_only))) {
+              batch_arg->batch_arg_, ctx.get_abs_timeout(), trans_, true /* existing_lob_only */))) {
           }
           const int64_t end_time = ObTimeUtility::current_time();
           LOG_INFO("modify binding for create", KR(ret), K(buf_len), K(batch_arg->batch_arg_.tablets_.count()),

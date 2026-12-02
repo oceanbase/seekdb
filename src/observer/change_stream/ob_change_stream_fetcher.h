@@ -170,7 +170,6 @@ public:
   int get_refresh_progress(int64_t schema_version, const wal::LSN &fence,
                            RefreshProgress &progress) const;
 
-  transaction::ObTransID get_current_processing_tx_id() const;
   int64_t get_current_processing_tx_count() const;
   wal::LSN get_current_lsn() const;
   SCN get_current_scn() const;
@@ -245,7 +244,6 @@ private:
   int64_t native_base_tablets_schema_version_ = 0;
   SCN native_applied_scn_ = SCN::min_scn();
   ObCSAsyncSchemaState async_schema_state_;
-  transaction::ObTransID current_processing_tx_id_;
   schema::ObSchemaPublishSignal *schema_publish_signal_;
   int64_t observed_schema_publish_epoch_;
   mutable common::ObThreadCond schema_state_cond_; // Protects async_schema_state_ and wakes refresh waiters.

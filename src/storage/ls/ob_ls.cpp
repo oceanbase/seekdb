@@ -77,7 +77,7 @@ int ObLS::init(const ObRestoreStatus &restore_status,
   ObLogService *logservice = ::oceanbase::share::server_service<::oceanbase::logservice::ObLogService>();
   if (IS_INIT) {
     ret = OB_INIT_TWICE;
-  } else if (OB_FAIL(ls_meta_.init(restore_status, create_scn, clog_base_lsn, TransactionFormat::RUST_V1))) {
+  } else if (OB_FAIL(ls_meta_.init(restore_status, create_scn, clog_base_lsn))) {
   } else if (OB_FAIL(ls_freezer_.init(this))) {
   } else {
     common::ObInOutBandwidthThrottle *bandwidth_throttle = GCTX.bandwidth_throttle_;
@@ -899,8 +899,6 @@ int ObLS::set_ls_meta(const ObLSMeta &ls_meta)
     ret = OB_NOT_INIT;
   } else if (!ls_meta.is_valid()) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (ls_meta_.get_transaction_format() != ls_meta.get_transaction_format()) {
-    ret = OB_STATE_NOT_MATCH;
   } else {
     ls_meta_ = ls_meta;
     ObAllIDMeta all_id_meta;
@@ -969,7 +967,7 @@ int ObLS::get_physical_restore_base(
       }
     }
   }
-  if (OB_SUCC(ret) && ls_meta.get_transaction_format() == TransactionFormat::RUST_V1) {
+  if (OB_SUCC(ret)) {
     if (OB_FAIL(read_rust_transaction_restore_checkpoint_(transaction_checkpoint))) {
     } else {
       namespace native_tx = transaction::transaction_rs;
@@ -1399,8 +1397,7 @@ int ObLS::logstream_freeze_task(const int64_t abs_timeout_ts)
     } else if (OB_UNLIKELY(is_offline())) {
       ret = OB_LS_OFFLINE;
       STORAGE_LOG(WARN, "offline ls not allowed freeze", K(ret), K_(ls_meta));
-    } else if (ls_meta_.get_transaction_format() == TransactionFormat::RUST_V1
-               && OB_FAIL(materialize_rust_tablets_(0, abs_timeout_ts))) {
+    } else if (OB_FAIL(materialize_rust_tablets_(0, abs_timeout_ts))) {
     } else if (OB_FAIL(ls_freezer_.logstream_freeze())) {
     }
   }
@@ -1473,8 +1470,7 @@ int ObLS::tablet_freeze(const ObIArray<ObTabletID> &tablet_ids,
     const int64_t start_time = ObClockGenerator::getClock();
     const int64_t abs_timeout_ts =
         (0 == input_abs_timeout_ts) ? start_time + ObFreezer::SYNC_FREEZE_DEFAULT_RETRY_TIME : input_abs_timeout_ts;
-    bool transaction_checkpoint_pending = source == ObFreezeSourceFlag::USER_MINOR_FREEZE
-        && ls_meta_.get_transaction_format() == TransactionFormat::RUST_V1;
+    bool transaction_checkpoint_pending = source == ObFreezeSourceFlag::USER_MINOR_FREEZE;
     bool is_retry_code = false;
     bool is_not_timeout = false;
     do {
@@ -1922,7 +1918,7 @@ int ObLS::materialize_effect_source(const ObTabletID &source_tablet, const uint6
                                     const int64_t effect_storage_schema_version,
                                     const bool allow_truncate_info)
 {
-  if (ls_meta_.get_transaction_format() != TransactionFormat::RUST_V1 || !source_tablet.is_valid()
+  if (!source_tablet.is_valid()
       || source_tablet.is_ls_inner_tablet() || through == 0 || effect_storage_schema_version <= 0) {
     return OB_INVALID_ARGUMENT;
   }
@@ -1937,7 +1933,7 @@ int ObLS::materialize_effect_source(const ObTabletID &source_tablet, const uint6
 int ObLS::prepare_data_for_major_freeze(const SCN &cutoff, const int64_t deadline_us)
 {
   int ret = OB_SUCCESS;
-  if (ls_meta_.get_transaction_format() == TransactionFormat::RUST_V1) {
+  {
     ObLSLockGuard guard(this, lock_, LSLOCKALL, 0, deadline_us);
     if (!guard.locked()) {
       ret = OB_TIMEOUT;
@@ -2034,7 +2030,7 @@ int ObLS::advance_checkpoint_by_flush(SCN recycle_scn,
                                       const ObFreezeSourceFlag source)
 {
   int ret = OB_SUCCESS;
-  if (ls_meta_.get_transaction_format() == TransactionFormat::RUST_V1) {
+  {
     ObLSLockGuard guard(this, lock_, LSLOCKALL, 0, abs_timeout_ts);
     if (!guard.locked()) {
       return OB_TIMEOUT;
@@ -2067,8 +2063,7 @@ int ObLS::flush_to_recycle_clog()
     ret = OB_NOT_INIT;
   } else if (OB_UNLIKELY(is_offline())) {
     ret = OB_MINOR_FREEZE_NOT_ALLOW;
-  } else if (ls_meta_.get_transaction_format() == TransactionFormat::RUST_V1
-             && OB_FAIL(flush_rust_transaction_checkpoint_())) {
+  } else if (OB_FAIL(flush_rust_transaction_checkpoint_())) {
   } else if (FALSE_IT(ObDataCheckpoint::set_freeze_source(ObFreezeSourceFlag::CLOG_CHECKPOINT))) {
   } else if (OB_FAIL(checkpoint_executor_.advance_checkpoint_by_flush(SCN::invalid_scn() /*recycle_scn*/))) {
   }

@@ -1349,8 +1349,7 @@ int ObDmlCgService::check_upd_need_all_columns(ObLogDelUpd &op,
   } else if (binlog_row_image == ObBinlogRowImage::FULL ||
              ((is_primary_index || table_schema->get_index_type() == INDEX_TYPE_NORMAL_LOCAL
                  || table_schema->get_index_type() == INDEX_TYPE_UNIQUE_LOCAL
-                 || table_schema->get_index_type() == INDEX_TYPE_HEAP_ORGANIZED_TABLE_PRIMARY)
-              && data_plane::local_transaction_engine_selected())) {
+                 || table_schema->get_index_type() == INDEX_TYPE_HEAP_ORGANIZED_TABLE_PRIMARY))) {
     // The local transaction runtime stores complete row replacements.
     need_all_columns = true;
   } else if (!is_primary_index) {
@@ -1515,8 +1514,7 @@ int ObDmlCgService::generate_minimal_delete_old_row_cid(ObLogDelUpd &op,
     ret = OB_TABLE_NOT_EXIST;
   } else if (OB_FAIL(check_del_need_all_columns(op, schema_guard, table_schema, need_all_columns))) {
   } else if (need_all_columns
-      || (is_primary_index && data_plane::local_transaction_engine_selected()
-          && das_del_ctdef.table_param_.get_data_table().has_async_index())) {
+      || (is_primary_index && das_del_ctdef.table_param_.get_data_table().has_async_index())) {
     if (OB_FAIL(minimal_column_ids.assign(das_del_ctdef.column_ids_))) {
     }
   } else if (OB_FAIL(append_all_pk_column_id(schema_guard, table_schema, minimal_column_ids))) {

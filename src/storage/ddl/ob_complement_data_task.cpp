@@ -1071,12 +1071,10 @@ int ObComplementWriteTask::do_local_scan()
     const int64_t schema_version = param_->dest_schema_version_;
     scan_ = scan;
 
-    if (data_plane::local_transaction_engine_selected()) {
-      const int64_t deadline = ObTimeUtility::current_time() + ObTabletCommon::DEFAULT_GET_TABLET_DURATION_US;
-      if (OB_FAIL(data_plane::open_held_local_snapshot(param_->task_id_, deadline, snapshot_))) {
-      } else if (snapshot_.version().get_val_for_tx() != param_->snapshot_version_) {
-        ret = OB_SNAPSHOT_DISCARDED;
-      }
+    const int64_t deadline = ObTimeUtility::current_time() + ObTabletCommon::DEFAULT_GET_TABLET_DURATION_US;
+    if (OB_FAIL(data_plane::open_held_local_snapshot(param_->task_id_, deadline, snapshot_))) {
+    } else if (snapshot_.version().get_val_for_tx() != param_->snapshot_version_) {
+      ret = OB_SNAPSHOT_DISCARDED;
     }
 
     if (OB_FAIL(ret)) {

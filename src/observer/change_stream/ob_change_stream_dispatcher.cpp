@@ -315,7 +315,6 @@ int materialize_native_rows(
       row.commit_version_ = commit_version;
       row.column_id_row_ = true;
       row.encoded_key_.assign_ptr(bytes + change.key.offset, static_cast<int32_t>(change.key.len));
-      row.native_sequence_ = change.sequence;
       switch (change.kind) {
         case native_tx::ChangeRowKind::Insert:
           row.dml_flag_ = blocksstable::DF_INSERT;

@@ -40,8 +40,6 @@ public:
   int traversal_flush();
   int get_common_checkpoint_info(ObIArray<ObCommonCheckpointVTInfo> &checkpoints);
   int register_common_checkpoint(const ObCommonCheckpointType &type, ObCommonCheckpoint *checkpoint);
-  int unregister_common_checkpoint(const ObCommonCheckpointType &type,
-                                    const ObCommonCheckpoint *checkpoint);
   void reset();
 
 private:

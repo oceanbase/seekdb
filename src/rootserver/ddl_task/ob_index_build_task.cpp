@@ -346,8 +346,7 @@ int ObIndexBuildTask::init(
     task_type_ = task_type;
     is_global_index_ = index_schema->is_global_index_table();
     is_unique_index_ = index_schema->is_unique_index();
-    if (data_plane::local_transaction_engine_selected()
-        && (ddl_type == DDL_CREATE_INDEX || ddl_type == DDL_CREATE_PARTITIONED_LOCAL_INDEX)
+    if ((ddl_type == DDL_CREATE_INDEX || ddl_type == DDL_CREATE_PARTITIONED_LOCAL_INDEX)
         && is_index_support_empty_table_opt(index_schema->get_index_type())) {
       create_index_arg_.index_type_ = index_schema->get_index_type();
     }
@@ -538,8 +537,7 @@ int ObIndexBuildTask::prepare()
 bool ObIndexBuildTask::choose_held_snapshot() const
 {
   const auto type = create_index_arg_.index_type_;
-  return data_plane::local_transaction_engine_selected()
-      && (task_type_ == DDL_CREATE_INDEX || task_type_ == DDL_CREATE_PARTITIONED_LOCAL_INDEX)
+  return (task_type_ == DDL_CREATE_INDEX || task_type_ == DDL_CREATE_PARTITIONED_LOCAL_INDEX)
       && ((!is_offline_rebuild()
            && (is_index_support_empty_table_opt(type) || create_index_arg_.is_spatial_index()))
           || (parent_task_id_ > 0 && (is_index_support_empty_table_opt(type)

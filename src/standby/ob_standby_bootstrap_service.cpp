@@ -58,7 +58,6 @@ int ObStandbyBootstrapService::bootstrap(
   common::ObAddr primary_addr;
   share::SCN restore_checkpoint_scn;
   wal::BaseInfo wal_base_info;
-  auto transaction_format = storage::TransactionFormat::LEGACY;
   storage::ObStandbySSTableCopier copier;
   StandbyRpcClient source;
   std::unique_ptr<rpc::Reader> lease;
@@ -80,10 +79,10 @@ int ObStandbyBootstrapService::bootstrap(
           primary_addr, param.bandwidth_throttle_, *param.restore_config_))) {
         LOG_WARN("failed to init standby sstable copier", KR(ret), K(primary_addr));
       } else if (OB_FAIL(copier.prepare_replay_base(
-                     restore_checkpoint_scn, wal_base_info, source_end_scn, transaction_format))) {
+                     restore_checkpoint_scn, wal_base_info, source_end_scn))) {
         LOG_WARN("failed to prepare standby replay base", KR(ret), K(primary_addr));
       } else if (OB_FAIL(create_sys_ls_(param, wal_base_info, restore_checkpoint_scn,
-                                        transaction_format, copier.transaction_checkpoint()))) {
+                                        copier.transaction_checkpoint()))) {
         LOG_WARN("failed to create standby restore sys ls", KR(ret));
       } else if (OB_FAIL(copier.copy(restore_checkpoint_scn))) {
         LOG_WARN("failed to copy standby sstable baseline", KR(ret));
@@ -136,7 +135,6 @@ int ObStandbyBootstrapService::create_sys_ls_(
     const ObStandbyBootstrapParam &param,
     const wal::BaseInfo &wal_base_info,
     const share::SCN &restore_checkpoint_scn,
-    const storage::TransactionFormat transaction_format,
     const std::vector<uint8_t> &transaction_checkpoint)
 {
   int ret = OB_SUCCESS;
@@ -158,7 +156,7 @@ int ObStandbyBootstrapService::create_sys_ls_(
     LOG_WARN("invalid replay base for standby bootstrap",
         KR(ret), K(wal_base_info), K(restore_checkpoint_scn));
   } else if (OB_FAIL(ls_service->create_ls_for_restore(
-                 wal_base_info, restore_checkpoint_scn, transaction_format, transaction_checkpoint))) {
+                 wal_base_info, restore_checkpoint_scn, transaction_checkpoint))) {
     LOG_WARN("create ls failed", KR(ret));
   }
   return ret;

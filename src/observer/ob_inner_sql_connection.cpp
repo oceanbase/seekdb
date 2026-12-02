@@ -932,10 +932,7 @@ int ObInnerSQLConnection::start_transaction_inner(
 }
 
 int ObInnerSQLConnection::register_multi_data_source(
-                                                     const transaction::ObTxDataSourceType type,
-                                                     const char *buf,
-                                                     const int64_t buf_len,
-                                                     const transaction::ObRegisterMdsFlag & register_flag)
+    const transaction::ObTxDataSourceType type, const char *buf, const int64_t buf_len)
 {
   if (!inited_) {
     return OB_NOT_INIT;
@@ -1484,25 +1481,10 @@ int ObInnerSQLConnectionAccess::register_multi_data_source(
     const char *buffer,
     const int64_t buffer_size)
 {
-  return register_multi_data_source(
-      connection,
-      type,
-      buffer,
-      buffer_size,
-      transaction::ObRegisterMdsFlag());
-}
-
-int ObInnerSQLConnectionAccess::register_multi_data_source(
-    common::sqlclient::ObISQLConnection *connection,
-    const transaction::ObTxDataSourceType type,
-    const char *buffer,
-    const int64_t buffer_size,
-    const transaction::ObRegisterMdsFlag &flag)
-{
   return nullptr == connection
       ? common::OB_INVALID_ARGUMENT
       : static_cast<observer::ObInnerSQLConnection *>(connection)
-            ->register_multi_data_source(type, buffer, buffer_size, flag);
+            ->register_multi_data_source(type, buffer, buffer_size);
 }
 
 } // end of namespace query

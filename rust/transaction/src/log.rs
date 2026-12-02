@@ -105,7 +105,7 @@ pub(crate) fn is_transaction_record(payload: &[u8]) -> bool {
     payload.get(2..4) == Some(&LOG_BASE_HEADER[2..4])
 }
 
-pub(crate) fn service_type(payload: &[u8]) -> Option<u16> {
+fn service_type(payload: &[u8]) -> Option<u16> {
     let tag = payload.get(2..4)?;
     Some(u16::from_be_bytes([tag[0], tag[1]]))
 }
@@ -149,7 +149,7 @@ impl EffectKind {
         match self {
             Self::CreateTablets | Self::CompleteTabletDdl | Self::TabletBinding
             | Self::ForkTabletMetadata | Self::CreateForkTablets | Self::TruncateIndex => !payload.is_empty(),
-            Self::DdlSignal => payload == [0] || decode_schema_version(payload).is_some(),
+            Self::DdlSignal => decode_schema_version(payload).is_some(),
             Self::DropTablets => valid_tablet_ids(payload),
             Self::ObjectLocks => crate::txn::ObjectLockUpdate::decode(payload).is_some_and(|update| update.is_canonical()),
             Self::SnapshotRetention => decode_snapshot_retention(payload).is_some(),
@@ -204,16 +204,6 @@ fn valid_tablet_ids(payload: &[u8]) -> bool {
 pub struct StorageEffect<T> {
     pub kind: EffectKind,
     pub payload: T,
-}
-
-impl StorageEffect<[u8; 8]> {
-    /// Mark the exact catalog version published by this transaction.
-    pub fn schema_change(version: NonZeroU64) -> Self {
-        Self {
-            kind: EffectKind::DdlSignal,
-            payload: version.get().to_be_bytes(),
-        }
-    }
 }
 
 fn decode_schema_version(payload: &[u8]) -> Option<NonZeroU64> {
@@ -446,7 +436,6 @@ pub(crate) fn encode(id: TxId, part: u64, event: Event<'_>) -> Result<Vec<u8>> {
         Event::RedoChunk(_) => REDO_CHUNK,
         Event::Undo { .. } => 1,
         Event::BranchUndo(_) => BRANCH_UNDO,
-        Event::Decision(Decision::Intent) => 2,
         Event::Decision(Decision::Commit) => 3,
         Event::CommitEffects(_) => COMMIT_EFFECTS,
         Event::Decision(Decision::Abort) => 4,
@@ -675,7 +664,6 @@ fn decode_record(data: &[u8], size_limit: usize) -> Result<(TxId, u64, Decoded<'
             }
             Decoded::BranchUndo(ranges)
         }
-        2 => Decoded::Decision(Decision::Intent),
         3 => Decoded::Decision(Decision::Commit),
         4 => Decoded::Decision(Decision::Abort),
         5 => Decoded::ReserveIds(data.u64()?),

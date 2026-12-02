@@ -315,7 +315,6 @@ int ObLSService::create_ls()
 int ObLSService::create_ls_for_restore(
     const wal::BaseInfo &wal_base_info,
     const SCN &restore_checkpoint_scn,
-    const TransactionFormat transaction_format,
     const std::vector<uint8_t> &transaction_checkpoint)
 {
   int ret = OB_SUCCESS;
@@ -325,9 +324,6 @@ int ObLSService::create_ls_for_restore(
     ret = OB_INVALID_ARGUMENT;
     LOG_WARN("invalid physical restore replay base",
         K(ret), K(wal_base_info), K(restore_checkpoint_scn));
-  } else if (transaction_format != TransactionFormat::RUST_V1) {
-    ret = OB_NOT_SUPPORTED;
-    LOG_WARN("unsupported source transaction format", K(ret), K(transaction_format));
   } else {
     namespace native_tx = transaction::transaction_rs;
     const auto position = native_tx::inspect_transaction_checkpoint(
@@ -408,9 +404,6 @@ int ObLSService::replay_create_ls(const ObLSMeta &ls_meta)
     ret = OB_NOT_INIT;
   } else if (OB_UNLIKELY(!ls_meta.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (ls_meta.get_transaction_format() != TransactionFormat::RUST_V1) {
-    ret = OB_NOT_SUPPORTED;
-    LOG_WARN("unsupported persisted transaction format", K(ret), K(ls_meta));
   } else if (OB_FAIL(replay_create_ls_(ls_meta))) {
   }
 
@@ -539,7 +532,7 @@ int ObLSService::get_ls(ObLS *&ls)
 bool ObLSService::get_rust_read_retention_floor(int64_t &version)
 {
   ObLS *ls = nullptr;
-  if (OB_SUCCESS != get_ls(ls) || ls->get_ls_meta().get_transaction_format() != TransactionFormat::RUST_V1) {
+  if (OB_SUCCESS != get_ls(ls)) {
     return false;
   }
   TransactionEngineLease lease;
@@ -564,8 +557,6 @@ int ObLSService::with_transaction_runtime_(const int64_t deadline_us, Visit visi
   } else if (!is_running_ || is_stopped_) {
     ret = OB_NOT_RUNNING;
   } else if (OB_FAIL(get_ls(ls))) {
-  } else if (ls->get_ls_meta().get_transaction_format() != TransactionFormat::RUST_V1) {
-    ret = OB_NOT_SUPPORTED;
   } else {
     ObLSLockGuard lock_ls(ls, ls->lock_, LSLOCKALL, 0, deadline_us);
     if (!lock_ls.locked()) {

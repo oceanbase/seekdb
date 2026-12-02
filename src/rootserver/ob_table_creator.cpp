@@ -66,7 +66,7 @@ int ObTableCreator::execute()
   if (OB_FAIL(tablet_creator_.execute())) {
   } else if (tablet_infos_.count() > 0
              && OB_FAIL(share::ObTabletMappingTableOperator::batch_update(
-                 trans_, tablet_infos_, !data_plane::local_transaction_engine_selected()))) {
+                 trans_, tablet_infos_, false /* replace_existing */))) {
     LOG_ERROR("fail to batch update tablet info", KR(ret));
   }
   return ret;
@@ -100,26 +100,6 @@ int ObTableCreator::add_create_tablets_of_local_aux_tables_arg(
   if (OB_FAIL(ret)) {
   } else if (OB_FAIL(add_create_tablets_of_tables_arg_(
           schemas, data_table_schema, data_format_version, need_create_empty_majors))) {
-  }
-  return ret;
-}
-
-int ObTableCreator::add_create_bind_tablets_of_hidden_table_arg(
-                    const share::schema::ObTableSchema &orig_table_schema,
-                    const share::schema::ObTableSchema &hidden_table_schema,
-                    const uint64_t data_format_version)
-{
-  int ret = OB_SUCCESS;
-  ObSEArray<const ObTableSchema *, 1> schemas;
-  ObSEArray<bool, 1> need_create_empty_majors;
-  if (OB_UNLIKELY(!orig_table_schema.has_tablet()
-      || orig_table_schema.is_index_table()
-      || hidden_table_schema.is_index_table()
-      || !hidden_table_schema.is_user_hidden_table())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(schemas.push_back(&hidden_table_schema)) || OB_FAIL(need_create_empty_majors.push_back(false))) {
-  } else if (OB_FAIL(add_create_tablets_of_tables_arg_(
-          schemas, &orig_table_schema, data_format_version, need_create_empty_majors))) {
   }
   return ret;
 }

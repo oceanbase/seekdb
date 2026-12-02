@@ -83,7 +83,7 @@ OB_DEF_SERIALIZE(ObTxReadSnapshot)
   if (local_read_view_) {
     ret = OB_NOT_SUPPORTED;
   } else {
-    LST_DO_CODE(OB_UNIS_ENCODE, valid_, core_, source_, uncertain_bound_, has_write_state_, committed_);
+    LST_DO_CODE(OB_UNIS_ENCODE, valid_, core_, source_, has_write_state_);
   }
   return ret;
 }
@@ -92,14 +92,14 @@ OB_DEF_DESERIALIZE(ObTxReadSnapshot)
 {
   int ret = OB_SUCCESS;
   local_read_view_.reset();
-  LST_DO_CODE(OB_UNIS_DECODE, valid_, core_, source_, uncertain_bound_, has_write_state_, committed_);
+  LST_DO_CODE(OB_UNIS_DECODE, valid_, core_, source_, has_write_state_);
   return ret;
 }
 
 OB_DEF_SERIALIZE_SIZE(ObTxReadSnapshot)
 {
   int64_t len = 0;
-  LST_DO_CODE(OB_UNIS_ADD_LEN, valid_, core_, source_, uncertain_bound_, has_write_state_, committed_);
+  LST_DO_CODE(OB_UNIS_ADD_LEN, valid_, core_, source_, has_write_state_);
   return len;
 }
 
@@ -141,20 +141,6 @@ int ObTxReadSnapshot::build_snapshot_for_lob(const ObTxSnapshot &core)
   int ret = OB_SUCCESS;
   core_ = core;
   valid_= true;
-  source_ = ObTxReadSnapshot::SRC::LS;
-  return ret;
-}
-
-int ObTxReadSnapshot::build_snapshot_for_lob(
-    const int64_t snapshot_version,
-    const int64_t snapshot_tx_id,
-    const int64_t snapshot_seq)
-{
-  int ret = OB_SUCCESS;
-  core_.version_.convert_for_tx(snapshot_version);
-  core_.tx_id_ = snapshot_tx_id;
-  core_.scn_ = ObTxSEQ::cast_from_int(snapshot_seq);
-  valid_ = true;
   source_ = ObTxReadSnapshot::SRC::LS;
   return ret;
 }
@@ -201,29 +187,23 @@ ObTxSnapshot &ObTxSnapshot::operator=(const ObTxSnapshot &r)
 
 ObTxReadSnapshot::ObTxReadSnapshot()
   : valid_(false),
-    committed_(false),
     core_(),
     source_(SRC::INVL),
-    uncertain_bound_(0),
     has_write_state_(false)
 {}
 
 ObTxReadSnapshot::~ObTxReadSnapshot()
 {
   valid_ = false;
-  committed_ = false;
   source_ = SRC::INVL;
-  uncertain_bound_ = 0;
 }
 
 void ObTxReadSnapshot::reset()
 {
   valid_ = false;
-  committed_ = false;
   core_.reset();
   local_read_view_.reset();
   source_ = SRC::INVL;
-  uncertain_bound_ = 0;
   has_write_state_ = false;
 }
 
@@ -231,18 +211,11 @@ int ObTxReadSnapshot::assign(const ObTxReadSnapshot &from)
 {
   int ret = OB_SUCCESS;
   valid_ = from.valid_;
-  committed_ = from.committed_;
   core_ = from.core_;
   local_read_view_ = from.local_read_view_;
   source_ = from.source_;
-  uncertain_bound_ = from.uncertain_bound_;
   has_write_state_ = from.has_write_state_;
   return ret;
-}
-
-void ObTxReadSnapshot::reset_write_state()
-{
-  has_write_state_ = false;
 }
 
 void ObTxReadSnapshot::init_local_read(
@@ -272,12 +245,6 @@ void ObTxReadSnapshot::init_ls_read(const ObTxSnapshot &core)
   core_ = core;
   source_ = SRC::LS;
   valid_ = true;
-}
-
-const char* ObTxReadSnapshot::get_source_name() const
-{
-  static const char* const SRC_NAME[] = { "INVALID", "GTS", "LOCAL", "WEAK_READ", "USER_SPECIFIED", "NONE" };
-  return SRC_NAME[(int)source_];
 }
 
 } // namespace transaction

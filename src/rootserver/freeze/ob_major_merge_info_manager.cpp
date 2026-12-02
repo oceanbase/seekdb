@@ -109,8 +109,7 @@ int ObMajorMergeInfoManager::set_freeze_info(const ObMajorFreezeReason freeze_re
       int64_t schema_version_in_frozen_ts = 0;
       // 2. generate new frozen_scn
       if (OB_FAIL(generate_frozen_scn(remote_snapshot_gc_scn, new_frozen_scn))) {
-      } else if (data_plane::local_transaction_engine_selected()
-                 && OB_FAIL(data_plane::seal_local_freeze_boundary(
+      } else if (OB_FAIL(data_plane::seal_local_freeze_boundary(
                      new_frozen_scn.get_val_for_tx(), ctx.get_abs_timeout()))) {
       } else if (OB_FAIL(get_schema_version(new_frozen_scn, schema_version_in_frozen_ts))) {
       } else {
@@ -359,18 +358,16 @@ int ObMajorMergeInfoManager::broadcast_freeze_info()
   ObFreezeInfo freeze_info;
   if (OB_FAIL(inner_get_min_freeze_info(freeze_info))) {
   } else if (freeze_info.is_valid()) {
-    if (data_plane::local_transaction_engine_selected()) {
-      ObTimeoutCtx timeout;
-      storage::ObLS *ls = nullptr;
-      auto *service = share::server_service<storage::ObLSService>();
-      if (OB_ISNULL(service)) {
-        ret = OB_NOT_INIT;
-      } else if (OB_FAIL(ObShareUtil::set_default_timeout_ctx(timeout, config::rpc_timeout()))) {
-      } else if (OB_FAIL(service->get_ls(ls))) {
-      } else if (OB_ISNULL(ls)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(ls->prepare_data_for_major_freeze(freeze_info.frozen_scn_, timeout.get_abs_timeout()))) {
-      }
+    ObTimeoutCtx timeout;
+    storage::ObLS *ls = nullptr;
+    auto *service = share::server_service<storage::ObLSService>();
+    if (OB_ISNULL(service)) {
+      ret = OB_NOT_INIT;
+    } else if (OB_FAIL(ObShareUtil::set_default_timeout_ctx(timeout, config::rpc_timeout()))) {
+    } else if (OB_FAIL(service->get_ls(ls))) {
+    } else if (OB_ISNULL(ls)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (OB_FAIL(ls->prepare_data_for_major_freeze(freeze_info.frozen_scn_, timeout.get_abs_timeout()))) {
     }
     if (OB_SUCC(ret) && OB_FAIL(global_merge_mgr_.set_global_freeze_info(freeze_info.frozen_scn_))) {
     }

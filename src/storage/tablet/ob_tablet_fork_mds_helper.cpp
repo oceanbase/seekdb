@@ -143,7 +143,6 @@ int ObTabletForkMdsArg::set_truncate_arg(const ObTruncateTabletArg &arg)
 
 int ObTabletForkMdsHelper::register_mds(
     const ObTabletForkMdsArg &arg,
-    const bool need_flush_redo,
     ObMySQLTransaction &trans)
 {
   int ret = OB_SUCCESS;
@@ -157,14 +156,11 @@ int ObTabletForkMdsHelper::register_mds(
     ObArenaAllocator allocator;
     char *buf = nullptr;
     int64_t pos = 0;
-    ObRegisterMdsFlag flag;
-    flag.need_flush_redo_instantly_ = need_flush_redo;
-    flag.mds_base_scn_.reset();
     if (OB_ISNULL(buf = static_cast<char *>(allocator.alloc(size)))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else if (OB_FAIL(arg.serialize(buf, size, pos))) {
     } else if (OB_FAIL(query::ObInnerSQLConnectionAccess::register_multi_data_source(
-                   isql_conn, ObTxDataSourceType::TABLET_FORK, buf, pos, flag))) {
+                   isql_conn, ObTxDataSourceType::TABLET_FORK, buf, pos))) {
     }
   }
   return ret;

@@ -27,31 +27,22 @@
 
 namespace oceanbase
 {
-namespace memtable
-{
-}
-namespace transaction
-{
-class ObTransID;
-class ObTxStat;
-}
 namespace observer
 {
 class ObGVTxStat: public common::ObVirtualTableScannerIterator
 {
 public:
-  ObGVTxStat();
+  ObGVTxStat() = default;
   ~ObGVTxStat() override = default;
 public:
   int inner_get_next_row(common::ObNewRow *&row) override;
   void reset() override;
 private:
   int prepare_start_to_read_();
-  bool is_valid_timestamp_(const int64_t timestamp) const;
 private:
   enum
   {
-    TX_ID = OB_APP_MIN_COLUMN_ID,
+    TX_ID = common::OB_APP_MIN_COLUMN_ID,
     SESSION_ID,
     IS_DECIDED,
     WRITE_STATE,
@@ -76,11 +67,7 @@ private:
     CALLBACK_LIST_STATS
   };
 
-  static const int64_t CTX_ADDR_BUFFER_SIZE = 20;
-  char ctx_addr_buffer_[CTX_ADDR_BUFFER_SIZE];
-private:
   transaction::ObTxStatIterator tx_stat_iter_;
-  ObCStringHelper cstring_helper_;
 private:
   DISALLOW_COPY_AND_ASSIGN(ObGVTxStat);
 };

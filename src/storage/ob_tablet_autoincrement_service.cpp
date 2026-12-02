@@ -383,7 +383,7 @@ int ObTabletAutoincrementService::copy_sequences_for_fork(
     storage::ObTabletForkMdsArg fork_mds_arg;
     if (OB_FAIL(fork_mds_arg.set_autoinc_seq_arg(arg))) {
     } else if (OB_FAIL(storage::ObTabletForkMdsHelper::register_mds(
-                   fork_mds_arg, false /*need_flush_redo*/, trans))) {
+                   fork_mds_arg, trans))) {
     } else {
       LOG_INFO("registered fork MDS for autoincrement sequences",
           K(arg.autoinc_params_.count()));

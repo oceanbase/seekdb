@@ -37,6 +37,7 @@ enum class ObTxDataSourceType : int64_t
   // 1 was TABLE_LOCK. Reserved.
   // for log stream table(create log stream)
   LS_TABLE = 2,
+  DELETE_TABLET_NEW_MDS = 4,
   // 5 was DDL_BARRIER. Reserved; do not reuse.
   // Marker for DDL transactions consumed by the local Change Stream.
   DDL_TRANS = 6,
@@ -46,40 +47,6 @@ enum class ObTxDataSourceType : int64_t
 #undef _GENERATE_MDS_FRAME_CODE_FOR_TRANSACTION_
 #undef NEED_GENERATE_MDS_FRAME_CODE_FOR_TRANSACTION
   MAX_TYPE = 100
-};
-
-inline bool uses_builtin_mds_notifier(const ObTxDataSourceType type)
-{
-  return ObTxDataSourceType::LS_TABLE == type
-      || ObTxDataSourceType::DDL_TRANS == type;
-}
-
-enum class NotifyType : int64_t
-{
-  UNKNOWN = -1,
-  REGISTER_SUCC = 0,
-  ON_REDO = 1,
-  TX_END = 2,
-  ON_PREPARE = 3,
-  ON_COMMIT = 4,
-  ON_ABORT = 5
-};
-
-struct ObRegisterMdsFlag
-{
-  bool need_flush_redo_instantly_;
-  share::SCN mds_base_scn_;
-
-  ObRegisterMdsFlag() { reset(); }
-  void reset()
-  {
-    need_flush_redo_instantly_ = false;
-    mds_base_scn_.reset();
-  }
-
-  TO_STRING_KV(K(need_flush_redo_instantly_), K(mds_base_scn_));
-
-  OB_UNIS_VERSION(1);
 };
 
 } // transaction

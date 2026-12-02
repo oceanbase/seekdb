@@ -637,7 +637,7 @@ int ObConstraintTask::wait_trans_end()
       FLOG_INFO("found a persisted snapshot in inner table", K(task_id_), K(persisted_snapshot), K(new_fetched_snapshot));
     // The write-schema floor has drained writers using the old schema.
     // Validation can use a fresh read view because subsequent writes enforce the check.
-    } else if (!(task_type_ == DDL_CHECK_CONSTRAINT && oceanbase::data_plane::local_transaction_engine_selected())
+    } else if (!(task_type_ == DDL_CHECK_CONSTRAINT)
                && OB_FAIL(hold_snapshot(trans, new_fetched_snapshot))) {
       if (OB_SNAPSHOT_DISCARDED == ret) {
         wait_trans_ctx_.reset();
@@ -838,8 +838,7 @@ int ObConstraintTask::release_ddl_locks()
 int ObConstraintTask::cleanup_impl()
 {
   int ret = OB_SUCCESS;
-  const bool local_check = task_type_ == DDL_CHECK_CONSTRAINT
-      && oceanbase::data_plane::local_transaction_engine_selected();
+  const bool local_check = task_type_ == DDL_CHECK_CONSTRAINT;
   if (OB_UNLIKELY(!is_inited_)) {
     ret = OB_NOT_INIT;
   } else if (!local_check && snapshot_version_ > 0 && OB_FAIL(release_snapshot(snapshot_version_))) {

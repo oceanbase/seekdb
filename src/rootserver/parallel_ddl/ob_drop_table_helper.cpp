@@ -112,7 +112,7 @@ int ObDropTableHelper::lock_tables_()
   if (OB_FAIL(check_inner_stat_())) {
   } else if (OB_ISNULL(conn = get_trans_().get_connection())) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (data_plane::local_transaction_engine_selected()) {
+  } else {
     // Permanent drops reserve their Tablets when they stage retirement.
     const auto reserve_writes = [&](const ObTableSchema &schema) {
       int ret = OB_SUCCESS;
@@ -142,29 +142,6 @@ int ObDropTableHelper::lock_tables_()
         }
       }
     }
-  } else {
-    ObArray<uint64_t> sorted_table_ids;
-    for (int64_t i = 0; OB_SUCC(ret) && i < table_schemas_.count(); i++) {
-      const ObTableSchema *table_schema = table_schemas_.at(i);
-      if (OB_ISNULL(table_schema)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (!table_schema->has_tablet()) {
-        // skip
-      } else if (OB_FAIL(sorted_table_ids.push_back(table_schema->get_table_id()))) {
-      }
-    } 
-
-    // sort by table id, avoid dead lock
-    lib::ob_sort(sorted_table_ids.begin(), sorted_table_ids.end());
-    for (int64_t i = 0; OB_SUCC(ret) && i < sorted_table_ids.count(); i++) {
-      const uint64_t table_id = sorted_table_ids.at(i);
-      LOG_INFO("lock table", KR(ret), K(table_id));
-      if (OB_FAIL(ObInnerConnectionLockUtil::lock_table(table_id,
-                                                        EXCLUSIVE,
-                                                        timeout,
-                                                        conn))) {
-      }
-    } 
   }
   return ret;
 }

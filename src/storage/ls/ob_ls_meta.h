@@ -32,17 +32,10 @@ namespace oceanbase
 {
 namespace storage
 {
-enum class TransactionFormat : int64_t
-{
-  LEGACY = 0,
-  RUST_V1 = 1,
-};
-
 class ObLSMeta
 {
 
-  OB_UNIS_VERSION_V(3);
-  static constexpr int64_t RUST_TRANSACTION_VERSION = 4;
+  OB_UNIS_VERSION_V(5);
 public:
   ObLSMeta();
   ObLSMeta(const ObLSMeta &ls_meta);
@@ -54,8 +47,6 @@ public:
   int set_remove_state();
   const ObLSPersistentState &get_persistent_state() const;
   ObLSMeta &operator=(const ObLSMeta &other);
-  TransactionFormat get_transaction_format() const
-  { return static_cast<TransactionFormat>(transaction_format_); }
   share::SCN get_clog_checkpoint_scn() const;
   wal::LSN get_clog_base_lsn() const;
   int set_clog_checkpoint(const wal::LSN &clog_checkpoint_lsn,
@@ -76,8 +67,7 @@ public:
   int init(
       const ObRestoreStatus &restore_status,
       const share::SCN &create_scn,
-      const wal::LSN &clog_base_lsn,
-      TransactionFormat transaction_format);
+      const wal::LSN &clog_base_lsn);
 
   // IF I have locked with W:
   //    lock with R/W will be succeed do nothing.
@@ -118,7 +108,7 @@ public:
   TO_STRING_KV(K_(ls_persistent_state),
                K_(clog_checkpoint_scn), K_(clog_base_lsn),
                K_(restore_status), K_(tablet_change_checkpoint_scn),
-               K_(all_id_meta), K_(transaction_format));
+               K_(all_id_meta));
 private:
   int check_can_update_();
 public:
@@ -142,7 +132,6 @@ private:
   //TODO(yaoying.yyy):modify this
   share::SCN tablet_change_checkpoint_scn_;
   transaction::ObAllIDMeta all_id_meta_;
-  int64_t transaction_format_;
 };
 
 }  // namespace storage

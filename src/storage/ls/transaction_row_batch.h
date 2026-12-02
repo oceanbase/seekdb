@@ -86,7 +86,6 @@ public:
       const transaction::transaction_rs::TransactionHandle &tx,
       const transaction::transaction_rs::StatementHandle &statement,
       transaction::transaction_rs::WriteTarget target) const;
-  void reuse();
 
   // Bound rows can include the storage MIN/MAX sentinels.
   static int encode_key(const blocksstable::ObStorageDatum *datums, int64_t count,

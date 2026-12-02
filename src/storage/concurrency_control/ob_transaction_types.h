@@ -34,7 +34,6 @@
 #include "share/statement/ob_stmt_type.h"
 #include "data_plane/transaction/ob_transaction_isolation.h"
 #include "data_plane/transaction/ob_transaction_version.h"
-#include "storage/concurrency_control/ob_transaction_stat_state.h"
 #include "data_plane/transaction/ob_tx_seq.h"
 
 namespace oceanbase

@@ -157,32 +157,6 @@ int ObCommonCheckpointSet::register_common_checkpoint(const ObCommonCheckpointTy
   return ret;
 }
 
-int ObCommonCheckpointSet::unregister_common_checkpoint(const ObCommonCheckpointType &type,
-                                                const ObCommonCheckpoint* common_checkpoint)
-{
-  int ret = OB_SUCCESS;
-
-  if (!is_valid_log_base_type(type) || OB_ISNULL(common_checkpoint)) {
-    ret = OB_INVALID_ARGUMENT;
-    STORAGE_LOG(WARN, "invalid arguments", K(ret), K(type), K(common_checkpoint));
-  } else {
-    WLockGuard guard(rwlock_);
-    if (OB_ISNULL(common_checkpoints_[type])) {
-      // ignore ret
-      STORAGE_LOG(WARN, "common_checkpoint is null, no need unregister", K(type),
-                  K(common_checkpoint));
-    } else if (common_checkpoints_[type] != common_checkpoint) {
-      ret = OB_ERR_UNEXPECTED;
-      STORAGE_LOG(WARN, "common checkpoint not equal, not unregister", K(type),
-                  K(common_checkpoints_[type]), K(common_checkpoint));
-    } else {
-      common_checkpoints_[type] = nullptr;
-    }
-  }
-
-  return ret;
-}
-
 int ObCommonCheckpointSet::traversal_flush()
 {
   int ret = OB_SUCCESS;
@@ -294,9 +268,8 @@ void ObCheckpointExecutor::offline()
 
 void ObCheckpointExecutor::get_min_rec_scn(int &log_type, SCN &min_rec_scn) const
 {
-  const bool rust_transactions = ls_ != nullptr
-      && ls_->get_ls_meta().get_transaction_format() == TransactionFormat::RUST_V1;
-  if (rust_transactions) {
+  const bool has_ls = ls_ != nullptr;
+  if (has_ls) {
     const SCN transaction_scn = ls_->rust_transaction_checkpoint_scn();
     if (transaction_scn < min_rec_scn) {
       min_rec_scn = transaction_scn;
@@ -306,10 +279,10 @@ void ObCheckpointExecutor::get_min_rec_scn(int &log_type, SCN &min_rec_scn) cons
   for (int i = 1; i < ObLogBaseType::MAX_LOG_BASE_TYPE; i++) {
     if (OB_NOT_NULL(handlers_[i])) {
       SCN rec_scn = handlers_[i]->get_rec_scn();
-      if (rust_transactions && !rec_scn.is_valid()) {
+      if (has_ls && !rec_scn.is_valid()) {
         rec_scn.set_min();
       }
-      if ((rust_transactions || rec_scn > SCN::min_scn()) && rec_scn < min_rec_scn) {
+      if ((has_ls || rec_scn > SCN::min_scn()) && rec_scn < min_rec_scn) {
         min_rec_scn = rec_scn;
         log_type = i;
       }

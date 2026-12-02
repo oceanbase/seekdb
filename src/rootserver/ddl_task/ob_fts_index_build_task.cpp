@@ -45,8 +45,7 @@ namespace rootserver
 
 static bool uses_local_document_snapshot(const obcall::ObCreateIndexArg &arg, const int64_t parent_task_id)
 {
-  return data_plane::local_transaction_engine_selected()
-      && (arg.index_type_ == INDEX_TYPE_FTS_INDEX_LOCAL || is_multivalue_index_aux(arg.index_type_))
+  return (arg.index_type_ == INDEX_TYPE_FTS_INDEX_LOCAL || is_multivalue_index_aux(arg.index_type_))
       && (!arg.is_offline_rebuild_ || (!arg.is_rebuild_index_ && parent_task_id > 0));
 }
 

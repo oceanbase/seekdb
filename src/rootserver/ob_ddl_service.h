@@ -43,6 +43,10 @@
 
 namespace oceanbase
 {
+namespace transaction
+{
+enum class ObTxDataSourceType : int64_t;
+}
 namespace common
 {
 using ObAddrIArray = ObIArray<ObAddr>;
@@ -1631,8 +1635,6 @@ int check_will_be_having_domain_index_operation(
   int lock_tables_of_database_for_drop(const share::schema::ObDatabaseSchema &database_schema,
                                        ObMySQLTransaction &trans,
                                        const bool use_tablet_retirement);
-  int lock_tables_in_recyclebin(const share::schema::ObDatabaseSchema &database_schema,
-                                ObMySQLTransaction &trans);
   int get_dropping_domain_index_invisiable_aux_table_schema(const uint64_t data_table_id,
       const uint64_t index_table_id,
       const bool is_fts_index,
@@ -2115,7 +2117,6 @@ public:
   int register_tx_data(const transaction::ObTxDataSourceType &type,
                        const char *buf,
                        const int64_t buf_len);
-  int register_ddl_trans_signal();
   bool is_enable_parallel() {return enable_ddl_parallel_;}
 private:
   int lock_ddl_epoch_(common::ObMySQLTransaction &trans);

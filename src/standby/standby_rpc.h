@@ -134,8 +134,7 @@ public:
   bool is_valid() const
   {
     return ls_meta_.is_valid() && physical_checkpoint_scn_.is_valid()
-        && (ls_meta_.get_transaction_format() == storage::TransactionFormat::RUST_V1)
-            == (transaction_checkpoint_bytes_ != 0);
+        && transaction_checkpoint_bytes_ != 0;
   }
 
   TO_STRING_KV(K_(ls_meta), K_(physical_checkpoint_scn), K_(transaction_checkpoint_bytes));

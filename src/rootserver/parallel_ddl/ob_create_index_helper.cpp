@@ -482,7 +482,7 @@ int ObCreateIndexHelper::create_tablets_()
   } else if(OB_FAIL(ObMajorFreezeHelper::get_frozen_scn(frozen_scn))) {
   } else if (OB_FAIL(schema_service_->get_runtime_schema_guard(schema_guard))) {
   } else if (create_index_on_empty_table_opt_
-             && (!data_plane::local_transaction_engine_selected() || !index_schemas_.at(0).is_index_local_storage())
+             && (!index_schemas_.at(0).is_index_local_storage())
              && OB_FAIL(ObCreateIndexOnEmptyTableHelper::get_major_frozen_scn(frozen_scn))) {
     // we will create empty major when create index on empty table, so we need to get timestamp as major version to make sure data in the index table is consistent with the data table.
   } else {

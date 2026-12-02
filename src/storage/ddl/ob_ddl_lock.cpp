@@ -625,10 +625,9 @@ int ObDDLLock::lock_for_offline_ddl(
   int ret = OB_SUCCESS;
   
   const uint64_t table_id = table_schema.get_table_id();
-  const int64_t timeout_us = DEFAULT_TIMEOUT;
   if (!need_lock(table_schema)) {
     LOG_INFO("skip ddl lock for non-user table", K(table_id));
-  } else if (data_plane::local_transaction_engine_selected()) {
+  } else {
     ObSEArray<ObTabletID, 1> tablets;
     int64_t owner = 0;
     if (OB_FAIL(lock_owner.get_ddl_owner_id(owner))) {
@@ -639,7 +638,6 @@ int ObDDLLock::lock_for_offline_ddl(
         ret = OB_EAGAIN;
       }
     }
-  } else if (OB_FAIL(do_table_lock(table_id, EXCLUSIVE, lock_owner, timeout_us, true/*is_lock*/, trans))) {
   }
   UNUSED(hidden_table_schema_to_check_bind);
   return ret;
@@ -651,21 +649,15 @@ int ObDDLLock::unlock_for_offline_ddl(const uint64_t table_id,
     ObMySQLTransaction &trans)
 {
   int ret = OB_SUCCESS;
-  const int64_t timeout_us = DEFAULT_TIMEOUT;
-  if (data_plane::local_transaction_engine_selected()) {
-    ObSEArray<ObTabletID, 1> tablets;
-    int64_t owner = 0;
-    if (OB_FAIL(lock_owner.get_ddl_owner_id(owner))) {
-    } else if (hidden_tablet_ids_alone != nullptr && !hidden_tablet_ids_alone->empty()) {
-      ret = OB_NOT_SUPPORTED;
-    } else {
-      ret = query::ObInnerSQLConnectionAccess::stage_write_reservation(trans.get_connection(), owner, tablets);
-    }
-  } else if (OB_FAIL(do_table_lock(table_id, EXCLUSIVE, lock_owner, timeout_us, false/*is_lock*/, trans))) {
-  } else if (nullptr != hidden_tablet_ids_alone) {
-    if (OB_FAIL(do_table_lock(OB_INVALID_ID/*table_id*/, *hidden_tablet_ids_alone, EXCLUSIVE, lock_owner, timeout_us, false/*is_lock*/, trans))) {
-    }
+  ObSEArray<ObTabletID, 1> tablets;
+  int64_t owner = 0;
+  if (OB_FAIL(lock_owner.get_ddl_owner_id(owner))) {
+  } else if (hidden_tablet_ids_alone != nullptr && !hidden_tablet_ids_alone->empty()) {
+    ret = OB_NOT_SUPPORTED;
+  } else {
+    ret = query::ObInnerSQLConnectionAccess::stage_write_reservation(trans.get_connection(), owner, tablets);
   }
+
   return ret;
 }
 

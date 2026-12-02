@@ -383,15 +383,13 @@ int ObDDLRedefinitionTask::obtain_snapshot(const ObDDLTaskStatus next_task_statu
     // already obtained, to switch to the next status.
     if (OB_FAIL(switch_status(next_task_status, true, ret))) {
     }
-  } else if (data_plane::local_transaction_engine_selected()) {
+  } else {
     if (OB_FAIL(obtain_redefinition_snapshot(task_id_, snapshot_version_))) {
       const int status_ret = switch_status(ObDDLTaskStatus::OBTAIN_SNAPSHOT, true, ret);
       ret = OB_SUCCESS == status_ret ? ret : status_ret;
     } else {
       ret = switch_status(next_task_status, true, OB_SUCCESS);
     }
-  } else if (OB_FAIL(ObDDLTaskUtil::obtain_snapshot(next_task_status, object_id_, target_object_id_,
-                                                snapshot_version_, this))) {
   }
   return ret;
 }
@@ -1086,8 +1084,7 @@ int ObDDLRedefinitionTask::cleanup_impl()
   if (OB_UNLIKELY(!is_inited_)) {
     ret = OB_NOT_INIT;
   } else if (OB_FAIL(report_error_code(unused_str))) {
-  } else if (OB_FAIL(data_plane::local_transaction_engine_selected()
-                     ? remove_redefinition_task(task_id_) : remove_task_record())) {
+  } else if (OB_FAIL(remove_redefinition_task(task_id_))) {
   } else {
     need_retry_ = false;      // clean succ, stop the task
   }
@@ -1111,9 +1108,6 @@ int ObDDLRedefinitionTask::finish()
     ret = OB_NOT_INIT;
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(DDL_SIM(task_id_, REDEF_TASK_FINISH_FAILED))) {
-  } else if (!data_plane::local_transaction_engine_selected()
-             && snapshot_version_ > 0 && OB_FAIL(ObDDLTaskUtil::release_snapshot(
-                 this, object_id_, target_object_id_, snapshot_version_))) {
   } else if (OB_FAIL(GCTX.schema_service_->get_runtime_schema_guard(schema_guard))) {
   } else if (OB_FAIL(schema_guard.get_table_schema( object_id_, data_table_schema))) {
   } else if (nullptr != data_table_schema) {

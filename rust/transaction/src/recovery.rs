@@ -57,38 +57,20 @@ pub struct Recovery {
 
 impl Recovery {
     pub fn open(wal: Stream, checkpoint: Option<&[u8]>) -> Result<Self> {
-        Self::open_inner(wal, checkpoint, false, Some(&[]))
+        Self::open_inner(wal, checkpoint, false)
     }
 
     /// The physical bootstrap can transfer the image ahead of WAL import.
     /// Reads and sealing wait for the exact WAL base and any physical coverage
     /// dependencies to be verified.
     pub fn open_for_import(wal: Stream, checkpoint: Option<&[u8]>) -> Result<Self> {
-        Self::open_inner(wal, checkpoint, true, None)
-    }
-
-    /// Open a checkpoint after verifying the local storage views on which it
-    /// depends. Successfully reading the WAL alone cannot restore evicted rows.
-    pub fn open_with_physical(
-        wal: Stream,
-        checkpoint: &[u8],
-        installed: &[crate::TabletPublication],
-    ) -> Result<Self> {
-        Self::open_inner(wal, Some(checkpoint), false, Some(installed))
-    }
-
-    /// Parse a local checkpoint before its storage owner looks up the installed
-    /// tablet roots. This still requires the exact local WAL base at open.
-    #[cfg(feature = "cxx-bridge")]
-    pub(crate) fn open_for_physical_validation(wal: Stream, checkpoint: Option<&[u8]>) -> Result<Self> {
-        Self::open_inner(wal, checkpoint, false, None)
+        Self::open_inner(wal, checkpoint, true)
     }
 
     fn open_inner(
         wal: Stream,
         checkpoint: Option<&[u8]>,
         allow_import: bool,
-        installed: Option<&[crate::TabletPublication]>,
     ) -> Result<Self> {
         let progress = wal.progress().map_err(Error::Wal)?;
         if !progress.integrity {
@@ -126,10 +108,7 @@ impl Recovery {
         } else {
             return Err(Error::InvalidLog);
         };
-        let awaiting_physical_coverage = installed.is_none() && !state.physical_dependencies.is_empty();
-        if let Some(installed) = installed {
-            Self::verify_physical_coverage(&state, installed)?;
-        }
+        let awaiting_physical_coverage = !state.physical_dependencies.is_empty();
         Ok(Self {
             wal,
             reader: Reader::new(state),
@@ -146,20 +125,15 @@ impl Recovery {
         })
     }
 
-    /// Coverage required for a staged checkpoint to admit reads or promotion.
-    pub fn required_physical_coverage(&self) -> Vec<crate::TabletPublication> {
-        self.reader.state.read().unwrap().physical_dependencies.values().copied().collect()
+    /// Tablets whose installed coverage must be validated before admitting reads or promotion.
+    pub fn required_physical_tablets(&self) -> Vec<TabletId> {
+        self.reader.state.read().unwrap().physical_dependencies.keys().copied().collect()
     }
 
     /// Verify coverage against the destination's durably installed tablet roots.
     /// Restore may retry with a fresh view after more physical data arrives.
     pub fn validate_physical_coverage(&mut self, installed: &[crate::TabletPublication]) -> Result<()> {
-        Self::verify_physical_coverage(&self.reader.state.read().unwrap(), installed)?;
-        self.awaiting_physical_coverage = false;
-        Ok(())
-    }
-
-    fn verify_physical_coverage(state: &State, installed: &[crate::TabletPublication]) -> Result<()> {
+        let state = self.reader.state.read().unwrap();
         if state.physical_dependencies.is_empty() {
             return Ok(());
         }
@@ -171,6 +145,7 @@ impl Recovery {
         {
             return Err(Error::PhysicalMergeRequired);
         }
+        self.awaiting_physical_coverage = false;
         Ok(())
     }
 
@@ -510,28 +485,6 @@ impl Recovery {
         self.check_promotion()?;
         Engine::start(self.wal, self.reader)
     }
-
-    pub(crate) fn recover_exclusive(
-        wal: Stream,
-        checkpoint: Option<&[u8]>,
-        installed: &[crate::TabletPublication],
-    ) -> Result<Engine> {
-        let mut recovery = Self::open_inner(wal, checkpoint, false, Some(installed))?;
-        let progress = recovery.wal.progress().map_err(Error::Wal)?;
-        let mut cursor = recovery.wal.cursor(recovery.replay_from, false);
-        loop {
-            match cursor.next(progress.end_scn).map_err(Error::Wal)? {
-                Next::Entry if cursor.end_lsn() <= progress.end_lsn => {
-                    recovery.apply_record(cursor.lsn(), cursor.scn(), cursor.payload())?;
-                }
-                Next::End => {
-                    recovery.seal(progress.end_lsn)?;
-                    return recovery.promote();
-                }
-                _ => return Err(Error::InvalidLog),
-            }
-        }
-    }
 }
 
 fn apply(state: &mut State, scn: u64, id: TxId, part: u64, event: Decoded<'_>) -> Result<()> {
@@ -550,7 +503,6 @@ fn apply(state: &mut State, scn: u64, id: TxId, part: u64, event: Decoded<'_>) -
             return Err(Error::InvalidLog);
         }
         state.reserved_until = through;
-        state.last_id = through;
         return Ok(());
     }
     if id.0 > state.reserved_until {
@@ -586,7 +538,7 @@ fn apply(state: &mut State, scn: u64, id: TxId, part: u64, event: Decoded<'_>) -
                 entry.undo(range.after, range.through);
             }
         }
-        Decoded::Decision(decision) if decision.can_follow(entry.outcome)
+        Decoded::Decision(decision) if entry.outcome == Outcome::Active
             && (decision != Decision::Commit || scn > state.latest_version) =>
         {
             state.apply_decision::<&[u8]>(id, part, decision, scn, &[]);

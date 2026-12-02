@@ -72,7 +72,8 @@ public:
   void reset_refresh_scn(const int64_t applied_scn) { ATOMIC_STORE(&refresh_scn_, applied_scn); }
 
   /// Return Change Stream's minimum log dependency from the Fetcher cache.
-  int get_min_dep_lsn(wal::LSN &min_dep_lsn, bool rust_transactions = false) const;
+  int get_min_dep_lsn(wal::LSN &min_dep_lsn) const;
+  int get_wal_recycle_limit(wal::LSN &min_dep_lsn) const;
 
   /// Fetcher: consumes CLOG by transaction, pushes committed tx to Dispatcher.
   ObCSFetcher &get_fetcher() { return fetcher_; }

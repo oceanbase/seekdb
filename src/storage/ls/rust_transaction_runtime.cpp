@@ -168,7 +168,7 @@ native_tx::Code TransactionEngineLease::commit(const native_tx::TransactionHandl
 
 static int validate_transaction_checkpoint_roots(ObLS &ls, native_tx::RecoveryHandle &recovery)
 {
-  const auto required = recovery.required_physical_coverage();
+  const auto required = recovery.required_physical_tablets();
   if (required.empty()) {
     return OB_SUCCESS;
   }
@@ -176,11 +176,11 @@ static int validate_transaction_checkpoint_roots(ObLS &ls, native_tx::RecoveryHa
   int ret = OB_SUCCESS;
   std::vector<native_tx::TabletCoverage> installed;
   installed.reserve(required.size());
-  for (const auto &dependency : required) {
+  for (const uint64_t id : required) {
     if (OB_FAIL(ret)) {
       break;
     }
-    const ObTabletID tablet_id(dependency.tablet);
+    const ObTabletID tablet_id(id);
     ObTabletHandle pinned;
     ObTabletMemberWrapper<ObTabletTableStore> store;
     if (OB_FAIL(ls.get_tablet(tablet_id, pinned, ObTabletCommon::DEFAULT_GET_TABLET_NO_WAIT,

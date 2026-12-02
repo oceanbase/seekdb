@@ -21,10 +21,10 @@ use std::{
 };
 
 use crate::{
-    BatchCheckpoint, ChangeBatch, ChangeCheckpoint, ChangeCheckpointKey, ChangeCommit, ChangeEvent, ChangePoll,
-    ChangeReader, ChangeStream, CommitProgress, Dml, RowData, EffectKind, Engine, Error, FrozenTablet, FrozenTabletData, FrozenTabletRow, Isolation, LockRelease, Mutation, NetChanges, Outcome,
+    BatchCheckpoint, ChangeCheckpoint, ChangeCheckpointKey, ChangeCommit, ChangePoll, ChangeStream,
+    CommitProgress, CommittedChanges, Dml, RowData, EffectKind, Engine, Error, FrozenTablet, FrozenTabletData, FrozenTabletRow, Isolation, LockRelease, Mutation, NetChanges, Outcome,
     PhysicalRowVersion, ReadTransaction, Recovery, Result, RowSource, ScanRange, SchemaLockMode, SchemaResource, Snapshot,
-    LockObject, ObjectLockAction, ObjectLockKind, ObjectLockMode, ObjectLockOwner,
+    change_stream::ChangeBatch, LockObject, ObjectLockAction, ObjectLockKind, ObjectLockMode, ObjectLockOwner,
     Savepoint, Statement, StorageEffect, TabletId, TabletWriteBarrier, Transaction, TxId, VisibleVersion, WriteReservationId,
 };
 
@@ -73,7 +73,6 @@ mod ffi {
     enum ResultState {
         Unknown,
         Active,
-        IntentDurable,
         Committed,
         Aborted,
     }
@@ -198,19 +197,15 @@ mod ffi {
         CaughtUp,
         Yielded,
         Commit,
-        External,
     }
 
     struct RowPoll {
         code: Code,
         kind: RowPollKind,
-        tx_id: u64,
         lsn: u64,
         end_lsn: u64,
-        completed_end_lsn: u64,
         scn: u64,
         catalog_version: u64,
-        service: u16,
         tablets: Vec<u64>,
     }
 
@@ -223,7 +218,6 @@ mod ffi {
     }
 
     struct ChangeRow {
-        sequence: u64,
         kind: ChangeRowKind,
         key: ByteRange,
         payload: ByteRange,
@@ -235,7 +229,6 @@ mod ffi {
         tx_id: u64,
         commit_version: u64,
         first_lsn: u64,
-        schema_version: u64,
     }
 
     struct OwnedChangeBatch {
@@ -364,7 +357,6 @@ mod ffi {
         client_id: u32,
         explicit_start: bool,
         read_only: bool,
-        state: ResultState,
         sequence: u64,
         has_writes: bool,
         has_read_version: bool,
@@ -419,27 +411,22 @@ mod ffi {
         type RowChangeCursorHandle;
         type ChangeRowReaderHandle;
         type ChangeBatchCheckpointHandle;
-        fn open_row_change_cursor(
-            stream: &WalStream, position: ChangePosition, services: &[u16],
-        ) -> Box<RowChangeCursorHandle>;
         fn open_seeded_row_change_cursor(
-            self: &EngineHandle, tablet: u64, key: &[u8], services: &[u16],
+            self: &EngineHandle, tablet: u64, key: &[u8],
         ) -> Box<RowChangeCursorHandle>;
         fn forget_row_change_cursor(self: &EngineHandle, tablet: u64, key: &[u8]) -> Code;
         fn status(self: &RowChangeCursorHandle) -> Code;
         fn initial_position(self: &RowChangeCursorHandle) -> LoadedChangePosition;
         fn poll(self: &mut RowChangeCursorHandle, replayed_through: u64) -> RowPoll;
         fn pending_row_transactions(self: &RowChangeCursorHandle, sorted_tablets: &[u64]) -> usize;
-        fn external_payload(self: &RowChangeCursorHandle) -> &[u8];
-        fn acknowledge_external(self: &mut RowChangeCursorHandle, lsn: u64) -> Code;
         fn skip(self: &mut RowChangeCursorHandle, lsn: u64) -> Code;
         fn checkpoint_scan(
             self: &mut RowChangeCursorHandle, engine: &EngineHandle, tablet: u64, key: &[u8],
             expected: ChangePosition,
         ) -> LoadedChangePosition;
-        fn dispatch(self: &mut RowChangeCursorHandle, lsn: u64) -> Box<ChangeRowReaderHandle>;
+        fn dispatch(self: &RowChangeCursorHandle, lsn: u64) -> Box<ChangeRowReaderHandle>;
         fn prepare_batch(
-            self: &RowChangeCursorHandle, count: usize, last: &RowPoll,
+            self: &RowChangeCursorHandle, lsn: u64,
         ) -> Box<ChangeBatchCheckpointHandle>;
         fn acknowledge_batch(
             self: &mut RowChangeCursorHandle, checkpoint: &ChangeBatchCheckpointHandle,
@@ -451,7 +438,6 @@ mod ffi {
         ) -> bool;
         /// An empty successful batch marks exhaustion.
         fn next_batch(self: &mut ChangeRowReaderHandle) -> OwnedChangeBatch;
-        fn rewind(self: &mut ChangeRowReaderHandle);
         /// Prepare a fresh net view of this commit for a transactional sink.
         fn prepare_net_changes(self: &mut ChangeRowReaderHandle) -> Code;
         fn status(self: &ChangeBatchCheckpointHandle) -> Code;
@@ -465,7 +451,7 @@ mod ffi {
             expected: &LoadedChangePosition,
         ) -> Code;
         fn status(self: &RecoveryHandle) -> Code;
-        fn required_physical_coverage(self: &RecoveryHandle) -> Vec<TabletCoverage>;
+        fn required_physical_tablets(self: &RecoveryHandle) -> Vec<u64>;
         fn validate_physical_coverage(self: &mut RecoveryHandle, installed: &[TabletCoverage]) -> Code;
         fn lookup_outcome(self: &RecoveryHandle, id: u64) -> TransactionResult;
         fn enable_history_retention(self: &mut RecoveryHandle);
@@ -726,7 +712,6 @@ mod ffi {
 
         fn status(self: &TransactionHandle) -> Code;
         fn id(self: &TransactionHandle) -> u64;
-        fn is_read_only(self: &TransactionHandle) -> bool;
         fn status(self: &SnapshotHandle) -> Code;
         fn version(self: &SnapshotHandle) -> u64;
         fn committed_at(self: &SnapshotHandle, version: u64) -> Box<SnapshotHandle>;
@@ -878,7 +863,6 @@ fn open_catalog_cursor(
     Box::new(CatalogCursorHandle(ChangeStream::open_catalog(
         stream.clone(),
         start_lsn,
-        [],
     )))
 }
 
@@ -902,14 +886,11 @@ impl CatalogCursorHandle {
         use ffi::CatalogPollKind as Kind;
         let stream = self.0.as_mut().map_err(|error| *error)?;
         // The fetcher calls poll again only after handling the last delivery.
-        if let Some(event) = stream.current_event() {
-            stream.acknowledge(event)?;
+        if let Some(commit) = stream.current_commit() {
+            stream.acknowledge_catalog(commit)?;
         }
         let (kind, lsn, schema_version) = match stream.poll(replayed_through, NonZeroUsize::new(256).unwrap())? {
-            ChangePoll::Ready(ChangeEvent::Commit(commit)) => (
-                Kind::Schema, commit.lsn, stream.schema_version()?.ok_or(Error::InvalidLog)?.get(),
-            ),
-            ChangePoll::Ready(ChangeEvent::External(_)) => return Err(Error::InvalidLog),
+            ChangePoll::Ready(commit) => (Kind::Schema, commit.lsn, stream.schema_version()?.get()),
             poll => {
                 let checkpoint = stream.checkpoint()?;
                 stream.confirm_checkpoint(checkpoint)?;
@@ -922,20 +903,12 @@ impl CatalogCursorHandle {
     }
 }
 
-fn external_change_payload(result: &Result<ChangeStream>) -> &[u8] {
-    let Ok(stream) = result else { return &[]; };
-    match stream.current_event() {
-        Some(ChangeEvent::External(record)) => stream.external_payload(record).unwrap_or_default(),
-        _ => &[],
-    }
-}
-
 struct RowChangeCursorHandle {
     stream: Result<ChangeStream>,
     initial: Option<ChangeCheckpoint>,
 }
 struct ChangeRowReaderHandle {
-    reader: Result<ChangeReader>,
+    reader: Result<CommittedChanges>,
     net_rows: Option<Peekable<NetChanges>>,
 }
 struct ChangeBatchCheckpointHandle(Result<BatchCheckpoint>);
@@ -960,15 +933,6 @@ impl From<ChangeCheckpoint> for ffi::ChangePosition {
     }
 }
 
-fn open_row_change_cursor(
-    stream: &wal::Stream, position: ffi::ChangePosition, services: &[u16],
-) -> Box<RowChangeCursorHandle> {
-    Box::new(RowChangeCursorHandle {
-        stream: ChangeStream::open_with_services(stream.clone(), position.into(), services.iter().copied()),
-        initial: None,
-    })
-}
-
 impl RowChangeCursorHandle {
     fn status(&self) -> Code {
         status(&self.stream)
@@ -983,35 +947,25 @@ impl RowChangeCursorHandle {
         let mut entry = ffi::RowPoll {
             code: Code::Ok,
             kind: Kind::CaughtUp,
-            tx_id: 0,
             lsn: 0,
             end_lsn: 0,
-            completed_end_lsn: 0,
             scn: 0,
             catalog_version: 0,
-            service: 0,
             tablets: Vec::new(),
         };
         let result = (|| {
             let stream = self.stream.as_mut().map_err(|error| *error)?;
             entry.kind = match stream.poll(replayed_through, NonZeroUsize::new(256).unwrap())? {
-                ChangePoll::Ready(ChangeEvent::Commit(commit)) => {
-                    entry.tx_id = commit.transaction.0;
+                ChangePoll::Ready(commit) => {
                     entry.tablets = stream.touched_tablets()?.map(|tablet| tablet.0).collect();
                     entry.lsn = commit.lsn;
                     Kind::Commit
-                }
-                ChangePoll::Ready(ChangeEvent::External(record)) => {
-                    entry.lsn = record.lsn;
-                    entry.service = record.service;
-                    Kind::External
                 }
                 ChangePoll::CaughtUp => Kind::CaughtUp,
                 ChangePoll::Yielded => Kind::Yielded,
             };
             entry.catalog_version = stream.catalog_version().map_or(0, |version| version.get());
             (entry.end_lsn, entry.scn) = stream.scanned_position();
-            entry.completed_end_lsn = stream.completed_end_lsn()?;
             Ok(())
         })();
         entry.code = status(&result);
@@ -1024,29 +978,10 @@ impl RowChangeCursorHandle {
         })
     }
 
-    fn external_payload(&self) -> &[u8] {
-        external_change_payload(&self.stream)
-    }
-
-    fn acknowledge_external(&mut self, lsn: u64) -> Code {
-        let result = self.stream.as_mut().map_err(|error| *error).and_then(|stream| {
-            match stream.current_event() {
-                Some(event @ ChangeEvent::External(record)) if record.lsn == lsn => {
-                    stream.acknowledge(event)
-                }
-                _ => Err(Error::InvalidHandle),
-            }
-        });
-        status(&result)
-    }
-
     fn skip(&mut self, lsn: u64) -> Code {
         let result = self.stream.as_mut().map_err(|error| *error).and_then(|stream| {
-            let event = stream.current_event().filter(|event| match event {
-                ChangeEvent::Commit(commit) => commit.lsn == lsn,
-                ChangeEvent::External(record) => record.lsn == lsn,
-            }).ok_or(Error::InvalidHandle)?;
-            stream.skip(event)
+            let commit = current_commit_at(stream, lsn)?;
+            stream.skip(commit)
         });
         status(&result)
     }
@@ -1065,28 +1000,16 @@ impl RowChangeCursorHandle {
         change_position(status(&result), result.ok())
     }
 
-    fn dispatch(&mut self, lsn: u64) -> Box<ChangeRowReaderHandle> {
-        let result = self.stream.as_mut().map_err(|error| *error).and_then(|stream| {
-            match stream.current_event() {
-                Some(ChangeEvent::Commit(commit)) if commit.lsn == lsn => {
-                    stream.dispatch_commit(commit).map(|changes| changes.into_reader())
-                }
-                _ => Err(Error::InvalidHandle),
-            }
+    fn dispatch(&self, lsn: u64) -> Box<ChangeRowReaderHandle> {
+        let result = self.stream.as_ref().map_err(Error::from).and_then(|stream| {
+            stream.dispatch_commit(current_commit_at(stream, lsn)?)
         });
         Box::new(ChangeRowReaderHandle { reader: result, net_rows: None })
     }
 
-    fn prepare_batch(&self, count: usize, last: &ffi::RowPoll) -> Box<ChangeBatchCheckpointHandle> {
+    fn prepare_batch(&self, lsn: u64) -> Box<ChangeBatchCheckpointHandle> {
         let result = self.stream.as_ref().map_err(Error::from).and_then(|stream| {
-            if last.code != Code::Ok || last.kind != ffi::RowPollKind::Commit {
-                return Err(Error::InvalidHandle);
-            }
-            let count = NonZeroUsize::new(count).ok_or(Error::InvalidHandle)?;
-            let commit = ChangeCommit {
-                transaction: TxId(last.tx_id), version: last.scn, lsn: last.lsn,
-            };
-            stream.checkpoint_after_batch(count, commit)
+            stream.checkpoint_after_batch(current_commit_at(stream, lsn)?)
         });
         Box::new(ChangeBatchCheckpointHandle(result))
     }
@@ -1097,6 +1020,10 @@ impl RowChangeCursorHandle {
         });
         status(&result)
     }
+}
+
+fn current_commit_at(stream: &ChangeStream, lsn: u64) -> Result<ChangeCommit> {
+    stream.current_commit().filter(|commit| commit.lsn == lsn).ok_or(Error::InvalidHandle)
 }
 
 impl ChangeRowReaderHandle {
@@ -1111,37 +1038,26 @@ impl ChangeRowReaderHandle {
             tx_id: 0,
             commit_version: 0,
             first_lsn: 0,
-            schema_version: 0,
         };
-        if let Ok(reader) = result {
-            let changes = reader.committed_changes();
+        if let Ok(changes) = result {
             let commit = changes.commit();
             info.tx_id = commit.transaction.0;
             info.commit_version = commit.version;
             info.first_lsn = changes.first_lsn();
-            info.schema_version = changes.schema_version().map_or(0, |version| version.get());
         }
         info
     }
 
     fn is_exact_batch(&self, checkpoint: &ChangeBatchCheckpointHandle) -> bool {
         match (&self.reader, &checkpoint.0) {
-            (Ok(reader), Ok(checkpoint)) => checkpoint.covers_only(reader.committed_changes()),
+            (Ok(changes), Ok(checkpoint)) => checkpoint.covers_only(changes),
             _ => false,
         }
     }
 
-    fn rewind(&mut self) {
-        self.net_rows = None;
-        if let Ok(reader) = &mut self.reader {
-            reader.rewind();
-        }
-    }
-
     fn prepare_net_changes(&mut self) -> Code {
-        self.rewind();
-        match self.reader.as_ref().map_err(Error::from)
-            .and_then(|reader| reader.committed_changes().net_changes())
+        self.net_rows = None;
+        match self.reader.as_ref().map_err(Error::from).and_then(CommittedChanges::net_changes)
         {
             Ok(rows) => {
                 self.net_rows = Some(rows.peekable());
@@ -1155,7 +1071,7 @@ impl ChangeRowReaderHandle {
         let result = if let Some(rows) = &mut self.net_rows {
             Ok(next_net_change_batch(rows))
         } else {
-            self.reader.as_mut().map_err(|error| *error).and_then(ChangeReader::next_batch)
+            Err(Error::InvalidHandle)
         };
         let mut output = ffi::OwnedChangeBatch {
             code: status(&result), tablet: 0, rows: Vec::new(), bytes: Vec::new(),
@@ -1173,7 +1089,6 @@ impl ChangeRowReaderHandle {
                 None => (Kind::Put, None),
             };
             output.rows.push(ffi::ChangeRow {
-                sequence: row.sequence,
                 kind,
                 key: push_bytes(&mut output.bytes, &row.key),
                 payload: push_bytes(&mut output.bytes, row.data.payload().as_deref().unwrap_or_default()),
@@ -1288,9 +1203,9 @@ impl From<FrozenTablet> for FrozenTabletExport {
         let lower_exclusive = tablet.lower_exclusive();
         let latest_version = tablet.latest_version();
         let logical_row_delta = tablet.logical_row_delta();
-        let (boundary, rows) = tablet.into_parts();
+        let rows = tablet.rows;
         Self {
-            boundary: Some(boundary),
+            boundary: Some(tablet.boundary),
             tablet: tablet_id,
             lower_exclusive,
             through: position.prev_scn,
@@ -1332,7 +1247,7 @@ impl LockReleaseHandle {
     }
 
     fn is_ready(&self) -> bool {
-        self.release.as_ref().ok().and_then(Option::as_ref).is_none_or(LockRelease::sql_wait_ready)
+        self.release.as_ref().ok().and_then(Option::as_ref).is_none_or(LockRelease::is_ready)
     }
 }
 
@@ -1380,7 +1295,7 @@ fn inspect_transaction_checkpoint(image: &[u8]) -> ffi::CheckpointPosition {
 
 fn open_transaction_recovery(stream: &wal::Stream, image: &[u8]) -> Box<RecoveryHandle> {
     let image = (!image.is_empty()).then_some(image);
-    Box::new(RecoveryHandle(Recovery::open_for_physical_validation(stream.clone(), image)))
+    Box::new(RecoveryHandle(Recovery::open(stream.clone(), image)))
 }
 
 #[allow(clippy::boxed_local)] // CXX transfers ownership in a rust::Box.
@@ -1415,14 +1330,9 @@ impl RecoveryHandle {
         status(&self.0)
     }
 
-    fn required_physical_coverage(&self) -> Vec<ffi::TabletCoverage> {
+    fn required_physical_tablets(&self) -> Vec<u64> {
         self.0.as_ref().map_or_else(|_| Vec::new(), |recovery| {
-            recovery.required_physical_coverage().into_iter().map(|coverage| ffi::TabletCoverage {
-                tablet: coverage.tablet.0,
-                from_exclusive: coverage.from_exclusive,
-                through: coverage.through,
-                replay_lsn: coverage.replay_lsn,
-            }).collect()
+            recovery.required_physical_tablets().into_iter().map(|tablet| tablet.0).collect()
         })
     }
 
@@ -1687,13 +1597,16 @@ impl EngineHandle {
         if expected.code != Code::Ok {
             return expected.code;
         }
+        if !expected.found {
+            return Code::InvalidCheckpoint;
+        }
         let result = (|| {
             let engine = self.0.as_ref().map_err(Error::from)?;
             let tx = tx.0.as_ref().map_err(Error::from)?;
             let statement = statement.0.as_ref().map_err(Error::from)?;
             let checkpoint = checkpoint.0.as_ref().map_err(Error::from)?;
             ChangeCheckpointKey { tablet: TabletId(tablet), key }.stage(
-                engine, tx, statement, expected.found.then_some(expected.position.into()), checkpoint,
+                engine, tx, statement, expected.position.into(), checkpoint,
             )
         })();
         status(&result)
@@ -1710,7 +1623,7 @@ impl EngineHandle {
     }
 
     fn checkpoint(&self) -> Box<CheckpointHandle> {
-        Box::new(CheckpointHandle(self.with_engine(Engine::checkpoint_reclaiming_outcomes)))
+        Box::new(CheckpointHandle(self.with_engine(Engine::checkpoint)))
     }
 
     fn acknowledge_checkpoint(&self, checkpoint: &CheckpointHandle) -> Code {
@@ -1829,11 +1742,6 @@ impl EngineHandle {
                     client_id: entry.client_id,
                     explicit_start: entry.explicit,
                     read_only: entry.read_only,
-                    state: match entry.outcome {
-                        Outcome::Active => ffi::ResultState::Active,
-                        Outcome::IntentDurable => ffi::ResultState::IntentDurable,
-                        _ => unreachable!("activity contains only undecided transactions"),
-                    },
                     sequence: entry.sequence,
                     has_writes: entry.has_writes,
                     has_read_version: entry.read_version.is_some(),
@@ -1852,10 +1760,10 @@ impl EngineHandle {
     }
 
     fn open_seeded_row_change_cursor(
-        &self, tablet: u64, key: &[u8], services: &[u16],
+        &self, tablet: u64, key: &[u8],
     ) -> Box<RowChangeCursorHandle> {
         let result = self.with_engine(|engine| {
-            engine.open_seeded_change_stream(ChangeCheckpointKey { tablet: TabletId(tablet), key }, services)
+            engine.open_seeded_change_stream(ChangeCheckpointKey { tablet: TabletId(tablet), key })
         });
         let handle = match result {
             Ok((stream, initial)) => RowChangeCursorHandle { stream: Ok(stream), initial: Some(initial) },
@@ -2089,7 +1997,7 @@ impl EngineHandle {
         insert_batches(probe, writes, bytes, present, |target, mutations, base| {
             self.with_engine(|engine| {
                 engine.insert_statement_batch(
-                    tx.0.as_ref()?, statement.0.as_ref()?, target, mutations, Some(base),
+                    tx.0.as_ref()?, statement.0.as_ref()?, target, mutations, base,
                 )
             })
         })
@@ -2293,7 +2201,6 @@ fn transaction_result(outcome: Result<Option<Outcome>>) -> TransactionResult {
     let (code, state, version) = match outcome {
         Ok(None) => (Code::Ok, ResultState::Unknown, 0),
         Ok(Some(Outcome::Active)) => (Code::Ok, ResultState::Active, 0),
-        Ok(Some(Outcome::IntentDurable)) => (Code::Ok, ResultState::IntentDurable, 0),
         Ok(Some(Outcome::Committed { version })) => (Code::Ok, ResultState::Committed, version),
         Ok(Some(Outcome::Aborted)) => (Code::Ok, ResultState::Aborted, 0),
         Err(error) => (Code::from(&error), ResultState::Unknown, 0),
@@ -2396,8 +2303,8 @@ impl WriteBranchHandle {
     ) -> ffi::InsertResult {
         insert_batches(probe, writes, bytes, present, |target, mutations, base| {
             match self.0.as_mut().map_err(|error| *error)? {
-                BridgeWriteBranch::Write(writer) => writer.insert_batch(target, mutations, Some(base)),
-                BridgeWriteBranch::Partition(writer) => writer.insert_batch(target, mutations, Some(base)),
+                BridgeWriteBranch::Write(writer) => writer.insert_batch(target, mutations, base),
+                BridgeWriteBranch::Partition(writer) => writer.insert_batch(target, mutations, base),
             }
         })
     }
@@ -2641,10 +2548,6 @@ fn isolation(repeatable_read: bool) -> Isolation {
 }
 
 impl TransactionHandle {
-    fn is_read_only(&self) -> bool {
-        self.0.as_ref().is_ok_and(Transaction::is_read_only)
-    }
-
     fn status(&self) -> Code {
         status(&self.0)
     }

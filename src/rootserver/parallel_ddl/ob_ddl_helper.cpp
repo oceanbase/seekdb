@@ -339,15 +339,6 @@ int ObDDLHelper::gen_task_id_and_schema_versions_()
   return ret;
 }
 
-int ObDDLHelper::register_ddl_trans_signal_()
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(check_inner_stat_())) {
-  } else if (OB_FAIL(get_trans_().register_ddl_trans_signal())) {
-  }
-  return ret;
-}
-
 ObDDLSQLTransaction &ObDDLHelper::get_trans_()
 {
   return OB_ISNULL(external_trans_) ? trans_ : *external_trans_;
@@ -420,19 +411,13 @@ int ObDDLHelper::execute()
   if (FAILEDx(operate_schemas_())) {
   }
   /* ----------------------------------------------
-   * 6. Mark the DDL transaction for Change Stream.
-   */
-  if (FAILEDx(register_ddl_trans_signal_())) {
-  }
-  
-  /* ----------------------------------------------
-   * 7. operate before commit
+   * 6. operate before commit
    */
   if (FAILEDx(operation_before_commit_())) {
   }
 
   /* ----------------------------------------------
-   * 8. wait and end ddl trans:
+   * 7. wait and end ddl trans:
    * - wait concurrent DDL trans with smallest schema version ended.
    * - abort/commit ddl trans.
    * - check schema version
@@ -457,7 +442,7 @@ int ObDDLHelper::execute()
   }
 
   /* ----------------------------------------------
-   * 9. construct and adjust result:
+   * 8. construct and adjust result:
    * - construct the content of res.
    * - adjust the content of res.
    * - adjust result

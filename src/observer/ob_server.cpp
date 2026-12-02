@@ -369,11 +369,11 @@ int ObServer::wait_for_native_index_writes(
       : mods_change_stream_mgr_->get_fetcher().wait_for_native_index_writes(tablet, schema_version, abs_timeout_us);
 }
 
-int ObServer::get_min_dep_lsn(wal::LSN &min_dep_lsn, const bool rust_transactions)
+int ObServer::get_wal_recycle_limit(wal::LSN &min_dep_lsn)
 {
   return OB_ISNULL(mods_change_stream_mgr_)
       ? common::OB_NOT_INIT
-      : mods_change_stream_mgr_->get_min_dep_lsn(min_dep_lsn, rust_transactions);
+      : mods_change_stream_mgr_->get_wal_recycle_limit(min_dep_lsn);
 }
 } // namespace observer
 } // namespace oceanbase

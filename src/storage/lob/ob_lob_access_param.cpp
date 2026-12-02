@@ -424,8 +424,6 @@ int ObLobAccessParam::set_tx_read_snapshot(ObLobLocatorV2 &locator)
   int ret = OB_SUCCESS;
   transaction::ObTxReadSnapshot read_snapshot;
   if (OB_FAIL(get_tx_read_snapshot(locator, read_snapshot))) {
-  } else if (!data_plane::local_transaction_engine_selected()) {
-    ret = snapshot_.assign(read_snapshot);
   } else if (!read_snapshot.is_ls_snapshot() || !read_snapshot.is_not_in_tx_snapshot()
              || read_snapshot.has_write_state() || read_snapshot.read_elr()
              || read_latest_ || need_read_latest_) {

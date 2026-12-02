@@ -2953,7 +2953,7 @@ int ObDDLOperator::drop_table_to_recyclebin(const ObTableSchema &table_schema,
 
   int64_t new_schema_version = OB_INVALID_VERSION;
   bool recycle_db_exist = false;
-  if (data_plane::local_transaction_engine_selected() && table_schema.has_tablet()) {
+  if (table_schema.has_tablet()) {
     ObTabletIDArray tablet_ids;
     if (OB_FAIL(table_schema.get_tablet_ids(tablet_ids))) {
     } else if (!tablet_ids.empty() && OB_FAIL(transaction::tablelock::ObInnerConnectionLockUtil::lock_tablet(

@@ -147,16 +147,14 @@ int ObChangeStreamMgr::update_refresh_scn(const int64_t refresh_scn)
   return ret;
 }
 
-int ObChangeStreamMgr::get_min_dep_lsn(wal::LSN &min_dep_lsn, const bool rust_transactions) const
+int ObChangeStreamMgr::get_min_dep_lsn(wal::LSN &min_dep_lsn) const
 {
-  int ret = OB_SUCCESS;
-  if (!is_inited_) {
-    ret = OB_NOT_INIT;
-  } else {
-    ret = rust_transactions ? fetcher_.get_rust_wal_recycle_limit(min_dep_lsn)
-                            : fetcher_.get_min_dep_lsn(min_dep_lsn);
-  }
-  return ret;
+  return is_inited_ ? fetcher_.get_min_dep_lsn(min_dep_lsn) : OB_NOT_INIT;
+}
+
+int ObChangeStreamMgr::get_wal_recycle_limit(wal::LSN &min_dep_lsn) const
+{
+  return is_inited_ ? fetcher_.get_rust_wal_recycle_limit(min_dep_lsn) : OB_NOT_INIT;
 }
 
 int ObChangeStreamMgr::wait_refresh_scn(

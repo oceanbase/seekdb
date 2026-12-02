@@ -29,10 +29,6 @@ namespace common
 {
 class ObInOutBandwidthThrottle;
 }
-namespace storage
-{
-enum class TransactionFormat : int64_t;
-}
 namespace rpc
 {
 class Reader;
@@ -68,7 +64,6 @@ private:
       const ObStandbyBootstrapParam &param,
       const wal::BaseInfo &wal_base_info,
       const share::SCN &restore_checkpoint_scn,
-      storage::TransactionFormat transaction_format,
       const std::vector<uint8_t> &transaction_checkpoint);
 };
 

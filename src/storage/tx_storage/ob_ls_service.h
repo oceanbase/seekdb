@@ -69,7 +69,6 @@ public:
   int create_ls_for_restore(
       const wal::BaseInfo &wal_base_info,
       const share::SCN &restore_checkpoint_scn,
-      TransactionFormat transaction_format,
       const std::vector<uint8_t> &transaction_checkpoint);
   int update_ls_meta_for_physical_restore(const ObLSMeta &source_meta);
 

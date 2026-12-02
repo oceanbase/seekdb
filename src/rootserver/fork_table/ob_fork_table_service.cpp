@@ -57,8 +57,7 @@ int ObDDLService::fork_single_table_in_trans_(const ObTableSchema &src_table_sch
 
   if (OB_ISNULL(schema_service)) {
     ret = OB_ERR_SYS;
-  } else if (data_plane::local_transaction_engine_selected()
-             && OB_FAIL(ObDDLTaskRecordOperator::check_no_index_build(trans, src_table_schema.get_table_id()))) {
+  } else if (OB_FAIL(ObDDLTaskRecordOperator::check_no_index_build(trans, src_table_schema.get_table_id()))) {
   } else {
     // Rebuild table schema with new id for fork table.
     if (OB_FAIL(rebuild_table_schema_with_new_id(

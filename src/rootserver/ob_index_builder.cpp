@@ -85,8 +85,7 @@ int ObIndexBuilder::drop_index_on_failed(const ObDropIndexArg &arg, obcall::ObDr
   const ObTableSchema *data_table_schema = NULL;
   ObSchemaGetterGuard schema_guard;
   bool is_db_in_recyclebin = false;
-  const bool retire_in_catalog = data_plane::local_transaction_engine_selected()
-      && arg.is_inner_ && !arg.is_hidden_
+  const bool retire_in_catalog = arg.is_inner_ && !arg.is_hidden_
       && (arg.is_parent_task_dropping_fts_index_ || arg.is_parent_task_dropping_multivalue_index_);
   if (OB_FALSE_IT(schema_guard.set_session_id(arg.session_id_))) {
   } else if (!ddl_service_.is_inited()) {
@@ -220,7 +219,7 @@ ObIndexBuilder::DropIndexMode ObIndexBuilder::choose_drop_index_mode(
 {
   const DropIndexMode fallback = arg.is_add_to_scheduler_ ? DropIndexMode::SCHEDULED
                                                           : DropIndexMode::DIRECT_TABLE_DROP;
-  if (!data_plane::local_transaction_engine_selected() || arg.is_inner_ || arg.only_set_status_
+  if (arg.is_inner_ || arg.only_set_status_
       || arg.task_id_ != 0 || !table.is_user_table() || table.is_offline_ddl_table()
       || !index.can_read_index()) {
     return fallback;
@@ -724,8 +723,7 @@ int ObIndexBuilder::submit_build_index_task(
   const bool is_vec_rowkey_vid_aux = share::schema::is_vec_rowkey_vid_type(create_index_arg.index_type_);
   param.ddl_need_retry_at_executor_ = (is_fts_or_multivalue || is_vec_rowkey_vid_aux) && !create_index_arg.is_offline_rebuild_;
   const auto type = index_schema->get_index_type();
-  const bool native_document_index = data_plane::local_transaction_engine_selected()
-      && (create_index_arg.index_type_ == INDEX_TYPE_FTS_INDEX_LOCAL || is_multivalue_index_aux(create_index_arg.index_type_))
+  const bool native_document_index = (create_index_arg.index_type_ == INDEX_TYPE_FTS_INDEX_LOCAL || is_multivalue_index_aux(create_index_arg.index_type_))
       && !create_index_arg.is_offline_rebuild_
       && (type == INDEX_TYPE_ROWKEY_DOC_ID_LOCAL || type == create_index_arg.index_type_);
   if (((index_schema->is_rowkey_doc_id() && !native_document_index) || index_schema->is_vec_rowkey_vid_type())
@@ -748,10 +746,8 @@ int ObIndexBuilder::submit_build_index_task(
     } else if (share::schema::is_vec_spiv_index(create_index_arg.index_type_)) {
       param.type_ = ObDDLType::DDL_CREATE_VEC_SPIV_INDEX;
     }
-    const bool native_index = data_plane::local_transaction_engine_selected()
-        && is_index_support_empty_table_opt(type);
-    const bool native_spatial_index = data_plane::local_transaction_engine_selected()
-        && index_schema->is_spatial_index() && !create_index_arg.is_offline_rebuild_
+    const bool native_index = is_index_support_empty_table_opt(type);
+    const bool native_spatial_index = index_schema->is_spatial_index() && !create_index_arg.is_offline_rebuild_
         && (param.type_ == DDL_CREATE_INDEX || param.type_ == DDL_CREATE_PARTITIONED_LOCAL_INDEX);
     if (native_index) {
       const auto requested_type = create_index_arg.index_type_;
@@ -1444,8 +1440,7 @@ int ObIndexBuilder::do_create_local_index(
       }
       bool rowkey_doc_exist = false;
       bool is_generate_rowkey_doc = false;
-      const bool native_rowkey_doc = data_plane::local_transaction_engine_selected()
-          && (create_index_arg.index_type_ == INDEX_TYPE_FTS_INDEX_LOCAL || is_multivalue_index_aux(create_index_arg.index_type_))
+      const bool native_rowkey_doc = (create_index_arg.index_type_ == INDEX_TYPE_FTS_INDEX_LOCAL || is_multivalue_index_aux(create_index_arg.index_type_))
           && !create_index_arg.is_offline_rebuild_;
       bool is_generate_rowkey_vid = false;
       int64_t new_fetched_snapshot = 0;

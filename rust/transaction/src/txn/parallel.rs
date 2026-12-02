@@ -192,10 +192,6 @@ impl BranchRead {
 }
 
 impl ParallelStatement {
-    pub fn snapshot(&self) -> Result<Snapshot> {
-        self.0.engine.statement_snapshot(&self.0.statement)
-    }
-
     pub fn register_launch(&self, writer: bool) -> Result<ParallelLaunch> {
         Ok(ParallelLaunch {
             participant: self.0.scope.enter()?,
@@ -204,7 +200,7 @@ impl ParallelStatement {
         })
     }
 
-    pub fn cancel(&self) {
+    fn cancel(&self) {
         self.0.scope.seal(true);
     }
 
@@ -318,7 +314,7 @@ impl WriteBranch {
         &self,
         target: impl Into<WriteTarget>,
         mutations: &[Mutation<'_>],
-        base: Option<InsertBase<'_>>,
+        base: InsertBase<'_>,
     ) -> Result<()> {
         let Access {
             engine,
@@ -331,7 +327,7 @@ impl WriteBranch {
             target.into(),
             mutations,
             base,
-            Some(statement),
+            statement,
             Some(scope),
         );
         if result.is_err() {
@@ -363,7 +359,7 @@ impl WriteBranch {
     ) -> Result<UndoRange> {
         let Access { engine, tx, statement, scope } = &*self.access;
         engine.apply_batch(
-            tx, target, mutations, WriteMode::Statement(statement), Some(scope), affected_rows,
+            tx, target, mutations, statement, WriteMode::Write, Some(scope), affected_rows,
         )
             .inspect_err(|_| scope.seal(true))
     }
@@ -458,12 +454,12 @@ impl PartitionWriteBranch {
         &mut self,
         target: impl Into<WriteTarget>,
         mutations: &[Mutation<'_>],
-        base: Option<InsertBase<'_>>,
+        base: InsertBase<'_>,
     ) -> Result<()> {
         let target = target.into();
         self.claim(target)?;
         let Access { engine, tx, statement, scope } = &*self.writer.access;
-        let result = engine.insert_batch_inner(tx, target, mutations, base, Some(statement), Some(scope));
+        let result = engine.insert_batch_inner(tx, target, mutations, base, statement, Some(scope));
         if result.is_err_and(|error| !matches!(error, Error::DuplicateKey { .. })) {
             scope.seal(true);
         }
@@ -552,7 +548,7 @@ impl Engine {
         if !point.redo.is_empty() || !point.locks.is_empty() {
             let mut state = self.state.write().unwrap();
             state.release_branch_row_locks(tx.id, &point.locks);
-            state.notify_release(tx.id);
+            state.live.lock_waits.notify_release(tx.id);
         }
         Ok(())
     }

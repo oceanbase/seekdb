@@ -115,7 +115,7 @@ ObDASScanOp::~ObDASScanOp()
 static int open_retained_scan_snapshot(ObTableScanParam &param)
 {
   int ret = OB_SUCCESS;
-  if (param.fb_snapshot_.is_valid() && data_plane::local_transaction_engine_selected()) {
+  if (param.fb_snapshot_.is_valid()) {
     if (OB_FAIL(data_plane::open_retained_local_snapshot(
         param.fb_snapshot_.get_val_for_tx(), param.timeout_, param.snapshot_))
         && ret == OB_SNAPSHOT_DISCARDED) {

@@ -60,8 +60,7 @@ public:
   int prepare_replay_base(
       share::SCN &restore_checkpoint_scn,
       wal::BaseInfo &wal_base_info,
-      share::SCN &source_end_scn,
-      TransactionFormat &source_transaction_format);
+      share::SCN &source_end_scn);
   int copy(share::SCN &restore_checkpoint_scn);
   const std::vector<uint8_t> &transaction_checkpoint() const { return transaction_checkpoint_; }
 

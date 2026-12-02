@@ -84,8 +84,7 @@ int ObCreateIndexExecutor::execute(ObExecContext &ctx, ObCreateIndexStmt &stmt)
   } else {
     bool is_parallel_ddl = true;
     const auto type = create_index_arg.index_type_;
-    const bool native_global = data_plane::local_transaction_engine_selected()
-        && !create_index_arg.is_inner_
+    const bool native_global = !create_index_arg.is_inner_
         && (type == INDEX_TYPE_NORMAL_GLOBAL || type == INDEX_TYPE_UNIQUE_GLOBAL);
     if (OB_FAIL(ObParallelDDLControlMode::is_parallel_ddl_enable(
                 ObParallelDDLControlMode::CREATE_INDEX, is_parallel_ddl))) {

@@ -201,8 +201,6 @@ int ObAccessService::probe_insert_base(
   } else if (deadline_us <= now) {
     ret = OB_TIMEOUT;
   } else if (OB_FAIL(ls_svr_->get_ls(ls))) {
-  } else if (ls->get_ls_meta().get_transaction_format() != TransactionFormat::RUST_V1) {
-    ret = OB_NOT_SUPPORTED;
   } else if (FALSE_IT(version = snapshot.version().get_val_for_tx())) {
   } else if (OB_FAIL(ls->get_tablet_svr()->get_read_tables(
       tablet_id, deadline_us - now, version, INT64_MAX, pinned, false))) {
@@ -580,8 +578,7 @@ int ObAccessService::check_read_allowed_(
   } else if (OB_FAIL(ctx_guard.init(ls))) {
   } else if (snapshot.local_read_view() == nullptr) {
     ret = OB_NOT_INIT;
-  } else if (ls->get_ls_meta().get_transaction_format() != TransactionFormat::RUST_V1
-             || scan_param.scan_flag_.is_read_latest()
+  } else if (scan_param.scan_flag_.is_read_latest()
              || (scan_param.fb_snapshot_.is_valid() && scan_param.fb_snapshot_ != snapshot.version())
              || scan_param.is_for_foreign_check_ || scan_param.is_mds_query_
              || scan_param.scan_flag_.is_snapshot_opt() || scan_param.scan_flag_.iter_uncommitted_row()
