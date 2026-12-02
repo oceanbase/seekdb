@@ -90,11 +90,11 @@ use crate::session_management::{
 use crate::storage_admin::{self, StorageOutcome, StorageService, Tracepoint};
 use crate::system_variables::{GlobalVariableUpdate, VariableUpdateService};
 use crate::table_alteration::{
-    AddedIndex, AlterBindError, AlterClause, AlterDefinitionCompiler,
-    AlterTableService, AlterationError, ConstraintChanges, ConstraintFact, ConstraintKind,
-    ConstraintValidation, ForeignKeyFact, IndexAction, IndexMutation, PreparedAlteration,
-    PrimaryKeyDrop, SubmittedAlteration,
-    TableAlteration, VisibleColumns,
+    AddedIndex, AlterBindError, AlterClause, AlterDefinitionCompiler, AlterTableService,
+    AlterationError, ConstraintChanges, ConstraintFact, ConstraintKind, ConstraintLookup,
+    ConstraintMatches, ConstraintNameError, ConstraintValidation, ForeignKeyFact, IndexAction,
+    IndexMutation, PreparedAlteration, PrimaryKeyDrop, SubmittedAlteration, TableAlteration,
+    VisibleColumns,
 };
 use crate::table_comparison::{
     self, Column, ComparisonCatalog, ComparisonFacts, MergeError, MergeSession, TableComparison,
@@ -154,7 +154,6 @@ mod ffi {
     }
     enum ForeignKeyStatus {
         Bound,
-        InvalidSyntax,
         InvalidOptions,
         SetDefault,
     }
@@ -1248,16 +1247,36 @@ mod ffi {
         ForeignKeyWithOtherActions,
         CheckWithOtherActions,
         RenameToMockParentWithOtherActions,
+        AmbiguousConstraintDrop,
+        AmbiguousConstraintEnforcement,
+        UnsupportedConstraintEnforcement,
+        MissingConstraint,
+        MissingCheck,
+        EmptyCheckName,
+        LongCheckName,
+        DuplicateCheckName,
     }
 
     enum AlterClauseKind {
         RenameTable,
         TableOptions,
         ConvertCharset,
-        Check,
-        CheckState,
-        ForeignKey,
-        DropConstraint,
+    }
+
+    enum ConstraintLookupKind {
+        Drop,
+        Enforcement,
+    }
+
+    struct AlterConstraintMatches {
+        code: i32,
+        check: bool,
+        foreign_key: bool,
+    }
+
+    struct AlterCheckResult {
+        code: i32,
+        found: bool,
     }
 
     struct AlterVisibility {
@@ -2627,8 +2646,23 @@ mod ffi {
             ctx: Pin<&mut AlterTableCompileAdapter>,
             kind: AlterClauseKind,
             action: &Node,
-            compound: bool,
         ) -> i32;
+        fn register_alteration_constraint_action(ctx: Pin<&mut AlterTableCompileAdapter>);
+        fn existing_alteration_checks(ctx: &AlterTableCompileAdapter) -> Vec<ExistingCheckName>;
+        fn generate_alteration_check_name(ctx: &AlterTableCompileAdapter) -> DefinitionName;
+        fn apply_alteration_check(
+            ctx: Pin<&mut AlterTableCompileAdapter>, expression: &Node,
+            name: &[u8], generated: bool, enforced: bool,
+        ) -> i32;
+        fn apply_alteration_foreign_key(ctx: Pin<&mut AlterTableCompileAdapter>, key: &BoundForeignKey<'_>) -> i32;
+        fn drop_alteration_foreign_key(ctx: Pin<&mut AlterTableCompileAdapter>, name: &[u8]) -> i32;
+        fn drop_alteration_check(ctx: Pin<&mut AlterTableCompileAdapter>, name: &[u8]) -> AlterCheckResult;
+        fn change_alteration_check_enforcement(
+            ctx: Pin<&mut AlterTableCompileAdapter>, name: &[u8], enforced: bool,
+        ) -> AlterCheckResult;
+        fn lookup_alteration_constraint(
+            ctx: &AlterTableCompileAdapter, name: &[u8], lookup: ConstraintLookupKind,
+        ) -> AlterConstraintMatches;
         fn register_alteration_index_addition(ctx: Pin<&mut AlterTableCompileAdapter>);
         fn apply_alteration_index_mutation(
             ctx: Pin<&mut AlterTableCompileAdapter>,
@@ -3261,6 +3295,7 @@ mod ffi {
             compiler: Pin<&mut AlterTableCompileAdapter>,
         ) -> Box<TableAlterationBinding>;
         fn alteration_status(self: &TableAlterationBinding) -> AlterDefinitionStatus;
+        fn alteration_constraint_name(self: &TableAlterationBinding) -> &[u8];
         fn alteration_compiler_code(self: &TableAlterationBinding) -> i32;
         fn alteration_database(self: &TableAlterationBinding) -> &[u8];
         fn alteration_table(self: &TableAlterationBinding) -> &[u8];
@@ -3271,7 +3306,6 @@ mod ffi {
 
         fn effective_ddl_parallelism(hint: u64, table: u64, session: &ObSQLSessionInfo) -> DdlParallelismDegree;
         fn validate_global_index(form: IndexForm, table_partitioned: bool) -> GlobalIndexStatus;
-        unsafe fn bind_foreign_key<'a>(node: &'a Node) -> BoundForeignKey<'a>;
         unsafe fn bind_check_constraint<'a>(
             node: &'a Node,
             table: &[u8],
@@ -6859,19 +6893,68 @@ impl AlterDefinitionCompiler for AlterDefinitionWire<'_> {
         &mut self,
         clause: AlterClause,
         node: &Node,
-        compound: bool,
     ) -> Result<(), i32> {
         use ffi::AlterClauseKind as Wire;
         let kind = match clause {
             AlterClause::RenameTable => Wire::RenameTable,
             AlterClause::TableOptions => Wire::TableOptions,
             AlterClause::ConvertCharset => Wire::ConvertCharset,
-            AlterClause::Check => Wire::Check,
-            AlterClause::CheckState => Wire::CheckState,
-            AlterClause::ForeignKey => Wire::ForeignKey,
-            AlterClause::DropConstraint => Wire::DropConstraint,
         };
-        service_result(ffi::compile_alteration_action(self.0.as_mut(), kind, node, compound))
+        service_result(ffi::compile_alteration_action(self.0.as_mut(), kind, node))
+    }
+
+    fn register_constraint_action(&mut self) {
+        ffi::register_alteration_constraint_action(self.0.as_mut())
+    }
+
+    fn existing_check_names(&self) -> Vec<Box<[u8]>> {
+        ffi::existing_alteration_checks(self.0.as_ref().get_ref()).into_iter()
+            .map(|name| name.text.into_boxed_slice()).collect()
+    }
+
+    fn generate_check_name(&mut self) -> Result<Box<[u8]>, i32> {
+        let next = ffi::generate_alteration_check_name(self.0.as_ref().get_ref());
+        service_result(next.code)?;
+        Ok(next.name.into_boxed_slice())
+    }
+
+    fn add_check(&mut self, check: &crate::check_constraint::CheckConstraint<'_>) -> Result<(), i32> {
+        service_result(ffi::apply_alteration_check(self.0.as_mut(), check.expression,
+            &check.name, check.generated, check.enforced))
+    }
+
+    fn add_foreign_key(&mut self, key: &ForeignKeyDeclaration<'_>) -> Result<(), i32> {
+        service_result(ffi::apply_alteration_foreign_key(self.0.as_mut(), &foreign_key_wire(key)))
+    }
+
+    fn drop_foreign_key(&mut self, name: &[u8]) -> Result<(), i32> {
+        service_result(ffi::drop_alteration_foreign_key(self.0.as_mut(), name))
+    }
+
+    fn drop_check(&mut self, name: &[u8]) -> Result<bool, i32> {
+        let result = ffi::drop_alteration_check(self.0.as_mut(), name);
+        service_result(result.code)?;
+        Ok(result.found)
+    }
+
+    fn set_check_enforcement(&mut self, name: &[u8], enforced: bool) -> Result<bool, i32> {
+        let result = ffi::change_alteration_check_enforcement(self.0.as_mut(), name, enforced);
+        service_result(result.code)?;
+        Ok(result.found)
+    }
+
+    fn lookup_constraint(
+        &self,
+        name: &[u8],
+        lookup: ConstraintLookup,
+    ) -> Result<ConstraintMatches, i32> {
+        let lookup = match lookup {
+            ConstraintLookup::Drop => ffi::ConstraintLookupKind::Drop,
+            ConstraintLookup::Enforcement => ffi::ConstraintLookupKind::Enforcement,
+        };
+        let facts = ffi::lookup_alteration_constraint(self.0.as_ref().get_ref(), name, lookup);
+        service_result(facts.code)?;
+        Ok(ConstraintMatches { check: facts.check, foreign_key: facts.foreign_key })
     }
 
     fn register_index_addition(&mut self) {
@@ -7114,10 +7197,21 @@ fn bind_table_alteration(
 impl TableAlterationBinding {
     fn alteration_status(&self) -> ffi::AlterDefinitionStatus {
         use ffi::AlterDefinitionStatus as Status;
+        use crate::check_constraint::CheckError;
         match &self.0 {
             Ok(Some(_)) => Status::Bound,
             Ok(None) => Status::NotAlterTable,
-            Err(AlterBindError::Compiler(_)) => Status::CompilerError,
+            Err(AlterBindError::Compiler(_) | AlterBindError::Check(CheckError::NameService(_))) => Status::CompilerError,
+            Err(AlterBindError::Check(CheckError::EmptyName)) => Status::EmptyCheckName,
+            Err(AlterBindError::Check(CheckError::LongName)) => Status::LongCheckName,
+            Err(AlterBindError::Check(CheckError::DuplicateName(_))) => Status::DuplicateCheckName,
+            Err(AlterBindError::ConstraintName(kind, _)) => match kind {
+                ConstraintNameError::AmbiguousDrop => Status::AmbiguousConstraintDrop,
+                ConstraintNameError::AmbiguousEnforcement => Status::AmbiguousConstraintEnforcement,
+                ConstraintNameError::UnsupportedEnforcement => Status::UnsupportedConstraintEnforcement,
+                ConstraintNameError::Missing => Status::MissingConstraint,
+                ConstraintNameError::MissingCheck => Status::MissingCheck,
+            },
             Err(AlterBindError::UnknownClause) => Status::UnknownClause,
             Err(AlterBindError::ColumnsAndPartitions) => Status::ColumnsAndPartitions,
             Err(AlterBindError::InvisibleColumnsOnly) => Status::InvisibleColumnsOnly,
@@ -7131,8 +7225,17 @@ impl TableAlterationBinding {
 
     fn alteration_compiler_code(&self) -> i32 {
         match self.0 {
-            Err(AlterBindError::Compiler(code)) => code,
+            Err(AlterBindError::Compiler(code) |
+                AlterBindError::Check(crate::check_constraint::CheckError::NameService(code))) => code,
             _ => ERR_UNEXPECTED,
+        }
+    }
+
+    fn alteration_constraint_name(&self) -> &[u8] {
+        match &self.0 {
+            Err(AlterBindError::ConstraintName(_, name) |
+                AlterBindError::Check(crate::check_constraint::CheckError::DuplicateName(name))) => name,
+            _ => &[],
         }
     }
 
@@ -7574,22 +7677,6 @@ fn foreign_key_wire<'a>(key: &ForeignKeyDeclaration<'a>) -> ffi::BoundForeignKey
         parent_columns: key.parent_columns.iter().map(|text| ffi::ForeignKeyColumn { text }).collect(),
         on_update: action_wire(update),
         on_delete: action_wire(delete),
-    }
-}
-
-fn bind_foreign_key(node: &Node) -> ffi::BoundForeignKey<'_> {
-    match node.foreign_key() {
-        Some(syntax) => foreign_key_wire(&ForeignKeyDeclaration::bind(syntax)),
-        None => ffi::BoundForeignKey {
-            status: ffi::ForeignKeyStatus::InvalidSyntax,
-            parent: ffi::TableNameInput { table: &[], database: &[], has_database: false },
-            has_name: false,
-            name: &[],
-            columns: Vec::new(),
-            parent_columns: Vec::new(),
-            on_update: ffi::ForeignKeyAction::Restrict,
-            on_delete: ffi::ForeignKeyAction::Restrict,
-        },
     }
 }
 

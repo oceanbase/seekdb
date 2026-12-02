@@ -29,6 +29,7 @@ namespace command
 struct AlterTableCompileAdapter;
 struct IndexColumnInput;
 struct BoundAlterIndex;
+struct AlterCheckResult;
 struct IndexColumnName;
 enum class PrimaryDropMode : uint8_t;
 struct PlannedAlterColumn;
@@ -55,9 +56,7 @@ public:
   explicit ObAlterTableResolver(ObResolverParams &params);
   virtual ~ObAlterTableResolver();
   virtual int resolve(const peg::Node &parse_tree);
-  int resolve_constraint_options(const peg::Node &node, const bool is_multi_actions);
   int resolve_convert_to_character(const peg::Node &node);
-  int resolve_foreign_key_options(const peg::Node &node);
   int check_modify_column_allowed(const share::schema::AlterColumnSchema &alter_column_schema,
                                   const share::schema::ObColumnSchemaV2 &origin_col_schema,
                                   const ObColumnResolveStat &stat);
@@ -105,7 +104,7 @@ private:
   int process_timestamp_column(ObColumnResolveStat &stat, share::schema::AlterColumnSchema &alter_column_schema);
   int resolve_add_index(const command::BoundAlterIndex &definition);
   int apply_dropped_index(const ObString &name);
-  int resolve_drop_foreign_key(const peg::Node &node);
+  int apply_dropped_foreign_key(const ObString &name);
   int apply_renamed_index(const ObString &old_name, const ObString &new_name);
   int apply_index_visibility(const ObString &name, bool visible);
   int apply_index_parallel(const ObString &name, int64_t degree);
@@ -147,9 +146,10 @@ private:
                                       const ObPartitionLevel exchange_part_level);
   int check_subpart_name(const share::schema::ObPartition &partition,
                          const share::schema::ObSubPartition &subpartition);
-  int resolve_add_constraint(const peg::Node &node);
-  int resolve_drop_constraint(const peg::Node &node);
-  int resolve_constraint_state(const peg::Node &node);
+  int apply_added_check(const peg::Node &expression, const ObString &name, bool generated, bool enforced);
+  const share::schema::ObConstraint *find_table_check(const ObString &name) const;
+  command::AlterCheckResult apply_existing_check(const ObString &name,
+      obcall::ObAlterTableArg::AlterConstraintType action, bool enforced);
   int resolve_stored_partition_function(const share::schema::ObTableSchema &table_schema,
                            const bool is_sub_part,
                            common::ObIArray<ObRawExpr *> &expressions,

@@ -3723,13 +3723,6 @@ int ObDDLResolver::generate_index_name(ObString &index_name,
 
   return ret;
 }
-int ObDDLResolver::resolve_foreign_key_node(const peg::Node &node,
-                                            obcall::ObCreateForeignKeyArg &arg,
-                                            bool is_alter_table)
-{
-  return apply_foreign_key(command::bind_foreign_key(node), arg, is_alter_table);
-}
-
 int ObDDLResolver::apply_foreign_key(const command::BoundForeignKey &key,
                                     obcall::ObCreateForeignKeyArg &arg,
                                     bool is_alter_table)
@@ -3747,13 +3740,9 @@ int ObDDLResolver::apply_foreign_key(const command::BoundForeignKey &key,
   };
   int ret = OB_SUCCESS;
   bool explicit_database = false;
-  if (key.status == Status::InvalidSyntax) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    OZ(resolve_table_name(syntax_text(key.parent.table), key.parent.has_database,
-                          syntax_text(key.parent.database), arg.parent_table_,
-                          arg.parent_database_, explicit_database));
-  }
+  OZ(resolve_table_name(syntax_text(key.parent.table), key.parent.has_database,
+                        syntax_text(key.parent.database), arg.parent_table_,
+                        arg.parent_database_, explicit_database));
   for (const auto &column : key.columns) {
     ObString name;
     OZ(ob_write_string(*allocator_, syntax_text(column.text), name));
@@ -3775,9 +3764,6 @@ int ObDDLResolver::apply_foreign_key(const command::BoundForeignKey &key,
         break;
       case Status::SetDefault:
         ret = OB_ERR_CANNOT_ADD_FOREIGN;
-        break;
-      case Status::InvalidSyntax:
-        ret = OB_ERR_UNEXPECTED;
         break;
     }
   }

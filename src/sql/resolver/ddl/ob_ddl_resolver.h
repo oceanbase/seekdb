@@ -527,10 +527,6 @@ protected:
       const peg::Node &cst_node,
       common::ObIArray<share::schema::ObConstraint> &csts,
       const share::schema::ObColumnSchemaV2 *column_schema = NULL);
-  int resolve_foreign_key_node(
-      const peg::Node &node,
-      obcall::ObCreateForeignKeyArg &arg,
-      bool is_alter_table = false);
   int apply_foreign_key(const command::BoundForeignKey &key,
                         obcall::ObCreateForeignKeyArg &arg, bool is_alter_table);
   int resolve_foreign_key_name(const common::ObString *name,

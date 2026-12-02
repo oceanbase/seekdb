@@ -1441,17 +1441,32 @@ impl Node {
         }
     }
 }
-pub(crate) fn alter_constraint_names(node: &Node) -> &[Node] {
-    &node.children
+pub enum AlterConstraintSyntax<'a> {
+    AddCheck(CheckConstraintSyntax<'a>),
+    AddForeignKey(ForeignKeySyntax<'a>),
+    DropChecks(&'a [Node]),
+    DropForeignKey(&'a [u8]),
+    DropNamed(&'a [u8]),
+    SetEnforcement { name: &'a [u8], check_only: bool, enforced: bool },
 }
-pub(crate) fn alter_constraint_name(node: &Node) -> &Node {
-    &node.children[0]
-}
-pub(crate) fn alter_constraint_check_only(node: &Node) -> bool {
-    node.value != 0
-}
-pub(crate) fn alter_constraint_enforced(node: &Node) -> bool {
-    node.children[1].kind == Kind::Enforced
+
+impl Node {
+    pub fn alter_constraint(&self) -> Option<AlterConstraintSyntax<'_>> {
+        use AlterConstraintSyntax::*;
+        match (self.kind, self.children.as_slice()) {
+            (Kind::CheckConstraint, _) => self.check_constraint().map(AddCheck),
+            (Kind::ForeignKey, _) => self.foreign_key().map(AddForeignKey),
+            (Kind::CheckConstraintDrop, names) => Some(DropChecks(names)),
+            (Kind::ForeignKeyDrop, [name]) => Some(DropForeignKey(name.as_text())),
+            (Kind::DropConstraint, [name]) => Some(DropNamed(name.as_text())),
+            (Kind::AlterCheckConstraint, [name, state]) => Some(SetEnforcement {
+                name: name.as_text(),
+                check_only: self.value != 0,
+                enforced: state.kind == Kind::Enforced,
+            }),
+            _ => None,
+        }
+    }
 }
 pub enum AlterPartitionSyntax<'a> {
     Repartition(&'a Node),

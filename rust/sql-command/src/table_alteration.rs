@@ -12,12 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::check_constraint::{CheckConstraint, CheckError};
 use crate::ddl_parallelism::ParallelHint;
+use crate::foreign_key::ForeignKeyDeclaration;
 use crate::partition_definition::PartitionChange;
 use crate::table_copy::TableName;
 use sql_parser::{
-    AlterColumnDeclarationSyntax, AlterColumnMutationSyntax, AlterIndexSyntax, Node, NodeKind,
-    TableIndexSyntax, TableNameSyntax,
+    AlterColumnDeclarationSyntax, AlterColumnMutationSyntax, AlterConstraintSyntax, AlterIndexSyntax,
+    Node, NodeKind, TableIndexSyntax, TableNameSyntax,
 };
 
 pub struct TableAlteration {
@@ -245,10 +247,6 @@ pub enum AlterClause {
     RenameTable,
     TableOptions,
     ConvertCharset,
-    Check,
-    CheckState,
-    ForeignKey,
-    DropConstraint,
 }
 
 pub enum PrimaryKeyDrop {
@@ -307,6 +305,24 @@ pub struct ConstraintChanges {
     pub checks_added_or_modified: bool,
 }
 
+pub enum ConstraintLookup {
+    Drop,
+    Enforcement,
+}
+
+pub struct ConstraintMatches {
+    pub check: bool,
+    pub foreign_key: bool,
+}
+
+pub enum ConstraintNameError {
+    AmbiguousDrop,
+    AmbiguousEnforcement,
+    UnsupportedEnforcement,
+    Missing,
+    MissingCheck,
+}
+
 pub trait AlterDefinitionCompiler {
     type Error;
 
@@ -316,8 +332,20 @@ pub trait AlterDefinitionCompiler {
         &mut self,
         clause: AlterClause,
         node: &Node,
-        compound: bool,
     ) -> Result<(), Self::Error>;
+    fn register_constraint_action(&mut self);
+    fn existing_check_names(&self) -> Vec<Box<[u8]>>;
+    fn generate_check_name(&mut self) -> Result<Box<[u8]>, Self::Error>;
+    fn add_check(&mut self, check: &CheckConstraint<'_>) -> Result<(), Self::Error>;
+    fn add_foreign_key(&mut self, key: &ForeignKeyDeclaration<'_>) -> Result<(), Self::Error>;
+    fn drop_foreign_key(&mut self, name: &[u8]) -> Result<(), Self::Error>;
+    fn drop_check(&mut self, name: &[u8]) -> Result<bool, Self::Error>;
+    fn set_check_enforcement(&mut self, name: &[u8], enforced: bool) -> Result<bool, Self::Error>;
+    fn lookup_constraint(
+        &self,
+        name: &[u8],
+        lookup: ConstraintLookup,
+    ) -> Result<ConstraintMatches, Self::Error>;
     fn register_index_addition(&mut self);
     fn apply_index_mutation(&mut self, index: IndexMutation<'_>) -> Result<(), Self::Error>;
     fn apply_partition_change(&mut self, change: PartitionChange<'_>) -> Result<(), Self::Error>;
@@ -344,6 +372,8 @@ pub trait AlterDefinitionCompiler {
 
 pub enum AlterBindError<E> {
     Compiler(E),
+    Check(CheckError<E>),
+    ConstraintName(ConstraintNameError, Box<[u8]>),
     UnknownClause,
     ColumnsAndPartitions,
     InvisibleColumnsOnly,
@@ -357,12 +387,66 @@ fn classify_clause(action: &Node) -> Option<AlterClause> {
         NodeKind::TableRename => AlterClause::RenameTable,
         NodeKind::TableOptions => AlterClause::TableOptions,
         NodeKind::ConvertTableCharset => AlterClause::ConvertCharset,
-        NodeKind::CheckConstraint | NodeKind::CheckConstraintDrop => AlterClause::Check,
-        NodeKind::AlterCheckConstraint => AlterClause::CheckState,
-        NodeKind::ForeignKey | NodeKind::ForeignKeyDrop => AlterClause::ForeignKey,
-        NodeKind::DropConstraint => AlterClause::DropConstraint,
         _ => return None,
     })
+}
+
+fn bind_constraint_action<C: AlterDefinitionCompiler>(
+    syntax: AlterConstraintSyntax<'_>,
+    compound: bool,
+    compiler: &mut C,
+) -> Result<(), AlterBindError<C::Error>> {
+    use AlterBindError as Error;
+    use AlterConstraintSyntax::*;
+    use ConstraintNameError::*;
+
+    compiler.register_constraint_action();
+    match syntax {
+        AddCheck(_) if compound => Err(Error::CheckWithOtherActions),
+        AddCheck(syntax) => {
+            let existing = compiler.existing_check_names();
+            let check = CheckConstraint::bind(syntax, existing.iter().map(Box::as_ref), || {
+                compiler.generate_check_name()
+            }).map_err(Error::Check)?;
+            compiler.add_check(&check).map_err(Error::Compiler)
+        }
+        AddForeignKey(syntax) => {
+            compiler.add_foreign_key(&ForeignKeyDeclaration::bind(syntax)).map_err(Error::Compiler)
+        }
+        DropForeignKey(name) => compiler.drop_foreign_key(name).map_err(Error::Compiler),
+        DropChecks(names) => {
+            for name in names.iter().map(Node::as_text) {
+                if !compiler.drop_check(name).map_err(Error::Compiler)? {
+                    return Err(Error::ConstraintName(MissingCheck, name.into()));
+                }
+            }
+            Ok(())
+        }
+        DropNamed(name) => {
+            let matches = compiler.lookup_constraint(name, ConstraintLookup::Drop).map_err(Error::Compiler)?;
+            match (matches.check, matches.foreign_key) {
+                (true, true) => Err(Error::ConstraintName(AmbiguousDrop, name.into())),
+                (false, true) => compiler.drop_foreign_key(name).map_err(Error::Compiler),
+                (true, false) if compiler.drop_check(name).map_err(Error::Compiler)? => Ok(()),
+                _ => Err(Error::ConstraintName(Missing, name.into())),
+            }
+        }
+        SetEnforcement { name, check_only, enforced } => {
+            if !check_only {
+                let matches = compiler.lookup_constraint(name, ConstraintLookup::Enforcement).map_err(Error::Compiler)?;
+                if matches.foreign_key {
+                    let error = if matches.check { AmbiguousEnforcement } else { UnsupportedEnforcement };
+                    return Err(Error::ConstraintName(error, name.into()));
+                }
+            }
+            if compiler.set_check_enforcement(name, enforced).map_err(Error::Compiler)? {
+                Ok(())
+            } else {
+                let error = if check_only { MissingCheck } else { Missing };
+                Err(Error::ConstraintName(error, name.into()))
+            }
+        }
+    }
 }
 
 fn bind_actions<C: AlterDefinitionCompiler>(
@@ -420,8 +504,12 @@ fn bind_actions<C: AlterDefinitionCompiler>(
             }
             continue;
         }
+        if let Some(constraint) = action.alter_constraint() {
+            bind_constraint_action(constraint, actions.len() > 1, compiler)?;
+            continue;
+        }
         let clause = classify_clause(action).ok_or(UnknownClause)?;
-        compiler.compile_action(clause, action, actions.len() > 1).map_err(Compiler)?;
+        compiler.compile_action(clause, action).map_err(Compiler)?;
     }
     compiler.check_skip_indexes().map_err(Compiler)?;
     for column in &deferred_columns {
