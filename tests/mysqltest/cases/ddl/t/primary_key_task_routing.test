@@ -1,0 +1,42 @@
+CREATE TABLE pk_route_modify (a INT, b INT NOT NULL);
+INSERT INTO pk_route_modify VALUES (1,11),(2,22);
+ALTER TABLE pk_route_modify ADD PRIMARY KEY(a), MODIFY COLUMN a BIGINT NOT NULL;
+SHOW CREATE TABLE pk_route_modify;
+SELECT a,b FROM pk_route_modify ORDER BY a;
+CREATE TABLE pk_route_double (a INT NOT NULL,b INT NOT NULL);
+INSERT INTO pk_route_double VALUES (1,11);
+--error 1068
+ALTER TABLE pk_route_double MODIFY COLUMN a BIGINT NOT NULL PRIMARY KEY, ADD PRIMARY KEY(b);
+SHOW CREATE TABLE pk_route_double;
+SELECT a,b FROM pk_route_double;
+CREATE TABLE pk_route_change (a INT NOT NULL,b INT NOT NULL);
+INSERT INTO pk_route_change VALUES(1,11);
+--error 1235
+ALTER TABLE pk_route_change CHANGE COLUMN a a_renamed BIGINT NOT NULL, ADD PRIMARY KEY(b);
+SHOW CREATE TABLE pk_route_change;
+SELECT a,b FROM pk_route_change;
+CREATE TABLE pk_route_drop_column (a INT NOT NULL,b INT NOT NULL,c INT);
+INSERT INTO pk_route_drop_column VALUES(1,11,111);
+--error 1235
+ALTER TABLE pk_route_drop_column DROP COLUMN c, ADD PRIMARY KEY(a);
+SHOW CREATE TABLE pk_route_drop_column;
+SELECT a,b,c FROM pk_route_drop_column;
+CREATE TABLE pk_route_heap (a INT NOT NULL,b INT) ORGANIZATION HEAP;
+INSERT INTO pk_route_heap VALUES(1,11);
+--error 1235
+ALTER TABLE pk_route_heap ADD PRIMARY KEY(a), MODIFY COLUMN a BIGINT NOT NULL;
+SHOW CREATE TABLE pk_route_heap;
+SELECT a,b FROM pk_route_heap;
+CREATE TABLE pk_route_before (id INT NOT NULL, b INT NOT NULL);
+INSERT INTO pk_route_before VALUES (1,11);
+--error 1235
+ALTER TABLE pk_route_before ADD KEY ki(b), ADD PRIMARY KEY(id);
+SHOW CREATE TABLE pk_route_before;
+SELECT id,b FROM pk_route_before;
+CREATE TABLE pk_route_after (id INT NOT NULL, b INT NOT NULL);
+INSERT INTO pk_route_after VALUES (1,11);
+--error 1235
+ALTER TABLE pk_route_after ADD PRIMARY KEY(id), ADD KEY ki(b);
+SHOW CREATE TABLE pk_route_after;
+SELECT id,b FROM pk_route_after;
+DROP TABLE pk_route_modify,pk_route_double,pk_route_change,pk_route_drop_column,pk_route_heap,pk_route_before,pk_route_after;

@@ -322,6 +322,9 @@ PrimaryForeignKeyFact read_execution_primary_foreign_key(const PrimaryKeyExecuti
     size_t index) noexcept;
 PrimaryKeyCatalogBool read_execution_primary_child_rowkey(const PrimaryKeyExecutionCatalog &catalog,
     size_t foreign_key, size_t column) noexcept;
+struct PrimaryRoutingColumns;
+struct PrimaryRoutingColumn;
+PrimaryRoutingColumn read_primary_routing_column(const PrimaryRoutingColumns &columns, size_t index) noexcept;
 struct BoundPartitionChange;
 int32_t apply_alteration_partition_change(AlterTableCompileAdapter &ctx,
     const BoundPartitionChange &change) noexcept;

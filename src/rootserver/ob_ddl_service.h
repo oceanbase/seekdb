@@ -493,20 +493,6 @@ public:
   int add_primary_key(
       const common::ObIArray<common::ObString> &pk_column_names,
       share::schema::ObTableSchema &new_table_schema);
-  // 1. table with primary key -> hidden table with new primary key, i.e., modify primary key.
-  // 2. table without primary key -> hidden table with primary key, i.e., add primary key.
-  // 3. table with primary key -> hidden table without primary key, i.e., drop primary key.
-  int create_hidden_table_with_pk_changed(
-      const obcall::ObAlterTableArg &alter_table_arg,
-      const common::ObSArray<common::ObString> &index_columns,
-      const share::schema::ObTableSchema &orgin_table_schema,
-      share::schema::ObTableSchema &new_table_schema,
-      share::schema::ObSchemaGetterGuard &schema_guard,
-      ObDDLOperator &ddl_operator,
-      common::ObMySQLTransaction &trans,
-      common::ObArenaAllocator &allocator,
-      const obcall::ObIndexArg::IndexActionType &index_action_type,
-      const uint64_t data_format_version);
   virtual int rename_table(const obcall::ObRenameTableArg &rename_table_arg);
   virtual int fork_table(const obcall::ObForkTableArg &fork_table_arg, obcall::ObDDLRes &res);
   virtual int fork_database(const obcall::ObForkDatabaseArg &fork_database_arg, obcall::ObDDLRes &res);
@@ -1080,9 +1066,6 @@ int check_will_be_having_domain_index_operation(
       const share::schema::AlterTableSchema &alter_table_schema,
       const share::schema::ObTableSchema *&table_schema,
       bool if_offline_ddl = false);
-  int check_support_alter_pk_and_columns(const obcall::ObAlterTableArg &alter_table_arg,
-                                         const obcall::ObIndexArg::IndexActionType &index_action_type,
-                                         bool &is_support);
   int check_alter_table_index(const obcall::ObAlterTableArg &alter_table_arg,
                               const ObTableSchema &orig_table_schema,
                               share::ObDDLType &ddl_type,

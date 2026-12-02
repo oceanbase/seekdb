@@ -1742,6 +1742,32 @@ mod ffi {
         Add,
         Replace,
         Drop,
+        Other,
+    }
+
+    struct PrimaryRoutingColumn {
+        available: bool,
+        modify: bool,
+        declares_primary_key: bool,
+    }
+
+    enum PrimaryTaskRoute {
+        Add,
+        Replace,
+        Drop,
+        Redefine,
+        Heap,
+        Compound,
+        MultiplePrimaryKeys,
+        Unexpected,
+    }
+
+    enum PrimaryApplicationPlan {
+        Drop,
+        Set,
+        SetDuringRedefinition,
+        InvalidMembers,
+        TooManyMembers,
     }
 
     struct PrimaryExecutionFacts {
@@ -3291,6 +3317,8 @@ mod ffi {
         fn read_execution_primary_child_rowkey(
             catalog: &PrimaryKeyExecutionCatalog, foreign_key: usize, column: usize,
         ) -> PrimaryKeyCatalogBool;
+        type PrimaryRoutingColumns;
+        fn read_primary_routing_column(columns: &PrimaryRoutingColumns, index: usize) -> PrimaryRoutingColumn;
         fn apply_alteration_partition_change(
             ctx: Pin<&mut AlterTableCompileAdapter>,
             change: &BoundPartitionChange<'_>,
@@ -4063,6 +4091,13 @@ mod ffi {
             action: PrimaryExecutionAction, facts: PrimaryExecutionFacts,
             catalog: &PrimaryKeyExecutionCatalog,
         ) -> PrimaryExecutionCheck;
+        fn route_primary_key_task(
+            action: PrimaryExecutionAction, has_task: bool, heap: bool,
+            column_count: usize, columns: &PrimaryRoutingColumns,
+        ) -> PrimaryTaskRoute;
+        fn plan_primary_key_application(
+            action: PrimaryExecutionAction, members: usize, max_members: usize, alters_columns: bool,
+        ) -> PrimaryApplicationPlan;
         fn bind_implicit_partition_key(
             reader: &ImplicitPartitionKeyReader, column_count: usize, require_primary_key: bool,
         ) -> ImplicitKeyPlan;
@@ -8190,15 +8225,32 @@ impl crate::primary_key::ExecutionCatalog for ffi::PrimaryKeyExecutionCatalog {
     }
 }
 
+impl TryFrom<ffi::PrimaryExecutionAction> for crate::primary_key::ChangeAction {
+    type Error = ();
+
+    fn try_from(action: ffi::PrimaryExecutionAction) -> Result<Self, ()> {
+        use ffi::PrimaryExecutionAction as Action;
+        match action {
+            Action::Add => Ok(Self::Add),
+            Action::Replace => Ok(Self::Replace),
+            Action::Drop => Ok(Self::Drop),
+            _ => Err(()),
+        }
+    }
+}
+
 fn validate_primary_key_execution(
     action: ffi::PrimaryExecutionAction,
     facts: ffi::PrimaryExecutionFacts,
     catalog: &ffi::PrimaryKeyExecutionCatalog,
 ) -> ffi::PrimaryExecutionCheck {
-    use crate::primary_key::{self, AlterError, ExecutionChange};
-    use ffi::{PrimaryChangeDiagnostic as Diagnostic, PrimaryExecutionAction as Action};
+    use crate::primary_key::{self, AlterError, ChangeAction as Action, ExecutionChange};
+    use ffi::PrimaryChangeDiagnostic as Diagnostic;
 
     let from_service = |code| ffi::PrimaryExecutionCheck { code, diagnostic: Diagnostic::Allowed };
+    let Ok(action) = Action::try_from(action) else {
+        return from_service(ERR_UNEXPECTED);
+    };
     let change = match action {
         Action::Add => ExecutionChange::Add {
             with_primary: facts.changed_with_primary,
@@ -8215,13 +8267,67 @@ fn validate_primary_key_execution(
             implicit_partition_key: facts.original_implicit_partition_key,
             foreign_keys: facts.foreign_keys,
         },
-        _ => return from_service(ERR_UNEXPECTED),
     };
     match primary_key::validate_execution(change, catalog) {
         Ok(()) => from_service(0),
         Err(AlterError::Service(code)) => from_service(code),
         Err(AlterError::Column(_)) => from_service(ERR_UNEXPECTED),
         Err(AlterError::Operation(error)) => ffi::PrimaryExecutionCheck { code: 0, diagnostic: error.into() },
+    }
+}
+
+fn route_primary_key_task(
+    action: ffi::PrimaryExecutionAction,
+    has_task: bool,
+    heap: bool,
+    column_count: usize,
+    columns: &ffi::PrimaryRoutingColumns,
+) -> ffi::PrimaryTaskRoute {
+    use crate::primary_key::{self, ChangeAction, ColumnChange, Task, TaskError};
+    use ffi::PrimaryTaskRoute as Route;
+
+    let Ok(action) = ChangeAction::try_from(action) else {
+        return Route::Unexpected;
+    };
+    let changes = (0..column_count).map(|index| {
+        let member = ffi::read_primary_routing_column(columns, index);
+        member.available
+            .then_some(ColumnChange {
+                modify: member.modify,
+                declares_primary_key: member.declares_primary_key,
+            })
+            .ok_or(())
+    });
+    match primary_key::route_task(action, has_task, heap, changes) {
+        Ok(Task::Add) => Route::Add,
+        Ok(Task::Replace) => Route::Replace,
+        Ok(Task::Drop) => Route::Drop,
+        Ok(Task::Redefine) => Route::Redefine,
+        Err(TaskError::Heap) => Route::Heap,
+        Err(TaskError::Compound) => Route::Compound,
+        Err(TaskError::MultiplePrimaryKeys) => Route::MultiplePrimaryKeys,
+        Err(TaskError::Catalog(())) => Route::Unexpected,
+    }
+}
+
+fn plan_primary_key_application(
+    action: ffi::PrimaryExecutionAction,
+    members: usize,
+    max_members: usize,
+    alters_columns: bool,
+) -> ffi::PrimaryApplicationPlan {
+    use crate::primary_key::{self, Application, ApplicationError, ChangeAction};
+    use ffi::PrimaryApplicationPlan as Plan;
+
+    let Ok(action) = ChangeAction::try_from(action) else {
+        return Plan::InvalidMembers;
+    };
+    match primary_key::plan_application(action, members, max_members, alters_columns) {
+        Ok(Application::Drop) => Plan::Drop,
+        Ok(Application::Set) => Plan::Set,
+        Ok(Application::SetDuringRedefinition) => Plan::SetDuringRedefinition,
+        Err(ApplicationError::InvalidMembers) => Plan::InvalidMembers,
+        Err(ApplicationError::TooManyMembers) => Plan::TooManyMembers,
     }
 }
 

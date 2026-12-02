@@ -297,6 +297,89 @@ pub(crate) trait ExecutionCatalog {
     ) -> Result<bool, Self::Error>;
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum ChangeAction {
+    Add,
+    Replace,
+    Drop,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Task {
+    Add,
+    Replace,
+    Drop,
+    Redefine,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum TaskError<E> {
+    Catalog(E),
+    Heap,
+    Compound,
+    MultiplePrimaryKeys,
+}
+
+pub(crate) struct ColumnChange {
+    pub modify: bool,
+    pub declares_primary_key: bool,
+}
+
+pub(crate) fn route_task<E>(
+    action: ChangeAction,
+    has_task: bool,
+    heap: bool,
+    column_changes: impl IntoIterator<Item = Result<ColumnChange, E>>,
+) -> Result<Task, TaskError<E>> {
+    match action {
+        ChangeAction::Add if heap => Err(TaskError::Heap),
+        ChangeAction::Add if !has_task => Ok(Task::Add),
+        ChangeAction::Add => {
+            for change in column_changes {
+                let change = change.map_err(TaskError::Catalog)?;
+                if !change.modify {
+                    return Err(TaskError::Compound);
+                }
+                if change.declares_primary_key {
+                    return Err(TaskError::MultiplePrimaryKeys);
+                }
+            }
+            Ok(Task::Redefine)
+        }
+        _ if has_task => Err(TaskError::Compound),
+        ChangeAction::Replace if heap => Err(TaskError::Heap),
+        ChangeAction::Replace => Ok(Task::Replace),
+        ChangeAction::Drop => Ok(Task::Drop),
+    }
+}
+
+pub(crate) enum Application {
+    Drop,
+    Set,
+    SetDuringRedefinition,
+}
+
+pub(crate) enum ApplicationError {
+    InvalidMembers,
+    TooManyMembers,
+}
+
+pub(crate) fn plan_application(
+    action: ChangeAction,
+    members: usize,
+    max_members: usize,
+    alters_columns: bool,
+) -> Result<Application, ApplicationError> {
+    match action {
+        ChangeAction::Drop if members == 0 => Ok(Application::Drop),
+        ChangeAction::Drop => Err(ApplicationError::InvalidMembers),
+        _ if members == 0 => Err(ApplicationError::InvalidMembers),
+        _ if members > max_members => Err(ApplicationError::TooManyMembers),
+        ChangeAction::Add if alters_columns => Ok(Application::SetDuringRedefinition),
+        ChangeAction::Add | ChangeAction::Replace => Ok(Application::Set),
+    }
+}
+
 pub(crate) fn validate_execution<C: ExecutionCatalog>(
     change: ExecutionChange,
     catalog: &C,
@@ -350,6 +433,66 @@ pub(crate) fn validate_execution<C: ExecutionCatalog>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn primary_task_conflicts_are_reported_in_statement_order() {
+        let modification = || {
+            Ok::<_, ()>(ColumnChange {
+                modify: true,
+                declares_primary_key: false,
+            })
+        };
+        let incompatible = || {
+            Ok::<_, ()>(ColumnChange {
+                modify: false,
+                declares_primary_key: true,
+            })
+        };
+        let untouched = || -> Result<ColumnChange, ()> { panic!("columns are not needed") };
+
+        assert_eq!(
+            route_task(ChangeAction::Add, true, false, [modification()]),
+            Ok(Task::Redefine)
+        );
+        assert_eq!(
+            route_task(ChangeAction::Add, true, false, [incompatible(), Err(())]),
+            Err(TaskError::Compound)
+        );
+        assert_eq!(
+            route_task(
+                ChangeAction::Add,
+                true,
+                true,
+                std::iter::once_with(untouched)
+            ),
+            Err(TaskError::Heap)
+        );
+        assert_eq!(
+            route_task(
+                ChangeAction::Replace,
+                true,
+                true,
+                std::iter::once_with(untouched)
+            ),
+            Err(TaskError::Compound)
+        );
+    }
+
+    #[test]
+    fn adding_a_primary_key_defers_rebuild_only_with_column_changes() {
+        assert!(matches!(
+            plan_application(ChangeAction::Add, 1, 64, true),
+            Ok(Application::SetDuringRedefinition)
+        ));
+        assert!(matches!(
+            plan_application(ChangeAction::Replace, 1, 64, true),
+            Ok(Application::Set)
+        ));
+        assert!(matches!(
+            plan_application(ChangeAction::Replace, 65, 64, true),
+            Err(ApplicationError::TooManyMembers)
+        ));
+    }
 
     #[test]
     fn alter_primary_admission_precedes_column_binding() {
