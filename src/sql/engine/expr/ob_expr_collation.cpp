@@ -165,7 +165,6 @@ ObExprCoercibility::ObExprCoercibility(ObIAllocator &alloc)
                     1,
                     VALID_FOR_GENERATED_COL, NOT_ROW_DIMENSION)
 {
-  disable_operand_auto_cast();
 }
 
 ObExprCoercibility::~ObExprCoercibility()
@@ -343,7 +342,6 @@ ObExprCmpMeta::ObExprCmpMeta(ObIAllocator &alloc)
   /*
    * CmpMeta needs to display CalcMeta, type1's get_type() is int, meta_type is varchar, no conversion needed
    */
-  disable_operand_auto_cast();
 }
 
 ObExprCmpMeta::~ObExprCmpMeta()

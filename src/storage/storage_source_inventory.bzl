@@ -125,7 +125,6 @@ STORAGE_UNITY_GROUPS = [
             "src/storage/blocksstable/ob_simplified_sstable_macro_block_header.cpp",
             "src/storage/blocksstable/ob_sstable_meta.cpp",
             "src/storage/blocksstable/ob_logic_macro_id.cpp",
-            "src/storage/blocksstable/ob_sstable_printer.cpp",
             "src/storage/blocksstable/ob_storage_cache_suite.cpp",
             "src/storage/blocksstable/ob_storage_datum.cpp",
             "src/storage/blocksstable/ob_datum_row.cpp",

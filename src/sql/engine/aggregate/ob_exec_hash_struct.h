@@ -21,7 +21,6 @@
 #include "common/row/ob_row_store.h"
 #include "lib/utility/utility.h"
 #include "lib/ob_define.h"
-#include "sql/engine/basic/ob_chunk_row_store.h"
 #include "lib/container/ob_2d_array.h"
 #include "sql/engine/basic/ob_chunk_datum_store.h"
 #include "sql/engine/ob_sql_mem_mgr_processor.h"

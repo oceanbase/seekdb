@@ -246,7 +246,6 @@ SHARE_UNITY_GROUPS = [
             "src/share/geo/ob_geo_func_buffer.cpp",
             "src/share/geo/ob_geo_func_isvalid.cpp",
             "src/share/geo/ob_geometry_cast.cpp",
-            "src/share/geo/ob_wkb_to_json_visitor.cpp",
             "src/share/geo/ob_wkb_to_json_bin_visitor.cpp",
             "src/share/geo/ob_wkb_byte_order_visitor.cpp",
             "src/share/geo/ob_geo_3d.cpp",

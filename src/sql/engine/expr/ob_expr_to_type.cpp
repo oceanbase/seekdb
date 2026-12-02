@@ -35,7 +35,6 @@ ObExprToType::ObExprToType(ObIAllocator &alloc)
       expect_type_(ObMaxType),
       cast_mode_(CM_NONE)
 {
-  disable_operand_auto_cast();
 }
 int ObExprToType::calc_result_type1(ObExprResType &type,
                                     ObExprResType &type1,

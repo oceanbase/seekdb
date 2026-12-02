@@ -55,50 +55,6 @@ class ObRawExpr;
 class ObExprCGCtx;
 class ObSubQueryIterator;
 
-enum CollectionPredRes {
-  COLL_PRED_INVALID = -1,
-  COLL_PRED_FALSE,
-  COLL_PRED_TRUE,
-  COLL_PRED_NULL,
-  COLL_PRED_FIRST_COLL_ZERO,
-  COLL_PRED_SECOND_COLL_ZERO,
-  COLL_PRED_BOTH_COLL_ZERO,
-};
-class ObFuncInputType
-{
-public:
-  ObFuncInputType() :
-      calc_meta_(), max_length_(0), flag_(0)
-  {}
-
-  ObFuncInputType(common::ObObjMeta calc_meta, common::ObLength max_length, uint32_t flag) :
-                  calc_meta_(calc_meta), max_length_(max_length), flag_(flag)
-  {
-    if (OB_UNLIKELY(calc_meta.get_type() >= common::ObMaxType)) {
-      SQL_LOG_RET(ERROR, common::OB_ERR_UNEXPECTED, "the wrong type");
-    }
-  }
-  virtual ~ObFuncInputType() {}
-
-
-  common::ObObjType get_calc_type() const { return calc_meta_.get_type(); }
-  common::ObLength get_length() const { return max_length_; }
-  const common::ObObjMeta &get_calc_meta() const { return calc_meta_; }
-  common::ObLength get_max_length() const { return max_length_; }
-  bool is_zerofill() const { return flag_ & ZEROFILL_FLAG; }
-
-  TO_STRING_KV(N_CALC_META,
-               calc_meta_,
-               N_LENGTH,
-               max_length_,
-               N_FLAG,
-               flag_);
-private:
-  common::ObObjMeta calc_meta_; // Convert ObObj to the type specified by calc_meta_
-  common::ObLength max_length_; // used for zerofill
-  uint32_t flag_;
-};
-
 // Adaptive filter:
 // In every slide window with window_size_, we check the realtime filter rate of the filter,
 // if the realtime filter rate is too low, we disable it in the following slide window.
@@ -192,20 +148,6 @@ public:
 
 };
 
-class ObFastExprOperator
-{
-public:
-  ObFastExprOperator(ObExprOperatorType operator_type)
-    : op_type_(operator_type)
-  { }
-  virtual ~ObFastExprOperator() {}
-  virtual int calc(common::ObExprCtx &expr_ctx, const common::ObNewRow &row, common::ObObj &result) const = 0;
-  inline ObExprOperatorType get_op_type() const { return op_type_; }
-  virtual int assign(const ObFastExprOperator &other) = 0;
-protected:
-  ObExprOperatorType op_type_;
-};
-
 #define DECLARE_SET_LOCAL_SESSION_VARS \
   virtual int set_local_session_vars(ObRawExpr *raw_expr, \
                                     const ObBasicSessionInfo *session, \
@@ -293,7 +235,6 @@ public:
 
   inline const ObExprResType &get_result_type() const {return result_type_;}
   inline ObExprResType &get_result_type() { return result_type_; }
-  inline const common::ObIArray<ObFuncInputType> &get_input_types() const {return input_types_;}
   inline void set_result_type(const ObExprResType &type) { result_type_ = type; }
   inline void set_result_type(const common::ObObjType &type) { result_type_.set_type(type); }
   inline void set_row_dimension(const int32_t row_dimension) { row_dimension_ = row_dimension; }
@@ -348,51 +289,6 @@ public:
                                 common::ObIArray<common::ObObj*> &arg_arrs) const;
   //end define derive type from expr argment value
 
-  virtual int calc_result0(common::ObObj &result, common::ObExprCtx &expr_ctx) const;
-  virtual int calc_result1(common::ObObj &result,
-                           const common::ObObj &obj,
-                           common::ObExprCtx &expr_ctx) const;
-  virtual int calc_result2(common::ObObj &result,
-                           const common::ObObj &obj1,
-                           const common::ObObj &obj2,
-                           common::ObExprCtx &expr_ctx) const;
-  virtual int calc_result3(common::ObObj &result,
-                           const common::ObObj &obj1,
-                           const common::ObObj &obj2,
-                           const common::ObObj &obj3,
-                           common::ObExprCtx &expr_ctx) const;
-  /**
-   * cal value
-   * @param[out] result
-   * @param[in]  objs        array ob input arguments
-   * @param[in]  param_num   number of obobj(value) const
-   */
-  virtual int calc_resultN(common::ObObj &result,
-                           const common::ObObj *objs_array,
-                           int64_t param_num,
-                           common::ObExprCtx &expr_ctx) const;
-  /**
-   * call the operation on the stack
-   * pop the input argument from the stack and push the result into it
-   * @param stack [in/out]
-   * @param stack_size [in/out]
-   *
-   * @return ob error
-   */
-  virtual int call(common::ObObj *stack, int64_t &stack_size, common::ObExprCtx &expr_ctx) const;
-
-  // call() interface is used for postfix expression evaluation, will be discard.
-  // eval() is called in infix expression evaluation, support lazy evaluate.
-  virtual int eval(common::ObExprCtx &expr_ctx, common::ObObj &val,
-      common::ObObj *params, int64_t param_num) const;
-
-  // parameter evaluation.
-  // NOTICE: %param must in %params array which passed by eval().
-  int get_param_is_boolean(common::ObExprCtx &expr_ctx,
-                                const common::ObObj &param,
-                                bool &is_boolean) const;
-
-  inline bool is_param_lazy_eval() const { return param_lazy_eval_; }
 
   inline static bool is_type_valid(const common::ObObjType &type);
   inline static bool is_type_valid_regexp(const common::ObObjType &type);
@@ -406,8 +302,7 @@ public:
          N_PARAM_NUM, param_num_,
          N_DIM, row_dimension_,
          N_REAL_PARAM_NUM, real_param_num_,
-         N_RESULT_TYPE, result_type_,
-         N_INPUT_TYPE, input_types_);
+         N_RESULT_TYPE, result_type_);
     J_OBJ_END();
     return pos;
   }
@@ -608,22 +503,8 @@ protected:
                                        int64_t param_num);
   static common::ObObjType get_calc_cast_type(common::ObObjType param_type, common::ObObjType calc_type);
 
-  void disable_operand_auto_cast() { operand_auto_cast_ = false; }
 private:
   static common::ObObjType enumset_calc_types_[2 /*use_subschema*/][common::ObMaxTC];
-  /*
-   * The framework itself provides a generic data type conversion method, converting parameters to types in input_types_.
-   * This may not be the behavior expected by the expression, if this behavior needs to be disabled, it must be explicitly called in the constructor disable_operand_auto_cast().
-   *
-   * @output: The conversion result is saved in place on the stack.
-   */
-  int cast_operand_type(common::ObObj *params,
-                        const int64_t param_num,
-                        common::ObExprCtx &expr_ctx) const;
-
-  int OB_INLINE cast_operand_type(common::ObObj &param, const ObFuncInputType &type,
-      common::ObExprCtx &expr_ctx) const;
-
   // disallow copy
   DISALLOW_COPY_AND_ASSIGN(ObExprOperator);
   // types and constants
@@ -659,25 +540,7 @@ protected:
   const int32_t param_num_;     /* expected param number*/
   int32_t row_dimension_;     /* if row, it is the number of row items, else -1 */
   int32_t real_param_num_;/* if param is ObRowType, param_num_ mean num of row  */
-  // is operand auto cast enabled, no need to serialize.
-  bool operand_auto_cast_;
-  // is param lazy evaluate supported, no need to serialize.
-  bool param_lazy_eval_;
   ObExprResType result_type_;
-  /*
-   * To determine the meta information of each operand (such as target type, zerofill, length, etc.)
-   * during the resolve phase, we need to add @input_types_, and record the target type of each operand
-   * inside it during the calc_result_type phase.
-   *
-   * detail: During the calc_result_type phase, all information about the operator is known, especially
-   * what type each operand needs to be converted to during the operation. During the postfix expression
-   * calculation phase, the calculation framework will convert ObObj according to the types specified
-   * in @input_types_, and then call calc_result.
-   * Inside calc_result, there is no need to concern the type of the operands; only an assert on the type
-   * is required.
-   */
-  typedef common::ObFixedArray<ObFuncInputType, common::ObIAllocator> ObExprOperatorInputTypeArray;
-  ObExprOperatorInputTypeArray input_types_;
   /* Indicates whether to perform automatic character set conversion, used during type inference, no need for serialization
    * 1, this variable controls automatic character set conversion, it defaults to affecting all expressions, any newly added expressions,
    *   will go through this conversion, the hope is that new expressions added through this framework do not need to write character set conversion related code,
@@ -698,7 +561,7 @@ class ObPhysicalPlanCtx;
 int64_t get_cur_time(ObPhysicalPlanCtx *phy_plan_ctx);
 int get_tz_offset(const common::ObTimeZoneInfo *tz_info, int64_t &offset);
 
-inline ObExprOperator::ObExprOperator(common::ObIAllocator &alloc,
+inline ObExprOperator::ObExprOperator(common::ObIAllocator &,
                                       ObExprOperatorType type,
                                       const char *name,
                                       int32_t param_num,
@@ -712,10 +575,7 @@ inline ObExprOperator::ObExprOperator(common::ObIAllocator &alloc,
       param_num_(param_num),
       row_dimension_(row_dimension),
       real_param_num_(param_num),
-      operand_auto_cast_(true),
-      param_lazy_eval_(false),
       result_type_(),
-      input_types_(alloc),
       need_charset_convert_(true),
       raw_expr_(NULL),
       is_called_in_sql_(true),
@@ -856,68 +716,12 @@ inline int ObExprOperator::calc_result_typeN(ObExprResType &type,
   return common::OB_NOT_IMPLEMENT;
 }
 
-inline int ObExprOperator::calc_result0(common::ObObj &result, common::ObExprCtx &expr_ctx) const
-{
-  UNUSED(result);
-  UNUSED(expr_ctx);
-  return common::OB_NOT_IMPLEMENT;
-}
-
-inline int ObExprOperator::calc_result1(common::ObObj &result,
-                                        const common::ObObj &obj,
-                                        common::ObExprCtx &expr_ctx) const
-{
-  UNUSED(result);
-  UNUSED(obj);
-  UNUSED(expr_ctx);
-  return common::OB_NOT_IMPLEMENT;
-}
-
-inline int ObExprOperator::calc_result2(common::ObObj &result,
-                                        const common::ObObj &obj1,
-                                        const common::ObObj &obj2,
-                                        common::ObExprCtx &expr_ctx) const
-{
-  UNUSED(result);
-  UNUSED(obj1);
-  UNUSED(obj2);
-  UNUSED(expr_ctx);
-  return common::OB_NOT_IMPLEMENT;
-}
-
-inline int ObExprOperator::calc_result3(common::ObObj &result,
-                                        const common::ObObj &obj1,
-                                        const common::ObObj &obj2,
-                                        const common::ObObj &obj3,
-                                        common::ObExprCtx &expr_ctx) const
-{
-  UNUSED(result);
-  UNUSED(obj1);
-  UNUSED(obj2);
-  UNUSED(obj3);
-  UNUSED(expr_ctx);
-  return common::OB_NOT_IMPLEMENT;
-}
-
-inline int ObExprOperator::calc_resultN(common::ObObj &result,
-                                        const common::ObObj *objs,
-                                        int64_t param_num,
-                                        common::ObExprCtx &expr_ctx) const
-{
-  UNUSED(result);
-  UNUSED(objs);
-  UNUSED(param_num);
-  UNUSED(expr_ctx);
-  return common::OB_NOT_IMPLEMENT;
-}
-
 inline void ObExprOperator::reset()
 {
   common::ObDLinkBase<ObExprOperator>::reset();
   row_dimension_ = NOT_ROW_DIMENSION;
   result_type_.set_type(common::ObMaxType);
   result_type_.reset();
-  input_types_.reset();
   is_called_in_sql_ = true;
 }
 
@@ -1137,10 +941,6 @@ public:
                                 ObExprResType *types,
                                 int64_t param_num,
                                 common::ObExprTypeCtx &type_ctx) const;
-  virtual int calc_result2(common::ObObj &result, const common::ObObj &obj1,
-                           const common::ObObj &obj2,
-                           common::ObExprCtx &expr_ctx, bool is_null_safe,
-                           common::ObCmpOp cmp_op) const;
 
   static int is_equal_transitive(const common::ObObjMeta &meta1,
                                  const common::ObObjMeta &meta2,
@@ -1195,15 +995,6 @@ public:
    static int get_equal_meta(common::ObObjMeta &meta,
                              const common::ObObjMeta &meta1,
                              const common::ObObjMeta &meta2);
-  // This function is added for UDT comparison in pl, UDT comparison does not require cast, the behavior of this function is consistent with set_cmp_func.
-  // The reason for adding this function instead of using set_cmp_func is because this function is called in calc_reult_2, and this function is
-  // const modified, adding this function is for compatibility with the former. At the same time, modify cmp_op_func2_ to mutable.
-  // Prepare for pl's udt comparison, when comparing udt, compare the values of its internal elements rather than the udt itself.
-  static int pl_udt_compare2(CollectionPredRes &cmp_result, const common::ObObj &obj1,
-                      const common::ObObj &obj2, ObExecContext &exec_ctx,
-                      const common::ObCmpOp cmp_op);
-
-
   // get_const_cast_mode returns cast_mode for const/calculated params when compares with decimal type column
   // col is defined as number(10, 3)
   // 1. col >= 12.2341  <=> col >= 12.235
@@ -1248,12 +1039,6 @@ public:
     ObCmpOp cmp_op = get_cmp_op(op_type);
     return get_const_cast_mode(cmp_op, right_const_param);
   }
-
-  static int eval_compare_composite(CollectionPredRes &cmp_result,
-                                    const common::ObObj &obj1,
-                                    const common::ObObj &obj2,
-                                    ObExecContext &exec_ctx,
-                                    const ObCmpOp cmp_op);
 
   OB_INLINE static common::ObCmpOp get_cmp_op(const ObExprOperatorType type) {
     /*
@@ -1410,17 +1195,6 @@ public:
                                 ObExprResType *types,
                                 int64_t param_num,
                                 common::ObExprTypeCtx &type_ctx) const;
-  int calc_result2(common::ObObj &result,
-                   const common::ObObj &obj1,
-                   const common::ObObj &obj2,
-                   common::ObExprCtx &expr_ctx) const;
-  int calc_resultN(common::ObObj &result,
-                   const common::ObObj *param_array,
-                   int64_t param_num,
-                   common::ObExprCtx &expr_ctx) const;
-  virtual int call(common::ObObj *stack, int64_t &stack_size, common::ObExprCtx &expr_ctx) const;
-  virtual int eval(common::ObExprCtx &expr_ctx, common::ObObj &val,
-      common::ObObj *params, int64_t param_num) const override;
 
   static int subquery_cmp_eval(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &expr_datum);
 
@@ -1431,30 +1205,6 @@ public:
                        K_(left_is_iter),
                        K_(right_is_iter));
 protected:
-  // Processing the result of a subquery as a vector, in this case, the result of the subquery can have at most one row of data, multiple rows are not allowed
-  // According to the characteristics of vectors, the result of the subquery cannot be a single column of data, the result of a single row and single column subquery is a scalar
-  int calc_result_with_none(common::ObObj &result,
-                            const common::ObNewRow &left_row,
-                            int64_t subquery_idx,
-                            common::ObExprCtx &expr_ctx) const;
-  // Handle comparison ALL(subquery) case,
-  // In this case, the subquery result is a set, and the comparison result of all elements in the set is true, the entire expression result is true
-  // Otherwise, the expression result is false
-  int calc_result_with_all(common::ObObj &result,
-                           const common::ObNewRow &left_row,
-                           int64_t subquery_idx,
-                           common::ObExprCtx &expr_ctx) const;
-  // Handle comparison ANY(subquery) case,
-  // In this case, the subquery result is a collection, and at least one element in the collection has a comparison result of true, the entire expression result is true
-  // Otherwise, the expression result is false
-  int calc_result_with_any(common::ObObj &result,
-                           const common::ObNewRow &left_row,
-                           int64_t subquery_idx,
-                           common::ObExprCtx &expr_ctx) const;
-  virtual int compare_single_row(const common::ObNewRow &left_row,
-                                 const common::ObNewRow &right_row,
-                                 common::ObExprCtx &expr_ctx,
-                                 common::ObObj &result) const;
   virtual int calc_result_type2_(ObExprResType &type,
                                 ObExprResType &type1,
                                 ObExprResType &type2,
@@ -1502,12 +1252,6 @@ typedef int (*ObCalcTypeFunc)(common::ObObjType &calc_type,
                               common::ObObjType &calc_ob2_type,
                               const common::ObObjType type1,
                               const common::ObObjType type2);
-typedef int (*ObArithFunc)(common::ObObj &res,
-                           const common::ObObj &left,
-                           const common::ObObj &right,
-                           common::ObIAllocator *allocator,
-                           common::ObScale scale);
-
 class ObArithExprOperator : public ObExprOperator
 {
 public:
@@ -1517,12 +1261,10 @@ public:
                       int32_t param_num,
                       int32_t dimension,
                       ObResultTypeFunc result_type_func,
-                      ObCalcTypeFunc calc_type_func,
-                      const ObArithFunc *arith_funcs)
+                      ObCalcTypeFunc calc_type_func)
       : ObExprOperator(alloc, type, name, param_num, VALID_FOR_GENERATED_COL, dimension),
       result_type_func_(result_type_func),
-      calc_type_func_(calc_type_func),
-      arith_funcs_(arith_funcs)
+      calc_type_func_(calc_type_func)
   {
   };
 
@@ -1579,39 +1321,8 @@ protected:
                                 ObExprResType &type1,
                                 ObExprResType &type2,
                                 common::ObExprTypeCtx &type_ctx) const;
-  virtual int calc_result2(common::ObObj &result,
-                           const common::ObObj &left,
-                           const common::ObObj &right,
-                           common::ObExprCtx &expr_ctx) const;
-  static int calc(common::ObObj &result,
-                  const common::ObObj &left,
-                  const common::ObObj &right,
-                  common::ObIAllocator *allocator,
-                  common::ObScale scale,
-                  ObCalcTypeFunc calc_type_func,
-                  const ObArithFunc *arith_funcs);
-  static int calc(common::ObObj &result,
-                  const common::ObObj &left,
-                  const common::ObObj &right,
-                  common::ObExprCtx &expr_ctx,
-                  common::ObScale calc_scale,
-                  ObCalcTypeFunc calc_type_func,
-                  const ObArithFunc *arith_funcs);
-
   ObResultTypeFunc result_type_func_;
   ObCalcTypeFunc calc_type_func_;
-  const ObArithFunc *arith_funcs_;
-protected:
-  static int calc_(common::ObObj &res,
-                   const common::ObObj &left,
-                   const common::ObObj &right,
-                   common::ObExprCtx &expr_ctx,
-                   common::ObScale calc_scale,
-                   common::ObObjType calc_type,
-                   const ObArithFunc *arith_func);
-  static bool is_datetime_add_minus_calc(const common::ObObjType calc_type,
-                                         const ObArithFunc *arith_funcs);
-
 };
 
 class ObVectorExprOperator : public ObExprOperator
@@ -1953,15 +1664,6 @@ public:
                                 ObExprResType &type1,
                                 ObExprResType &type2,
                                 common::ObExprTypeCtx &type_ctx) const;
-  virtual int calc_result2(common::ObObj &result,
-                           const common::ObObj &obj1,
-                           const common::ObObj &obj2,
-                           common::ObExprCtx &expr_ctx) const;
-  virtual int calc_result3(common::ObObj &result,
-                           const common::ObObj &obj1,
-                           const common::ObObj &obj2,
-                           const common::ObObj &obj3,
-                           common:: ObExprCtx &expr_ctx) const;
   // for sql engine 3.0
   static int calc_(const ObExpr &expr, const ObExpr &sub_arg, const ObExpr &ori_arg,
                    ObEvalCtx &ctx, ObDatum &res_datum);
@@ -1970,7 +1672,6 @@ public:
   virtual int cg_expr(ObExprCGCtx &op_cg_ctx, const ObRawExpr &raw_expr,
                       ObExpr &rt_expr) const;
 private:
-  OB_INLINE static int get_pos_int64(const common::ObObj &obj, common::ObExprCtx &expr_ctx, int64_t &out);
 };
 
 class ObExprFindIntCachedValue : public ObExprOperatorCtx

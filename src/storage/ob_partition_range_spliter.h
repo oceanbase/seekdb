@@ -17,32 +17,20 @@
 #ifndef OB_PARTITION_RANGE_SPLITER_H
 #define OB_PARTITION_RANGE_SPLITER_H
 
-#include "storage/access/ob_table_access_param.h"
-#include "storage/access/ob_table_access_context.h"
 #include "ob_storage_struct.h"
 #include "lib/utility/ob_print_utils.h"
 #include "lib/container/ob_heap.h"
 #include "common/rowkey/ob_rowkey.h"
 #include "lib/container/ob_array_array.h"
-#include "storage/access/ob_store_row_iterator.h"
 #include "storage/tablet/ob_table_store_util.h"
 #include "storage/meta_mem/ob_tablet_handle.h"
 #include "access/ob_index_sstable_estimator.h"
 
 namespace oceanbase
 {
-namespace compaction
-{
-class ObTabletMergeCtx;
-}
 namespace memtable
 {
 class ObIMemtableCtxFactory;
-}
-namespace blocksstable
-{
-class ObDataMacroBlockMeta;
-class ObSSTableSecMetaIterator;
 }
 namespace storage
 {
@@ -728,104 +716,6 @@ private:
       ObBinaryHeap<ObSplitRangeHeapElement, ObSplitRangeHeapElementCompator> &heap,
       ObArrayArray<ObRange> &multi_range_split_array,
       const bool for_compaction);
-};
-
-class ObPartitionMajorSSTableRangeSpliter
-{
-public:
-  ObPartitionMajorSSTableRangeSpliter();
-  virtual ~ObPartitionMajorSSTableRangeSpliter();
-  int init(const ObITableReadInfo &index_read_info, blocksstable::ObSSTable *major_sstable,
-           int64_t tablet_size, common::ObIAllocator &allocator);
-  int split_ranges(common::ObIArray<ObStoreRange> &ranges);
-private:
-  virtual int scan_major_sstable_secondary_meta(const blocksstable::ObDatumRange &scan_range,
-                                                blocksstable::ObSSTableSecMetaIterator *&meta_iter);
-  int generate_ranges_by_macro_block(int64_t parallel_degree,
-                                     common::ObIArray<ObStoreRange> &ranges);
-private:
-  blocksstable::ObSSTable *major_sstable_;
-  const storage::ObITableReadInfo *index_read_info_;
-  int64_t tablet_size_;
-  common::ObIAllocator *allocator_;
-  bool is_inited_;
-};
-
-class ObPartitionIncrementalRangeSpliter
-{
-  static const int64_t DEFAULT_NOISY_ROW_NUM_SKIPPED = 1000;
-  static const int64_t DEFAULT_ROW_NUM_PER_RANGE = 1000000;
-  typedef common::ObIArray<blocksstable::ObDatumRange> ObDatumRangeArray;
-public:
-  ObPartitionIncrementalRangeSpliter();
-  virtual ~ObPartitionIncrementalRangeSpliter();
-  int init(compaction::ObTabletMergeCtx &merge_ctx, ObIAllocator &allocator);
-  int split_ranges(ObDatumRangeArray &ranges);
-private:
-  int alloc_ranges();
-  virtual int init_incremental_iter();
-  virtual int get_major_sstable_end_rowkey(blocksstable::ObDatumRowkey &rowkey);
-  virtual int scan_major_sstable_secondary_meta(const blocksstable::ObDatumRange &scan_range,
-                                                blocksstable::ObSSTableSecMetaIterator *&meta_iter);
-  int get_ranges_by_inc_data(ObDatumRangeArray &ranges);
-  int get_ranges_by_base_sstable(ObDatumRangeArray &ranges);
-  // generate ranges according to both <base_ranges> and <inc_ranges>
-  int combine_ranges(const ObDatumRangeArray &base_ranges, const ObDatumRangeArray &inc_ranges,
-                     ObDatumRangeArray &result_ranges);
-  // Combine multiple contiguous ranges (one thread should handle those ranges)
-  // according to number of available threads.
-  int merge_ranges(const ObDatumRangeArray &ranges, ObDatumRangeArray &result_ranges);
-  static int check_continuous(const blocksstable::ObStorageDatumUtils &datum_utils,
-                              ObDatumRangeArray &ranges);
-protected:
-  class ObIncrementalIterator : public storage::ObIStoreRowIterator
-  {
-  public:
-    ObIncrementalIterator(compaction::ObTabletMergeCtx &merge_ctx, ObIAllocator &allocator);
-    virtual ~ObIncrementalIterator();
-
-    void reset();
-    int init();
-    int get_next_row(const blocksstable::ObDatumRow *&row) override;
-
-  private:
-    int prepare_table_access_param();
-    int prepare_store_ctx();
-    int prepare_table_access_context();
-    int prepare_get_table_param();
-
-  private:
-    compaction::ObTabletMergeCtx &merge_ctx_;
-    ObIAllocator &allocator_;
-    ObSEArray<share::schema::ObColDesc, OB_MAX_ROWKEY_COLUMN_NUMBER> rowkey_col_ids_;
-    ObSEArray<int32_t, OB_MAX_ROWKEY_COLUMN_NUMBER> out_cols_project_;
-    ObRowkeyReadInfo tbl_read_info_;
-    ObTableAccessParam tbl_xs_param_;
-    ObStoreCtx store_ctx_;
-    ObTableAccessContext tbl_xs_ctx_;
-    ObTableStoreIterator tbls_iter_;
-    ObGetTableParam get_tbl_param_;
-    blocksstable::ObDatumRange range_to_scan_;
-    ObIStoreRowIterator *iter_;
-    bool is_inited_;
-    DISALLOW_COPY_AND_ASSIGN(ObIncrementalIterator);
-  };
-
-private:
-  compaction::ObTabletMergeCtx *merge_ctx_;
-  ObIAllocator *allocator_;
-  blocksstable::ObSSTable *major_sstable_;
-  int64_t tablet_size_;
-  ObIncrementalIterator *iter_;
-  // for unittest
-  int64_t default_noisy_row_num_skipped_;
-  int64_t default_row_num_per_range_;
-  // ranges
-  ObDatumRangeArray *inc_ranges_;
-  ObDatumRangeArray *base_ranges_;
-  ObDatumRangeArray *combined_ranges_;
-  bool is_inited_;
-  DISALLOW_COPY_AND_ASSIGN(ObPartitionIncrementalRangeSpliter);
 };
 
 }
