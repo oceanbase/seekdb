@@ -422,29 +422,12 @@ public:
                                const ObQualifiedName &q_name,
                                const ObColumnRefRawExpr &col_ref,
                                bool &is_hit);
-  static int resolve_partition_list_value_expr(ObResolverParams &params,
-                                               const peg::Node &node,
-                                               const common::ObString &part_name,
-                                               const share::schema::ObPartitionFuncType part_type,
-                                               const common::ObIArray<ObRawExpr *> &part_func_exprs,
-                                               common::ObIArray<ObRawExpr *> &part_value_expr_array);
-  static int resolve_partition_list_value_expr(ObResolverParams &params,
-                                               const peg::Node &node,
-                                               const common::ObString &part_name,
-                                               const share::schema::ObPartitionFuncType part_type,
-                                               int64_t &expr_num,
-                                               common::ObIArray<ObRawExpr *> &part_value_expr_array);
   static int resolve_columns_for_partition_range_value_expr(ObRawExpr *&expr, ObArray<ObQualifiedName> &columns);
   static int resolve_partition_range_value_expr(ObResolverParams &params,
                                                 const peg::Node &node,
                                                 const common::ObString &part_name,
                                                 const share::schema::ObPartitionFuncType part_type,
                                                 const ObRawExpr &part_func_expr,
-                                                ObRawExpr *&part_value_expr);
-  static int resolve_partition_range_value_expr(ObResolverParams &params,
-                                                const peg::Node &node,
-                                                const common::ObString &part_name,
-                                                const share::schema::ObPartitionFuncType part_type,
                                                 ObRawExpr *&part_value_expr);
   static int resolve_columns_for_partition_expr(ObResolverParams &params,
                                                 ObRawExpr *&expr,
@@ -536,9 +519,6 @@ public:
                                       common::ObIArray<ObQualifiedName> *qualified_names);
   static int check_partition_value_expr_for_range(const common::ObString &part_name,
                                                   const ObRawExpr &part_func_expr,
-                                                  ObRawExpr &part_value_expr,
-                                                  const share::schema::ObPartitionFuncType part_type);
-  static int check_partition_value_expr_for_range(const common::ObString &part_name,
                                                   ObRawExpr &part_value_expr,
                                                   const share::schema::ObPartitionFuncType part_type);
   static int check_column_valid_for_partition(const ObRawExpr &part_expr,

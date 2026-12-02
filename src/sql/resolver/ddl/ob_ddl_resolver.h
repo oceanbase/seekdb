@@ -57,9 +57,9 @@ struct BoundForeignKey;
 struct BoundPartition;
 struct BoundPartitionLevel;
 struct BoundPartitionElement;
+struct PartitionValuePlan;
 }
 typedef common::hash::ObPlacementHashSet<share::schema::ObColumnNameHashWrapper, common::OB_MAX_COLUMN_NUMBER> ObReducedVisibleColSet;
-typedef common::hash::ObPlacementHashSet<share::schema::ObPartitionNameHashWrapper, common::OB_MAX_EXTENDED_PARTITION_NUM> ObPartitionNameSet;
 struct PartitionInfo
 {
   share::schema::ObPartitionLevel part_level_;
@@ -606,7 +606,7 @@ protected:
                                          const ObIArray<ObRawExpr *> &part_func_exprs,
                                          ObDDLStmt::array_t &list_value_exprs);
 
-  int resolve_range_partition_values(const rust::Slice<const peg::Node> values,
+  int resolve_range_partition_values(const command::PartitionValuePlan &plan,
                                          const ObString &partition_name,
                                          const share::schema::ObPartitionFuncType part_type,
                                          const ObIArray<ObRawExpr *> &part_func_exprs,
@@ -636,15 +636,12 @@ protected:
                                     ObPartition *partition,
                                     ObIArray<ObRawExpr *> &list_value_exprs);
 
+  int finalize_partition_layout(ObPartitionedStmt *stmt,
+                                share::schema::ObTableSchema &table_schema, int64_t max_count);
   int check_and_set_partition_names(ObPartitionedStmt *stmt,
                                     share::schema::ObTableSchema &table_schema);
-  int check_and_set_partition_names(ObPartitionedStmt *stmt,
-                                    share::schema::ObTableSchema &table_schema,
-                                    bool is_subpart);
   int check_and_set_individual_subpartition_names(ObPartitionedStmt *stmt,
                                                   share::schema::ObTableSchema &table_schema);
-  int set_partition_name_in_hashset(const share::schema::ObPartitionNameHashWrapper &partition_name_key, 
-                                    ObPartitionNameSet &partition_name_set);
   int deep_copy_string_in_part_expr(ObPartitionedStmt* stmt);
   int deep_copy_column_expr_name(common::ObIAllocator &allocator, ObIArray<ObRawExpr*> &exprs);
 

@@ -15,10 +15,10 @@
 use crate::collection_definition::{self, CollectionError};
 use sql_decimal::{DecimalType, DeclarationError};
 use sql_parser::{
-    bind_bit_declaration, bind_integer_declaration, type_parameter_integer_part, GeometryType,
-    IntegerDeclarationError, Node, NodeKind, TypeName, TypeSyntax,
+    bind_bit_declaration, bind_integer_declaration, bind_temporal_declaration, type_parameter_integer_part,
+    GeometryType, IntegerDeclarationError, Node, NodeKind, TemporalDeclarationError, TypeName, TypeSyntax,
 };
-use sql_types::{BitType, IntegerType, IntegerWidth};
+use sql_types::{BitType, IntegerType, IntegerWidth, TemporalType};
 
 #[derive(Clone, Copy)]
 pub enum DecimalStorage {
@@ -114,7 +114,6 @@ pub enum ColumnType<'a> {
 
 pub use sql_parser::INTEGER_DISPLAY_WIDTH_LIMIT as DISPLAY_WIDTH_LIMIT;
 pub const FLOATING_SCALE_LIMIT: i16 = 30;
-pub const TEMPORAL_SCALE_LIMIT: i16 = 6;
 const FLOATING_PRECISION_LIMIT: i16 = 53;
 const FLOAT_PRECISION_LIMIT: i16 = 24;
 const UNSPECIFIED: i16 = -1;
@@ -225,29 +224,33 @@ fn numeric_parameters<'a>(
 fn temporal_type<'a>(
     syntax: &TypeSyntax<'a>,
     mysql_compatible_dates: bool,
-) -> Result<TemporalColumnType, ColumnTypeError<'a>> {
+) -> Result<Option<TemporalColumnType>, ColumnTypeError<'a>> {
     use TemporalStorage::*;
-    let mut scale = syntax.scale;
-    if let Some(parameter) = syntax.parameters.first() {
-        if let Some(value) = type_parameter_integer_part(parameter)? {
-            scale = value;
+    let Some(logical) = bind_temporal_declaration(syntax).map_err(|error| match error {
+        TemporalDeclarationError::InvalidParameter(error) => ColumnTypeError::from(error),
+        TemporalDeclarationError::FractionalPrecisionTooLarge(precision) => {
+            ColumnTypeError::TemporalScaleTooLarge(i16::try_from(precision).unwrap_or(i16::MAX))
         }
-    }
-    let scale = scale.min(i16::MAX as u64) as i16;
-    if scale > TEMPORAL_SCALE_LIMIT {
-        return Err(ColumnTypeError::TemporalScaleTooLarge(scale));
-    }
-    let (storage, base_precision) = match syntax.name {
-        TypeName::Date if mysql_compatible_dates => (MySqlDate, 10),
-        TypeName::Date => (Date, 10),
-        TypeName::DateTime if mysql_compatible_dates => (MySqlDateTime, 19),
-        TypeName::DateTime => (DateTime, 19),
-        TypeName::Timestamp => (Timestamp, 19),
-        TypeName::Time => (Time, 10),
-        TypeName::Year => (Year, 4),
-        _ => unreachable!("temporal declaration type"),
+    })? else {
+        return Ok(None);
     };
-    Ok(TemporalColumnType { storage, precision: base_precision + scale, scale })
+    let scale = logical.fractional_seconds().map_or(0, |precision| i16::from(precision.digits()));
+    let (storage, base_precision) = match logical {
+        TemporalType::Date if mysql_compatible_dates => (MySqlDate, 10),
+        TemporalType::Date => (Date, 10),
+        TemporalType::DateTime(_) if mysql_compatible_dates => (MySqlDateTime, 19),
+        TemporalType::DateTime(_) => (DateTime, 19),
+        TemporalType::Timestamp(_) => (Timestamp, 19),
+        TemporalType::Time(_) => (Time, 10),
+        TemporalType::Year => {
+            // Preserve the diagnostic for an overflowing YEAR display width.
+            if let Some(width) = syntax.parameters.first() {
+                type_parameter_integer_part(width)?;
+            }
+            (Year, 4)
+        }
+    };
+    Ok(Some(TemporalColumnType { storage, precision: base_precision + scale, scale }))
 }
 
 pub(crate) fn character_type<'a>(
@@ -316,7 +319,7 @@ impl<'a> ColumnType<'a> {
                 Self::bind_floating(&syntax, options.convert_real_to_decimal).map(Some)
             }
             TypeName::Date | TypeName::DateTime | TypeName::Timestamp | TypeName::Time | TypeName::Year => {
-                temporal_type(&syntax, options.mysql_compatible_dates).map(|ty| Some(Self::Temporal(ty)))
+                temporal_type(&syntax, options.mysql_compatible_dates).map(|ty| ty.map(Self::Temporal))
             }
             TypeName::Bit => bind_bit_declaration(&syntax)
                 .map(|ty| Some(Self::Bit(ty)))

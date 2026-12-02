@@ -1171,6 +1171,74 @@ mod ffi {
         index: usize,
     }
 
+    enum PartitionCoverageColumnKind {
+        PrimaryKey,
+        Ordinary,
+        Generated,
+    }
+
+    struct PartitionCoverageColumn {
+        code: i32,
+        kind: PartitionCoverageColumnKind,
+        dependencies: Vec<u64>,
+    }
+
+    struct PrimaryKeyMember {
+        code: i32,
+        contains: bool,
+    }
+
+    struct PartitionCoverageResult {
+        code: i32,
+        missing_primary_key_column: bool,
+    }
+
+    enum PartitionNameGroup { Partitions, Template, Children }
+    enum PartitionNamePass { Schema, Partitions, Individual }
+    enum PartitionNameOperation { Create, Alter, Other }
+    enum PartitionNameStatus { Ok, Duplicate, DuplicateChild, DuplicateParent, Limit, MissingLayout }
+
+    struct PartitionNamePosition {
+        group: PartitionNameGroup,
+        parent: usize,
+        index: usize,
+    }
+
+    struct PartitionNameOptions {
+        operation: PartitionNameOperation,
+        limit: usize,
+        seed: i64,
+        partitioned: bool,
+        subpartitioned: bool,
+        is_template: bool,
+        parents: i64,
+        template_children: i64,
+        aggregate_count: i64,
+        max_count: i64,
+    }
+
+    struct PartitionNameCount {
+        code: i32,
+        count: usize,
+    }
+
+    struct PartitionNameFact {
+        code: i32,
+        has_name: bool,
+        name: Vec<u8>,
+    }
+
+    struct PartitionNameSeed {
+        code: i32,
+        index: i64,
+    }
+
+    struct PartitionNameResult {
+        code: i32,
+        status: PartitionNameStatus,
+        name: Vec<u8>,
+    }
+
     enum ProjectionSource {
         None,
         BaseTable,
@@ -1622,9 +1690,29 @@ mod ffi {
         name: &'a [u8],
         supported_engine: bool,
         values: &'a [Node],
-        values_clause: &'a [Node],
         default_value: bool,
         subpartitions: Vec<BoundPartitionElement<'a>>,
+    }
+
+    enum PartitionValueStatus {
+        Bound,
+        RangeWidth,
+        NullRange,
+        RangeRow,
+        ListShape,
+    }
+
+    struct BoundPartitionScalar<'a> {
+        expression: &'a [Node],
+        key: usize,
+    }
+
+    struct PartitionValuePlan<'a> {
+        values: Vec<BoundPartitionScalar<'a>>,
+        group_ends: Vec<usize>,
+        list_group_count: usize,
+        default_list: bool,
+        status: PartitionValueStatus,
     }
 
     struct BoundPartitionLevel<'a> {
@@ -3069,6 +3157,17 @@ mod ffi {
         fn read_projection_target(writer: Pin<&mut CreateTableProjectionWriter>) -> ProjectionTarget;
         fn read_projection_nullability(writer: &CreateTableProjectionWriter, top_scope: bool) -> ProjectionNullability;
         fn publish_projection(writer: Pin<&mut CreateTableProjectionWriter>, edit: &ProjectionEdit) -> i32;
+        type PartitionKeyCoverageReader;
+        fn read_partition_coverage_column(
+            reader: &PartitionKeyCoverageReader, subpartition: bool, slot: usize,
+        ) -> PartitionCoverageColumn;
+        fn read_primary_key_member(reader: &PartitionKeyCoverageReader, column_id: u64) -> PrimaryKeyMember;
+        type PartitionNameAdapter;
+        fn partition_names_equal(left: &[u8], right: &[u8]) -> bool;
+        fn partition_name_count(ctx: &PartitionNameAdapter, group: PartitionNameGroup, parent: usize) -> PartitionNameCount;
+        fn read_partition_name(ctx: &PartitionNameAdapter, slot: &PartitionNamePosition) -> PartitionNameFact;
+        fn partition_name_seed(ctx: &PartitionNameAdapter) -> PartitionNameSeed;
+        fn write_partition_name(ctx: Pin<&mut PartitionNameAdapter>, slot: &PartitionNamePosition, name: &[u8]) -> i32;
         fn apply_creation_partition(ctx: Pin<&mut CreateTableCompileAdapter>, partition: &BoundPartition<'_>) -> i32;
         fn complete_creation_schema(
             ctx: Pin<&mut CreateTableCompileAdapter>,
@@ -3632,6 +3731,15 @@ mod ffi {
             max_length: usize,
         ) -> CreationProjectionNameCheck;
         fn apply_creation_projections(writer: Pin<&mut CreateTableProjectionWriter>, count: usize) -> i32;
+        fn check_partition_key_coverage(
+            reader: &PartitionKeyCoverageReader, partitioned: bool, has_primary_key: bool,
+            partition_keys: usize, subpartition_keys: usize,
+        ) -> PartitionCoverageResult;
+        fn preflight_partition_names(elements: &[BoundPartitionElement<'_>], limit: usize) -> PartitionNameResult;
+        unsafe fn bind_partition_values<'a>(element: &BoundPartitionElement<'a>, key_count: usize) -> PartitionValuePlan<'a>;
+        fn apply_partition_name_policy(
+            ctx: Pin<&mut PartitionNameAdapter>, pass: PartitionNamePass, options: &PartitionNameOptions,
+        ) -> PartitionNameResult;
         type TableElementOrder;
         fn apply_creation_element_order(
             writer: Pin<&mut CreateTableElementWriter>,
@@ -8150,11 +8258,38 @@ fn partition_elements_wire(elements: PartitionElements<'_>) -> Vec<ffi::BoundPar
             name: entry.syntax.name,
             supported_engine: entry.supported_engine,
             values: entry.syntax.values,
-            values_clause: entry.syntax.values_clause.map_or(&[], std::slice::from_ref),
             default_value: entry.syntax.default_value,
             subpartitions: partition_elements_wire(entry.subpartitions()),
         }
     }).collect()
+}
+
+fn bind_partition_values<'a>(element: &ffi::BoundPartitionElement<'a>, key_count: usize) -> ffi::PartitionValuePlan<'a> {
+    use crate::partition_values::{Error, Plan, Value};
+    use ffi::PartitionValueStatus as Status;
+    let plan = if element.kind == ffi::PartitionElementKind::Range {
+        Plan::range(element.values, key_count)
+    } else {
+        Plan::list(element.values, element.default_value, key_count)
+    };
+    ffi::PartitionValuePlan {
+        values: plan.values.into_iter().map(|value| match value {
+            Value::Scalar { expression, key } => ffi::BoundPartitionScalar {
+                expression: std::slice::from_ref(expression), key,
+            },
+            Value::Maximum => ffi::BoundPartitionScalar { expression: &[], key: 0 },
+        }).collect(),
+        group_ends: plan.group_ends,
+        list_group_count: plan.list_group_count,
+        default_list: plan.default_list,
+        status: match plan.error {
+            None => Status::Bound,
+            Some(Error::RangeWidth) => Status::RangeWidth,
+            Some(Error::NullRange) => Status::NullRange,
+            Some(Error::RangeRow) => Status::RangeRow,
+            Some(Error::ListShape) => Status::ListShape,
+        },
+    }
 }
 
 fn partition_level_wire<'a>(level: &PartitionLevel<'a>) -> ffi::BoundPartitionLevel<'a> {
@@ -8397,7 +8532,7 @@ impl<'a> ffi::BoundColumnType<'a> {
     }
 
     fn error(error: crate::column_definition::ColumnTypeError<'a>) -> Self {
-        use crate::column_definition::{ColumnTypeError, DISPLAY_WIDTH_LIMIT, FLOATING_SCALE_LIMIT, TEMPORAL_SCALE_LIMIT};
+        use crate::column_definition::{ColumnTypeError, DISPLAY_WIDTH_LIMIT, FLOATING_SCALE_LIMIT};
         use ffi::ColumnTypeKind as Kind;
         use sql_decimal::DeclarationError;
         match error {
@@ -8424,7 +8559,7 @@ impl<'a> ffi::BoundColumnType<'a> {
             ColumnTypeError::TemporalScaleTooLarge(precision) => Self {
                 kind: Kind::PrecisionTooLarge,
                 precision,
-                limit: i64::from(TEMPORAL_SCALE_LIMIT),
+                limit: i64::from(sql_types::FractionalSecondsPrecision::MAX),
                 ..Self::other()
             },
             ColumnTypeError::FloatingScaleTooLarge(scale) => Self {
@@ -9156,6 +9291,162 @@ fn apply_creation_projections(
     count: usize,
 ) -> i32 {
     table_projection::apply(writer, count).err().unwrap_or(0)
+}
+
+fn check_partition_key_coverage(
+    reader: &ffi::PartitionKeyCoverageReader,
+    partitioned: bool,
+    has_primary_key: bool,
+    partition_keys: usize,
+    subpartition_keys: usize,
+) -> ffi::PartitionCoverageResult {
+    use crate::partition_keys::{validate_primary_key_coverage, Column, CoverageError, Level};
+    use ffi::PartitionCoverageColumnKind as Kind;
+
+    let result = validate_primary_key_coverage(
+        partitioned,
+        has_primary_key,
+        partition_keys,
+        subpartition_keys,
+        |level, slot| {
+            let fact = ffi::read_partition_coverage_column(reader, matches!(level, Level::Subpartition), slot);
+            service_result(fact.code)?;
+            Ok(match fact.kind {
+                Kind::PrimaryKey => Column::PrimaryKey,
+                Kind::Generated => Column::Generated(fact.dependencies),
+                _ => Column::Ordinary,
+            })
+        },
+        |column_id| {
+            let member = ffi::read_primary_key_member(reader, column_id);
+            service_result(member.code)?;
+            Ok(member.contains)
+        },
+    );
+    let (code, missing_primary_key_column) = match result {
+        Ok(()) => (0, false),
+        Err(CoverageError::Read(code)) => (code, false),
+        Err(CoverageError::MissingPrimaryKeyColumn) => (0, true),
+    };
+    ffi::PartitionCoverageResult { code, missing_primary_key_column }
+}
+
+fn partition_name_collation() -> crate::partition_names::Collation {
+    crate::partition_names::Collation {
+        hash: ffi::creation_column_name_hash,
+        equal: ffi::partition_names_equal,
+    }
+}
+
+fn partition_name_result(result: Result<(), crate::partition_names::Error<i32>>) -> ffi::PartitionNameResult {
+    use crate::partition_names::Error;
+    use ffi::PartitionNameStatus as Status;
+    let mut response = ffi::PartitionNameResult { code: 0, status: Status::Ok, name: Vec::new() };
+    match result {
+        Ok(()) => (),
+        Err(Error::ReadOrWrite(code)) => response.code = code,
+        Err(Error::Duplicate(name)) => {
+            response.status = Status::Duplicate;
+            response.name = name;
+        }
+        Err(Error::DuplicateChild(name)) => {
+            response.status = Status::DuplicateChild;
+            response.name = name;
+        }
+        Err(Error::DuplicateParent) => response.status = Status::DuplicateParent,
+        Err(Error::Limit) => response.status = Status::Limit,
+        Err(Error::MissingLayout) => response.status = Status::MissingLayout,
+    }
+    response
+}
+
+fn preflight_partition_names(elements: &[ffi::BoundPartitionElement<'_>], limit: usize) -> ffi::PartitionNameResult {
+    partition_name_result(crate::partition_names::preflight(
+        elements.iter().map(|element| element.name), limit, partition_name_collation(),
+    ))
+}
+
+struct PartitionNameWire<'a>(Pin<&'a mut ffi::PartitionNameAdapter>);
+
+fn partition_name_group(group: crate::partition_names::Group) -> (ffi::PartitionNameGroup, usize) {
+    use crate::partition_names::Group;
+    use ffi::PartitionNameGroup as Wire;
+    match group {
+        Group::Partitions => (Wire::Partitions, 0),
+        Group::Template => (Wire::Template, 0),
+        Group::Children(parent) => (Wire::Children, parent),
+    }
+}
+
+impl From<crate::partition_names::Slot> for ffi::PartitionNamePosition {
+    fn from(slot: crate::partition_names::Slot) -> Self {
+        let (group, parent) = partition_name_group(slot.group);
+        Self { group, parent, index: slot.index }
+    }
+}
+
+impl crate::partition_names::Catalog for PartitionNameWire<'_> {
+    type Error = i32;
+
+    fn count(&self, group: crate::partition_names::Group) -> Result<usize, i32> {
+        let (group, parent) = partition_name_group(group);
+        let fact = ffi::partition_name_count(&self.0, group, parent);
+        service_result(fact.code)?;
+        Ok(fact.count)
+    }
+
+    fn read(&self, slot: crate::partition_names::Slot) -> Result<Option<Vec<u8>>, i32> {
+        let fact = ffi::read_partition_name(&self.0, &slot.into());
+        service_result(fact.code)?;
+        Ok(fact.has_name.then_some(fact.name))
+    }
+
+    fn current_max_partition_index(&self) -> Result<i64, i32> {
+        let seed = ffi::partition_name_seed(&self.0);
+        service_result(seed.code)?;
+        Ok(seed.index)
+    }
+
+    fn set(&mut self, slot: crate::partition_names::Slot, name: &[u8]) -> Result<(), i32> {
+        service_result(ffi::write_partition_name(self.0.as_mut(), &slot.into(), name))
+    }
+}
+
+fn apply_partition_name_policy(
+    ctx: Pin<&mut ffi::PartitionNameAdapter>, pass: ffi::PartitionNamePass, options: &ffi::PartitionNameOptions,
+) -> ffi::PartitionNameResult {
+    use crate::partition_names::{Count, Error, Group, Layout, Naming, Operation, Subpartitions};
+    use ffi::{PartitionNameOperation as WireOperation, PartitionNamePass as Pass};
+    let naming = Naming {
+        limit: options.limit,
+        first_generated: options.seed,
+        collation: partition_name_collation(),
+        operation: match options.operation {
+            WireOperation::Create => Operation::Create,
+            WireOperation::Alter => Operation::Alter,
+            _ => Operation::Other,
+        },
+    };
+    let mut catalog = PartitionNameWire(ctx);
+    let result = match pass {
+        Pass::Schema => naming.finalize(&mut catalog, Layout {
+            count: if options.is_template {
+                Count::Template { parents: options.parents, children: options.template_children }
+            } else {
+                Count::Aggregate(options.aggregate_count)
+            },
+            partitioned: options.partitioned,
+            subpartitions: match (options.subpartitioned, options.is_template) {
+                (false, _) => Subpartitions::None,
+                (true, true) => Subpartitions::Template,
+                (true, false) => Subpartitions::Individual,
+            },
+        }, options.max_count),
+        Pass::Partitions => naming.level(&mut catalog, Group::Partitions),
+        Pass::Individual if !options.is_template => naming.individual(&mut catalog),
+        _ => Err(Error::MissingLayout),
+    };
+    partition_name_result(result)
 }
 
 impl TableCreationBinding {

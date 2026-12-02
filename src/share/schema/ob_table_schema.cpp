@@ -18,10 +18,59 @@
 #include "common/datum/ob_datum.h"
 #include <inttypes.h>
 #include "share/schema/ob_col_desc.h"  // ObColDesc complete type(previously hidden behind the ddl_common include chain)
+#include "share/schema/ob_column_schema.h"
 #include "ob_table_schema.h"
 #include "lib/compress/ob_compress_util.h"
 #include "share/schema/ob_partition_array_utils.h"
 #include "share/schema/ob_part_mgr_util.h"
+#include "rust/sql_command.h"
+
+namespace oceanbase::sql::command
+{
+struct PartitionKeyCoverageReader
+{
+  const share::schema::ObTableSchema &table;
+};
+
+PrimaryKeyMember read_primary_key_member(const PartitionKeyCoverageReader &reader, uint64_t column_id) noexcept
+{
+  PrimaryKeyMember member{};
+  member.code = reader.table.get_rowkey_info().is_rowkey_column(column_id, member.contains);
+  return member;
+}
+
+PartitionCoverageColumn read_partition_coverage_column(
+    const PartitionKeyCoverageReader &reader, bool subpartition, size_t slot) noexcept
+{
+  using namespace common;
+  int ret = OB_SUCCESS;
+  PartitionCoverageColumn fact{};
+  const auto &keys = subpartition ? reader.table.get_subpartition_key_info() : reader.table.get_partition_key_info();
+  uint64_t column_id = OB_INVALID_ID;
+  bool is_primary = false;
+  OZ(keys.get_column_id(slot, column_id));
+  OZ(reader.table.get_rowkey_info().is_rowkey_column(column_id, is_primary));
+  if (OB_SUCC(ret)) {
+    if (is_primary) {
+      fact.kind = PartitionCoverageColumnKind::PrimaryKey;
+    } else if (const auto *column = reader.table.get_column_schema(column_id); OB_ISNULL(column)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (column->is_generated_column()) {
+      fact.kind = PartitionCoverageColumnKind::Generated;
+      ObSEArray<uint64_t, 5> dependencies;
+      OZ(column->get_cascaded_column_ids(dependencies));
+      for (int64_t index = 0; OB_SUCC(ret) && index < dependencies.count(); ++index) {
+        fact.dependencies.push_back(dependencies.at(index));
+      }
+    } else {
+      fact.kind = PartitionCoverageColumnKind::Ordinary;
+    }
+  }
+  fact.code = ret;
+  return fact;
+}
+} // namespace oceanbase::sql::command
+
 namespace oceanbase
 {
 namespace share
@@ -5291,45 +5340,13 @@ OB_DEF_SERIALIZE_SIZE(ObTableSchema)
 
 int ObTableSchema::check_primary_key_cover_partition_column()
 {
-  int ret = OB_SUCCESS;
-  if (!is_partitioned_table() || is_table_without_pk()) {
-    //nothing todo
-  } else if (OB_FAIL(check_rowkey_cover_partition_keys(partition_key_info_))) {
-  } else if (OB_FAIL(check_rowkey_cover_partition_keys(subpartition_key_info_))) {
-  }
-
-  return ret;
-}
-
-int ObTableSchema::check_rowkey_cover_partition_keys(const ObPartitionKeyInfo &part_key_info)
-{
-  int ret = OB_SUCCESS;
-  bool is_rowkey = true;
-  uint64_t column_id = OB_INVALID_ID;
-  for (int64_t i = 0; OB_SUCC(ret) && is_rowkey && i < part_key_info.get_size(); ++i) {
-    if (OB_FAIL(part_key_info.get_column_id(i, column_id))) {
-    } else if (OB_FAIL(rowkey_info_.is_rowkey_column(column_id, is_rowkey))) {
-    } else if (!is_rowkey) {
-      const ObColumnSchemaV2 *column_schema = NULL;
-      if (OB_ISNULL(column_schema = get_column_schema(column_id))) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (column_schema->is_generated_column()) {
-        ObSEArray<uint64_t, 5> cascaded_columns;
-        if (OB_FAIL(column_schema->get_cascaded_column_ids(cascaded_columns))) {
-        } else {
-          for (int64_t idx = 0; OB_SUCC(ret) && idx < cascaded_columns.count(); ++idx) {
-            if (OB_FAIL(rowkey_info_.is_rowkey_column(cascaded_columns.at(idx), is_rowkey))) {
-            } else if (!is_rowkey) {
-              ret = OB_EER_UNIQUE_KEY_NEED_ALL_FIELDS_IN_PF;
-              LOG_USER_ERROR(OB_EER_UNIQUE_KEY_NEED_ALL_FIELDS_IN_PF, "PRIMARY KEY");
-            } else { }//do nothing
-          }
-        }
-      } else {
-        ret = OB_EER_UNIQUE_KEY_NEED_ALL_FIELDS_IN_PF;
-        LOG_USER_ERROR(OB_EER_UNIQUE_KEY_NEED_ALL_FIELDS_IN_PF, "PRIMARY KEY");
-      }
-    } else { }//do nothing
+  const sql::command::PartitionKeyCoverageReader reader{*this};
+  const auto coverage = sql::command::check_partition_key_coverage(reader, is_partitioned_table(),
+      !is_table_without_pk(), partition_key_info_.get_size(), subpartition_key_info_.get_size());
+  int ret = coverage.code;
+  if (coverage.missing_primary_key_column) {
+    ret = OB_EER_UNIQUE_KEY_NEED_ALL_FIELDS_IN_PF;
+    LOG_USER_ERROR(OB_EER_UNIQUE_KEY_NEED_ALL_FIELDS_IN_PF, "PRIMARY KEY");
   }
   return ret;
 }

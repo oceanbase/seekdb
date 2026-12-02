@@ -1484,7 +1484,7 @@ int ObAlterTableResolver::resolve_add_partition(const rust::Vec<command::BoundPa
     alter_table_schema.get_part_option() = orig_table_schema.get_part_option();
     alter_table_schema.get_part_option().set_part_num(alter_table_schema.get_partition_num());
     // check part_name and subpart_name duplicate
-    if (OB_FAIL(check_and_set_partition_names(alter_stmt, alter_table_schema, false))) {
+    if (OB_FAIL(check_and_set_partition_names(alter_stmt, alter_table_schema))) {
     } else if (PARTITION_LEVEL_TWO == orig_table_schema.get_part_level()) {
       if (OB_FAIL(check_and_set_individual_subpartition_names(alter_stmt, alter_table_schema))) {
       }

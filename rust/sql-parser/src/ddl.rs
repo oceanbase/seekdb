@@ -712,12 +712,26 @@ pub struct PartitionElementSyntax<'a> {
     pub name: &'a [u8],
     pub engine: Option<&'a [u8]>,
     pub values: &'a [Node],
-    pub values_clause: Option<&'a Node>,
     pub default_value: bool,
     pub subpartitions: &'a [Node],
 }
 
+pub struct PartitionValueSyntax<'a> {
+    pub expression: &'a Node,
+    pub row: Option<&'a [Node]>,
+}
+
 impl Node {
+    pub fn partition_value(&self) -> PartitionValueSyntax<'_> {
+        let mut scalar = self;
+        while scalar.kind == Kind::Parenthesized {
+            scalar = crate::expression::parenthesized_expression(scalar);
+        }
+        let row = matches!(scalar.kind, Kind::ExprList | Kind::ValueVector)
+            .then(|| crate::query::row_elements(scalar));
+        PartitionValueSyntax { expression: scalar, row }
+    }
+
     pub fn partition_element(&self) -> Option<PartitionElementSyntax<'_>> {
         let kind = match self.kind {
             Kind::HashPartitionElement => PartitionKind::Hash,
@@ -733,7 +747,6 @@ impl Node {
             name: crate::query::relation_name(relation).as_text(),
             engine: list(self, Kind::Engine).first().map(Node::as_text),
             values: values.map_or(&[], |node| &node.children),
-            values_clause: values.or(default_value),
             default_value: default_value.is_some(),
             subpartitions: partition_elements(self),
         })
