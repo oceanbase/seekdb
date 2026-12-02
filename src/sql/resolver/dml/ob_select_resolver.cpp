@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX SQL_RESV
 #include "sql/resolver/dml/ob_select_resolver.h"
 #include <inttypes.h>
+#include "lib/ob_date_unit_type.h"
 #include "sql/syntax.h"
 #include "sql/resolver/dml/sql_binding_adapter.h"
 #include "sql/resolver/dml/ob_del_upd_resolver.h"
@@ -1628,6 +1629,35 @@ int BoundExpressions::share(ObRawExpr *&expr)
   return ret;
 }
 
+static ObDateUnitType frame_date_unit(peg::FrameIntervalUnit unit)
+{
+  using Unit = peg::FrameIntervalUnit;
+  switch (unit) {
+    case Unit::Microsecond: return DATE_UNIT_MICROSECOND;
+    case Unit::Second: return DATE_UNIT_SECOND;
+    case Unit::Minute: return DATE_UNIT_MINUTE;
+    case Unit::Hour: return DATE_UNIT_HOUR;
+    case Unit::Day: return DATE_UNIT_DAY;
+    case Unit::Week: return DATE_UNIT_WEEK;
+    case Unit::Month: return DATE_UNIT_MONTH;
+    case Unit::Quarter: return DATE_UNIT_QUARTER;
+    case Unit::Year: return DATE_UNIT_YEAR;
+    case Unit::SecondMicrosecond: return DATE_UNIT_SECOND_MICROSECOND;
+    case Unit::MinuteMicrosecond: return DATE_UNIT_MINUTE_MICROSECOND;
+    case Unit::MinuteSecond: return DATE_UNIT_MINUTE_SECOND;
+    case Unit::HourMicrosecond: return DATE_UNIT_HOUR_MICROSECOND;
+    case Unit::HourSecond: return DATE_UNIT_HOUR_SECOND;
+    case Unit::HourMinute: return DATE_UNIT_HOUR_MINUTE;
+    case Unit::DayMicrosecond: return DATE_UNIT_DAY_MICROSECOND;
+    case Unit::DaySecond: return DATE_UNIT_DAY_SECOND;
+    case Unit::DayMinute: return DATE_UNIT_DAY_MINUTE;
+    case Unit::DayHour: return DATE_UNIT_DAY_HOUR;
+    case Unit::YearMonth: return DATE_UNIT_YEAR_MONTH;
+    case Unit::Absent: return DATE_UNIT_MAX;
+  }
+  return DATE_UNIT_MAX;
+}
+
 int BoundExpressions::lower_window(const binding::WindowBinding &window, ObRawExpr *&expr)
 {
   int ret = OB_SUCCESS;
@@ -1686,12 +1716,36 @@ int BoundExpressions::lower_window(const binding::WindowBinding &window, ObRawEx
   size_t offset_index = first + window.argument_count;
   if (OB_SUCC(ret)) {
     Bound *ends[] = {&result->get_upper(), &result->get_lower()};
-    for (auto *end : ends) {
-      if (end->type_ == BOUND_INTERVAL) {
+    const peg::FrameIntervalUnit units[] = {window.start_interval_unit, window.end_interval_unit};
+    for (size_t i = 0; OB_SUCC(ret) && i < ARRAYSIZEOF(ends); ++i) {
+      auto &end = *ends[i];
+      if (end.type_ == BOUND_INTERVAL) {
         CK(offset_index < bound.operands.size());
-        OZ(lower(bound.operands[offset_index], end->interval_expr_));
-        OX(end->is_nmb_literal_ = true);
+        OZ(lower(bound.operands[offset_index], end.interval_expr_));
         ++offset_index;
+        OX(end.is_nmb_literal_ = units[i] == peg::FrameIntervalUnit::Absent);
+        if (OB_SUCC(ret) && !end.is_nmb_literal_) {
+          const ObDateUnitType unit = frame_date_unit(units[i]);
+          ObConstRawExpr *unit_expr = nullptr;
+          ObString spelling;
+          CK(unit != DATE_UNIT_MAX, offset_index < bound.operands.size());
+          if (OB_SUCC(ret)) {
+            const auto &source = bound.operands[offset_index++];
+            CK(source.kind == binding::ExpressionKind::DateUnit,
+               source.relation <= bound.literal_bytes.size(),
+               source.integer <= bound.literal_bytes.size() - source.relation,
+               source.integer <= INT32_MAX);
+            if (OB_SUCC(ret)) {
+              const auto *text = reinterpret_cast<const char *>(bound.literal_bytes.data() + source.relation);
+              OZ(ob_write_string(*params.allocator_, ObString(static_cast<int32_t>(source.integer), text),
+                                 spelling));
+            }
+          }
+          OZ(ObRawExprUtils::build_const_int_expr(*params.expr_factory_, ObIntType, unit, unit_expr));
+          OX(unit_expr->set_is_date_unit());
+          OX(unit_expr->set_literal_prefix(spelling));
+          OX(end.date_unit_expr_ = unit_expr);
+        }
       }
     }
   }

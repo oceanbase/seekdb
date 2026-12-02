@@ -18,7 +18,10 @@ use sql_parser::{expression::WindowSpec, query::SortDirection};
 use crate::aggregate::{self, AggregateFunction, AggregateInput};
 use crate::scalar::{MAX_EXPRESSION_DEPTH, OperandInput};
 use crate::types::{ColumnType, ScalarType};
-use crate::window_frame::{self, BoundFrame, ExplicitFrame, Frame, FrameError, FrameInput};
+use crate::window_frame::{
+    self, BoundFrame, BoundFrameOffset, BoundIntervalUnit, ExplicitFrame, Frame, FrameError,
+    FrameInput,
+};
 use crate::{
     BindError, BindingCatalog, BoundOrder, ColumnScope, Expression, Namespace, QueryContext,
     ValueRef,
@@ -71,7 +74,7 @@ pub struct Window {
     ty: Option<ColumnType>,
     pub specification: BoundWindowSpec,
     pub frame: Frame,
-    pub frame_offsets: [Option<Box<Expression>>; 2],
+    pub(crate) frame_offsets: [Option<Box<BoundFrameOffset>>; 2],
     pub frame_written: bool,
     pub from_first: bool,
     pub ignore_nulls: bool,
@@ -113,7 +116,12 @@ impl Window {
             .iter()
             .chain(&self.specification.partition)
             .chain(self.specification.order.iter().map(|key| &key.expression))
-            .chain(self.frame_offsets.iter().flatten().map(Box::as_ref))
+            .chain(
+                self.frame_offsets
+                    .iter()
+                    .flatten()
+                    .map(|offset| &offset.value),
+            )
     }
 }
 
@@ -216,7 +224,7 @@ impl<'sql> WindowInput<'sql> {
         {
             for (index, argument) in arguments.iter().enumerate() {
                 let argument = OperandInput::read_nested(argument, context, false, depth + 1)?;
-                if function.requires_constant(index) && !is_constant_argument(&argument) {
+                if function.requires_constant(index) && !argument.is_constant() {
                     if function != WindowFunction::NthValue
                         || !matches!(argument, OperandInput::Column(_))
                     {
@@ -410,14 +418,6 @@ fn is_name_error<E>(error: &BindError<E>) -> bool {
     )
 }
 
-fn is_constant_argument(argument: &OperandInput<'_>) -> bool {
-    match argument {
-        OperandInput::Constant(_) | OperandInput::Parameter(_) => true,
-        OperandInput::Arithmetic(_, operands) => operands.iter().all(is_constant_argument),
-        _ => false,
-    }
-}
-
 impl<'sql> WindowSpecInput<'sql> {
     fn read(
         spec: WindowSpec<'sql>,
@@ -586,12 +586,36 @@ impl<'sql> WindowSpecInput<'sql> {
         let mut offsets = [None, None];
         if !ignores_frame {
             if let Some(source) = &self.frame {
-                for (offset, input) in offsets.iter_mut().zip(&source.offsets) {
+                for ((offset, input), unit) in offsets
+                    .iter_mut()
+                    .zip(&source.offsets)
+                    .zip(source.interval_units)
+                {
                     if let Some(input) = input {
                         let Some(value) = bind(input)? else {
                             return Ok(None);
                         };
-                        *offset = Some(Box::new(value));
+                        let interval_unit = if let Some(node) = unit {
+                            let Some(unit) = node.frame_interval_unit() else {
+                                return Ok(None);
+                            };
+                            let sql = scope
+                                .query
+                                .expect("window requires a query block")
+                                .original_sql;
+                            let span = node.span();
+                            let spelling = sql
+                                .get(span.start..span.end)
+                                .ok_or(BindError::InvalidSourceSpan)?
+                                .to_vec();
+                            Some(Box::new(BoundIntervalUnit { unit, spelling }))
+                        } else {
+                            None
+                        };
+                        *offset = Some(Box::new(BoundFrameOffset {
+                            value,
+                            interval_unit,
+                        }));
                     }
                 }
             } else if let Some(inherited) = inherited_frame {

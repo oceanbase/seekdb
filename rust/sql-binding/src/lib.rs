@@ -213,6 +213,7 @@ pub struct OutputColumn<'sql> {
 pub enum Expression {
     Null,
     Literal(Box<BoundLiteral>),
+    DateUnit(Vec<u8>),
     Boolean(bool),
     Parameter(BoundParameter),
     Column(ValueRef),

@@ -152,6 +152,14 @@ impl<'sql> OperandInput<'sql> {
         Some(Self::Arithmetic(operator, Box::new([left, right])))
     }
 
+    pub(crate) fn is_constant(&self) -> bool {
+        match self {
+            Self::Constant(_) | Self::Parameter(_) => true,
+            Self::Arithmetic(_, operands) => operands.iter().all(Self::is_constant),
+            _ => false,
+        }
+    }
+
     pub(crate) fn references_column(&self) -> bool {
         match self {
             Self::Column(_) | Self::InsertedColumn(_) => true,
@@ -359,7 +367,7 @@ impl Expression {
             Self::OutputColumn { ty, .. } | Self::OuterOutput { ty, .. } | Self::Subquery { ty, .. } => return *ty,
             Self::Predicate(predicate) => return Some(predicate.ty()),
             Self::Boolean(_) => (ScalarType::Signed8, 1, 1),
-            Self::Null | Self::Parameter(_) | Self::Row(_) | Self::Quantified { .. } => return None,
+            Self::Null | Self::DateUnit(_) | Self::Parameter(_) | Self::Row(_) | Self::Quantified { .. } => return None,
         };
         Some(ColumnType {
             scalar,

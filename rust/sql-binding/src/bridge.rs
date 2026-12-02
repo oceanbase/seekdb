@@ -46,6 +46,7 @@ mod ffi {
         OuterOutput,
         Subquery,
         Window,
+        DateUnit,
     }
 
     enum BindStatus {
@@ -371,10 +372,12 @@ mod ffi {
         function: WindowFunction,
         frame: WindowFrame,
         frame_written: bool,
-        argument_count: usize,
         from_first: bool,
         ignore_nulls: bool,
         distinct: bool,
+        start_interval_unit: FrameIntervalUnit,
+        end_interval_unit: FrameIntervalUnit,
+        argument_count: usize,
         first_argument: usize,
         partition: Vec<ExpressionBinding>,
         order: Vec<OrderBinding>,
@@ -665,6 +668,8 @@ mod ffi {
         type FrameUnit = sql_parser::FrameUnit;
         #[namespace = "oceanbase::sql::peg"]
         type FrameBound = sql_parser::FrameBound;
+        #[namespace = "oceanbase::sql::peg"]
+        type FrameIntervalUnit = sql_parser::FrameIntervalUnit;
 
         include!("rust/sql-binding/include/catalog_reader.h");
         type CatalogReader;
@@ -1684,7 +1689,16 @@ impl EncodedExpressions {
         };
         let argument_count = window.arguments.len();
         let mut operands = window.arguments;
-        operands.extend(window.frame_offsets.into_iter().flatten().map(|offset| *offset));
+        let interval_units = window.frame_offsets.each_ref().map(|offset| {
+            offset.as_ref().and_then(|offset| offset.interval_unit.as_ref())
+                .map_or(ffi::FrameIntervalUnit::Absent, |unit| unit.unit)
+        });
+        for offset in window.frame_offsets.into_iter().flatten() {
+            operands.push(offset.value);
+            if let Some(unit) = offset.interval_unit {
+                operands.push(Expression::DateUnit(unit.spelling));
+            }
+        }
         let first_argument = self.push_operands(operands);
         let crate::BoundWindowSpec { partition, order, sort_text, .. } = window.specification;
         let partition = partition.into_iter().map(|key| self.expression(key)).collect();
@@ -1698,6 +1712,8 @@ impl EncodedExpressions {
             from_first: window.from_first,
             ignore_nulls: window.ignore_nulls,
             distinct: window.distinct,
+            start_interval_unit: interval_units[0],
+            end_interval_unit: interval_units[1],
             first_argument,
             partition,
             order,
@@ -1767,6 +1783,12 @@ impl EncodedExpressions {
             }
             Expression::Boolean(value) => (ExpressionKind::Boolean, 0, u64::from(value), 1, 1),
             Expression::Null => (ExpressionKind::Null, 0, 0, 0, 0),
+            Expression::DateUnit(spelling) => {
+                let offset = self.literal_bytes.len();
+                let length = spelling.len() as u64;
+                self.literal_bytes.extend(spelling);
+                (ExpressionKind::DateUnit, offset, length, 0, 0)
+            }
             Expression::Literal(literal) => {
                 let kind = if literal.ty.scalar == crate::types::ScalarType::Varchar {
                     ExpressionKind::TextLiteral
