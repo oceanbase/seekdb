@@ -31,6 +31,7 @@ use crate::{
 };
 
 const BINARY_COLLATION: u16 = 63;
+const UTF8MB4_BIN_COLLATION: u16 = 46;
 pub(crate) const MAX_EXPRESSION_DEPTH: usize = 64;
 
 pub(crate) enum OperandInput<'sql> {
@@ -297,6 +298,14 @@ impl<'sql> OperandInput<'sql> {
                         (scalar, i16::from(precision), -1, 0, nullable())
                     }
                     CastTarget::Double => (ScalarType::Float64, -1, -1, 0, nullable()),
+                    CastTarget::Json => {
+                        collation = UTF8MB4_BIN_COLLATION;
+                        let Some((length, characters)) = inferred_string_cast_length(&value, collation, context) else {
+                            return Ok(None);
+                        };
+                        length_in_characters = characters;
+                        (ScalarType::Json, -1, -1, length, nullable())
+                    }
                     CastTarget::String { length, kind } => {
                         collation = if kind != StringCastKind::Char {
                             BINARY_COLLATION
@@ -518,7 +527,9 @@ fn inferred_string_cast_length(
             let bytes = &literal.bytes;
             let size = if collation == BINARY_COLLATION {
                 bytes.len()
-            } else if collation == context.connection_collation && context.utf8_connection {
+            } else if context.utf8_connection
+                && (collation == context.connection_collation || collation == UTF8MB4_BIN_COLLATION)
+            {
                 std::str::from_utf8(bytes).ok()?.trim_end_matches(' ').chars().count()
             } else {
                 return None;

@@ -1834,7 +1834,8 @@ ObItemType bound_operation_type(binding::OperationKind kind)
     case Kind::CastFloat:
     case Kind::CastDouble:
     case Kind::CastString:
-    case Kind::CastBinaryOperator: return T_FUN_SYS_CAST;
+    case Kind::CastBinaryOperator:
+    case Kind::CastJson: return T_FUN_SYS_CAST;
     case Kind::Between: return T_OP_BTW;
     case Kind::NotBetween: return T_OP_NOT_BTW;
     case Kind::In: return T_OP_IN;
@@ -1949,6 +1950,7 @@ int BoundExpressions::lower_cast(const binding::OperationBinding &operation, ObR
     case Kind::CastDouble: type = ObDoubleType; break;
     case Kind::CastString: type = ObCharType; break;
     case Kind::CastBinaryOperator: type = ObVarcharType; break;
+    case Kind::CastJson: type = ObJsonType; break;
     default: ret = OB_ERR_UNEXPECTED; break;
   }
   ObRawExpr *value = nullptr;

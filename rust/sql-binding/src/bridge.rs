@@ -188,6 +188,7 @@ mod ffi {
         CastDouble,
         CastString,
         CastBinaryOperator,
+        CastJson,
     }
 
     enum CatalogScalar {
@@ -1931,6 +1932,7 @@ impl EncodedExpressions {
                     ),
                     CastTarget::Float { precision } => numeric_accuracy(Kind::CastFloat, i16::from(precision), -1),
                     CastTarget::Double => numeric_accuracy(Kind::CastDouble, -1, -1),
+                    CastTarget::Json => numeric_accuracy(Kind::CastJson, 0, 0),
                     CastTarget::Temporal { kind, scale } => {
                         let kind = match kind {
                             TemporalCastKind::Date => Kind::CastDate,
