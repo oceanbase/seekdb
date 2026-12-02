@@ -54,7 +54,6 @@ pub(crate) enum Error<E> {
     WrongKey,
     JsonKey,
     SpatialKey,
-    DefaultNotAllowed,
     InvalidDefault,
     LobDefault,
     InvalidSyntax,
@@ -95,7 +94,6 @@ pub(crate) fn bind<E>(
     attributes: &[Node],
     column: Capabilities,
     initial: InitialState,
-    allow_default: bool,
     writer: &mut impl ColumnWriter<Error = E>,
 ) -> Result<(), Error<E>> {
     if attributes.is_empty() {
@@ -141,9 +139,6 @@ pub(crate) fn bind<E>(
                 }
             }
             NodeKind::ColumnDefault => {
-                if !allow_default {
-                    return Err(Error::DefaultNotAllowed);
-                }
                 let value = writer.prepare_default(attribute).map_err(Error::Service)?;
                 if let Some(scale) = value.timestamp_scale {
                     if !column.default_timestamp || scale != column.scale {

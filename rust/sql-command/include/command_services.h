@@ -261,6 +261,10 @@ void register_alteration_index_addition(AlterTableCompileAdapter &ctx) noexcept;
 struct BoundPartitionChange;
 int32_t apply_alteration_partition_change(AlterTableCompileAdapter &ctx,
     const BoundPartitionChange &change) noexcept;
+struct AlterColumnFacts;
+struct BoundAlterColumns;
+AlterColumnFacts read_alteration_column_facts(const AlterTableCompileAdapter &ctx, bool modifying) noexcept;
+int32_t apply_alteration_columns(AlterTableCompileAdapter &ctx, const BoundAlterColumns &plan) noexcept;
 int32_t check_alteration_skip_indexes(AlterTableCompileAdapter &ctx) noexcept;
 int32_t compile_alteration_drop_column(AlterTableCompileAdapter &ctx, const peg::Node &action) noexcept;
 int32_t compile_alteration_add_index(AlterTableCompileAdapter &ctx, const BoundAlterIndex &index) noexcept;

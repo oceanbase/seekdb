@@ -458,8 +458,10 @@ impl Node {
     }
 }
 
-pub(crate) fn column_position_name(node: &Node) -> &Node {
-    &column_position(node).unwrap().children[0]
+impl Node {
+    pub fn column_position_name(&self) -> Option<&[u8]> {
+        column_position(self)?.children.first().map(Node::as_text)
+    }
 }
 pub(crate) fn column_attribute_expression(attribute: &Node) -> &Node {
     &attribute.children[0]
@@ -1396,18 +1398,24 @@ impl Node {
 pub(crate) fn alter_table_actions(node: &Node) -> &[Node] {
     &node.children[1].children
 }
-pub(crate) fn alter_column_definitions(node: &Node) -> &[Node] {
-    match node.kind {
-        Kind::ColumnAdd => &node.children[..node.children.len() - alter_column_storage(node).len()],
-        Kind::ColumnModify => &node.children,
-        Kind::ColumnChange => &node.children[1..],
-        _ => unreachable!(),
-    }
+pub enum AlterColumnDeclarationSyntax<'a> {
+    Add { definitions: &'a [Node], json_storage: Option<&'a Node> },
+    Modify(&'a [Node]),
+    Change { original: &'a Node, definition: &'a Node },
 }
-pub(crate) fn alter_column_storage(node: &Node) -> &[Node] {
-    match node.children.last() {
-        Some(storage) if storage.kind == Kind::JsonStorage => std::slice::from_ref(storage),
-        _ => &[],
+
+impl Node {
+    pub fn alter_column_declarations(&self) -> Option<AlterColumnDeclarationSyntax<'_>> {
+        use AlterColumnDeclarationSyntax::*;
+        match (self.kind, self.children.as_slice()) {
+            (Kind::ColumnAdd, [definitions @ .., storage]) if storage.kind == Kind::JsonStorage => {
+                Some(Add { definitions, json_storage: Some(storage) })
+            }
+            (Kind::ColumnAdd, definitions) => Some(Add { definitions, json_storage: None }),
+            (Kind::ColumnModify, definitions) => Some(Modify(definitions)),
+            (Kind::ColumnChange, [original, definition]) => Some(Change { original, definition }),
+            _ => None,
+        }
     }
 }
 pub(crate) fn alter_column_name(node: &Node) -> &Node {

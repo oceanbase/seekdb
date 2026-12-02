@@ -773,14 +773,12 @@ int ObCreateTableResolver::apply_table_element_plan(const command::CreationEleme
       }
       const int32_t i = static_cast<int32_t>(step.ordinal);
       if (step.kind == Kind::Column) {
-        bool is_modify_column_visibility = false;
         CK (step.slot < static_cast<size_t>(resolved_cols_count));
         if (OB_SUCC(ret)) {
           ObColumnSchemaV2 &column = resolved_cols.at(step.slot);
           ObColumnResolveStat stat;
           if (OB_FAIL(apply_column_definition(column, plan.columns[step.slot].definition,
-                                              plan.column_session_status, stat,
-                                              is_modify_column_visibility))) {
+                                              plan.column_session_status, stat))) {
           } else if (OB_FAIL(check_default_value(column.get_cur_default_value(),
                                           session_info_->get_tz_info_wrap(),
                                           NULL,

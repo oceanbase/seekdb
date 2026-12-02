@@ -1130,6 +1130,13 @@ int ObDDLResolver::apply_column_name(ObColumnSchemaV2 &column, const command::Bo
   return ret;
 }
 
+int ObDDLResolver::apply_origin_column_name(AlterColumnSchema &column, const command::BoundColumnName &name)
+{
+  int ret = column_name_status(name);
+  OZ(column.set_origin_column_name(syntax_text(name.text)));
+  return ret;
+}
+
 command::ColumnBindingFacts ObDDLResolver::column_binding_facts(bool disallow_invisible) const
 {
   command::ColumnBindingFacts facts{};
@@ -1151,13 +1158,9 @@ command::ColumnBindingFacts ObDDLResolver::column_binding_facts(bool disallow_in
 int ObDDLResolver::apply_column_definition(ObColumnSchemaV2 &column,
                                            const command::BoundColumnDeclaration &bound,
                                            int session_status,
-                                           ObColumnResolveStat &resolve_stat,
-                                           bool &is_modify_column_visibility,
-                                           bool allow_has_default)
+                                           ObColumnResolveStat &resolve_stat)
 {
   int ret = OB_SUCCESS;
-  const bool is_modify_column = stmt::T_ALTER_TABLE == stmt_->get_stmt_type()
-      && OB_DDL_MODIFY_COLUMN == static_cast<AlterColumnSchema &>(column).alter_type_;
   if (OB_ISNULL(allocator_) || OB_ISNULL(session_info_)) {
     return OB_ERR_UNEXPECTED;
   }
@@ -1276,13 +1279,10 @@ int ObDDLResolver::apply_column_definition(ObColumnSchemaV2 &column,
       OZ(apply_generated_column_attributes(column, generated, resolve_stat));
     }
   } else if (OB_SUCC(ret) && !bound.normal_attributes.empty()) {
-    OZ(apply_normal_column_attributes(column, bound.normal_attributes, resolve_stat, allow_has_default));
+    OZ(apply_normal_column_attributes(column, bound.normal_attributes, resolve_stat));
   }
   using Visibility = command::ColumnVisibility;
   if (OB_SUCC(ret) && bound.visibility != Visibility::Implicit) {
-    if (is_modify_column) {
-      is_modify_column_visibility = true;
-    }
     if (bound.visibility == Visibility::Forbidden) {
       ret = OB_ERR_MODIFY_COL_VISIBILITY_BY_SYS_USER;
     } else if (bound.visibility == Visibility::Invisible) {
@@ -1429,8 +1429,7 @@ bool stored_column_default_is_null(const NormalColumnAdapter &ctx) noexcept
 
 int ObDDLResolver::apply_normal_column_attributes(ObColumnSchemaV2 &column,
                                                   rust::Slice<const peg::Node> attributes,
-                                                  ObColumnResolveStat &resolve_stat,
-                                                  bool allow_has_default)
+                                                  ObColumnResolveStat &resolve_stat)
 {
   int ret = OB_SUCCESS;
   using Storage = command::ColumnAttributeStorage;
@@ -1459,7 +1458,7 @@ int ObDDLResolver::apply_normal_column_attributes(ObColumnSchemaV2 &column,
 
   command::NormalColumnAdapter adapter{*this, column, resolve_stat, {session_info_}, {}, {}};
   adapter.default_value.set_null();
-  const auto result = command::apply_normal_column_attributes(attributes, adapter, facts, allow_has_default);
+  const auto result = command::apply_normal_column_attributes(attributes, adapter, facts);
   const ObString name = column.get_column_name_str();
   switch (result.status) {
     case Status::Valid: break;
@@ -1476,7 +1475,6 @@ int ObDDLResolver::apply_normal_column_attributes(ObColumnSchemaV2 &column,
       ret = OB_ERR_SPATIAL_UNIQUE_INDEX;
       LOG_USER_ERROR(OB_ERR_SPATIAL_UNIQUE_INDEX);
       break;
-    case Status::DefaultNotAllowed: ret = OB_ERR_DEFAULT_NOT_ALLOWED; break;
     case Status::InvalidDefault:
       ret = OB_INVALID_DEFAULT;
       LOG_USER_ERROR(OB_INVALID_DEFAULT, name.length(), name.ptr());

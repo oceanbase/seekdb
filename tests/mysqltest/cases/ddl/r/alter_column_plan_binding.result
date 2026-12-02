@@ -1,0 +1,91 @@
+CREATE DATABASE alter_column_plan_binding_db;
+USE alter_column_plan_binding_db;
+CREATE TABLE planned_alter (id INT PRIMARY KEY, existing_value INT DEFAULT 7);
+INSERT INTO planned_alter(id) VALUES(1);
+ALTER TABLE planned_alter ADD COLUMN start_value VARCHAR(10) DEFAULT 'first' FIRST;
+ALTER TABLE planned_alter ADD COLUMN ending_value VARCHAR(10) DEFAULT 'after' AFTER existing_value;
+ALTER TABLE planned_alter ADD COLUMN middle_value INT DEFAULT 4 BEFORE ending_value;
+ALTER TABLE planned_alter ADD (amount DECIMAL(5,2) DEFAULT 12.30, tag VARCHAR(6) DEFAULT '值');
+ALTER TABLE planned_alter ADD COLUMN generated_value INT AS (existing_value + 1) STORED;
+SHOW CREATE TABLE planned_alter;
+Table	Create Table
+planned_alter	CREATE TABLE `planned_alter` (
+  `start_value` varchar(10) DEFAULT 'first',
+  `id` int(11) NOT NULL,
+  `existing_value` int(11) DEFAULT '7',
+  `middle_value` int(11) DEFAULT '4',
+  `ending_value` varchar(10) DEFAULT 'after',
+  `amount` decimal(5,2) DEFAULT '12.30',
+  `tag` varchar(6) DEFAULT '值',
+  `generated_value` int(11) GENERATED ALWAYS AS ((`existing_value` + 1)) STORED,
+  PRIMARY KEY (`id`)
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+SELECT * FROM planned_alter;
+start_value	id	existing_value	middle_value	ending_value	amount	tag	generated_value
+first	1	7	4	after	12.30	值	8
+ALTER TABLE planned_alter ADD COLUMN impossible DECIMAL(5,7) AFTER id;
+ERROR 42000: For float(M,D), double(M,D) or decimal(M,D), M must be >= D (column 'impossible').
+ALTER TABLE planned_alter ADD COLUMN missing_target INT AFTER absent;
+ERROR 42S22: Unknown column 'absent' in 'planned_alter'
+ALTER TABLE planned_alter ADD (repeat_name INT, REPEAT_NAME VARCHAR(4));
+ERROR 42S21: Duplicate column name 'REPEAT_NAME'
+ALTER TABLE planned_alter ADD COLUMN existing_value INT FIRST;
+ERROR 42S21: Duplicate column name 'existing_value'
+ALTER TABLE planned_alter MODIFY COLUMN amount DECIMAL(6,2) DEFAULT 13.40 AFTER id;
+ALTER TABLE planned_alter CHANGE COLUMN tag new_tag VARCHAR(8) DEFAULT '改' FIRST;
+ALTER TABLE planned_alter ADD COLUMN appended INT DEFAULT 5, DROP COLUMN ending_value;
+INSERT INTO planned_alter(id) VALUES(2);
+SHOW CREATE TABLE planned_alter;
+Table	Create Table
+planned_alter	CREATE TABLE `planned_alter` (
+  `new_tag` varchar(8) DEFAULT '改',
+  `start_value` varchar(10) DEFAULT 'first',
+  `id` int(11) NOT NULL,
+  `amount` decimal(6,2) DEFAULT '13.40',
+  `existing_value` int(11) DEFAULT '7',
+  `middle_value` int(11) DEFAULT '4',
+  `generated_value` int(11) GENERATED ALWAYS AS ((`existing_value` + 1)) STORED,
+  `appended` int(11) DEFAULT '5',
+  PRIMARY KEY (`id`)
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+SELECT * FROM planned_alter ORDER BY id;
+new_tag	start_value	id	amount	existing_value	middle_value	generated_value	appended
+值	first	1	12.30	7	4	8	5
+改	first	2	13.40	7	4	8	5
+DROP TABLE planned_alter;
+CREATE TABLE planned_rename_from (id INT PRIMARY KEY, n INT DEFAULT 2);
+ALTER TABLE planned_rename_from RENAME TO planned_rename_to, ADD COLUMN planned_rename_to.extra INT DEFAULT 8;
+SHOW CREATE TABLE planned_rename_to;
+Table	Create Table
+planned_rename_to	CREATE TABLE `planned_rename_to` (
+  `id` int(11) NOT NULL,
+  `n` int(11) DEFAULT '2',
+  `extra` int(11) DEFAULT '8',
+  PRIMARY KEY (`id`)
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ALTER TABLE planned_rename_to MODIFY COLUMN absent DECIMAL(5,7) FIRST;
+ERROR 42S22: Unknown column 'absent' in 'planned_rename_to'
+ALTER TABLE planned_rename_to CHANGE COLUMN absent new_value DECIMAL(5,7) AFTER id;
+ERROR 42S22: Unknown column 'absent' in 'planned_rename_to'
+ALTER TABLE planned_rename_to ADD COLUMN planned_rename_from.bad INT;
+ERROR 42000: Incorrect table name 'planned_rename_from'
+ALTER TABLE planned_rename_to ADD (doc JSON) JSON(doc) STORE AS (CHUNK 16);
+ALTER TABLE planned_rename_to ADD (invalid_doc JSON) JSON(invalid_doc) STORE AS (CHUNK 0);
+ERROR HY000: Incorrect arguments to invalid CHUNK LOB storage option value
+ALTER TABLE planned_rename_to ADD (bad_type DECIMAL(5,7), conflicting_doc JSON) JSON(conflicting_doc) STORE AS (CHUNK 0);
+ERROR 42000: For float(M,D), double(M,D) or decimal(M,D), M must be >= D (column 'bad_type').
+SHOW CREATE TABLE planned_rename_to;
+Table	Create Table
+planned_rename_to	CREATE TABLE `planned_rename_to` (
+  `id` int(11) NOT NULL,
+  `n` int(11) DEFAULT '2',
+  `extra` int(11) DEFAULT '8',
+  `doc` json DEFAULT NULL CHUNK '16KB',
+  PRIMARY KEY (`id`)
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+INSERT INTO planned_rename_to(id,doc) VALUES (1,'{"a":3}');
+SELECT * FROM planned_rename_to;
+id	n	extra	doc
+1	2	8	{"a": 3}
+DROP TABLE planned_rename_to;
+DROP DATABASE alter_column_plan_binding_db;

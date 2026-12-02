@@ -552,7 +552,6 @@ mod ffi {
         WrongKey,
         JsonKey,
         SpatialKey,
-        DefaultNotAllowed,
         InvalidDefault,
         LobDefault,
         InvalidSyntax,
@@ -618,6 +617,32 @@ mod ffi {
         code: i32,
         options: ColumnTypeOptions,
         context: ColumnDeclarationContext,
+    }
+
+    struct AlterColumnFacts {
+        name: TableNameFact,
+        binding: ColumnBindingFacts,
+        chunk_limits: StorageChunkLimits,
+    }
+
+    enum AlterColumnDeclarationKind {
+        Add,
+        Modify,
+        Change,
+    }
+
+    struct PlannedAlterColumn<'a> {
+        definition: BoundColumnDeclaration<'a>,
+        position: ColumnPosition,
+        relative_to: &'a [u8],
+    }
+
+    struct BoundAlterColumns<'a> {
+        kind: AlterColumnDeclarationKind,
+        session_status: i32,
+        original_name: BoundColumnName<'a>,
+        columns: Vec<PlannedAlterColumn<'a>>,
+        json_storage: Vec<BoundJsonStorage<'a>>,
     }
 
     struct BoundColumnDeclaration<'a> {
@@ -2183,6 +2208,8 @@ mod ffi {
         #[namespace = "oceanbase::sql::peg"]
         type TableRowFormat = sql_parser::TableRowFormat;
         #[namespace = "oceanbase::sql::peg"]
+        type ColumnPosition = sql_parser::ColumnPosition;
+        #[namespace = "oceanbase::sql::peg"]
         type IndexParserProperty<'a> = sql_parser::IndexParserProperty<'a>;
         #[namespace = "oceanbase::sql::peg"]
         type VectorIndexParameter<'a> = sql_parser::VectorIndexParameter<'a>;
@@ -2577,6 +2604,14 @@ mod ffi {
         fn apply_alteration_partition_change(
             ctx: Pin<&mut AlterTableCompileAdapter>,
             change: &BoundPartitionChange<'_>,
+        ) -> i32;
+        fn read_alteration_column_facts(
+            ctx: &AlterTableCompileAdapter,
+            modifying: bool,
+        ) -> AlterColumnFacts;
+        fn apply_alteration_columns(
+            ctx: Pin<&mut AlterTableCompileAdapter>,
+            plan: &BoundAlterColumns<'_>,
         ) -> i32;
         fn check_alteration_skip_indexes(ctx: Pin<&mut AlterTableCompileAdapter>) -> i32;
         fn compile_alteration_drop_column(
@@ -3212,7 +3247,7 @@ mod ffi {
             node: &'a Node, limits: StorageChunkLimits,
         ) -> BoundJsonStorage<'a>;
         fn apply_normal_column_attributes(
-            attributes: &[Node], ctx: Pin<&mut NormalColumnAdapter>, facts: ColumnAttributeFacts, allow_default: bool,
+            attributes: &[Node], ctx: Pin<&mut NormalColumnAdapter>, facts: ColumnAttributeFacts,
         ) -> ColumnAttributeResult;
 
         unsafe fn bind_default_value<'a>(
@@ -3231,13 +3266,6 @@ mod ffi {
         unsafe fn bind_column_type<'a>(
             node: &'a Node, options: ColumnTypeOptions,
         ) -> BoundColumnType<'a>;
-        unsafe fn bind_column_declaration<'a>(
-            node: &'a Node,
-            database: &[u8],
-            table: &[u8],
-            options: ColumnTypeOptions,
-            context: ColumnDeclarationContext,
-        ) -> BoundColumnDeclaration<'a>;
 
         type TableCreationBinding;
         fn bind_table_creation(
@@ -6847,6 +6875,47 @@ impl AlterDefinitionCompiler for AlterDefinitionWire<'_> {
         service_result(ffi::apply_alteration_partition_change(self.0.as_mut(), &bound))
     }
 
+    fn apply_column_declarations(
+        &mut self,
+        columns: sql_parser::AlterColumnDeclarationSyntax<'_>,
+    ) -> Result<(), i32> {
+        use ffi::AlterColumnDeclarationKind as Kind;
+        use sql_parser::AlterColumnDeclarationSyntax as Syntax;
+
+        let (kind, definitions, original, storage) = match columns {
+            Syntax::Add { definitions, json_storage } => (Kind::Add, definitions, None, json_storage),
+            Syntax::Modify(definitions) => (Kind::Modify, definitions, None, None),
+            Syntax::Change { original, definition } => {
+                (Kind::Change, std::slice::from_ref(definition), Some(original), None)
+            }
+        };
+        let facts = ffi::read_alteration_column_facts(self.0.as_ref().get_ref(), kind == Kind::Modify);
+        let database = &facts.name.database;
+        let table = &facts.name.table;
+        let original_name = original.map_or_else(
+            || column_name_result(Err(crate::column_definition::ColumnNameError::Missing)),
+            |name| bind_column_name(name, database, table),
+        );
+        let columns = definitions.iter().map(|node| {
+            let definition = bind_column_declaration(node, database, table, facts.binding.options, facts.binding.context);
+            let position = node.as_column_definition()
+                .map_or(sql_parser::ColumnPosition::None, |syntax| syntax.position);
+            ffi::PlannedAlterColumn {
+                definition,
+                position,
+                relative_to: node.column_position_name().unwrap_or_default(),
+            }
+        }).collect();
+        let plan = ffi::BoundAlterColumns {
+            kind,
+            session_status: facts.binding.code,
+            original_name,
+            columns,
+            json_storage: storage.into_iter().map(|node| bind_json_storage(node, facts.chunk_limits)).collect(),
+        };
+        service_result(ffi::apply_alteration_columns(self.0.as_mut(), &plan))
+    }
+
     fn check_skip_indexes(&mut self) -> Result<(), i32> {
         service_result(ffi::check_alteration_skip_indexes(self.0.as_mut()))
     }
@@ -7934,7 +8003,6 @@ fn apply_normal_column_attributes(
     attributes: &[Node],
     ctx: Pin<&mut ffi::NormalColumnAdapter>,
     facts: ffi::ColumnAttributeFacts,
-    allow_default: bool,
 ) -> ffi::ColumnAttributeResult {
     use crate::column_attributes::{self, Capabilities, Error, InitialState, Storage};
     use ffi::{ColumnAttributeStatus as Status, ColumnAttributeStorage as Wire};
@@ -7961,7 +8029,7 @@ fn apply_normal_column_attributes(
         chunk_limits: facts.chunk_limits.into(),
     };
     let initial = InitialState { nullable: facts.nullable, auto_increment: facts.auto_increment, skip_sum: facts.skip_sum };
-    let result = column_attributes::bind(attributes, capabilities, initial, allow_default,
+    let result = column_attributes::bind(attributes, capabilities, initial,
         &mut NormalColumnWire { ctx });
     output.status = match result {
         Ok(()) => Status::Valid,
@@ -7972,7 +8040,6 @@ fn apply_normal_column_attributes(
         Err(Error::WrongKey) => Status::WrongKey,
         Err(Error::JsonKey) => Status::JsonKey,
         Err(Error::SpatialKey) => Status::SpatialKey,
-        Err(Error::DefaultNotAllowed) => Status::DefaultNotAllowed,
         Err(Error::InvalidDefault) => Status::InvalidDefault,
         Err(Error::LobDefault) => Status::LobDefault,
         Err(Error::InvalidSyntax) => Status::InvalidSyntax,

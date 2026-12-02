@@ -431,20 +431,19 @@ protected:
   int resolve_column_name(common::ObString &col_name, const peg::Node *node);
   command::ColumnBindingFacts column_binding_facts(bool disallow_invisible) const;
   int apply_column_name(share::schema::ObColumnSchemaV2 &column, const command::BoundColumnName &name);
+  int apply_origin_column_name(share::schema::AlterColumnSchema &column,
+                               const command::BoundColumnName &name);
   int apply_column_definition(
       share::schema::ObColumnSchemaV2 &column,
       const command::BoundColumnDeclaration &bound,
       int session_status,
-      ObColumnResolveStat &resolve_stat,
-      bool &is_modify_column_visibility,
-      bool allow_has_default = true);
+      ObColumnResolveStat &resolve_stat);
   int drop_not_null_constraint(const share::schema::ObColumnSchemaV2 &column);
   friend struct command::NormalColumnAdapter;
   int apply_bound_default_value(const command::BoundDefaultValue &bound, ObDefaultValueRes &resolve_res);
   int apply_normal_column_attributes(share::schema::ObColumnSchemaV2 &column,
                                      rust::Slice<const peg::Node> attributes,
-                                     ObColumnResolveStat &resolve_stat,
-                                     bool allow_has_default);
+                                     ObColumnResolveStat &resolve_stat);
   int resolve_normal_column_attribute_check_cons(ObColumnSchemaV2 &column,
                                                  const peg::Node &attribute,
                                                  ObCreateTableStmt *create_table_stmt);

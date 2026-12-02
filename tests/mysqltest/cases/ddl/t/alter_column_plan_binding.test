@@ -1,0 +1,45 @@
+CREATE DATABASE alter_column_plan_binding_db;
+USE alter_column_plan_binding_db;
+CREATE TABLE planned_alter (id INT PRIMARY KEY, existing_value INT DEFAULT 7);
+INSERT INTO planned_alter(id) VALUES(1);
+ALTER TABLE planned_alter ADD COLUMN start_value VARCHAR(10) DEFAULT 'first' FIRST;
+ALTER TABLE planned_alter ADD COLUMN ending_value VARCHAR(10) DEFAULT 'after' AFTER existing_value;
+ALTER TABLE planned_alter ADD COLUMN middle_value INT DEFAULT 4 BEFORE ending_value;
+ALTER TABLE planned_alter ADD (amount DECIMAL(5,2) DEFAULT 12.30, tag VARCHAR(6) DEFAULT '值');
+ALTER TABLE planned_alter ADD COLUMN generated_value INT AS (existing_value + 1) STORED;
+SHOW CREATE TABLE planned_alter;
+SELECT * FROM planned_alter;
+--error 1427
+ALTER TABLE planned_alter ADD COLUMN impossible DECIMAL(5,7) AFTER id;
+--error 1054
+ALTER TABLE planned_alter ADD COLUMN missing_target INT AFTER absent;
+--error 1060
+ALTER TABLE planned_alter ADD (repeat_name INT, REPEAT_NAME VARCHAR(4));
+--error 1060
+ALTER TABLE planned_alter ADD COLUMN existing_value INT FIRST;
+ALTER TABLE planned_alter MODIFY COLUMN amount DECIMAL(6,2) DEFAULT 13.40 AFTER id;
+ALTER TABLE planned_alter CHANGE COLUMN tag new_tag VARCHAR(8) DEFAULT '改' FIRST;
+ALTER TABLE planned_alter ADD COLUMN appended INT DEFAULT 5, DROP COLUMN ending_value;
+INSERT INTO planned_alter(id) VALUES(2);
+SHOW CREATE TABLE planned_alter;
+SELECT * FROM planned_alter ORDER BY id;
+DROP TABLE planned_alter;
+CREATE TABLE planned_rename_from (id INT PRIMARY KEY, n INT DEFAULT 2);
+ALTER TABLE planned_rename_from RENAME TO planned_rename_to, ADD COLUMN planned_rename_to.extra INT DEFAULT 8;
+SHOW CREATE TABLE planned_rename_to;
+--error 1054
+ALTER TABLE planned_rename_to MODIFY COLUMN absent DECIMAL(5,7) FIRST;
+--error 1054
+ALTER TABLE planned_rename_to CHANGE COLUMN absent new_value DECIMAL(5,7) AFTER id;
+--error 1103
+ALTER TABLE planned_rename_to ADD COLUMN planned_rename_from.bad INT;
+ALTER TABLE planned_rename_to ADD (doc JSON) JSON(doc) STORE AS (CHUNK 16);
+--error 1210
+ALTER TABLE planned_rename_to ADD (invalid_doc JSON) JSON(invalid_doc) STORE AS (CHUNK 0);
+--error 1427
+ALTER TABLE planned_rename_to ADD (bad_type DECIMAL(5,7), conflicting_doc JSON) JSON(conflicting_doc) STORE AS (CHUNK 0);
+SHOW CREATE TABLE planned_rename_to;
+INSERT INTO planned_rename_to(id,doc) VALUES (1,'{"a":3}');
+SELECT * FROM planned_rename_to;
+DROP TABLE planned_rename_to;
+DROP DATABASE alter_column_plan_binding_db;

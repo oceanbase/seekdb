@@ -2082,7 +2082,6 @@ pub(crate) mod ffi {
         fn table_definition_query(node: &Node) -> &Node;
         fn table_definition_partition(node: &Node) -> &Node;
         unsafe fn column_definition<'a>(node: &'a Node) -> ColumnDefinition<'a>;
-        fn column_position_name(node: &Node) -> &Node;
         fn column_attribute_expression(attribute: &Node) -> &Node;
         fn column_attribute_text(attribute: &Node) -> &[u8];
         fn primary_key_columns(node: &Node) -> &[Node];
@@ -2091,8 +2090,6 @@ pub(crate) mod ffi {
         fn database_name(node: &Node) -> &Node;
         fn alter_table_relation(node: &Node) -> &Node;
         fn alter_table_actions(node: &Node) -> &[Node];
-        fn alter_column_definitions(node: &Node) -> &[Node];
-        fn alter_column_storage(node: &Node) -> &[Node];
         fn alter_column_name(node: &Node) -> &Node;
         fn alter_column_new_name(node: &Node) -> &Node;
         fn alter_column_has_default(node: &Node) -> bool;
@@ -2637,12 +2634,11 @@ use crate::inspect::embedded_sql_references;
 
 use crate::ddl::{
     alter_charset_collation, alter_charset_has_collation, alter_charset_name, alter_column_default,
-    alter_column_definitions, alter_column_storage, alter_column_has_default,
+    alter_column_has_default,
     alter_column_name, alter_column_new_name, alter_constraint_names, alter_constraint_name, alter_constraint_check_only,
     alter_constraint_enforced,
     alter_table_actions, alter_table_relation, alter_table_renamed_relation,
     column_attribute_expression, column_attribute_text, column_definition,
-    column_position_name,
     database_name,
     primary_key_columns,
     table_definition, table_definition_partition,
