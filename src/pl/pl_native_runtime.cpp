@@ -46,6 +46,18 @@ namespace oceanbase::pl
 using namespace common;
 using namespace sql;
 
+runtime::TimeZoneLookup runtime::time_zone_offset(const ObTimeZoneInfo &zone, std::int64_t seconds,
+                                                  bool from_utc, std::int32_t &offset) noexcept
+{
+  int32_t tz_id = OB_INVALID_INDEX;
+  int32_t transition_type = OB_INVALID_INDEX;
+  const int code = from_utc ? zone.get_timezone_offset(seconds, offset)
+      : zone.get_timezone_sub_offset(seconds, ObString(), offset, tz_id, transition_type);
+  return code == OB_SUCCESS ? TimeZoneLookup::Found
+      : code == OB_ERR_UNEXPECTED_TZ_TRANSITION ? TimeZoneLookup::InvalidLocalTime
+                                               : TimeZoneLookup::Unavailable;
+}
+
 struct DiagnosticBindings
 {
   const std::vector<size_t> &slots_;
@@ -1580,8 +1592,13 @@ int ObPLExecState::execute()
 
   using Kind = runtime::StepKind;
   constexpr size_t STEP_BUDGET = 10000;
+  const auto step = [&] {
+    const auto *zone = ctx.exec_ctx_->get_my_session()->get_timezone_info();
+    return zone == nullptr ? runtime::step(executor, frame, STEP_BUDGET)
+                           : runtime::step_with_time_zone(executor, frame, STEP_BUDGET, *zone);
+  };
   ret = ObSPIService::spi_check_early_exit(&ctx);
-  auto result = ret == OB_SUCCESS ? runtime::step(executor, frame, STEP_BUDGET)
+  auto result = ret == OB_SUCCESS ? step()
                                   : runtime::cancel(executor, frame);
   size_t sql_requests = 0;
   size_t session_reads = 0;
@@ -1600,26 +1617,26 @@ int ObPLExecState::execute()
       if (buffer != nullptr) {
         publish_caught_condition(*buffer, caught.condition);
       }
-      result = runtime::step(executor, frame, STEP_BUDGET);
+      result = step();
     } else if (result.kind == Kind::HandlerExited) {
       ctx.exec_ctx_->get_my_session()->set_show_warnings_buf(OB_SUCCESS);
-      result = runtime::step(executor, frame, STEP_BUDGET);
+      result = step();
     } else if (result.kind == Kind::ClearDiagnostics) {
       ob_reset_tsi_warning_buffer();
-      result = runtime::step(executor, frame, STEP_BUDGET);
+      result = step();
     } else if (result.kind == Kind::WarningConsumed) {
       consume_warning();
       ctx.exec_ctx_->get_my_session()->set_show_warnings_buf(OB_SUCCESS);
-      result = runtime::step(executor, frame, STEP_BUDGET);
+      result = step();
     } else if (result.kind == Kind::Warning) {
       publish_signal(*ctx.exec_ctx_->get_my_session(), result.condition, true);
       if (routine->has_handlers_) {
         runtime::prune_warnings(executor, frame, warning_window());
       }
-      result = runtime::step(executor, frame, STEP_BUDGET);
+      result = step();
     } else if (result.kind == Kind::CheckStatus) {
       ret = ObSPIService::spi_check_early_exit(&ctx);
-      result = ret == OB_SUCCESS ? runtime::step(executor, frame, STEP_BUDGET)
+      result = ret == OB_SUCCESS ? step()
                                  : runtime::cancel(executor, frame);
     } else if (result.command >= routine->commands_.size()) {
       ret = OB_ERR_UNEXPECTED;
@@ -1845,6 +1862,9 @@ int ObPLExecState::execute()
         break;
       case Kind::DivisionByZero:
         ret = OB_DIVISION_BY_ZERO;
+        break;
+      case Kind::InvalidTemporal:
+        ret = OB_INVALID_DATE_VALUE;
         break;
       case Kind::Overflow: {
         ret = OB_OPERATE_OVERFLOW;

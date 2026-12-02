@@ -45,7 +45,7 @@ use sql_parser::{
 };
 use sql_scalar::{
     BinaryOp, BinaryStringType, BitType, BitwiseOp, CaseSelector, CharacterAssignment, CharacterType,
-    CollationCoercibility, Comparison, DecimalOp, DivisionByZero, FloatingDeclarationError,
+    CollationCoercibility, Comparison, DateRepresentation, DecimalOp, DivisionByZero, FloatingDeclarationError,
     FloatingOperation, FloatingType, FloatingWidth, FractionalSecondsMode, IntegerOperation,
     IntegerType, IntegerWidth, Node as Expr, NodeId, OverflowPolicy, Program as Expressions,
     SqlCollation, SqlType, TemporalType, TextCollation, TextType, Truth, Value,
@@ -62,6 +62,7 @@ pub struct CompileOptions {
     pub connection_collation: Option<TextCollation>,
     pub pad_char_to_full_length: bool,
     pub fractional_seconds_mode: FractionalSecondsMode,
+    pub date_representation: DateRepresentation,
 }
 
 pub struct Parameter<'a> {
@@ -1774,6 +1775,13 @@ impl<'a> Binder<'a> {
         input: &Input<'_>,
         ty: ChoiceType,
     ) -> Result<NodeId, CompileError> {
+        if let ChoiceType::Temporal(target) = ty {
+            if matches!(self.input_type(input)?, Some(SqlType::Temporal(source))
+                if target.converts_using_time_zone(source))
+            {
+                return Err(CompileError::Unsupported);
+            }
+        }
         if matches!(ty, ChoiceType::Numeric(ArithmeticType::Floating(_))) {
             self.bind_numeric_value(input).map(|(id, _)| id)
         } else {
@@ -2110,6 +2118,8 @@ impl<'a> Binder<'a> {
                     input: self.bind_temporal_input(input, *ty)?,
                     target: *ty,
                     mode: FractionalSecondsMode::Round,
+                    dates: self.options.date_representation,
+                    overflow: self.options.overflow,
                 }
             }
             Input::Integer(value) => Expr::Constant(match target {
@@ -2177,6 +2187,8 @@ impl<'a> Binder<'a> {
                 input: input_id,
                 target,
                 mode: self.options.fractional_seconds_mode,
+                dates: self.options.date_representation,
+                overflow,
             },
             _ => Expr::assignment(input_id, target, overflow),
         };
@@ -2189,7 +2201,8 @@ impl<'a> Binder<'a> {
         target: TemporalType,
     ) -> Result<NodeId, CompileError> {
         let expected = match self.input_type(input)? {
-            Some(SqlType::Temporal(source)) if target.converts_from_without_context(source) => source,
+            Some(SqlType::Temporal(source)) if target.converts_from_without_context(source)
+                || target.converts_using_time_zone(source) => source,
             _ => target,
         };
         self.bind_input(input, Some(SqlType::Temporal(expected)))
@@ -2568,7 +2581,9 @@ impl<'a> Binder<'a> {
     ) -> Result<Option<SqlType>, CompileError> {
         if let (Some(left), Some(right)) = (left, right) {
             if let (SqlType::Temporal(left), SqlType::Temporal(right)) = (left, right) {
-                return left.common_choice_type(right).map(|ty| Some(SqlType::Temporal(ty)))
+                return left.common_choice_type(right)
+                    .filter(|ty| ty.converts_from_without_context(left) && ty.converts_from_without_context(right))
+                    .map(|ty| Some(SqlType::Temporal(ty)))
                     .ok_or(CompileError::Unsupported);
             }
             match (
@@ -2601,12 +2616,14 @@ impl<'a> Binder<'a> {
                 Some(SqlType::Varbinary(_) | SqlType::Binary(_)),
             ) => self.emit_expression(Expr::ToBinary(input)),
             (
-                Some(SqlType::Temporal(TemporalType::Date)),
+                Some(SqlType::Temporal(TemporalType::Date | TemporalType::Timestamp(_))),
                 Some(SqlType::Temporal(target @ TemporalType::DateTime(_))),
             ) => self.emit_expression(Expr::AssignTemporal {
                 input,
                 target,
                 mode: self.options.fractional_seconds_mode,
+                dates: self.options.date_representation,
+                overflow: self.options.overflow,
             }),
             _ => input,
         }

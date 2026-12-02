@@ -57,7 +57,11 @@ MODULES = {
     "json": {"bridge": "src/bridge.rs", "headers": ["include/binary_source.h", "include/schema_pattern.h", "include/read.h"], "deps": ["//rust/json:schema_pattern"]},
     "sql-parser": {"bridge": "src/bridge.rs"},
     "sql-scalar": {"bridge": "src/bridge.rs"},
-    "pl-runtime": {"bridge": "src/bridge.rs", "deps": [":sql_parser_headers"]},
+    "pl-runtime": {
+        "bridge": "src/bridge.rs",
+        "headers": ["include/pl_runtime_time_zone.h"],
+        "deps": [":sql_parser_headers"],
+    },
     "uuid-generator": {"bridge": "src/bridge.rs"},
     "math": {"bridge": "src/bridge.rs"},
     "vector-kernels": {"bridge": "src/bridge.rs"},
