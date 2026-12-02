@@ -75,6 +75,8 @@ public:
                                        
   static int calc_range_values_exprs(ObExecContext &ctx, ObCreateIndexStmt &stmt);
 
+  static int check_range_partition_append(const common::ObRowkey &previous, const common::ObRowkey &current);
+
   template<typename T>
   static int check_increasing_range_value(T **array,
                                           int64_t part_num,

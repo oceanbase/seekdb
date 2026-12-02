@@ -38,6 +38,7 @@ pub mod index_drop;
 pub mod object_privileges;
 pub mod outline_command;
 pub mod package_command;
+mod partition_bound_order;
 pub mod partition_definition;
 mod partition_expression;
 pub mod partition_keys;

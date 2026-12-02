@@ -1752,6 +1752,24 @@ mod ffi {
         Unexpected,
     }
 
+    enum RangeBoundMode {
+        NewLayout,
+        Append,
+    }
+
+    struct RangeBoundColumn {
+        comparable: bool,
+        previous_maximum: bool,
+        current_maximum: bool,
+    }
+
+    enum RangeBoundStatus {
+        Valid,
+        WidthMismatch,
+        IncompatibleTypes,
+        NotIncreasing,
+    }
+
     enum PartitionExpressionClass {
         Operator,
         Builtin,
@@ -3253,6 +3271,11 @@ mod ffi {
             reader: &PartitionKeyCoverageReader, subpartition: bool, slot: usize,
         ) -> PartitionCoverageColumn;
         fn read_primary_key_member(reader: &PartitionKeyCoverageReader, column_id: u64) -> PrimaryKeyMember;
+        type RangeBoundPair;
+        fn range_bound_width(bounds: &RangeBoundPair) -> i64;
+        fn range_bound_column(bounds: &RangeBoundPair, slot: usize) -> RangeBoundColumn;
+        fn compare_range_bound_rows(bounds: &RangeBoundPair) -> i32;
+        fn compare_range_bound_columns(bounds: &RangeBoundPair, slot: usize) -> i32;
         type PartitionNameAdapter;
         fn partition_names_equal(left: &[u8], right: &[u8]) -> bool;
         fn partition_name_count(ctx: &PartitionNameAdapter, group: PartitionNameGroup, parent: usize) -> PartitionNameCount;
@@ -3831,6 +3854,7 @@ mod ffi {
         fn bind_partition_value_type(family: PartitionFamily, facts: PartitionValueTypeFacts) -> PartitionValueTypeAction;
         fn partition_column_type_allowed(family: PartitionFamily, column: PartitionColumnType, logical_string: bool) -> bool;
         fn partition_type_requires_range_columns(column: PartitionColumnType) -> bool;
+        fn validate_range_bound_pair(bounds: &RangeBoundPair, mode: RangeBoundMode) -> RangeBoundStatus;
         fn check_partition_expression(facts: &PartitionExpressionFacts<'_>) -> PartitionExpressionCheck;
         fn accepts_partition_operand(check: PartitionExpressionCheck, operand: PartitionOperand, unit: &[u8]) -> bool;
         fn apply_partition_name_policy(
@@ -8444,6 +8468,46 @@ fn partition_column_type_allowed(
 fn partition_type_requires_range_columns(column: ffi::PartitionColumnType) -> bool {
     partition_column_type(column)
         .is_some_and(crate::partition_values::ColumnType::requires_range_columns)
+}
+
+impl crate::partition_bound_order::AdjacentBounds for ffi::RangeBoundPair {
+    fn width(&self) -> Option<usize> {
+        usize::try_from(ffi::range_bound_width(self)).ok()
+    }
+
+    fn column(&self, slot: usize) -> crate::partition_bound_order::Column {
+        let column = ffi::range_bound_column(self, slot);
+        crate::partition_bound_order::Column {
+            comparable: column.comparable,
+            previous_maximum: column.previous_maximum,
+            current_maximum: column.current_maximum,
+        }
+    }
+
+    fn compare_rows(&self) -> std::cmp::Ordering {
+        ffi::compare_range_bound_rows(self).cmp(&0)
+    }
+
+    fn compare_columns(&self, slot: usize) -> std::cmp::Ordering {
+        ffi::compare_range_bound_columns(self, slot).cmp(&0)
+    }
+}
+
+fn validate_range_bound_pair(bounds: &ffi::RangeBoundPair, mode: ffi::RangeBoundMode) -> ffi::RangeBoundStatus {
+    use crate::partition_bound_order::{validate, Error, Mode};
+    use ffi::{RangeBoundMode as Wire, RangeBoundStatus as Status};
+
+    let mode = match mode {
+        Wire::NewLayout => Mode::NewLayout,
+        Wire::Append => Mode::Append,
+        _ => return Status::WidthMismatch,
+    };
+    match validate(mode, bounds) {
+        Ok(()) => Status::Valid,
+        Err(Error::Width) => Status::WidthMismatch,
+        Err(Error::IncompatibleTypes) => Status::IncompatibleTypes,
+        Err(Error::NotIncreasing) => Status::NotIncreasing,
+    }
 }
 
 fn check_partition_expression(facts: &ffi::PartitionExpressionFacts<'_>) -> ffi::PartitionExpressionCheck {

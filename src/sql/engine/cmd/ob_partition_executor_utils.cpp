@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX SQL_ENG
 #include "sql/engine/cmd/ob_partition_executor_utils.h"
+#include "rust/sql_command.h"
 #include "sql/engine/ob_exec_context.h"
 #include "sql/resolver/ddl/ob_create_table_stmt.h"
 #include "share/schema/ob_schema_struct.h"  // relocated-definition owner
@@ -404,83 +405,87 @@ int ObPartitionExecutorUtils::set_range_part_high_bound(ObExecContext &ctx,
   return ret;
 }
 
+namespace command
+{
+struct RangeBoundPair
+{
+  const ObRowkey &previous;
+  const ObRowkey &current;
+};
+
+int64_t range_bound_width(const RangeBoundPair &bounds) noexcept
+{
+  const int64_t width = bounds.current.get_obj_cnt();
+  return width == bounds.previous.get_obj_cnt() ? width : -1;
+}
+
+RangeBoundColumn range_bound_column(const RangeBoundPair &bounds, size_t slot) noexcept
+{
+  const int64_t width = range_bound_width(bounds);
+  if (width < 0 || slot >= static_cast<size_t>(width)) {
+    return {};
+  }
+  const auto &previous = bounds.previous.get_obj_ptr()[slot];
+  const auto &current = bounds.current.get_obj_ptr()[slot];
+  return {ObSQLUtils::is_same_type_for_compare(current.get_meta(), previous.get_meta()),
+          previous.is_max_value(), current.is_max_value()};
+}
+
+int32_t compare_range_bound_rows(const RangeBoundPair &bounds) noexcept
+{
+  return bounds.current.compare(bounds.previous);
+}
+
+int32_t compare_range_bound_columns(const RangeBoundPair &bounds, size_t slot) noexcept
+{
+  const int64_t width = range_bound_width(bounds);
+  return width >= 0 && slot < static_cast<size_t>(width)
+      ? bounds.current.get_obj_ptr()[slot].check_collation_free_and_compare(bounds.previous.get_obj_ptr()[slot])
+      : 0;
+}
+} // namespace command
+
+int ObPartitionExecutorUtils::check_range_partition_append(const ObRowkey &previous, const ObRowkey &current)
+{
+  const command::RangeBoundPair bounds{previous, current};
+  return command::validate_range_bound_pair(bounds, command::RangeBoundMode::Append) == command::RangeBoundStatus::Valid
+      ? OB_SUCCESS : OB_ERR_ADD_PART_BOUN_NOT_INC;
+}
+
 template<typename T>
 int ObPartitionExecutorUtils::check_increasing_range_value(T **array,
                                                            int64_t part_num,
-                                                           const stmt::StmtType stmt_type)
+                                                           stmt::StmtType stmt_type)
 {
-  int ret = OB_SUCCESS;
-  const ObRowkey *rowkey_last = NULL;
-  T* last_part = NULL;
-  T* cur_part = NULL;
-  if (OB_ISNULL(array)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_ISNULL(array[0])) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    rowkey_last = &array[0]->get_high_bound_val();
-    last_part = array[0];
+  using Status = command::RangeBoundStatus;
+  if (array == nullptr || array[0] == nullptr) {
+    return OB_ERR_UNEXPECTED;
   }
-  for (int64_t i = 1; OB_SUCC(ret) && i < part_num; ++i) {
-    const ObRowkey *rowkey_cur = NULL;
-    if (OB_ISNULL(cur_part = array[i])) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      bool is_increasing = true;
-      bool need_check_maxvalue = false;
-      rowkey_cur = &array[i]->get_high_bound_val();
-      if (rowkey_cur->get_obj_cnt() != rowkey_last->get_obj_cnt()) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        for (int64_t j = 0; j < rowkey_cur->get_obj_cnt() && OB_SUCC(ret); j++) {
-          if (!ObSQLUtils::is_same_type_for_compare(rowkey_cur->get_obj_ptr()[j].get_meta(),
-                                                    rowkey_last->get_obj_ptr()[j].get_meta())
-              && !rowkey_cur->get_obj_ptr()[j].is_max_value()
-              && !rowkey_last->get_obj_ptr()[j].is_max_value()) {
-            ret = OB_ERR_PARTITION_VALUE_ERROR;
-          } else if (rowkey_cur->get_obj_ptr()[j].is_max_value() &&
-                     rowkey_last->get_obj_ptr()[j].is_max_value()) {
-            need_check_maxvalue = true;
-          }
+  for (int64_t i = 1; i < part_num; ++i) {
+    if (array[i] == nullptr) {
+      return OB_ERR_UNEXPECTED;
+    }
+    const auto &previous = *array[i - 1];
+    const command::RangeBoundPair bounds{previous.get_high_bound_val(), array[i]->get_high_bound_val()};
+    switch (command::validate_range_bound_pair(bounds, command::RangeBoundMode::NewLayout)) {
+      case Status::Valid:
+        break;
+      case Status::WidthMismatch:
+        return OB_ERR_UNEXPECTED;
+      case Status::IncompatibleTypes:
+        return OB_ERR_PARTITION_VALUE_ERROR;
+      case Status::NotIncreasing:
+        if (stmt_type == stmt::T_ALTER_TABLE) {
+          return OB_ERR_ADD_PART_BOUN_NOT_INC;
         }
-      }
-      if (OB_SUCC(ret)) {
-        if (*rowkey_cur <= *rowkey_last) {
-          is_increasing = false;
-        } else {
-          if (OB_UNLIKELY(need_check_maxvalue)) {
-            for (int64_t j = 0; j < rowkey_cur->get_obj_cnt() && is_increasing && OB_SUCC(ret); j++) {
-              if (rowkey_cur->get_obj_ptr()[j].is_max_value() &&
-                  rowkey_last->get_obj_ptr()[j].is_max_value()) {
-                is_increasing = false;
-              } else if (0 != rowkey_cur->get_obj_ptr()[j].check_collation_free_and_compare(rowkey_last->get_obj_ptr()[j])) {
-                //  p0 (1, maxvalue), p1 (2, maxvalue) is allowed
-                //  p0 (1, maxvalue), p1 (1, maxvalue) is not allowed
-                //  p0 (maxvalue, 1), p1 (maxvalue, 2) is not allowed
-                break;
-              }
-            }
-          }
-          if (is_increasing) {
-            rowkey_last = rowkey_cur;
-            last_part = cur_part;
-          }
-        }
-      }
-      if (OB_SUCC(ret) && !is_increasing) {
-        if (stmt::T_ALTER_TABLE == stmt_type) {
-          ret = OB_ERR_ADD_PART_BOUN_NOT_INC;
-        } else {
-          ret = OB_ERR_RANGE_NOT_INCREASING_ERROR;
-          const ObString &err_msg = last_part->get_part_name();
-          LOG_USER_ERROR(OB_ERR_RANGE_NOT_INCREASING_ERROR, 0, err_msg.ptr());
-        }
-      }
+        LOG_USER_ERROR(OB_ERR_RANGE_NOT_INCREASING_ERROR, 0, previous.get_part_name().ptr());
+        return OB_ERR_RANGE_NOT_INCREASING_ERROR;
+      default:
+        return OB_ERR_UNEXPECTED;
     }
   }
-  return ret;
+  return OB_SUCCESS;
 }
-
 
 int ObPartitionExecutorUtils::expr_cal_and_cast(
     const stmt::StmtType &stmt_type,

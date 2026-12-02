@@ -409,6 +409,12 @@ struct PrimaryKeyMember;
 PartitionCoverageColumn read_partition_coverage_column(
     const PartitionKeyCoverageReader &reader, bool subpartition, size_t slot) noexcept;
 PrimaryKeyMember read_primary_key_member(const PartitionKeyCoverageReader &reader, uint64_t column_id) noexcept;
+struct RangeBoundPair;
+struct RangeBoundColumn;
+int64_t range_bound_width(const RangeBoundPair &bounds) noexcept;
+RangeBoundColumn range_bound_column(const RangeBoundPair &bounds, size_t slot) noexcept;
+int32_t compare_range_bound_rows(const RangeBoundPair &bounds) noexcept;
+int32_t compare_range_bound_columns(const RangeBoundPair &bounds, size_t slot) noexcept;
 struct PartitionNameAdapter;
 struct PartitionNameCount;
 struct PartitionNamePosition;

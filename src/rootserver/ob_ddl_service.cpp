@@ -11995,8 +11995,7 @@ int ObDDLService::check_alter_add_partitions(const share::schema::ObTableSchema 
     for (int64_t i = 0; OB_SUCC(ret) && i < inc_part_num; ++i) {
       const ObRowkey *rowkey_cur = &inc_part_array[i]->get_high_bound_val();
 
-      if (*rowkey_cur <= *rowkey_last) {
-        ret = OB_ERR_ADD_PART_BOUN_NOT_INC;
+      if (OB_FAIL(sql::ObPartitionExecutorUtils::check_range_partition_append(*rowkey_last, *rowkey_cur))) {
         LOG_USER_ERROR(OB_ERR_ADD_PART_BOUN_NOT_INC);
       } else {
         rowkey_last = rowkey_cur;
@@ -12119,8 +12118,7 @@ int ObDDLService::check_alter_add_subpartitions(const share::schema::ObTableSche
         for (int64_t j = 0; OB_SUCC(ret) && j < inc_subpart_num; ++j) {
           const ObRowkey *rowkey_cur =
             &inc_subpart_array[j]->get_high_bound_val();
-          if (*rowkey_cur <= *rowkey_last) {
-            ret = OB_ERR_ADD_PART_BOUN_NOT_INC;
+          if (OB_FAIL(sql::ObPartitionExecutorUtils::check_range_partition_append(*rowkey_last, *rowkey_cur))) {
           } else {
             rowkey_last = rowkey_cur;
           }
