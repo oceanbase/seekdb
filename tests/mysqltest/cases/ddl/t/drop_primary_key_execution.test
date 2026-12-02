@@ -1,0 +1,32 @@
+CREATE TABLE pk_drop_parent (id INT PRIMARY KEY, payload INT);
+CREATE TABLE pk_drop_exact_child (id INT PRIMARY KEY, CONSTRAINT pk_drop_exact_ref FOREIGN KEY(id) REFERENCES pk_drop_parent(id));
+CREATE TABLE pk_drop_other_child (id INT PRIMARY KEY, parent_id INT, CONSTRAINT pk_drop_other_ref FOREIGN KEY(parent_id) REFERENCES pk_drop_parent(id));
+INSERT INTO pk_drop_parent VALUES (1,11);
+INSERT INTO pk_drop_exact_child VALUES (1);
+INSERT INTO pk_drop_other_child VALUES (2,1);
+--error 4714
+ALTER TABLE pk_drop_parent DROP PRIMARY KEY;
+--error 4714
+ALTER TABLE pk_drop_exact_child DROP PRIMARY KEY;
+ALTER TABLE pk_drop_other_child DROP PRIMARY KEY;
+SELECT constraint_name AS fk, column_name AS member, referenced_table_name AS parent, referenced_column_name AS parent_member FROM information_schema.key_column_usage WHERE table_schema=DATABASE() AND table_name='pk_drop_other_child' ORDER BY constraint_name, ordinal_position;
+SELECT * FROM pk_drop_other_child ORDER BY id;
+CREATE TABLE pk_drop_mixed_parent (a INT, b INT, PRIMARY KEY(a,b));
+CREATE TABLE pk_drop_some_child (id INT, b INT, payload INT, PRIMARY KEY(id,payload), CONSTRAINT pk_drop_some_ref FOREIGN KEY(id,b) REFERENCES pk_drop_mixed_parent(a,b));
+CREATE TABLE pk_drop_all_child (id INT, b INT, payload INT, PRIMARY KEY(id,b,payload), CONSTRAINT pk_drop_all_ref FOREIGN KEY(id,b) REFERENCES pk_drop_mixed_parent(a,b));
+INSERT INTO pk_drop_mixed_parent VALUES (1,2);
+INSERT INTO pk_drop_some_child VALUES (1,2,3);
+INSERT INTO pk_drop_all_child VALUES (1,2,3);
+ALTER TABLE pk_drop_some_child DROP PRIMARY KEY;
+--error 4714
+ALTER TABLE pk_drop_all_child DROP PRIMARY KEY;
+SELECT constraint_name AS fk, column_name AS member, referenced_table_name AS parent, referenced_column_name AS parent_member FROM information_schema.key_column_usage WHERE table_schema=DATABASE() AND table_name='pk_drop_some_child' ORDER BY constraint_name, ordinal_position;
+SELECT id,b,payload FROM pk_drop_some_child;
+CREATE TABLE pk_drop_vector_parent (id INT PRIMARY KEY, v VECTOR(3), VECTOR INDEX vi(v) WITH (distance=l2,type=hnsw,lib=vsag,extra_info_max_size=512));
+CREATE TABLE pk_drop_vector_child (id INT PRIMARY KEY, pid INT, CONSTRAINT pk_drop_vector_ref FOREIGN KEY(pid) REFERENCES pk_drop_vector_parent(id));
+--error 1235
+ALTER TABLE pk_drop_vector_parent DROP PRIMARY KEY;
+SHOW CREATE TABLE pk_drop_vector_parent;
+DROP TABLE pk_drop_exact_child,pk_drop_other_child,pk_drop_parent;
+DROP TABLE pk_drop_some_child,pk_drop_all_child,pk_drop_mixed_parent;
+DROP TABLE pk_drop_vector_child,pk_drop_vector_parent;

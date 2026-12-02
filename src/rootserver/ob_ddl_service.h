@@ -489,9 +489,6 @@ public:
       obcall::ObAlterTableArg &alter_table_arg,
       ObMockFKParentTableSchema &mock_fk_parent_table_schema);
 
-  int check_can_drop_primary_key(
-      const share::schema::ObTableSchema &orgin_table_schema,
-      ObSchemaGetterGuard &schema_guard);
   int drop_primary_key(ObTableSchema &new_table_schema);
   int add_primary_key(
       const common::ObIArray<common::ObString> &pk_column_names,

@@ -169,6 +169,9 @@ pub(crate) enum AlterDiagnostic {
     CompoundDrop,
     VectorExtraInfo,
     MissingColumn,
+    IndexLimit,
+    ForeignKey,
+    MissingReplacementKey,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -189,6 +192,27 @@ pub(crate) trait AlterWriter {
     fn drop_key(&mut self) -> Result<(), Self::Error>;
 }
 
+fn check_drop_target(
+    without_primary: bool,
+    implicit_partition_key: bool,
+) -> Result<(), AlterDiagnostic> {
+    if without_primary {
+        Err(AlterDiagnostic::MissingPrimary)
+    } else if implicit_partition_key {
+        Err(AlterDiagnostic::ImplicitPartitionKey)
+    } else {
+        Ok(())
+    }
+}
+
+fn check_vector_info<E>(has_extra_info: Result<bool, E>) -> Result<(), AlterError<E>> {
+    if has_extra_info.map_err(AlterError::Service)? {
+        Err(AlterError::Operation(AlterDiagnostic::VectorExtraInfo))
+    } else {
+        Ok(())
+    }
+}
+
 pub(crate) fn alter<'a, W: AlterWriter>(
     context: AlterContext,
     action: AlterAction,
@@ -201,17 +225,21 @@ pub(crate) fn alter<'a, W: AlterWriter>(
 
     match action {
         Add if context.with_primary => return Err(Operation(AlreadyExists)),
+        Add => {}
         Replace if context.without_primary => return Err(Operation(MissingPrimary)),
-        Replace if writer.has_vector_extra_info().map_err(Service)? => {
-            return Err(Operation(VectorExtraInfo));
+        Replace => check_vector_info(writer.has_vector_extra_info())?,
+        Drop | DropForReplacement | DropInCompound => {
+            if context.heap {
+                return Err(Operation(HeapDrop));
+            }
+            check_drop_target(context.without_primary, context.implicit_partition_key)
+                .map_err(Operation)?;
+            return match action {
+                DropInCompound => Err(Operation(CompoundDrop)),
+                DropForReplacement => Ok(()),
+                _ => writer.drop_key().map_err(Service),
+            };
         }
-        Add | Replace => {}
-        _ if context.heap => return Err(Operation(HeapDrop)),
-        _ if context.without_primary => return Err(Operation(MissingPrimary)),
-        _ if context.implicit_partition_key => return Err(Operation(ImplicitPartitionKey)),
-        DropInCompound => return Err(Operation(CompoundDrop)),
-        DropForReplacement => return Ok(()),
-        Drop => return writer.drop_key().map_err(Service),
     }
 
     writer
@@ -232,6 +260,91 @@ pub(crate) fn alter<'a, W: AlterWriter>(
         writer.append_member().map_err(Service)?;
     }
     writer.submit_key().map_err(Service)
+}
+
+pub(crate) enum ExecutionChange {
+    Add {
+        with_primary: bool,
+        indexes: i64,
+        index_limit: i64,
+        auxiliary_tables: i64,
+        auxiliary_limit: i64,
+    },
+    Replace {
+        without_primary: bool,
+    },
+    Drop {
+        without_primary: bool,
+        implicit_partition_key: bool,
+        foreign_keys: usize,
+    },
+}
+
+pub(crate) struct ForeignKey {
+    pub references_table: bool,
+    pub child_columns: usize,
+}
+
+pub(crate) trait ExecutionCatalog {
+    type Error;
+
+    fn has_vector_extra_info(&self) -> Result<bool, Self::Error>;
+    fn foreign_key(&self, index: usize) -> ForeignKey;
+    fn child_column_is_rowkey(
+        &self,
+        foreign_key: usize,
+        column: usize,
+    ) -> Result<bool, Self::Error>;
+}
+
+pub(crate) fn validate_execution<C: ExecutionCatalog>(
+    change: ExecutionChange,
+    catalog: &C,
+) -> Result<(), AlterError<C::Error>> {
+    use AlterDiagnostic::*;
+    use AlterError::{Operation, Service};
+
+    match change {
+        ExecutionChange::Add {
+            indexes,
+            index_limit,
+            auxiliary_tables,
+            auxiliary_limit,
+            ..
+        } if indexes >= index_limit || auxiliary_tables >= auxiliary_limit => {
+            Err(Operation(IndexLimit))
+        }
+        ExecutionChange::Add {
+            with_primary: true, ..
+        } => Err(Operation(AlreadyExists)),
+        ExecutionChange::Replace {
+            without_primary: true,
+        } => Err(Operation(MissingReplacementKey)),
+        ExecutionChange::Add { .. } | ExecutionChange::Replace { .. } => Ok(()),
+        ExecutionChange::Drop {
+            without_primary,
+            implicit_partition_key,
+            foreign_keys,
+        } => {
+            check_drop_target(without_primary, implicit_partition_key).map_err(Operation)?;
+            check_vector_info(catalog.has_vector_extra_info())?;
+            'foreign_keys: for index in 0..foreign_keys {
+                let key = catalog.foreign_key(index);
+                if !key.references_table {
+                    for column in 0..key.child_columns {
+                        if !catalog
+                            .child_column_is_rowkey(index, column)
+                            .map_err(Service)?
+                        {
+                            continue 'foreign_keys;
+                        }
+                    }
+                }
+                return Err(Operation(ForeignKey));
+            }
+            Ok(())
+        }
+    }
 }
 
 #[cfg(test)]
@@ -290,6 +403,43 @@ mod tests {
                 Err(AlterError::Operation(expected))
             );
         }
+    }
+
+    #[test]
+    fn execution_drop_requires_every_child_column_to_be_a_rowkey() {
+        struct Catalog<'a>(&'a [bool]);
+        impl ExecutionCatalog for Catalog<'_> {
+            type Error = ();
+
+            fn has_vector_extra_info(&self) -> Result<bool, ()> {
+                Ok(false)
+            }
+
+            fn foreign_key(&self, _: usize) -> ForeignKey {
+                ForeignKey {
+                    references_table: false,
+                    child_columns: 3,
+                }
+            }
+
+            fn child_column_is_rowkey(&self, _: usize, column: usize) -> Result<bool, ()> {
+                self.0.get(column).copied().ok_or(())
+            }
+        }
+
+        let drop_key = || ExecutionChange::Drop {
+            without_primary: false,
+            implicit_partition_key: false,
+            foreign_keys: 1,
+        };
+        assert_eq!(
+            validate_execution(drop_key(), &Catalog(&[true, false])),
+            Ok(())
+        );
+        assert_eq!(
+            validate_execution(drop_key(), &Catalog(&[true, true, true])),
+            Err(AlterError::Operation(AlterDiagnostic::ForeignKey))
+        );
     }
 
     #[test]

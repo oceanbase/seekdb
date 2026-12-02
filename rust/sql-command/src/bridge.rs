@@ -1712,9 +1712,9 @@ mod ffi {
         max_columns: usize,
     }
 
-    struct AlterPrimaryVectorInfo {
+    struct PrimaryKeyCatalogBool {
         code: i32,
-        has_extra_info: bool,
+        value: bool,
     }
 
     struct AlterPrimaryMember {
@@ -1724,7 +1724,8 @@ mod ffi {
         duplicate: bool,
     }
 
-    enum AlterPrimaryDiagnostic {
+    enum PrimaryChangeDiagnostic {
+        Allowed,
         AlreadyExists,
         MissingPrimary,
         HeapDrop,
@@ -1732,6 +1733,37 @@ mod ffi {
         CompoundDrop,
         VectorExtraInfo,
         MissingColumn,
+        IndexLimit,
+        ForeignKey,
+        MissingReplacementKey,
+    }
+
+    enum PrimaryExecutionAction {
+        Add,
+        Replace,
+        Drop,
+    }
+
+    struct PrimaryExecutionFacts {
+        changed_with_primary: bool,
+        changed_without_primary: bool,
+        original_without_primary: bool,
+        original_implicit_partition_key: bool,
+        indexes: i64,
+        index_limit: i64,
+        auxiliary_tables: i64,
+        auxiliary_limit: i64,
+        foreign_keys: usize,
+    }
+
+    struct PrimaryForeignKeyFact {
+        references_table: bool,
+        child_columns: usize,
+    }
+
+    struct PrimaryExecutionCheck {
+        code: i32,
+        diagnostic: PrimaryChangeDiagnostic,
     }
 
     enum PartitionFamily {
@@ -3237,7 +3269,7 @@ mod ffi {
         ) -> i32;
         type AlterPrimaryKeyWriter;
         fn read_alteration_primary_facts(writer: &AlterPrimaryKeyWriter) -> AlterPrimaryFacts;
-        fn read_alteration_primary_vector_info(writer: &AlterPrimaryKeyWriter) -> AlterPrimaryVectorInfo;
+        fn read_alteration_primary_vector_info(writer: &AlterPrimaryKeyWriter) -> PrimaryKeyCatalogBool;
         fn begin_alteration_primary_key(writer: Pin<&mut AlterPrimaryKeyWriter>, replace: bool) -> i32;
         fn prepare_alteration_primary_member(
             writer: Pin<&mut AlterPrimaryKeyWriter>, name: &[u8],
@@ -3246,11 +3278,19 @@ mod ffi {
         fn submit_alteration_primary_key(writer: Pin<&mut AlterPrimaryKeyWriter>) -> i32;
         fn submit_alteration_primary_drop(writer: Pin<&mut AlterPrimaryKeyWriter>) -> i32;
         fn report_alteration_primary_error(
-            writer: &AlterPrimaryKeyWriter, diagnostic: AlterPrimaryDiagnostic,
+            writer: &AlterPrimaryKeyWriter, diagnostic: PrimaryChangeDiagnostic,
         ) -> i32;
         fn report_alteration_primary_column_error(
             writer: &AlterPrimaryKeyWriter, diagnostic: PrimaryKeyDiagnostic,
         ) -> i32;
+        type PrimaryKeyExecutionCatalog;
+        fn read_execution_primary_vector_info(catalog: &PrimaryKeyExecutionCatalog) -> PrimaryKeyCatalogBool;
+        fn read_execution_primary_foreign_key(
+            catalog: &PrimaryKeyExecutionCatalog, index: usize,
+        ) -> PrimaryForeignKeyFact;
+        fn read_execution_primary_child_rowkey(
+            catalog: &PrimaryKeyExecutionCatalog, foreign_key: usize, column: usize,
+        ) -> PrimaryKeyCatalogBool;
         fn apply_alteration_partition_change(
             ctx: Pin<&mut AlterTableCompileAdapter>,
             change: &BoundPartitionChange<'_>,
@@ -4019,6 +4059,10 @@ mod ffi {
         fn bind_alteration_primary_key(
             writer: Pin<&mut AlterPrimaryKeyWriter>, mutation: &BoundPrimaryMutation<'_>,
         ) -> i32;
+        fn validate_primary_key_execution(
+            action: PrimaryExecutionAction, facts: PrimaryExecutionFacts,
+            catalog: &PrimaryKeyExecutionCatalog,
+        ) -> PrimaryExecutionCheck;
         fn bind_implicit_partition_key(
             reader: &ImplicitPartitionKeyReader, column_count: usize, require_primary_key: bool,
         ) -> ImplicitKeyPlan;
@@ -8031,15 +8075,38 @@ impl From<crate::primary_key::Diagnostic> for ffi::PrimaryKeyDiagnostic {
     }
 }
 
+impl From<crate::primary_key::AlterDiagnostic> for ffi::PrimaryChangeDiagnostic {
+    fn from(error: crate::primary_key::AlterDiagnostic) -> Self {
+        use crate::primary_key::AlterDiagnostic;
+        match error {
+            AlterDiagnostic::AlreadyExists => Self::AlreadyExists,
+            AlterDiagnostic::MissingPrimary => Self::MissingPrimary,
+            AlterDiagnostic::HeapDrop => Self::HeapDrop,
+            AlterDiagnostic::ImplicitPartitionKey => Self::ImplicitPartitionKey,
+            AlterDiagnostic::CompoundDrop => Self::CompoundDrop,
+            AlterDiagnostic::VectorExtraInfo => Self::VectorExtraInfo,
+            AlterDiagnostic::MissingColumn => Self::MissingColumn,
+            AlterDiagnostic::IndexLimit => Self::IndexLimit,
+            AlterDiagnostic::ForeignKey => Self::ForeignKey,
+            AlterDiagnostic::MissingReplacementKey => Self::MissingReplacementKey,
+        }
+    }
+}
+
+impl ffi::PrimaryKeyCatalogBool {
+    fn into_result(self) -> Result<bool, i32> {
+        service_result(self.code)?;
+        Ok(self.value)
+    }
+}
+
 struct AlterPrimaryWire<'a>(Pin<&'a mut ffi::AlterPrimaryKeyWriter>);
 
 impl crate::primary_key::AlterWriter for AlterPrimaryWire<'_> {
     type Error = i32;
 
     fn has_vector_extra_info(&self) -> Result<bool, i32> {
-        let facts = ffi::read_alteration_primary_vector_info(&self.0);
-        service_result(facts.code)?;
-        Ok(facts.has_extra_info)
+        ffi::read_alteration_primary_vector_info(&self.0).into_result()
     }
 
     fn begin_key(&mut self, replace: bool) -> Result<(), i32> {
@@ -8072,8 +8139,8 @@ fn bind_alteration_primary_key(
     writer: Pin<&mut ffi::AlterPrimaryKeyWriter>,
     mutation: &ffi::BoundPrimaryMutation<'_>,
 ) -> i32 {
-    use crate::primary_key::{self, AlterAction, AlterDiagnostic, AlterError};
-    use ffi::{AlterPrimaryDiagnostic as Diagnostic, PrimaryMutationKind as Kind};
+    use crate::primary_key::{self, AlterAction, AlterError};
+    use ffi::PrimaryMutationKind as Kind;
 
     let action = match mutation.kind {
         Kind::AddPrimary => AlterAction::Add,
@@ -8099,18 +8166,62 @@ fn bind_alteration_primary_key(
         Ok(()) => 0,
         Err(AlterError::Service(code)) => code,
         Err(AlterError::Column(error)) => ffi::report_alteration_primary_column_error(&writer.0, error.into()),
-        Err(AlterError::Operation(error)) => {
-            let diagnostic = match error {
-                AlterDiagnostic::AlreadyExists => Diagnostic::AlreadyExists,
-                AlterDiagnostic::MissingPrimary => Diagnostic::MissingPrimary,
-                AlterDiagnostic::HeapDrop => Diagnostic::HeapDrop,
-                AlterDiagnostic::ImplicitPartitionKey => Diagnostic::ImplicitPartitionKey,
-                AlterDiagnostic::CompoundDrop => Diagnostic::CompoundDrop,
-                AlterDiagnostic::VectorExtraInfo => Diagnostic::VectorExtraInfo,
-                AlterDiagnostic::MissingColumn => Diagnostic::MissingColumn,
-            };
-            ffi::report_alteration_primary_error(&writer.0, diagnostic)
+        Err(AlterError::Operation(error)) => ffi::report_alteration_primary_error(&writer.0, error.into()),
+    }
+}
+
+impl crate::primary_key::ExecutionCatalog for ffi::PrimaryKeyExecutionCatalog {
+    type Error = i32;
+
+    fn has_vector_extra_info(&self) -> Result<bool, i32> {
+        ffi::read_execution_primary_vector_info(self).into_result()
+    }
+
+    fn foreign_key(&self, index: usize) -> crate::primary_key::ForeignKey {
+        let fact = ffi::read_execution_primary_foreign_key(self, index);
+        crate::primary_key::ForeignKey {
+            references_table: fact.references_table,
+            child_columns: fact.child_columns,
         }
+    }
+
+    fn child_column_is_rowkey(&self, foreign_key: usize, column: usize) -> Result<bool, i32> {
+        ffi::read_execution_primary_child_rowkey(self, foreign_key, column).into_result()
+    }
+}
+
+fn validate_primary_key_execution(
+    action: ffi::PrimaryExecutionAction,
+    facts: ffi::PrimaryExecutionFacts,
+    catalog: &ffi::PrimaryKeyExecutionCatalog,
+) -> ffi::PrimaryExecutionCheck {
+    use crate::primary_key::{self, AlterError, ExecutionChange};
+    use ffi::{PrimaryChangeDiagnostic as Diagnostic, PrimaryExecutionAction as Action};
+
+    let from_service = |code| ffi::PrimaryExecutionCheck { code, diagnostic: Diagnostic::Allowed };
+    let change = match action {
+        Action::Add => ExecutionChange::Add {
+            with_primary: facts.changed_with_primary,
+            indexes: facts.indexes,
+            index_limit: facts.index_limit,
+            auxiliary_tables: facts.auxiliary_tables,
+            auxiliary_limit: facts.auxiliary_limit,
+        },
+        Action::Replace => ExecutionChange::Replace {
+            without_primary: facts.changed_without_primary,
+        },
+        Action::Drop => ExecutionChange::Drop {
+            without_primary: facts.original_without_primary,
+            implicit_partition_key: facts.original_implicit_partition_key,
+            foreign_keys: facts.foreign_keys,
+        },
+        _ => return from_service(ERR_UNEXPECTED),
+    };
+    match primary_key::validate_execution(change, catalog) {
+        Ok(()) => from_service(0),
+        Err(AlterError::Service(code)) => from_service(code),
+        Err(AlterError::Column(_)) => from_service(ERR_UNEXPECTED),
+        Err(AlterError::Operation(error)) => ffi::PrimaryExecutionCheck { code: 0, diagnostic: error.into() },
     }
 }
 
