@@ -182,7 +182,8 @@ void *oceanbase::common::ob_malloc_align(const int64_t alignment, const int64_t 
 void *oceanbase::common::ob_malloc_align(const int64_t align, const int64_t nbyte,
                                          const ObMemAttr &attr)
 {
-  return lib::ObMallocAllocator::get_instance()->alloc_align(nbyte, align, attr);
+  UNUSED(attr);
+  return lib::ObMallocAllocator::get_instance()->alloc_align(nbyte, align);
 }
 
 void oceanbase::common::ob_free_align(void *ptr)
