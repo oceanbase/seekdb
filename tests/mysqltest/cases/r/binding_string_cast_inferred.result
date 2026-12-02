@@ -22,8 +22,7 @@ digits	varchar(20)	YES	20
 DROP TABLE binding_inferred_columns;
 CREATE TABLE binding_inferred_literals AS SELECT CAST('é猫🙂' AS CHAR) AS c,
 CAST('é猫🙂' AS BINARY) AS b,CAST('abc  ' AS CHAR) AS trimmed,CAST('abc  ' AS BINARY) AS untrimmed,
-CAST(NULL AS CHAR) AS nil,CAST(-100 AS CHAR) AS n,CAST(12.3400 AS CHAR) AS d,
-CAST('' AS CHAR) AS empty_value WHERE 1=0;
+CAST(NULL AS CHAR) AS nil,CAST(-100 AS CHAR) AS n,CAST(12.3400 AS CHAR) AS d WHERE 1=0;
 SELECT column_name,column_type,is_nullable,character_maximum_length FROM information_schema.columns
 WHERE table_schema=DATABASE() AND table_name='binding_inferred_literals' ORDER BY ordinal_position;
 column_name	column_type	is_nullable	character_maximum_length
@@ -34,8 +33,13 @@ untrimmed	varbinary(5)	NO	5
 nil	varchar(0)	YES	0
 n	varchar(4)	NO	4
 d	varchar(8)	NO	8
-empty_value	varchar(0)	NO	0
 DROP TABLE binding_inferred_literals;
+CREATE TABLE binding_inferred_empty AS SELECT CAST('' AS CHAR) AS empty_value WHERE 1=0;
+SELECT column_name,column_type,is_nullable,character_maximum_length FROM information_schema.columns
+WHERE table_schema=DATABASE() AND table_name='binding_inferred_empty' ORDER BY ordinal_position;
+column_name	column_type	is_nullable	character_maximum_length
+empty_value	varchar(0)	NO	0
+DROP TABLE binding_inferred_empty;
 PREPARE binding_inferred_ps FROM 'SELECT CAST(? AS CHAR) AS c,CAST(? AS BINARY(0)) AS b';
 SET @cast_text=NULL, @cast_bytes=NULL;
 EXECUTE binding_inferred_ps USING @cast_text,@cast_bytes;
