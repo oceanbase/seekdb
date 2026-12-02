@@ -580,11 +580,11 @@ fn unfiltered_delete_honors_safe_updates() {
     assert!(matches!(
         bind(false),
         Ok(Some(BoundStatement::Delete(BoundDelete {
-            relation: BoundTable {
+            relation: BoundRelation::Table(BoundTable {
                 id: 910,
                 version: 13,
                 ..
-            },
+            }),
             filter,
             ..
         }))) if filter.is_empty()
@@ -697,7 +697,7 @@ fn insert_target_keeps_explicit_order_and_skips_invisible_columns_by_default() {
         ) else {
             panic!("expected an insert target")
         };
-        assert_eq!(bound.relation.id, 910);
+        assert!(matches!(bound.relation, BoundRelation::Table(table) if table.id == 910));
         assert_eq!(
             bound
                 .columns
@@ -1060,7 +1060,7 @@ fn update_binds_ordered_assignments_before_filter_diagnostics() {
     let BoundStatement::Update(update) = statement else {
         panic!("expected update binding");
     };
-    assert_eq!(update.relation.alias, Some(&b"t"[..]));
+    assert!(matches!(update.relation, BoundRelation::Table(table) if table.alias == Some(&b"t"[..])));
     assert!(!update.assignments[0].rejects_generated_write());
     assert!(update.assignments[1].rejects_generated_write());
     assert!(matches!(

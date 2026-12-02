@@ -33,6 +33,11 @@ class ObChildStmtResolver;
 class ObDelUpdStmt;
 class ObSelectResolver;
 class ObInsertResolver;
+namespace binding {
+class CatalogReader;
+struct StatementBinding;
+struct TableBinding;
+}
 
 static char *str_to_lower(char *pszBuf, int64_t length);
 /*
@@ -326,6 +331,10 @@ public:
   int lower_stored_column(const TableItem &table, const share::schema::ObColumnSchemaV2 &column,
                           ObDMLStmt &stmt, ObRawExpr *&expr);
   int lower_derived_column(const TableItem &table, uint64_t ordinal, ObRawExpr *&expr);
+  int lower_bound_view_relation(const binding::TableBinding &relation,
+                                const binding::StatementBinding &bound,
+                                const binding::CatalogReader &catalog,
+                                uint64_t occurrence_id, TableItem *&item);
   int attach_subquery(ObQueryRefRawExpr &reference, ObSelectStmt &query);
   int share_resolved_expr(ObRawExpr *&expr);
   int resolve_all_basic_table_columns(const TableItem &table_item,

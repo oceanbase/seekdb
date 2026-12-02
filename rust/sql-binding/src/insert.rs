@@ -16,16 +16,16 @@ use std::cell::RefCell;
 
 use sql_parser::{InsertSource, Node, NodeKind};
 
-use crate::update::AssignmentInput;
+use crate::{namespace::QueryScope, update::AssignmentInput};
 use crate::{
-    AssignmentValue, BindError, BindingCatalog, BoundAssignment, BoundRelation, BoundTable, Column,
+    AssignmentValue, BindError, BindingCatalog, BoundAssignment, BoundRelation, Column,
     ColumnRef, ColumnScope, ColumnType, Expression, Namespace, OperandInput, QueryContext,
-    RelationId, RelationLookup, ScopedTable, ValueRef, append_relation, bind_relations, column_named,
+    RelationId, RelationLookup, ScopedTable, ValueRef, bind_catalog_write_target, bind_write_target, column_named,
     ordinary_identifier, qualified_name, source_names, table_name_matches,
 };
 
 pub struct BoundInsert<'sql, E> {
-    pub relation: BoundTable<'sql>,
+    pub relation: BoundRelation<'sql>,
     pub explicit_columns: bool,
     pub columns: Vec<WriteColumn>,
     pub source: Option<BoundInsertSource<E>>,
@@ -198,18 +198,19 @@ impl<'sql, E> InsertSelect<'sql, E> {
     pub fn bind(
         &mut self,
         namespace: &Namespace<'_, 'sql>,
+        frame: QueryScope<'_, 'sql>,
         context: QueryContext<'_>,
         catalog: &impl BindingCatalog<Error = E>,
     ) -> Option<()> {
         let input = self.syntax.insert_duplicate_assignments()?;
         let (target, _) = self.syntax.simple_insert_target()?;
-        let mut tables = Vec::with_capacity(1);
-        append_relation(
-            &mut tables, source_names(target, context)?, Ok::<_, E>(self.target.take()?), context,
+        let target = bind_catalog_write_target(
+            source_names(target, context)?, Ok(self.target.take()?),
+            frame.original_sql, frame.view, context, catalog,
         ).ok()??;
         let select = SelectScope { namespace, columns: RefCell::new(Vec::new()) };
         let duplicate = DuplicateKeyScope { alias: None, select: Some(&select) };
-        let mut scope = Namespace::from_tables(&tables);
+        let mut scope = Namespace::from_tables(std::slice::from_ref(&target));
         scope.duplicate_key = Some(&duplicate);
         let assignments = bind_assignments(
             input,
@@ -255,7 +256,8 @@ pub enum InsertRow<E> {
 
 pub(crate) fn bind_insert<'sql, C: BindingCatalog>(
     syntax: &'sql Node,
-    context: QueryContext<'_>,
+    original_sql: &'sql [u8],
+    context: QueryContext<'sql>,
     catalog: &C,
 ) -> Result<Option<BoundInsert<'sql, C::Error>>, BindError<C::Error>> {
     let Some((target, columns)) = syntax.simple_insert_target() else {
@@ -273,21 +275,20 @@ pub(crate) fn bind_insert<'sql, C: BindingCatalog>(
     else {
         return Ok(None);
     };
-    let Some(mut tables) = bind_relations([target], context, catalog)? else {
+    let Some(table) = bind_write_target(target, original_sql, context, catalog)? else {
         return Ok(None);
     };
-    let table = &tables[0];
     if table.has_triggers {
         return Ok(None);
     }
 
     if let Some(input) = syntax.insert_set_assignments() {
-        let scope = Namespace::from_tables(std::slice::from_ref(table));
+        let scope = Namespace::from_tables(std::slice::from_ref(&table));
         let source = bind_assignments(input, &scope, context, catalog, false)
             .map(BoundInsertSource::Assignments);
-        let duplicate_update = bind_duplicate_update(syntax, table, &[], context, catalog);
+        let duplicate_update = bind_duplicate_update(syntax, &table, &[], context, catalog);
         return Ok(Some(BoundInsert {
-            relation: tables.pop().expect("one INSERT target").into_write_target(),
+            relation: table.relation,
             explicit_columns: false,
             columns: Vec::new(),
             source,
@@ -319,9 +320,9 @@ pub(crate) fn bind_insert<'sql, C: BindingCatalog>(
     };
     let source = syntax
         .insert_value_rows()
-        .and_then(|rows| bind_rows(rows, table, &columns, explicit, context, catalog))
+        .and_then(|rows| bind_rows(rows, &table, &columns, explicit, context, catalog))
         .map(BoundInsertSource::Rows);
-    let duplicate_update = bind_duplicate_update(syntax, table, &columns, context, catalog);
+    let duplicate_update = bind_duplicate_update(syntax, &table, &columns, context, catalog);
     let columns = columns
         .into_iter()
         .map(|column| WriteColumn {
@@ -330,7 +331,7 @@ pub(crate) fn bind_insert<'sql, C: BindingCatalog>(
         })
         .collect();
     Ok(Some(BoundInsert {
-        relation: tables.pop().expect("one INSERT target").into_write_target(),
+        relation: table.relation,
         explicit_columns: explicit,
         columns,
         source,
@@ -425,8 +426,9 @@ fn bind_rows<'sql, C: BindingCatalog>(
     context: QueryContext<'_>,
     catalog: &C,
 ) -> Option<InsertRows<C::Error>> {
-    let BoundRelation::Table(target) = &table.relation else {
-        unreachable!("a named INSERT target resolves to a catalog table");
+    let target = match &table.relation {
+        BoundRelation::Table(table) | BoundRelation::View { table, .. } => table,
+        _ => unreachable!("a named INSERT target resolves to a table or view"),
     };
     let scope = Namespace::from_tables(std::slice::from_ref(table));
     let column_order: Vec<_> = [false, true]

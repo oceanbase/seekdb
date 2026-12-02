@@ -71,6 +71,10 @@ int initialize_column(const share::schema::ObTableSchema &table_schema,
 int lower_table(const TableBinding &relation, const share::schema::ObTableSchema &schema,
                 uint64_t occurrence_id, ObDMLStmt &stmt, ObResolverParams &params,
                 ObDMLResolver &resolver, TableItem *&item);
+int lower_write_relation(const StatementBinding &bound, const CatalogReader &catalog,
+                          uint64_t occurrence_id, ObDMLStmt &stmt, ObResolverParams &params,
+                          ObDMLResolver &resolver, TableItem *&item);
+const StatementBinding *view_definition(const StatementBinding &bound, size_t relation);
 int register_view_version(ObDMLStmt &stmt, const share::schema::ObTableSchema &schema,
                           common::ObIAllocator &allocator);
 int finish_expanded_view(TableItem &item, ObSelectStmt &query,

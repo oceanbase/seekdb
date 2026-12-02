@@ -17,14 +17,40 @@ use std::{cell::RefCell, collections::{hash_map::Entry, HashMap}, rc::Rc};
 use sql_parser::{ParseMode, Parsed, SqlMode, StackBounds};
 
 use crate::{
-    bind_query_block, catalog::View, namespace::{defer_host_group_checks, QueryScope},
+    bind_query_block, catalog::View, namespace::{defer_host_group_checks, Namespace, QueryScope},
     sources::{check_table_alias, query_output_column}, BindError, BindingCatalog, BoundRelation,
-    BoundTable, OrderParameter, QueryContext, QueryUse, RelationId, ScopedTable, SourceName,
+    BoundQuery, BoundTable, Expression, OrderParameter, QueryContext, QueryUse, RelationId,
+    ScopedTable, SourceName, ValueRef,
 };
 
 struct StoredDefinition {
     sql: Vec<u8>,
     parsed: Parsed,
+}
+
+pub(crate) fn has_write_sources(query: &BoundQuery<'_>) -> bool {
+    let output = Namespace { output: Some(&query.projection), ..Namespace::from_tables(&[]) };
+    !query.options.distinct
+        && query.grouping.is_none()
+        && query.having.is_empty()
+        && query.order.is_empty()
+        && query.limit.is_none()
+        && query.lock.is_none()
+        && query.set.is_none()
+        && query.subqueries.is_empty()
+        && query.common_tables.is_empty()
+        && query.named_window_columns.is_empty()
+        && query.projection.iter().all(|column| match &column.expression {
+            Expression::Column(ValueRef::Column(reference)) => !reference.generated,
+            Expression::Column(ValueRef::Coalesced { .. }) => false,
+            expression => !expression.has_aggregate(&output) && !expression.has_window(&output),
+        })
+        && !query.relations.is_empty()
+        && query.relations.iter().all(|relation| match relation {
+            BoundRelation::Table(_) => true,
+            BoundRelation::View { query, .. } => has_write_sources(query),
+            _ => false,
+        })
 }
 
 /// Keeps parsed definitions from one catalog snapshot alive for a binding request.

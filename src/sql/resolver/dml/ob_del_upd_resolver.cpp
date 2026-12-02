@@ -89,7 +89,8 @@ int ObDelUpdResolver::resolve_assignments(rust::Slice<const peg::Node> assignmen
 int ObDelUpdResolver::apply_assignments(const ObIArray<ObColumnRefRawExpr *> &column_list,
                                         const ObIArray<ObRawExpr *> &value_list,
                                         ObIArray<ObTableAssignment> &table_assigns,
-                                        ObStmtScope scope, const rust::Vec<binding::AssignmentBinding> *bound)
+                                        ObStmtScope scope, const rust::Vec<binding::AssignmentBinding> *bound,
+                                        const binding::StatementBinding *bound_view)
 {
   int ret = OB_SUCCESS;
   ObDMLStmt *stmt = get_stmt();
@@ -121,15 +122,7 @@ int ObDelUpdResolver::apply_assignments(const ObIArray<ObColumnRefRawExpr *> &co
                          scope_name.length(), scope_name.ptr());
         }
         if (OB_SUCC(ret) && (table->is_generated_table() || table->is_temp_table())) {
-          if (NULL == table->view_base_item_) {
-            if (OB_FAIL(set_base_table_for_updatable_view(*table, *ref_expr))) {
-            } else if (OB_ISNULL(table->view_base_item_)) {
-              ret = OB_ERR_UNEXPECTED;
-            }
-          } else {
-            if (OB_FAIL(check_same_base_table(*table, *ref_expr))) {
-            }
-          }
+          OZ(resolve_view_base_column(*table, *ref_expr, bound_view));
         }
       }
       if (OB_SUCC(ret) && T_INSERT_SCOPE == scope) {
@@ -696,14 +689,70 @@ int ObDelUpdResolver::check_need_assignment(const common::ObIArray<ObAssignment>
   return ret;
 }
 
-int ObDelUpdResolver::set_base_table_for_updatable_view(TableItem &table_item,
-                                                        const ObColumnRefRawExpr &col_ref,
+namespace {
+struct ViewColumnSource {
+  TableItem *table = nullptr;
+  uint64_t column_id = OB_INVALID_ID;
+  const binding::StatementBinding *view = nullptr;
+};
+
+int view_column_source(ObSelectStmt &stmt, size_t index, const binding::StatementBinding *bound,
+                       ViewColumnSource &source)
+{
+  int ret = OB_SUCCESS;
+  if (bound != nullptr) {
+    CK(index < bound->projection.size());
+    if (OB_SUCC(ret)) {
+      const auto &expression = bound->projection[index].expression;
+      if (expression.kind != binding::ExpressionKind::Column) {
+        ret = OB_ERR_NONUPDATEABLE_COLUMN;
+      } else {
+        CK(expression.relation < bound->relations.size(),
+           expression.relation < static_cast<size_t>(stmt.get_table_size()));
+        OX(source.table = stmt.get_table_item(expression.relation));
+        CK(OB_NOT_NULL(source.table));
+        OX(source.view = binding::view_definition(*bound, expression.relation));
+        CK(source.table->is_view_table_ == (source.view != nullptr));
+        OX(source.column_id = expression.integer + (source.view == nullptr ? 0 : OB_APP_MIN_COLUMN_ID));
+      }
+    }
+  } else {
+    ObRawExpr *expr = stmt.get_select_item(index).expr_;
+    if (!expr->is_column_ref_expr()) {
+      ret = OB_ERR_NONUPDATEABLE_COLUMN;
+    } else {
+      const auto &column = *static_cast<const ObColumnRefRawExpr *>(expr);
+      source.table = stmt.get_table_item_by_id(column.get_table_id());
+      source.column_id = column.get_column_id();
+      CK(OB_NOT_NULL(source.table));
+    }
+  }
+  return ret;
+}
+}
+
+int ObDelUpdResolver::resolve_view_base_column(TableItem &view, const ObColumnRefRawExpr &column,
+                                              const binding::StatementBinding *bound_view)
+{
+  int ret = OB_SUCCESS;
+  if (view.view_base_item_ == nullptr) {
+    OZ(set_base_table_for_updatable_view(view, column.get_column_id(), column.get_column_name(), bound_view));
+    CK(OB_NOT_NULL(view.view_base_item_));
+  } else {
+    OZ(check_same_base_table(view, column.get_column_id(), column.get_column_name(), bound_view));
+  }
+  return ret;
+}
+
+int ObDelUpdResolver::set_base_table_for_updatable_view(TableItem &table_item, uint64_t column_id,
+                                                        const ObString &column_name,
+                                                        const binding::StatementBinding *bound_view,
                                                         const bool log_error/* = true */)
 {
   int ret = OB_SUCCESS;
   ObSelectStmt *stmt = table_item.ref_query_;
   ObDMLStmt *dml = get_stmt();
-  const int64_t idx = col_ref.get_column_id() - OB_APP_MIN_COLUMN_ID;
+  const int64_t idx = column_id - OB_APP_MIN_COLUMN_ID;
   OZ(check_stack_overflow());
   if (OB_FAIL(ret)) {
   } else if (!table_item.is_generated_table() && !table_item.is_temp_table()) {
@@ -727,52 +776,46 @@ int ObDelUpdResolver::set_base_table_for_updatable_view(TableItem &table_item,
     }
   }
   if (OB_SUCC(ret)) {
-    if (OB_FAIL(ObResolverUtils::uv_check_basic(*stmt, dml->is_insert_stmt()))) {
+    ViewColumnSource source;
+    if (bound_view == nullptr && OB_FAIL(ObResolverUtils::uv_check_basic(*stmt, dml->is_insert_stmt()))) {
+    } else if (OB_FAIL(view_column_source(*stmt, idx, bound_view, source))) {
     } else {
-      ObRawExpr *expr = stmt->get_select_item(idx).expr_;
-      if (!expr->is_column_ref_expr()) {
-        ret = OB_ERR_NONUPDATEABLE_COLUMN;
-      } else {
-        ObColumnRefRawExpr *new_col_ref = static_cast<ObColumnRefRawExpr *>(expr);
-        TableItem *new_table_item = stmt->get_table_item_by_id(new_col_ref->get_table_id());
-        if (NULL == new_table_item) {
+      TableItem *new_table_item = source.table;
+      table_item.view_base_item_ = new_table_item;
+      if (new_table_item->is_basic_table()) {
+        const ObTableSchema *base_table_schema = NULL;
+        if (OB_FAIL(schema_checker_->get_table_schema(
+                    new_table_item->ref_id_, base_table_schema))) {
+        } else if (OB_ISNULL(base_table_schema)) {
           ret = OB_ERR_UNEXPECTED;
-        } else {
-          table_item.view_base_item_ = new_table_item;
-          if (new_table_item->is_basic_table()) {
-            const ObTableSchema *base_table_schema = NULL;
-            if (OB_FAIL(schema_checker_->get_table_schema(
-                        new_table_item->ref_id_, base_table_schema))) {
-            } else if (OB_ISNULL(base_table_schema)) {
-              ret = OB_ERR_UNEXPECTED;
-            } else if (OB_UNLIKELY(base_table_schema->is_vir_table())) {
-              ret = OB_NOT_SUPPORTED;
-              LOG_USER_ERROR(OB_NOT_SUPPORTED, "DML operation on Virtual Table/Temporary Table");
-            }
-          } else if (new_table_item->is_generated_table() || new_table_item->is_temp_table()) {
-            const bool inner_log_error = false;
-            if (OB_FAIL(check_need_fired_trigger(new_table_item))) {
-            } else if (OB_FAIL(SMART_CALL(set_base_table_for_updatable_view(*new_table_item,
-                                                                            *new_col_ref,
-                                                                            inner_log_error)))) {
-            }
-          } else if (new_table_item->is_fake_cte_table()) {
-            ret = OB_ERR_ILLEGAL_VIEW_UPDATE;
-          } else if (new_table_item->is_values_table()) {
-            ret = dml->is_insert_stmt() ? OB_ERR_NON_INSERTABLE_TABLE : OB_ERR_NON_UPDATABLE_TABLE;
-          } else if (new_table_item->is_json_table()) {
-            ret = OB_ERR_NON_INSERTABLE_TABLE;
-          } else {
-            ret = OB_ERR_UNEXPECTED;
-          }
+        } else if (OB_UNLIKELY(base_table_schema->is_vir_table())) {
+          ret = OB_NOT_SUPPORTED;
+          LOG_USER_ERROR(OB_NOT_SUPPORTED, "DML operation on Virtual Table/Temporary Table");
         }
+      } else if (new_table_item->is_generated_table() || new_table_item->is_temp_table()) {
+        const bool inner_log_error = false;
+        if (OB_FAIL(check_need_fired_trigger(new_table_item))) {
+        } else if (OB_FAIL(SMART_CALL(set_base_table_for_updatable_view(*new_table_item,
+                                                                        source.column_id,
+                                                                        column_name,
+                                                                        source.view,
+                                                                        inner_log_error)))) {
+        }
+      } else if (new_table_item->is_fake_cte_table()) {
+        ret = OB_ERR_ILLEGAL_VIEW_UPDATE;
+      } else if (new_table_item->is_values_table()) {
+        ret = dml->is_insert_stmt() ? OB_ERR_NON_INSERTABLE_TABLE : OB_ERR_NON_UPDATABLE_TABLE;
+      } else if (new_table_item->is_json_table()) {
+        ret = OB_ERR_NON_INSERTABLE_TABLE;
+      } else {
+        ret = OB_ERR_UNEXPECTED;
       }
     }
     if (log_error && OB_SUCCESS != ret) {
       ObString update_str = "UPDATE";
       if (OB_ERR_NONUPDATEABLE_COLUMN == ret) {
         LOG_USER_ERROR(OB_ERR_NONUPDATEABLE_COLUMN,
-            col_ref.get_column_name().length(), col_ref.get_column_name().ptr());
+            column_name.length(), column_name.ptr());
       } else if (OB_ERR_NON_INSERTABLE_TABLE == ret) {
         LOG_USER_ERROR(OB_ERR_NON_INSERTABLE_TABLE,
             table_item.table_name_.length(), table_item.table_name_.ptr());
@@ -786,7 +829,8 @@ int ObDelUpdResolver::set_base_table_for_updatable_view(TableItem &table_item,
   return ret;
 }
 
-int ObDelUpdResolver::set_base_table_for_view(TableItem &table_item, const bool log_error/* = true */)
+int ObDelUpdResolver::set_base_table_for_view(TableItem &table_item, const bool log_error/* = true */,
+                                             const binding::StatementBinding *bound_view)
 {
   int ret = OB_SUCCESS;
   ObSelectStmt *stmt = table_item.ref_query_;
@@ -813,14 +857,16 @@ int ObDelUpdResolver::set_base_table_for_view(TableItem &table_item, const bool 
 
   if (OB_SUCC(ret)) {
     const bool is_insert = false;
-    if (OB_FAIL(ObResolverUtils::uv_check_basic(*stmt, is_insert))) {
-    } else if (stmt->get_table_items().empty()) {
+    const size_t source_count = bound_view == nullptr ? stmt->get_table_items().count()
+                                                      : bound_view->relations.size();
+    if (bound_view == nullptr && OB_FAIL(ObResolverUtils::uv_check_basic(*stmt, is_insert))) {
+    } else if (source_count == 0) {
       // create view v as select 1 a;
       ret = OB_ERR_NON_UPDATABLE_TABLE;
     } else {
       // Get the first table item.
       TableItem *base = stmt->get_table_items().at(0);
-      if (stmt->get_table_items().count() > 1) {
+      if (source_count > 1) {
         // mysql delete join view not supported.
         ret = OB_ERR_VIEW_DELETE_MERGE_VIEW;
       }
@@ -841,7 +887,8 @@ int ObDelUpdResolver::set_base_table_for_view(TableItem &table_item, const bool 
       } else if (base->is_generated_table()) {
         table_item.view_base_item_ = base;
         const bool inner_log_error = false;
-        if (OB_FAIL(SMART_CALL(set_base_table_for_view(*base, inner_log_error)))) {
+        const auto *definition = bound_view == nullptr ? nullptr : binding::view_definition(*bound_view, 0);
+        if (OB_FAIL(SMART_CALL(set_base_table_for_view(*base, inner_log_error, definition)))) {
         }
       } else if (base->cte_type_ != TableItem::NOT_CTE) {
         ret = OB_ERR_NON_UPDATABLE_TABLE;
@@ -869,33 +916,33 @@ int ObDelUpdResolver::set_base_table_for_view(TableItem &table_item, const bool 
   return ret;
 }
 
-int ObDelUpdResolver::check_same_base_table(const TableItem &table_item,
-                                            const ObColumnRefRawExpr &col_ref,
+int ObDelUpdResolver::check_same_base_table(const TableItem &table_item, uint64_t column_id,
+                                            const ObString &column_name,
+                                            const binding::StatementBinding *bound_view,
                                             const bool log_error/* = true */)
 {
   int ret = OB_SUCCESS;
   ObSelectStmt *stmt = table_item.ref_query_;
-  const int64_t idx = col_ref.get_column_id() - OB_APP_MIN_COLUMN_ID;
+  const int64_t idx = column_id - OB_APP_MIN_COLUMN_ID;
   if ((!table_item.is_generated_table() && !table_item.is_temp_table())
       || OB_ISNULL(table_item.view_base_item_)
       || OB_ISNULL(stmt)
       || idx < 0 || idx >= stmt->get_select_item_size()) {
     ret = OB_INVALID_ARGUMENT;
   } else {
-    ObRawExpr *expr = stmt->get_select_item(idx).expr_;
-    if (!expr->is_column_ref_expr()) {
-      ret = OB_ERR_NONUPDATEABLE_COLUMN;
+    ViewColumnSource source;
+    if (OB_FAIL(view_column_source(*stmt, idx, bound_view, source))) {
     } else {
-      ObColumnRefRawExpr *new_col_ref = static_cast<ObColumnRefRawExpr *>(expr);
       const TableItem *new_table_item = table_item.view_base_item_;
-      if (new_col_ref->get_table_id() != new_table_item->table_id_) {
+      if (source.table != new_table_item) {
         ret = OB_ERR_VIEW_MULTIUPDATE;
       } else {
         if (new_table_item->is_basic_table()) {
           // is base table, do nothing
         } else if (new_table_item->is_generated_table() || new_table_item->is_temp_table()) {
           const bool inner_log_error = false;
-          if (OB_FAIL(check_same_base_table(*new_table_item, *new_col_ref, inner_log_error))) {
+          if (OB_FAIL(check_same_base_table(*new_table_item, source.column_id, column_name,
+                                             source.view, inner_log_error))) {
           }
         } else if (new_table_item->is_fake_cte_table()) {
           ret = OB_ERR_ILLEGAL_VIEW_UPDATE;
@@ -907,7 +954,7 @@ int ObDelUpdResolver::check_same_base_table(const TableItem &table_item,
     if (log_error) {
       if (OB_ERR_NONUPDATEABLE_COLUMN == ret) {
         LOG_USER_ERROR(OB_ERR_NONUPDATEABLE_COLUMN,
-            col_ref.get_column_name().length(), col_ref.get_column_name().ptr());
+            column_name.length(), column_name.ptr());
       } else if (OB_ERR_VIEW_MULTIUPDATE == ret) {
         LOG_USER_ERROR(OB_ERR_VIEW_MULTIUPDATE,
             table_item.database_name_.length(), table_item.database_name_.ptr(),
@@ -1646,7 +1693,8 @@ int ObDelUpdResolver::view_pullup_column_ref_exprs_recursively(ObRawExpr *&expr,
 }
 
 int ObDelUpdResolver::generate_column_conv_function(
-    ObInsertTableInfo &table_info, rust::Slice<const binding::DecimalTarget> decimal_targets)
+    ObInsertTableInfo &table_info, rust::Slice<const binding::DecimalTarget> decimal_targets,
+    uint64_t target_column_id_base)
 {
   int ret = OB_SUCCESS;
   ObDelUpdStmt* del_upd_stmt = get_del_upd_stmt();
@@ -1672,7 +1720,7 @@ int ObDelUpdResolver::generate_column_conv_function(
       } else {
         const binding::DecimalTarget *decimal_target = nullptr;
         for (const auto &target : decimal_targets) {
-          if (target.id == column_id) {
+          if (target_column_id_base + target.id == column_id) {
             decimal_target = &target;
             break;
           }
@@ -2058,26 +2106,26 @@ int ObDelUpdResolver::resolve_insert_columns(rust::Slice<const peg::Node> column
   }
 
   if (OB_SUCC(ret) && (table_item->is_generated_table() || table_item->is_temp_table())) {
-    FOREACH_CNT_X(desc, table_info.values_desc_, OB_SUCC(ret)) {
-      const ColumnItem *column_item = del_upd_stmt->get_column_item_by_id(
-          table_item->table_id_, (*desc)->get_column_id());
-      if (OB_ISNULL(column_item)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        if (NULL == table_item->view_base_item_) {
-          if (OB_FAIL(set_base_table_for_updatable_view(*table_item, *column_item->expr_))) {
-          } else if (OB_ISNULL(table_item->view_base_item_)) {
-            ret = OB_ERR_UNEXPECTED;
-          }
-        } else {
-          if (OB_FAIL(check_same_base_table(*table_item, *column_item->expr_))) {
-          }
-        }
-      }
-    }
+    OZ(set_insert_view_base(*table_item, table_info));
   }
   return ret;
 }
+
+int ObDelUpdResolver::set_insert_view_base(TableItem &view, const ObInsertTableInfo &table_info,
+                                          const binding::StatementBinding *bound_view)
+{
+  int ret = OB_SUCCESS;
+  ObDelUpdStmt *stmt = get_del_upd_stmt();
+  CK(OB_NOT_NULL(stmt));
+  for (const auto *desc : table_info.values_desc_) {
+    if (OB_FAIL(ret)) { break; }
+    const ColumnItem *column = stmt->get_column_item_by_id(view.table_id_, desc->get_column_id());
+    CK(OB_NOT_NULL(column), OB_NOT_NULL(column->expr_));
+    OZ(resolve_view_base_column(view, *column->expr_, bound_view));
+  }
+  return ret;
+}
+
 int ObDelUpdResolver::check_vec_hnsw_index_vid_opt(const ObTableAssignment &ta,
   const ObTableSchema *table_schema,
   bool &is_vec_hnsw_index_vid_opt)

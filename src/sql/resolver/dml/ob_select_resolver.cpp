@@ -908,6 +908,24 @@ rust::Vec<binding::TableFacts> binding::CatalogReader::read_tables(
   return result;
 }
 
+static binding::TableFacts read_view_facts(const ObTableSchema &schema, const ObResolverParams &params)
+{
+  binding::TableFacts facts{};
+  ObString definition;
+  const int ret = ObSQLUtils::generate_view_definition_for_resolve(*params.allocator_,
+      params.session_info_->get_local_collation_connection(), schema.get_view_schema(), definition);
+  if (ret == OB_SUCCESS) {
+    facts.status = binding::LookupStatus::View;
+    facts.id = schema.get_table_id();
+    facts.version = schema.get_schema_version();
+    facts.view_sql = copy_name(definition);
+  } else {
+    facts.status = binding::LookupStatus::Error;
+    facts.error = ret;
+  }
+  return facts;
+}
+
 binding::TableFacts binding::CatalogReader::read_table(const TableRequest &request)
 {
   TableFacts facts{};
@@ -940,16 +958,8 @@ binding::TableFacts binding::CatalogReader::read_table(const TableRequest &reque
     facts.error = ret;
   } else if (allow_views_ && schema != nullptr && schema->is_view_table()
       && !is_sys_view(schema->get_table_id()) && !schema->is_in_recyclebin()) {
-    ObString definition;
-    OZ(ObSQLUtils::generate_view_definition_for_resolve(*params_.allocator_,
-        params_.session_info_->get_local_collation_connection(), schema->get_view_schema(), definition));
-    OZ(tables_.push_back(schema));
-    if (OB_SUCC(ret)) {
-      facts.status = LookupStatus::View;
-      facts.id = schema->get_table_id();
-      facts.version = schema->get_schema_version();
-      facts.view_sql = copy_name(definition);
-    } else {
+    facts = read_view_facts(*schema, params_);
+    if (facts.status == LookupStatus::View && OB_FAIL(tables_.push_back(schema))) {
       facts.status = LookupStatus::Error;
       facts.error = ret;
     }
@@ -970,7 +980,10 @@ binding::TableFacts binding::CatalogReader::read_table(const TableRequest &reque
 binding::TableFacts binding::CatalogReader::write_target_facts() const
 {
   const auto *schema = table(0);
-  return schema == nullptr ? TableFacts{} : read_table_facts(*schema);
+  if (schema == nullptr) {
+    return TableFacts{};
+  }
+  return schema->is_view_table() ? read_view_facts(*schema, params_) : read_table_facts(*schema);
 }
 
 binding::TableFacts binding::CatalogReader::read_table_facts(const ObTableSchema &schema) const
@@ -2648,14 +2661,14 @@ int ObSelectResolver::lower_bound_query_relation(const binding::DerivedBinding &
   return ret;
 }
 
-int ObSelectResolver::lower_bound_view_relation(const binding::TableBinding &relation,
-                                                const binding::StatementBinding &bound,
-                                                const binding::CatalogReader &catalog,
-                                                uint64_t occurrence_id, TableItem *&item)
+int ObDMLResolver::lower_bound_view_relation(const binding::TableBinding &relation,
+                                             const binding::StatementBinding &bound,
+                                             const binding::CatalogReader &catalog,
+                                             uint64_t occurrence_id, TableItem *&item)
 {
   int ret = OB_SUCCESS;
   const ObTableSchema *schema = catalog.table_by_id(relation.id, 0);
-  ObSelectStmt *stmt = get_select_stmt();
+  ObDMLStmt *stmt = get_stmt();
   CK(OB_NOT_NULL(schema), OB_NOT_NULL(stmt), schema->is_view_table(),
      schema->get_schema_version() == relation.version);
   OX(item = stmt->create_table_item(*allocator_));
@@ -2693,6 +2706,37 @@ int ObSelectResolver::lower_bound_view_relation(const binding::TableBinding &rel
     OZ(child.resolve_outline_data_hints());
     OZ(SMART_CALL(child.lower_bound_query(bound, catalog, false)));
     OZ(binding::finish_expanded_view(*item, *query, *schema, params_));
+  }
+  return ret;
+}
+
+const binding::StatementBinding *binding::view_definition(const StatementBinding &bound, size_t relation)
+{
+  if (relation >= bound.relations.size()) {
+    return nullptr;
+  }
+  const auto &table = bound.relations[relation];
+  return table.view && table.derived_index > 0 && table.derived_index <= bound.derived.size()
+      ? &bound.derived[table.derived_index - 1].query : nullptr;
+}
+
+int binding::lower_write_relation(const StatementBinding &bound, const CatalogReader &catalog,
+                                  uint64_t occurrence_id, ObDMLStmt &stmt, ObResolverParams &params,
+                                  ObDMLResolver &resolver, TableItem *&item)
+{
+  int ret = OB_SUCCESS;
+  CK(bound.relations.size() == 1);
+  if (OB_SUCC(ret)) {
+    const auto &relation = bound.relations[0];
+    if (relation.view) {
+      const auto *query = view_definition(bound, 0);
+      CK(OB_NOT_NULL(query));
+      OZ(resolver.lower_bound_view_relation(relation, *query, catalog, occurrence_id, item));
+    } else {
+      const auto *schema = catalog.table(0);
+      CK(OB_NOT_NULL(schema));
+      OZ(lower_table(relation, *schema, occurrence_id, stmt, params, resolver, item));
+    }
   }
   return ret;
 }

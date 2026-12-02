@@ -1,0 +1,37 @@
+SET @saved_sql_mode = @@sql_mode;
+SET sql_mode = 'STRICT_TRANS_TABLES';
+CREATE TABLE binding_view_base (id INT PRIMARY KEY, price DECIMAL(5,2), note INT DEFAULT 9);
+CREATE VIEW binding_view_inner AS
+SELECT price AS amount,id AS keycol FROM binding_view_base WHERE id>0 WITH CASCADED CHECK OPTION;
+CREATE VIEW binding_view_target AS
+SELECT keycol,amount FROM binding_view_inner WHERE keycol<90 WITH CASCADED CHECK OPTION;
+INSERT INTO binding_view_target(amount,keycol) VALUES(2.345,1),(NULL,2);
+Warnings:
+Warning	1265	Data truncated for column 'amount' at row 1
+SHOW WARNINGS;
+Level	Code	Message
+Warning	1265	Data truncated for column 'amount' at row 1
+INSERT INTO binding_view_target(amount,keycol) VALUES(999.995,3);
+ERROR 22003: Out of range value for column 'price' at row 1
+SHOW WARNINGS;
+Level	Code	Message
+Error	1264	Out of range value for column 'price' at row 1
+Warning	1265	Data truncated for column 'amount' at row 1
+INSERT INTO binding_view_target(amount,keycol) VALUES(5.25,91);
+ERROR HY000: CHECK OPTION failed
+CREATE TABLE binding_view_input (id INT PRIMARY KEY, n INT);
+INSERT INTO binding_view_input VALUES (1,10),(3,20);
+INSERT INTO binding_view_target(keycol,amount)
+SELECT source.id,source.n FROM binding_view_input source
+ON DUPLICATE KEY UPDATE amount=source.n+1;
+REPLACE INTO binding_view_target SET keycol=3,amount=21;
+SELECT id,price,note FROM binding_view_base ORDER BY id;
+id	price	note
+1	11.00	9
+2	NULL	9
+3	21.00	9
+DROP VIEW binding_view_target;
+DROP VIEW binding_view_inner;
+DROP TABLE binding_view_input;
+DROP TABLE binding_view_base;
+SET sql_mode = @saved_sql_mode;

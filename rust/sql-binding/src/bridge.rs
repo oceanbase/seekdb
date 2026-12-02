@@ -1673,7 +1673,7 @@ fn encode_with_insert_update(
         }
         BoundStatement::Delete(delete) => {
             expressions.tail(delete.tail, &mut result);
-            (vec![BoundRelation::Table(delete.relation)], Vec::new(), delete.filter)
+            (vec![delete.relation], Vec::new(), delete.filter)
         }
         BoundStatement::Update(update) => {
             result.assignments = update
@@ -1697,7 +1697,7 @@ fn encode_with_insert_update(
                 Ok(None) => (),
                 Err(error) => result.tail_diagnostic = diagnostic(error),
             }
-            (vec![BoundRelation::Table(update.relation)], Vec::new(), filter)
+            (vec![update.relation], Vec::new(), filter)
         }
         BoundStatement::Insert(insert) => {
             result.write_columns = insert.columns.into_iter().map(|column| column.id).collect();
@@ -1721,7 +1721,7 @@ fn encode_with_insert_update(
             if source.kind != ffi::InsertSourceKind::Unbound || !source.duplicate_update.is_empty() {
                 result.insert_source.push(source);
             }
-            (vec![BoundRelation::Table(insert.relation)], Vec::new(), Vec::new())
+            (vec![insert.relation], Vec::new(), Vec::new())
         }
     };
     result.filter = filter
