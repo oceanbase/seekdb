@@ -205,7 +205,7 @@ impl TemporalType {
 
     pub fn converts_using_time_zone(self, source: Self) -> bool {
         use TemporalType::*;
-        matches!((source, self), (Timestamp(_), Date | DateTime(_) | Time(_)) | (DateTime(_), Timestamp(_)))
+        matches!((source, self), (Timestamp(_), Date | DateTime(_) | Time(_)) | (Date | DateTime(_), Timestamp(_)))
     }
 
     pub fn common_choice_type(self, other: Self) -> Option<Self> {
@@ -216,7 +216,8 @@ impl TemporalType {
             (DateTime(left), DateTime(right)) => DateTime(left.max(right)),
             (Time(left), Time(right)) => Time(left.max(right)),
             (Timestamp(left), Timestamp(right)) => Timestamp(left.max(right)),
-            (Date, DateTime(precision)) | (DateTime(precision), Date) => DateTime(precision),
+            (Date, DateTime(precision) | Timestamp(precision))
+            | (DateTime(precision) | Timestamp(precision), Date) => DateTime(precision),
             (DateTime(left), Timestamp(right)) | (Timestamp(right), DateTime(left)) => {
                 DateTime(left.max(right))
             }

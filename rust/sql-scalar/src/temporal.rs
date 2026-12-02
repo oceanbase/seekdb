@@ -88,6 +88,34 @@ impl Temporal {
         })
     }
 
+    pub(crate) fn compare_in_choice(
+        self,
+        right: Self,
+        zone: Option<&dyn TimestampTimeZone>,
+    ) -> Result<Ordering, Error> {
+        // Two distinct UTC instants can have the same local time after a clock change.
+        if let Some(ordering) = self.compare(right) {
+            return Ok(ordering);
+        }
+        let dates = match (self, right) {
+            (Self::CalendarDate(_) | Self::CalendarDateTime(_), _)
+            | (_, Self::CalendarDate(_) | Self::CalendarDateTime(_)) => DateRepresentation::Calendar,
+            _ => DateRepresentation::Epoch,
+        };
+        let precision = FractionalSecondsPrecision::new(u64::from(FractionalSecondsPrecision::MAX))
+            .expect("maximum fractional precision is valid");
+        let as_datetime = |value: Self| {
+            value.assign(
+                TemporalType::DateTime(precision),
+                FractionalSecondsMode::Round,
+                dates,
+                zone,
+                OverflowPolicy::Error,
+            )?.ok_or(Error::InvalidTemporal)
+        };
+        as_datetime(self)?.compare(as_datetime(right)?).ok_or(Error::TypeMismatch)
+    }
+
     pub(crate) fn assign(
         self,
         target: TemporalType,
@@ -99,14 +127,22 @@ impl Temporal {
         let value = match (self, target) {
             (Self::Date(_) | Self::CalendarDate(_), TemporalType::Date)
             | (Self::Year(_), TemporalType::Year) => Some(self),
-            (Self::Date(days), TemporalType::DateTime(_)) => {
+            (Self::Date(days), TemporalType::DateTime(_) | TemporalType::Timestamp(_)) => {
                 let midnight = days
                     .map(|days| i64::from(days).checked_mul(MICROS_PER_DAY).ok_or(Error::TypeMismatch))
                     .transpose()?;
-                Some(Self::DateTime(midnight))
+                if let TemporalType::Timestamp(precision) = target {
+                    local_to_timestamp(midnight, precision, mode, zone, false)?
+                } else {
+                    Some(Self::DateTime(midnight))
+                }
             }
-            (Self::CalendarDate(date), TemporalType::DateTime(_)) => {
-                Some(Self::CalendarDateTime(CalendarDateTime { date, ..CalendarDateTime::default() }))
+            (Self::CalendarDate(date), TemporalType::DateTime(_) | TemporalType::Timestamp(_)) => {
+                let midnight = Self::CalendarDateTime(CalendarDateTime { date, ..CalendarDateTime::default() });
+                if matches!(target, TemporalType::Timestamp(_)) {
+                    return midnight.assign(target, mode, dates, zone, overflow);
+                }
+                Some(midnight)
             }
             (Self::DateTime(value), TemporalType::Date) => Some(Self::Date(
                 value.map(|value| i32::try_from(value.div_euclid(MICROS_PER_DAY)))

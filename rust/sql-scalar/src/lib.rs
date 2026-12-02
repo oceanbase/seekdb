@@ -221,6 +221,7 @@ impl ValueRef<'_> {
         right: ValueRef<'_>,
         collation: Option<TextCollation>,
         fixed_scale: Option<u8>,
+        zone: Option<&dyn TimestampTimeZone>,
     ) -> Result<bool, Error> {
         if let Some(scale) = fixed_scale {
             return Ok(self.compare_fixed_double(right, scale)?.is_eq());
@@ -237,6 +238,7 @@ impl ValueRef<'_> {
             | (DecimalValue(decimal), Unsigned(value) | Bit(value)) => {
                 Decimal::from_integer(i128::from(value)).compare(decimal).is_eq()
             }
+            (Self::Temporal(left), ValueRef::Temporal(right)) => left.compare_in_choice(right, zone)?.is_eq(),
             _ => self.compare_with_collation(right, collation)?.is_eq(),
         })
     }
@@ -1323,7 +1325,7 @@ impl Program {
                     if member.is_null() {
                         contains_null = true;
                     } else if value.as_ref().equals_in_choice(
-                        member.as_ref(), *collation, fixed_scales.get(index).copied().flatten(),
+                        member.as_ref(), *collation, fixed_scales.get(index).copied().flatten(), zone,
                     )? {
                         return Ok(Truth::from(!*negated).into());
                     }
@@ -1550,7 +1552,7 @@ impl Program {
                         None => condition.truth()? == Truth::True,
                         Some(_) if condition.is_null() => false,
                         Some((selector, collation)) => selector.as_ref()
-                            .equals_in_choice(condition.as_ref(), *collation, fixed_scales.get(index).copied().flatten())?,
+                            .equals_in_choice(condition.as_ref(), *collation, fixed_scales.get(index).copied().flatten(), zone)?,
                     };
                     if matches {
                         selected = Some(value);

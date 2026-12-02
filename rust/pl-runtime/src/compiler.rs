@@ -1775,17 +1775,10 @@ impl<'a> Binder<'a> {
         input: &Input<'_>,
         ty: ChoiceType,
     ) -> Result<NodeId, CompileError> {
-        if let ChoiceType::Temporal(target) = ty {
-            if matches!(self.input_type(input)?, Some(SqlType::Temporal(source))
-                if target.converts_using_time_zone(source))
-            {
-                return Err(CompileError::Unsupported);
-            }
-        }
-        if matches!(ty, ChoiceType::Numeric(ArithmeticType::Floating(_))) {
-            self.bind_numeric_value(input).map(|(id, _)| id)
-        } else {
-            self.bind_choice_value(input, ty)
+        match ty {
+            ChoiceType::Temporal(_) => self.bind_input(input, self.input_type(input)?),
+            ChoiceType::Numeric(ArithmeticType::Floating(_)) => self.bind_numeric_value(input).map(|(id, _)| id),
+            _ => self.bind_choice_value(input, ty),
         }
     }
 
@@ -2582,7 +2575,6 @@ impl<'a> Binder<'a> {
         if let (Some(left), Some(right)) = (left, right) {
             if let (SqlType::Temporal(left), SqlType::Temporal(right)) = (left, right) {
                 return left.common_choice_type(right)
-                    .filter(|ty| ty.converts_from_without_context(left) && ty.converts_from_without_context(right))
                     .map(|ty| Some(SqlType::Temporal(ty)))
                     .ok_or(CompileError::Unsupported);
             }
@@ -2641,7 +2633,7 @@ impl<'a> Binder<'a> {
             | SqlType::Temporal(TemporalType::DateTime(_)))) {
             let source = self.input_type(input)?;
             if matches!(source, Some(SqlType::Varchar(_) | SqlType::Char(_)
-                | SqlType::Temporal(TemporalType::Date))) {
+                | SqlType::Temporal(TemporalType::Date | TemporalType::Timestamp(_)))) {
                 let id = self.bind_input(input, source)?;
                 return Ok(self.coerce_compatible_value(id, source, target));
             }
@@ -2814,6 +2806,8 @@ impl<'a> Binder<'a> {
                         self.bind_numeric_comparison_value(input)
                     } else if ty == Some(DOUBLE) {
                         self.bind_numeric_value(input).map(|(id, _)| id)
+                    } else if matches!(ty, Some(SqlType::Temporal(_))) {
+                        self.bind_input(input, self.input_type(input)?.or(ty))
                     } else {
                         self.bind_comparison_input(input, ty)
                     }
