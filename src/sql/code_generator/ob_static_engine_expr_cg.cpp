@@ -248,7 +248,6 @@ int ObStaticEngineExprCG::cg_expr_basic(const ObIArray<ObRawExpr *> &raw_exprs)
     // init type_
     rt_expr->type_ = raw_expr->get_expr_type();
     rt_expr->batch_result_ = batch_size_ > 0 && raw_expr->is_vectorize_result();
-    rt_expr->batch_idx_mask_ = rt_expr->batch_result_ ? UINT64_MAX : 0;
     rt_expr->is_called_in_sql_ = raw_expr->is_called_in_sql();
     rt_expr->is_static_const_ = raw_expr->is_static_const_expr();
     rt_expr->is_dynamic_const_ = raw_expr->is_dynamic_const_expr();
