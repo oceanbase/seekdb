@@ -19,6 +19,7 @@ pub mod analyze_table;
 pub mod cache;
 pub mod check_constraint;
 pub mod column_definition;
+mod column_default;
 mod collection_definition;
 mod enum_set_definition;
 pub mod configuration;

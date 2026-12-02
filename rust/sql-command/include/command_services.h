@@ -33,6 +33,15 @@ enum class PrivilegeObject : uint8_t;
 
 namespace command
 {
+struct DefaultLiteralContext;
+struct DefaultTemporalResult;
+struct DefaultFloatResult;
+enum class DefaultLiteralKind : uint8_t;
+DefaultTemporalResult default_temporal(const DefaultLiteralContext &ctx, DefaultLiteralKind kind,
+    rust::Slice<const uint8_t> text) noexcept;
+DefaultFloatResult default_float(rust::Slice<const uint8_t> text) noexcept;
+int64_t default_date_unit(rust::Slice<const uint8_t> name, int64_t fallback) noexcept;
+
 int32_t compare_enum_set_members(int32_t collation, rust::Slice<const uint8_t> left,
     rust::Slice<const uint8_t> right) noexcept;
 

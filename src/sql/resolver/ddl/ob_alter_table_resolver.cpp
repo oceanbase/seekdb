@@ -2576,23 +2576,6 @@ int ObAlterTableResolver::resolve_alter_column(const peg::Node &node)
           SQL_RESV_LOG(WARN, "COLLECTION can't set default value!", K(ret));
         } else if (OB_FAIL(resolve_default_value(peg::alter_column_default(node), resolve_res))) {
         }
-        if (OB_SUCC(ret) && !resolve_res.is_literal_) {
-          if (OB_FAIL(ret)) {
-          } else if (OB_ISNULL(session_info_)) {
-            ret = OB_ERR_UNEXPECTED;
-          } else {
-            ObString expr_str;
-            if (OB_FAIL(ob_write_string(*allocator_, params_.syntax_->source(peg::column_attribute_expression(peg::alter_column_default(node))), expr_str))) {
-            } else if (OB_FAIL(ObSQLUtils::convert_sql_text_to_schema_for_storing(
-                                  *allocator_, session_info_->get_dtc_params(), expr_str))) {
-            } else {
-              default_value.set_varchar(expr_str);
-              default_value.set_collation_type(CS_TYPE_UTF8MB4_BIN);
-              default_value.set_param_meta();
-            }
-          }
-        }
-
         if (OB_SUCCESS == ret &&
           OB_FAIL(alter_column_schema.set_cur_default_value(default_value, !resolve_res.is_literal_))) {
             SQL_RESV_LOG(WARN, "failed to set current default to alter column schema!", K(ret));

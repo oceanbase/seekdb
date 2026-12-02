@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::bridge::ffi::{
-    BinaryOperator, DefaultExpression, DefaultForm, ExpressionLiteral, LiteralKind,
+    BinaryOperator, ExpressionLiteral, LiteralKind,
     MembershipSource, UnaryOperator,
 };
 use crate::expression::{
@@ -26,6 +26,32 @@ use crate::expression::{
 use crate::node::{Kind, Node};
 use crate::numeric::{negative_operand, negative_unsigned_kind, NegativeOperand};
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub enum DefaultForm {
+    Hidden,
+    Literal,
+    Timestamp,
+    Positive,
+    MinimumInteger,
+    UnsignedDecimal,
+    NegateValue,
+    NegateDecimal,
+    Expression,
+    ColumnReference,
+    Concatenation,
+    IllegalType,
+    QueryMembership,
+    Cast,
+    InvalidPoint,
+}
+
+pub struct DefaultExpression<'a> {
+    pub node: &'a Node,
+    pub form: DefaultForm,
+    pub literal_timestamp: bool,
+    pub timestamp_precision: u64,
+}
+
 fn unparenthesized(mut node: &Node) -> &Node {
     while node.kind() == Kind::Parenthesized {
         node = parenthesized_expression(node);
@@ -33,13 +59,17 @@ fn unparenthesized(mut node: &Node) -> &Node {
     node
 }
 
-pub fn default_expression(node: &Node) -> DefaultExpression<'_> {
-    let column_default = node.kind() == Kind::ColumnDefault;
-    let expression = if column_default {
+pub fn default_source(node: &Node) -> &Node {
+    if node.kind() == Kind::ColumnDefault {
         crate::ddl::column_attribute_expression(node)
     } else {
         node
-    };
+    }
+}
+
+pub fn default_expression(node: &Node) -> DefaultExpression<'_> {
+    let column_default = node.kind() == Kind::ColumnDefault;
+    let expression = default_source(node);
     let literal_timestamp = column_default && expression.kind() != Kind::Parenthesized;
     let mut node = unparenthesized(expression);
     let form = if node.kind() == Kind::HiddenDouble {
@@ -142,28 +172,23 @@ pub fn default_literal(node: &Node) -> ExpressionLiteral<'_> {
 pub struct DefaultArguments<'a> {
     node: &'a Node,
     index: usize,
-    current: Option<&'a Node>,
 }
 
-pub fn default_arguments(node: &Node) -> Box<DefaultArguments<'_>> {
-    Box::new(DefaultArguments {
-        node,
-        index: 0,
-        current: None,
-    })
+pub fn default_arguments(node: &Node) -> DefaultArguments<'_> {
+    DefaultArguments { node, index: 0 }
+}
+
+impl<'a> Iterator for DefaultArguments<'a> {
+    type Item = &'a Node;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let argument = self.next_argument()?;
+        self.index += 1;
+        Some(argument)
+    }
 }
 
 impl<'a> DefaultArguments<'a> {
-    pub fn advance(&mut self) -> bool {
-        self.current = self.next_argument();
-        self.index += 1;
-        self.current.is_some()
-    }
-
-    pub fn argument(&self) -> &'a Node {
-        self.current.unwrap()
-    }
-
     fn next_argument(&self) -> Option<&'a Node> {
         let node = self.node;
         let index = self.index;

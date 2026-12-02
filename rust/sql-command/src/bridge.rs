@@ -313,6 +313,79 @@ mod ffi {
         display_length: i32,
     }
 
+    enum DefaultLiteralKind {
+        Date,
+        Time,
+        Timestamp,
+    }
+
+    enum DefaultTemporalKind {
+        Date,
+        MySqlDate,
+        Time,
+        DateTime,
+    }
+
+    struct DefaultTemporalResult {
+        code: i32,
+        kind: DefaultTemporalKind,
+        value: i64,
+        scale: i16,
+    }
+
+    struct DefaultFloatResult {
+        code: i32,
+        value: f64,
+    }
+
+    enum DefaultBindStatus {
+        Valid,
+        IllegalType,
+        InvalidPoint,
+        InvalidSign,
+        Unsupported,
+        Service,
+    }
+
+    enum DefaultDiagnostic {
+        None,
+        ColumnReference,
+        Concatenation,
+    }
+
+    enum DefaultValueKind {
+        Keep,
+        Signed,
+        Unsigned,
+        Boolean,
+        Null,
+        Float,
+        Text,
+        Binary,
+        Decimal,
+        Date,
+        MySqlDate,
+        Time,
+        DateTime,
+        CurrentTimestamp,
+        Expression,
+    }
+
+    struct BoundDefaultValue<'a> {
+        status: DefaultBindStatus,
+        code: i32,
+        diagnostic: DefaultDiagnostic,
+        kind: DefaultValueKind,
+        integer: i64,
+        unsigned_value: u64,
+        float_value: f64,
+        scale: i16,
+        text: &'a [u8],
+        owned_text: Vec<u8>,
+        expression_start: usize,
+        expression_end: usize,
+    }
+
     enum GeneratedAttributeKind {
         Null,
         NotNull,
@@ -1805,6 +1878,11 @@ mod ffi {
         #[namespace = "oceanbase::sql"]
         type ObResolverParams;
 
+        type DefaultLiteralContext;
+        fn default_temporal(ctx: &DefaultLiteralContext, kind: DefaultLiteralKind, text: &[u8]) -> DefaultTemporalResult;
+        fn default_float(text: &[u8]) -> DefaultFloatResult;
+        fn default_date_unit(name: &[u8], fallback: i64) -> i64;
+
         fn compare_enum_set_members(collation: i32, left: &[u8], right: &[u8]) -> i32;
 
         type ComparisonCatalogAdapter;
@@ -2779,6 +2857,10 @@ mod ffi {
         unsafe fn bind_column_name<'a>(
             reference: &'a Node, database: &[u8], table: &[u8],
         ) -> BoundColumnName<'a>;
+        unsafe fn bind_default_value<'a>(
+            node: &'a Node, context: &DefaultLiteralContext,
+        ) -> BoundDefaultValue<'a>;
+
         unsafe fn bind_enum_set_members<'a>(node: &'a Node) -> Vec<BoundEnumSetMember<'a>>;
         fn validate_enum_set_members(
             members: &[EnumSetMemberFact<'_>],
@@ -7047,6 +7129,137 @@ impl From<ffi::ColumnTypeOptions> for crate::column_definition::ColumnTypeOption
             convert_real_to_decimal: options.convert_real_to_decimal,
             mysql_compatible_dates: options.mysql_compatible_dates,
             for_pl: options.for_pl,
+        }
+    }
+}
+
+struct DefaultLiteralWire<'a>(&'a ffi::DefaultLiteralContext);
+
+impl crate::column_default::LiteralServices for DefaultLiteralWire<'_> {
+    fn temporal(
+        &mut self, kind: crate::column_default::TemporalInput, text: &[u8],
+    ) -> Result<crate::column_default::TemporalValue, i32> {
+        use crate::column_default::{TemporalInput, TemporalValue};
+        use ffi::{DefaultLiteralKind as Input, DefaultTemporalKind as Output};
+        let kind = match kind {
+            TemporalInput::Date => Input::Date,
+            TemporalInput::Time => Input::Time,
+            TemporalInput::Timestamp => Input::Timestamp,
+        };
+        let result = ffi::default_temporal(self.0, kind, text);
+        service_result(result.code)?;
+        Ok(match result.kind {
+            Output::Date => TemporalValue::Date(result.value as i32),
+            Output::MySqlDate => TemporalValue::MySqlDate(result.value as i32),
+            Output::Time => TemporalValue::Time(result.value, result.scale),
+            Output::DateTime => TemporalValue::DateTime(result.value, result.scale),
+            _ => unreachable!("default temporal result"),
+        })
+    }
+
+    fn float(&mut self, text: &[u8]) -> Result<f64, i32> {
+        let result = ffi::default_float(text);
+        service_result(result.code)?;
+        Ok(result.value)
+    }
+
+    fn date_unit(&mut self, name: &[u8], fallback: i64) -> i64 {
+        ffi::default_date_unit(name, fallback)
+    }
+}
+
+fn bind_default_value<'a>(node: &'a Node, context: &ffi::DefaultLiteralContext) -> ffi::BoundDefaultValue<'a> {
+    use crate::column_default::{self, Diagnostic, Error, TemporalValue, Value};
+    use ffi::{DefaultBindStatus as Status, DefaultDiagnostic as Detail, DefaultValueKind as Kind};
+    let mut result = ffi::BoundDefaultValue {
+        status: Status::Valid,
+        code: 0,
+        diagnostic: Detail::None,
+        kind: Kind::Keep,
+        integer: 0,
+        unsigned_value: 0,
+        float_value: 0.0,
+        scale: 0,
+        text: &[],
+        owned_text: Vec::new(),
+        expression_start: 0,
+        expression_end: 0,
+    };
+    let bound = match column_default::bind(node, &mut DefaultLiteralWire(context)) {
+        Ok(value) => value,
+        Err(failure) => {
+            result.status = match failure.error {
+                Error::IllegalType => Status::IllegalType,
+                Error::InvalidPoint => Status::InvalidPoint,
+                Error::InvalidSign => Status::InvalidSign,
+                Error::Unsupported => Status::Unsupported,
+                Error::Service(code) => {
+                    result.code = code;
+                    Status::Service
+                }
+            };
+            result.diagnostic = match failure.diagnostic {
+                Some(Diagnostic::ColumnReference) => Detail::ColumnReference,
+                Some(Diagnostic::Concatenation) => Detail::Concatenation,
+                None => Detail::None,
+            };
+            return result;
+        }
+    };
+    if let Some(span) = bound.expression {
+        result.kind = Kind::Expression;
+        result.expression_start = span.start;
+        result.expression_end = span.end;
+        return result;
+    }
+    match bound.value {
+        Value::Keep => {},
+        Value::Signed(value) => {
+            result.kind = Kind::Signed;
+            result.integer = value;
+        }
+        Value::Unsigned(value) => {
+            result.kind = Kind::Unsigned;
+            result.unsigned_value = value;
+        }
+        Value::Boolean(value) => {
+            result.kind = Kind::Boolean;
+            result.integer = i64::from(value);
+        }
+        Value::Null => result.kind = Kind::Null,
+        Value::Float(value) => {
+            result.kind = Kind::Float;
+            result.float_value = value;
+        }
+        Value::Text(value) => result.set_text(Kind::Text, value),
+        Value::Binary(value) => result.set_text(Kind::Binary, value),
+        Value::Decimal(value) => result.set_text(Kind::Decimal, value),
+        Value::Temporal(value) => {
+            let (kind, integer, scale) = match value {
+                TemporalValue::Date(value) => (Kind::Date, i64::from(value), 0),
+                TemporalValue::MySqlDate(value) => (Kind::MySqlDate, i64::from(value), 0),
+                TemporalValue::Time(value, scale) => (Kind::Time, value, scale),
+                TemporalValue::DateTime(value, scale) => (Kind::DateTime, value, scale),
+            };
+            result.kind = kind;
+            result.integer = integer;
+            result.scale = scale;
+        }
+        Value::CurrentTimestamp(scale, _) => {
+            result.kind = Kind::CurrentTimestamp;
+            result.scale = scale;
+        }
+        Value::Expression => unreachable!("default expression has source"),
+    }
+    result
+}
+
+impl<'a> ffi::BoundDefaultValue<'a> {
+    fn set_text(&mut self, kind: ffi::DefaultValueKind, value: std::borrow::Cow<'a, [u8]>) {
+        self.kind = kind;
+        match value {
+            std::borrow::Cow::Borrowed(value) => self.text = value,
+            std::borrow::Cow::Owned(value) => self.owned_text = value,
         }
     }
 }

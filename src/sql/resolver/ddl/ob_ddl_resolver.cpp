@@ -252,275 +252,169 @@ int ObDDLResolver::check_add_column_as_pk_allowed(const ObColumnSchemaV2 &column
   return ret;
 }
 
-/**
- * set default value for primary key
- */
+namespace command
+{
+
+struct DefaultLiteralContext {
+  ObSQLSessionInfo *session;
+};
+
+DefaultTemporalResult default_temporal(const DefaultLiteralContext &context,
+                                       DefaultLiteralKind kind,
+                                       rust::Slice<const uint8_t> text) noexcept
+{
+  DefaultTemporalResult result{};
+  const ObString value(syntax_text(text));
+  ObDateSqlMode mode;
+  mode.init(context.session->get_sql_mode());
+  const char *type_name = nullptr;
+  switch (kind) {
+    case DefaultLiteralKind::Date: {
+      bool compatible_dates = false;
+      result.code = ObSQLUtils::check_enable_mysql_compatible_dates(context.session, true, compatible_dates);
+      if (OB_SUCCESS == result.code && compatible_dates) {
+        ObMySQLDate date;
+        result.kind = DefaultTemporalKind::MySqlDate;
+        result.code = ObTimeConverter::str_to_mdate(value, date, mode);
+        result.value = date.date_;
+        type_name = "DATE";
+      } else if (OB_SUCCESS == result.code) {
+        int32_t date = 0;
+        result.kind = DefaultTemporalKind::Date;
+        result.code = ObTimeConverter::str_to_date(value, date, mode);
+        result.value = date;
+        type_name = "DATE";
+      }
+      break;
+    }
+    case DefaultLiteralKind::Time:
+      result.kind = DefaultTemporalKind::Time;
+      result.scale = -1;
+      result.code = ObTimeConverter::str_to_time(value, result.value, &result.scale);
+      type_name = "TIME";
+      break;
+    case DefaultLiteralKind::Timestamp: {
+      result.kind = DefaultTemporalKind::DateTime;
+      result.scale = -1;
+      mode.allow_invalid_dates_ = false;
+      ObTimeConvertCtx cvrt_ctx(TZ_INFO(context.session), false);
+      result.code = ObTimeConverter::str_to_datetime(value, cvrt_ctx, result.value, &result.scale, mode);
+      type_name = "TIMESTAMP";
+      break;
+    }
+  }
+  if (OB_SUCCESS != result.code && nullptr != type_name) {
+    ObCStringHelper helper;
+    result.code = OB_ERR_WRONG_VALUE;
+    LOG_USER_ERROR(OB_ERR_WRONG_VALUE, type_name, helper.convert(value));
+  }
+  return result;
+}
+
+DefaultFloatResult default_float(rust::Slice<const uint8_t> text) noexcept
+{
+  int error = 0;
+  char *end = nullptr;
+  const double number = ObCharset::strntod(
+      reinterpret_cast<const char *>(text.data()), text.size(), &end, &error);
+  return {error == EOVERFLOW ? OB_DATA_OUT_OF_RANGE : OB_SUCCESS, number};
+}
+
+int64_t default_date_unit(rust::Slice<const uint8_t> text, int64_t fallback) noexcept
+{
+  const ObString unit(syntax_text(text));
+  for (int i = DATE_UNIT_MICROSECOND; i < DATE_UNIT_MAX; ++i) {
+    if (unit == ObString::make_string(ob_date_unit_type_str(static_cast<ObDateUnitType>(i)))) {
+      return i;
+    }
+  }
+  return fallback;
+}
+
+} // namespace command
 
 int ObDDLResolver::resolve_default_value(const peg::Node &node, ObDefaultValueRes &resolve_res)
 {
   int ret = OB_SUCCESS;
-  const auto syntax = peg::default_expression(node);
-  const peg::Node &value = syntax.node;
-  const auto form = syntax.form;
-  using Form = peg::DefaultForm;
-  ObObjParam &default_value = resolve_res.value_;
-  resolve_res.is_literal_ = true;
   if (OB_ISNULL(allocator_) || OB_ISNULL(session_info_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (form == Form::Hidden) {
-  } else if (form == Form::Literal) {
-    const auto literal = peg::default_literal(value);
-    ObString text(syntax_text(literal.text));
-    ObString owned_text;
-    int16_t scale = -1;
-    if (literal.binary_notation != peg::BinaryNotation::None) {
-      const auto bytes = peg::decode_binary_literal(literal.text, literal.binary_notation);
-      OZ (ob_write_string(*allocator_,
-          ObString(bytes.size(), reinterpret_cast<const char *>(bytes.data())), text, true));
-    }
-    if (OB_SUCC(ret)) {
-      switch (literal.kind) {
-      case peg::LiteralKind::Integer: {
-        int64_t integer = literal.integer;
-        if (!literal.date_unit.empty()) {
-          const ObString unit(syntax_text(literal.date_unit));
-          for (int i = DATE_UNIT_MICROSECOND; i < DATE_UNIT_MAX; ++i) {
-            if (unit == ObString::make_string(ob_date_unit_type_str(static_cast<ObDateUnitType>(i)))) {
-              integer = i;
-              break;
-            }
-          }
-        }
-        default_value.set_int(integer);
-        default_value.set_param_meta();
-        break;
-      }
-      case peg::LiteralKind::Unsigned:
-        default_value.set_uint64(literal.integer);
-        default_value.set_param_meta();
-        break;
-      case peg::LiteralKind::String:
-      case peg::LiteralKind::NationalString:
-        OZ(ob_write_string(*allocator_, text, owned_text));
-        if (OB_SUCC(ret)) {
-          default_value.set_varchar(owned_text);
-          default_value.set_collation_type(session_info_->get_local_collation_connection());
-          default_value.set_param_meta();
-        }
-        break;
-      case peg::LiteralKind::Binary:
-        OZ(ob_write_string(*allocator_, text, owned_text));
-        if (OB_SUCC(ret)) {
-          default_value.set_hex_string(owned_text);
-          default_value.set_scale(0);
-          default_value.set_param_meta();
-        }
-        break;
-      case peg::LiteralKind::Date: {
-        ObString time_str(text.length(), text.ptr());
-        ObDateSqlMode date_sql_mode;
-        bool enable_mysql_compatible_dates = false;
-        ObCStringHelper helper;
-        if (OB_ISNULL(session_info_)) {
-          ret = OB_ERR_UNEXPECTED;
-          SQL_RESV_LOG(WARN, "session_info_ is null", K(ret));
-        } else if (OB_FAIL(ObSQLUtils::check_enable_mysql_compatible_dates(session_info_, true,
-                      enable_mysql_compatible_dates))) {
-        } else if (FALSE_IT(date_sql_mode.init(session_info_->get_sql_mode()))) {
-        } else if (enable_mysql_compatible_dates) {
-          ObMySQLDate mdate;
-          if (OB_FAIL(ObTimeConverter::str_to_mdate(time_str, mdate, date_sql_mode))) {
-            ret = OB_ERR_WRONG_VALUE;
-            LOG_USER_ERROR(OB_ERR_WRONG_VALUE, "DATE", helper.convert(time_str));
-          } else {
-            default_value.set_mysql_date(mdate);
-          }
-        } else {
-          int32_t time_val = 0;
-          if (OB_FAIL(ObTimeConverter::str_to_date(time_str, time_val, date_sql_mode))) {
-            ret = OB_ERR_WRONG_VALUE;
-            LOG_USER_ERROR(OB_ERR_WRONG_VALUE, "DATE", helper.convert(time_str));
-          } else {
-            default_value.set_date(time_val);
-          }
-        }
-        if (OB_SUCC(ret)) {
-          default_value.set_scale(0);
-          default_value.set_param_meta();
-        }
-        break;
-      }
-      case peg::LiteralKind::Time: {
-        ObString time_str(text.length(), text.ptr());
-        int64_t time_val = 0;
-        if (OB_FAIL(ObTimeConverter::str_to_time(time_str, time_val, &scale))) {
-          ret = OB_ERR_WRONG_VALUE;
-          ObCStringHelper helper;
-          LOG_USER_ERROR(OB_ERR_WRONG_VALUE, "TIME", helper.convert(time_str));
-        } else {
-          default_value.set_time(time_val);
-          default_value.set_scale(scale);
-          default_value.set_param_meta();
-        }
-        break;
-      }
-      case peg::LiteralKind::Timestamp: {
-        ObString time_str(text.length(), text.ptr());
-        int64_t time_val = 0;
-        ObDateSqlMode date_sql_mode;
-        ObTimeConvertCtx cvrt_ctx(TZ_INFO(session_info_), false);
-        if (OB_ISNULL(session_info_)) {
-          ret = OB_ERR_UNEXPECTED;
-          SQL_RESV_LOG(WARN, "session_info_ is null", K(ret));
-        } else if (FALSE_IT(date_sql_mode.init(session_info_->get_sql_mode()))) {
-        } else if (FALSE_IT(date_sql_mode.allow_invalid_dates_ = false)) {
-        } else if (OB_FAIL(ObTimeConverter::str_to_datetime(time_str, cvrt_ctx, time_val, &scale, date_sql_mode))) {
-          ret = OB_ERR_WRONG_VALUE;
-          ObCStringHelper helper;
-          LOG_USER_ERROR(OB_ERR_WRONG_VALUE, "TIMESTAMP", helper.convert(time_str));
-        } else {
-          default_value.set_datetime(time_val);
-          default_value.set_scale(scale);
-          default_value.set_param_meta();
-        }
-        break;
-      }
+    return OB_ERR_UNEXPECTED;
+  }
+  const auto bound = command::bind_default_value(node, command::DefaultLiteralContext{session_info_});
+  using Status = command::DefaultBindStatus;
+  using Detail = command::DefaultDiagnostic;
+  using Kind = command::DefaultValueKind;
+  if (bound.diagnostic == Detail::ColumnReference) {
+    LOG_USER_ERROR(OB_NOT_SUPPORTED, "Column reference in default value expression");
+  } else if (bound.diagnostic == Detail::Concatenation) {
+    LOG_USER_ERROR(OB_NOT_SUPPORTED, "Connect operator in default value expression");
+  }
+  switch (bound.status) {
+    case Status::Valid: break;
+    case Status::IllegalType: return OB_ERR_ILLEGAL_TYPE;
+    case Status::InvalidPoint: return OB_INVALID_ARGUMENT;
+    case Status::InvalidSign: return OB_ERR_PARSER_SYNTAX;
+    case Status::Unsupported: return OB_NOT_SUPPORTED;
+    case Status::Service: return bound.code;
+  }
 
-      case peg::LiteralKind::Float: {
-        int error = 0;
-        char *end = nullptr;
-        const double number = ObCharset::strntod(text.ptr(), text.length(), &end, &error);
-        if (error == EOVERFLOW) {
-          ret = OB_DATA_OUT_OF_RANGE;
-        } else {
-          default_value.set_double(number);
-          default_value.set_param_meta();
-        }
-        break;
+  ObObjParam &value = resolve_res.value_;
+  resolve_res.is_literal_ = bound.kind != Kind::Expression;
+  switch (bound.kind) {
+    case Kind::Keep:
+      return ret;
+    case Kind::Signed: value.set_int(bound.integer); break;
+    case Kind::Unsigned: value.set_uint64(bound.unsigned_value); break;
+    case Kind::Boolean: value.set_bool(bound.integer != 0); break;
+    case Kind::Null: value.set_null(); break;
+    case Kind::Float: value.set_double(bound.float_value); break;
+    case Kind::Date: value.set_date(static_cast<int32_t>(bound.integer)); break;
+    case Kind::MySqlDate: value.set_mysql_date(ObMySQLDate(static_cast<int32_t>(bound.integer))); break;
+    case Kind::Time: value.set_time(bound.integer); break;
+    case Kind::DateTime: value.set_datetime(bound.integer); break;
+    case Kind::CurrentTimestamp: value.set_ext(ObActionFlag::OP_DEFAULT_NOW_FLAG); break;
+    case Kind::Text:
+    case Kind::Binary:
+    case Kind::Decimal: {
+      const ObString source = bound.owned_text.empty() ? syntax_text(bound.text) : syntax_text(bound.owned_text);
+      ObString text;
+      OZ(ob_write_string(*allocator_, source, text));
+      if (OB_SUCC(ret) && bound.kind == Kind::Binary) {
+        value.set_hex_string(text);
+      } else if (OB_SUCC(ret)) {
+        value.set_varchar(text);
+        value.set_collation_type(bound.kind == Kind::Decimal
+            ? ObCharset::get_system_collation() : session_info_->get_local_collation_connection());
       }
-      case peg::LiteralKind::Decimal:
-        OZ(ob_write_string(*allocator_, text, owned_text));
-        if (OB_SUCC(ret)) {
-          default_value.set_varchar(owned_text);
-          default_value.set_collation_type(ObCharset::get_system_collation());
-          default_value.set_param_meta();
-        }
-        break;
-      case peg::LiteralKind::Boolean:
-        default_value.set_bool(literal.integer != 0);
-        default_value.set_param_meta();
-        break;
-      case peg::LiteralKind::Null:
-        default_value.set_null();
-        default_value.set_param_meta();
-        break;
-      default:
-        ret = OB_ERR_ILLEGAL_TYPE;
-        break;
-      }
+      break;
     }
-  } else if (form == Form::Timestamp) {
-    resolve_res.is_literal_ = syntax.literal_timestamp;
-    default_value.set_ext(ObActionFlag::OP_DEFAULT_NOW_FLAG);
-    default_value.set_param_meta();
-    default_value.set_scale(static_cast<int16_t>(syntax.timestamp_precision));
-  } else if (form == Form::Positive || form == Form::MinimumInteger ||
-             form == Form::UnsignedDecimal || form == Form::NegateValue ||
-             form == Form::NegateDecimal) {
-    OZ(resolve_sign_in_default_value(syntax, resolve_res));
-  } else {
-    resolve_res.is_literal_ = false;
-    switch (form) {
-      case Form::ColumnReference:
-        ret = OB_NOT_SUPPORTED;
-        LOG_USER_ERROR(OB_NOT_SUPPORTED, "Column reference in default value expression");
-        break;
-      case Form::Concatenation:
-        ret = OB_NOT_SUPPORTED;
-        LOG_USER_ERROR(OB_NOT_SUPPORTED, "Connect operator in default value expression");
-        break;
-      case Form::InvalidPoint:
-        ret = OB_INVALID_ARGUMENT;
-        break;
-      case Form::Expression:
-      case Form::QueryMembership:
-      case Form::Cast: {
-        auto arguments = peg::default_arguments(value);
-        while (arguments->advance()) {
-          ObObjParam result;
-          ObDefaultValueRes resolved(result);
-          OZ(SMART_CALL(resolve_default_value(arguments->argument(), resolved)));
-        }
-        if (form == Form::QueryMembership) {
-          ret = OB_ERR_ILLEGAL_TYPE;
-        } else if (form == Form::Cast && OB_SUCC(ret)) {
-          ret = OB_ERR_ILLEGAL_TYPE;
-        }
-        break;
+    case Kind::Expression: {
+      if (OB_ISNULL(params_.syntax_)) {
+        return OB_ERR_UNEXPECTED;
       }
-      default:
-        ret = OB_ERR_ILLEGAL_TYPE;
-        break;
+      const ObString source(bound.expression_end - bound.expression_start,
+          params_.syntax_->source().ptr() + bound.expression_start);
+      ObString expression;
+      OZ(ob_write_string(*allocator_, source, expression));
+      OZ(ObSQLUtils::convert_sql_text_to_schema_for_storing(
+          *allocator_, session_info_->get_dtc_params(), expression));
+      if (OB_SUCC(ret)) {
+        value.set_varchar(expression);
+        value.set_collation_type(CS_TYPE_UTF8MB4_BIN);
+      }
+      break;
     }
   }
-  return ret;
-}
-
-int ObDDLResolver::resolve_sign_in_default_value(const peg::DefaultExpression &syntax,
-                                                 ObDefaultValueRes &resolve_res)
-{
-  int ret = OB_SUCCESS;
-  using Form = peg::DefaultForm;
-  const peg::Node &operand = syntax.node;
-  if (syntax.form == Form::Positive) {
-    OZ(resolve_default_value(operand, resolve_res));
-  } else {
-    if (syntax.form == Form::MinimumInteger || syntax.form == Form::UnsignedDecimal) {
-      if (syntax.form == Form::MinimumInteger) {
-        resolve_res.value_.set_int(INT64_MIN);
-      } else {
-        const auto literal = peg::default_literal(operand);
-        ObString source(syntax_text(literal.text));
-        char *bytes = static_cast<char *>(allocator_->alloc(source.length() + 1));
-        if (OB_ISNULL(bytes)) {
-          ret = OB_ALLOCATE_MEMORY_FAILED;
-        } else {
-          bytes[0] = '-';
-          MEMCPY(bytes + 1, source.ptr(), source.length());
-          resolve_res.value_.set_varchar(ObString(source.length() + 1, bytes));
-          resolve_res.value_.set_collation_type(ObCharset::get_system_collation());
-        }
-      }
-      resolve_res.value_.set_param_meta();
+  if (OB_SUCC(ret)) {
+    // CURRENT_TIMESTAMP sets its scale after copying the parameter metadata.
+    if (bound.kind == Kind::CurrentTimestamp) {
+      value.set_param_meta();
+      value.set_scale(bound.scale);
     } else {
-      ObObjParam value;
-      ObDefaultValueRes previous(value);
-      OZ(resolve_default_value(operand, previous));
-      resolve_res.is_literal_ = previous.is_literal_;
-      if (OB_FAIL(ret)) {
-      } else if (value.is_int()) {
-        resolve_res.value_.set_int(-value.get_int());
-        resolve_res.value_.set_param_meta();
-      } else if (value.is_float()) {
-        resolve_res.value_.set_float(-value.get_float());
-        resolve_res.value_.set_param_meta();
-      } else if (value.is_double()) {
-        resolve_res.value_.set_double(-value.get_double());
-        resolve_res.value_.set_param_meta();
-      } else if (syntax.form == Form::NegateDecimal) {
-        ObString str;
-        char buffer[number::ObNumber::MAX_PRINTABLE_SIZE];
-        OZ(value.get_varchar(str));
-        if (OB_SUCC(ret)) {
-          snprintf(buffer, sizeof(buffer), "-%.*s", str.length(), str.ptr());
-          OZ(ob_write_string(*allocator_, ObString::make_string(buffer), str));
-          resolve_res.value_.set_varchar(str);
-          resolve_res.value_.set_collation_type(ObCharset::get_system_collation());
-          resolve_res.value_.set_param_meta();
-        }
-      } else {
-        ret = OB_ERR_PARSER_SYNTAX;
+      if (bound.kind == Kind::Date || bound.kind == Kind::MySqlDate || bound.kind == Kind::Time
+          || bound.kind == Kind::DateTime || bound.kind == Kind::Binary) {
+        value.set_scale(bound.scale);
       }
+      value.set_param_meta();
     }
   }
   return ret;
@@ -1484,22 +1378,7 @@ int ObDDLResolver::resolve_normal_column_attribute_constr_default(ObColumnSchema
   INIT_SUCC(ret);
   ObDefaultValueRes resolve_res(default_value);
   if (OB_FAIL(resolve_default_value(attribute, resolve_res))) {
-  } else if (!resolve_res.is_literal_) {
-    // default value expression is not literal
-    if (OB_ISNULL(session_info_)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      ObString expr_str;
-      if (OB_FAIL(ob_write_string(*allocator_, params_.syntax_->source(peg::column_attribute_expression(attribute)), expr_str))) {
-      } else if (OB_FAIL(ObSQLUtils::convert_sql_text_to_schema_for_storing(
-                            *allocator_, session_info_->get_dtc_params(), expr_str))) {
-      } else {
-        default_value.set_varchar(expr_str);
-        default_value.set_collation_type(CS_TYPE_UTF8MB4_BIN);
-        default_value.set_param_meta();
-      }
-    }
-  } else if (IS_DEFAULT_NOW_OBJ(default_value)) {
+  } else if (resolve_res.is_literal_ && IS_DEFAULT_NOW_OBJ(default_value)) {
     if ((ObDateTimeTC != column.get_data_type_class() &&
             ObOTimestampTC != column.get_data_type_class() &&
             ObMySQLDateTimeTC != column.get_data_type_class())

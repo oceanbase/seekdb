@@ -1015,31 +1015,6 @@ pub(crate) mod ffi {
         StackLimit,
     }
 
-    enum DefaultForm {
-        Hidden,
-        Literal,
-        Timestamp,
-        Positive,
-        MinimumInteger,
-        UnsignedDecimal,
-        NegateValue,
-        NegateDecimal,
-        Expression,
-        ColumnReference,
-        Concatenation,
-        IllegalType,
-        QueryMembership,
-        Cast,
-        InvalidPoint,
-    }
-
-    struct DefaultExpression<'a> {
-        node: &'a Node,
-        form: DefaultForm,
-        literal_timestamp: bool,
-        timestamp_precision: u64,
-    }
-
     enum SearchOccurrence {
         Optional,
         Required,
@@ -2282,12 +2257,6 @@ pub(crate) mod ffi {
         fn collation_name(expression: &Node) -> &[u8];
         fn scan_sql(sql: &[u8], options: ScanOptions) -> ScanResult;
         fn split_sql(sql: &[u8], mode: SqlMode, first_only: bool, bounds: StackBounds) -> StatementSplits;
-        unsafe fn default_expression<'a>(node: &'a Node) -> DefaultExpression<'a>;
-        unsafe fn default_literal<'a>(node: &'a Node) -> ExpressionLiteral<'a>;
-        type DefaultArguments<'a>;
-        unsafe fn default_arguments<'a>(node: &'a Node) -> Box<DefaultArguments<'a>>;
-        fn advance(self: &mut DefaultArguments<'_>) -> bool;
-        unsafe fn argument<'a>(self: &DefaultArguments<'a>) -> &'a Node;
         type SearchNode;
         type SearchTree;
         fn is_term(self: &SearchNode) -> bool;
@@ -2575,7 +2544,6 @@ use crate::access::{
 };
 use crate::load_data::{load_data_definition, load_format_option};
 use crate::select_into::{query_into_kind, file_output_definition, file_option, external_format_option};
-use crate::defaults::{default_expression, default_literal, default_arguments, DefaultArguments};
 use crate::fts::{parse_search_query, SearchNode, SearchTree};
 use crate::inspect::inspect_expression;
 use crate::scan::scan_sql;
