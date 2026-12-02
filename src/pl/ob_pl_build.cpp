@@ -522,6 +522,7 @@ int ObPLBuilder::compile(
   if (OB_SUCC(ret) && native_body) {
     OZ (func.set_variables(func_ast.get_symbol_table()));
     OX (func.set_ret_type(func_ast.get_ret_type()));
+    OZ (func.add_members(func_ast.get_flag()));
     OZ (func.get_dependency_table().assign(func_ast.get_dependency_table()));
     OZ (func.set_runtime_and_system_schema_versions(schema_guard_));
     OX (func.set_is_all_sql_stmt(false));

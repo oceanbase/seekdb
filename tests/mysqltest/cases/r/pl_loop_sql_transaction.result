@@ -22,3 +22,11 @@ rows_after_delete
 SELECT id, amount FROM pl_decimal_entries;
 id	amount
 2	9.12
+SELECT amount FROM pl_decimal_entries WHERE id = 3;
+amount
+12.34
+SELECT pl_commit_nested(45.67);
+ERROR HY000: Explicit or implicit commit is not allowed in stored function or trigger.
+SELECT COUNT(*) AS rejected_writes FROM pl_decimal_entries WHERE id = 4;
+rejected_writes
+0

@@ -75,7 +75,9 @@ pub fn routine_sql_targets(body_statement: &Node) -> Option<&[Node]> {
             let targets = crate::query::query_into_variables(statement);
             (!targets.is_empty()).then_some(targets)
         }
-        Kind::Insert | Kind::Replace | Kind::Update | Kind::Delete => Some(&[]),
+        Kind::Insert | Kind::Replace | Kind::Update | Kind::Delete
+        | Kind::Begin | Kind::Commit | Kind::Rollback | Kind::Savepoint
+        | Kind::ReleaseSavepoint | Kind::RollbackSavepoint => Some(&[]),
         _ => None,
     }
 }

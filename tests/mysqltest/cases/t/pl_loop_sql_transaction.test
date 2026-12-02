@@ -79,5 +79,31 @@ ROLLBACK;
 DROP PROCEDURE pl_decimal_write;
 DROP PROCEDURE pl_decimal_replace;
 DROP PROCEDURE pl_decimal_delete;
+DELIMITER //;
+CREATE PROCEDURE pl_commit_entry(IN entry_id DECIMAL(8,0), IN initial_amount DECIMAL(10,2))
+BEGIN
+  START TRANSACTION;
+  INSERT INTO pl_decimal_entries VALUES (entry_id, initial_amount);
+  SAVEPOINT keep_row;
+  UPDATE pl_decimal_entries SET amount = 0 WHERE id = entry_id;
+  ROLLBACK TO SAVEPOINT keep_row;
+  RELEASE SAVEPOINT keep_row;
+  COMMIT;
+END//
+CREATE FUNCTION pl_commit_nested(amount_in DECIMAL(10,2)) RETURNS DECIMAL(10,2) MODIFIES SQL DATA
+BEGIN
+  CALL pl_commit_entry(4, amount_in);
+  RETURN amount_in;
+END//
+DELIMITER ;//
+CALL pl_commit_entry(3, 12.34);
+--enable_query_log
+SELECT amount FROM pl_decimal_entries WHERE id = 3;
+--error 1422
+SELECT pl_commit_nested(45.67);
+SELECT COUNT(*) AS rejected_writes FROM pl_decimal_entries WHERE id = 4;
+--disable_query_log
+DROP FUNCTION pl_commit_nested;
+DROP PROCEDURE pl_commit_entry;
 DROP TABLE pl_decimal_entries;
 --enable_query_log

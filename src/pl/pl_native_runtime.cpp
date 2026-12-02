@@ -1073,8 +1073,18 @@ int prepare_routine_sql(NativeSqlPrepareContext &context,
     OZ (ob_write_string(context.allocator_, text, sql.text_));
     OZ (ObSPIService::prepare_bound_sql(context.allocator_, context.session_, *context.runtime_,
                                        sql.text_, sql.prepared_text_, sql.kind_, sql.for_update_));
-    const bool writes_data = ObStmt::is_dml_write_stmt(sql.kind_);
-    CK (command.outputs.empty() ? writes_data : sql.kind_ == stmt::T_SELECT);
+    const bool controls_transaction = ObStmt::is_tcl_stmt(sql.kind_);
+    const bool modifies_data = ObStmt::is_dml_write_stmt(sql.kind_)
+        || controls_transaction || ObStmt::is_savepoint_stmt(sql.kind_);
+    CK (command.outputs.empty() ? modifies_data : sql.kind_ == stmt::T_SELECT);
+    if (OB_SUCC(ret) && controls_transaction) {
+      if (context.ast_.is_function() || context.session_.is_for_trigger_package()) {
+        ret = OB_ER_COMMIT_NOT_ALLOWED_IN_SF_OR_TRG;
+        LOG_USER_ERROR(OB_ER_COMMIT_NOT_ALLOWED_IN_SF_OR_TRG);
+      } else {
+        context.ast_.set_has_commit_or_rollback();
+      }
+    }
     ParsedSql parsed;
     OZ (parser.parse_pl_sql(sql.text_, parsed));
     CK (OB_NOT_NULL(parsed.statement()));
@@ -1094,7 +1104,7 @@ int prepare_routine_sql(NativeSqlPrepareContext &context,
       if (has_table && routing_query.empty()) {
         routing_query = sql.text_;
       }
-      if (writes_data || sql.for_update_) {
+      if (modifies_data || sql.for_update_) {
         context.ast_.set_modifies_sql_data();
       } else if (!context.ast_.is_modifies_sql_data()) {
         if (has_table) {
