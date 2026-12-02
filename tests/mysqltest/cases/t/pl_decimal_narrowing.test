@@ -87,4 +87,32 @@ CALL decimal_flow(NULL, @seen);
 SELECT @seen;
 --disable_query_log
 DROP PROCEDURE decimal_flow;
+SET sql_mode = 'STRICT_TRANS_TABLES';
+CREATE FUNCTION narrow_return(amount DECIMAL(12,4)) RETURNS DECIMAL(5,2)
+  DETERMINISTIC RETURN amount;
+DELIMITER //;
+CREATE FUNCTION conditional_return(amount DECIMAL(12,4)) RETURNS DECIMAL(5,2)
+  DETERMINISTIC
+BEGIN
+  IF amount > 0 THEN
+    RETURN amount;
+  END IF;
+END//
+DELIMITER ;//
+SET sql_mode = '';
+CREATE FUNCTION relaxed_return(amount DECIMAL(12,4)) RETURNS DECIMAL(5,2)
+  DETERMINISTIC RETURN amount;
+--enable_query_log
+SELECT narrow_return(12.3456) AS rounded, narrow_return(NULL) AS missing;
+--error 1264
+SELECT narrow_return(999.995);
+SELECT conditional_return(12.3456) AS rounded;
+--error 1321
+SELECT conditional_return(-1);
+SELECT relaxed_return(999.995) AS clamped;
+--disable_query_log
+DROP FUNCTION narrow_return;
+DROP FUNCTION conditional_return;
+DROP FUNCTION relaxed_return;
+SET sql_mode = @saved_mode;
 --enable_query_log

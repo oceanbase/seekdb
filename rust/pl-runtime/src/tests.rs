@@ -17,7 +17,7 @@ use sql_scalar::{BinaryOp, Comparison, Node};
 
 #[test]
 fn compiles_and_runs_a_decimal_procedure_from_stored_source() {
-    use crate::compiler::{compile_procedure, Parameter};
+    use crate::compiler::{compile_routine, Parameter};
     use sql_decimal::{Decimal, DecimalType};
     use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
     use sql_scalar::OverflowPolicy;
@@ -38,7 +38,7 @@ fn compiles_and_runs_a_decimal_procedure_from_stored_source() {
         ParseMode::Routine,
         StackBounds { low: 0, high: usize::MAX },
     ).unwrap_or_else(|_| panic!("stored procedure should parse"));
-    let compiled = compile_procedure(parsed.root(), &parameters, OverflowPolicy::Error)
+    let compiled = compile_routine(parsed.root(), &parameters, None, OverflowPolicy::Error)
         .expect("stored procedure should bind")
         .expect("stored procedure should be supported");
     let value = |text: &[u8]| Value::Decimal(Arc::new(Decimal::from_sql_text(text).unwrap()));

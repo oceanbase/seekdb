@@ -32,7 +32,7 @@ mod ffi {
         type SyntaxNode = sql_parser::Node;
     }
 
-    struct ProcedureParameter {
+    struct RoutineParameter {
         name: Vec<u8>,
         precision: u8,
         scale: u8,
@@ -48,6 +48,7 @@ mod ffi {
         DuplicateVariable,
         UnknownTarget,
         UnknownSource,
+        ReturnOutsideFunction,
         InvalidProgram,
     }
 
@@ -58,6 +59,7 @@ mod ffi {
         scale: u64,
         program: Box<PreparedRoutine>,
         outputs: Vec<usize>,
+        has_return: bool,
     }
 
     enum ScalarKind {
@@ -350,7 +352,9 @@ mod ffi {
 
         fn compile_body(
             syntax: &SyntaxNode,
-            parameters: &[ProcedureParameter],
+            parameters: &[RoutineParameter],
+            result_precision: u8,
+            result_scale: u8,
             strict: bool,
         ) -> BodyCompilation;
         fn prepare(
@@ -890,10 +894,12 @@ struct PreparedRoutine(Option<Arc<Program>>);
 
 fn compile_body(
     syntax: &sql_parser::Node,
-    parameters: &[ffi::ProcedureParameter],
+    parameters: &[ffi::RoutineParameter],
+    result_precision: u8,
+    result_scale: u8,
     strict: bool,
 ) -> ffi::BodyCompilation {
-    use crate::compiler::{compile_procedure, CompileError, Parameter};
+    use crate::compiler::{compile_routine, CompileError, Parameter};
     use ffi::BodyStatus;
     use sql_decimal::DeclarationError;
 
@@ -904,6 +910,7 @@ fn compile_body(
         scale: 0,
         program: Box::new(PreparedRoutine(None)),
         outputs: Vec::new(),
+        has_return: false,
     };
     let parameters = parameters.iter().map(|parameter| {
         Some(Parameter {
@@ -915,12 +922,20 @@ fn compile_body(
     let Some(parameters) = parameters else {
         return result;
     };
+    let return_type = if result_precision == 0 {
+        None
+    } else if let Ok(ty) = DecimalType::new(result_precision, result_scale) {
+        Some(ty)
+    } else {
+        return result;
+    };
     let overflow = if strict { OverflowPolicy::Error } else { OverflowPolicy::Clamp };
-    result.status = match compile_procedure(syntax, &parameters, overflow) {
+    result.status = match compile_routine(syntax, &parameters, return_type, overflow) {
         Ok(None) => BodyStatus::Unsupported,
         Ok(Some(body)) => {
             result.program.0 = Some(Arc::new(body.program));
             result.outputs = body.outputs;
+            result.has_return = body.has_return;
             BodyStatus::Compiled
         }
         Err(CompileError::Declaration { name, precision, scale, error }) => {
@@ -946,6 +961,7 @@ fn compile_body(
             BodyStatus::UnknownSource
         }
         Err(CompileError::InvalidProgram) => BodyStatus::InvalidProgram,
+        Err(CompileError::ReturnOutsideFunction) => BodyStatus::ReturnOutsideFunction,
     };
     result
 }

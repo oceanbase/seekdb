@@ -20,7 +20,7 @@ use sql_parser::{
     routine::{
         block_declarations, block_statements, control_alternative, control_body, control_condition,
         control_has_alternative, declaration_default, declaration_has_default, declaration_names,
-        declaration_type, routine_body,
+        declaration_type, return_expression, routine_body,
     },
     setting_assignments, BinaryOperator, LiteralKind, Node, NodeKind, TypeName, UnaryOperator,
 };
@@ -46,12 +46,14 @@ pub enum CompileError {
     DuplicateVariable(Vec<u8>),
     UnknownTarget(Vec<u8>),
     UnknownSource(Vec<u8>),
+    ReturnOutsideFunction,
     InvalidProgram,
 }
 
 pub struct CompiledBody {
     pub program: Program,
     pub outputs: Vec<Slot>,
+    pub has_return: bool,
 }
 
 enum Input<'a> {
@@ -74,6 +76,7 @@ struct Declaration<'a> {
 enum Statement<'a> {
     Block(Block<'a>),
     Set(Vec<(&'a [u8], Input<'a>)>),
+    Return(Input<'a>),
     If {
         condition: Predicate<'a>,
         body: Vec<Statement<'a>>,
@@ -123,6 +126,7 @@ impl<'a> Statement<'a> {
     fn decode(statement: &'a Node, depth: usize) -> Option<Self> {
         match statement.kind() {
             NodeKind::PlBlock => Some(Self::Block(Block::decode(statement, depth)?)),
+            NodeKind::PlReturn => Some(Self::Return(Input::decode(return_expression(statement))?)),
             NodeKind::VariableSet => {
                 let assignments = setting_assignments(statement)
                     .iter()
@@ -270,6 +274,7 @@ struct Binder {
     instructions: Vec<Instruction>,
     expressions: Vec<Expr>,
     overflow: OverflowPolicy,
+    return_type: Option<DecimalType>,
 }
 
 impl Binder {
@@ -315,12 +320,16 @@ impl Binder {
         Ok(self.emit_expression(expression))
     }
 
-    fn assign(&mut self, target: Binding, input: NodeId) {
-        let expression = self.emit_expression(Expr::AssignDecimal {
+    fn coerce(&mut self, target: DecimalType, input: NodeId) -> NodeId {
+        self.emit_expression(Expr::AssignDecimal {
             input,
-            target: target.ty,
+            target,
             overflow: self.overflow,
-        });
+        })
+    }
+
+    fn assign(&mut self, target: Binding, input: NodeId) {
+        let expression = self.coerce(target.ty, input);
         self.instructions.push(Instruction::Assign {
             slot: target.slot,
             expression,
@@ -369,6 +378,14 @@ impl Binder {
         for statement in statements {
             match statement {
                 Statement::Block(block) => self.bind_block(block)?,
+                Statement::Return(input) => {
+                    let target = self
+                        .return_type
+                        .ok_or(CompileError::ReturnOutsideFunction)?;
+                    let input = self.bind_input(&input)?;
+                    let result = self.coerce(target, input);
+                    self.instructions.push(Instruction::Return(Some(result)));
+                }
                 Statement::Set(assignments) => {
                     for (name, input) in assignments {
                         let target = self
@@ -420,22 +437,32 @@ impl Binder {
     }
 }
 
-/// Compile a procedure whose formal parameters are already registered.
+/// Compile a routine whose formal parameters and result type are already registered.
 /// Returns `None` for bodies outside the currently supported DECIMAL subset.
-pub fn compile_procedure(
+pub fn compile_routine(
     syntax: &Node,
     parameters: &[Parameter<'_>],
+    return_type: Option<DecimalType>,
     overflow: OverflowPolicy,
 ) -> Result<Option<CompiledBody>, CompileError> {
-    let root = if syntax.kind() == NodeKind::CreateProcedure {
+    let root = if matches!(
+        syntax.kind(),
+        NodeKind::CreateProcedure | NodeKind::CreateFunction
+    ) {
         routine_body(syntax)
     } else {
         syntax
     };
-    let Some(block) = Block::decode(root, 0) else {
+    if !matches!(root.kind(), NodeKind::PlBlock | NodeKind::PlReturn) {
+        return Ok(None);
+    }
+    let Some(statement) = Statement::decode(root, 0) else {
         return Ok(None);
     };
-    if block.declarations.is_empty() && block.statements.is_empty() {
+    if return_type.is_none()
+        && matches!(&statement, Statement::Block(block)
+        if block.declarations.is_empty() && block.statements.is_empty())
+    {
         return Ok(None);
     }
     let mut binder = Binder {
@@ -444,6 +471,7 @@ pub fn compile_procedure(
         instructions: Vec::new(),
         expressions: Vec::new(),
         overflow,
+        return_type,
     };
     let mut outputs = Vec::new();
     for parameter in parameters {
@@ -455,7 +483,11 @@ pub fn compile_procedure(
             outputs.push(binding.slot);
         }
     }
-    binder.bind_block(block)?;
+    binder.bind_statements(vec![statement])?;
+    let has_return = binder
+        .instructions
+        .iter()
+        .any(|instruction| matches!(instruction, Instruction::Return(_)));
     let expressions =
         Expressions::prepare(binder.expressions).map_err(|_| CompileError::InvalidProgram)?;
     let program = Program::prepare(
@@ -465,5 +497,9 @@ pub fn compile_procedure(
         binder.slots,
     )
     .map_err(|_| CompileError::InvalidProgram)?;
-    Ok(Some(CompiledBody { program, outputs }))
+    Ok(Some(CompiledBody {
+        program,
+        outputs,
+        has_return,
+    }))
 }

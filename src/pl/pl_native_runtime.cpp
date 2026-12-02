@@ -946,17 +946,21 @@ ObPLFunction::~ObPLFunction()
   }
 }
 
-int compile_procedure_body(const share::schema::ObRoutineInfo &routine, const peg::Node &syntax,
-                           ObSQLMode mode, std::optional<runtime::BodyCompilation> &result)
+int compile_routine_body(const share::schema::ObRoutineInfo &routine, const peg::Node &syntax,
+                         ObSQLMode mode, std::optional<runtime::BodyCompilation> &result)
 {
+  using share::schema::ROUTINE_FUNCTION_TYPE;
   using share::schema::ROUTINE_PROCEDURE_TYPE;
   using share::schema::TG_TIMING_EVENT_INVALID;
   using runtime::BodyStatus;
-  if (routine.get_routine_type() != ROUTINE_PROCEDURE_TYPE
+  const bool is_function = routine.get_routine_type() == ROUTINE_FUNCTION_TYPE;
+  if ((!is_function && routine.get_routine_type() != ROUTINE_PROCEDURE_TYPE)
       || routine.get_tg_timing_event() != TG_TIMING_EVENT_INVALID) {
     return OB_SUCCESS;
   }
-  std::vector<runtime::ProcedureParameter> parameters;
+  std::vector<runtime::RoutineParameter> parameters;
+  uint8_t result_precision = 0;
+  uint8_t result_scale = 0;
   const auto &routine_parameters = routine.get_routine_params();
   parameters.reserve(routine_parameters.count());
   for (int64_t index = 0; index < routine_parameters.count(); ++index) {
@@ -965,14 +969,19 @@ int compile_procedure_body(const share::schema::ObRoutineInfo &routine, const pe
       return OB_ERR_UNEXPECTED;
     }
     const auto &type = param->get_param_type();
-    if (!is_native_decimal(type.get_meta_type()) || type.is_zero_fill() || param->is_ret_param()
+    if (!is_native_decimal(type.get_meta_type()) || type.is_zero_fill()
         || !param->get_default_value().empty()
         || type.get_precision() <= 0 || type.get_precision() > UINT8_MAX
         || type.get_scale() < 0 || type.get_scale() > UINT8_MAX) {
       return OB_SUCCESS;
     }
+    if (param->is_ret_param()) {
+      result_precision = static_cast<uint8_t>(type.get_precision());
+      result_scale = static_cast<uint8_t>(type.get_scale());
+      continue;
+    }
     const auto &name = param->get_param_name();
-    runtime::ProcedureParameter parameter{
+    runtime::RoutineParameter parameter{
         {}, static_cast<uint8_t>(type.get_precision()), static_cast<uint8_t>(type.get_scale()),
         param->is_out_sp_param() || param->is_inout_sp_param()};
     const auto *bytes = reinterpret_cast<const uint8_t *>(name.ptr());
@@ -982,7 +991,11 @@ int compile_procedure_body(const share::schema::ObRoutineInfo &routine, const pe
     }
     parameters.push_back(std::move(parameter));
   }
-  auto compilation = runtime::compile_body(syntax, {parameters.data(), parameters.size()}, is_strict_mode(mode));
+  if (is_function != (result_precision != 0)) {
+    return OB_ERR_UNEXPECTED;
+  }
+  auto compilation = runtime::compile_body(syntax, {parameters.data(), parameters.size()},
+                                           result_precision, result_scale, is_strict_mode(mode));
   if (compilation.status == BodyStatus::Unsupported) {
     return OB_SUCCESS;
   }
@@ -1017,6 +1030,9 @@ int compile_procedure_body(const share::schema::ObRoutineInfo &routine, const pe
     case BodyStatus::UnknownSource:
       LOG_USER_ERROR(OB_ERR_SP_UNDECLARED_VAR, name.length(), name.ptr());
       return OB_ERR_SP_UNDECLARED_VAR;
+    case BodyStatus::ReturnOutsideFunction:
+      LOG_USER_ERROR(OB_ER_SP_BADRETURN);
+      return OB_ER_SP_BADRETURN;
     default:
       return OB_ERR_UNEXPECTED;
   }
@@ -1026,7 +1042,7 @@ int ObPLFunction::compile_native_body(const share::schema::ObRoutineInfo &routin
                                       ObSQLMode mode, bool &handled)
 {
   std::optional<runtime::BodyCompilation> compilation;
-  const int result = compile_procedure_body(routine, syntax, mode, compilation);
+  const int result = compile_routine_body(routine, syntax, mode, compilation);
   handled = compilation.has_value();
   if (result != OB_SUCCESS || !handled) {
     return result;

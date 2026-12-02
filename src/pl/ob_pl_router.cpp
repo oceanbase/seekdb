@@ -202,9 +202,12 @@ int ObPLRouter::simple_resolve(ObPLFunctionAST &func_ast, bool &native_body)
       ret = OB_ERR_UNEXPECTED;
     } else {
       std::optional<runtime::BodyCompilation> compilation;
-      ret = compile_procedure_body(routine_info_, *syntax.statement(), session_info_.get_sql_mode(), compilation);
+      ret = compile_routine_body(routine_info_, *syntax.statement(), session_info_.get_sql_mode(), compilation);
       native_body = compilation.has_value();
       if (native_body) {
+        if (compilation->has_return) {
+          func_ast.set_return();
+        }
         LOG_TRACE("compiled PL body in Rust", "phase", "create", "routine", routine_info_.get_routine_name(), K(ret));
       }
     }
@@ -232,13 +235,12 @@ int ObPLRouter::simple_resolve(ObPLFunctionAST &func_ast, bool &native_body)
                           NULL,
                           NULL,
                           routine_info_.get_tg_timing_event());
-    if (OB_FAIL(resolver.init(func_ast))) {
-    } else if (OB_FAIL(resolver.resolve(syntax, func_ast))) {
-    } else if (func_ast.is_function() && !func_ast.has_return()) {
-      ret = OB_ERR_NO_RETURN_IN_FUNCTION;
-      LOG_USER_ERROR(OB_ERR_NO_RETURN_IN_FUNCTION, func_ast.get_name().length(), 
-                                                   func_ast.get_name().ptr());
-    } else { /*do nothing*/ }
+    OZ (resolver.init(func_ast));
+    OZ (resolver.resolve(syntax, func_ast));
+  }
+  if (OB_SUCC(ret) && func_ast.is_function() && !func_ast.has_return()) {
+    ret = OB_ERR_NO_RETURN_IN_FUNCTION;
+    LOG_USER_ERROR(OB_ERR_NO_RETURN_IN_FUNCTION, func_ast.get_name().length(), func_ast.get_name().ptr());
   }
   return ret;
 }

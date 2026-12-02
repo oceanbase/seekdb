@@ -93,7 +93,7 @@ pub(crate) fn case_branches(node: &Node) -> &[Node] {
     &node.children[1].children
 }
 
-pub(crate) fn return_expression(node: &Node) -> &Node {
+pub fn return_expression(node: &Node) -> &Node {
     &node.children[0]
 }
 
