@@ -500,6 +500,16 @@ pub enum BitwiseOp {
     RightShift,
 }
 
+fn decimal_operand(value: &Value) -> Result<std::borrow::Cow<'_, Decimal>, Error> {
+    use std::borrow::Cow;
+    match value {
+        Value::Decimal(value) => Ok(Cow::Borrowed(value)),
+        Value::Signed(value) => Ok(Cow::Owned(Decimal::from_integer(i128::from(*value)))),
+        Value::Unsigned(value) => Ok(Cow::Owned(Decimal::from_integer(i128::from(*value)))),
+        _ => Err(Error::TypeMismatch),
+    }
+}
+
 impl BinaryOp {
     fn skips_null_right(self) -> bool {
         match self {
@@ -543,17 +553,16 @@ impl BinaryOp {
                 return Ok(Value::Unsigned(bits));
             }
             Decimal(operation, ty) => {
-                let (Value::Decimal(left), Value::Decimal(right)) = (left, right) else {
-                    return Err(Error::TypeMismatch);
-                };
+                let left = decimal_operand(left)?;
+                let right = decimal_operand(right)?;
                 let result = match operation {
-                    DecimalOp::Add => left.add(right, ty),
-                    DecimalOp::Sub => left.sub(right, ty),
-                    DecimalOp::Mul => left.mul(right, ty),
+                    DecimalOp::Add => left.add(&right, ty),
+                    DecimalOp::Sub => left.sub(&right, ty),
+                    DecimalOp::Mul => left.mul(&right, ty),
                     DecimalOp::Div(DivisionByZero::Null) if right.is_zero() => {
                         return Ok(Value::Null);
                     }
-                    DecimalOp::Div(_) => left.div(right, ty),
+                    DecimalOp::Div(_) => left.div(&right, ty),
                 };
                 return match result {
                     Ok(value) => Ok(Value::Decimal(Arc::new(value))),

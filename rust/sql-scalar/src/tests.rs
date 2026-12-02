@@ -285,6 +285,30 @@ fn preparation_rejects_malformed_programs_and_limits_work() {
 }
 
 #[test]
+fn decimal_arithmetic_preserves_the_carry_and_full_width_integer_operand() {
+    let left = Decimal::from_sql_text(b"0.2345").unwrap();
+    assert_eq!(left.exact_type(), DecimalType::new(4, 4).unwrap());
+    let right = Decimal::from_integer(i128::from(u64::MAX));
+    let result_type = left.exact_type().exact_add_sub_type(right.exact_type()).unwrap();
+    assert_eq!(result_type, DecimalType::new(25, 4).unwrap());
+    assert!(
+        DecimalType::new(65, 0).unwrap().exact_add_sub_type(left.exact_type()).is_err()
+    );
+    let program = Program::prepare(vec![
+        Node::Input(0),
+        Node::Input(1),
+        Node::Binary(BinaryOp::Decimal(DecimalOp::Add, result_type), 0, 1),
+    ])
+    .unwrap();
+    assert_eq!(
+        program.evaluate(2, &[Value::Decimal(Arc::new(left)), Value::Unsigned(u64::MAX)]),
+        Ok(Value::Decimal(Arc::new(
+            Decimal::from_sql_text(b"18446744073709551615.2345").unwrap(),
+        ))),
+    );
+}
+
+#[test]
 fn decimal_arithmetic_keeps_precision_and_uses_the_resolved_scale() {
     let wide = DecimalType::new(65, 2).unwrap();
     let unit = DecimalType::new(65, 0).unwrap();

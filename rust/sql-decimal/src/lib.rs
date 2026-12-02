@@ -96,6 +96,18 @@ impl DecimalType {
         Self::declare(precision.into(), scale.into()).map_err(|_| DecimalError::InvalidType)
     }
 
+    /// Result of addition or subtraction when the full result fits a DECIMAL.
+    pub fn exact_add_sub_type(self, rhs: Self) -> Result<Self, DecimalError> {
+        let scale = self.scale.max(rhs.scale);
+        let integral = (self.precision - self.scale).max(rhs.precision - rhs.scale);
+        Self::new(integral + 1 + scale, scale)
+    }
+
+    /// Result of multiplication when no rounding or precision reduction is needed.
+    pub fn exact_product_type(self, rhs: Self) -> Result<Self, DecimalError> {
+        Self::new(self.precision + rhs.precision, self.scale + rhs.scale)
+    }
+
     pub fn precision(self) -> u8 {
         self.precision
     }
@@ -191,6 +203,16 @@ impl Decimal {
             BigInt::from_radix_be(sign, &digits[..count], 10).ok_or(DecimalError::InvalidLiteral)?
         };
         Self::quantize(coefficient, scale as u8, ty)
+    }
+
+    pub fn from_integer(value: i128) -> Self {
+        Self { coefficient: BigInt::from(value), scale: 0, display: DecimalDisplay::Inferred }
+    }
+
+    /// Smallest DECIMAL type that holds this value at its current scale.
+    pub fn exact_type(&self) -> DecimalType {
+        let digits = self.coefficient.magnitude().to_str_radix(10).len() as u8;
+        DecimalType { precision: digits.max(self.scale), scale: self.scale }
     }
 
     pub fn coefficient(&self) -> &BigInt {
