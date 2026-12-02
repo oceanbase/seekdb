@@ -89,3 +89,8 @@ pub use embedded_sql::{embedded_sql_symbols, rewrite_embedded_sql};
 pub use lex::{decode_binary_literal, identifier_requires_quotes, normalize_numeric_sign, integer_literal_is_nonnegative};
 
 pub use defaults::{default_expression, default_literal, default_arguments, DefaultArguments};
+mod integer_declaration;
+pub use integer_declaration::{
+    bind_integer_declaration, type_parameter_integer_part, IntegerDeclaration, IntegerDeclarationError,
+    INTEGER_DISPLAY_WIDTH_LIMIT,
+};

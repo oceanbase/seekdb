@@ -1870,6 +1870,14 @@ dependencies = [
  "cxx",
  "peg",
  "psm",
+ "sql-types",
+]
+
+[[package]]
+name = "sql-types"
+version = "0.1.0"
+dependencies = [
+ "sql-decimal",
 ]
 
 [[package]]
