@@ -279,7 +279,7 @@ pub(crate) fn show_limit_count(statement: &Node) -> u64 {
     statement.children[0].children[1].value
 }
 
-pub(crate) fn setting_assignments(statement: &Node) -> &[Node] {
+pub fn setting_assignments(statement: &Node) -> &[Node] {
     &statement.children
 }
 

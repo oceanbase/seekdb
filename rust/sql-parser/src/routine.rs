@@ -18,11 +18,11 @@ pub(crate) fn do_expressions(node: &Node) -> &[Node] {
     &node.children
 }
 
-pub(crate) fn block_declarations(node: &Node) -> &[Node] {
+pub fn block_declarations(node: &Node) -> &[Node] {
     &node.children[0].children
 }
 
-pub(crate) fn block_statements(node: &Node) -> &[Node] {
+pub fn block_statements(node: &Node) -> &[Node] {
     match node.kind {
         Kind::PlBlock => &node.children[1].children,
         Kind::PlStatements
@@ -49,19 +49,19 @@ pub(crate) fn block_end_label(node: &Node) -> &Node {
     &node.children[2]
 }
 
-pub(crate) fn declaration_names(node: &Node) -> &[Node] {
+pub fn declaration_names(node: &Node) -> &[Node] {
     &node.children[0].children
 }
 
-pub(crate) fn declaration_type(node: &Node) -> &Node {
+pub fn declaration_type(node: &Node) -> &Node {
     &node.children[1]
 }
 
-pub(crate) fn declaration_has_default(node: &Node) -> bool {
+pub fn declaration_has_default(node: &Node) -> bool {
     node.children[2].kind != Kind::Missing
 }
 
-pub(crate) fn declaration_default(node: &Node) -> &Node {
+pub fn declaration_default(node: &Node) -> &Node {
     &node.children[2].children[0]
 }
 
@@ -342,7 +342,7 @@ pub(crate) fn routine_definer(node: &Node) -> &Node {
     &node.children[0]
 }
 
-pub(crate) fn routine_body(node: &Node) -> &Node {
+pub fn routine_body(node: &Node) -> &Node {
     node.children.last().unwrap()
 }
 

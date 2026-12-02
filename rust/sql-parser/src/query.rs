@@ -344,10 +344,10 @@ pub(crate) fn cte_columns(cte: &Node) -> &[Node] {
 pub(crate) fn cte_query(cte: &Node) -> &Node {
     required(cte, Kind::Select)
 }
-pub(crate) fn assignment_target(assignment: &Node) -> &Node {
+pub fn assignment_target(assignment: &Node) -> &Node {
     &assignment.children[0]
 }
-pub(crate) fn assignment_value(assignment: &Node) -> &Node {
+pub fn assignment_value(assignment: &Node) -> &Node {
     &assignment.children[1]
 }
 pub(crate) fn insert_target(insert: &Node) -> &Node {
@@ -390,7 +390,7 @@ pub(crate) fn row_elements(row: &Node) -> &[Node] {
     &row.children
 }
 
-pub(crate) fn name_parts(name: &Node) -> &[Node] {
+pub fn name_parts(name: &Node) -> &[Node] {
     if name.kind == Kind::Ident {
         return std::slice::from_ref(name);
     }
@@ -406,7 +406,7 @@ pub(crate) fn name_parts(name: &Node) -> &[Node] {
         .count();
     &name.children[first..first + count]
 }
-pub(crate) fn name_is_wildcard(name: &Node) -> bool {
+pub fn name_is_wildcard(name: &Node) -> bool {
     name.is_wildcard()
 }
 pub(crate) fn relation_has_database(relation: &Node) -> bool {

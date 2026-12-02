@@ -36,7 +36,7 @@ mod node;
 pub mod numeric;
 mod parser;
 pub mod query;
-mod routine;
+pub mod routine;
 mod scan;
 mod statistics;
 
@@ -83,3 +83,5 @@ pub use embedded_sql::{embedded_sql_symbols, rewrite_embedded_sql};
 pub use lex::{decode_binary_literal, identifier_requires_quotes, normalize_numeric_sign, integer_literal_is_nonnegative};
 
 pub use defaults::{default_expression, default_literal, default_arguments, DefaultArguments};
+
+pub use command::setting_assignments;
