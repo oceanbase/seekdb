@@ -15,10 +15,10 @@
 use crate::collection_definition::{self, CollectionError};
 use sql_decimal::{DecimalType, DeclarationError};
 use sql_parser::{
-    bind_integer_declaration, type_parameter_integer_part, GeometryType, IntegerDeclarationError, Node, NodeKind,
-    TypeName, TypeSyntax,
+    bind_bit_declaration, bind_integer_declaration, type_parameter_integer_part, GeometryType,
+    IntegerDeclarationError, Node, NodeKind, TypeName, TypeSyntax,
 };
-use sql_types::{IntegerType, IntegerWidth};
+use sql_types::{BitType, IntegerType, IntegerWidth};
 
 #[derive(Clone, Copy)]
 pub enum DecimalStorage {
@@ -105,7 +105,7 @@ pub enum ColumnType<'a> {
     Decimal(DecimalColumnType),
     Floating(FloatingColumnType),
     Temporal(TemporalColumnType),
-    Bit(i16),
+    Bit(BitType),
     Character(CharacterColumnType<'a>),
     Json,
     Geometry(GeometryType),
@@ -115,7 +115,6 @@ pub enum ColumnType<'a> {
 pub use sql_parser::INTEGER_DISPLAY_WIDTH_LIMIT as DISPLAY_WIDTH_LIMIT;
 pub const FLOATING_SCALE_LIMIT: i16 = 30;
 pub const TEMPORAL_SCALE_LIMIT: i16 = 6;
-pub const BIT_WIDTH_LIMIT: i16 = 64;
 const FLOATING_PRECISION_LIMIT: i16 = 53;
 const FLOAT_PRECISION_LIMIT: i16 = 24;
 const UNSPECIFIED: i16 = -1;
@@ -251,17 +250,6 @@ fn temporal_type<'a>(
     Ok(TemporalColumnType { storage, precision: base_precision + scale, scale })
 }
 
-fn bit_width<'a>(syntax: &TypeSyntax<'a>) -> Result<i16, ColumnTypeError<'a>> {
-    let width = match syntax.parameters.first() {
-        Some(parameter) => type_parameter_integer_part(parameter)?.unwrap_or(syntax.length),
-        None => 1,
-    };
-    if width > BIT_WIDTH_LIMIT as u64 {
-        return Err(ColumnTypeError::BitWidthTooLarge);
-    }
-    Ok(width.max(1) as i16)
-}
-
 pub(crate) fn character_type<'a>(
     syntax: &TypeSyntax<'a>,
     for_pl: bool,
@@ -330,7 +318,12 @@ impl<'a> ColumnType<'a> {
             TypeName::Date | TypeName::DateTime | TypeName::Timestamp | TypeName::Time | TypeName::Year => {
                 temporal_type(&syntax, options.mysql_compatible_dates).map(|ty| Some(Self::Temporal(ty)))
             }
-            TypeName::Bit => bit_width(&syntax).map(|width| Some(Self::Bit(width))),
+            TypeName::Bit => bind_bit_declaration(&syntax)
+                .map(|ty| Some(Self::Bit(ty)))
+                .map_err(|error| match error {
+                    IntegerDeclarationError::DisplayWidthTooLarge => ColumnTypeError::BitWidthTooLarge,
+                    IntegerDeclarationError::InvalidParameter(text) => ColumnTypeError::InvalidParameter(text),
+                }),
             TypeName::Json => Ok(Some(Self::Json)),
             TypeName::Geometry => Ok(Some(Self::Geometry(syntax.geometry))),
             TypeName::Array | TypeName::Vector | TypeName::Map | TypeName::SparseVector => {
@@ -577,6 +570,40 @@ fn bind_nullability<'a>(
 mod tests {
     use super::*;
     use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
+
+    #[test]
+    fn binds_bit_columns_with_the_shared_width_and_ddl_errors() {
+        let parsed = parse(
+            b"CREATE TABLE t (a BIT, b BIT(0), c BIT(9), d BIT(64), e BIT(65), f BIT(18446744073709551616))",
+            SqlMode::default(),
+            ParseMode::Sql,
+            StackBounds { low: 0, high: usize::MAX },
+        )
+        .unwrap_or_else(|_| panic!("invalid test SQL"));
+        let table = parsed.root().create_table().unwrap();
+        let bind = |node| ColumnDeclaration::bind(node, b"test", b"t", ColumnTypeOptions {
+            enable_decimal_int: true,
+            convert_real_to_decimal: false,
+            mysql_compatible_dates: true,
+            for_pl: false,
+        });
+        for (node, width) in table.elements.iter().zip([1, 1, 9, 64]) {
+            let Ok(ColumnDeclaration { ty: Some(ColumnType::Bit(ty)), .. }) = bind(node) else {
+                panic!("valid BIT declaration was rejected");
+            };
+            assert_eq!(ty.width(), width);
+        }
+        assert!(matches!(
+            bind(&table.elements[4]),
+            Err(ColumnDeclarationError::Type(b"e", ColumnTypeError::BitWidthTooLarge))
+        ));
+        assert!(matches!(
+            bind(&table.elements[5]),
+            Err(ColumnDeclarationError::Type(
+                b"f", ColumnTypeError::InvalidParameter(b"18446744073709551616")
+            ))
+        ));
+    }
 
     #[test]
     fn binds_decimal_columns_without_a_schema_adapter() {

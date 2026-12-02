@@ -1,0 +1,40 @@
+SET @shared_bit_mode = @@sql_mode;
+SET SESSION sql_mode = 'STRICT_ALL_TABLES';
+CREATE TABLE shared_bit_widths (id INT PRIMARY KEY, default_width BIT, zero_width BIT(0), nine_bits BIT(9), max_width BIT(64));
+SELECT column_name,column_type,numeric_precision,is_nullable FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='shared_bit_widths' ORDER BY ordinal_position;
+column_name	column_type	numeric_precision	is_nullable
+id	int(11)	11	NO
+default_width	bit(1)	1	YES
+zero_width	bit(1)	1	YES
+nine_bits	bit(9)	9	YES
+max_width	bit(64)	64	YES
+INSERT INTO shared_bit_widths VALUES (1,b'1',b'0',257,18446744073709551615);
+SELECT id,default_width+0,zero_width+0,nine_bits+0,max_width+0 FROM shared_bit_widths;
+id	default_width+0	zero_width+0	nine_bits+0	max_width+0
+1	1	0	257	18446744073709551615
+ALTER TABLE shared_bit_widths ADD COLUMN changed BIT(0) NULL;
+SELECT column_type,numeric_precision FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='shared_bit_widths' AND column_name='changed';
+column_type	numeric_precision
+bit(1)	1
+ALTER TABLE shared_bit_widths MODIFY COLUMN changed BIT(9) NULL;
+ALTER TABLE shared_bit_widths MODIFY COLUMN changed BIT(65);
+ERROR 42000: Display width out of range for column 'changed' (max = 64)
+CREATE TABLE shared_bit_wide (wide_value BIT(65));
+ERROR 42000: Display width out of range for column 'wide_value' (max = 64)
+CREATE TABLE shared_bit_overflow (wide_value BIT(18446744073709551616));
+ERROR HY000: Type parameter '18446744073709551616' is outside the unsigned integer range
+CREATE TABLE shared_bit_negative (wide_value BIT(-1));
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your OceanBase version for the right syntax to use near '-1))' at line 1
+SELECT column_name,column_type,numeric_precision,is_nullable FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='shared_bit_widths' ORDER BY ordinal_position;
+column_name	column_type	numeric_precision	is_nullable
+id	int(11)	11	NO
+default_width	bit(1)	1	YES
+zero_width	bit(1)	1	YES
+nine_bits	bit(9)	9	YES
+max_width	bit(64)	64	YES
+changed	bit(9)	9	YES
+SELECT id,changed+0,max_width+0 FROM shared_bit_widths;
+id	changed+0	max_width+0
+1	NULL	18446744073709551615
+DROP TABLE shared_bit_widths;
+SET SESSION sql_mode = @shared_bit_mode;
