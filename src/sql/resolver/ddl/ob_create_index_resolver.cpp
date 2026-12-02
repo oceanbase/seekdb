@@ -341,15 +341,12 @@ int ObCreateIndexResolver::resolve_index_columns(
       }
       // Prefix index prefix length
       if (OB_FAIL(ret)) {
-      } else if (column.has_prefix) {
-        sort_item.prefix_len_ = column.prefix;
-        if (0 == sort_item.prefix_len_) {
-          ret = OB_KEY_PART_0;
-          LOG_USER_ERROR(OB_KEY_PART_0, sort_item.column_name_.length(), sort_item.column_name_.ptr());
-        }
-        is_prefix_index = true;
+      } else if (column.zero_prefix) {
+        ret = OB_KEY_PART_0;
+        LOG_USER_ERROR(OB_KEY_PART_0, sort_item.column_name_.length(), sort_item.column_name_.ptr());
       } else {
-        sort_item.prefix_len_ = 0;
+        sort_item.prefix_len_ = column.prefix;
+        is_prefix_index |= column.prefix != 0;
       }
       // not support fts or vec index in same table
       if (OB_SUCC(ret)) {

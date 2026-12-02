@@ -1619,7 +1619,7 @@ int ObCreateTableResolver::add_sort_column(const ObColumnSortItem &sort_column)
     } else if (is_column_exists(sort_column_array_, column_key, check_prefix_len)) {
       ret = OB_ERR_COLUMN_DUPLICATE;
       LOG_USER_ERROR(OB_ERR_COLUMN_DUPLICATE, sort_column.column_name_.length(), sort_column.column_name_.ptr());
-    } else if (OB_FAIL(check_prefix_key(sort_column.prefix_len_, *column_schema))) {
+    } else if (OB_FAIL(check_index_prefix(sort_column.prefix_len_, *column_schema))) {
     } else if (OB_FAIL(sort_column_array_.push_back(column_key))) {
     } else if (OB_FAIL(index_arg_.index_columns_.push_back(sort_column))) {
       ret = OB_ERR_UNEXPECTED;
@@ -1791,6 +1791,22 @@ int ObCreateTableResolver::set_storing_column()
   return ret;
 }
 
+static int measure_inline_index_width(const ObColumnSchemaV2 &column, const ObString &name,
+    int32_t prefix, bool declared, command::IndexForm form, int64_t &total)
+{
+  int64_t bytes = 0;
+  int ret = column.get_byte_length(bytes, false);
+  if (OB_SUCC(ret)) {
+    const auto result = command::inline_index_width(
+        {total, OB_MAX_USER_ROW_KEY_LENGTH, bytes, column.get_data_length(), prefix, declared, form});
+    ret = ObDDLResolver::report_index_key_error(result.diagnostic, name);
+    if (OB_SUCC(ret)) {
+      total = result.total;
+    }
+  }
+  return ret;
+}
+
 int ObCreateTableResolver::apply_index(const command::CreationIndex &index)
 {
   int ret = OB_SUCCESS;
@@ -1926,55 +1942,26 @@ int ObCreateTableResolver::apply_index(const command::CreationIndex &index)
           if (OB_SUCC(ret)) {
             if (OB_ISNULL(session_info_)) {
               ret = OB_NOT_INIT;
-            }  else if (sort_item.prefix_len_ > column_schema->get_data_length()) {
-              ret = OB_WRONG_SUB_KEY;
-              SQL_RESV_LOG(WARN, "prefix length is longer than column length", K(sort_item), K(column_schema->get_data_length()), K(ret));
-            } else if (ob_is_collection_sql_type(column_schema->get_data_type())
-                && static_cast<int64_t>(INDEX_KEYNAME::VEC_KEY) != declared_kind) {
-              ret = OB_NOT_SUPPORTED;
-              LOG_USER_ERROR(OB_NOT_SUPPORTED, "vector column index but not vector index is");
-            } else if (column_schema->is_key_forbid_lob() && static_cast<int64_t>(INDEX_KEYNAME::FTS_KEY) != declared_kind && static_cast<int64_t>(INDEX_KEYNAME::VEC_KEY) != declared_kind) {
-              if (column_schema->is_hidden()) {
-                //functional index in mysql mode
-                ret = OB_ERR_FUNCTIONAL_INDEX_ON_LOB;
-              } else if(sort_item.prefix_len_ <= 0) {
-                ret = OB_ERR_WRONG_KEY_COLUMN;
-                LOG_USER_ERROR(OB_ERR_WRONG_KEY_COLUMN, column_name.length(), column_name.ptr());
+            } else {
+              const auto admission = command::inline_index_admission(index.form, sort_item.prefix_len_,
+                  column_schema->get_data_length(), ob_is_collection_sql_type(column_schema->get_data_type()),
+                  column_schema->is_key_forbid_lob(), column_schema->is_hidden());
+              ret = report_index_key_error(admission.diagnostic, column_name);
+              if (OB_SUCC(ret) && admission.validate_domain) {
+                OZ(resolve_spatial_index_constraint(*column_schema, columns.size(), declared_kind, false,
+                    index_column.explicit_direction));
+                OZ(resolve_vec_index_constraint(*column_schema, declared_kind, index.options.has_vector_parameters));
+                OZ(resolve_fts_index_constraint(*column_schema, declared_kind));
+                OZ(resolve_multivalue_index_constraint(*column_schema, index_keyname_));
               }
-            } else if (OB_FAIL(resolve_spatial_index_constraint(*column_schema,
-                columns.size(), declared_kind, false/*false*/,
-                index_column.explicit_direction))) {
-            } else if (OB_FAIL(resolve_vec_index_constraint(*column_schema,
-                                                            declared_kind,
-                                                            index.options.has_vector_parameters))) {
-            } else if (OB_FAIL(resolve_fts_index_constraint(*column_schema,
-                                                            declared_kind))) {
-            } else if (OB_FAIL(resolve_multivalue_index_constraint(*column_schema, index_keyname_))) {
             }
 
             if (OB_SUCC(ret) && ob_is_string_type(column_schema->get_data_type()) && !column_schema->is_string_lob()) {
-              int64_t length = 0;
-              if (OB_FAIL(column_schema->get_byte_length(length, false))) {
-              } else if (sort_item.prefix_len_ > 0) {
-                length = length * sort_item.prefix_len_ / column_schema->get_data_length();
-              } else { /*do nothing*/ }
-
-              if (OB_SUCC(ret)) {
-                if ((index_data_length += length) > OB_MAX_USER_ROW_KEY_LENGTH
-                    && static_cast<int64_t>(INDEX_KEYNAME::FTS_KEY) != declared_kind
-                    && static_cast<int64_t>(INDEX_KEYNAME::VEC_KEY) != declared_kind) {
-                  // text or varchar column is bigger than 16k will be blocked
-                  ret = OB_ERR_TOO_LONG_KEY_LENGTH;
-                  LOG_USER_ERROR(OB_ERR_TOO_LONG_KEY_LENGTH, OB_MAX_USER_ROW_KEY_LENGTH);
-                } else if (length <= 0) {
-                  ret = OB_ERR_WRONG_KEY_COLUMN;
-                  LOG_USER_ERROR(OB_ERR_WRONG_KEY_COLUMN, column_name.length(), column_name.ptr());
-                } else {
-                  // do nothing
-                }
-              }
+              ret = measure_inline_index_width(*column_schema, column_name, sort_item.prefix_len_,
+                  true, index.form, index_data_length);
             }
           }
+
           if (OB_SUCC(ret)) {
             //column_order
             {
@@ -2204,17 +2191,8 @@ int ObCreateTableResolver::apply_implicit_index_columns(
       LOG_USER_ERROR(OB_ERR_BAD_FIELD_ERROR, column_name.length(), column_name.ptr(),
           table_name_.length(), table_name_.ptr());
     } else if (ob_is_string_tc(column_schema->get_data_type()) && !column_schema->is_string_lob()) {
-      int64_t length = 0;
-      if (OB_FAIL(column_schema->get_byte_length(length, false))) {
-      } else if (length > OB_MAX_USER_ROW_KEY_LENGTH) {
-        ret = OB_ERR_TOO_LONG_KEY_LENGTH;
-        LOG_USER_ERROR(OB_ERR_TOO_LONG_KEY_LENGTH, OB_MAX_USER_ROW_KEY_LENGTH);
-      } else if (length <= 0) {
-        ret = OB_ERR_WRONG_KEY_COLUMN;
-        LOG_USER_ERROR(OB_ERR_WRONG_KEY_COLUMN, column_name.length(), column_name.ptr());
-      } else {
-        // do nothing
-      }
+      int64_t width = 0;
+      ret = measure_inline_index_width(*column_schema, column_name, 0, false, command::IndexForm::Unique, width);
     }
 
     if (OB_SUCC(ret)) {

@@ -1763,28 +1763,52 @@ void ObDDLResolver::reset_index()
   index_using_type_ = USING_BTREE;
 }
 
-bool ObDDLResolver::is_valid_prefix_key_type(const ObObjTypeClass column_type_class)
+int ObDDLResolver::check_index_prefix(
+    const int32_t prefix_len, const ObColumnSchemaV2 &column, bool generated)
 {
-  return column_type_class == ObStringTC || column_type_class == ObTextTC;
+  const auto type_class = column.get_data_type_class();
+  return report_index_key_error(command::index_prefix_column(prefix_len, column.get_data_length(),
+      type_class == ObStringTC, type_class == ObTextTC, generated), column.get_column_name_str());
 }
 
-int ObDDLResolver::check_prefix_key(const int32_t prefix_len,
-                                    const ObColumnSchemaV2 &column_schema)
+int ObDDLResolver::report_index_key_error(command::IndexKeyDiagnostic diagnostic, const ObString &name)
 {
-  int ret = OB_SUCCESS;
-  if (prefix_len > 0) {
-    if (!is_valid_prefix_key_type(column_schema.get_data_type_class())) {
-      ret = OB_WRONG_SUB_KEY;
-
-      SQL_RESV_LOG(WARN, "The used key part isn't a string", "data_type_class",
-                   column_schema.get_data_type_class(), K(ret));
-    } else if (column_schema.get_data_length() < prefix_len) {
-      ret = OB_WRONG_SUB_KEY;
+  using Diagnostic = command::IndexKeyDiagnostic;
+  switch (diagnostic) {
+    case Diagnostic::Allowed:
+      return OB_SUCCESS;
+    case Diagnostic::PrefixType:
+      return OB_WRONG_SUB_KEY;
+    case Diagnostic::PrefixLength:
       LOG_USER_ERROR(OB_WRONG_SUB_KEY);
-      SQL_RESV_LOG(WARN, "The used length is longer than the key part", K(prefix_len), K(ret));
-    }
+      return OB_WRONG_SUB_KEY;
+    case Diagnostic::GeneratedPrefix:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "prefix index on generated column");
+      return OB_NOT_SUPPORTED;
+    case Diagnostic::Collection:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "vector column index but not vector index is");
+      return OB_NOT_SUPPORTED;
+    case Diagnostic::TooLong:
+      LOG_USER_ERROR(OB_ERR_TOO_LONG_KEY_LENGTH, OB_MAX_USER_ROW_KEY_LENGTH);
+      return OB_ERR_TOO_LONG_KEY_LENGTH;
+    case Diagnostic::WrongColumn:
+      LOG_USER_ERROR(OB_ERR_WRONG_KEY_COLUMN, name.length(), name.ptr());
+      return OB_ERR_WRONG_KEY_COLUMN;
+    case Diagnostic::MissingColumn:
+      LOG_USER_ERROR(OB_ERR_KEY_COLUMN_DOES_NOT_EXITS, name.length(), name.ptr());
+      return OB_ERR_KEY_COLUMN_DOES_NOT_EXITS;
+    case Diagnostic::InvalidColumnId:
+      LOG_USER_ERROR(OB_ERR_INVALID_COLUMN_ID, name.length(), name.ptr());
+      return OB_ERR_INVALID_COLUMN_ID;
+    case Diagnostic::FunctionalLob:
+      return OB_ERR_FUNCTIONAL_INDEX_ON_LOB;
+    case Diagnostic::FunctionalJson:
+      return OB_ERR_FUNCTIONAL_INDEX_ON_JSON_OR_GEOMETRY_FUNCTION;
+    case Diagnostic::Json:
+      LOG_USER_ERROR(OB_ERR_JSON_USED_AS_KEY, name.length(), name.ptr());
+      return OB_ERR_JSON_USED_AS_KEY;
   }
-  return ret;
+  return OB_ERR_UNEXPECTED;
 }
 
 int ObDDLResolver::check_string_column_length(const ObColumnSchemaV2 &column, const bool is_prepare_stage)

@@ -316,6 +316,11 @@ int32_t report_alteration_primary_error(const AlterPrimaryKeyWriter &writer,
 int32_t report_alteration_primary_column_error(const AlterPrimaryKeyWriter &writer,
     PrimaryKeyDiagnostic diagnostic) noexcept;
 struct PrimaryKeyExecutionCatalog;
+struct IndexKeyCatalog;
+struct IndexKeyMemberFact;
+struct CreationKeyLength;
+IndexKeyMemberFact read_index_key_member(const IndexKeyCatalog &catalog, size_t slot) noexcept;
+CreationKeyLength read_index_key_bytes(const IndexKeyCatalog &catalog, size_t slot) noexcept;
 struct PrimaryForeignKeyFact;
 PrimaryKeyCatalogBool read_execution_primary_vector_info(const PrimaryKeyExecutionCatalog &catalog) noexcept;
 PrimaryForeignKeyFact read_execution_primary_foreign_key(const PrimaryKeyExecutionCatalog &catalog,
@@ -403,7 +408,6 @@ int32_t apply_creation_elements(CreateTableCompileAdapter &ctx, const CreationEl
     bool heap_organized, uint16_t charset, uint16_t collation, rust::Vec<size_t> &indexes) noexcept;
 struct CreateTableElementWriter;
 struct CreationColumnFacts;
-struct CreationKeyLength;
 struct CreationUserColumn;
 enum class CreationColumnKey : uint8_t;
 enum class CreationTimestampPosition : uint8_t;
