@@ -93,6 +93,7 @@ pub(crate) struct BoundFrom<'sql> {
 enum SourceInputNode<'sql> {
     Table,
     Derived(DerivedTable<'sql>),
+    Values(&'sql [Node]),
     Join(JoinInput<'sql>),
 }
 
@@ -226,6 +227,10 @@ impl<'sql> SourceInput<'sql> {
                             input.leaves += 1;
                             input.names.push(table);
                             input.nodes.push((id, SourceInputNode::Table));
+                        } else if let Some(rows) = node.as_values_rows() {
+                            completed.push(Subtree { id, first_table: input.leaves });
+                            input.leaves += 1;
+                            input.nodes.push((id, SourceInputNode::Values(rows)));
                         } else if let Some(table) = node.as_derived_table() {
                             completed.push(Subtree {
                                 id,
@@ -354,6 +359,17 @@ impl<'sql> SourceInput<'sql> {
                         };
                         relation
                     };
+                    if let Some(rows) = &mut rows {
+                        rows.rows[id.0] = Some(JoinRow::from_table(&scope[relation.0]));
+                    }
+                    Source::Table(relation)
+                }
+                SourceInputNode::Values(syntax) => {
+                    let Some((value_table, columns)) = crate::values::bind_integer_table(syntax, context, catalog)? else {
+                        return Ok(None);
+                    };
+                    let relation = RelationId(scope.len());
+                    scope.push(ScopedTable { id: relation, relation: value_table, columns, has_triggers: false, null_extended: false });
                     if let Some(rows) = &mut rows {
                         rows.rows[id.0] = Some(JoinRow::from_table(&scope[relation.0]));
                     }

@@ -361,10 +361,16 @@ mod ffi {
         alias: Vec<u8>,
         database_explicit: bool,
         working_table: bool,
+        values_table_index: usize,
         view: bool,
         derived_index: usize,
         cte_level: usize,
         cte_index: usize,
+    }
+
+    struct ValuesTableBinding {
+        width: usize,
+        cells: Vec<ExpressionBinding>,
     }
 
     struct ValuesLayout<'sql> {
@@ -429,6 +435,7 @@ mod ffi {
         grouping: Vec<QueryGrouping>,
         derived: Vec<DerivedBinding>,
         subqueries: Vec<StatementBinding>,
+        value_tables: Vec<ValuesTableBinding>,
         common_tables: Vec<CommonTableBinding>,
         set_branches: Vec<SetBranchBinding>,
         values_count: usize,
@@ -721,6 +728,7 @@ mod ffi {
         lowercase_table_names: bool,
         safe_updates: bool,
         allow_union_values: bool,
+        values_source_max_columns: usize,
         allow_into: bool,
         allow_found_rows: bool,
         connection_collation: u16,
@@ -1736,6 +1744,7 @@ unsafe fn bind_statement(
             case_sensitive_table_names: modes.case_sensitive_table_names,
             lowercase_table_names: modes.lowercase_table_names,
             allow_union_values: modes.allow_union_values,
+            values_source_max_columns: modes.values_source_max_columns,
             allow_inserted_values: false,
             allow_into: modes.allow_into,
             allow_found_rows: modes.allow_found_rows,
@@ -1861,6 +1870,7 @@ fn empty_binding() -> ffi::StatementBinding {
         grouping: Vec::new(),
         derived: Vec::new(),
         subqueries: Vec::new(),
+        value_tables: Vec::new(),
         common_tables: Vec::new(),
         set_branches: Vec::new(),
         values_count: 0,
@@ -2146,6 +2156,13 @@ fn encode_with_insert_update(
                 database_explicit: table.database_explicit,
                 ..Default::default()
             },
+            BoundRelation::Values { width, cells } => {
+                result.value_tables.push(ffi::ValuesTableBinding {
+                    width,
+                    cells: cells.into_iter().map(|cell| expressions.expression(cell)).collect(),
+                });
+                ffi::TableBinding { values_table_index: result.value_tables.len(), ..Default::default() }
+            }
             BoundRelation::Derived { query, alias, column_aliases } => {
                 result.derived.push(encode_derived(*query, column_aliases));
                 ffi::TableBinding {

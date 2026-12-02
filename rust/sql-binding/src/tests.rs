@@ -488,6 +488,23 @@ fn stored_views_bind_in_their_own_scope_and_reject_cycles() {
 }
 
 #[test]
+fn values_query_exposes_integer_rows_and_ordinal_column_names() {
+    let sql = b"SELECT v.* FROM (VALUES ROW(1,2), ROW(3,4)) AS v";
+    let parsed = parse_query(sql);
+    let bound = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+        .unwrap().expect("integer VALUES source binds");
+    let BoundRelation::Derived { query, .. } = &bound.relations[0] else { panic!("expected derived source") };
+    let BoundRelation::Values { width, cells } = &query.relations[0] else { panic!("expected VALUES") };
+    assert_eq!(*width, 2);
+    assert_eq!(cells.iter().map(|cell| match cell {
+        Expression::SignedInteger { value, .. } => *value,
+        _ => panic!("expected integer"),
+    }).collect::<Vec<_>>(), [1, 2, 3, 4]);
+    let names: Vec<&[u8]> = bound.projection.iter().map(|item| item.display_name.as_ref()).collect();
+    assert_eq!(names, [b"column_0", b"column_1"]);
+}
+
+#[test]
 fn substring_of_a_bound_column_preserves_collation_and_derives_projection_width() {
     let sql = b"SELECT SUBSTR(s,1,2),SUBSTRING(s,3),SUBSTR(s,0,1),SUBSTR(s,11,2),SUBSTR(s,1,0) \
                 FROM (SELECT CAST(id AS CHAR(10)) AS s FROM db.tab) d";

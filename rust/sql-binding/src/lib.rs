@@ -112,6 +112,7 @@ pub struct QueryContext<'a> {
     pub case_sensitive_table_names: bool,
     pub lowercase_table_names: bool,
     pub allow_union_values: bool,
+    pub values_source_max_columns: usize,
     pub allow_inserted_values: bool,
     pub allow_into: bool,
     pub allow_found_rows: bool,
@@ -143,6 +144,7 @@ impl Default for QueryContext<'_> {
             case_sensitive_table_names: false,
             lowercase_table_names: false,
             allow_union_values: true,
+            values_source_max_columns: 4096,
             allow_inserted_values: false,
             allow_into: true,
             allow_found_rows: true,
@@ -209,6 +211,7 @@ enum QueryUse {
 }
 
 pub enum BoundRelation<'sql> {
+    Values { width: usize, cells: Vec<Expression> },
     Table(BoundTable<'sql>),
     View {
         table: BoundTable<'sql>,
@@ -560,6 +563,11 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
     ) else {
         return Ok(None);
     };
+    // VALUES table names are assigned by the host. Leave its ORDER BY name resolution
+    // in place until those generated names are shared with the binding scope.
+    if query.order().len() != 0 && query.sources().iter().any(|node| node.as_values_rows().is_some()) {
+        return Ok(None);
+    }
     let Some(sources) = SourceInput::read(query.sources(), context) else {
         return Ok(None);
     };
@@ -1149,7 +1157,7 @@ impl BoundRelation<'_> {
     fn database(&self) -> &[u8] {
         match self {
             Self::Table(table) | Self::View { table, .. } => &table.database,
-            Self::Derived { .. } | Self::CommonTable { .. } => &[],
+            Self::Derived { .. } | Self::CommonTable { .. } | Self::Values { .. } => &[],
             Self::WorkingTable { database, .. } => database,
         }
     }
@@ -1158,6 +1166,7 @@ impl BoundRelation<'_> {
         match self {
             Self::Table(table) | Self::View { table, .. } => table.alias.unwrap_or(&table.name),
             Self::Derived { alias, .. } => alias.unwrap_or_default(),
+            Self::Values { .. } => &[],
             Self::CommonTable { name, alias, .. } => alias.unwrap_or(name),
             Self::WorkingTable { name, alias, .. } => alias.unwrap_or(name),
         }

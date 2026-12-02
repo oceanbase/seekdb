@@ -1173,6 +1173,8 @@ int binding::bind(const peg::Node &syntax, const ObResolverParams &params,
       case_mode == OB_ORIGIN_AND_SENSITIVE, case_mode == OB_LOWERCASE_AND_INSENSITIVE, safe_updates,
       !params.is_prepare_stage_ && !params.is_dynamic_sql_ && params.secondary_namespace_ == nullptr
           && !params.is_from_create_table_ && !params.is_from_create_view_,
+      binding_root(params) != nullptr && binding_root(params)->kind() != peg::NodeKind::Insert
+          ? static_cast<size_t>(common::OB_USER_ROW_MAX_COLUMNS_COUNT) : 0,
       binding_root(params) == &syntax, allow_found_rows,
       static_cast<uint16_t>(collation), ObCharset::charset_type_by_coll(collation) == CHARSET_UTF8MB4,
       !params.is_prepare_protocol_ ? OrderParameterMode::Unsupported
@@ -1680,6 +1682,10 @@ int BoundExpressions::lower(const binding::ExpressionBinding &value, ObRawExpr *
       CK(OB_NOT_NULL(table));
       if (OB_SUCC(ret) && (table->is_generated_table() || table->is_temp_table())) {
         OZ(resolver.lower_derived_column(*table, value.integer, expr));
+      } else if (OB_SUCC(ret) && table->is_values_table()) {
+        const auto *column = stmt.get_column_item_by_id(table->table_id_, OB_APP_MIN_COLUMN_ID + value.integer);
+        CK(OB_NOT_NULL(column), OB_NOT_NULL(column->expr_));
+        OX(expr = column->expr_);
       } else if (OB_SUCC(ret) && table->is_fake_cte_table()) {
         const ObTableSchema *schema = ctes == nullptr ? nullptr : ctes->working_schema();
         CK(OB_NOT_NULL(schema));
@@ -3138,6 +3144,47 @@ int ObSelectResolver::lower_bound_set(const binding::StatementBinding &bound,
   return ret;
 }
 
+int ObDMLResolver::lower_bound_values_table(const binding::ValuesTableBinding &source,
+                                           binding::BoundExpressions &expressions,
+                                           uint64_t table_id, TableItem *&item)
+{
+  int ret = OB_SUCCESS;
+  auto &stmt = expressions.stmt;
+  ObValuesTableDef *table = nullptr;
+  CK(source.width > 0, source.cells.size() >= source.width);
+  OX(item = stmt.create_table_item(*allocator_));
+  CK(OB_NOT_NULL(item));
+  OZ(stmt.generate_values_table_name(*allocator_, item->table_name_));
+  if (OB_SUCC(ret)) {
+    void *buffer = allocator_->alloc(sizeof(ObValuesTableDef));
+    if (OB_ISNULL(buffer)) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+    } else {
+      table = new (buffer) ObValuesTableDef();
+      table->column_cnt_ = source.width;
+      item->table_id_ = table_id;
+      item->alias_name_ = item->table_name_;
+      item->type_ = TableItem::VALUES_TABLE;
+      item->values_table_def_ = table;
+    }
+  }
+  for (size_t i = 0; OB_SUCC(ret) && i < source.cells.size(); ++i) {
+    ObRawExpr *cell = nullptr;
+    OZ(expressions.lower(source.cells[i], cell));
+    OZ(cell->formalize(session_info_));
+    OZ(table->access_exprs_.push_back(cell));
+    if (i < source.width) {
+      OZ(table->column_types_.push_back(cell->get_result_type()));
+    }
+  }
+  OZ(try_add_cast_to_values(table->column_types_, table->access_exprs_));
+  OZ(compute_values_table_row_count(*table));
+  OZ(estimate_values_table_stats(*table));
+  OZ(stmt.add_table_item(session_info_, item));
+  OZ(gen_values_table_column_items(table->column_cnt_, table->column_types_, *item));
+  return ret;
+}
+
 int ObDMLResolver::lower_bound_sources(binding::BoundExpressions &expressions, bool register_namespace)
 {
   int ret = OB_SUCCESS;
@@ -3160,7 +3207,10 @@ int ObDMLResolver::lower_bound_sources(binding::BoundExpressions &expressions, b
       if (OB_SUCC(ret)) {
         const auto &relation = result.relations[source.table];
         const uint64_t table_id = occurrence_ids.at(source.id);
-        if (relation.view) {
+        if (relation.values_table_index != 0) {
+          CK(relation.values_table_index <= result.value_tables.size());
+          OZ(lower_bound_values_table(result.value_tables[relation.values_table_index - 1], expressions, table_id, item));
+        } else if (relation.view) {
           CK(relation.derived_index > 0, relation.derived_index <= result.derived.size());
           OZ(lower_bound_view_relation(relation, result.derived[relation.derived_index - 1].query,
                                       catalog, table_id, item));

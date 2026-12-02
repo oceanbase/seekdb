@@ -37,6 +37,7 @@ namespace binding {
 class CatalogReader;
 struct StatementBinding;
 struct TableBinding;
+struct ValuesTableBinding;
 struct BoundExpressions;
 struct DerivedBinding;
 struct OuterScope;
@@ -343,6 +344,8 @@ public:
   int lower_bound_common_tables(const binding::StatementBinding &result, const binding::CatalogReader &catalog,
                                 const binding::OuterScope *outer, const binding::CteScope &local_ctes,
                                 ObDMLStmt &stmt);
+  int lower_bound_values_table(const binding::ValuesTableBinding &source, binding::BoundExpressions &expressions,
+                               uint64_t table_id, TableItem *&item);
   int lower_bound_sources(binding::BoundExpressions &expressions, bool register_namespace);
   int lower_write_sources(const binding::StatementBinding &bound, const binding::CatalogReader &catalog,
                           ObIArray<ObRawExpr *> &coalesced);

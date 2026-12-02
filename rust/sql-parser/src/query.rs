@@ -241,6 +241,11 @@ impl Node {
         })
     }
 
+    pub fn as_values_rows(&self) -> Option<&[Node]> {
+        let [source] = self.children.as_slice() else { return None };
+        (self.kind == Kind::Table && source.kind == Kind::Values).then(|| values_rows(source))
+    }
+
     pub fn as_derived_table(&self) -> Option<DerivedTable<'_>> {
         if self.kind != Kind::Table {
             return None;

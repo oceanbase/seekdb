@@ -56,6 +56,45 @@ pub(crate) fn bind_rows(
     RowLayout { width, valid_rows, error: None }
 }
 
+pub(crate) fn bind_integer_table<'sql, C: crate::BindingCatalog>(
+    rows: &'sql [sql_parser::Node],
+    context: crate::QueryContext<'_>,
+    catalog: &C,
+) -> Result<Option<(crate::BoundRelation<'sql>, Vec<crate::Column>)>, BindError<C::Error>> {
+    use crate::{Column, ColumnScope, ColumnVisibility, Expression, Namespace, OperandInput};
+    use sql_parser::query::row_elements;
+
+    let layout = bind_rows(rows.iter().map(|row| row_elements(row).len()), RowTarget::Query,
+                           context.values_source_max_columns);
+    if rows.is_empty() || layout.error.is_some() {
+        return Ok(None);
+    }
+    let scope = Namespace::from_tables(&[]);
+    let mut columns: Vec<Column> = Vec::with_capacity(layout.width);
+    let mut cells = Vec::new();
+    for (row, syntax) in rows.iter().enumerate() {
+        for (index, cell) in row_elements(syntax).iter().enumerate() {
+            let Some(input @ (OperandInput::Constant(Expression::SignedInteger { .. }) | OperandInput::Parameter(_)))
+                = OperandInput::read(cell, context) else { return Ok(None) };
+            let Some(value) = input.bind(&scope, context, ColumnScope::From, catalog)? else { return Ok(None) };
+            let Some(ty) = value.scalar_type() else { return Ok(None) };
+            if !matches!(ty.scalar, crate::types::ScalarType::Integer(sql_types::IntegerType::Signed(_))) {
+                return Ok(None);
+            }
+            if row == 0 {
+                columns.push(Column {
+                    id: index as u64, name: format!("column_{index}").into_bytes(),
+                    visibility: ColumnVisibility::Visible, not_null_for_read: !ty.nullable, generated: false, ty,
+                });
+            } else if columns[index].ty != ty {
+                return Ok(None);
+            }
+            cells.push(value);
+        }
+    }
+    Ok(Some((crate::BoundRelation::Values { width: layout.width, cells }, columns)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
