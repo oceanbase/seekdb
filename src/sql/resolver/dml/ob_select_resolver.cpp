@@ -1444,6 +1444,7 @@ struct BoundExpressions {
   int lower_window(const binding::WindowBinding &window, ObRawExpr *&expr);
   int share(ObRawExpr *&expr);
   int lower_operation(const binding::OperationBinding &operation, ObRawExpr *&expr);
+  int lower_case(const binding::OperationBinding &operation, ObItemType type, ObRawExpr *&expr);
   int lower_aggregate(const binding::OperationBinding &operation, ObItemType type, ObRawExpr *&expr);
   int create_aggregate(ObItemType type, size_t first, size_t count,
                        bool distinct, ObAggFunRawExpr *&aggregate);
@@ -1831,6 +1832,8 @@ ObItemType bound_operation_type(binding::OperationKind kind)
     case Kind::Avg: return T_FUN_AVG;
     case Kind::Min: return T_FUN_MIN;
     case Kind::Max: return T_FUN_MAX;
+    case Kind::Case: return T_OP_CASE;
+    case Kind::ArgumentCase: return T_OP_ARG_CASE;
     default: return T_INVALID;
   }
 }
@@ -1858,7 +1861,9 @@ int BoundExpressions::lower_operation(const binding::OperationBinding &operation
   ObOpRawExpr *node = nullptr;
   const Kind kind = operation.kind;
   const ObItemType type = bound_operation_type(kind);
-  if (IS_AGGR_FUN(type)) {
+  if (kind == Kind::Case || kind == Kind::ArgumentCase) {
+    OZ(lower_case(operation, type, expr));
+  } else if (IS_AGGR_FUN(type)) {
     OZ(lower_aggregate(operation, type, expr));
   } else if (kind == Kind::And || kind == Kind::Or || kind == Kind::Xor || kind == Kind::Row) {
     OZ(params.expr_factory_->create_raw_expr(type, node));
@@ -1905,6 +1910,37 @@ int BoundExpressions::lower_operation(const binding::OperationBinding &operation
       OZ(ObRawExprUtils::build_common_binary_op_expr(*params.expr_factory_, type, left, right, expr));
     }
   }
+  return ret;
+}
+
+int BoundExpressions::lower_case(const binding::OperationBinding &operation,
+                                 ObItemType type, ObRawExpr *&expr)
+{
+  int ret = OB_SUCCESS;
+  const size_t first = operation.first_operand;
+  const size_t count = operation.operand_count;
+  CK(first <= bound.operands.size(), count <= bound.operands.size() - first,
+     count >= 2 && count % 2 == 0);
+  ObCaseOpRawExpr *result = nullptr;
+  OZ(params.expr_factory_->create_raw_expr(type, result));
+  if (OB_SUCC(ret) && type == T_OP_ARG_CASE) {
+    ObRawExpr *operand = nullptr;
+    OZ(lower(operation.left, operand));
+    OX(result->set_arg_param_expr(operand));
+  }
+  for (size_t i = 0; OB_SUCC(ret) && i < count; i += 2) {
+    ObRawExpr *condition = nullptr;
+    ObRawExpr *value = nullptr;
+    OZ(lower(bound.operands[first + i], condition));
+    OZ(lower(bound.operands[first + i + 1], value));
+    OZ(result->add_when_param_expr(condition));
+    OZ(result->add_then_param_expr(value));
+  }
+  ObRawExpr *otherwise = nullptr;
+  OZ(lower(operation.right, otherwise));
+  OX(result->set_default_param_expr(otherwise));
+  OZ(ObRawExprUtils::try_add_bool_expr(result, *params.expr_factory_));
+  OX(expr = result);
   return ret;
 }
 

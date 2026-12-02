@@ -173,6 +173,8 @@ mod ffi {
         Avg,
         Min,
         Max,
+        Case,
+        ArgumentCase,
     }
 
     enum CatalogScalar {
@@ -1872,6 +1874,20 @@ impl EncodedExpressions {
                     ArithmeticOperator::Modulo => ffi::OperationKind::Modulo,
                 };
                 let binding = self.operation(kind, operation.left, operation.right, Vec::new());
+                return self.push_operation(binding);
+            }
+            Expression::Case(case) => {
+                let kind = if case.operand.is_some() {
+                    ffi::OperationKind::ArgumentCase
+                } else {
+                    ffi::OperationKind::Case
+                };
+                let binding = self.operation(
+                    kind,
+                    case.operand.unwrap_or(Expression::Null),
+                    case.otherwise,
+                    case.arms.into_iter().flatten().collect(),
+                );
                 return self.push_operation(binding);
             }
             Expression::Aggregate(aggregate) => {

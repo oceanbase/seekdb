@@ -394,13 +394,7 @@ fn offset_value_type(arguments: &[Expression]) -> Option<Option<ColumnType>> {
     let Some(mut ty) = result else {
         return Some(None);
     };
-    ty.scalar = match ty.scalar {
-        ScalarType::Signed8 | ScalarType::Signed16 | ScalarType::Signed24 => ScalarType::Signed32,
-        ScalarType::Unsigned8 | ScalarType::Unsigned16 | ScalarType::Unsigned24 => {
-            ScalarType::Unsigned32
-        }
-        scalar => scalar,
-    };
+    ty.scalar = ty.scalar.promote_small_integer();
     // A compact decimal window result can exceed the set merge precision cap.
     if ty.scalar == ScalarType::CompactDecimal && ty.precision >= 65 && left != right {
         return None;
@@ -635,6 +629,11 @@ pub(crate) fn named_window_columns(windows: &[NamedWindow<'_>]) -> Vec<ValueRef>
             Expression::Arithmetic(arithmetic) => {
                 collect(&arithmetic.left, columns);
                 collect(&arithmetic.right, columns);
+            }
+            Expression::Case(case) => {
+                for value in case.expressions() {
+                    collect(value, columns);
+                }
             }
             Expression::Predicate(predicate) => {
                 predicate.any_operand(|operand| {

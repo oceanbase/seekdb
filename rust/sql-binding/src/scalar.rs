@@ -15,6 +15,7 @@
 use sql_parser::{LiteralKind, Node, ParameterLoweringKind};
 
 use crate::aggregate::AggregateInput;
+use crate::case::CaseInput;
 use crate::grouping::bind_column_reference;
 use crate::namespace::{bind_column, bind_outer_column, bind_subquery, Namespace};
 use crate::predicate::PredicateInput;
@@ -36,6 +37,7 @@ pub(crate) enum OperandInput<'sql> {
     Constant(Expression),
     Parameter(usize),
     Arithmetic(ArithmeticOperator, Box<[Self; 2]>),
+    Case(Box<CaseInput<'sql>>),
     Aggregate(AggregateInput<'sql>),
     Window(WindowInput<'sql>),
     Predicate(Box<PredicateInput<'sql>>),
@@ -131,6 +133,9 @@ impl<'sql> OperandInput<'sql> {
         if depth == MAX_EXPRESSION_DEPTH {
             return None;
         }
+        if let Some(case) = CaseInput::read(node, context, depth) {
+            return Some(Self::Case(Box::new(case)));
+        }
         if let Some(aggregate) = AggregateInput::read(node, context, depth) {
             return Some(Self::Aggregate(aggregate));
         }
@@ -164,6 +169,7 @@ impl<'sql> OperandInput<'sql> {
         match self {
             Self::Column(_) | Self::InsertedColumn(_) => true,
             Self::Arithmetic(_, operands) => operands.iter().any(Self::references_column),
+            Self::Case(case) => case.references_column(),
             Self::Aggregate(aggregate) => aggregate.references_column(),
             Self::Window(window) => window.references_column(),
             Self::Predicate(predicate) => predicate.references_column(),
@@ -245,6 +251,7 @@ impl<'sql> OperandInput<'sql> {
             }
             Self::Aggregate(aggregate) => return aggregate.bind(scope, context, location, parameters),
             Self::Window(window) => return window.bind(scope, context, location, parameters),
+            Self::Case(case) => return case.bind(scope, context, location, parameters),
             Self::Subquery(query) => {
                 return bind_subquery(query, scope, context, location, parameters, crate::QueryUse::Scalar, Some(1));
             }
@@ -299,6 +306,7 @@ impl Expression {
             Self::Arithmetic(expression) => {
                 expression.left.uses_parameter() || expression.right.uses_parameter()
             }
+            Self::Case(case) => case.expressions().any(Self::uses_parameter),
             Self::Aggregate(aggregate) => aggregate.arguments.iter().any(Expression::uses_parameter),
             Self::Window(window) => window.expressions().any(Expression::uses_parameter),
             Self::Predicate(predicate) => predicate.uses_parameter(),
@@ -312,6 +320,7 @@ impl Expression {
             Self::OuterColumn { .. } | Self::OuterOutput { .. } |
             Self::Subquery { .. } | Self::Quantified { .. } => true,
             Self::Arithmetic(operation) => operation.left.uses_query_scope(scope) || operation.right.uses_query_scope(scope),
+            Self::Case(case) => case.expressions().any(|value| value.uses_query_scope(scope)),
             Self::Window(window) => window.expressions().any(|value| value.uses_query_scope(scope)),
             Self::Predicate(test) => test.any_operand(|expr| expr.uses_query_scope(scope)),
             Self::Row(items) => items.iter().any(|expr| expr.uses_query_scope(scope)),
@@ -326,6 +335,7 @@ impl Expression {
             Self::Arithmetic(expression) => {
                 expression.left.has_aggregate(scope) || expression.right.has_aggregate(scope)
             }
+            Self::Case(case) => case.expressions().any(|value| value.has_aggregate(scope)),
             Self::Predicate(predicate) => predicate.any_operand(|value| value.has_aggregate(scope)),
             Self::Row(items) => items.iter().any(|value| value.has_aggregate(scope)),
             _ => false,
@@ -336,6 +346,7 @@ impl Expression {
         match scope.target(self) {
             Self::Window(_) => true,
             Self::Arithmetic(value) => value.left.has_window(scope) || value.right.has_window(scope),
+            Self::Case(case) => case.expressions().any(|value| value.has_window(scope)),
             Self::Predicate(predicate) => predicate.any_operand(|value| value.has_window(scope)),
             Self::Row(items) => items.iter().any(|value| value.has_window(scope)),
             _ => false,
@@ -361,6 +372,7 @@ impl Expression {
                 length, precision, ..
             } => (ScalarType::Unsigned64, *length, *precision),
             Self::Arithmetic(expression) => return Some(expression.ty),
+            Self::Case(case) => return case.ty,
             Self::Literal(literal) => return Some(literal.ty),
             Self::Aggregate(aggregate) => return aggregate.ty,
             Self::Window(window) => return window.ty(),

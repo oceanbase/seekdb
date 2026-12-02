@@ -208,7 +208,7 @@ impl<'sql> PredicateInput<'sql> {
         }
     }
 
-    fn any_operand(&self, test: impl Fn(&OperandInput<'sql>) -> bool) -> bool {
+    pub(crate) fn any_operand(&self, test: impl Fn(&OperandInput<'sql>) -> bool) -> bool {
         match self {
             Self::NullTest(operand, _) | Self::Not(operand) | Self::Truth(operand) => test(operand),
             Self::Compare(_, operands) => operands.iter().any(test),

@@ -382,6 +382,32 @@ pub(crate) fn aggregate_has_separator(aggregate: &Node) -> bool {
 pub(crate) fn aggregate_separator(aggregate: &Node) -> &Node {
     &child(aggregate, Kind::Separator).unwrap().children[0]
 }
+
+pub struct CaseExpression<'a>(&'a Node);
+
+impl Node {
+    pub fn case_expression(&self) -> Option<CaseExpression<'_>> {
+        let node = self.unparenthesized();
+        (node.kind == Kind::Case).then_some(CaseExpression(node))
+    }
+}
+
+impl<'a> CaseExpression<'a> {
+    pub fn operand(&self) -> Option<&'a Node> {
+        case_has_operand(self.0).then(|| case_operand(self.0))
+    }
+
+    pub fn arms(&self) -> impl ExactSizeIterator<Item = (&'a Node, &'a Node)> {
+        case_arms(self.0)
+            .iter()
+            .map(|arm| (case_condition(arm), case_result(arm)))
+    }
+
+    pub fn otherwise(&self) -> Option<&'a Node> {
+        case_has_else(self.0).then(|| case_else(self.0))
+    }
+}
+
 pub(crate) fn case_has_operand(expression: &Node) -> bool {
     expression.children[0].kind != Kind::Missing
 }

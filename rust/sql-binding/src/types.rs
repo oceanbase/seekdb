@@ -61,6 +61,14 @@ pub enum ScalarType {
 }
 
 impl ScalarType {
+    pub(crate) fn promote_small_integer(self) -> Self {
+        match self {
+            Self::Signed8 | Self::Signed16 | Self::Signed24 => Self::Signed32,
+            Self::Unsigned8 | Self::Unsigned16 | Self::Unsigned24 => Self::Unsigned32,
+            scalar => scalar,
+        }
+    }
+
     pub(crate) fn is_numeric(self) -> bool {
         self.integer_signedness().is_some()
             || matches!(

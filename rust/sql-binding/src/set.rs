@@ -266,15 +266,7 @@ pub(crate) fn merge_types(
     let (mut left, right) = match (left, right) {
         (Some(left), Some(right)) => (left, right),
         (Some(mut ty), None) | (None, Some(mut ty)) => {
-            ty.scalar = match ty.scalar {
-                ScalarType::Signed8 | ScalarType::Signed16 | ScalarType::Signed24 => {
-                    ScalarType::Signed32
-                }
-                ScalarType::Unsigned8 | ScalarType::Unsigned16 | ScalarType::Unsigned24 => {
-                    ScalarType::Unsigned32
-                }
-                scalar => scalar,
-            };
+            ty.scalar = ty.scalar.promote_small_integer();
             ty.nullable = true;
             return Some(Some(ty));
         }
@@ -315,7 +307,7 @@ pub(crate) fn merge_types(
     Some(Some(left))
 }
 
-fn numeric_accuracy(ty: ColumnType) -> (i16, i16) {
+pub(crate) fn numeric_accuracy(ty: ColumnType) -> (i16, i16) {
     use ScalarType::*;
     let precision = match ty.scalar {
         Signed8 => 4,
