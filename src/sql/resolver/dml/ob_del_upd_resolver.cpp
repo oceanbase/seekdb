@@ -1646,7 +1646,8 @@ int ObDelUpdResolver::view_pullup_column_ref_exprs_recursively(ObRawExpr *&expr,
 }
 
 int ObDelUpdResolver::generate_column_conv_function(
-    ObInsertTableInfo &table_info, rust::Slice<const binding::DecimalTarget> decimal_targets)
+    ObInsertTableInfo &table_info, rust::Slice<const binding::DecimalTarget> decimal_targets,
+    uint64_t target_column_id_base)
 {
   int ret = OB_SUCCESS;
   ObDelUpdStmt* del_upd_stmt = get_del_upd_stmt();
@@ -1672,7 +1673,7 @@ int ObDelUpdResolver::generate_column_conv_function(
       } else {
         const binding::DecimalTarget *decimal_target = nullptr;
         for (const auto &target : decimal_targets) {
-          if (target.id == column_id) {
+          if (target_column_id_base + target.id == column_id) {
             decimal_target = &target;
             break;
           }
@@ -2058,26 +2059,30 @@ int ObDelUpdResolver::resolve_insert_columns(rust::Slice<const peg::Node> column
   }
 
   if (OB_SUCC(ret) && (table_item->is_generated_table() || table_item->is_temp_table())) {
-    FOREACH_CNT_X(desc, table_info.values_desc_, OB_SUCC(ret)) {
-      const ColumnItem *column_item = del_upd_stmt->get_column_item_by_id(
-          table_item->table_id_, (*desc)->get_column_id());
-      if (OB_ISNULL(column_item)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        if (NULL == table_item->view_base_item_) {
-          if (OB_FAIL(set_base_table_for_updatable_view(*table_item, *column_item->expr_))) {
-          } else if (OB_ISNULL(table_item->view_base_item_)) {
-            ret = OB_ERR_UNEXPECTED;
-          }
-        } else {
-          if (OB_FAIL(check_same_base_table(*table_item, *column_item->expr_))) {
-          }
-        }
-      }
+    OZ(set_insert_view_base(*table_item, table_info));
+  }
+  return ret;
+}
+
+int ObDelUpdResolver::set_insert_view_base(TableItem &view, const ObInsertTableInfo &table_info)
+{
+  int ret = OB_SUCCESS;
+  ObDelUpdStmt *stmt = get_del_upd_stmt();
+  CK(OB_NOT_NULL(stmt));
+  for (const auto *desc : table_info.values_desc_) {
+    if (OB_FAIL(ret)) { break; }
+    const ColumnItem *column = stmt->get_column_item_by_id(view.table_id_, desc->get_column_id());
+    CK(OB_NOT_NULL(column), OB_NOT_NULL(column->expr_));
+    if (OB_SUCC(ret) && view.view_base_item_ == nullptr) {
+      OZ(set_base_table_for_updatable_view(view, *column->expr_));
+      CK(OB_NOT_NULL(view.view_base_item_));
+    } else {
+      OZ(check_same_base_table(view, *column->expr_));
     }
   }
   return ret;
 }
+
 int ObDelUpdResolver::check_vec_hnsw_index_vid_opt(const ObTableAssignment &ta,
   const ObTableSchema *table_schema,
   bool &is_vec_hnsw_index_vid_opt)

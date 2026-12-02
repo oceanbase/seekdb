@@ -104,7 +104,8 @@ int ObInsertResolver::resolve_insert_clause(const peg::Node &query)
   TableItem* table_item = NULL;
   ObInsertStmt *insert_stmt = get_insert_stmt();
   ObSEArray<const ObTableSchema *, 1> schemas;
-  binding::CatalogReader catalog(params_, schemas, true);
+  const bool allow_views = session_info_ != nullptr && !session_info_->is_table_name_hidden();
+  binding::CatalogReader catalog(params_, schemas, true, allow_views);
   binding::StatementBinding bound;
   binding::InsertSelectUpdate source_update{catalog, nullptr, {}, {}};
   if (OB_ISNULL(session_info_) || OB_ISNULL(insert_stmt)) {
@@ -134,7 +135,8 @@ int ObInsertResolver::resolve_insert_clause(const peg::Node &query)
   }
   if (OB_FAIL(ret)) {
   } else if (OB_FAIL(generate_autoinc_params(insert_stmt->get_insert_table_info()))) {
-  } else if (OB_FAIL(generate_column_conv_function(insert_stmt->get_insert_table_info(), decimal_targets))) {
+  } else if (OB_FAIL(generate_column_conv_function(insert_stmt->get_insert_table_info(), decimal_targets,
+                                  table_item->is_view_table_ ? OB_APP_MIN_COLUMN_ID : 0))) {
   } else if (OB_FAIL(replace_gen_col_dependent_col(insert_stmt->get_insert_table_info()))) {
   }
 
@@ -361,19 +363,18 @@ int ObInsertResolver::resolve_insert_field(const peg::Node &query, binding::Cata
   ObInsertStmt *insert_stmt = get_insert_stmt();
   table_item = NULL;
   CK(OB_NOT_NULL(insert_stmt));
-  const ObTableSchema *bound_schema = nullptr;
+  bool bound_in_rust = false;
   if (OB_SUCC(ret) && binding::is_candidate(query, params_)) {
     OZ(binding::bind(query, params_, false, catalog, bound));
     if (OB_SUCC(ret) && bound.diagnostic.status == binding::BindStatus::Bound) {
-      bound_schema = catalog.table(0);
-      CK(OB_NOT_NULL(bound_schema), bound.relations.size() == 1);
-      OZ(binding::lower_table(bound.relations[0], *bound_schema, generate_table_id(),
-                              *insert_stmt, params_, *this, table_item));
+      bound_in_rust = true;
+      OZ(binding::lower_write_relation(bound, catalog, generate_table_id(),
+                                      *insert_stmt, params_, *this, table_item));
     } else if (OB_SUCC(ret) && bound.diagnostic.status != binding::BindStatus::Unsupported) {
       ret = binding::report_error(bound.diagnostic);
     }
   }
-  if (OB_SUCC(ret) && bound_schema == nullptr) {
+  if (OB_SUCC(ret) && !bound_in_rust) {
     const bool old_flag = session_info_->is_table_name_hidden();
     session_info_->set_table_name_hidden(session_info_->get_ddl_info().is_ddl()
                                         && session_info_->get_ddl_info().is_dest_table_hidden());
@@ -393,12 +394,22 @@ int ObInsertResolver::resolve_insert_field(const peg::Node &query, binding::Cata
     } else { /*do nothing*/ }
   }
 
-  if (OB_SUCC(ret) && bound_schema != nullptr) {
+  if (OB_SUCC(ret) && bound_in_rust) {
+    const bool view = table_item->is_view_table_;
+    const ObTableSchema *schema = catalog.table(0);
+    CK(view || OB_NOT_NULL(schema));
     for (uint64_t id : bound.write_columns) {
-      ObRawExpr *expr = nullptr;
-      OZ(binding::lower_column(id, *bound_schema, *table_item, *insert_stmt, params_, expr, this));
-      OZ(mock_values_column_ref(static_cast<ObColumnRefRawExpr *>(expr)));
       if (OB_FAIL(ret)) { break; }
+      ObRawExpr *expr = nullptr;
+      if (view) {
+        OZ(lower_derived_column(*table_item, id, expr));
+      } else {
+        OZ(binding::lower_column(id, *schema, *table_item, *insert_stmt, params_, expr, this));
+      }
+      OZ(mock_values_column_ref(static_cast<ObColumnRefRawExpr *>(expr)));
+    }
+    if (view && peg::insert_source(query) != peg::InsertSource::Assignments) {
+      OZ(set_insert_view_base(*table_item, insert_stmt->get_insert_table_info()));
     }
   } else if (OB_SUCC(ret) && peg::insert_source(query) != peg::InsertSource::Assignments) {
     OZ(resolve_insert_columns(peg::insert_columns(query), insert_stmt->get_insert_table_info()));

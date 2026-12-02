@@ -1,0 +1,26 @@
+SET @saved_sql_mode = @@sql_mode;
+SET sql_mode = 'STRICT_TRANS_TABLES';
+CREATE TABLE binding_view_base (id INT PRIMARY KEY, price DECIMAL(5,2), note INT DEFAULT 9);
+CREATE VIEW binding_view_inner AS
+  SELECT price AS amount,id AS keycol FROM binding_view_base WHERE id>0 WITH CASCADED CHECK OPTION;
+CREATE VIEW binding_view_target AS
+  SELECT keycol,amount FROM binding_view_inner WHERE keycol<90 WITH CASCADED CHECK OPTION;
+INSERT INTO binding_view_target(amount,keycol) VALUES(2.345,1),(NULL,2);
+SHOW WARNINGS;
+--error 1264
+INSERT INTO binding_view_target(amount,keycol) VALUES(999.995,3);
+SHOW WARNINGS;
+--error 1369
+INSERT INTO binding_view_target(amount,keycol) VALUES(5.25,91);
+CREATE TABLE binding_view_input (id INT PRIMARY KEY, n INT);
+INSERT INTO binding_view_input VALUES (1,10),(3,20);
+INSERT INTO binding_view_target(keycol,amount)
+  SELECT source.id,source.n FROM binding_view_input source
+  ON DUPLICATE KEY UPDATE amount=source.n+1;
+REPLACE INTO binding_view_target SET keycol=3,amount=21;
+SELECT id,price,note FROM binding_view_base ORDER BY id;
+DROP VIEW binding_view_target;
+DROP VIEW binding_view_inner;
+DROP TABLE binding_view_input;
+DROP TABLE binding_view_base;
+SET sql_mode = @saved_sql_mode;

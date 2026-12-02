@@ -908,6 +908,24 @@ rust::Vec<binding::TableFacts> binding::CatalogReader::read_tables(
   return result;
 }
 
+static binding::TableFacts read_view_facts(const ObTableSchema &schema, const ObResolverParams &params)
+{
+  binding::TableFacts facts{};
+  ObString definition;
+  const int ret = ObSQLUtils::generate_view_definition_for_resolve(*params.allocator_,
+      params.session_info_->get_local_collation_connection(), schema.get_view_schema(), definition);
+  if (ret == OB_SUCCESS) {
+    facts.status = binding::LookupStatus::View;
+    facts.id = schema.get_table_id();
+    facts.version = schema.get_schema_version();
+    facts.view_sql = copy_name(definition);
+  } else {
+    facts.status = binding::LookupStatus::Error;
+    facts.error = ret;
+  }
+  return facts;
+}
+
 binding::TableFacts binding::CatalogReader::read_table(const TableRequest &request)
 {
   TableFacts facts{};
@@ -940,16 +958,8 @@ binding::TableFacts binding::CatalogReader::read_table(const TableRequest &reque
     facts.error = ret;
   } else if (allow_views_ && schema != nullptr && schema->is_view_table()
       && !is_sys_view(schema->get_table_id()) && !schema->is_in_recyclebin()) {
-    ObString definition;
-    OZ(ObSQLUtils::generate_view_definition_for_resolve(*params_.allocator_,
-        params_.session_info_->get_local_collation_connection(), schema->get_view_schema(), definition));
-    OZ(tables_.push_back(schema));
-    if (OB_SUCC(ret)) {
-      facts.status = LookupStatus::View;
-      facts.id = schema->get_table_id();
-      facts.version = schema->get_schema_version();
-      facts.view_sql = copy_name(definition);
-    } else {
+    facts = read_view_facts(*schema, params_);
+    if (facts.status == LookupStatus::View && OB_FAIL(tables_.push_back(schema))) {
       facts.status = LookupStatus::Error;
       facts.error = ret;
     }
@@ -970,7 +980,10 @@ binding::TableFacts binding::CatalogReader::read_table(const TableRequest &reque
 binding::TableFacts binding::CatalogReader::write_target_facts() const
 {
   const auto *schema = table(0);
-  return schema == nullptr ? TableFacts{} : read_table_facts(*schema);
+  if (schema == nullptr) {
+    return TableFacts{};
+  }
+  return schema->is_view_table() ? read_view_facts(*schema, params_) : read_table_facts(*schema);
 }
 
 binding::TableFacts binding::CatalogReader::read_table_facts(const ObTableSchema &schema) const

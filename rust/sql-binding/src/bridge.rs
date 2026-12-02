@@ -1721,7 +1721,7 @@ fn encode_with_insert_update(
             if source.kind != ffi::InsertSourceKind::Unbound || !source.duplicate_update.is_empty() {
                 result.insert_source.push(source);
             }
-            (vec![BoundRelation::Table(insert.relation)], Vec::new(), Vec::new())
+            (vec![insert.relation], Vec::new(), Vec::new())
         }
     };
     result.filter = filter

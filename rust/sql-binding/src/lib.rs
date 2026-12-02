@@ -396,7 +396,7 @@ pub fn bind_statement<'sql, C: CatalogSnapshot + ParameterFacts>(
         NodeKind::Delete => {
             bind_delete(syntax, original_sql, context, catalog).map(|delete| delete.map(BoundStatement::Delete))
         }
-        NodeKind::Insert => insert::bind_insert(syntax, context.query, catalog)
+        NodeKind::Insert => insert::bind_insert(syntax, original_sql, context.query, catalog)
             .map(|insert| insert.map(BoundStatement::Insert)),
         NodeKind::Update => update::bind_update(syntax, original_sql, context.query, catalog)
             .map(|update| update.map(BoundStatement::Update)),
@@ -805,7 +805,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
         return Ok(None);
     };
     if let Some(insert) = insert {
-        insert.bind(&namespace, context, catalog);
+        insert.bind(&namespace, query_scope, context, catalog);
     }
     Ok(Some(BoundQuery {
         options,
@@ -861,15 +861,6 @@ impl ScopedTable<'_> {
     }
 }
 
-impl<'sql> ScopedTable<'sql> {
-    fn into_write_target(self) -> BoundTable<'sql> {
-        let BoundRelation::Table(table) = self.relation else {
-            unreachable!("a named write target resolves to a catalog table");
-        };
-        table
-    }
-}
-
 struct SourceName<'sql> {
     database: Vec<u8>,
     name: Vec<u8>,
@@ -887,6 +878,19 @@ fn bind_write_target<'sql, C: BindingCatalog>(
         return Ok(None);
     };
     let lookup = read_catalog_tables([&source], catalog, false).pop().expect("one write target");
+    bind_catalog_write_target(
+        source, lookup, original_sql, ViewScope::root(context.view_definitions), context, catalog,
+    )
+}
+
+fn bind_catalog_write_target<'sql, C: BindingCatalog>(
+    source: SourceName<'sql>,
+    lookup: Result<RelationLookup, C::Error>,
+    original_sql: &'sql [u8],
+    view_scope: ViewScope<'_, 'sql>,
+    context: QueryContext<'_>,
+    catalog: &C,
+) -> Result<Option<ScopedTable<'sql>>, BindError<C::Error>> {
     let mut tables = Vec::with_capacity(1);
     match lookup {
         Ok(RelationLookup::View(view)) => {
@@ -899,7 +903,7 @@ fn bind_write_target<'sql, C: BindingCatalog>(
                 parent: None,
                 ctes: None,
                 subqueries: &subqueries,
-                view: ViewScope::root(context.view_definitions),
+                view: view_scope,
             };
             view::bind_view(source, view, &mut tables, frame, context, catalog)?;
             if deferred_child_checks.get() {
@@ -914,41 +918,6 @@ fn bind_write_target<'sql, C: BindingCatalog>(
             Ok(tables.pop())
         }
     }
-}
-
-fn bind_relations<'sql, C: CatalogSnapshot>(
-    sources: impl IntoIterator<Item = NamedTable<'sql>>,
-    context: QueryContext<'_>,
-    catalog: &C,
-) -> Result<Option<Vec<ScopedTable<'sql>>>, BindError<C::Error>> {
-    let Some(lookups) = read_relations(sources, context, catalog) else {
-        return Ok(None);
-    };
-    let mut scope = Vec::with_capacity(lookups.len());
-    for (source, lookup) in lookups {
-        if append_relation(&mut scope, source, lookup, context)?.is_none() {
-            return Ok(None);
-        }
-    }
-    Ok(Some(scope))
-}
-
-type RelationLookups<'sql, E> = std::iter::Zip<
-    std::vec::IntoIter<SourceName<'sql>>,
-    std::vec::IntoIter<Result<RelationLookup, E>>,
->;
-
-fn read_relations<'sql, C: CatalogSnapshot>(
-    sources: impl IntoIterator<Item = NamedTable<'sql>>,
-    context: QueryContext<'_>,
-    catalog: &C,
-) -> Option<RelationLookups<'sql, C::Error>> {
-    let sources = sources
-        .into_iter()
-        .map(|source| source_names(source, context))
-        .collect::<Option<Vec<_>>>()?;
-    let lookups = read_catalog_tables(&sources, catalog, false);
-    Some(sources.into_iter().zip(lookups))
 }
 
 fn read_catalog_tables<'a, 'sql: 'a, C: CatalogSnapshot>(

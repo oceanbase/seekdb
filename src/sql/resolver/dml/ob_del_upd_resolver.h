@@ -165,7 +165,8 @@ protected:
                                                const ObDMLStmt *stmt);
 
   int generate_column_conv_function(ObInsertTableInfo &table_info,
-                                    rust::Slice<const binding::DecimalTarget> decimal_targets);
+                                    rust::Slice<const binding::DecimalTarget> decimal_targets,
+                                    uint64_t target_column_id_base);
 
   virtual int find_value_desc(ObInsertTableInfo &table_info, uint64_t column_id, ObRawExpr *&column_ref);
 
@@ -181,6 +182,7 @@ protected:
 
   int resolve_insert_columns(rust::Slice<const peg::Node> columns,
                              ObInsertTableInfo& table_info);
+  int set_insert_view_base(TableItem &view, const ObInsertTableInfo &table_info);
   
   int check_vec_hnsw_index_vid_opt(const ObTableAssignment &ta,
                                    const ObTableSchema *table_schema,

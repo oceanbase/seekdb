@@ -697,7 +697,7 @@ fn insert_target_keeps_explicit_order_and_skips_invisible_columns_by_default() {
         ) else {
             panic!("expected an insert target")
         };
-        assert_eq!(bound.relation.id, 910);
+        assert!(matches!(bound.relation, BoundRelation::Table(table) if table.id == 910));
         assert_eq!(
             bound
                 .columns
