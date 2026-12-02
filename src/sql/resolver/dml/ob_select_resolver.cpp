@@ -2648,14 +2648,14 @@ int ObSelectResolver::lower_bound_query_relation(const binding::DerivedBinding &
   return ret;
 }
 
-int ObSelectResolver::lower_bound_view_relation(const binding::TableBinding &relation,
-                                                const binding::StatementBinding &bound,
-                                                const binding::CatalogReader &catalog,
-                                                uint64_t occurrence_id, TableItem *&item)
+int ObDMLResolver::lower_bound_view_relation(const binding::TableBinding &relation,
+                                             const binding::StatementBinding &bound,
+                                             const binding::CatalogReader &catalog,
+                                             uint64_t occurrence_id, TableItem *&item)
 {
   int ret = OB_SUCCESS;
   const ObTableSchema *schema = catalog.table_by_id(relation.id, 0);
-  ObSelectStmt *stmt = get_select_stmt();
+  ObDMLStmt *stmt = get_stmt();
   CK(OB_NOT_NULL(schema), OB_NOT_NULL(stmt), schema->is_view_table(),
      schema->get_schema_version() == relation.version);
   OX(item = stmt->create_table_item(*allocator_));
@@ -2693,6 +2693,27 @@ int ObSelectResolver::lower_bound_view_relation(const binding::TableBinding &rel
     OZ(child.resolve_outline_data_hints());
     OZ(SMART_CALL(child.lower_bound_query(bound, catalog, false)));
     OZ(binding::finish_expanded_view(*item, *query, *schema, params_));
+  }
+  return ret;
+}
+
+int binding::lower_write_relation(const StatementBinding &bound, const CatalogReader &catalog,
+                                  uint64_t occurrence_id, ObDMLStmt &stmt, ObResolverParams &params,
+                                  ObDMLResolver &resolver, TableItem *&item)
+{
+  int ret = OB_SUCCESS;
+  CK(bound.relations.size() == 1);
+  if (OB_SUCC(ret)) {
+    const auto &relation = bound.relations[0];
+    if (relation.view) {
+      CK(relation.derived_index > 0, relation.derived_index <= bound.derived.size());
+      OZ(resolver.lower_bound_view_relation(relation, bound.derived[relation.derived_index - 1].query,
+                                           catalog, occurrence_id, item));
+    } else {
+      const auto *schema = catalog.table(0);
+      CK(OB_NOT_NULL(schema));
+      OZ(lower_table(relation, *schema, occurrence_id, stmt, params, resolver, item));
+    }
   }
   return ret;
 }

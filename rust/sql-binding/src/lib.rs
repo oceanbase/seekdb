@@ -155,7 +155,7 @@ pub enum BoundStatement<'sql, E> {
 }
 
 pub struct BoundDelete<'sql> {
-    pub relation: BoundTable<'sql>,
+    pub relation: BoundRelation<'sql>,
     pub filter: Vec<Predicate>,
     pub tail: BoundTail,
 }
@@ -394,11 +394,11 @@ pub fn bind_statement<'sql, C: CatalogSnapshot + ParameterFacts>(
         NodeKind::Select => bind_query(syntax, original_sql, context.query, catalog)
             .map(|query| query.map(BoundStatement::Query)),
         NodeKind::Delete => {
-            bind_delete(syntax, context, catalog).map(|delete| delete.map(BoundStatement::Delete))
+            bind_delete(syntax, original_sql, context, catalog).map(|delete| delete.map(BoundStatement::Delete))
         }
         NodeKind::Insert => insert::bind_insert(syntax, context.query, catalog)
             .map(|insert| insert.map(BoundStatement::Insert)),
-        NodeKind::Update => update::bind_update(syntax, context.query, catalog)
+        NodeKind::Update => update::bind_update(syntax, original_sql, context.query, catalog)
             .map(|update| update.map(BoundStatement::Update)),
         _ => Ok(None),
     }
@@ -406,7 +406,8 @@ pub fn bind_statement<'sql, C: CatalogSnapshot + ParameterFacts>(
 
 fn bind_delete<'sql, C: CatalogSnapshot + ParameterFacts>(
     syntax: &'sql Node,
-    context: StatementContext<'_>,
+    original_sql: &'sql [u8],
+    context: StatementContext<'sql>,
     catalog: &C,
 ) -> Result<Option<BoundDelete<'sql>>, BindError<C::Error>> {
     let Some(delete) = syntax.simple_delete() else {
@@ -423,26 +424,37 @@ fn bind_delete<'sql, C: CatalogSnapshot + ParameterFacts>(
     ) else {
         return Ok(None);
     };
-    let Some(mut scope) = bind_relations([delete.target], context.query, catalog)? else {
+    let Some(target) = bind_write_target(delete.target, original_sql, context.query, catalog)? else {
         return Ok(None);
     };
-    if scope[0].has_triggers {
+    if target.has_triggers {
         return Ok(None);
     }
-    let namespace = Namespace::from_tables(&scope);
+    let is_view = matches!(target.relation, BoundRelation::View { .. });
+    let namespace = Namespace::from_tables(std::slice::from_ref(&target));
     let has_column_filter = filter.references_column();
-    let Some(filter) = filter.bind(&namespace, context.query, ColumnScope::Where, catalog)? else {
+    let filter = filter.bind(&namespace, context.query, ColumnScope::Where, catalog);
+    // The host checks view deletability before reporting errors in WHERE and ORDER BY.
+    if is_view && matches!(filter, Err(BindError::UnknownColumn(..) | BindError::AmbiguousColumn(..))) {
+        return Ok(None);
+    }
+    let Some(filter) = filter? else {
         return Ok(None);
     };
-    let Some(tail) = tail.bind(&namespace, context.query, catalog)? else {
+    let tail = tail.bind(&namespace, context.query, catalog);
+    if is_view && matches!(tail, Err(BindError::UnknownColumn(..) | BindError::AmbiguousColumn(..))) {
+        return Ok(None);
+    }
+    let Some(tail) = tail? else {
         return Ok(None);
     };
-    if context.safe_updates && (filter.is_empty() || (tail.limit.is_some() && !has_column_filter)) {
+    if !is_view && context.safe_updates
+        && (filter.is_empty() || (tail.limit.is_some() && !has_column_filter))
+    {
         return Err(BindError::SafeUpdatesRequiresFilter);
     }
-    let relation = scope.pop().expect("one delete target").into_write_target();
     Ok(Some(BoundDelete {
-        relation,
+        relation: target.relation,
         filter,
         tail,
     }))
@@ -863,6 +875,45 @@ struct SourceName<'sql> {
     name: Vec<u8>,
     alias: Option<&'sql [u8]>,
     database_explicit: bool,
+}
+
+fn bind_write_target<'sql, C: BindingCatalog>(
+    target: NamedTable<'sql>,
+    original_sql: &'sql [u8],
+    context: QueryContext<'sql>,
+    catalog: &C,
+) -> Result<Option<ScopedTable<'sql>>, BindError<C::Error>> {
+    let Some(source) = source_names(target, context) else {
+        return Ok(None);
+    };
+    let lookup = read_catalog_tables([&source], catalog, false).pop().expect("one write target");
+    let mut tables = Vec::with_capacity(1);
+    match lookup {
+        Ok(RelationLookup::View(view)) => {
+            let deferred_child_checks = Cell::new(false);
+            let subqueries = RefCell::new(Vec::new());
+            let frame = namespace::QueryScope {
+                original_sql,
+                depth: 0,
+                deferred_child_checks: &deferred_child_checks,
+                parent: None,
+                ctes: None,
+                subqueries: &subqueries,
+                view: ViewScope::root(context.view_definitions),
+            };
+            view::bind_view(source, view, &mut tables, frame, context, catalog)?;
+            if deferred_child_checks.get() {
+                return Ok(None);
+            }
+            Ok(tables.pop().filter(|table| {
+                matches!(&table.relation, BoundRelation::View { query, .. } if view::has_single_write_source(query))
+            }))
+        }
+        lookup => {
+            append_relation(&mut tables, source, lookup, context)?;
+            Ok(tables.pop())
+        }
+    }
 }
 
 fn bind_relations<'sql, C: CatalogSnapshot>(

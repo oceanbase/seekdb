@@ -17,13 +17,13 @@ use sql_parser::{Node, NodeKind};
 use crate::namespace::bind_column;
 use crate::tail::{BoundTail, TailInput, TailScope};
 use crate::{
-    BindError, BoundTable, CatalogSnapshot, ColumnRef, ColumnScope, Conditions, Expression,
-    Namespace, OperandInput, ParameterFacts, Predicate, QueryContext, ValueRef, bind_relations,
+    BindError, BoundRelation, CatalogSnapshot, ColumnRef, ColumnScope, Conditions, Expression,
+    Namespace, OperandInput, ParameterFacts, Predicate, QueryContext, ValueRef, bind_write_target,
     ordinary_column_path,
 };
 
 pub struct BoundUpdate<'sql, E> {
-    pub relation: BoundTable<'sql>,
+    pub relation: BoundRelation<'sql>,
     pub assignments: Vec<BoundAssignment>,
     /// Conditions are consumed after checking assignments and write constraints.
     pub filter: Result<Option<Vec<Predicate>>, BindError<E>>,
@@ -94,7 +94,8 @@ impl<'sql> AssignmentInput<'sql> {
 
 pub(crate) fn bind_update<'sql, C: CatalogSnapshot + ParameterFacts>(
     syntax: &'sql Node,
-    context: QueryContext<'_>,
+    original_sql: &'sql [u8],
+    context: QueryContext<'sql>,
     catalog: &C,
 ) -> Result<Option<BoundUpdate<'sql, C::Error>>, BindError<C::Error>> {
     let Some(update) = syntax.simple_update() else {
@@ -107,13 +108,13 @@ pub(crate) fn bind_update<'sql, C: CatalogSnapshot + ParameterFacts>(
     else {
         return Ok(None);
     };
-    let Some(mut tables) = bind_relations([update.target], context, catalog)? else {
+    let Some(target) = bind_write_target(update.target, original_sql, context, catalog)? else {
         return Ok(None);
     };
-    if tables[0].has_triggers {
+    if target.has_triggers {
         return Ok(None);
     }
-    let scope = Namespace::from_tables(&tables);
+    let scope = Namespace::from_tables(std::slice::from_ref(&target));
     let mut assignments = Vec::with_capacity(inputs.len());
     for input in inputs {
         let Some(assignment) = input.bind(&scope, context, catalog)? else {
@@ -129,9 +130,8 @@ pub(crate) fn bind_update<'sql, C: CatalogSnapshot + ParameterFacts>(
         Some(tail) => tail.bind(&scope, context, catalog),
         None => Ok(None),
     };
-    let relation = tables.pop().expect("one update table").into_write_target();
     Ok(Some(BoundUpdate {
-        relation,
+        relation: target.relation,
         assignments,
         filter,
         tail,

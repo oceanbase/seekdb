@@ -19,12 +19,35 @@ use sql_parser::{ParseMode, Parsed, SqlMode, StackBounds};
 use crate::{
     bind_query_block, catalog::View, namespace::{defer_host_group_checks, QueryScope},
     sources::{check_table_alias, query_output_column}, BindError, BindingCatalog, BoundRelation,
-    BoundTable, OrderParameter, QueryContext, QueryUse, RelationId, ScopedTable, SourceName,
+    BoundQuery, BoundTable, Expression, OrderParameter, QueryContext, QueryUse, RelationId,
+    ScopedTable, SourceName, ValueRef,
 };
 
 struct StoredDefinition {
     sql: Vec<u8>,
     parsed: Parsed,
+}
+
+pub(crate) fn has_single_write_source(query: &BoundQuery<'_>) -> bool {
+    !query.options.distinct
+        && query.grouping.is_none()
+        && query.having.is_empty()
+        && query.order.is_empty()
+        && query.limit.is_none()
+        && query.lock.is_none()
+        && query.set.is_none()
+        && query.subqueries.is_empty()
+        && query.common_tables.is_empty()
+        && query.named_window_columns.is_empty()
+        && query.projection.iter().all(|column| {
+            matches!(&column.expression, Expression::Column(ValueRef::Column(ref_column))
+                if !ref_column.generated)
+        })
+        && match query.relations.as_slice() {
+            [BoundRelation::Table(_)] => true,
+            [BoundRelation::View { query, .. }] => has_single_write_source(query),
+            _ => false,
+        }
 }
 
 /// Keeps parsed definitions from one catalog snapshot alive for a binding request.

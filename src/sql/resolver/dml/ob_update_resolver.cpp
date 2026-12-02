@@ -41,7 +41,8 @@ int ObUpdateResolver::resolve(const peg::Node &query)
   ObUpdateStmt *update_stmt = NULL;
   ObSEArray<ObTableAssignment, 2> tables_assign;
   ObSEArray<const ObTableSchema *, 1> schemas;
-  binding::CatalogReader catalog(params_, schemas, true);
+  const bool allow_views = session_info_ != nullptr && !session_info_->is_table_name_hidden();
+  binding::CatalogReader catalog(params_, schemas, true, allow_views);
   binding::StatementBinding bound;
   bool bound_in_rust = false;
   if (query.kind() != peg::NodeKind::Update || OB_ISNULL(session_info_)) {
@@ -68,14 +69,14 @@ int ObUpdateResolver::resolve(const peg::Node &query)
     OZ(binding::bind(query, params_, false, catalog, bound));
     if (OB_SUCC(ret) && bound.diagnostic.status == binding::BindStatus::Bound) {
       bound_in_rust = true;
-      const auto *schema = catalog.table(0);
-      CK(OB_NOT_NULL(schema), bound.relations.size() == 1);
       TableItem *target = nullptr;
       const uint64_t occurrence_id = generate_table_id();
-      OZ(binding::lower_table(bound.relations[0], *schema, occurrence_id,
-                              *update_stmt, params_, *this, target));
+      OZ(binding::lower_write_relation(bound, catalog, occurrence_id, *update_stmt, params_, *this, target));
       OZ(column_namespace_checker_.add_reference_table(target));
       OZ(update_stmt->add_from_item(occurrence_id, false));
+      if (OB_SUCC(ret) && target->is_view_table_) {
+        OZ(check_need_fired_trigger(target));
+      }
     } else if (OB_SUCC(ret) && bound.diagnostic.status != binding::BindStatus::Unsupported) {
       ret = binding::report_error(bound.diagnostic);
     }
