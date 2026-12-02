@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use sql_types::{IntegerType::{Signed, Unsigned}, IntegerWidth::{Bits8, Bits64}, SqlType};
+use sql_parser::expression::{CastTarget, TemporalCastKind};
 use sql_parser::{LiteralKind, Node, ParameterLoweringKind};
 
 use crate::aggregate::AggregateInput;
@@ -38,7 +39,7 @@ pub(crate) enum OperandInput<'sql> {
     Constant(Expression),
     Parameter(usize),
     Arithmetic(ArithmeticOperator, Box<[Self; 2]>),
-    Cast { value: Box<Self>, target: SqlType, zero_decimal_precision: bool },
+    Cast { value: Box<Self>, target: CastTarget },
     Case(Box<CaseInput<'sql>>),
     Aggregate(AggregateInput<'sql>),
     Window(WindowInput<'sql>),
@@ -135,12 +136,11 @@ impl<'sql> OperandInput<'sql> {
         if depth == MAX_EXPRESSION_DEPTH {
             return None;
         }
-        if let Some(cast) = node.numeric_cast() {
+        if let Some(cast) = node.scalar_cast() {
             let value = Self::read_nested(cast.value, context, false, depth + 1)?;
             return Some(Self::Cast {
                 value: Box::new(value),
                 target: cast.target,
-                zero_decimal_precision: cast.zero_decimal_precision,
             });
         }
         if let Some(case) = CaseInput::read(node, context, depth) {
@@ -263,37 +263,49 @@ impl<'sql> OperandInput<'sql> {
             Self::Aggregate(aggregate) => return aggregate.bind(scope, context, location, parameters),
             Self::Window(window) => return window.bind(scope, context, location, parameters),
             Self::Case(case) => return case.bind(scope, context, location, parameters),
-            Self::Cast { value, target, zero_decimal_precision } => {
+            Self::Cast { value, target } => {
                 let Some(value) = value.bind(scope, context, location, parameters)? else {
                     return Ok(None);
                 };
                 if value.value_width() != 1 {
                     return Ok(None);
                 }
-                let (scalar, precision, scale, nullable) = match *target {
-                    SqlType::Integer(integer) => {
+                let nullable = || value.scalar_type().is_none_or(|ty| ty.nullable);
+                let (scalar, precision, scale, length, nullable) = match *target {
+                    CastTarget::Numeric { ty: SqlType::Integer(integer), .. } => {
                         let Some((precision, nullable)) = integer_cast_metadata(&value) else {
                             return Ok(None);
                         };
-                        (ScalarType::Integer(integer), precision, 0, nullable)
+                        (ScalarType::Integer(integer), precision, 0, i32::from(precision), nullable)
                     }
-                    SqlType::Decimal(decimal) => (
+                    CastTarget::Numeric { ty: SqlType::Decimal(decimal), .. } => (
                         if context.decimal_literals { ScalarType::CompactDecimal } else { ScalarType::Decimal },
                         i16::from(decimal.precision()),
                         i16::from(decimal.scale()),
-                        value.scalar_type().is_none_or(|ty| ty.nullable),
+                        i32::from(decimal.precision()),
+                        nullable(),
                     ),
+                    CastTarget::Temporal { kind, scale } => {
+                        let (scalar, precision) = match kind {
+                            TemporalCastKind::Date if context.mysql_dates => (ScalarType::MysqlDate, 0),
+                            TemporalCastKind::Date => (ScalarType::Date, 0),
+                            TemporalCastKind::DateTime if context.mysql_dates => (ScalarType::MysqlDateTime, 0),
+                            TemporalCastKind::DateTime => (ScalarType::DateTime, 0),
+                            TemporalCastKind::Time => (ScalarType::Time, 0),
+                            TemporalCastKind::Year => (ScalarType::Year, 4),
+                        };
+                        (scalar, precision, scale, 0, nullable())
+                    }
                 };
                 Expression::Cast {
                     value: Box::new(value),
                     target: *target,
-                    zero_decimal_precision: *zero_decimal_precision,
                     ty: ColumnType {
                         scalar,
                         nullable,
                         precision,
                         scale,
-                        length: i32::from(precision),
+                        length,
                         length_in_characters: false,
                         collation: BINARY_COLLATION,
                     },

@@ -442,14 +442,27 @@ pub(crate) fn cast_array(cast: &Node) -> bool {
     cast.value & 2 != 0
 }
 
-pub struct NumericCastSyntax<'a> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CastTarget {
+    Numeric { ty: sql_types::SqlType, zero_decimal_precision: bool },
+    Temporal { kind: TemporalCastKind, scale: i16 },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum TemporalCastKind {
+    Date,
+    DateTime,
+    Time,
+    Year,
+}
+
+pub struct CastSyntax<'a> {
     pub value: &'a Node,
-    pub target: sql_types::SqlType,
-    pub zero_decimal_precision: bool,
+    pub target: CastTarget,
 }
 
 impl Node {
-    pub fn numeric_cast(&self) -> Option<NumericCastSyntax<'_>> {
+    pub fn scalar_cast(&self) -> Option<CastSyntax<'_>> {
         use sql_types::{DecimalType, IntegerType, IntegerWidth::Bits64, SqlType};
 
         let node = self.unparenthesized();
@@ -461,26 +474,32 @@ impl Node {
             return None;
         }
         let syntax = type_syntax(target);
-        let mut zero_decimal_precision = false;
+        if syntax.parameters.iter().any(|parameter| !matches!(parameter.kind, Kind::Int | Kind::Uint)) {
+            return None;
+        }
+        let numeric = |ty, zero_decimal_precision| CastTarget::Numeric { ty, zero_decimal_precision };
+        let temporal = |kind, scale: u64| CastTarget::Temporal { kind, scale: scale.min(i16::MAX as u64) as i16 };
         let target = match syntax.name {
-            TypeName::Signed => SqlType::Integer(IntegerType::Signed(Bits64)),
-            TypeName::Unsigned => SqlType::Integer(IntegerType::Unsigned(Bits64)),
+            TypeName::Signed => numeric(SqlType::Integer(IntegerType::Signed(Bits64)), false),
+            TypeName::Unsigned => numeric(SqlType::Integer(IntegerType::Unsigned(Bits64)), false),
             TypeName::Decimal => {
-                if syntax.parameters.iter().any(|parameter| !matches!(parameter.kind, Kind::Int | Kind::Uint)) {
-                    return None;
-                }
                 let precision = if syntax.has_precision { syntax.precision } else { 10 };
                 let scale = if syntax.has_scale { syntax.scale } else { 0 };
                 if precision == 0 && scale != 0 {
                     return None;
                 }
-                zero_decimal_precision = precision == 0;
+                let zero_decimal_precision = precision == 0;
                 let precision = if zero_decimal_precision { 10 } else { precision };
-                SqlType::Decimal(DecimalType::new(precision.try_into().ok()?, scale.try_into().ok()?).ok()?)
+                let ty = DecimalType::new(precision.try_into().ok()?, scale.try_into().ok()?).ok()?;
+                numeric(SqlType::Decimal(ty), zero_decimal_precision)
             }
+            TypeName::Date => temporal(TemporalCastKind::Date, syntax.length),
+            TypeName::DateTime if syntax.scale <= 6 => temporal(TemporalCastKind::DateTime, syntax.scale),
+            TypeName::Time if syntax.scale <= 6 => temporal(TemporalCastKind::Time, syntax.scale),
+            TypeName::Year => temporal(TemporalCastKind::Year, syntax.length),
             _ => return None,
         };
-        Some(NumericCastSyntax { value: cast_argument(node), target, zero_decimal_precision })
+        Some(CastSyntax { value: cast_argument(node), target })
     }
 }
 

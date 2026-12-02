@@ -12,7 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use sql_types::{IntegerType::{Signed, Unsigned}, IntegerWidth::{Bits8, Bits16, Bits24, Bits32, Bits64}};
+use sql_parser::expression::{CastTarget, TemporalCastKind};
+use sql_types::{IntegerType::{Signed, Unsigned}, IntegerWidth::{Bits8, Bits16, Bits24, Bits32, Bits64}, SqlType};
 use crate::types::ScalarType;
 use crate::{
     bind_statement as bind_native_statement,
@@ -179,6 +180,10 @@ mod ffi {
         CastSigned,
         CastUnsigned,
         CastDecimal,
+        CastDate,
+        CastDateTime,
+        CastTime,
+        CastYear,
     }
 
     enum CatalogScalar {
@@ -636,6 +641,7 @@ mod ffi {
 
     struct Context {
         decimal_literals: bool,
+        mysql_dates: bool,
         infer_decimal_integer: bool,
         min_integer_precision: i16,
         no_unsigned_subtraction: bool,
@@ -1107,6 +1113,7 @@ unsafe fn bind_statement(
     let context = StatementContext {
         query: QueryContext {
             decimal_literals: modes.decimal_literals,
+            mysql_dates: modes.mysql_dates,
             infer_decimal_integer: modes.infer_decimal_integer,
             min_integer_precision: modes.min_integer_precision,
             no_unsigned_subtraction: modes.no_unsigned_subtraction,
@@ -1896,15 +1903,25 @@ impl EncodedExpressions {
                 );
                 return self.push_operation(binding);
             }
-            Expression::Cast { value, target, zero_decimal_precision, .. } => {
+            Expression::Cast { value, target, .. } => {
+                use ffi::OperationKind as Kind;
                 let (kind, precision, scale) = match target {
-                    sql_types::SqlType::Integer(Signed(_)) => (ffi::OperationKind::CastSigned, 0, 0),
-                    sql_types::SqlType::Integer(Unsigned(_)) => (ffi::OperationKind::CastUnsigned, 0, 0),
-                    sql_types::SqlType::Decimal(decimal) => (
-                        ffi::OperationKind::CastDecimal,
+                    CastTarget::Numeric { ty: SqlType::Integer(Signed(_)), .. } => (Kind::CastSigned, 0, 0),
+                    CastTarget::Numeric { ty: SqlType::Integer(Unsigned(_)), .. } => (Kind::CastUnsigned, 0, 0),
+                    CastTarget::Numeric { ty: SqlType::Decimal(decimal), zero_decimal_precision } => (
+                        Kind::CastDecimal,
                         if zero_decimal_precision { 0 } else { i16::from(decimal.precision()) },
                         i16::from(decimal.scale()),
                     ),
+                    CastTarget::Temporal { kind, scale } => {
+                        let kind = match kind {
+                            TemporalCastKind::Date => Kind::CastDate,
+                            TemporalCastKind::DateTime => Kind::CastDateTime,
+                            TemporalCastKind::Time => Kind::CastTime,
+                            TemporalCastKind::Year => Kind::CastYear,
+                        };
+                        (kind, 0, scale)
+                    }
                 };
                 let mut binding = self.operation(kind, *value, Expression::Null, Vec::new());
                 binding.cast_precision = precision;

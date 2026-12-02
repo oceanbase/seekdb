@@ -1064,10 +1064,12 @@ int binding::bind(const peg::Node &syntax, const ObResolverParams &params,
 {
   int ret = OB_SUCCESS;
   bool decimal_literals = false;
+  bool mysql_dates = false;
   int64_t div_precision_increment = 0;
   ObNameCaseMode case_mode = OB_NAME_CASE_INVALID;
   ObCollationType collation = CS_TYPE_INVALID;
   OZ(ObSQLUtils::check_enable_decimalint(params.session_info_, decimal_literals));
+  OZ(ObSQLUtils::check_enable_mysql_compatible_dates(params.session_info_, false, mysql_dates));
   OZ(params.session_info_->get_name_case_mode(case_mode));
   OZ(params.session_info_->get_collation_connection(collation));
   OZ(params.session_info_->get_div_precision_increment(div_precision_increment));
@@ -1080,7 +1082,7 @@ int binding::bind(const peg::Node &syntax, const ObResolverParams &params,
   const stmt::StmtType statement_type = params.session_info_->get_stmt_type();
   const bool infer_decimal_integer = decimal_literals
       && !ObStmt::is_ddl_stmt(statement_type, true) && !ObStmt::is_show_stmt(statement_type);
-  const Context context{decimal_literals, infer_decimal_integer,
+  const Context context{decimal_literals, mysql_dates, infer_decimal_integer,
       params.session_info_->get_min_const_integer_precision(),
       is_no_unsigned_subtraction(params.session_info_->get_sql_mode()), static_cast<int16_t>(div_precision_increment),
       static_cast<size_t>(std::max<int64_t>(0, inlist_threshold)),
@@ -1819,6 +1821,13 @@ ObItemType bound_operation_type(binding::OperationKind kind)
     case Kind::Or: return T_OP_OR;
     case Kind::Xor: return T_OP_XOR;
     case Kind::Not: return T_OP_NOT;
+    case Kind::CastSigned:
+    case Kind::CastUnsigned:
+    case Kind::CastDecimal:
+    case Kind::CastDate:
+    case Kind::CastDateTime:
+    case Kind::CastTime:
+    case Kind::CastYear: return T_FUN_SYS_CAST;
     case Kind::Between: return T_OP_BTW;
     case Kind::NotBetween: return T_OP_NOT_BTW;
     case Kind::In: return T_OP_IN;
@@ -1862,7 +1871,7 @@ int BoundExpressions::lower_operation(const binding::OperationBinding &operation
   ObOpRawExpr *node = nullptr;
   const Kind kind = operation.kind;
   const ObItemType type = bound_operation_type(kind);
-  if (kind == Kind::CastSigned || kind == Kind::CastUnsigned || kind == Kind::CastDecimal) {
+  if (type == T_FUN_SYS_CAST) {
     OZ(lower_cast(operation, expr));
   } else if (kind == Kind::Case || kind == Kind::ArgumentCase) {
     OZ(lower_case(operation, type, expr));
@@ -1925,6 +1934,10 @@ int BoundExpressions::lower_cast(const binding::OperationBinding &operation, ObR
     case Kind::CastSigned: type = ObIntType; break;
     case Kind::CastUnsigned: type = ObUInt64Type; break;
     case Kind::CastDecimal: type = ObNumberType; break;
+    case Kind::CastDate: type = ObDateType; break;
+    case Kind::CastDateTime: type = ObDateTimeType; break;
+    case Kind::CastTime: type = ObTimeType; break;
+    case Kind::CastYear: type = ObYearType; break;
     default: ret = OB_ERR_UNEXPECTED; break;
   }
   ObRawExpr *value = nullptr;
