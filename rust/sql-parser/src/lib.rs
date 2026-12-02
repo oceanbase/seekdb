@@ -98,3 +98,6 @@ pub use integer_declaration::{
     bind_bit_declaration, bind_integer_declaration, declared_integer_type, type_parameter_integer_part,
     IntegerDeclaration, IntegerDeclarationError, INTEGER_DISPLAY_WIDTH_LIMIT,
 };
+
+mod temporal_declaration;
+pub use temporal_declaration::{bind_temporal_declaration, TemporalDeclarationError};
