@@ -18,7 +18,6 @@
 #define OCEANBASE_STORAGE_OB_TABLET_POINTER
 
 #include <memory>
-#include "lib/lock/ob_mutex.h"
 #include "storage/meta_mem/ob_meta_obj_struct.h"
 #include "storage/multi_data_source/runtime_utility/mds_lock.h"
 #include "storage/tablet/ob_tablet_ddl_info.h"
