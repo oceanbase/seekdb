@@ -14,7 +14,7 @@
 
 use crate::{
     Address, CursorAction, Handler, Instruction, Matcher, Program, SignalOperands, SignalTarget,
-    Slot,
+    Slot, WarningScope,
 };
 use sql_decimal::{Decimal, DecimalArithmeticType, DecimalType, DeclarationError};
 use sql_parser::{
@@ -1185,6 +1185,7 @@ struct Binder<'a> {
     sql_commands: Vec<BoundSql>,
     handlers: Vec<BoundHandler>,
     active_handlers: Vec<usize>,
+    warning_scopes: Vec<WarningScope>,
     handler_depth: usize,
     labels: Vec<LabelScope<'a>>,
     visible_label_start: usize,
@@ -3193,6 +3194,13 @@ impl<'a> Binder<'a> {
                     self.instructions.push(Instruction::Return(Some(result)));
                 }
                 Statement::Set(assignments) => {
+                    if assignments.iter().any(|assignment| matches!(
+                        assignment, Assignment::Setting { scope: SettingScope::User, .. }
+                    )) {
+                        self.instructions.push(Instruction::ClearDiagnostics);
+                    }
+                    let first = self.instructions.len();
+                    let compound = assignments.len() > 1;
                     for assignment in assignments {
                         match assignment {
                             Assignment::Local { name, value } => {
@@ -3204,6 +3212,17 @@ impl<'a> Binder<'a> {
                             Assignment::Setting { name, scope, value } => {
                                 self.bind_setting(name, scope, value.as_ref())?;
                             }
+                        }
+                    }
+                    if compound {
+                        let end = self.instructions.len();
+                        let mut scopes = (first..end).filter_map(|request| {
+                            matches!(self.instructions[request], Instruction::Sql { .. })
+                                .then_some(WarningScope { request, start: first, end })
+                        }).peekable();
+                        if scopes.peek().is_some() {
+                            self.warning_scopes.extend(scopes);
+                            self.instructions.push(Instruction::ApplyDeferredWarnings);
                         }
                     }
                 }
@@ -3483,6 +3502,7 @@ pub fn compile_routine(
         sql_commands: Vec::new(),
         handlers: Vec::new(),
         active_handlers: Vec::new(),
+        warning_scopes: Vec::new(),
         handler_depth: 0,
         labels: Vec::new(),
         visible_label_start: 0,
@@ -3528,6 +3548,7 @@ pub fn compile_routine(
         binder.slots,
     )
     .and_then(|program| program.with_handlers(handlers))
+    .and_then(|program| program.with_warning_scopes(binder.warning_scopes))
     .map_err(|_| CompileError::InvalidProgram)?;
     let cursor_slots = program.cursor_slots;
     Ok(Some(CompiledBody {

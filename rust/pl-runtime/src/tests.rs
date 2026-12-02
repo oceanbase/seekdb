@@ -484,6 +484,7 @@ fn mixed_set_preserves_assignment_order_and_skips_the_rest_after_an_error() {
 
     let source = b"BEGIN
       DECLARE CONTINUE HANDLER FOR 1298 SET caught=1;
+      DECLARE CONTINUE HANDLER FOR SQLWARNING SET caught=observed;
       SET caught=0;
       SET observed=1, @@session.time_zone='+05:30', observed=2, @seen=observed;
       SET SESSION time_zone=DEFAULT;
@@ -508,17 +509,25 @@ fn mixed_set_preserves_assignment_order_and_skips_the_rest_after_an_error() {
     assert!(matches!(&default.kind, CommandKind::Setting { name, scope: SettingScope::Session, is_default: true }
         if name == b"time_zone"));
     let program = Arc::new(body.program);
-    for fail in [false, true] {
+    for (fail, warn) in [(false, false), (true, false), (false, true)] {
         let mut runtime = Runtime::default();
         let frame = runtime.enter(Arc::clone(&program), vec![]).unwrap();
         let mut commands = Vec::new();
+        let mut cleared = false;
         loop {
             match runtime.step(frame, 100).unwrap() {
                 Event::CheckStatus | Event::HandlerExited => {}
+                Event::ClearDiagnostics => {
+                    assert!(commands.is_empty() && !cleared);
+                    cleared = true;
+                }
                 Event::HandlerBoundary => {
-                    assert_eq!(runtime.capture_handler_warning_count(frame, 1).unwrap().condition.mysql_errno, 1298);
+                    assert!(warn);
+                    assert_eq!(commands, [0, 1]);
+                    assert_eq!(runtime.capture_handler_warning_count(frame, 1).unwrap().condition.mysql_errno, 1265);
                 }
                 Event::Sql(request) => {
+                    assert!(cleared);
                     commands.push(request.command);
                     let reply = match request.command {
                         0 => {
@@ -536,6 +545,19 @@ fn mixed_set_preserves_assignment_order_and_skips_the_rest_after_an_error() {
                                     },
                                     written: Vec::new(),
                                 }
+                            } else if warn {
+                                SqlReply::Warnings {
+                                    values: Vec::new(),
+                                    conditions: vec![Condition {
+                                        code: 0,
+                                        mysql_errno: 1265,
+                                        diagnostic_code: None,
+                                        sqlstate: *b"01000",
+                                        message: Box::from(&b"Data truncated"[..]),
+                                        severity: Severity::Warning,
+                                        internal: false,
+                                    }],
+                                }
                             } else {
                                 SqlReply::Values(vec![])
                             }
@@ -550,7 +572,7 @@ fn mixed_set_preserves_assignment_order_and_skips_the_rest_after_an_error() {
                         }
                         _ => panic!("unexpected SET command"),
                     };
-                    if let Some(event) = runtime.resume(request.id, reply, WarningWindow::default()).unwrap() {
+                    if let Some(event) = runtime.resume(request.id, reply, WarningWindow { first: 0, total: u32::from(warn), reset: false }).unwrap() {
                         assert!(fail && matches!(event, Event::HandlerBoundary));
                         assert_eq!(runtime.capture_handler_warning_count(frame, 1).unwrap().condition.mysql_errno, 1298);
                     }
@@ -560,7 +582,7 @@ fn mixed_set_preserves_assignment_order_and_skips_the_rest_after_an_error() {
                     assert_eq!(result.outputs, if fail {
                         [Value::Signed(1), Value::Signed(1)]
                     } else {
-                        [Value::Signed(2), Value::Signed(0)]
+                        [Value::Signed(2), Value::Signed(if warn { 2 } else { 0 })]
                     });
                     break;
                 }
