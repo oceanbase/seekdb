@@ -27,7 +27,7 @@ use crate::predicate::{comparable_columns, Comparison, Conditions, Predicate};
 use crate::types::ScalarType;
 use crate::{
     append_relation, bind_query_block, ordinary_identifier, read_catalog_tables, source_names,
-    table_name_matches, BindError, BoundRelation, CatalogSnapshot, Column, ColumnScope, ColumnType,
+    table_name_matches, BindError, BoundRelation, CatalogSnapshot, Column, ColumnScope, ColumnType, ColumnVisibility,
     Expression, OutputColumn, ParameterFacts, QueryContext, QueryUse, RelationId, Scope, ScopedTable,
     ValueRef,
 };
@@ -139,7 +139,7 @@ impl JoinRow {
                     name: column.name.clone(),
                     value: ValueRef::Column(table.column_ref(column)),
                     star_value: ValueRef::Column(table.column_ref(column)),
-                    visible: column.star_visible,
+                    visible: column.visibility == ColumnVisibility::Visible,
                 })
                 .collect(),
             ..Self::default()
@@ -480,7 +480,7 @@ pub(crate) fn query_output_column(
     Column {
         id: index as u64,
         name: name.to_vec(),
-        star_visible: true,
+        visibility: ColumnVisibility::Visible,
         not_null_for_read: !ty.nullable,
         generated: false,
         ty,
@@ -658,11 +658,13 @@ fn natural_names<'a>(
     let right: HashSet<_> = scope[right_start..tables.end]
         .iter()
         .flat_map(|table| &table.columns)
+        .filter(|column| column.visibility != ColumnVisibility::Hidden)
         .map(|column| column.name.to_ascii_lowercase())
         .collect();
     scope[tables.start..right_start]
         .iter()
         .flat_map(|table| &table.columns)
+        .filter(|column| column.visibility != ColumnVisibility::Hidden)
         .map(|column| column.name.as_slice())
         .filter(|name| right.contains(&name.to_ascii_lowercase()))
         .collect()

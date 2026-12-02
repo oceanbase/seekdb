@@ -59,11 +59,18 @@ pub struct View {
     pub definition: Vec<u8>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ColumnVisibility {
+    Visible,
+    Invisible,
+    Hidden,
+}
+
 #[derive(Clone)]
 pub struct Column {
     pub id: u64,
     pub name: Vec<u8>,
-    pub star_visible: bool,
+    pub visibility: ColumnVisibility,
     pub not_null_for_read: bool,
     pub generated: bool,
     pub ty: ColumnType,

@@ -73,7 +73,7 @@ int ObDeleteResolver::resolve(const peg::Node &query)
   } else {
     stmt_ = delete_stmt;
     ObSEArray<const ObTableSchema *, 1> schemas;
-    binding::CatalogReader catalog(params_, schemas, false, !session_info_->is_table_name_hidden());
+    binding::CatalogReader catalog(params_, schemas, binding::CatalogUse::Delete, !session_info_->is_table_name_hidden());
     binding::StatementBinding result;
     ObSEArray<ObRawExpr *, 4> coalesced;
     OZ(resolve_outline_data_hints());
