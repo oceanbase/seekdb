@@ -38,17 +38,22 @@ pub enum DeclarationError {
 pub enum AssignmentMode {
     Strict,
     Clamp,
-    ClampWithWarning,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AssignmentContext {
+    pub mode: AssignmentMode,
+    pub warn_on_truncation: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AssignmentWarning {
-    OutOfRange,
+    DataTruncated,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Assignment {
-    pub value: Option<Decimal>,
+    pub value: Result<Option<Decimal>, DecimalError>,
     pub warning: Option<AssignmentWarning>,
 }
 
@@ -85,10 +90,10 @@ impl DecimalType {
     }
 
     pub fn new(precision: u8, scale: u8) -> Result<Self, DecimalError> {
-        if precision == 0 || precision > MAX_PRECISION || scale > MAX_SCALE || scale > precision {
+        if precision == 0 {
             return Err(DecimalError::InvalidType);
         }
-        Ok(Self { precision, scale })
+        Self::declare(precision.into(), scale.into()).map_err(|_| DecimalError::InvalidType)
     }
 
     pub fn precision(self) -> u8 {
@@ -292,38 +297,38 @@ impl Decimal {
 }
 
 /// Assign an already resolved exact numeric source to a nullable DECIMAL.
-/// Check the range after rounding to the target scale.
+/// Check the range after rounding. A truncation warning can accompany an error.
 pub fn assign_decimal(
     input: Option<&Decimal>,
     target: DecimalType,
-    mode: AssignmentMode,
-) -> Result<Assignment, DecimalError> {
+    context: AssignmentContext,
+) -> Assignment {
     let Some(input) = input else {
-        return Ok(Assignment {
-            value: None,
+        return Assignment {
+            value: Ok(None),
             warning: None,
-        });
+        };
     };
-    let (value, warning) = match input.cast(target) {
-        Ok(value) => (value, None),
-        Err(DecimalError::OutOfRange) if mode != AssignmentMode::Strict => {
+    let warning = (context.warn_on_truncation
+        && input.scale > target.scale
+        && (&input.coefficient % power(input.scale - target.scale)).sign() != Sign::NoSign)
+        .then_some(AssignmentWarning::DataTruncated);
+    let value = match input.cast(target) {
+        Err(DecimalError::OutOfRange) if context.mode == AssignmentMode::Clamp => {
             let limit = power(target.precision) - 1u8;
             let coefficient = if input.coefficient.sign() == Sign::Minus {
                 -limit
             } else {
                 limit
             };
-            let value = Decimal::from_coefficient(coefficient, target)?;
-            let warning =
-                (mode == AssignmentMode::ClampWithWarning).then_some(AssignmentWarning::OutOfRange);
-            (value, warning)
+            Decimal::from_coefficient(coefficient, target)
         }
-        Err(error) => return Err(error),
+        result => result,
     };
-    Ok(Assignment {
-        value: Some(value),
+    Assignment {
+        value: value.map(Some),
         warning,
-    })
+    }
 }
 
 #[cfg(test)]

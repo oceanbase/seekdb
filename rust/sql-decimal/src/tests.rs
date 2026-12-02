@@ -10,6 +10,7 @@
 // distributed under the License is distributed on an "AS IS" BASIS,
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
+// limitations under the License.
 
 use super::*;
 
@@ -38,37 +39,77 @@ fn validates_declarations_in_sql_diagnostic_order() {
 }
 
 #[test]
-fn assigns_runtime_decimal_and_reports_only_the_requested_diagnostic() {
+fn converts_nullable_procedure_assignments() {
     let target = DecimalType::declare(5, 2).unwrap();
-    for mode in [
-        AssignmentMode::Strict,
-        AssignmentMode::Clamp,
-        AssignmentMode::ClampWithWarning,
-    ] {
-        let value = Decimal::from_sql_text(b"1.236").unwrap();
-        let result = assign_decimal(Some(&value), target, mode).unwrap();
-        assert_eq!(result.value.unwrap().to_sql_text(), "1.24");
-        assert_eq!(result.warning, None);
+    let strict = AssignmentContext {
+        mode: AssignmentMode::Strict,
+        warn_on_truncation: false,
+    };
+    let relaxed = AssignmentContext {
+        mode: AssignmentMode::Clamp,
+        ..strict
+    };
+    for context in [strict, relaxed] {
+        let rounded = Decimal::from_sql_text(b"1.236").unwrap();
+        let assignment = assign_decimal(Some(&rounded), target, context);
+        assert_eq!(assignment.value.unwrap().unwrap().to_sql_text(), "1.24");
+        assert_eq!(assignment.warning, None);
         assert_eq!(
-            assign_decimal(None, target, mode),
-            Ok(Assignment {
-                value: None,
+            assign_decimal(None, target, context),
+            Assignment {
+                value: Ok(None),
                 warning: None
-            })
+            }
         );
     }
-    for (source, expected) in [(b"999.995".as_slice(), "999.99"), (b"-999.995", "-999.99")] {
-        let value = Decimal::from_sql_text(source).unwrap();
-        assert_eq!(
-            assign_decimal(Some(&value), target, AssignmentMode::Strict),
-            Err(DecimalError::OutOfRange)
-        );
-        let silent = assign_decimal(Some(&value), target, AssignmentMode::Clamp).unwrap();
-        assert_eq!(silent.value.as_ref().unwrap().to_sql_text(), expected);
-        assert_eq!(silent.warning, None);
-        let warned =
-            assign_decimal(Some(&value), target, AssignmentMode::ClampWithWarning).unwrap();
-        assert_eq!(warned.value, silent.value);
-        assert_eq!(warned.warning, Some(AssignmentWarning::OutOfRange));
+    for (text, limit) in [(b"999.995".as_slice(), "999.99"), (b"-999.995", "-999.99")] {
+        let input = Decimal::from_sql_text(text).unwrap();
+        let failed = assign_decimal(Some(&input), target, strict);
+        assert_eq!(failed.value, Err(DecimalError::OutOfRange));
+        assert_eq!(failed.warning, None);
+        let clamped = assign_decimal(Some(&input), target, relaxed);
+        assert_eq!(clamped.value.unwrap().unwrap().to_sql_text(), limit);
+        assert_eq!(clamped.warning, None);
     }
+}
+
+#[test]
+fn column_truncation_is_reported_independently_of_range_failure() {
+    let target = DecimalType::declare(5, 2).unwrap();
+    let context = AssignmentContext {
+        mode: AssignmentMode::Strict,
+        warn_on_truncation: true,
+    };
+    let assign = |text| {
+        let input = Decimal::from_sql_text(text).unwrap();
+        assign_decimal(Some(&input), target, context)
+    };
+    let rounded = assign(b"1.236");
+    assert_eq!(rounded.value.unwrap().unwrap().to_sql_text(), "1.24");
+    assert_eq!(rounded.warning, Some(AssignmentWarning::DataTruncated));
+    let exact = assign(b"1.230");
+    assert_eq!(exact.value.unwrap().unwrap().to_sql_text(), "1.23");
+    assert_eq!(exact.warning, None);
+    assert_eq!(
+        assign(b"999.995"),
+        Assignment {
+            value: Err(DecimalError::OutOfRange),
+            warning: Some(AssignmentWarning::DataTruncated),
+        }
+    );
+    assert_eq!(
+        assign(b"1000"),
+        Assignment {
+            value: Err(DecimalError::OutOfRange),
+            warning: None
+        }
+    );
+    let relaxed = AssignmentContext {
+        mode: AssignmentMode::Clamp,
+        ..context
+    };
+    let carry = Decimal::from_sql_text(b"999.995").unwrap();
+    let clamped = assign_decimal(Some(&carry), target, relaxed);
+    assert_eq!(clamped.value.unwrap().unwrap().to_sql_text(), "999.99");
+    assert_eq!(clamped.warning, Some(AssignmentWarning::DataTruncated));
 }
