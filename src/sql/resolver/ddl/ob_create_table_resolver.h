@@ -91,8 +91,6 @@ private:
   int set_storing_column();
   int apply_index(const command::CreationIndex &index);
   int resolve_index_name(const common::ObString *name, const common::ObString &first_column_name);
-  int build_partition_key_info(share::schema::ObTableSchema &table_schema,
-                               const bool is_subpart);
   //resolve partition option only used in ObCreateTableResolver now.
   int resolve_partition_option(const command::BoundPartition &definition,
                                share::schema::ObTableSchema &table_schema);

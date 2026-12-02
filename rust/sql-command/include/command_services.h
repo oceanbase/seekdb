@@ -403,6 +403,9 @@ int32_t apply_projection_type(CreateTableProjectionWriter &writer, bool null_as_
 ProjectionTarget read_projection_target(CreateTableProjectionWriter &writer) noexcept;
 ProjectionNullability read_projection_nullability(const CreateTableProjectionWriter &writer, bool top_scope) noexcept;
 int32_t publish_projection(CreateTableProjectionWriter &writer, const ProjectionEdit &edit) noexcept;
+struct ImplicitPartitionKeyReader;
+struct ImplicitKeyColumnFact;
+ImplicitKeyColumnFact read_implicit_key_column(const ImplicitPartitionKeyReader &reader, size_t slot) noexcept;
 struct PartitionKeyCoverageReader;
 struct PartitionCoverageColumn;
 struct PrimaryKeyMember;

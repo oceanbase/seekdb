@@ -67,9 +67,70 @@ pub fn validate_primary_key_coverage<E, Dependencies: IntoIterator<Item = u64>>(
     Ok(())
 }
 
+pub struct ImplicitKeyColumn {
+    pub original_rowkey: bool,
+    pub hidden: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ImplicitKeyError {
+    MissingSchemaColumn,
+    NoPrimaryKey,
+}
+
+pub fn bind_implicit_key(
+    columns: impl IntoIterator<Item = Option<ImplicitKeyColumn>>,
+    require_primary_key: bool,
+) -> Result<Vec<usize>, ImplicitKeyError> {
+    let mut slots = Vec::new();
+    // KEY() follows schema column order, which can differ from the PRIMARY KEY clause.
+    for (slot, column) in columns.into_iter().enumerate() {
+        let column = column.ok_or(ImplicitKeyError::MissingSchemaColumn)?;
+        if column.original_rowkey && !column.hidden {
+            slots.push(slot);
+        }
+    }
+    if slots.is_empty() && require_primary_key {
+        Err(ImplicitKeyError::NoPrimaryKey)
+    } else {
+        Ok(slots)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn implicit_key_preserves_schema_order_and_excludes_hidden_columns() {
+        let column = |original_rowkey, hidden| {
+            Some(ImplicitKeyColumn {
+                original_rowkey,
+                hidden,
+            })
+        };
+        assert_eq!(
+            bind_implicit_key(
+                [
+                    column(true, true),
+                    column(true, false),
+                    column(false, false),
+                    column(true, false)
+                ],
+                true,
+            ),
+            Ok(vec![1, 3])
+        );
+        assert_eq!(
+            bind_implicit_key([column(true, true)], true),
+            Err(ImplicitKeyError::NoPrimaryKey)
+        );
+        assert_eq!(bind_implicit_key([column(true, true)], false), Ok(vec![]));
+        assert_eq!(
+            bind_implicit_key([None], true),
+            Err(ImplicitKeyError::MissingSchemaColumn)
+        );
+    }
 
     #[test]
     fn constant_generated_key_finishes_only_its_own_level() {

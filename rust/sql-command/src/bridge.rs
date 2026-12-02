@@ -1752,6 +1752,23 @@ mod ffi {
         Unexpected,
     }
 
+    struct ImplicitKeyColumnFact {
+        present: bool,
+        original_rowkey: bool,
+        hidden: bool,
+    }
+
+    enum ImplicitKeyStatus {
+        Bound,
+        MissingSchemaColumn,
+        NoPrimaryKey,
+    }
+
+    struct ImplicitKeyPlan {
+        status: ImplicitKeyStatus,
+        slots: Vec<usize>,
+    }
+
     enum ListBoundStatus {
         Valid,
         Unexpected,
@@ -3293,6 +3310,8 @@ mod ffi {
         fn read_projection_target(writer: Pin<&mut CreateTableProjectionWriter>) -> ProjectionTarget;
         fn read_projection_nullability(writer: &CreateTableProjectionWriter, top_scope: bool) -> ProjectionNullability;
         fn publish_projection(writer: Pin<&mut CreateTableProjectionWriter>, edit: &ProjectionEdit) -> i32;
+        type ImplicitPartitionKeyReader;
+        fn read_implicit_key_column(reader: &ImplicitPartitionKeyReader, slot: usize) -> ImplicitKeyColumnFact;
         type PartitionKeyCoverageReader;
         fn read_partition_coverage_column(
             reader: &PartitionKeyCoverageReader, subpartition: bool, slot: usize,
@@ -3881,6 +3900,9 @@ mod ffi {
             max_length: usize,
         ) -> CreationProjectionNameCheck;
         fn apply_creation_projections(writer: Pin<&mut CreateTableProjectionWriter>, count: usize) -> i32;
+        fn bind_implicit_partition_key(
+            reader: &ImplicitPartitionKeyReader, column_count: usize, require_primary_key: bool,
+        ) -> ImplicitKeyPlan;
         fn check_partition_key_coverage(
             reader: &PartitionKeyCoverageReader, partitioned: bool, has_primary_key: bool,
             partition_keys: usize, subpartition_keys: usize,
@@ -8507,6 +8529,29 @@ fn partition_column_type_allowed(
 fn partition_type_requires_range_columns(column: ffi::PartitionColumnType) -> bool {
     partition_column_type(column)
         .is_some_and(crate::partition_values::ColumnType::requires_range_columns)
+}
+
+fn bind_implicit_partition_key(
+    reader: &ffi::ImplicitPartitionKeyReader,
+    column_count: usize,
+    require_primary_key: bool,
+) -> ffi::ImplicitKeyPlan {
+    use crate::partition_keys::{bind_implicit_key, ImplicitKeyColumn, ImplicitKeyError};
+    use ffi::ImplicitKeyStatus as Status;
+
+    let columns = (0..column_count).map(|slot| {
+        let fact = ffi::read_implicit_key_column(reader, slot);
+        fact.present.then_some(ImplicitKeyColumn {
+            original_rowkey: fact.original_rowkey,
+            hidden: fact.hidden,
+        })
+    });
+    let (status, slots) = match bind_implicit_key(columns, require_primary_key) {
+        Ok(slots) => (Status::Bound, slots),
+        Err(ImplicitKeyError::MissingSchemaColumn) => (Status::MissingSchemaColumn, Vec::new()),
+        Err(ImplicitKeyError::NoPrimaryKey) => (Status::NoPrimaryKey, Vec::new()),
+    };
+    ffi::ImplicitKeyPlan { status, slots }
 }
 
 fn list_bound_result<E>(result: Result<(), crate::partition_list_membership::Error<E>>) -> ffi::ListBoundStatus {

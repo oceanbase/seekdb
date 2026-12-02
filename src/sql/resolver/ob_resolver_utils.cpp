@@ -3437,6 +3437,55 @@ int ObResolverUtils::create_not_null_expr_str(const ObString &column_name,
   return ret;
 }
 
+namespace command
+{
+struct ImplicitPartitionKeyReader
+{
+  const ObTableSchema &table;
+};
+
+ImplicitKeyColumnFact read_implicit_key_column(const ImplicitPartitionKeyReader &reader, size_t slot) noexcept
+{
+  const auto *column = slot < static_cast<size_t>(reader.table.get_column_count())
+      ? reader.table.get_column_schema_by_idx(slot) : nullptr;
+  return column == nullptr ? ImplicitKeyColumnFact{} : ImplicitKeyColumnFact{
+      true, column->is_original_rowkey_column(), column->is_hidden()};
+}
+} // namespace command
+
+int ObResolverUtils::bind_implicit_partition_key_columns(
+    const ObTableSchema &table_schema,
+    bool require_primary_key,
+    ObIArray<const ObColumnSchemaV2 *> &columns)
+{
+  const auto count = table_schema.get_column_count();
+  if (count < 0) {
+    return OB_ERR_UNEXPECTED;
+  }
+  const command::ImplicitPartitionKeyReader reader{table_schema};
+  const auto plan = command::bind_implicit_partition_key(reader, static_cast<size_t>(count), require_primary_key);
+  switch (plan.status) {
+    case command::ImplicitKeyStatus::NoPrimaryKey:
+      return OB_ERR_FIELD_NOT_FOUND_PART;
+    case command::ImplicitKeyStatus::Bound:
+      break;
+    default:
+      return OB_ERR_UNEXPECTED;
+  }
+
+  int ret = OB_SUCCESS;
+  for (const auto slot : plan.slots) {
+    const auto *column = table_schema.get_column_schema_by_idx(slot);
+    if (OB_ISNULL(column)) {
+      ret = OB_ERR_UNEXPECTED;
+      break;
+    } else if (OB_FAIL(columns.push_back(column))) {
+      break;
+    }
+  }
+  return ret;
+}
+
 int ObResolverUtils::build_partition_key_expr(ObResolverParams &params,
                                               const share::schema::ObTableSchema &table_schema,
                                               ObRawExpr *&partition_key_expr,
@@ -3456,26 +3505,20 @@ int ObResolverUtils::build_partition_key_expr(ObResolverParams &params,
     } else if (OB_FAIL(func_expr->init_param_exprs(table_schema.get_column_count()))) {
     } else {}
   }
-  //use primary key column to build a ObColumnRefRawExpr
-  for (ObTableSchema::const_column_iterator iter = table_schema.column_begin();
-      OB_SUCC(ret) && iter != table_schema.column_end(); ++iter) {
-    const ObColumnSchemaV2 &column_schema = (**iter);
-    if (!column_schema.is_original_rowkey_column() || column_schema.is_hidden()) {
-      //parition by key() use primary key to create partition key not hidden auto_increment primary key
-      continue;
-    } else {
-      ObColumnRefRawExpr *column_expr = NULL;
-      if (OB_FAIL(ObRawExprUtils::build_column_expr(*params.expr_factory_, column_schema,
-                                                    params.session_info_, column_expr))) {
-      } else if (OB_FAIL(func_expr->add_param_expr(column_expr))) {
-      } else if (qualified_names != NULL) {
-        ObQualifiedName name;
-        name.col_name_.assign_ptr(column_schema.get_column_name(),
-                                  column_schema.get_column_name_str().length());
-        name.ref_expr_ = column_expr;
-        name.is_star_ = false;
-        if (OB_FAIL(qualified_names->push_back(name))) {
-        }
+  ObSEArray<const ObColumnSchemaV2 *, 4> key_columns;
+  OZ (bind_implicit_partition_key_columns(table_schema, false, key_columns));
+  for (int64_t i = 0; OB_SUCC(ret) && i < key_columns.count(); ++i) {
+    const auto &column = *key_columns.at(i);
+    ObColumnRefRawExpr *column_expr = nullptr;
+    if (OB_FAIL(ObRawExprUtils::build_column_expr(*params.expr_factory_, column,
+                                                  params.session_info_, column_expr))) {
+    } else if (OB_FAIL(func_expr->add_param_expr(column_expr))) {
+    } else if (qualified_names != nullptr) {
+      ObQualifiedName name;
+      name.col_name_ = column.get_column_name_str();
+      name.ref_expr_ = column_expr;
+      name.is_star_ = false;
+      if (OB_FAIL(qualified_names->push_back(name))) {
       }
     }
   }

@@ -1681,23 +1681,15 @@ int ObDDLResolver::check_default_value_length(const ObColumnSchemaV2 &column,
   return ret;
 }
 
-int ObDDLResolver::build_partition_key_info(ObTableSchema &table_schema,
-                                            common::ObSEArray<ObString, 4> &partition_keys,
-                                            const ObPartitionFuncType &part_func_type)
+int ObDDLResolver::bind_implicit_partition_keys(
+    const ObTableSchema &table_schema, ObIArray<ObString> &partition_keys)
 {
   int ret = OB_SUCCESS;
-  ObRawExpr *partition_key_expr = NULL;
-  ObArray<ObQualifiedName> qualified_names;
-  if (OB_FAIL(ObResolverUtils::build_partition_key_expr(
-          params_, table_schema, partition_key_expr, &qualified_names))) {
-  } else if (OB_UNLIKELY(qualified_names.count() <= 0)) {
-    //no primary key, error now
-    ret = OB_ERR_FIELD_NOT_FOUND_PART;
+  ObSEArray<const ObColumnSchemaV2 *, 4> columns;
+  if (OB_FAIL(ObResolverUtils::bind_implicit_partition_key_columns(table_schema, true, columns))) {
   } else {
-    for (int64_t i = 0; OB_SUCC(ret) && i < qualified_names.count(); ++i) {
-      ObQualifiedName &q_name = qualified_names.at(i);
-      if (OB_FAIL(partition_keys.push_back(q_name.col_name_))) {
-      }
+    for (int64_t i = 0; OB_SUCC(ret) && i < columns.count(); ++i) {
+      OZ (partition_keys.push_back(columns.at(i)->get_column_name_str()));
     }
   }
   return ret;
@@ -4134,7 +4126,7 @@ int ObDDLResolver::resolve_hash_or_key_partition_basic_infos(const command::Boun
     ObSEArray<ObString, 4> partition_keys;
     if (definition.implicit_key) { //partition by key()
       part_func_type = share::schema::PARTITION_FUNC_TYPE_KEY_IMPLICIT;
-      if (OB_FAIL(build_partition_key_info(table_schema, partition_keys, part_func_type))) {
+      if (OB_FAIL(bind_implicit_partition_keys(table_schema, partition_keys))) {
       }
     } else {
       ObSEArray<ObRawExpr *, 4> dummy_part_func_exprs;

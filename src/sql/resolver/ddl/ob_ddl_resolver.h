@@ -478,10 +478,8 @@ protected:
       common::ObIArray<common::ObString> &partition_keys);
     int set_partition_option_to_schema(
       share::schema::ObTableSchema &table_schema);
-  int build_partition_key_info(
-      share::schema::ObTableSchema &table_schema,
-      common::ObSEArray<ObString, 4> &partition_keys,
-      const share::schema::ObPartitionFuncType &part_func_type);
+  int bind_implicit_partition_keys(
+      const share::schema::ObTableSchema &table_schema, common::ObIArray<common::ObString> &partition_keys);
   int set_partition_keys(
       share::schema::ObTableSchema &table_schema,
       common::ObIArray<common::ObString> &partition_keys,
