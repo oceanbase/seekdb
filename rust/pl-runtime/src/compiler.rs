@@ -46,6 +46,14 @@ use sql_scalar::{
 };
 use std::{collections::HashMap, ops::Range, sync::Arc};
 
+#[derive(Clone, Copy)]
+pub struct CompileOptions {
+    pub overflow: OverflowPolicy,
+    pub no_unsigned_subtraction: bool,
+    pub division_by_zero: DivisionByZero,
+    pub invalid_signal_item_code: i32,
+}
+
 pub struct Parameter<'a> {
     pub name: &'a [u8],
     pub ty: SqlType,
@@ -113,7 +121,7 @@ enum Input<'a> {
     Variable(&'a [u8]),
     Literal(Value),
     Integer(i128),
-    Arithmetic(BinaryOp, Box<[Input<'a>; 2]>),
+    Arithmetic(IntegerOperation, Box<[Input<'a>; 2]>),
     Bitwise(BitwiseOp, Box<[Input<'a>; 2]>),
     InvertBits(Box<Input<'a>>),
     NegateInteger(Box<Input<'a>>),
@@ -523,6 +531,15 @@ impl<'a> Input<'a> {
         if let Some(predicate) = Predicate::decode(node, depth + 1) {
             return Some(Self::Predicate(Box::new(predicate)));
         }
+        if let Some([left, right]) = node.modulo_arguments() {
+            return Some(Self::Arithmetic(
+                IntegerOperation::Mod,
+                Box::new([
+                    Self::decode_at(left, depth + 1)?,
+                    Self::decode_at(right, depth + 1)?,
+                ]),
+            ));
+        }
         if let Some((operand, target)) = node.integer_cast() {
             return Some(Self::IntegerCast(
                 target,
@@ -537,9 +554,13 @@ impl<'a> Input<'a> {
                 ]))
             };
             return Some(match binary.operator() {
-                BinaryOperator::Add => Self::Arithmetic(BinaryOp::AddSigned, operands()?),
-                BinaryOperator::Subtract => Self::Arithmetic(BinaryOp::SubSigned, operands()?),
-                BinaryOperator::Multiply => Self::Arithmetic(BinaryOp::MulSigned, operands()?),
+                BinaryOperator::Add => Self::Arithmetic(IntegerOperation::Add, operands()?),
+                BinaryOperator::Subtract => Self::Arithmetic(IntegerOperation::Sub, operands()?),
+                BinaryOperator::Multiply => Self::Arithmetic(IntegerOperation::Mul, operands()?),
+                BinaryOperator::IntegerDivide => {
+                    Self::Arithmetic(IntegerOperation::Div, operands()?)
+                }
+                BinaryOperator::Modulo => Self::Arithmetic(IntegerOperation::Mod, operands()?),
                 BinaryOperator::BitAnd => Self::Bitwise(BitwiseOp::And, operands()?),
                 BinaryOperator::BitOr => Self::Bitwise(BitwiseOp::Or, operands()?),
                 BinaryOperator::BitXor => Self::Bitwise(BitwiseOp::Xor, operands()?),
@@ -740,7 +761,7 @@ struct Binder<'a> {
     slots: usize,
     instructions: Vec<Instruction>,
     expressions: Vec<Expr>,
-    overflow: OverflowPolicy,
+    options: CompileOptions,
     return_type: Option<SqlType>,
     source: &'a [u8],
     sql_commands: Vec<BoundSql>,
@@ -750,7 +771,6 @@ struct Binder<'a> {
     labels: Vec<LabelScope<'a>>,
     visible_label_start: usize,
     closed_labels: Vec<(&'a [u8], LabelKind)>,
-    invalid_signal_item_code: i32,
 }
 
 impl<'a> Binder<'a> {
@@ -806,27 +826,29 @@ impl<'a> Binder<'a> {
 
     fn arithmetic_operation(
         &self,
-        operation: BinaryOp,
+        operation: IntegerOperation,
         operands: &[Input<'_>; 2],
     ) -> Result<(BinaryOp, SqlType), CompileError> {
-        let unsigned = match operation {
-            BinaryOp::AddSigned => IntegerOperation::Add,
-            BinaryOp::MulSigned => IntegerOperation::Mul,
-            _ => return Ok((operation, SIGNED_BIGINT)),
-        };
         let [left, right] = operands;
-        if matches!(
-            self.input_type(left)?,
-            Some(SqlType::Integer(IntegerType::Unsigned(_)))
-        ) && matches!(
-            self.input_type(right)?,
-            Some(SqlType::Integer(IntegerType::Unsigned(_)))
-        ) {
-            return Ok((
-                BinaryOp::Unsigned(unsigned, DivisionByZero::Error),
-                UNSIGNED_BIGINT,
-            ));
+        let left = self.integer_operand_type(left)?;
+        let right = self.integer_operand_type(right)?;
+        let is_unsigned = |ty| matches!(ty, Some(SqlType::Integer(IntegerType::Unsigned(_))));
+        let unsigned = match operation {
+            IntegerOperation::Mod => is_unsigned(left),
+            IntegerOperation::Sub if self.options.no_unsigned_subtraction => false,
+            _ => is_unsigned(left) || is_unsigned(right),
+        };
+        let zero = self.options.division_by_zero;
+        if unsigned {
+            return Ok((BinaryOp::Unsigned(operation, zero), UNSIGNED_BIGINT));
         }
+        let operation = match operation {
+            IntegerOperation::Add => BinaryOp::AddSigned,
+            IntegerOperation::Sub => BinaryOp::SubSigned,
+            IntegerOperation::Mul => BinaryOp::MulSigned,
+            IntegerOperation::Div => BinaryOp::DivSigned(zero),
+            IntegerOperation::Mod => BinaryOp::ModSigned(zero),
+        };
         Ok((operation, SIGNED_BIGINT))
     }
 
@@ -846,14 +868,20 @@ impl<'a> Binder<'a> {
         }
     }
 
+    fn integer_operand_type(&self, input: &Input<'_>) -> Result<Option<SqlType>, CompileError> {
+        match input {
+            Input::Integer(value) if i64::try_from(*value).is_ok() => Ok(Some(SIGNED_BIGINT)),
+            Input::Integer(value) if u64::try_from(*value).is_ok() => Ok(Some(UNSIGNED_BIGINT)),
+            Input::Literal(Value::Null) => Ok(None),
+            _ => match self.input_type(input)? {
+                ty @ Some(SqlType::Integer(_)) => Ok(ty),
+                _ => Err(CompileError::Unsupported),
+            },
+        }
+    }
+
     fn bind_integer_operand(&mut self, input: &Input<'_>) -> Result<NodeId, CompileError> {
-        let ty = match input {
-            Input::Integer(value) if i64::try_from(*value).is_ok() => Some(SIGNED_BIGINT),
-            Input::Integer(value) if u64::try_from(*value).is_ok() => Some(UNSIGNED_BIGINT),
-            Input::Literal(Value::Null) => None,
-            _ if matches!(self.input_type(input)?, Some(SqlType::Integer(_))) => None,
-            _ => return Err(CompileError::Unsupported),
-        };
+        let ty = self.integer_operand_type(input)?;
         self.bind_input(input, ty)
     }
 
@@ -884,8 +912,8 @@ impl<'a> Binder<'a> {
                 let (operation, ty) = self.arithmetic_operation(*operation, operands)?;
                 Self::check_input_type(target, ty)?;
                 let [left, right] = operands.as_ref();
-                let left = self.bind_input(left, Some(ty))?;
-                let right = self.bind_input(right, Some(ty))?;
+                let left = self.bind_integer_operand(left)?;
+                let right = self.bind_integer_operand(right)?;
                 Expr::Binary(operation, left, right)
             }
             Input::Bitwise(operation, operands) => {
@@ -927,7 +955,7 @@ impl<'a> Binder<'a> {
     }
 
     fn coerce(&mut self, target: SqlType, input: NodeId) -> NodeId {
-        self.emit_expression(Expr::assignment(input, target, self.overflow))
+        self.emit_expression(Expr::assignment(input, target, self.options.overflow))
     }
 
     fn assign(&mut self, target: Binding, input: NodeId) {
@@ -1172,7 +1200,7 @@ impl<'a> Binder<'a> {
                 target,
                 mysql_errno,
                 message,
-                invalid_item_code: self.invalid_signal_item_code,
+                invalid_item_code: self.options.invalid_signal_item_code,
             }));
         Ok(())
     }
@@ -1735,8 +1763,7 @@ pub fn compile_routine(
     source: &[u8],
     parameters: &[Parameter<'_>],
     return_type: Option<SqlType>,
-    overflow: OverflowPolicy,
-    invalid_signal_item_code: i32,
+    options: CompileOptions,
 ) -> Result<Option<CompiledBody>, CompileError> {
     let root = if matches!(
         syntax.kind(),
@@ -1776,7 +1803,7 @@ pub fn compile_routine(
         slots: 0,
         instructions: Vec::new(),
         expressions: Vec::new(),
-        overflow,
+        options,
         return_type,
         source,
         sql_commands: Vec::new(),
@@ -1786,7 +1813,6 @@ pub fn compile_routine(
         labels: Vec::new(),
         visible_label_start: 0,
         closed_labels: Vec::new(),
-        invalid_signal_item_code,
     };
     let mut outputs = Vec::new();
     for parameter in parameters {

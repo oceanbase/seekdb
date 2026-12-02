@@ -17,3 +17,13 @@ valid_remainder
 0
 CALL signed_div_rem(-9223372036854775808, -1, @q, @r);
 ERROR 22003: BIGINT value is out of range in ''(-9223372036854775808 div -1)''
+CALL mixed_div_rem(-1,4,@q,@r);
+SELECT @q,@r;
+@q	@r
+0	-1
+CALL mixed_div_rem(-11,4,@q,@r);
+ERROR 22003: BIGINT UNSIGNED value is out of range in ''(-11 div 4)''
+CALL mixed_div_rem(11,0,@q,@r);
+SELECT @q,@r;
+@q	@r
+NULL	NULL

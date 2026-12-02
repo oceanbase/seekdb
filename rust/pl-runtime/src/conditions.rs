@@ -309,6 +309,7 @@ pub(crate) fn scalar_overflow(error: sql_scalar::Error) -> Option<(&'static str,
             let operator = operation.sql_operator();
             ("BIGINT UNSIGNED", format!("{left} {operator} {right}"))
         }
+        Error::SignedSubtractOverflow { left, right } => ("BIGINT", format!("{left} - {right}")),
         Error::MixedIntegerOverflow { operation, signed, unsigned, signed_left } => {
             let operator = operation.sql_operator();
             let expression = if signed_left {
@@ -338,6 +339,7 @@ pub(crate) fn scalar_condition(error: sql_scalar::Error) -> Option<Condition> {
     let (mysql_errno, sqlstate, message) = match error {
         Error::Overflow { .. }
         | Error::UnsignedOverflow { .. }
+        | Error::SignedSubtractOverflow { .. }
         | Error::MixedIntegerOverflow { .. }
         | Error::FloatingOverflow { .. } => {
             let (ty, expression) = scalar_overflow(error)?;

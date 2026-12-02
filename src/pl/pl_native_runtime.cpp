@@ -1006,8 +1006,16 @@ ObDataType from_routine_type(const runtime::RoutineType &spec)
 }
 } // namespace
 
+bool native_division_by_zero_is_error(const ObSQLSessionInfo &session)
+{
+  const auto mode = session.get_sql_mode();
+  const auto statement = session.get_stmt_type();
+  return is_error_for_division_by_zero(mode) && is_strict_mode(mode) && !session.is_ignore_stmt()
+      && (statement == stmt::T_INSERT || statement == stmt::T_REPLACE || statement == stmt::T_UPDATE);
+}
+
 int compile_routine_body(const share::schema::ObRoutineInfo &routine, const ParsedSql &syntax,
-                         ObSQLMode mode, std::optional<runtime::BodyCompilation> &result)
+                         const ObSQLSessionInfo &session, std::optional<runtime::BodyCompilation> &result)
 {
   using share::schema::ROUTINE_FUNCTION_TYPE;
   using share::schema::ROUTINE_PROCEDURE_TYPE;
@@ -1050,10 +1058,16 @@ int compile_routine_body(const share::schema::ObRoutineInfo &routine, const Pars
     return OB_ERR_UNEXPECTED;
   }
   const auto source = syntax.source();
+  const auto mode = session.get_sql_mode();
+  const runtime::BodyOptions options{
+      is_strict_mode(mode),
+      is_no_unsigned_subtraction(mode),
+      native_division_by_zero_is_error(session),
+      OB_ERR_WRONG_VALUE_FOR_VAR};
   auto compilation = runtime::compile_body(*syntax.statement(),
                                            {reinterpret_cast<const uint8_t *>(source.ptr()), static_cast<size_t>(source.length())},
                                            {parameters.data(), parameters.size()},
-                                           result_type, is_strict_mode(mode), OB_ERR_WRONG_VALUE_FOR_VAR);
+                                           result_type, options);
   if (compilation.status == BodyStatus::Unsupported) {
     return OB_SUCCESS;
   }
@@ -1234,7 +1248,7 @@ int ObPLFunction::compile_native_body(const share::schema::ObRoutineInfo &routin
                                       NativeSqlPrepareContext &context, bool &handled)
 {
   std::optional<runtime::BodyCompilation> compilation;
-  const int result = compile_routine_body(routine, syntax, context.session_.get_sql_mode(), compilation);
+  const int result = compile_routine_body(routine, syntax, context.session_, compilation);
   handled = compilation.has_value();
   if (result != OB_SUCCESS || !handled) {
     return result;

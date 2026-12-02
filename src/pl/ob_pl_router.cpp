@@ -202,7 +202,7 @@ int ObPLRouter::simple_resolve(ObPLFunctionAST &func_ast, ObString &route_sql, b
       ret = OB_ERR_UNEXPECTED;
     } else {
       std::optional<runtime::BodyCompilation> compilation;
-      ret = compile_routine_body(routine_info_, syntax, session_info_.get_sql_mode(), compilation);
+      ret = compile_routine_body(routine_info_, syntax, session_info_, compilation);
       native_body = compilation.has_value();
       if (native_body) {
         if (compilation->has_return) {

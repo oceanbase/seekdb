@@ -373,6 +373,20 @@ pub(crate) fn cast_array(cast: &Node) -> bool {
     cast.value & 2 != 0
 }
 impl Node {
+    pub fn modulo_arguments(&self) -> Option<&[Node; 2]> {
+        let call = self.unparenthesized();
+        if call.kind != Kind::Function || call.children.len() != 2 {
+            return None;
+        }
+        let [name] = child(call, Kind::CallName)?.children.as_slice() else {
+            return None;
+        };
+        if name.value != 0 || !name.text.as_str().eq_ignore_ascii_case("mod") {
+            return None;
+        }
+        call_arguments(call).try_into().ok()
+    }
+
     pub fn integer_cast(&self) -> Option<(&Node, sql_types::IntegerType)> {
         use sql_types::{IntegerType, IntegerWidth::Bits64};
 

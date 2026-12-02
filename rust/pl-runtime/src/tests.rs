@@ -13,14 +13,22 @@
 // limitations under the License.
 
 use super::*;
-use sql_scalar::{BinaryOp, Comparison, Node};
+use crate::compiler::CompileOptions;
+use sql_scalar::{BinaryOp, Comparison, DivisionByZero, Node, OverflowPolicy};
+
+const COMPILE_OPTIONS: CompileOptions = CompileOptions {
+    overflow: OverflowPolicy::Error,
+    no_unsigned_subtraction: false,
+    division_by_zero: DivisionByZero::Null,
+    invalid_signal_item_code: 0,
+};
 
 #[test]
 fn compiles_and_runs_a_decimal_procedure_from_stored_source() {
     use crate::compiler::{compile_routine, Parameter};
     use sql_decimal::{Decimal, DecimalType};
     use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
-    use sql_scalar::{OverflowPolicy, SqlType};
+    use sql_scalar::SqlType;
 
     let parameter_type = DecimalType::new(12, 4).unwrap();
     let parameters = [
@@ -38,7 +46,7 @@ fn compiles_and_runs_a_decimal_procedure_from_stored_source() {
         ParseMode::Routine,
         StackBounds { low: 0, high: usize::MAX },
     ).unwrap_or_else(|_| panic!("stored procedure should parse"));
-    let compiled = compile_routine(parsed.root(), stored_source, &parameters, None, OverflowPolicy::Error, 0)
+    let compiled = compile_routine(parsed.root(), stored_source, &parameters, None, COMPILE_OPTIONS)
         .expect("stored procedure should bind")
         .expect("stored procedure should be supported");
     let value = |text: &[u8]| Value::Decimal(Arc::new(Decimal::from_sql_text(text).unwrap()));
@@ -62,7 +70,7 @@ fn compiled_select_into_binds_scope_slots_and_consumes_the_reply() {
     use crate::compiler::{compile_routine, Parameter};
     use sql_decimal::{Decimal, DecimalType};
     use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
-    use sql_scalar::{OverflowPolicy, SqlType};
+    use sql_scalar::SqlType;
 
     let ty = DecimalType::new(5, 2).unwrap();
     let parameters = [
@@ -78,7 +86,7 @@ fn compiled_select_into_binds_scope_slots_and_consumes_the_reply() {
         source, SqlMode::default(), ParseMode::Routine,
         StackBounds { low: 0, high: usize::MAX },
     ).unwrap_or_else(|_| panic!("stored procedure should parse"));
-    let compiled = compile_routine(parsed.root(), source, &parameters, None, OverflowPolicy::Error, 0)
+    let compiled = compile_routine(parsed.root(), source, &parameters, None, COMPILE_OPTIONS)
         .unwrap()
         .expect("SELECT INTO should compile");
     assert_eq!(compiled.sql_commands[0].sql, b"SELECT f.amount FROM figures f WHERE f.id = :0");
@@ -108,7 +116,7 @@ fn compiled_select_into_binds_scope_slots_and_consumes_the_reply() {
 fn repeat_iterate_checks_until_before_reentering_the_body() {
     use crate::compiler::{compile_routine, Parameter};
     use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
-    use sql_scalar::{IntegerType, IntegerWidth, OverflowPolicy, SqlType};
+    use sql_scalar::{IntegerType, IntegerWidth, SqlType};
 
     let parameters = [Parameter {
         name: b"result",
@@ -130,7 +138,7 @@ fn repeat_iterate_checks_until_before_reentering_the_body() {
         source, SqlMode::default(), ParseMode::Routine,
         StackBounds { low: 0, high: usize::MAX },
     ).unwrap_or_else(|_| panic!("stored procedure should parse"));
-    let compiled = compile_routine(parsed.root(), source, &parameters, None, OverflowPolicy::Error, 0)
+    let compiled = compile_routine(parsed.root(), source, &parameters, None, COMPILE_OPTIONS)
         .expect("stored procedure should bind")
         .expect("labeled repeat should compile");
     let mut runtime = Runtime::default();
@@ -150,7 +158,7 @@ fn repeat_iterate_checks_until_before_reentering_the_body() {
 fn compiled_membership_returns_signed_truth_and_stops_on_a_match() {
     use crate::compiler::{Parameter, compile_routine};
     use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
-    use sql_scalar::{IntegerType, IntegerWidth, OverflowPolicy, SqlType};
+    use sql_scalar::{IntegerType, IntegerWidth, SqlType};
 
     let ty = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
     let parameters = [
@@ -166,7 +174,7 @@ fn compiled_membership_returns_signed_truth_and_stops_on_a_match() {
         source, SqlMode::default(), ParseMode::Routine,
         StackBounds { low: 0, high: usize::MAX },
     ).unwrap_or_else(|_| panic!("stored procedure should parse"));
-    let compiled = compile_routine(parsed.root(), source, &parameters, None, OverflowPolicy::Error, 0)
+    let compiled = compile_routine(parsed.root(), source, &parameters, None, COMPILE_OPTIONS)
         .expect("membership should bind")
         .expect("membership should compile without a SQL host");
     assert!(compiled.sql_commands.is_empty());
@@ -196,7 +204,7 @@ fn compiled_membership_returns_signed_truth_and_stops_on_a_match() {
 fn compiled_integer_casts_and_bitwise_assignment_keep_runtime_bits() {
     use crate::compiler::{Parameter, compile_routine};
     use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
-    use sql_scalar::{IntegerType, IntegerWidth, OverflowPolicy, SqlType};
+    use sql_scalar::{IntegerType, IntegerWidth, SqlType};
 
     let ty = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
     let parameters = [
@@ -211,7 +219,7 @@ fn compiled_integer_casts_and_bitwise_assignment_keep_runtime_bits() {
         source, SqlMode::default(), ParseMode::Routine,
         StackBounds { low: 0, high: usize::MAX },
     ).unwrap_or_else(|_| panic!("stored procedure should parse"));
-    let compiled = compile_routine(parsed.root(), source, &parameters, None, OverflowPolicy::Error, 0)
+    let compiled = compile_routine(parsed.root(), source, &parameters, None, COMPILE_OPTIONS)
         .expect("integer casts should bind")
         .expect("integer bit expressions should compile without a SQL host");
     assert!(compiled.sql_commands.is_empty());
@@ -239,7 +247,7 @@ fn compiled_integer_casts_and_bitwise_assignment_keep_runtime_bits() {
 fn oversized_membership_uses_the_legacy_compiler() {
     use crate::compiler::{Parameter, compile_routine};
     use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
-    use sql_scalar::{IntegerType, IntegerWidth, OverflowPolicy, SqlType};
+    use sql_scalar::{IntegerType, IntegerWidth, SqlType};
 
     let ty = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
     let parameters = [Parameter { name: b"needle", ty, output: false }];
@@ -252,7 +260,7 @@ fn oversized_membership_uses_the_legacy_compiler() {
         StackBounds { low: 0, high: usize::MAX },
     ).unwrap_or_else(|_| panic!("stored function should parse"));
     assert!(
-        compile_routine(parsed.root(), source.as_bytes(), &parameters, Some(ty), OverflowPolicy::Error, 0)
+        compile_routine(parsed.root(), source.as_bytes(), &parameters, Some(ty), COMPILE_OPTIONS)
             .expect("the evaluator limit should not reject the function")
             .is_none()
     );
@@ -262,7 +270,6 @@ fn oversized_membership_uses_the_legacy_compiler() {
 fn compiled_case_without_else_returns_case_not_found() {
     use crate::compiler::compile_routine;
     use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
-    use sql_scalar::OverflowPolicy;
 
     let source = b"PROCEDURE p() BEGIN
         DECLARE result INT DEFAULT 0;
@@ -274,7 +281,7 @@ fn compiled_case_without_else_returns_case_not_found() {
         source, SqlMode::default(), ParseMode::Routine,
         StackBounds { low: 0, high: usize::MAX },
     ).unwrap_or_else(|_| panic!("stored procedure should parse"));
-    let compiled = compile_routine(parsed.root(), source, &[], None, OverflowPolicy::Error, 0)
+    let compiled = compile_routine(parsed.root(), source, &[], None, COMPILE_OPTIONS)
         .expect("stored procedure should bind")
         .expect("CASE should compile");
     let mut runtime = Runtime::default();
@@ -336,7 +343,6 @@ fn run_to_query(runtime: &mut Runtime, frame: FrameId) -> SqlRequest {
 fn compiled_cursor_captures_its_binding_at_open() {
     use crate::compiler::compile_routine;
     use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
-    use sql_scalar::OverflowPolicy;
 
     let source = b"PROCEDURE p() BEGIN
         DECLARE minimum INT DEFAULT 1;
@@ -349,7 +355,7 @@ fn compiled_cursor_captures_its_binding_at_open() {
         source, SqlMode::default(), ParseMode::Routine,
         StackBounds { low: 0, high: usize::MAX },
     ).unwrap_or_else(|_| panic!("stored procedure should parse"));
-    let compiled = compile_routine(parsed.root(), source, &[], None, OverflowPolicy::Error, 0)
+    let compiled = compile_routine(parsed.root(), source, &[], None, COMPILE_OPTIONS)
         .expect("cursor should bind")
         .expect("cursor should compile");
     let mut runtime = Runtime::default();

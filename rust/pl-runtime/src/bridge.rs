@@ -32,6 +32,13 @@ mod ffi {
         type SyntaxNode = sql_parser::Node;
     }
 
+    struct BodyOptions {
+        strict: bool,
+        no_unsigned_subtraction: bool,
+        division_by_zero_is_error: bool,
+        invalid_signal_item_code: i32,
+    }
+
     struct RoutineParameter {
         name: Vec<u8>,
         ty: RoutineType,
@@ -396,8 +403,7 @@ mod ffi {
             source: &[u8],
             parameters: &[RoutineParameter],
             result_type: RoutineType,
-            strict: bool,
-            invalid_signal_item_code: i32,
+            options: BodyOptions,
         ) -> BodyCompilation;
         fn prepare(
             expressions: &[ExpressionSpec],
@@ -964,10 +970,9 @@ fn compile_body(
     source: &[u8],
     parameters: &[ffi::RoutineParameter],
     result_type: ffi::RoutineType,
-    strict: bool,
-    invalid_signal_item_code: i32,
+    options: ffi::BodyOptions,
 ) -> ffi::BodyCompilation {
-    use crate::compiler::{compile_routine, CommandKind, CompileError, Parameter};
+    use crate::compiler::{compile_routine, CommandKind, CompileError, CompileOptions, Parameter};
     use ffi::BodyStatus;
     use sql_decimal::DeclarationError;
 
@@ -1001,8 +1006,13 @@ fn compile_body(
     } else {
         return result;
     };
-    let overflow = if strict { OverflowPolicy::Error } else { OverflowPolicy::Clamp };
-    result.status = match compile_routine(syntax, source, &parameters, return_type, overflow, invalid_signal_item_code) {
+    let options = CompileOptions {
+        overflow: if options.strict { OverflowPolicy::Error } else { OverflowPolicy::Clamp },
+        no_unsigned_subtraction: options.no_unsigned_subtraction,
+        division_by_zero: if options.division_by_zero_is_error { DivisionByZero::Error } else { DivisionByZero::Null },
+        invalid_signal_item_code: options.invalid_signal_item_code,
+    };
+    result.status = match compile_routine(syntax, source, &parameters, return_type, options) {
         Ok(None) | Err(CompileError::Unsupported) => BodyStatus::Unsupported,
         Ok(Some(body)) => {
             result.sql_commands = body.sql_commands.into_iter().map(|query| {
@@ -1311,6 +1321,7 @@ impl From<Event> for ffi::StepResult {
             Event::Complete(Err(Fault::Scalar(error @ (
                 sql_scalar::Error::Overflow { .. }
                 | sql_scalar::Error::UnsignedOverflow { .. }
+                | sql_scalar::Error::SignedSubtractOverflow { .. }
                 | sql_scalar::Error::MixedIntegerOverflow { .. }
                 | sql_scalar::Error::FloatingOverflow { .. }
             )))) => {
