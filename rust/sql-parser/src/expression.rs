@@ -466,6 +466,9 @@ impl Node {
             TypeName::Signed => SqlType::Integer(IntegerType::Signed(Bits64)),
             TypeName::Unsigned => SqlType::Integer(IntegerType::Unsigned(Bits64)),
             TypeName::Decimal => {
+                if syntax.parameters.iter().any(|parameter| !matches!(parameter.kind, Kind::Int | Kind::Uint)) {
+                    return None;
+                }
                 let precision = if syntax.has_precision { syntax.precision } else { 10 };
                 let scale = if syntax.has_scale { syntax.scale } else { 0 };
                 if precision == 0 && scale != 0 {

@@ -19,6 +19,10 @@ SELECT CAST(1 AS DECIMAL(66,2));
 ERROR 42000: Too big precision 66 specified for column '1'. Maximum is 65.
 SELECT CAST(1 AS DECIMAL(40,31));
 ERROR 42000: Too big scale 31 specified for column '1'. Maximum is 30.
+SELECT CAST(1 AS DECIMAL(18446744073709551616));
+ERROR HY000: Type parameter '18446744073709551616' is outside the unsigned integer range
+SELECT CAST(1 AS DECIMAL(5,18446744073709551616));
+ERROR HY000: Type parameter '18446744073709551616' is outside the unsigned integer range
 SELECT id,v,v+0.75 AS a FROM
 (SELECT id,CAST(n AS DECIMAL(25,4)) AS v FROM binding_decimal_cast) q ORDER BY id;
 id	v	a
