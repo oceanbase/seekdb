@@ -213,9 +213,6 @@ struct CreateTableCompileAdapter
       case TableOptionPass::Charset:
         ret = resolver.resolve_table_charset_info(input);
         break;
-      case TableOptionPass::Organization:
-        ret = resolver.resolve_table_organization(input);
-        break;
       case TableOptionPass::Options: {
         resolver.reset();
         if (resolver.get_primary_key_size() == 0 || resolver.is_organization_set_to_heap()) {
@@ -246,8 +243,9 @@ struct CreateTableCompileAdapter
     return ret;
   }
 
-  int elements(rust::Slice<const peg::Node> input, TableElementPass pass)
+  int elements(rust::Slice<const peg::Node> input, TableElementPass pass, bool heap_organized)
   {
+    resolver.table_organization_ = heap_organized ? ObDDLResolver::OB_HEAP_ORGANIZATION : ObDDLResolver::OB_INDEX_ORGANIZATION;
     ObCreateTableResolver::ResolveRule rule = ObCreateTableResolver::RESOLVE_ALL;
     switch (pass) {
       case TableElementPass::All: break;
@@ -327,9 +325,9 @@ int32_t bind_creation_options(CreateTableCompileAdapter &ctx, rust::Slice<const 
 }
 
 int32_t bind_creation_elements(CreateTableCompileAdapter &ctx, rust::Slice<const peg::Node> elements,
-    TableElementPass pass) noexcept
+    TableElementPass pass, bool heap_organized) noexcept
 {
-  return ctx.elements(elements, pass);
+  return ctx.elements(elements, pass, heap_organized);
 }
 
 int32_t bind_creation_query(CreateTableCompileAdapter &ctx, const peg::Node &query, bool specified_columns) noexcept

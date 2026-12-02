@@ -47,7 +47,6 @@ protected:
                            int64_t &pk_data_length,
                            ObColumnSchemaV2 *&col);
 
-  int resolve_table_organization(rust::Slice<const peg::Node> options);
 };
 
 } // end namespace sql

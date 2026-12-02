@@ -208,29 +208,5 @@ int ObCreateTableResolverBase::add_primary_key_part(const ObString &column_name,
 }
 
 
-int ObCreateTableResolverBase::resolve_table_organization(rust::Slice<const peg::Node> options)
-{
-  int ret = OB_SUCCESS;
-  const rust::String organization = config::default_table_organization();
-  table_organization_ = ObString(organization.size(), organization.data()).case_compare("HEAP") == 0
-      ? ObTableOrganizationType::OB_HEAP_ORGANIZATION : ObTableOrganizationType::OB_INDEX_ORGANIZATION;
-  for (const auto &option : options) {
-    if (OB_FAIL(ret)) {
-      break;
-    } else if (option.kind() == peg::NodeKind::Organization) {
-      if (stmt_->get_stmt_type() == stmt::T_CREATE_TABLE) {
-        table_organization_ = peg::table_option_organization(option) == peg::TableOrganization::Heap
-            ? ObTableOrganizationType::OB_HEAP_ORGANIZATION : ObTableOrganizationType::OB_INDEX_ORGANIZATION;
-      } else if (stmt_->get_stmt_type() == stmt::T_ALTER_TABLE) {
-        ret = OB_NOT_SUPPORTED;
-        LOG_USER_ERROR(OB_NOT_SUPPORTED, "specify organization type in alter table query");
-      } else {
-        ret = OB_ERR_UNEXPECTED;
-      }
-    }
-  }
-  return ret;
-}
-
 }//end namespace sql
 }//end namespace oceanbase

@@ -2191,7 +2191,6 @@ pub(crate) mod ffi {
         fn table_option_names(node: &Node) -> &[Node];
         fn table_option_properties(node: &Node) -> &[Node];
         fn table_option_charset(node: &Node) -> &Node;
-        fn table_option_organization(node: &Node) -> TableOrganization;
         fn table_option_row_format(node: &Node) -> TableRowFormat;
         fn index_option_global(node: &Node) -> bool;
         fn database_name(node: &Node) -> &Node;
@@ -2779,7 +2778,7 @@ use crate::ddl::{
     table_definition_query,
     table_option_charset, table_option_engine_name, table_option_names,
     table_option_number, json_storage_definition, table_option_value,
-    table_option_organization, table_option_properties, table_option_row_format, table_option_text,
+    table_option_properties, table_option_row_format, table_option_text,
 
 };
 

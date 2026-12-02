@@ -1,0 +1,16 @@
+CREATE TABLE definition_organization (v INT PRIMARY KEY) ORGANIZATION INDEX ORGANIZATION HEAP;
+SHOW CREATE TABLE definition_organization;
+Table	Create Table
+definition_organization	CREATE TABLE `definition_organization` (
+  `v` int(11) NOT NULL,
+  PRIMARY KEY (`v`)
+) ORGANIZATION HEAP DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+DROP TABLE definition_organization;
+CREATE TABLE definition_organization (v INT PRIMARY KEY) ORGANIZATION HEAP ORGANIZATION INDEX;
+SHOW CREATE TABLE definition_organization;
+Table	Create Table
+definition_organization	CREATE TABLE `definition_organization` (
+  `v` int(11) NOT NULL,
+  PRIMARY KEY (`v`)
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+DROP TABLE definition_organization;

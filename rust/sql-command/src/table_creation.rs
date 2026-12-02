@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::table_copy::TableName;
-use sql_parser::{Node, TableNameSyntax, TableSelectMode};
+use sql_parser::{Node, TableNameSyntax, TableOrganization, TableSelectMode};
 
 #[derive(Clone, Copy)]
 pub enum InsertMode {
@@ -61,8 +61,7 @@ pub trait TableDefinitionCompiler {
     fn target(&mut self, name: TableNameSyntax<'_>) -> Result<DefinitionTarget, Self::Error>;
     fn initialize(&mut self, target: &TableName) -> Result<(), Self::Error>;
     fn bind_charset(&mut self, options: &[Node]) -> Result<(), Self::Error>;
-    fn bind_organization(&mut self, options: &[Node]) -> Result<(), Self::Error>;
-    fn bind_elements(&mut self, elements: &[Node], pass: ColumnPass) -> Result<(), Self::Error>;
+    fn bind_elements(&mut self, elements: &[Node], pass: ColumnPass, organization: TableOrganization) -> Result<(), Self::Error>;
     fn bind_query(&mut self, query: &Node, specified_columns: bool) -> Result<(), Self::Error>;
     fn bind_options(&mut self, options: &[Node]) -> Result<(), Self::Error>;
     fn bind_partition(&mut self, partition: Option<&Node>) -> Result<(), Self::Error>;
@@ -102,9 +101,14 @@ impl TableCreation {
         if syntax.query.is_none() && syntax.elements.is_empty() {
             return Err(MissingColumns);
         }
-        compiler
-            .bind_organization(syntax.options)
-            .map_err(Compiler)?;
+        let organization = syntax.options.iter().rev().find_map(Node::table_organization)
+            .unwrap_or_else(|| {
+                if config::config::default_table_organization().eq_ignore_ascii_case("heap") {
+                    TableOrganization::Heap
+                } else {
+                    TableOrganization::Index
+                }
+            });
         let insert = if let Some(query) = syntax.query {
             let insert = match query.insert_mode {
                 TableSelectMode::Ignore => InsertMode::IgnoreDuplicates,
@@ -112,18 +116,18 @@ impl TableCreation {
                 _ => InsertMode::Insert,
             };
             compiler
-                .bind_elements(syntax.elements, ColumnPass::Columns)
+                .bind_elements(syntax.elements, ColumnPass::Columns, organization)
                 .map_err(Compiler)?;
             compiler
                 .bind_query(query.statement, !syntax.elements.is_empty())
                 .map_err(Compiler)?;
             compiler
-                .bind_elements(syntax.elements, ColumnPass::OtherElements)
+                .bind_elements(syntax.elements, ColumnPass::OtherElements, organization)
                 .map_err(Compiler)?;
             Some(insert)
         } else {
             compiler
-                .bind_elements(syntax.elements, ColumnPass::AllElements)
+                .bind_elements(syntax.elements, ColumnPass::AllElements, organization)
                 .map_err(Compiler)?;
             None
         };

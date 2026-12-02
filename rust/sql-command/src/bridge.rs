@@ -593,7 +593,6 @@ mod ffi {
 
     enum TableOptionPass {
         Charset,
-        Organization,
         Options,
     }
 
@@ -1971,6 +1970,7 @@ mod ffi {
             ctx: Pin<&mut CreateTableCompileAdapter>,
             elements: &[Node],
             pass: TableElementPass,
+            heap_organized: bool,
         ) -> i32;
         fn bind_creation_query(
             ctx: Pin<&mut CreateTableCompileAdapter>,
@@ -6116,21 +6116,15 @@ impl TableDefinitionCompiler for TableDefinitionWire<'_> {
         ))
     }
 
-    fn bind_organization(&mut self, options: &[Node]) -> Result<(), i32> {
-        service_result(ffi::bind_creation_options(
-            self.0.as_mut(),
-            options,
-            ffi::TableOptionPass::Organization,
-        ))
-    }
-
-    fn bind_elements(&mut self, elements: &[Node], pass: ColumnPass) -> Result<(), i32> {
+    fn bind_elements(&mut self, elements: &[Node], pass: ColumnPass, organization: sql_parser::TableOrganization) -> Result<(), i32> {
         let pass = match pass {
             ColumnPass::AllElements => ffi::TableElementPass::All,
             ColumnPass::Columns => ffi::TableElementPass::Columns,
             ColumnPass::OtherElements => ffi::TableElementPass::Other,
         };
-        service_result(ffi::bind_creation_elements(self.0.as_mut(), elements, pass))
+        service_result(ffi::bind_creation_elements(
+            self.0.as_mut(), elements, pass, organization == sql_parser::TableOrganization::Heap,
+        ))
     }
 
     fn bind_query(&mut self, query: &Node, specified_columns: bool) -> Result<(), i32> {

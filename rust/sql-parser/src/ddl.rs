@@ -739,11 +739,15 @@ pub(crate) fn table_option_properties(node: &Node) -> &[Node] {
 pub(crate) fn table_option_charset(node: &Node) -> &Node {
     &node.children[0]
 }
-pub(crate) fn table_option_organization(node: &Node) -> TableOrganization {
-    if node.children[0].kind == Kind::OrganizationIndex {
-        TableOrganization::Index
-    } else {
-        TableOrganization::Heap
+impl Node {
+    pub fn table_organization(&self) -> Option<TableOrganization> {
+        (self.kind == Kind::Organization).then(|| {
+            if self.children[0].kind == Kind::OrganizationIndex {
+                TableOrganization::Index
+            } else {
+                TableOrganization::Heap
+            }
+        })
     }
 }
 pub(crate) fn table_option_row_format(node: &Node) -> TableRowFormat {
