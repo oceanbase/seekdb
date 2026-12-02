@@ -95,6 +95,34 @@ fn load_set_bitwise_defers_coercion_until_file_types_are_available() {
 }
 
 #[test]
+fn load_set_case_binds_file_variable_conditions_and_implicit_else() {
+    let statement = parse_query(
+        b"LOAD DATA INFILE 'in.csv' INTO TABLE tab (id,@field) SET n=CASE WHEN @field IS NULL THEN 3 WHEN @field <=> '10' THEN @field+1 END",
+    );
+    let (_, value) = statement.root().load_data_assignments().unwrap().next().unwrap();
+    let Some(Expression::Case(case)) =
+        bind_load_set_value(value, QueryContext::default(), &TestCatalog).unwrap()
+    else {
+        panic!("expected a searched CASE");
+    };
+    assert!(case.operand.is_none() && case.ty.is_none());
+    assert!(matches!(case.otherwise, Expression::Null));
+    let [
+        [Expression::Predicate(null_test), Expression::SignedInteger { value: 3, .. }],
+        [Expression::Predicate(compare), Expression::Arithmetic(_)],
+    ] = case.arms.as_slice()
+    else {
+        panic!("expected the two source arms in order");
+    };
+    assert!(matches!(null_test.as_ref(), Predicate::NullTest {
+        operand: Expression::UserVariable(name), negated: false,
+    } if name == b"field"));
+    assert!(matches!(compare.as_ref(), Predicate::Compare {
+        operator: Comparison::NullSafeEqual, left: Expression::UserVariable(name), ..
+    } if name == b"field"));
+}
+
+#[test]
 fn load_data_binds_input_positions_and_reports_the_first_bad_field() {
     struct Names;
     impl LoadNames for Names {

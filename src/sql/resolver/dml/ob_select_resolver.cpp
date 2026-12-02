@@ -1563,7 +1563,6 @@ struct BoundExpressions {
   int lower_window(const binding::WindowBinding &window, ObRawExpr *&expr);
   int share(ObRawExpr *&expr);
   int lower_operation(const binding::OperationBinding &operation, ObRawExpr *&expr);
-  int lower_case(const binding::OperationBinding &operation, ObItemType type, ObRawExpr *&expr);
   int lower_aggregate(const binding::OperationBinding &operation, ObItemType type, ObRawExpr *&expr);
   int create_aggregate(ObItemType type, size_t first, size_t count,
                        bool distinct, ObAggFunRawExpr *&aggregate);
@@ -2083,6 +2082,40 @@ static int build_unary_operation(ObRawExprFactory &factory, ObItemType type,
   return ret;
 }
 
+template <typename LowerValue>
+static int lower_case_operation(const OperationBinding &operation,
+                                const rust::Vec<ExpressionBinding> &operands,
+                                ObItemType type, ObRawExprFactory &factory,
+                                const LowerValue &lower_value, ObRawExpr *&expr)
+{
+  int ret = OB_SUCCESS;
+  const size_t first = operation.first_operand;
+  const size_t count = operation.operand_count;
+  CK(first <= operands.size(), count <= operands.size() - first,
+     count >= 2 && count % 2 == 0);
+  ObCaseOpRawExpr *result = nullptr;
+  OZ(factory.create_raw_expr(type, result));
+  if (OB_SUCC(ret) && type == T_OP_ARG_CASE) {
+    ObRawExpr *operand = nullptr;
+    OZ(lower_value(operation.left, operand));
+    OX(result->set_arg_param_expr(operand));
+  }
+  for (size_t i = 0; OB_SUCC(ret) && i < count; i += 2) {
+    ObRawExpr *condition = nullptr;
+    ObRawExpr *value = nullptr;
+    OZ(lower_value(operands[first + i], condition));
+    OZ(lower_value(operands[first + i + 1], value));
+    OZ(result->add_when_param_expr(condition));
+    OZ(result->add_then_param_expr(value));
+  }
+  ObRawExpr *otherwise = nullptr;
+  OZ(lower_value(operation.right, otherwise));
+  OX(result->set_default_param_expr(otherwise));
+  OZ(ObRawExprUtils::try_add_bool_expr(result, factory));
+  OX(expr = result);
+  return ret;
+}
+
 int BoundExpressions::lower_operation(const binding::OperationBinding &operation, ObRawExpr *&expr)
 {
   using Kind = binding::OperationKind;
@@ -2092,13 +2125,13 @@ int BoundExpressions::lower_operation(const binding::OperationBinding &operation
   ObOpRawExpr *node = nullptr;
   const Kind kind = operation.kind;
   const ObItemType type = bound_operation_type(kind);
+  const auto lower_value = [this](const ExpressionBinding &value, ObRawExpr *&result) {
+    return lower(value, result);
+  };
   if (type == T_FUN_SYS_CAST) {
-    OZ(lower_scalar_cast(operation, params,
-        [this](const ExpressionBinding &value, ObRawExpr *&result) {
-          return lower(value, result);
-        }, expr));
+    OZ(lower_scalar_cast(operation, params, lower_value, expr));
   } else if (kind == Kind::Case || kind == Kind::ArgumentCase) {
-    OZ(lower_case(operation, type, expr));
+    OZ(lower_case_operation(operation, bound.operands, type, *params.expr_factory_, lower_value, expr));
   } else if (IS_AGGR_FUN(type)) {
     OZ(lower_aggregate(operation, type, expr));
   } else if (kind == Kind::And || kind == Kind::Or || kind == Kind::Xor || kind == Kind::Row) {
@@ -2161,17 +2194,25 @@ static int lower_load_value(const ExpressionBinding &value, const LoadValueBindi
                                                  ObRawExpr *&result) {
       return lower_load_value(operand, program, params, result);
     };
+    using Kind = OperationKind;
+    const Kind kind = operation.kind;
     if (type == T_FUN_SYS_CAST) {
       OZ(lower_scalar_cast(operation, params, lower_value, expression));
+    } else if (kind == Kind::Case || kind == Kind::ArgumentCase) {
+      OZ(lower_case_operation(operation, program.operands, type,
+                              *params.expr_factory_, lower_value, expression));
     } else {
-      CK(type != T_INVALID);
       ObRawExpr *left = nullptr;
       OZ(lower_value(operation.left, left));
-      if (operation.kind == OperationKind::BitNot) {
+      if (kind == Kind::IsNull || kind == Kind::IsNotNull) {
+        OZ(ObRawExprUtils::build_is_not_null_expr(
+            *params.expr_factory_, left, kind == Kind::IsNotNull, expression));
+      } else if (kind == Kind::BitNot) {
         ObOpRawExpr *node = nullptr;
         OZ(build_unary_operation(*params.expr_factory_, type, left, node));
         OX(expression = node);
       } else {
+        CK(type != T_INVALID);
         ObRawExpr *right = nullptr;
         OZ(lower_value(operation.right, right));
         OZ(ObRawExprUtils::build_common_binary_op_expr(
@@ -2206,37 +2247,6 @@ int try_lower_load_value(const peg::Node &syntax, ObResolverParams &params,
           : report_error(value.diagnostic);
     }
   }
-  return ret;
-}
-
-int BoundExpressions::lower_case(const binding::OperationBinding &operation,
-                                 ObItemType type, ObRawExpr *&expr)
-{
-  int ret = OB_SUCCESS;
-  const size_t first = operation.first_operand;
-  const size_t count = operation.operand_count;
-  CK(first <= bound.operands.size(), count <= bound.operands.size() - first,
-     count >= 2 && count % 2 == 0);
-  ObCaseOpRawExpr *result = nullptr;
-  OZ(params.expr_factory_->create_raw_expr(type, result));
-  if (OB_SUCC(ret) && type == T_OP_ARG_CASE) {
-    ObRawExpr *operand = nullptr;
-    OZ(lower(operation.left, operand));
-    OX(result->set_arg_param_expr(operand));
-  }
-  for (size_t i = 0; OB_SUCC(ret) && i < count; i += 2) {
-    ObRawExpr *condition = nullptr;
-    ObRawExpr *value = nullptr;
-    OZ(lower(bound.operands[first + i], condition));
-    OZ(lower(bound.operands[first + i + 1], value));
-    OZ(result->add_when_param_expr(condition));
-    OZ(result->add_then_param_expr(value));
-  }
-  ObRawExpr *otherwise = nullptr;
-  OZ(lower(operation.right, otherwise));
-  OX(result->set_default_param_expr(otherwise));
-  OZ(ObRawExprUtils::try_add_bool_expr(result, *params.expr_factory_));
-  OX(expr = result);
   return ret;
 }
 

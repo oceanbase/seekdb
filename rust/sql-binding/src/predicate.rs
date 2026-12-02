@@ -34,6 +34,21 @@ pub enum Comparison {
     GreaterEqual,
 }
 
+impl Comparison {
+    pub(crate) fn from_binary(operator: BinaryOperator) -> Option<Self> {
+        Some(match operator {
+            BinaryOperator::Equal => Self::Equal,
+            BinaryOperator::NullSafeEqual => Self::NullSafeEqual,
+            BinaryOperator::NotEqual => Self::NotEqual,
+            BinaryOperator::Less => Self::Less,
+            BinaryOperator::LessEqual => Self::LessEqual,
+            BinaryOperator::Greater => Self::Greater,
+            BinaryOperator::GreaterEqual => Self::GreaterEqual,
+            _ => return None,
+        })
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum LogicalOperator {
     And,
@@ -186,16 +201,7 @@ impl<'sql> PredicateInput<'sql> {
             }
             return Some(Self::Logical(logical, operands));
         }
-        let comparison = match operator {
-            BinaryOperator::Equal => Comparison::Equal,
-            BinaryOperator::NullSafeEqual => Comparison::NullSafeEqual,
-            BinaryOperator::NotEqual => Comparison::NotEqual,
-            BinaryOperator::Less => Comparison::Less,
-            BinaryOperator::LessEqual => Comparison::LessEqual,
-            BinaryOperator::Greater => Comparison::Greater,
-            BinaryOperator::GreaterEqual => Comparison::GreaterEqual,
-            _ => return None,
-        };
+        let comparison = Comparison::from_binary(operator)?;
         if let Some((query, any)) = right.quantified_subquery() {
             Some(Self::QueryComparison(
                 comparison, OperandInput::read_membership_operand(left, context, depth + 1)?,

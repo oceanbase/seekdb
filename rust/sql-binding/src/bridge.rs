@@ -788,6 +788,7 @@ mod ffi {
         diagnostic: Diagnostic,
         expression: ExpressionBinding,
         operations: Vec<OperationBinding>,
+        operands: Vec<ExpressionBinding>,
         literal_bytes: Vec<u8>,
     }
 
@@ -931,7 +932,11 @@ fn bind_load_rhs(
     let mut program = EncodedExpressions::default();
     let expression = program.expression(expression);
     ffi::LoadValueBinding {
-        diagnostic, expression, operations: program.operations, literal_bytes: program.literal_bytes,
+        diagnostic,
+        expression,
+        operations: program.operations,
+        operands: program.operands,
+        literal_bytes: program.literal_bytes,
     }
 }
 
