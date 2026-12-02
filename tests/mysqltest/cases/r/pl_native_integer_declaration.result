@@ -43,3 +43,13 @@ Level	Code	Message
 SELECT @relaxed_value;
 @relaxed_value
 127
+CALL integer_steps(4, @step_value);
+SELECT @step_value;
+@step_value
+17
+CALL integer_steps(NULL, @step_value);
+SELECT @step_value;
+@step_value
+5
+CALL signed_wide(9223372036854775807, @step_value);
+ERROR 22003: BIGINT value is out of range in ''(9223372036854775807 + 1)''

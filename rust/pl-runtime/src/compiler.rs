@@ -33,7 +33,7 @@ use sql_parser::{
     UnaryOperator,
 };
 use sql_scalar::{
-    BinaryOp, Comparison, IntegerType, Node as Expr, NodeId, OverflowPolicy,
+    BinaryOp, Comparison, IntegerType, IntegerWidth, Node as Expr, NodeId, OverflowPolicy,
     Program as Expressions, SqlType, Value,
 };
 use std::{collections::HashMap, ops::Range, sync::Arc};
@@ -87,10 +87,13 @@ pub struct BoundSql {
     pub outputs: Vec<SqlType>,
 }
 
+const SIGNED_BIGINT: SqlType = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+
 enum Input<'a> {
     Variable(&'a [u8]),
     Literal(Value),
     Integer(i128),
+    Arithmetic(BinaryOp, Box<[Input<'a>; 2]>),
 }
 
 enum Predicate<'a> {
@@ -435,7 +438,30 @@ fn strip_parentheses(mut node: &Node) -> &Node {
 
 impl<'a> Input<'a> {
     fn decode(node: &'a Node) -> Option<Self> {
+        Self::decode_at(node, 0)
+    }
+
+    fn decode_at(node: &'a Node, depth: usize) -> Option<Self> {
+        // Leave room for the enclosing comparison or assignment in the scalar program.
+        if depth >= 60 {
+            return None;
+        }
         let node = strip_parentheses(node);
+        if let Some(binary) = node.as_binary() {
+            let operation = match binary.operator() {
+                BinaryOperator::Add => BinaryOp::AddSigned,
+                BinaryOperator::Subtract => BinaryOp::SubSigned,
+                BinaryOperator::Multiply => BinaryOp::MulSigned,
+                _ => return None,
+            };
+            return Some(Self::Arithmetic(
+                operation,
+                Box::new([
+                    Self::decode_at(binary.left(), depth + 1)?,
+                    Self::decode_at(binary.right(), depth + 1)?,
+                ]),
+            ));
+        }
         if let Some(name) = identifier(node) {
             return Some(Self::Variable(name));
         }
@@ -482,7 +508,7 @@ impl<'a> Predicate<'a> {
             BinaryOperator::Greater => Comparison::Gt,
             BinaryOperator::GreaterEqual => Comparison::Ge,
             BinaryOperator::NullSafeEqual => Comparison::NullSafeEq,
-            _ => return None,
+            _ => return Input::decode(node).map(Self::Truth),
         };
         Some(Self::Compare(
             comparison,
@@ -605,6 +631,7 @@ impl<'a> Binder<'a> {
                 .lookup(name)
                 .map(|binding| Some(binding.ty))
                 .ok_or_else(|| CompileError::UnknownSource(name.to_vec())),
+            Input::Arithmetic(..) => Ok(Some(SIGNED_BIGINT)),
             _ => Ok(None),
         }
     }
@@ -638,6 +665,17 @@ impl<'a> Binder<'a> {
                     return Err(CompileError::Unsupported);
                 }
                 Expr::Constant(value.clone())
+            }
+            Input::Arithmetic(operation, operands) => {
+                if target.is_some_and(|target| {
+                    !matches!(target, SqlType::Integer(IntegerType::Signed(_)))
+                }) {
+                    return Err(CompileError::Unsupported);
+                }
+                let [left, right] = operands.as_ref();
+                let left = self.bind_input(left, Some(SIGNED_BIGINT))?;
+                let right = self.bind_input(right, Some(SIGNED_BIGINT))?;
+                Expr::Binary(*operation, left, right)
             }
             Input::Integer(value) => Expr::Constant(match target {
                 Some(SqlType::Integer(IntegerType::Signed(_))) => {

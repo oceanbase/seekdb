@@ -44,6 +44,18 @@ CREATE PROCEDURE bad_width()
 BEGIN
   DECLARE invalid_display INT(256);
 END//
+CREATE PROCEDURE integer_steps(IN limit_at INT, OUT result INT)
+BEGIN
+  DECLARE steps INT DEFAULT 2 - 2;
+  WHILE steps < limit_at DO
+    SET steps = steps + 1;
+  END WHILE;
+  SET result = (steps + 2) * 3 - 1;
+END//
+CREATE PROCEDURE signed_wide(IN amount BIGINT, OUT result BIGINT)
+BEGIN
+  SET result = amount + 1;
+END//
 DELIMITER ;//
 SET sql_mode = '';
 DELIMITER //;
@@ -79,7 +91,15 @@ SELECT @decimal_value;
 CALL relaxed_copy(128, @relaxed_value);
 SHOW WARNINGS;
 SELECT @relaxed_value;
+CALL integer_steps(4, @step_value);
+SELECT @step_value;
+CALL integer_steps(NULL, @step_value);
+SELECT @step_value;
+--error 1690
+CALL signed_wide(9223372036854775807, @step_value);
 --disable_query_log
+DROP PROCEDURE integer_steps;
+DROP PROCEDURE signed_wide;
 DROP PROCEDURE copy_signed;
 DROP PROCEDURE copy_unsigned;
 DROP PROCEDURE literal_widths;
