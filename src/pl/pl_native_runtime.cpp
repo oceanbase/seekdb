@@ -967,16 +967,28 @@ constexpr struct {
 runtime::RoutineType to_routine_type(const ObDataType &type)
 {
   using runtime::ScalarKind;
-  if (type.get_meta_type().is_varbinary() && type.get_length() >= 0) {
-    return {RoutineTypeKind::Varbinary, 0, 0, 0, static_cast<uint32_t>(type.get_length()), ScalarKind::Null};
-  }
-  const auto collation = native_text_kind(type.get_collation_type());
-  // MySQL routine declarations record the width without a length qualifier.
-  // The PL character cast uses that width in characters for non-binary VARCHAR.
-  if (type.get_obj_type() == ObVarcharType && collation != ScalarKind::Null && type.get_length() >= 0) {
-    return {RoutineTypeKind::Varchar, 0, 0, 0, static_cast<uint32_t>(type.get_length()), collation};
+  if (type.get_length() >= 0) {
+    const auto &meta = type.get_meta_type();
+    const auto length = static_cast<uint32_t>(type.get_length());
+    if (meta.is_varbinary_or_binary()) {
+      const auto kind = meta.is_binary() ? RoutineTypeKind::Binary : RoutineTypeKind::Varbinary;
+      return {kind, 0, 0, 0, length, ScalarKind::Null};
+    }
+    // MySQL routine declarations record the width without a length qualifier.
+    // PL character casts count characters for non-binary strings.
+    const auto collation = native_text_kind(type.get_collation_type());
+    if (meta.is_varchar_or_char() && collation != ScalarKind::Null) {
+      const auto kind = meta.is_char() ? RoutineTypeKind::Char : RoutineTypeKind::Varchar;
+      return {kind, 0, 0, 0, length, collation};
+    }
   }
   if (!type.is_zero_fill()) {
+    const auto obj_type = type.get_obj_type();
+    const auto scale = type.get_scale();
+    if ((obj_type == ObFloatType || obj_type == ObDoubleType) && (scale < 0 || scale >= OB_NOT_FIXED_SCALE)) {
+      const auto kind = obj_type == ObFloatType ? RoutineTypeKind::Float : RoutineTypeKind::Double;
+      return {kind, 0, 0, 0, 0, ScalarKind::Null};
+    }
     for (const auto &entry : integer_types) {
       if (type.get_obj_type() == entry.signed_type) {
         return {RoutineTypeKind::Signed, entry.width, 0, 0, 0, ScalarKind::Null};
@@ -1003,18 +1015,22 @@ ObDataType from_routine_type(const runtime::RoutineType &spec)
     meta.set_number();
     type.set_precision(spec.precision);
     type.set_scale(spec.scale);
-  } else if (spec.kind == RoutineTypeKind::Varchar) {
+  } else if (spec.kind == RoutineTypeKind::Float || spec.kind == RoutineTypeKind::Double) {
+    const auto obj_type = spec.kind == RoutineTypeKind::Float ? ObFloatType : ObDoubleType;
+    meta.set_type(obj_type);
+    type.set_accuracy(ObAccuracy::DDL_DEFAULT_ACCURACY[obj_type]);
+  } else if (spec.kind == RoutineTypeKind::Varchar || spec.kind == RoutineTypeKind::Char) {
     using runtime::ScalarKind;
     const auto collation = spec.text_collation == ScalarKind::Utf8mb4Bin ? CS_TYPE_UTF8MB4_BIN
         : spec.text_collation == ScalarKind::Utf8mb4GeneralCi ? CS_TYPE_UTF8MB4_GENERAL_CI
         : CS_TYPE_UTF8MB4_UNICODE_CI;
-    meta.set_varchar();
+    meta.set_type(spec.kind == RoutineTypeKind::Char ? ObCharType : ObVarcharType);
     meta.set_collation_type(collation);
     meta.set_collation_level(CS_LEVEL_IMPLICIT);
     type.set_length_semantics(LS_CHAR);
     type.set_length(spec.max_length);
-  } else if (spec.kind == RoutineTypeKind::Varbinary) {
-    meta.set_varchar();
+  } else if (spec.kind == RoutineTypeKind::Varbinary || spec.kind == RoutineTypeKind::Binary) {
+    meta.set_type(spec.kind == RoutineTypeKind::Binary ? ObCharType : ObVarcharType);
     meta.set_collation_type(CS_TYPE_BINARY);
     meta.set_collation_level(CS_LEVEL_IMPLICIT);
     type.set_charset_type(CHARSET_BINARY);
@@ -1096,7 +1112,8 @@ int compile_routine_body(const share::schema::ObRoutineInfo &routine, const Pars
       native_division_by_zero_is_error(session),
       div_precision_increment,
       OB_ERR_WRONG_VALUE_FOR_VAR,
-      native_text_kind(session.get_local_collation_connection())};
+      native_text_kind(session.get_local_collation_connection()),
+      is_pad_char_to_full_length(mode)};
   auto compilation = runtime::compile_body(*syntax.statement(),
                                            {reinterpret_cast<const uint8_t *>(source.ptr()), static_cast<size_t>(source.length())},
                                            {parameters.data(), parameters.size()},
@@ -1131,7 +1148,10 @@ int compile_routine_body(const share::schema::ObRoutineInfo &routine, const Pars
     case BodyStatus::IntegerWidthTooLarge:
       LOG_USER_ERROR(OB_ERR_TOO_BIG_DISPLAYWIDTH, identifier_text.convert(name), static_cast<int64_t>(result->precision));
       return OB_ERR_TOO_BIG_DISPLAYWIDTH;
-    case BodyStatus::VarbinaryWidthTooLarge:
+    case BodyStatus::InvalidFloatingPrecision:
+      LOG_USER_ERROR(OB_ERR_COLUMN_SPEC, name.length(), name.ptr());
+      return OB_ERR_COLUMN_SPEC;
+    case BodyStatus::StringWidthTooLarge:
       LOG_USER_ERROR(OB_ERR_TOO_LONG_COLUMN_LENGTH,
           identifier_text.convert(name), static_cast<int>(result->precision));
       return OB_ERR_TOO_LONG_COLUMN_LENGTH;
@@ -1265,7 +1285,7 @@ int prepare_routine_sql(NativeSqlPrepareContext &context,
       bindings.reserve(command.inputs.size());
       for (const auto &input : command.inputs) {
         const auto type = from_routine_type(input);
-        bindings.push_back({type.get_meta_type(), type.get_accuracy(), false});
+        bindings.push_back({type.get_meta_type(), type.get_accuracy(), type.get_obj_type() == ObCharType});
       }
       if (opens_cursor) {
         commands.push_back({NativeCursor{command.cursor, Op::CursorOpen, sql.text_, sql.prepared_text_,

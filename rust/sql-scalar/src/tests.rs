@@ -538,6 +538,41 @@ fn floating_values_order_nan_after_numbers_and_treat_signed_zero_as_equal() {
 }
 
 #[test]
+fn membership_and_case_convert_only_the_floating_comparison_pairs() {
+    let program = Program::prepare(vec![
+        Node::Input(0),
+        Node::Input(1),
+        Node::Input(2),
+        signed(1),
+        signed(2),
+        signed(0),
+        Node::In {
+            input: 0,
+            members: vec![1, 2],
+            collation: None,
+            negated: false,
+        },
+        Node::Case {
+            selector: Some(CaseSelector { input: 0, collation: None }),
+            arms: vec![(1, 3), (2, 4)],
+            otherwise: Some(5),
+            text_type: None,
+        },
+    ]).unwrap();
+    let mut values = [
+        Value::Signed(9_007_199_254_740_993),
+        Value::Float64(0.0),
+        Value::Signed(9_007_199_254_740_992),
+    ];
+    assert_eq!(program.evaluate(6, &values), Ok(Value::Signed(0)));
+    assert_eq!(program.evaluate(7, &values), Ok(Value::Signed(0)));
+
+    values[1] = Value::Float64(9_007_199_254_740_992.0);
+    assert_eq!(program.evaluate(6, &values), Ok(Value::Signed(1)));
+    assert_eq!(program.evaluate(7, &values), Ok(Value::Signed(1)));
+}
+
+#[test]
 fn calendar_zero_values_and_nulls_have_separate_ordering() {
     let zero = ValueRef::Temporal(Temporal::Date(None));
     let before_epoch = ValueRef::Temporal(Temporal::Date(Some(-1)));
@@ -554,7 +589,7 @@ fn calendar_zero_values_and_nulls_have_separate_ordering() {
 
 #[test]
 fn varchar_assignment_measures_characters_and_retains_target_collation() {
-    let target = VarcharType {
+    let target = CharacterType {
         max_chars: 2,
         text: TextType::utf8mb4(TextCollation::Utf8mb4Bin, CollationCoercibility::Implicit),
     };
@@ -589,7 +624,7 @@ fn procedural_when_evaluates_a_reached_candidate_with_null_selector() {
 
 #[test]
 fn varbinary_assignment_counts_raw_bytes_and_keeps_spaces_significant() {
-    let target = SqlType::Varbinary(VarbinaryType {
+    let target = SqlType::Varbinary(BinaryStringType {
         max_bytes: 2,
         coercibility: CollationCoercibility::Implicit,
     });
@@ -607,4 +642,33 @@ fn varbinary_assignment_counts_raw_bytes_and_keeps_spaces_significant() {
         Err(Error::ValueTooLong),
     );
     assert_eq!(program.evaluate(1, &[Value::Null]), Ok(Value::Null));
+}
+
+#[test]
+fn fixed_character_assignment_measures_characters_and_pads_only_in_pad_mode() {
+    let target = CharacterType {
+        max_chars: 2,
+        text: TextType {
+            collation: SqlCollation::Native(TextCollation::Utf8mb4UnicodeCi),
+            coercibility: CollationCoercibility::Implicit,
+        },
+    };
+    let program = Program::prepare(vec![
+        Node::Input(0),
+        Node::assignment(0, SqlType::Char(target), OverflowPolicy::Error),
+        Node::AssignCharacter {
+            input: 0,
+            target,
+            overflow: OverflowPolicy::Error,
+            assignment: CharacterAssignment::Fixed { pad: true },
+        },
+    ])
+    .unwrap();
+    let value = |source: &str| Value::Text(Arc::from(source.as_bytes()), target.text);
+    assert_eq!(program.evaluate(1, &[value("中")]), Ok(value("中")));
+    assert_eq!(program.evaluate(2, &[value("中")]), Ok(value("中 ")));
+    assert_eq!(program.evaluate(1, &[value("a  ")]), Ok(value("a")));
+    assert_eq!(program.evaluate(2, &[value("a  ")]), Ok(value("a ")));
+    assert_eq!(program.evaluate(1, &[value("中😀a")]), Err(Error::ValueTooLong));
+    assert_eq!(program.evaluate(2, &[Value::Null]), Ok(Value::Null));
 }

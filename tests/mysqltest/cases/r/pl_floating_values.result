@@ -1,3 +1,4 @@
+ERROR 42000: Incorrect column specifier for column 'local_value'
 CALL fp_copy(1, 0.3333333333333, -1.234567890123, -1.0, @s, @d, @order_flag);
 SELECT @s, @d, @order_flag, single_value, double_value FROM fp_rows WHERE seq=1;
 @s	@d	@order_flag	single_value	double_value
@@ -10,3 +11,11 @@ CALL fp_copy(3, 0.125, 1.25, 1.0, @s, @d, @order_flag);
 SELECT @s, @d, @order_flag, single_value, double_value FROM fp_rows WHERE seq=3;
 @s	@d	@order_flag	single_value	double_value
 0.125	1.25	1	0.125	1.25
+SELECT fp_promoted(1E40) AS wide;
+wide
+1e40
+SELECT fp_single(1E40);
+ERROR 22003: Out of range value for column
+SELECT fp_mixed(9007199254740992,9007199254740993,1E20) AS mixed;
+mixed
+10

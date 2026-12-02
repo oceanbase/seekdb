@@ -18,8 +18,8 @@ use crate::{
 use sql_scalar::{
     BinaryOp, BitwiseOp, CalendarDate, CalendarDateTime, CaseSelector, CollationCoercibility,
     Comparison, DecimalDisplay, DecimalOp, DecimalType, DivisionByZero, EnumSetInner, EnumSetKind, EnumSetType,
-    FloatingOperation, IntegerOperation, IntegerType, IntegerWidth, Node, OverflowPolicy, SqlCollation, Temporal,
-    SqlType, TextCollation, TextType, Truth, Value, VarbinaryType, VarcharType,
+    FloatingOperation, FloatingType, IntegerOperation, IntegerType, IntegerWidth, Node, OverflowPolicy, SqlCollation, Temporal,
+    SqlType, TextCollation, TextType, Truth, Value, BinaryStringType, CharacterType,
 };
 use std::sync::Arc;
 
@@ -39,6 +39,7 @@ mod ffi {
         div_precision_increment: i64,
         invalid_signal_item_code: i32,
         connection_collation: ScalarKind,
+        pad_char_to_full_length: bool,
     }
 
     struct RoutineParameter {
@@ -54,7 +55,8 @@ mod ffi {
         ScaleTooLarge,
         ScaleExceedsPrecision,
         IntegerWidthTooLarge,
-        VarbinaryWidthTooLarge,
+        InvalidFloatingPrecision,
+        StringWidthTooLarge,
         InvalidIntegerParameter,
         DuplicateVariable,
         LabelMismatch,
@@ -82,6 +84,10 @@ mod ffi {
         Decimal,
         Varchar,
         Varbinary,
+        Char,
+        Binary,
+        Float,
+        Double,
     }
 
     struct RoutineType {
@@ -954,17 +960,25 @@ fn decode_routine_type(spec: &ffi::RoutineType) -> Option<SqlType> {
         Kind::Signed => SqlType::Integer(IntegerType::Signed(IntegerWidth::from_bits(spec.width)?)),
         Kind::Unsigned => SqlType::Integer(IntegerType::Unsigned(IntegerWidth::from_bits(spec.width)?)),
         Kind::Decimal => SqlType::Decimal(DecimalType::new(spec.precision, spec.scale).ok()?),
-        Kind::Varchar => SqlType::Varchar(VarcharType {
-            max_chars: spec.max_length,
-            text: TextType::utf8mb4(
-                native_collation(spec.text_collation)?,
-                CollationCoercibility::Implicit,
-            ),
-        }),
-        Kind::Varbinary => SqlType::Varbinary(VarbinaryType {
-            max_bytes: spec.max_length,
-            coercibility: CollationCoercibility::Implicit,
-        }),
+        Kind::Float => SqlType::Floating(FloatingType::Single),
+        Kind::Double => SqlType::Floating(FloatingType::Double),
+        Kind::Varchar | Kind::Char => {
+            let ty = CharacterType {
+                max_chars: spec.max_length,
+                text: TextType::utf8mb4(
+                    native_collation(spec.text_collation)?,
+                    CollationCoercibility::Implicit,
+                ),
+            };
+            if spec.kind == Kind::Char { SqlType::Char(ty) } else { SqlType::Varchar(ty) }
+        }
+        Kind::Varbinary | Kind::Binary => {
+            let ty = BinaryStringType {
+                max_bytes: spec.max_length,
+                coercibility: CollationCoercibility::Implicit,
+            };
+            if spec.kind == Kind::Binary { SqlType::Binary(ty) } else { SqlType::Varbinary(ty) }
+        }
         _ => return None,
     })
 }
@@ -989,8 +1003,11 @@ fn encode_routine_type(ty: SqlType) -> ffi::RoutineType {
             spec.precision = ty.precision();
             spec.scale = ty.scale();
         }
-        SqlType::Varchar(ty) => {
-            spec.kind = Kind::Varchar;
+        SqlType::Floating(FloatingType::Single) => spec.kind = Kind::Float,
+        SqlType::Floating(FloatingType::Double) => spec.kind = Kind::Double,
+        SqlType::Varchar(text) | SqlType::Char(text) => {
+            spec.kind = if matches!(ty, SqlType::Char(_)) { Kind::Char } else { Kind::Varchar };
+            let ty = text;
             spec.max_length = ty.max_chars;
             spec.text_collation = match ty.text.collation {
                 SqlCollation::Native(TextCollation::Utf8mb4Bin) => ScalarKind::Utf8mb4Bin,
@@ -999,9 +1016,9 @@ fn encode_routine_type(ty: SqlType) -> ffi::RoutineType {
                 SqlCollation::Other(_) => ScalarKind::Null,
             };
         }
-        SqlType::Varbinary(ty) => {
-            spec.kind = Kind::Varbinary;
-            spec.max_length = ty.max_bytes;
+        SqlType::Varbinary(bytes) | SqlType::Binary(bytes) => {
+            spec.kind = if matches!(ty, SqlType::Binary(_)) { Kind::Binary } else { Kind::Varbinary };
+            spec.max_length = bytes.max_bytes;
         }
     }
     spec
@@ -1055,6 +1072,7 @@ fn compile_body(
         div_precision_increment: u8::try_from(options.div_precision_increment).ok(),
         invalid_signal_item_code: options.invalid_signal_item_code,
         connection_collation: native_collation(options.connection_collation),
+        pad_char_to_full_length: options.pad_char_to_full_length,
     };
     result.status = match compile_routine(syntax, source, &parameters, return_type, options) {
         Ok(None) | Err(CompileError::Unsupported) => BodyStatus::Unsupported,
@@ -1097,10 +1115,14 @@ fn compile_body(
             result.precision = sql_parser::INTEGER_DISPLAY_WIDTH_LIMIT as u64;
             BodyStatus::IntegerWidthTooLarge
         }
-        Err(CompileError::VarbinaryWidthTooLarge(name)) => {
+        Err(CompileError::InvalidFloatingPrecision(name)) => {
             result.name = name;
-            result.precision = u64::from(VarbinaryType::MAX_DECLARED_BYTES);
-            BodyStatus::VarbinaryWidthTooLarge
+            BodyStatus::InvalidFloatingPrecision
+        }
+        Err(CompileError::StringWidthTooLarge { name, limit }) => {
+            result.name = name;
+            result.precision = u64::from(limit);
+            BodyStatus::StringWidthTooLarge
         }
         Err(CompileError::InvalidIntegerParameter(text)) => {
             result.name = text;
