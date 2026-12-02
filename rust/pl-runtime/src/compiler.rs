@@ -22,8 +22,10 @@ use sql_parser::{
     MembershipSource, Node, NodeKind, SqlSymbolBinding, TypeName, UnaryOperator,
     bind_integer_declaration, embedded_sql_symbols,
     expression::{
-        between_lower, between_upper, is_test, membership_expressions, membership_source,
-        parenthesized_expression, predicate_negated, predicate_subject, type_syntax,
+        between_lower, between_upper, case_arms, case_condition, case_else, case_has_else,
+        case_has_operand, case_operand, case_result, is_test, membership_expressions,
+        membership_source, parenthesized_expression, predicate_negated, predicate_subject,
+        type_syntax,
     },
     is_supported_cursor_query,
     query::{assignment_target, assignment_value, name_is_wildcard, name_parts},
@@ -41,9 +43,9 @@ use sql_parser::{
     routine_sql_targets, setting_assignments,
 };
 use sql_scalar::{
-    BinaryOp, BitwiseOp, Comparison, DecimalOp, DivisionByZero, IntegerOperation, IntegerType,
-    IntegerWidth, Node as Expr, NodeId, OverflowPolicy, Program as Expressions, SqlType, Truth,
-    Value,
+    BinaryOp, BitwiseOp, CaseSelector, Comparison, DecimalOp, DivisionByZero, IntegerOperation,
+    IntegerType, IntegerWidth, Node as Expr, NodeId, OverflowPolicy, Program as Expressions,
+    SqlType, Truth, Value,
 };
 use std::{collections::HashMap, ops::Range, sync::Arc};
 
@@ -147,6 +149,64 @@ enum Input<'a> {
     NegateInteger(Box<Input<'a>>),
     IntegerCast(IntegerType, Box<Input<'a>>),
     Predicate(Box<Predicate<'a>>),
+    Choice(Box<Choice<'a>>),
+}
+
+enum Choice<'a> {
+    Case {
+        selector: Option<Input<'a>>,
+        arms: Vec<[Input<'a>; 2]>,
+        otherwise: Option<Input<'a>>,
+    },
+    FirstNonNull(Vec<Input<'a>>),
+}
+
+impl<'a> Choice<'a> {
+    fn decode(node: &'a Node, depth: usize) -> Option<Self> {
+        let decode = |operand| Input::decode_at(operand, depth);
+        if node.kind() == NodeKind::Case {
+            let selector = if case_has_operand(node) {
+                Some(decode(case_operand(node))?)
+            } else {
+                None
+            };
+            let otherwise = if case_has_else(node) {
+                Some(decode(case_else(node))?)
+            } else {
+                None
+            };
+            let arms = case_arms(node)
+                .iter()
+                .map(|arm| Some([decode(case_condition(arm))?, decode(case_result(arm))?]))
+                .collect::<Option<Vec<_>>>()?;
+            return Some(Self::Case {
+                selector,
+                arms,
+                otherwise,
+            });
+        }
+        let (name, arguments) = node.unqualified_call()?;
+        if name.eq_ignore_ascii_case("if") {
+            let [condition, yes, no] = arguments else {
+                return None;
+            };
+            return Some(Self::Case {
+                selector: None,
+                arms: vec![[decode(condition)?, decode(yes)?]],
+                otherwise: Some(decode(no)?),
+            });
+        }
+        if (name.eq_ignore_ascii_case("ifnull") && arguments.len() == 2)
+            || (name.eq_ignore_ascii_case("coalesce") && !arguments.is_empty())
+        {
+            return arguments
+                .iter()
+                .map(decode)
+                .collect::<Option<Vec<_>>>()
+                .map(Self::FirstNonNull);
+        }
+        None
+    }
 }
 
 enum LogicalOperator {
@@ -548,6 +608,9 @@ impl<'a> Input<'a> {
             return None;
         }
         let node = strip_parentheses(node);
+        if let Some(choice) = Choice::decode(node, depth + 1) {
+            return Some(Self::Choice(Box::new(choice)));
+        }
         if let Some(predicate) = Predicate::decode(node, depth + 1) {
             return Some(Self::Predicate(Box::new(predicate)));
         }
@@ -842,6 +905,7 @@ impl<'a> Binder<'a> {
             Input::Quotient(operands) => Ok(Some(SqlType::Decimal(
                 self.quotient_type(operands)?.calculation_type(),
             ))),
+            Input::Choice(choice) => Ok(self.choice_type(choice)?.value_type()),
             Input::Bitwise(..) | Input::InvertBits(_) => Ok(Some(UNSIGNED_BIGINT)),
             Input::Predicate(_) | Input::NegateInteger(_) => Ok(Some(SIGNED_BIGINT)),
             Input::IntegerCast(ty, _) => Ok(Some(SqlType::Integer(*ty))),
@@ -925,6 +989,7 @@ impl<'a> Binder<'a> {
             Input::Quotient(operands) => {
                 return self.quotient_type(operands).map(ArithmeticType::Decimal);
             }
+            Input::Choice(choice) => return self.choice_type(choice),
             _ => {}
         }
         let ty = match self.input_type(input)? {
@@ -953,6 +1018,145 @@ impl<'a> Binder<'a> {
         DecimalType::new(digits as u8, 0)
             .expect("integer precision fits DECIMAL")
             .into()
+    }
+
+    fn choice_type(&self, choice: &Choice<'_>) -> Result<ArithmeticType, CompileError> {
+        match choice {
+            Choice::Case {
+                arms, otherwise, ..
+            } => self.merge_choice_types(arms.iter().map(|arm| &arm[1]).chain(otherwise.as_ref())),
+            Choice::FirstNonNull(values) => self.merge_choice_types(values.iter()),
+        }
+    }
+
+    fn merge_choice_types<'b>(
+        &self,
+        values: impl Iterator<Item = &'b Input<'b>>,
+    ) -> Result<ArithmeticType, CompileError> {
+        let mut result = ArithmeticType::Null;
+        let mut decimal = None;
+        for value in values {
+            let ty = self.arithmetic_operand_type(value)?;
+            if matches!(ty, ArithmeticType::Null) {
+                continue;
+            }
+            let bound = Self::decimal_arithmetic_type(value, ty);
+            decimal = Some(match decimal {
+                Some(previous) => bound
+                    .choice(previous)
+                    .map_err(|_| CompileError::Unsupported)?,
+                None => bound,
+            });
+            result = match (result, ty) {
+                (ArithmeticType::Null, ty) => ty,
+                (ArithmeticType::Integer(left), ArithmeticType::Integer(right)) => {
+                    use IntegerType::{Signed, Unsigned};
+                    match (left, right) {
+                        (Signed(left), Signed(right)) => {
+                            ArithmeticType::Integer(Signed(if left as u8 >= right as u8 {
+                                left
+                            } else {
+                                right
+                            }))
+                        }
+                        (Unsigned(left), Unsigned(right)) => {
+                            ArithmeticType::Integer(Unsigned(if left as u8 >= right as u8 {
+                                left
+                            } else {
+                                right
+                            }))
+                        }
+                        (Signed(_), Unsigned(IntegerWidth::Bits64))
+                        | (Unsigned(IntegerWidth::Bits64), Signed(_)) => {
+                            ArithmeticType::Decimal(bound)
+                        }
+                        _ => ArithmeticType::Integer(Signed(IntegerWidth::Bits64)),
+                    }
+                }
+                _ => ArithmeticType::Decimal(bound),
+            };
+        }
+        if let (ArithmeticType::Decimal(_), Some(decimal)) = (result, decimal) {
+            return Ok(ArithmeticType::Decimal(decimal));
+        }
+        Ok(result)
+    }
+
+    fn bind_choice_value(
+        &mut self,
+        input: &Input<'_>,
+        target: ArithmeticType,
+    ) -> Result<NodeId, CompileError> {
+        let source = self.arithmetic_operand_type(input)?;
+        let id = self.bind_input(input, source.value_type())?;
+        let convert = match (source, target) {
+            (ArithmeticType::Integer(_), ArithmeticType::Decimal(_)) => Expr::IntegerToDecimal(id),
+            (
+                ArithmeticType::Integer(IntegerType::Unsigned(_)),
+                ArithmeticType::Integer(IntegerType::Signed(_)),
+            ) => Expr::ReinterpretInteger {
+                input: id,
+                signed: true,
+            },
+            _ => return Ok(id),
+        };
+        Ok(self.emit_expression(convert))
+    }
+
+    fn bind_choice(
+        &mut self,
+        choice: &Choice<'_>,
+        ty: ArithmeticType,
+    ) -> Result<Expr, CompileError> {
+        match choice {
+            Choice::Case {
+                selector,
+                arms,
+                otherwise,
+            } => {
+                let (selector, selector_type) = if let Some(input) = selector {
+                    let ty = self.merge_choice_types(
+                        std::iter::once(input).chain(arms.iter().map(|arm| &arm[0])),
+                    )?;
+                    let id = self.bind_choice_value(input, ty)?;
+                    (
+                        Some(CaseSelector {
+                            input: id,
+                            collation: None,
+                        }),
+                        ty,
+                    )
+                } else {
+                    (None, ArithmeticType::Null)
+                };
+                let arms = arms
+                    .iter()
+                    .map(|[condition, value]| {
+                        Ok((
+                            self.bind_choice_value(condition, selector_type)?,
+                            self.bind_choice_value(value, ty)?,
+                        ))
+                    })
+                    .collect::<Result<Vec<_>, CompileError>>()?;
+                let otherwise = otherwise
+                    .as_ref()
+                    .map(|value| self.bind_choice_value(value, ty))
+                    .transpose()?;
+                Ok(Expr::Case {
+                    selector,
+                    arms,
+                    otherwise,
+                    text_type: None,
+                })
+            }
+            Choice::FirstNonNull(inputs) => Ok(Expr::FirstNonNull {
+                inputs: inputs
+                    .iter()
+                    .map(|value| self.bind_choice_value(value, ty))
+                    .collect::<Result<_, _>>()?,
+                text_type: None,
+            }),
+        }
     }
 
     fn check_input_type(target: Option<SqlType>, source: SqlType) -> Result<(), CompileError> {
@@ -1010,6 +1214,13 @@ impl<'a> Binder<'a> {
             Input::Predicate(predicate) => {
                 Self::check_input_type(target, SIGNED_BIGINT)?;
                 self.bind_predicate(predicate)?
+            }
+            Input::Choice(choice) => {
+                let ty = self.choice_type(choice)?;
+                if let Some(ty) = ty.value_type() {
+                    Self::check_input_type(target, ty)?;
+                }
+                self.bind_choice(choice, ty)?
             }
             Input::Arithmetic(operation, operands) => {
                 let (operation, ty) = self.arithmetic_operation(*operation, operands)?;
