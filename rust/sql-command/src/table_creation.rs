@@ -23,6 +23,7 @@ use crate::index_definition::{TableIndex, TableIndexError};
 use crate::partition_definition::PartitionDefinition;
 use crate::{scalar_table_option, storage_chunk};
 use crate::table_copy::TableName;
+use crate::table_storage::{self, KeyLayout, Storage};
 use sql_parser::{DatabaseOption, Node, NodeKind, TablePrimaryKey, TableNameSyntax, TableOrganization, TableSelectMode};
 
 #[derive(Clone, Copy)]
@@ -212,13 +213,15 @@ pub(crate) trait TableDefinitionCompiler {
         indexes: &mut Vec<usize>,
     ) -> Result<(), Self::Error>;
     fn bind_query(&mut self, query: &Node, specified_columns: bool) -> Result<(), Self::Error>;
-    fn begin_options(&mut self, encoding: DatabaseEncoding)
+    fn has_physical_primary(&self) -> bool;
+    fn begin_options(&mut self, encoding: DatabaseEncoding, layout: KeyLayout)
         -> Result<(scalar_table_option::Context, storage_chunk::Limits), Self::Error>;
     fn apply_scalar_option(&mut self, bound: scalar_table_option::Binding<'_>) -> Result<(), Self::Error>;
     fn apply_json_storage(&mut self, bound: storage_chunk::JsonStorage<'_>) -> Result<(), Self::Error>;
-    fn finish_options(&mut self) -> Result<(), Self::Error>;
+    fn storage_facts(&self) -> Result<table_storage::Facts, Self::Error>;
+    fn apply_storage(&mut self, storage: Storage<'_>) -> Result<(), Self::Error>;
     fn bind_partition(&mut self, partition: Option<&PartitionDefinition<'_>>) -> Result<(), Self::Error>;
-    fn complete_schema(&mut self, if_not_exists: bool) -> Result<(), Self::Error>;
+    fn complete_schema(&mut self, if_not_exists: bool, add_tablet_sequence: bool) -> Result<(), Self::Error>;
     fn begin_indexes(&mut self) -> usize;
     fn apply_index(&mut self, index: &TableIndex<'_>) -> Result<(), Self::Error>;
     fn finish_indexes(&mut self, validate: bool) -> Result<(), Self::Error>;
@@ -374,7 +377,8 @@ impl TableCreation {
         } else {
             None
         };
-        let (option_context, chunk_limits) = compiler.begin_options(encoding).map_err(Compiler)?;
+        let layout = KeyLayout::for_create(organization, compiler.has_physical_primary());
+        let (option_context, chunk_limits) = compiler.begin_options(encoding, layout).map_err(Compiler)?;
         for option in syntax.options {
             if matches!(option.kind(), NodeKind::TableCharset | NodeKind::Collation | NodeKind::Organization) {
                 continue;
@@ -386,7 +390,8 @@ impl TableCreation {
                 compiler.apply_scalar_option(bound).map_err(Compiler)?;
             }
         }
-        compiler.finish_options().map_err(Compiler)?;
+        let storage = Storage::resolve(compiler.storage_facts().map_err(Compiler)?, compressors);
+        compiler.apply_storage(storage).map_err(Compiler)?;
         let partition = match syntax.partition {
             Some(node) => Some(PartitionDefinition::bind(node, config::config::max_partition_num())
                 .ok_or(InvalidPartition)?),
@@ -394,7 +399,7 @@ impl TableCreation {
         };
         compiler.bind_partition(partition.as_ref()).map_err(Compiler)?;
         compiler
-            .complete_schema(syntax.if_not_exists)
+            .complete_schema(syntax.if_not_exists, layout.needs_tablet_sequence())
             .map_err(Compiler)?;
         bind_indexes(syntax.elements, indexes, compiler)?;
         for syntax in syntax.elements.iter().filter_map(Node::foreign_key) {

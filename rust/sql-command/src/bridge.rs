@@ -480,6 +480,49 @@ mod ffi {
         chunk: StorageChunkLimits,
     }
 
+    struct CreationKeyLayout {
+        heap: bool,
+        has_physical_primary: bool,
+        tablet_sequence_mode: bool,
+    }
+
+    struct CreationStorageFacts {
+        code: i32,
+        tablet_size: i64,
+        progressive_merge_num: i64,
+        explicit_format: bool,
+        explicit_compressor: bool,
+        max_compressor_buffer: usize,
+        has_lob_threshold: bool,
+        lob_threshold: i64,
+        session_lob_threshold: i64,
+        min_lob_threshold: i64,
+        max_lob_threshold: i64,
+        auto_increment_cache: i64,
+        semistruct_encoding: bool,
+    }
+
+    enum CreationCompression {
+        Explicit,
+        Configured,
+        NameTooLong,
+        Unknown,
+    }
+
+    struct CreationStorageOptions<'a> {
+        tablet_size: i64,
+        progressive_merge_num: i64,
+        use_default_format: bool,
+        default_format: &'a [u8],
+        compression: CreationCompression,
+        compressor_name: &'a [u8],
+        lob_threshold: i64,
+        valid_lob_threshold: bool,
+        set_auto_increment_cache: bool,
+        auto_increment_cache: i64,
+        semistruct_supported: bool,
+    }
+
     enum StorageChunkStatus {
         Valid,
         JsonRequired,
@@ -1126,6 +1169,93 @@ mod ffi {
     struct CreationProjectionNameCheck {
         status: CreationColumnNameStatus,
         index: usize,
+    }
+
+    enum ProjectionSource {
+        None,
+        BaseTable,
+        OtherTable,
+    }
+
+    enum ProjectionWindow {
+        Other,
+        Rank,
+        Distribution,
+    }
+
+    struct ProjectionAccuracy {
+        decimal: bool,
+        precision: i16,
+        scale: i16,
+    }
+
+    struct ProjectionFact {
+        code: i32,
+        source: ProjectionSource,
+        static_scalar: bool,
+        zero_eligible: bool,
+        null_type: bool,
+        restore_sequence: bool,
+        window: ProjectionWindow,
+        accuracy: ProjectionAccuracy,
+    }
+
+    struct ProjectionSourceDefault {
+        code: i32,
+        available: bool,
+        generated: bool,
+        non_null: bool,
+    }
+
+    enum ProjectionDefault {
+        Preserve,
+        Source,
+        SignedZero,
+        UnsignedZero,
+        DoubleZero,
+    }
+
+    struct ProjectionTarget {
+        code: i32,
+        existing: bool,
+        columns: usize,
+        explicit_nullability: bool,
+        check_width: bool,
+        text_width: bool,
+        geometry_reference: bool,
+        hex: bool,
+    }
+
+    struct ProjectionNullability {
+        code: i32,
+        not_null: bool,
+    }
+
+    enum ProjectionPlacement {
+        Append,
+        KeepPosition,
+        MoveToEnd,
+    }
+
+    enum ProjectionWidth {
+        Unchecked,
+        String,
+        Text,
+    }
+
+    enum ProjectionStorage {
+        Preserve,
+        CopySrs,
+        HexAsVarchar,
+    }
+
+    struct ProjectionEdit {
+        placement: ProjectionPlacement,
+        set_nullability: bool,
+        nullable: bool,
+        default_value: ProjectionDefault,
+        width: ProjectionWidth,
+        storage: ProjectionStorage,
     }
 
     struct CreationPrimaryKey<'a> {
@@ -2873,10 +3003,12 @@ mod ffi {
             name: TableNameInput<'_>,
         ) -> i32;
         fn read_creation_database_encoding(ctx: &CreateTableCompileAdapter) -> EncodingFact;
+        fn creation_has_physical_primary(ctx: &CreateTableCompileAdapter) -> bool;
         fn begin_creation_options(
             ctx: Pin<&mut CreateTableCompileAdapter>,
             charset: u16,
             collation: u16,
+            layout: &CreationKeyLayout,
         ) -> TableOptionFacts;
         fn apply_creation_scalar_option(
             ctx: Pin<&mut CreateTableCompileAdapter>, bound: &BoundScalarOption<'_>,
@@ -2884,7 +3016,10 @@ mod ffi {
         fn apply_creation_json_storage(
             ctx: Pin<&mut CreateTableCompileAdapter>, bound: &BoundJsonStorage<'_>,
         ) -> i32;
-        fn finish_creation_options(ctx: Pin<&mut CreateTableCompileAdapter>) -> i32;
+        fn read_creation_storage_options(ctx: &CreateTableCompileAdapter) -> CreationStorageFacts;
+        fn apply_creation_storage_options(
+            ctx: Pin<&mut CreateTableCompileAdapter>, options: &CreationStorageOptions<'_>,
+        ) -> i32;
         fn creation_storage_column(ctx: &CreateTableCompileAdapter, slot: usize) -> CreationStoredColumn;
         fn read_creation_column_facts(ctx: &CreateTableCompileAdapter) -> ColumnBindingFacts;
         fn creation_column_name_limits() -> CreationColumnNameLimits;
@@ -2925,10 +3060,20 @@ mod ffi {
             query: &Node,
             specified_columns: bool,
         ) -> i32;
+        type CreateTableProjectionWriter;
+        fn read_projection(writer: Pin<&mut CreateTableProjectionWriter>, slot: usize) -> ProjectionFact;
+        fn read_projection_source_default(writer: Pin<&mut CreateTableProjectionWriter>) -> ProjectionSourceDefault;
+        fn apply_projection_default(writer: Pin<&mut CreateTableProjectionWriter>, value: ProjectionDefault) -> i32;
+        fn apply_projection_type(writer: Pin<&mut CreateTableProjectionWriter>, null_as_binary: bool,
+            accuracy: &ProjectionAccuracy) -> i32;
+        fn read_projection_target(writer: Pin<&mut CreateTableProjectionWriter>) -> ProjectionTarget;
+        fn read_projection_nullability(writer: &CreateTableProjectionWriter, top_scope: bool) -> ProjectionNullability;
+        fn publish_projection(writer: Pin<&mut CreateTableProjectionWriter>, edit: &ProjectionEdit) -> i32;
         fn apply_creation_partition(ctx: Pin<&mut CreateTableCompileAdapter>, partition: &BoundPartition<'_>) -> i32;
         fn complete_creation_schema(
             ctx: Pin<&mut CreateTableCompileAdapter>,
             if_not_exists: bool,
+            add_tablet_sequence: bool,
         ) -> i32;
         fn begin_creation_indexes(ctx: Pin<&mut CreateTableCompileAdapter>) -> usize;
         fn apply_creation_index(ctx: Pin<&mut CreateTableCompileAdapter>, index: &CreationIndex<'_>) -> i32;
@@ -3447,10 +3592,6 @@ mod ffi {
         unsafe fn bind_column_name<'a>(
             reference: &'a Node, database: &[u8], table: &[u8],
         ) -> BoundColumnName<'a>;
-        unsafe fn configured_table_compressor<'a>(
-            name: &[u8],
-            compressors: &'a [TableCompressorName<'a>],
-        ) -> &'a [u8];
         fn apply_normal_column_attributes(
             attributes: &[Node], ctx: Pin<&mut ColumnAttributeAdapter>, facts: ColumnAttributeFacts,
         ) -> ColumnAttributeResult;
@@ -3490,6 +3631,7 @@ mod ffi {
             names: &[CreationProjectionName<'_>],
             max_length: usize,
         ) -> CreationProjectionNameCheck;
+        fn apply_creation_projections(writer: Pin<&mut CreateTableProjectionWriter>, count: usize) -> i32;
         type TableElementOrder;
         fn apply_creation_element_order(
             writer: Pin<&mut CreateTableElementWriter>,
@@ -7720,9 +7862,18 @@ impl TableDefinitionCompiler for TableDefinitionWire<'_> {
         ))
     }
 
-    fn begin_options(&mut self, encoding: DatabaseEncoding)
+    fn has_physical_primary(&self) -> bool {
+        ffi::creation_has_physical_primary(&self.0)
+    }
+
+    fn begin_options(&mut self, encoding: DatabaseEncoding, layout: crate::table_storage::KeyLayout)
         -> Result<(crate::scalar_table_option::Context, crate::storage_chunk::Limits), i32> {
-        let facts = ffi::begin_creation_options(self.0.as_mut(), encoding.charset, encoding.collation);
+        let layout = ffi::CreationKeyLayout {
+            heap: layout.heap,
+            has_physical_primary: layout.has_physical_primary,
+            tablet_sequence_mode: layout.needs_tablet_sequence(),
+        };
+        let facts = ffi::begin_creation_options(self.0.as_mut(), encoding.charset, encoding.collation, &layout);
         service_result(facts.code)?;
         Ok((facts.scalar.into(), facts.chunk.into()))
     }
@@ -7737,18 +7888,61 @@ impl TableDefinitionCompiler for TableDefinitionWire<'_> {
         service_result(ffi::apply_creation_json_storage(self.0.as_mut(), &wire))
     }
 
-    fn finish_options(&mut self) -> Result<(), i32> {
-        service_result(ffi::finish_creation_options(self.0.as_mut()))
+    fn storage_facts(&self) -> Result<crate::table_storage::Facts, i32> {
+        let facts = ffi::read_creation_storage_options(&self.0);
+        service_result(facts.code)?;
+        Ok(crate::table_storage::Facts {
+            tablet_size: (facts.tablet_size != -1).then_some(facts.tablet_size),
+            progressive_merge_num: (facts.progressive_merge_num != 0).then_some(facts.progressive_merge_num),
+            explicit_format: facts.explicit_format,
+            explicit_compressor: facts.explicit_compressor,
+            max_compressor_buffer: facts.max_compressor_buffer,
+            lob_threshold: facts.has_lob_threshold.then_some(facts.lob_threshold),
+            session_lob_threshold: facts.session_lob_threshold,
+            lob_bounds: facts.min_lob_threshold..=facts.max_lob_threshold,
+            auto_increment_cache: (facts.auto_increment_cache != 0).then_some(facts.auto_increment_cache),
+            semistruct_encoding: facts.semistruct_encoding,
+        })
+    }
+
+    fn apply_storage(&mut self, storage: crate::table_storage::Storage<'_>) -> Result<(), i32> {
+        use crate::table_storage::Compression;
+        use ffi::CreationCompression;
+        let (compression, compressor_name) = match storage.compression {
+            Compression::Explicit => (CreationCompression::Explicit, &[][..]),
+            Compression::Configured(name) => (CreationCompression::Configured, name),
+            Compression::NameTooLong => (CreationCompression::NameTooLong, &[][..]),
+            Compression::Unknown => (CreationCompression::Unknown, &[][..]),
+        };
+        let (valid_lob_threshold, lob_threshold) = match storage.lob_threshold {
+            Ok(value) => (true, value),
+            Err(value) => (false, value),
+        };
+        let options = ffi::CreationStorageOptions {
+            tablet_size: storage.tablet_size,
+            progressive_merge_num: storage.progressive_merge_num,
+            use_default_format: storage.default_format.is_some(),
+            default_format: storage.default_format.as_deref().unwrap_or_default().as_bytes(),
+            compression,
+            compressor_name,
+            lob_threshold,
+            valid_lob_threshold,
+            set_auto_increment_cache: storage.auto_increment_cache.is_some(),
+            auto_increment_cache: storage.auto_increment_cache.unwrap_or_default(),
+            semistruct_supported: storage.semistruct_supported,
+        };
+        service_result(ffi::apply_creation_storage_options(self.0.as_mut(), &options))
     }
 
     fn bind_partition(&mut self, partition: Option<&PartitionDefinition<'_>>) -> Result<(), i32> {
         service_result(ffi::apply_creation_partition(self.0.as_mut(), &partition_wire(partition)))
     }
 
-    fn complete_schema(&mut self, if_not_exists: bool) -> Result<(), i32> {
+    fn complete_schema(&mut self, if_not_exists: bool, add_tablet_sequence: bool) -> Result<(), i32> {
         service_result(ffi::complete_creation_schema(
             self.0.as_mut(),
             if_not_exists,
+            add_tablet_sequence,
         ))
     }
 
@@ -8398,16 +8592,6 @@ fn encode_scalar_table_option(bound: crate::scalar_table_option::Binding<'_>) ->
     result
 }
 
-fn configured_table_compressor<'a>(
-    name: &[u8],
-    compressors: &'a [ffi::TableCompressorName<'a>],
-) -> &'a [u8] {
-    // The parameter inherits the configured C string boundary.
-    let name = name.split(|byte| *byte == 0).next().unwrap_or_default();
-    crate::scalar_table_option::compressor_name(name, compressors.iter().map(|name| name.text))
-        .unwrap_or_default()
-}
-
 impl From<ffi::StorageChunkLimits> for crate::storage_chunk::Limits {
     fn from(limits: ffi::StorageChunkLimits) -> Self {
         Self { min_bytes: limits.min_bytes, max_bytes: limits.max_bytes }
@@ -8962,6 +9146,16 @@ fn validate_creation_projection_names(
         Err((index, error)) => (index, creation_column_status(error)),
     };
     ffi::CreationProjectionNameCheck { status, index }
+}
+
+#[path = "table_projection.rs"]
+mod table_projection;
+
+fn apply_creation_projections(
+    writer: Pin<&mut ffi::CreateTableProjectionWriter>,
+    count: usize,
+) -> i32 {
+    table_projection::apply(writer, count).err().unwrap_or(0)
 }
 
 impl TableCreationBinding {

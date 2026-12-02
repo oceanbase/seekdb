@@ -134,18 +134,6 @@ int ObCreateTableResolver::add_hidden_tablet_seq_col()
   return ret;
 }
 
-int ObCreateTableResolver::set_default_micro_index_clustered_(share::schema::ObTableSchema &table_schema)
-{
-  int ret = OB_SUCCESS;
-  // set default value. If user_specified, it is modifed in resolve_table_option.
-  if (OB_FAIL(ret)) {
-    // error occurred
-  } else {
-    table_schema.set_micro_index_clustered(false);
-  }
-  return ret;
-}
-
 namespace command
 {
 static CreationStorageLimits creation_storage_limits()
@@ -246,23 +234,26 @@ struct CreateTableCompileAdapter
     resolver.collation_type_ = static_cast<ObCollationType>(collation);
   }
 
-  TableOptionFacts begin_options(uint16_t charset, uint16_t collation)
+  bool has_physical_primary() const
+  {
+    return resolver.get_primary_key_size() > 0;
+  }
+
+  TableOptionFacts begin_options(uint16_t charset, uint16_t collation, const CreationKeyLayout &layout)
   {
     resolver.reset();
     apply_encoding(charset, collation);
-    if (resolver.get_primary_key_size() == 0 || resolver.is_organization_set_to_heap()) {
-      resolver.table_mode_.table_organization_mode_ =
-          resolver.is_organization_set_to_heap() ? TOM_HEAP_ORGANIZED : TOM_INDEX_ORGANIZED;
-      resolver.table_mode_.pk_exists_ = resolver.get_primary_key_size() == 0
-          ? TOM_TABLE_WITHOUT_PK : TOM_TABLE_WITH_PK;
+    if (layout.tablet_sequence_mode) {
+      resolver.table_mode_.table_organization_mode_ = layout.heap ? TOM_HEAP_ORGANIZED : TOM_INDEX_ORGANIZED;
+      resolver.table_mode_.pk_exists_ = layout.has_physical_primary ? TOM_TABLE_WITH_PK : TOM_TABLE_WITHOUT_PK;
       resolver.table_mode_.pk_mode_ = TPKM_TABLET_SEQ_PK;
     }
     auto &schema = statement.get_create_table_arg().schema_;
     if (!schema.is_sys_table()) {
       resolver.pctfree_ = 0;
     }
-    const int ret = resolver.set_default_micro_index_clustered_(schema);
-    return {ret, {true, false, false, schema.is_user_table(), OB_NOT_NULL(resolver.session_info_),
+    schema.set_micro_index_clustered(false);
+    return {OB_SUCCESS, {true, false, false, schema.is_user_table(), OB_NOT_NULL(resolver.session_info_),
         OB_MAX_PCTFREE, OB_MAX_LOB_INROW_THRESHOLD}, {OB_MIN_LOB_CHUNK_SIZE, OB_MAX_LOB_CHUNK_SIZE}};
   }
 
@@ -278,11 +269,102 @@ struct CreateTableCompileAdapter
     return ret;
   }
 
-  int finish_options()
+  CreationStorageFacts storage_facts() const
+  {
+    CreationStorageFacts facts{};
+    if (OB_ISNULL(resolver.session_info_)) {
+      facts.code = OB_NOT_INIT;
+      SQL_RESV_LOG_RET(WARN, facts.code, "session_info is null.");
+    } else {
+      facts.tablet_size = resolver.tablet_size_;
+      facts.progressive_merge_num = resolver.progressive_merge_num_;
+      facts.explicit_format = resolver.store_format_ != OB_STORE_FORMAT_INVALID;
+      facts.explicit_compressor = !resolver.compress_method_.empty();
+      facts.max_compressor_buffer = OB_MAX_HEADER_COMPRESSOR_NAME_LENGTH;
+      facts.has_lob_threshold = resolver.is_set_lob_inrow_threshold_;
+      facts.lob_threshold = resolver.lob_inrow_threshold_;
+      if (!facts.has_lob_threshold) {
+        facts.session_lob_threshold = resolver.session_info_->get_default_lob_inrow_threshold();
+      }
+      facts.min_lob_threshold = OB_MIN_LOB_INROW_THRESHOLD;
+      facts.max_lob_threshold = OB_MAX_LOB_INROW_THRESHOLD;
+      facts.auto_increment_cache = resolver.auto_increment_cache_size_;
+      facts.semistruct_encoding = resolver.semistruct_encoding_type_.is_enable_semistruct_encoding();
+    }
+    return facts;
+  }
+
+  int apply_storage(const CreationStorageOptions &options)
   {
     int ret = OB_SUCCESS;
     auto &schema = statement.get_create_table_arg().schema_;
-    OZ(resolver.set_table_option_to_schema(schema));
+    schema.set_block_size(resolver.block_size_);
+    schema.set_tablet_size(options.tablet_size);
+    schema.set_pctfree(resolver.pctfree_);
+    schema.set_collation_type(resolver.collation_type_);
+    schema.set_charset_type(resolver.charset_type_);
+    schema.set_auto_increment(resolver.auto_increment_);
+    schema.set_read_only(resolver.read_only_);
+    schema.set_enable_row_movement(resolver.enable_row_movement_);
+    schema.set_table_mode_struct(resolver.table_mode_);
+    schema.set_dop(resolver.table_dop_);
+    schema.set_progressive_merge_num(options.progressive_merge_num);
+
+    if (options.use_default_format) {
+      if (OB_FAIL(ObStoreFormat::find_store_format_type(syntax_text(options.default_format), resolver.store_format_))) {
+        ret = OB_ERR_UNEXPECTED;
+      } else if (!ObStoreFormat::is_store_format_valid(resolver.store_format_)) {
+        ret = OB_ERR_UNEXPECTED;
+      }
+    }
+    OZ(resolver.get_row_store_type(resolver.store_format_, resolver.row_store_type_));
+
+    if (OB_SUCC(ret)) {
+      switch (options.compression) {
+        case CreationCompression::Explicit:
+          break;
+        case CreationCompression::Configured:
+          resolver.compress_method_ = syntax_text(options.compressor_name);
+          break;
+        case CreationCompression::NameTooLong:
+          ret = OB_BUF_NOT_ENOUGH;
+          break;
+        case CreationCompression::Unknown:
+          ret = OB_ERR_UNEXPECTED;
+          break;
+      }
+    }
+    if (OB_SUCC(ret)) {
+      schema.set_row_store_type(resolver.row_store_type_);
+      schema.set_store_format(resolver.store_format_);
+      schema.set_progressive_merge_round(1);
+      if (OB_FAIL(schema.set_compress_func_name(resolver.compress_method_))
+          || OB_FAIL(schema.set_comment(resolver.comment_))) {
+        SQL_RESV_LOG(WARN, "set table options failed", K(ret));
+      }
+    }
+    if (OB_SUCC(ret)) {
+      resolver.lob_inrow_threshold_ = options.lob_threshold;
+      if (!options.valid_lob_threshold) {
+        ret = OB_INVALID_ARGUMENT;
+        SQL_RESV_LOG(ERROR, "invalid inrow threshold", K(ret), K(options.lob_threshold));
+        LOG_USER_ERROR(OB_INVALID_ARGUMENT, "invalid inrow threshold");
+      } else {
+        schema.set_lob_inrow_threshold(options.lob_threshold);
+      }
+    }
+    if (OB_SUCC(ret) && options.set_auto_increment_cache) {
+      schema.set_auto_increment_cache_size(options.auto_increment_cache);
+    }
+    if (OB_SUCC(ret)) {
+      if (!options.semistruct_supported) {
+        ret = OB_NOT_SUPPORTED;
+        LOG_USER_ERROR(OB_NOT_SUPPORTED, "semistruct encoding is not supported");
+      } else {
+        schema.set_semistruct_encoding_type(resolver.semistruct_encoding_type_);
+      }
+    }
+
     if (OB_SUCC(ret)) {
       const auto storage = validate_creation_storage(*this, schema.get_column_count(),
           schema.get_lob_inrow_threshold(), creation_storage_limits());
@@ -351,7 +433,7 @@ struct CreateTableCompileAdapter
 
   int query(const peg::Node &node, bool specified_columns)
   {
-    return resolver.resolve_table_elements_from_select(node, specified_columns);
+    return resolver.bind_ctas_query(node, specified_columns);
   }
 
   int part(const BoundPartition &definition)
@@ -359,14 +441,11 @@ struct CreateTableCompileAdapter
     return resolver.resolve_partition_option(definition, statement.get_create_table_arg().schema_);
   }
 
-  int complete(bool if_not_exists)
+  int complete(bool if_not_exists, bool add_tablet_sequence)
   {
     int ret = OB_SUCCESS;
     auto &schema = statement.get_create_table_arg().schema_;
-    const auto &mode = resolver.table_mode_;
-    if ((resolver.get_primary_key_size() == 0 || resolver.is_organization_set_to_heap())
-        && (mode.table_organization_mode_ == TOM_HEAP_ORGANIZED
-            || (mode.table_organization_mode_ == TOM_INDEX_ORGANIZED && mode.pk_exists_ == TOM_TABLE_WITHOUT_PK))) {
+    if (add_tablet_sequence) {
       OZ(resolver.add_hidden_tablet_seq_col());
     }
     OZ(resolver.check_skip_index(schema));
@@ -451,9 +530,15 @@ EncodingFact read_creation_database_encoding(const CreateTableCompileAdapter &ct
   return ctx.database_encoding();
 }
 
-TableOptionFacts begin_creation_options(CreateTableCompileAdapter &ctx, uint16_t charset, uint16_t collation) noexcept
+bool creation_has_physical_primary(const CreateTableCompileAdapter &ctx) noexcept
 {
-  return ctx.begin_options(charset, collation);
+  return ctx.has_physical_primary();
+}
+
+TableOptionFacts begin_creation_options(CreateTableCompileAdapter &ctx, uint16_t charset, uint16_t collation,
+    const CreationKeyLayout &layout) noexcept
+{
+  return ctx.begin_options(charset, collation, layout);
 }
 
 int32_t apply_creation_scalar_option(CreateTableCompileAdapter &ctx, const BoundScalarOption &bound) noexcept
@@ -466,9 +551,14 @@ int32_t apply_creation_json_storage(CreateTableCompileAdapter &ctx, const BoundJ
   return ctx.json_storage(bound);
 }
 
-int32_t finish_creation_options(CreateTableCompileAdapter &ctx) noexcept
+CreationStorageFacts read_creation_storage_options(const CreateTableCompileAdapter &ctx) noexcept
 {
-  return ctx.finish_options();
+  return ctx.storage_facts();
+}
+
+int32_t apply_creation_storage_options(CreateTableCompileAdapter &ctx, const CreationStorageOptions &options) noexcept
+{
+  return ctx.apply_storage(options);
 }
 
 CreationStoredColumn creation_storage_column(const CreateTableCompileAdapter &ctx, size_t slot) noexcept
@@ -518,9 +608,9 @@ int32_t apply_creation_partition(CreateTableCompileAdapter &ctx, const BoundPart
   return ctx.part(partition);
 }
 
-int32_t complete_creation_schema(CreateTableCompileAdapter &ctx, bool if_not_exists) noexcept
+int32_t complete_creation_schema(CreateTableCompileAdapter &ctx, bool if_not_exists, bool add_tablet_sequence) noexcept
 {
-  return ctx.complete(if_not_exists);
+  return ctx.complete(if_not_exists, add_tablet_sequence);
 }
 
 size_t begin_creation_indexes(CreateTableCompileAdapter &ctx) noexcept
@@ -1129,61 +1219,6 @@ int ObCreateTableResolver::apply_table_element_plan(
   return ret;
 }
 
-int ObCreateTableResolver::set_nullable_for_cta_column(ObSelectStmt *select_stmt,
-                                                       ObColumnSchemaV2& column,
-                                                       const ObRawExpr *expr,
-                                                       const ObString &table_name,
-                                                       ObIAllocator &allocator,
-                                                       ObStmt *stmt)
-{
-  int ret = OB_SUCCESS;
-  bool is_not_null = false;
-  if (OB_ISNULL(expr) || OB_ISNULL(select_stmt)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    // scope set to FROM since it will not go deduce process with context,
-    // such as null reject in where condition and having condition.
-    // if is_not_null true, it will pass into full scope checking at next step.
-    ObNotNullContext ctx(NULL, NULL, select_stmt);
-    if (OB_FAIL(ctx.generate_stmt_context(NULLABLE_SCOPE::NS_FROM))) {
-    } else if (OB_FAIL(ObTransformUtils::is_expr_not_null(ctx,
-                                                          const_cast<ObRawExpr *>(expr),
-                                                          is_not_null,
-                                                          NULL))) {
-    }
-  }
-  if (OB_SUCC(ret) && is_not_null) {
-    // deduce pre-condition: already not null
-    // MySQL supports composed expression not-null deduction, and column
-    // not-null depends on NOT_NULL_FLAG, e.g. ctas from pk (NULL: NO).
-    ObNotNullContext ctx(NULL, NULL, select_stmt, false);
-    if (OB_FAIL(ctx.generate_stmt_context(NULLABLE_SCOPE::NS_TOP))) {
-    } else if (OB_FAIL(ObTransformUtils::is_expr_not_null(ctx,
-                                                          const_cast<ObRawExpr *>(expr),
-                                                          is_not_null,
-                                                          NULL))) {
-    }
-  }
-  if (OB_SUCC(ret)) {
-    if (expr->is_win_func_expr()) {//compatible with mysql
-      const ObWinFunRawExpr *win_expr = reinterpret_cast<const ObWinFunRawExpr*>(expr);
-      if (T_WIN_FUN_RANK == win_expr->get_func_type() ||
-          T_WIN_FUN_DENSE_RANK == win_expr->get_func_type() ||
-          T_WIN_FUN_ROW_NUMBER == win_expr->get_func_type()) {
-        ObObj temp_default;
-        temp_default.set_uint64(0);
-        column.set_cur_default_value(temp_default, false);
-      } else if (T_WIN_FUN_CUME_DIST == win_expr->get_func_type() ||
-                  T_WIN_FUN_PERCENT_RANK == win_expr->get_func_type()) {
-        ObObj temp_default;
-        temp_default.set_double(0);
-        column.set_cur_default_value(temp_default, false);
-      } else {}
-    } else {}
-    column.set_nullable(!is_not_null);
-  }
-  return ret;
-}
 static const ObString &creation_projection_name(const SelectItem &item)
 {
   return item.alias_name_.empty() ? item.expr_name_ : item.alias_name_;
@@ -1206,178 +1241,276 @@ static int validate_creation_projection_names(const ObIArray<SelectItem> &items)
   return ret;
 }
 
-// Parse column_list and query, then set the column names and data types of the new table based on opt_column_list (which may be absent) and the query
-int ObCreateTableResolver::resolve_table_elements_from_select(const peg::Node &query, bool specified_columns)
+namespace command
+{
+struct CreateTableProjectionWriter
+{
+  ObCreateTableResolver &resolver_;
+  ObSelectStmt &query_;
+  ObTableSchema &table_;
+  ObColumnSchemaV2 column_;
+  ObColumnSchemaV2 replacement_;
+  const ObTableSchema *base_schema_ = nullptr;
+  const SelectItem *item_ = nullptr;
+  const TableItem *source_ = nullptr;
+  const ObColumnSchemaV2 *source_column_ = nullptr;
+  ObColumnSchemaV2 *existing_ = nullptr;
+
+  CreateTableProjectionWriter(ObCreateTableResolver &resolver, ObSelectStmt &query, ObTableSchema &table)
+      : resolver_(resolver), query_(query), table_(table)
+  {
+  }
+
+  ProjectionFact read(size_t slot)
+  {
+    ProjectionFact fact{};
+    item_ = &query_.get_select_items().at(slot);
+    const ObRawExpr *expr = item_->expr_;
+    source_ = nullptr;
+    source_column_ = nullptr;
+    if (OB_ISNULL(expr)) {
+      fact.code = OB_ERR_UNEXPECTED;
+    } else {
+      column_.reset();
+      fact.code = column_.set_column_name(creation_projection_name(*item_));
+      if (expr->is_column_ref_expr()) {
+        const auto *ref = static_cast<const ObColumnRefRawExpr *>(expr);
+        source_ = query_.get_table_item_by_id(ref->get_table_id());
+      }
+      fact.source = source_ == nullptr ? ProjectionSource::None
+          : source_->is_basic_table() ? ProjectionSource::BaseTable : ProjectionSource::OtherTable;
+      fact.static_scalar = expr->get_expr_class() == ObRawExpr::EXPR_CONST
+          || (expr->get_expr_class() == ObRawExpr::EXPR_OPERATOR && expr->is_static_const_expr());
+      fact.null_type = expr->get_result_type().is_null();
+      const ObObjType type = expr->get_result_type().get_obj_meta().get_type();
+      fact.zero_eligible = !fact.null_type && (ob_is_numeric_type(type) || ob_is_string_tc(type) || ob_is_time_tc(type));
+      fact.restore_sequence = ObResolverUtils::is_restore_user(*resolver_.session_info_)
+          && ObCharset::case_insensitive_equal(column_.get_column_name_str(), OB_HIDDEN_PK_INCREMENT_COLUMN_NAME);
+      fact.accuracy = {ob_is_number_or_decimal_int_tc(type), expr->get_accuracy().get_precision(),
+          expr->get_accuracy().get_scale()};
+      if (expr->is_win_func_expr()) {
+        switch (static_cast<const ObWinFunRawExpr *>(expr)->get_func_type()) {
+          case T_WIN_FUN_RANK:
+          case T_WIN_FUN_DENSE_RANK:
+          case T_WIN_FUN_ROW_NUMBER:
+            fact.window = ProjectionWindow::Rank;
+            break;
+          case T_WIN_FUN_CUME_DIST:
+          case T_WIN_FUN_PERCENT_RANK:
+            fact.window = ProjectionWindow::Distribution;
+            break;
+          default:
+            break;
+        }
+      }
+    }
+    return fact;
+  }
+
+  ProjectionSourceDefault read_source_default()
+  {
+    int ret = OB_SUCCESS;
+    if (base_schema_ == nullptr) {
+      OZ(resolver_.schema_checker_->get_table_schema(source_->ref_id_, base_schema_));
+    }
+    if (OB_SUCC(ret) && OB_ISNULL(base_schema_)) {
+      ret = OB_ERR_UNEXPECTED;
+    }
+    if (OB_SUCC(ret)) {
+      source_column_ = base_schema_->get_column_schema(item_->expr_name_);
+    }
+    return {ret, source_column_ != nullptr,
+        source_column_ != nullptr && source_column_->is_generated_column(),
+        source_column_ != nullptr && !source_column_->get_cur_default_value().is_null()};
+  }
+
+  int apply_default(ObColumnSchemaV2 &column, ProjectionDefault value) const
+  {
+    ObObj zero;
+    switch (value) {
+      case ProjectionDefault::Source:
+        column.set_cur_default_value(source_column_->get_cur_default_value(),
+            source_column_->is_default_expr_v2_column());
+        break;
+      case ProjectionDefault::SignedZero:
+        zero.set_int(0);
+        return column.set_cur_default_value(zero, false);
+      case ProjectionDefault::UnsignedZero:
+        zero.set_uint64(0);
+        column.set_cur_default_value(zero, false);
+        break;
+      case ProjectionDefault::DoubleZero:
+        zero.set_double(0);
+        column.set_cur_default_value(zero, false);
+        break;
+      case ProjectionDefault::Preserve:
+        break;
+    }
+    return OB_SUCCESS;
+  }
+
+  int apply_type(bool null_as_binary, const ProjectionAccuracy &accuracy)
+  {
+    int ret = OB_SUCCESS;
+    const ObRawExpr &expr = *item_->expr_;
+    if (null_as_binary) {
+      ObObjMeta meta;
+      meta.set_binary();
+      column_.set_meta_type(meta);
+      column_.set_accuracy(ObAccuracy(0));
+    } else {
+      column_.set_meta_type(expr.get_result_type().get_obj_meta());
+      column_.set_charset_type(table_.get_charset_type());
+      column_.set_collation_type(expr.get_collation_type());
+      column_.set_accuracy(expr.get_accuracy());
+      column_.set_zero_fill(expr.get_result_flag() & ZEROFILL_FLAG);
+      if (accuracy.decimal) {
+        column_.set_data_scale(accuracy.scale);
+        column_.set_data_precision(accuracy.precision);
+      }
+      if (column_.is_enum_or_set() || column_.is_collection()) {
+        OZ(resolver_.fill_column_with_subschema(expr, *resolver_.session_info_, column_));
+      }
+      if (OB_SUCC(ret) && ob_is_geometry(expr.get_result_type().get_type())) {
+        column_.set_geo_type(static_cast<uint64_t>(expr.get_geo_expr_result_type()));
+      }
+    }
+    return ret;
+  }
+
+  ProjectionTarget read_target()
+  {
+    int ret = OB_SUCCESS;
+    bool explicit_nullability = false;
+    column_.set_column_id(resolver_.gen_column_id());
+    existing_ = table_.get_column_schema(column_.get_column_name());
+    if (existing_ != nullptr) {
+      explicit_nullability = ObOptimizerUtil::find_item(
+          resolver_.cols_with_nullable_specified_, existing_->get_column_name_str());
+      replacement_.reset();
+      OZ(replacement_.assign(*existing_));
+      if (OB_SUCC(ret)) {
+        replacement_.set_column_id(resolver_.gen_column_id());
+        replacement_.set_prev_column_id(UINT64_MAX);
+        replacement_.set_next_column_id(UINT64_MAX);
+      }
+    }
+    const ObObjMeta &meta = column_.get_meta_type();
+    return {ret, existing_ != nullptr, static_cast<size_t>(table_.get_column_count()), explicit_nullability,
+        column_.is_string_type() || column_.is_json() || column_.is_geometry(),
+        meta.is_lob() || meta.is_json() || meta.is_geometry(),
+        column_.is_geometry() && item_->expr_->get_expr_type() == T_REF_COLUMN,
+        column_.get_data_type() == ObHexStringType};
+  }
+
+  ProjectionNullability read_nullability(bool top_scope) const
+  {
+    int ret = OB_SUCCESS;
+    bool not_null = false;
+    ObNotNullContext ctx(nullptr, nullptr, &query_);
+    OZ(ctx.generate_stmt_context(top_scope ? NULLABLE_SCOPE::NS_TOP : NULLABLE_SCOPE::NS_FROM));
+    OZ(ObTransformUtils::is_expr_not_null(ctx, item_->expr_, not_null, nullptr));
+    return {ret, not_null};
+  }
+
+  int publish(const ProjectionEdit &edit)
+  {
+    int ret = OB_SUCCESS;
+    ObColumnSchemaV2 &target = edit.placement == ProjectionPlacement::Append ? column_
+        : edit.placement == ProjectionPlacement::KeepPosition ? *existing_ : replacement_;
+    if (edit.set_nullability) {
+      OZ(apply_default(target, edit.default_value));
+      target.set_nullable(edit.nullable);
+    }
+    if (edit.storage == ProjectionStorage::CopySrs) {
+      target.set_srs_id(static_cast<const ObColumnRefRawExpr *>(item_->expr_)->get_srs_id());
+    } else if (edit.storage == ProjectionStorage::HexAsVarchar) {
+      target.set_data_type(ObVarcharType);
+    }
+    if (edit.width == ProjectionWidth::Text) {
+      OZ(resolver_.check_text_column_length_and_promote(target, OB_INVALID_ID, true));
+    } else if (edit.width == ProjectionWidth::String) {
+      OZ(resolver_.check_string_column_length(target, resolver_.params_.is_prepare_stage_));
+    }
+    if (edit.placement == ProjectionPlacement::MoveToEnd) {
+      OZ(table_.delete_column(existing_->get_column_name_str()));
+      OZ(table_.add_column(target));
+    } else if (edit.placement == ProjectionPlacement::Append) {
+      OZ(table_.add_column(target));
+      ObColumnNameHashWrapper name(target.get_column_name_str());
+      OZ(resolver_.column_name_set_.set_refactored(name));
+    }
+    return ret;
+  }
+};
+
+ProjectionFact read_projection(CreateTableProjectionWriter &writer, size_t slot) noexcept
+{
+  return writer.read(slot);
+}
+
+ProjectionSourceDefault read_projection_source_default(CreateTableProjectionWriter &writer) noexcept
+{
+  return writer.read_source_default();
+}
+
+int32_t apply_projection_default(CreateTableProjectionWriter &writer, ProjectionDefault value) noexcept
+{
+  return writer.apply_default(writer.column_, value);
+}
+
+int32_t apply_projection_type(CreateTableProjectionWriter &writer, bool null_as_binary,
+    const ProjectionAccuracy &accuracy) noexcept
+{
+  return writer.apply_type(null_as_binary, accuracy);
+}
+
+ProjectionTarget read_projection_target(CreateTableProjectionWriter &writer) noexcept
+{
+  return writer.read_target();
+}
+
+ProjectionNullability read_projection_nullability(const CreateTableProjectionWriter &writer, bool top_scope) noexcept
+{
+  return writer.read_nullability(top_scope);
+}
+
+int32_t publish_projection(CreateTableProjectionWriter &writer, const ProjectionEdit &edit) noexcept
+{
+  return writer.publish(edit);
+}
+} // namespace command
+
+int ObCreateTableResolver::bind_ctas_query(const peg::Node &query, bool specified_columns)
 {
   int ret = OB_SUCCESS;
-  ObCreateTableStmt *create_table_stmt = static_cast<ObCreateTableStmt *>(stmt_);
-  const ObTableSchema *base_table_schema = NULL;
-  ObSelectStmt *select_stmt = NULL;
   ObSelectResolver select_resolver(params_);
   select_resolver.params_.is_from_create_table_ = true;
   select_resolver.params_.is_specified_col_name_ = specified_columns;
-  // select layer should not see the insert stmt's attributes from the upper layer, so the upper scope stmt should be empty
-  select_resolver.set_parent_namespace_resolver(NULL);
-  if (OB_NOT_NULL(params_.query_ctx_)
-        && 0 != params_.query_ctx_->question_marks_count_
-        && !params_.is_prepare_protocol_) {
+  select_resolver.set_parent_namespace_resolver(nullptr);
+  if (OB_NOT_NULL(params_.query_ctx_) && params_.query_ctx_->question_marks_count_ != 0
+      && !params_.is_prepare_protocol_) {
     ret = OB_ERR_PARSER_SYNTAX;
   } else if (OB_ISNULL(session_info_) || OB_ISNULL(allocator_) || OB_ISNULL(params_.param_list_)) {
     ret = OB_NOT_INIT;
     SQL_RESV_LOG(WARN, "ObCreateTableResolver is not init", K(params_.param_list_), K(allocator_),
-                                                            K(session_info_), K(ret));
+        K(session_info_), K(ret));
   } else if (OB_FAIL(set_table_name(table_name_))) {
   } else if (OB_FAIL(select_resolver.resolve(query))) {
   } else {
-    select_stmt = select_resolver.get_select_stmt();
-    ObTableSchema &table_schema = create_table_stmt->get_create_table_arg().schema_;
-    
+    ObSelectStmt *select_stmt = select_resolver.get_select_stmt();
     if (OB_ISNULL(select_stmt)) {
       ret = OB_ERR_UNEXPECTED;
       LOG_WARN("invalid select stmt", K(select_stmt));
-    } else if (OB_FAIL(params_.query_ctx_->query_hint_.init_query_hint(allocator_,
-                                                                       session_info_,
-                                                                       select_stmt))) {
+    } else if (OB_FAIL(params_.query_ctx_->query_hint_.init_query_hint(allocator_, session_info_, select_stmt))) {
     } else {
-      ObIArray<SelectItem> &select_items = select_stmt->get_select_items();
-      ObColumnSchemaV2 column;
-      create_table_stmt->set_sub_select(select_stmt);
-      const int64_t create_table_column_count = table_schema.get_column_count();
-      OZ(validate_creation_projection_names(select_items));
-      for (int64_t i = 0; OB_SUCC(ret) && i < select_items.count(); ++i) {
-        const SelectItem &select_item = select_items.at(i);
-        ObRawExpr *expr = select_item.expr_;
-        ObColumnRefRawExpr *new_col_ref = static_cast<ObColumnRefRawExpr *>(expr);
-        TableItem *new_table_item = select_stmt->get_table_item_by_id(new_col_ref->get_table_id());
-        if (OB_UNLIKELY(NULL == expr)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else {
-          column.reset();
-          OZ(column.set_column_name(creation_projection_name(select_item)));
-          if (OB_SUCC(ret)) {
-            if (new_table_item != NULL && new_table_item->is_basic_table()) {
-              if (base_table_schema == NULL &&
-                  OB_FAIL(schema_checker_->get_table_schema(
-                                                            new_table_item->ref_id_, base_table_schema))) {
-              } else if (OB_ISNULL(base_table_schema)) {
-                ret = OB_ERR_UNEXPECTED;
-              } else {
-                const ObColumnSchemaV2 *org_column = base_table_schema->get_column_schema(select_item.expr_name_);
-                if (NULL != org_column &&
-                    !org_column->is_generated_column() &&
-                    !org_column->get_cur_default_value().is_null()) {
-                  column.set_cur_default_value(
-                      org_column->get_cur_default_value(),
-                      org_column->is_default_expr_v2_column());
-                  }
-              }
-            } else if (new_table_item == NULL &&
-                       (ObRawExpr::EXPR_CONST == expr->get_expr_class() ||
-                        (ObRawExpr::EXPR_OPERATOR == expr->get_expr_class() &&
-                         expr->is_static_const_expr())) &&
-                        !expr->get_result_type().is_null()) {
-              common::ObObjType result_type = expr->get_result_type().get_obj_meta().get_type();
-              if (ob_is_numeric_type(result_type) || ob_is_string_tc(result_type) || ob_is_time_tc(result_type)) {
-                common::ObObj zero_obj(0);
-                if (OB_FAIL(column.set_cur_default_value(zero_obj, false))) {
-                }
-              }
-            } else { /*do nothing*/ }
-          }
-          if (OB_SUCC(ret) && ObResolverUtils::is_restore_user(*session_info_)
-              && ObCharset::case_insensitive_equal(column.get_column_name_str(), OB_HIDDEN_PK_INCREMENT_COLUMN_NAME)) {
-            continue;
-          }
-          if (OB_FAIL(ret)) {
-            // do nothing
-          } else if (expr->get_result_type().is_null()) { //bug16503918, NULL needs to be replaced with binary(0)
-            const ObAccuracy binary_accuracy(0);
-            ObObjMeta binary_meta;
-            binary_meta.set_binary();
-            column.set_meta_type(binary_meta);
-            column.set_accuracy(binary_accuracy);
-          } else {
-            ObObjMeta column_meta = expr->get_result_type().get_obj_meta();
-            column.set_meta_type(column_meta);
-            ObCharsetType char_type = table_schema.get_charset_type();
-            ObCollationType collation_type = expr->get_collation_type();
-            column.set_charset_type(char_type);
-            column.set_collation_type(collation_type);
-            column.set_accuracy(expr->get_accuracy());
-            column.set_zero_fill(expr->get_result_flag() & ZEROFILL_FLAG);
-            OZ (adjust_number_decimal_column_accuracy_within_max(column));
-            if (OB_SUCC(ret) && (column.is_enum_or_set() || column.is_collection())) {
-              if (OB_FAIL(fill_column_with_subschema(*expr, *session_info_, column))) {
-              }
-            }
-            if (OB_SUCC(ret) && ob_is_geometry(expr->get_result_type().get_type())) {
-              column.set_geo_type(static_cast<uint64_t>(expr->get_geo_expr_result_type()));
-            }
-          }
-          if (OB_FAIL(ret)) { // do nothing.
-          //create_table_column_count > 0  means the format of ctas is "create table t(c1, c2,...) as select"
-          // During the first step of resolving ctas, column schemas of (c1, c2, ...) are
-          // generated and added into table_schema.
-          } else {
-            column.set_column_id(gen_column_id());
-            ObColumnSchemaV2 *org_column = table_schema.get_column_schema(column.get_column_name());
-            if (OB_NOT_NULL(org_column)) {
-              bool need_set_nullable = !ObOptimizerUtil::find_item(cols_with_nullable_specified_,
-                                                                   org_column->get_column_name_str());
-              // Same column name exists, to keep consistent with mysql, the order of the original column needs to be adjusted
-              ObColumnSchemaV2 new_column;
-              if (OB_FAIL(new_column.assign(*org_column))) {
-              } else {
-                new_column.set_column_id(gen_column_id());
-                new_column.set_prev_column_id(UINT64_MAX);
-                new_column.set_next_column_id(UINT64_MAX);
-              }
-              if (OB_FAIL(ret)) {
-              } else if (1 == table_schema.get_column_count()) {
-                //do nothing, only one column so no adjustment needed
-                if (need_set_nullable && OB_FAIL(set_nullable_for_cta_column(select_stmt,
-                                                                             *org_column,
-                                                                             expr,
-                                                                             table_name_,
-                                                                             *allocator_,
-                                                                             stmt_))) {
-                }
-              } else if (need_set_nullable && OB_FAIL(set_nullable_for_cta_column(select_stmt,
-                                                                                  new_column,
-                                                                                  expr,
-                                                                                  table_name_,
-                                                                                  *allocator_,
-                                                                                  stmt_))) {
-              } else if (OB_FAIL(table_schema.delete_column(org_column->get_column_name_str()))) {
-              } else if (OB_FAIL(table_schema.add_column(new_column))) {
-              } else {
-              }
-            } else {
-              if (OB_FAIL(set_nullable_for_cta_column(select_stmt, column, expr, table_name_, *allocator_, stmt_))) {
-              } else if (column.is_string_type() || column.is_json() || column.is_geometry()) {
-                if (column.is_geometry() && T_REF_COLUMN == select_item.expr_->get_expr_type()) {
-                  column.set_srs_id((static_cast<ObColumnRefRawExpr*>(select_item.expr_))->get_srs_id());
-                } else if (ObHexStringType == column.get_data_type()) {
-                  column.set_data_type(ObVarcharType);
-                }
-                if (column.get_meta_type().is_lob() || column.get_meta_type().is_json()
-                    || column.get_meta_type().is_geometry()) {
-                  if (OB_FAIL(check_text_column_length_and_promote(column, OB_INVALID_ID, true))) {
-                  }
-                } else if (OB_FAIL(check_string_column_length(column, params_.is_prepare_stage_))) {
-                }
-              }
-              if (OB_FAIL(ret)) {
-                //do nothing ...
-              } else if (OB_FAIL(table_schema.add_column(column))) {
-              } else {
-                ObColumnNameHashWrapper name_key(column.get_column_name_str());
-                if (OB_FAIL(column_name_set_.set_refactored(name_key))) {
-                }
-              }
-            }
-          }
-        }
+      auto *create_stmt = static_cast<ObCreateTableStmt *>(stmt_);
+      const auto &items = select_stmt->get_select_items();
+      create_stmt->set_sub_select(select_stmt);
+      if (OB_FAIL(validate_creation_projection_names(items))) {
+      } else {
+        command::CreateTableProjectionWriter writer(*this, *select_stmt, create_stmt->get_create_table_arg().schema_);
+        ret = command::apply_creation_projections(writer, items.count());
       }
     }
   }
