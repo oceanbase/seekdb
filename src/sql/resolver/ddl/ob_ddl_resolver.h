@@ -51,6 +51,8 @@ struct BoundScalarOption;
 struct BoundIndexOptions;
 struct BoundIndexOption;
 enum class IndexForm : uint8_t;
+enum class IndexDomainDiagnostic : uint8_t;
+struct SpatialIndexColumn;
 enum class IndexStorage : uint8_t;
 struct DdlParallelHint;
 struct TableCompressorName;
@@ -373,9 +375,6 @@ public:
   int resolve_fts_index_constraint(
       const share::schema::ObColumnSchemaV2 &column_schema,
       const int64_t index_keyname_value);
-  int resolve_multivalue_index_constraint(
-      const share::schema::ObColumnSchemaV2 &column_schema,
-      const int64_t index_keyname_value);
   int resolve_vec_index_constraint(
       const share::schema::ObTableSchema &table_schema,
       ObSchemaChecker &schema_checker,
@@ -387,6 +386,10 @@ public:
       const int64_t index_keyname_value,
       bool has_vector_parameters);
 protected:
+  static int report_index_domain_error(command::IndexDomainDiagnostic diagnostic, const common::ObString &name);
+  int apply_spatial_index_column(int64_t declared, const command::SpatialIndexColumn &column,
+      const common::ObString &name);
+  int validate_functional_index_key(int64_t declared, const ObRawExpr &expr, bool inline_index);
   static INDEX_KEYNAME index_keyname(command::IndexForm form);
   static int index_form(INDEX_KEYNAME key, command::IndexForm &form);
   static share::schema::ObIndexType index_storage_type(command::IndexStorage storage);

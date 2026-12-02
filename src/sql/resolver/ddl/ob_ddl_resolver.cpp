@@ -2827,6 +2827,86 @@ int ObDDLResolver::fill_column_with_subschema(const ObRawExpr &expr,
   return ret;
 }
 
+int ObDDLResolver::report_index_domain_error(command::IndexDomainDiagnostic diagnostic, const ObString &name)
+{
+  using Status = command::IndexDomainDiagnostic;
+  switch (diagnostic) {
+    case Status::Ok: return OB_SUCCESS;
+    case Status::MissingColumn:
+      LOG_USER_ERROR(OB_ERR_KEY_COLUMN_DOES_NOT_EXITS, name.length(), name.ptr());
+      return OB_ERR_KEY_COLUMN_DOES_NOT_EXITS;
+    case Status::SpatialNeedsGeometry:
+      LOG_USER_ERROR(OB_ERR_SPATIAL_MUST_HAVE_GEOM_COL);
+      return OB_ERR_SPATIAL_MUST_HAVE_GEOM_COL;
+    case Status::SpatialFlavor:
+      LOG_USER_ERROR(OB_ERR_SPATIAL_UNIQUE_INDEX);
+      return OB_ERR_SPATIAL_UNIQUE_INDEX;
+    case Status::SpatialKeyCount:
+      LOG_USER_ERROR(OB_ERR_TOO_MANY_ROWKEY_COLUMNS, OB_USER_MAX_ROWKEY_COLUMN_NUMBER);
+      return OB_ERR_TOO_MANY_ROWKEY_COLUMNS;
+    case Status::SpatialPrefix: return OB_NOT_SUPPORTED;
+    case Status::SpatialGenerated:
+      LOG_USER_ERROR(OB_ERR_UNSUPPORTED_ACTION_ON_GENERATED_COLUMN, name.ptr());
+      return OB_ERR_UNSUPPORTED_ACTION_ON_GENERATED_COLUMN;
+    case Status::SpatialOrder:
+      LOG_USER_ERROR(OB_ERR_INDEX_ORDER_WRONG_USAGE);
+      return OB_ERR_INDEX_ORDER_WRONG_USAGE;
+    case Status::SpatialNullable:
+      LOG_USER_ERROR(OB_ERR_SPATIAL_CANT_HAVE_NULL);
+      return OB_ERR_SPATIAL_CANT_HAVE_NULL;
+    case Status::SpatialExpression: return OB_ERR_SPATIAL_FUNCTIONAL_INDEX;
+    case Status::FunctionalField: return OB_ERR_FUNCTIONAL_INDEX_ON_FIELD;
+    case Status::InvalidColumn: return OB_INVALID_ARGUMENT;
+    case Status::VectorGenerated:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "Using generate column as vector index column is");
+      return OB_NOT_SUPPORTED;
+    case Status::VectorType:
+      LOG_USER_ERROR(OB_ERR_BAD_VEC_INDEX_COLUMN, name.length(), name.ptr());
+      return OB_ERR_BAD_VEC_INDEX_COLUMN;
+    case Status::VectorDimension:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "vec index dim larger than 4096 is");
+      return OB_NOT_SUPPORTED;
+    case Status::VectorParameters:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "vector index params not set is");
+      return OB_NOT_SUPPORTED;
+    case Status::FulltextType:
+      LOG_USER_ERROR(OB_ERR_FTS_MUST_HAVE_TEXT_COL);
+      return OB_ERR_FTS_MUST_HAVE_TEXT_COL;
+    case Status::InvalidForm: return OB_ERR_UNEXPECTED;
+  }
+  return OB_ERR_UNEXPECTED;
+}
+
+int ObDDLResolver::apply_spatial_index_column(int64_t declared, const command::SpatialIndexColumn &column,
+    const ObString &name)
+{
+  int ret = OB_SUCCESS;
+  auto form = command::IndexForm::Normal;
+  auto effective = command::IndexForm::Normal;
+  if (OB_FAIL(index_form(static_cast<INDEX_KEYNAME>(declared), form))) {
+  } else if (OB_FAIL(index_form(index_keyname_, effective))) {
+  } else {
+    const auto bound = command::bind_spatial_index_column(form, effective, column);
+    ret = report_index_domain_error(bound.diagnostic, name);
+    if (OB_SUCC(ret)) {
+      index_keyname_ = index_keyname(bound.form);
+    }
+  }
+  return ret;
+}
+
+int ObDDLResolver::validate_functional_index_key(int64_t declared, const ObRawExpr &expr, bool inline_index)
+{
+  int ret = OB_SUCCESS;
+  auto form = command::IndexForm::Normal;
+  if (OB_FAIL(index_form(static_cast<INDEX_KEYNAME>(declared), form))) {
+  } else {
+    ret = report_index_domain_error(command::validate_functional_index_key(form, expr.is_column_ref_expr(),
+        inline_index, ob_is_geometry(expr.get_data_type()), ob_is_collection_sql_type(expr.get_data_type())), {});
+  }
+  return ret;
+}
+
 int ObDDLResolver::resolve_spatial_index_constraint(
     const share::schema::ObTableSchema &table_schema,
     const common::ObString &column_name,
@@ -2856,12 +2936,8 @@ int ObDDLResolver::resolve_spatial_index_constraint(
                                                             resolved_cols))) {
     } else if (OB_ISNULL(expr)) {
       ret = OB_ERR_UNEXPECTED;
-    } else if (expr->is_column_ref_expr()) {
-      ret = OB_ERR_FUNCTIONAL_INDEX_ON_FIELD;
-    } else if (index_keyname_value == static_cast<int64_t>(INDEX_KEYNAME::SPATIAL_KEY)) {
-      ret = OB_ERR_SPATIAL_FUNCTIONAL_INDEX;
     } else {
-      //do nothing, check result type of expr on rootserver later
+      ret = validate_functional_index_key(index_keyname_value, *expr, false);
     }
   } else {
     // if create idx by alter table, resolved_cols is not null
@@ -2884,12 +2960,7 @@ int ObDDLResolver::resolve_spatial_index_constraint(
     if (OB_FAIL(ret)) {
     } else if (OB_ISNULL(column_schema) && OB_FALSE_IT(column_schema = table_schema.get_column_schema(column_name))) {
     } else if (OB_ISNULL(column_schema)) {
-      if (index_keyname_value != static_cast<int64_t>(INDEX_KEYNAME::SPATIAL_KEY)) {
-        // do nothing
-      } else {
-        ret = OB_ERR_KEY_COLUMN_DOES_NOT_EXITS;
-        LOG_USER_ERROR(OB_ERR_KEY_COLUMN_DOES_NOT_EXITS, column_name.length(), column_name.ptr());
-      }
+      ret = apply_spatial_index_column(index_keyname_value, {}, column_name);
     } else if (OB_FAIL(resolve_spatial_index_constraint(*column_schema, column_num,
         index_keyname_value, is_explicit_order, is_prefix_index))) {
     }
@@ -2898,22 +2969,6 @@ int ObDDLResolver::resolve_spatial_index_constraint(
   return ret;
 }
 
-// 1. A spatial index can only be built on a single spatial column.
-//    CREATE TABLE spatial_index_constraint (g1 GEOMETRY NOT NULL, g2 GEOMETRY NOT NULL);
-//    CREATE INDEX idx ON spatial_index_constraint (g1, g2); -->illegal
-// 2. Spatial index can only be built on spatial columns.
-//    CREATE TABLE spatial_index_constraint (i int, g GEOMETRY NOT NULL);
-//    CREATE SPATIAL INDEX idx ON spatial_index_constraint (i); -->illegal
-// 3. Spatial column can only be indexed spatial index, can't build other index.
-//    CREATE TABLE spatial_index_constraint (i int, g GEOMETRY NOT NULL);
-//    CREATE UNIQUE INDEX idx ON spatial_index_constraint (g); -->illegal
-// 4. Column of a SPATIAL index must be NOT NULL.
-//    DROP TABLE IF EXISTS spatial_index_constraint;
-//    CREATE TABLE spatial_index_constraint (i int, g GEOMETRY);
-//    CREATE SPATIAL INDEX idx ON spatial_index_constraint (g); -->illegal
-//    CREATE INDEX idx ON spatial_index_constraint (g); -->illegal
-// 5. Column of a SPATIAL index must not be generated column;
-// 6. Cannot specify spatial index order.
 int ObDDLResolver::resolve_spatial_index_constraint(
     const share::schema::ObColumnSchemaV2 &column_schema,
     int64_t column_num,
@@ -2921,61 +2976,10 @@ int ObDDLResolver::resolve_spatial_index_constraint(
     bool is_explicit_order,
     bool is_prefix_index)
 {
-  int ret = OB_SUCCESS;
-  bool is_spatial_index = index_keyname_value == static_cast<int64_t>(INDEX_KEYNAME::SPATIAL_KEY);
-  bool is_default_index = index_keyname_value == static_cast<int64_t>(INDEX_KEYNAME::NORMAL_KEY);
-  bool is_geo_column = ob_is_geometry_tc(column_schema.get_data_type());
-
-  if (is_spatial_index) { // has 'SPATIAL' keyword
-    if (is_geo_column) {
-      index_keyname_ = SPATIAL_KEY;
-    } else {
-      ret = OB_ERR_SPATIAL_MUST_HAVE_GEOM_COL;
-      LOG_USER_ERROR(OB_ERR_SPATIAL_MUST_HAVE_GEOM_COL);
-    }
-  } else {
-    if (is_spatial_index) { // has 'SPATIAL' keyword
-      if (is_geo_column) {
-        index_keyname_ = SPATIAL_KEY;
-      } else {
-        ret = OB_ERR_SPATIAL_MUST_HAVE_GEOM_COL;
-        LOG_USER_ERROR(OB_ERR_SPATIAL_MUST_HAVE_GEOM_COL);
-      }
-    } else if (is_default_index) {
-      if (is_geo_column) {
-        index_keyname_ = SPATIAL_KEY;
-      } else {
-        // other index, do nothing
-      }
-    } else { // other index type (UNIQUE_KEY, FULLTEXT)
-      if (is_geo_column) {
-        ret = OB_ERR_SPATIAL_UNIQUE_INDEX;
-        LOG_USER_ERROR(OB_ERR_SPATIAL_UNIQUE_INDEX);
-      } else {
-        // do nothing
-      }
-    }
-  }
-
-  if (OB_SUCC(ret) && index_keyname_ == SPATIAL_KEY) {
-    if (column_num != 1) { // spatial only can be built in one column
-      ret = OB_ERR_TOO_MANY_ROWKEY_COLUMNS;
-      LOG_USER_ERROR(OB_ERR_TOO_MANY_ROWKEY_COLUMNS, OB_USER_MAX_ROWKEY_COLUMN_NUMBER);
-    } else if (is_prefix_index) {
-      ret = OB_NOT_SUPPORTED;
-    } else if (column_schema.is_virtual_generated_column()) {
-      ret = OB_ERR_UNSUPPORTED_ACTION_ON_GENERATED_COLUMN;
-      LOG_USER_ERROR(OB_ERR_UNSUPPORTED_ACTION_ON_GENERATED_COLUMN, column_schema.get_column_name());
-    } else if (is_explicit_order) {
-      ret = OB_ERR_INDEX_ORDER_WRONG_USAGE;
-      LOG_USER_ERROR(OB_ERR_INDEX_ORDER_WRONG_USAGE);
-    } else if (column_schema.is_nullable()) {
-      ret = OB_ERR_SPATIAL_CANT_HAVE_NULL;
-      LOG_USER_ERROR(OB_ERR_SPATIAL_CANT_HAVE_NULL);
-    }
-  }
-
-  return ret;
+  return apply_spatial_index_column(index_keyname_value,
+      {true, ob_is_geometry_tc(column_schema.get_data_type()), column_num, is_prefix_index,
+          column_schema.is_virtual_generated_column(), is_explicit_order, column_schema.is_nullable()},
+      column_schema.get_column_name_str());
 }
 
 int ObDDLResolver::resolve_vec_index_constraint(
@@ -2984,44 +2988,27 @@ int ObDDLResolver::resolve_vec_index_constraint(
     bool has_vector_parameters)
 {
   int ret = OB_SUCCESS;
-
-  bool is_vec_index = (index_keyname_value == static_cast<int64_t>(INDEX_KEYNAME::VEC_KEY));
-  if (!is_vec_index) {
-    // do nothing
-  } else if (!column_schema.is_valid()) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (column_schema.is_generated_column()) {
-    ret = OB_NOT_SUPPORTED;
-    LOG_USER_ERROR(OB_NOT_SUPPORTED, "Using generate column as vector index column is");
+  auto form = command::IndexForm::Normal;
+  const auto &name = column_schema.get_column_name_str();
+  if (OB_FAIL(index_form(static_cast<INDEX_KEYNAME>(index_keyname_value), form))) {
   } else {
-    bool is_sparse_vec_col = false;
-
-    bool is_collection_column = ob_is_collection_sql_type(column_schema.get_data_type());
-    // TODO(shancai): later support text and string type
-    bool is_text_column = ob_is_varchar_type(column_schema.get_data_type(), column_schema.get_collation_type());
-    if (!is_collection_column && !is_text_column) {
-      ret = OB_ERR_BAD_VEC_INDEX_COLUMN;
-      LOG_USER_ERROR(OB_ERR_BAD_VEC_INDEX_COLUMN,
-          column_schema.get_column_name_str().length(),
-          column_schema.get_column_name_str().ptr());
-      LOG_WARN("vector index can only be built on vector column", K(ret), K(column_schema), K(ob_obj_type_class(column_schema.get_data_type())));
-    } else if (!is_text_column && OB_FAIL(ObVectorIndexUtil::is_sparse_vec_col(column_schema.get_extended_type_info(), is_sparse_vec_col))) {
-    }
-
-    if (OB_SUCC(ret)) {
-      int64_t dim = 0;
-
-      if (!is_text_column && !is_sparse_vec_col && OB_FAIL(ObVectorIndexUtil::get_vector_dim_from_extend_type_info(column_schema.get_extended_type_info(), dim))) {
-      } else if (!is_text_column && !is_sparse_vec_col && dim > MAX_DIM_LIMITED) {
-        ret = OB_NOT_SUPPORTED;
-        LOG_USER_ERROR(OB_NOT_SUPPORTED, "vec index dim larger than 4096 is");
-      } else {
-        index_keyname_ = VEC_KEY;
-        if (!has_vector_parameters) {
-          ret = OB_NOT_SUPPORTED;
-          LOG_USER_ERROR(OB_NOT_SUPPORTED, "vector index params not set is");
-        }
-      }
+    using Kind = command::VectorIndexColumnKind;
+    const auto bound = command::bind_vector_index_column(form, column_schema.is_valid(),
+        column_schema.is_generated_column(), ob_is_collection_sql_type(column_schema.get_data_type()),
+        ob_is_varchar_type(column_schema.get_data_type(), column_schema.get_collation_type()));
+    bool sparse = false;
+    int64_t dimension = 0;
+    const bool collection = bound.kind == Kind::Collection;
+    const auto &extended_type = column_schema.get_extended_type_info();
+    if (OB_FAIL(report_index_domain_error(bound.diagnostic, name))) {
+    } else if (bound.kind == Kind::OtherIndex) {
+    } else if (collection && OB_FAIL(ObVectorIndexUtil::is_sparse_vec_col(extended_type, sparse))) {
+    } else if (collection && !sparse
+        && OB_FAIL(ObVectorIndexUtil::get_vector_dim_from_extend_type_info(extended_type, dimension))) {
+    } else if (OB_FAIL(report_index_domain_error(command::validate_vector_index_options(
+        collection && !sparse, dimension, MAX_DIM_LIMITED, has_vector_parameters), name))) {
+    } else {
+      index_keyname_ = VEC_KEY;
     }
   }
   return ret;
@@ -3084,56 +3071,18 @@ int ObDDLResolver::resolve_vec_index_constraint(
   return ret;
 }
 
-// Fts index can only be built on text columns.
-// CREATE TABLE fts_index_constraint (id int,
-//                                    title varchar(100),
-//                                    content text,
-//                                    FULLTEXT(title, content));
 int ObDDLResolver::resolve_fts_index_constraint(
-                   const share::schema::ObColumnSchemaV2 &column_schema,
-                   const int64_t index_keyname_value)
+    const share::schema::ObColumnSchemaV2 &column_schema,
+    const int64_t index_keyname_value)
 {
   int ret = OB_SUCCESS;
-  if (!column_schema.is_valid()) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    bool is_fts_index =
-         (index_keyname_value == static_cast<int64_t>(INDEX_KEYNAME::FTS_KEY));
-    bool is_text_column = ob_is_string_tc(column_schema.get_data_type()) ||
-                          ob_is_text_tc(column_schema.get_data_type());
-    if (!is_fts_index) {
-      // do nothing
-    } else if (!is_text_column) {
-      ret = OB_ERR_FTS_MUST_HAVE_TEXT_COL;
-      LOG_USER_ERROR(OB_ERR_FTS_MUST_HAVE_TEXT_COL);
-    } else {
-      index_keyname_ = FTS_KEY;
-    }
-  }
-  return ret;
-}
-
-
-// multi value index can only be built on json columns.
-// CREATE TABLE multivalue_index_constraint (id int,
-//                                    title varchar(100),
-//                                    content json,
-//                                    index mvi ((cast(content as unsigned array))));
-int ObDDLResolver::resolve_multivalue_index_constraint(
-                   const share::schema::ObColumnSchemaV2 &column_schema,
-                   const int64_t index_keyname_value)
-{
-  int ret = OB_SUCCESS;
-  if (!column_schema.is_valid()) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    bool is_multival_index = (index_keyname_value == static_cast<int64_t>(INDEX_KEYNAME::MULTI_KEY)
-                         || index_keyname_value == static_cast<int64_t>(INDEX_KEYNAME::MULTI_UNIQUE_KEY));
-    if (!is_multival_index) {
-      // do nothing
-    } else {
-      index_keyname_ = static_cast<INDEX_KEYNAME>(index_keyname_value);
-    }
+  auto form = command::IndexForm::Normal;
+  if (OB_FAIL(index_form(static_cast<INDEX_KEYNAME>(index_keyname_value), form))) {
+  } else if (OB_FAIL(report_index_domain_error(command::validate_fulltext_index_column(form, column_schema.is_valid(),
+      ob_is_string_tc(column_schema.get_data_type()) || ob_is_text_tc(column_schema.get_data_type())),
+      column_schema.get_column_name_str()))) {
+  } else if (form == command::IndexForm::Fulltext) {
+    index_keyname_ = FTS_KEY;
   }
   return ret;
 }
