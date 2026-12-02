@@ -20,6 +20,7 @@
 #include "rust/config.h"
 #include <inttypes.h>
 #include "rust/sql_parser.h"
+#include "rust/sql_command.h"
 #include "sql/syntax.h"
 #include "share/config/ob_config_helper.h"
 #include "sql/resolver/cmd/ob_load_data_stmt.h"
@@ -376,10 +377,8 @@ int16_t type_precision(const peg::TypeSyntax &syntax)
 {
   if (syntax.has_precision) return static_cast<int16_t>(std::min<uint64_t>(syntax.precision, INT16_MAX));
   if (syntax.name == peg::TypeName::Decimal) return 10;
-  if (syntax.name == peg::TypeName::Boolean) return 1;
   if (syntax.has_length) {
-    return ob_is_integer_type(type_object_type(syntax)) ? static_cast<int16_t>(syntax.length)
-        : static_cast<int16_t>(std::min<uint64_t>(syntax.length, INT16_MAX));
+    return static_cast<int16_t>(std::min<uint64_t>(syntax.length, INT16_MAX));
   }
   return syntax.name == peg::TypeName::Bit ? 1 : -1;
 }
@@ -4174,6 +4173,64 @@ int ObResolverUtils::unique_idx_covered_partition_columns(
   return ret;
 }
 
+int ObResolverUtils::apply_bound_column_type(const command::BoundColumnType &type,
+                                              const ObString &ident_name,
+                                              ObDataType &data_type)
+{
+  using Kind = command::ColumnTypeKind;
+  using Size = command::IntegerColumnSize;
+  int ret = OB_SUCCESS;
+  ObCStringHelper identifier;
+  ObObjType object_type = ObMaxType;
+  switch (type.kind) {
+    case Kind::Integer:
+      switch (type.integer_size) {
+        case Size::Tiny: object_type = type.integer_unsigned ? ObUTinyIntType : ObTinyIntType; break;
+        case Size::Small: object_type = type.integer_unsigned ? ObUSmallIntType : ObSmallIntType; break;
+        case Size::Medium: object_type = type.integer_unsigned ? ObUMediumIntType : ObMediumIntType; break;
+        case Size::Regular: object_type = type.integer_unsigned ? ObUInt32Type : ObInt32Type; break;
+        case Size::Big: object_type = type.integer_unsigned ? ObUInt64Type : ObIntType; break;
+      }
+      break;
+    case Kind::Decimal: object_type = ObNumberType; break;
+    case Kind::UnsignedDecimal: object_type = ObUNumberType; break;
+    case Kind::DecimalInt: object_type = ObDecimalIntType; break;
+    case Kind::InvalidParameter:
+      ret = OB_INVALID_ARGUMENT;
+      _LOG_USER_MSG(USER_ERROR, OB_INVALID_ARGUMENT, "Type parameter '%.*s' is outside the unsigned integer range",
+          static_cast<int>(type.parameter.size()), reinterpret_cast<const char *>(type.parameter.data()));
+      break;
+    case Kind::DisplayWidthTooLarge:
+      ret = OB_ERR_TOO_BIG_DISPLAYWIDTH;
+      LOG_USER_ERROR(OB_ERR_TOO_BIG_DISPLAYWIDTH, identifier.convert(ident_name), static_cast<int64_t>(type.precision));
+      break;
+    case Kind::PrecisionTooLarge:
+      ret = OB_ERR_TOO_BIG_PRECISION;
+      LOG_USER_ERROR(OB_ERR_TOO_BIG_PRECISION, static_cast<int>(std::min<uint64_t>(type.precision, INT16_MAX)),
+          identifier.convert(ident_name), OB_MAX_DECIMAL_PRECISION);
+      break;
+    case Kind::ScaleTooLarge:
+      ret = OB_ERR_TOO_BIG_SCALE;
+      LOG_USER_ERROR(OB_ERR_TOO_BIG_SCALE, static_cast<int>(std::min<uint64_t>(type.scale, INT16_MAX)),
+          identifier.convert(ident_name), OB_MAX_DECIMAL_SCALE);
+      break;
+    case Kind::ScaleExceedsPrecision:
+      ret = OB_ERR_M_BIGGER_THAN_D;
+      LOG_USER_ERROR(OB_ERR_M_BIGGER_THAN_D, identifier.convert(ident_name));
+      break;
+    case Kind::Other:
+      ret = OB_ERR_UNEXPECTED;
+      break;
+  }
+  if (OB_SUCC(ret)) {
+    data_type.set_obj_type(object_type);
+    data_type.set_precision(static_cast<int16_t>(type.precision));
+    data_type.set_scale(static_cast<int16_t>(type.scale));
+    data_type.set_zero_fill(type.zerofill);
+  }
+  return ret;
+}
+
 int ObResolverUtils::resolve_data_type(const peg::Node &type_node,
                                        const ObString &ident_name,
                                        ObDataType &data_type,
@@ -4183,6 +4240,10 @@ int ObResolverUtils::resolve_data_type(const peg::Node &type_node,
                                        const bool enable_mysql_compatible_dates,
                                        const bool convert_real_type_to_decimal /*false*/)
 {
+  const auto integer = command::bind_integer_column_type(type_node);
+  if (integer.kind != command::ColumnTypeKind::Other) {
+    return apply_bound_column_type(integer, ident_name, data_type);
+  }
   int ret = OB_SUCCESS;
   ObCStringHelper identifier_text;
   peg::TypeSyntax syntax;
@@ -4212,21 +4273,6 @@ int ObResolverUtils::resolve_data_type(const peg::Node &type_node,
   const ObAccuracy &default_accuracy = ObAccuracy::DDL_DEFAULT_ACCURACY[data_type.get_obj_type()];
 
   switch (data_type.get_type_class()) {
-    case ObIntTC:
-      // fallthrough
-    case ObUIntTC:
-      if (precision <= 0) {
-        precision = default_accuracy.get_precision();
-      }
-      if (precision > OB_MAX_INTEGER_DISPLAY_WIDTH) {
-        ret = OB_ERR_TOO_BIG_DISPLAYWIDTH;
-        LOG_USER_ERROR(OB_ERR_TOO_BIG_DISPLAYWIDTH, identifier_text.convert(ident_name), OB_MAX_INTEGER_DISPLAY_WIDTH);
-      } else {
-        data_type.set_precision(precision);
-        data_type.set_scale(0);
-      }
-      data_type.set_zero_fill(static_cast<bool>(syntax.zerofill));
-      break;
     case ObFloatTC:
       // fallthrough
     case ObDoubleTC: {

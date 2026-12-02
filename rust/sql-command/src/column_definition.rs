@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use sql_decimal::{DecimalType, DeclarationError};
-use sql_parser::{Node, NodeKind, TypeName};
+use sql_parser::{Node, NodeKind, TypeName, TypeSyntax};
 
 #[derive(Clone, Copy)]
 pub enum DecimalStorage {
@@ -28,20 +28,105 @@ pub struct DecimalColumnType {
     pub zerofill: bool,
 }
 
+#[derive(Clone, Copy)]
+pub enum IntegerSize {
+    Tiny,
+    Small,
+    Medium,
+    Regular,
+    Big,
+}
+
+pub struct IntegerColumnType {
+    pub size: IntegerSize,
+    pub unsigned: bool,
+    pub display_width: i16,
+    pub zerofill: bool,
+}
+
+pub enum ColumnType {
+    Integer(IntegerColumnType),
+    Decimal(DecimalColumnType),
+}
+
+pub const INTEGER_DISPLAY_WIDTH_LIMIT: i16 = 255;
+
 pub enum ColumnTypeError<'a> {
     InvalidParameter(&'a [u8]),
+    DisplayWidthTooLarge,
     InvalidDeclaration(DeclarationError, u64, u64),
 }
 
+fn integer_part(parameter: &Node) -> Result<Option<u64>, ColumnTypeError<'_>> {
+    if parameter.kind() != NodeKind::Number {
+        return Ok(None);
+    }
+    let text = parameter.as_text();
+    let Some(point) = text.iter().position(|&byte| byte == b'.') else {
+        return Err(ColumnTypeError::InvalidParameter(text));
+    };
+    Ok(Some(text[..point].iter().fold(0u64, |value, &digit| {
+        value.saturating_mul(10).saturating_add(u64::from(digit - b'0'))
+    })))
+}
+
+impl IntegerColumnType {
+    pub fn bind(node: &Node) -> Result<Option<Self>, ColumnTypeError<'_>> {
+        match node.declared_type() {
+            Some(syntax) => Self::from_syntax(&syntax),
+            None => Ok(None),
+        }
+    }
+
+    fn from_syntax<'a>(syntax: &TypeSyntax<'a>) -> Result<Option<Self>, ColumnTypeError<'a>> {
+        use IntegerSize::*;
+        let size = match syntax.name {
+            TypeName::TinyInteger | TypeName::Boolean => Tiny,
+            TypeName::SmallInteger => Small,
+            TypeName::MediumInteger => Medium,
+            TypeName::Integer => Regular,
+            TypeName::BigInteger | TypeName::Signed | TypeName::Unsigned => Big,
+            _ => return Ok(None),
+        };
+        let unsigned = syntax.is_unsigned || syntax.zerofill || syntax.name == TypeName::Unsigned;
+        let mut length = syntax.length;
+        for (index, parameter) in syntax.parameters.iter().enumerate() {
+            if let Some(value) = integer_part(parameter)? {
+                if index == 0 {
+                    length = value;
+                }
+            }
+        }
+        // The legacy accuracy stores integer display width as a signed 16-bit value.
+        let declared_width = if syntax.name == TypeName::Boolean { 1 } else { length as i16 };
+        let display_width = if declared_width > 0 {
+            declared_width
+        } else {
+            match (size, unsigned) {
+                (Tiny, false) => 4,
+                (Tiny, true) => 3,
+                (Small, false) => 6,
+                (Small, true) => 5,
+                (Medium, false) => 9,
+                (Medium, true) => 8,
+                (Regular, false) => 11,
+                (Regular, true) => 10,
+                (Big, _) => 20,
+            }
+        };
+        if display_width > INTEGER_DISPLAY_WIDTH_LIMIT {
+            return Err(ColumnTypeError::DisplayWidthTooLarge);
+        }
+        Ok(Some(Self { size, unsigned, display_width, zerofill: syntax.zerofill }))
+    }
+}
+
 impl DecimalColumnType {
-    pub fn bind(
-        node: &Node,
+    fn from_syntax<'a>(
+        syntax: &TypeSyntax<'a>,
         enable_decimal_int: bool,
         convert_real_to_decimal: bool,
-    ) -> Result<Option<Self>, ColumnTypeError<'_>> {
-        let Some(syntax) = node.declared_type() else {
-            return Ok(None);
-        };
+    ) -> Result<Option<Self>, ColumnTypeError<'a>> {
         if syntax.name != TypeName::Decimal {
             return Ok(None);
         }
@@ -52,14 +137,8 @@ impl DecimalColumnType {
         };
         let mut scale = syntax.scale;
         for (parameter, value) in syntax.parameters.iter().zip([&mut precision, &mut scale]) {
-            if parameter.kind() == NodeKind::Number {
-                let text = parameter.as_text();
-                let Some(point) = text.iter().position(|&byte| byte == b'.') else {
-                    return Err(ColumnTypeError::InvalidParameter(text));
-                };
-                *value = text[..point].iter().fold(0u64, |n, &digit| {
-                    n.saturating_mul(10).saturating_add(u64::from(digit - b'0'))
-                });
+            if let Some(integer) = integer_part(parameter)? {
+                *value = integer;
             }
         }
         let ty = DecimalType::declare(precision, scale)
@@ -130,7 +209,7 @@ pub enum ColumnNullability {
 
 pub struct ColumnDeclaration<'a> {
     pub name: &'a [u8],
-    pub decimal: Option<DecimalColumnType>,
+    pub ty: Option<ColumnType>,
     pub nullability: Option<ColumnNullability>,
 }
 
@@ -153,21 +232,27 @@ impl<'a> ColumnDeclaration<'a> {
             .ok_or(ColumnDeclarationError::Name(ColumnNameError::Missing))?;
         let name = bind_column_name(definition.name, database, table)
             .map_err(ColumnDeclarationError::Name)?;
-        let decimal = DecimalColumnType::bind(
-            definition.data_type,
-            enable_decimal_int,
-            convert_real_to_decimal,
-        )
-        .map_err(|err| ColumnDeclarationError::Type(name, err))?;
+        let ty = match definition.data_type.declared_type() {
+            Some(syntax) => {
+                let result = if syntax.name == TypeName::Decimal {
+                    DecimalColumnType::from_syntax(&syntax, enable_decimal_int, convert_real_to_decimal)
+                        .map(|ty| ty.map(ColumnType::Decimal))
+                } else {
+                    IntegerColumnType::from_syntax(&syntax).map(|ty| ty.map(ColumnType::Integer))
+                };
+                result.map_err(|err| ColumnDeclarationError::Type(name, err))?
+            }
+            None => None,
+        };
         let nullability =
-            if decimal.is_some() && definition.generation == sql_parser::ColumnGeneration::None {
+            if ty.is_some() && definition.generation == sql_parser::ColumnGeneration::None {
                 bind_nullability(name, definition.attributes)?
             } else {
                 None
             };
         Ok(Self {
             name,
-            decimal,
+            ty,
             nullability,
         })
     }
@@ -223,7 +308,7 @@ mod tests {
             first.nullability,
             Some(ColumnNullability::Implicit)
         ));
-        let first = first.decimal.unwrap();
+        let Some(ColumnType::Decimal(first)) = first.ty else { panic!("expected decimal type") };
         assert_eq!((first.ty.precision(), first.ty.scale()), (5, 2));
         assert!(matches!(first.storage, DecimalStorage::DecimalInt));
         assert!(!first.zerofill);
@@ -234,7 +319,7 @@ mod tests {
             second.nullability,
             Some(ColumnNullability::Required)
         ));
-        let second = second.decimal.unwrap();
+        let Some(ColumnType::Decimal(second)) = second.ty else { panic!("expected decimal type") };
         assert_eq!((second.ty.precision(), second.ty.scale()), (10, 0));
         assert!(matches!(second.storage, DecimalStorage::Unsigned));
         assert!(second.zerofill);

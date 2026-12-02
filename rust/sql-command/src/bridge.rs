@@ -204,15 +204,33 @@ mod ffi {
         status: ColumnNameStatus,
         text: &'a [u8],
     }
-    enum DecimalColumnKind {
+    enum ColumnTypeKind {
         Other,
-        Signed,
-        Unsigned,
+        Integer,
+        Decimal,
+        UnsignedDecimal,
         DecimalInt,
         InvalidParameter,
+        DisplayWidthTooLarge,
         PrecisionTooLarge,
         ScaleTooLarge,
         ScaleExceedsPrecision,
+    }
+    enum IntegerColumnSize {
+        Tiny,
+        Small,
+        Medium,
+        Regular,
+        Big,
+    }
+    struct BoundColumnType<'a> {
+        kind: ColumnTypeKind,
+        integer_size: IntegerColumnSize,
+        integer_unsigned: bool,
+        precision: u64,
+        scale: u64,
+        zerofill: bool,
+        parameter: &'a [u8],
     }
     enum ColumnNullability {
         Pending,
@@ -224,11 +242,7 @@ mod ffi {
     struct BoundColumnDeclaration<'a> {
         name: BoundColumnName<'a>,
         nullability: ColumnNullability,
-        kind: DecimalColumnKind,
-        precision: u64,
-        scale: u64,
-        zerofill: bool,
-        parameter: Vec<u8>,
+        ty: BoundColumnType<'a>,
     }
 
     enum TaskWaitMode {
@@ -2640,6 +2654,7 @@ mod ffi {
         unsafe fn bind_column_name<'a>(
             reference: &'a Node, database: &[u8], table: &[u8],
         ) -> BoundColumnName<'a>;
+        unsafe fn bind_integer_column_type<'a>(node: &'a Node) -> BoundColumnType<'a>;
         unsafe fn bind_column_declaration<'a>(
             node: &'a Node,
             database: &[u8],
@@ -6679,6 +6694,76 @@ fn column_name_result<'a>(
     ffi::BoundColumnName { status, text }
 }
 
+impl<'a> ffi::BoundColumnType<'a> {
+    fn other() -> Self {
+        Self {
+            kind: ffi::ColumnTypeKind::Other,
+            integer_size: ffi::IntegerColumnSize::Regular,
+            integer_unsigned: false,
+            precision: 0,
+            scale: 0,
+            zerofill: false,
+            parameter: &[],
+        }
+    }
+
+    fn integer(ty: crate::column_definition::IntegerColumnType) -> Self {
+        use crate::column_definition::IntegerSize;
+        use ffi::IntegerColumnSize as Size;
+        Self {
+            kind: ffi::ColumnTypeKind::Integer,
+            integer_size: match ty.size {
+                IntegerSize::Tiny => Size::Tiny,
+                IntegerSize::Small => Size::Small,
+                IntegerSize::Medium => Size::Medium,
+                IntegerSize::Regular => Size::Regular,
+                IntegerSize::Big => Size::Big,
+            },
+            integer_unsigned: ty.unsigned,
+            precision: ty.display_width as u64,
+            zerofill: ty.zerofill,
+            ..Self::other()
+        }
+    }
+
+    fn error(error: crate::column_definition::ColumnTypeError<'a>) -> Self {
+        use crate::column_definition::{ColumnTypeError, INTEGER_DISPLAY_WIDTH_LIMIT};
+        use ffi::ColumnTypeKind as Kind;
+        use sql_decimal::DeclarationError;
+        match error {
+            ColumnTypeError::InvalidParameter(parameter) => Self {
+                kind: Kind::InvalidParameter,
+                parameter,
+                ..Self::other()
+            },
+            ColumnTypeError::DisplayWidthTooLarge => Self {
+                kind: Kind::DisplayWidthTooLarge,
+                precision: INTEGER_DISPLAY_WIDTH_LIMIT as u64,
+                ..Self::other()
+            },
+            ColumnTypeError::InvalidDeclaration(error, precision, scale) => Self {
+                kind: match error {
+                    DeclarationError::PrecisionTooLarge => Kind::PrecisionTooLarge,
+                    DeclarationError::ScaleTooLarge => Kind::ScaleTooLarge,
+                    DeclarationError::ScaleExceedsPrecision => Kind::ScaleExceedsPrecision,
+                },
+                precision,
+                scale,
+                ..Self::other()
+            },
+        }
+    }
+}
+
+fn bind_integer_column_type(node: &Node) -> ffi::BoundColumnType<'_> {
+    use crate::column_definition::IntegerColumnType;
+    match IntegerColumnType::bind(node) {
+        Ok(Some(ty)) => ffi::BoundColumnType::integer(ty),
+        Ok(None) => ffi::BoundColumnType::other(),
+        Err(error) => ffi::BoundColumnType::error(error),
+    }
+}
+
 fn bind_column_declaration<'a>(
     node: &'a Node,
     database: &[u8],
@@ -6686,18 +6771,12 @@ fn bind_column_declaration<'a>(
     enable_decimal_int: bool,
     convert_real_to_decimal: bool,
 ) -> ffi::BoundColumnDeclaration<'a> {
-    use crate::column_definition::{ColumnDeclaration, ColumnDeclarationError, ColumnNullability, ColumnTypeError, DecimalStorage};
-    use ffi::DecimalColumnKind as Kind;
-    use sql_decimal::DeclarationError;
-
+    use crate::column_definition::{ColumnDeclaration, ColumnDeclarationError, ColumnNullability, ColumnType, DecimalStorage};
+    use ffi::ColumnTypeKind as Kind;
     let mut result = ffi::BoundColumnDeclaration {
         name: column_name_result(Ok(&[])),
         nullability: ffi::ColumnNullability::Pending,
-        kind: Kind::Other,
-        precision: 0,
-        scale: 0,
-        zerofill: false,
-        parameter: Vec::new(),
+        ty: ffi::BoundColumnType::other(),
     };
     match ColumnDeclaration::bind(node, database, table, enable_decimal_int, convert_real_to_decimal) {
         Ok(bound) => {
@@ -6708,15 +6787,21 @@ fn bind_column_declaration<'a>(
                 Some(ColumnNullability::Required) => ffi::ColumnNullability::Required,
                 None => ffi::ColumnNullability::Pending,
             };
-            let Some(column) = bound.decimal else { return result };
-            result.kind = match column.storage {
-                DecimalStorage::Signed => Kind::Signed,
-                DecimalStorage::Unsigned => Kind::Unsigned,
-                DecimalStorage::DecimalInt => Kind::DecimalInt,
+            result.ty = match bound.ty {
+                Some(ColumnType::Integer(ty)) => ffi::BoundColumnType::integer(ty),
+                Some(ColumnType::Decimal(ty)) => ffi::BoundColumnType {
+                    kind: match ty.storage {
+                        DecimalStorage::Signed => Kind::Decimal,
+                        DecimalStorage::Unsigned => Kind::UnsignedDecimal,
+                        DecimalStorage::DecimalInt => Kind::DecimalInt,
+                    },
+                    precision: u64::from(ty.ty.precision()),
+                    scale: u64::from(ty.ty.scale()),
+                    zerofill: ty.zerofill,
+                    ..ffi::BoundColumnType::other()
+                },
+                None => ffi::BoundColumnType::other(),
             };
-            result.precision = u64::from(column.ty.precision());
-            result.scale = u64::from(column.ty.scale());
-            result.zerofill = column.zerofill;
         }
         Err(ColumnDeclarationError::Name(error)) => {
             result.name = column_name_result(Err(error));
@@ -6725,20 +6810,9 @@ fn bind_column_declaration<'a>(
             result.name = column_name_result(Ok(name));
             result.nullability = ffi::ColumnNullability::Conflicting;
         }
-        Err(ColumnDeclarationError::Type(name, ColumnTypeError::InvalidParameter(text))) => {
+        Err(ColumnDeclarationError::Type(name, error)) => {
             result.name = column_name_result(Ok(name));
-            result.kind = Kind::InvalidParameter;
-            result.parameter = text.to_vec();
-        }
-        Err(ColumnDeclarationError::Type(name, ColumnTypeError::InvalidDeclaration(error, precision, scale))) => {
-            result.name = column_name_result(Ok(name));
-            result.kind = match error {
-                DeclarationError::PrecisionTooLarge => Kind::PrecisionTooLarge,
-                DeclarationError::ScaleTooLarge => Kind::ScaleTooLarge,
-                DeclarationError::ScaleExceedsPrecision => Kind::ScaleExceedsPrecision,
-            };
-            result.precision = precision;
-            result.scale = scale;
+            result.ty = ffi::BoundColumnType::error(error);
         }
     }
     result

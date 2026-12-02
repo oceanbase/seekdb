@@ -1320,42 +1320,8 @@ int ObDDLResolver::resolve_column_definition(ObColumnSchemaV2 &column,
     ret = OB_ERR_COLUMN_DEFINITION_AMBIGUOUS;
     const ObString name = column.get_column_name_str();
     LOG_USER_ERROR(OB_ERR_COLUMN_DEFINITION_AMBIGUOUS, name.length(), name.ptr());
-  } else {
-    using Kind = command::DecimalColumnKind;
-    const ObString name = column.get_column_name_str();
-    ObCStringHelper identifier;
-    switch (bound.kind) {
-      case Kind::Other:
-        break;
-      case Kind::Signed:
-      case Kind::Unsigned:
-      case Kind::DecimalInt:
-        data_type.set_obj_type(bound.kind == Kind::DecimalInt ? ObDecimalIntType
-            : bound.kind == Kind::Unsigned ? ObUNumberType : ObNumberType);
-        data_type.set_precision(static_cast<int16_t>(bound.precision));
-        data_type.set_scale(static_cast<int16_t>(bound.scale));
-        data_type.set_zero_fill(bound.zerofill);
-        break;
-      case Kind::InvalidParameter:
-        ret = OB_INVALID_ARGUMENT;
-        _LOG_USER_MSG(USER_ERROR, OB_INVALID_ARGUMENT, "Type parameter '%.*s' is outside the unsigned integer range",
-            static_cast<int>(bound.parameter.size()), reinterpret_cast<const char *>(bound.parameter.data()));
-        break;
-      case Kind::PrecisionTooLarge:
-        ret = OB_ERR_TOO_BIG_PRECISION;
-        LOG_USER_ERROR(OB_ERR_TOO_BIG_PRECISION, static_cast<int>(std::min<uint64_t>(bound.precision, INT16_MAX)),
-            identifier.convert(name), OB_MAX_DECIMAL_PRECISION);
-        break;
-      case Kind::ScaleTooLarge:
-        ret = OB_ERR_TOO_BIG_SCALE;
-        LOG_USER_ERROR(OB_ERR_TOO_BIG_SCALE, static_cast<int>(std::min<uint64_t>(bound.scale, INT16_MAX)),
-            identifier.convert(name), OB_MAX_DECIMAL_SCALE);
-        break;
-      case Kind::ScaleExceedsPrecision:
-        ret = OB_ERR_M_BIGGER_THAN_D;
-        LOG_USER_ERROR(OB_ERR_M_BIGGER_THAN_D, identifier.convert(name));
-        break;
-    }
+  } else if (bound.ty.kind != command::ColumnTypeKind::Other) {
+    ret = ObResolverUtils::apply_bound_column_type(bound.ty, column.get_column_name_str(), data_type);
   }
 
   if (OB_SUCC(ret) && bound.nullability != Nullability::Pending) {
@@ -1375,14 +1341,15 @@ int ObDDLResolver::resolve_column_definition(ObColumnSchemaV2 &column,
   }
   const auto definition = peg::column_definition(node);
   const peg::Node *type_node = &definition.data_type;
-  if (bound.kind == command::DecimalColumnKind::Other) {
+  const bool needs_legacy_type = bound.ty.kind == command::ColumnTypeKind::Other;
+  if (needs_legacy_type) {
     ret = ObResolverUtils::resolve_data_type(*type_node, column.get_column_name_str(), data_type, false,
         session_info_->get_session_nls_params(), enable_decimalint_type,
         enable_mysql_compatible_dates, convert_real_to_decimal);
   }
   if (OB_SUCC(ret)) {
-    const auto type_syntax = peg::type_syntax(*type_node);
-    const bool is_string = type_syntax.name == peg::TypeName::String;
+    const auto type_syntax = needs_legacy_type ? peg::type_syntax(*type_node) : peg::TypeSyntax{};
+    const bool is_string = needs_legacy_type && type_syntax.name == peg::TypeName::String;
     if ((data_type.get_meta_type().is_string_type() || data_type.get_meta_type().is_enum_or_set()) &&
         type_syntax.name != peg::TypeName::Binary && type_syntax.name != peg::TypeName::VarBinary) {
       const peg::Node *last_collation = nullptr;

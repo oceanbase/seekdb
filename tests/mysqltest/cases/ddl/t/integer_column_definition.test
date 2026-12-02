@@ -1,0 +1,31 @@
+CREATE TABLE integer_decl (
+  flag BOOLEAN, tiny TINYINT, small SMALLINT UNSIGNED,
+  med MEDIUMINT(0), regular INT(5) ZEROFILL, big BIGINT,
+  max_width INT(255), wrapped INT(65537), signed_wrap INT(32768) UNSIGNED,
+  gen INT AS (tiny + 1) STORED
+);
+SHOW COLUMNS FROM integer_decl;
+INSERT INTO integer_decl(flag,tiny,small,med,regular,big) VALUES(1,-2,42,3,4,5);
+SELECT flag,tiny,small,med,regular,big,gen FROM integer_decl;
+ALTER TABLE integer_decl ADD COLUMN extra INT(8) UNSIGNED NOT NULL DEFAULT 7;
+ALTER TABLE integer_decl MODIFY COLUMN small SMALLINT(4) ZEROFILL;
+SHOW COLUMNS FROM integer_decl;
+--error 1439
+ALTER TABLE integer_decl MODIFY COLUMN small SMALLINT(256);
+--error 1439
+CREATE TABLE integer_too_wide (a BIGINT(256));
+--error 1210
+CREATE TABLE integer_bad_literal (a INT(18446744073709551616));
+SELECT n FROM JSON_TABLE('[1,2]', '$[*]' COLUMNS(n SMALLINT UNSIGNED PATH '$')) AS jt;
+--error 1439
+SELECT n FROM JSON_TABLE('[1]', '$[*]' COLUMNS(n INT(256) PATH '$')) AS jt;
+delimiter //;
+CREATE PROCEDURE integer_decl_proc()
+BEGIN
+  DECLARE a SMALLINT(2) UNSIGNED DEFAULT 5;
+  SELECT a;
+END//
+delimiter ;//
+CALL integer_decl_proc();
+DROP PROCEDURE integer_decl_proc;
+DROP TABLE integer_decl;
