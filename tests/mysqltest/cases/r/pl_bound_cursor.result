@@ -17,3 +17,9 @@ ERROR 24000: Cursor is already open
 SELECT @reentry_value;
 @reentry_value
 NULL
+START TRANSACTION;
+CALL cursor_lock(@locked_result);
+SELECT @locked_result;
+@locked_result
+2
+ROLLBACK;

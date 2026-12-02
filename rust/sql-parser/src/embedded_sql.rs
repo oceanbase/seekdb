@@ -100,9 +100,7 @@ fn cursor_select(body: &Node) -> Option<&Node> {
         return None;
     }
     let query = crate::routine::routine_sql_statement(body);
-    (query.kind == Kind::Select
-        && crate::query::into(query).is_none()
-        && !crate::query::query_has_lock(query)).then_some(query)
+    (query.kind == Kind::Select && crate::query::into(query).is_none()).then_some(query)
 }
 
 pub fn is_supported_cursor_query(body: &Node) -> bool {

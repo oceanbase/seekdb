@@ -45,6 +45,13 @@ BEGIN
     SET rounds = rounds + 1;
   END WHILE;
 END//
+CREATE PROCEDURE cursor_lock(OUT result BIGINT)
+BEGIN
+  DECLARE cur CURSOR FOR SELECT n FROM cursor_rows WHERE n = 2 FOR UPDATE;
+  OPEN cur;
+  FETCH cur INTO result;
+  CLOSE cur;
+END//
 DELIMITER ;//
 --enable_query_log
 CALL cursor_collect(2, @total);
@@ -58,7 +65,12 @@ SELECT @outer_value, @inner_value;
 --error ER_SP_CURSOR_ALREADY_OPEN
 CALL nested_cursor_reentry(@reentry_value);
 SELECT @reentry_value;
+START TRANSACTION;
+CALL cursor_lock(@locked_result);
+SELECT @locked_result;
+ROLLBACK;
 --disable_query_log
+DROP PROCEDURE cursor_lock;
 DROP PROCEDURE nested_cursor_shadow;
 DROP PROCEDURE nested_cursor_reentry;
 DROP PROCEDURE cursor_collect;
