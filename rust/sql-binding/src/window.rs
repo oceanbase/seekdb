@@ -282,6 +282,9 @@ impl<'sql> WindowInput<'sql> {
             )));
         }
         let distinct = self.quantifier == AggregateQuantifier::Distinct;
+        if let WindowFunction::Aggregate(function) = self.function {
+            function.check_distinct(distinct)?;
+        }
         if distinct
             && matches!(
                 self.function,

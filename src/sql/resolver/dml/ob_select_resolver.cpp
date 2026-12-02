@@ -1235,6 +1235,7 @@ int binding::report_error(const Diagnostic &result)
       return OB_ERR_VIEW_SELECT_CONTAIN_QUESTIONMARK;
     case Status::QualifiedUsingColumn:
       return OB_ERR_QUALIFIER_EXISTS_FOR_USING_COLUMN;
+    case Status::DistinctNotAllowed: return OB_DISTINCT_NOT_ALLOWED;
     case Status::InvalidAggregate:
       return OB_ERR_INVALID_GROUP_FUNC_USE;
     case Status::InvalidGroupKey: {
@@ -1814,26 +1815,12 @@ static ObDateUnitType frame_date_unit(peg::FrameIntervalUnit unit)
   return DATE_UNIT_MAX;
 }
 
+ObItemType bound_operation_type(binding::OperationKind kind);
+
 int BoundExpressions::lower_window(const binding::WindowBinding &window, ObRawExpr *&expr)
 {
   int ret = OB_SUCCESS;
-  ObItemType type = T_INVALID;
-  switch (window.function) {
-    case binding::WindowFunction::RowNumber: type = T_WIN_FUN_ROW_NUMBER; break;
-    case binding::WindowFunction::Rank: type = T_WIN_FUN_RANK; break;
-    case binding::WindowFunction::DenseRank: type = T_WIN_FUN_DENSE_RANK; break;
-    case binding::WindowFunction::PercentRank: type = T_WIN_FUN_PERCENT_RANK; break;
-    case binding::WindowFunction::CumeDist: type = T_WIN_FUN_CUME_DIST; break;
-    case binding::WindowFunction::Ntile: type = T_WIN_FUN_NTILE; break;
-    case binding::WindowFunction::NthValue: type = T_WIN_FUN_NTH_VALUE; break;
-    case binding::WindowFunction::Lead: type = T_WIN_FUN_LEAD; break;
-    case binding::WindowFunction::Lag: type = T_WIN_FUN_LAG; break;
-    case binding::WindowFunction::Count: type = T_FUN_COUNT; break;
-    case binding::WindowFunction::Sum: type = T_FUN_SUM; break;
-    case binding::WindowFunction::Avg: type = T_FUN_AVG; break;
-    case binding::WindowFunction::Min: type = T_FUN_MIN; break;
-    case binding::WindowFunction::Max: type = T_FUN_MAX; break;
-  }
+  const ObItemType type = bound_operation_type(window.function);
   CK(stmt.is_select_stmt(), type != T_INVALID);
   ObWinFunRawExpr *result = nullptr;
   OZ(params.expr_factory_->create_raw_expr(T_WINDOW_FUNCTION, result));
@@ -1846,9 +1833,10 @@ int BoundExpressions::lower_window(const binding::WindowBinding &window, ObRawEx
   }
   const size_t first = window.first_argument;
   CK(first <= bound.operands.size(), window.argument_count <= bound.operands.size() - first);
-  if (IS_AGGR_FUN(type)) {
+  if (window.aggregation != binding::Aggregation::None) {
     ObAggFunRawExpr *aggregate = nullptr;
-    OZ(create_aggregate(type, first, window.argument_count, window.distinct, aggregate));
+    OZ(create_aggregate(type, first, window.argument_count,
+                        window.aggregation == binding::Aggregation::Distinct, aggregate));
     OX(result->set_agg_expr(aggregate));
   } else {
     for (size_t i = 0; OB_SUCC(ret) && i < window.argument_count; ++i) {
@@ -2001,6 +1989,21 @@ ObItemType bound_operation_type(binding::OperationKind kind)
     case Kind::NotExists: return T_OP_NOT_EXISTS;
     case Kind::Any: return T_ANY;
     case Kind::All: return T_ALL;
+    case Kind::RowNumber: return T_WIN_FUN_ROW_NUMBER;
+    case Kind::Rank: return T_WIN_FUN_RANK;
+    case Kind::DenseRank: return T_WIN_FUN_DENSE_RANK;
+    case Kind::PercentRank: return T_WIN_FUN_PERCENT_RANK;
+    case Kind::CumeDist: return T_WIN_FUN_CUME_DIST;
+    case Kind::Ntile: return T_WIN_FUN_NTILE;
+    case Kind::NthValue: return T_WIN_FUN_NTH_VALUE;
+    case Kind::Lead: return T_WIN_FUN_LEAD;
+    case Kind::Lag: return T_WIN_FUN_LAG;
+    case Kind::Stddev: return T_FUN_STDDEV;
+    case Kind::StddevPop: return T_FUN_STDDEV_POP;
+    case Kind::StddevSamp: return T_FUN_STDDEV_SAMP;
+    case Kind::Variance: return T_FUN_VARIANCE;
+    case Kind::VarPop: return T_FUN_VAR_POP;
+    case Kind::VarSamp: return T_FUN_VAR_SAMP;
     case Kind::Count: return T_FUN_COUNT;
     case Kind::Sum: return T_FUN_SUM;
     case Kind::Avg: return T_FUN_AVG;
@@ -2202,7 +2205,7 @@ int BoundExpressions::lower_operation(const binding::OperationBinding &operation
     OZ(lower_scalar_cast(operation, params, lower_value, expr));
   } else if (kind == Kind::Case || kind == Kind::ArgumentCase) {
     OZ(lower_case_operation(operation, bound.operands, type, *params.expr_factory_, lower_value, expr));
-  } else if (IS_AGGR_FUN(type)) {
+  } else if (operation.aggregation != binding::Aggregation::None) {
     OZ(lower_aggregate(operation, type, expr));
   } else if (kind == Kind::And || kind == Kind::Or || kind == Kind::Xor || kind == Kind::Row) {
     OZ(lower_nary_operation(operation, bound.operands, type, *params.expr_factory_, lower_value, expr));
@@ -2316,7 +2319,7 @@ int BoundExpressions::lower_aggregate(const binding::OperationBinding &operation
   ObAggFunRawExpr *aggregate = nullptr;
   CK(stmt.is_select_stmt());
   OZ(create_aggregate(type, operation.first_operand, operation.operand_count,
-                      operation.distinct, aggregate));
+                      operation.aggregation == binding::Aggregation::Distinct, aggregate));
   OZ(static_cast<ObSelectResolver &>(resolver).add_aggr_expr(aggregate));
   OX(expr = aggregate);
   return ret;
