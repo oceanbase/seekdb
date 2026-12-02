@@ -967,9 +967,12 @@ mod ffi {
         fn bind_query_options(syntax: &[Node], allow_found_rows: bool) -> SelectOptionsResult;
         fn bind_query_lock(query: &Node) -> QueryLockBinding;
         fn bind_partitions(nodes: &[Node], table: &TableSchemaReader) -> PartitionBinding;
-        // Filename and path slices borrow the statement until the resolver copies them.
+        // The accepted rows borrow the parser tree while the host materializes their cells.
         unsafe fn bind_values_table_rows<'sql>(rows: &'sql [Node], row_alias: bool, target_width: usize,
                                                max_columns: usize) -> ValuesLayout<'sql>;
+        unsafe fn bind_values_insert_rows<'sql>(rows: &'sql [Node], columns: usize, mapped: usize,
+                                                max_columns: usize) -> ValuesLayout<'sql>;
+        // Filename and path slices borrow the statement until the resolver copies them.
         unsafe fn bind_load_source<'sql>(statement: &'sql Node, enabled: bool, client_capable: bool,
                                          session_error: i32) -> LoadSourceBinding<'sql>;
         fn bind_load_format(statement: &Node, no_default_escape: bool) -> LoadFormatBinding;
@@ -1067,8 +1070,19 @@ fn folded_identifier(name: &[u8]) -> Vec<u8> {
 
 fn bind_values_table_rows(rows: &[sql_parser::Node], row_alias: bool, target_width: usize,
                           max_columns: usize) -> ffi::ValuesLayout<'_> {
+    let target = if row_alias { crate::values::RowTarget::RowAlias(target_width) } else { crate::values::RowTarget::Query };
+    encode_values_layout(rows, target, max_columns)
+}
+
+fn bind_values_insert_rows(rows: &[sql_parser::Node], columns: usize, mapped: usize,
+                           max_columns: usize) -> ffi::ValuesLayout<'_> {
+    encode_values_layout(rows, crate::values::RowTarget::Insert { columns, mapped }, max_columns)
+}
+
+fn encode_values_layout(rows: &[sql_parser::Node], target: crate::values::RowTarget,
+                        max_columns: usize) -> ffi::ValuesLayout<'_> {
     let widths = rows.iter().map(|row| sql_parser::query::row_elements(row).len());
-    let layout = crate::values::bind_rows(widths, row_alias.then_some(target_width), max_columns);
+    let layout = crate::values::bind_rows(widths, target, max_columns);
     ffi::ValuesLayout {
         rows: &rows[..layout.valid_rows],
         width: layout.width,
