@@ -1,0 +1,163 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use std::{cell::RefCell, collections::{hash_map::Entry, HashMap}, rc::Rc};
+
+use sql_parser::{ParseMode, Parsed, SqlMode, StackBounds};
+
+use crate::{
+    bind_query_block, catalog::View, namespace::{defer_host_group_checks, QueryScope},
+    sources::{check_table_alias, query_output_column}, BindError, BindingCatalog, BoundRelation,
+    BoundTable, OrderParameter, QueryContext, QueryUse, RelationId, ScopedTable, SourceName,
+};
+
+struct StoredDefinition {
+    sql: Vec<u8>,
+    parsed: Parsed,
+}
+
+/// Keeps parsed definitions from one catalog snapshot alive for a binding request.
+pub struct ViewDefinitions {
+    mode: SqlMode,
+    bounds: StackBounds,
+    entries: RefCell<DefinitionCache>,
+}
+
+type DefinitionCache = Option<HashMap<(u64, i64), Rc<StoredDefinition>>>;
+
+impl ViewDefinitions {
+    pub fn new(mode: SqlMode, bounds: StackBounds) -> Self {
+        Self { mode, bounds, entries: RefCell::new(None) }
+    }
+
+    fn read(&self, view: View) -> Option<&StoredDefinition> {
+        let mut entries = self.entries.borrow_mut();
+        let definition = match entries.get_or_insert_with(HashMap::new).entry((view.id, view.version)) {
+            Entry::Occupied(entry) => {
+                let cached = entry.get();
+                if cached.sql != view.definition {
+                    return None;
+                }
+                Rc::as_ptr(cached)
+            }
+            Entry::Vacant(entry) => {
+                let bounds = StackBounds { low: self.bounds.low, high: self.bounds.high };
+                let parsed = sql_parser::parse(&view.definition, self.mode, ParseMode::Sql, bounds).ok()?;
+                if parsed.parameters() != 0 || parsed.is_pl() {
+                    return None;
+                }
+                Rc::as_ptr(entry.insert(Rc::new(StoredDefinition { sql: view.definition, parsed })))
+            }
+        };
+        // SAFETY: Entries are immutable and append-only. Moving their handles never moves the
+        // definitions. This owner keeps the allocations alive for the returned borrow.
+        drop(entries);
+        Some(unsafe { &*definition })
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ViewScope<'scope, 'sql> {
+    definitions: Option<&'sql ViewDefinitions>,
+    ancestor: Option<&'scope ViewAncestor<'scope>>,
+}
+
+struct ViewAncestor<'a> {
+    id: u64,
+    parent: Option<&'a ViewAncestor<'a>>,
+}
+
+impl<'sql> ViewScope<'_, 'sql> {
+    pub(crate) fn root(definitions: Option<&'sql ViewDefinitions>) -> Self {
+        Self { definitions, ancestor: None }
+    }
+
+    pub(crate) fn inside_definition(self) -> bool {
+        self.ancestor.is_some()
+    }
+}
+
+pub(crate) fn bind_view<'sql, C: BindingCatalog>(
+    source: SourceName<'sql>,
+    view: View,
+    scope: &mut Vec<ScopedTable<'sql>>,
+    frame: QueryScope<'_, 'sql>,
+    context: QueryContext<'_>,
+    catalog: &C,
+) -> Result<Option<RelationId>, BindError<C::Error>> {
+    let Some(definitions) = frame.view.definitions else {
+        return Ok(None);
+    };
+    let name = source.alias.unwrap_or(&source.name);
+    check_table_alias(scope, &source.database, name, context)?;
+    let mut ancestor = frame.view.ancestor;
+    while let Some(parent) = ancestor {
+        if parent.id == view.id {
+            return Err(BindError::RecursiveView { database: source.database, name: source.name });
+        }
+        ancestor = parent.parent;
+    }
+    let table = BoundTable {
+        id: view.id,
+        version: view.version,
+        database: source.database,
+        name: source.name,
+        alias: source.alias,
+        database_explicit: source.database_explicit,
+    };
+    let Some(definition) = definitions.read(view) else {
+        return Ok(None);
+    };
+    let ancestor = ViewAncestor { id: table.id, parent: frame.view.ancestor };
+    let context = QueryContext {
+        default_database: &table.database,
+        parameterization: None,
+        allow_into: false,
+        allow_found_rows: false,
+        allow_inserted_values: false,
+        values_target: &[],
+        order_parameter: OrderParameter::Unsupported,
+        ..context
+    };
+    let query = bind_query_block(
+        definition.parsed.root(), &definition.sql, context, catalog,
+        frame.depth + 1, frame.deferred_child_checks, None, None,
+        ViewScope { definitions: Some(definitions), ancestor: Some(&ancestor) }, QueryUse::Select,
+    );
+    let Some(query) = (match query {
+        Err(BindError::MissingTable { .. } | BindError::UnknownColumn(..) | BindError::AmbiguousColumn(..)) => {
+            return Err(BindError::InvalidView { database: table.database, name: table.name });
+        }
+        other => other?,
+    }) else {
+        return Ok(None);
+    };
+    defer_host_group_checks(&query, frame.deferred_child_checks);
+    if query.projection.iter().any(|output| !output.display_name.is_ascii()) {
+        return Ok(None);
+    }
+    let rollup = query.grouping.as_ref().is_some_and(|grouping| grouping.rollup);
+    let columns = query.projection.iter().enumerate().map(|(index, output)| {
+        query_output_column(output, index, &output.display_name, rollup)
+    }).collect();
+    let id = RelationId(scope.len());
+    scope.push(ScopedTable {
+        id,
+        relation: BoundRelation::View { table, query: Box::new(query) },
+        columns,
+        has_triggers: false,
+        null_extended: false,
+    });
+    Ok(Some(id))
+}

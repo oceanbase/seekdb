@@ -33,6 +33,7 @@ class ObColumnSchemaV2;
 namespace oceanbase::sql {
 
 class ObDMLStmt;
+class ObSelectStmt;
 class ObDMLResolver;
 class ObConstRawExpr;
 class ObRawExpr;
@@ -70,6 +71,10 @@ int initialize_column(const share::schema::ObTableSchema &table_schema,
 int lower_table(const TableBinding &relation, const share::schema::ObTableSchema &schema,
                 uint64_t occurrence_id, ObDMLStmt &stmt, ObResolverParams &params,
                 ObDMLResolver &resolver, TableItem *&item);
+int register_view_version(ObDMLStmt &stmt, const share::schema::ObTableSchema &schema,
+                          common::ObIAllocator &allocator);
+int finish_expanded_view(TableItem &item, ObSelectStmt &query,
+                         const share::schema::ObTableSchema &schema, ObResolverParams &params);
 
 int lower_column(uint64_t column_id, const share::schema::ObTableSchema &schema,
                  TableItem &table, ObDMLStmt &stmt, ObResolverParams &params,

@@ -473,7 +473,8 @@ pub(crate) fn cast_array(cast: &Node) -> bool {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum CastTarget {
-    Numeric { ty: sql_types::SqlType, zero_decimal_precision: bool },
+    Integer(sql_types::IntegerType),
+    Decimal { ty: sql_types::DecimalType, zero_precision: bool },
     Float { precision: u8 },
     Double,
     Json,
@@ -527,7 +528,7 @@ impl Node {
     }
 
     pub fn scalar_cast(&self) -> Option<CastSyntax<'_>> {
-        use sql_types::{DecimalType, IntegerType, IntegerWidth::Bits64, SqlType};
+        use sql_types::{DecimalType, IntegerType, IntegerWidth::Bits64};
 
         let node = self.unparenthesized();
         if node.kind != Kind::Cast || cast_ignore(node) || cast_array(node) {
@@ -564,21 +565,20 @@ impl Node {
         if syntax.parameters.iter().any(|parameter| !matches!(parameter.kind, Kind::Int | Kind::Uint)) {
             return None;
         }
-        let numeric = |ty, zero_decimal_precision| CastTarget::Numeric { ty, zero_decimal_precision };
         let temporal = |kind, scale: u64| CastTarget::Temporal { kind, scale: scale.min(i16::MAX as u64) as i16 };
         let target = match syntax.name {
-            TypeName::Signed => numeric(SqlType::Integer(IntegerType::Signed(Bits64)), false),
-            TypeName::Unsigned => numeric(SqlType::Integer(IntegerType::Unsigned(Bits64)), false),
+            TypeName::Signed => CastTarget::Integer(IntegerType::Signed(Bits64)),
+            TypeName::Unsigned => CastTarget::Integer(IntegerType::Unsigned(Bits64)),
             TypeName::Decimal => {
                 let precision = if syntax.has_precision { syntax.precision } else { 10 };
                 let scale = if syntax.has_scale { syntax.scale } else { 0 };
                 if precision == 0 && scale != 0 {
                     return None;
                 }
-                let zero_decimal_precision = precision == 0;
-                let precision = if zero_decimal_precision { 10 } else { precision };
+                let zero_precision = precision == 0;
+                let precision = if zero_precision { 10 } else { precision };
                 let ty = DecimalType::new(precision.try_into().ok()?, scale.try_into().ok()?).ok()?;
-                numeric(SqlType::Decimal(ty), zero_decimal_precision)
+                CastTarget::Decimal { ty, zero_precision }
             }
             TypeName::Float if syntax.precision <= u64::from(f64::MANTISSA_DIGITS) => {
                 CastTarget::Float { precision: syntax.precision as u8 }

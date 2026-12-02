@@ -306,6 +306,7 @@ impl<'sql> SourceInput<'sql> {
         let mut lookups = read_catalog_tables(
             named.iter().filter_map(|(source, _, cte)| cte.is_none().then_some(source)),
             catalog,
+            frame.view.inside_definition(),
         ).into_iter();
         let mut named = named.into_iter();
         let mut scope = Vec::with_capacity(count);
@@ -341,7 +342,13 @@ impl<'sql> SourceInput<'sql> {
                         id
                     } else {
                         let lookup = lookups.next().expect("catalog lookup for FROM table");
-                        let Some(relation) = append_relation(&mut scope, source, lookup, context)?
+                        let relation = match lookup {
+                            Ok(crate::catalog::RelationLookup::View(view)) => {
+                                crate::view::bind_view(source, view, &mut scope, frame, context, catalog)
+                            }
+                            other => append_relation(&mut scope, source, other, context),
+                        };
+                        let Some(relation) = relation?
                         else {
                             return Ok(None);
                         };
@@ -399,7 +406,7 @@ fn bind_derived_table<'sql, C: CatalogSnapshot + ParameterFacts>(
     }
     let Some(query) = bind_query_block(
         table.query, frame.original_sql, context, catalog, frame.depth + 1,
-        frame.deferred_child_checks, frame.parent, frame.ctes, QueryUse::Select,
+        frame.deferred_child_checks, frame.parent, frame.ctes, frame.view, QueryUse::Select,
     )? else {
         return Ok(None);
     };
@@ -439,7 +446,7 @@ fn bind_derived_table<'sql, C: CatalogSnapshot + ParameterFacts>(
     Ok(Some(id))
 }
 
-fn check_table_alias<E>(
+pub(crate) fn check_table_alias<E>(
     scope: &Scope<'_>,
     database: &[u8],
     name: &[u8],

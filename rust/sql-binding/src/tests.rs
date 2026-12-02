@@ -25,6 +25,72 @@ use std::convert::Infallible;
 struct TestCatalog;
 
 #[test]
+fn stored_views_bind_in_their_own_scope_and_reject_cycles() {
+    struct ViewCatalog;
+
+    impl CatalogSnapshot for ViewCatalog {
+        type Error = Infallible;
+
+        fn read_tables(&self, names: &[TableName<'_>]) -> Vec<Result<RelationLookup, Self::Error>> {
+            names.iter().map(|name| {
+                let (id, definition): (_, &[u8]) = match (name.database, name.name) {
+                    (b"db", b"v") => (915, b"SELECT id FROM tab"),
+                    (b"db", b"v_cycle") => (916, b"SELECT id FROM v_cycle"),
+                    _ => return Ok(RelationLookup::Missing),
+                };
+                Ok(RelationLookup::View(crate::catalog::View {
+                    id, version: 1, definition: definition.to_vec(),
+                }))
+            }).collect()
+        }
+
+        fn read_view_tables(&self, names: &[TableName<'_>]) -> Vec<Result<RelationLookup, Self::Error>> {
+            names.iter().map(|name| {
+                if name.name == b"tab" {
+                    Ok(test_table(*name))
+                } else {
+                    self.read_tables(&[*name]).pop().expect("one table lookup")
+                }
+            }).collect()
+        }
+    }
+
+    impl ParameterFacts for ViewCatalog {
+        fn parameter(&self, index: usize) -> ParameterLookup {
+            TestCatalog.parameter(index)
+        }
+
+        fn projection_template(&self, _projection: &Node) -> Option<ProjectionTemplate> {
+            None
+        }
+    }
+
+    let definitions = ViewDefinitions::new(
+        SqlMode::default(), StackBounds { low: 0, high: usize::MAX },
+    );
+    let context = QueryContext { view_definitions: Some(&definitions), ..QueryContext::default() };
+    let sql = b"WITH tab AS (SELECT 99 AS id) SELECT x.id,y.id FROM db.v x JOIN db.v y ON x.id=y.id";
+    let parsed = parse_query(sql);
+    let bound = bind_query(parsed.root(), sql, context, &ViewCatalog).ok().flatten().expect("stored views bind");
+    let [
+        BoundRelation::View { table: left, query: left_definition },
+        BoundRelation::View { table: right, query: right_definition },
+    ] = bound.relations.as_slice() else {
+        panic!("the query has two independent view references");
+    };
+    assert_eq!((left.id, right.id), (915, 915));
+    for definition in [left_definition, right_definition] {
+        assert!(matches!(&definition.relations[..], [BoundRelation::Table(table)] if table.id == 910));
+    }
+    assert!(bound.projection.iter().all(|output| output.expression.scalar_type().unwrap().nullable));
+
+    let sql = b"SELECT id FROM db.v_cycle";
+    let parsed = parse_query(sql);
+    assert!(matches!(bind_query(parsed.root(), sql, context, &ViewCatalog),
+        Err(BindError::RecursiveView { database, name }) if database == b"db" && name == b"v_cycle"));
+}
+
+#[test]
 fn bind_temporal_literals_with_an_explicit_value_converter() {
     struct Converter;
 
