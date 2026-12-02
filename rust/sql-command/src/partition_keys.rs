@@ -67,6 +67,92 @@ pub fn validate_primary_key_coverage<E, Dependencies: IntoIterator<Item = u64>>(
     Ok(())
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum IndexPartitionDiagnostic {
+    LocalIndex,
+    NonGlobalSchema,
+    Subpartitions,
+    InvalidStorage,
+    RangePrefix,
+    RangeGenerated,
+    MissingIndexColumn,
+}
+
+pub(crate) fn validate_index_partition_scope(
+    global: bool,
+    global_schema: bool,
+) -> Result<(), IndexPartitionDiagnostic> {
+    if !global {
+        Err(IndexPartitionDiagnostic::LocalIndex)
+    } else if !global_schema {
+        Err(IndexPartitionDiagnostic::NonGlobalSchema)
+    } else {
+        Ok(())
+    }
+}
+
+pub(crate) struct IndexPartitionFacts {
+    pub has_subpartitions: bool,
+    pub supported_storage: bool,
+    pub partitioned: bool,
+    pub partition_keys: usize,
+    pub subpartition_keys: usize,
+    pub range_partition: bool,
+    pub range_subpartition: bool,
+}
+
+pub(crate) struct IndexPartitionColumn {
+    pub id: u64,
+    pub position: i64,
+    pub generated: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum IndexPartitionError<E> {
+    Read(E),
+    Diagnostic(IndexPartitionDiagnostic),
+}
+
+pub(crate) fn validate_index_partition_coverage<E>(
+    facts: IndexPartitionFacts,
+    mut read_key: impl FnMut(Level, usize) -> Result<IndexPartitionColumn, E>,
+    mut has_generated_dependency: impl FnMut(u64) -> Result<bool, E>,
+) -> Result<(), IndexPartitionError<E>> {
+    use IndexPartitionDiagnostic::*;
+    use IndexPartitionError::{Diagnostic, Read};
+
+    if facts.has_subpartitions {
+        return Err(Diagnostic(Subpartitions));
+    }
+    if !facts.supported_storage {
+        return Err(Diagnostic(InvalidStorage));
+    }
+    if !facts.partitioned {
+        return Ok(());
+    }
+    for (level, count, range) in [
+        (Level::Partition, facts.partition_keys, facts.range_partition),
+        (Level::Subpartition, facts.subpartition_keys, facts.range_subpartition),
+    ] {
+        for slot in 0..count {
+            let column = read_key(level, slot).map_err(Read)?;
+            if column.position > 0 {
+                if range && column.position as usize != slot + 1 {
+                    return Err(Diagnostic(RangePrefix));
+                }
+            } else if !column.generated {
+                return Err(Diagnostic(MissingIndexColumn));
+            } else if range {
+                return Err(Diagnostic(RangeGenerated));
+            } else if has_generated_dependency(column.id).map_err(Read)? {
+                // A nonconstant generated partition key must itself be indexed.
+                return Err(Diagnostic(MissingIndexColumn));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(crate) trait CreationPartitionChecks {
     type Error;
 
@@ -120,6 +206,50 @@ pub fn bind_implicit_key(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn range_index_coverage_requires_partition_order() {
+        let facts = IndexPartitionFacts {
+            has_subpartitions: false, supported_storage: true, partitioned: true,
+            partition_keys: 1, subpartition_keys: 0, range_partition: true, range_subpartition: false,
+        };
+        let result = validate_index_partition_coverage::<()>(
+            facts,
+            |_, _| Ok(IndexPartitionColumn { id: 1, position: 2, generated: false }),
+            |_| panic!("an indexed partition column does not need dependency lookup"),
+        );
+        assert_eq!(result, Err(IndexPartitionError::Diagnostic(IndexPartitionDiagnostic::RangePrefix)));
+    }
+
+    #[test]
+    fn subpartition_diagnostic_precedes_storage_and_key_reads() {
+        let facts = IndexPartitionFacts {
+            has_subpartitions: true, supported_storage: false, partitioned: true,
+            partition_keys: 1, subpartition_keys: 1, range_partition: false, range_subpartition: false,
+        };
+        let result = validate_index_partition_coverage::<()>(
+            facts, |_, _| panic!("subpartitioned indexes are rejected before key reads"),
+            |_| unreachable!(),
+        );
+        assert_eq!(result, Err(IndexPartitionError::Diagnostic(IndexPartitionDiagnostic::Subpartitions)));
+    }
+
+    #[test]
+    fn generated_hash_key_keeps_dependency_reads_and_coverage_errors_distinct() {
+        let check = |dependency| {
+            validate_index_partition_coverage(
+                IndexPartitionFacts {
+                    has_subpartitions: false, supported_storage: true, partitioned: true,
+                    partition_keys: 1, subpartition_keys: 0, range_partition: false, range_subpartition: false,
+                },
+                |_, _| Ok(IndexPartitionColumn { id: 1, position: 0, generated: true }),
+                |_| dependency,
+            )
+        };
+        assert_eq!(check(Ok(false)), Ok(()));
+        assert_eq!(check(Ok(true)), Err(IndexPartitionError::Diagnostic(IndexPartitionDiagnostic::MissingIndexColumn)));
+        assert_eq!(check(Err(-1)), Err(IndexPartitionError::Read(-1)));
+    }
 
     #[test]
     fn final_generated_partition_binding_precedes_coverage() {

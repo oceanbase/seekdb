@@ -463,6 +463,13 @@ struct PrimaryKeyMember;
 PartitionCoverageColumn read_partition_coverage_column(
     const PartitionKeyCoverageReader &reader, bool subpartition, size_t slot) noexcept;
 PrimaryKeyMember read_primary_key_member(const PartitionKeyCoverageReader &reader, uint64_t column_id) noexcept;
+struct IndexPartitionKeyReader;
+struct IndexPartitionColumnFact;
+struct IndexPartitionDependencyFact;
+IndexPartitionColumnFact read_index_partition_column(
+    const IndexPartitionKeyReader &reader, bool subpartition, size_t slot) noexcept;
+IndexPartitionDependencyFact read_first_index_partition_dependency(
+    const IndexPartitionKeyReader &reader, uint64_t column_id) noexcept;
 struct ListRowComparison;
 struct ListAppendComparison;
 struct ListExistingRow;

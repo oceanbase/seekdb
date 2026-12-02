@@ -3340,116 +3340,106 @@ int ObDDLResolver::check_indexes_on_same_cols(const ObTableSchema &table_schema,
   return ret;
 }
 
-// child 5 of root node, resolve index partition node,
-// 1 this index is global, we need to first generate index schema,
-//   than resolve global index partition info
-// 2 this index is local, an error is raised since we cannot specify
-//   partition info for a local index
+namespace command
+{
+struct IndexPartitionKeyReader
+{
+  const ObTableSchema &schema;
+};
+
+IndexPartitionColumnFact read_index_partition_column(
+    const IndexPartitionKeyReader &reader, bool subpartition, size_t slot) noexcept
+{
+  const auto &keys = subpartition ? reader.schema.get_subpartition_key_info()
+                                 : reader.schema.get_partition_key_info();
+  IndexPartitionColumnFact fact{};
+  int ret = OB_SUCCESS;
+  if (OB_FAIL(keys.get_column_id(slot, fact.id))) {
+  } else if (const auto *column = reader.schema.get_column_schema(fact.id); OB_ISNULL(column)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else {
+    fact.position = column->get_index_position();
+    fact.generated = column->is_generated_column();
+  }
+  fact.code = ret;
+  return fact;
+}
+
+IndexPartitionDependencyFact read_first_index_partition_dependency(
+    const IndexPartitionKeyReader &reader, uint64_t column_id) noexcept
+{
+  IndexPartitionDependencyFact fact{};
+  ObSEArray<uint64_t, 8> dependencies;
+  const auto *column = reader.schema.get_column_schema(column_id);
+  int ret = OB_SUCCESS;
+  if (OB_ISNULL(column)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(column->get_cascaded_column_ids(dependencies))) {
+  } else {
+    fact.has_dependency = !dependencies.empty();
+    if (fact.has_dependency && OB_ISNULL(reader.schema.get_column_schema(dependencies.at(0)))) {
+      ret = OB_ERR_UNEXPECTED;
+    }
+  }
+  fact.code = ret;
+  return fact;
+}
+} // namespace command
+
+static int report_index_partition_error(command::IndexPartitionStatus status)
+{
+  using Status = command::IndexPartitionStatus;
+  switch (status) {
+    case Status::Allowed: return OB_SUCCESS;
+    case Status::LocalIndex:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "local index with partition option");
+      return OB_NOT_SUPPORTED;
+    case Status::NonGlobalSchema:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "non global index with partition option");
+      return OB_NOT_SUPPORTED;
+    case Status::Subpartitions:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "index with sub-partitions");
+      return OB_NOT_SUPPORTED;
+    case Status::InvalidStorage: return OB_ERR_UNEXPECTED;
+    case Status::RangePrefix:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "partition columns not prefix of index columns");
+      return OB_NOT_SUPPORTED;
+    case Status::RangeGenerated:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "range partition on generated column in global index");
+      return OB_NOT_SUPPORTED;
+    case Status::MissingIndexColumn:
+      LOG_USER_ERROR(OB_EER_UNIQUE_KEY_NEED_ALL_FIELDS_IN_PF, "GLOBAL INDEX");
+      return OB_EER_UNIQUE_KEY_NEED_ALL_FIELDS_IN_PF;
+  }
+  return OB_ERR_UNEXPECTED;
+}
+
 int ObDDLResolver::apply_index_partition(
     const command::BoundPartition &partition,
     ObCreateIndexStmt *crt_idx_stmt)
 {
   int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(NULL == crt_idx_stmt)) {
+  if (OB_ISNULL(crt_idx_stmt)) {
     ret = OB_INVALID_ARGUMENT;
   } else {
-    ObTableSchema &index_schema = crt_idx_stmt->get_create_index_arg().index_schema_;
-    if (!global_) {
-      ret = OB_NOT_SUPPORTED;
-      LOG_USER_ERROR(OB_NOT_SUPPORTED, "local index with partition option");
-    } else if (!index_schema.is_global_index_table()) {
-      ret = OB_NOT_SUPPORTED;
-      LOG_USER_ERROR(OB_NOT_SUPPORTED, "non global index with partition option");
-    } else if (OB_FAIL(apply_partition(crt_idx_stmt, partition, index_schema))) {
-    } else if (PARTITION_LEVEL_ZERO == index_schema.get_part_level()
-               || PARTITION_LEVEL_ONE == index_schema.get_part_level()) {
-      // good
-    } else if (PARTITION_LEVEL_TWO == index_schema.get_part_level()) {
-      ret = OB_NOT_SUPPORTED;
-      LOG_USER_ERROR(OB_NOT_SUPPORTED, "index with sub-partitions");
-    }
-    if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(check_key_cover_partition_column(crt_idx_stmt, index_schema))) {
-    }
-  }
-  return ret;
-}
-
-int ObDDLResolver::check_key_cover_partition_keys(
-    const bool is_range_part,
-    const common::ObPartitionKeyInfo &part_key_info,
-    share::schema::ObTableSchema &index_schema)
-{
-  int ret = OB_SUCCESS;
-  for (int64_t i = 0; OB_SUCC(ret) && i < part_key_info.get_size(); ++i) {
-    ObSEArray<uint64_t, 8> cascaded_columns;
-    uint64_t column_id = OB_INVALID_ARGUMENT;
-    const ObColumnSchemaV2 *column_schema = NULL;
-    if (OB_FAIL(part_key_info.get_column_id(i, column_id))) {
-    } else if (NULL == (column_schema = index_schema.get_column_schema(column_id))) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (column_schema->get_index_position() > 0) {
-      if (is_range_part) {
-        if (column_schema->get_index_position() != i + 1) {
-          ret = OB_NOT_SUPPORTED;
-          LOG_USER_ERROR(OB_NOT_SUPPORTED, "partition columns not prefix of index columns");
-        }
-      }
-    } else if (!column_schema->is_generated_column()) {
-      ret = OB_EER_UNIQUE_KEY_NEED_ALL_FIELDS_IN_PF;
-      LOG_USER_ERROR(OB_EER_UNIQUE_KEY_NEED_ALL_FIELDS_IN_PF, "GLOBAL INDEX");
-    } else if (is_range_part) {
-      ret = OB_NOT_SUPPORTED;
-      LOG_USER_ERROR(OB_NOT_SUPPORTED, "range partition on generated column in global index");
-    } else if (OB_FAIL(column_schema->get_cascaded_column_ids(cascaded_columns))) {
+    auto &index = crt_idx_stmt->get_create_index_arg();
+    auto &schema = index.index_schema_;
+    if (OB_FAIL(report_index_partition_error(
+        command::check_index_partition_scope(global_, schema.is_global_index_table())))) {
+    } else if (OB_FAIL(apply_partition(crt_idx_stmt, partition, schema))) {
     } else {
-      for (int64_t j = 0; OB_SUCC(ret) && j < cascaded_columns.count(); ++j) {
-        uint64_t cascaded_column_id = cascaded_columns.at(j);
-        const ObColumnSchemaV2 *cascaded_column = NULL;
-        if (NULL == (cascaded_column = index_schema.get_column_schema(cascaded_column_id))) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (column_schema->get_index_position() > 0) {
-          // good, caccaded column is part the index column
-        } else {
-          ret = OB_EER_UNIQUE_KEY_NEED_ALL_FIELDS_IN_PF;
-          LOG_USER_ERROR(OB_EER_UNIQUE_KEY_NEED_ALL_FIELDS_IN_PF, "GLOBAL INDEX");
-        }
-      }
+      const auto type = index.index_type_;
+      const command::IndexPartitionKeyReader reader{schema};
+      const auto result = command::check_index_partition_coverage(reader, {
+          schema.get_part_level() == PARTITION_LEVEL_TWO,
+          type == INDEX_TYPE_NORMAL_GLOBAL || type == INDEX_TYPE_UNIQUE_GLOBAL || type == INDEX_TYPE_SPATIAL_GLOBAL,
+          schema.is_partitioned_table(),
+          static_cast<size_t>(schema.get_partition_key_info().get_size()),
+          static_cast<size_t>(schema.get_subpartition_key_info().get_size()),
+          schema.is_range_part(), schema.is_range_subpart(),
+      });
+      ret = result.code == OB_SUCCESS ? report_index_partition_error(result.status) : result.code;
     }
-  }
-  return ret;
-}
-/* This function is used to check if the partition columns meet the uniqueness requirement
- * If the partition column is a generated column, then the generated column or base column needs to be a subset of the index columns
- * If the partition column is not a generated column, then the partition column needs to be a subset of the index columns
- */
-int ObDDLResolver::check_key_cover_partition_column(
-    ObCreateIndexStmt *crt_idx_stmt,
-    ObTableSchema &index_schema)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(NULL == crt_idx_stmt)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (global_) {
-    if (INDEX_TYPE_NORMAL_GLOBAL == crt_idx_stmt->get_create_index_arg().index_type_
-        || INDEX_TYPE_UNIQUE_GLOBAL == crt_idx_stmt->get_create_index_arg().index_type_
-        || INDEX_TYPE_SPATIAL_GLOBAL == crt_idx_stmt->get_create_index_arg().index_type_) {
-      const common::ObPartitionKeyInfo &part_key_info = index_schema.get_partition_key_info();
-      const common::ObPartitionKeyInfo &subpart_key_info = index_schema.get_subpartition_key_info();
-      if (!index_schema.is_partitioned_table()) {
-        // not a partition index, good
-      } else if (OB_FAIL(check_key_cover_partition_keys(
-              index_schema.is_range_part(), part_key_info, index_schema))) {
-      } else if (OB_FAIL(check_key_cover_partition_keys(
-              index_schema.is_range_subpart(), subpart_key_info, index_schema))) {
-      } else {} // no more to do
-    } else {
-      ret = OB_ERR_UNEXPECTED;
-      LOG_WARN("unexpected index type", K(ret),
-               "index_type", crt_idx_stmt->get_create_index_arg().index_type_);
-    }
-  } else {
-    // no need to check
   }
   return ret;
 }

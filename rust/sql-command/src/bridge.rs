@@ -1260,6 +1260,44 @@ mod ffi {
         index: usize,
     }
 
+    enum IndexPartitionStatus {
+        Allowed,
+        LocalIndex,
+        NonGlobalSchema,
+        Subpartitions,
+        InvalidStorage,
+        RangePrefix,
+        RangeGenerated,
+        MissingIndexColumn,
+    }
+
+    struct IndexPartitionResult {
+        code: i32,
+        status: IndexPartitionStatus,
+    }
+
+    struct IndexPartitionFacts {
+        has_subpartitions: bool,
+        supported_storage: bool,
+        partitioned: bool,
+        partition_keys: usize,
+        subpartition_keys: usize,
+        range_partition: bool,
+        range_subpartition: bool,
+    }
+
+    struct IndexPartitionColumnFact {
+        code: i32,
+        id: u64,
+        position: i64,
+        generated: bool,
+    }
+
+    struct IndexPartitionDependencyFact {
+        code: i32,
+        has_dependency: bool,
+    }
+
     enum PartitionCoverageColumnKind {
         PrimaryKey,
         Ordinary,
@@ -3681,6 +3719,13 @@ mod ffi {
             reader: &PartitionKeyCoverageReader, subpartition: bool, slot: usize,
         ) -> PartitionCoverageColumn;
         fn read_primary_key_member(reader: &PartitionKeyCoverageReader, column_id: u64) -> PrimaryKeyMember;
+        type IndexPartitionKeyReader;
+        fn read_index_partition_column(
+            reader: &IndexPartitionKeyReader, subpartition: bool, slot: usize,
+        ) -> IndexPartitionColumnFact;
+        fn read_first_index_partition_dependency(
+            reader: &IndexPartitionKeyReader, column_id: u64,
+        ) -> IndexPartitionDependencyFact;
         type ListRowComparison;
         fn list_comparison_group_count(ctx: &ListRowComparison) -> usize;
         fn compare_list_group(ctx: &ListRowComparison, group: usize) -> ListGroupRelation;
@@ -4344,6 +4389,10 @@ mod ffi {
         fn bind_implicit_partition_key(
             reader: &ImplicitPartitionKeyReader, column_count: usize, require_primary_key: bool,
         ) -> ImplicitKeyPlan;
+        fn check_index_partition_scope(global: bool, global_schema: bool) -> IndexPartitionStatus;
+        fn check_index_partition_coverage(
+            reader: &IndexPartitionKeyReader, facts: IndexPartitionFacts,
+        ) -> IndexPartitionResult;
         fn check_partition_key_coverage(
             reader: &PartitionKeyCoverageReader, partitioned: bool, has_primary_key: bool,
             partition_keys: usize, subpartition_keys: usize,
@@ -10959,6 +11008,60 @@ fn apply_creation_projections(
     count: usize,
 ) -> i32 {
     table_projection::apply(writer, count).err().unwrap_or(0)
+}
+
+impl From<crate::partition_keys::IndexPartitionDiagnostic> for ffi::IndexPartitionStatus {
+    fn from(diagnostic: crate::partition_keys::IndexPartitionDiagnostic) -> Self {
+        use crate::partition_keys::IndexPartitionDiagnostic::*;
+        match diagnostic {
+            LocalIndex => Self::LocalIndex,
+            NonGlobalSchema => Self::NonGlobalSchema,
+            Subpartitions => Self::Subpartitions,
+            InvalidStorage => Self::InvalidStorage,
+            RangePrefix => Self::RangePrefix,
+            RangeGenerated => Self::RangeGenerated,
+            MissingIndexColumn => Self::MissingIndexColumn,
+        }
+    }
+}
+
+fn check_index_partition_scope(global: bool, global_schema: bool) -> ffi::IndexPartitionStatus {
+    crate::partition_keys::validate_index_partition_scope(global, global_schema)
+        .map_or_else(Into::into, |()| ffi::IndexPartitionStatus::Allowed)
+}
+
+fn check_index_partition_coverage(
+    reader: &ffi::IndexPartitionKeyReader, facts: ffi::IndexPartitionFacts,
+) -> ffi::IndexPartitionResult {
+    use crate::partition_keys::{self, IndexPartitionColumn, IndexPartitionError, Level};
+    let facts = partition_keys::IndexPartitionFacts {
+        has_subpartitions: facts.has_subpartitions,
+        supported_storage: facts.supported_storage,
+        partitioned: facts.partitioned,
+        partition_keys: facts.partition_keys,
+        subpartition_keys: facts.subpartition_keys,
+        range_partition: facts.range_partition,
+        range_subpartition: facts.range_subpartition,
+    };
+    let result = partition_keys::validate_index_partition_coverage(
+        facts,
+        |level, slot| {
+            let column = ffi::read_index_partition_column(reader, matches!(level, Level::Subpartition), slot);
+            service_result(column.code)?;
+            Ok(IndexPartitionColumn { id: column.id, position: column.position, generated: column.generated })
+        },
+        |column_id| {
+            let dependency = ffi::read_first_index_partition_dependency(reader, column_id);
+            service_result(dependency.code)?;
+            Ok(dependency.has_dependency)
+        },
+    );
+    use ffi::IndexPartitionStatus as Status;
+    match result {
+        Ok(()) => ffi::IndexPartitionResult { code: 0, status: Status::Allowed },
+        Err(IndexPartitionError::Read(code)) => ffi::IndexPartitionResult { code, status: Status::Allowed },
+        Err(IndexPartitionError::Diagnostic(status)) => ffi::IndexPartitionResult { code: 0, status: status.into() },
+    }
 }
 
 fn check_partition_key_coverage(

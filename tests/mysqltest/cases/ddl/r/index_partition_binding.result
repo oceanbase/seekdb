@@ -74,3 +74,26 @@ ERROR HY000: Key part 'v' length cannot be 0
 ALTER TABLE alter_keys ADD KEY `v` (a);
 ERROR 42000: Duplicate key name 'v'
 DROP TABLE alter_keys;
+CREATE TABLE ipg_base (id INT PRIMARY KEY,a INT,g INT AS (a + 1) STORED);
+CREATE INDEX ipg_stored ON ipg_base(a) STORING(g) GLOBAL PARTITION BY HASH(g) PARTITIONS 2;
+ERROR HY000: A GLOBAL INDEX must include all columns in the table's partitioning function
+CREATE INDEX ipg_stored_range ON ipg_base(a) STORING(g) GLOBAL PARTITION BY RANGE COLUMNS(g) (PARTITION p0 VALUES LESS THAN (10),PARTITION p1 VALUES LESS THAN(MAXVALUE));
+ERROR HY000: A GLOBAL INDEX must include all columns in the table's partitioning function
+ALTER TABLE ipg_base ADD INDEX ipg_a(a) STORING(g) GLOBAL PARTITION BY HASH(g) PARTITIONS 2;
+ERROR HY000: A GLOBAL INDEX must include all columns in the table's partitioning function
+CREATE TABLE ipg_inline (id INT PRIMARY KEY,a INT,g INT AS (a + 1) STORED, KEY ipg_key(a) STORING(g) GLOBAL PARTITION BY HASH(g) PARTITIONS 2);
+ERROR HY000: A GLOBAL INDEX must include all columns in the table's partitioning function
+CREATE INDEX ipg_cover ON ipg_base(g) GLOBAL PARTITION BY HASH(g) PARTITIONS 2;
+SHOW CREATE TABLE ipg_base;
+Table	Create Table
+ipg_base	CREATE TABLE `ipg_base` (
+  `id` int(11) NOT NULL,
+  `a` int(11) DEFAULT NULL,
+  `g` int(11) GENERATED ALWAYS AS ((`a` + 1)) STORED,
+  PRIMARY KEY (`id`),
+  KEY `ipg_cover` (`g`) BLOCK_SIZE 16384 GLOBAL
+ partition by hash(g)
+(partition `p0`,
+partition `p1`)
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+DROP TABLE ipg_base;

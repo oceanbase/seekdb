@@ -505,13 +505,6 @@ protected:
   int apply_index_partition(
       const command::BoundPartition &partition,
       ObCreateIndexStmt *crt_idx_stmt);
-  int check_key_cover_partition_keys(
-      const bool is_range_part,
-      const common::ObPartitionKeyInfo &part_key_info,
-      share::schema::ObTableSchema &index_schema);
-  int check_key_cover_partition_column(
-      ObCreateIndexStmt *crt_idx_stmt,
-      share::schema::ObTableSchema &index_schema);
   int generate_global_index_schema(
       ObCreateIndexStmt *crt_idx_stmt);
   int do_generate_global_index_schema(
