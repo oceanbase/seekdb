@@ -168,7 +168,7 @@ impl BitType {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct FractionalSecondsPrecision(u8);
 
 impl FractionalSecondsPrecision {
@@ -195,6 +195,19 @@ pub enum TemporalType {
 impl TemporalType {
     pub fn same_kind(self, other: Self) -> bool {
         std::mem::discriminant(&self) == std::mem::discriminant(&other)
+    }
+
+    pub fn common_choice_type(self, other: Self) -> Option<Self> {
+        use TemporalType::*;
+        Some(match (self, other) {
+            (Date, Date) => Date,
+            (Year, Year) => Year,
+            (DateTime(left), DateTime(right)) => DateTime(left.max(right)),
+            (Time(left), Time(right)) => Time(left.max(right)),
+            (Timestamp(left), Timestamp(right)) => Timestamp(left.max(right)),
+            (Date, DateTime(precision)) | (DateTime(precision), Date) => DateTime(precision),
+            _ => return None,
+        })
     }
 
     pub const fn fractional_seconds(self) -> Option<FractionalSecondsPrecision> {

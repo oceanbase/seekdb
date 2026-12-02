@@ -55,6 +55,7 @@ pub enum FractionalSecondsMode {
 
 const MIN_DATETIME_MICROSECONDS: i64 = -62_167_132_800_000_000;
 const MAX_DATETIME_MICROSECONDS: i64 = 253_402_300_799_999_999;
+const MICROS_PER_DAY: i64 = 86_400_000_000;
 
 impl Temporal {
     /// Date-time and timestamp offsets are in microseconds. Timestamp offsets
@@ -80,6 +81,15 @@ impl Temporal {
         let value = match (self, target) {
             (Self::Date(_) | Self::CalendarDate(_), TemporalType::Date)
             | (Self::Year(_), TemporalType::Year) => Some(self),
+            (Self::Date(days), TemporalType::DateTime(_)) => {
+                let midnight = days
+                    .map(|days| i64::from(days).checked_mul(MICROS_PER_DAY).ok_or(Error::TypeMismatch))
+                    .transpose()?;
+                Some(Self::DateTime(midnight))
+            }
+            (Self::CalendarDate(date), TemporalType::DateTime(_)) => {
+                Some(Self::CalendarDateTime(CalendarDateTime { date, ..CalendarDateTime::default() }))
+            }
             (Self::DateTime(value), TemporalType::DateTime(precision)) => {
                 adjust_epoch(value, precision, mode, Self::DateTime)?
             }
