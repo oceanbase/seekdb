@@ -285,6 +285,15 @@ impl<'sql> OperandInput<'sql> {
                         i32::from(decimal.precision()),
                         nullable(),
                     ),
+                    CastTarget::Float { precision } => {
+                        let scalar = if u32::from(precision) <= f32::MANTISSA_DIGITS {
+                            ScalarType::Float32
+                        } else {
+                            ScalarType::Float64
+                        };
+                        (scalar, i16::from(precision), -1, 0, nullable())
+                    }
+                    CastTarget::Double => (ScalarType::Float64, -1, -1, 0, nullable()),
                     CastTarget::Temporal { kind, scale } => {
                         let (scalar, precision) = match kind {
                             TemporalCastKind::Date if context.mysql_dates => (ScalarType::MysqlDate, 0),

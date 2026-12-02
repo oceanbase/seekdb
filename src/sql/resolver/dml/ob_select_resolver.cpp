@@ -1828,7 +1828,9 @@ ObItemType bound_operation_type(binding::OperationKind kind)
     case Kind::CastDate:
     case Kind::CastDateTime:
     case Kind::CastTime:
-    case Kind::CastYear: return T_FUN_SYS_CAST;
+    case Kind::CastYear:
+    case Kind::CastFloat:
+    case Kind::CastDouble: return T_FUN_SYS_CAST;
     case Kind::Between: return T_OP_BTW;
     case Kind::NotBetween: return T_OP_NOT_BTW;
     case Kind::In: return T_OP_IN;
@@ -1939,6 +1941,8 @@ int BoundExpressions::lower_cast(const binding::OperationBinding &operation, ObR
     case Kind::CastDateTime: type = ObDateTimeType; break;
     case Kind::CastTime: type = ObTimeType; break;
     case Kind::CastYear: type = ObYearType; break;
+    case Kind::CastFloat: type = ObFloatType; break;
+    case Kind::CastDouble: type = ObDoubleType; break;
     default: ret = OB_ERR_UNEXPECTED; break;
   }
   ObRawExpr *value = nullptr;

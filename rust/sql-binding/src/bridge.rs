@@ -184,6 +184,8 @@ mod ffi {
         CastDateTime,
         CastTime,
         CastYear,
+        CastFloat,
+        CastDouble,
     }
 
     enum CatalogScalar {
@@ -1913,6 +1915,8 @@ impl EncodedExpressions {
                         if zero_decimal_precision { 0 } else { i16::from(decimal.precision()) },
                         i16::from(decimal.scale()),
                     ),
+                    CastTarget::Float { precision } => (Kind::CastFloat, i16::from(precision), -1),
+                    CastTarget::Double => (Kind::CastDouble, -1, -1),
                     CastTarget::Temporal { kind, scale } => {
                         let kind = match kind {
                             TemporalCastKind::Date => Kind::CastDate,

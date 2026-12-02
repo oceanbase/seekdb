@@ -1,0 +1,27 @@
+CREATE TABLE binding_float_cast (id INT PRIMARY KEY, n BIGINT, f FLOAT, x DOUBLE, s VARCHAR(45));
+INSERT INTO binding_float_cast VALUES
+(1,16777217,1.25,1.23456789,'16777217.125'),
+(2,-9007199254740991,-1.25,-1.23456789,'-16777217.5'),
+(3,NULL,NULL,NULL,NULL);
+SELECT id,CAST(n AS FLOAT) AS f,CAST(n AS FLOAT(24)) AS f24,CAST(n AS FLOAT(25)) AS f25,
+CAST(n AS FLOAT(53)) AS f53,CAST(x AS DOUBLE) AS d FROM binding_float_cast ORDER BY id;
+SELECT CONVERT(16777217.125,FLOAT4) AS f,CONVERT(16777217.125,FLOAT8) AS d;
+--error 1426
+SELECT CAST('1.1' AS FLOAT(54));
+--error 1426
+SELECT CAST('1.1' AS FLOAT(66));
+--error 1210
+SELECT CAST('1.1' AS FLOAT(18446744073709551616));
+CREATE TABLE binding_float_ctas AS
+SELECT CAST(n AS FLOAT(24)) AS f,CAST(n AS FLOAT(25)) AS x,CAST(n AS DOUBLE) AS d FROM binding_float_cast;
+SELECT column_name,column_type,is_nullable,numeric_precision
+FROM information_schema.columns
+WHERE table_schema=DATABASE() AND table_name='binding_float_ctas' ORDER BY ordinal_position;
+DROP TABLE binding_float_ctas;
+PREPARE binding_float_ps FROM 'SELECT CAST(? AS FLOAT(24)) AS f,CAST(? AS FLOAT(25)) AS d';
+SET @binding_cast_value='16777217.125';
+EXECUTE binding_float_ps USING @binding_cast_value,@binding_cast_value;
+SET @binding_cast_value=NULL;
+EXECUTE binding_float_ps USING @binding_cast_value,@binding_cast_value;
+DEALLOCATE PREPARE binding_float_ps;
+DROP TABLE binding_float_cast;

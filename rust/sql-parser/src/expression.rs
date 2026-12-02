@@ -445,6 +445,8 @@ pub(crate) fn cast_array(cast: &Node) -> bool {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum CastTarget {
     Numeric { ty: sql_types::SqlType, zero_decimal_precision: bool },
+    Float { precision: u8 },
+    Double,
     Temporal { kind: TemporalCastKind, scale: i16 },
 }
 
@@ -493,6 +495,10 @@ impl Node {
                 let ty = DecimalType::new(precision.try_into().ok()?, scale.try_into().ok()?).ok()?;
                 numeric(SqlType::Decimal(ty), zero_decimal_precision)
             }
+            TypeName::Float if syntax.precision <= u64::from(f64::MANTISSA_DIGITS) => {
+                CastTarget::Float { precision: syntax.precision as u8 }
+            }
+            TypeName::Double => CastTarget::Double,
             TypeName::Date => temporal(TemporalCastKind::Date, syntax.length),
             TypeName::DateTime if syntax.scale <= 6 => temporal(TemporalCastKind::DateTime, syntax.scale),
             TypeName::Time if syntax.scale <= 6 => temporal(TemporalCastKind::Time, syntax.scale),
