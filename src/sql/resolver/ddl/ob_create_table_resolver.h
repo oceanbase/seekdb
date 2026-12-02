@@ -87,7 +87,6 @@ private:
                              const int resolve_rule);
   int resolve_table_elements_from_select(const peg::Node &query, bool specified_columns);
 
-  int resolve_table_charset_info(rust::Slice<const peg::Node> options);
   //index
   int add_sort_column(const obcall::ObColumnSortItem &sort_column);
   int generate_index_arg(const bool process_heap_table_primary_key);

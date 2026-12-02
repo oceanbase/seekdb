@@ -151,6 +151,7 @@ struct CreateTableCompileAdapter
 {
   ObCreateTableResolver &resolver;
   CreateTableCommandStmt &statement;
+  uint64_t source_database_id = OB_INVALID_ID;
   ObArray<int> indexes;
   ObArray<int> foreign_keys;
   ObArray<int> checks;
@@ -198,6 +199,7 @@ struct CreateTableCompileAdapter
     OZ(resolver.set_database_name(database));
     OZ(ob_write_string(*resolver.allocator_, database, statement.get_non_const_db_name()));
     if (OB_SUCC(ret)) {
+      source_database_id = database_id;
       if (!ObCharset::case_insensitive_equal(ObString(OB_SYS_DATABASE_NAME), database)) {
         database_id = resolver.generate_table_id();
       }
@@ -206,45 +208,66 @@ struct CreateTableCompileAdapter
     return ret;
   }
 
-  int options(rust::Slice<const peg::Node> input, TableOptionPass pass)
+  EncodingFact database_encoding() const
   {
     int ret = OB_SUCCESS;
-    switch (pass) {
-      case TableOptionPass::Charset:
-        ret = resolver.resolve_table_charset_info(input);
-        break;
-      case TableOptionPass::Options: {
-        resolver.reset();
-        if (resolver.get_primary_key_size() == 0 || resolver.is_organization_set_to_heap()) {
-          resolver.table_mode_.table_organization_mode_ =
-              resolver.is_organization_set_to_heap() ? TOM_HEAP_ORGANIZED : TOM_INDEX_ORGANIZED;
-          resolver.table_mode_.pk_exists_ = resolver.get_primary_key_size() == 0
-              ? TOM_TABLE_WITHOUT_PK : TOM_TABLE_WITH_PK;
-          resolver.table_mode_.pk_mode_ = TPKM_TABLET_SEQ_PK;
-        }
-        auto &schema = statement.get_create_table_arg().schema_;
-        if (!schema.is_sys_table()) {
-          resolver.pctfree_ = 0;
-        }
-        OZ(resolver.set_default_micro_index_clustered_(schema));
-        OZ(resolver.resolve_table_options(input, false));
-        OZ(resolver.set_table_option_to_schema(schema));
-        OZ(resolver.check_max_row_data_length(schema));
-        if (OB_SUCC(ret)) {
-          schema.set_collation_type(resolver.collation_type_);
-          schema.set_charset_type(resolver.charset_type_);
-        }
-        break;
+    const ObDatabaseSchema *schema = nullptr;
+    EncodingFact fact{};
+    if (OB_FAIL(resolver.schema_checker_->get_database_schema(source_database_id, schema))) {
+    } else if (OB_ISNULL(schema)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else {
+      fact.found = true;
+      fact.charset = static_cast<uint16_t>(schema->get_charset_type());
+      fact.collation = static_cast<uint16_t>(schema->get_collation_type());
+    }
+    fact.code = ret;
+    return fact;
+  }
+
+  void apply_encoding(uint16_t charset, uint16_t collation)
+  {
+    resolver.charset_type_ = static_cast<ObCharsetType>(charset);
+    resolver.collation_type_ = static_cast<ObCollationType>(collation);
+  }
+
+  int options(rust::Slice<const peg::Node> input, uint16_t charset, uint16_t collation)
+  {
+    int ret = OB_SUCCESS;
+    resolver.reset();
+    apply_encoding(charset, collation);
+    if (resolver.get_primary_key_size() == 0 || resolver.is_organization_set_to_heap()) {
+      resolver.table_mode_.table_organization_mode_ =
+          resolver.is_organization_set_to_heap() ? TOM_HEAP_ORGANIZED : TOM_INDEX_ORGANIZED;
+      resolver.table_mode_.pk_exists_ = resolver.get_primary_key_size() == 0
+          ? TOM_TABLE_WITHOUT_PK : TOM_TABLE_WITH_PK;
+      resolver.table_mode_.pk_mode_ = TPKM_TABLET_SEQ_PK;
+    }
+    auto &schema = statement.get_create_table_arg().schema_;
+    if (!schema.is_sys_table()) {
+      resolver.pctfree_ = 0;
+    }
+    OZ(resolver.set_default_micro_index_clustered_(schema));
+    for (size_t i = 0; OB_SUCC(ret) && i < input.size(); ++i) {
+      const auto kind = input[i].kind();
+      if (kind != peg::NodeKind::TableCharset && kind != peg::NodeKind::Collation
+          && kind != peg::NodeKind::Organization) {
+        OZ(resolver.resolve_table_option(input[i], false));
       }
-      default:
-        ret = OB_ERR_UNEXPECTED;
-        break;
+    }
+    OZ(resolver.set_table_option_to_schema(schema));
+    OZ(resolver.check_max_row_data_length(schema));
+    if (OB_SUCC(ret)) {
+      schema.set_collation_type(resolver.collation_type_);
+      schema.set_charset_type(resolver.charset_type_);
     }
     return ret;
   }
 
-  int elements(rust::Slice<const peg::Node> input, TableElementPass pass, bool heap_organized)
+  int elements(rust::Slice<const peg::Node> input, TableElementPass pass, bool heap_organized,
+      uint16_t charset, uint16_t collation)
   {
+    apply_encoding(charset, collation);
     resolver.table_organization_ = heap_organized ? ObDDLResolver::OB_HEAP_ORGANIZATION : ObDDLResolver::OB_INDEX_ORGANIZATION;
     ObCreateTableResolver::ResolveRule rule = ObCreateTableResolver::RESOLVE_ALL;
     switch (pass) {
@@ -318,16 +341,21 @@ int32_t initialize_creation_schema(CreateTableCompileAdapter &ctx, TableNameInpu
   return ctx.initialize(name);
 }
 
-int32_t bind_creation_options(CreateTableCompileAdapter &ctx, rust::Slice<const peg::Node> options,
-    TableOptionPass pass) noexcept
+EncodingFact read_creation_database_encoding(const CreateTableCompileAdapter &ctx) noexcept
 {
-  return ctx.options(options, pass);
+  return ctx.database_encoding();
+}
+
+int32_t bind_creation_options(CreateTableCompileAdapter &ctx, rust::Slice<const peg::Node> options,
+    uint16_t charset, uint16_t collation) noexcept
+{
+  return ctx.options(options, charset, collation);
 }
 
 int32_t bind_creation_elements(CreateTableCompileAdapter &ctx, rust::Slice<const peg::Node> elements,
-    TableElementPass pass, bool heap_organized) noexcept
+    TableElementPass pass, bool heap_organized, uint16_t charset, uint16_t collation) noexcept
 {
-  return ctx.elements(elements, pass, heap_organized);
+  return ctx.elements(elements, pass, heap_organized, charset, collation);
 }
 
 int32_t bind_creation_query(CreateTableCompileAdapter &ctx, const peg::Node &query, bool specified_columns) noexcept
@@ -394,6 +422,21 @@ int ObCreateTableResolver::resolve(const peg::Node &node)
           break;
         case Status::ProtectedDatabase:
           ret = OB_OP_NOT_ALLOW;
+          break;
+        case Status::UnknownCharset: {
+          ret = OB_ERR_UNKNOWN_CHARSET;
+          const ObString name(syntax_text(request->creation_encoding_name()));
+          LOG_USER_ERROR(OB_ERR_UNKNOWN_CHARSET, name.length(), name.ptr());
+          break;
+        }
+        case Status::UnknownCollation: {
+          ret = OB_ERR_UNKNOWN_COLLATION;
+          const ObString name(syntax_text(request->creation_encoding_name()));
+          LOG_USER_ERROR(OB_ERR_UNKNOWN_COLLATION, name.length(), name.ptr());
+          break;
+        }
+        case Status::CollationMismatch:
+          ret = OB_ERR_COLLATION_MISMATCH;
           break;
         case Status::MissingColumns:
           ret = OB_INVALID_ARGUMENT;
@@ -1836,42 +1879,6 @@ int ObCreateTableResolver::resolve_index_name(
       ret = OB_ERR_UNEXPECTED;
     } else if (OB_FAIL(session_info_->get_collation_connection(cs_type))) {
     } else if (OB_FAIL(ObSQLUtils::check_index_name(cs_type, index_name_))) {
-    }
-  }
-
-  return ret;
-}
-
-int ObCreateTableResolver::resolve_table_charset_info(rust::Slice<const peg::Node> options) {
-  int ret = OB_SUCCESS;
-  for (const auto &option : options) {
-    if (OB_FAIL(ret)) {
-      break;
-    } else if ((option.kind() == peg::NodeKind::TableCharset || option.kind() == peg::NodeKind::Collation)
-               && OB_FAIL(resolve_table_option(option, false))) {
-    }
-  }
-
-  if (OB_SUCC(ret)) {
-    if (CHARSET_INVALID == charset_type_ && CS_TYPE_INVALID == collation_type_) {
-      // The database character set and collation affect these aspects of server operation:
-      //
-      // For CREATE TABLE statements, the database character set and collation are used as default
-      // values for table definitions if the table character set and collation are not specified.
-      // To override this, provide explicit CHARACTER SET and COLLATE table options.
-      
-      ObString database_name;
-      uint64_t database_id = OB_INVALID_ID;
-      const ObDatabaseSchema *database_schema = NULL;
-      if (OB_FAIL(schema_checker_->get_database_id(database_name_, database_id)))  {
-      } else if (OB_FAIL(schema_checker_->get_database_schema( database_id, database_schema))) {
-      } else if (OB_ISNULL(database_schema)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        charset_type_ = database_schema->get_charset_type();
-        collation_type_ = database_schema->get_collation_type();
-      }
-    } else if (OB_FAIL(ObCharset::check_and_fill_info(charset_type_, collation_type_))) {
     }
   }
 

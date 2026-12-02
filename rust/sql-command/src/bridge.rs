@@ -34,7 +34,7 @@ use crate::database::{
     ForkSubmission, RecycleDatabaseService,
 };
 use crate::database_definition::{
-    DatabaseEncoding, DefinitionCatalog, DefinitionError, DefinitionService, EncodingKind,
+    DatabaseEncoding, DefinitionCatalog, DefinitionError, DefinitionService, EncodingKind, EncodingLookupResult,
     EncodingOption,
 };
 use crate::ddl_wait::{
@@ -591,11 +591,6 @@ mod ffi {
         index_results: usize,
     }
 
-    enum TableOptionPass {
-        Charset,
-        Options,
-    }
-
     enum TableElementPass {
         All,
         Columns,
@@ -746,6 +741,9 @@ mod ffi {
         CompilerError,
         MissingColumns,
         ProtectedDatabase,
+        UnknownCharset,
+        UnknownCollation,
+        CollationMismatch,
     }
 
     enum CreationInsertMode {
@@ -1453,6 +1451,13 @@ mod ffi {
         text: &'a [u8],
     }
 
+    struct EncodingNameFact {
+        found: bool,
+        supported: bool,
+        charset: u16,
+        collation: u16,
+    }
+
     struct EncodingFact {
         code: i32,
         found: bool,
@@ -1961,16 +1966,20 @@ mod ffi {
             ctx: Pin<&mut CreateTableCompileAdapter>,
             name: TableNameInput<'_>,
         ) -> i32;
+        fn read_creation_database_encoding(ctx: &CreateTableCompileAdapter) -> EncodingFact;
         fn bind_creation_options(
             ctx: Pin<&mut CreateTableCompileAdapter>,
             options: &[Node],
-            pass: TableOptionPass,
+            charset: u16,
+            collation: u16,
         ) -> i32;
         fn bind_creation_elements(
             ctx: Pin<&mut CreateTableCompileAdapter>,
             elements: &[Node],
             pass: TableElementPass,
             heap_organized: bool,
+            charset: u16,
+            collation: u16,
         ) -> i32;
         fn bind_creation_query(
             ctx: Pin<&mut CreateTableCompileAdapter>,
@@ -2304,7 +2313,7 @@ mod ffi {
             use_current: bool,
             existing: bool,
         ) -> DefinitionName;
-        fn read_encoding_options(options: &[EncodingLookup<'_>]) -> Vec<EncodingFact>;
+        fn read_encoding_options(options: &[EncodingLookup<'_>]) -> Vec<EncodingNameFact>;
         fn read_server_encoding(ctx: &ObResolverParams) -> EncodingFact;
         fn submit_create_database(
             ctx: &ObExecContext,
@@ -2510,6 +2519,7 @@ mod ffi {
         ) -> Box<TableCreationBinding>;
         fn creation_status(self: &TableCreationBinding) -> TableCreationStatus;
         fn creation_compiler_code(self: &TableCreationBinding) -> i32;
+        fn creation_encoding_name(self: &TableCreationBinding) -> &[u8];
         fn creation_database(self: &TableCreationBinding) -> &[u8];
         fn creation_table(self: &TableCreationBinding) -> &[u8];
         fn creation_insert_mode(self: &TableCreationBinding) -> CreationInsertMode;
@@ -3777,6 +3787,30 @@ impl DropDatabaseCatalog for DatabaseCatalogAdapter<'_> {
     }
 }
 
+fn lookup_encoding_options(options: &[EncodingOption<'_>]) -> Vec<EncodingLookupResult> {
+    let lookups: Vec<_> = options
+        .iter()
+        .map(|option| ffi::EncodingLookup {
+            is_charset: matches!(option.kind, EncodingKind::Charset),
+            text: option.text,
+        })
+        .collect();
+    ffi::read_encoding_options(&lookups)
+        .into_iter()
+        .map(|fact| {
+            if !fact.found {
+                EncodingLookupResult::Unknown
+            } else if !fact.supported {
+                EncodingLookupResult::Unsupported
+            } else {
+                EncodingLookupResult::Available(DatabaseEncoding {
+                    charset: fact.charset, collation: fact.collation,
+                })
+            }
+        })
+        .collect()
+}
+
 impl DefinitionCatalog for DatabaseCatalogAdapter<'_> {
     type Error = i32;
 
@@ -3795,23 +3829,11 @@ impl DefinitionCatalog for DatabaseCatalogAdapter<'_> {
         &mut self,
         options: &[EncodingOption<'_>],
     ) -> Vec<Result<Option<DatabaseEncoding>, i32>> {
-        let lookups: Vec<_> = options
-            .iter()
-            .map(|option| ffi::EncodingLookup {
-                is_charset: matches!(option.kind, EncodingKind::Charset),
-                text: option.text,
-            })
-            .collect();
-        ffi::read_encoding_options(&lookups)
-            .into_iter()
-            .map(|fact| {
-                service_result(fact.code)?;
-                Ok(fact.found.then_some(DatabaseEncoding {
-                    charset: fact.charset,
-                    collation: fact.collation,
-                }))
-            })
-            .collect()
+        lookup_encoding_options(options).into_iter().map(|fact| match fact {
+            EncodingLookupResult::Unknown => Ok(None),
+            EncodingLookupResult::Unsupported => Err(ERR_UNEXPECTED),
+            EncodingLookupResult::Available(encoding) => Ok(Some(encoding)),
+        }).collect()
     }
 
     fn server_encoding(&mut self) -> Result<DatabaseEncoding, i32> {
@@ -6108,22 +6130,24 @@ impl TableDefinitionCompiler for TableDefinitionWire<'_> {
         ))
     }
 
-    fn bind_charset(&mut self, options: &[Node]) -> Result<(), i32> {
-        service_result(ffi::bind_creation_options(
-            self.0.as_mut(),
-            options,
-            ffi::TableOptionPass::Charset,
-        ))
+    fn encoding_options(&mut self, options: &[EncodingOption<'_>]) -> Vec<EncodingLookupResult> {
+        lookup_encoding_options(options)
     }
 
-    fn bind_elements(&mut self, elements: &[Node], pass: ColumnPass, organization: sql_parser::TableOrganization) -> Result<(), i32> {
+    fn database_encoding(&mut self) -> Result<DatabaseEncoding, i32> {
+        let fact = ffi::read_creation_database_encoding(self.0.as_ref().get_ref());
+        service_result(fact.code)?;
+        Ok(DatabaseEncoding { charset: fact.charset, collation: fact.collation })
+    }
+
+    fn bind_elements(&mut self, elements: &[Node], pass: ColumnPass, organization: sql_parser::TableOrganization, encoding: DatabaseEncoding) -> Result<(), i32> {
         let pass = match pass {
             ColumnPass::AllElements => ffi::TableElementPass::All,
             ColumnPass::Columns => ffi::TableElementPass::Columns,
             ColumnPass::OtherElements => ffi::TableElementPass::Other,
         };
         service_result(ffi::bind_creation_elements(
-            self.0.as_mut(), elements, pass, organization == sql_parser::TableOrganization::Heap,
+            self.0.as_mut(), elements, pass, organization == sql_parser::TableOrganization::Heap, encoding.charset, encoding.collation,
         ))
     }
 
@@ -6135,11 +6159,12 @@ impl TableDefinitionCompiler for TableDefinitionWire<'_> {
         ))
     }
 
-    fn bind_options(&mut self, options: &[Node]) -> Result<(), i32> {
+    fn bind_options(&mut self, options: &[Node], encoding: DatabaseEncoding) -> Result<(), i32> {
         service_result(ffi::bind_creation_options(
             self.0.as_mut(),
             options,
-            ffi::TableOptionPass::Options,
+            encoding.charset,
+            encoding.collation,
         ))
     }
 
@@ -6381,6 +6406,10 @@ impl TableCreationBinding {
             Err(TableCreationBindError::TemporaryPartitioned) => Status::TemporaryPartitioned,
             Err(TableCreationBindError::Temporary) => Status::Temporary,
             Err(TableCreationBindError::Compiler(_)) => Status::CompilerError,
+            Err(TableCreationBindError::UnknownEncoding(EncodingKind::Charset, _)) => Status::UnknownCharset,
+            Err(TableCreationBindError::UnknownEncoding(EncodingKind::Collation, _)) => Status::UnknownCollation,
+            Err(TableCreationBindError::CollationMismatch) => Status::CollationMismatch,
+            Err(TableCreationBindError::MissingEncodingFact) => Status::CompilerError,
             Err(TableCreationBindError::MissingColumns) => Status::MissingColumns,
             Err(TableCreationBindError::ProtectedDatabase) => Status::ProtectedDatabase,
         }
@@ -6390,6 +6419,13 @@ impl TableCreationBinding {
         match self.0 {
             Err(TableCreationBindError::Compiler(code)) => code,
             _ => ERR_UNEXPECTED,
+        }
+    }
+
+    fn creation_encoding_name(&self) -> &[u8] {
+        match &self.0 {
+            Err(TableCreationBindError::UnknownEncoding(_, name)) => name,
+            _ => &[],
         }
     }
 

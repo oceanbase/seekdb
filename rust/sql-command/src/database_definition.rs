@@ -26,6 +26,12 @@ pub struct DatabaseEncoding {
     pub collation: u16,
 }
 
+pub enum EncodingLookupResult {
+    Unknown,
+    Unsupported,
+    Available(DatabaseEncoding),
+}
+
 #[derive(Clone, Copy)]
 pub struct EncodingOption<'a> {
     pub kind: EncodingKind,

@@ -740,6 +740,14 @@ pub(crate) fn table_option_charset(node: &Node) -> &Node {
     &node.children[0]
 }
 impl Node {
+    pub fn table_encoding_option(&self) -> Option<DatabaseOption<'_>> {
+        match self.kind {
+            Kind::TableCharset => Some(DatabaseOption::Charset(table_option_charset(self))),
+            Kind::Collation => Some(DatabaseOption::Collation(self)),
+            _ => None,
+        }
+    }
+
     pub fn table_organization(&self) -> Option<TableOrganization> {
         (self.kind == Kind::Organization).then(|| {
             if self.children[0].kind == Kind::OrganizationIndex {

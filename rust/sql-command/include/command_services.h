@@ -258,15 +258,16 @@ int32_t discard_alter_added_index(AlterTableExecutionAdapter &ctx, size_t action
 void observe_failed_alter_index(AlterTableExecutionAdapter &ctx) noexcept;
 struct CreateTableCompileAdapter;
 struct CreationTargetFact;
-enum class TableOptionPass : uint8_t;
+struct EncodingFact;
 enum class TableElementPass : uint8_t;
 enum class TableRelationPass : uint8_t;
 CreationTargetFact resolve_creation_target(CreateTableCompileAdapter &ctx, TableNameInput name) noexcept;
 int32_t initialize_creation_schema(CreateTableCompileAdapter &ctx, TableNameInput name) noexcept;
+EncodingFact read_creation_database_encoding(const CreateTableCompileAdapter &ctx) noexcept;
 int32_t bind_creation_options(CreateTableCompileAdapter &ctx, rust::Slice<const peg::Node> options,
-    TableOptionPass pass) noexcept;
+    uint16_t charset, uint16_t collation) noexcept;
 int32_t bind_creation_elements(CreateTableCompileAdapter &ctx, rust::Slice<const peg::Node> elements,
-    TableElementPass pass, bool heap_organized) noexcept;
+    TableElementPass pass, bool heap_organized, uint16_t charset, uint16_t collation) noexcept;
 int32_t bind_creation_query(CreateTableCompileAdapter &ctx, const peg::Node &query, bool specified_columns) noexcept;
 int32_t bind_creation_partition(CreateTableCompileAdapter &ctx, rust::Slice<const peg::Node> partition) noexcept;
 int32_t complete_creation_schema(CreateTableCompileAdapter &ctx, bool if_not_exists) noexcept;
@@ -525,14 +526,14 @@ ForkResult submit_fork_table(const ObExecContext &ctx, TablePair names,
 struct DatabaseNameResult;
 struct DefinitionName;
 struct EncodingLookup;
-struct EncodingFact;
 struct DefinitionOptions;
 struct DatabaseDropFacts;
 struct DropResult;
 struct CurrentDatabaseMatch;
 DefinitionName normalize_definition_name(const ObResolverParams &ctx,
     rust::Slice<const uint8_t> name, bool use_current, bool existing) noexcept;
-rust::Vec<EncodingFact> read_encoding_options(rust::Slice<const EncodingLookup> options) noexcept;
+struct EncodingNameFact;
+rust::Vec<EncodingNameFact> read_encoding_options(rust::Slice<const EncodingLookup> options) noexcept;
 EncodingFact read_server_encoding(const ObResolverParams &ctx) noexcept;
 int32_t submit_create_database(const ObExecContext &ctx, rust::Slice<const uint8_t> name,
     bool if_not_exists, DefinitionOptions options, rust::Slice<const uint8_t> ddl_sql) noexcept;

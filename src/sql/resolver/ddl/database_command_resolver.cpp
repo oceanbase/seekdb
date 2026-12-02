@@ -61,32 +61,26 @@ DefinitionName normalize_definition_name(const ObResolverParams &ctx,
   return result;
 }
 
-rust::Vec<EncodingFact> read_encoding_options(rust::Slice<const EncodingLookup> options) noexcept
+rust::Vec<EncodingNameFact> read_encoding_options(rust::Slice<const EncodingLookup> options) noexcept
 {
-  rust::Vec<EncodingFact> facts;
+  rust::Vec<EncodingNameFact> facts;
   facts.reserve(options.size());
   for (const auto &option : options) {
     ObString name = syntax_text(option.text);
     ObCharsetType charset = CHARSET_INVALID;
     ObCollationType collation = CS_TYPE_INVALID;
     bool found = false;
-    int code = OB_SUCCESS;
     if (option.is_charset) {
       charset = ObCharset::charset_type(name.trim());
       collation = ObCharset::get_default_collation(charset);
       found = charset != CHARSET_INVALID;
-      if (found && collation == CS_TYPE_INVALID) {
-        code = OB_ERR_UNEXPECTED;
-      }
     } else {
       collation = ObCharset::collation_type(name.trim());
       charset = ObCharset::charset_type_by_coll(collation);
       found = collation != CS_TYPE_INVALID;
-      if (found && charset == CHARSET_INVALID) {
-        code = OB_ERR_UNEXPECTED;
-      }
     }
-    facts.push_back({code, found, static_cast<uint16_t>(charset), static_cast<uint16_t>(collation)});
+    const bool supported = charset != CHARSET_INVALID && collation != CS_TYPE_INVALID;
+    facts.push_back({found, supported, static_cast<uint16_t>(charset), static_cast<uint16_t>(collation)});
   }
   return facts;
 }

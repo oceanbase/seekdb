@@ -12,8 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::database_definition::{DatabaseEncoding, EncodingKind, EncodingLookupResult, EncodingOption};
 use crate::table_copy::TableName;
-use sql_parser::{Node, TableNameSyntax, TableOrganization, TableSelectMode};
+use sql_parser::{DatabaseOption, Node, TableNameSyntax, TableOrganization, TableSelectMode};
 
 #[derive(Clone, Copy)]
 pub enum InsertMode {
@@ -24,6 +25,9 @@ pub enum InsertMode {
 
 pub enum TableCreationBindError<E> {
     Compiler(E),
+    UnknownEncoding(EncodingKind, Box<[u8]>),
+    CollationMismatch,
+    MissingEncodingFact,
     MissingColumns,
     ProtectedDatabase,
     TemporaryPartitioned,
@@ -60,10 +64,11 @@ pub trait TableDefinitionCompiler {
 
     fn target(&mut self, name: TableNameSyntax<'_>) -> Result<DefinitionTarget, Self::Error>;
     fn initialize(&mut self, target: &TableName) -> Result<(), Self::Error>;
-    fn bind_charset(&mut self, options: &[Node]) -> Result<(), Self::Error>;
-    fn bind_elements(&mut self, elements: &[Node], pass: ColumnPass, organization: TableOrganization) -> Result<(), Self::Error>;
+    fn encoding_options(&mut self, options: &[EncodingOption<'_>]) -> Vec<EncodingLookupResult>;
+    fn database_encoding(&mut self) -> Result<DatabaseEncoding, Self::Error>;
+    fn bind_elements(&mut self, elements: &[Node], pass: ColumnPass, organization: TableOrganization, encoding: DatabaseEncoding) -> Result<(), Self::Error>;
     fn bind_query(&mut self, query: &Node, specified_columns: bool) -> Result<(), Self::Error>;
-    fn bind_options(&mut self, options: &[Node]) -> Result<(), Self::Error>;
+    fn bind_options(&mut self, options: &[Node], encoding: DatabaseEncoding) -> Result<(), Self::Error>;
     fn bind_partition(&mut self, partition: Option<&Node>) -> Result<(), Self::Error>;
     fn complete_schema(&mut self, if_not_exists: bool) -> Result<(), Self::Error>;
     fn bind_related(
@@ -73,6 +78,66 @@ pub trait TableDefinitionCompiler {
     ) -> Result<(), Self::Error>;
     fn retain_partition_expressions(&mut self) -> Result<(), Self::Error>;
     fn bind_query_hints(&mut self, hints: &[Node]) -> Result<(), Self::Error>;
+}
+
+fn table_encoding<C: TableDefinitionCompiler>(
+    options: &[Node],
+    compiler: &mut C,
+) -> Result<DatabaseEncoding, TableCreationBindError<C::Error>> {
+    use TableCreationBindError::*;
+    let mut selected = Vec::with_capacity(2);
+    let mut have_charset = false;
+    let mut have_collation = false;
+    for option in options.iter().filter_map(Node::table_encoding_option) {
+        let (kind, name) = match option {
+            DatabaseOption::Charset(name) if !have_charset => {
+                have_charset = true;
+                (EncodingKind::Charset, name)
+            }
+            DatabaseOption::Collation(name) if !have_collation => {
+                have_collation = true;
+                (EncodingKind::Collation, name)
+            }
+            _ => continue,
+        };
+        selected.push(EncodingOption { kind, text: name.as_text().trim_ascii(), span: name.span() });
+        if have_charset && have_collation {
+            break;
+        }
+    }
+    if selected.is_empty() {
+        return compiler.database_encoding().map_err(Compiler);
+    }
+    let facts = compiler.encoding_options(&selected);
+    if facts.len() != selected.len() {
+        return Err(MissingEncodingFact);
+    }
+    let mut charset = None;
+    let mut collation = None;
+    let mut unsupported = false;
+    for (option, fact) in selected.into_iter().zip(facts) {
+        let encoding = match fact {
+            EncodingLookupResult::Unknown => return Err(UnknownEncoding(option.kind, option.text.into())),
+            EncodingLookupResult::Unsupported => {
+                unsupported = true;
+                continue;
+            }
+            EncodingLookupResult::Available(encoding) => encoding,
+        };
+        match option.kind {
+            EncodingKind::Charset => charset = Some(encoding),
+            EncodingKind::Collation => collation = Some(encoding),
+        }
+    }
+    if unsupported {
+        return Err(CollationMismatch);
+    }
+    match (charset, collation) {
+        (Some(cs), Some(co)) if cs.charset != co.charset => Err(CollationMismatch),
+        (_, Some(co)) => Ok(co),
+        (Some(cs), None) => Ok(cs),
+        (None, None) => Err(MissingEncodingFact),
+    }
 }
 
 impl TableCreation {
@@ -97,7 +162,7 @@ impl TableCreation {
             return Err(ProtectedDatabase);
         }
         compiler.initialize(&target.name).map_err(Compiler)?;
-        compiler.bind_charset(syntax.options).map_err(Compiler)?;
+        let encoding = table_encoding(syntax.options, compiler)?;
         if syntax.query.is_none() && syntax.elements.is_empty() {
             return Err(MissingColumns);
         }
@@ -116,22 +181,22 @@ impl TableCreation {
                 _ => InsertMode::Insert,
             };
             compiler
-                .bind_elements(syntax.elements, ColumnPass::Columns, organization)
+                .bind_elements(syntax.elements, ColumnPass::Columns, organization, encoding)
                 .map_err(Compiler)?;
             compiler
                 .bind_query(query.statement, !syntax.elements.is_empty())
                 .map_err(Compiler)?;
             compiler
-                .bind_elements(syntax.elements, ColumnPass::OtherElements, organization)
+                .bind_elements(syntax.elements, ColumnPass::OtherElements, organization, encoding)
                 .map_err(Compiler)?;
             Some(insert)
         } else {
             compiler
-                .bind_elements(syntax.elements, ColumnPass::AllElements, organization)
+                .bind_elements(syntax.elements, ColumnPass::AllElements, organization, encoding)
                 .map_err(Compiler)?;
             None
         };
-        compiler.bind_options(syntax.options).map_err(Compiler)?;
+        compiler.bind_options(syntax.options, encoding).map_err(Compiler)?;
         compiler
             .bind_partition(syntax.partition)
             .map_err(Compiler)?;
