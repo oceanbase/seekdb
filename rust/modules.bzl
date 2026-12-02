@@ -62,7 +62,11 @@ MODULES = {
         "deps": [":sql_parser_headers"],
     },
     "sql-scalar": {"bridge": "src/bridge.rs"},
-    "pl-runtime": {"bridge": "src/bridge.rs", "deps": [":sql_parser_headers"]},
+    "pl-runtime": {
+        "bridge": "src/bridge.rs",
+        "headers": ["include/pl_runtime_time_zone.h"],
+        "deps": [":sql_parser_headers"],
+    },
     "sql-binding": {
         "bridge": "src/bridge.rs",
         "headers": ["include/catalog_reader.h", "include/temporal_converter.h"],

@@ -29,9 +29,20 @@ use std::sync::Arc;
 mod ffi {
     unsafe extern "C++" {
         include!("rust/sql_parser.h");
+        include!("rust/pl-runtime/include/pl_runtime_time_zone.h");
         #[namespace = "oceanbase::sql::peg"]
         #[cxx_name = "Node"]
         type SyntaxNode = sql_parser::Node;
+        #[namespace = "oceanbase::common"]
+        type ObTimeZoneInfo;
+        fn time_zone_offset(zone: &ObTimeZoneInfo, seconds: i64, from_utc: bool, offset: &mut i32) -> TimeZoneLookup;
+    }
+
+    #[repr(u8)]
+    enum TimeZoneLookup {
+        Found,
+        InvalidLocalTime,
+        Unavailable,
     }
 
     struct BodyOptions {
@@ -338,6 +349,7 @@ mod ffi {
         CursorAlreadyOpen,
         CursorNotOpen,
         DivisionByZero,
+        InvalidTemporal,
         SqlError,
         CaseNotFound,
         SignalError,
@@ -459,6 +471,7 @@ mod ffi {
             row_fields: Vec<Scalar>,
         ) -> u64;
         fn step(runtime: &mut Runtime, frame: u64, budget: usize) -> StepResult;
+        fn step_with_time_zone(runtime: &mut Runtime, frame: u64, budget: usize, zone: &ObTimeZoneInfo) -> StepResult;
         fn capture_handler_warning_count(runtime: &mut Runtime, frame: u64, count: u32) -> StackedDiagnostics;
         fn stacked_diagnostics(runtime: &Runtime, frame: u64, ordinal: u64) -> StackedDiagnostics;
         fn resume(
@@ -1147,6 +1160,11 @@ fn compile_body(
         } else {
             FractionalSecondsMode::Round
         },
+        date_representation: if calendar_dates {
+            sql_scalar::DateRepresentation::Calendar
+        } else {
+            sql_scalar::DateRepresentation::Epoch
+        },
     };
     result.status = match compile_routine(syntax, source, &parameters, return_type, options) {
         Ok(None) | Err(CompileError::Unsupported) => BodyStatus::Unsupported,
@@ -1502,6 +1520,9 @@ impl From<Event> for ffi::StepResult {
             Event::Complete(Err(Fault::Scalar(sql_scalar::Error::DivisionByZero))) => {
                 Self::new(Kind::DivisionByZero)
             }
+            Event::Complete(Err(Fault::Scalar(sql_scalar::Error::InvalidTemporal))) => {
+                Self::new(Kind::InvalidTemporal)
+            }
             Event::Complete(Err(Fault::Scalar(sql_scalar::Error::StringTooLong))) => {
                 Self::new(Kind::StringTooLong)
             }
@@ -1554,6 +1575,34 @@ impl From<Event> for ffi::StepResult {
 fn step(runtime: &mut Runtime, frame: u64, budget: usize) -> ffi::StepResult {
     runtime
         .step(FrameId(frame), budget)
+        .map_or_else(|_| ffi::StepResult::new(ffi::StepKind::Invalid), Into::into)
+}
+
+impl ffi::ObTimeZoneInfo {
+    fn offset_at(&self, seconds: i64, from_utc: bool) -> Result<i32, sql_scalar::Error> {
+        let mut offset = 0;
+        match ffi::time_zone_offset(self, seconds, from_utc, &mut offset) {
+            ffi::TimeZoneLookup::Found => Ok(offset),
+            ffi::TimeZoneLookup::InvalidLocalTime => Err(sql_scalar::Error::InvalidTemporal),
+            _ => Err(sql_scalar::Error::TypeMismatch),
+        }
+    }
+}
+
+impl sql_scalar::TimestampTimeZone for ffi::ObTimeZoneInfo {
+    fn offset_at_utc(&self, seconds: i64) -> Result<i32, sql_scalar::Error> {
+        self.offset_at(seconds, true)
+    }
+
+    fn offset_at_local(&self, seconds: i64) -> Result<i32, sql_scalar::Error> {
+        self.offset_at(seconds, false)
+    }
+}
+
+fn step_with_time_zone(
+    runtime: &mut Runtime, frame: u64, budget: usize, zone: &ffi::ObTimeZoneInfo,
+) -> ffi::StepResult {
+    runtime.step_with_time_zone(FrameId(frame), budget, Some(zone))
         .map_or_else(|_| ffi::StepResult::new(ffi::StepKind::Invalid), Into::into)
 }
 

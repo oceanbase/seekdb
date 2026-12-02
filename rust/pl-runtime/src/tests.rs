@@ -25,6 +25,7 @@ const COMPILE_OPTIONS: CompileOptions = CompileOptions {
     connection_collation: Some(sql_scalar::TextCollation::Utf8mb4UnicodeCi),
     pad_char_to_full_length: false,
     fractional_seconds_mode: sql_scalar::FractionalSecondsMode::Round,
+    date_representation: sql_scalar::DateRepresentation::Epoch,
 };
 
 #[test]
@@ -281,6 +282,194 @@ fn compiled_civil_time_conversions_preserve_dates_and_cast_precision() {
         Value::Temporal(Temporal::Time(0)),
         Value::Signed(1),
     ]);
+}
+
+#[test]
+fn timestamp_conversion_reacquires_the_time_zone_after_sql() {
+    use crate::compiler::{Parameter, compile_routine};
+    use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
+    use sql_scalar::{
+        CalendarDate, CalendarDateTime, DateRepresentation, Error, FractionalSecondsPrecision,
+        IntegerType, IntegerWidth, SqlType, Temporal, TemporalType, TimestampTimeZone,
+    };
+
+    struct Offset(i32);
+    impl TimestampTimeZone for Offset {
+        fn offset_at_utc(&self, _: i64) -> Result<i32, Error> {
+            Ok(self.0)
+        }
+        fn offset_at_local(&self, _: i64) -> Result<i32, Error> {
+            Ok(self.0)
+        }
+    }
+
+    let source = b"BEGIN
+        DECLARE marker BIGINT;
+        SET original=stamp;
+        SELECT 1 INTO marker;
+        SET shifted=stamp;
+        SET round_trip=shifted;
+      END";
+    let precision = FractionalSecondsPrecision::new(6).unwrap();
+    let timestamp = SqlType::Temporal(TemporalType::Timestamp(precision));
+    let datetime = SqlType::Temporal(TemporalType::DateTime(precision));
+    let parameters = [
+        Parameter { name: b"stamp", ty: timestamp, output: false },
+        Parameter { name: b"original", ty: datetime, output: true },
+        Parameter { name: b"shifted", ty: datetime, output: true },
+        Parameter { name: b"round_trip", ty: timestamp, output: true },
+    ];
+    let parsed = parse(source, SqlMode::default(), ParseMode::Routine, StackBounds { low: 0, high: usize::MAX })
+        .unwrap_or_else(|_| panic!("stored procedure should parse"));
+    let utc = 84_600_123_456;
+    let stamp = Value::Temporal(Temporal::Timestamp(Some(utc)));
+    let local_calendar = |day, hour, minute| Temporal::CalendarDateTime(CalendarDateTime {
+        date: CalendarDate { year: 1970, month: 1, day },
+        hour, minute, second: 0, microsecond: 123_456,
+    });
+    for (date_representation, before, after) in [
+        (DateRepresentation::Epoch, Temporal::DateTime(Some(utc)), Temporal::DateTime(Some(104_400_123_456))),
+        (DateRepresentation::Calendar, local_calendar(1, 23, 30), local_calendar(2, 5, 0)),
+    ] {
+        let body = compile_routine(
+            parsed.root(), source, &parameters, None,
+            CompileOptions { date_representation, ..COMPILE_OPTIONS },
+        ).unwrap().unwrap();
+        let mut runtime = Runtime::default();
+        let frame = runtime.enter(Arc::new(body.program), vec![stamp.clone()]).unwrap();
+        let request = loop {
+            match runtime.step_with_time_zone(frame, 100, Some(&Offset(0))).unwrap() {
+                Event::CheckStatus => {}
+                Event::Sql(request) => break request,
+                event => panic!("expected SQL request, got {event:?}"),
+            }
+        };
+        runtime.resume(request.id, SqlReply::Values(vec![Value::Signed(1)]), WarningWindow::default()).unwrap();
+        let Event::Complete(Ok(result)) = runtime.step_with_time_zone(frame, 100, Some(&Offset(19_800))).unwrap() else {
+            panic!("temporal conversions should complete after the host reply");
+        };
+        assert_eq!(result.outputs, vec![Value::Temporal(before), Value::Temporal(after), stamp.clone()]);
+    }
+}
+
+#[test]
+fn local_timestamp_gap_respects_calendar_conversion_mode() {
+    use crate::compiler::{Parameter, compile_routine};
+    use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
+    use sql_scalar::{
+        CalendarDate, CalendarDateTime, Error, FractionalSecondsPrecision, SqlType, Temporal,
+        TemporalType, TimestampTimeZone,
+    };
+
+    struct Gap;
+    impl TimestampTimeZone for Gap {
+        fn offset_at_utc(&self, _: i64) -> Result<i32, Error> {
+            Ok(0)
+        }
+        fn offset_at_local(&self, _: i64) -> Result<i32, Error> {
+            Err(Error::InvalidTemporal)
+        }
+    }
+
+    let source = b"RETURN local_time";
+    let parsed = parse(source, SqlMode::default(), ParseMode::Routine, StackBounds { low: 0, high: usize::MAX })
+        .unwrap_or_else(|_| panic!("stored function should parse"));
+    let precision = FractionalSecondsPrecision::new(6).unwrap();
+    let parameter = Parameter {
+        name: b"local_time",
+        ty: SqlType::Temporal(TemporalType::DateTime(precision)),
+        output: false,
+    };
+    let return_type = Some(SqlType::Temporal(TemporalType::Timestamp(precision)));
+    let local = 9_000_123_456;
+    let calendar = Temporal::CalendarDateTime(CalendarDateTime {
+        date: CalendarDate { year: 1970, month: 1, day: 1 },
+        hour: 2, minute: 30, second: 0, microsecond: 123_456,
+    });
+    for (input, overflow, expected) in [
+        (calendar, OverflowPolicy::Error, Err(Fault::Scalar(Error::InvalidTemporal))),
+        (calendar, OverflowPolicy::Clamp, Ok(Return::Value(Value::Temporal(Temporal::Timestamp(Some(local)))))),
+        (Temporal::DateTime(Some(local)), OverflowPolicy::Clamp, Err(Fault::Scalar(Error::InvalidTemporal))),
+    ] {
+        let body = compile_routine(
+            parsed.root(), source, std::slice::from_ref(&parameter), return_type,
+            CompileOptions { overflow, ..COMPILE_OPTIONS },
+        ).unwrap().unwrap();
+        let mut runtime = Runtime::default();
+        let frame = runtime.enter(Arc::new(body.program), vec![Value::Temporal(input)]).unwrap();
+        let Event::Complete(result) = runtime.step_with_time_zone(frame, 100, Some(&Gap)).unwrap() else {
+            panic!("time-zone conversion should complete without host SQL");
+        };
+        assert_eq!(result.map(|output| output.returned), expected);
+    }
+}
+
+#[test]
+fn timestamp_choices_compare_each_pair_in_the_legacy_domain() {
+    use crate::compiler::{Parameter, compile_routine};
+    use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
+    use sql_scalar::{
+        CalendarDate, CalendarDateTime, DateRepresentation, Error, FractionalSecondsPrecision,
+        IntegerType, IntegerWidth, SqlType, Temporal, TemporalType, TimestampTimeZone,
+    };
+
+    struct FallBack;
+    impl TimestampTimeZone for FallBack {
+        fn offset_at_utc(&self, seconds: i64) -> Result<i32, Error> {
+            Ok(if seconds < 1_730_613_600 { -14_400 } else { -18_000 })
+        }
+        fn offset_at_local(&self, _: i64) -> Result<i32, Error> {
+            Err(Error::InvalidTemporal)
+        }
+    }
+
+    let precise = FractionalSecondsPrecision::new(6).unwrap();
+    let timestamp = SqlType::Temporal(TemporalType::Timestamp(precise));
+    let datetime = SqlType::Temporal(TemporalType::DateTime(precise));
+    let integer = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    let parameters = [
+        Parameter { name: b"a", ty: timestamp, output: false },
+        Parameter { name: b"b", ty: timestamp, output: false },
+        Parameter { name: b"wall", ty: datetime, output: false },
+    ];
+    let local = CalendarDateTime {
+        date: CalendarDate { year: 2024, month: 11, day: 3 },
+        hour: 1, minute: 30, second: 0, microsecond: 123_456,
+    };
+    let run = |source: &[u8], wall, expected| {
+        let parsed = parse(
+            source, SqlMode::default(), ParseMode::Routine, StackBounds { low: 0, high: usize::MAX },
+        ).unwrap_or_else(|_| panic!("stored function should parse"));
+        let options = CompileOptions { date_representation: DateRepresentation::Calendar, ..COMPILE_OPTIONS };
+        let body = compile_routine(parsed.root(), source, &parameters, Some(integer), options).unwrap().unwrap();
+        let mut runtime = Runtime::default();
+        let frame = runtime.enter(Arc::new(body.program), vec![
+            Value::Temporal(Temporal::Timestamp(Some(1_730_611_800_123_456))),
+            Value::Temporal(Temporal::Timestamp(Some(1_730_615_400_123_456))),
+            wall,
+        ]).unwrap();
+        let Event::Complete(Ok(result)) = runtime.step_with_time_zone(frame, 100, Some(&FallBack)).unwrap() else {
+            panic!("the selected temporal comparison should complete without SQL");
+        };
+        assert_eq!(result.returned, Return::Value(expected));
+    };
+    let wall = Value::Temporal(Temporal::CalendarDateTime(local));
+    for (source, expected) in [
+        (b"RETURN a=b".as_slice(), 0),
+        (b"RETURN a=wall AND b=wall", 1),
+        (b"RETURN a IN (b,wall)", 1),
+        (b"RETURN a BETWEEN b AND wall", 1),
+        (b"RETURN CASE a WHEN b THEN 11 WHEN wall THEN 22 ELSE 33 END", 22),
+        (b"BEGIN CASE a WHEN b THEN RETURN 11; WHEN wall THEN RETURN 22; ELSE RETURN 33; END CASE; END", 22),
+    ] {
+        run(source, wall.clone(), Value::Signed(expected));
+    }
+    run(b"RETURN a IN (b,wall)", Value::Null, Value::Null);
+    run(
+        b"RETURN a IN (wall,b)",
+        Value::Temporal(Temporal::CalendarDateTime(CalendarDateTime { hour: 0, ..local })),
+        Value::Signed(0),
+    );
 }
 
 #[test]

@@ -15,7 +15,7 @@
 use sql_types::{FractionalSecondsPrecision, TemporalType};
 use std::cmp::Ordering;
 
-use crate::Error;
+use crate::{Error, OverflowPolicy};
 
 /// MySQL dates may contain zero components or an out-of-calendar day.
 #[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
@@ -53,9 +53,24 @@ pub enum FractionalSecondsMode {
     Truncate,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub enum DateRepresentation {
+    Epoch,
+    Calendar,
+}
+
+/// Offset lookup in the SQL session's time zone. Local lookup selects the
+/// offset for ambiguous times and rejects gaps according to session policy.
+pub trait TimestampTimeZone {
+    fn offset_at_utc(&self, seconds: i64) -> Result<i32, Error>;
+    fn offset_at_local(&self, seconds: i64) -> Result<i32, Error>;
+}
+
 const MIN_DATETIME_MICROSECONDS: i64 = -62_167_132_800_000_000;
 const MAX_DATETIME_MICROSECONDS: i64 = 253_402_300_799_999_999;
 const MICROS_PER_DAY: i64 = 86_400_000_000;
+const MICROS_PER_SECOND: i64 = 1_000_000;
+const DAYS_BEFORE_EPOCH: i64 = 719_527;
 
 impl Temporal {
     /// Date-time and timestamp offsets are in microseconds. Timestamp offsets
@@ -73,22 +88,61 @@ impl Temporal {
         })
     }
 
+    pub(crate) fn compare_in_choice(
+        self,
+        right: Self,
+        zone: Option<&dyn TimestampTimeZone>,
+    ) -> Result<Ordering, Error> {
+        // Two distinct UTC instants can have the same local time after a clock change.
+        if let Some(ordering) = self.compare(right) {
+            return Ok(ordering);
+        }
+        let dates = match (self, right) {
+            (Self::CalendarDate(_) | Self::CalendarDateTime(_), _)
+            | (_, Self::CalendarDate(_) | Self::CalendarDateTime(_)) => DateRepresentation::Calendar,
+            _ => DateRepresentation::Epoch,
+        };
+        let precision = FractionalSecondsPrecision::new(u64::from(FractionalSecondsPrecision::MAX))
+            .expect("maximum fractional precision is valid");
+        let as_datetime = |value: Self| {
+            value.assign(
+                TemporalType::DateTime(precision),
+                FractionalSecondsMode::Round,
+                dates,
+                zone,
+                OverflowPolicy::Error,
+            )?.ok_or(Error::InvalidTemporal)
+        };
+        as_datetime(self)?.compare(as_datetime(right)?).ok_or(Error::TypeMismatch)
+    }
+
     pub(crate) fn assign(
         self,
         target: TemporalType,
         mode: FractionalSecondsMode,
+        dates: DateRepresentation,
+        zone: Option<&dyn TimestampTimeZone>,
+        overflow: OverflowPolicy,
     ) -> Result<Option<Self>, Error> {
         let value = match (self, target) {
             (Self::Date(_) | Self::CalendarDate(_), TemporalType::Date)
             | (Self::Year(_), TemporalType::Year) => Some(self),
-            (Self::Date(days), TemporalType::DateTime(_)) => {
+            (Self::Date(days), TemporalType::DateTime(_) | TemporalType::Timestamp(_)) => {
                 let midnight = days
                     .map(|days| i64::from(days).checked_mul(MICROS_PER_DAY).ok_or(Error::TypeMismatch))
                     .transpose()?;
-                Some(Self::DateTime(midnight))
+                if let TemporalType::Timestamp(precision) = target {
+                    local_to_timestamp(midnight, precision, mode, zone, false)?
+                } else {
+                    Some(Self::DateTime(midnight))
+                }
             }
-            (Self::CalendarDate(date), TemporalType::DateTime(_)) => {
-                Some(Self::CalendarDateTime(CalendarDateTime { date, ..CalendarDateTime::default() }))
+            (Self::CalendarDate(date), TemporalType::DateTime(_) | TemporalType::Timestamp(_)) => {
+                let midnight = Self::CalendarDateTime(CalendarDateTime { date, ..CalendarDateTime::default() });
+                if matches!(target, TemporalType::Timestamp(_)) {
+                    return midnight.assign(target, mode, dates, zone, overflow);
+                }
+                Some(midnight)
             }
             (Self::DateTime(value), TemporalType::Date) => Some(Self::Date(
                 value.map(|value| i32::try_from(value.div_euclid(MICROS_PER_DAY)))
@@ -109,6 +163,30 @@ impl Temporal {
             (Self::Timestamp(value), TemporalType::Timestamp(precision)) => {
                 adjust_epoch(value, precision, mode, Self::Timestamp)?
             }
+            (Self::Timestamp(value), TemporalType::Date | TemporalType::DateTime(_) | TemporalType::Time(_)) => {
+                let local = value.map(|value| shift_by_zone(value, zone, true)).transpose()?;
+                let value = match (dates, target) {
+                    (DateRepresentation::Calendar, TemporalType::Date | TemporalType::DateTime(_)) => {
+                        let Some(local) = CalendarDateTime::from_epoch(local) else {
+                            return Ok(None);
+                        };
+                        Self::CalendarDateTime(local)
+                    }
+                    _ => Self::DateTime(local),
+                };
+                return value.assign(target, mode, dates, zone, overflow);
+            }
+            (Self::DateTime(value), TemporalType::Timestamp(precision)) => {
+                local_to_timestamp(value, precision, mode, zone, false)?
+            }
+            (Self::CalendarDateTime(value), TemporalType::Timestamp(precision)) => {
+                let lenient = matches!(overflow, OverflowPolicy::Clamp);
+                let local = match value.to_epoch() {
+                    Err(Error::InvalidTemporal) if lenient => None,
+                    result => result?,
+                };
+                local_to_timestamp(local, precision, mode, zone, lenient)?
+            }
             (Self::CalendarDateTime(value), TemporalType::DateTime(precision)) => {
                 value.adjust(precision, mode)?.map(Self::CalendarDateTime)
             }
@@ -119,6 +197,35 @@ impl Temporal {
         };
         Ok(value)
     }
+}
+
+fn shift_by_zone(
+    value: i64,
+    zone: Option<&dyn TimestampTimeZone>,
+    to_local: bool,
+) -> Result<i64, Error> {
+    let Some(zone) = zone else {
+        return Ok(value);
+    };
+    let seconds = value / MICROS_PER_SECOND;
+    let offset = if to_local { zone.offset_at_utc(seconds)? } else { zone.offset_at_local(seconds)? };
+    let offset = i64::from(offset) * MICROS_PER_SECOND;
+    let shifted = if to_local { value.checked_add(offset) } else { value.checked_sub(offset) };
+    shifted.ok_or(Error::InvalidTemporal)
+}
+
+fn local_to_timestamp(
+    value: Option<i64>,
+    precision: FractionalSecondsPrecision,
+    mode: FractionalSecondsMode,
+    zone: Option<&dyn TimestampTimeZone>,
+    keep_local_on_gap: bool,
+) -> Result<Option<Temporal>, Error> {
+    let utc = match value.map(|value| shift_by_zone(value, zone, false)).transpose() {
+        Err(Error::InvalidTemporal) if keep_local_on_gap => value,
+        result => result?,
+    };
+    adjust_epoch(utc, precision, mode, Temporal::Timestamp)
 }
 
 impl FractionalSecondsMode {
@@ -151,6 +258,36 @@ fn adjust_epoch(
 }
 
 impl CalendarDateTime {
+    fn from_epoch(epoch: Option<i64>) -> Option<Self> {
+        let Some(epoch) = epoch else {
+            return Some(Self::default());
+        };
+        if !(MIN_DATETIME_MICROSECONDS..=MAX_DATETIME_MICROSECONDS).contains(&epoch) {
+            return None;
+        }
+        let clock = epoch.rem_euclid(MICROS_PER_DAY);
+        let seconds = clock / MICROS_PER_SECOND;
+        Some(Self {
+            date: CalendarDate::from_days(epoch.div_euclid(MICROS_PER_DAY)),
+            hour: (seconds / 3600) as u8,
+            minute: (seconds / 60 % 60) as u8,
+            second: (seconds % 60) as u8,
+            microsecond: (clock % MICROS_PER_SECOND) as u32,
+        })
+    }
+
+    fn to_epoch(self) -> Result<Option<i64>, Error> {
+        if self == Self::default() {
+            return Ok(None);
+        }
+        if self.hour > 23 || self.minute > 59 || self.second > 59
+            || i64::from(self.microsecond) >= MICROS_PER_SECOND
+        {
+            return Err(Error::InvalidTemporal);
+        }
+        Ok(Some(self.date.to_days()? * MICROS_PER_DAY + self.microseconds_since_midnight()))
+    }
+
     fn microseconds_since_midnight(self) -> i64 {
         let seconds = i64::from(self.hour) * 3600 + i64::from(self.minute) * 60
             + i64::from(self.second);
@@ -181,21 +318,81 @@ impl CalendarDateTime {
 }
 
 impl CalendarDate {
-    fn next_day(self) -> Self {
-        let days = match self.month {
+    fn year_start(year: i64) -> i64 {
+        let previous = year - 1;
+        year * 365 + previous / 4 - previous / 100 + previous / 400 - DAYS_BEFORE_EPOCH
+    }
+
+    fn from_days(days: i64) -> Self {
+        let mut year = ((days + DAYS_BEFORE_EPOCH) * 400) / 146_097;
+        if days >= Self::year_start(year + 1) {
+            year += 1;
+        }
+        let mut date = Self { year: year as u16, month: 1, day: 1 };
+        let mut day_of_year = days - Self::year_start(year);
+        while day_of_year >= i64::from(date.days_in_month()) {
+            day_of_year -= i64::from(date.days_in_month());
+            date.month += 1;
+        }
+        date.day = (day_of_year + 1) as u8;
+        date
+    }
+
+    fn to_days(self) -> Result<i64, Error> {
+        if self.year > 9999 || !(1..=12).contains(&self.month)
+            || self.day == 0 || self.day > self.days_in_month()
+        {
+            return Err(Error::InvalidTemporal);
+        }
+        let previous_months = (1..self.month)
+            .map(|month| i64::from(Self { month, ..self }.days_in_month()))
+            .sum::<i64>();
+        Ok(Self::year_start(i64::from(self.year)) + previous_months + i64::from(self.day) - 1)
+    }
+
+    fn days_in_month(self) -> u8 {
+        match self.month {
             0 => 0,
             2 if self.year != 0 && self.year.is_multiple_of(4)
                 && (!self.year.is_multiple_of(100) || self.year.is_multiple_of(400)) => 29,
             2 => 28,
             4 | 6 | 9 | 11 => 30,
             _ => 31,
-        };
-        if self.day < days {
+        }
+    }
+
+    fn next_day(self) -> Self {
+        if self.day < self.days_in_month() {
             Self { day: self.day + 1, ..self }
         } else if self.month < 12 {
             Self { month: self.month + 1, day: 1, ..self }
         } else {
             Self { year: self.year + 1, month: 1, day: 1 }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn epoch_and_calendar_preserve_boundary_days_and_leap_days() {
+        for (epoch, year, month, day, hour, minute, second, microsecond) in [
+            (MIN_DATETIME_MICROSECONDS, 0, 1, 1, 0, 0, 0, 0),
+            (-1, 1969, 12, 31, 23, 59, 59, 999_999),
+            (0, 1970, 1, 1, 0, 0, 0, 0),
+            (951_782_400_000_000, 2000, 2, 29, 0, 0, 0, 0),
+            (MAX_DATETIME_MICROSECONDS, 9999, 12, 31, 23, 59, 59, 999_999),
+        ] {
+            let calendar = CalendarDateTime {
+                date: CalendarDate { year, month, day },
+                hour, minute, second, microsecond,
+            };
+            assert_eq!(CalendarDateTime::from_epoch(Some(epoch)), Some(calendar));
+            assert_eq!(calendar.to_epoch(), Ok(Some(epoch)));
+        }
+        assert_eq!(CalendarDateTime::from_epoch(None), Some(CalendarDateTime::default()));
+        assert_eq!(CalendarDateTime::default().to_epoch(), Ok(None));
     }
 }
