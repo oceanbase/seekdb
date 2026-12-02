@@ -2025,8 +2025,6 @@ pub(crate) mod ffi {
         fn identifier_requires_quotes(input: &[u8]) -> bool;
         fn decode_binary_literal(text: &[u8], notation: BinaryNotation) -> Vec<u8>;
         fn index_column_has_direction(node: &Node) -> bool;
-        fn primary_key_has_comment(node: &Node) -> bool;
-        fn primary_key_comment(node: &Node) -> &Node;
         fn index_hints(node: &Node) -> &[Node];
         fn alter_table_options(node: &Node) -> &[Node];
         fn alter_index_name(node: &Node) -> &Node;
@@ -2108,7 +2106,6 @@ pub(crate) mod ffi {
         fn index_column_has_prefix(node: &Node) -> bool;
         fn index_column_prefix(node: &Node) -> u64;
         fn primary_key_columns(node: &Node) -> &[Node];
-        fn primary_key_method(node: &Node) -> IndexMethod;
         unsafe fn partition_element<'a>(node: &'a Node) -> PartitionElement<'a>;
         unsafe fn json_storage_definition<'a>(node: &'a Node) -> JsonStorageDefinition<'a>;
         fn table_option_value(node: &Node) -> &Node;
@@ -2686,7 +2683,6 @@ use crate::ddl::{
     index_column_expression, index_column_has_prefix, index_column_prefix, index_definition,
     index_definition_name, index_definition_partition, index_definition_table, index_option_global,
     partition_element, primary_key_columns,
-    primary_key_method,
     table_definition, table_definition_partition,
     table_definition_query,
     table_option_charset, table_option_engine_name, table_option_names,
@@ -2733,7 +2729,7 @@ use crate::lex::{decode_binary_literal, identifier_requires_quotes};
 use crate::embedded_sql::{embedded_sql_symbols, rewrite_embedded_sql};
 
 use crate::ddl::{
-    index_column_has_direction, index_hints, primary_key_comment, primary_key_has_comment,
+    index_column_has_direction, index_hints,
 };
 
 use crate::parameterize::{parameterize, classify_parameter_tokens, rewrite_parameter_sql, fold_parameter_in_lists, unchecked_parameter_types};

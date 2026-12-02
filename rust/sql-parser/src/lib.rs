@@ -88,6 +88,8 @@ pub use fts::{parse_search_query, SearchNode, SearchTree};
 pub use embedded_sql::{embedded_sql_symbols, rewrite_embedded_sql};
 pub use lex::{decode_binary_literal, identifier_requires_quotes, normalize_numeric_sign, integer_literal_is_nonnegative};
 
+pub use ddl::TablePrimaryKey;
+pub use query::name_parts;
 pub use defaults::{default_expression, default_literal, default_arguments, default_source, DefaultArguments, DefaultExpression, DefaultForm};
 mod integer_declaration;
 pub use expression::CollectionChildren;

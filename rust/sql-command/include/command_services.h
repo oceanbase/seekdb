@@ -282,15 +282,15 @@ struct CreationTargetFact;
 struct EncodingFact;
 struct DefinitionName;
 struct ExistingCheckName;
-enum class TableElementPass : uint8_t;
+struct CreationElementPlan;
 struct BoundForeignKey;
 CreationTargetFact resolve_creation_target(CreateTableCompileAdapter &ctx, TableNameInput name) noexcept;
 int32_t initialize_creation_schema(CreateTableCompileAdapter &ctx, TableNameInput name) noexcept;
 EncodingFact read_creation_database_encoding(const CreateTableCompileAdapter &ctx) noexcept;
 int32_t bind_creation_options(CreateTableCompileAdapter &ctx, rust::Slice<const peg::Node> options,
     uint16_t charset, uint16_t collation) noexcept;
-int32_t bind_creation_elements(CreateTableCompileAdapter &ctx, rust::Slice<const peg::Node> elements,
-    TableElementPass pass, bool heap_organized, uint16_t charset, uint16_t collation) noexcept;
+int32_t apply_creation_elements(CreateTableCompileAdapter &ctx, const CreationElementPlan &plan,
+    bool heap_organized, uint16_t charset, uint16_t collation) noexcept;
 int32_t bind_creation_query(CreateTableCompileAdapter &ctx, const peg::Node &query, bool specified_columns) noexcept;
 struct BoundPartition;
 int32_t apply_creation_partition(CreateTableCompileAdapter &ctx, const BoundPartition &partition) noexcept;

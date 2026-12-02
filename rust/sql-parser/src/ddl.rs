@@ -550,6 +550,22 @@ pub(crate) fn index_column_has_prefix(node: &Node) -> bool {
 pub(crate) fn index_column_prefix(node: &Node) -> u64 {
     node.children[1].value
 }
+pub struct TablePrimaryKey<'a> {
+    pub names: &'a [Node],
+    pub hash: bool,
+    pub comment: Option<&'a [u8]>,
+}
+
+impl Node {
+    pub fn table_primary_key(&self) -> Option<TablePrimaryKey<'_>> {
+        (self.kind == Kind::PrimaryKey).then(|| TablePrimaryKey {
+            names: primary_key_columns(self),
+            hash: primary_key_method(self) == IndexMethod::Hash,
+            comment: primary_key_has_comment(self).then(|| primary_key_comment(self).as_text()),
+        })
+    }
+}
+
 pub(crate) fn primary_key_columns(node: &Node) -> &[Node] {
     &node.children[0].children
 }

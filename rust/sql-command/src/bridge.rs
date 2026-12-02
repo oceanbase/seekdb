@@ -104,9 +104,9 @@ use crate::table_copy::{
 use crate::foreign_key::{Action as ReferenceAction, ActionError, ForeignKeyDeclaration};
 use crate::partition_definition::{CountError, PartitionDefinition, PartitionLevel, SubpartitionLayout};
 use crate::table_creation::{
-    ColumnPass, CreateTableService, CreationError, DefinitionTarget, InsertMode, PublishError,
+    CreateTableService, CreationError, DefinitionTarget, InsertMode, PublishError,
     PublishedTable, StagingIdentity, TableCreation, TableCreationBindError,
-    TableDefinitionCompiler,
+    TableDefinitionCompiler, TableElementEffect, TableElementPlan,
 };
 use crate::table_mutation::{
     self, DropContext, DropTables, DropType, NameListRules, RenameContext, RenameTable,
@@ -934,10 +934,39 @@ mod ffi {
         index_results: usize,
     }
 
-    enum TableElementPass {
-        All,
-        Columns,
-        Other,
+    enum CreationElementKind {
+        Column,
+        PrimaryKey,
+        Index,
+        ForeignKey,
+        Invalid,
+    }
+
+    struct CreationElementStep {
+        kind: CreationElementKind,
+        ordinal: usize,
+        slot: usize,
+    }
+
+    struct CreationColumnSyntax<'a> {
+        name: &'a [u8],
+        declaration: &'a Node,
+    }
+
+    struct CreationPrimaryKey<'a> {
+        columns: Vec<CreationIndexName<'a>>,
+        hash: bool,
+        has_comment: bool,
+        comment: &'a [u8],
+    }
+
+    struct CreationElementPlan<'a> {
+        has_declarations: bool,
+        ctas_columns: bool,
+        query_columns: bool,
+        columns: Vec<CreationColumnSyntax<'a>>,
+        primary_keys: Vec<CreationPrimaryKey<'a>>,
+        steps: Vec<CreationElementStep>,
     }
 
     struct CreationTargetFact {
@@ -2403,10 +2432,9 @@ mod ffi {
             charset: u16,
             collation: u16,
         ) -> i32;
-        fn bind_creation_elements(
+        fn apply_creation_elements(
             ctx: Pin<&mut CreateTableCompileAdapter>,
-            elements: &[Node],
-            pass: TableElementPass,
+            plan: &CreationElementPlan<'_>,
             heap_organized: bool,
             charset: u16,
             collation: u16,
@@ -6610,14 +6638,35 @@ impl TableDefinitionCompiler for TableDefinitionWire<'_> {
         Ok(DatabaseEncoding { charset: fact.charset, collation: fact.collation })
     }
 
-    fn bind_elements(&mut self, elements: &[Node], pass: ColumnPass, organization: sql_parser::TableOrganization, encoding: DatabaseEncoding) -> Result<(), i32> {
-        let pass = match pass {
-            ColumnPass::AllElements => ffi::TableElementPass::All,
-            ColumnPass::Columns => ffi::TableElementPass::Columns,
-            ColumnPass::OtherElements => ffi::TableElementPass::Other,
+    fn apply_element_plan(&mut self, plan: TableElementPlan<'_>, organization: sql_parser::TableOrganization, encoding: DatabaseEncoding) -> Result<(), i32> {
+        use ffi::CreationElementKind as Kind;
+        let wire = ffi::CreationElementPlan {
+            has_declarations: plan.has_declarations,
+            ctas_columns: plan.ctas_columns,
+            query_columns: plan.query_columns,
+            columns: plan.columns.into_iter().map(|column| ffi::CreationColumnSyntax {
+                name: column.name,
+                declaration: column.declaration,
+            }).collect(),
+            primary_keys: plan.primary_keys.into_iter().map(|key| ffi::CreationPrimaryKey {
+                columns: key.names.iter().map(|node| ffi::CreationIndexName { text: node.as_text() }).collect(),
+                hash: key.hash,
+                has_comment: key.comment.is_some(),
+                comment: key.comment.unwrap_or_default(),
+            }).collect(),
+            steps: plan.effects.into_iter().map(|(ordinal, effect)| {
+                let (kind, slot) = match effect {
+                    TableElementEffect::Column(index) => (Kind::Column, index),
+                    TableElementEffect::PrimaryKey(index) => (Kind::PrimaryKey, index),
+                    TableElementEffect::Index => (Kind::Index, 0),
+                    TableElementEffect::ForeignKey => (Kind::ForeignKey, 0),
+                    TableElementEffect::Invalid => (Kind::Invalid, 0),
+                };
+                ffi::CreationElementStep { kind, ordinal, slot }
+            }).collect(),
         };
-        service_result(ffi::bind_creation_elements(
-            self.0.as_mut(), elements, pass, organization == sql_parser::TableOrganization::Heap, encoding.charset, encoding.collation,
+        service_result(ffi::apply_creation_elements(
+            self.0.as_mut(), &wire, organization == sql_parser::TableOrganization::Heap, encoding.charset, encoding.collation,
         ))
     }
 
