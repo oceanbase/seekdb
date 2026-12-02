@@ -509,8 +509,9 @@ int ObPLBuilder::compile(
     OZ (resolver.init_default_exprs(func_ast, routine.get_routine_params()));
     OZ (resolver.resolve_root(syntax, func_ast));
   }
-  // CALL association errors use the resolver-stage diagnostics on either path.
-  if (resolve_legacy_body || (native_body && ret == OB_ERR_POSITIONAL_FOLLOW_NAME)) {
+  // These CALL binding errors use the resolver-stage diagnostics on either path.
+  if (resolve_legacy_body || (native_body
+      && (ret == OB_ERR_POSITIONAL_FOLLOW_NAME || ret == OB_ERR_SYS_VARIABLE_UNKNOWN))) {
     ObErrorInfo error_info;
     
     if (OB_SUCC(ret)) {

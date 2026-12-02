@@ -537,7 +537,7 @@ fn procedure_call_binds_inputs_and_writes_aliased_outputs_in_order() {
 fn procedure_call_binds_a_bare_user_variable_to_the_host() {
     use crate::compiler::{
         compile_routine, CommandKind, ProcedureCall, ProcedureLookup, ProcedureMode,
-        ProcedureParameter, ProcedureVersion,
+        ProcedureParameter, ProcedureVersion, VariableArgumentScope,
     };
     use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
     use sql_scalar::{IntegerType, IntegerWidth, SqlType};
@@ -565,12 +565,60 @@ fn procedure_call_binds_a_bare_user_variable_to_the_host() {
         assert_eq!(body.is_some(), native);
         if let Some(body) = body {
             assert!(matches!(&body.sql_commands[0].kind, CommandKind::Call(
-                ProcedureCall::Invoke { user_arguments, output_arguments, .. })
-                if output_arguments.is_empty() && user_arguments.len() == 1
-                    && user_arguments[0].index == 1 && user_arguments[0].name == b"destination"
-                    && user_arguments[0].mode == ProcedureMode::Out));
+                ProcedureCall::Invoke { variable_arguments, output_arguments, .. })
+                if output_arguments.is_empty() && variable_arguments.len() == 1
+                    && variable_arguments[0].index == 1 && variable_arguments[0].name == b"destination"
+                    && variable_arguments[0].scope == VariableArgumentScope::User
+                    && variable_arguments[0].write_back));
         }
     }
+}
+
+#[test]
+fn procedure_call_retains_system_variable_scope_and_rejects_output_at_first_use() {
+    use crate::compiler::{
+        compile_routine, CommandKind, CompileError, FirstUseError, ProcedureCall, ProcedureLookup,
+        ProcedureMode, ProcedureParameter, ProcedureVersion, VariableArgumentScope,
+    };
+    use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
+    use sql_scalar::{IntegerType, IntegerWidth, SqlType};
+
+    let ty = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    let lookup = |_: &sql_parser::Node| ProcedureLookup::Found {
+        procedure: ProcedureVersion { id: 14, version: 51 },
+        parameters: vec![
+            ProcedureParameter { name: b"input".to_vec(), mode: ProcedureMode::In, ty },
+            ProcedureParameter { name: b"result".to_vec(), mode: ProcedureMode::Out, ty },
+        ],
+    };
+    let options = CompileOptions {
+        procedure_lookup: &lookup,
+        system_variable_exists: |name| name == b"autocommit",
+        ..COMPILE_OPTIONS
+    };
+    let compile = |source: &[u8]| {
+        let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
+            StackBounds { low: 0, high: usize::MAX }).unwrap();
+        compile_routine(parsed.root(), source, &[], None, options)
+    };
+    for (spelling, scope) in [
+        ("@@autocommit", VariableArgumentScope::DefaultSystem),
+        ("@@LOCAL.autocommit", VariableArgumentScope::SessionSystem),
+        ("@@SESSION.autocommit", VariableArgumentScope::SessionSystem),
+        ("@@GLOBAL.autocommit", VariableArgumentScope::GlobalSystem),
+    ] {
+        let source = format!("CALL transfer(result=>@destination,input=>{spelling})");
+        let body = compile(source.as_bytes()).unwrap().expect("native CALL with a system input");
+        assert!(body.program.is_ok());
+        assert!(matches!(&body.sql_commands[0].kind, CommandKind::Call(
+            ProcedureCall::Invoke { variable_arguments, .. })
+            if variable_arguments.len() == 2 && variable_arguments[0].scope == scope
+                && variable_arguments[0].index == 0 && !variable_arguments[0].write_back));
+    }
+    let body = compile(b"CALL transfer(1,@@autocommit)").unwrap().expect("CREATE accepts the CALL");
+    assert!(matches!(body.program, Err(FirstUseError::SystemVariableOutput)));
+    assert!(matches!(compile(b"CALL transfer(@@unknown_var,@destination)"),
+        Err(CompileError::UnknownSystemVariable { name, offset: 14 }) if name == b"unknown_var"));
 }
 
 #[test]

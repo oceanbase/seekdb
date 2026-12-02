@@ -1356,6 +1356,11 @@ int compile_routine_body(const share::schema::ObRoutineInfo &routine, const Pars
     case BodyStatus::UnknownSource:
       LOG_USER_ERROR(OB_ERR_SP_UNDECLARED_VAR, name.length(), name.ptr());
       return OB_ERR_SP_UNDECLARED_VAR;
+    case BodyStatus::UnknownSystemVariable:
+      LOG_USER_ERROR(OB_ERR_SYS_VARIABLE_UNKNOWN, name.length(), name.ptr());
+      record_pl_error_location(context.session_, pl_source_location(source, result->error_offset),
+                               context.ast_.get_db_name(), context.ast_.get_package_name(), context.ast_.get_name());
+      return OB_ERR_SYS_VARIABLE_UNKNOWN;
     case BodyStatus::PositionalAfterNamed:
       record_pl_error_location(context.session_, pl_source_location(source, result->error_offset),
                                context.ast_.get_db_name(), context.ast_.get_package_name(), context.ast_.get_name());
@@ -1411,24 +1416,35 @@ static int prepare_resolved_call(NativeSqlPrepareContext &context, const runtime
     CK (argument < argument_count);
     OX (call.outputs_.push_back({static_cast<int64_t>(argument), NativeCall::TypedOutput{outputs.types_[index]}}));
   }
-  for (const auto &variable : procedure.user_arguments) {
+  for (const auto &variable : procedure.variable_arguments) {
     const ObString name(variable.name.size(), reinterpret_cast<const char *>(variable.name.data()));
     const int64_t expression = context.ast_.get_expr_count();
     ObRawExpr *value = nullptr;
     CK (variable.index < argument_count);
-    OZ (ObRawExprUtils::build_get_user_var(context.ast_.get_expr_factory(), name, value, &context.session_));
+    using Scope = runtime::VariableArgumentScope;
+    auto &factory = context.ast_.get_expr_factory();
+    if (variable.scope == Scope::User) {
+      OZ (ObRawExprUtils::build_get_user_var(factory, name, value, &context.session_));
+    } else {
+      ObString owned_name;
+      const auto scope = variable.scope == Scope::GlobalSystem ? ObSetVar::SET_SCOPE_GLOBAL
+          : variable.scope == Scope::SessionSystem ? ObSetVar::SET_SCOPE_SESSION : ObSetVar::SET_SCOPE_NEXT_TRANS;
+      CK (!variable.write_back);
+      OZ (ob_write_string(factory.get_allocator(), name, owned_name));
+      OZ (ObRawExprUtils::build_get_sys_var(factory, owned_name, scope, value, &context.session_));
+    }
     OZ (context.ast_.add_expr(value));
     if (OB_SUCC(ret)) {
       const auto argument = static_cast<int64_t>(variable.index);
       // The SQL call path evaluates external OUT operands as well as IN and INOUT operands.
       call.session_inputs_.push_back({argument, expression});
-      if (variable.mode != runtime::ProcedureMode::In) {
+      if (variable.write_back) {
         call.outputs_.push_back({argument, NativeCall::SessionOutput{expression}});
       }
       context.ast_.set_external_state();
     }
   }
-  if (OB_SUCC(ret) && !procedure.user_arguments.empty()) {
+  if (OB_SUCC(ret) && !procedure.variable_arguments.empty()) {
     std::sort(call.outputs_.begin(), call.outputs_.end(),
               [](const NativeCall::Output &a, const NativeCall::Output &b) { return a.argument_ < b.argument_; });
   }
@@ -1593,7 +1609,7 @@ int ObPLFunction::compile_native_body(const share::schema::ObRoutineInfo &routin
   if (const int error = prepare_routine_sql(context, compilation->sql_commands, commands); error != OB_SUCCESS) {
     return error;
   }
-  if (compilation->first_use_error == runtime::FirstUseError::UnsupportedIteration) {
+  if (compilation->first_use_error == runtime::FirstUseError::UnsupportedStatement) {
     first_use_error = OB_NOT_SUPPORTED;
     return OB_SUCCESS;
   }

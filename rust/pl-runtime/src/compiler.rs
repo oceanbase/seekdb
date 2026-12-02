@@ -24,7 +24,7 @@ use sql_parser::{
         between_lower, between_upper, case_arms, case_condition, case_else, case_has_else,
         case_has_operand, case_operand, case_result, is_test, membership_expressions,
         membership_source, named_argument_name, named_argument_value, parenthesized_expression,
-        predicate_negated, predicate_subject, type_syntax, variable_name,
+        predicate_negated, predicate_subject, type_syntax, variable_name, variable_scope,
     },
     is_supported_cursor_query,
     query::{assignment_target, assignment_value, name_is_wildcard, name_parts},
@@ -99,6 +99,7 @@ pub enum CompileError {
     DuplicateLabel,
     UnknownTarget(Vec<u8>),
     UnknownSource(Vec<u8>),
+    UnknownSystemVariable { name: Vec<u8>, offset: usize },
     PositionalAfterNamed { offset: usize },
     RestrictedAutocommit,
     ReturnOutsideFunction,
@@ -130,6 +131,7 @@ pub struct CompiledBody {
 #[derive(Debug, Eq, PartialEq)]
 pub enum FirstUseError {
     UnsupportedIteration,
+    SystemVariableOutput,
 }
 
 pub enum CommandKind {
@@ -169,16 +171,25 @@ pub enum ProcedureCall {
     Invoke {
         procedure: ProcedureVersion,
         output_arguments: Vec<usize>,
-        user_arguments: Vec<UserVariableArgument>,
+        variable_arguments: Vec<VariableArgument>,
     },
     Missing,
     WrongArity(ProcedureVersion),
 }
 
-pub struct UserVariableArgument {
+pub struct VariableArgument {
     pub index: usize,
     pub name: Vec<u8>,
-    pub mode: ProcedureMode,
+    pub scope: VariableArgumentScope,
+    pub write_back: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum VariableArgumentScope {
+    User,
+    DefaultSystem,
+    SessionSystem,
+    GlobalSystem,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -645,11 +656,12 @@ impl<'a> CaseStatement<'a> {
 struct CallArgument<'a> {
     name: Option<&'a [u8]>,
     operand: CallOperand<'a>,
+    offset: usize,
 }
 
 enum CallOperand<'a> {
     Scalar(Input<'a>),
-    UserVariable(&'a [u8]),
+    Variable { name: &'a [u8], scope: VariableArgumentScope },
 }
 
 impl<'a> CallArgument<'a> {
@@ -659,12 +671,24 @@ impl<'a> CallArgument<'a> {
         } else {
             (None, argument)
         };
-        let operand = if matches!(value.kind(), NodeKind::UserVariable | NodeKind::GetUserVariable) {
-            CallOperand::UserVariable(host_variable_name(value, SettingScope::User)?)
-        } else {
-            CallOperand::Scalar(Input::decode(value)?)
+        let scope = match value.kind() {
+            NodeKind::UserVariable | NodeKind::GetUserVariable => Some(VariableArgumentScope::User),
+            NodeKind::SystemVariable => Some(match variable_scope(value) {
+                sql_parser::VariableScope::Default => VariableArgumentScope::DefaultSystem,
+                sql_parser::VariableScope::Session => VariableArgumentScope::SessionSystem,
+                sql_parser::VariableScope::Global => VariableArgumentScope::GlobalSystem,
+                _ => return None,
+            }),
+            _ => None,
         };
-        Some(Self { name, operand })
+        let operand = match scope {
+            Some(scope) => CallOperand::Variable {
+                name: host_variable_name(value, scope == VariableArgumentScope::User)?,
+                scope,
+            },
+            None => CallOperand::Scalar(Input::decode(value)?),
+        };
+        Some(Self { name, operand, offset: argument.span().start })
     }
 }
 
@@ -761,16 +785,16 @@ impl<'a> Assignment<'a> {
             NodeKind::SystemVariable => SettingScope::Session,
             _ => return Some(Self::Unqualified { name: identifier(target)?, value }),
         };
-        let name = host_variable_name(target, scope)?;
+        let name = host_variable_name(target, scope == SettingScope::User)?;
         Some(Self::Setting { name, scope, value })
     }
 }
 
-fn host_variable_name(target: &Node, scope: SettingScope) -> Option<&[u8]> {
+fn host_variable_name(target: &Node, user: bool) -> Option<&[u8]> {
     let name = variable_name(target).as_bytes();
     (!name.is_empty() && name.iter().all(|byte| byte.is_ascii_alphanumeric()
         || matches!(byte, b'_' | b'$')
-        || (scope == SettingScope::User && *byte == b'.'))).then_some(name)
+        || (user && *byte == b'.'))).then_some(name)
 }
 
 struct Block<'a> {
@@ -3463,7 +3487,14 @@ impl<'a> Binder<'a> {
         }
         let actual_types = arguments.iter().map(|argument| match &argument.operand {
             CallOperand::Scalar(input) => self.scalar_argument_type(input).map(Some),
-            CallOperand::UserVariable(_) => Ok(None),
+            CallOperand::Variable { name, scope } => {
+                if *scope != VariableArgumentScope::User && !(self.options.system_variable_exists)(name) {
+                    return Err(CompileError::UnknownSystemVariable {
+                        name: name.to_vec(), offset: argument.offset,
+                    });
+                }
+                Ok(None)
+            }
         })
             .collect::<Result<Vec<_>, _>>()?;
         let mut inputs = Vec::new();
@@ -3481,15 +3512,21 @@ impl<'a> Binder<'a> {
                     }
                     CallAssociation::Matched(actuals) => {
                         let mut output_arguments = Vec::new();
-                        let mut user_arguments = Vec::new();
+                        let mut variable_arguments = Vec::new();
                         let mut clear_diagnostics = false;
                         for (index, (actual, formal)) in actuals.into_iter().zip(parameters).enumerate() {
                             let argument = match &arguments[actual].operand {
                                 CallOperand::Scalar(argument) => argument,
-                                CallOperand::UserVariable(name) => {
+                                CallOperand::Variable { name, scope } => {
+                                    let output = formal.mode != ProcedureMode::In;
+                                    let user = *scope == VariableArgumentScope::User;
+                                    if output && !user {
+                                        // The legacy compiler rejects the destination at first use.
+                                        self.first_use_error = Some(FirstUseError::SystemVariableOutput);
+                                    }
                                     // The SQL host reads the variable using the expression type bound at compile time.
-                                    user_arguments.push(UserVariableArgument {
-                                        index, name: name.to_vec(), mode: formal.mode,
+                                    variable_arguments.push(VariableArgument {
+                                        index, name: name.to_vec(), scope: *scope, write_back: output && user,
                                     });
                                     inputs.push(formal.ty);
                                     bindings.push(self.emit_expression(Expr::Constant(Value::Null)));
@@ -3518,13 +3555,13 @@ impl<'a> Binder<'a> {
                         }
                         // Host operands can fail or warn while evaluating a cached SQL type.
                         // Keep mixed evaluation on the existing ordered path when a scalar can do the same.
-                        if clear_diagnostics && !user_arguments.is_empty() {
+                        if clear_diagnostics && !variable_arguments.is_empty() {
                             return Err(CompileError::Unsupported);
                         }
                         if clear_diagnostics {
                             self.instructions.push(Instruction::ClearDiagnostics);
                         }
-                        ProcedureCall::Invoke { procedure, output_arguments, user_arguments }
+                        ProcedureCall::Invoke { procedure, output_arguments, variable_arguments }
                     }
                 }
             }
