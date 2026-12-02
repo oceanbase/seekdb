@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::borrow::Cow;
+
 use sql_types::{IntegerType::{Signed, Unsigned}, IntegerWidth::{Bits8, Bits64}, SqlType};
 use sql_parser::expression::{CastTarget, StringCastKind, TemporalCastKind};
 use sql_parser::{BinaryOperator, LiteralKind, Node, ParameterLoweringKind};
@@ -22,11 +24,11 @@ use crate::grouping::bind_column_reference;
 use crate::namespace::{bind_column, bind_outer_column, bind_subquery, Namespace};
 use crate::predicate::PredicateInput;
 use crate::tail::{output_column, OutputReference};
-use crate::types::{ColumnType, ScalarType, BINARY_COLLATION};
+use crate::types::{ColumnType, ScalarType, BINARY_COLLATION, UTF8MB4_GENERAL_CI};
 use crate::window::WindowInput;
 use crate::{
     integral_literal_precision, ordinary_column_path, Arithmetic, ArithmeticOperator, BindError, BitwiseOperator,
-    BoundParameter, ColumnScope, Expression, ParameterLookup, ParameterType,
+    BoundParameter, ColumnScope, Expression, LiteralForm, ParameterLookup, ParameterType,
     QueryContext,
 };
 
@@ -111,12 +113,31 @@ impl<'sql> OperandInput<'sql> {
             if literal.kind == LiteralKind::Boolean {
                 return Some(Self::Constant(Expression::Boolean(literal.integer == 1)));
             }
-            if literal.kind == LiteralKind::String && literal.charset.is_empty() {
-                return text_literal(literal.text, context).map(Self::Constant);
+            let charset = if literal.kind == LiteralKind::NationalString && !literal.concatenated && literal.charset.is_empty() {
+                "utf8mb4"
+            } else {
+                literal.charset
+            };
+            if matches!(literal.kind, LiteralKind::String | LiteralKind::NationalString)
+                || (literal.kind == LiteralKind::Binary && !charset.is_empty())
+            {
+                let (collation, utf8) = match charset {
+                    "" => (context.connection_collation, context.utf8_connection),
+                    "utf8mb4" => (UTF8MB4_GENERAL_CI, true),
+                    "binary" => (BINARY_COLLATION, false),
+                    _ => return None,
+                };
+                let (bytes, form) = if literal.kind == LiteralKind::Binary {
+                    (Cow::Owned(sql_parser::decode_binary_literal(literal.text, literal.binary_notation)), LiteralForm::Hex)
+                } else {
+                    (Cow::Borrowed(literal.text), LiteralForm::Text)
+                };
+                return text_literal(bytes, collation, utf8, form).map(Self::Constant);
             }
             if literal.kind == LiteralKind::Binary && literal.charset.is_empty() {
                 let bytes = sql_parser::decode_binary_literal(literal.text, literal.binary_notation);
                 return Some(Self::Constant(Expression::Literal(Box::new(crate::BoundLiteral {
+                    form: LiteralForm::Hex,
                     ty: ColumnType {
                         scalar: ScalarType::HexString,
                         nullable: false,
@@ -594,7 +615,7 @@ fn inferred_string_cast_length(
     }
     let ty = value.scalar_type()?;
     let literal_length = match value {
-        Expression::Literal(literal) if ty.scalar == HexString && literal.bytes.is_empty() => {
+        Expression::Literal(literal) if literal.form == LiteralForm::Hex && literal.bytes.is_empty() => {
             return Some((-1, false));
         }
         Expression::Literal(literal) if matches!(ty.scalar, Varchar | HexString) => {
@@ -672,17 +693,18 @@ fn integer_cast_metadata(value: &Expression) -> Option<(i16, bool)> {
     Some((i16::try_from(length.min(21)).ok()?, ty.nullable))
 }
 
-fn text_literal(text: &[u8], context: QueryContext<'_>) -> Option<Expression> {
+fn text_literal(text: Cow<'_, [u8]>, collation: u16, utf8: bool, form: LiteralForm) -> Option<Expression> {
     i32::try_from(text.len()).ok()?;
-    let length = if text.is_ascii() || context.connection_collation == BINARY_COLLATION {
+    let length = if text.is_ascii() || collation == BINARY_COLLATION {
         text.len()
-    } else if context.utf8_connection {
-        std::str::from_utf8(text).ok()?.chars().count()
+    } else if utf8 {
+        std::str::from_utf8(&text).ok()?.chars().count()
     } else {
         return None;
     };
     Some(Expression::Literal(Box::new(crate::BoundLiteral {
-        bytes: text.to_vec(),
+        bytes: text.into_owned(),
+        form,
         ty: ColumnType {
             scalar: ScalarType::Varchar,
             nullable: false,
@@ -690,7 +712,7 @@ fn text_literal(text: &[u8], context: QueryContext<'_>) -> Option<Expression> {
             scale: -1,
             length: i32::try_from(length).ok()?,
             length_in_characters: true,
-            collation: context.connection_collation,
+            collation,
         },
     })))
 }
@@ -715,6 +737,7 @@ fn decimal_literal(text: &[u8], context: QueryContext<'_>) -> Option<Expression>
     }
     Some(Expression::Literal(Box::new(crate::BoundLiteral {
         bytes: text.to_vec(),
+        form: LiteralForm::Decimal,
         ty: ColumnType {
             scalar: if context.decimal_literals {
                 ScalarType::CompactDecimal

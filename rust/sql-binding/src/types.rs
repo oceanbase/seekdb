@@ -18,6 +18,7 @@ use sql_types::{
 };
 
 pub(crate) const BINARY_COLLATION: u16 = 63;
+pub(crate) const UTF8MB4_GENERAL_CI: u16 = 45;
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct ColumnType {

@@ -261,6 +261,14 @@ pub enum Expression {
 pub struct BoundLiteral {
     pub bytes: Vec<u8>,
     pub ty: ColumnType,
+    pub form: LiteralForm,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum LiteralForm {
+    Text,
+    Hex,
+    Decimal,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

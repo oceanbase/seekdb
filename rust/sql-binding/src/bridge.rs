@@ -50,6 +50,7 @@ mod ffi {
         Window,
         DateUnit,
         HexLiteral,
+        IntroducedHexLiteral,
     }
 
     enum BindStatus {
@@ -626,6 +627,7 @@ mod ffi {
     struct ExpressionBinding {
         kind: ExpressionKind,
         levels: u8,
+        literal_collation: u16,
         relation: usize,
         integer: u64,
         length: i16,
@@ -1822,6 +1824,7 @@ impl EncodedExpressions {
     fn expression(&mut self, expression: Expression) -> ffi::ExpressionBinding {
         use ffi::ExpressionKind;
         let mut levels = 0;
+        let mut literal_collation = 0;
         let (kind, relation, integer, length, precision) = match expression {
             Expression::OutputColumn { index, .. } => {
                 (ExpressionKind::OutputColumn, index, 0, 0, 0)
@@ -1835,11 +1838,14 @@ impl EncodedExpressions {
                 (ExpressionKind::DateUnit, offset, length, 0, 0)
             }
             Expression::Literal(literal) => {
-                let kind = match literal.ty.scalar {
-                    crate::types::ScalarType::Varchar => ExpressionKind::TextLiteral,
-                    crate::types::ScalarType::HexString => ExpressionKind::HexLiteral,
-                    _ => ExpressionKind::DecimalLiteral,
+                use crate::LiteralForm;
+                let kind = match literal.form {
+                    LiteralForm::Text => ExpressionKind::TextLiteral,
+                    LiteralForm::Hex if literal.ty.scalar == crate::types::ScalarType::HexString => ExpressionKind::HexLiteral,
+                    LiteralForm::Hex => ExpressionKind::IntroducedHexLiteral,
+                    LiteralForm::Decimal => ExpressionKind::DecimalLiteral,
                 };
+                literal_collation = literal.ty.collation;
                 let offset = self.literal_bytes.len();
                 let length = literal.bytes.len() as u64;
                 self.literal_bytes.extend(literal.bytes);
@@ -2014,6 +2020,7 @@ impl EncodedExpressions {
         ffi::ExpressionBinding {
             kind,
             levels,
+            literal_collation,
             relation,
             integer,
             length,
@@ -2050,6 +2057,7 @@ impl EncodedExpressions {
         let reference = ffi::ExpressionBinding {
             kind: ffi::ExpressionKind::Operation,
             levels: 0,
+            literal_collation: 0,
             relation: self.operations.len(),
             integer: 0,
             length: 0,

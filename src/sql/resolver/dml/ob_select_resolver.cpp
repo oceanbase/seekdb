@@ -1431,7 +1431,7 @@ int lower_bound_parameter(const binding::ExpressionBinding &expression, ObResolv
                           ObRawExpr *&output);
 int lower_bound_constant(const binding::ExpressionBinding &expression, ObResolverParams &params,
                          ObRawExpr *&output);
-int lower_bound_literal(binding::ExpressionKind kind, const ObString &text, ObResolverParams &params,
+int lower_bound_literal(binding::ExpressionKind kind, const ObString &text, uint16_t collation, ObResolverParams &params,
                         ObRawExpr *&output);
 
 struct BoundExpressions {
@@ -1525,6 +1525,7 @@ int BoundExpressions::lower(const binding::ExpressionBinding &value, ObRawExpr *
       break;
     case Kind::TextLiteral:
     case Kind::HexLiteral:
+    case Kind::IntroducedHexLiteral:
     case Kind::DecimalLiteral: {
       CK(value.relation <= bound.literal_bytes.size(),
          value.integer <= bound.literal_bytes.size() - value.relation,
@@ -1532,7 +1533,7 @@ int BoundExpressions::lower(const binding::ExpressionBinding &value, ObRawExpr *
       if (OB_SUCC(ret)) {
         const auto *text = reinterpret_cast<const char *>(bound.literal_bytes.data() + value.relation);
         OZ(lower_bound_literal(value.kind, ObString(static_cast<int32_t>(value.integer), text),
-                               params, expr));
+                               value.literal_collation, params, expr));
       }
       break;
     }
@@ -2368,12 +2369,13 @@ int lower_bound_constant(const binding::ExpressionBinding &expression, ObResolve
   return ret;
 }
 
-int lower_bound_literal(binding::ExpressionKind kind, const ObString &text, ObResolverParams &params,
+int lower_bound_literal(binding::ExpressionKind kind, const ObString &text, uint16_t collation, ObResolverParams &params,
                         ObRawExpr *&output)
 {
   int ret = OB_SUCCESS;
   const bool is_text = kind == binding::ExpressionKind::TextLiteral;
   const bool is_hex = kind == binding::ExpressionKind::HexLiteral;
+  const bool introduced_hex = kind == binding::ExpressionKind::IntroducedHexLiteral;
   ObObjParam value;
   ObString literal_prefix;
   auto &allocator = params.expr_factory_->get_allocator();
@@ -2382,18 +2384,16 @@ int lower_bound_literal(binding::ExpressionKind kind, const ObString &text, ObRe
     OZ(ob_write_string(allocator, text, owned));
     const LiteralToken literal{peg::LiteralKind::Binary, 0, owned, {}, false, 0};
     OZ(ObResolverUtils::resolve_literal(literal, LiteralDecodeOptions{}, allocator, value, literal_prefix));
-  } else if (is_text) {
-    ObCollationType collation = CS_TYPE_INVALID;
+  } else if (is_text || introduced_hex) {
     ObString owned;
     value.set_result_flag(NOT_NULL_FLAG);
-    OZ(params.session_info_->get_collation_connection(collation));
     // Literal width inference distinguishes a zero-length value from an absent buffer.
-    if (text.empty()) {
+    if (is_text && text.empty()) {
       owned = ObString::make_string("");
     } else {
       OZ(ob_write_string(allocator, text, owned));
     }
-    OZ(ObResolverUtils::resolve_string_literal(owned, ObVarcharType, collation, nullptr,
+    OZ(ObResolverUtils::resolve_string_literal(owned, ObVarcharType, static_cast<ObCollationType>(collation), nullptr,
                                                false, allocator, value));
   } else {
     bool decimal_integers = false;
@@ -2405,7 +2405,7 @@ int lower_bound_literal(binding::ExpressionKind kind, const ObString &text, ObRe
   }
 
   ObConstRawExpr *expr = nullptr;
-  OZ(params.expr_factory_->create_raw_expr(is_hex ? T_HEX_STRING : is_text ? T_VARCHAR : T_NUMBER, expr));
+  OZ(params.expr_factory_->create_raw_expr(is_hex || introduced_hex ? T_HEX_STRING : is_text ? T_VARCHAR : T_NUMBER, expr));
   CK(OB_NOT_NULL(expr));
   if (OB_SUCC(ret)) {
     expr->set_value(value);
