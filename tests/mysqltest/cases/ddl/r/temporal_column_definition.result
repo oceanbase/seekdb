@@ -43,6 +43,12 @@ CREATE TABLE bad_bit (a BIT(65));
 ERROR 42000: Display width out of range for column 'a' (max = 64)
 CREATE TABLE bad_time_literal (a TIME(18446744073709551616));
 ERROR HY000: Type parameter '18446744073709551616' is outside the unsigned integer range
+CREATE TABLE bad_datetime_precision (a DATETIME(18446744073709551615));
+ERROR 42000: Too big precision 32767 specified for column 'a'. Maximum is 6.
+CREATE TABLE bad_year_display_width (a YEAR(18446744073709551616));
+ERROR HY000: Type parameter '18446744073709551616' is outside the unsigned integer range
+CREATE TABLE bad_temporal_duplicate (a TIME(7), a INT);
+ERROR 42S21: Duplicate column name 'a'
 SELECT d,elapsed FROM JSON_TABLE('["2024-02-29"]', '$[*]'
   COLUMNS(d DATE PATH '$', elapsed TIME(4) PATH '$.elapsed')) jt;
 d	elapsed

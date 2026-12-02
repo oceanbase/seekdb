@@ -8532,7 +8532,7 @@ impl<'a> ffi::BoundColumnType<'a> {
     }
 
     fn error(error: crate::column_definition::ColumnTypeError<'a>) -> Self {
-        use crate::column_definition::{ColumnTypeError, DISPLAY_WIDTH_LIMIT, FLOATING_SCALE_LIMIT, TEMPORAL_SCALE_LIMIT};
+        use crate::column_definition::{ColumnTypeError, DISPLAY_WIDTH_LIMIT, FLOATING_SCALE_LIMIT};
         use ffi::ColumnTypeKind as Kind;
         use sql_decimal::DeclarationError;
         match error {
@@ -8559,7 +8559,7 @@ impl<'a> ffi::BoundColumnType<'a> {
             ColumnTypeError::TemporalScaleTooLarge(precision) => Self {
                 kind: Kind::PrecisionTooLarge,
                 precision,
-                limit: i64::from(TEMPORAL_SCALE_LIMIT),
+                limit: i64::from(sql_types::FractionalSecondsPrecision::MAX),
                 ..Self::other()
             },
             ColumnTypeError::FloatingScaleTooLarge(scale) => Self {

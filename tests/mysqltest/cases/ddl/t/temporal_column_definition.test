@@ -28,6 +28,12 @@ ALTER TABLE temporal_decl MODIFY COLUMN elapsed TIME(7);
 CREATE TABLE bad_bit (a BIT(65));
 --error 1210
 CREATE TABLE bad_time_literal (a TIME(18446744073709551616));
+--error 1426
+CREATE TABLE bad_datetime_precision (a DATETIME(18446744073709551615));
+--error 1210
+CREATE TABLE bad_year_display_width (a YEAR(18446744073709551616));
+--error 1060
+CREATE TABLE bad_temporal_duplicate (a TIME(7), a INT);
 SELECT d,elapsed FROM JSON_TABLE('["2024-02-29"]', '$[*]'
   COLUMNS(d DATE PATH '$', elapsed TIME(4) PATH '$.elapsed')) jt;
 delimiter //;
