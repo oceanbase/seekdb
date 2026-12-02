@@ -311,7 +311,7 @@ OB_DEF_SERIALIZE(ObExprFrameInfo)
   int ret = OB_SUCCESS;
   OB_UNIS_ENCODE(need_ctx_cnt_);
   ObIArray<ObExpr> *seri_arr_bak = ObExpr::get_serialize_array();
-  ObExpr::get_serialize_array() = const_cast<ObArray<ObExpr> *>(&rt_exprs_);
+  ObExpr::get_serialize_array() = &rt_exprs_;
   if (OB_FAIL(ret)) {
   } else if (OB_FAIL(serialization::encode_i32(buf, buf_len, pos, rt_exprs_.count()))) {
   } else if (nullptr == ObExpr::get_serialize_array()) {
@@ -342,7 +342,7 @@ OB_DEF_DESERIALIZE(ObExprFrameInfo)
   int ret = OB_SUCCESS;
   int32_t expr_cnt = 0;
   OB_UNIS_DECODE(need_ctx_cnt_);
-  ObIArray<ObExpr> &exprs = const_cast<ObArray<ObExpr> &>(rt_exprs_);
+  ObIArray<ObExpr> &exprs = rt_exprs_;
   ObIArray<ObExpr> *seri_arr_bak = ObExpr::get_serialize_array();
   ObExpr::get_serialize_array() = &exprs;
   if (OB_FAIL(serialization::decode_i32(buf, data_len, pos, &expr_cnt))) {
@@ -378,7 +378,7 @@ OB_DEF_SERIALIZE_SIZE(ObExprFrameInfo)
   int ret = OB_SUCCESS;
   int64_t len = 0;
   OB_UNIS_ADD_LEN(need_ctx_cnt_);
-  ObIArray<ObExpr> &exprs = const_cast<ObArray<ObExpr> &>(rt_exprs_);
+  ObIArray<ObExpr> &exprs = rt_exprs_;
   int32_t expr_cnt = exprs.count();
   ObIArray<ObExpr> *seri_arr_bak = ObExpr::get_serialize_array();
   ObExpr::get_serialize_array() = &exprs;

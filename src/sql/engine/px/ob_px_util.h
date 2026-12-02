@@ -492,8 +492,8 @@ public:
     }
 
     if (DESERIALIZE_PLAN_PART) {
-      ObIArray<ObExpr> &exprs = const_cast<ObArray<ObExpr> &>(expr_frame_info.rt_exprs_);
-      ObExpr::get_serialize_array() = &(const_cast<ObIArray<ObExpr> &>(exprs));
+      ObIArray<ObExpr> &exprs = expr_frame_info.rt_exprs_;
+      ObExpr::get_serialize_array() = &exprs;
       if (OB_FAIL(ret)) {
       } else if (OB_FAIL(serialization::decode_i32(buf, data_len, pos, &expr_cnt))) {
       } else if (OB_FAIL(exprs.prepare_allocate(expr_cnt))) {

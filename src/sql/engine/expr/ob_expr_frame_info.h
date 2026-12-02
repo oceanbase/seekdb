@@ -123,8 +123,8 @@ private:
   friend struct ObPartialExprFrameInfo;
   DISALLOW_COPY_AND_ASSIGN(ObExprFrameInfo);
 
-  ObExprFrameInfo(common::ObIAllocator &allocator, common::ObArray<ObExpr> *rt_exprs)
-    : _rt_exprs_(0, common::ModulePageAllocator(allocator)),
+  ObExprFrameInfo(common::ObIAllocator &allocator, common::ObIArray<ObExpr> *rt_exprs)
+    : _rt_exprs_(allocator),
       const_frames_(nullptr),
       need_ctx_cnt_(0),
       rt_exprs_(rt_exprs == nullptr ? _rt_exprs_ : *rt_exprs),
@@ -134,14 +134,14 @@ private:
       allocator_(allocator)
   {}
 
-  common::ObArray<ObExpr> _rt_exprs_;
+  common::ObFixedArray<ObExpr, common::ObIAllocator> _rt_exprs_;
   ObConstExprFrames *const_frames_;
 
 public:
   // All physical expressions, the number of expression-level contexts needed, exec_ctx allocates specific memory size usage
   int64_t need_ctx_cnt_;
   // Expression cg generates all physical expressions
-  common::ObArray<ObExpr> &rt_exprs_;
+  common::ObIArray<ObExpr> &rt_exprs_;
   // All param frame information
   common::ObFixedArray<ObFrameInfo, common::ObIAllocator> param_frame_;
   // All dynamic frame information
@@ -154,7 +154,7 @@ public:
 
 struct ObPartialExprFrameInfo final : public ObExprFrameInfo
 {
-  ObPartialExprFrameInfo(common::ObIAllocator &allocator, common::ObArray<ObExpr> &rt_exprs)
+  ObPartialExprFrameInfo(common::ObIAllocator &allocator, common::ObIArray<ObExpr> &rt_exprs)
     : ObExprFrameInfo(allocator, &rt_exprs), ser_expr_marks_(allocator)
   {}
 
