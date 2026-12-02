@@ -1059,8 +1059,7 @@ command::ColumnBindingFacts ObDDLResolver::column_binding_facts(bool disallow_in
       facts.code = ObSQLUtils::check_enable_mysql_compatible_dates(
           session_info_, true, facts.options.mysql_compatible_dates);
     }
-    facts.context = {stmt::T_CREATE_TABLE == stmt_->get_stmt_type(),
-        is_pad_char_to_full_length(session_info_->get_sql_mode()), disallow_invisible};
+    facts.context = {is_pad_char_to_full_length(session_info_->get_sql_mode()), disallow_invisible};
   }
   return facts;
 }
@@ -1186,10 +1185,10 @@ int ObDDLResolver::apply_column_definition(ObColumnSchemaV2 &column,
       if (OB_SUCC(ret) && generated.pad_char) {
         column.add_column_flag(PAD_WHEN_CALC_GENERATED_COLUMN_FLAG);
       }
-      OZ(apply_generated_column_attributes(column, generated, resolve_stat));
     }
-  } else if (OB_SUCC(ret) && !bound.normal_attributes.empty()) {
-    OZ(apply_normal_column_attributes(column, bound.normal_attributes, resolve_stat));
+  }
+  if (OB_SUCC(ret) && !bound.attributes.empty()) {
+    OZ(apply_column_attributes(column, bound.attributes, resolve_stat, bound.generation.present));
   }
   using Visibility = command::ColumnVisibility;
   if (OB_SUCC(ret) && bound.visibility != Visibility::Implicit) {
@@ -1207,7 +1206,7 @@ int ObDDLResolver::apply_column_definition(ObColumnSchemaV2 &column,
 namespace command
 {
 
-struct NormalColumnAdapter {
+struct ColumnAttributeAdapter {
   ObDDLResolver &resolver;
   ObColumnSchemaV2 &column;
   ObColumnResolveStat &stat;
@@ -1215,6 +1214,75 @@ struct NormalColumnAdapter {
   ObSArray<ObConstraint> alter_checks;
   ObObjParam default_value;
   bool literal_default = true;
+
+  ColumnAttributeFacts column_facts() const
+  {
+    using Storage = ColumnAttributeStorage;
+    const ObObjType type = column.get_data_type();
+    const auto type_class = column.get_data_type_class();
+    ColumnAttributeFacts facts{};
+    facts.storage = ob_is_text_tc(type) ? Storage::Text
+        : ob_is_json_tc(type) ? Storage::Json
+        : ob_is_geometry_tc(type) ? Storage::Geometry
+        : ob_is_collection_sql_type(type) ? Storage::Collection : Storage::Other;
+    facts.forbid_lob_key = column.is_key_forbid_lob();
+    facts.udt = ob_is_extend(type);
+    facts.default_timestamp = type_class == ObDateTimeTC || type_class == ObOTimestampTC
+        || type_class == ObMySQLDateTimeTC;
+    facts.update_timestamp = type == ObDateTimeType || type == ObTimestampType || type == ObMySQLDateTimeType;
+    facts.scale = column.get_accuracy().get_scale();
+    facts.numeric_auto_increment = type >= ObTinyIntType && type <= ObUDoubleType;
+    facts.skip_index_forbidden = blocksstable::is_skip_index_black_list_type(type);
+    facts.skip_sum_supported = blocksstable::can_agg_sum(type);
+    facts.collation_supported = column.is_string_type() || column.is_enum_or_set();
+    facts.chunk_limits = {OB_MIN_LOB_CHUNK_SIZE, OB_MAX_LOB_CHUNK_SIZE};
+    facts.nullable = column.is_nullable();
+    facts.auto_increment = column.is_autoincrement();
+    facts.skip_sum = column.get_skip_index_attr().has_sum();
+    return facts;
+  }
+
+  ObIArray<ObConstraint> *create_checks() const
+  {
+    return stmt::T_CREATE_TABLE == resolver.stmt_->get_stmt_type()
+        ? &static_cast<ObCreateTableStmt *>(resolver.stmt_)->get_create_table_arg().constraint_list_
+        : nullptr;
+  }
+
+  ColumnCheckNames existing_checks() const
+  {
+    const ObIArray<ObConstraint> *checks = stmt::T_ALTER_TABLE == resolver.stmt_->get_stmt_type()
+        ? &alter_checks : create_checks();
+    ColumnCheckNames result{};
+    if (nullptr == checks) {
+      result.code = OB_ERR_UNEXPECTED;
+    } else {
+      result.names.reserve(checks->count());
+      for (int64_t i = 0; i < checks->count(); ++i) {
+        ExistingCheckName entry{};
+        const auto name = sql_bytes(checks->at(i).get_constraint_name_str());
+        entry.text.reserve(name.size());
+        for (const auto byte : name) {
+          entry.text.push_back(byte);
+        }
+        result.names.push_back(std::move(entry));
+      }
+    }
+    return result;
+  }
+
+  DefinitionName new_check_name() const
+  {
+    return generate_check_name(resolver.params_, sql_bytes(resolver.table_name_));
+  }
+
+  int apply_check(const peg::Node &expression, const ObString &name, bool generated, bool enforced)
+  {
+    ObIArray<ObConstraint> *checks = stmt::T_ALTER_TABLE == resolver.stmt_->get_stmt_type()
+        ? &alter_checks : create_checks();
+    return nullptr == checks ? OB_ERR_UNEXPECTED
+        : resolver.apply_check_constraint(expression, name, generated, enforced, *checks, &column);
+  }
 
   PreparedColumnDefault prepare_default(const BoundDefaultValue &value)
   {
@@ -1254,20 +1322,6 @@ struct NormalColumnAdapter {
         break;
       case Action::OnUpdate:
         column.set_on_update_current_timestamp(true);
-        break;
-      case Action::Check:
-        switch (resolver.stmt_->get_stmt_type()) {
-          case stmt::T_CREATE_TABLE:
-            OZ(resolver.resolve_normal_column_attribute_check_cons(
-                column, effect.check[0], static_cast<ObCreateTableStmt *>(resolver.stmt_)));
-            break;
-          case stmt::T_ALTER_TABLE:
-            OZ(resolver.resolve_check_constraint_node(effect.check[0], alter_checks, &column));
-            break;
-          default:
-            ret = OB_ERR_UNEXPECTED;
-            break;
-        }
         break;
       case Action::Srid:
         OZ(resolver.apply_column_srid(column, effect.srid));
@@ -1315,60 +1369,55 @@ struct NormalColumnAdapter {
   }
 };
 
-int32_t apply_column_attribute(NormalColumnAdapter &ctx, ColumnAttributeEffect effect) noexcept
+int32_t apply_column_attribute(ColumnAttributeAdapter &ctx, ColumnAttributeEffect effect) noexcept
 {
   return ctx.apply(effect);
 }
 
-const DefaultLiteralContext &column_literal_context(const NormalColumnAdapter &ctx) noexcept
+const DefaultLiteralContext &column_literal_context(const ColumnAttributeAdapter &ctx) noexcept
 {
   return ctx.literal_context;
 }
 
-PreparedColumnDefault prepare_column_default(NormalColumnAdapter &ctx, const BoundDefaultValue &value) noexcept
+PreparedColumnDefault prepare_column_default(ColumnAttributeAdapter &ctx, const BoundDefaultValue &value) noexcept
 {
   return ctx.prepare_default(value);
 }
 
-bool stored_column_default_is_null(const NormalColumnAdapter &ctx) noexcept
+bool stored_column_default_is_null(const ColumnAttributeAdapter &ctx) noexcept
 {
   return ctx.column.get_cur_default_value().is_null();
 }
 
+ColumnCheckNames existing_column_checks(const ColumnAttributeAdapter &ctx) noexcept
+{
+  return ctx.existing_checks();
+}
+
+DefinitionName generate_column_check_name(const ColumnAttributeAdapter &ctx) noexcept
+{
+  return ctx.new_check_name();
+}
+
+int32_t apply_column_check(ColumnAttributeAdapter &ctx, const peg::Node &expression,
+    rust::Slice<const uint8_t> name, bool generated, bool enforced) noexcept
+{
+  return ctx.apply_check(expression, syntax_text(name), generated, enforced);
+}
+
 } // namespace command
 
-int ObDDLResolver::apply_normal_column_attributes(ObColumnSchemaV2 &column,
-                                                  rust::Slice<const peg::Node> attributes,
-                                                  ObColumnResolveStat &resolve_stat)
+int ObDDLResolver::apply_column_attributes(ObColumnSchemaV2 &column,
+                                           rust::Slice<const peg::Node> attributes,
+                                           ObColumnResolveStat &resolve_stat, bool generated)
 {
   int ret = OB_SUCCESS;
-  using Storage = command::ColumnAttributeStorage;
   using Status = command::ColumnAttributeStatus;
-  const ObObjType type = column.get_data_type();
-  const auto type_class = column.get_data_type_class();
-  command::ColumnAttributeFacts facts{};
-  facts.storage = ob_is_text_tc(type) ? Storage::Text
-      : ob_is_json_tc(type) ? Storage::Json
-      : ob_is_geometry_tc(type) ? Storage::Geometry
-      : ob_is_collection_sql_type(type) ? Storage::Collection : Storage::Other;
-  facts.forbid_lob_key = column.is_key_forbid_lob();
-  facts.udt = ob_is_extend(type);
-  facts.default_timestamp = type_class == ObDateTimeTC || type_class == ObOTimestampTC
-      || type_class == ObMySQLDateTimeTC;
-  facts.update_timestamp = type == ObDateTimeType || type == ObTimestampType || type == ObMySQLDateTimeType;
-  facts.scale = column.get_accuracy().get_scale();
-  facts.numeric_auto_increment = type >= ObTinyIntType && type <= ObUDoubleType;
-  facts.skip_index_forbidden = blocksstable::is_skip_index_black_list_type(type);
-  facts.skip_sum_supported = blocksstable::can_agg_sum(type);
-  facts.collation_supported = column.is_string_type() || column.is_enum_or_set();
-  facts.chunk_limits = {OB_MIN_LOB_CHUNK_SIZE, OB_MAX_LOB_CHUNK_SIZE};
-  facts.nullable = column.is_nullable();
-  facts.auto_increment = column.is_autoincrement();
-  facts.skip_sum = column.get_skip_index_attr().has_sum();
-
-  command::NormalColumnAdapter adapter{*this, column, resolve_stat, {session_info_}, {}, {}};
+  command::ColumnAttributeAdapter adapter{*this, column, resolve_stat, {session_info_}, {}, {}};
   adapter.default_value.set_null();
-  const auto result = command::apply_normal_column_attributes(attributes, adapter, facts);
+  const auto result = generated
+      ? command::apply_generated_column_attributes(attributes, adapter, stmt::T_CREATE_TABLE == stmt_->get_stmt_type())
+      : command::apply_normal_column_attributes(attributes, adapter, adapter.column_facts());
   const ObString name = column.get_column_name_str();
   switch (result.status) {
     case Status::Valid: break;
@@ -1412,74 +1461,22 @@ int ObDDLResolver::apply_normal_column_attributes(ObColumnSchemaV2 &column,
       ret = OB_ERR_COLUMN_DEFINITION_AMBIGUOUS;
       LOG_USER_ERROR(OB_ERR_COLUMN_DEFINITION_AMBIGUOUS, name.length(), name.ptr());
       break;
-  }
-  return ret;
-}
-
-int ObDDLResolver::resolve_normal_column_attribute_check_cons(ObColumnSchemaV2 &column,
-                                                              const peg::Node &attribute,
-                                                              ObCreateTableStmt *create_table_stmt)
-{
-  int ret = OB_SUCCESS;
-  ObSEArray<ObConstraint, 4> &csts = create_table_stmt->get_create_table_arg().constraint_list_;
-  if (OB_FAIL(resolve_check_constraint_node(attribute, csts, &column))) {
-  } else {
-    // do nothing
-  }
-  return ret;
-}
-
-
-int ObDDLResolver::apply_generated_column_attributes(ObColumnSchemaV2 &column,
-                                                       const command::BoundColumnGeneration &generation,
-                                                       ObColumnResolveStat &resolve_stat)
-{
-  int ret = OB_SUCCESS;
-  using Kind = command::GeneratedAttributeKind;
-  for (size_t i = 0; OB_SUCC(ret) && i < generation.attributes.size(); ++i) {
-    const auto &attribute = generation.attributes[i];
-    switch (attribute.kind) {
-      case Kind::NotNull:
-        column.set_nullable(false);
-        resolve_stat.is_set_not_null_ = true;
-        break;
-      case Kind::Null:
-        column.set_nullable(true);
-        resolve_stat.is_set_null_ = true;
-        break;
-      case Kind::Unique:
-        resolve_stat.is_unique_key_ = true;
-        break;
-      case Kind::Comment:
-        OZ(apply_column_comment(column, syntax_text(attribute.text)));
-        break;
-      case Kind::Check:
-        OZ(resolve_normal_column_attribute_check_cons(
-            column, attribute.check[0], static_cast<ObCreateTableStmt *>(stmt_)));
-        break;
-      case Kind::Srid:
-        OZ(apply_column_srid(column, attribute.srid));
-        break;
-      case Kind::InvalidSrid:
-        ret = OB_ERR_UNEXPECTED;
-        break;
-      case Kind::PrimaryKey:
-        ret = OB_ERR_UNSUPPORTED_ACTION_ON_GENERATED_COLUMN;
-        LOG_USER_ERROR(OB_ERR_UNSUPPORTED_ACTION_ON_GENERATED_COLUMN, "Defining a generated column as primary key");
-        break;
-      case Kind::CheckOnAlter:
-        ret = OB_NOT_SUPPORTED;
-        LOG_USER_ERROR(OB_NOT_SUPPORTED, "Add column-level check constraint while altering table");
-        break;
-      case Kind::Unsupported:
-        ret = OB_ERR_PARSER_SYNTAX;
-        break;
+    case Status::EmptyCheckName: ret = OB_ERR_ZERO_LENGTH_IDENTIFIER; break;
+    case Status::LongCheckName: ret = OB_ERR_TOO_LONG_IDENT; break;
+    case Status::DuplicateCheckName: {
+      ret = OB_ERR_CONSTRAINT_NAME_DUPLICATE;
+      const ObString constraint(syntax_text(result.check_name));
+      LOG_USER_ERROR(OB_ERR_CONSTRAINT_NAME_DUPLICATE, constraint.length(), constraint.ptr());
+      break;
     }
-  }
-  if (OB_SUCC(ret) && generation.conflicting_nullability) {
-    ret = OB_ERR_COLUMN_DEFINITION_AMBIGUOUS;
-    const ObString name = column.get_column_name_str();
-    LOG_USER_ERROR(OB_ERR_COLUMN_DEFINITION_AMBIGUOUS, name.length(), name.ptr());
+    case Status::GeneratedPrimaryKey:
+      ret = OB_ERR_UNSUPPORTED_ACTION_ON_GENERATED_COLUMN;
+      LOG_USER_ERROR(OB_ERR_UNSUPPORTED_ACTION_ON_GENERATED_COLUMN, "Defining a generated column as primary key");
+      break;
+    case Status::GeneratedCheckOnAlter:
+      ret = OB_NOT_SUPPORTED;
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "Add column-level check constraint while altering table");
+      break;
   }
   return ret;
 }
@@ -3524,37 +3521,6 @@ DefinitionName generate_check_name(const ObResolverParams &ctx, rust::Slice<cons
   }
   return result;
 }
-}
-
-int ObDDLResolver::resolve_check_constraint_node(
-    const peg::Node &node,
-    ObIArray<ObConstraint> &csts,
-    const share::schema::ObColumnSchemaV2 *column_schema)
-{
-  int ret = OB_SUCCESS;
-  ObSEArray<command::ConstraintName, 4> names;
-  for (int64_t i = 0; OB_SUCC(ret) && i < csts.count(); ++i) {
-    OZ(names.push_back({sql_bytes(csts.at(i).get_constraint_name_str())}));
-  }
-  if (OB_FAIL(ret)) {
-    return ret;
-  }
-  const auto bound = command::bind_check_constraint(node, sql_bytes(table_name_),
-      {names.get_data(), static_cast<size_t>(names.count())}, params_);
-  const ObString name(syntax_text(bound.name));
-  using Status = command::CheckBindStatus;
-  switch (bound.status) {
-    case Status::InvalidSyntax: return OB_ERR_UNEXPECTED;
-    case Status::NameService: return bound.code;
-    case Status::EmptyName: return OB_ERR_ZERO_LENGTH_IDENTIFIER;
-    case Status::LongName: return OB_ERR_TOO_LONG_IDENT;
-    case Status::DuplicateName:
-      LOG_USER_ERROR(OB_ERR_CONSTRAINT_NAME_DUPLICATE, name.length(), name.ptr());
-      return OB_ERR_CONSTRAINT_NAME_DUPLICATE;
-    case Status::Bound:
-      return apply_check_constraint(bound.expression, name, bound.generated, bound.enforced, csts, column_schema);
-  }
-  return OB_ERR_UNEXPECTED;
 }
 
 int ObDDLResolver::apply_check_constraint(const peg::Node &expression, const ObString &name,

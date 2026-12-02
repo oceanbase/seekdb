@@ -40,17 +40,23 @@ struct DdlParallelismEnabled;
 DdlParallelismDegree forced_ddl_parallelism(const ObSQLSessionInfo &session) noexcept;
 DdlParallelismEnabled ddl_parallelism_enabled(const ObSQLSessionInfo &session) noexcept;
 
-struct NormalColumnAdapter;
+struct ColumnAttributeAdapter;
 struct DefaultLiteralContext {
   ObSQLSessionInfo *session;
 };
 struct BoundDefaultValue;
 struct ColumnAttributeEffect;
+struct ColumnCheckNames;
+struct DefinitionName;
 struct PreparedColumnDefault;
-int32_t apply_column_attribute(NormalColumnAdapter &ctx, ColumnAttributeEffect effect) noexcept;
-const DefaultLiteralContext &column_literal_context(const NormalColumnAdapter &ctx) noexcept;
-PreparedColumnDefault prepare_column_default(NormalColumnAdapter &ctx, const BoundDefaultValue &value) noexcept;
-bool stored_column_default_is_null(const NormalColumnAdapter &ctx) noexcept;
+int32_t apply_column_attribute(ColumnAttributeAdapter &ctx, ColumnAttributeEffect effect) noexcept;
+const DefaultLiteralContext &column_literal_context(const ColumnAttributeAdapter &ctx) noexcept;
+PreparedColumnDefault prepare_column_default(ColumnAttributeAdapter &ctx, const BoundDefaultValue &value) noexcept;
+bool stored_column_default_is_null(const ColumnAttributeAdapter &ctx) noexcept;
+ColumnCheckNames existing_column_checks(const ColumnAttributeAdapter &ctx) noexcept;
+DefinitionName generate_column_check_name(const ColumnAttributeAdapter &ctx) noexcept;
+int32_t apply_column_check(ColumnAttributeAdapter &ctx, const peg::Node &expression,
+    rust::Slice<const uint8_t> name, bool generated, bool enforced) noexcept;
 
 struct DefaultTemporalResult;
 struct DefaultFloatResult;
@@ -259,7 +265,6 @@ enum class ConstraintLookupKind : uint8_t;
 struct AlterConstraintMatches;
 struct AlterCheckResult;
 struct ExistingCheckName;
-struct DefinitionName;
 struct BoundForeignKey;
 struct BoundAlterIndex;
 struct BoundIndexMutation;

@@ -40,8 +40,7 @@ struct ObObjCastParams;
 namespace sql
 {
 namespace command {
-struct NormalColumnAdapter;
-struct BoundColumnGeneration;
+struct ColumnAttributeAdapter;
 struct BoundColumnDeclaration;
 struct BoundColumnName;
 struct ColumnBindingFacts;
@@ -433,18 +432,11 @@ protected:
       int session_status,
       ObColumnResolveStat &resolve_stat);
   int drop_not_null_constraint(const share::schema::ObColumnSchemaV2 &column);
-  friend struct command::NormalColumnAdapter;
+  friend struct command::ColumnAttributeAdapter;
   int apply_bound_default_value(const command::BoundDefaultValue &bound, ObDefaultValueRes &resolve_res);
-  int apply_normal_column_attributes(share::schema::ObColumnSchemaV2 &column,
-                                     rust::Slice<const peg::Node> attributes,
-                                     ObColumnResolveStat &resolve_stat);
-  int resolve_normal_column_attribute_check_cons(ObColumnSchemaV2 &column,
-                                                 const peg::Node &attribute,
-                                                 ObCreateTableStmt *create_table_stmt);
-
-  int apply_generated_column_attributes(share::schema::ObColumnSchemaV2 &column,
-                                        const command::BoundColumnGeneration &generation,
-                                        ObColumnResolveStat &resolve_stat);
+  int apply_column_attributes(share::schema::ObColumnSchemaV2 &column,
+                              rust::Slice<const peg::Node> attributes,
+                              ObColumnResolveStat &resolve_stat, bool generated);
   int apply_column_comment(share::schema::ObColumnSchemaV2 &column, const ObString &text);
   int apply_column_srid(share::schema::ObColumnSchemaV2 &column, uint64_t value);
   int check_skip_index(share::schema::ObTableSchema &table_schema);
@@ -520,10 +512,6 @@ protected:
       share::schema::ObTableSchema &table_schema);
   int apply_check_constraint(const peg::Node &expression, const common::ObString &name, bool generated, bool enforced,
       common::ObIArray<share::schema::ObConstraint> &constraints, const share::schema::ObColumnSchemaV2 *column);
-  int resolve_check_constraint_node(
-      const peg::Node &cst_node,
-      common::ObIArray<share::schema::ObConstraint> &csts,
-      const share::schema::ObColumnSchemaV2 *column_schema = NULL);
   int apply_foreign_key(const command::BoundForeignKey &key,
                         obcall::ObCreateForeignKeyArg &arg, bool is_alter_table);
   int resolve_foreign_key_name(const common::ObString *name,
