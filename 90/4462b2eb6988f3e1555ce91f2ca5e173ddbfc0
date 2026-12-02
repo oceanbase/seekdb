@@ -1,0 +1,14 @@
+src/oblib/lib/thread/ob_dedup_queue.h
+  h_a1f5dc757e55fc 265,267
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "904462b2eb6988f3e1555ce91f2ca5e173ddbfc0",
+  "prompts": {},
+  "humans": {
+    "h_a1f5dc757e55fc": {
+      "author": "wangyunlai.wyl <wangyunlai.wyl@U-Y44N21LQ-2319.local>"
+    }
+  }
+}
