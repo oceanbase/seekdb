@@ -34,6 +34,16 @@ CREATE FUNCTION bit_div_delta(input_value BIT(64), delta BIGINT) RETURNS BIGINT 
 RETURN input_value DIV delta//
 CREATE FUNCTION unsigned_div_delta(input_value BIGINT UNSIGNED, delta BIGINT) RETURNS BIGINT UNSIGNED
 RETURN input_value DIV delta//
+CREATE FUNCTION bit_compare_exact(a BIT(64), b DECIMAL(24,2)) RETURNS BIGINT
+RETURN (a <=> b) + 10*(a < b)//
+CREATE FUNCTION bit_compare_pairwise(a BIT(64), b BIGINT, c DOUBLE) RETURNS BIGINT
+RETURN (a IN (b,c)) + 10*(CASE a WHEN b THEN 1 WHEN c THEN 2 ELSE 0 END)//
+CREATE FUNCTION bit_choose(a BIT(8), b BIT(64)) RETURNS BIGINT
+RETURN CASE WHEN a IS NULL THEN COALESCE(a,b) ELSE IFNULL(a,b) END//
+CREATE FUNCTION bit_mixed_case(a BIT(64), b TINYINT, choice BIGINT) RETURNS DECIMAL(24,2)
+RETURN CASE WHEN choice THEN a ELSE b END//
+CREATE FUNCTION bit_mixed_ifnull(a BIT(64), b TINYINT) RETURNS DECIMAL(24,2)
+RETURN IFNULL(a,b)//
 --error 1439
 CREATE PROCEDURE bad_bit_width()
 BEGIN
@@ -68,6 +78,10 @@ SELECT bit_div_delta(1,-2);
 SELECT bit_div_delta(257,-2);
 --error 1690
 SELECT unsigned_div_delta(257,-2);
+SELECT bit_compare_exact(18446744073709551615,18446744073709551615.00), bit_compare_exact(18446744073709551615,18446744073709551615.01);
+SELECT bit_compare_pairwise(9007199254740993,9007199254740992,0e0), bit_compare_pairwise(9007199254740993,9007199254740992,9007199254740992e0);
+SELECT bit_choose(NULL,18446744073709551615), bit_choose(10,18446744073709551615), bit_choose(NULL,NULL);
+SELECT bit_mixed_case(18446744073709551615,-1,1), bit_mixed_case(18446744073709551615,-1,0), bit_mixed_ifnull(18446744073709551615,-1);
 --disable_query_log
 DROP PROCEDURE bit_copy;
 DROP FUNCTION bit_full_pattern;
@@ -79,6 +93,11 @@ DROP FUNCTION bit_add_delta;
 DROP FUNCTION bit_add_fraction;
 DROP FUNCTION bit_div_delta;
 DROP FUNCTION unsigned_div_delta;
+DROP FUNCTION bit_compare_exact;
+DROP FUNCTION bit_compare_pairwise;
+DROP FUNCTION bit_choose;
+DROP FUNCTION bit_mixed_case;
+DROP FUNCTION bit_mixed_ifnull;
 DROP FUNCTION bit_loose;
 DROP TABLE bit_rows;
 SET sql_mode = @saved_bit_sql_mode;

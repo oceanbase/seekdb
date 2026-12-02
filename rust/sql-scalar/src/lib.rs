@@ -145,10 +145,13 @@ impl ValueRef<'_> {
     pub fn compare(self, right: ValueRef<'_>) -> Result<Ordering, Error> {
         Ok(match (self, right) {
             (Self::Signed(left), ValueRef::Signed(right)) => left.cmp(&right),
-            (Self::Unsigned(left), ValueRef::Unsigned(right))
-            | (Self::Bit(left), ValueRef::Bit(right)) => left.cmp(&right),
-            (Self::Signed(left), ValueRef::Unsigned(right)) => compare_signed_unsigned(left, right),
-            (Self::Unsigned(left), ValueRef::Signed(right)) => {
+            (Self::Unsigned(left) | Self::Bit(left), ValueRef::Unsigned(right) | ValueRef::Bit(right)) => {
+                left.cmp(&right)
+            }
+            (Self::Signed(left), ValueRef::Unsigned(right) | ValueRef::Bit(right)) => {
+                compare_signed_unsigned(left, right)
+            }
+            (Self::Unsigned(left) | Self::Bit(left), ValueRef::Signed(right)) => {
                 compare_signed_unsigned(right, left).reverse()
             }
             (Self::Float32(left), ValueRef::Float32(right)) => {
@@ -219,7 +222,7 @@ impl ValueRef<'_> {
         if let Some(scale) = fixed_scale {
             return Ok(self.compare_fixed_double(right, scale)?.is_eq());
         }
-        use ValueRef::{Decimal as DecimalValue, Float32, Float64, Signed, Unsigned};
+        use ValueRef::{Bit, Decimal as DecimalValue, Float32, Float64, Signed, Unsigned};
         Ok(match (self, right) {
             (Float32(_) | Float64(_), _) | (_, Float32(_) | Float64(_)) => {
                 compare_float(self.to_double()?, right.to_double()?).is_eq()
@@ -227,7 +230,8 @@ impl ValueRef<'_> {
             (Signed(value), DecimalValue(decimal)) | (DecimalValue(decimal), Signed(value)) => {
                 Decimal::from_integer(i128::from(value)).compare(decimal).is_eq()
             }
-            (Unsigned(value), DecimalValue(decimal)) | (DecimalValue(decimal), Unsigned(value)) => {
+            (Unsigned(value) | Bit(value), DecimalValue(decimal))
+            | (DecimalValue(decimal), Unsigned(value) | Bit(value)) => {
                 Decimal::from_integer(i128::from(value)).compare(decimal).is_eq()
             }
             _ => self.compare_with_collation(right, collation)?.is_eq(),
@@ -1472,7 +1476,9 @@ impl Program {
             Node::IntegerToDecimal(input) => match child(*input)? {
                 Value::Null => Ok(Value::Null),
                 Value::Signed(value) => Ok(Value::Decimal(Arc::new(Decimal::from_integer(i128::from(value))))),
-                Value::Unsigned(value) => Ok(Value::Decimal(Arc::new(Decimal::from_integer(i128::from(value))))),
+                Value::Unsigned(value) | Value::Bit(value) => {
+                    Ok(Value::Decimal(Arc::new(Decimal::from_integer(i128::from(value)))))
+                }
                 _ => Err(Error::TypeMismatch),
             },
             Node::AssignDecimal { input, target, overflow } => {
