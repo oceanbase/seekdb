@@ -1311,7 +1311,7 @@ int ObDDLResolver::resolve_column_definition(ObColumnSchemaV2 &column,
     session_ret = ObSQLUtils::check_enable_mysql_compatible_dates(session_info_, true, enable_mysql_compatible_dates);
   }
   const command::ColumnTypeOptions type_options{enable_decimalint_type, convert_real_to_decimal,
-                                                 enable_mysql_compatible_dates};
+                                                 enable_mysql_compatible_dates, false};
   const auto bound = command::bind_column_declaration(
       node, sql_bytes(database_name_), sql_bytes(table_name_), type_options);
   using Nullability = command::ColumnNullability;
@@ -1351,23 +1351,14 @@ int ObDDLResolver::resolve_column_definition(ObColumnSchemaV2 &column,
   }
   if (OB_SUCC(ret)) {
     const auto type_syntax = needs_legacy_type ? peg::type_syntax(*type_node) : peg::TypeSyntax{};
-    const bool is_string = needs_legacy_type && type_syntax.name == peg::TypeName::String;
-    if ((data_type.get_meta_type().is_string_type() || data_type.get_meta_type().is_enum_or_set()) &&
-        type_syntax.name != peg::TypeName::Binary && type_syntax.name != peg::TypeName::VarBinary) {
-      const peg::Node *last_collation = nullptr;
-      for (const peg::Node &attribute : definition.attributes) {
-        if (attribute.kind() == peg::NodeKind::Collation) { last_collation = &attribute; }
-      }
-      if (last_collation != nullptr) {
-        const auto last_collation_text = last_collation->text();
-        const ObString name(syntax_text(last_collation_text));
-        const ObCollationType collation = ObCharset::collation_type(name);
-        if (collation == CS_TYPE_INVALID) {
-          ret = OB_ERR_UNKNOWN_COLLATION;
-          LOG_USER_ERROR(OB_ERR_UNKNOWN_COLLATION, name.length(), name.ptr());
-        } else {
-          data_type.set_collation_type(collation);
-        }
+    if (bound.has_collation_override) {
+      const ObString name(syntax_text(bound.collation_override));
+      const ObCollationType collation = ObCharset::collation_type(name);
+      if (collation == CS_TYPE_INVALID) {
+        ret = OB_ERR_UNKNOWN_COLLATION;
+        LOG_USER_ERROR(OB_ERR_UNKNOWN_COLLATION, name.length(), name.ptr());
+      } else {
+        data_type.set_collation_type(collation);
       }
     }
     column.set_meta_type(data_type.get_meta_type());
@@ -1398,7 +1389,7 @@ int ObDDLResolver::resolve_column_definition(ObColumnSchemaV2 &column,
       } else if (data_type.get_meta_type().is_lob() || data_type.get_meta_type().is_json()
                  || data_type.get_meta_type().is_geometry()) {
         if (OB_FAIL(check_text_column_length_and_promote(column, OB_INVALID_ID))) {
-        } else if (is_string && data_type.get_meta_type().is_text()) {
+        } else if (bound.ty.character.string_lob && data_type.get_meta_type().is_text()) {
           column.set_is_string_lob();
         }
       } else if (OB_FAIL(check_string_column_length(column, params_.is_prepare_stage_))) {

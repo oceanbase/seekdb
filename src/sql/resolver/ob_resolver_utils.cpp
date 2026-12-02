@@ -4195,6 +4195,18 @@ int ObResolverUtils::apply_bound_column_type(const command::BoundColumnType &typ
     case Kind::Timestamp: object_type = ObTimestampType; break;
     case Kind::Year: object_type = ObYearType; break;
     case Kind::Bit: object_type = ObBitType; break;
+    case Kind::Char: object_type = ObCharType; break;
+    case Kind::Varchar: object_type = ObVarcharType; break;
+    case Kind::TinyText: object_type = ObTinyTextType; break;
+    case Kind::Text: object_type = ObTextType; break;
+    case Kind::MediumText: object_type = ObMediumTextType; break;
+    case Kind::LongText: object_type = ObLongTextType; break;
+    case Kind::Enum: object_type = ObEnumType; break;
+    case Kind::Set: object_type = ObSetType; break;
+    case Kind::CharacterLengthTooLarge:
+      ret = OB_ERR_TOO_LONG_COLUMN_LENGTH;
+      LOG_USER_ERROR(OB_ERR_TOO_LONG_COLUMN_LENGTH, identifier.convert(ident_name), static_cast<int>(type.limit));
+      break;
     case Kind::InvalidParameter:
       ret = OB_INVALID_ARGUMENT;
       _LOG_USER_MSG(USER_ERROR, OB_INVALID_ARGUMENT, "Type parameter '%.*s' is outside the unsigned integer range",
@@ -4228,9 +4240,42 @@ int ObResolverUtils::apply_bound_column_type(const command::BoundColumnType &typ
   }
   if (OB_SUCC(ret)) {
     data_type.set_obj_type(object_type);
-    data_type.set_precision(type.precision);
-    data_type.set_scale(type.scale);
-    data_type.set_zero_fill(type.zerofill);
+    const auto &character = type.character;
+    if (!character.present) {
+      data_type.set_precision(type.precision);
+      data_type.set_scale(type.scale);
+      data_type.set_zero_fill(type.zerofill);
+    } else {
+      if (character.set_length) {
+        data_type.set_length(character.length);
+      }
+      if (ob_is_text_tc(object_type)) {
+        data_type.set_scale(type.scale);
+      }
+      if (character.binary_encoding) {
+        data_type.set_charset_type(CHARSET_BINARY);
+        data_type.set_collation_type(CS_TYPE_BINARY);
+      } else {
+        ObCharsetType charset = CHARSET_INVALID;
+        ObCollationType collation = CS_TYPE_INVALID;
+        const ObString charset_name(syntax_text(character.charset));
+        const ObString collation_name(syntax_text(character.collation));
+        if (character.has_charset && CHARSET_INVALID == (charset = ObCharset::charset_type(charset_name))) {
+          ret = OB_ERR_UNKNOWN_CHARSET;
+          LOG_USER_ERROR(OB_ERR_UNKNOWN_CHARSET, charset_name.length(), charset_name.ptr());
+        } else if (character.has_collation && CS_TYPE_INVALID == (collation = ObCharset::collation_type(collation_name))) {
+          ret = OB_ERR_UNKNOWN_COLLATION;
+          LOG_USER_ERROR(OB_ERR_UNKNOWN_COLLATION, collation_name.length(), collation_name.ptr());
+        } else if (character.length_error_limit > 0) {
+          ret = OB_ERR_TOO_LONG_COLUMN_LENGTH;
+          LOG_USER_ERROR(OB_ERR_TOO_LONG_COLUMN_LENGTH, identifier.convert(ident_name), character.length_error_limit);
+        } else {
+          data_type.set_charset_type(charset);
+          data_type.set_collation_type(collation);
+          data_type.set_binary_collation(character.binary_collation);
+        }
+      }
+    }
   }
   return ret;
 }
@@ -4245,13 +4290,12 @@ int ObResolverUtils::resolve_data_type(const peg::Node &type_node,
                                        const bool convert_real_type_to_decimal /*false*/)
 {
   const command::ColumnTypeOptions options{enable_decimal_int_type, convert_real_type_to_decimal,
-                                            enable_mysql_compatible_dates};
+                                            enable_mysql_compatible_dates, is_for_pl_type};
   const auto bound = command::bind_column_type(type_node, options);
   if (bound.kind != command::ColumnTypeKind::Other) {
     return apply_bound_column_type(bound, ident_name, data_type);
   }
   int ret = OB_SUCCESS;
-  ObCStringHelper identifier_text;
   peg::TypeSyntax syntax;
   if (OB_FAIL(resolve_type_syntax(type_node, syntax))) return ret;
   const ObObjType object_type = type_object_type(syntax);
@@ -4264,53 +4308,10 @@ int ObResolverUtils::resolve_data_type(const peg::Node &type_node,
   const ObAccuracy &default_accuracy = ObAccuracy::DDL_DEFAULT_ACCURACY[object_type];
 
   switch (data_type.get_type_class()) {
-    case ObStringTC:
-      data_type.set_length(length);
-      if (length < -1) { // length is more than 32 bit
-        ret = OB_ERR_TOO_LONG_COLUMN_LENGTH;
-        LOG_USER_ERROR(OB_ERR_TOO_LONG_COLUMN_LENGTH, identifier_text.convert(ident_name),
-            static_cast<int>((ObVarcharType == data_type.get_obj_type())
-                ? OB_MAX_EXTENDED_VARCHAR_LENGTH :
-                (is_for_pl_type ? OB_MAX_EXTENDED_PL_CHAR_LENGTH_BYTE : OB_MAX_EXTENDED_CHAR_LENGTH_BYTE)));
-      } else if (ObVarcharType != data_type.get_obj_type()
-          && ObCharType != data_type.get_obj_type()) {
-        ret = OB_ERR_UNEXPECTED;
-        SQL_RESV_LOG(ERROR,"column type must be ObVarcharType or ObCharType", K(ret));
-      } else if (is_binary_type_name(syntax.name)) {
-        if (is_for_pl_type && ObVarcharType == data_type.get_obj_type()
-                          && OB_MAX_MYSQL_VARCHAR_LENGTH < length) {
-          ret = OB_ERR_TOO_LONG_COLUMN_LENGTH;
-          LOG_USER_ERROR(OB_ERR_TOO_LONG_COLUMN_LENGTH, identifier_text.convert(ident_name),
-                        static_cast<int>(OB_MAX_MYSQL_VARCHAR_LENGTH));
-        } else {
-          data_type.set_charset_type(CHARSET_BINARY);
-          data_type.set_collation_type(CS_TYPE_BINARY);
-        }
-      } else if (OB_FAIL(resolve_str_charset_info(type_node, data_type, is_for_pl_type))) {
-      } else if (ObCharType == data_type.get_obj_type()
-                                && OB_MAX_CHAR_LENGTH < length) {
-        // varchar length check , TODO:
-        ret = OB_ERR_TOO_LONG_COLUMN_LENGTH;
-        LOG_USER_ERROR(OB_ERR_TOO_LONG_COLUMN_LENGTH, identifier_text.convert(ident_name),
-                      static_cast<int>(OB_MAX_CHAR_LENGTH));
-      } else {}
-      break;
     case ObRawTC:
       data_type.set_length(length);
       data_type.set_charset_type(CHARSET_BINARY);
       data_type.set_collation_type(CS_TYPE_BINARY);
-      break;
-    case ObTextTC:
-    case ObLobTC:
-      data_type.set_length(length);
-      data_type.set_scale(default_accuracy.get_scale());
-      if (is_binary_type_name(syntax.name)) {
-        data_type.set_charset_type(CHARSET_BINARY);
-        data_type.set_collation_type(CS_TYPE_BINARY);
-      } else if (OB_FAIL(resolve_str_charset_info(type_node, data_type, is_for_pl_type))) {
-      } else {
-        // do nothing
-      }
       break;
     case ObJsonTC:
       if (OB_SUCC(ret)) {
@@ -4327,10 +4328,6 @@ int ObResolverUtils::resolve_data_type(const peg::Node &type_node,
       data_type.set_collation_type(CS_TYPE_BINARY);
       break;
     }
-    case ObEnumSetTC:
-      if (OB_FAIL(resolve_str_charset_info(type_node, data_type, is_for_pl_type))) {
-      }
-      break;
     case ObExtendTC:
       // Extended type requires no additional datatype attributes here.
       break;
@@ -4349,30 +4346,6 @@ int ObResolverUtils::resolve_data_type(const peg::Node &type_node,
   }
   }
   LOG_DEBUG("resolve data type", K(ret), K(data_type), K(lbt()));
-  return ret;
-}
-
-int ObResolverUtils::resolve_str_charset_info(const peg::Node &type_node,
-                                             ObDataType &data_type,
-                                             const bool is_for_pl_type)
-{
-  int ret = OB_SUCCESS;
-  const auto syntax = peg::type_syntax(type_node);
-  ObCharsetType charset_type = CHARSET_INVALID;
-  ObCollationType collation_type = CS_TYPE_INVALID;
-  const ObString charset(syntax_text(syntax.charset));
-  const ObString collation(syntax_text(syntax.collation));
-  if (syntax.has_charset && CHARSET_INVALID == (charset_type = ObCharset::charset_type(charset))) {
-    ret = OB_ERR_UNKNOWN_CHARSET;
-    LOG_USER_ERROR(OB_ERR_UNKNOWN_CHARSET, charset.length(), charset.ptr());
-  } else if (syntax.has_collation && CS_TYPE_INVALID == (collation_type = ObCharset::collation_type(collation))) {
-    ret = OB_ERR_UNKNOWN_COLLATION;
-    LOG_USER_ERROR(OB_ERR_UNKNOWN_COLLATION, collation.length(), collation.ptr());
-  } else {
-    data_type.set_charset_type(charset_type);
-    data_type.set_collation_type(collation_type);
-    data_type.set_binary_collation(syntax.binary);
-  }
   return ret;
 }
 

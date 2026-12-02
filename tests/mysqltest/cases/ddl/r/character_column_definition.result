@@ -1,0 +1,56 @@
+CREATE TABLE char_decl (
+id INT PRIMARY KEY, c CHAR, v VARCHAR(5.9) CHARACTER SET utf8mb4,
+n NATIONAL CHAR(3), b BINARY, vb VARBINARY(4.8),
+t TEXT(100), bt BLOB(70000), st STRING,
+e ENUM('red','blue') CHARACTER SET utf8mb4, s SET('x','y'),
+bi VARCHAR(7) BINARY,
+coll VARCHAR(10) COLLATE utf8mb4_bin COLLATE utf8mb4_general_ci
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
+SELECT column_name,column_type,character_set_name,collation_name
+FROM information_schema.columns WHERE table_schema = DATABASE()
+AND table_name = 'char_decl' ORDER BY ordinal_position;
+column_name	column_type	character_set_name	collation_name
+id	int(11)	NULL	NULL
+c	char(1)	utf8mb4	utf8mb4_bin
+v	varchar(5)	utf8mb4	utf8mb4_general_ci
+n	char(3)	utf8mb4	utf8mb4_general_ci
+b	binary(1)	NULL	NULL
+vb	varbinary(4)	NULL	NULL
+t	text	utf8mb4	utf8mb4_bin
+bt	mediumblob	NULL	NULL
+st	string	utf8mb4	utf8mb4_bin
+e	enum('red','blue')	utf8mb4	utf8mb4_general_ci
+s	set('x','y')	utf8mb4	utf8mb4_bin
+bi	varchar(7)	utf8mb4	utf8mb4_bin
+coll	varchar(10)	utf8mb4	utf8mb4_general_ci
+INSERT INTO char_decl(id,c,v,n,b,vb,t,bt,st,e,s,bi,coll)
+VALUES (1,'a','cafe','猫',0x39,0x4100,'hello',0x3132,'word','red','x,y','A','Z');
+SELECT HEX(b),HEX(vb),e,s,COLLATION(bi),COLLATION(coll) FROM char_decl;
+HEX(b)	HEX(vb)	e	s	COLLATION(bi)	COLLATION(coll)
+39	4100	red	x,y	utf8mb4_bin	utf8mb4_general_ci
+ALTER TABLE char_decl MODIFY COLUMN v VARCHAR(10) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
+SELECT column_type,character_set_name,collation_name FROM information_schema.columns
+WHERE table_schema = DATABASE() AND table_name = 'char_decl' AND column_name = 'v';
+column_type	character_set_name	collation_name
+varchar(10)	utf8mb4	utf8mb4_bin
+CREATE TABLE char_error_precedence (v CHAR(257) CHARACTER SET unknown_charset);
+ERROR 42000: Unknown character set: 'unknown_charset'
+CREATE TABLE char_too_long (v CHAR(257));
+ERROR 42000: Column length too big for column 'v' (max = 256)
+CREATE TABLE char_bad_collation (v VARCHAR(8) COLLATE unknown_collation);
+ERROR HY000: Unknown collation: 'unknown_collation'
+SELECT val,CHARSET(val) FROM JSON_TABLE('["abc"]','$[*]'
+  COLUMNS(val VARCHAR(8) CHARACTER SET utf8mb4 PATH '$')) jt;
+val	CHARSET(val)
+abc	utf8mb4
+CREATE PROCEDURE char_decl_proc()
+BEGIN
+DECLARE n CHAR(4) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT 'abc';
+DECLARE b VARBINARY(4) DEFAULT 0x4100;
+SELECT n,CHARSET(n),COLLATION(n),HEX(b);
+END//
+CALL char_decl_proc();
+n	CHARSET(n)	COLLATION(n)	HEX(b)
+abc	utf8mb4	utf8mb4_bin	4100
+DROP PROCEDURE char_decl_proc;
+DROP TABLE char_decl;

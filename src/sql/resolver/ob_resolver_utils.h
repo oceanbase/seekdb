@@ -410,10 +410,6 @@ public:
                                const bool enable_mysql_compatible_dates,
                                const bool convert_real_type_to_decimal = false);
 
-  static int resolve_str_charset_info(const peg::Node &type_node,
-                                      common::ObDataType &data_type,
-                                      const bool is_for_pl_type);
-
   static int resolve_timestamp_node(const bool is_set_null,
                                     const bool is_set_default,
                                     const bool is_first_timestamp_column,

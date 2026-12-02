@@ -68,18 +68,50 @@ pub struct TemporalColumnType {
     pub scale: i16,
 }
 
+#[derive(Clone, Copy)]
+pub enum CharacterStorage {
+    Char,
+    Varchar,
+    TinyText,
+    Text,
+    MediumText,
+    LongText,
+    Enum,
+    Set,
+}
+
+pub struct CharacterColumnType<'a> {
+    pub storage: CharacterStorage,
+    pub length: Option<i32>,
+    pub charset: Option<&'a [u8]>,
+    pub collation: Option<&'a [u8]>,
+    pub binary_encoding: bool,
+    pub binary_collation: bool,
+    pub string_lob: bool,
+    // Catalog errors precede the fixed CHAR length diagnostic.
+    pub length_error_limit: Option<i32>,
+}
+
+impl CharacterColumnType<'_> {
+    fn allows_column_collation(&self) -> bool {
+        !(self.binary_encoding && matches!(self.storage, CharacterStorage::Char | CharacterStorage::Varchar))
+    }
+}
+
 pub struct ColumnTypeOptions {
     pub enable_decimal_int: bool,
     pub convert_real_to_decimal: bool,
     pub mysql_compatible_dates: bool,
+    pub for_pl: bool,
 }
 
-pub enum ColumnType {
+pub enum ColumnType<'a> {
     Integer(IntegerColumnType),
     Decimal(DecimalColumnType),
     Floating(FloatingColumnType),
     Temporal(TemporalColumnType),
     Bit(i16),
+    Character(CharacterColumnType<'a>),
 }
 
 pub const DISPLAY_WIDTH_LIMIT: i16 = 255;
@@ -95,9 +127,16 @@ pub enum ColumnTypeError<'a> {
     DisplayWidthTooLarge,
     BitWidthTooLarge,
     TemporalScaleTooLarge(i16),
+    CharacterLengthTooLarge(i32),
     FloatingScaleTooLarge(i16),
     InvalidFloatingPrecision,
     InvalidDeclaration(DeclarationError, u64, u64),
+}
+
+fn parse_digits(digits: &[u8]) -> u64 {
+    digits.iter().fold(0u64, |value, &digit| {
+        value.saturating_mul(10).saturating_add(u64::from(digit - b'0'))
+    })
 }
 
 fn integer_part(parameter: &Node) -> Result<Option<u64>, ColumnTypeError<'_>> {
@@ -108,9 +147,7 @@ fn integer_part(parameter: &Node) -> Result<Option<u64>, ColumnTypeError<'_>> {
     let Some(point) = text.iter().position(|&byte| byte == b'.') else {
         return Err(ColumnTypeError::InvalidParameter(text));
     };
-    Ok(Some(text[..point].iter().fold(0u64, |value, &digit| {
-        value.saturating_mul(10).saturating_add(u64::from(digit - b'0'))
-    })))
+    Ok(Some(parse_digits(&text[..point])))
 }
 
 impl IntegerColumnType {
@@ -244,11 +281,60 @@ fn bit_width<'a>(syntax: &TypeSyntax<'a>) -> Result<i16, ColumnTypeError<'a>> {
     Ok(width.max(1) as i16)
 }
 
-impl ColumnType {
+fn character_type<'a>(
+    syntax: &TypeSyntax<'a>,
+    for_pl: bool,
+) -> Result<Option<CharacterColumnType<'a>>, ColumnTypeError<'a>> {
+    use CharacterStorage::*;
+    use TypeName as T;
+    let (storage, binary_encoding) = match syntax.name {
+        T::Char => (Char, false),
+        T::Binary => (Char, true),
+        T::VarChar => (Varchar, false),
+        T::VarBinary => (Varchar, true),
+        T::TinyText => (TinyText, false),
+        T::TinyBlob => (TinyText, true),
+        T::Text => (Text, false),
+        T::Blob => (Text, true),
+        T::MediumText | T::String => (MediumText, false),
+        T::MediumBlob => (MediumText, true),
+        T::LongText => (LongText, false),
+        T::LongBlob => (LongText, true),
+        T::Enum => (Enum, false),
+        T::Set => (Set, false),
+        _ => return Ok(None),
+    };
+    let default_length = u64::from(matches!(storage, Char));
+    let mut length = if syntax.has_length { syntax.length } else { default_length };
+    if let Some(parameter) = syntax.parameters.first().filter(|node| node.kind() == NodeKind::Number) {
+        let text = parameter.as_text();
+        length = parse_digits(text.split(|&byte| byte == b'.').next().unwrap_or_default());
+    }
+    let length = length.min(i32::MAX as u64) as i32;
+    const MAX_PL_VARBINARY_LENGTH: i32 = 65_535;
+    if binary_encoding && matches!(storage, Varchar) && for_pl && length > MAX_PL_VARBINARY_LENGTH {
+        return Err(ColumnTypeError::CharacterLengthTooLarge(MAX_PL_VARBINARY_LENGTH));
+    }
+    const MAX_CHAR_LENGTH: i32 = 256;
+    let length_error_limit = (!binary_encoding && matches!(storage, Char) && length > MAX_CHAR_LENGTH)
+        .then_some(MAX_CHAR_LENGTH);
+    Ok(Some(CharacterColumnType {
+        storage,
+        length: (!matches!(storage, Enum | Set)).then_some(length),
+        charset: syntax.has_charset.then_some(syntax.charset),
+        collation: syntax.has_collation.then_some(syntax.collation),
+        binary_encoding,
+        binary_collation: syntax.binary,
+        string_lob: syntax.name == T::String,
+        length_error_limit,
+    }))
+}
+
+impl<'a> ColumnType<'a> {
     pub fn bind(
-        node: &Node,
+        node: &'a Node,
         options: ColumnTypeOptions,
-    ) -> Result<Option<Self>, ColumnTypeError<'_>> {
+    ) -> Result<Option<Self>, ColumnTypeError<'a>> {
         let Some(syntax) = node.declared_type() else {
             return Ok(None);
         };
@@ -264,11 +350,14 @@ impl ColumnType {
                 temporal_type(&syntax, options.mysql_compatible_dates).map(|ty| Some(Self::Temporal(ty)))
             }
             TypeName::Bit => bit_width(&syntax).map(|width| Some(Self::Bit(width))),
-            _ => IntegerColumnType::from_syntax(&syntax).map(|ty| ty.map(Self::Integer)),
+            _ => match IntegerColumnType::from_syntax(&syntax)? {
+                Some(ty) => Ok(Some(Self::Integer(ty))),
+                None => character_type(&syntax, options.for_pl).map(|ty| ty.map(Self::Character)),
+            },
         }
     }
 
-    fn bind_floating<'a>(
+    fn bind_floating(
         syntax: &TypeSyntax<'a>,
         convert_real_to_decimal: bool,
     ) -> Result<Self, ColumnTypeError<'a>> {
@@ -366,7 +455,8 @@ pub enum ColumnNullability {
 
 pub struct ColumnDeclaration<'a> {
     pub name: &'a [u8],
-    pub ty: Option<ColumnType>,
+    pub ty: Option<ColumnType<'a>>,
+    pub collation_override: Option<&'a [u8]>,
     pub nullability: Option<ColumnNullability>,
 }
 
@@ -390,8 +480,14 @@ impl<'a> ColumnDeclaration<'a> {
             .map_err(ColumnDeclarationError::Name)?;
         let ty = ColumnType::bind(definition.data_type, options)
             .map_err(|err| ColumnDeclarationError::Type(name, err))?;
+        let collation_override = match &ty {
+            Some(ColumnType::Character(ty)) if ty.allows_column_collation() => definition.attributes
+                .iter().rev().find(|attribute| attribute.kind() == NodeKind::Collation)
+                .map(Node::as_text),
+            _ => None,
+        };
         let nullability =
-            if ty.is_some() && definition.generation == sql_parser::ColumnGeneration::None {
+            if ty.is_some() && !matches!(ty, Some(ColumnType::Character(_))) && definition.generation == sql_parser::ColumnGeneration::None {
                 bind_nullability(name, definition.attributes)?
             } else {
                 None
@@ -399,6 +495,7 @@ impl<'a> ColumnDeclaration<'a> {
         Ok(Self {
             name,
             ty,
+            collation_override,
             nullability,
         })
     }
@@ -449,6 +546,7 @@ mod tests {
                 enable_decimal_int: true,
                 convert_real_to_decimal: false,
                 mysql_compatible_dates: true,
+                for_pl: false,
             })
                 .unwrap_or_else(|_| panic!("valid DECIMAL declaration was rejected"))
         };

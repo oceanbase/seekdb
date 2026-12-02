@@ -220,6 +220,15 @@ mod ffi {
         Timestamp,
         Year,
         Bit,
+        Char,
+        Varchar,
+        TinyText,
+        Text,
+        MediumText,
+        LongText,
+        Enum,
+        Set,
+        CharacterLengthTooLarge,
         InvalidParameter,
         DisplayWidthTooLarge,
         InvalidFloatingPrecision,
@@ -231,6 +240,7 @@ mod ffi {
         enable_decimal_int: bool,
         convert_real_to_decimal: bool,
         mysql_compatible_dates: bool,
+        for_pl: bool,
     }
     enum IntegerColumnSize {
         Tiny,
@@ -238,6 +248,19 @@ mod ffi {
         Medium,
         Regular,
         Big,
+    }
+    struct CharacterTypeInput<'a> {
+        present: bool,
+        set_length: bool,
+        length: i32,
+        has_charset: bool,
+        charset: &'a [u8],
+        has_collation: bool,
+        collation: &'a [u8],
+        binary_encoding: bool,
+        binary_collation: bool,
+        string_lob: bool,
+        length_error_limit: i32,
     }
     struct BoundColumnType<'a> {
         kind: ColumnTypeKind,
@@ -248,6 +271,7 @@ mod ffi {
         limit: i64,
         zerofill: bool,
         parameter: &'a [u8],
+        character: CharacterTypeInput<'a>,
     }
     enum ColumnNullability {
         Pending,
@@ -260,6 +284,8 @@ mod ffi {
         name: BoundColumnName<'a>,
         nullability: ColumnNullability,
         ty: BoundColumnType<'a>,
+        has_collation_override: bool,
+        collation_override: &'a [u8],
     }
 
     enum TaskWaitMode {
@@ -6723,6 +6749,19 @@ impl<'a> ffi::BoundColumnType<'a> {
             limit: 0,
             zerofill: false,
             parameter: &[],
+            character: ffi::CharacterTypeInput {
+                present: false,
+                set_length: false,
+                length: 0,
+                has_charset: false,
+                charset: &[],
+                has_collation: false,
+                collation: &[],
+                binary_encoding: false,
+                binary_collation: false,
+                string_lob: false,
+                length_error_limit: 0,
+            },
         }
     }
 
@@ -6745,8 +6784,8 @@ impl<'a> ffi::BoundColumnType<'a> {
         }
     }
 
-    fn from_type(ty: crate::column_definition::ColumnType) -> Self {
-        use crate::column_definition::{ColumnType, DecimalStorage, TemporalStorage};
+    fn from_type(ty: crate::column_definition::ColumnType<'a>) -> Self {
+        use crate::column_definition::{CharacterStorage, ColumnType, DecimalStorage, TemporalStorage};
         use ffi::ColumnTypeKind as Kind;
         match ty {
             ColumnType::Integer(ty) => Self::integer(ty),
@@ -6788,6 +6827,32 @@ impl<'a> ffi::BoundColumnType<'a> {
                 precision: width,
                 ..Self::other()
             },
+            ColumnType::Character(ty) => Self {
+                kind: match ty.storage {
+                    CharacterStorage::Char => Kind::Char,
+                    CharacterStorage::Varchar => Kind::Varchar,
+                    CharacterStorage::TinyText => Kind::TinyText,
+                    CharacterStorage::Text => Kind::Text,
+                    CharacterStorage::MediumText => Kind::MediumText,
+                    CharacterStorage::LongText => Kind::LongText,
+                    CharacterStorage::Enum => Kind::Enum,
+                    CharacterStorage::Set => Kind::Set,
+                },
+                character: ffi::CharacterTypeInput {
+                    present: true,
+                    set_length: ty.length.is_some(),
+                    length: ty.length.unwrap_or_default(),
+                    has_charset: ty.charset.is_some(),
+                    charset: ty.charset.unwrap_or_default(),
+                    has_collation: ty.collation.is_some(),
+                    collation: ty.collation.unwrap_or_default(),
+                    binary_encoding: ty.binary_encoding,
+                    binary_collation: ty.binary_collation,
+                    string_lob: ty.string_lob,
+                    length_error_limit: ty.length_error_limit.unwrap_or_default(),
+                },
+                ..Self::other()
+            },
         }
     }
 
@@ -6804,6 +6869,11 @@ impl<'a> ffi::BoundColumnType<'a> {
             ColumnTypeError::DisplayWidthTooLarge => Self {
                 kind: Kind::DisplayWidthTooLarge,
                 limit: i64::from(DISPLAY_WIDTH_LIMIT),
+                ..Self::other()
+            },
+            ColumnTypeError::CharacterLengthTooLarge(limit) => Self {
+                kind: Kind::CharacterLengthTooLarge,
+                limit: i64::from(limit),
                 ..Self::other()
             },
             ColumnTypeError::BitWidthTooLarge => Self {
@@ -6852,6 +6922,7 @@ impl From<ffi::ColumnTypeOptions> for crate::column_definition::ColumnTypeOption
             enable_decimal_int: options.enable_decimal_int,
             convert_real_to_decimal: options.convert_real_to_decimal,
             mysql_compatible_dates: options.mysql_compatible_dates,
+            for_pl: options.for_pl,
         }
     }
 }
@@ -6876,6 +6947,8 @@ fn bind_column_declaration<'a>(
         name: column_name_result(Ok(&[])),
         nullability: ffi::ColumnNullability::Pending,
         ty: ffi::BoundColumnType::other(),
+        has_collation_override: false,
+        collation_override: &[],
     };
     match ColumnDeclaration::bind(node, database, table, options.into()) {
         Ok(bound) => {
@@ -6886,6 +6959,8 @@ fn bind_column_declaration<'a>(
                 Some(ColumnNullability::Required) => ffi::ColumnNullability::Required,
                 None => ffi::ColumnNullability::Pending,
             };
+            result.has_collation_override = bound.collation_override.is_some();
+            result.collation_override = bound.collation_override.unwrap_or_default();
             result.ty = bound.ty.map_or_else(ffi::BoundColumnType::other, ffi::BoundColumnType::from_type);
         }
         Err(ColumnDeclarationError::Name(error)) => {
