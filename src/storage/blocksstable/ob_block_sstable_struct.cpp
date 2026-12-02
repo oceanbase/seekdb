@@ -59,25 +59,9 @@ bool ObMicroBlockEncodingCtx::is_valid() const
 {
   return macro_block_size_ > 0 && micro_block_size_ > 0 && rowkey_column_cnt_ >= 0
       && column_cnt_ >= rowkey_column_cnt_ && NULL != col_descs_
-      && encoder_opt_.is_valid()
       && (FLAT_ROW_STORE != row_store_type_ &&  MAX_ROW_STORE != row_store_type_)
       && compressor_type_ != ObCompressorType::INVALID_COMPRESSOR
       && compressor_type_ != ObCompressorType::MAX_COMPRESSOR;
-}
-
-//======================ObPreviousEncodingArray========================
-
-template<int64_t max_size>
-int64_t ObPreviousEncodingArray<max_size>::contain(const ObPreviousEncoding &prev)
-{
-  int64_t ret = -1;
-  for (int64_t i = 0; i < size_; ++i) {
-    if (prev_encodings_[i] == prev) {
-      ret = i;
-      break;
-    }
-  }
-  return ret;
 }
 
 ObMacroBlockSchemaInfo::ObMacroBlockSchemaInfo()
@@ -236,24 +220,6 @@ void ObMacroBlockMarkerStatus::reuse()
   last_end_time_ = 0;
   hold_info_.reset();
   mark_finished_ = false;
-}
-
-int check_block_payload_checksum(
-    const char *buf, const int64_t len, const int64_t data_zlength,
-    const int64_t data_length, const int64_t stored_checksum)
-{
-  int ret = OB_SUCCESS;
-  if (NULL == buf || len < 0 || data_zlength != len
-      || (0 == len && (0 != data_zlength || 0 != data_length || 0 != stored_checksum))) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    const int64_t data_checksum = ob_crc64_sse42(buf, len);
-    if (data_checksum != stored_checksum) {
-      ret = OB_PHYSIC_CHECKSUM_ERROR;
-      LOG_DBA_ERROR(OB_PHYSIC_CHECKSUM_ERROR, "msg", "checksum error", K(ret), "data_checksum_", stored_checksum, K(data_checksum));
-    }
-  }
-  return ret;
 }
 
 constexpr uint8_t ObColClusterInfoMask::BYTES_TYPE_TO_LEN[];

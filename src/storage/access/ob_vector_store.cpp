@@ -327,7 +327,6 @@ int ObVectorStore::fill_output_rows(
                                                       row_ids_,
                                                       row_capacity,
                                                       0,
-                                                      cell_data_ptrs_,
                                                       exprs_,
                                                       datum_infos_,
                                                       &default_datums_,
@@ -451,7 +450,7 @@ int ObVectorStore::do_group_by(
 {
   int ret = OB_SUCCESS;
   int64_t row_capacity = 0;
-  blocksstable::ObIMicroBlockDecoder *decoder = static_cast<blocksstable::ObIMicroBlockDecoder*>(reader);
+  blocksstable::ObMicroBlockDecoder *decoder = static_cast<blocksstable::ObMicroBlockDecoder*>(reader);
   const int32_t group_by_col_offset = group_by_cell_->get_group_by_col_offset();
   const char **cell_data = group_by_cell_->get_cell_datas();
   if (nullptr != context_.lob_locator_helper_) {
