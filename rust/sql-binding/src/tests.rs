@@ -76,6 +76,38 @@ fn load_set_arithmetic_keeps_file_variables_untyped() {
 }
 
 #[test]
+fn load_source_resolves_row_counts_paths_and_local_duplicate_mode() {
+    use sql_parser::LoadDuplicate;
+
+    let sql = parse_query(b"LOAD DATA INFILE '  , a , , b , ' INTO TABLE t IGNORE 18446744073709551615 ROWS");
+    let source = BoundLoadSource::bind(sql.root(), || -> Result<bool, ()> {
+        panic!("server files do not need a client capability")
+    }).unwrap();
+    assert_eq!(source.skip_rows, 0);
+    assert!(matches!(source.paths, LoadPaths::ServerFiles(paths) if paths == [b"a", b"b"]));
+    assert_eq!(source.filename, b"  , a , , b , ");
+
+    let sql = parse_query(b"LOAD DATA INFILE ' a*,b ' INTO TABLE t IGNORE 7 ROWS");
+    let source = BoundLoadSource::bind(sql.root(), || Ok::<_, ()>(false)).unwrap();
+    assert!(matches!(source.paths, LoadPaths::ServerPattern(b"a*,b")));
+    assert_eq!(source.skip_rows, 7);
+    let sql = parse_query(b"LOAD DATA LOCAL INFILE ' a ' INTO TABLE t");
+    let source = BoundLoadSource::bind(sql.root(), || Ok::<_, ()>(true)).unwrap();
+    assert!(matches!(source.paths, LoadPaths::Client));
+    assert!(source.duplicate == LoadDuplicate::Ignore);
+    assert_eq!(source.filename, b" a ");
+
+    let sql = parse_query(b"LOAD DATA LOCAL INFILE 'a,b' INTO TABLE t IGNORE 18446744073709551616 ROWS");
+    assert!(matches!(BoundLoadSource::bind(sql.root(), || Err::<bool, _>(1)),
+        Err(LoadSourceError::InvalidRowCount)));
+    let sql = parse_query(b"LOAD DATA LOCAL INFILE 'a,b' INTO TABLE t");
+    assert!(matches!(BoundLoadSource::bind(sql.root(), || Ok::<_, ()>(false)),
+        Err(LoadSourceError::LocalDisabled)));
+    assert!(matches!(BoundLoadSource::bind(sql.root(), || Ok::<_, ()>(true)),
+        Err(LoadSourceError::MultipleClientFiles)));
+}
+
+#[test]
 fn load_file_format_uses_final_delimiter_bytes_and_session_escape() {
     use sql_parser::LoadFormatKind as Kind;
     let statement = parse_query(b"LOAD DATA INFILE 'a' INTO TABLE t FIELDS ESCAPED BY 'xx' ESCAPED BY X'21' OPTIONALLY ENCLOSED BY 'x' ENCLOSED BY 'y'");

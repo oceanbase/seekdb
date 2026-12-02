@@ -1798,14 +1798,11 @@ pub(crate) mod ffi {
     }
     struct LoadDataDefinition<'a> {
         table: &'a Node,
-        filename: &'a Node,
         location: LoadLocation,
-        duplicate: LoadDuplicate,
         has_compression: bool,
         compression: &'a [u8],
         default_charset: bool,
         charset: &'a [u8],
-        ignore_rows: &'a [Node],
         input_fields: &'a [Node],
         assignments: &'a [Node],
         partitions: &'a [Node],

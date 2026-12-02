@@ -30,17 +30,6 @@ using namespace common;
 using namespace share::schema;
 
 namespace {
-bool has_wildcard(const ObString &path)
-{
-  const ObString wildcards("?*[]");
-  for (int32_t i = 0; i < path.length(); ++i) {
-    for (int32_t j = 0; j < wildcards.length(); ++j) {
-      if (path[i] == wildcards[j]) { return true; }
-    }
-  }
-  return false;
-}
-
 int report_load_field_error(binding::LoadFieldsStatus status, const ObString &name,
                             const ObString &table_name)
 {
@@ -99,9 +88,6 @@ int LoadDataResolver::resolve(const peg::Node &node)
   ObNameCaseMode case_mode = OB_NAME_CASE_INVALID;
   ObLoadDataStmt *statement = nullptr;
   const auto definition = peg::load_data_definition(node);
-  uint64_t ignore_rows = 0;
-  if (!definition.ignore_rows.empty()
-      && OB_FAIL(ObResolverUtils::resolve_unsigned_integer(definition.ignore_rows[0], "LOAD DATA IGNORE", ignore_rows))) return ret;
   if (OB_ISNULL(session_info_) || OB_ISNULL(allocator_) || OB_ISNULL(schema_checker_)) {
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(session_info_->get_name_case_mode(case_mode))) {
@@ -110,22 +96,7 @@ int LoadDataResolver::resolve(const peg::Node &node)
   } else {
     stmt_ = statement;
     ObLoadArgument &arguments = statement->get_load_arguments();
-    if (definition.location == peg::LoadLocation::Client) {
-      bool enabled = false;
-      if (OB_FAIL(local_infile_enabled(enabled))) {
-      } else if (!enabled) {
-        ret = OB_ERR_CLIENT_LOCAL_FILES_DISABLED;
-        LOG_USER_ERROR(OB_ERR_CLIENT_LOCAL_FILES_DISABLED);
-      } else {
-        arguments.load_file_storage_ = ObLoadFileLocation::CLIENT_DISK;
-      }
-    }
-    OZ(resolve_filename(definition.filename, *statement));
-    if (OB_SUCC(ret)) {
-      arguments.dupl_action_ = definition.duplicate == peg::LoadDuplicate::Ignore
-          ? ObLoadDupActionType::LOAD_IGNORE : definition.duplicate == peg::LoadDuplicate::Replace
-          ? ObLoadDupActionType::LOAD_REPLACE : ObLoadDupActionType::LOAD_STOP_ON_DUP;
-    }
+    OZ(resolve_source(node, definition.location == peg::LoadLocation::Client, *statement));
     const ObTableSchema *target_schema = nullptr;
     OZ(resolve_table(definition.table, *statement, target_schema));
     if (OB_SUCC(ret) && definition.has_compression) {
@@ -152,10 +123,6 @@ int LoadDataResolver::resolve(const peg::Node &node)
         LOG_USER_ERROR(OB_NOT_SUPPORTED, "compatible with ascii files are");
       }
     }
-    if (OB_SUCC(ret)) {
-      const int64_t rows = static_cast<int64_t>(ignore_rows);
-      arguments.ignore_rows_ = rows > 0 ? rows : 0;
-    }
     OZ(resolve_fields(definition.input_fields, case_mode, *target_schema, *statement));
     OZ(resolve_assignments(definition.assignments, case_mode, *target_schema, *statement));
     OZ(resolve_hints(definition.hints, *statement));
@@ -163,96 +130,79 @@ int LoadDataResolver::resolve(const peg::Node &node)
       OZ(binding::lower_partitions(definition.partitions, *target_schema, *allocator_,
                                    statement->get_part_ids(), statement->get_part_names()));
     }
-    if (OB_SUCC(ret) && arguments.dupl_action_ == ObLoadDupActionType::LOAD_STOP_ON_DUP
-        && arguments.load_file_storage_ == ObLoadFileLocation::CLIENT_DISK) {
-      arguments.dupl_action_ = ObLoadDupActionType::LOAD_IGNORE;
-    }
     OZ(resolve_formats(node, statement->get_data_struct_in_file()));
     OX(arguments.is_csv_format_ = true);
   }
   return ret;
 }
 
-int LoadDataResolver::resolve_filename(const peg::Node &filename, ObLoadDataStmt &statement)
+int LoadDataResolver::resolve_source(const peg::Node &node, bool local, ObLoadDataStmt &statement)
 {
   int ret = OB_SUCCESS;
+  int64_t enabled = 0;
+  const int session_error = local ? session_info_->get_sys_variable(share::SYS_VAR_LOCAL_INFILE, enabled) : OB_SUCCESS;
+  const auto source = binding::bind_load_source(node, enabled != 0,
+      session_info_->get_capability().cap_flags_.OB_CLIENT_LOCAL_FILES != 0, session_error);
+  using Status = binding::LoadSourceStatus;
+  switch (source.status) {
+    case Status::Bound: break;
+    case Status::InvalidRowCount:
+      _LOG_USER_MSG(USER_ERROR, OB_INVALID_ARGUMENT, "LOAD DATA IGNORE requires an unsigned integer");
+      return OB_INVALID_ARGUMENT;
+    case Status::LocalDisabled:
+      LOG_USER_ERROR(OB_ERR_CLIENT_LOCAL_FILES_DISABLED);
+      return OB_ERR_CLIENT_LOCAL_FILES_DISABLED;
+    case Status::MultipleClientFiles:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "load multi files not supported");
+      return OB_NOT_SUPPORTED;
+    case Status::MissingFile: return OB_FILE_NOT_EXIST;
+    case Status::SessionError: return session_error;
+    default: return OB_ERR_UNEXPECTED;
+  }
   ObLoadArgument &arguments = statement.get_load_arguments();
-  ObString file_name;
-  OZ(ob_write_string(*allocator_, syntax_text(filename.text()), file_name, true));
-  if (OB_SUCC(ret) && file_name.empty()) {
-    if (arguments.load_file_storage_ != ObLoadFileLocation::CLIENT_DISK) {
-      ret = OB_FILE_NOT_EXIST;
-    }
+  switch (source.duplicate) {
+    case peg::LoadDuplicate::Stop: arguments.dupl_action_ = ObLoadDupActionType::LOAD_STOP_ON_DUP; break;
+    case peg::LoadDuplicate::Ignore: arguments.dupl_action_ = ObLoadDupActionType::LOAD_IGNORE; break;
+    case peg::LoadDuplicate::Replace: arguments.dupl_action_ = ObLoadDupActionType::LOAD_REPLACE; break;
+    default: return OB_ERR_UNEXPECTED;
+  }
+  arguments.ignore_rows_ = source.skip_rows;
+  OZ(ob_write_string(*allocator_, syntax_text(source.filename), arguments.file_name_, true));
+  if (source.kind == binding::LoadPathKind::Client) {
+    arguments.load_file_storage_ = ObLoadFileLocation::CLIENT_DISK;
+    if (!arguments.file_name_.empty()) { OZ(arguments.file_iter_.add_files(&arguments.file_name_)); }
   } else if (OB_SUCC(ret)) {
-    arguments.file_name_ = file_name;
-    if (arguments.load_file_storage_ == ObLoadFileLocation::CLIENT_DISK) {
-      if (file_name.find(',') != nullptr) {
-        ret = OB_NOT_SUPPORTED;
-        LOG_USER_ERROR(OB_NOT_SUPPORTED, "load multi files not supported");
+    const int64_t capacity = 4096;
+    char *resolved = static_cast<char *>(allocator_->alloc(capacity));
+    if (OB_ISNULL(resolved)) { return OB_ALLOCATE_MEMORY_FAILED; }
+    auto add_path = [&](const ObString &bytes) {
+      int ret = OB_SUCCESS;
+      ObString path;
+      ObString secure_file_priv;
+      if (OB_FAIL(ob_write_string(*allocator_, bytes, path, true))) {
+      } else if (path_operations::resolve_path(path.ptr(), resolved, capacity) != OB_SUCCESS) {
+        ret = OB_FILE_NOT_EXIST;
+      } else if (OB_FAIL(session_info_->get_secure_file_priv(secure_file_priv))) {
+      } else if (!session_info_->is_inner() && OB_FAIL(ObResolverUtils::check_secure_path(secure_file_priv, resolved))) {
       } else {
-        OZ(arguments.file_iter_.add_files(&file_name));
+        OZ(arguments.file_iter_.add_files(&path));
+      }
+      return ret;
+    };
+    if (source.kind == binding::LoadPathKind::ServerPattern) {
+      const auto matches = oceanbase::path_utils::expand_glob(source.paths[0].bytes);
+      if (matches.code != oceanbase::path_utils::Code::Ok) {
+        ret = OB_ERR_SYS;
+      } else if (matches.paths.empty()) {
+        ret = OB_FILE_NOT_EXIST;
+      } else {
+        for (const auto &path : matches.paths) {
+          if (OB_FAIL(add_path(syntax_text(path.bytes)))) { break; }
+        }
       }
     } else {
-      ObArray<ObString> matches;
-      const int64_t full_path_size = 4096;
-      char *path_buffer = static_cast<char *>(allocator_->alloc(full_path_size));
-      if (OB_ISNULL(path_buffer)) {
-        ret = OB_ALLOCATE_MEMORY_FAILED;
-      } else if (has_wildcard(file_name)) {
-        ObString pattern;
-        OZ(ob_write_string(*allocator_, file_name.trim_space_only(), pattern, true));
-        if (OB_SUCC(ret)) {
-          const auto *pattern_bytes = reinterpret_cast<const uint8_t *>(pattern.ptr());
-          auto glob_result = oceanbase::path_utils::expand_glob(
-              rust::Slice<const uint8_t>(pattern_bytes, pattern.length()));
-          if (glob_result.code == oceanbase::path_utils::Code::Ok
-              && glob_result.paths.size() == 0) {
-            ret = OB_FILE_NOT_EXIST;
-          } else if (glob_result.code != oceanbase::path_utils::Code::Ok) {
-            ret = OB_ERR_SYS;
-          } else {
-            for (const auto &path : glob_result.paths) {
-              ObString match_file;
-              ObString path_string(static_cast<int32_t>(path.bytes.size()),
-                                   reinterpret_cast<const char *>(path.bytes.data()));
-              OZ(ob_write_string(*allocator_, path_string, match_file, true));
-              OZ(matches.push_back(match_file));
-              if (OB_FAIL(ret)) {
-                break;
-              }
-            }
-          }
-        }
-      } else {
-        while (OB_SUCC(ret) && !file_name.empty()) {
-          const char *comma = file_name.find(',');
-          ObString part;
-          if (comma == nullptr) {
-            part = file_name.trim_space_only();
-            file_name.reset();
-          } else {
-            part = file_name.split_on(comma).trim_space_only();
-          }
-          if (!part.empty()) {
-            ObString path;
-            OZ(ob_write_string(*allocator_, part, path, true));
-            OZ(matches.push_back(path));
-          }
-        }
-      }
-      if (OB_SUCC(ret) && matches.empty()) {
-        ret = OB_FILE_NOT_EXIST;
-      }
-      for (int64_t i = 0; OB_SUCC(ret) && i < matches.count(); ++i) {
-        ObString secure_file_priv;
-        if (OB_SUCCESS != path_operations::resolve_path(matches.at(i).ptr(), path_buffer, full_path_size)) {
-          ret = OB_FILE_NOT_EXIST;
-        } else if (OB_FAIL(session_info_->get_secure_file_priv(secure_file_priv))) {
-        } else if (!session_info_->is_inner()
-            && OB_FAIL(ObResolverUtils::check_secure_path(secure_file_priv, path_buffer))) {
-        } else {
-          OZ(arguments.file_iter_.add_files(&matches.at(i)));
-        }
+      for (const auto &path : source.paths) {
+        if (OB_FAIL(add_path(syntax_text(path.bytes)))) { break; }
       }
     }
   }
@@ -463,23 +413,6 @@ int LoadDataResolver::resolve_hints(rust::Slice<const peg::Node> hints, ObLoadDa
   OZ(ob_write_string(*allocator_, syntax_text(bound.batch_buffer), buffer));
   OZ(resolved.set_value(ObLoadDataHint::LOG_LEVEL, level));
   OZ(resolved.set_value(ObLoadDataHint::BATCH_BUFFER_SIZE, buffer));
-  return ret;
-}
-
-int LoadDataResolver::local_infile_enabled(bool &enabled) const
-{
-  int ret = OB_SUCCESS;
-
-  // 1. let's check the system variable and the capability flag in the mysql handshake
-  enabled = false;
-  int64_t local_infile_sys_var = 0;
-  if (OB_ISNULL(session_info_)) {
-  } else if (OB_FAIL(session_info_->get_sys_variable(share::SYS_VAR_LOCAL_INFILE, local_infile_sys_var))) {
-  } else {
-    const int64_t local_infile_capability_flag = session_info_->get_capability().cap_flags_.OB_CLIENT_LOCAL_FILES;
-    enabled = (local_infile_sys_var != 0) && (local_infile_capability_flag != 0);
-  }
-
   return ret;
 }
 

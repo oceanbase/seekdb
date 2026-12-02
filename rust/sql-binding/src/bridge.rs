@@ -763,6 +763,22 @@ mod ffi {
         detail: i32,
     }
 
+    enum LoadSourceStatus { Bound, InvalidStatement, InvalidRowCount, LocalDisabled, MultipleClientFiles, MissingFile, SessionError }
+    enum LoadPathKind { Client, ServerFiles, ServerPattern }
+
+    struct LoadPath<'sql> {
+        bytes: &'sql [u8],
+    }
+
+    struct LoadSourceBinding<'sql> {
+        status: LoadSourceStatus,
+        kind: LoadPathKind,
+        filename: &'sql [u8],
+        paths: Vec<LoadPath<'sql>>,
+        duplicate: LoadDuplicate,
+        skip_rows: i64,
+    }
+
     struct LoadSeparator {
         kind: LoadFormatKind,
         bytes: Vec<u8>,
@@ -848,6 +864,8 @@ mod ffi {
         #[namespace = "oceanbase::sql::peg"]
         type LoadFormatKind = sql_parser::LoadFormatKind;
         #[namespace = "oceanbase::sql::peg"]
+        type LoadDuplicate = sql_parser::LoadDuplicate;
+        #[namespace = "oceanbase::sql::peg"]
         type FrameUnit = sql_parser::FrameUnit;
         #[namespace = "oceanbase::sql::peg"]
         type FrameBound = sql_parser::FrameBound;
@@ -932,6 +950,9 @@ mod ffi {
         fn bind_query_options(syntax: &[Node], allow_found_rows: bool) -> SelectOptionsResult;
         fn bind_query_lock(query: &Node) -> QueryLockBinding;
         fn bind_partitions(nodes: &[Node], table: &TableSchemaReader) -> PartitionBinding;
+        // Filename and path slices borrow the statement until the resolver copies them.
+        unsafe fn bind_load_source<'sql>(statement: &'sql Node, enabled: bool, client_capable: bool,
+                                         session_error: i32) -> LoadSourceBinding<'sql>;
         fn bind_load_format(statement: &Node, no_default_escape: bool) -> LoadFormatBinding;
         fn bind_load_hints(nodes: &[Node], maximum_timeout: i64) -> LoadHintsBinding<'_>;
         fn bind_load_input_fields(
@@ -1017,6 +1038,38 @@ fn folded_identifier(name: &[u8]) -> Vec<u8> {
     let length = ffi::fold_identifier(&mut folded);
     folded.truncate(length);
     folded
+}
+
+fn bind_load_source(statement: &sql_parser::Node, enabled: bool, client_capable: bool, session_error: i32) -> ffi::LoadSourceBinding<'_> {
+    use crate::{BoundLoadSource, LoadPaths, LoadSourceError};
+    use ffi::{LoadPath, LoadPathKind, LoadSourceStatus};
+    let result = BoundLoadSource::bind(statement, || match session_error {
+        0 => Ok(enabled && client_capable),
+        code => Err(code),
+    });
+    match result {
+        Ok(bound) => {
+            let (kind, paths) = match bound.paths {
+                LoadPaths::Client => (LoadPathKind::Client, Vec::new()),
+                LoadPaths::ServerPattern(bytes) => (LoadPathKind::ServerPattern, vec![LoadPath { bytes }]),
+                LoadPaths::ServerFiles(files) => (LoadPathKind::ServerFiles, files.into_iter().map(|bytes| LoadPath { bytes }).collect()),
+            };
+            ffi::LoadSourceBinding { status: LoadSourceStatus::Bound, kind, paths, filename: bound.filename,
+                duplicate: bound.duplicate, skip_rows: bound.skip_rows }
+        }
+        Err(error) => ffi::LoadSourceBinding {
+            status: match error {
+                LoadSourceError::InvalidStatement => LoadSourceStatus::InvalidStatement,
+                LoadSourceError::InvalidRowCount => LoadSourceStatus::InvalidRowCount,
+                LoadSourceError::LocalDisabled => LoadSourceStatus::LocalDisabled,
+                LoadSourceError::MultipleClientFiles => LoadSourceStatus::MultipleClientFiles,
+                LoadSourceError::MissingFile => LoadSourceStatus::MissingFile,
+                LoadSourceError::Session(_) => LoadSourceStatus::SessionError,
+            },
+            kind: LoadPathKind::ServerFiles, paths: Vec::new(), filename: &[],
+            duplicate: ffi::LoadDuplicate::Stop, skip_rows: 0,
+        },
+    }
 }
 
 fn bind_load_format(statement: &sql_parser::Node, no_default_escape: bool) -> ffi::LoadFormatBinding {

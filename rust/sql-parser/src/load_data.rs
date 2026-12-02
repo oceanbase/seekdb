@@ -70,6 +70,13 @@ impl LoadData {
     }
 }
 
+pub struct LoadSource<'a> {
+    pub filename: &'a [u8],
+    pub local: bool,
+    pub duplicate: LoadDuplicate,
+    pub skip: Option<&'a Node>,
+}
+
 pub enum LoadHint<'sql> {
     Timeout(i64),
     LogLevel(&'sql [u8]),
@@ -81,6 +88,21 @@ pub enum LoadHint<'sql> {
 }
 
 impl Node {
+    pub fn load_source(&self) -> Option<LoadSource<'_>> {
+        (self.kind == Kind::LoadData).then(|| LoadSource {
+            filename: child(self, Kind::LoadFile).unwrap().children[0].as_text(),
+            local: child(self, Kind::LoadLocal).is_some(),
+            duplicate: if child(self, Kind::Ignore).is_some() {
+                LoadDuplicate::Ignore
+            } else if child(self, Kind::Replace).is_some() {
+                LoadDuplicate::Replace
+            } else {
+                LoadDuplicate::Stop
+            },
+            skip: child(self, Kind::LoadIgnoreRows).map(|rows| &rows.children[0]),
+        })
+    }
+
     pub fn load_format_options(&self) -> Option<impl Iterator<Item = LoadFormatOption<'_>>> {
         (self.kind == Kind::LoadData).then(|| list(self, Kind::LoadFormats).iter().map(load_format_option))
     }
@@ -131,24 +153,15 @@ pub(crate) fn load_data_definition(node: &Node) -> LoadDataDefinition<'_> {
     let charset = child(node, Kind::LoadCharset).map(|n| &n.children[0]);
     LoadDataDefinition {
         table: child(node, Kind::Relation).unwrap(),
-        filename,
         location: if child(node, Kind::LoadLocal).is_some() {
             LoadLocation::Client
         } else {
             LoadLocation::Server
         },
-        duplicate: if child(node, Kind::Ignore).is_some() {
-            LoadDuplicate::Ignore
-        } else if child(node, Kind::Replace).is_some() {
-            LoadDuplicate::Replace
-        } else {
-            LoadDuplicate::Stop
-        },
         has_compression: compression.is_some(),
         compression: compression.map_or(&[][..], |n| n.text.as_bytes()),
         default_charset: charset.is_none_or(|n| n.kind == Kind::Default),
         charset: charset.map_or(&[][..], |n| n.text.as_bytes()),
-        ignore_rows: child(node, Kind::LoadIgnoreRows).map_or(&[], |n| n.children.as_slice()),
         input_fields: node.load_data_input_fields().unwrap(),
         assignments: list(node, Kind::AssignList),
         partitions: node.load_partitions().unwrap(),

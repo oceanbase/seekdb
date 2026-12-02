@@ -27,7 +27,7 @@ public:
   explicit LoadDataResolver(ObResolverParams &params) : ObCMDResolver(params) {}
   int resolve(const peg::Node &node);
 private:
-  int resolve_filename(const peg::Node &filename, ObLoadDataStmt &statement);
+  int resolve_source(const peg::Node &node, bool local, ObLoadDataStmt &statement);
   int resolve_table(const peg::Node &table, ObLoadDataStmt &statement,
                     const share::schema::ObTableSchema *&schema);
   int resolve_formats(const peg::Node &node, ObDataInFileStruct &formats);
@@ -39,7 +39,6 @@ private:
                               const common::ObString &name, ObLoadDataStmt &statement,
                               ObColumnRefRawExpr *&column);
   int resolve_hints(rust::Slice<const peg::Node> hints, ObLoadDataStmt &statement);
-  int local_infile_enabled(bool &enabled) const;
   int check_trigger_constraint(const share::schema::ObTableSchema *schema);
 };
 

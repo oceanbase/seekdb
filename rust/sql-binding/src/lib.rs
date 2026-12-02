@@ -22,6 +22,7 @@ mod delete;
 mod grouping;
 mod insert;
 mod load;
+mod load_source;
 mod lock;
 mod namespace;
 mod options;
@@ -68,6 +69,7 @@ pub use load::{
     bind_load_hints, BoundLoadHints, LoadHintWarning, LoadColumn, LoadColumnIdentity, LoadFieldError,
     LoadFieldScope, LoadFileFormat, LoadNames,
 };
+pub use load_source::{BoundLoadSource, LoadPaths, LoadSourceError};
 pub use lock::QueryLock;
 pub use partition::PartitionSelection;
 pub use output::{FileField, FileFieldKind, FileOutput, OutputTarget};
