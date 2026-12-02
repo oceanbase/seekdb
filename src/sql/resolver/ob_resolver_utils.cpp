@@ -2145,55 +2145,6 @@ int ObResolverUtils::resolve_expression_literal(const peg::Node &node,
   return ret;
 }
 
-
-
-int ObResolverUtils::resolve_timestamp_node(const bool is_set_null,
-                                            const bool is_set_default,
-                                            const bool is_first_timestamp_column,
-                                            ObSQLSessionInfo *session_info,
-                                            ObColumnSchemaV2 &column)
-{
-  int ret = OB_SUCCESS;
-  //mysql's non-standard behavior:
-  bool explicit_value = false;
-  if (OB_ISNULL(session_info)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(session_info->get_explicit_defaults_for_timestamp(explicit_value))) {
-  } else if (!explicit_value && !column.is_generated_column()) {
-    // (1) Each table's first timestamp column, if the NULL attribute is not explicitly specified, and the default is not explicitly specified
-    // The system will automatically add Default current_timestamp, on update current_timestamp attributes to this column;
-    if (is_first_timestamp_column && !is_set_null && !is_set_default && !column.is_on_update_current_timestamp()) {
-      column.set_nullable(false);
-      const_cast<ObObj*>(&column.get_cur_default_value())->set_ext(ObActionFlag::OP_DEFAULT_NOW_FLAG);
-      column.set_on_update_current_timestamp(true);
-    } else if (!is_set_null) {
-      //（2）timestamp column default is not null
-      column.set_nullable(false);
-      //(3)If no default value is explicitly specified, the default value of the timestamp column is 0
-      if (!is_set_default) {
-        if (is_no_zero_date(session_info->get_sql_mode())) {
-          ret = OB_INVALID_DEFAULT;
-          LOG_USER_ERROR(OB_INVALID_DEFAULT, column.get_column_name_str().length(), column.get_column_name_str().ptr());
-        } else {
-          const_cast<ObObj*>(&column.get_cur_default_value())->set_timestamp(ObTimeConverter::ZERO_DATETIME);
-        }
-      } else if (column.get_cur_default_value().is_null()) {
-        //(4) timestamp type columns are default NOT NULL, so it is not allowed to set column default NULL
-        ret = OB_INVALID_DEFAULT;
-        LOG_USER_ERROR(OB_INVALID_DEFAULT, column.get_column_name_str().length(), column.get_column_name_str().ptr());
-      }
-    } else {
-      // If actively set can be NULL
-      column.set_nullable(true);
-      if (!is_set_default) {
-        const_cast<ObObj*>(&column.get_cur_default_value())->set_null();
-      }
-    }
-  }
-  return ret;
-}
-
-
 //for recursively process columns item in resolve_const_expr
 //just wrap columns process logic in resolve_const_expr
 int ObResolverUtils::resolve_columns_for_const_expr(ObRawExpr *&expr, ObArray<ObQualifiedName> &columns, ObResolverParams &resolve_params)

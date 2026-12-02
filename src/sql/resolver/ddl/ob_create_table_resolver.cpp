@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX SQL_RESV
 #include "sql/resolver/ddl/ob_create_table_resolver.h"
 #include "sql/resolver/ddl/create_table_command.h"
+#include "common/timezone/ob_time_convert.h"
 #include "sql/syntax.h"
 #include "sql/resolver/dml/ob_select_resolver.h"
 #include "sql/resolver/ddl/ob_fts_index_builder_util.h"
@@ -724,6 +725,51 @@ int ObCreateTableResolver::get_resolve_stats_from_table_schema(
   return ret;
 }
 
+static int apply_implicit_timestamp_default(const ObSQLSessionInfo &session,
+    const ObColumnResolveStat &stat, bool first, ObColumnSchemaV2 &column)
+{
+  int ret = OB_SUCCESS;
+  bool explicit_defaults = false;
+  if (OB_FAIL(session.get_explicit_defaults_for_timestamp(explicit_defaults))) {
+  } else {
+    auto &value = column.get_cur_default_value();
+    const command::TimestampDefaultFacts facts{explicit_defaults, column.is_generated_column(), first,
+        stat.is_set_null_, stat.is_set_default_value_, value.is_null(),
+        column.is_on_update_current_timestamp(), is_no_zero_date(session.get_sql_mode())};
+    using Default = command::ImplicitTimestampDefault;
+    switch (command::implicit_timestamp_default(facts)) {
+      case Default::Keep:
+        break;
+      case Default::Required:
+        column.set_nullable(false);
+        break;
+      case Default::Nullable:
+        column.set_nullable(true);
+        break;
+      case Default::CurrentTimestamp:
+        column.set_nullable(false);
+        value.set_ext(ObActionFlag::OP_DEFAULT_NOW_FLAG);
+        column.set_on_update_current_timestamp(true);
+        break;
+      case Default::Zero:
+        column.set_nullable(false);
+        value.set_timestamp(ObTimeConverter::ZERO_DATETIME);
+        break;
+      case Default::Null:
+        column.set_nullable(true);
+        value.set_null();
+        break;
+      case Default::InvalidDefault: {
+        ret = OB_INVALID_DEFAULT;
+        const ObString name = column.get_column_name_str();
+        LOG_USER_ERROR(OB_INVALID_DEFAULT, name.length(), name.ptr());
+        break;
+      }
+    }
+  }
+  return ret;
+}
+
 int ObCreateTableResolver::apply_table_element_plan(const command::CreationElementPlan &plan,
                                                      ObArray<int> &index_node_position_list)
 {
@@ -739,7 +785,7 @@ int ObCreateTableResolver::apply_table_element_plan(const command::CreationEleme
     ObCreateTableStmt *create_table_stmt = static_cast<ObCreateTableStmt*>(stmt_);
     int64_t foreign_key_count = 0;
     uint64_t autoinc_column_id = 0;
-    int64_t first_timestamp_index = -1;
+    bool seen_timestamp = false;
     int64_t row_data_length = 0;
     ObArray<ObColumnResolveStat> stats;
     ObTableSchema &table_schema = create_table_stmt->get_create_table_arg().schema_;
@@ -889,17 +935,9 @@ int ObCreateTableResolver::apply_table_element_plan(const command::CreationEleme
             }
           }
 
-          if (OB_SUCC(ret)) {
-            bool is_first_timestamp = false;
-            if (ObTimestampType == column.get_data_type()) {
-              if (-1 == first_timestamp_index) {
-                is_first_timestamp = true;
-                first_timestamp_index = column.get_column_id();
-              }
-              if (OB_FAIL(ObResolverUtils::resolve_timestamp_node(stat.is_set_null_, stat.is_set_default_value_,
-                                                                  is_first_timestamp, session_info_, column))) {
-              }
-            }
+          if (OB_SUCC(ret) && ObTimestampType == column.get_data_type()) {
+            OZ(apply_implicit_timestamp_default(*session_info_, stat, !seen_timestamp, column));
+            seen_timestamp = true;
           }
 
           if (OB_SUCC(ret)) {

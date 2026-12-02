@@ -376,6 +376,27 @@ mod ffi {
         expression_end: usize,
     }
 
+    struct TimestampDefaultFacts {
+        explicit_defaults: bool,
+        generated: bool,
+        first: bool,
+        declared_nullable: bool,
+        has_default: bool,
+        default_is_null: bool,
+        on_update: bool,
+        no_zero_date: bool,
+    }
+
+    enum ImplicitTimestampDefault {
+        Keep,
+        Required,
+        Nullable,
+        CurrentTimestamp,
+        Zero,
+        Null,
+        InvalidDefault,
+    }
+
     struct ScalarOptionContext {
         create_table: bool,
         alter_table: bool,
@@ -3307,6 +3328,7 @@ mod ffi {
         fn apply_generated_column_attributes(
             attributes: &[Node], ctx: Pin<&mut ColumnAttributeAdapter>, create: bool,
         ) -> ColumnAttributeResult;
+        fn implicit_timestamp_default(facts: TimestampDefaultFacts) -> ImplicitTimestampDefault;
 
         unsafe fn bind_default_value<'a>(
             node: &'a Node, context: &DefaultLiteralContext,
@@ -8296,6 +8318,38 @@ impl crate::column_default::LiteralServices for DefaultLiteralWire<'_> {
 
     fn date_unit(&mut self, name: &[u8], fallback: i64) -> i64 {
         ffi::default_date_unit(name, fallback)
+    }
+}
+
+fn implicit_timestamp_default(facts: ffi::TimestampDefaultFacts) -> ffi::ImplicitTimestampDefault {
+    use crate::column_default::{
+        self, DeclaredTimestampDefault as Declared, ImplicitTimestampDefault as Effective,
+        TimestampDefaultContext,
+    };
+    use ffi::ImplicitTimestampDefault as Wire;
+    let declared_default = if !facts.has_default {
+        Declared::Implicit
+    } else if facts.default_is_null {
+        Declared::Null
+    } else {
+        Declared::Value
+    };
+    match column_default::implicit_timestamp_default(TimestampDefaultContext {
+        explicit_defaults: facts.explicit_defaults,
+        generated: facts.generated,
+        first: facts.first,
+        declared_nullable: facts.declared_nullable,
+        declared_default,
+        on_update: facts.on_update,
+        no_zero_date: facts.no_zero_date,
+    }) {
+        Effective::Keep => Wire::Keep,
+        Effective::Required => Wire::Required,
+        Effective::Nullable => Wire::Nullable,
+        Effective::CurrentTimestamp => Wire::CurrentTimestamp,
+        Effective::Zero => Wire::Zero,
+        Effective::Null => Wire::Null,
+        Effective::InvalidDefault => Wire::InvalidDefault,
     }
 }
 
