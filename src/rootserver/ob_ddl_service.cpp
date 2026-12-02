@@ -90,8 +90,6 @@ struct IndexCatalogNames
 {
   rootserver::ObDDLService &service;
   const schema::ObTableSchema &table;
-  const rootserver::ObDDLService::AddIndexNameHashSet &added;
-  const rootserver::ObDDLService::DropIndexNameHashSet &dropped;
   schema::ObSchemaGetterGuard &guard;
 
   IndexNameCatalogFact lookup(const ObString &candidate) const
@@ -99,10 +97,7 @@ struct IndexCatalogNames
     bool present = false;
     const int ret = service.check_index_table_exist(table.get_database_id(), table.get_table_id(),
         candidate, guard, present);
-    const ObIndexNameHashWrapper key(candidate);
-    return {ret, present,
-        ret == OB_SUCCESS && added.exist_refactored(key) == OB_HASH_EXIST,
-        ret == OB_SUCCESS && dropped.exist_refactored(key) == OB_HASH_EXIST};
+    return {ret, present};
   }
 };
 
@@ -1791,8 +1786,7 @@ int ObDDLService::set_raw_table_options(
 
 int ObDDLService::assign_generated_index_name(ObCreateIndexArg &create_index_arg,
                                       const ObTableSchema &origin_table_schema,
-                                      const AddIndexNameHashSet &add_index_name_set,
-                                      const DropIndexNameHashSet &drop_index_name_set,
+                                      const sql::command::IndexNameHistory &history,
                                       ObSchemaGetterGuard &schema_guard,
                                       ObArenaAllocator &allocator)
 {
@@ -1801,9 +1795,8 @@ int ObDDLService::assign_generated_index_name(ObCreateIndexArg &create_index_arg
     ret = OB_ERR_UNEXPECTED;
   } else {
     const ObString &first_column = create_index_arg.index_columns_.at(0).column_name_;
-    const sql::command::IndexCatalogNames names{*this, origin_table_schema, add_index_name_set,
-        drop_index_name_set, schema_guard};
-    const auto result = sql::command::select_catalog_index_name(names, sql::sql_bytes(first_column),
+    const sql::command::IndexCatalogNames names{*this, origin_table_schema, schema_guard};
+    const auto result = sql::command::select_catalog_index_name(names, history, sql::sql_bytes(first_column),
         number::ObNumber::MAX_PRINTABLE_SIZE - 1);
     if (result.code != OB_SUCCESS) {
       ret = result.code;
@@ -1813,6 +1806,41 @@ int ObDDLService::assign_generated_index_name(ObCreateIndexArg &create_index_arg
     }
   }
   return ret;
+}
+
+static int report_index_name_conflict(sql::command::IndexAlterNameResult result,
+    const ObString &source, const ObString &target, const ObString &table)
+{
+  using Status = sql::command::IndexNameConflict;
+  if (result.code != OB_SUCCESS) {
+    return result.code;
+  }
+  switch (result.status) {
+    case Status::Ok:
+      return OB_SUCCESS;
+    case Status::DuplicateTarget:
+      LOG_USER_ERROR(OB_ERR_KEY_NAME_DUPLICATE, target.length(), target.ptr());
+      return OB_ERR_KEY_NAME_DUPLICATE;
+    case Status::MissingOrigin:
+      LOG_USER_ERROR(OB_ERR_KEY_DOES_NOT_EXISTS, source.length(), source.ptr(), table.length(), table.ptr());
+      return OB_ERR_KEY_DOES_NOT_EXISTS;
+    case Status::RepeatedDrop:
+      LOG_USER_ERROR(OB_ERR_KEY_COLUMN_DOES_NOT_EXITS, source.length(), source.ptr());
+      return OB_ERR_KEY_COLUMN_DOES_NOT_EXITS;
+    case Status::VisibilityChanged: {
+      ObCStringHelper helper;
+      LOG_USER_ERROR(OB_ERR_WRONG_OBJECT, helper.convert(source), "visible attribute", "updated");
+      return OB_ERR_WRONG_OBJECT;
+    }
+    case Status::RepeatedVisibility:
+      LOG_USER_ERROR(OB_ERR_ALTER_TABLE_ALTER_DUPLICATED_INDEX, source.length(), source.ptr());
+      return OB_ERR_ALTER_TABLE_ALTER_DUPLICATED_INDEX;
+    case Status::AlreadyRecorded:
+      return OB_HASH_EXIST;
+    case Status::Capacity:
+      return OB_HASH_FULL;
+  }
+  return OB_ERR_UNEXPECTED;
 }
 
 int ObDDLService::check_index_table_exist(const uint64_t database_id,
@@ -4947,435 +4975,302 @@ int ObDDLService::alter_table_index(obcall::ObAlterTableArg &alter_table_arg,
   ObIArray<obcall::ObDDLRes> &ddl_res_array = res.ddl_res_array_;
   new_fetched_snapshot = 0;
   int64_t max_schema_version = 0;
-  // To many hashset will fill up the stack, construct them on heap instead
-  HEAP_VAR(AddIndexNameHashSet, add_index_name_set) {
-  HEAP_VAR(DropIndexNameHashSet, drop_index_name_set) {
-  HEAP_VAR(RenameIndexNameHashSet, rename_ori_index_name_set) {
-  HEAP_VAR(RenameIndexNameHashSet, rename_new_index_name_set) {
-  HEAP_VAR(AlterIndexNameHashSet, alter_index_name_set) {
-    for (int64_t i = 0; OB_SUCC(ret) && i < index_arg_list.size(); ++i) {
-      ObIndexArg *index_arg = index_arg_list.at(i);
-      int64_t index_count = new_table_schema.get_index_count();
-      int64_t index_aux_count = new_table_schema.get_index_tid_count();
-      if (OB_ISNULL(index_arg)) {
-        ret = OB_INVALID_ARGUMENT;
-      } else {
-        if (index_arg->index_action_type_ == ObIndexArg::ADD_INDEX) {
-          ObCreateIndexArg *create_index_arg = static_cast<ObCreateIndexArg *>(index_arg);
-          const bool is_check_fts_index_conflict = !create_index_arg->is_inner_ && share::schema::is_fts_or_multivalue_index(create_index_arg->index_type_);
-          if (is_check_fts_index_conflict && OB_FAIL(check_fts_index_conflict( origin_table_schema.get_table_id()))) {
-            if (OB_EAGAIN != ret) {
-            }
-          } else if (OB_MAX_AUX_TABLE_PER_MAIN_TABLE <= index_aux_count || OB_MAX_INDEX_PER_TABLE <= index_count) {
-            ret = OB_ERR_TOO_MANY_KEYS;
-            LOG_USER_ERROR(OB_ERR_TOO_MANY_KEYS, OB_MAX_INDEX_PER_TABLE);
-            LOG_WARN("too many index or index aux for table!",
-                     K(index_count), K(OB_MAX_INDEX_PER_TABLE), K(index_aux_count), K(OB_MAX_AUX_TABLE_PER_MAIN_TABLE));
+  auto history = sql::command::new_index_name_history(OB_MAX_COLUMN_NUMBER);
+  const sql::command::IndexCatalogNames catalog{*this, origin_table_schema, schema_guard};
+  const ObString &table_name = origin_table_schema.get_table_name_str();
+  for (int64_t i = 0; OB_SUCC(ret) && i < index_arg_list.size(); ++i) {
+    ObIndexArg *index_arg = index_arg_list.at(i);
+    int64_t index_count = new_table_schema.get_index_count();
+    int64_t index_aux_count = new_table_schema.get_index_tid_count();
+    if (OB_ISNULL(index_arg)) {
+      ret = OB_INVALID_ARGUMENT;
+    } else {
+      if (index_arg->index_action_type_ == ObIndexArg::ADD_INDEX) {
+        ObCreateIndexArg *create_index_arg = static_cast<ObCreateIndexArg *>(index_arg);
+        const bool is_check_fts_index_conflict = !create_index_arg->is_inner_ && share::schema::is_fts_or_multivalue_index(create_index_arg->index_type_);
+        if (is_check_fts_index_conflict && OB_FAIL(check_fts_index_conflict( origin_table_schema.get_table_id()))) {
+          if (OB_EAGAIN != ret) {
           }
-          if (!new_table_schema.is_partitioned_table()
-              && !create_index_arg->index_schema_.is_partitioned_table()) {
-            if (INDEX_TYPE_NORMAL_GLOBAL == create_index_arg->index_type_) {
-              create_index_arg->index_type_ = INDEX_TYPE_NORMAL_GLOBAL_LOCAL_STORAGE;
-            } else if (INDEX_TYPE_UNIQUE_GLOBAL == create_index_arg->index_type_) {
-              create_index_arg->index_type_ = INDEX_TYPE_UNIQUE_GLOBAL_LOCAL_STORAGE;
-            } else if (INDEX_TYPE_SPATIAL_GLOBAL == create_index_arg->index_type_) {
-              create_index_arg->index_type_ = INDEX_TYPE_SPATIAL_GLOBAL_LOCAL_STORAGE;
-            }
+        } else if (OB_MAX_AUX_TABLE_PER_MAIN_TABLE <= index_aux_count || OB_MAX_INDEX_PER_TABLE <= index_count) {
+          ret = OB_ERR_TOO_MANY_KEYS;
+          LOG_USER_ERROR(OB_ERR_TOO_MANY_KEYS, OB_MAX_INDEX_PER_TABLE);
+          LOG_WARN("too many index or index aux for table!",
+                   K(index_count), K(OB_MAX_INDEX_PER_TABLE), K(index_aux_count), K(OB_MAX_AUX_TABLE_PER_MAIN_TABLE));
+        }
+        if (!new_table_schema.is_partitioned_table()
+            && !create_index_arg->index_schema_.is_partitioned_table()) {
+          if (INDEX_TYPE_NORMAL_GLOBAL == create_index_arg->index_type_) {
+            create_index_arg->index_type_ = INDEX_TYPE_NORMAL_GLOBAL_LOCAL_STORAGE;
+          } else if (INDEX_TYPE_UNIQUE_GLOBAL == create_index_arg->index_type_) {
+            create_index_arg->index_type_ = INDEX_TYPE_UNIQUE_GLOBAL_LOCAL_STORAGE;
+          } else if (INDEX_TYPE_SPATIAL_GLOBAL == create_index_arg->index_type_) {
+            create_index_arg->index_type_ = INDEX_TYPE_SPATIAL_GLOBAL_LOCAL_STORAGE;
           }
-          if (OB_SUCC(ret)) {
-            if (create_index_arg->index_type_ == INDEX_TYPE_PRIMARY) {
-              if (new_table_schema.get_rowkey_column_num() > 0) {
-                if (new_table_schema.is_table_without_pk()) {
-                  ret = OB_NOT_SUPPORTED;
-                } else {
-                  ret = OB_ERR_MULTIPLE_PRI_KEY;
+        }
+        if (OB_SUCC(ret)) {
+          if (create_index_arg->index_type_ == INDEX_TYPE_PRIMARY) {
+            if (new_table_schema.get_rowkey_column_num() > 0) {
+              if (new_table_schema.is_table_without_pk()) {
+                ret = OB_NOT_SUPPORTED;
+              } else {
+                ret = OB_ERR_MULTIPLE_PRI_KEY;
+              }
+            }
+            continue;
+          }
+        }
+        if (OB_FAIL(ret)) {
+        } else if (create_index_arg->index_name_.empty()) {
+          ret = assign_generated_index_name(*create_index_arg, new_table_schema, *history, schema_guard, allocator);
+        } else {
+          const ObString &name = create_index_arg->index_name_;
+          ret = report_index_name_conflict(sql::command::check_index_add_name(catalog, *history, sql::sql_bytes(name)),
+              name, name, table_name);
+        }
+        if (OB_SUCC(ret)) {
+          HEAP_VARS_3((ObTableSchema, index_schema),
+                      (obcall::ObCreateIndexArg, my_arg),
+                      (obcall::ObCreateIndexArg, tmp_arg)){
+            ObArray<ObColumnSchemaV2*> gen_columns;
+            bool global_storage = INDEX_TYPE_NORMAL_GLOBAL == create_index_arg->index_type_
+                                  || INDEX_TYPE_UNIQUE_GLOBAL == create_index_arg->index_type_
+                                  || INDEX_TYPE_SPATIAL_GLOBAL == create_index_arg->index_type_;
+            if (global_storage) {
+              if (OB_FAIL(ret)) {
+              } else if (OB_FAIL(index_schema.assign(create_index_arg->index_schema_))) {
+              }
+            }
+            bool global_index_without_column_info = !create_index_arg->index_schema_.is_partitioned_table();
+
+            common::ObDocIDType doc_id_type = ObDocIDType::INVALID;
+            if (OB_FAIL(ret)) {
+            } else if (OB_FAIL(ObFtsIndexBuilderUtil::determine_docid_type(origin_table_schema, doc_id_type))) {
+            }
+
+            const bool need_rowkey_doc = (doc_id_type == ObDocIDType::TABLET_SEQUENCE);
+            bool rowkey_doc_exist = false;
+            bool is_generate_rowkey_doc = false;
+            if (OB_FAIL(ret)) {
+            } else if (OB_FAIL(my_arg.assign(*create_index_arg))) {
+            } else if (need_rowkey_doc && share::schema::is_fts_or_multivalue_index(my_arg.index_type_)) {
+              if (OB_FAIL(ObFtsIndexBuilderUtil::check_fts_aux_index_schema_exist(new_table_schema,
+                                                                                  my_arg,
+                                                                                  INDEX_TYPE_ROWKEY_DOC_ID_LOCAL,
+                                                                                  schema_guard,
+                                                                                  *this,
+                                                                                  allocator,
+                                                                                  rowkey_doc_exist))) {
+              } else if (!rowkey_doc_exist) {
+                // 1. generate rowkey doc schema if not exist
+                // 2. otherwise generate fts index aux schema
+                my_arg.index_type_ = INDEX_TYPE_ROWKEY_DOC_ID_LOCAL;
+                is_generate_rowkey_doc = true;
+              }
+            }
+
+            if (OB_FAIL(ret)) {
+            } else if (share::schema::is_fts_index(my_arg.index_type_) &&
+                OB_FAIL(ObFtsIndexBuilderUtil::generate_fts_aux_index_name(my_arg, &allocator))) {
+            } else if (is_only_add_index_on_empty_table && FALSE_IT(my_arg.index_option_.index_status_ = INDEX_STATUS_AVAILABLE)) {
+            } else if (OB_FAIL(ObIndexBuilderUtil::adjust_expr_index_args(
+                    my_arg, new_table_schema, allocator, gen_columns))) {
+            } else if (is_generate_rowkey_doc &&
+                       OB_FAIL(ObDDLLock::lock_table_in_trans(new_table_schema, transaction::tablelock::EXCLUSIVE, trans))) {
+            } else if (OB_FAIL(index_builder.generate_schema(my_arg,
+                                                             new_table_schema,
+                                                             global_index_without_column_info,
+                                                             true, /*generate_id*/
+                                                             index_schema))) {
+            } else if (OB_FAIL(ddl_operator.alter_table_create_index(new_table_schema,
+                                                                    gen_columns,
+                                                                    index_schema,
+                                                                    trans))) {
+            } else if (is_only_add_index_on_empty_table
+                       && FALSE_IT(max_schema_version = std::max(max_schema_version, index_schema.get_schema_version()))) {
+            } else {
+              // The index data is stored separately from the main table,
+              // the partition needs to be built, and insert ori_schema_version in the outer insert
+              if (index_schema.has_tablet()
+                  && OB_FAIL(create_index_tablet(index_schema, trans, schema_guard, true/*need_check_tablet_cnt*/, data_format_version, is_only_add_index_on_empty_table))) {
+              }
+
+              if (OB_SUCC(ret) && is_generate_rowkey_doc) {
+                if (OB_FAIL(ObDDLTaskUtil::write_defensive_and_obtain_snapshot(trans,
+                                                                           new_table_schema,
+                                                                           index_schema,
+                                                                           get_schema_service().get_schema_service(),
+                                                                           new_fetched_snapshot))) {
                 }
               }
-              continue;
+
+              if (OB_SUCC(ret)) {
+                const ObString &name = create_index_arg->index_name_;
+                if (OB_FAIL(create_index_arg->index_schema_.assign(index_schema))) {
+                } else {
+                  ret = report_index_name_conflict(sql::command::record_index_add_name(*history, sql::sql_bytes(name)),
+                      name, name, table_name);
+                }
+              }
             }
           }
-          if (OB_FAIL(ret)) {
-          } else if (create_index_arg->index_name_.empty()) {
-            if (OB_FAIL(assign_generated_index_name(*create_index_arg,
-                                            new_table_schema,
-                                            add_index_name_set,
-                                            drop_index_name_set,
-                                            schema_guard,
-                                            allocator))) {
+        }
+      } else if (ObIndexArg::DROP_INDEX == index_arg->index_action_type_) {
+        ObDropIndexArg *drop_index_arg = static_cast<ObDropIndexArg *>(index_arg);
+        const ObString &index_name = drop_index_arg->index_name_;
+        ret = report_index_name_conflict(sql::command::prepare_index_drop_name(*history, sql::sql_bytes(index_name)),
+            index_name, index_name, table_name);
+        if (OB_SUCC(ret)) {
+          const ObTableSchema *index_table_schema = nullptr;
+          bool have_index = false;
+          const common::ObIArray<ObForeignKeyInfo> &foreign_key_infos = origin_table_schema.get_foreign_key_infos();
+          if (OB_FAIL(get_index_schema_by_name(
+              origin_table_schema.get_table_id(),
+              origin_table_schema.get_database_id(),
+              *drop_index_arg,
+              schema_guard,
+              index_table_schema))) {
+          } else if (OB_ISNULL(index_table_schema)) {
+            ret = OB_ERR_CANT_DROP_FIELD_OR_KEY;
+            LOG_USER_ERROR(OB_ERR_CANT_DROP_FIELD_OR_KEY, drop_index_arg->index_name_.length(), drop_index_arg->index_name_.ptr());
+          } else if (index_table_schema->is_in_recyclebin()) {
+            ret = OB_ERR_OPERATION_ON_RECYCLE_OBJECT;
+          } else if (OB_FAIL(check_index_on_foreign_key(index_table_schema,
+                                                        foreign_key_infos,
+                                                        have_index))) {
+          } else if (have_index) {
+            if (index_table_schema->is_unique_index()) {
+              ret = OB_ERR_ATLER_TABLE_ILLEGAL_FK;
+            } else {
+              ObString index_name;
+              if (OB_FAIL(ObTableSchema::get_index_name(allocator,
+                index_table_schema->get_data_table_id(),
+                index_table_schema->get_table_name_str(),
+                index_name))) {
+              } else {
+                ret = OB_ERR_ATLER_TABLE_ILLEGAL_FK_DROP_INDEX;
+                LOG_USER_ERROR(OB_ERR_ATLER_TABLE_ILLEGAL_FK_DROP_INDEX, index_name.length(), index_name.ptr());
+              }
+            }
+          } else if (!drop_index_arg->is_inner_ && index_table_schema->is_unavailable_index()) {
+            ret = OB_NOT_SUPPORTED;
+            LOG_USER_ERROR(OB_NOT_SUPPORTED, "dropping a building index is");
+          } else if (drop_index_arg->is_add_to_scheduler_) {
+            if (OB_FAIL(drop_index_to_scheduler_(trans, schema_guard, alter_table_arg.allocator_, origin_table_schema,
+                                                 nullptr /*inc_tablet_ids*/, nullptr /*del_tablet_ids*/, drop_index_arg,
+                                                 ddl_operator, res, ddl_tasks))) {
             }
           } else {
-            ObString index_name = create_index_arg->index_name_;
-            ObString index_table_name;
-            bool is_exist = false;
-            if (OB_FAIL(check_index_table_exist(origin_table_schema.get_database_id(),
-                                                origin_table_schema.get_table_id(),
-                                                index_name,
-                                                schema_guard,
-                                                is_exist))) {
-            } else {
-              ObIndexNameHashWrapper index_key(index_name);
-              if (!is_exist) {
-                if (OB_HASH_EXIST == add_index_name_set.exist_refactored(index_key)) {
-                  //alter table t1 add index c1, add index c1
-                  is_exist = true;
-                } else if (OB_HASH_EXIST == rename_new_index_name_set.exist_refactored(index_key)) {
-                  //alter table t1 rename index ori_idx to new_idx, add index new_idx // MySQL supports this behavior
-                  is_exist = true;
-                }
-              } else {
-                if (OB_HASH_EXIST == drop_index_name_set.exist_refactored(index_key)) {
-                  //alter table t1 drop index c1, add index c1
-                  is_exist = false;
-                } else if (OB_HASH_EXIST == rename_ori_index_name_set.exist_refactored(index_key)) {
-                  //alter table t1 rename index ori_idx to new_idx, add index ori_idx // MySQL supports this behavior
-                  is_exist = false;
-                }
-              }
-              if (is_exist) {
-                ret = OB_ERR_KEY_NAME_DUPLICATE;
-                LOG_USER_ERROR(OB_ERR_KEY_NAME_DUPLICATE, index_name.length(), index_name.ptr());
-              }
+            if (OB_FAIL(ddl_operator.alter_table_drop_index(
+                index_table_schema,
+                new_table_schema,
+                trans))) {
             }
           }
-          if (OB_SUCC(ret)) {
-            HEAP_VARS_3((ObTableSchema, index_schema),
-                        (obcall::ObCreateIndexArg, my_arg),
-                        (obcall::ObCreateIndexArg, tmp_arg)){
-              ObArray<ObColumnSchemaV2*> gen_columns;
-              bool global_storage = INDEX_TYPE_NORMAL_GLOBAL == create_index_arg->index_type_
-                                    || INDEX_TYPE_UNIQUE_GLOBAL == create_index_arg->index_type_
-                                    || INDEX_TYPE_SPATIAL_GLOBAL == create_index_arg->index_type_;
-              if (global_storage) {
-                if (OB_FAIL(ret)) {
-                } else if (OB_FAIL(index_schema.assign(create_index_arg->index_schema_))) {
-                }
-              }
-              bool global_index_without_column_info = !create_index_arg->index_schema_.is_partitioned_table();
-
-              common::ObDocIDType doc_id_type = ObDocIDType::INVALID;
-              if (OB_FAIL(ret)) {
-              } else if (OB_FAIL(ObFtsIndexBuilderUtil::determine_docid_type(origin_table_schema, doc_id_type))) {
-              }
-
-              const bool need_rowkey_doc = (doc_id_type == ObDocIDType::TABLET_SEQUENCE);
-              bool rowkey_doc_exist = false;
-              bool is_generate_rowkey_doc = false;
-              if (OB_FAIL(ret)) {
-              } else if (OB_FAIL(my_arg.assign(*create_index_arg))) {
-              } else if (need_rowkey_doc && share::schema::is_fts_or_multivalue_index(my_arg.index_type_)) {
-                if (OB_FAIL(ObFtsIndexBuilderUtil::check_fts_aux_index_schema_exist(new_table_schema,
-                                                                                    my_arg,
-                                                                                    INDEX_TYPE_ROWKEY_DOC_ID_LOCAL,
-                                                                                    schema_guard,
-                                                                                    *this,
-                                                                                    allocator,
-                                                                                    rowkey_doc_exist))) {
-                } else if (!rowkey_doc_exist) {
-                  // 1. generate rowkey doc schema if not exist
-                  // 2. otherwise generate fts index aux schema
-                  my_arg.index_type_ = INDEX_TYPE_ROWKEY_DOC_ID_LOCAL;
-                  is_generate_rowkey_doc = true;
-                }
-              }
-
-              if (OB_FAIL(ret)) {
-              } else if (share::schema::is_fts_index(my_arg.index_type_) &&
-                  OB_FAIL(ObFtsIndexBuilderUtil::generate_fts_aux_index_name(my_arg, &allocator))) {
-              } else if (is_only_add_index_on_empty_table && FALSE_IT(my_arg.index_option_.index_status_ = INDEX_STATUS_AVAILABLE)) {
-              } else if (OB_FAIL(ObIndexBuilderUtil::adjust_expr_index_args(
-                      my_arg, new_table_schema, allocator, gen_columns))) {
-              } else if (is_generate_rowkey_doc &&
-                         OB_FAIL(ObDDLLock::lock_table_in_trans(new_table_schema, transaction::tablelock::EXCLUSIVE, trans))) {
-              } else if (OB_FAIL(index_builder.generate_schema(my_arg,
-                                                               new_table_schema,
-                                                               global_index_without_column_info,
-                                                               true, /*generate_id*/
-                                                               index_schema))) {
-              } else if (OB_FAIL(ddl_operator.alter_table_create_index(new_table_schema,
-                                                                      gen_columns,
-                                                                      index_schema,
-                                                                      trans))) {
-              } else if (is_only_add_index_on_empty_table 
-                         && FALSE_IT(max_schema_version = std::max(max_schema_version, index_schema.get_schema_version()))) {
-              } else {
-                // The index data is stored separately from the main table,
-                // the partition needs to be built, and insert ori_schema_version in the outer insert
-                if (index_schema.has_tablet()
-                    && OB_FAIL(create_index_tablet(index_schema, trans, schema_guard, true/*need_check_tablet_cnt*/, data_format_version, is_only_add_index_on_empty_table))) {
-                }
-
-                if (OB_SUCC(ret) && is_generate_rowkey_doc) {
-                  if (OB_FAIL(ObDDLTaskUtil::write_defensive_and_obtain_snapshot(trans,
-                                                                             new_table_schema,
-                                                                             index_schema,
-                                                                             get_schema_service().get_schema_service(),
-                                                                             new_fetched_snapshot))) {
-                  }
-                }
-
-                if (OB_SUCC(ret)) {
-                  ObIndexNameHashWrapper index_key(create_index_arg->index_name_);
-                  if (OB_FAIL(create_index_arg->index_schema_.assign(index_schema))) {
-                  } else if (OB_FAIL(add_index_name_set.set_refactored(index_key))) {
-                  }
-                }
-              }
-            }
+        }
+      } else if (index_arg->index_action_type_ == ObIndexArg::ALTER_INDEX) {
+        ObAlterIndexArg *alter_index_arg = static_cast<ObAlterIndexArg *>(index_arg);
+        const ObString &index_name = alter_index_arg->index_name_;
+        const auto name = sql::sql_bytes(index_name);
+        ret = report_index_name_conflict(sql::command::check_index_visibility_name(catalog, *history, name),
+            index_name, index_name, table_name);
+        if (OB_FAIL(ret)) {
+        } else if (OB_FAIL(ddl_operator.alter_table_alter_index(
+                      origin_table_schema.get_table_id(),
+                      origin_table_schema.get_database_id(),
+                      *alter_index_arg,
+                      trans))) {
+        } else {
+          ret = report_index_name_conflict(sql::command::record_index_visibility_name(*history, name),
+              index_name, index_name, table_name);
+        }
+      } else if (ObIndexArg::DROP_FOREIGN_KEY == index_arg->index_action_type_) {
+        ObDropForeignKeyArg *drop_foreign_key_arg = static_cast<ObDropForeignKeyArg *>(index_arg);
+        const ObForeignKeyInfo *parent_table_mock_foreign_key_info = NULL;
+        if (OB_FAIL(ddl_operator.alter_table_drop_foreign_key(origin_table_schema, *drop_foreign_key_arg, trans, parent_table_mock_foreign_key_info,
+            origin_table_schema.get_in_offline_ddl_white_list()))) {
+        } else if (NULL != parent_table_mock_foreign_key_info) {
+          if (OB_FAIL(drop_parent_table_mock_foreign_key_infos_array.push_back(parent_table_mock_foreign_key_info))) {
           }
-        } else if (ObIndexArg::DROP_INDEX == index_arg->index_action_type_) {
-          ObDropIndexArg *drop_index_arg = static_cast<ObDropIndexArg *>(index_arg);
-          
-          
-          const ObString &index_name = drop_index_arg->index_name_;
-          ObIndexNameHashWrapper index_key(index_name);
-          if (OB_HASH_EXIST == drop_index_name_set.exist_refactored(index_key)) {
-            //already drop in the same alter table clause
-            ret = OB_ERR_KEY_COLUMN_DOES_NOT_EXITS;
-            LOG_USER_ERROR(OB_ERR_KEY_COLUMN_DOES_NOT_EXITS, index_name.length(), index_name.ptr());
-          } else if (OB_FAIL(rename_ori_index_name_set.set_refactored(index_key))) {
-            // alter table rename ori_idx to new_idx, drop ori_idx
-            ret = OB_ERR_KEY_DOES_NOT_EXISTS;
-            const ObString &data_table_name = origin_table_schema.get_table_name_str();
-            LOG_USER_ERROR(OB_ERR_KEY_DOES_NOT_EXISTS, index_name.length(), index_name.ptr(), data_table_name.length(),
-                          data_table_name.ptr());
-          } else if (OB_FAIL(drop_index_name_set.set_refactored(index_key))) {
-          }
-          if (OB_SUCC(ret)) {
-            const ObTableSchema *index_table_schema = nullptr;
-            bool have_index = false;
-            const common::ObIArray<ObForeignKeyInfo> &foreign_key_infos = origin_table_schema.get_foreign_key_infos();
-            if (OB_FAIL(get_index_schema_by_name(
-                origin_table_schema.get_table_id(),
-                origin_table_schema.get_database_id(),
-                *drop_index_arg,
-                schema_guard,
-                index_table_schema))) {
-            } else if (OB_ISNULL(index_table_schema)) {
-              ret = OB_ERR_CANT_DROP_FIELD_OR_KEY;
-              LOG_USER_ERROR(OB_ERR_CANT_DROP_FIELD_OR_KEY, drop_index_arg->index_name_.length(), drop_index_arg->index_name_.ptr());
-            } else if (index_table_schema->is_in_recyclebin()) {
-              ret = OB_ERR_OPERATION_ON_RECYCLE_OBJECT;
-            } else if (OB_FAIL(check_index_on_foreign_key(index_table_schema,
-                                                          foreign_key_infos,
-                                                          have_index))) {
-            } else if (have_index) {
-              if (index_table_schema->is_unique_index()) {
-                ret = OB_ERR_ATLER_TABLE_ILLEGAL_FK;
-              } else {
-                ObString index_name;
-                if (OB_FAIL(ObTableSchema::get_index_name(allocator,
-                  index_table_schema->get_data_table_id(),
-                  index_table_schema->get_table_name_str(),
-                  index_name))) {
-                } else {
-                  ret = OB_ERR_ATLER_TABLE_ILLEGAL_FK_DROP_INDEX;
-                  LOG_USER_ERROR(OB_ERR_ATLER_TABLE_ILLEGAL_FK_DROP_INDEX, index_name.length(), index_name.ptr());
-                }
-              }
-            } else if (!drop_index_arg->is_inner_ && index_table_schema->is_unavailable_index()) {
-              ret = OB_NOT_SUPPORTED;
-              LOG_USER_ERROR(OB_NOT_SUPPORTED, "dropping a building index is");
-            } else if (drop_index_arg->is_add_to_scheduler_) {
-              if (OB_FAIL(drop_index_to_scheduler_(trans, schema_guard, alter_table_arg.allocator_, origin_table_schema,
-                                                   nullptr /*inc_tablet_ids*/, nullptr /*del_tablet_ids*/, drop_index_arg,
-                                                   ddl_operator, res, ddl_tasks))) {
-              }
-            } else {
-              if (OB_FAIL(ddl_operator.alter_table_drop_index(
-                  index_table_schema,
-                  new_table_schema,
-                  trans))) {
-              }
-            }
-          }
-        } else if (index_arg->index_action_type_ == ObIndexArg::ALTER_INDEX) {
-          ObAlterIndexArg *alter_index_arg = static_cast<ObAlterIndexArg *>(index_arg);
-          
-          
-          const ObString &index_name = alter_index_arg->index_name_;
-          ObIndexNameHashWrapper index_key(index_name);
-          bool is_exist = false;
-          if (OB_FAIL(check_index_table_exist(origin_table_schema.get_database_id(),
-                                              origin_table_schema.get_table_id(),
-                                              index_name,
-                                              schema_guard,
-                                              is_exist))) {
-          } else {
-            if (is_exist) {
-              if (OB_HASH_EXIST == drop_index_name_set.exist_refactored(index_key)) {
-                //alter table t1 drop index c1, alter index c1
-                is_exist = false;
-              } else if ((OB_HASH_EXIST == rename_ori_index_name_set.exist_refactored(index_key))
-                  || (OB_HASH_EXIST == rename_new_index_name_set.exist_refactored(index_key))) {
-                //FIXME(juxanxue): we don't support alter visible and rename index operations in one statement
-                //alter table t1 rename ori_idx to new_idx, alter ori_idx
-                //alter table t1 rename ori_idx to new_idx, alter new_idx
-                //In current cases, alter index will override the rename index operation
-                is_exist = false;
-              }
-            }
-            if (!is_exist) {
-              ret = OB_ERR_KEY_DOES_NOT_EXISTS;
-              const ObString &data_table_name = origin_table_schema.get_table_name_str();
-              LOG_USER_ERROR(OB_ERR_KEY_DOES_NOT_EXISTS, index_name.length(), index_name.ptr(), data_table_name.length(),
-                            data_table_name.ptr());
-            }
-          }
-          if (OB_SUCC(ret)) {
-            if (OB_FAIL(ddl_operator.alter_table_alter_index(
+        }
+      } else if (ObIndexArg::ALTER_INDEX_PARALLEL == index_arg->index_action_type_) {
+        ObAlterIndexParallelArg *alter_index_parallel_arg =
+          static_cast<ObAlterIndexParallelArg *>(index_arg);
+        bool is_exist = false;
+        if (OB_FAIL(check_index_table_exist(origin_table_schema.get_database_id(),
+                                    origin_table_schema.get_table_id(),
+                                    alter_index_parallel_arg->index_name_,
+                                    schema_guard,
+                                    is_exist))) {
+
+        } else if (!is_exist) {
+          ret = OB_ERR_KEY_DOES_NOT_EXISTS;
+          const ObString &index_name = alter_index_parallel_arg->index_name_;
+          const ObString &data_table_name = origin_table_schema.get_table_name_str();
+          LOG_USER_ERROR(OB_ERR_KEY_DOES_NOT_EXISTS, index_name.length(), index_name.ptr(),
+                         data_table_name.length(), data_table_name.ptr());
+        } else if (OB_FAIL(ddl_operator.alter_index_table_parallel(
+                   origin_table_schema.get_table_id(),
+                   origin_table_schema.get_database_id(),
+                   *alter_index_parallel_arg,
+                   trans))) {
+        }
+      } else if (ObIndexArg::RENAME_INDEX == index_arg->index_action_type_) {
+        ObRenameIndexArg *rename_index_arg = static_cast<ObRenameIndexArg *>(index_arg);
+        const ObString &ori_index_name = rename_index_arg->origin_index_name_;
+        const ObString &new_index_name = rename_index_arg->new_index_name_;
+        const auto source = sql::sql_bytes(ori_index_name);
+        const auto target = sql::sql_bytes(new_index_name);
+
+        DEBUG_SYNC(BEFORE_RENAME_INDEX);
+
+        if (OB_FAIL(report_index_name_conflict(
+            sql::command::check_index_rename_names(catalog, *history, source, target),
+            ori_index_name, new_index_name, table_name))) {
+        } else if (OB_FAIL(ObVectorIndexUtil::check_rename_rebuild_confilt(schema_guard, trans, *this, origin_table_schema, ori_index_name))) {
+        } else {
+          SMART_VAR(ObTableSchema, new_index_schema) {
+            if (OB_FAIL(ddl_operator.alter_table_rename_index(
                         origin_table_schema.get_table_id(),
                         origin_table_schema.get_database_id(),
-                        *alter_index_arg,
-                        trans))) {
-            } else if (OB_HASH_EXIST == alter_index_name_set.exist_refactored(index_key)) {
-              ret = OB_ERR_ALTER_TABLE_ALTER_DUPLICATED_INDEX;
-              LOG_USER_ERROR(OB_ERR_ALTER_TABLE_ALTER_DUPLICATED_INDEX, index_name.length(), index_name.ptr());
-            } else if (OB_FAIL(alter_index_name_set.set_refactored(index_key))) {
+                        *rename_index_arg,
+                        nullptr /* new_index_status */,
+                        false, /* is_in_deleting */
+                        trans,
+                        new_index_schema))) {
             }
           }
-        } else if (ObIndexArg::DROP_FOREIGN_KEY == index_arg->index_action_type_) {
-          ObDropForeignKeyArg *drop_foreign_key_arg = static_cast<ObDropForeignKeyArg *>(index_arg);
-          const ObForeignKeyInfo *parent_table_mock_foreign_key_info = NULL;
-          if (OB_FAIL(ddl_operator.alter_table_drop_foreign_key(origin_table_schema, *drop_foreign_key_arg, trans, parent_table_mock_foreign_key_info,
-              origin_table_schema.get_in_offline_ddl_white_list()))) {
-          } else if (NULL != parent_table_mock_foreign_key_info) {
-            if (OB_FAIL(drop_parent_table_mock_foreign_key_infos_array.push_back(parent_table_mock_foreign_key_info))) {
-            }
-          }
-        } else if (ObIndexArg::ALTER_INDEX_PARALLEL == index_arg->index_action_type_) {
-          ObAlterIndexParallelArg *alter_index_parallel_arg =
-            static_cast<ObAlterIndexParallelArg *>(index_arg);
-          bool is_exist = false;
-          if (OB_FAIL(check_index_table_exist(origin_table_schema.get_database_id(),
-                                      origin_table_schema.get_table_id(),
-                                      alter_index_parallel_arg->index_name_,
-                                      schema_guard,
-                                      is_exist))) {
-
-          } else if (!is_exist) {
-            ret = OB_ERR_KEY_DOES_NOT_EXISTS;
-            const ObString &index_name = alter_index_parallel_arg->index_name_;
-            const ObString &data_table_name = origin_table_schema.get_table_name_str();
-            LOG_USER_ERROR(OB_ERR_KEY_DOES_NOT_EXISTS, index_name.length(), index_name.ptr(),
-                           data_table_name.length(), data_table_name.ptr());
-          } else if (OB_FAIL(ddl_operator.alter_index_table_parallel(
-                     origin_table_schema.get_table_id(),
-                     origin_table_schema.get_database_id(),
-                     *alter_index_parallel_arg,
-                     trans))) {
-          }
-        } else if (ObIndexArg::RENAME_INDEX == index_arg->index_action_type_) {
-          ObRenameIndexArg *rename_index_arg = static_cast<ObRenameIndexArg *>(index_arg);
-          const ObString &ori_index_name = rename_index_arg->origin_index_name_;
-          const ObString &new_index_name = rename_index_arg->new_index_name_;
-          bool is_exist_ori = false;
-          bool is_exist_new = false;
-          ObIndexNameHashWrapper ori_index_key(ori_index_name);
-          ObIndexNameHashWrapper new_index_key(new_index_name);
-          const ObTableSchema *orig_index_schema = nullptr;
-
-          DEBUG_SYNC(BEFORE_RENAME_INDEX);
-
-          // 1. check conflicts with origin index name
-          // 2. check confilicts with new index name
-          // 3. alter table rename index
-          if (OB_FAIL(check_index_table_exist(origin_table_schema.get_database_id(),
-                                              origin_table_schema.get_table_id(),
-                                              ori_index_name,
-                                              schema_guard,
-                                              is_exist_ori))) {
-          } else if (OB_FAIL(ret) || !is_exist_ori) {
-            LOG_WARN("failed to check origin index name exist!", K(ori_index_name));
-            const ObString &data_table_name = origin_table_schema.get_table_name_str();
-            ret = OB_ERR_KEY_DOES_NOT_EXISTS;
-            LOG_USER_ERROR(OB_ERR_KEY_DOES_NOT_EXISTS, ori_index_name.length(), ori_index_name.ptr(), data_table_name.length(), data_table_name.ptr());
-          } else if (OB_FAIL(ret) || (is_exist_ori && (OB_HASH_EXIST == add_index_name_set.exist_refactored(ori_index_key)))) {
-            // add ori_idx, rename ori_idx to new_idx // ERROR 1176 (42000): Key 'ori_idx' doesn't exist in table
-            LOG_WARN("failed to rename index that isn't added yet!", K(ori_index_name));
-            const ObString &data_table_name = origin_table_schema.get_table_name_str();
-            ret = OB_ERR_KEY_DOES_NOT_EXISTS;
-            LOG_USER_ERROR(OB_ERR_KEY_DOES_NOT_EXISTS, ori_index_name.length(), ori_index_name.ptr(), data_table_name.length(), data_table_name.ptr());
-          } else if (OB_FAIL(ret) || (OB_HASH_EXIST == alter_index_name_set.exist_refactored(ori_index_key))) {
-            // alter ori_idx, rename ori_idx to new_idx
-            //FIXME(juxanxue): we don't support alter visible and rename index operations in one statement
-            //In current cases, alter index will be overrided by the rename index operation
-            LOG_WARN("failed to rename index that is altering index visible attribute!", K(ori_index_name));
-            ret = OB_ERR_WRONG_OBJECT;
-            ObCStringHelper helper;
-            LOG_USER_ERROR(OB_ERR_WRONG_OBJECT, helper.convert(ori_index_name), "visible attribute", "updated");
-          } else if (OB_FAIL(check_index_table_exist(origin_table_schema.get_database_id(),
-                                              origin_table_schema.get_table_id(),
-                                              new_index_name,
-                                              schema_guard,
-                                              is_exist_new))) {
-          } else if (is_exist_new && !(OB_HASH_EXIST == drop_index_name_set.exist_refactored(new_index_key))) {
-            // Due to MySQL behavior, attemp to support scenario: drop idx_new, rename idx_ori to idx_new
-
-              ret = OB_ERR_KEY_NAME_DUPLICATE;
-              LOG_USER_ERROR(OB_ERR_KEY_NAME_DUPLICATE, new_index_name.length(), new_index_name.ptr());
-          } else if (OB_HASH_EXIST == add_index_name_set.exist_refactored(new_index_key)) {
-            // add new_idx, rename ori_idx to new_idx // ERROR 1061 (42000): Duplicate key name 'new_idx'
-            ret = OB_ERR_KEY_NAME_DUPLICATE;
-            LOG_USER_ERROR(OB_ERR_KEY_NAME_DUPLICATE, new_index_name.length(), new_index_name.ptr());
-          } else if (OB_HASH_EXIST == drop_index_name_set.exist_refactored(ori_index_key)) {
-              // drop ori_idx, rename ori_idx to new_idx
-              const ObString &data_table_name = origin_table_schema.get_table_name_str();
-              ret = OB_ERR_KEY_DOES_NOT_EXISTS;
-              LOG_USER_ERROR(OB_ERR_KEY_DOES_NOT_EXISTS, ori_index_name.length(), ori_index_name.ptr(), data_table_name.length(), data_table_name.ptr());
-          } else if (OB_FAIL(ObVectorIndexUtil::check_rename_rebuild_confilt(schema_guard, trans, *this, origin_table_schema, ori_index_name))) {
-          } else {
-            SMART_VAR(ObTableSchema, new_index_schema) {
-              if (OB_FAIL(ddl_operator.alter_table_rename_index(
-                          origin_table_schema.get_table_id(),
-                          origin_table_schema.get_database_id(),
-                          *rename_index_arg,
-                          nullptr /* new_index_status */,
-                          false, /* is_in_deleting */
-                          trans,
-                          new_index_schema))) {
-              }
-            }
-          }
-
-          if (OB_FAIL(ret)) {
-          } else if (OB_FAIL(rename_ori_index_name_set.set_refactored(ori_index_key))) {
-            const ObString &data_table_name = origin_table_schema.get_table_name_str();
-            //To be compatible with Mysql
-            ret = OB_ERR_KEY_DOES_NOT_EXISTS;
-            LOG_USER_ERROR(OB_ERR_KEY_DOES_NOT_EXISTS, ori_index_name.length(), ori_index_name.ptr(), data_table_name.length(), data_table_name.ptr());
-          } else if (OB_FAIL(rename_new_index_name_set.set_refactored(new_index_key))) {
-          }
-        } else {
-          ret = OB_ERR_UNEXPECTED;
         }
-      }
-    }
-    if (OB_SUCC(ret) && is_only_add_index_on_empty_table 
-                     && OB_FAIL(ObTabletBindingHelper::build_single_table_write_defensive(new_table_schema,
-                                                                                          max_schema_version,
-                                                                                          trans))) {
-    }
-    if (OB_SUCC(ret) && !drop_parent_table_mock_foreign_key_infos_array.empty()) {
-      ObArray<ObMockFKParentTableSchema> mock_fk_parent_table_schema_array;
-      ObArray<const ObMockFKParentTableSchema*> mock_fk_parent_table_schema_ptr_array;
-      ObSchemaService *schema_service = schema_service_->get_schema_service();
-      if (OB_ISNULL(schema_service)) {
+
+        if (OB_SUCC(ret)) {
+          ret = report_index_name_conflict(sql::command::record_index_rename_names(*history, source, target),
+              ori_index_name, new_index_name, table_name);
+        }
+      } else {
         ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(prepare_gen_mock_fk_parent_tables_for_drop_fks(
-          schema_guard,
-          drop_parent_table_mock_foreign_key_infos_array,
-          mock_fk_parent_table_schema_ptr_array,
-          mock_fk_parent_table_schema_array))) {
-      } else if (OB_FAIL(gen_mock_fk_parent_tables_for_drop_fks(
-                 schema_guard, mock_fk_parent_table_schema_ptr_array, mock_fk_parent_table_schema_array))) {
-      } else if (OB_FAIL(ddl_operator.deal_with_mock_fk_parent_tables(trans, schema_guard, mock_fk_parent_table_schema_array))) {
       }
     }
-  } // end of alter_index_name_set
-  } // end of rename_new_index_name_set
-  } // end of rename_ori_index_name_set
-  } // end of drop_index_name_set
-  } // end of add_index_name_set
+  }
+  if (OB_SUCC(ret) && is_only_add_index_on_empty_table
+                   && OB_FAIL(ObTabletBindingHelper::build_single_table_write_defensive(new_table_schema,
+                                                                                        max_schema_version,
+                                                                                        trans))) {
+  }
+  if (OB_SUCC(ret) && !drop_parent_table_mock_foreign_key_infos_array.empty()) {
+    ObArray<ObMockFKParentTableSchema> mock_fk_parent_table_schema_array;
+    ObArray<const ObMockFKParentTableSchema*> mock_fk_parent_table_schema_ptr_array;
+    ObSchemaService *schema_service = schema_service_->get_schema_service();
+    if (OB_ISNULL(schema_service)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (OB_FAIL(prepare_gen_mock_fk_parent_tables_for_drop_fks(
+        schema_guard,
+        drop_parent_table_mock_foreign_key_infos_array,
+        mock_fk_parent_table_schema_ptr_array,
+        mock_fk_parent_table_schema_array))) {
+    } else if (OB_FAIL(gen_mock_fk_parent_tables_for_drop_fks(
+               schema_guard, mock_fk_parent_table_schema_ptr_array, mock_fk_parent_table_schema_array))) {
+    } else if (OB_FAIL(ddl_operator.deal_with_mock_fk_parent_tables(trans, schema_guard, mock_fk_parent_table_schema_array))) {
+    }
+  }
   return ret;
 }
 
@@ -13646,148 +13541,119 @@ int ObDDLService::add_new_index_schema(obcall::ObAlterTableArg &alter_table_arg,
   } else if (OB_FAIL(new_table_schema.assign(hidden_table_schema))) {
   } else {
     ObIndexBuilder index_builder(*this);
-    HEAP_VAR(AddIndexNameHashSet, add_index_name_set) {
-    HEAP_VAR(DropIndexNameHashSet, drop_index_name_set) {
-      const ObSArray<ObIndexArg *> &index_arg_list = alter_table_arg.index_arg_list_;
-      for (int64_t i = 0; OB_SUCC(ret) && i < index_arg_list.size(); ++i) {
-        ObIndexArg *index_arg = const_cast<ObIndexArg *>(index_arg_list.at(i));
-        int64_t index_count = new_table_schema.get_index_count();
-        int64_t index_aux_count = new_table_schema.get_index_tid_count();
-        if (OB_ISNULL(index_arg)) {
-          ret = OB_INVALID_ARGUMENT;
-        } else {
-          if (index_arg->index_action_type_ == ObIndexArg::ADD_INDEX) {
-            if (OB_MAX_AUX_TABLE_PER_MAIN_TABLE <= index_aux_count || OB_MAX_INDEX_PER_TABLE <= index_count) {
-              ret = OB_ERR_TOO_MANY_KEYS;
-              LOG_USER_ERROR(OB_ERR_TOO_MANY_KEYS, OB_MAX_INDEX_PER_TABLE);
-              LOG_WARN("too many index or index aux for table!",
-                       K(index_count), K(OB_MAX_INDEX_PER_TABLE), K(index_aux_count), K(OB_MAX_AUX_TABLE_PER_MAIN_TABLE));
-            }
-            ObCreateIndexArg *create_index_arg = static_cast<ObCreateIndexArg *>(index_arg);
-            if (!new_table_schema.is_partitioned_table()
-                && !create_index_arg->index_schema_.is_partitioned_table()) {
-              if (INDEX_TYPE_NORMAL_GLOBAL == create_index_arg->index_type_) {
-                create_index_arg->index_type_ = INDEX_TYPE_NORMAL_GLOBAL_LOCAL_STORAGE;
-              } else if (INDEX_TYPE_UNIQUE_GLOBAL == create_index_arg->index_type_) {
-                create_index_arg->index_type_ = INDEX_TYPE_UNIQUE_GLOBAL_LOCAL_STORAGE;
-              }
-            }
-            if (OB_SUCC(ret)) {
-              if (create_index_arg->index_type_ == INDEX_TYPE_PRIMARY) {
-                if (new_table_schema.get_rowkey_column_num() > 0) {
-                  if (new_table_schema.is_table_without_pk()) {
-                    ret = OB_NOT_SUPPORTED;
-                  } else {
-                    ret = OB_ERR_MULTIPLE_PRI_KEY;
-                  }
-                }
-                continue;
-              }
-            }
-            if (create_index_arg->index_name_.empty()) {
-              // check whether the index table exists based on the origin table rather than the hidden one.
-              if (OB_FAIL(assign_generated_index_name(*create_index_arg,
-                                              orig_table_schema,
-                                              add_index_name_set,
-                                              drop_index_name_set,
-                                              schema_guard,
-                                              alter_table_arg.allocator_))) {
-              }
-            } else {
-              ObString index_name = create_index_arg->index_name_;
-              ObString index_table_name;
-              bool is_exist = false;
-              // check index exist should use orig_table_schema, otherwise cannot see old index
-              if (OB_FAIL(check_index_table_exist(orig_table_schema.get_database_id(),
-                                                  orig_table_schema.get_table_id(),
-                                                  index_name,
-                                                  schema_guard,
-                                                  is_exist))) {
-              } else {
-                ObIndexNameHashWrapper index_key(index_name);
-                if (!is_exist) {
-                  if (OB_HASH_EXIST == add_index_name_set.exist_refactored(index_key)) {
-                    //alter table t1 add index c1, add index c1
-                    is_exist = true;
-                  }
-                } else {
-                  if (OB_HASH_EXIST == drop_index_name_set.exist_refactored(index_key)) {
-                    //alter table t1 drop index c1, add index c1
-                    is_exist = false;
-                  }
-                }
-                if (is_exist) {
-                  ret = OB_ERR_KEY_NAME_DUPLICATE;
-                  LOG_USER_ERROR(OB_ERR_KEY_NAME_DUPLICATE, index_name.length(), index_name.ptr());
-                }
-              }
-            }
-            if (OB_SUCC(ret)) {
-              HEAP_VAR(ObTableSchema, index_schema) {
-                ObArray<ObColumnSchemaV2*> gen_columns;
-                bool global_storage = INDEX_TYPE_NORMAL_GLOBAL == create_index_arg->index_type_
-                                      || INDEX_TYPE_UNIQUE_GLOBAL == create_index_arg->index_type_;
-                if (global_storage) {
-                  if (OB_FAIL(index_schema.assign(create_index_arg->index_schema_))) {
-                  }
-                }
-                bool global_index_without_column_info = create_index_arg->index_schema_.is_partitioned_table() ? false : true;
-                if (OB_FAIL(ret)) {
-                } else if (OB_FAIL(ObIndexBuilderUtil::adjust_expr_index_args(
-                        *create_index_arg, new_table_schema, alter_table_arg.allocator_, gen_columns))) {
-                } else if (OB_FAIL(index_builder.generate_schema(*create_index_arg,
-                                                          new_table_schema,
-                                                          global_index_without_column_info,
-                                                          true, /*generate_id*/
-                                                          index_schema))) {
-                } else {
-                  bool is_exist = false;
-                  ObString final_index_name;
-                  if (OB_FAIL(build_hidden_table_index_schema_(
-                      hidden_table_schema, index_schema))) {
-                  } else if (OB_FAIL(index_schema.get_index_name(final_index_name))) {
-                  } else if (OB_FAIL(check_hidden_index_exist(index_schema.get_database_id(),
-                      orig_table_schema,
-                      final_index_name,
-                      schema_guard,
-                      is_exist))) {
-                  } else if (is_exist) {
-                    ret = OB_EAGAIN;
-                    LOG_WARN("index name conflict, need retry", K(index_schema.get_table_id()), K(index_schema.get_table_name_str()));
-                  } else if (OB_FAIL(new_table_schemas.push_back(index_schema))) {
-                  } else if (OB_FAIL(index_ids.push_back(index_schema.get_table_id()))) {
-                  } else {
-                    // add new function index should add additional SYS_NC column into data table.
-                    new_table_schema.set_in_offline_ddl_white_list(true);
-                    for (int64_t i = 0; OB_SUCC(ret) && i < gen_columns.count(); ++i) {
-                      ObColumnSchemaV2 *new_column_schema = gen_columns.at(i);
-                      if (OB_ISNULL(new_column_schema)) {
-                        ret = OB_ERR_UNEXPECTED;
-                      } else if (OB_FAIL(ddl_operator.insert_single_column(trans, new_table_schema, *new_column_schema))) {
-                      }
-                    }
-                  }
-                  if (OB_SUCC(ret)) {
-                    ObIndexNameHashWrapper index_key(create_index_arg->index_name_);
-                    if (OB_FAIL(create_index_arg->index_schema_.assign(index_schema))) {
-                    } else if (OB_FAIL(add_index_name_set.set_refactored(index_key))) {
-                    }
-                  }
-                }
-              }
-            }
-          } else if (index_arg->index_action_type_ == ObIndexArg::DROP_FOREIGN_KEY
-                     || index_arg->index_action_type_ == ObIndexArg::RENAME_INDEX
-                     || index_arg->index_action_type_ == ObIndexArg::ADD_PRIMARY_KEY) {
-            // ignore drop foreign key and rename index, it should be handled outside
-          } else {
-            ret = OB_NOT_SUPPORTED;
-            LOG_USER_ERROR(OB_NOT_SUPPORTED, "There are several mutually exclusive DDL in single statement");
+    auto history = sql::command::new_index_name_history(OB_MAX_COLUMN_NUMBER);
+    const sql::command::IndexCatalogNames catalog{*this, orig_table_schema, schema_guard};
+    const ObString &table_name = orig_table_schema.get_table_name_str();
+    const ObSArray<ObIndexArg *> &index_arg_list = alter_table_arg.index_arg_list_;
+    for (int64_t i = 0; OB_SUCC(ret) && i < index_arg_list.size(); ++i) {
+      ObIndexArg *index_arg = const_cast<ObIndexArg *>(index_arg_list.at(i));
+      int64_t index_count = new_table_schema.get_index_count();
+      int64_t index_aux_count = new_table_schema.get_index_tid_count();
+      if (OB_ISNULL(index_arg)) {
+        ret = OB_INVALID_ARGUMENT;
+      } else {
+        if (index_arg->index_action_type_ == ObIndexArg::ADD_INDEX) {
+          if (OB_MAX_AUX_TABLE_PER_MAIN_TABLE <= index_aux_count || OB_MAX_INDEX_PER_TABLE <= index_count) {
+            ret = OB_ERR_TOO_MANY_KEYS;
+            LOG_USER_ERROR(OB_ERR_TOO_MANY_KEYS, OB_MAX_INDEX_PER_TABLE);
+            LOG_WARN("too many index or index aux for table!",
+                     K(index_count), K(OB_MAX_INDEX_PER_TABLE), K(index_aux_count), K(OB_MAX_AUX_TABLE_PER_MAIN_TABLE));
           }
+          ObCreateIndexArg *create_index_arg = static_cast<ObCreateIndexArg *>(index_arg);
+          if (!new_table_schema.is_partitioned_table()
+              && !create_index_arg->index_schema_.is_partitioned_table()) {
+            if (INDEX_TYPE_NORMAL_GLOBAL == create_index_arg->index_type_) {
+              create_index_arg->index_type_ = INDEX_TYPE_NORMAL_GLOBAL_LOCAL_STORAGE;
+            } else if (INDEX_TYPE_UNIQUE_GLOBAL == create_index_arg->index_type_) {
+              create_index_arg->index_type_ = INDEX_TYPE_UNIQUE_GLOBAL_LOCAL_STORAGE;
+            }
+          }
+          if (OB_SUCC(ret)) {
+            if (create_index_arg->index_type_ == INDEX_TYPE_PRIMARY) {
+              if (new_table_schema.get_rowkey_column_num() > 0) {
+                if (new_table_schema.is_table_without_pk()) {
+                  ret = OB_NOT_SUPPORTED;
+                } else {
+                  ret = OB_ERR_MULTIPLE_PRI_KEY;
+                }
+              }
+              continue;
+            }
+          }
+          if (create_index_arg->index_name_.empty()) {
+            ret = assign_generated_index_name(*create_index_arg, orig_table_schema, *history,
+                schema_guard, alter_table_arg.allocator_);
+          } else {
+            const ObString &name = create_index_arg->index_name_;
+            ret = report_index_name_conflict(sql::command::check_index_add_name(catalog, *history, sql::sql_bytes(name)),
+                name, name, table_name);
+          }
+          if (OB_SUCC(ret)) {
+            HEAP_VAR(ObTableSchema, index_schema) {
+              ObArray<ObColumnSchemaV2*> gen_columns;
+              bool global_storage = INDEX_TYPE_NORMAL_GLOBAL == create_index_arg->index_type_
+                                    || INDEX_TYPE_UNIQUE_GLOBAL == create_index_arg->index_type_;
+              if (global_storage) {
+                if (OB_FAIL(index_schema.assign(create_index_arg->index_schema_))) {
+                }
+              }
+              bool global_index_without_column_info = create_index_arg->index_schema_.is_partitioned_table() ? false : true;
+              if (OB_FAIL(ret)) {
+              } else if (OB_FAIL(ObIndexBuilderUtil::adjust_expr_index_args(
+                      *create_index_arg, new_table_schema, alter_table_arg.allocator_, gen_columns))) {
+              } else if (OB_FAIL(index_builder.generate_schema(*create_index_arg,
+                                                        new_table_schema,
+                                                        global_index_without_column_info,
+                                                        true, /*generate_id*/
+                                                        index_schema))) {
+              } else {
+                bool is_exist = false;
+                ObString final_index_name;
+                if (OB_FAIL(build_hidden_table_index_schema_(
+                    hidden_table_schema, index_schema))) {
+                } else if (OB_FAIL(index_schema.get_index_name(final_index_name))) {
+                } else if (OB_FAIL(check_hidden_index_exist(index_schema.get_database_id(),
+                    orig_table_schema,
+                    final_index_name,
+                    schema_guard,
+                    is_exist))) {
+                } else if (is_exist) {
+                  ret = OB_EAGAIN;
+                  LOG_WARN("index name conflict, need retry", K(index_schema.get_table_id()), K(index_schema.get_table_name_str()));
+                } else if (OB_FAIL(new_table_schemas.push_back(index_schema))) {
+                } else if (OB_FAIL(index_ids.push_back(index_schema.get_table_id()))) {
+                } else {
+                  // add new function index should add additional SYS_NC column into data table.
+                  new_table_schema.set_in_offline_ddl_white_list(true);
+                  for (int64_t i = 0; OB_SUCC(ret) && i < gen_columns.count(); ++i) {
+                    ObColumnSchemaV2 *new_column_schema = gen_columns.at(i);
+                    if (OB_ISNULL(new_column_schema)) {
+                      ret = OB_ERR_UNEXPECTED;
+                    } else if (OB_FAIL(ddl_operator.insert_single_column(trans, new_table_schema, *new_column_schema))) {
+                    }
+                  }
+                }
+                if (OB_SUCC(ret)) {
+                  const ObString &name = create_index_arg->index_name_;
+                  if (OB_FAIL(create_index_arg->index_schema_.assign(index_schema))) {
+                  } else {
+                    ret = report_index_name_conflict(sql::command::record_index_add_name(*history, sql::sql_bytes(name)),
+                        name, name, table_name);
+                  }
+                }
+              }
+            }
+          }
+        } else if (index_arg->index_action_type_ == ObIndexArg::DROP_FOREIGN_KEY
+                   || index_arg->index_action_type_ == ObIndexArg::RENAME_INDEX
+                   || index_arg->index_action_type_ == ObIndexArg::ADD_PRIMARY_KEY) {
+          // ignore drop foreign key and rename index, it should be handled outside
+        } else {
+          ret = OB_NOT_SUPPORTED;
+          LOG_USER_ERROR(OB_NOT_SUPPORTED, "There are several mutually exclusive DDL in single statement");
         }
-      } //end for
-    } // end add_index_name_set
-    } // end drop_index_name_set
+      }
+    } //end for
   }
   return ret;
 }

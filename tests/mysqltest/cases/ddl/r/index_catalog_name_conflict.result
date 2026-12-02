@@ -1,0 +1,208 @@
+CREATE TABLE inc_rename_add_old (id INT PRIMARY KEY,a INT,b INT,c INT,KEY ix_old(a),KEY ix_other(b));
+INSERT INTO inc_rename_add_old VALUES (1,11,111,1111),(2,22,222,2222);
+ALTER TABLE inc_rename_add_old RENAME INDEX ix_old TO ix_new, ADD KEY ix_old(c);
+SHOW CREATE TABLE inc_rename_add_old;
+Table	Create Table
+inc_rename_add_old	CREATE TABLE `inc_rename_add_old` (
+  `id` int(11) NOT NULL,
+  `a` int(11) DEFAULT NULL,
+  `b` int(11) DEFAULT NULL,
+  `c` int(11) DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `ix_new` (`a`) BLOCK_SIZE 16384 LOCAL,
+  KEY `ix_other` (`b`) BLOCK_SIZE 16384 LOCAL,
+  KEY `ix_old` (`c`) BLOCK_SIZE 16384 LOCAL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+SELECT id,a,b,c FROM inc_rename_add_old ORDER BY id;
+id	a	b	c
+1	11	111	1111
+2	22	222	2222
+CREATE TABLE inc_rename_add_new (id INT PRIMARY KEY,a INT,b INT,c INT,KEY ix_old(a),KEY ix_other(b));
+INSERT INTO inc_rename_add_new VALUES (1,11,111,1111),(2,22,222,2222);
+ALTER TABLE inc_rename_add_new RENAME INDEX ix_old TO ix_new, ADD KEY ix_new(c);
+ERROR 42000: Duplicate key name 'ix_new'
+SHOW CREATE TABLE inc_rename_add_new;
+Table	Create Table
+inc_rename_add_new	CREATE TABLE `inc_rename_add_new` (
+  `id` int(11) NOT NULL,
+  `a` int(11) DEFAULT NULL,
+  `b` int(11) DEFAULT NULL,
+  `c` int(11) DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `ix_old` (`a`) BLOCK_SIZE 16384 LOCAL,
+  KEY `ix_other` (`b`) BLOCK_SIZE 16384 LOCAL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+SELECT id,a,b,c FROM inc_rename_add_new ORDER BY id;
+id	a	b	c
+1	11	111	1111
+2	22	222	2222
+CREATE TABLE inc_drop_rename (id INT PRIMARY KEY,a INT,b INT,c INT,KEY ix_old(a),KEY ix_other(b));
+INSERT INTO inc_drop_rename VALUES (1,11,111,1111),(2,22,222,2222);
+ALTER TABLE inc_drop_rename DROP INDEX ix_other, RENAME INDEX ix_old TO ix_other;
+SHOW CREATE TABLE inc_drop_rename;
+Table	Create Table
+inc_drop_rename	CREATE TABLE `inc_drop_rename` (
+  `id` int(11) NOT NULL,
+  `a` int(11) DEFAULT NULL,
+  `b` int(11) DEFAULT NULL,
+  `c` int(11) DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `ix_other` (`a`) BLOCK_SIZE 16384 LOCAL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+SELECT id,a,b,c FROM inc_drop_rename ORDER BY id;
+id	a	b	c
+1	11	111	1111
+2	22	222	2222
+CREATE TABLE inc_added_target (id INT PRIMARY KEY,a INT,b INT,c INT,KEY ix_old(a),KEY ix_other(b));
+INSERT INTO inc_added_target VALUES (1,11,111,1111),(2,22,222,2222);
+ALTER TABLE inc_added_target ADD KEY ix_new(b,c), RENAME INDEX ix_old TO ix_new;
+ERROR 42000: Duplicate key name 'ix_new'
+SHOW CREATE TABLE inc_added_target;
+Table	Create Table
+inc_added_target	CREATE TABLE `inc_added_target` (
+  `id` int(11) NOT NULL,
+  `a` int(11) DEFAULT NULL,
+  `b` int(11) DEFAULT NULL,
+  `c` int(11) DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `ix_old` (`a`) BLOCK_SIZE 16384 LOCAL,
+  KEY `ix_other` (`b`) BLOCK_SIZE 16384 LOCAL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+SELECT id,a,b,c FROM inc_added_target ORDER BY id;
+id	a	b	c
+1	11	111	1111
+2	22	222	2222
+CREATE TABLE inc_visibility (id INT PRIMARY KEY,a INT,b INT,c INT,KEY ix_old(a),KEY ix_other(b));
+INSERT INTO inc_visibility VALUES (1,11,111,1111),(2,22,222,2222);
+ALTER TABLE inc_visibility ALTER INDEX ix_old INVISIBLE, RENAME INDEX ix_old TO ix_new;
+ERROR HY000: 'ix_old.visible attribute' is not updated
+SHOW CREATE TABLE inc_visibility;
+Table	Create Table
+inc_visibility	CREATE TABLE `inc_visibility` (
+  `id` int(11) NOT NULL,
+  `a` int(11) DEFAULT NULL,
+  `b` int(11) DEFAULT NULL,
+  `c` int(11) DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `ix_old` (`a`) BLOCK_SIZE 16384 LOCAL,
+  KEY `ix_other` (`b`) BLOCK_SIZE 16384 LOCAL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+SELECT id,a,b,c FROM inc_visibility ORDER BY id;
+id	a	b	c
+1	11	111	1111
+2	22	222	2222
+CREATE TABLE inc_redefine_duplicate (id INT PRIMARY KEY,a INT,b INT,c INT,KEY ix_old(a),KEY ix_other(b));
+INSERT INTO inc_redefine_duplicate VALUES (1,11,111,1111),(2,22,222,2222);
+ALTER TABLE inc_redefine_duplicate MODIFY COLUMN c BIGINT, ADD KEY ix_old(c);
+ERROR 42000: Duplicate key name 'ix_old'
+SHOW CREATE TABLE inc_redefine_duplicate;
+Table	Create Table
+inc_redefine_duplicate	CREATE TABLE `inc_redefine_duplicate` (
+  `id` int(11) NOT NULL,
+  `a` int(11) DEFAULT NULL,
+  `b` int(11) DEFAULT NULL,
+  `c` int(11) DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `ix_old` (`a`) BLOCK_SIZE 16384 LOCAL,
+  KEY `ix_other` (`b`) BLOCK_SIZE 16384 LOCAL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+SELECT id,a,b,c FROM inc_redefine_duplicate ORDER BY id;
+id	a	b	c
+1	11	111	1111
+2	22	222	2222
+CREATE TABLE inc_drop_twice (id INT PRIMARY KEY,a INT,b INT,c INT,KEY ix_old(a),KEY ix_other(b));
+INSERT INTO inc_drop_twice VALUES (1,11,111,1111),(2,22,222,2222);
+ALTER TABLE inc_drop_twice DROP INDEX ix_old, DROP INDEX ix_old;
+ERROR 42000: Key column 'ix_old' doesn't exist in table
+SHOW CREATE TABLE inc_drop_twice;
+Table	Create Table
+inc_drop_twice	CREATE TABLE `inc_drop_twice` (
+  `id` int(11) NOT NULL,
+  `a` int(11) DEFAULT NULL,
+  `b` int(11) DEFAULT NULL,
+  `c` int(11) DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `ix_old` (`a`) BLOCK_SIZE 16384 LOCAL,
+  KEY `ix_other` (`b`) BLOCK_SIZE 16384 LOCAL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+SELECT id,a,b,c FROM inc_drop_twice ORDER BY id;
+id	a	b	c
+1	11	111	1111
+2	22	222	2222
+CREATE TABLE inc_rename_drop_old (id INT PRIMARY KEY,a INT,b INT,c INT,KEY ix_old(a),KEY ix_other(b));
+INSERT INTO inc_rename_drop_old VALUES (1,11,111,1111),(2,22,222,2222);
+ALTER TABLE inc_rename_drop_old RENAME INDEX ix_old TO ix_new, DROP INDEX ix_old;
+ERROR 42000: Key 'ix_old' doesn't exist in table 'inc_rename_drop_old'
+SHOW CREATE TABLE inc_rename_drop_old;
+Table	Create Table
+inc_rename_drop_old	CREATE TABLE `inc_rename_drop_old` (
+  `id` int(11) NOT NULL,
+  `a` int(11) DEFAULT NULL,
+  `b` int(11) DEFAULT NULL,
+  `c` int(11) DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `ix_old` (`a`) BLOCK_SIZE 16384 LOCAL,
+  KEY `ix_other` (`b`) BLOCK_SIZE 16384 LOCAL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+SELECT id,a,b,c FROM inc_rename_drop_old ORDER BY id;
+id	a	b	c
+1	11	111	1111
+2	22	222	2222
+CREATE TABLE inc_visibility_twice (id INT PRIMARY KEY,a INT,b INT,c INT,KEY ix_old(a),KEY ix_other(b));
+INSERT INTO inc_visibility_twice VALUES (1,11,111,1111),(2,22,222,2222);
+ALTER TABLE inc_visibility_twice ALTER INDEX ix_old INVISIBLE, ALTER INDEX ix_old VISIBLE;
+ERROR HY000: Duplicate alter index operations on column 'ix_old'
+SHOW CREATE TABLE inc_visibility_twice;
+Table	Create Table
+inc_visibility_twice	CREATE TABLE `inc_visibility_twice` (
+  `id` int(11) NOT NULL,
+  `a` int(11) DEFAULT NULL,
+  `b` int(11) DEFAULT NULL,
+  `c` int(11) DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `ix_old` (`a`) BLOCK_SIZE 16384 LOCAL,
+  KEY `ix_other` (`b`) BLOCK_SIZE 16384 LOCAL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+SELECT id,a,b,c FROM inc_visibility_twice ORDER BY id;
+id	a	b	c
+1	11	111	1111
+2	22	222	2222
+CREATE TABLE inc_dropped_source_taken_target (id INT PRIMARY KEY,a INT,b INT,c INT,KEY ix_old(a),KEY ix_other(b));
+INSERT INTO inc_dropped_source_taken_target VALUES (1,11,111,1111),(2,22,222,2222);
+ALTER TABLE inc_dropped_source_taken_target DROP INDEX ix_old, RENAME INDEX ix_old TO ix_other;
+ERROR 42000: Duplicate key name 'ix_other'
+SHOW CREATE TABLE inc_dropped_source_taken_target;
+Table	Create Table
+inc_dropped_source_taken_target	CREATE TABLE `inc_dropped_source_taken_target` (
+  `id` int(11) NOT NULL,
+  `a` int(11) DEFAULT NULL,
+  `b` int(11) DEFAULT NULL,
+  `c` int(11) DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `ix_old` (`a`) BLOCK_SIZE 16384 LOCAL,
+  KEY `ix_other` (`b`) BLOCK_SIZE 16384 LOCAL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+SELECT id,a,b,c FROM inc_dropped_source_taken_target ORDER BY id;
+id	a	b	c
+1	11	111	1111
+2	22	222	2222
+CREATE TABLE inc_redefine_added_twice (id INT PRIMARY KEY,a INT,b INT,c INT,KEY ix_old(a),KEY ix_other(b));
+INSERT INTO inc_redefine_added_twice VALUES (1,11,111,1111),(2,22,222,2222);
+ALTER TABLE inc_redefine_added_twice MODIFY COLUMN c BIGINT, ADD KEY ix_new(b,c), ADD KEY IX_NEW(c);
+ERROR 42000: Duplicate key name 'IX_NEW'
+SHOW CREATE TABLE inc_redefine_added_twice;
+Table	Create Table
+inc_redefine_added_twice	CREATE TABLE `inc_redefine_added_twice` (
+  `id` int(11) NOT NULL,
+  `a` int(11) DEFAULT NULL,
+  `b` int(11) DEFAULT NULL,
+  `c` int(11) DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `ix_old` (`a`) BLOCK_SIZE 16384 LOCAL,
+  KEY `ix_other` (`b`) BLOCK_SIZE 16384 LOCAL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+SELECT id,a,b,c FROM inc_redefine_added_twice ORDER BY id;
+id	a	b	c
+1	11	111	1111
+2	22	222	2222
+DROP TABLE inc_rename_add_old,inc_rename_add_new,inc_drop_rename,inc_added_target,inc_visibility,inc_redefine_duplicate,inc_drop_twice,inc_rename_drop_old,inc_visibility_twice,inc_dropped_source_taken_target,inc_redefine_added_twice;
