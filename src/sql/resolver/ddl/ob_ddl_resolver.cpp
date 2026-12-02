@@ -167,7 +167,6 @@ ObDDLResolver::ObDDLResolver(ObResolverParams &params)
   : ObStmtResolver(params),
     block_size_(OB_DEFAULT_SSTABLE_BLOCK_SIZE),
     consistency_level_(INVALID_CONSISTENCY),
-    index_scope_(NOT_SPECIFIED),
     tablet_size_(-1),
     pctfree_(OB_DEFAULT_PCTFREE),
     index_attributes_set_(OB_DEFAULT_INDEX_ATTRIBUTES_SET),
@@ -972,8 +971,7 @@ int ObDDLResolver::apply_index_option(const command::BoundIndexOption &option)
   int ret = validate_table_option_target();
   if (OB_SUCC(ret)) {
     switch (option.kind) {
-      case Kind::Scope:
-        index_scope_ = option.flag ? GLOBAL_INDEX : LOCAL_INDEX;
+      case Kind::ValidateTarget:
         break;
       case Kind::Storing: {
         if (index_keyname_ == VEC_KEY) {
@@ -1786,7 +1784,6 @@ int ObDDLResolver::set_partition_keys(
 void ObDDLResolver::reset() {
   block_size_ = OB_DEFAULT_SSTABLE_BLOCK_SIZE;
   consistency_level_ = INVALID_CONSISTENCY;
-  index_scope_ = NOT_SPECIFIED;
   tablet_size_ = -1;
   charset_type_ = CHARSET_INVALID;
   collation_type_ = CS_TYPE_INVALID;
@@ -1819,7 +1816,6 @@ void ObDDLResolver::reset() {
 
 void ObDDLResolver::reset_index()
 {
-  index_scope_ = NOT_SPECIFIED;
   parser_name_.reset();
   parser_properties_.reset();
   comment_.reset();

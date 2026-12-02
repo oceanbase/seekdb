@@ -17,9 +17,7 @@ use sql_parser::{IndexParserProperty, Node, NodeKind, Span, VectorIndexParameter
 
 pub(crate) enum IndexOption<'a> {
     Scalar(Binding<'a>),
-    Scope {
-        global: bool,
-    },
+    ValidateTarget,
     Storing(Vec<&'a [u8]>),
     ParserName(&'a [u8]),
     ParserProperties(Vec<IndexParserProperty<'a>>),
@@ -41,7 +39,7 @@ pub(crate) struct IndexOptions<'a> {
 }
 
 impl<'a> IndexOptions<'a> {
-    pub(crate) fn bind(syntax: &'a [Node], include_scope: bool) -> Self {
+    pub(crate) fn bind(syntax: &'a [Node], validate_scope_target: bool) -> Self {
         let mut result = Self {
             present: !syntax.is_empty(),
             has_vector_parameters: false,
@@ -49,10 +47,9 @@ impl<'a> IndexOptions<'a> {
         };
         for option in syntax {
             let bound = match option.kind() {
-                NodeKind::IndexScope if !include_scope => continue,
-                NodeKind::IndexScope => IndexOption::Scope {
-                    global: option.index_option_global(),
-                },
+                NodeKind::IndexScope if !validate_scope_target => continue,
+                // ALTER preserves the scope option's place in target validation.
+                NodeKind::IndexScope => IndexOption::ValidateTarget,
                 NodeKind::StoringColumns => {
                     IndexOption::Storing(option.index_storing_names().collect())
                 }

@@ -262,7 +262,7 @@ pub struct TableIndexPlacement {
 impl TableIndexPlacement {
     pub const DEFAULT: Self = Self { global: false, specified: false, local_with_partition: false };
 
-    fn bind(syntax: &TableIndexSyntax<'_>) -> Self {
+    pub(crate) fn bind(syntax: &TableIndexSyntax<'_>) -> Self {
         let placement = IndexPlacement::from_explicit_global(syntax.explicit_global());
         let has_partition = syntax.partition.is_some();
         Self {
@@ -272,6 +272,22 @@ impl TableIndexPlacement {
             local_with_partition: placement == IndexPlacement::Local && has_partition,
         }
     }
+}
+
+pub(crate) fn bind_alter_index_storage(
+    declared: IndexFlavor,
+    effective: IndexFlavor,
+    global: bool,
+    table_partitioned: bool,
+) -> Result<IndexStorage, GlobalIndexError> {
+    use IndexFlavor::*;
+    let storage_flavor = match (declared, effective) {
+        (Unique, Multivalue | UniqueMultivalue) => UniqueMultivalue,
+        (Unique, _) => Unique,
+        (_, Spatial | Fulltext | Multivalue) => effective,
+        _ => Normal,
+    };
+    IndexStorage::bind(storage_flavor, global, table_partitioned, false)
 }
 
 pub struct IndexLayout {
@@ -394,6 +410,22 @@ impl<'a> TableIndex<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn alter_implicit_unique_keeps_its_scope_and_multivalue_flavor() {
+        assert!(matches!(
+            bind_alter_index_storage(IndexFlavor::Unique, IndexFlavor::Normal, true, false),
+            Ok(IndexStorage::UniqueGlobal)
+        ));
+        assert!(matches!(
+            bind_alter_index_storage(IndexFlavor::Unique, IndexFlavor::Multivalue, false, false),
+            Ok(IndexStorage::UniqueMultivalueLocal)
+        ));
+        assert!(matches!(
+            bind_alter_index_storage(IndexFlavor::Normal, IndexFlavor::Multivalue, true, false),
+            Err(GlobalIndexError::Multivalue)
+        ));
+    }
 
     #[test]
     fn generated_multivalue_column_roles_use_the_stored_spelling() {

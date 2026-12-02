@@ -1665,7 +1665,7 @@ int ObCreateTableResolver::generate_index_arg(const command::CreationIndex &inde
     global_ = index.global;
     const auto layout = command::bind_inline_index_layout(index, form, table_schema.is_partitioned_table(),
         heap_organized, has_heap_primary);
-    using Status = command::InlineIndexLayoutStatus;
+    using Status = command::IndexStorageStatus;
     switch (layout.status) {
       case Status::Allowed:
         index_arg_.index_type_ = index_storage_type(layout.storage);

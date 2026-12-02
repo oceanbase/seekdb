@@ -136,11 +136,6 @@ struct ObDefaultValueRes
 class ObDDLResolver : public ObStmtResolver
 {
 public:
-  enum INDEX_TYPE {
-    NOT_SPECIFIED = 0,
-    LOCAL_INDEX = 1,
-    GLOBAL_INDEX = 2
-  };
   enum INDEX_KEYNAME {
     NORMAL_KEY = 0,
     UNIQUE_KEY = 1,
@@ -672,7 +667,6 @@ protected:
   bool is_organization_set_to_heap() { return table_organization_ == ObTableOrganizationType::OB_HEAP_ORGANIZATION; }
   int64_t block_size_;
   int64_t consistency_level_;
-  INDEX_TYPE index_scope_;
   int64_t tablet_size_;
   int64_t pctfree_;
   uint64_t index_attributes_set_;

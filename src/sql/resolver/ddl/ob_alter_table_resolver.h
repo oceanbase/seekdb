@@ -106,7 +106,8 @@ private:
   int apply_renamed_index(const ObString &old_name, const ObString &new_name);
   int apply_index_visibility(const ObString &name, bool visible);
   int apply_index_parallel(const ObString &name, int64_t degree);
-  int generate_index_arg(obcall::ObCreateIndexArg &index_arg, const bool is_unique_key);
+  int generate_index_arg(obcall::ObCreateIndexArg &index_arg, command::IndexForm declared,
+      bool global, bool table_partitioned);
   int apply_alter_column_definition(share::schema::AlterColumnSchema &column,
                                     const command::PlannedAlterColumn &plan,
                                     int session_status, ObColumnResolveStat &stat);

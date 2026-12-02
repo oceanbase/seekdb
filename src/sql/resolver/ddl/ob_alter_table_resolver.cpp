@@ -1357,9 +1357,7 @@ int ObAlterTableResolver::resolve_add_index(const command::BoundAlterIndex &defi
 
   {
     reset_index();
-    const bool is_unique_key = definition.form == command::IndexForm::Unique;
     const auto &options = definition.options;
-    bool is_index_part_specified = false;
     ObAlterTableStmt *alter_table_stmt = get_alter_table_stmt();
     if (OB_FAIL(ret)) {
     } else if (OB_ISNULL(alter_table_stmt)) {
@@ -1446,16 +1444,9 @@ int ObAlterTableResolver::resolve_add_index(const command::BoundAlterIndex &defi
                 }
               } 
             }
-            if (OB_SUCC(ret)) {
-              if (definition.has_partition) {
-                if (LOCAL_INDEX == index_scope_) {
-                  ret = OB_NOT_SUPPORTED;
-                  LOG_USER_ERROR(OB_NOT_SUPPORTED, "Specify partition option of local index");
-                } else if (NOT_SPECIFIED == index_scope_) {
-                  index_scope_ = GLOBAL_INDEX;
-                }
-                is_index_part_specified = true;
-              }
+            if (OB_SUCC(ret) && definition.local_with_partition) {
+              ret = OB_NOT_SUPPORTED;
+              LOG_USER_ERROR(OB_NOT_SUPPORTED, "Specify partition option of local index");
             }
 
             if (OB_SUCC(ret)) {
@@ -1464,11 +1455,8 @@ int ObAlterTableResolver::resolve_add_index(const command::BoundAlterIndex &defi
               }
             }
             if (OB_SUCC(ret)) {
-              if (OB_FAIL(generate_index_arg(*create_index_arg, is_unique_key))) {
-              } else if (table_schema_->is_partitioned_table()
-                         && INDEX_TYPE_SPATIAL_GLOBAL == create_index_arg->index_type_) {
-                ret = OB_NOT_SUPPORTED;
-                LOG_USER_ERROR(OB_NOT_SUPPORTED, "spatial global index");
+              if (OB_FAIL(generate_index_arg(*create_index_arg, definition.form, definition.global,
+                  table_schema_->is_partitioned_table()))) {
               } else if (share::schema::is_fts_index(create_index_arg->index_type_)
                   && OB_FAIL(share::ObFtsIndexBuilderUtil::generate_fts_parser_name_and_property(*table_schema_, *create_index_arg, allocator_))) {
               } else {
@@ -1484,7 +1472,7 @@ int ObAlterTableResolver::resolve_add_index(const command::BoundAlterIndex &defi
               ObSArray<obcall::ObCreateIndexArg*> &index_arg_list = alter_table_stmt->get_index_arg_list();
               ObPartitionResolveResult resolve_result;
               ObCreateIndexArg &index_arg = create_index_stmt.get_create_index_arg();
-              if (is_index_part_specified) {
+              if (definition.has_partition) {
                 ObTableSchema &index_schema = index_arg.index_schema_;
                 SMART_VAR(ObCreateIndexArg, my_create_index_arg) {
                   SMART_VAR(ObTableSchema, new_table_schema) {
@@ -1754,7 +1742,8 @@ int ObAlterTableResolver::resolve_stored_partition_function(const ObTableSchema 
   return ret;
 }
 
-int ObAlterTableResolver::generate_index_arg(obcall::ObCreateIndexArg &index_arg, const bool is_unique_key)
+int ObAlterTableResolver::generate_index_arg(obcall::ObCreateIndexArg &index_arg, command::IndexForm declared,
+    bool global, bool table_partitioned)
 {
   int ret = OB_SUCCESS;
   ObAlterTableStmt *alter_table_stmt = get_alter_table_stmt();
@@ -1783,55 +1772,35 @@ int ObAlterTableResolver::generate_index_arg(obcall::ObCreateIndexArg &index_arg
     index_arg.with_rowid_ = with_rowid_;
     index_arg.index_option_.parser_name_ = parser_name_;
     index_arg.index_option_.parser_properties_ = parser_properties_;
-    if (OB_SUCC(ret)) {
-      ObIndexType type = INDEX_TYPE_IS_NOT;
-      if (NOT_SPECIFIED == index_scope_) {
-        // Default index mode is local.
-        global_ = false;
-      } else {
-        global_ = (GLOBAL_INDEX == index_scope_);
+    auto effective = command::IndexForm::Normal;
+    if (OB_FAIL(ret)) {
+    } else if (OB_FAIL(index_form(index_keyname_, effective))) {
+    } else {
+      global_ = global;
+      const auto bound = command::bind_alter_index_layout(declared, effective, global, table_partitioned);
+      using Status = command::IndexStorageStatus;
+      switch (bound.status) {
+        case Status::Allowed:
+          index_arg.index_type_ = index_storage_type(bound.storage);
+          break;
+        case Status::Fulltext:
+          ret = OB_NOT_SUPPORTED;
+          LOG_USER_ERROR(OB_NOT_SUPPORTED, "global fulltext index is");
+          break;
+        case Status::Multivalue:
+          ret = OB_NOT_SUPPORTED;
+          LOG_USER_ERROR(OB_NOT_SUPPORTED,
+              declared == command::IndexForm::Unique ? "global multivalue index" : "multivalue index");
+          break;
+        case Status::SpatialOnPartitionedTable:
+          ret = OB_NOT_SUPPORTED;
+          LOG_USER_ERROR(OB_NOT_SUPPORTED, "spatial global index");
+          break;
+        case Status::Vector:
+        case Status::InvalidForm:
+          ret = OB_ERR_UNEXPECTED;
+          break;
       }
-      if (OB_FAIL(ret)) {
-      } else if (is_unique_key) {
-        if (global_) {
-          type = INDEX_TYPE_UNIQUE_GLOBAL;
-        } else {
-          type = INDEX_TYPE_UNIQUE_LOCAL;
-        }
-
-        if (index_keyname_ == MULTI_KEY || index_keyname_ == MULTI_UNIQUE_KEY) {
-          type = INDEX_TYPE_UNIQUE_MULTIVALUE_LOCAL;
-          if (global_) {
-            ret = OB_NOT_SUPPORTED;
-            LOG_USER_ERROR(OB_NOT_SUPPORTED, "global multivalue index");
-          }
-        }
-      } else {
-        if (global_) {
-          if (index_keyname_ == SPATIAL_KEY) {
-            type = INDEX_TYPE_SPATIAL_GLOBAL;
-          } else if (index_keyname_ == FTS_KEY) {
-            ret = OB_NOT_SUPPORTED;
-            LOG_USER_ERROR(OB_NOT_SUPPORTED, "global fulltext index is");
-          } else if (index_keyname_ == MULTI_KEY) {
-            ret = OB_NOT_SUPPORTED;
-            LOG_USER_ERROR(OB_NOT_SUPPORTED, "multivalue index");
-          } else {
-            type = INDEX_TYPE_NORMAL_GLOBAL;
-          }
-        } else {
-          if (index_keyname_ == SPATIAL_KEY) {
-            type = INDEX_TYPE_SPATIAL_LOCAL;
-          } else if (index_keyname_ == FTS_KEY) {
-            type = INDEX_TYPE_FTS_INDEX_LOCAL;
-          } else if (index_keyname_ == MULTI_KEY) {
-            type = INDEX_TYPE_NORMAL_MULTIVALUE_LOCAL;
-          } else {
-            type = INDEX_TYPE_NORMAL_LOCAL;
-          }
-        }
-      }
-      index_arg.index_type_ = type;
     }
   }
   return ret;
@@ -3098,11 +3067,10 @@ int ObAlterTableResolver::resolve_column_index(const ObString &column_name)
     } else if (OB_FAIL(add_sort_column(sort_item, *create_index_arg))) {
     } else {
       ObAlterTableStmt *alter_table_stmt = get_alter_table_stmt();
-      bool is_unique_key = true;
       if (OB_ISNULL(alter_table_stmt)) {
         ret = OB_ERR_UNEXPECTED;
         SQL_RESV_LOG(WARN, "alter table stmt should not be null", K(ret));
-      } else if (OB_FAIL(generate_index_arg(*create_index_arg, is_unique_key))) {
+      } else if (OB_FAIL(generate_index_arg(*create_index_arg, command::IndexForm::Unique, false, false))) {
       } else if (OB_FAIL(alter_table_stmt->add_index_arg(create_index_arg))) {
       } else {
         alter_table_stmt->set_alter_table_index();

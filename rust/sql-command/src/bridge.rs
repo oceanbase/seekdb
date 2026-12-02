@@ -1024,7 +1024,7 @@ mod ffi {
         UniqueMultivalueLocal,
     }
 
-    enum InlineIndexLayoutStatus {
+    enum IndexStorageStatus {
         Allowed,
         Fulltext,
         Multivalue,
@@ -1033,8 +1033,8 @@ mod ffi {
         InvalidForm,
     }
 
-    struct InlineIndexLayout {
-        status: InlineIndexLayoutStatus,
+    struct IndexStorageBinding {
+        status: IndexStorageStatus,
         storage: IndexStorage,
         build_global_schema: bool,
     }
@@ -1062,7 +1062,7 @@ mod ffi {
 
     enum IndexOptionKind {
         Scalar,
-        Scope,
+        ValidateTarget,
         Storing,
         ParserName,
         ParserProperties,
@@ -1839,6 +1839,8 @@ mod ffi {
 
     struct BoundAlterIndex<'a> {
         form: IndexForm,
+        global: bool,
+        local_with_partition: bool,
         hash_method: bool,
         has_name: bool,
         name: &'a [u8],
@@ -4222,10 +4224,12 @@ mod ffi {
         ) -> i32;
 
         fn effective_ddl_parallelism(hint: u64, table: u64, session: &ObSQLSessionInfo) -> DdlParallelismDegree;
+        fn bind_alter_index_layout(declared: IndexForm, effective: IndexForm, global: bool,
+            table_partitioned: bool) -> IndexStorageBinding;
         fn bind_inline_index_layout(
             index: &CreationIndex<'_>, effective_form: IndexForm, table_partitioned: bool,
             heap_organized: bool, has_heap_primary: bool,
-        ) -> InlineIndexLayout;
+        ) -> IndexStorageBinding;
         fn bind_spatial_index_column(declared: IndexForm, effective: IndexForm,
             column: SpatialIndexColumn) -> SpatialIndexBinding;
         fn validate_functional_index_key(declared: IndexForm, column_reference: bool,
@@ -6618,15 +6622,9 @@ fn bind_inline_index_layout(
     table_partitioned: bool,
     heap_organized: bool,
     has_heap_primary: bool,
-) -> ffi::InlineIndexLayout {
-    use ffi::InlineIndexLayoutStatus as Status;
-    let rejected = |status| ffi::InlineIndexLayout {
-        status,
-        storage: ffi::IndexStorage::Unspecified,
-        build_global_schema: false,
-    };
+) -> ffi::IndexStorageBinding {
     let Some(flavor) = index_flavor(effective_form) else {
-        return rejected(Status::InvalidForm);
+        return index_layout_result(None);
     };
     let primary = if index.table_primary {
         InlinePrimaryKey::Table
@@ -6635,8 +6633,30 @@ fn bind_inline_index_layout(
     } else {
         InlinePrimaryKey::None
     };
-    match index_definition::bind_inline_index(flavor, index.global, table_partitioned, primary) {
-        Ok(storage) => ffi::InlineIndexLayout {
+    index_layout_result(Some(index_definition::bind_inline_index(flavor, index.global, table_partitioned, primary)))
+}
+
+fn bind_alter_index_layout(
+    declared: ffi::IndexForm, effective: ffi::IndexForm, global: bool, table_partitioned: bool,
+) -> ffi::IndexStorageBinding {
+    let (Some(declared), Some(effective)) = (index_flavor(declared), index_flavor(effective)) else {
+        return index_layout_result(None);
+    };
+    index_layout_result(Some(index_definition::bind_alter_index_storage(declared, effective, global, table_partitioned)))
+}
+
+fn index_layout_result(result: Option<Result<IndexStorage, GlobalIndexError>>) -> ffi::IndexStorageBinding {
+    use ffi::IndexStorageStatus as Status;
+    let rejected = |status| ffi::IndexStorageBinding {
+        status,
+        storage: ffi::IndexStorage::Unspecified,
+        build_global_schema: false,
+    };
+    let Some(result) = result else {
+        return rejected(Status::InvalidForm);
+    };
+    match result {
+        Ok(storage) => ffi::IndexStorageBinding {
             status: Status::Allowed,
             storage: storage.into(),
             build_global_schema: storage.needs_inline_global_schema(),
@@ -6938,10 +6958,7 @@ fn encode_index_options(options: crate::index_options::IndexOptions<'_>) -> ffi:
                     bound.scalar = encode_scalar_table_option(scalar);
                     Kind::Scalar
                 }
-                IndexOption::Scope { global } => {
-                    bound.flag = global;
-                    Kind::Scope
-                }
+                IndexOption::ValidateTarget => Kind::ValidateTarget,
                 IndexOption::Storing(names) => {
                     bound.names = names.into_iter().map(|text| ffi::IndexColumnName { text }).collect();
                     Kind::Storing
@@ -8581,8 +8598,11 @@ impl AlterDefinitionCompiler for AlterDefinitionWire<'_> {
     }
 
     fn add_index(&mut self, syntax: TableIndexSyntax<'_>) -> Result<(), i32> {
+        let placement = TableIndexPlacement::bind(&syntax);
         let index = ffi::BoundAlterIndex {
             form: index_form(syntax.kind),
+            global: placement.global,
+            local_with_partition: placement.local_with_partition,
             hash_method: syntax.method == IndexMethod::Hash,
             has_name: syntax.name.is_some(),
             name: syntax.name.unwrap_or_default(),
