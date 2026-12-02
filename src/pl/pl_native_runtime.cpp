@@ -1829,6 +1829,7 @@ int ObPLExecState::execute()
   size_t sql_requests = 0;
   size_t session_reads = 0;
   while (ret == OB_SUCCESS && (result.kind == Kind::CheckStatus || result.kind == Kind::Sql
+      || result.kind == Kind::OrderedCall
       || result.kind == Kind::HandlerBoundary || result.kind == Kind::HandlerExited
       || result.kind == Kind::Warning || result.kind == Kind::ClearDiagnostics
       || result.kind == Kind::WarningConsumed)) {
@@ -1868,16 +1869,47 @@ int ObPLExecState::execute()
       ret = OB_ERR_UNEXPECTED;
     } else {
       const NativeCommand &command = routine->commands_[result.command];
-      if (result.values.size() != command.bind_types_.size()) {
+      const bool ordered = result.kind == Kind::OrderedCall;
+      const auto *call = std::get_if<NativeCall>(&command.operation_);
+      if ((ordered && (call == nullptr || call->session_inputs_.empty()))
+          || (!ordered && result.values.size() != command.bind_types_.size())) {
         ret = OB_ERR_UNEXPECTED;
+        break;
       }
       ObArenaAllocator bind_allocator("PlSqlBind", OB_MALLOC_NORMAL_BLOCK_SIZE);
       ParamStore bindings{ObWrapperAllocator(bind_allocator)};
       const auto *setting = std::get_if<NativeSessionAssignment>(&command.operation_);
-      for (size_t index = 0; OB_SUCC(ret) && index < result.values.size(); ++index) {
+      const WarningSnapshot ordered_warnings(ordered && routine->has_handlers_);
+      size_t next_session_input = 0;
+      int binding_error = OB_SUCCESS;
+      for (size_t index = 0; OB_SUCC(ret) && index < command.bind_types_.size(); ++index) {
         ObObjParam binding;
+        runtime::StepResult argument{};
+        if (ordered) {
+          const auto &inputs = call->session_inputs_;
+          if (next_session_input < inputs.size()
+              && inputs[next_session_input].argument_ == static_cast<int64_t>(index)) {
+            binding_error = ObSPIService::spi_calc_expr_at_idx(
+                &ctx, inputs[next_session_input++].expression_, OB_INVALID_INDEX, &binding);
+            if (binding_error != OB_SUCCESS) {
+              break;
+            }
+            OZ (bindings.push_back(binding));
+            continue;
+          }
+          const auto *zone = ctx.exec_ctx_->get_my_session()->get_timezone_info();
+          const auto *plan = ctx.exec_ctx_->get_physical_plan_ctx();
+          const int64_t timestamp = plan == nullptr ? 0 : plan->get_cur_time().get_datetime();
+          argument = zone == nullptr
+              ? runtime::evaluate_call_argument(executor, frame, result.ordinal, index, timestamp)
+              : runtime::evaluate_call_argument_with_time_zone(executor, frame, result.ordinal, index, timestamp, *zone);
+          if (argument.kind != Kind::CallArgument) {
+            result = std::move(argument);
+            break;
+          }
+        }
         const auto meta = sql_boundary_meta(command.bind_types_[index].meta_);
-        const auto &value = result.values[index];
+        const auto &value = ordered ? argument.returned : result.values[index];
         OZ (write_scalar(value, meta, command.bind_types_[index].accuracy_, bind_allocator, binding));
         OX (binding.set_param_meta(is_text_kind(value.kind) ? binding.get_meta() : meta));
         OX (binding.set_accuracy(command.bind_types_[index].accuracy_));
@@ -1892,6 +1924,9 @@ int ObPLExecState::execute()
         OX (binding.set_need_to_check_type(true));
         OZ (bindings.push_back(binding));
       }
+      if (ordered && result.kind != Kind::OrderedCall) {
+        continue;
+      }
       if (OB_SUCC(ret)) {
         if (std::holds_alternative<NativeSessionRead>(command.operation_)) {
           ++session_reads;
@@ -1900,9 +1935,15 @@ int ObPLExecState::execute()
         }
         runtime::SqlFailure failure{};
         ParamStore values{ObWrapperAllocator(bind_allocator)};
-        const WarningSnapshot warnings(routine->has_handlers_);
+        const WarningSnapshot warnings = ordered ? ordered_warnings : WarningSnapshot(routine->has_handlers_);
         int code = OB_SUCCESS;
-        if (const auto *sql = std::get_if<NativeSql>(&command.operation_); sql != nullptr) {
+        if (ordered) {
+          code = binding_error == OB_SUCCESS
+              ? call_with_arguments(ctx, *call, bindings, bind_allocator, values) : binding_error;
+          if (code != OB_SUCCESS) {
+            failure.condition = sql_error(code);
+          }
+        } else if (const auto *sql = std::get_if<NativeSql>(&command.operation_); sql != nullptr) {
           if (sql->stacked_diagnostics_) {
             const auto caught = runtime::stacked_diagnostics(executor, frame, result.ordinal);
             const auto &condition = caught.condition;
@@ -1924,7 +1965,7 @@ int ObPLExecState::execute()
           }
         } else {
           std::optional<int> diagnostic_code;
-          if (const auto *call = std::get_if<NativeCall>(&command.operation_); call != nullptr) {
+          if (call != nullptr) {
             code = invoke_routine(ctx, *routine, *call, bindings, bind_allocator, values);
           } else if (const auto *interface = std::get_if<NativeInterface>(&command.operation_); interface != nullptr) {
             code = invoke_interface(ctx, *interface, bindings, bind_allocator, values);

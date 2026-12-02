@@ -3501,6 +3501,7 @@ impl<'a> Binder<'a> {
         let mut bindings = Vec::new();
         let mut destinations = Vec::new();
         let mut outputs = Vec::new();
+        let mut ordered = false;
         let call = match lookup {
             ProcedureLookup::Unsupported => unreachable!(),
             ProcedureLookup::Missing => ProcedureCall::Missing,
@@ -3553,11 +3554,7 @@ impl<'a> Binder<'a> {
                                 bindings.push(self.bind_input(argument, Some(ty))?);
                             }
                         }
-                        // Host operands can fail or warn while evaluating a cached SQL type.
-                        // Keep mixed evaluation on the existing ordered path when a scalar can do the same.
-                        if clear_diagnostics && !variable_arguments.is_empty() {
-                            return Err(CompileError::Unsupported);
-                        }
+                        ordered = clear_diagnostics && !variable_arguments.is_empty();
                         if clear_diagnostics {
                             self.instructions.push(Instruction::ClearDiagnostics);
                         }
@@ -3569,8 +3566,12 @@ impl<'a> Binder<'a> {
         let command = self.add_sql(BoundSql {
             kind: CommandKind::Call(call), route_position: None, sql: Vec::new(), inputs, outputs,
         })?;
-        self.instructions.push(Instruction::Sql {
-            command, bindings: bindings.into_boxed_slice(), outputs: destinations.into_boxed_slice(),
+        let bindings = bindings.into_boxed_slice();
+        let outputs = destinations.into_boxed_slice();
+        self.instructions.push(if ordered {
+            Instruction::OrderedCall { command, bindings, outputs }
+        } else {
+            Instruction::Sql { command, bindings, outputs }
         });
         Ok(())
     }

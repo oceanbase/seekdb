@@ -47,6 +47,11 @@ pub enum Instruction {
         bindings: Box<[NodeId]>,
         outputs: Box<[Slot]>,
     },
+    OrderedCall {
+        command: SqlId,
+        bindings: Box<[NodeId]>,
+        outputs: Box<[Slot]>,
+    },
     CachedSessionRead {
         command: SqlId,
         output: Slot,
@@ -131,6 +136,8 @@ impl Program {
                 } => valid_expr(*condition) && valid_address(*otherwise),
                 Instruction::Jump(address) => valid_address(*address),
                 Instruction::Sql {
+                    bindings, outputs, ..
+                } | Instruction::OrderedCall {
                     bindings, outputs, ..
                 } => {
                     bindings.iter().copied().all(valid_expr)
@@ -243,6 +250,7 @@ pub struct SqlRequest {
     pub id: RequestId,
     pub command: SqlId,
     pub bindings: Vec<Value>,
+    pub ordered: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -440,6 +448,7 @@ impl Frame {
             Instruction::CachedSessionRead { .. }
                 if self.session_reads.contains(&self.next) => {}
             Instruction::Sql { command, .. }
+            | Instruction::OrderedCall { command, .. }
             | Instruction::Cursor { command, .. }
             | Instruction::CachedSessionRead { command, .. } => {
                 if let Instruction::Cursor { slot, action, .. } = statement {
@@ -459,6 +468,10 @@ impl Frame {
                         bindings
                     }
                     Instruction::CachedSessionRead { .. } => &[],
+                    Instruction::OrderedCall { .. } => {
+                        self.session_reads.clear();
+                        &[]
+                    }
                     _ => unreachable!("only host effects can issue a request"),
                 };
                 let bindings = input
@@ -476,6 +489,7 @@ impl Frame {
                     id,
                     command: *command,
                     bindings,
+                    ordered: matches!(statement, Instruction::OrderedCall { .. }),
                 }));
             }
         }
@@ -731,6 +745,33 @@ impl Runtime {
         Ok(Event::CheckStatus)
     }
 
+    /// Evaluate one Rust operand while the host constructs the ordered argument list.
+    /// A failure ends the request at the CALL instruction, including for a CONTINUE handler.
+    pub fn evaluate_call_argument(
+        &mut self, request: RequestId, index: usize, context: sql_scalar::TemporalContext<'_>,
+    ) -> Result<Result<Value, Event>, ProtocolError> {
+        let frame = self.current(request.frame)?;
+        if frame.pending != Some(request) {
+            return Err(ProtocolError::WrongReply);
+        }
+        let Instruction::OrderedCall { bindings, .. } = &frame.program.instructions[frame.next] else {
+            return Err(ProtocolError::WrongReply);
+        };
+        let expression = *bindings.get(index).ok_or(ProtocolError::InvalidInputCount)?;
+        match frame.program.expressions.evaluate_with_context(expression, &frame.locals, context) {
+            Ok(value) => Ok(Ok(value)),
+            Err(error) => {
+                frame.ordinal = frame.ordinal.checked_add(1).ok_or(ProtocolError::IdentifierExhausted)?;
+                frame.pending = None;
+                if conditions::scalar_condition(error).is_some_and(|condition| frame.handle(condition, false).is_ok()) {
+                    return Ok(Err(Event::HandlerBoundary));
+                }
+                self.frames.pop();
+                Ok(Err(Event::Complete(Err(Fault::Scalar(error)))))
+            }
+        }
+    }
+
     pub fn resume(
         &mut self,
         request: RequestId,
@@ -742,7 +783,9 @@ impl Runtime {
             return Err(ProtocolError::WrongReply);
         }
         let (outputs, cursor, session_read) = match &frame.program.instructions[frame.next] {
-            Instruction::Sql { outputs, .. } => (outputs.as_ref(), None, false),
+            Instruction::Sql { outputs, .. } | Instruction::OrderedCall { outputs, .. } => {
+                (outputs.as_ref(), None, false)
+            }
             Instruction::CachedSessionRead { output, .. } => {
                 (std::slice::from_ref(output), None, true)
             }

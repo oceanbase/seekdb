@@ -551,25 +551,36 @@ fn procedure_call_binds_a_bare_user_variable_to_the_host() {
         ],
     };
     let options = CompileOptions { procedure_lookup: &lookup, ..COMPILE_OPTIONS };
-    for (arguments, native) in [
-        ("result=>@destination,input=>1", true),
-        ("1,@destination", true),
-        ("1+2,@destination", false),
+    for (arguments, ordered) in [
+        ("result=>@destination,input=>1", false),
+        ("1,@destination", false),
+        ("1+2,@destination", true),
     ] {
         let statement = format!("CALL number_step({arguments})");
         let source = statement.as_bytes();
         let parsed = parse(
             source, SqlMode::default(), ParseMode::Routine, StackBounds { low: 0, high: usize::MAX },
         ).unwrap();
-        let body = compile_routine(parsed.root(), source, &[], None, options).unwrap();
-        assert_eq!(body.is_some(), native);
-        if let Some(body) = body {
-            assert!(matches!(&body.sql_commands[0].kind, CommandKind::Call(
-                ProcedureCall::Invoke { variable_arguments, output_arguments, .. })
-                if output_arguments.is_empty() && variable_arguments.len() == 1
-                    && variable_arguments[0].index == 1 && variable_arguments[0].name == b"destination"
-                    && variable_arguments[0].scope == VariableArgumentScope::User
-                    && variable_arguments[0].write_back));
+        let body = compile_routine(parsed.root(), source, &[], None, options).unwrap().unwrap();
+        assert!(matches!(&body.sql_commands[0].kind, CommandKind::Call(
+            ProcedureCall::Invoke { variable_arguments, output_arguments, .. })
+            if output_arguments.is_empty() && variable_arguments.len() == 1
+                && variable_arguments[0].index == 1 && variable_arguments[0].name == b"destination"
+                && variable_arguments[0].scope == VariableArgumentScope::User
+                && variable_arguments[0].write_back));
+        let mut runtime = Runtime::default();
+        let frame = runtime.enter(Arc::new(body.program.unwrap()), vec![]).unwrap();
+        if ordered {
+            assert_eq!(runtime.step(frame, 100).unwrap(), Event::ClearDiagnostics);
+        }
+        let Event::Sql(request) = runtime.step(frame, 100).unwrap() else {
+            panic!("expected a procedure call");
+        };
+        assert_eq!(request.ordered, ordered);
+        if ordered {
+            assert!(request.bindings.is_empty());
+            assert_eq!(runtime.evaluate_call_argument(request.id, 0, Default::default()),
+                Ok(Ok(Value::Signed(3))));
         }
     }
 }

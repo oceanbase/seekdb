@@ -418,6 +418,8 @@ mod ffi {
         HandlerBoundary,
         HandlerExited,
         Sql,
+        OrderedCall,
+        CallArgument,
         FellThrough,
         ReturnVoid,
         ReturnValue,
@@ -557,6 +559,13 @@ mod ffi {
         fn step(runtime: &mut Runtime, frame: u64, budget: usize, statement_timestamp: i64) -> StepResult;
         fn step_with_time_zone(
             runtime: &mut Runtime, frame: u64, budget: usize, statement_timestamp: i64, zone: &ObTimeZoneInfo,
+        ) -> StepResult;
+        fn evaluate_call_argument(
+            runtime: &mut Runtime, frame: u64, ordinal: u64, index: usize, statement_timestamp: i64,
+        ) -> StepResult;
+        fn evaluate_call_argument_with_time_zone(
+            runtime: &mut Runtime, frame: u64, ordinal: u64, index: usize, statement_timestamp: i64,
+            zone: &ObTimeZoneInfo,
         ) -> StepResult;
         fn capture_handler_warning_count(runtime: &mut Runtime, frame: u64, count: u32) -> StackedDiagnostics;
         fn stacked_diagnostics(runtime: &Runtime, frame: u64, ordinal: u64) -> StackedDiagnostics;
@@ -1678,7 +1687,7 @@ impl From<Event> for ffi::StepResult {
                 values: request.bindings.into_iter().map(Into::into).collect(),
                 command: request.command,
                 ordinal: request.id.ordinal,
-                ..Self::new(Kind::Sql)
+                ..Self::new(if request.ordered { Kind::OrderedCall } else { Kind::Sql })
             },
             Event::Complete(Ok(Completion { returned, outputs, restore_diagnostics, consume_warning })) => {
                 let mut result = match returned {
@@ -1808,6 +1817,35 @@ fn step_with_time_zone(
         sql_scalar::TemporalContext { time_zone: Some(zone), statement_timestamp: Some(statement_timestamp) },
     )
         .map_or_else(|_| ffi::StepResult::new(ffi::StepKind::Invalid), Into::into)
+}
+
+fn evaluate_call_argument(
+    runtime: &mut Runtime, frame: u64, ordinal: u64, index: usize, statement_timestamp: i64,
+) -> ffi::StepResult {
+    evaluate_ordered_argument(runtime, frame, ordinal, index, statement_timestamp, None)
+}
+
+fn evaluate_call_argument_with_time_zone(
+    runtime: &mut Runtime, frame: u64, ordinal: u64, index: usize, statement_timestamp: i64,
+    zone: &ffi::ObTimeZoneInfo,
+) -> ffi::StepResult {
+    evaluate_ordered_argument(runtime, frame, ordinal, index, statement_timestamp, Some(zone))
+}
+
+fn evaluate_ordered_argument(
+    runtime: &mut Runtime, frame: u64, ordinal: u64, index: usize, statement_timestamp: i64,
+    time_zone: Option<&dyn sql_scalar::TimestampTimeZone>,
+) -> ffi::StepResult {
+    let request = RequestId { frame: FrameId(frame), ordinal };
+    let context = sql_scalar::TemporalContext { time_zone, statement_timestamp: Some(statement_timestamp) };
+    match runtime.evaluate_call_argument(request, index, context) {
+        Ok(Ok(value)) => ffi::StepResult {
+            returned: value.into(),
+            ..ffi::StepResult::new(ffi::StepKind::CallArgument)
+        },
+        Ok(Err(event)) => event.into(),
+        Err(_) => ffi::StepResult::new(ffi::StepKind::Invalid),
+    }
 }
 
 fn capture_handler_warning_count(runtime: &mut Runtime, frame: u64, count: u32) -> ffi::StackedDiagnostics {
