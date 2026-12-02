@@ -2067,6 +2067,9 @@ impl EncodedExpressions {
                         if zero_decimal_precision { 0 } else { i16::from(decimal.precision()) },
                         i16::from(decimal.scale()),
                     ),
+                    CastTarget::Numeric { ty: SqlType::Varchar(_), .. } => {
+                        unreachable!("numeric cast targets are validated before lowering")
+                    }
                     CastTarget::Float { precision } => numeric_accuracy(Kind::CastFloat, i16::from(precision), -1),
                     CastTarget::Double => numeric_accuracy(Kind::CastDouble, -1, -1),
                     CastTarget::Json => numeric_accuracy(Kind::CastJson, 0, 0),

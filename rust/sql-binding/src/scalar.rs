@@ -379,6 +379,7 @@ impl<'sql> OperandInput<'sql> {
                         i32::from(decimal.precision()),
                         nullable(),
                     ),
+                    CastTarget::Numeric { ty: SqlType::Varchar(_), .. } => return Ok(None),
                     CastTarget::Float { precision } => {
                         let scalar = if u32::from(precision) <= f32::MANTISSA_DIGITS {
                             ScalarType::Float32
