@@ -19,6 +19,7 @@
 #include "share/rc/ob_server_runtime.h"
 #include <inttypes.h>
 #include "rust/config.h"
+#include "rust/sql_command.h"
 #include <algorithm>
 #include "rootserver/ob_dependency_ddl_helper.h"
 #include "share/ob_sys_time_zone_util.h"
@@ -82,6 +83,51 @@ using namespace obcall;
 using namespace storage;
 using namespace wal;
 using namespace transaction::tablelock;
+
+namespace sql::command
+{
+struct PrimaryKeyExecutionCatalog
+{
+  const schema::ObTableSchema &original;
+  schema::ObSchemaGetterGuard &guard;
+};
+
+PrimaryKeyCatalogBool read_execution_primary_vector_info(const PrimaryKeyExecutionCatalog &catalog) noexcept
+{
+  bool extra_info = false;
+  const int ret = ObVectorIndexUtil::check_has_extra_info(catalog.original, catalog.guard, extra_info);
+  return {ret, extra_info};
+}
+
+PrimaryForeignKeyFact read_execution_primary_foreign_key(const PrimaryKeyExecutionCatalog &catalog,
+    size_t index) noexcept
+{
+  const auto &key = catalog.original.get_foreign_key_infos().at(index);
+  return {key.parent_table_id_ == catalog.original.get_table_id(), static_cast<size_t>(key.child_column_ids_.count())};
+}
+
+PrimaryKeyCatalogBool read_execution_primary_child_rowkey(const PrimaryKeyExecutionCatalog &catalog,
+    size_t foreign_key, size_t column) noexcept
+{
+  const auto &key = catalog.original.get_foreign_key_infos().at(foreign_key);
+  const auto *child_column = catalog.original.get_column_schema(key.child_column_ids_.at(column));
+  return child_column == nullptr ? PrimaryKeyCatalogBool{OB_ERR_UNEXPECTED, false}
+                                 : PrimaryKeyCatalogBool{OB_SUCCESS, child_column->is_rowkey_column()};
+}
+
+struct PrimaryRoutingColumns
+{
+  const schema::AlterTableSchema &schema;
+};
+
+PrimaryRoutingColumn read_primary_routing_column(const PrimaryRoutingColumns &columns, size_t index) noexcept
+{
+  const auto *column = static_cast<const schema::AlterColumnSchema *>(columns.schema.get_column_schema_by_idx(index));
+  return column == nullptr ? PrimaryRoutingColumn{false, false, false}
+      : PrimaryRoutingColumn{true, column->alter_type_ == schema::OB_DDL_MODIFY_COLUMN, column->is_primary_key_};
+}
+} // namespace sql::command
+
 namespace rootserver
 {
 
@@ -1906,10 +1952,6 @@ int ObDDLService::add_primary_key(const ObIArray<ObString> &pk_column_names, ObT
   ObTableSchema::const_column_iterator tmp_begin = new_table_schema.column_begin();
   ObTableSchema::const_column_iterator tmp_end = new_table_schema.column_end();
   ObColumnSchemaV2 *del_hidden_pk_column = nullptr;
-  if (pk_column_names.count() > common::OB_USER_MAX_ROWKEY_COLUMN_NUMBER) {
-    ret = OB_ERR_TOO_MANY_ROWKEY_COLUMNS;
-    LOG_USER_ERROR(OB_ERR_TOO_MANY_ROWKEY_COLUMNS, OB_USER_MAX_ROWKEY_COLUMN_NUMBER);
-  }
   for (; OB_SUCC(ret) && tmp_begin != tmp_end; tmp_begin++) {
     ObColumnSchemaV2 *col = (*tmp_begin);
     if (OB_ISNULL(col)) {
@@ -1950,49 +1992,6 @@ int ObDDLService::add_primary_key(const ObIArray<ObString> &pk_column_names, ObT
     }
     if (OB_SUCC(ret) && OB_FAIL(new_table_schema.check_primary_key_cover_partition_column())) {
     }
-  }
-  return ret;
-}
-
-int ObDDLService::create_hidden_table_with_pk_changed(
-                  const obcall::ObAlterTableArg &alter_table_arg,
-                  const ObSArray<ObString> &index_columns,
-                  const ObTableSchema &origin_table_schema,
-                  ObTableSchema &new_table_schema,
-                  ObSchemaGetterGuard &schema_guard,
-                  ObDDLOperator &ddl_operator,
-                  ObMySQLTransaction &trans,
-                  ObArenaAllocator &allocator,
-                  const ObIndexArg::IndexActionType &index_action_type,
-                  const uint64_t data_format_version)
-{
-  int ret = OB_SUCCESS;
-  const bool bind_tablets = false;
-  ObString index_name("");
-  const bool is_drop_pk = ObIndexArg::DROP_PRIMARY_KEY == index_action_type;
-  const bool is_add_or_alter_pk = (ObIndexArg::ADD_PRIMARY_KEY == index_action_type) || (ObIndexArg::ALTER_PRIMARY_KEY == index_action_type);
-  // For add primary key and modify column in one sql, create user hidden table when modifing column.
-  const bool create_user_hidden_table_now = !(ObIndexArg::ADD_PRIMARY_KEY == index_action_type && alter_table_arg.is_alter_columns_);
-  if ((!is_drop_pk && !is_add_or_alter_pk)
-    || (is_drop_pk && 0 != index_columns.count())
-    || (is_add_or_alter_pk && 0 == index_columns.count())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (is_add_or_alter_pk && OB_FAIL(add_primary_key(index_columns, new_table_schema))) {
-  }
-
-  if (OB_FAIL(ret)) {
-  } else if (is_drop_pk && OB_FAIL(drop_primary_key(new_table_schema))) {
-  } else if (!create_user_hidden_table_now) {
-  } else if (OB_FAIL(create_user_hidden_table(origin_table_schema,
-                                              new_table_schema,
-                                              bind_tablets,
-                                              schema_guard,
-                                              schema_guard,
-                                              ddl_operator,
-                                              trans,
-                                              allocator,
-                                              data_format_version,
-                                              index_name))) {
   }
   return ret;
 }
@@ -2806,36 +2805,19 @@ int ObDDLService::check_alter_table_column(obcall::ObAlterTableArg &alter_table_
   return ret;
 }
 
-// Check whether alter primary key and alter column in one sql is allowed.
-// Currently, support MODIFY column and ADD PRIMARY KEY in one sql.
-int ObDDLService::check_support_alter_pk_and_columns(
-      const obcall::ObAlterTableArg &alter_table_arg,
-      const obcall::ObIndexArg::IndexActionType &index_action_type,
-      bool &is_support)
+static sql::command::PrimaryExecutionAction primary_execution_action(ObIndexArg::IndexActionType type)
 {
-  int ret = OB_SUCCESS;
-  is_support = true;
-  if (ObIndexArg::ADD_PRIMARY_KEY != index_action_type) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (!alter_table_arg.is_alter_columns_) {
-    // without column operation in the sql.
-  } else {
-    const AlterTableSchema &alter_table_schema = alter_table_arg.alter_table_schema_;
-    for (ObTableSchema::const_column_iterator it_begin = alter_table_schema.column_begin();
-      OB_SUCC(ret) && is_support && it_begin != alter_table_schema.column_end(); it_begin++) {
-      AlterColumnSchema *alter_column_schema = nullptr;
-      if (OB_ISNULL(alter_column_schema = static_cast<AlterColumnSchema *>(*it_begin))) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_DDL_MODIFY_COLUMN != alter_column_schema->alter_type_) {
-        is_support = false;
-      } else if (alter_column_schema->is_primary_key_) {
-        ret = OB_ERR_MULTIPLE_PRI_KEY;
-      } else {
-        // do nothing.
-      }
-    }
+  using Action = sql::command::PrimaryExecutionAction;
+  switch (type) {
+    case ObIndexArg::ADD_PRIMARY_KEY:
+      return Action::Add;
+    case ObIndexArg::ALTER_PRIMARY_KEY:
+      return Action::Replace;
+    case ObIndexArg::DROP_PRIMARY_KEY:
+      return Action::Drop;
+    default:
+      return Action::Other;
   }
-  return ret;
 }
 
 int ObDDLService::check_alter_heap_table_index(const obcall::ObIndexArg::IndexActionType type,
@@ -2997,53 +2979,47 @@ int ObDDLService::check_alter_table_index(const obcall::ObAlterTableArg &alter_t
       }
       if (OB_SUCC(ret)) {
       switch(type) {
-        case ObIndexArg::DROP_PRIMARY_KEY: {
-          if (!is_invalid_ddl_type(ddl_type)) {
-            ret = OB_NOT_SUPPORTED;
-            (void)snprintf(err_msg, sizeof(err_msg), "%s and %s in single statment",
-                          ObIndexArg::to_type_str(last_type), ObIndexArg::to_type_str(type));
-            LOG_USER_ERROR(OB_NOT_SUPPORTED, err_msg);
-          } else {
-            ddl_type = DDL_DROP_PRIMARY_KEY;
-            last_type = type;
-          }
-          break;
-        }
-        case ObIndexArg::ADD_PRIMARY_KEY: {
-          bool is_support = true;
-          if (orig_table_schema.is_heap_organized_table()) {
-            ret = OB_NOT_SUPPORTED;
-            (void)snprintf(err_msg, sizeof(err_msg), "%s in heap organized table",
-                          ObIndexArg::to_type_str(type));
-            LOG_USER_ERROR(OB_NOT_SUPPORTED, err_msg);
-          } else if (ObDDLType::DDL_INVALID == ddl_type) {
-            ddl_type = DDL_ADD_PRIMARY_KEY;
-            last_type = type;
-          } else if (OB_FAIL(check_support_alter_pk_and_columns(alter_table_arg, type, is_support))) {
-          } else if (is_support) {
-            ddl_type = DDL_TABLE_REDEFINITION;
-            last_type = type;
-          } else {
-            ret = OB_NOT_SUPPORTED;
-            (void)snprintf(err_msg, sizeof(err_msg), "%s and %s in single statment",
-                            ObIndexArg::to_type_str(last_type), ObIndexArg::to_type_str(type));
-            LOG_USER_ERROR(OB_NOT_SUPPORTED, err_msg);
-          }
-          break;
-        }
+        case ObIndexArg::DROP_PRIMARY_KEY:
+        case ObIndexArg::ADD_PRIMARY_KEY:
         case ObIndexArg::ALTER_PRIMARY_KEY: {
-          if (!is_invalid_ddl_type(ddl_type)) {
-            ret = OB_NOT_SUPPORTED;
-            (void)snprintf(err_msg, sizeof(err_msg), "%s and %s in single statment",
-                          ObIndexArg::to_type_str(last_type), ObIndexArg::to_type_str(type));
-            LOG_USER_ERROR(OB_NOT_SUPPORTED, err_msg);
-          } else if (orig_table_schema.is_heap_organized_table()) {
-            ret = OB_NOT_SUPPORTED;
-            (void)snprintf(err_msg, sizeof(err_msg), "%s in heap organized table",
-                          ObIndexArg::to_type_str(type));
-            LOG_USER_ERROR(OB_NOT_SUPPORTED, err_msg);
-          } else {
-            ddl_type = DDL_ALTER_PRIMARY_KEY;
+          using Route = sql::command::PrimaryTaskRoute;
+          const auto &altered = alter_table_arg.alter_table_schema_;
+          const sql::command::PrimaryRoutingColumns columns{altered};
+          const size_t count = alter_table_arg.is_alter_columns_ && altered.column_begin() != altered.column_end()
+              ? static_cast<size_t>(altered.get_column_count()) : 0;
+          switch (sql::command::route_primary_key_task(primary_execution_action(type),
+                  !is_invalid_ddl_type(ddl_type), orig_table_schema.is_heap_organized_table(), count, columns)) {
+            case Route::Add:
+              ddl_type = DDL_ADD_PRIMARY_KEY;
+              break;
+            case Route::Replace:
+              ddl_type = DDL_ALTER_PRIMARY_KEY;
+              break;
+            case Route::Drop:
+              ddl_type = DDL_DROP_PRIMARY_KEY;
+              break;
+            case Route::Redefine:
+              ddl_type = DDL_TABLE_REDEFINITION;
+              break;
+            case Route::Compound:
+              ret = OB_NOT_SUPPORTED;
+              (void)snprintf(err_msg, sizeof(err_msg), "%s and %s in single statment",
+                  ObIndexArg::to_type_str(last_type), ObIndexArg::to_type_str(type));
+              LOG_USER_ERROR(OB_NOT_SUPPORTED, err_msg);
+              break;
+            case Route::Heap:
+              ret = OB_NOT_SUPPORTED;
+              (void)snprintf(err_msg, sizeof(err_msg), "%s in heap organized table", ObIndexArg::to_type_str(type));
+              LOG_USER_ERROR(OB_NOT_SUPPORTED, err_msg);
+              break;
+            case Route::MultiplePrimaryKeys:
+              ret = OB_ERR_MULTIPLE_PRI_KEY;
+              break;
+            default:
+              ret = OB_ERR_UNEXPECTED;
+              break;
+          }
+          if (OB_SUCC(ret)) {
             last_type = type;
           }
           break;
@@ -3410,59 +3386,43 @@ int ObDDLService::convert_to_character(
   return ret;
 }
 
-// check whether drop primary key is allowed.
-int ObDDLService::check_can_drop_primary_key(const ObTableSchema &origin_table_schema,
-                                             ObSchemaGetterGuard &schema_guard)
+static int report_primary_execution_check(
+    const sql::command::PrimaryExecutionCheck &check,
+    const sql::command::PrimaryExecutionFacts &facts)
 {
-  int ret = OB_SUCCESS;
-
-  const ObIArray<ObForeignKeyInfo> &fk_infos = origin_table_schema.get_foreign_key_infos();
-  ObPartitionFuncType part_func_type = origin_table_schema.get_part_option().get_part_func_type();
-  // disallow to drop pk if the table is implicit key partition table.
-  if (origin_table_schema.is_table_without_pk()) {
-    const ObString pk_name = "PRIMAY";
-    ret = OB_ERR_CANT_DROP_FIELD_OR_KEY;
-    LOG_USER_ERROR(OB_ERR_CANT_DROP_FIELD_OR_KEY, pk_name.length(), pk_name.ptr());
-  } else if (share::schema::PARTITION_FUNC_TYPE_KEY_IMPLICIT == part_func_type) {
-    ret = OB_ERR_FIELD_NOT_FOUND_PART;
-  } else {
-    // check if table has HNSW index with extra info
-    bool has_hnsw_with_extra_info = false;
-    if (OB_FAIL(ObVectorIndexUtil::check_has_extra_info(origin_table_schema, schema_guard, has_hnsw_with_extra_info))) {
-    } else if (has_hnsw_with_extra_info) {
-      ret = OB_NOT_SUPPORTED;
+  using Diagnostic = sql::command::PrimaryChangeDiagnostic;
+  if (check.code != OB_SUCCESS) {
+    return check.code;
+  }
+  switch (check.diagnostic) {
+    case Diagnostic::Allowed:
+      return OB_SUCCESS;
+    case Diagnostic::IndexLimit: {
+      const int ret = OB_ERR_TOO_MANY_KEYS;
+      LOG_USER_ERROR(OB_ERR_TOO_MANY_KEYS, OB_MAX_INDEX_PER_TABLE);
+      LOG_WARN("too many index or index aux for table!",
+               "index_count", facts.indexes, K(OB_MAX_INDEX_PER_TABLE),
+               "index_aux_count", facts.auxiliary_tables, K(OB_MAX_AUX_TABLE_PER_MAIN_TABLE));
+      return ret;
+    }
+    case Diagnostic::AlreadyExists:
+      return OB_ERR_MULTIPLE_PRI_KEY;
+    case Diagnostic::MissingPrimary: {
+      const ObString name = "PRIMAY";
+      LOG_USER_ERROR(OB_ERR_CANT_DROP_FIELD_OR_KEY, name.length(), name.ptr());
+      return OB_ERR_CANT_DROP_FIELD_OR_KEY;
+    }
+    case Diagnostic::ImplicitPartitionKey:
+      return OB_ERR_FIELD_NOT_FOUND_PART;
+    case Diagnostic::VectorExtraInfo:
       LOG_USER_ERROR(OB_NOT_SUPPORTED, "dropping primary key when table has HNSW index with extra info is");
-    }
+      return OB_NOT_SUPPORTED;
+    case Diagnostic::ForeignKey:
+      LOG_USER_ERROR(OB_ERR_ATLER_TABLE_ILLEGAL_FK);
+      return OB_ERR_ATLER_TABLE_ILLEGAL_FK;
+    default:
+      return OB_ERR_UNEXPECTED;
   }
-  if (OB_FAIL(ret)) {
-  } else if (fk_infos.empty()) {
-    // allowed to drop primary key.
-  } else {
-    // disallow to drop pk if,
-    // 1. the table is parent table,
-    // 2. the table is child table and the primary key columns contain foreign key refernce columns.
-    for (int64_t i = 0; OB_SUCC(ret) && i < fk_infos.count(); i++) {
-      if (fk_infos.at(i).parent_table_id_ == origin_table_schema.get_table_id()) {
-        ret = OB_ERR_ATLER_TABLE_ILLEGAL_FK;
-        LOG_USER_ERROR(OB_ERR_ATLER_TABLE_ILLEGAL_FK);
-      } else {
-        bool is_all_rowkey_columns = true; // check the refernce columns is all part of rowkey columns.
-        FOREACH_CNT_X(col_id, fk_infos.at(i).child_column_ids_, OB_SUCC(ret) && is_all_rowkey_columns) {
-          const ObColumnSchemaV2 *col_schema = nullptr;
-          if (OB_ISNULL(col_schema = origin_table_schema.get_column_schema(*col_id))) {
-            ret = OB_ERR_UNEXPECTED;
-          } else if (!col_schema->is_rowkey_column()) {
-            is_all_rowkey_columns = false;
-          }
-        }
-        if (OB_SUCC(ret) && is_all_rowkey_columns) {
-          ret = OB_ERR_ATLER_TABLE_ILLEGAL_FK;
-          LOG_USER_ERROR(OB_ERR_ATLER_TABLE_ILLEGAL_FK);
-        }
-      }
-    }
-  }
-  return ret;
 }
 
 int ObDDLService::alter_table_primary_key(obcall::ObAlterTableArg &alter_table_arg,
@@ -3474,80 +3434,68 @@ int ObDDLService::alter_table_primary_key(obcall::ObAlterTableArg &alter_table_a
                                           common::ObArenaAllocator &allocator,
                                           const uint64_t data_format_version)
 {
+  using Action = sql::command::PrimaryExecutionAction;
   int ret = OB_SUCCESS;
-  int64_t index_count = new_table_schema.get_index_count();
-  int64_t index_aux_count = new_table_schema.get_index_tid_count();
+  const int64_t index_count = new_table_schema.get_index_count();
+  const int64_t index_aux_count = new_table_schema.get_index_tid_count();
+  const sql::command::PrimaryKeyExecutionCatalog catalog{origin_table_schema, schema_guard};
   const ObSArray<ObIndexArg *> &index_arg_list = alter_table_arg.index_arg_list_;
   for (int64_t i = 0; OB_SUCC(ret) && i < index_arg_list.size(); ++i) {
-    ObIndexArg *index_arg = const_cast<ObIndexArg *>(index_arg_list.at(i));
+    const ObIndexArg *index_arg = index_arg_list.at(i);
     if (OB_ISNULL(index_arg)) {
       ret = OB_INVALID_ARGUMENT;
+      break;
+    }
+    const auto type = index_arg->index_action_type_;
+    if (type == ObIndexArg::ADD_INDEX) {
+      continue;
+    }
+    const auto action = primary_execution_action(type);
+    if (action == Action::Other) {
+      ret = OB_NOT_SUPPORTED;
+      break;
+    }
+
+    const sql::command::PrimaryExecutionFacts facts{
+        new_table_schema.is_table_with_pk(), new_table_schema.is_table_without_pk(),
+        origin_table_schema.is_table_without_pk(),
+        origin_table_schema.get_part_option().get_part_func_type() == share::schema::PARTITION_FUNC_TYPE_KEY_IMPLICIT,
+        index_count, OB_MAX_INDEX_PER_TABLE, index_aux_count, OB_MAX_AUX_TABLE_PER_MAIN_TABLE,
+        static_cast<size_t>(origin_table_schema.get_foreign_key_infos().count())};
+    if (OB_FAIL(report_primary_execution_check(
+        sql::command::validate_primary_key_execution(action, facts, catalog), facts))) {
     } else {
-      const ObIndexArg::IndexActionType type = index_arg->index_action_type_;
-      switch(type) {
-        case ObIndexArg::ADD_INDEX: {
-          break;
+      ObSArray<ObString> index_columns;
+      if (action != Action::Drop) {
+        const auto &columns = static_cast<const ObCreateIndexArg *>(index_arg)->index_columns_;
+        for (int64_t j = 0; OB_SUCC(ret) && j < columns.count(); ++j) {
+          ret = index_columns.push_back(columns.at(j).column_name_);
         }
-        case ObIndexArg::DROP_PRIMARY_KEY: {
-          ObCreateIndexArg *create_index_arg = static_cast<ObCreateIndexArg *>(index_arg);
-          ObSArray<ObString> index_columns;
-          index_columns.reset();
-          if (OB_FAIL(check_can_drop_primary_key(origin_table_schema, schema_guard))) {
-          } else if (OB_FAIL(create_hidden_table_with_pk_changed(alter_table_arg,
-                                                                index_columns,
-                                                                origin_table_schema,
-                                                                new_table_schema,
-                                                                schema_guard,
-                                                                ddl_operator,
-                                                                trans,
-                                                                allocator,
-                                                                type,
-                                                                data_format_version))) {
-          }
-          break;
+      }
+      if (OB_SUCC(ret)) {
+        using Plan = sql::command::PrimaryApplicationPlan;
+        const auto plan = sql::command::plan_primary_key_application(action, index_columns.count(),
+            OB_USER_MAX_ROWKEY_COLUMN_NUMBER, alter_table_arg.is_alter_columns_);
+        switch (plan) {
+          case Plan::Drop:
+            ret = drop_primary_key(new_table_schema);
+            break;
+          case Plan::Set:
+          case Plan::SetDuringRedefinition:
+            ret = add_primary_key(index_columns, new_table_schema);
+            break;
+          case Plan::TooManyMembers:
+            ret = OB_ERR_TOO_MANY_ROWKEY_COLUMNS;
+            LOG_USER_ERROR(OB_ERR_TOO_MANY_ROWKEY_COLUMNS, OB_USER_MAX_ROWKEY_COLUMN_NUMBER);
+            break;
+          default:
+            ret = OB_INVALID_ARGUMENT;
+            break;
         }
-        case ObIndexArg::ADD_PRIMARY_KEY:
-        case ObIndexArg::ALTER_PRIMARY_KEY: {
-          if (ObIndexArg::ADD_PRIMARY_KEY == type) {
-            if (OB_MAX_AUX_TABLE_PER_MAIN_TABLE <= index_aux_count || OB_MAX_INDEX_PER_TABLE <= index_count) {
-              ret = OB_ERR_TOO_MANY_KEYS;
-              LOG_USER_ERROR(OB_ERR_TOO_MANY_KEYS, OB_MAX_INDEX_PER_TABLE);
-              LOG_WARN("too many index or index aux for table!",
-                       K(index_count), K(OB_MAX_INDEX_PER_TABLE), K(index_aux_count), K(OB_MAX_AUX_TABLE_PER_MAIN_TABLE));
-            } else if (new_table_schema.is_table_with_pk()) {
-              ret = OB_ERR_MULTIPLE_PRI_KEY;
-            }
-          } else {
-            if (new_table_schema.is_table_without_pk()) {
-              ret = OB_ERR_UNEXPECTED;
-            }
-          }
-          if (OB_SUCC(ret)) {
-            ObCreateIndexArg *create_index_arg = static_cast<ObCreateIndexArg *>(index_arg);
-            ObSArray<ObString> index_columns;
-            for (int32_t i = 0; OB_SUCC(ret)
-                && i < create_index_arg->index_columns_.count(); ++i) {
-              const ObColumnSortItem &col_item = create_index_arg->index_columns_.at(i);
-              if (OB_FAIL(index_columns.push_back(col_item.column_name_))) {
-              }
-            }
-            if (OB_SUCC(ret) &&
-                OB_FAIL(create_hidden_table_with_pk_changed(alter_table_arg,
-                                                            index_columns,
-                                                            origin_table_schema,
-                                                            new_table_schema,
-                                                            schema_guard,
-                                                            ddl_operator,
-                                                            trans,
-                                                            allocator,
-                                                            type,
-                                                            data_format_version))) {
-            }
-          }
-          break;
-        }
-        default: {
-          ret = OB_NOT_SUPPORTED;
+        if (OB_SUCC(ret) && plan != Plan::SetDuringRedefinition) {
+          ObString index_name("");
+          ret = create_user_hidden_table(origin_table_schema, new_table_schema, false, schema_guard,
+              schema_guard, ddl_operator, trans, allocator, data_format_version, index_name);
         }
       }
     }

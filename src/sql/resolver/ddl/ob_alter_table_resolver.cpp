@@ -621,7 +621,7 @@ struct AlterPrimaryKeyWriter
         OB_USER_MAX_ROWKEY_COLUMN_NUMBER};
   }
 
-  AlterPrimaryVectorInfo vector_info() const
+  PrimaryKeyCatalogBool vector_info() const
   {
     auto *guard = resolver.schema_checker_ == nullptr
         ? nullptr : resolver.schema_checker_->get_schema_guard();
@@ -696,35 +696,36 @@ struct AlterPrimaryKeyWriter
     return ret;
   }
 
-  int report(AlterPrimaryDiagnostic diagnostic) const
+  int report(PrimaryChangeDiagnostic diagnostic) const
   {
     switch (diagnostic) {
-      case AlterPrimaryDiagnostic::AlreadyExists:
+      case PrimaryChangeDiagnostic::AlreadyExists:
         return OB_ERR_MULTIPLE_PRI_KEY;
-      case AlterPrimaryDiagnostic::MissingPrimary: {
+      case PrimaryChangeDiagnostic::MissingPrimary: {
         const ObString name = "PRIMAY";
         LOG_USER_ERROR(OB_ERR_CANT_DROP_FIELD_OR_KEY, name.length(), name.ptr());
         return OB_ERR_CANT_DROP_FIELD_OR_KEY;
       }
-      case AlterPrimaryDiagnostic::HeapDrop:
+      case PrimaryChangeDiagnostic::HeapDrop:
         LOG_USER_ERROR(OB_NOT_SUPPORTED, "can't DROP 'PRIMARY', DROP 'PRIMARY' in the heap organized table");
         return OB_NOT_SUPPORTED;
-      case AlterPrimaryDiagnostic::ImplicitPartitionKey:
+      case PrimaryChangeDiagnostic::ImplicitPartitionKey:
         return OB_ERR_FIELD_NOT_FOUND_PART;
-      case AlterPrimaryDiagnostic::CompoundDrop:
+      case PrimaryChangeDiagnostic::CompoundDrop:
         LOG_USER_ERROR(OB_NOT_SUPPORTED, "Multiple complex DDLs about primary in single stmt");
         return OB_NOT_SUPPORTED;
-      case AlterPrimaryDiagnostic::VectorExtraInfo:
+      case PrimaryChangeDiagnostic::VectorExtraInfo:
         LOG_USER_ERROR(OB_NOT_SUPPORTED, "dropping primary key when table has HNSW index with extra info is");
         return OB_NOT_SUPPORTED;
-      case AlterPrimaryDiagnostic::MissingColumn: {
+      case PrimaryChangeDiagnostic::MissingColumn: {
         const auto &table = resolver.table_schema_->get_table_name_str();
         const auto &name = member.column_name_;
         LOG_USER_ERROR(OB_ERR_KEY_DOES_NOT_EXISTS, name.length(), name.ptr(), table.length(), table.ptr());
         return OB_ERR_KEY_DOES_NOT_EXISTS;
       }
+      default:
+        return OB_ERR_UNEXPECTED;
     }
-    return OB_ERR_UNEXPECTED;
   }
 
   int report_column(PrimaryKeyDiagnostic diagnostic) const
@@ -869,7 +870,7 @@ AlterPrimaryFacts read_alteration_primary_facts(const AlterPrimaryKeyWriter &wri
   return writer.facts();
 }
 
-AlterPrimaryVectorInfo read_alteration_primary_vector_info(const AlterPrimaryKeyWriter &writer) noexcept
+PrimaryKeyCatalogBool read_alteration_primary_vector_info(const AlterPrimaryKeyWriter &writer) noexcept
 {
   return writer.vector_info();
 }
@@ -901,7 +902,7 @@ int32_t submit_alteration_primary_drop(AlterPrimaryKeyWriter &writer) noexcept
 }
 
 int32_t report_alteration_primary_error(const AlterPrimaryKeyWriter &writer,
-    AlterPrimaryDiagnostic diagnostic) noexcept
+    PrimaryChangeDiagnostic diagnostic) noexcept
 {
   return writer.report(diagnostic);
 }

@@ -271,9 +271,9 @@ struct BoundIndexMutation;
 struct BoundPrimaryMutation;
 struct AlterPrimaryKeyWriter;
 struct AlterPrimaryFacts;
-struct AlterPrimaryVectorInfo;
+struct PrimaryKeyCatalogBool;
 struct AlterPrimaryMember;
-enum class AlterPrimaryDiagnostic : uint8_t;
+enum class PrimaryChangeDiagnostic : uint8_t;
 enum class PrimaryKeyDiagnostic : uint8_t;
 struct AlterVisibility;
 struct AlterConstraintChanges;
@@ -304,7 +304,7 @@ void register_alteration_index_addition(AlterTableCompileAdapter &ctx) noexcept;
 int32_t apply_alteration_index_mutation(AlterTableCompileAdapter &ctx, const BoundIndexMutation &mutation) noexcept;
 int32_t apply_alteration_primary_key(AlterTableCompileAdapter &ctx, const BoundPrimaryMutation &mutation) noexcept;
 AlterPrimaryFacts read_alteration_primary_facts(const AlterPrimaryKeyWriter &writer) noexcept;
-AlterPrimaryVectorInfo read_alteration_primary_vector_info(const AlterPrimaryKeyWriter &writer) noexcept;
+PrimaryKeyCatalogBool read_alteration_primary_vector_info(const AlterPrimaryKeyWriter &writer) noexcept;
 int32_t begin_alteration_primary_key(AlterPrimaryKeyWriter &writer, bool replace) noexcept;
 AlterPrimaryMember prepare_alteration_primary_member(AlterPrimaryKeyWriter &writer,
     rust::Slice<const uint8_t> name) noexcept;
@@ -312,9 +312,19 @@ int32_t append_alteration_primary_member(AlterPrimaryKeyWriter &writer) noexcept
 int32_t submit_alteration_primary_key(AlterPrimaryKeyWriter &writer) noexcept;
 int32_t submit_alteration_primary_drop(AlterPrimaryKeyWriter &writer) noexcept;
 int32_t report_alteration_primary_error(const AlterPrimaryKeyWriter &writer,
-    AlterPrimaryDiagnostic diagnostic) noexcept;
+    PrimaryChangeDiagnostic diagnostic) noexcept;
 int32_t report_alteration_primary_column_error(const AlterPrimaryKeyWriter &writer,
     PrimaryKeyDiagnostic diagnostic) noexcept;
+struct PrimaryKeyExecutionCatalog;
+struct PrimaryForeignKeyFact;
+PrimaryKeyCatalogBool read_execution_primary_vector_info(const PrimaryKeyExecutionCatalog &catalog) noexcept;
+PrimaryForeignKeyFact read_execution_primary_foreign_key(const PrimaryKeyExecutionCatalog &catalog,
+    size_t index) noexcept;
+PrimaryKeyCatalogBool read_execution_primary_child_rowkey(const PrimaryKeyExecutionCatalog &catalog,
+    size_t foreign_key, size_t column) noexcept;
+struct PrimaryRoutingColumns;
+struct PrimaryRoutingColumn;
+PrimaryRoutingColumn read_primary_routing_column(const PrimaryRoutingColumns &columns, size_t index) noexcept;
 struct BoundPartitionChange;
 int32_t apply_alteration_partition_change(AlterTableCompileAdapter &ctx,
     const BoundPartitionChange &change) noexcept;

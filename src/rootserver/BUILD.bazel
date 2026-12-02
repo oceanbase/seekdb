@@ -328,6 +328,7 @@ grouped_unity_cc_library(
         ":rootserver_interface",
         ":rootserver_internal_headers",
         "//rust:config_headers",
+        "//rust:sql_command_headers",
     ] + _ROOTSERVER_RUNTIME_COMMON_DEPS + [
         "//src/oblib:common_sql_mode",
         "//src/oblib:oblib_base",
