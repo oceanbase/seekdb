@@ -51,7 +51,7 @@ struct IndexDefinitionAdapter
   int lower_name(rust::Slice<const uint8_t> input);
   IndexOptionsResult lower_columns_and_options(rust::Slice<const IndexColumnInput> columns,
       const BoundIndexOptions &options, bool use_hash);
-  int build(const peg::Node &syntax, const IndexBuildLayout &layout, DdlParallelHint hint);
+  int build(const BoundPartition &partition, const IndexBuildLayout &layout, DdlParallelHint hint);
 };
 
 static ObString index_definition_text(rust::Slice<const uint8_t> text)
@@ -170,14 +170,13 @@ IndexOptionsResult IndexDefinitionAdapter::lower_columns_and_options(rust::Slice
   return result;
 }
 
-int IndexDefinitionAdapter::build(const peg::Node &syntax, const IndexBuildLayout &layout, DdlParallelHint hint)
+int IndexDefinitionAdapter::build(const BoundPartition &partition, const IndexBuildLayout &layout, DdlParallelHint hint)
 {
   int ret = OB_SUCCESS;
   auto &index = stmt->get_create_index_arg();
   if (OB_FAIL(resolver.apply_index_layout(*table, layout))) {
   } else if (layout.global && OB_FAIL(resolver.generate_global_index_schema(stmt))) {
-  } else if (peg::index_definition(syntax).has_partition &&
-             OB_FAIL(resolver.resolve_index_partition_node(peg::index_definition_partition(syntax), stmt))) {
+  } else if (layout.has_partition && OB_FAIL(resolver.apply_index_partition(partition, stmt))) {
   } else {
     stmt->set_if_not_exists(layout.if_not_exists);
     if (layout.inherit_block_size) {
@@ -236,10 +235,10 @@ IndexOptionsResult lower_index_columns_and_options(IndexDefinitionAdapter &ctx,
   return ctx.lower_columns_and_options(columns, options, use_hash);
 }
 
-int32_t build_index_schema(IndexDefinitionAdapter &ctx, const peg::Node &statement,
+int32_t build_index_schema(IndexDefinitionAdapter &ctx, const BoundPartition &partition,
     IndexBuildLayout layout, DdlParallelHint hint) noexcept
 {
-  return ctx.build(statement, layout, hint);
+  return ctx.build(partition, layout, hint);
 }
 } // namespace command
 

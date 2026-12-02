@@ -87,16 +87,16 @@ const peg::Node &partition_value_expression(const peg::Node &syntax)
 }
 }
 
-ObDDLResolver::INDEX_KEYNAME ObDDLResolver::index_keyname(peg::IndexKind kind)
+ObDDLResolver::INDEX_KEYNAME ObDDLResolver::index_keyname(command::IndexForm form)
 {
-  switch (kind) {
-    case peg::IndexKind::Normal: return NORMAL_KEY;
-    case peg::IndexKind::Unique: return UNIQUE_KEY;
-    case peg::IndexKind::Spatial: return SPATIAL_KEY;
-    case peg::IndexKind::Fulltext: return FTS_KEY;
-    case peg::IndexKind::Vector: return VEC_KEY;
+  switch (form) {
+    case command::IndexForm::Normal: return NORMAL_KEY;
+    case command::IndexForm::Unique: return UNIQUE_KEY;
+    case command::IndexForm::Spatial: return SPATIAL_KEY;
+    case command::IndexForm::Fulltext: return FTS_KEY;
+    case command::IndexForm::Vector: return VEC_KEY;
+    default: return NORMAL_KEY;
   }
-  return NORMAL_KEY;
 }
 
 ObDDLResolver::ObDDLResolver(ObResolverParams &params)
@@ -3496,8 +3496,8 @@ int ObDDLResolver::check_indexes_on_same_cols(const ObTableSchema &table_schema,
 //   than resolve global index partition info
 // 2 this index is local, an error is raised since we cannot specify
 //   partition info for a local index
-int ObDDLResolver::resolve_index_partition_node(
-    const peg::Node &index_partition_node,
+int ObDDLResolver::apply_index_partition(
+    const command::BoundPartition &partition,
     ObCreateIndexStmt *crt_idx_stmt)
 {
   int ret = OB_SUCCESS;
@@ -3511,7 +3511,7 @@ int ObDDLResolver::resolve_index_partition_node(
     } else if (!index_schema.is_global_index_table()) {
       ret = OB_NOT_SUPPORTED;
       LOG_USER_ERROR(OB_NOT_SUPPORTED, "non global index with partition option");
-    } else if (OB_FAIL(resolve_partition_node(crt_idx_stmt, index_partition_node, index_schema))) {
+    } else if (OB_FAIL(apply_partition(crt_idx_stmt, partition, index_schema))) {
     } else if (PARTITION_LEVEL_ZERO == index_schema.get_part_level()
                || PARTITION_LEVEL_ONE == index_schema.get_part_level()) {
       // good

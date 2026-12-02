@@ -69,7 +69,7 @@ impl Node {
 use crate::bridge::ffi::{
     AlterSubpartitionAddition, AnalyzeAction, AnalyzeDefinition, ColumnDefinition, ColumnGeneration, ColumnPosition,
     JsonStorageDefinition,
-    IndexDefinition, IndexKind, IndexMethod, PartitionElement, PartitionKind,
+    PartitionElement, PartitionKind,
     PartitionValues, TableDefinition,
     TableOrganization, TableRowFormat, TableSelectMode,
 };
@@ -510,7 +510,32 @@ impl Index {
     }
 }
 
-pub(crate) fn index_definition(node: &Node) -> IndexDefinition<'_> {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum IndexKind {
+    Normal,
+    Unique,
+    Spatial,
+    Fulltext,
+    Vector,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum IndexMethod {
+    Default,
+    Hash,
+}
+
+struct IndexDefinition<'a> {
+    columns: &'a [Node],
+    options: &'a [Node],
+    kind: IndexKind,
+    method: IndexMethod,
+    has_name: bool,
+    has_partition: bool,
+    if_not_exists: bool,
+}
+
+fn index_definition(node: &Node) -> IndexDefinition<'_> {
     IndexDefinition {
         columns: list(node, Kind::IndexColumns),
         options: node.index_options(),
@@ -532,22 +557,22 @@ pub(crate) fn index_definition(node: &Node) -> IndexDefinition<'_> {
         if_not_exists: child(node, Kind::IfNotExists).is_some(),
     }
 }
-pub(crate) fn index_definition_name(node: &Node) -> &Node {
+fn index_definition_name(node: &Node) -> &Node {
     &child(node, Kind::IndexName).unwrap().children[0]
 }
-pub(crate) fn index_definition_table(node: &Node) -> &Node {
+fn index_definition_table(node: &Node) -> &Node {
     &child(node, Kind::IndexTable).unwrap().children[0]
 }
-pub(crate) fn index_definition_partition(node: &Node) -> &Node {
+fn index_definition_partition(node: &Node) -> &Node {
     &child(node, Kind::PartitionOption).unwrap().children[0]
 }
-pub(crate) fn index_column_expression(node: &Node) -> &Node {
+fn index_column_expression(node: &Node) -> &Node {
     &node.children[0]
 }
-pub(crate) fn index_column_has_prefix(node: &Node) -> bool {
+fn index_column_has_prefix(node: &Node) -> bool {
     node.children[1].kind != Kind::Missing
 }
-pub(crate) fn index_column_prefix(node: &Node) -> u64 {
+fn index_column_prefix(node: &Node) -> u64 {
     node.children[1].value
 }
 pub struct TablePrimaryKey<'a> {
@@ -569,7 +594,7 @@ impl Node {
 pub(crate) fn primary_key_columns(node: &Node) -> &[Node] {
     &node.children[0].children
 }
-pub(crate) fn primary_key_method(node: &Node) -> IndexMethod {
+fn primary_key_method(node: &Node) -> IndexMethod {
     if node.children[1].kind == Kind::UsingHash {
         IndexMethod::Hash
     } else {
@@ -1122,19 +1147,25 @@ impl<'a> CreateIndexSyntax<'a> {
 }
 
 impl Node {
+    fn table_index(&self) -> TableIndexSyntax<'_> {
+        let definition = index_definition(self);
+        TableIndexSyntax {
+            name: definition.has_name.then(|| index_definition_name(self).as_text()),
+            kind: definition.kind,
+            method: definition.method,
+            partition: definition.has_partition.then(|| index_definition_partition(self)),
+            options: definition.options,
+            columns: definition.columns,
+        }
+    }
+
+    pub fn index_addition(&self) -> Option<TableIndexSyntax<'_>> {
+        (self.kind == Kind::IndexAdd).then(|| self.table_index())
+    }
+
     pub fn table_index_source(&self) -> Option<TableIndexSource<'_>> {
         match self.kind {
-            Kind::Index => {
-                let definition = index_definition(self);
-                Some(TableIndexSource::Explicit(TableIndexSyntax {
-                    name: definition.has_name.then(|| index_definition_name(self).as_text()),
-                    kind: definition.kind,
-                    method: definition.method,
-                    partition: definition.has_partition.then(|| index_definition_partition(self)),
-                    options: definition.options,
-                    columns: definition.columns,
-                }))
-            }
+            Kind::Index => Some(TableIndexSource::Explicit(self.table_index())),
             Kind::PrimaryKey => Some(TableIndexSource::PrimaryKey(primary_key_columns(self))),
             Kind::ColumnDefinition => {
                 let definition = column_definition(self);
@@ -1534,7 +1565,7 @@ pub(crate) fn alter_index_new_name(node: &Node) -> &Node {
     &node.children[1]
 }
 
-pub(crate) fn index_column_has_direction(node: &Node) -> bool {
+fn index_column_has_direction(node: &Node) -> bool {
     node.children[2].kind != Kind::Missing
 }
 pub(crate) fn primary_key_has_comment(node: &Node) -> bool {

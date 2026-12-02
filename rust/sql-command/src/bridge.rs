@@ -90,7 +90,7 @@ use crate::session_management::{
 use crate::storage_admin::{self, StorageOutcome, StorageService, Tracepoint};
 use crate::system_variables::{GlobalVariableUpdate, VariableUpdateService};
 use crate::table_alteration::{
-    AddedIndex, AlterAction, AlterBindError, AlterClause, AlterDefinitionCompiler,
+    AddedIndex, AlterBindError, AlterClause, AlterDefinitionCompiler,
     AlterTableService, AlterationError, ConstraintChanges, ConstraintFact, ConstraintKind,
     ConstraintValidation, ForeignKeyFact, IndexAction, PreparedAlteration, SubmittedAlteration,
     TableAlteration, VisibleColumns,
@@ -132,9 +132,9 @@ use sql_parser::PackagePart;
 use sql_parser::PrivilegeObject;
 use sql_parser::{
     AccountMutationKind, AccountMutationSyntax, AccountPrincipal, ConfigurationAction,
-    ConfigurationSyntax, CreateIndexSyntax, ForkDatabaseSyntax, GlobalAssignmentScope, IndexKind,
-    IndexMethod, Node, TableComparisonKind, TableComparisonSyntax, TableCopyKind, TableCopySyntax,
-    TableNameSyntax,
+    ConfigurationSyntax, CreateIndexSyntax, ForkDatabaseSyntax, GlobalAssignmentScope, IndexColumnSyntax,
+    IndexKind, IndexMethod, Node, TableComparisonKind, TableComparisonSyntax, TableCopyKind,
+    TableCopySyntax, TableIndexSyntax, TableNameSyntax,
 };
 use sql_parser::{
     RoutineCharacteristic, RoutineMutationAction, RoutineMutationSyntax, StandaloneRoutineKind,
@@ -956,6 +956,7 @@ mod ffi {
 
     struct IndexBuildLayout {
         form: IndexForm,
+        has_partition: bool,
         global: bool,
         explicit_scope: bool,
         inherit_block_size: bool,
@@ -1224,11 +1225,6 @@ mod ffi {
         DropConstraint,
     }
 
-    struct AlterCompilerAction {
-        code: i32,
-        defer_index: bool,
-    }
-
     struct AlterVisibility {
         code: i32,
         visible: bool,
@@ -1278,7 +1274,19 @@ mod ffi {
         has_name: bool,
         name: &'a [u8],
         options: BoundIndexOptions<'a>,
-        partition: &'a [Node],
+        has_partition: bool,
+        partition: BoundPartition<'a>,
+    }
+
+    struct BoundAlterIndex<'a> {
+        form: IndexForm,
+        hash_method: bool,
+        has_name: bool,
+        name: &'a [u8],
+        columns: Vec<IndexColumnInput<'a>>,
+        options: BoundIndexOptions<'a>,
+        has_partition: bool,
+        partition: BoundPartition<'a>,
     }
 
     enum PartitionFamily {
@@ -2421,7 +2429,7 @@ mod ffi {
         ) -> IndexOptionsResult;
         fn build_index_schema(
             ctx: Pin<&mut IndexDefinitionAdapter>,
-            statement: &Node,
+            partition: &BoundPartition<'_>,
             layout: IndexBuildLayout,
             hint: DdlParallelHint,
         ) -> i32;
@@ -2516,7 +2524,8 @@ mod ffi {
             kind: AlterClauseKind,
             action: &Node,
             actions: &[Node],
-        ) -> AlterCompilerAction;
+        ) -> i32;
+        fn register_alteration_index_addition(ctx: Pin<&mut AlterTableCompileAdapter>);
         fn check_alteration_skip_indexes(ctx: Pin<&mut AlterTableCompileAdapter>) -> i32;
         fn compile_alteration_drop_column(
             ctx: Pin<&mut AlterTableCompileAdapter>,
@@ -2524,8 +2533,7 @@ mod ffi {
         ) -> i32;
         fn compile_alteration_add_index(
             ctx: Pin<&mut AlterTableCompileAdapter>,
-            action: &Node,
-            options: &BoundIndexOptions<'_>,
+            index: &BoundAlterIndex<'_>,
         ) -> i32;
         fn alteration_column_visibility(ctx: Pin<&mut AlterTableCompileAdapter>)
             -> AlterVisibility;
@@ -5255,7 +5263,6 @@ fn index_form(kind: IndexKind) -> ffi::IndexForm {
         IndexKind::Spatial => ffi::IndexForm::Spatial,
         IndexKind::Fulltext => ffi::IndexForm::Fulltext,
         IndexKind::Vector => ffi::IndexForm::Vector,
-        _ => unreachable!("validated index kind"),
     }
 }
 
@@ -5376,9 +5383,19 @@ fn encode_index_options(options: crate::index_options::IndexOptions<'_>) -> ffi:
     }
 }
 
+fn index_column_input(column: IndexColumnSyntax<'_>) -> ffi::IndexColumnInput<'_> {
+    ffi::IndexColumnInput {
+        expression: column.expression,
+        name: column.plain_name.unwrap_or_default(),
+        prefix: column.prefix.unwrap_or_default() as i32,
+        has_prefix: column.prefix.is_some(),
+        functional: column.plain_name.is_none(),
+        explicit_direction: column.explicit_direction,
+    }
+}
+
 struct IndexDefinitionCapability<'a, 'syntax> {
     ctx: Pin<&'a mut ffi::IndexDefinitionAdapter>,
-    statement: &'syntax Node,
     syntax: &'a CreateIndexSyntax<'syntax>,
 }
 
@@ -5413,14 +5430,7 @@ impl IndexDefinitionService for IndexDefinitionCapability<'_, '_> {
         let columns: Vec<_> = self
             .syntax
             .columns()
-            .map(|column| ffi::IndexColumnInput {
-                expression: column.expression,
-                name: column.plain_name.unwrap_or_default(),
-                prefix: column.prefix.unwrap_or_default() as i32,
-                has_prefix: column.prefix.is_some(),
-                functional: column.plain_name.is_none(),
-                explicit_direction: column.explicit_direction,
-            })
+            .map(index_column_input)
             .collect();
         let options = encode_index_options(crate::index_options::IndexOptions::bind(self.syntax.options(), false));
         let result = ffi::lower_index_columns_and_options(
@@ -5435,11 +5445,13 @@ impl IndexDefinitionService for IndexDefinitionCapability<'_, '_> {
 
     fn build(&mut self, layout: IndexLayout, inherit_block_size: bool, hint: ParallelHint)
         -> Result<(), Self::Error> {
+        let partition = bind_optional_partition(self.syntax.partition);
         service_result(ffi::build_index_schema(
             self.ctx.as_mut(),
-            self.statement,
+            &partition,
             ffi::IndexBuildLayout {
                 form: layout.flavor.into(),
+                has_partition: self.syntax.partition.is_some(),
                 global: layout.global,
                 explicit_scope: layout.explicit_placement,
                 inherit_block_size,
@@ -5458,11 +5470,7 @@ fn bind_index_definition(
 ) -> Box<CreateIndexBinding> {
     let result = statement.create_index().map(|syntax| {
         index_definition::bind_create_index(
-            &mut IndexDefinitionCapability {
-                ctx,
-                statement,
-                syntax: &syntax,
-            },
+            &mut IndexDefinitionCapability { ctx, syntax: &syntax },
             &syntax,
         )
     });
@@ -6725,7 +6733,7 @@ impl AlterDefinitionCompiler for AlterDefinitionWire<'_> {
         clause: AlterClause,
         node: &Node,
         actions: &[Node],
-    ) -> Result<AlterAction, i32> {
+    ) -> Result<(), i32> {
         use ffi::AlterClauseKind as Wire;
         let kind = match clause {
             AlterClause::RenameTable => Wire::RenameTable,
@@ -6739,11 +6747,11 @@ impl AlterDefinitionCompiler for AlterDefinitionWire<'_> {
             AlterClause::ForeignKey => Wire::ForeignKey,
             AlterClause::DropConstraint => Wire::DropConstraint,
         };
-        let action = ffi::compile_alteration_action(self.0.as_mut(), kind, node, actions);
-        service_result(action.code)?;
-        Ok(AlterAction {
-            defer_index: action.defer_index,
-        })
+        service_result(ffi::compile_alteration_action(self.0.as_mut(), kind, node, actions))
+    }
+
+    fn register_index_addition(&mut self) {
+        ffi::register_alteration_index_addition(self.0.as_mut())
     }
 
     fn check_skip_indexes(&mut self) -> Result<(), i32> {
@@ -6754,9 +6762,18 @@ impl AlterDefinitionCompiler for AlterDefinitionWire<'_> {
         service_result(ffi::compile_alteration_drop_column(self.0.as_mut(), action))
     }
 
-    fn add_index(&mut self, action: &Node) -> Result<(), i32> {
-        let options = encode_index_options(crate::index_options::IndexOptions::bind(action.index_options(), true));
-        service_result(ffi::compile_alteration_add_index(self.0.as_mut(), action, &options))
+    fn add_index(&mut self, syntax: TableIndexSyntax<'_>) -> Result<(), i32> {
+        let index = ffi::BoundAlterIndex {
+            form: index_form(syntax.kind),
+            hash_method: syntax.method == IndexMethod::Hash,
+            has_name: syntax.name.is_some(),
+            name: syntax.name.unwrap_or_default(),
+            columns: syntax.columns().map(index_column_input).collect(),
+            options: encode_index_options(crate::index_options::IndexOptions::bind(syntax.options, true)),
+            has_partition: syntax.partition.is_some(),
+            partition: bind_optional_partition(syntax.partition),
+        };
+        service_result(ffi::compile_alteration_add_index(self.0.as_mut(), &index))
     }
 
     fn column_visibility(&mut self) -> Result<VisibleColumns, i32> {
@@ -6991,7 +7008,8 @@ impl TableDefinitionCompiler for TableDefinitionWire<'_> {
             has_name: false,
             name: &[],
             options: encode_index_options(crate::index_options::IndexOptions::default()),
-            partition: &[],
+            has_partition: false,
+            partition: partition_wire(None),
         };
         match index {
             TableIndex::Explicit { syntax, columns, placement } => {
@@ -7015,7 +7033,8 @@ impl TableDefinitionCompiler for TableDefinitionWire<'_> {
                 wire.has_name = syntax.name.is_some();
                 wire.name = syntax.name.unwrap_or_default();
                 wire.options = encode_index_options(crate::index_options::IndexOptions::bind(syntax.options, false));
-                wire.partition = syntax.partition.map_or(&[], std::slice::from_ref);
+                wire.has_partition = syntax.partition.is_some();
+                wire.partition = bind_optional_partition(syntax.partition);
             }
             TableIndex::PrimaryKey(columns) => {
                 wire.table_primary = true;
@@ -7206,7 +7225,12 @@ fn partition_wire<'a>(definition: Option<&PartitionDefinition<'a>>) -> ffi::Boun
 }
 
 fn bind_partition_definition(node: &Node) -> ffi::BoundPartition<'_> {
-    partition_wire(PartitionDefinition::bind(node, config::config::max_partition_num()).as_ref())
+    bind_optional_partition(Some(node))
+}
+
+fn bind_optional_partition(node: Option<&Node>) -> ffi::BoundPartition<'_> {
+    let definition = node.and_then(|node| PartitionDefinition::bind(node, config::config::max_partition_num()));
+    partition_wire(definition.as_ref())
 }
 
 fn foreign_key_wire<'a>(key: &ForeignKeyDeclaration<'a>) -> ffi::BoundForeignKey<'a> {

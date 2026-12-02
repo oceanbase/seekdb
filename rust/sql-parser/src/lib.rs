@@ -62,10 +62,10 @@ pub use bridge::ffi::{
     ParameterValue, ParameterTokenPolicy, ParameterBindingRecord, ParameterBinding, NumericValue, ParameterLowering, ParameterProjection, ProjectionNames,
     Parameterization, ParameterSql, ParameterClassification, StatementClass, TransactionCommand,
     PlPrefix, StatementInfo, RestoreParameter, RestoredParameter, RestoredSql,
-    BatchCompression, TableSelectMode, ColumnGeneration, ColumnPosition, IndexKind,
-    IndexMethod, PartitionKind, PartitionValues,
+    BatchCompression, TableSelectMode, ColumnGeneration, ColumnPosition,
+    PartitionKind, PartitionValues,
     TableOrganization, TableRowFormat, TableDefinition, ColumnDefinition,
-    IndexDefinition, IndexParserProperty, IndexParserPropertyKind, VectorIndexParameter, PartitionElement,
+    IndexParserProperty, IndexParserPropertyKind, VectorIndexParameter, PartitionElement,
     LoadDataDefinition, LoadDuplicate, LoadLocation, LoadFormatKind, LoadFormatOption,
     IntoKind, FileOutputDefinition, FileOptionKind, FileOption, ExternalFormatKind, ExternalFormatOption,
     ShowFilter, LiteralReference, StatisticsScope, StatisticsSizeKind, StatisticsColumnKind,
@@ -74,7 +74,7 @@ pub use access::{PrivilegeChangeSyntax, PrivilegeMutation, RoleActivationSyntax,
 pub use command::{SessionKillSyntax, TableLockInput, TableLockSyntax, TableLocks, GlobalAssignmentScope, GlobalVariableSyntax, CacheSelector, CacheSyntax, ConfigurationAction, ConfigurationSyntax, FreezeSyntax, FreezeTarget, RoleTransition, RoleTransitionSyntax, TracepointOption};
 pub use ddl::{PartitionSyntax, ForeignKeySyntax, ReferenceAction, ReferenceEvent, CheckConstraintSyntax, AlterTableSyntax, CreateTableQuery, CreateTableSyntax};
 pub use ddl::{OutlineMutation, OutlineSyntax, OutlineSyntaxSource};
-pub use ddl::{TableIndexSource, TableIndexSyntax, CreateIndexSyntax, IndexColumnSyntax, DatabaseDefinitionSyntax, DatabaseOption, DatabaseRecycleSyntax, DropDatabaseSyntax, DropIndexSyntax, ForkDatabaseSyntax, RecycleObjectSyntax, TableComparisonKind, TableComparisonSyntax, TableMergeStrategy, TableMutationSyntax, TableCopyKind, TableCopySyntax, TableNameSyntax};
+pub use ddl::{TableIndexSource, TableIndexSyntax, CreateIndexSyntax, IndexColumnSyntax, IndexKind, IndexMethod, DatabaseDefinitionSyntax, DatabaseOption, DatabaseRecycleSyntax, DropDatabaseSyntax, DropIndexSyntax, ForkDatabaseSyntax, RecycleObjectSyntax, TableComparisonKind, TableComparisonSyntax, TableMergeStrategy, TableMutationSyntax, TableCopyKind, TableCopySyntax, TableNameSyntax};
 pub use routine::{PackageAction, PackageCommandSyntax, PackagePart, CreateTriggerSyntax, TriggerEvent, TriggerOrderSyntax, TriggerSyntax, RoutineCharacteristic, RoutineDefinitionSyntax, RoutineMutationAction, RoutineMutationSyntax, StandaloneRoutineKind};
 pub use node::Node;
 pub use parser::{parse, Parsed};

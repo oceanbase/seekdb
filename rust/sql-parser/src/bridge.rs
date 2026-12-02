@@ -1863,17 +1863,6 @@ pub(crate) mod ffi {
         Before,
         After,
     }
-    enum IndexKind {
-        Normal,
-        Unique,
-        Spatial,
-        Fulltext,
-        Vector,
-    }
-    enum IndexMethod {
-        Default,
-        Hash,
-    }
     enum PartitionKind {
         Hash,
         Key,
@@ -1953,15 +1942,6 @@ pub(crate) mod ffi {
     impl<'a> Vec<IndexParserProperty<'a>> {}
     impl<'a> Vec<VectorIndexParameter<'a>> {}
 
-    struct IndexDefinition<'a> {
-        columns: &'a [Node],
-        options: &'a [Node],
-        kind: IndexKind,
-        method: IndexMethod,
-        has_name: bool,
-        has_partition: bool,
-        if_not_exists: bool,
-    }
     struct PartitionElement<'a> {
         name: &'a Node,
         engine: &'a [Node],
@@ -2052,7 +2032,6 @@ pub(crate) mod ffi {
         fn integer_literal_is_nonnegative(value: i64, text: &[u8]) -> bool;
         fn identifier_requires_quotes(input: &[u8]) -> bool;
         fn decode_binary_literal(text: &[u8], notation: BinaryNotation) -> Vec<u8>;
-        fn index_column_has_direction(node: &Node) -> bool;
         fn alter_table_options(node: &Node) -> &[Node];
         fn alter_index_name(node: &Node) -> &Node;
         fn alter_index_new_name(node: &Node) -> &Node;
@@ -2124,13 +2103,6 @@ pub(crate) mod ffi {
         fn column_position_name(node: &Node) -> &Node;
         fn column_attribute_expression(attribute: &Node) -> &Node;
         fn column_attribute_text(attribute: &Node) -> &[u8];
-        unsafe fn index_definition<'a>(node: &'a Node) -> IndexDefinition<'a>;
-        fn index_definition_name(node: &Node) -> &Node;
-        fn index_definition_table(node: &Node) -> &Node;
-        fn index_definition_partition(node: &Node) -> &Node;
-        fn index_column_expression(node: &Node) -> &Node;
-        fn index_column_has_prefix(node: &Node) -> bool;
-        fn index_column_prefix(node: &Node) -> u64;
         fn primary_key_columns(node: &Node) -> &[Node];
         unsafe fn partition_element<'a>(node: &'a Node) -> PartitionElement<'a>;
         fn table_option_text(node: &Node) -> &[u8];
@@ -2698,8 +2670,6 @@ use crate::ddl::{
     column_attribute_expression, column_attribute_text, column_definition,
     column_position_name,
     database_name,
-    index_column_expression, index_column_has_prefix, index_column_prefix, index_definition,
-    index_definition_name, index_definition_partition, index_definition_table,
     partition_element, primary_key_columns,
     table_definition, table_definition_partition,
     table_definition_query,
@@ -2743,10 +2713,6 @@ use crate::expression::{cast_array, weight_string_definition, weight_string_leve
 use crate::ddl::{alter_index_name, alter_index_new_name, index_visible, alter_index_parallel, alter_table_options};
 use crate::lex::{decode_binary_literal, identifier_requires_quotes};
 use crate::embedded_sql::{embedded_sql_symbols, rewrite_embedded_sql};
-
-use crate::ddl::{
-    index_column_has_direction,
-};
 
 use crate::parameterize::{parameterize, classify_parameter_tokens, rewrite_parameter_sql, fold_parameter_in_lists, unchecked_parameter_types};
 

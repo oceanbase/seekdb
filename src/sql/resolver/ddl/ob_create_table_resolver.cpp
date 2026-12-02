@@ -1733,8 +1733,8 @@ int ObCreateTableResolver::apply_index(const command::CreationIndex &index)
         ObSArray<obcall::ObCreateIndexArg> &index_arg_list = create_table_stmt->get_index_arg_list();
         index_arg_.index_key_ = static_cast<int64_t>(index_keyname_);
         if (OB_FAIL(create_index_arg.assign(index_arg_))) {
-        } else if (!index.partition.empty()) {
-          if (OB_FAIL(resolve_index_partition_node(index.partition[0], &create_index_stmt))) {
+        } else if (index.has_partition) {
+          if (OB_FAIL(apply_index_partition(index.partition, &create_index_stmt))) {
           } else {
             resolve_result.get_part_fun_exprs() = create_index_stmt.get_part_fun_exprs();
             resolve_result.get_part_values_exprs() = create_index_stmt.get_part_values_exprs();

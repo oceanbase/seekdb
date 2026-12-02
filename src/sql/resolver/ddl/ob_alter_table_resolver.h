@@ -27,6 +27,8 @@ namespace sql
 namespace command
 {
 struct AlterTableCompileAdapter;
+struct IndexColumnInput;
+struct BoundAlterIndex;
 }
 
 typedef common::hash::ObPlacementHashSet<share::schema::ObColumnNameHashWrapper, common::OB_MAX_COLUMN_NUMBER> ObColumnNameSet;
@@ -48,8 +50,7 @@ public:
   explicit ObAlterTableResolver(ObResolverParams &params);
   virtual ~ObAlterTableResolver();
   virtual int resolve(const peg::Node &parse_tree);
-  int resolve_index_options(rust::Slice<const peg::Node> actions, const peg::Node &node,
-                            bool &is_add_index);
+  int resolve_index_options(rust::Slice<const peg::Node> actions, const peg::Node &node);
   int resolve_partition_options(const peg::Node &node);
   int resolve_constraint_options(const peg::Node &node, const bool is_multi_actions);
   int resolve_convert_to_character(const peg::Node &node);
@@ -90,7 +91,7 @@ private:
                                          const ObString &column_name);
 
   int set_column_collation(share::schema::AlterColumnSchema &alter_column_schema);
-  int resolve_index_column_list(rust::Slice<const peg::Node> columns,
+  int resolve_index_column_list(rust::Slice<const command::IndexColumnInput> columns,
                                 obcall::ObCreateIndexArg &index_arg,
                                 const int64_t index_name_value,
                                 ObIArray<ObString> &input_index_columns_name,
@@ -100,7 +101,7 @@ private:
                       obcall::ObCreateIndexArg &index_arg);
 
   int process_timestamp_column(ObColumnResolveStat &stat, share::schema::AlterColumnSchema &alter_column_schema);
-  int resolve_add_index(const peg::Node &node, const command::BoundIndexOptions &options);
+  int resolve_add_index(const command::BoundAlterIndex &definition);
   int resolve_drop_index(const peg::Node &node);
   int resolve_drop_foreign_key(const peg::Node &node);
   int resolve_rename_index(const peg::Node &node);

@@ -46,6 +46,7 @@ struct BoundDefaultValue;
 struct BoundScalarOption;
 struct BoundIndexOptions;
 struct BoundIndexOption;
+enum class IndexForm : uint8_t;
 struct DdlParallelHint;
 struct TableCompressorName;
 struct BoundJsonStorage;
@@ -384,7 +385,7 @@ public:
       const int64_t index_keyname_value,
       bool has_vector_parameters);
 protected:
-  static INDEX_KEYNAME index_keyname(peg::IndexKind kind);
+  static INDEX_KEYNAME index_keyname(command::IndexForm form);
   static int append_vec_hnsw_args(
       const ObPartitionResolveResult &resolve_result,
       const obcall::ObCreateIndexArg &index_arg,
@@ -522,8 +523,8 @@ protected:
                                 const common::ObString &partition_name,
                                 common::ObIArray<ObRawExpr *> &range_value_exprs);
 
-  int resolve_index_partition_node(
-      const peg::Node &index_partition_node,
+  int apply_index_partition(
+      const command::BoundPartition &partition,
       ObCreateIndexStmt *crt_idx_stmt);
   int check_key_cover_partition_keys(
       const bool is_range_part,

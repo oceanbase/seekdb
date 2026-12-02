@@ -14,7 +14,7 @@
 
 use crate::ddl_parallelism::ParallelHint;
 use crate::table_copy::TableName;
-use sql_parser::{Node, NodeKind, TableNameSyntax};
+use sql_parser::{Node, NodeKind, TableIndexSyntax, TableNameSyntax};
 
 pub struct TableAlteration {
     pub name: TableName,
@@ -250,10 +250,6 @@ pub enum AlterClause {
     DropConstraint,
 }
 
-pub struct AlterAction {
-    pub defer_index: bool,
-}
-
 pub struct VisibleColumns {
     pub visible: bool,
     pub invisible: bool,
@@ -275,10 +271,11 @@ pub trait AlterDefinitionCompiler {
         clause: AlterClause,
         node: &Node,
         actions: &[Node],
-    ) -> Result<AlterAction, Self::Error>;
+    ) -> Result<(), Self::Error>;
+    fn register_index_addition(&mut self);
     fn check_skip_indexes(&mut self) -> Result<(), Self::Error>;
     fn drop_column(&mut self, action: &Node) -> Result<(), Self::Error>;
-    fn add_index(&mut self, action: &Node) -> Result<(), Self::Error>;
+    fn add_index(&mut self, index: TableIndexSyntax<'_>) -> Result<(), Self::Error>;
     fn column_visibility(&mut self) -> Result<VisibleColumns, Self::Error>;
     fn constraint_changes(&self) -> ConstraintChanges;
     fn check_columns(&mut self) -> Result<(), Self::Error>;
@@ -311,8 +308,7 @@ fn classify_clause(action: &Node) -> Option<AlterClause> {
         | NodeKind::ColumnRename
         | NodeKind::TableForce
         | NodeKind::ColumnAlter => AlterClause::Column,
-        NodeKind::IndexAdd
-        | NodeKind::IndexDrop
+        NodeKind::IndexDrop
         | NodeKind::IndexRename
         | NodeKind::IndexVisibility
         | NodeKind::IndexParallel
@@ -346,21 +342,21 @@ fn bind_actions<C: AlterDefinitionCompiler>(
     let mut has_add_column = false;
     let mut has_column = false;
     for action in actions {
+        if let Some(index) = action.index_addition() {
+            compiler.register_index_addition();
+            deferred_indexes.push(index);
+            continue;
+        }
         let clause = classify_clause(action).ok_or(UnknownClause)?;
         if matches!(clause, AlterClause::Partition) && has_column {
             return Err(ColumnsAndPartitions);
         }
         has_column |= matches!(clause, AlterClause::Column);
-        let compiled = compiler
-            .compile_action(clause, action, actions)
-            .map_err(Compiler)?;
+        compiler.compile_action(clause, action, actions).map_err(Compiler)?;
         if action.kind() == NodeKind::ColumnDrop {
             deferred_columns.push(action);
         } else if action.kind() == NodeKind::ColumnAdd {
             has_add_column = true;
-        }
-        if compiled.defer_index {
-            deferred_indexes.push(action);
         }
     }
     compiler.check_skip_indexes().map_err(Compiler)?;

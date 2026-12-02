@@ -76,6 +76,7 @@ struct IndexQualifierResult;
 struct IndexColumnInput;
 struct IndexOptionsResult;
 struct BoundIndexOptions;
+struct BoundPartition;
 struct IndexBuildLayout;
 struct TableNameInput;
 enum class IndexForm : uint8_t;
@@ -85,7 +86,7 @@ IndexQualifierResult compare_index_qualifier(const IndexDefinitionAdapter &ctx,
 int32_t lower_index_name(IndexDefinitionAdapter &ctx, rust::Slice<const uint8_t> name) noexcept;
 IndexOptionsResult lower_index_columns_and_options(IndexDefinitionAdapter &ctx,
     rust::Slice<const IndexColumnInput> columns, const BoundIndexOptions &options, bool use_hash) noexcept;
-int32_t build_index_schema(IndexDefinitionAdapter &ctx, const peg::Node &statement,
+int32_t build_index_schema(IndexDefinitionAdapter &ctx, const BoundPartition &partition,
     IndexBuildLayout layout, DdlParallelHint hint) noexcept;
 
 enum class RoutineKind : uint8_t;
@@ -248,18 +249,18 @@ int32_t finish_variable_update(VariableUpdateAdapter &ctx) noexcept;
 struct AlterTableCompileAdapter;
 struct TableMutationName;
 enum class AlterClauseKind : uint8_t;
-struct AlterCompilerAction;
+struct BoundAlterIndex;
 struct AlterVisibility;
 struct AlterConstraintChanges;
 struct AlterOptionsFact;
 TableMutationName resolve_alteration_target(AlterTableCompileAdapter &ctx, TableNameInput name) noexcept;
 int32_t begin_alteration_actions(AlterTableCompileAdapter &ctx) noexcept;
-AlterCompilerAction compile_alteration_action(AlterTableCompileAdapter &ctx, AlterClauseKind kind,
+int32_t compile_alteration_action(AlterTableCompileAdapter &ctx, AlterClauseKind kind,
     const peg::Node &action, rust::Slice<const peg::Node> actions) noexcept;
+void register_alteration_index_addition(AlterTableCompileAdapter &ctx) noexcept;
 int32_t check_alteration_skip_indexes(AlterTableCompileAdapter &ctx) noexcept;
 int32_t compile_alteration_drop_column(AlterTableCompileAdapter &ctx, const peg::Node &action) noexcept;
-int32_t compile_alteration_add_index(AlterTableCompileAdapter &ctx, const peg::Node &action,
-    const BoundIndexOptions &options) noexcept;
+int32_t compile_alteration_add_index(AlterTableCompileAdapter &ctx, const BoundAlterIndex &index) noexcept;
 AlterVisibility alteration_column_visibility(AlterTableCompileAdapter &ctx) noexcept;
 AlterConstraintChanges alteration_constraint_changes(const AlterTableCompileAdapter &ctx) noexcept;
 int32_t check_alteration_columns(AlterTableCompileAdapter &ctx) noexcept;
@@ -306,7 +307,6 @@ int32_t finish_creation_options(CreateTableCompileAdapter &ctx) noexcept;
 int32_t apply_creation_elements(CreateTableCompileAdapter &ctx, const CreationElementPlan &plan,
     bool heap_organized, uint16_t charset, uint16_t collation) noexcept;
 int32_t bind_creation_query(CreateTableCompileAdapter &ctx, const peg::Node &query, bool specified_columns) noexcept;
-struct BoundPartition;
 int32_t apply_creation_partition(CreateTableCompileAdapter &ctx, const BoundPartition &partition) noexcept;
 int32_t complete_creation_schema(CreateTableCompileAdapter &ctx, bool if_not_exists) noexcept;
 struct CreationIndexWork;

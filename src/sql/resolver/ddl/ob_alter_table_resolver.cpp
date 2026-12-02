@@ -134,56 +134,62 @@ struct AlterTableCompileAdapter
     return ret;
   }
 
-  AlterCompilerAction compile(AlterClauseKind clause, const peg::Node &node, rust::Slice<const peg::Node> actions)
+  int compile(AlterClauseKind clause, const peg::Node &node, rust::Slice<const peg::Node> actions)
   {
-    AlterCompilerAction result{};
+    int ret = OB_SUCCESS;
     statement.inc_alter_table_action_count();
     switch (clause) {
       case AlterClauseKind::RenameTable:
         statement.set_alter_table_option();
-        result.code = resolver.resolve_table_option(node, false);
+        ret = resolver.resolve_table_option(node, false);
         break;
       case AlterClauseKind::TableOptions:
         statement.set_alter_table_option();
-        result.code = resolver.resolve_alter_table_option_list(node);
+        ret = resolver.resolve_alter_table_option_list(node);
         break;
       case AlterClauseKind::ConvertCharset:
         statement.set_convert_to_character();
-        result.code = resolver.resolve_convert_to_character(node);
+        ret = resolver.resolve_convert_to_character(node);
         break;
       case AlterClauseKind::Column: {
         statement.set_alter_table_column();
         bool visibility_changed = false;
-        result.code = resolver.resolve_column_options(node, visibility_changed, added_columns, reduced_visibility);
+        ret = resolver.resolve_column_options(node, visibility_changed, added_columns, reduced_visibility);
         break;
       }
       case AlterClauseKind::Index:
         statement.set_alter_table_index();
-        result.code = resolver.resolve_index_options(actions, node, result.defer_index);
+        ret = resolver.resolve_index_options(actions, node);
         break;
       case AlterClauseKind::Partition:
         statement.set_alter_table_partition();
-        result.code = resolver.resolve_partition_options(node);
+        ret = resolver.resolve_partition_options(node);
         break;
       case AlterClauseKind::Check:
-        result.code = resolver.resolve_constraint_options(node, actions.size() > 1);
+        ret = resolver.resolve_constraint_options(node, actions.size() > 1);
         break;
       case AlterClauseKind::CheckState:
         statement.set_alter_table_index();
-        result.code = resolver.resolve_constraint_state(node);
+        ret = resolver.resolve_constraint_state(node);
         break;
       case AlterClauseKind::ForeignKey:
         statement.set_alter_table_index();
-        result.code = resolver.resolve_foreign_key_options(node);
+        ret = resolver.resolve_foreign_key_options(node);
         break;
       case AlterClauseKind::DropConstraint:
-        result.code = drop_constraint(node, actions.size() > 1);
+        ret = drop_constraint(node, actions.size() > 1);
         break;
       default:
-        result.code = OB_ERR_UNEXPECTED;
+        ret = OB_ERR_UNEXPECTED;
         break;
     }
-    return result;
+    return ret;
+  }
+
+  void register_index_addition()
+  {
+    statement.inc_alter_table_action_count();
+    statement.set_alter_table_index();
   }
 
   int drop_constraint(const peg::Node &node, bool compound)
@@ -279,9 +285,9 @@ struct AlterTableCompileAdapter
     return resolver.resolve_drop_column(action, reduced_visibility, dropped_columns);
   }
 
-  int add_index(const peg::Node &action, const BoundIndexOptions &options)
+  int add_index(const BoundAlterIndex &index)
   {
-    return resolver.resolve_add_index(action, options);
+    return resolver.resolve_add_index(index);
   }
 
   AlterConstraintChanges changes() const
@@ -374,10 +380,15 @@ int32_t begin_alteration_actions(AlterTableCompileAdapter &ctx) noexcept
   return ctx.begin_actions();
 }
 
-AlterCompilerAction compile_alteration_action(AlterTableCompileAdapter &ctx, AlterClauseKind kind,
+int32_t compile_alteration_action(AlterTableCompileAdapter &ctx, AlterClauseKind kind,
     const peg::Node &action, rust::Slice<const peg::Node> actions) noexcept
 {
   return ctx.compile(kind, action, actions);
+}
+
+void register_alteration_index_addition(AlterTableCompileAdapter &ctx) noexcept
+{
+  ctx.register_index_addition();
 }
 
 int32_t check_alteration_skip_indexes(AlterTableCompileAdapter &ctx) noexcept
@@ -390,10 +401,9 @@ int32_t compile_alteration_drop_column(AlterTableCompileAdapter &ctx, const peg:
   return ctx.drop_column(action);
 }
 
-int32_t compile_alteration_add_index(AlterTableCompileAdapter &ctx, const peg::Node &action,
-    const BoundIndexOptions &options) noexcept
+int32_t compile_alteration_add_index(AlterTableCompileAdapter &ctx, const BoundAlterIndex &index) noexcept
 {
-  return ctx.add_index(action, options);
+  return ctx.add_index(index);
 }
 
 AlterVisibility alteration_column_visibility(AlterTableCompileAdapter &ctx) noexcept
@@ -630,7 +640,7 @@ int ObAlterTableResolver::resolve_column_options(const peg::Node &node,
   return ret;
 }
 
-int ObAlterTableResolver::resolve_index_column_list(rust::Slice<const peg::Node> columns,
+int ObAlterTableResolver::resolve_index_column_list(rust::Slice<const command::IndexColumnInput> columns,
                                                     obcall::ObCreateIndexArg &index_arg,
                                                     const int64_t index_name_value,
                                                     ObIArray<ObString> &input_index_columns_name,
@@ -644,22 +654,21 @@ int ObAlterTableResolver::resolve_index_column_list(rust::Slice<const peg::Node>
     cnt_func_index = false;
     for (int32_t i = 0; OB_SUCC(ret) && i < columns.size(); ++i) {
       const auto &column = columns[i];
-      const auto &expression = peg::index_column_expression(column);
+      const auto &expression = column.expression;
       {
         sort_item.reset();
-        sort_item.is_func_index_ = expression.kind() != peg::NodeKind::Ident;
+        sort_item.is_func_index_ = column.functional;
         cnt_func_index |= sort_item.is_func_index_;
-        const auto expression_text = expression.text();
         const ObString name = sort_item.is_func_index_ ? params_.syntax_->source(expression)
-            : syntax_text(expression_text);
+            : syntax_text(column.name);
         OZ(ob_write_string(*allocator_, name, sort_item.column_name_));
         bool is_multi_value_index = false;
         OZ(share::ObMulValueIndexBuilderUtil::adjust_index_type(sort_item.column_name_,
             is_multi_value_index, reinterpret_cast<int*>(&index_keyname_)));
         if (OB_FAIL(ret)) {
           //do nothing
-        } else if (peg::index_column_has_prefix(column)) {
-          sort_item.prefix_len_ = static_cast<int32_t>(peg::index_column_prefix(column));
+        } else if (column.has_prefix) {
+          sort_item.prefix_len_ = column.prefix;
           //can't not be zero
           if (0 == sort_item.prefix_len_) {
             ret = OB_KEY_PART_0;
@@ -699,7 +708,7 @@ int ObAlterTableResolver::resolve_index_column_list(rust::Slice<const peg::Node>
         } else { // spatial index, NOTE resolve_spatial_index_constraint() will set index_keyname
           ObSEArray<ObColumnSchemaV2 *, 8> resolved_cols;
           ObAlterTableStmt *alter_table_stmt = get_alter_table_stmt();
-          bool is_explicit_order = peg::index_column_has_direction(column);
+          bool is_explicit_order = column.explicit_direction;
           if (OB_ISNULL(alter_table_stmt)) {
             ret = OB_ERR_UNEXPECTED;
             SQL_RESV_LOG(WARN, "alter table stmt should not be null", K(ret));
@@ -774,15 +783,14 @@ int ObAlterTableResolver::get_table_schema_for_check(const ObTableSchema *&table
   return ret;
 }
 
-int ObAlterTableResolver::resolve_add_index(const peg::Node &node, const command::BoundIndexOptions &options)
+int ObAlterTableResolver::resolve_add_index(const command::BoundAlterIndex &definition)
 {
   int ret = OB_SUCCESS;
 
   {
     reset_index();
-    const auto definition = peg::index_definition(node);
-    const bool is_unique_key = definition.kind == peg::IndexKind::Unique;
-    const peg::Node *index_name_node = definition.has_name ? &peg::index_definition_name(node) : nullptr;
+    const bool is_unique_key = definition.form == command::IndexForm::Unique;
+    const auto &options = definition.options;
     bool is_index_part_specified = false;
     ObAlterTableStmt *alter_table_stmt = get_alter_table_stmt();
     if (OB_FAIL(ret)) {
@@ -792,7 +800,8 @@ int ObAlterTableResolver::resolve_add_index(const peg::Node &node, const command
     } else {
       sort_column_array_.reset();
       storing_column_set_.reset();
-      index_keyname_ = index_keyname(definition.kind);
+      const auto declared_kind = index_keyname(definition.form);
+      index_keyname_ = declared_kind;
 
       //column_list node should be parse first in case the index name is not specified
       if (OB_SUCC(ret)) {
@@ -807,15 +816,15 @@ int ObAlterTableResolver::resolve_add_index(const peg::Node &node, const command
             SQL_RESV_LOG(ERROR, "failed to allocate memory", K(ret));
           } else {
             create_index_arg = new (tmp_ptr) ObCreateIndexArg();
-            if (OB_FAIL(resolve_index_column_list(definition.columns,
+            if (OB_FAIL(resolve_index_column_list({definition.columns.data(), definition.columns.size()},
                                                          *create_index_arg,
-                                                         static_cast<int64_t>(index_keyname(definition.kind)),
+                                                         static_cast<int64_t>(declared_kind),
                                                          input_index_columns_name,
                                                          cnt_func_index))) {
             }
           }
           if (OB_SUCC(ret)) {
-            if (definition.method == peg::IndexMethod::Hash) {
+            if (definition.hash_method) {
               if (SPATIAL_KEY == index_keyname_) {
                 ret = OB_ERR_INDEX_TYPE_NOT_SUPPORTED_FOR_SPATIAL_INDEX;
                 LOG_USER_ERROR(OB_ERR_INDEX_TYPE_NOT_SUPPORTED_FOR_SPATIAL_INDEX, "HASH");
@@ -826,7 +835,7 @@ int ObAlterTableResolver::resolve_add_index(const peg::Node &node, const command
           }
 
           if (OB_SUCC(ret)) {
-            if (OB_ISNULL(index_name_node)) {
+            if (!definition.has_name) {
               // create_index_arg->index_name_.reset();
               // generate index name
               ObString index_name;
@@ -851,8 +860,7 @@ int ObAlterTableResolver::resolve_add_index(const peg::Node &node, const command
               }
             } else {
               {
-                const auto index_name_node_text = index_name_node->text();
-                OZ(ob_write_string(*allocator_, syntax_text(index_name_node_text), create_index_arg->index_name_));
+                OZ(ob_write_string(*allocator_, syntax_text(definition.name), create_index_arg->index_name_));
                 ObCollationType cs_type = CS_TYPE_INVALID;
                 if (OB_FAIL(ret)) {
                 } else if (OB_UNLIKELY(NULL == session_info_)) {
@@ -928,7 +936,7 @@ int ObAlterTableResolver::resolve_add_index(const peg::Node &node, const command
                   }
                 }
                 if (OB_FAIL(ret)) {
-                } else if (OB_FAIL(resolve_index_partition_node(peg::index_definition_partition(node), &create_index_stmt))) {
+                } else if (OB_FAIL(apply_index_partition(definition.partition, &create_index_stmt))) {
                 } else {
                   resolve_result.get_part_fun_exprs() = create_index_stmt.get_part_fun_exprs();
                   resolve_result.get_part_values_exprs() = create_index_stmt.get_part_values_exprs();
@@ -2101,12 +2109,10 @@ int ObAlterTableResolver::resolve_drop_primary(rust::Slice<const peg::Node> acti
 
 
 int ObAlterTableResolver::resolve_index_options(rust::Slice<const peg::Node> actions,
-                                                const peg::Node &node,
-                                                bool &is_add_index)
+                                                const peg::Node &node)
 {
   int ret = OB_SUCCESS;
   switch (node.kind()) {
-    case peg::NodeKind::IndexAdd: is_add_index = true; break;
     case peg::NodeKind::IndexDrop: OZ(resolve_drop_index(node)); break;
     case peg::NodeKind::IndexRename: OZ(resolve_rename_index(node)); break;
     case peg::NodeKind::IndexVisibility: OZ(resolve_index_visibility(node)); break;
