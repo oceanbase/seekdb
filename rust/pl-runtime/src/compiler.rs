@@ -16,7 +16,7 @@ use crate::{
     Address, CursorAction, Handler, Instruction, Matcher, Program, SignalOperands, SignalTarget,
     Slot,
 };
-use sql_decimal::{Decimal, DecimalType, DeclarationError};
+use sql_decimal::{Decimal, DecimalArithmeticType, DecimalType, DeclarationError};
 use sql_parser::{
     BinaryOperator, EmbeddedSql, IntegerDeclaration, IntegerDeclarationError, LiteralKind,
     MembershipSource, Node, NodeKind, SqlSymbolBinding, TypeName, UnaryOperator,
@@ -118,6 +118,23 @@ pub struct BoundSql {
 const MAX_SCALAR_SOURCE_DEPTH: usize = 60;
 const SIGNED_BIGINT: SqlType = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
 const UNSIGNED_BIGINT: SqlType = SqlType::Integer(IntegerType::Unsigned(IntegerWidth::Bits64));
+
+#[derive(Clone, Copy)]
+enum ArithmeticType {
+    Null,
+    Integer(IntegerType),
+    Decimal(DecimalArithmeticType),
+}
+
+impl ArithmeticType {
+    fn value_type(self) -> Option<SqlType> {
+        match self {
+            Self::Null => None,
+            Self::Integer(ty) => Some(SqlType::Integer(ty)),
+            Self::Decimal(ty) => Some(SqlType::Decimal(ty.calculation_type())),
+        }
+    }
+}
 
 enum Input<'a> {
     Variable(&'a [u8]),
@@ -521,14 +538,6 @@ fn strip_parentheses(mut node: &Node) -> &Node {
 }
 
 impl<'a> Input<'a> {
-    fn has_quotient(&self) -> bool {
-        match self {
-            Self::Quotient(_) => true,
-            Self::Arithmetic(_, operands) => operands.iter().any(Self::has_quotient),
-            _ => false,
-        }
-    }
-
     fn decode(node: &'a Node) -> Option<Self> {
         Self::decode_at(node, 0)
     }
@@ -826,10 +835,13 @@ impl<'a> Binder<'a> {
                 .lookup(name)
                 .map(|binding| Some(binding.ty))
                 .ok_or_else(|| CompileError::UnknownSource(name.to_vec())),
-            Input::Arithmetic(operation, operands) => {
-                Ok(Some(self.arithmetic_operation(*operation, operands)?.1))
-            }
-            Input::Quotient(operands) => Ok(Some(SqlType::Decimal(self.quotient_type(operands)?))),
+            Input::Arithmetic(operation, operands) => Ok(self
+                .arithmetic_operation(*operation, operands)?
+                .1
+                .value_type()),
+            Input::Quotient(operands) => Ok(Some(SqlType::Decimal(
+                self.quotient_type(operands)?.calculation_type(),
+            ))),
             Input::Bitwise(..) | Input::InvertBits(_) => Ok(Some(UNSIGNED_BIGINT)),
             Input::Predicate(_) | Input::NegateInteger(_) => Ok(Some(SIGNED_BIGINT)),
             Input::IntegerCast(ty, _) => Ok(Some(SqlType::Integer(*ty))),
@@ -841,23 +853,27 @@ impl<'a> Binder<'a> {
         &self,
         operation: IntegerOperation,
         operands: &[Input<'_>; 2],
-    ) -> Result<(BinaryOp, SqlType), CompileError> {
+    ) -> Result<(BinaryOp, ArithmeticType), CompileError> {
         let [left_operand, right_operand] = operands;
         let left = self.arithmetic_operand_type(left_operand)?;
         let right = self.arithmetic_operand_type(right_operand)?;
-        if matches!(left, Some(SqlType::Decimal(_))) || matches!(right, Some(SqlType::Decimal(_))) {
+        if matches!(left, ArithmeticType::Decimal(_)) || matches!(right, ArithmeticType::Decimal(_))
+        {
             let left = Self::decimal_arithmetic_type(left_operand, left);
             let right = Self::decimal_arithmetic_type(right_operand, right);
             let (operation, result) = match operation {
-                IntegerOperation::Add => (DecimalOp::Add, left.exact_add_sub_type(right)),
-                IntegerOperation::Sub => (DecimalOp::Sub, left.exact_add_sub_type(right)),
-                IntegerOperation::Mul => (DecimalOp::Mul, left.exact_product_type(right)),
+                IntegerOperation::Add => (DecimalOp::Add, left.add_sub(right)),
+                IntegerOperation::Sub => (DecimalOp::Sub, left.add_sub(right)),
+                IntegerOperation::Mul => (DecimalOp::Mul, left.multiply(right)),
                 _ => return Err(CompileError::Unsupported),
             };
             let ty = result.map_err(|_| CompileError::Unsupported)?;
-            return Ok((BinaryOp::Decimal(operation, ty), SqlType::Decimal(ty)));
+            return Ok((
+                BinaryOp::Decimal(operation, ty.calculation_type()),
+                ArithmeticType::Decimal(ty),
+            ));
         }
-        let is_unsigned = |ty| matches!(ty, Some(SqlType::Integer(IntegerType::Unsigned(_))));
+        let is_unsigned = |ty| matches!(ty, ArithmeticType::Integer(IntegerType::Unsigned(_)));
         let unsigned = match operation {
             IntegerOperation::Mod => is_unsigned(left),
             IntegerOperation::Sub if self.options.no_unsigned_subtraction => false,
@@ -865,7 +881,10 @@ impl<'a> Binder<'a> {
         };
         let zero = self.options.division_by_zero;
         if unsigned {
-            return Ok((BinaryOp::Unsigned(operation, zero), UNSIGNED_BIGINT));
+            return Ok((
+                BinaryOp::Unsigned(operation, zero),
+                ArithmeticType::Integer(IntegerType::Unsigned(IntegerWidth::Bits64)),
+            ));
         }
         let operation = match operation {
             IntegerOperation::Add => BinaryOp::AddSigned,
@@ -874,15 +893,16 @@ impl<'a> Binder<'a> {
             IntegerOperation::Div => BinaryOp::DivSigned(zero),
             IntegerOperation::Mod => BinaryOp::ModSigned(zero),
         };
-        Ok((operation, SIGNED_BIGINT))
+        Ok((
+            operation,
+            ArithmeticType::Integer(IntegerType::Signed(IntegerWidth::Bits64)),
+        ))
     }
 
-    fn quotient_type(&self, operands: &[Input<'_>; 2]) -> Result<DecimalType, CompileError> {
-        // An outer quotient needs the SQL scale of its operands, which can
-        // differ from the calculation scale of an unassigned quotient.
-        if operands.iter().any(Input::has_quotient) {
-            return Err(CompileError::Unsupported);
-        }
+    fn quotient_type(
+        &self,
+        operands: &[Input<'_>; 2],
+    ) -> Result<DecimalArithmeticType, CompileError> {
         let [left, right] = operands;
         let left = Self::decimal_arithmetic_type(left, self.arithmetic_operand_type(left)?);
         let right = Self::decimal_arithmetic_type(right, self.arithmetic_operand_type(right)?);
@@ -890,33 +910,49 @@ impl<'a> Binder<'a> {
             .options
             .div_precision_increment
             .ok_or(CompileError::Unsupported)?;
-        left.bounded_division_type(right, increment)
+        left.divide(right, increment)
             .map_err(|_| CompileError::Unsupported)
     }
 
-    fn arithmetic_operand_type(&self, input: &Input<'_>) -> Result<Option<SqlType>, CompileError> {
-        if let Input::Literal(Value::Decimal(value)) = input {
-            return Ok(Some(SqlType::Decimal(value.exact_type())));
+    fn arithmetic_operand_type(&self, input: &Input<'_>) -> Result<ArithmeticType, CompileError> {
+        match input {
+            Input::Literal(Value::Decimal(value)) => {
+                return Ok(ArithmeticType::Decimal(value.exact_type().into()));
+            }
+            Input::Arithmetic(operation, operands) => {
+                return Ok(self.arithmetic_operation(*operation, operands)?.1);
+            }
+            Input::Quotient(operands) => {
+                return self.quotient_type(operands).map(ArithmeticType::Decimal);
+            }
+            _ => {}
         }
-        match self.input_type(input)? {
-            Some(ty) => Ok(Some(ty)),
-            None => self.integer_operand_type(input),
-        }
+        let ty = match self.input_type(input)? {
+            Some(ty) => Some(ty),
+            None => self.integer_operand_type(input)?,
+        };
+        Ok(match ty {
+            Some(SqlType::Decimal(ty)) => ArithmeticType::Decimal(ty.into()),
+            Some(SqlType::Integer(ty)) => ArithmeticType::Integer(ty),
+            None => ArithmeticType::Null,
+        })
     }
 
-    fn decimal_arithmetic_type(input: &Input<'_>, ty: Option<SqlType>) -> DecimalType {
+    fn decimal_arithmetic_type(input: &Input<'_>, ty: ArithmeticType) -> DecimalArithmeticType {
         let digits = match (input, ty) {
-            (_, Some(SqlType::Decimal(ty))) => return ty,
+            (_, ArithmeticType::Decimal(ty)) => return ty,
             (Input::Integer(value), _) => value.unsigned_abs().checked_ilog10().unwrap_or(0) + 1,
-            (_, Some(SqlType::Integer(IntegerType::Signed(width)))) => {
+            (_, ArithmeticType::Integer(IntegerType::Signed(width))) => {
                 (width.unsigned_max() >> 1).ilog10() + 1
             }
-            (_, Some(SqlType::Integer(IntegerType::Unsigned(width)))) => {
+            (_, ArithmeticType::Integer(IntegerType::Unsigned(width))) => {
                 width.unsigned_max().ilog10() + 1
             }
-            (_, None) => 1,
+            (_, ArithmeticType::Null) => 1,
         };
-        DecimalType::new(digits as u8, 0).expect("integer precision fits DECIMAL")
+        DecimalType::new(digits as u8, 0)
+            .expect("integer precision fits DECIMAL")
+            .into()
     }
 
     fn check_input_type(target: Option<SqlType>, source: SqlType) -> Result<(), CompileError> {
@@ -977,20 +1013,23 @@ impl<'a> Binder<'a> {
             }
             Input::Arithmetic(operation, operands) => {
                 let (operation, ty) = self.arithmetic_operation(*operation, operands)?;
-                Self::check_input_type(target, ty)?;
+                Self::check_input_type(
+                    target,
+                    ty.value_type().ok_or(CompileError::InvalidProgram)?,
+                )?;
                 let [left, right] = operands.as_ref();
-                let left_type = self.arithmetic_operand_type(left)?;
-                let right_type = self.arithmetic_operand_type(right)?;
+                let left_type = self.arithmetic_operand_type(left)?.value_type();
+                let right_type = self.arithmetic_operand_type(right)?.value_type();
                 let left = self.bind_input(left, left_type)?;
                 let right = self.bind_input(right, right_type)?;
                 Expr::Binary(operation, left, right)
             }
             Input::Quotient(operands) => {
-                let ty = self.quotient_type(operands)?;
+                let ty = self.quotient_type(operands)?.calculation_type();
                 Self::check_input_type(target, SqlType::Decimal(ty))?;
                 let [left, right] = operands.as_ref();
-                let left_type = self.arithmetic_operand_type(left)?;
-                let right_type = self.arithmetic_operand_type(right)?;
+                let left_type = self.arithmetic_operand_type(left)?.value_type();
+                let right_type = self.arithmetic_operand_type(right)?.value_type();
                 let left = self.bind_input(left, left_type)?;
                 let right = self.bind_input(right, right_type)?;
                 Expr::Binary(

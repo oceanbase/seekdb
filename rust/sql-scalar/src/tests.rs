@@ -309,9 +309,24 @@ fn decimal_arithmetic_preserves_the_carry_and_full_width_integer_operand() {
 }
 
 #[test]
+fn nested_division_uses_sql_scale_and_retains_the_full_operand_value() {
+    let operand = sql_decimal::DecimalArithmeticType::from(DecimalType::new(8, 2).unwrap());
+    let inner = operand.divide(operand, 4).unwrap();
+    let outer = inner.divide(operand, 4).unwrap();
+    assert_eq!(inner.sql_scale(), 6);
+    assert_eq!(outer.sql_scale(), 10);
+    assert_eq!(outer.calculation_type().scale(), 18);
+
+    let inherited = inner.multiply(DecimalType::new(1, 0).unwrap().into()).unwrap();
+    assert_eq!(inherited.divide(operand, 4).unwrap().calculation_type().scale(), 18);
+    assert_eq!(operand.divide(inner, 4).unwrap().calculation_type().precision(), 42);
+}
+
+#[test]
 fn sql_division_truncates_at_the_calculation_scale_before_assignment() {
     let left = DecimalType::new(8, 2).unwrap();
-    let ty = left.bounded_division_type(left, 4).unwrap();
+    let left = sql_decimal::DecimalArithmeticType::from(left);
+    let ty = left.divide(left, 4).unwrap().calculation_type();
     assert_eq!(ty.scale(), 18);
     let destination = DecimalType::new(12, 4).unwrap();
     let program = Program::prepare(vec![

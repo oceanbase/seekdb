@@ -108,25 +108,64 @@ impl DecimalType {
         Self::new(self.precision + rhs.precision, self.scale + rhs.scale)
     }
 
-    /// Calculation type for SQL division before rounding to the destination.
-    /// Division retains whole groups of nine fractional digits.
-    pub fn bounded_division_type(self, rhs: Self, increment: u8) -> Result<Self, DecimalError> {
-        if increment > MAX_SCALE {
-            return Err(DecimalError::InvalidType);
-        }
-        let round_up = |scale: u8| scale.div_ceil(9) * 9;
-        let scale = (round_up(self.scale) + round_up(rhs.scale))
-            .max(round_up(self.scale + rhs.scale + increment));
-        let integral = self.precision - self.scale + rhs.scale;
-        Self::new((integral + scale).max(1), scale)
-    }
-
     pub fn precision(self) -> u8 {
         self.precision
     }
 
     pub fn scale(self) -> u8 {
         self.scale
+    }
+}
+
+/// A DECIMAL expression carries the SQL scale used for subsequent type
+/// deduction and the full calculation type used for evaluation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DecimalArithmeticType {
+    calculation: DecimalType,
+    sql_scale: u8,
+}
+
+impl From<DecimalType> for DecimalArithmeticType {
+    fn from(ty: DecimalType) -> Self {
+        Self { calculation: ty, sql_scale: ty.scale }
+    }
+}
+
+impl DecimalArithmeticType {
+    pub fn calculation_type(self) -> DecimalType {
+        self.calculation
+    }
+
+    pub fn sql_scale(self) -> u8 {
+        self.sql_scale
+    }
+
+    pub fn add_sub(self, rhs: Self) -> Result<Self, DecimalError> {
+        Ok(Self {
+            calculation: self.calculation.exact_add_sub_type(rhs.calculation)?,
+            sql_scale: self.sql_scale.max(rhs.sql_scale),
+        })
+    }
+
+    pub fn multiply(self, rhs: Self) -> Result<Self, DecimalError> {
+        Ok(Self {
+            calculation: self.calculation.exact_product_type(rhs.calculation)?,
+            sql_scale: self.sql_scale + rhs.sql_scale,
+        })
+    }
+
+    pub fn divide(self, rhs: Self, increment: u8) -> Result<Self, DecimalError> {
+        if increment > MAX_SCALE {
+            return Err(DecimalError::InvalidType);
+        }
+        let round_up = |scale: u8| scale.div_ceil(9) * 9;
+        let scale = (round_up(self.sql_scale) + round_up(rhs.sql_scale))
+            .max(round_up(self.sql_scale + rhs.sql_scale + increment));
+        let integral = self.calculation.precision - self.calculation.scale + rhs.calculation.scale;
+        Ok(Self {
+            calculation: DecimalType::new((integral + scale).max(1), scale)?,
+            sql_scale: (self.sql_scale + increment).min(MAX_SCALE),
+        })
     }
 }
 
