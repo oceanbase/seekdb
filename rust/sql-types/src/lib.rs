@@ -19,6 +19,7 @@ pub use sql_decimal::DecimalType;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SqlType {
     Integer(IntegerType),
+    Bit(BitType),
     Decimal(DecimalType),
 }
 
@@ -52,4 +53,23 @@ impl IntegerWidth {
 pub enum IntegerType {
     Signed(IntegerWidth),
     Unsigned(IntegerWidth),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BitType(u8);
+
+impl BitType {
+    pub const MAX_WIDTH: u8 = 64;
+
+    pub fn declare(width: u64) -> Option<Self> {
+        (width <= u64::from(Self::MAX_WIDTH)).then(|| Self(width.max(1) as u8))
+    }
+
+    pub const fn width(self) -> u8 {
+        self.0
+    }
+
+    pub const fn max_value(self) -> u64 {
+        u64::MAX >> (Self::MAX_WIDTH - self.width())
+    }
 }
