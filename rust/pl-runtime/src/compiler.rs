@@ -16,7 +16,7 @@ use crate::{
     Address, CursorAction, Handler, Instruction, Matcher, Program, SignalOperands, SignalTarget,
     Slot, WarningScope,
 };
-use sql_decimal::{Decimal, DecimalArithmeticType, DecimalType, DeclarationError};
+use sql_decimal::{Decimal, DecimalArithmeticType, DecimalDisplay, DecimalType, DeclarationError};
 use sql_parser::{
     bind_bit_declaration, bind_integer_declaration, bind_temporal_declaration, decode_binary_literal,
     embedded_sql_symbols,
@@ -3323,10 +3323,15 @@ impl<'a> Binder<'a> {
     fn bind_setting(&mut self, name: &[u8], scope: SettingScope, value: Option<&Input<'a>>) -> Result<(), CompileError> {
         let (bindings, inputs) = match value {
             None => (Box::default(), Vec::new()),
+            Some(Input::Literal(Value::Decimal(value))) => {
+                let ty = value.exact_type();
+                let value = value.as_ref().clone().with_display(DecimalDisplay::FixedScale(ty.scale()));
+                let input = self.emit_expression(Expr::Constant(Value::Decimal(Arc::new(value))));
+                (Box::from([input]), vec![SqlType::Decimal(ty)])
+            }
             Some(value) => {
                 let ty = match value {
                     Input::Integer(_) => self.integer_operand_type(value)?,
-                    Input::Literal(Value::Decimal(value)) => Some(SqlType::Decimal(value.exact_type())),
                     Input::Literal(Value::Null) => Some(SIGNED_BIGINT),
                     _ => self.input_type(value)?,
                 }.ok_or(CompileError::Unsupported)?;

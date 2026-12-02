@@ -479,7 +479,7 @@ fn timestamp_choices_compare_each_pair_in_the_legacy_domain() {
 #[test]
 fn named_set_binds_numeric_literals_with_their_sql_types() {
     use crate::compiler::{CommandKind, SettingScope, compile_routine};
-    use sql_decimal::DecimalType;
+    use sql_decimal::{DecimalDisplay, DecimalType};
     use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
     use sql_scalar::{IntegerType, IntegerWidth, SqlType};
 
@@ -500,6 +500,24 @@ fn named_set_binds_numeric_literals_with_their_sql_types() {
     assert_eq!(negative.inputs, [signed]);
     assert_eq!(wide.inputs, [SqlType::Integer(IntegerType::Unsigned(IntegerWidth::Bits64))]);
     assert_eq!(fraction.inputs, [SqlType::Decimal(DecimalType::new(5, 2).unwrap())]);
+
+    let mut runtime = Runtime::default();
+    let frame = runtime.enter(Arc::new(body.program), vec![]).unwrap();
+    for command in 0..4 {
+        let request = loop {
+            match runtime.step(frame, 100).unwrap() {
+                Event::CheckStatus | Event::ClearDiagnostics => {}
+                Event::Sql(request) => break request,
+                _ => panic!("each assignment should produce a host request"),
+            }
+        };
+        assert_eq!(request.command, command);
+        if command == 3 {
+            assert!(matches!(&request.bindings[..], [Value::Decimal(value)]
+                if value.to_sql_text() == "123.40" && value.display() == DecimalDisplay::FixedScale(2)));
+        }
+        runtime.resume(request.id, SqlReply::Values(vec![]), crate::WarningWindow::default()).unwrap();
+    }
 }
 
 #[test]
