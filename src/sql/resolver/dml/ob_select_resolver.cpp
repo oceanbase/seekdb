@@ -964,7 +964,6 @@ binding::TableFacts binding::CatalogReader::read_table(const TableRequest &reque
       facts.error = ret;
     }
   } else if (schema != nullptr && schema->is_user_table() && !schema->is_ctas_tmp_table()
-      && !schema->is_partitioned_table()
       && !schema->is_in_recyclebin() && schema->get_constraint_count() == 0
       && schema->get_foreign_key_infos().empty()) {
     facts = read_table_facts(*schema);
