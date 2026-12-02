@@ -49,14 +49,10 @@ void *ObMallocAllocator::alloc(const int64_t size,
   return size > 0 ? realloc(NULL, size, attr) : NULL;
 }
 
-bool ObMallocAllocator::supports_alloc_align(const int64_t align) const
-{
-  return is_valid_alloc_alignment(align) && static_cast<uint64_t>(align) <= SIZE_MAX;
-}
-
 void *ObMallocAllocator::alloc_align(const int64_t size, const int64_t align)
 {
-  if (size <= 0 || static_cast<uint64_t>(size) > SIZE_MAX || !supports_alloc_align(align)) {
+  if (size <= 0 || static_cast<uint64_t>(size) > SIZE_MAX
+      || !is_valid_alloc_alignment(align) || static_cast<uint64_t>(align) > SIZE_MAX) {
     return nullptr;
   }
   const size_t alignment = std::max(static_cast<size_t>(align), sizeof(void *));

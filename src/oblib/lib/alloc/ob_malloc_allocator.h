@@ -38,7 +38,6 @@ public:
   void *alloc(const int64_t size);
   void *alloc(const int64_t size, const ObMemAttr &attr);
   using ObIAllocator::alloc_align;
-  bool supports_alloc_align(const int64_t align) const override;
   void *alloc_align(const int64_t size, const int64_t align) override;
   void free_align(void *ptr) override;
   void *realloc(const void *ptr, const int64_t size, const ObMemAttr &attr);

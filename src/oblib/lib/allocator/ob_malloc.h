@@ -159,10 +159,6 @@ public:
     return ob_malloc(size, attr);
   }
   using ObIAllocator::alloc_align;
-  bool supports_alloc_align(const int64_t align) const override
-  {
-    return lib::ObMallocAllocator::get_instance()->supports_alloc_align(align);
-  }
   void *alloc_align(const int64_t size, const int64_t align) override
   {
     return ob_malloc_align(align, size, memattr_);
@@ -205,12 +201,6 @@ public:
     return ptr;
   }
 
-  bool supports_alloc_align(const int64_t align) const override
-  {
-    return is_valid_alloc_alignment(align) && align <= 16
-        && aligned_backing().supports_alloc_align(16);
-  }
-
   void *alloc_align(const int64_t size, const int64_t align) override
   {
     return alloc_align(size, align, attr_);
@@ -218,7 +208,7 @@ public:
 
   void *alloc_align(const int64_t size, const int64_t align, const ObMemAttr &attr) override
   {
-    if (!supports_alloc_align(align)) {
+    if (!is_valid_alloc_alignment(align) || align > 16) {
       return nullptr;
     }
     void *ptr = aligned_backing().alloc_align(size, 16, attr);

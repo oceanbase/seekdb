@@ -37,8 +37,6 @@ public:
   }
   virtual void *alloc(const int64_t sz)
   { return NULL == alloc_ ? NULL : alloc_->alloc(sz); }
-  bool supports_alloc_align(const int64_t align) const override
-  { return alloc_ != nullptr && alloc_->supports_alloc_align(align); }
   void *alloc_align(const int64_t size, const int64_t align) override
   { return alloc_ == nullptr ? nullptr : alloc_->alloc_align(size, align); }
   void *alloc_align(const int64_t size, const int64_t align, const ObMemAttr &attr) override

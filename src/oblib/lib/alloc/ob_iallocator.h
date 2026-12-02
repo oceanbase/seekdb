@@ -55,13 +55,8 @@ public:
     return align > 0 && (align & (align - 1)) == 0;
   }
 
-  // An aligned allocation must be released by free_align() on the same allocator.
-  // Keep capability stable while allocations using it are live.
-  virtual bool supports_alloc_align(const int64_t align) const
-  {
-    UNUSED(align);
-    return false;
-  }
+  // Return nullptr on failure or unsupported alignment. Release successful
+  // allocations with free_align() on the same allocator.
   virtual void *alloc_align(const int64_t size, const int64_t align)
   {
     UNUSED(size);

@@ -52,14 +52,9 @@ public:
   }
 
   using ObIAllocator::alloc_align;
-  bool supports_alloc_align(const int64_t align) const override
-  {
-    return is_valid_alloc_alignment(align) && align <= 16;
-  }
-
   void *alloc_align(const int64_t size, const int64_t align) override
   {
-    if (!supports_alloc_align(align)) {
+    if (!is_valid_alloc_alignment(align) || align > 16) {
       return nullptr;
     }
     void *ptr = lib::ObMallocAllocator::get_instance()->alloc_align(size, 16);

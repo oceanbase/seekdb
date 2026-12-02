@@ -282,15 +282,9 @@ void *ObFIFOAllocator::alloc(const int64_t size, const ObMemAttr &attr)
   return inner_alloc_align(size, 16);
 }
 
-bool ObFIFOAllocator::supports_alloc_align(const int64_t align) const
-{
-  return is_valid_alloc_alignment(align)
-      && std::max<int64_t>(align, alignof(AllocHeader)) <= page_size_ / 2;
-}
-
 void *ObFIFOAllocator::alloc_align(const int64_t size, const int64_t align)
 {
-  return supports_alloc_align(align)
+  return is_valid_alloc_alignment(align)
       ? inner_alloc_align(size, std::max<int64_t>(align, alignof(AllocHeader))) : nullptr;
 }
 

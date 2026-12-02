@@ -48,8 +48,6 @@ public:
   }
 
   using ObIAllocator::alloc_align;
-  bool supports_alloc_align(const int64_t align) const override
-  { return arena_alloc_.supports_alloc_align(align); }
   void *alloc_align(const int64_t size, const int64_t align) override
   {
     ObSpinLockGuard guard(lock_);

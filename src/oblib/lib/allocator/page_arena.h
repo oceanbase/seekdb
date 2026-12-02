@@ -21,7 +21,6 @@
 #include <inttypes.h>
 #include <assert.h>
 #include <string.h>
-#include <type_traits>
 #ifndef _WIN32
 #include <sys/mman.h>
 #endif
@@ -75,10 +74,6 @@ struct DefaultPageAllocator: public ObIAllocator
     return ob_malloc(size, attr);
   }
   using ObIAllocator::alloc_align;
-  bool supports_alloc_align(const int64_t align) const override
-  {
-    return lib::ObMallocAllocator::get_instance()->supports_alloc_align(align);
-  }
   void *alloc_align(const int64_t size, const int64_t align) override
   {
     return ob_malloc_align(align, size, attr_);
@@ -134,12 +129,6 @@ struct ModulePageAllocator: public ObIAllocator
   {
     return nullptr == allocator_ ? ob_malloc(size, attr) : allocator_->alloc(size, attr);
   }
-  bool supports_alloc_align(const int64_t align) const override
-  {
-    return allocator_ == nullptr
-        ? lib::ObMallocAllocator::get_instance()->supports_alloc_align(align)
-        : allocator_->supports_alloc_align(align);
-  }
   void *alloc_align(const int64_t size, const int64_t align) override
   {
     return allocator_ != nullptr && !attr_.label_.is_valid() && attr_.ctx_id_ == 0
@@ -184,18 +173,18 @@ protected:
  * A simple/fast allocator to avoid individual deletes/frees
  * Good for usage patterns that just:
  * load, use and free the entire container repeatedly.
+ * The backing allocator supplies 16-byte-aligned pages through alloc_align/free_align.
  */
 template <typename CharT = char, class PageAllocatorT = DefaultPageAllocator>
 class PageArena
 {
 private: // types
   typedef PageArena<CharT, PageAllocatorT> Self;
-  static constexpr bool HAS_ALLOCATOR_INTERFACE = std::is_base_of_v<ObIAllocator, PageAllocatorT>;
 
   struct Page
   {
     static constexpr uint64_t MAGIC = 0x1234abcddbca4321;
-    bool check_magic_code() { return MAGIC == magic_; }
+    bool check_magic_code() const { return MAGIC == magic_; }
     uint64_t magic_;
     Page *next_page_;
     char *alloc_end_;
@@ -339,27 +328,12 @@ private: // helpers
     return page;
   }
 
-  bool supports_aligned_pages() const
-  {
-    if constexpr (HAS_ALLOCATOR_INTERFACE) {
-      return page_allocator_.supports_alloc_align(16);
-    }
-    return false;
-  }
-
   Page *alloc_new_page(const int64_t sz)
   {
-    Page *page = NULL;
-    void *ptr;
-    if constexpr (HAS_ALLOCATOR_INTERFACE) {
-      ptr = supports_aligned_pages()
-          ? page_allocator_.alloc_align(sz, 16) : page_allocator_.alloc(sz);
-    } else {
-      ptr = page_allocator_.alloc(sz);
-    }
-
-    if (NULL != ptr) {
-      page  = new(ptr) Page((char *)ptr + sz);
+    Page *page = nullptr;
+    void *ptr = page_allocator_.alloc_align(sz, 16);
+    if (ptr != nullptr) {
+      page = new(ptr) Page(static_cast<char *>(ptr) + sz);
       if (memory_sanity_enabled()) {
         memory_sanity_poison(page->data(), page->page_end_ - page->data());
       }
@@ -378,13 +352,7 @@ private: // helpers
     if (memory_sanity_enabled()) {
       memory_sanity_unpoison(page->data(), sanity_page_end(page) - page->data());
     }
-    if constexpr (HAS_ALLOCATOR_INTERFACE) {
-      if (supports_aligned_pages()) {
-        page_allocator_.free_align(page);
-        return;
-      }
-    }
-    page_allocator_.free(page);
+    page_allocator_.free_align(page);
   }
 
   Page *extend_page(const int64_t sz)
@@ -647,10 +615,9 @@ public: // API
         int64_t consumed_size = 0;
         ret = alloc_aligned_from_page(cur_page_, sz, alignment, consumed_size);
         if (NULL == ret) {
-          int64_t padding = alignment - 1;
-          if (alignment <= 16 && supports_aligned_pages()) {
-            padding = (alignment - (sizeof(Page) & (alignment - 1))) & (alignment - 1);
-          }
+          const int64_t max_padding = alignment - 1;
+          const int64_t padding = alignment <= 16
+              ? (alignment - (sizeof(Page) & max_padding)) & max_padding : max_padding;
           const int64_t required_size = sz + padding;
           if (is_normal_overflow(required_size)) {
             Page *new_page = extend_page(page_size_);
@@ -660,8 +627,7 @@ public: // API
             }
           } else if (lookup_next_page(required_size)) {
             ret = alloc_aligned_from_page(cur_page_, sz, alignment, consumed_size);
-          }
-          if (NULL == ret) {
+          } else {
             CharT *raw = alloc_big(required_size);
             if (NULL != raw) {
               const int64_t align_offset = get_align_offset(raw, alignment);
@@ -1024,13 +990,9 @@ public:
     return alloc(size);
   }
   using ObIAllocator::alloc_align;
-  bool supports_alloc_align(const int64_t align) const override
-  {
-    return align < UINT32_MAX && is_valid_alloc_alignment(align);
-  }
   void *alloc_align(const int64_t sz, const int64_t align) override
   {
-    if (!supports_alloc_align(align)) {
+    if (!is_valid_alloc_alignment(align) || align >= UINT32_MAX) {
       return nullptr;
     }
     const int64_t old_total = arena_.total();
@@ -1127,8 +1089,6 @@ public:
     return arena_.alloc(sz, attr);
   }
   using ObIAllocator::alloc_align;
-  bool supports_alloc_align(const int64_t align) const override
-  { return arena_.supports_alloc_align(align); }
   void *alloc_align(const int64_t size, const int64_t align) override
   {
     ObSpinLockGuard guard(lock_);
