@@ -948,6 +948,64 @@ ObPLFunction::~ObPLFunction()
   }
 }
 
+namespace
+{
+using RoutineTypeKind = runtime::RoutineTypeKind;
+
+constexpr struct {
+  uint8_t width;
+  ObObjType signed_type;
+  ObObjType unsigned_type;
+} integer_types[] = {
+  {8, ObTinyIntType, ObUTinyIntType},
+  {16, ObSmallIntType, ObUSmallIntType},
+  {24, ObMediumIntType, ObUMediumIntType},
+  {32, ObInt32Type, ObUInt32Type},
+  {64, ObIntType, ObUInt64Type},
+};
+
+runtime::RoutineType to_routine_type(const ObDataType &type)
+{
+  if (!type.is_zero_fill()) {
+    for (const auto &entry : integer_types) {
+      if (type.get_obj_type() == entry.signed_type) {
+        return {RoutineTypeKind::Signed, entry.width, 0, 0};
+      }
+      if (type.get_obj_type() == entry.unsigned_type) {
+        return {RoutineTypeKind::Unsigned, entry.width, 0, 0};
+      }
+    }
+    if (is_native_decimal(type.get_meta_type())
+        && type.get_precision() > 0 && type.get_precision() <= UINT8_MAX
+        && type.get_scale() >= 0 && type.get_scale() <= UINT8_MAX) {
+      return {RoutineTypeKind::Decimal, 0, static_cast<uint8_t>(type.get_precision()),
+              static_cast<uint8_t>(type.get_scale())};
+    }
+  }
+  return {RoutineTypeKind::Absent, 0, 0, 0};
+}
+
+ObDataType from_routine_type(const runtime::RoutineType &spec)
+{
+  ObDataType type;
+  ObObjMeta meta;
+  if (spec.kind == RoutineTypeKind::Decimal) {
+    meta.set_number();
+    type.set_precision(spec.precision);
+    type.set_scale(spec.scale);
+  } else {
+    for (const auto &entry : integer_types) {
+      if (entry.width == spec.width) {
+        meta.set_type(spec.kind == RoutineTypeKind::Signed ? entry.signed_type : entry.unsigned_type);
+        break;
+      }
+    }
+  }
+  type.set_meta_type(meta);
+  return type;
+}
+} // namespace
+
 int compile_routine_body(const share::schema::ObRoutineInfo &routine, const ParsedSql &syntax,
                          ObSQLMode mode, std::optional<runtime::BodyCompilation> &result)
 {
@@ -961,8 +1019,7 @@ int compile_routine_body(const share::schema::ObRoutineInfo &routine, const Pars
     return OB_SUCCESS;
   }
   std::vector<runtime::RoutineParameter> parameters;
-  uint8_t result_precision = 0;
-  uint8_t result_scale = 0;
+  runtime::RoutineType result_type{RoutineTypeKind::Absent, 0, 0, 0};
   const auto &routine_parameters = routine.get_routine_params();
   parameters.reserve(routine_parameters.count());
   for (int64_t index = 0; index < routine_parameters.count(); ++index) {
@@ -970,21 +1027,17 @@ int compile_routine_body(const share::schema::ObRoutineInfo &routine, const Pars
     if (param == nullptr) {
       return OB_ERR_UNEXPECTED;
     }
-    const auto &type = param->get_param_type();
-    if (!is_native_decimal(type.get_meta_type()) || type.is_zero_fill()
-        || !param->get_default_value().empty()
-        || type.get_precision() <= 0 || type.get_precision() > UINT8_MAX
-        || type.get_scale() < 0 || type.get_scale() > UINT8_MAX) {
+    const auto type = to_routine_type(param->get_param_type());
+    if (type.kind == RoutineTypeKind::Absent || !param->get_default_value().empty()) {
       return OB_SUCCESS;
     }
     if (param->is_ret_param()) {
-      result_precision = static_cast<uint8_t>(type.get_precision());
-      result_scale = static_cast<uint8_t>(type.get_scale());
+      result_type = type;
       continue;
     }
     const auto &name = param->get_param_name();
     runtime::RoutineParameter parameter{
-        {}, static_cast<uint8_t>(type.get_precision()), static_cast<uint8_t>(type.get_scale()),
+        {}, type,
         param->is_out_sp_param() || param->is_inout_sp_param()};
     const auto *bytes = reinterpret_cast<const uint8_t *>(name.ptr());
     parameter.name.reserve(name.length());
@@ -993,14 +1046,14 @@ int compile_routine_body(const share::schema::ObRoutineInfo &routine, const Pars
     }
     parameters.push_back(std::move(parameter));
   }
-  if (is_function != (result_precision != 0)) {
+  if (is_function != (result_type.kind != RoutineTypeKind::Absent)) {
     return OB_ERR_UNEXPECTED;
   }
   const auto source = syntax.source();
   auto compilation = runtime::compile_body(*syntax.statement(),
                                            {reinterpret_cast<const uint8_t *>(source.ptr()), static_cast<size_t>(source.length())},
                                            {parameters.data(), parameters.size()},
-                                           result_precision, result_scale, is_strict_mode(mode));
+                                           result_type, is_strict_mode(mode));
   if (compilation.status == BodyStatus::Unsupported) {
     return OB_SUCCESS;
   }
@@ -1028,6 +1081,13 @@ int compile_routine_body(const share::schema::ObRoutineInfo &routine, const Pars
     case BodyStatus::ScaleExceedsPrecision:
       LOG_USER_ERROR(OB_ERR_M_BIGGER_THAN_D, identifier_text.convert(name));
       return OB_ERR_M_BIGGER_THAN_D;
+    case BodyStatus::IntegerWidthTooLarge:
+      LOG_USER_ERROR(OB_ERR_TOO_BIG_DISPLAYWIDTH, identifier_text.convert(name), static_cast<int64_t>(result->precision));
+      return OB_ERR_TOO_BIG_DISPLAYWIDTH;
+    case BodyStatus::InvalidIntegerParameter:
+      _LOG_USER_MSG(USER_ERROR, OB_INVALID_ARGUMENT, "Type parameter '%.*s' is outside the unsigned integer range",
+          static_cast<int>(name.length()), name.ptr());
+      return OB_INVALID_ARGUMENT;
     case BodyStatus::DuplicateVariable:
       LOG_USER_ERROR(OB_ERR_SP_DUP_VAR, name.length(), name.ptr());
       return OB_ERR_SP_DUP_VAR;
@@ -1070,15 +1130,6 @@ int prepare_routine_sql(NativeSqlPrepareContext &context,
   CK (OB_NOT_NULL(context.runtime_));
   ObParser parser(context.allocator_, context.session_.get_sql_mode());
   ObString routing_query;
-  const auto decimal_type = [](const runtime::DecimalSpec &spec) {
-    ObDataType type;
-    ObObjMeta meta;
-    meta.set_number();
-    type.set_meta_type(meta);
-    type.set_precision(spec.precision);
-    type.set_scale(spec.scale);
-    return type;
-  };
   for (const auto &command : sql_commands) {
     if (OB_FAIL(ret)) {
       break;
@@ -1131,11 +1182,11 @@ int prepare_routine_sql(NativeSqlPrepareContext &context,
       std::vector<NativeBinding> bindings;
       bindings.reserve(command.inputs.size());
       for (const auto &input : command.inputs) {
-        const auto type = decimal_type(input);
+        const auto type = from_routine_type(input);
         bindings.push_back({type.get_meta_type(), type.get_accuracy(), false});
       }
       for (const auto &output : command.outputs) {
-        sql.outputs_.types_.push_back(decimal_type(output));
+        sql.outputs_.types_.push_back(from_routine_type(output));
         sql.outputs_.enum_labels_.push_back(nullptr);
       }
       commands.push_back({std::move(sql), std::move(bindings)});

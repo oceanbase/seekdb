@@ -1,0 +1,45 @@
+ERROR 42000: Display width out of range for column 'invalid_display' (max = 255)
+CALL copy_signed(32767, @signed_value);
+SELECT @signed_value;
+@signed_value
+32767
+CALL copy_signed(-32768, @signed_value);
+SELECT @signed_value;
+@signed_value
+-32768
+CALL copy_signed(32768, @signed_value);
+ERROR 22003: Out of range value for column
+SHOW WARNINGS;
+Level	Code	Message
+Error	1264	Out of range value for column
+CALL copy_signed(NULL, @signed_value);
+SELECT @signed_value;
+@signed_value
+NULL
+CALL copy_unsigned(65535, @unsigned_value);
+SELECT @unsigned_value;
+@unsigned_value
+65535
+CALL copy_unsigned(65536, @unsigned_value);
+ERROR 22003: Out of range value for column
+SHOW WARNINGS;
+Level	Code	Message
+Error	1264	Out of range value for column
+CALL literal_widths(@literal_value);
+SELECT @literal_value;
+@literal_value
+-128
+CALL bound_column(1, @bound_value);
+SELECT @bound_value;
+@bound_value
+65535
+CALL decimal_column(@input_amount, @decimal_value);
+SELECT @decimal_value;
+@decimal_value
+23.45
+CALL relaxed_copy(128, @relaxed_value);
+SHOW WARNINGS;
+Level	Code	Message
+SELECT @relaxed_value;
+@relaxed_value
+127

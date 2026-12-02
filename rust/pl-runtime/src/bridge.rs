@@ -19,7 +19,7 @@ use sql_scalar::{
     BinaryOp, BitwiseOp, CalendarDate, CalendarDateTime, CaseSelector, CollationCoercibility,
     Comparison, DecimalDisplay, DecimalOp, DecimalType, DivisionByZero, EnumSetInner, EnumSetKind, EnumSetType,
     FloatingOperation, IntegerOperation, IntegerType, IntegerWidth, Node, OverflowPolicy, SqlCollation, Temporal,
-    TextCollation, TextType, Truth, Value,
+    SqlType, TextCollation, TextType, Truth, Value,
 };
 use std::sync::Arc;
 
@@ -34,8 +34,7 @@ mod ffi {
 
     struct RoutineParameter {
         name: Vec<u8>,
-        precision: u8,
-        scale: u8,
+        ty: RoutineType,
         output: bool,
     }
 
@@ -45,6 +44,8 @@ mod ffi {
         PrecisionTooLarge,
         ScaleTooLarge,
         ScaleExceedsPrecision,
+        IntegerWidthTooLarge,
+        InvalidIntegerParameter,
         DuplicateVariable,
         UnknownTarget,
         UnknownSource,
@@ -57,15 +58,24 @@ mod ffi {
         InvalidProgram,
     }
 
-    struct DecimalSpec {
+    enum RoutineTypeKind {
+        Absent,
+        Signed,
+        Unsigned,
+        Decimal,
+    }
+
+    struct RoutineType {
+        kind: RoutineTypeKind,
+        width: u8,
         precision: u8,
         scale: u8,
     }
 
     struct BoundSql {
         sql: Vec<u8>,
-        inputs: Vec<DecimalSpec>,
-        outputs: Vec<DecimalSpec>,
+        inputs: Vec<RoutineType>,
+        outputs: Vec<RoutineType>,
     }
 
     struct BodyCompilation {
@@ -372,8 +382,7 @@ mod ffi {
             syntax: &SyntaxNode,
             source: &[u8],
             parameters: &[RoutineParameter],
-            result_precision: u8,
-            result_scale: u8,
+            result_type: RoutineType,
             strict: bool,
         ) -> BodyCompilation;
         fn prepare(
@@ -911,12 +920,36 @@ fn instruction(
 
 struct PreparedRoutine(Option<Arc<Program>>);
 
+fn decode_routine_type(spec: &ffi::RoutineType) -> Option<SqlType> {
+    use ffi::RoutineTypeKind as Kind;
+    Some(match spec.kind {
+        Kind::Signed => SqlType::Integer(IntegerType::Signed(IntegerWidth::from_bits(spec.width)?)),
+        Kind::Unsigned => SqlType::Integer(IntegerType::Unsigned(IntegerWidth::from_bits(spec.width)?)),
+        Kind::Decimal => SqlType::Decimal(DecimalType::new(spec.precision, spec.scale).ok()?),
+        _ => return None,
+    })
+}
+
+fn encode_routine_type(ty: SqlType) -> ffi::RoutineType {
+    use ffi::RoutineTypeKind as Kind;
+    match ty {
+        SqlType::Integer(IntegerType::Signed(width)) => ffi::RoutineType {
+            kind: Kind::Signed, width: width as u8, precision: 0, scale: 0,
+        },
+        SqlType::Integer(IntegerType::Unsigned(width)) => ffi::RoutineType {
+            kind: Kind::Unsigned, width: width as u8, precision: 0, scale: 0,
+        },
+        SqlType::Decimal(ty) => ffi::RoutineType {
+            kind: Kind::Decimal, width: 0, precision: ty.precision(), scale: ty.scale(),
+        },
+    }
+}
+
 fn compile_body(
     syntax: &sql_parser::Node,
     source: &[u8],
     parameters: &[ffi::RoutineParameter],
-    result_precision: u8,
-    result_scale: u8,
+    result_type: ffi::RoutineType,
     strict: bool,
 ) -> ffi::BodyCompilation {
     use crate::compiler::{compile_routine, CompileError, Parameter};
@@ -937,32 +970,28 @@ fn compile_body(
     let parameters = parameters.iter().map(|parameter| {
         Some(Parameter {
             name: &parameter.name,
-            ty: DecimalType::new(parameter.precision, parameter.scale).ok()?,
+            ty: decode_routine_type(&parameter.ty)?,
             output: parameter.output,
         })
     }).collect::<Option<Vec<_>>>();
     let Some(parameters) = parameters else {
         return result;
     };
-    let return_type = if result_precision == 0 {
+    let return_type = if result_type.kind == ffi::RoutineTypeKind::Absent {
         None
-    } else if let Ok(ty) = DecimalType::new(result_precision, result_scale) {
+    } else if let Some(ty) = decode_routine_type(&result_type) {
         Some(ty)
     } else {
         return result;
     };
     let overflow = if strict { OverflowPolicy::Error } else { OverflowPolicy::Clamp };
     result.status = match compile_routine(syntax, source, &parameters, return_type, overflow) {
-        Ok(None) | Err(CompileError::UnsupportedSql) => BodyStatus::Unsupported,
+        Ok(None) | Err(CompileError::Unsupported) => BodyStatus::Unsupported,
         Ok(Some(body)) => {
-            let decimal_spec = |ty: DecimalType| ffi::DecimalSpec {
-                precision: ty.precision(),
-                scale: ty.scale(),
-            };
             result.sql_commands = body.sql_commands.into_iter().map(|query| ffi::BoundSql {
                 sql: query.sql,
-                inputs: query.inputs.into_iter().map(decimal_spec).collect(),
-                outputs: query.outputs.into_iter().map(decimal_spec).collect(),
+                inputs: query.inputs.into_iter().map(encode_routine_type).collect(),
+                outputs: query.outputs.into_iter().map(encode_routine_type).collect(),
             }).collect();
             result.program.0 = Some(Arc::new(body.program));
             result.outputs = body.outputs;
@@ -979,6 +1008,15 @@ fn compile_body(
                 DeclarationError::ScaleTooLarge => BodyStatus::ScaleTooLarge,
                 DeclarationError::ScaleExceedsPrecision => BodyStatus::ScaleExceedsPrecision,
             }
+        }
+        Err(CompileError::IntegerWidthTooLarge(name)) => {
+            result.name = name;
+            result.precision = sql_parser::INTEGER_DISPLAY_WIDTH_LIMIT as u64;
+            BodyStatus::IntegerWidthTooLarge
+        }
+        Err(CompileError::InvalidIntegerParameter(text)) => {
+            result.name = text;
+            BodyStatus::InvalidIntegerParameter
         }
         Err(CompileError::DuplicateVariable(name)) => {
             result.name = name;

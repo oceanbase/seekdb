@@ -20,12 +20,12 @@ fn compiles_and_runs_a_decimal_procedure_from_stored_source() {
     use crate::compiler::{compile_routine, Parameter};
     use sql_decimal::{Decimal, DecimalType};
     use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
-    use sql_scalar::OverflowPolicy;
+    use sql_scalar::{OverflowPolicy, SqlType};
 
     let parameter_type = DecimalType::new(12, 4).unwrap();
     let parameters = [
-        Parameter { name: b"amount", ty: parameter_type, output: false },
-        Parameter { name: b"result", ty: parameter_type, output: true },
+        Parameter { name: b"amount", ty: SqlType::Decimal(parameter_type), output: false },
+        Parameter { name: b"result", ty: SqlType::Decimal(parameter_type), output: true },
     ];
     let stored_source = b"PROCEDURE p(IN amount DECIMAL(12,4), OUT result DECIMAL(12,4)) BEGIN
         DECLARE local_amount DECIMAL(5,2);
@@ -62,12 +62,12 @@ fn compiled_select_into_binds_scope_slots_and_consumes_the_reply() {
     use crate::compiler::{compile_routine, Parameter};
     use sql_decimal::{Decimal, DecimalType};
     use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
-    use sql_scalar::OverflowPolicy;
+    use sql_scalar::{OverflowPolicy, SqlType};
 
     let ty = DecimalType::new(5, 2).unwrap();
     let parameters = [
-        Parameter { name: b"threshold", ty, output: false },
-        Parameter { name: b"answer", ty, output: true },
+        Parameter { name: b"threshold", ty: SqlType::Decimal(ty), output: false },
+        Parameter { name: b"answer", ty: SqlType::Decimal(ty), output: true },
     ];
     let source = b"PROCEDURE p(IN threshold DECIMAL(5,2), OUT answer DECIMAL(5,2)) BEGIN
         DECLARE amount DECIMAL(10,4);
@@ -82,8 +82,8 @@ fn compiled_select_into_binds_scope_slots_and_consumes_the_reply() {
         .unwrap()
         .expect("SELECT INTO should compile");
     assert_eq!(compiled.sql_commands[0].sql, b"SELECT f.amount FROM figures f WHERE f.id = :0");
-    assert_eq!(compiled.sql_commands[0].inputs, [ty]);
-    assert_eq!(compiled.sql_commands[0].outputs, [DecimalType::new(10, 4).unwrap()]);
+    assert_eq!(compiled.sql_commands[0].inputs, [SqlType::Decimal(ty)]);
+    assert_eq!(compiled.sql_commands[0].outputs, [SqlType::Decimal(DecimalType::new(10, 4).unwrap())]);
     let value = |text: &[u8]| Value::Decimal(Arc::new(Decimal::from_sql_text(text).unwrap()));
     let mut runtime = Runtime::default();
     let frame = runtime.enter(Arc::new(compiled.program), vec![value(b"2"), Value::Null]).unwrap();

@@ -15,7 +15,7 @@
 use crate::{Address, Handler, Instruction, Matcher, Program, Slot};
 use sql_decimal::{Decimal, DecimalType, DeclarationError};
 use sql_parser::{
-    embedded_sql_symbols,
+    bind_integer_declaration, embedded_sql_symbols,
     expression::{parenthesized_expression, type_syntax},
     query::{assignment_target, assignment_value, name_is_wildcard, name_parts},
     rewrite_routine_sql,
@@ -27,17 +27,19 @@ use sql_parser::{
         handler_conditions, handler_continues, return_expression, routine_body,
         routine_sql_statement,
     },
-    routine_sql_targets, setting_assignments, BinaryOperator, LiteralKind, Node, NodeKind,
-    SqlSymbolBinding, TypeName, UnaryOperator,
+    routine_sql_targets, setting_assignments, BinaryOperator, IntegerDeclaration,
+    IntegerDeclarationError, LiteralKind, Node, NodeKind, SqlSymbolBinding, TypeName,
+    UnaryOperator,
 };
 use sql_scalar::{
-    BinaryOp, Comparison, Node as Expr, NodeId, OverflowPolicy, Program as Expressions, Value,
+    BinaryOp, Comparison, IntegerType, Node as Expr, NodeId, OverflowPolicy,
+    Program as Expressions, SqlType, Value,
 };
 use std::{collections::HashMap, ops::Range, sync::Arc};
 
 pub struct Parameter<'a> {
     pub name: &'a [u8],
-    pub ty: DecimalType,
+    pub ty: SqlType,
     pub output: bool,
 }
 
@@ -49,6 +51,8 @@ pub enum CompileError {
         scale: u64,
         error: DeclarationError,
     },
+    IntegerWidthTooLarge(Vec<u8>),
+    InvalidIntegerParameter(Vec<u8>),
     DuplicateVariable(Vec<u8>),
     UnknownTarget(Vec<u8>),
     UnknownSource(Vec<u8>),
@@ -58,7 +62,7 @@ pub enum CompileError {
     DuplicateHandler,
     BadSqlState(Vec<u8>),
     DeclarationAfterHandler,
-    UnsupportedSql,
+    Unsupported,
     InvalidProgram,
 }
 
@@ -72,13 +76,14 @@ pub struct CompiledBody {
 
 pub struct BoundSql {
     pub sql: Vec<u8>,
-    pub inputs: Vec<DecimalType>,
-    pub outputs: Vec<DecimalType>,
+    pub inputs: Vec<SqlType>,
+    pub outputs: Vec<SqlType>,
 }
 
 enum Input<'a> {
     Variable(&'a [u8]),
     Literal(Value),
+    Integer(i128),
 }
 
 enum Predicate<'a> {
@@ -88,9 +93,13 @@ enum Predicate<'a> {
 
 struct Declaration<'a> {
     names: Vec<&'a [u8]>,
-    precision: u64,
-    scale: u64,
+    ty: DeclaredType<'a>,
     default: Option<Input<'a>>,
+}
+
+enum DeclaredType<'a> {
+    Decimal { precision: u64, scale: u64 },
+    Integer(Result<IntegerDeclaration, IntegerDeclarationError<'a>>),
 }
 
 enum BlockDeclaration<'a> {
@@ -222,10 +231,20 @@ impl<'a> Declaration<'a> {
         {
             return None;
         }
-        let ty = type_syntax(declaration_type(node));
-        if ty.name != TypeName::Decimal || ty.is_unsigned || ty.zerofill {
-            return None;
-        }
+        let syntax = type_syntax(declaration_type(node));
+        let ty = match bind_integer_declaration(&syntax) {
+            Ok(Some(ty)) => DeclaredType::Integer(Ok(ty)),
+            Err(error) => DeclaredType::Integer(Err(error)),
+            Ok(None)
+                if syntax.name == TypeName::Decimal && !syntax.is_unsigned && !syntax.zerofill =>
+            {
+                DeclaredType::Decimal {
+                    precision: syntax.precision,
+                    scale: syntax.scale,
+                }
+            }
+            Ok(None) => return None,
+        };
         let names = declaration_names(node)
             .iter()
             .map(identifier)
@@ -235,12 +254,7 @@ impl<'a> Declaration<'a> {
         } else {
             None
         };
-        Some(Self {
-            names,
-            precision: ty.precision,
-            scale: ty.scale,
-            default,
-        })
+        Some(Self { names, ty, default })
     }
 }
 
@@ -284,9 +298,14 @@ impl<'a> Input<'a> {
                     Decimal::from_sql_text(format!("{sign}{value}").as_bytes()).ok()?,
                 ))
             }
-            LiteralKind::Integer | LiteralKind::Unsigned => Value::Decimal(Arc::new(
-                Decimal::from_sql_text(format!("{sign}{}", literal.integer).as_bytes()).ok()?,
-            )),
+            LiteralKind::Integer | LiteralKind::Unsigned => {
+                let magnitude = i128::from(literal.integer);
+                return Some(Self::Integer(if sign == "-" {
+                    -magnitude
+                } else {
+                    magnitude
+                }));
+            }
             _ => return None,
         };
         Some(Self::Literal(value))
@@ -320,7 +339,7 @@ impl<'a> Predicate<'a> {
 #[derive(Clone, Copy)]
 struct Binding {
     slot: Slot,
-    ty: DecimalType,
+    ty: SqlType,
 }
 
 #[derive(Default)]
@@ -363,7 +382,7 @@ struct Binder<'a> {
     instructions: Vec<Instruction>,
     expressions: Vec<Expr>,
     overflow: OverflowPolicy,
-    return_type: Option<DecimalType>,
+    return_type: Option<SqlType>,
     source: &'a [u8],
     sql_commands: Vec<BoundSql>,
     handlers: Vec<BoundHandler>,
@@ -371,7 +390,7 @@ struct Binder<'a> {
 }
 
 impl<'a> Binder<'a> {
-    fn declare(&mut self, name: &[u8], ty: DecimalType) -> Result<Binding, CompileError> {
+    fn declare(&mut self, name: &[u8], ty: SqlType) -> Result<Binding, CompileError> {
         let scope = &mut self
             .scopes
             .last_mut()
@@ -405,24 +424,64 @@ impl<'a> Binder<'a> {
         id
     }
 
-    fn bind_input(&mut self, input: &Input<'_>) -> Result<NodeId, CompileError> {
+    fn input_type(&self, input: &Input<'_>) -> Result<Option<SqlType>, CompileError> {
+        match input {
+            Input::Variable(name) => self
+                .lookup(name)
+                .map(|binding| Some(binding.ty))
+                .ok_or_else(|| CompileError::UnknownSource(name.to_vec())),
+            _ => Ok(None),
+        }
+    }
+
+    fn bind_input(
+        &mut self,
+        input: &Input<'_>,
+        target: Option<SqlType>,
+    ) -> Result<NodeId, CompileError> {
         let expression = match input {
-            Input::Variable(name) => Expr::Input(
-                self.lookup(name)
-                    .ok_or_else(|| CompileError::UnknownSource(name.to_vec()))?
-                    .slot,
-            ),
-            Input::Literal(value) => Expr::Constant(value.clone()),
+            Input::Variable(name) => {
+                let binding = self
+                    .lookup(name)
+                    .ok_or_else(|| CompileError::UnknownSource(name.to_vec()))?;
+                match (target, binding.ty) {
+                    (None, _)
+                    | (Some(SqlType::Decimal(_)), SqlType::Decimal(_))
+                    | (
+                        Some(SqlType::Integer(IntegerType::Signed(_))),
+                        SqlType::Integer(IntegerType::Signed(_)),
+                    )
+                    | (
+                        Some(SqlType::Integer(IntegerType::Unsigned(_))),
+                        SqlType::Integer(IntegerType::Unsigned(_)),
+                    ) => Expr::Input(binding.slot),
+                    _ => return Err(CompileError::Unsupported),
+                }
+            }
+            Input::Literal(value) => {
+                if !value.is_null() && matches!(target, Some(SqlType::Integer(_))) {
+                    return Err(CompileError::Unsupported);
+                }
+                Expr::Constant(value.clone())
+            }
+            Input::Integer(value) => Expr::Constant(match target {
+                Some(SqlType::Integer(IntegerType::Signed(_))) => {
+                    Value::Signed((*value).try_into().map_err(|_| CompileError::Unsupported)?)
+                }
+                Some(SqlType::Integer(IntegerType::Unsigned(_))) => {
+                    Value::Unsigned((*value).try_into().map_err(|_| CompileError::Unsupported)?)
+                }
+                _ => Value::Decimal(Arc::new(
+                    Decimal::from_sql_text(value.to_string().as_bytes())
+                        .map_err(|_| CompileError::InvalidProgram)?,
+                )),
+            }),
         };
         Ok(self.emit_expression(expression))
     }
 
-    fn coerce(&mut self, target: DecimalType, input: NodeId) -> NodeId {
-        self.emit_expression(Expr::AssignDecimal {
-            input,
-            target,
-            overflow: self.overflow,
-        })
+    fn coerce(&mut self, target: SqlType, input: NodeId) -> NodeId {
+        self.emit_expression(Expr::assignment(input, target, self.overflow))
     }
 
     fn assign(&mut self, target: Binding, input: NodeId) {
@@ -435,19 +494,31 @@ impl<'a> Binder<'a> {
 
     fn bind_local(&mut self, declaration: Declaration<'a>) -> Result<(), CompileError> {
         let before = self.instructions.len();
-        let ty =
-            DecimalType::declare(declaration.precision, declaration.scale).map_err(|error| {
-                CompileError::Declaration {
-                    name: declaration.names[0].to_vec(),
-                    precision: declaration.precision,
-                    scale: declaration.scale,
-                    error,
-                }
-            })?;
+        let ty = match declaration.ty {
+            DeclaredType::Decimal { precision, scale } => {
+                SqlType::Decimal(DecimalType::declare(precision, scale).map_err(|error| {
+                    CompileError::Declaration {
+                        name: declaration.names[0].to_vec(),
+                        precision,
+                        scale,
+                        error,
+                    }
+                })?)
+            }
+            DeclaredType::Integer(Ok(declaration)) => SqlType::Integer(declaration.ty),
+            DeclaredType::Integer(Err(IntegerDeclarationError::DisplayWidthTooLarge)) => {
+                return Err(CompileError::IntegerWidthTooLarge(
+                    declaration.names[0].to_vec(),
+                ));
+            }
+            DeclaredType::Integer(Err(IntegerDeclarationError::InvalidParameter(text))) => {
+                return Err(CompileError::InvalidIntegerParameter(text.to_vec()));
+            }
+        };
         let default = declaration
             .default
             .as_ref()
-            .map(|input| self.bind_input(input))
+            .map(|input| self.bind_input(input, Some(ty)))
             .transpose()?
             .unwrap_or_else(|| self.emit_expression(Expr::Constant(Value::Null)));
         for name in declaration.names {
@@ -583,10 +654,19 @@ impl<'a> Binder<'a> {
 
     fn bind_condition(&mut self, predicate: &Predicate<'_>) -> Result<NodeId, CompileError> {
         match predicate {
-            Predicate::Truth(input) => self.bind_input(input),
+            Predicate::Truth(input) => self.bind_input(input, None),
             Predicate::Compare(operation, left, right) => {
-                let left = self.bind_input(left)?;
-                let right = self.bind_input(right)?;
+                let left_type = self.input_type(left)?;
+                let right_type = self.input_type(right)?;
+                if matches!(
+                    (left_type, right_type),
+                    (Some(SqlType::Decimal(_)), Some(SqlType::Integer(_)))
+                        | (Some(SqlType::Integer(_)), Some(SqlType::Decimal(_)))
+                ) {
+                    return Err(CompileError::Unsupported);
+                }
+                let left = self.bind_input(left, left_type.or(right_type))?;
+                let right = self.bind_input(right, right_type.or(left_type))?;
                 Ok(self.emit_expression(Expr::Binary(BinaryOp::Compare(*operation), left, right)))
             }
         }
@@ -606,7 +686,7 @@ impl<'a> Binder<'a> {
                     let target = self
                         .return_type
                         .ok_or(CompileError::ReturnOutsideFunction)?;
-                    let input = self.bind_input(&input)?;
+                    let input = self.bind_input(&input, Some(target))?;
                     let result = self.coerce(target, input);
                     self.instructions.push(Instruction::Return(Some(result)));
                 }
@@ -615,7 +695,7 @@ impl<'a> Binder<'a> {
                         let target = self
                             .lookup(name)
                             .ok_or_else(|| CompileError::UnknownTarget(name.to_vec()))?;
-                        let input = self.bind_input(&input)?;
+                        let input = self.bind_input(&input, Some(target.ty))?;
                         self.assign(target, input);
                     }
                 }
@@ -667,7 +747,7 @@ impl<'a> Binder<'a> {
     fn bind_sql(&mut self, statement: &Node, targets: &[&[u8]]) -> Result<(), CompileError> {
         let span = statement.span();
         if self.source.get(span.start..span.end).is_none() {
-            return Err(CompileError::UnsupportedSql);
+            return Err(CompileError::Unsupported);
         }
         let query = routine_sql_statement(statement);
         let symbols: Vec<_> = embedded_sql_symbols(query, self.source)
@@ -680,19 +760,19 @@ impl<'a> Binder<'a> {
             })
             .collect();
         let rewritten = rewrite_routine_sql(statement, self.source, &symbols)
-            .ok_or(CompileError::UnsupportedSql)?;
+            .ok_or(CompileError::Unsupported)?;
         let mut bindings = Vec::with_capacity(rewritten.bindings.len());
         let mut inputs = Vec::with_capacity(rewritten.bindings.len());
         for reference in rewritten.bindings {
             let binding = identifier(reference.node)
                 .and_then(|name| self.lookup(name))
-                .ok_or(CompileError::UnsupportedSql)?;
+                .ok_or(CompileError::Unsupported)?;
             bindings.push(self.emit_expression(Expr::Input(binding.slot)));
             inputs.push(binding.ty);
         }
         let destinations = targets
             .iter()
-            .map(|name| self.lookup(name).ok_or(CompileError::UnsupportedSql))
+            .map(|name| self.lookup(name).ok_or(CompileError::Unsupported))
             .collect::<Result<Vec<_>, _>>()?;
         let command = self
             .sql_commands
@@ -714,12 +794,12 @@ impl<'a> Binder<'a> {
 }
 
 /// Compile a routine whose formal parameters and result type are already registered.
-/// Returns `None` for bodies outside the currently supported DECIMAL subset.
+/// Returns `None` for bodies outside the currently supported subset.
 pub fn compile_routine(
     syntax: &Node,
     source: &[u8],
     parameters: &[Parameter<'_>],
-    return_type: Option<DecimalType>,
+    return_type: Option<SqlType>,
     overflow: OverflowPolicy,
 ) -> Result<Option<CompiledBody>, CompileError> {
     let root = if matches!(
@@ -768,7 +848,7 @@ pub fn compile_routine(
         }
     }
     match binder.bind_statements(vec![statement]) {
-        Err(CompileError::UnsupportedSql) => return Ok(None),
+        Err(CompileError::Unsupported) => return Ok(None),
         result => result?,
     }
     let has_return = binder
