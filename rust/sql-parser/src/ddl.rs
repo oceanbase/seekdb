@@ -902,7 +902,7 @@ impl Node {
     }
 
     pub fn index_visible(&self) -> bool {
-        index_visible(self)
+        self.value == 0
     }
 }
 
@@ -1592,17 +1592,38 @@ pub(crate) fn restore_table_target(node: &Node) -> &Node {
 pub(crate) fn alter_table_options(node: &Node) -> &[Node] {
     &node.children
 }
-pub(crate) fn alter_index_name(node: &Node) -> &Node {
-    &node.children[0]
+
+pub enum AlterIndexSyntax<'a> {
+    Drop(&'a [u8]),
+    Rename { original: &'a [u8], replacement: &'a [u8] },
+    Visibility { name: &'a [u8], visible: bool },
+    Parallel { name: &'a [u8], degree: u64 },
+    AddPrimary(&'a [Node]),
+    DropPrimary,
 }
-pub(crate) fn index_visible(node: &Node) -> bool {
-    node.value == 0
-}
-pub(crate) fn alter_index_parallel(node: &Node) -> u64 {
-    node.children[1].value
-}
-pub(crate) fn alter_index_new_name(node: &Node) -> &Node {
-    &node.children[1]
+
+impl Node {
+    pub fn alter_index(&self) -> Option<AlterIndexSyntax<'_>> {
+        use AlterIndexSyntax::*;
+        match (self.kind, self.children.as_slice()) {
+            (Kind::IndexDrop, [name]) => Some(Drop(name.as_text())),
+            (Kind::IndexRename, [original, replacement]) => Some(Rename {
+                original: original.as_text(),
+                replacement: replacement.as_text(),
+            }),
+            (Kind::IndexVisibility, [name]) => Some(Visibility {
+                name: name.as_text(),
+                visible: self.index_visible(),
+            }),
+            (Kind::IndexParallel, [name, degree]) => Some(Parallel {
+                name: name.as_text(),
+                degree: degree.value,
+            }),
+            (Kind::PrimaryKey, [columns, ..]) => Some(AddPrimary(&columns.children)),
+            (Kind::PrimaryKeyDrop, []) => Some(DropPrimary),
+            _ => None,
+        }
+    }
 }
 
 fn index_column_has_direction(node: &Node) -> bool {

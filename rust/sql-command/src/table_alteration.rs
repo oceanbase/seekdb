@@ -16,8 +16,8 @@ use crate::ddl_parallelism::ParallelHint;
 use crate::partition_definition::PartitionChange;
 use crate::table_copy::TableName;
 use sql_parser::{
-    AlterColumnDeclarationSyntax, AlterColumnMutationSyntax, Node, NodeKind, TableIndexSyntax,
-    TableNameSyntax,
+    AlterColumnDeclarationSyntax, AlterColumnMutationSyntax, AlterIndexSyntax, Node, NodeKind,
+    TableIndexSyntax, TableNameSyntax,
 };
 
 pub struct TableAlteration {
@@ -245,11 +245,55 @@ pub enum AlterClause {
     RenameTable,
     TableOptions,
     ConvertCharset,
-    Index,
     Check,
     CheckState,
     ForeignKey,
     DropConstraint,
+}
+
+pub enum PrimaryKeyDrop {
+    Drop,
+    Replacement,
+    UnsupportedCompound,
+}
+
+pub enum IndexMutation<'a> {
+    Drop(&'a [u8]),
+    Rename { original: &'a [u8], replacement: &'a [u8] },
+    Visibility { name: &'a [u8], visible: bool },
+    Parallel { name: &'a [u8], degree: Option<i64> },
+    SetPrimary { columns: Vec<&'a [u8]>, replace: bool },
+    DropPrimary(PrimaryKeyDrop),
+}
+
+impl<'a> IndexMutation<'a> {
+    fn bind(syntax: AlterIndexSyntax<'a>, actions: &[Node]) -> Self {
+        match syntax {
+            AlterIndexSyntax::Drop(name) => Self::Drop(name),
+            AlterIndexSyntax::Rename { original, replacement } => Self::Rename { original, replacement },
+            AlterIndexSyntax::Visibility { name, visible } => Self::Visibility { name, visible },
+            AlterIndexSyntax::Parallel { name, degree } => Self::Parallel {
+                name,
+                degree: i64::try_from(degree).ok().filter(|&degree| degree > 0),
+            },
+            AlterIndexSyntax::AddPrimary(columns) => Self::SetPrimary {
+                columns: columns.iter().map(Node::as_text).collect(),
+                replace: actions.iter().any(|action| action.kind() == NodeKind::PrimaryKeyDrop),
+            },
+            AlterIndexSyntax::DropPrimary => {
+                let mode = match actions {
+                    [_] => PrimaryKeyDrop::Drop,
+                    [first, second] if matches!(
+                        (first.kind(), second.kind()),
+                        (NodeKind::PrimaryKey, NodeKind::PrimaryKeyDrop)
+                            | (NodeKind::PrimaryKeyDrop, NodeKind::PrimaryKey)
+                    ) => PrimaryKeyDrop::Replacement,
+                    _ => PrimaryKeyDrop::UnsupportedCompound,
+                };
+                Self::DropPrimary(mode)
+            }
+        }
+    }
 }
 
 pub struct VisibleColumns {
@@ -272,9 +316,10 @@ pub trait AlterDefinitionCompiler {
         &mut self,
         clause: AlterClause,
         node: &Node,
-        actions: &[Node],
+        compound: bool,
     ) -> Result<(), Self::Error>;
     fn register_index_addition(&mut self);
+    fn apply_index_mutation(&mut self, index: IndexMutation<'_>) -> Result<(), Self::Error>;
     fn apply_partition_change(&mut self, change: PartitionChange<'_>) -> Result<(), Self::Error>;
     fn apply_column_declarations(
         &mut self,
@@ -312,12 +357,6 @@ fn classify_clause(action: &Node) -> Option<AlterClause> {
         NodeKind::TableRename => AlterClause::RenameTable,
         NodeKind::TableOptions => AlterClause::TableOptions,
         NodeKind::ConvertTableCharset => AlterClause::ConvertCharset,
-        NodeKind::IndexDrop
-        | NodeKind::IndexRename
-        | NodeKind::IndexVisibility
-        | NodeKind::IndexParallel
-        | NodeKind::PrimaryKey
-        | NodeKind::PrimaryKeyDrop => AlterClause::Index,
         NodeKind::CheckConstraint | NodeKind::CheckConstraintDrop => AlterClause::Check,
         NodeKind::AlterCheckConstraint => AlterClause::CheckState,
         NodeKind::ForeignKey | NodeKind::ForeignKeyDrop => AlterClause::ForeignKey,
@@ -342,6 +381,10 @@ fn bind_actions<C: AlterDefinitionCompiler>(
         if let Some(index) = action.index_addition() {
             compiler.register_index_addition();
             deferred_indexes.push(index);
+            continue;
+        }
+        if let Some(index) = action.alter_index() {
+            compiler.apply_index_mutation(IndexMutation::bind(index, actions)).map_err(Compiler)?;
             continue;
         }
         if let Some(change) = action.alter_partition_action() {
@@ -378,7 +421,7 @@ fn bind_actions<C: AlterDefinitionCompiler>(
             continue;
         }
         let clause = classify_clause(action).ok_or(UnknownClause)?;
-        compiler.compile_action(clause, action, actions).map_err(Compiler)?;
+        compiler.compile_action(clause, action, actions.len() > 1).map_err(Compiler)?;
     }
     compiler.check_skip_indexes().map_err(Compiler)?;
     for column in &deferred_columns {

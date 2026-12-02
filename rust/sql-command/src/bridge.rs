@@ -92,7 +92,8 @@ use crate::system_variables::{GlobalVariableUpdate, VariableUpdateService};
 use crate::table_alteration::{
     AddedIndex, AlterBindError, AlterClause, AlterDefinitionCompiler,
     AlterTableService, AlterationError, ConstraintChanges, ConstraintFact, ConstraintKind,
-    ConstraintValidation, ForeignKeyFact, IndexAction, PreparedAlteration, SubmittedAlteration,
+    ConstraintValidation, ForeignKeyFact, IndexAction, IndexMutation, PreparedAlteration,
+    PrimaryKeyDrop, SubmittedAlteration,
     TableAlteration, VisibleColumns,
 };
 use crate::table_comparison::{
@@ -958,7 +959,7 @@ mod ffi {
         scalar: BoundScalarOption<'a>,
         flag: bool,
         text: &'a [u8],
-        names: Vec<CreationIndexName<'a>>,
+        names: Vec<IndexColumnName<'a>>,
         properties: Vec<IndexParserProperty<'a>>,
         parameters: Vec<VectorIndexParameter<'a>>,
         spelling_start: usize,
@@ -1139,7 +1140,7 @@ mod ffi {
     }
 
     struct CreationPrimaryKey<'a> {
-        columns: Vec<CreationIndexName<'a>>,
+        columns: Vec<IndexColumnName<'a>>,
         hash: bool,
         has_comment: bool,
         comment: &'a [u8],
@@ -1253,7 +1254,6 @@ mod ffi {
         RenameTable,
         TableOptions,
         ConvertCharset,
-        Index,
         Check,
         CheckState,
         ForeignKey,
@@ -1291,14 +1291,14 @@ mod ffi {
         explicit_direction: bool,
     }
 
-    struct CreationIndexName<'a> {
+    struct IndexColumnName<'a> {
         text: &'a [u8],
     }
 
     struct CreationIndex<'a> {
         declared: bool,
         columns: Vec<CreationIndexColumn<'a>>,
-        implicit_columns: Vec<CreationIndexName<'a>>,
+        implicit_columns: Vec<IndexColumnName<'a>>,
         table_primary: bool,
         column_primary: bool,
         form: IndexForm,
@@ -1322,6 +1322,32 @@ mod ffi {
         options: BoundIndexOptions<'a>,
         has_partition: bool,
         partition: BoundPartition<'a>,
+    }
+
+    enum IndexMutationKind {
+        Drop,
+        Rename,
+        Visibility,
+        Parallel,
+        AddPrimary,
+        ReplacePrimary,
+        DropPrimary,
+    }
+
+    enum PrimaryDropMode {
+        Drop,
+        Replacement,
+        UnsupportedCompound,
+    }
+
+    struct BoundIndexMutation<'a> {
+        kind: IndexMutationKind,
+        name: &'a [u8],
+        new_name: &'a [u8],
+        visible: bool,
+        degree: i64,
+        primary_columns: Vec<IndexColumnName<'a>>,
+        primary_drop: PrimaryDropMode,
     }
 
     enum PartitionFamily {
@@ -2601,9 +2627,13 @@ mod ffi {
             ctx: Pin<&mut AlterTableCompileAdapter>,
             kind: AlterClauseKind,
             action: &Node,
-            actions: &[Node],
+            compound: bool,
         ) -> i32;
         fn register_alteration_index_addition(ctx: Pin<&mut AlterTableCompileAdapter>);
+        fn apply_alteration_index_mutation(
+            ctx: Pin<&mut AlterTableCompileAdapter>,
+            mutation: &BoundIndexMutation<'_>,
+        ) -> i32;
         fn apply_alteration_partition_change(
             ctx: Pin<&mut AlterTableCompileAdapter>,
             change: &BoundPartitionChange<'_>,
@@ -5452,7 +5482,7 @@ fn encode_index_options(options: crate::index_options::IndexOptions<'_>) -> ffi:
                     Kind::Scope
                 }
                 IndexOption::Storing(names) => {
-                    bound.names = names.into_iter().map(|text| ffi::CreationIndexName { text }).collect();
+                    bound.names = names.into_iter().map(|text| ffi::IndexColumnName { text }).collect();
                     Kind::Storing
                 }
                 IndexOption::ParserName(name) => {
@@ -6829,24 +6859,68 @@ impl AlterDefinitionCompiler for AlterDefinitionWire<'_> {
         &mut self,
         clause: AlterClause,
         node: &Node,
-        actions: &[Node],
+        compound: bool,
     ) -> Result<(), i32> {
         use ffi::AlterClauseKind as Wire;
         let kind = match clause {
             AlterClause::RenameTable => Wire::RenameTable,
             AlterClause::TableOptions => Wire::TableOptions,
             AlterClause::ConvertCharset => Wire::ConvertCharset,
-            AlterClause::Index => Wire::Index,
             AlterClause::Check => Wire::Check,
             AlterClause::CheckState => Wire::CheckState,
             AlterClause::ForeignKey => Wire::ForeignKey,
             AlterClause::DropConstraint => Wire::DropConstraint,
         };
-        service_result(ffi::compile_alteration_action(self.0.as_mut(), kind, node, actions))
+        service_result(ffi::compile_alteration_action(self.0.as_mut(), kind, node, compound))
     }
 
     fn register_index_addition(&mut self) {
         ffi::register_alteration_index_addition(self.0.as_mut())
+    }
+
+    fn apply_index_mutation(&mut self, mutation: IndexMutation<'_>) -> Result<(), i32> {
+        use ffi::{IndexMutationKind as Kind, PrimaryDropMode as Mode};
+
+        let mut bound = ffi::BoundIndexMutation {
+            kind: Kind::Drop,
+            name: &[],
+            new_name: &[],
+            visible: false,
+            degree: 0,
+            primary_columns: Vec::new(),
+            primary_drop: Mode::Drop,
+        };
+        match mutation {
+            IndexMutation::Drop(name) => bound.name = name,
+            IndexMutation::Rename { original, replacement } => {
+                bound.kind = Kind::Rename;
+                bound.name = original;
+                bound.new_name = replacement;
+            }
+            IndexMutation::Visibility { name, visible } => {
+                bound.kind = Kind::Visibility;
+                bound.name = name;
+                bound.visible = visible;
+            }
+            IndexMutation::Parallel { name, degree } => {
+                bound.kind = Kind::Parallel;
+                bound.name = name;
+                bound.degree = degree.unwrap_or(0);
+            }
+            IndexMutation::SetPrimary { columns, replace } => {
+                bound.kind = if replace { Kind::ReplacePrimary } else { Kind::AddPrimary };
+                bound.primary_columns = columns.into_iter().map(|text| ffi::IndexColumnName { text }).collect();
+            }
+            IndexMutation::DropPrimary(mode) => {
+                bound.kind = Kind::DropPrimary;
+                bound.primary_drop = match mode {
+                    PrimaryKeyDrop::Drop => Mode::Drop,
+                    PrimaryKeyDrop::Replacement => Mode::Replacement,
+                    PrimaryKeyDrop::UnsupportedCompound => Mode::UnsupportedCompound,
+                };
+            }
+        }
+        service_result(ffi::apply_alteration_index_mutation(self.0.as_mut(), &bound))
     }
 
     fn apply_partition_change(&mut self, change: PartitionChange<'_>) -> Result<(), i32> {
@@ -7145,7 +7219,7 @@ impl TableDefinitionCompiler for TableDefinitionWire<'_> {
             columns,
             column_session_status,
             primary_keys: plan.primary_keys.into_iter().map(|key| ffi::CreationPrimaryKey {
-                columns: key.names.iter().map(|node| ffi::CreationIndexName { text: node.as_text() }).collect(),
+                columns: key.names.iter().map(|node| ffi::IndexColumnName { text: node.as_text() }).collect(),
                 hash: key.hash,
                 has_comment: key.comment.is_some(),
                 comment: key.comment.unwrap_or_default(),
@@ -7258,11 +7332,11 @@ impl TableDefinitionCompiler for TableDefinitionWire<'_> {
             TableIndex::PrimaryKey(columns) => {
                 wire.table_primary = true;
                 wire.implicit_columns = columns.iter().map(|column|
-                    ffi::CreationIndexName { text: column.as_text() }).collect();
+                    ffi::IndexColumnName { text: column.as_text() }).collect();
             }
             TableIndex::Column { name, primary } => {
                 wire.column_primary = *primary;
-                wire.implicit_columns.push(ffi::CreationIndexName { text: name });
+                wire.implicit_columns.push(ffi::IndexColumnName { text: name });
             }
         }
         service_result(ffi::apply_creation_index(self.0.as_mut(), &wire))

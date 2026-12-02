@@ -1,0 +1,149 @@
+CREATE DATABASE alter_index_mutation_binding_db;
+USE alter_index_mutation_binding_db;
+CREATE TABLE ix_migration (id INT PRIMARY KEY, a INT NOT NULL, b INT NOT NULL, KEY ix_a(a), KEY ix_b(b));
+INSERT INTO ix_migration VALUES(1,10,11),(2,20,21);
+ALTER TABLE ix_migration RENAME INDEX ix_a TO ix_a_renamed;
+ALTER TABLE ix_migration ALTER INDEX ix_a_renamed INVISIBLE;
+SELECT index_name,column_name,is_visible FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name='ix_migration' ORDER BY index_name,seq_in_index;
+index_name	column_name	is_visible
+ix_a_renamed	a	NO
+ix_b	b	YES
+PRIMARY	id	YES
+ALTER TABLE ix_migration ALTER INDEX ix_a_renamed VISIBLE;
+ALTER TABLE ix_migration ALTER INDEX ix_a_renamed PARALLEL 3;
+SELECT dop FROM oceanbase.__all_table WHERE table_name LIKE '%ix_a_renamed' AND data_table_id > 0;
+dop
+3
+ALTER TABLE ix_migration ALTER INDEX ix_a_renamed NOPARALLEL;
+SELECT dop FROM oceanbase.__all_table WHERE table_name LIKE '%ix_a_renamed' AND data_table_id > 0;
+dop
+1
+ALTER TABLE ix_migration ALTER INDEX missing_index PARALLEL 2;
+ERROR 42000: Key 'missing_index' doesn't exist in table 'ix_migration'
+SHOW CREATE TABLE ix_migration;
+Table	Create Table
+ix_migration	CREATE TABLE `ix_migration` (
+  `id` int(11) NOT NULL,
+  `a` int(11) NOT NULL,
+  `b` int(11) NOT NULL,
+  PRIMARY KEY (`id`),
+  KEY `ix_a_renamed` (`a`) BLOCK_SIZE 16384 LOCAL,
+  KEY `ix_b` (`b`) BLOCK_SIZE 16384 LOCAL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ALTER TABLE ix_migration ALTER INDEX ix_a_renamed PARALLEL 0;
+ERROR HY000: Incorrect arguments to positive parallel degree
+ALTER TABLE ix_migration ALTER INDEX ix_a_renamed PARALLEL 9223372036854775808;
+ERROR HY000: Incorrect arguments to positive parallel degree
+ALTER TABLE ix_migration RENAME INDEX missing_index TO different_name;
+ERROR 42000: Key 'missing_index' doesn't exist in table 'ix_migration'
+ALTER TABLE ix_migration RENAME INDEX ix_a_renamed TO ix_b;
+ERROR 42000: Duplicate key name 'ix_b'
+ALTER TABLE ix_migration DROP INDEX missing_index;
+ERROR 42000: Can't DROP 'missing_index'; check that column/key exists
+ALTER TABLE ix_migration DROP INDEX ix_b;
+ALTER TABLE ix_migration ADD INDEX ix_b2(b);
+SELECT index_name,column_name,is_visible FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name='ix_migration' ORDER BY index_name,seq_in_index;
+index_name	column_name	is_visible
+ix_a_renamed	a	YES
+ix_b2	b	YES
+PRIMARY	id	YES
+SELECT id,a,b FROM ix_migration ORDER BY id;
+id	a	b
+1	10	11
+2	20	21
+ALTER TABLE ix_migration ADD PRIMARY KEY(a);
+ERROR 42000: Multiple primary key defined
+ALTER TABLE ix_migration DROP PRIMARY KEY, ADD INDEX cannot_mix(a);
+ERROR 0A000: Multiple complex DDLs about primary in single stmt not supported
+ALTER TABLE ix_migration DROP PRIMARY KEY, DROP PRIMARY KEY;
+ERROR 0A000: Multiple complex DDLs about primary in single stmt not supported
+ALTER TABLE ix_migration DROP PRIMARY KEY, ADD PRIMARY KEY(missing_column);
+ERROR 42000: Key 'missing_column' doesn't exist in table 'ix_migration'
+ALTER TABLE ix_migration DROP PRIMARY KEY, ADD PRIMARY KEY(a,b);
+SHOW CREATE TABLE ix_migration;
+Table	Create Table
+ix_migration	CREATE TABLE `ix_migration` (
+  `id` int(11) NOT NULL,
+  `a` int(11) NOT NULL,
+  `b` int(11) NOT NULL,
+  PRIMARY KEY (`a`, `b`),
+  KEY `ix_a_renamed` (`a`) BLOCK_SIZE 16384 LOCAL,
+  KEY `ix_b2` (`b`) BLOCK_SIZE 16384 LOCAL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+SELECT id,a,b FROM ix_migration ORDER BY id;
+id	a	b
+1	10	11
+2	20	21
+ALTER TABLE ix_migration ADD PRIMARY KEY(id), DROP PRIMARY KEY;
+SHOW CREATE TABLE ix_migration;
+Table	Create Table
+ix_migration	CREATE TABLE `ix_migration` (
+  `id` int(11) NOT NULL,
+  `a` int(11) NOT NULL,
+  `b` int(11) NOT NULL,
+  PRIMARY KEY (`id`),
+  KEY `ix_a_renamed` (`a`) BLOCK_SIZE 16384 LOCAL,
+  KEY `ix_b2` (`b`) BLOCK_SIZE 16384 LOCAL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ALTER TABLE ix_migration DROP PRIMARY KEY;
+SHOW CREATE TABLE ix_migration;
+Table	Create Table
+ix_migration	CREATE TABLE `ix_migration` (
+  `id` int(11) NOT NULL,
+  `a` int(11) NOT NULL,
+  `b` int(11) NOT NULL,
+  KEY `ix_a_renamed` (`a`) BLOCK_SIZE 16384 LOCAL,
+  KEY `ix_b2` (`b`) BLOCK_SIZE 16384 LOCAL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ALTER TABLE ix_migration ADD PRIMARY KEY(a);
+SHOW CREATE TABLE ix_migration;
+Table	Create Table
+ix_migration	CREATE TABLE `ix_migration` (
+  `id` int(11) NOT NULL,
+  `a` int(11) NOT NULL,
+  `b` int(11) NOT NULL,
+  PRIMARY KEY (`a`),
+  KEY `ix_a_renamed` (`a`) BLOCK_SIZE 16384 LOCAL,
+  KEY `ix_b2` (`b`) BLOCK_SIZE 16384 LOCAL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+SELECT id,a,b FROM ix_migration ORDER BY id;
+id	a	b
+1	10	11
+2	20	21
+DROP TABLE ix_migration;
+CREATE TABLE ix_implicit (id INT PRIMARY KEY, a INT NOT NULL) PARTITION BY KEY() PARTITIONS 2;
+ALTER TABLE ix_implicit DROP PRIMARY KEY, ADD INDEX cannot_mix(a);
+ERROR HY000: Field in list of fields for partition function not found in table
+DROP TABLE ix_implicit;
+CREATE TABLE ix_heap (id INT, a INT NOT NULL) ORGANIZATION HEAP;
+ALTER TABLE ix_heap DROP PRIMARY KEY;
+ERROR 0A000: can't DROP 'PRIMARY', DROP 'PRIMARY' in the heap organized table not supported
+ALTER TABLE ix_heap ADD PRIMARY KEY(missing_column);
+ERROR 42000: Key 'missing_column' doesn't exist in table 'ix_heap'
+ALTER TABLE ix_heap ADD PRIMARY KEY(a);
+ERROR 0A000: add primary key in heap organized table not supported
+SHOW CREATE TABLE ix_heap;
+Table	Create Table
+ix_heap	CREATE TABLE `ix_heap` (
+  `id` int(11) DEFAULT NULL,
+  `a` int(11) NOT NULL
+) ORGANIZATION HEAP DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+DROP TABLE ix_heap;
+CREATE TABLE ix_pk_parent (id INT PRIMARY KEY);
+CREATE TABLE ix_pk_child (id INT PRIMARY KEY, parent_id INT, KEY ix_parent_id(parent_id), CONSTRAINT fk_index_mutation FOREIGN KEY(parent_id) REFERENCES ix_pk_parent(id));
+ALTER TABLE ix_pk_child DROP INDEX ix_parent_id;
+ERROR HY000: 'ix_parent_id': used in a foreign key constraint
+ALTER TABLE ix_pk_child ALTER INDEX ix_parent_id INVISIBLE;
+ERROR HY000: 'ix_parent_id': used in a foreign key constraint
+ALTER TABLE ix_pk_child DROP FOREIGN KEY fk_index_mutation;
+ALTER TABLE ix_pk_child DROP INDEX ix_parent_id;
+SHOW CREATE TABLE ix_pk_child;
+Table	Create Table
+ix_pk_child	CREATE TABLE `ix_pk_child` (
+  `id` int(11) NOT NULL,
+  `parent_id` int(11) DEFAULT NULL,
+  PRIMARY KEY (`id`)
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+DROP TABLE ix_pk_child;
+DROP TABLE ix_pk_parent;
+DROP DATABASE alter_index_mutation_binding_db;

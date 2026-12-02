@@ -135,7 +135,7 @@ struct AlterTableCompileAdapter
     return ret;
   }
 
-  int compile(AlterClauseKind clause, const peg::Node &node, rust::Slice<const peg::Node> actions)
+  int compile(AlterClauseKind clause, const peg::Node &node, bool compound)
   {
     int ret = OB_SUCCESS;
     statement.inc_alter_table_action_count();
@@ -152,12 +152,8 @@ struct AlterTableCompileAdapter
         statement.set_convert_to_character();
         ret = resolver.resolve_convert_to_character(node);
         break;
-      case AlterClauseKind::Index:
-        statement.set_alter_table_index();
-        ret = resolver.resolve_index_options(actions, node);
-        break;
       case AlterClauseKind::Check:
-        ret = resolver.resolve_constraint_options(node, actions.size() > 1);
+        ret = resolver.resolve_constraint_options(node, compound);
         break;
       case AlterClauseKind::CheckState:
         statement.set_alter_table_index();
@@ -168,7 +164,7 @@ struct AlterTableCompileAdapter
         ret = resolver.resolve_foreign_key_options(node);
         break;
       case AlterClauseKind::DropConstraint:
-        ret = drop_constraint(node, actions.size() > 1);
+        ret = drop_constraint(node, compound);
         break;
       default:
         ret = OB_ERR_UNEXPECTED;
@@ -261,10 +257,32 @@ struct AlterTableCompileAdapter
     return ret;
   }
 
-  void register_index_addition()
+  void register_index_action()
   {
     statement.inc_alter_table_action_count();
     statement.set_alter_table_index();
+  }
+
+  int apply_index_mutation(const BoundIndexMutation &mutation)
+  {
+    register_index_action();
+    const ObString name(syntax_text(mutation.name));
+    switch (mutation.kind) {
+      case IndexMutationKind::Drop:
+        return resolver.apply_dropped_index(name);
+      case IndexMutationKind::Rename:
+        return resolver.apply_renamed_index(name, syntax_text(mutation.new_name));
+      case IndexMutationKind::Visibility:
+        return resolver.apply_index_visibility(name, mutation.visible);
+      case IndexMutationKind::Parallel:
+        return resolver.apply_index_parallel(name, mutation.degree);
+      case IndexMutationKind::AddPrimary:
+      case IndexMutationKind::ReplacePrimary:
+        return resolver.apply_primary_key(mutation.primary_columns, mutation.kind == IndexMutationKind::ReplacePrimary);
+      case IndexMutationKind::DropPrimary:
+        return resolver.apply_dropped_primary_key(mutation.primary_drop);
+    }
+    return OB_ERR_UNEXPECTED;
   }
 
   int apply_partition_change(const BoundPartitionChange &change)
@@ -518,14 +536,19 @@ int32_t begin_alteration_actions(AlterTableCompileAdapter &ctx) noexcept
 }
 
 int32_t compile_alteration_action(AlterTableCompileAdapter &ctx, AlterClauseKind kind,
-    const peg::Node &action, rust::Slice<const peg::Node> actions) noexcept
+    const peg::Node &action, bool compound) noexcept
 {
-  return ctx.compile(kind, action, actions);
+  return ctx.compile(kind, action, compound);
 }
 
 void register_alteration_index_addition(AlterTableCompileAdapter &ctx) noexcept
 {
-  ctx.register_index_addition();
+  ctx.register_index_action();
+}
+
+int32_t apply_alteration_index_mutation(AlterTableCompileAdapter &ctx, const BoundIndexMutation &mutation) noexcept
+{
+  return ctx.apply_index_mutation(mutation);
 }
 
 int32_t apply_alteration_partition_change(AlterTableCompileAdapter &ctx,
@@ -1425,15 +1448,13 @@ int ObAlterTableResolver::generate_index_arg(obcall::ObCreateIndexArg &index_arg
   return ret;
 }
 
-int ObAlterTableResolver::resolve_drop_index(const peg::Node &node)
+int ObAlterTableResolver::apply_dropped_index(const ObString &name)
 {
   int ret = OB_SUCCESS;
   {
     {
-      const auto &name = peg::alter_index_name(node);
       ObString drop_index_name;
-      const auto name_text = name.text();
-      OZ(ob_write_string(*allocator_, syntax_text(name_text), drop_index_name));
+      OZ(ob_write_string(*allocator_, name, drop_index_name));
       //construct ObDropIndexArg
       ObDropIndexArg *drop_index_arg = NULL;
       void *tmp_ptr = NULL;
@@ -1887,21 +1908,20 @@ int ObAlterTableResolver::check_subpart_name(const ObPartition &partition,
 
 
 
-int ObAlterTableResolver::resolve_index_visibility(const peg::Node &node)
+int ObAlterTableResolver::apply_index_visibility(const ObString &name, bool visible)
 {
   int ret = OB_SUCCESS;
-  const auto text = peg::alter_index_name(node).text();
   ObString index_name;
   ObAlterIndexArg *argument = nullptr;
   void *buffer = nullptr;
-  OZ(ob_write_string(*allocator_, syntax_text(text), index_name));
+  OZ(ob_write_string(*allocator_, name, index_name));
   if (OB_SUCC(ret)) {
     if (OB_ISNULL(buffer = allocator_->alloc(sizeof(ObAlterIndexArg)))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else {
       argument = new (buffer) ObAlterIndexArg();
       argument->index_name_ = index_name;
-      argument->index_visibility_ = peg::index_visible(node) ? 0 : 1;
+      argument->index_visibility_ = visible ? 0 : 1;
     }
   }
   if (OB_SUCC(ret) && (table_schema_->is_parent_table() || table_schema_->is_child_table())) {
@@ -1924,54 +1944,47 @@ int ObAlterTableResolver::resolve_index_visibility(const peg::Node &node)
   return ret;
 }
 
-int ObAlterTableResolver::resolve_index_parallel(const peg::Node &node)
+int ObAlterTableResolver::apply_index_parallel(const ObString &name, int64_t degree)
 {
   int ret = OB_SUCCESS;
-  const uint64_t degree = peg::alter_index_parallel(node);
-  if (degree == 0 || degree > INT64_MAX) {
+  if (degree <= 0) {
     ret = OB_INVALID_ARGUMENT;
     LOG_USER_ERROR(OB_INVALID_ARGUMENT, "positive parallel degree");
   }
-  const auto text = peg::alter_index_name(node).text();
   ObString index_name;
   ObAlterIndexParallelArg *argument = nullptr;
   void *buffer = nullptr;
-  OZ(ob_write_string(*allocator_, syntax_text(text), index_name));
+  OZ(ob_write_string(*allocator_, name, index_name));
   if (OB_SUCC(ret)) {
     if (OB_ISNULL(buffer = allocator_->alloc(sizeof(ObAlterIndexParallelArg)))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else {
       argument = new (buffer) ObAlterIndexParallelArg();
       argument->index_name_ = index_name;
-      argument->new_parallel_ = static_cast<int64_t>(degree);
+      argument->new_parallel_ = degree;
     }
   }
   OZ(get_alter_table_stmt()->add_index_arg(argument));
   return ret;
 }
 
-int ObAlterTableResolver::resolve_rename_index(const peg::Node &node)
+int ObAlterTableResolver::apply_renamed_index(const ObString &old_name, const ObString &new_name)
 {
   int ret = OB_SUCCESS;
   {
     {
-      const auto &old_name = peg::alter_index_name(node);
-      const auto &new_name = peg::alter_index_new_name(node);
-      const auto new_name_text = new_name.text();
-      ObString tmp_new_index_name(syntax_text(new_name_text));
+      ObString checked_name(new_name);
       ObCollationType cs_type = CS_TYPE_INVALID;
       ObRenameIndexArg *rename_index_arg = NULL;
       if (OB_ISNULL(session_info_)) {
         ret = OB_ERR_UNEXPECTED;
       } else if (OB_FAIL(session_info_->get_collation_connection(cs_type))) {
-      } else if (OB_FAIL(ObSQLUtils::check_index_name(cs_type, tmp_new_index_name))) {
+      } else if (OB_FAIL(ObSQLUtils::check_index_name(cs_type, checked_name))) {
       } else {
-        ObString tmp_index_name;
         ObString ori_index_name;
         ObString new_index_name;
-        const auto old_name_text = old_name.text();
-        OZ(ob_write_string(*allocator_, syntax_text(old_name_text), ori_index_name));
-        OZ(ob_write_string(*allocator_, syntax_text(new_name_text), new_index_name));
+        OZ(ob_write_string(*allocator_, old_name, ori_index_name));
+        OZ(ob_write_string(*allocator_, new_name, new_index_name));
         void *tmp_ptr = NULL;
 
         if (OB_FAIL(ret)) {
@@ -2000,279 +2013,115 @@ int ObAlterTableResolver::resolve_rename_index(const peg::Node &node)
   return ret;
 }
 
-int ObAlterTableResolver::resolve_alter_primary(rust::Slice<const peg::Node> actions,
-                                                const peg::Node &node)
+int ObAlterTableResolver::apply_primary_key(
+    const rust::Vec<command::IndexColumnName> &columns, bool replace)
 {
   int ret = OB_SUCCESS;
-  bool is_exist_add_pk = false;
-  bool is_exist_drop_pk = false;
-  if (OB_FAIL(is_exist_item_type(actions, peg::NodeKind::PrimaryKey, is_exist_add_pk))
-      || OB_FAIL(is_exist_item_type(actions, peg::NodeKind::PrimaryKeyDrop, is_exist_drop_pk))) {
-    SQL_RESV_LOG(WARN, "failed to check item type!", K(ret));
-  } else if (!is_exist_add_pk || !is_exist_drop_pk) {
-    ret = OB_ERR_UNEXPECTED;
-    SQL_RESV_LOG(WARN, "Mysql mode, invalid parse tree!", K(ret));
-  } else if (OB_ISNULL(table_schema_)) {
+  if (OB_ISNULL(table_schema_)) {
     ret = OB_ERR_UNEXPECTED;
     SQL_RESV_LOG(WARN, "table_schema is null", K(ret));
-  } else if (table_schema_->is_table_without_pk()) {
+  } else if (!replace && table_schema_->is_table_with_pk()) {
+    ret = OB_ERR_MULTIPLE_PRI_KEY;
+    SQL_RESV_LOG(WARN, "multiple primary key defined", K(ret));
+  } else if (replace && table_schema_->is_table_without_pk()) {
     const ObString pk_name = "PRIMAY";
     ret = OB_ERR_CANT_DROP_FIELD_OR_KEY;
     LOG_USER_ERROR(OB_ERR_CANT_DROP_FIELD_OR_KEY, pk_name.length(), pk_name.ptr());
-  } else {
-    // check if table has HNSW index with extra info
-    share::schema::ObSchemaGetterGuard *schema_guard = schema_checker_->get_schema_guard();
+  } else if (replace) {
+    auto *schema_guard = schema_checker_->get_schema_guard();
     bool has_hnsw_with_extra_info = false;
     if (OB_ISNULL(schema_guard)) {
       ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(share::ObVectorIndexUtil::check_has_extra_info(*table_schema_, *schema_guard, has_hnsw_with_extra_info))) {
+    } else if (OB_FAIL(share::ObVectorIndexUtil::check_has_extra_info(
+        *table_schema_, *schema_guard, has_hnsw_with_extra_info))) {
     } else if (has_hnsw_with_extra_info) {
       ret = OB_NOT_SUPPORTED;
       LOG_USER_ERROR(OB_NOT_SUPPORTED, "dropping primary key when table has HNSW index with extra info is");
     }
   }
-  if (OB_FAIL(ret)) {
-  } else {
-    obcall::ObAlterPrimaryArg *alter_pk_arg = NULL;
-    void *tmp_ptr = NULL;
-    if (NULL == (tmp_ptr = (ObAlterPrimaryArg *)allocator_->alloc(sizeof(obcall::ObAlterPrimaryArg)))) {
+
+  ObCreateIndexArg *arg = nullptr;
+  if (OB_SUCC(ret)) {
+    void *buffer = allocator_->alloc(sizeof(ObCreateIndexArg));
+    if (OB_ISNULL(buffer)) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
       SQL_RESV_LOG(ERROR, "failed to allocate memory", K(ret));
     } else {
-      alter_pk_arg = new (tmp_ptr) ObAlterPrimaryArg();
-      alter_pk_arg->set_index_action_type(ObIndexArg::ALTER_PRIMARY_KEY);
-      const auto columns = peg::primary_key_columns(node);
-      if (OB_SUCC(ret) && columns.size() > OB_USER_MAX_ROWKEY_COLUMN_NUMBER) {
-        ret = OB_ERR_TOO_MANY_ROWKEY_COLUMNS;
-        LOG_USER_ERROR(OB_ERR_TOO_MANY_ROWKEY_COLUMNS, OB_USER_MAX_ROWKEY_COLUMN_NUMBER);
-      }
-
-      obcall::ObColumnSortItem sort_item;
-      const ObColumnSchemaV2 *col = NULL;
-      for (int32_t i = 0; OB_SUCC(ret) && i < columns.size(); ++i) {
-        const auto &column_node = columns[i];
-        {
-          sort_item.reset();
-          const auto column_node_text = column_node.text();
-          OZ(ob_write_string(*allocator_, syntax_text(column_node_text), sort_item.column_name_));
-          sort_item.prefix_len_ = 0;
-          sort_item.order_type_ = common::ObOrderType::ASC;
-          if (OB_FAIL(ret)) {
-          } else if (OB_ISNULL(col = table_schema_->get_column_schema(sort_item.column_name_))) {
-            ret = OB_ERR_KEY_DOES_NOT_EXISTS;
-            SQL_RESV_LOG(WARN, "col is null", K(ret), "column_name", sort_item.column_name_);
-            LOG_USER_ERROR(OB_ERR_KEY_DOES_NOT_EXISTS,
-            sort_item.column_name_.length(), sort_item.column_name_.ptr(),
-            table_schema_->get_table_name_str().length(), table_schema_->get_table_name_str().ptr());
-          } else if (OB_FAIL(check_add_column_as_pk_allowed(*col))) {
-          } else if (OB_FAIL(add_sort_column(sort_item, *alter_pk_arg))) {
-          }
-        }
-      }
-    }
-
-    if (OB_SUCC(ret)) {
-      ObAlterTableStmt *alter_table_stmt = get_alter_table_stmt();
-      alter_pk_arg->index_type_ = INDEX_TYPE_PRIMARY;
-      alter_pk_arg->index_name_.assign_ptr(
-      common::OB_PRIMARY_INDEX_NAME, static_cast<int32_t>(strlen(common::OB_PRIMARY_INDEX_NAME)));
-      
-      if (OB_ISNULL(alter_table_stmt)) {
-        ret = OB_ERR_UNEXPECTED;
-        SQL_RESV_LOG(WARN, "alter table stmt should not be null", K(ret));
-      } else if (OB_FAIL(alter_table_stmt->add_index_arg(alter_pk_arg))) {
-      }
+      arg = new (buffer) ObCreateIndexArg();
+      arg->set_index_action_type(replace ? ObIndexArg::ALTER_PRIMARY_KEY : ObIndexArg::ADD_PRIMARY_KEY);
     }
   }
-  return ret;
-}
-
-int ObAlterTableResolver::resolve_add_primary(const peg::Node &node)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(table_schema_)) {
-    ret = OB_ERR_UNEXPECTED;
-    SQL_RESV_LOG(WARN, "table_schema is null", K(ret));
-  } else if (table_schema_->is_table_with_pk()) {
-    ret = OB_ERR_MULTIPLE_PRI_KEY;
-    SQL_RESV_LOG(WARN, "multiple primary key defined", K(ret));
-  } else {
-    obcall::ObCreateIndexArg *create_index_arg = NULL;
-    void *tmp_ptr = NULL;
-    if (NULL == (tmp_ptr = (ObCreateIndexArg *)allocator_->alloc(sizeof(obcall::ObCreateIndexArg)))) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-      SQL_RESV_LOG(ERROR, "failed to allocate memory", K(ret));
-    } else {
-      create_index_arg = new (tmp_ptr) ObCreateIndexArg();
-      create_index_arg->set_index_action_type(ObIndexArg::ADD_PRIMARY_KEY);
-    }
-    const auto columns = peg::primary_key_columns(node);
-      if (OB_SUCC(ret) && columns.size() > OB_USER_MAX_ROWKEY_COLUMN_NUMBER) {
-      ret = OB_ERR_TOO_MANY_ROWKEY_COLUMNS;
-      LOG_USER_ERROR(OB_ERR_TOO_MANY_ROWKEY_COLUMNS, OB_USER_MAX_ROWKEY_COLUMN_NUMBER);
-    }
-
+  if (OB_SUCC(ret) && columns.size() > OB_USER_MAX_ROWKEY_COLUMN_NUMBER) {
+    ret = OB_ERR_TOO_MANY_ROWKEY_COLUMNS;
+    LOG_USER_ERROR(OB_ERR_TOO_MANY_ROWKEY_COLUMNS, OB_USER_MAX_ROWKEY_COLUMN_NUMBER);
+  }
+  for (std::size_t i = 0; OB_SUCC(ret) && i < columns.size(); ++i) {
     obcall::ObColumnSortItem sort_item;
-    const ObColumnSchemaV2 *col = NULL;
-    for (int32_t i = 0; OB_SUCC(ret) && i < columns.size(); ++i) {
-      const auto &column_node = columns[i];
-        {
-        sort_item.reset();
-        const auto column_node_text = column_node.text();
-        OZ(ob_write_string(*allocator_, syntax_text(column_node_text), sort_item.column_name_));
-        sort_item.prefix_len_ = 0;
-        sort_item.order_type_ = common::ObOrderType::ASC;
-        if (OB_FAIL(ret)) {
-          } else if (OB_ISNULL(col = table_schema_->get_column_schema(sort_item.column_name_))) {
-          ret = OB_ERR_KEY_DOES_NOT_EXISTS;
-          SQL_RESV_LOG(WARN, "col is null", K(ret), "column_name", sort_item.column_name_);
-          LOG_USER_ERROR(OB_ERR_KEY_DOES_NOT_EXISTS,
+    OZ(ob_write_string(*allocator_, syntax_text(columns[i].text), sort_item.column_name_));
+    sort_item.prefix_len_ = 0;
+    sort_item.order_type_ = common::ObOrderType::ASC;
+    const ObColumnSchemaV2 *column = nullptr;
+    if (OB_FAIL(ret)) {
+    } else if (OB_ISNULL(column = table_schema_->get_column_schema(sort_item.column_name_))) {
+      ret = OB_ERR_KEY_DOES_NOT_EXISTS;
+      SQL_RESV_LOG(WARN, "col is null", K(ret), "column_name", sort_item.column_name_);
+      LOG_USER_ERROR(OB_ERR_KEY_DOES_NOT_EXISTS,
           sort_item.column_name_.length(), sort_item.column_name_.ptr(),
           table_schema_->get_table_name_str().length(), table_schema_->get_table_name_str().ptr());
-        } else if (OB_FAIL(check_add_column_as_pk_allowed(*col))) {
-        } else if (OB_FAIL(add_sort_column(sort_item, *create_index_arg))) {
-        }
-      }
+    } else if (OB_FAIL(check_add_column_as_pk_allowed(*column))) {
+    } else if (OB_FAIL(add_sort_column(sort_item, *arg))) {
     }
-
-    if (OB_SUCC(ret)) {
-      ObAlterTableStmt *alter_table_stmt = get_alter_table_stmt();
-      create_index_arg->index_type_ = INDEX_TYPE_PRIMARY;
-      create_index_arg->index_name_.assign_ptr(common::OB_PRIMARY_INDEX_NAME,
-                                                static_cast<int32_t>(strlen(common::OB_PRIMARY_INDEX_NAME)));
-      
-      if (OB_ISNULL(alter_table_stmt)) {
-        ret = OB_ERR_UNEXPECTED;
-        SQL_RESV_LOG(WARN, "alter table stmt should not be null", K(ret));
-      } else if (OB_FAIL(alter_table_stmt->add_index_arg(create_index_arg))) {
-      }
+  }
+  if (OB_SUCC(ret)) {
+    auto *statement = get_alter_table_stmt();
+    arg->index_type_ = INDEX_TYPE_PRIMARY;
+    arg->index_name_.assign_ptr(common::OB_PRIMARY_INDEX_NAME,
+        static_cast<int32_t>(strlen(common::OB_PRIMARY_INDEX_NAME)));
+    if (OB_ISNULL(statement)) {
+      ret = OB_ERR_UNEXPECTED;
+      SQL_RESV_LOG(WARN, "alter table stmt should not be null", K(ret));
+    } else if (OB_FAIL(statement->add_index_arg(arg))) {
     }
   }
   return ret;
 }
 
-// to check whether to drop primary key only.
-// to check whether to drop primary key legally.
-int ObAlterTableResolver::check_is_drop_primary_key(rust::Slice<const peg::Node> actions,
-                                                    bool &is_drop_primary_key)
+int ObAlterTableResolver::apply_dropped_primary_key(command::PrimaryDropMode mode)
 {
   int ret = OB_SUCCESS;
-  is_drop_primary_key = false;
-  // Not supported is reported when,
-  // there are multiple add pk nodes and at least one drop pk node,
-  // or there are at least one other action node and at least one drop pk node,
-  // or there are multiple drop pk nodes.
-  // or drop pk if the table is implicit key partition table.
-  int64_t drop_pk_node_cnt = 0;
-  int64_t add_pk_node_cnt = 0;
-  int64_t other_action_cnt = 0;
-  if (OB_ISNULL(table_schema_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    ObPartitionFuncType part_func_type = table_schema_->get_part_option().get_part_func_type();
-    if (share::schema::PARTITION_FUNC_TYPE_KEY_IMPLICIT == part_func_type) {
-      ret = OB_ERR_FIELD_NOT_FOUND_PART;
-    }
-  }
-  for (int64_t i = 0; OB_SUCC(ret) && i < actions.size(); ++i) {
-    const auto &action = actions[i];
-    if (action.kind() == peg::NodeKind::PrimaryKey) {
-      add_pk_node_cnt++;
-    } else if (action.kind() == peg::NodeKind::PrimaryKeyDrop) {
-      drop_pk_node_cnt++;
-    } else {
-      other_action_cnt++;
-    }
-  }
-  if (OB_FAIL(ret)) {
-  } else if (drop_pk_node_cnt <= 0) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (drop_pk_node_cnt == 1 && add_pk_node_cnt == 1 && other_action_cnt == 0) {
-    // is modify primary key operation.
-    is_drop_primary_key = false;
-  } else if (drop_pk_node_cnt == 1 && add_pk_node_cnt == 0 && other_action_cnt == 0) {
-    // is drop primary key operation.
-    is_drop_primary_key = true;
-  } else {
-    ret = OB_NOT_SUPPORTED;
-    LOG_USER_ERROR(OB_NOT_SUPPORTED, "Multiple complex DDLs about primary in single stmt");
-  }
-  return ret;
-}
-
-int ObAlterTableResolver::resolve_drop_primary(rust::Slice<const peg::Node> actions)
-{
-  int ret = OB_SUCCESS;
-  void *tmp_ptr = nullptr;
-  bool is_exist_drop_pk = false;
-  bool is_drop_primary_key = false;
-  ObAlterPrimaryArg *drop_pk_arg = nullptr;
-  ObAlterTableStmt *alter_table_stmt = get_alter_table_stmt();
-  if (OB_ISNULL(alter_table_stmt)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_ISNULL(table_schema_)) {
+  void *buffer = nullptr;
+  ObAlterPrimaryArg *arg = nullptr;
+  auto *statement = get_alter_table_stmt();
+  if (OB_ISNULL(statement) || OB_ISNULL(table_schema_)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (table_schema_->is_heap_organized_table()) {
-    const ObString pk_name = "PRIMAY";
     ret = OB_NOT_SUPPORTED;
     LOG_USER_ERROR(OB_NOT_SUPPORTED, "can't DROP 'PRIMARY', DROP 'PRIMARY' in the heap organized table");
   } else if (table_schema_->is_table_without_pk()) {
     const ObString pk_name = "PRIMAY";
     ret = OB_ERR_CANT_DROP_FIELD_OR_KEY;
     LOG_USER_ERROR(OB_ERR_CANT_DROP_FIELD_OR_KEY, pk_name.length(), pk_name.ptr());
-  } else if (OB_FAIL(is_exist_item_type(actions, peg::NodeKind::PrimaryKeyDrop, is_exist_drop_pk))) {
-  } else if (!is_exist_drop_pk) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(check_is_drop_primary_key(actions, is_drop_primary_key))) {
-  } else if (!is_drop_primary_key) {
-    // modify primary key, thus skip to add drop primary key arg.
-  } else if (OB_ISNULL(tmp_ptr = (ObAlterPrimaryArg *)allocator_->alloc(sizeof(ObAlterPrimaryArg)))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else {
-    drop_pk_arg = new (tmp_ptr) ObAlterPrimaryArg();
-    drop_pk_arg->set_index_action_type(ObIndexArg::DROP_PRIMARY_KEY);
-    drop_pk_arg->index_type_ = INDEX_TYPE_PRIMARY;
-    
-    if (OB_FAIL(alter_table_stmt->add_index_arg(drop_pk_arg))) {
-    }
-  }
-  if (OB_FAIL(ret)) {
-    if (nullptr != drop_pk_arg) {
-      drop_pk_arg->~ObAlterPrimaryArg();
-      drop_pk_arg = nullptr;
-    }
-    if (nullptr != tmp_ptr) {
-      allocator_->free(tmp_ptr);
-      tmp_ptr = nullptr;
-    }
-  }
-  return ret;
-}
-
-
-int ObAlterTableResolver::resolve_index_options(rust::Slice<const peg::Node> actions,
-                                                const peg::Node &node)
-{
-  int ret = OB_SUCCESS;
-  switch (node.kind()) {
-    case peg::NodeKind::IndexDrop: OZ(resolve_drop_index(node)); break;
-    case peg::NodeKind::IndexRename: OZ(resolve_rename_index(node)); break;
-    case peg::NodeKind::IndexVisibility: OZ(resolve_index_visibility(node)); break;
-    case peg::NodeKind::IndexParallel: OZ(resolve_index_parallel(node)); break;
-    case peg::NodeKind::PrimaryKey: {
-      bool has_drop = false;
-      OZ(is_exist_item_type(actions, peg::NodeKind::PrimaryKeyDrop, has_drop));
-      if (OB_SUCC(ret)) {
-        if (has_drop) { OZ(resolve_alter_primary(actions, node)); }
-        else { OZ(resolve_add_primary(node)); }
+  } else if (table_schema_->get_part_option().get_part_func_type() == share::schema::PARTITION_FUNC_TYPE_KEY_IMPLICIT) {
+    ret = OB_ERR_FIELD_NOT_FOUND_PART;
+  } else if (mode == command::PrimaryDropMode::UnsupportedCompound) {
+    ret = OB_NOT_SUPPORTED;
+    LOG_USER_ERROR(OB_NOT_SUPPORTED, "Multiple complex DDLs about primary in single stmt");
+  } else if (mode == command::PrimaryDropMode::Drop) {
+    if (OB_ISNULL(buffer = allocator_->alloc(sizeof(ObAlterPrimaryArg)))) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+    } else {
+      arg = new (buffer) ObAlterPrimaryArg();
+      arg->set_index_action_type(ObIndexArg::DROP_PRIMARY_KEY);
+      arg->index_type_ = INDEX_TYPE_PRIMARY;
+      if (OB_FAIL(statement->add_index_arg(arg))) {
+        arg->~ObAlterPrimaryArg();
+        allocator_->free(buffer);
       }
-      break;
     }
-    case peg::NodeKind::PrimaryKeyDrop: OZ(resolve_drop_primary(actions)); break;
-    default: ret = OB_ERR_UNEXPECTED; break;
   }
   return ret;
 }
+
 
 int ObAlterTableResolver::check_dup_foreign_keys_exist(
     share::schema::ObSchemaGetterGuard *schema_guard,
@@ -3224,17 +3073,6 @@ int ObAlterTableResolver::fill_column_schema_according_stat(const ObColumnResolv
   return ret;
 }
 
-
-int ObAlterTableResolver::is_exist_item_type(rust::Slice<const peg::Node> actions,
-                                             const peg::NodeKind kind,
-                                             bool &is_exist)
-{
-  is_exist = false;
-  for (const auto &action : actions) {
-    is_exist |= action.kind() == kind;
-  }
-  return OB_SUCCESS;
-}
 
 int ObAlterTableResolver::apply_renamed_column(const command::BoundColumnName &original,
                                                const command::BoundColumnName &replacement)

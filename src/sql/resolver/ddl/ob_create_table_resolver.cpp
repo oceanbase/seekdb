@@ -2002,7 +2002,7 @@ int ObCreateTableResolver::apply_heap_primary_key(const command::CreationPrimary
 }
 
 int ObCreateTableResolver::apply_implicit_index_columns(
-    const rust::Vec<command::CreationIndexName> &columns, ObTableSchema &tbl_schema,
+    const rust::Vec<command::IndexColumnName> &columns, ObTableSchema &tbl_schema,
     ObString &first_column_name)
 {
   int ret = OB_SUCCESS;

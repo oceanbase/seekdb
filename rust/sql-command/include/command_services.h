@@ -252,14 +252,16 @@ struct AlterTableCompileAdapter;
 struct TableMutationName;
 enum class AlterClauseKind : uint8_t;
 struct BoundAlterIndex;
+struct BoundIndexMutation;
 struct AlterVisibility;
 struct AlterConstraintChanges;
 struct AlterOptionsFact;
 TableMutationName resolve_alteration_target(AlterTableCompileAdapter &ctx, TableNameInput name) noexcept;
 int32_t begin_alteration_actions(AlterTableCompileAdapter &ctx) noexcept;
 int32_t compile_alteration_action(AlterTableCompileAdapter &ctx, AlterClauseKind kind,
-    const peg::Node &action, rust::Slice<const peg::Node> actions) noexcept;
+    const peg::Node &action, bool compound) noexcept;
 void register_alteration_index_addition(AlterTableCompileAdapter &ctx) noexcept;
+int32_t apply_alteration_index_mutation(AlterTableCompileAdapter &ctx, const BoundIndexMutation &mutation) noexcept;
 struct BoundPartitionChange;
 int32_t apply_alteration_partition_change(AlterTableCompileAdapter &ctx,
     const BoundPartitionChange &change) noexcept;

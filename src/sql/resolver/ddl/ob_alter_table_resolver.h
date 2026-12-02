@@ -29,6 +29,8 @@ namespace command
 struct AlterTableCompileAdapter;
 struct IndexColumnInput;
 struct BoundAlterIndex;
+struct IndexColumnName;
+enum class PrimaryDropMode : uint8_t;
 struct PlannedAlterColumn;
 struct PartitionNameInput;
 struct TableNameInput;
@@ -53,7 +55,6 @@ public:
   explicit ObAlterTableResolver(ObResolverParams &params);
   virtual ~ObAlterTableResolver();
   virtual int resolve(const peg::Node &parse_tree);
-  int resolve_index_options(rust::Slice<const peg::Node> actions, const peg::Node &node);
   int resolve_constraint_options(const peg::Node &node, const bool is_multi_actions);
   int resolve_convert_to_character(const peg::Node &node);
   int resolve_foreign_key_options(const peg::Node &node);
@@ -103,15 +104,13 @@ private:
 
   int process_timestamp_column(ObColumnResolveStat &stat, share::schema::AlterColumnSchema &alter_column_schema);
   int resolve_add_index(const command::BoundAlterIndex &definition);
-  int resolve_drop_index(const peg::Node &node);
+  int apply_dropped_index(const ObString &name);
   int resolve_drop_foreign_key(const peg::Node &node);
-  int resolve_rename_index(const peg::Node &node);
-  int resolve_index_visibility(const peg::Node &node);
-  int resolve_index_parallel(const peg::Node &node);
-  int check_is_drop_primary_key(rust::Slice<const peg::Node> actions, bool &is_drop_primary_key);
-  int resolve_drop_primary(rust::Slice<const peg::Node> actions);
-  int resolve_add_primary(const peg::Node &node);
-  int resolve_alter_primary(rust::Slice<const peg::Node> actions, const peg::Node &node);
+  int apply_renamed_index(const ObString &old_name, const ObString &new_name);
+  int apply_index_visibility(const ObString &name, bool visible);
+  int apply_index_parallel(const ObString &name, int64_t degree);
+  int apply_dropped_primary_key(command::PrimaryDropMode mode);
+  int apply_primary_key(const rust::Vec<command::IndexColumnName> &columns, bool replace);
   int generate_index_arg(obcall::ObCreateIndexArg &index_arg, const bool is_unique_key);
   int apply_alter_column_definition(share::schema::AlterColumnSchema &column,
                                     const command::PlannedAlterColumn &plan,
@@ -166,7 +165,6 @@ private:
   virtual int get_table_schema_for_check(const share::schema::ObTableSchema *&table_schema) override;
   //int generate_new_schema(const share::schema::ObTableSchema &origin_table_schema,
   //                        share::schema::AlterTableSchema &new_table_schema);
-  int is_exist_item_type(rust::Slice<const peg::Node> actions, const peg::NodeKind kind, bool &is_exist);
   int check_column_in_part_key(const share::schema::ObTableSchema &table_schema,
                                const share::schema::ObColumnSchemaV2 &src_col_schema,
                                const share::schema::ObColumnSchemaV2 &dst_col_schema);
