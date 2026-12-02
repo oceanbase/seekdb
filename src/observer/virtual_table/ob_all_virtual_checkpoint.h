@@ -30,9 +30,7 @@ class ObLS;
 }
 namespace observer
 {
-static constexpr const char OB_SERVICE_CHECKPOINT[] = "ob_service_checkpoint";
-typedef common::ObSimpleIterator<storage::checkpoint::ObCheckpointVTInfo,
-  OB_SERVICE_CHECKPOINT, 10> ObCheckpointVTIterator;
+typedef common::ObSimpleIterator<storage::checkpoint::ObCheckpointVTInfo, 10> ObCheckpointVTIterator;
 
 
 class ObAllVirtualCheckpointInfo : public common::ObVirtualTableScannerIterator
