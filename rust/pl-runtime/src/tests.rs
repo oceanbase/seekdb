@@ -650,28 +650,42 @@ fn positional_call_subquery_reads_the_current_local() {
         procedure: ProcedureVersion { id: 14, version: 51 },
         parameters: vec![ProcedureParameter { name: b"input".to_vec(), mode: ProcedureMode::In, ty }],
     };
-    let source = b"BEGIN
-        DECLARE local_key BIGINT DEFAULT 9;
-        SET local_key=2;
-        CALL consume((SELECT s.amount FROM figures s WHERE s.id=local_key));
-    END";
-    let parsed = parse(source, SqlMode::default(), ParseMode::Routine, StackBounds { low: 0, high: usize::MAX }).unwrap();
     let options = CompileOptions { procedure_lookup: &lookup, ..COMPILE_OPTIONS };
-    let body = compile_routine(parsed.root(), source, &[], None, options).unwrap().unwrap();
-    let CommandKind::Call(ProcedureCall::Invoke { query_arguments, .. }) = &body.sql_commands[0].kind else {
-        panic!("expected a bound CALL");
-    };
-    assert_eq!(query_arguments.len(), 1);
-    assert_eq!(query_arguments[0].input_count, 1);
-    assert_eq!(query_arguments[0].sql, b"SELECT (SELECT s.amount FROM figures s WHERE s.id=:0) AS 'subquery'");
-    let mut runtime = Runtime::default();
-    let frame = runtime.enter(Arc::new(body.program.unwrap()), vec![]).unwrap();
-    assert_eq!(runtime.step(frame, 100).unwrap(), Event::ClearDiagnostics);
-    let Event::Sql(request) = runtime.step(frame, 100).unwrap() else {
-        panic!("expected a host request");
-    };
-    assert!(request.ordered);
-    assert_eq!(runtime.evaluate_call_argument(request.id, 1, Default::default()), Ok(Ok(Value::Signed(2))));
+    for (operand, rewritten) in [
+        (
+            "(SELECT s.amount FROM figures s WHERE s.id=local_key)",
+            "(SELECT s.amount FROM figures s WHERE s.id=:0)",
+        ),
+        (
+            "CASE WHEN local_key=2 THEN CONCAT('x', (SELECT s.amount FROM figures s WHERE s.id=local_key)) ELSE 'y' END",
+            "CASE WHEN :0=2 THEN CONCAT('x', (SELECT s.amount FROM figures s WHERE s.id=:0)) ELSE 'y' END",
+        ),
+    ] {
+        let source = format!("BEGIN
+            DECLARE local_key BIGINT DEFAULT 9;
+            SET local_key=2;
+            CALL consume({operand});
+        END");
+        let parsed = parse(source.as_bytes(), SqlMode::default(), ParseMode::Routine,
+            StackBounds { low: 0, high: usize::MAX }).unwrap();
+        let body = compile_routine(parsed.root(), source.as_bytes(), &[], None, options).unwrap().unwrap();
+        let CommandKind::Call(ProcedureCall::Invoke { query_arguments, .. }) = &body.sql_commands[0].kind else {
+            panic!("expected a bound CALL");
+        };
+        assert_eq!(query_arguments.len(), 1);
+        assert_eq!(query_arguments[0].sql, format!("SELECT {rewritten} AS 'subquery'").as_bytes());
+        let mut runtime = Runtime::default();
+        let frame = runtime.enter(Arc::new(body.program.unwrap()), vec![]).unwrap();
+        assert_eq!(runtime.step(frame, 100).unwrap(), Event::ClearDiagnostics);
+        let Event::Sql(request) = runtime.step(frame, 100).unwrap() else {
+            panic!("expected a host request");
+        };
+        assert!(request.ordered);
+        assert_eq!(query_arguments[0].input_count, rewritten.matches(":0").count());
+        for binding in 1..=query_arguments[0].input_count {
+            assert_eq!(runtime.evaluate_call_argument(request.id, binding, Default::default()), Ok(Ok(Value::Signed(2))));
+        }
+    }
 }
 
 #[test]

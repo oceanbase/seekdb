@@ -28,7 +28,7 @@ use sql_parser::{
     },
     is_supported_cursor_query,
     query::{assignment_target, assignment_value, name_is_wildcard, name_parts},
-    rewrite_cursor_query, rewrite_routine_sql, rewrite_scalar_subquery, routine_diagnostics_stacked,
+    rewrite_cursor_query, rewrite_routine_sql, routine_diagnostics_stacked,
     routine::{
         block_declarations, block_end_label, block_has_end_label, block_label, block_statements,
         case_branches, condition_declaration_value, condition_error_code, condition_is_sqlstate,
@@ -40,7 +40,7 @@ use sql_parser::{
         signal_has_condition, signal_item_expression, signal_item_name, signal_items,
     },
     routine_sql_targets, setting_assignments, setting_scope, BinaryOperator, EmbeddedSql, IntegerDeclaration,
-    IntegerDeclarationError, LiteralKind, MembershipSource, Node, NodeKind, SqlSymbolBinding,
+    IntegerDeclarationError, LiteralKind, MembershipSource, Node, NodeKind, PlScalarQuery, SqlSymbolBinding,
     TemporalDeclarationError, TypeName, UnaryOperator,
 };
 use sql_scalar::{
@@ -669,7 +669,7 @@ struct CallArgument<'a> {
 enum CallOperand<'a> {
     Scalar(Input<'a>),
     Variable { name: &'a [u8], scope: VariableArgumentScope },
-    Query(&'a Node),
+    Query(PlScalarQuery<'a>),
 }
 
 impl<'a> CallArgument<'a> {
@@ -695,10 +695,13 @@ impl<'a> CallArgument<'a> {
                 name: host_variable_name(variable, scope == VariableArgumentScope::User)?,
                 scope,
             },
-            None if name.is_none() && variable.kind() == NodeKind::Select => {
-                CallOperand::Query(variable)
-            }
-            None => CallOperand::Scalar(Input::decode(value)?),
+            None => Input::decode(value).map(CallOperand::Scalar).or_else(|| {
+                if name.is_some() {
+                    None
+                } else {
+                    PlScalarQuery::new(value).map(CallOperand::Query)
+                }
+            })?,
         };
         Some(Self { name, operand, offset: argument.span().start })
     }
@@ -3538,14 +3541,14 @@ impl<'a> Binder<'a> {
                                     if formal.mode != ProcedureMode::In {
                                         return Err(CompileError::Unsupported);
                                     }
-                                    let symbols: Vec<_> = embedded_sql_symbols(query, self.source)
+                                    let symbols: Vec<_> = embedded_sql_symbols(query.expression(), self.source)
                                         .into_iter()
                                         .filter_map(|symbol| self.lookup(&symbol.name).map(|binding| SqlSymbolBinding {
                                             node: symbol.node,
                                             parameter: binding.slot as i64,
                                         }))
                                         .collect();
-                                    let rewritten = rewrite_scalar_subquery(query, self.source, &symbols)
+                                    let rewritten = query.rewrite(self.source, &symbols)
                                         .ok_or(CompileError::Unsupported)?;
                                     let (nodes, types) = self.sql_inputs(&rewritten)?;
                                     query_arguments.push(QueryArgument {

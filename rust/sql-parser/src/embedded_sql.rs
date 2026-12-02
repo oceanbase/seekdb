@@ -127,22 +127,73 @@ pub fn rewrite_cursor_query<'a>(
     Some(rewrite_sql_region(query, source, symbols, query, range))
 }
 
-pub fn rewrite_scalar_subquery<'a>(
-    query: &'a Node,
-    source: &[u8],
-    symbols: &[SqlSymbolBinding<'_>],
-) -> Option<EmbeddedSql<'a>> {
-    if query.kind != Kind::Select || crate::query::into(query).is_some() {
-        return None;
+/// A PL scalar expression containing a subquery that the SQL host can evaluate as one projection.
+pub struct PlScalarQuery<'a>(&'a Node);
+
+impl<'a> PlScalarQuery<'a> {
+    pub fn new(expression: &'a Node) -> Option<Self> {
+        is_pl_scalar_query(expression).then_some(Self(expression))
     }
-    let range = query.start..query.end;
-    source.get(range.clone())?;
-    let mut rewritten = rewrite_sql_region(query, source, symbols, query, range);
-    let mut sql = b"SELECT ".to_vec();
-    sql.append(&mut rewritten.sql);
-    sql.extend_from_slice(b" AS 'subquery'");
-    rewritten.sql = sql;
-    Some(rewritten)
+
+    pub fn expression(&self) -> &'a Node {
+        self.0
+    }
+
+    pub fn rewrite(&self, source: &[u8], symbols: &[SqlSymbolBinding<'_>]) -> Option<EmbeddedSql<'a>> {
+        let expression = self.0;
+        let range = expression.start..expression.end;
+        source.get(range.clone())?;
+        let mut rewritten = rewrite_sql_region(expression, source, symbols, expression, range);
+        let mut sql = b"SELECT ".to_vec();
+        sql.append(&mut rewritten.sql);
+        sql.extend_from_slice(b" AS 'subquery'");
+        rewritten.sql = sql;
+        Some(rewritten)
+    }
+}
+
+fn is_pl_scalar_query(expression: &Node) -> bool {
+    use crate::expression::{call_arguments, call_name, call_qualifiers, cast_argument, is_literal};
+
+    let mut pending = vec![(expression, false)];
+    let mut has_query = false;
+    while let Some((node, in_query)) = pending.pop() {
+        if node.kind == Kind::Select {
+            if crate::query::into(node).is_some() {
+                return false;
+            }
+            has_query = true;
+            pending.extend(node.children.iter().map(|child| (child, true)));
+        } else if in_query {
+            pending.extend(node.children.iter().map(|child| (child, true)));
+        } else {
+            match node.kind {
+                Kind::Column | Kind::GetUserVariable | Kind::UserVariable
+                | Kind::SystemVariable | Kind::Missing => {}
+                Kind::Parenthesized | Kind::Binary | Kind::Unary | Kind::Between | Kind::In
+                | Kind::Is | Kind::Exists | Kind::Any | Kind::All | Kind::ExprList
+                | Kind::Case | Kind::WhenList | Kind::When => {
+                    pending.extend(node.children.iter().map(|child| (child, false)));
+                }
+                Kind::Cast => pending.push((cast_argument(node), false)),
+                Kind::If | Kind::IsNull => {
+                    pending.extend(call_arguments(node).iter().map(|child| (child, false)));
+                }
+                // The PL resolver rejects outer aggregates and windows before forming
+                // a projection. Only known scalar functions can bypass that check.
+                Kind::Function if call_qualifiers(node).is_empty()
+                    && ["concat", "concat_ws", "coalesce", "ifnull", "nullif", "abs", "mod",
+                        "round", "floor", "ceil", "ceiling", "lower", "upper", "length", "char_length"]
+                        .iter().any(|name| call_name(node).eq_ignore_ascii_case(name)) =>
+                {
+                    pending.extend(call_arguments(node).iter().map(|child| (child, false)));
+                }
+                _ if is_literal(node) => {}
+                _ => return false,
+            }
+        }
+    }
+    has_query
 }
 
 fn rewrite_sql_region<'a>(
