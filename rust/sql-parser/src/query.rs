@@ -1165,12 +1165,6 @@ pub(crate) fn hint_log_level(hint: &Node) -> &[u8] {
 pub(crate) fn hint_load_batch_size(hint: &Node) -> &Node {
     &hint.children[0]
 }
-pub(crate) fn hint_has_load_buffer_size(hint: &Node) -> bool {
-    hint.children.len() > 1
-}
-pub(crate) fn hint_load_buffer_size(hint: &Node) -> &[u8] {
-    hint.children.get(1).map_or(&[][..], |node| node.text.as_bytes())
-}
 pub(crate) fn hint_topk_minimum(hint: &Node) -> &Node {
     &hint.children[0]
 }

@@ -497,66 +497,26 @@ int LoadDataResolver::resolve_hints(rust::Slice<const peg::Node> hints, ObLoadDa
 {
   int ret = OB_SUCCESS;
   ObLoadDataHint &resolved = statement.get_hints();
-  for (const auto &node : hints) {
-    if (OB_FAIL(ret)) { break; }
-    switch (node.kind()) {
-      case peg::NodeKind::QueryTimeout: {
-        const auto &literal = peg::hint_timeout(node);
-        if (literal.kind() != peg::NodeKind::Int) { break; }
-        int64_t value = static_cast<int64_t>(peg::integer_literal_value(literal));
-        if (value > OB_MAX_USER_SPECIFIED_TIMEOUT) {
-          value = OB_MAX_USER_SPECIFIED_TIMEOUT;
-          LOG_USER_WARN(OB_ERR_TIMEOUT_TRUNCATED);
-        }
-        OZ(resolved.set_value(ObLoadDataHint::QUERY_TIMEOUT, value));
-        break;
-      }
-      case peg::NodeKind::LogLevel: {
-        const auto text = peg::hint_log_level(node);
-        const ObString level(syntax_text(text));
-        if (level.case_compare("disabled") != 0) {
-          const int checked = OB_LOGGER.parse_check(level.ptr(), level.length());
-          if (checked != OB_SUCCESS) {
-            LOG_WARN("Log level parse check error", K(checked));
-          } else {
-            ObString owned;
-            OZ(ob_write_string(*allocator_, level, owned));
-            OZ(resolved.set_value(ObLoadDataHint::LOG_LEVEL, owned));
-          }
-        }
-        break;
-      }
-      case peg::NodeKind::LoadBatchSize: {
-        const auto &size = peg::hint_load_batch_size(node);
-        if (size.kind() != peg::NodeKind::Int) break;
-        OZ(resolved.set_value(ObLoadDataHint::BATCH_SIZE,
-            static_cast<int64_t>(peg::integer_literal_value(size))));
-        if (peg::hint_has_load_buffer_size(node)) {
-          const auto text = peg::hint_load_buffer_size(node);
-          ObString owned;
-          OZ(ob_write_string(*allocator_, syntax_text(text), owned));
-          OZ(resolved.set_value(ObLoadDataHint::BATCH_BUFFER_SIZE, owned));
-        }
-        break;
-      }
-      case peg::NodeKind::Parallel:
-        if (peg::hint_parallel_policy(node) == peg::ParallelPolicy::Explicit
-            && peg::hint_parallel_degree(node).kind() == peg::NodeKind::Int) {
-          OZ(resolved.set_value(ObLoadDataHint::PARALLEL_THREADS,
-              static_cast<int64_t>(peg::integer_literal_value(peg::hint_parallel_degree(node)))));
-        }
-        break;
-      case peg::NodeKind::GatherStatistics:
-        OZ(resolved.set_value(ObLoadDataHint::GATHER_OPTIMIZER_STATISTICS, 1));
-        break;
-      case peg::NodeKind::NoGatherStatistics:
-        OZ(resolved.set_value(ObLoadDataHint::NO_GATHER_OPTIMIZER_STATISTICS, 1));
-        break;
-      default:
-        LOG_WARN("Unused LOAD DATA hint", "hint_kind", static_cast<int>(node.kind()));
-        break;
+  const auto bound = binding::bind_load_hints(hints, OB_MAX_USER_SPECIFIED_TIMEOUT);
+  using Warning = binding::LoadHintWarningKind;
+  for (const auto &warning : bound.warnings) {
+    switch (warning.kind) {
+      case Warning::TimeoutTruncated: LOG_USER_WARN(OB_ERR_TIMEOUT_TRUNCATED); break;
+      case Warning::InvalidLogLevel: LOG_WARN("Log level parse check error", "error", warning.detail); break;
+      case Warning::Unused: LOG_WARN("Unused LOAD DATA hint", "hint_kind", warning.detail); break;
     }
   }
+  OZ(resolved.set_value(ObLoadDataHint::QUERY_TIMEOUT, bound.timeout));
+  OZ(resolved.set_value(ObLoadDataHint::PARALLEL_THREADS, bound.parallel_threads));
+  OZ(resolved.set_value(ObLoadDataHint::BATCH_SIZE, bound.batch_size));
+  OZ(resolved.set_value(ObLoadDataHint::GATHER_OPTIMIZER_STATISTICS, bound.gather_statistics));
+  OZ(resolved.set_value(ObLoadDataHint::NO_GATHER_OPTIMIZER_STATISTICS, bound.no_gather_statistics));
+  ObString level;
+  ObString buffer;
+  OZ(ob_write_string(*allocator_, syntax_text(bound.log_level), level));
+  OZ(ob_write_string(*allocator_, syntax_text(bound.batch_buffer), buffer));
+  OZ(resolved.set_value(ObLoadDataHint::LOG_LEVEL, level));
+  OZ(resolved.set_value(ObLoadDataHint::BATCH_BUFFER_SIZE, buffer));
   return ret;
 }
 

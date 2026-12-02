@@ -501,6 +501,22 @@ fn parse(text: &str, valid: &mut i32) -> Result<Vec<(i32, i32, i8)>, i32> {
     Ok(result)
 }
 
+/// Validate an instance log setting using the currently registered module names.
+pub fn validate_settings(bytes: &[u8]) -> Result<(), i32> {
+    let text = std::str::from_utf8(bytes).map_err(|_| SYNTAX)?;
+    let _config = CONFIG.lock().unwrap();
+    validate_settings_text(text, true, &mut 0)
+}
+
+fn validate_settings_text(text: &str, instance: bool, valid: &mut i32) -> Result<(), i32> {
+    if instance && text.eq_ignore_ascii_case("PERF") {
+        *valid = text.len() as i32;
+        Ok(())
+    } else {
+        parse(text, valid).map(drop)
+    }
+}
+
 // map == NULL selects instance policy. check != 0 only validates. Map handles
 // are replaced after complete parsing; an invalid suffix applies no prefix.
 pub unsafe fn parse_settings(
@@ -526,16 +542,17 @@ pub unsafe fn parse_settings(
         return SYNTAX;
     };
     let _config = CONFIG.lock().unwrap();
-    if map.is_null() && version > 0 && version <= VERSION.load(Ordering::Relaxed) && check == 0 {
+    if check != 0 {
+        return validate_settings_text(text, map.is_null(), &mut *valid).err().unwrap_or(0);
+    }
+    if map.is_null() && version > 0 && version <= VERSION.load(Ordering::Relaxed) {
         return 0;
     }
     if map.is_null() && text.eq_ignore_ascii_case("PERF") {
         valid.write(len);
-        if check == 0 {
-            set_option(PERF, 1);
-            if version > 0 {
-                VERSION.store(version, Ordering::Relaxed);
-            }
+        set_option(PERF, 1);
+        if version > 0 {
+            VERSION.store(version, Ordering::Relaxed);
         }
         return 0;
     }
@@ -543,9 +560,6 @@ pub unsafe fn parse_settings(
         Ok(changes) => changes,
         Err(error) => return error,
     };
-    if check != 0 {
-        return 0;
-    }
     if map.is_null() {
         for (p, s, level) in changes {
             if p < 0 {

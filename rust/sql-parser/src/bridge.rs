@@ -2608,8 +2608,6 @@ pub(crate) mod ffi {
         fn hint_allocation_targets(hint: &Node) -> &[Node];
         fn hint_log_level(hint: &Node) -> &[u8];
         fn hint_load_batch_size(hint: &Node) -> &Node;
-        fn hint_load_buffer_size(hint: &Node) -> &[u8];
-        fn hint_has_load_buffer_size(hint: &Node) -> bool;
         fn query_into_kind(query: &Node) -> IntoKind;
         unsafe fn load_data_definition<'a>(node: &'a Node) -> LoadDataDefinition<'a>;
         unsafe fn load_format_option<'a>(node: &'a Node) -> LoadFormatOption<'a>;
@@ -2702,7 +2700,7 @@ use crate::query::{
     hint_query_block_groups, hint_query_block_names, hint_subquery_names, hint_read_consistency, hint_sampling_blocks,
     hint_sampling_level, hint_sort_method, hint_table_has_query_block, hint_table_query_block,
     hint_table_relation, hint_tables, hint_target, hint_timeout, hint_frozen_version,
-    hint_dop_fragment, hint_dop_degree, hint_allocation_targets, hint_log_level, hint_load_batch_size, hint_load_buffer_size, hint_has_load_buffer_size, hint_topk_minimum,
+    hint_dop_fragment, hint_dop_degree, hint_allocation_targets, hint_log_level, hint_load_batch_size, hint_topk_minimum,
     hint_topk_precision, identifier_is_quoted, index_hint_kind, index_hint_names,
     insert_assignments, insert_columns, insert_on_duplicate, insert_query, insert_replace, insert_row_alias_table,
     insert_rows, insert_source, insert_target, join_columns, join_condition, join_kind, join_left,

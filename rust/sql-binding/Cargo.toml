@@ -5,6 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
+logger = { path = "../logger" }
 cxx = "=1.0.202"
 sql-parser = { path = "../sql-parser" }
 sql-decimal = { path = "../sql-decimal" }

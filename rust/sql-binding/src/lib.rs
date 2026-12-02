@@ -64,7 +64,7 @@ pub use grouping::{BindingWarning, BoundGrouping};
 pub use insert::{BoundInsert, BoundInsertSource, InsertAssignments, InsertRow, InsertRows, WriteColumn};
 pub use load::{
     bind_load_assignment_target, bind_load_fields, bind_load_set_value, BoundLoadColumn, BoundLoadField,
-    LoadColumn, LoadColumnIdentity, LoadFieldError,
+    bind_load_hints, BoundLoadHints, LoadHintWarning, LoadColumn, LoadColumnIdentity, LoadFieldError,
     LoadFieldScope, LoadNames,
 };
 pub use lock::QueryLock;

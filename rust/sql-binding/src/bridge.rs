@@ -743,6 +743,24 @@ mod ffi {
         generated: bool,
     }
 
+    enum LoadHintWarningKind { TimeoutTruncated, InvalidLogLevel, Unused }
+
+    struct LoadHintWarning {
+        kind: LoadHintWarningKind,
+        detail: i32,
+    }
+
+    struct LoadHintsBinding<'a> {
+        timeout: i64,
+        parallel_threads: i64,
+        batch_size: i64,
+        batch_buffer: &'a [u8],
+        log_level: &'a [u8],
+        gather_statistics: bool,
+        no_gather_statistics: bool,
+        warnings: Vec<LoadHintWarning>,
+    }
+
     enum LoadFieldKind {
         Column,
         Variable,
@@ -885,6 +903,7 @@ mod ffi {
 
         fn bind_query_options(syntax: &[Node], allow_found_rows: bool) -> SelectOptionsResult;
         fn bind_query_lock(query: &Node) -> QueryLockBinding;
+        fn bind_load_hints(nodes: &[Node], maximum_timeout: i64) -> LoadHintsBinding<'_>;
         fn bind_load_input_fields(
             inputs: &[Node],
             columns: &[LoadColumnFacts<'_>],
@@ -939,6 +958,28 @@ fn bind_load_rhs(
         operations: program.operations,
         operands: program.operands,
         literal_bytes: program.literal_bytes,
+    }
+}
+
+fn bind_load_hints(nodes: &[sql_parser::Node], maximum_timeout: i64) -> ffi::LoadHintsBinding<'_> {
+    use ffi::LoadHintWarningKind as Kind;
+    let hints = crate::bind_load_hints(nodes, maximum_timeout);
+    ffi::LoadHintsBinding {
+        timeout: hints.timeout,
+        parallel_threads: hints.parallel_threads,
+        batch_size: hints.batch_size,
+        batch_buffer: hints.batch_buffer.unwrap_or_default(),
+        log_level: hints.log_level.unwrap_or_default(),
+        gather_statistics: hints.gather_statistics,
+        no_gather_statistics: hints.no_gather_statistics,
+        warnings: hints.warnings.into_iter().map(|warning| {
+            let (kind, detail) = match warning {
+                crate::LoadHintWarning::TimeoutTruncated => (Kind::TimeoutTruncated, 0),
+                crate::LoadHintWarning::InvalidLogLevel(code) => (Kind::InvalidLogLevel, code),
+                crate::LoadHintWarning::Unused(kind) => (Kind::Unused, i32::from(kind.repr)),
+            };
+            ffi::LoadHintWarning { kind, detail }
+        }).collect(),
     }
 }
 

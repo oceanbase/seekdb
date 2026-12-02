@@ -208,6 +208,57 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
     }
 }
 
+#[derive(Default)]
+pub struct BoundLoadHints<'sql> {
+    pub timeout: i64,
+    pub parallel_threads: i64,
+    pub batch_size: i64,
+    pub batch_buffer: Option<&'sql [u8]>,
+    pub log_level: Option<&'sql [u8]>,
+    pub gather_statistics: bool,
+    pub no_gather_statistics: bool,
+    pub warnings: Vec<LoadHintWarning>,
+}
+
+pub enum LoadHintWarning {
+    TimeoutTruncated,
+    InvalidLogLevel(i32),
+    Unused(NodeKind),
+}
+
+pub fn bind_load_hints(nodes: &[Node], maximum_timeout: i64) -> BoundLoadHints<'_> {
+    use sql_parser::LoadHint;
+    let mut hints = BoundLoadHints::default();
+    for node in nodes {
+        match node.load_hint() {
+            LoadHint::Timeout(value) => {
+                if value > maximum_timeout {
+                    hints.warnings.push(LoadHintWarning::TimeoutTruncated);
+                }
+                hints.timeout = value.min(maximum_timeout);
+            }
+            LoadHint::LogLevel(level) if !level.eq_ignore_ascii_case(b"disabled") => {
+                match logger::validate_settings(level) {
+                    Ok(()) => hints.log_level = Some(level),
+                    Err(code) => hints.warnings.push(LoadHintWarning::InvalidLogLevel(code)),
+                }
+            }
+            LoadHint::BatchSize(size, buffer) => {
+                hints.batch_size = size;
+                if buffer.is_some() {
+                    hints.batch_buffer = buffer;
+                }
+            }
+            LoadHint::Parallel(degree) => hints.parallel_threads = degree,
+            LoadHint::GatherStatistics(true) => hints.gather_statistics = true,
+            LoadHint::GatherStatistics(false) => hints.no_gather_statistics = true,
+            LoadHint::Unused(kind) => hints.warnings.push(LoadHintWarning::Unused(kind)),
+            LoadHint::Ignored | LoadHint::LogLevel(_) => {}
+        }
+    }
+    hints
+}
+
 pub struct LoadColumn<'a> {
     pub id: u64,
     pub name: &'a [u8],

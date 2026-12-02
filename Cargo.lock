@@ -1835,6 +1835,7 @@ name = "sql-binding"
 version = "0.1.0"
 dependencies = [
  "cxx",
+ "logger",
  "sql-decimal",
  "sql-parser",
  "sql-types",

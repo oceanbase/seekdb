@@ -71,7 +71,7 @@ pub use bridge::ffi::{
     ShowFilter, LiteralReference, StatisticsScope, StatisticsSizeKind, StatisticsColumnKind,
 };
 pub use node::Node;
-pub use load_data::load_format_option;
+pub use load_data::{load_format_option, LoadHint};
 pub use select_into::{
     ExternalFormatKind, ExternalFormatOption, FileOption, FileOptionKind, FileOutputDefinition,
     external_format_option, file_option,
