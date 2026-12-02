@@ -44,6 +44,7 @@ struct NormalColumnAdapter;
 struct BoundColumnGeneration;
 struct BoundDefaultValue;
 struct BoundScalarOption;
+struct BoundJsonStorage;
 struct BoundEnumSetMember;
 struct BoundForeignKey;
 struct BoundPartition;
@@ -426,8 +427,7 @@ protected:
   int resolve_table_option(
       const peg::Node &option,
       const bool is_index_option);
-  int resolve_json_storage(const peg::Node &node);
-  int resolve_storage_chunk(share::schema::ObColumnSchemaV2 &column, const peg::Node &node);
+  int apply_json_storage(const command::BoundJsonStorage &storage);
   int resolve_column_definition_ref(
       share::schema::ObColumnSchemaV2 &column,
       const peg::Node &node,
@@ -461,7 +461,7 @@ protected:
   int apply_column_comment(share::schema::ObColumnSchemaV2 &column, const ObString &text);
   int apply_column_srid(share::schema::ObColumnSchemaV2 &column, uint64_t value);
   int check_skip_index(share::schema::ObTableSchema &table_schema);
-  int apply_scalar_table_option(const command::BoundScalarOption &bound, bool alter_table);
+  int apply_scalar_table_option(const command::BoundScalarOption &bound, bool alter_table, bool index_option);
   static int resolve_configured_table_compression(ObString &method);
 
 

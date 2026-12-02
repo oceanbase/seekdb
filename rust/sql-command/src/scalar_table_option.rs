@@ -34,6 +34,8 @@ pub(crate) enum Effect<'a> {
     TabletSize,
     PctFree,
     AutoIncrementCache,
+    AutoIncrement(u64),
+    Comment(&'a [u8]),
     LobThreshold,
     ReadOnly,
     Organization,
@@ -57,6 +59,7 @@ pub(crate) enum Error<'a> {
     InvalidArgument(&'a [u8]),
     Unsupported(&'static str),
     InvalidEngine(Span),
+    InvalidAutoIncrement,
     UnsupportedTableMode(&'a [u8]),
     BlockSize,
     InvalidConfig,
@@ -116,6 +119,26 @@ pub(crate) fn bind<'a>(
         return Err(Error::UnsignedRequired);
     }
     let (effect, value) = match kind {
+        Kind::TableAutoIncrement => {
+            if context.index {
+                return Err(Error::Unsupported(
+                    "specify autoincrement id in index option",
+                ));
+            }
+            let text = node.table_auto_increment_seed().ok_or(Error::Unexpected)?;
+            let digits = text.split(|byte| *byte == b'.').next().unwrap_or_default();
+            if digits.is_empty() {
+                return Err(Error::InvalidAutoIncrement);
+            }
+            (
+                Effect::AutoIncrement(crate::storage_chunk::unsigned_digits(digits)),
+                0,
+            )
+        }
+        Kind::ColumnComment => {
+            let text = node.table_option_comment().ok_or(Error::Unexpected)?;
+            (Effect::Comment(text), 0)
+        }
         Kind::Engine => {
             let engine = node.table_option_engine().ok_or(Error::Unexpected)?;
             let name = engine.as_text();

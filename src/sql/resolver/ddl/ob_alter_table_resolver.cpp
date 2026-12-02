@@ -605,7 +605,8 @@ int ObAlterTableResolver::resolve_column_options(const peg::Node &node,
       case peg::NodeKind::ColumnAdd:
         OZ(resolve_add_column(node, add_column_names_set));
         for (const auto &storage : peg::alter_column_storage(node)) {
-          OZ(resolve_json_storage(storage));
+          const auto bound = command::bind_json_storage(storage, {OB_MIN_LOB_CHUNK_SIZE, OB_MAX_LOB_CHUNK_SIZE});
+          OZ(apply_json_storage(bound));
         }
         break;
       case peg::NodeKind::ColumnAlter: OZ(resolve_alter_column(node)); break;

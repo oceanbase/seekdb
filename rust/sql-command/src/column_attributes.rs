@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::storage_chunk::{self, Limits};
 use sql_parser::{Node, NodeKind};
 
 #[derive(Clone, Copy)]
@@ -34,6 +35,7 @@ pub(crate) struct Capabilities {
     pub skip_index_forbidden: bool,
     pub skip_sum_supported: bool,
     pub collation_supported: bool,
+    pub chunk_limits: Limits,
 }
 
 pub(crate) struct InitialState {
@@ -59,6 +61,7 @@ pub(crate) enum Error<E> {
     ColumnSpec,
     OnUpdate,
     InvalidSrid,
+    Chunk(storage_chunk::Error),
     SkipIndex,
     AmbiguousNullability,
 }
@@ -73,7 +76,7 @@ pub(crate) enum Action<'a> {
     OnUpdate,
     Check(&'a Node),
     Srid(u64),
-    Chunk(&'a Node),
+    Chunk(u64),
     SkipIndex { min_max: bool, sum: bool },
     Collation(&'a [u8]),
     PublishDefault,
@@ -151,7 +154,7 @@ pub(crate) fn bind<E>(
                     match column.storage {
                         Storage::Text => return Err(Error::InvalidDefault),
                         Storage::Json | Storage::Geometry | Storage::Collection => {
-                            return Err(Error::LobDefault)
+                            return Err(Error::LobDefault);
                         }
                         Storage::Other => (),
                     }
@@ -183,7 +186,15 @@ pub(crate) fn bind<E>(
             }
             NodeKind::CheckConstraint => Action::Check(attribute),
             NodeKind::Srid => Action::Srid(attribute.declared_srid().ok_or(Error::InvalidSrid)?),
-            NodeKind::StorageChunk => Action::Chunk(attribute),
+            NodeKind::StorageChunk => {
+                if !matches!(column.storage, Storage::Json) {
+                    return Err(Error::Chunk(storage_chunk::Error::JsonRequired));
+                }
+                Action::Chunk(
+                    storage_chunk::bind_chunk(attribute, column.chunk_limits)
+                        .map_err(Error::Chunk)?,
+                )
+            }
             NodeKind::ColumnSkipIndex => {
                 let (min_max, sum) = attribute
                     .declared_skip_index()

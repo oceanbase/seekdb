@@ -58,6 +58,25 @@ const auto &table_compressor_names()
   return names;
 }
 
+int report_storage_chunk_status(command::StorageChunkStatus status)
+{
+  using Status = command::StorageChunkStatus;
+  switch (status) {
+    case Status::Valid: return OB_SUCCESS;
+    case Status::JsonRequired:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "chunk size column attribute only supported for json, others");
+      return OB_NOT_SUPPORTED;
+    case Status::InvalidText: return OB_INVALID_ARGUMENT;
+    case Status::UnsignedRequired:
+      _LOG_USER_MSG(USER_ERROR, OB_INVALID_ARGUMENT, "%s requires an unsigned integer", "CHUNK");
+      return OB_INVALID_ARGUMENT;
+    case Status::Bounds:
+      LOG_USER_ERROR(OB_INVALID_ARGUMENT, "invalid CHUNK LOB storage option value");
+      return OB_INVALID_ARGUMENT;
+    default: return OB_ERR_UNEXPECTED;
+  }
+}
+
 const peg::Node &partition_value_expression(const peg::Node &syntax)
 {
   const peg::Node *expression = &syntax;
@@ -620,14 +639,14 @@ int ObDDLResolver::add_storing_column(const ObString &column_name,
   return ret;
 }
 
-int ObDDLResolver::resolve_json_storage(const peg::Node &node)
+int ObDDLResolver::apply_json_storage(const command::BoundJsonStorage &storage)
 {
   int ret = OB_SUCCESS;
-  const auto storage = peg::json_storage_definition(node);
-  const auto text = storage.column.text();
-  const ObString name(syntax_text(text));
+  const ObString name = syntax_text(storage.column);
   ObColumnSchemaV2 *column = nullptr;
-  if (stmt::T_CREATE_TABLE == stmt_->get_stmt_type()) {
+  if (storage.status == command::StorageChunkStatus::Unexpected) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (stmt::T_CREATE_TABLE == stmt_->get_stmt_type()) {
     auto *create = static_cast<ObCreateTableStmt *>(stmt_);
     column = create->get_create_table_arg().schema_.get_column_schema(name);
   } else if (stmt::T_ALTER_TABLE == stmt_->get_stmt_type()) {
@@ -646,50 +665,11 @@ int ObDDLResolver::resolve_json_storage(const peg::Node &node)
     ret = OB_NOT_SUPPORTED;
   }
   if (OB_SUCC(ret)) {
-    if (nullptr == column || !column->is_json()) {
+    if (OB_ISNULL(column) || !column->is_json()) {
       ret = OB_INVALID_ARGUMENT;
+    } else if (OB_FAIL(report_storage_chunk_status(storage.status))) {
     } else {
-      for (const auto &chunk : storage.chunks) {
-        OZ(resolve_storage_chunk(*column, chunk));
-      }
-    }
-  }
-  return ret;
-}
-
-int ObDDLResolver::resolve_storage_chunk(ObColumnSchemaV2 &column, const peg::Node &node)
-{
-  int ret = OB_SUCCESS;
-  const auto value = peg::expression_literal(peg::table_option_value(node));
-  uint64_t kilobytes = value.integer;
-  const uint64_t maximum = OB_MAX_LOB_CHUNK_SIZE / 1024;
-  if (!column.is_json()) {
-    ret = OB_NOT_SUPPORTED;
-    LOG_USER_ERROR(OB_NOT_SUPPORTED, "chunk size column attribute only supported for json, others");
-  } else if (value.kind == peg::LiteralKind::String && value.text.empty()) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (value.kind == peg::LiteralKind::String) {
-    const ObString text(syntax_text(value.text));
-    kilobytes = 0;
-    int64_t end = 0;
-    for (; end < text.length() && text[end] >= '0' && text[end] <= '9'; ++end) {
-      if (kilobytes <= maximum) {
-        kilobytes = kilobytes * 10 + (text[end] - '0');
-      }
-    }
-    const ObString unit(text.length() - end, text.ptr() + end);
-    if (!unit.empty() && 0 != unit.case_compare("k") && 0 != unit.case_compare("kb")) {
-      ret = OB_INVALID_ARGUMENT;
-    }
-  } else {
-    OZ(ObResolverUtils::resolve_unsigned_integer(peg::table_option_value(node), "CHUNK", kilobytes));
-  }
-  if (OB_SUCC(ret)) {
-    if (kilobytes < OB_MIN_LOB_CHUNK_SIZE / 1024 || kilobytes > maximum) {
-      ret = OB_INVALID_ARGUMENT;
-      LOG_USER_ERROR(OB_INVALID_ARGUMENT, "invalid CHUNK LOB storage option value");
-    } else {
-      column.set_lob_chunk_size(kilobytes * 1024);
+      column->set_lob_chunk_size(storage.chunk_bytes);
     }
   }
   return ret;
@@ -711,7 +691,8 @@ int ObDDLResolver::resolve_configured_table_compression(ObString &method)
   return OB_SUCCESS;
 }
 
-int ObDDLResolver::apply_scalar_table_option(const command::BoundScalarOption &bound, bool alter_table)
+int ObDDLResolver::apply_scalar_table_option(
+    const command::BoundScalarOption &bound, bool alter_table, bool index_option)
 {
   using Status = command::ScalarOptionStatus;
   using Effect = command::ScalarOptionEffect;
@@ -739,6 +720,7 @@ int ObDDLResolver::apply_scalar_table_option(const command::BoundScalarOption &b
                      spelling.length(), spelling.ptr(), 1);
       return OB_ERR_PARSE_SQL;
     }
+    case Status::InvalidAutoIncrement: return OB_ERR_TRUNCATED_WRONG_VALUE_FOR_FIELD;
     case Status::UnsupportedTableMode: {
       const ObString name = syntax_text(bound.text);
       ObSqlString message;
@@ -795,6 +777,28 @@ int ObDDLResolver::apply_scalar_table_option(const command::BoundScalarOption &b
             alter_bit = ObAlterTableArg::INCREMENT_CACHE_SIZE;
           }
         }
+      }
+      break;
+    case Effect::AutoIncrement:
+      auto_increment_ = bound.seed;
+      alter_bit = ObAlterTableArg::AUTO_INCREMENT;
+      break;
+    case Effect::Comment:
+      OZ(ob_write_string(*allocator_, syntax_text(bound.text), comment_));
+      OZ(ObSQLUtils::convert_sql_text_to_schema_for_storing(
+          *allocator_, session_info_->get_dtc_params(), comment_));
+      if (OB_SUCC(ret) && comment_.length() > MAX_TABLE_COMMENT_LENGTH) {
+        comment_ = "";
+        if (index_option) {
+          ret = OB_ERR_TOO_LONG_INDEX_COMMENT;
+          LOG_USER_ERROR(OB_ERR_TOO_LONG_INDEX_COMMENT, MAX_INDEX_COMMENT_LENGTH);
+        } else {
+          ret = OB_ERR_TOO_LONG_TABLE_COMMENT;
+          LOG_USER_ERROR(OB_ERR_TOO_LONG_TABLE_COMMENT, MAX_TABLE_COMMENT_LENGTH);
+        }
+      }
+      if (!index_option) {
+        alter_bit = ObAlterTableArg::COMMENT;
       }
       break;
     case Effect::LobThreshold:
@@ -886,12 +890,14 @@ int ObDDLResolver::resolve_table_option(const peg::Node &option, const bool is_i
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(schema_checker_->get_database_id(database_name_, database_id))) {
   } else if (bound.status != Status::Unhandled) {
-    ret = apply_scalar_table_option(bound, alter_table);
+    ret = apply_scalar_table_option(bound, alter_table, is_index_option);
   } else {
     switch (option.kind()) {
-      case peg::NodeKind::JsonStorage:
-        OZ(resolve_json_storage(option));
+      case peg::NodeKind::JsonStorage: {
+        const auto storage = command::bind_json_storage(option, {OB_MIN_LOB_CHUNK_SIZE, OB_MAX_LOB_CHUNK_SIZE});
+        OZ(apply_json_storage(storage));
         break;
+      }
       case peg::NodeKind::IndexScope: {
         index_scope_ = peg::index_option_global(option) ? GLOBAL_INDEX : LOCAL_INDEX;
         break;
@@ -949,26 +955,6 @@ int ObDDLResolver::resolve_table_option(const peg::Node &option, const bool is_i
         OZ(ObFTParserResolverHelper::resolve_parser_properties(option, *allocator_, parser_properties_));
         break;
       }
-      case peg::NodeKind::ColumnComment: {
-        const auto text = peg::table_option_text(option);
-        OZ(ob_write_string(*allocator_, syntax_text(text), comment_));
-        OZ(ObSQLUtils::convert_sql_text_to_schema_for_storing(
-            *allocator_, session_info_->get_dtc_params(), comment_));
-        if (OB_SUCC(ret) && comment_.length() > MAX_TABLE_COMMENT_LENGTH) {
-          comment_ = "";
-          if (is_index_option) {
-            ret = OB_ERR_TOO_LONG_INDEX_COMMENT;
-            LOG_USER_ERROR(OB_ERR_TOO_LONG_INDEX_COMMENT, MAX_INDEX_COMMENT_LENGTH);
-          } else {
-            ret = OB_ERR_TOO_LONG_TABLE_COMMENT;
-            LOG_USER_ERROR(OB_ERR_TOO_LONG_TABLE_COMMENT, MAX_TABLE_COMMENT_LENGTH);
-          }
-        }
-        if (OB_SUCC(ret) && stmt::T_ALTER_TABLE == stmt_->get_stmt_type() && !is_index_option) {
-          OZ(alter_table_bitset_.add_member(ObAlterTableArg::COMMENT));
-        }
-        break;
-      }
       case peg::NodeKind::TableCharset: {
         if (is_index_option) {
           ret = OB_NOT_SUPPORTED;
@@ -1008,28 +994,6 @@ int ObDDLResolver::resolve_table_option(const peg::Node &option, const bool is_i
             if (stmt::T_ALTER_TABLE == stmt_->get_stmt_type()) {
               OZ(alter_table_bitset_.add_member(ObAlterTableArg::COLLATION_TYPE));
             }
-          }
-        }
-        break;
-      }
-      case peg::NodeKind::TableAutoIncrement: {
-        if (is_index_option) {
-          ret = OB_NOT_SUPPORTED;
-          LOG_USER_ERROR(OB_NOT_SUPPORTED, "specify autoincrement id in index option");
-        } else {
-          errno = 0;
-          int err = 0;
-          const auto text = peg::table_option_text(option);
-          const uint64_t value = ObCharset::strntoull(syntax_text(text).ptr(), text.size(), 10, &err);
-          if (ERANGE == err && (UINT_MAX == value || 0 == value)) {
-            ret = OB_DATA_OUT_OF_RANGE;
-          } else if (EDOM == err) {
-            ret = OB_ERR_TRUNCATED_WRONG_VALUE_FOR_FIELD;
-          } else {
-            auto_increment_ = value;
-          }
-          if (OB_SUCC(ret) && stmt::T_ALTER_TABLE == stmt_->get_stmt_type()) {
-            OZ(alter_table_bitset_.add_member(ObAlterTableArg::AUTO_INCREMENT));
           }
         }
         break;
@@ -1374,7 +1338,7 @@ struct NormalColumnAdapter {
         OZ(resolver.apply_column_srid(column, effect.srid));
         break;
       case Action::Chunk:
-        OZ(resolver.resolve_storage_chunk(column, effect.node));
+        column.set_lob_chunk_size(effect.chunk_bytes);
         break;
       case Action::SkipIndex: {
         ObSkipIndexColumnAttr attr;
@@ -1463,6 +1427,7 @@ int ObDDLResolver::resolve_normal_column_attribute(ObColumnSchemaV2 &column,
   facts.skip_index_forbidden = blocksstable::is_skip_index_black_list_type(type);
   facts.skip_sum_supported = blocksstable::can_agg_sum(type);
   facts.collation_supported = column.is_string_type() || column.is_enum_or_set();
+  facts.chunk_limits = {OB_MIN_LOB_CHUNK_SIZE, OB_MAX_LOB_CHUNK_SIZE};
   facts.nullable = column.is_nullable();
   facts.auto_increment = column.is_autoincrement();
   facts.skip_sum = column.get_skip_index_attr().has_sum();
@@ -1505,6 +1470,7 @@ int ObDDLResolver::resolve_normal_column_attribute(ObColumnSchemaV2 &column,
       LOG_USER_ERROR(OB_INVALID_ON_UPDATE, column.get_column_name());
       break;
     case Status::InvalidSrid: ret = OB_ERR_UNEXPECTED; break;
+    case Status::Chunk: ret = report_storage_chunk_status(result.chunk_status); break;
     case Status::SkipIndex:
       ret = OB_NOT_SUPPORTED;
       LOG_USER_ERROR(OB_NOT_SUPPORTED, "build skip index on invalid type");

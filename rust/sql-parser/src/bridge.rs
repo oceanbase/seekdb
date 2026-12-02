@@ -2107,8 +2107,6 @@ pub(crate) mod ffi {
         fn index_column_prefix(node: &Node) -> u64;
         fn primary_key_columns(node: &Node) -> &[Node];
         unsafe fn partition_element<'a>(node: &'a Node) -> PartitionElement<'a>;
-        unsafe fn json_storage_definition<'a>(node: &'a Node) -> JsonStorageDefinition<'a>;
-        fn table_option_value(node: &Node) -> &Node;
         fn table_option_text(node: &Node) -> &[u8];
         fn table_option_number(node: &Node) -> u64;
         fn table_option_names(node: &Node) -> &[Node];
@@ -2684,7 +2682,7 @@ use crate::ddl::{
     table_definition, table_definition_partition,
     table_definition_query,
     table_option_charset, table_option_names,
-    table_option_number, json_storage_definition, table_option_value,
+    table_option_number,
     table_option_properties, table_option_text,
 
 };

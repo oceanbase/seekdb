@@ -411,6 +411,7 @@ mod ffi {
         NotAllowed,
         ParseSql,
         InvalidEngine,
+        InvalidAutoIncrement,
         UnsupportedTableMode,
         Unexpected,
     }
@@ -425,6 +426,8 @@ mod ffi {
         TabletSize,
         PctFree,
         AutoIncrementCache,
+        AutoIncrement,
+        Comment,
         LobThreshold,
         ReadOnly,
         Organization,
@@ -446,11 +449,33 @@ mod ffi {
         status: ScalarOptionStatus,
         effect: ScalarOptionEffect,
         value: i64,
+        seed: u64,
         text: &'a [u8],
         spelling_start: usize,
         spelling_end: usize,
         row_format: TableRowFormat,
         table_mode: TableMode,
+    }
+
+    #[derive(Clone, Copy)]
+    struct StorageChunkLimits {
+        min_bytes: u64,
+        max_bytes: u64,
+    }
+
+    enum StorageChunkStatus {
+        Valid,
+        JsonRequired,
+        InvalidText,
+        UnsignedRequired,
+        Bounds,
+        Unexpected,
+    }
+
+    struct BoundJsonStorage<'a> {
+        column: &'a [u8],
+        status: StorageChunkStatus,
+        chunk_bytes: u64,
     }
 
     enum ColumnAttributeStorage {
@@ -472,6 +497,7 @@ mod ffi {
         skip_index_forbidden: bool,
         skip_sum_supported: bool,
         collation_supported: bool,
+        chunk_limits: StorageChunkLimits,
         nullable: bool,
         auto_increment: bool,
         skip_sum: bool,
@@ -500,6 +526,7 @@ mod ffi {
         text: &'a [u8],
         node: &'a Node,
         srid: u64,
+        chunk_bytes: u64,
         enabled: bool,
         sum: bool,
     }
@@ -524,6 +551,7 @@ mod ffi {
         ColumnSpec,
         OnUpdate,
         InvalidSrid,
+        Chunk,
         SkipIndex,
         AmbiguousNullability,
     }
@@ -531,6 +559,7 @@ mod ffi {
     struct ColumnAttributeResult {
         status: ColumnAttributeStatus,
         code: i32,
+        chunk_status: StorageChunkStatus,
     }
 
     enum GeneratedAttributeKind {
@@ -3050,6 +3079,9 @@ mod ffi {
             name: &[u8],
             compressors: &'a [TableCompressorName<'a>],
         ) -> &'a [u8];
+        unsafe fn bind_json_storage<'a>(
+            node: &'a Node, limits: StorageChunkLimits,
+        ) -> BoundJsonStorage<'a>;
         fn bind_normal_column_attributes(
             node: &Node, ctx: Pin<&mut NormalColumnAdapter>, facts: ColumnAttributeFacts, allow_default: bool,
         ) -> ColumnAttributeResult;
@@ -7362,6 +7394,7 @@ fn bind_scalar_table_option<'a>(
         status: Status::Unhandled,
         effect: Action::None,
         value: 0,
+        seed: 0,
         text: &[],
         spelling_start: 0,
         spelling_end: 0,
@@ -7396,6 +7429,7 @@ fn bind_scalar_table_option<'a>(
                     result.spelling_end = spelling.end;
                     Status::InvalidEngine
                 }
+                Error::InvalidAutoIncrement => Status::InvalidAutoIncrement,
                 Error::UnsupportedTableMode(name) => {
                     result.text = name;
                     Status::UnsupportedTableMode
@@ -7416,6 +7450,14 @@ fn bind_scalar_table_option<'a>(
         Effect::TabletSize => Action::TabletSize,
         Effect::PctFree => Action::PctFree,
         Effect::AutoIncrementCache => Action::AutoIncrementCache,
+        Effect::AutoIncrement(seed) => {
+            result.seed = seed;
+            Action::AutoIncrement
+        }
+        Effect::Comment(text) => {
+            result.text = text;
+            Action::Comment
+        }
         Effect::LobThreshold => Action::LobThreshold,
         Effect::ReadOnly => Action::ReadOnly,
         Effect::Organization => Action::Organization,
@@ -7455,6 +7497,35 @@ fn configured_table_compressor<'a>(
         .unwrap_or_default()
 }
 
+impl From<ffi::StorageChunkLimits> for crate::storage_chunk::Limits {
+    fn from(limits: ffi::StorageChunkLimits) -> Self {
+        Self { min_bytes: limits.min_bytes, max_bytes: limits.max_bytes }
+    }
+}
+
+fn storage_chunk_status(error: crate::storage_chunk::Error) -> ffi::StorageChunkStatus {
+    use crate::storage_chunk::Error;
+    use ffi::StorageChunkStatus as Status;
+    match error {
+        Error::JsonRequired => Status::JsonRequired,
+        Error::InvalidText => Status::InvalidText,
+        Error::UnsignedRequired => Status::UnsignedRequired,
+        Error::Bounds => Status::Bounds,
+    }
+}
+
+fn bind_json_storage(node: &Node, limits: ffi::StorageChunkLimits) -> ffi::BoundJsonStorage<'_> {
+    use ffi::StorageChunkStatus as Status;
+    let Some(storage) = crate::storage_chunk::bind_json_storage(node, limits.into()) else {
+        return ffi::BoundJsonStorage { column: &[], status: Status::Unexpected, chunk_bytes: 0 };
+    };
+    let (status, chunk_bytes) = match storage.chunk_size {
+        Ok(bytes) => (Status::Valid, bytes),
+        Err(error) => (storage_chunk_status(error), 0),
+    };
+    ffi::BoundJsonStorage { column: storage.column, status, chunk_bytes }
+}
+
 struct NormalColumnWire<'a> {
     ctx: Pin<&'a mut ffi::NormalColumnAdapter>,
     declaration: &'a Node,
@@ -7471,6 +7542,7 @@ impl crate::column_attributes::ColumnWriter for NormalColumnWire<'_> {
             text: &[],
             node: self.declaration,
             srid: 0,
+            chunk_bytes: 0,
             enabled: false,
             sum: false,
         };
@@ -7496,8 +7568,8 @@ impl crate::column_attributes::ColumnWriter for NormalColumnWire<'_> {
                 effect.srid = srid;
                 Wire::Srid
             }
-            Action::Chunk(node) => {
-                effect.node = node;
+            Action::Chunk(bytes) => {
+                effect.chunk_bytes = bytes;
                 Wire::Chunk
             }
             Action::SkipIndex { min_max, sum } => {
@@ -7536,8 +7608,11 @@ fn bind_normal_column_attributes(
 ) -> ffi::ColumnAttributeResult {
     use crate::column_attributes::{self, Capabilities, Error, InitialState, Storage};
     use ffi::{ColumnAttributeStatus as Status, ColumnAttributeStorage as Wire};
+    let mut output = ffi::ColumnAttributeResult {
+        status: Status::InvalidSyntax, code: 0, chunk_status: ffi::StorageChunkStatus::Valid,
+    };
     let Some(definition) = node.as_column_definition() else {
-        return ffi::ColumnAttributeResult { status: Status::InvalidSyntax, code: 0 };
+        return output;
     };
     let capabilities = Capabilities {
         storage: match facts.storage {
@@ -7556,13 +7631,17 @@ fn bind_normal_column_attributes(
         skip_index_forbidden: facts.skip_index_forbidden,
         skip_sum_supported: facts.skip_sum_supported,
         collation_supported: facts.collation_supported,
+        chunk_limits: facts.chunk_limits.into(),
     };
     let initial = InitialState { nullable: facts.nullable, auto_increment: facts.auto_increment, skip_sum: facts.skip_sum };
     let result = column_attributes::bind(definition.attributes, capabilities, initial, allow_default,
         &mut NormalColumnWire { ctx, declaration: node });
-    let status = match result {
+    output.status = match result {
         Ok(()) => Status::Valid,
-        Err(Error::Service(code)) => return ffi::ColumnAttributeResult { status: Status::Service, code },
+        Err(Error::Service(code)) => {
+            output.code = code;
+            Status::Service
+        }
         Err(Error::WrongKey) => Status::WrongKey,
         Err(Error::JsonKey) => Status::JsonKey,
         Err(Error::SpatialKey) => Status::SpatialKey,
@@ -7573,10 +7652,14 @@ fn bind_normal_column_attributes(
         Err(Error::ColumnSpec) => Status::ColumnSpec,
         Err(Error::OnUpdate) => Status::OnUpdate,
         Err(Error::InvalidSrid) => Status::InvalidSrid,
+        Err(Error::Chunk(error)) => {
+            output.chunk_status = storage_chunk_status(error);
+            Status::Chunk
+        }
         Err(Error::SkipIndex) => Status::SkipIndex,
         Err(Error::AmbiguousNullability) => Status::AmbiguousNullability,
     };
-    ffi::ColumnAttributeResult { status, code: 0 }
+    output
 }
 
 struct DefaultLiteralWire<'a>(&'a ffi::DefaultLiteralContext);

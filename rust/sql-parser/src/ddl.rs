@@ -810,10 +810,7 @@ impl<'a> ForeignKeySyntax<'a> {
     }
 }
 
-pub(crate) fn json_storage_definition(node: &Node) -> JsonStorageDefinition<'_> {
-    JsonStorageDefinition { column: &node.children[0], chunks: &node.children[1..] }
-}
-pub(crate) fn table_option_value(node: &Node) -> &Node {
+fn table_option_value(node: &Node) -> &Node {
     &node.children[0]
 }
 pub(crate) fn table_option_text(node: &Node) -> &[u8] {
@@ -852,6 +849,25 @@ impl Node {
     pub fn table_option_string(&self) -> Option<&[u8]> {
         matches!(self.kind, Kind::SemistructEncodingType | Kind::Compression | Kind::TableMode)
             .then(|| table_option_text(self))
+    }
+
+    pub fn table_auto_increment_seed(&self) -> Option<&[u8]> {
+        (self.kind == Kind::TableAutoIncrement).then(|| table_option_text(self))
+    }
+
+    pub fn table_option_comment(&self) -> Option<&[u8]> {
+        (self.kind == Kind::ColumnComment).then(|| table_option_text(self))
+    }
+
+    pub fn storage_chunk_value(&self) -> Option<&Node> {
+        (self.kind == Kind::StorageChunk).then(|| table_option_value(self))
+    }
+
+    pub fn json_storage(&self) -> Option<JsonStorageDefinition<'_>> {
+        (self.kind == Kind::JsonStorage).then(|| JsonStorageDefinition {
+            column: &self.children[0],
+            chunks: &self.children[1..],
+        })
     }
 
     pub fn table_option_engine(&self) -> Option<&Node> {
