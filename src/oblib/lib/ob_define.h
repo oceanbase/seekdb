@@ -120,10 +120,6 @@ static inline int ob_win_setsockopt(SOCKET s, int level, int optname,
 #if defined(__APPLE__) || defined(__EMSCRIPTEN__)
 #include <pthread.h>
 #endif
-#ifdef _WIN32
-#include <condition_variable>
-#include <mutex>
-#endif
 // Define __INT64_C if not available (e.g., on macOS)
 #ifndef __INT64_C
 #define __INT64_C(c) c##LL
@@ -1996,25 +1992,6 @@ inline bool is_x86() {
 #define DISABLE_WARNING_GCC(option) DO_PRAGMA(GCC diagnostic ignored option)
 #define DISABLE_WARNING_GCC_POP _Pragma("GCC diagnostic pop")
 #define DISABLE_WARNING_GCC_ATTRIBUTES DISABLE_WARNING_GCC("-Wattributes")
-
-#if defined(_WIN32)
-int ob_pthread_cond_timedwait_us(std::condition_variable *__restrict __cond,
-                                 std::mutex *__restrict __mutex,
-                                 int64_t timeout_us,
-                                 bool use_monotonic = false);
-#else
-extern "C" {
-// Portable timed wait with relative timeout in microseconds.
-// On macOS, uses pthread_cond_timedwait_relative_np to avoid clock drift issues.
-// On Linux, computes absolute time using the specified clock and uses pthread_cond_timedwait.
-// use_monotonic: true for CLOCK_MONOTONIC (when pthread_cond uses pthread_condattr_setclock),
-//                false for CLOCK_REALTIME (when pthread_cond uses default attr).
-extern int ob_pthread_cond_timedwait_us(pthread_cond_t *__restrict __cond,
-                                        pthread_mutex_t *__restrict __mutex,
-                                        int64_t timeout_us,
-                                        bool use_monotonic = false);
-}
-#endif
 
 
 #endif // OCEANBASE_COMMON_DEFINE_H_
