@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use sql_types::{IntegerType::Signed, IntegerWidth::Bits64};
+use sql_types::{IntegerType::{Signed, Unsigned}, IntegerWidth::Bits64};
 use sql_parser::{AggregateQuantifier, Node, NodeKind};
 
 use crate::scalar::{OperandInput, MAX_EXPRESSION_DEPTH};
@@ -35,6 +35,9 @@ pub enum AggregateFunction {
     Variance,
     VarPop,
     VarSamp,
+    BitAnd,
+    BitOr,
+    BitXor,
 }
 
 impl AggregateFunction {
@@ -44,7 +47,11 @@ impl AggregateFunction {
     }
 
     pub(crate) fn check_distinct<E>(self, distinct: bool) -> Result<(), BindError<E>> {
-        if distinct && self.is_statistical() { Err(BindError::DistinctNotAllowed) } else { Ok(()) }
+        if distinct && !matches!(self, Self::Count | Self::Sum | Self::Avg | Self::Min | Self::Max) {
+            Err(BindError::DistinctNotAllowed)
+        } else {
+            Ok(())
+        }
     }
 }
 
@@ -77,6 +84,9 @@ impl<'sql> AggregateInput<'sql> {
             NodeKind::Variance => AggregateFunction::Variance,
             NodeKind::VarPop => AggregateFunction::VarPop,
             NodeKind::VarSamp => AggregateFunction::VarSamp,
+            NodeKind::BitAnd => AggregateFunction::BitAnd,
+            NodeKind::BitOr => AggregateFunction::BitOr,
+            NodeKind::BitXor => AggregateFunction::BitXor,
             _ => return None,
         };
         if depth >= MAX_EXPRESSION_DEPTH {
@@ -169,9 +179,14 @@ pub(crate) fn result_type(
     context: QueryContext<'_>,
 ) -> Option<ColumnType> {
     use AggregateFunction::{Avg, Count, Max, Min, Sum};
-    if function == Count {
+    let integer = match function {
+        Count => Some(Signed(Bits64)),
+        AggregateFunction::BitAnd | AggregateFunction::BitOr | AggregateFunction::BitXor => Some(Unsigned(Bits64)),
+        _ => None,
+    };
+    if let Some(integer) = integer {
         return Some(ColumnType {
-            scalar: ScalarType::Integer(Signed(Bits64)),
+            scalar: ScalarType::Integer(integer),
             nullable: true,
             precision: 20,
             scale: 0,
@@ -227,7 +242,7 @@ pub(crate) fn result_type(
             function == Avg,
             context.div_precision_increment,
         )),
-        _ => unreachable!("count and statistical functions have a fixed result type"),
+        _ => unreachable!("fixed aggregate result types returned above"),
     }
 }
 

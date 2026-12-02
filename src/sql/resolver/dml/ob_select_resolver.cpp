@@ -2004,6 +2004,9 @@ ObItemType bound_operation_type(binding::OperationKind kind)
     case Kind::Variance: return T_FUN_VARIANCE;
     case Kind::VarPop: return T_FUN_VAR_POP;
     case Kind::VarSamp: return T_FUN_VAR_SAMP;
+    case Kind::AggregateBitAnd: return T_FUN_SYS_BIT_AND;
+    case Kind::AggregateBitOr: return T_FUN_SYS_BIT_OR;
+    case Kind::AggregateBitXor: return T_FUN_SYS_BIT_XOR;
     case Kind::Count: return T_FUN_COUNT;
     case Kind::Sum: return T_FUN_SUM;
     case Kind::Avg: return T_FUN_AVG;
