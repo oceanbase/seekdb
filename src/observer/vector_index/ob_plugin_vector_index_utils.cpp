@@ -913,7 +913,7 @@ int ObPluginVectorIndexUtils::read_local_tablet(ObPluginVectorIndexAdaptor* adap
                                                 ObIArray<uint64_t> *out_column_ids,
                                                 const bool need_all_columns,
                                                 const bool need_ora_scn,
-                                                const SCN *min_scn,
+                                                const ObScnRange *source_range,
                                                 const transaction::ObTxReadSnapshot *snapshot)
 {
   int ret = OB_SUCCESS;
@@ -986,6 +986,9 @@ int ObPluginVectorIndexUtils::read_local_tablet(ObPluginVectorIndexAdaptor* adap
                                         need_ora_scn))) {
     } else if (FALSE_IT(scan_param.table_param_ = &table_param)) {
     } else {
+      if (source_range != nullptr) {
+        scan_param.timeout_ = THIS_WORKER.get_timeout_ts();
+      }
       common::ObNewRange range;
       void *buf = nullptr;
       uint32_t col_cnt = 0;
@@ -1010,14 +1013,9 @@ int ObPluginVectorIndexUtils::read_local_tablet(ObPluginVectorIndexAdaptor* adap
           range.border_flag_.set_inclusive_start();
           range.border_flag_.set_inclusive_end();
 
-          // Incremental scan for index_id: only scan rows with scn in (min_scn, target_scn]
-          // Skip when min_scn is min (never written) to avoid invalid range
-          if (is_vec_index_id_type(type) && OB_NOT_NULL(min_scn) && min_scn->is_valid_and_not_min()
-              && target_scn >= *min_scn) {
-            uint64_t min_scn_val = min_scn->get_val_for_inner_table_field();
-            uint64_t max_scn_val = target_scn.get_val_for_inner_table_field();
-            row_objs[0].set_int(static_cast<int64_t>(min_scn_val + 1));
-            (row_objs + col_cnt)[0].set_int(static_cast<int64_t>(max_scn_val));
+          if (is_vec_index_id_type(type) && source_range != nullptr) {
+            row_objs[0].set_int(source_range->start_scn_.get_val_for_inner_table_field() + 1);
+            (row_objs + col_cnt)[0].set_int(source_range->end_scn_.get_val_for_inner_table_field());
           }
         } 
       } else {

@@ -1327,18 +1327,6 @@ int ObJoinOrder::check_can_use_vec_primary_opt(const uint64_t ref_table_id,
   return ret;
 }
 
-// The post-filter path uses index-ID rows visible at the Rust snapshot.
-static bool use_snapshot_bound_async_search(const ObTableSchema &index)
-{
-  return index.is_vec_hnsw_index() && ObVectorIndexUtil::is_sync_mode_async(index.get_index_params());
-}
-
-static bool is_semantic_vector_search(const ObRawExpr &expr)
-{
-  return expr.get_expr_type() == T_FUN_SYS_SEMANTIC_DISTANCE ||
-         expr.get_expr_type() == T_FUN_SYS_SEMANTIC_VECTOR_DISTANCE;
-}
-
 int ObJoinOrder::process_basic_vec_info_for_index_merge_node(const ObDMLStmt *stmt,
                                                             const uint64_t table_id,
                                                             const uint64_t ref_table_id,
@@ -1366,11 +1354,10 @@ int ObJoinOrder::process_basic_vec_info_for_index_merge_node(const ObDMLStmt *st
   } else if (OB_FAIL(get_vector_index_tid_from_expr(schema_guard, vector_expr, table_id, ref_table_id, has_aggr, vector_index_match, vec_index_id, index_type))) {
   } else if (vec_index_id == OB_INVALID_ID || !vector_index_match) {
     // not vec expr column, ignore
+  } else if (OB_FAIL(index_merge_path->vec_idx_info_.vec_index_ids_.push_back(vec_index_id))) {
   } else if (OB_FAIL(schema_guard->get_table_schema(vec_index_id, vec_index_schema))) {
   } else if (OB_ISNULL(vec_index_schema)) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (use_snapshot_bound_async_search(*vec_index_schema)) {
-  } else if (OB_FAIL(index_merge_path->vec_idx_info_.vec_index_ids_.push_back(vec_index_id))) {
   } else if (vec_index_schema->is_vec_hnsw_index()) {
     index_merge_path->vec_idx_info_.inited_ = true;
     index_merge_path->vec_idx_info_.vec_extra_info_.set_vec_idx_type(ObVecIndexType::VEC_INDEX_ADAPTIVE_SCAN);
@@ -1431,14 +1418,11 @@ int ObJoinOrder::process_vec_index_info(const ObDMLStmt *stmt,
                                                       index_type))) {
     } else if (vec_index_id == OB_INVALID_ID || !vector_index_match) {
       // not vec expr column, ignore
-    } else if (OB_FAIL(schema_guard->get_table_schema(vec_index_id, vec_index_schema))) {
+    } else if (OB_FAIL(access_path.vec_idx_info_.vec_index_ids_.push_back(vec_index_id))) {
+    }  else if (OB_FAIL(schema_guard->get_table_schema(vec_index_id, vec_index_schema))) {
     } else if (OB_ISNULL(vec_index_schema)) {
       ret = OB_ERR_UNEXPECTED;
       LOG_WARN("unexpected nullptr to index schema", K(ret));
-    } else if (use_snapshot_bound_async_search(*vec_index_schema) &&
-               (!is_semantic_vector_search(*vector_expr) || helper.is_index_merge_)) {
-      vector_index_match = false;
-    } else if (OB_FAIL(access_path.vec_idx_info_.vec_index_ids_.push_back(vec_index_id))) {
     } else {
       is_ipivf = ObVectorIndexUtil::is_sindi_index(vec_index_schema);
       ObVecIndexType pre_vec_type = (vec_index_schema->is_vec_hnsw_index() && helper.vec_index_type_ == ObVecIndexType::VEC_INDEX_ADAPTIVE_SCAN) ? 
@@ -3571,7 +3555,6 @@ int ObJoinOrder::get_valid_index_ids(const uint64_t table_id,
   const bool has_match_expr_on_table = helper.match_expr_infos_.count() > 0;
   bool can_use_global_index = false;
   bool add_only_vec_index_id = false;
-  uint64_t required_vec_index_id = OB_INVALID_ID;
   bool add_only_fts_index_id = false;
   bool add_only_match_index_id = false;
   if (OB_ISNULL(get_plan()) ||
@@ -3634,10 +3617,7 @@ int ObJoinOrder::get_valid_index_ids(const uint64_t table_id,
                                                             false /*spatial index*/,
                                                             false /*vector index*/))) {
   } else if (OB_FAIL(add_valid_fts_index_ids(helper, index_ids))) {
-  } else if (OB_FAIL(add_valid_vec_index_ids(
-      *stmt, schema_guard, table_id, ref_table_id, has_aggr, index_ids, helper, required_vec_index_id))) {
-  } else if (required_vec_index_id != OB_INVALID_ID && log_table_hint == nullptr) {
-    ret = valid_index_ids.push_back(required_vec_index_id);
+  } else if (OB_FAIL(add_valid_vec_index_ids(*stmt, schema_guard, table_id, ref_table_id, has_aggr, index_ids, helper))) {
   } else if (NULL != log_table_hint &&
              OB_FAIL(get_valid_index_ids_with_no_index_hint(*schema_guard, ref_table_id,
                                                             index_ids,
@@ -16101,8 +16081,7 @@ int ObJoinOrder::add_valid_vec_index_ids(const ObDMLStmt &stmt,
                                         const uint64_t ref_table_id,
                                         const bool has_aggr,
                                         ObIArray<uint64_t> &index_ids,
-                                        PathHelper &helper,
-                                        uint64_t &required_vec_index_id)
+                                        PathHelper &helper)
 {
   int ret = OB_SUCCESS;
   uint64_t vec_index_tid = OB_INVALID_ID;
@@ -16120,25 +16099,13 @@ int ObJoinOrder::add_valid_vec_index_ids(const ObDMLStmt &stmt,
                                                     vector_index_match,
                                                     vec_index_tid,
                                                     index_type))) {
-  } else if (vec_index_tid != OB_INVALID_ID) {
-    const ObTableSchema *vec_index_schema = nullptr;
-    if (OB_FAIL(schema_guard->get_table_schema(vec_index_tid, vec_index_schema))) {
-    } else if (OB_ISNULL(vec_index_schema)) {
-      ret = OB_ERR_UNEXPECTED;
+  } else if ((vec_index_tid != OB_INVALID_ID)) {
+    if (is_local_vec_hnsw_index(index_type)
+    && helper.vec_index_type_ != ObVecIndexType::VEC_INDEX_ADAPTIVE_SCAN) {
+      // if hnsw, do not add vec_index_tid, mark adaptive_scan
+      helper.vec_index_type_ = ObVecIndexType::VEC_INDEX_ADAPTIVE_SCAN;
     } else {
-      const bool snapshot_bound = use_snapshot_bound_async_search(*vec_index_schema);
-      const bool semantic_search = is_semantic_vector_search(*vector_expr);
-      if (is_local_vec_hnsw_index(index_type)
-          && helper.vec_index_type_ != ObVecIndexType::VEC_INDEX_ADAPTIVE_SCAN
-          && (!snapshot_bound || (semantic_search && !helper.is_index_merge_))) {
-        helper.vec_index_type_ = ObVecIndexType::VEC_INDEX_ADAPTIVE_SCAN;
-      } else {
-        if (snapshot_bound && semantic_search) {
-          // Semantic vectors live in the index. A base-table scan cannot rank them.
-          required_vec_index_id = vec_index_tid;
-        }
-        ret = index_ids.push_back(vec_index_tid);
-      }
+      ret = index_ids.push_back(vec_index_tid);
     }
   }
   return ret;
@@ -17134,8 +17101,7 @@ int ObJoinOrder::get_valid_hint_index_list(const ObDMLStmt &stmt,
       } else if (!is_valid || helper.is_index_merge_ || !helper.match_expr_infos_.empty()) {
       } else {
         ObVecIndexType vec_with_filter_index_type = ObVecIndexType::VEC_INDEX_INVALID;
-        if (index_hint_table_schema->is_vec_hnsw_index()
-            && !use_snapshot_bound_async_search(*index_hint_table_schema)) {
+        if (index_hint_table_schema->is_vec_hnsw_index()) {
           // hint choose vec index post-with-filter
           vec_with_filter_index_type = ObVecIndexType::VEC_INDEX_ADAPTIVE_SCAN;
         } else {

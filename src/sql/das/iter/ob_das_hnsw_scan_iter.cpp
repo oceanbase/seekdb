@@ -919,6 +919,11 @@ int ObDASHNSWScanIter::process_adaptor_state_hnsw(ObIAllocator &allocator, bool 
   share::ObVectorIndexAcquireCtx index_ctx;
   index_ctx.inc_tablet_id_ = delta_buf_tablet_id_;
   index_ctx.vbitmap_tablet_id_ = index_id_tablet_id_;
+  const auto *index_id_ctdef = vec_aux_ctdef_->get_vec_aux_tbl_ctdef(
+      vec_aux_ctdef_->get_index_id_tbl_idx(), ObTSCIRScanType::OB_VEC_IDX_ID_SCAN);
+  if (index_id_ctdef != nullptr) {
+    index_ctx.vbitmap_table_id_ = index_id_ctdef->ref_table_id_;
+  }
   index_ctx.snapshot_tablet_id_ = snapshot_tablet_id_;
   index_ctx.embedded_tablet_id_ = embedded_tablet_id_;
   index_ctx.data_tablet_id_ = com_aux_vec_tablet_id_;
@@ -2981,7 +2986,7 @@ int ObDASHNSWScanIter::prepare_state(const ObVidAdaLookupStatus& cur_state, ObVe
       break;
     }
     case ObVidAdaLookupStatus::QUERY_INDEX_ID_TBL: {
-      if (OB_FAIL(do_index_id_table_scan())) {
+      if (!skip_delta_buffer_ && OB_FAIL(do_index_id_table_scan())) {
       }
       break;
     }
@@ -3028,10 +3033,14 @@ int ObDASHNSWScanIter::call_pva_interface(const ObVidAdaLookupStatus& cur_state,
       break;
     }
     case ObVidAdaLookupStatus::QUERY_INDEX_ID_TBL: {
+      if (skip_delta_buffer_) {
+        ret = adaptor.prepare_async_index_view(ada_ctx, snapshot_->version());
+        break;
+      }
       ObNewRowIterator *real_index_id_iter = index_id_iter_->get_output_result_iter();
       if (!index_id_scan_param_.snapshot_.is_valid() || !index_id_scan_param_.snapshot_.core_.version_.is_valid()) {
         ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(adaptor.check_index_id_table_readnext_status(&ada_ctx, real_index_id_iter, index_id_scan_param_.snapshot_.core_.version_, skip_delta_buffer_))) {
+      } else if (OB_FAIL(adaptor.check_index_id_table_readnext_status(&ada_ctx, real_index_id_iter, index_id_scan_param_.snapshot_.core_.version_))) {
       }
       break;
     }

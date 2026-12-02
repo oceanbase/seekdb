@@ -16,6 +16,7 @@
 #ifndef OCEANBASE_OBSERVER_OB_MOCK_PLUGIN_VECTOR_INDEX_UTILS_DEFINE_H_
 #define OCEANBASE_OBSERVER_OB_MOCK_PLUGIN_VECTOR_INDEX_UTILS_DEFINE_H_
 #include "share/scn.h"
+#include "share/ob_table_range.h"
 #include "share/rc/ob_server_runtime.h"
 #include "query/vector/ob_vector_index_adaptor.h"
 #include "share/schema/ob_schema_struct.h"
@@ -149,7 +150,7 @@ public:
                                ObIArray<uint64_t> *out_column_ids = nullptr,
                                const bool need_all_columns = false,
                                const bool need_ora_scn = false,
-                               const SCN *min_scn = nullptr,
+                               const ObScnRange *source_range = nullptr,
                                const transaction::ObTxReadSnapshot *snapshot = nullptr);
 
   static int erase_ivf_build_helper(const ObIvfHelperKey &key);

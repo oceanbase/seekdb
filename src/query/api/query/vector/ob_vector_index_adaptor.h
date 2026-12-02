@@ -570,6 +570,7 @@ struct ObVectorIndexSharedTableInfo
 
 struct ObVectorIndexAcquireCtx
 {
+  uint64_t vbitmap_table_id_ = common::OB_INVALID_ID;
   ObTabletID inc_tablet_id_;
   ObTabletID vbitmap_tablet_id_;
   ObTabletID snapshot_tablet_id_;
@@ -578,7 +579,7 @@ struct ObVectorIndexAcquireCtx
   uint64_t data_table_id_ = common::OB_INVALID_ID;
 
   TO_STRING_KV(K_(inc_tablet_id), K_(vbitmap_tablet_id), K_(snapshot_tablet_id), K_(data_tablet_id),
-               K_(embedded_tablet_id), K_(data_table_id));
+               K_(embedded_tablet_id), K_(data_table_id), K_(vbitmap_table_id));
 };
 
 class ObPluginVectorIndexAdaptor
@@ -670,8 +671,6 @@ public:
   // for virtual table
   int fill_vector_index_info(ObVectorIndexInfo &info);
 
-  const roaring::api::roaring64_bitmap_t *get_vbitmap_ibitmap();
-  const roaring::api::roaring64_bitmap_t *get_vbitmap_dbitmap();
 
   void update_index_id_dml_scn(share::SCN &current_scn);
   void update_index_id_read_scn();
@@ -709,16 +708,8 @@ public:
   // Query Processor second
   int check_index_id_table_readnext_status(ObVectorQueryAdaptorResultContext *ctx,
                                            common::ObNewRowIterator *row_iter,
-                                           SCN query_scn,
-                                           bool is_async_mode = false);
-  // Async mode only: no read_scn parsing, uses complete_index_mem_data_incremental / build_temp_bitmap
-  int check_index_id_table_readnext_status_async(ObVectorQueryAdaptorResultContext *ctx,
-                                                 common::ObNewRowIterator *row_iter,
-                                                 SCN query_scn);
-  int build_temp_bitmap_from_index_id_table(ObVectorQueryAdaptorResultContext *ctx,
-                                            common::ObNewRowIterator *row_iter,
-                                            SCN query_scn,
-                                            blocksstable::ObDatumRow *first_row);
+                                           SCN query_scn);
+  int prepare_async_index_view(ObVectorQueryAdaptorResultContext &ctx, SCN query_scn);
   // Query Processor third
   int check_snapshot_table_wait_status(ObVectorQueryAdaptorResultContext *ctx);
 
@@ -745,11 +736,6 @@ public:
                               blocksstable::ObDatumRow *last_row,
                               ObArray<uint64_t> &i_vids,
                               ObVectorQueryAdaptorResultContext *ctx);
-  int complete_index_mem_data_incremental(ObVectorQueryAdaptorResultContext *ctx,
-                                         SCN query_scn,
-                                         ObArray<uint64_t> &i_vids);
-  // Background bitmap refresh uses the same table-scan code path as query-time refresh.
-  int update_incr_bitmap(const int64_t *vids, int64_t count);
   int prepare_delta_mem_data(roaring::api::roaring64_bitmap_t *gene_bitmap,
                              ObArray<uint64_t> &i_vids,
                              ObVectorQueryAdaptorResultContext *ctx);
