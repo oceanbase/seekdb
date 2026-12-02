@@ -1,6 +1,15 @@
+--disable_query_log
+--let $saved_compress_func = query_get_value(SELECT value FROM oceanbase.__all_virtual_sys_parameter_stat WHERE name = 'default_compress_func' LIMIT 1, value, 1)
+--let $saved_row_format = query_get_value(SELECT value FROM oceanbase.__all_virtual_sys_parameter_stat WHERE name = 'default_row_format' LIMIT 1, value, 1)
+--let $saved_lob_threshold = query_get_value(SELECT @@SESSION.ob_default_lob_inrow_threshold AS value, value, 1)
+--enable_query_log
 ALTER SYSTEM SET default_compress_func='NoNe';
 ALTER SYSTEM SET default_row_format='compact';
 SET SESSION ob_default_lob_inrow_threshold=1024;
+--disable_query_log
+let $wait_condition = SELECT (SELECT value FROM oceanbase.__all_virtual_sys_parameter_stat WHERE name = 'default_compress_func' LIMIT 1) = 'NoNe' AND (SELECT value FROM oceanbase.__all_virtual_sys_parameter_stat WHERE name = 'default_row_format' LIMIT 1) = 'compact';
+--source include/wait_condition.inc
+--enable_query_log
 CREATE TABLE opts_index_key (k INT PRIMARY KEY, t TEXT) ORGANIZATION INDEX;
 CREATE TABLE opts_index_seq (k INT, t TEXT) ORGANIZATION INDEX;
 CREATE TABLE opts_heap_key (k INT PRIMARY KEY, t TEXT) ORGANIZATION HEAP;
@@ -24,3 +33,11 @@ SELECT k,t FROM opts_overrides;
 --error 1210
 CREATE TABLE opts_inrow_error (k INT) LOB_INROW_THRESHOLD=786433;
 DROP TABLE opts_index_key,opts_index_seq,opts_heap_key,opts_heap_seq,opts_overrides;
+
+--disable_query_log
+--eval ALTER SYSTEM SET default_compress_func = '$saved_compress_func'
+--eval ALTER SYSTEM SET default_row_format = '$saved_row_format'
+--eval SET SESSION ob_default_lob_inrow_threshold = $saved_lob_threshold
+let $wait_condition = SELECT (SELECT value FROM oceanbase.__all_virtual_sys_parameter_stat WHERE name = 'default_compress_func' LIMIT 1) = '$saved_compress_func' AND (SELECT value FROM oceanbase.__all_virtual_sys_parameter_stat WHERE name = 'default_row_format' LIMIT 1) = '$saved_row_format';
+--source include/wait_condition.inc
+--enable_query_log
