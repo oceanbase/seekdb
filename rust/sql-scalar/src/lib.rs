@@ -258,6 +258,7 @@ pub enum Error {
         left: u64,
         right: u64,
     },
+    SignedSubtractOverflow { left: i128, right: i128 },
     MixedIntegerOverflow {
         operation: IntegerOperation,
         signed: i64,
@@ -363,7 +364,10 @@ impl IntegerOperation {
             Self::Sub if signed_left => signed - unsigned,
             Self::Sub => unsigned - signed,
             Self::Mul => signed * unsigned,
-            Self::Div | Self::Mod => return None,
+            Self::Div if signed_left => signed.checked_div(unsigned)?,
+            Self::Div => unsigned.checked_div(signed)?,
+            Self::Mod if !signed_left => unsigned.checked_rem(signed)?,
+            Self::Mod => return None,
         };
         u64::try_from(result).ok()
     }
@@ -373,6 +377,15 @@ impl IntegerOperation {
 pub enum DivisionByZero {
     Null,
     Error,
+}
+
+impl DivisionByZero {
+    fn result(self) -> Result<Value, Error> {
+        match self {
+            Self::Null => Ok(Value::Null),
+            Self::Error => Err(Error::DivisionByZero),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -548,7 +561,25 @@ impl BinaryOp {
                     Err(error) => Err(Error::Decimal(error)),
                 };
             }
+            SubSigned if matches!(left, Value::Unsigned(_)) || matches!(right, Value::Unsigned(_)) => {
+                let as_integer = |value: &Value| match value {
+                    Value::Signed(value) => Ok(i128::from(*value)),
+                    Value::Unsigned(value) => Ok(i128::from(*value)),
+                    _ => Err(Error::TypeMismatch),
+                };
+                let (left, right) = (as_integer(left)?, as_integer(right)?);
+                return i64::try_from(left - right)
+                    .map(Value::Signed)
+                    .map_err(|_| Error::SignedSubtractOverflow { left, right });
+            }
             AddSigned | SubSigned | MulSigned | DivSigned(_) | ModSigned(_) => {
+                if let (ModSigned(policy), Value::Signed(left), Value::Unsigned(right)) = (self, left, right) {
+                    return if *right == 0 {
+                        policy.result()
+                    } else {
+                        Ok(Value::Signed((i128::from(*left) % i128::from(*right)) as i64))
+                    };
+                }
                 let (Value::Signed(left), Value::Signed(right)) = (left, right) else {
                     return Err(Error::TypeMismatch);
                 };
@@ -557,10 +588,7 @@ impl BinaryOp {
                     SubSigned => IntegerOperation::Sub,
                     MulSigned => IntegerOperation::Mul,
                     DivSigned(policy) | ModSigned(policy) if *right == 0 => {
-                        return match policy {
-                            DivisionByZero::Null => Ok(Value::Null),
-                            DivisionByZero::Error => Err(Error::DivisionByZero),
-                        };
+                        return policy.result();
                     }
                     DivSigned(_) => IntegerOperation::Div,
                     ModSigned(_) => IntegerOperation::Mod,
@@ -578,8 +606,13 @@ impl BinaryOp {
                     _ => None,
                 };
                 if let Some((signed, unsigned, signed_left)) = mixed {
-                    if matches!(operation, IntegerOperation::Div | IntegerOperation::Mod) {
+                    if matches!(operation, IntegerOperation::Mod) && signed_left {
                         return Err(Error::TypeMismatch);
+                    }
+                    if matches!(operation, IntegerOperation::Div | IntegerOperation::Mod)
+                        && (if signed_left { unsigned == 0 } else { signed == 0 })
+                    {
+                        return policy.result();
                     }
                     return operation
                         .checked_mixed_unsigned(signed, unsigned, signed_left)
@@ -590,10 +623,7 @@ impl BinaryOp {
                     return Err(Error::TypeMismatch);
                 };
                 if *right == 0 && matches!(operation, IntegerOperation::Div | IntegerOperation::Mod) {
-                    return match policy {
-                        DivisionByZero::Null => Ok(Value::Null),
-                        DivisionByZero::Error => Err(Error::DivisionByZero),
-                    };
+                    return policy.result();
                 }
                 return operation
                     .checked_unsigned(*left, *right)

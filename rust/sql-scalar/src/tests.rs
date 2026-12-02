@@ -19,6 +19,50 @@ fn signed(value: i64) -> Node {
 }
 
 #[test]
+fn mixed_integer_operators_use_the_declared_result_sign() {
+    let strict = DivisionByZero::Error;
+    let program = Program::prepare(vec![
+        Node::Input(0),
+        Node::Input(1),
+        Node::Binary(BinaryOp::Unsigned(IntegerOperation::Div, strict), 0, 1),
+        Node::Binary(BinaryOp::ModSigned(strict), 0, 1),
+        Node::Binary(BinaryOp::Unsigned(IntegerOperation::Mod, strict), 0, 1),
+        Node::Binary(BinaryOp::SubSigned, 0, 1),
+    ])
+    .unwrap();
+
+    assert_eq!(
+        program.evaluate(2, &[Value::Signed(-1), Value::Unsigned(4)]),
+        Ok(Value::Unsigned(0)),
+    );
+    assert_eq!(
+        program.evaluate(2, &[Value::Signed(-11), Value::Unsigned(4)]),
+        Err(Error::MixedIntegerOverflow {
+            operation: IntegerOperation::Div,
+            signed: -11,
+            unsigned: 4,
+            signed_left: true,
+        }),
+    );
+    assert_eq!(
+        program.evaluate(2, &[Value::Unsigned(1), Value::Signed(0)]),
+        Err(Error::DivisionByZero),
+    );
+    assert_eq!(
+        program.evaluate(3, &[Value::Signed(i64::MIN), Value::Unsigned(u64::MAX)]),
+        Ok(Value::Signed(i64::MIN)),
+    );
+    assert_eq!(
+        program.evaluate(4, &[Value::Unsigned(11), Value::Signed(i64::MIN)]),
+        Ok(Value::Unsigned(11)),
+    );
+    assert_eq!(
+        program.evaluate(5, &[Value::Unsigned(u64::MAX - 1), Value::Unsigned(u64::MAX)]),
+        Ok(Value::Signed(-1)),
+    );
+}
+
+#[test]
 fn unicode_collation_expands_weights_and_applies_sql_space_padding() {
     let collation = TextCollation::Utf8mb4UnicodeCi;
     for (left, right, expected) in [
