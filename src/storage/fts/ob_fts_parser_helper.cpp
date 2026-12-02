@@ -21,48 +21,40 @@
 #define USING_LOG_PREFIX STORAGE_FTS
 
 #include "storage/fts/ob_fts_parser_helper.h"
+#include "rust/fulltext_analysis.h"
 #include <cinttypes>
 
 #include "common/json_type/ob_json_base.h"
-#include "share/ob_force_print_log.h"
-#include "storage/fts/dict/ob_ft_dict_hub.h"
-#include "storage/fts/ob_beng_ft_parser.h"
-#include "storage/fts/ob_ik_ft_parser.h"
-#include "storage/fts/ob_ngram2_ft_parser.h"
-#include "storage/fts/ob_ngram_ft_parser.h"
 #include "data_plane/fts/ob_fts_parser_property.h"
-#include "storage/fts/ob_fts_stop_word.h"
-#include "storage/fts/ob_whitespace_ft_parser.h"
 
 namespace oceanbase
 {
 namespace storage
 {
-
-const char *ObFTParser::NAME_STR[ObFTParser::ParserType::FTP_MAX] = {
-#define FT_PARSER_TYPE(ftp_type, parser_name) #parser_name,
-  FTS_BUILD_IN_PARSER_LIST
-#undef FT_PARSER_TYPE
-};
-
-bool ObFTParser::is_builtin() const
+namespace
 {
-  bool is_builtin = false;
-#define FT_PARSER_TYPE(ftp_type, parser_name) is_builtin = is_builtin || is_##parser_name();
-  FTS_BUILD_IN_PARSER_LIST
-#undef FT_PARSER_TYPE
-  return is_builtin;
+rust::Slice<const uint8_t> analysis_bytes(const char *ptr, const size_t size)
+{
+  return {reinterpret_cast<const uint8_t *>(ptr), size};
 }
+
+rust::Slice<const uint8_t> analysis_bytes(const common::ObString &text)
+{
+  return analysis_bytes(text.ptr(), text.length());
+}
+} // namespace
+
 
 int ObFTParser::init(const common::ObString &parser_name)
 {
   int ret = OB_SUCCESS;
   if (OB_FAIL(parser_name_.set_name(parser_name))) {
-  } else if (!is_builtin()) {
+  } else if (fulltext_analysis::ParserKind::Unknown == (kind_ = fulltext_analysis::parse_parser(
+                 analysis_bytes(parser_name_.str(), parser_name_.len())))) {
     ret = OB_FUNCTION_NOT_DEFINED;
     LOG_USER_ERROR(OB_FUNCTION_NOT_DEFINED, parser_name.length(), parser_name.ptr());
   } else {
-    parser_version_ = BUILTIN_VERSION;
+    parser_version_ = 1;
   }
   return ret;
 }
@@ -89,10 +81,11 @@ int ObFTParser::parse_from_str(const char *parser_name, const int64_t buf_len)
     } else if (OB_FAIL(ob_strtoll(token, end_ptr, parser_version_))) {
     } else if (OB_NOT_NULL(token = STRTOK_R(nullptr, ".", &saveptr))) {
       ret = OB_ERR_UNEXPECTED;
-    } else if (!is_builtin()) {
+    } else if (fulltext_analysis::ParserKind::Unknown == (kind_ = fulltext_analysis::parse_parser(
+                 analysis_bytes(parser_name_.str(), parser_name_.len())))) {
       ret = OB_FUNCTION_NOT_DEFINED;
       LOG_USER_ERROR(OB_FUNCTION_NOT_DEFINED, static_cast<int>(buf_len), parser_name);
-    } else if (OB_UNLIKELY(!is_valid())) {
+    } else if (OB_UNLIKELY(parser_version_ < 0)) {
       ret = OB_INVALID_ARGUMENT;
     }
   }
@@ -107,7 +100,7 @@ int ObFTParser::serialize_to_str(char *buf, const int64_t buf_len)
   int64_t pos = 0;
   if (OB_ISNULL(buf) || OB_UNLIKELY(buf_len < OB_FT_PARSER_NAME_LENGTH)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_UNLIKELY(!is_valid())) {
+  } else if (OB_UNLIKELY(parser_version_ < 0 || kind_ == fulltext_analysis::ParserKind::Unknown)) {
     ret = OB_NOT_SUPPORTED;
   } else if (OB_FAIL(common::databuff_printf(buf, buf_len, pos, "%.*s.%" PRId64,
           static_cast<int>(parser_name_.len()), parser_name_.str(),
@@ -116,210 +109,7 @@ int ObFTParser::serialize_to_str(char *buf, const int64_t buf_len)
   return ret;
 }
 
-int ObFTParser::get_desc(const ObIFTParserDesc *&parser_desc) const
-{
-  int ret = OB_SUCCESS;
-  parser_desc = nullptr;
-  if (OB_UNLIKELY(!is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (is_space()) {
-    static const ObWhiteSpaceFTParserDesc desc;
-    parser_desc = &desc;
-  } else if (is_ngram()) {
-    static const ObNgramFTParserDesc desc;
-    parser_desc = &desc;
-  } else if (is_beng()) {
-    static const ObBasicEnglishFTParserDesc desc;
-    parser_desc = &desc;
-  } else if (is_ik()) {
-    static const ObIKFTParserDesc desc;
-    parser_desc = &desc;
-  } else if (is_ngram2()) {
-    static const ObNgram2FTParserDesc desc;
-    parser_desc = &desc;
-  } else {
-    ret = OB_FUNCTION_NOT_DEFINED;
-  }
-  return ret;
-}
-////////////////////////////////////////////////////////////////////////////////
-// ObFTParseData
-
-static ObFTParseData *g_ftparse_data = nullptr;
-static constexpr const char *FTPARSE_DATA_MEMORY_LABEL = "FtParse";
-
-int ObFTParseData::init_global()
-{
-  int ret = OB_SUCCESS;
-  if (OB_NOT_NULL(g_ftparse_data)) {
-    ret = OB_INIT_TWICE;
-  } else if (OB_ISNULL(g_ftparse_data = OB_NEW(ObFTParseData, FTPARSE_DATA_MEMORY_LABEL))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (OB_FAIL(g_ftparse_data->init())) {
-  }
-  return ret;
-}
-
-void ObFTParseData::deinit_global()
-{
-  if (OB_NOT_NULL(g_ftparse_data)) {
-    OB_DELETE(ObFTParseData, FTPARSE_DATA_MEMORY_LABEL, g_ftparse_data);
-    g_ftparse_data = nullptr;
-  }
-}
-
-ObFTParseData &ObFTParseData::instance()
-{
-  return *g_ftparse_data;
-}
-
-ObFTParseData::~ObFTParseData()
-{
-  destroy();
-}
-
-int ObFTParseData::init()
-{
-  int ret = OB_SUCCESS;
-  lib::ObMemAttr mem_attr;
-  mem_attr.label_ = FTPARSE_DATA_MEMORY_LABEL;
-
-  if (OB_FAIL(handler_allocator_.init(lib::ObMallocAllocator::get_instance(),
-                                      OB_MALLOC_NORMAL_BLOCK_SIZE,
-                                      mem_attr))) {
-  } else if (OB_FAIL(init_and_set_stopword_list())) {
-  } else if (OB_FAIL(init_dict_hub())) {
-  } else {
-    is_inited_ = true;
-    FLOG_INFO("succeeded to initialize fulltext parser data", KP(this));
-  }
-
-  if (OB_UNLIKELY(!is_inited_)) {
-    destroy();
-  }
-  return ret;
-}
-
-int ObFTParseData::init_and_set_stopword_list()
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(stop_word_checker_ = OB_NEWx(ObStopWordChecker, &handler_allocator_))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (OB_FAIL(stop_word_checker_->init())) {
-  }
-
-  if (OB_FAIL(ret)) {
-    OB_DELETEx(ObStopWordChecker, &handler_allocator_, stop_word_checker_);
-    stop_word_checker_ = nullptr;
-  }
-
-  return ret;
-}
-
-int ObFTParseData::init_dict_hub()
-{
-  // make dict
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(dict_hub_ = OB_NEWx(ObFTDictHub, &handler_allocator_))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (OB_FAIL(dict_hub_->init())) {
-  }
-  return ret;
-}
-
-void ObFTParseData::destroy()
-{
-  if (OB_NOT_NULL(stop_word_checker_)) {
-    stop_word_checker_->destroy();
-    OB_DELETEx(ObStopWordChecker, &handler_allocator_, stop_word_checker_);
-    stop_word_checker_ = nullptr;
-  }
-
-  if (!OB_ISNULL(dict_hub_)) {
-    dict_hub_->destroy();
-    dict_hub_->~ObFTDictHub();
-    handler_allocator_.free(dict_hub_);
-    dict_hub_ = nullptr;
-  }
-
-  handler_allocator_.reset();
-  is_inited_ = false;
-}
-
-int ObFTParseData::get_dict_hub(ObFTDictHub *&hub)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(dict_hub_)) {
-    ret = OB_NOT_INIT;
-  } else {
-    hub = dict_hub_;
-  }
-  return ret;
-}
-
-////////////////////////////////////////////////////////////////////////////////
-// ObFTParseHelper
-int ObFTParseHelper::segment(
-    const ObFTParserProperty &property,
-    const int64_t parser_version,
-    const ObIFTParserDesc *parser_desc,
-    const ObCharsetInfo *cs,
-    const char *ft,
-    const int64_t ft_len,
-    common::ObIAllocator &allocator,
-    ObAddWord &add_word)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(parser_version < 0 || nullptr == parser_desc || nullptr == cs || nullptr == ft || 0 >= ft_len)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    ObFTParserParam param;
-    ObITokenIterator *iter = nullptr;
-    param.allocator_ = &allocator;
-    param.cs_ = cs;
-    param.fulltext_ = ft;
-    param.ft_length_ = ft_len;
-    param.parser_version_ = parser_version;
-    param.ngram_token_size_ = property.ngram_token_size_;
-    param.ik_param_.mode_
-        = (property.ik_mode_smart_ ? ObFTIKParam::Mode::SMART : ObFTIKParam::Mode::MAX_WORD);
-    param.min_ngram_size_ = property.min_ngram_token_size_;
-    param.max_ngram_size_ = property.max_ngram_token_size_;
-
-    if (OB_FAIL(parser_desc->segment(&param, iter))) {
-    } else if (OB_ISNULL(iter)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      const char *word = nullptr;
-      int64_t word_len = 0;
-      int64_t char_cnt = 0;
-      int64_t word_freq = 0;
-      while (OB_SUCC(ret)) {
-        if (OB_FAIL(iter->get_next_token(word, word_len, char_cnt, word_freq))) {
-          if (OB_ITER_END != ret) {
-          }
-        } else if (OB_FAIL(add_word.process_word(word, word_len, char_cnt, word_freq))) {
-        }
-      }
-      if (OB_ITER_END == ret) {
-        ret = OB_SUCCESS;
-      }
-    }
-    if (OB_NOT_NULL(iter)) {
-      parser_desc->free_token_iter(&param, iter);
-      iter = nullptr;
-    }
-  }
-  return ret;
-}
-
-ObFTParseHelper::ObFTParseHelper()
-    : allocator_(nullptr),
-    parser_desc_(nullptr),
-    parser_name_(),
-    add_word_flag_(),
-    parser_property_(),
-    is_inited_(false)
+ObFTParseHelper::ObFTParseHelper() : allocator_(nullptr), analysis_(nullptr), parser_name_()
 {
 }
 
@@ -334,32 +124,67 @@ int ObFTParseHelper::init(
     const common::ObString &parser_properties)
 {
   int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(is_inited_)) {
+  if (nullptr != analysis_) {
     ret = OB_INIT_TWICE;
   } else if (OB_ISNULL(allocator) || OB_UNLIKELY(parser_name.empty())) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(parser_name_.parse_from_str(parser_name.ptr(), parser_name.length()))) {
-  } else if (OB_FAIL(parser_property_.parse_for_parser_helper(parser_name_, parser_properties))) {
-  } else if (OB_FAIL(parser_name_.get_desc(parser_desc_))) {
-  } else if (OB_ISNULL(parser_desc_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(set_add_word_flag(*parser_desc_))) {
   } else {
-    allocator_ = allocator;
-    is_inited_ = true;
+    ObFTParser parser;
+    if (OB_FAIL(parser.parse_from_str(parser_name.ptr(), parser_name.length()))) {
+    } else {
+      ret = open_analysis(allocator, parser, parser_properties, nullptr);
+    }
   }
-  if (OB_FAIL(ret) && OB_UNLIKELY(!is_inited_)) {
-    reset();
+  return ret;
+}
+
+int ObFTParseHelper::init(
+    common::ObIAllocator *allocator,
+    const ObFTParser &parser,
+    const common::ObString &parser_properties,
+    common::ObCollationType collation)
+{
+  return open_analysis(allocator, parser, parser_properties, &collation);
+}
+
+int ObFTParseHelper::open_analysis(
+    common::ObIAllocator *allocator,
+    const ObFTParser &parser,
+    const common::ObString &parser_properties,
+    const common::ObCollationType *collation)
+{
+  int ret = OB_SUCCESS;
+  using fulltext_analysis::ConfigStatus;
+  if (nullptr != analysis_) {
+    ret = OB_INIT_TWICE;
+  } else if (OB_ISNULL(allocator)) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (nullptr != collation && parser.kind() == fulltext_analysis::ParserKind::Ik
+             && ObCharset::charset_type_by_coll(*collation) != CHARSET_UTF8MB4) {
+    ret = ObFTParserJsonProps::report_config_error(parser, ConfigStatus::IkCharset);
+  } else {
+    ConfigStatus status;
+    auto *analysis = fulltext_analysis::open_analysis(
+        parser.kind(), analysis_bytes(parser_properties), status);
+    if (nullptr == analysis) {
+      ret = nullptr == collation ? OB_INVALID_ARGUMENT
+                                 : ObFTParserJsonProps::report_config_error(parser, status);
+    } else {
+      analysis_ = analysis;
+      parser_name_ = parser;
+      allocator_ = allocator;
+    }
   }
   return ret;
 }
 
 void ObFTParseHelper::reset()
 {
-  parser_desc_ = nullptr;
+  if (nullptr != analysis_) {
+    auto analysis = rust::Box<fulltext_analysis::Analysis>::from_raw(analysis_);
+    analysis_ = nullptr;
+  }
   allocator_ = nullptr;
-  add_word_flag_.clear();
-  is_inited_ = false;
 }
 
 int ObFTParseHelper::segment(
@@ -370,34 +195,45 @@ int ObFTParseHelper::segment(
     ObFTWordMap &words) const
 {
   int ret = OB_SUCCESS;
-  const ObCharsetInfo *cs = nullptr;
-  ObCollationType type = meta.get_collation_type();
-  if (OB_UNLIKELY(!is_inited_)) {
+  const auto collation = meta.get_collation_type();
+  if (nullptr == analysis_) {
     ret = OB_NOT_INIT;
-  } else if (OB_ISNULL(allocator_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_UNLIKELY(CS_TYPE_INVALID == type || type >= CS_TYPE_PINYIN_BEGIN_MARK)) {
+  } else if (OB_ISNULL(fulltext) || fulltext_len <= 0 ||
+             collation == CS_TYPE_INVALID || collation >= CS_TYPE_PINYIN_BEGIN_MARK) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_ISNULL(cs = common::ObCharset::get_charset(type))) {
-    ret = OB_ERR_UNEXPECTED;
+  } else if (analysis_->requires_utf8mb4() &&
+             common::ObCharset::charset_type_by_coll(collation) != common::CHARSET_UTF8MB4) {
+    ret = OB_NOT_SUPPORTED;
   } else {
     words.reuse();
-    ObAddWord add_word(parser_property_, meta, add_word_flag_, *allocator_, words);
-    if (OB_FAIL(segment(
-                    parser_property_,
-                    parser_name_.get_parser_version(),
-                    parser_desc_,
-                    cs,
-                    fulltext,
-                    fulltext_len,
-                    *allocator_,
-                    add_word))) {
+    const fulltext_analysis::Charset charset(meta.get_type(), collation);
+    const auto batch = analysis_->analyze(analysis_bytes(fulltext, fulltext_len), charset);
+    if (batch.allocation_failed) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+    } else if (batch.invalid_encoding) {
+      ret = OB_INVALID_ARGUMENT;
     } else {
-      doc_length = add_word.get_add_word_count();
+      ret = batch.error;
+    }
+    char *encoded = nullptr;
+    if (OB_SUCC(ret) && !batch.bytes.empty()) {
+      encoded = static_cast<char *>(allocator_->alloc(batch.bytes.size()));
+      if (nullptr == encoded) {
+        ret = OB_ALLOCATE_MEMORY_FAILED;
+      } else {
+        MEMCPY(encoded, batch.bytes.data(), batch.bytes.size());
+      }
+    }
+    for (size_t i = 0; OB_SUCC(ret) && i < batch.terms.size(); ++i) {
+      const auto &term = batch.terms[i];
+      const ObFTWord word(term.span.end - term.span.start,
+                          encoded + term.span.start, meta);
+      ret = words.set_refactored(word, term.frequency);
+    }
+    if (OB_SUCC(ret)) {
+      doc_length = batch.document_length;
     }
   }
-  LOG_DEBUG("ft parse segment", K(ret), K(type), K(add_word_flag_), K(parser_name_),
-      K(ObString(fulltext_len, fulltext)), K(words.size()));
   return ret;
 }
 
@@ -408,15 +244,19 @@ int ObFTParseHelper::check_is_the_same(
 {
   int ret = OB_SUCCESS;
   is_same = false;
-  if (is_inited_) {
-    storage::ObFTParser parser_name;
-    ObFTParserProperty parser_property;
-    if (OB_UNLIKELY(parser_name_str.empty())) {
-      ret = OB_INVALID_ARGUMENT;
-    } else if (OB_FAIL(parser_name.parse_from_str(parser_name_str.ptr(), parser_name_str.length()))) {
-    } else if (OB_FAIL(parser_property.parse_for_parser_helper(parser_name, parser_properties))) {
-    } else if (parser_name == parser_name_ && parser_property.is_equal(parser_property_)) {
-      is_same = true;
+  ObFTParser parser_name;
+  if (nullptr != analysis_) {
+    if (OB_FAIL(parser_name.parse_from_str(parser_name_str.ptr(), parser_name_str.length()))) {
+    } else if (parser_name == parser_name_) {
+      fulltext_analysis::ConfigStatus status;
+      auto *analysis = fulltext_analysis::open_analysis(
+          parser_name.kind(), analysis_bytes(parser_properties), status);
+      if (nullptr == analysis) {
+        ret = OB_INVALID_ARGUMENT;
+      } else {
+        auto config = rust::Box<fulltext_analysis::Analysis>::from_raw(analysis);
+        is_same = analysis_->same_config(*config);
+      }
     }
   }
   return ret;
@@ -462,14 +302,6 @@ int ObFTParseHelper::make_token_array_json(
   if (OB_FAIL(ret)) {
   } else if (OB_FAIL(tokens.finish(binary))) {
   } else if (OB_FAIL(copy_json_binary(*allocator_, binary, json_root))) {
-  }
-  return ret;
-}
-
-int ObFTParseHelper::set_add_word_flag(const ObIFTParserDesc &ftparser_desc)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ftparser_desc.get_add_word_flag(add_word_flag_))) {
   }
   return ret;
 }

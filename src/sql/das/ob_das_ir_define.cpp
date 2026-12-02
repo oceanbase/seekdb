@@ -157,8 +157,8 @@ OB_DEF_SERIALIZE(ObDASIRScanCtDef)
     search_text_,
     inv_scan_domain_id_col_, // FARM COMPAT WHITELIST
     inv_scan_doc_length_col_,
+    inv_scan_token_frequency_col_,
     match_filter_,
-    relevance_expr_,
     relevance_proj_col_,
     estimated_total_doc_cnt_,
     mode_flag_,
@@ -172,8 +172,7 @@ OB_DEF_SERIALIZE(ObDASIRScanCtDef)
   if (OB_SUCC(ret) && has_avg_doc_len_est_) {
     OB_UNIS_ENCODE(avg_doc_len_est_spec_);
   }
-  LST_DO_CODE(OB_UNIS_ENCODE,
-    avg_doc_token_cnt_expr_, parser_config_.name_, parser_config_.properties_);
+  LST_DO_CODE(OB_UNIS_ENCODE, parser_config_.name_, parser_config_.properties_);
   return ret;
 }
 
@@ -187,8 +186,8 @@ OB_DEF_DESERIALIZE(ObDASIRScanCtDef)
     search_text_,
     inv_scan_domain_id_col_, // FARM COMPAT WHITELIST 
     inv_scan_doc_length_col_,
+    inv_scan_token_frequency_col_,
     match_filter_,
-    relevance_expr_,
     relevance_proj_col_,
     estimated_total_doc_cnt_,
     mode_flag_,
@@ -204,7 +203,7 @@ OB_DEF_DESERIALIZE(ObDASIRScanCtDef)
   }
   ObString parser_name;
   ObString parser_properties;
-  LST_DO_CODE(OB_UNIS_DECODE, avg_doc_token_cnt_expr_, parser_name, parser_properties);
+  LST_DO_CODE(OB_UNIS_DECODE, parser_name, parser_properties);
   if (OB_SUCC(ret) && OB_FAIL(parser_config_.assign(
       *result_output_.get_allocator(), parser_name, parser_properties))) {
   }
@@ -220,8 +219,8 @@ OB_DEF_SERIALIZE_SIZE(ObDASIRScanCtDef)
     search_text_,
     inv_scan_domain_id_col_, // FARM COMPAT WHITELIST
     inv_scan_doc_length_col_,
+    inv_scan_token_frequency_col_,
     match_filter_,
-    relevance_expr_,
     relevance_proj_col_,
     estimated_total_doc_cnt_,
     mode_flag_,
@@ -235,8 +234,7 @@ OB_DEF_SERIALIZE_SIZE(ObDASIRScanCtDef)
   if (has_avg_doc_len_est_) {
     OB_UNIS_ADD_LEN(avg_doc_len_est_spec_);
   }
-  LST_DO_CODE(OB_UNIS_ADD_LEN,
-    avg_doc_token_cnt_expr_, parser_config_.name_, parser_config_.properties_);
+  LST_DO_CODE(OB_UNIS_ADD_LEN, parser_config_.name_, parser_config_.properties_);
   return len;
 }
 

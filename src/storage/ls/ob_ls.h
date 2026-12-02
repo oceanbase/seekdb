@@ -38,7 +38,6 @@
 #include "storage/tx/ob_keep_alive_ls_handler.h"
 #include "logservice/applyservice/ob_log_apply_service.h"
 #include "logservice/replayservice/ob_replay_handler.h"
-#include "logservice/replayservice/ob_replay_status.h"
 #include "logservice/localservice/ob_local_log_handler_set.h"
 #include "logservice/ob_log_handler.h"
 #include "storage/tablelock/ob_lock_table.h"
@@ -46,6 +45,8 @@
 #include "storage/tx_storage/ob_empty_shell_task.h"
 #include "data_plane/vector/ob_i_vector_index_runtime.h"
 #include "storage/ls/ob_freezer_define.h"
+
+namespace oceanbase::storage_io { struct BlockOwner; }
 
 namespace oceanbase
 {
@@ -132,7 +133,7 @@ public:
     DISALLOW_COPY_AND_ASSIGN(WRLockGuard);
   };
 public:
-  ObLS();
+  explicit ObLS(storage_io::BlockOwner &block_file);
   virtual ~ObLS();
   int init(const ObRestoreStatus &restore_status,
            const share::SCN &create_scn,
@@ -155,6 +156,7 @@ public:
   ObLockTable *get_lock_table() { return &lock_table_; }
   ObTxTable *get_tx_table() { return &tx_table_; }
   ObLSWRSHandler *get_ls_wrs_handler() { return &ls_wrs_handler_; }
+  storage_io::BlockOwner &block_file() const { return block_file_; }
   ObLSTabletService *get_tablet_svr() { return &ls_tablet_svr_; }
   ObFreezer *get_freezer() { return &ls_freezer_; }
   checkpoint::ObCheckpointExecutor *get_checkpoint_executor() { return &checkpoint_executor_; }
@@ -669,6 +671,7 @@ private:
   data_plane::ObIVectorIndexScheduler *vector_idx_scheduler_;
   common::ObTimer vector_idx_scheduler_timer_;
 private:
+  storage_io::BlockOwner &block_file_;
   bool is_inited_;
   
   // set running state of ls.

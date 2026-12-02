@@ -30,6 +30,12 @@ namespace oceanbase
 using namespace common;
 namespace sql
 {
+
+using share::ObIvfCacheMgrGuard;
+using share::ObIvfCentCache;
+using share::ObVectorCenterClusterHelper;
+using share::ObVectorQueryRowkeyIterator;
+
 #define IVF_GET_NEXT_ROWS_BEGIN(iter)                                    \
   bool index_end = false;                                                \
   iter->clear_evaluated_flag();                                          \

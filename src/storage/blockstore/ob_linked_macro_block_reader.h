@@ -17,7 +17,7 @@
 #pragma once
 
 #include "storage/blocksstable/ob_block_sstable_struct.h"
-#include "storage/blocksstable/ob_macro_block_handle.h"
+#include "storage/blocksstable/ob_storage_object_handle.h"
 #include "storage/blockstore/ob_linked_macro_block_struct.h"
 #include "storage/meta_mem/ob_meta_obj_struct.h"
 
@@ -40,14 +40,14 @@ public:
   ObLinkedMacroBlockReader(const ObLinkedMacroBlockReader &) = delete;
   ObLinkedMacroBlockReader &operator=(const ObLinkedMacroBlockReader &) = delete;
 
-  int init(const blocksstable::MacroBlockId &entry_block);
+  int init(storage_io::BlockOwner &blocks, const blocksstable::MacroBlockId &entry_block);
   int iter_read_block(char *&buf, int64_t &buf_len, blocksstable::MacroBlockId &block_id);
   void reset();
   ObIArray<blocksstable::MacroBlockId> &get_meta_block_list();
 
-  static int pread_block(const ObMetaDiskAddr &addr,
+  static int pread_block(storage_io::BlockOwner &blocks, const ObMetaDiskAddr &addr,
       blocksstable::ObStorageObjectHandle &handler);
-  static int read_block_by_id(const blocksstable::MacroBlockId &block_id,
+  static int read_block_by_id(storage_io::BlockOwner &blocks, const blocksstable::MacroBlockId &block_id,
       blocksstable::ObStorageObjectHandle &handler);
 
 private:
@@ -59,6 +59,7 @@ private:
   static int check_data_checksum(const char *buf, const int64_t buf_len);
 
 private:
+  storage_io::BlockOwner *blocks_ = nullptr;
   bool is_inited_;
   blocksstable::ObStorageObjectHandle handles_[2];
   int64_t handle_pos_;
@@ -75,14 +76,14 @@ public:
   ObLinkedMacroBlockItemReader(const ObLinkedMacroBlockItemReader &) = delete;
   ObLinkedMacroBlockItemReader &operator=(const ObLinkedMacroBlockItemReader &) = delete;
 
-  int init(const blocksstable::MacroBlockId &entry_block, const ObMemAttr &mem_attr);
+  int init(storage_io::BlockOwner &blocks, const blocksstable::MacroBlockId &entry_block, const ObMemAttr &mem_attr);
   int get_next_item(char *&item_buf, int64_t &item_buf_len, ObMetaDiskAddr &addr);
   void reset();
   common::ObIArray<blocksstable::MacroBlockId> &get_meta_block_list();
 
   static int get_next_block_id(const common::ObIArray<blocksstable::MacroBlockId> &block_list,
     const blocksstable::MacroBlockId &block_id, blocksstable::MacroBlockId &next_block_id);
-  static int read_item(const common::ObIArray<blocksstable::MacroBlockId> &block_list,
+  static int read_item(storage_io::BlockOwner &blocks, const common::ObIArray<blocksstable::MacroBlockId> &block_list,
     const ObMetaDiskAddr &addr, char *item_buf, int64_t &item_buf_len);
 
 private:
@@ -90,7 +91,7 @@ private:
   int parse_item(char *&item_buf, int64_t &item_buf_len, ObMetaDiskAddr &addr);
 
   static int check_item_crc(const int32_t crc, const char *item_buf, const int64_t item_buf_len);
-  static int read_large_item(const common::ObIArray<blocksstable::MacroBlockId> &block_list,
+  static int read_large_item(storage_io::BlockOwner &blocks, const common::ObIArray<blocksstable::MacroBlockId> &block_list,
     const ObMetaDiskAddr &addr, char *item_buf, int64_t &item_buf_len);
 
 private:

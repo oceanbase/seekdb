@@ -87,12 +87,14 @@ public:
     obj_ = nullptr;
   }
   static int process_sstable(
+      storage_io::BlockOwner &block_file,
       ObStorageMetaValueHandle &handle,
       const ObStorageMetaKey &key,
       const char *buf,
       const int64_t size,
       const ObTablet *tablet);
   static int process_table_store(
+      storage_io::BlockOwner &block_file,
       ObStorageMetaValueHandle &handle,
       const ObStorageMetaKey &key,
       const char *buf,
@@ -101,12 +103,14 @@ public:
   TO_STRING_KV(K_(type), KP_(obj));
 public:
   typedef int (*StorageMetaProcessor)(
+      storage_io::BlockOwner &,
       ObStorageMetaValueHandle &,
       const ObStorageMetaKey &,
       const char*,
       const int64_t,
       const ObTablet *);
   typedef int (*StorageMetaBypassProcessor)(
+      storage_io::BlockOwner &,
       const MetaType,
       common::ObSafeArenaAllocator &,
       ObStorageMetaValueHandle &,
@@ -117,6 +121,7 @@ public:
 private:
   template <typename T>
   static int bypass_process_storage_meta(
+      storage_io::BlockOwner &block_file,
       const MetaType type,
       common::ObSafeArenaAllocator &allocator,
       ObStorageMetaValueHandle &handle,
@@ -198,16 +203,19 @@ public:
   int init(const char *cache_name);
   void destory();
   int get_meta(
+      storage_io::BlockOwner &block_file,
       const ObStorageMetaValue::MetaType type,
       const ObStorageMetaKey &key,
       ObStorageMetaHandle &meta_handle,
       const ObTablet *tablet);
   int bypass_get_meta(
+      storage_io::BlockOwner &block_file,
       const ObStorageMetaValue::MetaType type,
       const ObStorageMetaKey &key,
       common::ObSafeArenaAllocator &allocator,
       ObStorageMetaHandle &meta_handle);
   int batch_get_meta_and_bypass_cache(
+      storage_io::BlockOwner &block_file,
       const common::ObIArray<ObStorageMetaValue::MetaType> &meta_types,
       const common::ObIArray<ObStorageMetaKey> &keys,
       common::ObSafeArenaAllocator &allocator,
@@ -217,6 +225,7 @@ private:
   {
   public:
     ObStorageMetaIOCallback(
+      storage_io::BlockOwner &block_file,
       common::ObIAllocator *io_allocator,
       const ObStorageMetaValue::MetaType type,
       const ObStorageMetaKey &key,
@@ -235,6 +244,7 @@ private:
 
   private:
     friend class ObStorageMetaCache;
+    storage_io::BlockOwner &block_file_;
     ObStorageMetaValue::MetaType meta_type_;
     ObStorageMetaKey key_;
     ObStorageMetaValueHandle handle_;
@@ -243,11 +253,13 @@ private:
   };
 private:
   int prefetch(
+      storage_io::BlockOwner &block_file,
       const ObStorageMetaValue::MetaType type,
       const ObStorageMetaKey &key,
       ObStorageMetaHandle &meta_handle,
       const ObTablet *tablet);
   int get_meta_and_bypass_cache(
+      storage_io::BlockOwner &block_file,
       const ObStorageMetaValue::MetaType type,
       const ObStorageMetaKey &key,
       common::ObSafeArenaAllocator &allocator,
@@ -262,6 +274,7 @@ private:
 
 template <typename T>
 int ObStorageMetaValue::bypass_process_storage_meta(
+    storage_io::BlockOwner &block_file,
     const MetaType type,
     common::ObSafeArenaAllocator &allocator,
     ObStorageMetaValueHandle &handle,
@@ -272,6 +285,7 @@ int ObStorageMetaValue::bypass_process_storage_meta(
   ObArenaAllocator tmp_allocator(common::ObMemAttr("ProcMetaVaule"));
   int64_t pos = 0;
   T t;
+  t.bind_block_file(block_file);
   char *buffer = nullptr;
   ObTimeGuard time_guard("bypass_process", 10_ms);
   if (OB_ISNULL(buf) || OB_UNLIKELY(size <= 0 || !handle.is_valid())) {

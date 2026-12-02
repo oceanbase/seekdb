@@ -90,8 +90,7 @@ public:
       K(create_index_arg_),
       K(is_retryable_ddl_),
       K(use_doc_id_),
-      K(rowkey_doc_schema_version_),
-      K(charset_type_));
+      K(rowkey_doc_schema_version_));
 
 public:
   void set_rowkey_doc_aux_table_id(const uint64_t id) { rowkey_doc_aux_table_id_ = id; }
@@ -114,6 +113,7 @@ public:
   void set_fts_doc_word_aux_task_id(const uint64_t id) { fts_doc_word_task_id_ = id; }
 
   int update_task_message(common::ObISQLClient &proxy);
+
 
 private:
   bool is_fts_task() const { return task_type_ == share::DDL_CREATE_FTS_INDEX; }
@@ -142,8 +142,6 @@ private:
       const obcall::ObCreateIndexArg *create_index_arg,
       uint64_t &index_table_id);
   int prepare();
-  int load_dictionary();
-  int get_charset_type(ObCharsetType &charset_type);
   int wait_aux_table_complement();
   int clean_on_failed();
   int submit_drop_fts_index_task();
@@ -219,7 +217,6 @@ private:
   bool is_retryable_ddl_;
   bool use_doc_id_;
   int64_t rowkey_doc_schema_version_;
-  ObCharsetType charset_type_;
 };
 
 } // end namespace rootserver

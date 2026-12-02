@@ -188,8 +188,7 @@ int ObTableHelper::create_tables_(const ObString *ddl_stmt_str)
     int64_t new_schema_version = OB_INVALID_VERSION;
     for (int64_t i = 0; OB_SUCC(ret) && i < new_tables_.count(); i++) {
       ObTableSchema &new_table = new_tables_.at(i);
-      if (OB_FAIL(ObFtsIndexBuilderUtil::try_load_and_lock_dictionary_tables(new_table, get_trans_()))) {
-      } else if (OB_FAIL(schema_service_->gen_new_schema_version(new_schema_version))) {
+      if (OB_FAIL(schema_service_->gen_new_schema_version(new_schema_version))) {
       } else if (FALSE_IT(new_table.set_schema_version(new_schema_version))) {
       } else if (new_table.is_vec_delta_buffer_type() &&
                  OB_FAIL(ObVectorIndexUtil::add_dbms_vector_jobs(get_trans_(),

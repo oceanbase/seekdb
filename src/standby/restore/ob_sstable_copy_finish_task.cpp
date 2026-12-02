@@ -147,14 +147,18 @@ int ObCopiedSSTableCreatorImpl::init_create_sstable_param_(
   return ret;
 }
 
+storage_io::BlockOwner &ObSSTableCopyFinishTask::block_file() const
+{
+  return ls_->block_file();
+}
+
 int ObCopiedSSTableCreatorImpl::do_create_sstable_(
     const ObTabletCreateSSTableParam &param,
     ObTableHandleV2 &table_handle) const
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(ObTabletCreateDeleteHelper::create_sstable(param,
-                                                         *allocator_,
-                                                         table_handle))) {
+  if (OB_FAIL(ObTabletCreateDeleteHelper::create_sstable(
+      finish_task_->block_file(), param, *allocator_, table_handle))) {
     LOG_WARN("failed to create sstable", K(ret), K(param));
   }
 
@@ -449,6 +453,7 @@ int ObSSTableCopyFinishTask::prepare_data_store_desc_(
     LOG_WARN("tablet should not be NULL", K(ret), K(tablet_id));
   } else {
     if (OB_FAIL(desc.init(
+        tablet->block_file(),
         false/*is ddl*/,
         *storage_schema,
         tablet_id,

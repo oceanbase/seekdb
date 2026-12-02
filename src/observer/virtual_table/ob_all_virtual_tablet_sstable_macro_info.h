@@ -30,6 +30,8 @@
 #include "observer/omt/ob_server_runtime_controller.h"
 #include "storage/meta_mem/ob_tablet_handle.h"
 
+namespace oceanbase::storage_io { struct BlockOwner; }
+
 namespace oceanbase
 {
 namespace storage
@@ -64,7 +66,7 @@ class ObAllVirtualTabletSSTableMacroInfo : public common::ObVirtualTableScannerI
     ROW_STORE_TYPE
   };
 public:
-  ObAllVirtualTabletSSTableMacroInfo();
+  explicit ObAllVirtualTabletSSTableMacroInfo(storage_io::BlockOwner &block_file);
   virtual ~ObAllVirtualTabletSSTableMacroInfo();
   int init(common::ObIAllocator *allocator);
   virtual int inner_get_next_row(common::ObNewRow *&row);
@@ -117,6 +119,7 @@ private:
   int get_macro_info(const blocksstable::MacroBlockId &macro_id, MacroInfo &info);
   int get_macro_info(const blocksstable::ObMacroBlockDesc &macro_desc, MacroInfo &info);
 private:
+  storage_io::BlockOwner &block_file_;
   ObTabletIterator *tablet_iter_;
   common::ObArenaAllocator tablet_allocator_;
   ObTabletHandle tablet_handle_;

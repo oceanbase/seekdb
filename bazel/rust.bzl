@@ -34,10 +34,11 @@ def rust_modules(modules, generated_headers = []):
     bridges = []
     for crate, module in modules.items():
         name = crate.replace("-", "_")
+        crate_dir = module.get("crate_dir", crate)
         cxx_bridge(
             name = name,
-            src = "//rust/" + crate + ":" + module["bridge"],
-            hdrs = ["//rust/" + crate + ":" + header for header in module.get("headers", [])],
+            src = "//rust/" + crate_dir + ":" + module["bridge"],
+            hdrs = ["//rust/" + crate_dir + ":" + header for header in module.get("headers", [])],
             deps = module.get("deps", []),
             cfgs = select({
                 platform: ['feature="%s"' % feature for feature in features]

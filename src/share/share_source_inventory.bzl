@@ -246,7 +246,6 @@ SHARE_UNITY_GROUPS = [
             "src/share/geo/ob_geo_func_buffer.cpp",
             "src/share/geo/ob_geo_func_isvalid.cpp",
             "src/share/geo/ob_geometry_cast.cpp",
-            "src/share/geo/ob_wkb_to_json_visitor.cpp",
             "src/share/geo/ob_wkb_to_json_bin_visitor.cpp",
             "src/share/geo/ob_wkb_byte_order_visitor.cpp",
             "src/share/geo/ob_geo_3d.cpp",
@@ -381,14 +380,6 @@ SHARE_UNITY_GROUPS = [
             "src/share/tablet/ob_tablet_table_iterator.cpp",
             "src/share/tablet/ob_tablet_meta_table_storage.cpp",
             "src/share/tablet/ob_tablet_to_table_history_operator.cpp",
-        ],
-    ),
-    struct(
-        name = "ob_share_text_analysis_0",
-        language = "c++",
-        srcs = [
-            "src/share/text_analysis/ob_text_analyzer.cpp",
-            "src/share/text_analysis/ob_token_stream.cpp",
         ],
     ),
     struct(

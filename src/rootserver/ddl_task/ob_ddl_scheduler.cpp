@@ -639,10 +639,6 @@ void ObDDLScheduler::DDLScanTask::runTimerTask()
   int ret = OB_SUCCESS;
   if (OB_FAIL(ObSysDDLSchedulerUtil::recover_task())) {
   }
-
-  if (OB_FAIL(ObFtsIndexBuilderUtil::try_load_dictionary())) {
-  }
-
 }
 
 int ObDDLScheduler::HeartBeatCheckTask::init()

@@ -19,10 +19,14 @@
 
 #include "observer/virtual_table/ob_virtual_table_scanner_iterator.h"  // ObVirtualTableScannerIterator
 
+namespace oceanbase::storage_io { struct BlockOwner; }
+
 namespace oceanbase
 {
 namespace observer
 {
+class ObService;
+
 class ObAllVirtualServer : public common::ObVirtualTableScannerIterator
 {
   enum COLUMN_ID_LIST
@@ -57,12 +61,14 @@ class ObAllVirtualServer : public common::ObVirtualTableScannerIterator
   };
 
 public:
-  ObAllVirtualServer();
+  ObAllVirtualServer(ObService &ob_service, const storage_io::BlockOwner &block_file);
   virtual ~ObAllVirtualServer();
   int init(common::ObAddr &addr);
   virtual int inner_get_next_row(common::ObNewRow *&row);
 
 private:
+  ObService &ob_service_;
+  const storage_io::BlockOwner &block_file_;
   char ip_buf_[common::OB_IP_STR_BUFF];
   common::ObAddr addr_;
   char role_buf_[64];

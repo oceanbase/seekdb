@@ -316,7 +316,7 @@ fn native_service_retires_block_lease_before_consumed_buffer_is_released() {
     assert_eq!(read.data().unwrap(), &[0x35; 8]);
     assert_eq!(service.snapshot().unwrap().reserved_bytes, 4096);
     owner.release(block).unwrap();
-    assert_eq!(owner.allocate().unwrap(), block);
+    assert_eq!(owner.allocate().unwrap().index(), block.index());
     service.shutdown().unwrap();
     assert_eq!(read.data().unwrap(), &[0x35; 8]);
 }
@@ -467,7 +467,7 @@ fn cancellation_keeps_region_and_budget_until_physical_retirement() {
     retire(&mut engine);
     assert!(engine.active.is_empty());
     assert_eq!(engine.snapshot().reserved_bytes, 0);
-    assert_eq!(owner.allocate().unwrap(), block);
+    assert_eq!(owner.allocate().unwrap().index(), block.index());
     assert!(result.try_recv().is_err());
 }
 #[test]

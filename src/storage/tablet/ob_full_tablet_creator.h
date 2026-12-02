@@ -33,10 +33,12 @@ class ObIAllocator;
 namespace storage
 {
 
+class ObStorageMetaMemMgr;
+
 class ObFullTabletCreator final
 {
 public:
-  ObFullTabletCreator();
+  explicit ObFullTabletCreator(ObStorageMetaMemMgr &meta_mem_mgr);
   ~ObFullTabletCreator() = default;
 public:
   int init();
@@ -53,6 +55,7 @@ public:
 private:
   common::ObIAllocator &get_allocator() { return mstx_mem_ctx_->get_malloc_allocator(); }
 private:
+  ObStorageMetaMemMgr &meta_mem_mgr_;
   bool is_inited_;
   common::ObFIFOAllocator tiny_allocator_;
   int64_t created_tablets_cnt_; // tablets has been created

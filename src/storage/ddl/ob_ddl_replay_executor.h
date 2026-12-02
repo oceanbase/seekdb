@@ -102,8 +102,7 @@ protected:
 
 private:
   int do_full_replay_(
-      ObTabletHandle &tablet_handle, 
-      blocksstable::ObMacroBlockWriteInfo &write_info, 
+      ObTabletHandle &tablet_handle,
       storage::ObDDLMacroBlock &macro_block);
   int filter_redo_log_(
       const ObDDLMacroBlockRedoInfo &redo_info,

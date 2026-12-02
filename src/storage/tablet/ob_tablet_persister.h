@@ -24,7 +24,6 @@
 #include "storage/blockstore/ob_object_reader_writer.h"
 #include "storage/tablet/ob_tablet_complex_addr.h"
 #include "storage/tablet/ob_tablet_dumped_medium_info.h"
-#include "storage/blocksstable/ob_object_manager.h"
 #include "storage/blocksstable/ob_macro_block_id.h"
 
 namespace oceanbase
@@ -256,12 +255,10 @@ public:
       ObBlockInfoSet &block_info_set);
   static int transform_empty_shell(const ObTabletPersisterParam &param, const ObTablet &old_tablet, ObTabletHandle &new_handle);
 private:
-  void build_async_write_start_opt_(blocksstable::ObStorageObjectOpt &start_opt) const;
   static int inner_persist_and_transform_tablet(
     const ObTabletPersisterParam &param,
     const ObTablet &old_tablet,
     ObTabletHandle &new_handle);
-  static int inc_ref_with_macro_iter(ObTablet &tablet, ObMacroInfoIterator &macro_iter);
   static int do_copy_ids(
       blocksstable::ObMacroIdIterator &iter,
       ObBlockInfoSet::TabletMacroSet &id_set);

@@ -545,7 +545,7 @@ int ObTablesHandleArray::add_sstable(ObITable *table, const ObStorageMetaHandle 
       ObSSTable *sstable = nullptr;
       ObStorageMetaValue::MetaType meta_type = ObStorageMetaValue::MetaType::SSTABLE;
 
-      if (OB_FAIL(meta_cache.get_meta(meta_type, meta_key, handle, nullptr))) {
+      if (OB_FAIL(meta_cache.get_meta(static_cast<ObSSTable *>(table)->block_file(), meta_type, meta_key, handle, nullptr))) {
       } else if (OB_FAIL(handle.get_sstable(sstable))) {
       } else if (OB_FAIL(table_handle.set_sstable(sstable, handle))) {
       }

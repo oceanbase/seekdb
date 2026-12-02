@@ -48,32 +48,6 @@ protected:
 // fast column convert is a type of optimization that removes postfix calculation from ObExprColumnConvert postfix expression
 // fast column convert's value only comes from the constants of param store, or a column in the current row
 // and cannot be the result of an expression calculation
-class ObFastColumnConvExpr : public ObBaseExprColumnConv, public ObFastExprOperator
-{
-public:
-  explicit ObFastColumnConvExpr(common::ObIAllocator &alloc);
-  virtual ~ObFastColumnConvExpr() {}
-  int assign(const ObFastExprOperator &other);
-  virtual int calc(common::ObExprCtx &expr_ctx, const common::ObNewRow &row, common::ObObj &result) const;
-  OB_INLINE void set_column_type(const ObExprResType &column_type) { column_type_ = column_type; }
-  OB_INLINE const ObExprResType &get_column_type() const { return column_type_; }
-  OB_INLINE void set_column(int64_t column_index) { value_item_.set_column(column_index); }
-  int set_const_value(const common::ObObj &value);
-  OB_INLINE void set_value_accuracy(const common::ObAccuracy &accuracy) { value_item_.set_accuracy(accuracy); }
-  OB_INLINE int set_column_info(const ObString &column_info)
-  { return ob_write_string(alloc_, column_info, column_info_); }
-  OB_INLINE bool has_column_info() const { return !column_info_.empty(); }
-  OB_INLINE const ObString &get_column_info() const { return column_info_; }
-  /// Print expression
-  VIRTUAL_TO_STRING_KV(K_(column_type),
-                       K_(value_item),
-                       K_(column_info));
-private:
-  ObExprResType column_type_;
-  ObPostExprItem value_item_;
-  ObString column_info_;
-};
-
 class ObExprColumnConv : public ObBaseExprColumnConv, public ObFuncExprOperator
 {
 public:

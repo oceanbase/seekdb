@@ -45,68 +45,11 @@ static OB_INLINE ObExpr *get_column_info_expr(const ObExpr &expr)
       ? expr.args_[expr.arg_cnt_ - 1] : nullptr;
 }
 
-ObFastColumnConvExpr::ObFastColumnConvExpr(ObIAllocator &alloc)
-    : ObBaseExprColumnConv(alloc),
-      ObFastExprOperator(T_FUN_COLUMN_CONV),
-      column_type_(),
-      value_item_(),
-      column_info_()
-{
-}
-
-int ObFastColumnConvExpr::assign(const ObFastExprOperator &other)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(other.get_op_type() != T_FUN_COLUMN_CONV)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    const ObFastColumnConvExpr &other_conv = static_cast<const ObFastColumnConvExpr&>(other);
-    column_type_ = other_conv.column_type_;
-    value_item_ = other_conv.value_item_;
-    if (OB_FAIL(ob_write_string(alloc_, other_conv.column_info_, column_info_))) {
-    }
-  }
-  return ret;
-}
-
-int ObFastColumnConvExpr::calc(ObExprCtx &expr_ctx, const ObNewRow &row, ObObj &result) const
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(OB_ISNULL(expr_ctx.my_session_))) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    bool is_strict = is_strict_mode(expr_ctx.my_session_->get_sql_mode());
-    const ObObj *value = NULL;
-    const ObString *column_info = NULL;
-    if (has_column_info()) {
-      column_info = &column_info_;
-    }
-    if (OB_FAIL(value_item_.get_item_value_directly(*expr_ctx.phy_plan_ctx_, row, value))) {
-    } else if (OB_FAIL(ObSqlExpressionUtil::expand_array_params(expr_ctx, *value, value))) {
-    } else if (OB_FAIL(ObExprColumnConv::convert_skip_null_check(result, *value, column_type_,
-                                         is_strict, expr_ctx.column_conv_ctx_,
-                                         &str_values_, column_info))) {
-    }
-  }
-  return ret;
-}
-
-int ObFastColumnConvExpr::set_const_value(const ObObj &value)
-{
-  int ret = OB_SUCCESS;
-  ObObj tmp;
-  if (OB_FAIL(ob_write_obj(alloc_, value, tmp))) {
-  } else if (OB_FAIL(value_item_.assign(tmp))) {
-  }
-  return ret;
-}
-
 ObExprColumnConv::ObExprColumnConv(ObIAllocator &alloc)
     : ObBaseExprColumnConv(alloc),
       ObFuncExprOperator(alloc, T_FUN_COLUMN_CONV, N_COLUMN_CONV, -1, NOT_VALID_FOR_GENERATED_COL, NOT_ROW_DIMENSION,
                          INTERNAL_IN_MYSQL_MODE)
 {
-  disable_operand_auto_cast();
   // obexprcolumnconv has its own special handling, does not go through the character set auto-conversion framework
   need_charset_convert_ = false;
 }

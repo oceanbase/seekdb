@@ -36,7 +36,6 @@ namespace sql
  *    related token count: count of query token in specific document
  *
  *
- *    p_k1, p_b, p_epsilon: parameters to tune bm25 score, hard coded for now.
  */
 class ObExprBM25 : public ObFuncExprOperator
 {
@@ -56,20 +55,6 @@ public:
 
   static int eval_bm25_relevance_expr(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &res_datum);
   static int eval_batch_bm25_relevance_expr(const ObExpr &expr, ObEvalCtx &ctx, const ObBitVector &skip, const int64_t size);
-  static double eval(
-      const int64_t token_freq,
-      const int64_t doc_length,
-      const int64_t doc_freq,
-      const int64_t doc_cnt,
-      const double avg_doc_token_cnt)
-  {
-    OB_ASSERT(avg_doc_token_cnt != 0);
-    const double norm_len = doc_length / avg_doc_token_cnt;
-    const double score = query_token_weight(doc_freq, doc_cnt) * doc_token_weight(token_freq, norm_len);
-    return score;
-  }
-  static double doc_token_weight(const int64_t token_freq, const double norm_len);
-  static double query_token_weight(const int64_t doc_freq, const int64_t doc_cnt);
 public:
   static constexpr int TOKEN_DOC_CNT_PARAM_IDX = 0;
   static constexpr int TOTAL_DOC_CNT_PARAM_IDX = 1;
@@ -77,11 +62,7 @@ public:
   static constexpr int TOKEN_WEIGHT_PARAM_IDX = 3;
   static constexpr int AVG_DOC_CNT_PARAM_IDX = 4;
   static constexpr int RELATED_TOKEN_CNT_PARAM_IDX = 5;
-  static constexpr double DEFAULT_AVG_DOC_TOKEN_CNT = 10.0;
 private:
-  static constexpr double p_k1 = 1.2;
-  static constexpr double p_b = 0.75;
-  static constexpr double p_epsilon = 0.25;
   DISALLOW_COPY_AND_ASSIGN(ObExprBM25);
 };
 

@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX STORAGE
 
+#include "storage/blocksstable/ob_storage_object_rw_info.h"
 #include "rust/config.h"
 #include "ob_ddl_replay_executor.h"
 #include "share/rc/ob_server_runtime.h"
@@ -117,12 +118,8 @@ int ObDDLRedoReplayExecutor::do_replay_(ObTabletHandle &tablet_handle)
     ret = OB_INVALID_ARGUMENT;
   } else {
     const ObDDLMacroBlockRedoInfo &redo_info = log_->get_redo_info();
-    ObMacroBlockWriteInfo write_info;
     ObDDLMacroBlock macro_block;
     bool can_skip = false;
-    write_info.buffer_ = redo_info.data_buffer_.ptr();
-    write_info.size_= redo_info.data_buffer_.length();
-    write_info.io_timeout_ms_ = max(DDL_FLUSH_MACRO_BLOCK_TIMEOUT / 1000L, config::_data_storage_io_timeout() / 1000L);
     macro_block.block_type_ = redo_info.block_type_;
     macro_block.logic_id_ = redo_info.logic_id_;
     macro_block.scn_ = scn_;
@@ -133,7 +130,7 @@ int ObDDLRedoReplayExecutor::do_replay_(ObTabletHandle &tablet_handle)
     if (OB_FAIL(filter_redo_log_(redo_info, tablet_handle, can_skip))) {
     } else if (can_skip) {
     } else {
-      if (OB_FAIL(do_full_replay_(tablet_handle, write_info, macro_block))) {
+      if (OB_FAIL(do_full_replay_(tablet_handle, macro_block))) {
       }
     }
     if (OB_SERVER_OUTOF_DISK_SPACE == ret) {
@@ -194,11 +191,9 @@ int set_idem_block_checksum(ObTabletHandle &tablet_handle, const ObDDLMacroBlock
 
 int ObDDLRedoReplayExecutor::do_full_replay_(
     ObTabletHandle &tablet_handle,
-    blocksstable::ObMacroBlockWriteInfo &write_info, 
     storage::ObDDLMacroBlock &macro_block)
 {
   int ret = OB_SUCCESS;
-  ObMacroBlockHandle macro_handle;
   bool need_replay = true;
   ObTabletMemberWrapper<ObTabletTableStore> table_store_wrapper;
   int64_t checksum = 0;
@@ -224,8 +219,6 @@ int ObDDLRedoReplayExecutor::do_full_replay_(
   } else if (!need_replay) {
   } else {
     const ObDDLMacroBlockRedoInfo &redo_info = log_->get_redo_info();
-    ObStorageObjectOpt opt;
-    opt.set_data_macro_object_opt();
     ObStorageObjectHandle macro_handle;
     ObStorageObjectWriteInfo write_info;
     write_info.buffer_ = redo_info.data_buffer_.ptr();
@@ -234,9 +227,10 @@ int ObDDLRedoReplayExecutor::do_full_replay_(
     write_info.io_timeout_ms_ = max(DDL_FLUSH_MACRO_BLOCK_TIMEOUT / 1000L, config::_data_storage_io_timeout() / 1000L);
     
 
-    if (OB_FAIL(ObObjectManager::async_write_object(opt, write_info, macro_handle))) {
+    auto &blocks = tablet_handle.get_obj()->block_file();
+    if (OB_FAIL(macro_handle.allocate_and_write(blocks, write_info))) {
     } else if (OB_FAIL(macro_handle.wait())) {
-    } else if (OB_FAIL(macro_block.block_handle_.set_block_id(macro_handle.get_macro_id()))) {
+    } else if (OB_FAIL(macro_block.block_handle_.set_block_id(blocks, macro_handle.get_macro_id()))) {
     } 
 
     if (OB_FAIL(ret)) {

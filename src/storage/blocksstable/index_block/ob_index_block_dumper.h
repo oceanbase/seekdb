@@ -150,7 +150,7 @@ public:
   ~ObIndexBlockLoader();
   void reset();
   void reuse();
-  int init(common::ObIAllocator &allocator, const uint64_t data_version);
+  int init(storage_io::BlockOwner &blocks, common::ObIAllocator &allocator, const uint64_t data_version);
   int open(const ObIndexBlockInfo& index_block_info);
   int get_next_row(ObDatumRow &row);
   // get micro block only for disk info
@@ -189,6 +189,7 @@ private:
   ObIMicroBlockReader *micro_reader_;
   const ObIndexBlockInfo *index_block_info_;
   common::ObIArray<blocksstable::MacroBlockId> *macro_id_array_;
+  storage_io::BlockOwner *blocks_ = nullptr;
   ObIAllocator *io_allocator_;
   char *micro_buf_;
   int64_t curr_block_row_idx_;

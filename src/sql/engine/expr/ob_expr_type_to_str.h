@@ -39,7 +39,6 @@ public:
       : ObFuncExprOperator(alloc, type, name, param_num, valid_for_generated_col, dimension, is_internal_for_mysql),
       alloc_(alloc), str_values_(alloc)
   {
-    disable_operand_auto_cast();
   };
   virtual ~ObExprTypeToStr() {}
   virtual inline void reset();

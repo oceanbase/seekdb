@@ -22,8 +22,6 @@
 #include "sql/resolver/ddl/ob_ddl_resolver.h"
 #include "sql/resolver/expr/ob_raw_expr_util.h"
 #include "sql/syntax.h"
-#include "data_plane/fts/dict/ob_gen_dic_loader.h"
-#include "data_plane/fts/dict/ob_dic_lock_service.h"
 #include "share/ob_server_struct.h"
 #include "data_plane/fts/ob_fts_parser_helper.h"
 #include "share/schema/ob_multi_version_schema_service.h"
@@ -1706,50 +1704,32 @@ int ObFtsIndexBuilderUtil::generate_fts_parser_name_and_property(
   } else if (OB_UNLIKELY(!share::schema::is_fts_index_aux(type)
                       && !share::schema::is_fts_doc_word_aux(type))) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(generate_fts_parser_name(arg, *allocator))) {
-  } else if (OB_FAIL(generate_fts_parser_property(data_schema, arg, *allocator))) {
-  } else {
-    LOG_INFO("succeed to generate fts parser name and property", K(ret), K(arg.index_option_.parser_name_),
-        K(arg.index_option_.parser_properties_));
-  }
-  return ret;
-}
-
-int ObFtsIndexBuilderUtil::generate_fts_parser_name(
-    obcall::ObCreateIndexArg &arg,
-    ObIAllocator &allocator)
-{
-  int ret = OB_SUCCESS;
-  char *name_buf = nullptr;
-  if (OB_ISNULL(name_buf = static_cast<char *>(allocator.alloc(storage::OB_FT_PARSER_NAME_LENGTH)))) {
-    ret = common::OB_ALLOCATE_MEMORY_FAILED;
   } else {
     storage::ObFTParser parser;
-    ObString parser_name;
-    if (arg.index_option_.parser_name_.empty()) {
-      parser_name = ObString::make_string(common::OB_DEFAULT_FULLTEXT_PARSER_NAME);
-    } else {
-      parser_name = arg.index_option_.parser_name_;
-    }
-    if (OB_FAIL(parser.init(parser_name))) {
+    const ObString parser_name = arg.index_option_.parser_name_.empty()
+        ? ObString::make_string(common::OB_DEFAULT_FULLTEXT_PARSER_NAME)
+        : arg.index_option_.parser_name_;
+    char *name_buf = static_cast<char *>(allocator->alloc(storage::OB_FT_PARSER_NAME_LENGTH));
+    if (OB_ISNULL(name_buf)) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+    } else if (OB_FAIL(parser.init(parser_name))) {
     } else if (OB_FAIL(parser.serialize_to_str(name_buf, storage::OB_FT_PARSER_NAME_LENGTH))) {
+    } else if (OB_FAIL(generate_fts_parser_property(data_schema, parser, arg, *allocator))) {
     } else {
-      arg.index_option_.parser_name_ = common::ObString::make_string(name_buf);
+      arg.index_option_.parser_name_ = ObString::make_string(name_buf);
+      LOG_INFO("succeed to generate fts parser name and property", K(ret),
+          K(arg.index_option_.parser_name_), K(arg.index_option_.parser_properties_));
     }
-    if (OB_SUCC(ret)) {
-      bool is_need_load_dic = false; // not using
-      if (OB_FAIL(check_need_to_load_dic(arg.index_option_.parser_name_, is_need_load_dic))) {
-      }
+    if (OB_FAIL(ret) && OB_NOT_NULL(name_buf)) {
+      allocator->free(name_buf);
     }
-  }
-  if (OB_FAIL(ret) && OB_NOT_NULL(name_buf)) {
-    allocator.free(name_buf);
   }
   return ret;
 }
 
 int ObFtsIndexBuilderUtil::generate_fts_parser_property(
     const share::schema::ObTableSchema &data_schema,
+    const storage::ObFTParser &parser,
     obcall::ObCreateIndexArg &arg,
     ObIAllocator &allocator)
 {
@@ -1774,143 +1754,13 @@ int ObFtsIndexBuilderUtil::generate_fts_parser_property(
       }
     }
 
-    if (OB_SUCC(ret)) {
-      const storage::ObIFTParserDesc *ftparser_desc = nullptr;
-      storage::ObFTParser parser;
-      const ObCharsetInfo *cs = nullptr;
-      if (OB_ISNULL(cs = ObCharset::get_charset(collation_type))) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(parser.parse_from_str(arg.index_option_.parser_name_.ptr(),
-                                               arg.index_option_.parser_name_.length()))) {
-      } else if (OB_FAIL(parser.get_desc(ftparser_desc))) {
-      } else if (OB_ISNULL(ftparser_desc)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(ftparser_desc->check_if_charset_supported(cs))) {
-        if (OB_NOT_SUPPORTED == ret) {
-          ObSqlString message;
-          message.append_fmt("%.*s with the %s charset is",
-                             static_cast<int>(parser.get_parser_name().len()), parser.get_parser_name().str(), cs->csname);
-          LOG_USER_ERROR(OB_NOT_SUPPORTED, message.ptr());
-        }
-      }
-    }
-
     storage::ObFTParserJsonProps json_props;
 
     if (FAILEDx(json_props.init())) {
     } else if (OB_FAIL(json_props.parse_from_valid_str(arg.index_option_.parser_properties_))) {
-    } else if (OB_FAIL(json_props.rebuild_props_for_ddl(arg.index_option_.parser_name_,
-                                                        collation_type,
-                                                        true))) {
+    } else if (OB_FAIL(json_props.rebuild_props_for_ddl(parser, collation_type))) {
     } else if (OB_FAIL(json_props.to_format_json(allocator,
                                                  arg.index_option_.parser_properties_))) {
-    }
-  }
-  return ret;
-}
-
-int ObFtsIndexBuilderUtil::check_need_to_load_dic(const ObString &parser_name,
-    bool &need_to_load_dic)
-{
-  int ret = OB_SUCCESS;
-  ObString real_parser_name = parser_name;
-  need_to_load_dic = false;
-  if (parser_name.empty()) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (nullptr != real_parser_name.find('.')
-             && OB_FALSE_IT(real_parser_name = real_parser_name.split_on('.'))) {
-  } else if (is_need_dictionary(real_parser_name)) {
-    need_to_load_dic = true;
-  }
-  return ret;
-}
-
-int ObFtsIndexBuilderUtil::try_load_and_lock_dictionary_tables(
-    const ObTableSchema &index_schema,
-    ObMySQLTransaction &trans)
-{
-  int ret = OB_SUCCESS;
-  if (index_schema.is_fts_index_aux() || index_schema.is_fts_doc_word_aux()) {
-    bool need_to_load_dic = false;
-    
-    ObCharsetType charset_type = ObCharsetType::CHARSET_INVALID;
-    const ObString &parser_name = index_schema.get_parser_name();
-    ObTableSchema::const_column_iterator tmp_begin = index_schema.column_begin();
-    ObTableSchema::const_column_iterator tmp_end = index_schema.column_end();
-    if (OB_FAIL(check_need_to_load_dic(parser_name, need_to_load_dic))) {
-    } else if (need_to_load_dic) {
-      for (; OB_SUCC(ret) && tmp_begin != tmp_end; tmp_begin++) {
-        ObColumnSchemaV2 *col = (*tmp_begin);
-        if (OB_ISNULL(col)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (col->is_word_segment_column()) {
-          charset_type = col->get_charset_type();
-          break;
-        }
-      }
-      if (OB_SUCC(ret) && ObCharsetType::CHARSET_INVALID == charset_type) {
-        ret = OB_ERR_UNEXPECTED;
-      }
-      if (OB_SUCC(ret)) {
-        storage::ObDicLoaderHandle dic_loader_handle;
-        if (OB_FAIL(storage::ObGenDicLoader::get_instance().get_dic_loader(
-                                                                  parser_name,
-                                                                  charset_type,
-                                                                  dic_loader_handle))) {
-        } else if (OB_UNLIKELY(!dic_loader_handle.is_valid())) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (OB_FAIL(dic_loader_handle.get_loader()->try_load_dictionary_in_trans())) {
-        } else if (OB_FAIL(data_plane::ObDictionaryLockService::lock_tables_shared_in_transaction(
-                       *dic_loader_handle.get_loader(), trans))) {
-        }
-      }
-    }
-  }
-  return ret;
-}
-
-int ObFtsIndexBuilderUtil::try_load_dictionary()
-{
-  int ret = OB_SUCCESS;
-  storage::ObDicLoaderHandle dic_loader_handle;
-
-  DEBUG_SYNC(BEFORE_LOAD_DICTIONARY_IN_BACKGROUND);
-
-  if (OB_FAIL(storage::ObGenDicLoader::get_instance().get_dic_loader(
-          storage::ObFTSLiteral::PARSER_NAME_IK,
-          ObCharsetType::CHARSET_UTF8MB4,
-          dic_loader_handle))) {
-  } else if (OB_UNLIKELY(!dic_loader_handle.is_valid())) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(dic_loader_handle.get_loader()->try_load_dictionary_in_trans())) {
-  }
-  return ret;
-}
-
-int ObFtsIndexBuilderUtil::check_supportability_for_loader_key(const ObString &parser_name,
-    const ObCharsetType charset_type)
-{
-  int ret = OB_SUCCESS;
-  ObString real_parser_name = parser_name;
-  if (OB_UNLIKELY(parser_name.empty() ||
-                  CHARSET_INVALID == charset_type)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    if (nullptr != real_parser_name.find('.')) {
-      real_parser_name = real_parser_name.split_on('.');
-    }
-    if (0 == real_parser_name.case_compare(storage::ObFTSLiteral::PARSER_NAME_IK)) {
-      switch (charset_type)
-      {
-        case ObCharsetType::CHARSET_UTF8MB4: {
-          break;
-        }
-        default: {
-          ret = OB_NOT_SUPPORTED;
-          LOG_USER_ERROR(OB_NOT_SUPPORTED, "the charset is");
-          break;
-        }
-      }
     }
   }
   return ret;
@@ -2195,11 +2045,6 @@ int ObFtsIndexBuilderUtil::check_supportability_for_building_index(
       } else if (charset_type != col_schema->get_charset_type()) {
         ret = OB_NOT_SUPPORTED;
         LOG_USER_ERROR(OB_NOT_SUPPORTED, "create fulltext index on columns with different charset type");
-      }
-    }
-    if (OB_SUCC(ret)) {
-      if (OB_FAIL(check_supportability_for_loader_key(index_arg->index_option_.parser_name_,
-                                                      charset_type))) {
       }
     }
   }

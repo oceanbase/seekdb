@@ -16,6 +16,7 @@
 
 #include "ob_all_virtual_macro_block_marker_status.h"
 #include "observer/ob_server.h"
+#include "share/io_request.h"
 
 namespace oceanbase
 {
@@ -36,17 +37,29 @@ ObAllVirtualMacroBlockMarkerStatus::~ObAllVirtualMacroBlockMarkerStatus()
 {
 }
 
-int ObAllVirtualMacroBlockMarkerStatus::init (
-    const blocksstable::ObMacroBlockMarkerStatus &marker_status)
+int ObAllVirtualMacroBlockMarkerStatus::init(const storage_io::BlockOwner &block_file)
 {
   int ret = OB_SUCCESS;
-
+  storage_io::BlockStats stats{};
   if (start_to_read_) {
     ret = OB_INIT_TWICE;
     SERVER_LOG(WARN, "cannot init twice", K(ret));
+  } else if (OB_FAIL(convert_block_status(block_file.block_stats(stats)))) {
   } else {
-    marker_status.fill_comment(comment_, sizeof(comment_)); // ignore ret
-    marker_status_ = marker_status;
+    marker_status_.reset();
+    marker_status_.total_block_count_ = stats.total_blocks;
+    marker_status_.reserved_block_count_ = 1;
+    marker_status_.free_count_ = stats.free_blocks;
+    marker_status_.pending_free_count_ = stats.pending_release_blocks;
+    marker_status_.data_block_count_ = stats.published_data_blocks;
+    marker_status_.index_block_count_ = stats.published_metadata_blocks;
+    marker_status_.mark_finished_ = stats.ready;
+    if (stats.ready) {
+      marker_status_.hold_count_ = stats.total_blocks - 1 - stats.free_blocks
+          - stats.pending_release_blocks - stats.published_data_blocks
+          - stats.published_metadata_blocks;
+    }
+    marker_status_.fill_comment(comment_, sizeof(comment_));
     is_end_ = false;
     start_to_read_ = true;
   }

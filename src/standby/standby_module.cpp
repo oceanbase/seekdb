@@ -327,7 +327,7 @@ int StandbyModule::Impl::bootstrap_standby_()
   if (OB_FAIL(ret)) {
   } else if (OB_FAIL(ObStandbyTimestampProvider::enable())) {
     LOG_WARN("failed to prepare standby timestamp provider for bootstrap", KR(ret));
-  } else if (OB_FAIL(ObStandbyBootstrapService::bootstrap(param, source_end_scn))) {
+  } else if (OB_FAIL(ObStandbyBootstrapService::bootstrap(param, *host_, source_end_scn))) {
     LOG_WARN("failed to bootstrap standby", KR(ret));
   } else if (OB_FAIL(log_sync_service_.set_startup_target_scn(source_end_scn))) {
     LOG_WARN("failed to record standby startup replay target", KR(ret), K(source_end_scn));

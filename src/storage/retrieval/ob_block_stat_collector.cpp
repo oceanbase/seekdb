@@ -16,7 +16,7 @@
 
 #define USING_LOG_PREFIX STORAGE
 
-#include "query/engine/expr/ob_expr_bm25.h"
+#include "rust/fulltext.h"
 #include "ob_block_stat_collector.h"
 
 namespace oceanbase
@@ -126,7 +126,7 @@ int ObBM25MaxScoreParamCollector::collect_data_row(const blocksstable::ObDatumRo
     const uint64_t token_freq = data_row.storage_datums_[token_freq_data_idx_].get_uint();
     const uint64_t doc_len = data_row.storage_datums_[doc_len_data_idx_].get_uint();
     const double norm_len = static_cast<double>(doc_len);
-    const double tf_score = sql::ObExprBM25::doc_token_weight(token_freq, norm_len);
+    const double tf_score = fulltext::bm25_document_weight(token_freq, norm_len);
     if (tf_score > curr_max_score_) {
       token_freq_res_->set_uint(token_freq);
       doc_len_res_->set_uint(doc_len);
@@ -148,7 +148,7 @@ int ObBM25MaxScoreParamCollector::collect_agg_row(const blocksstable::ObDatumRow
     const uint64_t token_freq = agg_row.storage_datums_[token_freq_agg_idx_].get_uint();
     const uint64_t doc_len = agg_row.storage_datums_[doc_len_agg_idx_].get_uint();
     const double norm_len = static_cast<double>(doc_len);
-    const double tf_score = sql::ObExprBM25::doc_token_weight(token_freq, norm_len);
+    const double tf_score = fulltext::bm25_document_weight(token_freq, norm_len);
     if (tf_score > curr_max_score_ || 0 == curr_max_score_) {
       token_freq_res_->set_uint(token_freq);
       doc_len_res_->set_uint(doc_len);

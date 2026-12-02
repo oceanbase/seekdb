@@ -33,7 +33,6 @@ ObExprAutoincNextval::ObExprAutoincNextval(ObIAllocator &alloc)
                          NOT_VALID_FOR_GENERATED_COL, NOT_ROW_DIMENSION)
 {
   /* NextVal is a human-generated FuncOp */
-  disable_operand_auto_cast();
 }
 
 
@@ -53,7 +52,6 @@ ObExprAutoincNextval::ObExprAutoincNextval(
                        dimension,
                        is_internal_for_mysql)
 {
-  disable_operand_auto_cast();
 }
 
 ObExprAutoincNextval::~ObExprAutoincNextval()

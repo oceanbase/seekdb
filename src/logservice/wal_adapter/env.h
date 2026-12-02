@@ -45,6 +45,9 @@ public:
   int update_disk_soft_target(int64_t disk_soft_target);
   int get_disk_soft_target(int64_t &disk_soft_target);
   int start();
+  int start_replay(wal_rs::ReplayPosition checkpoint, uint64_t upper_scn,
+                   size_t max_bytes, size_t max_records,
+                   std::optional<::rust::Box<wal_rs::ReplayHandle>> &replay);
 
 private:
   typedef common::RWLock RWLock;

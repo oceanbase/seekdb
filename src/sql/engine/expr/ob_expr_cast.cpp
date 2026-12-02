@@ -37,7 +37,6 @@ ObExprCast::ObExprCast(ObIAllocator &alloc)
                                              2,
                                              VALID_FOR_GENERATED_COL, NOT_ROW_DIMENSION)
 {
-  disable_operand_auto_cast();
 }
 
 int ObExprCast::get_cast_inttc_len(ObExprResType &type1,

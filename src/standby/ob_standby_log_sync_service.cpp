@@ -23,7 +23,6 @@
 #include "lib/worker.h"
 #include "logservice/ob_log_handler.h"
 #include "logservice/ob_log_service.h"
-#include "logservice/replayservice/ob_log_replay_service.h"
 #include "share/ob_debug_sync.h"
 #include "share/log/types/log_define.h"
 #include "share/rc/ob_server_runtime.h"

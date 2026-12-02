@@ -17,6 +17,7 @@
 #ifndef OCEANBASE_STORAGE_OB_TABLET_POINTER
 #define OCEANBASE_STORAGE_OB_TABLET_POINTER
 
+#include <memory>
 #include "lib/lock/ob_mutex.h"
 #include "storage/meta_mem/ob_meta_obj_struct.h"
 #include "storage/multi_data_source/runtime_utility/mds_lock.h"
@@ -32,6 +33,7 @@ namespace storage
 {
 class ObLS;
 class ObTablet;
+class TabletBlockGroup;
 class ObTabletDDLKvMgr;
 struct ObTabletResidentInfo;
 typedef ObMetaObjGuard<ObTabletDDLKvMgr> ObDDLKvMgrHandle;
@@ -171,8 +173,8 @@ private:
   mds::ObMdsTableHandler mds_table_handler_;// 48B
   ObTablet *old_version_chain_; // 8B
   ObTabletAttr attr_; // 32B // protected by rw lock of tablet_map_
-  int64_t auto_part_size_; // 8B
-  DISALLOW_COPY_AND_ASSIGN(ObTabletPointer); // 344B, 360B with ENABLE_OBJ_LEAK_CHECK
+  std::shared_ptr<TabletBlockGroup> block_group_;
+  DISALLOW_COPY_AND_ASSIGN(ObTabletPointer);
 };
 
 struct ObTabletResidentInfo final

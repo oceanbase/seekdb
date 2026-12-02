@@ -52,6 +52,7 @@ ObMicroBlockDataHandle::~ObMicroBlockDataHandle()
 }
 
 void ObMicroBlockDataHandle::init(
+  storage_io::BlockOwner &block_file,
   const MacroBlockId &macro_id,
   const int64_t offset,
   const int64_t size,
@@ -59,6 +60,7 @@ void ObMicroBlockDataHandle::init(
   const int64_t data_checksum,
   ObMicroBlockHandleMgr *handle_mgr)
 {
+  block_file_ = &block_file;
   macro_block_id_ = macro_id;
   micro_info_.set(offset, size, logic_micro_id, data_checksum);
   handle_mgr_ = handle_mgr;
@@ -72,6 +74,7 @@ void ObMicroBlockDataHandle::reset()
   }
   block_state_ = ObSSTableMicroBlockState::UNKNOWN_STATE;
   macro_block_id_.reset();
+  block_file_ = nullptr;
   block_index_ = -1;
   micro_info_.reset();
   cache_handle_.reset();
@@ -86,6 +89,7 @@ void ObMicroBlockDataHandle::move_from(ObMicroBlockDataHandle& other)
 
   
   this->macro_block_id_ = other.macro_block_id_;
+  this->block_file_ = other.block_file_;
   this->block_state_ = other.block_state_;
   this->block_index_ = other.block_index_;
   this->micro_info_ = other.micro_info_;
@@ -114,6 +118,7 @@ int ObMicroBlockDataHandle::assign(const ObMicroBlockDataHandle& other)
     } else {
       
       this->macro_block_id_ = other.macro_block_id_;
+      this->block_file_ = other.block_file_;
       this->block_state_ = other.block_state_;
       this->block_index_ = other.block_index_;
       this->micro_info_ = other.micro_info_;
@@ -153,6 +158,8 @@ int ObMicroBlockDataHandle::get_micro_block_data(
       if (THIS_WORKER.get_timeout_remain() <= 0) {
         // already timeout, don't retry
         LOG_INFO("get data block data already timeout", K(ret), K(THIS_WORKER.get_timeout_remain()));
+      } else if (OB_ISNULL(block_file_)) {
+        ret = OB_NOT_INIT;
       } else {
         //try sync io
         ObMicroBlockId micro_block_id;
@@ -161,7 +168,7 @@ int ObMicroBlockDataHandle::get_micro_block_data(
         micro_block_id.size_ = micro_info_.size_;
         is_loaded_block_ = true;
         if (OB_FAIL(ObStorageCacheSuite::get_instance().get_micro_block_cache(is_data_block).load_block(
-                    micro_block_id,
+                    *block_file_, micro_block_id,
                     des_meta_,
                     micro_info_.logic_micro_id_,
                     micro_info_.data_checksum_,
@@ -410,6 +417,7 @@ int ObMicroBlockHandleMgr::init(const bool enable_prefetch_limiting, ObTableScan
 }
 
 int ObMicroBlockHandleMgr::get_micro_block_handle(
+    storage_io::BlockOwner &block_file,
     ObTableAccessContext *access_ctx,
     ObMicroIndexInfo &index_block_info,
     const bool is_data_block,
@@ -433,7 +441,7 @@ int ObMicroBlockHandleMgr::get_micro_block_handle(
   } else if (OB_ISNULL(idx_header)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(idx_header->fill_micro_des_meta(micro_block_handle.des_meta_))) {
-  } else if (FALSE_IT(micro_block_handle.init(macro_id, offset, size, index_block_info.get_logic_micro_id(),
+  } else if (FALSE_IT(micro_block_handle.init(block_file, macro_id, offset, size, index_block_info.get_logic_micro_id(),
                                               index_block_info.get_data_checksum(), this))) {
   } else if (OB_LIKELY(nullptr != ps_node)   
       && OB_SUCC(ps_node->access_mem_ptr(micro_block_handle.cache_handle_))) {
@@ -468,6 +476,7 @@ int ObMicroBlockHandleMgr::get_micro_block_handle(
 }
 
 int ObMicroBlockHandleMgr::prefetch_multi_data_block(
+    storage_io::BlockOwner &block_file,
     ObTableAccessContext *access_ctx,
     const ObMicroIndexInfo *micro_data_infos,
     ObMicroBlockDataHandle *micro_data_handles,
@@ -485,7 +494,7 @@ int ObMicroBlockHandleMgr::prefetch_multi_data_block(
     if (1 == multi_io_params.count()) {
       for (int64_t i = 0; OB_SUCC(ret) && i < multi_io_params.count(); i++) {
         const ObMicroIndexInfo &index_info = micro_data_infos[multi_io_params.prefetch_idx_[i] % max_micro_handle_cnt];
-        if (OB_FAIL(data_block_cache_->prefetch(macro_id, index_info, true,
+        if (OB_FAIL(data_block_cache_->prefetch(block_file, macro_id, index_info, true,
                                                 macro_handle, &block_io_allocator_))) {
         } else {
           ObMicroBlockDataHandle &micro_handle = micro_data_handles[multi_io_params.prefetch_idx_[i] % max_micro_handle_cnt];
@@ -497,7 +506,7 @@ int ObMicroBlockHandleMgr::prefetch_multi_data_block(
           REALTIME_MONITOR_ADD_IO_READ_BYTES(access_ctx, index_info.get_block_size());
         }
       }
-    } else if (OB_FAIL(data_block_cache_->prefetch_multi_block(macro_id,
+    } else if (OB_FAIL(data_block_cache_->prefetch_multi_block(block_file, macro_id,
                 multi_io_params,
                 true, /* use_cache */
                 macro_handle))) {
@@ -542,7 +551,7 @@ int ObMicroBlockHandleMgr::submit_async_io(
     micro_block_handle.block_state_ = ObSSTableMicroBlockState::NEED_MULTI_IO;
     ret = OB_SUCCESS;
     // continue and use prefetch in batch later
-  } else if (OB_FAIL(cache->prefetch(macro_id, index_block_info, use_cache,
+  } else if (OB_FAIL(cache->prefetch(*micro_block_handle.block_file_, macro_id, index_block_info, use_cache,
                                      macro_handle, &block_io_allocator_))) {
   } else {
     micro_block_handle.block_state_ = ObSSTableMicroBlockState::IN_BLOCK_IO;

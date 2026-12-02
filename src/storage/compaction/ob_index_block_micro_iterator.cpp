@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX STORAGE
 
+#include "storage/blocksstable/ob_storage_object_rw_info.h"
 #include "rust/config.h"
 #include "ob_index_block_micro_iterator.h"
 
@@ -167,7 +168,7 @@ int ObIndexBlockMicroIterator::init(
     read_info.macro_block_id_ = macro_desc.macro_block_id_;
     
 
-    if (OB_FAIL(ObObjectManager::async_read_object(read_info, macro_handle_))) {
+    if (OB_FAIL(macro_handle_.async_read(sstable->block_file(), read_info))) {
     } else if (OB_FAIL(macro_handle_.wait())) {
     } else if (OB_ISNULL(macro_handle_.get_buffer())
         || (OB_UNLIKELY(macro_handle_.get_data_size() != read_info.size_))) {

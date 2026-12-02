@@ -372,11 +372,9 @@ class ObScalarPushdownAggregateProgram final
 public:
   ObScalarPushdownAggregateProgram(
       ObEvalCtx &eval_ctx,
-      const bool rich_format,
       common::ObIAllocator &allocator)
     : eval_ctx_(eval_ctx),
       access_ctx_(nullptr),
-      rich_format_(rich_format),
       allocator_(allocator),
       specs_(),
       states_(),
@@ -723,13 +721,6 @@ private:
   int materialize()
   {
     int ret = OB_SUCCESS;
-    ObEvalCtx::BatchInfoScopeGuard batch_guard(eval_ctx_);
-    if (rich_format_) {
-      // Scalar aggregate output is always the first row in the returned
-      // batch.  Input projection may leave the shared eval context at a
-      // different batch index, so normalize it before initializing vectors.
-      batch_guard.set_batch_idx(0);
-    }
     for (int64_t i = 0; OB_SUCC(ret) && i < specs_.count(); ++i) {
       const ObScalarPushdownAggregateSpec &spec = specs_.at(i);
       const ObScalarPushdownAggregateState &agg_state = states_.at(i);
@@ -754,7 +745,6 @@ private:
 private:
   ObEvalCtx &eval_ctx_;
   const common::ObDatumAccessContext *access_ctx_;
-  bool rich_format_;
   common::ObIAllocator &allocator_;
   common::ObSEArray<ObScalarPushdownAggregateSpec, 4> specs_;
   common::ObSEArray<ObScalarPushdownAggregateState, 4> states_;
@@ -769,7 +759,6 @@ namespace
 int create_pushdown_aggregate_program_instance(
     ObEvalCtx &eval_ctx,
     const common::ObIArray<ObExpr *> &aggregate_exprs,
-    const bool rich_format,
     common::ObIAllocator &allocator,
     share::aggregate::ObIPushdownAggregateProgram *&program)
 {
@@ -781,7 +770,7 @@ int create_pushdown_aggregate_program_instance(
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else {
     scalar_program = new (buf) ObScalarPushdownAggregateProgram(
-        eval_ctx, rich_format, allocator);
+        eval_ctx, allocator);
     if (OB_FAIL(scalar_program->init(aggregate_exprs))) {
       scalar_program->~ObScalarPushdownAggregateProgram();
       allocator.free(scalar_program);
@@ -800,11 +789,9 @@ public:
   ObPushdownAggregatePlan(
       ObEvalCtx &eval_ctx,
       const common::ObIArray<ObExpr *> &aggregate_exprs,
-      const bool rich_format,
       common::ObIAllocator &allocator)
     : eval_ctx_(eval_ctx),
       aggregate_exprs_(aggregate_exprs),
-      rich_format_(rich_format),
       allocator_(allocator)
   {}
 
@@ -833,13 +820,12 @@ public:
       share::aggregate::ObIPushdownAggregateProgram *&program) const override
   {
     return create_pushdown_aggregate_program_instance(
-        eval_ctx_, aggregate_exprs_, rich_format_, allocator_, program);
+        eval_ctx_, aggregate_exprs_, allocator_, program);
   }
 
 private:
   ObEvalCtx &eval_ctx_;
   const common::ObIArray<ObExpr *> &aggregate_exprs_;
-  bool rich_format_;
   common::ObIAllocator &allocator_;
   DISALLOW_COPY_AND_ASSIGN(ObPushdownAggregatePlan);
 };
@@ -849,7 +835,6 @@ private:
 int create_pushdown_aggregate_plan(
     ObEvalCtx &eval_ctx,
     const common::ObIArray<ObExpr *> &aggregate_exprs,
-    const bool rich_format,
     common::ObIAllocator &allocator,
     share::aggregate::ObIPushdownAggregatePlan *&plan)
 {
@@ -861,7 +846,7 @@ int create_pushdown_aggregate_plan(
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else {
     aggregate_plan = new (buf) ObPushdownAggregatePlan(
-        eval_ctx, aggregate_exprs, rich_format, allocator);
+        eval_ctx, aggregate_exprs, allocator);
     if (OB_FAIL(aggregate_plan->validate())) {
       aggregate_plan->destroy();
       aggregate_plan = nullptr;

@@ -1073,11 +1073,13 @@ int ObLSTabletService::replay_create_tablet(
         key, old_addr,
         disk_addr,
         pool_type,
-        true /* whether to set tablet pool */))) {
+        true /* set tablet pool */,
+        tablet->block_group_))) {
     } else if (FALSE_IT(time_guard.click("CASwap"))) {
     } else if (OB_FAIL(tablet->check_and_set_initial_state())) {
     } else if (OB_FAIL(tablet->start_direct_load_task_if_need())) {
-    } else if (OB_FAIL(tablet->inc_macro_ref_cnt())) {
+    } else if (tablet->block_group_) {
+      ret = STORAGE_META_SERVICE.register_recovered_tablet(*tablet);
     }
 
     if (OB_SUCC(ret)) {
@@ -2561,7 +2563,7 @@ int ObLSTabletService::safe_update_cas_tablet(
   int ret = OB_SUCCESS;
   ObUpdateTabletPointerParam param;
   if (OB_FAIL(new_handle.get_obj()->get_updating_tablet_pointer_param(param))) {
-  } else if (OB_FAIL(STORAGE_META_SERVICE.update_tablet(key.tablet_id_, addr))) {
+  } else if (OB_FAIL(STORAGE_META_SERVICE.update_tablet(*new_handle.get_obj(), addr))) {
   } else if (FALSE_IT(time_guard.click("PersistMeta"))) {
   } else if (OB_FAIL(::oceanbase::share::server_service<::oceanbase::storage::ObStorageMetaMemMgr>()->compare_and_swap_tablet(key, old_handle, new_handle, param))) {
     LOG_ERROR("failed to compare and swap tablet", K(ret), K(key), K(addr), K(param));
@@ -2607,7 +2609,7 @@ int ObLSTabletService::safe_create_cas_tablet(
   int ret = OB_SUCCESS;
   ObUpdateTabletPointerParam param;
   if (OB_FAIL(tablet_handle.get_obj()->get_updating_tablet_pointer_param(param))) {
-  } else if (OB_FAIL(STORAGE_META_SERVICE.update_tablet(tablet_id, addr))) {
+  } else if (OB_FAIL(STORAGE_META_SERVICE.update_tablet(*tablet_handle.get_obj(), addr))) {
   } else if (FALSE_IT(time_guard.click("PersistMeta"))) {
   } else if (OB_FAIL(refresh_tablet_addr(tablet_id, param, tablet_handle))) {
     LOG_ERROR("failed to refresh tablet addr", K(ret), K(tablet_id), K(param), K(lbt()));

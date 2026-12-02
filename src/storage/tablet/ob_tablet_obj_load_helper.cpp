@@ -27,6 +27,7 @@ namespace oceanbase
 namespace storage
 {
 int ObTabletObjLoadHelper::read_from_addr(
+    storage_io::BlockOwner &block_file,
     common::ObArenaAllocator &allocator,
     const ObMetaDiskAddr &meta_addr,
     char *&buf,
@@ -44,7 +45,7 @@ int ObTabletObjLoadHelper::read_from_addr(
     read_info.io_desc_.set_mode(ObIOMode::READ);
     read_info.io_timeout_ms_ = config::_data_storage_io_timeout() / 1000;
     ObObjectReadHandle io_handle;
-    if (OB_FAIL(ObObjectReaderWriter::async_read(read_info, io_handle))) {
+    if (OB_FAIL(ObObjectReaderWriter::async_read(block_file, read_info, io_handle))) {
     } else if (OB_FAIL(io_handle.wait())) {
     } else if (OB_FAIL(io_handle.get_data(allocator, buf, buf_len))) {
     }

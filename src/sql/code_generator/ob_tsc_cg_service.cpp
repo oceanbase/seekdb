@@ -3019,7 +3019,8 @@ int ObTscCgService::generate_text_ir_spec_exprs(const ObTextRetrievalInfo &tr_in
 {
   int ret = OB_SUCCESS;
   ObSEArray<ObExpr *, 4> result_output;
-  if (OB_ISNULL(tr_info.match_expr_) || OB_ISNULL(tr_info.relevance_expr_) ||
+  if (OB_ISNULL(tr_info.match_expr_) || OB_ISNULL(tr_info.token_cnt_column_) ||
+      OB_ISNULL(tr_info.doc_length_column_) ||
       OB_ISNULL(tr_info.docid_or_rowkey_column_)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(cg_.mark_expr_self_produced(tr_info.match_expr_))) {
@@ -3032,20 +3033,25 @@ int ObTscCgService::generate_text_ir_spec_exprs(const ObTextRetrievalInfo &tr_in
 
     int64_t doc_id_col_idx = -1;
     int64_t doc_length_col_idx = -1;
+    int64_t token_frequency_col_idx = -1;
     for (int64_t i = 0; i < inv_scan_col_id.count(); ++i) {
       if (inv_scan_col_id.at(i) == doc_id_column->get_column_id()) {
         doc_id_col_idx = i;
       } else if (inv_scan_col_id.at(i) == doc_length_column->get_column_id()) {
         doc_length_col_idx = i;
+      } else if (inv_scan_col_id.at(i) == tr_info.token_cnt_column_->get_column_id()) {
+        token_frequency_col_idx = i;
       }
     }
-    if (OB_UNLIKELY(-1 == doc_id_col_idx || -1 == doc_length_col_idx)) {
+    if (OB_UNLIKELY(-1 == doc_id_col_idx || -1 == doc_length_col_idx || -1 == token_frequency_col_idx)) {
       ret = OB_ERR_UNEXPECTED;
     } else {
       text_ir_scan_ctdef.inv_scan_domain_id_col_ =
           text_ir_scan_ctdef.get_inv_idx_scan_ctdef()->pd_expr_spec_.access_exprs_.at(doc_id_col_idx);
       text_ir_scan_ctdef.inv_scan_doc_length_col_ =
           text_ir_scan_ctdef.get_inv_idx_scan_ctdef()->pd_expr_spec_.access_exprs_.at(doc_length_col_idx);
+      text_ir_scan_ctdef.inv_scan_token_frequency_col_ =
+          text_ir_scan_ctdef.get_inv_idx_scan_ctdef()->pd_expr_spec_.access_exprs_.at(token_frequency_col_idx);
       if (OB_FAIL(result_output.push_back(text_ir_scan_ctdef.inv_scan_domain_id_col_))) {
       }
     }
@@ -3066,12 +3072,7 @@ int ObTscCgService::generate_text_ir_spec_exprs(const ObTextRetrievalInfo &tr_in
   }
 
   if (OB_SUCC(ret) && tr_info.need_calc_relevance_) {
-    if (OB_ISNULL(tr_info.relevance_expr_)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(cg_.generate_rt_expr(*tr_info.relevance_expr_, text_ir_scan_ctdef.relevance_expr_))) {
-    } else if (OB_ISNULL(tr_info.avg_doc_token_cnt_)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(generate_text_avg_doc_len_est_ctdef(tr_info, text_ir_scan_ctdef))) {
+    if (OB_FAIL(generate_text_avg_doc_len_est_ctdef(tr_info, text_ir_scan_ctdef))) {
     } else {
       text_ir_scan_ctdef.has_avg_doc_len_est_ = true;
     }
@@ -3217,9 +3218,8 @@ int ObTscCgService::generate_text_avg_doc_len_est_ctdef(const ObTextRetrievalInf
   uint64_t column_id = OB_INVALID_ID;
   // reuse inv idx scan ctdef here, since we only need to access skip index of sum(token_cnt) on basline major sstable
   const ObDASScanCtDef *inv_idx_scan_ctdef = text_ir_scan_ctdef.get_inv_idx_scan_ctdef();
-  if (OB_ISNULL(tr_info.avg_doc_token_cnt_) || OB_ISNULL(tr_info.token_cnt_column_) || OB_ISNULL(inv_idx_scan_ctdef)) {
+  if (OB_ISNULL(tr_info.token_cnt_column_) || OB_ISNULL(inv_idx_scan_ctdef)) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(cg_.generate_rt_expr(*tr_info.avg_doc_token_cnt_, text_ir_scan_ctdef.avg_doc_token_cnt_expr_))) {
   } else if (OB_FAIL(avg_doc_len_est_spec.col_types_.init(1))) {
   } else if (OB_FAIL(avg_doc_len_est_spec.col_store_idxes_.init(1))) {
   } else if (OB_FAIL(avg_doc_len_est_spec.scan_col_proj_.init(1))) {

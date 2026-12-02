@@ -26,14 +26,7 @@ namespace oceanbase
 namespace sql
 {
 
-// Query-owned quarantine boundary for the existing physical retrieval
-// implementation.  Its first purpose is dependency isolation: SQL owns the
-// request, result expressions and DAS lifecycle, while the final composition
-// root owns every posting-list, scorer, scan-param and merge implementation.
-//
-// The lifecycle is intentionally coarse grained.  It mirrors the existing DAS
-// contract while modes are moved behind ObRetrievalProgram one by one; no
-// storage implementation type is allowed to appear here.
+// DAS lifecycle for the retrieval engine supplied by Observer.
 class ObIDASTextRetrievalEngine
 {
 public:
@@ -62,34 +55,15 @@ public:
 typedef int (*ObDASTextRetrievalEngineFactory)(
     common::ObIAllocator &allocator,
     ObIDASTextRetrievalEngine *&engine);
-typedef int (*ObDASTextRetrievalQueryBuilder)(
-    const ObDASIRScanCtDef *ir_ctdef,
-    ObDASIRScanRtDef *ir_rtdef,
-    common::ObIAllocator &allocator,
-    ObArray<ObString> &query_tokens,
-    ObArray<double> &boost_values,
-    ObFtsEvalNode *&root_node,
-    bool &has_duplicate_boolean_tokens);
-
 // The dispatcher is defined by query.  The final composition root installs
 // exactly one provider during process initialization, which keeps the link
 // dependency pointing from composition to query.  Missing registration fails
 // closed; there is no hidden legacy fallback in the query module.
 int install_das_text_retrieval_engine_factory(
-    ObDASTextRetrievalEngineFactory factory,
-    ObDASTextRetrievalQueryBuilder query_builder);
+    ObDASTextRetrievalEngineFactory factory);
 int create_das_text_retrieval_engine(
     common::ObIAllocator &allocator,
     ObIDASTextRetrievalEngine *&engine);
-int build_das_text_retrieval_query(
-    const ObDASIRScanCtDef *ir_ctdef,
-    ObDASIRScanRtDef *ir_rtdef,
-    common::ObIAllocator &allocator,
-    ObArray<ObString> &query_tokens,
-    ObArray<double> &boost_values,
-    ObFtsEvalNode *&root_node,
-    bool &has_duplicate_boolean_tokens);
-
 } // namespace sql
 } // namespace oceanbase
 

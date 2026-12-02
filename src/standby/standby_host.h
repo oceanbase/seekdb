@@ -91,6 +91,7 @@ public:
   virtual void reset_max_id_cache() = 0;
   virtual int refresh_schema() = 0;
 
+  virtual int check_restore_disk_space(int64_t required_size) const = 0;
   virtual int bootstrap_primary() = 0;
   virtual int report_bootstrap_telemetry() = 0;
   virtual int wait_primary_metadata_ready() = 0;

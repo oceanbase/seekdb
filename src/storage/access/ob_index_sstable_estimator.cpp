@@ -88,6 +88,7 @@ int ObIndexBlockScanEstimator::init_index_scanner(ObSSTable &sstable)
               context_.query_flag_,
               sstable.get_macro_offset()))) {
   }
+  block_file_ = &sstable.block_file();
   if (FAILEDx(sstable.get_index_tree_root(root_index_block_))) {
   }
   return ret;
@@ -338,6 +339,7 @@ int ObIndexBlockScanEstimator::prefetch_index_block_data(
   bool found = false;
   const MacroBlockId &macro_id = micro_index_info.get_macro_id();
   micro_handle.allocator_ = &allocator_;
+  micro_handle.block_file_ = block_file_;
   ObMicroBlockCacheKey key(micro_index_info);
 
   ObIMicroBlockCache *cache = nullptr;
@@ -361,7 +363,7 @@ int ObIndexBlockScanEstimator::prefetch_index_block_data(
   }
   if (OB_SUCC(ret) && !found) {
     if (OB_FAIL(micro_index_info.row_header_->fill_micro_des_meta(micro_handle.des_meta_))) {
-    } else if (OB_FAIL(cache->prefetch(macro_id, micro_index_info,
+    } else if (OB_FAIL(cache->prefetch(*block_file_, macro_id, micro_index_info,
             context_.query_flag_.is_use_block_cache(), micro_handle.io_handle_, &allocator_))) {
     } else if (ObSSTableMicroBlockState::UNKNOWN_STATE == micro_handle.block_state_) {
       

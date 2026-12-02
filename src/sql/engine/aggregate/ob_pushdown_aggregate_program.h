@@ -88,7 +88,6 @@ private:
 int create_pushdown_aggregate_plan(
     ObEvalCtx &eval_ctx,
     const common::ObIArray<ObExpr *> &aggregate_exprs,
-    const bool rich_format,
     common::ObIAllocator &allocator,
     share::aggregate::ObIPushdownAggregatePlan *&plan);
 

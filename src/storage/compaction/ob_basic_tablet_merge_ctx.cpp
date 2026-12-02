@@ -813,7 +813,7 @@ int ObBasicTabletMergeCtx::init_static_desc()
 {
   int ret = OB_SUCCESS;
   static_param_.concurrent_cnt_ = get_concurrent_cnt();
-  if (OB_FAIL(static_desc_.init(false/*is_ddl*/, *get_schema(), get_tablet_id(),
+  if (OB_FAIL(static_desc_.init(get_tablet()->block_file(), false/*is_ddl*/, *get_schema(), get_tablet_id(),
                                 get_merge_type(), get_snapshot(),
                                 static_param_.scn_range_.end_scn_,
                                 static_param_.data_version_,
