@@ -117,8 +117,7 @@ struct ObTxCreateArg
 };
 
 // Is used to store and traverse ObTxID
-const static char OB_SIMPLE_ITERATOR_LABEL_FOR_TX_ID[] = "ObTxCtxMgr";
-typedef common::ObSimpleIterator<ObTransID, OB_SIMPLE_ITERATOR_LABEL_FOR_TX_ID, 16> ObTxIDIterator;
+typedef common::ObSimpleIterator<ObTransID, 16> ObTxIDIterator;
 
 // Transaction Context Manager
 class ObLSTxCtxMgr
