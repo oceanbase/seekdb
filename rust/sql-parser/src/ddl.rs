@@ -957,7 +957,15 @@ pub struct TableIndexSyntax<'a> {
     columns: &'a [Node],
 }
 
+fn explicit_index_scope(options: &[Node]) -> Option<bool> {
+    options.iter().rev().find(|option| option.kind == Kind::IndexScope).map(index_option_global)
+}
+
 impl<'a> TableIndexSyntax<'a> {
+    pub fn explicit_global(&self) -> Option<bool> {
+        explicit_index_scope(self.options)
+    }
+
     pub fn columns(&self) -> impl ExactSizeIterator<Item = IndexColumnSyntax<'a>> {
         index_key_parts(self.columns)
     }
@@ -970,6 +978,10 @@ pub enum TableIndexSource<'a> {
 }
 
 impl CreateIndexSyntax<'_> {
+    pub fn explicit_global(&self) -> Option<bool> {
+        explicit_index_scope(self.options)
+    }
+
     pub fn has_block_size(&self) -> bool {
         self.options.iter().any(|option| option.kind == Kind::BlockSize)
     }

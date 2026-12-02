@@ -38,9 +38,60 @@ pub struct IndexTable {
     pub partitioned: bool,
 }
 
-pub struct IndexOptions {
-    pub flavor: IndexFlavor,
-    pub placement: IndexPlacement,
+impl IndexPlacement {
+    fn from_explicit_global(global: Option<bool>) -> Self {
+        match global {
+            Some(true) => Self::Global,
+            Some(false) => Self::Local,
+            None => Self::Default,
+        }
+    }
+
+    fn is_global(self, has_partition: bool) -> bool {
+        match self {
+            Self::Default => has_partition,
+            Self::Local => false,
+            Self::Global => true,
+        }
+    }
+}
+
+pub enum GlobalIndexError {
+    Fulltext,
+    Multivalue,
+    Vector,
+    SpatialOnPartitionedTable,
+}
+
+pub fn validate_global_index(flavor: IndexFlavor, table_partitioned: bool) -> Result<(), GlobalIndexError> {
+    match flavor {
+        IndexFlavor::Fulltext => Err(GlobalIndexError::Fulltext),
+        IndexFlavor::Multivalue | IndexFlavor::UniqueMultivalue => Err(GlobalIndexError::Multivalue),
+        IndexFlavor::Vector => Err(GlobalIndexError::Vector),
+        IndexFlavor::Spatial if table_partitioned => Err(GlobalIndexError::SpatialOnPartitionedTable),
+        _ => Ok(()),
+    }
+}
+
+pub struct TableIndexPlacement {
+    pub global: bool,
+    pub specified: bool,
+    pub local_with_partition: bool,
+}
+
+impl TableIndexPlacement {
+    pub const DEFAULT: Self = Self { global: false, specified: false, local_with_partition: false };
+
+    fn bind(syntax: &TableIndexSyntax<'_>) -> Self {
+        let placement = IndexPlacement::from_explicit_global(syntax.explicit_global());
+        let has_partition = syntax.partition.is_some();
+        Self {
+            global: placement.is_global(has_partition),
+            // An inline partition clause implies GLOBAL and records a specified scope.
+            specified: placement != IndexPlacement::Default || has_partition,
+            local_with_partition: placement == IndexPlacement::Local && has_partition,
+        }
+    }
 }
 
 pub struct IndexLayout {
@@ -65,7 +116,7 @@ pub trait IndexDefinitionService {
     fn target(&mut self) -> Result<IndexTable, Self::Error>;
     fn qualifier_matches(&mut self, qualifier: &[u8]) -> Result<bool, Self::Error>;
     fn name(&mut self, name: &[u8]) -> Result<(), Self::Error>;
-    fn columns_and_options(&mut self) -> Result<IndexOptions, Self::Error>;
+    fn columns_and_options(&mut self) -> Result<IndexFlavor, Self::Error>;
     fn build(&mut self, layout: IndexLayout, inherit_block_size: bool) -> Result<(), Self::Error>;
 }
 
@@ -96,29 +147,21 @@ pub fn bind_create_index<S: IndexDefinitionService>(
         return Err(MultipleVectorColumns);
     }
 
-    let options = service.columns_and_options().map_err(Semantic)?;
-    let global = match options.placement {
-        IndexPlacement::Default => syntax.partition.is_some(),
-        IndexPlacement::Global => true,
-        IndexPlacement::Local => false,
-    };
+    let flavor = service.columns_and_options().map_err(Semantic)?;
+    let placement = IndexPlacement::from_explicit_global(syntax.explicit_global());
+    let global = placement.is_global(syntax.partition.is_some());
     if global {
-        match options.flavor {
-            IndexFlavor::Fulltext => return Err(GlobalFulltext),
-            IndexFlavor::Multivalue | IndexFlavor::UniqueMultivalue => {
-                return Err(GlobalMultivalue)
-            }
-            IndexFlavor::Vector => return Err(GlobalVector),
-            IndexFlavor::Spatial if target.partitioned => {
-                return Err(GlobalSpatialOnPartitionedTable);
-            }
-            _ => {}
-        }
+        validate_global_index(flavor, target.partitioned).map_err(|error| match error {
+            GlobalIndexError::Fulltext => GlobalFulltext,
+            GlobalIndexError::Multivalue => GlobalMultivalue,
+            GlobalIndexError::Vector => GlobalVector,
+            GlobalIndexError::SpatialOnPartitionedTable => GlobalSpatialOnPartitionedTable,
+        })?;
     }
     let layout = IndexLayout {
-        flavor: options.flavor,
+        flavor,
         global,
-        explicit_placement: options.placement != IndexPlacement::Default,
+        explicit_placement: placement != IndexPlacement::Default,
     };
     service
         .build(layout, !syntax.has_block_size())
@@ -139,6 +182,7 @@ pub enum TableIndex<'a> {
     Explicit {
         syntax: TableIndexSyntax<'a>,
         columns: Vec<IndexColumnSyntax<'a>>,
+        placement: TableIndexPlacement,
     },
     PrimaryKey(&'a [Node]),
     Column { name: &'a [u8], primary: bool },
@@ -156,7 +200,8 @@ impl<'a> TableIndex<'a> {
                     return Err(TableIndexError::MultipleVectorColumns);
                 }
                 let columns = columns.collect();
-                Ok(Self::Explicit { syntax, columns })
+                let placement = TableIndexPlacement::bind(&syntax);
+                Ok(Self::Explicit { syntax, columns, placement })
             }
             TableIndexSource::PrimaryKey(columns) => Ok(Self::PrimaryKey(columns)),
             TableIndexSource::Column { name, primary } => {

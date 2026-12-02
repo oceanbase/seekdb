@@ -430,7 +430,8 @@ protected:
       const common::ObString &database_name);
   int resolve_table_options(
       rust::Slice<const peg::Node> options,
-      bool is_index_option);
+      bool is_index_option,
+      bool bind_index_scope = true);
   int resolve_table_option(
       const peg::Node &option,
       const bool is_index_option);

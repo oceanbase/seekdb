@@ -590,14 +590,17 @@ int ObDDLResolver::set_vec_column_name(const ObString &column_name)
   return ret;
 }
 
-int ObDDLResolver::resolve_table_options(rust::Slice<const peg::Node> options, bool is_index_option)
+int ObDDLResolver::resolve_table_options(rust::Slice<const peg::Node> options,
+                                        bool is_index_option, bool bind_index_scope)
 {
   int ret = OB_SUCCESS;
   if (OB_ISNULL(session_info_)) {
     ret = OB_ERR_UNEXPECTED;
   }
   for (size_t i = 0; OB_SUCC(ret) && i < options.size(); ++i) {
-    OZ(resolve_table_option(options[i], is_index_option));
+    if (bind_index_scope || options[i].kind() != peg::NodeKind::IndexScope) {
+      OZ(resolve_table_option(options[i], is_index_option));
+    }
   }
   if (OB_SUCC(ret)) {
     if (CHARSET_INVALID == charset_type_

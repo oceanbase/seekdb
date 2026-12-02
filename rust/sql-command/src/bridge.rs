@@ -47,7 +47,7 @@ use crate::index_build::{
 };
 use crate::index_definition::{
     self, CreateIndexCommand, IndexDefinitionError, IndexDefinitionService, IndexFlavor,
-    IndexLayout, IndexOptions, IndexPlacement, IndexTable, TableIndex, TableIndexError,
+    GlobalIndexError, IndexLayout, IndexTable, TableIndex, TableIndexError, TableIndexPlacement,
 };
 use crate::index_drop::{self, DropIndex, DropIndexCatalog, DropIndexFacts};
 use crate::object_privileges::{
@@ -480,10 +480,13 @@ mod ffi {
         UniqueMultivalue,
     }
 
-    enum IndexScope {
-        Default,
-        Local,
-        Global,
+    enum GlobalIndexStatus {
+        Allowed,
+        Fulltext,
+        Multivalue,
+        Vector,
+        SpatialOnPartitionedTable,
+        InvalidForm,
     }
 
     struct IndexTableResult {
@@ -510,7 +513,6 @@ mod ffi {
     struct IndexOptionsResult {
         code: i32,
         form: IndexForm,
-        scope: IndexScope,
     }
 
     struct IndexBuildLayout {
@@ -801,6 +803,9 @@ mod ffi {
         table_primary: bool,
         column_primary: bool,
         form: IndexForm,
+        global: bool,
+        scope_specified: bool,
+        local_with_partition: bool,
         hash_method: bool,
         has_name: bool,
         name: &'a [u8],
@@ -2586,6 +2591,7 @@ mod ffi {
             ctx: Pin<&mut AlterTableExecutionAdapter>,
         ) -> i32;
 
+        fn validate_global_index(form: IndexForm, table_partitioned: bool) -> GlobalIndexStatus;
         unsafe fn bind_foreign_key<'a>(node: &'a Node) -> BoundForeignKey<'a>;
         unsafe fn bind_check_constraint<'a>(
             node: &'a Node,
@@ -4697,6 +4703,33 @@ impl From<IndexFlavor> for ffi::IndexForm {
     }
 }
 
+fn index_flavor(form: ffi::IndexForm) -> Option<IndexFlavor> {
+    match form {
+        ffi::IndexForm::Normal => Some(IndexFlavor::Normal),
+        ffi::IndexForm::Unique => Some(IndexFlavor::Unique),
+        ffi::IndexForm::Spatial => Some(IndexFlavor::Spatial),
+        ffi::IndexForm::Fulltext => Some(IndexFlavor::Fulltext),
+        ffi::IndexForm::Vector => Some(IndexFlavor::Vector),
+        ffi::IndexForm::Multivalue => Some(IndexFlavor::Multivalue),
+        ffi::IndexForm::UniqueMultivalue => Some(IndexFlavor::UniqueMultivalue),
+        _ => None,
+    }
+}
+
+fn validate_global_index(form: ffi::IndexForm, table_partitioned: bool) -> ffi::GlobalIndexStatus {
+    use ffi::GlobalIndexStatus as Status;
+    let Some(flavor) = index_flavor(form) else {
+        return Status::InvalidForm;
+    };
+    match index_definition::validate_global_index(flavor, table_partitioned) {
+        Ok(()) => Status::Allowed,
+        Err(GlobalIndexError::Fulltext) => Status::Fulltext,
+        Err(GlobalIndexError::Multivalue) => Status::Multivalue,
+        Err(GlobalIndexError::Vector) => Status::Vector,
+        Err(GlobalIndexError::SpatialOnPartitionedTable) => Status::SpatialOnPartitionedTable,
+    }
+}
+
 struct IndexDefinitionCapability<'a, 'syntax> {
     ctx: Pin<&'a mut ffi::IndexDefinitionAdapter>,
     statement: &'syntax Node,
@@ -4730,7 +4763,7 @@ impl IndexDefinitionService for IndexDefinitionCapability<'_, '_> {
         service_result(ffi::lower_index_name(self.ctx.as_mut(), name))
     }
 
-    fn columns_and_options(&mut self) -> Result<IndexOptions, Self::Error> {
+    fn columns_and_options(&mut self) -> Result<IndexFlavor, Self::Error> {
         let columns: Vec<_> = self
             .syntax
             .columns()
@@ -4750,24 +4783,7 @@ impl IndexDefinitionService for IndexDefinitionCapability<'_, '_> {
             self.syntax.method == IndexMethod::Hash,
         );
         service_result(result.code)?;
-        Ok(IndexOptions {
-            flavor: match result.form {
-                ffi::IndexForm::Normal => IndexFlavor::Normal,
-                ffi::IndexForm::Unique => IndexFlavor::Unique,
-                ffi::IndexForm::Spatial => IndexFlavor::Spatial,
-                ffi::IndexForm::Fulltext => IndexFlavor::Fulltext,
-                ffi::IndexForm::Vector => IndexFlavor::Vector,
-                ffi::IndexForm::Multivalue => IndexFlavor::Multivalue,
-                ffi::IndexForm::UniqueMultivalue => IndexFlavor::UniqueMultivalue,
-                _ => unreachable!("index layout capability validates form"),
-            },
-            placement: match result.scope {
-                ffi::IndexScope::Default => IndexPlacement::Default,
-                ffi::IndexScope::Local => IndexPlacement::Local,
-                ffi::IndexScope::Global => IndexPlacement::Global,
-                _ => unreachable!("index layout capability validates scope"),
-            },
-        })
+        Ok(index_flavor(result.form).expect("index layout capability validates form"))
     }
 
     fn build(&mut self, layout: IndexLayout, inherit_block_size: bool) -> Result<(), Self::Error> {
@@ -6280,6 +6296,7 @@ impl TableDefinitionCompiler for TableDefinitionWire<'_> {
     }
 
     fn apply_index(&mut self, index: &TableIndex<'_>) -> Result<(), i32> {
+        let default_placement = TableIndexPlacement::DEFAULT;
         let mut wire = ffi::CreationIndex {
             declared: false,
             columns: Vec::new(),
@@ -6287,6 +6304,9 @@ impl TableDefinitionCompiler for TableDefinitionWire<'_> {
             table_primary: false,
             column_primary: false,
             form: ffi::IndexForm::Unique,
+            global: default_placement.global,
+            scope_specified: default_placement.specified,
+            local_with_partition: default_placement.local_with_partition,
             hash_method: false,
             has_name: false,
             name: &[],
@@ -6294,7 +6314,7 @@ impl TableDefinitionCompiler for TableDefinitionWire<'_> {
             partition: &[],
         };
         match index {
-            TableIndex::Explicit { syntax, columns } => {
+            TableIndex::Explicit { syntax, columns, placement } => {
                 wire.declared = true;
                 wire.columns = columns.iter().map(|column| {
                     let prefix = column.prefix.unwrap_or_default() as i32;
@@ -6308,6 +6328,9 @@ impl TableDefinitionCompiler for TableDefinitionWire<'_> {
                     }
                 }).collect();
                 wire.form = index_form(syntax.kind);
+                wire.global = placement.global;
+                wire.scope_specified = placement.specified;
+                wire.local_with_partition = placement.local_with_partition;
                 wire.hash_method = syntax.method == IndexMethod::Hash;
                 wire.has_name = syntax.name.is_some();
                 wire.name = syntax.name.unwrap_or_default();
