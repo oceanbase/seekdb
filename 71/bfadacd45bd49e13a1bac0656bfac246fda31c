@@ -1,0 +1,22 @@
+src/oblib/lib/hash/ob_hashutils.h
+  h_a1f5dc757e55fc 615-616
+src/oblib/lib/lock/ob_mutex.h
+  h_a1f5dc757e55fc 105
+src/oblib/lib/ob_define.h
+  h_a1f5dc757e55fc 2017
+src/oblib/lib/thread_local/ob_tsi_utils.cpp
+  h_a1f5dc757e55fc 19
+src/oblib/lib/utility/ob_platform_utils.h
+  h_a1f5dc757e55fc 486
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "71bfadacd45bd49e13a1bac0656bfac246fda31c",
+  "prompts": {},
+  "humans": {
+    "h_a1f5dc757e55fc": {
+      "author": "wangyunlai.wyl <wangyunlai.wyl@U-Y44N21LQ-2319.local>"
+    }
+  }
+}
