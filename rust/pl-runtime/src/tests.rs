@@ -15,6 +15,95 @@
 use super::*;
 use sql_scalar::{BinaryOp, Comparison, Node};
 
+#[test]
+fn compiles_and_runs_a_decimal_procedure_from_stored_source() {
+    use crate::compiler::{compile_routine, Parameter};
+    use sql_decimal::{Decimal, DecimalType};
+    use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
+    use sql_scalar::{OverflowPolicy, SqlType};
+
+    let parameter_type = DecimalType::new(12, 4).unwrap();
+    let parameters = [
+        Parameter { name: b"amount", ty: SqlType::Decimal(parameter_type), output: false },
+        Parameter { name: b"result", ty: SqlType::Decimal(parameter_type), output: true },
+    ];
+    let stored_source = b"PROCEDURE p(IN amount DECIMAL(12,4), OUT result DECIMAL(12,4)) BEGIN
+        DECLARE local_amount DECIMAL(5,2);
+        SET LOCAL_amount = amount;
+        SET result = local_amount;
+    END";
+    let parsed = parse(
+        stored_source,
+        SqlMode::default(),
+        ParseMode::Routine,
+        StackBounds { low: 0, high: usize::MAX },
+    ).unwrap_or_else(|_| panic!("stored procedure should parse"));
+    let compiled = compile_routine(parsed.root(), stored_source, &parameters, None, OverflowPolicy::Error)
+        .expect("stored procedure should bind")
+        .expect("stored procedure should be supported");
+    let value = |text: &[u8]| Value::Decimal(Arc::new(Decimal::from_sql_text(text).unwrap()));
+    let mut runtime = Runtime::default();
+    let frame = runtime
+        .enter(Arc::new(compiled.program), vec![value(b"12.3456"), Value::Null])
+        .unwrap();
+    assert_eq!(
+        runtime.step(frame, 100),
+        Ok(Event::Complete(Ok(Completion {
+            returned: Return::FellThrough,
+            outputs: vec![value(b"12.3500")],
+            restore_diagnostics: false,
+            consume_warning: false,
+        }))),
+    );
+}
+
+#[test]
+fn compiled_select_into_binds_scope_slots_and_consumes_the_reply() {
+    use crate::compiler::{compile_routine, Parameter};
+    use sql_decimal::{Decimal, DecimalType};
+    use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
+    use sql_scalar::{OverflowPolicy, SqlType};
+
+    let ty = DecimalType::new(5, 2).unwrap();
+    let parameters = [
+        Parameter { name: b"threshold", ty: SqlType::Decimal(ty), output: false },
+        Parameter { name: b"answer", ty: SqlType::Decimal(ty), output: true },
+    ];
+    let source = b"PROCEDURE p(IN threshold DECIMAL(5,2), OUT answer DECIMAL(5,2)) BEGIN
+        DECLARE amount DECIMAL(10,4);
+        SELECT f.amount INTO amount FROM figures f WHERE f.id = threshold;
+        SET answer = amount;
+    END";
+    let parsed = parse(
+        source, SqlMode::default(), ParseMode::Routine,
+        StackBounds { low: 0, high: usize::MAX },
+    ).unwrap_or_else(|_| panic!("stored procedure should parse"));
+    let compiled = compile_routine(parsed.root(), source, &parameters, None, OverflowPolicy::Error)
+        .unwrap()
+        .expect("SELECT INTO should compile");
+    assert_eq!(compiled.sql_commands[0].sql, b"SELECT f.amount FROM figures f WHERE f.id = :0");
+    assert_eq!(compiled.sql_commands[0].inputs, [SqlType::Decimal(ty)]);
+    assert_eq!(compiled.sql_commands[0].outputs, [SqlType::Decimal(DecimalType::new(10, 4).unwrap())]);
+    let value = |text: &[u8]| Value::Decimal(Arc::new(Decimal::from_sql_text(text).unwrap()));
+    let mut runtime = Runtime::default();
+    let frame = runtime.enter(Arc::new(compiled.program), vec![value(b"2"), Value::Null]).unwrap();
+    let query = run_to_query(&mut runtime, frame);
+    assert_eq!((query.command, query.bindings), (0, vec![value(b"2")]));
+    assert_eq!(
+        runtime.resume(query.id, SqlReply::Values(vec![value(b"12.3456")]), WarningWindow::default()),
+        Ok(None),
+    );
+    assert_eq!(
+        runtime.step(frame, 100),
+        Ok(Event::Complete(Ok(Completion {
+            returned: Return::FellThrough,
+            outputs: vec![value(b"12.35")],
+            restore_diagnostics: false,
+            consume_warning: false,
+        }))),
+    );
+}
+
 fn expressions() -> Expressions {
     Expressions::prepare(vec![
         Node::Input(0),

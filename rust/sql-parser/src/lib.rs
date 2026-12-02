@@ -36,7 +36,7 @@ mod node;
 pub mod numeric;
 mod parser;
 pub mod query;
-mod routine;
+pub mod routine;
 mod scan;
 mod statistics;
 
@@ -90,10 +90,13 @@ pub use prefix::{classify_statement, explain_body_offset, normalized_sql_length,
 pub use parameterize::{projection_names, resolve_unary, UnaryOperand, UnaryResolution, ParameterEffects, parameterize, classify_parameter_tokens, rewrite_parameter_sql, fold_parameter_in_lists, unchecked_parameter_types};
 pub use scan::scan_sql;
 pub use fts::{parse_search_query, SearchNode, SearchTree};
-pub use embedded_sql::{embedded_sql_symbols, rewrite_embedded_sql};
+pub use embedded_sql::{embedded_sql_symbols, rewrite_embedded_sql, rewrite_routine_sql, routine_sql_targets};
 pub use lex::{decode_binary_literal, identifier_requires_quotes, normalize_numeric_sign, integer_literal_is_nonnegative};
 
 pub use defaults::{default_expression, default_literal, default_arguments, DefaultArguments};
+
+pub use command::setting_assignments;
+
 mod integer_declaration;
 pub use integer_declaration::{
     bind_integer_declaration, type_parameter_integer_part, IntegerDeclaration, IntegerDeclarationError,

@@ -671,7 +671,7 @@ pub(crate) fn into(query: &Node) -> Option<&Node> {
         )
     })
 }
-pub(crate) fn query_into_variables(query: &Node) -> &[Node] {
+pub fn query_into_variables(query: &Node) -> &[Node] {
     into(query).map_or(&[], |into| list(into, Kind::IntoVariableList))
 }
 pub(crate) fn query_approximate(query: &Node) -> bool {
@@ -755,10 +755,10 @@ pub(crate) fn cte_columns(cte: &Node) -> &[Node] {
 pub(crate) fn cte_query(cte: &Node) -> &Node {
     required(cte, Kind::Select)
 }
-pub(crate) fn assignment_target(assignment: &Node) -> &Node {
+pub fn assignment_target(assignment: &Node) -> &Node {
     &assignment.children[0]
 }
-pub(crate) fn assignment_value(assignment: &Node) -> &Node {
+pub fn assignment_value(assignment: &Node) -> &Node {
     &assignment.children[1]
 }
 
@@ -821,7 +821,7 @@ pub fn name_parts(name: &Node) -> &[Node] {
         .count();
     &name.children[first..first + count]
 }
-pub(crate) fn name_is_wildcard(name: &Node) -> bool {
+pub fn name_is_wildcard(name: &Node) -> bool {
     name.is_wildcard()
 }
 pub(crate) fn relation_has_database(relation: &Node) -> bool {

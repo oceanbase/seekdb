@@ -18,11 +18,11 @@ pub(crate) fn do_expressions(node: &Node) -> &[Node] {
     &node.children
 }
 
-pub(crate) fn block_declarations(node: &Node) -> &[Node] {
+pub fn block_declarations(node: &Node) -> &[Node] {
     &node.children[0].children
 }
 
-pub(crate) fn block_statements(node: &Node) -> &[Node] {
+pub fn block_statements(node: &Node) -> &[Node] {
     match node.kind {
         Kind::PlBlock => &node.children[1].children,
         Kind::PlStatements
@@ -49,23 +49,23 @@ pub(crate) fn block_end_label(node: &Node) -> &Node {
     &node.children[2]
 }
 
-pub(crate) fn declaration_names(node: &Node) -> &[Node] {
+pub fn declaration_names(node: &Node) -> &[Node] {
     &node.children[0].children
 }
 
-pub(crate) fn declaration_type(node: &Node) -> &Node {
+pub fn declaration_type(node: &Node) -> &Node {
     &node.children[1]
 }
 
-pub(crate) fn declaration_has_default(node: &Node) -> bool {
+pub fn declaration_has_default(node: &Node) -> bool {
     node.children[2].kind != Kind::Missing
 }
 
-pub(crate) fn declaration_default(node: &Node) -> &Node {
+pub fn declaration_default(node: &Node) -> &Node {
     &node.children[2].children[0]
 }
 
-pub(crate) fn control_condition(node: &Node) -> &Node {
+pub fn control_condition(node: &Node) -> &Node {
     match node.kind {
         Kind::PlRepeat => &node.children[1],
         Kind::PlIf | Kind::PlCase | Kind::PlWhen | Kind::PlWhile => &node.children[0],
@@ -73,7 +73,7 @@ pub(crate) fn control_condition(node: &Node) -> &Node {
     }
 }
 
-pub(crate) fn control_body(node: &Node) -> &Node {
+pub fn control_body(node: &Node) -> &Node {
     match node.kind {
         Kind::PlLoop | Kind::PlRepeat | Kind::PlElse => &node.children[0],
         Kind::PlIf | Kind::PlWhen | Kind::PlWhile => &node.children[1],
@@ -81,11 +81,11 @@ pub(crate) fn control_body(node: &Node) -> &Node {
     }
 }
 
-pub(crate) fn control_has_alternative(node: &Node) -> bool {
+pub fn control_has_alternative(node: &Node) -> bool {
     node.children[2].kind != Kind::Missing
 }
 
-pub(crate) fn control_alternative(node: &Node) -> &Node {
+pub fn control_alternative(node: &Node) -> &Node {
     &node.children[2].children[0]
 }
 
@@ -93,7 +93,7 @@ pub(crate) fn case_branches(node: &Node) -> &[Node] {
     &node.children[1].children
 }
 
-pub(crate) fn return_expression(node: &Node) -> &Node {
+pub fn return_expression(node: &Node) -> &Node {
     &node.children[0]
 }
 
@@ -120,27 +120,27 @@ pub(crate) fn cursor_fetch_targets(node: &Node) -> &[Node] {
     &node.children[1].children[0].children
 }
 
-pub(crate) fn handler_conditions(node: &Node) -> &[Node] {
+pub fn handler_conditions(node: &Node) -> &[Node] {
     &node.children[0].children
 }
 
-pub(crate) fn handler_body(node: &Node) -> &Node {
+pub fn handler_body(node: &Node) -> &Node {
     &node.children[1]
 }
 
-pub(crate) fn handler_continues(node: &Node) -> bool {
+pub fn handler_continues(node: &Node) -> bool {
     node.value == 1
 }
 
-pub(crate) fn condition_name(node: &Node) -> &Node {
+pub fn condition_name(node: &Node) -> &Node {
     &node.children[0]
 }
 
-pub(crate) fn condition_declaration_value(node: &Node) -> &Node {
+pub fn condition_declaration_value(node: &Node) -> &Node {
     &node.children[1]
 }
 
-pub(crate) fn condition_is_sqlstate(node: &Node) -> bool {
+pub fn condition_is_sqlstate(node: &Node) -> bool {
     match node.kind {
         Kind::SqlState => true,
         Kind::PlCondition => node.children[0].kind == Kind::SqlState,
@@ -148,7 +148,7 @@ pub(crate) fn condition_is_sqlstate(node: &Node) -> bool {
     }
 }
 
-pub(crate) fn condition_sqlstate(node: &Node) -> &[u8] {
+pub fn condition_sqlstate(node: &Node) -> &[u8] {
     let state = if node.kind == Kind::PlCondition {
         &node.children[0]
     } else {
@@ -157,7 +157,7 @@ pub(crate) fn condition_sqlstate(node: &Node) -> &[u8] {
     state.children[0].text.as_bytes()
 }
 
-pub(crate) fn condition_error_code(node: &Node) -> u64 {
+pub fn condition_error_code(node: &Node) -> u64 {
     node.children[0].value
 }
 
@@ -224,7 +224,7 @@ pub(crate) fn contains_sensitive_routine_call(root: &Node) -> bool {
     false
 }
 
-pub(crate) fn routine_sql_statement(node: &Node) -> &Node {
+pub fn routine_sql_statement(node: &Node) -> &Node {
     &node.children[0]
 }
 
@@ -424,7 +424,7 @@ fn routine_definer(node: &Node) -> &Node {
     &node.children[0]
 }
 
-pub(crate) fn routine_body(node: &Node) -> &Node {
+pub fn routine_body(node: &Node) -> &Node {
     node.children.last().unwrap()
 }
 

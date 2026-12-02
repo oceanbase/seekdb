@@ -19,12 +19,77 @@ use sql_scalar::{
     BinaryOp, BitwiseOp, CalendarDate, CalendarDateTime, CaseSelector, CollationCoercibility,
     Comparison, DecimalDisplay, DecimalOp, DecimalType, DivisionByZero, EnumSetInner, EnumSetKind, EnumSetType,
     FloatingOperation, IntegerOperation, IntegerType, IntegerWidth, Node, OverflowPolicy, SqlCollation, Temporal,
-    TextCollation, TextType, Truth, Value,
+    SqlType, TextCollation, TextType, Truth, Value,
 };
 use std::sync::Arc;
 
 #[cxx::bridge(namespace = "oceanbase::pl::runtime")]
 mod ffi {
+    unsafe extern "C++" {
+        include!("rust/sql_parser.h");
+        #[namespace = "oceanbase::sql::peg"]
+        #[cxx_name = "Node"]
+        type SyntaxNode = sql_parser::Node;
+    }
+
+    struct RoutineParameter {
+        name: Vec<u8>,
+        ty: RoutineType,
+        output: bool,
+    }
+
+    enum BodyStatus {
+        Unsupported,
+        Compiled,
+        PrecisionTooLarge,
+        ScaleTooLarge,
+        ScaleExceedsPrecision,
+        IntegerWidthTooLarge,
+        InvalidIntegerParameter,
+        DuplicateVariable,
+        UnknownTarget,
+        UnknownSource,
+        ReturnOutsideFunction,
+        DuplicateCondition,
+        UnknownCondition,
+        DuplicateHandler,
+        BadSqlState,
+        DeclarationAfterHandler,
+        InvalidProgram,
+    }
+
+    enum RoutineTypeKind {
+        Absent,
+        Signed,
+        Unsigned,
+        Decimal,
+    }
+
+    struct RoutineType {
+        kind: RoutineTypeKind,
+        width: u8,
+        precision: u8,
+        scale: u8,
+    }
+
+    struct BoundSql {
+        sql: Vec<u8>,
+        inputs: Vec<RoutineType>,
+        outputs: Vec<RoutineType>,
+    }
+
+    struct BodyCompilation {
+        status: BodyStatus,
+        name: Vec<u8>,
+        precision: u64,
+        scale: u64,
+        program: Box<PreparedRoutine>,
+        outputs: Vec<usize>,
+        has_return: bool,
+        has_handlers: bool,
+        sql_commands: Vec<BoundSql>,
+    }
+
     enum ScalarKind {
         Null,
         Signed,
@@ -313,6 +378,13 @@ mod ffi {
         type PreparedRoutine;
         type Runtime;
 
+        fn compile_body(
+            syntax: &SyntaxNode,
+            source: &[u8],
+            parameters: &[RoutineParameter],
+            result_type: RoutineType,
+            strict: bool,
+        ) -> BodyCompilation;
         fn prepare(
             expressions: &[ExpressionSpec],
             statements: &[StatementSpec],
@@ -847,6 +919,136 @@ fn instruction(
 }
 
 struct PreparedRoutine(Option<Arc<Program>>);
+
+fn decode_routine_type(spec: &ffi::RoutineType) -> Option<SqlType> {
+    use ffi::RoutineTypeKind as Kind;
+    Some(match spec.kind {
+        Kind::Signed => SqlType::Integer(IntegerType::Signed(IntegerWidth::from_bits(spec.width)?)),
+        Kind::Unsigned => SqlType::Integer(IntegerType::Unsigned(IntegerWidth::from_bits(spec.width)?)),
+        Kind::Decimal => SqlType::Decimal(DecimalType::new(spec.precision, spec.scale).ok()?),
+        _ => return None,
+    })
+}
+
+fn encode_routine_type(ty: SqlType) -> ffi::RoutineType {
+    use ffi::RoutineTypeKind as Kind;
+    match ty {
+        SqlType::Integer(IntegerType::Signed(width)) => ffi::RoutineType {
+            kind: Kind::Signed, width: width as u8, precision: 0, scale: 0,
+        },
+        SqlType::Integer(IntegerType::Unsigned(width)) => ffi::RoutineType {
+            kind: Kind::Unsigned, width: width as u8, precision: 0, scale: 0,
+        },
+        SqlType::Decimal(ty) => ffi::RoutineType {
+            kind: Kind::Decimal, width: 0, precision: ty.precision(), scale: ty.scale(),
+        },
+    }
+}
+
+fn compile_body(
+    syntax: &sql_parser::Node,
+    source: &[u8],
+    parameters: &[ffi::RoutineParameter],
+    result_type: ffi::RoutineType,
+    strict: bool,
+) -> ffi::BodyCompilation {
+    use crate::compiler::{compile_routine, CompileError, Parameter};
+    use ffi::BodyStatus;
+    use sql_decimal::DeclarationError;
+
+    let mut result = ffi::BodyCompilation {
+        status: BodyStatus::Unsupported,
+        name: Vec::new(),
+        precision: 0,
+        scale: 0,
+        program: Box::new(PreparedRoutine(None)),
+        outputs: Vec::new(),
+        has_return: false,
+        has_handlers: false,
+        sql_commands: Vec::new(),
+    };
+    let parameters = parameters.iter().map(|parameter| {
+        Some(Parameter {
+            name: &parameter.name,
+            ty: decode_routine_type(&parameter.ty)?,
+            output: parameter.output,
+        })
+    }).collect::<Option<Vec<_>>>();
+    let Some(parameters) = parameters else {
+        return result;
+    };
+    let return_type = if result_type.kind == ffi::RoutineTypeKind::Absent {
+        None
+    } else if let Some(ty) = decode_routine_type(&result_type) {
+        Some(ty)
+    } else {
+        return result;
+    };
+    let overflow = if strict { OverflowPolicy::Error } else { OverflowPolicy::Clamp };
+    result.status = match compile_routine(syntax, source, &parameters, return_type, overflow) {
+        Ok(None) | Err(CompileError::Unsupported) => BodyStatus::Unsupported,
+        Ok(Some(body)) => {
+            result.sql_commands = body.sql_commands.into_iter().map(|query| ffi::BoundSql {
+                sql: query.sql,
+                inputs: query.inputs.into_iter().map(encode_routine_type).collect(),
+                outputs: query.outputs.into_iter().map(encode_routine_type).collect(),
+            }).collect();
+            result.program.0 = Some(Arc::new(body.program));
+            result.outputs = body.outputs;
+            result.has_return = body.has_return;
+            result.has_handlers = body.has_handlers;
+            BodyStatus::Compiled
+        }
+        Err(CompileError::Declaration { name, precision, scale, error }) => {
+            result.name = name;
+            result.precision = precision;
+            result.scale = scale;
+            match error {
+                DeclarationError::PrecisionTooLarge => BodyStatus::PrecisionTooLarge,
+                DeclarationError::ScaleTooLarge => BodyStatus::ScaleTooLarge,
+                DeclarationError::ScaleExceedsPrecision => BodyStatus::ScaleExceedsPrecision,
+            }
+        }
+        Err(CompileError::IntegerWidthTooLarge(name)) => {
+            result.name = name;
+            result.precision = sql_parser::INTEGER_DISPLAY_WIDTH_LIMIT as u64;
+            BodyStatus::IntegerWidthTooLarge
+        }
+        Err(CompileError::InvalidIntegerParameter(text)) => {
+            result.name = text;
+            BodyStatus::InvalidIntegerParameter
+        }
+        Err(CompileError::DuplicateVariable(name)) => {
+            result.name = name;
+            BodyStatus::DuplicateVariable
+        }
+        Err(CompileError::UnknownTarget(name)) => {
+            result.name = name;
+            BodyStatus::UnknownTarget
+        }
+        Err(CompileError::UnknownSource(name)) => {
+            result.name = name;
+            BodyStatus::UnknownSource
+        }
+        Err(CompileError::InvalidProgram) => BodyStatus::InvalidProgram,
+        Err(CompileError::ReturnOutsideFunction) => BodyStatus::ReturnOutsideFunction,
+        Err(CompileError::DuplicateCondition(name)) => {
+            result.name = name;
+            BodyStatus::DuplicateCondition
+        }
+        Err(CompileError::UnknownCondition(name)) => {
+            result.name = name;
+            BodyStatus::UnknownCondition
+        }
+        Err(CompileError::BadSqlState(state)) => {
+            result.name = state;
+            BodyStatus::BadSqlState
+        }
+        Err(CompileError::DuplicateHandler) => BodyStatus::DuplicateHandler,
+        Err(CompileError::DeclarationAfterHandler) => BodyStatus::DeclarationAfterHandler,
+    };
+    result
+}
 
 impl PreparedRoutine {
     fn is_valid(&self) -> bool {

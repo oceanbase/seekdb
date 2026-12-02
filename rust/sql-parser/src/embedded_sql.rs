@@ -61,6 +61,47 @@ pub fn rewrite_embedded_sql<'a>(
     symbols: &[SqlSymbolBinding<'_>],
     origin: &'a Node,
 ) -> EmbeddedSql<'a> {
+    rewrite_sql_region(statement, sql, symbols, origin, 0..sql.len())
+}
+
+/// Return the procedural destinations for a supported embedded statement.
+pub fn routine_sql_targets(body_statement: &Node) -> Option<&[Node]> {
+    if body_statement.kind != Kind::PlSql {
+        return None;
+    }
+    let statement = crate::routine::routine_sql_statement(body_statement);
+    match statement.kind {
+        Kind::Select => {
+            let targets = crate::query::query_into_variables(statement);
+            (!targets.is_empty()).then_some(targets)
+        }
+        Kind::Insert | Kind::Replace | Kind::Update | Kind::Delete
+        | Kind::Begin | Kind::Commit | Kind::Rollback | Kind::Savepoint
+        | Kind::ReleaseSavepoint | Kind::RollbackSavepoint => Some(&[]),
+        _ => None,
+    }
+}
+
+/// Rewrite an embedded SQL statement directly in the parser's expanded routine source.
+pub fn rewrite_routine_sql<'a>(
+    body_statement: &'a Node,
+    source: &[u8],
+    symbols: &[SqlSymbolBinding<'_>],
+) -> Option<EmbeddedSql<'a>> {
+    routine_sql_targets(body_statement)?;
+    let statement = crate::routine::routine_sql_statement(body_statement);
+    let range = body_statement.start..body_statement.end;
+    source.get(range.clone())?;
+    Some(rewrite_sql_region(statement, source, symbols, statement, range))
+}
+
+fn rewrite_sql_region<'a>(
+    statement: &'a Node,
+    sql: &[u8],
+    symbols: &[SqlSymbolBinding<'_>],
+    origin: &'a Node,
+    region: std::ops::Range<usize>,
+) -> EmbeddedSql<'a> {
     fn placeholders(node: &Node) -> Vec<&Node> {
         let mut nodes: Vec<_> = syntax_literals(node).into_iter()
             .map(|literal| literal.node)
@@ -118,9 +159,9 @@ pub fn rewrite_embedded_sql<'a>(
         }
     }
     replacements.sort_by_key(|replacement| replacement.0);
-    let mut output = Vec::with_capacity(sql.len());
+    let mut output = Vec::with_capacity(region.len());
     let mut bindings = Vec::new();
-    let mut offset = 0;
+    let mut offset = region.start;
     for (start, end, replacement) in replacements {
         output.extend_from_slice(&sql[offset..start]);
         match replacement {
@@ -157,10 +198,54 @@ pub fn rewrite_embedded_sql<'a>(
         }
         offset = end;
     }
-    output.extend_from_slice(&sql[offset..]);
+    output.extend_from_slice(&sql[offset..region.end]);
     EmbeddedSql {
         parameters_match: true,
         sql: output,
         bindings,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{parse, routine, ParseMode, SqlMode, StackBounds};
+
+    #[test]
+    fn rewrites_select_into_at_its_original_routine_offset() {
+        let source = b"PROCEDURE p(IN threshold DECIMAL(5,2)) BEGIN
+            DECLARE picked DECIMAL(5,2);
+            SELECT t.amount INTO picked FROM figures t WHERE t.amount > threshold;
+        END";
+        let parsed = parse(
+            source,
+            SqlMode::default(),
+            ParseMode::Routine,
+            StackBounds {
+                low: 0,
+                high: usize::MAX,
+            },
+        )
+        .unwrap_or_else(|_| panic!("procedure should parse"));
+        let [sql] = routine::block_statements(parsed.root()) else {
+            panic!("expected one embedded statement");
+        };
+        let symbols = embedded_sql_symbols(routine::routine_sql_statement(sql), source);
+        let bindings: Vec<_> = symbols
+            .iter()
+            .filter(|symbol| symbol.name.eq_ignore_ascii_case(b"threshold"))
+            .map(|symbol| SqlSymbolBinding {
+                node: symbol.node,
+                parameter: 0,
+            })
+            .collect();
+        let rewritten = rewrite_routine_sql(sql, source, &bindings)
+            .expect("SELECT INTO should be rewritten");
+        assert!(rewritten.parameters_match);
+        assert_eq!(rewritten.bindings.len(), 1);
+        assert_eq!(
+            std::str::from_utf8(&rewritten.sql).unwrap(),
+            "SELECT t.amount FROM figures t WHERE t.amount > :0",
+        );
     }
 }

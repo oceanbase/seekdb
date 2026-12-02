@@ -1311,6 +1311,8 @@ name = "pl-runtime"
 version = "0.1.0"
 dependencies = [
  "cxx",
+ "sql-decimal",
+ "sql-parser",
  "sql-scalar",
 ]
 
@@ -1906,6 +1908,14 @@ name = "sql-scalar"
 version = "0.1.0"
 dependencies = [
  "cxx",
+ "sql-decimal",
+ "sql-types",
+]
+
+[[package]]
+name = "sql-types"
+version = "0.1.0"
+dependencies = [
  "sql-decimal",
 ]
 

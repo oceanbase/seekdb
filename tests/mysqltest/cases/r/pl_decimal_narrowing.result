@@ -59,3 +59,28 @@ Level	Code	Message
 SELECT @number;
 @number
 NULL
+CALL decimal_flow(5.50, @seen);
+SELECT @seen;
+@seen
+5.50
+CALL decimal_flow(0, @seen);
+SELECT @seen;
+@seen
+2.00
+CALL decimal_flow(NULL, @seen);
+SELECT @seen;
+@seen
+2.00
+SELECT narrow_return(12.3456) AS rounded, narrow_return(NULL) AS missing;
+rounded	missing
+12.35	NULL
+SELECT narrow_return(999.995);
+ERROR 22003: Out of range value for column
+SELECT conditional_return(12.3456) AS rounded;
+rounded
+12.35
+SELECT conditional_return(-1);
+ERROR 2F005: FUNCTION ended without RETURN
+SELECT relaxed_return(999.995) AS clamped;
+clamped
+999.99

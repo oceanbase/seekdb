@@ -16,3 +16,6 @@ Level	Code	Message
 SELECT @total AS caught_warning;
 caught_warning
 12
+SELECT @caught AS handled_duplicate, @exited AS exited_block, @resumed AS ran_successor;
+handled_duplicate	exited_block	ran_successor
+10	11	1

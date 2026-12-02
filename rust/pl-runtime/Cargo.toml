@@ -6,4 +6,6 @@ publish = false
 
 [dependencies]
 sql-scalar = { path = "../sql-scalar" }
+sql-parser = { path = "../sql-parser" }
+sql-decimal = { path = "../sql-decimal" }
 cxx = "1"

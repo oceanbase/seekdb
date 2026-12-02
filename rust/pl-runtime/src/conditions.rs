@@ -209,7 +209,7 @@ impl SignalOperands {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Matcher {
     ErrorNumber(u32),
     SqlState([u8; 5]),

@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX PL
 
 #include "pl_native_program.h"
+#include "ob_pl_dependency_util.h"
 #include "ob_pl_stmt.h"
 #include "common/timezone/ob_time_convert.h"
 #include "common/wide_integer/ob_wide_integer_str_funcs.h"
@@ -27,8 +28,10 @@
 #include "share/mysql_errno.h"
 #include "share/object/ob_decint_scale_util.h"
 #include "share/ob_lob_access_utils.h"
+#include "share/system_variable/ob_sys_var_meta.h"
 #include "sql/engine/dml/ob_trigger_handler.h"
 #include "sql/engine/expr/ob_expr_lob_utils.h"
+#include "sql/resolver/ob_stmt.h"
 
 #include <algorithm>
 #include "sql/ob_spi.h"
@@ -943,6 +946,278 @@ ObPLFunction::~ObPLFunction()
   if (native_routine_ != nullptr) {
     native_routine_->~NativeRoutine();
   }
+}
+
+namespace
+{
+using RoutineTypeKind = runtime::RoutineTypeKind;
+
+constexpr struct {
+  uint8_t width;
+  ObObjType signed_type;
+  ObObjType unsigned_type;
+} integer_types[] = {
+  {8, ObTinyIntType, ObUTinyIntType},
+  {16, ObSmallIntType, ObUSmallIntType},
+  {24, ObMediumIntType, ObUMediumIntType},
+  {32, ObInt32Type, ObUInt32Type},
+  {64, ObIntType, ObUInt64Type},
+};
+
+runtime::RoutineType to_routine_type(const ObDataType &type)
+{
+  if (!type.is_zero_fill()) {
+    for (const auto &entry : integer_types) {
+      if (type.get_obj_type() == entry.signed_type) {
+        return {RoutineTypeKind::Signed, entry.width, 0, 0};
+      }
+      if (type.get_obj_type() == entry.unsigned_type) {
+        return {RoutineTypeKind::Unsigned, entry.width, 0, 0};
+      }
+    }
+    if (is_native_decimal(type.get_meta_type())
+        && type.get_precision() > 0 && type.get_precision() <= UINT8_MAX
+        && type.get_scale() >= 0 && type.get_scale() <= UINT8_MAX) {
+      return {RoutineTypeKind::Decimal, 0, static_cast<uint8_t>(type.get_precision()),
+              static_cast<uint8_t>(type.get_scale())};
+    }
+  }
+  return {RoutineTypeKind::Absent, 0, 0, 0};
+}
+
+ObDataType from_routine_type(const runtime::RoutineType &spec)
+{
+  ObDataType type;
+  ObObjMeta meta;
+  if (spec.kind == RoutineTypeKind::Decimal) {
+    meta.set_number();
+    type.set_precision(spec.precision);
+    type.set_scale(spec.scale);
+  } else {
+    for (const auto &entry : integer_types) {
+      if (entry.width == spec.width) {
+        meta.set_type(spec.kind == RoutineTypeKind::Signed ? entry.signed_type : entry.unsigned_type);
+        break;
+      }
+    }
+  }
+  type.set_meta_type(meta);
+  return type;
+}
+} // namespace
+
+int compile_routine_body(const share::schema::ObRoutineInfo &routine, const ParsedSql &syntax,
+                         ObSQLMode mode, std::optional<runtime::BodyCompilation> &result)
+{
+  using share::schema::ROUTINE_FUNCTION_TYPE;
+  using share::schema::ROUTINE_PROCEDURE_TYPE;
+  using share::schema::TG_TIMING_EVENT_INVALID;
+  using runtime::BodyStatus;
+  const bool is_function = routine.get_routine_type() == ROUTINE_FUNCTION_TYPE;
+  if ((!is_function && routine.get_routine_type() != ROUTINE_PROCEDURE_TYPE)
+      || routine.get_tg_timing_event() != TG_TIMING_EVENT_INVALID) {
+    return OB_SUCCESS;
+  }
+  std::vector<runtime::RoutineParameter> parameters;
+  runtime::RoutineType result_type{RoutineTypeKind::Absent, 0, 0, 0};
+  const auto &routine_parameters = routine.get_routine_params();
+  parameters.reserve(routine_parameters.count());
+  for (int64_t index = 0; index < routine_parameters.count(); ++index) {
+    const auto *param = routine_parameters.at(index);
+    if (param == nullptr) {
+      return OB_ERR_UNEXPECTED;
+    }
+    const auto type = to_routine_type(param->get_param_type());
+    if (type.kind == RoutineTypeKind::Absent || !param->get_default_value().empty()) {
+      return OB_SUCCESS;
+    }
+    if (param->is_ret_param()) {
+      result_type = type;
+      continue;
+    }
+    const auto &name = param->get_param_name();
+    runtime::RoutineParameter parameter{
+        {}, type,
+        param->is_out_sp_param() || param->is_inout_sp_param()};
+    const auto *bytes = reinterpret_cast<const uint8_t *>(name.ptr());
+    parameter.name.reserve(name.length());
+    for (int32_t offset = 0; offset < name.length(); ++offset) {
+      parameter.name.push_back(bytes[offset]);
+    }
+    parameters.push_back(std::move(parameter));
+  }
+  if (is_function != (result_type.kind != RoutineTypeKind::Absent)) {
+    return OB_ERR_UNEXPECTED;
+  }
+  const auto source = syntax.source();
+  auto compilation = runtime::compile_body(*syntax.statement(),
+                                           {reinterpret_cast<const uint8_t *>(source.ptr()), static_cast<size_t>(source.length())},
+                                           {parameters.data(), parameters.size()},
+                                           result_type, is_strict_mode(mode));
+  if (compilation.status == BodyStatus::Unsupported) {
+    return OB_SUCCESS;
+  }
+  const ObString name(compilation.name.size(), reinterpret_cast<const char *>(compilation.name.data()));
+  if (compilation.status == BodyStatus::UnknownTarget
+      && share::SYS_VAR_INVALID != share::ObSysVarMeta::find_sys_var_id_by_name(name)) {
+    // A bare SET target may be a session variable if no PL local shadows it.
+    return OB_SUCCESS;
+  }
+  result.emplace(std::move(compilation));
+  ObCStringHelper identifier_text;
+  switch (result->status) {
+    case BodyStatus::Compiled:
+      return OB_SUCCESS;
+    case BodyStatus::PrecisionTooLarge: {
+      const auto precision = static_cast<int16_t>(std::min<uint64_t>(result->precision, INT16_MAX));
+      LOG_USER_ERROR(OB_ERR_TOO_BIG_PRECISION, precision, identifier_text.convert(name), OB_MAX_DECIMAL_PRECISION);
+      return OB_ERR_TOO_BIG_PRECISION;
+    }
+    case BodyStatus::ScaleTooLarge: {
+      const auto scale = static_cast<int16_t>(std::min<uint64_t>(result->scale, INT16_MAX));
+      LOG_USER_ERROR(OB_ERR_TOO_BIG_SCALE, scale, identifier_text.convert(name), OB_MAX_DECIMAL_SCALE);
+      return OB_ERR_TOO_BIG_SCALE;
+    }
+    case BodyStatus::ScaleExceedsPrecision:
+      LOG_USER_ERROR(OB_ERR_M_BIGGER_THAN_D, identifier_text.convert(name));
+      return OB_ERR_M_BIGGER_THAN_D;
+    case BodyStatus::IntegerWidthTooLarge:
+      LOG_USER_ERROR(OB_ERR_TOO_BIG_DISPLAYWIDTH, identifier_text.convert(name), static_cast<int64_t>(result->precision));
+      return OB_ERR_TOO_BIG_DISPLAYWIDTH;
+    case BodyStatus::InvalidIntegerParameter:
+      _LOG_USER_MSG(USER_ERROR, OB_INVALID_ARGUMENT, "Type parameter '%.*s' is outside the unsigned integer range",
+          static_cast<int>(name.length()), name.ptr());
+      return OB_INVALID_ARGUMENT;
+    case BodyStatus::DuplicateVariable:
+      LOG_USER_ERROR(OB_ERR_SP_DUP_VAR, name.length(), name.ptr());
+      return OB_ERR_SP_DUP_VAR;
+    case BodyStatus::UnknownTarget:
+    case BodyStatus::UnknownSource:
+      LOG_USER_ERROR(OB_ERR_SP_UNDECLARED_VAR, name.length(), name.ptr());
+      return OB_ERR_SP_UNDECLARED_VAR;
+    case BodyStatus::ReturnOutsideFunction:
+      LOG_USER_ERROR(OB_ER_SP_BADRETURN);
+      return OB_ER_SP_BADRETURN;
+    case BodyStatus::DuplicateCondition:
+      LOG_USER_ERROR(OB_ERR_SP_DUP_CONDITION, name.length(), name.ptr());
+      return OB_ERR_SP_DUP_CONDITION;
+    case BodyStatus::UnknownCondition:
+      LOG_USER_ERROR(OB_ERR_SP_COND_MISMATCH, name.length(), name.ptr());
+      return OB_ERR_SP_COND_MISMATCH;
+    case BodyStatus::BadSqlState:
+      LOG_USER_ERROR(OB_ER_SP_BAD_SQLSTATE, name.length(), name.ptr());
+      return OB_ER_SP_BAD_SQLSTATE;
+    case BodyStatus::DuplicateHandler:
+      LOG_USER_ERROR(OB_ERR_SP_DUP_HANDLER);
+      return OB_ERR_SP_DUP_HANDLER;
+    case BodyStatus::DeclarationAfterHandler:
+      LOG_USER_ERROR(OB_ER_SP_VARCOND_AFTER_CURSHNDLR);
+      return OB_ER_SP_VARCOND_AFTER_CURSHNDLR;
+    default:
+      return OB_ERR_UNEXPECTED;
+  }
+}
+
+int prepare_routine_sql(NativeSqlPrepareContext &context,
+                            const rust::Vec<runtime::BoundSql> &sql_commands,
+                            std::vector<NativeCommand> &commands,
+                            ObString *route_sql)
+{
+  int ret = OB_SUCCESS;
+  if (sql_commands.empty()) {
+    return ret;
+  }
+  CK (OB_NOT_NULL(context.runtime_));
+  ObParser parser(context.allocator_, context.session_.get_sql_mode());
+  ObString routing_query;
+  for (const auto &command : sql_commands) {
+    if (OB_FAIL(ret)) {
+      break;
+    }
+    const ObString text(command.sql.size(), reinterpret_cast<const char *>(command.sql.data()));
+    NativeSql sql{{}, {}, stmt::T_NONE, false, {}, {}, {}, false};
+    OZ (ob_write_string(context.allocator_, text, sql.text_));
+    OZ (ObSPIService::prepare_bound_sql(context.allocator_, context.session_, *context.runtime_,
+                                       sql.text_, sql.prepared_text_, sql.kind_, sql.for_update_));
+    const bool controls_transaction = ObStmt::is_tcl_stmt(sql.kind_);
+    const bool modifies_data = ObStmt::is_dml_write_stmt(sql.kind_)
+        || controls_transaction || ObStmt::is_savepoint_stmt(sql.kind_);
+    CK (command.outputs.empty() ? modifies_data : sql.kind_ == stmt::T_SELECT);
+    if (OB_SUCC(ret) && controls_transaction) {
+      if (context.ast_.is_function() || context.session_.is_for_trigger_package()) {
+        ret = OB_ER_COMMIT_NOT_ALLOWED_IN_SF_OR_TRG;
+        LOG_USER_ERROR(OB_ER_COMMIT_NOT_ALLOWED_IN_SF_OR_TRG);
+      } else {
+        context.ast_.set_has_commit_or_rollback();
+      }
+    }
+    ParsedSql parsed;
+    OZ (parser.parse_pl_sql(sql.text_, parsed));
+    CK (OB_NOT_NULL(parsed.statement()));
+    ObSEArray<share::schema::ObSchemaObjVersion, 4> dependencies;
+    OZ (ObSPIService::collect_bound_sql_dependencies(*parsed.statement(), context.allocator_,
+          context.session_, context.schema_guard_, dependencies));
+    bool has_table = false;
+    for (int64_t i = 0; OB_SUCC(ret) && i < dependencies.count(); ++i) {
+      const auto &dependency = dependencies.at(i);
+      if (dependency.is_base_table()) {
+        has_table = true;
+      } else {
+        OZ (ObPLDependencyUtil::add_dependency_object_impl(context.ast_.get_dependency_table(), dependency));
+      }
+    }
+    if (OB_SUCC(ret)) {
+      if (has_table && routing_query.empty()) {
+        routing_query = sql.text_;
+      }
+      if (modifies_data || sql.for_update_) {
+        context.ast_.set_modifies_sql_data();
+      } else if (!context.ast_.is_modifies_sql_data()) {
+        if (has_table) {
+          context.ast_.set_reads_sql_data();
+        } else if (!context.ast_.is_reads_sql_data()) {
+          context.ast_.set_contains_sql();
+        }
+      }
+      std::vector<NativeBinding> bindings;
+      bindings.reserve(command.inputs.size());
+      for (const auto &input : command.inputs) {
+        const auto type = from_routine_type(input);
+        bindings.push_back({type.get_meta_type(), type.get_accuracy(), false});
+      }
+      for (const auto &output : command.outputs) {
+        sql.outputs_.types_.push_back(from_routine_type(output));
+        sql.outputs_.enum_labels_.push_back(nullptr);
+      }
+      commands.push_back({std::move(sql), std::move(bindings)});
+    }
+  }
+  if (OB_SUCC(ret) && route_sql != nullptr && route_sql->empty()) {
+    *route_sql = routing_query;
+  }
+  return ret;
+}
+
+int ObPLFunction::compile_native_body(const share::schema::ObRoutineInfo &routine, const ParsedSql &syntax,
+                                      NativeSqlPrepareContext &context, bool &handled)
+{
+  std::optional<runtime::BodyCompilation> compilation;
+  const int result = compile_routine_body(routine, syntax, context.session_.get_sql_mode(), compilation);
+  handled = compilation.has_value();
+  if (result != OB_SUCCESS || !handled) {
+    return result;
+  }
+  if (native_routine_ != nullptr) {
+    return OB_INIT_TWICE;
+  }
+  std::vector<NativeCommand> commands;
+  if (const int error = prepare_routine_sql(context, compilation->sql_commands, commands); error != OB_SUCCESS) {
+    return error;
+  }
+  native_routine_ = OB_NEWx(NativeRoutine, (&get_allocator()), std::move(compilation->program),
+      std::move(compilation->outputs), std::move(commands), std::vector<NativeRowField>(),
+      compilation->has_handlers, false, 0);
+  return native_routine_ == nullptr ? OB_ALLOCATE_MEMORY_FAILED : OB_SUCCESS;
 }
 
 int ObPLFunction::prepare_routine(ObPLFunctionAST &ast, const ObSQLSessionInfo &session)

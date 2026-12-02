@@ -187,7 +187,7 @@ pub(crate) fn integer_literal_value(literal: &Node) -> u64 {
 pub(crate) fn placeholder_index(parameter: &Node) -> usize {
     parameter.value as usize
 }
-pub(crate) fn parenthesized_expression(expression: &Node) -> &Node {
+pub fn parenthesized_expression(expression: &Node) -> &Node {
     &expression.children[0]
 }
 pub(crate) fn unary_operator(expression: &Node) -> UnaryOperator {
@@ -451,7 +451,7 @@ pub(crate) fn type_unsigned(target: &Node) -> bool {
 pub(crate) fn type_zerofill(target: &Node) -> bool {
     target.kind == Kind::DataType && target.text.as_str() != "geometry" && target.value & 2 != 0
 }
-pub(crate) fn type_syntax(target: &Node) -> TypeSyntax<'_> {
+pub fn type_syntax(target: &Node) -> TypeSyntax<'_> {
     let name = match target.kind {
         Kind::EnumType => TypeName::Enum,
         Kind::SetType => TypeName::Set,

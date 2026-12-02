@@ -493,7 +493,7 @@ impl Node {
     }
 }
 
-pub(crate) fn setting_assignments(statement: &Node) -> &[Node] {
+pub fn setting_assignments(statement: &Node) -> &[Node] {
     &statement.children
 }
 

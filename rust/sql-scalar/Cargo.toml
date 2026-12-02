@@ -10,3 +10,4 @@ cxx = ["dep:cxx"]
 [dependencies]
 cxx = { version = "1.0", optional = true }
 sql-decimal = { path = "../sql-decimal" }
+sql-types = { path = "../sql-types" }

@@ -23,7 +23,8 @@ mod collation;
 mod enumset;
 mod temporal;
 pub use collation::{CollationCoercibility, SqlCollation, TextCollation, TextType};
-pub use sql_decimal::{Decimal, DecimalDisplay, DecimalError, DecimalType};
+pub use sql_decimal::{Decimal, DecimalDisplay, DecimalError};
+pub use sql_types::{DecimalType, IntegerType, IntegerWidth, SqlType};
 pub use enumset::{EnumSetInner, EnumSetKind, EnumSetType};
 pub use temporal::{CalendarDate, CalendarDateTime, Temporal};
 
@@ -284,48 +285,25 @@ pub enum Error {
     },
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum IntegerWidth {
-    Bits8 = 8,
-    Bits16 = 16,
-    Bits24 = 24,
-    Bits32 = 32,
-    Bits64 = 64,
-}
-
-impl IntegerWidth {
-    fn unsigned_max(self) -> u64 {
-        u64::MAX >> (u64::BITS - self as u32)
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum IntegerType {
-    Signed(IntegerWidth),
-    Unsigned(IntegerWidth),
-}
-
-impl IntegerType {
-    pub fn convert(self, value: &Value, overflow: OverflowPolicy) -> Result<Value, Error> {
-        match (self, value) {
-            (_, Value::Null) => Ok(Value::Null),
-            (Self::Signed(width), &Value::Signed(value)) => {
-                let max = (width.unsigned_max() >> 1) as i64;
-                let clamped = value.clamp(-max - 1, max);
-                if clamped != value && overflow == OverflowPolicy::Error {
-                    return Err(Error::SignedOutOfRange { width, value });
-                }
-                Ok(Value::Signed(clamped))
+fn cast_integer(target: IntegerType, value: &Value, overflow: OverflowPolicy) -> Result<Value, Error> {
+    match (target, value) {
+        (_, Value::Null) => Ok(Value::Null),
+        (IntegerType::Signed(width), &Value::Signed(value)) => {
+            let max = (width.unsigned_max() >> 1) as i64;
+            let clamped = value.clamp(-max - 1, max);
+            if clamped != value && overflow == OverflowPolicy::Error {
+                return Err(Error::SignedOutOfRange { width, value });
             }
-            (Self::Unsigned(width), &Value::Unsigned(value)) => {
-                let clamped = value.min(width.unsigned_max());
-                if clamped != value && overflow == OverflowPolicy::Error {
-                    return Err(Error::UnsignedOutOfRange { width, value });
-                }
-                Ok(Value::Unsigned(clamped))
-            }
-            _ => Err(Error::TypeMismatch),
+            Ok(Value::Signed(clamped))
         }
+        (IntegerType::Unsigned(width), &Value::Unsigned(value)) => {
+            let clamped = value.min(width.unsigned_max());
+            if clamped != value && overflow == OverflowPolicy::Error {
+                return Err(Error::UnsignedOutOfRange { width, value });
+            }
+            Ok(Value::Unsigned(clamped))
+        }
+        _ => Err(Error::TypeMismatch),
     }
 }
 
@@ -780,6 +758,15 @@ pub enum Node {
 const MAX_DEPTH: usize = 64;
 const MAX_EVALUATION_NODES: usize = 65_536;
 
+impl Node {
+    pub fn assignment(input: NodeId, target: SqlType, overflow: OverflowPolicy) -> Self {
+        match target {
+            SqlType::Integer(target) => Self::CastInteger { input, target, overflow },
+            SqlType::Decimal(target) => Self::AssignDecimal { input, target, overflow },
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct Program {
     nodes: Box<[Node]>,
@@ -1091,7 +1078,7 @@ impl Program {
                 input,
                 target,
                 overflow,
-            } => target.convert(&child(*input)?, *overflow),
+            } => cast_integer(*target, &child(*input)?, *overflow),
             Node::TryInteger(input) => match child(*input) {
                 Err(Error::Overflow { .. } | Error::SignedOutOfRange { .. }) => Ok(Value::Null),
                 result => result,

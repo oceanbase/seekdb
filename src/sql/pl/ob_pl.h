@@ -242,6 +242,7 @@ protected:
 class ObPLSymbolTable;
 class ObPLFunctionAST;
 struct NativeRoutine;
+struct NativeSqlPrepareContext;
 struct NativeSql;
 struct DiagnosticBindings;
 
@@ -287,6 +288,8 @@ public:
   inline void set_out_args(const common::ObBitSet<common::OB_DEFAULT_BITSET_SIZE> &out_idx) { out_args_ = out_idx; }
   inline int add_out_arg(int64_t i) { return out_args_.add_member(i); }
   int prepare_routine(ObPLFunctionAST &ast, const sql::ObSQLSessionInfo &session);
+  int compile_native_body(const share::schema::ObRoutineInfo &routine, const sql::ParsedSql &syntax,
+                          NativeSqlPrepareContext &context, bool &handled);
   const NativeRoutine *get_native_routine() const { return native_routine_; }
 
   inline bool get_is_all_sql_stmt() const { return is_all_sql_stmt_; }

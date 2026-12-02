@@ -10,7 +10,7 @@ rust_library(
     crate_root = "src/lib.rs",
     srcs = glob(["src/**/*.rs"]),
     edition = "2021",
-    deps = all_crate_deps(normal = True) + ["//rust/sql-scalar:sql_scalar"],
+    deps = all_crate_deps(normal = True) + ["//rust/sql-scalar:sql_scalar", "//rust/sql-parser:sql_parser", "//rust/sql-decimal:sql_decimal"],
     proc_macro_deps = all_crate_deps(proc_macro = True),
     aliases = aliases(),
     tags = ["no-remote"],
