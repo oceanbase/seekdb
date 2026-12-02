@@ -1,0 +1,73 @@
+CREATE DATABASE ddl_partition_binding;
+USE ddl_partition_binding;
+CREATE TABLE repartition_probe (id INT PRIMARY KEY, a INT);
+INSERT INTO repartition_probe VALUES (1,11),(20,22);
+ALTER TABLE repartition_probe PARTITION BY HASH(id) PARTITIONS 2;
+SHOW CREATE TABLE repartition_probe;
+SELECT * FROM repartition_probe ORDER BY id;
+ALTER TABLE repartition_probe PARTITION BY RANGE COLUMNS(id) (PARTITION low_values VALUES LESS THAN (10), PARTITION high_values VALUES LESS THAN (MAXVALUE));
+SHOW CREATE TABLE repartition_probe;
+SELECT * FROM repartition_probe PARTITION (low_values);
+SELECT * FROM repartition_probe PARTITION (high_values);
+--error 1504
+ALTER TABLE repartition_probe PARTITION BY HASH(id) PARTITIONS 0;
+--error 1503
+ALTER TABLE repartition_probe PARTITION BY HASH(a) PARTITIONS 2;
+--error 1054
+ALTER TABLE repartition_probe PARTITION BY HASH(absent) PARTITIONS 2;
+--error 1064
+ALTER TABLE repartition_probe ADD COLUMN b INT, PARTITION BY HASH(id) PARTITIONS 4;
+--error 1210
+ALTER TABLE repartition_probe PARTITION BY HASH(id) PARTITIONS 4, ADD COLUMN c INT;
+SHOW CREATE TABLE repartition_probe;
+SELECT * FROM repartition_probe ORDER BY id;
+DROP TABLE repartition_probe;
+CREATE TABLE mut_partition(id INT PRIMARY KEY) PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (10), PARTITION p1 VALUES LESS THAN (20));
+ALTER TABLE mut_partition ADD PARTITION (PARTITION p2 VALUES LESS THAN (MAXVALUE));
+INSERT INTO mut_partition VALUES (1),(11),(22);
+ALTER TABLE mut_partition TRUNCATE PARTITION p2;
+SELECT id FROM mut_partition ORDER BY id;
+ALTER TABLE mut_partition DROP PARTITION (p1,p2);
+SHOW CREATE TABLE mut_partition;
+CREATE TABLE swap_partition(id INT PRIMARY KEY);
+INSERT INTO swap_partition VALUES (4);
+ALTER TABLE mut_partition EXCHANGE PARTITION p0 WITH TABLE ddl_partition_binding.swap_partition WITHOUT VALIDATION;
+SELECT id FROM mut_partition PARTITION (p0);
+SELECT id FROM swap_partition;
+--error 1146
+ALTER TABLE mut_partition EXCHANGE PARTITION p0 WITH TABLE missing_swap WITHOUT VALIDATION;
+DROP TABLE swap_partition, mut_partition;
+CREATE TABLE mut_subpartition(id INT PRIMARY KEY) PARTITION BY RANGE(id) SUBPARTITION BY LIST(id)
+(PARTITION p0 VALUES LESS THAN (10) (SUBPARTITION s01 VALUES IN (1)), PARTITION p1 VALUES LESS THAN (MAXVALUE) (SUBPARTITION s11 VALUES IN (11)));
+ALTER TABLE mut_subpartition MODIFY PARTITION p0 ADD SUBPARTITION (SUBPARTITION s02 VALUES IN (2));
+INSERT INTO mut_subpartition VALUES (1),(2),(11);
+ALTER TABLE mut_subpartition TRUNCATE SUBPARTITION s02;
+SELECT id FROM mut_subpartition ORDER BY id;
+ALTER TABLE mut_subpartition DROP SUBPARTITION s02;
+SHOW CREATE TABLE mut_subpartition;
+--error 1735
+ALTER TABLE mut_subpartition MODIFY PARTITION bad_parent ADD SUBPARTITION (SUBPARTITION s03 VALUES IN (3));
+--error 5877
+ALTER TABLE mut_subpartition MODIFY PARTITION p0 ADD SUBPARTITION (SUBPARTITION s03 VALUES LESS THAN (3));
+DROP TABLE mut_subpartition;
+CREATE TABLE flat_partition(id INT PRIMARY KEY);
+--error 1505
+ALTER TABLE flat_partition ADD PARTITION (PARTITION p1 VALUES LESS THAN (10));
+--error 1505
+ALTER TABLE flat_partition TRUNCATE PARTITION p1;
+DROP TABLE flat_partition;
+CREATE TABLE hash_partition_names (id INT PRIMARY KEY) PARTITION BY HASH(id) (PARTITION alpha ENGINE=InNoDB, PARTITION beta);
+SHOW CREATE TABLE hash_partition_names;
+DROP TABLE hash_partition_names;
+--error 1235
+CREATE TABLE wrong_partition_engine (id INT PRIMARY KEY) PARTITION BY RANGE(id) (PARTITION p0 VALUES LESS THAN (MAXVALUE) ENGINE=MyISAM);
+--error 1517
+CREATE TABLE duplicate_partition_engine (id INT PRIMARY KEY) PARTITION BY RANGE(id) (PARTITION p0 VALUES LESS THAN (10) ENGINE=MyISAM, PARTITION P0 VALUES LESS THAN (MAXVALUE));
+CREATE TABLE list_bound_values (a INT, b INT, PRIMARY KEY(a,b)) PARTITION BY LIST COLUMNS(a,b) (PARTITION p0 VALUES IN (1,2), PARTITION p1 VALUES IN ((3,4),(5,6)), PARTITION other_values VALUES IN (DEFAULT));
+INSERT INTO list_bound_values VALUES (1,2),(3,4),(5,6),(7,8);
+SELECT a,b FROM list_bound_values PARTITION (p0);
+SELECT a,b FROM list_bound_values PARTITION (p1) ORDER BY a;
+SELECT a,b FROM list_bound_values PARTITION (other_values);
+SHOW CREATE TABLE list_bound_values;
+DROP TABLE list_bound_values;
+DROP DATABASE ddl_partition_binding;

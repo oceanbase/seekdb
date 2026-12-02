@@ -67,10 +67,9 @@ impl Node {
 }
 
 use crate::bridge::ffi::{
-    AlterSubpartitionAddition, AnalyzeAction, AnalyzeDefinition, ColumnDefinition, ColumnGeneration, ColumnPosition,
+    AnalyzeAction, AnalyzeDefinition, ColumnDefinition, ColumnGeneration, ColumnPosition,
     JsonStorageDefinition,
-    PartitionElement, PartitionKind,
-    PartitionValues, TableDefinition,
+    PartitionKind, TableDefinition,
     TableOrganization, TableRowFormat, TableSelectMode,
 };
 use crate::{
@@ -706,21 +705,36 @@ impl PartitionEntry {
     }
 }
 
-pub(crate) fn partition_element(node: &Node) -> PartitionElement<'_> {
-    PartitionElement {
-        name: child(node, Kind::Relation).unwrap(),
-        engine: list(node, Kind::Engine),
-        values: list(node, Kind::ExprList),
-        value_kind: if child(node, Kind::Default).is_some() {
-            PartitionValues::Default
-        } else if child(node, Kind::ExprList).is_none() {
-            PartitionValues::None
-        } else if node.kind == Kind::RangePartitionElement {
-            PartitionValues::Range
-        } else {
-            PartitionValues::List
-        },
-        subpartitions: partition_elements(node),
+pub struct PartitionElementSyntax<'a> {
+    pub kind: PartitionKind,
+    pub name: &'a [u8],
+    pub engine: Option<&'a [u8]>,
+    pub values: &'a [Node],
+    pub values_clause: Option<&'a Node>,
+    pub default_value: bool,
+    pub subpartitions: &'a [Node],
+}
+
+impl Node {
+    pub fn partition_element(&self) -> Option<PartitionElementSyntax<'_>> {
+        let kind = match self.kind {
+            Kind::HashPartitionElement => PartitionKind::Hash,
+            Kind::RangePartitionElement => PartitionKind::Range,
+            Kind::ListPartitionElement => PartitionKind::List,
+            _ => return None,
+        };
+        let relation = child(self, Kind::Relation)?;
+        let default_value = child(self, Kind::Default);
+        let values = child(self, Kind::ExprList);
+        Some(PartitionElementSyntax {
+            kind,
+            name: crate::query::relation_name(relation).as_text(),
+            engine: list(self, Kind::Engine).first().map(Node::as_text),
+            values: values.map_or(&[], |node| &node.children),
+            values_clause: values.or(default_value),
+            default_value: default_value.is_some(),
+            subpartitions: partition_elements(self),
+        })
     }
 }
 pub struct CheckConstraintSyntax<'a> {
@@ -1420,26 +1434,37 @@ pub(crate) fn alter_constraint_check_only(node: &Node) -> bool {
 pub(crate) fn alter_constraint_enforced(node: &Node) -> bool {
     node.children[1].kind == Kind::Enforced
 }
-pub(crate) fn alter_partition_names(node: &Node) -> &[Node] {
-    &node.children[0].children
+pub enum AlterPartitionSyntax<'a> {
+    Repartition(&'a Node),
+    Add(&'a [Node]),
+    AddSubpartition { parent: &'a [u8], elements: &'a [Node] },
+    Remove { names: &'a [Node], subpartition: bool, truncate: bool },
+    Exchange { name: &'a [u8], table: TableNameSyntax<'a> },
 }
-pub(crate) fn alter_partition_definition(node: &Node) -> &Node {
-    &node.children[0]
-}
-pub(crate) fn alter_partition_additions(node: &Node) -> &[Node] {
-    &node.children
-}
-pub(crate) fn alter_subpartition_addition(node: &Node) -> AlterSubpartitionAddition<'_> {
-    AlterSubpartitionAddition {
-        parent: &node.children[0],
-        elements: &node.children[1].children,
+
+impl Node {
+    pub fn alter_partition_action(&self) -> Option<AlterPartitionSyntax<'_>> {
+        use AlterPartitionSyntax::*;
+        Some(match self.kind {
+            Kind::Repartition => Repartition(&self.children[0]),
+            Kind::PartitionAdd => Add(&self.children),
+            Kind::SubpartitionAdd => AddSubpartition {
+                parent: crate::query::relation_name(&self.children[0]).as_text(),
+                elements: &self.children[1].children,
+            },
+            Kind::PartitionDrop | Kind::PartitionTruncate | Kind::SubpartitionDrop
+            | Kind::SubpartitionTruncate => Remove {
+                names: &self.children[0].children,
+                subpartition: matches!(self.kind, Kind::SubpartitionDrop | Kind::SubpartitionTruncate),
+                truncate: matches!(self.kind, Kind::PartitionTruncate | Kind::SubpartitionTruncate),
+            },
+            Kind::PartitionExchange => Exchange {
+                name: self.children[0].as_text(),
+                table: TableNameSyntax::from_relation(&self.children[1]),
+            },
+            _ => return None,
+        })
     }
-}
-pub(crate) fn alter_partition_exchange_name(node: &Node) -> &Node {
-    &node.children[0]
-}
-pub(crate) fn alter_partition_exchange_table(node: &Node) -> &Node {
-    &node.children[1]
 }
 pub(crate) fn alter_table_renamed_relation(node: &Node) -> &Node {
     &node.children[0]
@@ -1543,10 +1568,6 @@ pub(crate) fn restore_table_has_target(node: &Node) -> bool {
 }
 pub(crate) fn restore_table_target(node: &Node) -> &Node {
     &node.children[1]
-}
-
-pub(crate) fn partition_element_values(node: &Node) -> &Node {
-    node.children.iter().find(|child| matches!(child.kind, Kind::ExprList | Kind::Default)).unwrap()
 }
 
 pub(crate) fn alter_table_options(node: &Node) -> &[Node] {

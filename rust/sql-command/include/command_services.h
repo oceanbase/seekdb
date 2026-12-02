@@ -258,6 +258,9 @@ int32_t begin_alteration_actions(AlterTableCompileAdapter &ctx) noexcept;
 int32_t compile_alteration_action(AlterTableCompileAdapter &ctx, AlterClauseKind kind,
     const peg::Node &action, rust::Slice<const peg::Node> actions) noexcept;
 void register_alteration_index_addition(AlterTableCompileAdapter &ctx) noexcept;
+struct BoundPartitionChange;
+int32_t apply_alteration_partition_change(AlterTableCompileAdapter &ctx,
+    const BoundPartitionChange &change) noexcept;
 int32_t check_alteration_skip_indexes(AlterTableCompileAdapter &ctx) noexcept;
 int32_t compile_alteration_drop_column(AlterTableCompileAdapter &ctx, const peg::Node &action) noexcept;
 int32_t compile_alteration_add_index(AlterTableCompileAdapter &ctx, const BoundAlterIndex &index) noexcept;

@@ -1,0 +1,162 @@
+CREATE DATABASE ddl_partition_binding;
+USE ddl_partition_binding;
+CREATE TABLE repartition_probe (id INT PRIMARY KEY, a INT);
+INSERT INTO repartition_probe VALUES (1,11),(20,22);
+ALTER TABLE repartition_probe PARTITION BY HASH(id) PARTITIONS 2;
+SHOW CREATE TABLE repartition_probe;
+Table	Create Table
+repartition_probe	CREATE TABLE `repartition_probe` (
+  `id` int(11) NOT NULL,
+  `a` int(11) DEFAULT NULL,
+  PRIMARY KEY (`id`)
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ partition by hash(id)
+(partition `p0`,
+partition `p1`)
+SELECT * FROM repartition_probe ORDER BY id;
+id	a
+1	11
+20	22
+ALTER TABLE repartition_probe PARTITION BY RANGE COLUMNS(id) (PARTITION low_values VALUES LESS THAN (10), PARTITION high_values VALUES LESS THAN (MAXVALUE));
+SHOW CREATE TABLE repartition_probe;
+Table	Create Table
+repartition_probe	CREATE TABLE `repartition_probe` (
+  `id` int(11) NOT NULL,
+  `a` int(11) DEFAULT NULL,
+  PRIMARY KEY (`id`)
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ partition by range columns(id)
+(partition `low_values` values less than (10),
+partition `high_values` values less than (MAXVALUE))
+SELECT * FROM repartition_probe PARTITION (low_values);
+id	a
+1	11
+SELECT * FROM repartition_probe PARTITION (high_values);
+id	a
+20	22
+ALTER TABLE repartition_probe PARTITION BY HASH(id) PARTITIONS 0;
+ERROR HY000: Number of partitions = 0 is not an allowed value
+ALTER TABLE repartition_probe PARTITION BY HASH(a) PARTITIONS 2;
+ERROR HY000: A PRIMARY KEY must include all columns in the table's partitioning function
+ALTER TABLE repartition_probe PARTITION BY HASH(absent) PARTITIONS 2;
+ERROR 42S22: Unknown column 'absent' in 'partition function'
+ALTER TABLE repartition_probe ADD COLUMN b INT, PARTITION BY HASH(id) PARTITIONS 4;
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your OceanBase version for the right syntax to use near 'PARTITION BY HASH(id) PARTITIONS 4' at line 1
+ALTER TABLE repartition_probe PARTITION BY HASH(id) PARTITIONS 4, ADD COLUMN c INT;
+ERROR HY000: Invalid argument
+SHOW CREATE TABLE repartition_probe;
+Table	Create Table
+repartition_probe	CREATE TABLE `repartition_probe` (
+  `id` int(11) NOT NULL,
+  `a` int(11) DEFAULT NULL,
+  PRIMARY KEY (`id`)
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ partition by range columns(id)
+(partition `low_values` values less than (10),
+partition `high_values` values less than (MAXVALUE))
+SELECT * FROM repartition_probe ORDER BY id;
+id	a
+1	11
+20	22
+DROP TABLE repartition_probe;
+CREATE TABLE mut_partition(id INT PRIMARY KEY) PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (10), PARTITION p1 VALUES LESS THAN (20));
+ALTER TABLE mut_partition ADD PARTITION (PARTITION p2 VALUES LESS THAN (MAXVALUE));
+INSERT INTO mut_partition VALUES (1),(11),(22);
+ALTER TABLE mut_partition TRUNCATE PARTITION p2;
+SELECT id FROM mut_partition ORDER BY id;
+id
+1
+11
+ALTER TABLE mut_partition DROP PARTITION (p1,p2);
+SHOW CREATE TABLE mut_partition;
+Table	Create Table
+mut_partition	CREATE TABLE `mut_partition` (
+  `id` int(11) NOT NULL,
+  PRIMARY KEY (`id`)
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ partition by range(id)
+(partition `p0` values less than (10))
+CREATE TABLE swap_partition(id INT PRIMARY KEY);
+INSERT INTO swap_partition VALUES (4);
+ALTER TABLE mut_partition EXCHANGE PARTITION p0 WITH TABLE ddl_partition_binding.swap_partition WITHOUT VALIDATION;
+SELECT id FROM mut_partition PARTITION (p0);
+id
+4
+SELECT id FROM swap_partition;
+id
+1
+ALTER TABLE mut_partition EXCHANGE PARTITION p0 WITH TABLE missing_swap WITHOUT VALIDATION;
+ERROR 42S02: Table 'ddl_partition_binding.missing_swap' doesn't exist
+DROP TABLE swap_partition, mut_partition;
+CREATE TABLE mut_subpartition(id INT PRIMARY KEY) PARTITION BY RANGE(id) SUBPARTITION BY LIST(id)
+(PARTITION p0 VALUES LESS THAN (10) (SUBPARTITION s01 VALUES IN (1)), PARTITION p1 VALUES LESS THAN (MAXVALUE) (SUBPARTITION s11 VALUES IN (11)));
+ALTER TABLE mut_subpartition MODIFY PARTITION p0 ADD SUBPARTITION (SUBPARTITION s02 VALUES IN (2));
+INSERT INTO mut_subpartition VALUES (1),(2),(11);
+ALTER TABLE mut_subpartition TRUNCATE SUBPARTITION s02;
+SELECT id FROM mut_subpartition ORDER BY id;
+id
+1
+11
+ALTER TABLE mut_subpartition DROP SUBPARTITION s02;
+SHOW CREATE TABLE mut_subpartition;
+Table	Create Table
+mut_subpartition	CREATE TABLE `mut_subpartition` (
+  `id` int(11) NOT NULL,
+  PRIMARY KEY (`id`)
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ partition by range(id) subpartition by list(id)
+(partition `p0` values less than (10) (
+subpartition `s01` values in (1)),
+partition `p1` values less than (MAXVALUE) (
+subpartition `s11` values in (11)))
+ALTER TABLE mut_subpartition MODIFY PARTITION bad_parent ADD SUBPARTITION (SUBPARTITION s03 VALUES IN (3));
+ERROR HY000: Unkown partition 'bad_parent' in table 'mut_subpartition'
+ALTER TABLE mut_subpartition MODIFY PARTITION p0 ADD SUBPARTITION (SUBPARTITION s03 VALUES LESS THAN (3));
+ERROR HY000: VALUES IN (<value list>) clause expected
+DROP TABLE mut_subpartition;
+CREATE TABLE flat_partition(id INT PRIMARY KEY);
+ALTER TABLE flat_partition ADD PARTITION (PARTITION p1 VALUES LESS THAN (10));
+ERROR HY000: Partition management on a not partitioned table is not possible
+ALTER TABLE flat_partition TRUNCATE PARTITION p1;
+ERROR HY000: Partition management on a not partitioned table is not possible
+DROP TABLE flat_partition;
+CREATE TABLE hash_partition_names (id INT PRIMARY KEY) PARTITION BY HASH(id) (PARTITION alpha ENGINE=InNoDB, PARTITION beta);
+SHOW CREATE TABLE hash_partition_names;
+Table	Create Table
+hash_partition_names	CREATE TABLE `hash_partition_names` (
+  `id` int(11) NOT NULL,
+  PRIMARY KEY (`id`)
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ partition by hash(id)
+(partition `alpha`,
+partition `beta`)
+DROP TABLE hash_partition_names;
+CREATE TABLE wrong_partition_engine (id INT PRIMARY KEY) PARTITION BY RANGE(id) (PARTITION p0 VALUES LESS THAN (MAXVALUE) ENGINE=MyISAM);
+ERROR 0A000: Partition storage engine other than InnoDB not supported
+CREATE TABLE duplicate_partition_engine (id INT PRIMARY KEY) PARTITION BY RANGE(id) (PARTITION p0 VALUES LESS THAN (10) ENGINE=MyISAM, PARTITION P0 VALUES LESS THAN (MAXVALUE));
+ERROR HY000: Duplicate partition name 'P0'
+CREATE TABLE list_bound_values (a INT, b INT, PRIMARY KEY(a,b)) PARTITION BY LIST COLUMNS(a,b) (PARTITION p0 VALUES IN (1,2), PARTITION p1 VALUES IN ((3,4),(5,6)), PARTITION other_values VALUES IN (DEFAULT));
+INSERT INTO list_bound_values VALUES (1,2),(3,4),(5,6),(7,8);
+SELECT a,b FROM list_bound_values PARTITION (p0);
+a	b
+1	2
+SELECT a,b FROM list_bound_values PARTITION (p1) ORDER BY a;
+a	b
+3	4
+5	6
+SELECT a,b FROM list_bound_values PARTITION (other_values);
+a	b
+7	8
+SHOW CREATE TABLE list_bound_values;
+Table	Create Table
+list_bound_values	CREATE TABLE `list_bound_values` (
+  `a` int(11) NOT NULL,
+  `b` int(11) NOT NULL,
+  PRIMARY KEY (`a`, `b`)
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ partition by list columns(a,b)
+(partition `p1` values in ((3,4),(5,6)),
+partition `p0` values in ((1,2)),
+partition `other_values` values in (DEFAULT))
+DROP TABLE list_bound_values;
+DROP DATABASE ddl_partition_binding;

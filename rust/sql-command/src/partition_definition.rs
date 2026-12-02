@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use sql_parser::{Node, PartitionKind, PartitionSyntax};
+use sql_parser::{AlterPartitionSyntax, Node, PartitionElementSyntax, PartitionKind, PartitionSyntax, TableNameSyntax};
 
 #[derive(Clone, Copy)]
 pub enum CountError {
@@ -43,11 +43,77 @@ pub struct PartitionDefinition<'a> {
     pub max_count: i64,
 }
 
+pub struct PartitionElement<'a> {
+    pub syntax: PartitionElementSyntax<'a>,
+    pub supported_engine: bool,
+}
+
+#[derive(Clone, Copy)]
+pub struct PartitionElements<'a>(&'a [Node]);
+
+impl<'a> PartitionElements<'a> {
+    pub fn iter(self) -> impl Iterator<Item = PartitionElement<'a>> {
+        self.0.iter().map(|node| {
+            let syntax = node.partition_element().expect("partition grammar produces an element");
+            let supported_engine = syntax.engine.is_none_or(|name| name.eq_ignore_ascii_case(b"innodb"));
+            PartitionElement { syntax, supported_engine }
+        })
+    }
+}
+
+impl<'a> PartitionElement<'a> {
+    pub fn subpartitions(&self) -> PartitionElements<'a> {
+        PartitionElements(self.syntax.subpartitions)
+    }
+}
+
+pub enum PartitionRemoval {
+    Drop,
+    DropSubpartition,
+    Truncate,
+    TruncateSubpartition,
+}
+
+pub enum PartitionChange<'a> {
+    Repartition(Option<PartitionDefinition<'a>>),
+    Add(PartitionElements<'a>),
+    AddSubpartition { parent: &'a [u8], elements: PartitionElements<'a> },
+    Remove { names: Vec<&'a [u8]>, operation: PartitionRemoval },
+    Exchange { name: &'a [u8], table: TableNameSyntax<'a> },
+}
+
+impl<'a> PartitionChange<'a> {
+    pub(crate) fn bind(syntax: AlterPartitionSyntax<'a>, max_count: i64) -> Self {
+        match syntax {
+            AlterPartitionSyntax::Repartition(node) => Self::Repartition(PartitionDefinition::bind(node, max_count)),
+            AlterPartitionSyntax::Add(elements) => Self::Add(PartitionElements(elements)),
+            AlterPartitionSyntax::AddSubpartition { parent, elements } => {
+                Self::AddSubpartition { parent, elements: PartitionElements(elements) }
+            }
+            AlterPartitionSyntax::Remove { names, subpartition, truncate } => {
+                let operation = match (subpartition, truncate) {
+                    (false, false) => PartitionRemoval::Drop,
+                    (true, false) => PartitionRemoval::DropSubpartition,
+                    (false, true) => PartitionRemoval::Truncate,
+                    (true, true) => PartitionRemoval::TruncateSubpartition,
+                };
+                let names = names.iter().map(Node::as_text).collect();
+                Self::Remove { names, operation }
+            }
+            AlterPartitionSyntax::Exchange { name, table } => Self::Exchange { name, table },
+        }
+    }
+}
+
 fn is_hash_like(kind: PartitionKind) -> bool {
     matches!(kind, PartitionKind::Hash | PartitionKind::Key)
 }
 
 impl<'a> PartitionLevel<'a> {
+    pub fn elements(&self) -> PartitionElements<'a> {
+        PartitionElements(self.syntax.elements)
+    }
+
     fn bind(syntax: PartitionSyntax<'a>, limit: i64) -> Self {
         let explicit = syntax.elements.len() as i64;
         let specified = syntax.count.map(|count| count as i64);

@@ -103,7 +103,7 @@ use crate::table_copy::{
     Tables,
 };
 use crate::foreign_key::{Action as ReferenceAction, ActionError, ForeignKeyDeclaration};
-use crate::partition_definition::{CountError, PartitionDefinition, PartitionLevel, SubpartitionLayout};
+use crate::partition_definition::{CountError, PartitionChange, PartitionDefinition, PartitionElements, PartitionLevel, PartitionRemoval, SubpartitionLayout};
 use crate::table_creation::{
     CreateTableService, CreationError, DefinitionTarget, InsertMode, PublishError,
     PublishedTable, StagingIdentity, TableCreation, TableCreationBindError,
@@ -1218,7 +1218,6 @@ mod ffi {
         ConvertCharset,
         Column,
         Index,
-        Partition,
         Check,
         CheckState,
         ForeignKey,
@@ -1310,10 +1309,26 @@ mod ffi {
         Inferred,
         Individual,
     }
+    enum PartitionElementKind {
+        Hash,
+        Range,
+        List,
+    }
+
+    struct BoundPartitionElement<'a> {
+        kind: PartitionElementKind,
+        name: &'a [u8],
+        supported_engine: bool,
+        values: &'a [Node],
+        values_clause: &'a [Node],
+        default_value: bool,
+        subpartitions: Vec<BoundPartitionElement<'a>>,
+    }
+
     struct BoundPartitionLevel<'a> {
         family: PartitionFamily,
         expression: &'a Node,
-        elements: &'a [Node],
+        elements: Vec<BoundPartitionElement<'a>>,
         span_start: usize,
         span_end: usize,
         count_status: PartitionCountStatus,
@@ -1325,6 +1340,31 @@ mod ffi {
         levels: Vec<BoundPartitionLevel<'a>>,
         subpartition_mode: PartitionTemplate,
         max_count: i64,
+    }
+
+    enum PartitionChangeKind {
+        Repartition,
+        Add,
+        AddSubpartition,
+        Drop,
+        DropSubpartition,
+        Truncate,
+        TruncateSubpartition,
+        Exchange,
+    }
+
+    struct PartitionNameInput<'a> {
+        text: &'a [u8],
+    }
+
+    struct BoundPartitionChange<'a> {
+        kind: PartitionChangeKind,
+        partition: BoundPartition<'a>,
+        elements: Vec<BoundPartitionElement<'a>>,
+        parent: &'a [u8],
+        names: Vec<PartitionNameInput<'a>>,
+        exchange_name: &'a [u8],
+        exchange_table: TableNameInput<'a>,
     }
 
     enum TableCreationStatus {
@@ -2526,6 +2566,10 @@ mod ffi {
             actions: &[Node],
         ) -> i32;
         fn register_alteration_index_addition(ctx: Pin<&mut AlterTableCompileAdapter>);
+        fn apply_alteration_partition_change(
+            ctx: Pin<&mut AlterTableCompileAdapter>,
+            change: &BoundPartitionChange<'_>,
+        ) -> i32;
         fn check_alteration_skip_indexes(ctx: Pin<&mut AlterTableCompileAdapter>) -> i32;
         fn compile_alteration_drop_column(
             ctx: Pin<&mut AlterTableCompileAdapter>,
@@ -3134,7 +3178,6 @@ mod ffi {
             ctx: Pin<&mut AlterTableExecutionAdapter>,
         ) -> i32;
 
-        unsafe fn bind_partition_definition<'a>(node: &'a Node) -> BoundPartition<'a>;
         fn effective_ddl_parallelism(hint: u64, table: u64, session: &ObSQLSessionInfo) -> DdlParallelismDegree;
         fn validate_global_index(form: IndexForm, table_partitioned: bool) -> GlobalIndexStatus;
         unsafe fn bind_foreign_key<'a>(node: &'a Node) -> BoundForeignKey<'a>;
@@ -6741,7 +6784,6 @@ impl AlterDefinitionCompiler for AlterDefinitionWire<'_> {
             AlterClause::ConvertCharset => Wire::ConvertCharset,
             AlterClause::Column => Wire::Column,
             AlterClause::Index => Wire::Index,
-            AlterClause::Partition => Wire::Partition,
             AlterClause::Check => Wire::Check,
             AlterClause::CheckState => Wire::CheckState,
             AlterClause::ForeignKey => Wire::ForeignKey,
@@ -6752,6 +6794,48 @@ impl AlterDefinitionCompiler for AlterDefinitionWire<'_> {
 
     fn register_index_addition(&mut self) {
         ffi::register_alteration_index_addition(self.0.as_mut())
+    }
+
+    fn apply_partition_change(&mut self, change: PartitionChange<'_>) -> Result<(), i32> {
+        use ffi::PartitionChangeKind as Kind;
+        let mut bound = ffi::BoundPartitionChange {
+            kind: Kind::Repartition,
+            partition: partition_wire(None),
+            elements: Vec::new(),
+            parent: &[],
+            names: Vec::new(),
+            exchange_name: &[],
+            exchange_table: ffi::TableNameInput { table: &[], database: &[], has_database: false },
+        };
+        match change {
+            PartitionChange::Repartition(definition) => {
+                bound.partition = partition_wire(definition.as_ref());
+            }
+            PartitionChange::Add(elements) => {
+                bound.kind = Kind::Add;
+                bound.elements = partition_elements_wire(elements);
+            }
+            PartitionChange::AddSubpartition { parent, elements } => {
+                bound.kind = Kind::AddSubpartition;
+                bound.parent = parent;
+                bound.elements = partition_elements_wire(elements);
+            }
+            PartitionChange::Remove { names, operation } => {
+                bound.kind = match operation {
+                    PartitionRemoval::Drop => Kind::Drop,
+                    PartitionRemoval::DropSubpartition => Kind::DropSubpartition,
+                    PartitionRemoval::Truncate => Kind::Truncate,
+                    PartitionRemoval::TruncateSubpartition => Kind::TruncateSubpartition,
+                };
+                bound.names = names.into_iter().map(|text| ffi::PartitionNameInput { text }).collect();
+            }
+            PartitionChange::Exchange { name, table } => {
+                bound.kind = Kind::Exchange;
+                bound.exchange_name = name;
+                bound.exchange_table = table_name_input(&table);
+            }
+        }
+        service_result(ffi::apply_alteration_partition_change(self.0.as_mut(), &bound))
     }
 
     fn check_skip_indexes(&mut self) -> Result<(), i32> {
@@ -7176,6 +7260,29 @@ impl CreateTableService for CreateTableServiceWire<'_> {
 
 struct TableCreationBinding(Result<Option<TableCreation>, TableCreationBindError<i32>>);
 
+fn partition_elements_wire(elements: PartitionElements<'_>) -> Vec<ffi::BoundPartitionElement<'_>> {
+    use ffi::PartitionElementKind as Kind;
+    use sql_parser::PartitionKind;
+
+    elements.iter().map(|entry| {
+        let kind = match entry.syntax.kind {
+            PartitionKind::Hash => Kind::Hash,
+            PartitionKind::Range => Kind::Range,
+            PartitionKind::List => Kind::List,
+            _ => unreachable!("partition element has a supported kind"),
+        };
+        ffi::BoundPartitionElement {
+            kind,
+            name: entry.syntax.name,
+            supported_engine: entry.supported_engine,
+            values: entry.syntax.values,
+            values_clause: entry.syntax.values_clause.map_or(&[], std::slice::from_ref),
+            default_value: entry.syntax.default_value,
+            subpartitions: partition_elements_wire(entry.subpartitions()),
+        }
+    }).collect()
+}
+
 fn partition_level_wire<'a>(level: &PartitionLevel<'a>) -> ffi::BoundPartitionLevel<'a> {
     use ffi::{PartitionCountStatus as Status, PartitionFamily as Family};
     use sql_parser::PartitionKind;
@@ -7198,7 +7305,7 @@ fn partition_level_wire<'a>(level: &PartitionLevel<'a>) -> ffi::BoundPartitionLe
     ffi::BoundPartitionLevel {
         family,
         expression: level.syntax.expression,
-        elements: level.syntax.elements,
+        elements: partition_elements_wire(level.elements()),
         span_start: level.syntax.span.start,
         span_end: level.syntax.span.end,
         count_status,
@@ -7222,10 +7329,6 @@ fn partition_wire<'a>(definition: Option<&PartitionDefinition<'a>>) -> ffi::Boun
         SubpartitionLayout::Individual => Template::Individual,
     };
     ffi::BoundPartition { levels, subpartition_mode: template, max_count: definition.max_count }
-}
-
-fn bind_partition_definition(node: &Node) -> ffi::BoundPartition<'_> {
-    bind_optional_partition(Some(node))
 }
 
 fn bind_optional_partition(node: Option<&Node>) -> ffi::BoundPartition<'_> {

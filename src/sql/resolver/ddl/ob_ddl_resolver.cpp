@@ -2193,16 +2193,14 @@ int ObDDLResolver::resolve_part_func(ObResolverParams &params,
 
 
 
-int ObDDLResolver::check_partition_name_duplicate(rust::Slice<const peg::Node> elements)
+int ObDDLResolver::check_partition_name_duplicate(const rust::Vec<command::BoundPartitionElement> &elements)
 {
   int ret = OB_SUCCESS;
   void *buffer = allocator_->alloc(sizeof(ObPartitionNameSet));
   if (buffer == nullptr) return OB_ALLOCATE_MEMORY_FAILED;
   auto &names = *new (buffer) ObPartitionNameSet();
   for (size_t i = 0; OB_SUCC(ret) && i < elements.size(); ++i) {
-    const auto &name = peg::relation_name(peg::partition_element(elements[i]).name);
-    const auto name_text = name.text();
-    ObString text(syntax_text(name_text));
+    const ObString text(syntax_text(elements[i].name));
     ObPartitionNameHashWrapper key(text);
     if (OB_HASH_EXIST == names.exist_refactored(key)) {
       ret = OB_ERR_SAME_NAME_PARTITION;
@@ -2834,90 +2832,6 @@ int ObDDLResolver::fill_column_with_subschema(const ObRawExpr &expr,
     } else if (OB_ISNULL(coll_info = reinterpret_cast<const ObSqlCollectionInfo *>(value.value_))) {
       ret = OB_ERR_UNEXPECTED;
     } else if (OB_FAIL(column.add_type_info(coll_info->get_def_string()))) {
-    }
-  }
-  return ret;
-}
-
-int ObDDLResolver::resolve_range_partition_elements(rust::Slice<const peg::Node> elements,
-                                                    const bool is_subpartition,
-                                                    const ObPartitionFuncType part_type,
-                                                    const int64_t expr_num,
-                                                    ObIArray<ObRawExpr *> &range_value_exprs,
-                                                    ObIArray<ObPartition> &partitions,
-                                                    ObIArray<ObSubPartition> &subpartitions)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(stmt_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (expr_num <= 0) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    bool has_empty_name = false;
-    for (size_t i = 0; OB_SUCC(ret) && i < elements.size(); ++i) {
-      const auto definition = peg::partition_element(elements[i]);
-      ObPartition partition;
-      ObSubPartition subpartition;
-      ObBasePartition &target = is_subpartition ? static_cast<ObBasePartition&>(subpartition)
-                                               : static_cast<ObBasePartition&>(partition);
-      ObString name;
-      OZ(resolve_partition_element(definition, name, target));
-      has_empty_name |= target.is_empty_partition_name();
-      if (definition.value_kind != peg::PartitionValues::Range) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (expr_num != definition.values.size()) {
-        ret = OB_ERR_PARTITION_COLUMN_LIST_ERROR;
-      } else {
-        if (is_subpartition) { OZ(subpartitions.push_back(subpartition)); }
-        else { OZ(partitions.push_back(partition)); }
-        OZ(resolve_range_value_exprs(definition.values, part_type, name, range_value_exprs));
-      }
-    }
-    if (has_empty_name && (stmt::T_CREATE_TABLE == stmt_->get_stmt_type() ||
-                          stmt::T_CREATE_INDEX == stmt_->get_stmt_type())) {
-      OZ(create_name_for_empty_partition(is_subpartition, partitions, subpartitions));
-    }
-  }
-  return ret;
-}
-
-int ObDDLResolver::resolve_range_value_exprs(rust::Slice<const peg::Node> values,
-                                             const ObPartitionFuncType part_type,
-                                             const ObString &partition_name,
-                                             ObIArray<ObRawExpr *> &range_value_exprs)
-{
-  int ret = OB_SUCCESS;
-  {
-    for (int64_t j = 0; OB_SUCC(ret) && j < values.size(); j++) {
-      const auto kind = partition_value_expression(values[j]).kind();
-      if (peg::NodeKind::MaxValue == kind) {
-        ObRawExpr *maxvalue_expr = NULL;
-        ObConstRawExpr *c_expr = NULL;
-        c_expr = (ObConstRawExpr *)allocator_->alloc(sizeof(ObConstRawExpr));
-        if (NULL != c_expr) {
-          c_expr = new (c_expr) ObConstRawExpr();
-          maxvalue_expr = c_expr;
-          maxvalue_expr->set_data_type(common::ObMaxType);
-          if (OB_FAIL(range_value_exprs.push_back(maxvalue_expr))) {
-          }
-        } else {
-          ret = OB_ALLOCATE_MEMORY_FAILED;
-        }
-      } else if (peg::NodeKind::Null == kind) {
-        ret = OB_EER_NULL_IN_VALUES_LESS_THAN;
-      } else if (peg::NodeKind::ExprList != kind) {
-        ObRawExpr *part_value_expr = NULL;
-        if (OB_FAIL(ObResolverUtils::resolve_partition_range_value_expr(
-                                                       params_,
-                                                       values[j],
-                                                       partition_name,
-                                                       part_type,
-                                                       part_value_expr))) {
-        } else if (OB_FAIL(range_value_exprs.push_back(part_value_expr))) {
-        }
-      } else {
-        ret = OB_ERR_UNEXPECTED;
-      }
     }
   }
   return ret;
@@ -4252,20 +4166,6 @@ int ObDDLResolver::add_not_null_constraint(ObColumnSchemaV2 &column,
   return ret;
 }
 
-int ObDDLResolver::create_name_for_empty_partition(const bool is_subpartition,
-                                                   ObIArray<ObPartition> &partitions,
-                                                   ObIArray<ObSubPartition> &subpartitions)
-{
-  int ret = OB_SUCCESS;
-  if (is_subpartition) {
-    if (OB_FAIL(create_name_for_empty_partition(subpartitions))) {
-    }
-  } else if (OB_FAIL(create_name_for_empty_partition(partitions))) {
-  }
-  return ret;
-}
-
-
 bool ObDDLResolver::is_column_exists(ObIArray<ObColumnNameWrapper> &sort_column_array,
                                      ObColumnNameWrapper &column_key,
                                      bool check_prefix_len)
@@ -4295,24 +4195,16 @@ int ObDDLResolver::get_row_store_type(const ObStoreFormatType store_format,
   return ret;
 }
 
-int ObDDLResolver::resolve_partition_element(const peg::PartitionElement &definition,
+int ObDDLResolver::resolve_partition_element(const command::BoundPartitionElement &definition,
                                           ObString &partition_name,
                                           ObBasePartition &partition)
 {
   int ret = OB_SUCCESS;
-  if (!definition.engine.empty()) {
-    const auto spelling = definition.engine[0].text();
-    const ObString engine(syntax_text(spelling));
-    if (engine.case_compare("innodb") != 0) {
-      ret = OB_NOT_SUPPORTED;
-      LOG_USER_ERROR(OB_NOT_SUPPORTED, "Partition storage engine other than InnoDB");
-    }
-  }
-  if (OB_SUCC(ret))
-  {
-    const auto &name_node = peg::relation_name(definition.name);
-    const auto name_node_text = name_node.text();
-    partition_name.assign_ptr(syntax_text(name_node_text).ptr(), static_cast<int64_t>(name_node_text.size()));
+  if (!definition.supported_engine) {
+    ret = OB_NOT_SUPPORTED;
+    LOG_USER_ERROR(OB_NOT_SUPPORTED, "Partition storage engine other than InnoDB");
+  } else {
+    partition_name = syntax_text(definition.name);
     if (OB_FAIL(ObSQLUtils::check_ident_name(CS_TYPE_UTF8MB4_GENERAL_CI,
                                              partition_name,
                                              false, //check_for_path_chars
@@ -4476,13 +4368,6 @@ int ObDDLResolver::resolve_list_partition_basic_infos(const command::BoundPartit
   return ret;
 }
 
-int ObDDLResolver::resolve_partition_node(ObPartitionedStmt *stmt,
-                                          const peg::Node &node,
-                                          ObTableSchema &table_schema)
-{
-  return apply_partition(stmt, command::bind_partition_definition(node), table_schema);
-}
-
 int ObDDLResolver::apply_partition(ObPartitionedStmt *stmt,
                                     const command::BoundPartition &partition,
                                     ObTableSchema &table_schema)
@@ -4600,7 +4485,7 @@ int ObDDLResolver::resolve_individual_subpartition(ObPartitionedStmt *stmt,
 }
 
 int ObDDLResolver::resolve_subpartition_elements(ObPartitionedStmt *stmt,
-                                                 rust::Slice<const peg::Node> elements,
+                                                 const rust::Vec<command::BoundPartitionElement> &elements,
                                                  ObTableSchema &table_schema,
                                                  ObPartition *partition)
 {
@@ -4632,9 +4517,9 @@ int ObDDLResolver::resolve_subpartition_elements(ObPartitionedStmt *stmt,
                                                        partition))) {
       }
     }
-  } else if ((is_hash_like_part(subpart_type) && elements[0].kind() != peg::NodeKind::HashPartitionElement)
-             || (is_range_part(subpart_type) && elements[0].kind() != peg::NodeKind::RangePartitionElement)
-             || (is_list_part(subpart_type) && elements[0].kind() != peg::NodeKind::ListPartitionElement)) {
+  } else if ((is_hash_like_part(subpart_type) && elements[0].kind != command::PartitionElementKind::Hash)
+             || (is_range_part(subpart_type) && elements[0].kind != command::PartitionElementKind::Range)
+             || (is_list_part(subpart_type) && elements[0].kind != command::PartitionElementKind::List)) {
     ret = OB_INVALID_ARGUMENT;
   } else if (is_hash_like_part(subpart_type)) {
     if (OB_FAIL(resolve_hash_subpartition_elements(stmt, elements, table_schema, partition))) {
@@ -4725,7 +4610,7 @@ int ObDDLResolver::resolve_partition_hash_or_key(
         if (!stmt->use_def_sub_part()) {
           for (int64_t i = 0; OB_SUCC(ret) && i < table_schema.get_first_part_num(); ++i) {
             if (OB_FAIL(resolve_subpartition_elements(stmt,
-                                                      rust::Slice<const peg::Node>(),
+                                                      {},
                                                       table_schema,
                                                       table_schema.get_part_array()[i]))) {
             }
@@ -4924,7 +4809,7 @@ int ObDDLResolver::resolve_partition_list(ObPartitionedStmt *stmt,
   return ret;
 }
 int ObDDLResolver::resolve_hash_partition_elements(ObPartitionedStmt *stmt,
-                                                   rust::Slice<const peg::Node> elements,
+                                                   const rust::Vec<command::BoundPartitionElement> &elements,
                                                    ObTableSchema &table_schema)
 {
   int ret = OB_SUCCESS;
@@ -4936,7 +4821,7 @@ int ObDDLResolver::resolve_hash_partition_elements(ObPartitionedStmt *stmt,
     for (int64_t i = 0; OB_SUCC(ret) && i < partition_num; ++i) {
       partition.reset();
       ObString partition_name;
-      const auto definition = peg::partition_element(elements[i]);
+      const auto &definition = elements[i];
       // 1. check partition name
       if (OB_FAIL(resolve_partition_element(definition,
                                                 partition_name, partition))) {
@@ -4970,7 +4855,7 @@ int ObDDLResolver::resolve_hash_partition_elements(ObPartitionedStmt *stmt,
 }
 
 int ObDDLResolver::resolve_hash_subpartition_elements(ObPartitionedStmt *stmt,
-                                                      rust::Slice<const peg::Node> elements,
+                                                      const rust::Vec<command::BoundPartitionElement> &elements,
                                                       ObTableSchema &table_schema,
                                                       ObPartition *partition)
 {
@@ -4987,7 +4872,7 @@ int ObDDLResolver::resolve_hash_subpartition_elements(ObPartitionedStmt *stmt,
     for (int64_t i = 0; OB_SUCC(ret) && i < partition_num; ++i) {
       subpartition.reset();
       ObString partition_name;
-      const auto definition = peg::partition_element(elements[i]);
+      const auto &definition = elements[i];
 
       // 1. check partition name
       if (OB_FAIL(resolve_partition_element(definition,
@@ -5015,7 +4900,7 @@ int ObDDLResolver::resolve_hash_subpartition_elements(ObPartitionedStmt *stmt,
 }
 
 int ObDDLResolver::resolve_range_partition_elements(ObPartitionedStmt *stmt,
-                                                    rust::Slice<const peg::Node> elements,
+                                                    const rust::Vec<command::BoundPartitionElement> &elements,
                                                     ObTableSchema &table_schema,
                                                     const ObPartitionFuncType part_type,
                                                     const ObIArray<ObRawExpr *> &part_func_exprs,
@@ -5030,12 +4915,12 @@ int ObDDLResolver::resolve_range_partition_elements(ObPartitionedStmt *stmt,
     for (int64_t i = 0; OB_SUCC(ret) && i < partition_num; ++i) {
       partition.reset();
       ObString partition_name;
-      const auto definition = peg::partition_element(elements[i]);
+      const auto &definition = elements[i];
       if (part_func_exprs.count() != definition.values.size()) {
         ret = OB_ERR_PARTITION_COLUMN_LIST_ERROR;
       } else if (OB_FAIL(resolve_partition_element(definition,
                                                 partition_name, partition))) {
-      } else if (OB_FAIL(resolve_range_partition_value_node(peg::partition_element_values(elements[i]), partition_name,
+      } else if (OB_FAIL(resolve_range_partition_values(definition.values, partition_name,
                                                             part_type, part_func_exprs,
                                                             range_value_exprs))) {
       }
@@ -5068,7 +4953,7 @@ int ObDDLResolver::resolve_range_partition_elements(ObPartitionedStmt *stmt,
 }
 
 int ObDDLResolver::resolve_range_subpartition_elements(ObPartitionedStmt *stmt,
-                                                       rust::Slice<const peg::Node> elements,
+                                                       const rust::Vec<command::BoundPartitionElement> &elements,
                                                        ObTableSchema &table_schema,
                                                        ObPartition *partition,
                                                        const ObPartitionFuncType part_type,
@@ -5088,12 +4973,12 @@ int ObDDLResolver::resolve_range_subpartition_elements(ObPartitionedStmt *stmt,
     for (int64_t i = 0; OB_SUCC(ret) && i < partition_num; ++i) {
       subpartition.reset();
       ObString partition_name;
-      const auto definition = peg::partition_element(elements[i]);
+      const auto &definition = elements[i];
       if (part_func_exprs.count() != definition.values.size()) {
         ret = OB_ERR_PARTITION_COLUMN_LIST_ERROR;
       } else if (OB_FAIL(resolve_partition_element(definition,
                                                 partition_name, subpartition))) {
-      } else if (OB_FAIL(resolve_range_partition_value_node(peg::partition_element_values(elements[i]), partition_name,
+      } else if (OB_FAIL(resolve_range_partition_values(definition.values, partition_name,
                                                             part_type, part_func_exprs,
                                                             range_value_exprs))) {
       }
@@ -5119,7 +5004,7 @@ int ObDDLResolver::resolve_range_subpartition_elements(ObPartitionedStmt *stmt,
 }
 
 int ObDDLResolver::resolve_list_partition_elements(ObPartitionedStmt *stmt,
-                                                   rust::Slice<const peg::Node> elements,
+                                                   const rust::Vec<command::BoundPartitionElement> &elements,
                                                    ObTableSchema &table_schema,
                                                    const ObPartitionFuncType part_type,
                                                    const ObIArray<ObRawExpr *> &part_func_exprs,
@@ -5134,10 +5019,10 @@ int ObDDLResolver::resolve_list_partition_elements(ObPartitionedStmt *stmt,
     for (int64_t i = 0; OB_SUCC(ret) && i < partition_num; ++i) {
       partition.reset();
       ObString partition_name;
-      const auto definition = peg::partition_element(elements[i]);
+      const auto &definition = elements[i];
       if (OB_FAIL(resolve_partition_element(definition,
                                                 partition_name, partition))) {
-      } else if (OB_FAIL(resolve_list_partition_value_node(peg::partition_element_values(elements[i]), partition_name,
+      } else if (OB_FAIL(resolve_list_partition_values(definition, partition_name,
                                                            part_type, part_func_exprs,
                                                            list_value_exprs))) {
       }
@@ -5170,7 +5055,7 @@ int ObDDLResolver::resolve_list_partition_elements(ObPartitionedStmt *stmt,
 }
 
 int ObDDLResolver::resolve_list_subpartition_elements(ObPartitionedStmt *stmt,
-                                                      rust::Slice<const peg::Node> elements,
+                                                      const rust::Vec<command::BoundPartitionElement> &elements,
                                                       ObTableSchema &table_schema,
                                                       ObPartition *partition,
                                                       const ObPartitionFuncType part_type,
@@ -5188,10 +5073,10 @@ int ObDDLResolver::resolve_list_subpartition_elements(ObPartitionedStmt *stmt,
     for (int64_t i = 0; OB_SUCC(ret) && i < partition_num; i++) {
       subpartition.reset();
       ObString partition_name;
-      const auto definition = peg::partition_element(elements[i]);
+      const auto &definition = elements[i];
       if (OB_FAIL(resolve_partition_element(definition,
                                                 partition_name, subpartition))) {
-      } else if (OB_FAIL(resolve_list_partition_value_node(peg::partition_element_values(elements[i]), partition_name,
+      } else if (OB_FAIL(resolve_list_partition_values(definition, partition_name,
                                                            part_type, part_func_exprs,
                                                            list_value_exprs))) {
       }
@@ -5216,14 +5101,13 @@ int ObDDLResolver::resolve_list_subpartition_elements(ObPartitionedStmt *stmt,
   return ret;
 }
 
-int ObDDLResolver::resolve_range_partition_value_node(const peg::Node &expr_list_node,
+int ObDDLResolver::resolve_range_partition_values(const rust::Slice<const peg::Node> values,
                                                       const ObString &partition_name,
                                                       const ObPartitionFuncType part_type,
                                                       const ObIArray<ObRawExpr *> &part_func_exprs,
                                                       ObIArray<ObRawExpr *> &range_value_exprs)
 {
   int ret = OB_SUCCESS;
-  const auto values = expr_list_node.kind() == peg::NodeKind::Default ? rust::Slice<const peg::Node>() : peg::row_elements(expr_list_node);
   for (int64_t i = 0; OB_SUCC(ret) && i < values.size(); ++i) {
     const auto kind = partition_value_expression(values[i]).kind();
     if (peg::NodeKind::Null == kind) {
@@ -5262,21 +5146,21 @@ int ObDDLResolver::resolve_range_partition_value_node(const peg::Node &expr_list
   return ret;
 }
 
-int ObDDLResolver::resolve_list_partition_value_node(const peg::Node &expr_list_node,
+int ObDDLResolver::resolve_list_partition_values(const command::BoundPartitionElement &element,
                                                      const ObString &partition_name,
                                                      const ObPartitionFuncType part_type,
                                                      const ObIArray<ObRawExpr *> &part_func_exprs,
                                                      ObDDLStmt::array_t &list_value_exprs)
 {
   int ret = OB_SUCCESS;
-  const auto values = expr_list_node.kind() == peg::NodeKind::Default ? rust::Slice<const peg::Node>() : peg::row_elements(expr_list_node);
+  const auto values = element.values;
   ObOpRawExpr *row_expr = NULL;
   if (OB_ISNULL(params_.expr_factory_)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(params_.expr_factory_->create_raw_expr(T_OP_ROW, row_expr))) {
   } else if (OB_ISNULL(row_expr)) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (peg::NodeKind::Default == expr_list_node.kind()) {
+  } else if (element.default_value) {
     // Here use max to replace default value
     ObRawExpr *maxvalue_expr = NULL;
     ObConstRawExpr *c_expr = NULL;
@@ -5303,7 +5187,7 @@ int ObDDLResolver::resolve_list_partition_value_node(const peg::Node &expr_list_
     */
     if (!is_all_expr_list && part_func_exprs.count() > 1) {
       if (OB_FAIL(ObResolverUtils::resolve_partition_list_value_expr(params_,
-                                                                  expr_list_node,
+                                                                  element.values_clause[0],
                                                                   partition_name,
                                                                   part_type,
                                                                   part_func_exprs,

@@ -1871,12 +1871,6 @@ pub(crate) mod ffi {
         List,
         ListColumns,
     }
-    enum PartitionValues {
-        None,
-        Range,
-        List,
-        Default,
-    }
     enum TableOrganization {
         Index,
         Heap,
@@ -1942,17 +1936,6 @@ pub(crate) mod ffi {
     impl<'a> Vec<IndexParserProperty<'a>> {}
     impl<'a> Vec<VectorIndexParameter<'a>> {}
 
-    struct PartitionElement<'a> {
-        name: &'a Node,
-        engine: &'a [Node],
-        values: &'a [Node],
-        value_kind: PartitionValues,
-        subpartitions: &'a [Node],
-    }
-    struct AlterSubpartitionAddition<'a> {
-        parent: &'a Node,
-        elements: &'a [Node],
-    }
     enum ShowFilter {
         None,
         Like,
@@ -2046,7 +2029,6 @@ pub(crate) mod ffi {
         fn statistics_column_name(node: &Node) -> &str;
         fn optimize_relations(node: &Node) -> &[Node];
         unsafe fn analyze_definition<'a>(node: &'a Node) -> AnalyzeDefinition<'a>;
-        fn partition_element_values(node: &Node) -> &Node;
         fn query_has_mixed_string_array(node: &Node) -> bool;
         fn routine_parameter_list(node: &Node) -> &Node;
         fn trigger_source(node: &Node) -> &Node;
@@ -2104,7 +2086,6 @@ pub(crate) mod ffi {
         fn column_attribute_expression(attribute: &Node) -> &Node;
         fn column_attribute_text(attribute: &Node) -> &[u8];
         fn primary_key_columns(node: &Node) -> &[Node];
-        unsafe fn partition_element<'a>(node: &'a Node) -> PartitionElement<'a>;
         fn table_option_text(node: &Node) -> &[u8];
         fn table_option_charset(node: &Node) -> &Node;
         fn database_name(node: &Node) -> &Node;
@@ -2120,12 +2101,6 @@ pub(crate) mod ffi {
         fn alter_constraint_name(node: &Node) -> &Node;
         fn alter_constraint_check_only(node: &Node) -> bool;
         fn alter_constraint_enforced(node: &Node) -> bool;
-        fn alter_partition_names(node: &Node) -> &[Node];
-        fn alter_partition_definition(node: &Node) -> &Node;
-        fn alter_partition_additions(node: &Node) -> &[Node];
-        unsafe fn alter_subpartition_addition<'a>(node: &'a Node) -> AlterSubpartitionAddition<'a>;
-        fn alter_partition_exchange_name(node: &Node) -> &Node;
-        fn alter_partition_exchange_table(node: &Node) -> &Node;
         fn alter_table_renamed_relation(node: &Node) -> &Node;
         fn alter_charset_name(node: &Node) -> &Node;
         fn alter_charset_has_collation(node: &Node) -> bool;
@@ -2664,13 +2639,12 @@ use crate::ddl::{
     alter_charset_collation, alter_charset_has_collation, alter_charset_name, alter_column_default,
     alter_column_definitions, alter_column_storage, alter_column_has_default,
     alter_column_name, alter_column_new_name, alter_constraint_names, alter_constraint_name, alter_constraint_check_only,
-    alter_constraint_enforced, alter_partition_additions, alter_subpartition_addition,
-    alter_partition_definition, alter_partition_exchange_name, alter_partition_exchange_table,
-    alter_partition_names, alter_table_actions, alter_table_relation, alter_table_renamed_relation,
+    alter_constraint_enforced,
+    alter_table_actions, alter_table_relation, alter_table_renamed_relation,
     column_attribute_expression, column_attribute_text, column_definition,
     column_position_name,
     database_name,
-    partition_element, primary_key_columns,
+    primary_key_columns,
     table_definition, table_definition_partition,
     table_definition_query,
     table_option_charset,
@@ -2707,7 +2681,6 @@ use crate::statistics::{
     statistics_columns, statistics_scope, statistics_size,
 };
 
-use crate::ddl::partition_element_values;
 use crate::expression::{cast_array, weight_string_definition, weight_string_level};
 
 use crate::ddl::{alter_index_name, alter_index_new_name, index_visible, alter_index_parallel, alter_table_options};

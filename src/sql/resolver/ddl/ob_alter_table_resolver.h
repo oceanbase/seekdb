@@ -29,6 +29,8 @@ namespace command
 struct AlterTableCompileAdapter;
 struct IndexColumnInput;
 struct BoundAlterIndex;
+struct PartitionNameInput;
+struct TableNameInput;
 }
 
 typedef common::hash::ObPlacementHashSet<share::schema::ObColumnNameHashWrapper, common::OB_MAX_COLUMN_NUMBER> ObColumnNameSet;
@@ -51,7 +53,6 @@ public:
   virtual ~ObAlterTableResolver();
   virtual int resolve(const peg::Node &parse_tree);
   int resolve_index_options(rust::Slice<const peg::Node> actions, const peg::Node &node);
-  int resolve_partition_options(const peg::Node &node);
   int resolve_constraint_options(const peg::Node &node, const bool is_multi_actions);
   int resolve_convert_to_character(const peg::Node &node);
   int resolve_foreign_key_options(const peg::Node &node);
@@ -122,22 +123,25 @@ private:
                                      const ObColumnSchemaV2 &ori_column);
   int get_table_schema_all_column_schema(ObIArray<ObColumnSchemaV2 *> &resolved_cols,
                                          ObTableSchema &table_schema);
-  int resolve_add_partition(const peg::Node &node,
+  int resolve_add_partition(const rust::Vec<command::BoundPartitionElement> &elements,
                             const share::schema::ObTableSchema &orig_table_schema);
-  int inner_add_partition(rust::Slice<const peg::Node> elements,
+  int inner_add_partition(const rust::Vec<command::BoundPartitionElement> &elements,
                           const share::schema::ObPartitionFuncType part_type,
                           const share::schema::ObPartitionOption &part_option,
                           ObTableStmt *alter_stmt,
                           share::schema::ObTableSchema &alter_table_schema);
-  int resolve_drop_partition(const peg::Node &node,
+  int resolve_drop_partition(const rust::Vec<command::PartitionNameInput> &names,
                              const share::schema::ObTableSchema &orig_table_schema);
-  int resolve_add_subpartition(const peg::Node &node,
-                              const share::schema::ObTableSchema &orig_table_schema);
-  int resolve_drop_subpartition(const peg::Node &node,
+  int resolve_add_subpartition(rust::Slice<const uint8_t> parent,
+                               const rust::Vec<command::BoundPartitionElement> &elements,
+                               const share::schema::ObTableSchema &orig_table_schema);
+  int resolve_drop_subpartition(const rust::Vec<command::PartitionNameInput> &names,
                                 const share::schema::ObTableSchema &orig_table_schema);
-  int resolve_exchange_partition(const peg::Node &node,
+  int resolve_exchange_partition(rust::Slice<const uint8_t> name,
+                                 const command::TableNameInput &table,
                                  const share::schema::ObTableSchema &orig_table_schema);
-  int resolve_exchange_partition_stmt(const peg::Node &node,
+  int resolve_exchange_partition_stmt(rust::Slice<const uint8_t> name,
+                                      const command::TableNameInput &table,
                                       const share::schema::ObTableSchema &orig_table_schema,
                                       const share::schema::ObTableSchema *&exchange_table_schema,
                                       common::ObString &orig_partition_name);
@@ -159,7 +163,7 @@ private:
   int resolve_pos_column(const peg::Node &definition, share::schema::AlterColumnSchema &alter_column_schema);
   int fill_column_schema_according_stat(const ObColumnResolveStat &stat,
                                         share::schema::AlterColumnSchema &alter_column_schema);
-  int resolve_partitioned_partition(const peg::Node &node,
+  int apply_repartition(const command::BoundPartition &partition,
                                     const share::schema::ObTableSchema &origin_table_schema);
   virtual int get_table_schema_for_check(const share::schema::ObTableSchema *&table_schema) override;
   //int generate_new_schema(const share::schema::ObTableSchema &origin_table_schema,
