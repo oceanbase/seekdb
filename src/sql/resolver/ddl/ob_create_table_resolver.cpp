@@ -229,9 +229,8 @@ struct CreateTableCompileAdapter
     resolver.collation_type_ = static_cast<ObCollationType>(collation);
   }
 
-  int options(rust::Slice<const peg::Node> input, uint16_t charset, uint16_t collation)
+  CreationOptionFacts begin_options(uint16_t charset, uint16_t collation)
   {
-    int ret = OB_SUCCESS;
     resolver.reset();
     apply_encoding(charset, collation);
     if (resolver.get_primary_key_size() == 0 || resolver.is_organization_set_to_heap()) {
@@ -245,14 +244,27 @@ struct CreateTableCompileAdapter
     if (!schema.is_sys_table()) {
       resolver.pctfree_ = 0;
     }
-    OZ(resolver.set_default_micro_index_clustered_(schema));
-    for (size_t i = 0; OB_SUCC(ret) && i < input.size(); ++i) {
-      const auto kind = input[i].kind();
-      if (kind != peg::NodeKind::TableCharset && kind != peg::NodeKind::Collation
-          && kind != peg::NodeKind::Organization) {
-        OZ(resolver.resolve_table_option(input[i], false));
-      }
-    }
+    const int ret = resolver.set_default_micro_index_clustered_(schema);
+    return {ret, {true, false, false, schema.is_user_table(), OB_NOT_NULL(resolver.session_info_),
+        OB_MAX_PCTFREE, OB_MAX_LOB_INROW_THRESHOLD}, {OB_MIN_LOB_CHUNK_SIZE, OB_MAX_LOB_CHUNK_SIZE}};
+  }
+
+  int scalar_option(const BoundScalarOption &bound)
+  {
+    return resolver.apply_bound_scalar_option(bound, false, false);
+  }
+
+  int json_storage(const BoundJsonStorage &bound)
+  {
+    int ret = resolver.validate_table_option_target();
+    OZ(resolver.apply_json_storage(bound));
+    return ret;
+  }
+
+  int finish_options()
+  {
+    int ret = OB_SUCCESS;
+    auto &schema = statement.get_create_table_arg().schema_;
     OZ(resolver.set_table_option_to_schema(schema));
     OZ(resolver.check_max_row_data_length(schema));
     if (OB_SUCC(ret)) {
@@ -356,9 +368,9 @@ struct CreateTableCompileAdapter
     return resolver.deep_copy_string_in_part_expr(&statement);
   }
 
-  int hints(rust::Slice<const peg::Node> input)
+  int parallel_hint(DdlParallelHint hint)
   {
-    return resolver.resolve_hints(input, statement, statement.get_create_table_arg().schema_);
+    return resolver.apply_parallel_hint(hint, statement, statement.get_create_table_arg().schema_.get_dop());
   }
 };
 
@@ -377,10 +389,24 @@ EncodingFact read_creation_database_encoding(const CreateTableCompileAdapter &ct
   return ctx.database_encoding();
 }
 
-int32_t bind_creation_options(CreateTableCompileAdapter &ctx, rust::Slice<const peg::Node> options,
-    uint16_t charset, uint16_t collation) noexcept
+CreationOptionFacts begin_creation_options(CreateTableCompileAdapter &ctx, uint16_t charset, uint16_t collation) noexcept
 {
-  return ctx.options(options, charset, collation);
+  return ctx.begin_options(charset, collation);
+}
+
+int32_t apply_creation_scalar_option(CreateTableCompileAdapter &ctx, const BoundScalarOption &bound) noexcept
+{
+  return ctx.scalar_option(bound);
+}
+
+int32_t apply_creation_json_storage(CreateTableCompileAdapter &ctx, const BoundJsonStorage &bound) noexcept
+{
+  return ctx.json_storage(bound);
+}
+
+int32_t finish_creation_options(CreateTableCompileAdapter &ctx) noexcept
+{
+  return ctx.finish_options();
 }
 
 int32_t apply_creation_elements(CreateTableCompileAdapter &ctx, const CreationElementPlan &plan,
@@ -457,9 +483,9 @@ int32_t retain_creation_partitions(CreateTableCompileAdapter &ctx) noexcept
   return ctx.retain_partitions();
 }
 
-int32_t bind_creation_hints(CreateTableCompileAdapter &ctx, rust::Slice<const peg::Node> hints) noexcept
+int32_t apply_creation_parallel_hint(CreateTableCompileAdapter &ctx, DdlParallelHint hint) noexcept
 {
-  return ctx.hints(hints);
+  return ctx.parallel_hint(hint);
 }
 } // namespace command
 
@@ -477,7 +503,7 @@ int ObCreateTableResolver::resolve(const peg::Node &node)
     } else {
       statement->set_allocator(*allocator_);
       command::CreateTableCompileAdapter compiler(*this, *statement);
-      auto request = command::bind_table_creation(node, compiler);
+      auto request = command::bind_table_creation(node, compiler, table_option_compressors());
       current_foreign_key_name_set_.reset();
       using Status = command::TableCreationStatus;
       switch (request->creation_status()) {
@@ -1610,7 +1636,7 @@ int ObCreateTableResolver::apply_index(const command::CreationIndex &index)
                 index_column.explicit_direction))) {
             } else if (OB_FAIL(resolve_vec_index_constraint(*column_schema,
                                                             declared_kind,
-                                                            index.options))) {
+                                                            index.options.has_vector_parameters))) {
             } else if (OB_FAIL(resolve_fts_index_constraint(*column_schema,
                                                             declared_kind))) {
             } else if (OB_FAIL(resolve_multivalue_index_constraint(*column_schema, index_keyname_))) {
@@ -1688,7 +1714,7 @@ int ObCreateTableResolver::apply_index(const command::CreationIndex &index)
       has_index_using_type_ = false;
       const ObString user_name = syntax_text(index.name);
       if (OB_FAIL(resolve_index_name(index.has_name ? &user_name : nullptr, first_column_name))) {
-      } else if (index.declared && OB_FAIL(resolve_table_options(index.options, true, false))) {
+      } else if (index.declared && OB_FAIL(apply_index_options(index.options))) {
         SQL_RESV_LOG(WARN, "resolve index options failed", K(ret));
       } else if (index.local_with_partition) {
         ret = OB_NOT_SUPPORTED;
@@ -1707,8 +1733,8 @@ int ObCreateTableResolver::apply_index(const command::CreationIndex &index)
         ObSArray<obcall::ObCreateIndexArg> &index_arg_list = create_table_stmt->get_index_arg_list();
         index_arg_.index_key_ = static_cast<int64_t>(index_keyname_);
         if (OB_FAIL(create_index_arg.assign(index_arg_))) {
-        } else if (!index.partition.empty()) {
-          if (OB_FAIL(resolve_index_partition_node(index.partition[0], &create_index_stmt))) {
+        } else if (index.has_partition) {
+          if (OB_FAIL(apply_index_partition(index.partition, &create_index_stmt))) {
           } else {
             resolve_result.get_part_fun_exprs() = create_index_stmt.get_part_fun_exprs();
             resolve_result.get_part_values_exprs() = create_index_stmt.get_part_values_exprs();

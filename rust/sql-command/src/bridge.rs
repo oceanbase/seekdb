@@ -37,6 +37,7 @@ use crate::database_definition::{
     DatabaseEncoding, DefinitionCatalog, DefinitionError, DefinitionService, EncodingKind, EncodingLookupResult,
     EncodingOption,
 };
+use crate::ddl_parallelism::{self, ParallelHint};
 use crate::ddl_wait::{
     wait_for_task, DdlTaskId, DdlTaskObserver, TaskCompletion, UnknownStatus, WaitOutcome,
     WaitPolicy,
@@ -89,7 +90,7 @@ use crate::session_management::{
 use crate::storage_admin::{self, StorageOutcome, StorageService, Tracepoint};
 use crate::system_variables::{GlobalVariableUpdate, VariableUpdateService};
 use crate::table_alteration::{
-    AddedIndex, AlterAction, AlterBindError, AlterClause, AlterDefinitionCompiler,
+    AddedIndex, AlterBindError, AlterClause, AlterDefinitionCompiler,
     AlterTableService, AlterationError, ConstraintChanges, ConstraintFact, ConstraintKind,
     ConstraintValidation, ForeignKeyFact, IndexAction, PreparedAlteration, SubmittedAlteration,
     TableAlteration, VisibleColumns,
@@ -102,7 +103,7 @@ use crate::table_copy::{
     Tables,
 };
 use crate::foreign_key::{Action as ReferenceAction, ActionError, ForeignKeyDeclaration};
-use crate::partition_definition::{CountError, PartitionDefinition, PartitionLevel, SubpartitionLayout};
+use crate::partition_definition::{CountError, PartitionChange, PartitionDefinition, PartitionElements, PartitionLevel, PartitionRemoval, SubpartitionLayout};
 use crate::table_creation::{
     CreateTableService, CreationError, DefinitionTarget, InsertMode, PublishError,
     PublishedTable, StagingIdentity, TableCreation, TableCreationBindError,
@@ -131,9 +132,9 @@ use sql_parser::PackagePart;
 use sql_parser::PrivilegeObject;
 use sql_parser::{
     AccountMutationKind, AccountMutationSyntax, AccountPrincipal, ConfigurationAction,
-    ConfigurationSyntax, CreateIndexSyntax, ForkDatabaseSyntax, GlobalAssignmentScope, IndexKind,
-    IndexMethod, Node, TableComparisonKind, TableComparisonSyntax, TableCopyKind, TableCopySyntax,
-    TableNameSyntax,
+    ConfigurationSyntax, CreateIndexSyntax, ForkDatabaseSyntax, GlobalAssignmentScope, IndexColumnSyntax,
+    IndexKind, IndexMethod, Node, TableComparisonKind, TableComparisonSyntax, TableCopyKind,
+    TableCopySyntax, TableIndexSyntax, TableNameSyntax,
 };
 use sql_parser::{
     RoutineCharacteristic, RoutineMutationAction, RoutineMutationSyntax, StandaloneRoutineKind,
@@ -396,6 +397,10 @@ mod ffi {
         lob_threshold_max: i64,
     }
 
+    struct TableCompressorName<'a> {
+        text: &'a [u8],
+    }
+
     enum ScalarOptionStatus {
         Unhandled,
         Apply,
@@ -406,6 +411,9 @@ mod ffi {
         InvalidConfig,
         NotAllowed,
         ParseSql,
+        InvalidEngine,
+        InvalidAutoIncrement,
+        UnsupportedTableMode,
         Unexpected,
     }
 
@@ -419,16 +427,62 @@ mod ffi {
         TabletSize,
         PctFree,
         AutoIncrementCache,
+        AutoIncrement,
+        Comment,
         LobThreshold,
         ReadOnly,
         Organization,
+        EngineWarning,
+        Compression,
+        RowFormat,
+        TableMode,
+    }
+
+    enum TableMode {
+        Normal,
+        Queuing,
+        Moderate,
+        Super,
+        Extreme,
     }
 
     struct BoundScalarOption<'a> {
         status: ScalarOptionStatus,
         effect: ScalarOptionEffect,
         value: i64,
-        message: &'a [u8],
+        seed: u64,
+        text: &'a [u8],
+        spelling_start: usize,
+        spelling_end: usize,
+        row_format: TableRowFormat,
+        table_mode: TableMode,
+    }
+
+    #[derive(Clone, Copy)]
+    struct StorageChunkLimits {
+        min_bytes: u64,
+        max_bytes: u64,
+    }
+
+    struct CreationOptionFacts {
+        code: i32,
+        scalar: ScalarOptionContext,
+        chunk: StorageChunkLimits,
+    }
+
+    enum StorageChunkStatus {
+        Valid,
+        JsonRequired,
+        InvalidText,
+        UnsignedRequired,
+        Bounds,
+        Unexpected,
+    }
+
+    struct BoundJsonStorage<'a> {
+        column: &'a [u8],
+        status: StorageChunkStatus,
+        chunk_bytes: u64,
     }
 
     enum ColumnAttributeStorage {
@@ -450,6 +504,7 @@ mod ffi {
         skip_index_forbidden: bool,
         skip_sum_supported: bool,
         collation_supported: bool,
+        chunk_limits: StorageChunkLimits,
         nullable: bool,
         auto_increment: bool,
         skip_sum: bool,
@@ -478,6 +533,7 @@ mod ffi {
         text: &'a [u8],
         node: &'a Node,
         srid: u64,
+        chunk_bytes: u64,
         enabled: bool,
         sum: bool,
     }
@@ -502,6 +558,7 @@ mod ffi {
         ColumnSpec,
         OnUpdate,
         InvalidSrid,
+        Chunk,
         SkipIndex,
         AmbiguousNullability,
     }
@@ -509,6 +566,7 @@ mod ffi {
     struct ColumnAttributeResult {
         status: ColumnAttributeStatus,
         code: i32,
+        chunk_status: StorageChunkStatus,
     }
 
     enum GeneratedAttributeKind {
@@ -847,13 +905,58 @@ mod ffi {
         explicit_direction: bool,
     }
 
+    enum IndexOptionKind {
+        Scalar,
+        Scope,
+        Storing,
+        ParserName,
+        ParserProperties,
+        Vector,
+        Visibility,
+        HashMethod,
+    }
+
+    struct BoundIndexOption<'a> {
+        kind: IndexOptionKind,
+        scalar: BoundScalarOption<'a>,
+        flag: bool,
+        text: &'a [u8],
+        names: Vec<CreationIndexName<'a>>,
+        properties: Vec<IndexParserProperty<'a>>,
+        parameters: Vec<VectorIndexParameter<'a>>,
+        spelling_start: usize,
+        spelling_end: usize,
+    }
+
+    struct BoundIndexOptions<'a> {
+        present: bool,
+        has_vector_parameters: bool,
+        entries: Vec<BoundIndexOption<'a>>,
+    }
+
     struct IndexOptionsResult {
         code: i32,
         form: IndexForm,
     }
 
+    struct DdlParallelHint {
+        degree: u64,
+        has_explicit: bool,
+    }
+
+    struct DdlParallelismDegree {
+        code: i32,
+        degree: u64,
+    }
+
+    struct DdlParallelismEnabled {
+        code: i32,
+        enabled: bool,
+    }
+
     struct IndexBuildLayout {
         form: IndexForm,
+        has_partition: bool,
         global: bool,
         explicit_scope: bool,
         inherit_block_size: bool,
@@ -1115,16 +1218,10 @@ mod ffi {
         ConvertCharset,
         Column,
         Index,
-        Partition,
         Check,
         CheckState,
         ForeignKey,
         DropConstraint,
-    }
-
-    struct AlterCompilerAction {
-        code: i32,
-        defer_index: bool,
     }
 
     struct AlterVisibility {
@@ -1175,8 +1272,20 @@ mod ffi {
         hash_method: bool,
         has_name: bool,
         name: &'a [u8],
-        options: &'a [Node],
-        partition: &'a [Node],
+        options: BoundIndexOptions<'a>,
+        has_partition: bool,
+        partition: BoundPartition<'a>,
+    }
+
+    struct BoundAlterIndex<'a> {
+        form: IndexForm,
+        hash_method: bool,
+        has_name: bool,
+        name: &'a [u8],
+        columns: Vec<IndexColumnInput<'a>>,
+        options: BoundIndexOptions<'a>,
+        has_partition: bool,
+        partition: BoundPartition<'a>,
     }
 
     enum PartitionFamily {
@@ -1200,10 +1309,26 @@ mod ffi {
         Inferred,
         Individual,
     }
+    enum PartitionElementKind {
+        Hash,
+        Range,
+        List,
+    }
+
+    struct BoundPartitionElement<'a> {
+        kind: PartitionElementKind,
+        name: &'a [u8],
+        supported_engine: bool,
+        values: &'a [Node],
+        values_clause: &'a [Node],
+        default_value: bool,
+        subpartitions: Vec<BoundPartitionElement<'a>>,
+    }
+
     struct BoundPartitionLevel<'a> {
         family: PartitionFamily,
         expression: &'a Node,
-        elements: &'a [Node],
+        elements: Vec<BoundPartitionElement<'a>>,
         span_start: usize,
         span_end: usize,
         count_status: PartitionCountStatus,
@@ -1215,6 +1340,31 @@ mod ffi {
         levels: Vec<BoundPartitionLevel<'a>>,
         subpartition_mode: PartitionTemplate,
         max_count: i64,
+    }
+
+    enum PartitionChangeKind {
+        Repartition,
+        Add,
+        AddSubpartition,
+        Drop,
+        DropSubpartition,
+        Truncate,
+        TruncateSubpartition,
+        Exchange,
+    }
+
+    struct PartitionNameInput<'a> {
+        text: &'a [u8],
+    }
+
+    struct BoundPartitionChange<'a> {
+        kind: PartitionChangeKind,
+        partition: BoundPartition<'a>,
+        elements: Vec<BoundPartitionElement<'a>>,
+        parent: &'a [u8],
+        names: Vec<PartitionNameInput<'a>>,
+        exchange_name: &'a [u8],
+        exchange_table: TableNameInput<'a>,
     }
 
     enum TableCreationStatus {
@@ -2023,12 +2173,23 @@ mod ffi {
         #[namespace = "oceanbase::sql::peg"]
         type Node = sql_parser::Node;
         #[namespace = "oceanbase::sql::peg"]
+        type TableRowFormat = sql_parser::TableRowFormat;
+        #[namespace = "oceanbase::sql::peg"]
+        type IndexParserProperty<'a> = sql_parser::IndexParserProperty<'a>;
+        #[namespace = "oceanbase::sql::peg"]
+        type VectorIndexParameter<'a> = sql_parser::VectorIndexParameter<'a>;
+        #[namespace = "oceanbase::sql::peg"]
         type Privilege = sql_parser::Privilege;
         #[namespace = "oceanbase::sql::peg"]
         type PrivilegeObject = sql_parser::PrivilegeObject;
 
         #[namespace = "oceanbase::sql"]
         type ObExecContext;
+
+        #[namespace = "oceanbase::sql"]
+        type ObSQLSessionInfo;
+        fn forced_ddl_parallelism(session: &ObSQLSessionInfo) -> DdlParallelismDegree;
+        fn ddl_parallelism_enabled(session: &ObSQLSessionInfo) -> DdlParallelismEnabled;
 
         #[namespace = "oceanbase::sql"]
         type ObResolverParams;
@@ -2302,14 +2463,15 @@ mod ffi {
         fn lower_index_name(ctx: Pin<&mut IndexDefinitionAdapter>, name: &[u8]) -> i32;
         fn lower_index_columns_and_options(
             ctx: Pin<&mut IndexDefinitionAdapter>,
-            statement: &Node,
             columns: &[IndexColumnInput<'_>],
+            options: &BoundIndexOptions<'_>,
             use_hash: bool,
         ) -> IndexOptionsResult;
         fn build_index_schema(
             ctx: Pin<&mut IndexDefinitionAdapter>,
-            statement: &Node,
+            partition: &BoundPartition<'_>,
             layout: IndexBuildLayout,
+            hint: DdlParallelHint,
         ) -> i32;
 
         type CreateIndexAdapter;
@@ -2402,7 +2564,12 @@ mod ffi {
             kind: AlterClauseKind,
             action: &Node,
             actions: &[Node],
-        ) -> AlterCompilerAction;
+        ) -> i32;
+        fn register_alteration_index_addition(ctx: Pin<&mut AlterTableCompileAdapter>);
+        fn apply_alteration_partition_change(
+            ctx: Pin<&mut AlterTableCompileAdapter>,
+            change: &BoundPartitionChange<'_>,
+        ) -> i32;
         fn check_alteration_skip_indexes(ctx: Pin<&mut AlterTableCompileAdapter>) -> i32;
         fn compile_alteration_drop_column(
             ctx: Pin<&mut AlterTableCompileAdapter>,
@@ -2410,7 +2577,7 @@ mod ffi {
         ) -> i32;
         fn compile_alteration_add_index(
             ctx: Pin<&mut AlterTableCompileAdapter>,
-            action: &Node,
+            index: &BoundAlterIndex<'_>,
         ) -> i32;
         fn alteration_column_visibility(ctx: Pin<&mut AlterTableCompileAdapter>)
             -> AlterVisibility;
@@ -2420,7 +2587,7 @@ mod ffi {
         fn finalize_alteration_options(ctx: Pin<&mut AlterTableCompileAdapter>)
             -> AlterOptionsFact;
         fn pin_alteration_dependencies(ctx: Pin<&mut AlterTableCompileAdapter>) -> i32;
-        fn compile_alteration_hints(ctx: Pin<&mut AlterTableCompileAdapter>, hints: &[Node])
+        fn apply_alteration_parallel_hint(ctx: Pin<&mut AlterTableCompileAdapter>, hint: DdlParallelHint)
             -> i32;
         fn finish_alteration_definition(ctx: Pin<&mut AlterTableCompileAdapter>) -> i32;
 
@@ -2471,12 +2638,18 @@ mod ffi {
             name: TableNameInput<'_>,
         ) -> i32;
         fn read_creation_database_encoding(ctx: &CreateTableCompileAdapter) -> EncodingFact;
-        fn bind_creation_options(
+        fn begin_creation_options(
             ctx: Pin<&mut CreateTableCompileAdapter>,
-            options: &[Node],
             charset: u16,
             collation: u16,
+        ) -> CreationOptionFacts;
+        fn apply_creation_scalar_option(
+            ctx: Pin<&mut CreateTableCompileAdapter>, bound: &BoundScalarOption<'_>,
         ) -> i32;
+        fn apply_creation_json_storage(
+            ctx: Pin<&mut CreateTableCompileAdapter>, bound: &BoundJsonStorage<'_>,
+        ) -> i32;
+        fn finish_creation_options(ctx: Pin<&mut CreateTableCompileAdapter>) -> i32;
         fn apply_creation_elements(
             ctx: Pin<&mut CreateTableCompileAdapter>,
             plan: &CreationElementPlan<'_>,
@@ -2503,7 +2676,7 @@ mod ffi {
         fn apply_creation_check(ctx: Pin<&mut CreateTableCompileAdapter>, expression: &Node,
             name: &[u8], generated: bool, enforced: bool) -> i32;
         fn retain_creation_partitions(ctx: Pin<&mut CreateTableCompileAdapter>) -> i32;
-        fn bind_creation_hints(ctx: Pin<&mut CreateTableCompileAdapter>, hints: &[Node]) -> i32;
+        fn apply_creation_parallel_hint(ctx: Pin<&mut CreateTableCompileAdapter>, hint: DdlParallelHint) -> i32;
 
         type CreateTableExecutionAdapter;
         fn prepare_table_write(ctx: Pin<&mut CreateTableExecutionAdapter>) -> i32;
@@ -3005,7 +3178,7 @@ mod ffi {
             ctx: Pin<&mut AlterTableExecutionAdapter>,
         ) -> i32;
 
-        unsafe fn bind_partition_definition<'a>(node: &'a Node) -> BoundPartition<'a>;
+        fn effective_ddl_parallelism(hint: u64, table: u64, session: &ObSQLSessionInfo) -> DdlParallelismDegree;
         fn validate_global_index(form: IndexForm, table_partitioned: bool) -> GlobalIndexStatus;
         unsafe fn bind_foreign_key<'a>(node: &'a Node) -> BoundForeignKey<'a>;
         unsafe fn bind_check_constraint<'a>(
@@ -3017,7 +3190,18 @@ mod ffi {
         unsafe fn bind_column_name<'a>(
             reference: &'a Node, database: &[u8], table: &[u8],
         ) -> BoundColumnName<'a>;
-        unsafe fn bind_scalar_table_option<'a>(node: &'a Node, facts: ScalarOptionContext) -> BoundScalarOption<'a>;
+        unsafe fn bind_scalar_table_option<'a>(
+            node: &'a Node,
+            facts: ScalarOptionContext,
+            compressors: &'a [TableCompressorName<'a>],
+        ) -> BoundScalarOption<'a>;
+        unsafe fn configured_table_compressor<'a>(
+            name: &[u8],
+            compressors: &'a [TableCompressorName<'a>],
+        ) -> &'a [u8];
+        unsafe fn bind_json_storage<'a>(
+            node: &'a Node, limits: StorageChunkLimits,
+        ) -> BoundJsonStorage<'a>;
         fn bind_normal_column_attributes(
             node: &Node, ctx: Pin<&mut NormalColumnAdapter>, facts: ColumnAttributeFacts, allow_default: bool,
         ) -> ColumnAttributeResult;
@@ -3050,6 +3234,7 @@ mod ffi {
         fn bind_table_creation(
             statement: &Node,
             compiler: Pin<&mut CreateTableCompileAdapter>,
+            compressors: &[TableCompressorName<'_>],
         ) -> Box<TableCreationBinding>;
         fn creation_status(self: &TableCreationBinding) -> TableCreationStatus;
         fn creation_compiler_code(self: &TableCreationBinding) -> i32;
@@ -5121,7 +5306,6 @@ fn index_form(kind: IndexKind) -> ffi::IndexForm {
         IndexKind::Spatial => ffi::IndexForm::Spatial,
         IndexKind::Fulltext => ffi::IndexForm::Fulltext,
         IndexKind::Vector => ffi::IndexForm::Vector,
-        _ => unreachable!("validated index kind"),
     }
 }
 
@@ -5166,9 +5350,95 @@ fn validate_global_index(form: ffi::IndexForm, table_partitioned: bool) -> ffi::
     }
 }
 
+impl From<ParallelHint> for ffi::DdlParallelHint {
+    fn from(hint: ParallelHint) -> Self {
+        Self { degree: hint.degree, has_explicit: hint.explicit }
+    }
+}
+
+fn effective_ddl_parallelism(hint: u64, table: u64, session: &ffi::ObSQLSessionInfo) -> ffi::DdlParallelismDegree {
+    let resolved = ddl_parallelism::effective_degree(hint, table, || {
+        let forced = ffi::forced_ddl_parallelism(session);
+        service_result(forced.code).map(|()| forced.degree)
+    }, || {
+        let enabled = ffi::ddl_parallelism_enabled(session);
+        service_result(enabled.code).map(|()| enabled.enabled)
+    });
+    match resolved {
+        Ok(degree) => ffi::DdlParallelismDegree { code: 0, degree },
+        Err(code) => ffi::DdlParallelismDegree { code, degree: 1 },
+    }
+}
+
+fn encode_index_options(options: crate::index_options::IndexOptions<'_>) -> ffi::BoundIndexOptions<'_> {
+    use crate::index_options::IndexOption;
+    use ffi::IndexOptionKind as Kind;
+    ffi::BoundIndexOptions {
+        present: options.present,
+        has_vector_parameters: options.has_vector_parameters,
+        entries: options.entries.into_iter().map(|entry| {
+            let mut bound = ffi::BoundIndexOption {
+                kind: Kind::Scalar,
+                scalar: encode_scalar_table_option(Ok(None)),
+                flag: false,
+                text: &[],
+                names: Vec::new(),
+                properties: Vec::new(),
+                parameters: Vec::new(),
+                spelling_start: 0,
+                spelling_end: 0,
+            };
+            bound.kind = match entry {
+                IndexOption::Scalar(scalar) => {
+                    bound.scalar = encode_scalar_table_option(scalar);
+                    Kind::Scalar
+                }
+                IndexOption::Scope { global } => {
+                    bound.flag = global;
+                    Kind::Scope
+                }
+                IndexOption::Storing(names) => {
+                    bound.names = names.into_iter().map(|text| ffi::CreationIndexName { text }).collect();
+                    Kind::Storing
+                }
+                IndexOption::ParserName(name) => {
+                    bound.text = name;
+                    Kind::ParserName
+                }
+                IndexOption::ParserProperties(properties) => {
+                    bound.properties = properties;
+                    Kind::ParserProperties
+                }
+                IndexOption::Vector { parameters, spelling } => {
+                    bound.parameters = parameters;
+                    bound.spelling_start = spelling.start;
+                    bound.spelling_end = spelling.end;
+                    Kind::Vector
+                }
+                IndexOption::Visibility { visible } => {
+                    bound.flag = visible;
+                    Kind::Visibility
+                }
+                IndexOption::HashMethod => Kind::HashMethod,
+            };
+            bound
+        }).collect(),
+    }
+}
+
+fn index_column_input(column: IndexColumnSyntax<'_>) -> ffi::IndexColumnInput<'_> {
+    ffi::IndexColumnInput {
+        expression: column.expression,
+        name: column.plain_name.unwrap_or_default(),
+        prefix: column.prefix.unwrap_or_default() as i32,
+        has_prefix: column.prefix.is_some(),
+        functional: column.plain_name.is_none(),
+        explicit_direction: column.explicit_direction,
+    }
+}
+
 struct IndexDefinitionCapability<'a, 'syntax> {
     ctx: Pin<&'a mut ffi::IndexDefinitionAdapter>,
-    statement: &'syntax Node,
     syntax: &'a CreateIndexSyntax<'syntax>,
 }
 
@@ -5203,36 +5473,34 @@ impl IndexDefinitionService for IndexDefinitionCapability<'_, '_> {
         let columns: Vec<_> = self
             .syntax
             .columns()
-            .map(|column| ffi::IndexColumnInput {
-                expression: column.expression,
-                name: column.plain_name.unwrap_or_default(),
-                prefix: column.prefix.unwrap_or_default() as i32,
-                has_prefix: column.prefix.is_some(),
-                functional: column.plain_name.is_none(),
-                explicit_direction: column.explicit_direction,
-            })
+            .map(index_column_input)
             .collect();
+        let options = encode_index_options(crate::index_options::IndexOptions::bind(self.syntax.options(), false));
         let result = ffi::lower_index_columns_and_options(
             self.ctx.as_mut(),
-            self.statement,
             &columns,
+            &options,
             self.syntax.method == IndexMethod::Hash,
         );
         service_result(result.code)?;
         Ok(index_flavor(result.form).expect("index layout capability validates form"))
     }
 
-    fn build(&mut self, layout: IndexLayout, inherit_block_size: bool) -> Result<(), Self::Error> {
+    fn build(&mut self, layout: IndexLayout, inherit_block_size: bool, hint: ParallelHint)
+        -> Result<(), Self::Error> {
+        let partition = bind_optional_partition(self.syntax.partition);
         service_result(ffi::build_index_schema(
             self.ctx.as_mut(),
-            self.statement,
+            &partition,
             ffi::IndexBuildLayout {
                 form: layout.flavor.into(),
+                has_partition: self.syntax.partition.is_some(),
                 global: layout.global,
                 explicit_scope: layout.explicit_placement,
                 inherit_block_size,
                 if_not_exists: self.syntax.if_not_exists,
             },
+            hint.into(),
         ))
     }
 }
@@ -5245,11 +5513,7 @@ fn bind_index_definition(
 ) -> Box<CreateIndexBinding> {
     let result = statement.create_index().map(|syntax| {
         index_definition::bind_create_index(
-            &mut IndexDefinitionCapability {
-                ctx,
-                statement,
-                syntax: &syntax,
-            },
+            &mut IndexDefinitionCapability { ctx, syntax: &syntax },
             &syntax,
         )
     });
@@ -6512,7 +6776,7 @@ impl AlterDefinitionCompiler for AlterDefinitionWire<'_> {
         clause: AlterClause,
         node: &Node,
         actions: &[Node],
-    ) -> Result<AlterAction, i32> {
+    ) -> Result<(), i32> {
         use ffi::AlterClauseKind as Wire;
         let kind = match clause {
             AlterClause::RenameTable => Wire::RenameTable,
@@ -6520,17 +6784,58 @@ impl AlterDefinitionCompiler for AlterDefinitionWire<'_> {
             AlterClause::ConvertCharset => Wire::ConvertCharset,
             AlterClause::Column => Wire::Column,
             AlterClause::Index => Wire::Index,
-            AlterClause::Partition => Wire::Partition,
             AlterClause::Check => Wire::Check,
             AlterClause::CheckState => Wire::CheckState,
             AlterClause::ForeignKey => Wire::ForeignKey,
             AlterClause::DropConstraint => Wire::DropConstraint,
         };
-        let action = ffi::compile_alteration_action(self.0.as_mut(), kind, node, actions);
-        service_result(action.code)?;
-        Ok(AlterAction {
-            defer_index: action.defer_index,
-        })
+        service_result(ffi::compile_alteration_action(self.0.as_mut(), kind, node, actions))
+    }
+
+    fn register_index_addition(&mut self) {
+        ffi::register_alteration_index_addition(self.0.as_mut())
+    }
+
+    fn apply_partition_change(&mut self, change: PartitionChange<'_>) -> Result<(), i32> {
+        use ffi::PartitionChangeKind as Kind;
+        let mut bound = ffi::BoundPartitionChange {
+            kind: Kind::Repartition,
+            partition: partition_wire(None),
+            elements: Vec::new(),
+            parent: &[],
+            names: Vec::new(),
+            exchange_name: &[],
+            exchange_table: ffi::TableNameInput { table: &[], database: &[], has_database: false },
+        };
+        match change {
+            PartitionChange::Repartition(definition) => {
+                bound.partition = partition_wire(definition.as_ref());
+            }
+            PartitionChange::Add(elements) => {
+                bound.kind = Kind::Add;
+                bound.elements = partition_elements_wire(elements);
+            }
+            PartitionChange::AddSubpartition { parent, elements } => {
+                bound.kind = Kind::AddSubpartition;
+                bound.parent = parent;
+                bound.elements = partition_elements_wire(elements);
+            }
+            PartitionChange::Remove { names, operation } => {
+                bound.kind = match operation {
+                    PartitionRemoval::Drop => Kind::Drop,
+                    PartitionRemoval::DropSubpartition => Kind::DropSubpartition,
+                    PartitionRemoval::Truncate => Kind::Truncate,
+                    PartitionRemoval::TruncateSubpartition => Kind::TruncateSubpartition,
+                };
+                bound.names = names.into_iter().map(|text| ffi::PartitionNameInput { text }).collect();
+            }
+            PartitionChange::Exchange { name, table } => {
+                bound.kind = Kind::Exchange;
+                bound.exchange_name = name;
+                bound.exchange_table = table_name_input(&table);
+            }
+        }
+        service_result(ffi::apply_alteration_partition_change(self.0.as_mut(), &bound))
     }
 
     fn check_skip_indexes(&mut self) -> Result<(), i32> {
@@ -6541,8 +6846,18 @@ impl AlterDefinitionCompiler for AlterDefinitionWire<'_> {
         service_result(ffi::compile_alteration_drop_column(self.0.as_mut(), action))
     }
 
-    fn add_index(&mut self, action: &Node) -> Result<(), i32> {
-        service_result(ffi::compile_alteration_add_index(self.0.as_mut(), action))
+    fn add_index(&mut self, syntax: TableIndexSyntax<'_>) -> Result<(), i32> {
+        let index = ffi::BoundAlterIndex {
+            form: index_form(syntax.kind),
+            hash_method: syntax.method == IndexMethod::Hash,
+            has_name: syntax.name.is_some(),
+            name: syntax.name.unwrap_or_default(),
+            columns: syntax.columns().map(index_column_input).collect(),
+            options: encode_index_options(crate::index_options::IndexOptions::bind(syntax.options, true)),
+            has_partition: syntax.partition.is_some(),
+            partition: bind_optional_partition(syntax.partition),
+        };
+        service_result(ffi::compile_alteration_add_index(self.0.as_mut(), &index))
     }
 
     fn column_visibility(&mut self) -> Result<VisibleColumns, i32> {
@@ -6581,8 +6896,8 @@ impl AlterDefinitionCompiler for AlterDefinitionWire<'_> {
         service_result(ffi::pin_alteration_dependencies(self.0.as_mut()))
     }
 
-    fn compile_hints(&mut self, hints: &[Node]) -> Result<(), i32> {
-        service_result(ffi::compile_alteration_hints(self.0.as_mut(), hints))
+    fn apply_parallel_hint(&mut self, hint: ParallelHint) -> Result<(), i32> {
+        service_result(ffi::apply_alteration_parallel_hint(self.0.as_mut(), hint.into()))
     }
 
     fn finish_definition(&mut self) -> Result<(), i32> {
@@ -6724,13 +7039,25 @@ impl TableDefinitionCompiler for TableDefinitionWire<'_> {
         ))
     }
 
-    fn bind_options(&mut self, options: &[Node], encoding: DatabaseEncoding) -> Result<(), i32> {
-        service_result(ffi::bind_creation_options(
-            self.0.as_mut(),
-            options,
-            encoding.charset,
-            encoding.collation,
-        ))
+    fn begin_options(&mut self, encoding: DatabaseEncoding)
+        -> Result<(crate::scalar_table_option::Context, crate::storage_chunk::Limits), i32> {
+        let facts = ffi::begin_creation_options(self.0.as_mut(), encoding.charset, encoding.collation);
+        service_result(facts.code)?;
+        Ok((facts.scalar.into(), facts.chunk.into()))
+    }
+
+    fn apply_scalar_option(&mut self, bound: crate::scalar_table_option::Binding<'_>) -> Result<(), i32> {
+        let wire = encode_scalar_table_option(bound);
+        service_result(ffi::apply_creation_scalar_option(self.0.as_mut(), &wire))
+    }
+
+    fn apply_json_storage(&mut self, bound: crate::storage_chunk::JsonStorage<'_>) -> Result<(), i32> {
+        let wire = encode_json_storage(bound);
+        service_result(ffi::apply_creation_json_storage(self.0.as_mut(), &wire))
+    }
+
+    fn finish_options(&mut self) -> Result<(), i32> {
+        service_result(ffi::finish_creation_options(self.0.as_mut()))
     }
 
     fn bind_partition(&mut self, partition: Option<&PartitionDefinition<'_>>) -> Result<(), i32> {
@@ -6764,8 +7091,9 @@ impl TableDefinitionCompiler for TableDefinitionWire<'_> {
             hash_method: false,
             has_name: false,
             name: &[],
-            options: &[],
-            partition: &[],
+            options: encode_index_options(crate::index_options::IndexOptions::default()),
+            has_partition: false,
+            partition: partition_wire(None),
         };
         match index {
             TableIndex::Explicit { syntax, columns, placement } => {
@@ -6788,8 +7116,9 @@ impl TableDefinitionCompiler for TableDefinitionWire<'_> {
                 wire.hash_method = syntax.method == IndexMethod::Hash;
                 wire.has_name = syntax.name.is_some();
                 wire.name = syntax.name.unwrap_or_default();
-                wire.options = syntax.options;
-                wire.partition = syntax.partition.map_or(&[], std::slice::from_ref);
+                wire.options = encode_index_options(crate::index_options::IndexOptions::bind(syntax.options, false));
+                wire.has_partition = syntax.partition.is_some();
+                wire.partition = bind_optional_partition(syntax.partition);
             }
             TableIndex::PrimaryKey(columns) => {
                 wire.table_primary = true;
@@ -6832,8 +7161,8 @@ impl TableDefinitionCompiler for TableDefinitionWire<'_> {
         service_result(ffi::retain_creation_partitions(self.0.as_mut()))
     }
 
-    fn bind_query_hints(&mut self, hints: &[Node]) -> Result<(), i32> {
-        service_result(ffi::bind_creation_hints(self.0.as_mut(), hints))
+    fn apply_parallel_hint(&mut self, hint: ParallelHint) -> Result<(), i32> {
+        service_result(ffi::apply_creation_parallel_hint(self.0.as_mut(), hint.into()))
     }
 }
 
@@ -6931,6 +7260,29 @@ impl CreateTableService for CreateTableServiceWire<'_> {
 
 struct TableCreationBinding(Result<Option<TableCreation>, TableCreationBindError<i32>>);
 
+fn partition_elements_wire(elements: PartitionElements<'_>) -> Vec<ffi::BoundPartitionElement<'_>> {
+    use ffi::PartitionElementKind as Kind;
+    use sql_parser::PartitionKind;
+
+    elements.iter().map(|entry| {
+        let kind = match entry.syntax.kind {
+            PartitionKind::Hash => Kind::Hash,
+            PartitionKind::Range => Kind::Range,
+            PartitionKind::List => Kind::List,
+            _ => unreachable!("partition element has a supported kind"),
+        };
+        ffi::BoundPartitionElement {
+            kind,
+            name: entry.syntax.name,
+            supported_engine: entry.supported_engine,
+            values: entry.syntax.values,
+            values_clause: entry.syntax.values_clause.map_or(&[], std::slice::from_ref),
+            default_value: entry.syntax.default_value,
+            subpartitions: partition_elements_wire(entry.subpartitions()),
+        }
+    }).collect()
+}
+
 fn partition_level_wire<'a>(level: &PartitionLevel<'a>) -> ffi::BoundPartitionLevel<'a> {
     use ffi::{PartitionCountStatus as Status, PartitionFamily as Family};
     use sql_parser::PartitionKind;
@@ -6953,7 +7305,7 @@ fn partition_level_wire<'a>(level: &PartitionLevel<'a>) -> ffi::BoundPartitionLe
     ffi::BoundPartitionLevel {
         family,
         expression: level.syntax.expression,
-        elements: level.syntax.elements,
+        elements: partition_elements_wire(level.elements()),
         span_start: level.syntax.span.start,
         span_end: level.syntax.span.end,
         count_status,
@@ -6979,8 +7331,9 @@ fn partition_wire<'a>(definition: Option<&PartitionDefinition<'a>>) -> ffi::Boun
     ffi::BoundPartition { levels, subpartition_mode: template, max_count: definition.max_count }
 }
 
-fn bind_partition_definition(node: &Node) -> ffi::BoundPartition<'_> {
-    partition_wire(PartitionDefinition::bind(node, config::config::max_partition_num()).as_ref())
+fn bind_optional_partition(node: Option<&Node>) -> ffi::BoundPartition<'_> {
+    let definition = node.and_then(|node| PartitionDefinition::bind(node, config::config::max_partition_num()));
+    partition_wire(definition.as_ref())
 }
 
 fn foreign_key_wire<'a>(key: &ForeignKeyDeclaration<'a>) -> ffi::BoundForeignKey<'a> {
@@ -7319,35 +7672,67 @@ impl From<ffi::ColumnTypeOptions> for crate::column_definition::ColumnTypeOption
     }
 }
 
-fn bind_scalar_table_option(node: &Node, facts: ffi::ScalarOptionContext) -> ffi::BoundScalarOption<'_> {
-    use crate::scalar_table_option::{self, Context, Effect, Error};
+impl From<ffi::ScalarOptionContext> for crate::scalar_table_option::Context {
+    fn from(facts: ffi::ScalarOptionContext) -> Self {
+        Self {
+            create_table: facts.create_table, alter_table: facts.alter_table, index: facts.index,
+            user_table: facts.user_table, has_session: facts.has_session, pctfree_limit: facts.pctfree_limit,
+            lob_threshold_max: facts.lob_threshold_max,
+        }
+    }
+}
+
+fn bind_scalar_table_option<'a>(
+    node: &'a Node,
+    facts: ffi::ScalarOptionContext,
+    compressors: &'a [ffi::TableCompressorName<'a>],
+) -> ffi::BoundScalarOption<'a> {
+    let bound = crate::scalar_table_option::bind(node, facts.into(), compressors.iter().map(|name| name.text));
+    encode_scalar_table_option(bound)
+}
+
+fn encode_scalar_table_option(bound: crate::scalar_table_option::Binding<'_>) -> ffi::BoundScalarOption<'_> {
+    use crate::scalar_table_option::{Effect, Error, TableMode};
     use ffi::{ScalarOptionEffect as Action, ScalarOptionStatus as Status};
     let mut result = ffi::BoundScalarOption {
-        status: Status::Unhandled, effect: Action::None, value: 0, message: &[],
+        status: Status::Unhandled,
+        effect: Action::None,
+        value: 0,
+        seed: 0,
+        text: &[],
+        spelling_start: 0,
+        spelling_end: 0,
+        row_format: sql_parser::TableRowFormat::Dynamic,
+        table_mode: ffi::TableMode::Normal,
     };
-    let context = Context {
-        create_table: facts.create_table, alter_table: facts.alter_table, index: facts.index,
-        user_table: facts.user_table, has_session: facts.has_session, pctfree_limit: facts.pctfree_limit,
-        lob_threshold_max: facts.lob_threshold_max,
-    };
-    let (effect, value) = match scalar_table_option::bind(node, context) {
+    let (effect, value) = match bound {
         Ok(Some(bound)) => bound,
         Ok(None) => return result,
         Err(error) => {
             result.status = match error {
                 Error::UnsignedRequired => Status::UnsignedRequired,
                 Error::InvalidArgument(message) => {
-                    result.message = message.as_bytes();
+                    result.text = message;
                     Status::InvalidArgument
                 }
                 Error::Unsupported(message) => {
-                    result.message = message.as_bytes();
+                    result.text = message.as_bytes();
                     Status::Unsupported
                 }
                 Error::BlockSize => Status::BlockSize,
                 Error::InvalidConfig => Status::InvalidConfig,
                 Error::NotAllowed => Status::NotAllowed,
                 Error::ParseSql => Status::ParseSql,
+                Error::InvalidEngine(spelling) => {
+                    result.spelling_start = spelling.start;
+                    result.spelling_end = spelling.end;
+                    Status::InvalidEngine
+                }
+                Error::InvalidAutoIncrement => Status::InvalidAutoIncrement,
+                Error::UnsupportedTableMode(name) => {
+                    result.text = name;
+                    Status::UnsupportedTableMode
+                }
                 Error::Unexpected => Status::Unexpected,
             };
             return result;
@@ -7364,11 +7749,85 @@ fn bind_scalar_table_option(node: &Node, facts: ffi::ScalarOptionContext) -> ffi
         Effect::TabletSize => Action::TabletSize,
         Effect::PctFree => Action::PctFree,
         Effect::AutoIncrementCache => Action::AutoIncrementCache,
+        Effect::AutoIncrement(seed) => {
+            result.seed = seed;
+            Action::AutoIncrement
+        }
+        Effect::Comment(text) => {
+            result.text = text;
+            Action::Comment
+        }
         Effect::LobThreshold => Action::LobThreshold,
         Effect::ReadOnly => Action::ReadOnly,
         Effect::Organization => Action::Organization,
+        Effect::EngineWarning(name) => {
+            result.text = name;
+            Action::EngineWarning
+        }
+        Effect::Compression(name) => {
+            result.text = name;
+            Action::Compression
+        }
+        Effect::RowFormat(format) => {
+            result.row_format = format;
+            Action::RowFormat
+        }
+        Effect::TableMode(mode) => {
+            result.table_mode = match mode {
+                TableMode::Normal => ffi::TableMode::Normal,
+                TableMode::Queuing => ffi::TableMode::Queuing,
+                TableMode::Moderate => ffi::TableMode::Moderate,
+                TableMode::Super => ffi::TableMode::Super,
+                TableMode::Extreme => ffi::TableMode::Extreme,
+            };
+            Action::TableMode
+        }
     };
     result
+}
+
+fn configured_table_compressor<'a>(
+    name: &[u8],
+    compressors: &'a [ffi::TableCompressorName<'a>],
+) -> &'a [u8] {
+    // The parameter inherits the configured C string boundary.
+    let name = name.split(|byte| *byte == 0).next().unwrap_or_default();
+    crate::scalar_table_option::compressor_name(name, compressors.iter().map(|name| name.text))
+        .unwrap_or_default()
+}
+
+impl From<ffi::StorageChunkLimits> for crate::storage_chunk::Limits {
+    fn from(limits: ffi::StorageChunkLimits) -> Self {
+        Self { min_bytes: limits.min_bytes, max_bytes: limits.max_bytes }
+    }
+}
+
+fn storage_chunk_status(error: crate::storage_chunk::Error) -> ffi::StorageChunkStatus {
+    use crate::storage_chunk::Error;
+    use ffi::StorageChunkStatus as Status;
+    match error {
+        Error::JsonRequired => Status::JsonRequired,
+        Error::InvalidText => Status::InvalidText,
+        Error::UnsignedRequired => Status::UnsignedRequired,
+        Error::Bounds => Status::Bounds,
+    }
+}
+
+fn bind_json_storage(node: &Node, limits: ffi::StorageChunkLimits) -> ffi::BoundJsonStorage<'_> {
+    use ffi::StorageChunkStatus as Status;
+    let Some(storage) = crate::storage_chunk::bind_json_storage(node, limits.into()) else {
+        return ffi::BoundJsonStorage { column: &[], status: Status::Unexpected, chunk_bytes: 0 };
+    };
+    encode_json_storage(storage)
+}
+
+fn encode_json_storage(storage: crate::storage_chunk::JsonStorage<'_>) -> ffi::BoundJsonStorage<'_> {
+    use ffi::StorageChunkStatus as Status;
+    let (status, chunk_bytes) = match storage.chunk_size {
+        Ok(bytes) => (Status::Valid, bytes),
+        Err(error) => (storage_chunk_status(error), 0),
+    };
+    ffi::BoundJsonStorage { column: storage.column, status, chunk_bytes }
 }
 
 struct NormalColumnWire<'a> {
@@ -7387,6 +7846,7 @@ impl crate::column_attributes::ColumnWriter for NormalColumnWire<'_> {
             text: &[],
             node: self.declaration,
             srid: 0,
+            chunk_bytes: 0,
             enabled: false,
             sum: false,
         };
@@ -7412,8 +7872,8 @@ impl crate::column_attributes::ColumnWriter for NormalColumnWire<'_> {
                 effect.srid = srid;
                 Wire::Srid
             }
-            Action::Chunk(node) => {
-                effect.node = node;
+            Action::Chunk(bytes) => {
+                effect.chunk_bytes = bytes;
                 Wire::Chunk
             }
             Action::SkipIndex { min_max, sum } => {
@@ -7452,8 +7912,11 @@ fn bind_normal_column_attributes(
 ) -> ffi::ColumnAttributeResult {
     use crate::column_attributes::{self, Capabilities, Error, InitialState, Storage};
     use ffi::{ColumnAttributeStatus as Status, ColumnAttributeStorage as Wire};
+    let mut output = ffi::ColumnAttributeResult {
+        status: Status::InvalidSyntax, code: 0, chunk_status: ffi::StorageChunkStatus::Valid,
+    };
     let Some(definition) = node.as_column_definition() else {
-        return ffi::ColumnAttributeResult { status: Status::InvalidSyntax, code: 0 };
+        return output;
     };
     let capabilities = Capabilities {
         storage: match facts.storage {
@@ -7472,13 +7935,17 @@ fn bind_normal_column_attributes(
         skip_index_forbidden: facts.skip_index_forbidden,
         skip_sum_supported: facts.skip_sum_supported,
         collation_supported: facts.collation_supported,
+        chunk_limits: facts.chunk_limits.into(),
     };
     let initial = InitialState { nullable: facts.nullable, auto_increment: facts.auto_increment, skip_sum: facts.skip_sum };
     let result = column_attributes::bind(definition.attributes, capabilities, initial, allow_default,
         &mut NormalColumnWire { ctx, declaration: node });
-    let status = match result {
+    output.status = match result {
         Ok(()) => Status::Valid,
-        Err(Error::Service(code)) => return ffi::ColumnAttributeResult { status: Status::Service, code },
+        Err(Error::Service(code)) => {
+            output.code = code;
+            Status::Service
+        }
         Err(Error::WrongKey) => Status::WrongKey,
         Err(Error::JsonKey) => Status::JsonKey,
         Err(Error::SpatialKey) => Status::SpatialKey,
@@ -7489,10 +7956,14 @@ fn bind_normal_column_attributes(
         Err(Error::ColumnSpec) => Status::ColumnSpec,
         Err(Error::OnUpdate) => Status::OnUpdate,
         Err(Error::InvalidSrid) => Status::InvalidSrid,
+        Err(Error::Chunk(error)) => {
+            output.chunk_status = storage_chunk_status(error);
+            Status::Chunk
+        }
         Err(Error::SkipIndex) => Status::SkipIndex,
         Err(Error::AmbiguousNullability) => Status::AmbiguousNullability,
     };
-    ffi::ColumnAttributeResult { status, code: 0 }
+    output
 }
 
 struct DefaultLiteralWire<'a>(&'a ffi::DefaultLiteralContext);
@@ -7771,10 +8242,12 @@ fn bind_column_declaration<'a>(
 fn bind_table_creation(
     statement: &Node,
     compiler: Pin<&mut ffi::CreateTableCompileAdapter>,
+    compressors: &[ffi::TableCompressorName<'_>],
 ) -> Box<TableCreationBinding> {
     Box::new(TableCreationBinding(TableCreation::bind(
         statement,
         &mut TableDefinitionWire(compiler),
+        compressors.iter().map(|name| name.text),
     )))
 }
 

@@ -45,10 +45,10 @@ protected:
   int resolve_index_columns(
       rust::Slice<const command::IndexColumnInput> columns,
       const int64_t index_keyname_value,
-      rust::Slice<const peg::Node> options,
+      bool has_vector_parameters,
       ObCreateIndexStmt *crt_idx_stmt,
       const share::schema::ObTableSchema *tbl_schema);
-  int resolve_index_options(rust::Slice<const peg::Node> options, ObCreateIndexStmt &stmt);
+  int apply_index_definition_options(const command::BoundIndexOptions &options, ObCreateIndexStmt &stmt);
   int apply_index_layout(const share::schema::ObTableSchema &table,
       const command::IndexBuildLayout &layout);
   int add_sort_column(const obcall::ObColumnSortItem &sort_column);

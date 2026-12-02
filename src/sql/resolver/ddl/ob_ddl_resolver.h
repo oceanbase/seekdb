@@ -44,10 +44,17 @@ struct NormalColumnAdapter;
 struct BoundColumnGeneration;
 struct BoundDefaultValue;
 struct BoundScalarOption;
+struct BoundIndexOptions;
+struct BoundIndexOption;
+enum class IndexForm : uint8_t;
+struct DdlParallelHint;
+struct TableCompressorName;
+struct BoundJsonStorage;
 struct BoundEnumSetMember;
 struct BoundForeignKey;
 struct BoundPartition;
 struct BoundPartitionLevel;
+struct BoundPartitionElement;
 }
 typedef common::hash::ObPlacementHashSet<share::schema::ObColumnNameHashWrapper, common::OB_MAX_COLUMN_NUMBER> ObReducedVisibleColSet;
 typedef common::hash::ObPlacementHashSet<share::schema::ObPartitionNameHashWrapper, common::OB_MAX_EXTENDED_PARTITION_NUM> ObPartitionNameSet;
@@ -295,7 +302,7 @@ public:
   static int cast_enum_or_set_default_value(
       const share::schema::ObColumnSchemaV2 &column,
       common::ObObjCastParams &params, common::ObObj &def_val);
-  int check_partition_name_duplicate(rust::Slice<const peg::Node> elements);
+  int check_partition_name_duplicate(const rust::Vec<command::BoundPartitionElement> &elements);
   static int check_text_column_length_and_promote(share::schema::ObColumnSchemaV2 &column,
                                                   int64_t table_id,
                                                   const bool is_byte_length = false);
@@ -304,13 +311,6 @@ public:
 
   typedef common::hash::ObPlacementHashSet<share::schema::ObIndexNameHashWrapper, common::OB_MAX_COLUMN_NUMBER> IndexNameSet;
   int generate_index_name(ObString &index_name, IndexNameSet &current_index_name_set, const common::ObString &first_col_name);
-  int resolve_range_partition_elements(rust::Slice<const peg::Node> elements,
-                                       const bool is_subpartition,
-                                       const share::schema::ObPartitionFuncType part_type,
-                                       const int64_t expr_num,
-                                       common::ObIArray<ObRawExpr *> &range_value_exprs,
-                                       common::ObIArray<share::schema::ObPartition> &partitions,
-                                       common::ObIArray<share::schema::ObSubPartition> &subpartitions);
    int resolve_partition_hash_or_key(
        ObPartitionedStmt *stmt,
        const command::BoundPartition &partition,
@@ -335,9 +335,6 @@ public:
                                         ObSchemaChecker &schema_checker,
                                         bool &has_other_indexes_on_same_cols);
 
-  int resolve_partition_node(ObPartitionedStmt *stmt,
-                             const peg::Node &part_node,
-                             share::schema::ObTableSchema &table_schema);
   int apply_partition(ObPartitionedStmt *stmt, const command::BoundPartition &partition,
                       share::schema::ObTableSchema &table_schema);
   int apply_partition_level(ObPartitionedStmt *stmt, const command::BoundPartition &partition,
@@ -373,13 +370,13 @@ public:
       ObSchemaChecker &schema_checker,
       const common::ObString &column_name,
       const int64_t index_keyname_value,
-      rust::Slice<const peg::Node> options);
+      bool has_vector_parameters);
   int resolve_vec_index_constraint(
       const share::schema::ObColumnSchemaV2 &column_schema,
       const int64_t index_keyname_value,
-      rust::Slice<const peg::Node> options);
+      bool has_vector_parameters);
 protected:
-  static INDEX_KEYNAME index_keyname(peg::IndexKind kind);
+  static INDEX_KEYNAME index_keyname(command::IndexForm form);
   static int append_vec_hnsw_args(
       const ObPartitionResolveResult &resolve_result,
       const obcall::ObCreateIndexArg &index_arg,
@@ -410,8 +407,7 @@ protected:
       ObIArray<obcall::ObCreateIndexArg> &index_arg_list,
       ObIAllocator *allocator);
 
-  int resolve_hints(rust::Slice<const peg::Node> hints, ObDDLStmt &stmt, const ObTableSchema &table_schema);
-  int calc_ddl_parallelism(const uint64_t hint_parallelism, const uint64_t table_dop, uint64_t &parallelism);
+  int apply_parallel_hint(command::DdlParallelHint hint, ObDDLStmt &stmt, uint64_t table_dop);
   int deep_copy_str(const common::ObString &src, common::ObString &dest);
   int set_vec_column_name(
       const common::ObString &column_name);
@@ -419,15 +415,12 @@ protected:
       const common::ObString &table_name);
   int set_database_name(
       const common::ObString &database_name);
-  int resolve_table_options(
-      rust::Slice<const peg::Node> options,
-      bool is_index_option,
-      bool bind_index_scope = true);
+  int apply_index_options(const command::BoundIndexOptions &options);
+  int apply_index_option(const command::BoundIndexOption &option);
   int resolve_table_option(
       const peg::Node &option,
       const bool is_index_option);
-  int resolve_json_storage(const peg::Node &node);
-  int resolve_storage_chunk(share::schema::ObColumnSchemaV2 &column, const peg::Node &node);
+  int apply_json_storage(const command::BoundJsonStorage &storage);
   int resolve_column_definition_ref(
       share::schema::ObColumnSchemaV2 &column,
       const peg::Node &node,
@@ -461,7 +454,11 @@ protected:
   int apply_column_comment(share::schema::ObColumnSchemaV2 &column, const ObString &text);
   int apply_column_srid(share::schema::ObColumnSchemaV2 &column, uint64_t value);
   int check_skip_index(share::schema::ObTableSchema &table_schema);
-  int apply_scalar_table_option(const command::BoundScalarOption &bound, bool alter_table);
+  int validate_table_option_target();
+  int apply_bound_scalar_option(const command::BoundScalarOption &bound, bool alter_table, bool index_option);
+  int apply_scalar_table_option(const command::BoundScalarOption &bound, bool alter_table, bool index_option);
+  static rust::Slice<const command::TableCompressorName> table_option_compressors();
+  static int resolve_configured_table_compression(ObString &method);
 
 
   virtual int add_storing_column(
@@ -512,13 +509,8 @@ protected:
                                  const ObRawExpr *col_expr,
                                  bool &res);
 
-  int resolve_range_value_exprs(rust::Slice<const peg::Node> values,
-                                const share::schema::ObPartitionFuncType part_type,
-                                const common::ObString &partition_name,
-                                common::ObIArray<ObRawExpr *> &range_value_exprs);
-
-  int resolve_index_partition_node(
-      const peg::Node &index_partition_node,
+  int apply_index_partition(
+      const command::BoundPartition &partition,
       ObCreateIndexStmt *crt_idx_stmt);
   int check_key_cover_partition_keys(
       const bool is_range_part,
@@ -559,15 +551,6 @@ protected:
                               share::schema::ObConstraint &cst,
                               common::ObIAllocator &allocator,
                               ObStmt *stmt);
-  int create_name_for_empty_partition(const bool is_subpartition,
-                                      ObIArray<share::schema::ObPartition> &partitions,
-                                      ObIArray<share::schema::ObSubPartition> &subpartitions);
-  template <typename PARTITION>
-  int create_name_for_empty_partition(ObIArray<PARTITION> &partitions);
-  template <typename PARTITION>
-  int check_partition_name_valid(const ObIArray<PARTITION> &partitions,
-                                 const common::ObString &part_name_str,
-                                 bool &is_valid);
   bool is_column_exists(ObIArray<share::schema::ObColumnNameWrapper> &sort_column_array,
                         share::schema::ObColumnNameWrapper &column_key,
                         bool check_prefix_len);
@@ -579,11 +562,11 @@ protected:
                                       share::schema::ObTableSchema &table_schema);
 
   int resolve_subpartition_elements(ObPartitionedStmt *stmt,
-                                    rust::Slice<const peg::Node> elements,
+                                    const rust::Vec<command::BoundPartitionElement> &elements,
                                     share::schema::ObTableSchema &table_schema,
                                     share::schema::ObPartition *partition);
 
-  int resolve_partition_element(const peg::PartitionElement &definition,
+  int resolve_partition_element(const command::BoundPartitionElement &definition,
                              ObString &partition_name,
                              share::schema::ObBasePartition &partition);
 
@@ -608,23 +591,23 @@ protected:
                                          ObIArray<ObRawExpr*> &part_func_exprs);
 
   int resolve_hash_partition_elements(ObPartitionedStmt *stmt,
-                                      rust::Slice<const peg::Node> elements,
+                                      const rust::Vec<command::BoundPartitionElement> &elements,
                                       share::schema::ObTableSchema &table_schema);
 
   int resolve_hash_subpartition_elements(ObPartitionedStmt *stmt,
-                                         rust::Slice<const peg::Node> elements,
+                                         const rust::Vec<command::BoundPartitionElement> &elements,
                                          share::schema::ObTableSchema &table_schema,
                                          share::schema::ObPartition *partition);
 
   int resolve_range_partition_elements(ObPartitionedStmt *stmt,
-                                       rust::Slice<const peg::Node> elements,
+                                       const rust::Vec<command::BoundPartitionElement> &elements,
                                        share::schema::ObTableSchema &table_schema,
                                        const share::schema::ObPartitionFuncType part_type,
                                        const ObIArray<ObRawExpr *> &part_func_exprs,
                                        ObIArray<ObRawExpr *> &range_value_exprs);
 
   int resolve_range_subpartition_elements(ObPartitionedStmt *stmt,
-                                          rust::Slice<const peg::Node> elements,
+                                          const rust::Vec<command::BoundPartitionElement> &elements,
                                           share::schema::ObTableSchema &table_schema,
                                           share::schema::ObPartition *partition,
                                           const share::schema::ObPartitionFuncType part_type,
@@ -632,27 +615,27 @@ protected:
                                           ObIArray<ObRawExpr *> &range_value_exprs);
 
   int resolve_list_partition_elements(ObPartitionedStmt*stmt,
-                                      rust::Slice<const peg::Node> elements,
+                                      const rust::Vec<command::BoundPartitionElement> &elements,
                                       share::schema::ObTableSchema &table_schema,
                                       const share::schema::ObPartitionFuncType part_type,
                                       const ObIArray<ObRawExpr *> &part_func_exprs,
                                       ObDDLStmt::array_t &list_value_exprs);
 
   int resolve_list_subpartition_elements(ObPartitionedStmt *stmt,
-                                         rust::Slice<const peg::Node> elements,
+                                         const rust::Vec<command::BoundPartitionElement> &elements,
                                          share::schema::ObTableSchema &table_schema,
                                          share::schema::ObPartition *partition,
                                          const share::schema::ObPartitionFuncType part_type,
                                          const ObIArray<ObRawExpr *> &part_func_exprs,
                                          ObDDLStmt::array_t &list_value_exprs);
 
-  int resolve_range_partition_value_node(const peg::Node &expr_list_node,
+  int resolve_range_partition_values(const rust::Slice<const peg::Node> values,
                                          const ObString &partition_name,
                                          const share::schema::ObPartitionFuncType part_type,
                                          const ObIArray<ObRawExpr *> &part_func_exprs,
                                          ObIArray<ObRawExpr *> &range_value_exprs);
 
-  int resolve_list_partition_value_node(const peg::Node &expr_list_node,
+  int resolve_list_partition_values(const command::BoundPartitionElement &element,
                                         const ObString &partition_name,
                                         const share::schema::ObPartitionFuncType part_type,
                                         const ObIArray<ObRawExpr *> &part_func_exprs,
@@ -754,62 +737,6 @@ private:
   template <typename STMT>
   DISALLOW_COPY_AND_ASSIGN(ObDDLResolver);
 };
-//FIXME:support non-template secondary partitioning
-
-/**
- * @brief create_name_for_empty_partition
- * Automatically name partitions that the user has not explicitly named, with partition names Pnumber
- * number starts from 8192 and increments
- */
-template <typename PARTITION>
-int ObDDLResolver::create_name_for_empty_partition(ObIArray<PARTITION> &partitions)
-{
-  int ret = OB_SUCCESS;
-  int64_t max_part_id = OB_MAX_PARTITION_NUM_MYSQL;
-  common::ObString part_name_str;
-  for (int64_t i = 0; OB_SUCC(ret) && i < partitions.count(); ++i) {
-    PARTITION &part = partitions.at(i);
-    bool is_valid = !part.is_empty_partition_name();
-    while (!is_valid) {
-      char part_name[OB_MAX_PARTITION_NAME_LENGTH];
-      int64_t pos = 0;
-      if (OB_FAIL(databuff_printf(part_name, OB_MAX_PARTITION_NAME_LENGTH,
-          pos, "P%" PRId64 "", max_part_id))) {
-      } else if (FALSE_IT(part_name_str.assign(part_name, static_cast<int32_t>(pos)))) {
-        // never reach
-      } else if (OB_FAIL(check_partition_name_valid(partitions, part_name_str, is_valid))) {
-      } else if (is_valid) {
-        if (OB_FAIL(part.set_part_name(part_name_str))) {
-        } else {
-          part.set_is_empty_partition_name(false);
-          ++max_part_id;
-        }
-      } else {
-        ++max_part_id;
-      }
-    }
-  }
-  return ret;
-}
-
-template <typename PARTITION>
-int ObDDLResolver::check_partition_name_valid(const ObIArray<PARTITION> &partitions,
-                                              const common::ObString &part_name_str,
-                                              bool &is_valid)
-{
-  int ret = OB_SUCCESS;
-  is_valid = true;
-  for (int64_t i = 0; OB_SUCC(ret) && i < partitions.count(); ++i) {
-    const PARTITION &part = partitions.at(i);
-    if (part.is_empty_partition_name()) {
-      // do nothing
-    } else if (common::ObCharset::case_insensitive_equal(part.get_part_name(),
-                                                         part_name_str)) {
-      is_valid = false;
-    }
-  }
-  return ret;
-}
 }  // namespace sql
 }  // namespace oceanbase
 #endif /* OCEANBASE_SQL_RESOLVER_DDL_OB_DDL_RESOLVER_H_ */

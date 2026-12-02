@@ -2602,7 +2602,7 @@ int ObVectorIndexUtil::get_vector_index_tid_with_index_prefix(
   return ret;
 }
 
-int ObVectorIndexUtil::check_vec_index_param(const sql::peg::Node &option_node, const ObString &parameter_text,
+int ObVectorIndexUtil::check_vec_index_param(std::span<const sql::peg::VectorIndexParameter> parameters, const ObString &parameter_text,
     common::ObIAllocator &allocator, const ObTableSchema &tbl_schema,
     ObString &index_params, ObString &vec_column_name, ObIndexType &vec_index_type, sql::ObSQLSessionInfo *session_info)
 {
@@ -2636,10 +2636,10 @@ int ObVectorIndexUtil::check_vec_index_param(const sql::peg::Node &option_node, 
     } else if (!is_text_col && !is_sparse_vec_col && OB_FAIL(ObVectorIndexUtil::get_vector_dim_from_extend_type_info(col_schema->get_extended_type_info(), vector_dim))) {
     } else {
       tmp_str.assign_ptr(index_param_str, index_param_length);
-      if (sql::peg::vector_parameters(option_node).empty()) {
+      if (parameters.empty()) {
         ret = OB_ERR_UNEXPECTED;
       } else if (OB_FAIL(ObVectorIndexUtil::insert_index_param_str(tmp_str, allocator, index_params))) {
-      } else if (OB_FAIL(check_index_param(option_node, allocator, vector_dim, is_sparse_vec_col, is_text_col, index_params, vec_index_type, tbl_schema, session_info))) {
+      } else if (OB_FAIL(check_index_param(parameters, allocator, vector_dim, is_sparse_vec_col, is_text_col, index_params, vec_index_type, tbl_schema, session_info))) {
       } else if (is_text_col && !share::schema::is_hybrid_vec_index_log_type(vec_index_type)) {
         ret = OB_NOT_SUPPORTED;
         LOG_USER_ERROR(OB_NOT_SUPPORTED, "when endpoint and dim is empty, hybrid vector index is");
@@ -2889,7 +2889,7 @@ int ObVectorIndexUtil::get_vector_index_param(
 }
 
 int ObVectorIndexUtil::check_index_param(
-    const sql::peg::Node &option_node,
+    std::span<const sql::peg::VectorIndexParameter> parameters,
     common::ObIAllocator &allocator,
     const int64_t vector_dim,
     const bool is_sparse_vec,
@@ -2900,7 +2900,6 @@ int ObVectorIndexUtil::check_index_param(
     sql::ObSQLSessionInfo *session_info)
 {
   int ret = OB_SUCCESS;
-  const auto parameters = sql::peg::vector_parameters(option_node);
   if (OB_ISNULL(session_info)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (parameters.empty()) {
@@ -2985,8 +2984,7 @@ int ObVectorIndexUtil::check_index_param(
 
     for (const auto &parameter : parameters) {
       if (OB_FAIL(ret)) { break; }
-      const auto key = sql::peg::vector_parameter_name(parameter);
-      key_parser_name.assign_ptr(key.data(), static_cast<int64_t>(key.size()));
+      key_parser_name.assign_ptr(parameter.name.data(), static_cast<int64_t>(parameter.name.size()));
       new_variable_name = key_parser_name;
       if (OB_FAIL(ob_simple_low_to_up(allocator, key_parser_name, new_variable_name))) {
       } else if (new_variable_name != "DISTANCE" &&
@@ -3022,12 +3020,10 @@ int ObVectorIndexUtil::check_index_param(
       } else {
         last_variable = new_variable_name;
       }
-      const auto &value = sql::peg::vector_parameter_value(parameter);
-      parser_value = sql::peg::is_literal(value) ? sql::peg::expression_literal(value).integer : 0;
-      const auto value_text = value.text();
-      data_parser_name = syntax_text(value_text);
+      parser_value = parameter.integer;
+      data_parser_name = syntax_text(parameter.text);
       new_parser_name = data_parser_name;
-      if (OB_SUCC(ret) && value.kind() != sql::peg::NodeKind::Number) {
+      if (OB_SUCC(ret) && !parameter.number) {
         OZ (ob_simple_low_to_up(allocator, data_parser_name, new_parser_name));
       }
       if (OB_FAIL(ret)) {

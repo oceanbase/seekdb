@@ -26,29 +26,29 @@ namespace sql
 {
 
 int ObFTParserResolverHelper::resolve_parser_properties(
-    const peg::Node &options,
+    rust::Slice<const peg::IndexParserProperty> options,
     common::ObIAllocator &allocator,
     common::ObString &parser_property)
 {
   int ret = OB_SUCCESS;
   storage::ObFTParserJsonProps property;
-  const auto properties = peg::table_option_properties(options);
   OZ(property.init());
-  for (size_t i = 0; OB_SUCC(ret) && i < properties.size(); ++i) {
-    OZ(resolve_fts_index_parser_properties(properties[i], property));
+  for (const auto &option : options) {
+    OZ(resolve_fts_index_parser_properties(option, property));
   }
   OZ(property.to_format_json(allocator, parser_property));
   return ret;
 }
 
 int ObFTParserResolverHelper::resolve_fts_index_parser_properties(
-    const peg::Node &node,
+    const peg::IndexParserProperty &option,
     storage::ObFTParserJsonProps &property)
 {
   int ret = OB_SUCCESS;
-  switch (node.kind()) {
-    case peg::NodeKind::ParserMinTokenSize: {
-      const int64_t value = peg::table_option_number(node);
+  using Kind = peg::IndexParserPropertyKind;
+  switch (option.kind) {
+    case Kind::MinTokenSize: {
+      const int64_t value = option.number;
       if (!property.is_valid_min_token_size(value)) {
         ret = OB_INVALID_ARGUMENT;
         LOG_USER_ERROR(OB_INVALID_ARGUMENT, storage::ObFTSLiteral::MIN_TOKEN_SIZE_SCOPE_STR);
@@ -57,8 +57,8 @@ int ObFTParserResolverHelper::resolve_fts_index_parser_properties(
       }
       break;
     }
-    case peg::NodeKind::ParserMaxTokenSize: {
-      const int64_t value = peg::table_option_number(node);
+    case Kind::MaxTokenSize: {
+      const int64_t value = option.number;
       if (!property.is_valid_max_token_size(value)) {
         ret = OB_INVALID_ARGUMENT;
         LOG_USER_ERROR(OB_INVALID_ARGUMENT, storage::ObFTSLiteral::MAX_TOKEN_SIZE_SCOPE_STR);
@@ -67,8 +67,8 @@ int ObFTParserResolverHelper::resolve_fts_index_parser_properties(
       }
       break;
     }
-    case peg::NodeKind::ParserNgramTokenSize: {
-      const int64_t value = peg::table_option_number(node);
+    case Kind::NgramTokenSize: {
+      const int64_t value = option.number;
       if (!property.is_valid_ngram_token_size(value)) {
         ret = OB_INVALID_ARGUMENT;
         LOG_USER_ERROR(OB_INVALID_ARGUMENT, storage::ObFTSLiteral::NGRAM_TOKEN_SIZE_SCOPE_STR);
@@ -77,8 +77,8 @@ int ObFTParserResolverHelper::resolve_fts_index_parser_properties(
       }
       break;
     }
-    case peg::NodeKind::ParserMinNgramSize: {
-      const int64_t value = peg::table_option_number(node);
+    case Kind::MinNgramSize: {
+      const int64_t value = option.number;
       if (!property.is_valid_min_ngram_token_size(value)) {
         ret = OB_INVALID_ARGUMENT;
         LOG_USER_ERROR(OB_INVALID_ARGUMENT, storage::ObFTSLiteral::MIN_NGRAM_SIZE_SCOPE_STR);
@@ -87,8 +87,8 @@ int ObFTParserResolverHelper::resolve_fts_index_parser_properties(
       }
       break;
     }
-    case peg::NodeKind::ParserMaxNgramSize: {
-      const int64_t value = peg::table_option_number(node);
+    case Kind::MaxNgramSize: {
+      const int64_t value = option.number;
       if (!property.is_valid_max_ngram_token_size(value)) {
         ret = OB_INVALID_ARGUMENT;
         LOG_USER_ERROR(OB_INVALID_ARGUMENT, storage::ObFTSLiteral::MAX_NGRAM_SIZE_SCOPE_STR);
@@ -97,8 +97,8 @@ int ObFTParserResolverHelper::resolve_fts_index_parser_properties(
       }
       break;
     }
-    case peg::NodeKind::ParserStopwordTable: {
-      const auto text = peg::table_option_text(node);
+    case Kind::StopwordTable: {
+      const auto text = option.text;
       if (text.empty()) {
         ret = OB_INVALID_ARGUMENT;
         LOG_USER_ERROR(OB_INVALID_ARGUMENT, "the stopword table is empty");
@@ -107,8 +107,8 @@ int ObFTParserResolverHelper::resolve_fts_index_parser_properties(
       }
       break;
     }
-    case peg::NodeKind::ParserDictTable: {
-      const auto text = peg::table_option_text(node);
+    case Kind::DictTable: {
+      const auto text = option.text;
       if (text.empty()) {
         ret = OB_INVALID_ARGUMENT;
         LOG_USER_ERROR(OB_INVALID_ARGUMENT, "the dict table is empty");
@@ -117,8 +117,8 @@ int ObFTParserResolverHelper::resolve_fts_index_parser_properties(
       }
       break;
     }
-    case peg::NodeKind::ParserQuantifierTable: {
-      const auto text = peg::table_option_text(node);
+    case Kind::QuantifierTable: {
+      const auto text = option.text;
       if (text.empty()) {
         ret = OB_INVALID_ARGUMENT;
         LOG_USER_ERROR(OB_INVALID_ARGUMENT, "the quanitfier table is empty");
@@ -127,8 +127,8 @@ int ObFTParserResolverHelper::resolve_fts_index_parser_properties(
       }
       break;
     }
-    case peg::NodeKind::ParserIkMode: {
-      const auto text = peg::table_option_text(node);
+    case Kind::IkMode: {
+      const auto text = option.text;
       const ObString mode(syntax_text(text));
       if (mode.empty()) {
         ret = OB_INVALID_ARGUMENT;

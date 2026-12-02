@@ -14,9 +14,11 @@
 
 use crate::check_constraint::{CheckConstraint, CheckError};
 use crate::database_definition::{DatabaseEncoding, EncodingKind, EncodingLookupResult, EncodingOption};
+use crate::ddl_parallelism::ParallelHint;
 use crate::foreign_key::ForeignKeyDeclaration;
 use crate::index_definition::{TableIndex, TableIndexError};
 use crate::partition_definition::PartitionDefinition;
+use crate::{scalar_table_option, storage_chunk};
 use crate::table_copy::TableName;
 use sql_parser::{DatabaseOption, Node, NodeKind, TablePrimaryKey, TableNameSyntax, TableOrganization, TableSelectMode};
 
@@ -120,7 +122,7 @@ impl<'a> TableElementPlan<'a> {
     }
 }
 
-pub trait TableDefinitionCompiler {
+pub(crate) trait TableDefinitionCompiler {
     type Error;
 
     fn target(&mut self, name: TableNameSyntax<'_>) -> Result<DefinitionTarget, Self::Error>;
@@ -129,7 +131,11 @@ pub trait TableDefinitionCompiler {
     fn database_encoding(&mut self) -> Result<DatabaseEncoding, Self::Error>;
     fn apply_element_plan(&mut self, plan: TableElementPlan<'_>, organization: TableOrganization, encoding: DatabaseEncoding) -> Result<(), Self::Error>;
     fn bind_query(&mut self, query: &Node, specified_columns: bool) -> Result<(), Self::Error>;
-    fn bind_options(&mut self, options: &[Node], encoding: DatabaseEncoding) -> Result<(), Self::Error>;
+    fn begin_options(&mut self, encoding: DatabaseEncoding)
+        -> Result<(scalar_table_option::Context, storage_chunk::Limits), Self::Error>;
+    fn apply_scalar_option(&mut self, bound: scalar_table_option::Binding<'_>) -> Result<(), Self::Error>;
+    fn apply_json_storage(&mut self, bound: storage_chunk::JsonStorage<'_>) -> Result<(), Self::Error>;
+    fn finish_options(&mut self) -> Result<(), Self::Error>;
     fn bind_partition(&mut self, partition: Option<&PartitionDefinition<'_>>) -> Result<(), Self::Error>;
     fn complete_schema(&mut self, if_not_exists: bool) -> Result<(), Self::Error>;
     fn begin_indexes(&mut self) -> (Vec<usize>, usize);
@@ -140,7 +146,7 @@ pub trait TableDefinitionCompiler {
     fn generate_check_name(&mut self) -> Result<Box<[u8]>, Self::Error>;
     fn apply_check(&mut self, check: &CheckConstraint<'_>) -> Result<(), Self::Error>;
     fn retain_partition_expressions(&mut self) -> Result<(), Self::Error>;
-    fn bind_query_hints(&mut self, hints: &[Node]) -> Result<(), Self::Error>;
+    fn apply_parallel_hint(&mut self, hint: ParallelHint) -> Result<(), Self::Error>;
 }
 
 fn table_encoding<C: TableDefinitionCompiler>(
@@ -219,9 +225,10 @@ fn bind_indexes<C: TableDefinitionCompiler>(
 }
 
 impl TableCreation {
-    pub fn bind<C: TableDefinitionCompiler>(
-        statement: &Node,
+    pub(crate) fn bind<'a, C: TableDefinitionCompiler>(
+        statement: &'a Node,
         compiler: &mut C,
+        compressors: impl Iterator<Item = &'a [u8]> + Clone,
     ) -> Result<Option<Self>, TableCreationBindError<C::Error>> {
         use TableCreationBindError::*;
 
@@ -274,7 +281,19 @@ impl TableCreation {
                 .map_err(Compiler)?;
             None
         };
-        compiler.bind_options(syntax.options, encoding).map_err(Compiler)?;
+        let (option_context, chunk_limits) = compiler.begin_options(encoding).map_err(Compiler)?;
+        for option in syntax.options {
+            if matches!(option.kind(), NodeKind::TableCharset | NodeKind::Collation | NodeKind::Organization) {
+                continue;
+            }
+            if let Some(storage) = storage_chunk::bind_json_storage(option, chunk_limits) {
+                compiler.apply_json_storage(storage).map_err(Compiler)?;
+            } else {
+                let bound = scalar_table_option::bind(option, option_context, compressors.clone());
+                compiler.apply_scalar_option(bound).map_err(Compiler)?;
+            }
+        }
+        compiler.finish_options().map_err(Compiler)?;
         let partition = match syntax.partition {
             Some(node) => Some(PartitionDefinition::bind(node, config::config::max_partition_num())
                 .ok_or(InvalidPartition)?),
@@ -302,7 +321,7 @@ impl TableCreation {
         }
         compiler.retain_partition_expressions().map_err(Compiler)?;
         if insert.is_some() {
-            compiler.bind_query_hints(syntax.hints).map_err(Compiler)?;
+            compiler.apply_parallel_hint(ParallelHint::bind(syntax.hints)).map_err(Compiler)?;
         }
         Ok(Some(Self {
             name: target.name,

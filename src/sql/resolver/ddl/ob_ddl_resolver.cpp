@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX SQL_RESV
 #include "rust/config.h"
 #include "rust/sql_command.h"
+#include <array>
 #include <inttypes.h>
 #include "ob_ddl_resolver.h"
 #include "data_plane/blocksstable/ob_index_block_util.h"
@@ -44,6 +45,38 @@ namespace sql
 {
 namespace
 {
+const auto &table_compressor_names()
+{
+  static const auto names = [] {
+    std::array<command::TableCompressorName, ARRAYSIZEOF(compress_funcs)> result{};
+    for (size_t i = 0; i < result.size(); ++i) {
+      const char *name = compress_funcs[i];
+      result[i].text = {reinterpret_cast<const uint8_t *>(name), strlen(name)};
+    }
+    return result;
+  }();
+  return names;
+}
+
+int report_storage_chunk_status(command::StorageChunkStatus status)
+{
+  using Status = command::StorageChunkStatus;
+  switch (status) {
+    case Status::Valid: return OB_SUCCESS;
+    case Status::JsonRequired:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "chunk size column attribute only supported for json, others");
+      return OB_NOT_SUPPORTED;
+    case Status::InvalidText: return OB_INVALID_ARGUMENT;
+    case Status::UnsignedRequired:
+      _LOG_USER_MSG(USER_ERROR, OB_INVALID_ARGUMENT, "%s requires an unsigned integer", "CHUNK");
+      return OB_INVALID_ARGUMENT;
+    case Status::Bounds:
+      LOG_USER_ERROR(OB_INVALID_ARGUMENT, "invalid CHUNK LOB storage option value");
+      return OB_INVALID_ARGUMENT;
+    default: return OB_ERR_UNEXPECTED;
+  }
+}
+
 const peg::Node &partition_value_expression(const peg::Node &syntax)
 {
   const peg::Node *expression = &syntax;
@@ -54,16 +87,16 @@ const peg::Node &partition_value_expression(const peg::Node &syntax)
 }
 }
 
-ObDDLResolver::INDEX_KEYNAME ObDDLResolver::index_keyname(peg::IndexKind kind)
+ObDDLResolver::INDEX_KEYNAME ObDDLResolver::index_keyname(command::IndexForm form)
 {
-  switch (kind) {
-    case peg::IndexKind::Normal: return NORMAL_KEY;
-    case peg::IndexKind::Unique: return UNIQUE_KEY;
-    case peg::IndexKind::Spatial: return SPATIAL_KEY;
-    case peg::IndexKind::Fulltext: return FTS_KEY;
-    case peg::IndexKind::Vector: return VEC_KEY;
+  switch (form) {
+    case command::IndexForm::Normal: return NORMAL_KEY;
+    case command::IndexForm::Unique: return UNIQUE_KEY;
+    case command::IndexForm::Spatial: return SPATIAL_KEY;
+    case command::IndexForm::Fulltext: return FTS_KEY;
+    case command::IndexForm::Vector: return VEC_KEY;
+    default: return NORMAL_KEY;
   }
-  return NORMAL_KEY;
 }
 
 ObDDLResolver::ObDDLResolver(ObResolverParams &params)
@@ -490,17 +523,14 @@ int ObDDLResolver::set_vec_column_name(const ObString &column_name)
   return ret;
 }
 
-int ObDDLResolver::resolve_table_options(rust::Slice<const peg::Node> options,
-                                        bool is_index_option, bool bind_index_scope)
+int ObDDLResolver::apply_index_options(const command::BoundIndexOptions &options)
 {
   int ret = OB_SUCCESS;
   if (OB_ISNULL(session_info_)) {
     ret = OB_ERR_UNEXPECTED;
   }
-  for (size_t i = 0; OB_SUCC(ret) && i < options.size(); ++i) {
-    if (bind_index_scope || options[i].kind() != peg::NodeKind::IndexScope) {
-      OZ(resolve_table_option(options[i], is_index_option));
-    }
+  for (const auto &option : options.entries) {
+    OZ(apply_index_option(option));
   }
   if (OB_SUCC(ret)) {
     if (CHARSET_INVALID == charset_type_
@@ -606,14 +636,14 @@ int ObDDLResolver::add_storing_column(const ObString &column_name,
   return ret;
 }
 
-int ObDDLResolver::resolve_json_storage(const peg::Node &node)
+int ObDDLResolver::apply_json_storage(const command::BoundJsonStorage &storage)
 {
   int ret = OB_SUCCESS;
-  const auto storage = peg::json_storage_definition(node);
-  const auto text = storage.column.text();
-  const ObString name(syntax_text(text));
+  const ObString name = syntax_text(storage.column);
   ObColumnSchemaV2 *column = nullptr;
-  if (stmt::T_CREATE_TABLE == stmt_->get_stmt_type()) {
+  if (storage.status == command::StorageChunkStatus::Unexpected) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (stmt::T_CREATE_TABLE == stmt_->get_stmt_type()) {
     auto *create = static_cast<ObCreateTableStmt *>(stmt_);
     column = create->get_create_table_arg().schema_.get_column_schema(name);
   } else if (stmt::T_ALTER_TABLE == stmt_->get_stmt_type()) {
@@ -632,56 +662,62 @@ int ObDDLResolver::resolve_json_storage(const peg::Node &node)
     ret = OB_NOT_SUPPORTED;
   }
   if (OB_SUCC(ret)) {
-    if (nullptr == column || !column->is_json()) {
+    if (OB_ISNULL(column) || !column->is_json()) {
       ret = OB_INVALID_ARGUMENT;
+    } else if (OB_FAIL(report_storage_chunk_status(storage.status))) {
     } else {
-      for (const auto &chunk : storage.chunks) {
-        OZ(resolve_storage_chunk(*column, chunk));
-      }
+      column->set_lob_chunk_size(storage.chunk_bytes);
     }
   }
   return ret;
 }
 
-int ObDDLResolver::resolve_storage_chunk(ObColumnSchemaV2 &column, const peg::Node &node)
+rust::Slice<const command::TableCompressorName> ObDDLResolver::table_option_compressors()
 {
-  int ret = OB_SUCCESS;
-  const auto value = peg::expression_literal(peg::table_option_value(node));
-  uint64_t kilobytes = value.integer;
-  const uint64_t maximum = OB_MAX_LOB_CHUNK_SIZE / 1024;
-  if (!column.is_json()) {
-    ret = OB_NOT_SUPPORTED;
-    LOG_USER_ERROR(OB_NOT_SUPPORTED, "chunk size column attribute only supported for json, others");
-  } else if (value.kind == peg::LiteralKind::String && value.text.empty()) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (value.kind == peg::LiteralKind::String) {
-    const ObString text(syntax_text(value.text));
-    kilobytes = 0;
-    int64_t end = 0;
-    for (; end < text.length() && text[end] >= '0' && text[end] <= '9'; ++end) {
-      if (kilobytes <= maximum) {
-        kilobytes = kilobytes * 10 + (text[end] - '0');
-      }
-    }
-    const ObString unit(text.length() - end, text.ptr() + end);
-    if (!unit.empty() && 0 != unit.case_compare("k") && 0 != unit.case_compare("kb")) {
-      ret = OB_INVALID_ARGUMENT;
-    }
-  } else {
-    OZ(ObResolverUtils::resolve_unsigned_integer(peg::table_option_value(node), "CHUNK", kilobytes));
+  const auto &names = table_compressor_names();
+  return {names.data(), names.size()};
+}
+
+int ObDDLResolver::validate_table_option_target()
+{
+  if (OB_ISNULL(stmt_) || OB_ISNULL(allocator_) || OB_ISNULL(schema_checker_)) {
+    return OB_ERR_UNEXPECTED;
   }
+  uint64_t database_id = OB_INVALID_ID;
+  return schema_checker_->get_database_id(database_name_, database_id);
+}
+
+int ObDDLResolver::apply_bound_scalar_option(
+    const command::BoundScalarOption &bound, bool alter_table, bool index_option)
+{
+  if (bound.status == command::ScalarOptionStatus::UnsignedRequired) {
+    _LOG_USER_MSG(USER_ERROR, OB_INVALID_ARGUMENT, "%s requires an unsigned integer", "Table option");
+    return OB_INVALID_ARGUMENT;
+  }
+  int ret = validate_table_option_target();
   if (OB_SUCC(ret)) {
-    if (kilobytes < OB_MIN_LOB_CHUNK_SIZE / 1024 || kilobytes > maximum) {
-      ret = OB_INVALID_ARGUMENT;
-      LOG_USER_ERROR(OB_INVALID_ARGUMENT, "invalid CHUNK LOB storage option value");
-    } else {
-      column.set_lob_chunk_size(kilobytes * 1024);
-    }
+    ret = apply_scalar_table_option(bound, alter_table, index_option);
   }
   return ret;
 }
 
-int ObDDLResolver::apply_scalar_table_option(const command::BoundScalarOption &bound, bool alter_table)
+int ObDDLResolver::resolve_configured_table_compression(ObString &method)
+{
+  const rust::String configured = config::default_compress_func();
+  if (configured.size() >= OB_MAX_HEADER_COMPRESSOR_NAME_LENGTH) {
+    return OB_BUF_NOT_ENOUGH;
+  }
+  const auto name = command::configured_table_compressor(
+      {reinterpret_cast<const uint8_t *>(configured.data()), configured.size()}, table_option_compressors());
+  if (name.empty()) {
+    return OB_ERR_UNEXPECTED;
+  }
+  method = syntax_text(name);
+  return OB_SUCCESS;
+}
+
+int ObDDLResolver::apply_scalar_table_option(
+    const command::BoundScalarOption &bound, bool alter_table, bool index_option)
 {
   using Status = command::ScalarOptionStatus;
   using Effect = command::ScalarOptionEffect;
@@ -689,19 +725,37 @@ int ObDDLResolver::apply_scalar_table_option(const command::BoundScalarOption &b
     case Status::Apply: break;
     case Status::InvalidArgument: {
       ObCStringHelper helper;
-      LOG_USER_ERROR(OB_INVALID_ARGUMENT, helper.convert(syntax_text(bound.message)));
+      LOG_USER_ERROR(OB_INVALID_ARGUMENT, helper.convert(syntax_text(bound.text)));
       return OB_INVALID_ARGUMENT;
     }
     case Status::Unsupported:
-      if (!bound.message.empty()) {
+      if (!bound.text.empty()) {
         ObCStringHelper helper;
-        LOG_USER_ERROR(OB_NOT_SUPPORTED, helper.convert(syntax_text(bound.message)));
+        LOG_USER_ERROR(OB_NOT_SUPPORTED, helper.convert(syntax_text(bound.text)));
       }
       return OB_NOT_SUPPORTED;
     case Status::BlockSize: return OB_ERR_INVALID_BLOCK_SIZE;
     case Status::InvalidConfig: return OB_INVALID_CONFIG;
     case Status::NotAllowed: return OB_OP_NOT_ALLOW;
     case Status::ParseSql: return OB_ERR_PARSE_SQL;
+    case Status::InvalidEngine: {
+      const ObString spelling(bound.spelling_end - bound.spelling_start,
+          params_.syntax_->source().ptr() + bound.spelling_start);
+      LOG_USER_ERROR(OB_ERR_PARSE_SQL, ob_errpkt_strerror(OB_ERR_PARSER_SYNTAX),
+                     spelling.length(), spelling.ptr(), 1);
+      return OB_ERR_PARSE_SQL;
+    }
+    case Status::InvalidAutoIncrement: return OB_ERR_TRUNCATED_WRONG_VALUE_FOR_FIELD;
+    case Status::UnsupportedTableMode: {
+      const ObString name = syntax_text(bound.text);
+      ObSqlString message;
+      if (OB_SUCCESS != message.append_fmt("Table mode %.*s is", name.length(), name.ptr())) {
+        LOG_USER_ERROR(OB_NOT_SUPPORTED, "this table mode is");
+      } else {
+        LOG_USER_ERROR(OB_NOT_SUPPORTED, message.ptr());
+      }
+      return OB_NOT_SUPPORTED;
+    }
     default: return OB_ERR_UNEXPECTED;
   }
 
@@ -750,6 +804,28 @@ int ObDDLResolver::apply_scalar_table_option(const command::BoundScalarOption &b
         }
       }
       break;
+    case Effect::AutoIncrement:
+      auto_increment_ = bound.seed;
+      alter_bit = ObAlterTableArg::AUTO_INCREMENT;
+      break;
+    case Effect::Comment:
+      OZ(ob_write_string(*allocator_, syntax_text(bound.text), comment_));
+      OZ(ObSQLUtils::convert_sql_text_to_schema_for_storing(
+          *allocator_, session_info_->get_dtc_params(), comment_));
+      if (OB_SUCC(ret) && comment_.length() > MAX_TABLE_COMMENT_LENGTH) {
+        comment_ = "";
+        if (index_option) {
+          ret = OB_ERR_TOO_LONG_INDEX_COMMENT;
+          LOG_USER_ERROR(OB_ERR_TOO_LONG_INDEX_COMMENT, MAX_INDEX_COMMENT_LENGTH);
+        } else {
+          ret = OB_ERR_TOO_LONG_TABLE_COMMENT;
+          LOG_USER_ERROR(OB_ERR_TOO_LONG_TABLE_COMMENT, MAX_TABLE_COMMENT_LENGTH);
+        }
+      }
+      if (!index_option) {
+        alter_bit = ObAlterTableArg::COMMENT;
+      }
+      break;
     case Effect::LobThreshold:
       lob_inrow_threshold_ = bound.value;
       is_set_lob_inrow_threshold_ = true;
@@ -761,6 +837,53 @@ int ObDDLResolver::apply_scalar_table_option(const command::BoundScalarOption &b
       break;
     case Effect::Organization:
       break;
+    case Effect::EngineWarning: {
+      const ObString name = syntax_text(bound.text);
+      LOG_USER_WARN(OB_ERR_UNKNOWN_STORAGE_ENGINE, name.length(), name.ptr());
+      break;
+    }
+    case Effect::Compression:
+      if (OB_FAIL(ob_write_string(*allocator_, syntax_text(bound.text), compress_method_))) {
+        ret = OB_ERR_UNEXPECTED;
+      }
+      alter_bit = ObAlterTableArg::COMPRESS_METHOD;
+      break;
+    case Effect::RowFormat:
+      switch (bound.row_format) {
+        case peg::TableRowFormat::Redundant: store_format_ = OB_STORE_FORMAT_REDUNDANT_MYSQL; break;
+        case peg::TableRowFormat::Compact: store_format_ = OB_STORE_FORMAT_COMPACT_MYSQL; break;
+        case peg::TableRowFormat::Dynamic: store_format_ = OB_STORE_FORMAT_DYNAMIC_MYSQL; break;
+        case peg::TableRowFormat::Compressed: store_format_ = OB_STORE_FORMAT_COMPRESSED_MYSQL; break;
+        case peg::TableRowFormat::Condensed: store_format_ = OB_STORE_FORMAT_CONDENSED_MYSQL; break;
+      }
+      OZ(get_row_store_type(store_format_, row_store_type_));
+      alter_bit = ObAlterTableArg::STORE_FORMAT;
+      break;
+    case Effect::TableMode: {
+      using Mode = command::TableMode;
+      switch (bound.table_mode) {
+        case Mode::Normal: table_mode_.mode_flag_ = TABLE_MODE_NORMAL; break;
+        case Mode::Queuing: table_mode_.mode_flag_ = TABLE_MODE_QUEUING; break;
+        case Mode::Moderate: table_mode_.mode_flag_ = TABLE_MODE_QUEUING_MODERATE; break;
+        case Mode::Super: table_mode_.mode_flag_ = TABLE_MODE_QUEUING_SUPER; break;
+        case Mode::Extreme: table_mode_.mode_flag_ = TABLE_MODE_QUEUING_EXTREME; break;
+      }
+      if (alter_table) {
+        const ObTableSchema *schema = nullptr;
+        OZ(alter_table_bitset_.add_member(ObAlterTableArg::TABLE_MODE));
+        OZ(get_table_schema_for_check(schema));
+        if (OB_SUCC(ret)) {
+          if (OB_ISNULL(schema)) {
+            ret = OB_ERR_UNEXPECTED;
+          } else {
+            table_mode_.pk_mode_ = schema->get_table_mode_struct().pk_mode_;
+            table_mode_.pk_exists_ = schema->get_table_mode_struct().pk_exists_;
+            table_mode_.table_organization_mode_ = schema->get_table_mode_struct().table_organization_mode_;
+          }
+        }
+      }
+      break;
+    }
     default:
       ret = OB_ERR_UNEXPECTED;
       break;
@@ -771,123 +894,40 @@ int ObDDLResolver::apply_scalar_table_option(const command::BoundScalarOption &b
   return ret;
 }
 
-int ObDDLResolver::resolve_table_option(const peg::Node &option, const bool is_index_option)
+int ObDDLResolver::apply_index_option(const command::BoundIndexOption &option)
 {
-  int ret = OB_SUCCESS;
-  uint64_t database_id = OB_INVALID_ID;
-  const bool create_table = OB_NOT_NULL(stmt_) && stmt_->get_stmt_type() == stmt::T_CREATE_TABLE;
+  using Kind = command::IndexOptionKind;
   const bool alter_table = OB_NOT_NULL(stmt_) && stmt_->get_stmt_type() == stmt::T_ALTER_TABLE;
-  const bool user_table = create_table
-      && static_cast<ObCreateTableStmt *>(stmt_)->get_create_table_arg().schema_.is_user_table();
-  const auto bound = command::bind_scalar_table_option(option, {create_table, alter_table,
-      is_index_option, user_table, OB_NOT_NULL(session_info_), OB_MAX_PCTFREE, OB_MAX_LOB_INROW_THRESHOLD});
-  using Status = command::ScalarOptionStatus;
-  if (bound.status == Status::UnsignedRequired) {
-    _LOG_USER_MSG(USER_ERROR, OB_INVALID_ARGUMENT, "%s requires an unsigned integer", "Table option");
-    return OB_INVALID_ARGUMENT;
+  if (option.kind == Kind::Scalar) {
+    return apply_bound_scalar_option(option.scalar, alter_table, true);
   }
-  if (OB_ISNULL(stmt_) || OB_ISNULL(allocator_) || OB_ISNULL(schema_checker_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(schema_checker_->get_database_id(database_name_, database_id))) {
-  } else if (bound.status != Status::Unhandled) {
-    ret = apply_scalar_table_option(bound, alter_table);
-  } else {
-    switch (option.kind()) {
-      case peg::NodeKind::JsonStorage:
-        OZ(resolve_json_storage(option));
+  int ret = validate_table_option_target();
+  if (OB_SUCC(ret)) {
+    switch (option.kind) {
+      case Kind::Scope:
+        index_scope_ = option.flag ? GLOBAL_INDEX : LOCAL_INDEX;
         break;
-      case peg::NodeKind::Engine: {
-        const auto &name = peg::table_option_engine_name(option);
-        const auto text = name.text();
-        const ObString engine_name(syntax_text(text));
-        if (0 == engine_name.case_compare("InnoDB") || 0 == engine_name.case_compare("MyISAM")) {
-          LOG_USER_WARN(OB_ERR_UNKNOWN_STORAGE_ENGINE, engine_name.length(), engine_name.ptr());
-        } else {
-          ret = OB_ERR_PARSE_SQL;
-          const ObString spelling = params_.syntax_->source(name);
-          LOG_USER_ERROR(OB_ERR_PARSE_SQL, ob_errpkt_strerror(OB_ERR_PARSER_SYNTAX),
-                         spelling.length(), spelling.ptr(), 1);
-        }
-        break;
-      }
-      case peg::NodeKind::Compression: {
-        if (is_index_option) {
-          ret = OB_NOT_SUPPORTED;
-          LOG_USER_ERROR(OB_NOT_SUPPORTED, "specify compress method in index option");
-        } else {
-          const auto text = peg::table_option_text(option);
-          ObString method(syntax_text(text));
-          method = method.trim();
-          const char *name = nullptr;
-          for (int i = 0; i < ARRAYSIZEOF(common::compress_funcs) && nullptr == name; ++i) {
-            if (0 == ObString::make_string(compress_funcs[i]).case_compare(method)) {
-              name = compress_funcs[i];
-            }
-          }
-          if (nullptr == name) {
-            ret = OB_INVALID_ARGUMENT;
-            ObCStringHelper helper;
-            LOG_USER_ERROR(OB_INVALID_ARGUMENT, helper.convert(method));
-          } else if (OB_FAIL(ob_write_string(*allocator_, name, compress_method_))) {
-            ret = OB_ERR_UNEXPECTED;
-          }
-          if (OB_SUCC(ret) && stmt::T_ALTER_TABLE == stmt_->get_stmt_type()) {
-            OZ(alter_table_bitset_.add_member(ObAlterTableArg::COMPRESS_METHOD));
-          }
-        }
-        break;
-      }
-      case peg::NodeKind::StoreFormat: {
-        if (is_index_option) {
-          ret = OB_NOT_SUPPORTED;
-          LOG_USER_ERROR(OB_NOT_SUPPORTED, "specify store format in index option");
-        } else {
-          switch (peg::table_option_row_format(option)) {
-            case peg::TableRowFormat::Redundant: store_format_ = OB_STORE_FORMAT_REDUNDANT_MYSQL; break;
-            case peg::TableRowFormat::Compact: store_format_ = OB_STORE_FORMAT_COMPACT_MYSQL; break;
-            case peg::TableRowFormat::Dynamic: store_format_ = OB_STORE_FORMAT_DYNAMIC_MYSQL; break;
-            case peg::TableRowFormat::Compressed: store_format_ = OB_STORE_FORMAT_COMPRESSED_MYSQL; break;
-            case peg::TableRowFormat::Condensed: store_format_ = OB_STORE_FORMAT_CONDENSED_MYSQL; break;
-          }
-          OZ(ObDDLResolver::get_row_store_type(store_format_, row_store_type_));
-          if (OB_SUCC(ret) && stmt::T_ALTER_TABLE == stmt_->get_stmt_type()) {
-            OZ(alter_table_bitset_.add_member(ObAlterTableArg::STORE_FORMAT));
-          }
-        }
-        break;
-      }
-      case peg::NodeKind::IndexScope: {
-        index_scope_ = peg::index_option_global(option) ? GLOBAL_INDEX : LOCAL_INDEX;
-        break;
-      }
-      case peg::NodeKind::StoringColumns: {
-        if (INDEX_KEYNAME::VEC_KEY == index_keyname_) {
+      case Kind::Storing: {
+        if (index_keyname_ == VEC_KEY) {
           ret = OB_NOT_SUPPORTED;
           LOG_USER_ERROR(OB_NOT_SUPPORTED, "setting vector index storing column is");
         }
-        const auto names = peg::table_option_names(option);
-        for (size_t i = 0; OB_SUCC(ret) && i < names.size(); ++i) {
-          const auto &name = names[i];
+        const bool check_column = !alter_table && stmt_->get_stmt_type() != stmt::T_CREATE_INDEX;
+        for (const auto &name : option.names) {
           ObString column_name;
-          const auto name_text = name.text();
-          if (OB_FAIL(ob_write_string(*allocator_, syntax_text(name_text), column_name))) {
-          } else if (stmt::T_ALTER_TABLE == stmt_->get_stmt_type() ||
-                     stmt::T_CREATE_INDEX == stmt_->get_stmt_type()) {
-            OZ(add_storing_column(column_name, false));
-          } else {
-            OZ(add_storing_column(column_name));
-          }
+          OZ(ob_write_string(*allocator_, syntax_text(name.text), column_name));
+          OZ(add_storing_column(column_name, check_column));
         }
         break;
       }
-      case peg::NodeKind::VectorParameters: {
+      case Kind::Vector: {
         if (index_keyname_ != VEC_KEY) {
           ret = OB_NOT_SUPPORTED;
           LOG_USER_ERROR(OB_NOT_SUPPORTED, "set index params in not vector index is");
         } else {
           const ObTableSchema *tbl_schema = nullptr;
           if (stmt::T_CREATE_TABLE == stmt_->get_stmt_type()) {
-            tbl_schema = &static_cast<ObCreateTableStmt*>(stmt_)->get_create_table_arg().schema_;
+            tbl_schema = &static_cast<ObCreateTableStmt *>(stmt_)->get_create_table_arg().schema_;
           } else if (stmt::T_CREATE_INDEX == stmt_->get_stmt_type()) {
             if (OB_FAIL(schema_checker_->get_table_schema(database_name_, table_name_, false, tbl_schema))) {
             } else if (OB_ISNULL(tbl_schema)) {
@@ -898,78 +938,58 @@ int ObDDLResolver::resolve_table_option(const peg::Node &option, const bool is_i
             LOG_USER_ERROR(OB_NOT_SUPPORTED, "without create table with index or create index is");
           }
           if (OB_SUCC(ret)) {
-            OZ(ObVectorIndexUtil::check_vec_index_param(option, params_.syntax_->source(option),
-                *allocator_, *tbl_schema, index_params_, vec_column_name_, vec_index_type_, session_info_));
+            const ObString spelling(option.spelling_end - option.spelling_start,
+                params_.syntax_->source().ptr() + option.spelling_start);
+            OZ(ObVectorIndexUtil::check_vec_index_param({option.parameters.data(), option.parameters.size()},
+                spelling, *allocator_, *tbl_schema, index_params_, vec_column_name_, vec_index_type_, session_info_));
           }
         }
         break;
       }
-      case peg::NodeKind::ParserName: {
-        const auto text = peg::table_option_text(option);
-        OZ(ob_write_string(*allocator_, syntax_text(text), parser_name_));
+      case Kind::ParserName:
+        OZ(ob_write_string(*allocator_, syntax_text(option.text), parser_name_));
         break;
-      }
-      case peg::NodeKind::ParserProperties: {
-        OZ(ObFTParserResolverHelper::resolve_parser_properties(option, *allocator_, parser_properties_));
+      case Kind::ParserProperties:
+        OZ(ObFTParserResolverHelper::resolve_parser_properties(
+            {option.properties.data(), option.properties.size()}, *allocator_, parser_properties_));
         break;
-      }
-      case peg::NodeKind::ColumnComment: {
-        const auto text = peg::table_option_text(option);
-        OZ(ob_write_string(*allocator_, syntax_text(text), comment_));
-        OZ(ObSQLUtils::convert_sql_text_to_schema_for_storing(
-            *allocator_, session_info_->get_dtc_params(), comment_));
-        if (OB_SUCC(ret) && comment_.length() > MAX_TABLE_COMMENT_LENGTH) {
-          comment_ = "";
-          if (is_index_option) {
-            ret = OB_ERR_TOO_LONG_INDEX_COMMENT;
-            LOG_USER_ERROR(OB_ERR_TOO_LONG_INDEX_COMMENT, MAX_INDEX_COMMENT_LENGTH);
-          } else {
-            ret = OB_ERR_TOO_LONG_TABLE_COMMENT;
-            LOG_USER_ERROR(OB_ERR_TOO_LONG_TABLE_COMMENT, MAX_TABLE_COMMENT_LENGTH);
-          }
-        }
-        if (OB_SUCC(ret) && stmt::T_ALTER_TABLE == stmt_->get_stmt_type() && !is_index_option) {
-          OZ(alter_table_bitset_.add_member(ObAlterTableArg::COMMENT));
-        }
-        break;
-      }
-      case peg::NodeKind::TableMode: {
-        const auto text = peg::table_option_text(option);
-        ObString table_mode(syntax_text(text));
-        if (0 == table_mode.case_compare("normal")) {
-          table_mode_.mode_flag_ = TABLE_MODE_NORMAL;
-        } else if (0 == table_mode.case_compare("queuing")) {
-          table_mode_.mode_flag_ = TABLE_MODE_QUEUING;
-        } else if (0 == table_mode.case_compare("moderate")) {
-          table_mode_.mode_flag_ = TABLE_MODE_QUEUING_MODERATE;
-        } else if (0 == table_mode.case_compare("super")) {
-          table_mode_.mode_flag_ = TABLE_MODE_QUEUING_SUPER;
-        } else if (0 == table_mode.case_compare("extreme")) {
-          table_mode_.mode_flag_ = TABLE_MODE_QUEUING_EXTREME;
+      case Kind::Visibility:
+        if (option.flag) {
+          index_attributes_set_ &= ~(uint64_t(1) << ObTableSchema::INDEX_VISIBILITY);
         } else {
-          ret = OB_NOT_SUPPORTED;
-          int tmp_ret = OB_SUCCESS;
-          ObSqlString err_msg;
-          if (OB_TMP_FAIL(err_msg.append_fmt("Table mode %.*s is", table_mode.length(), table_mode.ptr()))) {
-            LOG_USER_ERROR(OB_NOT_SUPPORTED, "this table mode is");
-          } else {
-            LOG_USER_ERROR(OB_NOT_SUPPORTED, err_msg.ptr());
-          }
+          index_attributes_set_ |= uint64_t(1) << ObTableSchema::INDEX_VISIBILITY;
         }
-        if (OB_SUCC(ret) && stmt::T_ALTER_TABLE == stmt_->get_stmt_type()) {
-          OZ(alter_table_bitset_.add_member(ObAlterTableArg::TABLE_MODE));
-          const ObTableSchema *tbl_schema = nullptr;
-          OZ(get_table_schema_for_check(tbl_schema));
-          if (OB_SUCC(ret)) {
-            if (OB_ISNULL(tbl_schema)) {
-              ret = OB_ERR_UNEXPECTED;
-            } else {
-              table_mode_.pk_mode_ = tbl_schema->get_table_mode_struct().pk_mode_;
-              table_mode_.pk_exists_ = tbl_schema->get_table_mode_struct().pk_exists_;
-              table_mode_.table_organization_mode_ = tbl_schema->get_table_mode_struct().table_organization_mode_;
-            }
-          }
-        }
+        break;
+      case Kind::HashMethod:
+        has_index_using_type_ = true;
+        index_using_type_ = USING_HASH;
+        break;
+      default:
+        ret = OB_ERR_UNEXPECTED;
+        break;
+    }
+  }
+  return ret;
+}
+
+int ObDDLResolver::resolve_table_option(const peg::Node &option, const bool is_index_option)
+{
+  const bool create_table = OB_NOT_NULL(stmt_) && stmt_->get_stmt_type() == stmt::T_CREATE_TABLE;
+  const bool alter_table = OB_NOT_NULL(stmt_) && stmt_->get_stmt_type() == stmt::T_ALTER_TABLE;
+  const bool user_table = create_table
+      && static_cast<ObCreateTableStmt *>(stmt_)->get_create_table_arg().schema_.is_user_table();
+  const auto bound = command::bind_scalar_table_option(option, {create_table, alter_table,
+      is_index_option, user_table, OB_NOT_NULL(session_info_), OB_MAX_PCTFREE, OB_MAX_LOB_INROW_THRESHOLD},
+      table_option_compressors());
+  if (bound.status != command::ScalarOptionStatus::Unhandled) {
+    return apply_bound_scalar_option(bound, alter_table, is_index_option);
+  }
+  int ret = validate_table_option_target();
+  if (OB_SUCC(ret)) {
+    switch (option.kind()) {
+      case peg::NodeKind::JsonStorage: {
+        const auto storage = command::bind_json_storage(option, {OB_MIN_LOB_CHUNK_SIZE, OB_MAX_LOB_CHUNK_SIZE});
+        OZ(apply_json_storage(storage));
         break;
       }
       case peg::NodeKind::TableCharset: {
@@ -1015,28 +1035,6 @@ int ObDDLResolver::resolve_table_option(const peg::Node &option, const bool is_i
         }
         break;
       }
-      case peg::NodeKind::TableAutoIncrement: {
-        if (is_index_option) {
-          ret = OB_NOT_SUPPORTED;
-          LOG_USER_ERROR(OB_NOT_SUPPORTED, "specify autoincrement id in index option");
-        } else {
-          errno = 0;
-          int err = 0;
-          const auto text = peg::table_option_text(option);
-          const uint64_t value = ObCharset::strntoull(syntax_text(text).ptr(), text.size(), 10, &err);
-          if (ERANGE == err && (UINT_MAX == value || 0 == value)) {
-            ret = OB_DATA_OUT_OF_RANGE;
-          } else if (EDOM == err) {
-            ret = OB_ERR_TRUNCATED_WRONG_VALUE_FOR_FIELD;
-          } else {
-            auto_increment_ = value;
-          }
-          if (OB_SUCC(ret) && stmt::T_ALTER_TABLE == stmt_->get_stmt_type()) {
-            OZ(alter_table_bitset_.add_member(ObAlterTableArg::AUTO_INCREMENT));
-          }
-        }
-        break;
-      }
       case peg::NodeKind::TableRename: {
         if (is_index_option) {
           ret = OB_NOT_SUPPORTED;
@@ -1055,19 +1053,6 @@ int ObDDLResolver::resolve_table_option(const peg::Node &option, const bool is_i
             database_name_ = new_database_name;
           }
         }
-        break;
-      }
-      case peg::NodeKind::IndexVisibility: {
-        if (peg::index_visible(option)) {
-          index_attributes_set_ &= ~(uint64_t(1) << ObTableSchema::INDEX_VISIBILITY);
-        } else {
-          index_attributes_set_ |= uint64_t(1) << ObTableSchema::INDEX_VISIBILITY;
-        }
-        break;
-      }
-      case peg::NodeKind::UsingHash: {
-        has_index_using_type_ = true;
-        index_using_type_ = USING_HASH;
         break;
       }
       default: {
@@ -1377,7 +1362,7 @@ struct NormalColumnAdapter {
         OZ(resolver.apply_column_srid(column, effect.srid));
         break;
       case Action::Chunk:
-        OZ(resolver.resolve_storage_chunk(column, effect.node));
+        column.set_lob_chunk_size(effect.chunk_bytes);
         break;
       case Action::SkipIndex: {
         ObSkipIndexColumnAttr attr;
@@ -1466,6 +1451,7 @@ int ObDDLResolver::resolve_normal_column_attribute(ObColumnSchemaV2 &column,
   facts.skip_index_forbidden = blocksstable::is_skip_index_black_list_type(type);
   facts.skip_sum_supported = blocksstable::can_agg_sum(type);
   facts.collation_supported = column.is_string_type() || column.is_enum_or_set();
+  facts.chunk_limits = {OB_MIN_LOB_CHUNK_SIZE, OB_MAX_LOB_CHUNK_SIZE};
   facts.nullable = column.is_nullable();
   facts.auto_increment = column.is_autoincrement();
   facts.skip_sum = column.get_skip_index_attr().has_sum();
@@ -1508,6 +1494,7 @@ int ObDDLResolver::resolve_normal_column_attribute(ObColumnSchemaV2 &column,
       LOG_USER_ERROR(OB_INVALID_ON_UPDATE, column.get_column_name());
       break;
     case Status::InvalidSrid: ret = OB_ERR_UNEXPECTED; break;
+    case Status::Chunk: ret = report_storage_chunk_status(result.chunk_status); break;
     case Status::SkipIndex:
       ret = OB_NOT_SUPPORTED;
       LOG_USER_ERROR(OB_NOT_SUPPORTED, "build skip index on invalid type");
@@ -2206,16 +2193,14 @@ int ObDDLResolver::resolve_part_func(ObResolverParams &params,
 
 
 
-int ObDDLResolver::check_partition_name_duplicate(rust::Slice<const peg::Node> elements)
+int ObDDLResolver::check_partition_name_duplicate(const rust::Vec<command::BoundPartitionElement> &elements)
 {
   int ret = OB_SUCCESS;
   void *buffer = allocator_->alloc(sizeof(ObPartitionNameSet));
   if (buffer == nullptr) return OB_ALLOCATE_MEMORY_FAILED;
   auto &names = *new (buffer) ObPartitionNameSet();
   for (size_t i = 0; OB_SUCC(ret) && i < elements.size(); ++i) {
-    const auto &name = peg::relation_name(peg::partition_element(elements[i]).name);
-    const auto name_text = name.text();
-    ObString text(syntax_text(name_text));
+    const ObString text(syntax_text(elements[i].name));
     ObPartitionNameHashWrapper key(text);
     if (OB_HASH_EXIST == names.exist_refactored(key)) {
       ret = OB_ERR_SAME_NAME_PARTITION;
@@ -2852,90 +2837,6 @@ int ObDDLResolver::fill_column_with_subschema(const ObRawExpr &expr,
   return ret;
 }
 
-int ObDDLResolver::resolve_range_partition_elements(rust::Slice<const peg::Node> elements,
-                                                    const bool is_subpartition,
-                                                    const ObPartitionFuncType part_type,
-                                                    const int64_t expr_num,
-                                                    ObIArray<ObRawExpr *> &range_value_exprs,
-                                                    ObIArray<ObPartition> &partitions,
-                                                    ObIArray<ObSubPartition> &subpartitions)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(stmt_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (expr_num <= 0) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    bool has_empty_name = false;
-    for (size_t i = 0; OB_SUCC(ret) && i < elements.size(); ++i) {
-      const auto definition = peg::partition_element(elements[i]);
-      ObPartition partition;
-      ObSubPartition subpartition;
-      ObBasePartition &target = is_subpartition ? static_cast<ObBasePartition&>(subpartition)
-                                               : static_cast<ObBasePartition&>(partition);
-      ObString name;
-      OZ(resolve_partition_element(definition, name, target));
-      has_empty_name |= target.is_empty_partition_name();
-      if (definition.value_kind != peg::PartitionValues::Range) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (expr_num != definition.values.size()) {
-        ret = OB_ERR_PARTITION_COLUMN_LIST_ERROR;
-      } else {
-        if (is_subpartition) { OZ(subpartitions.push_back(subpartition)); }
-        else { OZ(partitions.push_back(partition)); }
-        OZ(resolve_range_value_exprs(definition.values, part_type, name, range_value_exprs));
-      }
-    }
-    if (has_empty_name && (stmt::T_CREATE_TABLE == stmt_->get_stmt_type() ||
-                          stmt::T_CREATE_INDEX == stmt_->get_stmt_type())) {
-      OZ(create_name_for_empty_partition(is_subpartition, partitions, subpartitions));
-    }
-  }
-  return ret;
-}
-
-int ObDDLResolver::resolve_range_value_exprs(rust::Slice<const peg::Node> values,
-                                             const ObPartitionFuncType part_type,
-                                             const ObString &partition_name,
-                                             ObIArray<ObRawExpr *> &range_value_exprs)
-{
-  int ret = OB_SUCCESS;
-  {
-    for (int64_t j = 0; OB_SUCC(ret) && j < values.size(); j++) {
-      const auto kind = partition_value_expression(values[j]).kind();
-      if (peg::NodeKind::MaxValue == kind) {
-        ObRawExpr *maxvalue_expr = NULL;
-        ObConstRawExpr *c_expr = NULL;
-        c_expr = (ObConstRawExpr *)allocator_->alloc(sizeof(ObConstRawExpr));
-        if (NULL != c_expr) {
-          c_expr = new (c_expr) ObConstRawExpr();
-          maxvalue_expr = c_expr;
-          maxvalue_expr->set_data_type(common::ObMaxType);
-          if (OB_FAIL(range_value_exprs.push_back(maxvalue_expr))) {
-          }
-        } else {
-          ret = OB_ALLOCATE_MEMORY_FAILED;
-        }
-      } else if (peg::NodeKind::Null == kind) {
-        ret = OB_EER_NULL_IN_VALUES_LESS_THAN;
-      } else if (peg::NodeKind::ExprList != kind) {
-        ObRawExpr *part_value_expr = NULL;
-        if (OB_FAIL(ObResolverUtils::resolve_partition_range_value_expr(
-                                                       params_,
-                                                       values[j],
-                                                       partition_name,
-                                                       part_type,
-                                                       part_value_expr))) {
-        } else if (OB_FAIL(range_value_exprs.push_back(part_value_expr))) {
-        }
-      } else {
-        ret = OB_ERR_UNEXPECTED;
-      }
-    }
-  }
-  return ret;
-}
-
 int ObDDLResolver::resolve_spatial_index_constraint(
     const share::schema::ObTableSchema &table_schema,
     const common::ObString &column_name,
@@ -3090,7 +2991,7 @@ int ObDDLResolver::resolve_spatial_index_constraint(
 int ObDDLResolver::resolve_vec_index_constraint(
     const share::schema::ObColumnSchemaV2 &column_schema,
     const int64_t index_keyname_value,
-    rust::Slice<const peg::Node> options)
+    bool has_vector_parameters)
 {
   int ret = OB_SUCCESS;
 
@@ -3126,12 +3027,7 @@ int ObDDLResolver::resolve_vec_index_constraint(
         LOG_USER_ERROR(OB_NOT_SUPPORTED, "vec index dim larger than 4096 is");
       } else {
         index_keyname_ = VEC_KEY;
-        bool has_set_params = false;
-        for (size_t i = 0; i < options.size(); ++i) {
-          has_set_params |= options[i].kind() == peg::NodeKind::VectorParameters;
-        }
-        if (OB_SUCC(ret) && has_set_params) {
-        } else {
+        if (!has_vector_parameters) {
           ret = OB_NOT_SUPPORTED;
           LOG_USER_ERROR(OB_NOT_SUPPORTED, "vector index params not set is");
         }
@@ -3168,7 +3064,7 @@ int ObDDLResolver::resolve_vec_index_constraint(
     ObSchemaChecker &schema_checker,
     const common::ObString &column_name,
     const int64_t index_keyname_value,
-    rust::Slice<const peg::Node> options)
+    bool has_vector_parameters)
 {
   int ret = OB_SUCCESS;
   const ObColumnSchemaV2 *column_schema = NULL;
@@ -3193,7 +3089,7 @@ int ObDDLResolver::resolve_vec_index_constraint(
     LOG_USER_ERROR(OB_NOT_SUPPORTED, "create vector index on column has vector index is");
   } else if (OB_FAIL(resolve_vec_index_constraint(*column_schema,
                                                   index_keyname_value,
-                                                  options))) {
+                                                  has_vector_parameters))) {
   }
   return ret;
 }
@@ -3514,8 +3410,8 @@ int ObDDLResolver::check_indexes_on_same_cols(const ObTableSchema &table_schema,
 //   than resolve global index partition info
 // 2 this index is local, an error is raised since we cannot specify
 //   partition info for a local index
-int ObDDLResolver::resolve_index_partition_node(
-    const peg::Node &index_partition_node,
+int ObDDLResolver::apply_index_partition(
+    const command::BoundPartition &partition,
     ObCreateIndexStmt *crt_idx_stmt)
 {
   int ret = OB_SUCCESS;
@@ -3529,7 +3425,7 @@ int ObDDLResolver::resolve_index_partition_node(
     } else if (!index_schema.is_global_index_table()) {
       ret = OB_NOT_SUPPORTED;
       LOG_USER_ERROR(OB_NOT_SUPPORTED, "non global index with partition option");
-    } else if (OB_FAIL(resolve_partition_node(crt_idx_stmt, index_partition_node, index_schema))) {
+    } else if (OB_FAIL(apply_partition(crt_idx_stmt, partition, index_schema))) {
     } else if (PARTITION_LEVEL_ZERO == index_schema.get_part_level()
                || PARTITION_LEVEL_ONE == index_schema.get_part_level()) {
       // good
@@ -4270,20 +4166,6 @@ int ObDDLResolver::add_not_null_constraint(ObColumnSchemaV2 &column,
   return ret;
 }
 
-int ObDDLResolver::create_name_for_empty_partition(const bool is_subpartition,
-                                                   ObIArray<ObPartition> &partitions,
-                                                   ObIArray<ObSubPartition> &subpartitions)
-{
-  int ret = OB_SUCCESS;
-  if (is_subpartition) {
-    if (OB_FAIL(create_name_for_empty_partition(subpartitions))) {
-    }
-  } else if (OB_FAIL(create_name_for_empty_partition(partitions))) {
-  }
-  return ret;
-}
-
-
 bool ObDDLResolver::is_column_exists(ObIArray<ObColumnNameWrapper> &sort_column_array,
                                      ObColumnNameWrapper &column_key,
                                      bool check_prefix_len)
@@ -4313,24 +4195,16 @@ int ObDDLResolver::get_row_store_type(const ObStoreFormatType store_format,
   return ret;
 }
 
-int ObDDLResolver::resolve_partition_element(const peg::PartitionElement &definition,
+int ObDDLResolver::resolve_partition_element(const command::BoundPartitionElement &definition,
                                           ObString &partition_name,
                                           ObBasePartition &partition)
 {
   int ret = OB_SUCCESS;
-  if (!definition.engine.empty()) {
-    const auto spelling = definition.engine[0].text();
-    const ObString engine(syntax_text(spelling));
-    if (engine.case_compare("innodb") != 0) {
-      ret = OB_NOT_SUPPORTED;
-      LOG_USER_ERROR(OB_NOT_SUPPORTED, "Partition storage engine other than InnoDB");
-    }
-  }
-  if (OB_SUCC(ret))
-  {
-    const auto &name_node = peg::relation_name(definition.name);
-    const auto name_node_text = name_node.text();
-    partition_name.assign_ptr(syntax_text(name_node_text).ptr(), static_cast<int64_t>(name_node_text.size()));
+  if (!definition.supported_engine) {
+    ret = OB_NOT_SUPPORTED;
+    LOG_USER_ERROR(OB_NOT_SUPPORTED, "Partition storage engine other than InnoDB");
+  } else {
+    partition_name = syntax_text(definition.name);
     if (OB_FAIL(ObSQLUtils::check_ident_name(CS_TYPE_UTF8MB4_GENERAL_CI,
                                              partition_name,
                                              false, //check_for_path_chars
@@ -4494,13 +4368,6 @@ int ObDDLResolver::resolve_list_partition_basic_infos(const command::BoundPartit
   return ret;
 }
 
-int ObDDLResolver::resolve_partition_node(ObPartitionedStmt *stmt,
-                                          const peg::Node &node,
-                                          ObTableSchema &table_schema)
-{
-  return apply_partition(stmt, command::bind_partition_definition(node), table_schema);
-}
-
 int ObDDLResolver::apply_partition(ObPartitionedStmt *stmt,
                                     const command::BoundPartition &partition,
                                     ObTableSchema &table_schema)
@@ -4618,7 +4485,7 @@ int ObDDLResolver::resolve_individual_subpartition(ObPartitionedStmt *stmt,
 }
 
 int ObDDLResolver::resolve_subpartition_elements(ObPartitionedStmt *stmt,
-                                                 rust::Slice<const peg::Node> elements,
+                                                 const rust::Vec<command::BoundPartitionElement> &elements,
                                                  ObTableSchema &table_schema,
                                                  ObPartition *partition)
 {
@@ -4650,9 +4517,9 @@ int ObDDLResolver::resolve_subpartition_elements(ObPartitionedStmt *stmt,
                                                        partition))) {
       }
     }
-  } else if ((is_hash_like_part(subpart_type) && elements[0].kind() != peg::NodeKind::HashPartitionElement)
-             || (is_range_part(subpart_type) && elements[0].kind() != peg::NodeKind::RangePartitionElement)
-             || (is_list_part(subpart_type) && elements[0].kind() != peg::NodeKind::ListPartitionElement)) {
+  } else if ((is_hash_like_part(subpart_type) && elements[0].kind != command::PartitionElementKind::Hash)
+             || (is_range_part(subpart_type) && elements[0].kind != command::PartitionElementKind::Range)
+             || (is_list_part(subpart_type) && elements[0].kind != command::PartitionElementKind::List)) {
     ret = OB_INVALID_ARGUMENT;
   } else if (is_hash_like_part(subpart_type)) {
     if (OB_FAIL(resolve_hash_subpartition_elements(stmt, elements, table_schema, partition))) {
@@ -4743,7 +4610,7 @@ int ObDDLResolver::resolve_partition_hash_or_key(
         if (!stmt->use_def_sub_part()) {
           for (int64_t i = 0; OB_SUCC(ret) && i < table_schema.get_first_part_num(); ++i) {
             if (OB_FAIL(resolve_subpartition_elements(stmt,
-                                                      rust::Slice<const peg::Node>(),
+                                                      {},
                                                       table_schema,
                                                       table_schema.get_part_array()[i]))) {
             }
@@ -4942,7 +4809,7 @@ int ObDDLResolver::resolve_partition_list(ObPartitionedStmt *stmt,
   return ret;
 }
 int ObDDLResolver::resolve_hash_partition_elements(ObPartitionedStmt *stmt,
-                                                   rust::Slice<const peg::Node> elements,
+                                                   const rust::Vec<command::BoundPartitionElement> &elements,
                                                    ObTableSchema &table_schema)
 {
   int ret = OB_SUCCESS;
@@ -4954,7 +4821,7 @@ int ObDDLResolver::resolve_hash_partition_elements(ObPartitionedStmt *stmt,
     for (int64_t i = 0; OB_SUCC(ret) && i < partition_num; ++i) {
       partition.reset();
       ObString partition_name;
-      const auto definition = peg::partition_element(elements[i]);
+      const auto &definition = elements[i];
       // 1. check partition name
       if (OB_FAIL(resolve_partition_element(definition,
                                                 partition_name, partition))) {
@@ -4988,7 +4855,7 @@ int ObDDLResolver::resolve_hash_partition_elements(ObPartitionedStmt *stmt,
 }
 
 int ObDDLResolver::resolve_hash_subpartition_elements(ObPartitionedStmt *stmt,
-                                                      rust::Slice<const peg::Node> elements,
+                                                      const rust::Vec<command::BoundPartitionElement> &elements,
                                                       ObTableSchema &table_schema,
                                                       ObPartition *partition)
 {
@@ -5005,7 +4872,7 @@ int ObDDLResolver::resolve_hash_subpartition_elements(ObPartitionedStmt *stmt,
     for (int64_t i = 0; OB_SUCC(ret) && i < partition_num; ++i) {
       subpartition.reset();
       ObString partition_name;
-      const auto definition = peg::partition_element(elements[i]);
+      const auto &definition = elements[i];
 
       // 1. check partition name
       if (OB_FAIL(resolve_partition_element(definition,
@@ -5033,7 +4900,7 @@ int ObDDLResolver::resolve_hash_subpartition_elements(ObPartitionedStmt *stmt,
 }
 
 int ObDDLResolver::resolve_range_partition_elements(ObPartitionedStmt *stmt,
-                                                    rust::Slice<const peg::Node> elements,
+                                                    const rust::Vec<command::BoundPartitionElement> &elements,
                                                     ObTableSchema &table_schema,
                                                     const ObPartitionFuncType part_type,
                                                     const ObIArray<ObRawExpr *> &part_func_exprs,
@@ -5048,12 +4915,12 @@ int ObDDLResolver::resolve_range_partition_elements(ObPartitionedStmt *stmt,
     for (int64_t i = 0; OB_SUCC(ret) && i < partition_num; ++i) {
       partition.reset();
       ObString partition_name;
-      const auto definition = peg::partition_element(elements[i]);
+      const auto &definition = elements[i];
       if (part_func_exprs.count() != definition.values.size()) {
         ret = OB_ERR_PARTITION_COLUMN_LIST_ERROR;
       } else if (OB_FAIL(resolve_partition_element(definition,
                                                 partition_name, partition))) {
-      } else if (OB_FAIL(resolve_range_partition_value_node(peg::partition_element_values(elements[i]), partition_name,
+      } else if (OB_FAIL(resolve_range_partition_values(definition.values, partition_name,
                                                             part_type, part_func_exprs,
                                                             range_value_exprs))) {
       }
@@ -5086,7 +4953,7 @@ int ObDDLResolver::resolve_range_partition_elements(ObPartitionedStmt *stmt,
 }
 
 int ObDDLResolver::resolve_range_subpartition_elements(ObPartitionedStmt *stmt,
-                                                       rust::Slice<const peg::Node> elements,
+                                                       const rust::Vec<command::BoundPartitionElement> &elements,
                                                        ObTableSchema &table_schema,
                                                        ObPartition *partition,
                                                        const ObPartitionFuncType part_type,
@@ -5106,12 +4973,12 @@ int ObDDLResolver::resolve_range_subpartition_elements(ObPartitionedStmt *stmt,
     for (int64_t i = 0; OB_SUCC(ret) && i < partition_num; ++i) {
       subpartition.reset();
       ObString partition_name;
-      const auto definition = peg::partition_element(elements[i]);
+      const auto &definition = elements[i];
       if (part_func_exprs.count() != definition.values.size()) {
         ret = OB_ERR_PARTITION_COLUMN_LIST_ERROR;
       } else if (OB_FAIL(resolve_partition_element(definition,
                                                 partition_name, subpartition))) {
-      } else if (OB_FAIL(resolve_range_partition_value_node(peg::partition_element_values(elements[i]), partition_name,
+      } else if (OB_FAIL(resolve_range_partition_values(definition.values, partition_name,
                                                             part_type, part_func_exprs,
                                                             range_value_exprs))) {
       }
@@ -5137,7 +5004,7 @@ int ObDDLResolver::resolve_range_subpartition_elements(ObPartitionedStmt *stmt,
 }
 
 int ObDDLResolver::resolve_list_partition_elements(ObPartitionedStmt *stmt,
-                                                   rust::Slice<const peg::Node> elements,
+                                                   const rust::Vec<command::BoundPartitionElement> &elements,
                                                    ObTableSchema &table_schema,
                                                    const ObPartitionFuncType part_type,
                                                    const ObIArray<ObRawExpr *> &part_func_exprs,
@@ -5152,10 +5019,10 @@ int ObDDLResolver::resolve_list_partition_elements(ObPartitionedStmt *stmt,
     for (int64_t i = 0; OB_SUCC(ret) && i < partition_num; ++i) {
       partition.reset();
       ObString partition_name;
-      const auto definition = peg::partition_element(elements[i]);
+      const auto &definition = elements[i];
       if (OB_FAIL(resolve_partition_element(definition,
                                                 partition_name, partition))) {
-      } else if (OB_FAIL(resolve_list_partition_value_node(peg::partition_element_values(elements[i]), partition_name,
+      } else if (OB_FAIL(resolve_list_partition_values(definition, partition_name,
                                                            part_type, part_func_exprs,
                                                            list_value_exprs))) {
       }
@@ -5188,7 +5055,7 @@ int ObDDLResolver::resolve_list_partition_elements(ObPartitionedStmt *stmt,
 }
 
 int ObDDLResolver::resolve_list_subpartition_elements(ObPartitionedStmt *stmt,
-                                                      rust::Slice<const peg::Node> elements,
+                                                      const rust::Vec<command::BoundPartitionElement> &elements,
                                                       ObTableSchema &table_schema,
                                                       ObPartition *partition,
                                                       const ObPartitionFuncType part_type,
@@ -5206,10 +5073,10 @@ int ObDDLResolver::resolve_list_subpartition_elements(ObPartitionedStmt *stmt,
     for (int64_t i = 0; OB_SUCC(ret) && i < partition_num; i++) {
       subpartition.reset();
       ObString partition_name;
-      const auto definition = peg::partition_element(elements[i]);
+      const auto &definition = elements[i];
       if (OB_FAIL(resolve_partition_element(definition,
                                                 partition_name, subpartition))) {
-      } else if (OB_FAIL(resolve_list_partition_value_node(peg::partition_element_values(elements[i]), partition_name,
+      } else if (OB_FAIL(resolve_list_partition_values(definition, partition_name,
                                                            part_type, part_func_exprs,
                                                            list_value_exprs))) {
       }
@@ -5234,14 +5101,13 @@ int ObDDLResolver::resolve_list_subpartition_elements(ObPartitionedStmt *stmt,
   return ret;
 }
 
-int ObDDLResolver::resolve_range_partition_value_node(const peg::Node &expr_list_node,
+int ObDDLResolver::resolve_range_partition_values(const rust::Slice<const peg::Node> values,
                                                       const ObString &partition_name,
                                                       const ObPartitionFuncType part_type,
                                                       const ObIArray<ObRawExpr *> &part_func_exprs,
                                                       ObIArray<ObRawExpr *> &range_value_exprs)
 {
   int ret = OB_SUCCESS;
-  const auto values = expr_list_node.kind() == peg::NodeKind::Default ? rust::Slice<const peg::Node>() : peg::row_elements(expr_list_node);
   for (int64_t i = 0; OB_SUCC(ret) && i < values.size(); ++i) {
     const auto kind = partition_value_expression(values[i]).kind();
     if (peg::NodeKind::Null == kind) {
@@ -5280,21 +5146,21 @@ int ObDDLResolver::resolve_range_partition_value_node(const peg::Node &expr_list
   return ret;
 }
 
-int ObDDLResolver::resolve_list_partition_value_node(const peg::Node &expr_list_node,
+int ObDDLResolver::resolve_list_partition_values(const command::BoundPartitionElement &element,
                                                      const ObString &partition_name,
                                                      const ObPartitionFuncType part_type,
                                                      const ObIArray<ObRawExpr *> &part_func_exprs,
                                                      ObDDLStmt::array_t &list_value_exprs)
 {
   int ret = OB_SUCCESS;
-  const auto values = expr_list_node.kind() == peg::NodeKind::Default ? rust::Slice<const peg::Node>() : peg::row_elements(expr_list_node);
+  const auto values = element.values;
   ObOpRawExpr *row_expr = NULL;
   if (OB_ISNULL(params_.expr_factory_)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(params_.expr_factory_->create_raw_expr(T_OP_ROW, row_expr))) {
   } else if (OB_ISNULL(row_expr)) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (peg::NodeKind::Default == expr_list_node.kind()) {
+  } else if (element.default_value) {
     // Here use max to replace default value
     ObRawExpr *maxvalue_expr = NULL;
     ObConstRawExpr *c_expr = NULL;
@@ -5321,7 +5187,7 @@ int ObDDLResolver::resolve_list_partition_value_node(const peg::Node &expr_list_
     */
     if (!is_all_expr_list && part_func_exprs.count() > 1) {
       if (OB_FAIL(ObResolverUtils::resolve_partition_list_value_expr(params_,
-                                                                  expr_list_node,
+                                                                  element.values_clause[0],
                                                                   partition_name,
                                                                   part_type,
                                                                   part_func_exprs,
@@ -5789,57 +5655,38 @@ int ObDDLResolver::set_partition_name_in_hashset(const ObPartitionNameHashWrappe
   return ret;
 }
 
-int ObDDLResolver::calc_ddl_parallelism(const uint64_t hint_parallelism, const uint64_t table_dop, uint64_t &parallelism)
+namespace command
 {
-  int ret = OB_SUCCESS;
-  if (hint_parallelism > 1) {
-    parallelism = hint_parallelism;
-  } else {
-    uint64_t force_parallel_ddl_dop = 0;
-    bool enable_parallel_ddl = false;
-    if (OB_FAIL(session_info_->get_force_parallel_ddl_dop(force_parallel_ddl_dop))) {
-    } else {
-      if (force_parallel_ddl_dop > 1) {
-        parallelism = force_parallel_ddl_dop;
-      } else {
-        if (OB_FAIL(session_info_->get_enable_parallel_ddl(enable_parallel_ddl))) {
-        } else if (enable_parallel_ddl) {
-          parallelism = table_dop;
-        } else {
-          parallelism = 1;
-        }
-      }
-    }
-  }
-  LOG_INFO("calc ddl parallelism", K(parallelism));
-  return ret;
+DdlParallelismDegree forced_ddl_parallelism(const ObSQLSessionInfo &session) noexcept
+{
+  uint64_t degree = 0;
+  const int ret = session.get_force_parallel_ddl_dop(degree);
+  return {ret, degree};
 }
 
-int ObDDLResolver::resolve_hints(rust::Slice<const peg::Node> hints, ObDDLStmt &stmt, const ObTableSchema &table_schema)
+DdlParallelismEnabled ddl_parallelism_enabled(const ObSQLSessionInfo &session) noexcept
 {
-  int ret = OB_SUCCESS;
-  uint64_t hint_parallel = 1;
-  uint64_t parallelism = 1;
-  if (OB_NOT_NULL(session_info_)) {
-    for (size_t i = 0; i < hints.size(); ++i) {
-      const auto &hint = hints[i];
-      if (hint.kind() == peg::NodeKind::Parallel &&
-          peg::hint_parallel_policy(hint) == peg::ParallelPolicy::Explicit) {
-        const int64_t degree = peg::integer_literal_value(peg::hint_parallel_degree(hint));
-        if (degree < 1) {
-          hint_parallel = 1;
-        } else {
-          hint_parallel = degree;
-          stmt.set_has_parallel_hint(true);
-        }
-      }
-    }
+  bool enabled = false;
+  const int ret = session.get_enable_parallel_ddl(enabled);
+  return {ret, enabled};
+}
+} // namespace command
+
+int ObDDLResolver::apply_parallel_hint(command::DdlParallelHint hint, ObDDLStmt &stmt, uint64_t table_dop)
+{
+  if (OB_ISNULL(session_info_)) {
+    return OB_ERR_UNEXPECTED;
   }
-  const int64_t table_dop = stmt::T_CREATE_INDEX == stmt.get_cmd_type()
-      ? static_cast<ObCreateIndexStmt &>(stmt).get_index_dop() : table_schema.get_dop();
-  OZ(calc_ddl_parallelism(hint_parallel, table_dop, parallelism));
-  if (OB_SUCC(ret)) { stmt.set_parallelism(parallelism); }
-  return ret;
+  if (hint.has_explicit) {
+    stmt.set_has_parallel_hint(true);
+  }
+  const auto resolved = command::effective_ddl_parallelism(hint.degree, table_dop, *session_info_);
+  const uint64_t parallelism = resolved.degree;
+  LOG_INFO("calc ddl parallelism", K(parallelism));
+  if (OB_SUCCESS == resolved.code) {
+    stmt.set_parallelism(parallelism);
+  }
+  return resolved.code;
 }
 
 int ObDDLResolver::deep_copy_string_in_part_expr(ObPartitionedStmt* stmt)

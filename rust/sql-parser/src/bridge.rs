@@ -1853,17 +1853,6 @@ pub(crate) mod ffi {
         Before,
         After,
     }
-    enum IndexKind {
-        Normal,
-        Unique,
-        Spatial,
-        Fulltext,
-        Vector,
-    }
-    enum IndexMethod {
-        Default,
-        Hash,
-    }
     enum PartitionKind {
         Hash,
         Key,
@@ -1871,12 +1860,6 @@ pub(crate) mod ffi {
         RangeColumns,
         List,
         ListColumns,
-    }
-    enum PartitionValues {
-        None,
-        Range,
-        List,
-        Default,
     }
     enum TableOrganization {
         Index,
@@ -1915,26 +1898,34 @@ pub(crate) mod ffi {
         generation: ColumnGeneration,
         position: ColumnPosition,
     }
-    struct IndexDefinition<'a> {
-        columns: &'a [Node],
-        options: &'a [Node],
-        kind: IndexKind,
-        method: IndexMethod,
-        has_name: bool,
-        has_partition: bool,
-        if_not_exists: bool,
+    enum IndexParserPropertyKind {
+        MinTokenSize,
+        MaxTokenSize,
+        NgramTokenSize,
+        MinNgramSize,
+        MaxNgramSize,
+        StopwordTable,
+        DictTable,
+        QuantifierTable,
+        IkMode,
     }
-    struct PartitionElement<'a> {
-        name: &'a Node,
-        engine: &'a [Node],
-        values: &'a [Node],
-        value_kind: PartitionValues,
-        subpartitions: &'a [Node],
+
+    struct IndexParserProperty<'a> {
+        kind: IndexParserPropertyKind,
+        number: i64,
+        text: &'a [u8],
     }
-    struct AlterSubpartitionAddition<'a> {
-        parent: &'a Node,
-        elements: &'a [Node],
+
+    struct VectorIndexParameter<'a> {
+        name: &'a str,
+        text: &'a [u8],
+        integer: i64,
+        number: bool,
     }
+
+    impl<'a> Vec<IndexParserProperty<'a>> {}
+    impl<'a> Vec<VectorIndexParameter<'a>> {}
+
     enum ShowFilter {
         None,
         Like,
@@ -2014,8 +2005,6 @@ pub(crate) mod ffi {
         fn integer_literal_is_nonnegative(value: i64, text: &[u8]) -> bool;
         fn identifier_requires_quotes(input: &[u8]) -> bool;
         fn decode_binary_literal(text: &[u8], notation: BinaryNotation) -> Vec<u8>;
-        fn index_column_has_direction(node: &Node) -> bool;
-        fn index_hints(node: &Node) -> &[Node];
         fn alter_table_options(node: &Node) -> &[Node];
         fn alter_index_name(node: &Node) -> &Node;
         fn alter_index_new_name(node: &Node) -> &Node;
@@ -2030,9 +2019,7 @@ pub(crate) mod ffi {
         fn statistics_column_name(node: &Node) -> &str;
         fn optimize_relations(node: &Node) -> &[Node];
         unsafe fn analyze_definition<'a>(node: &'a Node) -> AnalyzeDefinition<'a>;
-        fn partition_element_values(node: &Node) -> &Node;
         fn query_has_mixed_string_array(node: &Node) -> bool;
-        fn vector_parameters(option: &Node) -> &[Node];
         fn routine_parameter_list(node: &Node) -> &Node;
         fn trigger_source(node: &Node) -> &Node;
         fn trigger_has_definer(node: &Node) -> bool;
@@ -2088,25 +2075,9 @@ pub(crate) mod ffi {
         fn column_position_name(node: &Node) -> &Node;
         fn column_attribute_expression(attribute: &Node) -> &Node;
         fn column_attribute_text(attribute: &Node) -> &[u8];
-        unsafe fn index_definition<'a>(node: &'a Node) -> IndexDefinition<'a>;
-        fn index_definition_name(node: &Node) -> &Node;
-        fn index_definition_table(node: &Node) -> &Node;
-        fn index_definition_partition(node: &Node) -> &Node;
-        fn index_column_expression(node: &Node) -> &Node;
-        fn index_column_has_prefix(node: &Node) -> bool;
-        fn index_column_prefix(node: &Node) -> u64;
         fn primary_key_columns(node: &Node) -> &[Node];
-        unsafe fn partition_element<'a>(node: &'a Node) -> PartitionElement<'a>;
-        unsafe fn json_storage_definition<'a>(node: &'a Node) -> JsonStorageDefinition<'a>;
-        fn table_option_value(node: &Node) -> &Node;
         fn table_option_text(node: &Node) -> &[u8];
-        fn table_option_number(node: &Node) -> u64;
-        fn table_option_engine_name(node: &Node) -> &Node;
-        fn table_option_names(node: &Node) -> &[Node];
-        fn table_option_properties(node: &Node) -> &[Node];
         fn table_option_charset(node: &Node) -> &Node;
-        fn table_option_row_format(node: &Node) -> TableRowFormat;
-        fn index_option_global(node: &Node) -> bool;
         fn database_name(node: &Node) -> &Node;
         fn alter_table_relation(node: &Node) -> &Node;
         fn alter_table_actions(node: &Node) -> &[Node];
@@ -2120,12 +2091,6 @@ pub(crate) mod ffi {
         fn alter_constraint_name(node: &Node) -> &Node;
         fn alter_constraint_check_only(node: &Node) -> bool;
         fn alter_constraint_enforced(node: &Node) -> bool;
-        fn alter_partition_names(node: &Node) -> &[Node];
-        fn alter_partition_definition(node: &Node) -> &Node;
-        fn alter_partition_additions(node: &Node) -> &[Node];
-        unsafe fn alter_subpartition_addition<'a>(node: &'a Node) -> AlterSubpartitionAddition<'a>;
-        fn alter_partition_exchange_name(node: &Node) -> &Node;
-        fn alter_partition_exchange_table(node: &Node) -> &Node;
         fn alter_table_renamed_relation(node: &Node) -> &Node;
         fn alter_charset_name(node: &Node) -> &Node;
         fn alter_charset_has_collation(node: &Node) -> bool;
@@ -2657,20 +2622,16 @@ use crate::ddl::{
     alter_charset_collation, alter_charset_has_collation, alter_charset_name, alter_column_default,
     alter_column_definitions, alter_column_storage, alter_column_has_default,
     alter_column_name, alter_column_new_name, alter_constraint_names, alter_constraint_name, alter_constraint_check_only,
-    alter_constraint_enforced, alter_partition_additions, alter_subpartition_addition,
-    alter_partition_definition, alter_partition_exchange_name, alter_partition_exchange_table,
-    alter_partition_names, alter_table_actions, alter_table_relation, alter_table_renamed_relation,
+    alter_constraint_enforced,
+    alter_table_actions, alter_table_relation, alter_table_renamed_relation,
     column_attribute_expression, column_attribute_text, column_definition,
     column_position_name,
     database_name,
-    index_column_expression, index_column_has_prefix, index_column_prefix, index_definition,
-    index_definition_name, index_definition_partition, index_definition_table, index_option_global,
-    partition_element, primary_key_columns,
+    primary_key_columns,
     table_definition, table_definition_partition,
     table_definition_query,
-    table_option_charset, table_option_engine_name, table_option_names,
-    table_option_number, json_storage_definition, table_option_value,
-    table_option_properties, table_option_row_format, table_option_text,
+    table_option_charset,
+    table_option_text,
 
 };
 
@@ -2694,7 +2655,6 @@ use crate::routine::{
 
 use crate::routine::routine_parameter_list;
 
-use crate::query::vector_parameters;
 
 use crate::inspect::query_has_mixed_string_array;
 
@@ -2704,16 +2664,11 @@ use crate::statistics::{
     statistics_columns, statistics_scope, statistics_size,
 };
 
-use crate::ddl::partition_element_values;
 use crate::expression::{cast_array, weight_string_definition, weight_string_level};
 
 use crate::ddl::{alter_index_name, alter_index_new_name, index_visible, alter_index_parallel, alter_table_options};
 use crate::lex::{decode_binary_literal, identifier_requires_quotes};
 use crate::embedded_sql::{embedded_sql_symbols, rewrite_embedded_sql};
-
-use crate::ddl::{
-    index_column_has_direction, index_hints,
-};
 
 use crate::parameterize::{parameterize, classify_parameter_tokens, rewrite_parameter_sql, fold_parameter_in_lists, unchecked_parameter_types};
 

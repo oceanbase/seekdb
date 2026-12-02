@@ -12,8 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::ddl_parallelism::ParallelHint;
+use crate::partition_definition::PartitionChange;
 use crate::table_copy::TableName;
-use sql_parser::{Node, NodeKind, TableNameSyntax};
+use sql_parser::{Node, NodeKind, TableIndexSyntax, TableNameSyntax};
 
 pub struct TableAlteration {
     pub name: TableName,
@@ -242,15 +244,10 @@ pub enum AlterClause {
     ConvertCharset,
     Column,
     Index,
-    Partition,
     Check,
     CheckState,
     ForeignKey,
     DropConstraint,
-}
-
-pub struct AlterAction {
-    pub defer_index: bool,
 }
 
 pub struct VisibleColumns {
@@ -274,17 +271,19 @@ pub trait AlterDefinitionCompiler {
         clause: AlterClause,
         node: &Node,
         actions: &[Node],
-    ) -> Result<AlterAction, Self::Error>;
+    ) -> Result<(), Self::Error>;
+    fn register_index_addition(&mut self);
+    fn apply_partition_change(&mut self, change: PartitionChange<'_>) -> Result<(), Self::Error>;
     fn check_skip_indexes(&mut self) -> Result<(), Self::Error>;
     fn drop_column(&mut self, action: &Node) -> Result<(), Self::Error>;
-    fn add_index(&mut self, action: &Node) -> Result<(), Self::Error>;
+    fn add_index(&mut self, index: TableIndexSyntax<'_>) -> Result<(), Self::Error>;
     fn column_visibility(&mut self) -> Result<VisibleColumns, Self::Error>;
     fn constraint_changes(&self) -> ConstraintChanges;
     fn check_columns(&mut self) -> Result<(), Self::Error>;
     fn use_inplace_algorithm(&mut self);
     fn finalize_table_options(&mut self) -> Result<bool, Self::Error>;
     fn pin_schema_dependencies(&mut self) -> Result<(), Self::Error>;
-    fn compile_hints(&mut self, hints: &[Node]) -> Result<(), Self::Error>;
+    fn apply_parallel_hint(&mut self, hint: ParallelHint) -> Result<(), Self::Error>;
     fn finish_definition(&mut self) -> Result<(), Self::Error>;
 }
 
@@ -310,21 +309,12 @@ fn classify_clause(action: &Node) -> Option<AlterClause> {
         | NodeKind::ColumnRename
         | NodeKind::TableForce
         | NodeKind::ColumnAlter => AlterClause::Column,
-        NodeKind::IndexAdd
-        | NodeKind::IndexDrop
+        NodeKind::IndexDrop
         | NodeKind::IndexRename
         | NodeKind::IndexVisibility
         | NodeKind::IndexParallel
         | NodeKind::PrimaryKey
         | NodeKind::PrimaryKeyDrop => AlterClause::Index,
-        NodeKind::Repartition
-        | NodeKind::PartitionAdd
-        | NodeKind::PartitionExchange
-        | NodeKind::PartitionDrop
-        | NodeKind::PartitionTruncate
-        | NodeKind::SubpartitionAdd
-        | NodeKind::SubpartitionDrop
-        | NodeKind::SubpartitionTruncate => AlterClause::Partition,
         NodeKind::CheckConstraint | NodeKind::CheckConstraintDrop => AlterClause::Check,
         NodeKind::AlterCheckConstraint => AlterClause::CheckState,
         NodeKind::ForeignKey | NodeKind::ForeignKeyDrop => AlterClause::ForeignKey,
@@ -336,7 +326,7 @@ fn classify_clause(action: &Node) -> Option<AlterClause> {
 fn bind_actions<C: AlterDefinitionCompiler>(
     actions: &[Node],
     compiler: &mut C,
-) -> Result<(), AlterBindError<C::Error>> {
+) -> Result<bool, AlterBindError<C::Error>> {
     use AlterBindError::*;
 
     compiler.begin_actions().map_err(Compiler)?;
@@ -344,22 +334,29 @@ fn bind_actions<C: AlterDefinitionCompiler>(
     let mut deferred_indexes = Vec::new();
     let mut has_add_column = false;
     let mut has_column = false;
+    let mut exchange_partition = false;
     for action in actions {
-        let clause = classify_clause(action).ok_or(UnknownClause)?;
-        if matches!(clause, AlterClause::Partition) && has_column {
-            return Err(ColumnsAndPartitions);
+        if let Some(index) = action.index_addition() {
+            compiler.register_index_addition();
+            deferred_indexes.push(index);
+            continue;
         }
+        if let Some(change) = action.alter_partition_action() {
+            if has_column {
+                return Err(ColumnsAndPartitions);
+            }
+            let plan = PartitionChange::bind(change, config::config::max_partition_num());
+            exchange_partition |= matches!(plan, PartitionChange::Exchange { .. });
+            compiler.apply_partition_change(plan).map_err(Compiler)?;
+            continue;
+        }
+        let clause = classify_clause(action).ok_or(UnknownClause)?;
         has_column |= matches!(clause, AlterClause::Column);
-        let compiled = compiler
-            .compile_action(clause, action, actions)
-            .map_err(Compiler)?;
+        compiler.compile_action(clause, action, actions).map_err(Compiler)?;
         if action.kind() == NodeKind::ColumnDrop {
             deferred_columns.push(action);
         } else if action.kind() == NodeKind::ColumnAdd {
             has_add_column = true;
-        }
-        if compiled.defer_index {
-            deferred_indexes.push(action);
         }
     }
     compiler.check_skip_indexes().map_err(Compiler)?;
@@ -386,7 +383,7 @@ fn bind_actions<C: AlterDefinitionCompiler>(
     if has_add_column && !deferred_columns.is_empty() {
         compiler.use_inplace_algorithm();
     }
-    Ok(())
+    Ok(exchange_partition)
 }
 
 impl TableAlteration {
@@ -400,18 +397,14 @@ impl TableAlteration {
             return Ok(None);
         };
         let name = compiler.target(syntax.name).map_err(Compiler)?;
-        bind_actions(syntax.actions, compiler)?;
+        let exchange_partition = bind_actions(syntax.actions, compiler)?;
         let mock_parent = compiler.finalize_table_options().map_err(Compiler)?;
         if mock_parent && syntax.actions.len() > 1 {
             return Err(RenameToMockParentWithOtherActions);
         }
         compiler.pin_schema_dependencies().map_err(Compiler)?;
-        compiler.compile_hints(syntax.hints).map_err(Compiler)?;
+        compiler.apply_parallel_hint(ParallelHint::bind(syntax.hints)).map_err(Compiler)?;
         compiler.finish_definition().map_err(Compiler)?;
-        let exchange_partition = syntax
-            .actions
-            .iter()
-            .any(|action| action.kind() == NodeKind::PartitionExchange);
         Ok(Some(Self {
             name,
             exchange_partition,

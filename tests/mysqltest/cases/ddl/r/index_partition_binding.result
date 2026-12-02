@@ -1,0 +1,76 @@
+CREATE TABLE index_parts (id INT PRIMARY KEY, a INT, b INT, KEY inline_range(a,b) GLOBAL PARTITION BY RANGE COLUMNS (a) (PARTITION p_low VALUES LESS THAN (10), PARTITION p_max VALUES LESS THAN (MAXVALUE)));
+CREATE INDEX separate_hash ON index_parts(a,b) GLOBAL PARTITION BY HASH(a) PARTITIONS 2;
+ALTER TABLE index_parts ADD INDEX altered_hash(b,a) GLOBAL PARTITION BY HASH(b) PARTITIONS 2;
+SHOW CREATE TABLE index_parts;
+Table	Create Table
+index_parts	CREATE TABLE `index_parts` (
+  `id` int(11) NOT NULL,
+  `a` int(11) DEFAULT NULL,
+  `b` int(11) DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `inline_range` (`a`, `b`) BLOCK_SIZE 16384 GLOBAL
+ partition by range columns(a)
+(partition `p_low` values less than (10),
+partition `p_max` values less than (MAXVALUE)),
+  KEY `separate_hash` (`a`, `b`) BLOCK_SIZE 16384 GLOBAL
+ partition by hash(a)
+(partition `p0`,
+partition `p1`),
+  KEY `altered_hash` (`b`, `a`) BLOCK_SIZE 16384 GLOBAL
+ partition by hash(b)
+(partition `p0`,
+partition `p1`)
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+INSERT INTO index_parts VALUES (1,5,9),(2,12,2);
+SELECT id FROM index_parts FORCE INDEX (inline_range) WHERE a=12;
+id
+2
+SELECT id FROM index_parts FORCE INDEX (separate_hash) WHERE a=5;
+id
+1
+SELECT id FROM index_parts FORCE INDEX (altered_hash) WHERE b=2;
+id
+2
+CREATE INDEX local_bad ON index_parts(a,b) LOCAL PARTITION BY HASH(a) PARTITIONS 2;
+ERROR 0A000: local index with partition option not supported
+ALTER TABLE index_parts ADD INDEX local_alter_bad(a,b) LOCAL PARTITION BY HASH(a) PARTITIONS 2;
+ERROR 0A000: Specify partition option of local index not supported
+CREATE INDEX range_prefix_bad ON index_parts(b,a) GLOBAL PARTITION BY RANGE COLUMNS(a) (PARTITION p_low VALUES LESS THAN (10), PARTITION p_max VALUES LESS THAN (MAXVALUE));
+ERROR 0A000: partition columns not prefix of index columns not supported
+CREATE INDEX partition_missing ON index_parts(a) GLOBAL PARTITION BY HASH(missing) PARTITIONS 2;
+ERROR 42S22: Unknown column 'missing' in 'partition function'
+CREATE INDEX zero_count ON index_parts(a) GLOBAL PARTITION BY HASH(a) PARTITIONS 0;
+ERROR HY000: Number of partitions = 0 is not an allowed value
+CREATE INDEX subpart_bad ON index_parts(a,b) GLOBAL PARTITION BY HASH(a) PARTITIONS 2 SUBPARTITION BY HASH(b) SUBPARTITIONS 2;
+ERROR 0A000: index with sub-partitions not supported
+DROP TABLE index_parts;
+CREATE TABLE alter_keys (id INT PRIMARY KEY, a INT, v VARCHAR(12));
+INSERT INTO alter_keys VALUES (1,2,'alpha'),(2,4,'beta');
+ALTER TABLE alter_keys ADD KEY (v(3) DESC);
+ALTER TABLE alter_keys ADD UNIQUE KEY uq (a) USING HASH;
+ALTER TABLE alter_keys ADD INDEX f ((a+1));
+SHOW CREATE TABLE alter_keys;
+Table	Create Table
+alter_keys	CREATE TABLE `alter_keys` (
+  `id` int(11) NOT NULL,
+  `a` int(11) DEFAULT NULL,
+  `v` varchar(12) DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq` (`a`) BLOCK_SIZE 16384 LOCAL,
+  KEY `v` (`v`(3)) BLOCK_SIZE 16384 LOCAL,
+  KEY `f` ((`a` + 1)) BLOCK_SIZE 16384 LOCAL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+SELECT id FROM alter_keys FORCE INDEX (v) WHERE v='alpha';
+id
+1
+SELECT id FROM alter_keys FORCE INDEX (uq) WHERE a=4;
+id
+2
+SELECT id FROM alter_keys FORCE INDEX (f) WHERE a+1=5;
+id
+2
+ALTER TABLE alter_keys ADD KEY zero_prefix(v(0));
+ERROR HY000: Key part 'v' length cannot be 0
+ALTER TABLE alter_keys ADD KEY `v` (a);
+ERROR 42000: Duplicate key name 'v'
+DROP TABLE alter_keys;

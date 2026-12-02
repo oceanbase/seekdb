@@ -49,9 +49,9 @@ struct IndexDefinitionAdapter
   IndexTableResult load_target(TableNameInput input, IndexForm form);
   IndexQualifierResult compare_qualifier(rust::Slice<const uint8_t> qualifier) const;
   int lower_name(rust::Slice<const uint8_t> input);
-  IndexOptionsResult lower_columns_and_options(const peg::Node &syntax,
-      rust::Slice<const IndexColumnInput> columns, bool use_hash);
-  int build(const peg::Node &syntax, const IndexBuildLayout &layout);
+  IndexOptionsResult lower_columns_and_options(rust::Slice<const IndexColumnInput> columns,
+      const BoundIndexOptions &options, bool use_hash);
+  int build(const BoundPartition &partition, const IndexBuildLayout &layout, DdlParallelHint hint);
 };
 
 static ObString index_definition_text(rust::Slice<const uint8_t> text)
@@ -145,16 +145,15 @@ int IndexDefinitionAdapter::lower_name(rust::Slice<const uint8_t> input)
   return ret;
 }
 
-IndexOptionsResult IndexDefinitionAdapter::lower_columns_and_options(const peg::Node &syntax,
-    rust::Slice<const IndexColumnInput> columns, bool use_hash)
+IndexOptionsResult IndexDefinitionAdapter::lower_columns_and_options(rust::Slice<const IndexColumnInput> columns,
+    const BoundIndexOptions &options, bool use_hash)
 {
   int ret = OB_SUCCESS;
-  const auto definition = peg::index_definition(syntax);
   IndexOptionsResult result{};
   if (OB_FAIL(resolver.resolve_index_columns(columns, resolver.index_keyname_,
-      definition.options, stmt, table))) {
+      options.has_vector_parameters, stmt, table))) {
   } else if (FALSE_IT(stmt->set_index_using_type(use_hash ? USING_HASH : USING_BTREE))) {
-  } else if (OB_FAIL(resolver.resolve_index_options(definition.options, *stmt))) {
+  } else if (OB_FAIL(resolver.apply_index_definition_options(options, *stmt))) {
   } else {
     switch (resolver.index_keyname_) {
       case ObDDLResolver::NORMAL_KEY: result.form = IndexForm::Normal; break;
@@ -171,14 +170,13 @@ IndexOptionsResult IndexDefinitionAdapter::lower_columns_and_options(const peg::
   return result;
 }
 
-int IndexDefinitionAdapter::build(const peg::Node &syntax, const IndexBuildLayout &layout)
+int IndexDefinitionAdapter::build(const BoundPartition &partition, const IndexBuildLayout &layout, DdlParallelHint hint)
 {
   int ret = OB_SUCCESS;
   auto &index = stmt->get_create_index_arg();
   if (OB_FAIL(resolver.apply_index_layout(*table, layout))) {
   } else if (layout.global && OB_FAIL(resolver.generate_global_index_schema(stmt))) {
-  } else if (peg::index_definition(syntax).has_partition &&
-             OB_FAIL(resolver.resolve_index_partition_node(peg::index_definition_partition(syntax), stmt))) {
+  } else if (layout.has_partition && OB_FAIL(resolver.apply_index_partition(partition, stmt))) {
   } else {
     stmt->set_if_not_exists(layout.if_not_exists);
     if (layout.inherit_block_size) {
@@ -186,8 +184,7 @@ int IndexDefinitionAdapter::build(const peg::Node &syntax, const IndexBuildLayou
     }
   }
 
-  if (OB_SUCC(ret) && OB_FAIL(resolver.resolve_hints(peg::index_hints(syntax), *stmt, *table))) {
-  }
+  OZ(resolver.apply_parallel_hint(hint, *stmt, stmt->get_index_dop()));
   if (OB_SUCC(ret) && is_vec_index(index.index_type_)) {
     int64_t pos = 0;
     char *buf = nullptr;
@@ -232,15 +229,16 @@ int32_t lower_index_name(IndexDefinitionAdapter &ctx, rust::Slice<const uint8_t>
   return ctx.lower_name(name);
 }
 
-IndexOptionsResult lower_index_columns_and_options(IndexDefinitionAdapter &ctx, const peg::Node &statement,
-    rust::Slice<const IndexColumnInput> columns, bool use_hash) noexcept
+IndexOptionsResult lower_index_columns_and_options(IndexDefinitionAdapter &ctx,
+    rust::Slice<const IndexColumnInput> columns, const BoundIndexOptions &options, bool use_hash) noexcept
 {
-  return ctx.lower_columns_and_options(statement, columns, use_hash);
+  return ctx.lower_columns_and_options(columns, options, use_hash);
 }
 
-int32_t build_index_schema(IndexDefinitionAdapter &ctx, const peg::Node &statement, IndexBuildLayout layout) noexcept
+int32_t build_index_schema(IndexDefinitionAdapter &ctx, const BoundPartition &partition,
+    IndexBuildLayout layout, DdlParallelHint hint) noexcept
 {
-  return ctx.build(statement, layout);
+  return ctx.build(partition, layout, hint);
 }
 } // namespace command
 
@@ -293,7 +291,7 @@ int ObCreateIndexResolver::resolve(const peg::Node &statement)
 int ObCreateIndexResolver::resolve_index_columns(
     rust::Slice<const command::IndexColumnInput> columns,
     const int64_t index_keyname_value,
-    rust::Slice<const peg::Node> options,
+    bool has_vector_parameters,
     ObCreateIndexStmt *crt_idx_stmt,
     const ObTableSchema *tbl_schema)
 {
@@ -384,7 +382,7 @@ int ObCreateIndexResolver::resolve_index_columns(
                                                         *schema_checker_,
                                                         sort_item.column_name_,
                                                         index_keyname_value,
-                                                        options))) {
+                                                        has_vector_parameters))) {
         }
       } else { // spatial index, NOTE resolve_spatial_index_constraint() will set index_keyname
         const bool is_explicit_order = column.explicit_direction;
@@ -415,11 +413,11 @@ int ObCreateIndexResolver::resolve_index_columns(
   return ret;
 }
 
-int ObCreateIndexResolver::resolve_index_options(rust::Slice<const peg::Node> options, ObCreateIndexStmt &stmt)
+int ObCreateIndexResolver::apply_index_definition_options(const command::BoundIndexOptions &options, ObCreateIndexStmt &stmt)
 {
   int ret = OB_SUCCESS;
-  if (!options.empty()) {
-    if (OB_FAIL(resolve_table_options(options, true, false))) {
+  if (options.present) {
+    if (OB_FAIL(apply_index_options(options))) {
     } else {
       stmt.set_index_dop(table_dop_);
     }

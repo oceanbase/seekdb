@@ -33,12 +33,12 @@ public:
   ~ObFTParserResolverHelper() = default;
 
   static int resolve_parser_properties(
-      const peg::Node &options,
+      rust::Slice<const peg::IndexParserProperty> options,
       common::ObIAllocator &allocator,
       common::ObString &parser_property);
 
 private:
-  static int resolve_fts_index_parser_properties(const peg::Node &node,
+  static int resolve_fts_index_parser_properties(const peg::IndexParserProperty &option,
                                                  storage::ObFTParserJsonProps &property);
 };
 

@@ -67,10 +67,9 @@ impl Node {
 }
 
 use crate::bridge::ffi::{
-    AlterSubpartitionAddition, AnalyzeAction, AnalyzeDefinition, ColumnDefinition, ColumnGeneration, ColumnPosition,
+    AnalyzeAction, AnalyzeDefinition, ColumnDefinition, ColumnGeneration, ColumnPosition,
     JsonStorageDefinition,
-    IndexDefinition, IndexKind, IndexMethod, PartitionElement, PartitionKind,
-    PartitionValues, TableDefinition,
+    PartitionKind, TableDefinition,
     TableOrganization, TableRowFormat, TableSelectMode,
 };
 use crate::{
@@ -510,10 +509,35 @@ impl Index {
     }
 }
 
-pub(crate) fn index_definition(node: &Node) -> IndexDefinition<'_> {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum IndexKind {
+    Normal,
+    Unique,
+    Spatial,
+    Fulltext,
+    Vector,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum IndexMethod {
+    Default,
+    Hash,
+}
+
+struct IndexDefinition<'a> {
+    columns: &'a [Node],
+    options: &'a [Node],
+    kind: IndexKind,
+    method: IndexMethod,
+    has_name: bool,
+    has_partition: bool,
+    if_not_exists: bool,
+}
+
+fn index_definition(node: &Node) -> IndexDefinition<'_> {
     IndexDefinition {
         columns: list(node, Kind::IndexColumns),
-        options: list(node, Kind::TableOptions),
+        options: node.index_options(),
         kind: match node.value {
             0 => IndexKind::Normal,
             1 => IndexKind::Unique,
@@ -532,22 +556,22 @@ pub(crate) fn index_definition(node: &Node) -> IndexDefinition<'_> {
         if_not_exists: child(node, Kind::IfNotExists).is_some(),
     }
 }
-pub(crate) fn index_definition_name(node: &Node) -> &Node {
+fn index_definition_name(node: &Node) -> &Node {
     &child(node, Kind::IndexName).unwrap().children[0]
 }
-pub(crate) fn index_definition_table(node: &Node) -> &Node {
+fn index_definition_table(node: &Node) -> &Node {
     &child(node, Kind::IndexTable).unwrap().children[0]
 }
-pub(crate) fn index_definition_partition(node: &Node) -> &Node {
+fn index_definition_partition(node: &Node) -> &Node {
     &child(node, Kind::PartitionOption).unwrap().children[0]
 }
-pub(crate) fn index_column_expression(node: &Node) -> &Node {
+fn index_column_expression(node: &Node) -> &Node {
     &node.children[0]
 }
-pub(crate) fn index_column_has_prefix(node: &Node) -> bool {
+fn index_column_has_prefix(node: &Node) -> bool {
     node.children[1].kind != Kind::Missing
 }
-pub(crate) fn index_column_prefix(node: &Node) -> u64 {
+fn index_column_prefix(node: &Node) -> u64 {
     node.children[1].value
 }
 pub struct TablePrimaryKey<'a> {
@@ -569,7 +593,7 @@ impl Node {
 pub(crate) fn primary_key_columns(node: &Node) -> &[Node] {
     &node.children[0].children
 }
-pub(crate) fn primary_key_method(node: &Node) -> IndexMethod {
+fn primary_key_method(node: &Node) -> IndexMethod {
     if node.children[1].kind == Kind::UsingHash {
         IndexMethod::Hash
     } else {
@@ -681,21 +705,36 @@ impl PartitionEntry {
     }
 }
 
-pub(crate) fn partition_element(node: &Node) -> PartitionElement<'_> {
-    PartitionElement {
-        name: child(node, Kind::Relation).unwrap(),
-        engine: list(node, Kind::Engine),
-        values: list(node, Kind::ExprList),
-        value_kind: if child(node, Kind::Default).is_some() {
-            PartitionValues::Default
-        } else if child(node, Kind::ExprList).is_none() {
-            PartitionValues::None
-        } else if node.kind == Kind::RangePartitionElement {
-            PartitionValues::Range
-        } else {
-            PartitionValues::List
-        },
-        subpartitions: partition_elements(node),
+pub struct PartitionElementSyntax<'a> {
+    pub kind: PartitionKind,
+    pub name: &'a [u8],
+    pub engine: Option<&'a [u8]>,
+    pub values: &'a [Node],
+    pub values_clause: Option<&'a Node>,
+    pub default_value: bool,
+    pub subpartitions: &'a [Node],
+}
+
+impl Node {
+    pub fn partition_element(&self) -> Option<PartitionElementSyntax<'_>> {
+        let kind = match self.kind {
+            Kind::HashPartitionElement => PartitionKind::Hash,
+            Kind::RangePartitionElement => PartitionKind::Range,
+            Kind::ListPartitionElement => PartitionKind::List,
+            _ => return None,
+        };
+        let relation = child(self, Kind::Relation)?;
+        let default_value = child(self, Kind::Default);
+        let values = child(self, Kind::ExprList);
+        Some(PartitionElementSyntax {
+            kind,
+            name: crate::query::relation_name(relation).as_text(),
+            engine: list(self, Kind::Engine).first().map(Node::as_text),
+            values: values.map_or(&[], |node| &node.children),
+            values_clause: values.or(default_value),
+            default_value: default_value.is_some(),
+            subpartitions: partition_elements(self),
+        })
     }
 }
 pub struct CheckConstraintSyntax<'a> {
@@ -810,10 +849,7 @@ impl<'a> ForeignKeySyntax<'a> {
     }
 }
 
-pub(crate) fn json_storage_definition(node: &Node) -> JsonStorageDefinition<'_> {
-    JsonStorageDefinition { column: &node.children[0], chunks: &node.children[1..] }
-}
-pub(crate) fn table_option_value(node: &Node) -> &Node {
+fn table_option_value(node: &Node) -> &Node {
     &node.children[0]
 }
 pub(crate) fn table_option_text(node: &Node) -> &[u8] {
@@ -823,18 +859,51 @@ pub(crate) fn table_option_text(node: &Node) -> &[u8] {
         node.children[0].text.as_bytes()
     }
 }
-pub(crate) fn table_option_number(node: &Node) -> u64 {
-    node.children[0].value
+impl Node {
+    pub fn index_options(&self) -> &[Node] {
+        list(self, Kind::TableOptions)
+    }
+
+    pub fn index_option_global(&self) -> bool {
+        self.children[0].value != 0
+    }
+
+    pub fn index_storing_names(&self) -> impl Iterator<Item = &[u8]> {
+        self.children.iter().map(Node::as_text)
+    }
+
+    pub fn index_parser_name(&self) -> &[u8] {
+        table_option_text(self)
+    }
+
+    pub fn index_parser_properties(&self) -> impl Iterator<Item = crate::IndexParserProperty<'_>> {
+        use crate::IndexParserPropertyKind as Property;
+        self.children.iter().map(|node| {
+            let kind = match node.kind {
+                Kind::ParserMinTokenSize => Property::MinTokenSize,
+                Kind::ParserMaxTokenSize => Property::MaxTokenSize,
+                Kind::ParserNgramTokenSize => Property::NgramTokenSize,
+                Kind::ParserMinNgramSize => Property::MinNgramSize,
+                Kind::ParserMaxNgramSize => Property::MaxNgramSize,
+                Kind::ParserStopwordTable => Property::StopwordTable,
+                Kind::ParserDictTable => Property::DictTable,
+                Kind::ParserQuantifierTable => Property::QuantifierTable,
+                Kind::ParserIkMode => Property::IkMode,
+                _ => unreachable!("parser property"),
+            };
+            crate::IndexParserProperty {
+                kind,
+                number: node.children[0].value as i64,
+                text: table_option_text(node),
+            }
+        })
+    }
+
+    pub fn index_visible(&self) -> bool {
+        index_visible(self)
+    }
 }
-pub(crate) fn table_option_engine_name(node: &Node) -> &Node {
-    &node.children[0]
-}
-pub(crate) fn table_option_names(node: &Node) -> &[Node] {
-    &node.children
-}
-pub(crate) fn table_option_properties(node: &Node) -> &[Node] {
-    &node.children
-}
+
 pub(crate) fn table_option_charset(node: &Node) -> &Node {
     &node.children[0]
 }
@@ -852,8 +921,43 @@ impl Node {
         })
     }
 
-    pub fn semistruct_encoding_name(&self) -> Option<&[u8]> {
-        (self.kind == Kind::SemistructEncodingType).then(|| table_option_text(self))
+    pub fn table_option_string(&self) -> Option<&[u8]> {
+        matches!(self.kind, Kind::SemistructEncodingType | Kind::Compression | Kind::TableMode)
+            .then(|| table_option_text(self))
+    }
+
+    pub fn table_auto_increment_seed(&self) -> Option<&[u8]> {
+        (self.kind == Kind::TableAutoIncrement).then(|| table_option_text(self))
+    }
+
+    pub fn table_option_comment(&self) -> Option<&[u8]> {
+        (self.kind == Kind::ColumnComment).then(|| table_option_text(self))
+    }
+
+    pub fn storage_chunk_value(&self) -> Option<&Node> {
+        (self.kind == Kind::StorageChunk).then(|| table_option_value(self))
+    }
+
+    pub fn json_storage(&self) -> Option<JsonStorageDefinition<'_>> {
+        (self.kind == Kind::JsonStorage).then(|| JsonStorageDefinition {
+            column: &self.children[0],
+            chunks: &self.children[1..],
+        })
+    }
+
+    pub fn table_option_engine(&self) -> Option<&Node> {
+        (self.kind == Kind::Engine).then(|| table_option_value(self))
+    }
+
+    pub fn table_row_format(&self) -> Option<TableRowFormat> {
+        (self.kind == Kind::StoreFormat).then(|| match self.children[0].value {
+            1 => TableRowFormat::Redundant,
+            2 => TableRowFormat::Compact,
+            3 => TableRowFormat::Dynamic,
+            4 => TableRowFormat::Compressed,
+            5 => TableRowFormat::Condensed,
+            _ => unreachable!(),
+        })
     }
 }
 
@@ -875,19 +979,6 @@ impl Node {
             }
         })
     }
-}
-pub(crate) fn table_option_row_format(node: &Node) -> TableRowFormat {
-    match node.children[0].value {
-        1 => TableRowFormat::Redundant,
-        2 => TableRowFormat::Compact,
-        3 => TableRowFormat::Dynamic,
-        4 => TableRowFormat::Compressed,
-        5 => TableRowFormat::Condensed,
-        _ => unreachable!(),
-    }
-}
-pub(crate) fn index_option_global(node: &Node) -> bool {
-    node.children[0].value != 0
 }
 
 pub(crate) fn database_name(node: &Node) -> &Node {
@@ -998,6 +1089,7 @@ pub struct CreateIndexSyntax<'a> {
     pub method: IndexMethod,
     pub if_not_exists: bool,
     pub partition: Option<&'a Node>,
+    pub hints: &'a [Node],
     options: &'a [Node],
     columns: &'a [Node],
 }
@@ -1031,7 +1123,7 @@ pub struct TableIndexSyntax<'a> {
 }
 
 fn explicit_index_scope(options: &[Node]) -> Option<bool> {
-    options.iter().rev().find(|option| option.kind == Kind::IndexScope).map(index_option_global)
+    options.iter().rev().find(|option| option.kind == Kind::IndexScope).map(Node::index_option_global)
 }
 
 impl<'a> TableIndexSyntax<'a> {
@@ -1050,7 +1142,11 @@ pub enum TableIndexSource<'a> {
     Column { name: &'a Node, primary: bool },
 }
 
-impl CreateIndexSyntax<'_> {
+impl<'a> CreateIndexSyntax<'a> {
+    pub fn options(&self) -> &'a [Node] {
+        self.options
+    }
+
     pub fn explicit_global(&self) -> Option<bool> {
         explicit_index_scope(self.options)
     }
@@ -1065,19 +1161,25 @@ impl CreateIndexSyntax<'_> {
 }
 
 impl Node {
+    fn table_index(&self) -> TableIndexSyntax<'_> {
+        let definition = index_definition(self);
+        TableIndexSyntax {
+            name: definition.has_name.then(|| index_definition_name(self).as_text()),
+            kind: definition.kind,
+            method: definition.method,
+            partition: definition.has_partition.then(|| index_definition_partition(self)),
+            options: definition.options,
+            columns: definition.columns,
+        }
+    }
+
+    pub fn index_addition(&self) -> Option<TableIndexSyntax<'_>> {
+        (self.kind == Kind::IndexAdd).then(|| self.table_index())
+    }
+
     pub fn table_index_source(&self) -> Option<TableIndexSource<'_>> {
         match self.kind {
-            Kind::Index => {
-                let definition = index_definition(self);
-                Some(TableIndexSource::Explicit(TableIndexSyntax {
-                    name: definition.has_name.then(|| index_definition_name(self).as_text()),
-                    kind: definition.kind,
-                    method: definition.method,
-                    partition: definition.has_partition.then(|| index_definition_partition(self)),
-                    options: definition.options,
-                    columns: definition.columns,
-                }))
-            }
+            Kind::Index => Some(TableIndexSource::Explicit(self.table_index())),
             Kind::PrimaryKey => Some(TableIndexSource::PrimaryKey(primary_key_columns(self))),
             Kind::ColumnDefinition => {
                 let definition = column_definition(self);
@@ -1101,6 +1203,7 @@ impl Node {
             method: definition.method,
             if_not_exists: definition.if_not_exists,
             partition: definition.has_partition.then(|| index_definition_partition(self)),
+            hints: list(self, Kind::Hints),
             options: definition.options,
             columns: definition.columns,
         })
@@ -1331,26 +1434,37 @@ pub(crate) fn alter_constraint_check_only(node: &Node) -> bool {
 pub(crate) fn alter_constraint_enforced(node: &Node) -> bool {
     node.children[1].kind == Kind::Enforced
 }
-pub(crate) fn alter_partition_names(node: &Node) -> &[Node] {
-    &node.children[0].children
+pub enum AlterPartitionSyntax<'a> {
+    Repartition(&'a Node),
+    Add(&'a [Node]),
+    AddSubpartition { parent: &'a [u8], elements: &'a [Node] },
+    Remove { names: &'a [Node], subpartition: bool, truncate: bool },
+    Exchange { name: &'a [u8], table: TableNameSyntax<'a> },
 }
-pub(crate) fn alter_partition_definition(node: &Node) -> &Node {
-    &node.children[0]
-}
-pub(crate) fn alter_partition_additions(node: &Node) -> &[Node] {
-    &node.children
-}
-pub(crate) fn alter_subpartition_addition(node: &Node) -> AlterSubpartitionAddition<'_> {
-    AlterSubpartitionAddition {
-        parent: &node.children[0],
-        elements: &node.children[1].children,
+
+impl Node {
+    pub fn alter_partition_action(&self) -> Option<AlterPartitionSyntax<'_>> {
+        use AlterPartitionSyntax::*;
+        Some(match self.kind {
+            Kind::Repartition => Repartition(&self.children[0]),
+            Kind::PartitionAdd => Add(&self.children),
+            Kind::SubpartitionAdd => AddSubpartition {
+                parent: crate::query::relation_name(&self.children[0]).as_text(),
+                elements: &self.children[1].children,
+            },
+            Kind::PartitionDrop | Kind::PartitionTruncate | Kind::SubpartitionDrop
+            | Kind::SubpartitionTruncate => Remove {
+                names: &self.children[0].children,
+                subpartition: matches!(self.kind, Kind::SubpartitionDrop | Kind::SubpartitionTruncate),
+                truncate: matches!(self.kind, Kind::PartitionTruncate | Kind::SubpartitionTruncate),
+            },
+            Kind::PartitionExchange => Exchange {
+                name: self.children[0].as_text(),
+                table: TableNameSyntax::from_relation(&self.children[1]),
+            },
+            _ => return None,
+        })
     }
-}
-pub(crate) fn alter_partition_exchange_name(node: &Node) -> &Node {
-    &node.children[0]
-}
-pub(crate) fn alter_partition_exchange_table(node: &Node) -> &Node {
-    &node.children[1]
 }
 pub(crate) fn alter_table_renamed_relation(node: &Node) -> &Node {
     &node.children[0]
@@ -1456,10 +1570,6 @@ pub(crate) fn restore_table_target(node: &Node) -> &Node {
     &node.children[1]
 }
 
-pub(crate) fn partition_element_values(node: &Node) -> &Node {
-    node.children.iter().find(|child| matches!(child.kind, Kind::ExprList | Kind::Default)).unwrap()
-}
-
 pub(crate) fn alter_table_options(node: &Node) -> &[Node] {
     &node.children
 }
@@ -1476,7 +1586,7 @@ pub(crate) fn alter_index_new_name(node: &Node) -> &Node {
     &node.children[1]
 }
 
-pub(crate) fn index_column_has_direction(node: &Node) -> bool {
+fn index_column_has_direction(node: &Node) -> bool {
     node.children[2].kind != Kind::Missing
 }
 pub(crate) fn primary_key_has_comment(node: &Node) -> bool {
@@ -1486,7 +1596,4 @@ pub(crate) fn primary_key_has_comment(node: &Node) -> bool {
 }
 pub(crate) fn primary_key_comment(node: &Node) -> &Node {
     &node.children[2]
-}
-pub(crate) fn index_hints(node: &Node) -> &[Node] {
-    list(node, Kind::Hints)
 }

@@ -98,30 +98,8 @@ int ObCreateTableResolverBase::set_table_option_to_schema(ObTableSchema &table_s
       }
     }
 
-    // set compress method
-    if (OB_SUCC(ret)) {
-      if (compress_method_.empty()) {
-        char compress_func_str[OB_MAX_HEADER_COMPRESSOR_NAME_LENGTH] = "";
-        const rust::String configured_compressor = config::default_compress_func();
-        if (configured_compressor.size() >= sizeof(compress_func_str)) {
-          ret = OB_BUF_NOT_ENOUGH;
-        } else {
-          MEMCPY(compress_func_str, configured_compressor.data(), configured_compressor.size());
-          compress_func_str[configured_compressor.size()] = '\0';
-          bool found = false;
-          for (int i = 0; i < ARRAYSIZEOF(common::compress_funcs) && !found; ++i) {
-            //find again in case of case sensitive in server init parameters
-            //all change to
-            if (0 == ObString::make_string(common::compress_funcs[i]).case_compare(compress_func_str)) {
-              found = true;
-              compress_method_ = ObString::make_string(common::compress_funcs[i]);
-            }
-          }
-          if (!found) {
-            ret = OB_ERR_UNEXPECTED;
-          }
-        }
-      }
+    if (OB_SUCC(ret) && compress_method_.empty()) {
+      ret = resolve_configured_table_compression(compress_method_);
     }
 
     if (OB_SUCC(ret)) {

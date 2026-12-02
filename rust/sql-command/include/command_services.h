@@ -22,6 +22,7 @@
 namespace oceanbase::sql
 {
 class ObExecContext;
+class ObSQLSessionInfo;
 struct ObResolverParams;
 
 namespace peg
@@ -33,6 +34,12 @@ enum class PrivilegeObject : uint8_t;
 
 namespace command
 {
+struct DdlParallelHint;
+struct DdlParallelismDegree;
+struct DdlParallelismEnabled;
+DdlParallelismDegree forced_ddl_parallelism(const ObSQLSessionInfo &session) noexcept;
+DdlParallelismEnabled ddl_parallelism_enabled(const ObSQLSessionInfo &session) noexcept;
+
 struct NormalColumnAdapter;
 struct DefaultLiteralContext;
 struct BoundDefaultValue;
@@ -68,6 +75,8 @@ struct IndexTableResult;
 struct IndexQualifierResult;
 struct IndexColumnInput;
 struct IndexOptionsResult;
+struct BoundIndexOptions;
+struct BoundPartition;
 struct IndexBuildLayout;
 struct TableNameInput;
 enum class IndexForm : uint8_t;
@@ -75,10 +84,10 @@ IndexTableResult load_index_table(IndexDefinitionAdapter &ctx, TableNameInput ta
 IndexQualifierResult compare_index_qualifier(const IndexDefinitionAdapter &ctx,
     rust::Slice<const uint8_t> qualifier) noexcept;
 int32_t lower_index_name(IndexDefinitionAdapter &ctx, rust::Slice<const uint8_t> name) noexcept;
-IndexOptionsResult lower_index_columns_and_options(IndexDefinitionAdapter &ctx, const peg::Node &statement,
-    rust::Slice<const IndexColumnInput> columns, bool use_hash) noexcept;
-int32_t build_index_schema(IndexDefinitionAdapter &ctx, const peg::Node &statement,
-    IndexBuildLayout layout) noexcept;
+IndexOptionsResult lower_index_columns_and_options(IndexDefinitionAdapter &ctx,
+    rust::Slice<const IndexColumnInput> columns, const BoundIndexOptions &options, bool use_hash) noexcept;
+int32_t build_index_schema(IndexDefinitionAdapter &ctx, const BoundPartition &partition,
+    IndexBuildLayout layout, DdlParallelHint hint) noexcept;
 
 enum class RoutineKind : uint8_t;
 enum class RoutinePart : uint8_t;
@@ -240,24 +249,28 @@ int32_t finish_variable_update(VariableUpdateAdapter &ctx) noexcept;
 struct AlterTableCompileAdapter;
 struct TableMutationName;
 enum class AlterClauseKind : uint8_t;
-struct AlterCompilerAction;
+struct BoundAlterIndex;
 struct AlterVisibility;
 struct AlterConstraintChanges;
 struct AlterOptionsFact;
 TableMutationName resolve_alteration_target(AlterTableCompileAdapter &ctx, TableNameInput name) noexcept;
 int32_t begin_alteration_actions(AlterTableCompileAdapter &ctx) noexcept;
-AlterCompilerAction compile_alteration_action(AlterTableCompileAdapter &ctx, AlterClauseKind kind,
+int32_t compile_alteration_action(AlterTableCompileAdapter &ctx, AlterClauseKind kind,
     const peg::Node &action, rust::Slice<const peg::Node> actions) noexcept;
+void register_alteration_index_addition(AlterTableCompileAdapter &ctx) noexcept;
+struct BoundPartitionChange;
+int32_t apply_alteration_partition_change(AlterTableCompileAdapter &ctx,
+    const BoundPartitionChange &change) noexcept;
 int32_t check_alteration_skip_indexes(AlterTableCompileAdapter &ctx) noexcept;
 int32_t compile_alteration_drop_column(AlterTableCompileAdapter &ctx, const peg::Node &action) noexcept;
-int32_t compile_alteration_add_index(AlterTableCompileAdapter &ctx, const peg::Node &action) noexcept;
+int32_t compile_alteration_add_index(AlterTableCompileAdapter &ctx, const BoundAlterIndex &index) noexcept;
 AlterVisibility alteration_column_visibility(AlterTableCompileAdapter &ctx) noexcept;
 AlterConstraintChanges alteration_constraint_changes(const AlterTableCompileAdapter &ctx) noexcept;
 int32_t check_alteration_columns(AlterTableCompileAdapter &ctx) noexcept;
 void use_alteration_inplace_algorithm(AlterTableCompileAdapter &ctx) noexcept;
 AlterOptionsFact finalize_alteration_options(AlterTableCompileAdapter &ctx) noexcept;
 int32_t pin_alteration_dependencies(AlterTableCompileAdapter &ctx) noexcept;
-int32_t compile_alteration_hints(AlterTableCompileAdapter &ctx, rust::Slice<const peg::Node> hints) noexcept;
+int32_t apply_alteration_parallel_hint(AlterTableCompileAdapter &ctx, DdlParallelHint hint) noexcept;
 int32_t finish_alteration_definition(AlterTableCompileAdapter &ctx) noexcept;
 
 struct AlterTableExecutionAdapter;
@@ -283,16 +296,20 @@ struct EncodingFact;
 struct DefinitionName;
 struct ExistingCheckName;
 struct CreationElementPlan;
+struct CreationOptionFacts;
+struct BoundScalarOption;
+struct BoundJsonStorage;
 struct BoundForeignKey;
 CreationTargetFact resolve_creation_target(CreateTableCompileAdapter &ctx, TableNameInput name) noexcept;
 int32_t initialize_creation_schema(CreateTableCompileAdapter &ctx, TableNameInput name) noexcept;
 EncodingFact read_creation_database_encoding(const CreateTableCompileAdapter &ctx) noexcept;
-int32_t bind_creation_options(CreateTableCompileAdapter &ctx, rust::Slice<const peg::Node> options,
-    uint16_t charset, uint16_t collation) noexcept;
+CreationOptionFacts begin_creation_options(CreateTableCompileAdapter &ctx, uint16_t charset, uint16_t collation) noexcept;
+int32_t apply_creation_scalar_option(CreateTableCompileAdapter &ctx, const BoundScalarOption &bound) noexcept;
+int32_t apply_creation_json_storage(CreateTableCompileAdapter &ctx, const BoundJsonStorage &bound) noexcept;
+int32_t finish_creation_options(CreateTableCompileAdapter &ctx) noexcept;
 int32_t apply_creation_elements(CreateTableCompileAdapter &ctx, const CreationElementPlan &plan,
     bool heap_organized, uint16_t charset, uint16_t collation) noexcept;
 int32_t bind_creation_query(CreateTableCompileAdapter &ctx, const peg::Node &query, bool specified_columns) noexcept;
-struct BoundPartition;
 int32_t apply_creation_partition(CreateTableCompileAdapter &ctx, const BoundPartition &partition) noexcept;
 int32_t complete_creation_schema(CreateTableCompileAdapter &ctx, bool if_not_exists) noexcept;
 struct CreationIndexWork;
@@ -306,7 +323,7 @@ DefinitionName generate_creation_check_name(const CreateTableCompileAdapter &ctx
 int32_t apply_creation_check(CreateTableCompileAdapter &ctx, const peg::Node &expression,
     rust::Slice<const uint8_t> name, bool generated, bool enforced) noexcept;
 int32_t retain_creation_partitions(CreateTableCompileAdapter &ctx) noexcept;
-int32_t bind_creation_hints(CreateTableCompileAdapter &ctx, rust::Slice<const peg::Node> hints) noexcept;
+int32_t apply_creation_parallel_hint(CreateTableCompileAdapter &ctx, DdlParallelHint hint) noexcept;
 struct CreateTableExecutionAdapter;
 struct CreatedTableFact;
 struct StagingSessionFact;

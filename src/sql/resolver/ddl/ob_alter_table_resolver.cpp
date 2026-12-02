@@ -134,56 +134,120 @@ struct AlterTableCompileAdapter
     return ret;
   }
 
-  AlterCompilerAction compile(AlterClauseKind clause, const peg::Node &node, rust::Slice<const peg::Node> actions)
+  int compile(AlterClauseKind clause, const peg::Node &node, rust::Slice<const peg::Node> actions)
   {
-    AlterCompilerAction result{};
+    int ret = OB_SUCCESS;
     statement.inc_alter_table_action_count();
     switch (clause) {
       case AlterClauseKind::RenameTable:
         statement.set_alter_table_option();
-        result.code = resolver.resolve_table_option(node, false);
+        ret = resolver.resolve_table_option(node, false);
         break;
       case AlterClauseKind::TableOptions:
         statement.set_alter_table_option();
-        result.code = resolver.resolve_alter_table_option_list(node);
+        ret = resolver.resolve_alter_table_option_list(node);
         break;
       case AlterClauseKind::ConvertCharset:
         statement.set_convert_to_character();
-        result.code = resolver.resolve_convert_to_character(node);
+        ret = resolver.resolve_convert_to_character(node);
         break;
       case AlterClauseKind::Column: {
         statement.set_alter_table_column();
         bool visibility_changed = false;
-        result.code = resolver.resolve_column_options(node, visibility_changed, added_columns, reduced_visibility);
+        ret = resolver.resolve_column_options(node, visibility_changed, added_columns, reduced_visibility);
         break;
       }
       case AlterClauseKind::Index:
         statement.set_alter_table_index();
-        result.code = resolver.resolve_index_options(actions, node, result.defer_index);
-        break;
-      case AlterClauseKind::Partition:
-        statement.set_alter_table_partition();
-        result.code = resolver.resolve_partition_options(node);
+        ret = resolver.resolve_index_options(actions, node);
         break;
       case AlterClauseKind::Check:
-        result.code = resolver.resolve_constraint_options(node, actions.size() > 1);
+        ret = resolver.resolve_constraint_options(node, actions.size() > 1);
         break;
       case AlterClauseKind::CheckState:
         statement.set_alter_table_index();
-        result.code = resolver.resolve_constraint_state(node);
+        ret = resolver.resolve_constraint_state(node);
         break;
       case AlterClauseKind::ForeignKey:
         statement.set_alter_table_index();
-        result.code = resolver.resolve_foreign_key_options(node);
+        ret = resolver.resolve_foreign_key_options(node);
         break;
       case AlterClauseKind::DropConstraint:
-        result.code = drop_constraint(node, actions.size() > 1);
+        ret = drop_constraint(node, actions.size() > 1);
         break;
       default:
-        result.code = OB_ERR_UNEXPECTED;
+        ret = OB_ERR_UNEXPECTED;
         break;
     }
-    return result;
+    return ret;
+  }
+
+  void register_index_addition()
+  {
+    statement.inc_alter_table_action_count();
+    statement.set_alter_table_index();
+  }
+
+  int apply_partition_change(const BoundPartitionChange &change)
+  {
+    statement.inc_alter_table_action_count();
+    statement.set_alter_table_partition();
+    if (OB_ISNULL(resolver.session_info_)) {
+      return OB_ERR_UNEXPECTED;
+    }
+    const auto &original = *resolver.table_schema_;
+    auto &arg = statement.get_alter_table_arg();
+    if (change.kind == PartitionChangeKind::Repartition) {
+      arg.alter_part_type_ = ObAlterTableArg::REPARTITION_TABLE;
+      return resolver.apply_repartition(change.partition, original);
+    }
+    if (original.get_part_level() == PARTITION_LEVEL_ZERO) {
+      return OB_ERR_PARTITION_MGMT_ON_NONPARTITIONED;
+    }
+
+    int ret = OB_SUCCESS;
+    switch (change.kind) {
+      case PartitionChangeKind::Add:
+        ret = resolver.resolve_add_partition(change.elements, original);
+        if (OB_SUCC(ret)) {
+          arg.alter_part_type_ = ObAlterTableArg::ADD_PARTITION;
+        }
+        break;
+      case PartitionChangeKind::AddSubpartition:
+        ret = resolver.resolve_add_subpartition(change.parent, change.elements, original);
+        if (OB_SUCC(ret)) {
+          arg.alter_part_type_ = ObAlterTableArg::ADD_SUB_PARTITION;
+        }
+        break;
+      case PartitionChangeKind::Drop:
+      case PartitionChangeKind::Truncate:
+        ret = resolver.resolve_drop_partition(change.names, original);
+        if (OB_SUCC(ret)) {
+          arg.is_update_global_indexes_ = true;
+          arg.alter_part_type_ = change.kind == PartitionChangeKind::Drop
+              ? ObAlterTableArg::DROP_PARTITION : ObAlterTableArg::TRUNCATE_PARTITION;
+        }
+        break;
+      case PartitionChangeKind::DropSubpartition:
+      case PartitionChangeKind::TruncateSubpartition:
+        ret = resolver.resolve_drop_subpartition(change.names, original);
+        if (OB_SUCC(ret)) {
+          arg.is_update_global_indexes_ = true;
+          arg.alter_part_type_ = change.kind == PartitionChangeKind::DropSubpartition
+              ? ObAlterTableArg::DROP_SUB_PARTITION : ObAlterTableArg::TRUNCATE_SUB_PARTITION;
+        }
+        break;
+      case PartitionChangeKind::Exchange:
+        ret = resolver.resolve_exchange_partition(change.exchange_name, change.exchange_table, original);
+        if (OB_SUCC(ret)) {
+          arg.alter_part_type_ = ObAlterTableArg::EXCHANGE_PARTITION;
+        }
+        break;
+      default:
+        ret = OB_ERR_UNEXPECTED;
+        break;
+    }
+    return ret;
   }
 
   int drop_constraint(const peg::Node &node, bool compound)
@@ -279,9 +343,9 @@ struct AlterTableCompileAdapter
     return resolver.resolve_drop_column(action, reduced_visibility, dropped_columns);
   }
 
-  int add_index(const peg::Node &action)
+  int add_index(const BoundAlterIndex &index)
   {
-    return resolver.resolve_add_index(action);
+    return resolver.resolve_add_index(index);
   }
 
   AlterConstraintChanges changes() const
@@ -345,10 +409,10 @@ struct AlterTableCompileAdapter
     return ret;
   }
 
-  int hints(rust::Slice<const peg::Node> syntax)
+  int parallel_hint(DdlParallelHint hint)
   {
     const auto &schema = resolver.index_schema_ == nullptr ? *resolver.table_schema_ : *resolver.index_schema_;
-    return resolver.resolve_hints(syntax, statement, schema);
+    return resolver.apply_parallel_hint(hint, statement, schema.get_dop());
   }
 
   int finish()
@@ -374,10 +438,21 @@ int32_t begin_alteration_actions(AlterTableCompileAdapter &ctx) noexcept
   return ctx.begin_actions();
 }
 
-AlterCompilerAction compile_alteration_action(AlterTableCompileAdapter &ctx, AlterClauseKind kind,
+int32_t compile_alteration_action(AlterTableCompileAdapter &ctx, AlterClauseKind kind,
     const peg::Node &action, rust::Slice<const peg::Node> actions) noexcept
 {
   return ctx.compile(kind, action, actions);
+}
+
+void register_alteration_index_addition(AlterTableCompileAdapter &ctx) noexcept
+{
+  ctx.register_index_addition();
+}
+
+int32_t apply_alteration_partition_change(AlterTableCompileAdapter &ctx,
+    const BoundPartitionChange &change) noexcept
+{
+  return ctx.apply_partition_change(change);
 }
 
 int32_t check_alteration_skip_indexes(AlterTableCompileAdapter &ctx) noexcept
@@ -390,9 +465,9 @@ int32_t compile_alteration_drop_column(AlterTableCompileAdapter &ctx, const peg:
   return ctx.drop_column(action);
 }
 
-int32_t compile_alteration_add_index(AlterTableCompileAdapter &ctx, const peg::Node &action) noexcept
+int32_t compile_alteration_add_index(AlterTableCompileAdapter &ctx, const BoundAlterIndex &index) noexcept
 {
-  return ctx.add_index(action);
+  return ctx.add_index(index);
 }
 
 AlterVisibility alteration_column_visibility(AlterTableCompileAdapter &ctx) noexcept
@@ -425,9 +500,9 @@ int32_t pin_alteration_dependencies(AlterTableCompileAdapter &ctx) noexcept
   return ctx.pin_schema();
 }
 
-int32_t compile_alteration_hints(AlterTableCompileAdapter &ctx, rust::Slice<const peg::Node> hints) noexcept
+int32_t apply_alteration_parallel_hint(AlterTableCompileAdapter &ctx, DdlParallelHint hint) noexcept
 {
-  return ctx.hints(hints);
+  return ctx.parallel_hint(hint);
 }
 
 int32_t finish_alteration_definition(AlterTableCompileAdapter &ctx) noexcept
@@ -605,7 +680,8 @@ int ObAlterTableResolver::resolve_column_options(const peg::Node &node,
       case peg::NodeKind::ColumnAdd:
         OZ(resolve_add_column(node, add_column_names_set));
         for (const auto &storage : peg::alter_column_storage(node)) {
-          OZ(resolve_json_storage(storage));
+          const auto bound = command::bind_json_storage(storage, {OB_MIN_LOB_CHUNK_SIZE, OB_MAX_LOB_CHUNK_SIZE});
+          OZ(apply_json_storage(bound));
         }
         break;
       case peg::NodeKind::ColumnAlter: OZ(resolve_alter_column(node)); break;
@@ -628,7 +704,7 @@ int ObAlterTableResolver::resolve_column_options(const peg::Node &node,
   return ret;
 }
 
-int ObAlterTableResolver::resolve_index_column_list(rust::Slice<const peg::Node> columns,
+int ObAlterTableResolver::resolve_index_column_list(rust::Slice<const command::IndexColumnInput> columns,
                                                     obcall::ObCreateIndexArg &index_arg,
                                                     const int64_t index_name_value,
                                                     ObIArray<ObString> &input_index_columns_name,
@@ -642,22 +718,21 @@ int ObAlterTableResolver::resolve_index_column_list(rust::Slice<const peg::Node>
     cnt_func_index = false;
     for (int32_t i = 0; OB_SUCC(ret) && i < columns.size(); ++i) {
       const auto &column = columns[i];
-      const auto &expression = peg::index_column_expression(column);
+      const auto &expression = column.expression;
       {
         sort_item.reset();
-        sort_item.is_func_index_ = expression.kind() != peg::NodeKind::Ident;
+        sort_item.is_func_index_ = column.functional;
         cnt_func_index |= sort_item.is_func_index_;
-        const auto expression_text = expression.text();
         const ObString name = sort_item.is_func_index_ ? params_.syntax_->source(expression)
-            : syntax_text(expression_text);
+            : syntax_text(column.name);
         OZ(ob_write_string(*allocator_, name, sort_item.column_name_));
         bool is_multi_value_index = false;
         OZ(share::ObMulValueIndexBuilderUtil::adjust_index_type(sort_item.column_name_,
             is_multi_value_index, reinterpret_cast<int*>(&index_keyname_)));
         if (OB_FAIL(ret)) {
           //do nothing
-        } else if (peg::index_column_has_prefix(column)) {
-          sort_item.prefix_len_ = static_cast<int32_t>(peg::index_column_prefix(column));
+        } else if (column.has_prefix) {
+          sort_item.prefix_len_ = column.prefix;
           //can't not be zero
           if (0 == sort_item.prefix_len_) {
             ret = OB_KEY_PART_0;
@@ -697,7 +772,7 @@ int ObAlterTableResolver::resolve_index_column_list(rust::Slice<const peg::Node>
         } else { // spatial index, NOTE resolve_spatial_index_constraint() will set index_keyname
           ObSEArray<ObColumnSchemaV2 *, 8> resolved_cols;
           ObAlterTableStmt *alter_table_stmt = get_alter_table_stmt();
-          bool is_explicit_order = peg::index_column_has_direction(column);
+          bool is_explicit_order = column.explicit_direction;
           if (OB_ISNULL(alter_table_stmt)) {
             ret = OB_ERR_UNEXPECTED;
             SQL_RESV_LOG(WARN, "alter table stmt should not be null", K(ret));
@@ -772,15 +847,14 @@ int ObAlterTableResolver::get_table_schema_for_check(const ObTableSchema *&table
   return ret;
 }
 
-int ObAlterTableResolver::resolve_add_index(const peg::Node &node)
+int ObAlterTableResolver::resolve_add_index(const command::BoundAlterIndex &definition)
 {
   int ret = OB_SUCCESS;
 
   {
     reset_index();
-    const auto definition = peg::index_definition(node);
-    const bool is_unique_key = definition.kind == peg::IndexKind::Unique;
-    const peg::Node *index_name_node = definition.has_name ? &peg::index_definition_name(node) : nullptr;
+    const bool is_unique_key = definition.form == command::IndexForm::Unique;
+    const auto &options = definition.options;
     bool is_index_part_specified = false;
     ObAlterTableStmt *alter_table_stmt = get_alter_table_stmt();
     if (OB_FAIL(ret)) {
@@ -790,7 +864,8 @@ int ObAlterTableResolver::resolve_add_index(const peg::Node &node)
     } else {
       sort_column_array_.reset();
       storing_column_set_.reset();
-      index_keyname_ = index_keyname(definition.kind);
+      const auto declared_kind = index_keyname(definition.form);
+      index_keyname_ = declared_kind;
 
       //column_list node should be parse first in case the index name is not specified
       if (OB_SUCC(ret)) {
@@ -805,15 +880,15 @@ int ObAlterTableResolver::resolve_add_index(const peg::Node &node)
             SQL_RESV_LOG(ERROR, "failed to allocate memory", K(ret));
           } else {
             create_index_arg = new (tmp_ptr) ObCreateIndexArg();
-            if (OB_FAIL(resolve_index_column_list(definition.columns,
+            if (OB_FAIL(resolve_index_column_list({definition.columns.data(), definition.columns.size()},
                                                          *create_index_arg,
-                                                         static_cast<int64_t>(index_keyname(definition.kind)),
+                                                         static_cast<int64_t>(declared_kind),
                                                          input_index_columns_name,
                                                          cnt_func_index))) {
             }
           }
           if (OB_SUCC(ret)) {
-            if (definition.method == peg::IndexMethod::Hash) {
+            if (definition.hash_method) {
               if (SPATIAL_KEY == index_keyname_) {
                 ret = OB_ERR_INDEX_TYPE_NOT_SUPPORTED_FOR_SPATIAL_INDEX;
                 LOG_USER_ERROR(OB_ERR_INDEX_TYPE_NOT_SUPPORTED_FOR_SPATIAL_INDEX, "HASH");
@@ -824,7 +899,7 @@ int ObAlterTableResolver::resolve_add_index(const peg::Node &node)
           }
 
           if (OB_SUCC(ret)) {
-            if (OB_ISNULL(index_name_node)) {
+            if (!definition.has_name) {
               // create_index_arg->index_name_.reset();
               // generate index name
               ObString index_name;
@@ -849,8 +924,7 @@ int ObAlterTableResolver::resolve_add_index(const peg::Node &node)
               }
             } else {
               {
-                const auto index_name_node_text = index_name_node->text();
-                OZ(ob_write_string(*allocator_, syntax_text(index_name_node_text), create_index_arg->index_name_));
+                OZ(ob_write_string(*allocator_, syntax_text(definition.name), create_index_arg->index_name_));
                 ObCollationType cs_type = CS_TYPE_INVALID;
                 if (OB_FAIL(ret)) {
                 } else if (OB_UNLIKELY(NULL == session_info_)) {
@@ -864,9 +938,9 @@ int ObAlterTableResolver::resolve_add_index(const peg::Node &node)
             }
 
             if (OB_SUCC(ret)) {
-              if (!definition.options.empty()) {
+              if (options.present) {
                 has_index_using_type_ = false;
-                if (OB_FAIL(resolve_table_options(definition.options, true))) {
+                if (OB_FAIL(apply_index_options(options))) {
                 } else if (has_index_using_type_) {
                   create_index_arg->index_using_type_ = index_using_type_;
                 }
@@ -926,7 +1000,7 @@ int ObAlterTableResolver::resolve_add_index(const peg::Node &node)
                   }
                 }
                 if (OB_FAIL(ret)) {
-                } else if (OB_FAIL(resolve_index_partition_node(peg::index_definition_partition(node), &create_index_stmt))) {
+                } else if (OB_FAIL(apply_index_partition(definition.partition, &create_index_stmt))) {
                 } else {
                   resolve_result.get_part_fun_exprs() = create_index_stmt.get_part_fun_exprs();
                   resolve_result.get_part_values_exprs() = create_index_stmt.get_part_values_exprs();
@@ -978,7 +1052,7 @@ int ObAlterTableResolver::resolve_add_constraint(const peg::Node &node)
   return ret;
 }
 
-int ObAlterTableResolver::resolve_add_partition(const peg::Node &node,
+int ObAlterTableResolver::resolve_add_partition(const rust::Vec<command::BoundPartitionElement> &elements,
                                                 const ObTableSchema &orig_table_schema)
 {
   int ret = OB_SUCCESS;
@@ -987,14 +1061,13 @@ int ObAlterTableResolver::resolve_add_partition(const peg::Node &node,
   ObSEArray<ObString, 8> dummy_part_keys;
   const ObPartitionOption &part_option = orig_table_schema.get_part_option();
   const ObPartitionFuncType part_func_type = part_option.get_part_func_type();
-  const auto elements = peg::alter_partition_additions(node);
   alter_table_schema.set_part_level(orig_table_schema.get_part_level());
   if (OB_FAIL(resolve_stored_partition_function(orig_table_schema, false,
       alter_stmt->get_part_fun_exprs(), dummy_part_keys))) {
   } else if (share::schema::PARTITION_LEVEL_ONE == orig_table_schema.get_part_level()) {
     // First-level partitioned table with first-level partitioning
     for (int64_t i = 0; OB_SUCC(ret) && i < elements.size(); ++i) {
-      if (!peg::partition_element(elements[i]).subpartitions.empty()) {
+      if (!elements[i].subpartitions.empty()) {
         ret = OB_ERR_NOT_COMPOSITE_PARTITION;
       }
     }
@@ -1009,11 +1082,11 @@ int ObAlterTableResolver::resolve_add_partition(const peg::Node &node,
     // 2. no_subpart == false: subpart info is specified by clause.
     bool no_subpart = false;
     if (OB_SUCC(ret)) {
-      no_subpart = peg::partition_element(elements[0]).subpartitions.empty();
+      no_subpart = elements[0].subpartitions.empty();
     }
     for (int64_t i = 0; OB_SUCC(ret) && i < elements.size(); ++i) {
-      if ((!no_subpart && peg::partition_element(elements[i]).subpartitions.empty())
-          || (no_subpart && !peg::partition_element(elements[i]).subpartitions.empty())) {
+      if ((!no_subpart && elements[i].subpartitions.empty())
+          || (no_subpart && !elements[i].subpartitions.empty())) {
         ret = OB_NOT_SUPPORTED;
         LOG_USER_ERROR(OB_NOT_SUPPORTED, "Add partition with subpartition and add another partition without subpartition ");
       }
@@ -1110,7 +1183,7 @@ int ObAlterTableResolver::resolve_add_partition(const peg::Node &node,
   return ret;
 }
 
-int ObAlterTableResolver::inner_add_partition(rust::Slice<const peg::Node> elements,
+int ObAlterTableResolver::inner_add_partition(const rust::Vec<command::BoundPartitionElement> &elements,
                                               const ObPartitionFuncType part_type,
                                               const ObPartitionOption &part_option,
                                               ObTableStmt *alter_stmt,
@@ -1120,7 +1193,7 @@ int ObAlterTableResolver::inner_add_partition(rust::Slice<const peg::Node> eleme
   if (elements.empty() || OB_ISNULL(alter_stmt)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (part_option.is_range_part()) {
-    if (elements[0].kind() == peg::NodeKind::ListPartitionElement) {
+    if (elements[0].kind == command::PartitionElementKind::List) {
       ret = OB_ERR_PARSER_SYNTAX;
     } else if (OB_FAIL(resolve_range_partition_elements(alter_stmt,
                                                         elements,
@@ -1130,7 +1203,7 @@ int ObAlterTableResolver::inner_add_partition(rust::Slice<const peg::Node> eleme
                                                         alter_stmt->get_part_values_exprs()))) {
     }
   } else if (part_option.is_list_part()) {
-    if (elements[0].kind() == peg::NodeKind::RangePartitionElement) {
+    if (elements[0].kind == command::PartitionElementKind::Range) {
       ret = OB_ERR_PARTITION_NOT_EXPECT_VALUES_LESS_THAN;
     } else if (OB_FAIL(resolve_list_partition_elements(alter_stmt,
                                                        elements,
@@ -1464,7 +1537,7 @@ int ObAlterTableResolver::resolve_constraint_state(const peg::Node &node)
   return ret;
 }
 
-int ObAlterTableResolver::resolve_drop_partition(const peg::Node &node,
+int ObAlterTableResolver::resolve_drop_partition(const rust::Vec<command::PartitionNameInput> &names,
                                                  const ObTableSchema &orig_table_schema)
 {
   int ret = OB_SUCCESS;
@@ -1472,7 +1545,6 @@ int ObAlterTableResolver::resolve_drop_partition(const peg::Node &node,
     ret = OB_NOT_SUPPORTED;
     LOG_USER_ERROR(OB_NOT_SUPPORTED, "Drop hash partition");
   } else {
-    const auto names = peg::alter_partition_names(node);
     if (names.empty()) {
       ret = OB_ERR_UNEXPECTED;
       SQL_RESV_LOG(WARN, "invalid parse tree", K(ret));
@@ -1486,8 +1558,7 @@ int ObAlterTableResolver::resolve_drop_partition(const peg::Node &node,
           alter_table_stmt->get_alter_table_arg().alter_table_schema_;
       for (int64_t i = 0; OB_SUCC(ret) && i < names.size(); ++i) {
         ObPartition part;
-        const auto partition_text = names[i].text();
-        ObString partition_name(syntax_text(partition_text));
+        const ObString partition_name(syntax_text(names[i].text));
         if (OB_FAIL(part.set_part_name(partition_name))) {
           ret = OB_ALLOCATE_MEMORY_FAILED;
           SQL_RESV_LOG(ERROR, "set partition name failed", K(partition_name), K(ret));
@@ -1506,8 +1577,10 @@ int ObAlterTableResolver::resolve_drop_partition(const peg::Node &node,
   return ret;
 }
 
-int ObAlterTableResolver::resolve_add_subpartition(const peg::Node &node,
-                                                   const ObTableSchema &orig_table_schema)
+int ObAlterTableResolver::resolve_add_subpartition(
+    rust::Slice<const uint8_t> parent,
+    const rust::Vec<command::BoundPartitionElement> &elements,
+    const ObTableSchema &orig_table_schema)
 {
   int ret = OB_SUCCESS;
   ObTableStmt *alter_stmt = get_alter_table_stmt();
@@ -1516,9 +1589,7 @@ int ObAlterTableResolver::resolve_add_subpartition(const peg::Node &node,
   } else if (share::schema::PARTITION_LEVEL_ONE == orig_table_schema.get_part_level()) {
     ret = OB_ERR_NOT_COMPOSITE_PARTITION;
   } else {
-    const auto addition = peg::alter_subpartition_addition(node);
-    const auto parent_text = peg::relation_name(addition.parent).text();
-    ObString partition_name(syntax_text(parent_text));
+    const ObString partition_name(syntax_text(parent));
     const ObPartitionOption &subpart_option = orig_table_schema.get_sub_part_option();
     AlterTableSchema &alter_table_schema = get_alter_table_stmt()->get_alter_table_arg().alter_table_schema_;
     ObSEArray<ObString, 8> dummy_part_keys;
@@ -1548,13 +1619,13 @@ int ObAlterTableResolver::resolve_add_subpartition(const peg::Node &node,
     } else if (OB_FAIL(resolve_stored_partition_function(orig_table_schema, true,
         alter_stmt->get_subpart_fun_exprs(), dummy_part_keys))) {
     } else if (subpart_option.is_range_part()
-               && addition.elements[0].kind() == peg::NodeKind::ListPartitionElement) {
+               && elements[0].kind == command::PartitionElementKind::List) {
       ret = OB_ERR_SUBPARTITION_NOT_EXPECT_VALUES_IN;
     } else if (subpart_option.is_list_part()
-               && addition.elements[0].kind() == peg::NodeKind::RangePartitionElement) {
+               && elements[0].kind == command::PartitionElementKind::Range) {
       ret = OB_ERR_SUBPARTITION_EXPECT_VALUES_IN;
     } else if (subpart_option.is_range_part() || subpart_option.is_list_part()) {
-      if (OB_FAIL(resolve_subpartition_elements(alter_stmt, addition.elements,
+      if (OB_FAIL(resolve_subpartition_elements(alter_stmt, elements,
                                                alter_table_schema, cur_partition))) {
       }
     }
@@ -1571,7 +1642,7 @@ int ObAlterTableResolver::resolve_add_subpartition(const peg::Node &node,
   return ret;
 }
 
-int ObAlterTableResolver::resolve_drop_subpartition(const peg::Node &node,
+int ObAlterTableResolver::resolve_drop_subpartition(const rust::Vec<command::PartitionNameInput> &names,
                                                     const ObTableSchema &orig_table_schema)
 {
   int ret = OB_SUCCESS;
@@ -1582,7 +1653,6 @@ int ObAlterTableResolver::resolve_drop_subpartition(const peg::Node &node,
     LOG_USER_ERROR(OB_NOT_SUPPORTED, "Drop hash subpartition");
   } else {
     ObAlterTableStmt *alter_table_stmt = get_alter_table_stmt();
-    const auto names = peg::alter_partition_names(node);
     if (names.empty() || OB_ISNULL(alter_table_stmt)) {
       ret = OB_ERR_UNEXPECTED;
     } else {
@@ -1591,8 +1661,7 @@ int ObAlterTableResolver::resolve_drop_subpartition(const peg::Node &node,
       ObPartition dummy_part;
       for (int64_t i = 0; OB_SUCC(ret) && i < names.size(); ++i) {
         ObSubPartition subpart;
-        const auto partition_text = names[i].text();
-        ObString partition_name(syntax_text(partition_text));
+        const ObString partition_name(syntax_text(names[i].text));
         if (OB_FAIL(subpart.set_part_name(partition_name))) {
         } else if (OB_FAIL(check_subpart_name(dummy_part, subpart))){
         } else if (OB_FAIL(dummy_part.add_partition(subpart))){
@@ -1613,8 +1682,9 @@ int ObAlterTableResolver::resolve_drop_subpartition(const peg::Node &node,
   return ret;
 }
 
-int ObAlterTableResolver::resolve_exchange_partition(const peg::Node &node,
-                                                     const ObTableSchema &orig_table_schema)
+int ObAlterTableResolver::resolve_exchange_partition(
+    rust::Slice<const uint8_t> name, const command::TableNameInput &table,
+    const ObTableSchema &orig_table_schema)
 {
   int ret = OB_SUCCESS;
   ObPartitionLevel exchange_part_level = orig_table_schema.get_part_level();
@@ -1625,7 +1695,7 @@ int ObAlterTableResolver::resolve_exchange_partition(const peg::Node &node,
   } else if (OB_UNLIKELY(PARTITION_LEVEL_ZERO == orig_table_schema.get_part_level())) {
     ret = OB_ERR_PARTITION_MGMT_ON_NONPARTITIONED;
     LOG_USER_ERROR(OB_ERR_PARTITION_MGMT_ON_NONPARTITIONED);
-  } else if (OB_FAIL(resolve_exchange_partition_stmt(node, orig_table_schema, exchange_table_schema, orig_part_name))) {
+  } else if (OB_FAIL(resolve_exchange_partition_stmt(name, table, orig_table_schema, exchange_table_schema, orig_part_name))) {
   } else if (OB_ISNULL(exchange_table_schema)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (exchange_table_schema->is_partitioned_table()) {
@@ -1645,7 +1715,8 @@ int ObAlterTableResolver::resolve_exchange_partition(const peg::Node &node,
 
 
 int ObAlterTableResolver::resolve_exchange_partition_stmt(
-    const peg::Node &node,
+    rust::Slice<const uint8_t> name,
+    const command::TableNameInput &table,
     const ObTableSchema &orig_table_schema,
     const ObTableSchema *&exchange_table_schema,
     ObString &orig_part_name)
@@ -1656,11 +1727,10 @@ int ObAlterTableResolver::resolve_exchange_partition_stmt(
   } else {
     ObString exchange_table_name;
     ObString exchange_db_name;
-    const peg::Node *second_node = &peg::alter_partition_exchange_table(node);
+    bool database_explicit = false;
     ObCStringHelper helper;
-    if (OB_FAIL(resolve_table_relation_node(second_node,
-                                            exchange_table_name,
-                                            exchange_db_name))){
+    if (OB_FAIL(resolve_table_name(syntax_text(table.table), table.has_database, syntax_text(table.database),
+                                   exchange_table_name, exchange_db_name, database_explicit))) {
     } else if (0 == exchange_db_name.compare(session_info_->get_database_name()) && 0 == exchange_table_name.compare(orig_table_schema.get_table_name())) {
       ret = OB_ERR_NONUNIQ_TABLE;
       LOG_USER_ERROR(OB_ERR_NONUNIQ_TABLE, exchange_table_name.length(), exchange_table_name.ptr());
@@ -1677,9 +1747,7 @@ int ObAlterTableResolver::resolve_exchange_partition_stmt(
     } else if (OB_ISNULL(exchange_table_schema)) {
       ret = OB_TABLE_NOT_EXIST;
     } else {
-      const auto &name = peg::alter_partition_exchange_name(node);
-      const auto name_text = name.text();
-      OZ(ob_write_string(*allocator_, syntax_text(name_text), orig_part_name));
+      OZ(ob_write_string(*allocator_, syntax_text(name), orig_part_name));
     }
   }
   return ret;
@@ -2099,12 +2167,10 @@ int ObAlterTableResolver::resolve_drop_primary(rust::Slice<const peg::Node> acti
 
 
 int ObAlterTableResolver::resolve_index_options(rust::Slice<const peg::Node> actions,
-                                                const peg::Node &node,
-                                                bool &is_add_index)
+                                                const peg::Node &node)
 {
   int ret = OB_SUCCESS;
   switch (node.kind()) {
-    case peg::NodeKind::IndexAdd: is_add_index = true; break;
     case peg::NodeKind::IndexDrop: OZ(resolve_drop_index(node)); break;
     case peg::NodeKind::IndexRename: OZ(resolve_rename_index(node)); break;
     case peg::NodeKind::IndexVisibility: OZ(resolve_index_visibility(node)); break;
@@ -2189,102 +2255,8 @@ int ObAlterTableResolver::resolve_constraint_options(const peg::Node &node, cons
   return ret;
 }
 
-int ObAlterTableResolver::resolve_partition_options(const peg::Node &node)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(session_info_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    ObAlterTableStmt *alter_table_stmt = get_alter_table_stmt();
-    if (OB_ISNULL(alter_table_stmt)) {
-      ret = OB_ERR_UNEXPECTED;
-      SQL_RESV_LOG(WARN, "alter table stmt should not be null", K(ret));
-    }
-
-    if (OB_SUCC(ret)) {
-      const ObPartitionLevel part_level = table_schema_->get_part_level();
-      if (peg::NodeKind::Repartition != node.kind()
-          && PARTITION_LEVEL_ZERO == part_level) {
-        ret = OB_ERR_PARTITION_MGMT_ON_NONPARTITIONED;
-      }
-    }
-    if (OB_SUCC(ret)) {
-      switch(node.kind()) {
-        case peg::NodeKind::PartitionAdd: {
-          if (OB_FAIL(resolve_add_partition(node, *table_schema_))) {
-          } else {
-            alter_table_stmt->get_alter_table_arg().alter_part_type_ =
-                ObAlterTableArg::ADD_PARTITION;
-          }
-          break;
-        }
-        case peg::NodeKind::PartitionDrop: {
-          if (OB_FAIL(resolve_drop_partition(node, *table_schema_))) {
-          } else {
-            alter_table_stmt->get_alter_table_arg().is_update_global_indexes_ = true;
-            alter_table_stmt->get_alter_table_arg().alter_part_type_ = ObAlterTableArg::DROP_PARTITION;
-          }
-          break;
-        }
-        case peg::NodeKind::SubpartitionAdd: {
-          if (OB_FAIL(resolve_add_subpartition(node, *table_schema_))) {
-          } else {
-            alter_table_stmt->get_alter_table_arg().alter_part_type_ = ObAlterTableArg::ADD_SUB_PARTITION;
-          }
-          break;
-        }
-        case peg::NodeKind::SubpartitionDrop: {
-          if (OB_FAIL(resolve_drop_subpartition(node, *table_schema_))) {
-          } else {
-            alter_table_stmt->get_alter_table_arg().is_update_global_indexes_ = true;
-            alter_table_stmt->get_alter_table_arg().alter_part_type_ = ObAlterTableArg::DROP_SUB_PARTITION;
-          }
-          break;
-        }
-        case peg::NodeKind::Repartition: {
-          alter_table_stmt->get_alter_table_arg().alter_part_type_ =
-            ObAlterTableArg::REPARTITION_TABLE;
-          if (OB_FAIL(resolve_partitioned_partition(node, *table_schema_))) {
-          }
-          break;
-        }
-        case peg::NodeKind::PartitionTruncate: {
-              if (OB_FAIL(resolve_drop_partition(node, *table_schema_))) {
-          } else {
-            alter_table_stmt->get_alter_table_arg().is_update_global_indexes_ = true;
-            alter_table_stmt->get_alter_table_arg().alter_part_type_ = ObAlterTableArg::TRUNCATE_PARTITION;
-          }
-          break;
-        }
-        case peg::NodeKind::SubpartitionTruncate: {
-          if (OB_FAIL(resolve_drop_subpartition(node, *table_schema_))) {
-          } else {
-            alter_table_stmt->get_alter_table_arg().is_update_global_indexes_ = true;
-            alter_table_stmt->get_alter_table_arg().alter_part_type_ = ObAlterTableArg::TRUNCATE_SUB_PARTITION;
-          }
-          break;
-        }
-        case peg::NodeKind::PartitionExchange: {
-          if (OB_FAIL(resolve_exchange_partition(node, *table_schema_))) {
-          } else {
-            alter_table_stmt->get_alter_table_arg().alter_part_type_ = ObAlterTableArg::EXCHANGE_PARTITION;
-          }
-          break;
-        }
-        default: {
-          ret = OB_ERR_UNEXPECTED;
-          SQL_RESV_LOG(WARN, "Unknown alter partition option %d!",
-                       "option type", node.kind(), K(ret));
-          break;
-        }
-      }
-    }
-  }
-  return ret;
-}
-
-int ObAlterTableResolver::resolve_partitioned_partition(const peg::Node &node,
-                                                        const ObTableSchema &origin_table_schema)
+int ObAlterTableResolver::apply_repartition(const command::BoundPartition &partition,
+                                             const ObTableSchema &origin_table_schema)
 {
   int ret = OB_SUCCESS;
   ObAlterTableStmt *alter_table_stmt = get_alter_table_stmt();
@@ -2307,7 +2279,7 @@ int ObAlterTableResolver::resolve_partitioned_partition(const peg::Node &node,
       table_schema.reset_column_part_key_info();
     }
     if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(resolve_partition_node(alter_table_stmt, peg::alter_partition_definition(node), table_schema))) {
+    } else if (OB_FAIL(apply_partition(alter_table_stmt, partition, table_schema))) {
     } else if (OB_FAIL(table_schema.check_primary_key_cover_partition_column())) {
     } else if (OB_FAIL(table_schema.set_origin_table_name(origin_table_name))) {
     } else if (OB_FAIL(table_schema.set_origin_database_name(origin_database_name))) {
