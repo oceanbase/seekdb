@@ -23,6 +23,7 @@
 #include <pthread.h>
 #endif
 #include <time.h>
+#include "lib/lock/mutex.h"
 #include "lib/time/Time.h"
 #include "lib/ob_define.h"
 #include "lib/oblog/ob_log.h"
@@ -74,6 +75,13 @@ public:
     }
     return ret;
   }
+
+  // Timed wait with a relative timeout in microseconds. Returns 0 when woken,
+  // ETIMEDOUT on timeout, or another errno value on failure. The mutex must be
+  // held by the caller and is still held on return (the pthread_cond_timedwait
+  // contract). Internally waits on the monotonic clock on Linux (see the
+  // ctor's condattr) and steady_clock on Windows.
+  inline int timed_wait_us(const Mutex& mutex, const int64_t timeout_us) const;
 private:
   DISALLOW_COPY_AND_ASSIGN(Cond);
 private:
@@ -154,4 +162,18 @@ Cond::timed_wait_impl(const M& mutex, const ObSysTime& timeout) const
   return ret;
 }
 }// end namespace
+
+inline int obutil::Cond::timed_wait_us(const Mutex& mutex, const int64_t timeout_us) const
+{
+  typedef Mutex::LockState LockState;
+  LockState state;
+  mutex.unlock(state);
+  // Cond's condattr selects CLOCK_MONOTONIC on Linux (see the ctor), so the
+  // helper is called with use_monotonic=true; on macOS it maps to
+  // pthread_cond_timedwait_relative_np and on Windows to a steady_clock
+  // wait_for — all three take the timeout as a relative duration.
+  const int rc = ob_pthread_cond_timedwait_us(&_cond, state.mutex, timeout_us, true);
+  mutex.lock(state);
+  return rc;
+}
 #endif

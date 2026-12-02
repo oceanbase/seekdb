@@ -23,13 +23,6 @@
 #include <stdio.h>
 #include <errno.h>
 #ifndef _WIN32
-#include <pthread.h>
-#else
-#include <mutex>
-#include <condition_variable>
-#include <chrono>
-#endif
-#ifndef _WIN32
 #include <sys/time.h>
 #else
 // Windows: sys/time.h not needed, use winsock2 for timeval and windows.h for time functions
@@ -58,6 +51,13 @@ inline int gettimeofday(struct timeval* tp, void* tzp) {
   return 0;
 }
 #endif
+// Lock and cond primitives come from the lib/lock wrappers: obutil::Mutex and
+// obutil::Cond are std-based on Windows and pthread-based on POSIX, so the
+// hash utilities below need no pthread/std synchronization includes of their
+// own. ObRWLock serves the Linux rwlock DefendMode.
+#include "lib/lock/mutex.h"
+#include "lib/lock/cond.h"
+#include "lib/lock/ob_rwlock.h"
 #include <algorithm>
 #include <typeinfo>
 #include <type_traits>
@@ -149,31 +149,14 @@ int get_chained_hash_value(const bool inited, const Key &key, Node *bucket, Valu
   }
   return ret;
 }
-// Keep native synchronization lifetime inside the owning wrapper, rather than
-// making the container decide which platforms need resource cleanup.
-// On Windows the pthread-native overloads are gone together with the
-// devdeps-pthreads dependency; the generic template fallback below covers
-// std::mutex / std::shared_mutex / ob_pthread_spinlock_t / std::condition_variable,
-// which are all ready after construction and need no explicit destroy.
-#if !defined(_WIN32)
-inline int init_hash_sync(pthread_rwlock_t &value) { return pthread_rwlock_init(&value, NULL); }
-inline int init_hash_sync(pthread_mutex_t &value) { return pthread_mutex_init(&value, NULL); }
-#if !defined(__APPLE__)
-// macOS implements pthread_spinlock_t as an alias of pthread_mutex_t.
-inline int init_hash_sync(pthread_spinlock_t &value) { return pthread_spin_init(&value, PTHREAD_PROCESS_PRIVATE); }
-#endif
-inline int init_hash_sync(pthread_cond_t &value) { return pthread_cond_init(&value, NULL); }
-#endif
+// Every lock/cond type used here (obutil::Mutex, obutil::Cond, ObRWLock,
+// SpinRWLock, ob_pthread_spinlock_t, NLock/NCond) is ready after construction
+// and needs no explicit init/destroy — except the spin lock, whose POSIX
+// native init goes through the ob_pthread_spin_* compat layer. The generic
+// fallbacks below cover everything else.
+inline int init_hash_sync(ob_pthread_spinlock_t &value) { return ob_pthread_spin_init(&value, PTHREAD_PROCESS_PRIVATE); }
+inline void destroy_hash_sync(ob_pthread_spinlock_t &value) { ob_pthread_spin_destroy(&value); }
 template <typename T> inline int init_hash_sync(T &) { return 0; }
-
-#if !defined(_WIN32)
-inline void destroy_hash_sync(pthread_rwlock_t &value) { pthread_rwlock_destroy(&value); }
-inline void destroy_hash_sync(pthread_mutex_t &value) { pthread_mutex_destroy(&value); }
-#if !defined(__APPLE__)
-inline void destroy_hash_sync(pthread_spinlock_t &value) { pthread_spin_destroy(&value); }
-#endif
-inline void destroy_hash_sync(pthread_cond_t &value) { pthread_cond_destroy(&value); }
-#endif
 template <typename T> inline void destroy_hash_sync(T &) {}
 
 template <typename T>
@@ -263,14 +246,14 @@ private:
   ob_pthread_spinlock_t *spin_;
 };
 
-#ifdef _WIN32
 class MutexLocker
 {
 public:
-  explicit MutexLocker(std::mutex &mutex) : succ_(false), mutex_(NULL)
+  explicit MutexLocker(obutil::Mutex &mutex) : succ_(false), mutex_(NULL)
   {
-    // std::mutex::lock() has no error return; treat the acquisition as always
-    // successful, matching the pthreads4w behaviour it replaces.
+    // ObUtilMutex::lock() has no error return: it logs (and asserts/throws on)
+    // native failures internally, so treat the acquisition as unconditional —
+    // the same contract the previous Windows std::mutex path used.
     mutex.lock();
     mutex_ = &mutex;
     succ_ = true;
@@ -289,53 +272,20 @@ private:
   MutexLocker() {}
 private:
   bool succ_;
-  std::mutex *mutex_;
+  obutil::Mutex *mutex_;
 };
-#else
-class MutexLocker
-{
-public:
-  explicit MutexLocker(pthread_mutex_t &mutex) : succ_(false), mutex_(NULL)
-  {
-    int pret = pthread_mutex_lock(&mutex);
-    if (0 != pret) {
-      HASH_WRITE_LOG_RET(HASH_WARNING, OB_ERR_SYS, "lock mutex fail errno=%u", pret);
-    } else {
-      //HASH_WRITE_LOG(HASH_DEBUG, "lock mutex succ mutex=%p", &mutex);
-      mutex_ = &mutex;
-      succ_ = true;
-    }
-  }
-  ~MutexLocker()
-  {
-    if (NULL != mutex_) {
-      (void)pthread_mutex_unlock(mutex_);
-      //HASH_WRITE_LOG(HASH_DEBUG, "unlock mutex succ mutex=%p", mutex_);
-    }
-  }
-  bool lock_succ() const
-  {
-    return succ_;
-  }
-private:
-  MutexLocker() {}
-private:
-  bool succ_;
-  pthread_mutex_t *mutex_;
-};
-#endif
 
-#ifdef _WIN32
 class MutexWaiter
 {
 public:
   MutexWaiter() {}
   ~MutexWaiter() {}
-  int operator()(std::condition_variable &cond, std::mutex &lock, struct timespec &ts)
+  int operator()(obutil::Cond &cond, obutil::Mutex &lock, struct timespec &ts)
   {
-    // Callers pass an absolute epoch-microseconds deadline in ts (see the
-    // microseconds_to_ts users); std::condition_variable waits on a relative
-    // duration, so convert it back and clamp to a non-negative wait.
+    // Callers pass an absolute epoch-microseconds deadline in ts (wall clock,
+    // see the microseconds_to_ts users); the cond waits on a relative duration
+    // (monotonic on Linux, steady_clock on Windows), so convert it back and
+    // clamp to a non-negative wait.
     struct timeval now_tv;
     (void)gettimeofday(&now_tv, NULL);
     const int64_t abs_us = (int64_t)ts.tv_sec * 1000000 + (int64_t)ts.tv_nsec / 1000;
@@ -344,60 +294,31 @@ public:
     if (rel_us < 0) {
       rel_us = 0;
     }
-    // The caller holds the mutex (bucket_lock_cond); adopt_lock hands it to
-    // the condition_variable and release() keeps it locked on return, matching
-    // the pthread_cond_timedwait contract.
-    std::unique_lock<std::mutex> ul(lock, std::adopt_lock);
-    const std::cv_status status = cond.wait_for(ul, std::chrono::microseconds(rel_us));
-    (void)ul.release();
-    return (std::cv_status::timeout == status) ? ETIMEDOUT : 0;
+    // The caller holds the mutex (bucket_lock_cond); timed_wait_us unlocks it
+    // for the wait and keeps it locked on return, matching the
+    // pthread_cond_timedwait contract. Returns 0 or ETIMEDOUT.
+    return cond.timed_wait_us(lock, rel_us);
   }
 };
-#else
-class MutexWaiter
-{
-public:
-  MutexWaiter() {}
-  ~MutexWaiter() {}
-  int operator()(pthread_cond_t &cond, pthread_mutex_t &lock, struct timespec &ts)
-  {
-    return pthread_cond_timedwait(&cond, &lock, &ts);
-  }
-};
-#endif
 
-#ifdef _WIN32
 class MutexBroadCaster
 {
 public:
   MutexBroadCaster() {}
   ~MutexBroadCaster() {}
-  int operator()(std::condition_variable &cond)
+  int operator()(obutil::Cond &cond)
   {
-    cond.notify_all();
+    cond.broadcast();
     return 0;
   }
 };
-#else
-class MutexBroadCaster
-{
-public:
-  MutexBroadCaster() {}
-  ~MutexBroadCaster() {}
-  int operator()(pthread_cond_t &cond)
-  {
-    return pthread_cond_broadcast(&cond);
-  }
-};
-#endif
 
-#if !defined(_WIN32)
 class ReadLocker
 {
 public:
-  explicit ReadLocker(pthread_rwlock_t &rwlock) : succ_(false), rwlock_(NULL)
+  explicit ReadLocker(obsys::ObRWLock &rwlock) : succ_(false), rwlock_(NULL)
   {
-    int pret = pthread_rwlock_rdlock(&rwlock);
+    int pret = rwlock.rlock()->lock();
     if (0 != pret) {
       HASH_WRITE_LOG_RET(HASH_WARNING, OB_ERR_SYS, "rdlock rwlock fail errno=%u", pret);
     } else {
@@ -409,7 +330,7 @@ public:
   ~ReadLocker()
   {
     if (NULL != rwlock_) {
-      pthread_rwlock_unlock(rwlock_);
+      (void)rwlock_->rlock()->unlock();
       //HASH_WRITE_LOG(HASH_DEBUG, "unlock rwlock succ rwlock=%p", rwlock_);
     }
   }
@@ -421,15 +342,15 @@ private:
   ReadLocker() {}
 private:
   bool succ_;
-  pthread_rwlock_t *rwlock_;
+  obsys::ObRWLock *rwlock_;
 };
 
 class WriteLocker
 {
 public:
-  explicit WriteLocker(pthread_rwlock_t &rwlock) : succ_(false), rwlock_(NULL)
+  explicit WriteLocker(obsys::ObRWLock &rwlock) : succ_(false), rwlock_(NULL)
   {
-    int pret = pthread_rwlock_wrlock(&rwlock);
+    int pret = rwlock.wlock()->lock();
     if (0 != pret) {
       HASH_WRITE_LOG_RET(HASH_WARNING, OB_ERR_SYS, "wrlock wrlock fail errno=%u", pret);
     } else {
@@ -441,7 +362,7 @@ public:
   ~WriteLocker()
   {
     if (NULL != rwlock_) {
-      pthread_rwlock_unlock(rwlock_);
+      (void)rwlock_->wlock()->unlock();
       //HASH_WRITE_LOG(HASH_DEBUG, "unlock rwlock succ rwlock=%p", rwlock_);
     }
   }
@@ -453,30 +374,8 @@ private:
   WriteLocker() {}
 private:
   bool succ_;
-  pthread_rwlock_t *rwlock_;
+  obsys::ObRWLock *rwlock_;
 };
-
-class RWLockIniter
-{
-public:
-  explicit RWLockIniter(pthread_rwlock_t &rwlock) : succ_(false)
-  {
-    if (0 != pthread_rwlock_init(&rwlock, NULL)) {
-      HASH_WRITE_LOG_RET(HASH_WARNING, OB_ERR_SYS, "init rwlock fail errno=%u rwlock=%p", errno, (void*)&rwlock);
-    } else {
-      succ_ = true;
-    }
-  }
-  bool lock_succ() const
-  {
-    return succ_;
-  }
-private:
-  RWLockIniter();
-private:
-  bool succ_;
-};
-#endif // !defined(_WIN32)
 
 class LatchReadLocker
 {
@@ -621,14 +520,14 @@ private:
   bool succ_;
 };
 
-#ifdef _WIN32
 class MutexIniter
 {
 public:
-  explicit MutexIniter(std::mutex &mutex) : succ_(true)
+  explicit MutexIniter(obutil::Mutex &mutex) : succ_(true)
   {
     (void)mutex;
-    // std::mutex is ready after construction; nothing to initialize.
+    // obutil::Mutex initializes its native primitive in its own constructor;
+    // nothing to initialize here.
   }
   bool lock_succ() const
   {
@@ -639,28 +538,6 @@ private:
 private:
   bool succ_;
 };
-#else
-class MutexIniter
-{
-public:
-  explicit MutexIniter(pthread_mutex_t &mutex) : succ_(false)
-  {
-    if (0 != pthread_mutex_init(&mutex, NULL)) {
-      HASH_WRITE_LOG_RET(HASH_WARNING, OB_ERR_SYS, "init mutex fail errno=%u mutex=%p", errno, (void*)&mutex);
-    } else {
-      succ_ = true;
-    }
-  }
-  bool lock_succ() const
-  {
-    return succ_;
-  }
-private:
-  MutexIniter();
-private:
-  bool succ_;
-};
-#endif
 
 class NLock
 {
@@ -700,21 +577,14 @@ private:
 class NullLocker
 {
 public:
-#ifndef _WIN32
-  explicit NullLocker(pthread_mutex_t &mutex)
+  // Accepts any lock type (NLock, ob_pthread_spinlock_t, obutil::Mutex, ...);
+  // performs no locking.
+  template <typename T>
+  explicit NullLocker(T &lock)
   {
-    pthread_mutex_t *usr = NULL;
-    usr = &mutex;
+    T *usr = &lock;
     UNUSED(usr);
-    //HASH_WRITE_LOG(HASH_DEBUG, "nulllocker lock succ mutex=%p", &mutex);
-  }
-#endif
-  explicit NullLocker(NLock &nlock)
-  {
-    NLock *usr = NULL;
-    usr = &nlock;
-    UNUSED(usr);
-    //HASH_WRITE_LOG(HASH_DEBUG, "nulllocker lock succ nlock=%p", &nlock);
+    //HASH_WRITE_LOG(HASH_DEBUG, "nulllocker lock succ");
   }
   ~NullLocker()
   {
@@ -773,11 +643,7 @@ struct ReadWriteDefendMode
 {
   typedef MutexLocker readlocker;   // Use mutex for read (safe, but no concurrent reads)
   typedef MutexLocker writelocker;  // Use mutex for write
-#ifdef _WIN32
-  typedef std::mutex lock_type;
-#else
-  typedef pthread_mutex_t lock_type;
-#endif
+  typedef obutil::Mutex lock_type;
   typedef NCond cond_type;
   typedef MutexIniter lock_initer;
   typedef NWaiter<lock_type> cond_waiter;
@@ -788,9 +654,9 @@ struct ReadWriteDefendMode
 {
   typedef ReadLocker readlocker;
   typedef WriteLocker writelocker;
-  typedef pthread_rwlock_t lock_type;
+  typedef obsys::ObRWLock lock_type;
   typedef NCond cond_type;
-  typedef RWLockIniter lock_initer;
+  typedef NullIniter lock_initer;
   typedef NWaiter<lock_type> cond_waiter;
   typedef NBroadCaster cond_broadcaster;
 };
@@ -805,7 +671,6 @@ struct SpinReadWriteDefendMode
   typedef NWaiter<lock_type> cond_waiter;
   typedef NBroadCaster cond_broadcaster;
 };
-#ifdef _WIN32
 struct SpinMutexDefendMode
 {
   typedef NullLocker readlocker;
@@ -816,41 +681,16 @@ struct SpinMutexDefendMode
   typedef NWaiter<lock_type> cond_waiter;
   typedef NBroadCaster cond_broadcaster;
 };
-#else
-struct SpinMutexDefendMode
-{
-  typedef NullLocker readlocker;
-  typedef SpinLocker writelocker;
-  typedef pthread_spinlock_t lock_type;
-  typedef NCond cond_type;
-  typedef SpinIniter lock_initer;
-  typedef NWaiter<lock_type> cond_waiter;
-  typedef NBroadCaster cond_broadcaster;
-};
-#endif
-#ifdef _WIN32
 struct MultiWriteDefendMode
 {
   typedef MutexLocker readlocker;
   typedef MutexLocker writelocker;
-  typedef std::mutex lock_type;
-  typedef std::condition_variable cond_type;
+  typedef obutil::Mutex lock_type;
+  typedef obutil::Cond cond_type;
   typedef MutexIniter lock_initer;
   typedef MutexWaiter cond_waiter;
   typedef MutexBroadCaster cond_broadcaster;
 };
-#else
-struct MultiWriteDefendMode
-{
-  typedef MutexLocker readlocker;
-  typedef MutexLocker writelocker;
-  typedef pthread_mutex_t lock_type;
-  typedef pthread_cond_t cond_type;
-  typedef MutexIniter lock_initer;
-  typedef MutexWaiter cond_waiter;
-  typedef MutexBroadCaster cond_broadcaster;
-};
-#endif
 struct NoPthreadDefendMode
 {
   typedef NullLocker readlocker;
