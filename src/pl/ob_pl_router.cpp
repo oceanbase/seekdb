@@ -208,6 +208,9 @@ int ObPLRouter::simple_resolve(ObPLFunctionAST &func_ast, ObString &route_sql, b
         if (compilation->has_return) {
           func_ast.set_return();
         }
+        if (compilation->has_signal) {
+          func_ast.set_contains_sql();
+        }
         NativeSqlPrepareContext context{inner_allocator_, session_info_, schema_guard_, pl_sql_runtime_, func_ast};
         std::vector<NativeCommand> commands;
         OZ (prepare_routine_sql(context, compilation->sql_commands, commands, &route_sql));

@@ -161,19 +161,19 @@ pub fn condition_error_code(node: &Node) -> u64 {
     node.children[0].value
 }
 
-pub(crate) fn signal_has_condition(node: &Node) -> bool {
+pub fn signal_has_condition(node: &Node) -> bool {
     node.children[0].kind != Kind::Missing
 }
 
-pub(crate) fn signal_condition(node: &Node) -> &Node {
+pub fn signal_condition(node: &Node) -> &Node {
     &node.children[0]
 }
 
-pub(crate) fn signal_items(node: &Node) -> &[Node] {
+pub fn signal_items(node: &Node) -> &[Node] {
     &node.children[1].children
 }
 
-pub(crate) fn signal_item_name(node: &Node) -> &str {
+pub fn signal_item_name(node: &Node) -> &str {
     match node.value {
         0 => "CLASS_ORIGIN",
         1 => "SUBCLASS_ORIGIN",
@@ -191,7 +191,7 @@ pub(crate) fn signal_item_name(node: &Node) -> &str {
     }
 }
 
-pub(crate) fn signal_item_expression(node: &Node) -> &Node {
+pub fn signal_item_expression(node: &Node) -> &Node {
     &node.children[0]
 }
 

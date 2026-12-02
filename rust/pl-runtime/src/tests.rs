@@ -38,7 +38,7 @@ fn compiles_and_runs_a_decimal_procedure_from_stored_source() {
         ParseMode::Routine,
         StackBounds { low: 0, high: usize::MAX },
     ).unwrap_or_else(|_| panic!("stored procedure should parse"));
-    let compiled = compile_routine(parsed.root(), stored_source, &parameters, None, OverflowPolicy::Error)
+    let compiled = compile_routine(parsed.root(), stored_source, &parameters, None, OverflowPolicy::Error, 0)
         .expect("stored procedure should bind")
         .expect("stored procedure should be supported");
     let value = |text: &[u8]| Value::Decimal(Arc::new(Decimal::from_sql_text(text).unwrap()));
@@ -78,7 +78,7 @@ fn compiled_select_into_binds_scope_slots_and_consumes_the_reply() {
         source, SqlMode::default(), ParseMode::Routine,
         StackBounds { low: 0, high: usize::MAX },
     ).unwrap_or_else(|_| panic!("stored procedure should parse"));
-    let compiled = compile_routine(parsed.root(), source, &parameters, None, OverflowPolicy::Error)
+    let compiled = compile_routine(parsed.root(), source, &parameters, None, OverflowPolicy::Error, 0)
         .unwrap()
         .expect("SELECT INTO should compile");
     assert_eq!(compiled.sql_commands[0].sql, b"SELECT f.amount FROM figures f WHERE f.id = :0");

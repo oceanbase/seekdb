@@ -1053,7 +1053,7 @@ int compile_routine_body(const share::schema::ObRoutineInfo &routine, const Pars
   auto compilation = runtime::compile_body(*syntax.statement(),
                                            {reinterpret_cast<const uint8_t *>(source.ptr()), static_cast<size_t>(source.length())},
                                            {parameters.data(), parameters.size()},
-                                           result_type, is_strict_mode(mode));
+                                           result_type, is_strict_mode(mode), OB_ERR_WRONG_VALUE_FOR_VAR);
   if (compilation.status == BodyStatus::Unsupported) {
     return OB_SUCCESS;
   }
@@ -1107,6 +1107,13 @@ int compile_routine_body(const share::schema::ObRoutineInfo &routine, const Pars
     case BodyStatus::BadSqlState:
       LOG_USER_ERROR(OB_ER_SP_BAD_SQLSTATE, name.length(), name.ptr());
       return OB_ER_SP_BAD_SQLSTATE;
+    case BodyStatus::InvalidSignalCondition:
+      return OB_ERR_SP_BAD_CONDITION_TYPE;
+    case BodyStatus::DuplicateSignalItem:
+      LOG_USER_ERROR(OB_ERR_DUP_SIGNAL_SET, identifier_text.convert(name));
+      return OB_ERR_DUP_SIGNAL_SET;
+    case BodyStatus::ResignalOutsideHandler:
+      return OB_ERR_RESIGNAL_WITHOUT_ACTIVE_HANDLER;
     case BodyStatus::DuplicateHandler:
       LOG_USER_ERROR(OB_ERR_SP_DUP_HANDLER);
       return OB_ERR_SP_DUP_HANDLER;

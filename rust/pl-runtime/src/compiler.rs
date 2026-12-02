@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{Address, Handler, Instruction, Matcher, Program, Slot};
+use crate::{Address, Handler, Instruction, Matcher, Program, SignalOperands, SignalTarget, Slot};
 use sql_decimal::{Decimal, DecimalType, DeclarationError};
 use sql_parser::{
     bind_integer_declaration, embedded_sql_symbols,
@@ -25,7 +25,8 @@ use sql_parser::{
         control_body, control_condition, control_has_alternative, declaration_default,
         declaration_has_default, declaration_names, declaration_type, handler_body,
         handler_conditions, handler_continues, return_expression, routine_body,
-        routine_sql_statement,
+        routine_sql_statement, signal_condition, signal_has_condition, signal_item_expression,
+        signal_item_name, signal_items,
     },
     routine_sql_targets, setting_assignments, BinaryOperator, IntegerDeclaration,
     IntegerDeclarationError, LiteralKind, Node, NodeKind, SqlSymbolBinding, TypeName,
@@ -60,6 +61,9 @@ pub enum CompileError {
     DuplicateCondition(Vec<u8>),
     UnknownCondition(Vec<u8>),
     DuplicateHandler,
+    InvalidSignalCondition,
+    DuplicateSignalItem(&'static str),
+    ResignalOutsideHandler,
     BadSqlState(Vec<u8>),
     DeclarationAfterHandler,
     Unsupported,
@@ -71,6 +75,7 @@ pub struct CompiledBody {
     pub outputs: Vec<Slot>,
     pub has_return: bool,
     pub has_handlers: bool,
+    pub has_signal: bool,
     pub sql_commands: Vec<BoundSql>,
 }
 
@@ -112,10 +117,60 @@ enum BlockDeclaration<'a> {
     },
 }
 
+enum SignalItem<'a> {
+    Errno(Input<'a>),
+    Message(Value),
+}
+
+struct SignalStatement<'a> {
+    resignal: bool,
+    condition: Option<&'a Node>,
+    items: Vec<SignalItem<'a>>,
+}
+
+impl<'a> SignalStatement<'a> {
+    fn decode(node: &'a Node) -> Option<Self> {
+        let items = signal_items(node)
+            .iter()
+            .map(|item| {
+                let value = signal_item_expression(item);
+                match signal_item_name(item) {
+                    "MYSQL_ERRNO" => match Input::decode(value)? {
+                        input @ (Input::Variable(_) | Input::Literal(Value::Null)) => {
+                            Some(SignalItem::Errno(input))
+                        }
+                        Input::Integer(value) if i32::try_from(value).is_ok() => {
+                            Some(SignalItem::Errno(Input::Integer(value)))
+                        }
+                        _ => None,
+                    },
+                    "MESSAGE_TEXT" => {
+                        let literal = value.as_literal()?;
+                        match literal.kind {
+                            LiteralKind::String => {
+                                Some(SignalItem::Message(Value::Binary(Arc::from(literal.text))))
+                            }
+                            LiteralKind::Null => Some(SignalItem::Message(Value::Null)),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                }
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(Self {
+            resignal: node.kind() == NodeKind::PlResignal,
+            condition: signal_has_condition(node).then(|| signal_condition(node)),
+            items,
+        })
+    }
+}
+
 enum Statement<'a> {
     Block(Block<'a>),
     Set(Vec<(&'a [u8], Input<'a>)>),
     Return(Input<'a>),
+    Signal(SignalStatement<'a>),
     Sql {
         statement: &'a Node,
         targets: Vec<&'a [u8]>,
@@ -184,6 +239,9 @@ impl<'a> Statement<'a> {
         match statement.kind() {
             NodeKind::PlBlock => Some(Self::Block(Block::decode(statement, depth)?)),
             NodeKind::PlReturn => Some(Self::Return(Input::decode(return_expression(statement))?)),
+            NodeKind::PlSignal | NodeKind::PlResignal => {
+                Some(Self::Signal(SignalStatement::decode(statement)?))
+            }
             NodeKind::PlSql => {
                 let targets = routine_sql_targets(statement)?;
                 Some(Self::Sql {
@@ -387,6 +445,8 @@ struct Binder<'a> {
     sql_commands: Vec<BoundSql>,
     handlers: Vec<BoundHandler>,
     active_handlers: Vec<usize>,
+    handler_depth: usize,
+    invalid_signal_item_code: i32,
 }
 
 impl<'a> Binder<'a> {
@@ -564,7 +624,9 @@ impl<'a> Binder<'a> {
                     });
                     let entry = self.instructions.len();
                     self.scopes.push(Scope::default());
+                    self.handler_depth += 1;
                     self.bind_statements(body)?;
+                    self.handler_depth -= 1;
                     self.scopes.pop();
                     self.instructions.push(Instruction::EndHandler);
                     let mut filters = Vec::with_capacity(conditions.len());
@@ -610,36 +672,107 @@ impl<'a> Binder<'a> {
         Ok(())
     }
 
+    fn lookup_condition(&self, name: &[u8]) -> Result<&'a Node, CompileError> {
+        let key = name.to_ascii_lowercase();
+        self.scopes
+            .iter()
+            .rev()
+            .find_map(|scope| scope.conditions.get(&key).copied())
+            .ok_or_else(|| CompileError::UnknownCondition(name.to_vec()))
+    }
+
+    fn bind_sqlstate(node: &Node) -> Result<[u8; 5], CompileError> {
+        let state = condition_sqlstate(node);
+        <[u8; 5]>::try_from(state)
+            .ok()
+            .filter(|state| {
+                !state.starts_with(b"00")
+                    && state
+                        .iter()
+                        .all(|byte| byte.is_ascii_digit() || byte.is_ascii_uppercase())
+            })
+            .ok_or_else(|| CompileError::BadSqlState(state.to_vec()))
+    }
+
     fn bind_matcher(&self, node: &Node) -> Result<Matcher, CompileError> {
         let node = match node.kind() {
             NodeKind::SqlException => return Ok(Matcher::Exception),
             NodeKind::SqlWarning => return Ok(Matcher::Warning),
             NodeKind::SqlNotFound => return Ok(Matcher::NotFound),
-            NodeKind::Ident => {
-                let name = node.as_text();
-                let key = name.to_ascii_lowercase();
-                self.scopes
-                    .iter()
-                    .rev()
-                    .find_map(|scope| scope.conditions.get(&key).copied())
-                    .ok_or_else(|| CompileError::UnknownCondition(name.to_vec()))?
-            }
+            NodeKind::Ident => self.lookup_condition(node.as_text())?,
             NodeKind::PlCondition => node,
             _ => return Err(CompileError::InvalidProgram),
         };
         if condition_is_sqlstate(node) {
-            let state = condition_sqlstate(node);
-            let code = <[u8; 5]>::try_from(state).ok().filter(|state| {
-                !state.starts_with(b"00")
-                    && state
-                        .iter()
-                        .all(|byte| byte.is_ascii_digit() || byte.is_ascii_uppercase())
-            });
-            code.map(Matcher::SqlState)
-                .ok_or_else(|| CompileError::BadSqlState(state.to_vec()))
+            Self::bind_sqlstate(node).map(Matcher::SqlState)
         } else {
             Ok(Matcher::ErrorNumber(condition_error_code(node) as u32))
         }
+    }
+
+    fn bind_signal(&mut self, statement: SignalStatement<'a>) -> Result<(), CompileError> {
+        let sqlstate = statement
+            .condition
+            .map(|node| {
+                let node = if node.kind() == NodeKind::Ident {
+                    self.lookup_condition(node.as_text())?
+                } else {
+                    node
+                };
+                if !condition_is_sqlstate(node) {
+                    return Err(CompileError::InvalidSignalCondition);
+                }
+                Self::bind_sqlstate(node)
+            })
+            .transpose()?;
+        if statement.resignal && self.handler_depth == 0 && sqlstate.is_none() {
+            return Err(CompileError::ResignalOutsideHandler);
+        }
+        let mut mysql_errno = None;
+        let mut message = None;
+        let int32 = SqlType::Integer(IntegerType::Signed(sql_scalar::IntegerWidth::Bits32));
+        for item in statement.items {
+            let (destination, expression, name) = match item {
+                SignalItem::Errno(value) => {
+                    if let Some(ty) = self.input_type(&value)? {
+                        use sql_scalar::IntegerWidth::Bits64;
+                        if !matches!(ty, SqlType::Integer(IntegerType::Signed(width)) if width != Bits64)
+                        {
+                            return Err(CompileError::Unsupported);
+                        }
+                    }
+                    (
+                        &mut mysql_errno,
+                        self.bind_input(&value, Some(int32))?,
+                        "MYSQL_ERRNO",
+                    )
+                }
+                SignalItem::Message(value) => (
+                    &mut message,
+                    self.emit_expression(Expr::Constant(value)),
+                    "MESSAGE_TEXT",
+                ),
+            };
+            if destination.replace(expression).is_some() {
+                return Err(CompileError::DuplicateSignalItem(name));
+            }
+        }
+        let target = if statement.resignal {
+            if self.handler_depth == 0 {
+                return Err(CompileError::ResignalOutsideHandler);
+            }
+            SignalTarget::Resignal(sqlstate)
+        } else {
+            SignalTarget::Signal(sqlstate.ok_or(CompileError::InvalidProgram)?)
+        };
+        self.instructions
+            .push(Instruction::SignalFromExpressions(SignalOperands {
+                target,
+                mysql_errno,
+                message,
+                invalid_item_code: self.invalid_signal_item_code,
+            }));
+        Ok(())
     }
 
     fn protect(&mut self, range: Range<Address>, resume: Address) {
@@ -681,6 +814,7 @@ impl<'a> Binder<'a> {
                     self.bind_block(block)?;
                     continue;
                 }
+                Statement::Signal(statement) => self.bind_signal(statement)?,
                 Statement::Sql { statement, targets } => self.bind_sql(statement, &targets)?,
                 Statement::Return(input) => {
                     let target = self
@@ -801,6 +935,7 @@ pub fn compile_routine(
     parameters: &[Parameter<'_>],
     return_type: Option<SqlType>,
     overflow: OverflowPolicy,
+    invalid_signal_item_code: i32,
 ) -> Result<Option<CompiledBody>, CompileError> {
     let root = if matches!(
         syntax.kind(),
@@ -812,7 +947,11 @@ pub fn compile_routine(
     };
     if !matches!(
         root.kind(),
-        NodeKind::PlBlock | NodeKind::PlReturn | NodeKind::PlSql
+        NodeKind::PlBlock
+            | NodeKind::PlReturn
+            | NodeKind::PlSql
+            | NodeKind::PlSignal
+            | NodeKind::PlResignal
     ) {
         return Ok(None);
     }
@@ -836,6 +975,8 @@ pub fn compile_routine(
         sql_commands: Vec::new(),
         handlers: Vec::new(),
         active_handlers: Vec::new(),
+        handler_depth: 0,
+        invalid_signal_item_code,
     };
     let mut outputs = Vec::new();
     for parameter in parameters {
@@ -855,6 +996,10 @@ pub fn compile_routine(
         .instructions
         .iter()
         .any(|instruction| matches!(instruction, Instruction::Return(_)));
+    let has_signal = binder
+        .instructions
+        .iter()
+        .any(|instruction| matches!(instruction, Instruction::SignalFromExpressions(_)));
     let expressions =
         Expressions::prepare(binder.expressions).map_err(|_| CompileError::InvalidProgram)?;
     let handlers: Vec<_> = binder
@@ -876,6 +1021,7 @@ pub fn compile_routine(
         outputs,
         has_return,
         has_handlers,
+        has_signal,
         sql_commands: binder.sql_commands,
     }))
 }

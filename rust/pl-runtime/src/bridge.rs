@@ -53,6 +53,9 @@ mod ffi {
         DuplicateCondition,
         UnknownCondition,
         DuplicateHandler,
+        InvalidSignalCondition,
+        DuplicateSignalItem,
+        ResignalOutsideHandler,
         BadSqlState,
         DeclarationAfterHandler,
         InvalidProgram,
@@ -87,6 +90,7 @@ mod ffi {
         outputs: Vec<usize>,
         has_return: bool,
         has_handlers: bool,
+        has_signal: bool,
         sql_commands: Vec<BoundSql>,
     }
 
@@ -384,6 +388,7 @@ mod ffi {
             parameters: &[RoutineParameter],
             result_type: RoutineType,
             strict: bool,
+            invalid_signal_item_code: i32,
         ) -> BodyCompilation;
         fn prepare(
             expressions: &[ExpressionSpec],
@@ -951,6 +956,7 @@ fn compile_body(
     parameters: &[ffi::RoutineParameter],
     result_type: ffi::RoutineType,
     strict: bool,
+    invalid_signal_item_code: i32,
 ) -> ffi::BodyCompilation {
     use crate::compiler::{compile_routine, CompileError, Parameter};
     use ffi::BodyStatus;
@@ -965,6 +971,7 @@ fn compile_body(
         outputs: Vec::new(),
         has_return: false,
         has_handlers: false,
+        has_signal: false,
         sql_commands: Vec::new(),
     };
     let parameters = parameters.iter().map(|parameter| {
@@ -985,7 +992,7 @@ fn compile_body(
         return result;
     };
     let overflow = if strict { OverflowPolicy::Error } else { OverflowPolicy::Clamp };
-    result.status = match compile_routine(syntax, source, &parameters, return_type, overflow) {
+    result.status = match compile_routine(syntax, source, &parameters, return_type, overflow, invalid_signal_item_code) {
         Ok(None) | Err(CompileError::Unsupported) => BodyStatus::Unsupported,
         Ok(Some(body)) => {
             result.sql_commands = body.sql_commands.into_iter().map(|query| ffi::BoundSql {
@@ -997,6 +1004,7 @@ fn compile_body(
             result.outputs = body.outputs;
             result.has_return = body.has_return;
             result.has_handlers = body.has_handlers;
+            result.has_signal = body.has_signal;
             BodyStatus::Compiled
         }
         Err(CompileError::Declaration { name, precision, scale, error }) => {
@@ -1044,6 +1052,12 @@ fn compile_body(
             result.name = state;
             BodyStatus::BadSqlState
         }
+        Err(CompileError::InvalidSignalCondition) => BodyStatus::InvalidSignalCondition,
+        Err(CompileError::DuplicateSignalItem(name)) => {
+            result.name = name.as_bytes().to_vec();
+            BodyStatus::DuplicateSignalItem
+        }
+        Err(CompileError::ResignalOutsideHandler) => BodyStatus::ResignalOutsideHandler,
         Err(CompileError::DuplicateHandler) => BodyStatus::DuplicateHandler,
         Err(CompileError::DeclarationAfterHandler) => BodyStatus::DeclarationAfterHandler,
     };

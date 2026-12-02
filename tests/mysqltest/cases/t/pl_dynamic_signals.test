@@ -14,6 +14,12 @@ CREATE PROCEDURE dynamic_warning(IN no INT, IN msg VARCHAR(256) CHARACTER SET ut
 BEGIN
   SIGNAL SQLSTATE '01001' SET MYSQL_ERRNO = no, MESSAGE_TEXT = msg;
 END//
+CREATE PROCEDURE named_integer_signal(IN no INT)
+BEGIN
+  DECLARE named_error CONDITION FOR SQLSTATE '45007';
+  DECLARE EXIT HANDLER FOR named_error RESIGNAL SET MESSAGE_TEXT = 're-raised named error';
+  SIGNAL named_error SET MYSQL_ERRNO = no, MESSAGE_TEXT = 'original';
+END//
 DELIMITER ;//
 --enable_query_log
 --error 32000
@@ -34,7 +40,12 @@ CALL dynamic_resignal(0, 'ignored');
 CALL dynamic_resignal(7, NULL);
 CALL dynamic_warning(32002, 'continue');
 SHOW WARNINGS;
+--error 32100
+CALL named_integer_signal(32100);
+--error 1231
+CALL named_integer_signal(65536);
 --disable_query_log
+DROP PROCEDURE named_integer_signal;
 DROP PROCEDURE dynamic_signal;
 DROP PROCEDURE dynamic_resignal;
 DROP PROCEDURE dynamic_warning;
