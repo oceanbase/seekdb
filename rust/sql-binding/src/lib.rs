@@ -33,6 +33,7 @@ mod tail;
 mod temporal;
 pub mod types;
 mod update;
+mod view;
 mod window;
 mod window_frame;
 
@@ -73,6 +74,8 @@ use sources::{BoundFrom, SourceInput};
 pub use sources::{Source, SourceId, Sources};
 pub use tail::{BoundLimit, BoundOrder, BoundTail, LimitValue, OrderParameter};
 pub use update::{AssignmentValue, BoundAssignment, BoundUpdate};
+pub use view::ViewDefinitions;
+use view::ViewScope;
 pub use window::{BoundWindowSpec, Window, WindowError, WindowFunction};
 
 pub(crate) trait BindingCatalog: CatalogSnapshot + ParameterFacts {}
@@ -83,6 +86,7 @@ pub struct QueryContext<'a> {
     pub decimal_literals: bool,
     pub mysql_dates: bool,
     pub temporal_converter: Option<&'a dyn TemporalConverter>,
+    pub view_definitions: Option<&'a ViewDefinitions>,
     pub infer_decimal_integer: bool,
     pub min_integer_precision: i16,
     pub no_unsigned_subtraction: bool,
@@ -109,6 +113,7 @@ impl Default for QueryContext<'_> {
             decimal_literals: false,
             mysql_dates: false,
             temporal_converter: None,
+            view_definitions: None,
             infer_decimal_integer: false,
             min_integer_precision: 0,
             no_unsigned_subtraction: false,
@@ -184,6 +189,10 @@ enum QueryUse {
 
 pub enum BoundRelation<'sql> {
     Table(BoundTable<'sql>),
+    View {
+        table: BoundTable<'sql>,
+        query: Box<BoundQuery<'sql>>,
+    },
     Derived {
         query: Box<BoundQuery<'sql>>,
         alias: Option<&'sql [u8]>,
@@ -335,6 +344,8 @@ pub enum ColumnScope {
 
 #[derive(Debug)]
 pub enum BindError<CatalogError> {
+    InvalidView { database: Vec<u8>, name: Vec<u8> },
+    RecursiveView { database: Vec<u8>, name: Vec<u8> },
     InvalidSourceSpan,
     MissingParameter,
     NoDatabase,
@@ -376,7 +387,7 @@ pub enum BindError<CatalogError> {
 pub fn bind_statement<'sql, C: CatalogSnapshot + ParameterFacts>(
     syntax: &'sql Node,
     original_sql: &'sql [u8],
-    context: StatementContext<'_>,
+    context: StatementContext<'sql>,
     catalog: &C,
 ) -> Result<Option<BoundStatement<'sql, C::Error>>, BindError<C::Error>> {
     match syntax.kind() {
@@ -442,7 +453,7 @@ fn bind_delete<'sql, C: CatalogSnapshot + ParameterFacts>(
 pub fn bind_query<'sql, C: CatalogSnapshot + ParameterFacts>(
     syntax: &'sql Node,
     original_sql: &'sql [u8],
-    context: QueryContext<'_>,
+    context: QueryContext<'sql>,
     catalog: &C,
 ) -> Result<Option<BoundQuery<'sql>>, BindError<C::Error>> {
     bind_root_query(syntax, original_sql, context, catalog, None)
@@ -451,7 +462,7 @@ pub fn bind_query<'sql, C: CatalogSnapshot + ParameterFacts>(
 fn bind_root_query<'sql, C: BindingCatalog>(
     syntax: &'sql Node,
     original_sql: &'sql [u8],
-    context: QueryContext<'_>,
+    context: QueryContext<'sql>,
     catalog: &C,
     insert: Option<&mut insert::InsertSelect<'sql, C::Error>>,
 ) -> Result<Option<BoundQuery<'sql>>, BindError<C::Error>> {
@@ -471,7 +482,7 @@ fn bind_root_query<'sql, C: BindingCatalog>(
     let deferred_child_checks = Cell::new(false);
     let result = bind_query_with_output(
         syntax, original_sql, context, catalog, 0, &deferred_child_checks, None, None,
-        QueryUse::Select, insert, output_target,
+        ViewScope::root(context.view_definitions), QueryUse::Select, insert, output_target,
     );
     if result.is_err() && (deferred_child_checks.get() || output_before_diagnostic) {
         // Preserve diagnostics that the host can raise before the bound error.
@@ -491,11 +502,12 @@ fn bind_query_block<'sql, C: BindingCatalog>(
     deferred_child_checks: &Cell<bool>,
     parent: Option<namespace::ParentScope<'_, 'sql>>,
     ctes: Option<&CteScope<'_, 'sql>>,
+    view: ViewScope<'_, 'sql>,
     usage: QueryUse,
 ) -> Result<Option<BoundQuery<'sql>>, BindError<C::Error>> {
     bind_query_with_output(
         syntax, original_sql, context, catalog, depth, deferred_child_checks, parent, ctes,
-        usage, None, None,
+        view, usage, None, None,
     )
 }
 
@@ -509,6 +521,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
     deferred_child_checks: &Cell<bool>,
     parent: Option<namespace::ParentScope<'_, 'sql>>,
     ctes: Option<&CteScope<'_, 'sql>>,
+    view: ViewScope<'_, 'sql>,
     usage: QueryUse,
     insert: Option<&mut insert::InsertSelect<'sql, C::Error>>,
     output_target: Option<OutputTarget<'sql>>,
@@ -524,7 +537,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
     };
     let subqueries = RefCell::new(Vec::new());
     let query_scope = namespace::QueryScope {
-        original_sql, depth, deferred_child_checks, parent, ctes, subqueries: &subqueries,
+        original_sql, depth, deferred_child_checks, parent, ctes, subqueries: &subqueries, view,
     };
     if let Some(set) = query.set_query() {
         return set::bind_set(query, set, query_scope, context, catalog).map(|result| {
@@ -883,13 +896,14 @@ fn read_relations<'sql, C: CatalogSnapshot>(
         .into_iter()
         .map(|source| source_names(source, context))
         .collect::<Option<Vec<_>>>()?;
-    let lookups = read_catalog_tables(&sources, catalog);
+    let lookups = read_catalog_tables(&sources, catalog, false);
     Some(sources.into_iter().zip(lookups))
 }
 
 fn read_catalog_tables<'a, 'sql: 'a, C: CatalogSnapshot>(
     sources: impl IntoIterator<Item = &'a SourceName<'sql>>,
     catalog: &C,
+    in_view: bool,
 ) -> Vec<Result<RelationLookup, C::Error>> {
     let names: Vec<_> = sources.into_iter()
         .map(|source| TableName {
@@ -899,6 +913,8 @@ fn read_catalog_tables<'a, 'sql: 'a, C: CatalogSnapshot>(
         .collect();
     let lookups = if names.is_empty() {
         Vec::new()
+    } else if in_view {
+        catalog.read_view_tables(&names)
     } else {
         catalog.read_tables(&names)
     };
@@ -924,7 +940,7 @@ fn append_relation<'sql, E>(
     let table = match lookup.map_err(BindError::Catalog)? {
         RelationLookup::Table(table) => table,
         RelationLookup::Missing => return Err(BindError::MissingTable { database, name }),
-        RelationLookup::Unsupported => return Ok(None),
+        RelationLookup::View(_) | RelationLookup::Unsupported => return Ok(None),
     };
     if table
         .columns
@@ -1035,7 +1051,7 @@ fn qualified_name(path: &[Node], lowercase: usize) -> Vec<u8> {
 impl BoundRelation<'_> {
     fn database(&self) -> &[u8] {
         match self {
-            Self::Table(table) => &table.database,
+            Self::Table(table) | Self::View { table, .. } => &table.database,
             Self::Derived { .. } | Self::CommonTable { .. } => &[],
             Self::WorkingTable { database, .. } => database,
         }
@@ -1043,7 +1059,7 @@ impl BoundRelation<'_> {
 
     fn visible_name(&self) -> &[u8] {
         match self {
-            Self::Table(table) => table.alias.unwrap_or(&table.name),
+            Self::Table(table) | Self::View { table, .. } => table.alias.unwrap_or(&table.name),
             Self::Derived { alias, .. } => alias.unwrap_or_default(),
             Self::CommonTable { name, alias, .. } => alias.unwrap_or(name),
             Self::WorkingTable { name, alias, .. } => alias.unwrap_or(name),

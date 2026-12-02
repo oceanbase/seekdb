@@ -33,6 +33,7 @@ namespace binding {
 class CatalogReader;
 struct StatementBinding;
 struct DerivedBinding;
+struct TableBinding;
 struct BoundExpressions;
 struct OuterScope;
 struct CteScope;
@@ -143,6 +144,10 @@ protected:
                                  const binding::OuterScope *outer,
                                  const binding::CteScope *ctes,
                                  const ObString *cte_name, ObSelectStmt *&query);
+  int lower_bound_view_relation(const binding::TableBinding &relation,
+                                const binding::StatementBinding &bound,
+                                const binding::CatalogReader &catalog,
+                                uint64_t occurrence_id, TableItem *&item);
   friend struct binding::BoundExpressions;
   virtual int check_special_join_table(const TableItem &join_table, bool is_left_child, peg::JoinKind join_type) override;
   int add_parent_cte_table_item(TableItem *table_item);

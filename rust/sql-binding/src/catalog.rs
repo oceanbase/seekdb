@@ -20,6 +20,7 @@ pub struct TableName<'a> {
 
 pub enum RelationLookup {
     Table(Table),
+    View(View),
     Missing,
     Unsupported,
 }
@@ -30,6 +31,11 @@ pub trait CatalogSnapshot {
     /// Returns one lookup in source order for each name.
     /// Every batch in the binding request uses the same snapshot.
     fn read_tables(&self, names: &[TableName<'_>]) -> Vec<Result<RelationLookup, Self::Error>>;
+
+    /// Resolves names in a stored definition using only persistent catalog objects.
+    fn read_view_tables(&self, names: &[TableName<'_>]) -> Vec<Result<RelationLookup, Self::Error>> {
+        names.iter().map(|_| Ok(RelationLookup::Unsupported)).collect()
+    }
 
     fn window_names_equal(&self, left: &[u8], right: &[u8]) -> bool {
         left.eq_ignore_ascii_case(right)
@@ -45,6 +51,12 @@ pub struct Table {
     pub version: i64,
     pub has_triggers: bool,
     pub columns: Vec<Column>,
+}
+
+pub struct View {
+    pub id: u64,
+    pub version: i64,
+    pub definition: Vec<u8>,
 }
 
 #[derive(Clone)]

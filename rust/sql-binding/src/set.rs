@@ -97,6 +97,7 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
             frame.deferred_child_checks,
             frame.parent,
             ctes,
+            frame.view,
             QueryUse::Select,
         )?
         else {

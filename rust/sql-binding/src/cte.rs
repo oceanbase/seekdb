@@ -155,6 +155,7 @@ pub(crate) fn bind_common_tables<'sql, C: BindingCatalog>(
                 frame.deferred_child_checks,
                 frame.parent,
                 ctes,
+                frame.view,
                 QueryUse::Select,
             )?
         };
@@ -292,6 +293,7 @@ fn bind_recursive_table<'sql, C: BindingCatalog>(
         frame.deferred_child_checks,
         frame.parent,
         frame.ctes,
+        frame.view,
         QueryUse::Select,
     )?
     else {
@@ -349,6 +351,7 @@ fn bind_recursive_table<'sql, C: BindingCatalog>(
         frame.deferred_child_checks,
         frame.parent,
         Some(&working),
+        frame.view,
         QueryUse::Select,
     )?
     else {

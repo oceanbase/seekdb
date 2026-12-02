@@ -36,6 +36,7 @@ pub(crate) struct QueryScope<'scope, 'sql> {
     pub(crate) parent: Option<ParentScope<'scope, 'sql>>,
     pub(crate) ctes: Option<&'scope CteScope<'scope, 'sql>>,
     pub(crate) subqueries: &'scope RefCell<Vec<BoundQuery<'sql>>>,
+    pub(crate) view: crate::ViewScope<'scope, 'sql>,
 }
 
 #[derive(Clone, Copy)]
@@ -144,6 +145,7 @@ pub(crate) fn bind_subquery<'sql, E>(
             location,
         }),
         frame.ctes,
+        frame.view,
         usage,
     )?
     else {

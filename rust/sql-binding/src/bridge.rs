@@ -132,10 +132,13 @@ mod ffi {
         InheritedWindowOrder,
         CatalogError,
         TemporalConversionError,
+        InvalidView,
+        RecursiveView,
     }
 
     enum LookupStatus {
         Table,
+        View,
         Missing,
         Unsupported,
         Error,
@@ -309,6 +312,7 @@ mod ffi {
         version: i64,
         has_triggers: bool,
         columns: Vec<CatalogColumn>,
+        view_sql: Vec<u8>,
     }
 
     struct TableRequest<'a> {
@@ -325,6 +329,7 @@ mod ffi {
         alias: Vec<u8>,
         database_explicit: bool,
         working_table: bool,
+        view: bool,
         derived_index: usize,
         cte_level: usize,
         cte_index: usize,
@@ -706,6 +711,8 @@ mod ffi {
         original_sql: &'a [u8],
         effects: *const ParameterEffects,
         insert: *const Node,
+        view_mode: SqlMode,
+        view_stack: StackBounds,
     }
 
     struct ValuesTargetColumn<'a> {
@@ -728,6 +735,10 @@ mod ffi {
         type FrameBound = sql_parser::FrameBound;
         #[namespace = "oceanbase::sql::peg"]
         type FrameIntervalUnit = sql_parser::FrameIntervalUnit;
+        #[namespace = "oceanbase::sql::peg"]
+        type SqlMode = sql_parser::SqlMode;
+        #[namespace = "oceanbase::sql::peg"]
+        type StackBounds = sql_parser::StackBounds;
 
         include!("rust/sql-binding/include/catalog_reader.h");
         type CatalogReader;
@@ -736,6 +747,7 @@ mod ffi {
         fn read_tables(
             self: Pin<&mut CatalogReader>,
             names: &[TableRequest<'_>],
+            persistent_only: bool,
         ) -> Vec<TableFacts>;
         fn read_parameter(self: &CatalogReader, index: usize) -> ParameterFact;
         fn read_projection_template(
@@ -861,6 +873,16 @@ impl CatalogSnapshot for Catalog<'_> {
     }
 
     fn read_tables(&self, names: &[TableName<'_>]) -> Vec<Result<RelationLookup, Self::Error>> {
+        self.lookup_tables(names, false)
+    }
+
+    fn read_view_tables(&self, names: &[TableName<'_>]) -> Vec<Result<RelationLookup, Self::Error>> {
+        self.lookup_tables(names, true)
+    }
+}
+
+impl Catalog<'_> {
+    fn lookup_tables(&self, names: &[TableName<'_>], persistent_only: bool) -> Vec<Result<RelationLookup, i32>> {
         let requests: Vec<_> = names
             .iter()
             .map(|name| ffi::TableRequest {
@@ -871,7 +893,7 @@ impl CatalogSnapshot for Catalog<'_> {
         self.0
             .borrow_mut()
             .as_mut()
-            .read_tables(&requests)
+            .read_tables(&requests, persistent_only)
             .into_iter()
             .map(table_lookup)
             .collect()
@@ -895,6 +917,11 @@ fn table_lookup(facts: ffi::TableFacts) -> Result<RelationLookup, i32> {
                     ty: column_type(column.ty),
                 })
                 .collect(),
+        }),
+        ffi::LookupStatus::View => RelationLookup::View(crate::catalog::View {
+            id: facts.id,
+            version: facts.version,
+            definition: facts.view_sql,
         }),
         ffi::LookupStatus::Missing => RelationLookup::Missing,
         ffi::LookupStatus::Unsupported => RelationLookup::Unsupported,
@@ -995,6 +1022,16 @@ fn diagnostic(error: BindError<i32>) -> ffi::Diagnostic {
     use ffi::BindStatus;
     let mut diagnostic = empty_diagnostic(BindStatus::Unsupported);
     diagnostic.status = match error {
+        BindError::InvalidView { database, name } => {
+            diagnostic.database = database;
+            diagnostic.name = name;
+            BindStatus::InvalidView
+        }
+        BindError::RecursiveView { database, name } => {
+            diagnostic.database = database;
+            diagnostic.name = name;
+            BindStatus::RecursiveView
+        }
         BindError::InvalidSourceSpan => BindStatus::InvalidSourceSpan,
         BindError::MissingParameter => BindStatus::MissingParameter,
         BindError::NoDatabase => BindStatus::NoDatabase,
@@ -1218,11 +1255,14 @@ unsafe fn bind_statement(
         })
         .collect();
     let temporal_converter = RuntimeTemporalConverter::new(modes.sql_mode);
+    let view_definitions = (input.view_stack.low < input.view_stack.high)
+        .then(|| crate::ViewDefinitions::new(input.view_mode, input.view_stack));
     let context = StatementContext {
         query: QueryContext {
             decimal_literals: modes.decimal_literals,
             mysql_dates: modes.mysql_dates,
             temporal_converter: Some(&temporal_converter),
+            view_definitions: view_definitions.as_ref(),
             infer_decimal_integer: modes.infer_decimal_integer,
             min_integer_precision: modes.min_integer_precision,
             no_unsigned_subtraction: modes.no_unsigned_subtraction,
@@ -1704,6 +1744,20 @@ fn encode_with_insert_update(
                 result.derived.push(encode_derived(*query, column_aliases));
                 ffi::TableBinding {
                     alias: alias.unwrap_or_default().to_vec(),
+                    derived_index: result.derived.len(),
+                    ..Default::default()
+                }
+            }
+            BoundRelation::View { table, query } => {
+                result.derived.push(encode_derived(*query, Vec::new()));
+                ffi::TableBinding {
+                    id: table.id,
+                    version: table.version,
+                    database: table.database,
+                    name: table.name,
+                    alias: table.alias.unwrap_or_default().to_vec(),
+                    database_explicit: table.database_explicit,
+                    view: true,
                     derived_index: result.derived.len(),
                     ..Default::default()
                 }

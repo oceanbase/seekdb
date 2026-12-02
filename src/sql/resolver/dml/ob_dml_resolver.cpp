@@ -3183,6 +3183,39 @@ int ObDMLResolver::expand_view(TableItem &view_item)
   return ret;
 }
 
+int binding::register_view_version(ObDMLStmt &stmt, const ObTableSchema &schema, ObIAllocator &allocator)
+{
+  ObReferenceObjTable *references = stmt.get_ref_obj_table();
+  return references == nullptr ? OB_ERR_UNEXPECTED :
+      references->set_obj_schema_version(schema.get_table_id(), schema.get_database_id(),
+          ObObjectType::VIEW, schema.get_max_dependency_version(), schema.get_schema_version(), allocator);
+}
+
+int binding::finish_expanded_view(TableItem &item, ObSelectStmt &query, const ObTableSchema &schema,
+                                  ObResolverParams &params)
+{
+  int ret = OB_SUCCESS;
+  query.set_is_view_stmt(true, item.ref_id_);
+  query.set_check_option(schema.get_view_schema().get_view_check_option());
+  for (int64_t i = 0; i < query.get_select_item_size(); ++i) {
+    query.get_select_item(i).is_real_alias_ = true;
+  }
+  item.type_ = TableItem::GENERATED_TABLE;
+  item.ref_query_ = &query;
+  item.is_view_table_ = true;
+  bool reset_columns = false;
+  if (OB_ISNULL(params.dependency_info_queue_)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(ObSQLUtils::async_recompile_view(schema, &query, reset_columns,
+                       *params.allocator_, *params.session_info_, *params.dependency_info_queue_))) {
+    LOG_WARN("failed to add recompile view task", K(ret));
+    if (OB_ERR_TOO_LONG_COLUMN_LENGTH == ret) {
+      ret = OB_SUCCESS;
+    }
+  }
+  return ret;
+}
+
 int ObDMLResolver::do_expand_view(TableItem &view_item, ObChildStmtResolver &view_resolver)
 {
   int ret = OB_SUCCESS;
@@ -3197,7 +3230,6 @@ int ObDMLResolver::do_expand_view(TableItem &view_item, ObChildStmtResolver &vie
     // expand view as subquery which use view name as alias
     ObSelectStmt *view_stmt = NULL;
     const ObTableSchema *view_schema = NULL;
-    ObReferenceObjTable *ref_obj_tbl = NULL;
 
     if (OB_FAIL(schema_checker_->get_table_schema( view_item.ref_id_, view_schema))) {
     } else {
@@ -3212,12 +3244,7 @@ int ObDMLResolver::do_expand_view(TableItem &view_item, ObChildStmtResolver &vie
                               view_schema->get_view_schema(),
                               view_def))) {
       } else if (OB_FAIL(parser.parse(view_def, view_result))) {
-      } else if (OB_ISNULL(ref_obj_tbl = stmt->get_ref_obj_table())) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(ref_obj_tbl->set_obj_schema_version(view_item.ref_id_,
-                         view_schema->get_database_id(), ObObjectType::VIEW,
-                         view_schema->get_max_dependency_version(),
-                         view_schema->get_schema_version(), *allocator_))) {
+      } else if (OB_FAIL(binding::register_view_version(*stmt, *view_schema, *allocator_))) {
       } else {
         // use alias to make all columns number continued
         // view is always in from, while the from subquery cannot see all attributes of parents, so parent cannot be passed to from substmt
@@ -3236,41 +3263,10 @@ int ObDMLResolver::do_expand_view(TableItem &view_item, ObChildStmtResolver &vie
           }
         } else {
           view_stmt = view_resolver.get_child_stmt();
-          view_stmt->set_is_view_stmt(true, view_item.ref_id_);
-          view_stmt->set_check_option(view_schema->get_view_schema().get_view_check_option());
         }
       }
-      if (OB_SUCC(ret)) {
-        for (int64_t i = 0; i < view_stmt->get_select_item_size(); ++i) {
-          SelectItem &item = view_stmt->get_select_item(i);
-          item.is_real_alias_ = true;
-        }
-      }
-      // push-down view_stmt as sub-query for view_item
-      if (OB_SUCC(ret)) {
-        view_item.type_ = TableItem::GENERATED_TABLE;
-        view_item.ref_query_ = view_stmt;
-        view_item.is_view_table_ = true;
-      }
-
-      int tmp_ret = OB_SUCCESS;
-      bool reset_column_infos = false;
-      if (OB_UNLIKELY(OB_SUCCESS != ret && OB_ERR_VIEW_INVALID != ret)) {
-      } else if (OB_UNLIKELY(OB_ERR_VIEW_INVALID == ret)) {
-        // do nothing
-      } else if (OB_ISNULL(params_.dependency_info_queue_)) {
-        tmp_ret = OB_ERR_UNEXPECTED;
-      } else if (OB_SUCCESS != (tmp_ret = ObSQLUtils::async_recompile_view(
-          *view_schema, view_stmt, reset_column_infos, *allocator_, *session_info_,
-          *params_.dependency_info_queue_))) {
-        LOG_WARN("failed to add recompile view task", K(tmp_ret));
-        if (OB_ERR_TOO_LONG_COLUMN_LENGTH == tmp_ret) {
-          tmp_ret = OB_SUCCESS; //ignore
-        }
-      }
-      if (OB_SUCCESS == ret) {
-        ret = tmp_ret;
-      }
+      CK(OB_NOT_NULL(view_stmt));
+      OZ(binding::finish_expanded_view(view_item, *view_stmt, *view_schema, params_));
     }
   }
 

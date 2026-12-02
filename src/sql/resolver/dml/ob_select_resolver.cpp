@@ -18,12 +18,14 @@
 #include "sql/resolver/dml/ob_select_resolver.h"
 #include <inttypes.h>
 #include "lib/ob_date_unit_type.h"
+#include "lib/utility/ob_common_utility.h"
 #include "sql/syntax.h"
 #include "sql/resolver/dml/sql_binding_adapter.h"
 #include "sql/resolver/dml/ob_del_upd_resolver.h"
 #include "sql/resolver/dml/ob_aggr_expr_push_up_analyzer.h"
 #include "sql/resolver/dml/ob_group_by_checker.h"
 #include "sql/resolver/dml/ob_insert_resolver.h"
+#include "sql/resolver/dml/ob_view_table_resolver.h"
 #include "sql/engine/expr/ob_expr_version.h"
 #include "sql/engine/expr/cast_type_descriptor.h"
 #include "sql/optimizer/ob_optimizer_util.h"
@@ -863,9 +865,34 @@ const ObTableSchema *binding::CatalogReader::table_by_id(uint64_t id, size_t loc
   return nullptr;
 }
 
+namespace {
+class PersistentCatalogScope {
+public:
+  explicit PersistentCatalogScope(ObSchemaGetterGuard *guard)
+      : guard_(guard), session_id_(guard == nullptr ? 0 : guard->get_session_id())
+  {
+    if (guard_ != nullptr) {
+      guard_->set_session_id(0);
+    }
+  }
+  ~PersistentCatalogScope()
+  {
+    if (guard_ != nullptr) {
+      guard_->set_session_id(session_id_);
+    }
+  }
+  PersistentCatalogScope(const PersistentCatalogScope &) = delete;
+  PersistentCatalogScope &operator=(const PersistentCatalogScope &) = delete;
+private:
+  ObSchemaGetterGuard *const guard_;
+  const uint64_t session_id_;
+};
+}
+
 rust::Vec<binding::TableFacts> binding::CatalogReader::read_tables(
-    rust::Slice<const TableRequest> names)
+    rust::Slice<const TableRequest> names, bool persistent_only)
 {
+  PersistentCatalogScope visibility(persistent_only ? params_.schema_checker_->get_schema_guard() : nullptr);
   rust::Vec<TableFacts> result;
   result.reserve(names.size());
   bool continue_lookup = true;
@@ -875,7 +902,7 @@ rust::Vec<binding::TableFacts> binding::CatalogReader::read_tables(
     if (continue_lookup && !name.database.empty()) {
       facts = read_table(name);
     }
-    continue_lookup = facts.status == LookupStatus::Table;
+    continue_lookup = facts.status == LookupStatus::Table || facts.status == LookupStatus::View;
     result.push_back(std::move(facts));
   }
   return result;
@@ -911,6 +938,21 @@ binding::TableFacts binding::CatalogReader::read_table(const TableRequest &reque
   if (OB_FAIL(ret)) {
     facts.status = LookupStatus::Error;
     facts.error = ret;
+  } else if (allow_views_ && schema != nullptr && schema->is_view_table()
+      && !is_sys_view(schema->get_table_id()) && !schema->is_in_recyclebin()) {
+    ObString definition;
+    OZ(ObSQLUtils::generate_view_definition_for_resolve(*params_.allocator_,
+        params_.session_info_->get_local_collation_connection(), schema->get_view_schema(), definition));
+    OZ(tables_.push_back(schema));
+    if (OB_SUCC(ret)) {
+      facts.status = LookupStatus::View;
+      facts.id = schema->get_table_id();
+      facts.version = schema->get_schema_version();
+      facts.view_sql = copy_name(definition);
+    } else {
+      facts.status = LookupStatus::Error;
+      facts.error = ret;
+    }
   } else if (schema != nullptr && schema->is_user_table() && !schema->is_ctas_tmp_table()
       && !schema->is_partitioned_table()
       && (allow_stored_column_expressions_ || !schema->has_generated_column())
@@ -1117,8 +1159,20 @@ int binding::bind(const peg::Node &syntax, const ObResolverParams &params,
       mysql_dates,
       static_cast<uint16_t>(params.is_in_sys_view_ ? ObCharset::get_system_collation() : collation),
       params.session_info_->get_sql_mode()};
+  peg::StackBounds view_stack{};
+  if (catalog.allow_views()) {
+    void *address = nullptr;
+    size_t size = 0;
+    if (OB_SUCCESS == get_stackattr(address, size)) {
+      const uintptr_t low = reinterpret_cast<uintptr_t>(address);
+      if (low <= UINTPTR_MAX - size) {
+        view_stack = peg::StackBounds{low, low + size};
+      }
+    }
+  }
   const ParseInput input{sql_bytes(params.syntax_->original_source()), effects,
-                         insert == nullptr ? nullptr : insert->syntax};
+                         insert == nullptr ? nullptr : insert->syntax,
+                         parser_mode(params.session_info_->get_sql_mode()), view_stack};
   OX(result = bind_statement(syntax, input,
       insert == nullptr ? TableFacts{} : insert->target.write_target_facts(),
       sql_bytes(params.session_info_->get_database_name()), context, values_target, catalog));
@@ -1263,6 +1317,18 @@ int binding::report_error(const Diagnostic &result)
     }
     case Status::CatalogError:
       return result.catalog_error;
+    case Status::InvalidView:
+    case Status::RecursiveView: {
+      const ObString database = syntax_text(result.database);
+      const ObString name = syntax_text(result.name);
+      if (result.status == Status::InvalidView) {
+        LOG_USER_ERROR(OB_ERR_VIEW_INVALID, database.length(), database.ptr(), name.length(), name.ptr());
+        return OB_ERR_VIEW_INVALID;
+      } else {
+        LOG_USER_ERROR(OB_ERR_VIEW_RECURSIVE, database.length(), database.ptr(), name.length(), name.ptr());
+        return OB_ERR_VIEW_RECURSIVE;
+      }
+    }
     case Status::TemporalConversionError:
       return result.catalog_error == OB_SUCCESS ? OB_ERR_UNEXPECTED : result.catalog_error;
     case Status::InvalidWindowPlacement:
@@ -2582,6 +2648,55 @@ int ObSelectResolver::lower_bound_query_relation(const binding::DerivedBinding &
   return ret;
 }
 
+int ObSelectResolver::lower_bound_view_relation(const binding::TableBinding &relation,
+                                                const binding::StatementBinding &bound,
+                                                const binding::CatalogReader &catalog,
+                                                uint64_t occurrence_id, TableItem *&item)
+{
+  int ret = OB_SUCCESS;
+  const ObTableSchema *schema = catalog.table_by_id(relation.id, 0);
+  ObSelectStmt *stmt = get_select_stmt();
+  CK(OB_NOT_NULL(schema), OB_NOT_NULL(stmt), schema->is_view_table(),
+     schema->get_schema_version() == relation.version);
+  OX(item = stmt->create_table_item(*allocator_));
+  CK(OB_NOT_NULL(item));
+  if (OB_SUCC(ret)) {
+    item->ref_id_ = relation.id;
+    item->table_id_ = occurrence_id;
+    item->ddl_schema_version_ = relation.version;
+    item->table_type_ = schema->get_table_type();
+    item->is_view_table_ = true;
+    OZ(ob_write_string(*allocator_, syntax_text(relation.database), item->database_name_));
+    OZ(ob_write_string(*allocator_, syntax_text(relation.name), item->table_name_));
+    OZ(ob_write_string(*allocator_, syntax_text(relation.alias), item->alias_name_));
+    ObSchemaObjVersion dependency;
+    dependency.object_id_ = relation.id;
+    dependency.object_type_ = DEPENDENCY_VIEW;
+    dependency.version_ = relation.version;
+    dependency.is_db_explicit_ = params_.is_in_view_ || relation.database_explicit;
+    OZ(stmt->add_global_dependency_table(dependency));
+    OZ(stmt->add_ref_obj_version(get_view_ref_id(), schema->get_database_id(), ObObjectType::VIEW,
+                                 dependency, *allocator_));
+    OZ(binding::register_view_version(*stmt, *schema, *allocator_));
+    OZ(stmt->add_bound_table_item(*item));
+  }
+  if (OB_SUCC(ret)) {
+    PersistentCatalogScope visibility(params_.schema_checker_->get_schema_guard());
+    ObViewStateGuard view_state(params_);
+    ObViewTableResolver child(params_, get_view_db_name(), get_view_name());
+    child.set_current_level(current_level_);
+    child.set_current_view_level(current_view_level_ + 1);
+    child.set_view_ref_id(item->ref_id_);
+    child.set_current_view_item(*item);
+    ObSelectStmt *query = child.create_stmt<ObSelectStmt>();
+    CK(OB_NOT_NULL(query));
+    OZ(child.resolve_outline_data_hints());
+    OZ(SMART_CALL(child.lower_bound_query(bound, catalog, false)));
+    OZ(binding::finish_expanded_view(*item, *query, *schema, params_));
+  }
+  return ret;
+}
+
 int ObSelectResolver::lower_bound_values(binding::BoundExpressions &expressions)
 {
   int ret = OB_SUCCESS;
@@ -2784,7 +2899,11 @@ int ObSelectResolver::lower_bound_query(const binding::StatementBinding &result,
       if (OB_SUCC(ret)) {
         const auto &relation = result.relations[source.table];
         const uint64_t table_id = occurrence_ids.at(source.id);
-        if (relation.derived_index != 0) {
+        if (relation.view) {
+          CK(relation.derived_index > 0, relation.derived_index <= result.derived.size());
+          OZ(lower_bound_view_relation(relation, result.derived[relation.derived_index - 1].query,
+                                      catalog, table_id, item));
+        } else if (relation.derived_index != 0) {
           CK(relation.derived_index <= result.derived.size());
           ObSelectStmt *query = nullptr;
           OZ(lower_bound_query_relation(result.derived[relation.derived_index - 1],
@@ -2999,7 +3118,9 @@ int ObSelectResolver::try_bind_query(const peg::Node &parse_tree, bool &handled,
                       || params_.is_from_create_table_ || params_.is_from_create_view_)
       && binding::is_candidate(parse_tree, params_, insert_source)) {
     ObSEArray<const ObTableSchema *, 4> schemas;
-    binding::CatalogReader catalog(params_, schemas);
+    const bool allow_views = !insert_source && !params_.is_from_create_view_ && !params_.is_in_view_
+        && !session_info_->is_table_name_hidden();
+    binding::CatalogReader catalog(params_, schemas, false, allow_views);
     binding::StatementBinding result;
     ObSEArray<binding::ValuesTargetColumn, 4> values_target;
     const auto operation = peg::query_set_operator(parse_tree);
