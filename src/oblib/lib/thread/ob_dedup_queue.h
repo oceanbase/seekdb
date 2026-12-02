@@ -206,11 +206,6 @@ private:
     int task_type_;
     const IObDedupTask *running_task_;
     int64_t busy_start_time_;
-#ifdef _WIN32
-    uint64_t pthread_id_;
-#else
-    pthread_t pthread_id_;
-#endif
     int64_t tid_;
 
     ThreadMeta()
@@ -218,7 +213,6 @@ private:
         task_type_(-1),
         running_task_(NULL),
         busy_start_time_(0),
-        pthread_id_(),
         tid_(0)
     {
     }
@@ -229,11 +223,6 @@ private:
       task_type_ = -1;
       running_task_ = NULL;
       busy_start_time_ = 0;
-#ifdef _WIN32
-      pthread_id_ = GetCurrentThreadId();
-#else
-      pthread_id_ = pthread_self();
-#endif
       tid_ = GETTID();
     }
     void on_process_start(const IObDedupTask *task)
@@ -271,12 +260,11 @@ private:
     int64_t to_string(char *buffer, const int64_t length) const
     {
       int64_t pos = 0;
-      const uintptr_t pthread_id = (uintptr_t)pthread_id_;
       databuff_printf(buffer, length, pos,
                       "stat=%d task_type=%d running_task=%p busy_start_time=%" PRId64
-                      " pthread_id=%" PRIuPTR " tid=%" PRId64,
+                      " tid=%" PRId64,
                       stat_, task_type_, running_task_, busy_start_time_,
-                      pthread_id, tid_);
+                      tid_);
       return pos;
     };
   };
