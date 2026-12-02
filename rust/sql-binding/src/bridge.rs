@@ -272,6 +272,7 @@ mod ffi {
         filter_diagnostic: Diagnostic,
         tail_diagnostic: Diagnostic,
         assignments: Vec<AssignmentBinding>,
+        into_variables: Vec<IntoVariable>,
         operations: Vec<OperationBinding>,
         operands: Vec<ExpressionBinding>,
         literal_bytes: Vec<u8>,
@@ -294,6 +295,10 @@ mod ffi {
         common_tables: Vec<CommonTableBinding>,
         set_branches: Vec<SetBranchBinding>,
         values_count: usize,
+    }
+
+    struct IntoVariable {
+        name: Vec<u8>,
     }
 
     enum InsertSourceKind {
@@ -423,6 +428,7 @@ mod ffi {
         lowercase_table_names: bool,
         safe_updates: bool,
         allow_union_values: bool,
+        allow_into_variables: bool,
         connection_collation: u16,
         utf8_connection: bool,
         order_parameter: OrderParameterMode,
@@ -737,6 +743,7 @@ unsafe fn bind_statement(
             lowercase_table_names: modes.lowercase_table_names,
             allow_union_values: modes.allow_union_values,
             allow_inserted_values: false,
+            allow_into_variables: modes.allow_into_variables,
             values_target: &values_target,
             connection_collation: modes.connection_collation,
             utf8_connection: modes.utf8_connection,
@@ -774,6 +781,7 @@ fn empty_binding() -> ffi::StatementBinding {
         filter_diagnostic: empty_diagnostic(BindStatus::Unsupported),
         tail_diagnostic: empty_diagnostic(BindStatus::Unsupported),
         assignments: Vec::new(),
+        into_variables: Vec::new(),
         operations: Vec::new(),
         operands: Vec::new(),
         literal_bytes: Vec::new(),
@@ -832,6 +840,8 @@ fn encode_with_insert_update(
     let mut values = Vec::new();
     let (relations, projection, filter) = match statement {
         BoundStatement::Query(query) => {
+            result.into_variables = query.into_variables.into_iter()
+                .map(|name| ffi::IntoVariable { name }).collect();
             if let Some(set) = query.set {
                 result.set_operator = set.operator;
                 match set.input {

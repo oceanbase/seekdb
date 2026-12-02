@@ -291,6 +291,7 @@ protected:
                              ObIArray<ObString> &user_vars,
                              ObIArray<ObRawExpr*> &pl_vars,
                              ObSelectStmt *select_stmt);
+  int apply_into_variable_casts(ObSelectStmt &select_stmt);
   int resolve_sys_vars(common::ObArray<ObVarInfo> &sys_vars);
   int check_expr_param(const ObRawExpr &expr);
   int check_col_param_on_expr(ObRawExpr *expr);

@@ -134,6 +134,7 @@ protected:
                       const binding::OuterScope *outer,
                       const binding::CteScope *ctes, const binding::CteDeclaration *cte);
   int lower_bound_values(binding::BoundExpressions &expressions);
+  int lower_bound_into_variables(const binding::StatementBinding &bound);
   int lower_bound_query_relation(const binding::DerivedBinding &bound,
                                  const binding::CatalogReader &catalog,
                                  const binding::OuterScope *outer,

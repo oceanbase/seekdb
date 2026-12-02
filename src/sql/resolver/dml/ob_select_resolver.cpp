@@ -1068,6 +1068,7 @@ int binding::bind(const peg::Node &syntax, const ObResolverParams &params,
       static_cast<size_t>(std::max<int64_t>(0, inlist_threshold)),
       case_mode == OB_ORIGIN_AND_SENSITIVE, case_mode == OB_LOWERCASE_AND_INSENSITIVE, safe_updates,
       !params.is_prepare_stage_ && !params.is_dynamic_sql_ && params.secondary_namespace_ == nullptr,
+      params.syntax_->statement() == &syntax,
       static_cast<uint16_t>(collation), ObCharset::charset_type_by_coll(collation) == CHARSET_UTF8MB4,
       !params.is_prepare_protocol_ ? OrderParameterMode::Unsupported
           : params.is_prepare_stage_ ? OrderParameterMode::Prepare : OrderParameterMode::Constant};
@@ -2204,6 +2205,7 @@ int ObSelectResolver::lower_bound_set(const binding::StatementBinding &bound,
   }
   CK(!bound.recursive_set || (OB_NOT_NULL(cte) && bound.set_branches.size() == 2));
   OZ(set_stmt_set_type(statement, bound.set_operator));
+  OZ(lower_bound_into_variables(bound));
   const bool values = bound.values_count != 0;
   BoundExpressions expressions{catalog, *statement, params_, bound, *this, {}, outer, {}, ctes};
   if (values) {
@@ -2503,6 +2505,7 @@ int ObSelectResolver::lower_bound_query(const binding::StatementBinding &result,
     OX(select_stmt->set_has_top_limit(!result.limit.empty()));
     has_top_limit_ = false;
   }
+  OZ(lower_bound_into_variables(result));
   if (grouped) {
     OZ(select_stmt->formalize_stmt(session_info_));
     OZ(check_group_by());
@@ -4271,6 +4274,35 @@ int ObSelectResolver::resolve_named_windows_clause(rust::Slice<const peg::Node> 
           }
         }
       }
+    }
+  }
+  return ret;
+}
+
+int ObSelectResolver::lower_bound_into_variables(const binding::StatementBinding &bound)
+{
+  int ret = OB_SUCCESS;
+  if (!bound.into_variables.empty()) {
+    current_scope_ = T_INTO_SCOPE;
+    auto *select = get_select_stmt();
+    CK(OB_NOT_NULL(select), OB_NOT_NULL(allocator_));
+    void *buffer = nullptr;
+    OX(buffer = allocator_->alloc(sizeof(ObSelectIntoItem)));
+    if (OB_SUCC(ret) && buffer == nullptr) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+    }
+    if (OB_SUCC(ret)) {
+      auto *item = new (buffer) ObSelectIntoItem();
+      item->into_type_ = T_INTO_VARIABLES;
+      for (const auto &variable : bound.into_variables) {
+        ObString owned;
+        const auto bytes = rust::Slice<const uint8_t>(variable.name.data(), variable.name.size());
+        OZ(ob_write_string(*allocator_, syntax_text(bytes), owned));
+        OZ(item->user_vars_.push_back(owned));
+        if (OB_FAIL(ret)) { break; }
+      }
+      OZ(apply_into_variable_casts(*select));
+      OX(select->set_select_into(item));
     }
   }
   return ret;

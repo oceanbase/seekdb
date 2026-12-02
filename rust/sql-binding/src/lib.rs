@@ -76,6 +76,7 @@ pub struct QueryContext<'a> {
     pub lowercase_table_names: bool,
     pub allow_union_values: bool,
     pub allow_inserted_values: bool,
+    pub allow_into_variables: bool,
     pub values_target: &'a [ValuesTargetColumn<'a>],
     pub connection_collation: u16,
     pub utf8_connection: bool,
@@ -96,6 +97,7 @@ impl Default for QueryContext<'_> {
             lowercase_table_names: false,
             allow_union_values: true,
             allow_inserted_values: false,
+            allow_into_variables: true,
             values_target: &[],
             connection_collation: 45,
             utf8_connection: true,
@@ -128,6 +130,7 @@ pub struct BoundDelete<'sql> {
 }
 
 pub struct BoundQuery<'sql> {
+    pub into_variables: Vec<Vec<u8>>,
     pub projection: Vec<OutputColumn<'sql>>,
     pub relations: Vec<BoundRelation<'sql>>,
     pub sources: Sources,
@@ -391,9 +394,23 @@ fn bind_root_query<'sql, C: BindingCatalog>(
     catalog: &C,
     insert: Option<&mut insert::InsertSelect<'sql, C::Error>>,
 ) -> Result<Option<BoundQuery<'sql>>, BindError<C::Error>> {
+    let into_variables = if context.allow_into_variables && insert.is_none() {
+        let variables = syntax.as_query().and_then(|query| query.into_variables());
+        let Some(variables) = variables.unwrap_or_default().iter().map(|variable| {
+            let name = variable.as_text();
+            (variable.kind() == NodeKind::UserVariable && name.is_ascii())
+                .then(|| name.to_ascii_lowercase())
+        }).collect::<Option<Vec<_>>>() else {
+            return Ok(None);
+        };
+        variables
+    } else {
+        Vec::new()
+    };
     let deferred_child_checks = Cell::new(false);
-    let result = bind_query_with_insert_update(
-        syntax, original_sql, context, catalog, 0, &deferred_child_checks, None, None, QueryUse::Select, insert,
+    let result = bind_query_with_output(
+        syntax, original_sql, context, catalog, 0, &deferred_child_checks, None, None,
+        QueryUse::Select, insert, into_variables,
     );
     if result.is_err() && deferred_child_checks.get() {
         // Child grouping validation and warnings must precede any enclosing diagnostic.
@@ -415,13 +432,14 @@ fn bind_query_block<'sql, C: BindingCatalog>(
     ctes: Option<&CteScope<'_, 'sql>>,
     usage: QueryUse,
 ) -> Result<Option<BoundQuery<'sql>>, BindError<C::Error>> {
-    bind_query_with_insert_update(
-        syntax, original_sql, context, catalog, depth, deferred_child_checks, parent, ctes, usage, None,
+    bind_query_with_output(
+        syntax, original_sql, context, catalog, depth, deferred_child_checks, parent, ctes,
+        usage, None, Vec::new(),
     )
 }
 
 #[allow(clippy::too_many_arguments)]
-fn bind_query_with_insert_update<'sql, C: BindingCatalog>(
+fn bind_query_with_output<'sql, C: BindingCatalog>(
     syntax: &'sql Node,
     original_sql: &'sql [u8],
     context: QueryContext<'_>,
@@ -432,13 +450,14 @@ fn bind_query_with_insert_update<'sql, C: BindingCatalog>(
     ctes: Option<&CteScope<'_, 'sql>>,
     usage: QueryUse,
     insert: Option<&mut insert::InsertSelect<'sql, C::Error>>,
+    into_variables: Vec<Vec<u8>>,
 ) -> Result<Option<BoundQuery<'sql>>, BindError<C::Error>> {
     if depth >= 32 {
         return Ok(None);
     }
     let Some(query) = syntax
         .as_query()
-        .filter(|query| query.has_only_binding_clauses())
+        .filter(|query| query.has_only_binding_clauses(!into_variables.is_empty()))
     else {
         return Ok(None);
     };
@@ -447,7 +466,12 @@ fn bind_query_with_insert_update<'sql, C: BindingCatalog>(
         original_sql, depth, deferred_child_checks, parent, ctes, subqueries: &subqueries,
     };
     if let Some(set) = query.set_query() {
-        return set::bind_set(query, set, query_scope, context, catalog);
+        return set::bind_set(query, set, query_scope, context, catalog).map(|result| {
+            result.map(|mut bound| {
+                bound.into_variables = into_variables;
+                bound
+            })
+        });
     }
     let Some(filter) = Conditions::read(query.filter(), context) else {
         return Ok(None);
@@ -687,6 +711,7 @@ fn bind_query_with_insert_update<'sql, C: BindingCatalog>(
         insert.bind(&namespace, context, catalog);
     }
     Ok(Some(BoundQuery {
+        into_variables,
         projection,
         relations: scope.into_iter().map(|table| table.relation).collect(),
         sources,

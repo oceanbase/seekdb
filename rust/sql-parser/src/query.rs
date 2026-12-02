@@ -301,7 +301,7 @@ impl<'a> Delete<'a> {
 }
 
 impl<'a> Query<'a> {
-    pub fn has_only_binding_clauses(self) -> bool {
+    pub fn has_only_binding_clauses(self, allow_into_variables: bool) -> bool {
         self.0.children.iter().all(|node| {
             matches!(
                 node.kind,
@@ -318,8 +318,14 @@ impl<'a> Query<'a> {
                     | Kind::UnionAll
                     | Kind::Intersect
                     | Kind::Except
-            )
+            ) || (allow_into_variables && matches!(node.kind, Kind::IntoVariables | Kind::TrailingIntoVariables))
         })
+    }
+
+    pub fn into_variables(self) -> Option<&'a [Node]> {
+        let target = into(self.0)?;
+        matches!(target.kind, Kind::IntoVariables | Kind::TrailingIntoVariables)
+            .then(|| list(target, Kind::IntoVariableList))
     }
 
     pub fn projections(self) -> impl ExactSizeIterator<Item = Projection<'a>> + 'a {

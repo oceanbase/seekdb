@@ -202,6 +202,7 @@ pub(crate) fn finish_set<'sql, C: BindingCatalog>(
         return Ok(None);
     };
     Ok(Some(BoundQuery {
+        into_variables: Vec::new(),
         projection,
         relations: Vec::new(),
         sources: Sources {

@@ -538,6 +538,23 @@ fn duplicate_update_binds_unprojected_insert_select_columns() {
 }
 
 #[test]
+fn binds_top_level_select_into_user_variables_in_projection_order() {
+    let sql = b"SELECT Id,secret INTO @Upper,@lower FROM db.tab";
+    let parsed = parse_query(sql);
+    let bound = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+        .unwrap()
+        .unwrap();
+    assert_eq!(bound.into_variables, [b"upper".to_vec(), b"lower".to_vec()]);
+    assert_eq!(bound.projection.len(), 2);
+
+    let nested = b"SELECT * FROM (SELECT Id INTO @var FROM db.tab) AS invalid";
+    let parsed = parse_query(nested);
+    assert!(bind_query(parsed.root(), nested, QueryContext::default(), &TestCatalog)
+        .unwrap()
+        .is_none());
+}
+
+#[test]
 fn explicit_parameters_keep_ordinal_and_output_name() {
     let sql = b"SELECT ? AS first, (?), id FROM db.tab";
     let parsed = parse_query(sql);

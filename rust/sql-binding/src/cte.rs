@@ -259,7 +259,7 @@ fn bind_recursive_table<'sql, C: BindingCatalog>(
     catalog: &C,
 ) -> Result<Option<BoundQuery<'sql>>, BindError<C::Error>> {
     let syntax = table.query.as_query().expect("CTE query");
-    if !syntax.has_only_binding_clauses() || syntax.contains_with_clause() {
+    if !syntax.has_only_binding_clauses(false) || syntax.contains_with_clause() {
         return Ok(None);
     }
     let name = table.name.as_text();

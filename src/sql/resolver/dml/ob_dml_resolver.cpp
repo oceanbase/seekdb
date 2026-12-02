@@ -936,38 +936,45 @@ int ObDMLResolver::resolve_into_variables(rust::Slice<const peg::Node> variables
   }
 
   if (OB_SUCC(ret) && NULL != select_stmt) {
-    ObIArray<SelectItem> &select_items = select_stmt->get_select_items();
-    CK(OB_NOT_NULL(params_.session_info_));
-    for (int64_t i = 0; i < select_items.count() && OB_SUCC(ret); i++) {
-      SelectItem &item = select_items.at(i);
-      ObRawExpr *expr = NULL;
-      if (OB_ISNULL(expr = item.expr_)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(expr->formalize(params_.session_info_))) {
-      } else if (ob_is_temporal_type(expr->get_data_type())) {
-        // add implicit cast to varchar type
-        ObCastMode cast_mode = CM_NONE;
-        ObExprResType cast_dst_type;
-        ObRawExpr *new_expr = NULL;
-        ObCollationType coll_type = CS_TYPE_INVALID;
-        const int64_t temporal_max_len = 64;
-        cast_dst_type.set_type(ObVarcharType);
-        cast_dst_type.set_collation_level(CS_LEVEL_IMPLICIT);
-        cast_dst_type.set_length(temporal_max_len);
-        cast_dst_type.set_result_flag(expr->get_result_type().get_result_flag());
-        if (T_FUN_SYS_CAST == expr->get_expr_type()) {
-          cast_dst_type.add_decimal_int_cast_mode(expr->get_cast_mode());
-        }
-        if (OB_FAIL(params_.session_info_->get_collation_connection(coll_type))) {
-        } else if (FALSE_IT(cast_dst_type.set_collation_type(coll_type))) {
-        } else if (OB_FAIL(ObSQLUtils::get_default_cast_mode(params_.session_info_, cast_mode))) {
-        } else if (OB_FAIL(ObRawExprUtils::try_add_cast_expr_above(
-                                              params_.expr_factory_, params_.session_info_,
-                                              *expr,  cast_dst_type, cast_mode, new_expr))) {
-        } else if (OB_FAIL(new_expr->add_flag(IS_OP_OPERAND_IMPLICIT_CAST))) {
-        } else {
-          item.expr_ = new_expr;
-        }
+    OZ(apply_into_variable_casts(*select_stmt));
+  }
+  return ret;
+}
+
+int ObDMLResolver::apply_into_variable_casts(ObSelectStmt &select_stmt)
+{
+  int ret = OB_SUCCESS;
+  ObIArray<SelectItem> &select_items = select_stmt.get_select_items();
+  CK(OB_NOT_NULL(params_.session_info_));
+  for (int64_t i = 0; i < select_items.count() && OB_SUCC(ret); i++) {
+    SelectItem &item = select_items.at(i);
+    ObRawExpr *expr = NULL;
+    if (OB_ISNULL(expr = item.expr_)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (OB_FAIL(expr->formalize(params_.session_info_))) {
+    } else if (ob_is_temporal_type(expr->get_data_type())) {
+      // add implicit cast to varchar type
+      ObCastMode cast_mode = CM_NONE;
+      ObExprResType cast_dst_type;
+      ObRawExpr *new_expr = NULL;
+      ObCollationType coll_type = CS_TYPE_INVALID;
+      const int64_t temporal_max_len = 64;
+      cast_dst_type.set_type(ObVarcharType);
+      cast_dst_type.set_collation_level(CS_LEVEL_IMPLICIT);
+      cast_dst_type.set_length(temporal_max_len);
+      cast_dst_type.set_result_flag(expr->get_result_type().get_result_flag());
+      if (T_FUN_SYS_CAST == expr->get_expr_type()) {
+        cast_dst_type.add_decimal_int_cast_mode(expr->get_cast_mode());
+      }
+      if (OB_FAIL(params_.session_info_->get_collation_connection(coll_type))) {
+      } else if (FALSE_IT(cast_dst_type.set_collation_type(coll_type))) {
+      } else if (OB_FAIL(ObSQLUtils::get_default_cast_mode(params_.session_info_, cast_mode))) {
+      } else if (OB_FAIL(ObRawExprUtils::try_add_cast_expr_above(
+                                            params_.expr_factory_, params_.session_info_,
+                                            *expr,  cast_dst_type, cast_mode, new_expr))) {
+      } else if (OB_FAIL(new_expr->add_flag(IS_OP_OPERAND_IMPLICIT_CAST))) {
+      } else {
+        item.expr_ = new_expr;
       }
     }
   }
