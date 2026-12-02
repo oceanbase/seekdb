@@ -61,6 +61,8 @@ int bind(const peg::Node &syntax, const ObResolverParams &params,
          rust::Slice<const ValuesTargetColumn> values_target = {},
          const InsertSelectUpdate *insert = nullptr, bool allow_found_rows = false);
 int report_error(const Diagnostic &result);
+int try_lower_load_value(const peg::Node &syntax, ObResolverParams &params,
+                         ObRawExpr *&expression, bool &bound);
 void lower_window_frame(const WindowFrame &frame, ObWindow &window);
 int lower_window_offsets(ObRawExprFactory &factory, ObWindow &window);
 

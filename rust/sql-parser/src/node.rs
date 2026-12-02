@@ -210,6 +210,12 @@ impl Node {
         (node.kind == Kind::Column && !node.is_wildcard()).then(|| crate::query::name_parts(node))
     }
 
+    pub fn user_variable_reference(&self) -> Option<&[u8]> {
+        let node = self.unparenthesized();
+        (node.kind == Kind::GetUserVariable)
+            .then(|| crate::expression::variable_name(node).as_bytes())
+    }
+
     pub fn null_test(&self) -> Option<(&Self, bool)> {
         let node = self.unparenthesized();
         if node.kind == Kind::Is && crate::expression::is_test(node).kind == Kind::Null {

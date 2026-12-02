@@ -21,6 +21,7 @@ mod cte;
 mod delete;
 mod grouping;
 mod insert;
+mod load;
 mod lock;
 mod namespace;
 mod options;
@@ -61,6 +62,11 @@ pub use bridge::RuntimeTemporalConverter;
 pub use case::BoundCase;
 pub use grouping::{BindingWarning, BoundGrouping};
 pub use insert::{BoundInsert, BoundInsertSource, InsertAssignments, InsertRow, InsertRows, WriteColumn};
+pub use load::{
+    bind_load_assignment_target, bind_load_fields, bind_load_set_value, BoundLoadColumn, BoundLoadField,
+    LoadColumn, LoadColumnIdentity, LoadFieldError,
+    LoadFieldScope, LoadNames,
+};
 pub use lock::QueryLock;
 pub use output::{FileField, FileFieldKind, FileOutput, OutputTarget};
 pub use options::{SelectOptionError, SelectOptions, bind_select_options};
@@ -242,6 +248,7 @@ pub enum Expression {
     Literal(Box<BoundLiteral>),
     TemporalLiteral(BoundTemporalLiteral),
     DateUnit(Vec<u8>),
+    UserVariable(Vec<u8>),
     Boolean(bool),
     Parameter(BoundParameter),
     Column(ValueRef),

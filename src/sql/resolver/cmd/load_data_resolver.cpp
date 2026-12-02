@@ -17,9 +17,12 @@
 #include "sql/resolver/cmd/ob_load_data_stmt.h"
 #include "sql/engine/cmd/ob_load_data_file_reader.h"
 #include "sql/resolver/dml/ob_del_upd_resolver.h"
+#include "sql/resolver/dml/sql_binding_adapter.h"
 #include "share/schema/ob_part_mgr_util.h"
 #include "lib/file/path_operations.h"
 #include "rust/path_utils.h"
+#include "rust/sql_binding.h"
+#include "sql/syntax.h"
 
 #include <cstring>
 
@@ -46,6 +49,57 @@ bool non_ascii(const ObString &text)
   }
   return false;
 }
+
+int report_load_field_error(binding::LoadFieldsStatus status, const ObString &name,
+                            const ObString &table_name)
+{
+  switch (status) {
+    case binding::LoadFieldsStatus::Bound:
+      return OB_SUCCESS;
+    case binding::LoadFieldsStatus::MalformedField:
+      return OB_ERR_UNEXPECTED;
+    case binding::LoadFieldsStatus::EmptyColumnName:
+      return OB_INVALID_ARGUMENT;
+    case binding::LoadFieldsStatus::UnknownColumn:
+      return OB_ERR_BAD_FIELD_ERROR;
+    case binding::LoadFieldsStatus::UnknownQualifiedColumn:
+      LOG_USER_ERROR(OB_ERR_BAD_FIELD_ERROR, name.length(), name.ptr(),
+          static_cast<int>(strlen("field list")), "field list");
+      return OB_ERR_BAD_FIELD_ERROR;
+    case binding::LoadFieldsStatus::DuplicateColumn: {
+      ObCStringHelper helper;
+      LOG_USER_ERROR(OB_ERR_FIELD_SPECIFIED_TWICE, helper.convert(name));
+      return OB_ERR_FIELD_SPECIFIED_TWICE;
+    }
+    case binding::LoadFieldsStatus::GeneratedAssignment:
+      LOG_USER_ERROR(OB_NON_DEFAULT_VALUE_FOR_GENERATED_COLUMN,
+          name.length(), name.ptr(), table_name.length(), table_name.ptr());
+      return OB_NON_DEFAULT_VALUE_FOR_GENERATED_COLUMN;
+  }
+  return OB_ERR_UNEXPECTED;
+}
+}
+
+binding::LoadColumnLookup binding::LoadColumnReader::find_column(
+    rust::Slice<const uint8_t> name) const
+{
+  const ObColumnSchemaV2 *column = table_.get_column_schema(syntax_text(name));
+  if (column == nullptr) {
+    return {};
+  }
+  return {column->get_column_id(), true, column->is_hidden(), column->is_generated_column()};
+}
+
+size_t binding::fold_load_qualifier(rust::Slice<uint8_t> name)
+{
+  ObString text(name.size(), reinterpret_cast<char *>(name.data()));
+  return ObCharset::casedn(CS_TYPE_UTF8MB4_GENERAL_CI, text);
+}
+
+bool binding::load_qualifier_matches(rust::Slice<const uint8_t> qualifier,
+                                    rust::Slice<const uint8_t> database)
+{
+  return syntax_text(qualifier).case_compare(syntax_text(database)) == 0;
 }
 
 int LoadDataResolver::resolve(const peg::Node &node)
@@ -81,7 +135,8 @@ int LoadDataResolver::resolve(const peg::Node &node)
           ? ObLoadDupActionType::LOAD_IGNORE : definition.duplicate == peg::LoadDuplicate::Replace
           ? ObLoadDupActionType::LOAD_REPLACE : ObLoadDupActionType::LOAD_STOP_ON_DUP;
     }
-    OZ(resolve_table(definition.table, *statement));
+    const ObTableSchema *target_schema = nullptr;
+    OZ(resolve_table(definition.table, *statement, target_schema));
     if (OB_SUCC(ret) && definition.has_compression) {
       const ObString compression(syntax_text(definition.compression));
       if (OB_FAIL(ObFileReadParam::parse_compression_format(
@@ -118,8 +173,8 @@ int LoadDataResolver::resolve(const peg::Node &node)
       const int64_t rows = static_cast<int64_t>(ignore_rows);
       arguments.ignore_rows_ = rows > 0 ? rows : 0;
     }
-    OZ(resolve_fields(definition.input_fields, case_mode, *statement));
-    OZ(resolve_assignments(definition.assignments, case_mode, *statement));
+    OZ(resolve_fields(definition.input_fields, case_mode, *target_schema, *statement));
+    OZ(resolve_assignments(definition.assignments, case_mode, *target_schema, *statement));
     OZ(resolve_hints(definition.hints, *statement));
     OZ(resolve_partitions(definition.partitions, *statement));
     if (OB_SUCC(ret) && arguments.dupl_action_ == ObLoadDupActionType::LOAD_STOP_ON_DUP
@@ -228,12 +283,12 @@ int LoadDataResolver::resolve_filename(const peg::Node &filename, ObLoadDataStmt
   return ret;
 }
 
-int LoadDataResolver::resolve_table(const peg::Node &table, ObLoadDataStmt &statement)
+int LoadDataResolver::resolve_table(const peg::Node &table, ObLoadDataStmt &statement,
+                                    const ObTableSchema *&schema)
 {
   int ret = OB_SUCCESS;
   ObString database_name;
   ObString table_name;
-  const ObTableSchema *schema = nullptr;
   bool exists = false;
   OZ(resolve_table_relation_node(&table, table_name, database_name));
   OZ(schema_checker_->check_table_exists(database_name, table_name, false, false, exists));
@@ -318,186 +373,119 @@ int LoadDataResolver::validate_stmt(ObLoadDataStmt &statement)
 }
 
 int LoadDataResolver::resolve_fields(rust::Slice<const peg::Node> fields,
-                                     ObNameCaseMode case_mode, ObLoadDataStmt &statement)
+                                     ObNameCaseMode case_mode, const ObTableSchema &schema,
+                                     ObLoadDataStmt &statement)
 {
   int ret = OB_SUCCESS;
+  const auto &arguments = statement.get_load_arguments();
+  ObSEArray<binding::LoadColumnFacts, 16> columns;
   if (fields.empty()) {
-    OZ(resolve_default_fields(statement));
-    OX(statement.set_default_table_columns());
+    ObColumnIterByPrevNextID iter(schema);
+    const ObColumnSchemaV2 *column = nullptr;
+    while (OB_SUCC(ret) && OB_SUCC(iter.next(column))) {
+      CK(OB_NOT_NULL(column));
+      OZ(columns.push_back(binding::LoadColumnFacts{
+          column->get_column_id(), sql_bytes(column->get_column_name_str()), column->is_hidden(),
+          column->is_invisible_column(), column->is_virtual_generated_column()}));
+    }
+    if (ret == OB_ITER_END) { ret = OB_SUCCESS; }
   }
-  for (const auto &node : fields) {
+  if (OB_FAIL(ret)) { return ret; }
+  const binding::LoadColumnReader reader(schema);
+  const auto result = binding::bind_load_input_fields(fields,
+      rust::Slice<const binding::LoadColumnFacts>(columns.get_data(), columns.count()),
+      sql_bytes(arguments.database_name_), case_mode == OB_LOWERCASE_AND_INSENSITIVE,
+      session_info_->is_inner(), reader);
+  OZ(report_load_field_error(result.status, syntax_text(result.name), arguments.table_name_));
+  for (const auto &bound : result.fields) {
     if (OB_FAIL(ret)) { break; }
     ObLoadDataStmt::FieldOrVarStruct field;
-    if (node.kind() == peg::NodeKind::UserVariable) {
-      const auto name = peg::variable_name(node);
-      field.is_table_column_ = false;
-      OZ(ob_write_string(*allocator_, syntax_text(name), field.field_or_var_name_));
-    } else {
-      ObQualifiedName name;
-      const ObColumnSchemaV2 *column = nullptr;
-      const auto &arguments = statement.get_load_arguments();
-      OZ(ObResolverUtils::resolve_column_ref(node, case_mode, *allocator_, name));
-      if (OB_SUCC(ret) && ((!name.database_name_.empty()
-              && name.database_name_.case_compare(arguments.database_name_) != 0)
-          || (!name.tbl_name_.empty() && name.tbl_name_.case_compare(arguments.database_name_) != 0))) {
-        ret = OB_ERR_BAD_FIELD_ERROR;
-        const ObString full_name = concat_qualified_name(name.database_name_, name.tbl_name_, name.col_name_);
-        LOG_USER_ERROR(OB_ERR_BAD_FIELD_ERROR, full_name.length(), full_name.ptr(),
-            static_cast<int>(strlen("field list")), "field list");
-      }
-      OZ(get_column_schema(arguments.table_id_, name.col_name_, column, false));
-      if (OB_SUCC(ret) && OB_ISNULL(column)) { ret = OB_ERR_UNEXPECTED; }
-      if (OB_SUCC(ret)) {
-        field.column_id_ = column->get_column_id();
-        field.column_type_ = column->get_data_type();
-        OZ(ob_write_string(*allocator_, name.col_name_, field.field_or_var_name_));
-        for (int64_t i = 0; OB_SUCC(ret) && i < statement.get_field_or_var_list().count(); ++i) {
-          const auto &previous = statement.get_field_or_var_list().at(i);
-          if (previous.is_table_column_ && previous.column_id_ == field.column_id_) {
-            ret = OB_ERR_FIELD_SPECIFIED_TWICE;
-            ObCStringHelper helper;
-            LOG_USER_ERROR(OB_ERR_FIELD_SPECIFIED_TWICE, helper.convert(field.field_or_var_name_));
-          }
-        }
-      }
+    field.is_table_column_ = bound.kind == binding::LoadFieldKind::Column;
+    if (field.is_table_column_) {
+      const ObColumnSchemaV2 *column = schema.get_column_schema(bound.column_id);
+      CK(OB_NOT_NULL(column));
+      OX(field.column_id_ = bound.column_id);
+      OX(field.column_type_ = column->get_data_type());
+    }
+    if (bound.kind != binding::LoadFieldKind::Ignore) {
+      OZ(ob_write_string(*allocator_, syntax_text(bound.name), field.field_or_var_name_));
     }
     OZ(statement.get_field_or_var_list().push_back(field));
   }
-  return ret;
-}
-int LoadDataResolver::resolve_default_fields(ObLoadDataStmt &load_stmt)
-{
-  int ret = OB_SUCCESS;
-  ObIArray<ObLoadDataStmt::FieldOrVarStruct> &field_or_var_list = load_stmt.get_field_or_var_list();
-  uint64_t table_id = load_stmt.get_load_arguments().table_id_;
-  const ObTableSchema *table_schema = NULL;
-  if (OB_ISNULL(session_info_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(schema_checker_->get_table_schema( table_id, table_schema))) {
-  } else {
-    ObColumnIterByPrevNextID iter(*table_schema);
-    const ObColumnSchemaV2 *column_schema = NULL;
-    while (OB_SUCC(ret) && OB_SUCC(iter.next(column_schema))) {
-      if (OB_ISNULL(column_schema)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (!column_schema->is_hidden()
-                 && !column_schema->is_invisible_column()) {
-        ObLoadDataStmt::FieldOrVarStruct tmp_struct;
-        if (column_schema->is_virtual_generated_column()) {
-          tmp_struct.is_table_column_ = false;
-          tmp_struct.field_or_var_name_ = "";
-          tmp_struct.column_type_ = ColumnType::ObMaxType;  //unknown type
-          tmp_struct.column_id_ = OB_INVALID_ID;
-        } else {
-          tmp_struct.is_table_column_ = true;
-          OZ(ob_write_string(*allocator_, column_schema->get_column_name_str(), tmp_struct.field_or_var_name_));
-          tmp_struct.column_id_ = column_schema->get_column_id();
-          tmp_struct.column_type_ = column_schema->get_data_type();
-        }
-        if (OB_SUCC(ret) && OB_FAIL(field_or_var_list.push_back(tmp_struct))) {
-        }
-      }
-    }
-    if (ret != OB_ITER_END) {
-    } else {
-      ret = OB_SUCCESS;
-    }
+  if (OB_SUCC(ret) && fields.empty()) {
+    statement.set_default_table_columns();
   }
   return ret;
 }
 
-
-int LoadDataResolver::build_column_ref_expr(ObQualifiedName &q_name, ObRawExpr *&column_expr)
+int LoadDataResolver::lower_assignment_column(const ObColumnSchemaV2 &schema, const ObString &name,
+                                              ObLoadDataStmt &statement, ObColumnRefRawExpr *&column)
 {
   int ret = OB_SUCCESS;
-  ObLoadDataStmt* load_stmt = static_cast<ObLoadDataStmt*>(stmt_);
-  uint64_t table_id = load_stmt->get_load_arguments().table_id_;
-  const ObString &db_name = load_stmt->get_load_arguments().table_name_;
-  const ObString &tb_name = load_stmt->get_load_arguments().table_name_;
+  const auto &arguments = statement.get_load_arguments();
+  const ObString &table_name = arguments.table_name_;
   ObString owned_name;
-  if (OB_FAIL(ob_write_string(*allocator_, q_name.col_name_, owned_name))) { return ret; }
-  q_name.col_name_ = owned_name;
-  const ObColumnSchemaV2 *col_schema = NULL;
-  ObColumnRefRawExpr *col_expr = NULL;
-  //check DB name and TABLE name
-  //for load data, any column should belong to the loaded table
-  if ((q_name.database_name_.length() > 0 && q_name.database_name_.compare(db_name) != 0) ||
-      (q_name.tbl_name_.length() > 0 && q_name.tbl_name_.compare(tb_name) != 0)) {
-    //TODO wjh: check error return code
-    //ERROR 1054 (42S22): Unknown column 'xxx' in 'field list'
-    ret = OB_ERR_BAD_FIELD_ERROR;
-    ObString column_name = concat_qualified_name(q_name.database_name_, q_name.tbl_name_, q_name.col_name_);
-    LOG_USER_ERROR(OB_ERR_BAD_FIELD_ERROR, column_name.length(), column_name.ptr(), (int)strlen("field list"), "field list");
-    LOG_WARN("unknown column in field list", K(q_name.database_name_), K(q_name.tbl_name_), K(q_name.col_name_), K(db_name), K(tb_name));
-  } else if (OB_FAIL(get_column_schema(table_id,
-                                       q_name.col_name_,
-                                       col_schema,
-                                       false))) {
-  } else if (OB_ISNULL(col_schema)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(ObRawExprUtils::build_column_expr(*params_.expr_factory_, *col_schema,
-                                                       params_.session_info_, col_expr))) {
-  } else {
-    col_expr->set_column_attr(tb_name, q_name.col_name_);
-    col_expr->set_database_name(db_name);
-    col_expr->set_ref_id(table_id, col_schema->get_column_id());
-    col_expr->set_data_type(col_schema->get_data_type());
-    column_expr = col_expr;
+  OZ(ob_write_string(*allocator_, name, owned_name));
+  OZ(ObRawExprUtils::build_column_expr(*params_.expr_factory_, schema, session_info_, column));
+  if (OB_SUCC(ret)) {
+    column->set_column_attr(table_name, owned_name);
+    column->set_database_name(table_name);
+    column->set_ref_id(arguments.table_id_, schema.get_column_id());
+    column->set_data_type(schema.get_data_type());
 
     ColumnItem column_item;
-    column_item.expr_ = col_expr;
-    column_item.set_default_value(col_schema->get_cur_default_value());
-    column_item.table_id_ = col_expr->get_table_id();
-    column_item.column_id_ = col_expr->get_column_id();
-    column_item.column_name_ = col_expr->get_column_name();
-    column_item.is_geo_ = col_schema->is_geometry();
-    if (OB_FAIL(load_stmt->add_column_item(column_item))) {
-    }
+    column_item.expr_ = column;
+    column_item.set_default_value(schema.get_cur_default_value());
+    column_item.table_id_ = column->get_table_id();
+    column_item.column_id_ = column->get_column_id();
+    column_item.column_name_ = column->get_column_name();
+    column_item.is_geo_ = schema.is_geometry();
+    OZ(statement.add_column_item(column_item));
   }
   return ret;
 }
 
 
 int LoadDataResolver::resolve_assignments(rust::Slice<const peg::Node> assignments,
-                                          ObNameCaseMode case_mode, ObLoadDataStmt &statement)
+                                          ObNameCaseMode case_mode, const ObTableSchema &schema,
+                                          ObLoadDataStmt &statement)
 {
   int ret = OB_SUCCESS;
+  const ObString &table_name = statement.get_load_arguments().table_name_;
+  const binding::LoadColumnReader reader(schema);
   for (const auto &node : assignments) {
     if (OB_FAIL(ret)) { break; }
     ObAssignment assignment;
-    ObQualifiedName name;
-    ObRawExpr *column = nullptr;
-    OZ(ObResolverUtils::resolve_column_ref(peg::assignment_target(node), case_mode, *allocator_, name));
-    OZ(build_column_ref_expr(name, column));
+    const auto target = binding::bind_load_set_target(peg::assignment_target(node),
+        sql_bytes(table_name), case_mode == OB_LOWERCASE_AND_INSENSITIVE,
+        session_info_->is_inner(), reader);
+    const ObString name(syntax_text(target.name));
+    OZ(report_load_field_error(target.status, name, table_name));
     if (OB_SUCC(ret)) {
-      auto *reference = static_cast<ObColumnRefRawExpr *>(column);
-      if (OB_ISNULL(reference)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (reference->is_generated_column()) {
-        ret = OB_NON_DEFAULT_VALUE_FOR_GENERATED_COLUMN;
-        const auto &column_name = reference->get_column_name();
-        const auto &table_name = statement.get_load_arguments().table_name_;
-        LOG_USER_ERROR(OB_NON_DEFAULT_VALUE_FOR_GENERATED_COLUMN,
-            column_name.length(), column_name.ptr(), table_name.length(), table_name.ptr());
-      } else {
-        assignment.column_expr_ = reference;
-      }
+      const ObColumnSchemaV2 *column = schema.get_column_schema(target.column_id);
+      CK(OB_NOT_NULL(column));
+      OZ(lower_assignment_column(*column, name, statement, assignment.column_expr_));
     }
     ObRawExpr *expression = nullptr;
-    ObArray<ObQualifiedName> columns;
-    ObArray<ObSubQueryInfo> subqueries;
-    ObArray<ObVarInfo> variables;
-    ObArray<ObAggFunRawExpr *> aggregates;
-    ObArray<ObWinFunRawExpr *> windows;
-    ObArray<ObUDFInfo> functions;
-    ObArray<ObOpRawExpr *> operators;
-    OZ(ObRawExprUtils::build_raw_expr(*params_.expr_factory_, *session_info_,
-        peg::assignment_value(node), params_.syntax_->source(), expression, columns, variables,
-        aggregates, windows, subqueries, functions, operators));
-    if (OB_SUCC(ret) && (aggregates.count() > 0 || windows.count() > 0 || subqueries.count() > 0
-        || functions.count() > 0 || columns.count() > 0)) {
-      ret = OB_NOT_SUPPORTED;
-      LOG_USER_ERROR(OB_NOT_SUPPORTED, "set expression");
+    const auto &value = peg::assignment_value(node);
+    bool bound = false;
+    OZ(binding::try_lower_load_value(value, params_, expression, bound));
+    if (OB_SUCC(ret) && !bound) {
+      ObArray<ObQualifiedName> columns;
+      ObArray<ObSubQueryInfo> subqueries;
+      ObArray<ObVarInfo> variables;
+      ObArray<ObAggFunRawExpr *> aggregates;
+      ObArray<ObWinFunRawExpr *> windows;
+      ObArray<ObUDFInfo> functions;
+      ObArray<ObOpRawExpr *> operators;
+      OZ(ObRawExprUtils::build_raw_expr(*params_.expr_factory_, *session_info_,
+          value, params_.syntax_->source(), expression, columns, variables,
+          aggregates, windows, subqueries, functions, operators));
+      if (OB_SUCC(ret) && (aggregates.count() > 0 || windows.count() > 0 || subqueries.count() > 0
+          || functions.count() > 0 || columns.count() > 0)) {
+        ret = OB_NOT_SUPPORTED;
+        LOG_USER_ERROR(OB_NOT_SUPPORTED, "set expression");
+      }
     }
     OX(assignment.expr_ = expression);
     OZ(statement.add_assignment(assignment));

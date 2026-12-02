@@ -25,6 +25,103 @@ use std::convert::Infallible;
 struct TestCatalog;
 
 #[test]
+fn load_set_arithmetic_keeps_file_variables_untyped() {
+    let statement = parse_query(
+        b"LOAD DATA INFILE 'in.csv' INTO TABLE tab (id,@field) SET n=(@field+2)*3",
+    );
+    let (_, value) = statement.root().load_data_assignments().unwrap().next().unwrap();
+    let Some(Expression::Arithmetic(product)) =
+        bind_load_set_value(value, QueryContext::default(), &TestCatalog).unwrap()
+    else {
+        panic!("expected file variable arithmetic");
+    };
+    assert!(matches!(product.operator, ArithmeticOperator::Multiply));
+    assert!(product.ty.is_none());
+    let Expression::Arithmetic(sum) = product.left else {
+        panic!("expected nested sum");
+    };
+    assert!(matches!(sum.left, Expression::UserVariable(name) if name == b"field"));
+    assert!(matches!(sum.right, Expression::SignedInteger { value: 2, .. }));
+    assert!(matches!(product.right, Expression::SignedInteger { value: 3, .. }));
+}
+
+#[test]
+fn load_data_binds_input_positions_and_reports_the_first_bad_field() {
+    struct Names;
+    impl LoadNames for Names {
+        fn find_column(&self, name: &[u8]) -> Option<LoadColumnIdentity> {
+            match name.to_ascii_lowercase().as_slice() {
+                b"id" => Some(LoadColumnIdentity { id: 1, hidden: false, generated: false }),
+                b"virtual_value" => Some(LoadColumnIdentity { id: 2, hidden: false, generated: true }),
+                b"invisible_value" => Some(LoadColumnIdentity { id: 3, hidden: false, generated: false }),
+                b"gross amount" => Some(LoadColumnIdentity { id: 5, hidden: false, generated: false }),
+                _ => None,
+            }
+        }
+
+        fn fold_qualifier(&self, name: &[u8]) -> Vec<u8> {
+            name.to_ascii_lowercase()
+        }
+
+        fn qualifier_matches(&self, qualifier: &[u8], database: &[u8]) -> bool {
+            qualifier.eq_ignore_ascii_case(database)
+        }
+    }
+    let columns = [
+        LoadColumn { id: 1, name: b"id", hidden: false, invisible: false,
+            virtual_generated: false },
+        LoadColumn { id: 2, name: b"virtual_value", hidden: false, invisible: false,
+            virtual_generated: true },
+        LoadColumn { id: 3, name: b"invisible_value", hidden: false, invisible: true,
+            virtual_generated: false },
+        LoadColumn { id: 4, name: b"stored_value", hidden: false, invisible: false,
+            virtual_generated: false },
+    ];
+    let scope = LoadFieldScope { qualifier: b"db", lowercase_qualifiers: true, include_hidden: false };
+    let check = |sql: &[u8], expected| {
+        let parsed = parse_query(sql);
+        let inputs = parsed.root().load_data_input_fields().unwrap();
+        assert_eq!(bind_load_fields(inputs, scope, &columns, &Names), expected);
+    };
+    check(
+        b"LOAD DATA INFILE 'in.csv' INTO TABLE tab",
+        Ok(vec![
+            BoundLoadField::Column { id: 1, name: b"id" },
+            BoundLoadField::Ignored,
+            BoundLoadField::Column { id: 4, name: b"stored_value" },
+        ]),
+    );
+    check(
+        b"LOAD DATA INFILE 'in.csv' INTO TABLE tab (@record, DB.id, invisible_value)",
+        Ok(vec![
+            BoundLoadField::Variable(b"record"),
+            BoundLoadField::Column { id: 1, name: b"id" },
+            BoundLoadField::Column { id: 3, name: b"invisible_value" },
+        ]),
+    );
+    check(
+        b"LOAD DATA INFILE 'in.csv' INTO TABLE tab (`Gross Amount`)",
+        Ok(vec![BoundLoadField::Column { id: 5, name: b"Gross Amount" }]),
+    );
+    check(
+        b"LOAD DATA INFILE 'in.csv' INTO TABLE tab (id, ID, missing)",
+        Err(LoadFieldError::DuplicateColumn(b"ID")),
+    );
+    check(
+        b"LOAD DATA INFILE 'in.csv' INTO TABLE tab (TAB.id, missing)",
+        Err(LoadFieldError::UnknownQualifiedColumn(b"tab.id".to_vec())),
+    );
+    let set_scope = LoadFieldScope { qualifier: b"tab", ..scope };
+    let statement = parse_query(b"LOAD DATA INFILE 'in.csv' INTO TABLE tab SET TAB.id=1, db.tab.id=2, virtual_value=3");
+    let mut targets = statement.root().load_data_assignments().unwrap().map(|(target, _)| {
+        bind_load_assignment_target(target, set_scope, &Names)
+    });
+    assert_eq!(targets.next(), Some(Ok(BoundLoadColumn { id: 1, name: b"id" })));
+    assert_eq!(targets.next(), Some(Err(LoadFieldError::UnknownQualifiedColumn(b"db.tab.id".to_vec()))));
+    assert_eq!(targets.next(), Some(Err(LoadFieldError::GeneratedAssignment(b"virtual_value"))));
+}
+
+#[test]
 fn view_binding_checks_parameter_and_variable_uses_in_resolution_order() {
     let context = QueryContext { view_definition: true, ..QueryContext::default() };
     for sql in [
@@ -1196,9 +1293,10 @@ fn arithmetic_keeps_operands_scoped_and_infers_nested_result() {
     };
     assert!(matches!(outer.operator, ArithmeticOperator::Multiply));
     assert!(matches!(outer.left, Expression::Arithmetic(_)));
-    assert!(matches!(outer.ty.scalar, ScalarType::Integer(Signed(Bits64))));
-    assert!(outer.ty.nullable);
-    assert_eq!(outer.ty.precision, 13);
+    let ty = outer.ty.expect("query arithmetic has an inferred type");
+    assert!(matches!(ty.scalar, ScalarType::Integer(Signed(Bits64))));
+    assert!(ty.nullable);
+    assert_eq!(ty.precision, 13);
     assert!(matches!(
         query.filter.as_slice(),
         [Predicate::Compare {

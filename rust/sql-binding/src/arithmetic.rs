@@ -37,7 +37,8 @@ pub struct Arithmetic {
     pub operator: ArithmeticOperator,
     pub left: Expression,
     pub right: Expression,
-    pub ty: ColumnType,
+    /// File-driven SET arithmetic gets its operand types during execution setup.
+    pub ty: Option<ColumnType>,
 }
 
 impl ArithmeticOperator {
@@ -101,7 +102,7 @@ impl Arithmetic {
             operator,
             left,
             right,
-            ty,
+            ty: Some(ty),
         })))
     }
 }

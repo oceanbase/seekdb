@@ -1576,6 +1576,66 @@ struct BoundExpressions {
   int join_keys(const rust::Vec<binding::JoinKeyBinding> &keys, ResolverJoinInfo *compatibility);
 };
 
+static int lower_scalar_leaf(const binding::ExpressionBinding &value,
+                             const rust::Vec<uint8_t> &literal_bytes,
+                             ObResolverParams &params, ObRawExpr *&expr)
+{
+  using Kind = binding::ExpressionKind;
+  int ret = OB_SUCCESS;
+  switch (value.kind) {
+    case Kind::PrepareParameter:
+    case Kind::Parameter:
+      OZ(lower_bound_parameter(value, params, expr));
+      break;
+    case Kind::Null:
+    case Kind::Boolean:
+    case Kind::SignedInteger:
+    case Kind::UnsignedInteger:
+      OZ(lower_bound_constant(value, params, expr));
+      break;
+    case Kind::TemporalLiteral:
+      OZ(lower_bound_temporal_literal(value, params, expr));
+      break;
+    case Kind::TextLiteral:
+    case Kind::HexLiteral:
+    case Kind::IntroducedHexLiteral:
+    case Kind::DecimalLiteral:
+    case Kind::UserVariable:
+    case Kind::InvalidTemporalLiteral: {
+      CK(value.relation <= literal_bytes.size(),
+         value.integer <= literal_bytes.size() - value.relation,
+         value.integer <= INT32_MAX);
+      if (OB_SUCC(ret)) {
+        const auto *text = reinterpret_cast<const char *>(literal_bytes.data() + value.relation);
+        const ObString literal(static_cast<int32_t>(value.integer), text);
+        if (value.kind == Kind::InvalidTemporalLiteral) {
+          ret = report_invalid_temporal_literal(temporal_token_kind(value.temporal_kind), literal);
+        } else if (value.kind == Kind::UserVariable) {
+          OZ(ObRawExprUtils::build_get_user_var(*params.expr_factory_, literal, expr));
+        } else {
+          OZ(lower_bound_literal(value.kind, literal, value.literal_collation, params, expr));
+        }
+      }
+      break;
+    }
+    case Kind::Default: {
+      ObConstRawExpr *value_expr = nullptr;
+      OZ(params.expr_factory_->create_raw_expr(T_DEFAULT, value_expr));
+      if (OB_SUCC(ret)) {
+        ObObj null;
+        null.set_null();
+        value_expr->set_value(null);
+        expr = value_expr;
+      }
+      break;
+    }
+    default:
+      ret = OB_ERR_UNEXPECTED;
+      break;
+  }
+  return ret;
+}
+
 int BoundExpressions::lower(const binding::ExpressionBinding &value, ObRawExpr *&expr)
 {
   using Kind = binding::ExpressionKind;
@@ -1626,38 +1686,6 @@ int BoundExpressions::lower(const binding::ExpressionBinding &value, ObRawExpr *
       OX(expr = function);
       break;
     }
-    case Kind::PrepareParameter:
-    case Kind::Parameter:
-      OZ(lower_bound_parameter(value, params, expr));
-      break;
-    case Kind::Null:
-    case Kind::Boolean:
-    case Kind::SignedInteger:
-    case Kind::UnsignedInteger:
-      OZ(lower_bound_constant(value, params, expr));
-      break;
-    case Kind::TemporalLiteral:
-      OZ(lower_bound_temporal_literal(value, params, expr));
-      break;
-    case Kind::TextLiteral:
-    case Kind::HexLiteral:
-    case Kind::IntroducedHexLiteral:
-    case Kind::DecimalLiteral:
-    case Kind::InvalidTemporalLiteral: {
-      CK(value.relation <= bound.literal_bytes.size(),
-         value.integer <= bound.literal_bytes.size() - value.relation,
-         value.integer <= INT32_MAX);
-      if (OB_SUCC(ret)) {
-        const auto *text = reinterpret_cast<const char *>(bound.literal_bytes.data() + value.relation);
-        const ObString literal(static_cast<int32_t>(value.integer), text);
-        if (value.kind == Kind::InvalidTemporalLiteral) {
-          ret = report_invalid_temporal_literal(temporal_token_kind(value.temporal_kind), literal);
-        } else {
-          OZ(lower_bound_literal(value.kind, literal, value.literal_collation, params, expr));
-        }
-      }
-      break;
-    }
     case Kind::Operation:
       CK(value.relation < bound.operations.size());
       OZ(lower_operation(bound.operations[value.relation], expr));
@@ -1681,19 +1709,8 @@ int BoundExpressions::lower(const binding::ExpressionBinding &value, ObRawExpr *
       CK(value.relation < bound.windows.size());
       OZ(lower_window(bound.windows[value.relation], expr));
       break;
-    case Kind::Default: {
-      ObConstRawExpr *value_expr = nullptr;
-      OZ(params.expr_factory_->create_raw_expr(T_DEFAULT, value_expr));
-      if (OB_SUCC(ret)) {
-        ObObj null;
-        null.set_null();
-        value_expr->set_value(null);
-        expr = value_expr;
-      }
-      break;
-    }
     default:
-      ret = OB_ERR_UNEXPECTED;
+      ret = lower_scalar_leaf(value, bound.literal_bytes, params, expr);
       break;
   }
   return ret;
@@ -2063,6 +2080,55 @@ int BoundExpressions::lower_operation(const binding::OperationBinding &operation
       CK(type != T_INVALID);
       OZ(lower(operation.right, right));
       OZ(ObRawExprUtils::build_common_binary_op_expr(*params.expr_factory_, type, left, right, expr));
+    }
+  }
+  return ret;
+}
+
+static int lower_load_value(const ExpressionBinding &value, const LoadValueBinding &program,
+                            ObResolverParams &params, ObRawExpr *&expression)
+{
+  if (value.kind != ExpressionKind::Operation) {
+    return lower_scalar_leaf(value, program.literal_bytes, params, expression);
+  }
+  int ret = OB_SUCCESS;
+  CK(value.relation < program.operations.size());
+  if (OB_SUCC(ret)) {
+    const auto &operation = program.operations[value.relation];
+    const ObItemType type = bound_operation_type(operation.kind);
+    CK(type != T_INVALID);
+    ObRawExpr *left = nullptr;
+    ObRawExpr *right = nullptr;
+    OZ(lower_load_value(operation.left, program, params, left));
+    OZ(lower_load_value(operation.right, program, params, right));
+    OZ(ObRawExprUtils::build_common_binary_op_expr(
+        *params.expr_factory_, type, left, right, expression));
+  }
+  return ret;
+}
+
+int try_lower_load_value(const peg::Node &syntax, ObResolverParams &params,
+                         ObRawExpr *&expression, bool &bound)
+{
+  int ret = OB_SUCCESS;
+  bool decimal_literals = false;
+  bool mysql_dates = false;
+  ObCollationType collation = CS_TYPE_INVALID;
+  OZ(ObSQLUtils::check_enable_decimalint(params.session_info_, decimal_literals));
+  OZ(ObSQLUtils::check_enable_mysql_compatible_dates(params.session_info_, false, mysql_dates));
+  OZ(params.session_info_->get_collation_connection(collation));
+  if (OB_SUCC(ret)) {
+    ObSEArray<const ObTableSchema *, 1> tables;
+    CatalogReader catalog(params, tables);
+    const auto value = bind_load_rhs(syntax, LoadValueContext{decimal_literals, mysql_dates,
+        ObCharset::charset_type_by_coll(collation) == CHARSET_UTF8MB4,
+        static_cast<uint16_t>(collation), params.session_info_->get_min_const_integer_precision(),
+        params.session_info_->get_sql_mode()}, catalog);
+    bound = value.diagnostic.status != BindStatus::Unsupported;
+    if (bound) {
+      ret = value.diagnostic.status == BindStatus::Bound
+          ? lower_load_value(value.expression, value, params, expression)
+          : report_error(value.diagnostic);
     }
   }
   return ret;
