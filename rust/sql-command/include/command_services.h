@@ -441,7 +441,12 @@ PartitionNameFact read_partition_name(const PartitionNameAdapter &ctx, const Par
 PartitionNameSeed partition_name_seed(const PartitionNameAdapter &ctx) noexcept;
 int32_t write_partition_name(PartitionNameAdapter &ctx, const PartitionNamePosition &slot,
     rust::Slice<const uint8_t> name) noexcept;
-int32_t apply_creation_partition(CreateTableCompileAdapter &ctx, const BoundPartition &partition) noexcept;
+struct CreationGeneratedPartitionKey;
+int32_t apply_creation_partition_layout(CreateTableCompileAdapter &ctx, const BoundPartition &partition) noexcept;
+size_t creation_primary_partition_key_count(const CreateTableCompileAdapter &ctx) noexcept;
+CreationGeneratedPartitionKey read_creation_generated_partition_key(const CreateTableCompileAdapter &ctx, size_t slot) noexcept;
+int32_t rebind_creation_generated_partition_key(CreateTableCompileAdapter &ctx, uint64_t column_id) noexcept;
+int32_t check_creation_partition_coverage(CreateTableCompileAdapter &ctx) noexcept;
 int32_t complete_creation_schema(CreateTableCompileAdapter &ctx, bool if_not_exists, bool add_tablet_sequence) noexcept;
 struct CreationIndex;
 size_t begin_creation_indexes(CreateTableCompileAdapter &ctx) noexcept;

@@ -1752,6 +1752,12 @@ mod ffi {
         Unexpected,
     }
 
+    struct CreationGeneratedPartitionKey {
+        code: i32,
+        generated: bool,
+        column_id: u64,
+    }
+
     struct ImplicitKeyColumnFact {
         present: bool,
         original_rowkey: bool,
@@ -3337,7 +3343,11 @@ mod ffi {
         fn read_partition_name(ctx: &PartitionNameAdapter, slot: &PartitionNamePosition) -> PartitionNameFact;
         fn partition_name_seed(ctx: &PartitionNameAdapter) -> PartitionNameSeed;
         fn write_partition_name(ctx: Pin<&mut PartitionNameAdapter>, slot: &PartitionNamePosition, name: &[u8]) -> i32;
-        fn apply_creation_partition(ctx: Pin<&mut CreateTableCompileAdapter>, partition: &BoundPartition<'_>) -> i32;
+        fn apply_creation_partition_layout(ctx: Pin<&mut CreateTableCompileAdapter>, partition: &BoundPartition<'_>) -> i32;
+        fn creation_primary_partition_key_count(ctx: &CreateTableCompileAdapter) -> usize;
+        fn read_creation_generated_partition_key(ctx: &CreateTableCompileAdapter, slot: usize) -> CreationGeneratedPartitionKey;
+        fn rebind_creation_generated_partition_key(ctx: Pin<&mut CreateTableCompileAdapter>, column_id: u64) -> i32;
+        fn check_creation_partition_coverage(ctx: Pin<&mut CreateTableCompileAdapter>) -> i32;
         fn complete_creation_schema(
             ctx: Pin<&mut CreateTableCompileAdapter>,
             if_not_exists: bool,
@@ -8068,6 +8078,28 @@ fn creation_column_collation() -> crate::table_creation::ColumnNameCollation {
     }
 }
 
+impl crate::partition_keys::CreationPartitionChecks for TableDefinitionWire<'_> {
+    type Error = i32;
+
+    fn primary_partition_key_count(&self) -> usize {
+        ffi::creation_primary_partition_key_count(&self.0)
+    }
+
+    fn generated_key(&self, slot: usize) -> Result<Option<u64>, i32> {
+        let fact = ffi::read_creation_generated_partition_key(&self.0, slot);
+        service_result(fact.code)?;
+        Ok(fact.generated.then_some(fact.column_id))
+    }
+
+    fn rebind_generated_key(&mut self, column_id: u64) -> Result<(), i32> {
+        service_result(ffi::rebind_creation_generated_partition_key(self.0.as_mut(), column_id))
+    }
+
+    fn check_primary_key_coverage(&mut self) -> Result<(), i32> {
+        service_result(ffi::check_creation_partition_coverage(self.0.as_mut()))
+    }
+}
+
 impl TableDefinitionCompiler for TableDefinitionWire<'_> {
     type Error = i32;
 
@@ -8224,7 +8256,11 @@ impl TableDefinitionCompiler for TableDefinitionWire<'_> {
     }
 
     fn bind_partition(&mut self, partition: Option<&PartitionDefinition<'_>>) -> Result<(), i32> {
-        service_result(ffi::apply_creation_partition(self.0.as_mut(), &partition_wire(partition)))
+        service_result(ffi::apply_creation_partition_layout(self.0.as_mut(), &partition_wire(partition)))?;
+        if partition.is_some() {
+            crate::partition_keys::validate_creation_partition_keys(self)?;
+        }
+        Ok(())
     }
 
     fn complete_schema(&mut self, if_not_exists: bool, add_tablet_sequence: bool) -> Result<(), i32> {

@@ -436,9 +436,49 @@ struct CreateTableCompileAdapter
     return resolver.bind_ctas_query(node, specified_columns);
   }
 
-  int part(const BoundPartition &definition)
+  int apply_partition_layout(const BoundPartition &definition)
   {
-    return resolver.resolve_partition_option(definition, statement.get_create_table_arg().schema_);
+    if (resolver.stmt_ == nullptr || resolver.allocator_ == nullptr || resolver.session_info_ == nullptr) {
+      return OB_NOT_INIT;
+    }
+    return definition.levels.empty()
+        ? OB_SUCCESS : resolver.apply_partition(&statement, definition, statement.get_create_table_arg().schema_);
+  }
+
+  size_t primary_partition_key_count() const
+  {
+    return statement.get_create_table_arg().schema_.get_partition_key_info().get_size();
+  }
+
+  CreationGeneratedPartitionKey read_generated_partition_key(size_t slot) const
+  {
+    const auto &schema = statement.get_create_table_arg().schema_;
+    const auto *key = schema.get_partition_key_info().get_column(slot);
+    const auto *column = key == nullptr ? nullptr : schema.get_column_schema(key->column_id_);
+    return column == nullptr ? CreationGeneratedPartitionKey{OB_ERR_UNEXPECTED, false, 0}
+                             : CreationGeneratedPartitionKey{OB_SUCCESS, column->is_generated_column(), column->get_column_id()};
+  }
+
+  int rebind_generated_partition_key(uint64_t column_id)
+  {
+    int ret = OB_SUCCESS;
+    const auto &schema = statement.get_create_table_arg().schema_;
+    const auto *column = schema.get_column_schema(column_id);
+    ObString text;
+    ObRawExpr *expression = nullptr;
+    if (OB_ISNULL(column) || OB_ISNULL(resolver.params_.expr_factory_)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (OB_FAIL(column->get_cur_default_value().get_string(text))) {
+    } else if (OB_FAIL(ObRawExprUtils::build_generated_column_expr(nullptr, text,
+        *resolver.params_.expr_factory_, *resolver.session_info_, schema, expression,
+        resolver.schema_checker_))) {
+    }
+    return ret;
+  }
+
+  int check_partition_coverage()
+  {
+    return statement.get_create_table_arg().schema_.check_primary_key_cover_partition_column();
   }
 
   int complete(bool if_not_exists, bool add_tablet_sequence)
@@ -603,9 +643,29 @@ int32_t bind_creation_query(CreateTableCompileAdapter &ctx, const peg::Node &que
   return ctx.query(query, specified_columns);
 }
 
-int32_t apply_creation_partition(CreateTableCompileAdapter &ctx, const BoundPartition &partition) noexcept
+int32_t apply_creation_partition_layout(CreateTableCompileAdapter &ctx, const BoundPartition &partition) noexcept
 {
-  return ctx.part(partition);
+  return ctx.apply_partition_layout(partition);
+}
+
+size_t creation_primary_partition_key_count(const CreateTableCompileAdapter &ctx) noexcept
+{
+  return ctx.primary_partition_key_count();
+}
+
+CreationGeneratedPartitionKey read_creation_generated_partition_key(const CreateTableCompileAdapter &ctx, size_t slot) noexcept
+{
+  return ctx.read_generated_partition_key(slot);
+}
+
+int32_t rebind_creation_generated_partition_key(CreateTableCompileAdapter &ctx, uint64_t column_id) noexcept
+{
+  return ctx.rebind_generated_partition_key(column_id);
+}
+
+int32_t check_creation_partition_coverage(CreateTableCompileAdapter &ctx) noexcept
+{
+  return ctx.check_partition_coverage();
 }
 
 int32_t complete_creation_schema(CreateTableCompileAdapter &ctx, bool if_not_exists, bool add_tablet_sequence) noexcept
@@ -790,49 +850,6 @@ int ObCreateTableResolver::resolve(const peg::Node &node)
 // Generate an array composed of the indices of uk in index_arg_list
 // Check if the primary key and unique index are built on exactly the same (including order) columns or column families
 // Check if the unique index and unique index are built on exactly the same (including order) columns or column families
-
-int ObCreateTableResolver::resolve_partition_option(
-    const command::BoundPartition &definition, ObTableSchema &table_schema)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ObCreateTableResolverBase::resolve_partition_option(definition, table_schema))) {
-  }
-  if (OB_SUCC(ret) && !definition.levels.empty()) {
-    if (OB_FAIL(check_generated_partition_column(table_schema))) {
-    } else if (OB_FAIL(table_schema.check_primary_key_cover_partition_column())) {
-    }
-  }
-  return ret;
-}
-
-int ObCreateTableResolver::check_generated_partition_column(ObTableSchema &table_schema)
-{
-  int ret = OB_SUCCESS;
-  const ObPartitionKeyInfo &part_key_info = table_schema.get_partition_key_info();
-  const ObPartitionKeyColumn *part_column = NULL;
-  ObColumnSchemaV2 *column_schema = NULL;
-  ObRawExpr *dependant_expr = NULL;
-  ObString expr_def;
-  for (int64_t idx = 0; OB_SUCC(ret) && idx < part_key_info.get_size(); ++idx) {
-    if (OB_ISNULL(part_column = part_key_info.get_column(idx))) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_ISNULL(column_schema = table_schema.get_column_schema(part_column->column_id_))) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (column_schema->is_generated_column()) {
-      if (OB_FAIL(column_schema->get_cur_default_value().get_string(expr_def))) {
-      } else if (OB_FAIL(ObRawExprUtils::build_generated_column_expr(NULL,
-                                                                     expr_def,
-                                                                     *params_.expr_factory_,
-                                                                     *params_.session_info_,
-                                                                     table_schema,
-                                                                     dependant_expr,
-                                                                     schema_checker_))) {
-      }
-    } else { }//do nothing
-  }
-
-  return ret;
-}
 
 int ObCreateTableResolver::apply_primary_key_options(const command::CreationPrimaryKey &key)
 {

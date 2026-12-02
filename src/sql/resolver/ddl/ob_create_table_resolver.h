@@ -91,11 +91,6 @@ private:
   int set_storing_column();
   int apply_index(const command::CreationIndex &index);
   int resolve_index_name(const common::ObString *name, const common::ObString &first_column_name);
-  //resolve partition option only used in ObCreateTableResolver now.
-  int resolve_partition_option(const command::BoundPartition &definition,
-                               share::schema::ObTableSchema &table_schema);
-  //check generated column whether valid
-  int check_generated_partition_column(share::schema::ObTableSchema &table_schema);
   ObRawExpr* find_gen_col_expr(const uint64_t column_id);
   int get_resolve_stats_from_table_schema(const share::schema::ObTableSchema &table_schema,
                                           ObArray<ObColumnResolveStat> &stats);

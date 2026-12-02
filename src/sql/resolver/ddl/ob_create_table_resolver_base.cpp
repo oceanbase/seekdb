@@ -36,19 +36,6 @@ ObCreateTableResolverBase::~ObCreateTableResolverBase()
 {
 }
 
-int ObCreateTableResolverBase::resolve_partition_option(
-    const command::BoundPartition &definition, ObTableSchema &table_schema)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(stmt_) || OB_ISNULL(allocator_) || OB_ISNULL(session_info_)) {
-    ret = OB_NOT_INIT;
-    SQL_RESV_LOG(WARN, "failed to build partition key info", KR(ret), KP(session_info_));
-  } else if (!definition.levels.empty()) {
-    ret = apply_partition(static_cast<ObCreateTableStmt *>(stmt_), definition, table_schema);
-  }
-  return ret;
-}
-
 int ObCreateTableResolverBase::add_primary_key_part(const ObString &column_name,
                                                     ObTableSchema &table_schema,
                                                     const int64_t cur_rowkey_size,
