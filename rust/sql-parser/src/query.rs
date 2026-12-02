@@ -188,6 +188,11 @@ impl Node {
         insert_source(self)
     }
 
+    pub fn insert_select(&self) -> Option<&Node> {
+        let source = child(self, Kind::InsertQuery)?;
+        source.children.first()
+    }
+
     pub fn insert_duplicate_assignments(&self) -> Option<impl ExactSizeIterator<Item = (&Node, &Node)>> {
         let assignments = child(self, Kind::DuplicateKeyAssignments)?;
         Some(assignments.children.iter().map(assignment_pair))

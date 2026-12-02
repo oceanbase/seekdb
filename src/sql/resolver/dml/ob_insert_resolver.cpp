@@ -106,10 +106,11 @@ int ObInsertResolver::resolve_insert_clause(const peg::Node &query)
   ObSEArray<const ObTableSchema *, 1> schemas;
   binding::CatalogReader catalog(params_, schemas, true);
   binding::StatementBinding bound;
+  binding::InsertSelectUpdate source_update{catalog, nullptr, {}, {}};
   if (OB_ISNULL(session_info_) || OB_ISNULL(insert_stmt)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(resolve_insert_field(query, catalog, bound, table_item))) {
-  } else if (OB_FAIL(resolve_source(query, table_item, bound, catalog))) {
+  } else if (OB_FAIL(resolve_source(query, table_item, bound, catalog, source_update))) {
   } else {
     if (!insert_stmt->get_table_items().empty() &&
         NULL != insert_stmt->get_table_item(0) &&
@@ -136,7 +137,7 @@ int ObInsertResolver::resolve_insert_clause(const peg::Node &query)
   if (OB_SUCC(ret)) {
     if (!peg::insert_on_duplicate(query).empty() && // resolve assignments
                OB_FAIL(resolve_insert_update_assignment(peg::insert_on_duplicate(query),
-                   insert_stmt->get_insert_table_info(), bound, catalog))) {
+                   insert_stmt->get_insert_table_info(), bound, catalog, source_update))) {
     }
   }
 
@@ -611,14 +612,15 @@ int ObInsertResolver::resolve_insert_assign(rust::Slice<const peg::Node> assignm
 
 int ObInsertResolver::resolve_bound_insert_assignments(const binding::StatementBinding &bound,
     const rust::Vec<binding::AssignmentBinding> &assignments, const binding::Diagnostic &diagnostic,
-    const binding::CatalogReader &catalog, ObIArray<ObTableAssignment> &tables_assign, ObStmtScope scope)
+    const binding::CatalogReader &catalog, ObIArray<ObTableAssignment> &tables_assign, ObStmtScope scope,
+    const ObIArray<ObRawExpr *> *source_columns)
 {
   int ret = OB_SUCCESS;
   ObSEArray<ObColumnRefRawExpr *, 8> columns;
   ObSEArray<ObRawExpr *, 8> values;
   auto *stmt = get_insert_stmt();
   CK(OB_NOT_NULL(stmt));
-  OZ(binding::lower_assignments(bound, assignments, catalog, *stmt, params_, *this, columns, values));
+  OZ(binding::lower_assignments(bound, assignments, catalog, *stmt, params_, *this, columns, values, source_columns));
   for (int64_t i = 0; OB_SUCC(ret) && i < columns.count(); ++i) {
     OZ(prepare_assignment_parameter(*columns.at(i), *values.at(i)));
   }
@@ -631,7 +633,8 @@ int ObInsertResolver::resolve_bound_insert_assignments(const binding::StatementB
 
 int ObInsertResolver::resolve_source(const peg::Node &query, TableItem *table_item,
                                       const binding::StatementBinding &bound,
-                                      const binding::CatalogReader &catalog)
+                                      const binding::CatalogReader &catalog,
+                                      binding::InsertSelectUpdate &update)
 {
   int ret = OB_SUCCESS;
   ObInsertStmt *insert_stmt = get_insert_stmt();
@@ -665,8 +668,15 @@ int ObInsertResolver::resolve_source(const peg::Node &query, TableItem *table_it
       const auto name = peg::table_alias(alias_table).text();
       OZ(ob_write_string(*allocator_, syntax_text(name), view_name));
     }
+    if (bound.diagnostic.status == binding::BindStatus::Bound && !bound.relations.empty()
+        && peg::insert_source(query) == peg::InsertSource::Query
+        && !peg::insert_on_duplicate(query).empty()
+        && (bound.insert_source.empty() || bound.insert_source[0].duplicate_update.empty())) {
+      update.syntax = &query;
+    }
     if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(sub_select_resolver_->resolve(peg::insert_query(query)))) {
+    } else if (OB_FAIL(sub_select_resolver_->resolve(
+                   peg::insert_query(query), update.syntax == nullptr ? nullptr : &update))) {
     } else if (OB_ISNULL(select_stmt = sub_select_resolver_->get_select_stmt())) {
       ret = OB_ERR_UNEXPECTED;
     } else if (!session_info_->get_ddl_info().is_ddl() &&
@@ -851,57 +861,46 @@ int ObInsertResolver::resolve_column_ref_expr(const ObQualifiedName &q_name, ObR
   } else if (OB_FAIL(resolve_basic_column_ref(q_name, real_ref_expr))) {
     if ((OB_ERR_BAD_FIELD_ERROR == ret || OB_ERR_COLUMN_NOT_FOUND == ret) && sub_select_resolver_ != NULL
         && !(has_row_alias() && values_argument)) {
-      //In insert into select stmt, insert clause and select clause belong to the same namespace
-      //the on duplicate key update clause will see the column in select clause,
-      //so need to add table reference to insert resolve column namespace checker
-      //eg:
-      int64_t idx = -1;
-      ObString dummy_name;
-      TableItem *view = NULL;
-      ColumnItem *col_item = NULL;
-      ObSelectStmt *sel_stmt = sub_select_resolver_->get_select_stmt();
-      ObInsertStmt *insert_stmt = get_insert_stmt();
-      if (OB_ISNULL(sel_stmt) || OB_ISNULL(insert_stmt)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_UNLIKELY(insert_stmt->get_from_item_size() != 1) ||
-                 OB_ISNULL(view = insert_stmt->get_table_item_by_id(
-                             insert_stmt->get_from_item(0).table_id_))) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(sub_select_resolver_->resolve_column_ref_expr(q_name, real_ref_expr))) {
-      } else if (!real_ref_expr->is_column_ref_expr()) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        for (idx = 0; OB_SUCC(ret) && idx < sel_stmt->get_select_item_size(); ++idx) {
-          if (OB_ISNULL(sel_stmt->get_select_item(idx).expr_)) {
-            ret = OB_ERR_UNEXPECTED;
-          } else if (sel_stmt->get_select_item(idx).expr_ == real_ref_expr) {
-            break;
-          }
-        }
-        if (idx == sel_stmt->get_select_item_size()) {
-          SelectItem sel_item;
-          sel_item.expr_ = real_ref_expr;
-          sel_item.expr_name_ = static_cast<ObColumnRefRawExpr*>(real_ref_expr)->get_column_name();
-          sel_item.alias_name_ = sel_item.expr_name_;
-          if (OB_FAIL(sel_stmt->add_select_item(sel_item))) {
-          }
-        }
-        if (OB_SUCC(ret)) {
-          if (OB_FAIL(resolve_generated_table_column_item(
-                        *view, dummy_name, col_item, insert_stmt, idx + OB_APP_MIN_COLUMN_ID))) {
-          } else if (OB_ISNULL(col_item)) {
-            ret = OB_ERR_UNEXPECTED;
-          } else {
-            real_ref_expr = col_item->expr_;
-          }
-        }
-      }
+      ret = sub_select_resolver_->resolve_column_ref_expr(q_name, real_ref_expr);
+      CK(OB_NOT_NULL(real_ref_expr));
+      OZ(expose_insert_source_column(*real_ref_expr, real_ref_expr));
     } else {
       // don't print this log as WARN,
       // as it takes lots of CPU cycles when inserting many rows
       // related issue: 
     }
   }
+  return ret;
+}
+
+int ObInsertResolver::expose_insert_source_column(ObRawExpr &source, ObRawExpr *&expr)
+{
+  int ret = OB_SUCCESS;
+  auto *select = sub_select_resolver_->get_select_stmt();
+  auto *insert = get_insert_stmt();
+  CK(OB_NOT_NULL(select), OB_NOT_NULL(insert), source.is_column_ref_expr());
+  CK(insert->get_from_item_size() == 1);
+  TableItem *view = nullptr;
+  OX(view = insert->get_table_item_by_id(insert->get_from_item(0).table_id_));
+  CK(OB_NOT_NULL(view));
+  int64_t index = 0;
+  for (; OB_SUCC(ret) && index < select->get_select_item_size(); ++index) {
+    const auto *projected = select->get_select_item(index).expr_;
+    CK(OB_NOT_NULL(projected));
+    if (projected == &source) { break; }
+  }
+  if (OB_SUCC(ret) && index == select->get_select_item_size()) {
+    // Preserve INSERT width validation by appending this output only during assignment lowering.
+    SelectItem item;
+    item.expr_ = &source;
+    item.expr_name_ = static_cast<ObColumnRefRawExpr &>(source).get_column_name();
+    item.alias_name_ = item.expr_name_;
+    OZ(select->add_select_item(item));
+  }
+  ColumnItem *column = nullptr;
+  OZ(resolve_generated_table_column_item(*view, ObString(), column, insert, index + OB_APP_MIN_COLUMN_ID));
+  CK(OB_NOT_NULL(column));
+  OX(expr = column->expr_);
   return ret;
 }
 
@@ -913,7 +912,8 @@ int ObInsertResolver::resolve_order_item(const peg::Node &sort_node, OrderItem &
 }
 
 int ObInsertResolver::resolve_insert_update_assignment(rust::Slice<const peg::Node> assignments,
-    ObInsertTableInfo &table_info, const binding::StatementBinding &bound, const binding::CatalogReader &catalog)
+    ObInsertTableInfo &table_info, const binding::StatementBinding &bound, const binding::CatalogReader &catalog,
+    const binding::InsertSelectUpdate &source_update)
 {
   int ret = OB_SUCCESS;
   ObInsertStmt *insert_stmt = get_insert_stmt();
@@ -926,7 +926,12 @@ int ObInsertResolver::resolve_insert_update_assignment(rust::Slice<const peg::No
   } else {
     is_resolve_insert_update_ = true;
     ObSEArray<ObTableAssignment, 2> tables_assign;
-    if (bound.insert_source.empty() || bound.insert_source[0].duplicate_update.empty()) {
+    if (source_update.binding.has_value()) {
+      const auto &source = *source_update.binding;
+      const auto &update = source.insert_source[0].duplicate_update[0];
+      OZ(resolve_bound_insert_assignments(source, update.assignments, update.diagnostic,
+                                           catalog, tables_assign, T_UPDATE_SCOPE, &source_update.columns));
+    } else if (bound.insert_source.empty() || bound.insert_source[0].duplicate_update.empty()) {
       OZ(resolve_assignments(assignments, tables_assign, T_UPDATE_SCOPE));
     } else {
       const auto &update = bound.insert_source[0].duplicate_update[0];

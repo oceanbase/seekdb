@@ -31,6 +31,8 @@ namespace binding {
 class CatalogReader;
 struct StatementBinding;
 struct Diagnostic;
+struct BoundExpressions;
+struct InsertSelectUpdate;
 }
 
 class ObInsertResolver : public ObDelUpdResolver
@@ -53,6 +55,8 @@ protected:
   virtual int resolve_order_item(const peg::Node &sort_node, OrderItem &order_item) override;
   virtual int resolve_column_ref_expr(const ObQualifiedName &q_name, ObRawExpr *&real_ref_expr) override;
 private:
+  friend struct binding::BoundExpressions;
+  int expose_insert_source_column(ObRawExpr &source, ObRawExpr *&expr);
   int resolve_insert_clause(const peg::Node &query);
   int resolve_insert_field(const peg::Node &query, binding::CatalogReader &catalog,
                            binding::StatementBinding &bound, TableItem *&table_item);
@@ -71,7 +75,8 @@ private:
                                        const rust::Vec<binding::AssignmentBinding> &assignments,
                                        const binding::Diagnostic &diagnostic,
                                        const binding::CatalogReader &catalog,
-                                       common::ObIArray<ObTableAssignment> &tables_assign, ObStmtScope scope);
+                                       common::ObIArray<ObTableAssignment> &tables_assign, ObStmtScope scope,
+                                       const common::ObIArray<ObRawExpr *> *source_columns = nullptr);
   int fill_insert_stmt_default_value();
   int check_and_fill_default_value(int64_t col_index, const ColumnItem *column);
   int check_and_build_default_expr(const ColumnItem *column, ObRawExpr* &expr);
@@ -82,10 +87,12 @@ private:
   int replace_column_ref(common::ObArray<ObRawExpr *> &value_row, ObRawExpr *&expr);
   int set();
   int resolve_source(const peg::Node &query, TableItem *table_item,
-                     const binding::StatementBinding &bound, const binding::CatalogReader &catalog);
+                     const binding::StatementBinding &bound, const binding::CatalogReader &catalog,
+                     binding::InsertSelectUpdate &update);
   int resolve_insert_update_assignment(rust::Slice<const peg::Node> assignments, ObInsertTableInfo &table_info,
                                        const binding::StatementBinding &bound,
-                                       const binding::CatalogReader &catalog);
+                                       const binding::CatalogReader &catalog,
+                                       const binding::InsertSelectUpdate &source_update);
   int replace_column_to_default(ObRawExpr *&origin);
   int resolve_insert_constraint();
   int check_view_insertable();

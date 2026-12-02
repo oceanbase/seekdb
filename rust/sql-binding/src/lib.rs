@@ -198,6 +198,7 @@ pub enum Expression {
     Parameter(BoundParameter),
     Column(ValueRef),
     InsertedValue(ColumnRef),
+    InsertSelectColumn { index: usize, ty: Option<ColumnType>, inserted_value: bool },
     OuterColumn { levels: usize, value: ValueRef },
     OuterOutput { levels: usize, index: usize, ty: Option<ColumnType> },
     Subquery { index: usize, width: usize, ty: Option<ColumnType>, set: bool },
@@ -380,9 +381,19 @@ pub fn bind_query<'sql, C: CatalogSnapshot + ParameterFacts>(
     context: QueryContext<'_>,
     catalog: &C,
 ) -> Result<Option<BoundQuery<'sql>>, BindError<C::Error>> {
+    bind_root_query(syntax, original_sql, context, catalog, None)
+}
+
+fn bind_root_query<'sql, C: BindingCatalog>(
+    syntax: &'sql Node,
+    original_sql: &'sql [u8],
+    context: QueryContext<'_>,
+    catalog: &C,
+    insert: Option<&mut insert::InsertSelect<'sql, C::Error>>,
+) -> Result<Option<BoundQuery<'sql>>, BindError<C::Error>> {
     let deferred_child_checks = Cell::new(false);
-    let result = bind_query_block(
-        syntax, original_sql, context, catalog, 0, &deferred_child_checks, None, None, QueryUse::Select,
+    let result = bind_query_with_insert_update(
+        syntax, original_sql, context, catalog, 0, &deferred_child_checks, None, None, QueryUse::Select, insert,
     );
     if result.is_err() && deferred_child_checks.get() {
         // Child grouping validation and warnings must precede any enclosing diagnostic.
@@ -403,6 +414,24 @@ fn bind_query_block<'sql, C: BindingCatalog>(
     parent: Option<namespace::ParentScope<'_, 'sql>>,
     ctes: Option<&CteScope<'_, 'sql>>,
     usage: QueryUse,
+) -> Result<Option<BoundQuery<'sql>>, BindError<C::Error>> {
+    bind_query_with_insert_update(
+        syntax, original_sql, context, catalog, depth, deferred_child_checks, parent, ctes, usage, None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn bind_query_with_insert_update<'sql, C: BindingCatalog>(
+    syntax: &'sql Node,
+    original_sql: &'sql [u8],
+    context: QueryContext<'_>,
+    catalog: &C,
+    depth: usize,
+    deferred_child_checks: &Cell<bool>,
+    parent: Option<namespace::ParentScope<'_, 'sql>>,
+    ctes: Option<&CteScope<'_, 'sql>>,
+    usage: QueryUse,
+    insert: Option<&mut insert::InsertSelect<'sql, C::Error>>,
 ) -> Result<Option<BoundQuery<'sql>>, BindError<C::Error>> {
     if depth >= 32 {
         return Ok(None);
@@ -654,6 +683,9 @@ fn bind_query_block<'sql, C: BindingCatalog>(
     else {
         return Ok(None);
     };
+    if let Some(insert) = insert {
+        insert.bind(&namespace, context, catalog);
+    }
     Ok(Some(BoundQuery {
         projection,
         relations: scope.into_iter().map(|table| table.relation).collect(),

@@ -30,8 +30,28 @@ INSERT INTO duplicate_target (id,a) SELECT id,60 FROM duplicate_source WHERE id=
 INSERT INTO duplicate_target (id,a) SELECT id,60 FROM duplicate_source WHERE id=2
   ON DUPLICATE KEY UPDATE a=duplicate_source.v;
 SELECT id,a,b,g FROM duplicate_target ORDER BY id;
+CREATE TABLE duplicate_peer (id INT PRIMARY KEY, v INT, extra INT);
+INSERT INTO duplicate_peer VALUES(1,50,8),(2,55,9);
+INSERT INTO duplicate_target (id,a) SELECT s.id,3 FROM duplicate_source s
+  JOIN duplicate_peer p ON s.id=p.id WHERE s.id=1
+  ON DUPLICATE KEY UPDATE a=a+VALUES(a)+s.v,b=a+extra+s.v;
+INSERT INTO duplicate_target (id,a)
+  WITH q AS (SELECT id,v AS source_v FROM duplicate_source)
+  SELECT id,4 FROM q WHERE id=2 ON DUPLICATE KEY UPDATE a=q.source_v,b=a+1;
+SELECT id,a,b,g FROM duplicate_target ORDER BY id;
+--error 1052
+INSERT INTO duplicate_target (id,a) SELECT s.id,3 FROM duplicate_source s
+  JOIN duplicate_peer p ON s.id=p.id WHERE s.id=1 ON DUPLICATE KEY UPDATE a=v;
+--error 1136
+INSERT INTO duplicate_target (id,a) SELECT id FROM duplicate_source WHERE id=2
+  ON DUPLICATE KEY UPDATE a=duplicate_source.v;
 
 SET ob_enable_plan_cache=ON;
+PREPARE update_duplicate_select FROM 'INSERT INTO duplicate_target (id,a) SELECT q.id,? FROM (SELECT id,v AS source_v FROM duplicate_source) q WHERE q.id=? ON DUPLICATE KEY UPDATE a=q.source_v+VALUES(a),b=a+?';
+SET @id=1,@a=6,@b=2;
+EXECUTE update_duplicate_select USING @a,@id,@b;
+DEALLOCATE PREPARE update_duplicate_select;
+SELECT id,a,b,g FROM duplicate_target ORDER BY id;
 PREPARE update_duplicate FROM 'INSERT INTO duplicate_target (id,a,b) VALUES(?,?,?) ON DUPLICATE KEY UPDATE a=VALUES(a),b=a+VALUES(b)';
 SET @id=1,@a=61,@b=4;
 EXECUTE update_duplicate USING @id,@a,@b;
@@ -39,7 +59,7 @@ SET @id=2,@a=62,@b=5;
 EXECUTE update_duplicate USING @id,@a,@b;
 DEALLOCATE PREPARE update_duplicate;
 SELECT id,a,b,g FROM duplicate_target ORDER BY id;
-DROP TABLE duplicate_source,duplicate_target;
+DROP TABLE duplicate_peer,duplicate_source,duplicate_target;
 
 SET ob_enable_plan_cache=OFF;
 CREATE TABLE duplicate_decimal (id INT PRIMARY KEY, n DECIMAL(5,2));

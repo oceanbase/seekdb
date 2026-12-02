@@ -45,6 +45,7 @@ public:
       : params_(params), tables_(tables),
         allow_stored_column_expressions_(allow_stored_column_expressions) {}
   rust::Vec<TableFacts> read_tables(rust::Slice<const TableRequest> names);
+  TableFacts write_target_facts() const;
   ParameterFact read_parameter(size_t index) const;
   ProjectionTemplateBinding read_projection_template(const peg::Node &projection) const;
   const share::schema::ObTableSchema *table(size_t index) const;
@@ -52,6 +53,7 @@ public:
 
 private:
   TableFacts read_table(const TableRequest &request);
+  TableFacts read_table_facts(const share::schema::ObTableSchema &schema) const;
   ObResolverParams &params_;
   common::ObIArray<const share::schema::ObTableSchema *> &tables_;
   bool allow_stored_column_expressions_;

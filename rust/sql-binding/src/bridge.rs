@@ -33,6 +33,8 @@ mod ffi {
         DecimalLiteral,
         Column,
         InsertedValue,
+        InsertSelectColumn,
+        InsertedSelectValue,
         Coalesced,
         PrepareParameter,
         Parameter,
@@ -307,6 +309,7 @@ mod ffi {
         values: Vec<ExpressionBinding>,
         diagnostic: Diagnostic,
         duplicate_update: Vec<WriteAssignmentsBinding>,
+        query_columns: Vec<ExpressionBinding>,
     }
 
     struct WriteAssignmentsBinding {
@@ -425,6 +428,12 @@ mod ffi {
         order_parameter: OrderParameterMode,
     }
 
+    struct ParseInput<'a> {
+        original_sql: &'a [u8],
+        effects: *const ParameterEffects,
+        insert: *const Node,
+    }
+
     struct ValuesTargetColumn<'a> {
         table: &'a [u8],
         name: &'a [u8],
@@ -463,8 +472,8 @@ mod ffi {
 
         unsafe fn bind_statement(
             syntax: &Node,
-            effects: *const ParameterEffects,
-            original_sql: &[u8],
+            input: ParseInput<'_>,
+            insert_target: TableFacts,
             default_database: &[u8],
             context: Context,
             values_target: &[ValuesTargetColumn<'_>],
@@ -694,8 +703,8 @@ fn diagnostic(error: BindError<i32>) -> ffi::Diagnostic {
 
 unsafe fn bind_statement(
     syntax: &sql_parser::Node,
-    effects: *const sql_parser::ParameterEffects,
-    original_sql: &[u8],
+    input: ffi::ParseInput<'_>,
+    insert_target: ffi::TableFacts,
     default_database: &[u8],
     modes: ffi::Context,
     values_target: &[ffi::ValuesTargetColumn<'_>],
@@ -722,7 +731,7 @@ unsafe fn bind_statement(
                 _ => OrderParameter::Unsupported,
             },
             // SAFETY: The caller borrows the parser effects for this binding request.
-            parameterization: unsafe { effects.as_ref() },
+            parameterization: unsafe { input.effects.as_ref() },
             default_database,
             case_sensitive_table_names: modes.case_sensitive_table_names,
             lowercase_table_names: modes.lowercase_table_names,
@@ -734,8 +743,22 @@ unsafe fn bind_statement(
         },
         safe_updates: modes.safe_updates,
     };
-    match bind_native_statement(syntax, original_sql, context, &Catalog(std::cell::RefCell::new(reader))) {
-        Ok(Some(statement)) => encode_statement(statement),
+    let catalog = Catalog(std::cell::RefCell::new(reader));
+    // SAFETY: The caller borrows the enclosing INSERT syntax for this request.
+    let mut insert = unsafe { input.insert.as_ref() }.map(|syntax| crate::insert::InsertSelect {
+        syntax,
+        target: table_lookup(insert_target).ok(),
+        update: None,
+    });
+    let select = insert.as_ref().and_then(|insert| insert.syntax.insert_select());
+    let bound = if let (Some(insert), Some(select)) = (&mut insert, select) {
+        crate::bind_root_query(select, input.original_sql, context.query, &catalog, Some(insert))
+            .map(|query| query.map(BoundStatement::Query))
+    } else {
+        bind_native_statement(syntax, input.original_sql, context, &catalog)
+    };
+    match bound {
+        Ok(Some(statement)) => encode_with_insert_update(statement, insert.and_then(|insert| insert.update)),
         Ok(None) => empty_binding(),
         Err(error) => ffi::StatementBinding {
             diagnostic: diagnostic(error),
@@ -786,10 +809,26 @@ fn encode_derived(query: crate::BoundQuery<'_>, aliases: Vec<&[u8]>) -> ffi::Der
 }
 
 fn encode_statement(statement: BoundStatement<'_, i32>) -> ffi::StatementBinding {
+    encode_with_insert_update(statement, None)
+}
+
+fn encode_with_insert_update(
+    statement: BoundStatement<'_, i32>,
+    insert_update: Option<crate::insert::InsertSelectUpdate<i32>>,
+) -> ffi::StatementBinding {
     use crate::BoundRelation;
     use ffi::BindStatus;
     let mut result = empty_binding();
     let mut expressions = EncodedExpressions::default();
+    if let Some(update) = insert_update {
+        result.insert_source.push(ffi::InsertSourceBinding {
+            duplicate_update: vec![expressions.write_assignments(update.assignments)],
+            query_columns: update.columns.into_iter().map(|column| {
+                expressions.expression(Expression::Column(ValueRef::Column(column)))
+            }).collect(),
+            ..empty_insert_source(ffi::InsertSourceKind::Unbound)
+        });
+    }
     let mut values = Vec::new();
     let (relations, projection, filter) = match statement {
         BoundStatement::Query(query) => {
@@ -1076,6 +1115,7 @@ fn empty_insert_source(kind: ffi::InsertSourceKind) -> ffi::InsertSourceBinding 
         values: Vec::new(),
         diagnostic: empty_diagnostic(ffi::BindStatus::Bound),
         duplicate_update: Vec::new(),
+        query_columns: Vec::new(),
     }
 }
 
@@ -1159,6 +1199,10 @@ impl EncodedExpressions {
             Expression::InsertedValue(ColumnRef { relation, id, ty, .. }) => {
                 (ExpressionKind::InsertedValue, relation.0, id, 0, ty.precision)
             }
+            Expression::InsertSelectColumn { index, inserted_value, .. } => (
+                if inserted_value { ExpressionKind::InsertedSelectValue } else { ExpressionKind::InsertSelectColumn },
+                index, 0, 0, 0,
+            ),
             Expression::Column(ValueRef::Coalesced { index, ty }) => {
                 (ExpressionKind::Coalesced, index, 0, 0, ty.precision)
             }

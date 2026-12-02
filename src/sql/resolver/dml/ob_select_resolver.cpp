@@ -911,43 +911,57 @@ binding::TableFacts binding::CatalogReader::read_table(const TableRequest &reque
       && (allow_stored_column_expressions_ || !schema->has_generated_column())
       && !schema->is_in_recyclebin() && schema->get_constraint_count() == 0
       && schema->get_foreign_key_infos().empty()) {
-    facts.columns.reserve(schema->get_column_count());
-    ObColumnIterByPrevNextID columns(*schema);
-    const ObColumnSchemaV2 *column = nullptr;
-    while (OB_SUCC(ret) && OB_SUCC(columns.next(column))) {
-      if (column == nullptr) {
-        facts.status = LookupStatus::Error;
-        facts.error = OB_ERR_UNEXPECTED;
-        return facts;
-      }
-      if (!column->is_hidden() && !column->is_shadow_column()) {
-        const auto scalar = catalog_scalar(column->get_data_type());
-        if (!scalar || (!allow_stored_column_expressions_ && column->is_default_expr_v2_column())) {
-          return facts;
-        }
-        const TypeFacts type{*scalar, column->is_nullable(), column->get_accuracy().get_precision(),
-            column->get_accuracy().get_scale(), column->get_accuracy().get_length(),
-            column->get_accuracy().get_length_semantics() == LS_CHAR,
-            static_cast<uint16_t>(column->get_collation_type())};
-        facts.columns.push_back(CatalogColumn{column->get_column_id(),
-            copy_name(column->get_column_name_str()), !column->is_invisible_column(),
-            column->is_generated_column(), type});
-      }
-    }
-    if (OB_ITER_END != ret) {
+    facts = read_table_facts(*schema);
+    if (facts.status == LookupStatus::Table && OB_FAIL(tables_.push_back(schema))) {
       facts.status = LookupStatus::Error;
       facts.error = ret;
+    }
+  }
+  return facts;
+}
+
+binding::TableFacts binding::CatalogReader::write_target_facts() const
+{
+  const auto *schema = table(0);
+  return schema == nullptr ? TableFacts{} : read_table_facts(*schema);
+}
+
+binding::TableFacts binding::CatalogReader::read_table_facts(const ObTableSchema &schema) const
+{
+  TableFacts facts{};
+  facts.status = LookupStatus::Unsupported;
+  facts.columns.reserve(schema.get_column_count());
+  ObColumnIterByPrevNextID columns(schema);
+  const ObColumnSchemaV2 *column = nullptr;
+  int ret = OB_SUCCESS;
+  while (OB_SUCC(columns.next(column))) {
+    if (column == nullptr) {
+      facts.status = LookupStatus::Error;
+      facts.error = OB_ERR_UNEXPECTED;
       return facts;
     }
-    if (OB_FAIL(tables_.push_back(schema))) {
-      facts.status = LookupStatus::Error;
-      facts.error = ret;
-    } else {
-      facts.status = LookupStatus::Table;
-      facts.id = schema->get_table_id();
-      facts.version = schema->get_schema_version();
-      facts.has_triggers = !schema->get_trigger_list().empty();
+    if (!column->is_hidden() && !column->is_shadow_column()) {
+      const auto scalar = catalog_scalar(column->get_data_type());
+      if (!scalar || (!allow_stored_column_expressions_ && column->is_default_expr_v2_column())) {
+        return facts;
+      }
+      const TypeFacts type{*scalar, column->is_nullable(), column->get_accuracy().get_precision(),
+          column->get_accuracy().get_scale(), column->get_accuracy().get_length(),
+          column->get_accuracy().get_length_semantics() == LS_CHAR,
+          static_cast<uint16_t>(column->get_collation_type())};
+      facts.columns.push_back(CatalogColumn{column->get_column_id(),
+          copy_name(column->get_column_name_str()), !column->is_invisible_column(),
+          column->is_generated_column(), type});
     }
+  }
+  if (OB_ITER_END != ret) {
+    facts.status = LookupStatus::Error;
+    facts.error = ret;
+  } else {
+    facts.status = LookupStatus::Table;
+    facts.id = schema.get_table_id();
+    facts.version = schema.get_schema_version();
+    facts.has_triggers = !schema.get_trigger_list().empty();
   }
   return facts;
 }
@@ -1032,7 +1046,7 @@ bool binding::is_candidate(const peg::Node &syntax, const ObResolverParams &para
 
 int binding::bind(const peg::Node &syntax, const ObResolverParams &params,
                   bool safe_updates, CatalogReader &catalog, StatementBinding &result,
-                  rust::Slice<const ValuesTargetColumn> values_target)
+                  rust::Slice<const ValuesTargetColumn> values_target, const InsertSelectUpdate *insert)
 {
   int ret = OB_SUCCESS;
   bool decimal_integers = false;
@@ -1057,7 +1071,10 @@ int binding::bind(const peg::Node &syntax, const ObResolverParams &params,
       static_cast<uint16_t>(collation), ObCharset::charset_type_by_coll(collation) == CHARSET_UTF8MB4,
       !params.is_prepare_protocol_ ? OrderParameterMode::Unsupported
           : params.is_prepare_stage_ ? OrderParameterMode::Prepare : OrderParameterMode::Constant};
-  OX(result = bind_statement(syntax, effects, sql_bytes(params.syntax_->original_source()),
+  const ParseInput input{sql_bytes(params.syntax_->original_source()), effects,
+                         insert == nullptr ? nullptr : insert->syntax};
+  OX(result = bind_statement(syntax, input,
+      insert == nullptr ? TableFacts{} : insert->target.write_target_facts(),
       sql_bytes(params.session_info_->get_database_name()), context, values_target, catalog));
   return ret;
 }
@@ -1327,6 +1344,7 @@ struct BoundExpressions {
   const OuterScope *outer = nullptr;
   ObSEArray<ObQueryRefRawExpr *, 4> subquery_refs;
   const CteScope *ctes = nullptr;
+  const ObIArray<ObRawExpr *> *insert_source_columns = nullptr;
 
   int lower(const binding::ExpressionBinding &expression, ObRawExpr *&expr);
   int lower_outer(binding::ExpressionBinding expression, ObRawExpr *&expr);
@@ -1369,9 +1387,17 @@ int BoundExpressions::lower(const binding::ExpressionBinding &value, ObRawExpr *
       }
       break;
     }
-    case Kind::InsertedValue: {
+    case Kind::InsertSelectColumn: {
+      CK(insert_source_columns != nullptr, stmt.is_insert_stmt());
+      CK(value.relation < static_cast<size_t>(insert_source_columns->count()));
+      auto &insert = static_cast<ObInsertResolver &>(resolver);
+      OZ(insert.expose_insert_source_column(*insert_source_columns->at(value.relation), expr));
+      break;
+    }
+    case Kind::InsertedValue:
+    case Kind::InsertedSelectValue: {
       auto input = value;
-      input.kind = Kind::Column;
+      input.kind = value.kind == Kind::InsertedValue ? Kind::Column : Kind::InsertSelectColumn;
       ObRawExpr *column = nullptr;
       ObSysFunRawExpr *function = nullptr;
       OZ(lower(input, column));
@@ -1853,10 +1879,12 @@ int binding::lower_write_tail(const StatementBinding &result, const CatalogReade
 int binding::lower_assignments(const StatementBinding &result, const rust::Vec<AssignmentBinding> &assignments,
                                const CatalogReader &catalog,
                                ObDMLStmt &stmt, ObResolverParams &params, ObDMLResolver &resolver,
-                               ObIArray<ObColumnRefRawExpr *> &targets, ObIArray<ObRawExpr *> &values)
+                               ObIArray<ObColumnRefRawExpr *> &targets, ObIArray<ObRawExpr *> &values,
+                               const ObIArray<ObRawExpr *> *source_columns)
 {
   int ret = OB_SUCCESS;
   BoundExpressions expressions{catalog, stmt, params, result, resolver, {}};
+  expressions.insert_source_columns = source_columns;
   for (const auto &assignment : assignments) {
     ObRawExpr *target = nullptr;
     ObRawExpr *value = nullptr;
@@ -2255,7 +2283,8 @@ int ObSelectResolver::lower_bound_query(const binding::StatementBinding &result,
                                         const binding::CatalogReader &catalog,
                                         bool insert_source, const binding::OuterScope *outer,
                                         const binding::CteScope *ctes,
-                                        const binding::CteDeclaration *cte)
+                                        const binding::CteDeclaration *cte,
+                                        binding::InsertSelectUpdate *insert_update)
 {
   int ret = OB_SUCCESS;
   ObSelectStmt *select_stmt = get_select_stmt();
@@ -2491,10 +2520,19 @@ int ObSelectResolver::lower_bound_query(const binding::StatementBinding &result,
     }
     OZ(select_stmt->formalize_stmt(session_info_, false));
   }
+  if (OB_SUCC(ret) && insert_update != nullptr && !result.insert_source.empty()) {
+    for (const auto &column : result.insert_source[0].query_columns) {
+      ObRawExpr *expr = nullptr;
+      OZ(expressions.lower(column, expr));
+      OZ(insert_update->columns.push_back(expr));
+      if (OB_FAIL(ret)) { break; }
+    }
+  }
   return ret;
 }
 
-int ObSelectResolver::try_bind_query(const peg::Node &parse_tree, bool &handled)
+int ObSelectResolver::try_bind_query(const peg::Node &parse_tree, bool &handled,
+                                    binding::InsertSelectUpdate *insert_update)
 {
   int ret = OB_SUCCESS;
   handled = false;
@@ -2532,13 +2570,17 @@ int ObSelectResolver::try_bind_query(const peg::Node &parse_tree, bool &handled)
     }
     OZ(binding::bind(parse_tree, params_, false, catalog, result,
         rust::Slice<const binding::ValuesTargetColumn>(
-            values_target.get_data(), static_cast<size_t>(values_target.count()))));
+            values_target.get_data(), static_cast<size_t>(values_target.count())),
+        insert_update));
     if (OB_FAIL(ret)) {
       return ret;
     }
     if (result.diagnostic.status == binding::BindStatus::Bound) {
       handled = true;
-      return lower_bound_query(result, catalog, insert_source);
+      OZ(lower_bound_query(result, catalog, insert_source, nullptr, nullptr, nullptr, insert_update));
+      if (OB_SUCC(ret) && insert_update != nullptr && !result.insert_source.empty()) {
+        insert_update->binding.emplace(std::move(result));
+      }
     } else if (result.diagnostic.status != binding::BindStatus::Unsupported) {
       return binding::report_error(result.diagnostic);
     }
@@ -2714,6 +2756,11 @@ int ObSelectResolver::resolve_normal_query(const peg::Node &parse_tree)
 
 int ObSelectResolver::resolve(const peg::Node &parse_tree)
 {
+  return resolve(parse_tree, nullptr);
+}
+
+int ObSelectResolver::resolve(const peg::Node &parse_tree, binding::InsertSelectUpdate *insert_update)
+{
   int ret = OB_SUCCESS;
   ObSelectStmt *select_stmt = NULL;
   bool is_stack_overflow = false;
@@ -2757,7 +2804,7 @@ int ObSelectResolver::resolve(const peg::Node &parse_tree)
     bool bound = false;
     // resolve outline data hint first
     if (OB_FAIL(resolve_outline_data_hints())) {
-    } else if (OB_FAIL(try_bind_query(parse_tree, bound))) {
+    } else if (OB_FAIL(try_bind_query(parse_tree, bound, insert_update))) {
     } else if (bound) {
     } else if (peg::query_set_operator(parse_tree) != peg::SetOperator::None) {
       /* resolve set clause */

@@ -177,12 +177,7 @@ impl<'sql> OperandInput<'sql> {
                 let Some(duplicate) = scope.duplicate_key else {
                     return Ok(None);
                 };
-                let crate::ValueRef::Column(column) =
-                    duplicate.bind_column(path, scope, context, true)?
-                else {
-                    return Ok(None);
-                };
-                Expression::InsertedValue(column)
+                return duplicate.bind_column(path, scope, context, true);
             }
             Self::Column(path) if matches!(
                 location, ColumnScope::Group | ColumnScope::Having | ColumnScope::HavingAggregate
@@ -196,8 +191,7 @@ impl<'sql> OperandInput<'sql> {
             }
             Self::Column(path) => {
                 if let Some(duplicate) = scope.duplicate_key {
-                    return duplicate.bind_column(path, scope, context, false)
-                        .map(|value| Some(Expression::Column(value)));
+                    return duplicate.bind_column(path, scope, context, false);
                 }
                 match bind_column(path, scope, context, location) {
                     Ok(column) => Expression::Column(column),
@@ -323,6 +317,7 @@ impl Expression {
     pub fn scalar_type(&self) -> Option<ColumnType> {
         let (scalar, length, precision) = match self {
             Self::InsertedValue(column) => return Some(column.ty),
+            Self::InsertSelectColumn { ty, .. } => return *ty,
             Self::Column(value) | Self::OuterColumn { value, .. } => {
                 let ty = value.ty();
                 return (ty.scalar != ScalarType::Untyped).then_some(ty);

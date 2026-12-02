@@ -504,6 +504,40 @@ fn duplicate_update_binds_aliased_values_by_output_position() {
 }
 
 #[test]
+fn duplicate_update_binds_unprojected_insert_select_columns() {
+    let sql = b"INSERT INTO db.tab(id) SELECT upstream.id FROM db.tab AS upstream \
+        ON DUPLICATE KEY UPDATE id=upstream.secret+id, id=VALUES(upstream.secret)";
+    let parsed = parse_query(sql);
+    let mut insert = insert::InsertSelect {
+        syntax: parsed.root(),
+        target: Some(test_table(TableName { database: b"db", name: b"tab" })),
+        update: None,
+    };
+    let select = parsed.root().insert_select().unwrap();
+    let query = bind_root_query(select, sql, QueryContext::default(), &TestCatalog, Some(&mut insert))
+        .unwrap()
+        .unwrap();
+    assert_eq!(query.projection.len(), 1);
+    let update = insert.update.unwrap();
+    assert!(update.assignments.error.is_none());
+    assert!(matches!(update.columns.as_slice(), [column] if column.id == 20));
+    let [first, second] = update.assignments.assignments.as_slice() else {
+        panic!("expected two assignments");
+    };
+    let AssignmentValue::Scalar(Expression::Arithmetic(arithmetic)) = &first.value else {
+        panic!("expected arithmetic");
+    };
+    assert!(matches!(arithmetic.left, Expression::InsertSelectColumn {
+        index: 0, ty: Some(_), inserted_value: false,
+    }));
+    assert!(matches!(arithmetic.right, Expression::Column(ValueRef::Column(column))
+        if column.id == first.target.id));
+    assert!(matches!(second.value, AssignmentValue::Scalar(Expression::InsertSelectColumn {
+        index: 0, ty: None, inserted_value: true,
+    })));
+}
+
+#[test]
 fn explicit_parameters_keep_ordinal_and_output_name() {
     let sql = b"SELECT ? AS first, (?), id FROM db.tab";
     let parsed = parse_query(sql);

@@ -16,6 +16,8 @@
 
 #pragma once
 
+#include <optional>
+#include "lib/container/ob_se_array.h"
 #include "rust/sql_binding.h"
 
 namespace oceanbase::common {
@@ -42,11 +44,19 @@ struct ColumnItem;
 
 namespace binding {
 
+struct InsertSelectUpdate {
+  const CatalogReader &target;
+  const peg::Node *syntax = nullptr;
+  std::optional<StatementBinding> binding;
+  common::ObSEArray<ObRawExpr *, 4> columns;
+};
+
 bool is_candidate(const peg::Node &syntax, const ObResolverParams &params,
                   bool allow_insert_source = false);
 int bind(const peg::Node &syntax, const ObResolverParams &params,
          bool safe_updates, CatalogReader &catalog, StatementBinding &result,
-         rust::Slice<const ValuesTargetColumn> values_target = {});
+         rust::Slice<const ValuesTargetColumn> values_target = {},
+         const InsertSelectUpdate *insert = nullptr);
 int report_error(const Diagnostic &result);
 
 int initialize_column(const share::schema::ObTableSchema &table_schema,
@@ -72,7 +82,8 @@ int lower_assignments(const StatementBinding &result, const rust::Vec<Assignment
                       const CatalogReader &catalog,
                       ObDMLStmt &stmt, ObResolverParams &params, ObDMLResolver &resolver,
                       common::ObIArray<ObColumnRefRawExpr *> &targets,
-                      common::ObIArray<ObRawExpr *> &values);
+                      common::ObIArray<ObRawExpr *> &values,
+                      const common::ObIArray<ObRawExpr *> *source_columns = nullptr);
 
 void apply_scalar_parameter(const common::ObObjParam &value, bool binary_protocol,
                             const ObSQLSessionInfo &session, ObConstRawExpr &expr);

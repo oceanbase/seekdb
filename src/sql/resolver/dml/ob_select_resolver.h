@@ -38,6 +38,7 @@ struct BoundExpressions;
 struct OuterScope;
 struct CteScope;
 struct CteDeclaration;
+struct InsertSelectUpdate;
 }
 
 // Provide an interface class for parsing various subqueries, including where subqueries, union subqueries, view subqueries, generated table subqueries
@@ -65,6 +66,7 @@ public:
   virtual ~ObSelectResolver();
 
   virtual int resolve(const peg::Node &parse_tree);
+  int resolve(const peg::Node &parse_tree, binding::InsertSelectUpdate *insert_update);
   ObSelectStmt *get_select_stmt();
   void set_calc_found_rows(bool found_rows) { has_calc_found_rows_ = found_rows; }
   void set_has_top_limit(bool has_top_limit) {has_top_limit_ = has_top_limit; }
@@ -120,12 +122,13 @@ protected:
   int set_stmt_set_type(ObSelectStmt *select_stmt, peg::SetOperator operation);
   int check_recursive_cte_limited();
   int resolve_normal_query(const peg::Node &parse_node);
-  int try_bind_query(const peg::Node &parse_tree, bool &handled);
+  int try_bind_query(const peg::Node &parse_tree, bool &handled, binding::InsertSelectUpdate *insert_update);
   int lower_bound_query(const binding::StatementBinding &result,
                         const binding::CatalogReader &catalog,
                         bool insert_source, const binding::OuterScope *outer = nullptr,
                         const binding::CteScope *ctes = nullptr,
-                        const binding::CteDeclaration *cte = nullptr);
+                        const binding::CteDeclaration *cte = nullptr,
+                        binding::InsertSelectUpdate *insert_update = nullptr);
   int lower_bound_set(const binding::StatementBinding &bound,
                       const binding::CatalogReader &catalog,
                       const binding::OuterScope *outer,

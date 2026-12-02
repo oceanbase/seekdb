@@ -12,14 +12,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::cell::RefCell;
+
 use sql_parser::{InsertSource, Node, NodeKind};
 
 use crate::update::AssignmentInput;
 use crate::{
     AssignmentValue, BindError, BindingCatalog, BoundAssignment, BoundRelation, BoundTable, Column,
-    ColumnRef, ColumnScope, ColumnType, Namespace, OperandInput, QueryContext, RelationId,
-    ScopedTable, ValueRef, bind_relations, column_named, ordinary_identifier, qualified_name,
-    table_name_matches,
+    ColumnRef, ColumnScope, ColumnType, Expression, Namespace, OperandInput, QueryContext,
+    RelationId, RelationLookup, ScopedTable, ValueRef, append_relation, bind_relations, column_named,
+    ordinary_identifier, qualified_name, source_names, table_name_matches,
 };
 
 pub struct BoundInsert<'sql, E> {
@@ -40,8 +42,25 @@ pub struct InsertAssignments<E> {
     pub error: Option<BindError<E>>,
 }
 
-pub(crate) struct DuplicateKeyScope<'a> {
+pub(crate) struct DuplicateKeyScope<'a, 'sql> {
     alias: Option<ValuesAlias<'a>>,
+    select: Option<&'a SelectScope<'a, 'sql>>,
+}
+
+struct SelectScope<'a, 'sql> {
+    namespace: &'a Namespace<'a, 'sql>,
+    columns: RefCell<Vec<ColumnRef>>,
+}
+
+pub(crate) struct InsertSelect<'sql, E> {
+    pub syntax: &'sql Node,
+    pub target: Option<RelationLookup>,
+    pub update: Option<InsertSelectUpdate<E>>,
+}
+
+pub(crate) struct InsertSelectUpdate<E> {
+    pub assignments: InsertAssignments<E>,
+    pub columns: Vec<ColumnRef>,
 }
 
 struct ValuesAlias<'a> {
@@ -50,8 +69,47 @@ struct ValuesAlias<'a> {
     target_columns: &'a [&'a Column],
 }
 
-impl DuplicateKeyScope<'_> {
+impl DuplicateKeyScope<'_, '_> {
     pub(crate) fn bind_column<E>(
+        &self,
+        path: &[Node],
+        scope: &Namespace<'_, '_>,
+        context: QueryContext<'_>,
+        inserted_value: bool,
+    ) -> Result<Option<Expression>, BindError<E>> {
+        let value = match self.bind_target_column(path, scope, context, inserted_value) {
+            Ok(value) => value,
+            Err(BindError::UnknownColumn(..)) if let Some(select) = self.select => {
+                let ValueRef::Column(column) = crate::namespace::bind_column(
+                    path, select.namespace, context, ColumnScope::FieldList,
+                )? else {
+                    return Ok(None);
+                };
+                let mut columns = select.columns.borrow_mut();
+                let index = columns.iter().position(|prior| *prior == column).unwrap_or_else(|| {
+                    let index = columns.len();
+                    columns.push(column);
+                    index
+                });
+                return Ok(Some(Expression::InsertSelectColumn {
+                    index,
+                    ty: (!inserted_value).then_some(column.ty),
+                    inserted_value,
+                }));
+            }
+            Err(error) => return Err(error),
+        };
+        Ok(if inserted_value {
+            match value {
+                ValueRef::Column(column) => Some(Expression::InsertedValue(column)),
+                ValueRef::Coalesced { .. } => None,
+            }
+        } else {
+            Some(Expression::Column(value))
+        })
+    }
+
+    fn bind_target_column<E>(
         &self,
         path: &[Node],
         scope: &Namespace<'_, '_>,
@@ -133,6 +191,38 @@ impl DuplicateKeyScope<'_> {
             Err(error @ BindError::UnknownColumn(..)) => source_column.ok_or(error),
             result => result,
         }
+    }
+}
+
+impl<'sql, E> InsertSelect<'sql, E> {
+    pub fn bind(
+        &mut self,
+        namespace: &Namespace<'_, 'sql>,
+        context: QueryContext<'_>,
+        catalog: &impl BindingCatalog<Error = E>,
+    ) -> Option<()> {
+        let input = self.syntax.insert_duplicate_assignments()?;
+        let (target, _) = self.syntax.simple_insert_target()?;
+        let mut tables = Vec::with_capacity(1);
+        append_relation(
+            &mut tables, source_names(target, context)?, Ok::<_, E>(self.target.take()?), context,
+        ).ok()??;
+        let select = SelectScope { namespace, columns: RefCell::new(Vec::new()) };
+        let duplicate = DuplicateKeyScope { alias: None, select: Some(&select) };
+        let mut scope = Namespace::from_tables(&tables);
+        scope.duplicate_key = Some(&duplicate);
+        let assignments = bind_assignments(
+            input,
+            &scope,
+            QueryContext { allow_inserted_values: true, ..context },
+            catalog,
+            true,
+        )?;
+        self.update = Some(InsertSelectUpdate {
+            assignments,
+            columns: select.columns.into_inner(),
+        });
+        Some(())
     }
 }
 
@@ -271,7 +361,7 @@ fn bind_duplicate_update<'sql, C: BindingCatalog>(
     } else {
         None
     };
-    let duplicate = DuplicateKeyScope { alias };
+    let duplicate = DuplicateKeyScope { alias, select: None };
     let mut scope = Namespace::from_tables(std::slice::from_ref(table));
     scope.duplicate_key = Some(&duplicate);
     bind_assignments(
