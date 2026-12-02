@@ -3151,7 +3151,8 @@ int ObDMLResolver::lower_bound_values_table(const binding::ValuesTableBinding &s
   int ret = OB_SUCCESS;
   auto &stmt = expressions.stmt;
   ObValuesTableDef *table = nullptr;
-  CK(source.width > 0, source.cells.size() >= source.width);
+  const size_t width = source.column_precisions.size();
+  CK(width > 0, source.cells.size() >= width);
   OX(item = stmt.create_table_item(*allocator_));
   CK(OB_NOT_NULL(item));
   OZ(stmt.generate_values_table_name(*allocator_, item->table_name_));
@@ -3161,7 +3162,7 @@ int ObDMLResolver::lower_bound_values_table(const binding::ValuesTableBinding &s
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else {
       table = new (buffer) ObValuesTableDef();
-      table->column_cnt_ = source.width;
+      table->column_cnt_ = width;
       item->table_id_ = table_id;
       item->alias_name_ = item->table_name_;
       item->type_ = TableItem::VALUES_TABLE;
@@ -3173,8 +3174,12 @@ int ObDMLResolver::lower_bound_values_table(const binding::ValuesTableBinding &s
     OZ(expressions.lower(source.cells[i], cell));
     OZ(cell->formalize(session_info_));
     OZ(table->access_exprs_.push_back(cell));
-    if (i < source.width) {
-      OZ(table->column_types_.push_back(cell->get_result_type()));
+    if (OB_SUCC(ret) && i < width) {
+      ObRawExprResType type = cell->get_result_type();
+      if (source.cells.size() > width) {
+        type.set_precision(source.column_precisions[i]);
+      }
+      OZ(table->column_types_.push_back(type));
     }
   }
   OZ(try_add_cast_to_values(table->column_types_, table->access_exprs_));

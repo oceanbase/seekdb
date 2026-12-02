@@ -211,7 +211,7 @@ enum QueryUse {
 }
 
 pub enum BoundRelation<'sql> {
-    Values { width: usize, cells: Vec<Expression> },
+    Values { column_precisions: Vec<i16>, cells: Vec<Expression> },
     Table(BoundTable<'sql>),
     View {
         table: BoundTable<'sql>,

@@ -494,8 +494,9 @@ fn values_query_exposes_integer_rows_and_ordinal_column_names() {
     let bound = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
         .unwrap().expect("integer VALUES source binds");
     let BoundRelation::Derived { query, .. } = &bound.relations[0] else { panic!("expected derived source") };
-    let BoundRelation::Values { width, cells } = &query.relations[0] else { panic!("expected VALUES") };
-    assert_eq!(*width, 2);
+    let BoundRelation::Values { column_precisions, cells } = &query.relations[0] else { panic!("expected VALUES") };
+    assert_eq!(column_precisions, &[20, 20]);
+    assert!(bound.projection.iter().all(|p| p.expression.scalar_type().unwrap().precision == 20));
     assert_eq!(cells.iter().map(|cell| match cell {
         Expression::SignedInteger { value, .. } => *value,
         _ => panic!("expected integer"),

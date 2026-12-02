@@ -369,7 +369,7 @@ mod ffi {
     }
 
     struct ValuesTableBinding {
-        width: usize,
+        column_precisions: Vec<i16>,
         cells: Vec<ExpressionBinding>,
     }
 
@@ -2156,9 +2156,9 @@ fn encode_with_insert_update(
                 database_explicit: table.database_explicit,
                 ..Default::default()
             },
-            BoundRelation::Values { width, cells } => {
+            BoundRelation::Values { column_precisions, cells } => {
                 result.value_tables.push(ffi::ValuesTableBinding {
-                    width,
+                    column_precisions,
                     cells: cells.into_iter().map(|cell| expressions.expression(cell)).collect(),
                 });
                 ffi::TableBinding { values_table_index: result.value_tables.len(), ..Default::default() }

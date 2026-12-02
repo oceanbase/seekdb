@@ -92,7 +92,13 @@ pub(crate) fn bind_integer_table<'sql, C: crate::BindingCatalog>(
             cells.push(value);
         }
     }
-    Ok(Some((crate::BoundRelation::Values { width: layout.width, cells }, columns)))
+    if rows.len() > 1 {
+        for column in &mut columns {
+            column.ty.precision = crate::set::numeric_accuracy(column.ty).0;
+        }
+    }
+    let column_precisions = columns.iter().map(|column| column.ty.precision).collect();
+    Ok(Some((crate::BoundRelation::Values { column_precisions, cells }, columns)))
 }
 
 #[cfg(test)]
