@@ -34,11 +34,55 @@ pub enum Comparison {
     GreaterEqual,
 }
 
+impl Comparison {
+    pub(crate) fn from_binary(operator: BinaryOperator) -> Option<Self> {
+        Some(match operator {
+            BinaryOperator::Equal => Self::Equal,
+            BinaryOperator::NullSafeEqual => Self::NullSafeEqual,
+            BinaryOperator::NotEqual => Self::NotEqual,
+            BinaryOperator::Less => Self::Less,
+            BinaryOperator::LessEqual => Self::LessEqual,
+            BinaryOperator::Greater => Self::Greater,
+            BinaryOperator::GreaterEqual => Self::GreaterEqual,
+            _ => return None,
+        })
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum LogicalOperator {
     And,
     Or,
     Xor,
+}
+
+impl LogicalOperator {
+    pub(crate) fn read_operands<'sql>(
+        operator: BinaryOperator,
+        left: &'sql Node,
+        right: &'sql Node,
+    ) -> Option<(Self, impl Iterator<Item = &'sql Node>)> {
+        let logical = match operator {
+            BinaryOperator::LogicalAnd => Self::And,
+            BinaryOperator::LogicalOr => Self::Or,
+            BinaryOperator::LogicalXor => Self::Xor,
+            _ => return None,
+        };
+        let mut pending = vec![right, left];
+        let operands = std::iter::from_fn(move || {
+            while let Some(node) = pending.pop() {
+                if let Some((_, left, right)) = node.binary_expression().filter(|(kind, ..)| {
+                    *kind == operator && logical != Self::Xor
+                }) {
+                    pending.extend([right, left]);
+                } else {
+                    return Some(node);
+                }
+            }
+            None
+        });
+        Some((logical, operands))
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -73,6 +117,18 @@ pub enum Predicate {
 }
 
 impl Predicate {
+    pub(crate) fn membership(subject: Expression, mut values: Vec<Expression>, negated: bool) -> Self {
+        if values.len() == 1 {
+            Self::Compare {
+                operator: if negated { Comparison::NotEqual } else { Comparison::Equal },
+                left: subject,
+                right: values.pop().unwrap(),
+            }
+        } else {
+            Self::Membership { subject, values, negated }
+        }
+    }
+
     pub(crate) fn any_operand(&self, mut test: impl FnMut(&Expression) -> bool) -> bool {
         match self {
             Self::NullTest { operand, .. } | Self::Not(operand) | Self::Truth(operand)
@@ -166,36 +222,11 @@ impl<'sql> PredicateInput<'sql> {
             return (!values.is_empty()).then_some(Self::Membership(subject, values, negated));
         }
         let (operator, left, right) = node.binary_expression()?;
-        let logical = match operator {
-            BinaryOperator::LogicalAnd => Some(LogicalOperator::And),
-            BinaryOperator::LogicalOr => Some(LogicalOperator::Or),
-            BinaryOperator::LogicalXor => Some(LogicalOperator::Xor),
-            _ => None,
-        };
-        if let Some(logical) = logical {
-            let mut operands = Vec::new();
-            let mut pending = vec![right, left];
-            while let Some(operand) = pending.pop() {
-                if let Some((_, left, right)) = operand.binary_expression().filter(|(kind, ..)| {
-                    *kind == operator && operator != BinaryOperator::LogicalXor
-                }) {
-                    pending.extend([right, left]);
-                } else {
-                    operands.push(read(operand)?);
-                }
-            }
+        if let Some((logical, inputs)) = LogicalOperator::read_operands(operator, left, right) {
+            let operands = inputs.map(read).collect::<Option<Vec<_>>>()?;
             return Some(Self::Logical(logical, operands));
         }
-        let comparison = match operator {
-            BinaryOperator::Equal => Comparison::Equal,
-            BinaryOperator::NullSafeEqual => Comparison::NullSafeEqual,
-            BinaryOperator::NotEqual => Comparison::NotEqual,
-            BinaryOperator::Less => Comparison::Less,
-            BinaryOperator::LessEqual => Comparison::LessEqual,
-            BinaryOperator::Greater => Comparison::Greater,
-            BinaryOperator::GreaterEqual => Comparison::GreaterEqual,
-            _ => return None,
-        };
+        let comparison = Comparison::from_binary(operator)?;
         if let Some((query, any)) = right.quantified_subquery() {
             Some(Self::QueryComparison(
                 comparison, OperandInput::read_membership_operand(left, context, depth + 1)?,
@@ -328,23 +359,7 @@ impl<'sql> PredicateInput<'sql> {
                     }
                     values.push(value);
                 }
-                if values.len() == 1 {
-                    Predicate::Compare {
-                        operator: if *negated {
-                            Comparison::NotEqual
-                        } else {
-                            Comparison::Equal
-                        },
-                        left: subject,
-                        right: values.pop().unwrap(),
-                    }
-                } else {
-                    Predicate::Membership {
-                        subject,
-                        values,
-                        negated: *negated,
-                    }
-                }
+                Predicate::membership(subject, values, *negated)
             }
             Self::Between([subject, lower, upper], negated) => {
                 let (subject, lower, upper) = (bind!(subject), bind!(lower), bind!(upper));

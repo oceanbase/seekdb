@@ -34,6 +34,41 @@ impl BoundCase {
             .chain(self.arms.iter().flatten())
             .chain(std::iter::once(&self.otherwise))
     }
+
+    pub(crate) fn bind_parts<T, E>(
+        operand: Option<T>,
+        arms: impl ExactSizeIterator<Item = (T, T)>,
+        otherwise: Option<T>,
+        mut bind: impl FnMut(T) -> Result<Option<Expression>, BindError<E>>,
+    ) -> Result<Option<Self>, BindError<E>> {
+        let operand = if let Some(input) = operand {
+            let Some(value) = bind(input)? else {
+                return Ok(None);
+            };
+            Some(value)
+        } else {
+            None
+        };
+        let mut bound_arms = Vec::with_capacity(arms.len());
+        for (condition, value) in arms {
+            let Some(condition) = bind(condition)? else {
+                return Ok(None);
+            };
+            let Some(value) = bind(value)? else {
+                return Ok(None);
+            };
+            bound_arms.push([condition, value]);
+        }
+        let otherwise = if let Some(input) = otherwise {
+            let Some(value) = bind(input)? else {
+                return Ok(None);
+            };
+            value
+        } else {
+            Expression::Null
+        };
+        Ok(Some(Self { operand, arms: bound_arms, otherwise, ty: None }))
+    }
 }
 
 pub(crate) struct CaseInput<'sql> {
@@ -88,40 +123,23 @@ impl<'sql> CaseInput<'sql> {
                 .bind(scope, context, location, catalog)
                 .map(|value| value.filter(|expr| expr.value_width() == 1))
         };
-        let operand = if let Some(input) = &self.operand {
-            let Some(value) = bind(input)? else {
-                return Ok(None);
-            };
-            Some(value)
-        } else {
-            None
-        };
-        let mut arms = Vec::with_capacity(self.arms.len());
-        for [condition, value] in &self.arms {
-            let Some(condition) = bind(condition)? else {
-                return Ok(None);
-            };
-            let Some(value) = bind(value)? else {
-                return Ok(None);
-            };
-            arms.push([condition, value]);
-        }
-        let Some(otherwise) = bind(&self.otherwise)? else {
+        let Some(mut bound) = BoundCase::bind_parts(
+            self.operand.as_ref(),
+            self.arms.iter().map(|[condition, value]| (condition, value)),
+            Some(&self.otherwise),
+            bind,
+        )? else {
             return Ok(None);
         };
         let Some(ty) = result_type(
-            arms.iter()
+            bound.arms.iter()
                 .map(|arm| &arm[1])
-                .chain(std::iter::once(&otherwise)),
+                .chain(std::iter::once(&bound.otherwise)),
         ) else {
             return Ok(None);
         };
-        Ok(Some(Expression::Case(Box::new(BoundCase {
-            operand,
-            arms,
-            otherwise,
-            ty,
-        }))))
+        bound.ty = ty;
+        Ok(Some(Expression::Case(Box::new(bound))))
     }
 }
 

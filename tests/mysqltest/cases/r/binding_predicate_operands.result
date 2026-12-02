@@ -42,4 +42,14 @@ id
 2
 DEALLOCATE PREPARE predicate_delete;
 SET sql_safe_updates = OFF;
+PREPARE predicate_insert FROM 'INSERT INTO predicate_rows VALUES (?, 5 + (? NOT IN (?, ?, NULL)))';
+SET @id = 4, @subject = '20', @first = 10, @second = '20';
+EXECUTE predicate_insert USING @id, @subject, @first, @second;
+SET @id = 5, @subject = '33';
+EXECUTE predicate_insert USING @id, @subject, @first, @second;
+DEALLOCATE PREPARE predicate_insert;
+SELECT id, payload FROM predicate_rows WHERE id >= 4 ORDER BY id;
+id	payload
+4	5
+5	NULL
 DROP TABLE predicate_rows;

@@ -18,8 +18,9 @@ use sql_parser::{Node, NodeKind};
 
 use crate::{
     scalar::{cast_target_collation, MAX_EXPRESSION_DEPTH},
-    Arithmetic, ArithmeticOperator, BindError, BitwiseOperator, CastOutput, CatalogSnapshot, ColumnScope,
-    Expression, Namespace, OperandInput, ParameterFacts, QueryContext,
+    Arithmetic, ArithmeticOperator, BindError, BitwiseOperator, BoundCase, CastOutput, CatalogSnapshot,
+    ColumnScope, Comparison, Expression, LogicalOperator, Namespace, OperandInput, ParameterFacts,
+    Predicate, QueryContext,
 };
 
 /// Binds SET values before the load executor supplies the file column types.
@@ -43,6 +44,39 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
     }
     if let Some(name) = input.user_variable_reference() {
         return Ok(Some(Expression::UserVariable(name.to_vec())));
+    }
+    if let Some(case) = input.case_expression() {
+        let value = BoundCase::bind_parts(case.operand(), case.arms(), case.otherwise(), |node| {
+            bind_set_value(node, context, catalog, depth + 1)
+        })?;
+        return Ok(value.map(|case| Expression::Case(Box::new(case))));
+    }
+    if let Some((value, negated)) = input.null_test() {
+        return Ok(bind_set_value(value, context, catalog, depth + 1)?.map(|operand| {
+            Expression::Predicate(Box::new(Predicate::NullTest { operand, negated }))
+        }));
+    }
+    if let Some(value) = input.logical_negation() {
+        return Ok(bind_set_value(value, context, catalog, depth + 1)?.map(|operand| {
+            Expression::Predicate(Box::new(Predicate::Not(operand)))
+        }));
+    }
+    if let Some((subject, values, negated)) = input.membership_list() {
+        if values.is_empty() {
+            return Ok(None);
+        }
+        let Some(subject) = bind_set_value(subject, context, catalog, depth + 1)? else {
+            return Ok(None);
+        };
+        let mut operands = Vec::with_capacity(values.len());
+        for value in values {
+            let Some(value) = bind_set_value(value, context, catalog, depth + 1)? else {
+                return Ok(None);
+            };
+            operands.push(value);
+        }
+        let predicate = Predicate::membership(subject, operands, negated);
+        return Ok(Some(Expression::Predicate(Box::new(predicate))));
     }
     if let Some(cast) = input.scalar_cast() {
         let Some(value) = bind_set_value(cast.value, context, catalog, depth + 1)? else {
@@ -68,16 +102,29 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
         }));
     }
     if let Some((operator, left, right)) = input.binary_expression() {
+        if let Some((operator, inputs)) = LogicalOperator::read_operands(operator, left, right) {
+            let mut operands = Vec::new();
+            for input in inputs {
+                let Some(operand) = bind_set_value(input, context, catalog, depth + 1)? else {
+                    return Ok(None);
+                };
+                operands.push(operand);
+            }
+            return Ok(Some(Expression::Predicate(Box::new(Predicate::Logical { operator, operands }))));
+        }
         enum Operator {
             Arithmetic(ArithmeticOperator),
             Bitwise(BitwiseOperator),
+            Comparison(Comparison),
         }
         let operator = match (
             ArithmeticOperator::from_syntax(operator),
             BitwiseOperator::from_binary(operator),
+            Comparison::from_binary(operator),
         ) {
-            (Some(operator), _) => Operator::Arithmetic(operator),
-            (_, Some(operator)) => Operator::Bitwise(operator),
+            (Some(operator), _, _) => Operator::Arithmetic(operator),
+            (_, Some(operator), _) => Operator::Bitwise(operator),
+            (_, _, Some(operator)) => Operator::Comparison(operator),
             _ => return Ok(None),
         };
         let Some(left) = bind_set_value(left, context, catalog, depth + 1)? else {
@@ -95,6 +142,9 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
                 operands: Box::new([left, right]),
                 ty: None,
             },
+            Operator::Comparison(operator) => {
+                Expression::Predicate(Box::new(Predicate::Compare { operator, left, right }))
+            }
         };
         return Ok(Some(value));
     }
