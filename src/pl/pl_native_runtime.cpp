@@ -46,6 +46,12 @@ namespace oceanbase::pl
 using namespace common;
 using namespace sql;
 
+bool runtime::system_variable_exists(rust::Slice<const std::uint8_t> name) noexcept
+{
+  const ObString spelling(name.size(), reinterpret_cast<const char *>(name.data()));
+  return share::SYS_VAR_INVALID != share::ObSysVarMeta::find_sys_var_id_by_name(spelling);
+}
+
 runtime::TimeZoneLookup runtime::time_zone_offset(const ObTimeZoneInfo &zone, std::int64_t seconds,
                                                   bool from_utc, std::int32_t &offset) noexcept
 {
@@ -1206,7 +1212,8 @@ int compile_routine_body(const share::schema::ObRoutineInfo &routine, const Pars
       native_text_kind(session.get_local_collation_connection()),
       is_pad_char_to_full_length(mode),
       is_time_truncate_fractional(mode),
-      calendar_dates};
+      calendar_dates,
+      session.is_for_trigger_package()};
   auto compilation = runtime::compile_body(*syntax.statement(),
                                            {reinterpret_cast<const uint8_t *>(source.ptr()), static_cast<size_t>(source.length())},
                                            {parameters.data(), parameters.size()},
@@ -1215,11 +1222,6 @@ int compile_routine_body(const share::schema::ObRoutineInfo &routine, const Pars
     return OB_SUCCESS;
   }
   const ObString name(compilation.name.size(), reinterpret_cast<const char *>(compilation.name.data()));
-  if (compilation.status == BodyStatus::UnknownTarget
-      && share::SYS_VAR_INVALID != share::ObSysVarMeta::find_sys_var_id_by_name(name)) {
-    // A bare SET target may be a session variable if no PL local shadows it.
-    return OB_SUCCESS;
-  }
   result.emplace(std::move(compilation));
   ObCStringHelper identifier_text;
   switch (result->status) {
@@ -1274,6 +1276,9 @@ int compile_routine_body(const share::schema::ObRoutineInfo &routine, const Pars
     case BodyStatus::UnknownSource:
       LOG_USER_ERROR(OB_ERR_SP_UNDECLARED_VAR, name.length(), name.ptr());
       return OB_ERR_SP_UNDECLARED_VAR;
+    case BodyStatus::RestrictedAutocommit:
+      LOG_USER_ERROR(OB_ER_SP_CANT_SET_AUTOCOMMIT);
+      return OB_ER_SP_CANT_SET_AUTOCOMMIT;
     case BodyStatus::ReturnOutsideFunction:
       LOG_USER_ERROR(OB_ER_SP_BADRETURN);
       return OB_ER_SP_BADRETURN;
@@ -1354,18 +1359,8 @@ int prepare_routine_sql(NativeSqlPrepareContext &context,
           : setting.scope == runtime::SettingScope::Global ? ObSetVar::SET_SCOPE_GLOBAL : ObSetVar::SET_SCOPE_SESSION;
       CK (!name.empty() && command.op == Op::Sql && command.outputs.empty());
       CK (command.inputs.size() == (setting.is_default ? 0 : 1));
-      if (OB_SUCC(ret) && !user) {
-        if (share::SYS_VAR_INVALID == share::ObSysVarMeta::find_sys_var_id_by_name(name)) {
-          ret = OB_ERR_SP_UNDECLARED_VAR;
-          LOG_USER_ERROR(OB_ERR_SP_UNDECLARED_VAR, name.length(), name.ptr());
-        } else if (0 == name.case_compare("autocommit")) {
-          if (context.ast_.is_function() || context.session_.is_for_trigger_package()) {
-            ret = OB_ER_SP_CANT_SET_AUTOCOMMIT;
-            LOG_USER_ERROR(OB_ER_SP_CANT_SET_AUTOCOMMIT);
-          } else {
-            context.ast_.set_has_set_autocommit_stmt();
-          }
-        }
+      if (OB_SUCC(ret) && !user && 0 == name.case_compare("autocommit")) {
+        context.ast_.set_has_set_autocommit_stmt();
       }
       NativeVariableTarget target{{}, scope};
       OZ (ob_write_string(context.allocator_, name, target.name_));

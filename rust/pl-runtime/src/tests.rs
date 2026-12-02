@@ -26,6 +26,9 @@ const COMPILE_OPTIONS: CompileOptions = CompileOptions {
     pad_char_to_full_length: false,
     fractional_seconds_mode: sql_scalar::FractionalSecondsMode::Round,
     date_representation: sql_scalar::DateRepresentation::Epoch,
+    system_variable_exists: |name| [b"time_zone".as_slice(), b"sql_select_limit", b"autocommit"]
+        .iter().any(|setting| name.eq_ignore_ascii_case(setting)),
+    in_trigger: false,
 };
 
 #[test]
@@ -474,6 +477,82 @@ fn timestamp_choices_compare_each_pair_in_the_legacy_domain() {
         Value::Temporal(Temporal::CalendarDateTime(CalendarDateTime { hour: 0, ..local })),
         Value::Signed(0),
     );
+}
+
+#[test]
+fn bare_set_prefers_the_local_scope_and_can_use_a_runtime_value() {
+    use crate::compiler::{CommandKind, Parameter, SettingScope, compile_routine};
+    use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
+    use sql_scalar::{
+        CharacterType, CollationCoercibility, IntegerType, IntegerWidth, SqlType, TextCollation,
+        TextType,
+    };
+
+    let source = b"BEGIN
+      DECLARE sql_select_limit BIGINT DEFAULT 10;
+      SET sql_select_limit=42, time_zone=requested, observed=sql_select_limit;
+      SET TIME_ZONE=DEFAULT;
+    END";
+    let parsed = parse(
+        source, SqlMode::default(), ParseMode::Routine, StackBounds { low: 0, high: usize::MAX },
+    ).unwrap();
+    let text = TextType::utf8mb4(TextCollation::Utf8mb4UnicodeCi, CollationCoercibility::Implicit);
+    let parameters = [
+        Parameter { name: b"requested", ty: SqlType::Varchar(CharacterType { max_chars: 32, text }), output: false },
+        Parameter { name: b"observed", ty: SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64)), output: true },
+    ];
+    let body = compile_routine(parsed.root(), source, &parameters, None, COMPILE_OPTIONS)
+        .unwrap().expect("bare system targets should compile");
+    let [set, reset] = body.sql_commands.as_slice() else {
+        panic!("only the two session assignments should issue host requests");
+    };
+    assert!(matches!(&set.kind, CommandKind::Setting { name, scope: SettingScope::Session, is_default: false }
+        if name == b"time_zone"));
+    assert!(matches!(&reset.kind, CommandKind::Setting { name, scope: SettingScope::Session, is_default: true }
+        if name.eq_ignore_ascii_case(b"time_zone")));
+
+    let mut runtime = Runtime::default();
+    let frame = runtime.enter(Arc::new(body.program), vec![Value::Text(Arc::from(&b"+05:30"[..]), text)]).unwrap();
+    for command in 0..2 {
+        let Event::Sql(request) = runtime.step(frame, 100).unwrap() else {
+            panic!("expected a session assignment");
+        };
+        assert_eq!(request.command, command);
+        if command == 0 {
+            assert!(matches!(&request.bindings[..], [Value::Text(value, _)] if &**value == b"+05:30"));
+        } else {
+            assert!(request.bindings.is_empty());
+        }
+        runtime.resume(request.id, SqlReply::Values(vec![]), crate::WarningWindow::default()).unwrap();
+    }
+    let Event::Complete(Ok(completed)) = runtime.step(frame, 100).unwrap() else {
+        panic!("expected the procedure output");
+    };
+    assert_eq!(completed.outputs, [Value::Signed(42)]);
+}
+
+#[test]
+fn set_validates_the_system_target_before_its_value() {
+    use crate::compiler::{CompileError, compile_routine};
+    use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
+    use sql_scalar::{IntegerType, IntegerWidth, SqlType};
+
+    let bind = |source: &[u8], return_type, in_trigger| {
+        let parsed = parse(
+            source, SqlMode::default(), ParseMode::Routine, StackBounds { low: 0, high: usize::MAX },
+        ).unwrap();
+        compile_routine(parsed.root(), source, &[], return_type, CompileOptions { in_trigger, ..COMPILE_OPTIONS })
+    };
+    for source in [b"SET missing=also_missing".as_slice(), b"SET SESSION missing=1"] {
+        assert!(matches!(bind(source, None, false), Err(CompileError::UnknownTarget(name)) if name == b"missing"));
+    }
+    assert!(matches!(bind(b"SET time_zone=missing", None, false),
+        Err(CompileError::UnknownSource(name)) if name == b"missing"));
+    let ty = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    assert!(matches!(bind(b"BEGIN SET autocommit=missing; RETURN 0; END", Some(ty), false),
+        Err(CompileError::RestrictedAutocommit)));
+    assert!(matches!(bind(b"SET autocommit=OFF", None, true), Err(CompileError::RestrictedAutocommit)));
+    assert!(bind(b"BEGIN DECLARE v BIGINT; SET v=DEFAULT; END", None, false).unwrap().is_none());
 }
 
 #[test]

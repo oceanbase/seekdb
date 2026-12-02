@@ -59,7 +59,7 @@ MODULES = {
     "sql-scalar": {"bridge": "src/bridge.rs"},
     "pl-runtime": {
         "bridge": "src/bridge.rs",
-        "headers": ["include/pl_runtime_time_zone.h"],
+        "headers": ["include/pl_runtime_system_variables.h", "include/pl_runtime_time_zone.h"],
         "deps": [":sql_parser_headers"],
     },
     "uuid-generator": {"bridge": "src/bridge.rs"},
