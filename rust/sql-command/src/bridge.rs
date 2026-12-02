@@ -463,6 +463,12 @@ mod ffi {
         max_bytes: u64,
     }
 
+    struct CreationOptionFacts {
+        code: i32,
+        scalar: ScalarOptionContext,
+        chunk: StorageChunkLimits,
+    }
+
     enum StorageChunkStatus {
         Valid,
         JsonRequired,
@@ -2524,12 +2530,18 @@ mod ffi {
             name: TableNameInput<'_>,
         ) -> i32;
         fn read_creation_database_encoding(ctx: &CreateTableCompileAdapter) -> EncodingFact;
-        fn bind_creation_options(
+        fn begin_creation_options(
             ctx: Pin<&mut CreateTableCompileAdapter>,
-            options: &[Node],
             charset: u16,
             collation: u16,
+        ) -> CreationOptionFacts;
+        fn apply_creation_scalar_option(
+            ctx: Pin<&mut CreateTableCompileAdapter>, bound: &BoundScalarOption<'_>,
         ) -> i32;
+        fn apply_creation_json_storage(
+            ctx: Pin<&mut CreateTableCompileAdapter>, bound: &BoundJsonStorage<'_>,
+        ) -> i32;
+        fn finish_creation_options(ctx: Pin<&mut CreateTableCompileAdapter>) -> i32;
         fn apply_creation_elements(
             ctx: Pin<&mut CreateTableCompileAdapter>,
             plan: &CreationElementPlan<'_>,
@@ -3114,6 +3126,7 @@ mod ffi {
         fn bind_table_creation(
             statement: &Node,
             compiler: Pin<&mut CreateTableCompileAdapter>,
+            compressors: &[TableCompressorName<'_>],
         ) -> Box<TableCreationBinding>;
         fn creation_status(self: &TableCreationBinding) -> TableCreationStatus;
         fn creation_compiler_code(self: &TableCreationBinding) -> i32;
@@ -6788,13 +6801,25 @@ impl TableDefinitionCompiler for TableDefinitionWire<'_> {
         ))
     }
 
-    fn bind_options(&mut self, options: &[Node], encoding: DatabaseEncoding) -> Result<(), i32> {
-        service_result(ffi::bind_creation_options(
-            self.0.as_mut(),
-            options,
-            encoding.charset,
-            encoding.collation,
-        ))
+    fn begin_options(&mut self, encoding: DatabaseEncoding)
+        -> Result<(crate::scalar_table_option::Context, crate::storage_chunk::Limits), i32> {
+        let facts = ffi::begin_creation_options(self.0.as_mut(), encoding.charset, encoding.collation);
+        service_result(facts.code)?;
+        Ok((facts.scalar.into(), facts.chunk.into()))
+    }
+
+    fn apply_scalar_option(&mut self, bound: crate::scalar_table_option::Binding<'_>) -> Result<(), i32> {
+        let wire = encode_scalar_table_option(bound);
+        service_result(ffi::apply_creation_scalar_option(self.0.as_mut(), &wire))
+    }
+
+    fn apply_json_storage(&mut self, bound: crate::storage_chunk::JsonStorage<'_>) -> Result<(), i32> {
+        let wire = encode_json_storage(bound);
+        service_result(ffi::apply_creation_json_storage(self.0.as_mut(), &wire))
+    }
+
+    fn finish_options(&mut self) -> Result<(), i32> {
+        service_result(ffi::finish_creation_options(self.0.as_mut()))
     }
 
     fn bind_partition(&mut self, partition: Option<&PartitionDefinition<'_>>) -> Result<(), i32> {
@@ -7383,12 +7408,27 @@ impl From<ffi::ColumnTypeOptions> for crate::column_definition::ColumnTypeOption
     }
 }
 
+impl From<ffi::ScalarOptionContext> for crate::scalar_table_option::Context {
+    fn from(facts: ffi::ScalarOptionContext) -> Self {
+        Self {
+            create_table: facts.create_table, alter_table: facts.alter_table, index: facts.index,
+            user_table: facts.user_table, has_session: facts.has_session, pctfree_limit: facts.pctfree_limit,
+            lob_threshold_max: facts.lob_threshold_max,
+        }
+    }
+}
+
 fn bind_scalar_table_option<'a>(
     node: &'a Node,
     facts: ffi::ScalarOptionContext,
     compressors: &'a [ffi::TableCompressorName<'a>],
 ) -> ffi::BoundScalarOption<'a> {
-    use crate::scalar_table_option::{self, Context, Effect, Error, TableMode};
+    let bound = crate::scalar_table_option::bind(node, facts.into(), compressors.iter().map(|name| name.text));
+    encode_scalar_table_option(bound)
+}
+
+fn encode_scalar_table_option(bound: crate::scalar_table_option::Binding<'_>) -> ffi::BoundScalarOption<'_> {
+    use crate::scalar_table_option::{Effect, Error, TableMode};
     use ffi::{ScalarOptionEffect as Action, ScalarOptionStatus as Status};
     let mut result = ffi::BoundScalarOption {
         status: Status::Unhandled,
@@ -7401,12 +7441,7 @@ fn bind_scalar_table_option<'a>(
         row_format: sql_parser::TableRowFormat::Dynamic,
         table_mode: ffi::TableMode::Normal,
     };
-    let context = Context {
-        create_table: facts.create_table, alter_table: facts.alter_table, index: facts.index,
-        user_table: facts.user_table, has_session: facts.has_session, pctfree_limit: facts.pctfree_limit,
-        lob_threshold_max: facts.lob_threshold_max,
-    };
-    let (effect, value) = match scalar_table_option::bind(node, context, compressors.iter().map(|name| name.text)) {
+    let (effect, value) = match bound {
         Ok(Some(bound)) => bound,
         Ok(None) => return result,
         Err(error) => {
@@ -7519,6 +7554,11 @@ fn bind_json_storage(node: &Node, limits: ffi::StorageChunkLimits) -> ffi::Bound
     let Some(storage) = crate::storage_chunk::bind_json_storage(node, limits.into()) else {
         return ffi::BoundJsonStorage { column: &[], status: Status::Unexpected, chunk_bytes: 0 };
     };
+    encode_json_storage(storage)
+}
+
+fn encode_json_storage(storage: crate::storage_chunk::JsonStorage<'_>) -> ffi::BoundJsonStorage<'_> {
+    use ffi::StorageChunkStatus as Status;
     let (status, chunk_bytes) = match storage.chunk_size {
         Ok(bytes) => (Status::Valid, bytes),
         Err(error) => (storage_chunk_status(error), 0),
@@ -7938,10 +7978,12 @@ fn bind_column_declaration<'a>(
 fn bind_table_creation(
     statement: &Node,
     compiler: Pin<&mut ffi::CreateTableCompileAdapter>,
+    compressors: &[ffi::TableCompressorName<'_>],
 ) -> Box<TableCreationBinding> {
     Box::new(TableCreationBinding(TableCreation::bind(
         statement,
         &mut TableDefinitionWire(compiler),
+        compressors.iter().map(|name| name.text),
     )))
 }
 

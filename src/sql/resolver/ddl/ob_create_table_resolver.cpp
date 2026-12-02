@@ -229,9 +229,8 @@ struct CreateTableCompileAdapter
     resolver.collation_type_ = static_cast<ObCollationType>(collation);
   }
 
-  int options(rust::Slice<const peg::Node> input, uint16_t charset, uint16_t collation)
+  CreationOptionFacts begin_options(uint16_t charset, uint16_t collation)
   {
-    int ret = OB_SUCCESS;
     resolver.reset();
     apply_encoding(charset, collation);
     if (resolver.get_primary_key_size() == 0 || resolver.is_organization_set_to_heap()) {
@@ -245,14 +244,27 @@ struct CreateTableCompileAdapter
     if (!schema.is_sys_table()) {
       resolver.pctfree_ = 0;
     }
-    OZ(resolver.set_default_micro_index_clustered_(schema));
-    for (size_t i = 0; OB_SUCC(ret) && i < input.size(); ++i) {
-      const auto kind = input[i].kind();
-      if (kind != peg::NodeKind::TableCharset && kind != peg::NodeKind::Collation
-          && kind != peg::NodeKind::Organization) {
-        OZ(resolver.resolve_table_option(input[i], false));
-      }
-    }
+    const int ret = resolver.set_default_micro_index_clustered_(schema);
+    return {ret, {true, false, false, schema.is_user_table(), OB_NOT_NULL(resolver.session_info_),
+        OB_MAX_PCTFREE, OB_MAX_LOB_INROW_THRESHOLD}, {OB_MIN_LOB_CHUNK_SIZE, OB_MAX_LOB_CHUNK_SIZE}};
+  }
+
+  int scalar_option(const BoundScalarOption &bound)
+  {
+    return resolver.apply_bound_scalar_option(bound, false, false);
+  }
+
+  int json_storage(const BoundJsonStorage &bound)
+  {
+    int ret = resolver.validate_table_option_target();
+    OZ(resolver.apply_json_storage(bound));
+    return ret;
+  }
+
+  int finish_options()
+  {
+    int ret = OB_SUCCESS;
+    auto &schema = statement.get_create_table_arg().schema_;
     OZ(resolver.set_table_option_to_schema(schema));
     OZ(resolver.check_max_row_data_length(schema));
     if (OB_SUCC(ret)) {
@@ -377,10 +389,24 @@ EncodingFact read_creation_database_encoding(const CreateTableCompileAdapter &ct
   return ctx.database_encoding();
 }
 
-int32_t bind_creation_options(CreateTableCompileAdapter &ctx, rust::Slice<const peg::Node> options,
-    uint16_t charset, uint16_t collation) noexcept
+CreationOptionFacts begin_creation_options(CreateTableCompileAdapter &ctx, uint16_t charset, uint16_t collation) noexcept
 {
-  return ctx.options(options, charset, collation);
+  return ctx.begin_options(charset, collation);
+}
+
+int32_t apply_creation_scalar_option(CreateTableCompileAdapter &ctx, const BoundScalarOption &bound) noexcept
+{
+  return ctx.scalar_option(bound);
+}
+
+int32_t apply_creation_json_storage(CreateTableCompileAdapter &ctx, const BoundJsonStorage &bound) noexcept
+{
+  return ctx.json_storage(bound);
+}
+
+int32_t finish_creation_options(CreateTableCompileAdapter &ctx) noexcept
+{
+  return ctx.finish_options();
 }
 
 int32_t apply_creation_elements(CreateTableCompileAdapter &ctx, const CreationElementPlan &plan,
@@ -477,7 +503,7 @@ int ObCreateTableResolver::resolve(const peg::Node &node)
     } else {
       statement->set_allocator(*allocator_);
       command::CreateTableCompileAdapter compiler(*this, *statement);
-      auto request = command::bind_table_creation(node, compiler);
+      auto request = command::bind_table_creation(node, compiler, table_option_compressors());
       current_foreign_key_name_set_.reset();
       using Status = command::TableCreationStatus;
       switch (request->creation_status()) {

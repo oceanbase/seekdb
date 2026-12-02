@@ -1,0 +1,40 @@
+CREATE TABLE option_planned (id INT PRIMARY KEY AUTO_INCREMENT, doc JSON)
+DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin PCTFREE=5 COMMENT='first'
+  JSON(doc) STORE AS (CHUNK 4 CHUNK '8kb')
+PCTFREE=12 COMMENT='last' AUTO_INCREMENT=41.9 ORGANIZATION INDEX;
+SHOW CREATE TABLE option_planned;
+Table	Create Table
+option_planned	CREATE TABLE `option_planned` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `doc` json DEFAULT NULL CHUNK '8KB',
+  PRIMARY KEY (`id`)
+) ORGANIZATION INDEX AUTO_INCREMENT = 41 DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_bin ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 12 COMMENT = 'last'
+INSERT INTO option_planned (doc) VALUES (JSON_OBJECT('k',3));
+SELECT id, JSON_EXTRACT(doc,'$.k') AS value FROM option_planned;
+id	value
+41	3
+CREATE TABLE option_planned_ctas COMMENT='compiled metadata' PCTFREE=12 JSON(doc) STORE AS (CHUNK 16) AS SELECT 7 AS id, JSON_OBJECT('k',2) AS doc;
+SHOW CREATE TABLE option_planned_ctas;
+Table	Create Table
+option_planned_ctas	CREATE TABLE `option_planned_ctas` (
+  `id` bigint(1) NOT NULL DEFAULT '0',
+  `doc` json DEFAULT NULL CHUNK '16KB'
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 12 COMMENT = 'compiled metadata'
+SELECT id, JSON_EXTRACT(doc,'$.k') AS value FROM option_planned_ctas;
+id	value
+7	2
+CREATE TABLE option_bad (id INT, doc JSON) JSON(missing) STORE AS (CHUNK 0) COMPRESSION='unknown';
+ERROR HY000: Invalid argument
+CREATE TABLE option_bad (id INT, doc JSON) COMPRESSION='unknown' JSON(missing) STORE AS (CHUNK 0);
+ERROR HY000: Incorrect arguments to unknown
+CREATE TABLE option_bad (id INT, doc JSON) ENGINE=InnoDB JSON(doc) STORE AS (CHUNK 256 CHUNK 257) COMMENT='bad';
+ERROR HY000: Incorrect arguments to invalid CHUNK LOB storage option value
+SHOW WARNINGS;
+Level	Code	Message
+Error	1210	Incorrect arguments to invalid CHUNK LOB storage option value
+Warning	1286	Unknown storage engine 'InnoDB'
+CREATE TABLE option_bad (id INT) PROGRESSIVE_MERGE_NUM=18446744073709551616 ENGINE=unknown;
+ERROR HY000: Table option requires an unsigned integer
+CREATE TABLE option_bad (id INT) ENGINE=unknown PROGRESSIVE_MERGE_NUM=18446744073709551616;
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your OceanBase version for the right syntax to use near 'unknown' at line 1
+DROP TABLE option_planned, option_planned_ctas;

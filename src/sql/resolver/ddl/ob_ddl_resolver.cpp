@@ -675,15 +675,43 @@ int ObDDLResolver::apply_json_storage(const command::BoundJsonStorage &storage)
   return ret;
 }
 
+rust::Slice<const command::TableCompressorName> ObDDLResolver::table_option_compressors()
+{
+  const auto &names = table_compressor_names();
+  return {names.data(), names.size()};
+}
+
+int ObDDLResolver::validate_table_option_target()
+{
+  if (OB_ISNULL(stmt_) || OB_ISNULL(allocator_) || OB_ISNULL(schema_checker_)) {
+    return OB_ERR_UNEXPECTED;
+  }
+  uint64_t database_id = OB_INVALID_ID;
+  return schema_checker_->get_database_id(database_name_, database_id);
+}
+
+int ObDDLResolver::apply_bound_scalar_option(
+    const command::BoundScalarOption &bound, bool alter_table, bool index_option)
+{
+  if (bound.status == command::ScalarOptionStatus::UnsignedRequired) {
+    _LOG_USER_MSG(USER_ERROR, OB_INVALID_ARGUMENT, "%s requires an unsigned integer", "Table option");
+    return OB_INVALID_ARGUMENT;
+  }
+  int ret = validate_table_option_target();
+  if (OB_SUCC(ret)) {
+    ret = apply_scalar_table_option(bound, alter_table, index_option);
+  }
+  return ret;
+}
+
 int ObDDLResolver::resolve_configured_table_compression(ObString &method)
 {
   const rust::String configured = config::default_compress_func();
   if (configured.size() >= OB_MAX_HEADER_COMPRESSOR_NAME_LENGTH) {
     return OB_BUF_NOT_ENOUGH;
   }
-  const auto &names = table_compressor_names();
   const auto name = command::configured_table_compressor(
-      {reinterpret_cast<const uint8_t *>(configured.data()), configured.size()}, {names.data(), names.size()});
+      {reinterpret_cast<const uint8_t *>(configured.data()), configured.size()}, table_option_compressors());
   if (name.empty()) {
     return OB_ERR_UNEXPECTED;
   }
@@ -871,27 +899,18 @@ int ObDDLResolver::apply_scalar_table_option(
 
 int ObDDLResolver::resolve_table_option(const peg::Node &option, const bool is_index_option)
 {
-  int ret = OB_SUCCESS;
-  uint64_t database_id = OB_INVALID_ID;
   const bool create_table = OB_NOT_NULL(stmt_) && stmt_->get_stmt_type() == stmt::T_CREATE_TABLE;
   const bool alter_table = OB_NOT_NULL(stmt_) && stmt_->get_stmt_type() == stmt::T_ALTER_TABLE;
   const bool user_table = create_table
       && static_cast<ObCreateTableStmt *>(stmt_)->get_create_table_arg().schema_.is_user_table();
-  const auto &compressors = table_compressor_names();
   const auto bound = command::bind_scalar_table_option(option, {create_table, alter_table,
       is_index_option, user_table, OB_NOT_NULL(session_info_), OB_MAX_PCTFREE, OB_MAX_LOB_INROW_THRESHOLD},
-      {compressors.data(), compressors.size()});
-  using Status = command::ScalarOptionStatus;
-  if (bound.status == Status::UnsignedRequired) {
-    _LOG_USER_MSG(USER_ERROR, OB_INVALID_ARGUMENT, "%s requires an unsigned integer", "Table option");
-    return OB_INVALID_ARGUMENT;
+      table_option_compressors());
+  if (bound.status != command::ScalarOptionStatus::Unhandled) {
+    return apply_bound_scalar_option(bound, alter_table, is_index_option);
   }
-  if (OB_ISNULL(stmt_) || OB_ISNULL(allocator_) || OB_ISNULL(schema_checker_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(schema_checker_->get_database_id(database_name_, database_id))) {
-  } else if (bound.status != Status::Unhandled) {
-    ret = apply_scalar_table_option(bound, alter_table, is_index_option);
-  } else {
+  int ret = validate_table_option_target();
+  if (OB_SUCC(ret)) {
     switch (option.kind()) {
       case peg::NodeKind::JsonStorage: {
         const auto storage = command::bind_json_storage(option, {OB_MIN_LOB_CHUNK_SIZE, OB_MAX_LOB_CHUNK_SIZE});

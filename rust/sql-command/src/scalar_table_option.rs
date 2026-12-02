@@ -14,6 +14,7 @@
 
 use sql_parser::{Node, NodeKind, Span, TableRowFormat};
 
+#[derive(Clone, Copy)]
 pub(crate) struct Context {
     pub create_table: bool,
     pub alter_table: bool,
@@ -102,11 +103,13 @@ impl TableMode {
     }
 }
 
+pub(crate) type Binding<'a> = Result<Option<(Effect<'a>, i64)>, Error<'a>>;
+
 pub(crate) fn bind<'a>(
     node: &'a Node,
     context: Context,
     compressors: impl IntoIterator<Item = &'a [u8]>,
-) -> Result<Option<(Effect<'a>, i64)>, Error<'a>> {
+) -> Binding<'a> {
     use NodeKind as Kind;
     let kind = node.kind();
     let (raw, unsigned) = node.numeric_table_option().unwrap_or_default();
