@@ -142,6 +142,18 @@ use std::time::Duration;
 
 #[cxx::bridge(namespace = "oceanbase::sql::command")]
 mod ffi {
+    enum ColumnNameStatus {
+        Bound,
+        WrongDatabase,
+        WrongTable,
+        Invalid,
+        TooLong,
+        Missing,
+    }
+    struct BoundColumnName<'a> {
+        status: ColumnNameStatus,
+        text: &'a [u8],
+    }
     enum DecimalColumnKind {
         Other,
         Signed,
@@ -152,7 +164,16 @@ mod ffi {
         ScaleTooLarge,
         ScaleExceedsPrecision,
     }
-    struct DecimalColumnResult {
+    enum ColumnNullability {
+        Pending,
+        Implicit,
+        Nullable,
+        Required,
+        Conflicting,
+    }
+    struct BoundColumnDeclaration<'a> {
+        name: BoundColumnName<'a>,
+        nullability: ColumnNullability,
         kind: DecimalColumnKind,
         precision: u64,
         scale: u64,
@@ -2471,11 +2492,16 @@ mod ffi {
             ctx: Pin<&mut AlterTableExecutionAdapter>,
         ) -> i32;
 
-        fn bind_decimal_column_type(
-            node: &Node,
+        unsafe fn bind_column_name<'a>(
+            reference: &'a Node, database: &[u8], table: &[u8],
+        ) -> BoundColumnName<'a>;
+        unsafe fn bind_column_declaration<'a>(
+            node: &'a Node,
+            database: &[u8],
+            table: &[u8],
             enable_decimal_int: bool,
             convert_real_to_decimal: bool,
-        ) -> DecimalColumnResult;
+        ) -> BoundColumnDeclaration<'a>;
 
         type TableCreationBinding;
         fn bind_table_creation(
@@ -6253,25 +6279,60 @@ impl CreateTableService for CreateTableServiceWire<'_> {
 
 struct TableCreationBinding(Result<Option<TableCreation>, TableCreationBindError<i32>>);
 
-fn bind_decimal_column_type(
-    node: &Node,
+fn bind_column_name<'a>(
+    reference: &'a Node,
+    database: &[u8],
+    table: &[u8],
+) -> ffi::BoundColumnName<'a> {
+    column_name_result(crate::column_definition::bind_column_name(reference, database, table))
+}
+
+fn column_name_result<'a>(
+    result: Result<&'a [u8], crate::column_definition::ColumnNameError<'a>>,
+) -> ffi::BoundColumnName<'a> {
+    use crate::column_definition::ColumnNameError;
+    use ffi::ColumnNameStatus as Status;
+    let (status, text) = match result {
+        Ok(name) => (Status::Bound, name),
+        Err(ColumnNameError::WrongDatabase(db)) => (Status::WrongDatabase, db),
+        Err(ColumnNameError::WrongTable(table)) => (Status::WrongTable, table),
+        Err(ColumnNameError::Invalid(name)) => (Status::Invalid, name),
+        Err(ColumnNameError::TooLong(name)) => (Status::TooLong, name),
+        Err(ColumnNameError::Missing) => (Status::Missing, &[][..]),
+    };
+    ffi::BoundColumnName { status, text }
+}
+
+fn bind_column_declaration<'a>(
+    node: &'a Node,
+    database: &[u8],
+    table: &[u8],
     enable_decimal_int: bool,
     convert_real_to_decimal: bool,
-) -> ffi::DecimalColumnResult {
-    use crate::column_definition::{ColumnTypeError, DecimalColumnType, DecimalStorage};
+) -> ffi::BoundColumnDeclaration<'a> {
+    use crate::column_definition::{ColumnDeclaration, ColumnDeclarationError, ColumnNullability, ColumnTypeError, DecimalStorage};
     use ffi::DecimalColumnKind as Kind;
     use sql_decimal::DeclarationError;
 
-    let mut result = ffi::DecimalColumnResult {
+    let mut result = ffi::BoundColumnDeclaration {
+        name: column_name_result(Ok(&[])),
+        nullability: ffi::ColumnNullability::Pending,
         kind: Kind::Other,
         precision: 0,
         scale: 0,
         zerofill: false,
         parameter: Vec::new(),
     };
-    match DecimalColumnType::bind(node, enable_decimal_int, convert_real_to_decimal) {
-        Ok(None) => {}
-        Ok(Some(column)) => {
+    match ColumnDeclaration::bind(node, database, table, enable_decimal_int, convert_real_to_decimal) {
+        Ok(bound) => {
+            result.name = column_name_result(Ok(bound.name));
+            result.nullability = match bound.nullability {
+                Some(ColumnNullability::Implicit) => ffi::ColumnNullability::Implicit,
+                Some(ColumnNullability::Nullable) => ffi::ColumnNullability::Nullable,
+                Some(ColumnNullability::Required) => ffi::ColumnNullability::Required,
+                None => ffi::ColumnNullability::Pending,
+            };
+            let Some(column) = bound.decimal else { return result };
             result.kind = match column.storage {
                 DecimalStorage::Signed => Kind::Signed,
                 DecimalStorage::Unsigned => Kind::Unsigned,
@@ -6281,11 +6342,20 @@ fn bind_decimal_column_type(
             result.scale = u64::from(column.ty.scale());
             result.zerofill = column.zerofill;
         }
-        Err(ColumnTypeError::InvalidParameter(text)) => {
+        Err(ColumnDeclarationError::Name(error)) => {
+            result.name = column_name_result(Err(error));
+        }
+        Err(ColumnDeclarationError::ConflictingNullability(name)) => {
+            result.name = column_name_result(Ok(name));
+            result.nullability = ffi::ColumnNullability::Conflicting;
+        }
+        Err(ColumnDeclarationError::Type(name, ColumnTypeError::InvalidParameter(text))) => {
+            result.name = column_name_result(Ok(name));
             result.kind = Kind::InvalidParameter;
             result.parameter = text.to_vec();
         }
-        Err(ColumnTypeError::InvalidDeclaration(error, precision, scale)) => {
+        Err(ColumnDeclarationError::Type(name, ColumnTypeError::InvalidDeclaration(error, precision, scale))) => {
+            result.name = column_name_result(Ok(name));
             result.kind = match error {
                 DeclarationError::PrecisionTooLarge => Kind::PrecisionTooLarge,
                 DeclarationError::ScaleTooLarge => Kind::ScaleTooLarge,

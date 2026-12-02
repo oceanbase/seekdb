@@ -1223,26 +1223,8 @@ int ObDDLResolver::resolve_column_definition_ref(ObColumnSchemaV2 &column,
                                                   bool is_resolve_for_alter_table)
 {
   int ret = OB_SUCCESS;
-  const auto names = peg::name_parts(node);
   ObString name;
-  if (names.size() == 3) {
-    const auto database_text = names[0].text();
-    const ObString database(syntax_text(database_text));
-    if (database != database_name_) {
-      ret = OB_WRONG_DB_NAME;
-      LOG_USER_ERROR(OB_WRONG_DB_NAME, database.length(), database.ptr());
-    }
-  }
-  if (OB_SUCC(ret) && names.size() >= 2) {
-    const auto &part = names[names.size() - 2];
-    const auto part_text = part.text();
-    const ObString table(syntax_text(part_text));
-    if (table != table_name_) {
-      ret = OB_WRONG_TABLE_NAME;
-      LOG_USER_ERROR(OB_WRONG_TABLE_NAME, table.length(), table.ptr());
-    }
-  }
-  OZ(resolve_column_name(name, &names[names.size() - 1]));
+  OZ(resolve_column_name(name, &node));
   if (OB_SUCC(ret) && is_resolve_for_alter_table) {
     OZ(static_cast<AlterColumnSchema &>(column).set_origin_column_name(name));
   } else if (OB_SUCC(ret)) {
@@ -1251,34 +1233,46 @@ int ObDDLResolver::resolve_column_definition_ref(ObColumnSchemaV2 &column,
   return ret;
 }
 
-int ObDDLResolver::resolve_column_name(common::ObString &col_name, const peg::Node *node/* column_name */)
+static int column_name_status(const command::BoundColumnName &bound)
 {
   int ret = OB_SUCCESS;
-  if (OB_ISNULL(node) || peg::NodeKind::Ident != node->kind()) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (const auto node_text = node->text();
-             OB_FAIL(ob_write_string(*allocator_, syntax_text(node_text), col_name))) {
-  } else {
-    int32_t name_length = col_name.length();
-    const char *name_ptr = col_name.ptr();
-    if (name_length > OB_MAX_COLUMN_NAME_LENGTH * OB_MAX_CHAR_LEN) {
-      ret = OB_ERR_TOO_LONG_IDENT;
-      _SQL_RESV_LOG(WARN, "identifier name '%.*s' is too long, ret=%d",
-                    static_cast<int32_t>(name_length),
-                    name_ptr, ret);
-      LOG_USER_ERROR(OB_ERR_TOO_LONG_IDENT, static_cast<int32_t>(name_length), name_ptr);
-    } else if (0 == name_length) {
+  const ObString name(syntax_text(bound.text));
+  using Status = command::ColumnNameStatus;
+  switch (bound.status) {
+    case Status::Bound:
+      break;
+    case Status::WrongDatabase:
+      ret = OB_WRONG_DB_NAME;
+      LOG_USER_ERROR(OB_WRONG_DB_NAME, name.length(), name.ptr());
+      break;
+    case Status::WrongTable:
+      ret = OB_WRONG_TABLE_NAME;
+      LOG_USER_ERROR(OB_WRONG_TABLE_NAME, name.length(), name.ptr());
+      break;
+    case Status::Invalid:
       ret = OB_WRONG_COLUMN_NAME;
-      _SQL_RESV_LOG(WARN, "identifier name '%.*s' is empty, ret=%d",
-                    static_cast<int32_t>(name_length),
-                    name_ptr, ret);
-      LOG_USER_ERROR(OB_WRONG_COLUMN_NAME, static_cast<int32_t>(name_length), name_ptr);
-    } else {
-      ObCollationType cs_type = CS_TYPE_INVALID;
-      if (OB_FAIL(session_info_->get_collation_connection(cs_type))) {
-      } else if (OB_FAIL(ObSQLUtils::check_column_name(cs_type, col_name))) {
-      }
-    }
+      LOG_USER_ERROR(OB_WRONG_COLUMN_NAME, name.length(), name.ptr());
+      break;
+    case Status::TooLong:
+      ret = OB_ERR_TOO_LONG_IDENT;
+      LOG_USER_ERROR(OB_ERR_TOO_LONG_IDENT, name.length(), name.ptr());
+      break;
+    case Status::Missing:
+      ret = OB_ERR_UNEXPECTED;
+      break;
+  }
+  return ret;
+}
+
+int ObDDLResolver::resolve_column_name(common::ObString &col_name, const peg::Node *node)
+{
+  int ret = OB_SUCCESS;
+  if (OB_ISNULL(node)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else {
+    const auto bound = command::bind_column_name(*node, sql_bytes(database_name_), sql_bytes(table_name_));
+    OZ(column_name_status(bound));
+    OZ(ob_write_string(*allocator_, syntax_text(bound.text), col_name));
   }
   return ret;
 }
@@ -1301,132 +1295,153 @@ int ObDDLResolver::resolve_column_definition(ObColumnSchemaV2 &column,
   int ret = OB_SUCCESS;
   bool is_modify_column = stmt::T_ALTER_TABLE == stmt_->get_stmt_type()
                   && OB_DDL_MODIFY_COLUMN == (static_cast<AlterColumnSchema &>(column)).alter_type_;
+  if (OB_ISNULL(allocator_) || OB_ISNULL(session_info_)) {
+    return OB_ERR_UNEXPECTED;
+  }
+  resolve_stat.reset();
+  ObDataType data_type;
+  const bool convert_real_to_decimal = config::_enable_convert_real_to_decimal();
+  bool enable_decimalint_type = false;
+  bool enable_mysql_compatible_dates = false;
+  int session_ret = ObSQLUtils::check_enable_decimalint(session_info_, enable_decimalint_type);
+  if (OB_SUCCESS == session_ret) {
+    session_ret = ObSQLUtils::check_enable_mysql_compatible_dates(session_info_, true, enable_mysql_compatible_dates);
+  }
+  const auto bound = command::bind_column_declaration(node, sql_bytes(database_name_), sql_bytes(table_name_),
+      enable_decimalint_type, convert_real_to_decimal);
+  using Nullability = command::ColumnNullability;
+  if (OB_FAIL(column_name_status(bound.name))) {
+  } else if (OB_FAIL(column.set_column_name(syntax_text(bound.name.text)))) {
+  } else if (OB_FAIL(session_ret)) {
+  } else if (bound.nullability == Nullability::Conflicting) {
+    ret = OB_ERR_COLUMN_DEFINITION_AMBIGUOUS;
+    const ObString name = column.get_column_name_str();
+    LOG_USER_ERROR(OB_ERR_COLUMN_DEFINITION_AMBIGUOUS, name.length(), name.ptr());
+  } else {
+    using Kind = command::DecimalColumnKind;
+    const ObString name = column.get_column_name_str();
+    ObCStringHelper identifier;
+    switch (bound.kind) {
+      case Kind::Other:
+        break;
+      case Kind::Signed:
+      case Kind::Unsigned:
+      case Kind::DecimalInt:
+        data_type.set_obj_type(bound.kind == Kind::DecimalInt ? ObDecimalIntType
+            : bound.kind == Kind::Unsigned ? ObUNumberType : ObNumberType);
+        data_type.set_precision(static_cast<int16_t>(bound.precision));
+        data_type.set_scale(static_cast<int16_t>(bound.scale));
+        data_type.set_zero_fill(bound.zerofill);
+        break;
+      case Kind::InvalidParameter:
+        ret = OB_INVALID_ARGUMENT;
+        _LOG_USER_MSG(USER_ERROR, OB_INVALID_ARGUMENT, "Type parameter '%.*s' is outside the unsigned integer range",
+            static_cast<int>(bound.parameter.size()), reinterpret_cast<const char *>(bound.parameter.data()));
+        break;
+      case Kind::PrecisionTooLarge:
+        ret = OB_ERR_TOO_BIG_PRECISION;
+        LOG_USER_ERROR(OB_ERR_TOO_BIG_PRECISION, static_cast<int>(std::min<uint64_t>(bound.precision, INT16_MAX)),
+            identifier.convert(name), OB_MAX_DECIMAL_PRECISION);
+        break;
+      case Kind::ScaleTooLarge:
+        ret = OB_ERR_TOO_BIG_SCALE;
+        LOG_USER_ERROR(OB_ERR_TOO_BIG_SCALE, static_cast<int>(std::min<uint64_t>(bound.scale, INT16_MAX)),
+            identifier.convert(name), OB_MAX_DECIMAL_SCALE);
+        break;
+      case Kind::ScaleExceedsPrecision:
+        ret = OB_ERR_M_BIGGER_THAN_D;
+        LOG_USER_ERROR(OB_ERR_M_BIGGER_THAN_D, identifier.convert(name));
+        break;
+    }
+  }
+
+  if (OB_SUCC(ret) && bound.nullability != Nullability::Pending) {
+    column.set_meta_type(data_type.get_meta_type());
+    column.set_accuracy(data_type.get_accuracy());
+    column.set_charset_type(data_type.get_charset_type());
+    column.set_collation_type(data_type.get_collation_type());
+    column.set_zero_fill(data_type.is_zero_fill());
+    column.set_nullable(bound.nullability != Nullability::Required);
+    resolve_stat.is_set_null_ = bound.nullability == Nullability::Nullable;
+    resolve_stat.is_set_not_null_ = bound.nullability == Nullability::Required;
+    return ret;
+  }
+
+  if (OB_FAIL(ret)) {
+    return ret;
+  }
   const auto definition = peg::column_definition(node);
   const peg::Node *type_node = &definition.data_type;
-  if (OB_ISNULL(allocator_) || OB_ISNULL(session_info_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    resolve_stat.reset();
-    OZ(resolve_column_definition_ref(column, definition.name, false));
+  if (bound.kind == command::DecimalColumnKind::Other) {
+    ret = ObResolverUtils::resolve_data_type(*type_node, column.get_column_name_str(), data_type, false,
+        session_info_->get_session_nls_params(), enable_decimalint_type,
+        enable_mysql_compatible_dates, convert_real_to_decimal);
   }
-  if (OB_SUCC(ret) && type_node != NULL) {
-    ObDataType data_type;
-    // session_info_ NPE check is done in up layer caller
-    bool convert_real_to_decimal =
-        (config::_enable_convert_real_to_decimal());
-    bool enable_decimalint_type = false;
-    bool enable_mysql_compatible_dates = false;
-    if (OB_FAIL(ObSQLUtils::check_enable_decimalint(session_info_, enable_decimalint_type))) {
-    } else if (OB_FAIL(ObSQLUtils::check_enable_mysql_compatible_dates(session_info_, true,
-                              enable_mysql_compatible_dates))) {
-    } else {
-      const auto bound = command::bind_decimal_column_type(*type_node, enable_decimalint_type, convert_real_to_decimal);
-      using Kind = command::DecimalColumnKind;
-      const ObString name = column.get_column_name_str();
-      ObCStringHelper identifier;
-      switch (bound.kind) {
-        case Kind::Other:
-          ret = ObResolverUtils::resolve_data_type(*type_node, name, data_type, false,
-              session_info_->get_session_nls_params(), enable_decimalint_type,
-              enable_mysql_compatible_dates, convert_real_to_decimal);
-          break;
-        case Kind::Signed:
-        case Kind::Unsigned:
-        case Kind::DecimalInt:
-          data_type.set_obj_type(bound.kind == Kind::DecimalInt ? ObDecimalIntType
-              : bound.kind == Kind::Unsigned ? ObUNumberType : ObNumberType);
-          data_type.set_precision(static_cast<int16_t>(bound.precision));
-          data_type.set_scale(static_cast<int16_t>(bound.scale));
-          data_type.set_zero_fill(bound.zerofill);
-          break;
-        case Kind::InvalidParameter:
-          ret = OB_INVALID_ARGUMENT;
-          _LOG_USER_MSG(USER_ERROR, OB_INVALID_ARGUMENT, "Type parameter '%.*s' is outside the unsigned integer range",
-              static_cast<int>(bound.parameter.size()), reinterpret_cast<const char *>(bound.parameter.data()));
-          break;
-        case Kind::PrecisionTooLarge:
-          ret = OB_ERR_TOO_BIG_PRECISION;
-          LOG_USER_ERROR(OB_ERR_TOO_BIG_PRECISION, static_cast<int>(std::min<uint64_t>(bound.precision, INT16_MAX)),
-              identifier.convert(name), OB_MAX_DECIMAL_PRECISION);
-          break;
-        case Kind::ScaleTooLarge:
-          ret = OB_ERR_TOO_BIG_SCALE;
-          LOG_USER_ERROR(OB_ERR_TOO_BIG_SCALE, static_cast<int>(std::min<uint64_t>(bound.scale, INT16_MAX)),
-              identifier.convert(name), OB_MAX_DECIMAL_SCALE);
-          break;
-        case Kind::ScaleExceedsPrecision:
-          ret = OB_ERR_M_BIGGER_THAN_D;
-          LOG_USER_ERROR(OB_ERR_M_BIGGER_THAN_D, identifier.convert(name));
-          break;
+  if (OB_SUCC(ret)) {
+    const auto type_syntax = peg::type_syntax(*type_node);
+    const bool is_string = type_syntax.name == peg::TypeName::String;
+    if ((data_type.get_meta_type().is_string_type() || data_type.get_meta_type().is_enum_or_set()) &&
+        type_syntax.name != peg::TypeName::Binary && type_syntax.name != peg::TypeName::VarBinary) {
+      const peg::Node *last_collation = nullptr;
+      for (const peg::Node &attribute : definition.attributes) {
+        if (attribute.kind() == peg::NodeKind::Collation) { last_collation = &attribute; }
+      }
+      if (last_collation != nullptr) {
+        const auto last_collation_text = last_collation->text();
+        const ObString name(syntax_text(last_collation_text));
+        const ObCollationType collation = ObCharset::collation_type(name);
+        if (collation == CS_TYPE_INVALID) {
+          ret = OB_ERR_UNKNOWN_COLLATION;
+          LOG_USER_ERROR(OB_ERR_UNKNOWN_COLLATION, name.length(), name.ptr());
+        } else {
+          data_type.set_collation_type(collation);
+        }
       }
     }
+    column.set_meta_type(data_type.get_meta_type());
+    column.set_accuracy(data_type.get_accuracy());
+    column.set_charset_type(data_type.get_charset_type());
+    column.set_collation_type(data_type.get_collation_type());
+    if (data_type.is_binary_collation()) {
+      column.set_binary_collation(true);
+      column.set_collation_type(CS_TYPE_INVALID);
+    }
+    if (data_type.get_meta_type().is_integer_type() || data_type.get_meta_type().is_numeric_type()
+        || ob_is_decimal_int(data_type.get_meta_type().get_type())) {
+      column.set_zero_fill(data_type.is_zero_fill());
+    }
+    if (OB_SUCC(ret) && (column.is_string_type() || column.is_json() || column.is_geometry())) {
+      ObCharsetType charset_type = charset_type_;
+      ObCollationType collation_type = collation_type_;
+      if (stmt::T_ALTER_TABLE == stmt_->get_stmt_type()) {
+        ObTableSchema &table_schema = static_cast<ObAlterTableStmt *>(stmt_)->get_alter_table_arg().alter_table_schema_;
+        if (CHARSET_INVALID == charset_type) {
+          charset_type = table_schema.get_charset_type();
+        }
+        if (CS_TYPE_INVALID == collation_type) {
+          collation_type = table_schema.get_collation_type();
+        }
+      }
+      if (OB_FAIL(check_and_fill_column_charset_info(column, charset_type, collation_type))) {
+      } else if (data_type.get_meta_type().is_lob() || data_type.get_meta_type().is_json()
+                 || data_type.get_meta_type().is_geometry()) {
+        if (OB_FAIL(check_text_column_length_and_promote(column, OB_INVALID_ID))) {
+        } else if (is_string && data_type.get_meta_type().is_text()) {
+          column.set_is_string_lob();
+        }
+      } else if (OB_FAIL(check_string_column_length(column, params_.is_prepare_stage_))) {
+      }
+    }
+    if (OB_SUCC(ret) && column.is_enum_or_set()) {
+      if (OB_FAIL(resolve_enum_or_set_column(type_node, column))) {
+      }
+    }
+    if (OB_SUCC(ret) && column.is_geometry() && OB_FAIL(column.set_geo_type(static_cast<int32_t>(type_syntax.geometry)))) {
+      SQL_RESV_LOG(WARN, "fail to set geometry sub type", K(ret), K(column));
+    }
 
-    if (OB_SUCC(ret)) {
-      const auto type_syntax = peg::type_syntax(*type_node);
-      const bool is_string = type_syntax.name == peg::TypeName::String;
-      if ((data_type.get_meta_type().is_string_type() || data_type.get_meta_type().is_enum_or_set()) &&
-          type_syntax.name != peg::TypeName::Binary && type_syntax.name != peg::TypeName::VarBinary) {
-        const peg::Node *last_collation = nullptr;
-        for (const peg::Node &attribute : definition.attributes) {
-          if (attribute.kind() == peg::NodeKind::Collation) { last_collation = &attribute; }
-        }
-        if (last_collation != nullptr) {
-          const auto last_collation_text = last_collation->text();
-          const ObString name(syntax_text(last_collation_text));
-          const ObCollationType collation = ObCharset::collation_type(name);
-          if (collation == CS_TYPE_INVALID) {
-            ret = OB_ERR_UNKNOWN_COLLATION;
-            LOG_USER_ERROR(OB_ERR_UNKNOWN_COLLATION, name.length(), name.ptr());
-          } else {
-            data_type.set_collation_type(collation);
-          }
-        }
-      }
-      column.set_meta_type(data_type.get_meta_type());
-      column.set_accuracy(data_type.get_accuracy());
-      column.set_charset_type(data_type.get_charset_type());
-      column.set_collation_type(data_type.get_collation_type());
-      if (data_type.is_binary_collation()) {
-        column.set_binary_collation(true);
-        column.set_collation_type(CS_TYPE_INVALID);
-      }
-      if (data_type.get_meta_type().is_integer_type() || data_type.get_meta_type().is_numeric_type()
-          || ob_is_decimal_int(data_type.get_meta_type().get_type())) {
-        column.set_zero_fill(data_type.is_zero_fill());
-      }
-      if (OB_SUCC(ret) && (column.is_string_type() || column.is_json() || column.is_geometry())) {
-        ObCharsetType charset_type = charset_type_;
-        ObCollationType collation_type = collation_type_;
-        if (stmt::T_ALTER_TABLE == stmt_->get_stmt_type()) {
-          ObTableSchema &table_schema = static_cast<ObAlterTableStmt *>(stmt_)->get_alter_table_arg().alter_table_schema_;
-          if (CHARSET_INVALID == charset_type) {
-            charset_type = table_schema.get_charset_type();
-          }
-          if (CS_TYPE_INVALID == collation_type) {
-            collation_type = table_schema.get_collation_type();
-          }
-        }
-        if (OB_FAIL(check_and_fill_column_charset_info(column, charset_type, collation_type))) {
-        } else if (data_type.get_meta_type().is_lob() || data_type.get_meta_type().is_json()
-                   || data_type.get_meta_type().is_geometry()) {
-          if (OB_FAIL(check_text_column_length_and_promote(column, OB_INVALID_ID))) {
-          } else if (is_string && data_type.get_meta_type().is_text()) {
-            column.set_is_string_lob();
-          }
-        } else if (OB_FAIL(check_string_column_length(column, params_.is_prepare_stage_))) {
-        }
-      }
-      if (OB_SUCC(ret) && column.is_enum_or_set()) {
-        if (OB_FAIL(resolve_enum_or_set_column(type_node, column))) {
-        }
-      }
-      if (OB_SUCC(ret) && column.is_geometry() && OB_FAIL(column.set_geo_type(static_cast<int32_t>(type_syntax.geometry)))) {
-        SQL_RESV_LOG(WARN, "fail to set geometry sub type", K(ret), K(column));
-      }
-
-      if (OB_SUCC(ret) && column.is_collection()) {
-        if (OB_FAIL(resolve_collection_column(type_node, column))) {
-        }
+    if (OB_SUCC(ret) && column.is_collection()) {
+      if (OB_FAIL(resolve_collection_column(type_node, column))) {
       }
     }
   }

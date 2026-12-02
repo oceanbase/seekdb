@@ -393,6 +393,12 @@ fn column_position(node: &Node) -> Option<&Node> {
     })
 }
 
+impl Node {
+    pub fn as_column_definition(&self) -> Option<ColumnDefinition<'_>> {
+        (self.kind == Kind::ColumnDefinition).then(|| column_definition(self))
+    }
+}
+
 pub(crate) fn column_definition(node: &Node) -> ColumnDefinition<'_> {
     ColumnDefinition {
         name: child(node, Kind::Column).unwrap(),
