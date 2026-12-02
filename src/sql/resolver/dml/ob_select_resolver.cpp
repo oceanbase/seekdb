@@ -3153,7 +3153,7 @@ int ObDMLResolver::lower_bound_values_table(const binding::ValuesTableBinding &s
   int ret = OB_SUCCESS;
   auto &stmt = expressions.stmt;
   ObValuesTableDef *table = nullptr;
-  const size_t width = source.column_precisions.size();
+  const size_t width = source.columns.size();
   CK(width > 0, source.cells.size() >= width);
   if (OB_SUCC(ret) && OB_ISNULL(item = stmt.create_table_item(*allocator_))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
@@ -3180,7 +3180,11 @@ int ObDMLResolver::lower_bound_values_table(const binding::ValuesTableBinding &s
     if (OB_SUCC(ret) && i < width) {
       ObRawExprResType type = cell->get_result_type();
       if (source.cells.size() > width) {
-        type.set_precision(source.column_precisions[i]);
+        if (type.is_string_type()) {
+          type.set_length(source.columns[i].length);
+        } else {
+          type.set_precision(source.columns[i].precision);
+        }
       }
       OZ(table->column_types_.push_back(type));
     }

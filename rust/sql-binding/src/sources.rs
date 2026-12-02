@@ -365,7 +365,7 @@ impl<'sql> SourceInput<'sql> {
                     Source::Table(relation)
                 }
                 SourceInputNode::Values(syntax) => {
-                    let Some((value_table, columns)) = crate::values::bind_integer_table(syntax, context, catalog)? else {
+                    let Some((value_table, columns)) = crate::values::bind_values_table(syntax, context, catalog)? else {
                         return Ok(None);
                     };
                     let relation = RelationId(scope.len());

@@ -494,8 +494,8 @@ fn values_query_exposes_integer_rows_and_ordinal_column_names() {
     let bound = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
         .unwrap().expect("integer VALUES source binds");
     let BoundRelation::Derived { query, .. } = &bound.relations[0] else { panic!("expected derived source") };
-    let BoundRelation::Values { column_precisions, cells } = &query.relations[0] else { panic!("expected VALUES") };
-    assert_eq!(column_precisions, &[20, 20]);
+    let BoundRelation::Values { column_types, cells } = &query.relations[0] else { panic!("expected VALUES") };
+    assert_eq!(column_types.iter().map(|ty| ty.precision).collect::<Vec<_>>(), [20, 20]);
     assert!(bound.projection.iter().all(|p| p.expression.scalar_type().unwrap().precision == 20));
     assert_eq!(cells.iter().map(|cell| match cell {
         Expression::SignedInteger { value, .. } => *value,
@@ -503,6 +503,17 @@ fn values_query_exposes_integer_rows_and_ordinal_column_names() {
     }).collect::<Vec<_>>(), [1, 2, 3, 4]);
     let names: Vec<&[u8]> = bound.projection.iter().map(|item| item.display_name.as_ref()).collect();
     assert_eq!(names, [b"column_0", b"column_1"]);
+}
+
+#[test]
+fn values_string_columns_expose_the_longest_character_length() {
+    let sql = "SELECT v.* FROM (VALUES ROW(1,'中文'),ROW(12,'abcde')) AS v".as_bytes();
+    let parsed = parse_query(sql);
+    let context = QueryContext { connection_collation: 45, utf8_connection: true, ..QueryContext::default() };
+    let query = bind_query(parsed.root(), sql, context, &TestCatalog).unwrap().expect("string VALUES binds");
+    let ty = query.projection[1].expression.scalar_type().expect("character column");
+    assert!(matches!(ty.scalar, crate::types::ScalarType::Varchar));
+    assert_eq!((ty.length, ty.collation), (5, 45));
 }
 
 #[test]
