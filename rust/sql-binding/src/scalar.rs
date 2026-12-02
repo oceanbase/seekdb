@@ -14,7 +14,7 @@
 
 use std::borrow::Cow;
 
-use sql_types::{IntegerType::{Signed, Unsigned}, IntegerWidth::{Bits8, Bits64}, SqlType};
+use sql_types::{IntegerType::{Signed, Unsigned}, IntegerWidth::{Bits8, Bits64}};
 use sql_parser::expression::{CastTarget, StringCastKind, TemporalCastKind};
 use sql_parser::{BinaryOperator, LiteralKind, Node, ParameterLoweringKind};
 
@@ -366,13 +366,13 @@ impl<'sql> OperandInput<'sql> {
                 let mut collation = BINARY_COLLATION;
                 let mut length_in_characters = false;
                 let (scalar, precision, scale, length, nullable) = match *target {
-                    CastTarget::Numeric { ty: SqlType::Integer(integer), .. } => {
+                    CastTarget::Integer(integer) => {
                         let Some((precision, nullable)) = integer_cast_metadata(&value) else {
                             return Ok(None);
                         };
                         (ScalarType::Integer(integer), precision, 0, i32::from(precision), nullable)
                     }
-                    CastTarget::Numeric { ty: SqlType::Decimal(decimal), .. } => (
+                    CastTarget::Decimal { ty: decimal, .. } => (
                         if context.decimal_literals { ScalarType::CompactDecimal } else { ScalarType::Decimal },
                         i16::from(decimal.precision()),
                         i16::from(decimal.scale()),

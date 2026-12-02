@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use sql_parser::expression::{CastTarget, StringCastKind, TemporalCastKind};
-use sql_types::{IntegerType::{Signed, Unsigned}, IntegerWidth::{Bits8, Bits16, Bits24, Bits32, Bits64}, SqlType};
+use sql_types::{IntegerType::{Signed, Unsigned}, IntegerWidth::{Bits8, Bits16, Bits24, Bits32, Bits64}};
 use crate::types::ScalarType;
 use crate::{
     bind_statement as bind_native_statement,
@@ -2114,11 +2114,11 @@ impl EncodedExpressions {
                     (kind, accuracy, 0)
                 };
                 let (kind, accuracy, collation) = match target {
-                    CastTarget::Numeric { ty: SqlType::Integer(Signed(_)), .. } => numeric_accuracy(Kind::CastSigned, 0, 0),
-                    CastTarget::Numeric { ty: SqlType::Integer(Unsigned(_)), .. } => numeric_accuracy(Kind::CastUnsigned, 0, 0),
-                    CastTarget::Numeric { ty: SqlType::Decimal(decimal), zero_decimal_precision } => numeric_accuracy(
+                    CastTarget::Integer(Signed(_)) => numeric_accuracy(Kind::CastSigned, 0, 0),
+                    CastTarget::Integer(Unsigned(_)) => numeric_accuracy(Kind::CastUnsigned, 0, 0),
+                    CastTarget::Decimal { ty: decimal, zero_precision } => numeric_accuracy(
                         Kind::CastDecimal,
-                        if zero_decimal_precision { 0 } else { i16::from(decimal.precision()) },
+                        if zero_precision { 0 } else { i16::from(decimal.precision()) },
                         i16::from(decimal.scale()),
                     ),
                     CastTarget::Float { precision } => numeric_accuracy(Kind::CastFloat, i16::from(precision), -1),
