@@ -1,0 +1,38 @@
+CREATE TABLE fk_binding_parent (a INT, b INT, PRIMARY KEY(a, b));
+CREATE TABLE fk_binding_child (
+id INT PRIMARY KEY, a INT, b INT,
+CONSTRAINT fk_binding_create FOREIGN KEY (a, b) REFERENCES fk_binding_parent(a, b)
+ON DELETE SET NULL ON UPDATE CASCADE
+);
+ALTER TABLE fk_binding_child ADD CONSTRAINT fk_binding_alter
+FOREIGN KEY (a, b) REFERENCES fk_binding_parent(a, b);
+SELECT CONSTRAINT_NAME, UPDATE_RULE, DELETE_RULE
+FROM information_schema.REFERENTIAL_CONSTRAINTS
+WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = 'fk_binding_child'
+ORDER BY CONSTRAINT_NAME;
+CONSTRAINT_NAME	UPDATE_RULE	DELETE_RULE
+fk_binding_alter	RESTRICT	RESTRICT
+fk_binding_create	CASCADE	SET NULL
+SELECT CONSTRAINT_NAME, ORDINAL_POSITION, COLUMN_NAME, REFERENCED_COLUMN_NAME
+FROM information_schema.KEY_COLUMN_USAGE
+WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'fk_binding_child'
+  AND REFERENCED_TABLE_NAME = 'fk_binding_parent'
+ORDER BY CONSTRAINT_NAME, ORDINAL_POSITION;
+CONSTRAINT_NAME	ORDINAL_POSITION	COLUMN_NAME	REFERENCED_COLUMN_NAME
+fk_binding_alter	1	a	a
+fk_binding_alter	2	b	b
+fk_binding_create	1	a	a
+fk_binding_create	2	b	b
+ALTER TABLE fk_binding_child ADD FOREIGN KEY (a, b) REFERENCES fk_binding_parent(a, b)
+ON DELETE CASCADE ON DELETE RESTRICT;
+ERROR HY000: Invalid argument
+CREATE TABLE fk_binding_unsupported (
+a INT, b INT, FOREIGN KEY (a, b) REFERENCES fk_binding_parent(a, b) ON UPDATE SET DEFAULT
+);
+ERROR HY000: Cannot add foreign key constraint
+CREATE TABLE fk_binding_too_many (
+a INT, b INT, FOREIGN KEY (a, b) REFERENCES fk_binding_parent(a, b)
+ON UPDATE SET DEFAULT ON DELETE RESTRICT ON DELETE NO ACTION
+);
+ERROR HY000: Invalid argument
+DROP TABLE fk_binding_child, fk_binding_parent;

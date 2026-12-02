@@ -101,9 +101,10 @@ use crate::table_copy::{
     self, LikeOptions, TableCopy, TableCopyCatalog, TableCopyFacts, TableCopyService, TableName,
     Tables,
 };
+use crate::foreign_key::{Action as ReferenceAction, ActionError, ForeignKeyDeclaration};
 use crate::table_creation::{
     ColumnPass, CreateTableService, CreationError, DefinitionTarget, InsertMode, PublishError,
-    PublishedTable, RelatedDefinition, StagingIdentity, TableCreation, TableCreationBindError,
+    PublishedTable, StagingIdentity, TableCreation, TableCreationBindError,
     TableDefinitionCompiler,
 };
 use crate::table_mutation::{
@@ -147,6 +148,31 @@ mod ffi {
     }
     struct ExistingCheckName {
         text: Vec<u8>,
+    }
+    enum ForeignKeyStatus {
+        Bound,
+        InvalidSyntax,
+        InvalidOptions,
+        SetDefault,
+    }
+    enum ForeignKeyAction {
+        Restrict,
+        Cascade,
+        SetNull,
+        NoAction,
+    }
+    struct ForeignKeyColumn<'a> {
+        text: &'a [u8],
+    }
+    struct BoundForeignKey<'a> {
+        status: ForeignKeyStatus,
+        parent: TableNameInput<'a>,
+        has_name: bool,
+        name: &'a [u8],
+        columns: Vec<ForeignKeyColumn<'a>>,
+        parent_columns: Vec<ForeignKeyColumn<'a>>,
+        on_update: ForeignKeyAction,
+        on_delete: ForeignKeyAction,
     }
     enum CheckBindStatus {
         Bound,
@@ -618,11 +644,6 @@ mod ffi {
         All,
         Columns,
         Other,
-    }
-
-    enum TableRelationPass {
-        Indexes,
-        ForeignKeys,
     }
 
     struct CreationTargetFact {
@@ -2019,11 +2040,8 @@ mod ffi {
             ctx: Pin<&mut CreateTableCompileAdapter>,
             if_not_exists: bool,
         ) -> i32;
-        fn bind_creation_relations(
-            ctx: Pin<&mut CreateTableCompileAdapter>,
-            elements: &[Node],
-            pass: TableRelationPass,
-        ) -> i32;
+        fn bind_creation_indexes(ctx: Pin<&mut CreateTableCompileAdapter>, elements: &[Node]) -> i32;
+        fn apply_creation_foreign_key(ctx: Pin<&mut CreateTableCompileAdapter>, key: &BoundForeignKey<'_>) -> i32;
         fn existing_creation_checks(ctx: &CreateTableCompileAdapter) -> Vec<ExistingCheckName>;
         fn generate_creation_check_name(ctx: &CreateTableCompileAdapter) -> DefinitionName;
         fn apply_creation_check(ctx: Pin<&mut CreateTableCompileAdapter>, expression: &Node,
@@ -2531,6 +2549,7 @@ mod ffi {
             ctx: Pin<&mut AlterTableExecutionAdapter>,
         ) -> i32;
 
+        unsafe fn bind_foreign_key<'a>(node: &'a Node) -> BoundForeignKey<'a>;
         unsafe fn bind_check_constraint<'a>(
             node: &'a Node,
             table: &[u8],
@@ -6218,16 +6237,12 @@ impl TableDefinitionCompiler for TableDefinitionWire<'_> {
         ))
     }
 
-    fn bind_related(&mut self, elements: &[Node], kind: RelatedDefinition) -> Result<(), i32> {
-        let pass = match kind {
-            RelatedDefinition::Indexes => ffi::TableRelationPass::Indexes,
-            RelatedDefinition::ForeignKeys => ffi::TableRelationPass::ForeignKeys,
-        };
-        service_result(ffi::bind_creation_relations(
-            self.0.as_mut(),
-            elements,
-            pass,
-        ))
+    fn bind_indexes(&mut self, elements: &[Node]) -> Result<(), i32> {
+        service_result(ffi::bind_creation_indexes(self.0.as_mut(), elements))
+    }
+
+    fn apply_foreign_key(&mut self, key: &ForeignKeyDeclaration<'_>) -> Result<(), i32> {
+        service_result(ffi::apply_creation_foreign_key(self.0.as_mut(), &foreign_key_wire(key)))
     }
 
     fn existing_check_names(&self) -> Vec<Box<[u8]>> {
@@ -6348,6 +6363,54 @@ impl CreateTableService for CreateTableServiceWire<'_> {
 }
 
 struct TableCreationBinding(Result<Option<TableCreation>, TableCreationBindError<i32>>);
+
+fn foreign_key_wire<'a>(key: &ForeignKeyDeclaration<'a>) -> ffi::BoundForeignKey<'a> {
+    use ffi::ForeignKeyStatus as Status;
+    fn action_wire(action: ReferenceAction) -> ffi::ForeignKeyAction {
+        match action {
+            ReferenceAction::Restrict => ffi::ForeignKeyAction::Restrict,
+            ReferenceAction::Cascade => ffi::ForeignKeyAction::Cascade,
+            ReferenceAction::SetNull => ffi::ForeignKeyAction::SetNull,
+            ReferenceAction::NoAction => ffi::ForeignKeyAction::NoAction,
+        }
+    }
+    let (status, update, delete) = match &key.actions {
+        Ok(actions) => (Status::Bound, actions.update, actions.delete),
+        Err(error) => {
+            let status = match error {
+                ActionError::InvalidOptions => Status::InvalidOptions,
+                ActionError::SetDefault => Status::SetDefault,
+            };
+            (status, ReferenceAction::Restrict, ReferenceAction::Restrict)
+        }
+    };
+    ffi::BoundForeignKey {
+        status,
+        parent: table_name_input(&key.parent),
+        has_name: key.name.is_some(),
+        name: key.name.unwrap_or_default(),
+        columns: key.columns.iter().map(|text| ffi::ForeignKeyColumn { text }).collect(),
+        parent_columns: key.parent_columns.iter().map(|text| ffi::ForeignKeyColumn { text }).collect(),
+        on_update: action_wire(update),
+        on_delete: action_wire(delete),
+    }
+}
+
+fn bind_foreign_key(node: &Node) -> ffi::BoundForeignKey<'_> {
+    match node.foreign_key() {
+        Some(syntax) => foreign_key_wire(&ForeignKeyDeclaration::bind(syntax)),
+        None => ffi::BoundForeignKey {
+            status: ffi::ForeignKeyStatus::InvalidSyntax,
+            parent: ffi::TableNameInput { table: &[], database: &[], has_database: false },
+            has_name: false,
+            name: &[],
+            columns: Vec::new(),
+            parent_columns: Vec::new(),
+            on_update: ffi::ForeignKeyAction::Restrict,
+            on_delete: ffi::ForeignKeyAction::Restrict,
+        },
+    }
+}
 
 fn bind_check_constraint<'a>(
     node: &'a Node,

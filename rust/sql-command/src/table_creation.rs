@@ -14,6 +14,7 @@
 
 use crate::check_constraint::{CheckConstraint, CheckError};
 use crate::database_definition::{DatabaseEncoding, EncodingKind, EncodingLookupResult, EncodingOption};
+use crate::foreign_key::ForeignKeyDeclaration;
 use crate::table_copy::TableName;
 use sql_parser::{DatabaseOption, Node, TableNameSyntax, TableOrganization, TableSelectMode};
 
@@ -54,12 +55,6 @@ pub enum ColumnPass {
     OtherElements,
 }
 
-#[derive(Clone, Copy)]
-pub enum RelatedDefinition {
-    Indexes,
-    ForeignKeys,
-}
-
 pub trait TableDefinitionCompiler {
     type Error;
 
@@ -72,11 +67,8 @@ pub trait TableDefinitionCompiler {
     fn bind_options(&mut self, options: &[Node], encoding: DatabaseEncoding) -> Result<(), Self::Error>;
     fn bind_partition(&mut self, partition: Option<&Node>) -> Result<(), Self::Error>;
     fn complete_schema(&mut self, if_not_exists: bool) -> Result<(), Self::Error>;
-    fn bind_related(
-        &mut self,
-        elements: &[Node],
-        kind: RelatedDefinition,
-    ) -> Result<(), Self::Error>;
+    fn bind_indexes(&mut self, elements: &[Node]) -> Result<(), Self::Error>;
+    fn apply_foreign_key(&mut self, key: &ForeignKeyDeclaration<'_>) -> Result<(), Self::Error>;
     fn existing_check_names(&self) -> Vec<Box<[u8]>>;
     fn generate_check_name(&mut self) -> Result<Box<[u8]>, Self::Error>;
     fn apply_check(&mut self, check: &CheckConstraint<'_>) -> Result<(), Self::Error>;
@@ -207,13 +199,10 @@ impl TableCreation {
         compiler
             .complete_schema(syntax.if_not_exists)
             .map_err(Compiler)?;
-        for kind in [
-            RelatedDefinition::Indexes,
-            RelatedDefinition::ForeignKeys,
-        ] {
-            compiler
-                .bind_related(syntax.elements, kind)
-                .map_err(Compiler)?;
+        compiler.bind_indexes(syntax.elements).map_err(Compiler)?;
+        for syntax in syntax.elements.iter().filter_map(Node::foreign_key) {
+            let key = ForeignKeyDeclaration::bind(syntax);
+            compiler.apply_foreign_key(&key).map_err(Compiler)?;
         }
         let mut checks = syntax.elements.iter().filter_map(Node::check_constraint).peekable();
         if checks.peek().is_some() {

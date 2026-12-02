@@ -39,6 +39,7 @@ struct ObObjCastParams;
 
 namespace sql
 {
+namespace command { struct BoundForeignKey; }
 typedef common::hash::ObPlacementHashSet<share::schema::ObColumnNameHashWrapper, common::OB_MAX_COLUMN_NUMBER> ObReducedVisibleColSet;
 typedef common::hash::ObPlacementHashSet<share::schema::ObPartitionNameHashWrapper, common::OB_MAX_EXTENDED_PARTITION_NUM> ObPartitionNameSet;
 struct PartitionInfo
@@ -560,16 +561,13 @@ protected:
       const peg::Node &cst_node,
       common::ObIArray<share::schema::ObConstraint> &csts,
       const share::schema::ObColumnSchemaV2 *column_schema = NULL);
-  int resolve_foreign_key(rust::Slice<const peg::Node> elements, common::ObArray<int> &node_position_list);
   int resolve_foreign_key_node(
       const peg::Node &node,
       obcall::ObCreateForeignKeyArg &arg,
       bool is_alter_table = false);
-  int resolve_foreign_key_columns(rust::Slice<const peg::Node> names, common::ObIArray<common::ObString> &columns);
-  int resolve_foreign_key_options(rust::Slice<const peg::Node> options,
-                                  share::schema::ObReferenceAction &update_action,
-                                  share::schema::ObReferenceAction &delete_action);
-  int resolve_foreign_key_name(const peg::Node *name,
+  int apply_foreign_key(const command::BoundForeignKey &key,
+                        obcall::ObCreateForeignKeyArg &arg, bool is_alter_table);
+  int resolve_foreign_key_name(const common::ObString *name,
                                common::ObString &foreign_key_name,
                                ObNameGeneratedType &name_generated_type);
   int check_foreign_key_reference(

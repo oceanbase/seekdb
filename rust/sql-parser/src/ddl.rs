@@ -68,9 +68,9 @@ impl Node {
 
 use crate::bridge::ffi::{
     AlterSubpartitionAddition, AnalyzeAction, AnalyzeDefinition, ColumnDefinition, ColumnGeneration, ColumnPosition, ColumnSkipIndexSyntax,
-    ForeignKeyDefinition, JsonStorageDefinition,
+    JsonStorageDefinition,
     IndexDefinition, IndexKind, IndexMethod, PartitionDefinition, PartitionElement, PartitionKind,
-    PartitionValues, ReferenceAction, ReferenceEvent, ReferentialAction, TableDefinition,
+    PartitionValues, TableDefinition,
     TableOrganization, TableRowFormat, TableSelectMode,
 };
 use crate::{
@@ -688,37 +688,74 @@ impl ForeignKey {
     }
 }
 
-pub(crate) fn foreign_key_definition(node: &Node) -> ForeignKeyDefinition<'_> {
-    let parent = child(node, Kind::ForeignKeyParent).unwrap();
-    ForeignKeyDefinition {
-        columns: list(node, Kind::ColumnList),
-        parent: child(parent, Kind::Relation).unwrap(),
-        parent_columns: list(parent, Kind::ColumnList),
-        actions: list(node, Kind::ReferenceOptions),
-        has_name: child(node, Kind::CheckConstraint).is_some(),
-        has_index_name: child(node, Kind::Ident).is_some(),
+#[derive(Clone, Copy)]
+pub enum ReferenceEvent {
+    Update,
+    Delete,
+}
+
+#[derive(Clone, Copy)]
+pub enum ReferenceAction {
+    Restrict,
+    Cascade,
+    SetNull,
+    NoAction,
+    SetDefault,
+}
+
+pub struct ForeignKeySyntax<'a> {
+    pub parent: TableNameSyntax<'a>,
+    pub name: Option<&'a [u8]>,
+    columns: &'a [Node],
+    parent_columns: &'a [Node],
+    actions: &'a [Node],
+}
+
+impl Node {
+    pub fn foreign_key(&self) -> Option<ForeignKeySyntax<'_>> {
+        if self.kind != Kind::ForeignKey {
+            return None;
+        }
+        let parent = child(self, Kind::ForeignKeyParent)?;
+        Some(ForeignKeySyntax {
+            parent: TableNameSyntax::from_relation(child(parent, Kind::Relation)?),
+            name: child(self, Kind::CheckConstraint).map(|name| name.children[0].as_text()),
+            columns: list(self, Kind::ColumnList),
+            parent_columns: list(parent, Kind::ColumnList),
+            actions: list(self, Kind::ReferenceOptions),
+        })
     }
 }
-pub(crate) fn foreign_key_name(node: &Node) -> &Node {
-    &child(node, Kind::CheckConstraint).unwrap().children[0]
-}
-pub(crate) fn referential_action(node: &Node) -> ReferentialAction {
-    ReferentialAction {
-        event: if node.value != 0 {
-            ReferenceEvent::Delete
-        } else {
-            ReferenceEvent::Update
-        },
-        action: match node.children[0].kind {
-            Kind::Restrict => ReferenceAction::Restrict,
-            Kind::Cascade => ReferenceAction::Cascade,
-            Kind::SetNull => ReferenceAction::SetNull,
-            Kind::NoAction => ReferenceAction::NoAction,
-            Kind::SetDefault => ReferenceAction::SetDefault,
-            _ => unreachable!(),
-        },
+
+impl<'a> ForeignKeySyntax<'a> {
+    pub fn columns(&self) -> impl Iterator<Item = &'a [u8]> {
+        self.columns.iter().map(Node::as_text)
+    }
+
+    pub fn parent_columns(&self) -> impl Iterator<Item = &'a [u8]> {
+        self.parent_columns.iter().map(Node::as_text)
+    }
+
+    pub fn actions(&self) -> impl ExactSizeIterator<Item = (ReferenceEvent, ReferenceAction)> + '_ {
+        self.actions.iter().map(|node| {
+            let event = if node.value != 0 {
+                ReferenceEvent::Delete
+            } else {
+                ReferenceEvent::Update
+            };
+            let action = match node.children[0].kind {
+                Kind::Restrict => ReferenceAction::Restrict,
+                Kind::Cascade => ReferenceAction::Cascade,
+                Kind::SetNull => ReferenceAction::SetNull,
+                Kind::NoAction => ReferenceAction::NoAction,
+                Kind::SetDefault => ReferenceAction::SetDefault,
+                _ => unreachable!(),
+            };
+            (event, action)
+        })
     }
 }
+
 pub(crate) fn json_storage_definition(node: &Node) -> JsonStorageDefinition<'_> {
     JsonStorageDefinition { column: &node.children[0], chunks: &node.children[1..] }
 }

@@ -153,7 +153,6 @@ struct CreateTableCompileAdapter
   CreateTableCommandStmt &statement;
   uint64_t source_database_id = OB_INVALID_ID;
   ObArray<int> indexes;
-  ObArray<int> foreign_keys;
 
   CreateTableCompileAdapter(ObCreateTableResolver &resolver, CreateTableCommandStmt &statement)
       : resolver(resolver), statement(statement) {}
@@ -274,7 +273,7 @@ struct CreateTableCompileAdapter
       case TableElementPass::Columns: rule = ObCreateTableResolver::RESOLVE_COL_ONLY; break;
       case TableElementPass::Other: rule = ObCreateTableResolver::RESOLVE_NON_COL; break;
     }
-    return resolver.resolve_table_elements(input, indexes, foreign_keys, rule);
+    return resolver.resolve_table_elements(input, indexes, rule);
   }
 
   int query(const peg::Node &node, bool specified_columns)
@@ -320,13 +319,17 @@ struct CreateTableCompileAdapter
         statement.get_create_table_arg().constraint_list_, nullptr);
   }
 
-  int relations(rust::Slice<const peg::Node> input, TableRelationPass pass)
+  int bind_indexes(rust::Slice<const peg::Node> input)
   {
-    switch (pass) {
-      case TableRelationPass::Indexes: return resolver.resolve_index(input, indexes);
-      case TableRelationPass::ForeignKeys: return resolver.resolve_foreign_key(input, foreign_keys);
-    }
-    return OB_ERR_UNEXPECTED;
+    return resolver.resolve_index(input, indexes);
+  }
+
+  int apply_foreign_key(const BoundForeignKey &key)
+  {
+    ObCreateForeignKeyArg arg;
+    int ret = resolver.apply_foreign_key(key, arg, false);
+    OZ(statement.get_foreign_key_arg_list().push_back(arg));
+    return ret;
   }
 
   int retain_partitions()
@@ -382,10 +385,14 @@ int32_t complete_creation_schema(CreateTableCompileAdapter &ctx, bool if_not_exi
   return ctx.complete(if_not_exists);
 }
 
-int32_t bind_creation_relations(CreateTableCompileAdapter &ctx, rust::Slice<const peg::Node> elements,
-    TableRelationPass pass) noexcept
+int32_t bind_creation_indexes(CreateTableCompileAdapter &ctx, rust::Slice<const peg::Node> elements) noexcept
 {
-  return ctx.relations(elements, pass);
+  return ctx.bind_indexes(elements);
+}
+
+int32_t apply_creation_foreign_key(CreateTableCompileAdapter &ctx, const BoundForeignKey &key) noexcept
+{
+  return ctx.apply_foreign_key(key);
 }
 
 rust::Vec<ExistingCheckName> existing_creation_checks(const CreateTableCompileAdapter &ctx) noexcept
@@ -442,6 +449,7 @@ int ObCreateTableResolver::resolve(const peg::Node &node)
       statement->set_allocator(*allocator_);
       command::CreateTableCompileAdapter compiler(*this, *statement);
       auto request = command::bind_table_creation(node, compiler);
+      current_foreign_key_name_set_.reset();
       using Status = command::TableCreationStatus;
       switch (request->creation_status()) {
         case Status::Bound:
@@ -646,7 +654,6 @@ int ObCreateTableResolver::get_resolve_stats_from_table_schema(
 
 int ObCreateTableResolver::resolve_table_elements(rust::Slice<const peg::Node> elements,
                                                   ObArray<int> &index_node_position_list,
-                                                  ObArray<int> &foreign_key_node_position_list,
                                                   const int resolve_rule) // Query table creation will call twice, first time only parse columns
                                                                           // Second parsing non-column
 {
@@ -660,6 +667,7 @@ int ObCreateTableResolver::resolve_table_elements(rust::Slice<const peg::Node> e
     const peg::Node *primary_node = NULL;
     const peg::Node *primary_node_in_heap_table = NULL;
     ObCreateTableStmt *create_table_stmt = static_cast<ObCreateTableStmt*>(stmt_);
+    int64_t foreign_key_count = 0;
     uint64_t autoinc_column_id = 0;
     int64_t first_timestamp_index = -1;
     int64_t row_data_length = 0;
@@ -905,11 +913,10 @@ int ObCreateTableResolver::resolve_table_elements(rust::Slice<const peg::Node> e
         } else { /*do nothing*/ }
       } else if (peg::NodeKind::ForeignKey == element->kind()) {
         // FIXME: foreign key maximum quantity limit is the same as index quantity
-        if (OB_MAX_INDEX_PER_TABLE == foreign_key_node_position_list.count()) {
+        if (++foreign_key_count > OB_MAX_INDEX_PER_TABLE) {
           ret = OB_ERR_TOO_MANY_KEYS;
           LOG_USER_ERROR(OB_ERR_TOO_MANY_KEYS, OB_MAX_INDEX_PER_TABLE);
-        } else if (OB_FAIL(foreign_key_node_position_list.push_back(i))){
-        } else { /*do nothing*/ }
+        }
       } else if (peg::NodeKind::CheckConstraint != element->kind()) {
         // won't be here
         ret = OB_ERR_UNEXPECTED;

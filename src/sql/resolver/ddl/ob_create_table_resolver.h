@@ -82,7 +82,6 @@ private:
   int resolve_primary_key_node(const peg::Node &pk_node, common::ObArray<ObColumnResolveStat> &stats);
   int resolve_table_elements(rust::Slice<const peg::Node> elements,
                              common::ObArray<int> &idx_index_node,
-                             common::ObArray<int> &foreign_key_node_position_list,
                              const int resolve_rule);
   int resolve_table_elements_from_select(const peg::Node &query, bool specified_columns);
 

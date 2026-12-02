@@ -4288,47 +4288,66 @@ int ObDDLResolver::generate_index_name(ObString &index_name,
 
   return ret;
 }
-// description: parsing the relevant syntax for creating tables with foreign keys
-//
-// @param [in] node                create_table parse tree's table_element_list subnode
-// @param [in] node_position_list  table_element_list array of indices of child nodes related to foreign keys in the node
-//
-// @return oceanbase error code defined in lib/ob_errno.def
-int ObDDLResolver::resolve_foreign_key(rust::Slice<const peg::Node> elements,
-                                       ObArray<int> &positions)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(stmt_)) {
-    ret = OB_NOT_INIT;
-  } else {
-    auto *statement = static_cast<ObCreateTableStmt*>(stmt_);
-    for (int64_t i = 0; OB_SUCC(ret) && i < positions.size(); ++i) {
-      const int position = positions.at(i);
-      ObCreateForeignKeyArg arg;
-      if (position < 0 || static_cast<size_t>(position) >= elements.size()) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        OZ(resolve_foreign_key_node(elements[position], arg, false));
-        OZ(statement->get_foreign_key_arg_list().push_back(arg));
-      }
-    }
-    current_foreign_key_name_set_.reset();
-  }
-  return ret;
-}
-
-
 int ObDDLResolver::resolve_foreign_key_node(const peg::Node &node,
                                             obcall::ObCreateForeignKeyArg &arg,
                                             bool is_alter_table)
 {
+  return apply_foreign_key(command::bind_foreign_key(node), arg, is_alter_table);
+}
+
+int ObDDLResolver::apply_foreign_key(const command::BoundForeignKey &key,
+                                    obcall::ObCreateForeignKeyArg &arg,
+                                    bool is_alter_table)
+{
+  using Status = command::ForeignKeyStatus;
+  using Action = command::ForeignKeyAction;
+  auto action_value = [](Action action) {
+    switch (action) {
+      case Action::Restrict: return ACTION_RESTRICT;
+      case Action::Cascade: return ACTION_CASCADE;
+      case Action::SetNull: return ACTION_SET_NULL;
+      case Action::NoAction: return ACTION_NO_ACTION;
+    }
+    return ACTION_INVALID;
+  };
   int ret = OB_SUCCESS;
-  const auto definition = peg::foreign_key_definition(node);
-  OZ(resolve_table_relation_node(&definition.parent, arg.parent_table_, arg.parent_database_));
-  OZ(resolve_foreign_key_columns(definition.columns, arg.child_columns_));
-  OZ(resolve_foreign_key_columns(definition.parent_columns, arg.parent_columns_));
-  OZ(resolve_foreign_key_options(definition.actions, arg.update_action_, arg.delete_action_));
-  OZ(resolve_foreign_key_name(definition.has_name ? &peg::foreign_key_name(node) : nullptr,
+  bool explicit_database = false;
+  if (key.status == Status::InvalidSyntax) {
+    ret = OB_ERR_UNEXPECTED;
+  } else {
+    OZ(resolve_table_name(syntax_text(key.parent.table), key.parent.has_database,
+                          syntax_text(key.parent.database), arg.parent_table_,
+                          arg.parent_database_, explicit_database));
+  }
+  for (const auto &column : key.columns) {
+    ObString name;
+    OZ(ob_write_string(*allocator_, syntax_text(column.text), name));
+    OZ(arg.child_columns_.push_back(name));
+  }
+  for (const auto &column : key.parent_columns) {
+    ObString name;
+    OZ(ob_write_string(*allocator_, syntax_text(column.text), name));
+    OZ(arg.parent_columns_.push_back(name));
+  }
+  if (OB_SUCC(ret)) {
+    switch (key.status) {
+      case Status::Bound:
+        arg.update_action_ = action_value(key.on_update);
+        arg.delete_action_ = action_value(key.on_delete);
+        break;
+      case Status::InvalidOptions:
+        ret = OB_INVALID_ARGUMENT;
+        break;
+      case Status::SetDefault:
+        ret = OB_ERR_CANNOT_ADD_FOREIGN;
+        break;
+      case Status::InvalidSyntax:
+        ret = OB_ERR_UNEXPECTED;
+        break;
+    }
+  }
+  const ObString name = syntax_text(key.name);
+  OZ(resolve_foreign_key_name(key.has_name ? &name : nullptr,
       arg.foreign_key_name_, arg.name_generated_type_));
   OZ(check_foreign_key_reference(arg, is_alter_table, nullptr));
 
@@ -4349,64 +4368,7 @@ int ObDDLResolver::resolve_foreign_key_node(const peg::Node &node,
 
   return ret;
 }
-// description: parse the columns for establishing foreign key relationships
-//
-// @param [in] node      The node related to the column with a foreign key relationship
-// @param [out] columns  Foreign key column names filled into arg
-// @return oceanbase error code defined in lib/ob_errno.def
-int ObDDLResolver::resolve_foreign_key_columns(rust::Slice<const peg::Node> names,
-                                               ObIArray<ObString> &columns)
-{
-  int ret = OB_SUCCESS;
-  for (size_t i = 0; OB_SUCC(ret) && i < names.size(); ++i) {
-    ObString name;
-    const auto name_text = names[i].text();
-    OZ(ob_write_string(*allocator_, syntax_text(name_text), name));
-    OZ(columns.push_back(name));
-  }
-  return ret;
-}
-
-
-int ObDDLResolver::resolve_foreign_key_options(rust::Slice<const peg::Node> options,
-                                               ObReferenceAction &update_action,
-                                               ObReferenceAction &delete_action)
-{
-  int ret = OB_SUCCESS;
-  if (options.size() > 2) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (!options.empty()) {
-    update_action = ACTION_INVALID;
-    delete_action = ACTION_INVALID;
-    for (size_t i = 0; OB_SUCC(ret) && i < options.size(); ++i) {
-      const auto syntax = peg::referential_action(options[i]);
-      ObReferenceAction action = ACTION_INVALID;
-      switch (syntax.action) {
-        case peg::ReferenceAction::Restrict: action = ACTION_RESTRICT; break;
-        case peg::ReferenceAction::Cascade: action = ACTION_CASCADE; break;
-        case peg::ReferenceAction::SetNull: action = ACTION_SET_NULL; break;
-        case peg::ReferenceAction::NoAction: action = ACTION_NO_ACTION; break;
-        case peg::ReferenceAction::SetDefault: ret = OB_ERR_CANNOT_ADD_FOREIGN; break;
-      }
-      if (OB_SUCC(ret)) {
-        ObReferenceAction &target = syntax.event == peg::ReferenceEvent::Update ? update_action : delete_action;
-        if (ACTION_INVALID != target) {
-          ret = OB_INVALID_ARGUMENT;
-        } else {
-          target = action;
-        }
-      }
-    }
-  }
-  if (OB_SUCC(ret)) {
-    if (ACTION_INVALID == update_action) { update_action = ACTION_RESTRICT; }
-    if (ACTION_INVALID == delete_action) { delete_action = ACTION_RESTRICT; }
-  }
-  return ret;
-}
-
-
-int ObDDLResolver::resolve_foreign_key_name(const peg::Node *name,
+int ObDDLResolver::resolve_foreign_key_name(const ObString *name,
                                             ObString &foreign_key_name,
                                             ObNameGeneratedType &name_generated_type)
 {
@@ -4416,10 +4378,10 @@ int ObDDLResolver::resolve_foreign_key_name(const peg::Node *name,
   if (nullptr == name) {
     OZ(create_fk_cons_name_automatically(foreign_key_name));
     if (OB_SUCC(ret)) { name_generated_type = GENERATED_TYPE_SYSTEM; }
-  } else if (const auto name_text = name->text(); name_text.empty()) {
+  } else if (name->empty()) {
     ret = OB_ERR_ZERO_LENGTH_IDENTIFIER;
   } else {
-    OZ(ob_write_string(*allocator_, syntax_text(name_text), foreign_key_name));
+    OZ(ob_write_string(*allocator_, *name, foreign_key_name));
     if (OB_SUCC(ret)) {
       ObForeignKeyNameHashWrapper key(foreign_key_name);
       if (OB_HASH_EXIST == current_foreign_key_name_set_.exist_refactored(key)) {

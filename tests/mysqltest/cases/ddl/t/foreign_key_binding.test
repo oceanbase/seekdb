@@ -1,0 +1,30 @@
+CREATE TABLE fk_binding_parent (a INT, b INT, PRIMARY KEY(a, b));
+CREATE TABLE fk_binding_child (
+  id INT PRIMARY KEY, a INT, b INT,
+  CONSTRAINT fk_binding_create FOREIGN KEY (a, b) REFERENCES fk_binding_parent(a, b)
+    ON DELETE SET NULL ON UPDATE CASCADE
+);
+ALTER TABLE fk_binding_child ADD CONSTRAINT fk_binding_alter
+  FOREIGN KEY (a, b) REFERENCES fk_binding_parent(a, b);
+SELECT CONSTRAINT_NAME, UPDATE_RULE, DELETE_RULE
+FROM information_schema.REFERENTIAL_CONSTRAINTS
+WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = 'fk_binding_child'
+ORDER BY CONSTRAINT_NAME;
+SELECT CONSTRAINT_NAME, ORDINAL_POSITION, COLUMN_NAME, REFERENCED_COLUMN_NAME
+FROM information_schema.KEY_COLUMN_USAGE
+WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'fk_binding_child'
+  AND REFERENCED_TABLE_NAME = 'fk_binding_parent'
+ORDER BY CONSTRAINT_NAME, ORDINAL_POSITION;
+--error 1210
+ALTER TABLE fk_binding_child ADD FOREIGN KEY (a, b) REFERENCES fk_binding_parent(a, b)
+  ON DELETE CASCADE ON DELETE RESTRICT;
+--error 1215
+CREATE TABLE fk_binding_unsupported (
+  a INT, b INT, FOREIGN KEY (a, b) REFERENCES fk_binding_parent(a, b) ON UPDATE SET DEFAULT
+);
+--error 1210
+CREATE TABLE fk_binding_too_many (
+  a INT, b INT, FOREIGN KEY (a, b) REFERENCES fk_binding_parent(a, b)
+    ON UPDATE SET DEFAULT ON DELETE RESTRICT ON DELETE NO ACTION
+);
+DROP TABLE fk_binding_child, fk_binding_parent;

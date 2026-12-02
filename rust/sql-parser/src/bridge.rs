@@ -1913,17 +1913,6 @@ pub(crate) mod ffi {
         List,
         Default,
     }
-    enum ReferenceEvent {
-        Update,
-        Delete,
-    }
-    enum ReferenceAction {
-        Restrict,
-        Cascade,
-        SetNull,
-        NoAction,
-        SetDefault,
-    }
     enum TableOrganization {
         Index,
         Heap,
@@ -1993,18 +1982,6 @@ pub(crate) mod ffi {
     struct AlterSubpartitionAddition<'a> {
         parent: &'a Node,
         elements: &'a [Node],
-    }
-    struct ForeignKeyDefinition<'a> {
-        columns: &'a [Node],
-        parent: &'a Node,
-        parent_columns: &'a [Node],
-        actions: &'a [Node],
-        has_name: bool,
-        has_index_name: bool,
-    }
-    struct ReferentialAction {
-        event: ReferenceEvent,
-        action: ReferenceAction,
     }
     enum ShowFilter {
         None,
@@ -2176,9 +2153,6 @@ pub(crate) mod ffi {
         unsafe fn partition_definition<'a>(node: &'a Node) -> PartitionDefinition<'a>;
         fn partition_subpartition(node: &Node) -> &Node;
         unsafe fn partition_element<'a>(node: &'a Node) -> PartitionElement<'a>;
-        unsafe fn foreign_key_definition<'a>(node: &'a Node) -> ForeignKeyDefinition<'a>;
-        fn foreign_key_name(node: &Node) -> &Node;
-        fn referential_action(node: &Node) -> ReferentialAction;
         unsafe fn json_storage_definition<'a>(node: &'a Node) -> JsonStorageDefinition<'a>;
         fn table_option_value(node: &Node) -> &Node;
         fn table_option_text(node: &Node) -> &[u8];
@@ -2763,12 +2737,10 @@ use crate::ddl::{
     column_attribute_expression, column_attribute_text, column_definition,
     column_generation_expression, column_position_name, column_skip_index, column_srid,
     database_name,
-    foreign_key_definition,
-    foreign_key_name,
     index_column_expression, index_column_has_prefix, index_column_prefix, index_definition,
     index_definition_name, index_definition_partition, index_definition_table, index_option_global,
     partition_definition, partition_element, partition_subpartition, primary_key_columns,
-    primary_key_method, referential_action,
+    primary_key_method,
     table_definition, table_definition_partition,
     table_definition_query,
     table_option_charset, table_option_engine_name, table_option_names,

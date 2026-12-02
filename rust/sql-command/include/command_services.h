@@ -262,7 +262,7 @@ struct EncodingFact;
 struct DefinitionName;
 struct ExistingCheckName;
 enum class TableElementPass : uint8_t;
-enum class TableRelationPass : uint8_t;
+struct BoundForeignKey;
 CreationTargetFact resolve_creation_target(CreateTableCompileAdapter &ctx, TableNameInput name) noexcept;
 int32_t initialize_creation_schema(CreateTableCompileAdapter &ctx, TableNameInput name) noexcept;
 EncodingFact read_creation_database_encoding(const CreateTableCompileAdapter &ctx) noexcept;
@@ -273,8 +273,8 @@ int32_t bind_creation_elements(CreateTableCompileAdapter &ctx, rust::Slice<const
 int32_t bind_creation_query(CreateTableCompileAdapter &ctx, const peg::Node &query, bool specified_columns) noexcept;
 int32_t bind_creation_partition(CreateTableCompileAdapter &ctx, rust::Slice<const peg::Node> partition) noexcept;
 int32_t complete_creation_schema(CreateTableCompileAdapter &ctx, bool if_not_exists) noexcept;
-int32_t bind_creation_relations(CreateTableCompileAdapter &ctx, rust::Slice<const peg::Node> elements,
-    TableRelationPass pass) noexcept;
+int32_t bind_creation_indexes(CreateTableCompileAdapter &ctx, rust::Slice<const peg::Node> elements) noexcept;
+int32_t apply_creation_foreign_key(CreateTableCompileAdapter &ctx, const BoundForeignKey &key) noexcept;
 rust::Vec<ExistingCheckName> existing_creation_checks(const CreateTableCompileAdapter &ctx) noexcept;
 DefinitionName generate_creation_check_name(const CreateTableCompileAdapter &ctx) noexcept;
 int32_t apply_creation_check(CreateTableCompileAdapter &ctx, const peg::Node &expression,
