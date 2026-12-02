@@ -1606,46 +1606,25 @@ impl<'a> Binder<'a> {
                 _ => {}
             }
             let bound = Self::decimal_arithmetic_type(value, ty);
-            decimal = Some(match decimal {
-                Some(previous) => bound
-                    .choice(previous)
-                    .map_err(|_| CompileError::Unsupported)?,
-                None => bound,
-            });
-            result = match (result, ty) {
-                (ArithmeticType::Null, ty) => ty,
-                (ArithmeticType::Integer(left), ArithmeticType::Integer(right)) => {
-                    use IntegerType::{Signed, Unsigned};
-                    match (left, right) {
-                        (Signed(left), Signed(right)) => {
-                            ArithmeticType::Integer(Signed(if left as u8 >= right as u8 {
-                                left
-                            } else {
-                                right
-                            }))
-                        }
-                        (Unsigned(left), Unsigned(right)) => {
-                            ArithmeticType::Integer(Unsigned(if left as u8 >= right as u8 {
-                                left
-                            } else {
-                                right
-                            }))
-                        }
-                        (Signed(_), Unsigned(IntegerWidth::Bits64))
-                        | (Unsigned(IntegerWidth::Bits64), Signed(_)) => {
-                            ArithmeticType::Decimal(bound)
-                        }
-                        _ => ArithmeticType::Integer(Signed(IntegerWidth::Bits64)),
-                    }
-                }
-                _ => ArithmeticType::Decimal(bound),
-            };
+            result = Self::merge_exact_choice(result, ty, &mut decimal, bound)?;
         }
         if let Some(ty) = bit {
-            if string.is_none() && floating.is_none() && matches!(result, ArithmeticType::Null) {
+            if string.is_some() {
+                return Err(CompileError::Unsupported);
+            }
+            if floating.is_none() && matches!(result, ArithmeticType::Null) {
                 return Ok(ChoiceType::Bit(ty));
             }
-            return Err(CompileError::Unsupported);
+            if is_ifnull && matches!(result, ArithmeticType::Integer(IntegerType::Signed(_))) {
+                // IFNULL uses BIGINT for BIT paired with any signed integer.
+                result = ArithmeticType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+            } else {
+                let width = IntegerWidth::Bits64;
+                let ty = ArithmeticType::Integer(IntegerType::Unsigned(width));
+                let digits = width.unsigned_max().ilog10() + 1;
+                let bound = DecimalType::new(digits as u8, 0).expect("BIGINT fits DECIMAL").into();
+                result = Self::merge_exact_choice(result, ty, &mut decimal, bound)?;
+            }
         }
         if let Some(width) = floating {
             if string.is_some()
@@ -1676,6 +1655,48 @@ impl<'a> Binder<'a> {
         }
     }
 
+    fn merge_exact_choice(
+        result: ArithmeticType,
+        ty: ArithmeticType,
+        decimal: &mut Option<DecimalArithmeticType>,
+        bound: DecimalArithmeticType,
+    ) -> Result<ArithmeticType, CompileError> {
+        *decimal = Some(match *decimal {
+            Some(previous) => bound
+                .choice(previous)
+                .map_err(|_| CompileError::Unsupported)?,
+            None => bound,
+        });
+        Ok(match (result, ty) {
+            (ArithmeticType::Null, ty) => ty,
+            (ArithmeticType::Integer(left), ArithmeticType::Integer(right)) => {
+                use IntegerType::{Signed, Unsigned};
+                match (left, right) {
+                    (Signed(left), Signed(right)) => {
+                        ArithmeticType::Integer(Signed(if left as u8 >= right as u8 {
+                            left
+                        } else {
+                            right
+                        }))
+                    }
+                    (Unsigned(left), Unsigned(right)) => {
+                        ArithmeticType::Integer(Unsigned(if left as u8 >= right as u8 {
+                            left
+                        } else {
+                            right
+                        }))
+                    }
+                    (Signed(_), Unsigned(IntegerWidth::Bits64))
+                    | (Unsigned(IntegerWidth::Bits64), Signed(_)) => {
+                        ArithmeticType::Decimal(bound)
+                    }
+                    _ => ArithmeticType::Integer(Signed(IntegerWidth::Bits64)),
+                }
+            }
+            _ => ArithmeticType::Decimal(bound),
+        })
+    }
+
     fn bind_choice_value(
         &mut self,
         input: &Input<'_>,
@@ -1683,10 +1704,15 @@ impl<'a> Binder<'a> {
     ) -> Result<NodeId, CompileError> {
         let source = self.choice_operand_type(input)?;
         let id = self.bind_input(input, source.value_type())?;
-        let (ChoiceType::Numeric(source), ChoiceType::Numeric(target)) = (source, target) else {
+        let (source_type, bit) = match source {
+            ChoiceType::Numeric(ty) => (Some(ty), false),
+            ChoiceType::Bit(_) => (Some(ArithmeticType::Integer(IntegerType::Unsigned(IntegerWidth::Bits64))), true),
+            ChoiceType::String { .. } => (None, false),
+        };
+        let (Some(source_type), ChoiceType::Numeric(target)) = (source_type, target) else {
             return Ok(self.coerce_string_to_binary(id, source.value_type(), target.value_type()));
         };
-        let convert = match (source, target) {
+        let convert = match (source_type, target) {
             (source, ArithmeticType::Floating(target)) if target.width == FloatingWidth::Double => {
                 return Ok(self.widen_to_double(id, source.value_type()));
             }
@@ -1698,6 +1724,9 @@ impl<'a> Binder<'a> {
                 input: id,
                 signed: true,
             },
+            (_, ArithmeticType::Integer(IntegerType::Unsigned(_))) if bit => {
+                Expr::ReinterpretInteger { input: id, signed: false }
+            }
             _ => return Ok(id),
         };
         Ok(self.emit_expression(convert))

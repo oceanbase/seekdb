@@ -254,6 +254,64 @@ fn bit_predicates_keep_exact_magnitudes_and_compare_in_and_case_pairwise() {
 }
 
 #[test]
+fn mixed_bit_choices_follow_case_and_ifnull_result_types() {
+    use crate::compiler::{Parameter, compile_routine};
+    use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
+    use sql_scalar::{BitType, Decimal, DecimalType, IntegerType, IntegerWidth, SqlType};
+
+    let bit = SqlType::Bit(BitType::declare(64).unwrap());
+    let signed = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits8));
+    let decimal = SqlType::Decimal(DecimalType::new(24, 2).unwrap());
+    let parameters = [
+        Parameter { name: b"bit_in", ty: bit, output: false },
+        Parameter { name: b"signed_in", ty: signed, output: false },
+        Parameter { name: b"case_out", ty: decimal, output: true },
+        Parameter { name: b"coalesce_out", ty: decimal, output: true },
+        Parameter { name: b"ifnull_out", ty: decimal, output: true },
+        Parameter { name: b"reverse_out", ty: decimal, output: true },
+    ];
+    let source = b"PROCEDURE p(IN bit_in BIT(64), IN signed_in TINYINT,
+        OUT case_out DECIMAL(24,2), OUT coalesce_out DECIMAL(24,2),
+        OUT ifnull_out DECIMAL(24,2), OUT reverse_out DECIMAL(24,2))
+      BEGIN
+        SET case_out = CASE WHEN bit_in IS NULL THEN signed_in ELSE bit_in END;
+        SET coalesce_out = COALESCE(bit_in,signed_in);
+        SET ifnull_out = IFNULL(bit_in,signed_in);
+        SET reverse_out = IFNULL(signed_in,bit_in);
+      END";
+    let parsed = parse(
+        source, SqlMode::default(), ParseMode::Routine, StackBounds { low: 0, high: usize::MAX },
+    ).unwrap_or_else(|_| panic!("stored procedure should parse"));
+    let body = compile_routine(parsed.root(), source, &parameters, None, COMPILE_OPTIONS)
+        .unwrap()
+        .unwrap();
+    let program = Arc::new(body.program);
+    for (bit_in, signed_in, selected) in [
+        (Value::Bit(u64::MAX), Value::Signed(-1), b"18446744073709551615.00".as_slice()),
+        (Value::Bit(u64::MAX), Value::Null, b"18446744073709551615.00"),
+        (Value::Null, Value::Signed(-1), b"-1.00"),
+    ] {
+        let mut runtime = Runtime::default();
+        let frame = runtime.enter(
+            Arc::clone(&program), vec![bit_in, signed_in, Value::Null, Value::Null, Value::Null, Value::Null],
+        ).unwrap();
+        let expected = [selected, selected, b"-1.00", b"-1.00"]
+            .into_iter()
+            .map(|bytes| Value::Decimal(Arc::new(Decimal::from_sql_text(bytes).unwrap())))
+            .collect();
+        assert_eq!(
+            runtime.step(frame, 100),
+            Ok(Event::Complete(Ok(Completion {
+                returned: Return::FellThrough,
+                outputs: expected,
+                restore_diagnostics: false,
+                consume_warning: false,
+            }))),
+        );
+    }
+}
+
+#[test]
 fn compiles_and_runs_a_decimal_procedure_from_stored_source() {
     use crate::compiler::{compile_routine, Parameter};
     use sql_decimal::{Decimal, DecimalType};
