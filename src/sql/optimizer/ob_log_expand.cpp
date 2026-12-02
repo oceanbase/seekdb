@@ -22,6 +22,7 @@
 #include "sql/optimizer/ob_opt_est_cost.h"
 #include "sql/optimizer/ob_join_order.h"
 #include "sql/optimizer/ob_log_group_by.h"
+#include "sql/resolver/expr/ob_raw_expr_util.h"
 #include "sql/rewrite/ob_transform_utils.h"
 
 namespace oceanbase
@@ -233,33 +234,19 @@ int ObLogExpand::dup_and_replace_exprs_within_aggrs(ObRawExprFactory &factory,
   return ret;
 }
 
-int ObLogExpand::find_expr(ObRawExpr *root, const ObRawExpr *expected, bool &found)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(root)) {
-  } else if (root == expected) {
-    found = true;
-  } else {
-    for (int i = 0; OB_SUCC(ret) && !found && i < root->get_param_count(); i++) {
-      ret = SMART_CALL(find_expr(root->get_param_expr(i), expected, found));
-    }
-  }
-  return ret;
-}
-
 int ObLogExpand::find_expr_within_aggr_item(ObAggFunRawExpr *aggr_item, const ObRawExpr *expected, bool &found)
 {
   int ret = OB_SUCCESS;
   const ObIArray<ObRawExpr *> &real_param_exprs = aggr_item->get_real_param_exprs();
   for (int i = 0; OB_SUCC(ret) && !found && i < real_param_exprs.count(); i++) {
-    ret = find_expr(real_param_exprs.at(i), expected, found);
+    ret = ObRawExprUtils::find_expr(real_param_exprs.at(i), expected, found);
   }
   // listagg(c1, c3) within group (order by c3) from t1 group by rollup(c3);
   // in rollup process, c3 is set to null, thus order is changed, so as result
   // for result compatibility, we replace order item with dup(c3), i.e.
   //  listagg(c1, c3) within group (order by dup(c3)) from t1 group by rollup(c3);
   for (int i = 0; OB_SUCC(ret) && !found && i < aggr_item->get_order_items().count(); i++) {
-    ret = find_expr(aggr_item->get_order_items().at(i).expr_, expected, found);
+    ret = ObRawExprUtils::find_expr(aggr_item->get_order_items().at(i).expr_, expected, found);
   }
   return ret;
 }

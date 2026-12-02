@@ -52,14 +52,8 @@ public:
                          bool only_geog,
                          const char *func_name);
 
-  static int check_longitude(double new_val_radian,
-                             const common::ObSrsItem *srs,
-                             double new_val,
-                             const char *func_name);
-  static int check_latitude(double new_val_radian,
-                            const common::ObSrsItem *srs,
-                            double new_val,
-                            const char *func_name);
+  int cg_expr(ObExprCGCtx &, const ObRawExpr &, ObExpr &rt_expr) const override;
+  bool need_rt_ctx() const override { return true; }
 };
 
 class ObExprSTX : public ObExprSTCoordinate
@@ -68,11 +62,6 @@ public:
   explicit ObExprSTX(common::ObIAllocator &alloc)
     : ObExprSTCoordinate(alloc, T_FUN_SYS_ST_X, N_ST_X) {}
   virtual ~ObExprSTX() {}
-  static int eval_st_x(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &res);
-  virtual int cg_expr(ObExprCGCtx &expr_cg_ctx,
-                      const ObRawExpr &raw_expr,
-                      ObExpr &rt_expr) const override;
-  virtual bool need_rt_ctx() const override { return true; }
 private:
   DISALLOW_COPY_AND_ASSIGN(ObExprSTX);
 };
@@ -83,11 +72,6 @@ public:
   explicit ObExprSTY(common::ObIAllocator &alloc)
     : ObExprSTCoordinate(alloc, T_FUN_SYS_ST_Y, N_ST_Y) {}
   virtual ~ObExprSTY() {}
-  static int eval_st_y(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &res);
-  virtual int cg_expr(ObExprCGCtx &expr_cg_ctx,
-                      const ObRawExpr &raw_expr,
-                      ObExpr &rt_expr) const override;
-  virtual bool need_rt_ctx() const override { return true; }
 private:
   DISALLOW_COPY_AND_ASSIGN(ObExprSTY);
 };
@@ -98,11 +82,6 @@ public:
   explicit ObExprSTLatitude(common::ObIAllocator &alloc)
     : ObExprSTCoordinate(alloc, T_FUN_SYS_ST_LATITUDE, N_ST_LATITUDE) {}
   virtual ~ObExprSTLatitude() {}
-  static int eval_st_latitude(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &res);
-  virtual int cg_expr(ObExprCGCtx &expr_cg_ctx,
-                      const ObRawExpr &raw_expr,
-                      ObExpr &rt_expr) const override;
-  virtual bool need_rt_ctx() const override { return true; }
 private:
   DISALLOW_COPY_AND_ASSIGN(ObExprSTLatitude);
 };
@@ -113,11 +92,6 @@ public:
   explicit ObExprSTLongitude(common::ObIAllocator &alloc)
     : ObExprSTCoordinate(alloc, T_FUN_SYS_ST_LONGITUDE, N_ST_LONGITUDE) {}
   virtual ~ObExprSTLongitude() {}
-  static int eval_st_longitude(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &res);
-  virtual int cg_expr(ObExprCGCtx &expr_cg_ctx,
-                      const ObRawExpr &raw_expr,
-                      ObExpr &rt_expr) const override;
-  virtual bool need_rt_ctx() const override { return true; }
 private:
   DISALLOW_COPY_AND_ASSIGN(ObExprSTLongitude);
 };

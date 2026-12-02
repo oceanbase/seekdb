@@ -436,8 +436,9 @@ int ObTabletAutoincrementService::collect_single_table_cache_invalidation_(
   return ret;
 }
 
-int ObTabletAutoincrementService::collect_table_cache_invalidation(
-    schema::ObSchemaGetterGuard &schema_guard,
+template <typename SchemaGuard>
+int ObTabletAutoincrementService::collect_table_cache_invalidation_(
+    SchemaGuard &schema_guard,
     const schema::ObTableSchema &table_schema,
     common::ObIArray<common::ObTabletID> &cache_tablet_ids)
 {
@@ -462,29 +463,19 @@ int ObTabletAutoincrementService::collect_table_cache_invalidation(
 }
 
 int ObTabletAutoincrementService::collect_table_cache_invalidation(
+    schema::ObSchemaGetterGuard &schema_guard,
+    const schema::ObTableSchema &table_schema,
+    common::ObIArray<common::ObTabletID> &cache_tablet_ids)
+{
+  return collect_table_cache_invalidation_(schema_guard, table_schema, cache_tablet_ids);
+}
+
+int ObTabletAutoincrementService::collect_table_cache_invalidation(
     schema::ObSchemaGuardWrapper &schema_guard,
     const schema::ObTableSchema &table_schema,
     common::ObIArray<common::ObTabletID> &cache_tablet_ids)
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(collect_single_table_cache_invalidation_(
-          table_schema, cache_tablet_ids))) {
-  }
-
-  if (OB_SUCC(ret)) {
-    const uint64_t lob_meta_tid = table_schema.get_aux_lob_meta_tid();
-    if (OB_INVALID_ID != lob_meta_tid) {
-      const ObTableSchema *lob_meta_table_schema = nullptr;
-      if (OB_FAIL(schema_guard.get_table_schema(
-              lob_meta_tid, lob_meta_table_schema))) {
-      } else if (OB_ISNULL(lob_meta_table_schema)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(collect_single_table_cache_invalidation_(
-                     *lob_meta_table_schema, cache_tablet_ids))) {
-      }
-    }
-  }
-  return ret;
+  return collect_table_cache_invalidation_(schema_guard, table_schema, cache_tablet_ids);
 }
 
 int ObTabletAutoincrementService::collect_database_cache_invalidation(

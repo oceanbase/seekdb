@@ -537,19 +537,6 @@ int ObIndexBlockRowParser::get_header(const ObIndexBlockRowHeader *&header) cons
   return ret;
 }
 
-int ObIndexBlockRowParser::get_minor_meta(const ObIndexBlockRowMinorMetaInfo *&meta) const
-{
-  int ret = OB_SUCCESS;
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-  } else if (OB_UNLIKELY(!header_->is_minor_meta_info_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    meta = minor_meta_info_;
-  }
-  return ret;
-}
-
 int ObIndexBlockRowParser::get_agg_row(const char *&row_buf, int64_t &buf_size) const
 {
   int ret = OB_SUCCESS;

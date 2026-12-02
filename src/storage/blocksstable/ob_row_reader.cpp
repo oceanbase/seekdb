@@ -44,8 +44,7 @@ ObRowReader::ObRowReader()
      cluster_reader_(),
      cur_read_cluster_idx_(-1),
      cluster_cnt_(0),
-     rowkey_independent_cluster_(false),
-     is_setuped_(false)
+     rowkey_independent_cluster_(false)
 {
 }
 
@@ -61,7 +60,6 @@ void ObRowReader::reset()
   cur_read_cluster_idx_ = -1;
   cluster_cnt_ = 0;
   rowkey_independent_cluster_ = false;
-  is_setuped_ = false;
 }
 
 
@@ -197,77 +195,6 @@ int ObClusterColumnReader::sequence_read_datum(const int64_t column_idx, ObStora
   return ret;
 }
 
-int ObClusterColumnReader::sequence_deep_copy_datums_of_sparse(
-    const int64_t start_idx,
-    ObStorageDatum *datums)
-{
-  int ret = OB_SUCCESS;
-  int64_t tmp_pos = -1;
-  int64_t next_pos = -1;
-  int64_t col_idx = 0;
-  ObRowHeader::SPECIAL_VAL special_val = ObRowHeader::VAL_MAX;
-  for (int i = 0; OB_SUCC(ret) && i < column_cnt_; ++i) {
-    if (cur_idx_ < sparse_column_cnt_
-        && i == get_offset_func[col_idx_bytes_](column_idx_array_, cur_idx_)) { // have val
-      col_idx = start_idx + i;
-      special_val = (ObRowHeader::SPECIAL_VAL)read_special_value(cur_idx_);
-      if (OB_UNLIKELY(ObRowHeader::VAL_NOP == special_val)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (ObRowHeader::VAL_NULL == special_val) {
-        datums[col_idx].set_null();
-      } else if (OB_UNLIKELY(ObRowHeader::VAL_NORMAL != special_val
-          && ObRowHeader::VAL_ENCODING_NORMAL != special_val)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        tmp_pos = get_offset_func[offset_bytes_](column_offset_, cur_idx_);
-        if (cur_idx_ + 1 < sparse_column_cnt_) {
-          next_pos = get_offset_func[offset_bytes_](column_offset_, cur_idx_ + 1);
-        } else { // cur cell is the last cell
-          next_pos = cell_end_pos_;
-        }
-        if (OB_FAIL(read_column_from_buf(tmp_pos, next_pos, special_val, datums[col_idx]))) {
-        }
-      }
-      cur_idx_++;
-    } else { // set nop
-      datums[start_idx + i].set_nop();
-    }
-  } // end of for
-  return ret;
-}
-
-int ObClusterColumnReader::sequence_deep_copy_datums_of_dense(const int64_t start_idx, ObStorageDatum *datums)
-{
-  int ret = OB_SUCCESS;
-  int64_t tmp_pos = -1;
-  int64_t next_pos = -1;
-  int64_t cur_idx = 0;
-  ObRowHeader::SPECIAL_VAL special_val = ObRowHeader::VAL_MAX;
-  for (int idx = 0; OB_SUCC(ret) && idx < column_cnt_; ++idx) {
-    tmp_pos = get_offset_func[offset_bytes_](column_offset_, idx);
-    cur_idx = start_idx + idx;
-    special_val = (ObRowHeader::SPECIAL_VAL)read_special_value(idx);
-    if (ObRowHeader::VAL_NOP == special_val) {
-      datums[cur_idx].set_nop();
-    } else if (ObRowHeader::VAL_NULL == special_val) {
-      datums[cur_idx].set_null();
-    } else if (OB_UNLIKELY(ObRowHeader::VAL_NORMAL != special_val
-        && ObRowHeader::VAL_ENCODING_NORMAL != special_val)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      datums[cur_idx].reset();
-      if (idx + 1 < column_cnt_) {
-        next_pos = get_offset_func[offset_bytes_](column_offset_, idx + 1);
-      } else { // cur cell is the last cell
-        next_pos = cell_end_pos_;
-      }
-      if (OB_FAIL(read_column_from_buf(tmp_pos, next_pos, special_val, datums[cur_idx]))) {
-      }
-    }
-  } // end of for
-  return ret;
-}
-
 
 
 int ObClusterColumnReader::read_8_bytes_column(
@@ -358,10 +285,7 @@ inline int ObRowReader::setup_row(
     buf_ = buf;
     row_len_ = row_len;
     cur_read_cluster_idx_ = -1;
-    if (OB_FAIL(analyze_row_header())) {
-    } else {
-      is_setuped_ = true;
-    }
+    ret = analyze_row_header();
   }
   return ret;
 }

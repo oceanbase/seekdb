@@ -53,9 +53,9 @@ static void seekdb_cov_init_profile_file(int argc, char **argv)
 #include "lib/allocator/ob_malloc.h"
 #include "lib/file/path_operations.h"
 #include "lib/utility/ob_platform_io.h"
-#include "lib/oblog/ob_easy_log.h"
 #include "lib/oblog/ob_log.h"
 #include "lib/oblog/ob_warning_buffer.h"
+#include "lib/utility/ob_common_utility.h"
 #include "lib/utility/ob_defer.h"
 #include "observer/ob_command_line_parser.h"
 #include "observer/ob_server.h"
@@ -64,6 +64,7 @@ static void seekdb_cov_init_profile_file(int argc, char **argv)
 #include "observer/ob_signal_handle.h"
 #include "share/config/ob_server_config.h"
 #include "share/ob_version.h"
+#include "storage/tmp_file/tmp_file_service.h"
 #include <stdlib.h>
 #ifndef _WIN32
 #include <getopt.h>
@@ -414,14 +415,6 @@ const char  LOG_DIR[]  = "log";
 const char  PID_DIR[]  = "run";
 const char  CONF_DIR[] = "etc";
 
-static void print_args(int argc, char *argv[])
-{
-  for (int i = 0; i < argc - 1; ++i) {
-    fprintf(stderr, "%s ", argv[i]);
-  }
-  fprintf(stderr, "%s\n", argv[argc - 1]);
-}
-
 /**
  * Parse command-line arguments
  * @details Parse command-line arguments，and initialize ObServerOptions。
@@ -718,6 +711,9 @@ int inner_main(int argc, char *argv[])
       }
       if (initialize) {
         LOG_INFO("seekdb starts in initialize mode, exit now", K(initialize));
+        if (auto *tmp_files = observer.tmp_file_manager(); OB_NOT_NULL(tmp_files)) {
+          tmp_files->shutdown();
+        }
         _exit(OB_SUCC(ret) ? 0 : 1);
       }
       if (OB_FAIL(ret)) {
@@ -810,7 +806,6 @@ int main(int argc, char *argv[])
 #ifdef _WIN32
   ::oceanbase::common::g_ob_log_main_entered = true;
 #endif
-  int ret = OB_SUCCESS;
 #ifdef _WIN32
   if (has_arg(argc, argv, "--install-service")) {
     return oceanbase::observer::ob_install_win_service(
@@ -818,7 +813,14 @@ int main(int argc, char *argv[])
   } else if (has_arg(argc, argv, "--remove-service")) {
     return oceanbase::observer::ob_remove_win_service(
         get_arg_value(argc, argv, "--remove-service"));
-  } else if (has_arg(argc, argv, "--service")) {
+  }
+#endif
+  int ret = check_startup_stack("main thread");
+  if (OB_SUCCESS != ret) {
+    return ret;
+  }
+#ifdef _WIN32
+  if (has_arg(argc, argv, "--service")) {
     return oceanbase::observer::ob_start_as_win_service(
         oceanbase::observer::OB_DEFAULT_SERVICE_NAME, inner_main, argc, argv);
   }

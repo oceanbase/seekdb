@@ -47,7 +47,6 @@ public:
     set_retry_times(0);
   }
 
-  int send_local_build_sql() const;
   int set_addition_info(const ObIArray<ObTabletID> &index_partition_ids);
   ObDDLTaskID get_ddl_task_id() { return ObDDLTaskID(task_id_); }
   virtual int process() override;
@@ -117,10 +116,9 @@ public:
   { 
     return share::ObDDLTaskStatus::REDEFINITION == task_status_ ? is_retryable_ddl_ : true;
   }
-  static int deep_copy_index_arg(common::ObIAllocator &allocator, const obcall::ObCreateIndexArg &source_arg, obcall::ObCreateIndexArg &dest_arg);
   bool is_offline_rebuild() const { return create_index_arg_.is_offline_rebuild_; }
   INHERIT_TO_STRING_KV("ObDDLTask", ObDDLTask, K(index_table_id_), K(is_sstable_complete_task_submitted_), K(sstable_complete_request_time_),
-      K(sstable_complete_ts_), K(check_unique_snapshot_), K(complete_sstable_job_ret_code_), K_(redefinition_execution_id), K(create_index_arg_));
+      K(sstable_complete_ts_), K(check_unique_snapshot_), K(complete_sstable_job_ret_code_), K(create_index_arg_));
 private:
   int prepare();
   int wait_trans_end();
@@ -136,8 +134,7 @@ private:
   int release_snapshot(const int64_t snapshot);
   int update_index_status_in_schema(
       const share::schema::ObTableSchema &index_schema,
-      const share::schema::ObIndexStatus new_status,
-      share::schema::ObSchemaGetterGuard &schema_guard);
+      const share::schema::ObIndexStatus new_status);
   int check_health();
   int reap_old_local_build_task(bool &need_exec_new_inner_sql);
   int send_local_build_request(const bool &is_partitioned_local_index_task,
@@ -166,7 +163,6 @@ private:
   int64_t check_unique_snapshot_;
   ObDDLWaitColumnChecksumCtx wait_column_checksum_ctx_;
   int64_t complete_sstable_job_ret_code_;
-  int64_t redefinition_execution_id_;
   ObDDLTabletScheduler tablet_scheduler_;
   obcall::ObCreateIndexArg create_index_arg_; // this is not a valid arg, only has nls formats for now
   bool is_retryable_ddl_;

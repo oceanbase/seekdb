@@ -289,7 +289,6 @@ public:
   }
 
   bool is_inited() const { return inited_; }
-  void set_is_rpc_timeout(bool is_rpc_timeout);
   bool is_rpc_timeout() const;
   void set_last_query_retry_err(int last_query_retry_err)
   {

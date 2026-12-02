@@ -52,6 +52,12 @@ public:
     return OB_NOT_NULL(macro_meta_) && macro_meta_->is_valid();
   }
   void reset();
+  void reset_with_meta(ObDataMacroBlockMeta &meta)
+  {
+    reset();
+    meta.reset();
+    macro_meta_ = &meta;
+  }
   void reuse();
   TO_STRING_KV(K_(macro_block_id), KP_(macro_meta), K_(range),
                K_(start_row_offset), K_(row_store_type), K_(schema_version),

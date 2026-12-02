@@ -18,6 +18,7 @@
 
 #include "rust/config.h"
 #include "ob_temp_table_insert_op.h"
+#include "sql/engine/ob_sql_workarea_allocator.h"
 #include "share/rc/ob_server_runtime.h"
 #include "sql/engine/px/ob_px_sqc_handler.h"
 namespace oceanbase
@@ -68,6 +69,7 @@ int ObTempTableInsertOp::inner_open()
     lib::ContextParam param;
     
     param.set_mem_attr("TempTableInsert", ObCtxIds::WORK_AREA)
+      .set_malloc_backing(get_workarea_backing_allocator())
       .set_properties(lib::USE_TL_PAGE_OPTIONAL);
     if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(mem_context_, param))) {
     } else if (OB_ISNULL(mem_context_)) {

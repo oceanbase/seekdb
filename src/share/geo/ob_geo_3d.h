@@ -63,7 +63,6 @@ public:
   int reverse_coordinate();
   int check_wkb_valid();
   int check_3d_coordinate_range(const ObSrsItem *srs, const bool is_normalized, ObGeoCoordRangeResult &result);
-  int to_geo_json(ObIAllocator *allocator, common::ObString &geo_json);
   int create_elevation_extent(ObGeoElevationExtent &extent);
   int normalize(const ObSrsItem *srs);
   int check_empty(bool &is_empty);
@@ -188,59 +187,15 @@ public:
   virtual int visit_pointz_start(ObGeometry3D *geo, bool is_inner = false);
 };
 
-class ObGeo3DCoordinateRangeVisitor : public ObGeo3DVisitor
+class ObGeo3DCoordinateRangeVisitor : public ObGeo3DVisitor, private GeoCoordinateRangeState
 {
 public:
   ObGeo3DCoordinateRangeVisitor(const ObSrsItem *srs, bool is_normalized = true)
-    : srs_(srs), is_lati_out_range_(false), is_long_out_range_(false),
-      value_out_range_(NAN), is_normalized_(is_normalized) {}
+    : GeoCoordinateRangeState(srs, is_normalized) {}
   virtual int visit_pointz_inner(double x, double y, double z);
-  void get_coord_range_result(ObGeoCoordRangeResult& result);
+  using GeoCoordinateRangeState::get_coord_range_result;
 private:
-  const ObSrsItem *srs_;
-  bool is_lati_out_range_;
-  bool is_long_out_range_;
-  double value_out_range_;
-  bool is_normalized_;
   DISALLOW_COPY_AND_ASSIGN(ObGeo3DCoordinateRangeVisitor);
-};
-
-class ObGeo3DWkbToJsonVisitor : public ObGeo3DVisitor
-{
-public:
-  ObGeo3DWkbToJsonVisitor(ObIAllocator *allocator)
-    : in_multi_visit_(false), in_collection_level_(0),
-      inner_element_level_(0), buffer_(allocator) {}
-  ~ObGeo3DWkbToJsonVisitor() {}
-  // pointz
-  virtual int visit_pointz_start(ObGeometry3D *geo, bool is_inner = false);
-  virtual int visit_pointz_inner(double x, double y, double z);
-  virtual int visit_pointz_end(ObGeometry3D *geo, bool is_inner = false);
-  // linestringz
-  virtual int visit_linestringz_start(ObGeometry3D *geo, uint32_t nums, ObLineType line_type);
-  virtual int visit_linestringz_end(ObGeometry3D *geo, uint32_t nums, ObLineType line_type);
-  // polygonz
-  virtual int visit_polygonz_start(ObGeometry3D *geo, uint32_t nums);
-  virtual int visit_polygonz_end(ObGeometry3D *geo, uint32_t nums);
-  // multi geomz
-  virtual int visit_multi_geom_start(ObGeoType geo_type, ObGeometry3D *geo, uint32_t nums);
-  virtual int visit_multi_geom_end(ObGeoType geo_type, ObGeometry3D *geo, uint32_t nums);
-  // geometrycollection
-  virtual int visit_collectionz_start(ObGeometry3D *geo, uint32_t nums);
-  virtual int visit_collectionz_end(ObGeometry3D *geo, uint32_t nums);
-  ObGeoStringBuffer &get_result() { return buffer_; } 
-
-private:
-  static const int MAX_DIGITS_IN_DOUBLE = 25;
-  int appendDouble(double x);
-  int appendJsonFields(ObGeoType type, const char *type_name);
-  int appendMultiSuffix(ObGeoType geo_type);
-  int appendCollectionSuffix();
-  inline bool in_colloction_visit() { return in_collection_level_ > 0; }
-  bool in_multi_visit_;
-  int in_collection_level_;
-  int inner_element_level_;
-  ObGeoStringBuffer buffer_;
 };
 
 class ObGeo3DElevationVisitor : public ObGeo3DVisitor

@@ -30,7 +30,7 @@ using common::ObLobDiffHeader;
 
 /*************ObLobQueryBaseHandler*****************/
 
-int ObLobQueryBaseHandler::init_base(ObLobMetaManager *lob_meta_mngr)
+int ObLobQueryBaseHandler::init(ObLobMetaManager *lob_meta_mngr)
 {
   int ret = OB_SUCCESS;
   if (param_.lob_locator_ != nullptr && !param_.lob_locator_->is_persist_lob()) {
@@ -41,6 +41,7 @@ int ObLobQueryBaseHandler::init_base(ObLobMetaManager *lob_meta_mngr)
     ret = OB_ERR_UNEXPECTED;
   } else {
     lob_meta_mngr_ = lob_meta_mngr;
+    is_inited_ = true;
   }
   return ret;
 }
@@ -77,16 +78,6 @@ int ObLobQueryBaseHandler::execute()
 }
 
 /*************ObLobQueryIterHandler*****************/
-int ObLobQueryIterHandler::init(ObLobMetaManager *lob_meta_mngr)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(init_base(lob_meta_mngr))) {
-  } else {
-    is_inited_ = true;
-  }
-  return ret;
-}
-
 int ObLobQueryIterHandler::do_execute()
 {
   int ret = OB_SUCCESS;
@@ -106,16 +97,6 @@ int ObLobQueryIterHandler::do_execute()
 }
 
 /*************ObLobQueryDataHandler*****************/
-int ObLobQueryDataHandler::init(ObLobMetaManager *lob_meta_mngr)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(init_base(lob_meta_mngr))) {
-  } else {
-    is_inited_ = true;
-  }
-  return ret;
-}
-
 int ObLobQueryDataHandler::do_execute()
 {
   int ret = OB_SUCCESS;
@@ -165,16 +146,6 @@ int ObLobQueryDataHandler::write_data_to_buffer(ObString &buffer, ObString &data
 }
 
 /*************ObLobQueryLengthHandler*****************/
-int ObLobQueryLengthHandler::init(ObLobMetaManager *lob_meta_mngr)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(init_base(lob_meta_mngr))) {
-  } else {
-    is_inited_ = true;
-  }
-  return ret;
-}
-
 int ObLobQueryLengthHandler::do_execute()
 {
   int ret = OB_SUCCESS;
@@ -190,7 +161,7 @@ int ObLobQueryLengthHandler::do_execute()
 }
 
 /*************ObLobWriteBaseHandler*****************/
-int ObLobWriteBaseHandler::init_base(ObLobMetaManager *lob_meta_mngr)
+int ObLobWriteBaseHandler::init(ObLobMetaManager *lob_meta_mngr)
 {
   int ret = OB_SUCCESS;
   if (OB_ISNULL(lob_meta_mngr)) {
@@ -206,6 +177,7 @@ int ObLobWriteBaseHandler::init_base(ObLobMetaManager *lob_meta_mngr)
   } else if (OB_FAIL(param_.get_store_chunk_size(store_chunk_size_))) {
   } else {
     lob_meta_mngr_ = lob_meta_mngr;
+    is_inited_ = true;
   }
   return ret;
 }
@@ -216,9 +188,8 @@ int ObLobFullInsertHandler::init(ObLobMetaManager *lob_meta_mngr)
   int ret = OB_SUCCESS;
   if (! param_.is_full_insert()) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(init_base(lob_meta_mngr))) {
   } else {
-    is_inited_ = true;
+    ret = ObLobWriteBaseHandler::init(lob_meta_mngr);
   }
   return ret;
 }
@@ -275,16 +246,6 @@ int ObLobFullInsertHandler::execute(ObLobQueryIter *iter, int64_t append_lob_len
 }
 
 /*************ObLobAppendHandler*****************/
-int ObLobAppendHandler::init(ObLobMetaManager *lob_meta_mngr)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(init_base(lob_meta_mngr))) {
-  } else {
-    is_inited_ = true;
-  }
-  return ret;
-}
-
 int ObLobAppendHandler::execute(ObString &data, bool ori_is_inrow)
 {
   int ret = OB_SUCCESS;
@@ -333,9 +294,8 @@ int ObLobFullDeleteHandler::init(ObLobMetaManager *lob_meta_mngr)
   int ret = OB_SUCCESS;
   if (! param_.is_full_delete()) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(init_base(lob_meta_mngr))) {
   } else {
-    is_inited_ = true;
+    ret = ObLobWriteBaseHandler::init(lob_meta_mngr);
   }
   return ret;
 }
@@ -365,16 +325,6 @@ int ObLobFullDeleteHandler::execute()
 }
 
 /*************ObLobEraseHandler*****************/
-int ObLobEraseHandler::init(ObLobMetaManager *lob_meta_mngr)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(init_base(lob_meta_mngr))) {
-  } else {
-    is_inited_ = true;
-  }
-  return ret;
-}
-
 int ObLobEraseHandler::execute()
 {
   int ret = OB_SUCCESS;
@@ -455,16 +405,6 @@ int ObLobEraseHandler::erase_process_meta_info(
 }
 
 /*************ObLobFillZeroHandler*****************/
-int ObLobFillZeroHandler::init(ObLobMetaManager *lob_meta_mngr)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(init_base(lob_meta_mngr))) {
-  } else {
-    is_inited_ = true;
-  }
-  return ret;
-}
-
 int ObLobFillZeroHandler::execute()
 {
   int ret = OB_SUCCESS;
@@ -528,16 +468,6 @@ int ObLobFillZeroHandler::do_fill_zero_outrow(
 }
 
 /*************ObLobWriteHandler*****************/
-int ObLobWriteHandler::init(ObLobMetaManager *lob_meta_mngr)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(init_base(lob_meta_mngr))) {
-  } else {
-    is_inited_ = true;
-  }
-  return ret;
-}
-
 int ObLobWriteHandler::execute(ObLobQueryIter *iter, ObString& read_buf, ObString& old_data)
 {
   int ret = OB_SUCCESS;
@@ -766,9 +696,8 @@ int ObLobDiffUpdateHandler::init(ObLobMetaManager *lob_meta_mngr)
   if (OB_FAIL(param_.set_lob_locator(param_.lob_locator_))) {
   } else if (param_.coll_type_ != ObCollationType::CS_TYPE_BINARY) {
     ret = OB_NOT_SUPPORTED;
-  } else if (OB_FAIL(init_base(lob_meta_mngr))) {
   } else {
-    is_inited_ = true;
+    ret = ObLobWriteBaseHandler::init(lob_meta_mngr);
   }
   return ret;
 }

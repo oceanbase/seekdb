@@ -27,44 +27,20 @@ namespace sql
 
 
 ObRevokeStmt::ObRevokeStmt(ObIAllocator *name_pool)
-    : ObDDLStmt(name_pool, stmt::T_GRANT),
-      priv_set_(0),
-      grant_level_(OB_PRIV_INVALID_LEVEL),
-      database_(),
-      table_(),
+    : AccessPrivilegeStmt(name_pool),
       revoke_all_(false),
       role_id_set_(),
-      object_type_(share::schema::ObObjectType::INVALID),
-      sys_priv_array_(),
-      obj_priv_array_(),
       obj_id_(),
       obj_type_(),
       grantor_id_(),
       revoke_all_ora_(false),
       has_warning_(false),
-      column_names_priv_(),
-      table_schema_version_(0)
+      column_names_priv_()
 {
 }
 
 ObRevokeStmt::ObRevokeStmt()
-    : ObDDLStmt(NULL, stmt::T_GRANT),
-      priv_set_(0),
-      grant_level_(OB_PRIV_INVALID_LEVEL),
-      database_(),
-      table_(),
-      revoke_all_(false),
-      role_id_set_(),
-      object_type_(share::schema::ObObjectType::INVALID),
-      sys_priv_array_(),
-      obj_priv_array_(),
-      obj_id_(),
-      obj_type_(),
-      grantor_id_(),
-      revoke_all_ora_(false),
-      has_warning_(false),
-      column_names_priv_(),
-      table_schema_version_(0)
+    : ObRevokeStmt(nullptr)
 {
 }
 
@@ -91,42 +67,6 @@ int ObRevokeStmt::add_role(const uint64_t role_id)
   return ret;
 }
 
-
-
-void ObRevokeStmt::set_grant_level(ObPrivLevel grant_level)
-{
-  grant_level_ = grant_level;
-}
-
-void ObRevokeStmt::set_priv_set(ObPrivSet priv_set)
-{
-  priv_set_ = priv_set;
-}
-
-int ObRevokeStmt::set_database_name(const ObString &database)
-{
-  int ret = OB_SUCCESS;
-  database_ = database;
-  return ret;
-}
-
-int ObRevokeStmt::set_table_name(const ObString &table)
-{
-  int ret = OB_SUCCESS;
-  table_ = table;
-  return ret;
-}
-
-
-
-int ObRevokeStmt::add_grantee(const ObString &grantee)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(grantees_.add_string(grantee))) {
-  }
-  return ret;
-}
-
 const ObIArray<uint64_t>& ObRevokeStmt::get_users() const
 {
   return users_;
@@ -137,32 +77,19 @@ const ObIArray<uint64_t>& ObRevokeStmt::get_roles() const
   return user_arg_.role_ids_;
 }
 
-const ObString& ObRevokeStmt::get_database_name() const
-{
-  return database_;
-}
-const ObString& ObRevokeStmt::get_table_name() const
-{
-  return table_;
-}
-ObPrivSet ObRevokeStmt::get_priv_set() const
-{
-  return priv_set_;
-}
-
 int64_t ObRevokeStmt::to_string(char *buf, const int64_t buf_len) const
 {
   int64_t pos = 0;
   if (NULL != buf) {
     J_OBJ_START();
     J_KV(N_STMT_TYPE, ((int)stmt_type_),
-         "priv_set", share::schema::ObPrintPrivSet(priv_set_),
-         "grant_level", ob_priv_level_str(grant_level_),
-         "database", database_,
-         "table", table_,
+         "priv_set", share::schema::ObPrintPrivSet(get_priv_set()),
+         "grant_level", ob_priv_level_str(get_grant_level()),
+         "database", get_database_name(),
+         "table", get_table_name(),
          "users", users_,
          "revoke_all", revoke_all_,
-         "object_type", object_type_);
+         "object_type", get_object_type());
     J_OBJ_END();
   }
   return pos;

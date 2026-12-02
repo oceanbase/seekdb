@@ -72,7 +72,6 @@ protected:
   virtual void reset_lookup_state() override;
 
   virtual int add_rowkey() override;
-  virtual int add_rowkeys(int64_t count) override;
   virtual int do_index_lookup() override;
   virtual int check_index_lookup() override;
 protected:

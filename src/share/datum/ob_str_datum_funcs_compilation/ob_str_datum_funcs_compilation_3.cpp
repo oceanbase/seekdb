@@ -20,7 +20,6 @@ namespace oceanbase
 {
 namespace common
 {
-
 DEF_STR_FUNC_INIT(CS_TYPE_UTF8MB4_UNICODE_CI, 3);
 
 } // end common

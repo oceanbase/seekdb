@@ -24,176 +24,6 @@ using namespace oceanbase::common;
 using namespace oceanbase::sql;
 using namespace oceanbase::share;
 
-OB_SERIALIZE_MEMBER(ObRFRangeFilterMsg::MinMaxCellSize, min_datum_buf_size_, max_datum_buf_size_);
-
-OB_DEF_SERIALIZE(ObRFBloomFilterMsg)
-{
-  int ret = OB_SUCCESS;
-  BASE_SER((ObRFBloomFilterMsg, ObP2PDatahubMsgBase));
-  LST_DO_CODE(OB_UNIS_ENCODE,
-              bloom_filter_,
-              use_hash_join_seed_);
-  return ret;
-}
-
-OB_DEF_DESERIALIZE(ObRFBloomFilterMsg)
-{
-  int ret = OB_SUCCESS;
-  BASE_DESER((ObRFBloomFilterMsg, ObP2PDatahubMsgBase));
-  
-  bloom_filter_.allocator_.set_label("ObPxBFDESER");
-
-  LST_DO_CODE(OB_UNIS_DECODE,
-              bloom_filter_,
-              use_hash_join_seed_);
-  return ret;
-}
-
-OB_DEF_SERIALIZE_SIZE(ObRFBloomFilterMsg)
-{
-  int64_t len = 0;
-  BASE_ADD_LEN((ObRFBloomFilterMsg, ObP2PDatahubMsgBase));
-  LST_DO_CODE(OB_UNIS_ADD_LEN,
-              bloom_filter_,
-              use_hash_join_seed_);
-  return len;
-}
-
-OB_DEF_SERIALIZE(ObRFRangeFilterMsg)
-{
-  int ret = OB_SUCCESS;
-  BASE_SER((ObRFRangeFilterMsg, ObP2PDatahubMsgBase));
-  LST_DO_CODE(OB_UNIS_ENCODE,
-              lower_bounds_,
-              upper_bounds_,
-              need_null_cmp_flags_,
-              cells_size_,
-              cmp_funcs_,
-              query_range_info_,
-              build_obj_metas_);
-  return ret;
-}
-
-OB_DEF_DESERIALIZE(ObRFRangeFilterMsg)
-{
-  int ret = OB_SUCCESS;
-  BASE_DESER((ObRFRangeFilterMsg, ObP2PDatahubMsgBase));
-  LST_DO_CODE(OB_UNIS_DECODE,
-              lower_bounds_,
-              upper_bounds_,
-              need_null_cmp_flags_,
-              cells_size_,
-              cmp_funcs_,
-              query_range_info_,
-              build_obj_metas_);
-  if (OB_FAIL(adjust_cell_size())) {
-  }
-  return ret;
-}
-
-OB_DEF_SERIALIZE_SIZE(ObRFRangeFilterMsg)
-{
-  int64_t len = 0;
-  BASE_ADD_LEN((ObRFRangeFilterMsg, ObP2PDatahubMsgBase));
-  LST_DO_CODE(OB_UNIS_ADD_LEN,
-              lower_bounds_,
-              upper_bounds_,
-              need_null_cmp_flags_,
-              cells_size_,
-              cmp_funcs_,
-              query_range_info_,
-              build_obj_metas_);
-  return len;
-}
-
-OB_DEF_SERIALIZE(ObRFInFilterMsg)
-{
-  int ret = OB_SUCCESS;
-  BASE_SER((ObRFInFilterMsg, ObP2PDatahubMsgBase));
-  int cnt = is_active_? serial_rows_.count() : 0;
-  OB_UNIS_ENCODE(cnt);
-  OB_UNIS_ENCODE(cmp_funcs_);
-  OB_UNIS_ENCODE(hash_funcs_for_insert_);
-  OB_UNIS_ENCODE(col_cnt_);
-  OB_UNIS_ENCODE(max_in_num_);
-  OB_UNIS_ENCODE(need_null_cmp_flags_);
-  if (is_active_) {
-    for (int i = 0; OB_SUCC(ret) && i < serial_rows_.count(); ++i) {
-      if (OB_FAIL(serial_rows_.at(i)->serialize(buf, buf_len, pos))) {
-      }
-    }
-  }
-  OB_UNIS_ENCODE(query_range_info_);
-  OB_UNIS_ENCODE(build_obj_metas_);
-  return ret;
-}
-
-OB_DEF_DESERIALIZE(ObRFInFilterMsg)
-{
-  int ret = OB_SUCCESS;
-  int64_t row_cnt = 0;
-  BASE_DESER((ObRFInFilterMsg, ObP2PDatahubMsgBase));
-  OB_UNIS_DECODE(row_cnt);
-  OB_UNIS_DECODE(cmp_funcs_);
-  OB_UNIS_DECODE(hash_funcs_for_insert_);
-  OB_UNIS_DECODE(col_cnt_);
-  OB_UNIS_DECODE(max_in_num_);
-  OB_UNIS_DECODE(need_null_cmp_flags_);
-  if (OB_SUCC(ret) && is_active_) {
-    ObFixedArray<ObDatum, ObIAllocator> *new_row = nullptr;
-    void *array_ptr = nullptr;
-    int64_t buckets_cnt = max(row_cnt, 1);
-    if (OB_FAIL(serial_rows_.reserve(row_cnt))) {
-    } else if (OB_FAIL(rows_set_.create(buckets_cnt * 2,
-        "RFDEInFilter",
-        "RFDEInFilter"))) {
-    } else if (OB_FAIL(cur_row_.prepare_allocate(col_cnt_))) {
-    }
-    for (int i = 0; OB_SUCC(ret) && i < row_cnt; ++i) {
-      new_row = nullptr;
-      array_ptr = nullptr;
-      if (OB_ISNULL(array_ptr = allocator_.alloc(sizeof(ObFixedArray<ObDatum, ObIAllocator>)))) {
-        ret = OB_ALLOCATE_MEMORY_FAILED;
-      } else {
-        new_row = new(array_ptr) ObFixedArray<ObDatum, ObIAllocator>(allocator_);
-        if (OB_FAIL(new_row->deserialize(buf, data_len, pos))) {
-        } else if (OB_FAIL(serial_rows_.push_back(new_row))) {
-        } else {
-          ObRFInFilterNode node(
-              &cmp_funcs_, &hash_funcs_for_insert_, new_row, datum_access_ctx_);
-          if (OB_FAIL(rows_set_.set_refactored(node))) {
-          }
-        }
-      }
-    }
-  }
-  OB_UNIS_DECODE(query_range_info_);
-  OB_UNIS_DECODE(build_obj_metas_);
-  return ret;
-}
-
-OB_DEF_SERIALIZE_SIZE(ObRFInFilterMsg)
-{
-  int64_t len = 0;
-  BASE_ADD_LEN((ObRFInFilterMsg, ObP2PDatahubMsgBase));
-  int cnt = is_active_? serial_rows_.count() : 0;
-  OB_UNIS_ADD_LEN(cnt);
-  OB_UNIS_ADD_LEN(cmp_funcs_);
-  OB_UNIS_ADD_LEN(hash_funcs_for_insert_);
-  OB_UNIS_ADD_LEN(col_cnt_);
-  OB_UNIS_ADD_LEN(max_in_num_);
-  OB_UNIS_ADD_LEN(need_null_cmp_flags_);
-  if (is_active_) {
-    for (int i = 0; i < serial_rows_.count(); ++i) {
-      len += serial_rows_.at(i)->get_serialize_size();
-    }
-  }
-  OB_UNIS_ADD_LEN(query_range_info_);
-  OB_UNIS_ADD_LEN(build_obj_metas_);
-  return len;
-}
-
-
 //ObRFBloomFilterMsg
 int ObRFBloomFilterMsg::reuse()
 {
@@ -640,11 +470,11 @@ int ObRFRangeFilterMsg::get_min(
   // the reason we remove the OB_ISNULL(l.ptr_) condition is that when l is a empty char with l.ptr=0x0 and
   // l.len=0 and null_=false, it should not be covered by r directly
   if (is_empty_) {
-    if (OB_FAIL(dynamic_copy_cell(r, l, cell_size))) {
+    if (OB_FAIL(copy_filter_cell(r, l, cell_size))) {
     }
   } else if (OB_FAIL(func.cmp_func_(l, r, cmp, access_ctx))) {
   } else if (cmp > 0) {
-    if (OB_FAIL(dynamic_copy_cell(r, l, cell_size))) {
+    if (OB_FAIL(copy_filter_cell(r, l, cell_size))) {
     }
   }
   return ret;
@@ -751,33 +581,6 @@ int ObRFRangeFilterMsg::adjust_cell_size()
   return ret;
 }
 
-int ObRFRangeFilterMsg::dynamic_copy_cell(const ObDatum &src, ObDatum &target, int64_t &cell_size)
-{
-  int ret = OB_SUCCESS;
-  int64_t need_size = src.len_;
-  if (src.is_null()) {
-    target.null_ = 1;
-  } else {
-    if (need_size > cell_size) {
-      need_size = need_size * 2;
-      char *buff_ptr = NULL;
-      if (OB_ISNULL(buff_ptr = static_cast<char*>(allocator_.alloc(need_size)))) {
-        ret = OB_ALLOCATE_MEMORY_FAILED;
-        SQL_LOG(WARN, "fall to alloc buff", K(need_size), K(ret));
-      } else {
-        memcpy(buff_ptr, src.ptr_, src.len_);
-        target.pack_ = src.pack_;
-        target.ptr_ = buff_ptr;
-        cell_size = need_size;
-      }
-    } else {
-      memcpy(const_cast<char *>(target.ptr_), src.ptr_, src.len_);
-      target.pack_ = src.pack_;
-    }
-  }
-  return ret;
-}
-
 int ObRFRangeFilterMsg::get_max(
     ObCmpFunc &func,
     ObDatum &l,
@@ -788,11 +591,11 @@ int ObRFRangeFilterMsg::get_max(
   int ret = OB_SUCCESS;
   int cmp = 0;
   if (is_empty_) {
-    if (OB_FAIL(dynamic_copy_cell(r, l, cell_size))) {
+    if (OB_FAIL(copy_filter_cell(r, l, cell_size))) {
     }
   } else if (OB_FAIL(func.cmp_func_(l, r, cmp, access_ctx))) {
   } else if (cmp < 0) {
-    if (OB_FAIL(dynamic_copy_cell(r, l, cell_size))) {
+    if (OB_FAIL(copy_filter_cell(r, l, cell_size))) {
     }
   }
   return ret;
@@ -816,8 +619,8 @@ int ObRFRangeFilterMsg::insert_by_row(
       } else if (datum->is_null() && !need_null_cmp_flags_.at(i)) {
         ignore_null = true;
         break;
-      } else if (OB_FAIL(dynamic_copy_cell(*datum, lower_bounds_.at(i), cells_size_.at(i).min_datum_buf_size_))) {
-      } else if (OB_FAIL(dynamic_copy_cell(*datum, upper_bounds_.at(i), cells_size_.at(i).max_datum_buf_size_))) {
+      } else if (OB_FAIL(copy_filter_cell(*datum, lower_bounds_.at(i), cells_size_.at(i).min_datum_buf_size_))) {
+      } else if (OB_FAIL(copy_filter_cell(*datum, upper_bounds_.at(i), cells_size_.at(i).max_datum_buf_size_))) {
       }
     }
     if (!ignore_null) {
@@ -1506,12 +1309,6 @@ int ObRFInFilterMsg::process_query_ranges_with_deduplicate()
   int ret = OB_SUCCESS;
   int64_t max_in_filter_query_range_count = ObPxQueryRangeInfo::MAX_IN_FILTER_QUERY_RANGE_COUNT;
 
-#ifdef ERRSIM
-  int tmp_ret = OB_E(EventTable::EN_PX_MAX_IN_FILTER_QR_COUNT) OB_SUCCESS;
-  if (OB_SUCCESS != tmp_ret) {
-    max_in_filter_query_range_count = max_in_num_;
-  }
-#endif
 
   hash::ObHashSet<ObRFInFilterNode, hash::NoPthreadDefendMode> tmp_rows_set;
   ObArenaAllocator tmp_allocator;
@@ -1598,12 +1395,6 @@ int ObRFInFilterMsg::process_query_ranges_without_deduplicate()
   int ret = OB_SUCCESS;
   int64_t max_in_filter_query_range_count = ObPxQueryRangeInfo::MAX_IN_FILTER_QUERY_RANGE_COUNT;
 
-#ifdef ERRSIM
-  int tmp_ret = OB_E(EventTable::EN_PX_MAX_IN_FILTER_QR_COUNT) OB_SUCCESS;
-  if (OB_SUCCESS != tmp_ret) {
-    max_in_filter_query_range_count = max_in_num_;
-  }
-#endif
 
   if (serial_rows_.count() > max_in_filter_query_range_count) {
     is_query_range_ready_ = false;

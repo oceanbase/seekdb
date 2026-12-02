@@ -110,26 +110,12 @@ public:
   {
     bool need_block = (ATOMIC_LOAD(&total_memory_size_)) >= THRESHOLD_SIZE
       || MAX_BUFFER_CNT <= (ATOMIC_LOAD(&total_buffer_cnt_));
-  #ifdef ERRSIM
-    int ret = common::OB_SUCCESS;
-    ret = OB_E(EventTable::EN_FORCE_DFC_BLOCK) ret;
-    need_block = (common::OB_SUCCESS != ret) ? true : need_block;
-    SQL_DTL_LOG(TRACE, "trace block", K(need_block), K(total_buffer_cnt_), K(ret));
-    ret = common::OB_SUCCESS;
-  #endif
     return need_block;
   }
   OB_INLINE bool can_unblock()
   {
     bool can_unblock = (ATOMIC_LOAD(&total_memory_size_)) <= THRESHOLD_SIZE / 2
         || MAX_BUFFER_CNT / 2 >= (ATOMIC_LOAD(&total_buffer_cnt_));
-#ifdef ERRSIM
-  int ret = common::OB_SUCCESS;
-  ret = OB_E(EventTable::EN_DTL_ONE_ROW_ONE_BUFFER) ret;
-  can_unblock = (common::OB_SUCCESS != ret) ? 0 == (ATOMIC_LOAD(&total_buffer_cnt_)) : can_unblock;
-  SQL_DTL_LOG(TRACE, "trace unblock", K(can_unblock), K(total_buffer_cnt_), K(ret));
-  ret = common::OB_SUCCESS;
-#endif
     return can_unblock;
   }
 
@@ -175,7 +161,6 @@ public:
     is_init_ = false;
   }
 
-  virtual int final_check();
 
   int get_channel(int64_t idx, ObDtlChannel *&ch);
   int find(ObDtlChannel* ch, int64_t &out_idx);

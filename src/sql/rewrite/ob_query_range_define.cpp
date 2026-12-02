@@ -861,7 +861,7 @@ int ObPreRangeGraph::get_prefix_info(const ObRangeNode *range_node,
   ObSEArray<int64_t, 8> new_range_idx;
   for (const ObRangeNode *cur_node = range_node; OB_SUCC(ret) && cur_node != NULL; cur_node = cur_node->or_next_) {
     if (cur_node->min_offset_ >= 0 &&
-        OB_FAIL(get_new_equal_idx(cur_node, equals, new_equal_idx))) {
+        OB_FAIL(ObRangeGraphGenerator::get_new_equal_idx(cur_node, equals, new_equal_idx))) {
       LOG_WARN("failed to get new idx");
     } else if (cur_node->min_offset_ >= 0 &&
         OB_FAIL(get_new_range_idx(cur_node, extract_ranges, new_range_idx))) {
@@ -893,22 +893,6 @@ int ObPreRangeGraph::get_prefix_info(const ObRangeNode *range_node,
       extract_ranges[new_range_idx.at(j)] = false;
     }
     new_range_idx.reuse();
-  }
-  return ret;
-}
-
-int ObPreRangeGraph::get_new_equal_idx(const ObRangeNode *range_node,
-                                       bool* equals,
-                                       ObIArray<int64_t> &new_idx) const
-{
-  int ret = OB_SUCCESS;
-  for (int64_t i = range_node->min_offset_; OB_SUCC(ret) && i <= range_node->max_offset_; ++i) {
-    if (!equals[i] && range_node->start_keys_[i] == range_node->end_keys_[i] &&
-        (range_node->start_keys_[i] < OB_RANGE_EXTEND_VALUE || range_node->start_keys_[i] == OB_RANGE_NULL_VALUE)) {
-      equals[i] = true;
-      if (OB_FAIL(new_idx.push_back(i))) {
-      }
-    }
   }
   return ret;
 }

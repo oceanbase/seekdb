@@ -23,7 +23,6 @@
 #include "share/ob_ddl_error_message_table_operator.h"
 #include "share/ob_ddl_task_executor.h"
 #include "share/schema/ob_schema_runtime_service.h"
-#include "share/ob_ddl_sim_point.h"
 #include "storage/scheduler/ob_dag_warning_history_mgr.h"
 #include "share/ob_structured_event_logger.h"
 #include "storage/tx_storage/ob_ls_service.h"
@@ -34,7 +33,7 @@ using namespace oceanbase::blocksstable;
 using namespace oceanbase::compaction;
 using namespace oceanbase::share;
 using namespace oceanbase::share::schema;
-using namespace oceanbase::palf;
+using namespace oceanbase::wal;
 
 ObUniqueIndexChecker::ObUniqueIndexChecker()
   : is_inited_(false), param_(nullptr), context_(nullptr)
@@ -43,17 +42,7 @@ ObUniqueIndexChecker::ObUniqueIndexChecker()
 
 int ObUniqueIndexChecker::init(ObUniqueCheckingParam &param, ObUniqueCheckingContext &context)
 {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(is_inited_)) {
-    ret = OB_INIT_TWICE;
-  } else if (OB_UNLIKELY(!param.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    param_ = &param;
-    context_ = &context;
-    is_inited_ = true;
-  }
-  return ret;
+  return ObDDLStorageUtil::init_task_context(param, context, is_inited_, param_, context_);
 }
 
 int ObUniqueIndexChecker::calc_column_checksum(
@@ -120,7 +109,6 @@ int ObUniqueIndexChecker::scan_table_with_column_checksum(
     if (OB_UNLIKELY(!param.is_valid())) {
       ret = OB_INVALID_ARGUMENT;
       STORAGE_LOG(WARN, "invalid arguments", K(ret), K(param));
-    } else if (OB_FAIL(DDL_SIM(param_->task_id_, UNIQUE_INDEX_CHECKER_SCAN_TABLE_WITH_CHECKSUM_FAILED))) {
     } else {
       ObTabletTableIterator iterator;
       ObQueryFlag query_flag(ObQueryFlag::Forward,
@@ -188,7 +176,6 @@ int ObUniqueIndexChecker::generate_index_output_param(
   if (OB_UNLIKELY(!data_table_schema.is_valid() || !index_schema.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
     STORAGE_LOG(WARN, "invalid arguments", K(ret), K(data_table_schema), K(index_schema));
-  } else if (OB_FAIL(DDL_SIM(param_->task_id_, UNIQUE_INDEX_CHECKER_GENERATE_INDEX_OUTPUT_PARAM_FAILED))) {
   } else {
     // add data table rowkey
     const ObRowkeyInfo &rowkey_info = data_table_schema.get_rowkey_info();
@@ -473,7 +460,6 @@ int ObUniqueIndexChecker::wait_trans_end(ObIDag *dag)
   ObLSService *ls_service = ::oceanbase::share::server_service<::oceanbase::storage::ObLSService>();
   if (OB_UNLIKELY(!is_inited_)) {
     ret = OB_NOT_INIT;
-  } else if (OB_FAIL(DDL_SIM(param_->task_id_, UNIQUE_INDEX_CHECKER_WAIT_TRANS_END_FAILED))) {
   } else if (OB_FAIL(ls_service->get_ls(ls))) {
   } else if (OB_ISNULL(ls)) {
     ret = OB_ERR_UNEXPECTED;
@@ -626,9 +612,7 @@ int ObUniqueCheckingDag::fill_dag_key(char *buf, const int64_t buf_len) const
 
 bool ObUniqueCheckingDag::ignore_warning()
 {
-  return OB_EAGAIN == dag_ret_
-    || OB_NEED_RETRY == dag_ret_
-    || OB_TASK_EXPIRED == dag_ret_;
+  return ObDDLStorageUtil::ignore_task_warning(dag_ret_);
 }
 
 bool ObUniqueCheckingDag::operator==(const ObIDag &other) const
@@ -917,12 +901,6 @@ int ObGlobalUniqueIndexCallback::operator()(const int ret_code)
   arg.schema_version_ = schema_version_;
   arg.task_id_ = task_id_;
   
-#ifdef ERRSIM
-    if (OB_SUCC(ret)) {
-      ret = OB_E(EventTable::EN_DDL_REPORT_LOCAL_BUILD_STATUS_FAIL) OB_SUCCESS;
-      LOG_INFO("report local build status errsim", K(ret));
-    }
-#endif
   if (OB_FAIL(ret)) {
   } else if (OB_FAIL(data_plane::report_column_checksum_response(arg))) {
   } else {

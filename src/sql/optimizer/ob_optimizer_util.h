@@ -388,13 +388,6 @@ public:
                                        common::ObIArray<ObRawExpr*> &right_key,
                                        common::ObIArray<bool> &null_safe_info);
 
-  static int generate_rowkey_exprs(const ObDMLStmt* stmt,
-                                   ObRawExprFactory &expr_factory,
-                                   uint64_t table_id,
-                                   const share::schema::ObTableSchema &index_table_schema,
-                                   common::ObIArray<ObRawExpr*> &index_keys,
-                                   common::ObIArray<ObRawExpr*> &index_ordering,
-                                   ObSQLSessionInfo *session);
 
 
   ///for diff prefix filters and postfix filters
@@ -1473,9 +1466,6 @@ public:
                                               ObCollationType r_collation,
                                               bool &is_valid);
 
-  static int find_joined_table(ObDMLStmt *stmt,
-                               const uint64_t table_id,
-                               JoinedTable *&joined_table);
 
   static int eliminate_implicit_cast_for_range(ObRawExpr *&left, ObRawExpr *&right, ObItemType cmp_type);
   static bool is_type_for_extact_implicit_cast_range(const ObRawExprResType &res_type);

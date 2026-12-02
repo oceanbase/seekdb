@@ -189,7 +189,6 @@ struct ObOptParamHint
                        const share::ObSysVarClassType sys_var_id,
                        int64_t &val) const;
   bool empty() const { return param_types_.empty();  }
-  int check_and_get_bool_opt_param(const OptParamType param_type, bool &has_opt_param, bool &val) const;
   void reset();
   TO_STRING_KV(K_(param_types), K_(param_vals));
   common::ObSEArray<OptParamType, 1, common::ModulePageAllocator, true> param_types_;
@@ -355,7 +354,6 @@ struct ObGlobalHint {
 // used in physical plan
 struct ObPhyPlanHint
 {
-  OB_UNIS_VERSION(1);
 public:
   ObPhyPlanHint()
       : read_consistency_(common::INVALID_CONSISTENCY),
@@ -555,6 +553,17 @@ public:
   int assign(const ObTransHint &other) { return ObHint::assign(other); }
   virtual ~ObTransHint() {}
   virtual bool is_explicit() const { return false; }
+
+protected:
+  template <typename Hint, typename TableList>
+  int assign_with_table_list(const Hint &other, TableList &table_list)
+  {
+    int ret = ObTransHint::assign(other);
+    if (OB_SUCC(ret)) {
+      ret = table_list.assign(other.get_tb_name_list());
+    }
+    return ret;
+  }
 };
 
 class ObOptHint : public ObHint
@@ -648,79 +657,70 @@ private:
   QbNameList qb_names_;
 };
 
-class ObLeftToAntiHint : public ObTransHint
+class TableListTransHint : public ObTransHint
+{
+public:
+  int print_hint_desc(PlanText &plan_text) const override
+  { return ObHint::print_table_list(table_list_, plan_text); }
+  int get_all_table_in_hint(ObIArray<ObTableInHint*> &all_tables) override;
+  common::ObIArray<TablesInHint> &get_tb_name_list() { return table_list_; }
+  const common::ObIArray<TablesInHint> &get_tb_name_list() const { return table_list_; }
+
+  INHERIT_TO_STRING_KV("ObHint", ObHint, K_(table_list));
+
+protected:
+  explicit TableListTransHint(ObItemType hint_type) : ObTransHint(hint_type), table_list_() {}
+  int assign_table_list(const TableListTransHint &other);
+  bool matches_enabled_table(ObCollationType cs_type, const TableItem &table) const;
+
+  common::ObSEArray<TablesInHint, 4, common::ModulePageAllocator, true> table_list_;
+};
+
+class ObLeftToAntiHint : public TableListTransHint
 {
 public:
   ObLeftToAntiHint(ObItemType hint_type)
-    : ObTransHint(hint_type),
-      table_list_()
+    : TableListTransHint(hint_type)
   {
     set_hint_class(HINT_LEFT_TO_ANTI);
   }
   int assign(const ObLeftToAntiHint &other);
   virtual ~ObLeftToAntiHint() {}
 
-  virtual int print_hint_desc(PlanText &plan_text) const override { return ObHint::print_table_list(table_list_, plan_text); }
-  virtual int get_all_table_in_hint(ObIArray<ObTableInHint*> &all_tables) override;
-  common::ObIArray<TablesInHint> & get_tb_name_list() { return table_list_; }
-  const common::ObIArray<TablesInHint> & get_tb_name_list() const { return table_list_; }
   bool enable_left_to_anti(ObCollationType cs_type, const TableItem &table) const;
-
-  INHERIT_TO_STRING_KV("ObHint", ObHint, K_(table_list));
-
-private:
-  common::ObSEArray<TablesInHint, 4, common::ModulePageAllocator, true> table_list_;
 };
-class ObEliminateJoinHint : public ObTransHint
+
+class ObEliminateJoinHint : public TableListTransHint
 {
 public:
   ObEliminateJoinHint(ObItemType hint_type)
-    : ObTransHint(hint_type),
-      table_list_()
+    : TableListTransHint(hint_type)
   {
     set_hint_class(HINT_ELIMINATE_JOIN);
   }
   int assign(const ObEliminateJoinHint &other);
   virtual ~ObEliminateJoinHint() {}
 
-  virtual int print_hint_desc(PlanText &plan_text) const override { return ObHint::print_table_list(table_list_, plan_text); }
-  virtual int get_all_table_in_hint(ObIArray<ObTableInHint*> &all_tables) override;
-  common::ObIArray<TablesInHint> & get_tb_name_list() { return table_list_; }
-  const common::ObIArray<TablesInHint> & get_tb_name_list() const { return table_list_; }
   bool enable_eliminate_join(ObCollationType cs_type, const TableItem &table) const;
-
-  INHERIT_TO_STRING_KV("ObHint", ObHint, K_(table_list));
-
-private:
-  common::ObSEArray<TablesInHint, 4, common::ModulePageAllocator, true> table_list_;
 };
 
-class ObGroupByPlacementHint : public ObTransHint
+class ObGroupByPlacementHint : public TableListTransHint
 {
 public:
   ObGroupByPlacementHint(ObItemType hint_type)
-    : ObTransHint(hint_type),
-      table_list_()
+    : TableListTransHint(hint_type)
   {
     set_hint_class(HINT_GROUPBY_PLACEMENT);
   }
   int assign(const ObGroupByPlacementHint &other);
   virtual ~ObGroupByPlacementHint() {}
 
-  virtual int print_hint_desc(PlanText &plan_text) const override { return ObHint::print_table_list(table_list_, plan_text); }
-  virtual int get_all_table_in_hint(ObIArray<ObTableInHint*> &all_tables) override;
-  common::ObIArray<TablesInHint> & get_tb_name_list() { return table_list_; }
-  const common::ObIArray<TablesInHint> & get_tb_name_list() const { return table_list_; }
   bool enable_groupby_placement(ObCollationType cs_type, const ObIArray<TableItem *> &tables) const;
   bool enable_groupby_placement(ObCollationType cs_type,
                                 const ObIArray<TableItem *> &tables,
                                 bool &is_all_not_match) const;
-
-  INHERIT_TO_STRING_KV("ObHint", ObHint, K_(table_list));
-
-private:
-  common::ObSEArray<TablesInHint, 4, common::ModulePageAllocator, true> table_list_;
 };
+
 class ObCoalesceAggrHint : public ObTransHint
 {
 public:
@@ -782,7 +782,6 @@ public:
   virtual int print_hint_desc(PlanText &plan_text) const override;
   ObIArray<QbNameList> &get_qb_name_list() { return qb_name_list_; }
   bool has_qb_name_list() const { return !qb_name_list_.empty(); }
-  int add_qb_name_list(const QbNameList& qb_names);
   int get_qb_name_list(const ObString& qb_name, QbNameList &qb_names) const;
   bool enable_materialize_subquery(const ObIArray<ObString> & subqueries) const;
   bool enable_materialize() const
@@ -834,7 +833,6 @@ class ObCoalesceSqHint : public ObTransHint
   virtual int print_hint_desc(PlanText &plan_text) const override;
   ObIArray<QbNameList> &get_qb_name_list() { return qb_name_list_; }
   const ObIArray<QbNameList> &get_qb_name_list() const { return qb_name_list_; }
-  int add_qb_name_list(const QbNameList& qb_names);
   int get_qb_name_list(const ObString& qb_name, QbNameList &qb_names) const;
   bool enable_coalesce_sq(const ObIArray<ObString> &subqueries) const
   { return is_enable_hint() && has_qb_name_list(subqueries); }

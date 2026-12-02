@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX SQL_RESV
 
 #include "sql/resolver/dml/ob_aggr_expr_push_up_analyzer.h"
+#include "sql/resolver/expr/ob_raw_expr_replacer.h"
 #include "sql/resolver/dml/ob_select_resolver.h"
 #include "sql/rewrite/ob_transform_utils.h"
 
@@ -429,22 +430,7 @@ int ObStmtExecParamReplacer::check_need_replace(const ObRawExpr *old_expr,
                                                 ObRawExpr *&new_expr,
                                                 bool &need_replace)
 {
-  int ret = OB_SUCCESS;
-  uint64_t key = reinterpret_cast<uint64_t>(old_expr);
-  uint64_t val = 0;
-  need_replace = false;
-  if (OB_UNLIKELY(!expr_replace_map_.created())) {
-    // do nothing
-  } else if (OB_FAIL(expr_replace_map_.get_refactored(key, val))) {
-    if (OB_HASH_NOT_EXIST == ret) {
-      ret = OB_SUCCESS;
-    } else {
-    }
-  } else {
-    need_replace = true;
-    new_expr = reinterpret_cast<ObRawExpr *>(val);
-  }
-  return ret;
+  return ObRawExprReplacer::find_replacement(expr_replace_map_, old_expr, new_expr, need_replace);
 }
 
 int ObStmtExecParamReplacer::add_replace_exprs(const ObIArray<ObExecParamRawExpr *> &from_exprs,

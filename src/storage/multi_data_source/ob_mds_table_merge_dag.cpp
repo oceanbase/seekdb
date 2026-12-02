@@ -73,13 +73,6 @@ int ObMdsTableMergeDag::create_first_task()
   int ret = OB_SUCCESS;
   ObMdsTableMergeTask *task = nullptr;
   bool need_create_task = true;
-#ifdef ERRSIM
-      ret = EN_SKIP_MERGE_MDS_TABEL ? : OB_SUCCESS;
-      if (OB_FAIL(ret)) {
-        need_create_task = false;
-        ret = OB_SUCCESS;
-      }
-#endif
 
   if (!need_create_task) { 
     FLOG_INFO("skip create mds table merge dag first task");

@@ -104,9 +104,6 @@ protected:
   void dump_tx_statistic_for_4377(ObStoreCtx *store_ctx);
   void dump_table_statistic_for_4377();
   void set_base_version() const;
-  int is_paused(bool& do_pause) const;
-  virtual int pause(bool& do_pause) = 0;
-  ScanState get_scan_state() const { return scan_state_; }
   int save_curr_rowkey();
   virtual int get_range_count() const { return 1; }
   int build_extra_access_ctx();
@@ -194,13 +191,6 @@ OB_INLINE int ObMultipleMerge::check_need_refresh_table(bool &need_refresh)
   } else {
     need_refresh = get_table_param_->tablet_iter_.table_iter()->check_store_expire();
   }
-#ifdef ERRSIM
-  ret = OB_E(EventTable::EN_FORCE_REFRESH_TABLE) ret;
-  if (OB_FAIL(ret)) {
-    ret = OB_SUCCESS;
-    need_refresh = true;
-  }
-#endif
 
   return ret;
 }

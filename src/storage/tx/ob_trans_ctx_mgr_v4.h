@@ -494,9 +494,6 @@ private:
   // [1]: It you are interested in rec_log_ts, you can see ARIES paper.
   share::SCN aggre_rec_scn_;
   share::SCN prev_aggre_rec_scn_;
-
-  // Online timestamp for ObLSTxCtxMgr
-  int64_t online_ts_;
 };
 
 // Used to iteratively access TxCtx in ObLSTxCtxMgr;

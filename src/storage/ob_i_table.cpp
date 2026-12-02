@@ -646,15 +646,6 @@ int ObTablesHandleArray::get_all_minor_sstables(common::ObIArray<ObITable *> &ta
 }
 
 
-int ObTablesHandleArray::get_all_mds_sstables(common::ObIArray<ObITable *> &tables) const
-{
-  int ret = OB_SUCCESS;
-  tables.reset();
-  if (OB_FAIL(get_sstable_with_type_(ObITable::is_mds_sstable, tables))) {
-  }
-  return ret;
-}
-
 int ObTablesHandleArray::get_sstable_with_type_(
     IS_RIGH_SSTABLE_TYPE_FUNC is_right_sstable_type,
     common::ObIArray<ObITable *> &tables) const

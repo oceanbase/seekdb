@@ -31,7 +31,6 @@ class ObSRTaaTIterImpl : public ObISparseRetrievalMergeIter
 public:
   ObSRTaaTIterImpl();
   virtual ~ObSRTaaTIterImpl() {}
-  virtual int get_next_row() override;
   virtual int get_next_rows(const int64_t capacity, int64_t &count) override;
   int init(
       ObSparseRetrievalMergeParam &iter_param,

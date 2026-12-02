@@ -797,12 +797,6 @@ public:
   virtual int gen_new_schema_version(const int64_t refreshed_schema_version,
                                      int64_t &schema_version) = 0;
 
-  // gen schema versions in [start_version, end_version] with specified schema version cnt.
-  // @param[out]:
-  // - schema_version: end_version
-  virtual int gen_batch_new_schema_versions(const int64_t refreshed_schema_version,
-              const int64_t version_cnt,
-              int64_t &schema_version) = 0;
   virtual int get_new_schema_version(int64_t &schema_version) = 0;
 
   virtual int get_ori_schema_version(const ObRefreshSchemaStatus &schema_status,
@@ -835,106 +829,8 @@ public:
   static int alloc_table_schema(const ObTableSchema &table, common::ObIAllocator &allocator,
                                 ObTableSchema *&allocated_table_schema);
 
-  /*----------- interfaces for latest schema start -----------*/
-  virtual int get_database_id(
-              common::ObISQLClient &sql_client,
-              const ObString &database_name,
-              uint64_t &database_id) = 0;
-
-  virtual int get_table_id(
-              common::ObISQLClient &sql_client,
-              const uint64_t database_id,
-              const uint64_t session_id,
-              const ObString &table_name,
-              uint64_t &table_id,
-              ObTableType &table_type,
-              int64_t &schema_version) = 0;
-
-  virtual int get_index_id(
-              common::ObISQLClient &sql_client,
-              const uint64_t database_id,
-              const ObString &index_name,
-              uint64_t &index_id) = 0;
-
-  virtual int get_mock_fk_parent_table_id(
-              common::ObISQLClient &sql_client,
-              const uint64_t database_id,
-              const ObString &table_name,
-              uint64_t &mock_fk_parent_table_id) = 0;
-
-  virtual int get_constraint_id(
-              common::ObISQLClient &sql_client,
-              const uint64_t database_id,
-              const ObString &constraint_name,
-              uint64_t &constraint_id) = 0;
-
-  virtual int get_foreign_key_id(
-              common::ObISQLClient &sql_client,
-              const uint64_t database_id,
-              const ObString &foreign_key_name,
-              uint64_t &foreign_key_id) = 0;
-
-  virtual int get_package_id(
-              common::ObISQLClient &sql_client,
-              const uint64_t database_id,
-              const ObString &package_name,
-              const ObPackageType package_type,
-              uint64_t &package_id) = 0;
-
-  virtual int get_routine_id(
-              common::ObISQLClient &sql_client,
-              const uint64_t database_id,
-              const uint64_t package_id,
-              const uint64_t overload,
-              const ObString &routine_name,
-              common::ObIArray<std::pair<uint64_t, share::schema::ObRoutineType>> &routine_pairs) = 0;
-
-  virtual int get_table_schema_versions(
-              common::ObISQLClient &sql_client,
-              const common::ObIArray<uint64_t> &table_ids,
-              common::ObIArray<ObSchemaIdVersion> &versions) = 0;
-
-  virtual int get_mock_fk_parent_table_schema_versions(
-              common::ObISQLClient &sql_client,
-              const common::ObIArray<uint64_t> &table_ids,
-              common::ObIArray<ObSchemaIdVersion> &versions) = 0;
-
-  virtual int get_table_index_infos(
-              common::ObIAllocator &allocator,
-              common::ObISQLClient &sql_client,
-              const uint64_t database_id,
-              const uint64_t data_table_id,
-              common::ObIArray<ObIndexSchemaInfo> &index_infos) = 0;
-  virtual bool schema_name_is_equal(
-               const ObString &src,
-               const ObString &dst,
-               const bool case_compare,
-               const bool compare_with_collation) = 0;
-
-  virtual int get_obj_priv_with_obj_id(
-              common::ObISQLClient &sql_client,
-              const uint64_t obj_id,
-              const uint64_t obj_type,
-              ObIArray<ObObjPriv> &obj_privs) = 0;
-
-  /*----------- interfaces for latest schema end -------------*/
 };
 
-// factory injection: implementation ObSchemaServiceSQLImpl now lives in the observer layer(can legally call sql),
-// observer registers creator/destroyer early during startup, so share-layer ObServerSchemaService does not need to
-// directly name the concrete class(avoids share->observer inversion)。
-typedef ObSchemaService *(*ObSchemaServiceCreator)();
-typedef void (*ObSchemaServiceDestroyer)(ObSchemaService *schema_service);
-class ObSchemaServiceFactory
-{
-public:
-  static void register_creator(ObSchemaServiceCreator creator, ObSchemaServiceDestroyer destroyer);
-  static ObSchemaService *create();
-  static void destroy(ObSchemaService *schema_service);
-private:
-  static ObSchemaServiceCreator creator_;
-  static ObSchemaServiceDestroyer destroyer_;
-};
 }//namespace schema
 }//namespace share
 }//namespace oceanbase

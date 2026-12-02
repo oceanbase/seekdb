@@ -1011,110 +1011,6 @@ int ObCharset::mb_wc(ObCollationType collation_type,
   return ret;
 }
 
-int ObCharset::display_len(ObCollationType collation_type,
-                           const ObString &mb, int64_t &width)
-{
-  int ret = OB_SUCCESS;
-  width = 0;
-  if (OB_UNLIKELY(collation_type <= CS_TYPE_INVALID ||
-                  collation_type >= CS_TYPE_MAX)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_ISNULL(get_charset(collation_type))) {
-    ret = OB_NOT_SUPPORTED;
-  } else {
-    const ObCharsetInfo *cs = get_charset(collation_type);
-    if (OB_ISNULL(cs->cset)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      const unsigned char *buf = reinterpret_cast<const unsigned char*>(mb.ptr());
-      int64_t buf_size = mb.length();
-      int64_t char_pos = 0;
-      bool found = false;
-
-      while (OB_SUCC(ret) && char_pos < buf_size && !found) {
-        ob_wc_t wc;
-        int bytes = cs->cset->mb_wc(cs, &wc, buf + char_pos, buf + buf_size);
-
-        if (bytes < 0) {
-          width = 1;
-          found = true;
-        } else {
-          int w = 0;
-          if (bytes > OB_CS_ILSEQ) {
-            w = ObCharset::is_cjk_charset(collation_type) ? mk_wcwidth_cjk(wc) : mk_wcwidth(wc);
-          }
-          if (w <= 0) {
-            w = 1;
-          }
-          if (OB_CS_ILSEQ == bytes) {
-            bytes = 1;
-          }
-          if (char_pos + bytes <= buf_size) {
-            width += w;
-            char_pos += bytes;
-          } else {
-            found = true;
-          }
-        }
-      }
-    }
-  }
-  return ret;
-}
-
-int ObCharset::max_display_width_charpos(ObCollationType collation_type, const char *mb, const int64_t mb_size,
-                                         const int64_t max_width, int64_t &char_pos, int64_t *total_width_ret)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(collation_type <= CS_TYPE_INVALID ||
-                  collation_type >= CS_TYPE_MAX)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_ISNULL(get_charset(collation_type))) {
-    ret = OB_NOT_SUPPORTED;
-  } else {
-    const ObCharsetInfo *cs = get_charset(collation_type);
-    if (OB_ISNULL(cs->cset)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      char_pos = 0;
-      const unsigned char *buf = reinterpret_cast<const unsigned char*>(mb);
-      bool found = false;
-      int64_t total_width = 0;
-
-      while (OB_SUCC(ret) && char_pos < mb_size && !found) {
-        ob_wc_t wc;
-        int bytes = cs->cset->mb_wc(cs, &wc, buf + char_pos, buf + mb_size);
-
-        if (bytes < 0) { // remain buf is too smalll
-          found = true;
-        } else {
-          int w = 0;
-          if (bytes > OB_CS_ILSEQ) {
-            w = ObCharset::is_cjk_charset(collation_type) ? mk_wcwidth_cjk(wc) : mk_wcwidth(wc);
-          }
-          if (w <= 0) {
-            w = 1;
-          }
-          if (OB_CS_ILSEQ == bytes) {
-            bytes = 1;
-          }
-          if (char_pos + bytes <= mb_size && total_width + w <= max_width) {
-            total_width += w;
-            char_pos += bytes;
-          } else {
-            found = true;
-          }
-        }
-      }
-
-      if (OB_SUCC(ret) && NULL != total_width_ret) {
-        *total_width_ret = total_width;
-      }
-    }
-  }
-  return ret;
-}
-
 
 int ObCharset::wc_mb(ObCollationType collation_type, int32_t wc, char *buff, int32_t buff_len, int32_t &length)
 {
@@ -1364,26 +1260,6 @@ ObCharsetType ObCharset::charset_type_by_coll(ObCollationType collation_type)
 
 
 
-ObCollationType ObCharset::ora_charset_type_to_coll_type(ObNlsCharsetId charset_id)
-{
-  ObCollationType coll_type = CS_TYPE_INVALID;
-  switch (charset_id)
-  {
-    case CHARSET_AL32UTF8_ID:
-    case CHARSET_UTF8_ID:
-      coll_type = CS_TYPE_UTF8MB4_BIN;
-      break;
-    default:
-      break;
-  }
-  return coll_type;
-}
-
-
-bool ObCharset::is_valid_nls_collation(ObNLSCollation nls_collation)
-{
-  return nls_collation > NLS_COLLATION_INVALID && nls_collation < NLS_COLLATION_MAX;
-}
 
 int ObCharset::charset_name_by_coll(const ObString &coll_name, ObString &cs_name)
 {
@@ -1417,42 +1293,6 @@ int ObCharset::charset_name_by_coll(ObCollationType collation_type, ObString &cs
   return ret;
 }
 
-
-int ObCharset::result_collation(
-    const ObCollationLevel collation_level1,
-    const ObCollationType collation_type1,
-    const ObCollationLevel collation_level2,
-    const ObCollationType collation_type2,
-    ObCollationLevel &res_level,
-    ObCollationType &res_type)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(CS_LEVEL_INVALID == collation_level1
-      || CS_LEVEL_INVALID == collation_level2
-      || CS_TYPE_INVALID == collation_type1
-      || CS_TYPE_INVALID == collation_type2)) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_WARN("invalid collation level or type", K(collation_level1), K(collation_type1), K(collation_level2), K(collation_type2));
-  } else if (collation_level1 == collation_level2) {
-    if (CS_LEVEL_EXPLICIT == collation_level1 && collation_type1 != collation_type2) {
-      // ERROR 1267 (HY000): Illegal mix of collations (utf8_general_ci,EXPLICIT) and (utf8_bin,EXPLICIT) for operation '='
-      ret = OB_CANT_AGGREGATE_2COLLATIONS;
-      // LOG_USER_ERROR(ret);
-    } else {
-      // just consider two collations: bin & general_ci.
-      // we must change the code below if we need to support more collations.
-      res_level = collation_level1;
-      res_type = (collation_type1 == collation_type2) ? collation_type1 : CS_TYPE_UTF8MB4_BIN;
-    }
-  } else if (collation_level1 < collation_level2) {
-    res_level = collation_level1;
-    res_type = collation_type1;
-  } else {
-    res_level = collation_level2;
-    res_type = collation_type2;
-  }
-  return ret;
-}
 
 int ObCharset::aggregate_collation_new(
     const ObCollationLevel collation_level1,
@@ -1844,7 +1684,7 @@ size_t ObCharset::casedn(const ObCollationType collation_type, ObString &src)
   size_t size = 0;
   if (!src.empty()) {
     size = casedn(collation_type, src.ptr(), src.length(), src.ptr(), src.length());
-    src.set_length(static_cast<int32_t>(size));
+    src = ObString(src.size(), static_cast<int32_t>(size), src.ptr());
   }
   return size;
 }
@@ -2586,6 +2426,41 @@ int ObCharset::init_charset()
 
 
 ObString ObCharsetUtils::const_str_for_ascii_[CHARSET_MAX][INT8_MAX + 1];
+
+int ObCharsetUtils::convert_with_replacement(const ObString &in_str,
+                                             ObCollationType in_cs_type,
+                                             ObCollationType out_cs_type,
+                                             char *buf, int32_t buf_len, uint32_t &result_len)
+{
+  int ret = OB_SUCCESS;
+  ret = ObCharset::charset_convert(in_cs_type, in_str.ptr(),
+        in_str.length(),out_cs_type, buf, buf_len, result_len);
+  if (OB_SUCCESS != ret) {
+    int32_t str_offset = 0;
+    int64_t buf_offset = 0;
+    ObString question_mark = ObCharsetUtils::get_const_str(out_cs_type, '?');
+    while (str_offset < in_str.length() && buf_offset + question_mark.length() <= buf_len) {
+      int64_t offset = ObCharset::charpos(in_cs_type, in_str.ptr() + str_offset,
+                                          in_str.length() - str_offset, 1);
+      ret = ObCharset::charset_convert(in_cs_type, in_str.ptr() + str_offset, offset, out_cs_type,
+                                       buf + buf_offset, buf_len - buf_offset, result_len);
+      str_offset += offset;
+      if (OB_SUCCESS == ret) {
+        buf_offset += result_len;
+      } else {
+        MEMCPY(buf + buf_offset, question_mark.ptr(), question_mark.length());
+        buf_offset += question_mark.length();
+      }
+    }
+    if (str_offset < in_str.length()) {
+      ret = OB_SIZE_OVERFLOW;
+    } else {
+      result_len = buf_offset;
+      ret = OB_SUCCESS;
+    }
+  }
+  return ret;
+}
 
 int ObCharsetUtils::remove_char_endspace(ObString &str,
                                          const ObCharsetInfo *charsetInfo) {

@@ -133,11 +133,6 @@
 #define DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client)    \
   auto &sql_client_retry_weak = sql_client;
 
-#define DEFINE_SQL_CLIENT_RETRY_WEAK_WITH_SNAPSHOT(sql_client, snapshot_timestamp)    \
-  auto &sql_client_retry_weak = sql_client;
-
-#define DEFINE_SQL_CLIENT_RETRY_WEAK_WITH_PARAMETER(sql_client, snapshot_timestamp, check_sys_variable)    \
-  auto &sql_client_retry_weak = sql_client;
 namespace oceanbase
 {
 namespace share
@@ -412,52 +407,10 @@ int ObSchemaServiceSQLImpl::gen_new_schema_version(
 {
   int ret = OB_SUCCESS;
   schema_version = OB_INVALID_VERSION;
-  const int64_t version_cnt = 1;
-  if (ob_batch_generate_schema_version()) {
-    auto *tsi_generator = GET_TSI(TSISchemaVersionGenerator);
-    if (OB_ISNULL(tsi_generator)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(tsi_generator->next_version(schema_version))) {
-    }
-  } else {
-    if (OB_FAIL(gen_runtime_new_schema_version_(refreshed_schema_version, version_cnt, schema_version))) {
-    }
+  if (OB_FAIL(gen_runtime_new_schema_version_(refreshed_schema_version, schema_version))) {
   }
   if (OB_SUCC(ret)) {
     LOG_INFO("new schema version", K(schema_version));
-  }
-  return ret;
-}
-
-int ObSchemaServiceSQLImpl::gen_batch_new_schema_versions(const int64_t refreshed_schema_version,
-    const int64_t version_cnt,
-    int64_t &schema_version)
-{
-  int ret = OB_SUCCESS;
-  schema_version = OB_INVALID_VERSION;
-  if (OB_UNLIKELY(version_cnt < 1)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_UNLIKELY(!ob_batch_generate_schema_version())) {
-    ret = OB_NOT_SUPPORTED;
-    LOG_WARN("this interface only works for parallel-enable ddl",
-             KR(ret), "thread_name", ob_get_origin_thread_name(),
-             K(ob_batch_generate_schema_version()));
-  } else {
-    auto *tsi_generator = GET_TSI(TSISchemaVersionGenerator);
-    int64_t end_schema_version = OB_INVALID_VERSION;
-    if (OB_ISNULL(tsi_generator)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(gen_runtime_new_schema_version_(refreshed_schema_version, version_cnt, end_schema_version))) {
-    } else {
-      int64_t start_schema_version = end_schema_version -
-              (version_cnt - 1) * ObSchemaVersionGenerator::SCHEMA_VERSION_INC_STEP;
-      if (OB_FAIL(tsi_generator->init(start_schema_version, end_schema_version))) {
-      } else {
-        schema_version = end_schema_version;
-        LOG_INFO("batch gen schema version", K(version_cnt),
-                 K(start_schema_version), K(end_schema_version));
-      }
-    }
   }
   return ret;
 }
@@ -466,45 +419,16 @@ int ObSchemaServiceSQLImpl::gen_batch_new_schema_versions(const int64_t refreshe
 // 1. lasted schema version(refreshed_schema_version, gen_schema_version)
 // 2. rs local timestamp
 int ObSchemaServiceSQLImpl::gen_runtime_new_schema_version_(const int64_t refreshed_schema_version,
-    const int64_t version_cnt,
     int64_t &schema_version)
 {
   int ret = OB_SUCCESS;
   schema_version = OB_INVALID_VERSION;
   SpinWLockGuard guard(rw_lock_);
-  if (OB_UNLIKELY(version_cnt < 1)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    int64_t tmp_refreshed_schem_version = std::max(refreshed_schema_version_, refreshed_schema_version);
-    if (OB_FAIL(gen_new_schema_version_(tmp_refreshed_schem_version,
-                gen_schema_version_, version_cnt, schema_version))) {
-    }
-    gen_schema_version_ = schema_version;
-  }
-  return ret;
-}
-
-int ObSchemaServiceSQLImpl::gen_new_schema_version_(
-    const int64_t refreshed_schema_version,
-    const int64_t gen_schema_version,
-    const int64_t version_cnt,
-    int64_t &schema_version)
-{
-  int ret = OB_SUCCESS;
-  schema_version = OB_INVALID_VERSION;
-  if (OB_UNLIKELY(version_cnt < 1)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    schema_version = std::max(refreshed_schema_version, gen_schema_version);
-    schema_version = std::max(schema_version + ObSchemaVersionGenerator::SCHEMA_VERSION_INC_STEP,
-                            ObTimeUtility::current_time());
-    /* format version */
-    schema_version /= ObSchemaVersionGenerator::SCHEMA_VERSION_INC_STEP;
-    schema_version *= ObSchemaVersionGenerator::SCHEMA_VERSION_INC_STEP;
-
-    schema_version += ((version_cnt - 1) * ObSchemaVersionGenerator::SCHEMA_VERSION_INC_STEP);
-
-  }
+  schema_version = std::max(std::max(refreshed_schema_version_, refreshed_schema_version),
+                            gen_schema_version_);
+  schema_version = std::max(schema_version + SCHEMA_VERSION_INC_STEP, ObTimeUtility::current_time());
+  schema_version -= schema_version % SCHEMA_VERSION_INC_STEP;
+  gen_schema_version_ = schema_version;
   return ret;
 }
 
@@ -527,9 +451,7 @@ int ObSchemaServiceSQLImpl::get_core_table_priorities(
   } else if (OB_FAIL(ObSchemaUtils::get_all_table_history_name(table_name,
                                                                schema_service_))) {
   } else {
-    const int64_t snapshot_timestamp = schema_status.snapshot_timestamp_;
-    bool check_sys_variable = false;  // to avoid cyclic dependence
-    DEFINE_SQL_CLIENT_RETRY_WEAK_WITH_PARAMETER(sql_client, snapshot_timestamp, check_sys_variable);
+    DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
     ObCoreTableProxy core_kv(table_name, sql_client_retry_weak);
     if (OB_FAIL(ret)) {
     } else if (OB_FAIL(core_kv.load())) {
@@ -605,9 +527,7 @@ int ObSchemaServiceSQLImpl::get_core_table_columns(
 {
   int ret = OB_SUCCESS;
   
-  const int64_t snapshot_timestamp = schema_status.snapshot_timestamp_;
-  bool check_sys_variable = false;  // to avoid cyclic dependence
-  DEFINE_SQL_CLIENT_RETRY_WEAK_WITH_PARAMETER(sql_client, snapshot_timestamp, check_sys_variable);
+  DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
   ObCoreTableProxy core_kv(OB_ALL_COLUMN_HISTORY_TNAME, sql_client_retry_weak);
   if (OB_FAIL(core_kv.load())) {
   } else {
@@ -754,9 +674,7 @@ int ObSchemaServiceSQLImpl::get_core_version(
   } else {
     core_schema_version = 0;
     
-    const int64_t snapshot_timestamp = schema_status.snapshot_timestamp_;
-    bool check_sys_variable = false;  // to avoid cyclic dependence
-    DEFINE_SQL_CLIENT_RETRY_WEAK_WITH_PARAMETER(sql_client, snapshot_timestamp, check_sys_variable);
+    DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
     ObGlobalStatProxy proxy(sql_client_retry_weak);
     if (OB_FAIL(proxy.get_core_schema_version(core_schema_version))) {
     }
@@ -792,9 +710,7 @@ int ObSchemaServiceSQLImpl::get_normal_schema_version(
     ret = OB_NOT_INIT;
   } else {
     normal_schema_version = OB_INVALID_VERSION;
-    const int64_t snapshot_timestamp = schema_status.snapshot_timestamp_;
-    bool check_sys_variable = false;
-    DEFINE_SQL_CLIENT_RETRY_WEAK_WITH_PARAMETER(sql_client, snapshot_timestamp, check_sys_variable);
+    DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
     ObGlobalStatProxy proxy(sql_client_retry_weak);
     if (OB_FAIL(proxy.get_normal_schema_version(normal_schema_version))) {
     }
@@ -812,9 +728,7 @@ int ObSchemaServiceSQLImpl::get_baseline_schema_version(
   if (!check_inner_stat()) {
     ret = OB_NOT_INIT;
   } else {
-    const int64_t snapshot_timestamp = schema_status.snapshot_timestamp_;
-    bool check_sys_variable = false;
-    DEFINE_SQL_CLIENT_RETRY_WEAK_WITH_PARAMETER(sql_client, snapshot_timestamp, check_sys_variable);
+    DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
     ObGlobalStatProxy proxy(sql_client_retry_weak);
     if (OB_FAIL(proxy.get_baseline_schema_version(baseline_schema_version))) {
     }
@@ -1079,10 +993,8 @@ int ObSchemaServiceSQLImpl::get_system_variable(const ObRefreshSchemaStatus &sch
   bool try_sys_variable = false;
   sqlclient::ObMySQLResult *result = NULL;
   ObSqlString sql;
-  const int64_t snapshot_timestamp = schema_status.snapshot_timestamp_;
-  bool check_sys_variable = false;
   
-  DEFINE_SQL_CLIENT_RETRY_WEAK_WITH_PARAMETER(sql_client, snapshot_timestamp, check_sys_variable);
+  DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
   if (var_name.empty()) {
     ret = OB_INVALID_ARGUMENT;
   } else {
@@ -1261,10 +1173,8 @@ int ObSchemaServiceSQLImpl::get_sys_variable_schema(
   ObSqlString sql;
   ObMySQLResult *result = NULL;
   int64_t fetch_version = OB_INVALID_VERSION;
-  const int64_t snapshot_timestamp = schema_status.snapshot_timestamp_;
-  bool check_sys_variable = false;
   
-  DEFINE_SQL_CLIENT_RETRY_WEAK_WITH_PARAMETER(sql_client, snapshot_timestamp, check_sys_variable);
+  DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
   if (OB_FAIL(fetch_sys_variable_version(sql_client, schema_status, schema_version, fetch_version))) {
   } else if (OB_INVALID_VERSION == fetch_version) {
     ret = OB_ERR_UNEXPECTED;
@@ -1335,7 +1245,6 @@ int ObSchemaServiceSQLImpl::fetch_all_column_info(
   SMART_VAR(ObMySQLProxy::MySQLResult, res) {
     ObMySQLResult *result = NULL;
     ObSqlString sql;
-    const int64_t snapshot_timestamp = schema_status.snapshot_timestamp_;
     
     if (INT64_MAX == schema_version) {
       if (OB_FAIL(sql.append_fmt(FETCH_ALL_COLUMN_SQL, OB_ALL_COLUMN_TNAME,
@@ -1368,7 +1277,7 @@ int ObSchemaServiceSQLImpl::fetch_all_column_info(
 
     if (OB_SUCC(ret)) {
       const bool check_deleted = (INT64_MAX != schema_version);
-      DEFINE_SQL_CLIENT_RETRY_WEAK_WITH_SNAPSHOT(sql_client, snapshot_timestamp);
+      DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
       if (OB_FAIL(sql_client_retry_weak.read(res, sql.ptr()))) {
       } else if (OB_UNLIKELY(NULL == (result = res.get_result()))) {
         ret = OB_ERR_UNEXPECTED;
@@ -1434,7 +1343,6 @@ int ObSchemaServiceSQLImpl::fetch_aux_tables(
     ObMySQLResult *result = NULL;
     ObSqlString sql;
     ObSqlString hint;
-    const int64_t snapshot_timestamp = schema_status.snapshot_timestamp_;
     
     const static char *FETCH_INDEX_SQL_FORMAT = "SELECT /*+ no_rewrite */ "\
                                                 "  r.table_id AS table_id, "\
@@ -1463,7 +1371,7 @@ int ObSchemaServiceSQLImpl::fetch_aux_tables(
     } else if (OB_FAIL(ObSchemaUtils::get_all_table_history_name(table_name,
                                                                  schema_service_))) {
     } else {
-      DEFINE_SQL_CLIENT_RETRY_WEAK_WITH_SNAPSHOT(sql_client, snapshot_timestamp);
+      DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
       if (OB_FAIL(sql.append_fmt(FETCH_INDEX_SQL_FORMAT,
                                  table_name,
                                  table_name,
@@ -1492,9 +1400,8 @@ int ObSchemaServiceSQLImpl::fetch_all_constraint_info(
   int ret = OB_SUCCESS;
   ObMySQLResult *result = NULL;
   ObSqlString sql;
-  const int64_t snapshot_timestamp = schema_status.snapshot_timestamp_;
   
-  DEFINE_SQL_CLIENT_RETRY_WEAK_WITH_SNAPSHOT(sql_client, snapshot_timestamp);
+  DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
 
   if (OB_SUCC(ret)) {
     SMART_VAR(ObMySQLProxy::MySQLResult, res) {
@@ -1573,7 +1480,6 @@ int ObSchemaServiceSQLImpl::fetch_all_part_info(
     const int64_t table_ids_size /*= 0 */)
 {
   int ret = OB_SUCCESS;
-  const int64_t snapshot_timestamp = schema_status.snapshot_timestamp_;
   
   if (NULL != table_ids && table_ids_size > 0) {
     ObSqlString sql;
@@ -1608,7 +1514,7 @@ int ObSchemaServiceSQLImpl::fetch_all_part_info(
       }
       if (OB_SUCC(ret)) {
         const bool check_deleted = (INT64_MAX != schema_version);
-        DEFINE_SQL_CLIENT_RETRY_WEAK_WITH_SNAPSHOT(sql_client, snapshot_timestamp);
+        DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
         if (OB_FAIL(sql_client_retry_weak.read(res, sql.ptr()))) {
         } else if (OB_UNLIKELY(NULL == (result = res.get_result()))) {
           ret = OB_ERR_UNEXPECTED;
@@ -1634,7 +1540,6 @@ int ObSchemaServiceSQLImpl::fetch_all_def_subpart_info(
     const int64_t table_ids_size /*= 0 */)
 {
   int ret = OB_SUCCESS;
-  const int64_t snapshot_timestamp = schema_status.snapshot_timestamp_;
   
   if (range_subpart_tables.count() > 0) {
     ObSqlString sql;
@@ -1671,7 +1576,7 @@ int ObSchemaServiceSQLImpl::fetch_all_def_subpart_info(
       }
       if (OB_SUCC(ret)) {
         const bool check_deleted = (INT64_MAX != schema_version);
-        DEFINE_SQL_CLIENT_RETRY_WEAK_WITH_SNAPSHOT(sql_client, snapshot_timestamp);
+        DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
         if (OB_FAIL(sql_client_retry_weak.read(res, sql.ptr()))) {
         } else if (OB_UNLIKELY(NULL == (result = res.get_result()))) {
           ret = OB_ERR_UNEXPECTED;
@@ -1696,7 +1601,6 @@ int ObSchemaServiceSQLImpl::fetch_all_subpart_info(
     const int64_t table_ids_size /*= 0 */)
 {
   int ret = OB_SUCCESS;
-  const int64_t snapshot_timestamp = schema_status.snapshot_timestamp_;
   
   if (range_subpart_tables.count() > 0) {
     ObSqlString sql;
@@ -1732,7 +1636,7 @@ int ObSchemaServiceSQLImpl::fetch_all_subpart_info(
       }
       if (OB_SUCC(ret)) {
         const bool check_deleted = (INT64_MAX != schema_version);
-        DEFINE_SQL_CLIENT_RETRY_WEAK_WITH_SNAPSHOT(sql_client, snapshot_timestamp);
+        DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
         if (OB_FAIL(sql_client_retry_weak.read(res, sql.ptr()))) {
         } else if (OB_UNLIKELY(NULL == (result = res.get_result()))) {
           ret = OB_ERR_UNEXPECTED;
@@ -2239,7 +2143,6 @@ int ObSchemaServiceSQLImpl::fetch_all_database_info(
   SMART_VAR(ObMySQLProxy::MySQLResult, res) {
     ObMySQLResult *result = NULL;
     ObSqlString sql;
-    const int64_t snapshot_timestamp = schema_status.snapshot_timestamp_;
     
 
     if (OB_FAIL(sql.append_fmt(FETCH_ALL_DATABASE_HISTORY_SQL, OB_ALL_DATABASE_HISTORY_TNAME,
@@ -2258,7 +2161,7 @@ int ObSchemaServiceSQLImpl::fetch_all_database_info(
     }
 
     if (OB_SUCC(ret)) {
-      DEFINE_SQL_CLIENT_RETRY_WEAK_WITH_SNAPSHOT(sql_client, snapshot_timestamp);
+      DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
       if (OB_FAIL(sql_client_retry_weak.read(res, sql.ptr()))) {
       } else if (OB_UNLIKELY(NULL == (result = res.get_result()))) {
         ret = OB_ERR_UNEXPECTED;
@@ -2280,8 +2183,7 @@ int ObSchemaServiceSQLImpl::fetch_all_table_info(const ObRefreshSchemaStatus &sc
 {
   int ret = OB_SUCCESS;
   ObSqlString sql;
-  const int64_t snapshot_timestamp = schema_status.snapshot_timestamp_;
-  DEFINE_SQL_CLIENT_RETRY_WEAK_WITH_SNAPSHOT(sql_client, snapshot_timestamp);
+  DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
   // schema_version == INT64_MAX means get all __all_table rather than __all_table_history,
   // system table's schema should read from __all_table
   
@@ -2447,8 +2349,7 @@ int ObSchemaServiceSQLImpl::get_increment_schema_operations(
     SMART_VAR(ObMySQLProxy::MySQLResult, res) {
       ObMySQLResult *result = NULL;
       schema_operations.reset();
-      const int64_t snapshot_timestamp = schema_status.snapshot_timestamp_;
-      DEFINE_SQL_CLIENT_RETRY_WEAK_WITH_SNAPSHOT(sql_client, snapshot_timestamp);
+      DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
       if (OB_FAIL(sql.append_fmt(FETCH_ALL_DDL_OPERATION_SQL_WITH_VERSION_RANGE
                                  " ORDER BY schema_version ASC",
                                  OB_ALL_DDL_OPERATION_TNAME,
@@ -2517,8 +2418,7 @@ int ObSchemaServiceSQLImpl::check_sys_schema_change(
         }
       }
 
-      const int64_t snapshot_timestamp = schema_status.snapshot_timestamp_;
-      DEFINE_SQL_CLIENT_RETRY_WEAK_WITH_SNAPSHOT(sql_client, snapshot_timestamp);
+      DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
       if (OB_FAIL(ret)) {
       } else if (OB_FAIL(sql_client_retry_weak.read(res, sql.ptr()))) {
       } else if (OB_UNLIKELY(NULL == (result = res.get_result()))) {
@@ -2547,9 +2447,7 @@ int ObSchemaServiceSQLImpl::fetch_schema_version(
   SMART_VAR(ObMySQLProxy::MySQLResult, res) {
     ObMySQLResult *result = NULL;
     int64_t begin_time = ::oceanbase::common::ObTimeUtility::current_time();
-    const int64_t snapshot_timestamp = schema_status.snapshot_timestamp_;
-    bool check_sys_variable = false;
-    DEFINE_SQL_CLIENT_RETRY_WEAK_WITH_PARAMETER(sql_client, snapshot_timestamp, check_sys_variable);
+    DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
     ret = sql.append_fmt("SELECT MAX(schema_version) as version, host_ip() as myip, rpc_port() as myport FROM %s",
                          OB_ALL_DDL_OPERATION_TNAME);
 
@@ -2962,7 +2860,6 @@ int ObSchemaServiceSQLImpl::fetch_all_outline_info(
   SMART_VAR(ObMySQLProxy::MySQLResult, res) {
     ObMySQLResult *result = NULL;
     ObSqlString sql;
-    const int64_t snapshot_timestamp = schema_status.snapshot_timestamp_;
     
 
     if (OB_FAIL(sql.append_fmt(FETCH_ALL_OUTLINE_HISTORY_SQL,
@@ -2991,7 +2888,7 @@ int ObSchemaServiceSQLImpl::fetch_all_outline_info(
     }
 
     if (OB_SUCC(ret)) {
-      DEFINE_SQL_CLIENT_RETRY_WEAK_WITH_SNAPSHOT(sql_client, snapshot_timestamp);
+      DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
       if (OB_FAIL(sql_client_retry_weak.read(res, sql.ptr()))) {
       } else if (OB_UNLIKELY(NULL == (result = res.get_result()))) {
         ret = OB_ERR_UNEXPECTED;
@@ -3116,7 +3013,6 @@ int ObSchemaServiceSQLImpl::fetch_all_routine_info(
   SMART_VAR(ObMySQLProxy::MySQLResult, res) {
     ObMySQLResult *result = NULL;
     ObSqlString sql;
-    const int64_t snapshot_timestamp = schema_status.snapshot_timestamp_;
     
     if (OB_FAIL(sql.append_fmt(FETCH_ALL_ROUTINE_HISTORY_SQL, OB_ALL_ROUTINE_HISTORY_TNAME,
                                OB_INVALID_RUNTIME_ID))) {
@@ -3141,7 +3037,7 @@ int ObSchemaServiceSQLImpl::fetch_all_routine_info(
     }
 
     if (OB_SUCC(ret)) {
-      DEFINE_SQL_CLIENT_RETRY_WEAK_WITH_SNAPSHOT(sql_client, snapshot_timestamp);
+      DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
       if (OB_FAIL(sql_client_retry_weak.read(res, sql.ptr()))) {
       } else if (OB_UNLIKELY(NULL == (result = res.get_result()))) {
         ret = OB_ERR_UNEXPECTED;
@@ -3163,7 +3059,6 @@ int ObSchemaServiceSQLImpl::fetch_all_routine_param_info(const ObRefreshSchemaSt
   SMART_VAR(ObMySQLProxy::MySQLResult, res) {
     ObMySQLResult *result = NULL;
     ObSqlString sql;
-    const int64_t snapshot_timestamp = schema_status.snapshot_timestamp_;
     
     if (OB_FAIL(sql.append_fmt(FETCH_ALL_ROUTINE_PARAM_HISTORY_SQL, OB_ALL_ROUTINE_PARAM_HISTORY_TNAME,
                                OB_INVALID_RUNTIME_ID))) {
@@ -3187,7 +3082,7 @@ int ObSchemaServiceSQLImpl::fetch_all_routine_param_info(const ObRefreshSchemaSt
       }
     }
     if (OB_SUCC(ret)) {
-      DEFINE_SQL_CLIENT_RETRY_WEAK_WITH_SNAPSHOT(sql_client, snapshot_timestamp);
+      DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
       if (OB_FAIL(sql_client_retry_weak.read(res, sql.ptr()))) {
       } else if (OB_UNLIKELY(NULL == (result = res.get_result()))) {
         ret = OB_ERR_UNEXPECTED;
@@ -3211,7 +3106,6 @@ int ObSchemaServiceSQLImpl::fetch_all_user_info(
     ObMySQLResult *result = NULL;
     ObSqlString sql;
     const bool is_full_schema = (NULL != user_keys && users_size > 0) ? false : true;
-    const int64_t snapshot_timestamp = schema_status.snapshot_timestamp_;
     
     if (OB_FAIL(sql.append_fmt(FETCH_ALL_USER_HISTORY_SQL, OB_ALL_USER_HISTORY_TNAME,
                                OB_INVALID_RUNTIME_ID))) {
@@ -3238,7 +3132,7 @@ int ObSchemaServiceSQLImpl::fetch_all_user_info(
     }
 
     if (OB_SUCC(ret)) {
-      DEFINE_SQL_CLIENT_RETRY_WEAK_WITH_SNAPSHOT(sql_client, snapshot_timestamp);
+      DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
       if (OB_FAIL(sql_client_retry_weak.read(res, sql.ptr()))) {
       } else if (OB_UNLIKELY(NULL == (result = res.get_result()))) {
         ret = OB_ERR_UNEXPECTED;
@@ -3285,9 +3179,8 @@ int ObSchemaServiceSQLImpl::fetch_all_package_info(
   SMART_VAR(ObMySQLProxy::MySQLResult, res) {
     ObMySQLResult *result = NULL;
     ObSqlString sql;
-    const int64_t snapshot_timestamp = schema_status.snapshot_timestamp_;
     
-    DEFINE_SQL_CLIENT_RETRY_WEAK_WITH_SNAPSHOT(sql_client, snapshot_timestamp);
+    DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
 
     if (OB_FAIL(
         sql.append_fmt(FETCH_ALL_PACKAGE_HISTORY_SQL, OB_ALL_PACKAGE_HISTORY_TNAME,
@@ -3337,9 +3230,8 @@ int ObSchemaServiceSQLImpl::fetch_all_trigger_info(
   SMART_VAR(ObMySQLProxy::MySQLResult, res) {
     ObMySQLResult *result = NULL;
     ObSqlString sql;
-    const int64_t snapshot_timestamp = schema_status.snapshot_timestamp_;
     
-    DEFINE_SQL_CLIENT_RETRY_WEAK_WITH_SNAPSHOT(sql_client, snapshot_timestamp);
+    DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
 
     if (OB_FAIL(
         sql.append_fmt(FETCH_ALL_TRIGGER_HISTORY_SQL, OB_ALL_TRIGGER_HISTORY_TNAME,
@@ -3394,7 +3286,6 @@ int ObSchemaServiceSQLImpl::fetch_role_grantee_map_info(
     ObMySQLResult *result = NULL;
     ObSqlString sql;
     const bool is_full_schema = (NULL != user_keys && users_size > 0) ? false : true;
-    const int64_t snapshot_timestamp = schema_status.snapshot_timestamp_;
     
     bool is_need_inc_fetch = false; // control generation logic of sql
     if (OB_FAIL(sql.append_fmt(FETCH_ALL_ROLE_GRANTEE_MAP_HISTORY_SQL, OB_ALL_ROLE_GRANTEE_MAP_HISTORY_TNAME,
@@ -3441,7 +3332,7 @@ int ObSchemaServiceSQLImpl::fetch_role_grantee_map_info(
     }
 
     if (OB_SUCC(ret) && !sql.empty()) {
-      DEFINE_SQL_CLIENT_RETRY_WEAK_WITH_SNAPSHOT(sql_client, snapshot_timestamp);
+      DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
       if (OB_FAIL(sql_client_retry_weak.read(res, sql.ptr()))) {
       } else if (OB_UNLIKELY(NULL == (result = res.get_result()))) {
         ret = OB_ERR_UNEXPECTED;
@@ -3484,9 +3375,7 @@ int ObSchemaServiceSQLImpl::fetch_sys_variable_version(
                                OB_ALL_SYS_VARIABLE_HISTORY_TNAME,
                                schema_version))) {
     } else {
-      const int64_t snapshot_timestamp = schema_status.snapshot_timestamp_;
-      bool check_sys_variable = false;
-      DEFINE_SQL_CLIENT_RETRY_WEAK_WITH_PARAMETER(sql_client, snapshot_timestamp, check_sys_variable);
+      DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
       if (OB_FAIL(sql_client_retry_weak.read(res, sql.ptr()))) {
       } else if (OB_UNLIKELY(NULL == (result = res.get_result()))) {
         ret = OB_ERR_UNEXPECTED;
@@ -3521,7 +3410,6 @@ int ObSchemaServiceSQLImpl::fetch_tables(
   ObSqlString sql;
   bool is_increase_schema = (NULL != schema_keys && schema_key_size > 0);
   const int64_t orig_cnt = schema_array.count();
-  const int64_t snapshot_timestamp = schema_status.snapshot_timestamp_;
   
   const char *table_name = NULL;
   int64_t start_time = ObTimeUtility::current_time();
@@ -3555,7 +3443,7 @@ int ObSchemaServiceSQLImpl::fetch_tables(
     }
     if (OB_SUCC(ret)) {
       SMART_VAR(ObMySQLProxy::MySQLResult, res) {
-        DEFINE_SQL_CLIENT_RETRY_WEAK_WITH_SNAPSHOT(sql_client, snapshot_timestamp);
+        DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
         const bool check_deleted = true; // not used
         if (OB_FAIL(sql_client_retry_weak.read(res, sql.ptr()))) {
         } else if (OB_UNLIKELY(NULL == (result = res.get_result()))) {
@@ -3630,7 +3518,6 @@ int ObSchemaServiceSQLImpl::fetch_tables(
     SMART_VAR(ObMySQLProxy::MySQLResult, res) {                         \
       ObMySQLResult *result = NULL;                                       \
       ObSqlString sql;                                                    \
-      const int64_t snapshot_timestamp = schema_status.snapshot_timestamp_; \
       const char *sql_str_fmt = "SELECT * FROM %s"; \
       if (OB_FAIL(sql.append_fmt(sql_str_fmt, table_name_str))) {  \
         LOG_WARN("append sql failed", K(ret));                            \
@@ -3644,7 +3531,7 @@ int ObSchemaServiceSQLImpl::fetch_tables(
         }                                                                               \
       }                                                                                 \
       if (OB_SUCC(ret)) {                                                               \
-        DEFINE_SQL_CLIENT_RETRY_WEAK_WITH_SNAPSHOT(sql_client, snapshot_timestamp);     \
+        DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);     \
         if (OB_FAIL(sql.append(" ORDER BY "#SCHEMA"_id desc,                              \
                                schema_version desc"))) {                                                  \
           LOG_WARN("sql append failed", K(ret));                                                          \
@@ -3685,9 +3572,8 @@ int ObSchemaServiceSQLImpl::fetch_all_mock_fk_parent_table_info(
     SMART_VAR(ObMySQLProxy::MySQLResult, res) {
       ObMySQLResult *result = NULL;
       ObSqlString sql;
-      const int64_t snapshot_timestamp = schema_status.snapshot_timestamp_;
       
-      DEFINE_SQL_CLIENT_RETRY_WEAK_WITH_SNAPSHOT(sql_client, snapshot_timestamp);
+      DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
       if (OB_FAIL(sql.append_fmt(FETCH_ALL_MOCK_FK_PARENT_TABLE_HISTORY_SQL, OB_ALL_MOCK_FK_PARENT_TABLE_HISTORY_TNAME,
                                  OB_INVALID_RUNTIME_ID))) {
       } else if (NULL != schema_keys && schema_key_size > 0) {
@@ -3745,9 +3631,8 @@ int ObSchemaServiceSQLImpl::fetch_mock_fk_parent_table_column_info(
   SMART_VAR(ObMySQLProxy::MySQLResult, res) {
     ObMySQLResult *result = NULL;
     ObSqlString sql;
-    const int64_t snapshot_timestamp = schema_status.snapshot_timestamp_;
     
-    DEFINE_SQL_CLIENT_RETRY_WEAK_WITH_SNAPSHOT(sql_client, snapshot_timestamp);
+    DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
     if (OB_FAIL(sql.append_fmt(COMMON_SCHEMA_SQL,
                                OB_ALL_MOCK_FK_PARENT_TABLE_COLUMN_HISTORY_TNAME,
                                OB_INVALID_RUNTIME_ID))) {
@@ -3778,7 +3663,6 @@ int ObSchemaServiceSQLImpl::fetch_db_privs(
   SMART_VAR(ObMySQLProxy::MySQLResult, res) {
     ObMySQLResult *result = NULL;
     ObSqlString sql;
-    const int64_t snapshot_timestamp = schema_status.snapshot_timestamp_;
     
     if (OB_FAIL(sql.append_fmt(FETCH_ALL_DB_PRIV_HISTORY_SQL,
                                OB_ALL_DATABASE_PRIVILEGE_HISTORY_TNAME,
@@ -3791,7 +3675,7 @@ int ObSchemaServiceSQLImpl::fetch_db_privs(
       }
     }
     if (OB_SUCC(ret)) {
-      DEFINE_SQL_CLIENT_RETRY_WEAK_WITH_SNAPSHOT(sql_client, snapshot_timestamp);
+      DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
       if (OB_FAIL(sql.append(" ORDER BY user_id desc, \
                              BINARY database_name desc, schema_version desc"))) {
       } else if (OB_FAIL(sql_client_retry_weak.read(res, sql.ptr()))) {
@@ -3817,7 +3701,6 @@ int ObSchemaServiceSQLImpl::fetch_sys_privs(
   SMART_VAR(ObMySQLProxy::MySQLResult, res) {
     ObMySQLResult *result = NULL;
     ObSqlString sql;
-    const int64_t snapshot_timestamp = schema_status.snapshot_timestamp_;
     
     if (OB_FAIL(sql.append_fmt(FETCH_ALL_SYS_PRIV_HISTORY_SQL,
                                OB_ALL_SYSAUTH_HISTORY_TNAME,
@@ -3829,7 +3712,7 @@ int ObSchemaServiceSQLImpl::fetch_sys_privs(
       }
     }
     if (OB_SUCC(ret)) {
-      DEFINE_SQL_CLIENT_RETRY_WEAK_WITH_SNAPSHOT(sql_client, snapshot_timestamp);
+      DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
       if (OB_FAIL(sql.append(
         " ORDER BY grantee_id desc, priv_id desc, schema_version desc"))) {
       } else if (OB_FAIL(sql_client_retry_weak.read(res, sql.ptr()))) {
@@ -3857,7 +3740,6 @@ int ObSchemaServiceSQLImpl::fetch_table_privs(
   SMART_VAR(ObMySQLProxy::MySQLResult, res) {
     ObMySQLResult *result = NULL;
     ObSqlString sql;
-    const int64_t snapshot_timestamp = schema_status.snapshot_timestamp_;
     
     if (OB_FAIL(sql.append_fmt(FETCH_ALL_TABLE_PRIV_HISTORY_SQL, OB_ALL_TABLE_PRIVILEGE_HISTORY_TNAME,
                                OB_INVALID_RUNTIME_ID))) {
@@ -3870,7 +3752,7 @@ int ObSchemaServiceSQLImpl::fetch_table_privs(
       }
     }
     if (OB_SUCC(ret)) {
-      DEFINE_SQL_CLIENT_RETRY_WEAK_WITH_SNAPSHOT(sql_client, snapshot_timestamp);
+      DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
       if (OB_FAIL(sql.append(" ORDER BY user_id desc, \
                              BINARY database_name desc, BINARY table_name desc, schema_version desc"))) {
       } else if (OB_FAIL(sql_client_retry_weak.read(res, sql.ptr()))) {
@@ -3897,7 +3779,6 @@ int ObSchemaServiceSQLImpl::fetch_routine_privs(
   SMART_VAR(ObMySQLProxy::MySQLResult, res) {
     ObMySQLResult *result = NULL;
     ObSqlString sql;
-    const int64_t snapshot_timestamp = schema_status.snapshot_timestamp_;
     
     if (OB_FAIL(sql.append_fmt(FETCH_ALL_ROUTINE_PRIV_HISTORY_SQL, OB_ALL_ROUTINE_PRIVILEGE_HISTORY_TNAME,
                                OB_INVALID_RUNTIME_ID))) {
@@ -3910,7 +3791,7 @@ int ObSchemaServiceSQLImpl::fetch_routine_privs(
       }
     }
     if (OB_SUCC(ret)) {
-      DEFINE_SQL_CLIENT_RETRY_WEAK_WITH_SNAPSHOT(sql_client, snapshot_timestamp);
+      DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
       if (OB_FAIL(sql.append(" ORDER BY user_id desc," \
                              "BINARY database_name desc, BINARY routine_name desc, " \
                              "routine_type desc, schema_version desc"))) {
@@ -3938,7 +3819,6 @@ int ObSchemaServiceSQLImpl::fetch_obj_privs(
   SMART_VAR(ObMySQLProxy::MySQLResult, res) {
     ObMySQLResult *result = NULL;
     ObSqlString sql;
-    const int64_t snapshot_timestamp = schema_status.snapshot_timestamp_;
     
     if (OB_FAIL(sql.append_fmt(FETCH_ALL_OBJ_PRIV_HISTORY_SQL, OB_ALL_OBJAUTH_HISTORY_TNAME,
                                OB_INVALID_RUNTIME_ID))) {
@@ -3950,7 +3830,7 @@ int ObSchemaServiceSQLImpl::fetch_obj_privs(
       }
     }
     if (OB_SUCC(ret)) {
-      DEFINE_SQL_CLIENT_RETRY_WEAK_WITH_SNAPSHOT(sql_client, snapshot_timestamp);
+      DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
       if (OB_FAIL(sql.append(" ORDER BY obj_id desc, objtype desc, col_id desc,\
                               grantor_id desc, grantee_id desc, priv_id desc,\
                               schema_version desc"))) {
@@ -3978,7 +3858,6 @@ int ObSchemaServiceSQLImpl::fetch_obj_mysql_privs(
   SMART_VAR(ObMySQLProxy::MySQLResult, res) {
     ObMySQLResult *result = NULL;
     ObSqlString sql;
-    const int64_t snapshot_timestamp = schema_status.snapshot_timestamp_;
     
     if (OB_FAIL(sql.append_fmt(FETCH_ALL_OBJ_MYSQL_PRIV_HISTORY_SQL, OB_ALL_OBJAUTH_MYSQL_HISTORY_TNAME,
                               OB_INVALID_RUNTIME_ID))) {
@@ -3989,7 +3868,7 @@ int ObSchemaServiceSQLImpl::fetch_obj_mysql_privs(
       }
     }
     if (OB_SUCC(ret)) {
-      DEFINE_SQL_CLIENT_RETRY_WEAK_WITH_SNAPSHOT(sql_client, snapshot_timestamp);
+      DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
       if (OB_FAIL(sql.append(" ORDER BY user_id desc, obj_name desc, obj_type desc, schema_version desc"))) {
       } else if (OB_FAIL(sql_client_retry_weak.read(res, sql.ptr()))) {
       } else if (OB_UNLIKELY(NULL == (result = res.get_result()))) {
@@ -4013,7 +3892,6 @@ int ObSchemaServiceSQLImpl::fetch_column_privs(
   SMART_VAR(ObMySQLProxy::MySQLResult, res) {
     ObMySQLResult *result = NULL;
     ObSqlString sql;
-    const int64_t snapshot_timestamp = schema_status.snapshot_timestamp_;
     
     if (OB_FAIL(sql.append_fmt(FETCH_ALL_COLUMN_PRIV_HISTORY_SQL, OB_ALL_COLUMN_PRIVILEGE_HISTORY_TNAME,
                                OB_INVALID_RUNTIME_ID))) {
@@ -4025,7 +3903,7 @@ int ObSchemaServiceSQLImpl::fetch_column_privs(
       }
     }
     if (OB_SUCC(ret)) {
-      DEFINE_SQL_CLIENT_RETRY_WEAK_WITH_SNAPSHOT(sql_client, snapshot_timestamp);
+      DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
       if (OB_FAIL(sql.append(" ORDER BY priv_id desc, schema_version desc"))) {
       } else if (OB_FAIL(sql_client_retry_weak.read(res, sql.ptr()))) {
       } else if (OB_UNLIKELY(NULL == (result = res.get_result()))) {
@@ -4117,7 +3995,6 @@ int ObSchemaServiceSQLImpl::fetch_table_info(
 {
   int ret = OB_SUCCESS;
   ObSqlString sql;
-  const int64_t snapshot_timestamp = schema_status.snapshot_timestamp_;
   
   const char *table_name = NULL;
   if (!check_inner_stat()) {
@@ -4134,7 +4011,7 @@ int ObSchemaServiceSQLImpl::fetch_table_info(
     const bool check_deleted = true;
     SMART_VAR(ObMySQLProxy::MySQLResult, res) {
       ObMySQLResult *result = NULL;
-      DEFINE_SQL_CLIENT_RETRY_WEAK_WITH_SNAPSHOT(sql_client, snapshot_timestamp);
+      DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
       if (OB_FAIL(sql_client_retry_weak.read(res, sql.ptr()))) {
       } else if (OB_UNLIKELY(NULL == (result = res.get_result()))) {
         ret = OB_ERR_UNEXPECTED;
@@ -4156,7 +4033,6 @@ int ObSchemaServiceSQLImpl::fetch_column_info(const ObRefreshSchemaStatus &schem
   SMART_VAR(ObMySQLProxy::MySQLResult, res) {
     ObMySQLResult *result = NULL;
     ObSqlString sql;
-    const int64_t snapshot_timestamp = schema_status.snapshot_timestamp_;
     
     if (OB_FAIL(sql.append_fmt(FETCH_ALL_COLUMN_HISTORY_SQL, OB_ALL_COLUMN_HISTORY_TNAME,
                                OB_INVALID_RUNTIME_ID))) {
@@ -4166,7 +4042,7 @@ int ObSchemaServiceSQLImpl::fetch_column_info(const ObRefreshSchemaStatus &schem
                                       schema_version))) {
     } else {
       const bool check_deleted = true;
-      DEFINE_SQL_CLIENT_RETRY_WEAK_WITH_SNAPSHOT(sql_client, snapshot_timestamp);
+      DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
       if (OB_FAIL(sql_client_retry_weak.read(res, sql.ptr()))) {
       } else if (OB_UNLIKELY(NULL == (result = res.get_result()))) {
         ret = OB_ERR_UNEXPECTED;
@@ -4189,7 +4065,6 @@ int ObSchemaServiceSQLImpl::fetch_constraint_info(
     SMART_VAR(ObMySQLProxy::MySQLResult, res) {
       ObMySQLResult *result = NULL;
       ObSqlString sql;
-      const int64_t snapshot_timestamp = schema_status.snapshot_timestamp_;
       
       if (OB_FAIL(sql.append_fmt(FETCH_ALL_CONSTRAINT_HISTORY_SQL, OB_ALL_CONSTRAINT_HISTORY_TNAME,
                                  OB_INVALID_RUNTIME_ID))) {
@@ -4199,7 +4074,7 @@ int ObSchemaServiceSQLImpl::fetch_constraint_info(
                                         schema_version))) {
       } else {
         const bool check_deleted = true;
-        DEFINE_SQL_CLIENT_RETRY_WEAK_WITH_SNAPSHOT(sql_client, snapshot_timestamp);
+        DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
         if (OB_FAIL(sql_client_retry_weak.read(res, sql.ptr()))) {
         } else if (OB_UNLIKELY(NULL == (result = res.get_result()))) {
           ret = OB_ERR_UNEXPECTED;
@@ -4230,9 +4105,8 @@ int ObSchemaServiceSQLImpl::fetch_constraint_column_info(const ObRefreshSchemaSt
   SMART_VAR(ObMySQLProxy::MySQLResult, res) {
     ObMySQLResult *result = NULL;
     ObSqlString sql;
-    const int64_t snapshot_timestamp = schema_status.snapshot_timestamp_;
     
-    DEFINE_SQL_CLIENT_RETRY_WEAK_WITH_SNAPSHOT(sql_client, snapshot_timestamp);
+    DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
 
     if (OB_FAIL(sql.append_fmt(FETCH_ALL_CONSTRAINT_COLUMN_HISTORY_SQL, OB_ALL_CONSTRAINT_COLUMN_HISTORY_TNAME,
                                OB_INVALID_RUNTIME_ID))) {
@@ -4328,7 +4202,6 @@ int ObSchemaServiceSQLImpl::fetch_part_info(
   int ret = OB_SUCCESS;
   ObMySQLResult *result = NULL;
   ObSqlString sql;
-  const int64_t snapshot_timestamp = schema_status.snapshot_timestamp_;
   
   if (OB_ISNULL(schema)) {
     ret = OB_ERR_UNEXPECTED;
@@ -4348,7 +4221,7 @@ int ObSchemaServiceSQLImpl::fetch_part_info(
       } else if (OB_FAIL(sql.append_fmt(" ORDER BY table_id, part_id, schema_version"))) {
       } else {
         const bool check_deleted = true;
-        DEFINE_SQL_CLIENT_RETRY_WEAK_WITH_SNAPSHOT(sql_client, snapshot_timestamp);
+        DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
         if (OB_FAIL(sql_client_retry_weak.read(res, sql.ptr()))) {
         } else if (OB_UNLIKELY(NULL == (result = res.get_result()))) {
           ret = OB_ERR_UNEXPECTED;
@@ -4372,7 +4245,6 @@ int ObSchemaServiceSQLImpl::fetch_sub_part_info(
   int ret = OB_SUCCESS;
   ObMySQLResult *result = NULL;
   ObSqlString sql;
-  const int64_t snapshot_timestamp = schema_status.snapshot_timestamp_;
   
   if (OB_ISNULL(schema)) {
     ret = OB_ERR_UNEXPECTED;
@@ -4391,7 +4263,7 @@ int ObSchemaServiceSQLImpl::fetch_sub_part_info(
                                         schema_version))) {
       } else {
         const bool check_deleted = true;
-        DEFINE_SQL_CLIENT_RETRY_WEAK_WITH_SNAPSHOT(sql_client, snapshot_timestamp);
+        DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
         if (OB_FAIL(sql_client_retry_weak.read(res, sql.ptr()))) {
         } else if (OB_UNLIKELY(NULL == (result = res.get_result()))) {
           ret = OB_ERR_UNEXPECTED;
@@ -4413,7 +4285,7 @@ int ObSchemaServiceSQLImpl::fetch_sub_part_info(
                  schema_version))) {
       } else {
         const bool check_deleted = true;
-        DEFINE_SQL_CLIENT_RETRY_WEAK_WITH_SNAPSHOT(sql_client, snapshot_timestamp);
+        DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
         if (OB_FAIL(sql_client_retry_weak.read(res, sql.ptr()))) {
         } else if (OB_UNLIKELY(NULL == (result = res.get_result()))) {
           ret = OB_ERR_UNEXPECTED;
@@ -4736,8 +4608,7 @@ int ObSchemaServiceSQLImpl::fetch_foreign_key_info(
   bool has_error = false;
   ObMySQLResult *result = NULL;
   ObSqlString sql;
-  const int64_t snapshot_timestamp = schema_status.snapshot_timestamp_;
-  DEFINE_SQL_CLIENT_RETRY_WEAK_WITH_SNAPSHOT(sql_client, snapshot_timestamp);
+  DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
   
   if (OB_SUCC(ret)) {
     SMART_VAR(ObMySQLProxy::MySQLResult, res) {
@@ -4776,9 +4647,8 @@ int ObSchemaServiceSQLImpl::fetch_foreign_key_column_info(
   SMART_VAR(ObMySQLProxy::MySQLResult, res) {
     ObMySQLResult *result = NULL;
     ObSqlString sql;
-    const int64_t snapshot_timestamp = schema_status.snapshot_timestamp_;
     
-    DEFINE_SQL_CLIENT_RETRY_WEAK_WITH_SNAPSHOT(sql_client, snapshot_timestamp);
+    DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
     if (OB_FAIL(sql.append_fmt(FETCH_ALL_FOREIGN_KEY_COLUMN_HISTORY_SQL, OB_ALL_FOREIGN_KEY_COLUMN_HISTORY_TNAME,
                                OB_INVALID_RUNTIME_ID))) {
     } else if (OB_FAIL(sql.append_fmt(" AND foreign_key_id = %" PRIu64 " AND schema_version <= %" PRId64 " ORDER BY position ASC, schema_version DESC",
@@ -4802,12 +4672,11 @@ int ObSchemaServiceSQLImpl::fetch_foreign_key_array_for_simple_table_schemas(
     const int64_t table_ids_size)
 {
   int ret = OB_SUCCESS;
-  const int64_t snapshot_timestamp = schema_status.snapshot_timestamp_;
   if (OB_NOT_NULL(table_ids) && table_ids_size > 0) {
     ObSqlString sql;
     SMART_VAR(ObMySQLProxy::MySQLResult, res) {
       ObMySQLResult *result = NULL;
-      DEFINE_SQL_CLIENT_RETRY_WEAK_WITH_SNAPSHOT(sql_client, snapshot_timestamp);
+      DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
       
       // FIXME: The following SQL will cause full table scan, which it's poor performance when the amount of table data is large.
       if (OB_FAIL(sql.append_fmt(FETCH_TABLE_ID_AND_NAME_FROM_ALL_FOREIGN_KEY_SQL, OB_ALL_FOREIGN_KEY_HISTORY_TNAME,
@@ -4836,8 +4705,7 @@ int ObSchemaServiceSQLImpl::fetch_trigger_list(const ObRefreshSchemaStatus &sche
   int ret = OB_SUCCESS;
   ObMySQLResult *result = NULL;
   ObSqlString sql;
-  const int64_t snapshot_timestamp = schema_status.snapshot_timestamp_;
-  DEFINE_SQL_CLIENT_RETRY_WEAK_WITH_SNAPSHOT(sql_client, snapshot_timestamp);
+  DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
   
   SMART_VAR(ObMySQLProxy::MySQLResult, res) {
     if (OB_FAIL(sql.append_fmt(FETCH_ALL_TRIGGER_ID_HISTORY_SQL, OB_ALL_TRIGGER_HISTORY_TNAME,
@@ -4866,13 +4734,12 @@ int ObSchemaServiceSQLImpl::fetch_constraint_array_for_simple_table_schemas(cons
                                                                             const int64_t table_ids_size)
 {
   int ret = OB_SUCCESS;
-  const int64_t snapshot_timestamp = schema_status.snapshot_timestamp_;
   
   if (OB_NOT_NULL(table_ids) && table_ids_size > 0) {
     ObSqlString sql;
     SMART_VAR(ObMySQLProxy::MySQLResult, res) {
       ObMySQLResult *result = NULL;
-      DEFINE_SQL_CLIENT_RETRY_WEAK_WITH_SNAPSHOT(sql_client, snapshot_timestamp);
+      DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
       if (OB_FAIL(sql.append_fmt(FETCH_TABLE_ID_AND_CST_NAME_FROM_ALL_CONSTRAINT_HISTORY_SQL, OB_ALL_CONSTRAINT_HISTORY_TNAME,
                          OB_INVALID_RUNTIME_ID))) {
       } else if (OB_FAIL(sql.append_fmt(" AND table_id IN "))) {
@@ -4919,7 +4786,6 @@ int ObSchemaServiceSQLImpl::get_ori_schema_version(
     int64_t &ori_schema_version)
 {
   int ret = OB_SUCCESS;
-  const int64_t snapshot_timestamp = schema_status.snapshot_timestamp_;
   ori_schema_version = OB_INVALID_VERSION;
 
   if (!check_inner_stat()) {
@@ -4931,7 +4797,7 @@ int ObSchemaServiceSQLImpl::get_ori_schema_version(
       ObMySQLResult *result = NULL;
       ObISQLClient &sql_client = *mysql_proxy_;
       ObSqlString sql;
-      DEFINE_SQL_CLIENT_RETRY_WEAK_WITH_SNAPSHOT(sql_client, snapshot_timestamp);
+      DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
       
       ret = sql.append_fmt("SELECT ori_schema_version FROM %s WHERE table_id = %" PRIu64,
                            OB_ALL_ORI_SCHEMA_VERSION_TNAME, table_id);
@@ -5014,7 +4880,6 @@ int ObSchemaServiceSQLImpl::construct_schema_version_history(
     const uint64_t &schema_id = version_his_key.schema_id_;
     
     
-    const int64_t snapshot_timestamp = schema_status.snapshot_timestamp_;
     switch (schema_type) {
       case TABLE_SCHEMA: {
         const char *table_name = NULL;
@@ -5054,7 +4919,7 @@ int ObSchemaServiceSQLImpl::construct_schema_version_history(
           version_his_val.snapshot_version_ = snapshot_version;
         }
       } else {
-        DEFINE_SQL_CLIENT_RETRY_WEAK_WITH_SNAPSHOT(sql_client, snapshot_timestamp);
+        DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
         if (OB_FAIL(sql_client_retry_weak.read(res, sql.ptr()))) {
         } else if (OB_UNLIKELY(NULL == (result = res.get_result()))) {
           ret = OB_ERR_UNEXPECTED;
@@ -5252,9 +5117,7 @@ int ObSchemaServiceSQLImpl::get_schema_version_by_timestamp(
   } else if (timestamp <= 0) {
     ret = OB_INVALID_ARGUMENT;
   } else {
-    const int64_t snapshot_timestamp = schema_status.snapshot_timestamp_;
-    bool check_sys_variable = false;
-    DEFINE_SQL_CLIENT_RETRY_WEAK_WITH_PARAMETER(sql_client, snapshot_timestamp, check_sys_variable);
+    DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
     ObSqlString sql;
     SMART_VAR(ObMySQLProxy::MySQLResult, res) {
       ObMySQLResult *result = NULL;
@@ -5462,846 +5325,6 @@ int ObSchemaServiceSQLImpl::calc_refresh_full_schema_timeout_ctx_(
   return ret;
 }
 
-int ObSchemaServiceSQLImpl::retrieve_schema_id_with_name_(
-    common::ObISQLClient &sql_client,
-    const ObSqlString &sql,
-    const char* id_col_name,
-    const char* name_col_name,
-    const ObString &schema_name,
-    const bool case_compare,
-    const bool compare_with_collation,
-    uint64_t &schema_id)
-{
-  int ret = OB_SUCCESS;
-  schema_id = OB_INVALID_ID;
-  if (OB_ISNULL(id_col_name)
-      || OB_ISNULL(name_col_name)
-      || OB_UNLIKELY(schema_name.empty()
-      || sql.empty())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    ObMySQLResult *result = NULL;
-    SMART_VAR(ObMySQLProxy::MySQLResult, res) {
-      if (OB_FAIL(sql_client.read(res, sql.ptr()))) {
-      } else if (OB_ISNULL(result = res.get_result())) {
-        ret = OB_ERR_UNEXPECTED;
-      }
-      uint64_t tmp_schema_id = OB_INVALID_ID;
-      ObString tmp_schema_name;
-      while (OB_SUCC(ret)) {
-        if (OB_FAIL(result->next())) {
-          if (OB_ITER_END == ret) {
-            ret = OB_SUCCESS;
-            break;
-          } else {
-          }
-        } else {
-          EXTRACT_INT_FIELD_MYSQL(*result, id_col_name, tmp_schema_id, uint64_t);
-          EXTRACT_VARCHAR_FIELD_MYSQL(*result, name_col_name, tmp_schema_name);
-          if (OB_FAIL(ret)) {
-          } else if (schema_name_is_equal(
-                     schema_name, tmp_schema_name,
-                     case_compare, compare_with_collation)) {
-            schema_id = tmp_schema_id;
-            break;
-          }
-        }
-      } // end while
-    } // end SMART_VAR
-  }
-  return ret;
-}
-
-bool ObSchemaServiceSQLImpl::schema_name_is_equal(
-       const ObString &src,
-       const ObString &dst,
-       const bool case_compare,
-       const bool compare_with_collation)
-{
-  bool bret = false;
-  if (case_compare) {
-    if (compare_with_collation) {
-      bret = (0 == common::ObCharset::strcmp(CS_TYPE_UTF8MB4_GENERAL_CI, src, dst));
-    } else {
-      bret = (0 == src.case_compare(dst));
-    }
-  } else {
-    if (compare_with_collation) {
-      bret = (0 == common::ObCharset::strcmp(CS_TYPE_UTF8MB4_BIN, src, dst));
-    } else {
-      bret = (0 == src.compare(dst));
-    }
-  }
-  return bret;
-}
-
-
-int ObSchemaServiceSQLImpl::get_database_id(
-    common::ObISQLClient &sql_client,
-    const ObString &database_name,
-    uint64_t &database_id)
-{
-  int ret = OB_SUCCESS;
-  database_id = OB_INVALID_ID;
-  // name_case_mode effects database_name/table_name only.
-  // It's a readonly system variable, so we can use name_case_mode from local schema guard.
-  ObNameCaseMode name_case_mode = OB_NAME_CASE_INVALID;
-  const bool skip_escape = false;
-  ObCStringHelper helper;
-  const char* db_name = helper.convert(ObHexEscapeSqlStr(database_name, skip_escape, false));
-  if (OB_UNLIKELY(!check_inner_stat())) {
-    ret = OB_NOT_INIT;
-  } else if (OB_UNLIKELY(database_name.empty())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_ISNULL(db_name)) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (OB_FAIL(GSCHEMASERVICE.get_runtime_name_case_mode(name_case_mode))) {
-  } else {
-    ObSqlString sql;
-    const bool case_compare = (0 == database_name.case_compare(OB_SYS_DATABASE_NAME)
-                               || OB_ORIGIN_AND_SENSITIVE != name_case_mode);
-    const bool compare_with_collation = true;
-    if (OB_FAIL(sql.assign_fmt(
-        "SELECT database_id, database_name "
-        "FROM %s WHERE database_name = '%s'",
-        OB_ALL_DATABASE_TNAME, db_name))) {
-    } else if (OB_FAIL(retrieve_schema_id_with_name_(
-               sql_client, sql,
-               "database_id", "database_name",
-               database_name, case_compare,
-               compare_with_collation, database_id))) {
-    } else {
-    }
-  }
-  return ret;
-}
-
-// 1. hidden/lob meta/lob piece tables are not visible in user namespace, so we can't get related objects from this interface.
-//
-// 2. TODO(yanmu.ztl): This interface doesn't support to get index id by index name.
-//
-// 3. we will match table name with the following priorities:
-// (rules with smaller sequence numbers have higher priority)
-// - 3.1. if session_id > 0, match table with specified session_id. (mysql tmp table or ctas table)
-// - 3.2. match table with session_id = 0.
-// - 3.3. table name is inner table name (comparsion insensitive), match related inner table.
-//
-// Has same behavior as int ObSchemaMgr::get_table_schema().
-int ObSchemaServiceSQLImpl::get_table_id(
-    common::ObISQLClient &sql_client,
-    const uint64_t database_id,
-    const uint64_t session_id,
-    const ObString &table_name,
-    uint64_t &table_id,
-    ObTableType &table_type,
-    int64_t &schema_version)
-{
-  int ret = OB_SUCCESS;
-  // name_case_mode effects database_name/table_name only.
-  // It's a readonly system variable, so we can use name_case_mode from local schema guard.
-  ObNameCaseMode name_case_mode = OB_NAME_CASE_INVALID;
-  bool is_system_table = false;
-  const bool skip_escape = false;
-  table_id = OB_INVALID_ID;
-  table_type = ObTableType::MAX_TABLE_TYPE;
-  schema_version = OB_INVALID_VERSION;
-  ObCStringHelper helper;
-  const char* tb_name = helper.convert(ObHexEscapeSqlStr(table_name, skip_escape, false));
-  if (OB_UNLIKELY(!check_inner_stat())) {
-    ret = OB_NOT_INIT;
-  } else if (OB_UNLIKELY(OB_INVALID_ID == database_id
-             || table_name.empty())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_ISNULL(tb_name)) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (OB_FAIL(GSCHEMASERVICE.get_runtime_name_case_mode(name_case_mode))) {
-  } else if (OB_FAIL(ObSysTableChecker::is_sys_table_name(database_id, table_name, is_system_table))) {
-  } else {
-    ObSqlString sql;
-    ObMySQLResult *result = NULL;
-    SMART_VAR(ObMySQLProxy::MySQLResult, res) {
-
-      if (is_oceanbase_sys_database_id(database_id)) {
-        if (OB_FAIL(sql.assign_fmt(
-            "SELECT * FROM "
-            "((SELECT table_id, table_name, session_id, table_type, table_mode, schema_version FROM %s "
-            " WHERE 0 = %" PRIu64 " %% 1 AND database_id = %" PRIu64 ") "
-            "UNION ALL "
-            "(SELECT table_id, table_name, session_id, table_type, table_mode, schema_version FROM %s "
-            " WHERE table_name = '%s' "
-            " AND (session_id = 0 or session_id = %" PRId64 ") "
-            " AND database_id = %" PRIu64 " "
-            ")) "
-            "ORDER BY session_id DESC",                 // case 3.1
-            OB_ALL_VIRTUAL_CORE_ALL_TABLE_TNAME, uint64_t(1), database_id,
-            OB_ALL_TABLE_TNAME, tb_name, static_cast<int64_t>(session_id), database_id))) {
-        }
-      } else {
-        if (OB_FAIL(sql.assign_fmt(
-            "SELECT table_id, table_name, session_id, table_type, table_mode, schema_version FROM %s "
-            "WHERE table_name = '%s' "
-            "AND (session_id = 0 or session_id = %" PRId64 ") "
-            "AND database_id = %" PRIu64 " "
-            "ORDER BY session_id DESC", // case 3.1
-            OB_ALL_TABLE_TNAME, tb_name, static_cast<int64_t>(session_id), database_id))) {
-        }
-      }
-
-      if (FAILEDx(sql_client.read(res, sql.ptr()))) {
-      } else if (OB_ISNULL(result = res.get_result())) {
-        ret = OB_ERR_UNEXPECTED;
-      }
-
-      uint64_t tmp_table_id = OB_INVALID_ID;
-      ObString tmp_table_name;
-      uint64_t tmp_session_id = OB_INVALID_ID;
-      ObTableType tmp_table_type = MAX_TABLE_TYPE;
-      ObTableMode tmp_table_mode;
-      int64_t tmp_schema_version = OB_INVALID_VERSION;
-      uint64_t candidate_inner_table_id = OB_INVALID_ID;
-      ObTableType candidate_inner_table_type = MAX_TABLE_TYPE;
-      int64_t candidate_schema_version = OB_INVALID_VERSION;
-      const bool case_compare = (OB_ORIGIN_AND_SENSITIVE != name_case_mode);
-      const bool compare_with_collation = true;
-      while (OB_SUCC(ret)) {
-        if (OB_FAIL(result->next())) {
-          if (OB_ITER_END == ret) {
-            ret = OB_SUCCESS;
-            break;
-          } else {
-          }
-        } else {
-          EXTRACT_INT_FIELD_MYSQL(*result, "table_id", tmp_table_id, uint64_t);
-          EXTRACT_VARCHAR_FIELD_MYSQL(*result, "table_name", tmp_table_name);
-          EXTRACT_INT_FIELD_MYSQL(*result, "session_id", tmp_session_id, uint64_t);
-          EXTRACT_INT_FIELD_MYSQL(*result, "table_type", tmp_table_type, ObTableType);
-          EXTRACT_INT_FIELD_MYSQL(*result, "table_mode", tmp_table_mode.mode_, uint32_t);
-          EXTRACT_INT_FIELD_MYSQL(*result, "schema_version", tmp_schema_version, int64_t);
-
-          if (OB_FAIL(ret)) {
-          } else if (tmp_table_mode.is_user_hidden_table()
-                     || is_index_table(table_type)
-                     || is_aux_lob_table(table_type)) {
-            // case 1, 2
-          } else {
-            // try fetch inner table id
-            if (is_system_table && OB_INVALID_ID == candidate_inner_table_id) { // case 3.3
-              bool tmp_case_compare = is_mysql_sys_database_id(database_id) ? true : case_compare;
-              if (schema_name_is_equal(
-                  table_name, tmp_table_name,
-                  case_compare, compare_with_collation)
-                  && 0 == tmp_session_id) {
-                candidate_inner_table_id = tmp_table_id;
-                candidate_inner_table_type = tmp_table_type;
-                candidate_schema_version = tmp_schema_version;
-              }
-            }
-
-            if (schema_name_is_equal(
-                table_name, tmp_table_name,
-                case_compare, compare_with_collation)) {
-              table_id = tmp_table_id;
-              table_type = tmp_table_type;
-              schema_version = tmp_schema_version;
-              break;
-            }
-          }
-        }
-      } // end while
-
-      if (OB_SUCC(ret) && OB_INVALID_ID == table_id) { // case 3.3
-        table_id = candidate_inner_table_id;
-        table_type = candidate_inner_table_type;
-        schema_version = candidate_schema_version;
-      }
-      if (OB_SUCC(ret)) {
-      }
-    } // end SMART_VAR
-  }
-  return ret;
-}
-
-int ObSchemaServiceSQLImpl::get_index_id(
-    common::ObISQLClient &sql_client,
-    const uint64_t database_id,
-    const ObString &index_name,
-    uint64_t &index_id)
-{
-  int ret = OB_SUCCESS;
-  ObSqlString sql;
-  const bool skip_escape = false;
-  ObCStringHelper helper;
-  const char* idx_name = helper.convert(ObHexEscapeSqlStr(index_name, skip_escape, false));
-  bool case_compare = false;
-  const bool compare_with_collation = true;
-  index_id = OB_INVALID_ID;
-  #define GET_INDEX_ID_SQL "SELECT table_id, table_name FROM %s " \
-                           "WHERE 0 = %" PRIu64 " %% 1 AND database_id = %" PRIu64 " AND table_name = '%s' " \
-                           "AND table_type = %d "
-  if (OB_UNLIKELY(!check_inner_stat())) {
-    ret = OB_NOT_INIT;
-  } else if (OB_UNLIKELY(OB_INVALID_ID == database_id
-             || index_name.empty())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_ISNULL(idx_name)) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (FALSE_IT(case_compare = true)) {
-  } else if (is_oceanbase_sys_database_id(database_id)) {
-    if (OB_FAIL(sql.assign_fmt(
-                "SELECT * FROM "
-                "( "
-                GET_INDEX_ID_SQL
-                "UNION ALL "
-                GET_INDEX_ID_SQL
-                ") ",
-                OB_ALL_VIRTUAL_CORE_ALL_TABLE_TNAME, UINT64_C(1), database_id, idx_name, USER_INDEX,
-                OB_ALL_TABLE_TNAME, OB_INVALID_RUNTIME_ID, database_id, idx_name, USER_INDEX))) {
-    }
-  } else {
-    if (OB_FAIL(sql.assign_fmt(
-                GET_INDEX_ID_SQL,
-                OB_ALL_TABLE_TNAME, OB_INVALID_RUNTIME_ID, database_id, idx_name, USER_INDEX))) {
-    }
-  }
-  if (FAILEDx(retrieve_schema_id_with_name_(
-              sql_client, sql,
-              "table_id", "table_name",
-              index_name, case_compare,
-              compare_with_collation, index_id))) {
-  } else {
-  }
-  return ret;
-}
-
-// ATTENSION!!!
-// __all_mock_fk_parent_table doesn't has index on mock_fk_parent_table_name, this interface may has poor performance.
-int ObSchemaServiceSQLImpl::get_mock_fk_parent_table_id(
-    common::ObISQLClient &sql_client,
-    const uint64_t database_id,
-    const ObString &table_name,
-    uint64_t &mock_fk_parent_table_id)
-{
-  int ret = OB_SUCCESS;
-  ObSqlString sql;
-  // here, mock_fk_parent_table_name comparsion is case sensitive.
-  const bool case_compare = false;
-  const bool compare_with_collation = false;
-  const bool skip_escape = false;
-  mock_fk_parent_table_id = OB_INVALID_ID;
-  ObCStringHelper helper;
-  const char* tb_name = helper.convert(ObHexEscapeSqlStr(table_name, skip_escape, false));
-  if (OB_UNLIKELY(!check_inner_stat())) {
-    ret = OB_NOT_INIT;
-  } else if (OB_UNLIKELY(OB_INVALID_ID == database_id
-             || table_name.empty())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_ISNULL(tb_name)) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (OB_FAIL(sql.assign_fmt(
-             "SELECT mock_fk_parent_table_id, mock_fk_parent_table_name "
-             "FROM %s WHERE database_id = '%" PRIu64 "' AND mock_fk_parent_table_name = '%s'",
-             OB_ALL_MOCK_FK_PARENT_TABLE_TNAME, database_id, tb_name))) {
-  } else if (OB_FAIL(retrieve_schema_id_with_name_(
-             sql_client, sql,
-             "mock_fk_parent_table_id", "mock_fk_parent_table_name",
-             table_name, case_compare,
-             compare_with_collation, mock_fk_parent_table_id))) {
-  } else {
-  }
-  return ret;
-}
-
-int ObSchemaServiceSQLImpl::get_constraint_id(
-    common::ObISQLClient &sql_client,
-    const uint64_t database_id,
-    const ObString &constraint_name,
-    uint64_t &constraint_id)
-{
-  int ret = OB_SUCCESS;
-  const bool skip_escape = false;
-  constraint_id = OB_INVALID_ID;
-  ObCStringHelper helper;
-  const char* cst_name = helper.convert(ObHexEscapeSqlStr(constraint_name, skip_escape, false));
-  if (OB_UNLIKELY(!check_inner_stat())) {
-    ret = OB_NOT_INIT;
-  } else if (OB_UNLIKELY(constraint_name.empty())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_ISNULL(cst_name)) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else {
-    SMART_VAR(ObMySQLProxy::MySQLResult, res) {
-    ObSqlString sql;
-    ObMySQLResult *result = NULL;
-    if (OB_FAIL(sql.assign_fmt(
-        "SELECT cst.constraint_id, cst.constraint_name, t.table_mode, t.table_type "
-        "FROM %s cst JOIN %s t ON cst.table_id = t.table_id "
-        "WHERE cst.constraint_name = '%s' and t.database_id = %" PRIu64,
-        OB_ALL_CONSTRAINT_TNAME, OB_ALL_TABLE_TNAME, cst_name, database_id))) {
-    } else if (OB_FAIL(sql_client.read(res, sql.ptr()))) {
-    } else if (OB_ISNULL(result = res.get_result())) {
-      ret = OB_ERR_UNEXPECTED;
-    }
-    uint64_t tmp_constraint_id = OB_INVALID_ID;
-    ObString tmp_constraint_name;
-    ObTableType tmp_table_type = MAX_TABLE_TYPE;
-    ObTableMode tmp_table_mode;
-    // Constraint name comparison is case insensitive.
-    const bool case_compare = true;
-    const bool compare_with_collation = true;
-    while (OB_SUCC(ret)) {
-      if (OB_FAIL(result->next())) {
-        if (OB_ITER_END == ret) {
-          ret = OB_SUCCESS;
-          break;
-        } else {
-        }
-      } else {
-        EXTRACT_INT_FIELD_MYSQL(*result, "constraint_id", tmp_constraint_id, uint64_t);
-        EXTRACT_VARCHAR_FIELD_MYSQL(*result, "constraint_name", tmp_constraint_name);
-        EXTRACT_INT_FIELD_MYSQL(*result, "table_type", tmp_table_type, ObTableType);
-        EXTRACT_INT_FIELD_MYSQL(*result, "table_mode", tmp_table_mode.mode_, uint32_t);
-
-        if (OB_FAIL(ret)) {
-        } else if (tmp_table_mode.is_user_hidden_table()
-                   || is_index_table(tmp_table_type)
-                   || is_aux_lob_table(tmp_table_type)
-                   || is_mysql_tmp_table(tmp_table_type)) {
-          // skip
-          // (TODO):for mysql tmp table, it may has risk that constraint name duplicated in one table?
-          // here just make the logic same with int ObSchemaMgr::add_constraints_in_table().
-        } else if (schema_name_is_equal(
-                   constraint_name, tmp_constraint_name,
-                   case_compare, compare_with_collation)) {
-          constraint_id = tmp_constraint_id;
-          break;
-        }
-      }
-    } // end while
-    if (OB_SUCC(ret)) {
-    }
-    } // end SMART_VAR
-  }
-  return ret;
-}
-
-int ObSchemaServiceSQLImpl::get_foreign_key_id(
-    common::ObISQLClient &sql_client,
-    const uint64_t database_id,
-    const ObString &foreign_key_name,
-    uint64_t &foreign_key_id)
-{
-  int ret = OB_SUCCESS;
-  const bool skip_escape = false;
-  foreign_key_id = OB_INVALID_ID;
-  ObCStringHelper helper;
-  const char* fk_name = helper.convert(ObHexEscapeSqlStr(foreign_key_name, skip_escape, false));
-  if (OB_UNLIKELY(!check_inner_stat())) {
-    ret = OB_NOT_INIT;
-  } else if (OB_UNLIKELY(foreign_key_name.empty())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_ISNULL(fk_name)) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else {
-    SMART_VAR(ObMySQLProxy::MySQLResult, res) {
-    ObSqlString sql;
-    ObMySQLResult *result = NULL;
-    if (OB_FAIL(sql.assign_fmt(
-        "SELECT fk.foreign_key_id, fk.foreign_key_name, t.table_mode, t.table_type "
-        "FROM %s fk JOIN %s t ON fk.child_table_id = t.table_id "
-        "WHERE fk.foreign_key_name = '%s' and t.database_id = %" PRIu64,
-        OB_ALL_FOREIGN_KEY_TNAME, OB_ALL_TABLE_TNAME, fk_name, database_id))) {
-    } else if (OB_FAIL(sql_client.read(res, sql.ptr()))) {
-    } else if (OB_ISNULL(result = res.get_result())) {
-      ret = OB_ERR_UNEXPECTED;
-    }
-    uint64_t tmp_foreign_key_id = OB_INVALID_ID;
-    ObString tmp_foreign_key_name;
-    ObTableType tmp_table_type = MAX_TABLE_TYPE;
-    ObTableMode tmp_table_mode;
-    // Foreign key name comparison is case insensitive.
-    const bool case_compare = true;
-    const bool compare_with_collation = true;
-    while (OB_SUCC(ret)) {
-      if (OB_FAIL(result->next())) {
-        if (OB_ITER_END == ret) {
-          ret = OB_SUCCESS;
-          break;
-        } else {
-        }
-      } else {
-        EXTRACT_INT_FIELD_MYSQL(*result, "foreign_key_id", tmp_foreign_key_id, uint64_t);
-        EXTRACT_VARCHAR_FIELD_MYSQL(*result, "foreign_key_name", tmp_foreign_key_name);
-        EXTRACT_INT_FIELD_MYSQL(*result, "table_type", tmp_table_type, ObTableType);
-        EXTRACT_INT_FIELD_MYSQL(*result, "table_mode", tmp_table_mode.mode_, uint32_t);
-
-        if (OB_FAIL(ret)) {
-        } else if (tmp_table_mode.is_user_hidden_table()
-                   || is_index_table(tmp_table_type)
-                   || is_aux_lob_table(tmp_table_type)) {
-          // skip
-        } else if (schema_name_is_equal(
-                   foreign_key_name, tmp_foreign_key_name,
-                   case_compare, compare_with_collation)) {
-          foreign_key_id = tmp_foreign_key_id;
-          break;
-        }
-      }
-    } // end while
-    if (OB_SUCC(ret)) {
-    }
-    } // end SMART_VAR
-  }
-  return ret;
-}
-
-int ObSchemaServiceSQLImpl::get_package_id(
-    common::ObISQLClient &sql_client,
-    const uint64_t database_id,
-    const ObString &package_name,
-    const ObPackageType package_type,
-    uint64_t &package_id)
-{
-  int ret = OB_SUCCESS;
-  ObSqlString sql;
-  bool case_compare = false;
-  const bool compare_with_collation = true;
-  const bool skip_escape = false;
-  package_id = OB_INVALID_ID;
-  ObCStringHelper helper;
-  const char* pkg_name = helper.convert(ObHexEscapeSqlStr(package_name, skip_escape, false));
-  if (OB_UNLIKELY(!check_inner_stat())) {
-    ret = OB_NOT_INIT;
-  } else if (OB_UNLIKELY(OB_INVALID_ID == database_id
-             || package_name.empty()
-             || INVALID_PACKAGE_TYPE == package_type)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_ISNULL(pkg_name)) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (FALSE_IT(case_compare = true)) {
-  } else if (OB_FAIL(sql.assign_fmt(
-             "SELECT package_id, package_name FROM %s "
-             "WHERE database_id = %" PRIu64 " AND package_name = '%s' "
-             "AND type = %d",
-             OB_ALL_PACKAGE_TNAME, database_id, pkg_name,
-             package_type))) {
-  } else if (OB_FAIL(retrieve_schema_id_with_name_(
-             sql_client, sql,
-             "package_id", "package_name",
-             package_name, case_compare,
-             compare_with_collation, package_id))) {
-  } else {
-  }
-  return ret;
-}
-
-int ObSchemaServiceSQLImpl::get_routine_id(
-    common::ObISQLClient &sql_client,
-    const uint64_t database_id,
-    const uint64_t package_id,
-    const uint64_t overload,
-    const ObString &routine_name,
-    common::ObIArray<std::pair<uint64_t, share::schema::ObRoutineType>> &routine_pairs)
-{
-  int ret = OB_SUCCESS;
-  const bool skip_escape = false;
-  ObCStringHelper helper;
-  const char* rt_name = helper.convert(ObHexEscapeSqlStr(routine_name, skip_escape, false));
-  routine_pairs.reset();
-  if (OB_UNLIKELY(!check_inner_stat())) {
-    ret = OB_NOT_INIT;
-  } else if (OB_UNLIKELY(OB_INVALID_ID == database_id
-             || routine_name.empty())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_ISNULL(rt_name)) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else {
-    SMART_VAR(ObMySQLProxy::MySQLResult, res) {
-    ObSqlString sql;
-    ObMySQLResult *result = NULL;
-    if (OB_FAIL(sql.assign_fmt(
-               "SELECT routine_id, routine_name, routine_type FROM %s "
-               "WHERE database_id = %" PRIu64 " AND package_id = %" PRId64 " "
-               "AND overload = %" PRIu64 " and routine_name = '%s' ",
-               OB_ALL_ROUTINE_TNAME, database_id,
-               static_cast<int64_t>(package_id)/*OB_INVALID_ID*/,
-               overload, rt_name))) {
-    } else if (OB_FAIL(sql_client.read(res, sql.ptr()))) {
-    } else if (OB_ISNULL(result = res.get_result())) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      const bool case_compare = true;
-      const bool compare_with_collation = true;
-      uint64_t tmp_routine_id = OB_INVALID_ID;
-      ObString tmp_routine_name;
-      ObRoutineType tmp_routine_type = INVALID_ROUTINE_TYPE;
-      while (OB_SUCC(ret)) {
-        if (OB_FAIL(result->next())) {
-          if (OB_ITER_END == ret) {
-            ret = OB_SUCCESS;
-            break;
-          } else {
-          }
-        } else {
-          EXTRACT_INT_FIELD_MYSQL(*result, "routine_id", tmp_routine_id, uint64_t);
-          EXTRACT_VARCHAR_FIELD_MYSQL(*result, "routine_name", tmp_routine_name);
-          EXTRACT_INT_FIELD_MYSQL(*result, "routine_type", tmp_routine_type, ObRoutineType);
-
-          if (OB_FAIL(ret)) {
-          } else if (schema_name_is_equal(
-                     routine_name, tmp_routine_name,
-                     case_compare, compare_with_collation)) {
-            if (OB_FAIL(routine_pairs.push_back(
-                std::make_pair(tmp_routine_id, tmp_routine_type)))) {
-            }
-          }
-        }
-      } // end while
-      if (OB_SUCC(ret)) {
-      }
-    }
-    } // end SMART_VAR
-  }
-  return ret;
-}
-
-int ObSchemaServiceSQLImpl::get_table_schema_versions(
-    common::ObISQLClient &sql_client,
-    const common::ObIArray<uint64_t> &table_ids,
-    common::ObIArray<ObSchemaIdVersion> &versions)
-{
-  int ret = OB_SUCCESS;
-  ObArray<uint64_t> core_table_ids;
-  ObArray<uint64_t> other_table_ids;
-  if (OB_UNLIKELY(!check_inner_stat())) {
-    ret = OB_NOT_INIT;
-  } else if (OB_UNLIKELY(table_ids.count() <= 0)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(other_table_ids.reserve(table_ids.count()))) {
-  } else {
-    ObSqlString sql;
-    ObMySQLResult *result = NULL;
-    SMART_VAR(ObMySQLProxy::MySQLResult, res) {
-
-    for (int64_t i = 0; OB_SUCC(ret) && i < table_ids.count(); i++) {
-      const uint64_t table_id = table_ids.at(i);
-      if (is_core_table(table_id)) {
-        if (OB_FAIL(core_table_ids.push_back(table_id))) {
-        }
-      } else {
-        if (OB_FAIL(other_table_ids.push_back(table_id))) {
-        }
-      }
-    } // end for
-
-    if (OB_SUCC(ret)) {
-      if (core_table_ids.count() > 0) {
-        if (OB_FAIL(sql.append_fmt(
-            "SELECT table_id, schema_version FROM %s "
-            "WHERE table_id IN (",
-            OB_ALL_VIRTUAL_CORE_ALL_TABLE_TNAME))) {
-        }
-        for (int64_t i = 0; OB_SUCC(ret) && i < core_table_ids.count(); i++) {
-          if (OB_FAIL(sql.append_fmt("%" PRIu64 "%s", core_table_ids.at(i),
-                                     core_table_ids.count() - 1 == i ? ")" : ","))) {
-          }
-        } // end for
-      }
-
-      if (OB_SUCC(ret) && other_table_ids.count() > 0) {
-        if (OB_FAIL(sql.append_fmt(
-            "%sSELECT table_id, schema_version FROM %s "
-            "WHERE table_id IN (",
-            core_table_ids.count() > 0 ? " UNION ALL " : "",
-            OB_ALL_TABLE_TNAME))) {
-        }
-        for (int64_t i = 0; OB_SUCC(ret) && i < other_table_ids.count(); i++) {
-          if (OB_FAIL(sql.append_fmt("%" PRIu64 "%s", other_table_ids.at(i),
-                                     other_table_ids.count() - 1 == i ? ")" : ","))) {
-          }
-        } // end for
-      }
-
-      if (FAILEDx(sql_client.read(res, sql.ptr()))) {
-      } else if (OB_ISNULL(result = res.get_result())) {
-        ret = OB_ERR_UNEXPECTED;
-      }
-
-      uint64_t table_id = OB_INVALID_ID;
-      int64_t schema_version = OB_INVALID_VERSION;
-      ObSchemaIdVersion pair;
-      while (OB_SUCC(ret)) {
-        if (OB_FAIL(result->next())) {
-          if (OB_ITER_END == ret) {
-            ret = OB_SUCCESS;
-            break;
-          } else {
-          }
-        } else {
-          EXTRACT_INT_FIELD_MYSQL(*result, "table_id", table_id, uint64_t);
-          EXTRACT_INT_FIELD_MYSQL(*result, "schema_version", schema_version, int64_t);
-          if (FAILEDx(pair.init(table_id, schema_version))) {
-          } else if (OB_FAIL(versions.push_back(pair))) {
-          }
-        }
-      } // end while
-    }
-    } // end SMART_VAR
-  }
-  return ret;
-}
-
-int ObSchemaServiceSQLImpl::get_mock_fk_parent_table_schema_versions(
-    common::ObISQLClient &sql_client,
-    const common::ObIArray<uint64_t> &table_ids,
-    common::ObIArray<ObSchemaIdVersion> &versions)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!check_inner_stat())) {
-    ret = OB_NOT_INIT;
-  } else if (OB_UNLIKELY(table_ids.count() <= 0)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    ObSqlString sql;
-    ObMySQLResult *result = NULL;
-    SMART_VAR(ObMySQLProxy::MySQLResult, res) {
-      if (OB_FAIL(sql.append_fmt(
-          "SELECT mock_fk_parent_table_id, schema_version FROM %s "
-          "WHERE mock_fk_parent_table_id IN (",
-          OB_ALL_MOCK_FK_PARENT_TABLE_TNAME))) {
-      }
-
-      for (int64_t i = 0; OB_SUCC(ret) && i < table_ids.count(); i++) {
-        if (OB_FAIL(sql.append_fmt("%" PRIu64 "%s", table_ids.at(i),
-                                   table_ids.count() - 1 == i ? ")" : ","))) {
-        }
-      } // end for
-
-      if (FAILEDx(sql_client.read(res, sql.ptr()))) {
-      } else if (OB_ISNULL(result = res.get_result())) {
-        ret = OB_ERR_UNEXPECTED;
-      }
-
-      uint64_t table_id = OB_INVALID_ID;
-      int64_t schema_version = OB_INVALID_VERSION;
-      ObSchemaIdVersion pair;
-      while (OB_SUCC(ret)) {
-        if (OB_FAIL(result->next())) {
-          if (OB_ITER_END == ret) {
-            ret = OB_SUCCESS;
-            break;
-          } else {
-          }
-        } else {
-          EXTRACT_INT_FIELD_MYSQL(*result, "mock_fk_parent_table_id", table_id, uint64_t);
-          EXTRACT_INT_FIELD_MYSQL(*result, "schema_version", schema_version, int64_t);
-          if (FAILEDx(pair.init(table_id, schema_version))) {
-          } else if (OB_FAIL(versions.push_back(pair))) {
-          }
-        }
-      } // end while
-    } // end SMART_VAR
-  }
-  return ret;
-}
-
-int ObSchemaServiceSQLImpl::get_table_index_infos(
-    common::ObIAllocator &allocator,
-    common::ObISQLClient &sql_client,
-    const uint64_t database_id,
-    const uint64_t data_table_id,
-    common::ObIArray<ObIndexSchemaInfo> &index_infos)
-{
-  int ret = OB_SUCCESS;
-  ObSqlString sql;
-  index_infos.reset();
-  #define GET_INDEX_INFO_SQL "SELECT table_name, table_id, schema_version, index_type FROM %s " \
-                             "WHERE 0 = %" PRIu64 " %% 1 AND database_id = %" PRIu64 " AND data_table_id = %" PRIu64 " " \
-                             "AND table_type = %d "
-  if (OB_UNLIKELY(!check_inner_stat())) {
-    ret = OB_NOT_INIT;
-  } else if (OB_UNLIKELY(OB_INVALID_ID == database_id
-             || OB_INVALID_ID == data_table_id)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (is_oceanbase_sys_database_id(database_id)) {
-    if (OB_FAIL(sql.assign_fmt(
-                "SELECT * FROM "
-                "( "
-                GET_INDEX_INFO_SQL
-                "UNION ALL "
-                GET_INDEX_INFO_SQL
-                ") ",
-                OB_ALL_VIRTUAL_CORE_ALL_TABLE_TNAME, UINT64_C(1), database_id, data_table_id, USER_INDEX,
-                OB_ALL_TABLE_TNAME, OB_INVALID_RUNTIME_ID, database_id, data_table_id, USER_INDEX))) {
-    }
-  } else {
-    if (OB_FAIL(sql.assign_fmt(
-                GET_INDEX_INFO_SQL,
-                OB_ALL_TABLE_TNAME, OB_INVALID_RUNTIME_ID, database_id, data_table_id, USER_INDEX))) {
-    }
-  }
-  if (OB_SUCC(ret)) {
-    SMART_VAR(ObMySQLProxy::MySQLResult, res) {
-    ObMySQLResult *result = nullptr;
-    if (OB_FAIL(sql_client.read(res, sql.ptr()))) {
-    } else if (OB_ISNULL(result = res.get_result())) {
-      ret = OB_ERR_UNEXPECTED;
-    }
-    ObString tmp_schema_name;
-    uint64_t tmp_index_id = OB_INVALID_ID;
-    int64_t tmp_schema_version = OB_INVALID_VERSION;
-    ObIndexType tmp_index_type = INDEX_TYPE_IS_NOT;
-    while (OB_SUCC(ret)) {
-      if (OB_FAIL(result->next())) {
-        if (OB_ITER_END == ret) {
-          ret = OB_SUCCESS;
-          break;
-        } else {
-        }
-      } else {
-        EXTRACT_VARCHAR_FIELD_MYSQL(*result, "table_name", tmp_schema_name);
-        EXTRACT_INT_FIELD_MYSQL(*result, "table_id", tmp_index_id, uint64_t);
-        EXTRACT_INT_FIELD_MYSQL(*result, "schema_version", tmp_schema_version, int64_t);
-        EXTRACT_INT_FIELD_MYSQL(*result, "index_type", tmp_index_type, ObIndexType);
-        ObIndexSchemaInfo tmp_index_info;
-        ObString tmp_index_name;
-        if (FAILEDx(ob_write_string(allocator, tmp_schema_name, tmp_index_name, true/*c_style*/))) {
-        } else if (OB_FAIL(tmp_index_info.init(tmp_index_name, tmp_index_id, tmp_schema_version, tmp_index_type))) {
-        } else if (OB_FAIL(index_infos.push_back(tmp_index_info))) {
-        }
-      }
-    }// end while
-    }// end smart_var
-  }
-  return ret;
-}
-
-int ObSchemaServiceSQLImpl::get_obj_priv_with_obj_id(
-                            common::ObISQLClient &sql_client,
-                            const uint64_t obj_id,
-                            const uint64_t obj_type,
-                            ObIArray<ObObjPriv> &obj_privs)
-{
-  int ret = OB_SUCCESS;
-  ObSqlString sql;
-  if (OB_UNLIKELY(OB_INVALID_ID == obj_id
-      || OB_INVALID_ID == obj_type)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(sql.append_fmt("SELECT *, 0 as is_deleted, -1 as schema_version FROM %s "
-             " WHERE obj_id = %" PRIu64 " AND objtype = %" PRIu64,
-             OB_ALL_OBJAUTH_TNAME, obj_id, obj_type))) {
-  } else {
-    SMART_VAR(ObMySQLProxy::MySQLResult, res) {
-    ObMySQLResult *result = nullptr;
-    if (OB_FAIL(sql_client.read(res, sql.ptr()))) {
-    } else if (OB_ISNULL(result = res.get_result())) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(ObSchemaRetrieveUtils::retrieve_obj_priv_schema(*result, obj_privs))) {
-    }
-    } // smart var end
-  }
-  return ret;
-}
-
 int ObSchemaServiceSQLImpl::fetch_ai_models(ObISQLClient &sql_client,
                                                 const ObRefreshSchemaStatus &schema_status,
                                                 const int64_t schema_version,
@@ -6326,8 +5349,7 @@ int ObSchemaServiceSQLImpl::fetch_ai_models(ObISQLClient &sql_client,
     }
 
     if (OB_SUCC(ret)) {
-      const int64_t snapshot_timestamp = schema_status.snapshot_timestamp_;
-      DEFINE_SQL_CLIENT_RETRY_WEAK_WITH_SNAPSHOT(sql_client, snapshot_timestamp);
+      DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
 
       if (OB_FAIL(sql.append(" ORDER BY model_id DESC, schema_version DESC"))) {
       } else if (OB_FAIL(sql_client_retry_weak.read(res, sql.ptr()))) {

@@ -65,7 +65,6 @@ public:
 
   static bool update_from_bitmap(const char *bitmap, int64_t field_index);
 
-  static int get_type_length(ObObjType ob_type, int64_t &length);
 
   static int get_mysql_type(ObObjType ob_type, obmysql::EMySQLFieldType &mysql_type,
                             uint16_t &flags, ObScale &num_decimals);

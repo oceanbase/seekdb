@@ -17,7 +17,6 @@
 #define USING_LOG_PREFIX SERVER
 
 #include "lib/file/path_operations.h"
-#include "logservice/palf/log_meta.h"
 #include "share/io_request.h"
 #include "rust/config.h"
 #include "rust/config/config_checkers.h"
@@ -35,6 +34,7 @@
 #include "observer/ob_server.h"
 #include "lib/alloc/alloc_func.h"
 #include "lib/allocator/ob_jemalloc.h"
+#include "lib/cpu/ob_cpu_topology.h"
 #include "rootserver/ob_ddl_service_launcher.h"
 #include "share/ob_autoincrement_service.h"
 #include "observer/ob_req_time_service.h"
@@ -44,8 +44,7 @@
 #include "storage/lob/ob_lob_manager.h"
 #include "storage/compaction/ob_freeze_info_mgr.h"
 #include "share/ob_freeze_info_proxy.h"
-namespace oceanbase { namespace observer { common::ObILobReadService * ObServer::lob_read_service() { return mods_lob_manager_; }
-int ObServer::get_lower_bound_freeze_info(const int64_t snapshot_version, share::ObFreezeInfo &freeze_info) { return OB_ISNULL(mods_freeze_info_mgr_) ? common::OB_NOT_INIT : mods_freeze_info_mgr_->get_lower_bound_freeze_info_before_snapshot_version(snapshot_version, freeze_info); } } }
+namespace oceanbase { namespace observer { common::ObILobReadService * ObServer::lob_read_service() { return mods_lob_manager_; } } }
 #include "share/ob_local_ddl_serial_call.h"
 #include "rootserver/ddl_task/ob_ddl_task.h"
 #include "lib/ob_running_mode.h"
@@ -74,8 +73,8 @@ int ObServer::get_lower_bound_freeze_info(const int64_t snapshot_version, share:
 #include "storage/tx_storage/ob_memstore_freezer.h"
 #include "storage/memtable/ob_lock_wait_mgr.h"
 #include "storage/multi_data_source/ob_mds_event_buffer.h"
-#include "storage/tmp_file/ob_tmp_file_cache.h"
 #include "storage/meta_store/storage_meta_service.h"
+#include "storage/tmp_file/tmp_file_service.h"
 #include "storage/meta_store/ob_local_storage_meta_service.h"
 #include "storage/tablet/ob_mds_schema_helper.h"
 #include "observer/schema/ob_schema_service_sql_impl.h"
@@ -85,7 +84,6 @@ int ObServer::get_lower_bound_freeze_info(const int64_t snapshot_version, share:
 #include "sql/ob_query_retry_ctrl.h"
 #include "data_plane/scheduler/ob_sys_task_stat.h"
 #include "share/longops_mgr/ob_longops_mgr.h"
-#include "share/ob_ddl_sim_point.h"
 #include "storage/ddl/ob_ddl_redo_log_writer.h"
 #include "observer/ob_server_utils.h"
 #include "observer/vector_index/ob_plugin_vector_index_utils.h"
@@ -374,7 +372,7 @@ int ObServer::wait_until_refreshed(
       abs_timeout_us);
 }
 
-int ObServer::get_min_dep_lsn(palf::LSN &min_dep_lsn)
+int ObServer::get_min_dep_lsn(wal::LSN &min_dep_lsn)
 {
   return OB_ISNULL(mods_change_stream_mgr_)
       ? common::OB_NOT_INIT
@@ -528,7 +526,7 @@ static int check_need_initialize(const char *base_dir, const char *data_dir, con
         "    base-dir: %s\n"
         "    data-dir: %s\n"
         "    redo-dir: %s\n"
-        "    PALF-dir: %s/sys/log_stream\n",
+        "    WAL-dir: %s\n",
         ret, data_file_exists, redo_empty, base_dir, data_dir, redo_dir, redo_dir);
     std::fflush(stderr);
   }
@@ -610,11 +608,6 @@ int64_t ObServer::current_query_start_time() const
   return OB_ISNULL(worker) ? 0 : worker->get_query_start_time();
 }
 
-int ObServer::submit_current_tenant_request(rpc::ObRequest &request) const
-{
-  return server_runtime_controller_.recv_request(request);
-}
-
 int ObServer::submit_px_task(
     int64_t group_id,
     const std::function<void(bool)> &task) const
@@ -675,7 +668,7 @@ void ObServer::destroy_virtual_table_factory(
 ObServer::ObServer()
   : need_ctas_cleanup_(true),
     gctx_(GCTX),
-    prepare_stop_(true), stop_(true), need_bootstrap_(false), has_stopped_(true), has_destroy_(false),
+    stop_(true), need_bootstrap_(false), has_stopped_(true), has_destroy_(false),
     net_frame_(gctx_),
     sql_proxy_(),
     reload_config_(gctx_), config_mgr_(reload_config_),
@@ -698,7 +691,6 @@ ObServer::ObServer()
     server_runtime_controller_(), vt_data_service_(local_management_service_, self_addr_),
     start_time_(ObTimeUtility::current_time()),
     warm_up_start_time_(0),
-    diag_(),
     scramble_rand_(),
     server_gtimer_(),
     sql_mem_timer_(),
@@ -709,8 +701,7 @@ ObServer::ObServer()
     schema_status_proxy_(sql_proxy_),
     is_log_dir_empty_(false),
     conn_res_mgr_(),
-    disk_usage_report_task_(),
-    log_block_mgr_(startup_result_)
+    disk_usage_report_task_()
 {
   gctx_.internal_table_change_notifier_ = &internal_table_change_notifier_;
 }
@@ -905,10 +896,6 @@ int ObServer::init(const ObServerOptions &opts)
     if (OB_SUCC(ret)) {
     if (OB_FAIL(init_tx_data_cache())) {
       LOG_ERROR("init tx data cache failed", KR(ret));
-    } else if (OB_FAIL(tmp_file::ObTmpBlockCache::get_instance().init("tmp_block_cache"))) {
-      LOG_ERROR("init tmp block cache failed", KR(ret));
-    } else if (OB_FAIL(tmp_file::ObTmpPageCache::get_instance().init("tmp_page_cache"))) {
-      LOG_ERROR("init tmp page cache failed", KR(ret));
     } else if (OB_FAIL(ObLogAllocatorMgr::get_instance().init())) {
       LOG_ERROR("init ObLogAllocatorMgr failed", KR(ret));
     } else if (OB_FAIL(startup_accel_handler_.init())) {
@@ -941,10 +928,6 @@ int ObServer::init(const ObServerOptions &opts)
       LOG_WARN("init dictionary loader failed", K(ret));
     } else if (OB_FAIL(ObDDLRedoLock::get_instance().init())) {
       LOG_WARN("init ddl redo lock failed", K(ret));
-#ifdef ERRSIM
-    } else if (OB_FAIL(ObDDLSimPointMgr::get_instance().init())) {
-      LOG_WARN("init ddl sim point mgr fail", KR(ret));
-#endif
     } else {
       // All process-owned services are now bound into the server runtime.
     }
@@ -1105,14 +1088,6 @@ void ObServer::destroy()
     FLOG_INFO("begin to destroy tx data kv cache");
     OB_TX_DATA_KV_CACHE.destroy();
     FLOG_INFO("tx data kv cache destroyed");
-
-    FLOG_INFO("begin to destroy tmp block cache");
-    tmp_file::ObTmpBlockCache::get_instance().destroy();
-    FLOG_INFO("tmp block cache destroyed");
-
-    FLOG_INFO("begin to destroy tmp page cache");
-    tmp_file::ObTmpPageCache::get_instance().destroy();
-    FLOG_INFO("tmp page cache destroyed");
 
     FLOG_INFO("begin to release I/O service");
     const int io_error = io_service_->shutdown_service();
@@ -1338,7 +1313,6 @@ int ObServer::start()
       LOG_DBA_INFO_V2(OB_SERVER_INSTANCE_START_SUCCESS,
                       DBA_STEP_INC_INFO(server_start),
                       "observer instance start success.");
-      prepare_stop_ = false;
       stop_ = false;
       has_stopped_ = false;
     } else {
@@ -1375,9 +1349,6 @@ int ObServer::start()
       FLOG_INFO("server metadata is ready");
     }
 
-    if (OB_SUCC(ret) && !stop_ && OB_FAIL(startup_result_.finish())) {
-      LOG_ERROR("background log allocation failed during startup", KR(ret));
-    }
     if (FAILEDx(net_frame_.start())) {
       LOG_ERROR("fail to start net frame", KR(ret));
     } else {
@@ -1390,7 +1361,6 @@ int ObServer::start()
 
   int64_t start_service_time = ObTimeUtility::current_time();
   if (OB_FAIL(ret)) {
-    startup_result_.report_failure(ret);
     LOG_ERROR("failure occurs, stop observer startup", KR(ret));
     LOG_DBA_FORCE_PRINT(DBA_ERROR, OB_SERVER_START_FAIL, ret,
                         DBA_STEP_INC_INFO(server_start),
@@ -1460,15 +1430,10 @@ int ObServer::wait_for_server_runtime()
   int ret = OB_SUCCESS;
   bool synced = false;
   bool replay_ready = false;
-  bool timestamp_ready = false;
   LOG_DBA_INFO_V2(OB_SERVER_WAIT_RUNTIME_READY_BEGIN,
                   DBA_STEP_INC_INFO(server_start),
                   "wait for server runtime begin.");
-  while (OB_SUCC(ret) && !stop_ && (!synced || !replay_ready || !timestamp_ready)) {
-    if (OB_FAIL(startup_result_.error())) {
-      LOG_ERROR("log allocation failed while waiting for server runtime", KR(ret));
-      break;
-    }
+  while (OB_SUCC(ret) && !stop_ && (!synced || !replay_ready)) {
     synced = server_runtime_controller_.has_synced();
     if (synced && !replay_ready) {
       if (OB_FAIL(standby_module_->wait_replay_ready([this]() { return stop_; }))) {
@@ -1477,23 +1442,12 @@ int ObServer::wait_for_server_runtime()
         replay_ready = true;
       }
     }
-    if (OB_SUCC(ret) && !stop_ && replay_ready && !timestamp_ready) {
-      SCN gts;
-      if (OB_FAIL(OB_TS_MGR.get_gts(gts))) {
-        if (OB_EAGAIN == ret) {
-          ret = OB_SUCCESS;
-        } else {
-        }
-      } else {
-        timestamp_ready = true;
-      }
-    }
-    if (OB_SUCC(ret) && !stop_ && (!synced || !replay_ready || !timestamp_ready)) {
+    if (OB_SUCC(ret) && !stop_ && (!synced || !replay_ready)) {
       ob_usleep(10 * 1000);
     }
   }
-  FLOG_INFO("wait for server runtime", KR(ret), K(stop_), K(synced), K(replay_ready), K(timestamp_ready));
-  if (OB_SUCC(ret) && !stop_ && synced && replay_ready && timestamp_ready) {
+  FLOG_INFO("wait for server runtime", KR(ret), K(stop_), K(synced), K(replay_ready));
+  if (OB_SUCC(ret) && !stop_ && synced && replay_ready) {
     LOG_DBA_INFO_V2(OB_SERVER_WAIT_RUNTIME_READY_SUCCESS,
                     DBA_STEP_INC_INFO(server_start),
                     "wait for server runtime success.");
@@ -1565,14 +1519,8 @@ int ObServer::check_if_timezone_usable()
 }
 void ObServer::prepare_stop()
 {
-  prepare_stop_ = true;
   // reserve some time to switch leader
   ob_usleep(5 * 1000 * 1000);
-}
-
-bool ObServer::is_prepare_stopped()
-{
-  return prepare_stop_;
 }
 
 bool ObServer::is_stopped()
@@ -1582,7 +1530,6 @@ bool ObServer::is_stopped()
 
 void ObServer::set_stop()
 {
-  log_block_mgr_.stop();
   net_frame_.sql_nio_stop();
   stop_ = true;
   ob_service_.set_stop();
@@ -1624,11 +1571,6 @@ int ObServer::stop()
     FLOG_INFO("begin to sql nio stop");
     net_frame_.sql_nio_stop();
     FLOG_INFO("sql nio stopped");
-
-
-    FLOG_INFO("begin to stop schema service");
-    schema_service_.stop();
-    FLOG_INFO("schema service stopped");
 
 
     FLOG_INFO("begin to stop storage object mgr");
@@ -1747,26 +1689,24 @@ int ObServer::wait_no_client()
   int ret = OB_SUCCESS;
 #ifdef _WIN32
   OVERLAPPED ov = {};
-  if (LockFileEx(clients_h_,
-                 LOCKFILE_EXCLUSIVE_LOCK,
-                 0, MAXDWORD, MAXDWORD, &ov)) {
-    FLOG_INFO("no clients remaining, exiting");
-    net_frame_.sql_nio_stop();
-    _Exit(0);
-  } else {
+  if (!LockFileEx(clients_h_, LOCKFILE_EXCLUSIVE_LOCK, 0, MAXDWORD, MAXDWORD, &ov)) {
     ret = OB_ERROR;
     LOG_ERROR("LockFileEx failed", "last_error", (int)GetLastError());
   }
 #else
-  if (flock(clients_fd_, LOCK_EX) == 0) {
-    FLOG_INFO("no clients remaining, exiting");
-    net_frame_.sql_nio_stop();
-    _Exit(0);
-  } else {
+  if (flock(clients_fd_, LOCK_EX) != 0) {
     ret = OB_ERROR;
     LOG_ERROR("flock failed", K(errno));
   }
 #endif
+  if (OB_SUCC(ret)) {
+    FLOG_INFO("no clients remaining, exiting");
+    net_frame_.sql_nio_stop();
+    if (OB_NOT_NULL(mods_tmp_file_manager_)) {
+      mods_tmp_file_manager_->shutdown();
+    }
+    _Exit(0);
+  }
   return ret;
 }
 
@@ -1800,6 +1740,9 @@ int ObServer::wait()
   }
   if (in_process_) {
     return stop();
+  }
+  if (OB_NOT_NULL(mods_tmp_file_manager_)) {
+    mods_tmp_file_manager_->shutdown();
   }
   _Exit(0);
   return ret;
@@ -2054,16 +1997,6 @@ int ObServer::init_pre_setting()
     LOG_INFO("set memory config", K(memory_budget));
     set_memory_budget(memory_budget);
   }
-  if (OB_SUCC(ret)) {
-    const int64_t default_stack_size = 1L << 18; // 256KB
-    const int64_t stack_size = std::max(static_cast<int64_t>(default_stack_size), static_cast<int64_t>(config::stack_size()));
-    LOG_INFO("set stack_size", K(stack_size));
-    global_thread_stack_size = stack_size - THREAD_STACK_RESERVED_SIZE - ACHUNK_PRESERVE_SIZE;
-#ifdef __APPLE__
-    const long ps = sysconf(_SC_PAGESIZE);
-    global_thread_stack_size = (global_thread_stack_size + ps - 1) & ~(ps - 1);
-#endif
-  }
   if (OB_SUCC(ret) && config::use_ipv6()) {
     enable_use_ipv6();
   }
@@ -2084,11 +2017,7 @@ int ObServer::validate_io_threads()
   const int64_t data_threads = config::sync_io_thread_count();
   const int64_t log_threads = config::disk_io_thread_count();
   if (data_threads < 0 || log_threads < 0) { return OB_INVALID_ARGUMENT; }
-  int ret = OB_SERVER_BLOCK_MGR.validate_io_threads(data_threads);
-  if (ret == OB_SUCCESS) {
-    ret = convert_storage_error(log_block_mgr_.physical_owner().validate_named_workers(log_threads));
-  }
-  return ret;
+  return OB_SERVER_BLOCK_MGR.validate_io_threads(data_threads);
 }
 
 int ObServer::configure_io(int64_t server_memory_bytes, int64_t callback_threads)
@@ -2103,18 +2032,7 @@ int ObServer::init_io()
   int ret = OB_SUCCESS;
   rust::String data_dir = config::data_dir();
   rust::String redo_dir = config::redo_dir();
-  if (OB_FAIL(OB_FILE_SYSTEM_ROUTER.init(data_dir.c_str(), redo_dir.c_str()))) {
-  } else {
-    char log_dir[MAX_PATH_SIZE] = {'\0'};
-    bool directory_exists = false;
-    const int length = snprintf(log_dir, sizeof(log_dir), "%s/sys/log_stream",
-        OB_FILE_SYSTEM_ROUTER.get_clog_dir());
-    if (length < 0 || length >= sizeof(log_dir)) {
-      ret = OB_BUF_NOT_ENOUGH;
-    } else if (OB_FAIL(palf::meta_store::check_directory(local_store_, log_dir, directory_exists))) {
-      LOG_ERROR("PALF directory check failed before log recovery", KR(ret), K(log_dir));
-    }
-  }
+  if (OB_FAIL(OB_FILE_SYSTEM_ROUTER.init(data_dir.c_str(), redo_dir.c_str()))) {}
 
   if (OB_SUCC(ret)) {
     storage_io::RuntimeConfig io_config{};
@@ -2147,11 +2065,7 @@ int ObServer::init_io()
         int64_t data_disk_percentage = 0;
         int64_t log_disk_percentage = 0;
 
-        if (!log_block_mgr_.can_reinitialize()) {
-          ret = OB_STATE_NOT_MATCH;
-          LOG_ERROR("previous log physical owner has not drained", KR(ret));
-        } else if (OB_FAIL(log_block_mgr_.init(storage_env_.clog_dir_,
-            ObServerUtils::get_log_disk_info_in_config, *io_service_, disk_threads, max_io_depth))) {
+        if (OB_FAIL(log_block_mgr_.init(ObServerUtils::get_log_disk_info_in_config))) {
           LOG_ERROR("log block mgr init failed", KR(ret));
         } else if (OB_FAIL(ObServerUtils::cal_all_part_disk_size(config::datafile_size(),
                                                   config::log_disk_size(),
@@ -2350,10 +2264,6 @@ int ObServer::init_ob_service(bool need_bootstrap)
   standby_config.boot_role_ = gctx_.server_role_;
   standby_config.config_manager_ = &config_mgr_;
   standby_config.bandwidth_throttle_ = &bandwidth_throttle_;
-#ifdef ERRSIM
-  standby_config.errsim_migration_tablet_id_ = common::errsim_config().errsim_migration_tablet_id.load();
-  standby_config.errsim_test_tablet_id_ = common::errsim_config().errsim_test_tablet_id.load();
-#endif
 
   if (OB_ISNULL(standby_host_ = OB_NEW(
       StandbyHostAdapter, ObModIds::OB_COMMON_NETWORK, *this))) {
@@ -2455,10 +2365,8 @@ int ObServer::init_global_context()
   gctx_.start_time_ = start_time_;
   gctx_.warm_up_start_time_ = &warm_up_start_time_;
   gctx_.status_ = SS_INIT;
-  gctx_.rs_server_status_ = RSS_INVALID;
   gctx_.start_service_time_ = 0;
   gctx_.ssl_key_expired_time_ = 0;
-  gctx_.diag_ = &diag_;
   gctx_.scramble_rand_ = &scramble_rand_;
   gctx_.init();
   gctx_.schema_status_proxy_ = &schema_status_proxy_;
@@ -2515,17 +2423,12 @@ int ObServer::init_storage()
   bool clogdir_is_empty = false;
 
   if (OB_SUCC(ret)) {
-    int64_t log_disk_in_use = 0;
     // Check if the clog directory is empty
-    if (OB_FAIL(log_block_mgr_.get_disk_usage(log_disk_in_use))) {
-    } else if (0 == log_disk_in_use
-        && OB_FAIL(logservice::ObServerLogBlockMgr::check_clog_directory_is_empty(
+    if (OB_FAIL(logservice::ObServerLogBlockMgr::check_clog_directory_is_empty(
             OB_FILE_SYSTEM_ROUTER.get_clog_dir(), clogdir_is_empty))) {
       LOG_ERROR("is_dir_empty fail", K(ret));
     } else if (clogdir_is_empty) {
       LOG_INFO("clog dir is empty");
-    } else {
-      clogdir_is_empty = log_disk_in_use == 0;
     }
   }
 
@@ -2859,11 +2762,6 @@ int ObServer::clean_up_invalid_tables()
     }
   }
   return ret;
-}
-
-void set_server_stop()
-{
-  ObServer::get_instance().set_stop();
 }
 
 } // end of namespace observer

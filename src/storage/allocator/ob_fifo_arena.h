@@ -165,9 +165,7 @@ public:
         allocated_(0),
         reclaimed_(0),
         hold_(0),
-        retired_(0),
-        last_reclaimed_(0),
-        lastest_memstore_threshold_(0)
+        retired_(0)
   {
     memset(cur_pages_, 0, sizeof(cur_pages_));
   }
@@ -222,9 +220,7 @@ private:
                       // (may be: hold_ = allocated_ - reclaimed_)
   int64_t retired_;   // record all the memory hold by not active pages in history.
 
-  int64_t last_reclaimed_;
   Page* cur_pages_[MAX_CACHED_PAGE_COUNT];
-  int64_t lastest_memstore_threshold_;//Save the latest memstore_threshold
   DISALLOW_COPY_AND_ASSIGN(ObFifoArena);
 };
 

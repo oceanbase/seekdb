@@ -125,15 +125,6 @@ double ObOptCostModelParameter::get_per_win_func_cost(const OptSystemStat& stat)
     }
 }
 
-double ObOptCostModelParameter::get_cpu_operator_cost(const OptSystemStat& stat) const
-{
-    if (stat.get_cpu_speed() <= 0) {
-        return CPU_OPERATOR_COST;
-    } else {
-        return CPU_OPERATOR_COST / stat.get_cpu_speed();
-    }
-}
-
 double ObOptCostModelParameter::get_join_per_row_cost(const OptSystemStat& stat) const
 {
     if (stat.get_cpu_speed() <= 0) {

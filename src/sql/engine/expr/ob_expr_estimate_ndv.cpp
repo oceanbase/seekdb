@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX SQL_ENG
 #include "sql/engine/expr/ob_expr_estimate_ndv.h"
+#include "lib/utility/ob_hyperloglog.h"
 #include "sql/engine/aggregate/ob_aggregate_processor.h"
 
 using namespace oceanbase::common;
@@ -72,26 +73,6 @@ uint64_t ObExprEstimateNdv::llc_leading_zeros(uint64_t value, uint64_t bit_width
   return std::min(bit_width, static_cast<uint64_t>(__builtin_clzll(value)));
 }
 
-inline double ObExprEstimateNdv::llc_alpha_times_m_square(const uint64_t m)
-{
-  double alpha = 0.0;
-  switch (m) {
-  case 16:
-    alpha = 0.673;
-    break;
-  case 32:
-    alpha = 0.697;
-    break;
-  case 64:
-    alpha = 0.709;
-    break;
-  default:
-    alpha = 0.7213 / (1 + 1.079 / static_cast<double>(m));
-    break;
-  }
-  return  alpha * static_cast<double>(m) * static_cast<double>(m);
-}
-
 int ObExprEstimateNdv::llc_estimate_ndv(double &estimate_ndv,
                                         const ObString &bitmap_buf)
 {
@@ -109,7 +90,7 @@ int ObExprEstimateNdv::llc_estimate_ndv(double &estimate_ndv,
         ++num_empty_buckets;
       }
     }
-    estimate_ndv = llc_alpha_times_m_square(llc_num_buckets) / sum_of_pmax;
+    estimate_ndv = ObHyperLogLogCalculator::hll_alpha_multiple_m_square(llc_num_buckets) / sum_of_pmax;
     if (OB_UNLIKELY(estimate_ndv > UINT64_MAX)) {
       LOG_WARN("estimate ndv value overflows", K(estimate_ndv));
     } else {

@@ -106,7 +106,6 @@
 #include "observer/virtual_table/ob_all_virtual_tablet_compaction_history.h"
 #include "observer/virtual_table/ob_all_virtual_tablet_compaction_info.h"
 #include "observer/virtual_table/ob_all_virtual_tablet_ddl_kv_info.h"
-#include "observer/virtual_table/ob_all_virtual_ddl_sim_point_stat.h"
 #include "observer/virtual_table/ob_all_virtual_tablet_pointer_status.h"
 #include "observer/virtual_table/ob_all_virtual_storage_meta_memory_status.h"
 #include "observer/virtual_table/ob_all_virtual_tx_data.h"
@@ -277,34 +276,6 @@ int ObVTIterCreator::get_latest_expected_schema(
   return ret;
 }
 
-// %table.get_index_name() contain the name of table name, to simplify the check logic,
-// we only check if %index_name is a suffix of %table.get_index_name()
-int ObVTIterCreator::check_is_index(const share::schema::ObTableSchema &table,
-    const char *index_name, bool &is_index) const
-{
-  int ret = OB_SUCCESS;
-  if (NULL == index_name) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    is_index = false;
-    int64_t index_name_len = strlen(index_name);
-    if (table.is_index_table()) {
-      ObString name;
-      if (OB_FAIL(table.get_index_name(name))) {
-      } else {
-        if (name.case_compare(index_name) == 0) {
-          is_index = true;
-        } else if (name.length() > index_name_len + 1
-            && '_' == name.ptr()[name.length() - index_name_len - 1]) {
-          is_index = (0 == strncasecmp(name.ptr() + name.length() - index_name_len,
-              index_name, index_name_len));
-        }
-      }
-    }
-  }
-  return ret;
-}
-
 int ObVTIterCreator::create_vt_iter(ObVTableScanParam &params,
                                     ObVirtualTableIterator *&vt_iter)
 {
@@ -366,7 +337,6 @@ int ObVTIterCreator::create_vt_iter(ObVTableScanParam &params,
                    K(ret), K(pure_tid));
         LOG_USER_ERROR(OB_NOT_SUPPORTED, "access extended virtual table/sys view through mysql virtual table iterator");
       } else {
-        void *tmp_ptr = NULL;
         ObIAllocator &allocator = *params.scan_allocator_;
         ObSQLSessionInfo *session = params.op_->get_eval_ctx().exec_ctx_.get_my_session();
 
@@ -1016,10 +986,10 @@ int ObVTIterCreator::create_vt_iter(ObVTableScanParam &params,
             break;
           }
           case OB_ALL_VIRTUAL_LOG_STAT_TID: {
-            ObAllVirtualPalfStat *palf_stat = NULL;
-            if (OB_FAIL(NEW_VIRTUAL_TABLE(ObAllVirtualPalfStat, palf_stat))) {
+            ObAllVirtualWalStat *wal_stat = NULL;
+            if (OB_FAIL(NEW_VIRTUAL_TABLE(ObAllVirtualWalStat, wal_stat))) {
             } else {
-              vt_iter = static_cast<ObVirtualTableIterator *>(palf_stat);
+              vt_iter = static_cast<ObVirtualTableIterator *>(wal_stat);
             }
             break;
           }
@@ -1389,23 +1359,6 @@ int ObVTIterCreator::create_vt_iter(ObVTableScanParam &params,
               if (OB_FAIL(io_stat->init(addr_))) {
               } else {
                 vt_iter = static_cast<ObVirtualTableIterator *>(io_stat);
-              }
-            }
-            break;
-          }
-          case OB_ALL_VIRTUAL_DDL_SIM_POINT_TID: {
-            ObAllVirtualDDLSimPoint *ddl_sim_point = nullptr;
-            if (OB_SUCC(NEW_VIRTUAL_TABLE(ObAllVirtualDDLSimPoint, ddl_sim_point))) {
-              vt_iter = static_cast<ObVirtualTableIterator *>(ddl_sim_point);
-            }
-            break;
-          }
-          case OB_ALL_VIRTUAL_DDL_SIM_POINT_STAT_TID: {
-            ObAllVirtualDDLSimPointStat *ddl_sim_point_stat = nullptr;
-            if (OB_SUCC(NEW_VIRTUAL_TABLE(ObAllVirtualDDLSimPointStat, ddl_sim_point_stat))) {
-              if (OB_FAIL(ddl_sim_point_stat->init(addr_))) {
-              } else {
-                vt_iter = static_cast<ObVirtualTableIterator *>(ddl_sim_point_stat);
               }
             }
             break;

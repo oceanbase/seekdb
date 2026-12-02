@@ -74,8 +74,6 @@ public:
   int switch_allocator();
   int switch_back_allocator();
   void dump() const;
-  int check_can_release(bool &can_release) const;
-  int try_reset_allocator();
   
   int try_reset_another_allocator();
   int get_another_ptrs(common::ObArray<void *> &ptrs);

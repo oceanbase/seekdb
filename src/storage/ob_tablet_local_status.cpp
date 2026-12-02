@@ -185,34 +185,12 @@ bool ObTabletLocalStatus::is_valid() const
 
 int ObTabletLocalStatus::serialize(char *buf, const int64_t len, int64_t &pos) const
 {
-  int ret = OB_SUCCESS;
-  int64_t new_pos = pos;
-
-  if (OB_ISNULL(buf)
-      || OB_UNLIKELY(len <= 0)
-      || OB_UNLIKELY(pos < 0)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(serialization::encode_i64(buf, len, new_pos, local_status_))) {
-  } else {
-    pos = new_pos;
-  }
-  return ret;
+  return serialization::encode_checked_i64(buf, len, pos, local_status_);
 }
 
 int ObTabletLocalStatus::deserialize(const char *buf, const int64_t len, int64_t &pos)
 {
-  int ret = OB_SUCCESS;
-  int64_t new_pos = pos;
-
-  if (OB_ISNULL(buf)
-      || OB_UNLIKELY(len <= 0)
-      || OB_UNLIKELY(pos < 0)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(serialization::decode_i64(buf, len, new_pos, &local_status_))) {
-  } else {
-    pos = new_pos;
-  }
-  return ret;
+  return serialization::decode_checked_i64(buf, len, pos, &local_status_);
 }
 
 int64_t ObTabletLocalStatus::get_serialize_size() const
@@ -240,52 +218,6 @@ int ObTabletLocalStatus::get_restore_status(ObTabletRestoreStatus::STATUS &resto
     ret = OB_NOT_INIT;
   } else {
     restore_status = restore_status_;
-  }
-  return ret;
-}
-
-int ObTabletLocalStatus::set_data_status(const ObTabletDataStatus::STATUS &data_status)
-{
-  int ret = OB_SUCCESS;
-
-  if (!ObTabletDataStatus::is_valid(data_status)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    data_status_ = data_status;
-  }
-  return ret;
-}
-
-int ObTabletLocalStatus::get_data_status(ObTabletDataStatus::STATUS &data_status) const
-{
-  int ret = OB_SUCCESS;
-  if (!is_valid()) {
-    ret = OB_NOT_INIT;
-  } else {
-    data_status = data_status_;
-  }
-  return ret;
-}
-
-int ObTabletLocalStatus::set_expected_status(const ObTabletExpectedStatus::STATUS &expected_status)
-{
-  int ret = OB_SUCCESS;
-  if (!ObTabletExpectedStatus::is_valid(expected_status)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    expected_status_ = expected_status;
-  }
-  return ret;
-}
-
-int ObTabletLocalStatus::get_expected_status(ObTabletExpectedStatus::STATUS &expected_status) const
-{
-  int ret = OB_SUCCESS;
-  expected_status = ObTabletExpectedStatus::EXPECTED_STATUS_MAX;
-  if (!is_valid()) {
-    ret = OB_NOT_INIT;
-  } else {
-    expected_status = expected_status_;
   }
   return ret;
 }

@@ -33,7 +33,6 @@ public:
   int set(int64_t offset, const ObString &data) { return set(offset, data.ptr(), data.length()); }
   
   virtual int get(int64_t offset, int64_t len, ObString &data) const = 0;
-  int get_for_write(int64_t offset, int64_t len, ObString &data);
   virtual int64_t get_length() const = 0;
 
   virtual bool is_full_mode() const = 0;
@@ -51,23 +50,13 @@ public:
 
 public:
   int check_and_get(int64_t offset, int64_t len, const char *&ptr, int64_t &avail_len) const;
-  int read_bool(int64_t offset, bool *val) const;
   int read_i8(int64_t offset, int8_t *val) const;
-  int read_i16(int64_t offset, int16_t *val) const;
-  int read_i32(int64_t offset, int32_t *val) const;
-  int read_i64(int64_t offset, int64_t *val) const;
-  int read_float(int64_t offset, float *val) const;
   int read_double(int64_t offset, double *val) const;
 
   int decode_i16(int64_t &offset, int16_t *val) const;
   int decode_vi64(int64_t &offset, int64_t *val) const;
   int deserialize(int64_t &offset, number::ObNumber *number) const;
 
-  int write_i8(int64_t offset, int8_t val);
-  int write_i16(int64_t offset, int16_t val);
-  int write_i32(int64_t offset, int32_t val);
-  int write_i64(int64_t offset, int64_t val);
-  int move_data(int64_t dst_offset, int64_t src_offset, int64_t move_len);
 
 protected:
   virtual int get_ptr(int64_t offset, int64_t len, const char *&ptr) const = 0;

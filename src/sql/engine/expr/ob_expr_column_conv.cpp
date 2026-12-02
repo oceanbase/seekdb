@@ -36,71 +36,11 @@ static bool is_string_text_cast(const ObExpr &expr)
       && T_FUN_SYS_CAST == expr.args_[4]->type_ && ob_is_string_tc(expr.args_[4]->args_[0]->datum_meta_.type_);
 }
 
-ObFastColumnConvExpr::ObFastColumnConvExpr(ObIAllocator &alloc)
-    : ObBaseExprColumnConv(alloc),
-      ObFastExprOperator(T_FUN_COLUMN_CONV),
-      column_type_(),
-      value_item_(),
-      column_info_()
-{
-}
-
-int ObFastColumnConvExpr::assign(const ObFastExprOperator &other)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(other.get_op_type() != T_FUN_COLUMN_CONV)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    const ObFastColumnConvExpr &other_conv = static_cast<const ObFastColumnConvExpr&>(other);
-    column_type_ = other_conv.column_type_;
-    value_item_ = other_conv.value_item_;
-    if (OB_FAIL(ob_write_string(alloc_, other_conv.column_info_, column_info_))) {
-    }
-  }
-  return ret;
-}
-
-int ObFastColumnConvExpr::calc(ObExprCtx &expr_ctx, const ObNewRow &row, ObObj &result) const
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(OB_ISNULL(expr_ctx.my_session_))) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    bool is_strict = is_strict_mode(expr_ctx.my_session_->get_sql_mode());
-    const ObObj *value = NULL;
-    const ObString *column_info = NULL;
-    if (has_column_info()) {
-      column_info = &column_info_;
-    }
-    if (OB_FAIL(value_item_.get_item_value_directly(*expr_ctx.phy_plan_ctx_, row, value))) {
-    } else if (OB_FAIL(ObSqlExpressionUtil::expand_array_params(expr_ctx, *value, value))) {
-    } else if (OB_FAIL(ObExprColumnConv::convert_skip_null_check(result, *value, column_type_,
-                                         is_strict, expr_ctx.column_conv_ctx_,
-                                         &str_values_, column_info))) {
-    }
-  }
-  return ret;
-}
-
-int ObFastColumnConvExpr::set_const_value(const ObObj &value)
-{
-  int ret = OB_SUCCESS;
-  ObObj tmp;
-  if (OB_FAIL(ob_write_obj(alloc_, value, tmp))) {
-  } else if (OB_FAIL(value_item_.assign(tmp))) {
-  }
-  return ret;
-}
-// Due to ObExprColumnConv using the serialization function of the parent class ObExprOperator in version 14x
-// To ensure compatibility, serialize the members of the parent class ObExprOperator first, then serialize its own members
-OB_SERIALIZE_MEMBER(ObExprColumnConv, row_dimension_, real_param_num_, result_type_, input_types_, id_, str_values_);
-
 ObExprColumnConv::ObExprColumnConv(ObIAllocator &alloc)
     : ObBaseExprColumnConv(alloc),
       ObFuncExprOperator(alloc, T_FUN_COLUMN_CONV, N_COLUMN_CONV, -1, NOT_VALID_FOR_GENERATED_COL, NOT_ROW_DIMENSION,
                          INTERNAL_IN_MYSQL_MODE)
 {
-  disable_operand_auto_cast();
   // obexprcolumnconv has its own special handling, does not go through the character set auto-conversion framework
   need_charset_convert_ = false;
 }
@@ -877,46 +817,14 @@ int ObExprColumnConv::inner_loop_for_convert_batch(const ObExpr &expr,
 }
 
 
-//TODO(yaoying.yyy):(duplicate_with_type_to_str, remove later
 int ObBaseExprColumnConv::shallow_copy_str_values(const common::ObIArray<common::ObString> &str_values)
 {
-  int ret = OB_SUCCESS;
-  str_values_.reset();
-  if (OB_UNLIKELY(str_values.count() < 1)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(str_values_.assign(str_values))) {
-  } else {/*do nothing*/}
-  return ret;
+  return ObEnumSetInfo::shallow_copy_str_values(str_values, str_values_);
 }
 
 int ObBaseExprColumnConv::deep_copy_str_values(const ObIArray<ObString> &str_values)
 {
-  int ret = OB_SUCCESS;
-  str_values_.reset();
-  if (OB_UNLIKELY(str_values.count() < 1)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(str_values_.reserve(str_values.count()))) {
-  } else {/*do nothing*/}
-
-  for (int64_t i = 0; OB_SUCC(ret) && i < str_values.count(); ++i) {
-    const ObString &str = str_values.at(i);
-    char *buf = NULL;
-    ObString str_tmp;
-    if (str.empty()) {
-      //just keep str_tmp empty
-    } else if (OB_UNLIKELY(NULL == (buf = static_cast<char *>(alloc_.alloc(str.length()))))) {
-      ret = common::OB_ALLOCATE_MEMORY_FAILED;
-    } else {
-      MEMCPY(buf, str.ptr(), str.length());
-      str_tmp.assign_ptr(buf, str.length());
-    }
-
-    if (OB_SUCC(ret)) {
-      if (OB_FAIL(str_values_.push_back(str_tmp))) {
-      }
-    }
-  }
-  return ret;
+  return ObEnumSetInfo::copy_str_values(alloc_, str_values, str_values_);
 }
 }//sql
 }//oceanbase

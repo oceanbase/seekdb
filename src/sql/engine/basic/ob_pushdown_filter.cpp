@@ -492,24 +492,6 @@ int ObPushdownWhiteFilterNode::get_filter_val_meta(common::ObObjMeta &obj_meta) 
   return ret;
 }
 
-int ObPushdownWhiteFilterNode::get_filter_in_val_meta(int64_t arg_idx, common::ObObjMeta &obj_meta) const
-{
-  int ret = OB_SUCCESS;
-  const ObExpr *expr = nullptr;
-  if (OB_UNLIKELY(op_type_ != WHITE_OP_IN) || OB_UNLIKELY(nullptr == expr_ || 2 != expr_->arg_cnt_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_ISNULL(expr = expr_->args_[1])) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    obj_meta = expr->args_[arg_idx]->obj_meta_;
-    if (obj_meta.is_decimal_int()) {
-      obj_meta.set_stored_precision(MIN(OB_MAX_DECIMAL_PRECISION,
-                                        expr->args_[arg_idx]->datum_meta_.precision_));
-    }
-  }
-  return ret;
-}
-
 bool ObPushdownFilterConstructor::can_pushdown_json_expr(const ObRawExpr &json_expr) const
 {
   bool res = false;
@@ -1552,34 +1534,6 @@ int ObPushdownFilterExecutor::do_filter(
   return ret;
 }
 
-int ObPushdownFilterExecutor::pull_up_common_node(
-    const common::ObIArray<uint32_t> &filter_indexes,
-    ObPushdownFilterExecutor *&common_filter_executor)
-{
-  int ret = OB_SUCCESS;
-  ObPushdownFilterExecutor *new_filter_executor = nullptr;
-  common_filter_executor = nullptr;
-  if (OB_UNLIKELY(filter_indexes.count() >= n_child_
-                   || filter_indexes.count() <= 1)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(build_new_sub_filter_tree(filter_indexes, new_filter_executor))) {
-  } else {
-    const uint32_t base_idx = filter_indexes.at(0);
-    uint32_t pos = base_idx + 1;
-    for (uint32_t i = pos; i < n_child_; ++i) {
-      if (common::is_contain(filter_indexes, i)) {
-        set_child(i, nullptr);
-      } else {
-        set_child(pos++, childs_[i]);
-      }
-    }
-    n_child_ = n_child_ - filter_indexes.count() + 1;
-    set_child(base_idx, new_filter_executor);
-    common_filter_executor = new_filter_executor;
-  }
-  return ret;
-}
-
 int ObPushdownFilterExecutor::build_new_sub_filter_tree(
     const common::ObIArray<uint32_t> &filter_indexes,
     ObPushdownFilterExecutor *&new_filter_executor)
@@ -1704,7 +1658,7 @@ int ObPushdownFilterExecutor::prepare_skip_filter(bool disable_bypass)
   return ret;
 }
 // Initialize the markers that need to be cleaned
-int ObAndFilterExecutor::init_evaluated_datums(bool &is_valid)
+int ObPushdownFilterExecutor::init_children_evaluated_datums(bool &is_valid)
 {
   int ret = OB_SUCCESS;
   for (uint32_t i = 0; OB_SUCC(ret) && OB_LIKELY(is_valid) && i < n_child_; ++i) {
@@ -1714,14 +1668,14 @@ int ObAndFilterExecutor::init_evaluated_datums(bool &is_valid)
   return ret;
 }
 
+int ObAndFilterExecutor::init_evaluated_datums(bool &is_valid)
+{
+  return init_children_evaluated_datums(is_valid);
+}
+
 int ObOrFilterExecutor::init_evaluated_datums(bool &is_valid)
 {
-  int ret = OB_SUCCESS;
-  for (uint32_t i = 0; OB_SUCC(ret) && OB_LIKELY(is_valid) && i < n_child_; ++i) {
-    if (OB_FAIL(childs_[i]->init_evaluated_datums(is_valid))) {
-    }
-  }
-  return ret;
+  return init_children_evaluated_datums(is_valid);
 }
 
 ObPhysicalFilterExecutor::~ObPhysicalFilterExecutor()
@@ -2018,20 +1972,6 @@ int ObWhiteFilterExecutor::exist_in_set(const ObDatum &datum, bool &is_exist) co
   is_exist = false;
   if (param_set_.count() > 0) {
     if (OB_FAIL(param_set_.exist_refactored(datum, is_exist))) {
-    }
-  }
-  return ret;
-}
-
-int ObWhiteFilterExecutor::exist_in_datum_array(const ObDatum &datum, bool &is_exist, const int64_t offset) const
-{
-  int ret = OB_SUCCESS;
-  is_exist = false;
-  if (datum_params_.count() > 0) {
-    ObDatumComparator cmp_rev(
-        cmp_func_, ret, is_exist, datum_access_ctx_, true);
-    std::lower_bound(datum_params_.begin() + offset, datum_params_.end(), datum, cmp_rev);
-    if (OB_FAIL(ret)) {
     }
   }
   return ret;
@@ -2758,7 +2698,6 @@ int ObPushdownOperator::init_pushdown_storage_filter()
     int agg_ret = create_pushdown_aggregate_plan(
         eval_ctx_,
         expr_spec_.pd_storage_aggregate_output_,
-        false,
         eval_ctx_.exec_ctx_.get_allocator(),
         pd_aggregate_plan_);
     if (OB_NOT_SUPPORTED == agg_ret) {

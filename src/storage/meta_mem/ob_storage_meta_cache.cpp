@@ -157,13 +157,10 @@ int ObStorageMetaValue::deep_copy(char *buf, const int64_t buf_len, ObIKVCacheVa
 
 int ObStorageMetaValue::get_sstable(const blocksstable::ObSSTable *&sstable) const
 {
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(obj_)) {
-    ret = OB_NOT_INIT;
-  } else if (OB_UNLIKELY(MetaType::SSTABLE != type_)) {
-    ret = OB_STATE_NOT_MATCH;
-  } else {
-    sstable = static_cast<blocksstable::ObSSTable *>(obj_);
+  blocksstable::ObSSTable *value = nullptr;
+  const int ret = get_sstable(value);
+  if (OB_SUCCESS == ret) {
+    sstable = value;
   }
   return ret;
 }

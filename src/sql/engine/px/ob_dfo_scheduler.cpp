@@ -467,12 +467,6 @@ int ObSerialDfoScheduler::erase_dtl_interm_results(ObPxDtlIntermResBatch &batch)
 {
   int ret = OB_SUCCESS;
   dtl::ObDTLIntermResultKey key;
-#ifdef ERRSIM
-  int ecode = EventTable::EN_PX_SINGLE_DFO_NOT_ERASE_DTL_INTERM_RESULT;
-  if (OB_SUCCESS != ecode && OB_SUCC(ret)) {
-    return OB_SUCCESS;
-  }
-#endif
   int64_t batch_size = 0 == batch.batch_size_ ? 1 : batch.batch_size_;
   for (int64_t i = 0; i < batch.info_.count(); i++) {
     ObPxDtlIntermResInfo &info = batch.info_.at(i);

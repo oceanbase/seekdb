@@ -277,7 +277,6 @@ public:
   int get_bucket_tablet_stat(
       const ObTabletStatBucket<SIZE> &bucket,
       common::ObIArray<ObTabletStat> &tablet_stats) const;
-  int get_all_tablet_stat(common::ObIArray<ObTabletStat> &tablet_stats) const;
   const ObTabletStat& get_total_stats() const { return total_stat_; }
   OB_INLINE ObTabletStatKey& get_tablet_stat_key() { return key_; }
   OB_INLINE void get_latest_stat(ObTabletStat &tablet_stat) const { curr_buckets_.get_tablet_stat(tablet_stat); }

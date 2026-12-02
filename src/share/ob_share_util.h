@@ -53,17 +53,9 @@ public:
              common::ObISQLClient &client,
              uint64_t &data_version);
 
-  // get ora_rowscn from one row
-  // @params[in]: sql, the sql should be "select ORA_ROWSCN from xxx", where count() is 1
-  // @params[out]: the ORA_ROWSCN
-  static int get_ora_rowscn(
-    common::ObISQLClient &client,
-    const ObSqlString &sql,
-    SCN &ora_rowscn);
   // Write capability is independent from the immutable boot role.
   static int is_server_write_enabled(bool &enabled);
   // get_sys_ls_readable_scn has been demoted to storage::free function(see end of file storage ns)
-  // check_clog_disk_full_or_hang has been demoted to logservice::free function
   static int gen_default_server_runtime_schema(
       common::ObISQLClient &sql_client,
       schema::ObServerRuntimeSchema &runtime_schema);

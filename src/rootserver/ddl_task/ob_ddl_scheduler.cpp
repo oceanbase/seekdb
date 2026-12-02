@@ -29,7 +29,6 @@
 #include "rootserver/ddl_task/ob_vec_index_build_task.h"
 #include "rootserver/ob_local_management_service.h" // for ObLocalManagementService
 #include "share/longops_mgr/ob_longops_mgr.h"
-#include "share/ob_ddl_sim_point.h"
 #include "sql/resolver/ddl/ob_fts_index_builder_util.h"
 #include "rootserver/ddl_task/ob_vec_ivf_index_build_task.h"
 #include "data_plane/scheduler/ob_sys_task_stat.h"
@@ -89,7 +88,6 @@ int ObDDLTaskQueue::push_task(ObDDLTask *task)
     ret = OB_STATE_NOT_MATCH;
   } else if (OB_ISNULL(task)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(DDL_SIM(task->get_task_id(), PUSH_TASK_INTO_QUEUE_FAILED))) {
   } else if (!task_list_.add_last(task)) {
     ret = common::OB_ERR_UNEXPECTED;
     STORAGE_LOG(ERROR, "unexpected error, add build index task failed", K(ret));
@@ -149,7 +147,6 @@ int ObDDLTaskQueue::remove_task(ObDDLTask *task)
     ret = common::OB_NOT_INIT;
   } else if (OB_ISNULL(task)) {
     ret = common::OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(DDL_SIM(task->get_task_id(), REMOVE_TASK_FROM_QUEUE_FAILED))) {
   } else if (OB_FAIL(task_map_.erase_refactored(task->get_task_key()))) {
   } else {
     LOG_INFO("succ to remove task", K(*task), KP(task));
@@ -180,53 +177,26 @@ int ObDDLTaskQueue::add_task_to_last(ObDDLTask *task)
 template<typename F>
 int ObDDLTaskQueue::modify_task(const ObDDLTaskKey &task_key, F &&op)
 {
-  int ret = OB_SUCCESS;
-  common::ObSpinLockGuard guard(lock_);
-  ObDDLTask *task = nullptr;
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = common::OB_NOT_INIT;
-  } else if (OB_UNLIKELY(!task_key.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(task_map_.get_refactored(task_key, task))) {
-    ret = OB_HASH_NOT_EXIST == ret ? OB_ENTRY_NOT_EXIST : ret;
-  } else if (OB_ISNULL(task)) {
-    ret = OB_ERR_SYS;
-  } else if (OB_FAIL(op(*task))) {
-  }
-  return ret;
+  return modify_task_by_key(task_map_, task_key, op);
 }
 
 template<typename F>
 int ObDDLTaskQueue::modify_task(const ObDDLTaskID &task_id, F &&op)
 {
-  int ret = OB_SUCCESS;
-  common::ObSpinLockGuard guard(lock_);
-  ObDDLTask *task = nullptr;
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = common::OB_NOT_INIT;
-  } else if (OB_UNLIKELY(!task_id.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(DDL_SIM(task_id.task_id_, GET_TASK_FROM_QUEUE_FAILED))) {
-  } else if (OB_FAIL(task_id_map_.get_refactored(task_id, task))) {
-    ret = OB_HASH_NOT_EXIST == ret ? OB_ENTRY_NOT_EXIST : ret;
-  } else if (OB_ISNULL(task)) {
-    ret = OB_ERR_SYS;
-  } else if (OB_FAIL(op(*task))) {
-  }
-  return ret;
+  return modify_task_by_key(task_id_map_, task_id, op);
 }
 
-template<typename F>
-int ObDDLTaskQueue::get_task(const ObDDLTaskKey &task_key, F &&op)
+template<typename Map, typename Key, typename F>
+int ObDDLTaskQueue::modify_task_by_key(Map &map, const Key &key, F &op)
 {
   int ret = OB_SUCCESS;
   common::ObSpinLockGuard guard(lock_);
   ObDDLTask *task = nullptr;
   if (OB_UNLIKELY(!is_inited_)) {
     ret = common::OB_NOT_INIT;
-  } else if (OB_UNLIKELY(!task_key.is_valid())) {
+  } else if (OB_UNLIKELY(!key.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(task_map_.get_refactored(task_key, task))) {
+  } else if (OB_FAIL(map.get_refactored(key, task))) {
     ret = OB_HASH_NOT_EXIST == ret ? OB_ENTRY_NOT_EXIST : ret;
   } else if (OB_ISNULL(task)) {
     ret = OB_ERR_SYS;
@@ -250,7 +220,6 @@ int ObDDLTaskQueue::update_task_copy_deps_setting(const ObDDLTaskID &task_id,
     ret = OB_NOT_INIT;
   } else if (OB_UNLIKELY(!task_id.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(DDL_SIM(task_id.task_id_, GET_TASK_FROM_QUEUE_FAILED))) {
   } else if (OB_FAIL(task_id_map_.get_refactored(task_id, task))) {
     ret = OB_HASH_NOT_EXIST == ret ? OB_ENTRY_NOT_EXIST : ret;
   } else if (OB_ISNULL(table_redefinition_task = static_cast<ObTableRedefinitionTask*>(task))) {
@@ -275,7 +244,6 @@ int ObDDLTaskQueue::update_task_process_schedulable(const ObDDLTaskID &task_id)
     ret = OB_NOT_INIT;
   } else if (OB_UNLIKELY(!task_id.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(DDL_SIM(task_id.task_id_, GET_TASK_FROM_QUEUE_FAILED))) {
   } else if (OB_FAIL(task_id_map_.get_refactored(task_id, ddl_task))) {
     ret = OB_HASH_NOT_EXIST == ret ? OB_ENTRY_NOT_EXIST : ret;
   } else if (OB_ISNULL(table_redefinition_task = static_cast<ObTableRedefinitionTask*>(ddl_task))) {
@@ -322,7 +290,6 @@ int ObDDLTaskQueue::abort_task(const ObDDLTaskID &task_id)
     ret = OB_NOT_INIT;
   } else if (OB_UNLIKELY(!task_id.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(DDL_SIM(task_id.task_id_, GET_TASK_FROM_QUEUE_FAILED))) {
   } else if (OB_FAIL(task_id_map_.get_refactored(task_id, ddl_task))) {
     ret = OB_HASH_NOT_EXIST == ret ? OB_ENTRY_NOT_EXIST : ret;
   } else if (OB_ISNULL(ddl_task)) {
@@ -333,7 +300,6 @@ int ObDDLTaskQueue::abort_task(const ObDDLTaskID &task_id)
     if (OB_UNLIKELY(trace_id.is_invalid())) {
       ret = OB_INVALID_ARGUMENT;
     } else if (OB_FAIL(SYS_TASK_STATUS_MGR.cancel_task(trace_id))) {
-    } else if (OB_FAIL(DDL_SIM(task_id.task_id_, CANCEL_SYS_TASK_FAILED))) {
     } else {
       LOG_INFO("succeed to abort task", K(task_id));
     }
@@ -369,8 +335,7 @@ int ObDDLTaskHeartBeatMananger::update_task_active_time(const ObDDLTaskID &task_
     ret = OB_INVALID_ARGUMENT;
     LOG_INFO("invalid argument", K(ret), K(task_id));
   } else {
-    if (OB_FAIL(DDL_SIM(task_id.task_id_, HEART_BEAT_UPDATE_ACTIVE_TIME))) {
-    } else {
+    {
       bool found = false;
       const int64_t active_time = ObTimeUtility::current_time();
       common::ObSpinLockGuard guard(lock_);
@@ -1300,7 +1265,6 @@ int ObDDLScheduler::add_sys_task(ObDDLTask *task)
           LOG_INFO("sys task already exist", K(sys_task_status.task_id_));
         } else {
         }
-      } else if (OB_FAIL(DDL_SIM(task->get_task_id(), DDL_SCHEDULER_ADD_SYS_TASK_FAILED))) {
       } else {
         task->set_sys_task_id(sys_task_status.task_id_);
         LOG_INFO("add sys task", K(sys_task_status.task_id_));
@@ -1320,7 +1284,6 @@ int ObDDLScheduler::remove_sys_task(ObDDLTask *task)
     const ObCurTraceId::TraceId &task_id = task->get_sys_task_id();
     if (!task_id.is_invalid()) {
       if (OB_FAIL(SYS_TASK_STATUS_MGR.del_task(task_id))) {
-      } else if (OB_FAIL(DDL_SIM(task->get_task_id(), DDL_SCHEDULER_REMOVE_SYS_TASK_FAILED))) {
       } else {
         LOG_INFO("remove sys task", K(task_id));
       }
@@ -1408,7 +1371,6 @@ int ObDDLScheduler::modify_redef_task(const ObDDLTaskID &task_id, ObRedefCallbac
   common::ObArenaAllocator allocator(lib::ObLabel("task_info"));
   if (OB_UNLIKELY(!task_id.is_valid()) || OB_ISNULL(GCTX.sql_proxy_)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(DDL_SIM(task_id.task_id_, REDEF_TABLE_ABORT_FAILED))) {
   } else if (OB_FAIL(trans.start(GCTX.sql_proxy_))) {
   } else if (OB_FAIL(ObDDLTaskRecordOperator::select_for_update(trans,
                                                                 task_id.task_id_,
@@ -1477,7 +1439,6 @@ int ObDDLScheduler::copy_table_dependents(const ObDDLTaskID &task_id,
   } else if (OB_FAIL(infos.set_refactored("is_copy_foreign_keys", is_copy_foreign_keys))) {
   } else if (OB_FAIL(infos.set_refactored("is_ignore_errors", is_ignore_errors))) {
   } else if (FALSE_IT(cb.set_infos(&infos))) {
-  } else if (OB_FAIL(DDL_SIM(task_id.task_id_, REDEF_TABLE_COPY_DEPES_FAILED))) {
   } else if (OB_FAIL(ObSysDDLSchedulerUtil::modify_redef_task(task_id, cb))) {
   }
   return ret;
@@ -1487,8 +1448,7 @@ int ObDDLScheduler::finish_redef_table(const ObDDLTaskID &task_id)
 {
   int ret = OB_SUCCESS;
   ObFinishRedefCallback cb;
-  if (OB_FAIL(DDL_SIM(task_id.task_id_, REDEF_TABLE_FINISH_FAILED))) {
-  } else if (OB_FAIL(ObSysDDLSchedulerUtil::modify_redef_task(task_id, cb))) {
+  if (OB_FAIL(ObSysDDLSchedulerUtil::modify_redef_task(task_id, cb))) {
   }
   return ret;
 }
@@ -2310,8 +2270,6 @@ int ObDDLScheduler::insert_task_record(
       ret = OB_ENTRY_EXIST;
     } else {
     }
-  } else if (OB_FAIL(DDL_SIM_WHEN(ddl_task.get_parent_task_id() > 0,
-          ddl_task.get_task_id(), INSERT_CHILD_DDL_TASK_RECORD_EXIST))) {
   }
   return ret;
 }
@@ -2421,7 +2379,6 @@ int ObDDLScheduler::schedule_ddl_task(const ObDDLTaskRecord &record)
   ObTraceIdGuard guard(record.trace_id_);
   if (OB_UNLIKELY(!record.is_valid())) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(DDL_SIM(record.task_id_, SCHEDULE_DDL_TASK_FAILED))) {
   } else {
     switch (record.ddl_type_) {
       case ObDDLType::DDL_CREATE_INDEX:
@@ -3028,7 +2985,6 @@ int ObDDLScheduler::inner_schedule_ddl_task(ObDDLTask *ddl_task,
     ret = OB_INVALID_ARGUMENT;
   } else if (has_set_stop()) {
     ret = OB_NOT_RUNNING;
-  } else if (OB_FAIL(DDL_SIM(ddl_task->get_task_id(), DDL_SCHEDULER_STOPPED))) {
   } else {
     int tmp_ret = OB_SUCCESS;
     bool longops_added = true;
@@ -3069,8 +3025,6 @@ int ObDDLScheduler::on_column_checksum_calc_reply(
         int ret = OB_SUCCESS;
         if (OB_UNLIKELY(!is_create_index(task.get_task_type()))) {
           ret = OB_ERR_UNEXPECTED;
-        } else if (OB_FAIL(DDL_SIM(task.get_task_id(), ON_COLUMN_CHECKSUM_REPLY_FAILED))) {
-          LOG_ERROR("sim column checksum reply failed", K(ret));
         } else if (OB_FAIL(reinterpret_cast<ObIndexBuildTask *>(&task)->update_column_checksum_calc_status(tablet_id, ret_code))) {
           LOG_ERROR("update column checksum calc status failed", K(ret));
         }

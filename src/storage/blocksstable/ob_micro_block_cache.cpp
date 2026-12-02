@@ -354,7 +354,6 @@ bool ObMultiBlockIOParam::add_micro_data(const ObMicroIndexInfo &index_info,
 ObIMicroBlockIOCallback::ObIMicroBlockIOCallback(const ObIOCallbackType type)
   : ObIOCallback(type),
     cache_(nullptr),
-    put_size_stat_(nullptr),
     allocator_(nullptr),
     block_id_(),
     offset_(0),
@@ -831,7 +830,6 @@ int ObIMicroBlockCache::prefetch(
   } else {
     // fill callback
     callback.cache_ = this;
-    callback.put_size_stat_ = this;
     callback.block_id_ = macro_id;
     callback.offset_ = idx_row.get_block_offset();
     callback.set_logic_micro_id_and_checksum(idx_row.get_logic_micro_id(), idx_row.get_data_checksum());
@@ -869,7 +867,6 @@ int ObIMicroBlockCache::prefetch(
   // fill callback
   io_param.get_io_range(offset, size);
   callback.cache_ = this;
-  callback.put_size_stat_ = this;
   callback.block_id_ = macro_id;
   callback.offset_ = offset;
   callback.use_block_cache_ = use_cache;

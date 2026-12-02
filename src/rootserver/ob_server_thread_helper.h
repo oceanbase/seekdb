@@ -51,7 +51,6 @@ public:
   void idle(const int64_t idle_time_us);
   void wakeup();
 public:
-  virtual void switch_to_follower_forcedly();
 
   virtual int switch_to_leader();
   virtual int switch_to_follower_gracefully()

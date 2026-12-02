@@ -171,11 +171,6 @@ int ObMicroBlockBufferHelper::check_micro_block_checksum(
         LOG_DBA_ERROR(OB_ERR_COMPRESS_DECOMPRESS_DATA, "msg", "micro block write check failed",
             K(new_checksum), K(checksum), K(ret), KPC(data_store_desc_), K(checksum_helper_));
       }
-#ifdef ERRSIM
-  if (data_store_desc_->encoding_enabled()) {
-    ret = OB_E(EventTable::EN_BUILD_DATA_MICRO_BLOCK) ret;
-  }
-#endif
       if (OB_UNLIKELY(OB_ERR_COMPRESS_DECOMPRESS_DATA == ret)) {
         print_micro_block_row(micro_reader);
       }
@@ -476,7 +471,6 @@ ObMacroBlockWriter::ObMacroBlockWriter(const bool is_need_macro_buffer)
     micro_helper_(),
     macro_seq_generator_(nullptr),
     last_micro_size_(INT64_MAX),
-    last_micro_expand_pct_(100),
     block_write_ctx_(),
     last_key_(),
     last_key_with_L_flag_(false),
@@ -542,7 +536,6 @@ void ObMacroBlockWriter::inner_reset()
   micro_helper_.reset();
   current_index_ = 0;
   last_micro_size_ = INT64_MAX;
-  last_micro_expand_pct_ = 100;
   block_write_ctx_.reset();
   macro_handles_[0].reset();
   macro_handles_[1].reset();
@@ -997,22 +990,6 @@ int ObMacroBlockWriter::append_micro_block(ObMicroBlockDesc &micro_block_desc, c
   return ret;
 }
 
-int ObMacroBlockWriter::check_data_macro_block_need_merge(const ObMacroBlockDesc &macro_desc, bool &need_merge) const
-{
-  int ret = OB_SUCCESS;
-  need_merge = false;
-
-  if (!macro_desc.is_valid_with_macro_meta()) {
-    ret = OB_INVALID_ARGUMENT;
-    STORAGE_LOG(WARN, "invalid macro desc", K(ret), K(macro_desc));
-  } else if (macro_desc.macro_meta_->val_.data_zsize_
-     < data_store_desc_->get_macro_block_size() * DEFAULT_MACRO_BLOCK_REWRTIE_THRESHOLD / 100) {
-      need_merge = true;
-  }
-
-  return ret;
-}
-
 int ObMacroBlockWriter::check_meta_macro_block_need_rewrite(bool &need_rewrite) const
 {
   int ret = OB_SUCCESS;
@@ -1346,11 +1323,6 @@ int ObMacroBlockWriter::build_micro_block()
     }
   }
 
-#ifdef ERRSIM
-  if (data_store_desc_->encoding_enabled()) {
-    ret = OB_E(EventTable::EN_BUILD_DATA_MICRO_BLOCK) ret;
-  }
-#endif
 
   STORAGE_LOG(DEBUG, "build micro block desc", "tablet_id", data_store_desc_->get_tablet_id(),
     K(micro_block_desc), "lbt", lbt(), K(ret), K(tmp_ret));
@@ -1547,7 +1519,6 @@ int ObMacroBlockWriter::write_micro_block(ObMicroBlockDesc &micro_block_desc, co
 
   if (OB_SUCC(ret)) {
     last_micro_size_ = micro_block_desc.data_size_;
-    last_micro_expand_pct_ = micro_block_desc.original_size_  * 100 / micro_block_desc.data_size_;
     if (OB_FAIL(macro_blocks_[current_index_].add_pre_warm_state(need_pre_warm))) {
     }
   }
@@ -2034,16 +2005,6 @@ int ObMacroBlockWriter::check_micro_block_need_merge(
             micro_writer_->get_row_count() >= max_block_row_count / 3) {
           need_merge = false;
         }
-#ifdef ERRSIM
-        if (OB_SUCC(ret)) {
-          // always reuse micro block for test
-          if (OB_UNLIKELY(EN_NO_NEED_MERGE_MICRO_BLK)) {
-            need_merge = false;
-            FLOG_INFO("ERRSIM EN_NO_NEED_MERGE_MICRO_BLK", KR(ret));
-            ret = OB_SUCCESS;
-          }
-        }
-#endif
       }
       if (!need_merge) {
       } else if (micro_writer_->get_row_count() <= 0

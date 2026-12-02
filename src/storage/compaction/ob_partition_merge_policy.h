@@ -255,7 +255,6 @@ public:
   static const char *merge_reason_to_str(const int64_t merge_reason);
   static bool is_valid_merge_reason(const AdaptiveMergeReason &reason);
   static bool is_user_request_merge_reason(const AdaptiveMergeReason &reason);
-  static bool is_skip_merge_reason(const AdaptiveMergeReason &reason);
   static bool is_recycle_truncate_info_merge_reason(const AdaptiveMergeReason &reason);
   static bool is_schedule_medium(const share::schema::ObTableModeFlag &mode);
   static bool is_schedule_meta(const share::schema::ObTableModeFlag &mode);

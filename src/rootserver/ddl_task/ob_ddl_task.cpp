@@ -20,12 +20,14 @@
 #include "share/rc/ob_server_runtime.h"
 #include <inttypes.h>
 #include "share/ob_ddl_error_message_table_operator.h"
+#include "rootserver/ob_ddl_service_launcher.h"
 #include "rootserver/ob_local_management_service.h"
 #include "rootserver/ob_rootserver_local_runtime.h"
 #include "storage/ob_common_id_utils.h"
 #include "storage/tablet/ob_tablet_binding_helper.h"
 #include "storage/tx/ob_ts_mgr.h"
-#include "share/ob_ddl_sim_point.h"
+#include "rootserver/ddl_task/ob_modify_autoinc_task.h"
+#include "rootserver/ddl_task/ob_sys_ddl_util.h"
 #include "rootserver/ddl_task/ob_rebuild_index_task.h"
 #include "rootserver/ddl_task/ob_vec_index_build_task.h"
 #include "rootserver/ddl_task/ob_vec_ivf_index_build_task.h"
@@ -213,19 +215,26 @@ ObCreateDDLTaskParam::ObCreateDDLTaskParam(const share::ObDDLType &type,
 {
 }
 
+template <typename TaskInfo>
+static int deep_copy_ddl_child_task_info(
+    TaskInfo &dest, const TaskInfo &other, common::ObIAllocator &allocator)
+{
+  int ret = OB_SUCCESS;
+  if (&dest != &other) {
+    if (OB_FAIL(ob_write_string(allocator, other.index_name_, dest.index_name_))) {
+    } else {
+      dest.table_id_ = other.table_id_;
+      dest.task_id_ = other.task_id_;
+    }
+  }
+  return ret;
+}
+
 int ObFTSDDLChildTaskInfo::deep_copy_from_other(
     const ObFTSDDLChildTaskInfo &other,
     common::ObIAllocator &allocator)
 {
-  int ret = OB_SUCCESS;
-  if (this != &other) {
-    if (OB_FAIL(ob_write_string(allocator, other.index_name_, index_name_))) {
-    } else {
-      table_id_ = other.table_id_;
-      task_id_ = other.task_id_;
-    }
-  }
-  return ret;
+  return deep_copy_ddl_child_task_info(*this, other, allocator);
 }
 
 OB_SERIALIZE_MEMBER(ObFTSDDLChildTaskInfo, index_name_, table_id_, task_id_);
@@ -235,15 +244,7 @@ int ObVecIndexDDLChildTaskInfo::deep_copy_from_other(
     const ObVecIndexDDLChildTaskInfo &other,
     common::ObIAllocator &allocator)
 {
-  int ret = OB_SUCCESS;
-  if (this != &other) {
-    if (OB_FAIL(ob_write_string(allocator, other.index_name_, index_name_))) {
-    } else {
-      table_id_ = other.table_id_;
-      task_id_ = other.task_id_;
-    }
-  }
-  return ret;
+  return deep_copy_ddl_child_task_info(*this, other, allocator);
 }
 
 OB_SERIALIZE_MEMBER(ObVecIndexDDLChildTaskInfo, index_name_, table_id_);
@@ -424,18 +425,116 @@ void ObDDLTask::add_event_info(const share::ObDDLTaskStatus status)
 
 int ObDDLTask::deep_copy_table_arg(common::ObIAllocator &allocator, const ObDDLArg &source_arg, ObDDLArg &dest_arg)
 {
+  return deep_copy_ddl_arg(allocator, source_arg, dest_arg);
+}
+
+static int check_vec_drop_index_finish(const int64_t task_id,
+    const int64_t table_id,
+    bool &has_finished)
+{
   int ret = OB_SUCCESS;
-  const int64_t serialize_size = source_arg.get_serialize_size();
+  const ObAddr unused_addr;
+  int64_t unused_user_msg_len = 0;
+  share::ObDDLErrorMessageTableOperator::ObBuildDDLErrorMessage error_message;
+  has_finished = false;
+  if (OB_UNLIKELY(task_id <= 0 || OB_INVALID_ID == table_id)) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_FAIL(share::ObDDLErrorMessageTableOperator::get_ddl_error_message(task_id,
+                                                       -1/*target_object_id*/,
+                                                       table_id,
+                                                       *GCTX.sql_proxy_,
+                                                       error_message,
+                                                       unused_user_msg_len))) {
+    if (OB_ENTRY_NOT_EXIST == ret) {
+      ret = OB_SUCCESS;
+      LOG_INFO("ddl task not finish", K(ret),  K(task_id), K(table_id));
+    } else {
+    }
+  } else {
+    ret = error_message.ret_code_;
+    has_finished = true;
+  }
+  LOG_INFO("wait build index finish", K(ret), K(task_id), K(table_id), K(has_finished));
+  return ret;
+}
+
+int ObDDLTask::persist_task_message(const lib::ObLabel &label, common::ObISQLClient *proxy)
+{
+  int ret = OB_SUCCESS;
+  common::ObArenaAllocator allocator(label);
+  const int64_t serialize_param_size = get_serialize_param_size();
   char *buf = nullptr;
   int64_t pos = 0;
-  if (OB_ISNULL(buf = static_cast<char *>(allocator.alloc(serialize_size)))) {
+  if (OB_ISNULL(buf = static_cast<char *>(allocator.alloc(serialize_param_size)))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (OB_FAIL(source_arg.serialize(buf, serialize_size, pos))) {
-  } else if (FALSE_IT(pos = 0)) {
-  } else if (OB_FAIL(dest_arg.deserialize(buf, serialize_size, pos))) {
+  } else if (OB_FAIL(serialize_params_to_message(buf, serialize_param_size, pos))) {
+  } else if (nullptr == proxy && OB_ISNULL(proxy = GCTX.sql_proxy_)) {
+    ret = OB_INVALID_ARGUMENT;
+  } else {
+    ObString msg;
+    msg.assign(buf, serialize_param_size);
+    if (OB_FAIL(ObDDLTaskRecordOperator::update_message(*proxy, task_id_, msg))) {
+    }
   }
-  if (OB_FAIL(ret) && nullptr != buf) {
-    allocator.free(buf);
+  return ret;
+}
+
+int ObDDLTask::wait_failed_vec_index_drop(
+    const int64_t drop_index_task_id,
+    bool &drop_index_task_submitted,
+    bool &is_finish)
+{
+  int ret = OB_SUCCESS;
+  if (OB_UNLIKELY(!is_inited_)) {
+    ret = OB_NOT_INIT;
+  } else if (ObDDLTaskStatus::FAIL != task_status_) {
+    ret = OB_STATE_NOT_MATCH;
+  } else if (-1 == drop_index_task_id) {
+    is_finish = true;
+  } else {
+    HEAP_VAR(ObDDLErrorMessageTableOperator::ObBuildDDLErrorMessage, error_message) {
+      if (OB_FAIL(ObDDLErrorMessageTableOperator::get_ddl_error_message(
+          drop_index_task_id, *GCTX.sql_proxy_, error_message))) {
+        if (OB_ENTRY_NOT_EXIST == ret) {
+          ret = OB_SUCCESS;
+          LOG_INFO("ddl task not finish", "drop_index_task_id_", drop_index_task_id);
+        } else {
+        }
+      } else {
+        if (error_message.ret_code_ != OB_SUCCESS) {
+          ret = error_message.ret_code_;
+          drop_index_task_submitted = false; // retry
+        } else {
+          is_finish = true;
+        }
+      }
+    }
+  }
+  return ret;
+}
+
+int ObDDLTask::wait_vec_drop_child_tasks(
+    const common::ObIArray<ObVecIndexDDLChildTaskInfo> &child_task_ids,
+    bool &has_finished)
+{
+  int ret = OB_SUCCESS;
+  if (0 == child_task_ids.count()) {
+    has_finished = true;
+  } else {
+    bool finished = true;
+    for (int64_t i = 0; OB_SUCC(ret) && finished && i < child_task_ids.count(); ++i) {
+      const ObVecIndexDDLChildTaskInfo &task_info = child_task_ids.at(i);
+      finished = false;
+      if (-1 == task_info.task_id_) {
+        finished = true;
+      } else if (OB_FAIL(check_vec_drop_index_finish(task_info.task_id_, task_info.table_id_, finished))) {
+      } else if (!finished) { // nothing to do
+        LOG_INFO("child task hasn't been finished", K(task_info));
+      }
+    }
+    if (OB_SUCC(ret) && finished) {
+      has_finished = true;
+    }
   }
   return ret;
 }
@@ -475,7 +574,6 @@ int ObDDLTask::serialize_params_to_message(char *buf, const int64_t buf_size, in
   
   if (OB_UNLIKELY(nullptr == buf || buf_size <= 0)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(DDL_SIM(task_id_, DDL_TASK_ENCODE_MESSAGE_FAILED))) {
   } else if (OB_FAIL(serialize_field.serialize(buf, buf_size, pos))) {
   }
   return ret;
@@ -486,8 +584,7 @@ int ObDDLTask::deserialize_params_from_message(const char *buf, const int64_t bu
   int ret = OB_SUCCESS;
   ObDDLTaskSerializeField serialize_field;
   serialize_field.reset();
-  if (OB_FAIL(DDL_SIM(task_id_, DDL_TASK_DECODE_MESSAGE_FAILED))) {
-  } else if (OB_FAIL(serialize_field.deserialize(buf, buf_size, pos))) {
+  if (OB_FAIL(serialize_field.deserialize(buf, buf_size, pos))) {
   } else {
     task_version_ = serialize_field.task_version_;
     parallelism_ = serialize_field.parallelism_;
@@ -541,7 +638,6 @@ int ObDDLTask::convert_to_record(
   task_record.task_version_ = get_task_version();
   task_record.execution_id_ = get_execution_id();
   task_record.ret_code_ = get_ret_code();
-  task_record.published_schema_version_ = get_published_schema_version();
   task_record.ddl_need_retry_at_executor_ = !is_ddl_retryable();
   task_record.snapshot_version_ = get_snapshot_version();
   const ObString &ddl_stmt_str = get_ddl_stmt_str();
@@ -566,25 +662,9 @@ int ObDDLTask::convert_to_record(
   return ret;
 }
 
-int ObDDLTask::update_task_record_status_and_msg(common::ObISQLClient &proxy, const ObDDLTaskStatus real_new_status)
+int ObDDLTask::switch_status_if_inited(const ObDDLTaskStatus new_status)
 {
-  int ret = OB_SUCCESS;
-  char *buf = nullptr;
-  int64_t pos = 0;
-  ObString msg;
-  const int64_t serialize_param_size = get_serialize_param_size();
-  ObArenaAllocator allocator(lib::ObLabel("DDLTask"));
-  if (OB_ISNULL(buf = static_cast<char *>(allocator.alloc(serialize_param_size)))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (OB_FAIL(serialize_params_to_message(buf, serialize_param_size, pos))) {
-  } else {
-    msg.assign(buf, serialize_param_size);
-    if (OB_FAIL(ObDDLTaskRecordOperator::update_status_and_message(
-            proxy, task_id_, static_cast<int64_t>(real_new_status), msg))) {
-      ret = OB_EAGAIN;
-    }
-  }
-  return ret;
+  return OB_UNLIKELY(!is_inited_) ? OB_NOT_INIT : switch_status(new_status, true, OB_SUCCESS);
 }
 
 int ObDDLTask::switch_status(const ObDDLTaskStatus new_status, const bool enable_flt, const int ret_code)
@@ -614,7 +694,6 @@ int ObDDLTask::switch_status(const ObDDLTaskStatus new_status, const bool enable
   ObMySQLTransaction trans;
   if (OB_ISNULL(GCTX.sql_proxy_)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(DDL_SIM(task_id_, CHECK_RUNTIME_STANDBY_FAILED))) {
   } else if (OB_FAIL(trans.start(GCTX.sql_proxy_))) {
   } else {
     int64_t table_task_status = 0;
@@ -689,10 +768,114 @@ int ObDDLTask::refresh_schema_version()
   int ret = OB_SUCCESS;
   if (OB_UNLIKELY(!is_inited_)) {
     ret = OB_NOT_INIT;
-  } else if (OB_FAIL(DDL_SIM(task_id_, REFRESH_SCHEMA_VERSION_FAILED))) {
   } else if (OB_FAIL(ObDDLUtil::check_schema_version_refreshed(*GCTX.schema_service_, schema_version_))) {
     if (OB_SCHEMA_EAGAIN != ret) {
     }
+  }
+  return ret;
+}
+
+int ObDDLTask::refresh_task_status_and_schema()
+{
+  int ret = OB_SUCCESS;
+  if (OB_UNLIKELY(!is_inited_)) {
+    ret = OB_NOT_INIT;
+  } else if (!ObDDLServiceLauncher::is_ddl_service_started()) {
+    ret = OB_STATE_NOT_MATCH;
+    need_retry_ = false;
+  } else if (OB_FAIL(refresh_status())) {
+  } else if (OB_FAIL(refresh_schema_version())) {
+  }
+  return ret;
+}
+
+int ObDDLTask::submit_vector_index_child_drop(
+    ObSchemaGetterGuard &guard, const uint64_t index_tid, const ObString &index_name,
+    int64_t &task_id, const bool is_domain_index, const ObDropIndexArg &parent_arg,
+    ObLocalManagementService *local_service)
+{
+  int ret = OB_SUCCESS;
+  ObSqlString drop_index_sql;
+  const ObTableSchema *index_schema = nullptr;
+  const ObDatabaseSchema *database_schema = nullptr;
+  const ObTableSchema *data_table_schema = nullptr;
+  bool is_index_exist = false;
+  if (OB_UNLIKELY(OB_INVALID_ID == index_tid || index_name.empty())) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_FAIL(guard.check_table_exist(index_tid, is_index_exist))) {
+  } else if (!is_index_exist) {
+    // nothing to do, just by pass.
+    task_id = -1;
+  } else if (OB_FAIL(guard.get_table_schema(index_tid, index_schema))) {
+  } else if (OB_ISNULL(index_schema)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(guard.get_database_schema(index_schema->get_database_id(), database_schema))) {
+  } else if (OB_FAIL(guard.get_table_schema(index_schema->get_data_table_id(), data_table_schema))) {
+  } else if (OB_UNLIKELY(nullptr == database_schema || nullptr == data_table_schema)) {
+    if (OB_ISNULL(data_table_schema) && parent_arg.is_hidden_) {
+      task_id = -1;
+      LOG_INFO("hidden data_table maybe removed when offline ddl is failed, skip drop",
+        K(ret), K(index_tid), K(index_name));
+    } else {
+      ret = OB_ERR_UNEXPECTED;
+    }
+  } else if (is_domain_index && OB_FAIL(drop_index_sql.assign(parent_arg.ddl_stmt_str_))) {
+  } else {
+    int64_t ddl_rpc_timeout_us = 0;
+    obcall::ObDropIndexArg arg;
+    obcall::ObDropIndexRes res;
+    arg.is_inner_            = true;
+    arg.index_table_id_      = index_tid;
+    arg.session_id_          = data_table_schema->get_session_id();
+    arg.index_name_          = index_name;
+    arg.table_name_          = data_table_schema->get_table_name();
+    arg.database_name_       = database_schema->get_database_name_str();
+    arg.index_action_type_   = obcall::ObIndexArg::DROP_INDEX;
+    arg.ddl_stmt_str_        = drop_index_sql.string();
+    arg.is_add_to_scheduler_ = true;
+    arg.task_id_             = task_id_;
+    arg.is_hidden_           = parent_arg.is_hidden_;
+    if (OB_FAIL(ObDDLUtil::get_ddl_rpc_timeout(
+            index_schema->get_all_part_num() + data_table_schema->get_all_part_num(), ddl_rpc_timeout_us))) {
+      if (nullptr == local_service) {
+        ret = OB_INVALID_ARGUMENT;
+      }
+    } else if (OB_FAIL(share::local_ddl_serial_call([&] {
+          auto *service = nullptr != local_service ? local_service : share::server_service<ObLocalManagementService>();
+          return service->drop_index(arg, res);
+        }))) {
+    } else {
+      task_id = res.task_id_;
+    }
+    LOG_INFO("drop index", K(ret), K(index_tid), K(index_name), K(task_id),
+        "data table name", data_table_schema->get_table_name_str(),
+        "database name", database_schema->get_database_name_str());
+  }
+  return ret;
+}
+
+int ObDDLTask::delete_task_record_and_stop_retry()
+{
+  const int ret = ObDDLTaskRecordOperator::delete_record(*GCTX.sql_proxy_, task_id_);
+  if (OB_SUCCESS == ret) {
+    need_retry_ = false;
+  }
+  return ret;
+}
+
+void ObDDLTask::notify_parent_task_on_finish()
+{
+  if (parent_task_id_ > 0) {
+    const ObDDLTaskID parent_task_id(parent_task_id_);
+    ObSysDDLSchedulerUtil::on_ddl_task_finish(parent_task_id, get_task_key(), ret_code_, trace_id_);
+  }
+}
+
+int ObDDLTask::finish_index_cleanup()
+{
+  const int ret = delete_task_record_and_stop_retry();
+  if (OB_SUCCESS == ret) {
+    notify_parent_task_on_finish();
   }
   return ret;
 }
@@ -718,7 +901,6 @@ int ObDDLTask::report_error_code(const ObString &forward_user_message, const int
   int ret = OB_SUCCESS;
   if (OB_UNLIKELY(!is_inited_)) {
     ret = OB_NOT_INIT;
-  } else if (OB_FAIL(DDL_SIM(task_id_, REPORT_DDL_RET_CODE_FAILED))) {
   } else {
     ObDDLErrorMessageTableOperator::ObBuildDDLErrorMessage error_message;
     error_message.affected_rows_ = affected_rows;
@@ -730,9 +912,6 @@ int ObDDLTask::report_error_code(const ObString &forward_user_message, const int
               *GCTX.sql_proxy_, error_message))) {
         if (OB_ITER_END == ret) {     // no local build error message found, use ret_code_
           ret = OB_SUCCESS;
-          if (false && DDL_CREATE_INDEX != task_type_ && DDL_CREATE_PARTITIONED_LOCAL_INDEX != task_type_ && OB_ERR_DUPLICATED_UNIQUE_KEY == ret_code_) {
-            ret_code_ = OB_ERR_PRIMARY_KEY_DUPLICATE;
-          }
           const char *ddl_type_str = nullptr;
           const char *str_user_error = ob_errpkt_str_user_error(ret_code_);
           const char *str_error = ob_errpkt_strerror(ret_code_);
@@ -748,20 +927,11 @@ int ObDDLTask::report_error_code(const ObString &forward_user_message, const int
           } else if (OB_FAIL(databuff_printf(error_message.user_message_, buf_size, "%s", str_error))) {
           }
         }
-      } else if (false && DDL_CREATE_INDEX != task_type_ && DDL_CREATE_PARTITIONED_LOCAL_INDEX != task_type_ && OB_ERR_DUPLICATED_UNIQUE_KEY == error_message.ret_code_) {
-        error_message.ret_code_ = OB_ERR_PRIMARY_KEY_DUPLICATE;
-        const char *str_user_error = ob_errpkt_str_user_error(ret_code_);
-        const char *str_error = ob_errpkt_strerror(error_message.ret_code_);
-        const int64_t buf_size = OB_MAX_ERROR_MSG_LEN;
-        if (OB_FAIL(error_message.prepare_user_message_buf(buf_size))) {
-        } else if (OB_FAIL(databuff_printf(error_message.user_message_, buf_size, "%s", str_error))) {
-        }
       }
     } else {
       const int64_t buf_size = is_ddl_retry_task ? forward_user_message.length() + 1: OB_MAX_ERROR_MSG_LEN;
       error_message.ret_code_ = ret_code_;
       error_message.ddl_type_ = task_type_;
-      error_message.published_schema_version_ = published_schema_version_;
       if (OB_FAIL(databuff_printf(error_message.dba_message_, OB_MAX_ERROR_MSG_LEN, "%s", "Successful ddl"))) {
       } else if (OB_FAIL(error_message.prepare_user_message_buf(buf_size))) {
       } else if (is_ddl_retry_task) {
@@ -860,7 +1030,6 @@ int ObDDLTask::batch_release_snapshot(
   int64_t timeout = 0;
   if (OB_ISNULL(GCTX.sql_proxy_)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(DDL_SIM(task_id_, BATCH_RELEASE_SNAPSHOT_FAILED))) {
   } else if (OB_FAIL(snapshot_scn.convert_for_tx(snapshot_version))) {
   } else if (OB_FAIL(ObDDLUtil::get_ddl_tx_timeout(tablet_ids.count(), timeout))) {
   } else if (OB_FAIL(timeout_ctx.set_trx_timeout_us(timeout))) {
@@ -1003,7 +1172,6 @@ bool ObDDLTask::is_local_build_need_retry(
 {
   int ret = OB_SUCCESS;
   bool need_retry = true;
-  bool is_table_exist = false;
   ObSchemaGetterGuard schema_guard;
   if (ObIDDLTask::in_ddl_retry_white_list(ret_code) 
     || OB_REPLICA_NOT_READABLE == ret_code
@@ -1058,17 +1226,6 @@ void ObDDLTask::check_ddl_task_execute_too_long()
   }
 }
 
-#ifdef ERRSIM
-int ObDDLTask::check_errsim_error()
-{
-  int ret = OB_SUCCESS;
-  int64_t to_fail_status = OB_E(EventTable::EN_DDL_TASK_PROCESS_FAIL_STATUS) 1;
-  if (to_fail_status * -1 == task_status_) {
-    ret = OB_E(EventTable::EN_DDL_TASK_PROCESS_FAIL_ERROR) OB_SUCCESS;
-  }
-  return ret;
-}
-#endif
 
 /******************           ObDDLWaitTransEndCtx         *************/
 
@@ -1295,7 +1452,6 @@ int ObDDLWaitTransEndCtx::check_schema_trans_end(
     if (OB_FAIL((check_trans_end<obcall::ObCheckSchemaVersionElapsedArg,
                     obcall::ObCheckSchemaVersionElapsedResult>(
                     send_array, arg, schema_fn, ret_array, snapshot_array, pending_tx_id_)))) {
-    } else if (OB_FAIL(DDL_SIM(ddl_task_id_, CHECK_TRANS_END_FAILED))) {
     }
   }
   return ret;
@@ -1360,7 +1516,6 @@ int ObDDLWaitTransEndCtx::check_sstable_trans_end(const int64_t sstable_exist_ts
     if (OB_FAIL((check_trans_end<obcall::ObCheckModifyTimeElapsedArg,
                     obcall::ObCheckModifyTimeElapsedResult>(
                     send_array, arg, modify_fn, ret_array, snapshot_array, pending_tx_id_)))) {
-    } else if (OB_FAIL(DDL_SIM(ddl_task_id_, CHECK_TRANS_END_FAILED))) {
     }
   }
   return ret;
@@ -1847,7 +2002,6 @@ void ObDDLTaskRecord::reset()
   task_version_ = 0;
   ret_code_ = OB_SUCCESS;
   execution_id_ = -1;  // -1 is invalid
-  published_schema_version_ = OB_INVALID_VERSION;
   ddl_stmt_str_.reset();
 }
 
@@ -1865,8 +2019,6 @@ int ObDDLTaskRecordOperator::update_task_status(
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(sql_string.assign_fmt(" UPDATE %s SET status = %" PRId64 " WHERE task_id = %" PRId64,
           OB_ALL_DDL_TASK_STATUS_TNAME, task_status, task_id))) {
-  } else if (OB_FAIL(DDL_SIM(task_id, TASK_STATUS_OPERATOR_SLOW))) {
-  } else if (OB_FAIL(DDL_SIM(task_id, UPDATE_TASK_RECORD_ON_TASK_STATUS_FAILED))) {
   } else if (OB_FAIL(proxy.write(sql_string.ptr(), affected_rows))) {
   } else if (OB_UNLIKELY(affected_rows < 0)) {
     ret = OB_ERR_UNEXPECTED;
@@ -1919,8 +2071,6 @@ int ObDDLTaskRecordOperator::update_snapshot_version(
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(sql_string.assign_fmt(" UPDATE %s SET snapshot_version=%" PRId64 " WHERE task_id=%" PRId64 " ",
           OB_ALL_DDL_TASK_STATUS_TNAME, new_fetched_snapshot < 0 ? 0 : new_fetched_snapshot, task_id))) {
-  } else if (OB_FAIL(DDL_SIM(task_id, TASK_STATUS_OPERATOR_SLOW))) {
-  } else if (OB_FAIL(DDL_SIM(task_id, UPDATE_TASK_RECORD_ON_SNAPSHOT_VERSION_FAILED))) {
   } else if (OB_FAIL(sql_client.write(sql_string.ptr(), affected_rows))) {
   } else if (OB_UNLIKELY(affected_rows < 0)) {
     ret = OB_ERR_UNEXPECTED;
@@ -1940,8 +2090,6 @@ int ObDDLTaskRecordOperator::update_ret_code(
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(sql_string.assign_fmt(" UPDATE %s SET ret_code=%" PRId64 " WHERE task_id=%" PRId64 " ",
           OB_ALL_DDL_TASK_STATUS_TNAME, ret_code, task_id))) {
-  } else if (OB_FAIL(DDL_SIM(task_id, TASK_STATUS_OPERATOR_SLOW))) {
-  } else if (OB_FAIL(DDL_SIM(task_id, UPDATE_TASK_RECORD_ON_RET_CODE_FAILED))) {
   } else if (OB_FAIL(sql_client.write(sql_string.ptr(), affected_rows))) {
   } else if (OB_UNLIKELY(affected_rows < 0)) {
     ret = OB_ERR_UNEXPECTED;
@@ -1961,8 +2109,6 @@ int ObDDLTaskRecordOperator::update_execution_id(
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(sql_string.assign_fmt(" UPDATE %s SET execution_id=%" PRId64 " WHERE task_id=%" PRId64 " ",
           OB_ALL_DDL_TASK_STATUS_TNAME, execution_id, task_id))) {
-  } else if (OB_FAIL(DDL_SIM(task_id, TASK_STATUS_OPERATOR_SLOW))) {
-  } else if (OB_FAIL(DDL_SIM(task_id, UPDATE_TASK_RECORD_ON_EXECUTION_ID_FAILED))) {
   } else if (OB_FAIL(sql_client.write(sql_string.ptr(), affected_rows))) {
   } else if (OB_UNLIKELY(affected_rows < 0)) {
     ret = OB_ERR_UNEXPECTED;
@@ -1985,32 +2131,6 @@ int ObDDLTaskRecordOperator::update_message(
   } else if (OB_FAIL(to_hex_str(message, message_string))) {
   } else if (OB_FAIL(sql_string.assign_fmt(" UPDATE %s SET message=\"%.*s\" WHERE task_id=%" PRId64,
           OB_ALL_DDL_TASK_STATUS_TNAME, static_cast<int>(message_string.length()), message_string.ptr(), task_id))) {
-  } else if (OB_FAIL(DDL_SIM(task_id, TASK_STATUS_OPERATOR_SLOW))) {
-  } else if (OB_FAIL(DDL_SIM(task_id, UPDATE_TASK_RECORD_ON_MESSAGE_FAILED))) {
-  } else if (OB_FAIL(proxy.write(sql_string.ptr(), affected_rows))) {
-  } else if (OB_UNLIKELY(affected_rows < 0)) {
-    ret = OB_ERR_UNEXPECTED;
-  }
-  return ret;
-}
-
-int ObDDLTaskRecordOperator::update_status_and_message(
-      common::ObISQLClient &proxy,
-      const int64_t task_id,
-      const int64_t task_status,
-      ObString &message)
-{
-  int ret = OB_SUCCESS;
-  ObSqlString sql_string;
-  ObSqlString message_string;
-  int64_t affected_rows = 0;
-  if (OB_UNLIKELY(task_id <= 0 || task_status <= 0)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(to_hex_str(message, message_string))) {
-  } else if (OB_FAIL(sql_string.assign_fmt(" UPDATE %s SET status = %" PRId64 ", message = \"%.*s\"  WHERE task_id = %" PRId64,
-          OB_ALL_DDL_TASK_STATUS_TNAME, task_status, static_cast<int>(message_string.length()), message_string.ptr(), task_id))) {
-  } else if (OB_FAIL(DDL_SIM(task_id, TASK_STATUS_OPERATOR_SLOW))) {
-  } else if (OB_FAIL(DDL_SIM(task_id, UPDATE_TASK_RECORD_ON_STATUS_AND_MESSAGE_FAILED))) {
   } else if (OB_FAIL(proxy.write(sql_string.ptr(), affected_rows))) {
   } else if (OB_UNLIKELY(affected_rows < 0)) {
     ret = OB_ERR_UNEXPECTED;
@@ -2263,27 +2383,6 @@ int ObDDLTaskRecordOperator::update_ret_code_and_message(
   return ret;
 }
 
-int ObDDLTaskRecordOperator::update_published_schema_version(
-    common::ObISQLClient &sql_client,
-    const int64_t task_id,
-    const int64_t published_schema_version)
-{
-  int ret = OB_SUCCESS;
-  ObSqlString sql_string;
-  int64_t affected_rows = 0;
-  if (OB_UNLIKELY(task_id <= 0
-                     || published_schema_version <= 0)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(sql_string.assign_fmt("UPDATE %s SET published_schema_version=%" PRId64 " WHERE task_id=%" PRId64 " ",
-          OB_ALL_DDL_TASK_STATUS_TNAME, published_schema_version, task_id))) {
-  } else if (OB_FAIL(DDL_SIM(task_id, TASK_STATUS_OPERATOR_SLOW))) {
-  } else if (OB_FAIL(DDL_SIM(task_id, UPDATE_TASK_RECORD_ON_RET_CODE_FAILED))) {
-  } else if (OB_FAIL(sql_client.write(sql_string.ptr(), affected_rows))) {
-  } else if (OB_UNLIKELY(affected_rows < 0)) {
-    ret = OB_ERR_UNEXPECTED;
-  }
-  return ret;
-}
 int ObDDLTaskRecordOperator::get_schedule_info(
     common::ObISQLClient &proxy,
     const int64_t task_id,
@@ -2461,30 +2560,6 @@ static int convert_sql_rowkey(
   return ret;
 }
 
-int ObDDLTaskRecordOperator::transform_tablet_ranges(
-    const common::ObTabletID &tablet_id,
-    const common::ObIArray<blocksstable::ObDatumRange> &store_ranges,
-    ObIAllocator &allocator,
-    sql::ObPxTabletRange &tablet_range)
-{
-  int ret = OB_SUCCESS;
-  tablet_range.reset();
-  if (OB_UNLIKELY(!tablet_id.is_valid() || store_ranges.empty())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    tablet_range.tablet_id_ = tablet_id.id();
-  }
-  for (int64_t i = 0; OB_SUCC(ret) && i < store_ranges.count() - 1; ++i) {
-    // store_ranges is sorted in ASC, so the right border is the cut key, except the last range, ignore border flag
-    const ObDatumRowkey &right_border = store_ranges.at(i).get_end_key();
-    ObPxTabletRange::DatumKey sql_key;
-    if (OB_FAIL(convert_sql_rowkey(right_border, allocator, sql_key))) {
-    } else if (OB_FAIL(tablet_range.range_cut_.push_back(sql_key))) {
-    }
-  }
-  return ret;
-}
-
 static int convert_storage_rowkey(
     const sql::ObPxTabletRange::DatumKey &sql_key,
     ObIAllocator &allocator,
@@ -2516,86 +2591,6 @@ static int convert_storage_rowkey(
   return ret;
 }
 
-int ObDDLTaskRecordOperator::transform_store_ranges(
-    const sql::ObPxTabletRange &tablet_range,
-    ObIAllocator &allocator,
-    common::ObIArray<blocksstable::ObDatumRange> &store_ranges)
-{
-  int ret = OB_SUCCESS;
-  store_ranges.reset();
-  if (OB_UNLIKELY(!tablet_range.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(store_ranges.reserve(tablet_range.range_cut_.count() + 1))) {
-  } else {
-    ObDatumRange last_range;
-    last_range.set_start_key(ObDatumRowkey::MIN_ROWKEY);
-    last_range.set_left_open();
-    for (int64_t i = 0; OB_SUCC(ret) && i < tablet_range.range_cut_.count(); ++i) {
-      const sql::ObPxTabletRange::DatumKey &sql_key = tablet_range.range_cut_.at(i);
-      ObDatumRowkey storage_key;
-      if (OB_FAIL(convert_storage_rowkey(sql_key, allocator, storage_key))) {
-      } else if (FALSE_IT(last_range.set_end_key(storage_key))) {
-      } else if (FALSE_IT(last_range.set_right_closed())) {
-      } else if (OB_FAIL(store_ranges.push_back(last_range))) {
-      } else {
-        last_range.set_start_key(storage_key);
-      }
-    }
-    if (OB_SUCC(ret)) {
-      last_range.set_end_key(ObDatumRowkey::MAX_ROWKEY);
-      last_range.set_right_open();
-      if (OB_FAIL(store_ranges.push_back(last_range))) {
-      }
-    }
-  }
-  return ret;
-}
-
-int ObDDLTaskRecordOperator::get_or_insert_tablet_schedule_info(const int64_t task_id,
-    const common::ObTabletID &tablet_id,
-    ObIAllocator &allocator,
-    common::ObIArray<blocksstable::ObDatumRange> &store_ranges)
-{
-  int ret = OB_SUCCESS;
-  ObArenaAllocator arena(ObMemAttr("cvt_ddl_slice"));
-  ObMySQLTransaction trans;
-  ObDDLSliceInfo persistent_slice_info;
-  bool is_found = false;
-  bool is_idempotent_mode = false;
-  if (OB_UNLIKELY(task_id <= 0 || !tablet_id.is_valid() || store_ranges.empty())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(trans.start(GCTX.sql_proxy_))) {
-  } else if (OB_FAIL(get_schedule_info(trans, task_id, arena, true/*is_for_update*/, persistent_slice_info, is_idempotent_mode))) {
-  } else if (!is_idempotent_mode) {
-    ret = OB_ERR_UNEXPECTED;
-  }
-  for (int64_t i = 0; OB_SUCC(ret) && !is_found && i < persistent_slice_info.part_ranges_.count(); ++i) {
-    const sql::ObPxTabletRange &tablet_range_cut = persistent_slice_info.part_ranges_.at(i);
-    if (tablet_range_cut.tablet_id_ == tablet_id.id()) {
-      is_found = true;
-      if (OB_FAIL(transform_store_ranges(tablet_range_cut, allocator, store_ranges))) {
-      }
-    }
-  }
-  if (OB_SUCC(ret) && !is_found) {
-    sql::ObPxTabletRange tablet_range_cut;
-    if (OB_FAIL(transform_tablet_ranges(tablet_id, store_ranges, arena, tablet_range_cut))) {
-    } else if (OB_FAIL(persistent_slice_info.part_ranges_.push_back(tablet_range_cut))) {
-    } else if (OB_FAIL(update_schedule_info(trans, task_id, persistent_slice_info))) {
-    } else if (OB_FAIL(transform_store_ranges(tablet_range_cut, allocator, store_ranges))) {
-    }
-  }
-  // end trans if need
-  if (trans.is_started()) {
-    int tmp_ret = OB_SUCCESS;
-    bool need_commit = OB_SUCC(ret);
-    if (OB_TMP_FAIL(trans.end(need_commit))) {
-    }
-    ret = OB_SUCC(ret) ? tmp_ret : ret;
-  }
-  return ret;
-}
-
 int ObDDLTaskRecordOperator::delete_record(common::ObMySQLProxy &proxy, const int64_t task_id)
 {
   int ret = OB_SUCCESS;
@@ -2605,8 +2600,6 @@ int ObDDLTaskRecordOperator::delete_record(common::ObMySQLProxy &proxy, const in
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(sql_string.assign_fmt(" DELETE FROM %s WHERE task_id=%" PRId64,
           OB_ALL_DDL_TASK_STATUS_TNAME, task_id))) {
-  } else if (OB_FAIL(DDL_SIM(task_id, TASK_STATUS_OPERATOR_SLOW))) {
-  } else if (OB_FAIL(DDL_SIM(task_id, DELETE_TASK_RECORD_FAILED))) {
   } else if (OB_FAIL(proxy.write(sql_string.ptr(), affected_rows))) {
   } else if (OB_UNLIKELY(affected_rows < 0)) {
     ret = OB_ERR_UNEXPECTED;
@@ -2713,8 +2706,6 @@ int ObDDLTaskRecordOperator::check_has_conflict_ddl(
       sqlclient::ObMySQLResult *result = nullptr;
       if (OB_FAIL(sql_string.assign_fmt(GET_DDL_TASK_SQL
                  " WHERE object_id = %" PRIu64, OB_ALL_DDL_TASK_STATUS_TNAME, table_id))) {
-      } else if (OB_FAIL(DDL_SIM(task_id, TASK_STATUS_OPERATOR_SLOW))) {
-      } else if (OB_FAIL(DDL_SIM(task_id, QUERY_TASK_RECORD_CHECK_CONFLICT_DDL_FAILED))) {
       } else if (OB_FAIL(proxy->read(res, sql_string.ptr()))) {
       } else if (OB_ISNULL(result = res.get_result())) {
         ret = OB_ERR_UNEXPECTED;
@@ -2937,7 +2928,6 @@ int ObDDLTaskRecordOperator::get_ddl_task_record(const int64_t task_id,
   } else if (OB_FAIL(get_task_record(sql_string, proxy, allocator, task_records))) {
   } else if (task_records.count() != 1) {
     ret = OB_ENTRY_NOT_EXIST;
-  } else if (OB_FAIL(DDL_SIM(task_id, TASK_STATUS_OPERATOR_SLOW))) {
   } else if (OB_FAIL(task_records.at(0, record))) {
   } else if (!record.is_valid()) {
     ret = OB_ERR_UNEXPECTED;
@@ -3071,7 +3061,7 @@ int ObDDLTaskRecordOperator::insert_record(
     if (OB_FAIL(ret)) {
     } else if (OB_FAIL(to_hex_str(record.ddl_stmt_str_, ddl_stmt_string))) {
     } else if (OB_FAIL(to_hex_str(record.message_, message_string))) {
-    }  else {
+    } else {
       ObDMLSqlSplicer dml;
       if (OB_FAIL(dml.add_gmt_create(record.gmt_create_))) {
       } else if (OB_FAIL(dml.add_gmt_modified(record.gmt_create_))) {
@@ -3088,13 +3078,11 @@ int ObDDLTaskRecordOperator::insert_record(
       } else if (OB_FAIL(dml.add_column("ret_code", record.ret_code_))) {
       } else if (OB_FAIL(dml.add_column("ddl_stmt_str", ddl_stmt_string.string()))) {
       } else if (OB_FAIL(dml.add_column("message", message_string.string()))) {
-      } else if (OB_FAIL(dml.add_column("published_schema_version", record.published_schema_version_))) {
       } else if (OB_FAIL(dml.add_column("snapshot_version", record.snapshot_version_))) {
       } else if (OB_FAIL(dml.splice_insert_sql(OB_ALL_DDL_TASK_STATUS_TNAME, sql_string))) {
       }
     }
-    if (FAILEDx(DDL_SIM(record.task_id_, TASK_STATUS_OPERATOR_SLOW))) {
-    } else if (OB_FAIL(proxy.write(sql_string.ptr(), affected_rows))) {
+    if (OB_FAIL(proxy.write(sql_string.ptr(), affected_rows))) {
     } else if (OB_UNLIKELY(1 != affected_rows)) {
       ret = OB_ERR_UNEXPECTED;
     }
@@ -3133,8 +3121,6 @@ int ObDDLTaskRecordOperator::fill_task_record(const common::sqlclient::ObMySQLRe
     EXTRACT_INT_FIELD_MYSQL(*result_row, "execution_id", task_record.execution_id_, int64_t);
     EXTRACT_VARCHAR_FIELD_MYSQL(*result_row, "message_unhex", task_message);
     EXTRACT_VARCHAR_FIELD_MYSQL(*result_row, "ddl_stmt_str_unhex", ddl_stmt_str);
-    EXTRACT_INT_FIELD_MYSQL_WITH_DEFAULT_VALUE(*result_row, "published_schema_version", task_record.published_schema_version_, int64_t,
-                                               false /*skip null error*/, true /*skip column error*/, OB_INVALID_VERSION);
 
     if (OB_SUCC(ret)) {
       SCN check_snapshot_version;
@@ -3196,8 +3182,6 @@ int ObDDLTaskRecordOperator::select_for_update(
       sqlclient::ObMySQLResult *result = NULL;
       if (OB_FAIL(sql_string.assign_fmt("SELECT status, execution_id, ret_code, snapshot_version FROM %s WHERE task_id = %" PRId64 " FOR UPDATE",
           OB_ALL_DDL_TASK_STATUS_TNAME, task_id))) {
-      } else if (OB_FAIL(DDL_SIM(task_id, TASK_STATUS_OPERATOR_SLOW))) {
-      } else if (OB_FAIL(DDL_SIM(task_id, SELECT_TASK_RECORD_FOR_UPDATE_FAILED))) {
       } else if (OB_FAIL(trans.read(res, sql_string.ptr()))) {
       } else if (OB_UNLIKELY(NULL == (result = res.get_result()))) {
         ret = OB_ERR_UNEXPECTED;
@@ -3274,8 +3258,6 @@ int ObDDLTaskRecordOperator::kill_task_inner_sql(
       }
       LOG_INFO("kill local session inner sql", K(sql_string), K(task_id));
       if (OB_FAIL(ret)) {
-      } else if (OB_FAIL(DDL_SIM(task_id, TASK_STATUS_OPERATOR_SLOW))) {
-      } else if (OB_FAIL(DDL_SIM(task_id, KILL_TASK_BY_INNER_SQL_FAILED))) {
       } else if (OB_FAIL(proxy.read(res, sql_string.ptr()))) {
       } else if (OB_ISNULL((result = res.get_result()))) {
         ret = OB_ERR_UNEXPECTED;
@@ -3370,6 +3352,166 @@ int ObDDLTaskRecordOperator::get_running_tasks_inner_sql(
     }
   }
   LOG_INFO("get running local sql info", K(ret), K(trace_id), K(task_id), K(snapshot_version), K(records));
+  return ret;
+}
+
+int ObDDLTask::check_update_autoinc_end(const int64_t &job_ret_code, bool &is_end)
+{
+  int ret = OB_SUCCESS;
+  if (INT64_MAX == job_ret_code) {
+    // not finish
+  } else {
+    is_end = true;
+    ret_code_ = job_ret_code;
+    ret = ret_code_;
+  }
+  return ret;
+}
+
+int ObDDLTask::submit_autoinc_update(ObLocalManagementService &service, uint64_t column_id,
+                                     ObObjType column_type, ObSQLMode sql_mode, int64_t &job_time)
+{
+  ObUpdateAutoincSequenceTask task(object_id_, target_object_id_, schema_version_,
+                                   column_id, column_type, sql_mode, trace_id_, task_id_);
+  int ret = service.submit_ddl_local_build_task(task);
+  if (OB_SUCC(ret)) {
+    job_time = ObTimeUtility::current_time();
+  }
+  return ret;
+}
+
+int ObDDLTask::record_autoinc_update_result(obcall::ObAlterTableArg &arg, int64_t &job_ret_code,
+                                           uint64_t autoinc_val, int ret_code)
+{
+  job_ret_code = ret_code;
+  arg.alter_table_schema_.set_auto_increment(autoinc_val);
+  return OB_SUCCESS;
+}
+
+int ObDDLTask::serialize_alter_table_params(
+    const obcall::ObAlterTableArg &arg, char *buf, int64_t buf_len, int64_t &pos) const
+{
+  int ret = OB_SUCCESS;
+  if (OB_UNLIKELY(nullptr == buf || buf_len <= 0)) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_FAIL(ObDDLTask::serialize_params_to_message(buf, buf_len, pos))) {
+  } else if (OB_FAIL(arg.serialize(buf, buf_len, pos))) {
+  }
+  return ret;
+}
+
+int ObDDLTask::deserialize_alter_table_params(
+    ObIAllocator &allocator, obcall::ObAlterTableArg &arg,
+    const char *buf, int64_t data_len, int64_t &pos)
+{
+  int ret = OB_SUCCESS;
+  obcall::ObAlterTableArg tmp_arg;
+  if (OB_UNLIKELY(nullptr == buf || data_len <= 0)) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_FAIL(ObDDLTask::deserialize_params_from_message(buf, data_len, pos))) {
+  } else if (OB_FAIL(tmp_arg.deserialize(buf, data_len, pos))) {
+  } else if (OB_FAIL(deep_copy_table_arg(allocator, tmp_arg, arg))) {
+  }
+  return ret;
+}
+
+int64_t ObDDLTask::alter_table_params_size(const obcall::ObAlterTableArg &arg) const
+{
+  return arg.get_serialize_size() + ObDDLTask::get_serialize_param_size();
+}
+
+int ObDDLTask::init_vec_index_from_record(
+    const ObDDLTaskRecord &task_record,
+    ObLocalManagementService *&local_management_service, uint64_t &index_table_id)
+{
+  int ret = OB_SUCCESS;
+  const uint64_t data_table_id = task_record.object_id_;
+  const uint64_t target_table_id = task_record.target_object_id_;
+  const int64_t schema_version = task_record.schema_version_;
+  int64_t pos = 0;
+  if (OB_UNLIKELY(is_inited_)) {
+    ret = OB_INIT_TWICE;
+  } else if (OB_ISNULL(local_management_service = ::oceanbase::share::server_service<::oceanbase::rootserver::ObLocalManagementService>())) {
+    ret = OB_ERR_SYS;
+  } else if (!ObDDLServiceLauncher::is_ddl_service_started()) {
+    ret = OB_STATE_NOT_MATCH;
+  } else if (!task_record.is_valid()) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_FAIL(deserialize_params_from_message(task_record.message_.ptr(),
+                                                     task_record.message_.length(),
+                                                     pos))) {
+  } else {
+    task_id_ = task_record.task_id_;
+    schema_version_ = schema_version;
+    parent_task_id_ = task_record.parent_task_id_;
+    task_status_ = static_cast<ObDDLTaskStatus>(task_record.task_status_);
+    snapshot_version_ = task_record.snapshot_version_;
+    object_id_ = data_table_id;
+    target_object_id_ = target_table_id;
+    index_table_id = target_table_id;
+    execution_id_ = task_record.execution_id_;
+    ret_code_ = task_record.ret_code_;
+    start_time_ = ObTimeUtility::current_time();
+
+    dst_schema_version_ = schema_version_;
+    if (OB_FAIL(init_ddl_task_monitor_info(target_table_id))) {
+    } else {
+      is_inited_ = true;
+    }
+  }
+  return ret;
+}
+
+int ObDDLTask::prepare_drop_vec_index(const ObDDLTaskStatus &new_status)
+{
+  int ret = OB_SUCCESS;
+  bool state_finished = false;
+  DEBUG_SYNC(DROP_VECTOR_INDEX_PREPARE_STATUS);
+  if (OB_UNLIKELY(!is_inited_)) {
+    ret = OB_NOT_INIT;
+  } else if (ObDDLTaskStatus::PREPARE != task_status_) {
+    ret = OB_STATE_NOT_MATCH;
+  } else {
+    state_finished = true;
+  }
+  if (state_finished) {
+    if (OB_FAIL(switch_status(new_status, true, ret))) {
+    } else {
+      COMMON_LOG(INFO, "prepare success", K(ret), K(parent_task_id_), K(task_id_), K(*this));
+    }
+  }
+  return ret;
+}
+
+int ObDDLTask::advance_vec_index_build_stage(
+    ObDDLTaskStatus expected_status,
+    const ObFunction<int(ObDDLTaskStatus &)> &get_next_status)
+{
+  int ret = OB_SUCCESS;
+  if (OB_UNLIKELY(!is_inited_)) {
+    ret = OB_NOT_INIT;
+  } else if (expected_status != task_status_) {
+    ret = OB_STATE_NOT_MATCH;
+  }
+  if (ObDDLTaskStatus::PREPARE == expected_status) {
+    DEBUG_SYNC(BUILD_VECTOR_INDEX_PREPARE_STATUS);
+  }
+  if (OB_SUCC(ret)) {
+    ObDDLTaskStatus next_status;
+    if (OB_FAIL(get_next_status(next_status))) {
+    } else {
+      (void)switch_status(next_status, true, ret);
+      if (ObDDLTaskStatus::PREPARE == expected_status) {
+        LOG_INFO("prepare finished", K(ret), K(parent_task_id_), K(task_id_), K(*this));
+      } else {
+        LOG_INFO("validate checksum finished", K(ret), K(parent_task_id_), K(task_id_), K(*this));
+      }
+    }
+  } else if (!ObIDDLTask::in_ddl_retry_white_list(ret)) {
+    (void)switch_status(ObDDLTaskStatus::FAIL, false, ret);  // allow clean up
+    LOG_INFO("prepare failed", K(ret), K(parent_task_id_), K(task_id_), K(*this));
+    ret = OB_SUCCESS;
+  }
   return ret;
 }
 

@@ -282,10 +282,6 @@ public:
       int64_t &disk_sequential_read_speed) const override;
 
 
-  int inner_tablet_scan(
-      const common::ObTabletID &tablet_id,
-      ObTableScanParam &param,
-      ObNewRowIterator *&result);
 
   int scan_block_stat(ObBlockStatScanParam &scan_param, ObBlockStatIterator &iter);
 

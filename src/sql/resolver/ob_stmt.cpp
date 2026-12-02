@@ -17,7 +17,7 @@
 #define USING_LOG_PREFIX SQL_RESV
 #include "ob_stmt.h"
 #include "src/sql/resolver/ob_resolver_utils.h"
-#include "sql/parser/ob_parser.h"
+#include "sql/syntax.h"
 
 namespace oceanbase
 {
@@ -52,16 +52,6 @@ bool ObStmt::get_fetch_cur_time() const
 }
 
 int64_t ObStmt::get_pre_param_size() const
-{
-  return query_ctx_->question_marks_count_;
-}
-
-void ObStmt::increase_question_marks_count()
-{
-  ++query_ctx_->question_marks_count_;
-}
-
-int64_t ObStmt::get_question_marks_count() const
 {
   return query_ctx_->question_marks_count_;
 }

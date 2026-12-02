@@ -88,7 +88,6 @@ public:
   }
   inline bool is_built() { return is_built_; }
 private:
-  ObVector<RtreeNodeValue> rtree_nodes_;
   ObCachedGeomBase *cache_geo_;
   RStarTree rtree_index_;
   bool is_built_;

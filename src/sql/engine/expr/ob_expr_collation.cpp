@@ -35,12 +35,8 @@ ObExprCharset::~ObExprCharset()
 {}
 
 
-int ObExprCharset::calc_result_type1(ObExprResType &type,
-                                     ObExprResType &type1,
-                                     ObExprTypeCtx &type_ctx) const
+static int calc_charset_name_type(ObExprResType &type)
 {
-  UNUSED(type_ctx);
-  UNUSED(type1);
   int ret = OB_SUCCESS;
   type.set_varchar();
   type.set_default_collation_type();
@@ -53,6 +49,15 @@ int ObExprCharset::calc_result_type1(ObExprResType &type,
   }
 
   return ret;
+}
+
+int ObExprCharset::calc_result_type1(ObExprResType &type,
+                                     ObExprResType &type1,
+                                     ObExprTypeCtx &type_ctx) const
+{
+  UNUSED(type1);
+  UNUSED(type_ctx);
+  return calc_charset_name_type(type);
 }
 
 int calc_charset_expr(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &res_datum)
@@ -110,21 +115,9 @@ int ObExprCollation::calc_result_type1(ObExprResType &type,
                                        ObExprResType &type1,
                                        ObExprTypeCtx &type_ctx) const
 {
-  UNUSED(type_ctx);
   UNUSED(type1);
-
-  int ret = OB_SUCCESS;
-  type.set_varchar();
-  type.set_default_collation_type();
-  type.set_collation_level(CS_LEVEL_COERCIBLE);
-
-  int64_t mbmaxlen = 1;
-  if (OB_FAIL(ObCharset::get_mbmaxlen_by_coll(type.get_collation_type(), mbmaxlen))) {
-  } else {
-    type.set_length(static_cast<ObLength>(64 * mbmaxlen));
-  }
-
-  return ret;
+  UNUSED(type_ctx);
+  return calc_charset_name_type(type);
 }
 
 int calc_collation_expr(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &res_datum)
@@ -172,7 +165,6 @@ ObExprCoercibility::ObExprCoercibility(ObIAllocator &alloc)
                     1,
                     VALID_FOR_GENERATED_COL, NOT_ROW_DIMENSION)
 {
-  disable_operand_auto_cast();
 }
 
 ObExprCoercibility::~ObExprCoercibility()
@@ -350,7 +342,6 @@ ObExprCmpMeta::ObExprCmpMeta(ObIAllocator &alloc)
   /*
    * CmpMeta needs to display CalcMeta, type1's get_type() is int, meta_type is varchar, no conversion needed
    */
-  disable_operand_auto_cast();
 }
 
 ObExprCmpMeta::~ObExprCmpMeta()

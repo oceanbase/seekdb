@@ -43,22 +43,6 @@ public:
                       ObExpr &rt_expr) const override;
 
 private:
-  OB_INLINE static int intdiv_int(common::ObObj &res,
-                        const common::ObObj &left,
-                        const common::ObObj &right,
-                        common::ObIAllocator *allocator,
-                        common::ObScale scale);
-  OB_INLINE static int intdiv_uint(common::ObObj &res,
-                         const common::ObObj &left,
-                         const common::ObObj &right,
-                         common::ObIAllocator *allocator,
-                         common::ObScale scale);
-  static int intdiv_number(common::ObObj &res,
-                           const common::ObObj &left,
-                           const common::ObObj &right,
-                           common::ObIAllocator *allocator,
-                           common::ObScale scale);
-  static ObArithFunc int_div_funcs_[common::ObMaxTC];
   OB_INLINE static bool is_int_int_out_of_range(int64_t val1, int64_t val2, int64_t res)
   {
     // top digit:

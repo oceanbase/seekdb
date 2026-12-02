@@ -374,7 +374,6 @@ public:
   //text can be odd number, like 'aaa', treat as '0aaa'
   static int unhex(const common::ObString &text, common::ObCastCtx &cast_ctx, common::ObObj &result);
   static int hex(const common::ObString &text, common::ObCastCtx &cast_ctx, common::ObObj &result);
-  static int hex_for_mysql(const uint64_t uint_val, common::ObCastCtx &cast_ctx, common::ObObj &result);
   static int rawtohex(const common::ObObj &text, common::ObCastCtx &cast_ctx, common::ObObj &result);
   static int hextoraw(const common::ObObj &text, common::ObCastCtx &cast_ctx, common::ObObj &result);
   static int get_uint(const common::ObObj &obj, common::ObCastCtx &cast_ctx, common::number::ObNumber &out);

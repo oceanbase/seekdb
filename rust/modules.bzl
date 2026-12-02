@@ -11,6 +11,8 @@ MODULES = {
         "deps": [":file_io_headers"],
         "features": IO_FEATURES,
     },
+    "tmp-file": {"bridge": "src/bridge.rs"},
+    "wal": {"bridge": "src/bridge.rs", "headers": ["include/callbacks.h"]},
     "mvt": {"bridge": "src/bridge.rs"},
     "standby-rpc": {
         "bridge": "src/bridge.rs",
@@ -53,6 +55,7 @@ MODULES = {
         "exclude_platforms": ["emscripten"],
     },
     "json": {"bridge": "src/bridge.rs", "headers": ["include/binary_source.h", "include/schema_pattern.h", "include/read.h"], "deps": ["//rust/json:schema_pattern"]},
+    "sql-parser": {"bridge": "src/bridge.rs"},
     "uuid-generator": {"bridge": "src/bridge.rs"},
     "math": {"bridge": "src/bridge.rs"},
     "vector-kernels": {"bridge": "src/bridge.rs"},

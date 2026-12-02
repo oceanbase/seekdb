@@ -186,46 +186,6 @@ int ObMdsService::for_each_ls(const ObFunction<int(ObLS &)> &op)
   #undef PRINT_WRAPPER
 }
 
-int ObMdsService::for_each_tablet_in_ls(ObLS &ls, const ObFunction<int(ObTablet &)> &op)
-{
-  #define PRINT_WRAPPER KR(ret), K(ls)
-  int ret = OB_SUCCESS;
-  int64_t succ_num = 0;
-  ObLSTabletIterator tablet_iter(storage::ObMDSGetTabletMode::READ_WITHOUT_CHECK);
-  MDS_TG(500_ms);
-  if (!op.is_valid()) {
-    ret = OB_INVALID_ARGUMENT;
-    MDS_LOG_NONE(WARN, "invalid op");
-  } else if (MDS_FAIL(ls.build_tablet_iter(tablet_iter))) {
-    MDS_LOG_NONE(WARN, "failed to build ls tablet iter");
-  } else {
-    ObTabletHandle tablet_handle;
-    ObTablet *tablet = nullptr;
-    do {
-      tablet_handle.reset();
-      tablet = nullptr;
-      if (MDS_FAIL(tablet_iter.get_next_tablet(tablet_handle))) {
-        if (OB_ITER_END != ret && OB_EMPTY_RESULT != ret) {
-          MDS_LOG_NONE(WARN, "failed to get tablet");
-        } else {
-          ret = OB_SUCCESS;
-          break;
-        }
-      } else if (OB_ISNULL(tablet = tablet_handle.get_obj())) {
-        ret = OB_ERR_UNEXPECTED;
-        MDS_LOG_NONE(WARN, "tablet should not be NULL", KPC(tablet));
-      } else if (tablet->get_tablet_meta().tablet_id_.is_ls_inner_tablet()) {
-        // FIXME: there is no mds table on ls inner tablet yet, but there will be
-      } else {
-        op(*tablet);
-      }
-    } while (++succ_num && OB_SUCC(ret));
-    MDS_LOG_NONE(INFO, "for each tablet", K(succ_num));
-  }
-  return ret;
-  #undef PRINT_WRAPPER
-}
-
 int ObMdsService::for_each_mds_table_in_ls(ObLS &ls, const ObFunction<int(ObTablet &)> &op)
 {
   #define PRINT_WRAPPER KR(ret), K(ids_in_t3m_array.count())

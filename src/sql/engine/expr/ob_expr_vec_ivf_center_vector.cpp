@@ -27,39 +27,16 @@ using namespace common;
 namespace sql
 {
 ObExprVecIVFCenterVector::ObExprVecIVFCenterVector(ObIAllocator &allocator)
-  : ObFuncExprOperator(allocator, T_FUN_SYS_VEC_IVF_CENTER_VECTOR, N_VEC_IVF_CENTER_VECTOR, MORE_THAN_ZERO, VALID_FOR_GENERATED_COL, NOT_ROW_DIMENSION)
+  : VectorIvfFloatExpr(allocator, T_FUN_SYS_VEC_IVF_CENTER_VECTOR, N_VEC_IVF_CENTER_VECTOR)
 {
-  need_charset_convert_ = false;
 }
 
-int ObExprVecIVFCenterVector::calc_result_typeN(ObExprResType &type,
-                                       ObExprResType *types,
-                                       int64_t param_num,
-                                       ObExprTypeCtx &type_ctx) const
+int VectorIvfFloatExpr::calc_result_typeN(ObExprResType &type,
+                                         ObExprResType *,
+                                         int64_t,
+                                         ObExprTypeCtx &type_ctx) const
 {
-  int ret = OB_SUCCESS;
-  ObSQLSessionInfo *session = const_cast<ObSQLSessionInfo *>(type_ctx.get_session());
-  ObExecContext *exec_ctx = OB_ISNULL(session) ? NULL : session->get_cur_exec_ctx();
-  ObDataType elem_type;
-  elem_type.meta_.set_float();
-  uint16_t subschema_id;
-  if (OB_ISNULL(exec_ctx)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(exec_ctx->get_subschema_id_by_collection_elem_type(ObNestedType::OB_VECTOR_TYPE,
-                                                                        elem_type, subschema_id))) {
-  } else {
-    type.set_collection(subschema_id);
-  } 
-  return ret;
-}
-
-int ObExprVecIVFCenterVector::calc_resultN(ObObj &result,
-                                  const ObObj *objs_array,
-                                  int64_t param_num,
-                                  ObExprCtx &expr_ctx) const
-{
-  // TODO by query ivf index
-  return OB_NOT_SUPPORTED;
+  return ObArrayExprUtils::calc_float_vector_result_type(type, type_ctx);
 }
 
 int ObExprVecIVFCenterVector::cg_expr(
@@ -67,32 +44,7 @@ int ObExprVecIVFCenterVector::cg_expr(
     const ObRawExpr &raw_expr,
     ObExpr &rt_expr) const
 {
-  int ret = OB_SUCCESS;
-  UNUSED(raw_expr);
-  UNUSED(expr_cg_ctx);
-  {
-    OB_ASSERT(rt_expr.arg_cnt_ >= 1 && rt_expr.args_ != nullptr);
-    rt_expr.eval_func_ = generate_center_vector;
-  }
-  return ret;
-}
-
-int ObExprVecIVFCenterVector::generate_center_vector(
-    const ObExpr &expr,
-    ObEvalCtx &eval_ctx,
-    ObDatum &expr_datum)
-{
-  int ret = OB_SUCCESS;
-  ObDatum *datum = nullptr;
-  if (OB_FAIL(expr.args_[0]->eval(eval_ctx, datum))) {
-  } else if (OB_ISNULL(datum)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (datum->is_null()) {
-    expr_datum.set_null();
-  } else {
-    expr_datum.set_string(datum->get_string());
-  }
-  return ret;
+  return set_checked_eval_func(rt_expr, ObArrayExprUtils::eval_ivf_vector_arg);
 }
 
 }  // namespace sql

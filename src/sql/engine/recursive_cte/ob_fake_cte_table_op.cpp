@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX SQL_ENG
 #include "sql/engine/recursive_cte/ob_fake_cte_table_op.h"
+#include "sql/engine/ob_sql_workarea_allocator.h"
 
 namespace oceanbase
 {
@@ -204,7 +205,8 @@ int ObFakeCTETableOp::inner_open()
     ret = OB_ERR_UNEXPECTED;
   } else {
     lib::ContextParam param;
-    param.set_mem_attr("FakeCteTable", ObCtxIds::WORK_AREA);
+    param.set_mem_attr("FakeCteTable", ObCtxIds::WORK_AREA)
+        .set_malloc_backing(get_workarea_backing_allocator());
     if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(mem_context_, param))) {
     } else if (OB_ISNULL(mem_context_)) {
       ret = OB_ERR_UNEXPECTED;

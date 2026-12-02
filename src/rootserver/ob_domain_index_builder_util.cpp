@@ -18,6 +18,7 @@
 #include "rootserver/ob_domain_index_builder_util.h"
 #include "share/rc/ob_server_runtime.h"
 #include "share/ob_local_ddl_serial_call.h"
+#include "share/ob_ddl_error_message_table_operator.h"
 #include "rootserver/ob_local_management_service.h"
 #include "sql/resolver/ddl/ob_fts_index_builder_util.h"
 #include "sql/resolver/ddl/ob_vec_index_builder_util.h"
@@ -44,6 +45,150 @@ namespace rootserver
     }                                                                                            \
   } while (0)
 
+
+int ObDomainIndexBuilderUtil::restore_dependent_tasks(
+    common::hash::ObHashMap<uint64_t, ObDomainDependTaskStatus> &map,
+    std::initializer_list<RecoveredTask> tasks)
+{
+  int ret = OB_SUCCESS;
+  for (auto it = tasks.begin(); OB_SUCC(ret) && it != tasks.end(); ++it) {
+    if (it->task_id_ > 0) {
+      ObDomainDependTaskStatus status;
+      status.task_id_ = it->task_id_;
+      ret = map.set_refactored(it->table_id_, status);
+    }
+  }
+  return ret;
+}
+
+int ObDomainIndexBuilderUtil::poll_vector_child_tasks(
+    common::hash::ObHashMap<uint64_t, ObDomainDependTaskStatus> &map,
+    const bool log_ret, bool &child_task_failed, bool &state_finished)
+{
+  int64_t finished_task_cnt = 0;
+  auto check_task = [&](common::hash::HashMapPair<uint64_t, ObDomainDependTaskStatus> &entry) {
+    int ret = OB_SUCCESS;
+    if (child_task_failed || state_finished) {
+      // do nothing
+    } else {
+      const uint64_t task_key = entry.first;
+      const int64_t target_object_id = -1;
+      const int64_t child_task_id = entry.second.task_id_;
+      if (entry.second.ret_code_ == INT64_MAX) {
+        // maybe ddl already finish when switching rs
+        HEAP_VAR(share::ObDDLErrorMessageTableOperator::ObBuildDDLErrorMessage, error_message) {
+          if (OB_FAIL(share::ObDDLErrorMessageTableOperator::get_ddl_error_message(
+              child_task_id, *GCTX.sql_proxy_, error_message))) {
+            if (OB_ENTRY_NOT_EXIST == ret) {
+              ret = OB_SUCCESS;
+              if (log_ret) {
+                RS_LOG(INFO, "ddl task not finish", K(ret), K(task_key), K(child_task_id), K(target_object_id));
+              } else {
+                RS_LOG(INFO, "ddl task not finish", K(task_key), K(child_task_id), K(target_object_id));
+              }
+            } else {
+            }
+          } else {
+            finished_task_cnt++;
+            if (error_message.ret_code_ != OB_SUCCESS) {
+              ret = error_message.ret_code_;
+              child_task_failed = true;
+              state_finished = true;
+            }
+          }
+        }
+      } else {
+        finished_task_cnt++;
+        if (entry.second.ret_code_ != OB_SUCCESS) {
+          ret = entry.second.ret_code_;
+          child_task_failed = true;
+          state_finished = true;
+        }
+      }
+    }
+    return ret;
+  };
+  int ret = map.foreach_refactored(check_task);
+  if (OB_ITER_END == ret) {
+    ret = OB_SUCCESS;
+  }
+  if (finished_task_cnt == map.size() || OB_FAIL(ret)) {
+    state_finished = true;
+  }
+  return ret;
+}
+
+int ObDomainIndexBuilderUtil::cancel_unfinished_vector_tasks(
+    common::hash::ObHashMap<uint64_t, ObDomainDependTaskStatus> &map,
+    ObLocalManagementService *local_management_service, int64_t &not_finished_cnt)
+{
+  auto cancel_task = [&](common::hash::HashMapPair<uint64_t, ObDomainDependTaskStatus> &entry) {
+    int ret = OB_SUCCESS;
+    const uint64_t task_key = entry.first;
+    const int64_t target_object_id = -1;
+    const int64_t child_task_id = entry.second.task_id_;
+    if (entry.second.ret_code_ == INT64_MAX) {
+      // maybe ddl already finish when switching rs
+      HEAP_VAR(share::ObDDLErrorMessageTableOperator::ObBuildDDLErrorMessage, error_message) {
+        if (OB_FAIL(share::ObDDLErrorMessageTableOperator::get_ddl_error_message(
+            child_task_id, *GCTX.sql_proxy_, error_message))) {
+          if (OB_ENTRY_NOT_EXIST == ret) {
+            // ongoing child task
+            ret = OB_SUCCESS;
+            not_finished_cnt++;
+            ObMySQLTransaction trans;
+            if (OB_FAIL(trans.start(&local_management_service->get_sql_proxy()))) {
+            } else if (OB_FAIL(ObDDLTaskRecordOperator::update_task_status(
+                                trans, child_task_id, share::ObDDLTaskStatus::FAIL))) {
+            } else {
+              int tmp_ret = trans.end(true/*commit*/);
+              if (OB_SUCCESS != tmp_ret) {
+                ret = (OB_SUCCESS == ret) ? tmp_ret : ret;
+              }
+              RS_LOG(INFO, "cancel not finished ddl task",
+                  K(task_key), K(child_task_id), K(target_object_id));
+            }
+          } else {
+          }
+        }
+      }
+    }
+    return ret;
+  };
+  const int ret = map.foreach_refactored(cancel_task);
+  return OB_ITER_END == ret ? OB_SUCCESS : ret;
+}
+
+int ObDomainIndexBuilderUtil::record_domain_child_result(
+    const bool is_inited,
+    common::TCRWLock &lock,
+    common::hash::ObHashMap<uint64_t, ObDomainDependTaskStatus> &dependent_task_result_map,
+    const uint64_t child_task_key,
+    const int ret_code)
+{
+  int ret = OB_SUCCESS;
+  if (OB_UNLIKELY(!is_inited)) {
+    ret = OB_NOT_INIT;
+  } else if (OB_UNLIKELY(common::OB_INVALID_ID == child_task_key)) {
+    ret = OB_INVALID_ARGUMENT;
+  } else {
+    TCWLockGuard guard(lock);
+    rootserver::ObDomainDependTaskStatus status;
+    if (OB_FAIL(dependent_task_result_map.get_refactored(child_task_key,
+                                                          status))) {
+      if (OB_HASH_NOT_EXIST == ret) {
+        ret = OB_ENTRY_NOT_EXIST;
+      }
+    } else if (FALSE_IT(status.ret_code_ = ret_code)) {
+    } else if (OB_FAIL(dependent_task_result_map.set_refactored(child_task_key,
+                                                                 status,
+                                                                 true/*overwrite*/))) {
+    } else {
+      RS_LOG(INFO, "child task finish successfully", K(child_task_key));
+    }
+  }
+  return ret;
+}
 
 int ObDomainIndexBuilderUtil::prepare_aux_table(bool &task_submitted,
                                                 uint64_t &aux_table_id,

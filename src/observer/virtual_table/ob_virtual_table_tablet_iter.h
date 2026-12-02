@@ -40,6 +40,14 @@ public:
   virtual ~ObVirtualTableTabletIter();
   int init(common::ObIAllocator *allocator, common::ObAddr &addr);
 public:
+  static int init_iterator(common::ObIAllocator *allocator,
+                           bool &is_initialized,
+                           void *&iter_buf,
+                           common::ObIAllocator *&iter_allocator);
+  static int fetch_next_tablet(void *iter_buf,
+                               storage::ObTabletIterator *&tablet_iter,
+                               common::ObArenaAllocator &tablet_allocator,
+                               storage::ObTabletHandle &tablet_handle);
   virtual int inner_get_next_row(common::ObNewRow *&row) = 0;
   virtual void reset();
 protected:
@@ -48,10 +56,11 @@ protected:
   common::ObAddr addr_;
   storage::ObTabletIterator *tablet_iter_;
   common::ObArenaAllocator tablet_allocator_;
-  ObTabletHandle tablet_handle_;
+  storage::ObTabletHandle tablet_handle_;
   char ip_buf_[common::OB_IP_STR_BUFF];
   void *iter_buf_;
 private:
+  static int allocate_iterator_buffer(bool is_initialized, common::ObIAllocator *allocator, void *&iter_buf);
   DISALLOW_COPY_AND_ASSIGN(ObVirtualTableTabletIter);
 };
 

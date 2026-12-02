@@ -28,7 +28,6 @@ namespace sql
 {
 
 OB_SERIALIZE_MEMBER(ObTopNFilterCmpMeta, ser_cmp_func_, obj_meta_);
-OB_SERIALIZE_MEMBER(ObTopNFilterCompare, build_meta_, filter_meta_, is_ascending_, null_pos_);
 OB_SERIALIZE_MEMBER(ObPushDownTopNFilterInfo, enabled_, p2p_dh_id_, effective_sk_cnt_,
                     total_sk_cnt_, cmp_metas_, dh_msg_type_, expr_ctx_id_, is_shared_, is_shuffle_,
                     max_batch_size_, adaptive_filter_ratio_);
@@ -58,35 +57,6 @@ int ObPushDownTopNFilterInfo::init(int64_t p2p_dh_id, int64_t effective_sk_cnt,
 }
 
 
-OB_DEF_SERIALIZE(ObPushDownTopNFilterMsg)
-{
-  int ret = OB_SUCCESS;
-  BASE_SER((ObPushDownTopNFilterMsg, ObP2PDatahubMsgBase));
-  LST_DO_CODE(OB_UNIS_ENCODE, total_sk_cnt_, compares_, heap_top_datums_, cells_size_,
-              data_version_, is_fetch_with_ties_);
-  return ret;
-}
-
-OB_DEF_DESERIALIZE(ObPushDownTopNFilterMsg)
-{
-  int ret = OB_SUCCESS;
-  BASE_DESER((ObPushDownTopNFilterMsg, ObP2PDatahubMsgBase));
-  LST_DO_CODE(OB_UNIS_DECODE, total_sk_cnt_, compares_, heap_top_datums_, cells_size_,
-              data_version_, is_fetch_with_ties_);
-  if (OB_FAIL(ret)) {
-  } else if (OB_FAIL(adjust_cell_size())) {
-  }
-  return ret;
-}
-
-OB_DEF_SERIALIZE_SIZE(ObPushDownTopNFilterMsg)
-{
-  int64_t len = 0;
-  BASE_ADD_LEN((ObPushDownTopNFilterMsg, ObP2PDatahubMsgBase));
-  LST_DO_CODE(OB_UNIS_ADD_LEN, total_sk_cnt_, compares_, heap_top_datums_, cells_size_,
-              data_version_, is_fetch_with_ties_);
-  return len;
-}
 ObPushDownTopNFilterMsg::ObPushDownTopNFilterMsg()
     : ObP2PDatahubMsgBase(), total_sk_cnt_(0), datum_access_ctx_(nullptr),
       compares_(allocator_), heap_top_datums_(allocator_),
@@ -393,7 +363,7 @@ int ObPushDownTopNFilterMsg::copy_heap_top_datums_from(ObIArray<ObDatum> &incomm
     const ObDatum &incomming_datum = incomming_datums.at(i);
     ObDatum &origin_datum = heap_top_datums_.at(i);
     int64_t &cell_size = cells_size_.at(i);
-    if (OB_FAIL(dynamic_copy_cell(incomming_datum, origin_datum, cell_size))) {
+    if (OB_FAIL(copy_filter_cell(incomming_datum, origin_datum, cell_size))) {
     }
   }
   return ret;
@@ -407,35 +377,7 @@ int ObPushDownTopNFilterMsg::copy_heap_top_datums_from(ObChunkDatumStore::Stored
     const ObDatum &incomming_datum = incomming_datums[i];
     ObDatum &origin_datum = heap_top_datums_.at(i);
     int64_t &cell_size = cells_size_.at(i);
-    if (OB_FAIL(dynamic_copy_cell(incomming_datum, origin_datum, cell_size))) {
-    }
-  }
-  return ret;
-}
-
-int ObPushDownTopNFilterMsg::dynamic_copy_cell(const ObDatum &src, ObDatum &target,
-                                               int64_t &cell_size)
-{
-  int ret = OB_SUCCESS;
-  int64_t need_size = src.len_;
-  if (src.is_null()) {
-    target.null_ = 1;
-  } else {
-    if (need_size > cell_size) {
-      need_size = need_size * 2;
-      char *buff_ptr = NULL;
-      if (OB_ISNULL(buff_ptr = static_cast<char *>(allocator_.alloc(need_size)))) {
-        ret = OB_ALLOCATE_MEMORY_FAILED;
-        SQL_LOG(WARN, "fall to alloc buff", K(need_size), K(ret));
-      } else {
-        memcpy(buff_ptr, src.ptr_, src.len_);
-        target.pack_ = src.pack_;
-        target.ptr_ = buff_ptr;
-        cell_size = need_size;
-      }
-    } else {
-      memcpy(const_cast<char *>(target.ptr_), src.ptr_, src.len_);
-      target.pack_ = src.pack_;
+    if (OB_FAIL(copy_filter_cell(incomming_datum, origin_datum, cell_size))) {
     }
   }
   return ret;

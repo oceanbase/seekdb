@@ -151,7 +151,6 @@ OBLIB_UNITY_GROUPS = {
             name = "ob_malloc_object_list_common_alloc_0",
             language = "c++",
             srcs = [
-                "src/oblib/lib/utility/alloc_assist.cpp",
                 "src/oblib/lib/alloc/alloc_func.cpp",
                 "src/oblib/lib/alloc/alloc_struct.cpp",
                 "src/oblib/lib/alloc/ob_malloc_allocator.cpp",
@@ -195,7 +194,6 @@ OBLIB_UNITY_GROUPS = {
             srcs = [
                 "src/oblib/lib/ob_abort.cpp",
                 "src/oblib/lib/ob_date_unit_type.cpp",
-                "src/oblib/lib/ob_define.cpp",
                 "src/oblib/lib/ob_lib_config.cpp",
                 "src/oblib/lib/ob_name_id_def.cpp",
                 "src/oblib/lib/ob_running_mode.cpp",
@@ -216,14 +214,12 @@ OBLIB_UNITY_GROUPS = {
                 "src/oblib/lib/file/ob_file.cpp",
                 "src/oblib/lib/file/ob_string_util.cpp",
                 "src/oblib/lib/hash/ob_link_hashmap.cpp",
-                "src/oblib/lib/hash/ob_linear_hash_map.cpp",
                 "src/oblib/lib/hash/ob_dchash.cpp",
                 "src/oblib/lib/hash/ob_hashutils.cpp",
                 "src/oblib/lib/hash_func/murmur_hash.cpp",
                 "src/oblib/lib/json/ob_json.cpp",
                 "src/oblib/lib/json/ob_json_print_utils.cpp",
                 "src/oblib/lib/json/ob_yson.cpp",
-                "src/oblib/lib/lds/ob_lds_define.cpp",
                 "src/oblib/lib/net/ob_addr.cpp",
                 "src/oblib/lib/net/ob_net_util.cpp",
                 "src/oblib/lib/profile/ob_trace_id.cpp",
@@ -265,7 +261,6 @@ OBLIB_UNITY_GROUPS = {
                 "src/oblib/lib/time/ob_time_utility.cpp",
                 "src/oblib/lib/time/ob_tsc_timestamp.cpp",
                 "src/oblib/lib/trace/ob_trace.cpp",
-                "src/oblib/lib/trace/ob_trace_event.cpp",
                 "src/oblib/lib/wait_event/ob_wait_class.cpp",
                 "src/oblib/lib/wait_event/ob_wait_event.cpp",
                 "src/oblib/lib/locale/ob_locale_type.cc",
@@ -289,7 +284,6 @@ OBLIB_UNITY_GROUPS = {
             language = "c++",
             srcs = [
                 "src/oblib/lib/thread/ob_queue_thread.cpp",
-                "src/oblib/lib/thread/ob_balance_filter.cpp",
             ],
         ),
         struct(
@@ -344,7 +338,6 @@ OBLIB_UNITY_GROUPS = {
             name = "oblib_lib_utility_0",
             language = "c++",
             srcs = [
-                "src/oblib/lib/utility/ob_easy_string.cpp",
                 "src/oblib/lib/utility/ob_fast_convert.cpp",
                 "src/oblib/lib/utility/ob_hang_fatal_error.cpp",
                 "src/oblib/lib/utility/ob_platform_io.cpp",
@@ -384,7 +377,6 @@ OBLIB_UNITY_GROUPS = {
             language = "c++",
             srcs = [
                 "src/oblib/rpc/frame/ob_result_code.cpp",
-                "src/oblib/rpc/frame/ob_net_easy.cpp",
                 "src/oblib/rpc/frame/ob_req_deliver.cpp",
                 "src/oblib/rpc/frame/ob_req_qhandler.cpp",
                 "src/oblib/rpc/frame/ob_req_queue_thread.cpp",
@@ -417,9 +409,6 @@ OBLIB_UNITY_GROUPS = {
     ],
 }
 OBLIB_STANDALONE_CXX_SOURCES = {
-    "src/oblib/common:oblib_common": [
-        "src/oblib/common/timezone/ob_timezone_util.cpp",
-    ],
     "src/oblib/lib:malloc_hook": [
         "src/oblib/lib/alloc/malloc_hook.cpp",
         "src/oblib/lib/alloc/malloc_hook_extended.cpp",

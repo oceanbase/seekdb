@@ -19,7 +19,7 @@
 
 #include <cstdint>
 
-#include "query/parser/ob_item_type.h"
+#include "query/engine/expr/ob_item_type.h"
 #include "ob_expr_operator.h"
 
 namespace oceanbase
@@ -28,7 +28,6 @@ namespace sql
 {
 class ObExprInterval: public ObExprOperator
 {
-  OB_UNIS_VERSION_V(1);
 public:
 	explicit ObExprInterval(common::ObIAllocator &alloc);
 

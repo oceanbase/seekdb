@@ -121,26 +121,6 @@ static size_t ob_case_bin(const ObCharsetInfo *cs __attribute__((unused)),
 }
 
 
-static int ob_strnncoll_8bit_bin(const ObCharsetInfo *cs __attribute__((unused)),
-                               const uchar *s, size_t slen,
-                               const uchar *t, size_t tlen,
-                               bool t_is_prefix)
-{
-  size_t len= OB_MIN(slen,tlen);
-  int cmp= memcmp(s,t,len);
-  return cmp ? cmp : (int)((t_is_prefix ? len : slen) - tlen);
-}
-
-static int ob_strnncoll_binary(const ObCharsetInfo *cs __attribute__((unused)),
-                               const unsigned char *str, size_t s_len,
-                               const unsigned char *t, size_t t_len,
-                               bool t_is_prefix)
-{
-  size_t len = OB_MIN(s_len,t_len);
-  int cmp = memcmp(str,t,len);
-  return cmp ? cmp : (int)((t_is_prefix ? len : s_len) - t_len);
-}
-
 static int ob_strnncollsp_binary(const ObCharsetInfo *cs
                                  __attribute__((unused)),
                                  const unsigned char *str, size_t s_len,
@@ -148,7 +128,7 @@ static int ob_strnncollsp_binary(const ObCharsetInfo *cs
                                  bool diff_if_only_endspace_difference
                                  __attribute__((unused)))
 {
-  return ob_strnncoll_binary(cs,str,s_len,t,t_len,0);
+  return ob_strnncoll_mb_bin(cs, str, s_len, t, t_len, false);
 }
 
 static int ob_strnncollsp_8bit_bin(const ObCharsetInfo *cs
@@ -425,7 +405,7 @@ ObCollationHandler ob_collation_8bit_bin_handler =
 {
   ob_coll_init_8bit_bin,			/* init */
   NULL,			/* uninit */
-  ob_strnncoll_8bit_bin,
+  ob_strnncoll_mb_bin,
   ob_strnncollsp_8bit_bin,
   ob_strnxfrm_8bit_bin,
   ob_strnxfrmlen_simple,
@@ -443,7 +423,7 @@ ObCollationHandler ob_collation_binary_handler =
 {
   NULL,
   NULL,
-  ob_strnncoll_binary,
+  ob_strnncoll_mb_bin,
   ob_strnncollsp_binary,
   ob_strnxfrm_8bit_bin,
   ob_strnxfrmlen_simple,

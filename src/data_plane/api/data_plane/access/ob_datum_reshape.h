@@ -17,6 +17,8 @@
 #ifndef OCEANBASE_DATA_PLANE_ACCESS_OB_DATUM_RESHAPE_H_
 #define OCEANBASE_DATA_PLANE_ACCESS_OB_DATUM_RESHAPE_H_
 
+#include <stdint.h>
+
 namespace oceanbase
 {
 namespace common
@@ -24,6 +26,8 @@ namespace common
 class ObAccuracy;
 class ObIAllocator;
 class ObIVector;
+class ObDiscreteBase;
+enum VecValueTypeClass : uint16_t;
 class ObObjMeta;
 struct ObDatumVector;
 }
@@ -43,6 +47,8 @@ namespace data_plane
 class ObDatumReshape
 {
 public:
+  static int new_discrete_vector(common::VecValueTypeClass value_tc, int64_t max_batch_size,
+                                 common::ObIAllocator &allocator, common::ObDiscreteBase *&result_vec);
   static int pad_datum_value(
       const common::ObObjMeta &col_type,
       const common::ObAccuracy &col_accuracy,

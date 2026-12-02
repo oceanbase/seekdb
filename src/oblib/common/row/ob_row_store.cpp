@@ -211,22 +211,6 @@ int ObRowStore::BlockInfo::append_row_by_copy(const ObIArray<int64_t> &reserved_
 }
 
 ////////////////////////////////////////////////////////////////
-ObRowStore::BlockList::BlockList()
-    :first_(NULL),
-     last_(NULL),
-     count_(0),
-     used_mem_size_(0)
-{
-};
-
-void ObRowStore::BlockList::reset()
-{
-  first_ = NULL;
-  last_ = NULL;
-  count_ = 0;
-  used_mem_size_ = 0;
-}
-
 int ObRowStore::BlockList::add_last(BlockInfo *block)
 {
   int ret = OB_SUCCESS;
@@ -236,22 +220,9 @@ int ObRowStore::BlockList::add_last(BlockInfo *block)
   } else {
     block->next_ = NULL;
     block->prev_ = last_;
-    if (OB_ISNULL(last_)) {
-      if (OB_ISNULL(first_)) {
-        first_ = block;
-        last_ = block;
-      } else {
-        ret = OB_ERR_UNEXPECTED;
-        OB_LOG(WARN, "invalid block list", K(ret), K_(last), K_(first));
-      }
-    } else {
-      last_->next_ = block;
-      last_ = block;
+    if (OB_FAIL(append_nonnull_block(block))) {
+      OB_LOG(WARN, "invalid block list", K(ret), K_(last), K_(first));
     }
-  }
-  if (OB_SUCC(ret)) {
-    used_mem_size_ += block->get_block_size();
-    ++count_;
   }
   return ret;
 }
@@ -505,14 +476,7 @@ void ObRowStore::clear_rows()
 ObRowStore::BlockInfo* ObRowStore::new_block(int64_t block_size)
 {
   BlockInfo *block = NULL;
-  // normalize block size
-  if (block_size > BIG_BLOCK_SIZE) {
-    block_size = OB_MAX_ROW_LENGTH_IN_MEMTABLE;
-  } else if (block_size > NORMAL_BLOCK_SIZE) {
-    block_size = BIG_BLOCK_SIZE;
-  } else {
-    block_size = NORMAL_BLOCK_SIZE;
-  }
+  block_size = common::ObRowUtil::normalize_store_block_size(block_size);
   // Make sure all memory is allocated under the active runtime context.
   ObMemAttr attr(label_, ctx_id_);
   block = static_cast<BlockInfo *>(alloc_.alloc(block_size, attr));

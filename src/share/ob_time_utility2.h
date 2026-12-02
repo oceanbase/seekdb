@@ -53,7 +53,6 @@ public:
   static int make_second(struct tm &t, time_t &second);
   static time_t extract_second(int64_t usec);
   static int str_to_timestamp(const ObString &date, struct tm &t, int64_t &usec);
-  static int str_to_usec(const ObString &date, int64_t &usec);
   static int str_to_time(const ObString &date, int64_t &usec, DecimalDigts num_flag = DIGTS_INSENSITIVE);
   static int extract_usec(const ObString &str, int64_t &pos, int64_t &usec, DecimalDigts num_flag);
   static int extract_date(const ObString &str, int n, int64_t &pos, int64_t &value);
@@ -70,12 +69,6 @@ public:
                                      char *buf, int64_t buf_len, int64_t &pos);
   static int usec_format_to_str(int64_t usec, const ObString &format, char *buf, int64_t buf_len,
                                 int64_t &pos);
-  /**
-   * @brief format usec to str with default format,
-   * if the time has no microsecond, the format is 'YY-MM-DD HH:MM:SS.U'
-   * otherwise, the format is 'YY-MM-DD HH:MM:SS'
-   */
-  static int usec_to_str(int64_t usec, char *buf, int64_t buf_len, int64_t &pos);
   static bool is_valid_date(int year, int month, int mday);
   static bool is_valid_time(int hour, int minute, int second, int usec = 0);
   static bool is_leap_year(int year);
@@ -87,11 +80,9 @@ private:
   static bool is_valid_mday(int year, int month, int mday);
   //24-Hour
   static bool is_valid_hour(int hour);
-  static bool is_valid_hour_offset(int hour);
   static bool is_valid_minute(int minute);
   static bool is_valid_second(int second);
   static bool is_valid_usec(int usec);
-  static bool is_valid_nsec(int nsec);
   /**
    * @brief calculate the start weekday of the year, and return the start weekday
    * @param year_day, the days of the specified date in year

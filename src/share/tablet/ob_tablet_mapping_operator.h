@@ -40,13 +40,6 @@ class ObTabletMappingTableOperator
 public:
   ObTabletMappingTableOperator() {}
   virtual ~ObTabletMappingTableOperator() {}
-  // Get tablets sequentially by range
-  //
-  static int range_get_tablet_table_pairs(
-      common::ObISQLClient &sql_proxy,
-      const ObTabletID &start_tablet_id,
-      const int64_t range_size,
-      common::ObIArray<ObTabletTablePair> &tablets);
 
   // Updates tablet-to-table pairs in the legacy tablet mapping table.
   //

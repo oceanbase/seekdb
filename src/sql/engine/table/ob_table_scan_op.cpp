@@ -24,12 +24,12 @@
 #include "data_plane/blocksstable/ob_datum_row.h"
 #include "sql/engine/ob_physical_plan.h"
 #include "sql/das/ob_das_attach_define.h"
+#include "sql/das/ob_das_utils.h"
 #include "sql/das/ob_das_vec_define.h"
 #include "share/geo/ob_geo_utils.h"
 #include "share/ob_ddl_checksum.h"
 #include "share/geo/ob_srs_provider.h"
 #include "sql/das/iter/ob_das_iter_utils.h"
-#include "sql/engine/px/ob_granule_iterator_op.h"
 #include "sql/engine/expr/ob_expr_lob_utils.h"
 
 namespace oceanbase
@@ -201,63 +201,7 @@ OB_DEF_DESERIALIZE(ObTableScanCtDef)
 
 ObDASScanCtDef *ObTableScanCtDef::get_lookup_ctdef()
 {
-  ObDASScanCtDef *lookup_ctdef = nullptr;
-  const ObDASBaseCtDef *attach_ctdef = attach_spec_.attach_ctdef_;
-  if (nullptr == attach_ctdef) {
-    lookup_ctdef = lookup_ctdef_;
-  } else if (DAS_OP_DOC_ID_MERGE == attach_ctdef->op_type_) {
-    OB_ASSERT(2 == attach_ctdef->children_cnt_ && attach_ctdef->children_ != nullptr);
-    if (OB_NOT_NULL(lookup_ctdef_)) {
-      lookup_ctdef = static_cast<ObDASScanCtDef*>(attach_ctdef->children_[0]);
-    }
-  } else if (DAS_OP_VID_MERGE == attach_ctdef->op_type_) {
-    OB_ASSERT(2 == attach_ctdef->children_cnt_ && attach_ctdef->children_ != nullptr);
-    if (OB_NOT_NULL(lookup_ctdef_)) {
-      lookup_ctdef = static_cast<ObDASScanCtDef*>(attach_ctdef->children_[0]);
-    }
-  } else if (DAS_OP_DOMAIN_ID_MERGE == attach_ctdef->op_type_) {
-    OB_ASSERT(attach_ctdef->children_ != nullptr);
-    if (OB_NOT_NULL(lookup_ctdef_)) {
-      lookup_ctdef = static_cast<ObDASScanCtDef*>(attach_ctdef->children_[0]);
-    }
-  } else if (DAS_OP_TABLE_LOOKUP == attach_ctdef->op_type_) {
-    OB_ASSERT(2 == attach_ctdef->children_cnt_ && attach_ctdef->children_ != nullptr);
-    if (DAS_OP_TABLE_SCAN == attach_ctdef->children_[1]->op_type_) {
-      lookup_ctdef = static_cast<ObDASScanCtDef*>(attach_ctdef->children_[1]);
-    } else if (DAS_OP_DOC_ID_MERGE == attach_ctdef->children_[1]->op_type_) {
-      ObDASDocIdMergeCtDef *doc_id_merge_ctdef = static_cast<ObDASDocIdMergeCtDef *>(attach_ctdef->children_[1]);
-      OB_ASSERT(2 == doc_id_merge_ctdef->children_cnt_ && doc_id_merge_ctdef->children_ != nullptr);
-      lookup_ctdef = static_cast<ObDASScanCtDef*>(doc_id_merge_ctdef->children_[0]);
-    } else if (DAS_OP_VID_MERGE == attach_ctdef->children_[1]->op_type_) {
-      ObDASVIdMergeCtDef *vid_merge_ctdef = static_cast<ObDASVIdMergeCtDef *>(attach_ctdef->children_[1]);
-      OB_ASSERT(2 == vid_merge_ctdef->children_cnt_ && vid_merge_ctdef->children_ != nullptr);
-      lookup_ctdef = static_cast<ObDASScanCtDef*>(vid_merge_ctdef->children_[0]);
-    } else if (DAS_OP_DOMAIN_ID_MERGE == attach_ctdef->children_[1]->op_type_) {
-      ObDASDomainIdMergeCtDef *domain_id_merge_ctdef = static_cast<ObDASDomainIdMergeCtDef *>(attach_ctdef->children_[1]);
-      OB_ASSERT(domain_id_merge_ctdef->children_ != nullptr);
-      lookup_ctdef = static_cast<ObDASScanCtDef*>(domain_id_merge_ctdef->children_[0]);
-    }
-  } else if (DAS_OP_INDEX_PROJ_LOOKUP == attach_ctdef->op_type_) {
-    OB_ASSERT(2 == attach_ctdef->children_cnt_ && attach_ctdef->children_ != nullptr);
-    if (DAS_OP_FUNC_LOOKUP == attach_ctdef->children_[1]->op_type_) {
-      ObDASFuncLookupCtDef *func_lookup_ctdef = static_cast<ObDASFuncLookupCtDef *>(attach_ctdef->children_[1]);
-      if (func_lookup_ctdef->has_main_table_lookup()) {
-        const int64_t lookup_child_idx = func_lookup_ctdef->get_main_lookup_scan_idx();
-        lookup_ctdef = static_cast<ObDASScanCtDef *>(func_lookup_ctdef->children_[lookup_child_idx]);
-      }
-    } else if (DAS_OP_TABLE_SCAN == attach_ctdef->children_[1]->op_type_) {
-      lookup_ctdef = static_cast<ObDASScanCtDef*>(attach_ctdef->children_[1]);
-    } else if (DAS_OP_DOC_ID_MERGE == attach_ctdef->children_[1]->op_type_) {
-      ObDASDocIdMergeCtDef *doc_id_merge_ctdef = static_cast<ObDASDocIdMergeCtDef *>(attach_ctdef->children_[1]);
-      OB_ASSERT(2 == doc_id_merge_ctdef->children_cnt_ && doc_id_merge_ctdef->children_ != nullptr);
-      lookup_ctdef = static_cast<ObDASScanCtDef*>(doc_id_merge_ctdef->children_[0]);
-    } else if (DAS_OP_VID_MERGE == attach_ctdef->children_[1]->op_type_) {
-      ObDASVIdMergeCtDef *vid_merge_ctdef = static_cast<ObDASVIdMergeCtDef *>(attach_ctdef->children_[1]);
-      OB_ASSERT(2 == vid_merge_ctdef->children_cnt_ && vid_merge_ctdef->children_ != nullptr);
-      lookup_ctdef = static_cast<ObDASScanCtDef*>(vid_merge_ctdef->children_[0]);
-    }
-  }
-  return lookup_ctdef;
+  return const_cast<ObDASScanCtDef *>(static_cast<const ObTableScanCtDef *>(this)->get_lookup_ctdef());
 }
 
 const ObDASScanCtDef *ObTableScanCtDef::get_lookup_ctdef() const
@@ -759,38 +703,10 @@ int ObTableScanOp::pushdown_attach_task_to_das(ObDASScanOp &target_op)
       && DAS_OP_DOMAIN_ID_MERGE == MY_CTDEF.attach_spec_.attach_ctdef_->op_type_) {
     // just skip, and domain id merge will be attach into global lookup iter.
   } else if (OB_FAIL(target_op.reserve_related_buffer(attach_rtinfo->related_scan_cnt_))) {
-  } else if (OB_FAIL(attach_related_taskinfo(target_op, attach_rtinfo->attach_rtdef_))) {
+  } else if (OB_FAIL(ObDASUtils::attach_related_scan_tasks(target_op, attach_rtinfo->attach_rtdef_))) {
   } else {
     target_op.set_attach_ctdef(MY_CTDEF.attach_spec_.attach_ctdef_);
     target_op.set_attach_rtdef(tsc_rtdef_.attach_rtinfo_->attach_rtdef_);
-  }
-  return ret;
-}
-
-int ObTableScanOp::attach_related_taskinfo(ObDASScanOp &target_op, ObDASBaseRtDef *attach_rtdef)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(attach_rtdef) || OB_ISNULL(attach_rtdef->ctdef_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (attach_rtdef->op_type_ == DAS_OP_TABLE_SCAN) {
-    const ObDASScanCtDef *scan_ctdef = static_cast<const ObDASScanCtDef*>(attach_rtdef->ctdef_);
-    ObDASScanRtDef *scan_rtdef = static_cast<ObDASScanRtDef*>(attach_rtdef);
-    DASRuntimeTableAccess *table_access = scan_rtdef->table_access_;
-    DASRuntimeTabletAccess *tablet_access = ObDASUtils::get_related_tablet_access(
-        *target_op.get_tablet_access(), table_access->access_meta_->ref_table_id_);
-    if (OB_ISNULL(tablet_access)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(target_op.set_related_task_info(scan_ctdef,
-                                                       scan_rtdef,
-                                                       tablet_access->tablet_id_))) {
-    } else {
-      table_access->is_reading_ = true;
-    }
-  } else {
-    for (int i = 0; OB_SUCC(ret) && i < attach_rtdef->children_cnt_; ++i) {
-      if (OB_FAIL(attach_related_taskinfo(target_op, attach_rtdef->children_[i]))) {
-      }
-    }
   }
   return ret;
 }
@@ -1151,24 +1067,6 @@ OB_INLINE int ObTableScanOp::init_das_scan_rtdef(const ObDASScanCtDef &das_ctdef
       }
     }
   }
-  if (OB_SUCC(ret) && MY_SPEC.is_scan_resumable_) {
-    bool find = false;
-    ObOperator *cur_op = get_parent();
-    while (cur_op != nullptr) {
-      if (cur_op->get_spec().get_type() == PHY_GRANULE_ITERATOR) {
-        ObGranuleIteratorOp *gi_op = static_cast<ObGranuleIteratorOp *>(cur_op);
-        das_rtdef.scan_resume_point_ = &gi_op->get_resume_point();
-        find = true;
-        break;
-      } else {
-        cur_op = cur_op->get_parent();
-      }
-    }
-    if (!find) {
-      ret = OB_ERR_UNEXPECTED;
-      LOG_WARN("this scan is resumable, but gi not found");
-    }
-  }
   return ret;
 }
 
@@ -1417,6 +1315,19 @@ int ObTableScanOp::set_need_check_outrow_lob()
       need_check_outrow_lob_ = true;
       break;
     }
+  }
+  return ret;
+}
+
+int ObTableScanOp::open_block_sample_scan(const common::SampleInfo &sample_info)
+{
+  int ret = OB_SUCCESS;
+  if (OB_FAIL(ObTableScanOp::inner_open())) {
+  } else if (MY_SPEC.use_dist_das()) {
+    ret = OB_NOT_SUPPORTED;
+    LOG_USER_ERROR(OB_NOT_SUPPORTED, "Block Sample Scan with dist DAS");
+  } else {
+    set_block_sample_info(sample_info, !sample_info.is_no_sample());
   }
   return ret;
 }
@@ -2014,12 +1925,7 @@ int ObTableScanOp::get_next_batch_with_das(int64_t &count, int64_t capacity)
     // ObNewIterIterator::get_next_rows() may return rows too when got OB_ITER_END.
     // It's hard to use, we split it into two calls here since get_next_rows() is reentrant
     // when got OB_ITER_END.
-    if (is_resume_point_saved()) {
-      // If resume point is saved, we should return OB_ITER_END to prevent scan again.
-      ret = OB_ITER_END;
-    } else {
-      ret = output_->get_next_rows(count, batch_size);
-    }
+    ret = output_->get_next_rows(count, batch_size);
     if (OB_ITER_END == ret && count > 0) {
       ret = OB_SUCCESS;
     }
@@ -2065,13 +1971,8 @@ int ObTableScanOp::get_next_batch_with_das(int64_t &count, int64_t capacity)
     // ObNewIterIterator::get_next_rows() may return rows too when got OB_ITER_END.
     // It's hard to use, we split it into two calls here since get_next_rows() is reentrant
     // when got OB_ITER_END.
-    if (is_resume_point_saved()) {
-      // If resume point is saved, we should return OB_ITER_END to prevent scan again.
-      ret = OB_ITER_END;
-    } else {
-      ret = output_->get_next_rows(count, batch_size);
-      brs_.all_rows_active_ = true;
-    }
+    ret = output_->get_next_rows(count, batch_size);
+    brs_.all_rows_active_ = true;
     if (OB_ITER_END == ret && count > 0) {
       ret = OB_SUCCESS;
     }
@@ -2157,13 +2058,6 @@ int ObTableScanOp::inner_get_next_row_for_tsc()
     }
   }
   if (OB_UNLIKELY(OB_ITER_END == ret && OB_NOT_NULL(scan_iter_) && scan_iter_->has_task())) {
-//    ObIPartitionGroup *partition = NULL;
-//    ObIPartitionGroupGuard *guard = NULL;
-//    if (OB_ISNULL(guard)) {
-//    } else if (OB_ISNULL(partition = guard->get_partition_group())) {
-//    } else if (DAS_SCAN_OP->get_scan_param().main_table_scan_stat_.bf_access_cnt_ > 0) {
-//      partition->feedback_scan_access_stat(DAS_SCAN_OP->get_scan_param());
-//    }
     ObDASScanOp *scan_op = DAS_SCAN_OP(*scan_iter_->begin_task_iter());
     if (OB_ISNULL(scan_op)) {
       ret = OB_ERR_UNEXPECTED;
@@ -2268,13 +2162,6 @@ int ObTableScanOp::inner_get_next_batch_for_tsc(const int64_t max_row_cnt)
   }
 
   if (OB_SUCC(ret) && brs_.end_ && OB_NOT_NULL(scan_iter_) && scan_iter_->has_task()) {
-//    ObIPartitionGroup *partition = NULL;
-//    ObIPartitionGroupGuard *guard = NULL;
-//    if (OB_ISNULL(guard)) {
-//    } else if (OB_ISNULL(partition = guard->get_partition_group())) {
-//    } else if (DAS_SCAN_OP->get_scan_param().main_table_scan_stat_.bf_access_cnt_ > 0) {
-//      partition->feedback_scan_access_stat(DAS_SCAN_OP->get_scan_param());
-//    }
     ObDASScanOp *scan_op = DAS_SCAN_OP(*scan_iter_->begin_task_iter());
     ObTableScanParam &scan_param = scan_op->get_scan_param();
     ObTableScanStat &table_scan_stat = GET_PHY_PLAN_CTX(ctx_)->get_table_scan_stat();
@@ -2743,11 +2630,6 @@ int ObTableScanOp::add_ddl_column_checksum()
         ret = OB_ERR_UNEXPECTED;
       } else if (OB_FAIL(e->eval(eval_ctx_, datum))) {
       } else if (FALSE_IT(store_datum = *datum)) {
-#ifdef ERRSIM
-      // TODO@hanhui: fix this errsim later
-      // } else if (OB_FAIL(corrupt_obj(store_datum))) {
-      //   LOG_WARN("failed to corrupt obj", K(ret));
-#endif
       } else if (col_need_reshape_[i] && e->type_ != T_FUN_SYS_EMBEDDED_VEC && OB_FAIL(ObDDLUtil::reshape_ddl_column_obj(store_datum, e->obj_meta_))) {
       } else {
         column_checksum_[task_idx * cnt + i] += store_datum.checksum(0);
@@ -2791,11 +2673,6 @@ int ObTableScanOp::add_ddl_column_checksum_batch(const int64_t row_count)
           if (brs_.skip_->at(j)) {
             continue;
           } else if (FALSE_IT(store_datum = *datum_array.at(j))) {
-#ifdef ERRSIM
-          // TODO@hanhui: fix this errsim later
-          // } else if (OB_FAIL(corrupt_obj(store_datum))) {
-          //   LOG_WARN("failed to corrupt obj", K(ret));
-#endif
           } else if (col_need_reshape_[i] && e->type_ != T_FUN_SYS_EMBEDDED_VEC && OB_FAIL(ObDDLUtil::reshape_ddl_column_obj(store_datum, e->obj_meta_))) {
           } else {
             column_checksum_[task_idx * cnt + i] += store_datum.checksum(0);
@@ -2908,15 +2785,6 @@ int ObTableScanOp::report_ddl_column_checksum()
                           | ctx_.get_px_task_id() << ObDDLChecksumItem::PX_TASK_ID_OFFSET
                           | curr_scan_task_id;
           item.checksum_ = column_checksum_[task_idx * column_cnt + i];
-    #ifdef ERRSIM
-          if (OB_SUCC(ret)) {
-            ret = OB_E(EventTable::EN_DATA_CHECKSUM_DDL_TASK) OB_SUCCESS;
-            // set the checksum of the second column inconsistent with the report checksum of hidden table. (report_column_checksum(ObSSTable &sstable))
-            if (OB_FAIL(ret) && 17 == item.column_id_) {
-              item.checksum_ = i;
-            }
-          }
-    #endif
           if (OB_FAIL(checksum_items.push_back(item))) {
           }
         }
@@ -2982,14 +2850,6 @@ int ObTableScanOp::inner_get_next_row()
     }
   }
 
-#ifdef ERRSIM
-  if (OB_SUCC(ret)) {
-    ret = EN_TABLE_SCAN_RETRY_WAIT_EVENT_ERRSIM ? : OB_SUCCESS;
-    if (OB_FAIL(ret)) {
-      STORAGE_LOG(ERROR, "ERRSIM EN_TABLE_SCAN_RETRY_WAIT_EVENT_ERRSIM", K(ret));
-    }
-  }
-#endif
   return ret;
 }
 
@@ -3744,14 +3604,6 @@ int ObTableScanOp::get_output_fts_col_expr_by_type(
     ret = OB_ERR_UNEXPECTED;
   }
   return ret;
-}
-
-bool ObTableScanOp::is_resume_point_saved()
-{
-  // Like resumable downloads, px adaptive task spltting will save the remain scan range as the
-  // resume point.
-  return MY_SPEC.is_scan_resumable_ && OB_NOT_NULL(tsc_rtdef_.scan_rtdef_.scan_resume_point_)
-         && !tsc_rtdef_.scan_rtdef_.scan_resume_point_->empty();
 }
 
 int ObRandScanProcessor::init(const ObTableScanSpec *tsc_spec,

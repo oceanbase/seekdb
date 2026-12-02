@@ -99,7 +99,6 @@ public:
   bool is_key_valid() const;
   bool is_valid() const;
   int assign(const ObTabletLocalChecksumItem &other);
-  int set_ckm_mem_attr();
   void set_data_checksum_type();
   common::ObTabletID get_tablet_id() const { return tablet_id_; }
 
@@ -150,7 +149,6 @@ public:
       const SCN &compaction_scn,
       const common::ObIArray<common::ObTabletID> &tablet_ids,
       ObLocalTabletChecksumArray &items);
-  static int recover_mock_column_meta(ObTabletColumnChecksumMeta &column_meta);
 private:
   static ObTabletLocalChecksumTableStorage storage_;
 

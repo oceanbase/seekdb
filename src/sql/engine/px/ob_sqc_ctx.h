@@ -40,7 +40,6 @@ namespace oceanbase
 {
 namespace sql
 {
-class ObGITaskReBalancer;
 
 // SQC status
 class ObSqcCtx
@@ -74,7 +73,6 @@ public:
   int64_t get_task_count() const { return tasks_.count(); }
   void reset() 
   {
-    destroy_gi_task_rebalancers();
     for (int i = 0; i < whole_msg_provider_list_.count(); ++i) {
       if (OB_NOT_NULL(whole_msg_provider_list_.at(i))) {
         whole_msg_provider_list_.at(i)->reset();
@@ -87,10 +85,6 @@ public:
   }
 
 public:
-  int create_gi_task_rebalancer(ObExecContext &ctx, int64_t parallelism,
-                               int64_t split_gi_task_cost, int64_t initial_task_count,
-                               int64_t op_id, ObGITaskReBalancer *&rebalancer);
-  void destroy_gi_task_rebalancers();
   // sqc starts by registering all operators that use datahub in the sub-plan here, used for listening to whole messages
   int add_whole_msg_provider(uint64_t op_id, dtl::ObDtlMsgType msg_type, ObPxDatahubDataProvider &provider);
   int get_whole_msg_provider(uint64_t op_id, dtl::ObDtlMsgType msg_type, ObPxDatahubDataProvider *&provider);
@@ -116,14 +110,12 @@ public:
   bool all_tasks_finish_;
   bool interrupted_; // Mark whether the current SQC is interrupted by QC
   common::ObSEArray<ObPxTabletInfo, 8> partitions_info_;
-  ObOptStatsGatherWholeMsgP opt_stats_gather_whole_msg_proc_;
   // Used for saving whole msg provider in datahub, generally there will not be one in a single sub-plan
   // More than one operator will use datahub, so the size can default to 1
   common::ObSEArray<ObPxDatahubDataProvider *, 1> whole_msg_provider_list_;
   common::ObSEArray<std::pair<int64_t, int64_t>, 1> init_channel_msg_cnts_; // <op_id, piece_cnt>
   ObJoinFilterCountRowWholeMsgP join_filter_count_row_whole_msg_proc_;
 private:
-  common::ObSEArray<ObGITaskReBalancer *, 1> gi_task_rebalancers_;
   DISALLOW_COPY_AND_ASSIGN(ObSqcCtx);
 };
 

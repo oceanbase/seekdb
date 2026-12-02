@@ -118,15 +118,6 @@ private:
   int check_verification(
     share::schema::ObSchemaGetterGuard &schema_guard,
     ObIArray<uint64_t> &unfinish_table_id_array);
-  int check_table_merge_progress(
-    share::schema::ObSchemaGetterGuard &schema_guard,
-    ObIArray<uint64_t> &unfinish_table_id_array);
-  int get_tablet_ids(
-    const share::schema::ObSimpleTableSchemaV2 &simple_schema,
-    ObIArray<common::ObTabletID> &cur_tablet_ids);
-  int update_table_compaction_info_by_tablet(
-    const ObIArray<common::ObTabletID> &cur_tablet_ids,
-    compaction::ObTableCompactionInfo &table_compaction_info);
   int prepare_unfinish_table_ids();
   int check_schema_version();
   int prepare_check_progress(
@@ -171,7 +162,6 @@ private:
   static const int64_t DEAL_REST_TABLE_CNT_THRESHOLD = 100;
   static const int64_t DEAL_REST_TABLE_INTERVAL = 10 * 60 * 1000 * 1000L; // 10m
   static const int64_t ASSGIN_FAILURE_RETRY_TIMES = 10;
-  static const int64_t MAX_BATCH_INSERT_COUNT = 1500;
 private:
   bool is_inited_;
   bool first_loop_in_cur_round_;

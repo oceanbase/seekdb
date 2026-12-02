@@ -52,7 +52,6 @@ int ObDDLBlockSampleIterator::open(ObMultipleScanMerge &scan_merge,
                                    const bool is_reverse_scan)
 {
   int ret = OB_SUCCESS;
-  uint64_t batch_size = 0;
   if (OB_UNLIKELY(is_opened_)) {
     ret = OB_INIT_TWICE;
     STORAGE_LOG(WARN, "the ddl block sample iterator has been initialized", K(ret));

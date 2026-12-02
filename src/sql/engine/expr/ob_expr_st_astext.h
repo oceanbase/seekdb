@@ -41,9 +41,6 @@ public:
                                 ObExprResType *types_stack,
                                 int64_t param_num,
                                 common::ObExprTypeCtx &type_ctx) const override;
-  static int eval_st_astext(const ObExpr &expr,
-                            ObEvalCtx &ctx,
-                            ObDatum &res);
   static int eval_st_astext_common(const ObExpr &expr,
                                    ObEvalCtx &ctx,
                                    ObDatum &res,
@@ -66,12 +63,6 @@ public:
                      MORE_THAN_ZERO,
                      NOT_ROW_DIMENSION) {}
   virtual ~ObExprSTAsWkt() {}
-  static int eval_st_astext(const ObExpr &expr,
-                            ObEvalCtx &ctx,
-                            ObDatum &res);
-  int cg_expr(ObExprCGCtx &expr_cg_ctx,
-              const ObRawExpr &raw_expr,
-              ObExpr &rt_expr) const override;
 private:
   DISALLOW_COPY_AND_ASSIGN(ObExprSTAsWkt);
 };

@@ -264,10 +264,7 @@ int ObLogDistinct::compute_fd_item_set()
 
 int ObLogDistinct::allocate_granule_pre(AllocGIContext &ctx)
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(pw_allocate_granule_pre(ctx))) {
-  } else { /*do nothing*/ }
-  return ret;
+  return pw_allocate_granule_pre(ctx);
 }
 
 int ObLogDistinct::allocate_granule_post(AllocGIContext &ctx)
@@ -417,21 +414,7 @@ int ObLogDistinct::compute_property()
 
 int ObLogDistinct::compute_op_parallel_info()
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ObLogicalOperator::compute_op_parallel_info())) {
-  } else if (is_partition_wise() && !is_push_down()) {
-    ObLogicalOperator *child = get_child(first_child);
-    if (OB_ISNULL(child)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (child->get_part_cnt() > 0 &&
-               get_parallel() > child->get_part_cnt()) {
-      int64_t reduce_parallel = child->get_part_cnt();
-      reduce_parallel = reduce_parallel < 2 ? 2 : reduce_parallel;
-      set_parallel(reduce_parallel);
-      need_re_est_child_cost_ = true;
-    }
-  }
-  return ret;
+  return compute_partition_wise_parallel_info(is_push_down_);
 }
 
 }

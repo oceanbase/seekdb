@@ -117,11 +117,6 @@ int ObPartitionCreator::wait_task_completion(int& ret)
   return wait_ret;
 }
 
-bool ObPartitionCreator::is_task_completed() const
-{
-  return task_completed_;
-}
-
 void ObPartitionCreator::run(int64_t idx)
 {
   UNUSED(idx);

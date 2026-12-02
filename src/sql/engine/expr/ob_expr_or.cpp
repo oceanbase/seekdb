@@ -27,7 +27,6 @@ namespace sql
 ObExprOr::ObExprOr(ObIAllocator &alloc)
     : ObLogicalExprOperator(alloc, T_OP_OR, N_OR, PARAM_NUM_UNKNOWN, NOT_ROW_DIMENSION)
 {
-  param_lazy_eval_ = true;
 }
 
 int ObExprOr::calc_result_typeN(ObExprResType &type,
@@ -40,9 +39,7 @@ int ObExprOr::calc_result_typeN(ObExprResType &type,
   UNUSED(param_num);
   int ret = OB_SUCCESS;
   //just keep enumset as origin
-  type.set_int32();
-  type.set_precision(DEFAULT_PRECISION_FOR_BOOL);
-  type.set_scale(DEFAULT_SCALE_FOR_INTEGER);
+  type.set_int32_bool();
   return ret;
 }
 

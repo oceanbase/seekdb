@@ -673,7 +673,7 @@ int ObAccessPathEstimation::process_storage_estimation(ObOptimizerContext &ctx,
   for (int64_t i = 0; OB_SUCC(ret) && !need_fallback && i < tasks.count(); ++i) {
     if (OB_ISNULL(tasks.at(i))) {
       ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(do_storage_estimation(*tasks.at(i)))) {
+    } else if (OB_FAIL(tasks.at(i)->estimate_storage_row_count())) {
       if (is_retry_ret(ret)) {
         //retry code throw error, and retry
       } else {
@@ -1035,14 +1035,9 @@ int ObAccessPathEstimation::get_result_helper(ObIArray<EstResultHelper> &result_
   return ret;
 }
 
-int ObAccessPathEstimation::do_storage_estimation(ObBatchEstTasks &tasks)
+int ObBatchEstTasks::estimate_storage_row_count()
 {
-  int ret = OB_SUCCESS;
-  const obcall::ObEstPartArg &arg = tasks.arg_;
-  obcall::ObEstPartRes &result = tasks.res_;
-  if (OB_FAIL(ObStorageEstimator::estimate_row_count(arg, result))) {
-  }
-  return ret;
+  return ObStorageEstimator::estimate_row_count(arg_, res_);
 }
 
 int ObAccessPathEstimation::estimate_prefix_range_rowcount(
@@ -1367,19 +1362,6 @@ int ObAccessPathEstimation::process_statistics_estimation(AccessPath *path)
     double &logical_row_count = est_cost_info.logical_query_range_row_count_;
     double &physical_row_count = est_cost_info.phy_query_range_row_count_;
 
-    // if (OB_FAIL(ObOptimizerUtil::classify_get_scan_ranges(est_cost_info.ranges_,
-    //                                                       get_ranges,
-    //                                                       scan_ranges))) {
-    //   LOG_WARN("failed to classify get scan ranges", K(ret));
-    // } else if (!scan_ranges.empty()) {
-    //   if (OB_FAIL(ObOptEstCost::stat_estimate_partition_batch_rowcount(est_cost_info,
-    //                                                                    scan_ranges,
-    //                                                                    logical_row_count))) {
-    //     LOG_WARN("failed to estimate partition batch row count", K(ret));
-    //   }
-    // }
-    // logical_row_count += get_ranges.count();
-
     // TODO: @yibo need refine for unprecise query range
     logical_row_count = table_meta_info->table_row_count_ * est_cost_info.prefix_filter_sel_;
     physical_row_count = logical_row_count;
@@ -1552,7 +1534,7 @@ int ObAccessPathEstimation::storage_estimate_full_table_rowcount(ObOptimizerCont
       } else if (OB_ISNULL(path_arg.batch_.range_ = range)) {
         ret = OB_ERR_UNEXPECTED;
       } else if (OB_FAIL(arg.index_params_.push_back(path_arg))) {
-      } else if (OB_FAIL(do_storage_estimation(task))) {
+      } else if (OB_FAIL(task.estimate_storage_row_count())) {
         if (is_retry_ret(ret)) {
           //retry code throw error, and retry
         } else {
@@ -1656,7 +1638,7 @@ int ObAccessPathEstimation::storage_estimate_range_rowcount(ObOptimizerContext &
     ObBatchEstTasks *task = NULL;
     if (OB_ISNULL(task = tasks.at(i))) {
       ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(do_storage_estimation(*tasks.at(i)))) {
+    } else if (OB_FAIL(tasks.at(i)->estimate_storage_row_count())) {
       if (is_retry_ret(ret)) {
         //retry code throw error, and retry
       } else {

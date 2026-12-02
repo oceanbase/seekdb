@@ -59,7 +59,6 @@ namespace storage
 int ObTxDataMemtableScanIterator::TxData2DatumRowConverter::init(ObTxData *tx_data)
 {
   int ret = OB_SUCCESS;
-  int64_t need_ = 0;
   int64_t pos = 0;
   reset();
   if (OB_ISNULL(tx_data_ = tx_data)) {

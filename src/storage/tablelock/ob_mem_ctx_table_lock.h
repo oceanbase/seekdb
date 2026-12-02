@@ -114,7 +114,6 @@ public:
       bool &is_exist,
       uint64_t lock_mode_cnt_in_same_trans[]) const;
   int64_t get_lock_op_count() { return lock_list_.get_size(); }
-  int check_contain_tablet(ObTabletID tablet_id, bool &contain);
   // wait all the trans that modify with a smaller schema_version finished.
   int check_modify_schema_elapsed(
       const ObLockID &lock_id,
@@ -185,7 +184,6 @@ private:
   void *alloc_lock_link_node_();
   void *alloc_table_lock_callback_();
   void free_lock_link_node_(void *ptr);
-  void free_table_lock_callback_(memtable::ObITransCallback *cb);
   void *alloc_prio_link_node_();
   void free_prio_link_node_(void *ptr);
 private:

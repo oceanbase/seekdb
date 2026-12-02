@@ -47,6 +47,7 @@ _STANDBY_DEPS = [
 
 cc_library(
     name = "standby_interface",
+    includes = [".."],
     hdrs = [
         "standby_host.h",
         "standby_module.h",
@@ -60,6 +61,7 @@ cc_library(
 
 cc_library(
     name = "standby_state",
+    includes = [".."],
     srcs = ["control/standby_state_store.cpp"],
     hdrs = ["control/standby_state_store.h"],
     deps = [
@@ -76,6 +78,7 @@ cc_library(
 
 cc_library(
     name = "standby_runtime",
+    includes = [".."],
     srcs = glob(["**/*.cpp"], exclude = [
         "control/standby_state_store.cpp",
         "standby_module.cpp",
@@ -96,6 +99,7 @@ cc_library(
 cc_library(
     name = "standby_enabled",
     srcs = ["standby_module.cpp"],
+    textual_hdrs = ["standby_module_common.ipp"],
     deps = _STANDBY_DEPS + [
         ":standby_interface",
         ":standby_runtime",
@@ -107,6 +111,7 @@ cc_library(
 cc_library(
     name = "standby_disabled_impl",
     srcs = ["standby_module_disabled.cpp"],
+    textual_hdrs = ["standby_module_common.ipp"],
     deps = [
         ":standby_interface",
         ":standby_state",

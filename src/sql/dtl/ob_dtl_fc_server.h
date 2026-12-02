@@ -177,13 +177,6 @@ OB_INLINE bool ObDfc::need_block(ObDtlFlowControl *dfc)
   if (nullptr != dfc && dfc->need_block()) {
     int64_t max_size_per_dfc = get_max_size_per_channel() * dfc->get_channel_count();
     need_block = dfc->get_used() >= max_size_per_dfc || aggregate_dfc_.get_used() >= max_buffer_size_;
-  #ifdef ERRSIM
-    int ret = common::OB_SUCCESS;
-    ret = OB_E(EventTable::EN_FORCE_DFC_BLOCK) ret;
-    need_block = (common::OB_SUCCESS != ret) ? true : need_block;
-    SQL_DTL_LOG(TRACE, "trace block", K(need_block), K(ret));
-    ret = common::OB_SUCCESS;
-  #endif
   }
   return need_block;
 }

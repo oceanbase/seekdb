@@ -557,30 +557,6 @@ int ObTransformPreProcess::calc_grouping_in_grouping_sets(const ObIArray<ObRawEx
   return ret;
 }
 
-int ObTransformPreProcess::calc_group_type_aggr_func(const ObIArray<ObRawExpr*> &groupby_exprs,
-                                                     const ObIArray<ObRawExpr*> &rollup_exprs,
-                                                     const ObIArray<ObGroupbyExpr> &groupby_exprs_list,
-                                                     const int64_t cur_index,
-                                                     const int64_t origin_groupby_num,
-                                                     ObAggFunRawExpr *expr,
-                                                     ObRawExpr *&new_expr)
-{
-  int ret = OB_SUCCESS;
-  new_expr = NULL;
-  if (OB_ISNULL(expr)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (T_FUN_GROUPING == expr->get_expr_type() &&
-             OB_FAIL(calc_grouping_in_grouping_sets(groupby_exprs, rollup_exprs, expr, new_expr))) {
-  } else if (T_FUN_GROUPING_ID == expr->get_expr_type()) {
-    ret = OB_NOT_SUPPORTED;
-    LOG_USER_ERROR(OB_NOT_SUPPORTED, "grouping_id is not supported");
-  } else if (T_FUN_GROUP_ID == expr->get_expr_type()) {
-    ret = OB_NOT_SUPPORTED;
-    LOG_USER_ERROR(OB_NOT_SUPPORTED, "group_id is not supported");
-  }
-  return ret;
-}
-
 /*@brief, ObTransformPreProcess::convert_select_having_in_groupby_stmt:
  * if the expr not in group by expr except in aggr, the expr will replaced with NULL; eg:
  *  select c1, c2, max(c1), max(c2) from t1 group by grouping sets(c1,c2) having c1 > 1 or c2 > 1 or sum(c1) > 2 or sum(c2) > 2;
@@ -2413,27 +2389,6 @@ int ObTransformPreProcess::check_stmt_contain_param_expr(ObDMLStmt *stmt, bool &
   } else if (OB_FAIL(stmt->get_relation_exprs(related_exprs))) {
   } else if (OB_FAIL(ObRawExprUtils::is_contain_params(related_exprs, contain))) {
   }
-  return ret;
-}
-
-int ObTransformPreProcess::check_stmt_can_batch(ObDMLStmt *batch_stmt, bool &contain_param)
-{
-  int ret = OB_SUCCESS;
-  contain_param = false;
-  if (OB_ISNULL(batch_stmt)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    const common::ObIArray<FromItem> &from_items = batch_stmt->get_from_items();
-    for (int64_t i = 0; OB_SUCC(ret) && !contain_param && i < from_items.count(); ++i) {
-      TableItem *table_item = NULL;
-      const FromItem &from_item = from_items.at(i);
-      if (OB_ISNULL(table_item = batch_stmt->get_table_item(from_item))) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(check_contain_param_expr(batch_stmt, table_item, contain_param))) {
-      }
-    }
-  }
-
   return ret;
 }
 

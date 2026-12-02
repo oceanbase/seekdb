@@ -31,7 +31,7 @@ OB_INLINE int64_t &tx_data_throttled_alloc()
   return tx_data_throttled_alloc;
 }
 
-class ObTxDataAllocator {
+class ObTxDataAllocator : public BlockAllocatorThrottlePolicy {
 public:
   using SliceAllocator = ObSliceAlloc;
 
@@ -42,7 +42,8 @@ public:
   static const uint32_t THROTTLE_TX_DATA_INTERVAL = 20 * 1000; // 20ms
 
 public:
-  DEFINE_CUSTOM_FUNC_FOR_THROTTLE(TxData);
+  DEFINE_THROTTLE_UNIT_NAME(TxData)
+  static void init_throttle_config(int64_t &resource_limit, int64_t &trigger_percentage, int64_t &max_duration);
   static int64_t get_memory_limit();
 
 public:

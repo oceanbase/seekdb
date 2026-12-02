@@ -610,7 +610,6 @@ case type: {                                                            \
   }
 
 #undef DEEP_COPY_TYPE
-#undef COPY_RECORD
 #undef COPY_COMMON
 
   return ret;
@@ -1136,7 +1135,6 @@ do {  \
     }
   }
 
-#undef GET_CONSTANT_EXPR_VALUE
 
   return ret;
 }
@@ -1174,121 +1172,6 @@ int ObObjAccessIdx::get_package_id(
   }
   if (OB_INVALID_ID == package_id) {
     ret = OB_ERR_UNEXPECTED;
-  }
-  return ret;
-}
-
-bool ObObjAccessIdx::has_same_collection_access(const ObRawExpr *expr, const ObObjAccessRawExpr *access_expr)
-{
-  bool ret = false;
-  if (expr->is_obj_access_expr()) {
-    const ObIArray<ObObjAccessIdx> &left = static_cast<const ObObjAccessRawExpr *>(expr)->get_access_idxs();
-    const ObIArray<ObObjAccessIdx> &right= access_expr->get_access_idxs();
-    for (int64_t i = 0; i < left.count() && i < right.count(); ++i) {
-      if (!(left.at(i) == right.at(i))) {
-        break;
-      } else if (left.at(i).elem_type_.is_collection_type()) {
-        ret = true;
-        break;
-      }
-    }
-  }
-  return ret;
-}
-
-int ObObjAccessIdx::has_collection_access(const ObRawExpr *expr, bool &collection_access)
-{
-  int ret = OB_SUCCESS;
-  if (OB_NOT_NULL(expr)) {
-    if (expr->is_obj_access_expr()) {
-      const ObObjAccessRawExpr *access_expr = static_cast<const ObObjAccessRawExpr*>(expr);
-      for (int64_t i = access_expr->get_access_idxs().count() - 1; i >= 0; --i) {
-        if (access_expr->get_access_idxs().at(i).elem_type_.is_collection_type()) {
-          collection_access = true;
-          break;
-        }
-      }
-    } else {
-      for (int64_t i = 0; OB_SUCC(ret) && i < expr->get_param_count(); ++i) {
-        OZ (SMART_CALL(has_collection_access(expr->get_param_expr(i), collection_access)));
-        if (OB_SUCC(ret) && collection_access) {
-          break;
-        }
-      }
-    }
-  }
-  return ret;
-}
-
-int ObObjAccessIdx::datum_need_copy(const ObRawExpr *into, const ObRawExpr *value, AccessType &alloc_scop)
-{
-  int ret = OB_SUCCESS;
-  alloc_scop = IS_INVALID;
-  if (OB_ISNULL(into)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    /*
-     * If our expression evaluation can guarantee that the result will never reuse the memory of the input expression, then we actually do not need to make any copies.
-     * If our expression evaluation does not guarantee this, for example if the CAST type is the same as the input type, then the result returned is still the original expression, so we need to copy the memory.
-     * However, we have no way to distinguish which expressions reallocate memory and which use the original memory. A simpler approach, if it involves a Collection, then COPY???
-     */
-    //If the destination is a package variable, then a copy is definitely required
-    if (OB_SUCC(ret) && IS_INVALID == alloc_scop) {
-      if (into->is_sys_func_expr() && T_OP_GET_PACKAGE_VAR == into->get_expr_type()) {
-        alloc_scop = IS_PKG; //TODO: @ryan.ly PKG
-      } else if (into->is_obj_access_expr()) {
-        const ObObjAccessRawExpr *access_expr = static_cast<const ObObjAccessRawExpr*>(into);
-        if (is_package_variable(access_expr->get_access_idxs())) {
-          alloc_scop = IS_PKG;
-        }
-      } else { /*do nothing*/ }
-    }
-    //If the source data comes from NestedTable, then it must be recopied
-    if (OB_SUCC(ret)
-        && IS_INVALID == alloc_scop
-        && OB_NOT_NULL(value)) {
-      bool collection_access = false;
-      OZ (has_collection_access(value, collection_access));
-      if (OB_SUCC(ret) && collection_access) {
-        alloc_scop = IS_LOCAL;
-      }
-    }
-    //If the destination is NestedTable, then it must be recopied
-    if (OB_SUCC(ret)
-        && IS_INVALID == alloc_scop
-        && into->is_obj_access_expr()) {
-      bool collection_access = false;
-      OZ (has_collection_access(into, collection_access));
-      if (OB_SUCC(ret) && collection_access) {
-          alloc_scop = IS_LOCAL;
-      }
-    }
-    //If the source data and destination belong to the same Allocator Scope, then it should also be copied
-    if (OB_SUCC(ret) && IS_INVALID == alloc_scop) {
-      bool src_pkg = false;
-      bool dest_local = false;
-      if (OB_NOT_NULL(value) && value->is_obj_access_expr()) {
-        const ObObjAccessRawExpr *access_value = static_cast<const ObObjAccessRawExpr*>(value);
-        if (is_package_variable(access_value->get_access_idxs())) {
-          src_pkg = true;
-        }
-      } else if (OB_NOT_NULL(value)
-                 && value->is_sys_func_expr()
-                 && T_OP_GET_PACKAGE_VAR == value->get_expr_type()) { //TODO: PKG
-        src_pkg = true;
-      } else { /*do nothing*/ }
-
-      if (into->is_obj_access_expr()) {
-        const ObObjAccessRawExpr *access_into = static_cast<const ObObjAccessRawExpr*>(into);
-        if (is_local_variable(access_into->get_access_idxs())) {
-          dest_local = true;
-        }
-      } else if (into->is_const_raw_expr()) {
-        dest_local = true;
-      } else { /*do nothing*/ }
-
-      alloc_scop = src_pkg && dest_local ? IS_LOCAL : IS_INVALID;
-    }
   }
   return ret;
 }
@@ -1535,23 +1418,6 @@ int ObPLCursorInfo::set_rowcount(int64_t rowcount)
   } else {
     rowcount_ = rowcount;
     isopen_ = true; // The implicit cursor uses this value to determine if any DML has been executed, so this value is set every time set_rowcount is called
-  }
-  return ret;
-}
-
-int ObPLCursorInfo::get_rowid(ObString &rowid) const
-{
-  int ret = OB_SUCCESS;
-  if (is_explicit_) {
-    if (!fetched_) {
-      ret = OB_ER_SP_CURSOR_NOT_OPEN;
-    } else if (!has_hidden_rowid_ || nullptr == current_row_.cells_) {
-      ret = OB_INVALID_ROWID;
-    } else {
-      rowid = current_row_.get_cell(current_row_.get_count() - 1).get_string();
-    }
-  } else {
-    ret = OB_ERR_UNEXPECTED;
   }
   return ret;
 }

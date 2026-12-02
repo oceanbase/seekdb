@@ -231,12 +231,6 @@ public: // derived from ObITable
       storage::ObTableAccessContext &context,
       const bool check_exist,
       ObRowsInfo &rows_info);
-  int check_rows_locked_on_ddl_merge_sstable(
-      blocksstable::ObSSTable *sstable,
-      const bool check_exist,
-      const storage::ObTableIterParam &param,
-      storage::ObTableAccessContext &context,
-      ObRowsInfo &rows_info);
 
 
   // lock is used to lock the row(s)
@@ -322,7 +316,6 @@ public:
   int set_snapshot_version(const share::SCN snapshot_version);
   int64_t get_memtable_state() const { return state_; }
   int64_t get_protection_clock() const { return local_allocator_.get_protection_clock(); }
-  int64_t get_retire_clock() const { return local_allocator_.get_retire_clock(); }
 
   int64_t get_minor_merged_time() const { return minor_merged_time_; }
   common::ObIAllocator &get_allocator() {return local_allocator_;}

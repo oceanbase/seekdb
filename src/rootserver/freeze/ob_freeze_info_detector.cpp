@@ -37,12 +37,14 @@ using namespace share;
 namespace rootserver
 {
 ObMajorMergeInfoDetector::ObMajorMergeInfoDetector()
-    : is_inited_(false), is_paused_(false), is_primary_service_(true),
-      is_replay_mode_(false), is_global_merge_info_adjusted_(false),
-      is_gc_scn_inited_(false), sql_proxy_(nullptr), last_run_timestamp_(0),
-      major_merge_info_mgr_(nullptr), snapshot_gc_scn_renewer_(nullptr),
-      major_scheduler_idling_(nullptr), last_schedule_ts_(0),
-      need_immediate_run_(true), table_change_watcher_(), timer_() {}
+  : is_inited_(false), is_paused_(false), is_primary_service_(true),
+    is_replay_mode_(false),
+    is_global_merge_info_adjusted_(false), is_gc_scn_inited_(false), sql_proxy_(nullptr),
+    major_merge_info_mgr_(nullptr), snapshot_gc_scn_renewer_(nullptr),
+    major_scheduler_idling_(nullptr),
+    last_schedule_ts_(0), need_immediate_run_(true),
+    table_change_watcher_(), timer_()
+{}
 
 ObMajorMergeInfoDetector::~ObMajorMergeInfoDetector()
 {
@@ -96,9 +98,7 @@ void ObMajorMergeInfoDetector::runTimerTask()
   int ret = OB_SUCCESS;
   if (IS_NOT_INIT) {
     ret = OB_NOT_INIT;
-  } else if (is_paused()) {
-    update_last_run_timestamp_();
-  } else {
+  } else if (!is_paused()) {
     const int64_t now = ObTimeUtility::current_time();
     if (!ATOMIC_LOAD(&need_immediate_run_)
         && now < ATOMIC_LOAD(&last_schedule_ts_) + get_schedule_interval()) {
@@ -108,7 +108,6 @@ void ObMajorMergeInfoDetector::runTimerTask()
     ATOMIC_STORE(&last_schedule_ts_, now);
     SERVER_MODULE_SCOPE {
       LOG_INFO("start freeze_info_detector");
-      update_last_run_timestamp_();
       ObCurTraceId::init(GCTX.self_addr());
 
       bool can_work = false;
@@ -335,11 +334,6 @@ int ObMajorMergeInfoDetector::check_global_merge_info(bool &is_initial) const
     }
   }
   return ret;
-}
-
-void ObMajorMergeInfoDetector::update_last_run_timestamp_()
-{
-  last_run_timestamp_ = ObTimeUtility::current_time();
 }
 
 } //end rootserver

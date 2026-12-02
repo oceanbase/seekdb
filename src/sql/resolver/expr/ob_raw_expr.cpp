@@ -32,6 +32,7 @@
 #include "sql/engine/expr/ob_expr_plsql_variable.h"
 #include "sql/engine/expr/ob_expr_collection_construct.h"
 #include "sql/engine/expr/ob_expr_object_construct.h"
+#include "sql/engine/expr/cast_type_descriptor.h"
 
 using namespace oceanbase::sql;
 using namespace oceanbase::common;
@@ -712,9 +713,7 @@ int ObRawExpr::get_geo_cast_result_type(ObGeoType& geo_type) const
     if (!value.is_int()) {
       ret = OB_ERR_UNEXPECTED;
     } else {
-      ParseNode parse_node;
-      parse_node.value_ = value.get_int();
-      geo_type = static_cast<ObGeoType>(parse_node.int16_values_[OB_NODE_CAST_GEO_TYPE_IDX]);
+      geo_type = CastTypeDescriptor(value.get_int()).geometry_type();
     }
   }
   return ret;
@@ -727,10 +726,8 @@ bool ObRawExpr::same_as(const ObRawExpr &expr,
   int ret = OB_SUCCESS;
   if (this == &expr) {
     bret = true;
-#ifndef ENABLE_DEBUG_LOG
   } else if (is_hash_different(expr, check_context)) {
     bret = false;
-#endif
   } else {
     if (NULL != check_context) {
       check_context->recursion_level_ += 1;
@@ -751,12 +748,6 @@ bool ObRawExpr::same_as(const ObRawExpr &expr,
       //check if local vars are the same
       bret = (l->get_local_session_var_id() == r->get_local_session_var_id());
     }
-#ifdef ENABLE_DEBUG_LOG
-    if (bret && is_hash_different(expr, check_context)) {
-      const ObFatalErrExtraInfoGuard *info = ObFatalErrExtraInfoGuard::get_thd_local_val_ptr();
-      LOG_WARN("expr hash should not be different", K(bret), KPC(this), K(expr), KPC(info));
-    }
-#endif
   }
   return bret;
 }
@@ -1101,15 +1092,6 @@ int ObConstRawExpr::inner_deep_copy(ObIRawExprCopier &copier)
   return ret;
 }
 
-int ObConstRawExpr::replace_expr(const ObIArray<ObRawExpr *> &other_exprs,
-                                 const ObIArray<ObRawExpr *> &new_exprs)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ObTerminalRawExpr::replace_expr(other_exprs, new_exprs))) {
-  } else { /*do nothing*/ }
-  return ret;
-}
-
 void ObConstRawExpr::set_value(const ObObj &val)
 {
   set_meta_type(val.get_meta()); // let const raw expr's type and value type be the same
@@ -1366,15 +1348,6 @@ int ObVarRawExpr::assign(const ObRawExpr &other)
   return ret;
 }
 
-int ObVarRawExpr::replace_expr(const ObIArray<ObRawExpr *> &other_exprs,
-                               const ObIArray<ObRawExpr *> &new_exprs)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ObTerminalRawExpr::replace_expr(other_exprs, new_exprs))) {
-  } else { /*do nothing*/ }
-  return ret;
-}
-
 bool ObVarRawExpr::inner_same_as(const ObRawExpr &expr,
                                  ObExprEqualCheckContext *check_context) const
 {
@@ -1432,15 +1405,6 @@ int ObUserVarIdentRawExpr::assign(const ObRawExpr &other)
       query_has_udf_ = tmp.query_has_udf_;
     }
   }
-  return ret;
-}
-
-int ObUserVarIdentRawExpr::replace_expr(const ObIArray<ObRawExpr *> &other_exprs,
-                                        const ObIArray<ObRawExpr *> &new_exprs)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ObTerminalRawExpr::replace_expr(other_exprs, new_exprs))) {
-  } else { /*do nothing*/ }
   return ret;
 }
 
@@ -4201,17 +4165,16 @@ int ObSysFunRawExpr::get_cast_type_name(char *buf, int64_t buf_len, int64_t &pos
     if (!value.is_int()) {
       ret = OB_ERR_UNEXPECTED;
     } else {
-      ParseNode node;
-      node.value_ = value.get_int();
-      ObObjType dest_type = static_cast<ObObjType>(node.int16_values_[0]);
-      ObCollationType coll_type = static_cast<ObCollationType>(node.int16_values_[1]);
+      const CastTypeDescriptor descriptor(value.get_int());
+      ObObjType dest_type = descriptor.type();
+      ObCollationType coll_type = descriptor.collation();
       int32_t length = 0;
       int16_t precision = 0;
       int16_t scale = 0;
       const char *type_str = inner_obj_type_str(dest_type);
       if (ob_is_string_tc(dest_type)) {
-        length = node.int32_values_[1] < 0 ?
-            static_cast<int32_t>(OB_MAX_VARCHAR_LENGTH) : node.int32_values_[1];
+        length = descriptor.length() < 0 ?
+            static_cast<int32_t>(OB_MAX_VARCHAR_LENGTH) : descriptor.length();
         if (OB_FAIL(BUF_PRINTF("%s(%d)", type_str, length))) {
         }
       } else if(ob_is_text_tc(dest_type) || ob_is_json_tc(dest_type) || ob_is_geometry_tc(dest_type)) {
@@ -4220,8 +4183,8 @@ int ObSysFunRawExpr::get_cast_type_name(char *buf, int64_t buf_len, int64_t &pos
         if (OB_FAIL(BUF_PRINTF("%s(%d)", type_str, length))) {
         }
       } else {
-        precision = node.int16_values_[2];
-        scale = node.int16_values_[3];
+        precision = descriptor.precision();
+        scale = descriptor.scale();
         if (OB_FAIL(BUF_PRINTF("%s(%d, %d)", type_str, precision, scale))) {
         }
       }
@@ -4901,15 +4864,6 @@ int ObSetOpRawExpr::do_visit(ObRawExprVisitor &visitor)
   return visitor.visit(*this);
 }
 
-int ObSetOpRawExpr::replace_expr(const ObIArray<ObRawExpr *> &other_exprs,
-                                 const ObIArray<ObRawExpr *> &new_exprs)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ObTerminalRawExpr::replace_expr(other_exprs, new_exprs))) {
-  } else { /*do nothing*/ }
-  return ret;
-}
-
 bool ObSetOpRawExpr::inner_same_as(const ObRawExpr &expr,
                              ObExprEqualCheckContext *check_context) const
 {
@@ -5159,15 +5113,6 @@ int ObWinFunRawExpr::inner_deep_copy(ObIRawExprCopier &copier)
     }
   }
   return ret;
-}
-
-int64_t ObWinFunRawExpr::get_partition_param_index(int64_t index)
-{
-  int64_t count = agg_expr_ != NULL ? agg_expr_->get_param_count() : 0;
-  count = pl_agg_udf_expr_ != NULL ? count + 1 : count;
-  count += func_params_.count();
-  count += index;
-  return count;
 }
 
 
@@ -5469,8 +5414,6 @@ int ObWinFunRawExpr::get_order_exprs(ObIArray<ObRawExpr *> &order_exprs) const
   return ret;
 }
 
-OB_SERIALIZE_MEMBER(Bound, type_, is_preceding_, is_nmb_literal_);
-
 int ObPseudoColumnRawExpr::assign(const ObRawExpr &other)
 {
   int ret = OB_SUCCESS;
@@ -5486,15 +5429,6 @@ int ObPseudoColumnRawExpr::assign(const ObRawExpr &other)
       table_name_ = tmp.table_name_;
     }
   }
-  return ret;
-}
-
-int ObPseudoColumnRawExpr::replace_expr(const ObIArray<ObRawExpr *> &other_exprs,
-                                        const ObIArray<ObRawExpr *> &new_exprs)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ObTerminalRawExpr::replace_expr(other_exprs, new_exprs))) {
-  } else { /*do nothing*/ }
   return ret;
 }
 
@@ -5588,12 +5522,6 @@ int ObOpPseudoColumnRawExpr::inner_deep_copy(ObIRawExprCopier &copier)
   if (OB_FAIL(ObTerminalRawExpr::inner_deep_copy(copier))) {
   }
   return ret;
-}
-
-int ObOpPseudoColumnRawExpr::replace_expr(const common::ObIArray<ObRawExpr *> &other_exprs,
-                                          const common::ObIArray<ObRawExpr *> &new_exprs)
-{
-  return ObTerminalRawExpr::replace_expr(other_exprs, new_exprs);
 }
 
 bool ObOpPseudoColumnRawExpr::inner_same_as(
@@ -5754,19 +5682,22 @@ bool ObExprParamCheckContext::compare_const(const ObConstRawExpr &left, const Ob
   return bret;
 }
 
-int ObExprParamCheckContext::is_pre_calc_item(const ObConstRawExpr &const_expr, bool &is_calc)
+int ObExprEqualCheckContext::check_calculable_param(
+    const ObIArray<ObHiddenColumnItem> *items,
+    const ObConstRawExpr &const_expr, bool &is_calc)
 {
+
   int ret = OB_SUCCESS;
   int64_t calc_count = 0;
   is_calc = false;
-  if (OB_ISNULL(calculable_items_) || OB_UNLIKELY((calc_count = calculable_items_->count()) < 0
+  if (OB_ISNULL(items) || OB_UNLIKELY((calc_count = items->count()) < 0
       || const_expr.get_expr_type() != T_QUESTIONMARK)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (const_expr.has_flag(IS_DYNAMIC_PARAM)) {
     is_calc = true;
   } else if (calc_count > 0) {
     int64_t q_idx = const_expr.get_value().get_unknown();
-    int64_t min_calc_index = calculable_items_->at(0).hidden_idx_;
+    int64_t min_calc_index = items->at(0).hidden_idx_;
     if (OB_UNLIKELY(q_idx < 0 || min_calc_index < 0)) {
       ret = OB_ERR_UNEXPECTED;
     } else if (q_idx - min_calc_index >= 0 && q_idx - min_calc_index < calc_count) {
@@ -5776,21 +5707,34 @@ int ObExprParamCheckContext::is_pre_calc_item(const ObConstRawExpr &const_expr, 
   return ret;
 }
 
-int ObExprParamCheckContext::get_calc_expr(const int64_t param_idx, const ObRawExpr *&expr)
+int ObExprEqualCheckContext::find_calculable_expr(
+    const ObIArray<ObHiddenColumnItem> *items,
+    const int64_t param_idx, const ObRawExpr *&expr)
 {
+
   int ret = OB_SUCCESS;
-  if (OB_ISNULL(calculable_items_) || calculable_items_->count() <= 0) {
+  if (OB_ISNULL(items) || items->count() <= 0) {
     ret = OB_ERR_UNEXPECTED;
   } else {
-    int64_t offset = param_idx - calculable_items_->at(0).hidden_idx_;
-    if (offset < 0 || offset >= calculable_items_->count() ||
-        param_idx != calculable_items_->at(offset).hidden_idx_) {
+    int64_t offset = param_idx - items->at(0).hidden_idx_;
+    if (offset < 0 || offset >= items->count() ||
+        param_idx != items->at(offset).hidden_idx_) {
       ret = OB_ERR_UNEXPECTED;
     } else {
-      expr = calculable_items_->at(offset).expr_;
+      expr = items->at(offset).expr_;
     }
   }
   return ret;
+}
+
+int ObExprParamCheckContext::is_pre_calc_item(const ObConstRawExpr &const_expr, bool &is_calc)
+{
+  return check_calculable_param(calculable_items_, const_expr, is_calc);
+}
+
+int ObExprParamCheckContext::get_calc_expr(const int64_t param_idx, const ObRawExpr *&expr)
+{
+  return find_calculable_expr(calculable_items_, param_idx, expr);
 }
 
 int ObPlQueryRefRawExpr::replace_expr(const ObIArray<ObRawExpr *> &other_exprs,

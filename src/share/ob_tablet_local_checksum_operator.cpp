@@ -426,13 +426,6 @@ int ObTabletLocalChecksumItem::assign(const ObTabletLocalChecksumItem &other)
   return ret;
 }
 
-int ObTabletLocalChecksumItem::set_ckm_mem_attr()
-{
-  int ret = OB_SUCCESS;
-  column_meta_.column_checksums_.set_attr(ObMemAttr("LocalCkm"));
-  return ret;
-}
-
 /****************************** ObTabletLocalChecksumOperator ******************************/
 
 int ObTabletLocalChecksumOperator::init(LocalStore *store)
@@ -584,15 +577,6 @@ int ObTabletLocalChecksumOperator::get_local_tablet_checksum_items(
       K(items));
   }
   return ret;
-}
-
-int ObTabletLocalChecksumOperator::recover_mock_column_meta(
-    ObTabletColumnChecksumMeta &column_meta)
-{
-  for (int64_t i = 0; i < column_meta.column_checksums_.count(); ++i) {
-    column_meta.column_checksums_[i] -= MOCK_COLUMN_CHECKSUM;
-  }
-  return OB_SUCCESS;
 }
 
 int ObTabletLocalChecksumOperator::get_visible_column_meta(

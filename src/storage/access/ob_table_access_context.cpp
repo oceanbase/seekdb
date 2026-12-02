@@ -24,30 +24,6 @@ using namespace common;
 using namespace blocksstable;
 namespace storage
 {
-int ObTableAccessContext::init_column_scale_info(ObTableScanParam &scan_param)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(scan_param.table_param_)) {
-    ret = OB_ERR_UNEXPECTED;
-    STORAGE_LOG(WARN, "Unexpected table parameter to init column scale info", K(ret), KPC(scan_param.table_param_));
-  } else {
-    const ObIArray<share::schema::ObColumnParam *> *out_col_param = scan_param.table_param_->get_read_info().get_columns();
-    const ObIArray<int32_t> *out_col_project = &scan_param.table_param_->get_output_projector();
-    for (int64_t i = 0; OB_SUCC(ret) && i < out_col_project->count(); ++i) {
-      share::schema::ObColumnParam *col_param = NULL;
-      int32_t idx = out_col_project->at(i);
-      if (OB_UNLIKELY(idx < 0 || idx >= out_col_param->count())) {
-        ret = OB_ERR_UNEXPECTED;
-        STORAGE_LOG(WARN, "invalid project idx", K(ret), K(idx), K(out_col_param->count()));
-      } else if (OB_ISNULL(col_param = out_col_param->at(idx))) {
-        ret = OB_ERR_UNEXPECTED;
-        STORAGE_LOG(WARN, "column param is null", K(ret), K(idx));
-      }
-    }
-  }
-  return ret;
-}
-
 ObTableAccessContext::ObTableAccessContext()
   : is_inited_(false),
     is_fork_ctx_(false),
@@ -77,7 +53,6 @@ ObTableAccessContext::ObTableAccessContext()
     block_row_store_(nullptr),
     sample_filter_(nullptr),
     trans_state_mgr_(nullptr),
-    scan_resume_point_(nullptr),
     truncate_part_filter_(nullptr),
     mds_collector_(nullptr),
     row_scan_cnt_(nullptr)
@@ -206,7 +181,6 @@ int ObTableAccessContext::init(ObTableScanParam &scan_param,
                 (nullptr != scan_param.table_param_ && OB_INVALID_INDEX != scan_param.table_param_->get_read_info().get_trans_col_index());
     range_array_pos_ = &scan_param.range_array_pos_;
     use_fuse_row_cache_ = false;
-    scan_resume_point_ = scan_param.scan_resume_point_;
     mds_collector_ = scan_param.mds_collector_;
     row_scan_cnt_ = scan_param.row_scan_cnt_;
     if(OB_FAIL(build_lob_locator_helper(scan_param, ctx, trans_version_range))) {
@@ -352,7 +326,6 @@ int ObTableAccessContext::init_for_fork(ObTableAccessContext &other,
   block_row_store_ = other.block_row_store_;
   sample_filter_ = other.sample_filter_;
   trans_state_mgr_ = other.trans_state_mgr_;
-  scan_resume_point_ = other.scan_resume_point_;
   truncate_part_filter_ = other.truncate_part_filter_;
   // fork ctx shallow-copies these shared pointers, should not release them
   need_release_truncate_part_filter_ = false;
@@ -454,7 +427,6 @@ void ObTableAccessContext::reset()
   } else {
     sample_filter_ = nullptr;
   }
-  scan_resume_point_ = nullptr;
   row_scan_cnt_ = nullptr;
 }
 
@@ -499,7 +471,6 @@ void ObTableAccessContext::reuse()
   if (nullptr != sample_filter_) {
     sample_filter_->reuse();
   }
-  scan_resume_point_ = nullptr;
   row_scan_cnt_ = nullptr;
 }
 

@@ -106,13 +106,7 @@ int ObTabletMacroInfo::init(
   const int64_t total_macro_cnt = meta_block_info_set.size()
                             + data_block_info_set.size()
                             + shared_data_block_info_map.size();
-#ifdef ERRSIM
-  const int64_t block_cnt_config_value = ::oceanbase::common::errsim_config().errsim_storage_meta_macro_ids_threshold.load();
-  const int64_t block_cnt_threshold = 0 == block_cnt_config_value ? ID_COUNT_THRESHOLD
-                                             : min(ID_COUNT_THRESHOLD, block_cnt_config_value);
-#else
   const int64_t block_cnt_threshold = ID_COUNT_THRESHOLD;
-#endif
 
   if (OB_UNLIKELY(is_inited_)) {
     ret = OB_INIT_TWICE;

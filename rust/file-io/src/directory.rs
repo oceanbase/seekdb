@@ -407,14 +407,11 @@ pub(crate) struct SyncFault {
     pub flush: Option<i32>,
     pub close: Option<i32>,
     pub closes: usize,
+    pub owner_flushes: std::collections::VecDeque<i32>,
+    pub owner_flush_calls: usize,
 }
 #[cfg(test)]
 thread_local! { pub(crate) static SYNC_FAULT: std::cell::RefCell<SyncFault> = std::cell::RefCell::default(); }
-
-#[cfg(all(test, target_os = "linux"))]
-pub(crate) fn fail_next_stream_close(code: i32) {
-    platform::CLOSE_ERROR.with(|error| error.set(Some(code)));
-}
 
 fn postchecked<T>(effect: Mutation<T>) -> Mutation<T> {
     #[cfg(test)]

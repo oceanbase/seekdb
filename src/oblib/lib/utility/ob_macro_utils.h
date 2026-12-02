@@ -718,7 +718,6 @@ for (int64_t __INNER_I_NAME__(it) = 0, __INNER_ONCE_NAME__(it) = 1; \
     }                                                   \
   } while(false)
 
-#ifndef ENABLE_DEBUG_LOG
 #define OB_SAFE_ASSERT(x)                                                                   \
     do{                                                                                     \
     bool v=(x);                                                                             \
@@ -727,17 +726,6 @@ for (int64_t __INNER_I_NAME__(it) = 0, __INNER_ONCE_NAME__(it) = 1; \
       BACKTRACE_RET(ERROR, oceanbase::common::OB_ERROR, 1, "assert fail");                  \
     }                                                                                       \
   } while(false)
-#else
-#define OB_SAFE_ASSERT(x)                                                                   \
-    do{                                                                                     \
-    bool v=(x);                                                                             \
-    if(OB_UNLIKELY(!(v))) {                                                                 \
-      _OB_LOG_RET(ERROR, oceanbase::common::OB_ERROR, "assert fail, exp=%s", #x);           \
-      BACKTRACE_RET(ERROR, oceanbase::common::OB_ERROR, 1, "assert fail");                  \
-      assert(v);                                                                            \
-    }                                                                                       \
-  } while(false)
-#endif
 
 #define OB_ASSERT_MSG(x, msg...)                      \
   do{                                                 \
@@ -763,11 +751,7 @@ for (int64_t __INNER_I_NAME__(it) = 0, __INNER_ONCE_NAME__(it) = 1; \
 //#define ob_assert(x) OB_ASSERT(x)
 #define ob_assert(x) ob_release_assert(x)
 
-#ifndef ENABLE_DEBUG_LOG
 #define OB_SAFE_ABORT()
-#else
-#define OB_SAFE_ABORT() ob_abort()
-#endif
 
 ////////////////////////////////////////////////////////////////
 // interval
@@ -924,5 +908,9 @@ for (int64_t __INNER_I_NAME__(it) = 0, __INNER_ONCE_NAME__(it) = 1; \
   })
 
 #define TLOCAL(TYPE, VAR) thread_local TYPE VAR
+
+#ifdef __cplusplus
+#include "lib/atomic/atomic128.h"
+#endif
 
 #endif /* _OB_MACRO_UTILS_H_ */

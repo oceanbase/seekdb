@@ -117,7 +117,6 @@ public:
   int get_cache_inst(
       const ObKVCacheInstKey &inst_key,
       ObKVCacheInstHandle &inst_handle);
-  int mark_all_delete();
   int erase_all();
   int refresh_score();
   int get_cache_info(ObIArray<ObKVCacheInstHandle> &inst_handles);

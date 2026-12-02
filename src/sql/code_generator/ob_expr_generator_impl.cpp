@@ -92,7 +92,6 @@ int ObExprGeneratorImpl::generate(ObRawExpr &raw_expr, ObSqlExpression &expr)
   } else if (OB_FAIL(expr.set_item_count(count))) {
   } else if (OB_FAIL(generate_infix_expr(raw_expr))) {
   } else if (OB_FAIL(expr.generate_idx_for_regexp_ops(cur_regexp_op_count_))) {
-  } else if (OB_FAIL(gen_fast_expr(raw_expr))) {
   }
 
   if (OB_SUCC(ret) && raw_expr.has_flag(IS_PL_MOCK_DEFAULT_EXPR)) {
@@ -305,19 +304,15 @@ int ObExprGeneratorImpl::visit(ObExecParamRawExpr &expr)
 
 int ObExprGeneratorImpl::visit(ObVarRawExpr &expr)
 {
-  int ret = OB_SUCCESS;
-  ObPostExprItem item;
-  item.set_accuracy(expr.get_accuracy());
-  if (OB_ISNULL(sql_expr_)) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_ERROR("sql_expr_ is NULL");
-  } else if (OB_FAIL(item.assign(static_cast<ObItemType>(expr.get_data_type())))) {
-  } else if (OB_FAIL(sql_expr_->add_expr_item(item, &expr))) {
-  }
-  return ret;
+  return add_typed_expr_item(expr);
 }
 
 int ObExprGeneratorImpl::visit(ObOpPseudoColumnRawExpr &expr)
+{
+  return add_typed_expr_item(expr);
+}
+
+int ObExprGeneratorImpl::add_typed_expr_item(ObRawExpr &expr)
 {
   int ret = OB_SUCCESS;
   ObPostExprItem item;
@@ -507,12 +502,12 @@ int ObExprGeneratorImpl::visit_simple_op(ObNonTerminalRawExpr &expr)
         }
         case T_FUN_SYS_RAND: {
           ObExprRand *rand_op = static_cast<ObExprRand*> (op);
-          ret = visit_rand_expr(static_cast<ObOpRawExpr&> (expr), rand_op);
+          ret = visit_random_seed_expr(static_cast<ObOpRawExpr&> (expr), rand_op);
           break;
         }
         case T_FUN_SYS_RANDOM: {
           ObExprRandom *rand_op = static_cast<ObExprRandom*> (op);
-          ret = visit_random_expr(static_cast<ObOpRawExpr&> (expr), rand_op);
+          ret = visit_random_seed_expr(static_cast<ObOpRawExpr&> (expr), rand_op);
           break;
         }
         case T_FUN_COLUMN_CONV: {
@@ -1049,26 +1044,8 @@ inline int ObExprGeneratorImpl::visit_subquery_cmp_expr(ObOpRawExpr &expr, ObSub
   return ret;
 }
 
-inline int ObExprGeneratorImpl::visit_rand_expr(ObOpRawExpr &expr, ObExprRand * rand_op)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(rand_op)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    int64_t num_param = expr.get_param_exprs().count();
-    if (num_param > 1) {
-      ret = OB_ERR_UNEXPECTED;
-      LOG_ERROR("unexpected number of arguments", K(num_param));
-    } else if (num_param == 1) {
-      rand_op->set_seed_const(expr.get_param_expr(0)->is_const_expr());
-    } else {
-      rand_op->set_seed_const(true);
-    }
-  }
-  return ret;
-}
-
-inline int ObExprGeneratorImpl::visit_random_expr(ObOpRawExpr &expr, ObExprRandom * rand_op)
+template <typename RandomOperator>
+int ObExprGeneratorImpl::visit_random_seed_expr(ObOpRawExpr &expr, RandomOperator *rand_op)
 {
   int ret = OB_SUCCESS;
   if (OB_ISNULL(rand_op)) {
@@ -1365,170 +1342,13 @@ int ObExprGeneratorImpl::visit(ObAggFunRawExpr &expr)
     } else if (OB_FAIL(item.set_column(idx))) {
     } else if (OB_FAIL(sql_expr_->add_expr_item(item, &expr))) {
     }
-  } else if (ObSqlExpression::EXPR_TYPE_AGGREGATE != sql_expr_->get_type()) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_ERROR("expected aggr_expr", K(ret), K(sql_expr_->get_type()), K(*sql_expr_), K(expr));
-  } else if (T_FUN_TOP_FRE_HIST == expr.get_expr_type() &&
-             OB_FAIL(generate_top_fre_hist_expr_operator(expr))) {
-  } else if (T_FUN_HYBRID_HIST == expr.get_expr_type() &&
-             OB_FAIL(generate_hybrid_hist_expr_operator(expr))) {
   } else {
-    ObAggregateExpression *aggr_expr = static_cast<ObAggregateExpression*>(sql_expr_);
-    aggr_expr->set_aggr_func(expr.get_expr_type(), expr.is_param_distinct());
-    aggr_expr->set_is_need_deserialize_row(expr.is_need_deserialize_row());
-    aggr_expr->set_collation_type(expr.get_collation_type());
-    aggr_expr->set_accuracy(expr.get_accuracy());
-    //Except for the group_concat, rank, dense_rank, percent_rank, cume_dist functions, keep-related aggr, and count functions with distinct
-    //The parameters of other aggregate functions have only one column
-    int64_t col_count = (T_FUN_JSON_OBJECTAGG == expr.get_expr_type()
-                        || T_FUN_ORA_JSON_OBJECTAGG == expr.get_expr_type()) ?  2 : 1;
-    aggr_expr->set_real_param_col_count(col_count);
-    aggr_expr->set_all_param_col_count(col_count);
-    const ObIArray<ObRawExpr*> &real_param_exprs = expr.get_real_param_exprs();
-    if (OB_FAIL(aggr_expr->init_aggr_cs_type_count(real_param_exprs.count()))) {
-    } else if (OB_FAIL(aggr_expr->init_pl_agg_udf_params_type_count(real_param_exprs.count()))) {
-    }
-    //set pl agg udf type id
-    if (T_FUN_PL_AGG_UDF == expr.get_expr_type()) {
-      if (OB_ISNULL(expr.get_pl_agg_udf_expr()) ||
-          OB_UNLIKELY(!expr.get_pl_agg_udf_expr()->is_udf_expr())) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        ObUDFRawExpr *udf_expr = static_cast<ObUDFRawExpr *>(expr.get_pl_agg_udf_expr());
-        aggr_expr->set_pl_agg_udf_type_id(udf_expr->get_type_id());
-        aggr_expr->set_result_type(expr.get_result_type());
-      }
-    }
-    for (int64_t i = 0; OB_SUCC(ret) && i < real_param_exprs.count(); i++) {
-      if (OB_ISNULL(real_param_exprs.at(i))) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        if (OB_FAIL(aggr_expr->add_aggr_cs_type(real_param_exprs.at(i)->get_collation_type()))) {
-        } else if (T_FUN_PL_AGG_UDF == expr.get_expr_type() &&
-                   OB_FAIL(aggr_expr->add_pl_agg_udf_param_type(
-                                          real_param_exprs.at(i)->get_result_type()))) {
-        }
-      }
-      if (OB_SUCC(ret) && real_param_exprs.at(i)->is_column_ref_expr()) {
-        //if the input expr is a column, we should set the column name as the expr name.
-        ObColumnRefRawExpr *col_expr = static_cast<ObColumnRefRawExpr *>(real_param_exprs.at(i));
-        const ObString &real_expr_name = col_expr->get_alias_column_name().empty() ? col_expr->get_column_name() : col_expr->get_alias_column_name();
-        real_param_exprs.at(i)->set_expr_name(real_expr_name);
-      }
-    }
-    if (OB_FAIL(ret)) {
-    } else if ((T_FUN_COUNT == expr.get_expr_type() && expr.get_real_param_count() > 1)
-        || (T_FUN_APPROX_COUNT_DISTINCT == expr.get_expr_type() && expr.get_real_param_count() > 1)
-        || (T_FUN_APPROX_COUNT_DISTINCT_SYNOPSIS == expr.get_expr_type() && expr.get_real_param_count() > 1)
-        || T_FUN_GROUP_CONCAT == expr.get_expr_type()
-        || T_FUN_GROUP_PERCENTILE_CONT == expr.get_expr_type()
-        || T_FUN_GROUP_PERCENTILE_DISC == expr.get_expr_type()
-        || T_FUN_MEDIAN == expr.get_expr_type()
-        || T_FUN_PL_AGG_UDF == expr.get_expr_type()
-        || T_FUN_HYBRID_HIST == expr.get_expr_type()
-        || T_FUNC_SYS_ARRAY_AGG == expr.get_expr_type()
-        || (T_FUN_JSON_OBJECTAGG == expr.get_expr_type() && expr.get_real_param_count() > 1)
-        || (T_FUN_ORA_JSON_OBJECTAGG == expr.get_expr_type() && expr.get_real_param_count() > 1)) {
-      ObExprOperator *op = NULL;
-      if (OB_FAIL(factory_.alloc(T_OP_AGG_PARAM_LIST, op))) {
-      } else if (OB_UNLIKELY(NULL == op)) {
-        ret = OB_ALLOCATE_MEMORY_FAILED;
-        LOG_ERROR("failed to alloc expr op", "expr type", get_type_name(T_OP_AGG_PARAM_LIST));
-      } else {
-        op->set_row_dimension(static_cast<int32_t>(expr.get_param_count()));
-        op->set_real_param_num(col_count);
-        op->set_result_type(expr.get_result_type());
-        if (OB_FAIL(item.assign(op))) {
-        } else if (OB_FAIL(sql_expr_->add_expr_item(item, &expr))) {
-        } else {
-          // Set the number of parameter columns after removing the order by column, used for truncating the result during calculation
-          aggr_expr->set_real_param_col_count(expr.get_real_param_count());
-          // Set the total number of parameter columns including the order by column, used for space allocation during calculation
-          aggr_expr->set_all_param_col_count(expr.get_param_count());
-          if (OB_SUCC(ret) &&
-              (T_FUN_GROUP_CONCAT == expr.get_expr_type() ||
-               T_FUN_GROUP_PERCENTILE_CONT == expr.get_expr_type() ||
-               T_FUN_GROUP_PERCENTILE_DISC == expr.get_expr_type() ||
-               T_FUN_MEDIAN == expr.get_expr_type() ||
-               T_FUN_HYBRID_HIST == expr.get_expr_type() ||
-               T_FUNC_SYS_ARRAY_AGG == expr.get_expr_type())) {
-            ObConstRawExpr *sep_expr = static_cast<ObConstRawExpr *>(expr.get_separator_param_expr());
-            // set separator
-            if (NULL != sep_expr) {
-              ObPostExprItem sep_item;
-              sep_item.set_accuracy(sep_expr->get_accuracy());
-              if (OB_FAIL(sep_item.assign(sep_expr->get_value()))) {
-              } else if (OB_FAIL(aggr_expr->add_separator_param_expr_item(sep_item, sep_expr))) {
-              }
-            } else {
-            }
-
-            if (OB_SUCC(ret)) {
-              // Child expr may set IS_COLUMNLIZED flag by %row_desc.add_column(), we need to
-              // revert this. Since child is visited after parent in infix expression generation,
-              // Error will be reported if child is visited with incorrect IS_COLUMNLIZED flag.
-              ObSEArray<ObRawExpr *, 16> columnlized_exprs;
-              const ObIArray<OrderItem> &sort_keys = expr.get_order_items();
-              int64_t N = sort_keys.count();
-              int64_t sort_idx = OB_INVALID_INDEX;
-              RowDesc row_desc;
-              if (OB_FAIL(row_desc.init())) {
-              } else if (N > 0 && OB_FAIL(aggr_expr->init_sort_column_count(N))) {
-              } else if (N > 0 && OB_FAIL(aggr_expr->init_sort_extra_infos_(N))) {
-              } else {
-                for (int64_t i = 0; OB_SUCC(ret) && i < expr.get_param_count(); ++i) {
-                  ObRawExpr *e = expr.get_param_expr(i);
-                  if (OB_ISNULL(e)) {
-                    ret = OB_ERR_UNEXPECTED;
-                  } else if (!e->has_flag(IS_COLUMNLIZED)
-                      && OB_FAIL(columnlized_exprs.push_back(e))) {
-                  } else if (OB_FAIL(row_desc.add_column(e))) {
-                    if (OB_HASH_EXIST == ret) {
-                      //FIXME If duplicates exist, sort by this column, since the values are equal, there will be no issue, remove the duplicate columns later and add projector when calculating
-                      ret = OB_SUCCESS;
-                    } else {
-                    }
-                  }
-                }
-              }
-              // add sort columns
-              for (int64_t i = 0; OB_SUCC(ret) && i < N; ++i) {
-                const ObRawExpr* raw_expr = sort_keys.at(i).expr_;
-                if (!raw_expr->has_flag(IS_COLUMNLIZED)) {
-                  // If key is a const value, this might not have been columnlized,
-                  // Its columnlize timing is in the subsequent add_compute
-                  if (raw_expr->is_const_expr()) {
-                    continue; // sort by const value, just ignore
-                  } else {
-                    ret = OB_ERR_UNEXPECTED;
-                    LOG_ERROR("sort column should have be columnlized", K(*raw_expr));
-                  }
-                } else if (OB_FAIL(row_desc.get_idx(raw_expr, sort_idx))) {
-                } else if (OB_FAIL(aggr_expr->add_sort_column(sort_idx,
-                                                              raw_expr->get_collation_type(),
-                                                              sort_keys.at(i).is_ascending()))) {
-                } else {
-                  ObOpSchemaObj op_schema_obj(ITEM_TO_OBJ_TYPE(raw_expr->get_data_type()),
-                                              sort_keys.at(i).order_type_);
-                  if (OB_FAIL(aggr_expr->get_sort_extra_infos().push_back(op_schema_obj))) {
-                  } else {
-                    /*do nothing*/
-                  }
-                }
-              } // end for
-
-              FOREACH_X(e, columnlized_exprs, OB_SUCC(ret)) {
-                if (OB_FAIL((*e)->clear_flag(IS_COLUMNLIZED))) {
-                }
-              }
-            }
-          }
-        }
-      }
-    }
+    ret = OB_ERR_UNEXPECTED;
+    LOG_ERROR("expected aggr_expr", K(ret), K(*sql_expr_), K(expr));
   }
   return ret;
 }
+
 // For ObWinFunRawExpr, the implementation only records the index of param_expr in child_row within physical operators
 // Will not generate Expression separately
 int ObExprGeneratorImpl::visit(ObWinFunRawExpr &expr)
@@ -1650,110 +1470,6 @@ bool ObExprGeneratorImpl::skip_child(ObRawExpr &expr)
   return expr.has_flag(IS_COLUMNLIZED) || expr.is_query_ref_expr();
 }
 
-int ObExprGeneratorImpl::gen_fast_expr(ObRawExpr &raw_expr)
-{
-  int ret = OB_SUCCESS;
-  if (raw_expr.get_expr_type() == T_FUN_COLUMN_CONV &&
-      !raw_expr.has_flag(IS_COLUMNLIZED)) {
-    if (OB_ISNULL(raw_expr.get_param_expr(4))) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (raw_expr.get_param_expr(4)->is_column_ref_expr() || raw_expr.get_param_expr(4)->is_const_or_param_expr()) {
-      if (OB_FAIL(gen_fast_column_conv_expr(raw_expr))) {
-      }
-    }
-  }
-  return ret;
-}
-//generate fast column convert expression
-//fast column convert expression has no suffix structure, its internal records where the column convert value comes from
-//Currently only optimized for the case where value comes from columns in row or param store, or does not require calculation and is itself a constant
-//column type records the target type that convert is to convert to as well as not null information
-int ObExprGeneratorImpl::gen_fast_column_conv_expr(ObRawExpr &raw_expr)
-{
-  int ret = OB_SUCCESS;
-  const ObRawExpr *data_type_expr = NULL;
-  const ObRawExpr *collaction_type_expr = NULL;
-  const ObRawExpr *accuracy_expr = NULL;
-  const ObRawExpr *not_null_expr = NULL;
-  const ObRawExpr *value_expr = NULL;
-  ObFastColumnConvExpr *fast_conv_expr = NULL;
-  if (OB_UNLIKELY(raw_expr.get_expr_type() != T_FUN_COLUMN_CONV)
-      || raw_expr.get_param_count() < ObExprColumnConv::PARAMS_COUNT_WITHOUT_COLUMN_INFO
-      || OB_ISNULL(data_type_expr = raw_expr.get_param_expr(0))
-      || OB_ISNULL(collaction_type_expr = raw_expr.get_param_expr(1))
-      || OB_ISNULL(accuracy_expr = raw_expr.get_param_expr(2))
-      || OB_ISNULL(not_null_expr = raw_expr.get_param_expr(3))
-      || OB_ISNULL(value_expr = raw_expr.get_param_expr(4))) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_WARN("raw expr type is invalid", K(raw_expr));
-  } else if (OB_UNLIKELY(!data_type_expr->is_const_raw_expr())
-      || OB_UNLIKELY(!collaction_type_expr->is_const_raw_expr())
-      || OB_UNLIKELY(!accuracy_expr->is_const_raw_expr())
-      || OB_UNLIKELY(!not_null_expr->is_const_raw_expr())) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(factory_.create_fast_expr(T_FUN_COLUMN_CONV, fast_conv_expr))) {
-  } else if (OB_ISNULL(fast_conv_expr)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_UNLIKELY(!value_expr->is_column_ref_expr())
-      && OB_UNLIKELY(!value_expr->is_const_or_param_expr())) {
-    //Only when value expr is a constant or column can this optimization branch be reached
-    ret = OB_ERR_UNEXPECTED;
-    LOG_WARN("value expr is invalid", KPC(value_expr));
-  } else if (value_expr->is_column_ref_expr()) {
-    //value from column
-    int64_t idx = OB_INVALID_INDEX;
-    if (OB_FAIL(column_idx_provider_.get_idx(value_expr, idx))) {
-    } else {
-      fast_conv_expr->set_column(idx);
-    }
-  } else {
-    const ObConstRawExpr *const_value_expr = static_cast<const ObConstRawExpr*>(value_expr);
-    if (OB_FAIL(fast_conv_expr->set_const_value(const_value_expr->get_value()))) {
-    }
-  }
-  if (OB_SUCC(ret)) {
-    //Handle the type of fast column convert
-    ObExprResType column_type;
-    int32_t data_type = 0;
-    int32_t coll_type = 0;
-    int64_t accuracy_type = 0;
-    int8_t is_nullable = 0;
-    ObString column_info = ObString::make_string("");
-    const ObConstRawExpr *const_data_type_expr = static_cast<const ObConstRawExpr*>(data_type_expr);
-    const ObConstRawExpr *const_coll_type_expr = static_cast<const ObConstRawExpr*>(collaction_type_expr);
-    const ObConstRawExpr *const_accuracy_expr = static_cast<const ObConstRawExpr*>(accuracy_expr);
-    const ObConstRawExpr *const_not_null_expr = static_cast<const ObConstRawExpr*>(not_null_expr);
-    if (OB_FAIL(const_data_type_expr->get_value().get_int32(data_type))) {
-    } else if (OB_FAIL(const_coll_type_expr->get_value().get_int32(coll_type))) {
-    } else if (OB_FAIL(const_accuracy_expr->get_value().get_int(accuracy_type))) {
-    } else if (OB_FAIL(const_not_null_expr->get_value().get_tinyint(is_nullable))) {
-    } else if (OB_FAIL(visit_column_conv_expr(raw_expr, fast_conv_expr))) {
-    } else {
-      if (raw_expr.get_param_count() >= ObExprColumnConv::PARAMS_COUNT_WITH_COLUMN_INFO) {
-        ObRawExpr *ci_expr = raw_expr.get_param_expr(5);
-        CK(NULL != ci_expr);
-        CK(ci_expr->is_const_raw_expr());
-        OZ(static_cast<const ObConstRawExpr *>(ci_expr)->get_value().get_string(column_info));
-      }
-    }
-
-    if (OB_SUCC(ret)) {
-      ObObjType dst_type = static_cast<ObObjType>(data_type);
-      column_type.set_type(dst_type);
-      column_type.set_collation_type(static_cast<ObCollationType>(coll_type));
-      column_type.set_accuracy(accuracy_type);
-      column_type.set_result_flag(is_nullable ? 0 : NOT_NULL_WRITE_FLAG);
-      fast_conv_expr->set_column_type(column_type);
-      fast_conv_expr->set_value_accuracy(value_expr->get_accuracy());
-      if (OB_FAIL(fast_conv_expr->set_column_info(column_info))) {
-      } else {
-        sql_expr_->set_fast_expr(fast_conv_expr);
-      }
-    }
-  }
-  return ret;
-}
-
 int ObExprGeneratorImpl::generate_expr_operator(ObRawExpr &raw_expr,
                                                 ObExprOperatorFetcher &fetcher)
 {
@@ -1769,62 +1485,6 @@ int ObExprGeneratorImpl::generate_expr_operator(ObRawExpr &raw_expr,
     }
   }
   sql_expr_ = NULL;
-  return ret;
-}
-
-int ObExprGeneratorImpl::generate_top_fre_hist_expr_operator(ObAggFunRawExpr &expr)
-{
-  int ret = OB_SUCCESS;
-  ObAggregateExpression *aggr_expr = static_cast<ObAggregateExpression*>(sql_expr_);
-  if (OB_ISNULL(aggr_expr) || OB_UNLIKELY(T_FUN_TOP_FRE_HIST != expr.get_expr_type() ||
-                                          expr.get_param_count() != 3)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    ObConstRawExpr *win_s_expr = static_cast<ObConstRawExpr *>(expr.get_param_expr(0));
-    ObRawExpr *param_expr = expr.get_param_expr(1);
-    ObConstRawExpr *item_s_expr = static_cast<ObConstRawExpr *>(expr.get_param_expr(2));
-    expr.get_real_param_exprs_for_update().reset();
-    if (OB_ISNULL(win_s_expr) || OB_ISNULL(param_expr) || OB_ISNULL(item_s_expr)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      ObPostExprItem window_size_item;
-      ObPostExprItem item_size_item;
-      window_size_item.set_accuracy(win_s_expr->get_accuracy());
-      item_size_item.set_accuracy(item_s_expr->get_accuracy());
-      if (OB_FAIL(window_size_item.assign(win_s_expr->get_value()))) {
-      } else if (OB_FAIL(item_size_item.assign(item_s_expr->get_value()))) {
-      } else if (OB_FAIL(aggr_expr->add_window_size_param_expr_item(window_size_item,
-                                                                    win_s_expr))) {
-      } else if (OB_FAIL(aggr_expr->add_item_size_param_expr_item(item_size_item, item_s_expr))) {
-      } else if (OB_FAIL(expr.add_real_param_expr(param_expr))) {
-      } else {/*do nothing*/}
-    }
-  }
-  return ret;
-}
-
-int ObExprGeneratorImpl::generate_hybrid_hist_expr_operator(ObAggFunRawExpr &expr)
-{
-  int ret = OB_SUCCESS;
-  ObAggregateExpression *aggr_expr = static_cast<ObAggregateExpression*>(sql_expr_);
-  if (OB_ISNULL(aggr_expr) || OB_UNLIKELY(T_FUN_HYBRID_HIST != expr.get_expr_type() ||
-                                          expr.get_param_count() != 3)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    ObRawExpr *param_expr = static_cast<ObConstRawExpr *>(expr.get_param_expr(0));
-    ObConstRawExpr *bucket_num_expr = static_cast<ObConstRawExpr *>(expr.get_param_expr(1));
-    expr.get_real_param_exprs_for_update().reset();
-    if (OB_ISNULL(param_expr) || OB_ISNULL(bucket_num_expr)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      ObPostExprItem bucket_num_item;
-      bucket_num_item.set_accuracy(bucket_num_expr->get_accuracy());
-      if (OB_FAIL(bucket_num_item.assign(bucket_num_expr->get_value()))) {
-      } else if (OB_FAIL(aggr_expr->add_bucket_num_expr_item(bucket_num_item, bucket_num_expr))) {
-      } else if (OB_FAIL(expr.add_real_param_expr(param_expr))) {
-      } else {/*do nothing*/}
-    }
-  }
   return ret;
 }
 

@@ -20,7 +20,6 @@
 #include "sql/engine/ob_operator.h"
 #include "sql/engine/ob_exec_context.h"
 #include "sql/engine/basic/ob_ra_row_store.h"
-#include "sql/engine/basic/ob_chunk_row_store.h"
 #include "sql/engine/ob_sql_mem_mgr_processor.h"
 #include "sql/engine/ob_sql_memory_manager.h"
 #include "sql/dtl/ob_dtl_interm_result_manager.h"
@@ -110,10 +109,7 @@ private:
   { return sql_mem_processor_.get_data_size() > sql_mem_processor_.get_mem_bound(); }
   void destroy_mem_context()
   {
-    if (nullptr != mem_context_) {
-      DESTROY_CONTEXT(mem_context_);
-      mem_context_ = nullptr;
-    }
+    lib::destroy_and_reset_context(mem_context_);
   }
 
 private:

@@ -1,0 +1,21 @@
+{
+  "name": "GCC libgfortran",
+  "version": "12.4.0 (conda-forge gcc 12.4.0-2 x86_64; 12.4.0-1 aarch64)",
+  "source": "https://github.com/gcc-mirror/gcc/tree/releases/gcc-12.4.0/libgfortran",
+  "packaged_as": "Static libgfortran_static.a from the locked VSAG 0.16.20 SDK on Linux x86_64 and AArch64",
+  "license": "GPL-3.0-or-later WITH GCC-exception-3.1",
+  "modified": "Compiler runtime copied from the conda-forge build environment by the VSAG recipe; no seekdb runtime source patch",
+  "redistribution": "Retain GPL-3.0 and the GCC Runtime Library Exception 3.1. Have the license owner verify that the compilation and redistribution satisfy the exception terms; retaining notices alone does not establish eligibility.",
+  "evidence": "src/observer/observer_link_deps.bzl; deps.lock.json Linux VSAG 0.16.20 archives; seekdb-deps 97588f036a3a recipes/build.py copies the Fortran compiler runtime; archive .comment identifies conda-forge GCC 12.4.0-2 on x86_64 and 12.4.0-1 on AArch64; x86_64 runtime SHA256 ca2eb2ad9e27e4136a73ea83a9f0c10fc7c92e1797ed976d568218662ba80d2d; AArch64 runtime SHA256 7a0f15260bb63eb34226a448fddbe37e82a24f710ee55c17c28952826c5f4460; COPYING3/COPYING.RUNTIME copied from the verified x86_64 SDK",
+  "targets": [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu"
+  ],
+  "license_files": [
+    "COPYING3",
+    "COPYING.RUNTIME"
+  ],
+  "shipped_in": [
+    "engine"
+  ]
+}

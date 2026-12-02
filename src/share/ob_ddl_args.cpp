@@ -30,7 +30,6 @@ int ObDDLArg::assign(const ObDDLArg &other)
     sync_from_primary_ = other.sync_from_primary_;
     parallelism_ = other.parallelism_;
     task_id_ = other.task_id_;
-    is_parallel_ = other.is_parallel_;
   }
   return ret;
 }
@@ -51,8 +50,7 @@ OB_SERIALIZE_MEMBER(ObDDLArg,
                     sync_from_primary_,
                     based_schema_object_infos_,
                     parallelism_,
-                    task_id_,
-                    is_parallel_);
+                    task_id_);
 
 } // namespace obcall
 } // namespace oceanbase

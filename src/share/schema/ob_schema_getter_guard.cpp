@@ -2645,14 +2645,6 @@ int ObSchemaGetterGuard::get_table_schemas_in_runtime(common::ObIArray<const ObT
   return ret;
 }
 
-int ObSchemaGetterGuard::get_view_schemas_in_runtime(ObIArray<const ObTableSchema *> &table_schemas)
-{
-  int ret = OB_SUCCESS;
-  bool only_view_schema = true;
-  ret = get_table_schemas_in_runtime_(only_view_schema, table_schemas);
-  return ret;
-}
-
 int ObSchemaGetterGuard::get_table_schemas_in_runtime_(const bool only_view_schema,
                                                       ObIArray<const ObTableSchema *> &table_schemas)
 {

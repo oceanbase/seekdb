@@ -18,7 +18,7 @@
 #include "ob_dml_cg_service.h"
 #include "sql/code_generator/ob_static_engine_cg.h"
 #include "sql/engine/ob_physical_plan.h"
-#include "sql/parser/ob_parser.h"
+#include "sql/syntax.h"
 #include "sql/optimizer/ob_log_for_update.h"
 #include "sql/optimizer/ob_log_insert.h"
 #include "sql/optimizer/ob_log_update.h"
@@ -1219,26 +1219,6 @@ int ObDmlCgService::append_time_type_column_id(const ObTableSchema *table_schema
       }
     }
   }
-  return ret;
-}
-
-int ObDmlCgService::append_udt_hidden_column_id(const ObTableSchema *table_schema,
-                                                const uint64_t column_id,
-                                                const uint64_t udt_set_id,
-                                                ObIArray<uint64_t> &minimal_column_ids)
-{
-  int ret = OB_SUCCESS;
-  ObSEArray<ObColumnSchemaV2 *, 1> hidden_cols;
-  if (OB_FAIL(table_schema->get_column_schema_in_same_col_group(column_id,
-                                                                udt_set_id,
-                                                                hidden_cols))) {
-  } else {
-    for (int j = 0; OB_SUCC(ret) && j < hidden_cols.count(); j++) {
-      if (OB_FAIL(add_var_to_array_no_dup(minimal_column_ids, hidden_cols.at(j)->get_column_id()))) {
-      }
-    }
-  }
-
   return ret;
 }
 
@@ -3112,68 +3092,6 @@ int ObDmlCgService::check_need_domain_id_merge_iter(
     if (OB_SUCC(ret)
         && OB_FAIL(ObDomainIdUtils::resort_domain_info_by_base_cols(
             *sql_schema_guard, *table_schema, base_col_ids, domain_types, domain_tids))) {
-    }
-  }
-  return ret;
-}
-
-int ObDmlCgService::generate_scan_with_doc_id_ctdef(
-    ObLogInsert &op,
-    const IndexDMLInfo &index_dml_info,
-    const uint64_t rowkey_domain_tid,
-    ObDASScanCtDef &scan_ctdef,
-    ObDASAttachSpec &attach_spec)
-{
-  int ret = OB_SUCCESS;
-  ObDASDocIdMergeCtDef *doc_id_merge_ctdef = nullptr;
-  ObDASScanCtDef *rowkey_doc_scan_ctdef = nullptr;
-  ObArray<ObExpr*> result_outputs;
-  if (OB_FAIL(ObDASTaskFactory::alloc_das_ctdef(DAS_OP_DOC_ID_MERGE, cg_.phy_plan_->get_allocator(),
-          doc_id_merge_ctdef))) {
-  } else if (OB_ISNULL(doc_id_merge_ctdef->children_ = OB_NEW_ARRAY(ObDASBaseCtDef*, &cg_.phy_plan_->get_allocator(), 2))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (OB_FAIL(generate_rowkey_domain_ctdef(op, index_dml_info, rowkey_domain_tid, attach_spec, rowkey_doc_scan_ctdef))) {
-  } else if (OB_FAIL(result_outputs.assign(scan_ctdef.result_output_))) {
-  } else if (OB_UNLIKELY(result_outputs.empty())) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    doc_id_merge_ctdef->children_cnt_ = 2;
-    doc_id_merge_ctdef->children_[0] = &scan_ctdef;
-    doc_id_merge_ctdef->children_[1] = rowkey_doc_scan_ctdef;
-    if (OB_FAIL(doc_id_merge_ctdef->result_output_.assign(result_outputs))) {
-    } else {
-      attach_spec.attach_ctdef_ = static_cast<ObDASBaseCtDef *>(doc_id_merge_ctdef);
-    }
-  }
-  return ret;
-}
-
-int ObDmlCgService::generate_scan_with_vec_vid_ctdef(
-    ObLogInsert &op,
-    const IndexDMLInfo &index_dml_info,
-    const uint64_t rowkey_domain_tid,
-    ObDASScanCtDef &scan_ctdef,
-    ObDASAttachSpec &attach_spec)
-{
-  int ret = OB_SUCCESS;
-  ObDASVIdMergeCtDef *vec_vid_merge_ctdef = nullptr;
-  ObDASScanCtDef *rowkey_vid_scan_ctdef = nullptr;
-  ObArray<ObExpr*> result_outputs;
-  if (OB_FAIL(ObDASTaskFactory::alloc_das_ctdef(DAS_OP_VID_MERGE, cg_.phy_plan_->get_allocator(),
-          vec_vid_merge_ctdef))) {
-  } else if (OB_ISNULL(vec_vid_merge_ctdef->children_ = OB_NEW_ARRAY(ObDASBaseCtDef*, &cg_.phy_plan_->get_allocator(), 2))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (OB_FAIL(generate_rowkey_domain_ctdef(op, index_dml_info, rowkey_domain_tid, attach_spec, rowkey_vid_scan_ctdef))) {
-  } else if (OB_FAIL(result_outputs.assign(scan_ctdef.result_output_))) {
-  } else if (OB_UNLIKELY(result_outputs.empty())) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    vec_vid_merge_ctdef->children_cnt_ = 2;
-    vec_vid_merge_ctdef->children_[0] = &scan_ctdef;
-    vec_vid_merge_ctdef->children_[1] = rowkey_vid_scan_ctdef;
-    if (OB_FAIL(vec_vid_merge_ctdef->result_output_.assign(result_outputs))) {
-    } else {
-      attach_spec.attach_ctdef_ = static_cast<ObDASBaseCtDef *>(vec_vid_merge_ctdef);
     }
   }
   return ret;

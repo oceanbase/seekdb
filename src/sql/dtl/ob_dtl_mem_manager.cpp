@@ -170,21 +170,6 @@ int64_t ObDtlMemManager::avg_alloc_times()
   return avg;
 }
 
-int64_t ObDtlMemManager::variance_alloc_times()
-{
-  int64_t avg = avg_alloc_times();
-  int64_t sq = 0;
-  if (0 < times_.count()) {
-    for (int i = 0; i < times_.count(); ++i) {
-      int64_t n_times = times_.at(i);
-      int64_t diff = avg - n_times;
-      sq += diff * diff;
-    }
-    sq = sq / times_.count();
-  }
-  return sq;
-}
-
 int64_t ObDtlMemManager::get_min_buffer_size()
 {
   int64_t reserve_buffer_min_size = config::_parallel_min_message_pool();

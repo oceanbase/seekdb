@@ -42,21 +42,6 @@ int ObHashIntersectOp::inner_open()
   return ObHashSetOp::inner_open();
 }
 
-int ObHashIntersectOp::inner_close()
-{
-  return ObHashSetOp::inner_close();
-}
-
-int ObHashIntersectOp::inner_rescan()
-{
-  return ObHashSetOp::inner_rescan();
-}
-
-void ObHashIntersectOp::destroy()
-{
-  return ObHashSetOp::destroy();
-}
-
 int ObHashIntersectOp::build_hash_table_by_part(const int64_t batch_size)
 {
   int ret = OB_SUCCESS;

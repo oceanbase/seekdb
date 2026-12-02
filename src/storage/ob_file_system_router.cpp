@@ -35,16 +35,7 @@ ObFileSystemRouter & ObFileSystemRouter::get_instance()
 
 ObFileSystemRouter::ObFileSystemRouter()
 {
-  data_dir_[0] = '\0';
-  clog_dir_[0] = '\0';
-  sstable_dir_[0] = '\0';
-
-  clog_file_spec_.retry_write_policy_ = "normal";
-  clog_file_spec_.log_create_policy_ = "normal";
-  clog_file_spec_.log_write_policy_ = "truncate";
-
-  svr_seq_ = 0;
-  is_inited_ = false;
+  reset();
 }
 
 void ObFileSystemRouter::reset()
@@ -90,7 +81,7 @@ int ObFileSystemRouter::get_server_clog_dir(
   int ret = OB_SUCCESS;
   int pret = 0;
   {
-    pret = snprintf(server_clog_dir, MAX_PATH_SIZE, "%s/sys", clog_dir_);
+    pret = snprintf(server_clog_dir, MAX_PATH_SIZE, "%s", clog_dir_);
     if (pret < 0 || pret >= MAX_PATH_SIZE) {
       ret = OB_BUF_NOT_ENOUGH;
       LOG_ERROR("failed to construct server clog path", K(ret));

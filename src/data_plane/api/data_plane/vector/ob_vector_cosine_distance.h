@@ -38,7 +38,9 @@ struct ObVectorCosineDistance
   // TODO(@jingshui) add simd func
 };
 
-OB_INLINE int cosine_calculate_normal(const float *a, const float *b, const int64_t len, double &ip, double &abs_dist_a, double &abs_dist_b)
+template <typename T>
+OB_INLINE int cosine_calculate_normal_impl(
+    const T *a, const T *b, const int64_t len, double &ip, double &abs_dist_a, double &abs_dist_b)
 {
   int ret = OB_SUCCESS;
   for (int64_t i = 0; OB_SUCC(ret) && i < len; ++i) {
@@ -53,51 +55,43 @@ OB_INLINE int cosine_calculate_normal(const float *a, const float *b, const int6
   return ret;
 }
 
-OB_INLINE int cosine_calculate_normal(const uint8_t *a, const uint8_t *b, const int64_t len, double &ip, double &abs_dist_a, double &abs_dist_b)
+OB_INLINE int cosine_calculate_normal(
+    const float *a, const float *b, const int64_t len, double &ip, double &abs_dist_a, double &abs_dist_b)
+{
+  return cosine_calculate_normal_impl(a, b, len, ip, abs_dist_a, abs_dist_b);
+}
+
+OB_INLINE int cosine_calculate_normal(
+    const uint8_t *a, const uint8_t *b, const int64_t len, double &ip, double &abs_dist_a, double &abs_dist_b)
+{
+  return cosine_calculate_normal_impl(a, b, len, ip, abs_dist_a, abs_dist_b);
+}
+
+template <typename T>
+OB_INLINE int cosine_similarity_normal_impl(const T *a, const T *b, const int64_t len, double &similarity)
 {
   int ret = OB_SUCCESS;
-  for (int64_t i = 0; OB_SUCC(ret) && i < len; ++i) {
-    ip += a[i] * b[i];
-    abs_dist_a += a[i] * a[i];
-    abs_dist_b += b[i] * b[i];
-    if (OB_UNLIKELY(0 != ::isinf(ip) || 0 != ::isinf(abs_dist_a) || 0 != ::isinf(abs_dist_b))) {
-      ret = OB_NUMERIC_OVERFLOW;
-      LIB_LOG(WARN, "value is overflow", K(ret), K(ip), K(abs_dist_a), K(abs_dist_b));
-    }
+  double ip = 0;
+  double abs_dist_a = 0;
+  double abs_dist_b = 0;
+  similarity = 0;
+  if (OB_FAIL(cosine_calculate_normal(a, b, len, ip, abs_dist_a, abs_dist_b))) {
+  } else if (0 == abs_dist_a || 0 == abs_dist_b) {
+    ret = OB_ERR_NULL_VALUE;
+  } else {
+    similarity = ip / (sqrt(abs_dist_a * abs_dist_b));
   }
   return ret;
 }
 
 OB_INLINE int cosine_similarity_normal(const float *a, const float *b, const int64_t len, double &similarity)
 {
-  int ret = OB_SUCCESS;
-  double ip = 0;
-  double abs_dist_a = 0;
-  double abs_dist_b = 0;
-  similarity = 0;
-  if (OB_FAIL(cosine_calculate_normal(a, b, len, ip, abs_dist_a, abs_dist_b))) {
-  } else if (0 == abs_dist_a || 0 == abs_dist_b) {
-    ret = OB_ERR_NULL_VALUE;
-  } else {
-    similarity = ip / (sqrt(abs_dist_a * abs_dist_b));
-  }
-  return ret;
+  return cosine_similarity_normal_impl(a, b, len, similarity);
 }
 
 OB_INLINE int cosine_similarity_normal(const uint8_t *a, const uint8_t *b, const uint8_t len, double &similarity)
 {
-  int ret = OB_SUCCESS;
-  double ip = 0;
-  double abs_dist_a = 0;
-  double abs_dist_b = 0;
-  similarity = 0;
-  if (OB_FAIL(cosine_calculate_normal(a, b, len, ip, abs_dist_a, abs_dist_b))) {
-  } else if (0 == abs_dist_a || 0 == abs_dist_b) {
-    ret = OB_ERR_NULL_VALUE;
-  } else {
-    similarity = ip / (sqrt(abs_dist_a * abs_dist_b));
-  }
-  return ret;
+  return cosine_similarity_normal_impl(a, b, len, similarity);
 }
 
 template <typename T>

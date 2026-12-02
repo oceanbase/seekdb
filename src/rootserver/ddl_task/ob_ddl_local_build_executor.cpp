@@ -19,7 +19,6 @@
 #include "ob_ddl_local_build_executor.h"
 #include "rootserver/ob_rootserver_local_runtime.h"
 #include "storage/ob_storage_rpc_arg.h"
-#include "share/ob_ddl_sim_point.h"
 #include "share/ob_ddl_task_executor.h"
 
 using namespace oceanbase::share;
@@ -100,7 +99,6 @@ int ObDDLLocalBuildExecutor::build(const ObDDLLocalBuildExecutorParam &param)
   int ret = OB_SUCCESS;
   if (OB_UNLIKELY(!param.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(DDL_SIM(param.task_id_, LOCAL_BUILD_EXECUTOR_BUILD_FAILED))) {
   } else {
     ObSpinLockGuard guard(lock_);
 
@@ -139,7 +137,6 @@ int ObDDLLocalBuildExecutor::schedule_task()
   int ret = OB_SUCCESS;
   if (!is_inited_) {
     ret = OB_NOT_INIT;
-  } else if (OB_FAIL(DDL_SIM(ddl_task_id_, LOCAL_BUILD_EXECUTOR_SCHEDULE_TASK_FAILED))) {
   } else if (OB_ISNULL(rootserver_local_runtime())) {
     ret = OB_ERR_UNEXPECTED;
   } else {

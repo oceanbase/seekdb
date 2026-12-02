@@ -30,20 +30,6 @@ namespace sql
 const int64_t ObTempBlockStore::IndexBlock::INDEX_BLOCK_SIZE;
 const int64_t ObTempBlockStore::BIG_BLOCK_SIZE;
 
-int ObTempBlockStore::ShrinkBuffer::init(char *buf, const int64_t buf_size)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(NULL == buf) || OB_UNLIKELY(buf_size <= 0)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    data_ = buf;
-    head_ = 0;
-    tail_ = buf_size;
-    cap_ = buf_size;
-  }
-  return ret;
-}
-
 ObTempBlockStore::ObTempBlockStore(common::ObIAllocator *alloc /* = NULL */)
   : inited_(false), allocator_(NULL == alloc ? &inner_allocator_ : alloc), blk_(NULL), blk_buf_(),
     block_id_cnt_(0), saved_block_id_cnt_(0), dumped_block_id_cnt_(0), enable_dump_(true),
@@ -62,8 +48,7 @@ int ObTempBlockStore::init(int64_t mem_limit,
                            int64_t mem_ctx_id,
                            const char *label,
                            common::ObCompressorType compress_type,
-                           const bool enable_trunc,
-                           const bool sequential_read)
+                           const bool enable_trunc)
 {
   int ret = OB_SUCCESS;
   mem_limit_ = mem_limit;
@@ -79,7 +64,6 @@ int ObTempBlockStore::init(int64_t mem_limit,
   inited_ = true;
   compressor_.init(compress_type);
   enable_trunc_ = enable_trunc;
-  sequential_read_ = sequential_read;
   return ret;
 }
 
@@ -191,38 +175,13 @@ int ObTempBlockStore::finish_add_row(bool need_dump /*true*/)
     } else {
       int64_t timeout_ms = 0;
       const uint64_t begin_io_dump_time = rdtsc();
-      if (OB_FAIL(get_timeout(timeout_ms))) {
-      } else if (write_io_handle_.is_valid() && OB_FAIL(write_io_handle_.wait())) {
-      } else if (OB_FAIL(data_plane::tmp_file_seal(io_.fd_))) {
+      if (write_io_handle_.is_valid() && OB_FAIL(write_io_handle_.wait())) {
+      } else if (OB_FAIL(get_timeout(timeout_ms))) {
+      } else if (OB_FAIL(data_plane::tmp_file_seal(io_.fd_, timeout_ms))) {
       }
       if (OB_LIKELY(nullptr != io_observer_)) {
         io_observer_->on_write_io(rdtsc() - begin_io_dump_time);
       }
-    }
-  }
-  return ret;
-}
-
-int ObTempBlockStore::init_dtl_block_buffer(void* mem, const int64_t size, Block *&block)
-{
-  int ret = OB_SUCCESS;
-  ShrinkBuffer *buf = NULL;
-  if (OB_ISNULL(mem)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_UNLIKELY(size <= Block::min_blk_size<true>(0))) {
-    ret = OB_BUF_NOT_ENOUGH;
-    LOG_WARN("buffer is not enough", K(size));
-  } else if (OB_ISNULL(buf = new (Block::buffer_position(mem, size))ShrinkBuffer)) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (OB_FAIL(buf->init(static_cast<char *>(mem), size))) {
-  } else {
-    block = new (buf->head()) Block;
-    if (OB_FAIL(buf->fill_head(sizeof(Block)))) {
-    } else if (OB_FAIL(buf->fill_tail(sizeof(ShrinkBuffer)))) {
-    } else {
-      block->block_id_ = 0; // unused
-      block->cnt_ = 0;
-      block->buf_off_ = buf->capacity() - buf->tail_size();
     }
   }
   return ret;
@@ -481,14 +440,7 @@ int ObTempBlockStore::inner_get_block(BlockReader &reader, const int64_t block_i
 
 int ObTempBlockStore::get_timeout(int64_t &timeout_ms)
 {
-  int ret = OB_SUCCESS;
-  const int64_t timeout_us = THIS_WORKER.get_timeout_remain();
-  if (OB_UNLIKELY(timeout_us / 1000 <= 0)) {
-    ret = OB_TIMEOUT;
-  } else {
-    timeout_ms = timeout_us / 1000;
-  }
-  return ret;
+  return ObChunkStoreUtil::get_timeout(timeout_ms);
 }
 
 int ObTempBlockStore::alloc_block(Block *&blk, const int64_t min_size, const bool strict_mem_size)
@@ -517,28 +469,12 @@ int ObTempBlockStore::alloc_block(Block *&blk, const int64_t min_size, const boo
 
 void *ObTempBlockStore::alloc_blk_mem(const int64_t size, ObDList<LinkNode> *list)
 {
-  void *blk = NULL;
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(size < 0)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    ObMemAttr attr(label_, ctx_id_);
-    void *mem = allocator_->alloc(size + sizeof(LinkNode), attr);
-    if (OB_UNLIKELY(NULL == mem)) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else {
-      LinkNode *node = new (mem) LinkNode;
-      if (NULL != list && OB_UNLIKELY(!list->add_last(node))) {
-        ret = OB_ERR_UNEXPECTED;
-        node->~LinkNode();
-        allocator_->free(mem);
-      } else {
-        blk = static_cast<char *>(mem) + sizeof(LinkNode);
-        inc_mem_hold(size + sizeof(LinkNode));
-        max_block_size_ = MAX(max_block_size_, size);
-        max_hold_mem_ = MAX(mem_hold_, max_hold_mem_);
-      }
-    }
+  ObMemAttr attr(label_, ctx_id_);
+  void *blk = ObChunkStoreUtil::allocate_linked_block<LinkNode>(allocator_, attr, size, list);
+  if (nullptr != blk) {
+    inc_mem_hold(size + sizeof(LinkNode));
+    max_block_size_ = MAX(max_block_size_, size);
+    max_hold_mem_ = MAX(mem_hold_, max_hold_mem_);
   }
   return blk;
 }
@@ -704,17 +640,7 @@ int ObTempBlockStore::switch_idx_block(bool finish_add)
 
 int ObTempBlockStore::link_idx_block(IndexBlock *idx_blk)
 {
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(idx_blk)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    void *mem = idx_blk;
-    LinkNode *node = static_cast<LinkNode *>(mem) - 1;
-    if (OB_UNLIKELY(!blk_mem_list_.add_last(node))) {
-      ret = OB_ERR_UNEXPECTED;
-    }
-  }
-  return ret;
+  return ObChunkStoreUtil::link_index_block<LinkNode>(idx_blk, blk_mem_list_);
 }
 
 void ObTempBlockStore::set_mem_hold(int64_t hold)
@@ -724,27 +650,12 @@ void ObTempBlockStore::set_mem_hold(int64_t hold)
 
 void ObTempBlockStore::inc_mem_hold(int64_t hold)
 {
-  if (NULL != mem_stat_) {
-    if (hold > 0) {
-      mem_stat_->alloc(hold);
-    } else if (hold < 0) {
-      mem_stat_->free(-hold);
-    }
-  }
-  mem_hold_ += hold;
+  ObChunkStoreUtil::update_mem_hold(mem_stat_, hold, mem_hold_);
 }
 
 void ObTempBlockStore::free_blk_mem(void *mem, const int64_t size /* = 0 */)
 {
-  if (NULL != mem) {
-    LinkNode *node = static_cast<LinkNode *>(mem) - 1;
-    if (NULL != node->get_next()) {
-      node->unlink();
-    }
-    node->~LinkNode();
-    allocator_->free(node);
-    inc_mem_hold(-(size + sizeof(LinkNode)));
-  }
+  ObChunkStoreUtil::release_linked_block<LinkNode>(mem, allocator_, size, mem_stat_, mem_hold_);
 }
 
 int ObTempBlockStore::load_block(BlockReader &reader, const int64_t block_id,
@@ -769,13 +680,13 @@ int ObTempBlockStore::load_block(BlockReader &reader, const int64_t block_id,
                                          bi->length_))) {
         } else if (OB_FAIL(reader.get_read_io_handler(read_io_handler_ptr))) {
         } else if (OB_FAIL(read_file(reader.aio_buf_[aio_buf_idx].data(), bi->length_, bi->offset_,
-                            *read_io_handler_ptr, reader.is_async(), sequential_read_))) {
+                            *read_io_handler_ptr, reader.is_async()))) {
         }
       } else {
         if (OB_FAIL(ensure_reader_buffer(reader, reader.buf_, bi->length_))) {
         } else if (OB_FAIL(reader.get_read_io_handler(read_io_handler_ptr))) {
         } else if (OB_FAIL(read_file(reader.buf_.data(), bi->length_, bi->offset_,
-                            *read_io_handler_ptr, reader.is_async(), sequential_read_))) {
+                            *read_io_handler_ptr, reader.is_async()))) {
         }
       }
     }
@@ -880,7 +791,7 @@ int ObTempBlockStore::load_idx_block(BlockReader &reader, IndexBlock *&ib, const
           reader, reader.idx_buf_, IndexBlock::INDEX_BLOCK_SIZE))) {
       } else if (OB_FAIL(reader.get_read_io_handler(read_io_handler_ptr))) {
       } else if (OB_FAIL(read_file(
-          reader.idx_buf_.data(), bi.length_, bi.offset_, *read_io_handler_ptr, false, false/*prefetch*/))) {
+          reader.idx_buf_.data(), bi.length_, bi.offset_, *read_io_handler_ptr, false))) {
       } else {
         ib = reinterpret_cast<IndexBlock *>(reader.idx_buf_.data());
       }
@@ -996,7 +907,6 @@ int ObTempBlockStore::write_file(BlockIndex &bi, void *buf, int64_t size)
       } else if (OB_FAIL(data_plane::tmp_file_open(io_.fd_, io_.dir_id_))) {
       } else {
         file_size_ = 0;
-        io_.io_timeout_ms_ = timeout_ms;
         LOG_INFO("open file success", K_(io_.fd), K_(io_.dir_id), K(get_compressor_type()));
       }
     }
@@ -1005,6 +915,7 @@ int ObTempBlockStore::write_file(BlockIndex &bi, void *buf, int64_t size)
   if (OB_SUCC(ret) && size > 0) {
     io_.buf_ = static_cast<char *>(buf);
     io_.size_ = size;
+    io_.io_timeout_ms_ = timeout_ms;
     const uint64_t start = rdtsc();
     if (write_io_handle_.is_valid() && OB_FAIL(write_io_handle_.wait())) {
     } else if (OB_FAIL(data_plane::tmp_file_aio_write(io_, write_io_handle_))) {
@@ -1025,19 +936,18 @@ int ObTempBlockStore::write_file(BlockIndex &bi, void *buf, int64_t size)
 }
 
 int ObTempBlockStore::read_file(void *buf, const int64_t size, const int64_t offset,
-                                data_plane::ObTmpFileIOHandle &handle, const bool is_async, const bool prefetch)
+                                data_plane::ObTmpFileIOHandle &handle, const bool is_async)
 {
   int ret = OB_SUCCESS;
   int64_t timeout_ms = 0;
   if (OB_UNLIKELY(offset < 0) || OB_UNLIKELY(size < 0) || OB_UNLIKELY(size > 0 && NULL == buf)) {
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(get_timeout(timeout_ms))) {
-  } else if (!handle.is_valid() && write_io_handle_.is_valid() && OB_FAIL(write_io_handle_.wait())) {
+  } else if (write_io_handle_.is_valid() && OB_FAIL(write_io_handle_.wait())) {
   }
 
   if (OB_SUCC(ret) && size > 0) {
     data_plane::ObTmpFileIOInfo tmp_read_id = io_;
-    tmp_read_id.prefetch_ = prefetch;
     tmp_read_id.buf_ = static_cast<char *>(buf);
     tmp_read_id.size_ = size;
     tmp_read_id.io_timeout_ms_ = timeout_ms;
@@ -1061,30 +971,12 @@ int ObTempBlockStore::read_file(void *buf, const int64_t size, const int64_t off
 
 int ObTempBlockStore::dump_block_if_need(const int64_t extra_size)
 {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(need_dump(extra_size))) {
-    int64_t target_dump_size = extra_size + mem_hold_ - mem_limit_;
-    // Check whether an IndexBlock will be added, and pre-allocate the corresponding mem size
-    if ((NULL == idx_blk_ && blocks_.count() >= DEFAULT_BLOCK_CNT - 1) ||
-         (NULL != idx_blk_ && idx_blk_->is_full())) {
-      target_dump_size += IndexBlock::INDEX_BLOCK_SIZE;
-    }
-    if (OB_FAIL(dump(false, std::max(target_dump_size, BIG_BLOCK_SIZE)))) {
-    }
-  }
-  return ret;
+  return ObChunkStoreUtil::dump_block_if_need(*this, extra_size);
 }
 
 bool ObTempBlockStore::need_dump(const int64_t extra_size)
 {
-  bool need_to_dump = false;
-  if (!config::enable_sql_operator_dump() || !enable_dump_) { // no dump
-  } else if (mem_limit_ > 0) {
-    if (mem_hold_ + extra_size > mem_limit_) {
-      need_to_dump = true;
-    }
-  }
-  return need_to_dump;
+  return ObChunkStoreUtil::need_dump(mem_limit_, mem_hold_, extra_size, enable_dump_);
 }
 
 int ObTempBlockStore::dump(const bool all_dump, const int64_t target_dump_size /*INT64_MAX*/)
@@ -1106,20 +998,12 @@ int ObTempBlockStore::dump(const bool all_dump, const int64_t target_dump_size /
       }
       LOG_TRACE("dump all blocks", K(blk_mem_list_.get_size()));
     }
-    int64_t total_dumped_size = 0;
-    LinkNode *node = blk_mem_list_.get_first();
-    LinkNode *next_node = NULL;
-    void *mem = nullptr;
-    while (OB_SUCC(ret) && node != blk_mem_list_.get_header() &&
-        (all_dump || total_dumped_size < target_dump_size)) {
-      next_node = node->get_next();
-      if (OB_ISNULL(mem = static_cast<void *>(node + 1))) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
+    ret = ObChunkStoreUtil::dump_in_memory_blocks(
+        ret, *this, blk_mem_list_.get_first(), all_dump, target_dump_size,
+        [this](LinkNode *current, void *mem, int64_t &total_dumped_size) {
+        int ret = OB_SUCCESS;
         int64_t dumped_size = 0;
-        if (is_last_block(mem)) {
-          // skip the last block or index block
-        } else if (is_block(mem)) {
+        if (is_block(mem)) {
           if (OB_FAIL(dump_block(static_cast<Block *>(mem), dumped_size))) {
           }
         } else if (is_index_block(mem)) {
@@ -1131,19 +1015,16 @@ int ObTempBlockStore::dump(const bool all_dump, const int64_t target_dump_size /
                                                         K(blk_mem_list_.get_size()));
         }
         if (OB_SUCC(ret) && dumped_size > 0) {
-          if (OB_ISNULL(blk_mem_list_.remove(node))) {
+          if (OB_ISNULL(blk_mem_list_.remove(current))) {
             ret = OB_ERR_UNEXPECTED;
           } else {
-            node->~LinkNode();
-            allocator_->free(node);
+            current->~LinkNode();
+            allocator_->free(current);
             total_dumped_size += dumped_size;
           }
         }
-      }
-      if (OB_SUCC(ret)) {
-        node = next_node;
-      }
-    }
+        return ret;
+    });
     if (OB_SUCC(ret) && all_dump) {
       if (OB_UNLIKELY(!blk_mem_list_.is_empty())) {
         ret = OB_ERR_UNEXPECTED;

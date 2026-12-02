@@ -150,19 +150,6 @@ int ObSqlUdtNullBitMap::set_current_bitmap_pos()
   return set_bitmap_pos(pos_);
 }
 
-int ObSqlUdtNullBitMap::reset_bitmap_pos(uint32_t pos)
-{
-  int ret = OB_SUCCESS;
-  uint32 index = pos / 8;
-  uint32 byte_index = pos % 8;
-  if (index >= bitmap_len_) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    bitmap_[index] &= ~(1 << byte_index);
-  }
-  return ret;
-}
-
 
 int ObSqlUdtNullBitMap::assign(ObSqlUdtNullBitMap &src, uint32_t pos, uint32_t bit_len)
 {
@@ -181,74 +168,6 @@ int ObSqlUdtNullBitMap::assign(ObSqlUdtNullBitMap &src, uint32_t pos, uint32_t b
 }
 
 
-
-int ObSqlUdtUtils::ob_udt_flattern_pl_extend(const ObObj **flattern_objs,
-                                             const int32_t &flattern_object_count,
-                                             int32_t &pos,
-                                             ObSqlUdtNullBitMap &nested_udt_bitmap,
-                                             const ObObj *obj,
-                                             ObExecContext &exec_context,
-                                             ObSqlUDT &sql_udt)
-{
-  int ret = OB_SUCCESS;
-  ret = OB_NOT_SUPPORTED;
-  return ret;
-}
-
-int ObSqlUdtUtils::ob_udt_reordering_leaf_objects(const ObObj **flattern_objs,
-                                                  const ObObj **sorted_objs,
-                                                  const int32_t &flattern_object_count,
-                                                  ObSqlUDT &sql_udt)
-{
-  int ret = OB_SUCCESS;
-  for (int64_t i = 0; i < flattern_object_count; i++) {
-    int64_t index = sql_udt.get_udt_meta().leaf_attrs_meta_[i].order_;
-    sorted_objs[i] = flattern_objs[index];
-  }
-  return ret;
-}
-
-int ObSqlUdtUtils::ob_udt_calc_sql_varray_length(const ObObj *cur_obj,
-                                                 int64_t &sql_udt_total_len,
-                                                 bool with_lob_header)
-{
-  int ret = OB_SUCCESS;
-  ret = OB_NOT_SUPPORTED;
-  return ret;
-}
-
-int ObSqlUdtUtils::ob_udt_calc_total_len(const ObObj **sorted_objs,
-                                         const int32_t &flattern_object_count,
-                                         int64_t &sql_udt_total_len,
-                                         ObSqlUDT &sql_udt)
-{
-  int ret = OB_SUCCESS;
-  ret = OB_NOT_SUPPORTED;
-  return ret;
-}
-
-int ObSqlUdtUtils::ob_udt_convert_pl_varray_to_sql_varray(const ObObj *cur_obj,
-                                                          char *buf,
-                                                          const int64_t buf_len,
-                                                          int64_t &pos,
-                                                          bool with_lob_header)
-{
-  int ret = OB_SUCCESS;
-  ret = OB_NOT_SUPPORTED;
-  return ret;
-}
-
-// convert pl extend to sql udt by type
-int ObSqlUdtUtils::ob_udt_convert_sorted_objs_array_to_udf_format(const ObObj **sorted_objs,
-                                                                  char *buf,
-                                                                  const int64_t buf_len,
-                                                                  int64_t &pos,
-                                                                  ObSqlUDT &sql_udt)
-{
-  int ret = OB_SUCCESS;
-  ret = OB_NOT_SUPPORTED;
-  return ret;
-}
 
 // convert sql_udt to string by type
 

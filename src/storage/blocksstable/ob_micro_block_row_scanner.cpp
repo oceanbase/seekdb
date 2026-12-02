@@ -91,7 +91,7 @@ void ObIMicroBlockRowScanner::reuse()
   last_ = ObIMicroBlockReaderInfo::INVALID_ROW_INDEX;
 }
 
-int ObIMicroBlockRowScanner::init(
+int ObIMicroBlockRowScanner::init_scan(
     const ObTableIterParam &param,
     ObTableAccessContext &context,
     const ObSSTable *sstable)
@@ -116,6 +116,19 @@ int ObIMicroBlockRowScanner::init(
     if (NULL != reader_) {
       reader_->reset();
     }
+  }
+  return ret;
+}
+
+int ObIMicroBlockRowScanner::init(
+    const ObTableIterParam &param,
+    ObTableAccessContext &context,
+    const ObSSTable *sstable)
+{
+  int ret = OB_SUCCESS;
+  if (OB_FAIL(init_scan(param, context, sstable))) {
+  } else {
+    is_inited_ = true;
   }
   return ret;
 }
@@ -669,19 +682,6 @@ int ObIMicroBlockRowScanner::filter_truncate_evaluator(
 }
 
 ////////////////////////////////// ObMicroBlockRowDirectScanner ////////////////////////////////////////////
-int ObMicroBlockRowDirectScanner::init(
-    const storage::ObTableIterParam &param,
-    storage::ObTableAccessContext &context,
-    const blocksstable::ObSSTable *sstable)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ObIMicroBlockRowScanner::init(param, context, sstable))) {
-  } else {
-    is_inited_ = true;
-  }
-  return ret;
-}
-
 int ObIMicroBlockRowScanner::filter_micro_block_in_blockscan(sql::PushdownFilterInfo &pd_filter_info)
 {
   int ret = OB_SUCCESS;
@@ -828,72 +828,6 @@ int ObIMicroBlockRowScanner::read_reference(
   return ret;
 }
 
-int ObIMicroBlockRowScanner::get_next_border_rows(const ObDatumRowkey &rowkey)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(end_of_block())) {
-    if (OB_UNLIKELY(OB_ITER_END != ret)) {
-    }
-  } else if (OB_UNLIKELY(nullptr == block_row_store_ ||
-                  !block_row_store_->is_empty() ||
-                  !is_filter_applied_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    ObFilterResult res;
-    bool is_equal = false;
-    bool contained_border_key = false;
-    int64_t prev_current = current_;
-    int64_t start_idx = reverse_scan_ ? last_ : current_;
-    int64_t end_idx = reverse_scan_ ? (current_ + 1) : (last_ + 1); // exclusive border key locate end idx
-    int64_t border_row_idx = -1;
-    int64_t scan_end_idx = -1; // exclusive scan end idx
-    ObBlockBatchedRowStore *batch_store = reinterpret_cast<ObBlockBatchedRowStore *>(block_row_store_);
-    if (OB_FAIL(reader_->locate_border_row_id(rowkey, start_idx, end_idx, border_row_idx, is_equal))) {
-    } else if (OB_UNLIKELY(border_row_idx < start_idx || border_row_idx > end_idx)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (reverse_scan_) {
-      scan_end_idx = is_equal ? border_row_idx : border_row_idx - 1;
-      if (is_equal || border_row_idx > last_) {
-        contained_border_key = true;
-      }
-    } else {
-      scan_end_idx = border_row_idx;
-      if (border_row_idx <= last_) {
-        contained_border_key = true;
-      }
-    }
-
-    if (OB_FAIL(ret)) {
-    } else if (current_ == scan_end_idx) {
-    } else if (OB_FAIL(get_filter_result(res))) {
-    } else if (OB_FAIL(batch_store->fill_rows(range_->get_group_idx(),
-                                              *this,
-                                              current_,
-                                              scan_end_idx,
-                                              res))) {
-      if (OB_UNLIKELY(OB_ITER_END != ret)) {
-      }
-    }
-    if (OB_SUCC(ret)) {
-      int64_t scan_cnt = std::abs(current_ - prev_current);
-      if (OB_NOT_NULL(context_) && 0 < scan_cnt) {
-        context_->table_store_stat_.logical_read_cnt_ += scan_cnt;
-        context_->table_store_stat_.physical_read_cnt_ += scan_cnt;
-        REALTIME_MONITOR_ADD_READ_ROW_CNT(context_, scan_cnt);
-      }
-      if (current_ == scan_end_idx) {
-        if (is_equal) {
-          current_ += step_;
-          ret = OB_PUSHDOWN_STATUS_CHANGED;
-        } else if (contained_border_key) {
-          ret = OB_PUSHDOWN_STATUS_CHANGED;
-        }
-      }
-    }
-  }
-  return ret;
-}
-
 
 int ObIMicroBlockRowScanner::get_filter_result(ObFilterResult &res)
 {
@@ -1006,19 +940,6 @@ int ObIMicroBlockRowScanner::skip_to_range(
 }
 
 ////////////////////////////////// ObMicroBlockRowScanner ////////////////////////////////////////////
-int ObMicroBlockRowScanner::init(
-    const storage::ObTableIterParam &param,
-    storage::ObTableAccessContext &context,
-    const blocksstable::ObSSTable *sstable)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ObIMicroBlockRowScanner::init(param, context, sstable))) {
-  } else {
-    is_inited_ = true;
-  }
-  return ret;
-}
-
 int ObMicroBlockRowScanner::open(
     const MacroBlockId &macro_id,
     const ObMicroBlockData &block_data,
@@ -1116,7 +1037,7 @@ int ObMultiVersionMicroBlockRowScanner::init(
 {
   int ret = OB_SUCCESS;
   reuse();
-  if (OB_FAIL(ObIMicroBlockRowScanner::init(param, context, sstable))) {
+  if (OB_FAIL(init_scan(param, context, sstable))) {
   } else if (!is_inited_) {
     cell_cnt_ = read_info_->get_request_count();
     const int64_t max_cell_cnt = param.get_buffered_request_cnt(read_info_);
@@ -1858,7 +1779,7 @@ int ObMultiVersionMicroBlockMinorMergeRowScanner::init(
     const ObSSTable *sstable)
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(ObIMicroBlockRowScanner::init(param, context, sstable))) {
+  if (OB_FAIL(init_scan(param, context, sstable))) {
   } else {
     trans_version_col_idx_ = ObMultiVersionRowkeyHelpper::get_trans_version_col_store_index(
         read_info_->get_schema_rowkey_count(), true);
@@ -1904,7 +1825,6 @@ int ObMultiVersionMicroBlockMinorMergeRowScanner::inner_get_next_row(const ObDat
 
   while (OB_SUCC(ret)) {
     bool skip_curr_row = false;
-    bool need_ghost = false;
     if (OB_FAIL(end_of_block())) {
       if (OB_UNLIKELY(OB_ITER_END != ret)) {
       }
@@ -1934,17 +1854,6 @@ int ObMultiVersionMicroBlockMinorMergeRowScanner::inner_get_next_row(const ObDat
     // set delete committed row compacted
     row_.set_compacted_multi_version_row();
   } else {
-#ifdef ERRSIM
-    // here row committed or during execution will be output, only used for minor merge.
-    bool is_check_uncommit_tx_info_correct = CHECK_UNCOMMIT_TX_CORRECT ? true : false;
-    if (is_check_uncommit_tx_info_correct && row_.mvcc_row_flag_.is_uncommitted_row()) {
-      const int64_t tx_id = row_.trans_id_.get_id();
-      const int64_t sql_seq = row_.storage_datums_[sql_sequence_col_idx_].get_int();
-      if (OB_FAIL(check_uncommit_tx_info_correct(tx_id, sql_seq))) {
-        LOG_WARN("Failed to check uncommit tx info valid", K(ret));
-      }
-    }
-#endif
   }
   return ret;
 }
@@ -2084,36 +1993,6 @@ int ObMultiVersionMicroBlockMinorMergeRowScanner::get_first_row_mvcc_info(
   return ret;
 }
 
-#ifdef ERRSIM
-int ObMultiVersionMicroBlockMinorMergeRowScanner::check_uncommit_tx_info_correct(const int64_t tx_id, const int64_t sql_seq)
-{
-  int ret = OB_SUCCESS;
-  blocksstable::ObSSTableMetaHandle meta_handle;
-  if (OB_FAIL(sstable_->get_meta(meta_handle))) {
-  } else {
-    const compaction::ObMetaUncommitTxInfo &tmp_uncommit_tx_info = meta_handle.get_sstable_meta().get_uncommit_tx_info();
-    if (tmp_uncommit_tx_info.is_info_overflow()) { // if info overflow, skip
-    } else {
-      // this path will be executed only when have uncommitted row,
-      // if info_status not INFO_OVERFLOW but count == 0 , it means uncommit tx info collected is not correct
-      bool has_found = false;
-      for (int64_t i = 0; OB_SUCC(ret) && i < tmp_uncommit_tx_info.uncommit_tx_desc_count_; ++i) {
-        if (tx_id == tmp_uncommit_tx_info.tx_infos_[i].tx_id_) {
-          if (!tmp_uncommit_tx_info.tx_infos_[i].is_sql_seq() || sql_seq == tmp_uncommit_tx_info.tx_infos_[i].sql_seq_) {
-            has_found = true;
-            break;
-          }
-        }
-      }
-      if (!has_found) {
-        ret = OB_ERR_UNEXPECTED;
-        LOG_ERROR("uncommit tx info collected is not correct", K(ret), K(tx_id), K(sql_seq), K(tmp_uncommit_tx_info));
-      }
-    }
-  }
-  return ret;  
-}
-#endif
 
 } // namespace blocksstable
 

@@ -202,25 +202,6 @@ int ObDDLLock::unlock_for_rebuild_index(
   return ret;
 }
 
-int ObDDLLock::lock_for_modify_auto_part_size_in_trans(const uint64_t data_table_id,
-    const ObIArray<uint64_t> &global_index_table_ids,
-    ObMySQLTransaction &trans)
-{
-  int ret = OB_SUCCESS;
-  const ObArray<ObTabletID> no_tablet_ids;
-  const int64_t timeout_us = DEFAULT_TIMEOUT;
-  if (OB_FAIL(ObOnlineDDLLock::lock_table_in_trans(data_table_id, EXCLUSIVE, timeout_us, trans))) {
-  } else if (OB_FAIL(lock_table_lock_in_trans(data_table_id, no_tablet_ids, ROW_SHARE, timeout_us, trans))) {
-  } else {
-    for (int64_t i = 0; OB_SUCC(ret) && i < global_index_table_ids.count(); i++) {
-      const uint64_t table_id = global_index_table_ids.at(i);
-      if (OB_FAIL(ObOnlineDDLLock::lock_table_in_trans(table_id, EXCLUSIVE, timeout_us, trans))) {
-      }
-    }
-  }
-  return ret;
-}
-
 int ObDDLLock::lock_for_modify_truncate_info_in_trans(const uint64_t global_index_table_id,
     ObMySQLTransaction &trans)
 {
@@ -774,35 +755,6 @@ int ObDDLLock::do_table_lock(const uint64_t table_id,
   return ret;
 }
 
-
-int ObDDLLock::replace_tablet_lock(const uint64_t table_id,
-    const ObIArray<ObTabletID> &tablet_ids,
-    const transaction::tablelock::ObTableLockMode old_lock_mode,
-    const transaction::tablelock::ObTableLockOwnerID old_lock_owner,
-    const transaction::tablelock::ObTableLockMode new_lock_mode,
-    const transaction::tablelock::ObTableLockOwnerID new_lock_owner,
-    const int64_t timeout_us,
-    ObMySQLTransaction &trans)
-{
-  int ret = OB_SUCCESS;
-  const ObTableLockOpType op_type = ObTableLockOpType::OUT_TRANS_UNLOCK;
-  ObISQLConnection *iconn = nullptr;
-  ObUnLockAloneTabletRequest unlock_arg;
-  if (OB_ISNULL(iconn = trans.get_connection())) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_UNLIKELY(OB_INVALID_ID == table_id || tablet_ids.count() < 1)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(get_unlock_alone_tablet_request_arg(old_lock_mode, old_lock_owner, timeout_us, tablet_ids, unlock_arg))) {
-  } else {
-    ObReplaceLockRequest replace_req;
-    replace_req.new_lock_mode_ = new_lock_mode;
-    replace_req.new_lock_owner_ = new_lock_owner;
-    replace_req.unlock_req_ = &unlock_arg;
-    if (OB_FAIL(ObInnerConnectionLockUtil::replace_lock(replace_req, iconn))) {
-    }
-  }
-  return ret;
-}
 
 int ObDDLLock::get_unlock_alone_tablet_request_arg(const transaction::tablelock::ObTableLockMode lock_mode,
     const transaction::tablelock::ObTableLockOwnerID lock_owner,

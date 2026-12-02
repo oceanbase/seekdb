@@ -77,81 +77,9 @@ int ObTransformGroupByPullup::transform_one_stmt(common::ObIArray<ObParentDMLStm
 
 int ObTransformGroupByPullup::adjust_transform_types(uint64_t &transform_types)
 {
-  int ret = OB_SUCCESS;
-  if (cost_based_trans_tried_) {
-    transform_types &= (~(1 << transformer_type_));
-  }
-  return ret;
+  return disable_after_cost_based_attempt(transform_types);
 }
 
-
-int ObTransformGroupByPullup::check_groupby_validity(const ObSelectStmt &stmt, bool &is_valid)
-{
-  int ret = OB_SUCCESS;
-  is_valid = true;
-  ObSEArray<ObRawExpr *, 4> exprs;
-  if (OB_FAIL(stmt.get_select_exprs(exprs))) {
-  } else if (OB_FAIL(stmt.get_order_exprs(exprs))) {
-  }
-  for (int64_t i = 0; OB_SUCC(ret) && is_valid && i < exprs.count(); i++) {
-    if (OB_FAIL(check_group_by_subset(exprs.at(i), stmt.get_group_exprs(), is_valid))) {
-    }
-  }
-  for (int64_t i = 0; OB_SUCC(ret) && is_valid && i < stmt.get_having_exprs().count(); i++) {
-    if (OB_FAIL(check_group_by_subset(stmt.get_having_exprs().at(i), stmt.get_group_exprs(), is_valid))) {
-    }
-  }
-  return ret;
-}
-
-int ObTransformGroupByPullup::check_group_by_subset(ObRawExpr *expr, 
-                                                       const ObIArray<ObRawExpr *> &group_exprs, 
-                                                       bool &bret)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(expr)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    bret = true;
-    int64_t idx = -1;
-    if (expr->has_flag(IS_AGG) || expr->has_flag(IS_CONST)) {
-      //do nothing
-    } else if (OB_FAIL(ObTransformUtils::get_expr_idx(group_exprs, expr, idx))) {
-    } else if (idx == -1) { //not found
-      if (expr->get_param_count() == 0) {
-        bret = false;
-      } else {
-        for (int64_t i = 0; OB_SUCC(ret) && bret && i < expr->get_param_count(); i++) {
-          if (OB_FAIL(SMART_CALL(check_group_by_subset(expr->get_param_expr(i), group_exprs, bret)))) {
-          }
-        }
-      }
-    }
-  }
-  return ret;
-}
-
-int ObTransformGroupByPullup::check_collation_validity(const ObDMLStmt &stmt, bool &is_valid)
-{
-  int ret = OB_SUCCESS;
-  bool has_str = false;
-  ObRawExpr *col_expr = NULL;
-  ObCollationType type = CS_TYPE_INVALID;
-  is_valid = true;
-  for (int64_t i = 0; OB_SUCC(ret) && is_valid && i < stmt.get_column_size(); ++i) {
-    if (OB_ISNULL(col_expr = stmt.get_column_items().at(i).expr_)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (!ob_is_string_or_lob_type(col_expr->get_data_type())) {
-      // do nothing
-    } else if (!has_str) {
-      type = col_expr->get_collation_type();
-      has_str = true;
-    } else {
-      is_valid = (type == col_expr->get_collation_type());
-    }
-  }
-  return ret;
-}
 
 
 // one generated table is valid simple group by
@@ -178,7 +106,7 @@ int ObTransformGroupByPullup::check_groupby_pullup_validity(ObDMLStmt *stmt,
   } else if (stmt->get_from_item_size() == 1 &&
             !stmt->get_from_item(0).is_joined_) {
     //do nothing
-  } else if (OB_FAIL(check_collation_validity(*stmt, is_collation_valid))) {
+  } else if (OB_FAIL(ObTransformUtils::check_groupby_column_collations(*stmt, is_collation_valid))) {
   } else if (!is_collation_valid) {
     // do nothing
   } else if (OB_FAIL(stmt->check_if_contain_select_for_update(has_for_update))) {
@@ -502,7 +430,7 @@ int ObTransformGroupByPullup::is_valid_group_stmt(ObSelectStmt *sub_stmt,
              sub_stmt->get_semi_infos().count() > 0 ||
              sub_stmt->is_contains_assignment()) {
     is_valid_group = false;
-  } else if (OB_FAIL(check_groupby_validity(*sub_stmt, is_valid_group))) {
+  } else if (OB_FAIL(ObTransformUtils::check_stmt_is_only_full_group_by(sub_stmt, is_valid_group))) {
   }
   return ret;
 }
@@ -619,37 +547,11 @@ int ObTransformGroupByPullup::find_not_null_column_with_condition(
                                                               has_null_reject))) {
       } else if (!has_null_reject) {
         //do nothing
-      } else if (OB_FAIL(find_null_propagate_column(new_column_exprs.at(i),
+      } else if (OB_FAIL(ObTransformUtils::find_null_propagate_column(new_column_exprs.at(i),
                                                     column_exprs,
                                                     not_null_column,
                                                     find))) {
       }
-    }
-  }
-  return ret;
-}
-
-int ObTransformGroupByPullup::find_null_propagate_column(ObRawExpr *condition,
-                                                            ObIArray<ObRawExpr*> &columns,
-                                                            ObRawExpr *&null_propagate_column,
-                                                            bool &is_valid)
-{
-  int ret = OB_SUCCESS;
-  is_valid = false;
-  null_propagate_column = NULL;
-  bool is_null_propagate = false;
-  ObSEArray<const ObRawExpr *, 4> dummy_exprs;
-  for (int64_t i = 0; OB_SUCC(ret) && !is_valid && i < columns.count(); ++i) {
-    dummy_exprs.reuse();
-    if (OB_FAIL(dummy_exprs.push_back(columns.at(i)))) {
-    } else if (OB_FAIL(ObTransformUtils::is_null_propagate_expr(condition,
-                                                                dummy_exprs,
-                                                                is_null_propagate))) {
-    } else if (!is_null_propagate) {
-      //do nothing
-    } else {
-      null_propagate_column = columns.at(i);
-      is_valid = true;
     }
   }
   return ret;
@@ -900,20 +802,6 @@ int ObTransformGroupByPullup::is_expected_plan(ObLogPlan *plan, void *check_ctx,
   return ret;
 }
 
-
-int ObTransformGroupByPullup::has_group_by_op(ObLogicalOperator *op, bool &bret)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(op)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (log_op_def::LOG_GROUP_BY == op->get_type()) {
-    bret = true;
-  } else if (op->get_num_of_child() != 1) {
-    //do nothing
-  } else if (OB_FAIL(SMART_CALL(has_group_by_op(op->get_child(0), bret)))) {
-  }
-  return ret;
-}
 
 int ObTransformGroupByPullup::check_hint_valid(const ObDMLStmt &stmt,
                                                const ObSelectStmt &ref_query,

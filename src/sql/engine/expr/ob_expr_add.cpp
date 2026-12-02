@@ -37,10 +37,8 @@ ObExprAdd::ObExprAdd(ObIAllocator &alloc, ObExprOperatorType type)
                         2,
                         NOT_ROW_DIMENSION,
                         ObExprResultTypeUtil::get_add_result_type,
-                        ObExprResultTypeUtil::get_add_calc_type,
-                        add_funcs_)
+                        ObExprResultTypeUtil::get_add_calc_type)
 {
-  param_lazy_eval_ = false;
 }
 
 /* Note: precision, scale calculation needs to consider: string, integer, float, decimal, etc., mixed addition situations */
@@ -96,8 +94,8 @@ int ObExprAdd::calc_result_type2(ObExprResType &type,
     type.set_precision(PRECISION_UNKNOWN_YET);
   } else if (type1.get_type_class() == ObIntervalTC
             || type2.get_type_class() == ObIntervalTC) {
-    type.set_scale(ObAccuracy::MAX_ACCURACY2[0][type.get_type()].get_scale());
-    type.set_precision(ObAccuracy::MAX_ACCURACY2[0][type.get_type()].get_precision());
+    type.set_scale(ObAccuracy::MAX_ACCURACY[type.get_type()].get_scale());
+    type.set_precision(ObAccuracy::MAX_ACCURACY[type.get_type()].get_precision());
   } else {
     ObScale scale1 = static_cast<ObScale>(MAX(type1.get_scale(), 0));
     ObScale scale2 = static_cast<ObScale>(MAX(type2.get_scale(), 0));
@@ -153,250 +151,7 @@ int ObExprAdd::calc_result_type2(ObExprResType &type,
   return ret;
 }
 
-int ObExprAdd::calc(ObObj &res,
-                    const ObObj &left,
-                    const ObObj &right,
-                    ObIAllocator *allocator,
-                    ObScale scale)
-{
-  return ObArithExprOperator::calc(res, left, right,
-                                   allocator, scale,
-                                   ObExprResultTypeUtil::get_add_result_type,
-                                   add_funcs_);
-}
 
-
-
-ObArithFunc ObExprAdd::add_funcs_[ObMaxTC] =
-{
-  NULL,
-  ObExprAdd::add_int,
-  ObExprAdd::add_uint,
-  NULL,
-  ObExprAdd::add_double,
-  ObExprAdd::add_number,
-  ObExprAdd::add_datetime, //datetime
-  NULL,//date
-  NULL,//time
-  NULL,//year
-  NULL,//varchar
-  NULL,//extend
-  NULL,//unknown
-  NULL,//text
-  NULL,//bit
-  NULL,//enumset
-  NULL,//enumsetInner
-  NULL,//otimestamp
-  NULL,//raw
-  NULL,//interval, hard code using interval_add_minus
-};
-
-ObArithFunc ObExprAdd::agg_add_funcs_[ObMaxTC] =
-{
-  NULL,
-  ObExprAdd::add_int,
-  ObExprAdd::add_uint,
-  NULL,
-  ObExprAdd::add_double_no_overflow,
-  ObExprAdd::add_number,
-  ObExprAdd::add_datetime, //datetime
-  NULL,//date
-  NULL,//time
-  NULL,//year
-  NULL,//varchar
-  NULL,//extend
-  NULL,//unknown
-  NULL,//text
-  NULL,//bit
-  NULL,//enumset
-  NULL,//enumsetInner
-  NULL,//otimestamp
-  NULL,//raw
-  NULL,//interval, hard code using interval_add_minus
-};
-
-int ObExprAdd::add_int(ObObj &res,
-                       const ObObj &left,
-                       const ObObj &right,
-                       ObIAllocator *allocator,
-                       ObScale scale)
-{
-  int ret = OB_SUCCESS;
-  int64_t left_i = left.get_int();
-  int64_t right_i = right.get_int();
-  char expr_str[OB_MAX_TWO_OPERATOR_EXPR_LENGTH];
-  int64_t pos = 0;
-  if (OB_LIKELY(left.get_type_class() == right.get_type_class())) {
-    res.set_int(left_i + right_i);
-    if (OB_UNLIKELY(is_int_int_out_of_range(left_i, right_i, res.get_int()))) {
-      ret = OB_OPERATE_OVERFLOW;
-      pos = 0;
-      databuff_printf(expr_str,
-                      OB_MAX_TWO_OPERATOR_EXPR_LENGTH,
-                      pos,
-                      "'(%" PRId64 " + %" PRId64 ")'", left_i, right_i);
-      LOG_USER_ERROR(OB_OPERATE_OVERFLOW, "BIGINT", expr_str);
-    }
-  } else if (ObUIntTC != right.get_type_class()) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    res.set_uint64(left_i + right_i);
-    if (OB_UNLIKELY(is_int_uint_out_of_range(left_i, right_i, res.get_uint64()))) {
-      ret = OB_OPERATE_OVERFLOW;
-      pos = 0;
-      databuff_printf(expr_str,
-                      OB_MAX_TWO_OPERATOR_EXPR_LENGTH,
-                      pos,
-                      "'(%" PRId64 " + %" PRIu64 ")'", left_i, right_i);
-      LOG_USER_ERROR(OB_OPERATE_OVERFLOW, "BIGINT UNSIGNED", expr_str);
-    }
-  }
-  UNUSED(allocator);
-  UNUSED(scale);
-  return ret;
-}
-
-int ObExprAdd::add_uint(ObObj &res,
-                        const ObObj &left,
-                        const ObObj &right,
-                        ObIAllocator *allocator,
-                        ObScale scale)
-{
-  int ret = OB_SUCCESS;
-  uint64_t left_i = left.get_uint64();
-  uint64_t right_i = right.get_uint64();
-  res.set_uint64(left_i + right_i);
-  char expr_str[OB_MAX_TWO_OPERATOR_EXPR_LENGTH];
-  int64_t pos = 0;
-  if (OB_LIKELY(left.get_type_class() == right.get_type_class())) {
-    if (OB_UNLIKELY(is_uint_uint_out_of_range(left_i, right_i, res.get_uint64()))) {
-      ret = OB_OPERATE_OVERFLOW;
-      pos = 0;
-      databuff_printf(expr_str,
-                      OB_MAX_TWO_OPERATOR_EXPR_LENGTH,
-                      pos,
-                      "'(%" PRIu64 " + %" PRIu64 ")'", left_i, right_i);
-      LOG_USER_ERROR(OB_OPERATE_OVERFLOW, "BIGINT UNSIGNED", expr_str);
-    }
-  } else if (ObIntTC != right.get_type_class()) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    if (OB_UNLIKELY(is_int_uint_out_of_range(right_i, left_i, res.get_uint64()))) {
-      ret = OB_OPERATE_OVERFLOW;
-      pos = 0;
-      databuff_printf(expr_str,
-                      OB_MAX_TWO_OPERATOR_EXPR_LENGTH,
-                      pos,
-                      "'(%" PRIu64 " + %" PRId64 ")'", left_i, right_i);
-      LOG_USER_ERROR(OB_OPERATE_OVERFLOW, "BIGINT UNSIGNED", expr_str);
-    }
-  }
-  UNUSED(allocator);
-  UNUSED(scale);
-  return ret;
-}
-
-int ObExprAdd::add_double(ObObj &res,
-                          const ObObj &left,
-                          const ObObj &right,
-                          ObIAllocator *allocator,
-                          ObScale scale)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(left.get_type_class() != right.get_type_class())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    double left_d = left.get_double();
-    double right_d = right.get_double();
-    res.set_double(left_d + right_d);
-    if (OB_UNLIKELY(is_double_out_of_range(res.get_double()))) {
-      ret = OB_OPERATE_OVERFLOW;
-      char expr_str[OB_MAX_TWO_OPERATOR_EXPR_LENGTH];
-      int64_t pos = 0;
-      databuff_printf(expr_str,
-                      OB_MAX_TWO_OPERATOR_EXPR_LENGTH,
-                      pos,
-                      "'(%e + %e)'", left_d, right_d);
-      LOG_USER_ERROR(OB_OPERATE_OVERFLOW, "DOUBLE", expr_str);
-      LOG_WARN("double out of range", K(res), K(left), K(right), K(res));
-      res.set_null();
-    }
-  }
-  UNUSED(allocator);
-  UNUSED(scale);
-  return ret;
-}
-
-int ObExprAdd::add_double_no_overflow(ObObj &res,
-                                      const ObObj &left,
-                                      const ObObj &right,
-                                      ObIAllocator *,
-                                      ObScale)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(left.get_type_class() != right.get_type_class())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    double left_d = left.get_double();
-    double right_d = right.get_double();
-    res.set_double(left_d + right_d);
-  }
-  return ret;
-}
-
-int ObExprAdd::add_number(ObObj &res,
-                          const ObObj &left,
-                          const ObObj &right,
-                          ObIAllocator *allocator,
-                          ObScale scale)
-{
-  int ret = OB_SUCCESS;
-  number::ObNumber res_nmb;
-  if (OB_UNLIKELY(NULL == allocator)) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-    LOG_ERROR("allocator is null", K(ret));
-  } else if (OB_FAIL(left.get_number().add_v3(right.get_number(), res_nmb, *allocator))) {
-  } else {
-    if (ObUNumberType == res.get_type()) {
-      res.set_unumber(res_nmb);
-    } else {
-      res.set_number(res_nmb);
-    }
-  }
-  UNUSED(scale);
-  return ret;
-}
-
-int ObExprAdd::add_datetime(ObObj &res, const ObObj &left, const ObObj &right,
-    ObIAllocator *allocator, ObScale scale)
-{
-  int ret = OB_SUCCESS;
-  const int64_t left_i = left.get_datetime();
-  const int64_t right_i = right.get_datetime();
-  if (OB_LIKELY(left.get_type_class() == right.get_type_class())) {
-    int64_t round_value = left_i + right_i;
-    ObTimeConverter::round_datetime(OB_MAX_DATE_PRECISION, round_value);
-    res.set_datetime(round_value);
-    res.set_scale(OB_MAX_DATE_PRECISION);
-    ObTime ob_time;
-    if (OB_UNLIKELY(res.get_datetime() > DATETIME_MAX_VAL || res.get_datetime() < DATETIME_MIN_VAL)
-        || (OB_FAIL(ObTimeConverter::datetime_to_ob_time(res.get_datetime(), NULL, ob_time)))
-        || (OB_FAIL(ObTimeConverter::validate_datetime_parts(ob_time)))) {
-      char expr_str[OB_MAX_TWO_OPERATOR_EXPR_LENGTH];
-      int64_t pos = 0;
-      ret = OB_OPERATE_OVERFLOW;
-      pos = 0;
-      databuff_printf(expr_str,
-                      OB_MAX_TWO_OPERATOR_EXPR_LENGTH,
-                      pos,
-                      "'(%" PRId64 " + %" PRId64 ")'", left_i, right_i);
-      LOG_USER_ERROR(OB_OPERATE_OVERFLOW, "DATE", expr_str);
-    }
-  }
-  UNUSED(allocator);
-  UNUSED(scale);
-  return ret;
-}
 
 int ObExprAdd::cg_expr(ObExprCGCtx &op_cg_ctx,
                        const ObRawExpr &raw_expr,
@@ -861,20 +616,6 @@ int ObExprAdd::add_number_number_batch(BATCH_EVAL_FUNC_ARG_DECL)
   return ret;
 }
 
-struct NmbTryFastAdditionOp
-{
-  OB_INLINE bool operator()(ObNumber &l_num, ObNumber &r_num, uint32_t *res_digit,
-                                   ObNumberDesc &res_desc)
-  {
-    return ObNumber::try_fast_add(l_num, r_num, res_digit, res_desc);
-  }
-   OB_INLINE int operator()(const ObNumber &left, const ObNumber &right, ObNumber &value,
-                           ObIAllocator &allocator)
-  {
-    return ObNumber::add_v3(left, right, value, allocator);
-  }
-};
-
 
 template <bool SWAP_L_R>
 struct ObNumberDatetimeAddFunc
@@ -997,16 +738,7 @@ struct ObDecimalIntBatchAddRawWithCheck : public ObDecimalIntBatchAddRaw<int512_
 {
   static int raw_check(const int512_t &res, const int512_t &l, const int512_t &r)
   {
-    int ret = OB_SUCCESS;
-    if (OB_UNLIKELY(res <= wide::ObDecimalIntConstValue::MYSQL_DEC_INT_MIN
-                    || res >= wide::ObDecimalIntConstValue::MYSQL_DEC_INT_MAX)) {
-      char expr_str[OB_MAX_TWO_OPERATOR_EXPR_LENGTH];
-      ret = OB_OPERATE_OVERFLOW;
-      int64_t pos = 0;
-      databuff_printf(expr_str, OB_MAX_TWO_OPERATOR_EXPR_LENGTH, pos, "");
-      LOG_USER_ERROR(OB_OPERATE_OVERFLOW, "DECIMAL", expr_str);
-    }
-    return ret;
+    return check_mysql_decimal_int_result(res);
   }
 };
 

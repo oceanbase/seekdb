@@ -143,7 +143,6 @@ protected:
   int fill_default_if_need(blocksstable::ObStorageDatum &datum);
   int pad_column_if_need(blocksstable::ObStorageDatum &datum, common::ObIAllocator &padding_allocator, bool alloc_need_reuse = true);
   int deep_copy_datum(const blocksstable::ObStorageDatum &src, common::ObIAllocator &tmp_alloc);
-  int read_agg_datum(const blocksstable::ObMicroIndexInfo &index_info);
   void clear_group_by_info();
   OB_INLINE common::ObDatum &get_group_by_result_datum(const int32_t datum_offset)
   {
@@ -210,11 +209,12 @@ private:
   int64_t row_count_;
 };
 
-class ObMinAggCell : public ObAggCell
+template <bool IsMin>
+class ExtremumAggCell : public ObAggCell
 {
 public:
-  ObMinAggCell(const ObAggCellBasicInfo &basic_info, common::ObIAllocator &allocator);
-  virtual ~ObMinAggCell() { reset(); };
+  ExtremumAggCell(const ObAggCellBasicInfo &basic_info, common::ObIAllocator &allocator);
+  virtual ~ExtremumAggCell() { reset(); };
   virtual void reset() override;
   virtual void reuse() override;
   virtual int init(const bool is_group_by, sql::ObEvalCtx *eval_ctx) override;
@@ -233,40 +233,11 @@ public:
   virtual int pad_column_in_group_by(const int64_t row_cap, common::ObIAllocator &allocator) override;
   INHERIT_TO_STRING_KV("ObAggCell", ObAggCell, K_(cmp_fun));
 private:
-  virtual bool can_use_index_info() const override
+  static bool is_better(const int cmp_result)
   {
-    return nullptr != basic_info_.col_param_ &&
-           (basic_info_.col_param_->get_meta_type().is_numeric_type() || basic_info_.col_param_->get_meta_type().is_temporal_type());
+    return IsMin ? cmp_result > 0 : cmp_result < 0;
   }
-  ObDatumCmpFuncType cmp_fun_;
-  const common::ObDatumAccessContext *datum_access_ctx_;
-  uint32_t *group_by_ref_array_;
-  common::ObArenaAllocator datum_allocator_;
-};
 
-class ObMaxAggCell : public ObAggCell
-{
-public:
-  ObMaxAggCell(const ObAggCellBasicInfo &basic_info, common::ObIAllocator &allocator);
-  virtual ~ObMaxAggCell() { reset(); };
-  virtual void reset() override;
-  virtual void reuse() override;
-  virtual int init(const bool is_group_by, sql::ObEvalCtx *eval_ctx) override;
-  virtual int eval(
-      blocksstable::ObStorageDatum &datum,
-      const int64_t row_count = 1,
-      const int64_t agg_row_idx = 0) override;
-  virtual int eval_batch(const common::ObDatum *datums, const int64_t count) override;
-  virtual int eval_batch_in_group_by(
-      const common::ObDatum *datums,
-      const int64_t count,
-      const uint32_t *refs,
-      const int64_t distinct_cnt,
-      const bool is_group_by_col = false,
-      const bool is_default_datum = false) override;
-  virtual int pad_column_in_group_by(const int64_t row_cap, common::ObIAllocator &allocator) override;
-  INHERIT_TO_STRING_KV("ObAggCell", ObAggCell, K_(cmp_fun));
-private:
   virtual bool can_use_index_info() const override
   {
     return nullptr != basic_info_.col_param_ &&

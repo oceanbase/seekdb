@@ -456,66 +456,6 @@ OB_INLINE int ObPreCalcExprFrameInfo::do_normal_eval(ObExecContext &exec_ctx,
   return ret;
 }
 
-OB_NOINLINE int ObPreCalcExprFrameInfo::do_batch_stmt_eval(ObExecContext &exec_ctx,
-                                                           ObIArray<ObDatumObjParam> &res_datum_params)
-{
-  int ret = OB_SUCCESS;
-  ObEvalCtx eval_ctx(exec_ctx);
-  ObDatum *res_datum = NULL;
-  ObDatumObjParam datum_param;
-  int64_t group_cnt = exec_ctx.get_sql_ctx()->get_batch_params_count();
-  ObSqlDatumArray *datum_array = nullptr;
-  //construct sql array obj
-  for (int64_t i = 0; OB_SUCC(ret) && i < pre_calc_rt_exprs_.count(); ++i) {
-    ObExpr *rt_expr = NULL;
-    if (OB_ISNULL(rt_expr = pre_calc_rt_exprs_.at(i))) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_ISNULL(datum_array = ObSqlDatumArray::alloc(exec_ctx.get_allocator(), group_cnt))) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else {
-      datum_array->element_.set_obj_type(rt_expr->datum_meta_.type_);
-      datum_array->element_.set_collation_type(rt_expr->datum_meta_.cs_type_);
-      datum_array->element_.set_scale(rt_expr->datum_meta_.scale_);
-      const ObObjTypeClass &dst_tc = ob_obj_type_class(rt_expr->datum_meta_.type_);
-      if (ObStringTC == dst_tc || ObTextTC == dst_tc) {
-        datum_array->element_.set_length_semantics(rt_expr->datum_meta_.length_semantics_);
-      } else {
-        datum_array->element_.set_precision(rt_expr->datum_meta_.precision_);
-      }
-    }
-    if (OB_SUCC(ret)) {
-      datum_param.meta_.type_ = ObExtendType;
-      datum_param.meta_.scale_ = T_EXT_SQL_ARRAY;
-      if (OB_FAIL(datum_param.alloc_datum_reserved_buff(datum_param.meta_, // is_ext_sql_array
-                                                        PRECISION_UNKNOWN_YET, // precision is unknown
-                                                        exec_ctx.get_allocator()))) {
-      } else if (FALSE_IT(datum_param.set_sql_array_datum(datum_array))) {
-        //always false, do nothing
-      } else if (OB_FAIL(res_datum_params.push_back(datum_param))) {
-      }
-    } // else end
-  } // for end
-  //replace array param to the real param and eval the pre calc expr
-  for (int64_t group_id = 0; OB_SUCC(ret) && group_id < group_cnt; ++group_id) {
-    if (OB_FAIL(exec_ctx.get_physical_plan_ctx()->replace_batch_param_datum(group_id, 0,
-                              exec_ctx.get_physical_plan_ctx()->get_datum_param_store().count()))) {
-    }
-    //params of each group need to clear the datum evaluted flags before calc the pre_calc_expr
-    //otherwise, the result of pre_calc_expr will be the result of the last group param
-    clear_datum_evaluted_flags(exec_ctx.get_frames());
-    for (int64_t i = 0; OB_SUCC(ret) && i < pre_calc_rt_exprs_.count(); ++i) {
-      ObExpr *rt_expr = pre_calc_rt_exprs_.at(i);
-      datum_array = res_datum_params.at(i).get_sql_datum_array();
-      if (OB_FAIL(rt_expr->eval(eval_ctx, res_datum))) {
-      } else if (OB_FAIL(datum_array->data_[group_id].deep_copy(*res_datum,
-                                                                exec_ctx.get_allocator()))) {
-      } else {
-      }
-    }
-  }
-  return ret;
-}
-
 void ObPreCalcExprFrameInfo::clear_datum_evaluted_flags(char **frames)
 {
   int64_t datum_frame_idx = const_frame_ptrs_.count() + param_frame_.count() + dynamic_frame_.count();

@@ -108,7 +108,6 @@ public:
       }
     }
     count_ = 0;
-    error_ = OB_SUCCESS;
   }
   inline void reset() { destroy(); }
   void destroy();
@@ -153,14 +152,8 @@ public:
   int64_t to_string(char *buffer, int64_t length) const;
   inline int64_t get_data_size() const
   {
-    int64_t data_size = capacity_ * sizeof(T);
-    if (capacity_ > LOCAL_ARRAY_SIZE) {
-      int64_t plus = data_size % block_size_;
-      data_size += (0 == plus) ? 0 : (block_size_ - plus);
-    }
-    return data_size;
+    return array::block_aligned_data_size<T>(capacity_, LOCAL_ARRAY_SIZE, block_size_);
   }
-  inline bool error() const {return error_ != OB_SUCCESS;};
   inline int64_t get_capacity() const
   {
     return capacity_;
@@ -173,7 +166,6 @@ public:
   static uint32_t count_offset_bits() { return offsetof(ObRawSEArray, count_) * 8; }
   static uint32_t capacity_offset_bits() { return offsetof(ObRawSEArray, capacity_) * 8; }
   static uint32_t max_print_count_offset_bits() { return offsetof(ObRawSEArray, max_print_count_) * 8; }
-  static uint32_t error_offset_bits() { return offsetof(ObRawSEArray, error_) * 8; }
   static uint32_t allocator_offset_bits() { return offsetof(ObRawSEArray, block_allocator_) * 8; }
 
 private:
@@ -220,7 +212,6 @@ private:
   int64_t count_;
   int64_t capacity_;
   int64_t max_print_count_;
-  int error_;
   BlockAllocatorT block_allocator_;
   bool has_alloc_;
   lib::MemoryContext mem_context_;
@@ -282,7 +273,6 @@ ObRawSEArray<T, LOCAL_ARRAY_SIZE, BlockAllocatorT, auto_free>::ObRawSEArray(
       count_(0),
       capacity_(LOCAL_ARRAY_SIZE),
       max_print_count_(DEFAULT_MAX_PRINT_COUNT),
-      error_(OB_SUCCESS),
       block_allocator_(alloc),
       has_alloc_(false),
       mem_context_(nullptr)
@@ -299,7 +289,6 @@ ObRawSEArray<T, LOCAL_ARRAY_SIZE, BlockAllocatorT, auto_free>::ObRawSEArray(
       count_(0),
       capacity_(LOCAL_ARRAY_SIZE),
       max_print_count_(DEFAULT_MAX_PRINT_COUNT),
-      error_(OB_SUCCESS),
       block_allocator_(label),
       has_alloc_(false),
       mem_context_(nullptr)
@@ -432,7 +421,6 @@ void ObRawSEArray<T, LOCAL_ARRAY_SIZE, BlockAllocatorT, auto_free>::destroy()
   count_ = 0;
   capacity_ = LOCAL_ARRAY_SIZE;
   max_print_count_ = DEFAULT_MAX_PRINT_COUNT;
-  error_ = OB_SUCCESS;
 }
 
 template<typename T, int64_t LOCAL_ARRAY_SIZE, typename BlockAllocatorT, bool auto_free>
@@ -489,21 +477,8 @@ ObRawSEArray<T, LOCAL_ARRAY_SIZE, BlockAllocatorT, auto_free>
 &ObRawSEArray<T, LOCAL_ARRAY_SIZE, BlockAllocatorT, auto_free>::operator=
 (const ObRawSEArray<T, LOCAL_ARRAY_SIZE, BlockAllocatorT, auto_free> &other)
 {
-  int ret = OB_SUCCESS;
-  if (OB_LIKELY(this != &other)) {
-    this->reuse();
-    int64_t N = other.count();
-    ret = reserve(N);
-    for (int64_t i = 0; OB_SUCC(ret) && i < N; ++i) {
-      if (OB_FAIL(construct_assign(local_data_[i], other.local_data_[i]))) {
-        LIB_LOG(WARN, "failed to copy data", K(ret));
-      }
-    }
-    error_ = ret;
-    if (OB_SUCC(ret)) {
-      count_ = N;
-    }
-  }
+  // Fallible copy; prefer assign() when the return code matters.
+  (void)assign(other);
   return *this;
 }
 
@@ -572,12 +547,12 @@ ObRawSEArray<T, LOCAL_ARRAY_SIZE, BlockAllocatorT, auto_free>::ObRawSEArray(
       count_(0),
       capacity_(LOCAL_ARRAY_SIZE),
       max_print_count_(DEFAULT_MAX_PRINT_COUNT),
-      error_(OB_SUCCESS),
       block_allocator_(),
       has_alloc_(false),
       mem_context_(nullptr)
 {
-  *this = other;
+  // Fallible copy; prefer construct_assign()/assign() when the return code matters.
+  (void)assign(other);
 }
 
 template <typename T, int64_t LOCAL_ARRAY_SIZE, typename BlockAllocatorT, bool auto_free>

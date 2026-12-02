@@ -57,36 +57,12 @@ bool ObTabletStatus::is_writable_for_dml() const
 
 int ObTabletStatus::serialize(char *buf, const int64_t len, int64_t &pos) const
 {
-  int ret = OB_SUCCESS;
-  int64_t new_pos = pos;
-
-  if (OB_ISNULL(buf)
-      || OB_UNLIKELY(len <= 0)
-      || OB_UNLIKELY(pos < 0)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(serialization::encode_i8(buf, len, new_pos, static_cast<int8_t>(status_)))) {
-  } else {
-    pos = new_pos;
-  }
-
-  return ret;
+  return serialization::encode_checked_i8(buf, len, pos, static_cast<int8_t>(status_));
 }
 
 int ObTabletStatus::deserialize(const char *buf, const int64_t len, int64_t &pos)
 {
-  int ret = OB_SUCCESS;
-  int64_t new_pos = pos;
-
-  if (OB_ISNULL(buf)
-      || OB_UNLIKELY(len <= 0)
-      || OB_UNLIKELY(pos < 0)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(serialization::decode_i8(buf, len, new_pos, (int8_t*)(&status_)))) {
-  } else {
-    pos = new_pos;
-  }
-
-  return ret;
+  return serialization::decode_checked_i8(buf, len, pos, reinterpret_cast<int8_t *>(&status_));
 }
 
 int64_t ObTabletStatus::get_serialize_size() const

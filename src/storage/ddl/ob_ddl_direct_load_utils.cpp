@@ -25,30 +25,6 @@ namespace storage
 {
 
 
-/* use to check ddl need to do major merge,
-*  notice don't use it to judge whether major exist 
-*/
-int ObDDLDirectLoadUtil::is_ddl_need_major_merge(const ObTablet &tablet, bool &ddl_need_merging)
-{
-  int ret = OB_SUCCESS;
-  ddl_need_merging = false;
-  ObTableStoreIterator ddl_iter;
-  ObArenaAllocator arena(ObMemAttr("Ddl_Com_MgrU"));
-  ObTabletDDLCompleteMdsUserData ddl_complete;
-  if (!tablet.is_valid()) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (tablet.get_major_table_count() > 0) { /*check major exist */
-    ddl_need_merging = false;
-  } else if (OB_FAIL(tablet.get_ddl_sstables(ddl_iter))) {
-  } else if (ddl_iter.is_valid()) { // indicates the existence of ddl sstable
-    ddl_need_merging = true;
-  } else if (OB_FAIL(tablet.get_ddl_complete(SCN::max_scn(), arena, ddl_complete))) {
-  } else if (ddl_complete.has_complete_) {
-    ddl_need_merging = true;
-  }
-  return ret;
-}
-
 
 
 ObDirectLoadType ObDDLDirectLoadUtil::ddl_get_direct_load_type()
@@ -113,67 +89,6 @@ int ObDDLDirectLoadUtil::generate_merge_param(const ObTabletDDLCompleteMdsUserDa
       merge_param.table_key_.scn_range_.end_scn_ = mock_scn;
       merge_param.table_key_.version_range_.snapshot_version_ = ddl_kvs_handle.at(0).get_obj()->get_snapshot_version();
     }
-  }
-  return ret;
-}
-
-int ObDDLDirectLoadUtil::prepare_schema_item_for_vec_idx_data(ObSchemaGetterGuard &schema_guard,
-    const ObTableSchema *table_schema,
-    const ObTableSchema *&data_table_schema,
-    ObIAllocator &allocator,
-    ObTableSchemaItem &schema_item)
-{
-  int ret = OB_SUCCESS;
-  ObSEArray<uint64_t , 1> col_ids;
-  uint64_t with_param_table_tid;
-  // for hnsw, table_schema here is snapshot table, need to get related delta buffer table.
-  ObIndexType index_type = INDEX_TYPE_VEC_DELTA_BUFFER_LOCAL;
-
-  // ivf param is saved in centroid table's schema
-  if (table_schema->is_vec_ivfflat_index()) {
-    index_type = INDEX_TYPE_VEC_IVFFLAT_CENTROID_LOCAL;
-  } else if (table_schema->is_vec_ivfsq8_index()) {
-    index_type = INDEX_TYPE_VEC_IVFSQ8_CENTROID_LOCAL;
-  } else if (table_schema->is_vec_ivfpq_index()) {
-    index_type = INDEX_TYPE_VEC_IVFPQ_CENTROID_LOCAL;
-  }
-  const ObTableSchema *with_param_table_schema = nullptr;
-  // get data schema
-  if (OB_FAIL(schema_guard.get_table_schema( table_schema->get_data_table_id(), data_table_schema))) {
-  } else if (OB_ISNULL(data_table_schema)) {
-    ret = OB_TABLE_NOT_EXIST;
-  } else if (OB_FAIL(ObVectorIndexUtil::get_vector_index_column_id(*data_table_schema, *table_schema, col_ids))) {
-  } else if (col_ids.count() != 1) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    if (index_type == INDEX_TYPE_VEC_DELTA_BUFFER_LOCAL) {
-      ObString index_prefix;
-      if (OB_FAIL(ObVectorIndexUtil::get_vector_index_prefix(*table_schema, index_prefix))) {
-      } else if (OB_FAIL(ObVectorIndexUtil::get_vector_index_tid_with_index_prefix(&schema_guard,
-                                                                                   *data_table_schema,
-                                                                                   index_type,
-                                                                                   col_ids.at(0),
-                                                                                   index_prefix,
-                                                                                   with_param_table_tid))) {
-      }
-    } else { // ivf centroid tables
-      if (OB_FAIL(ObVectorIndexUtil::get_vector_index_tid(&schema_guard,
-                                                          *data_table_schema,
-                                                          index_type,
-                                                          col_ids.at(0),
-                                                          with_param_table_tid))) {
-      }
-    }
-  }
-
-  if (OB_FAIL(ret)) {
-  } else if (OB_FAIL(schema_guard.get_table_schema( with_param_table_tid, with_param_table_schema))) {
-  } else if (OB_ISNULL(with_param_table_schema)) {
-    ret = OB_TABLE_NOT_EXIST;
-  } else if (OB_FAIL(ObVectorIndexUtil::get_vector_index_column_dim(*with_param_table_schema, *data_table_schema, schema_item.vec_dim_))) {
-  } else if (schema_item.vec_dim_ == 0) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(ob_write_string(allocator, with_param_table_schema->get_index_params(), schema_item.vec_idx_param_))) {
   }
   return ret;
 }

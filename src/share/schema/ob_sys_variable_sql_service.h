@@ -47,7 +47,6 @@ public:
                                    const ObSchemaOperationType &operation_type,
                                    const common::ObString *ddl_stmt_str = NULL);
 private:
-  int replace_system_variable(const ObSysVarSchema &sysvar_schema, common::ObISQLClient &sql_client);
   int gen_sys_variable_dml(ObDMLSqlSplicer &dml, const ObSysVarSchema &sysvar_schema, bool is_history);
 private:
   DISALLOW_COPY_AND_ASSIGN(ObSysVariableSqlService);

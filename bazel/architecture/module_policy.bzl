@@ -150,10 +150,3 @@ UNITTEST_ALLOWED_DIRECT_MODULE_DEPS = {
         "oblib",
     ],
 }
-
-# This target supplies production implementation symbols only.  It owns no
-# headers and therefore does not grant a unit test source-level access to the
-# Observer module.
-UNITTEST_RUNTIME_DEPS = [
-    "//src/observer:liboceanbase",
-]

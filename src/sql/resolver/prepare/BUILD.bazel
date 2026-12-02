@@ -33,7 +33,6 @@ _RESOLVER_PREPARE_SHARE_DEPS = [
     "//src/share:ai_endpoint_interface",
     "//src/share:autoincrement_runtime",
     "//src/share:cache",
-    "//src/share:catalog_access",
     "//src/share:cluster_metadata_persistence",
     "//src/share:cluster_topology",
     "//src/share:cluster_version_interface",
@@ -46,7 +45,6 @@ _RESOLVER_PREPARE_SHARE_DEPS = [
     "//src/share:debug_sync_interface",
     "//src/share:error_codes",
     "//src/share:est_row_count_record",
-    "//src/share:external_storage",
     "//src/share:geo_cast_interface",
     "//src/share:geo_types",
     "//src/share:id_generator",
@@ -69,12 +67,9 @@ _RESOLVER_PREPARE_SHARE_DEPS = [
     "//src/share:schema_registry",
     "//src/share:schema_transaction_control",
     "//src/share:scn_interface",
-    "//src/share:sequence_option",
-    "//src/share:sequence_runtime",
     "//src/share:session_state",
     "//src/share:local_storage_interface",
     "//src/share:statement_type",
-    "//src/share:storage_cache_policy",
     "//src/share:system_variable_metadata",
     "//src/share:table_lock_priority",
     "//src/share:tablet_autoincrement_types",
@@ -83,13 +78,13 @@ _RESOLVER_PREPARE_SHARE_DEPS = [
     "//src/share:tenant_runtime",
     "//src/share:timezone_runtime",
     "//src/share:transaction_id",
-    "//src/share:unit_config_interface",
-    "//src/share:unit_topology",
     "//src/share:utility_types",
+    "//src/share:worker_runtime",
 ]
 
 cc_library(
     name = "resolver_prepare_public_headers",
+    includes = ["../../.."],
     hdrs = _PUBLIC_ROOTS,
     textual_hdrs = _INTERFACE_CLOSURE,
     tags = ["manual"],
@@ -98,6 +93,7 @@ cc_library(
 
 cc_library(
     name = "resolver_prepare_internal_headers",
+    includes = ["../../.."],
     hdrs = _PRIVATE_HEADERS,
     tags = ["manual"],
     visibility = ["//src/sql:__subpackages__"],
@@ -106,12 +102,10 @@ cc_library(
 unity_cc_library(
     name = "resolver_prepare",
     unity_members = [
-        "ob_deallocate_resolver.cpp",
         "ob_deallocate_stmt.cpp",
-        "ob_execute_resolver.cpp",
         "ob_execute_stmt.cpp",
-        "ob_prepare_resolver.cpp",
         "ob_prepare_stmt.cpp",
+        "prepared_command_resolver.cpp",
     ],
     deps = [
         ":resolver_prepare_internal_headers",

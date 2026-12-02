@@ -233,7 +233,6 @@ OBSERVER_UNITY_GROUPS = [
             "src/observer/virtual_table/ob_all_virtual_sys_task_status.cpp",
             "src/observer/virtual_table/ob_all_virtual_table_mgr.cpp",
             "src/observer/virtual_table/ob_all_virtual_tablet_ddl_kv_info.cpp",
-            "src/observer/virtual_table/ob_all_virtual_ddl_sim_point_stat.cpp",
             "src/observer/virtual_table/ob_all_virtual_tablet_info.cpp",
             "src/observer/virtual_table/ob_all_virtual_server.cpp",
             "src/observer/virtual_table/ob_all_virtual_local_tables.cpp",

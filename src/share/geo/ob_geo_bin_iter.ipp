@@ -38,24 +38,6 @@ ObWkbConstIterator<T, O>::ObWkbConstIterator(index_type idx, const owner_t* owne
 
 // TODO: do vector copy?
 template<typename T, typename O>
-ObWkbConstIterator<T, O>::ObWkbConstIterator(self& iter, bool do_array_assign)
-  : idx_(iter.idx_), 
-    owner_(iter.owner_), diff_info_(iter.diff_info_),
-    offsets_ptr_(nullptr)
-{
-  int ret = OB_SUCCESS; // for log
-  if (iter.offsets_ptr_ != nullptr && do_array_assign) {
-    ObMemAttr mem_attr("GeoWkbIter");
-    void *buf = ob_malloc(sizeof(ObWkbIterOffsetArray), mem_attr);
-    if (nullptr == buf || nullptr == (offsets_ptr_ = new(buf) ObWkbIterOffsetArray(*iter.offsets_ptr_))) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-      COMMON_LOG(WARN, "allocate memory for hashmap failed", K(ret));
-    }
-  }
-}
-
-// TODO: do vector copy?
-template<typename T, typename O>
 ObWkbConstIterator<T, O>::ObWkbConstIterator(const self& iter, bool do_array_assign)
   : idx_(iter.idx_),
     owner_(iter.owner_), diff_info_(iter.diff_info_),

@@ -42,9 +42,6 @@ public:
                          bool &pass);
   static int displayable_to_hex(const ObString &displayable, ObString &hex);
 
-  // used by mysql client
-  static int encrypt_password(const ObString &raw_pwd, const ObString &scramble,
-                              char *pwd_buf, const int64_t buf_len, int64_t &copy_len);
 
   // used by proxy client
   static int encrypt_stage1_hex(const ObString &stage1_hex_str,

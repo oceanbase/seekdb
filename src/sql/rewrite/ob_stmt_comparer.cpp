@@ -334,24 +334,7 @@ bool ObStmtCompareContext::compare_const(const ObConstRawExpr &left, const ObCon
 
 int ObStmtCompareContext::is_pre_calc_item(const ObConstRawExpr &const_expr, bool &is_calc)
 {
-  int ret = OB_SUCCESS;
-  int64_t calc_count = 0;
-  is_calc = false;
-  if (OB_ISNULL(calculable_items_) || OB_UNLIKELY((calc_count = calculable_items_->count()) < 0
-      || const_expr.get_expr_type() != T_QUESTIONMARK)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (const_expr.has_flag(IS_DYNAMIC_PARAM)) {
-    is_calc = true;
-  } else if (calc_count > 0) {
-    int64_t q_idx = const_expr.get_value().get_unknown();
-    int64_t min_calc_index = calculable_items_->at(0).hidden_idx_;
-    if (OB_UNLIKELY(q_idx < 0 || min_calc_index < 0)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (q_idx - min_calc_index >= 0 && q_idx - min_calc_index < calc_count) {
-      is_calc = true;
-    } else {/*do nothing*/}
-  }
-  return ret;
+  return check_calculable_param(calculable_items_, const_expr, is_calc);
 }
 
 bool ObStmtCompareContext::compare_query(const ObQueryRefRawExpr &first,
@@ -387,19 +370,7 @@ bool ObStmtCompareContext::compare_query(const ObQueryRefRawExpr &first,
 
 int ObStmtCompareContext::get_calc_expr(const int64_t param_idx, const ObRawExpr *&expr)
 {
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(calculable_items_) || calculable_items_->count() <= 0) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    int64_t offset = param_idx - calculable_items_->at(0).hidden_idx_;
-    if (offset < 0 || offset >= calculable_items_->count() ||
-        param_idx != calculable_items_->at(offset).hidden_idx_) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      expr = calculable_items_->at(offset).expr_;
-    }
-  }
-  return ret;
+  return find_calculable_expr(calculable_items_, param_idx, expr);
 }
 
 bool ObStmtCompareContext::compare_set_op_expr(const ObSetOpRawExpr& left, const ObSetOpRawExpr& right)

@@ -74,7 +74,6 @@ private:
   // Adjust global_merge_info in memory before scheduling major freezes.
   int try_adjust_global_merge_info();
   int check_global_merge_info(bool &is_initial) const;
-  void update_last_run_timestamp_();
 private:
   static const int64_t UPDATER_INTERVAL_US = 10 * 1000 * 1000; // 10s
 
@@ -85,7 +84,6 @@ private:
   bool is_global_merge_info_adjusted_;
   bool is_gc_scn_inited_;
   common::ObMySQLProxy *sql_proxy_;
-  int64_t last_run_timestamp_;
   ObMajorMergeInfoManager *major_merge_info_mgr_;
   ObSnapshotGcScnRenewer *snapshot_gc_scn_renewer_;
   ObThreadIdling *major_scheduler_idling_;

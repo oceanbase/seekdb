@@ -122,13 +122,13 @@ public:
   ObObjMysqlPrivSortKey get_sort_key() const
   { return ObObjMysqlPrivSortKey(user_id_, obj_name_, obj_type_); }
   static bool cmp(const ObObjMysqlPriv *lhs, const ObObjMysqlPriv *rhs)
-  { return (NULL != lhs && NULL != rhs) ? lhs->get_sort_key() < rhs->get_sort_key() : false; }
+  { return compare_privilege_keys<std::less<>>(lhs, rhs); }
   static bool cmp_sort_key(const ObObjMysqlPriv *lhs, const ObObjMysqlPrivSortKey &sort_key)
-  { return NULL != lhs ? lhs->get_sort_key() < sort_key : false; }
+  { return compare_privilege_key<std::less<>>(lhs, sort_key); }
   static bool equal(const ObObjMysqlPriv *lhs, const ObObjMysqlPriv *rhs)
-  { return (NULL != lhs && NULL != rhs) ? lhs->get_sort_key() == rhs->get_sort_key() : false; }
+  { return compare_privilege_keys<std::equal_to<>>(lhs, rhs); }
   static bool equal_sort_key(const ObObjMysqlPriv *lhs, const ObObjMysqlPrivSortKey &sort_key)
-  { return NULL != lhs ? lhs->get_sort_key() == sort_key : false; }
+  { return compare_privilege_key<std::equal_to<>>(lhs, sort_key); }
 
   //set methods
   inline int set_obj_name(const ObString& objname) { return deep_copy_str(objname, obj_name_); }

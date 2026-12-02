@@ -77,15 +77,7 @@ int ObIntegerBaseDiffDecoder::decode(const ObColumnDecoderCtx &ctx, common::ObDa
 
 int ObIntegerBaseDiffDecoder::update_pointer(const char *old_block, const char *cur_block)
 {
-  int ret = OB_SUCCESS;
-  if (!is_inited()) {
-    ret = OB_NOT_INIT;
-  } else if (OB_ISNULL(old_block) || OB_ISNULL(cur_block)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    ObIColumnDecoder::update_pointer(header_, old_block, cur_block);
-  }
-  return ret;
+  return relocate_block_pointers(is_inited(), old_block, cur_block, header_);
 }
 
 #define INT_DIFF_UNPACK_VALUES(ctx, row_ids, row_cap, datums, datum_len, data_offset, unpack_type) \
@@ -574,19 +566,8 @@ int ObIntegerBaseDiffDecoder::get_null_count(
     const int64_t row_cap,
     int64_t &null_count) const
 {
-  int ret = OB_SUCCESS;
   const char *col_data = reinterpret_cast<const char *>(header_) + ctx.col_header_->length_;
-  if (OB_UNLIKELY(!is_inited())) {
-    ret = OB_NOT_INIT;
-  } else if OB_FAIL(ObIColumnDecoder::get_null_count_from_extend_value(
-      ctx,
-      row_index,
-      row_ids,
-      row_cap,
-      col_data,
-      null_count)) {
-  }
-  return ret;
+  return get_null_count_from_extend_value(is_inited(), ctx, row_index, row_ids, row_cap, col_data, null_count);
 }
 
 } // end namespace blocksstable

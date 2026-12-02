@@ -22,24 +22,6 @@ namespace oceanbase
 namespace storage
 {
 
-int ObRowBitmap::get_next_valid_row(const int64_t row_id, int64_t &next_row_id) const
-{
-  int ret = OB_SUCCESS;
-  next_row_id = -1;
-  if (OB_UNLIKELY(row_id < start_row_id_ || row_id - start_row_id_ >= bitmap_.size())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    const int64_t start_offset = row_id - start_row_id_;
-    if (OB_FAIL(bitmap_.next_valid_idx(start_offset, bitmap_.size() - start_offset, false, next_row_id))) {
-    } else if (-1 == next_row_id) {
-      ret = OB_ITER_END;
-    } else {
-      next_row_id += start_row_id_;
-    }
-  }
-  return ret;
-}
-
 int ObRowBitmap::bit_and(const common::ObBitmap &right)
 {
   int ret = OB_SUCCESS;

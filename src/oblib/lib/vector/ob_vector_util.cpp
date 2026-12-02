@@ -56,8 +56,7 @@ void ObVsagLogger::Error(const std::string& msg)
 
 void ObVsagLogger::Critical(const std::string& msg)
 {
-    ObString Log = ObString(msg.size(), msg.c_str());
-    LOG_ERROR_RET(OB_ERR_VSAG_RETURN_ERROR, "[Vsag]",K(Log));
+    ObVsagLogger::Error(msg);
 }
 
 int init_vasg_logger(void* logger)

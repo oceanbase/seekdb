@@ -186,47 +186,6 @@ int ObExprUniform::eval_next_real_value(const ObExpr &expr,
   return ret;
 }
 
-// No need to introduce a native number solution. just reuse double solution,
-// and convert the double result into number format
-int ObExprUniform::eval_next_number_value(const ObExpr &expr,
-                                          ObEvalCtx &ctx,
-                                          ObDatum &res_datum)
-{
-  int ret = OB_SUCCESS;
-  ObExprUniformRealCtx *uniform_ctx = NULL;
-  uint64_t op_id = expr.expr_ctx_id_;
-  ObExecContext &exec_ctx = ctx.exec_ctx_;
-
-  if (OB_FAIL(expr.eval_param_value(ctx))) {
-  } else if (OB_ISNULL(uniform_ctx = static_cast<ObExprUniformRealCtx *>(
-              exec_ctx.get_expr_op_ctx(op_id)))) {
-    if (OB_FAIL(exec_ctx.create_expr_op_ctx(op_id, uniform_ctx))) {
-    } else if (OB_ISNULL(uniform_ctx)) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else if (OB_FAIL(uniform_ctx->initialize(ctx, expr))) {
-    }
-  }
-
-  if (OB_SUCC(ret)) {
-    ObDatum &rand_val = expr.locate_param_datum(ctx, 2);
-    if (OB_UNLIKELY(rand_val.is_null())) {
-        res_datum.set_null();
-    } else {
-      int64_t	seed = rand_val.get_int();
-      double d = 0.0;
-      number::ObNumber res;
-      char local_buff[number::ObNumber::MAX_BYTE_LEN];
-      ObDataBuffer local_alloc(local_buff, number::ObNumber::MAX_BYTE_LEN);
-      if (OB_FAIL(uniform_ctx->generate_next_value(seed, d))) {
-      } else if (OB_FAIL(ObJsonBaseUtil::double_to_number(d, local_alloc, res))) {
-      } else {
-        res_datum.set_number(res);
-      }
-    }
-  }
-  return ret;
-}
-
 
 int ObExprUniform::cg_expr(ObExprCGCtx &expr_cg_ctx,
                            const ObRawExpr &raw_expr,

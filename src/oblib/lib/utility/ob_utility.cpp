@@ -38,12 +38,6 @@ int64_t lower_align(int64_t input, int64_t align)
   return ret;
 };
 
-int64_t upper_align(int64_t input, int64_t align)
-{
-  int64_t ret = input;
-  ret = (input + align - 1) & ~(align - 1);
-  return ret;
-};
 
 
 

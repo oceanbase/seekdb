@@ -90,9 +90,7 @@ impl PublishedCompletion {
         self.buffer.as_ref().map(AlignedBuffer::as_slice)
     }
     pub fn data(&self) -> Option<&[u8]> {
-        let buffer = self.buffer()?;
-        let end = self.window.end.min(self.transferred);
-        Some(&buffer[self.window.start.min(end)..end])
+        Some(completion_data(self.buffer()?, &self.window, self.transferred))
     }
 }
 struct Outcome {

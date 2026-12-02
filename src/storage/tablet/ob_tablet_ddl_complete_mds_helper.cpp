@@ -173,23 +173,6 @@ int ObTabletDDLCompleteArg::deserialize(const char *buf, const int64_t data_len,
   return ret;
 }
 
-int ObTabletDDLCompleteArg::from_mds_user_data(const ObTabletDDLCompleteMdsUserData &user_data)
-{
-  int ret = OB_SUCCESS;
-  if (!user_data.is_valid()) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(set_storage_schema(user_data.storage_schema_))) {
-  } else if (OB_FAIL(write_stat_.assign(user_data.write_stat_))) {
-  } else {
-    has_complete_ = user_data.has_complete_;
-    direct_load_type_ = user_data.direct_load_type_;
-    data_format_version_ = user_data.data_format_version_;
-    snapshot_version_ = user_data.snapshot_version_;
-    table_key_ = user_data.table_key_;
-  }
-  return ret;
-}
-
 int ObTabletDDLCompleteMdsHelper::process(const char* buf, const int64_t len, const share::SCN &scn,
                                           mds::BufferCtx &ctx, bool for_replay)
 {

@@ -269,12 +269,6 @@ int HnswIndexHandler::cal_distance_by_id(uint32_t len, uint32_t *dims, float *va
   }
   // TODO(ningxin.ning): support CalcDistanceById in sparse vector
   for (int i = 0; i < count && OB_SUCC(ret); ++i) {
-    // tl::expected<float, Error> result = index_->CalcDistanceById(query, ids[i]);
-    // if (result.has_value()) {
-    //   dist_tmp[i] = result.value();
-    // } else {
-    //   ret = vsag_errcode2ob(result.error().type);
-    // }
     dist_tmp[i] = 0.1;
   }
   dist = dist_tmp;

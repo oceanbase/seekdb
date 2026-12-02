@@ -40,7 +40,6 @@ class ObTabletHandle;
 class ObDDLMergeScheduler
 {
 public:
-  static int schedule_ddl_merge(ObLS *ls, ObTabletHandle &tablet_handle);
   static int schedule_tablet_ddl_major_merge(ObLS *ls, ObTabletHandle &tablet_handle);
 private:
   /* check need merge */

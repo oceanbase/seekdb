@@ -35,6 +35,45 @@ namespace sql
 const char* ObArrayExprUtils::DEFAULT_CAST_TYPE_NAME = "ARRAY(FLOAT)";
 const ObString ObArrayExprUtils::DEFAULT_CAST_TYPE_STR = ObString::make_string(DEFAULT_CAST_TYPE_NAME);
 
+int ObArrayExprUtils::eval_ivf_vector_arg(const ObExpr &expr, ObEvalCtx &eval_ctx, ObDatum &expr_datum)
+{
+  int ret = OB_SUCCESS;
+  ObDatum *datum = nullptr;
+  if (OB_FAIL(expr.args_[0]->eval(eval_ctx, datum))) {
+  } else if (OB_ISNULL(datum)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (datum->is_null()) {
+    expr_datum.set_null();
+  } else {
+    expr_datum.set_string(datum->get_string());
+  }
+  return ret;
+}
+
+int ObArrayExprUtils::calc_float_vector_result_type(ObExprResType &type, ObExprTypeCtx &type_ctx)
+{
+  ObDataType elem_type;
+  elem_type.meta_.set_float();
+  return calc_vector_result_type(type, type_ctx, elem_type);
+}
+
+int ObArrayExprUtils::calc_vector_result_type(
+    ObExprResType &type, ObExprTypeCtx &type_ctx, const ObDataType &elem_type)
+{
+  int ret = OB_SUCCESS;
+  ObSQLSessionInfo *session = const_cast<ObSQLSessionInfo *>(type_ctx.get_session());
+  ObExecContext *exec_ctx = OB_ISNULL(session) ? NULL : session->get_cur_exec_ctx();
+  uint16_t subschema_id;
+  if (OB_ISNULL(exec_ctx)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(exec_ctx->get_subschema_id_by_collection_elem_type(ObNestedType::OB_VECTOR_TYPE,
+                                                                        elem_type, subschema_id))) {
+  } else {
+    type.set_collection(subschema_id);
+  }
+  return ret;
+}
+
 int ObArrayExprUtils::get_type_vector(
     const ObExpr &expr,
     ObEvalCtx &ctx,
@@ -704,6 +743,77 @@ int ObArrayExprUtils::get_array_type_by_subschema_id(ObEvalCtx &ctx, const uint1
   return ret;
 }
 
+int ObArrayExprUtils::calc_array_size_result_type(ObExprResType &type, ObExprResType &type1,
+                                 common::ObExprTypeCtx &type_ctx)
+{
+  int ret = OB_SUCCESS;
+  ObSQLSessionInfo *session = const_cast<ObSQLSessionInfo *>(type_ctx.get_session());
+  ObExecContext *exec_ctx = OB_ISNULL(session) ? NULL : session->get_cur_exec_ctx();
+  ObCollectionTypeBase *coll_type = NULL;
+  if (OB_ISNULL(exec_ctx)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (type1.is_null()){
+    // do nothing
+  } else if (!ob_is_collection_sql_type(type1.get_type())) {
+    ret = OB_ERR_INVALID_TYPE_FOR_OP;
+    LOG_USER_ERROR(OB_ERR_INVALID_TYPE_FOR_OP, "ARRAY", ob_obj_type_str(type1.get_type()));
+  } else if (OB_FAIL(ObArrayExprUtils::get_coll_type_by_subschema_id(exec_ctx, type1.get_subschema_id(), coll_type))) {
+  } else if (coll_type->type_id_ != ObNestedType::OB_ARRAY_TYPE && coll_type->type_id_ != ObNestedType::OB_VECTOR_TYPE) {
+    ret = OB_ERR_INVALID_TYPE_FOR_OP;
+  }
+  if (OB_SUCC(ret)) {
+    type.set_uint32();
+    type.set_scale(common::ObAccuracy::DDL_DEFAULT_ACCURACY[common::ObUInt32Type].scale_);
+    type.set_precision(common::ObAccuracy::DDL_DEFAULT_ACCURACY[common::ObUInt32Type].precision_);
+  }
+  return ret;
+}
+
+int ObArrayExprUtils::calc_array_combination_result_type(ObExprResType &type, ObExprResType *types_stack,
+                                        int64_t param_num, common::ObExprTypeCtx &type_ctx)
+{
+  int ret = OB_SUCCESS;
+  ObSQLSessionInfo *session = const_cast<ObSQLSessionInfo *>(type_ctx.get_session());
+  ObExecContext *exec_ctx = OB_ISNULL(session) ? NULL : session->get_cur_exec_ctx();
+  bool is_null_res = false;
+  ObExprResType deduce_type = types_stack[0];
+
+  if (OB_ISNULL(exec_ctx)) {
+    ret = OB_ERR_UNEXPECTED;
+  }
+  for (int64_t i = 0; i < param_num && OB_SUCC(ret); i++) {
+    ObCollectionTypeBase *coll_type = NULL;
+    if (types_stack[i].is_null()) {
+      is_null_res = true;
+    } else if (!ob_is_collection_sql_type(types_stack[i].get_type())) {
+      ret = OB_ERR_INVALID_TYPE_FOR_OP;
+    } else if (OB_FAIL(ObArrayExprUtils::get_coll_type_by_subschema_id(exec_ctx, types_stack[i].get_subschema_id(), coll_type))) {
+    } else if (coll_type->type_id_ != ObNestedType::OB_ARRAY_TYPE && coll_type->type_id_ != ObNestedType::OB_VECTOR_TYPE) {
+      ret = OB_ERR_INVALID_TYPE_FOR_OP;
+    } else if (i > 0 && !is_null_res && OB_FAIL(ObExprResultTypeUtil::get_array_calc_type(exec_ctx, deduce_type, types_stack[i], deduce_type))) {
+    }
+  } // end for
+
+  if (OB_FAIL(ret)) {
+  } else if (is_null_res) {
+    type.set_null();
+  } else {
+    uint32_t depth = 0;
+    ObDataType res_elem_type;
+    bool is_vec = false;
+    if (OB_FAIL(ObArrayExprUtils::get_array_element_type(exec_ctx, deduce_type.get_subschema_id(), res_elem_type, depth, is_vec))) {
+    } else if (is_vec) {
+      ret = OB_ERR_INVALID_TYPE_FOR_OP;
+    } else {
+      type.set_collection(deduce_type.get_subschema_id());
+      for (int64_t i = 0; i < param_num; i++) {
+        types_stack[i].set_calc_meta(deduce_type);
+      }
+    }
+  }
+  return ret;
+}
+
 int ObArrayExprUtils::get_coll_type_by_subschema_id(ObExecContext *exec_ctx, const uint16_t subschema_id, ObCollectionTypeBase *&coll_type)
 {
   int ret = OB_SUCCESS;
@@ -1087,27 +1197,6 @@ template int ObArrayExprUtils::raw_check_minus<int8_t>(const int8_t &res, const 
 template int ObArrayExprUtils::raw_check_minus<int16_t>(const int16_t &res, const int16_t &l, const int16_t &r);
 template int ObArrayExprUtils::raw_check_minus<int32_t>(const int32_t &res, const int32_t &l, const int32_t &r);
 
-template <typename T>
-int ObArrayExprUtils::calc_fixed_size_key_index(ObIArrayType *src_key_arr, uint32_t *idx_arr, uint32_t &idx_count)
-{
-  int ret = OB_SUCCESS;
-  std::map<T, uint32_t> key_idx;
-  ObArrayFixedSize<T> *key_arr = static_cast<ObArrayFixedSize<T> *>(src_key_arr);
-  for (uint32_t i = 0; i < src_key_arr->size(); i++) {
-    if (key_arr->is_null(i)) {
-      idx_arr[0] = i;
-      idx_count = 1;
-    } else {
-      key_idx[(*key_arr)[i]] = i;
-    }
-  }
-  typename std::map<T, uint32_t>::iterator it = key_idx.begin();
-  for (; it != key_idx.end() && OB_SUCC(ret); ++it) {
-    idx_arr[idx_count++] = it->second;
-  }
-  return ret;
-}
-
 int ObArrayExprUtils::get_collection_raw_data(
     ObIAllocator &allocator,
     const ObObjMeta &meta,
@@ -1143,47 +1232,6 @@ int ObArrayExprUtils::convert_to_string(common::ObIAllocator &allocator, ObEvalC
   return ret;
 }
 
-int ObArrayExprUtils::calc_collection_hash_val(
-    const ObObjMeta &meta, const void *data, ObLength len,
-    hash_algo hash_func, uint64_t seed, uint64_t &hash_val,
-    const ObDatumAccessContext *access_ctx)
-{
-  int ret = OB_SUCCESS;
-  ObString bin_str;
-  common::ObArenaAllocator allocator(ObModIds::OB_LOB_READER, OB_MALLOC_NORMAL_BLOCK_SIZE);
-  if (OB_FAIL(get_collection_raw_data(
-          allocator, meta, data, len, bin_str, access_ctx))) {
-  } else {
-     hash_val = seed;
-    if (bin_str.length() > 0) {
-      hash_val = ObCharset::hash(CS_TYPE_BINARY, bin_str.ptr(), bin_str.length(), seed, false, hash_func);
-    }
-  }
-  return ret;
-}
-
-int ObArrayExprUtils::collection_compare(const ObObjMeta &l_meta, const ObObjMeta &r_meta,
-                                         const void *l_v, const ObLength l_len,
-                                         const void *r_v, const ObLength r_len,
-                                         int &cmp_ret,
-                                         const ObDatumAccessContext *access_ctx)
-{
-  int ret = OB_SUCCESS;
-  ObString l_data;
-  ObString r_data;
-  common::ObArenaAllocator allocator(ObModIds::OB_LOB_READER, OB_MALLOC_NORMAL_BLOCK_SIZE);
-  if (OB_FAIL(get_collection_raw_data(
-          allocator, l_meta, l_v, l_len, l_data, access_ctx))) {
-  } else if (OB_FAIL(get_collection_raw_data(
-                 allocator, r_meta, r_v, r_len, r_data, access_ctx))) {
-  } else {
-    cmp_ret = ObCharset::strcmpsp(CS_TYPE_BINARY, l_data.ptr(), l_data.length(), r_data.ptr(),
-                                    r_data.length(), false);
-    cmp_ret = (cmp_ret > 0 ? 1 : (cmp_ret < 0 ? -1 : 0));
-  }
-  return ret;
-}
-
 
 // collection object is read only
 int ObArrayExprUtils::get_collection_obj(ObEvalCtx &ctx, const uint16_t subschema_id, ObIArrayType *&res)
@@ -1206,26 +1254,6 @@ int ObArrayExprUtils::get_collection_obj(ObEvalCtx &ctx, const uint16_t subschem
   return ret;
 }
 
-
-int ObArrayExprUtils::calc_string_key_index(ObIArrayType *src_key_arr, uint32_t *idx_arr, uint32_t &idx_count)
-{
-  int ret = OB_SUCCESS;
-  std::map<ObString, uint32_t> key_idx;
-  ObArrayBinary *key_arr = static_cast<ObArrayBinary *>(src_key_arr);
-  for (uint32_t i = 0; i < src_key_arr->size() && OB_SUCC(ret); i++) {
-    if (key_arr->is_null(i)) {
-      idx_arr[0] = i;
-      idx_count = 1;
-    } else {
-      key_idx[(*key_arr)[i]] = i;
-    }
-  }
-  std::map<ObString, uint32_t>::iterator it = key_idx.begin();
-  for (; it != key_idx.end() && OB_SUCC(ret); ++it) {
-    idx_arr[idx_count++] = it->second;
-  }
-  return ret;
-}
 
 
 } // sql

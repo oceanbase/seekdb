@@ -46,6 +46,7 @@ class ObDDLService;
 }
 namespace sql
 {
+namespace peg { struct Node; }
 class ObColumnRefRawExpr;
 class ObDMLStmt;
 class ObExecContext;
@@ -481,7 +482,8 @@ public:
       int64_t extra_info_max_size,
       int64_t& extra_info_actual_size);
   static int update_param_extra_actual_size(const schema::ObTableSchema &data_schema, schema::ObTableSchema &index_schema);
-  static int check_vec_index_param(const ParseNode *option_node,
+  static int check_vec_index_param(const sql::peg::Node &option_node,
+      const ObString &parameter_text,
       common::ObIAllocator &allocator,
       const schema::ObTableSchema &tbl_schema,
       ObString &index_params,
@@ -494,9 +496,9 @@ public:
       ObVectorIndexParam &param,
       const bool set_default=true);
   static int parse_time_string_to_seconds(const ObString &time_str, int64_t &seconds);
-  static int resolve_query_param(
-      const ParseNode *option_node,
-      ObVectorIndexQueryParam& query_param);
+  static int resolve_query_param(const ObString &name,
+                                 const ObString &value,
+                                 ObVectorIndexQueryParam &query_param);
   static int get_vector_from_text_by_embedding(
       ObIAllocator &allocator,
       const ObString &query_text,
@@ -527,9 +529,6 @@ public:
       const ObString &new_add_param,
       ObIAllocator &allocator,
       ObString &current_index_param);
-  static int get_index_name_prefix(
-      const schema::ObTableSchema &index_schema,
-      ObString &prefix);
   static int check_ivf_lob_inrow_threshold(
     const ObString &database_name,
     const ObString &table_name,
@@ -603,11 +602,6 @@ public:
       const uint64_t column_id,
       uint64_t &tid,
       const bool allow_unavailable = false);
-  static int check_hybrid_embedded_vec_table_readable(
-      share::schema::ObSchemaGetterGuard *schema_guard,
-      const schema::ObTableSchema &data_table_schema,
-      uint64_t &tid,
-      const bool allow_unavailable = false);
   static int check_hybrid_embedded_vec_cid_table_readable(
       share::schema::ObSchemaGetterGuard *schema_guard,
       const schema::ObTableSchema &data_table_schema,
@@ -627,12 +621,6 @@ public:
       const schema::ObIndexType index_type,
       const int64_t col_id, // index col id
       uint64_t &tid);
-  static int get_vector_index_tids(
-      share::schema::ObSchemaGetterGuard *schema_guard,
-      const schema::ObTableSchema &data_table_schema,
-      const schema::ObIndexType index_type,
-      const int64_t col_id,
-      ObIArray<IvfIndexTableInfo> &tids);
   static int get_latest_avaliable_index_tids_for_hnsw(
     share::schema::ObSchemaGetterGuard *schema_guard,
     const schema::ObTableSchema &data_table_schema,
@@ -906,7 +894,7 @@ private:
       const schema::ObColumnSchemaV2 *&new_column,
       const schema::ObColumnSchemaV2 *cur_column);
   static int check_index_param(
-      const ParseNode *option_node,
+      const sql::peg::Node &option_node,
       common::ObIAllocator &allocator,
       const int64_t vector_dim,
       const bool is_sparse_vec,

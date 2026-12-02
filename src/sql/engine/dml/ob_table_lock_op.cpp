@@ -402,8 +402,7 @@ OB_INLINE int ObTableLockOp::get_next_batch_from_child(const int64_t max_row_cnt
   clear_evaluated_flag();
   if (OB_FAIL(child_->get_next_batch(max_row_cnt, child_brs))) {
   } else if (OB_LIKELY(!child_brs->end_ && child_brs->size_ > 0)) {
-    PRINT_VECTORIZED_ROWS(SQL, TRACE, eval_ctx_, child_->get_spec().output_, child_brs->size_,
-                         child_brs->skip_);
+    LOG_TRACE("fetched batch for row locking", "row_count", child_brs->size_);
   }
   return ret;
 }

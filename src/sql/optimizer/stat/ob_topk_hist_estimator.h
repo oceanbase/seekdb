@@ -112,7 +112,6 @@ class ObTopKFrequencyHistograms
     int shrink_topk_items();
     int add_top_k_frequency_item(const ObObj &obj, int64_t repeat_cnt);
     int add_top_k_frequency_item(uint64_t datum_hash, const ObDatum &datum);
-    int add_batch_items(const char **payloads, int32_t *lens, uint64_t *hash_val, int64_t batch_cnt);
     int merge_distribute_top_k_fre_items(const ObObj &obj);
     void set_window_size(int64_t window_size) { window_size_ = window_size; }
     void set_item_size(int64_t item_size) { item_size_ = item_size; }

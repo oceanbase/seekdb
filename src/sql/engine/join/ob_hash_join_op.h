@@ -18,6 +18,7 @@
 #define SRC_SQL_ENGINE_JOIN_OB_HASH_JOIN_OP_H_
 
 #include "sql/engine/join/ob_join_op.h"
+#include "sql/engine/ob_sql_workarea_allocator.h"
 #include "share/datum/ob_datum_funcs.h"
 #include "sql/engine/join/ob_hash_join_basic.h"
 #include "lib/container/ob_bit_set.h"
@@ -1271,7 +1272,8 @@ inline int ObHashJoinOp::init_mem_context()
     lib::ContextParam param;
     param.set_properties(lib::USE_TL_PAGE_OPTIONAL)
       .set_mem_attr(common::ObModIds::OB_ARENA_HASH_JOIN,
-                     common::ObCtxIds::WORK_AREA);
+                     common::ObCtxIds::WORK_AREA)
+      .set_malloc_backing(get_workarea_backing_allocator());
     if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(mem_context_, param))) {
     } else if (OB_ISNULL(mem_context_)) {
       ret = OB_ERR_UNEXPECTED;

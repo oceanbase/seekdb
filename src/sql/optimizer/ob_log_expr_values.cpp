@@ -184,19 +184,7 @@ int ObLogExprValues::compute_op_ordering()
 
 int ObLogExprValues::est_cost()
 {
-  int ret = OB_SUCCESS;
-  double card = 0.0;
-  double op_cost = 0.0;
-  double cost = 0.0;
-  EstimateCostInfo param;
-  param.need_parallel_ = get_parallel();
-  if (OB_FAIL(do_re_est_cost(param, card, op_cost, cost))) {
-  } else {
-    set_card(card);
-    set_op_cost(op_cost);
-    set_cost(cost);
-  }
-  return ret;
+  return set_estimated_cost_from_reestimate();
 }
 
 int ObLogExprValues::do_re_est_cost(EstimateCostInfo &param, double &card, double &op_cost, double &cost)
@@ -488,13 +476,7 @@ int ObLogExprValues::inner_replace_op_exprs(ObRawExprReplacer &replacer)
 
 int ObLogExprValues::compute_op_parallel_info()
 {
-  int ret = common::OB_SUCCESS;
-  if (get_num_of_child() == 0) {
-    ret = set_parallel_info_for_match_all();
-  } else {
-    ret = ObLogicalOperator::compute_op_parallel_info();
-  }
-  return ret;
+  return compute_values_parallel_info();
 }
 
 int ObLogExprValues::is_my_fixed_expr(const ObRawExpr *expr, bool &is_fixed)

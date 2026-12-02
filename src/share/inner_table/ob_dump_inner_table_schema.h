@@ -38,7 +38,6 @@ public:
   static int strip(ObSqlString &str, const char c);
   static int table_name2tid(const ObString &table_name, ObSqlString &tid);
   static int table_name2tname(const ObString &table_name, ObSqlString &tname);
-  static int table_name2schema_version(const schema::ObTableSchema &table, ObSqlString &schema_version);
 };
 class ObInnerTableSchemaDumper
 {

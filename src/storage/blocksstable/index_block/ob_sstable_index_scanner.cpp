@@ -285,12 +285,10 @@ int ObSSTableIndexBlockLevelScanner::advance_to(const ObDatumRowkey &rowkey, con
     ret = OB_ITER_END;
   }
 
-#ifndef OB_BUILD_PACKAGE
   if (FAILEDx(rowkey.compare(query_range_.start_key_, *datum_utils_, cmp_ret))) {
   } else if (OB_UNLIKELY(cmp_ret < 0)) {
     ret = OB_INVALID_ARGUMENT;
   }
-#endif
   bool prefetched = false;
   if (FAILEDx(last_prefetch_key_.compare(rowkey, *datum_utils_, cmp_ret))) {
   } else if (cmp_ret > 0 || (cmp_ret == 0 && inclusive)) {

@@ -500,6 +500,84 @@ int ObHNSWIndexRowIterator::get_next_row(
   return ret;
 }
 
+void ObIVFBaseRowIterator::init_row_layout(const ObVectorIndexTabletContext &context)
+{
+  rowkey_cnt_ = context.rowkey_cnt_;
+  column_cnt_ = context.column_cnt_;
+  snapshot_version_ = context.snapshot_version_;
+  lob_inrow_threshold_ = context.lob_inrow_threshold_;
+  tablet_id_ = context.tablet_id_;
+}
+
+int ObIVFBaseRowIterator::ensure_row_buffer()
+{
+  int ret = OB_SUCCESS;
+  if (current_row_.get_column_count() <= 0
+      && OB_FAIL(current_row_.init(iter_allocator_, column_cnt_))) {
+  } else if (OB_UNLIKELY(current_row_.get_column_count() != column_cnt_)) {
+    ret = OB_ERR_UNEXPECTED;
+  }
+  return ret;
+}
+
+bool ObIVFBaseRowIterator::has_invalid_vector_columns(int32_t id_column, int32_t vector_column) const
+{
+  return id_column < 0 || id_column >= current_row_.get_column_count()
+      || vector_column < 0 || vector_column >= current_row_.get_column_count();
+}
+
+int ObIVFBaseRowIterator::prepare_vector_datums(
+    float *vector, int64_t dim, ObString &vector_value, ObString &id_value)
+{
+  int ret = OB_SUCCESS;
+  ObString data;
+  data.assign(reinterpret_cast<char *>(vector), static_cast<int64_t>(sizeof(float) * dim));
+  char *id_buffer = nullptr;
+  if (OB_FAIL(sql::ObArrayExprUtils::set_array_res(nullptr, data.length(), row_allocator_, vector_value, data.ptr()))) {
+  } else if (OB_ISNULL(id_buffer = static_cast<char *>(row_allocator_.alloc(OB_DOC_ID_COLUMN_BYTE_LENGTH)))) {
+    ret = OB_ALLOCATE_MEMORY_FAILED;
+  } else {
+    id_value.assign_buffer(id_buffer, OB_DOC_ID_COLUMN_BYTE_LENGTH);
+  }
+  return ret;
+}
+
+int ObIVFBaseRowIterator::encode_center_row_id(const ObString &vector_value, ObString &id_value)
+{
+  int ret = OB_SUCCESS;
+  ObCenterId center_id(tablet_id_.id(), cur_row_pos_ + 1);
+  if (OB_FAIL(ObVectorKmeansClusterHelper::set_center_id_to_string(center_id, id_value))) {
+  } else if (vector_value.length() > lob_inrow_threshold_ || id_value.length() > lob_inrow_threshold_) {
+    ret = OB_ERR_UNEXPECTED;
+  }
+  return ret;
+}
+
+void ObIVFBaseRowIterator::fill_metadata_row(
+    int32_t id_column, int32_t vector_column, const ObString &id_value, const ObString &vector_value)
+{
+  for (int64_t i = 0; i < current_row_.get_column_count(); ++i) {
+    if (vector_column == i) {
+      current_row_.storage_datums_[i].set_string(vector_value);
+    } else if (id_column == i) {
+      current_row_.storage_datums_[i].set_string(id_value);
+    } else if (rowkey_cnt_ == i) {
+      current_row_.storage_datums_[i].set_int(-snapshot_version_);
+    } else if (rowkey_cnt_ + 1 == i) {
+      current_row_.storage_datums_[i].set_int(0);
+    } else {
+      current_row_.storage_datums_[i].set_null();
+    }
+  }
+}
+
+void ObIVFBaseRowIterator::finish_row(blocksstable::ObDatumRow *&datum_row)
+{
+  current_row_.row_flag_.set_flag(ObDmlFlag::DF_INSERT);
+  datum_row = &current_row_;
+  cur_row_pos_++;
+}
+
 int ObIVFCenterRowIterator::init(
     ObVectorIndexTabletContext &context)
 {
@@ -507,14 +585,10 @@ int ObIVFCenterRowIterator::init(
   if (OB_UNLIKELY(is_inited_)) {
     ret = OB_INIT_TWICE;
   } else {
-    rowkey_cnt_ = context.rowkey_cnt_;
-    column_cnt_ = context.column_cnt_;
-    snapshot_version_ = context.snapshot_version_;
+    init_row_layout(context);
     index_type_ = context.index_type_;
     center_id_col_idx_ = context.center_id_col_idx_;
     center_vector_col_idx_ = context.center_vector_col_idx_;
-    tablet_id_ = context.tablet_id_;
-    lob_inrow_threshold_ = context.lob_inrow_threshold_;
     helper_ = static_cast<ObIvfFlatBuildHelper *>(context.helper_);
     vec_dim_ = context.vec_dim_;
     is_inited_ = true;
@@ -534,50 +608,31 @@ int ObIVFCenterRowIterator::get_next_row(
     ret = OB_NOT_INIT;
   } else if (OB_ISNULL(executor = helper->get_kmeans_ctx())) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (current_row_.get_column_count() <= 0
-    && OB_FAIL(current_row_.init(iter_allocator_, request_cnt))) {
-  } else if (OB_UNLIKELY(current_row_.get_column_count() != request_cnt)) {
-    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(ensure_row_buffer())) {
   } else if (cur_row_pos_ >= executor->get_centers_count()) {
     ret = OB_ITER_END;
-  } else if (center_id_col_idx_ < 0 || center_id_col_idx_ >= current_row_.get_column_count() ||
-             center_vector_col_idx_ < 0 || center_vector_col_idx_ >= current_row_.get_column_count()) {
+  } else if (has_invalid_vector_columns(center_id_col_idx_, center_vector_col_idx_)) {
     ret = OB_ERR_UNEXPECTED;
   } else {
-    ObString data_str;
     ObString vec_res;
+    ObString cid_str;
     float *center_vector = nullptr;
     int64_t dim = executor->get_centers_dim();
-    int64_t buf_len = OB_DOC_ID_COLUMN_BYTE_LENGTH;
-    char *buf = nullptr;
     row_allocator_.reuse();
     if (OB_FAIL(executor->get_center(cur_row_pos_, center_vector))) {
+    } else if (OB_FAIL(prepare_vector_datums(center_vector, dim, vec_res, cid_str))) {
+    } else if (OB_FAIL(encode_center_row_id(vec_res, cid_str))) {
     } else {
-      data_str.assign(reinterpret_cast<char *>(center_vector), static_cast<int64_t>(sizeof(float) * dim));
-      if (OB_FAIL(sql::ObArrayExprUtils::set_array_res(nullptr, data_str.length(), row_allocator_, vec_res, data_str.ptr()))) {
-      } else if (OB_ISNULL(buf = static_cast<char*>(row_allocator_.alloc(buf_len)))) {
-        ret = OB_ALLOCATE_MEMORY_FAILED;
-      } else {
-        ObString cid_str(buf_len, 0, buf);
-        ObCenterId center_id(tablet_id_.id(), cur_row_pos_ + 1);
-        if (OB_FAIL(ObVectorKmeansClusterHelper::set_center_id_to_string(center_id, cid_str))) {
-        } else if (vec_res.length() > lob_inrow_threshold_ || cid_str.length() > lob_inrow_threshold_) {
-          ret = OB_ERR_UNEXPECTED;
-        } else {
-          for (int64_t idx = rowkey_cnt_ + extra_rowkey_cnt; idx < request_cnt; ++idx) {
-            if (idx != center_id_col_idx_ && idx != center_vector_col_idx_) {
-              current_row_.storage_datums_[idx].set_null(); // set null part key
-            }
-          }
-          current_row_.storage_datums_[center_vector_col_idx_].set_string(vec_res);
-          current_row_.storage_datums_[center_id_col_idx_].set_string(cid_str);
-          current_row_.storage_datums_[rowkey_cnt_].set_int(-snapshot_version_);
-          current_row_.storage_datums_[rowkey_cnt_ + 1].set_int(0);
-          current_row_.row_flag_.set_flag(ObDmlFlag::DF_INSERT);
-          datum_row = &current_row_;
-          cur_row_pos_++;
+      for (int64_t idx = rowkey_cnt_ + extra_rowkey_cnt; idx < request_cnt; ++idx) {
+        if (idx != center_id_col_idx_ && idx != center_vector_col_idx_) {
+          current_row_.storage_datums_[idx].set_null(); // set null part key
         }
       }
+      current_row_.storage_datums_[center_vector_col_idx_].set_string(vec_res);
+      current_row_.storage_datums_[center_id_col_idx_].set_string(cid_str);
+      current_row_.storage_datums_[rowkey_cnt_].set_int(-snapshot_version_);
+      current_row_.storage_datums_[rowkey_cnt_ + 1].set_int(0);
+      finish_row(datum_row);
     }
   }
   return ret;
@@ -589,14 +644,10 @@ int ObIVFSq8MetaRowIterator::init(ObVectorIndexTabletContext &context)
   if (OB_UNLIKELY(is_inited_)) {
     ret = OB_INIT_TWICE;
   } else {
-    rowkey_cnt_ = context.rowkey_cnt_;
-    column_cnt_ = context.column_cnt_;
-    snapshot_version_ = context.snapshot_version_;
+    init_row_layout(context);
     meta_id_col_idx_ = context.meta_id_col_idx_;
     meta_vector_col_idx_ = context.meta_vector_col_idx_;
-    tablet_id_ = context.tablet_id_;
     vec_dim_ = context.vec_dim_;
-    lob_inrow_threshold_ = context.lob_inrow_threshold_;
     helper_ = static_cast<ObIvfSq8BuildHelper *>(context.helper_);
     is_inited_ = true;
   }
@@ -607,58 +658,26 @@ int ObIVFSq8MetaRowIterator::get_next_row(
     blocksstable::ObDatumRow *&datum_row)
 {
   int ret = OB_SUCCESS;
-  const int64_t request_cnt = column_cnt_;
   ObIvfSq8BuildHelper *helper = helper_;
   if (OB_UNLIKELY(!is_inited_)) {
     ret = OB_NOT_INIT;
-  } else if (current_row_.get_column_count() <= 0
-    && OB_FAIL(current_row_.init(iter_allocator_, request_cnt))) {
-  } else if (OB_UNLIKELY(current_row_.get_column_count() != request_cnt)) {
-    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(ensure_row_buffer())) {
   } else if (cur_row_pos_ >= ObIvfConstant::SQ8_META_ROW_COUNT) {
     ret = OB_ITER_END;
-  } else if (meta_id_col_idx_ < 0 || meta_id_col_idx_ >= current_row_.get_column_count() ||
-             meta_vector_col_idx_ < 0 || meta_vector_col_idx_ >= current_row_.get_column_count()) {
+  } else if (has_invalid_vector_columns(meta_id_col_idx_, meta_vector_col_idx_)) {
     ret = OB_ERR_UNEXPECTED;
   } else {
-    ObString data_str;
     ObString vec_res;
+    ObString cid_str;
     float *cur_vector = nullptr;
-    int64_t buf_len = OB_DOC_ID_COLUMN_BYTE_LENGTH;
-    char *buf = nullptr;
     row_allocator_.reuse();
+    // Encode min, max and step as center IDs 1, 2 and 3.
     if (OB_FAIL(helper->get_result(cur_row_pos_, cur_vector))) {
+    } else if (OB_FAIL(prepare_vector_datums(cur_vector, vec_dim_, vec_res, cid_str))) {
+    } else if (OB_FAIL(encode_center_row_id(vec_res, cid_str))) {
     } else {
-      data_str.assign(reinterpret_cast<char *>(cur_vector), static_cast<int64_t>(sizeof(float) * vec_dim_));
-      if (OB_FAIL(sql::ObArrayExprUtils::set_array_res(nullptr, data_str.length(), row_allocator_, vec_res, data_str.ptr()))) {
-      } else if (OB_ISNULL(buf = static_cast<char*>(row_allocator_.alloc(buf_len)))) {
-        ret = OB_ALLOCATE_MEMORY_FAILED;
-      } else {
-        ObString cid_str(buf_len, 0, buf);
-        // reuse center_id encode, min: 1, max: 2, step: 3
-        ObCenterId center_id(tablet_id_.id(), cur_row_pos_ + 1);
-        if (OB_FAIL(ObVectorKmeansClusterHelper::set_center_id_to_string(center_id, cid_str))) {
-        } else if (vec_res.length() > lob_inrow_threshold_ || cid_str.length() > lob_inrow_threshold_) {
-          ret = OB_ERR_UNEXPECTED;
-        } else {
-          for (int64_t i = 0; i < current_row_.get_column_count(); ++i) {
-            if (meta_vector_col_idx_ == i) {
-              current_row_.storage_datums_[meta_vector_col_idx_].set_string(vec_res);
-            } else if (meta_id_col_idx_ == i) {
-              current_row_.storage_datums_[meta_id_col_idx_].set_string(cid_str);
-            } else if (rowkey_cnt_ == i) {
-              current_row_.storage_datums_[i].set_int(-snapshot_version_);
-            } else if (rowkey_cnt_ + 1 == i) {
-              current_row_.storage_datums_[i].set_int(0);
-            } else {
-              current_row_.storage_datums_[i].set_null(); // set part key null
-            }
-          }
-          current_row_.row_flag_.set_flag(ObDmlFlag::DF_INSERT);
-          datum_row = &current_row_;
-          cur_row_pos_++;
-        }
-      }
+      fill_metadata_row(meta_id_col_idx_, meta_vector_col_idx_, cid_str, vec_res);
+      finish_row(datum_row);
     }
   }
   return ret;
@@ -671,15 +690,11 @@ int ObIVFPqRowIterator::init(
   if (OB_UNLIKELY(is_inited_)) {
     ret = OB_INIT_TWICE;
   } else {
-    rowkey_cnt_ = context.rowkey_cnt_;
-    column_cnt_ = context.column_cnt_;
-    snapshot_version_ = context.snapshot_version_;
+    init_row_layout(context);
     pq_center_vector_col_idx_ = context.pq_center_vector_col_idx_;
     pq_center_id_col_idx_ = context.pq_center_id_col_idx_;
     vec_dim_ = context.vec_dim_;
     helper_ = static_cast<ObIvfPqBuildHelper *>(context.helper_);
-    tablet_id_ = context.tablet_id_;
-    lob_inrow_threshold_ = context.lob_inrow_threshold_;
     is_inited_ = true;
   }
   return ret;
@@ -690,61 +705,34 @@ int ObIVFPqRowIterator::get_next_row(
 {
   int ret = OB_SUCCESS;
   ObMultiKmeansExecutor *executor = nullptr;
-  const int64_t request_cnt = column_cnt_;
   ObIvfPqBuildHelper *helper = helper_;
   if (OB_ISNULL(executor = helper->get_kmeans_ctx())) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (current_row_.get_column_count() <= 0
-    && OB_FAIL(current_row_.init(iter_allocator_, request_cnt))) {
-  } else if (OB_UNLIKELY(current_row_.get_column_count() != request_cnt)) {
-    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(ensure_row_buffer())) {
   } else if (cur_row_pos_ >= executor->get_total_centers_count()) {
     ret = OB_ITER_END;
-  } else if (pq_center_id_col_idx_ < 0 || pq_center_id_col_idx_ >= current_row_.get_column_count() ||
-             pq_center_vector_col_idx_ < 0 || pq_center_vector_col_idx_ >= current_row_.get_column_count()) {
+  } else if (has_invalid_vector_columns(pq_center_id_col_idx_, pq_center_vector_col_idx_)) {
     ret = OB_ERR_UNEXPECTED;
   } else {
-    ObString data_str;
     ObString vec_res;
+    ObString pq_cid_str;
     float *center_vector = nullptr;
     int64_t dim = executor->get_centers_dim();
-    int64_t buf_len = OB_DOC_ID_COLUMN_BYTE_LENGTH;
-    char *buf = nullptr;
     int64_t center_count_per_kmeans = executor->get_centers_count_per_kmeans();
     row_allocator_.reuse();
     if (center_count_per_kmeans == 0) {
       ret = OB_ERR_UNEXPECTED;
     } else if (OB_FAIL(executor->get_center(cur_row_pos_, center_vector))) {
+    } else if (OB_FAIL(prepare_vector_datums(center_vector, dim, vec_res, pq_cid_str))) {
     } else {
-      data_str.assign(reinterpret_cast<char *>(center_vector), static_cast<int64_t>(sizeof(float) * dim));
-      if (OB_FAIL(sql::ObArrayExprUtils::set_array_res(nullptr, data_str.length(), row_allocator_, vec_res, data_str.ptr()))) {
-      } else if (OB_ISNULL(buf = static_cast<char*>(row_allocator_.alloc(buf_len)))) {
-        ret = OB_ALLOCATE_MEMORY_FAILED;
+      // row_i = pq_centers[m_id - 1][center_id - 1] since m_id and center_id start from 1
+      ObPqCenterId pq_center_id(tablet_id_.id(), cur_row_pos_ / center_count_per_kmeans + 1, cur_row_pos_ % center_count_per_kmeans + 1);
+      if (OB_FAIL(ObVectorKmeansClusterHelper::set_pq_center_id_to_string(pq_center_id, pq_cid_str))) {
+      } else if (vec_res.length() > lob_inrow_threshold_ || pq_cid_str.length() > lob_inrow_threshold_) {
+        ret = OB_ERR_UNEXPECTED;
       } else {
-        ObString pq_cid_str(buf_len, 0, buf);
-        // row_i = pq_centers[m_id - 1][center_id - 1] since m_id and center_id start from 1
-        ObPqCenterId pq_center_id(tablet_id_.id(), cur_row_pos_ / center_count_per_kmeans + 1, cur_row_pos_ % center_count_per_kmeans + 1);
-        if (OB_FAIL(ObVectorKmeansClusterHelper::set_pq_center_id_to_string(pq_center_id, pq_cid_str))) {
-        } else if (vec_res.length() > lob_inrow_threshold_ || pq_cid_str.length() > lob_inrow_threshold_) {
-          ret = OB_ERR_UNEXPECTED;
-        } else {
-          for (int64_t i = 0; i < current_row_.get_column_count(); ++i) {
-            if (pq_center_vector_col_idx_ == i) {
-              current_row_.storage_datums_[i].set_string(vec_res);
-            } else if (pq_center_id_col_idx_ == i) {
-              current_row_.storage_datums_[i].set_string(pq_cid_str);
-            } else if (rowkey_cnt_ == i) {
-              current_row_.storage_datums_[i].set_int(-snapshot_version_);
-            } else if (rowkey_cnt_ + 1 == i) {
-              current_row_.storage_datums_[i].set_int(0);
-            } else {
-              current_row_.storage_datums_[i].set_null(); // set part key null
-            }
-          }
-          current_row_.row_flag_.set_flag(ObDmlFlag::DF_INSERT);
-          datum_row = &current_row_;
-          cur_row_pos_++;
-        }
+        fill_metadata_row(pq_center_id_col_idx_, pq_center_vector_col_idx_, pq_cid_str, vec_res);
+        finish_row(datum_row);
       }
     }
   }
@@ -1077,6 +1065,20 @@ int ObVectorIndexWriteMacroBaseOperator::init(const ObTabletID &tablet_id)
   return ret;
 }
 
+int ObVectorIndexWriteMacroBaseOperator::execute_write(
+    const ObChunk &input_chunk,
+    ResultState &result_state,
+    ObChunk &output_chunk,
+    ObVectorIndexRowIterator &iter)
+{
+  int ret = OB_SUCCESS;
+  output_chunk.reset();
+  result_state = ObPipelineOperator::NEED_MORE_INPUT;
+  if (OB_FAIL(write(input_chunk, iter))) {
+  }
+  return ret;
+}
+
 int ObVectorIndexWriteMacroBaseOperator::write(const ObChunk &input_chunk, ObVectorIndexRowIterator &iter)
 {
   int ret = OB_SUCCESS;
@@ -1124,27 +1126,6 @@ int ObVectorIndexWriteMacroBaseOperator::write(const ObChunk &input_chunk, ObVec
       slice_writer->~ObTabletSliceWriter();
       slice_writer = nullptr;
     }
-  }
-  return ret;
-}
-
-int ObHNSWIndexWriteMacroOperator::init(const ObTabletID &tablet_id)
-{
-  int ret = OB_SUCCESS;
-  tablet_id_ = tablet_id;
-  is_inited_ = true;
-  return ret;
-}
-
-int ObHNSWIndexWriteMacroOperator::execute(
-    const ObChunk &input_chunk,
-    ResultState &result_state,
-    ObChunk &output_chunk)
-{
-  int ret = OB_SUCCESS;
-  output_chunk.reset();
-  result_state = ObPipelineOperator::NEED_MORE_INPUT;
-  if (OB_FAIL(write(input_chunk, iter_))) {
   }
   return ret;
 }
@@ -1204,7 +1185,8 @@ int ObIVFIndexAppendBufferBaseOperator::execute(
   return ret;
 }
 
-int ObIVFCenterAppendBufferOperator::init(const ObTabletID &tablet_id)
+int ObIVFIndexAppendBufferBaseOperator::init_buffer(
+    const ObTabletID &tablet_id, int32_t ObVectorIndexTabletContext::*vector_column)
 {
   int ret = OB_SUCCESS;
   ObDDLTabletContext *tablet_context = nullptr;
@@ -1215,44 +1197,30 @@ int ObIVFCenterAppendBufferOperator::init(const ObTabletID &tablet_id)
   } else if (OB_ISNULL(vector_index_ctx = tablet_context->vector_index_ctx_)) {
     ret = OB_ERR_UNEXPECTED;
   } else {
-    vector_col_idx_ = vector_index_ctx->center_vector_col_idx_;
+    vector_col_idx_ = vector_index_ctx->*vector_column;
     is_inited_ = true;
   }
   return ret;
 }
 
-int ObIVFCenterAppendBufferOperator::append_row(
-    const int64_t row_pos,
-    const ObIVector &vector)
+int ObIVFIndexAppendBufferBaseOperator::append_row(int64_t row_pos, const ObIVector &vector)
 {
   int ret = OB_SUCCESS;
   row_allocator_.reuse();
   if (OB_UNLIKELY(!is_inited_)) {
     ret = OB_NOT_INIT;
-  } else {
-    // get vid and vector
-    ObString vec_str;
-    ObSingleKmeansExecutor *executor = nullptr;
-    ObIvfFlatBuildHelper *helper = nullptr;
-    if (vector.is_null(row_pos)) {
-      // do nothing // ignore
-    } else if (FALSE_IT(vec_str = vector.get_string(row_pos))) {
-    } else if (OB_FAIL(read_full_lob_string(
-                   row_allocator_, ObLongTextType, CS_TYPE_BINARY, true, vec_str))) {
-    } else if (OB_FAIL(get_spec_ivf_helper<ObIvfFlatBuildHelper>(helper_, helper))) {
-    } else if (OB_ISNULL(executor = helper->get_kmeans_ctx())) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(executor->append_sample_vector(reinterpret_cast<float*>(vec_str.ptr())))) {
-    } else {
+  } else if (!vector.is_null(row_pos)) {
+    ObString vector_data = vector.get_string(row_pos);
+    if (OB_FAIL(read_full_lob_string(
+                   row_allocator_, ObLongTextType, CS_TYPE_BINARY, true, vector_data))) {
+    } else if (OB_FAIL(append_vector(vector_data))) {
     }
   }
   return ret;
 }
 
-int ObIVFCenterIndexBuildOperator::execute(
-    const ObChunk &input_chunk,
-    ResultState &result_state,
-    ObChunk &output_chunk)
+int IvfIndexBuildOperator::execute(
+    const ObChunk &input_chunk, ResultState &result_state, ObChunk &output_chunk)
 {
   int ret = OB_SUCCESS;
   ObDDLTabletContext *tablet_context = nullptr;
@@ -1263,198 +1231,98 @@ int ObIVFCenterIndexBuildOperator::execute(
   } else if (input_chunk.is_end_chunk()) {
     // do nothing
   } else if (OB_FAIL(input_chunk.get_dag_tablet_context(tablet_context))) {
+  } else if (OB_FAIL(build_index())) {
   } else {
-    ObSingleKmeansExecutor *executor = nullptr;
-    ObIvfFlatBuildHelper *helper = nullptr;
-    if (OB_FAIL(get_spec_ivf_helper(helper_, helper))) {
-    } else if (OB_ISNULL(executor = helper->get_kmeans_ctx())) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(executor->build())) {
-    } else {
-      output_chunk = input_chunk;
-    }
+    output_chunk = input_chunk;
   }
   return ret;
 }
 
-int ObIVFCenterWriteMacroOperator::execute(
-    const ObChunk &input_chunk,
-    ResultState &result_state,
-    ObChunk &output_chunk)
+template <typename Helper, typename Executor>
+static int get_ivf_kmeans_executor(ObIvfBuildHelper *base_helper, Executor *&executor)
 {
   int ret = OB_SUCCESS;
-  output_chunk.reset();
-  result_state = ObPipelineOperator::NEED_MORE_INPUT;
-  if (OB_FAIL(write(input_chunk, iter_))) {
+  Helper *helper = nullptr;
+  if (OB_FAIL(get_spec_ivf_helper(base_helper, helper))) {
+  } else if (OB_ISNULL(executor = helper->get_kmeans_ctx())) {
+    ret = OB_ERR_UNEXPECTED;
+  }
+  return ret;
+}
+
+template <typename Helper>
+static int append_ivf_sample_vector(ObIvfBuildHelper *helper, ObString &vector_data)
+{
+  int ret = OB_SUCCESS;
+  ObKmeansExecutor *executor = nullptr;
+  if (OB_FAIL(get_ivf_kmeans_executor<Helper>(helper, executor))) {
+  } else if (OB_FAIL(executor->append_sample_vector(reinterpret_cast<float *>(vector_data.ptr())))) {
+  }
+  return ret;
+}
+
+int ObIVFCenterAppendBufferOperator::init(const ObTabletID &tablet_id)
+{
+  return init_buffer(tablet_id, &ObVectorIndexTabletContext::center_vector_col_idx_);
+}
+
+int ObIVFCenterAppendBufferOperator::append_vector(ObString &vector_data)
+{
+  return append_ivf_sample_vector<ObIvfFlatBuildHelper>(helper_, vector_data);
+}
+
+int ObIVFCenterIndexBuildOperator::build_index()
+{
+  int ret = OB_SUCCESS;
+  ObSingleKmeansExecutor *executor = nullptr;
+  if (OB_FAIL(get_ivf_kmeans_executor<ObIvfFlatBuildHelper>(helper_, executor))) {
+  } else if (!executor->is_empty() && OB_FAIL(executor->build())) {
   }
   return ret;
 }
 
 int ObIVFSq8MetaAppendBufferOperator::init(const ObTabletID &tablet_id)
 {
+  return init_buffer(tablet_id, &ObVectorIndexTabletContext::meta_vector_col_idx_);
+}
+
+int ObIVFSq8MetaAppendBufferOperator::append_vector(ObString &vector_data)
+{
   int ret = OB_SUCCESS;
-  ObDDLTabletContext *tablet_context = nullptr;
-  ObVectorIndexTabletContext *vector_index_ctx = nullptr;
-  tablet_id_ = tablet_id;
-  if (OB_FAIL(ObIVFIndexBaseOperator::init(tablet_id))) {
-  } else if (OB_FAIL(get_ddl_tablet_context(tablet_context))) {
-  } else if (OB_ISNULL(vector_index_ctx = tablet_context->vector_index_ctx_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    vector_col_idx_ = vector_index_ctx->meta_vector_col_idx_;
-    is_inited_ = true;
+  ObIvfSq8BuildHelper *helper = nullptr;
+  if (OB_FAIL(get_spec_ivf_helper(helper_, helper))) {
+  } else if (OB_FAIL(helper->update(reinterpret_cast<float *>(vector_data.ptr()),
+                                    vector_data.length() / sizeof(float)))) {
   }
   return ret;
 }
 
-int ObIVFSq8MetaAppendBufferOperator::append_row(
-    const int64_t row_pos,
-    const ObIVector &vector)
+int ObIVFSq8MetaIndexBuildOperator::build_index()
 {
   int ret = OB_SUCCESS;
-  row_allocator_.reuse();
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else {
-    // get vid and vector
-    ObString vec_str;
-    ObSingleKmeansExecutor *ctx = nullptr;
-    ObIvfSq8BuildHelper *helper = nullptr;
-    int64_t vec_dim = 0;
-    if (vector.is_null(row_pos)) {
-      // do nothing // ignore
-    } else if (FALSE_IT(vec_str = vector.get_string(row_pos))) {
-    } else if (OB_FAIL(read_full_lob_string(
-                   row_allocator_, ObLongTextType, CS_TYPE_BINARY, true, vec_str))) {
-    } else if (OB_FAIL(get_spec_ivf_helper<ObIvfSq8BuildHelper>(helper_, helper))) {
-    } else if (FALSE_IT(vec_dim = vec_str.length() / sizeof(float))) {
-    } else if (OB_FAIL(helper->update(reinterpret_cast<float*>(vec_str.ptr()), vec_dim))) {
-    } else {
-    }
-  }
-  return ret;
-}
-
-int ObIVFSq8MetaIndexBuildOperator::execute(
-    const ObChunk &input_chunk,
-    ResultState &result_state,
-    ObChunk &output_chunk)
-{
-  int ret = OB_SUCCESS;
-  ObDDLTabletContext *tablet_context = nullptr;
-  output_chunk.reset();
-  result_state = ObPipelineOperator::NEED_MORE_INPUT;
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (input_chunk.is_end_chunk()) {
-    // do nothing
-  } else if (OB_FAIL(input_chunk.get_dag_tablet_context(tablet_context))) {
-  } else {
-    ObSingleKmeansExecutor *executor = nullptr;
-    ObIvfSq8BuildHelper *helper = nullptr;
-    if (OB_FAIL(get_spec_ivf_helper<ObIvfSq8BuildHelper>(helper_, helper))) {
-    } else if (OB_FAIL(helper->build())) {
-    } else {
-      output_chunk = input_chunk;
-    }
-  }
-  return ret;
-}
-
-int ObIVFSq8MetaWriteMacroOperator::execute(
-    const ObChunk &input_chunk,
-    ResultState &result_state,
-    ObChunk &output_chunk)
-{
-  int ret = OB_SUCCESS;
-  output_chunk.reset();
-  result_state = ObPipelineOperator::NEED_MORE_INPUT;
-  if (OB_FAIL(write(input_chunk, iter_))) {
+  ObIvfSq8BuildHelper *helper = nullptr;
+  if (OB_FAIL(get_spec_ivf_helper(helper_, helper))) {
+  } else if (OB_FAIL(helper->build())) {
   }
   return ret;
 }
 
 int ObIVFPqAppendBufferOperator::init(const ObTabletID &tablet_id)
 {
-  int ret = OB_SUCCESS;
-  ObDDLTabletContext *tablet_context = nullptr;
-  ObVectorIndexTabletContext *vector_index_ctx = nullptr;
-  tablet_id_ = tablet_id;
-  if (OB_FAIL(ObIVFIndexBaseOperator::init(tablet_id))) {
-  } else if (OB_FAIL(get_ddl_tablet_context(tablet_context))) {
-  } else if (OB_ISNULL(vector_index_ctx = tablet_context->vector_index_ctx_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    vector_col_idx_ = vector_index_ctx->pq_center_vector_col_idx_;
-    is_inited_ = true;
-  }
-  return ret;
+  return init_buffer(tablet_id, &ObVectorIndexTabletContext::pq_center_vector_col_idx_);
 }
 
-int ObIVFPqAppendBufferOperator::append_row(
-    const int64_t row_pos,
-    const ObIVector &vector)
+int ObIVFPqAppendBufferOperator::append_vector(ObString &vector_data)
 {
-  int ret = OB_SUCCESS;
-  row_allocator_.reuse();
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else {
-    ObString residual_str;
-    ObMultiKmeansExecutor *executor = nullptr;
-    ObIvfPqBuildHelper *helper = nullptr;
-    if (vector.is_null(row_pos)) {
-      // do nothing // ignore
-    } else if (FALSE_IT(residual_str = vector.get_string(row_pos))) {
-    } else if (OB_FAIL(read_full_lob_string(
-                   row_allocator_, ObLongTextType, CS_TYPE_BINARY, true, residual_str))) {
-    } else if (OB_FAIL(get_spec_ivf_helper(helper_, helper))) {
-    } else if (OB_ISNULL(executor = helper->get_kmeans_ctx())) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(executor->append_sample_vector(reinterpret_cast<float*>(residual_str.ptr())))) {
-    } else {
-    }
-  }
-  return ret;
+  return append_ivf_sample_vector<ObIvfPqBuildHelper>(helper_, vector_data);
 }
 
-int ObIVFPqIndexBuildOperator::execute(
-    const ObChunk &input_chunk,
-    ResultState &result_state,
-    ObChunk &output_chunk)
+int ObIVFPqIndexBuildOperator::build_index()
 {
   int ret = OB_SUCCESS;
-  ObDDLTabletContext *tablet_context = nullptr;
-  output_chunk.reset();
-  result_state = ObPipelineOperator::NEED_MORE_INPUT;
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (input_chunk.is_end_chunk()) {
-    // do nothing
-  } else if (OB_FAIL(input_chunk.get_dag_tablet_context(tablet_context))) {
-  } else {
-    ObMultiKmeansExecutor *executor = nullptr;
-    ObIvfPqBuildHelper *helper = nullptr;
-    if (OB_FAIL(get_spec_ivf_helper<ObIvfPqBuildHelper>(helper_, helper))) {
-    } else if (OB_ISNULL(executor = helper->get_kmeans_ctx())) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(executor->build(nullptr/*insert_monitor*/))) {
-    } else {
-      output_chunk = input_chunk;
-    }
-  }
-  return ret;
-}
-
-int ObIVFPqWriteMacroOperator::execute(
-    const ObChunk &input_chunk,
-    ResultState &result_state,
-    ObChunk &output_chunk)
-{
-  int ret = OB_SUCCESS;
-  output_chunk.reset();
-  result_state = ObPipelineOperator::NEED_MORE_INPUT;
-  if (OB_FAIL(write(input_chunk, iter_))) {
+  ObMultiKmeansExecutor *executor = nullptr;
+  if (OB_FAIL(get_ivf_kmeans_executor<ObIvfPqBuildHelper>(helper_, executor))) {
+  } else if (!executor->is_empty() && OB_FAIL(executor->build(nullptr /* insert_monitor */))) {
   }
   return ret;
 }

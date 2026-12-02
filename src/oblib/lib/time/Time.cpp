@@ -103,11 +103,6 @@ ObSysTime ObSysTime::seconds(int64_t t)
     return ObSysTime(t * INT64_C(1000000));
 }
 
-ObSysTime ObSysTime::milliSeconds(int64_t t)
-{
-    return ObSysTime(t * INT64_C(1000));
-}
-
 ObSysTime ObSysTime::microSeconds(int64_t t)
 {
     return ObSysTime(t);
@@ -121,34 +116,9 @@ ObSysTime::operator timeval() const
     return tv;
 }
 
-int64_t ObSysTime::toSeconds() const
-{
-    return _usec / 1000000;
-}
-
-int64_t ObSysTime::toMilliSeconds() const
-{
-    return _usec / 1000;
-}
-
 int64_t ObSysTime::toMicroSeconds() const
 {
     return _usec;
-}
-
-double ObSysTime::toSecondsDouble() const
-{
-  return static_cast<double>(_usec) / 1000000.0;
-}
-
-double ObSysTime::toMilliSecondsDouble() const
-{
-  return static_cast<double>(_usec) / 1000.0;
-}
-
-double ObSysTime::toMicroSecondsDouble() const
-{
-    return static_cast<double>(_usec);
 }
 
 std::string ObSysTime::toDateTime() const

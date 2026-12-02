@@ -24,7 +24,9 @@ language.
    explain the mechanism; do not explain implementation from the title.
 2. If the change has an associated Multica issue, include its link or
    identifier (for example, `SEEK-xxx`) in the Task Description section.
-3. Reuse verifiable original logs and upstream test cases when available.
+3. Use the work log to explain decisions in `解决方案` and link evidence
+   reviewers can access in `验证`. Reuse verifiable original logs and
+   upstream test cases. See [Keep a Log](../../../AGENTS.md#keep-a-log).
 4. Label four evidence classes separately: prior measurement, current
    re-verification, source-level inference, and unverified.
 5. Keep the change focused. Do not expand a description task into code
@@ -79,6 +81,11 @@ or results.
   identical source without proof, and disclose cross-baseline comparisons.
 - Keep builds, static checks, local runs, and CI separate. Do not claim CI
   is green without checking it live.
+- Fill the template's visible `seekdb_test` field when the
+  [downstream integration test policy](../../../AGENTS.md#downstream-integration-tests)
+  applies. Record the case-update decision separately. Add the pipeline
+  result or a specific skip justification, and mark unfinished validation
+  as pending.
 - For introduction analysis, distinguish author date, committer date,
   release date, earliest measured failing version, and the commit that
   actually introduced the defect. An old version failing only proves the
@@ -101,8 +108,8 @@ or results.
    behavior changes: focused C++ unit tests, mysqltest cases, or Rust tests.
 3. Stage only intended files. Verify with `git diff --cached --check` and
    review the staged diff.
-4. Use a commit message in the repository's existing style, for example
-   `fix(scope): ...`, that states the behavior changed.
+4. Use the repository's existing commit style, for example `fix(scope): ...`.
+   See [Commit and Push](../../../AGENTS.md#commit-and-push).
 5. Run validation proportionate to the change before opening the pull
    request, and record exactly what ran.
 

@@ -16,6 +16,8 @@
 
 #define USING_LOG_PREFIX  SQL_ENG
 
+#include <algorithm>
+
 #include "sql/engine/expr/ob_expr_unix_timestamp.h"
 #include "sql/engine/ob_exec_context.h"
 
@@ -114,7 +116,7 @@ int ObExprUnixTimestamp::calc_result_type_literal(ObExprResType &type,
       type.set_scale(type1.get_scale());
     }
     type.set_precision(static_cast<ObPrecision>(TIMESTAMP_VALUE_LENGTH +
-                                        easy_max(0, type.get_scale())));
+                                        std::max<ObScale>(0, type.get_scale())));
 
   } else {
     type.set_int();
@@ -132,7 +134,7 @@ int ObExprUnixTimestamp::calc_result_type_column(ObExprResType &type,
     type.set_number();
     type.set_scale(MAX_SCALE_FOR_TEMPORAL);
     type.set_precision(static_cast<ObPrecision>(TIMESTAMP_VALUE_LENGTH +
-                                          easy_max(0, type.get_scale())));
+                                          std::max<ObScale>(0, type.get_scale())));
   } else {
     if (DEFAULT_SCALE_FOR_INTEGER == type1.get_scale()) {
       type.set_int();
@@ -142,7 +144,7 @@ int ObExprUnixTimestamp::calc_result_type_column(ObExprResType &type,
       type.set_number();
       type.set_scale(type1.get_scale());
       type.set_precision(static_cast<ObPrecision>(TIMESTAMP_VALUE_LENGTH +
-                                          easy_max(0, type.get_scale())));
+                                          std::max<ObScale>(0, type.get_scale())));
     }
   }
   return ret;

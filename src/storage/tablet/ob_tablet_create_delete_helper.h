@@ -144,7 +144,6 @@ public:
       const ObTabletCreateSSTableParam &param,
       common::ObArenaAllocator &allocator,
       T &sstable);
-  static bool is_pure_hidden_tablets(const obcall::ObCreateTabletInfo &info);
 
 private:
   class ReadMdsFunctor
@@ -153,11 +152,6 @@ private:
     ReadMdsFunctor(ObTabletCreateDeleteMdsUserData &user_data);
   private:
     ObTabletCreateDeleteMdsUserData &user_data_;
-  };
-  class DummyReadMdsFunctor
-  {
-  public:
-    int operator()(const ObTabletCreateDeleteMdsUserData &) { return common::OB_SUCCESS; }
   };
 };
 

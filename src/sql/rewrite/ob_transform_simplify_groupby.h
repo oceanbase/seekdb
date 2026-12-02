@@ -97,10 +97,6 @@ private:
   int transform_aggr_win_to_common_expr(ObSelectStmt *select_stmt,
                                         ObRawExpr *expr,
                                         ObRawExpr *&new_expr);
-  int get_param_value(const ObDMLStmt *stmt,
-                      ObRawExpr *param,
-                      bool &is_valid,
-                      int64_t &value);
   int transform_const_aggr(ObDMLStmt *stmt, bool &trans_happened);
   int is_valid_const_aggregate(ObSelectStmt *stmt, bool &is_valid);
   int is_const_aggr(ObSelectStmt *stmt, ObRawExpr *expr, bool &is_const);

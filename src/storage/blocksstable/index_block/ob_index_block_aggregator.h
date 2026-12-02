@@ -18,7 +18,7 @@
 #define OCEANBASE_BLOCKSSTABLE_OB_INDEX_BLOCK_AGGREGATOR_
 
 #include "storage/access/ob_table_param.h"
-#include "ob_index_block_util.h"
+#include "data_plane/blocksstable/ob_index_block_util.h"
 #include "ob_index_block_row_struct.h"
 
 namespace oceanbase
@@ -97,6 +97,7 @@ public:
   inline const ObColDesc &get_col_desc() const { return col_desc_; }
 protected:
   int inner_init(const ObColDesc &col_desc, ObStorageDatum &result);
+  int get_min_max_result(const bool data_evaluated, const ObStorageDatum *&result);
   int copy_agg_datum_for_min_max(const ObDatum &datum, const ObSkipIndexDatumAttr &agg_datum_attr);
   static int copy_inrow_string_prefix(
       const ObDatum &orig_datum,
@@ -456,7 +457,6 @@ public:
   int init(const ObDataStoreDesc &store_desc, ObIAllocator &allocator);
   int eval(const ObIndexBlockRowDesc &row_desc);
   int get_index_agg_result(ObIndexBlockRowDesc &row_desc);
-  int get_index_row_agg_info(ObIndexRowAggInfo &index_row_agg_info, ObIAllocator &allocator);
   inline bool need_data_aggregate() const { return need_data_aggregate_ && !has_reused_null_agg_in_this_micro_block_; };
   inline int64_t get_max_agg_size() { return skip_index_aggregator_.get_max_agg_size(); }
   inline int64_t get_row_count() const { return aggregate_info_.row_count_; }

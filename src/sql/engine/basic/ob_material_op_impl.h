@@ -97,10 +97,7 @@ private:
   { return sql_mem_processor_.get_data_size() > sql_mem_processor_.get_mem_bound(); }
   void destroy_mem_context()
   {
-    if (nullptr != mem_context_) {
-      DESTROY_CONTEXT(mem_context_);
-      mem_context_ = nullptr;
-    }
+    lib::destroy_and_reset_context(mem_context_);
   }
 private:
   friend class ObValues;

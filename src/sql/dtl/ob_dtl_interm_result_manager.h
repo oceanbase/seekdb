@@ -21,7 +21,6 @@
 #include "lib/ob_define.h"
 #include "common/sql_mode/ob_sql_mode.h"
 #include "lib/worker.h"
-#include "sql/engine/basic/ob_chunk_row_store.h"
 #include "sql/engine/basic/ob_chunk_datum_store.h"
 #include "lib/allocator/ob_allocator.h"
 #include "sql/engine/basic/ob_temp_column_store.h"
@@ -395,6 +394,9 @@ class ObDTLIntermResultManager
   friend class ObAtomicAppendBlockCall;
   friend class ObAtomicAppendPartBlockCall;
   friend struct ObDTLIntermResultInfoGuard;
+  template <typename AppendCall>
+  int atomic_append(ObDTLIntermResultKey &key, AppendCall &call);
+
 public:
   int process_interm_result(ObDtlLinkedBuffer *buffer, int64_t channel_id);
   int process_interm_result_inner(ObDtlLinkedBuffer &buffer,

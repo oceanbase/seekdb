@@ -54,43 +54,13 @@ int ObPxMSCoordOp::ObPxMSCoordOpEventListener::on_root_data_channel_setup()
   return ret;
 }
 
-int ObPxMSCoordOp::receive_channel_root_dfo(ObExecContext &ctx,
-                                            ObDfo &parent,
-                                            ObPxTaskChSets &parent_ch_sets)
-{
-  int ret = OB_SUCCESS;
-  OZ(ObPxCoordOp::receive_channel_root_dfo(ctx, parent, parent_ch_sets));
-  OZ(setup_readers());
-  return ret;
-}
-
-int ObPxMSCoordOp::receive_channel_root_dfo(ObExecContext &ctx,
-                                            ObDfo &parent,
-                                            dtl::ObDtlChTotalInfo &ch_info)
-{
-  int ret = OB_SUCCESS;
-  OZ(ObPxCoordOp::receive_channel_root_dfo(ctx, parent, ch_info));
-  OZ(setup_readers());
-  return ret;
-}
-
 ObPxMSCoordOp::ObPxMSCoordOp(ObExecContext &exec_ctx, const ObOpSpec &spec, ObOpInput *input)
-: ObPxCoordOp(exec_ctx, spec, input),
+: SortedPxCoordOp(exec_ctx, spec, input),
   listener_(*this),
   serial_scheduler_(coord_info_, *this, listener_),
   parallel_scheduler_(coord_info_, *this, listener_, msg_proc_),
   msg_proc_(coord_info_, listener_, *this),
-  sqc_finish_msg_proc_(exec_ctx, msg_proc_),
-  sqc_init_msg_proc_(exec_ctx, msg_proc_),
-  barrier_piece_msg_proc_(exec_ctx, msg_proc_),
-  winbuf_piece_msg_proc_(exec_ctx, msg_proc_),
-  interrupt_proc_(exec_ctx, msg_proc_),
-  sample_piece_msg_proc_(exec_ctx, msg_proc_),
-  rd_wf_piece_msg_proc_(exec_ctx, msg_proc_),
-  init_channel_piece_msg_proc_(exec_ctx, msg_proc_),
-  reporting_wf_piece_msg_proc_(exec_ctx, msg_proc_),
-  opt_stats_gather_piece_msg_proc_(exec_ctx, msg_proc_),
-  join_filter_count_row_piece_msg_proc_(exec_ctx, msg_proc_),
+  message_processors_(exec_ctx, msg_proc_),
   store_rows_(),
   last_pop_row_(nullptr),
   row_heap_(),
@@ -111,9 +81,7 @@ void ObPxMSCoordOp::destroy()
   destroy_readers();
   alloc_.reset();
   // no need to reset receive_order_
-  // no need to reset interrupt_proc_
-  // no need to reset sqc_init_msg_proc_
-  // no need to reset sqc_finish_msg_proc_
+  // The message processors do not require a reset.
   // no need to reset msg_proc_
   // no need to reset listener_
   ObPxCoordOp::destroy();
@@ -122,14 +90,9 @@ void ObPxMSCoordOp::destroy()
 int ObPxMSCoordOp::inner_open()
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(ObPxCoordOp::inner_open())) {
-  } else if (OB_FAIL(setup_loop_proc())) {
+  if (OB_FAIL(open_and_setup_loop_proc())) {
   } else {
-    if (use_serial_scheduler_) {
-      msg_proc_.set_scheduler(&serial_scheduler_);
-    } else {
-      msg_proc_.set_scheduler(&parallel_scheduler_);
-    }
+    select_scheduler(msg_proc_, serial_scheduler_, parallel_scheduler_);
     alloc_.set_label(common::ObModIds::OB_SQL_PX);
     
     metric_.set_id(MY_SPEC.id_);
@@ -150,26 +113,9 @@ int ObPxMSCoordOp::inner_rescan()
 
 int ObPxMSCoordOp::setup_loop_proc()
 {
-  int ret = OB_SUCCESS;
-  // disable data read before readers setup.
+  // Disable data reads until the readers are ready.
   px_row_msg_proc_.set_reader(NULL);
-
-  msg_loop_.clear_all_proc();
-  (void)msg_loop_
-      .register_processor(px_row_msg_proc_)
-      .register_processor(sqc_init_msg_proc_)
-      .register_processor(sqc_finish_msg_proc_)
-      .register_processor(barrier_piece_msg_proc_)
-      .register_processor(winbuf_piece_msg_proc_)
-      .register_processor(sample_piece_msg_proc_)
-      .register_processor(rd_wf_piece_msg_proc_)
-      .register_processor(init_channel_piece_msg_proc_)
-      .register_processor(reporting_wf_piece_msg_proc_)
-      .register_processor(opt_stats_gather_piece_msg_proc_)
-      .register_processor(join_filter_count_row_piece_msg_proc_)
-      .register_interrupt_processor(interrupt_proc_);
-  
-  return ret;
+  return message_processors_.setup(msg_loop_, px_row_msg_proc_);
 }
 
 int ObPxMSCoordOp::init_store_rows(int64_t n_ways)
@@ -377,10 +323,9 @@ int ObPxMSCoordOp::inner_get_next_row()
     } else {
       ObDtlMsgType msg_type = msg_loop_.get_last_msg_type();
       switch (msg_type) {
-        case ObDtlMsgType::PX_NEW_ROW:
+        case ObDtlMsgType::PX_DATUM_ROW:
           // got rows
           break;
-        case ObDtlMsgType::INIT_SQC_RESULT:
         case ObDtlMsgType::FINISH_SQC_RESULT:
         case ObDtlMsgType::DH_BARRIER_PIECE_MSG:
         case ObDtlMsgType::DH_WINBUF_PIECE_MSG:

@@ -42,7 +42,6 @@ typedef common::ObSEArray<uint64_t, 128> ObPxBFHashArray;
 
 class ObPxBloomFilter
 {
-OB_UNIS_VERSION_V(1);
 public:
   ObPxBloomFilter();
   virtual ~ObPxBloomFilter() {};
@@ -57,7 +56,6 @@ public:
     return (this->*might_contain_)(hash, is_match);
   }
   int put(uint64_t hash);
-  int put_batch(uint64_t *batch_hash_values, const EvalBound &bound, const ObBitVector &skip, bool &is_empty);
   int merge_filter(ObPxBloomFilter *filter);
   int64_t get_value_true_count() const { return true_count_; };
   int64_t *get_bits_array() { return bits_array_; }

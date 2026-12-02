@@ -18,10 +18,12 @@
 #define OCEANBASE_DATA_PLANE_FTS_OB_FTS_PARSER_H_
 
 #include "lib/allocator/ob_allocator.h"
+#include "lib/ob_abort.h"
 #include "lib/ob_errno.h"
 #include "lib/string/ob_string.h"
 #include "lib/utility/ob_macro_utils.h"
 #include "lib/utility/ob_print_utils.h"
+#include "data_plane/fts/ob_fts_struct.h"
 
 struct ObCharsetInfo;
 
@@ -29,8 +31,6 @@ namespace oceanbase
 {
 namespace storage
 {
-class ObAddWordFlag;
-
 class ObFTIKParam final
 {
 public:
@@ -146,6 +146,28 @@ public:
   virtual int check_if_charset_supported(const ObCharsetInfo *cs) const
   {
     UNUSED(cs);
+    return OB_SUCCESS;
+  }
+
+protected:
+  static void free_allocated_token_iter(ObFTParserParam *param, ObITokenIterator *iter)
+  {
+    if (OB_NOT_NULL(iter)) {
+      abort_unless(nullptr != param);
+      abort_unless(nullptr != param->allocator_);
+      iter->~ObITokenIterator();
+      param->allocator_->free(iter);
+    }
+  }
+};
+
+class LowercaseWordGroupParserDesc : public ObIFTParserDesc
+{
+public:
+  int get_add_word_flag(ObAddWordFlag &flag) const override
+  {
+    flag.set_casedown();
+    flag.set_groupby_word();
     return OB_SUCCESS;
   }
 };
