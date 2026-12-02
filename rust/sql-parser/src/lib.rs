@@ -88,6 +88,6 @@ pub use command::setting_assignments;
 
 mod integer_declaration;
 pub use integer_declaration::{
-    bind_integer_declaration, type_parameter_integer_part, IntegerDeclaration, IntegerDeclarationError,
-    INTEGER_DISPLAY_WIDTH_LIMIT,
+    bind_bit_declaration, bind_integer_declaration, type_parameter_integer_part, IntegerDeclaration,
+    IntegerDeclarationError, INTEGER_DISPLAY_WIDTH_LIMIT,
 };

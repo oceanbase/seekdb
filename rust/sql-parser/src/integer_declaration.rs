@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::{Node, NodeKind, TypeName, TypeSyntax};
-use sql_types::{IntegerType, IntegerWidth};
+use sql_types::{BitType, IntegerType, IntegerWidth};
 
 pub const INTEGER_DISPLAY_WIDTH_LIMIT: i16 = 255;
 
@@ -87,4 +87,15 @@ pub fn bind_integer_declaration<'a>(
         ty,
         declared_display_width: (width > 0).then_some(width),
     }))
+}
+
+/// Bind the width of a BIT declaration for both column and routine types.
+pub fn bind_bit_declaration<'a>(
+    syntax: &TypeSyntax<'a>,
+) -> Result<BitType, IntegerDeclarationError<'a>> {
+    let width = match syntax.parameters.first() {
+        Some(parameter) => type_parameter_integer_part(parameter)?.unwrap_or(syntax.length),
+        None => 1,
+    };
+    BitType::declare(width).ok_or(IntegerDeclarationError::DisplayWidthTooLarge)
 }
