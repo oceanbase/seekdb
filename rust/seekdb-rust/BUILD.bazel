@@ -28,6 +28,7 @@ rust_static_library(
         "//rust/sql-parser:sql_parser",
         "//rust/sql-scalar:sql_scalar",
         "//rust/pl-runtime:pl_runtime",
+        "//rust/sql-binding:sql_binding",
         "//rust/regex-engine:regex_engine",
         "//rust/xml-parser:xml_parser",
         "//rust/compression",

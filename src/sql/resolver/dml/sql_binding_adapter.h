@@ -1,0 +1,96 @@
+/*
+ * Copyright (c) 2026 OceanBase.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+#pragma once
+
+#include <optional>
+#include "lib/container/ob_se_array.h"
+#include "rust/sql_binding.h"
+
+namespace oceanbase::common {
+class ObObjParam;
+template <typename T>
+class ObIArray;
+}
+
+namespace oceanbase::share::schema {
+class ObColumnSchemaV2;
+}
+
+namespace oceanbase::sql {
+
+class ObDMLStmt;
+class ObDMLResolver;
+class ObConstRawExpr;
+class ObRawExpr;
+class ObRawExprFactory;
+class ObColumnRefRawExpr;
+class ObSQLSessionInfo;
+struct ObResolverParams;
+struct ObWindow;
+struct TableItem;
+struct ColumnItem;
+
+namespace binding {
+
+struct InsertSelectUpdate {
+  const CatalogReader &target;
+  const peg::Node *syntax = nullptr;
+  std::optional<StatementBinding> binding;
+  common::ObSEArray<ObRawExpr *, 4> columns;
+};
+
+bool is_candidate(const peg::Node &syntax, const ObResolverParams &params,
+                  bool allow_insert_source = false);
+int bind(const peg::Node &syntax, const ObResolverParams &params,
+         bool safe_updates, CatalogReader &catalog, StatementBinding &result,
+         rust::Slice<const ValuesTargetColumn> values_target = {},
+         const InsertSelectUpdate *insert = nullptr, bool allow_found_rows = false);
+int report_error(const Diagnostic &result);
+void lower_window_frame(const WindowFrame &frame, ObWindow &window);
+int lower_window_offsets(ObRawExprFactory &factory, ObWindow &window);
+
+int initialize_column(const share::schema::ObTableSchema &table_schema,
+                      const share::schema::ObColumnSchemaV2 &column_schema,
+                      const TableItem &table, ObResolverParams &params, ColumnItem &column);
+
+int lower_table(const TableBinding &relation, const share::schema::ObTableSchema &schema,
+                uint64_t occurrence_id, ObDMLStmt &stmt, ObResolverParams &params,
+                ObDMLResolver &resolver, TableItem *&item);
+
+int lower_column(uint64_t column_id, const share::schema::ObTableSchema &schema,
+                 TableItem &table, ObDMLStmt &stmt, ObResolverParams &params,
+                 ObRawExpr *&expr, ObDMLResolver *stored_column_resolver = nullptr);
+
+int lower_filter(const StatementBinding &result, const CatalogReader &catalog,
+                 ObDMLStmt &stmt, ObResolverParams &params,
+                 ObDMLResolver &resolver);
+
+int lower_write_tail(const StatementBinding &result, const CatalogReader &catalog,
+                     ObDMLStmt &stmt, ObResolverParams &params, ObDMLResolver &resolver);
+
+int lower_assignments(const StatementBinding &result, const rust::Vec<AssignmentBinding> &assignments,
+                      const CatalogReader &catalog,
+                      ObDMLStmt &stmt, ObResolverParams &params, ObDMLResolver &resolver,
+                      common::ObIArray<ObColumnRefRawExpr *> &targets,
+                      common::ObIArray<ObRawExpr *> &values,
+                      const common::ObIArray<ObRawExpr *> *source_columns = nullptr);
+
+void apply_scalar_parameter(const common::ObObjParam &value, bool binary_protocol,
+                            const ObSQLSessionInfo &session, ObConstRawExpr &expr);
+
+} // namespace binding
+} // namespace oceanbase::sql

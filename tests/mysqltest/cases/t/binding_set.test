@@ -1,0 +1,53 @@
+CREATE TABLE set_left (id INT PRIMARY KEY, score BIGINT);
+CREATE TABLE set_right (id INT PRIMARY KEY, score BIGINT);
+CREATE TABLE set_dst (id INT PRIMARY KEY, score BIGINT);
+INSERT INTO set_left VALUES (1,10),(2,20),(3,NULL);
+INSERT INTO set_right VALUES (2,20),(3,30),(4,40);
+
+SET ob_enable_plan_cache=OFF;
+SELECT id AS k FROM set_left UNION ALL SELECT id FROM set_right ORDER BY k LIMIT 3;
+SELECT id AS k FROM set_left UNION SELECT id FROM set_right ORDER BY k;
+SELECT id AS k FROM set_left INTERSECT SELECT id FROM set_right ORDER BY k;
+SELECT id AS k FROM set_left EXCEPT SELECT id FROM set_right ORDER BY k;
+SELECT id AS k FROM set_left UNION ALL
+(SELECT id FROM set_right ORDER BY id DESC LIMIT 1) ORDER BY k;
+SELECT id AS k FROM set_left UNION ALL
+(SELECT id FROM set_right UNION ALL SELECT id FROM set_left) ORDER BY k DESC LIMIT 4;
+SELECT id AS k FROM set_left UNION ALL
+(WITH q AS (SELECT id FROM set_right) SELECT id FROM q UNION ALL SELECT id FROM set_right)
+ORDER BY k;
+SELECT id AS k FROM set_left UNION ALL SELECT NULL FROM set_right ORDER BY 1;
+SELECT id AS k FROM set_left UNION ALL SELECT score FROM set_right ORDER BY 1;
+
+WITH q AS (SELECT id FROM set_left UNION SELECT id FROM set_right)
+SELECT q.* FROM q ORDER BY id;
+WITH q AS (SELECT id FROM set_left)
+SELECT id AS k FROM q UNION ALL SELECT id FROM q ORDER BY k;
+SELECT d.k FROM (SELECT id FROM set_left INTERSECT SELECT id FROM set_right) d(k) ORDER BY d.k;
+SELECT l.id,(SELECT r.score FROM set_right r WHERE r.id=l.id
+UNION SELECT r.score FROM set_right r WHERE r.id=l.id) AS score
+FROM set_left l ORDER BY l.id;
+
+--error 1222
+SELECT id FROM set_left UNION SELECT id,score FROM set_right;
+--error 1054
+SELECT id AS k FROM set_left UNION SELECT id AS other FROM set_right ORDER BY other;
+--error 1054
+SELECT id FROM set_left UNION SELECT id FROM set_right ORDER BY 0;
+--error 1250
+SELECT id FROM set_left UNION SELECT id FROM set_right ORDER BY set_left.id;
+
+SET ob_enable_plan_cache=ON;
+PREPARE set_query FROM 'SELECT id AS k FROM set_left WHERE id>=? UNION ALL SELECT id FROM set_right ORDER BY k LIMIT ?';
+SET @lower=2,@limit=3;
+EXECUTE set_query USING @lower,@limit;
+SET @lower=3,@limit=2;
+EXECUTE set_query USING @lower,@limit;
+DEALLOCATE PREPARE set_query;
+
+INSERT INTO set_dst
+SELECT id,score FROM set_left WHERE id<3 UNION ALL SELECT id,score FROM set_right WHERE id>=3;
+REPLACE INTO set_dst
+SELECT id,score+1 FROM set_left WHERE id=2 UNION ALL SELECT id,score+2 FROM set_right WHERE id=4;
+SELECT id,score FROM set_dst ORDER BY id;
+DROP TABLE set_dst, set_right, set_left;

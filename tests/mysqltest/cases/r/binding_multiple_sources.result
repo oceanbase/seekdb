@@ -1,0 +1,45 @@
+CREATE TABLE bind_left (id INT PRIMARY KEY, left_value VARCHAR(8), invisible_value INT INVISIBLE);
+CREATE TABLE bind_right (id INT PRIMARY KEY, right_value INT);
+INSERT INTO bind_left VALUES (1, 'left');
+INSERT INTO bind_right VALUES (2, 22);
+SELECT l.id AS left_id, r.id AS right_id, left_value, right_value
+FROM bind_left l, bind_right r;
+left_id	right_id	left_value	right_value
+1	2	left	22
+SELECT r.*, l.*, invisible_value FROM bind_left l, bind_right r;
+id	right_value	id	left_value	invisible_value
+2	22	1	left	NULL
+SELECT * FROM bind_left l, bind_right r;
+id	left_value	id	right_value
+1	left	2	22
+SELECT a.id, b.id FROM bind_left a, bind_left b;
+id	id
+1	1
+SELECT id FROM bind_left l, bind_right r;
+ERROR 23000: Column 'id' in field list is ambiguous
+SELECT * FROM bind_left same_name, bind_right same_name;
+ERROR 42000: Not unique table/alias: 'same_name'
+SELECT bind_left.id FROM bind_left l, bind_right r;
+ERROR 42S22: Unknown column 'bind_left.id' in 'field list'
+SELECT missing.* FROM bind_left l, bind_right r;
+ERROR 42S02: Unknown table 'missing'
+CREATE DATABASE bind_other;
+CREATE TABLE bind_other.bind_left (id INT PRIMARY KEY, other_value INT);
+INSERT INTO bind_other.bind_left VALUES (3, 33);
+SELECT bind_left.* FROM bind_left, bind_other.bind_left;
+id	left_value	id	other_value
+1	left	3	33
+SELECT bind_other.bind_left.* FROM bind_left, bind_other.bind_left;
+id	other_value
+3	33
+SELECT bind_left.id FROM bind_left, bind_other.bind_left;
+ERROR 23000: Column 'bind_left.id' in field list is ambiguous
+CREATE TABLE bind_dest (id INT PRIMARY KEY);
+INSERT INTO bind_dest VALUES (1);
+INSERT INTO bind_dest SELECT l.id FROM bind_left l, bind_right r
+ON DUPLICATE KEY UPDATE id = bind_dest.id + r.right_value;
+SELECT id FROM bind_dest;
+id
+23
+DROP TABLE bind_left, bind_right, bind_dest;
+DROP DATABASE bind_other;

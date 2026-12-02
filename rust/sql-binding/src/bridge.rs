@@ -1,0 +1,2010 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use crate::types::ScalarType;
+use crate::{
+    bind_statement as bind_native_statement,
+    catalog::{CatalogSnapshot, Column, ColumnType, RelationLookup, Table, TableName},
+    integral_literal_precision, ArithmeticOperator, AssignmentValue, BindError, BoundParameter,
+    BoundStatement, BoundTail, ColumnRef, ColumnScope, Comparison, Expression, LogicalOperator,
+    OrderParameter, ParameterFacts, ParameterLookup, ParameterType, Predicate, ProjectionTemplate,
+    QueryContext, Source, StatementContext, ValueRef,
+};
+
+#[cxx::bridge(namespace = "oceanbase::sql::binding")]
+mod ffi {
+    enum ExpressionKind {
+        Null,
+        Default,
+        SignedInteger,
+        UnsignedInteger,
+        TextLiteral,
+        DecimalLiteral,
+        Column,
+        InsertedValue,
+        InsertSelectColumn,
+        InsertedSelectValue,
+        Coalesced,
+        PrepareParameter,
+        Parameter,
+        Operation,
+        Boolean,
+        OutputColumn,
+        OuterColumn,
+        OuterCoalesced,
+        OuterOutput,
+        Subquery,
+        Window,
+    }
+
+    enum BindStatus {
+        Bound,
+        Unsupported,
+        InvalidSourceSpan,
+        MissingParameter,
+        NoDatabase,
+        SafeUpdatesRequiresFilter,
+        MissingTable,
+        UnknownColumn,
+        AmbiguousColumn,
+        DuplicateTable,
+        DuplicateWriteColumn,
+        DuplicateDerivedColumn,
+        DerivedColumnCount,
+        CommonTableColumnCount,
+        RecursiveCteRequiresUnion,
+        RecursiveCteRequiresAnchor,
+        RecursiveCteMultipleBranches,
+        RecursiveCteOneReference,
+        RecursiveCteNestedReference,
+        RecursiveCteDistinct,
+        RecursiveCteInvalidBranch,
+        RecursiveCteJoin,
+        SetColumnCount,
+        ValuesTargetColumnCount,
+        GeneratedValuesTarget,
+        SetOrderTable,
+        SubqueryColumnCount,
+        NoTablesUsed,
+        DuplicateStar,
+        UnknownStarTable,
+        QualifiedUsingColumn,
+        InvalidAggregate,
+        InvalidGroupKey,
+        NestedGroupRow,
+        ConflictingSelectQuantifiers,
+        MisplacedFoundRows,
+        InvalidWindowPlacement,
+        InvalidWindowUse,
+        WindowFrameSyntax,
+        WindowRangeOrder,
+        PositionalWindowOrder,
+        WindowArgumentCount,
+        WindowArgumentQuantifier,
+        NonConstantWindowPosition,
+        TooManyNamedWindows,
+        MissingWindowDefinition,
+        CyclicWindowDefinition,
+        DuplicateWindowDefinition,
+        UnknownWindowDefinition,
+        InheritedWindowPartition,
+        InheritedWindowFrame,
+        InheritedWindowOrder,
+        CatalogError,
+    }
+
+    enum LookupStatus {
+        Table,
+        Missing,
+        Unsupported,
+        Error,
+    }
+
+    enum ColumnScope {
+        FieldList,
+        From,
+        Where,
+        On,
+        Group,
+        Having,
+        Order,
+        NamedWindow,
+    }
+
+    enum OrderParameterMode {
+        Unsupported,
+        Prepare,
+        Constant,
+    }
+
+    enum SourceKind {
+        Table,
+        Inner,
+        Straight,
+        Left,
+        Right,
+        Full,
+    }
+
+    enum OperationKind {
+        Add,
+        Subtract,
+        Multiply,
+        Divide,
+        IntegerDivide,
+        Modulo,
+        IsNull,
+        IsNotNull,
+        Equal,
+        NullSafeEqual,
+        NotEqual,
+        Less,
+        LessEqual,
+        Greater,
+        GreaterEqual,
+        And,
+        Or,
+        Xor,
+        Not,
+        Between,
+        NotBetween,
+        In,
+        NotIn,
+        Truth,
+        Row,
+        Exists,
+        NotExists,
+        Any,
+        All,
+        Count,
+        Sum,
+        Avg,
+        Min,
+        Max,
+    }
+
+    enum CatalogScalar {
+        Signed8,
+        Signed16,
+        Signed24,
+        Signed32,
+        Signed64,
+        Unsigned8,
+        Unsigned16,
+        Unsigned24,
+        Unsigned32,
+        Unsigned64,
+        Float32,
+        Float64,
+        UnsignedFloat32,
+        UnsignedFloat64,
+        Decimal,
+        UnsignedDecimal,
+        CompactDecimal,
+        DateTime,
+        Timestamp,
+        Date,
+        Time,
+        Year,
+        MysqlDate,
+        MysqlDateTime,
+        Character,
+        Varchar,
+        TinyText,
+        Text,
+        MediumText,
+        LongText,
+        Bit,
+        Json,
+    }
+
+    struct CatalogColumn {
+        id: u64,
+        name: Vec<u8>,
+        star_visible: bool,
+        generated: bool,
+        ty: TypeFacts,
+    }
+
+    struct TypeFacts {
+        scalar: CatalogScalar,
+        nullable: bool,
+        precision: i16,
+        scale: i16,
+        length: i32,
+        length_in_characters: bool,
+        collation: u16,
+    }
+
+    enum ParameterStatus {
+        Prepare,
+        Null,
+        Scalar,
+        Missing,
+        Unsupported,
+    }
+
+    struct ParameterFact {
+        status: ParameterStatus,
+        ty: TypeFacts,
+    }
+
+    #[derive(Default)]
+    struct ProjectionTemplateBinding {
+        present: bool,
+        name: Vec<u8>,
+        questions: Vec<usize>,
+        parameters: Vec<usize>,
+        negative_parameters: Vec<usize>,
+        escaped_string: bool,
+        null_literal: bool,
+    }
+
+    struct TableFacts {
+        status: LookupStatus,
+        error: i32,
+        id: u64,
+        version: i64,
+        has_triggers: bool,
+        columns: Vec<CatalogColumn>,
+    }
+
+    struct TableRequest<'a> {
+        database: &'a [u8],
+        name: &'a [u8],
+    }
+
+    #[derive(Default)]
+    struct TableBinding {
+        id: u64,
+        version: i64,
+        database: Vec<u8>,
+        name: Vec<u8>,
+        alias: Vec<u8>,
+        database_explicit: bool,
+        working_table: bool,
+        derived_index: usize,
+        cte_level: usize,
+        cte_index: usize,
+    }
+
+    struct Diagnostic {
+        status: BindStatus,
+        catalog_error: i32,
+        database: Vec<u8>,
+        name: Vec<u8>,
+        scope: ColumnScope,
+    }
+
+    struct NamedWindowPlan {
+        order: Vec<usize>,
+        diagnostic: Diagnostic,
+    }
+
+    enum QueryLockMode {
+        Absent,
+        Wait,
+        SkipLocked,
+        InvalidFraction,
+        DurationOverflow,
+    }
+
+    struct QueryLockBinding {
+        mode: QueryLockMode,
+        wait_us: i64,
+    }
+
+    struct StatementBinding {
+        diagnostic: Diagnostic,
+        filter_diagnostic: Diagnostic,
+        tail_diagnostic: Diagnostic,
+        assignments: Vec<AssignmentBinding>,
+        output_target: Vec<OutputTargetBinding>,
+        operations: Vec<OperationBinding>,
+        windows: Vec<WindowBinding>,
+        operands: Vec<ExpressionBinding>,
+        named_window_column_count: usize,
+        literal_bytes: Vec<u8>,
+        relations: Vec<TableBinding>,
+        projection: Vec<Projection>,
+        projection_templates: Vec<ProjectionTemplateBinding>,
+        write_columns: Vec<u64>,
+        insert_source: Vec<InsertSourceBinding>,
+        has_aggregate: bool,
+        recursive_set: bool,
+        set_operator: SetOperator,
+        select_options: SelectOptionsBinding,
+        query_lock: QueryLockBinding,
+        filter: Vec<OperationBinding>,
+        sources: Vec<SourceBinding>,
+        from: Vec<usize>,
+        order: Vec<OrderBinding>,
+        limit: Vec<LimitValueBinding>,
+        grouping: Vec<QueryGrouping>,
+        derived: Vec<DerivedBinding>,
+        subqueries: Vec<StatementBinding>,
+        common_tables: Vec<CommonTableBinding>,
+        set_branches: Vec<SetBranchBinding>,
+        values_count: usize,
+    }
+
+    enum WindowFunction {
+        RowNumber,
+        Rank,
+        DenseRank,
+        PercentRank,
+        CumeDist,
+        Ntile,
+        NthValue,
+    }
+
+    struct WindowFrame {
+        unit: FrameUnit,
+        start: FrameBound,
+        end: FrameBound,
+    }
+
+    struct WindowFrameResult {
+        status: BindStatus,
+        frame: WindowFrame,
+    }
+
+    struct WindowBinding {
+        function: WindowFunction,
+        frame: WindowFrame,
+        frame_written: bool,
+        argument_count: u8,
+        from_first: bool,
+        ignore_nulls: bool,
+        first_argument: usize,
+        partition: Vec<ExpressionBinding>,
+        order: Vec<OrderBinding>,
+        sort_text: Vec<u8>,
+    }
+
+    struct SelectOptionsBinding {
+        distinct: bool,
+        straight_join: bool,
+        calc_found_rows: bool,
+    }
+
+    struct SelectOptionsResult {
+        status: BindStatus,
+        options: SelectOptionsBinding,
+    }
+
+    struct IntoVariable {
+        name: Vec<u8>,
+    }
+
+    struct OutputTargetBinding {
+        variables: Vec<IntoVariable>,
+        file: Vec<FileOutputBinding>,
+    }
+
+    struct FileOutputBinding {
+        dumpfile: bool,
+        has_charset: bool,
+        charset: Vec<u8>,
+        fields: Vec<FileFieldBinding>,
+        optionally_enclosed: bool,
+        invalid_delimiter: bool,
+        options: Vec<FileSettingBinding>,
+        csv: Vec<CsvSettingBinding>,
+    }
+
+    enum FileSettingKind {
+        Single,
+        MaxSize,
+        BufferSize,
+    }
+
+    enum FileSizeKind {
+        Bytes,
+        Capacity,
+        InvalidInteger,
+        Negative,
+    }
+
+    struct FileSettingBinding {
+        kind: FileSettingKind,
+        size: FileSizeKind,
+        integer: i64,
+        text: Vec<u8>,
+    }
+
+    enum CsvSettingKind {
+        Encoding,
+        Defaults,
+        FieldTerminator,
+        LineTerminator,
+        Escape,
+        Enclosure,
+        NullIf,
+        SkipHeader,
+        ParseHeader,
+        SkipBlankLines,
+        TrimSpace,
+        EmptyFieldAsNull,
+        IgnoreLastEmptyColumn,
+        Compression,
+        Hex,
+        Base64,
+        FileExtension,
+        UnknownFormat,
+        MissingFormatType,
+        InvalidSkipHeader,
+        SkipParseHeaderConflict,
+        UnknownBinaryFormat,
+        FileExtensionSeparator,
+    }
+
+    struct CsvValueBinding {
+        expression: *const Node,
+    }
+
+    struct CsvSettingBinding {
+        kind: CsvSettingKind,
+        text: Vec<u8>,
+        integer: u64,
+        // These nodes borrow the query until the host evaluates the FORMAT constant.
+        expression: *const Node,
+        origin: *const Node,
+        values: Vec<CsvValueBinding>,
+    }
+
+    enum FileFieldKind {
+        Name,
+        FieldTerminated,
+        Enclosed,
+        Escaped,
+        LineTerminated,
+    }
+
+    struct FileFieldBinding {
+        kind: FileFieldKind,
+        parameter: i64,
+        bytes: Vec<u8>,
+        binary: bool,
+    }
+
+    enum InsertSourceKind {
+        Unbound,
+        Rows,
+        Assignments,
+    }
+
+    struct DecimalTarget {
+        id: u64,
+        precision: u8,
+        scale: u8,
+    }
+
+    enum DecimalAssignmentStatus {
+        Assigned,
+        OutOfRange,
+        InvalidTarget,
+    }
+
+    struct DecimalAssignmentResult {
+        status: DecimalAssignmentStatus,
+        bytes: Vec<u8>,
+        truncated: bool,
+    }
+
+    struct InsertSourceBinding {
+        kind: InsertSourceKind,
+        decimal_targets: Vec<DecimalTarget>,
+        column_order: Vec<usize>,
+        row_ends: Vec<usize>,
+        values: Vec<ExpressionBinding>,
+        diagnostic: Diagnostic,
+        duplicate_update: Vec<WriteAssignmentsBinding>,
+        query_columns: Vec<ExpressionBinding>,
+    }
+
+    struct WriteAssignmentsBinding {
+        assignments: Vec<AssignmentBinding>,
+        diagnostic: Diagnostic,
+    }
+
+    struct DerivedBinding {
+        query: StatementBinding,
+        column_aliases: Vec<DerivedColumnAlias>,
+    }
+
+    struct CommonTableBinding {
+        name: Vec<u8>,
+        query: DerivedBinding,
+    }
+
+    struct SetBranchBinding {
+        query: StatementBinding,
+        pull_up: bool,
+    }
+
+    struct DerivedColumnAlias {
+        name: Vec<u8>,
+    }
+
+    struct GroupWarning {
+        column: Vec<u8>,
+        scope: ColumnScope,
+    }
+
+    struct QueryGrouping {
+        present: bool,
+        rollup: bool,
+        explicit_direction: bool,
+        keys: Vec<OrderBinding>,
+        having: Vec<OperationBinding>,
+        warnings: Vec<GroupWarning>,
+    }
+
+    struct OrderBinding {
+        expression: ExpressionBinding,
+        descending: bool,
+        nulls_first: bool,
+    }
+
+    struct LimitValueBinding {
+        expression: ExpressionBinding,
+        cast_signed: bool,
+    }
+
+    struct AssignmentBinding {
+        target: ExpressionBinding,
+        value: ExpressionBinding,
+        rejects_generated_write: bool,
+    }
+
+    struct SourceBinding {
+        id: usize,
+        kind: SourceKind,
+        table: usize,
+        left: usize,
+        right: usize,
+        conditions: Vec<OperationBinding>,
+        keys: Vec<JoinKeyBinding>,
+    }
+
+    struct JoinKeyBinding {
+        name: Vec<u8>,
+        coalesced: bool,
+        index: usize,
+        left: ExpressionBinding,
+        right: ExpressionBinding,
+    }
+
+    #[derive(Clone, Copy)]
+    struct ExpressionBinding {
+        kind: ExpressionKind,
+        levels: u8,
+        relation: usize,
+        integer: u64,
+        length: i16,
+        precision: i16,
+    }
+
+    struct OperationBinding {
+        kind: OperationKind,
+        distinct: bool,
+        left: ExpressionBinding,
+        right: ExpressionBinding,
+        first_operand: usize,
+        operand_count: usize,
+    }
+
+    struct Projection {
+        expression: ExpressionBinding,
+        source_name: Vec<u8>,
+        display_name: Vec<u8>,
+        from_star: bool,
+        explicit_alias: bool,
+        template_index: usize,
+    }
+
+    struct Context {
+        decimal_literals: bool,
+        infer_decimal_integer: bool,
+        min_integer_precision: i16,
+        no_unsigned_subtraction: bool,
+        div_precision_increment: i16,
+        inlist_rewrite_threshold: usize,
+        case_sensitive_table_names: bool,
+        lowercase_table_names: bool,
+        safe_updates: bool,
+        allow_union_values: bool,
+        allow_into: bool,
+        allow_found_rows: bool,
+        connection_collation: u16,
+        utf8_connection: bool,
+        order_parameter: OrderParameterMode,
+    }
+
+    struct ParseInput<'a> {
+        original_sql: &'a [u8],
+        effects: *const ParameterEffects,
+        insert: *const Node,
+    }
+
+    struct ValuesTargetColumn<'a> {
+        table: &'a [u8],
+        name: &'a [u8],
+        generated: bool,
+    }
+
+    unsafe extern "C++" {
+        include!("rust/sql_parser.h");
+        #[namespace = "oceanbase::sql::peg"]
+        type Node = sql_parser::Node;
+        #[namespace = "oceanbase::sql::peg"]
+        type ParameterEffects = sql_parser::ParameterEffects;
+        #[namespace = "oceanbase::sql::peg"]
+        type SetOperator = sql_parser::SetOperator;
+        #[namespace = "oceanbase::sql::peg"]
+        type FrameUnit = sql_parser::FrameUnit;
+        #[namespace = "oceanbase::sql::peg"]
+        type FrameBound = sql_parser::FrameBound;
+
+        include!("rust/sql-binding/include/catalog_reader.h");
+        type CatalogReader;
+        fn window_names_equal(left: &[u8], right: &[u8]) -> bool;
+        fn read_tables(
+            self: Pin<&mut CatalogReader>,
+            names: &[TableRequest<'_>],
+        ) -> Vec<TableFacts>;
+        fn read_parameter(self: &CatalogReader, index: usize) -> ParameterFact;
+        fn read_projection_template(
+            self: &CatalogReader,
+            projection: &Node,
+        ) -> ProjectionTemplateBinding;
+    }
+
+    extern "Rust" {
+        fn assign_insert_decimal(
+            coefficient: &[u8],
+            scale: u8,
+            precision: u8,
+            target_scale: u8,
+            clamp: bool,
+        ) -> DecimalAssignmentResult;
+
+        fn plan_named_windows(definitions: &[Node]) -> NamedWindowPlan;
+
+        fn canonical_window_frame(
+            frame: WindowFrame,
+            has_frame: bool,
+            between: bool,
+            written: bool,
+            order_keys: usize,
+            ignores_frame: bool,
+        ) -> WindowFrameResult;
+
+        fn integral_literal_precision(
+            token_length: i16,
+            infer_decimal_integer: bool,
+            arithmetic: bool,
+            minimum: i16,
+        ) -> i16;
+
+        unsafe fn bind_statement(
+            syntax: &Node,
+            input: ParseInput<'_>,
+            insert_target: TableFacts,
+            default_database: &[u8],
+            context: Context,
+            values_target: &[ValuesTargetColumn<'_>],
+            reader: Pin<&mut CatalogReader>,
+        ) -> StatementBinding;
+
+        // The query and its effects remain live until C++ lowers this destination.
+        unsafe fn bind_file_destination(
+            query: &Node,
+            effects: *const ParameterEffects,
+        ) -> Vec<FileOutputBinding>;
+
+        fn bind_query_options(syntax: &[Node], allow_found_rows: bool) -> SelectOptionsResult;
+        fn bind_query_lock(query: &Node) -> QueryLockBinding;
+    }
+}
+
+struct Catalog<'a>(std::cell::RefCell<core::pin::Pin<&'a mut ffi::CatalogReader>>);
+
+impl CatalogSnapshot for Catalog<'_> {
+    type Error = i32;
+
+    fn read_tables(&self, names: &[TableName<'_>]) -> Vec<Result<RelationLookup, Self::Error>> {
+        let requests: Vec<_> = names
+            .iter()
+            .map(|name| ffi::TableRequest {
+                database: name.database,
+                name: name.name,
+            })
+            .collect();
+        self.0
+            .borrow_mut()
+            .as_mut()
+            .read_tables(&requests)
+            .into_iter()
+            .map(table_lookup)
+            .collect()
+    }
+}
+
+fn table_lookup(facts: ffi::TableFacts) -> Result<RelationLookup, i32> {
+    Ok(match facts.status {
+        ffi::LookupStatus::Table => RelationLookup::Table(Table {
+            id: facts.id,
+            version: facts.version,
+            has_triggers: facts.has_triggers,
+            columns: facts
+                .columns
+                .into_iter()
+                .map(|column| Column {
+                    id: column.id,
+                    name: column.name,
+                    star_visible: column.star_visible,
+                    generated: column.generated,
+                    ty: column_type(column.ty),
+                })
+                .collect(),
+        }),
+        ffi::LookupStatus::Missing => RelationLookup::Missing,
+        ffi::LookupStatus::Unsupported => RelationLookup::Unsupported,
+        _ => return Err(facts.error),
+    })
+}
+
+fn column_type(fact: ffi::TypeFacts) -> ColumnType {
+    ColumnType {
+        scalar: match fact.scalar {
+            ffi::CatalogScalar::Signed8 => ScalarType::Signed8,
+            ffi::CatalogScalar::Signed16 => ScalarType::Signed16,
+            ffi::CatalogScalar::Signed24 => ScalarType::Signed24,
+            ffi::CatalogScalar::Signed32 => ScalarType::Signed32,
+            ffi::CatalogScalar::Signed64 => ScalarType::Signed64,
+            ffi::CatalogScalar::Unsigned8 => ScalarType::Unsigned8,
+            ffi::CatalogScalar::Unsigned16 => ScalarType::Unsigned16,
+            ffi::CatalogScalar::Unsigned24 => ScalarType::Unsigned24,
+            ffi::CatalogScalar::Unsigned32 => ScalarType::Unsigned32,
+            ffi::CatalogScalar::Unsigned64 => ScalarType::Unsigned64,
+            ffi::CatalogScalar::Float32 => ScalarType::Float32,
+            ffi::CatalogScalar::Float64 => ScalarType::Float64,
+            ffi::CatalogScalar::UnsignedFloat32 => ScalarType::UnsignedFloat32,
+            ffi::CatalogScalar::UnsignedFloat64 => ScalarType::UnsignedFloat64,
+            ffi::CatalogScalar::Decimal => ScalarType::Decimal,
+            ffi::CatalogScalar::UnsignedDecimal => ScalarType::UnsignedDecimal,
+            ffi::CatalogScalar::CompactDecimal => ScalarType::CompactDecimal,
+            ffi::CatalogScalar::DateTime => ScalarType::DateTime,
+            ffi::CatalogScalar::Timestamp => ScalarType::Timestamp,
+            ffi::CatalogScalar::Date => ScalarType::Date,
+            ffi::CatalogScalar::Time => ScalarType::Time,
+            ffi::CatalogScalar::Year => ScalarType::Year,
+            ffi::CatalogScalar::MysqlDate => ScalarType::MysqlDate,
+            ffi::CatalogScalar::MysqlDateTime => ScalarType::MysqlDateTime,
+            ffi::CatalogScalar::Character => ScalarType::Character,
+            ffi::CatalogScalar::Varchar => ScalarType::Varchar,
+            ffi::CatalogScalar::TinyText => ScalarType::TinyText,
+            ffi::CatalogScalar::Text => ScalarType::Text,
+            ffi::CatalogScalar::MediumText => ScalarType::MediumText,
+            ffi::CatalogScalar::LongText => ScalarType::LongText,
+            ffi::CatalogScalar::Bit => ScalarType::Bit,
+            ffi::CatalogScalar::Json => ScalarType::Json,
+            _ => unreachable!("catalog reader emits a supported scalar type"),
+        },
+        nullable: fact.nullable,
+        precision: fact.precision,
+        scale: fact.scale,
+        length: fact.length,
+        length_in_characters: fact.length_in_characters,
+        collation: fact.collation,
+    }
+}
+
+impl ParameterFacts for Catalog<'_> {
+    fn parameter(&self, index: usize) -> ParameterLookup {
+        let fact = self.0.borrow().as_ref().get_ref().read_parameter(index);
+        match fact.status {
+            ffi::ParameterStatus::Prepare => ParameterLookup::Prepare,
+            ffi::ParameterStatus::Null => ParameterLookup::Value(ParameterType::Null),
+            ffi::ParameterStatus::Scalar => {
+                ParameterLookup::Value(ParameterType::Scalar(column_type(fact.ty)))
+            }
+            ffi::ParameterStatus::Missing => ParameterLookup::Missing,
+            _ => ParameterLookup::Unsupported,
+        }
+    }
+
+    fn projection_template(&self, projection: &sql_parser::Node) -> Option<ProjectionTemplate> {
+        let template = self
+            .0
+            .borrow()
+            .as_ref()
+            .get_ref()
+            .read_projection_template(projection);
+        template.present.then_some(ProjectionTemplate {
+            name: template.name,
+            questions: template.questions,
+            parameters: template.parameters,
+            negative_parameters: template.negative_parameters,
+            escaped_string: template.escaped_string,
+            null_literal: template.null_literal,
+        })
+    }
+}
+
+fn empty_diagnostic(status: ffi::BindStatus) -> ffi::Diagnostic {
+    ffi::Diagnostic {
+        status,
+        catalog_error: 0,
+        database: Vec::new(),
+        name: Vec::new(),
+        scope: ffi::ColumnScope::FieldList,
+    }
+}
+
+fn diagnostic(error: BindError<i32>) -> ffi::Diagnostic {
+    use ffi::BindStatus;
+    let mut diagnostic = empty_diagnostic(BindStatus::Unsupported);
+    diagnostic.status = match error {
+        BindError::InvalidSourceSpan => BindStatus::InvalidSourceSpan,
+        BindError::MissingParameter => BindStatus::MissingParameter,
+        BindError::NoDatabase => BindStatus::NoDatabase,
+        BindError::SafeUpdatesRequiresFilter => BindStatus::SafeUpdatesRequiresFilter,
+        BindError::MissingTable { database, name } => {
+            diagnostic.database = database;
+            diagnostic.name = name;
+            BindStatus::MissingTable
+        }
+        BindError::UnknownColumn(name, scope) => {
+            diagnostic.name = name;
+            diagnostic.scope = scope.into();
+            BindStatus::UnknownColumn
+        }
+        BindError::AmbiguousColumn(name, scope) => {
+            diagnostic.name = name;
+            diagnostic.scope = scope.into();
+            BindStatus::AmbiguousColumn
+        }
+        BindError::DuplicateTable(name) => {
+            diagnostic.name = name;
+            BindStatus::DuplicateTable
+        }
+        BindError::DuplicateWriteColumn(name) => {
+            diagnostic.name = name;
+            BindStatus::DuplicateWriteColumn
+        }
+        BindError::DuplicateDerivedColumn(name) => {
+            diagnostic.name = name;
+            BindStatus::DuplicateDerivedColumn
+        }
+        BindError::DerivedColumnCount => BindStatus::DerivedColumnCount,
+        BindError::CommonTableColumnCount => BindStatus::CommonTableColumnCount,
+        BindError::RecursiveCteRequiresUnion => BindStatus::RecursiveCteRequiresUnion,
+        BindError::RecursiveCteRequiresAnchor => BindStatus::RecursiveCteRequiresAnchor,
+        BindError::RecursiveCteMultipleBranches => BindStatus::RecursiveCteMultipleBranches,
+        BindError::RecursiveCteOneReference => BindStatus::RecursiveCteOneReference,
+        BindError::RecursiveCteNestedReference => BindStatus::RecursiveCteNestedReference,
+        BindError::RecursiveCteDistinct => BindStatus::RecursiveCteDistinct,
+        BindError::RecursiveCteInvalidBranch => BindStatus::RecursiveCteInvalidBranch,
+        BindError::RecursiveCteJoin => BindStatus::RecursiveCteJoin,
+        BindError::SetColumnCount => BindStatus::SetColumnCount,
+        BindError::ValuesTargetColumnCount(row) => {
+            diagnostic.catalog_error = row as i32;
+            BindStatus::ValuesTargetColumnCount
+        }
+        BindError::GeneratedValuesTarget { table, column } => {
+            diagnostic.database = table;
+            diagnostic.name = column;
+            BindStatus::GeneratedValuesTarget
+        }
+        BindError::SetOrderTable(table) => {
+            diagnostic.name = table;
+            BindStatus::SetOrderTable
+        }
+        BindError::SubqueryColumnCount(width) => {
+            diagnostic.catalog_error = width as i32;
+            BindStatus::SubqueryColumnCount
+        }
+        BindError::NoTablesUsed => BindStatus::NoTablesUsed,
+        BindError::DuplicateStar => BindStatus::DuplicateStar,
+        BindError::UnknownStarTable(name) => {
+            diagnostic.name = name;
+            BindStatus::UnknownStarTable
+        }
+        BindError::QualifiedUsingColumn => BindStatus::QualifiedUsingColumn,
+        BindError::InvalidAggregate => BindStatus::InvalidAggregate,
+        BindError::InvalidGroupKey(name) => {
+            diagnostic.name = name;
+            BindStatus::InvalidGroupKey
+        }
+        BindError::NestedGroupRow => BindStatus::NestedGroupRow,
+        BindError::SelectOptions(error) => select_options_status(error),
+        BindError::Window(error) => {
+            use crate::WindowError;
+            match error {
+                WindowError::InvalidPlacement => BindStatus::InvalidWindowPlacement,
+                WindowError::InvalidUse => BindStatus::InvalidWindowUse,
+                WindowError::PositionalOrder => BindStatus::PositionalWindowOrder,
+                WindowError::ArgumentCount(name) => {
+                    diagnostic.name = name;
+                    BindStatus::WindowArgumentCount
+                }
+                WindowError::ArgumentQuantifier(name) => {
+                    diagnostic.name = name;
+                    BindStatus::WindowArgumentQuantifier
+                }
+                WindowError::NonConstantPosition => BindStatus::NonConstantWindowPosition,
+                WindowError::TooManyDefinitions => BindStatus::TooManyNamedWindows,
+                WindowError::MissingDefinition => BindStatus::MissingWindowDefinition,
+                WindowError::CyclicDefinition => BindStatus::CyclicWindowDefinition,
+                WindowError::DuplicateDefinition => BindStatus::DuplicateWindowDefinition,
+                WindowError::UnknownDefinition(name) => {
+                    diagnostic.name = name;
+                    BindStatus::UnknownWindowDefinition
+                }
+                WindowError::Frame(error) => window_frame_status(error),
+                WindowError::InheritedFrame(name) => {
+                    diagnostic.name = name;
+                    BindStatus::InheritedWindowFrame
+                }
+                WindowError::InheritedPartition => BindStatus::InheritedWindowPartition,
+                WindowError::InheritedOrder { name, parent } => {
+                    diagnostic.name = name;
+                    diagnostic.database = parent;
+                    BindStatus::InheritedWindowOrder
+                }
+            }
+        }
+        BindError::Catalog(code) => {
+            diagnostic.catalog_error = code;
+            BindStatus::CatalogError
+        }
+    };
+    diagnostic
+}
+
+fn plan_named_windows(definitions: &[sql_parser::Node]) -> ffi::NamedWindowPlan {
+    let (order, error) = crate::window::named_window_order(definitions, ffi::window_names_equal);
+    let diagnostic = error.map_or_else(
+        || empty_diagnostic(ffi::BindStatus::Bound),
+        |error| diagnostic(BindError::Window(error)),
+    );
+    ffi::NamedWindowPlan { order, diagnostic }
+}
+
+fn assign_insert_decimal(
+    coefficient: &[u8],
+    scale: u8,
+    precision: u8,
+    target_scale: u8,
+    clamp: bool,
+) -> ffi::DecimalAssignmentResult {
+    use sql_decimal::{AssignmentContext, AssignmentMode, Decimal, DecimalType, assign_decimal};
+    use ffi::DecimalAssignmentStatus;
+    let Ok(target) = DecimalType::new(precision, target_scale) else {
+        return ffi::DecimalAssignmentResult {
+            status: DecimalAssignmentStatus::InvalidTarget,
+            bytes: Vec::new(),
+            truncated: false,
+        };
+    };
+    let input = Decimal::from_storage_coefficient(coefficient, scale);
+    let assigned = assign_decimal(Some(&input), target, AssignmentContext {
+        mode: if clamp { AssignmentMode::Clamp } else { AssignmentMode::Strict },
+        warn_on_truncation: true,
+    });
+    let (status, bytes) = match assigned.value {
+        Ok(Some(value)) => (DecimalAssignmentStatus::Assigned, value.storage_coefficient()),
+        _ => (DecimalAssignmentStatus::OutOfRange, Vec::new()),
+    };
+    ffi::DecimalAssignmentResult { status, bytes, truncated: assigned.warning.is_some() }
+}
+
+fn window_frame_status(error: crate::window_frame::FrameError) -> ffi::BindStatus {
+    use crate::window_frame::FrameError;
+    match error {
+        FrameError::Syntax => ffi::BindStatus::WindowFrameSyntax,
+        FrameError::RangeOrder => ffi::BindStatus::WindowRangeOrder,
+        FrameError::InvalidUse => ffi::BindStatus::InvalidWindowUse,
+    }
+}
+
+fn canonical_window_frame(
+    frame: ffi::WindowFrame,
+    has_frame: bool,
+    between: bool,
+    written: bool,
+    order_keys: usize,
+    ignores_frame: bool,
+) -> ffi::WindowFrameResult {
+    use crate::window_frame::{ExplicitFrame, normalize};
+    let explicit = has_frame.then_some(ExplicitFrame {
+        unit: frame.unit,
+        start: frame.start,
+        end: between.then_some(frame.end),
+    });
+    match normalize(explicit, written, order_keys, ignores_frame) {
+        Ok(frame) => ffi::WindowFrameResult {
+            status: ffi::BindStatus::Bound,
+            frame: frame.into(),
+        },
+        Err(error) => ffi::WindowFrameResult {
+            status: window_frame_status(error),
+            frame,
+        },
+    }
+}
+
+impl From<crate::window_frame::Frame> for ffi::WindowFrame {
+    fn from(frame: crate::window_frame::Frame) -> Self {
+        Self {
+            unit: frame.unit,
+            start: frame.start,
+            end: frame.end,
+        }
+    }
+}
+
+unsafe fn bind_statement(
+    syntax: &sql_parser::Node,
+    input: ffi::ParseInput<'_>,
+    insert_target: ffi::TableFacts,
+    default_database: &[u8],
+    modes: ffi::Context,
+    values_target: &[ffi::ValuesTargetColumn<'_>],
+    reader: core::pin::Pin<&mut ffi::CatalogReader>,
+) -> ffi::StatementBinding {
+    let values_target: Vec<_> = values_target
+        .iter()
+        .map(|column| crate::ValuesTargetColumn {
+            table: column.table,
+            name: column.name,
+            generated: column.generated,
+        })
+        .collect();
+    let context = StatementContext {
+        query: QueryContext {
+            decimal_literals: modes.decimal_literals,
+            infer_decimal_integer: modes.infer_decimal_integer,
+            min_integer_precision: modes.min_integer_precision,
+            no_unsigned_subtraction: modes.no_unsigned_subtraction,
+            div_precision_increment: modes.div_precision_increment,
+            inlist_rewrite_threshold: modes.inlist_rewrite_threshold,
+            order_parameter: match modes.order_parameter {
+                ffi::OrderParameterMode::Prepare => OrderParameter::Prepare,
+                ffi::OrderParameterMode::Constant => OrderParameter::Constant,
+                _ => OrderParameter::Unsupported,
+            },
+            // SAFETY: The caller borrows the parser effects for this binding request.
+            parameterization: unsafe { input.effects.as_ref() },
+            default_database,
+            case_sensitive_table_names: modes.case_sensitive_table_names,
+            lowercase_table_names: modes.lowercase_table_names,
+            allow_union_values: modes.allow_union_values,
+            allow_inserted_values: false,
+            allow_into: modes.allow_into,
+            allow_found_rows: modes.allow_found_rows,
+            values_target: &values_target,
+            connection_collation: modes.connection_collation,
+            utf8_connection: modes.utf8_connection,
+        },
+        safe_updates: modes.safe_updates,
+    };
+    let catalog = Catalog(std::cell::RefCell::new(reader));
+    // SAFETY: The caller borrows the enclosing INSERT syntax for this request.
+    let mut insert = unsafe { input.insert.as_ref() }.map(|syntax| crate::insert::InsertSelect {
+        syntax,
+        target: table_lookup(insert_target).ok(),
+        update: None,
+    });
+    let select = insert.as_ref().and_then(|insert| insert.syntax.insert_select());
+    let bound = if let (Some(insert), Some(select)) = (&mut insert, select) {
+        crate::bind_root_query(select, input.original_sql, context.query, &catalog, Some(insert))
+            .map(|query| query.map(BoundStatement::Query))
+    } else {
+        bind_native_statement(syntax, input.original_sql, context, &catalog)
+    };
+    match bound {
+        Ok(Some(statement)) => encode_with_insert_update(statement, insert.and_then(|insert| insert.update)),
+        Ok(None) => empty_binding(),
+        Err(error) => ffi::StatementBinding {
+            diagnostic: diagnostic(error),
+            ..empty_binding()
+        },
+    }
+}
+
+fn select_options_status(error: crate::SelectOptionError) -> ffi::BindStatus {
+    match error {
+        crate::SelectOptionError::ConflictingQuantifiers => ffi::BindStatus::ConflictingSelectQuantifiers,
+        crate::SelectOptionError::MisplacedFoundRows => ffi::BindStatus::MisplacedFoundRows,
+    }
+}
+
+fn encode_select_options(options: crate::SelectOptions) -> ffi::SelectOptionsBinding {
+    ffi::SelectOptionsBinding {
+        distinct: options.distinct,
+        straight_join: options.straight_join,
+        calc_found_rows: options.calc_found_rows,
+    }
+}
+
+fn encode_query_lock(lock: Option<crate::QueryLock>) -> ffi::QueryLockBinding {
+    use crate::QueryLock;
+    use ffi::QueryLockMode as Mode;
+    let (mode, wait_us) = match lock {
+        None => (Mode::Absent, 0),
+        Some(QueryLock::DefaultWait) => (Mode::Wait, -1),
+        Some(QueryLock::WaitMicros(micros)) => (Mode::Wait, micros),
+        Some(QueryLock::SkipLocked) => (Mode::SkipLocked, 0),
+        Some(QueryLock::InvalidFraction) => (Mode::InvalidFraction, 0),
+        Some(QueryLock::DurationOverflow) => (Mode::DurationOverflow, 0),
+    };
+    ffi::QueryLockBinding { mode, wait_us }
+}
+
+fn bind_query_lock(query: &sql_parser::Node) -> ffi::QueryLockBinding {
+    encode_query_lock(query.as_query().and_then(crate::lock::bind_query_lock))
+}
+
+fn bind_query_options(syntax: &[sql_parser::Node], allow_found_rows: bool) -> ffi::SelectOptionsResult {
+    let (status, options) = match crate::bind_select_options(syntax, allow_found_rows) {
+        Ok(options) => (ffi::BindStatus::Bound, options),
+        Err(error) => (select_options_status(error), crate::SelectOptions::default()),
+    };
+    ffi::SelectOptionsResult { status, options: encode_select_options(options) }
+}
+
+fn empty_binding() -> ffi::StatementBinding {
+    use ffi::BindStatus;
+    ffi::StatementBinding {
+        diagnostic: empty_diagnostic(BindStatus::Unsupported),
+        filter_diagnostic: empty_diagnostic(BindStatus::Unsupported),
+        tail_diagnostic: empty_diagnostic(BindStatus::Unsupported),
+        assignments: Vec::new(),
+        output_target: Vec::new(),
+        operations: Vec::new(),
+        windows: Vec::new(),
+        operands: Vec::new(),
+        named_window_column_count: 0,
+        literal_bytes: Vec::new(),
+        relations: Vec::new(),
+        projection: Vec::new(),
+        projection_templates: Vec::new(),
+        write_columns: Vec::new(),
+        insert_source: Vec::new(),
+        has_aggregate: false,
+        recursive_set: false,
+        set_operator: sql_parser::SetOperator::None,
+        select_options: encode_select_options(crate::SelectOptions::default()),
+        query_lock: encode_query_lock(None),
+        filter: Vec::new(),
+        sources: Vec::new(),
+        from: Vec::new(),
+        order: Vec::new(),
+        limit: Vec::new(),
+        grouping: Vec::new(),
+        derived: Vec::new(),
+        subqueries: Vec::new(),
+        common_tables: Vec::new(),
+        set_branches: Vec::new(),
+        values_count: 0,
+    }
+}
+
+fn encode_derived(query: crate::BoundQuery<'_>, aliases: Vec<&[u8]>) -> ffi::DerivedBinding {
+    ffi::DerivedBinding {
+        query: encode_statement(BoundStatement::Query(query)),
+        column_aliases: aliases.into_iter().map(|name| ffi::DerivedColumnAlias {
+            name: name.to_vec(),
+        }).collect(),
+    }
+}
+
+unsafe fn bind_file_destination(
+    query: &sql_parser::Node,
+    effects: *const sql_parser::ParameterEffects,
+) -> Vec<ffi::FileOutputBinding> {
+    query.as_query().and_then(|query| query.into_file())
+        .and_then(|(kind, file)| {
+            // SAFETY: C++ borrows the active parser's effects during lowering.
+            crate::output::bind_file(kind, file, unsafe { effects.as_ref() })
+        })
+        .map(encode_file_output).into_iter().collect()
+}
+
+fn encode_output_target(target: crate::OutputTarget<'_>) -> ffi::OutputTargetBinding {
+    use crate::OutputTarget;
+    match target {
+        OutputTarget::Variables(names) => ffi::OutputTargetBinding {
+            variables: names.into_iter().map(|name| ffi::IntoVariable { name }).collect(),
+            file: Vec::new(),
+        },
+        OutputTarget::File(file) => ffi::OutputTargetBinding {
+            variables: Vec::new(),
+            file: vec![encode_file_output(*file)],
+        },
+    }
+}
+
+fn encode_file_output(file: crate::FileOutput<'_>) -> ffi::FileOutputBinding {
+    use crate::FileFieldKind;
+    ffi::FileOutputBinding {
+        dumpfile: file.dumpfile,
+        has_charset: file.charset.is_some(),
+        charset: file.charset.unwrap_or_default(),
+        fields: file.fields.into_iter().map(|field| ffi::FileFieldBinding {
+            kind: match field.kind {
+                FileFieldKind::Name => ffi::FileFieldKind::Name,
+                FileFieldKind::FieldTerminated => ffi::FileFieldKind::FieldTerminated,
+                FileFieldKind::Enclosed => ffi::FileFieldKind::Enclosed,
+                FileFieldKind::Escaped => ffi::FileFieldKind::Escaped,
+                FileFieldKind::LineTerminated => ffi::FileFieldKind::LineTerminated,
+            },
+            parameter: field.parameter.map_or(-1, |index| index as i64),
+            bytes: field.bytes,
+            binary: field.binary,
+        }).collect(),
+        optionally_enclosed: file.optionally_enclosed,
+        invalid_delimiter: file.invalid_delimiter,
+        options: file.options.into_iter().map(encode_file_setting).collect(),
+        csv: file.csv.into_iter().map(encode_csv_setting).collect(),
+    }
+}
+
+fn encode_file_setting(setting: crate::output::FileSetting<'_>) -> ffi::FileSettingBinding {
+    use crate::output::{FileSetting, FileSize};
+    use ffi::{FileSettingKind as Kind, FileSizeKind};
+    let (kind, size) = match setting {
+        FileSetting::Single(single) => (Kind::Single, FileSize::Bytes(i64::from(single))),
+        FileSetting::MaxSize(size) => (Kind::MaxSize, size),
+        FileSetting::BufferSize(size) => (Kind::BufferSize, size),
+    };
+    let (size, integer, text) = match size {
+        FileSize::Bytes(bytes) => (FileSizeKind::Bytes, bytes, Vec::new()),
+        FileSize::Capacity(text) => (FileSizeKind::Capacity, 0, text.to_vec()),
+        FileSize::InvalidInteger => (FileSizeKind::InvalidInteger, 0, Vec::new()),
+        FileSize::Negative => (FileSizeKind::Negative, 0, Vec::new()),
+    };
+    ffi::FileSettingBinding { kind, size, integer, text }
+}
+
+fn encode_csv_setting(setting: crate::output::CsvSetting<'_>) -> ffi::CsvSettingBinding {
+    use crate::output::{CsvError, CsvSetting};
+    use ffi::CsvSettingKind as Kind;
+    use std::ptr::null;
+    let (kind, text, integer, value) = match setting {
+        CsvSetting::Encoding(name) => (Kind::Encoding, name, 0, None),
+        CsvSetting::Defaults => (Kind::Defaults, &[][..], 0, None),
+        CsvSetting::FieldTerminator(value) => (Kind::FieldTerminator, &[][..], 0, Some(value)),
+        CsvSetting::LineTerminator(value) => (Kind::LineTerminator, &[][..], 0, Some(value)),
+        CsvSetting::Escape(value) => (Kind::Escape, &[][..], 0, Some(value)),
+        CsvSetting::Enclosure { value, optional } => (Kind::Enclosure, &[][..], optional.into(), Some(value)),
+        CsvSetting::NullIf { values, origin } => {
+            return ffi::CsvSettingBinding {
+                kind: Kind::NullIf,
+                text: Vec::new(),
+                integer: 0,
+                expression: null(),
+                origin,
+                values: values.iter().map(|expression| ffi::CsvValueBinding { expression }).collect(),
+            };
+        }
+        CsvSetting::SkipHeader(lines) => (Kind::SkipHeader, &[][..], lines, None),
+        CsvSetting::ParseHeader(value) => (Kind::ParseHeader, &[][..], value.into(), None),
+        CsvSetting::SkipBlankLines(value) => (Kind::SkipBlankLines, &[][..], value.into(), None),
+        CsvSetting::TrimSpace(value) => (Kind::TrimSpace, &[][..], value.into(), None),
+        CsvSetting::EmptyFieldAsNull(value) => (Kind::EmptyFieldAsNull, &[][..], value.into(), None),
+        CsvSetting::IgnoreLastEmptyColumn(value) => (Kind::IgnoreLastEmptyColumn, &[][..], value.into(), None),
+        CsvSetting::Compression(name) => (Kind::Compression, name, 0, None),
+        CsvSetting::Hex => (Kind::Hex, &[][..], 0, None),
+        CsvSetting::Base64 => (Kind::Base64, &[][..], 0, None),
+        CsvSetting::FileExtension(extension) => (Kind::FileExtension, extension, 0, None),
+        CsvSetting::Error(error) => match error {
+            CsvError::UnknownFormat(name) => (Kind::UnknownFormat, name, 0, None),
+            CsvError::MissingFormatType => (Kind::MissingFormatType, &[][..], 0, None),
+            CsvError::InvalidSkipHeader => (Kind::InvalidSkipHeader, &[][..], 0, None),
+            CsvError::SkipParseHeaderConflict => (Kind::SkipParseHeaderConflict, &[][..], 0, None),
+            CsvError::UnknownBinaryFormat(name) => (Kind::UnknownBinaryFormat, name, 0, None),
+            CsvError::FileExtensionSeparator => (Kind::FileExtensionSeparator, &[][..], 0, None),
+        },
+    };
+    let (expression, origin) = value.map_or((null(), null()), |value| {
+        (value.expression as *const _, value.origin as *const _)
+    });
+    ffi::CsvSettingBinding { kind, text: text.to_vec(), integer, expression, origin, values: Vec::new() }
+}
+
+fn encode_statement(statement: BoundStatement<'_, i32>) -> ffi::StatementBinding {
+    encode_with_insert_update(statement, None)
+}
+
+fn encode_with_insert_update(
+    statement: BoundStatement<'_, i32>,
+    insert_update: Option<crate::insert::InsertSelectUpdate<i32>>,
+) -> ffi::StatementBinding {
+    use crate::BoundRelation;
+    use ffi::BindStatus;
+    let mut result = empty_binding();
+    let mut expressions = EncodedExpressions::default();
+    if let BoundStatement::Query(query) = &statement {
+        expressions.operands = query.named_window_columns.iter()
+            .map(|column| expressions.expression(Expression::Column(*column)))
+            .collect();
+        result.named_window_column_count = expressions.operands.len();
+    }
+    if let Some(update) = insert_update {
+        result.insert_source.push(ffi::InsertSourceBinding {
+            duplicate_update: vec![expressions.write_assignments(update.assignments)],
+            query_columns: update.columns.into_iter().map(|column| {
+                expressions.expression(Expression::Column(ValueRef::Column(column)))
+            }).collect(),
+            ..empty_insert_source(ffi::InsertSourceKind::Unbound)
+        });
+    }
+    let mut values = Vec::new();
+    let (relations, projection, filter) = match statement {
+        BoundStatement::Query(query) => {
+            result.select_options = encode_select_options(query.options);
+            result.query_lock = encode_query_lock(query.lock);
+            result.output_target.extend(query.output_target.map(encode_output_target));
+            if let Some(set) = query.set {
+                result.set_operator = set.operator;
+                match set.input {
+                    crate::SetInput::Compound(branches) => {
+                        result.set_branches = branches.into_iter().map(|branch| ffi::SetBranchBinding {
+                            query: encode_statement(BoundStatement::Query(branch.query)),
+                            pull_up: branch.pull_up,
+                        }).collect();
+                    }
+                    crate::SetInput::Recursive(branches) => {
+                        result.recursive_set = true;
+                        result.set_branches = (*branches).into_iter().map(|query| ffi::SetBranchBinding {
+                            query: encode_statement(BoundStatement::Query(query)),
+                            pull_up: false,
+                        }).collect();
+                    }
+                    crate::SetInput::Values(rows) => values = rows,
+                }
+            }
+            result.common_tables = query.common_tables.into_iter().map(|definition| {
+                ffi::CommonTableBinding {
+                    name: definition.name.to_vec(),
+                    query: encode_derived(definition.query, definition.column_aliases),
+                }
+            }).collect();
+            result.subqueries = query.subqueries.into_iter()
+                .map(|child| encode_statement(BoundStatement::Query(child))).collect();
+            if query.grouping.is_some() || !query.having.is_empty() {
+                let (keys, present, rollup, explicit_direction) = match query.grouping {
+                    Some(group) => (
+                        expressions.order(group.keys),
+                        true,
+                        group.rollup,
+                        group.explicit_direction,
+                    ),
+                    None => (Vec::new(), false, false, false),
+                };
+                result.grouping.push(ffi::QueryGrouping {
+                    present,
+                    rollup,
+                    explicit_direction,
+                    keys,
+                    having: query.having.into_iter().map(|test| expressions.predicate(test)).collect(),
+                    warnings: query.warnings.into_iter().map(|warning| ffi::GroupWarning {
+                        column: warning.column,
+                        scope: warning.location.into(),
+                    }).collect(),
+                });
+            }
+            expressions.tail(
+                BoundTail {
+                    order: query.order,
+                    limit: query.limit,
+                },
+                &mut result,
+            );
+            result.from = query.sources.roots.into_iter().map(|id| id.0).collect();
+            result.sources = query
+                .sources
+                .nodes
+                .into_iter()
+                .map(|(id, node)| match node {
+                    Source::Table(table) => ffi::SourceBinding {
+                        id: id.0,
+                        kind: ffi::SourceKind::Table,
+                        table: table.0,
+                        left: 0,
+                        right: 0,
+                        conditions: Vec::new(),
+                        keys: Vec::new(),
+                    },
+                    Source::Join {
+                        kind,
+                        left,
+                        right,
+                        conditions,
+                        keys,
+                    } => ffi::SourceBinding {
+                        id: id.0,
+                        kind: match kind {
+                            sql_parser::JoinKind::Inner => ffi::SourceKind::Inner,
+                            sql_parser::JoinKind::Straight => ffi::SourceKind::Straight,
+                            sql_parser::JoinKind::Left => ffi::SourceKind::Left,
+                            sql_parser::JoinKind::Right => ffi::SourceKind::Right,
+                            sql_parser::JoinKind::Full => ffi::SourceKind::Full,
+                            _ => unreachable!("parser produced a join kind"),
+                        },
+                        table: 0,
+                        left: left.0,
+                        right: right.0,
+                        conditions: conditions
+                            .into_iter()
+                            .map(|predicate| expressions.predicate(predicate))
+                            .collect(),
+                        keys: keys
+                            .into_iter()
+                            .map(|key| {
+                                let mut binding = ffi::JoinKeyBinding {
+                                    name: key.name,
+                                    coalesced: false,
+                                    index: 0,
+                                    left: expressions.expression(Expression::Null),
+                                    right: expressions.expression(Expression::Null),
+                                };
+                                if let Some(merged) = key.coalesced {
+                                    binding.coalesced = true;
+                                    binding.index = merged.index;
+                                    binding.left =
+                                        expressions.expression(Expression::Column(merged.left));
+                                    binding.right =
+                                        expressions.expression(Expression::Column(merged.right));
+                                }
+                                binding
+                            })
+                            .collect(),
+                    },
+                })
+                .collect();
+            (query.relations, query.projection, query.filter)
+        }
+        BoundStatement::Delete(delete) => {
+            expressions.tail(delete.tail, &mut result);
+            (vec![BoundRelation::Table(delete.relation)], Vec::new(), delete.filter)
+        }
+        BoundStatement::Update(update) => {
+            result.assignments = update
+                .assignments
+                .into_iter()
+                .map(|assignment| expressions.assignment(assignment))
+                .collect();
+            let filter = match update.filter {
+                Ok(Some(conditions)) => {
+                    result.filter_diagnostic.status = BindStatus::Bound;
+                    conditions
+                }
+                Ok(None) => Vec::new(),
+                Err(error) => {
+                    result.filter_diagnostic = diagnostic(error);
+                    Vec::new()
+                }
+            };
+            match update.tail {
+                Ok(Some(tail)) => expressions.tail(tail, &mut result),
+                Ok(None) => (),
+                Err(error) => result.tail_diagnostic = diagnostic(error),
+            }
+            (vec![BoundRelation::Table(update.relation)], Vec::new(), filter)
+        }
+        BoundStatement::Insert(insert) => {
+            result.write_columns = insert.columns.into_iter().map(|column| column.id).collect();
+            let mut source = match insert.source {
+                Some(crate::BoundInsertSource::Rows(rows)) => {
+                    expressions.insert_rows(rows)
+                }
+                Some(crate::BoundInsertSource::Assignments(source)) => {
+                    let bound = expressions.write_assignments(source);
+                    result.assignments = bound.assignments;
+                    ffi::InsertSourceBinding {
+                        diagnostic: bound.diagnostic,
+                        ..empty_insert_source(ffi::InsertSourceKind::Assignments)
+                    }
+                }
+                None => empty_insert_source(ffi::InsertSourceKind::Unbound),
+            };
+            if let Some(duplicate) = insert.duplicate_update {
+                source.duplicate_update.push(expressions.write_assignments(duplicate));
+            }
+            if source.kind != ffi::InsertSourceKind::Unbound || !source.duplicate_update.is_empty() {
+                result.insert_source.push(source);
+            }
+            (vec![BoundRelation::Table(insert.relation)], Vec::new(), Vec::new())
+        }
+    };
+    result.filter = filter
+        .into_iter()
+        .map(|predicate| expressions.predicate(predicate))
+        .collect();
+    result.relations = relations
+        .into_iter()
+        .map(|relation| match relation {
+            BoundRelation::Table(table) => ffi::TableBinding {
+                id: table.id,
+                version: table.version,
+                database: table.database,
+                name: table.name,
+                alias: table.alias.unwrap_or_default().to_vec(),
+                database_explicit: table.database_explicit,
+                ..Default::default()
+            },
+            BoundRelation::Derived { query, alias, column_aliases } => {
+                result.derived.push(encode_derived(*query, column_aliases));
+                ffi::TableBinding {
+                    alias: alias.unwrap_or_default().to_vec(),
+                    derived_index: result.derived.len(),
+                    ..Default::default()
+                }
+            }
+            BoundRelation::CommonTable { reference, name, alias } => ffi::TableBinding {
+                name: name.to_vec(),
+                alias: alias.unwrap_or_default().to_vec(),
+                cte_level: reference.levels,
+                cte_index: reference.index + 1,
+                ..Default::default()
+            },
+            BoundRelation::WorkingTable { database, name, alias } => ffi::TableBinding {
+                database,
+                name,
+                alias: alias.unwrap_or_default().to_vec(),
+                working_table: true,
+                ..Default::default()
+            },
+        })
+        .collect();
+    result.projection = projection
+        .into_iter()
+        .map(|column| {
+            let template_index = if let Some(template) = column.parameter_template {
+                result
+                    .projection_templates
+                    .push(ffi::ProjectionTemplateBinding {
+                        present: true,
+                        name: template.name,
+                        questions: template.questions,
+                        parameters: template.parameters,
+                        negative_parameters: template.negative_parameters,
+                        escaped_string: template.escaped_string,
+                        null_literal: template.null_literal,
+                    });
+                result.projection_templates.len()
+            } else {
+                0
+            };
+            ffi::Projection {
+                expression: expressions.expression(column.expression),
+                source_name: column.source_name.into_owned(),
+                display_name: column.display_name.into_owned(),
+                from_star: column.from_star,
+                explicit_alias: column.explicit_alias,
+                template_index,
+            }
+        })
+        .collect();
+    result.values_count = values.len();
+    let values: Vec<_> = values.into_iter().map(|value| expressions.expression(value)).collect();
+    expressions.operands.extend(values);
+    result.operations = expressions.operations;
+    result.windows = expressions.windows;
+    result.operands = expressions.operands;
+    result.literal_bytes = expressions.literal_bytes;
+    result.has_aggregate = expressions.has_aggregate;
+    result.diagnostic.status = BindStatus::Bound;
+    result
+}
+
+impl From<ColumnScope> for ffi::ColumnScope {
+    fn from(scope: ColumnScope) -> Self {
+        match scope {
+            ColumnScope::FieldList => Self::FieldList,
+            ColumnScope::From => Self::From,
+            ColumnScope::Where => Self::Where,
+            ColumnScope::On => Self::On,
+            ColumnScope::Group => Self::Group,
+            ColumnScope::Having | ColumnScope::HavingAggregate => Self::Having,
+            ColumnScope::Order => Self::Order,
+            ColumnScope::NamedWindow => Self::NamedWindow,
+        }
+    }
+}
+
+#[derive(Default)]
+struct EncodedExpressions {
+    operations: Vec<ffi::OperationBinding>,
+    windows: Vec<ffi::WindowBinding>,
+    operands: Vec<ffi::ExpressionBinding>,
+    literal_bytes: Vec<u8>,
+    has_aggregate: bool,
+}
+
+fn empty_insert_source(kind: ffi::InsertSourceKind) -> ffi::InsertSourceBinding {
+    ffi::InsertSourceBinding {
+        kind,
+        decimal_targets: Vec::new(),
+        column_order: Vec::new(),
+        row_ends: Vec::new(),
+        values: Vec::new(),
+        diagnostic: empty_diagnostic(ffi::BindStatus::Bound),
+        duplicate_update: Vec::new(),
+        query_columns: Vec::new(),
+    }
+}
+
+impl EncodedExpressions {
+    fn window(&mut self, window: crate::Window) -> usize {
+        let function = match window.function {
+            crate::WindowFunction::RowNumber => ffi::WindowFunction::RowNumber,
+            crate::WindowFunction::Rank => ffi::WindowFunction::Rank,
+            crate::WindowFunction::DenseRank => ffi::WindowFunction::DenseRank,
+            crate::WindowFunction::PercentRank => ffi::WindowFunction::PercentRank,
+            crate::WindowFunction::CumeDist => ffi::WindowFunction::CumeDist,
+            crate::WindowFunction::Ntile => ffi::WindowFunction::Ntile,
+            crate::WindowFunction::FirstValue | crate::WindowFunction::LastValue
+            | crate::WindowFunction::NthValue => ffi::WindowFunction::NthValue,
+        };
+        let argument_count = window.arguments.len() as u8;
+        let mut operands = window.arguments;
+        operands.extend(window.frame_offsets.into_iter().flatten().map(|offset| *offset));
+        let first_argument = self.push_operands(operands);
+        let crate::BoundWindowSpec { partition, order, sort_text, .. } = window.specification;
+        let partition = partition.into_iter().map(|key| self.expression(key)).collect();
+        let order = self.order(order);
+        let index = self.windows.len();
+        self.windows.push(ffi::WindowBinding {
+            function,
+            frame: window.frame.into(),
+            frame_written: window.frame_written,
+            argument_count,
+            from_first: window.from_first,
+            ignore_nulls: window.ignore_nulls,
+            first_argument,
+            partition,
+            order,
+            sort_text,
+        });
+        index
+    }
+
+    fn write_assignments(&mut self, source: crate::InsertAssignments<i32>) -> ffi::WriteAssignmentsBinding {
+        ffi::WriteAssignmentsBinding {
+            assignments: source.assignments.into_iter().map(|assignment| self.assignment(assignment)).collect(),
+            diagnostic: source.error.map_or_else(|| empty_diagnostic(ffi::BindStatus::Bound), diagnostic),
+        }
+    }
+
+    fn assignment(&mut self, assignment: crate::BoundAssignment) -> ffi::AssignmentBinding {
+        ffi::AssignmentBinding {
+            rejects_generated_write: assignment.rejects_generated_write(),
+            target: self.expression(Expression::Column(ValueRef::Column(assignment.target))),
+            value: self.assignment_value(assignment.value),
+        }
+    }
+
+    fn assignment_value(&mut self, value: AssignmentValue) -> ffi::ExpressionBinding {
+        match value {
+            AssignmentValue::Default => ffi::ExpressionBinding {
+                kind: ffi::ExpressionKind::Default,
+                ..self.expression(Expression::Null)
+            },
+            AssignmentValue::Scalar(expression) => self.expression(expression),
+        }
+    }
+
+    fn insert_rows(&mut self, source: crate::InsertRows<i32>) -> ffi::InsertSourceBinding {
+        use crate::InsertRow;
+        let mut result = ffi::InsertSourceBinding {
+            column_order: source.column_order,
+            decimal_targets: source.decimal_targets.into_iter().map(|target| ffi::DecimalTarget {
+                id: target.id,
+                precision: target.ty.precision(),
+                scale: target.ty.scale(),
+            }).collect(),
+            row_ends: Vec::with_capacity(source.rows.len()),
+            ..empty_insert_source(ffi::InsertSourceKind::Rows)
+        };
+        for row in source.rows {
+            let values = match row {
+                InsertRow::Defaults => Vec::new(),
+                InsertRow::Values(values) => values,
+                InsertRow::Error { prefix, error } => {
+                    result.diagnostic = diagnostic(error);
+                    prefix
+                }
+            };
+            result.values.extend(values.into_iter().map(|value| self.assignment_value(value)));
+            result.row_ends.push(result.values.len());
+        }
+        result
+    }
+
+    fn expression(&mut self, expression: Expression) -> ffi::ExpressionBinding {
+        use ffi::ExpressionKind;
+        let mut levels = 0;
+        let (kind, relation, integer, length, precision) = match expression {
+            Expression::OutputColumn { index, .. } => {
+                (ExpressionKind::OutputColumn, index, 0, 0, 0)
+            }
+            Expression::Boolean(value) => (ExpressionKind::Boolean, 0, u64::from(value), 1, 1),
+            Expression::Null => (ExpressionKind::Null, 0, 0, 0, 0),
+            Expression::Literal(literal) => {
+                let kind = if literal.ty.scalar == crate::types::ScalarType::Varchar {
+                    ExpressionKind::TextLiteral
+                } else {
+                    ExpressionKind::DecimalLiteral
+                };
+                let offset = self.literal_bytes.len();
+                let length = literal.bytes.len() as u64;
+                self.literal_bytes.extend(literal.bytes);
+                (kind, offset, length, 0, 0)
+            }
+            Expression::Parameter(BoundParameter::Prepare { index }) => {
+                (ExpressionKind::PrepareParameter, 0, index as u64, 0, 0)
+            }
+            Expression::Parameter(BoundParameter::Value { index, .. }) => {
+                (ExpressionKind::Parameter, 0, index as u64, 0, 0)
+            }
+            Expression::Column(ValueRef::Column(ColumnRef {
+                relation, id, ty, ..
+            })) => (ExpressionKind::Column, relation.0, id, 0, ty.precision),
+            Expression::InsertedValue(ColumnRef { relation, id, ty, .. }) => {
+                (ExpressionKind::InsertedValue, relation.0, id, 0, ty.precision)
+            }
+            Expression::InsertSelectColumn { index, inserted_value, .. } => (
+                if inserted_value { ExpressionKind::InsertedSelectValue } else { ExpressionKind::InsertSelectColumn },
+                index, 0, 0, 0,
+            ),
+            Expression::Column(ValueRef::Coalesced { index, ty }) => {
+                (ExpressionKind::Coalesced, index, 0, 0, ty.precision)
+            }
+            Expression::OuterColumn { levels: depth, value } => {
+                levels = depth as u8;
+                match value {
+                    ValueRef::Column(column) => (ExpressionKind::OuterColumn, column.relation.0, column.id, 0, 0),
+                    ValueRef::Coalesced { index, .. } => (ExpressionKind::OuterCoalesced, index, 0, 0, 0),
+                }
+            }
+            Expression::OuterOutput { levels: depth, index, .. } => {
+                levels = depth as u8;
+                (ExpressionKind::OuterOutput, index, 0, 0, 0)
+            }
+            Expression::Subquery { index, set, .. } => {
+                (ExpressionKind::Subquery, index, u64::from(set), 0, 0)
+            }
+            Expression::Quantified { query, any } => {
+                let kind = if any { ffi::OperationKind::Any } else { ffi::OperationKind::All };
+                let binding = self.operation(kind, *query, Expression::Null, Vec::new());
+                return self.push_operation(binding);
+            }
+            Expression::SignedInteger {
+                value,
+                length,
+                precision,
+            } => (
+                ExpressionKind::SignedInteger,
+                0,
+                value as u64,
+                length,
+                precision,
+            ),
+            Expression::UnsignedInteger {
+                value,
+                length,
+                precision,
+            } => (ExpressionKind::UnsignedInteger, 0, value, length, precision),
+            Expression::Arithmetic(operation) => {
+                let kind = match operation.operator {
+                    ArithmeticOperator::Add => ffi::OperationKind::Add,
+                    ArithmeticOperator::Subtract => ffi::OperationKind::Subtract,
+                    ArithmeticOperator::Multiply => ffi::OperationKind::Multiply,
+                    ArithmeticOperator::Divide => ffi::OperationKind::Divide,
+                    ArithmeticOperator::IntegerDivide => ffi::OperationKind::IntegerDivide,
+                    ArithmeticOperator::Modulo => ffi::OperationKind::Modulo,
+                };
+                let binding = self.operation(kind, operation.left, operation.right, Vec::new());
+                return self.push_operation(binding);
+            }
+            Expression::Aggregate(aggregate) => {
+                use crate::AggregateFunction;
+                self.has_aggregate = true;
+                let kind = match aggregate.function {
+                    AggregateFunction::Count => ffi::OperationKind::Count,
+                    AggregateFunction::Sum => ffi::OperationKind::Sum,
+                    AggregateFunction::Avg => ffi::OperationKind::Avg,
+                    AggregateFunction::Min => ffi::OperationKind::Min,
+                    AggregateFunction::Max => ffi::OperationKind::Max,
+                };
+                let mut binding = self.operation(kind, Expression::Null, Expression::Null, aggregate.arguments);
+                binding.distinct = aggregate.distinct;
+                return self.push_operation(binding);
+            }
+            Expression::Window(window) => {
+                let index = self.window(*window);
+                (ExpressionKind::Window, index, 0, 0, 0)
+            }
+            Expression::Predicate(predicate) => {
+                let binding = self.predicate(*predicate);
+                return self.push_operation(binding);
+            }
+            Expression::Row(items) => {
+                let binding = self.operation(
+                    ffi::OperationKind::Row,
+                    Expression::Null,
+                    Expression::Null,
+                    items,
+                );
+                return self.push_operation(binding);
+            }
+        };
+        ffi::ExpressionBinding {
+            kind,
+            levels,
+            relation,
+            integer,
+            length,
+            precision,
+        }
+    }
+
+    fn tail(&mut self, tail: BoundTail, result: &mut ffi::StatementBinding) {
+        result.tail_diagnostic.status = ffi::BindStatus::Bound;
+        result.order = self.order(tail.order);
+        if let Some(limit) = tail.limit {
+            result.limit = std::iter::once(limit.count)
+                .chain(limit.offset)
+                .map(|value| ffi::LimitValueBinding {
+                    expression: self.expression(value.expression),
+                    cast_signed: value.cast_signed,
+                })
+                .collect();
+        }
+    }
+
+    fn order(&mut self, order: Vec<crate::BoundOrder>) -> Vec<ffi::OrderBinding> {
+        order
+            .into_iter()
+            .map(|key| ffi::OrderBinding {
+                expression: self.expression(key.expression),
+                descending: key.descending,
+                nulls_first: key.nulls_first,
+            })
+            .collect()
+    }
+
+    fn push_operation(&mut self, binding: ffi::OperationBinding) -> ffi::ExpressionBinding {
+        let reference = ffi::ExpressionBinding {
+            kind: ffi::ExpressionKind::Operation,
+            levels: 0,
+            relation: self.operations.len(),
+            integer: 0,
+            length: 0,
+            precision: 0,
+        };
+        self.operations.push(binding);
+        reference
+    }
+
+    fn push_operands(&mut self, operands: Vec<Expression>) -> usize {
+        let first = self.operands.len();
+        if !operands.is_empty() {
+            let placeholder = self.expression(Expression::Null);
+            self.operands.resize(first + operands.len(), placeholder);
+            for (index, operand) in operands.into_iter().enumerate() {
+                let encoded = self.expression(operand);
+                self.operands[first + index] = encoded;
+            }
+        }
+        first
+    }
+
+    fn operation(
+        &mut self,
+        kind: ffi::OperationKind,
+        left: Expression,
+        right: Expression,
+        extra: Vec<Expression>,
+    ) -> ffi::OperationBinding {
+        let left = self.expression(left);
+        let right = self.expression(right);
+        let operand_count = extra.len();
+        let first_operand = self.push_operands(extra);
+        ffi::OperationBinding {
+            kind,
+            distinct: false,
+            left,
+            right,
+            first_operand,
+            operand_count,
+        }
+    }
+
+    fn predicate(&mut self, predicate: Predicate) -> ffi::OperationBinding {
+        use ffi::OperationKind as K;
+        use Expression::Null;
+        let (kind, left, right, extra) = match predicate {
+            Predicate::NullTest { operand, negated } => (
+                if negated { K::IsNotNull } else { K::IsNull },
+                operand,
+                Null,
+                Vec::new(),
+            ),
+            Predicate::Not(operand) => (K::Not, operand, Null, Vec::new()),
+            Predicate::Truth(operand) => (K::Truth, operand, Null, Vec::new()),
+            Predicate::Compare {
+                operator,
+                left,
+                right,
+            } => (
+                match operator {
+                    Comparison::Equal => K::Equal,
+                    Comparison::NullSafeEqual => K::NullSafeEqual,
+                    Comparison::NotEqual => K::NotEqual,
+                    Comparison::Less => K::Less,
+                    Comparison::LessEqual => K::LessEqual,
+                    Comparison::Greater => K::Greater,
+                    Comparison::GreaterEqual => K::GreaterEqual,
+                },
+                left,
+                right,
+                Vec::new(),
+            ),
+            Predicate::Logical { operator, operands } => (
+                match operator {
+                    LogicalOperator::And => K::And,
+                    LogicalOperator::Or => K::Or,
+                    LogicalOperator::Xor => K::Xor,
+                },
+                Null,
+                Null,
+                operands,
+            ),
+            Predicate::Between {
+                subject,
+                lower,
+                upper,
+                negated,
+            } => (
+                if negated { K::NotBetween } else { K::Between },
+                subject,
+                lower,
+                vec![upper],
+            ),
+            Predicate::Membership {
+                subject,
+                values,
+                negated,
+            } => (
+                if negated { K::NotIn } else { K::In },
+                subject,
+                Null,
+                values,
+            ),
+            Predicate::Exists { query, negated } => (
+                if negated { K::NotExists } else { K::Exists },
+                query, Null, Vec::new(),
+            ),
+        };
+        self.operation(kind, left, right, extra)
+    }
+}

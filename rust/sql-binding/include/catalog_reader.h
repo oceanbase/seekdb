@@ -1,0 +1,65 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+#pragma once
+
+#include <cstdint>
+#include "rust/cxx.h"
+
+namespace oceanbase::common {
+template <typename T>
+class ObIArray;
+}
+
+namespace oceanbase::share::schema {
+class ObTableSchema;
+}
+
+namespace oceanbase::sql {
+struct ObResolverParams;
+namespace peg { struct Node; }
+
+namespace binding {
+
+struct TableFacts;
+struct TableRequest;
+struct ParameterFact;
+struct ProjectionTemplateBinding;
+
+bool window_names_equal(rust::Slice<const uint8_t> left, rust::Slice<const uint8_t> right);
+
+class CatalogReader {
+public:
+  CatalogReader(ObResolverParams &params,
+                common::ObIArray<const share::schema::ObTableSchema *> &tables,
+                bool allow_stored_column_expressions = false)
+      : params_(params), tables_(tables),
+        allow_stored_column_expressions_(allow_stored_column_expressions) {}
+  rust::Vec<TableFacts> read_tables(rust::Slice<const TableRequest> names);
+  TableFacts write_target_facts() const;
+  ParameterFact read_parameter(size_t index) const;
+  ProjectionTemplateBinding read_projection_template(const peg::Node &projection) const;
+  const share::schema::ObTableSchema *table(size_t index) const;
+  const share::schema::ObTableSchema *table_by_id(uint64_t id, size_t local_index) const;
+
+private:
+  TableFacts read_table(const TableRequest &request);
+  TableFacts read_table_facts(const share::schema::ObTableSchema &schema) const;
+  ObResolverParams &params_;
+  common::ObIArray<const share::schema::ObTableSchema *> &tables_;
+  bool allow_stored_column_expressions_;
+};
+
+} // namespace binding
+} // namespace oceanbase::sql

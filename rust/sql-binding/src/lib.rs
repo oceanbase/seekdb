@@ -1,0 +1,1059 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+mod aggregate;
+mod arithmetic;
+mod bridge;
+pub mod catalog;
+mod cte;
+mod grouping;
+mod insert;
+mod lock;
+mod namespace;
+mod options;
+mod output;
+mod parameters;
+mod predicate;
+mod scalar;
+mod set;
+mod sources;
+mod tail;
+pub mod types;
+mod update;
+mod window;
+mod window_frame;
+
+#[cfg(test)]
+mod tests;
+
+use std::{
+    borrow::Cow,
+    cell::{Cell, RefCell},
+};
+
+use catalog::{CatalogSnapshot, Column, ColumnType, RelationLookup, TableName};
+pub use cte::{BoundCommonTable, CommonTableRef};
+use cte::CteScope;
+use sql_parser::{query::NamedTable, Node, NodeKind, ParameterEffects};
+
+pub use aggregate::{Aggregate, AggregateFunction};
+pub use arithmetic::{Arithmetic, ArithmeticOperator};
+pub use grouping::{BindingWarning, BoundGrouping};
+pub use insert::{BoundInsert, BoundInsertSource, InsertAssignments, InsertRow, InsertRows, WriteColumn};
+pub use lock::QueryLock;
+pub use output::{FileField, FileFieldKind, FileOutput, OutputTarget};
+pub use options::{SelectOptionError, SelectOptions, bind_select_options};
+use namespace::Namespace;
+pub use parameters::{
+    BoundParameter, ParameterFacts, ParameterLookup, ParameterType, ProjectionTemplate,
+};
+use predicate::Conditions;
+pub use predicate::{Comparison, LogicalOperator, Predicate};
+use scalar::OperandInput;
+pub use set::{BoundSet, SetInput};
+use sources::{BoundFrom, SourceInput};
+pub use sources::{Source, SourceId, Sources};
+pub use tail::{BoundLimit, BoundOrder, BoundTail, LimitValue, OrderParameter};
+pub use update::{AssignmentValue, BoundAssignment, BoundUpdate};
+pub use window::{BoundWindowSpec, Window, WindowError, WindowFunction};
+
+pub(crate) trait BindingCatalog: CatalogSnapshot + ParameterFacts {}
+impl<C: CatalogSnapshot + ParameterFacts> BindingCatalog for C {}
+
+#[derive(Clone, Copy)]
+pub struct QueryContext<'a> {
+    pub decimal_literals: bool,
+    pub infer_decimal_integer: bool,
+    pub min_integer_precision: i16,
+    pub no_unsigned_subtraction: bool,
+    pub div_precision_increment: i16,
+    pub inlist_rewrite_threshold: usize,
+    pub order_parameter: OrderParameter,
+    pub parameterization: Option<&'a ParameterEffects>,
+    pub default_database: &'a [u8],
+    pub case_sensitive_table_names: bool,
+    pub lowercase_table_names: bool,
+    pub allow_union_values: bool,
+    pub allow_inserted_values: bool,
+    pub allow_into: bool,
+    pub allow_found_rows: bool,
+    pub values_target: &'a [ValuesTargetColumn<'a>],
+    pub connection_collation: u16,
+    pub utf8_connection: bool,
+}
+
+impl Default for QueryContext<'_> {
+    fn default() -> Self {
+        Self {
+            decimal_literals: false,
+            infer_decimal_integer: false,
+            min_integer_precision: 0,
+            no_unsigned_subtraction: false,
+            div_precision_increment: 4,
+            inlist_rewrite_threshold: usize::MAX,
+            order_parameter: OrderParameter::Unsupported,
+            parameterization: None,
+            default_database: &[],
+            case_sensitive_table_names: false,
+            lowercase_table_names: false,
+            allow_union_values: true,
+            allow_inserted_values: false,
+            allow_into: true,
+            allow_found_rows: true,
+            values_target: &[],
+            connection_collation: 45,
+            utf8_connection: true,
+        }
+    }
+}
+
+pub struct ValuesTargetColumn<'a> {
+    pub table: &'a [u8],
+    pub name: &'a [u8],
+    pub generated: bool,
+}
+
+pub struct StatementContext<'a> {
+    pub query: QueryContext<'a>,
+    pub safe_updates: bool,
+}
+
+pub enum BoundStatement<'sql, E> {
+    Query(BoundQuery<'sql>),
+    Delete(BoundDelete<'sql>),
+    Insert(BoundInsert<'sql, E>),
+    Update(BoundUpdate<'sql, E>),
+}
+
+pub struct BoundDelete<'sql> {
+    pub relation: BoundTable<'sql>,
+    pub filter: Vec<Predicate>,
+    pub tail: BoundTail,
+}
+
+pub struct BoundQuery<'sql> {
+    pub options: SelectOptions,
+    pub lock: Option<QueryLock>,
+    pub output_target: Option<OutputTarget<'sql>>,
+    pub projection: Vec<OutputColumn<'sql>>,
+    pub relations: Vec<BoundRelation<'sql>>,
+    pub sources: Sources,
+    pub filter: Vec<Predicate>,
+    pub named_window_columns: Vec<ValueRef>,
+    pub grouping: Option<BoundGrouping>,
+    pub having: Vec<Predicate>,
+    pub warnings: Vec<BindingWarning>,
+    pub order: Vec<BoundOrder>,
+    pub limit: Option<BoundLimit>,
+    pub subqueries: Vec<BoundQuery<'sql>>,
+    pub common_tables: Vec<BoundCommonTable<'sql>>,
+    pub set: Option<Box<BoundSet<'sql>>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum QueryUse {
+    Select,
+    Scalar,
+    Set,
+    Exists,
+}
+
+pub enum BoundRelation<'sql> {
+    Table(BoundTable<'sql>),
+    Derived {
+        query: Box<BoundQuery<'sql>>,
+        alias: Option<&'sql [u8]>,
+        column_aliases: Vec<&'sql [u8]>,
+    },
+    CommonTable {
+        reference: CommonTableRef,
+        name: &'sql [u8],
+        alias: Option<&'sql [u8]>,
+    },
+    WorkingTable {
+        database: Vec<u8>,
+        name: Vec<u8>,
+        alias: Option<&'sql [u8]>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RelationId(pub usize);
+
+pub struct BoundTable<'sql> {
+    pub id: u64,
+    pub version: i64,
+    pub database: Vec<u8>,
+    pub name: Vec<u8>,
+    pub alias: Option<&'sql [u8]>,
+    pub database_explicit: bool,
+}
+
+pub struct OutputColumn<'sql> {
+    pub expression: Expression,
+    pub source_name: Cow<'sql, [u8]>,
+    pub display_name: Cow<'sql, [u8]>,
+    pub from_star: bool,
+    pub explicit_alias: bool,
+    pub parameter_template: Option<Box<ProjectionTemplate>>,
+}
+
+#[derive(Clone, PartialEq)]
+pub enum Expression {
+    Null,
+    Literal(Box<BoundLiteral>),
+    Boolean(bool),
+    Parameter(BoundParameter),
+    Column(ValueRef),
+    InsertedValue(ColumnRef),
+    InsertSelectColumn { index: usize, ty: Option<ColumnType>, inserted_value: bool },
+    OuterColumn { levels: usize, value: ValueRef },
+    OuterOutput { levels: usize, index: usize, ty: Option<ColumnType> },
+    Subquery { index: usize, width: usize, ty: Option<ColumnType>, set: bool },
+    Quantified { query: Box<Expression>, any: bool },
+    SignedInteger {
+        value: i64,
+        length: i16,
+        precision: i16,
+    },
+    UnsignedInteger {
+        value: u64,
+        length: i16,
+        precision: i16,
+    },
+    Arithmetic(Box<Arithmetic>),
+    Aggregate(Box<Aggregate>),
+    Window(Box<Window>),
+    Predicate(Box<Predicate>),
+    Row(Vec<Expression>),
+    OutputColumn {
+        index: usize,
+        ty: Option<ColumnType>,
+    },
+}
+
+#[derive(Clone, PartialEq)]
+pub struct BoundLiteral {
+    pub bytes: Vec<u8>,
+    pub ty: ColumnType,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct ColumnRef {
+    pub relation: RelationId,
+    /// Catalog column identifier for a base table, output ordinal for a derived table.
+    pub id: u64,
+    pub ty: ColumnType,
+    pub generated: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum ValueRef {
+    Column(ColumnRef),
+    Coalesced { index: usize, ty: ColumnType },
+}
+
+impl ValueRef {
+    pub fn ty(self) -> ColumnType {
+        match self {
+            Self::Column(column) => column.ty,
+            Self::Coalesced { ty, .. } => ty,
+        }
+    }
+
+    fn extend_null(&mut self) {
+        match self {
+            Self::Column(column) => column.ty.nullable = true,
+            Self::Coalesced { ty, .. } => ty.nullable = true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColumnScope {
+    FieldList,
+    From,
+    Where,
+    On,
+    Group,
+    Having,
+    HavingAggregate,
+    Order,
+    NamedWindow,
+}
+
+#[derive(Debug)]
+pub enum BindError<CatalogError> {
+    InvalidSourceSpan,
+    MissingParameter,
+    NoDatabase,
+    SafeUpdatesRequiresFilter,
+    MissingTable { database: Vec<u8>, name: Vec<u8> },
+    UnknownColumn(Vec<u8>, ColumnScope),
+    AmbiguousColumn(Vec<u8>, ColumnScope),
+    DuplicateTable(Vec<u8>),
+    DuplicateWriteColumn(Vec<u8>),
+    DuplicateDerivedColumn(Vec<u8>),
+    DerivedColumnCount,
+    CommonTableColumnCount,
+    RecursiveCteRequiresUnion,
+    RecursiveCteRequiresAnchor,
+    RecursiveCteMultipleBranches,
+    RecursiveCteOneReference,
+    RecursiveCteNestedReference,
+    RecursiveCteDistinct,
+    RecursiveCteInvalidBranch,
+    RecursiveCteJoin,
+    SetColumnCount,
+    ValuesTargetColumnCount(usize),
+    GeneratedValuesTarget { table: Vec<u8>, column: Vec<u8> },
+    SetOrderTable(Vec<u8>),
+    SubqueryColumnCount(usize),
+    NoTablesUsed,
+    DuplicateStar,
+    UnknownStarTable(Vec<u8>),
+    QualifiedUsingColumn,
+    InvalidAggregate,
+    InvalidGroupKey(Vec<u8>),
+    NestedGroupRow,
+    SelectOptions(SelectOptionError),
+    Window(WindowError),
+    Catalog(CatalogError),
+}
+
+pub fn bind_statement<'sql, C: CatalogSnapshot + ParameterFacts>(
+    syntax: &'sql Node,
+    original_sql: &'sql [u8],
+    context: StatementContext<'_>,
+    catalog: &C,
+) -> Result<Option<BoundStatement<'sql, C::Error>>, BindError<C::Error>> {
+    match syntax.kind() {
+        NodeKind::Select => bind_query(syntax, original_sql, context.query, catalog)
+            .map(|query| query.map(BoundStatement::Query)),
+        NodeKind::Delete => {
+            bind_delete(syntax, context, catalog).map(|delete| delete.map(BoundStatement::Delete))
+        }
+        NodeKind::Insert => insert::bind_insert(syntax, context.query, catalog)
+            .map(|insert| insert.map(BoundStatement::Insert)),
+        NodeKind::Update => update::bind_update(syntax, context.query, catalog)
+            .map(|update| update.map(BoundStatement::Update)),
+        _ => Ok(None),
+    }
+}
+
+fn bind_delete<'sql, C: CatalogSnapshot + ParameterFacts>(
+    syntax: &'sql Node,
+    context: StatementContext<'_>,
+    catalog: &C,
+) -> Result<Option<BoundDelete<'sql>>, BindError<C::Error>> {
+    let Some(delete) = syntax.simple_delete() else {
+        return Ok(None);
+    };
+    let Some(filter) = Conditions::read(delete.filter(), context.query) else {
+        return Ok(None);
+    };
+    let Some(tail) = tail::TailInput::read(
+        delete.order(),
+        delete.limit(),
+        context.query,
+        tail::TailScope::Write,
+    ) else {
+        return Ok(None);
+    };
+    let Some(mut scope) = bind_relations([delete.target], context.query, catalog)? else {
+        return Ok(None);
+    };
+    if scope[0].has_triggers {
+        return Ok(None);
+    }
+    let namespace = Namespace::from_tables(&scope);
+    let has_column_filter = filter.references_column();
+    let Some(filter) = filter.bind(&namespace, context.query, ColumnScope::Where, catalog)? else {
+        return Ok(None);
+    };
+    let Some(tail) = tail.bind(&namespace, context.query, catalog)? else {
+        return Ok(None);
+    };
+    if context.safe_updates && (filter.is_empty() || (tail.limit.is_some() && !has_column_filter)) {
+        return Err(BindError::SafeUpdatesRequiresFilter);
+    }
+    let relation = scope.pop().expect("one delete target").into_write_target();
+    Ok(Some(BoundDelete {
+        relation,
+        filter,
+        tail,
+    }))
+}
+
+/// Binds a query using the original SQL for field names.
+/// During migration, unsupported query shapes return `Ok(None)`.
+pub fn bind_query<'sql, C: CatalogSnapshot + ParameterFacts>(
+    syntax: &'sql Node,
+    original_sql: &'sql [u8],
+    context: QueryContext<'_>,
+    catalog: &C,
+) -> Result<Option<BoundQuery<'sql>>, BindError<C::Error>> {
+    bind_root_query(syntax, original_sql, context, catalog, None)
+}
+
+fn bind_root_query<'sql, C: BindingCatalog>(
+    syntax: &'sql Node,
+    original_sql: &'sql [u8],
+    context: QueryContext<'_>,
+    catalog: &C,
+    insert: Option<&mut insert::InsertSelect<'sql, C::Error>>,
+) -> Result<Option<BoundQuery<'sql>>, BindError<C::Error>> {
+    let output_target = if context.allow_into && insert.is_none() {
+        let Some(target) = output::bind_target(syntax, context) else {
+            return Ok(None);
+        };
+        target
+    } else {
+        None
+    };
+    // Set statements check the file target before resolving their branches.
+    let output_before_diagnostic = matches!(&output_target, Some(OutputTarget::File(file))
+        if file.charset.is_some() || file.invalid_delimiter
+            || !file.options.is_empty() || !file.csv.is_empty())
+        && syntax.as_query().is_some_and(|query| query.set_query().is_some());
+    let deferred_child_checks = Cell::new(false);
+    let result = bind_query_with_output(
+        syntax, original_sql, context, catalog, 0, &deferred_child_checks, None, None,
+        QueryUse::Select, insert, output_target,
+    );
+    if result.is_err() && (deferred_child_checks.get() || output_before_diagnostic) {
+        // Preserve diagnostics that the host can raise before the bound error.
+        Ok(None)
+    } else {
+        result
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn bind_query_block<'sql, C: BindingCatalog>(
+    syntax: &'sql Node,
+    original_sql: &'sql [u8],
+    context: QueryContext<'_>,
+    catalog: &C,
+    depth: usize,
+    deferred_child_checks: &Cell<bool>,
+    parent: Option<namespace::ParentScope<'_, 'sql>>,
+    ctes: Option<&CteScope<'_, 'sql>>,
+    usage: QueryUse,
+) -> Result<Option<BoundQuery<'sql>>, BindError<C::Error>> {
+    bind_query_with_output(
+        syntax, original_sql, context, catalog, depth, deferred_child_checks, parent, ctes,
+        usage, None, None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn bind_query_with_output<'sql, C: BindingCatalog>(
+    syntax: &'sql Node,
+    original_sql: &'sql [u8],
+    context: QueryContext<'_>,
+    catalog: &C,
+    depth: usize,
+    deferred_child_checks: &Cell<bool>,
+    parent: Option<namespace::ParentScope<'_, 'sql>>,
+    ctes: Option<&CteScope<'_, 'sql>>,
+    usage: QueryUse,
+    insert: Option<&mut insert::InsertSelect<'sql, C::Error>>,
+    output_target: Option<OutputTarget<'sql>>,
+) -> Result<Option<BoundQuery<'sql>>, BindError<C::Error>> {
+    if depth >= 32 {
+        return Ok(None);
+    }
+    let Some(query) = syntax
+        .as_query()
+        .filter(|query| query.has_only_binding_clauses(output_target.is_some())
+            && window::native_window_names(query.named_windows()))
+    else {
+        return Ok(None);
+    };
+    let subqueries = RefCell::new(Vec::new());
+    let query_scope = namespace::QueryScope {
+        original_sql, depth, deferred_child_checks, parent, ctes, subqueries: &subqueries,
+    };
+    if let Some(set) = query.set_query() {
+        return set::bind_set(query, set, query_scope, context, catalog).map(|result| {
+            result.map(|mut bound| {
+                bound.output_target = output_target;
+                bound
+            })
+        });
+    }
+    let allow_found_rows = context.allow_found_rows;
+    let context = QueryContext { allow_found_rows: false, ..context };
+    let Some(filter) = Conditions::read(query.filter(), context) else {
+        return Ok(None);
+    };
+    let grouping = match query.grouping() {
+        Some(grouping) => {
+            let Some(grouping) = grouping::GroupingInput::read(grouping, context) else {
+                return Ok(None);
+            };
+            Some(grouping)
+        }
+        None => None,
+    };
+    let Some(having) = Conditions::read(query.having(), context) else {
+        return Ok(None);
+    };
+    let Some(tail) = tail::TailInput::read(
+        query.order(),
+        query.limit(),
+        context,
+        tail::TailScope::Select,
+    ) else {
+        return Ok(None);
+    };
+    let Some(sources) = SourceInput::read(query.sources(), context) else {
+        return Ok(None);
+    };
+    let has_sources = !query.sources().is_empty();
+    if !has_sources && parent.is_none() && filter.references_column() {
+        return Ok(None);
+    }
+    let mut expressions = Vec::with_capacity(query.projections().len());
+    for item in query.projections() {
+        let node = item.expression();
+        if usage == QueryUse::Exists
+            && node.wildcard_path().is_some_and(|path| !path.is_empty() || !has_sources)
+        {
+            expressions.push(ProjectionInput::ExistsStar);
+        } else if let Some(operand) = OperandInput::read(node, context) {
+            if !has_sources && parent.is_none() && operand.references_column() {
+                return Ok(None);
+            }
+            expressions.push(ProjectionInput::Expression(operand));
+        } else if let Some(qualifiers) = node.wildcard_path().filter(|path| {
+            path.len() <= 2 && path.iter().all(|part| ordinary_identifier(part.as_text()))
+        }) {
+            expressions.push(ProjectionInput::Star(qualifiers));
+        } else {
+            return Ok(None);
+        }
+    }
+    let mut query_scope = query_scope;
+    let Some(common_tables) = cte::bind_common_tables(query, query_scope, context, catalog)?
+    else {
+        return Ok(None);
+    };
+    let options = bind_select_options(query.options(), allow_found_rows)
+        .map_err(BindError::SelectOptions)?;
+    let local_ctes = CteScope::definitions(&common_tables, ctes);
+    if !common_tables.is_empty() {
+        query_scope.ctes = Some(&local_ctes);
+    }
+    let Some(BoundFrom {
+        scope,
+        sources,
+        row,
+    }) = sources.bind(query_scope, context, catalog)?
+    else {
+        return Ok(None);
+    };
+    let namespace = Namespace {
+        tables: &scope,
+        rows: row.as_ref().map(|row| [row.columns.as_slice(), &[]]),
+        full_keys: row.as_ref().map_or(&[], |row| row.full_keys.as_slice()),
+        output: None,
+        grouping: None,
+        query_aggregates: true,
+        query_windows: true,
+        named_windows: &[],
+        set_output: false,
+        duplicate_key: None,
+        query: Some(query_scope),
+    };
+    let Some(filter) = filter.bind(&namespace, context, ColumnScope::Where, catalog)? else {
+        return Ok(None);
+    };
+    let Some(windows) = window::bind_named_windows(query.named_windows(), &namespace, context, catalog)?
+    else {
+        return Ok(None);
+    };
+    let namespace = Namespace { named_windows: &windows, ..namespace };
+    let mut projection = Vec::with_capacity(expressions.len());
+    let mut has_bare_star = false;
+    for (item, input) in query.projections().zip(expressions) {
+        let (expression, column_name) = match input {
+            ProjectionInput::ExistsStar => {
+                projection.push(OutputColumn {
+                    expression: Expression::SignedInteger { value: 1, length: 1, precision: 1 },
+                    source_name: Cow::Borrowed(b"1"),
+                    display_name: Cow::Borrowed(b"1"),
+                    from_star: false,
+                    explicit_alias: false,
+                    parameter_template: None,
+                });
+                continue;
+            }
+            ProjectionInput::Expression(input) => {
+                let fields = Namespace { output: Some(&projection), ..namespace };
+                let Some(value) =
+                    input.bind(&fields, context, ColumnScope::FieldList, catalog)?
+                else {
+                    return Ok(None);
+                };
+                let name = match (&input, &value) {
+                    (OperandInput::Column(path), Expression::Column(ValueRef::Column(_))) => {
+                        path.last().map(Node::as_text)
+                    }
+                    _ => None,
+                };
+                (value, name)
+            }
+            ProjectionInput::Star(qualifiers) => {
+                if qualifiers.is_empty() && std::mem::replace(&mut has_bare_star, true) {
+                    return Err(BindError::DuplicateStar);
+                }
+                if qualifiers.is_empty() && scope.is_empty() {
+                    return Err(BindError::NoTablesUsed);
+                }
+                if qualifiers.is_empty() {
+                    if let Some(row) = &row {
+                        projection.extend(
+                            row.columns
+                                .iter()
+                                .filter(|column| column.visible)
+                                .map(|column| star_column(&column.name, column.star_value)),
+                        );
+                        continue;
+                    }
+                }
+                let mut matched = false;
+                for table in &scope {
+                    if !matches_qualifiers(qualifiers, &table.relation, context) {
+                        continue;
+                    }
+                    matched = true;
+                    for column in table
+                        .columns
+                        .iter()
+                        .filter(|column| column.star_visible)
+                    {
+                        if !qualifiers.is_empty() {
+                            namespace.check_qualifier(table, &column.name)?;
+                        }
+                        projection.push(star_column(
+                            &column.name,
+                            ValueRef::Column(table.column_ref(column)),
+                        ));
+                    }
+                }
+                if !matched {
+                    return Err(BindError::UnknownStarTable(qualified_name(
+                        qualifiers,
+                        if context.lowercase_table_names {
+                            qualifiers.len()
+                        } else {
+                            0
+                        },
+                    )));
+                }
+                continue;
+            }
+        };
+        let span = item.expression().span();
+        let source = original_sql
+            .get(span.start..span.end)
+            .ok_or(BindError::InvalidSourceSpan)?;
+        let parameter_template = if expression.uses_parameter() {
+            catalog.projection_template(item.node()).map(Box::new)
+        } else {
+            None
+        };
+        let null_template = parameter_template
+            .as_ref()
+            .is_some_and(|template| template.null_literal);
+        let names =
+            sql_parser::projection_names(item, source, context.parameterization, null_template);
+        projection.push(OutputColumn {
+            expression,
+            source_name: Cow::Borrowed(names.expression),
+            display_name: Cow::Borrowed(if names.has_alias {
+                names.explicit_alias
+            } else {
+                column_name.unwrap_or(names.alias)
+            }),
+            from_star: false,
+            explicit_alias: names.has_alias,
+            parameter_template,
+        });
+    }
+    if (grouping.is_some() || query.having().is_some())
+        && projection.iter().any(|column| !column.display_name.is_ascii())
+    {
+        return Ok(None);
+    }
+    let warnings = RefCell::new(Vec::new());
+    let output = Namespace {
+        output: Some(&projection),
+        grouping: Some(grouping::GroupScope {
+            warnings: &warnings,
+            keys: &[],
+        }),
+        ..namespace
+    };
+    let Some((grouping, having, tail::BoundTail { order, limit })) =
+        (|| -> Result<_, BindError<C::Error>> {
+            let grouping = if let Some(grouping) = grouping {
+                let Some(grouping) = grouping.bind(&output, context, catalog)? else {
+                    return Ok(None);
+                };
+                Some(grouping)
+            } else {
+                None
+            };
+            let output = Namespace {
+                grouping: Some(grouping::GroupScope {
+                    warnings: &warnings,
+                    keys: grouping.as_ref().map_or(&[], |group| &group.keys),
+                }),
+                ..output
+            };
+            let Some(having) = having.bind(&output, context, ColumnScope::Having, catalog)? else {
+                return Ok(None);
+            };
+            let Some(tail) = tail.bind(&output, context, catalog)? else {
+                return Ok(None);
+            };
+            Ok(Some((grouping, having, tail)))
+        })().or_else(|error| {
+            // Preserve earlier warnings when a later clause fails until diagnostics can carry both.
+            if warnings.borrow().is_empty() { Err(error) } else { Ok(None) }
+        })?
+    else {
+        return Ok(None);
+    };
+    if let Some(insert) = insert {
+        insert.bind(&namespace, context, catalog);
+    }
+    Ok(Some(BoundQuery {
+        options,
+        lock: lock::bind_query_lock(query),
+        output_target,
+        projection,
+        relations: scope.into_iter().map(|table| table.relation).collect(),
+        sources,
+        filter,
+        named_window_columns: window::named_window_columns(&windows),
+        grouping,
+        having,
+        warnings: warnings.into_inner(),
+        order,
+        limit,
+        subqueries: subqueries.into_inner(),
+        common_tables,
+        set: None,
+    }))
+}
+
+fn star_column(name: &[u8], value: ValueRef) -> OutputColumn<'static> {
+    OutputColumn {
+        expression: Expression::Column(value),
+        source_name: Cow::Owned(name.to_vec()),
+        display_name: Cow::Owned(name.to_vec()),
+        from_star: true,
+        explicit_alias: false,
+        parameter_template: None,
+    }
+}
+
+type Scope<'sql> = [ScopedTable<'sql>];
+
+struct ScopedTable<'sql> {
+    id: RelationId,
+    relation: BoundRelation<'sql>,
+    columns: Vec<Column>,
+    has_triggers: bool,
+    null_extended: bool,
+}
+
+impl ScopedTable<'_> {
+    fn column_ref(&self, column: &Column) -> ColumnRef {
+        let mut ty = column.ty;
+        ty.nullable |= self.null_extended;
+        ColumnRef {
+            relation: self.id,
+            id: column.id,
+            ty,
+            generated: column.generated,
+        }
+    }
+}
+
+impl<'sql> ScopedTable<'sql> {
+    fn into_write_target(self) -> BoundTable<'sql> {
+        let BoundRelation::Table(table) = self.relation else {
+            unreachable!("a named write target resolves to a catalog table");
+        };
+        table
+    }
+}
+
+struct SourceName<'sql> {
+    database: Vec<u8>,
+    name: Vec<u8>,
+    alias: Option<&'sql [u8]>,
+    database_explicit: bool,
+}
+
+fn bind_relations<'sql, C: CatalogSnapshot>(
+    sources: impl IntoIterator<Item = NamedTable<'sql>>,
+    context: QueryContext<'_>,
+    catalog: &C,
+) -> Result<Option<Vec<ScopedTable<'sql>>>, BindError<C::Error>> {
+    let Some(lookups) = read_relations(sources, context, catalog) else {
+        return Ok(None);
+    };
+    let mut scope = Vec::with_capacity(lookups.len());
+    for (source, lookup) in lookups {
+        if append_relation(&mut scope, source, lookup, context)?.is_none() {
+            return Ok(None);
+        }
+    }
+    Ok(Some(scope))
+}
+
+type RelationLookups<'sql, E> = std::iter::Zip<
+    std::vec::IntoIter<SourceName<'sql>>,
+    std::vec::IntoIter<Result<RelationLookup, E>>,
+>;
+
+fn read_relations<'sql, C: CatalogSnapshot>(
+    sources: impl IntoIterator<Item = NamedTable<'sql>>,
+    context: QueryContext<'_>,
+    catalog: &C,
+) -> Option<RelationLookups<'sql, C::Error>> {
+    let sources = sources
+        .into_iter()
+        .map(|source| source_names(source, context))
+        .collect::<Option<Vec<_>>>()?;
+    let lookups = read_catalog_tables(&sources, catalog);
+    Some(sources.into_iter().zip(lookups))
+}
+
+fn read_catalog_tables<'a, 'sql: 'a, C: CatalogSnapshot>(
+    sources: impl IntoIterator<Item = &'a SourceName<'sql>>,
+    catalog: &C,
+) -> Vec<Result<RelationLookup, C::Error>> {
+    let names: Vec<_> = sources.into_iter()
+        .map(|source| TableName {
+            database: &source.database,
+            name: &source.name,
+        })
+        .collect();
+    let lookups = if names.is_empty() {
+        Vec::new()
+    } else {
+        catalog.read_tables(&names)
+    };
+    assert_eq!(names.len(), lookups.len());
+    lookups
+}
+
+fn append_relation<'sql, E>(
+    scope: &mut Vec<ScopedTable<'sql>>,
+    source: SourceName<'sql>,
+    lookup: Result<RelationLookup, E>,
+    context: QueryContext<'_>,
+) -> Result<Option<RelationId>, BindError<E>> {
+    let SourceName {
+        database,
+        name,
+        alias,
+        database_explicit,
+    } = source;
+    if database.is_empty() {
+        return Err(BindError::NoDatabase);
+    }
+    let table = match lookup.map_err(BindError::Catalog)? {
+        RelationLookup::Table(table) => table,
+        RelationLookup::Missing => return Err(BindError::MissingTable { database, name }),
+        RelationLookup::Unsupported => return Ok(None),
+    };
+    if table
+        .columns
+        .iter()
+        .any(|column| !ordinary_identifier(&column.name))
+    {
+        return Ok(None);
+    }
+    let visible_name = alias.unwrap_or(&name);
+    if scope.iter().any(|other| {
+        table_name_matches(&database, other.relation.database(), context)
+            && table_name_matches(visible_name, other.relation.visible_name(), context)
+    }) {
+        return Err(BindError::DuplicateTable(visible_name.to_vec()));
+    }
+    let id = RelationId(scope.len());
+    scope.push(ScopedTable {
+        id,
+        relation: BoundRelation::Table(BoundTable {
+            id: table.id,
+            version: table.version,
+            database,
+            name,
+            alias,
+            database_explicit,
+        }),
+        columns: table.columns,
+        has_triggers: table.has_triggers,
+        null_extended: false,
+    });
+    Ok(Some(id))
+}
+
+fn source_names<'sql>(
+    source: NamedTable<'sql>,
+    context: QueryContext<'_>,
+) -> Option<SourceName<'sql>> {
+    let database = source
+        .database
+        .map_or(context.default_database, Node::as_text);
+    let name = source.name.as_text();
+    let alias = source.alias.map(Node::as_text);
+    if (!database.is_empty() && !ordinary_identifier(database))
+        || !ordinary_identifier(name)
+        || alias.is_some_and(|name| !ordinary_identifier(name))
+    {
+        return None;
+    }
+    let (database, name) = if context.lowercase_table_names {
+        (database.to_ascii_lowercase(), name.to_ascii_lowercase())
+    } else {
+        (database.to_vec(), name.to_vec())
+    };
+    Some(SourceName {
+        database,
+        name,
+        alias,
+        database_explicit: source.database.is_some(),
+    })
+}
+
+enum ProjectionInput<'a> {
+    Expression(OperandInput<'a>),
+    Star(&'a [Node]),
+    ExistsStar,
+}
+
+fn ordinary_column_path(node: &Node) -> Option<&[Node]> {
+    node.column_path().filter(|path| {
+        (1..=3).contains(&path.len())
+            && path.iter().all(|part| ordinary_identifier(part.as_text()))
+            && path.last().is_some_and(|name| {
+                !name.as_text().eq_ignore_ascii_case(b"ora_rowscn")
+                    && !name.as_text().eq_ignore_ascii_case(b"__pk_increment")
+            })
+    })
+}
+
+fn ordinary_identifier(name: &[u8]) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+}
+
+fn column_named<'a>(columns: &'a [Column], name: &[u8]) -> Option<&'a Column> {
+    columns
+        .iter()
+        .find(|column| column.name.eq_ignore_ascii_case(name))
+}
+
+fn qualified_name(path: &[Node], lowercase: usize) -> Vec<u8> {
+    let mut name = Vec::new();
+    for (index, part) in path.iter().enumerate() {
+        if index != 0 {
+            name.push(b'.');
+        }
+        let start = name.len();
+        name.extend_from_slice(part.as_text());
+        if index < lowercase {
+            name[start..].make_ascii_lowercase();
+        }
+    }
+    name
+}
+
+impl BoundRelation<'_> {
+    fn database(&self) -> &[u8] {
+        match self {
+            Self::Table(table) => &table.database,
+            Self::Derived { .. } | Self::CommonTable { .. } => &[],
+            Self::WorkingTable { database, .. } => database,
+        }
+    }
+
+    fn visible_name(&self) -> &[u8] {
+        match self {
+            Self::Table(table) => table.alias.unwrap_or(&table.name),
+            Self::Derived { alias, .. } => alias.unwrap_or_default(),
+            Self::CommonTable { name, alias, .. } => alias.unwrap_or(name),
+            Self::WorkingTable { name, alias, .. } => alias.unwrap_or(name),
+        }
+    }
+}
+
+fn table_name_matches(a: &[u8], b: &[u8], context: QueryContext<'_>) -> bool {
+    if context.case_sensitive_table_names {
+        a == b
+    } else {
+        a.eq_ignore_ascii_case(b)
+    }
+}
+
+fn matches_qualifiers(
+    qualifier: &[Node],
+    relation: &BoundRelation<'_>,
+    context: QueryContext<'_>,
+) -> bool {
+    let matches = |a: &[u8], b: &[u8]| table_name_matches(a, b, context);
+    let visible_table = relation.visible_name();
+    match qualifier {
+        [] => true,
+        [table] => matches(table.as_text(), visible_table),
+        [database, table] => {
+            matches(database.as_text(), relation.database())
+                && matches(table.as_text(), visible_table)
+        }
+        _ => unreachable!("column path has at most three parts"),
+    }
+}
+
+pub fn integral_literal_precision(
+    token_length: i16,
+    infer_decimal_integer: bool,
+    arithmetic: bool,
+    minimum: i16,
+) -> i16 {
+    if !infer_decimal_integer {
+        token_length
+    } else if !arithmetic {
+        20
+    } else {
+        let precision = match token_length {
+            ..=4 => 4,
+            5..=8 => 8,
+            9..=16 => 16,
+            _ => 20,
+        };
+        minimum.max(precision)
+    }
+}

@@ -35,6 +35,7 @@ pub use standby_rpc;
 pub use sql_command;
 pub use sql_parser;
 pub use sql_scalar;
+pub use sql_binding;
 pub use storage_io;
 pub use uuid_generator;
 pub use xml_parser;

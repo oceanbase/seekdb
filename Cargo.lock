@@ -1672,6 +1672,7 @@ dependencies = [
  "pl-runtime",
  "regex-engine",
  "spatial-covering",
+ "sql-binding",
  "sql-command",
  "sql-nio",
  "sql-parser",
@@ -1838,6 +1839,15 @@ dependencies = [
  "spdlog-macros",
  "value-bag",
  "winapi",
+]
+
+[[package]]
+name = "sql-binding"
+version = "0.1.0"
+dependencies = [
+ "cxx",
+ "sql-decimal",
+ "sql-parser",
 ]
 
 [[package]]

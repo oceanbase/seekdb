@@ -1,0 +1,30 @@
+SET ob_enable_plan_cache=OFF;
+CREATE TABLE into_source (id INT PRIMARY KEY, v INT);
+INSERT INTO into_source VALUES (1,40),(2,45);
+SET @out_id=0,@out_value=0;
+SELECT id,v INTO @OUT_ID,@out_value FROM into_source WHERE id=1;
+SELECT @out_id,@out_value;
+SELECT id,v FROM into_source WHERE id=100 INTO @out_id,@out_value;
+SELECT @out_id,@out_value;
+--error 1222
+SELECT id,v FROM into_source WHERE id=1 INTO @out_id;
+--error 1172
+SELECT id,v FROM into_source ORDER BY id INTO @out_id,@out_value;
+SELECT @out_id,@out_value;
+SELECT 4,8 UNION ALL SELECT 5,10 LIMIT 1 INTO @out_id,@out_value;
+SELECT @out_id,@out_value;
+SET ob_enable_plan_cache=ON;
+PREPARE select_into_bound FROM 'WITH selected AS (SELECT id,v FROM into_source WHERE id=?) SELECT id,v FROM selected INTO @out_id,@out_value';
+SET @key=2;
+EXECUTE select_into_bound USING @key;
+DEALLOCATE PREPARE select_into_bound;
+SELECT @out_id,@out_value;
+DROP TABLE into_source;
+
+CREATE TABLE into_temporal (t TIMESTAMP, elapsed TIME, d DATETIME, y YEAR);
+INSERT INTO into_temporal VALUES ('2020-01-01 12:34:56','10:10:10','2020-01-01 12:34:56',20);
+SELECT * FROM into_temporal INTO @ts,@elapsed,@date_time,@year;
+SELECT @ts,@elapsed,@date_time,@year;
+SELECT t,elapsed,d,y INTO @ts,@elapsed,@date_time,@year FROM into_temporal;
+SELECT @ts,@elapsed,@date_time,@year;
+DROP TABLE into_temporal;

@@ -18,8 +18,8 @@
 #include "sql/resolver/dml/ob_select_resolver.h"
 #include <inttypes.h>
 #include "sql/syntax.h"
+#include "sql/resolver/dml/sql_binding_adapter.h"
 #include "sql/resolver/dml/ob_del_upd_resolver.h"
-#include "share/ob_time_utility2.h"
 #include "sql/resolver/dml/ob_aggr_expr_push_up_analyzer.h"
 #include "sql/resolver/dml/ob_group_by_checker.h"
 #include "sql/resolver/dml/ob_insert_resolver.h"
@@ -27,6 +27,7 @@
 #include "sql/optimizer/ob_optimizer_util.h"
 #include "sql/rewrite/ob_transform_utils.h"
 #include "sql/resolver/cmd/ob_load_data_stmt.h"
+#include "sql/resolver/expr/numeric_literal.h"
 #include "sql/engine/expr/ob_json_param_type.h"
 
 #include "sql/executor/ob_memory_tracker.h"
@@ -40,8 +41,6 @@ namespace sql
 
 ObSelectResolver::ObSelectResolver(ObResolverParams &params)
   : ObDMLResolver(params),
-    current_recursive_cte_table_item_(NULL),
-    current_cte_involed_stmt_(NULL),
     has_calc_found_rows_(false),
     has_top_limit_(false),
     in_set_query_(false),
@@ -257,7 +256,6 @@ int ObSelectResolver::do_resolve_set_query_in_recursive_cte(const peg::Node &par
 
   } else if (OB_FAIL(resolve_set_query_hint())) {
   } else if (OB_FAIL(select_stmt->formalize_stmt(session_info_))) {
-  } else if (OB_FAIL(check_order_by())) {
   } else if (OB_FAIL(check_udt_set_query())) {
   } else if (has_top_limit_) {
     has_top_limit_ = false;
@@ -303,7 +301,6 @@ int ObSelectResolver::do_resolve_set_query_in_normal(const peg::Node &parse_tree
     for (int64_t i = 0; OB_SUCC(ret) && i < num_child; i++) {
       const peg::Node *child_node = &operands[i];
       ObSelectStmt *child_stmt = NULL;
-      bool is_type_same = false;
       bool enable_pullup = false;
       if (OB_ISNULL(child_node) ||
           OB_UNLIKELY(peg::NodeKind::Select != child_node->kind())) {
@@ -311,21 +308,7 @@ int ObSelectResolver::do_resolve_set_query_in_normal(const peg::Node &parse_tree
       } else if (OB_FAIL(do_resolve_set_query(*child_node, child_stmt, i == 0))) {
       } else if (OB_FAIL(check_set_child_into_pullup(*select_stmt, *child_stmt, i == 0))) {
       } else if (OB_FAIL(check_set_child_stmt_pullup(*child_stmt, enable_pullup))) {
-      } else if (!enable_pullup) {
-        if (0 != i && OB_FAIL(ObOptimizerUtil::try_add_cast_to_set_child_list(allocator_,
-                                               session_info_, params_.expr_factory_,
-                                               select_stmt->is_set_distinct(),
-                                               select_stmt->get_set_query(), child_stmt))) {
-        } else if (OB_FAIL(select_stmt->get_set_query().push_back(child_stmt))) {
-        }
-      }else {
-        if (0 != i && OB_FAIL(ObOptimizerUtil::try_add_cast_to_set_child_list(allocator_,
-                                               session_info_, params_.expr_factory_,
-                                               select_stmt->is_set_distinct(),
-                                               select_stmt->get_set_query(),
-                                               child_stmt->get_set_query()))) {
-        } else if (OB_FAIL(append(select_stmt->get_set_query(), child_stmt->get_set_query()))) {
-        }
+      } else if (OB_FAIL(append_set_branch(*select_stmt, *child_stmt, enable_pullup))) {
       }
     }
   }
@@ -353,11 +336,30 @@ int ObSelectResolver::do_resolve_set_query_in_normal(const peg::Node &parse_tree
 
   } else if (OB_FAIL(resolve_set_query_hint())) {
   } else if (OB_FAIL(select_stmt->formalize_stmt(session_info_))) {
-  } else if (OB_FAIL(check_order_by())) {
   } else if (OB_FAIL(check_udt_set_query())) {
   } else if (has_top_limit_) {
     has_top_limit_ = false;
     select_stmt->set_has_top_limit(peg::query_has_limit(parse_tree));
+  }
+  return ret;
+}
+
+int ObSelectResolver::append_set_branch(ObSelectStmt &statement, ObSelectStmt &child, bool pull_up)
+{
+  int ret = OB_SUCCESS;
+  auto &children = statement.get_set_query();
+  if (pull_up) {
+    if (!children.empty()) {
+      OZ(ObOptimizerUtil::try_add_cast_to_set_child_list(allocator_, session_info_,
+          params_.expr_factory_, statement.is_set_distinct(), children, child.get_set_query()));
+    }
+    OZ(append(children, child.get_set_query()));
+  } else {
+    if (!children.empty()) {
+      OZ(ObOptimizerUtil::try_add_cast_to_set_child_list(allocator_, session_info_,
+          params_.expr_factory_, statement.is_set_distinct(), children, &child));
+    }
+    OZ(children.push_back(&child));
   }
   return ret;
 }
@@ -555,16 +557,6 @@ int ObSelectResolver::check_group_by()
 
 // 1. lob or udt type can't be ordered
 // 2. the order item should be exists in select items if has distinct
-int ObSelectResolver::check_order_by()
-{
-  int ret = OB_SUCCESS;
-  ObSelectStmt *select_stmt = get_select_stmt();
-  if (OB_ISNULL(select_stmt)) {
-    ret = OB_ERR_UNEXPECTED;
-  }
-  return ret;
-}
-
 int ObSelectResolver::check_and_mark_aggr_in_having_scope(ObSelectStmt *select_stmt) {
   int ret = OB_SUCCESS;
   if (OB_ISNULL(select_stmt)) {
@@ -791,11 +783,1990 @@ int ObSelectResolver::mark_aggr_in_order_by_scope(ObSelectStmt *select_stmt) {
   return ret;
 }
 
+namespace {
+
+rust::Vec<uint8_t> copy_name(const ObString &name)
+{
+  rust::Vec<uint8_t> copy;
+  const auto bytes = sql_bytes(name);
+  copy.reserve(bytes.size());
+  for (const uint8_t byte : bytes) {
+    copy.push_back(byte);
+  }
+  return copy;
+}
+
+std::optional<binding::CatalogScalar> catalog_scalar(ObObjType type)
+{
+  using Scalar = binding::CatalogScalar;
+  switch (type) {
+    case ObTinyIntType: return Scalar::Signed8;
+    case ObSmallIntType: return Scalar::Signed16;
+    case ObMediumIntType: return Scalar::Signed24;
+    case ObInt32Type: return Scalar::Signed32;
+    case ObIntType: return Scalar::Signed64;
+    case ObUTinyIntType: return Scalar::Unsigned8;
+    case ObUSmallIntType: return Scalar::Unsigned16;
+    case ObUMediumIntType: return Scalar::Unsigned24;
+    case ObUInt32Type: return Scalar::Unsigned32;
+    case ObUInt64Type: return Scalar::Unsigned64;
+    case ObFloatType: return Scalar::Float32;
+    case ObDoubleType: return Scalar::Float64;
+    case ObUFloatType: return Scalar::UnsignedFloat32;
+    case ObUDoubleType: return Scalar::UnsignedFloat64;
+    case ObNumberType: return Scalar::Decimal;
+    case ObUNumberType: return Scalar::UnsignedDecimal;
+    case ObDecimalIntType: return Scalar::CompactDecimal;
+    case ObDateTimeType: return Scalar::DateTime;
+    case ObTimestampType: return Scalar::Timestamp;
+    case ObDateType: return Scalar::Date;
+    case ObTimeType: return Scalar::Time;
+    case ObYearType: return Scalar::Year;
+    case ObMySQLDateType: return Scalar::MysqlDate;
+    case ObMySQLDateTimeType: return Scalar::MysqlDateTime;
+    case ObCharType: return Scalar::Character;
+    case ObVarcharType: return Scalar::Varchar;
+    case ObTinyTextType: return Scalar::TinyText;
+    case ObTextType: return Scalar::Text;
+    case ObMediumTextType: return Scalar::MediumText;
+    case ObLongTextType: return Scalar::LongText;
+    case ObBitType: return Scalar::Bit;
+    case ObJsonType: return Scalar::Json;
+    default: return std::nullopt;
+  }
+}
+
+} // namespace
+
+const ObTableSchema *binding::CatalogReader::table(size_t index) const
+{
+  return index < static_cast<size_t>(tables_.count()) ? tables_.at(index) : nullptr;
+}
+
+const ObTableSchema *binding::CatalogReader::table_by_id(uint64_t id, size_t local_index) const
+{
+  const ObTableSchema *hint = table(local_index);
+  if (hint != nullptr && hint->get_table_id() == id) {
+    return hint;
+  }
+  for (int64_t i = 0; i < tables_.count(); ++i) {
+    if (tables_.at(i)->get_table_id() == id) {
+      return tables_.at(i);
+    }
+  }
+  return nullptr;
+}
+
+rust::Vec<binding::TableFacts> binding::CatalogReader::read_tables(
+    rust::Slice<const TableRequest> names)
+{
+  rust::Vec<TableFacts> result;
+  result.reserve(names.size());
+  bool continue_lookup = true;
+  for (const auto &name : names) {
+    TableFacts facts{};
+    facts.status = LookupStatus::Unsupported;
+    if (continue_lookup && !name.database.empty()) {
+      facts = read_table(name);
+    }
+    continue_lookup = facts.status == LookupStatus::Table;
+    result.push_back(std::move(facts));
+  }
+  return result;
+}
+
+binding::TableFacts binding::CatalogReader::read_table(const TableRequest &request)
+{
+  TableFacts facts{};
+  facts.status = LookupStatus::Unsupported;
+  auto &checker = *params_.schema_checker_;
+  uint64_t database_id = OB_INVALID_ID;
+  const ObString db = syntax_text(request.database);
+  const ObString table_name = syntax_text(request.name);
+  int ret = checker.get_database_id(db, database_id);
+  if (OB_ERR_BAD_DATABASE == ret) {
+    facts.status = LookupStatus::Missing;
+    return facts;
+  } else if (OB_SUCC(ret) && is_information_schema_database_id(database_id)) {
+    return facts;
+  }
+  const ObTableSchema *schema = nullptr;
+  OZ(checker.get_table_schema(database_id, table_name, false, false, false, schema));
+  if (OB_TABLE_NOT_EXIST == ret) {
+    // Direct index selection and synthetic DUAL are resolved by the legacy path.
+    bool select_index_enabled = false;
+    ret = params_.session_info_->is_select_index_enabled(select_index_enabled);
+    if (OB_SUCC(ret)) {
+      facts.status = select_index_enabled || table_name.case_compare("dual") == 0
+          ? LookupStatus::Unsupported : LookupStatus::Missing;
+      return facts;
+    }
+  }
+  if (OB_FAIL(ret)) {
+    facts.status = LookupStatus::Error;
+    facts.error = ret;
+  } else if (schema != nullptr && schema->is_user_table() && !schema->is_ctas_tmp_table()
+      && !schema->is_partitioned_table()
+      && (allow_stored_column_expressions_ || !schema->has_generated_column())
+      && !schema->is_in_recyclebin() && schema->get_constraint_count() == 0
+      && schema->get_foreign_key_infos().empty()) {
+    facts = read_table_facts(*schema);
+    if (facts.status == LookupStatus::Table && OB_FAIL(tables_.push_back(schema))) {
+      facts.status = LookupStatus::Error;
+      facts.error = ret;
+    }
+  }
+  return facts;
+}
+
+binding::TableFacts binding::CatalogReader::write_target_facts() const
+{
+  const auto *schema = table(0);
+  return schema == nullptr ? TableFacts{} : read_table_facts(*schema);
+}
+
+binding::TableFacts binding::CatalogReader::read_table_facts(const ObTableSchema &schema) const
+{
+  TableFacts facts{};
+  facts.status = LookupStatus::Unsupported;
+  facts.columns.reserve(schema.get_column_count());
+  ObColumnIterByPrevNextID columns(schema);
+  const ObColumnSchemaV2 *column = nullptr;
+  int ret = OB_SUCCESS;
+  while (OB_SUCC(columns.next(column))) {
+    if (column == nullptr) {
+      facts.status = LookupStatus::Error;
+      facts.error = OB_ERR_UNEXPECTED;
+      return facts;
+    }
+    if (!column->is_hidden() && !column->is_shadow_column()) {
+      const auto scalar = catalog_scalar(column->get_data_type());
+      if (!scalar || (!allow_stored_column_expressions_ && column->is_default_expr_v2_column())) {
+        return facts;
+      }
+      const TypeFacts type{*scalar, column->is_nullable(), column->get_accuracy().get_precision(),
+          column->get_accuracy().get_scale(), column->get_accuracy().get_length(),
+          column->get_accuracy().get_length_semantics() == LS_CHAR,
+          static_cast<uint16_t>(column->get_collation_type())};
+      facts.columns.push_back(CatalogColumn{column->get_column_id(),
+          copy_name(column->get_column_name_str()), !column->is_invisible_column(),
+          column->is_generated_column(), type});
+    }
+  }
+  if (OB_ITER_END != ret) {
+    facts.status = LookupStatus::Error;
+    facts.error = ret;
+  } else {
+    facts.status = LookupStatus::Table;
+    facts.id = schema.get_table_id();
+    facts.version = schema.get_schema_version();
+    facts.has_triggers = !schema.get_trigger_list().empty();
+  }
+  return facts;
+}
+
+binding::ParameterFact binding::CatalogReader::read_parameter(size_t index) const
+{
+  using Status = ParameterStatus;
+  ParameterFact result{Status::Unsupported, {}};
+  const auto *params = params_.param_list_;
+  if (params == nullptr) {
+    return result;
+  }
+  if (params_.is_prepare_protocol_ && params->empty()) {
+    result.status = Status::Prepare;
+  } else if (index >= static_cast<size_t>(params->count())) {
+    result.status = Status::Missing;
+  } else {
+    const ObObjParam &param = params->at(index);
+    const auto &meta = params_.is_prepare_protocol_ && param.get_type() != ObNullType
+        ? param.get_meta() : param.get_param_meta();
+    if (meta.get_type() == ObNullType) {
+      result.status = Status::Null;
+    } else if (!param.is_ext()) {
+      if (const auto scalar = catalog_scalar(meta.get_type())) {
+        result.status = Status::Scalar;
+        result.ty = TypeFacts{*scalar, (param.get_result_flag() & NOT_NULL_FLAG) == 0,
+            param.get_accuracy().get_precision(), param.get_accuracy().get_scale(),
+            param.get_accuracy().get_length(), param.get_accuracy().get_length_semantics() == LS_CHAR,
+            static_cast<uint16_t>(meta.get_collation_type())};
+      }
+    }
+  }
+  return result;
+}
+
+binding::ProjectionTemplateBinding binding::CatalogReader::read_projection_template(
+    const peg::Node &projection) const
+{
+  ProjectionTemplateBinding result{};
+  const auto *templates = params_.select_item_param_infos_;
+  if (!params_.is_prepare_protocol_ && params_.session_info_->get_local_ob_enable_plan_cache()
+      && templates != nullptr && templates->created()) {
+    if (const auto *info = templates->get(&projection)) {
+      result.present = true;
+      result.name = copy_name(ObString(info->name_len_, info->paramed_field_name_));
+      result.escaped_string = info->esc_str_flag_;
+      result.null_literal = info->null_literal_;
+      for (const int64_t position : info->questions_pos_) {
+        result.questions.push_back(position);
+      }
+      for (const int64_t index : info->params_idx_) {
+        result.parameters.push_back(index);
+        if (info->neg_params_idx_.has_member(index)) {
+          result.negative_parameters.push_back(index);
+        }
+      }
+    }
+  }
+  return result;
+}
+
+static const peg::Node *binding_root(const ObResolverParams &params)
+{
+  const auto *statement = params.syntax_ != nullptr ? params.syntax_->statement() : nullptr;
+  return statement != nullptr && statement->kind() == peg::NodeKind::Explain
+      ? &peg::explain_statement(*statement) : statement;
+}
+
+bool binding::is_candidate(const peg::Node &syntax, const ObResolverParams &params,
+                           bool allow_insert_source)
+{
+  const ObSQLSessionInfo *session = params.session_info_;
+  const peg::Node *statement = binding_root(params);
+  if (session == nullptr || statement == nullptr) {
+    return false;
+  }
+  const bool insert_source = allow_insert_source && statement->kind() == peg::NodeKind::Insert
+      && peg::insert_source(*statement) == peg::InsertSource::Query
+      && &peg::insert_query(*statement) == &syntax;
+  const bool create_table = params.is_from_create_table_ && statement->kind() == peg::NodeKind::CreateTable
+      && peg::table_definition(*statement).select_mode != peg::TableSelectMode::None
+      && &peg::table_definition_query(*statement) == &syntax;
+  const bool create_view = params.is_from_create_view_ && statement->kind() == peg::NodeKind::CreateView
+      && &peg::view_definition(*statement).query == &syntax;
+  const bool direct = (statement == &syntax || insert_source)
+      && !params.is_from_create_table_ && !params.is_from_create_view_;
+  return (direct || create_table || create_view)
+      && params.syntax_->metadata().parse_mode_ == peg::ParseMode::Sql
+      && !params.syntax_->metadata().pl_context_
+      && params.secondary_namespace_ == nullptr
+      && !session->is_inner() && !params.is_restore_
+      && !session->get_ddl_info().is_ddl()
+      && !session->get_ddl_info().is_dummy_ddl_for_inner_visibility();
+}
+
+int binding::bind(const peg::Node &syntax, const ObResolverParams &params,
+                  bool safe_updates, CatalogReader &catalog, StatementBinding &result,
+                  rust::Slice<const ValuesTargetColumn> values_target, const InsertSelectUpdate *insert,
+                  bool allow_found_rows)
+{
+  int ret = OB_SUCCESS;
+  bool decimal_literals = false;
+  int64_t div_precision_increment = 0;
+  ObNameCaseMode case_mode = OB_NAME_CASE_INVALID;
+  ObCollationType collation = CS_TYPE_INVALID;
+  OZ(ObSQLUtils::check_enable_decimalint(params.session_info_, decimal_literals));
+  OZ(params.session_info_->get_name_case_mode(case_mode));
+  OZ(params.session_info_->get_collation_connection(collation));
+  OZ(params.session_info_->get_div_precision_increment(div_precision_increment));
+  int64_t inlist_threshold = params.session_info_->get_inlist_rewrite_threshold();
+  if (params.query_ctx_ != nullptr) {
+    OZ(params.query_ctx_->get_global_hint().opt_params_.get_integer_opt_param(
+        ObOptParamHint::INLIST_REWRITE_THRESHOLD, inlist_threshold));
+  }
+  const auto *effects = params.parameterization_ != nullptr ? params.parameterization_->effects() : nullptr;
+  const stmt::StmtType statement_type = params.session_info_->get_stmt_type();
+  const bool infer_decimal_integer = decimal_literals
+      && !ObStmt::is_ddl_stmt(statement_type, true) && !ObStmt::is_show_stmt(statement_type);
+  const Context context{decimal_literals, infer_decimal_integer,
+      params.session_info_->get_min_const_integer_precision(),
+      is_no_unsigned_subtraction(params.session_info_->get_sql_mode()), static_cast<int16_t>(div_precision_increment),
+      static_cast<size_t>(std::max<int64_t>(0, inlist_threshold)),
+      case_mode == OB_ORIGIN_AND_SENSITIVE, case_mode == OB_LOWERCASE_AND_INSENSITIVE, safe_updates,
+      !params.is_prepare_stage_ && !params.is_dynamic_sql_ && params.secondary_namespace_ == nullptr
+          && !params.is_from_create_table_ && !params.is_from_create_view_,
+      binding_root(params) == &syntax, allow_found_rows,
+      static_cast<uint16_t>(collation), ObCharset::charset_type_by_coll(collation) == CHARSET_UTF8MB4,
+      !params.is_prepare_protocol_ ? OrderParameterMode::Unsupported
+          : params.is_prepare_stage_ ? OrderParameterMode::Prepare : OrderParameterMode::Constant};
+  const ParseInput input{sql_bytes(params.syntax_->original_source()), effects,
+                         insert == nullptr ? nullptr : insert->syntax};
+  OX(result = bind_statement(syntax, input,
+      insert == nullptr ? TableFacts{} : insert->target.write_target_facts(),
+      sql_bytes(params.session_info_->get_database_name()), context, values_target, catalog));
+  return ret;
+}
+
+static ObStmtScope binding_column_scope(binding::ColumnScope scope)
+{
+  using Scope = binding::ColumnScope;
+  switch (scope) {
+    case Scope::From: return T_FROM_SCOPE;
+    case Scope::On: return T_ON_SCOPE;
+    case Scope::Where: return T_WHERE_SCOPE;
+    case Scope::Group: return T_GROUP_SCOPE;
+    case Scope::Having: return T_HAVING_SCOPE;
+    case Scope::Order: return T_ORDER_SCOPE;
+    case Scope::NamedWindow: return T_NAMED_WINDOWS_SCOPE;
+    default: return T_FIELD_LIST_SCOPE;
+  }
+}
+
+static int report_select_options_error(binding::BindStatus status)
+{
+  using Status = binding::BindStatus;
+  if (status == Status::ConflictingSelectQuantifiers) {
+    LOG_USER_ERROR(OB_ERR_WRONG_USAGE, "ALL and DISTINCT");
+    return OB_ERR_WRONG_USAGE;
+  } else if (status == Status::MisplacedFoundRows) {
+    LOG_USER_ERROR(OB_ERR_CANT_USE_OPTION_HERE, "SQL_CALC_FOUND_ROWS");
+    return OB_ERR_CANT_USE_OPTION_HERE;
+  }
+  return OB_ERR_UNEXPECTED;
+}
+
+int binding::report_error(const Diagnostic &result)
+{
+  using Status = binding::BindStatus;
+  const ObString scope = ObString::make_string(get_scope_name(binding_column_scope(result.scope)));
+  switch (result.status) {
+    case Status::ConflictingSelectQuantifiers:
+    case Status::MisplacedFoundRows:
+      return report_select_options_error(result.status);
+    case Status::MissingParameter:
+      return OB_ERR_BIND_VARIABLE_NOT_EXIST;
+    case Status::QualifiedUsingColumn:
+      return OB_ERR_QUALIFIER_EXISTS_FOR_USING_COLUMN;
+    case Status::InvalidAggregate:
+      return OB_ERR_INVALID_GROUP_FUNC_USE;
+    case Status::InvalidGroupKey: {
+      const ObString name = syntax_text(result.name);
+      LOG_USER_ERROR(OB_WRONG_GROUP_FIELD, name.length(), name.ptr());
+      return OB_WRONG_GROUP_FIELD;
+    }
+    case Status::NestedGroupRow:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "group by nested row");
+      return OB_NOT_SUPPORTED;
+    case Status::NoDatabase:
+      return OB_ERR_NO_DB_SELECTED;
+    case Status::SafeUpdatesRequiresFilter:
+      return OB_ERR_SAFE_UPDATE_MODE_NEED_WHERE_OR_LIMIT;
+    case Status::MissingTable: {
+      ObCStringHelper helper;
+      LOG_USER_ERROR(OB_TABLE_NOT_EXIST, helper.convert(syntax_text(result.database)),
+          helper.convert(syntax_text(result.name)));
+      return OB_TABLE_NOT_EXIST;
+    }
+    case Status::UnknownColumn: {
+      const ObString name = syntax_text(result.name);
+      LOG_USER_ERROR(OB_ERR_BAD_FIELD_ERROR, name.length(), name.ptr(), scope.length(), scope.ptr());
+      return OB_ERR_BAD_FIELD_ERROR;
+    }
+    case Status::AmbiguousColumn: {
+      const ObString name = syntax_text(result.name);
+      LOG_USER_ERROR(OB_NON_UNIQ_ERROR, name.length(), name.ptr(), scope.length(), scope.ptr());
+      return OB_NON_UNIQ_ERROR;
+    }
+    case Status::DuplicateTable: {
+      const ObString name = syntax_text(result.name);
+      LOG_USER_ERROR(OB_ERR_NONUNIQ_TABLE, name.length(), name.ptr());
+      return OB_ERR_NONUNIQ_TABLE;
+    }
+    case Status::DuplicateWriteColumn: {
+      ObCStringHelper helper;
+      LOG_USER_ERROR(OB_ERR_FIELD_SPECIFIED_TWICE,
+                     helper.convert(syntax_text(result.name)));
+      return OB_ERR_FIELD_SPECIFIED_TWICE;
+    }
+    case Status::DuplicateDerivedColumn: {
+      const ObString name = syntax_text(result.name);
+      LOG_USER_ERROR(OB_ERR_COLUMN_DUPLICATE, name.length(), name.ptr());
+      return OB_ERR_COLUMN_DUPLICATE;
+    }
+    case Status::DerivedColumnCount:
+      return OB_ERR_VIEW_WRONG_LIST;
+    case Status::CommonTableColumnCount:
+      return OB_ERR_CTE_COLUMN_NUMBER_NOT_MATCH;
+    case Status::RecursiveCteRequiresUnion:
+      return OB_ERR_NEED_UNION_ALL_IN_RECURSIVE_CTE;
+    case Status::RecursiveCteRequiresAnchor:
+      return OB_ERR_CTE_NEED_QUERY_BLOCKS;
+    case Status::RecursiveCteMultipleBranches:
+      return OB_ERR_NEED_ONLY_TWO_BRANCH_IN_RECURSIVE_CTE;
+    case Status::RecursiveCteOneReference:
+      return OB_ERR_CTE_RECURSIVE_QUERY_NAME_REFERENCED_MORE_THAN_ONCE;
+    case Status::RecursiveCteNestedReference:
+      return OB_ERR_NEED_REFERENCE_ITSELF_DIRECTLY_IN_RECURSIVE_CTE;
+    case Status::RecursiveCteInvalidBranch:
+      return OB_ERR_CTE_ILLEGAL_RECURSIVE_BRANCH;
+    case Status::RecursiveCteJoin:
+      return OB_ERR_ILLEGAL_JOIN_IN_RECURSIVE_CTE;
+    case Status::RecursiveCteDistinct:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "recursive UNION DISTINCT in Recursive Common Table Expression");
+      return OB_NOT_SUPPORTED;
+    case Status::SetColumnCount:
+      return OB_ERR_COLUMN_SIZE;
+    case Status::ValuesTargetColumnCount:
+      LOG_USER_ERROR(OB_ERR_COULUMN_VALUE_NOT_MATCH, static_cast<int64_t>(result.catalog_error));
+      return OB_ERR_COULUMN_VALUE_NOT_MATCH;
+    case Status::GeneratedValuesTarget: {
+      const ObString table = syntax_text(result.database);
+      const ObString column = syntax_text(result.name);
+      LOG_USER_ERROR(OB_NON_DEFAULT_VALUE_FOR_GENERATED_COLUMN,
+          column.length(), column.ptr(), table.length(), table.ptr());
+      return OB_NON_DEFAULT_VALUE_FOR_GENERATED_COLUMN;
+    }
+    case Status::SetOrderTable: {
+      const ObString name = syntax_text(result.name);
+      LOG_USER_ERROR(OB_ERR_TABLENAME_NOT_ALLOWED_HERE, name.length(), name.ptr());
+      return OB_ERR_TABLENAME_NOT_ALLOWED_HERE;
+    }
+    case Status::SubqueryColumnCount:
+      LOG_USER_ERROR(OB_ERR_INVALID_COLUMN_NUM, static_cast<int64_t>(result.catalog_error));
+      return OB_ERR_INVALID_COLUMN_NUM;
+    case Status::NoTablesUsed:
+      return OB_ERR_NO_TABLES_USED;
+    case Status::DuplicateStar:
+      return OB_ERR_STAR_DUPLICATE;
+    case Status::UnknownStarTable: {
+      const ObString name = syntax_text(result.name);
+      LOG_USER_ERROR(OB_ERR_BAD_TABLE, name.length(), name.ptr());
+      return OB_ERR_BAD_TABLE;
+    }
+    case Status::CatalogError:
+      return result.catalog_error;
+    case Status::InvalidWindowPlacement:
+      return OB_ERR_INVALID_WINDOW_FUNCTION_PLACE;
+    case Status::InvalidWindowUse:
+      return OB_ERR_INVALID_WINDOW_FUNC_USE;
+    case Status::WindowFrameSyntax:
+      return OB_ERR_PARSER_SYNTAX;
+    case Status::WindowRangeOrder:
+      return OB_ERR_WINDOW_RANGE_FRAME_ORDER_TYPE;
+    case Status::PositionalWindowOrder:
+      return OB_ERR_WINDOW_ILLEGAL_ORDER_BY;
+    case Status::WindowArgumentCount: {
+      const ObString name = syntax_text(result.name);
+      LOG_USER_ERROR(OB_ERR_PARAM_SIZE, name.length(), name.ptr());
+      return OB_ERR_PARAM_SIZE;
+    }
+    case Status::WindowArgumentQuantifier: {
+      const ObString name = syntax_text(result.name);
+      LOG_USER_ERROR(OB_ERR_WRONG_PARAMETERS_TO_NATIVE_FCT, name.length(), name.ptr());
+      return OB_ERR_WRONG_PARAMETERS_TO_NATIVE_FCT;
+    }
+    case Status::NonConstantWindowPosition:
+      LOG_USER_ERROR(OB_INVALID_ARGUMENT, "nth_value");
+      return OB_INVALID_ARGUMENT;
+    case Status::TooManyNamedWindows:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "named windows more than 127");
+      return OB_NOT_SUPPORTED;
+    case Status::MissingWindowDefinition:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "ref not existed window");
+      return OB_NOT_SUPPORTED;
+    case Status::CyclicWindowDefinition:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "circle ref window");
+      return OB_NOT_SUPPORTED;
+    case Status::DuplicateWindowDefinition:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "duplicate window name");
+      return OB_NOT_SUPPORTED;
+    case Status::UnknownWindowDefinition: {
+      const ObString name = syntax_text(result.name);
+      LOG_USER_ERROR(OB_ERR_WINDOW_NAME_IS_NOT_DEFINE, name.length(), name.ptr());
+      return OB_ERR_WINDOW_NAME_IS_NOT_DEFINE;
+    }
+    case Status::InheritedWindowFrame: {
+      const ObString name = syntax_text(result.name);
+      LOG_USER_ERROR(OB_EER_WINDOW_NO_INHERIT_FRAME, name.length(), name.ptr());
+      return OB_EER_WINDOW_NO_INHERIT_FRAME;
+    }
+    case Status::InheritedWindowPartition:
+      LOG_USER_ERROR(OB_EER_WINDOW_NO_CHILD_PARTITIONING);
+      return OB_EER_WINDOW_NO_CHILD_PARTITIONING;
+    case Status::InheritedWindowOrder: {
+      const ObString name = syntax_text(result.name);
+      const ObString parent = syntax_text(result.database);
+      LOG_USER_ERROR(OB_EER_WINDOW_NO_REDEFINE_ORDER_BY,
+                     name.length(), name.ptr(), parent.length(), parent.ptr());
+      return OB_EER_WINDOW_NO_REDEFINE_ORDER_BY;
+    }
+    default:
+      return OB_ERR_UNEXPECTED;
+  }
+}
+
+int binding::lower_table(const TableBinding &relation, const ObTableSchema &schema,
+                         uint64_t occurrence_id, ObDMLStmt &stmt, ObResolverParams &params,
+                         ObDMLResolver &resolver, TableItem *&item)
+{
+  int ret = OB_SUCCESS;
+  ObIAllocator &allocator = *params.allocator_;
+  if (OB_ISNULL(item = stmt.create_table_item(allocator))) {
+    return OB_ALLOCATE_MEMORY_FAILED;
+  }
+  item->type_ = relation.alias.empty() ? TableItem::BASE_TABLE : TableItem::ALIAS_TABLE;
+  item->ref_id_ = relation.id;
+  item->table_id_ = occurrence_id;
+  item->ddl_schema_version_ = relation.version;
+  item->table_type_ = schema.get_table_type();
+  OZ(ob_write_string(allocator, syntax_text(relation.database), item->database_name_));
+  OZ(ob_write_string(allocator, syntax_text(relation.name), item->table_name_));
+  OZ(ob_write_string(allocator, syntax_text(relation.alias), item->alias_name_));
+
+  ObSchemaObjVersion dependency;
+  dependency.object_id_ = relation.id;
+  dependency.object_type_ = DEPENDENCY_TABLE;
+  dependency.version_ = relation.version;
+  dependency.is_db_explicit_ = relation.database_explicit;
+  OZ(stmt.add_global_dependency_table(dependency));
+  OZ(stmt.add_ref_obj_version(OB_INVALID_ID, schema.get_database_id(), ObObjectType::VIEW,
+      dependency, allocator));
+  OZ(stmt.add_bound_table_item(*item));
+  if (schema.get_part_level() != PARTITION_LEVEL_ZERO || !schema.get_simple_index_infos().empty()) {
+    OZ(resolver.resolve_table_partition_expr(*item, schema));
+  }
+  return ret;
+}
+
+int binding::lower_column(uint64_t column_id, const ObTableSchema &schema, TableItem &table,
+                          ObDMLStmt &stmt, ObResolverParams &params, ObRawExpr *&expr,
+                          ObDMLResolver *stored_column_resolver)
+{
+  int ret = OB_SUCCESS;
+  if (const ColumnItem *existing = stmt.get_column_item_by_id(table.table_id_, column_id)) {
+    expr = existing->expr_;
+    return ret;
+  }
+  const ObColumnSchemaV2 *column = schema.get_column_schema(column_id);
+  CK(OB_NOT_NULL(column));
+  if (OB_SUCC(ret) && stored_column_resolver != nullptr
+      && (column->is_generated_column() || column->is_default_expr_v2_column())) {
+    return stored_column_resolver->lower_stored_column(table, *column, stmt, expr);
+  }
+  ColumnItem item;
+  OZ(binding::initialize_column(schema, *column, table, params, item));
+  if (OB_SUCC(ret)) {
+    ObColumnRefRawExpr *column_expr = item.expr_;
+    item.table_id_ = table.table_id_;
+    item.column_id_ = column_id;
+    item.column_name_ = column->get_column_name_str();
+    item.base_tid_ = table.ref_id_;
+    item.base_cid_ = column_id;
+    OZ(stmt.add_column_item(item));
+    OZ(column_expr->pull_relation_id());
+    OZ(column_expr->calc_hash());
+    expr = column_expr;
+  }
+  return ret;
+}
+
+namespace binding {
+
+struct OuterScope {
+  BoundExpressions &parent;
+  ObQueryRefRawExpr &reference;
+};
+
+struct CteScope {
+  const ObIArray<TableItem *> *definitions;
+  const CteScope *parent;
+  const ObTableSchema *working_table = nullptr;
+
+  const TableItem *definition(size_t levels, size_t index) const
+  {
+    for (const CteScope *scope = this; scope != nullptr; scope = scope->parent) {
+      if (scope->definitions != nullptr && levels-- == 0) {
+        return index < static_cast<size_t>(scope->definitions->count())
+            ? scope->definitions->at(index) : nullptr;
+      }
+    }
+    return nullptr;
+  }
+
+  const ObTableSchema *working_schema() const
+  {
+    for (const CteScope *scope = this; scope != nullptr; scope = scope->parent) {
+      if (scope->working_table != nullptr) {
+        return scope->working_table;
+      }
+    }
+    return nullptr;
+  }
+};
+
+struct CteDeclaration {
+  const ObString &name;
+  const rust::Vec<binding::DerivedColumnAlias> &column_aliases;
+};
+
+static int apply_group_ordering(ObSelectStmt &stmt, const ObIArray<OrderItem> &order_items)
+{
+  int ret = OB_SUCCESS;
+  bool sort_output = true;
+  if (!stmt.get_rollup_exprs().empty()) {
+    for (int64_t i = 0; OB_SUCC(ret) && i < order_items.count(); ++i) {
+      OZ(stmt.add_rollup_dir(order_items.at(i).order_type_));
+    }
+    const rust::String rollup_value = config::_use_hash_rollup();
+    const ObString policy(static_cast<int32_t>(rollup_value.size()), rollup_value.data());
+    sort_output = policy.case_compare("auto") == 0 || policy.case_compare("forced") == 0;
+  }
+  if (sort_output) {
+    OZ(append(stmt.get_order_items(), order_items));
+  }
+  return ret;
+}
+
+int lower_bound_parameter(const binding::ExpressionBinding &expression, ObResolverParams &params,
+                          ObRawExpr *&output);
+int lower_bound_constant(const binding::ExpressionBinding &expression, ObResolverParams &params,
+                         ObRawExpr *&output);
+int lower_bound_literal(binding::ExpressionKind kind, const ObString &text, ObResolverParams &params,
+                        ObRawExpr *&output);
+
+struct BoundExpressions {
+  const binding::CatalogReader &catalog;
+  ObDMLStmt &stmt;
+  ObResolverParams &params;
+  const binding::StatementBinding &bound;
+  ObDMLResolver &resolver;
+  ObSEArray<ObRawExpr *, 4> coalesced;
+  const OuterScope *outer = nullptr;
+  ObSEArray<ObQueryRefRawExpr *, 4> subquery_refs;
+  const CteScope *ctes = nullptr;
+  const ObIArray<ObRawExpr *> *insert_source_columns = nullptr;
+
+  int lower(const binding::ExpressionBinding &expression, ObRawExpr *&expr);
+  int lower_outer(binding::ExpressionBinding expression, ObRawExpr *&expr);
+  int lower_subquery(const binding::ExpressionBinding &expression, ObRawExpr *&expr);
+  int lower_window(const binding::WindowBinding &window, ObRawExpr *&expr);
+  int share(ObRawExpr *&expr);
+  int lower_operation(const binding::OperationBinding &operation, ObRawExpr *&expr);
+  int lower_aggregate(const binding::OperationBinding &operation, ObItemType type, ObRawExpr *&expr);
+  int lower_order(const binding::OrderBinding &key, OrderItem &item);
+  int lower_limit();
+  int lower_operands(const binding::OperationBinding &operation, ObOpRawExpr &expr);
+  int predicates(const rust::Vec<binding::OperationBinding> &predicates,
+                 ObIArray<ObRawExpr *> &conditions);
+  int join_keys(const rust::Vec<binding::JoinKeyBinding> &keys, ResolverJoinInfo *compatibility);
+};
+
+int BoundExpressions::lower(const binding::ExpressionBinding &value, ObRawExpr *&expr)
+{
+  using Kind = binding::ExpressionKind;
+  int ret = OB_SUCCESS;
+  switch (value.kind) {
+    case Kind::Coalesced:
+      CK(value.relation < static_cast<size_t>(coalesced.count()));
+      OX(expr = coalesced.at(value.relation));
+      break;
+    case Kind::Column: {
+      TableItem *table = value.relation < static_cast<size_t>(stmt.get_table_size())
+          ? stmt.get_table_item(value.relation) : nullptr;
+      CK(OB_NOT_NULL(table));
+      if (OB_SUCC(ret) && (table->is_generated_table() || table->is_temp_table())) {
+        OZ(resolver.lower_derived_column(*table, value.integer, expr));
+      } else if (OB_SUCC(ret) && table->is_fake_cte_table()) {
+        const ObTableSchema *schema = ctes == nullptr ? nullptr : ctes->working_schema();
+        CK(OB_NOT_NULL(schema));
+        OZ(binding::lower_column(OB_APP_MIN_COLUMN_ID + value.integer,
+                                 *schema, *table, stmt, params, expr));
+      } else if (OB_SUCC(ret)) {
+        const ObTableSchema *schema = catalog.table_by_id(table->ref_id_, value.relation);
+        CK(OB_NOT_NULL(schema));
+        OZ(binding::lower_column(value.integer, *schema, *table, stmt, params, expr, &resolver));
+      }
+      break;
+    }
+    case Kind::InsertSelectColumn: {
+      CK(insert_source_columns != nullptr, stmt.is_insert_stmt());
+      CK(value.relation < static_cast<size_t>(insert_source_columns->count()));
+      auto &insert = static_cast<ObInsertResolver &>(resolver);
+      OZ(insert.expose_insert_source_column(*insert_source_columns->at(value.relation), expr));
+      break;
+    }
+    case Kind::InsertedValue:
+    case Kind::InsertedSelectValue: {
+      auto input = value;
+      input.kind = value.kind == Kind::InsertedValue ? Kind::Column : Kind::InsertSelectColumn;
+      ObRawExpr *column = nullptr;
+      ObSysFunRawExpr *function = nullptr;
+      OZ(lower(input, column));
+      OZ(params.expr_factory_->create_raw_expr(T_FUN_SYS_VALUES, function));
+      OX(function->set_func_name(ObString::make_string("values")));
+      OZ(function->init_param_exprs(1));
+      OZ(function->add_param_expr(column));
+      OX(expr = function);
+      break;
+    }
+    case Kind::PrepareParameter:
+    case Kind::Parameter:
+      OZ(lower_bound_parameter(value, params, expr));
+      break;
+    case Kind::Null:
+    case Kind::Boolean:
+    case Kind::SignedInteger:
+    case Kind::UnsignedInteger:
+      OZ(lower_bound_constant(value, params, expr));
+      break;
+    case Kind::TextLiteral:
+    case Kind::DecimalLiteral: {
+      CK(value.relation <= bound.literal_bytes.size(),
+         value.integer <= bound.literal_bytes.size() - value.relation,
+         value.integer <= INT32_MAX);
+      if (OB_SUCC(ret)) {
+        const auto *text = reinterpret_cast<const char *>(bound.literal_bytes.data() + value.relation);
+        OZ(lower_bound_literal(value.kind, ObString(static_cast<int32_t>(value.integer), text),
+                               params, expr));
+      }
+      break;
+    }
+    case Kind::Operation:
+      CK(value.relation < bound.operations.size());
+      OZ(lower_operation(bound.operations[value.relation], expr));
+      break;
+    case Kind::OutputColumn: {
+      CK(stmt.is_select_stmt());
+      auto &query = static_cast<ObSelectStmt &>(stmt);
+      CK(value.relation < static_cast<size_t>(query.get_select_item_size()));
+      OX(expr = query.get_select_item(value.relation).expr_);
+      break;
+    }
+    case Kind::OuterColumn:
+    case Kind::OuterCoalesced:
+    case Kind::OuterOutput:
+      OZ(lower_outer(value, expr));
+      break;
+    case Kind::Subquery:
+      OZ(lower_subquery(value, expr));
+      break;
+    case Kind::Window:
+      CK(value.relation < bound.windows.size());
+      OZ(lower_window(bound.windows[value.relation], expr));
+      break;
+    case Kind::Default: {
+      ObConstRawExpr *value_expr = nullptr;
+      OZ(params.expr_factory_->create_raw_expr(T_DEFAULT, value_expr));
+      if (OB_SUCC(ret)) {
+        ObObj null;
+        null.set_null();
+        value_expr->set_value(null);
+        expr = value_expr;
+      }
+      break;
+    }
+    default:
+      ret = OB_ERR_UNEXPECTED;
+      break;
+  }
+  return ret;
+}
+
+int BoundExpressions::lower_outer(binding::ExpressionBinding value, ObRawExpr *&expr)
+{
+  using Kind = binding::ExpressionKind;
+  int ret = OB_SUCCESS;
+  const OuterScope *scope = outer;
+  for (uint8_t levels = 1; scope != nullptr && levels < value.levels; ++levels) {
+    scope = scope->parent.outer;
+  }
+  CK(value.levels > 0, OB_NOT_NULL(scope));
+  value.kind = value.kind == Kind::OuterColumn ? Kind::Column
+      : value.kind == Kind::OuterCoalesced ? Kind::Coalesced : Kind::OutputColumn;
+  ObRawExpr *column = nullptr;
+  ObRawExpr *parameter = nullptr;
+  OZ(scope->parent.lower(value, column));
+  OZ(ObRawExprUtils::get_exec_param_expr(*params.expr_factory_,
+      &scope->reference.get_exec_params(), column, parameter));
+  OZ(parameter->formalize(params.session_info_));
+  OX(expr = parameter);
+  return ret;
+}
+
+int BoundExpressions::lower_subquery(const binding::ExpressionBinding &value, ObRawExpr *&expr)
+{
+  int ret = OB_SUCCESS;
+  CK(stmt.is_select_stmt(), value.relation < bound.subqueries.size());
+  if (OB_SUCC(ret) && subquery_refs.empty()) {
+    for (size_t i = 0; OB_SUCC(ret) && i < bound.subqueries.size(); ++i) {
+      OZ(subquery_refs.push_back(nullptr));
+    }
+  }
+  ObQueryRefRawExpr *reference = OB_SUCC(ret) ? subquery_refs.at(value.relation) : nullptr;
+  if (OB_SUCC(ret) && reference == nullptr) {
+    OZ(params.expr_factory_->create_raw_expr(T_REF_QUERY, reference));
+    CK(OB_NOT_NULL(reference));
+    if (OB_SUCC(ret)) {
+      reference->set_is_set(value.integer != 0);
+      const OuterScope scope{*this, *reference};
+      ObSelectResolver child(params);
+      child.set_current_level(resolver.get_current_level() + 1);
+      child.set_current_view_level(resolver.get_current_view_level());
+      child.set_parent_namespace_resolver(&resolver);
+      child.set_is_sub_stmt(true);
+      ObSelectStmt *query = child.create_stmt<ObSelectStmt>();
+      CK(OB_NOT_NULL(query));
+      OZ(child.resolve_outline_data_hints());
+      OZ(SMART_CALL(child.lower_bound_query(bound.subqueries[value.relation], catalog, false, &scope, ctes)));
+      OZ(resolver.attach_subquery(*reference, *query));
+      OX(subquery_refs.at(value.relation) = reference);
+    }
+  }
+  OX(expr = reference);
+  return ret;
+}
+
+int BoundExpressions::share(ObRawExpr *&expr)
+{
+  int ret = OB_SUCCESS;
+  OZ(expr->extract_info());
+  OZ(expr->calc_hash());
+  OZ(resolver.share_resolved_expr(expr));
+  return ret;
+}
+
+int BoundExpressions::lower_window(const binding::WindowBinding &window, ObRawExpr *&expr)
+{
+  int ret = OB_SUCCESS;
+  ObItemType type = T_INVALID;
+  switch (window.function) {
+    case binding::WindowFunction::RowNumber: type = T_WIN_FUN_ROW_NUMBER; break;
+    case binding::WindowFunction::Rank: type = T_WIN_FUN_RANK; break;
+    case binding::WindowFunction::DenseRank: type = T_WIN_FUN_DENSE_RANK; break;
+    case binding::WindowFunction::PercentRank: type = T_WIN_FUN_PERCENT_RANK; break;
+    case binding::WindowFunction::CumeDist: type = T_WIN_FUN_CUME_DIST; break;
+    case binding::WindowFunction::Ntile: type = T_WIN_FUN_NTILE; break;
+    case binding::WindowFunction::NthValue: type = T_WIN_FUN_NTH_VALUE; break;
+  }
+  CK(stmt.is_select_stmt(), type != T_INVALID);
+  ObWinFunRawExpr *result = nullptr;
+  OZ(params.expr_factory_->create_raw_expr(T_WINDOW_FUNCTION, result));
+  if (OB_SUCC(ret)) {
+    result->set_func_type(type);
+    result->set_is_from_first(window.from_first);
+    result->set_is_ignore_null(window.ignore_nulls);
+    binding::lower_window_frame(window.frame, *result);
+    result->set_has_frame_orig(window.frame_written);
+  }
+  const size_t first = window.first_argument;
+  CK(first <= bound.operands.size(), window.argument_count <= bound.operands.size() - first);
+  for (size_t i = 0; OB_SUCC(ret) && i < window.argument_count; ++i) {
+    ObRawExpr *argument = nullptr;
+    OZ(lower(bound.operands[first + i], argument));
+    OZ(result->get_func_params().push_back(argument));
+  }
+  for (const auto &key : window.partition) {
+    if (OB_FAIL(ret)) { break; }
+    ObRawExpr *value = nullptr;
+    OZ(lower(key, value));
+    OZ(result->get_partition_exprs().push_back(value));
+  }
+  for (const auto &key : window.order) {
+    if (OB_FAIL(ret)) { break; }
+    OrderItem item;
+    OZ(lower_order(key, item));
+    OZ(result->get_order_items().push_back(item));
+  }
+  size_t offset_index = first + window.argument_count;
+  if (OB_SUCC(ret)) {
+    Bound *ends[] = {&result->get_upper(), &result->get_lower()};
+    for (auto *end : ends) {
+      if (end->type_ == BOUND_INTERVAL) {
+        CK(offset_index < bound.operands.size());
+        OZ(lower(bound.operands[offset_index], end->interval_expr_));
+        OX(end->is_nmb_literal_ = true);
+        ++offset_index;
+      }
+    }
+  }
+  OZ(binding::lower_window_offsets(*params.expr_factory_, *result));
+  OZ(ob_write_string(*params.allocator_, syntax_text(window.sort_text), result->sort_str_));
+  ObSEArray<ObWinFunRawExpr *, 1> windows;
+  OZ(windows.push_back(result));
+  OX(expr = result);
+  OZ(static_cast<ObSelectResolver &>(resolver).resolve_win_func_exprs(expr, windows));
+  return ret;
+}
+
+int BoundExpressions::lower_order(const binding::OrderBinding &key, OrderItem &item)
+{
+  int ret = OB_SUCCESS;
+  item.order_type_ = key.descending
+      ? (key.nulls_first ? NULLS_FIRST_DESC : NULLS_LAST_DESC)
+      : (key.nulls_first ? NULLS_FIRST_ASC : NULLS_LAST_ASC);
+  OZ(lower(key.expression, item.expr_));
+  if (key.expression.kind != binding::ExpressionKind::OutputColumn) {
+    OZ(share(item.expr_));
+  }
+  return ret;
+}
+
+int BoundExpressions::lower_limit()
+{
+  int ret = OB_SUCCESS;
+  if (bound.limit.empty()) {
+    return ret;
+  }
+  ObRawExpr *values[2]{nullptr, nullptr};
+  CK(bound.limit.size() <= ARRAYSIZEOF(values));
+  for (size_t i = 0; OB_SUCC(ret) && i < bound.limit.size(); ++i) {
+    const auto &value = bound.limit[i];
+    OZ(lower(value.expression, values[i]));
+    OZ(values[i]->formalize(params.session_info_));
+    if (value.cast_signed) {
+      ObRawExprResType target;
+      target.set_int();
+      ObSysFunRawExpr *cast = nullptr;
+      OZ(ObRawExprUtils::create_cast_expr(*params.expr_factory_, values[i], target, cast, params.session_info_));
+      CK(OB_NOT_NULL(cast));
+      OX(values[i] = cast);
+    }
+  }
+  OX(stmt.set_limit_offset(values[0], values[1]));
+  return ret;
+}
+
+ObItemType bound_operation_type(binding::OperationKind kind)
+{
+  using Kind = binding::OperationKind;
+  switch (kind) {
+    case Kind::Add: return T_OP_ADD;
+    case Kind::Subtract: return T_OP_MINUS;
+    case Kind::Multiply: return T_OP_MUL;
+    case Kind::Divide: return T_OP_DIV;
+    case Kind::IntegerDivide: return T_OP_INT_DIV;
+    case Kind::Modulo: return T_OP_MOD;
+    case Kind::Equal: return T_OP_EQ;
+    case Kind::NullSafeEqual: return T_OP_NSEQ;
+    case Kind::NotEqual: return T_OP_NE;
+    case Kind::Less: return T_OP_LT;
+    case Kind::LessEqual: return T_OP_LE;
+    case Kind::Greater: return T_OP_GT;
+    case Kind::GreaterEqual: return T_OP_GE;
+    case Kind::And: return T_OP_AND;
+    case Kind::Or: return T_OP_OR;
+    case Kind::Xor: return T_OP_XOR;
+    case Kind::Not: return T_OP_NOT;
+    case Kind::Between: return T_OP_BTW;
+    case Kind::NotBetween: return T_OP_NOT_BTW;
+    case Kind::In: return T_OP_IN;
+    case Kind::NotIn: return T_OP_NOT_IN;
+    case Kind::Row: return T_OP_ROW;
+    case Kind::Exists: return T_OP_EXISTS;
+    case Kind::NotExists: return T_OP_NOT_EXISTS;
+    case Kind::Any: return T_ANY;
+    case Kind::All: return T_ALL;
+    case Kind::Count: return T_FUN_COUNT;
+    case Kind::Sum: return T_FUN_SUM;
+    case Kind::Avg: return T_FUN_AVG;
+    case Kind::Min: return T_FUN_MIN;
+    case Kind::Max: return T_FUN_MAX;
+    default: return T_INVALID;
+  }
+}
+
+int BoundExpressions::lower_operands(const binding::OperationBinding &operation, ObOpRawExpr &expr)
+{
+  int ret = OB_SUCCESS;
+  const size_t first = operation.first_operand;
+  const size_t count = operation.operand_count;
+  CK(first <= bound.operands.size(), count <= bound.operands.size() - first);
+  for (size_t i = 0; OB_SUCC(ret) && i < count; ++i) {
+    ObRawExpr *operand = nullptr;
+    OZ(lower(bound.operands[first + i], operand));
+    OZ(expr.add_param_expr(operand));
+  }
+  return ret;
+}
+
+int BoundExpressions::lower_operation(const binding::OperationBinding &operation, ObRawExpr *&expr)
+{
+  using Kind = binding::OperationKind;
+  int ret = OB_SUCCESS;
+  ObRawExpr *left = nullptr;
+  ObRawExpr *right = nullptr;
+  ObOpRawExpr *node = nullptr;
+  const Kind kind = operation.kind;
+  const ObItemType type = bound_operation_type(kind);
+  if (IS_AGGR_FUN(type)) {
+    OZ(lower_aggregate(operation, type, expr));
+  } else if (kind == Kind::And || kind == Kind::Or || kind == Kind::Xor || kind == Kind::Row) {
+    OZ(params.expr_factory_->create_raw_expr(type, node));
+    OZ(node->init_param_exprs(operation.operand_count));
+    OZ(lower_operands(operation, *node));
+    if (kind != Kind::Row) {
+      OZ(ObRawExprUtils::try_add_bool_expr(node, *params.expr_factory_));
+    }
+    OX(expr = node);
+  } else {
+    OZ(lower(operation.left, left));
+    if (kind == Kind::Truth) {
+      OX(expr = left);
+    } else if (kind == Kind::IsNull || kind == Kind::IsNotNull) {
+      OZ(ObRawExprUtils::build_is_not_null_expr(
+          *params.expr_factory_, left, kind == Kind::IsNotNull, expr));
+    } else if (kind == Kind::Not) {
+      OZ(params.expr_factory_->create_raw_expr(type, node));
+      OZ(node->set_param_expr(left));
+      OZ(ObRawExprUtils::try_add_bool_expr(node, *params.expr_factory_));
+      OX(expr = node);
+    } else if (kind == Kind::Exists || kind == Kind::NotExists
+               || kind == Kind::Any || kind == Kind::All) {
+      OZ(params.expr_factory_->create_raw_expr(type, node));
+      OZ(node->set_param_expr(left));
+      OX(expr = node);
+    } else if (kind == Kind::In || kind == Kind::NotIn) {
+      ObOpRawExpr *row = nullptr;
+      OZ(params.expr_factory_->create_raw_expr(T_OP_ROW, row));
+      OZ(row->init_param_exprs(operation.operand_count));
+      OZ(lower_operands(operation, *row));
+      OZ(ObRawExprUtils::build_common_binary_op_expr(*params.expr_factory_, type, left, row, expr));
+    } else if (kind == Kind::Between || kind == Kind::NotBetween) {
+      OZ(lower(operation.right, right));
+      OZ(params.expr_factory_->create_raw_expr(type, node));
+      OZ(node->init_param_exprs(3));
+      OZ(node->add_param_expr(left));
+      OZ(node->add_param_expr(right));
+      OZ(lower_operands(operation, *node));
+      OX(expr = node);
+    } else {
+      CK(type != T_INVALID);
+      OZ(lower(operation.right, right));
+      OZ(ObRawExprUtils::build_common_binary_op_expr(*params.expr_factory_, type, left, right, expr));
+    }
+  }
+  return ret;
+}
+
+int BoundExpressions::lower_aggregate(const binding::OperationBinding &operation,
+                                     ObItemType type, ObRawExpr *&expr)
+{
+  int ret = OB_SUCCESS;
+  ObAggFunRawExpr *aggregate = nullptr;
+  CK(stmt.is_select_stmt());
+  const size_t first = operation.first_operand;
+  const size_t count = operation.operand_count;
+  CK(first <= bound.operands.size(), count <= bound.operands.size() - first);
+  OZ(params.expr_factory_->create_raw_expr(type, aggregate));
+  for (size_t i = 0; OB_SUCC(ret) && i < count; ++i) {
+    ObRawExpr *argument = nullptr;
+    OZ(lower(bound.operands[first + i], argument));
+    OZ(aggregate->add_real_param_expr(argument));
+  }
+  OX(aggregate->set_param_distinct(operation.distinct));
+  OZ(aggregate->get_relation_ids().add_member(0));
+  OZ(static_cast<ObSelectResolver &>(resolver).add_aggr_expr(aggregate));
+  OX(expr = aggregate);
+  return ret;
+}
+
+int BoundExpressions::predicates(const rust::Vec<binding::OperationBinding> &predicates,
+                                 ObIArray<ObRawExpr *> &conditions)
+{
+  int ret = OB_SUCCESS;
+  for (const auto &test : predicates) {
+    ObRawExpr *predicate = nullptr;
+    ObRawExpr *condition = nullptr;
+    OZ(lower_operation(test, predicate));
+    OZ(share(predicate));
+    OZ(predicate->formalize(params.session_info_));
+    OZ(ObRawExprUtils::try_create_bool_expr(predicate, condition, *params.expr_factory_));
+    OZ(condition->formalize(params.session_info_));
+    OZ(conditions.push_back(condition));
+    if (OB_FAIL(ret)) { break; }
+  }
+  return ret;
+}
+
+int BoundExpressions::join_keys(const rust::Vec<binding::JoinKeyBinding> &keys,
+                                ResolverJoinInfo *compatibility)
+{
+  int ret = OB_SUCCESS;
+  for (const auto &key : keys) {
+    if (OB_FAIL(ret)) { break; }
+    if (compatibility != nullptr) {
+      ObString name;
+      OZ(ob_write_string(*params.allocator_, syntax_text(key.name), name));
+      OZ(compatibility->using_columns_.push_back(name));
+    }
+    if (key.coalesced && OB_SUCC(ret)) {
+      ObRawExpr *left = nullptr;
+      ObRawExpr *right = nullptr;
+      ObSysFunRawExpr *value = nullptr;
+      CK(key.index == static_cast<size_t>(coalesced.count()));
+      OZ(lower(key.left, left));
+      OZ(lower(key.right, right));
+      OZ(params.expr_factory_->create_raw_expr(T_FUN_SYS_COALESCE, value));
+      OZ(value->set_param_exprs(left, right));
+      OZ(value->formalize(params.session_info_));
+      OZ(coalesced.push_back(value));
+      if (compatibility != nullptr) {
+        OZ(compatibility->coalesce_expr_.push_back(value));
+      }
+    }
+  }
+  return ret;
+}
+
+int lower_join(const binding::SourceBinding &source, uint64_t id,
+               const ObIArray<TableItem *> &items, BoundExpressions &expressions,
+               TableItem *&item, ResolverJoinInfo *compatibility)
+{
+  using Kind = binding::SourceKind;
+  int ret = OB_SUCCESS;
+  JoinedTable *joined = expressions.stmt.create_joined_table(*expressions.params.allocator_);
+  if (OB_ISNULL(joined)) {
+    return OB_ALLOCATE_MEMORY_FAILED;
+  }
+  CK(source.left < static_cast<size_t>(items.count()),
+     source.right < static_cast<size_t>(items.count()));
+  if (OB_SUCC(ret)) {
+    joined->table_id_ = id;
+    joined->left_table_ = items.at(source.left);
+    joined->right_table_ = items.at(source.right);
+    CK(OB_NOT_NULL(joined->left_table_), OB_NOT_NULL(joined->right_table_));
+  }
+  switch (source.kind) {
+    case Kind::Inner:
+    case Kind::Straight: joined->joined_type_ = INNER_JOIN; break;
+    case Kind::Left: joined->joined_type_ = LEFT_OUTER_JOIN; break;
+    case Kind::Right: joined->joined_type_ = RIGHT_OUTER_JOIN; break;
+    case Kind::Full: joined->joined_type_ = FULL_OUTER_JOIN; break;
+    default: ret = OB_ERR_UNEXPECTED; break;
+  }
+  joined->is_straight_join_ = source.kind == Kind::Straight;
+  for (const TableItem *child : {joined->left_table_, joined->right_table_}) {
+    if (OB_FAIL(ret)) { break; }
+    if (child->is_joined_table()) {
+      OZ(append(joined->single_table_ids_, static_cast<const JoinedTable *>(child)->single_table_ids_));
+    } else {
+      OZ(joined->single_table_ids_.push_back(child->table_id_));
+    }
+  }
+  OZ(expressions.predicates(source.conditions, joined->join_conditions_));
+  OZ(expressions.join_keys(source.keys, compatibility));
+  item = joined;
+  return ret;
+}
+
+} // namespace binding
+
+using binding::BoundExpressions;
+using binding::apply_group_ordering;
+using binding::lower_join;
+
+int ObInsertResolver::lower_bound_insert_rows(const binding::StatementBinding &bound,
+                                               const binding::CatalogReader &catalog)
+{
+  int ret = OB_SUCCESS;
+  auto *stmt = get_insert_stmt();
+  CK(OB_NOT_NULL(stmt), bound.insert_source.size() == 1,
+     bound.insert_source[0].kind == binding::InsertSourceKind::Rows);
+  if (OB_FAIL(ret)) {
+    return ret;
+  }
+  const auto &source = bound.insert_source[0];
+  auto &table = stmt->get_insert_table_info();
+  const size_t width = table.values_desc_.count();
+  CK(source.column_order.size() == width);
+  OZ(prepare_insert_rows(source.row_ends.size(), table));
+  ObSEArray<ObColumnRefRawExpr *, 8> reordered;
+  for (const auto position : source.column_order) {
+    if (OB_FAIL(ret)) { break; }
+    CK(position < width, OB_NOT_NULL(table.values_desc_.at(position)));
+    OZ(reordered.push_back(table.values_desc_.at(position)));
+  }
+  if (OB_SUCC(ret)) {
+    table.values_desc_.reuse();
+    OZ(append(table.values_desc_, reordered));
+  }
+
+  BoundExpressions expressions{catalog, *stmt, params_, bound, *this, {}};
+  ObArray<ObRawExpr *> row;
+  size_t begin = 0;
+  for (size_t index = 0; OB_SUCC(ret) && index < source.row_ends.size(); ++index) {
+    const size_t end = source.row_ends[index];
+    const bool error = index + 1 == source.row_ends.size()
+        && source.diagnostic.status != binding::BindStatus::Bound;
+    CK(end >= begin && end <= source.values.size() && end - begin <= width);
+    OZ(row.reserve(end - begin));
+    for (size_t i = begin; OB_SUCC(ret) && i < end; ++i) {
+      ObRawExpr *expr = nullptr;
+      OZ(expressions.lower(source.values[i], expr));
+      CK(OB_NOT_NULL(expr));
+      OZ(expr->extract_info());
+      OZ(materialize_insert_value(expr, *table.values_desc_.at(i - begin), table, row));
+    }
+    if (OB_SUCC(ret) && error) {
+      ret = binding::report_error(source.diagnostic);
+    }
+    if (OB_SUCC(ret) && begin == end) {
+      OZ(build_row_for_empty_brackets(row, table));
+    }
+    OZ(append(table.values_vector_, row));
+    row.reset();
+    begin = end;
+  }
+  return ret;
+}
+
+int binding::lower_filter(const StatementBinding &result, const CatalogReader &catalog,
+                          ObDMLStmt &stmt, ObResolverParams &params,
+                          ObDMLResolver &resolver)
+{
+  BoundExpressions expressions{catalog, stmt, params, result, resolver, {}};
+  return expressions.predicates(result.filter, stmt.get_condition_exprs());
+}
+
+int binding::lower_write_tail(const StatementBinding &result, const CatalogReader &catalog,
+                              ObDMLStmt &stmt, ObResolverParams &params, ObDMLResolver &resolver)
+{
+  int ret = OB_SUCCESS;
+  BoundExpressions expressions{catalog, stmt, params, result, resolver, {}};
+  for (const auto &key : result.order) {
+    if (OB_FAIL(ret)) { break; }
+    OrderItem item;
+    OZ(expressions.lower_order(key, item));
+    OZ(item.expr_->formalize(params.session_info_));
+    OZ(stmt.add_order_item(item));
+  }
+  OZ(expressions.lower_limit());
+  return ret;
+}
+
+int binding::lower_assignments(const StatementBinding &result, const rust::Vec<AssignmentBinding> &assignments,
+                               const CatalogReader &catalog,
+                               ObDMLStmt &stmt, ObResolverParams &params, ObDMLResolver &resolver,
+                               ObIArray<ObColumnRefRawExpr *> &targets, ObIArray<ObRawExpr *> &values,
+                               const ObIArray<ObRawExpr *> *source_columns)
+{
+  int ret = OB_SUCCESS;
+  BoundExpressions expressions{catalog, stmt, params, result, resolver, {}};
+  expressions.insert_source_columns = source_columns;
+  for (const auto &assignment : assignments) {
+    ObRawExpr *target = nullptr;
+    ObRawExpr *value = nullptr;
+    CK(assignment.target.kind == binding::ExpressionKind::Column);
+    OZ(expressions.lower(assignment.target, target));
+    OZ(expressions.lower(assignment.value, value));
+    if (stmt.is_insert_stmt() || assignment.value.kind == binding::ExpressionKind::Operation) {
+      OZ(expressions.share(value));
+    }
+    if (!stmt.is_insert_stmt()) {
+      OZ(value->formalize(params.session_info_));
+    }
+    OZ(targets.push_back(static_cast<ObColumnRefRawExpr *>(target)));
+    OZ(values.push_back(value));
+    if (OB_FAIL(ret)) { break; }
+  }
+  return ret;
+}
+
+void binding::apply_scalar_parameter(const ObObjParam &param, bool binary_protocol,
+                                     const ObSQLSessionInfo &session, ObConstRawExpr &expr)
+{
+  const ObObjMeta &meta = param.get_param_meta();
+  expr.set_is_literal_bool(param.is_boolean());
+  expr.set_meta_type(binary_protocol && !param.is_null() ? param.get_meta() : meta);
+  expr.set_expr_obj_meta(meta);
+  expr.set_accuracy(param.get_accuracy());
+  expr.set_result_flag(param.get_result_flag());
+  expr.set_obj_param(param);
+  if (binary_protocol) {
+    ObRawExprResType type = expr.get_result_type();
+    if (type.get_length() == -1) {
+      if (type.is_varchar()) {
+        type.set_length(OB_MAX_EXTENDED_VARCHAR_LENGTH);
+      } else if (type.is_char()) {
+        type.set_length(OB_MAX_EXTENDED_CHAR_LENGTH_BYTE);
+      }
+    }
+    if (type.get_length_semantics() == -1 && param.is_null() && ob_is_string_tc(meta.get_type())) {
+      type.set_length_semantics(session.get_actual_length_semantics());
+    }
+    expr.set_result_type(type);
+  }
+}
+
+namespace binding {
+
+int lower_bound_parameter(const binding::ExpressionBinding &expression, ObResolverParams &params,
+                          ObRawExpr *&output)
+{
+  int ret = OB_SUCCESS;
+  ObConstRawExpr *expr = nullptr;
+  OZ(params.expr_factory_->create_raw_expr(T_QUESTIONMARK, expr));
+  CK(OB_NOT_NULL(expr));
+  if (OB_FAIL(ret)) {
+    return ret;
+  }
+  const auto index = expression.integer;
+  ObObjParam value;
+  value.set_unknown(index);
+  value.set_param_meta(value.get_meta());
+  expr->set_value(value);
+  expr->set_expr_obj_meta(value.get_param_meta());
+  output = expr;
+  if (expression.kind == binding::ExpressionKind::PrepareParameter) {
+    ObObjMeta meta;
+    meta.set_varbinary();
+    meta.set_collation_level(CS_LEVEL_IMPLICIT);
+    expr->set_meta_type(meta);
+    expr->set_expr_obj_meta(meta);
+    if (!params.external_param_info_.need_clear_) {
+      OZ(ObResolverUtils::resolve_external_param_info(params.external_param_info_,
+          *params.session_info_, *params.expr_factory_, params.prepare_param_count_, output));
+    }
+  } else {
+    CK(OB_NOT_NULL(params.param_list_), index < static_cast<uint64_t>(params.param_list_->count()));
+    OX(binding::apply_scalar_parameter(params.param_list_->at(index), params.is_prepare_protocol_,
+                                       *params.session_info_, *expr));
+  }
+  OZ(output->calc_hash());
+  return ret;
+}
+
+int lower_bound_constant(const binding::ExpressionBinding &expression, ObResolverParams &params,
+                         ObRawExpr *&output)
+{
+  int ret = OB_SUCCESS;
+  ObObjParam value;
+  ObItemType type = T_NULL;
+  if (expression.kind == binding::ExpressionKind::Null) {
+    value.set_null();
+    value.unset_result_flag(NOT_NULL_FLAG);
+  } else {
+    if (expression.kind == binding::ExpressionKind::Boolean) {
+      type = T_BOOL;
+      value.set_bool(expression.integer != 0);
+      value.set_is_boolean(true);
+    } else if (expression.kind == binding::ExpressionKind::SignedInteger) {
+      type = T_INT;
+      value.set_int(static_cast<int64_t>(expression.integer));
+    } else {
+      type = T_UINT64;
+      value.set_uint64(expression.integer);
+    }
+    value.set_result_flag(NOT_NULL_FLAG);
+    value.set_scale(0);
+    value.set_precision(expression.precision);
+  }
+  value.set_length(expression.length);
+  value.set_param_meta(value.get_meta());
+
+  ObConstRawExpr *expr = nullptr;
+  OZ(params.expr_factory_->create_raw_expr(type, expr));
+  CK(OB_NOT_NULL(expr));
+  if (OB_SUCC(ret)) {
+    expr->set_value(value);
+    expr->set_is_literal_bool(type == T_BOOL);
+    expr->set_expr_obj_meta(value.get_param_meta());
+    expr->set_meta_type(value.get_param_meta());
+    expr->set_accuracy(value.get_accuracy());
+    expr->set_result_flag(value.get_result_flag());
+    output = expr;
+  }
+  OZ(expr->calc_hash());
+  return ret;
+}
+
+int lower_bound_literal(binding::ExpressionKind kind, const ObString &text, ObResolverParams &params,
+                        ObRawExpr *&output)
+{
+  int ret = OB_SUCCESS;
+  const bool is_text = kind == binding::ExpressionKind::TextLiteral;
+  ObObjParam value;
+  ObString literal_prefix;
+  auto &allocator = params.expr_factory_->get_allocator();
+  if (is_text) {
+    ObCollationType collation = CS_TYPE_INVALID;
+    ObString owned;
+    value.set_result_flag(NOT_NULL_FLAG);
+    OZ(params.session_info_->get_collation_connection(collation));
+    OZ(ob_write_string(allocator, text, owned));
+    OZ(ObResolverUtils::resolve_string_literal(owned, ObVarcharType, collation, nullptr,
+                                               false, allocator, value));
+  } else {
+    bool decimal_integers = false;
+    OZ(ObSQLUtils::check_enable_decimalint(params.session_info_, decimal_integers));
+    const NumericLiteral literal{NumericKind::Decimal, 0, text};
+    const NumericLiteralOptions options{params.session_info_->get_stmt_type(), decimal_integers,
+        params.secondary_namespace_ != nullptr, false, params.session_info_->get_min_const_integer_precision()};
+    OZ(ObResolverUtils::resolve_numeric_literal(literal, options, allocator, value, literal_prefix));
+  }
+
+  ObConstRawExpr *expr = nullptr;
+  OZ(params.expr_factory_->create_raw_expr(is_text ? T_VARCHAR : T_NUMBER, expr));
+  CK(OB_NOT_NULL(expr));
+  if (OB_SUCC(ret)) {
+    expr->set_value(value);
+    expr->set_expr_obj_meta(value.get_param_meta());
+    expr->set_meta_type(value.get_param_meta());
+    expr->set_accuracy(value.get_accuracy());
+    expr->set_result_flag(value.get_result_flag());
+    output = expr;
+  }
+  OZ(expr->calc_hash());
+  return ret;
+}
+
+int lower_projection_names(const binding::Projection &column,
+                           const rust::Vec<binding::ProjectionTemplateBinding> &templates,
+                           ObResolverParams &params,
+                           SelectItem &item)
+{
+  int ret = OB_SUCCESS;
+  item.is_real_alias_ = column.explicit_alias;
+  ObIAllocator &allocator = *params.allocator_;
+  const auto &dtc_params = params.session_info_->get_dtc_params();
+  OZ(ob_write_string(allocator, syntax_text(column.source_name), item.expr_name_));
+  if (!column.from_star) {
+    OZ(ObSQLUtils::convert_sql_text_to_schema_for_storing(allocator, dtc_params,
+        item.expr_name_, ObCharset::REPLACE_UNKNOWN_CHARACTER));
+  }
+  OZ(ob_write_string(allocator, syntax_text(column.display_name), item.alias_name_));
+  if (!column.explicit_alias && column.expression.kind != binding::ExpressionKind::Column) {
+    OZ(ObSQLUtils::convert_sql_text_to_schema_for_storing(allocator, dtc_params,
+        item.alias_name_, ObCharset::REPLACE_UNKNOWN_CHARACTER));
+  }
+  if (OB_SUCC(ret) && column.template_index > 0 && !column.explicit_alias) {
+    if (column.template_index > templates.size()) {
+      return OB_ERR_UNEXPECTED;
+    }
+    const auto &name = templates[column.template_index - 1];
+    OZ(ob_write_string(allocator, syntax_text(name.name), item.paramed_alias_name_));
+    for (const auto offset : name.questions) {
+      OZ(item.questions_pos_.push_back(offset));
+    }
+    for (const auto index : name.parameters) {
+      OZ(item.params_idx_.push_back(index));
+    }
+    for (const auto index : name.negative_parameters) {
+      OZ(item.neg_param_idx_.add_member(index));
+    }
+    item.esc_str_flag_ = name.escaped_string;
+  }
+  return ret;
+}
+
+void inherit_projection_template(const SelectItem &source, SelectItem &output)
+{
+  output.questions_pos_ = source.questions_pos_;
+  output.params_idx_ = source.params_idx_;
+  output.neg_param_idx_ = source.neg_param_idx_;
+  output.esc_str_flag_ = source.esc_str_flag_;
+  output.paramed_alias_name_ = source.paramed_alias_name_;
+  output.need_check_dup_name_ = source.need_check_dup_name_;
+}
+
+} // namespace binding
+
+using binding::inherit_projection_template;
+using binding::lower_projection_names;
+
+int ObSelectResolver::lower_bound_query_relation(const binding::DerivedBinding &bound,
+                                                 const binding::CatalogReader &catalog,
+                                                 const binding::OuterScope *outer,
+                                                 const binding::CteScope *ctes,
+                                                 const ObString *cte_name, ObSelectStmt *&query)
+{
+  int ret = OB_SUCCESS;
+  const bool is_cte = cte_name != nullptr;
+  ObSelectResolver child(params_);
+  child.set_current_level(current_level_);
+  child.set_current_view_level(current_view_level_);
+  child.set_parent_namespace_resolver(get_parent_namespace_resolver());
+  child.set_is_sub_stmt(!is_cte);
+  query = child.create_stmt<ObSelectStmt>();
+  CK(OB_NOT_NULL(query));
+  OZ(child.resolve_outline_data_hints());
+  if (is_cte) {
+    const binding::CteDeclaration cte{*cte_name, bound.column_aliases};
+    OZ(SMART_CALL(child.lower_bound_query(bound.query, catalog, false, outer, ctes, &cte)));
+  } else {
+    OZ(SMART_CALL(child.lower_bound_query(bound.query, catalog, false, outer, ctes)));
+  }
+  CK(bound.column_aliases.empty()
+     || bound.column_aliases.size() == static_cast<size_t>(query->get_select_item_size()));
+  for (size_t i = 0; OB_SUCC(ret) && i < bound.column_aliases.size(); ++i) {
+    SelectItem &column = query->get_select_item(i);
+    OZ(ob_write_string(*allocator_, syntax_text(bound.column_aliases[i].name), column.alias_name_));
+    OX(column.is_real_alias_ = true);
+    if (is_cte) {
+      OX(column.reset_param_const_infos());
+    }
+  }
+  // Rust checked the output names. The optimizer still needs parameterized name constraints.
+  if (!is_cte || bound.column_aliases.empty()) {
+    OZ(ObResolverUtils::check_duplicated_column(*query, true));
+  }
+  return ret;
+}
+
+int ObSelectResolver::lower_bound_values(binding::BoundExpressions &expressions)
+{
+  int ret = OB_SUCCESS;
+  const auto &bound = expressions.bound;
+  auto &statement = static_cast<ObSelectStmt &>(expressions.stmt);
+  const size_t width = bound.projection.size();
+  CK(width > 0 && bound.values_count <= bound.operands.size()
+     && bound.values_count % width == 0 && bound.values_count / width >= 2);
+  void *buf = nullptr;
+  OX(buf = allocator_->alloc(sizeof(ObValuesTableDef)));
+  if (OB_SUCC(ret) && OB_ISNULL(buf)) {
+    ret = OB_ALLOCATE_MEMORY_FAILED;
+  }
+  if (OB_SUCC(ret)) {
+    auto *table = new (buf) ObValuesTableDef();
+    table->row_cnt_ = bound.values_count / width;
+    table->column_cnt_ = width;
+    table->access_type_ = ObValuesTableDef::ACCESS_EXPR;
+    table->is_const_ = true;
+    current_scope_ = T_FIELD_LIST_SCOPE;
+    const size_t start = bound.operands.size() - bound.values_count;
+    for (size_t i = 0; OB_SUCC(ret) && i < bound.values_count; ++i) {
+      const auto &value = bound.operands[start + i];
+      ObRawExpr *expr = nullptr;
+      OZ(expressions.lower(value, expr));
+      if (value.kind == binding::ExpressionKind::Operation) {
+        OZ(expr->formalize(session_info_));
+      }
+      if (i < width) {
+        const auto &column = bound.projection[i];
+        SelectItem item;
+        item.expr_ = expr;
+        OZ(lower_projection_names(column, bound.projection_templates, params_, item));
+        OZ(set_select_item(item, !column.explicit_alias));
+      }
+      OZ(table->access_exprs_.push_back(expr));
+    }
+    OZ(ObOptimizerUtil::try_add_cast_to_select_list(allocator_, session_info_, params_.expr_factory_,
+        table->column_cnt_, statement.is_set_distinct(), table->access_exprs_, &table->column_types_));
+    OZ(estimate_values_table_stats(*table));
+    OZ(ObResolverUtils::create_values_table_query(session_info_, allocator_, params_.expr_factory_,
+                                                 params_.query_ctx_, &statement, table));
+  }
+  return ret;
+}
+
+int ObSelectResolver::lower_bound_set(const binding::StatementBinding &bound,
+                                      const binding::CatalogReader &catalog,
+                                      const binding::OuterScope *outer,
+                                      const binding::CteScope *ctes,
+                                      const binding::CteDeclaration *cte)
+{
+  int ret = OB_SUCCESS;
+  ObSelectStmt *statement = get_select_stmt();
+  if (OB_ISNULL(statement)) {
+    return OB_ERR_UNEXPECTED;
+  }
+  CK(!bound.recursive_set || (OB_NOT_NULL(cte) && bound.set_branches.size() == 2));
+  const bool values = bound.values_count != 0;
+  BoundExpressions expressions{catalog, *statement, params_, bound, *this, {}, outer, {}, ctes};
+  if (values) {
+    OZ(apply_select_options(bound.select_options));
+    OZ(lower_bound_values(expressions));
+  }
+  ObSEArray<ObString, 4> column_names;
+  for (size_t i = 0; OB_SUCC(ret) && i < bound.set_branches.size(); ++i) {
+    const auto &branch = bound.set_branches[i];
+    ObSelectResolver child(params_);
+    child.set_current_level(current_level_);
+    child.set_current_view_level(current_view_level_);
+    child.set_in_set_query(true);
+    child.set_is_left_child(i == 0);
+    child.set_parent_namespace_resolver(get_parent_namespace_resolver());
+    ObSelectStmt *query = child.create_stmt<ObSelectStmt>();
+    CK(OB_NOT_NULL(query));
+    OZ(child.resolve_outline_data_hints());
+    if (bound.recursive_set && i == 1) {
+      CK(cte->column_aliases.empty() || cte->column_aliases.size() == bound.projection.size());
+      for (size_t pos = 0; OB_SUCC(ret) && pos < bound.projection.size(); ++pos) {
+        const auto &text = cte->column_aliases.empty() ? bound.projection[pos].display_name
+                                                      : cte->column_aliases[pos].name;
+        ObString name;
+        OZ(ob_write_string(*allocator_, syntax_text(text), name));
+        OZ(column_names.push_back(name));
+      }
+      ObTableSchema *schema = nullptr;
+      OZ(make_recursive_cte_schema(cte->name, *statement->get_set_query(0), column_names, schema));
+      const binding::CteScope working{nullptr, ctes, schema};
+      OZ(SMART_CALL(child.lower_bound_query(branch.query, catalog, false, outer, &working)));
+      OZ(ObOptimizerUtil::try_add_cast_to_set_child_list(allocator_, session_info_,
+          params_.expr_factory_, statement->is_set_distinct(),
+          statement->get_set_query(), query, true, &column_names));
+      OZ(statement->add_set_query(query));
+    } else {
+      OZ(SMART_CALL(child.lower_bound_query(branch.query, catalog, false, outer, ctes)));
+      if (bound.recursive_set) {
+        OZ(ObRawExprUtils::wrap_enum_set_for_stmt(*params_.expr_factory_, query, session_info_));
+      }
+      OZ(append_set_branch(*statement, *query, branch.pull_up));
+    }
+  }
+  if (!values) {
+    OZ(ObOptimizerUtil::gen_set_target_list(allocator_, session_info_, params_.expr_factory_, statement));
+    OX(statement->set_recursive_union(bound.recursive_set));
+    OX(statement->set_calc_found_rows(statement->get_set_query(0)->is_calc_found_rows()));
+  }
+  current_scope_ = T_ORDER_SCOPE;
+  for (const auto &key : bound.order) {
+    if (OB_FAIL(ret)) { break; }
+    OrderItem item;
+    OZ(expressions.lower_order(key, item));
+    OZ(statement->add_order_item(item));
+  }
+  OZ(expressions.lower_limit());
+  if (!values) {
+    OZ(resolve_set_query_hint());
+  }
+  OZ(statement->formalize_stmt(session_info_));
+  if (has_top_limit_) {
+    OX(statement->set_has_top_limit(!bound.limit.empty()));
+    has_top_limit_ = false;
+  }
+  if (OB_SUCC(ret) && values) {
+    if (statement->is_set_distinct()) {
+      statement->assign_distinct();
+    } else {
+      statement->assign_all();
+    }
+    statement->assign_set_all();
+    statement->assign_set_op(ObSelectStmt::NONE);
+  }
+  return ret;
+}
+
+int ObSelectResolver::lower_bound_query(const binding::StatementBinding &result,
+                                        const binding::CatalogReader &catalog,
+                                        bool insert_source, const binding::OuterScope *outer,
+                                        const binding::CteScope *ctes,
+                                        const binding::CteDeclaration *cte,
+                                        binding::InsertSelectUpdate *insert_update)
+{
+  int ret = OB_SUCCESS;
+  ObSelectStmt *select_stmt = get_select_stmt();
+  if (OB_ISNULL(select_stmt)) {
+    return OB_ERR_UNEXPECTED;
+  }
+  select_stmt->assign_set_op(ObSelectStmt::NONE);
+  select_stmt->assign_all();
+  const bool grouped = result.has_aggregate || !result.grouping.empty();
+  const bool strict_group = grouped && is_only_full_group_by_on(session_info_->get_sql_mode());
+  if (strict_group) {
+    OZ(standard_group_checker_.init(select_stmt, session_info_, params_.schema_checker_));
+  }
+  if (result.set_operator == peg::SetOperator::None) {
+    OZ(resolve_hints({}));
+  } else {
+    OZ(set_stmt_set_type(select_stmt, result.set_operator));
+    OZ(lower_bound_output_target(result));
+  }
+  const binding::CteScope local_ctes{&select_stmt->get_cte_definitions(), ctes};
+  for (const auto &definition : result.common_tables) {
+    if (OB_FAIL(ret)) { break; }
+    ObSelectStmt *query = nullptr;
+    const ObString name = syntax_text(definition.name);
+    OZ(lower_bound_query_relation(definition.query, catalog, outer, ctes, &name, query));
+    TableItem *item = nullptr;
+    OX(item = select_stmt->create_table_item(*allocator_));
+    CK(OB_NOT_NULL(item));
+    OZ(ob_write_string(*allocator_, name, item->table_name_));
+    if (OB_SUCC(ret)) {
+      item->alias_name_ = item->table_name_;
+      item->ref_query_ = query;
+      item->table_id_ = generate_table_id();
+      item->type_ = TableItem::GENERATED_TABLE;
+      item->cte_type_ = query->is_recursive_union() ? TableItem::RECURSIVE_CTE : TableItem::NORMAL_CTE;
+      item->has_cte_column_aliases_ = !definition.query.column_aliases.empty();
+      OZ(select_stmt->add_cte_definition(item));
+    }
+    ctes = &local_ctes;
+  }
+  if (result.set_operator != peg::SetOperator::None) {
+    OZ(lower_bound_set(result, catalog, outer, ctes, cte));
+    return ret;
+  }
+  OZ(apply_select_options(result.select_options));
+  BoundExpressions expressions{catalog, *select_stmt, params_, result, *this, {}, outer, {}, ctes};
+  ObSEArray<uint64_t, 8> occurrence_ids;
+  ObSEArray<TableItem *, 8> sources;
+  for (size_t i = 0; OB_SUCC(ret) && i < result.sources.size(); ++i) {
+    OZ(occurrence_ids.push_back(generate_table_id()));
+    OZ(sources.push_back(nullptr));
+  }
+  for (const auto &source : result.sources) {
+    if (OB_FAIL(ret)) { break; }
+    CK(source.id < static_cast<size_t>(sources.count()));
+    TableItem *item = nullptr;
+    if (source.kind == binding::SourceKind::Table) {
+      CK(source.table < result.relations.size());
+      if (OB_SUCC(ret)) {
+        const auto &relation = result.relations[source.table];
+        const uint64_t table_id = occurrence_ids.at(source.id);
+        if (relation.derived_index != 0) {
+          CK(relation.derived_index <= result.derived.size());
+          ObSelectStmt *query = nullptr;
+          OZ(lower_bound_query_relation(result.derived[relation.derived_index - 1],
+                                        catalog, outer, ctes, nullptr, query));
+          ObString alias;
+          OZ(ob_write_string(*allocator_, syntax_text(relation.alias), alias));
+          OZ(resolve_generate_table_item(query, alias, item, table_id));
+        } else if (relation.cte_index != 0) {
+          const TableItem *definition = ctes == nullptr ? nullptr
+              : ctes->definition(relation.cte_level, relation.cte_index - 1);
+          CK(OB_NOT_NULL(definition));
+          OX(item = select_stmt->create_table_item(*allocator_));
+          CK(OB_NOT_NULL(item));
+          OZ(ob_write_string(*allocator_, syntax_text(relation.name), item->table_name_));
+          OZ(ob_write_string(*allocator_, syntax_text(relation.alias), item->alias_name_));
+          if (OB_SUCC(ret)) {
+            item->table_id_ = table_id;
+            item->type_ = TableItem::TEMP_TABLE;
+            item->ref_query_ = definition->ref_query_;
+            item->cte_type_ = definition->cte_type_;
+            item->has_cte_column_aliases_ = definition->has_cte_column_aliases_;
+            OZ(select_stmt->add_bound_table_item(*item));
+          }
+        } else if (relation.working_table) {
+          const ObTableSchema *schema = ctes == nullptr ? nullptr : ctes->working_schema();
+          CK(OB_NOT_NULL(schema));
+          OX(item = select_stmt->create_table_item(*allocator_));
+          CK(OB_NOT_NULL(item));
+          OZ(ob_write_string(*allocator_, syntax_text(relation.database), item->database_name_));
+          OZ(ob_write_string(*allocator_, syntax_text(relation.name), item->table_name_));
+          OZ(ob_write_string(*allocator_, syntax_text(relation.alias), item->alias_name_));
+          if (OB_SUCC(ret)) {
+            item->table_id_ = table_id;
+            item->ref_id_ = schema->get_table_id();
+            item->table_type_ = schema->get_table_type();
+            item->type_ = TableItem::CTE_TABLE;
+            item->cte_type_ = TableItem::FAKE_CTE;
+            item->is_recursive_union_fake_table_ = true;
+            OZ(select_stmt->add_bound_table_item(*item));
+          }
+        } else {
+          const ObTableSchema *schema = catalog.table_by_id(relation.id, source.table);
+          CK(OB_NOT_NULL(schema));
+          OZ(binding::lower_table(relation, *schema, table_id, *select_stmt, params_, *this, item));
+        }
+      }
+    } else {
+      ResolverJoinInfo compatibility;
+      OX(compatibility.table_id_ = occurrence_ids.at(source.id));
+      OZ(lower_join(source, compatibility.table_id_, sources, expressions, item,
+                    insert_source ? &compatibility : nullptr));
+      if (insert_source) {
+        OZ(join_infos_.push_back(compatibility));
+      }
+    }
+    OX(sources.at(source.id) = item);
+  }
+  for (const size_t root : result.from) {
+    if (OB_FAIL(ret)) { break; }
+    CK(root < static_cast<size_t>(sources.count()));
+    TableItem *item = OB_SUCC(ret) ? sources.at(root) : nullptr;
+    CK(OB_NOT_NULL(item));
+    if (OB_SUCC(ret) && item->is_joined_table()) {
+      OZ(select_stmt->add_joined_table(static_cast<JoinedTable *>(item)));
+    }
+    OZ(select_stmt->add_from_item(item->table_id_, item->is_joined_table()));
+    if (insert_source) {
+      // Duplicate-key assignments can reference source columns outside the projection.
+      OZ(column_namespace_checker_.add_reference_table(item));
+    }
+  }
+  OZ(expressions.predicates(result.filter, select_stmt->get_condition_exprs()));
+  CK(result.named_window_column_count <= result.operands.size());
+  for (size_t i = 0; OB_SUCC(ret) && i < result.named_window_column_count; ++i) {
+    ObRawExpr *column = nullptr;
+    OZ(expressions.lower(result.operands[i], column));
+  }
+  current_scope_ = T_FIELD_LIST_SCOPE;
+  if (!result.grouping.empty() && result.grouping[0].rollup) {
+    expr_resv_ctx_.set_new_scope();
+  }
+  bool formalize_projections = false;
+  for (const auto &column : result.projection) {
+    if (OB_FAIL(ret)) { break; }
+    SelectItem item;
+    OZ(expressions.lower(column.expression, item.expr_));
+    if (column.expression.kind == binding::ExpressionKind::Operation
+        || column.expression.kind == binding::ExpressionKind::Subquery
+        || column.expression.kind == binding::ExpressionKind::Window) {
+      OZ(expressions.share(item.expr_));
+      formalize_projections = true;
+    }
+    OZ(lower_projection_names(column, result.projection_templates, params_, item));
+    if (OB_SUCC(ret) && column.from_star
+        && column.expression.kind == binding::ExpressionKind::Column) {
+      const auto &expression = column.expression;
+      CK(expression.relation < static_cast<size_t>(select_stmt->get_table_size()));
+      const TableItem *table = OB_SUCC(ret) ? select_stmt->get_table_item(expression.relation) : nullptr;
+      CK(OB_NOT_NULL(table));
+      if (OB_SUCC(ret) && (table->is_generated_table() || table->is_temp_table())) {
+        CK(OB_NOT_NULL(table->ref_query_));
+        CK(expression.integer < static_cast<uint64_t>(table->ref_query_->get_select_item_size()));
+        OX(inherit_projection_template(table->ref_query_->get_select_item(expression.integer), item));
+      }
+    }
+    OZ(set_select_item(item, !column.explicit_alias));
+    if (strict_group) {
+      OZ(standard_group_checker_.add_unsettled_expr(item.expr_));
+    }
+    OZ(item.expr_->fast_check_status());
+  }
+  for (const auto &group : result.grouping) {
+    if (OB_FAIL(ret)) { break; }
+    if (group.present) {
+      set_has_group_by_clause();
+      current_scope_ = T_GROUP_SCOPE;
+      ObSEArray<OrderItem, 4> group_order;
+      for (const auto &key : group.keys) {
+        if (OB_FAIL(ret)) { break; }
+        OrderItem item;
+        OZ(expressions.lower_order(key, item));
+        OZ((group.rollup ? select_stmt->get_rollup_exprs()
+                         : select_stmt->get_group_exprs()).push_back(item.expr_));
+        if (strict_group) {
+          OZ(standard_group_checker_.add_group_by_expr(item.expr_));
+        }
+        if (group.explicit_direction) {
+          OZ(group_order.push_back(item));
+        }
+      }
+      if (group.explicit_direction) {
+        OZ(apply_group_ordering(*select_stmt, group_order));
+      }
+    }
+    for (const auto &warning : group.warnings) {
+      if (OB_FAIL(ret)) { break; }
+      const ObString name = syntax_text(warning.column);
+      const ObString scope = ObString::make_string(get_scope_name(binding_column_scope(warning.scope)));
+      LOG_USER_WARN(OB_NON_UNIQ_ERROR, name.length(), name.ptr(), scope.length(), scope.ptr());
+    }
+    if (!group.having.empty()) {
+      current_scope_ = T_HAVING_SCOPE;
+      OZ(expressions.predicates(group.having, select_stmt->get_having_exprs()));
+    }
+  }
+  if (!result.order.empty()) {
+    current_scope_ = T_ORDER_SCOPE;
+    select_stmt->get_order_items().reset();
+  }
+  for (const auto &key : result.order) {
+    if (OB_FAIL(ret)) { break; }
+    OrderItem item;
+    OZ(expressions.lower_order(key, item));
+    if (key.expression.kind != binding::ExpressionKind::OutputColumn) {
+      OZ(resolve_shared_order_item(item, select_stmt));
+    }
+    if (strict_group) {
+      OZ(standard_group_checker_.add_unsettled_expr(item.expr_));
+    }
+    OZ(select_stmt->add_order_item(item));
+  }
+  OZ(expressions.lower_limit());
+  if (has_top_limit_) {
+    OX(select_stmt->set_has_top_limit(!result.limit.empty()));
+    has_top_limit_ = false;
+  }
+  OZ(lower_bound_output_target(result));
+  OZ(apply_query_lock(result.query_lock));
+  if (grouped) {
+    OZ(select_stmt->formalize_stmt(session_info_));
+    OZ(check_group_by());
+  } else if (formalize_projections) {
+    for (size_t i = 0; OB_SUCC(ret) && i < result.projection.size(); ++i) {
+      if (result.projection[i].expression.kind == binding::ExpressionKind::Operation
+          || result.projection[i].expression.kind == binding::ExpressionKind::Subquery
+          || result.projection[i].expression.kind == binding::ExpressionKind::Window) {
+        OZ(select_stmt->get_select_item(i).expr_->formalize(session_info_));
+      }
+    }
+  }
+  if (!grouped) {
+    for (int64_t i = 0; OB_SUCC(ret) && i < select_stmt->get_order_items().count(); ++i) {
+      OZ(select_stmt->get_order_items().at(i).expr_->formalize(session_info_));
+    }
+    OZ(select_stmt->formalize_stmt(session_info_, false));
+  }
+  if (!result.windows.empty()) {
+    OZ(check_window_exprs());
+  }
+  if (OB_SUCC(ret) && insert_update != nullptr && !result.insert_source.empty()) {
+    for (const auto &column : result.insert_source[0].query_columns) {
+      ObRawExpr *expr = nullptr;
+      OZ(expressions.lower(column, expr));
+      OZ(insert_update->columns.push_back(expr));
+      if (OB_FAIL(ret)) { break; }
+    }
+  }
+  return ret;
+}
+
+int ObSelectResolver::try_bind_query(const peg::Node &parse_tree, bool &handled,
+                                    binding::InsertSelectUpdate *insert_update)
+{
+  int ret = OB_SUCCESS;
+  handled = false;
+  // INSERT SELECT has a separate source namespace with no outer tables.
+  const bool insert_source = upper_insert_resolver_ != nullptr;
+  if (OB_SUCC(ret) && (has_top_limit_ || insert_source
+                      || params_.is_from_create_table_ || params_.is_from_create_view_)
+      && binding::is_candidate(parse_tree, params_, insert_source)) {
+    ObSEArray<const ObTableSchema *, 4> schemas;
+    binding::CatalogReader catalog(params_, schemas);
+    binding::StatementBinding result;
+    ObSEArray<binding::ValuesTargetColumn, 4> values_target;
+    const auto operation = peg::query_set_operator(parse_tree);
+    if (insert_source && !is_prepare_stage_
+        && (operation == peg::SetOperator::Union || operation == peg::SetOperator::UnionAll)) {
+      const ObInsertStmt *insert = upper_insert_resolver_->get_insert_stmt();
+      CK(OB_NOT_NULL(insert));
+      if (OB_SUCC(ret)) {
+        const auto &target = insert->get_insert_table_info();
+        for (int64_t i = 0; OB_SUCC(ret) && i < target.values_desc_.count(); ++i) {
+          const auto *value = target.values_desc_.at(i);
+          const bool generated = value != nullptr && value->is_generated_column();
+          ObString table_name;
+          ObString column_name;
+          if (generated) {
+            const auto *column = insert->get_column_item_by_id(target.table_id_, value->get_column_id());
+            if (column != nullptr && column->expr_ != nullptr) {
+              table_name = column->expr_->get_table_name();
+              column_name = column->expr_->get_column_name();
+            }
+          }
+          OZ(values_target.push_back(binding::ValuesTargetColumn{
+              sql_bytes(table_name), sql_bytes(column_name), generated}));
+        }
+      }
+    }
+    OZ(binding::bind(parse_tree, params_, false, catalog, result,
+        rust::Slice<const binding::ValuesTargetColumn>(
+            values_target.get_data(), static_cast<size_t>(values_target.count())),
+        insert_update, has_calc_found_rows_));
+    if (OB_FAIL(ret)) {
+      return ret;
+    }
+    if (result.diagnostic.status == binding::BindStatus::Bound) {
+      handled = true;
+      OZ(lower_bound_query(result, catalog, insert_source, nullptr, nullptr, nullptr, insert_update));
+      if (OB_SUCC(ret) && insert_update != nullptr && !result.insert_source.empty()) {
+        insert_update->binding.emplace(std::move(result));
+      }
+    } else if (result.diagnostic.status != binding::BindStatus::Unsupported) {
+      return binding::report_error(result.diagnostic);
+    }
+  }
+  return ret;
+}
+
 int ObSelectResolver::resolve_normal_query(const peg::Node &parse_tree)
 {
   int ret = OB_SUCCESS;
-  // ObStmt *st = NULL;
-  // ObSelectStmt *s_t = static_cast<ObSelectStmt *>(st);
   // used to record name win expr count
   int64_t count_name_win_expr = 0;
   const peg::Node *group_by = nullptr;
@@ -857,7 +2828,9 @@ int ObSelectResolver::resolve_normal_query(const peg::Node &parse_tree)
   OZ( resolve_limit_clause((peg::query_has_limit(parse_tree) ? &peg::query_limit(parse_tree) : nullptr)) );
   OZ( resolve_vector_index_params(peg::query_vector_parameters(parse_tree)));
   OZ( resolve_into_clause(parse_tree) );
-  OZ( resolve_for_update_clause((peg::query_has_lock(parse_tree) ? &peg::query_lock(parse_tree) : nullptr)) );
+  if (OB_SUCC(ret) && peg::query_has_lock(parse_tree)) {
+    OZ(apply_query_lock(binding::bind_query_lock(parse_tree)));
+  }
 
   if (OB_SUCC(ret)) {
     bool has_snapshot_query = false;
@@ -903,7 +2876,6 @@ int ObSelectResolver::resolve_normal_query(const peg::Node &parse_tree)
   }
   // Unify the only full group by validation for expressions at this layer to avoidscattered the logic of checks
   OZ( check_group_by() );
-  OZ( check_order_by() );
   OZ( check_window_exprs() );
   OZ( check_unsupported_operation_in_recursive_branch() );
   if (OB_SUCC(ret)) {
@@ -962,6 +2934,11 @@ int ObSelectResolver::resolve_normal_query(const peg::Node &parse_tree)
 
 int ObSelectResolver::resolve(const peg::Node &parse_tree)
 {
+  return resolve(parse_tree, nullptr);
+}
+
+int ObSelectResolver::resolve(const peg::Node &parse_tree, binding::InsertSelectUpdate *insert_update)
+{
   int ret = OB_SUCCESS;
   ObSelectStmt *select_stmt = NULL;
   bool is_stack_overflow = false;
@@ -1002,8 +2979,11 @@ int ObSelectResolver::resolve(const peg::Node &parse_tree)
      * -----------------------------------------------------------------
      */
 
+    bool bound = false;
     // resolve outline data hint first
     if (OB_FAIL(resolve_outline_data_hints())) {
+    } else if (OB_FAIL(try_bind_query(parse_tree, bound, insert_update))) {
+    } else if (bound) {
     } else if (peg::query_set_operator(parse_tree) != peg::SetOperator::None) {
       /* resolve set clause */
       if (OB_FAIL(SMART_CALL(resolve_set_query(parse_tree)))) {
@@ -1026,38 +3006,28 @@ int ObSelectResolver::resolve(const peg::Node &parse_tree)
 
 int ObSelectResolver::resolve_query_options(rust::Slice<const peg::Node> options)
 {
+  const auto bound = binding::bind_query_options(options, has_calc_found_rows_);
+  if (bound.status != binding::BindStatus::Bound) {
+    return report_select_options_error(bound.status);
+  }
+  return apply_select_options(bound.options);
+}
+
+int ObSelectResolver::apply_select_options(const binding::SelectOptionsBinding &options)
+{
   int ret = OB_SUCCESS;
-  bool is_distinct = false;
-  bool is_all = false;
   ObSelectStmt *select_stmt = get_select_stmt();
   if (OB_ISNULL(select_stmt)) {
     ret = OB_NOT_INIT;
   } else {
-    for (size_t i = 0; OB_SUCC(ret) && i < options.size(); ++i) {
-      const auto &option = options[i];
-      if (option.kind() == peg::NodeKind::Distinct) {
-        is_distinct = true;
-      } else if (option.kind() == peg::NodeKind::All) {
-        is_all = true;
-      } else if (option.kind() == peg::NodeKind::FoundRows) {
-        if (has_calc_found_rows_) {
-          has_calc_found_rows_ = false;
-          select_stmt->set_calc_found_rows(true);
-        } else {
-          ret = OB_ERR_CANT_USE_OPTION_HERE;
-          LOG_USER_ERROR(OB_ERR_CANT_USE_OPTION_HERE, "SQL_CALC_FOUND_ROWS");
-        }
-      } else if (option.kind() == peg::NodeKind::StraightJoin) {
-        select_stmt->set_select_straight_join(true);
-      }
+    if (options.straight_join) {
+      select_stmt->set_select_straight_join(true);
     }
-  }
-  if (OB_SUCC(ret)) {
-    // Default to all
-    if (is_all && is_distinct) {
-      ret = OB_ERR_WRONG_USAGE;
-      LOG_USER_ERROR(OB_ERR_WRONG_USAGE, "ALL and DISTINCT");
-    } else if (is_distinct) {
+    if (options.calc_found_rows) {
+      has_calc_found_rows_ = false;
+      select_stmt->set_calc_found_rows(true);
+    }
+    if (options.distinct) {
       select_stmt->assign_distinct();
     } else {
       select_stmt->assign_all();
@@ -1066,57 +3036,26 @@ int ObSelectResolver::resolve_query_options(rust::Slice<const peg::Node> options
   return ret;
 }
 
-int ObSelectResolver::resolve_for_update_clause(const peg::Node *node)
+int ObSelectResolver::apply_query_lock(const binding::QueryLockBinding &lock)
 {
-  int ret = OB_SUCCESS;
-  if (NULL == node) {
-    // do nothing
-  } else {
-    OZ (resolve_for_update_clause_mysql(*node));
-  }
-  return ret;
-}
-
-int ObSelectResolver::resolve_for_update_clause_mysql(const peg::Node &node)
-{
-  int ret = OB_SUCCESS;
-  ObSelectStmt *select_stmt = NULL;
-  int64_t wait_us = -1;
-  bool skip_locked = false;
-  if (OB_ISNULL(select_stmt = get_select_stmt())) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (peg::lock_kind(node) == peg::LockKind::SkipLocked) {
-    skip_locked = true;
-    wait_us = 0;
-  } else if (peg::lock_wait(node) == peg::LockWait::NoWait) {
-    wait_us = 0;
-  } else if (peg::lock_wait(node) == peg::LockWait::Duration) {
-    const auto duration = peg::lock_wait_seconds(node);
-    size_t integer_length = 0;
-    while (integer_length < duration.size() && duration.data()[integer_length] != '.') ++integer_length;
-    int error = 0;
-    const uint64_t seconds = ObCharset::strntoull(duration.data(), integer_length, 10, &error);
-    bool overflow = error != 0 || seconds > INT64_MAX / 1000000ULL;
-    if (!overflow) {
-      int64_t fraction = 0;
-      if (integer_length < duration.size()) {
-        const ObString time_str(syntax_text(duration));
-        int64_t position = integer_length + 1;
-        OZ(ObTimeUtility2::extract_usec(time_str, position, fraction, ObTimeUtility2::DIGTS_SENSITIVE));
-      }
-      if (OB_SUCC(ret)) {
-        overflow = seconds > static_cast<uint64_t>((INT64_MAX - fraction) / 1000000);
-        if (!overflow) wait_us = static_cast<int64_t>(seconds * 1000000ULL) + fraction;
-      }
+  using Mode = binding::QueryLockMode;
+  switch (lock.mode) {
+    case Mode::Absent:
+      return OB_SUCCESS;
+    case Mode::Wait:
+    case Mode::SkipLocked: {
+      auto *statement = get_select_stmt();
+      return statement == nullptr ? OB_ERR_UNEXPECTED
+          : set_for_update_mysql(*statement, lock.wait_us, lock.mode == Mode::SkipLocked);
     }
-    if (overflow) {
-      ret = OB_INVALID_ARGUMENT;
+    case Mode::InvalidFraction:
+      LOG_USER_ERROR(OB_INVALID_ARGUMENT, "extract usec from string");
+      return OB_INVALID_ARGUMENT;
+    case Mode::DurationOverflow:
       _LOG_USER_MSG(USER_ERROR, OB_INVALID_ARGUMENT, "WAIT duration exceeds the supported range");
-    }
+      return OB_INVALID_ARGUMENT;
   }
-  if (OB_SUCC(ret) && OB_FAIL(set_for_update_mysql(*select_stmt, wait_us, skip_locked))) {
-  }
-  return ret;
+  return OB_ERR_UNEXPECTED;
 }
 
 int ObSelectResolver::set_for_update_mysql(ObSelectStmt &stmt, const int64_t wait_us, bool skip_locked)
@@ -1134,73 +3073,6 @@ int ObSelectResolver::set_for_update_mysql(ObSelectStmt &stmt, const int64_t wai
       table_item->for_update_ = true;
       table_item->for_update_wait_us_ = wait_us;
       table_item->skip_locked_ = skip_locked;
-    }
-  }
-  return ret;
-}
-
-/**
- * @brief ObSelectResolver::set_for_update_recursive
- * @param stmt: the targe stmt
- * @param wait_us: for update wait ts
- * @param skip_locked: skip locked
- * @param col: the column of table which should be locked,
- *             if col = NULL, all tables in the stmt should be locked
- * @return
- */
-int ObSelectResolver::set_for_update_recursive(ObSelectStmt &stmt,
-                                               const int64_t wait_us,
-                                               bool skip_locked,
-                                               ObColumnRefRawExpr *col)
-{
-  int ret = OB_SUCCESS;
-  if (stmt.is_set_stmt()) {
-    ret = OB_ERR_FOR_UPDATE_SELECT_VIEW_CANNOT;
-  }
-  for (int64_t i = 0; OB_SUCC(ret) && i < stmt.get_table_size(); ++i) {
-    TableItem *table = NULL;
-    if (OB_ISNULL(table = stmt.get_table_item(i))) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (col != NULL && col->get_table_id() != table->table_id_) {
-      // does not lock this table, skip here
-    } else {
-      table->for_update_ = true;
-      table->for_update_wait_us_ = wait_us;
-      table->skip_locked_ = skip_locked;
-      if (table->is_basic_table()) {
-        ObSEArray<ObColumnRefRawExpr *, 4> rowkeys;
-        if (OB_FAIL(add_all_rowkey_columns_to_stmt(*table, rowkeys, &stmt))) {
-        }
-        for (int64_t j = 0; OB_SUCC(ret) && j < rowkeys.count(); ++j) {
-          if (OB_ISNULL(rowkeys.at(j))) {
-            ret = OB_ERR_UNEXPECTED;
-          } else {
-            rowkeys.at(j)->set_explicited_reference();
-          }
-        }
-      } else if (table->is_generated_table() || table->is_temp_table()) {
-        ObSelectStmt *view = NULL;
-        ObColumnRefRawExpr *view_col = NULL;
-        if (OB_ISNULL(view = table->ref_query_)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (0 == view->get_table_size()) {
-          // table is DUAL, does not need FOR UPDATE
-          table->for_update_ = false;
-        } else if (NULL != col) {
-          int64_t sel_id = col->get_column_id() - OB_APP_MIN_COLUMN_ID;
-          ObRawExpr *sel_expr = NULL;
-          if (OB_UNLIKELY(sel_id < 0 || sel_id >= view->get_select_item_size()) ||
-              OB_ISNULL(sel_expr = view->get_select_item(sel_id).expr_)) {
-            ret = OB_ERR_UNEXPECTED;
-          } else if (OB_UNLIKELY(!sel_expr->is_column_ref_expr())) {
-            ret = OB_ERR_FOR_UPDATE_EXPR_NOT_ALLOWED;
-          } else {
-            view_col = static_cast<ObColumnRefRawExpr*>(sel_expr);
-          }
-        }
-        if (OB_SUCC(ret) && OB_FAIL(set_for_update_recursive(*view, wait_us, skip_locked, view_col))) {
-        }
-      }
     }
   }
   return ret;
@@ -1548,13 +3420,7 @@ int ObSelectResolver::expand_target_list(
       if (OB_ISNULL(table_item.ref_query_) || i >= table_item.ref_query_->get_select_item_size()) {
         ret = OB_INVALID_ARGUMENT;
       } else {
-        const SelectItem &select_item = table_item.ref_query_->get_select_item(i);
-        tmp_select_item.questions_pos_ = select_item.questions_pos_;
-        tmp_select_item.params_idx_ = select_item.params_idx_;
-        tmp_select_item.neg_param_idx_ = select_item.neg_param_idx_;
-        tmp_select_item.esc_str_flag_ = select_item.esc_str_flag_;
-        tmp_select_item.paramed_alias_name_ = select_item.paramed_alias_name_;
-        tmp_select_item.need_check_dup_name_ = select_item.need_check_dup_name_;
+        inherit_projection_template(table_item.ref_query_->get_select_item(i), tmp_select_item);
       }
     }
     if (OB_SUCC(ret)) {
@@ -2060,37 +3926,21 @@ int ObSelectResolver::find_select_columns_for_join_group(
   return ret;
 }
 
-/*               |-------------------------------------r_union_stmt--------------------------------|
- * with cte() as ( left_stmt union all right stmt  ) search by item + pseudo, cycle by item + pseudo
- * During the parsing process of this r_union_stmt, no table item appears at this level of the stmt.
- * It is not possible to generate an expression using the conventional T_COLUMN_REF expression and add it as a column_item to the stmt.
- * This is because it checks whether the table of the column is in the stmt when adding.
- * The item in search or cycle represents different columns in left_stmt and right_stmt, so the select item from the left branch or right branch cannot be used directly.
- * Therefore, it can only be generated in a way similar to the generation of column items in generate table item.
- * */
-
-int ObSelectResolver::get_current_recursive_cte_table(ObSelectStmt *ref_stmt)
+int ObSelectResolver::validate_recursive_cte_reference(const ObSelectStmt &stmt)
 {
   int ret = OB_SUCCESS;
-  ObSelectStmt *right_stmt = nullptr;
-  if (!ref_stmt->is_recursive_union()) {
-    //do nothing
-  } else if (OB_ISNULL(ref_stmt)
-      || OB_ISNULL(right_stmt = ref_stmt->get_set_query(1))) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    current_cte_involed_stmt_ = right_stmt;
-    int64_t table_count = right_stmt->get_table_size();
-    int64_t cte_table_count = 0;
-    common::ObIArray<TableItem*>& table_items = right_stmt->get_table_items();
-    for (int64_t i = 0; OB_SUCC(ret) && i < table_count; ++i) {
-      if (table_items.at(i)->is_fake_cte_table()) {
-        current_recursive_cte_table_item_ = table_items.at(i);
-        ++cte_table_count;
-      }
-    }
-    if (OB_SUCC(ret) && 1 != cte_table_count) {
+  if (stmt.is_recursive_union()) {
+    const ObSelectStmt *step = stmt.get_set_query(1);
+    if (OB_ISNULL(step)) {
       ret = OB_ERR_UNEXPECTED;
+    } else {
+      int64_t working_tables = 0;
+      for (int64_t i = 0; i < step->get_table_size(); ++i) {
+        working_tables += step->get_table_item(i)->is_fake_cte_table() ? 1 : 0;
+      }
+      if (working_tables != 1) {
+        ret = OB_ERR_UNEXPECTED;
+      }
     }
   }
   return ret;
@@ -2152,23 +4002,9 @@ int ObSelectResolver::resolve_group_clause(const peg::Node *node)
                                            rollup_exprs,
                                            order_items,
                                            has_explicit_dir))) {
-  } else if (!has_explicit_dir) {
-    /* do nothing. */
-  } else if (rollup_exprs.count() > 0) {
-    for (int64_t i = 0; OB_SUCC(ret) && i < order_items.count(); i++) {
-      if (OB_FAIL(select_stmt->add_rollup_dir(order_items.at(i).order_type_))) {
-      } else {/* do nothing. */}
-    }
-    const rust::String rollup_value = config::_use_hash_rollup();
-    const ObString rollup_policy(static_cast<int32_t>(rollup_value.size()), rollup_value.data());
-    bool enable_hash_rollup = rollup_policy.case_compare("auto") == 0
-                              || rollup_policy.case_compare("forced") == 0;
-    if (OB_SUCC(ret) && enable_hash_rollup) {
-      if (OB_FAIL(append(select_stmt->get_order_items(), order_items))) {
-      }
-    }
-  } else if (OB_FAIL(append(select_stmt->get_order_items(), order_items))) {
-  } else { /* do nothing. */}
+  } else if (has_explicit_dir) {
+    OZ(apply_group_ordering(*select_stmt, order_items));
+  }
 
   //for mysql mode, check grouping here
   if (OB_FAIL(ret)) {
@@ -2423,88 +4259,59 @@ int ObSelectResolver::resolve_having_clause(const peg::Node *node)
   return ret;
 }
 
-int ObSelectResolver::get_refindex_from_named_windows(const peg::Node &reference,
-                                                       rust::Slice<const peg::Node> windows,
-                                                       int64_t &ref_idx)
+bool binding::window_names_equal(rust::Slice<const uint8_t> left, rust::Slice<const uint8_t> right)
 {
-  const auto reference_text = reference.text();
-  const ObString reference_name(syntax_text(reference_text));
-  ref_idx = -1;
-  for (size_t i = 0; i < windows.size(); ++i) {
-    const auto &name = peg::named_window_name(windows[i]);
-    const auto name_text = name.text();
-    const ObString candidate(syntax_text(name_text));
-    if (ObCharset::case_insensitive_equal(reference_name, candidate)) {
-      ref_idx = i;
-      break;
-    }
-  }
-  return OB_SUCCESS;
-}
-
-int ObSelectResolver::check_duplicated_name_window(ObString &name,
-                                                   const ObIArray<ObString> &resolved_name_list)
-{
-  int ret = OB_SUCCESS;
-  for (int64_t i = 0; OB_SUCC(ret) && i < resolved_name_list.count(); ++i) {
-    const ObString &cur_name = resolved_name_list.at(i);
-    if (OB_UNLIKELY(ObCharset::case_insensitive_equal(name, cur_name))) {
-      ret =  OB_NOT_SUPPORTED;
-      LOG_USER_ERROR(OB_NOT_SUPPORTED, "duplicate window name");
-    }
-  }
-  return ret;
+  return ObCharset::case_insensitive_equal(syntax_text(left), syntax_text(right));
 }
 
 int ObSelectResolver::resolve_named_windows_clause(rust::Slice<const peg::Node> windows)
 {
   int ret = OB_SUCCESS;
-  if (windows.size() > OB_MAX_NAMED_WINDOW_FUNCTION_NUM) {
-    ret = OB_NOT_SUPPORTED;
-    LOG_USER_ERROR(OB_NOT_SUPPORTED, "named windows more than 127");
-  } else if (!windows.empty()) {
+  if (!windows.empty()) {
     current_scope_ = T_NAMED_WINDOWS_SCOPE;
-    int64_t dependencies[OB_MAX_NAMED_WINDOW_FUNCTION_NUM];
-    int64_t dependency_count = 0;
-    bool resolved[OB_MAX_NAMED_WINDOW_FUNCTION_NUM] = { false };
-    ObSEArray<ObString, 32> names;
-    for (size_t i = 0; OB_SUCC(ret) && i < windows.size(); ++i) {
-      if (resolved[i]) { continue; }
-      dependencies[dependency_count++] = i;
-      while (OB_SUCC(ret) && dependency_count > 0) {
-        const int64_t index = dependencies[dependency_count - 1];
-        const peg::Node &window = windows[index];
-        const peg::Node &definition = peg::named_window_definition(window);
-        int64_t reference_index = -1;
-        bool ready = !peg::window_has_reference(definition);
-        if (!ready) {
-          OZ(get_refindex_from_named_windows(peg::window_reference(definition), windows, reference_index));
-          if (OB_SUCC(ret) && reference_index < 0) {
-            ret = OB_NOT_SUPPORTED;
-            LOG_USER_ERROR(OB_NOT_SUPPORTED, "ref not existed window");
-          } else if (OB_SUCC(ret) && std::find(dependencies, dependencies + dependency_count,
-                                             reference_index) != dependencies + dependency_count) {
-            ret = OB_NOT_SUPPORTED;
-            LOG_USER_ERROR(OB_NOT_SUPPORTED, "circle ref window");
-          } else if (OB_SUCC(ret)) {
-            ready = resolved[reference_index];
-            if (!ready) { dependencies[dependency_count++] = reference_index; }
-          }
+    const auto plan = binding::plan_named_windows(windows);
+    for (const size_t index : plan.order) {
+      if (OB_FAIL(ret)) { break; }
+      CK(index < windows.size());
+      ObRawExpr *expression = nullptr;
+      OZ(resolve_sql_expr(windows[index], expression));
+    }
+    if (OB_SUCC(ret) && plan.diagnostic.status != binding::BindStatus::Bound) {
+      ret = binding::report_error(plan.diagnostic);
+    }
+  }
+  return ret;
+}
+
+int ObSelectResolver::lower_bound_output_target(const binding::StatementBinding &bound)
+{
+  int ret = OB_SUCCESS;
+  if (!bound.output_target.empty()) {
+    const auto &target = bound.output_target[0];
+    current_scope_ = T_INTO_SCOPE;
+    auto *select = get_select_stmt();
+    CK(OB_NOT_NULL(select), OB_NOT_NULL(allocator_));
+    void *buffer = nullptr;
+    OX(buffer = allocator_->alloc(sizeof(ObSelectIntoItem)));
+    if (OB_SUCC(ret) && buffer == nullptr) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+    }
+    if (OB_SUCC(ret)) {
+      auto *item = new (buffer) ObSelectIntoItem();
+      if (!target.file.empty()) {
+        OZ(lower_bound_file_output(target.file[0], *item));
+      } else {
+        item->into_type_ = T_INTO_VARIABLES;
+        for (const auto &variable : target.variables) {
+          ObString owned;
+          const auto bytes = rust::Slice<const uint8_t>(variable.name.data(), variable.name.size());
+          OZ(ob_write_string(*allocator_, syntax_text(bytes), owned));
+          OZ(item->user_vars_.push_back(owned));
+          if (OB_FAIL(ret)) { break; }
         }
-        if (OB_SUCC(ret) && ready) {
-          const auto &name_node = peg::named_window_name(window);
-          const auto name_node_text = name_node.text();
-          ObString name(syntax_text(name_node_text));
-          ObRawExpr *expression = nullptr;
-          OZ(check_duplicated_name_window(name, names));
-          OZ(names.push_back(name));
-          OZ(resolve_sql_expr(window, expression));
-          if (OB_SUCC(ret)) {
-            resolved[index] = true;
-            --dependency_count;
-          }
-        }
+        OZ(apply_into_variable_casts(*select));
       }
+      OX(select->set_select_into(item));
     }
   }
   return ret;
@@ -2538,8 +4345,10 @@ int ObSelectResolver::resolve_into_clause(const peg::Node &query)
         OZ(resolve_into_variables(peg::query_into_variables(query),
             into_item->user_vars_, into_item->pl_vars_, select_stmt));
       } else {
-        into_item->into_type_ = kind == peg::IntoKind::Outfile ? T_INTO_OUTFILE : T_INTO_DUMPFILE;
-        OZ(resolve_file_output(peg::file_output_definition(query), *into_item));
+        const auto *effects = params_.parameterization_ == nullptr ? nullptr : params_.parameterization_->effects();
+        const auto output = binding::bind_file_destination(query, effects);
+        CK(output.size() == 1);
+        OZ(lower_bound_file_output(output[0], *into_item));
       }
       if (OB_SUCC(ret)) {
         select_stmt->set_select_into(into_item);
@@ -2579,10 +4388,6 @@ int ObSelectResolver::resolve_column_ref_in_all_namespace(
   } else if (OB_UNLIKELY(T_HAVING_SCOPE == current_scope_)) {
     if (OB_FAIL(resolve_column_ref_for_having(q_name, real_ref_expr))) {
       LOG_WARN_IGNORE_COL_NOTFOUND(ret, "resolve column ref for having failed", K(ret), K(q_name));
-    }
-  }  else if (T_WITH_CLAUSE_SEARCH_SCOPE == current_scope_) {
-    if (OB_FAIL(resolve_column_ref_for_search(q_name, real_ref_expr))) {
-      LOG_WARN_IGNORE_COL_NOTFOUND(ret, "resolve column ref for search failed",  K(ret), K(q_name));
     }
   } else {
     //search column in table columns first
@@ -2837,37 +4642,6 @@ int ObSelectResolver::resolve_column_ref_alias_first(
   }
   return ret;
 }
-
-int ObSelectResolver::resolve_column_ref_for_search(
-  const ObQualifiedName &q_name,
-  ObRawExpr *&real_ref_expr)
-{
-  int ret = OB_SUCCESS;
-  UNUSED(q_name);
-  ColumnItem *col_item = NULL;
-  if (T_WITH_CLAUSE_SEARCH_SCOPE != current_scope_) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_WARN("we only resolve the search clause at the search scope");
-  } else if (OB_ISNULL(current_recursive_cte_table_item_) || OB_ISNULL(current_cte_involed_stmt_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    ObDMLStmt *stmt = current_cte_involed_stmt_;
-    TableItem& table_item = *current_recursive_cte_table_item_;
-    if (OB_ISNULL(stmt) || OB_ISNULL(schema_checker_) || OB_ISNULL(params_.expr_factory_)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_UNLIKELY(!table_item.is_basic_table() && !table_item.is_fake_cte_table())) {
-      ret = OB_ERR_UNEXPECTED;
-      LOG_WARN("not base table or alias from base table", K_(table_item.type));
-    } else if (NULL != (col_item = stmt->get_column_item(table_item.table_id_, q_name.col_name_))) {
-      real_ref_expr = col_item->expr_;
-    } else {
-      ret = OB_ERR_UNEXPECTED;
-      LOG_WARN("the col item has been resolve, but we do not find it in the search clause resolver");
-    }
-  }
-  return ret;
-}
-
 
 /**
  * The SQL standard requires that HAVING must reference only columns in the GROUP BY clause or
@@ -3832,7 +5606,6 @@ int ObSelectResolver::try_resolve_values_table_from_union(const peg::Node &parse
     } else if (OB_FAIL(resolve_limit_clause((peg::query_has_limit(parse_node) ? &peg::query_limit(parse_node) : nullptr)))) {
 
     } else if (OB_FAIL(select_stmt->formalize_stmt(session_info_))) {
-    } else if (OB_FAIL(check_order_by())) {
     } else if (has_top_limit_) {
       has_top_limit_ = false;
       select_stmt->set_has_top_limit(peg::query_has_limit(parse_node));

@@ -1,0 +1,40 @@
+SET ob_enable_plan_cache=OFF;
+CREATE TABLE insert_set_target (
+id INT PRIMARY KEY,
+a INT DEFAULT 11,
+b INT DEFAULT 22,
+label VARCHAR(12) DEFAULT 'none',
+gen INT GENERATED ALWAYS AS (a+b) STORED
+);
+INSERT INTO insert_set_target SET id=1, a=3, b=a+1, gen=DEFAULT;
+INSERT INTO insert_set_target SET id=2, b=a+1, a=3;
+INSERT INTO insert_set_target SET id=3, a=a+1;
+INSERT INTO insert_set_target SET id=4, a=4, b=5;
+REPLACE INTO insert_set_target SET id=4, a=6, b=a+1, label='ø';
+INSERT INTO insert_set_target SET id=5, gen=99, a=3;
+ERROR HY000: The value specified for generated column 'gen' in table 'insert_set_target' is not allowed
+INSERT INTO insert_set_target SET id=5, gen=99, a=missing;
+ERROR 42S22: Unknown column 'missing' in 'field list'
+INSERT INTO insert_set_target SET id=5, a=1, a=2;
+ERROR 42000: Column 'a' specified twice
+INSERT INTO insert_set_target SET id=5, a=1, a=2, b=missing;
+ERROR 42S22: Unknown column 'missing' in 'field list'
+SELECT id,a,b,label,gen FROM insert_set_target ORDER BY id;
+id	a	b	label	gen
+1	3	4	none	7
+2	3	12	none	15
+3	12	22	none	34
+4	6	7	ø	13
+SET ob_enable_plan_cache=ON;
+PREPARE set_rows FROM 'INSERT INTO insert_set_target SET id=?,a=?,b=?,label=?';
+SET @id=5,@a=15,@b=16,@label='first';
+EXECUTE set_rows USING @id,@a,@b,@label;
+SET @id=6,@a=17,@b=18,@label='second';
+EXECUTE set_rows USING @id,@a,@b,@label;
+DEALLOCATE PREPARE set_rows;
+INSERT INTO insert_set_target SET id=6,a=30 ON DUPLICATE KEY UPDATE a=VALUES(a)+1;
+SELECT id,a,b,label,gen FROM insert_set_target WHERE id>=5 ORDER BY id;
+id	a	b	label	gen
+5	15	16	first	31
+6	31	18	second	49
+DROP TABLE insert_set_target;

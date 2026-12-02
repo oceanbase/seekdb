@@ -28,6 +28,7 @@ sql-parser = { path = "../sql-parser" }
 sql-command = { path = "../sql-command" }
 sql-scalar = { path = "../sql-scalar", features = ["cxx"] }
 pl-runtime = { path = "../pl-runtime" }
+sql-binding = { path = "../sql-binding" }
 regex-engine = { path = "../regex-engine" }
 xml-parser = { path = "../xml-parser" }
 compression = { path = "../compression" }

@@ -1,0 +1,21 @@
+CREATE TABLE binding_ddl_source (id INT PRIMARY KEY, amount DECIMAL(2,1));
+INSERT INTO binding_ddl_source VALUES (1,2.5),(2,NULL);
+CREATE TABLE binding_ddl_copy AS
+SELECT id,amount+1 AS total FROM binding_ddl_source;
+SELECT column_name,column_type,is_nullable FROM information_schema.columns
+WHERE table_schema=DATABASE() AND table_name='binding_ddl_copy' ORDER BY ordinal_position;
+SELECT * FROM binding_ddl_copy ORDER BY id;
+CREATE TABLE binding_ddl_union AS SELECT 1 AS n UNION ALL SELECT 2;
+SELECT column_name,column_type,is_nullable FROM information_schema.columns
+WHERE table_schema=DATABASE() AND table_name='binding_ddl_union' ORDER BY ordinal_position;
+SELECT * FROM binding_ddl_union ORDER BY n;
+CREATE VIEW binding_ddl_view (number, value_col) AS
+WITH q AS (SELECT id,amount FROM binding_ddl_source)
+SELECT id,amount+1 FROM q;
+SELECT column_name,column_type,is_nullable FROM information_schema.columns
+WHERE table_schema=DATABASE() AND table_name='binding_ddl_view' ORDER BY ordinal_position;
+SELECT * FROM binding_ddl_view ORDER BY number;
+--error 1350
+CREATE VIEW binding_ddl_rejected AS SELECT amount INTO @out FROM binding_ddl_source;
+DROP VIEW binding_ddl_view;
+DROP TABLE binding_ddl_copy,binding_ddl_union,binding_ddl_source;

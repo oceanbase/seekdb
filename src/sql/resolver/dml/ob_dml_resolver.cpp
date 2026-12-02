@@ -19,6 +19,7 @@
 #include <inttypes.h>
 #include "common/udt/ob_collection_type.h"
 #include "ob_dml_resolver.h"
+#include "sql/resolver/dml/sql_binding_adapter.h"
 #include "sql/resolver/dml/ob_view_table_resolver.h"
 #include "sql/hybrid_search/ob_hybrid_search_executor.h"
 #include "sql/optimizer/ob_optimizer_util.h"
@@ -330,10 +331,6 @@ int ObDMLResolver::resolve_sql_expr(const peg::Node &node, ObRawExpr *&expr,
     ctx.is_need_print_ = params_.is_from_create_view_ || params_.is_from_create_table_;
     ObRawExprResolverImpl expr_resolver(ctx);
     ObIArray<ObUserVarIdentRawExpr *> &user_var_exprs = get_stmt()->get_user_vars();
-    bool is_multi_stmt = session_info_->get_cur_exec_ctx() != NULL &&
-        session_info_->get_cur_exec_ctx()->get_sql_ctx() != NULL &&
-        session_info_->get_cur_exec_ctx()->get_sql_ctx()->is_batch_params_execute();
-
     OC( (session_info_->get_name_case_mode)(ctx.case_mode_));
     if (OB_SUCC(ret)) {
       if (OB_FAIL(expr_resolver.resolve(node, expr, *output_columns, sys_vars,
@@ -417,15 +414,7 @@ int ObDMLResolver::resolve_sql_expr(const peg::Node &node, ObRawExpr *&expr,
       } else if (OB_FAIL(expr->calc_hash())) {
       }
     }
-    if (OB_SUCC(ret) &&
-        current_scope_ != T_INSERT_SCOPE &&
-        !is_multi_stmt &&
-        !params_.is_resolve_table_function_expr_) {
-      bool is_new = false;
-      bool dummp_bool = false;
-      if (OB_FAIL(expr_resv_ctx_.get_shared_instance(expr, expr, is_new, dummp_bool))) {
-      }
-    }
+    OZ(share_resolved_expr(expr));
     //LOG_DEBUG("resolve_sql_expr:5", "usec", ObSQLUtils::get_usec());
     // refresh info again
     if (OB_SUCC(ret)) {
@@ -435,6 +424,20 @@ int ObDMLResolver::resolve_sql_expr(const peg::Node &node, ObRawExpr *&expr,
       } else if (OB_FAIL(ObRawExprUtils::check_composite_cast(expr, *schema_checker_, session_info_->is_varparams_sql_prepare(), skip_check))) {
       }
     }
+  }
+  return ret;
+}
+
+int ObDMLResolver::share_resolved_expr(ObRawExpr *&expr)
+{
+  int ret = OB_SUCCESS;
+  const auto *exec_ctx = session_info_->get_cur_exec_ctx();
+  const bool is_multi_stmt = exec_ctx != nullptr && exec_ctx->get_sql_ctx() != nullptr
+      && exec_ctx->get_sql_ctx()->is_batch_params_execute();
+  if (current_scope_ != T_INSERT_SCOPE && !is_multi_stmt && !params_.is_resolve_table_function_expr_) {
+    bool is_new = false;
+    bool disable_share = false;
+    OZ(expr_resv_ctx_.get_shared_instance(expr, expr, is_new, disable_share));
   }
   return ret;
 }
@@ -933,38 +936,45 @@ int ObDMLResolver::resolve_into_variables(rust::Slice<const peg::Node> variables
   }
 
   if (OB_SUCC(ret) && NULL != select_stmt) {
-    ObIArray<SelectItem> &select_items = select_stmt->get_select_items();
-    CK(OB_NOT_NULL(params_.session_info_));
-    for (int64_t i = 0; i < select_items.count() && OB_SUCC(ret); i++) {
-      SelectItem &item = select_items.at(i);
-      ObRawExpr *expr = NULL;
-      if (OB_ISNULL(expr = item.expr_)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(expr->formalize(params_.session_info_))) {
-      } else if (ob_is_temporal_type(expr->get_data_type())) {
-        // add implicit cast to varchar type
-        ObCastMode cast_mode = CM_NONE;
-        ObExprResType cast_dst_type;
-        ObRawExpr *new_expr = NULL;
-        ObCollationType coll_type = CS_TYPE_INVALID;
-        const int64_t temporal_max_len = 64;
-        cast_dst_type.set_type(ObVarcharType);
-        cast_dst_type.set_collation_level(CS_LEVEL_IMPLICIT);
-        cast_dst_type.set_length(temporal_max_len);
-        cast_dst_type.set_result_flag(expr->get_result_type().get_result_flag());
-        if (T_FUN_SYS_CAST == expr->get_expr_type()) {
-          cast_dst_type.add_decimal_int_cast_mode(expr->get_cast_mode());
-        }
-        if (OB_FAIL(params_.session_info_->get_collation_connection(coll_type))) {
-        } else if (FALSE_IT(cast_dst_type.set_collation_type(coll_type))) {
-        } else if (OB_FAIL(ObSQLUtils::get_default_cast_mode(params_.session_info_, cast_mode))) {
-        } else if (OB_FAIL(ObRawExprUtils::try_add_cast_expr_above(
-                                              params_.expr_factory_, params_.session_info_,
-                                              *expr,  cast_dst_type, cast_mode, new_expr))) {
-        } else if (OB_FAIL(new_expr->add_flag(IS_OP_OPERAND_IMPLICIT_CAST))) {
-        } else {
-          item.expr_ = new_expr;
-        }
+    OZ(apply_into_variable_casts(*select_stmt));
+  }
+  return ret;
+}
+
+int ObDMLResolver::apply_into_variable_casts(ObSelectStmt &select_stmt)
+{
+  int ret = OB_SUCCESS;
+  ObIArray<SelectItem> &select_items = select_stmt.get_select_items();
+  CK(OB_NOT_NULL(params_.session_info_));
+  for (int64_t i = 0; i < select_items.count() && OB_SUCC(ret); i++) {
+    SelectItem &item = select_items.at(i);
+    ObRawExpr *expr = NULL;
+    if (OB_ISNULL(expr = item.expr_)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (OB_FAIL(expr->formalize(params_.session_info_))) {
+    } else if (ob_is_temporal_type(expr->get_data_type())) {
+      // add implicit cast to varchar type
+      ObCastMode cast_mode = CM_NONE;
+      ObExprResType cast_dst_type;
+      ObRawExpr *new_expr = NULL;
+      ObCollationType coll_type = CS_TYPE_INVALID;
+      const int64_t temporal_max_len = 64;
+      cast_dst_type.set_type(ObVarcharType);
+      cast_dst_type.set_collation_level(CS_LEVEL_IMPLICIT);
+      cast_dst_type.set_length(temporal_max_len);
+      cast_dst_type.set_result_flag(expr->get_result_type().get_result_flag());
+      if (T_FUN_SYS_CAST == expr->get_expr_type()) {
+        cast_dst_type.add_decimal_int_cast_mode(expr->get_cast_mode());
+      }
+      if (OB_FAIL(params_.session_info_->get_collation_connection(coll_type))) {
+      } else if (FALSE_IT(cast_dst_type.set_collation_type(coll_type))) {
+      } else if (OB_FAIL(ObSQLUtils::get_default_cast_mode(params_.session_info_, cast_mode))) {
+      } else if (OB_FAIL(ObRawExprUtils::try_add_cast_expr_above(
+                                            params_.expr_factory_, params_.session_info_,
+                                            *expr,  cast_dst_type, cast_mode, new_expr))) {
+      } else if (OB_FAIL(new_expr->add_flag(IS_OP_OPERAND_IMPLICIT_CAST))) {
+      } else {
+        item.expr_ = new_expr;
       }
     }
   }
@@ -1021,6 +1031,36 @@ int ObDMLResolver::resolve_basic_column_ref(const ObQualifiedName &q_name, ObRaw
   return ret;
 }
 
+int binding::initialize_column(const ObTableSchema &table_schema,
+                               const ObColumnSchemaV2 &column_schema,
+                               const TableItem &table, ObResolverParams &params, ColumnItem &column)
+{
+  int ret = OB_SUCCESS;
+  ObColumnRefRawExpr *expr = nullptr;
+  ObSchemaGetterGuard *guard = params.schema_checker_->get_schema_guard();
+  bool is_unique = false;
+  bool is_multiple = false;
+  CK(OB_NOT_NULL(guard));
+  OZ(ObRawExprUtils::build_column_expr(*params.expr_factory_, column_schema, params.session_info_, expr));
+  OZ(table_schema.is_unique_key_column(*guard, column_schema.get_column_id(), is_unique));
+  OZ(table_schema.is_multiple_key_column(*guard, column_schema.get_column_id(), is_multiple));
+  if (OB_SUCC(ret)) {
+    expr->set_column_attr(table.get_table_name(), column_schema.get_column_name_str());
+    expr->set_from_alias_table(!table.alias_name_.empty());
+    expr->set_database_name(table.database_name_);
+    expr->set_ref_id(table.table_id_, column_schema.get_column_id());
+    expr->set_unique_key_column(is_unique);
+    expr->set_mul_key_column(is_multiple);
+    if (!table.alias_name_.empty()) {
+      expr->set_table_alias_name();
+    }
+    column.expr_ = expr;
+    column.set_default_value(params.session_info_->get_ddl_info().is_ddl()
+        ? column_schema.get_orig_default_value() : column_schema.get_cur_default_value());
+  }
+  return ret;
+}
+
 int ObDMLResolver::resolve_basic_column_item(const TableItem &table_item,
                                              const ObString &column_name,
                                              bool include_hidden,
@@ -1052,8 +1092,6 @@ int ObDMLResolver::resolve_basic_column_item(const TableItem &table_item,
       }
     }
   } else {
-    bool is_uni = false;
-    bool is_mul = false;
     //not resolve, so add column item to dml stmt
     const ObColumnSchemaV2 *col_schema = NULL;
     const ObTableSchema *table_schema = NULL;
@@ -1080,32 +1118,10 @@ int ObDMLResolver::resolve_basic_column_item(const TableItem &table_item,
     } else if (OB_FAIL(get_column_schema(tid, column_name, col_schema, include_hidden))) {
     } else if (OB_ISNULL(col_schema)) {
       ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(ObRawExprUtils::build_column_expr(*params_.expr_factory_, *col_schema, session_info_, col_expr))) {
-    } else if (OB_FAIL(table_schema->is_unique_key_column(*schema_guard,
-                                                          col_schema->get_column_id(),
-                                                          is_uni))) {
-    } else if (OB_FAIL(table_schema->is_multiple_key_column(*schema_guard,
-                                                            col_schema->get_column_id(),
-                                                            is_mul))) {
+    } else if (OB_FAIL(binding::initialize_column(*table_schema, *col_schema, table_item,
+                                                  params_, column_item))) {
     } else {
-      col_expr->set_column_attr(table_item.get_table_name(), col_schema->get_column_name_str());
-      col_expr->set_from_alias_table(!table_item.alias_name_.empty());
-      col_expr->set_database_name(table_item.database_name_);
-      //column maybe from alias table, so must reset ref id by table id from table_item
-      col_expr->set_ref_id(table_item.table_id_, col_schema->get_column_id());
-      col_expr->set_unique_key_column(is_uni);
-      col_expr->set_mul_key_column(is_mul);
-      if (!table_item.alias_name_.empty()) {
-        col_expr->set_table_alias_name();
-      }
-      bool is_lob_column = is_lob_storage(col_schema->get_data_type());
-      col_expr->set_lob_column(is_lob_column);
-      column_item.expr_ = col_expr;
-      if (session_info_->get_ddl_info().is_ddl()) {
-        column_item.set_default_value(col_schema->get_orig_default_value());
-      } else {
-        column_item.set_default_value(col_schema->get_cur_default_value());
-      }
+      col_expr = column_item.expr_;
     }
     if (OB_SUCC(ret)) {
       ObString col_def;
@@ -1155,6 +1171,17 @@ int ObDMLResolver::resolve_basic_column_item(const TableItem &table_item,
       }
     }
   }
+  return ret;
+}
+
+int ObDMLResolver::lower_stored_column(const TableItem &table, const ObColumnSchemaV2 &column,
+                                       ObDMLStmt &stmt, ObRawExpr *&expr)
+{
+  int ret = OB_SUCCESS;
+  ColumnItem *item = nullptr;
+  OZ(resolve_basic_column_item(table, column.get_column_name_str(), false, item, &stmt));
+  CK(OB_NOT_NULL(item));
+  OX(expr = item->expr_);
   return ret;
 }
 
@@ -2516,7 +2543,8 @@ int ObDMLResolver::extract_var_init_exprs(ObSelectStmt *ref_query, ObIArray<ObRa
 
 int ObDMLResolver::resolve_generate_table_item(ObSelectStmt *ref_query,
                                                const ObString &alias_name,
-                                               TableItem *&tbl_item)
+                                               TableItem *&tbl_item,
+                                               uint64_t bound_id)
 {
   int ret = OB_SUCCESS;
   TableItem *item = NULL;
@@ -2531,15 +2559,15 @@ int ObDMLResolver::resolve_generate_table_item(ObSelectStmt *ref_query,
              && OB_FAIL(dml_stmt->generate_anonymous_view_name(*allocator_, used_alias_name))) {
   } else {
     item->ref_query_ = ref_query;
-    item->table_id_ = generate_table_id();
+    item->table_id_ = bound_id == OB_INVALID_ID ? generate_table_id() : bound_id;
     item->table_name_ = used_alias_name;
     item->alias_name_ = used_alias_name;
     item->type_ = TableItem::GENERATED_TABLE;
     item->is_view_table_ = false;
-    if (OB_FAIL(dml_stmt->add_table_item(session_info_, item, params_.have_same_table_name_))) {
-    } else {
-      tbl_item = item;
-    }
+    ret = bound_id == OB_INVALID_ID
+        ? dml_stmt->add_table_item(session_info_, item, params_.have_same_table_name_)
+        : dml_stmt->add_bound_table_item(*item);
+    OX(tbl_item = item);
   }
   return ret;
 }
@@ -4303,12 +4331,6 @@ int ObDMLResolver::resolve_limit_clause(const peg::Node *node, bool disable_offs
 // eg: select 1 from t1 where c1 in (select d1 from t2 order by c1); --error
 // If subquery contains both fetch clause, then order by is allowed:
 // eg: select 1 from t1 where c1 in (select d1 from t2 order by c1 fetch next 1 rows only); --right
-int ObDMLResolver::check_order_by_for_subquery_stmt(const ObSubQueryInfo &info)
-{
-  int ret = OB_SUCCESS;
-  return ret;
-}
-
 int ObDMLResolver::check_stmt_order_by(const ObSelectStmt *stmt)
 {
   int ret = OB_SUCCESS;
@@ -4378,46 +4400,41 @@ int ObDMLResolver::resolve_subquery_info(const ObIArray<ObSubQueryInfo> &subquer
 int ObDMLResolver::do_resolve_subquery_info(const ObSubQueryInfo &subquery_info, ObChildStmtResolver &child_resolver)
 {
   int ret = OB_SUCCESS;
-  ObDMLStmt *stmt = get_stmt();
-  ObSelectStmt *sub_stmt = NULL;
-
   if (OB_ISNULL(subquery_info.sub_query_) || OB_ISNULL(subquery_info.ref_expr_)) {
     ret = OB_ERR_UNEXPECTED;
     LOG_WARN("subquery info is invalid", K_(subquery_info.sub_query), K_(subquery_info.ref_expr));
   } else if (OB_UNLIKELY(peg::NodeKind::Select != subquery_info.sub_query_->kind())) {
     ret = OB_ERR_ILLEGAL_TYPE;
     LOG_WARN("Unknown statement type in subquery", "stmt_type", static_cast<int32_t>(subquery_info.sub_query_->kind()));
-  }
-
-  if (OB_FAIL(ret)) {
   } else if (OB_FAIL(child_resolver.resolve_child_stmt(*(subquery_info.sub_query_)))) {
   } else {
-    sub_stmt = child_resolver.get_child_stmt();
-    subquery_info.ref_expr_->set_output_column(sub_stmt->get_select_item_size());
-    // Save the result type of subquery select item to ObUnaryRef
-    for (int64_t i = 0; OB_SUCC(ret) && i < sub_stmt->get_select_item_size(); ++i) {
-      ObRawExpr *target_expr = sub_stmt->get_select_item(i).expr_;
-      if (OB_ISNULL(target_expr)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        const ObRawExprResType &column_type = target_expr->get_result_type();
-        if (OB_FAIL(subquery_info.ref_expr_->add_column_type(column_type))) {
-        } else if (column_type.is_lob_storage()) {
-          ObRawExprResType &last_item = subquery_info.ref_expr_->get_column_types().
-                                     at(subquery_info.ref_expr_->get_column_types().count() - 1);
-          last_item.set_has_lob_header();
-        }
+    ObSelectStmt *query = child_resolver.get_child_stmt();
+    CK(OB_NOT_NULL(query));
+    OZ(attach_subquery(*subquery_info.ref_expr_, *query));
+  }
+  return ret;
+}
+
+int ObDMLResolver::attach_subquery(ObQueryRefRawExpr &reference, ObSelectStmt &query)
+{
+  int ret = OB_SUCCESS;
+  ObDMLStmt *stmt = get_stmt();
+  CK(OB_NOT_NULL(stmt));
+  reference.set_output_column(query.get_select_item_size());
+  for (int64_t i = 0; OB_SUCC(ret) && i < query.get_select_item_size(); ++i) {
+    const ObRawExpr *target = query.get_select_item(i).expr_;
+    CK(OB_NOT_NULL(target));
+    if (OB_SUCC(ret)) {
+      const ObRawExprResType &type = target->get_result_type();
+      OZ(reference.add_column_type(type));
+      if (OB_SUCC(ret) && type.is_lob_storage()) {
+        auto &types = reference.get_column_types();
+        types.at(types.count() - 1).set_has_lob_header();
       }
     }
   }
-  if (OB_SUCC(ret)) {
-    subquery_info.ref_expr_->set_ref_stmt(sub_stmt);
-    if (OB_FAIL(stmt->add_subquery_ref(const_cast<ObSubQueryInfo&>(subquery_info).ref_expr_))) {
-    } else {
-      if (OB_FAIL(check_order_by_for_subquery_stmt(subquery_info))) {
-      }
-    }
-  }
+  OX(reference.set_ref_stmt(&query));
+  OZ(stmt->add_subquery_ref(&reference));
   return ret;
 }
 
@@ -6029,6 +6046,19 @@ int ObDMLResolver::resolve_function_table_column_item_sys_func(const TableItem &
 
 //
 // columns with is json constraint should set_strict_json_column > 00
+
+int ObDMLResolver::lower_derived_column(const TableItem &table, uint64_t ordinal, ObRawExpr *&expr)
+{
+  int ret = OB_SUCCESS;
+  ColumnItem *column = nullptr;
+  CK(OB_NOT_NULL(table.ref_query_));
+  CK(ordinal < static_cast<uint64_t>(table.ref_query_->get_select_item_size()));
+  OZ(resolve_generated_table_column_item(table, ObString(), column, get_stmt(),
+       OB_APP_MIN_COLUMN_ID + ordinal, ordinal));
+  CK(OB_NOT_NULL(column));
+  OX(expr = column->expr_);
+  return ret;
+}
 
 int ObDMLResolver::resolve_generated_table_column_item(const TableItem &table_item,
                                                        const common::ObString &column_name,
@@ -8386,92 +8416,71 @@ int ObDMLResolver::init_cte_resolver(ObSelectResolver &select_resolver,
 int ObDMLResolver::add_fake_schema(ObSelectStmt *left_stmt)
 {
   int ret = OB_SUCCESS;
-  ObString tblname = cte_ctx_.current_cte_table_name_;
-  ObTableSchema *tbl_schema = static_cast<ObTableSchema *>(allocator_->alloc(sizeof(ObTableSchema)));
+  ObString name = cte_ctx_.current_cte_table_name_;
   ObNameCaseMode case_mode = OB_NAME_CASE_INVALID;
-  if (OB_ISNULL(left_stmt)
-      || OB_ISNULL(tbl_schema)) {
+  ObTableSchema *schema = nullptr;
+  if (OB_ISNULL(left_stmt)) {
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(session_info_->get_name_case_mode(case_mode))) {
   } else {
     if (OB_LOWERCASE_AND_INSENSITIVE == case_mode) {
-      ObCharset::casedn(CS_TYPE_UTF8MB4_GENERAL_CI, tblname);
+      ObCharset::casedn(CS_TYPE_UTF8MB4_GENERAL_CI, name);
     }
-    tbl_schema = new (tbl_schema) ObTableSchema(allocator_);
-    tbl_schema->set_table_type(USER_TABLE);
-    tbl_schema->set_table_name(tblname);
-    //muhang magic number 50000 below is the user table
-    int64_t magic_table_id = generate_cte_table_id();
-    int64_t magic_db_id = common::OB_CTE_DATABASE_ID;
-    int64_t magic_col_id = generate_cte_column_base_id();
-    tbl_schema->set_table_id(magic_table_id);
-    
-    tbl_schema->set_database_id(magic_db_id);
+    OZ(make_recursive_cte_schema(name, *left_stmt, cte_ctx_.cte_col_names_, schema));
+    OZ(schema_checker_->add_fake_cte_schema(schema));
+  }
+  return ret;
+}
 
-    //cte view
-    if (OB_SUCC(ret)) {
-      ObSelectStmt *select_stmt = left_stmt;
-      if (OB_ISNULL(select_stmt)) {
-        ret = OB_INVALID_ARGUMENT;
-      } else if (cte_ctx_.cte_col_names_.count() != select_stmt->get_select_item_size()) {
-        if (cte_ctx_.cte_col_names_.empty()) {
-          ret = OB_ERR_NEED_COLUMN_ALIAS_LIST_IN_RECURSIVE_CTE;
-        } else {
-          ret = OB_ERR_CTE_COLUMN_NUMBER_NOT_MATCH;
-        }
-      } else {
-        for (int64_t i = 0; OB_SUCC(ret) && i < select_stmt->get_select_item_size(); ++i) {
-          ObRawExpr *&expr = select_stmt->get_select_item(i).expr_;
-          ObColumnSchemaV2 *new_col = static_cast<ObColumnSchemaV2 *>(
-            allocator_->alloc(sizeof(ObColumnSchemaV2)));
-          if (OB_ISNULL(expr)) {
-            ret = OB_ERR_UNEXPECTED;
-          } else if (OB_ISNULL(new_col)) {
-            ret = OB_ALLOCATE_MEMORY_FAILED;
-          } else if (expr->get_result_type().is_null()) {
-            ObRawExpr *new_expr = NULL;
-            ObRawExprResType bin_type;
-            bin_type.set_binary();
-            bin_type.set_length(0);
-            bin_type.set_collation_level(CS_LEVEL_IMPLICIT);
-            if (OB_FAIL(ObRawExprUtils::try_add_cast_expr_above(params_.expr_factory_,
-                                                                session_info_,
-                                                                *expr,
-                                                                bin_type,
-                                                                new_expr))) {
-            } else if (expr == new_expr) {
-              /*do nothing*/
-            } else if (OB_FAIL(new_expr->add_flag(IS_INNER_ADDED_EXPR))) {
-            } else {
-              expr = new_expr;
-            }
-          }
-          if (OB_SUCC(ret)) {
-            new_col = new (new_col) ObColumnSchemaV2(allocator_);
-            new_col->set_column_name(cte_ctx_.cte_col_names_.at(i));
-            
-            new_col->set_table_id(magic_table_id);
-            new_col->set_column_id(magic_col_id + i);
-            new_col->set_meta_type(expr->get_result_type());
-            new_col->set_accuracy(expr->get_accuracy());
-            new_col->set_collation_type(expr->get_collation_type());
-            new_col->add_column_flag(CTE_GENERATED_COLUMN_FLAG);
-            if (OB_FAIL(ObDDLResolver::fill_column_with_subschema(*expr, *session_info_, *new_col))) {
-            } else if (OB_FAIL(tbl_schema->add_column(*new_col))) {
-              if (OB_ERR_COLUMN_DUPLICATE == ret) {
-                ObString &name = cte_ctx_.cte_col_names_.at(i);
-                LOG_USER_ERROR(OB_ERR_COLUMN_DUPLICATE, name.length(), name.ptr());
-              }
-            }
-            // Because table schema internally performs a deep copy once, so this must be released externally
-            allocator_->free(new_col);
-            //ob_free(new_col);
-          }
+int ObDMLResolver::make_recursive_cte_schema(const ObString &name, ObSelectStmt &anchor,
+                                             const ObIArray<ObString> &columns,
+                                             ObTableSchema *&schema)
+{
+  int ret = OB_SUCCESS;
+  void *buf = nullptr;
+  if (columns.count() != anchor.get_select_item_size()) {
+    ret = columns.empty() ? OB_ERR_NEED_COLUMN_ALIAS_LIST_IN_RECURSIVE_CTE
+                          : OB_ERR_CTE_COLUMN_NUMBER_NOT_MATCH;
+  } else if (OB_ISNULL(buf = allocator_->alloc(sizeof(ObTableSchema)))) {
+    ret = OB_ALLOCATE_MEMORY_FAILED;
+  } else {
+    schema = new (buf) ObTableSchema(allocator_);
+    schema->set_table_type(USER_TABLE);
+    OZ(schema->set_table_name(name));
+    const uint64_t table_id = generate_cte_table_id();
+    const uint64_t first_column = generate_cte_column_base_id();
+    schema->set_table_id(table_id);
+    schema->set_database_id(OB_CTE_DATABASE_ID);
+    for (int64_t i = 0; OB_SUCC(ret) && i < columns.count(); ++i) {
+      ObRawExpr *&expr = anchor.get_select_item(i).expr_;
+      CK(OB_NOT_NULL(expr));
+      if (OB_SUCC(ret) && expr->get_result_type().is_null()) {
+        ObRawExpr *cast = nullptr;
+        ObRawExprResType type;
+        type.set_binary();
+        type.set_length(0);
+        type.set_collation_level(CS_LEVEL_IMPLICIT);
+        OZ(ObRawExprUtils::try_add_cast_expr_above(params_.expr_factory_,
+                                                  session_info_, *expr, type, cast));
+        if (OB_SUCC(ret) && expr != cast) {
+          OZ(cast->add_flag(IS_INNER_ADDED_EXPR));
+          OX(expr = cast);
         }
       }
-    }
-    if (OB_SUCC(ret)) {
-      if (OB_FAIL(schema_checker_->add_fake_cte_schema(tbl_schema))) {
+      if (OB_SUCC(ret)) {
+        ObColumnSchemaV2 column(allocator_);
+        OZ(column.set_column_name(columns.at(i)));
+        column.set_table_id(table_id);
+        column.set_column_id(first_column + i);
+        column.set_meta_type(expr->get_result_type());
+        column.set_accuracy(expr->get_accuracy());
+        column.set_collation_type(expr->get_collation_type());
+        column.add_column_flag(CTE_GENERATED_COLUMN_FLAG);
+        OZ(ObDDLResolver::fill_column_with_subschema(*expr, *session_info_, column));
+        if (OB_SUCC(ret) && OB_FAIL(schema->add_column(column)) && ret == OB_ERR_COLUMN_DUPLICATE) {
+          const ObString &name = columns.at(i);
+          LOG_USER_ERROR(OB_ERR_COLUMN_DUPLICATE, name.length(), name.ptr());
+        }
       }
     }
   }
@@ -8718,8 +8727,6 @@ int ObDMLResolver::resolve_with_clause_subquery(const peg::Node &parse_tree, Tab
 
   /*First set opt alias col */
   TableItem *item = NULL;
-  ObString search_pseudo_column_name;
-  ObString cycle_pseudo_column_name;
   ObString table_name;
   ObDMLStmt *stmt = get_stmt();
   ObSelectStmt *ref_stmt = NULL;
@@ -8752,7 +8759,7 @@ int ObDMLResolver::resolve_with_clause_subquery(const peg::Node &parse_tree, Tab
     }
   }
   if (OB_SUCC(ret)) {
-    OZ( select_resolver.get_current_recursive_cte_table(ref_stmt) );
+    OZ(ObSelectResolver::validate_recursive_cte_reference(*ref_stmt));
     OZ ( schema_checker_->remove_tmp_cte_schemas(select_resolver.cte_ctx_.get_current_cte_table_name()) );
   }
   return ret;

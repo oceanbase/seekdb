@@ -14,7 +14,7 @@
 
 #define USING_LOG_PREFIX SQL_RESV
 #include "sql/resolver/dml/ob_select_resolver.h"
-#include "sql/resolver/parameterization_result.h"
+#include "sql/resolver/dml/sql_binding_adapter.h"
 #include "sql/resolver/cmd/ob_load_data_stmt.h"
 #include "sql/engine/cmd/ob_load_data_parser.h"
 #include "sql/code_generator/ob_column_index_provider.h"
@@ -27,23 +27,58 @@ namespace oceanbase::sql {
 using namespace common;
 
 namespace {
-int resolve_output_size(const peg::Node &node, int64_t &size)
+int set_output_literal(ObIAllocator &allocator, const ObString &text,
+                       ObCollationType collation, ObObj &value)
 {
   int ret = OB_SUCCESS;
-  size = 0;
-  const auto literal = peg::expression_literal(node);
-  if (literal.kind != peg::LiteralKind::String) {
-    uint64_t integer = 0;
-    OZ(ObResolverUtils::resolve_unsigned_integer(node, "Output size", integer));
-    OX(size = static_cast<int64_t>(integer));
+  ObString owned;
+  OZ(ob_write_string(allocator, text, owned));
+  OX(value.set_varchar(owned));
+  OX(value.set_collation_type(collation));
+  return ret;
+}
+
+int set_output_charset(const ObString &charset, ObSelectIntoItem &item)
+{
+  int ret = OB_SUCCESS;
+  const auto charset_type = ObCharset::charset_type(charset.trim());
+  if (charset_type == CHARSET_INVALID) {
+    ret = OB_ERR_UNKNOWN_CHARSET;
+    LOG_USER_ERROR(OB_ERR_UNKNOWN_CHARSET, charset.length(), charset.ptr());
+  } else if (charset_type == CHARSET_UTF16) {
+    ret = OB_NOT_SUPPORTED;
+    LOG_USER_ERROR(OB_NOT_SUPPORTED, "upload data using utf16");
   } else {
-    ObSqlString text;
-    bool valid = false;
-    if (OB_FAIL(text.append(syntax_text(literal.text).ptr(), literal.text.size()))) {
-    } else {
-      size = ObConfigCapacityParser::get(text.ptr(), valid, false, true);
-      if (!valid) { ret = OB_ERR_PARSE_SQL; }
+    item.cs_type_ = ObCharset::get_default_collation(charset_type);
+  }
+  return ret;
+}
+
+int lower_file_size(const binding::FileSettingBinding &setting, int64_t &size)
+{
+  using Kind = binding::FileSizeKind;
+  int ret = OB_SUCCESS;
+  switch (setting.size) {
+    case Kind::Bytes:
+      size = setting.integer;
+      break;
+    case Kind::Capacity: {
+      ObSqlString text;
+      bool valid = false;
+      const auto bytes = rust::Slice<const uint8_t>(setting.text.data(), setting.text.size());
+      const ObString value = syntax_text(bytes);
+      OZ(text.append(value.ptr(), value.length()));
+      OX(size = ObConfigCapacityParser::get(text.ptr(), valid, false, true));
+      if (OB_SUCC(ret) && !valid) { ret = OB_ERR_PARSE_SQL; }
+      break;
     }
+    case Kind::InvalidInteger:
+      ret = OB_INVALID_ARGUMENT;
+      _LOG_USER_MSG(USER_ERROR, OB_INVALID_ARGUMENT, "%s requires an unsigned integer", "Output size");
+      break;
+    case Kind::Negative:
+      size = -1;
+      break;
   }
   if (OB_SUCC(ret) && size < 0) {
     ret = OB_INVALID_ARGUMENT;
@@ -53,309 +88,210 @@ int resolve_output_size(const peg::Node &node, int64_t &size)
 }
 }
 
-int ObSelectResolver::resolve_output_literal(const peg::Node &node, ObObj &value)
+int ObSelectResolver::lower_bound_file_output(const binding::FileOutputBinding &output,
+                                              ObSelectIntoItem &item)
 {
+  using Kind = binding::FileFieldKind;
   int ret = OB_SUCCESS;
-  const ParameterBinding *binding = params_.parameterization_ == nullptr
-      ? nullptr : params_.parameterization_->find(&node);
-  if (binding != nullptr) {
-    value.set_unknown(binding->parameter_index);
-  } else {
-    const auto literal = peg::expression_literal(node);
-    ObString owned;
-    if (literal.binary_notation != peg::BinaryNotation::None) {
-      const auto bytes = peg::decode_binary_literal(literal.text, literal.binary_notation);
-      OZ(ob_write_string(*allocator_,
-          ObString(bytes.size(), reinterpret_cast<const char *>(bytes.data())), owned));
-      value.set_varchar(owned);
-      value.set_collation_type(CS_TYPE_BINARY);
+  item.into_type_ = output.dumpfile ? T_INTO_DUMPFILE : T_INTO_OUTFILE;
+  item.is_optional_ = output.optionally_enclosed;
+  const auto collation = params_.session_info_->get_local_collation_connection();
+  for (const auto &field : output.fields) {
+    if (OB_FAIL(ret)) { break; }
+    ObObj value;
+    if (field.parameter >= 0) {
+      value.set_unknown(field.parameter);
     } else {
-      OZ(ob_write_string(*allocator_, syntax_text(literal.text), owned));
-      value.set_varchar(owned);
-      value.set_collation_type(params_.session_info_->get_local_collation_connection());
+      const auto bytes = rust::Slice<const uint8_t>(field.bytes.data(), field.bytes.size());
+      OZ(set_output_literal(*allocator_, syntax_text(bytes), field.binary ? CS_TYPE_BINARY : collation, value));
     }
-  }
-  return ret;
-}
-
-int ObSelectResolver::resolve_output_fields(rust::Slice<const peg::Node> fields, ObSelectIntoItem &into_item)
-{
-  int ret = OB_SUCCESS;
-  for (const auto &node : fields) {
-    const auto option = peg::load_format_option(node);
-    if (option.kind == peg::LoadFormatKind::FieldTerminated) {
-      // A later TERMINATED BY replaces the preceding field-option error in the legacy resolver.
-      ret = resolve_output_literal(option.value, into_item.field_str_);
-    } else {
-      ObObj value;
-      const int copy_ret = resolve_output_literal(option.value, value);
-      if (copy_ret != OB_SUCCESS) {
-        ret = copy_ret;
-      } else if (value.get_string().length() > 1) {
-        ret = OB_WRONG_FIELD_TERMINATORS;
-      } else {
+    switch (field.kind) {
+      case Kind::Name: {
+        OX(item.outfile_name_ = value);
+        if (output.has_charset) {
+          const auto bytes = rust::Slice<const uint8_t>(output.charset.data(), output.charset.size());
+          OZ(set_output_charset(syntax_text(bytes), item));
+        }
+        break;
+      }
+      case Kind::FieldTerminated:
+        OX(item.field_str_ = value);
+        break;
+      case Kind::LineTerminated:
+        OX(item.line_str_ = value);
+        break;
+      case Kind::Enclosed:
+      case Kind::Escaped:
         value.meta_.set_char();
-        value.set_collation_type(params_.session_info_->get_local_collation_connection());
-        if (option.kind == peg::LoadFormatKind::Escaped) {
-          into_item.escaped_cht_ = value;
-        } else {
-          into_item.closed_cht_ = value;
-        }
-      }
-      if (option.kind == peg::LoadFormatKind::OptionallyEnclosed) {
-        into_item.is_optional_ = true;
-      }
+        value.set_collation_type(collation);
+        OX((field.kind == Kind::Enclosed ? item.closed_cht_ : item.escaped_cht_) = value);
+        break;
     }
   }
-  return ret;
-}
-
-int ObSelectResolver::resolve_output_file_options(rust::Slice<const peg::Node> options,
-                                                  ObSelectIntoItem &into_item)
-{
-  int ret = OB_SUCCESS;
-  for (const auto &node : options) {
+  if (OB_SUCC(ret) && output.invalid_delimiter) {
+    ret = OB_WRONG_FIELD_TERMINATORS;
+  }
+  if (OB_SUCC(ret) && !output.csv.empty()) {
+    OZ(lower_bound_csv(output.csv, item));
+  }
+  for (const auto &option : output.options) {
     if (OB_FAIL(ret)) { break; }
-    const auto option = peg::file_option(node);
     switch (option.kind) {
-      case peg::FileOptionKind::Single:
-        into_item.is_single_ = peg::expression_literal(option.value).integer;
+      case binding::FileSettingKind::Single:
+        item.is_single_ = option.integer != 0;
         break;
-      case peg::FileOptionKind::MaxFileSize:
-        OZ(resolve_output_size(option.value, into_item.max_file_size_));
+      case binding::FileSettingKind::MaxSize:
+        OZ(lower_file_size(option, item.max_file_size_));
         break;
-      case peg::FileOptionKind::BufferSize:
-        OZ(resolve_output_size(option.value, into_item.buffer_size_));
+      case binding::FileSettingKind::BufferSize:
+        OZ(lower_file_size(option, item.buffer_size_));
         break;
-      default:
-        ret = OB_ERR_UNEXPECTED;
     }
   }
   return ret;
 }
 
-int ObSelectResolver::resolve_file_output(const peg::FileOutputDefinition &output,
-                                          ObSelectIntoItem &into_item)
+int ObSelectResolver::lower_bound_csv(const rust::Vec<binding::CsvSettingBinding> &settings,
+                                    ObSelectIntoItem &item)
 {
+  using Kind = binding::CsvSettingKind;
   int ret = OB_SUCCESS;
-  if (OB_ISNULL(params_.session_info_) || OB_ISNULL(params_.expr_factory_)) {
-    ret = OB_ERR_UNEXPECTED;
-  }
-  OZ(resolve_output_literal(output.filename, into_item.outfile_name_));
-  if (OB_SUCC(ret) && !output.external_format.empty()) {
-    OZ(resolve_output_format(output.external_format, into_item));
-  } else if (OB_SUCC(ret)) {
-    if (output.has_charset) {
-      ObCharsetType charset_type = CHARSET_INVALID;
-      const ObString charset(syntax_text(output.charset));
-      if (CHARSET_INVALID == (charset_type = ObCharset::charset_type(charset.trim()))) {
-        ret = OB_ERR_UNKNOWN_CHARSET;
-        LOG_USER_ERROR(OB_ERR_UNKNOWN_CHARSET, charset.length(), charset.ptr());
-      } else if (CHARSET_UTF16 == charset_type) {
-        ret = OB_NOT_SUPPORTED;
-        LOG_USER_ERROR(OB_NOT_SUPPORTED, "upload data using utf16");
-      } else {
-        into_item.cs_type_ = ObCharset::get_default_collation(charset_type);
-      }
-    }
-    OZ(resolve_output_fields(output.fields, into_item));
-    if (OB_SUCC(ret)) {
-      for (const auto &node : output.lines) {
-        const auto option = peg::load_format_option(node);
-        if (option.kind == peg::LoadFormatKind::LineTerminated) {
-          ret = resolve_output_literal(option.value, into_item.line_str_);
-        }
-        // LINES STARTING BY is accepted but unused by the SELECT INTO executor.
-      }
-    }
-  }
-  OZ(resolve_output_file_options(output.file_options, into_item));
-  return ret;
-}
-
-int ObSelectResolver::resolve_output_format(rust::Slice<const peg::Node> options,
-                                            ObSelectIntoItem &into_item)
-{
-  int ret = OB_SUCCESS;
-  bool has_type = false;
-  bool has_charset = false;
   ObExternalFileFormat format;
-  for (const auto &node : options) {
-    if (OB_FAIL(ret)) { break; }
-    const auto kind = peg::external_format_option(node).kind;
-    if (kind == peg::ExternalFormatKind::Type || kind == peg::ExternalFormatKind::Encoding) {
-      OZ(resolve_output_format_option(node, format));
-      has_type |= kind == peg::ExternalFormatKind::Type;
-      has_charset |= kind == peg::ExternalFormatKind::Encoding;
-    }
-  }
-  if (OB_FAIL(ret)) {
-  } else if (!has_type) {
-    ret = OB_NOT_SUPPORTED;
-    LOG_USER_ERROR(OB_NOT_SUPPORTED, "format without type");
-  } else if (format.format_type_ != ObExternalFileFormat::CSV_FORMAT) {
-    ret = OB_NOT_SUPPORTED;
-    LOG_USER_ERROR(OB_NOT_SUPPORTED, "this format type");
-  } else {
-    const ObCollationType collation = has_charset
-        ? ObCharset::get_default_collation(format.csv_format_.cs_type_)
-        : ObCharset::get_system_collation();
-    OZ(format.csv_format_.init_format(ObDataInFileStruct(), 0, collation));
-  }
-  for (const auto &node : options) {
-    if (OB_FAIL(ret)) { break; }
-    const auto kind = peg::external_format_option(node).kind;
-    if (kind != peg::ExternalFormatKind::Type && kind != peg::ExternalFormatKind::Encoding) {
-      OZ(resolve_output_format_option(node, format));
-    }
-  }
-  OZ(format.to_string_with_alloc(into_item.external_properties_, *allocator_, true));
-  return ret;
-}
-
-int ObSelectResolver::resolve_output_format_option(const peg::Node &node, ObExternalFileFormat &format)
-{
-  int ret = OB_SUCCESS;
-  const auto option = peg::external_format_option(node);
-  const auto text = option.value.text();
-  ObString string_value(syntax_text(text));
   auto &csv = format.csv_format_;
   auto &origin = format.origin_file_format_str_;
-  switch (option.kind) {
-    case peg::ExternalFormatKind::Type: {
-      const ObString name = string_value.trim_space_only();
-      for (int i = 0; i < ObExternalFileFormat::MAX_FORMAT; ++i) {
-        if (ObExternalFileFormat::FORMAT_TYPE_STR[i] != nullptr
-            && name.case_compare(ObExternalFileFormat::FORMAT_TYPE_STR[i]) == 0) {
-          format.format_type_ = static_cast<ObExternalFileFormat::FormatType>(i);
-          break;
+  ObCollationType collation = ObCharset::get_system_collation();
+  for (const auto &setting : settings) {
+    if (OB_FAIL(ret)) { break; }
+    const auto bytes = rust::Slice<const uint8_t>(setting.text.data(), setting.text.size());
+    const ObString text = syntax_text(bytes);
+    switch (setting.kind) {
+      case Kind::Encoding: {
+        const ObCharsetType charset = ObCharset::charset_type(text);
+        if (charset == CHARSET_INVALID) {
+          ret = OB_ERR_UNSUPPORTED_CHARACTER_SET;
+          LOG_USER_ERROR(OB_ERR_UNSUPPORTED_CHARACTER_SET);
+        } else {
+          collation = ObCharset::get_default_collation(charset);
         }
+        break;
       }
-      if (format.format_type_ == ObExternalFileFormat::INVALID_FORMAT) {
+      case Kind::Defaults:
+        format.format_type_ = ObExternalFileFormat::CSV_FORMAT;
+        OZ(csv.init_format(ObDataInFileStruct(), 0, collation));
+        break;
+      case Kind::FieldTerminator:
+        CK(OB_NOT_NULL(setting.expression), OB_NOT_NULL(setting.origin));
+        OZ(resolve_output_format_string(*setting.expression, csv.cs_type_, csv.field_term_str_));
+        if (OB_SUCC(ret) && csv.field_term_str_.empty()) {
+          ret = OB_INVALID_ARGUMENT;
+        }
+        OX(origin.origin_field_term_str_ = params_.syntax_->source(*setting.origin));
+        break;
+      case Kind::LineTerminator:
+        CK(OB_NOT_NULL(setting.expression), OB_NOT_NULL(setting.origin));
+        OZ(resolve_output_format_string(*setting.expression, csv.cs_type_, csv.line_term_str_));
+        OX(origin.origin_line_term_str_ = params_.syntax_->source(*setting.origin));
+        break;
+      case Kind::Escape:
+      case Kind::Enclosure: {
+        ObString value;
+        const bool escape = setting.kind == Kind::Escape;
+        CK(OB_NOT_NULL(setting.expression), OB_NOT_NULL(setting.origin));
+        OZ(resolve_output_format_string(*setting.expression, csv.cs_type_, value));
+        if (OB_SUCC(ret) && value.length() > 1) {
+          if (escape) {
+            ret = OB_ERR_INVALID_ESCAPE_CHAR_LENGTH;
+            LOG_USER_ERROR(OB_ERR_INVALID_ESCAPE_CHAR_LENGTH);
+          } else {
+            ret = OB_WRONG_FIELD_TERMINATORS;
+            LOG_USER_ERROR(OB_WRONG_FIELD_TERMINATORS);
+          }
+        } else if (OB_SUCC(ret)) {
+          const int64_t character = value.empty() ? INT64_MAX : value.ptr()[0];
+          if (escape) {
+            csv.field_escaped_char_ = character;
+            origin.origin_field_escaped_str_ = params_.syntax_->source(*setting.origin);
+          } else {
+            csv.field_enclosed_char_ = character;
+            csv.is_optional_ = setting.integer != 0;
+            origin.origin_field_enclosed_str_ = params_.syntax_->source(*setting.origin);
+          }
+        }
+        break;
+      }
+      case Kind::NullIf:
+        CK(OB_NOT_NULL(setting.origin));
+        OZ(csv.null_if_.allocate_array(*allocator_, setting.values.size()));
+        for (size_t i = 0; OB_SUCC(ret) && i < setting.values.size(); ++i) {
+          const auto *expression = setting.values[i].expression;
+          CK(OB_NOT_NULL(expression));
+          OZ(resolve_output_format_string(*expression, csv.cs_type_, csv.null_if_.at(i)));
+        }
+        OX(origin.origin_null_if_str_ = params_.syntax_->source(*setting.origin));
+        break;
+      case Kind::SkipHeader:
+        csv.skip_header_lines_ = setting.integer;
+        break;
+      case Kind::ParseHeader:
+        csv.parse_header_ = setting.integer != 0;
+        break;
+      case Kind::SkipBlankLines:
+        csv.skip_blank_lines_ = setting.integer != 0;
+        break;
+      case Kind::TrimSpace:
+        csv.trim_space_ = setting.integer != 0;
+        break;
+      case Kind::EmptyFieldAsNull:
+        csv.empty_field_as_null_ = setting.integer != 0;
+        break;
+      case Kind::IgnoreLastEmptyColumn:
+        csv.ignore_last_empty_col_ = setting.integer != 0;
+        break;
+      case Kind::Compression:
+        OZ(compression_algorithm_from_string(text.trim(), csv.compression_algorithm_));
+        break;
+      case Kind::Hex:
+        csv.binary_format_ = ObCSVGeneralFormat::ObCSVBinaryFormat::HEX;
+        break;
+      case Kind::Base64:
+        csv.binary_format_ = ObCSVGeneralFormat::ObCSVBinaryFormat::BASE64;
+        break;
+      case Kind::FileExtension:
+        csv.file_extension_ = text;
+        break;
+      case Kind::UnknownFormat: {
         ObSqlString message;
-        message.append_fmt("format '%.*s'", name.length(), name.ptr());
+        message.append_fmt("format '%.*s'", text.length(), text.ptr());
         ret = OB_NOT_SUPPORTED;
         LOG_USER_ERROR(OB_NOT_SUPPORTED, message.ptr());
+        break;
       }
-      break;
-    }
-    case peg::ExternalFormatKind::Encoding: {
-      const ObCharsetType charset = ObCharset::charset_type(string_value.trim_space_only());
-      if (charset == CHARSET_INVALID) {
-        ret = OB_ERR_UNSUPPORTED_CHARACTER_SET;
-        LOG_USER_ERROR(OB_ERR_UNSUPPORTED_CHARACTER_SET);
-      } else {
-        csv.cs_type_ = charset;
-      }
-      break;
-    }
-    case peg::ExternalFormatKind::FieldTerminated:
-      OZ(resolve_output_format_string(option.value, csv.cs_type_, csv.field_term_str_));
-      if (OB_SUCC(ret) && csv.field_term_str_.empty()) {
+      case Kind::MissingFormatType:
+        ret = OB_NOT_SUPPORTED;
+        LOG_USER_ERROR(OB_NOT_SUPPORTED, "format without type");
+        break;
+      case Kind::InvalidSkipHeader:
         ret = OB_INVALID_ARGUMENT;
-      }
-      if (OB_SUCC(ret)) { origin.origin_field_term_str_ = params_.syntax_->source(node); }
-      break;
-    case peg::ExternalFormatKind::LineTerminated:
-      OZ(resolve_output_format_string(option.value, csv.cs_type_, csv.line_term_str_));
-      if (OB_SUCC(ret)) { origin.origin_line_term_str_ = params_.syntax_->source(node); }
-      break;
-    case peg::ExternalFormatKind::Escaped: {
-      ObString value;
-      OZ(resolve_output_format_string(option.value, csv.cs_type_, value));
-      if (OB_SUCC(ret) && value.length() > 1) {
-        ret = OB_ERR_INVALID_ESCAPE_CHAR_LENGTH;
-        LOG_USER_ERROR(OB_ERR_INVALID_ESCAPE_CHAR_LENGTH);
-      } else if (OB_SUCC(ret)) {
-        csv.field_escaped_char_ = value.empty() ? INT64_MAX : value.ptr()[0];
-        origin.origin_field_escaped_str_ = params_.syntax_->source(node);
-      }
-      break;
-    }
-    case peg::ExternalFormatKind::Enclosed:
-    case peg::ExternalFormatKind::OptionallyEnclosed: {
-      ObString value;
-      OZ(resolve_output_format_string(option.value, csv.cs_type_, value));
-      if (OB_SUCC(ret) && value.length() > 1) {
-        ret = OB_WRONG_FIELD_TERMINATORS;
-        LOG_USER_ERROR(OB_WRONG_FIELD_TERMINATORS);
-      } else if (OB_SUCC(ret)) {
-        csv.field_enclosed_char_ = value.empty() ? INT64_MAX : value.ptr()[0];
-        csv.is_optional_ = option.kind == peg::ExternalFormatKind::OptionallyEnclosed;
-        origin.origin_field_enclosed_str_ = params_.syntax_->source(node);
-      }
-      break;
-    }
-    case peg::ExternalFormatKind::SkipHeader: {
-      uint64_t lines = 0;
-      OZ(ObResolverUtils::resolve_unsigned_integer(option.value, "SKIP_HEADER", lines));
-      OX(csv.skip_header_lines_ = lines);
-      if (OB_SUCC(ret) && csv.parse_header_ && csv.skip_header_lines_ > 0) {
+        _LOG_USER_MSG(USER_ERROR, OB_INVALID_ARGUMENT, "%s requires an unsigned integer", "SKIP_HEADER");
+        break;
+      case Kind::SkipParseHeaderConflict:
         ret = OB_SKIP_PARSE_HEADER_CONFLICT;
         LOG_USER_ERROR(OB_SKIP_PARSE_HEADER_CONFLICT);
-      }
-      break;
-    }
-    case peg::ExternalFormatKind::SkipBlankLines:
-      csv.skip_blank_lines_ = peg::expression_literal(option.value).integer;
-      break;
-    case peg::ExternalFormatKind::TrimSpace:
-      csv.trim_space_ = peg::expression_literal(option.value).integer;
-      break;
-    case peg::ExternalFormatKind::NullIf:
-      OZ(csv.null_if_.allocate_array(*allocator_, option.values.size()));
-      for (size_t i = 0; OB_SUCC(ret) && i < option.values.size(); ++i) {
-        OZ(resolve_output_format_string(option.values[i], csv.cs_type_, csv.null_if_.at(i)));
-      }
-      if (OB_SUCC(ret)) { origin.origin_null_if_str_ = params_.syntax_->source(node); }
-      break;
-    case peg::ExternalFormatKind::EmptyFieldAsNull:
-      csv.empty_field_as_null_ = peg::expression_literal(option.value).integer;
-      break;
-    case peg::ExternalFormatKind::Compression:
-      OZ(compression_algorithm_from_string(string_value.trim(), csv.compression_algorithm_));
-      break;
-    case peg::ExternalFormatKind::BinaryFormat: {
-      const ObString name = string_value.trim();
-      if (name.case_compare("hex") == 0) {
-        csv.binary_format_ = ObCSVGeneralFormat::ObCSVBinaryFormat::HEX;
-      } else if (name.case_compare("base64") == 0) {
-        csv.binary_format_ = ObCSVGeneralFormat::ObCSVBinaryFormat::BASE64;
-      } else {
-        ret = OB_NOT_SUPPORTED;
+        break;
+      case Kind::UnknownBinaryFormat: {
         ObSqlString message;
-        message.append_fmt("%.*s -> binary_format", name.length(), name.ptr());
+        message.append_fmt("%.*s -> binary_format", text.length(), text.ptr());
+        ret = OB_NOT_SUPPORTED;
         LOG_USER_ERROR(OB_NOT_SUPPORTED, message.ptr());
+        break;
       }
-      break;
-    }
-    case peg::ExternalFormatKind::FileExtension: {
-      const ObString extension = string_value.trim_space_only();
-      if (extension.find('/') != nullptr) {
+      case Kind::FileExtensionSeparator:
         ret = OB_INVALID_ARGUMENT;
         LOG_USER_ERROR(OB_INVALID_ARGUMENT, "file_extension can not contain '/'");
-      } else {
-        csv.file_extension_ = extension;
-      }
-      break;
+        break;
     }
-    case peg::ExternalFormatKind::ParseHeader:
-      if (csv.skip_header_lines_ > 0) {
-        ret = OB_SKIP_PARSE_HEADER_CONFLICT;
-        LOG_USER_ERROR(OB_SKIP_PARSE_HEADER_CONFLICT);
-      } else {
-        csv.parse_header_ = peg::expression_literal(option.value).integer;
-        if (csv.parse_header_ && csv.skip_header_lines_ == 0) {
-          csv.skip_header_lines_ = 1;
-        }
-      }
-      break;
-    case peg::ExternalFormatKind::IgnoreLastEmptyColumn:
-      csv.ignore_last_empty_col_ = peg::expression_literal(option.value).integer;
-      break;
-    default:
-      ret = OB_ERR_UNEXPECTED;
   }
+  OZ(format.to_string_with_alloc(item.external_properties_, *allocator_, true));
   return ret;
 }
 

@@ -1,0 +1,84 @@
+SET ob_enable_plan_cache=OFF;
+CREATE TABLE duplicate_target (
+id INT PRIMARY KEY,
+a INT DEFAULT 5,
+b INT DEFAULT 7,
+g INT GENERATED ALWAYS AS (a+b) STORED
+);
+INSERT INTO duplicate_target (id,a,b) VALUES(1,10,20),(2,11,21);
+INSERT INTO duplicate_target (id,a,b) VALUES(1,12,3)
+ON DUPLICATE KEY UPDATE a=VALUES(a)+a,b=a+VALUES(b);
+SELECT id,a,b,g FROM duplicate_target ORDER BY id;
+id	a	b	g
+1	22	25	47
+2	11	21	32
+INSERT INTO duplicate_target (id,a) VALUES(1,17)
+ON DUPLICATE KEY UPDATE a=VALUES(a),b=VALUES(b);
+INSERT INTO duplicate_target SET id=1,a=18
+ON DUPLICATE KEY UPDATE a=VALUES(a),b=a;
+INSERT INTO duplicate_target (id,a) VALUES(2,31) AS incoming(new_id,new_a)
+ON DUPLICATE KEY UPDATE a=incoming.new_a,b=VALUES(a)+a;
+INSERT INTO duplicate_target (id,a) VALUES(2,35) AS incoming ON DUPLICATE KEY UPDATE a=a;
+ERROR 23000: Column 'a' in field list is ambiguous
+INSERT INTO duplicate_target (id,a) VALUES(2,35) AS incoming ON DUPLICATE KEY UPDATE a=VALUES(incoming.a);
+ERROR 42S22: Unknown column 'incoming.a' in 'field list'
+INSERT INTO duplicate_target (id,a) VALUES(2,35) ON DUPLICATE KEY UPDATE g=9;
+ERROR HY000: The value specified for generated column 'g' in table 'duplicate_target' is not allowed
+INSERT INTO duplicate_target (id,a) VALUES(2,35) ON DUPLICATE KEY UPDATE g=9,a=missing;
+ERROR 42S22: Unknown column 'missing' in 'field list'
+CREATE TABLE duplicate_source (id INT PRIMARY KEY, v INT);
+INSERT INTO duplicate_source VALUES(1,40),(2,45);
+INSERT INTO duplicate_target (id,a) SELECT id,60 FROM duplicate_source WHERE id=1
+ON DUPLICATE KEY UPDATE a=VALUES(a);
+INSERT INTO duplicate_target (id,a) SELECT id,60 FROM duplicate_source WHERE id=2
+ON DUPLICATE KEY UPDATE a=duplicate_source.v;
+SELECT id,a,b,g FROM duplicate_target ORDER BY id;
+id	a	b	g
+1	60	18	78
+2	45	62	107
+CREATE TABLE duplicate_peer (id INT PRIMARY KEY, v INT, extra INT);
+INSERT INTO duplicate_peer VALUES(1,50,8),(2,55,9);
+INSERT INTO duplicate_target (id,a) SELECT s.id,3 FROM duplicate_source s
+JOIN duplicate_peer p ON s.id=p.id WHERE s.id=1
+ON DUPLICATE KEY UPDATE a=a+VALUES(a)+s.v,b=a+extra+s.v;
+INSERT INTO duplicate_target (id,a)
+WITH q AS (SELECT id,v AS source_v FROM duplicate_source)
+SELECT id,4 FROM q WHERE id=2 ON DUPLICATE KEY UPDATE a=q.source_v,b=a+1;
+SELECT id,a,b,g FROM duplicate_target ORDER BY id;
+id	a	b	g
+1	103	151	254
+2	45	46	91
+INSERT INTO duplicate_target (id,a) SELECT s.id,3 FROM duplicate_source s
+JOIN duplicate_peer p ON s.id=p.id WHERE s.id=1 ON DUPLICATE KEY UPDATE a=v;
+ERROR 23000: Column 'v' in field list is ambiguous
+INSERT INTO duplicate_target (id,a) SELECT id FROM duplicate_source WHERE id=2
+ON DUPLICATE KEY UPDATE a=duplicate_source.v;
+ERROR 21S01: Column count doesn't match value count at row 1
+SET ob_enable_plan_cache=ON;
+PREPARE update_duplicate_select FROM 'INSERT INTO duplicate_target (id,a) SELECT q.id,? FROM (SELECT id,v AS source_v FROM duplicate_source) q WHERE q.id=? ON DUPLICATE KEY UPDATE a=q.source_v+VALUES(a),b=a+?';
+SET @id=1,@a=6,@b=2;
+EXECUTE update_duplicate_select USING @a,@id,@b;
+DEALLOCATE PREPARE update_duplicate_select;
+SELECT id,a,b,g FROM duplicate_target ORDER BY id;
+id	a	b	g
+1	46	48	94
+2	45	46	91
+PREPARE update_duplicate FROM 'INSERT INTO duplicate_target (id,a,b) VALUES(?,?,?) ON DUPLICATE KEY UPDATE a=VALUES(a),b=a+VALUES(b)';
+SET @id=1,@a=61,@b=4;
+EXECUTE update_duplicate USING @id,@a,@b;
+SET @id=2,@a=62,@b=5;
+EXECUTE update_duplicate USING @id,@a,@b;
+DEALLOCATE PREPARE update_duplicate;
+SELECT id,a,b,g FROM duplicate_target ORDER BY id;
+id	a	b	g
+1	61	65	126
+2	62	67	129
+DROP TABLE duplicate_peer,duplicate_source,duplicate_target;
+SET ob_enable_plan_cache=OFF;
+CREATE TABLE duplicate_decimal (id INT PRIMARY KEY, n DECIMAL(5,2));
+INSERT INTO duplicate_decimal VALUES(1,0.50);
+INSERT INTO duplicate_decimal VALUES(1,1.42) ON DUPLICATE KEY UPDATE n=VALUES(n)+n;
+SELECT id,n FROM duplicate_decimal;
+id	n
+1	1.92
+DROP TABLE duplicate_decimal;

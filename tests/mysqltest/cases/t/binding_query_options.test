@@ -1,0 +1,26 @@
+SET ob_enable_plan_cache=OFF;
+CREATE TABLE binding_options (id INT PRIMARY KEY, grp INT);
+INSERT INTO binding_options VALUES (1,10),(2,10),(3,20),(4,30);
+SELECT SQL_CALC_FOUND_ROWS DISTINCT grp FROM binding_options ORDER BY grp LIMIT 1;
+SELECT FOUND_ROWS();
+SELECT ALL grp FROM binding_options ORDER BY id;
+SELECT SQL_CALC_FOUND_ROWS id FROM binding_options WHERE id<3
+UNION ALL SELECT id FROM binding_options WHERE id>=3 ORDER BY id LIMIT 1;
+SELECT FOUND_ROWS();
+SELECT 1 UNION ALL SELECT SQL_CALC_FOUND_ROWS 2 LIMIT 1;
+SELECT FOUND_ROWS();
+--error 1221
+SELECT ALL DISTINCT missing FROM binding_options;
+--error 1234
+SELECT id FROM binding_options WHERE id<3
+UNION ALL SELECT SQL_CALC_FOUND_ROWS id FROM binding_options WHERE id>=3;
+--error 3575
+WITH RECURSIVE q(n) AS (SELECT 1 UNION ALL SELECT DISTINCT n+1 FROM q WHERE n<3)
+SELECT * FROM q;
+SET ob_enable_plan_cache=ON;
+PREPARE bnd_options FROM 'SELECT SQL_CALC_FOUND_ROWS DISTINCT grp FROM binding_options WHERE id>=? ORDER BY grp LIMIT 1';
+SET @floor=2;
+EXECUTE bnd_options USING @floor;
+SELECT FOUND_ROWS();
+DEALLOCATE PREPARE bnd_options;
+DROP TABLE binding_options;

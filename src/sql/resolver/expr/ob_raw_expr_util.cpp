@@ -3213,7 +3213,8 @@ int ObRawExprUtils::build_column_conv_expr(ObRawExprFactory &expr_factory,
                                            const ObSQLSessionInfo *session_info,
                                            bool is_generated_column,
                                            const ObLocalSessionVar *local_vars,
-                                           int64_t local_var_id)
+                                           int64_t local_var_id,
+                                           uint64_t assignment_mode)
 {
   int ret = OB_SUCCESS;
   ObString column_conv_info;
@@ -3280,7 +3281,7 @@ int ObRawExprUtils::build_column_conv_expr(ObRawExprFactory &expr_factory,
                                               type_infos,
                                               expr, false, is_generated_column,
                                               local_vars,
-                                              local_var_id))) {
+                                              local_var_id, assignment_mode))) {
     }
   }
   return ret;
@@ -3298,7 +3299,8 @@ int ObRawExprUtils::build_column_conv_expr(const ObSQLSessionInfo *session_info,
                                            bool is_in_pl,
                                            bool is_generated_column,
                                            const ObLocalSessionVar *local_vars,
-                                           int64_t local_var_id)
+                                           int64_t local_var_id,
+                                           uint64_t assignment_mode)
 {
   int ret = OB_SUCCESS;
   ObObjType dest_type = type;
@@ -3402,7 +3404,7 @@ int ObRawExprUtils::build_column_conv_expr(const ObSQLSessionInfo *session_info,
       }
     }
     if (OB_SUCC(ret)) {
-      f_expr->set_cast_mode(def_cast_mode);
+      f_expr->set_cast_mode(def_cast_mode | assignment_mode);
       f_expr->set_func_name(ObString::make_string(N_COLUMN_CONV));
       f_expr->set_data_type(dest_type);
       f_expr->set_expr_type(T_FUN_COLUMN_CONV);

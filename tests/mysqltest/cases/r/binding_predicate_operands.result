@@ -1,0 +1,45 @@
+CREATE TABLE predicate_rows (id INT PRIMARY KEY, payload INT);
+INSERT INTO predicate_rows VALUES (1, NULL), (2, 20), (3, 30);
+SET ob_enable_plan_cache = OFF;
+SELECT id FROM predicate_rows WHERE id = 2 AND 0 IS NOT NULL;
+id
+2
+SELECT 7 AS marker WHERE 1 = 1 AND NULL IS NULL;
+marker
+7
+SELECT 7 AS marker WHERE 1 = 2;
+marker
+SET ob_enable_plan_cache = ON;
+SELECT id FROM predicate_rows WHERE id = 2;
+id
+2
+SELECT id FROM predicate_rows WHERE id = 3;
+id
+3
+SELECT id FROM predicate_rows WHERE payload <=> NULL;
+id
+1
+PREPARE predicate_ps FROM 'SELECT ? AS marker, p.id FROM predicate_rows p JOIN predicate_rows q ON p.id = q.id AND q.id >= ? WHERE p.id < ?';
+SET @marker = 'first', @on_floor = 2, @where_ceiling = 3;
+EXECUTE predicate_ps USING @marker, @on_floor, @where_ceiling;
+marker	id
+first	2
+SET @marker = 'second', @on_floor = 3, @where_ceiling = 4;
+EXECUTE predicate_ps USING @marker, @on_floor, @where_ceiling;
+marker	id
+second	3
+DEALLOCATE PREPARE predicate_ps;
+SET sql_safe_updates = ON;
+PREPARE predicate_delete FROM 'DELETE FROM predicate_rows WHERE id = ?';
+SET @id = 2;
+START TRANSACTION;
+EXECUTE predicate_delete USING @id;
+SELECT id FROM predicate_rows WHERE id = 2;
+id
+ROLLBACK;
+SELECT id FROM predicate_rows WHERE id = 2;
+id
+2
+DEALLOCATE PREPARE predicate_delete;
+SET sql_safe_updates = OFF;
+DROP TABLE predicate_rows;

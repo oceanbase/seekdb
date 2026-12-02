@@ -1,0 +1,71 @@
+CREATE TABLE cte_input (id INT PRIMARY KEY, score BIGINT);
+CREATE TABLE cte_other (id INT PRIMARY KEY);
+INSERT INTO cte_input VALUES (1,10),(2,20),(3,NULL);
+INSERT INTO cte_other VALUES (2),(3),(4);
+SET ob_enable_plan_cache=OFF;
+WITH q(number,points) AS (SELECT id,score FROM cte_input),
+r AS (SELECT number,points FROM q WHERE number>1)
+SELECT q.number,r.points FROM q LEFT JOIN r ON q.number=r.number ORDER BY q.number;
+number	points
+1	NULL
+2	20
+3	NULL
+WITH cte_input AS (SELECT id FROM cte_other)
+SELECT cte_input.id,a.score FROM cte_input JOIN test.cte_input a ON a.id=cte_input.id
+ORDER BY cte_input.id;
+id	score
+2	20
+3	NULL
+WITH q AS (SELECT id FROM cte_input)
+SELECT d.id FROM (WITH q AS (SELECT id FROM cte_other) SELECT id FROM q) d ORDER BY d.id;
+id
+2
+3
+4
+WITH q AS (SELECT id FROM cte_input)
+SELECT d.id FROM (WITH r AS (SELECT id FROM cte_other)
+SELECT q.id FROM q JOIN r ON q.id=r.id) d ORDER BY d.id;
+id
+2
+3
+WITH q AS (SELECT id,score FROM cte_input)
+SELECT o.id,(SELECT q.score FROM q WHERE q.id=o.id) AS score
+FROM cte_other o ORDER BY o.id;
+id	score
+2	20
+3	NULL
+4	NULL
+WITH q(k,K) AS (SELECT id,score FROM cte_input)
+SELECT q.* FROM q ORDER BY 1;
+k	K
+1	10
+2	20
+3	NULL
+WITH q(number) AS (SELECT id,score FROM cte_input) SELECT 1;
+ERROR HY000: View's SELECT and view's field list have different column counts
+WITH q(number,number) AS (SELECT id,score FROM cte_input) SELECT 1;
+ERROR 42S21: Duplicate column name 'number'
+WITH q AS (SELECT id AS number,score AS number FROM cte_input) SELECT 1;
+ERROR 42S21: Duplicate column name 'number'
+WITH q AS (SELECT id FROM cte_input),q AS (SELECT id FROM cte_other) SELECT 1;
+ERROR 42000: Not unique table/alias: 'q'
+WITH q AS (SELECT id FROM cte_forward),cte_forward AS (SELECT id FROM cte_input)
+SELECT id FROM q;
+ERROR 42S02: Table 'test.cte_forward' doesn't exist
+SET ob_enable_plan_cache=ON;
+PREPARE cte_query FROM 'WITH q(k,n) AS (SELECT id,score FROM cte_input WHERE id>=?) SELECT q.* FROM q ORDER BY k LIMIT ?';
+SET @lower=1,@limit=2;
+EXECUTE cte_query USING @lower,@limit;
+k	n
+1	10
+2	20
+SET @lower=2,@limit=1;
+EXECUTE cte_query USING @lower,@limit;
+k	n
+2	20
+ALTER TABLE cte_input MODIFY COLUMN score INT;
+EXECUTE cte_query USING @lower,@limit;
+k	n
+2	20
+DEALLOCATE PREPARE cte_query;
+DROP TABLE cte_other, cte_input;

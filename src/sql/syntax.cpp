@@ -82,8 +82,7 @@ std::optional<stmt::StmtType> native_statement_type(Kind kind)
     case Kind::PlBlock:
     case Kind::PlLabeledBlock: return stmt::T_ANONYMOUS_BLOCK;
     case Kind::Select: return stmt::T_SELECT;
-    case Kind::Insert:
-    case Kind::Replace: return stmt::T_INSERT;
+    case Kind::Insert: return stmt::T_INSERT;
     case Kind::Update: return stmt::T_UPDATE;
     case Kind::Delete: return stmt::T_DELETE;
     case Kind::Explain: return stmt::T_EXPLAIN;

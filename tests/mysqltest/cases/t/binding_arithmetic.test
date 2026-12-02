@@ -1,0 +1,40 @@
+CREATE TABLE arithmetic_rows (id INT PRIMARY KEY, amount BIGINT);
+INSERT INTO arithmetic_rows VALUES (1, 10), (2, 20), (3, NULL);
+
+SET ob_enable_plan_cache = OFF;
+SELECT 0001+2, (1 + 2), 1+2*3, (1+2)*3, 1+NULL;
+SELECT id + 2, id - 3, id * 3 FROM arithmetic_rows WHERE id+1 = 3;
+SELECT l.id, r.amount+1 FROM arithmetic_rows l JOIN arithmetic_rows r ON l.id+1=r.id WHERE l.id=1;
+--error 1690
+SELECT 9223372036854775807+1;
+--error 1690
+SELECT 0-18446744073709551615;
+SELECT 7 DIV 2, 7 % 2, 7/2, 7 DIV 0, 7/0, 7%0, (7/2)*3;
+SET div_precision_increment=2;
+SELECT 7/2;
+SET div_precision_increment=4;
+SET @arithmetic_mode=@@sql_mode;
+SET sql_mode='NO_UNSIGNED_SUBTRACTION';
+SELECT 0-9223372036854775808;
+SET sql_mode=@arithmetic_mode;
+
+SET ob_enable_plan_cache = ON;
+SELECT 3+4;
+SELECT 6+8;
+PREPARE arithmetic_ps FROM 'SELECT ?+2 AS a, amount*? AS b FROM arithmetic_rows WHERE id+1=?';
+SET @first=1,@factor=3,@last=3;
+EXECUTE arithmetic_ps USING @first,@factor,@last;
+SET @first=2,@factor=4,@last=2;
+EXECUTE arithmetic_ps USING @first,@factor,@last;
+DEALLOCATE PREPARE arithmetic_ps;
+
+START TRANSACTION;
+UPDATE arithmetic_rows SET id=id+5,amount=id WHERE id=1;
+SELECT * FROM arithmetic_rows ORDER BY id;
+UPDATE arithmetic_rows SET amount=amount+5,amount=amount*2 WHERE id+1=3;
+SELECT * FROM arithmetic_rows ORDER BY id;
+DELETE FROM arithmetic_rows WHERE id+1=7;
+SELECT * FROM arithmetic_rows ORDER BY id;
+ROLLBACK;
+
+DROP TABLE arithmetic_rows;

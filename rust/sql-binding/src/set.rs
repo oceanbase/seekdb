@@ -1,0 +1,387 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use sql_parser::{
+    SetOperator,
+    query::{Query, SetQuery},
+};
+
+use crate::{
+    BindError, BindingCatalog, BoundParameter, BoundQuery, ColumnType, Expression, OutputColumn,
+    ParameterType, QueryContext, QueryUse, SelectOptions, Sources, bind_query_block,
+    cte::{CteScope, bind_common_tables},
+    namespace::{Namespace, QueryScope, defer_host_group_checks},
+    tail::{TailInput, TailScope},
+    types::ScalarType,
+};
+
+pub struct BoundSet<'sql> {
+    pub operator: SetOperator,
+    pub input: SetInput<'sql>,
+}
+
+pub enum SetInput<'sql> {
+    Compound(Vec<SetBranch<'sql>>),
+    Recursive(Box<[BoundQuery<'sql>; 2]>),
+    Values(Vec<Expression>),
+}
+
+pub struct SetBranch<'sql> {
+    pub query: BoundQuery<'sql>,
+    pub pull_up: bool,
+}
+
+pub(crate) fn bind_set<'sql, C: BindingCatalog>(
+    query: Query<'sql>,
+    set: SetQuery<'sql>,
+    frame: QueryScope<'_, 'sql>,
+    context: QueryContext<'_>,
+    catalog: &C,
+) -> Result<Option<BoundQuery<'sql>>, BindError<C::Error>> {
+    let union = matches!(set.operator, SetOperator::Union | SetOperator::UnionAll);
+    let values = union
+        && context.allow_union_values
+        && !query.has_into()
+        && set.operands.len() >= 2
+        && set.operands.iter().all(|operand| {
+            operand
+                .as_query()
+                .is_some_and(|query| query.is_literal_query(context.parameterization))
+        });
+    let Some(tail) = TailInput::read(query.order(), query.limit(), context, TailScope::Select)
+    else {
+        return Ok(None);
+    };
+    let outer = context;
+    let context = QueryContext { allow_found_rows: false, ..outer };
+    let Some(common_tables) = bind_common_tables(query, frame, context, catalog)? else {
+        return Ok(None);
+    };
+    let local_ctes = CteScope::definitions(&common_tables, frame.ctes);
+    let ctes = if common_tables.is_empty() {
+        frame.ctes
+    } else {
+        Some(&local_ctes)
+    };
+
+    let mut branches = Vec::with_capacity(set.operands.len());
+    let mut value_rows = Vec::new();
+    let mut projection = Vec::new();
+    let mut value_options = SelectOptions::default();
+    for (row, operand) in set.operands.iter().enumerate() {
+        let allow_found_rows = outer.allow_found_rows
+            && (row == 0 || (values && !value_options.calc_found_rows));
+        let branch_context = QueryContext { allow_found_rows, ..context };
+        let Some(mut branch) = bind_query_block(
+            operand,
+            frame.original_sql,
+            branch_context,
+            catalog,
+            frame.depth + 1,
+            frame.deferred_child_checks,
+            frame.parent,
+            ctes,
+            QueryUse::Select,
+        )?
+        else {
+            return Ok(None);
+        };
+        defer_host_group_checks(&branch, frame.deferred_child_checks);
+        let pull_up = union
+            && branch.order.is_empty()
+            && branch.limit.is_none()
+            && branch
+                .set
+                .as_ref()
+                .is_some_and(|child| child.operator == set.operator
+                    && matches!(child.input, SetInput::Compound(_)));
+        if row == 0 {
+            if values && frame.depth == 0 && !context.values_target.is_empty() {
+                if context.values_target.len() != branch.projection.len() {
+                    return Err(BindError::ValuesTargetColumnCount(1));
+                }
+                if let Some(column) = context.values_target.iter().find(|column| column.generated) {
+                    return Err(BindError::GeneratedValuesTarget {
+                        table: column.table.to_vec(),
+                        column: column.name.to_vec(),
+                    });
+                }
+            }
+            for (index, column) in branch.projection.iter_mut().enumerate() {
+                let Some(ty) = set_input_type(&column.expression, pull_up) else {
+                    return Ok(None);
+                };
+                projection.push(OutputColumn {
+                    expression: Expression::OutputColumn { index, ty },
+                    source_name: column.source_name.clone(),
+                    display_name: column.display_name.clone(),
+                    from_star: false,
+                    explicit_alias: column.explicit_alias,
+                    parameter_template: if values { column.parameter_template.take() } else { None },
+                });
+            }
+        } else if projection.len() != branch.projection.len() {
+            return Err(BindError::SetColumnCount);
+        } else {
+            for (index, (column, input)) in
+                projection.iter_mut().zip(&branch.projection).enumerate()
+            {
+                let Some(ty) = set_input_type(&input.expression, pull_up)
+                    .and_then(|right| merge_types(column.expression.scalar_type(), right))
+                else {
+                    return Ok(None);
+                };
+                column.expression = Expression::OutputColumn { index, ty };
+            }
+        }
+
+        if values {
+            value_options.calc_found_rows |= branch.options.calc_found_rows;
+            value_options.straight_join |= branch.options.straight_join;
+            value_rows.extend(branch.projection.into_iter().map(|column| column.expression));
+        } else {
+            branches.push(SetBranch {
+                query: branch,
+                pull_up,
+            });
+        }
+    }
+
+    finish_set(
+        BoundSet {
+            operator: set.operator,
+            input: if values { SetInput::Values(value_rows) } else { SetInput::Compound(branches) },
+        },
+        projection,
+        common_tables,
+        tail,
+        frame,
+        context,
+        catalog,
+    ).map(|result| result.map(|mut query| {
+        query.options = value_options;
+        query
+    }))
+}
+
+pub(crate) fn finish_set<'sql, C: BindingCatalog>(
+    set: BoundSet<'sql>,
+    projection: Vec<OutputColumn<'sql>>,
+    common_tables: Vec<crate::BoundCommonTable<'sql>>,
+    tail: TailInput<'sql>,
+    frame: QueryScope<'_, 'sql>,
+    context: QueryContext<'_>,
+    catalog: &C,
+) -> Result<Option<BoundQuery<'sql>>, BindError<C::Error>> {
+    let local_ctes = CteScope::definitions(&common_tables, frame.ctes);
+    let ctes = if common_tables.is_empty() {
+        frame.ctes
+    } else {
+        Some(&local_ctes)
+    };
+    let scope = Namespace {
+        output: Some(&projection),
+        set_output: true,
+        query: Some(QueryScope {
+            parent: None,
+            ctes,
+            ..frame
+        }),
+        ..Namespace::from_tables(&[])
+    };
+    let tail = match tail.bind(&scope, context, catalog) {
+        Err(BindError::SetOrderTable(_)) if matches!(set.input, SetInput::Values(_)) => {
+            // Qualified references can use the VALUES table name assigned by the optimizer.
+            return Ok(None);
+        }
+        Err(BindError::UnknownColumn(name, crate::ColumnScope::Order))
+            if matches!(set.input, SetInput::Values(_))
+                && name.to_ascii_lowercase().starts_with(b"column_") => return Ok(None),
+        result => result?,
+    };
+    let Some(tail) = tail else {
+        return Ok(None);
+    };
+    Ok(Some(BoundQuery {
+        options: SelectOptions::default(),
+        lock: None,
+        output_target: None,
+        named_window_columns: Vec::new(),
+        projection,
+        relations: Vec::new(),
+        sources: Sources {
+            nodes: Vec::new(),
+            roots: Vec::new(),
+        },
+        filter: Vec::new(),
+        grouping: None,
+        having: Vec::new(),
+        warnings: Vec::new(),
+        order: tail.order,
+        limit: tail.limit,
+        subqueries: frame.subqueries.take(),
+        common_tables,
+        set: Some(Box::new(set)),
+    }))
+}
+
+// An absent type represents SQL NULL. An absent result requests the compatibility path.
+pub(crate) fn is_null_output(expression: &Expression) -> bool {
+    matches!(
+        expression,
+        Expression::Null
+            | Expression::Parameter(BoundParameter::Value {
+                ty: ParameterType::Null,
+                ..
+            })
+            | Expression::OutputColumn { ty: None, .. }
+    )
+}
+
+fn set_input_type(expression: &Expression, pull_up: bool) -> Option<Option<ColumnType>> {
+    if is_null_output(expression) {
+        return Some(None);
+    }
+    expression.scalar_type().map(|mut ty| {
+        ty.nullable |= !pull_up && !matches!(expression, Expression::Column(_));
+        Some(ty)
+    })
+}
+
+fn merge_types(left: Option<ColumnType>, right: Option<ColumnType>) -> Option<Option<ColumnType>> {
+    let (mut left, right) = match (left, right) {
+        (Some(left), Some(right)) => (left, right),
+        (Some(mut ty), None) | (None, Some(mut ty)) => {
+            ty.scalar = match ty.scalar {
+                ScalarType::Signed8 | ScalarType::Signed16 | ScalarType::Signed24 => {
+                    ScalarType::Signed32
+                }
+                ScalarType::Unsigned8 | ScalarType::Unsigned16 | ScalarType::Unsigned24 => {
+                    ScalarType::Unsigned32
+                }
+                scalar => scalar,
+            };
+            ty.nullable = true;
+            return Some(Some(ty));
+        }
+        (None, None) => return Some(None),
+    };
+    left.nullable |= right.nullable;
+    if left
+        == (ColumnType {
+            nullable: left.nullable,
+            ..right
+        })
+    {
+        return Some(Some(left));
+    }
+    if left.scalar.integer_signedness().is_some() && right.scalar.integer_signedness().is_some() {
+        left.precision = numeric_accuracy(left).0.max(numeric_accuracy(right).0);
+        left.scalar = merge_integers(left.scalar, right.scalar);
+        left.length = left.length.max(right.length);
+    } else if let Some(scalar) = decimal_merge(left.scalar, right.scalar) {
+        let (left_digits, left_scale) = numeric_accuracy(left);
+        let (right_digits, right_scale) = numeric_accuracy(right);
+        left.scale = left_scale.max(right_scale).min(30);
+        left.precision = (left_digits.max(right_digits) + left.scale).min(65);
+        left.scalar = scalar;
+    } else if let Some(ty) = merge_varchar_integer(left, right) {
+        left = ty;
+    } else if left.scalar == right.scalar
+        && left.collation == right.collation
+        && left.length_in_characters == right.length_in_characters
+        && left.precision == right.precision
+        && left.scale == right.scale
+        && left.scalar == ScalarType::Varchar
+    {
+        left.length = left.length.max(right.length);
+    } else {
+        return None;
+    }
+    Some(Some(left))
+}
+
+fn numeric_accuracy(ty: ColumnType) -> (i16, i16) {
+    use ScalarType::*;
+    let precision = match ty.scalar {
+        Signed8 => 4,
+        Signed16 => 6,
+        Signed24 => 9,
+        Signed32 => 11,
+        Signed64 | Unsigned64 => 20,
+        Unsigned8 => 3,
+        Unsigned16 => 5,
+        Unsigned24 => 8,
+        Unsigned32 => 10,
+        _ => return (ty.precision - ty.scale, ty.scale),
+    };
+    (ty.precision.max(precision), 0)
+}
+
+fn decimal_merge(left: ScalarType, right: ScalarType) -> Option<ScalarType> {
+    use ScalarType::*;
+    if matches!(left, Decimal | UnsignedDecimal | CompactDecimal) {
+        match right {
+            CompactDecimal if left == CompactDecimal => Some(CompactDecimal),
+            Decimal | UnsignedDecimal | CompactDecimal => {
+                Some(if left == UnsignedDecimal && right == UnsignedDecimal {
+                    UnsignedDecimal
+                } else {
+                    Decimal
+                })
+            }
+            integer if integer.integer_signedness().is_some() => Some(match left {
+                UnsignedDecimal if integer.integer_signedness() == Some(true) => Decimal,
+                decimal => decimal,
+            }),
+            _ => None,
+        }
+    } else if left.integer_signedness().is_some() {
+        decimal_merge(right, left)
+    } else {
+        None
+    }
+}
+
+fn merge_varchar_integer(left: ColumnType, right: ColumnType) -> Option<ColumnType> {
+    let (mut string, integer) = if left.scalar == ScalarType::Varchar {
+        (left, right)
+    } else {
+        (right, left)
+    };
+    if string.scalar != ScalarType::Varchar || integer.scalar.integer_signedness().is_none() {
+        return None;
+    }
+    string.length = string.length.max(i32::from(numeric_accuracy(integer).0));
+    string.nullable |= integer.nullable;
+    Some(string)
+}
+
+fn merge_integers(left: ScalarType, right: ScalarType) -> ScalarType {
+    use ScalarType::*;
+    if left == right {
+        return left;
+    }
+    match (left.integer_signedness(), right.integer_signedness()) {
+        (Some(true), Some(true)) if left == Signed64 || right == Signed64 => Signed64,
+        (Some(true), Some(true)) => Signed32,
+        (Some(false), Some(false)) if left == Unsigned64 || right == Unsigned64 => Unsigned64,
+        (Some(false), Some(false)) => Unsigned32,
+        _ if left == Unsigned64 || right == Unsigned64 => Decimal,
+        _ if matches!(left, Signed64 | Unsigned32) || matches!(right, Signed64 | Unsigned32) => {
+            Signed64
+        }
+        _ => Signed32,
+    }
+}

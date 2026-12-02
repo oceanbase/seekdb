@@ -38,6 +38,12 @@ pub struct ParameterEffects {
     by_node: HashMap<*const Node, NodeEffect>,
 }
 
+// SAFETY: CXX exports this opaque Rust type from the parser bridge.
+unsafe impl cxx::ExternType for ParameterEffects {
+    type Id = cxx::type_id!("oceanbase::sql::peg::ParameterEffects");
+    type Kind = cxx::kind::Opaque;
+}
+
 #[derive(Default)]
 struct NodeEffect {
     binding: Option<ParameterBinding>,
@@ -45,6 +51,18 @@ struct NodeEffect {
 }
 
 impl ParameterEffects {
+    pub fn literal_binding(&self, node: &Node) -> Option<&ParameterBinding> {
+        self.binding(node.unparenthesized())
+    }
+
+    pub fn lowers_literal(&self, node: &Node) -> bool {
+        self.literal_lowering(node).is_some()
+    }
+
+    pub fn literal_lowering(&self, node: &Node) -> Option<&ParameterLowering> {
+        self.lowering(node.unparenthesized())
+    }
+
     pub fn binding(&self, node: &Node) -> Option<&ParameterBinding> {
         self.by_node.get(&(node as *const Node))?.binding.as_ref()
     }

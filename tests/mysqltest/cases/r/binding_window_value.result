@@ -1,0 +1,43 @@
+CREATE TABLE binding_value (id INT PRIMARY KEY, grp INT, n INT);
+INSERT INTO binding_value VALUES (1,1,NULL),(2,1,20),(3,1,30),(4,2,40),(5,2,50);
+SELECT id,FIRST_VALUE(n) IGNORE NULLS OVER (PARTITION BY grp ORDER BY id) AS f,
+LAST_VALUE(n) OVER (PARTITION BY grp ORDER BY id ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) AS l
+FROM binding_value ORDER BY id;
+id	f	l
+1	NULL	30
+2	20	30
+3	20	30
+4	40	50
+5	40	50
+SELECT id,NTH_VALUE(n,2) FROM LAST OVER w AS n2 FROM binding_value
+WINDOW w AS (ORDER BY id ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) ORDER BY id;
+id	n2
+1	NULL
+2	NULL
+3	20
+4	30
+5	40
+SELECT id,FIRST_VALUE(n) OVER (ORDER BY id RANGE 2 PRECEDING) AS f FROM binding_value ORDER BY id;
+id	f
+1	NULL
+2	NULL
+3	NULL
+4	20
+5	30
+SELECT NTH_VALUE(n,id) OVER (ORDER BY id ROWS 1 FOLLOWING) FROM binding_value;
+ERROR HY000: Incorrect arguments to nth_value
+SELECT NTH_VALUE(missing,2) OVER (ORDER BY id ROWS 1 FOLLOWING) FROM binding_value;
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your OceanBase version for the right syntax to use
+SELECT FIRST_VALUE(n) OVER (ORDER BY id ROWS BETWEEN 1 FOLLOWING AND 1 PRECEDING) FROM binding_value;
+ERROR HY000: Invalid use of window function
+PREPARE binding_value_ps FROM 'SELECT id,NTH_VALUE(n,?) OVER (ORDER BY id ROWS ? PRECEDING) AS n2 FROM binding_value ORDER BY id';
+SET @binding_position=2,@binding_frame_offset=2;
+EXECUTE binding_value_ps USING @binding_position,@binding_frame_offset;
+id	n2
+1	NULL
+2	20
+3	20
+4	30
+5	40
+DEALLOCATE PREPARE binding_value_ps;
+DROP TABLE binding_value;

@@ -1,0 +1,85 @@
+CREATE TABLE recursive_seed (n INT PRIMARY KEY, stop_at INT);
+INSERT INTO recursive_seed VALUES (1, 4);
+SET ob_enable_plan_cache=OFF;
+WITH RECURSIVE limits AS (SELECT stop_at FROM recursive_seed),
+seq(n) AS (SELECT n FROM recursive_seed
+UNION ALL SELECT seq.n+1 FROM seq JOIN limits ON seq.n<limits.stop_at)
+SELECT a.n,b.n AS next_n FROM seq a JOIN seq b ON b.n=a.n+1 ORDER BY a.n;
+n	next_n
+1	2
+2	3
+3	4
+WITH RECURSIVE seq AS (SELECT n FROM recursive_seed
+UNION ALL SELECT r.n+1 FROM seq r WHERE r.n<3)
+SELECT seq.* FROM seq ORDER BY n;
+n
+1
+2
+3
+WITH RECURSIVE seq(n) AS (SELECT NULL UNION ALL SELECT n FROM seq WHERE n IS NOT NULL)
+SELECT n FROM seq;
+n
+NULL
+WITH RECURSIVE copy_of_seed AS (SELECT n FROM recursive_seed)
+SELECT n FROM copy_of_seed ORDER BY n;
+n
+1
+WITH RECURSIVE seq(n) AS (SELECT 1 AS anchor_name
+UNION ALL SELECT n+1 FROM seq WHERE n<3 ORDER BY anchor_name DESC)
+SELECT n FROM seq ORDER BY n;
+n
+1
+2
+3
+WITH RECURSIVE seq AS
+(SELECT d.n FROM (WITH seq AS (SELECT n FROM recursive_seed) SELECT n FROM seq) d)
+SELECT n FROM seq ORDER BY n;
+n
+1
+WITH RECURSIVE seq(n) AS (SELECT 1
+UNION ALL SELECT n+1 FROM seq WHERE n<3 ORDER BY n DESC)
+SELECT n FROM seq ORDER BY n;
+ERROR 42S22: Unknown column 'n' in 'order clause'
+WITH RECURSIVE seq(n) AS (SELECT n+1 FROM seq WHERE n<4) SELECT n FROM seq;
+ERROR HY000: Recursive Common Table Expression should contain a UNION ALL
+WITH RECURSIVE seq(n) AS (SELECT n FROM seq UNION ALL SELECT 1) SELECT n FROM seq;
+ERROR HY000: Recursive Common Table Expression should have one or more non-recursive query blocks followed by one or more recursive ones
+WITH RECURSIVE seq(n) AS (SELECT 1 UNION SELECT n+1 FROM seq WHERE n<4) SELECT n FROM seq;
+ERROR 0A000: recursive UNION DISTINCT in Recursive Common Table Expression not supported
+WITH RECURSIVE seq(n) AS (SELECT 1
+UNION ALL SELECT s.n+1 FROM recursive_seed t LEFT JOIN seq s ON s.n=t.n)
+SELECT n FROM seq;
+ERROR HY000: In recursive query block of Recursive Common Table Expression, the recursive table must neither be in the right argument of a LEFT JOIN, nor be forced to be non-first with join order hints
+WITH RECURSIVE seq(n) AS (SELECT 1
+UNION ALL SELECT n+1 FROM (SELECT n FROM seq WHERE n<4) t)
+SELECT n FROM seq;
+ERROR HY000: In recursive query block of Recursive Common Table Expression, the recursive table must be referenced only once, and not in any subquery
+WITH RECURSIVE seq(n) AS
+(SELECT n FROM (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<4) t)
+SELECT n FROM seq;
+ERROR HY000: In recursive query block of Recursive Common Table Expression, the recursive table must be referenced only once, and not in any subquery
+WITH RECURSIVE seq(n) AS (SELECT 1
+UNION ALL SELECT a.n+1 FROM seq a JOIN seq b ON a.n=b.n WHERE a.n<4)
+SELECT n FROM seq;
+ERROR HY000: recursive query name referenced more than once in recursive branch of recursive WITH clause element
+WITH RECURSIVE seq(n,m) AS (SELECT 1 UNION ALL SELECT n+1,2 FROM seq WHERE n<4)
+SELECT n FROM seq;
+ERROR HY000: View's SELECT and view's field list have different column counts
+WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1,2 FROM seq WHERE n<4)
+SELECT n FROM seq;
+ERROR 21000: The used SELECT statements have a different number of columns
+SET ob_enable_plan_cache=ON;
+PREPARE recursive_query FROM 'WITH RECURSIVE seq(n) AS (SELECT n FROM recursive_seed UNION ALL SELECT n+1 FROM seq WHERE n<?) SELECT n FROM seq ORDER BY n LIMIT ?';
+SET @bound=4,@count=3;
+EXECUTE recursive_query USING @bound,@count;
+n
+1
+2
+3
+SET @bound=2,@count=5;
+EXECUTE recursive_query USING @bound,@count;
+n
+1
+2
+DEALLOCATE PREPARE recursive_query;
+DROP TABLE recursive_seed;

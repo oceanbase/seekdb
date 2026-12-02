@@ -1,0 +1,34 @@
+CREATE TABLE bind_left (id INT PRIMARY KEY, left_value VARCHAR(8), invisible_value INT INVISIBLE);
+CREATE TABLE bind_right (id INT PRIMARY KEY, right_value INT);
+INSERT INTO bind_left VALUES (1, 'left');
+INSERT INTO bind_right VALUES (2, 22);
+
+SELECT l.id AS left_id, r.id AS right_id, left_value, right_value
+  FROM bind_left l, bind_right r;
+SELECT r.*, l.*, invisible_value FROM bind_left l, bind_right r;
+SELECT * FROM bind_left l, bind_right r;
+SELECT a.id, b.id FROM bind_left a, bind_left b;
+--error 1052
+SELECT id FROM bind_left l, bind_right r;
+--error 1066
+SELECT * FROM bind_left same_name, bind_right same_name;
+--error 1054
+SELECT bind_left.id FROM bind_left l, bind_right r;
+--error 1051
+SELECT missing.* FROM bind_left l, bind_right r;
+
+CREATE DATABASE bind_other;
+CREATE TABLE bind_other.bind_left (id INT PRIMARY KEY, other_value INT);
+INSERT INTO bind_other.bind_left VALUES (3, 33);
+SELECT bind_left.* FROM bind_left, bind_other.bind_left;
+SELECT bind_other.bind_left.* FROM bind_left, bind_other.bind_left;
+--error 1052
+SELECT bind_left.id FROM bind_left, bind_other.bind_left;
+
+CREATE TABLE bind_dest (id INT PRIMARY KEY);
+INSERT INTO bind_dest VALUES (1);
+INSERT INTO bind_dest SELECT l.id FROM bind_left l, bind_right r
+  ON DUPLICATE KEY UPDATE id = bind_dest.id + r.right_value;
+SELECT id FROM bind_dest;
+DROP TABLE bind_left, bind_right, bind_dest;
+DROP DATABASE bind_other;

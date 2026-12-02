@@ -173,7 +173,6 @@ int ObResolver::resolve(const peg::Node &statement, ObStmt *&stmt)
         ret = select_stmt_resolver_func<ObSelectResolver>(params_, statement, stmt);
         break;
       case peg::NodeKind::Insert:
-      case peg::NodeKind::Replace:
         params_.resolver_scope_stmt_type_ = T_INSERT;
         ret = stmt_resolver_func<ObInsertResolver>(params_, statement, stmt);
         break;

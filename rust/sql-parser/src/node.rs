@@ -61,6 +61,13 @@ pub struct Node {
     pub(crate) operator: Option<Operator>,
 }
 
+// SAFETY: CXX defines this as an opaque Rust type in the parser bridge.
+// Other bridges may borrow it using the same C++ identity.
+unsafe impl cxx::ExternType for Node {
+    type Id = cxx::type_id!("oceanbase::sql::peg::Node");
+    type Kind = cxx::kind::Opaque;
+}
+
 impl Drop for Node {
     fn drop(&mut self) {
         let mut pending = std::mem::take(&mut self.children);
@@ -191,6 +198,111 @@ impl Node {
     pub fn kind(&self) -> Kind { self.kind }
     pub fn as_text(&self) -> &[u8] { self.text.as_bytes() }
     pub fn span(&self) -> ffi::Span { ffi::Span { start: self.start, end: self.end } }
+
+    pub(crate) fn unparenthesized(&self) -> &Self {
+        let mut node = self;
+        while node.kind == Kind::Parenthesized {
+            node = crate::expression::parenthesized_expression(node);
+        }
+        node
+    }
+
+    pub fn literal(&self) -> Option<ffi::ExpressionLiteral<'_>> {
+        let node = self.unparenthesized();
+        crate::expression::is_literal(node).then(|| crate::expression::expression_literal(node))
+    }
+
+    pub fn column_path(&self) -> Option<&[Self]> {
+        let node = self.unparenthesized();
+        (node.kind == Kind::Column && !node.is_wildcard()).then(|| crate::query::name_parts(node))
+    }
+
+    pub fn null_test(&self) -> Option<(&Self, bool)> {
+        let node = self.unparenthesized();
+        if node.kind == Kind::Is && crate::expression::is_test(node).kind == Kind::Null {
+            Some((
+                crate::expression::predicate_subject(node),
+                crate::expression::predicate_negated(node),
+            ))
+        } else {
+            None
+        }
+    }
+
+    pub fn binary_expression(&self) -> Option<(ffi::BinaryOperator, &Self, &Self)> {
+        let node = self.unparenthesized();
+        (node.kind == Kind::Binary).then(|| {
+            (
+                node.binary_operator(),
+                crate::expression::binary_left(node),
+                crate::expression::binary_right(node),
+            )
+        })
+    }
+
+    pub fn logical_negation(&self) -> Option<&Self> {
+        let node = self.unparenthesized();
+        (node.kind == Kind::Unary && node.unary_operator() == ffi::UnaryOperator::LogicalNot)
+            .then(|| crate::expression::unary_operand(node))
+    }
+
+    pub fn between_expression(&self) -> Option<(&Self, &Self, &Self, bool)> {
+        let node = self.unparenthesized();
+        (node.kind == Kind::Between).then(|| (
+            crate::expression::predicate_subject(node),
+            crate::expression::between_lower(node),
+            crate::expression::between_upper(node),
+            crate::expression::predicate_negated(node),
+        ))
+    }
+
+    pub fn membership_list(&self) -> Option<(&Self, &[Self], bool)> {
+        let node = self.unparenthesized();
+        (node.kind == Kind::In && crate::expression::membership_source(node) == ffi::MembershipSource::Expressions)
+            .then(|| (
+                crate::expression::predicate_subject(node),
+                crate::expression::membership_expressions(node),
+                crate::expression::predicate_negated(node),
+            ))
+    }
+
+    pub fn scalar_query(&self) -> Option<&Self> {
+        let node = self.unparenthesized();
+        (node.kind == Kind::Select).then_some(node)
+    }
+
+    pub fn exists_query(&self) -> Option<&Self> {
+        let node = self.unparenthesized();
+        (node.kind == Kind::Exists).then(|| crate::expression::exists_query(node))
+    }
+
+    pub fn membership_subquery(&self) -> Option<(&Self, &Self, bool)> {
+        let node = self.unparenthesized();
+        (node.kind == Kind::In
+            && crate::expression::membership_source(node) == ffi::MembershipSource::Query)
+            .then(|| (crate::expression::predicate_subject(node),
+                crate::expression::membership_query(node),
+                crate::expression::predicate_negated(node)))
+    }
+
+    pub fn quantified_subquery(&self) -> Option<(&Self, bool)> {
+        let node = self.unparenthesized();
+        matches!(node.kind, Kind::Any | Kind::All)
+            .then(|| (crate::expression::quantified_query(node), node.kind == Kind::Any))
+    }
+
+    pub fn row_expression(&self) -> Option<&[Self]> {
+        let node = self.unparenthesized();
+        matches!(node.kind, Kind::ExprList | Kind::ValueVector).then(|| crate::query::row_elements(node))
+    }
+
+    pub fn wildcard_path(&self) -> Option<&[Self]> {
+        match self.kind {
+            Kind::Star => Some(&[]),
+            Kind::Column if self.is_wildcard() => Some(crate::query::name_parts(self)),
+            _ => None,
+        }
+    }
 
     fn reads_user_variable(&self) -> bool {
         let mut pending = vec![self];

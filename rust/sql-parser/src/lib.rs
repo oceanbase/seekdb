@@ -47,7 +47,7 @@ pub use bridge::ffi::{
     AccountKind, AccountNameForm, AccountIdentity,
     AnalyzeAction, AnalyzeDefinition, AuthenticationKind, AccountLimits, TlsField, TlsMode, TlsRequirement, RoleSelection, Privilege, PrivilegeScope, PrivilegeObject, AccessOptions,
     PrivilegeTarget, ExplainFormat, ExplainDisplay, SetOperator, AliasForm,
-    SortDirection, InsertSource, LockKind, LockWait,
+    SortDirection, InsertSource,
     JoinKind, JoinCondition, SampleMethod, SampleScope, IndexHintKind,
     BinaryNotation, ExpressionLiteral, UnaryOperator, BinaryOperator, MembershipSource,
     ComparisonQuantifier, AggregateQuantifier, VariableScope, TypeName, GeometryType,
@@ -67,7 +67,7 @@ pub use bridge::ffi::{
     TableOrganization, TableRowFormat, TableDefinition, ColumnDefinition,
     IndexDefinition, PartitionDefinition, PartitionElement, ForeignKeyDefinition, ReferentialAction,
     LoadDataDefinition, LoadDuplicate, LoadLocation, LoadFormatKind, LoadFormatOption,
-    IntoKind, FileOutputDefinition, FileOptionKind, FileOption, ExternalFormatKind, ExternalFormatOption,
+    IntoKind,
     ShowFilter, LiteralReference, StatisticsScope, StatisticsSizeKind, StatisticsColumnKind,
 };
 pub use access::{PrivilegeChangeSyntax, PrivilegeMutation, RoleActivationSyntax, RoleMembershipSyntax, PasswordChangeSyntax, CredentialSyntax, UserCreationInput, UserCreationSyntax, AccountLockSyntax, AccountMutationInput, AccountMutationKind, AccountMutationSyntax, AccountPrincipal};
@@ -77,6 +77,11 @@ pub use ddl::{OutlineMutation, OutlineSyntax, OutlineSyntaxSource};
 pub use ddl::{CreateIndexSyntax, IndexColumnSyntax, DatabaseDefinitionSyntax, DatabaseOption, DatabaseRecycleSyntax, DropDatabaseSyntax, DropIndexSyntax, ForkDatabaseSyntax, RecycleObjectSyntax, TableComparisonKind, TableComparisonSyntax, TableMergeStrategy, TableMutationSyntax, TableCopyKind, TableCopySyntax, TableNameSyntax};
 pub use routine::{PackageAction, PackageCommandSyntax, PackagePart, CreateTriggerSyntax, TriggerEvent, TriggerOrderSyntax, TriggerSyntax, RoutineCharacteristic, RoutineDefinitionSyntax, RoutineMutationAction, RoutineMutationSyntax, StandaloneRoutineKind};
 pub use node::Node;
+pub use load_data::load_format_option;
+pub use select_into::{
+    ExternalFormatKind, ExternalFormatOption, FileOption, FileOptionKind, FileOutputDefinition,
+    external_format_option, file_option,
+};
 pub use parser::{parse, Parsed};
 pub use diagnostic::ParseFailure;
 pub use inspect::syntax_literals;

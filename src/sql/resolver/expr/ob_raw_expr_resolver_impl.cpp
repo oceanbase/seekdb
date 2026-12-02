@@ -28,6 +28,7 @@
 #include "sql/pl/ob_pl_resolver.h"
 #include "rust/json.h"
 #include "sql/resolver/dml/ob_inlist_resolver.h"
+#include "sql/resolver/dml/sql_binding_adapter.h"
 
 namespace oceanbase
 {
@@ -1264,37 +1265,14 @@ int ObRawExprResolverImpl::process_datatype_or_questionmark(const peg::Node &nod
                    "index", val.get_unknown(), "param_count", ctx_.param_list_->count());
         } else { // with parameter prepare or execute stmt stage, note: will there be a problem if c_expr's accuracy is not set here
           const ObObjParam &param = ctx_.param_list_->at(val.get_unknown());
-          c_expr->set_is_literal_bool(param.is_boolean());
           if (param.is_ext()) {
+              c_expr->set_is_literal_bool(param.is_boolean());
               c_expr->set_meta_type(param.get_meta());
               c_expr->set_expr_obj_meta(param.get_param_meta());
               c_expr->set_udt_id(param.get_udt_id());
               c_expr->set_obj_param(param);
           } else {
-            if (ObNullType == param.get_type()) {
-              c_expr->set_meta_type(param.get_param_meta());
-            } else {
-              c_expr->set_meta_type(param.get_meta());
-            }
-            c_expr->set_expr_obj_meta(param.get_param_meta());
-            c_expr->set_accuracy(param.get_accuracy());
-            c_expr->set_result_flag(param.get_result_flag()); // not_null etc
-            c_expr->set_obj_param(param);
-
-            sql::ObRawExprResType result_type = c_expr->get_result_type();
-            if (result_type.get_length() == -1) {
-              if (result_type.is_varchar()) {
-                result_type.set_length(OB_MAX_EXTENDED_VARCHAR_LENGTH);
-              } else if (result_type.is_char()) {
-                result_type.set_length(OB_MAX_EXTENDED_CHAR_LENGTH_BYTE);
-              }
-            }
-            if (-1 == result_type.get_length_semantics() &&
-              ObNullType == param.get_type() &&
-              ob_is_string_tc(param.get_param_meta().get_type())) {
-              result_type.set_length_semantics(session_info->get_actual_length_semantics());
-            }
-            c_expr->set_result_type(result_type);
+            binding::apply_scalar_parameter(param, true, *session_info, *c_expr);
             if (ob_is_enumset_inner_tc(c_expr->get_result_type().get_type())) { // only in PL execute, enum or set paramters generate enumset_inner type param value
               ObDatum datum;
               ObEnumSetInnerValue inner_value;
@@ -1344,8 +1322,8 @@ int ObRawExprResolverImpl::process_datatype_or_questionmark(const peg::Node &nod
           ret = OB_ERR_BIND_VARIABLE_NOT_EXIST;
         } else {
           const ObObjParam &param = ctx_.param_list_->at(param_idx);
-          c_expr->set_is_literal_bool(param.is_boolean());
           if (param.is_ext()) {
+            c_expr->set_is_literal_bool(param.is_boolean());
             // values statement
             if (param.is_ext_sql_array()) {
               ObSqlArrayObj *param_array = reinterpret_cast<ObSqlArrayObj*>(param.get_ext());
@@ -1378,11 +1356,7 @@ int ObRawExprResolverImpl::process_datatype_or_questionmark(const peg::Node &nod
             if (param.get_param_meta().get_type() != param.get_type()) {
               LOG_TRACE("question mark not suited", K(param.get_param_meta().get_type()), K(param.get_type()), K(common::lbt()));
             }
-            c_expr->set_meta_type(param.get_param_meta());
-            c_expr->set_expr_obj_meta(param.get_param_meta());
-            c_expr->set_accuracy(param.get_accuracy());
-            c_expr->set_result_flag(param.get_result_flag()); // not_null etc
-            c_expr->set_obj_param(param);
+            binding::apply_scalar_parameter(param, false, *session_info, *c_expr);
           }
           if (OB_SUCC(ret) && nullptr != ctx_.secondary_namespace_) {
             const pl::ObPLSymbolTable* symbol_table = NULL;
@@ -3734,196 +3708,126 @@ int ObRawExprResolverImpl::process_bound_node(const peg::Node &node, const bool 
   return ret;
 }
 
-/**
- * window function which can't not specified windowing_clause
- */
-bool ObRawExprResolverImpl::should_not_contain_window_clause(const ObItemType func_type)
+bool ObRawExprResolverImpl::should_not_contain_window_clause(const ObItemType function)
 {
-  /**
-   * Some analytic functions allow the windowing_clause.
-   */
-  return T_WIN_FUN_ROW_NUMBER == func_type
-      || T_WIN_FUN_NTILE == func_type
-      || T_WIN_FUN_CUME_DIST == func_type
-      || T_WIN_FUN_LAG == func_type
-      || T_WIN_FUN_LEAD == func_type
-      || T_WIN_FUN_RANK == func_type
-      || T_WIN_FUN_DENSE_RANK == func_type
-      || T_WIN_FUN_PERCENT_RANK == func_type;
+  switch (function) {
+    case T_WIN_FUN_ROW_NUMBER:
+    case T_WIN_FUN_NTILE:
+    case T_WIN_FUN_CUME_DIST:
+    case T_WIN_FUN_LAG:
+    case T_WIN_FUN_LEAD:
+    case T_WIN_FUN_RANK:
+    case T_WIN_FUN_DENSE_RANK:
+    case T_WIN_FUN_PERCENT_RANK:
+      return true;
+    default:
+      return false;
+  }
 }
 
-/**
- * window function which should contain order_by clause
- */
-// When first_value or last_value specifies a window, there must be an ORDER BY.
-// Before parsing it would be converted to nth_value.
+static peg::FrameBound frame_bound(const Bound &bound)
+{
+  switch (bound.type_) {
+    case BOUND_CURRENT_ROW: return peg::FrameBound::CurrentRow;
+    case BOUND_INTERVAL: return bound.is_preceding_ ? peg::FrameBound::Preceding : peg::FrameBound::Following;
+    case BOUND_UNBOUNDED:
+    default: return bound.is_preceding_ ? peg::FrameBound::UnboundedPreceding : peg::FrameBound::UnboundedFollowing;
+  }
+}
+
+static void lower_frame_bound(peg::FrameBound source, bool is_start, Bound &bound)
+{
+  switch (source) {
+    case peg::FrameBound::CurrentRow:
+      bound = Bound();
+      bound.type_ = BOUND_CURRENT_ROW;
+      bound.is_preceding_ = is_start;
+      break;
+    case peg::FrameBound::UnboundedPreceding:
+    case peg::FrameBound::UnboundedFollowing:
+      bound = Bound();
+      bound.is_preceding_ = source == peg::FrameBound::UnboundedPreceding;
+      break;
+    case peg::FrameBound::Preceding:
+    case peg::FrameBound::Following:
+      bound.type_ = BOUND_INTERVAL;
+      bound.is_preceding_ = source == peg::FrameBound::Preceding;
+      break;
+  }
+}
+
+void binding::lower_window_frame(const binding::WindowFrame &frame, ObWindow &window)
+{
+  window.set_window_type(frame.unit == peg::FrameUnit::Rows ? WINDOW_ROWS : WINDOW_RANGE);
+  window.set_is_between(true);
+  lower_frame_bound(frame.start, true, window.get_upper());
+  lower_frame_bound(frame.end, false, window.get_lower());
+}
+
+static int lower_range_offset(ObRawExprFactory &factory, ObRawExpr &key, Bound &bound)
+{
+  int ret = OB_SUCCESS;
+  if (bound.interval_expr_ != nullptr) {
+    if (bound.is_nmb_literal_) {
+      ObOpRawExpr *add = nullptr;
+      ObOpRawExpr *sub = nullptr;
+      OZ(ObRawExprUtils::build_add_expr(factory, &key, bound.interval_expr_, add));
+      OZ(ObRawExprUtils::build_minus_expr(factory, &key, bound.interval_expr_, sub));
+      CK(OB_NOT_NULL(add), OB_NOT_NULL(sub));
+      OX(bound.exprs_[BOUND_EXPR_ADD] = add);
+      OX(bound.exprs_[BOUND_EXPR_SUB] = sub);
+    } else {
+      ObSysFunRawExpr *add = nullptr;
+      ObSysFunRawExpr *sub = nullptr;
+      OZ(ObRawExprUtils::build_date_add_expr(factory, &key, bound.interval_expr_, bound.date_unit_expr_, add));
+      OZ(ObRawExprUtils::build_date_sub_expr(factory, &key, bound.interval_expr_, bound.date_unit_expr_, sub));
+      CK(OB_NOT_NULL(add), OB_NOT_NULL(sub));
+      OX(bound.exprs_[BOUND_EXPR_ADD] = add);
+      OX(bound.exprs_[BOUND_EXPR_SUB] = sub);
+    }
+  }
+  return ret;
+}
+
+int binding::lower_window_offsets(ObRawExprFactory &factory, ObWindow &window)
+{
+  int ret = OB_SUCCESS;
+  if (window.get_window_type() == WINDOW_RANGE &&
+      (window.get_upper().interval_expr_ != nullptr || window.get_lower().interval_expr_ != nullptr)) {
+    const auto &orders = window.get_order_items();
+    CK(orders.count() == 1, OB_NOT_NULL(orders.at(0).expr_));
+    OZ(lower_range_offset(factory, *orders.at(0).expr_, window.get_upper()));
+    OZ(lower_range_offset(factory, *orders.at(0).expr_, window.get_lower()));
+  }
+  return ret;
+}
 
 int ObRawExprResolverImpl::check_and_canonicalize_window_expr(ObRawExpr *expr)
 {
   int ret = OB_SUCCESS;
-
-  if (OB_ISNULL(expr)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (!expr->is_win_func_expr()) {
+  if (OB_ISNULL(expr) || !expr->is_win_func_expr()) {
     ret = OB_INVALID_ARGUMENT;
   } else {
-    ObWinFunRawExpr *w_expr = static_cast<ObWinFunRawExpr *>(expr);
-    WindowType win_type = w_expr->get_window_type();
-    bool is_between = w_expr->is_between();
-    Bound upper = w_expr->get_upper();
-    Bound lower = w_expr->get_lower();
-    ObItemType func_type = w_expr->get_func_type();
-    const ObIArray<OrderItem> &order_items = w_expr->get_order_items();
-    // @note: do some semantic checks, this step is not done in parser to keep the syntax tree simple and clear
-    bool parse_error = false;
-    if (win_type != WINDOW_MAX) {
-      if (BOUND_UNBOUNDED == upper.type_ && !upper.is_preceding_) {
-        parse_error = true;
-      }
-      if (!parse_error && is_between) {
-        if (BOUND_UNBOUNDED == lower.type_ && lower.is_preceding_) {
-          parse_error = true;
-        }
-      }
-    }
-    if (!parse_error && win_type != WINDOW_MAX && !is_between && BOUND_INTERVAL == upper.type_ && !upper.is_preceding_) {
-       parse_error = true;
-    }
-
-    if (parse_error) {
-      ret = OB_ERR_PARSER_SYNTAX;
-    }
-
-    if (OB_SUCC(ret) && w_expr->has_frame_orig() &&
-        WINDOW_RANGE == win_type && 0 == order_items.count() &&
-        (w_expr->get_upper().type_ == BOUND_INTERVAL || w_expr->get_lower().type_ == BOUND_INTERVAL)) {
-      /* if preceding or following has a specific value (not the default unbounded)
-      * in mysql:
-      * @OK: select c1, sum(c1) over(range between current row and current row) from t1;
-      * @OK: select c1, sum(c1) over(range unbounded preceding) from t1;
-      * @error: select c1, sum(c1) over(range 1 preceding) from t1; --error 3587
-      */
-      ret = OB_ERR_WINDOW_RANGE_FRAME_ORDER_TYPE;
-    }
-
-    // reset frame
-    if (OB_SUCC(ret) && win_type != WINDOW_MAX && should_not_contain_window_clause(func_type)) {
-      win_type = WINDOW_MAX;
-      upper = Bound();
-      lower = Bound();
-    }
-
-    if (OB_SUCC(ret)) {
-      // @note: get a standard window in between form
-      // 1. If window is not defined, define a range between (unbounded preceding) and (unbounded following or current row)
-      // 2. Convert non-between windows to between
-      if (WINDOW_MAX == win_type) {
-        win_type = WINDOW_RANGE;
-        is_between = true;
-        if (0 == order_items.count()) {
-          upper.type_ = BOUND_UNBOUNDED;
-          lower.type_ = BOUND_UNBOUNDED;
-        } else {
-          upper.type_ = BOUND_UNBOUNDED;
-          lower.type_ = BOUND_CURRENT_ROW;
-        }
-      } else {
-        if (!is_between) {
-          is_between = true;
-          // Walked here, order by must be defined
-          lower.type_ = BOUND_CURRENT_ROW;
-          lower.is_preceding_ = false;
-        }
-      }
-    }
-
-    if (OB_SUCC(ret)) {
-      //special case
-      if (should_not_contain_window_clause(func_type)) {
-        lower.type_ = BOUND_UNBOUNDED;
-      }
-    }
-    // Fix unbounded is_preceding_
-    // unbounded semantics under is_preceding_ is meaningless, here the correction is made solely for explain display use
-    if (OB_SUCC(ret)) {
-      if (BOUND_UNBOUNDED == upper.type_) {
-        upper.is_preceding_ = true;
-      }
-      if (BOUND_UNBOUNDED == lower.type_) {
-        lower.is_preceding_ = false;
-      }
-    }
-    // The parsing phase directly throws an error for recognizable invalid windows.
-    if (OB_SUCC(ret)) {
-      if ((BOUND_CURRENT_ROW == upper.type_ && BOUND_INTERVAL == lower.type_ && lower.is_preceding_)
-          || (BOUND_CURRENT_ROW == lower.type_ && BOUND_INTERVAL == upper.type_ && !upper.is_preceding_)
-          || (BOUND_INTERVAL == upper.type_ && !upper.is_preceding_ && BOUND_INTERVAL == lower.type_ && lower.is_preceding_)) {
-        ret = OB_ERR_INVALID_WINDOW_FUNC_USE;
-
-      }
-    }
-    // When the sort column is a vector, range windows can only be unbounded or current row.
-    if (OB_SUCC(ret)) {
-      if (order_items.count() > 1 &&
-          WINDOW_RANGE == win_type &&
-          (upper.interval_expr_ != NULL || lower.interval_expr_ != NULL)) {
-        ret = OB_ERR_INVALID_WINDOW_FUNC_USE;
-
-      } else if (WINDOW_RANGE == win_type) {
-        Bound *bs[2] = { &upper, &lower };
-        for (int i = 0; i < 2 && OB_SUCC(ret); i++) {
-          Bound *bound = bs[i];
-          if (bound->interval_expr_ != NULL) {
-            for (int j = 0; j < 2 && OB_SUCC(ret); j++) {
-              if (bound->is_nmb_literal_) {//normal numeric type range addition and subtraction
-                ObOpRawExpr *op_expr = NULL;
-                if (j == 0 && OB_FAIL(ObRawExprUtils::build_add_expr(ctx_.expr_factory_,
-                                                                     order_items.at(0).expr_,
-                                                                     bound->interval_expr_,
-                                                                     op_expr))) {
-                } else if (j == 1 && OB_FAIL(ObRawExprUtils::build_minus_expr(ctx_.expr_factory_,
-                                                                              order_items.at(0).expr_,
-                                                                              bound->interval_expr_,
-                                                                              op_expr))) {
-                } else if (OB_ISNULL(op_expr)) {
-                  ret = OB_ERR_UNEXPECTED;
-                } else {
-                  bound->exprs_[j] = op_expr;
-                }
-              } else if (!bound->is_nmb_literal_) {//date type range addition and subtraction
-                ObSysFunRawExpr *sys_expr = NULL;
-                if (j == 0 && OB_FAIL(ObRawExprUtils::build_date_add_expr(ctx_.expr_factory_,
-                                                                          order_items.at(0).expr_,
-                                                                          bound->interval_expr_,
-                                                                          bound->date_unit_expr_,
-                                                                          sys_expr))) {
-                } else if (j == 1 && OB_FAIL(ObRawExprUtils::build_date_sub_expr(ctx_.expr_factory_,
-                                                                                  order_items.at(0).expr_,
-                                                                                  bound->interval_expr_,
-                                                                                  bound->date_unit_expr_,
-                                                                                  sys_expr))) {
-                } else if (OB_ISNULL(sys_expr)) {
-                  ret = OB_ERR_UNEXPECTED;
-                } else {
-                  bound->exprs_[j] = sys_expr;
-                }
-              }
-            }
-          }
-        }
-      }
-    }
-
-    if (OB_SUCC(ret)) {
-      w_expr->set_window_type(win_type);
-      w_expr->set_is_between(is_between);
-      w_expr->set_upper(upper);
-      w_expr->set_lower(lower);
+    auto &window = *static_cast<ObWinFunRawExpr *>(expr);
+    const auto &orders = window.get_order_items();
+    const binding::WindowFrame input{
+        window.get_window_type() == WINDOW_ROWS ? peg::FrameUnit::Rows : peg::FrameUnit::Range,
+        frame_bound(window.get_upper()), frame_bound(window.get_lower())};
+    const auto result = binding::canonical_window_frame(
+        input, window.get_window_type() != WINDOW_MAX, window.is_between(),
+        window.has_frame_orig(), orders.count(), should_not_contain_window_clause(window.get_func_type()));
+    if (result.status == binding::BindStatus::Bound) {
+      binding::lower_window_frame(result.frame, window);
+      OZ(binding::lower_window_offsets(ctx_.expr_factory_, window));
+    } else {
+      binding::Diagnostic diagnostic;
+      diagnostic.status = result.status;
+      ret = binding::report_error(diagnostic);
     }
   }
-
   return ret;
 }
+
 // Query rewrite ratio_to_report(c1) over (partition by c2) ==>
 // c1 / case sum(c1) over (partition by c2) when 0 then null else sum(c1) over (partition by c2) end
 

@@ -1542,6 +1542,34 @@ int ObStaticEngineCG::generate_spec(ObLogExprValues &op,
       }
     }
 
+    const auto *stmt = op.get_stmt();
+    if (OB_SUCC(ret) && stmt != nullptr && stmt->is_insert_stmt() && !op.is_values_table()) {
+      const auto &table = static_cast<const ObInsertStmt *>(stmt)->get_insert_table_info();
+      for (int64_t j = 0; OB_SUCC(ret) && j < table.column_conv_exprs_.count(); ++j) {
+        const auto *conversion = table.column_conv_exprs_.at(j);
+        if (conversion == nullptr || conversion->get_expr_type() != T_FUN_COLUMN_CONV
+            || (static_cast<const ObSysFunRawExpr *>(conversion)->get_cast_mode()
+                & CM_BOUND_DECIMAL_ASSIGNMENT) == 0) {
+          continue;
+        }
+        CK(j < table.column_exprs_.count(), OB_NOT_NULL(table.column_exprs_.at(j)));
+        const auto id = OB_SUCC(ret) ? table.column_exprs_.at(j)->get_column_id() : OB_INVALID_ID;
+        for (int64_t i = 0; OB_SUCC(ret) && i < op.get_value_desc().count(); ++i) {
+          CK(OB_NOT_NULL(op.get_value_desc().at(i)));
+          if (OB_SUCC(ret) && op.get_value_desc().at(i)->get_column_id() == id) {
+            if (spec.bound_decimal_columns_.empty()) {
+              OZ(spec.bound_decimal_columns_.prepare_allocate(op.get_value_desc().count()));
+              for (int64_t n = 0; OB_SUCC(ret) && n < spec.bound_decimal_columns_.count(); ++n) {
+                spec.bound_decimal_columns_.at(n) = false;
+              }
+            }
+            OX(spec.bound_decimal_columns_.at(i) = true);
+            break;
+          }
+        }
+      }
+    }
+
     if (OB_FAIL(ret)) { /* do nothing */
     } else if (OB_FAIL(spec.values_.prepare_allocate(op.get_value_exprs().count()))) {
     } else if (OB_FAIL(spec.column_names_.prepare_allocate(op.get_value_desc().count()))) {

@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX SQL_RESV
 #include "sql/resolver/dml/ob_update_resolver.h"
+#include "sql/resolver/dml/sql_binding_adapter.h"
 
 namespace oceanbase
 {
@@ -39,6 +40,10 @@ int ObUpdateResolver::resolve(const peg::Node &query)
   int ret = OB_SUCCESS;
   ObUpdateStmt *update_stmt = NULL;
   ObSEArray<ObTableAssignment, 2> tables_assign;
+  ObSEArray<const ObTableSchema *, 1> schemas;
+  binding::CatalogReader catalog(params_, schemas, true);
+  binding::StatementBinding bound;
+  bool bound_in_rust = false;
   if (query.kind() != peg::NodeKind::Update || OB_ISNULL(session_info_)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_ISNULL(update_stmt = create_stmt<ObUpdateStmt>())) {
@@ -59,23 +64,39 @@ int ObUpdateResolver::resolve(const peg::Node &query)
     }
   }
 
-  // resolve with clause before resolve table items
-  if (OB_SUCC(ret)) {
-    if (OB_FAIL(resolve_with_clause(query))) {
+  if (OB_SUCC(ret) && binding::is_candidate(query, params_)) {
+    OZ(binding::bind(query, params_, false, catalog, bound));
+    if (OB_SUCC(ret) && bound.diagnostic.status == binding::BindStatus::Bound) {
+      bound_in_rust = true;
+      const auto *schema = catalog.table(0);
+      CK(OB_NOT_NULL(schema), bound.relations.size() == 1);
+      TableItem *target = nullptr;
+      const uint64_t occurrence_id = generate_table_id();
+      OZ(binding::lower_table(bound.relations[0], *schema, occurrence_id,
+                              *update_stmt, params_, *this, target));
+      OZ(column_namespace_checker_.add_reference_table(target));
+      OZ(update_stmt->add_from_item(occurrence_id, false));
+    } else if (OB_SUCC(ret) && bound.diagnostic.status != binding::BindStatus::Unsupported) {
+      ret = binding::report_error(bound.diagnostic);
     }
   }
-
-  // 1. resolve table items
-  if (OB_SUCC(ret)) {
-    if (OB_FAIL(resolve_table_list(peg::query_sources(query)))) {
-    }
+  if (OB_SUCC(ret) && !bound_in_rust) {
+    OZ(resolve_with_clause(query));
+    OZ(resolve_table_list(peg::query_sources(query)));
   }
 
   if (OB_SUCC(ret)) {
     current_scope_ = T_UPDATE_SCOPE;
-    // resolve assignments
-    if (OB_FAIL(resolve_assignments(peg::query_assignments(query),
-                                   tables_assign, current_scope_))) {
+    if (bound_in_rust) {
+      ObSEArray<ObColumnRefRawExpr *, 8> columns;
+      ObSEArray<ObRawExpr *, 8> values;
+      OZ(binding::lower_assignments(bound, bound.assignments, catalog, *update_stmt, params_, *this, columns, values));
+      for (int64_t i = 0; OB_SUCC(ret) && i < columns.count(); ++i) {
+        OZ(prepare_assignment_parameter(*columns.at(i), *values.at(i)));
+      }
+      OZ(apply_assignments(columns, values, tables_assign, current_scope_, &bound.assignments));
+    } else {
+      OZ(resolve_assignments(peg::query_assignments(query), tables_assign, current_scope_));
     }
   }
 
@@ -117,16 +138,40 @@ int ObUpdateResolver::resolve(const peg::Node &query)
     } else { /*do nothing*/ }
   }
 
-  // 3. resolve other clauses
   if (OB_SUCC(ret)) {
-    if (OB_FAIL(try_add_remove_const_expr_for_assignments())) {
-    } else if (OB_FAIL(resolve_update_constraints())) {
-    } else if (OB_FAIL(resolve_hints(peg::query_hints(query)))) {
-    } else if (OB_FAIL(resolve_where_clause(peg::query_has_filter(query) ? &peg::query_filter(query) : nullptr))) {
-    } else if (params_.is_batch_stmt_ && OB_FAIL(generate_batched_stmt_info())) {
-    } else if (OB_FAIL(resolve_order_clause(peg::query_order(query)))) {
-    } else if (OB_FAIL(resolve_limit_clause(peg::query_has_limit(query) ? &peg::query_limit(query) : nullptr, true))) {
-    } else if (!update_stmt->is_ignore() &&
+    OZ(try_add_remove_const_expr_for_assignments());
+    OZ(resolve_update_constraints());
+    OZ(resolve_hints(peg::query_hints(query)));
+    if (OB_SUCC(ret) && bound_in_rust && bound.filter_diagnostic.status == binding::BindStatus::Bound) {
+      if (!bound.filter.empty()) {
+        current_scope_ = T_WHERE_SCOPE;
+        OZ(binding::lower_filter(bound, catalog, *update_stmt, params_, *this));
+      }
+    } else if (OB_SUCC(ret) && bound_in_rust &&
+               bound.filter_diagnostic.status != binding::BindStatus::Unsupported) {
+      ret = binding::report_error(bound.filter_diagnostic);
+    } else {
+      OZ(resolve_where_clause(peg::query_has_filter(query) ? &peg::query_filter(query) : nullptr));
+    }
+  }
+
+  if (params_.is_batch_stmt_) {
+    OZ(generate_batched_stmt_info());
+  }
+  if (OB_SUCC(ret) && bound_in_rust && bound.tail_diagnostic.status == binding::BindStatus::Bound) {
+    if (!bound.order.empty()) {
+      current_scope_ = T_ORDER_SCOPE;
+    }
+    OZ(binding::lower_write_tail(bound, catalog, *update_stmt, params_, *this));
+  } else if (OB_SUCC(ret) && bound_in_rust &&
+             bound.tail_diagnostic.status != binding::BindStatus::Unsupported) {
+    ret = binding::report_error(bound.tail_diagnostic);
+  } else {
+    OZ(resolve_order_clause(peg::query_order(query)));
+    OZ(resolve_limit_clause(peg::query_has_limit(query) ? &peg::query_limit(query) : nullptr, true));
+  }
+  if (OB_SUCC(ret)) {
+    if (!update_stmt->is_ignore() &&
                OB_FAIL(check_join_update_conflict())) {
     } else if (OB_FAIL(update_stmt->formalize_stmt(session_info_))) {
     } else { /*do nothing*/ }

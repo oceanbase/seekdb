@@ -200,7 +200,8 @@ public:
                                 ObChildStmtResolver &child_resolver,
                                 TableItem *&table_item);
   int extract_var_init_exprs(ObSelectStmt *ref_query, common::ObIArray<ObRawExpr*> &assign_exprs);
-  int resolve_generate_table_item(ObSelectStmt *ref_query, const ObString &alias_name, TableItem *&tbl_item);
+  int resolve_generate_table_item(ObSelectStmt *ref_query, const ObString &alias_name,
+                                  TableItem *&tbl_item, uint64_t bound_id = OB_INVALID_ID);
   int resolve_joined_table(const peg::Node &parse_node, JoinedTable *&joined_table);
   int resolve_joined_table_item(const peg::Node &parse_node, JoinedTable *&joined_table);
   int resolve_function_table_item(const peg::Node &table_node,
@@ -290,6 +291,7 @@ protected:
                              ObIArray<ObString> &user_vars,
                              ObIArray<ObRawExpr*> &pl_vars,
                              ObSelectStmt *select_stmt);
+  int apply_into_variable_casts(ObSelectStmt &select_stmt);
   int resolve_sys_vars(common::ObArray<ObVarInfo> &sys_vars);
   int check_expr_param(const ObRawExpr &expr);
   int check_col_param_on_expr(ObRawExpr *expr);
@@ -321,6 +323,11 @@ protected:
                                   ObIArray<int64_t> &value_idxs);
 public:
   virtual int resolve_table(const peg::Node &parse_tree, TableItem *&table_item);
+  int lower_stored_column(const TableItem &table, const share::schema::ObColumnSchemaV2 &column,
+                          ObDMLStmt &stmt, ObRawExpr *&expr);
+  int lower_derived_column(const TableItem &table, uint64_t ordinal, ObRawExpr *&expr);
+  int attach_subquery(ObQueryRefRawExpr &reference, ObSelectStmt &query);
+  int share_resolved_expr(ObRawExpr *&expr);
   int resolve_all_basic_table_columns(const TableItem &table_item,
                                       bool included_hidden,
                                       common::ObIArray<ColumnItem> *column_items);
@@ -591,6 +598,9 @@ protected:
   int get_opt_alias_colnames_for_recursive_cte(ObCteResolverCtx &ctx, rust::Slice<const peg::Node> columns);
   int init_cte_resolver(ObSelectResolver &select_resolver, rust::Slice<const peg::Node> columns, ObString& table_name, bool has_recursive_word);
   int add_fake_schema(ObSelectStmt* left_stmt);
+  int make_recursive_cte_schema(const ObString &name, ObSelectStmt &anchor,
+                                const ObIArray<ObString> &columns,
+                                share::schema::ObTableSchema *&schema);
   int resolve_basic_table_without_cte(const peg::Node &parse_tree, TableItem *&table_item);
   int resolve_basic_table_with_cte(const peg::Node &parse_tree, TableItem *&table_item);
   int resolve_cte_table(const peg::Node &parse_tree, const TableItem *CTE_table_item, TableItem *&table_item);
@@ -626,7 +636,6 @@ private:
   int check_table_exist_or_not(uint64_t &database_id,
                                common::ObString &table_name,
                                common::ObString &db_name);
-  int check_order_by_for_subquery_stmt(const ObSubQueryInfo &info);
   int check_stmt_order_by(const ObSelectStmt *stmt);
 
   int resolve_ora_rowscn_pseudo_column(const ObQualifiedName &q_name, ObRawExpr *&real_ref_expr);

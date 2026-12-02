@@ -19,6 +19,7 @@
 #include "sql/resolver/dml/ob_default_value_utils.h"
 #include "sql/resolver/dml/ob_update_stmt.h"
 #include "sql/resolver/dml/ob_insert_stmt.h"
+#include "sql/resolver/dml/sql_binding_adapter.h"
 #include "sql/rewrite/ob_transform_utils.h"
 #include "sql/pl/ob_pl_resolver.h"
 #include "query/vector/ob_vector_index_util.h"
@@ -58,7 +59,6 @@ int ObTableAssignment::expand_expr(ObRawExprFactory &expr_factory,
 ObDelUpdResolver::ObDelUpdResolver(ObResolverParams &params)
   : ObDMLResolver(params),
     insert_column_ids_(),
-    is_column_specify_(false),
     is_resolve_insert_update_(false)
 {
   // TODO Auto-generated constructor stub
@@ -81,8 +81,22 @@ int ObDelUpdResolver::resolve_assignments(rust::Slice<const peg::Node> assignmen
     ret = OB_ERR_UNEXPECTED;
     LOG_WARN("resolver invalid status", K(stmt), KP_(params_.expr_factory));
   } else if (OB_FAIL(resolve_column_and_values(assignments, column_list, value_list))) {
+  } else if (OB_FAIL(apply_assignments(column_list, value_list, table_assigns, scope))) {
+  }
+  return ret;
+}
+
+int ObDelUpdResolver::apply_assignments(const ObIArray<ObColumnRefRawExpr *> &column_list,
+                                        const ObIArray<ObRawExpr *> &value_list,
+                                        ObIArray<ObTableAssignment> &table_assigns,
+                                        ObStmtScope scope, const rust::Vec<binding::AssignmentBinding> *bound)
+{
+  int ret = OB_SUCCESS;
+  ObDMLStmt *stmt = get_stmt();
+  if (OB_ISNULL(stmt) || column_list.count() != value_list.count()
+      || (bound != nullptr && bound->size() != static_cast<size_t>(column_list.count()))) {
+    ret = OB_ERR_UNEXPECTED;
   } else {
-  // Process the paired value
     ObAssignment assignment;
     ColumnItem *column = NULL;
     TableItem *table = NULL;
@@ -126,15 +140,18 @@ int ObDelUpdResolver::resolve_assignments(rust::Slice<const peg::Node> assignmen
       if (OB_SUCC(ret)) {
         assignment.column_expr_ = column->expr_;
         ObRawExpr *expr = value_list.at(i);
-        bool is_generated_column = true;
-        // Mysql only allows updating generated columns to their default value
-        if (OB_FAIL(check_basic_column_generated(ref_expr, stmt, is_generated_column))) {
+        bool rejects_generated_write = false;
+        if (bound == nullptr) {
+          OZ(check_basic_column_generated(ref_expr, stmt, rejects_generated_write));
         } else {
+          rejects_generated_write = (*bound)[i].rejects_generated_write;
+        }
+        if (OB_SUCC(ret)) {
           if (T_DEFAULT == expr->get_expr_type()) {
             ObDefaultValueUtils utils(stmt, &params_, this);
             if (OB_FAIL(utils.resolve_default_expr(*column, expr, scope))) {
             }
-          } else if (is_generated_column) {
+          } else if (rejects_generated_write) {
             ret = OB_NON_DEFAULT_VALUE_FOR_GENERATED_COLUMN;
             const ObString &column_name = ref_expr->get_column_name();
             const ObString &table_name = ref_expr->get_table_name();
@@ -178,6 +195,29 @@ int ObDelUpdResolver::resolve_assignments(rust::Slice<const peg::Node> assignmen
   return ret;
 }
 
+int ObDelUpdResolver::prepare_assignment_parameter(const ObColumnRefRawExpr &column,
+                                                    ObRawExpr &value)
+{
+  int ret = OB_SUCCESS;
+  if (value.get_expr_type() == T_QUESTIONMARK && !params_.is_prepare_stage_) {
+    auto &parameter = static_cast<ObConstRawExpr &>(value);
+    const auto &type = column.get_result_type();
+    if (type.get_obj_meta().is_enum_or_set() || params_.is_batch_stmt_) {
+      int64_t index = 0;
+      OZ(parameter.get_value().get_unknown(index));
+      CK(OB_NOT_NULL(params_.param_list_), index >= 0, index < params_.param_list_->count());
+      OX(const_cast<ObObjParam &>(params_.param_list_->at(index)).set_need_to_check_type(true));
+    } else {
+      OZ(parameter.add_flag(IS_TABLE_ASSIGN));
+      OX(parameter.set_result_type(type));
+      if (type.get_obj_meta().is_collection_sql_type()) {
+        OX(parameter.set_subschema_id(column.get_subschema_id()));
+      }
+    }
+  }
+  return ret;
+}
+
 int ObDelUpdResolver::resolve_column_and_values(rust::Slice<const peg::Node> assignments,
                                                 ObIArray<ObColumnRefRawExpr *> &target_list,
                                                 ObIArray<ObRawExpr *> &value_list)
@@ -204,29 +244,7 @@ int ObDelUpdResolver::resolve_column_and_values(rust::Slice<const peg::Node> ass
             } else if (1 < sel_stmt->get_select_item_size()) {
               ret = OB_ERR_TOO_MANY_VALUES;
             }
-          } else if (T_QUESTIONMARK == value_expr->get_expr_type()
-            && !params_.is_prepare_stage_) {
-            const ObColumnRefRawExpr *col_expr = columns.at(0);
-            ObConstRawExpr *c_expr = static_cast<ObConstRawExpr*>(value_expr);
-            CK (OB_NOT_NULL(col_expr));
-            CK (OB_NOT_NULL(c_expr));
-            if (OB_FAIL(ret)) {
-            } else if (col_expr->get_result_type().get_obj_meta().is_enum_or_set()
-              || params_.is_batch_stmt_) {
-              // enum, set, rowid do not support cast
-              int64_t param_idx = 0;
-              OZ (c_expr->get_value().get_unknown(param_idx));
-              CK (OB_NOT_NULL(params_.param_list_));
-              CK (param_idx < params_.param_list_->count());
-              OX (const_cast<ObObjParam &>(
-              params_.param_list_->at(param_idx)).set_need_to_check_type(true));
-            } else {
-              OZ (c_expr->add_flag(IS_TABLE_ASSIGN));
-              OX (c_expr->set_result_type(col_expr->get_result_type()));
-              if (col_expr->get_result_type().get_obj_meta().is_collection_sql_type()) {
-                c_expr->set_subschema_id(col_expr->get_subschema_id());
-              }
-            }
+          } else if (OB_FAIL(prepare_assignment_parameter(*columns.at(0), *value_expr))) {
           }
         } else if (OB_UNLIKELY(!value_expr->is_query_ref_expr())) {
           ret = OB_ERR_UNEXPECTED;
@@ -1627,7 +1645,8 @@ int ObDelUpdResolver::view_pullup_column_ref_exprs_recursively(ObRawExpr *&expr,
   return ret;
 }
 
-int ObDelUpdResolver::generate_column_conv_function(ObInsertTableInfo &table_info)
+int ObDelUpdResolver::generate_column_conv_function(
+    ObInsertTableInfo &table_info, rust::Slice<const binding::DecimalTarget> decimal_targets)
 {
   int ret = OB_SUCCESS;
   ObDelUpdStmt* del_upd_stmt = get_del_upd_stmt();
@@ -1650,7 +1669,15 @@ int ObDelUpdResolver::generate_column_conv_function(ObInsertTableInfo &table_inf
       } else if (OB_ISNULL(column_ref)) {
         if (OB_FAIL(build_column_conv_function_with_default_expr(table_info, i))) {
         }
-      } else if (OB_FAIL(build_column_conv_function_with_value_desc(table_info, i, column_ref))) {
+      } else {
+        const binding::DecimalTarget *decimal_target = nullptr;
+        for (const auto &target : decimal_targets) {
+          if (target.id == column_id) {
+            decimal_target = &target;
+            break;
+          }
+        }
+        OZ(build_column_conv_function_with_value_desc(table_info, i, column_ref, decimal_target));
       }
     } //end for
   }
@@ -1700,7 +1727,8 @@ int ObDelUpdResolver::find_value_desc(ObInsertTableInfo &table_info,
 
 int ObDelUpdResolver::build_column_conv_function_with_value_desc(ObInsertTableInfo& table_info,
                                                                  const int64_t idx,
-                                                                 ObRawExpr *column_ref)
+                                                                 ObRawExpr *column_ref,
+                                                                 const binding::DecimalTarget *decimal_target)
 {
   int ret = OB_SUCCESS;
   ObDelUpdStmt *del_upd_stmt = get_del_upd_stmt();
@@ -1748,6 +1776,14 @@ int ObDelUpdResolver::build_column_conv_function_with_value_desc(ObInsertTableIn
       }
     }
     if (OB_FAIL(ret)) {
+    } else if (!skip_convert && decimal_target != nullptr) {
+      const auto &column = *column_item->get_expr();
+      CK(ob_is_decimal_int_tc(column.get_data_type()),
+         column.get_accuracy().get_precision() == decimal_target->precision,
+         column.get_accuracy().get_scale() == decimal_target->scale);
+      OZ(ObRawExprUtils::build_column_conv_expr(*params_.expr_factory_, *params_.allocator_,
+            column, column_ref, session_info_, false, nullptr, OB_INVALID_INDEX_INT64,
+            CM_BOUND_DECIMAL_ASSIGNMENT));
     } else if (!skip_convert && OB_FAIL(add_additional_function_according_to_type(column_item, column_ref,
                                         T_INSERT_SCOPE,
                                         ObObjMeta::is_binary(tbl_col->get_data_type(),
@@ -1957,7 +1993,6 @@ int ObDelUpdResolver::resolve_insert_columns(rust::Slice<const peg::Node> column
   } else if (OB_ISNULL(table_item = del_upd_stmt->get_table_item(0))) {
     ret = OB_ERR_UNEXPECTED;
   } else if (!columns.empty()) {
-    is_column_specify_ = true;
     for (const peg::Node &column_node : columns) {
       if (OB_FAIL(ret)) { break; }
       ObQualifiedName column_ref;
@@ -2043,254 +2078,6 @@ int ObDelUpdResolver::resolve_insert_columns(rust::Slice<const peg::Node> column
   }
   return ret;
 }
-int ObDelUpdResolver::resolve_insert_values(rust::Slice<const peg::Node> rows,
-                                            ObInsertTableInfo& table_info)
-{
-  int ret = OB_SUCCESS;
-  ObDelUpdStmt *del_upd_stmt = get_del_upd_stmt();
-  ObArray<ObRawExpr*> value_row;
-  ObArray<int64_t> value_idxs; //store the old order of columns in values_desc
-  uint64_t value_count = OB_INVALID_ID;
-  bool is_all_default = false;
-  bool is_update_view = false;
-  TableItem* table_item = NULL;
-  if (OB_ISNULL(del_upd_stmt) || OB_ISNULL(session_info_) || OB_ISNULL(del_upd_stmt->get_query_ctx())) {
-    ret = OB_INVALID_ARGUMENT;
-  }
-  if (FAILEDx(table_info.values_vector_.reserve(rows.size() * table_info.values_desc_.count()))) {
-  }
-  if (OB_SUCC(ret)) {
-    if (OB_FAIL(check_need_match_all_params(table_info.values_desc_,
-                                            del_upd_stmt->get_query_ctx()->need_match_all_params_))) {
-    } else if (OB_ISNULL(table_item = del_upd_stmt->get_table_item_by_id(table_info.table_id_))) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (table_item->is_generated_table()) {
-      is_update_view = true;
-    }
-  }
-  if (OB_SUCC(ret)) {
-    //move generated columns behind basic columns before resolve values
-    ObArray<ObColumnRefRawExpr*> tmp_values_desc;
-    if (OB_FAIL(value_idxs.reserve(table_info.values_desc_.count()))) {
-    } else if (OB_FAIL(tmp_values_desc.reserve(table_info.values_desc_.count()))) {
-    }
-    for (int64_t i = 0; OB_SUCC(ret) && i < 2; ++i) {
-      for (int64_t j = 0; OB_SUCC(ret) && j < table_info.values_desc_.count(); ++j) {
-        if (OB_ISNULL(table_info.values_desc_.at(j))) {
-          ret = OB_ERR_UNEXPECTED;
-          LOG_WARN("inalid value desc", K(j), K(table_info.values_desc_));
-        } else if ((i == 0 && !table_info.values_desc_.at(j)->is_generated_column())
-                   || (i == 1 && table_info.values_desc_.at(j)->is_generated_column())) {
-          if (OB_FAIL(tmp_values_desc.push_back(table_info.values_desc_.at(j)))) {
-          } else if (OB_FAIL(value_idxs.push_back(j))) {
-          }
-        }
-      }
-    }
-    if (OB_SUCC(ret)) {
-      table_info.values_desc_.reuse();
-      if (OB_FAIL(append(table_info.values_desc_, tmp_values_desc))) {
-      }
-    }
-  }
-  if (OB_SUCC(ret)) {
-    //move generated columns behind basic columns before resolve values
-    OZ (adjust_values_desc_position(table_info, value_idxs));
-  }
-  for (int64_t i = 0; OB_SUCC(ret) && i < rows.size(); i++) {
-    const auto values = peg::row_elements(rows[i]);
-    if (!values.empty() && values.size() != table_info.values_desc_.count()) {
-      ret = OB_ERR_COULUMN_VALUE_NOT_MATCH;
-      LOG_USER_ERROR(OB_ERR_COULUMN_VALUE_NOT_MATCH, i + 1);
-    }
-    if (OB_SUCC(ret)) {
-      if (OB_FAIL(value_row.reserve(values.size()))) {
-      }
-      for (int64_t j = 0; OB_SUCC(ret) && j < values.size(); ++j) {
-        ObRawExpr *expr = NULL;
-        ObRawExpr *tmp_expr = NULL;
-        const ObColumnRefRawExpr *column_expr = table_info.values_desc_.at(j);
-        const peg::Node &value_node = values[value_idxs.at(j)];
-        if (OB_ISNULL(column_expr)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (value_node.kind() == peg::NodeKind::Missing) {
-        } else {
-          uint64_t column_id = column_expr->get_column_id();
-          ObDefaultValueUtils utils(del_upd_stmt, &params_, this);
-          bool is_generated_column = false;
-          if (OB_FAIL(resolve_sql_expr(value_node, expr))) {
-          } else if (OB_ISNULL(expr)) {
-            ret = OB_ERR_UNEXPECTED;
-            LOG_ERROR("fail to resolve sql expr", K(ret), K(expr));
-          } else if (T_DEFAULT == expr->get_expr_type()) {
-            ColumnItem *column_item = NULL;
-            if (OB_ISNULL(column_item = del_upd_stmt->get_column_item_by_id(table_info.table_id_,
-                                                                                   column_id))) {
-              ret = OB_ERR_UNEXPECTED;
-              LOG_WARN("get column item by id failed", K(table_info.table_id_), K(column_id));
-            } else  if (column_expr->is_generated_column()) {
-              // default keyword appeared in the generated column corresponding to values, we uniformly replace default with the expression corresponding to the generated column
-              //The following unified processing logic will replace the column in values
-              if (OB_FAIL(copy_schema_expr(*params_.expr_factory_,
-                                           column_item->expr_->get_dependant_expr(),
-                                           expr))) {
-              }
-            } else if (OB_FAIL(utils.resolve_default_expr(*column_item, expr, T_INSERT_SCOPE))) {
-            }
-          } else if (OB_FAIL(check_basic_column_generated(column_expr, del_upd_stmt,
-                                                          is_generated_column))) {
-          } else if (is_generated_column) {
-            ret = OB_NON_DEFAULT_VALUE_FOR_GENERATED_COLUMN;
-            ColumnItem *orig_col_item = NULL;
-            if (NULL != (orig_col_item = del_upd_stmt->get_column_item_by_id(table_info.table_id_, column_id))
-                && orig_col_item->expr_ != NULL) {
-              const ObString &column_name = orig_col_item->expr_->get_column_name();
-              const ObString &table_name = orig_col_item->expr_->get_table_name();
-              LOG_USER_ERROR(OB_NON_DEFAULT_VALUE_FOR_GENERATED_COLUMN,
-                            column_name.length(), column_name.ptr(), table_name.length(), table_name.ptr());
-            }
-          }
-          const ObIArray<ObColumnRefRawExpr*> &dep_cols = table_info.part_generated_col_dep_cols_;
-          if (OB_SUCC(ret) && 0 != dep_cols.count()) {
-            ColumnItem *col_item = NULL;
-            for (int64_t i = 0; OB_SUCC(ret) && i < dep_cols.count(); ++i) {
-              const ObColumnRefRawExpr *col_ref = dep_cols.at(i);
-              CK(OB_NOT_NULL(col_ref));
-              CK(OB_NOT_NULL(col_item = del_upd_stmt->get_column_item_by_id(
-                                        col_ref->get_table_id(),
-                                        col_ref->get_column_id())));
-              if (OB_SUCC(ret)) {
-                if (NULL == col_item->default_value_expr_) {
-                  OZ(utils.resolve_default_expr(*col_item, col_item->default_value_expr_,
-                                                T_INSERT_SCOPE));
-                }
-              }
-            }
-          }
-
-          tmp_expr = expr;
-          // mysql support insert into xx values(expr, ...), expr contains column_ref
-          // which has default values in column schema, replace column ref to const value here
-          // eg: CREATE TABLE t1(f1 VARCHAR(100) DEFAULT 'test',id int primary key);
-          //     INSERT INTO t1 VALUES(SUBSTR(f1, 1, 3),1);
-          //     select * from t1;
-          //      f1  id
-          //      tes 1
-          if (OB_SUCC(ret)) {
-            if (tmp_expr->has_flag(CNT_COLUMN)) {
-              if (OB_FAIL(replace_column_ref(&value_row, tmp_expr,
-                                             column_expr->is_generated_column()))) {
-              } else {
-              }
-            }
-          }
-          if (OB_SUCC(ret)) {
-            if (OB_FAIL(tmp_expr->formalize(session_info_))) {
-            } else if (OB_FAIL(value_row.push_back(tmp_expr))) {
-            }
-          }
-        }
-      }
-    }
-    if (OB_SUCC(ret)) {
-      if (OB_INVALID_ID == value_count) {
-        value_count = value_row.count();
-      }
-      if (OB_FAIL(check_column_value_pair(&value_row, table_info, i+1,
-                                          value_count, is_all_default))) {
-      } else if (is_all_default) {
-        // Handle insert into test values(),() situation
-        if (OB_FAIL(build_row_for_empty_brackets(value_row, table_info))) {
-        }
-      } else {}
-      if (OB_SUCC(ret)) {
-        if (OB_FAIL(append(table_info.values_vector_, value_row))) {
-        }
-      }
-    }
-    value_row.reset();
-  }
-  return ret;
-}
-
-int ObDelUpdResolver::check_column_value_pair(ObArray<ObRawExpr*> *value_row,
-                                              ObInsertTableInfo& table_info,
-                                              const int64_t row_index,
-                                              const uint64_t value_count,
-                                              bool& is_all_default)
-{
-  int ret = OB_SUCCESS;
-  // If reality specified columns, then values() are not allowed to be empty
-  is_all_default = false;
-  if (OB_ISNULL(value_row)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (value_row->count() == 0) {
-    is_all_default = true;
-    if (is_column_specify_) {
-      ret = OB_ERR_COULUMN_VALUE_NOT_MATCH;
-      LOG_USER_ERROR(OB_ERR_COULUMN_VALUE_NOT_MATCH, row_index);
-    } else {}
-  } else {}
-  if (OB_SUCC(ret)) {
-    uint64_t row_value_count = value_row->count();
-    if (value_count != row_value_count) {
-      ret = OB_ERR_COULUMN_VALUE_NOT_MATCH;
-      LOG_USER_ERROR(OB_ERR_COULUMN_VALUE_NOT_MATCH, row_index);
-    } else {}
-  }
-  if (OB_SUCC(ret)) {
-    if (value_row->count() != 0 &&
-        table_info.values_desc_.count() != value_row->count()) {
-      ret = OB_ERR_COULUMN_VALUE_NOT_MATCH;
-      LOG_USER_ERROR(OB_ERR_COULUMN_VALUE_NOT_MATCH, row_index);
-    } else {}
-  }
-  return ret;
-}
-// If values is followed by empty parentheses, need to add default value according to the order of column list in stmt statement;
-// Special case, if no column list is specified in stmt, then all columns will be added in resolve_insert_column
-int ObDelUpdResolver::build_row_for_empty_brackets(ObArray<ObRawExpr*> &value_row,
-                                                   ObInsertTableInfo& table_info)
-{
-  int ret = OB_SUCCESS;
-  ObDelUpdStmt *del_upd_stmt = get_del_upd_stmt();
-  if (OB_ISNULL(del_upd_stmt)){
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    ColumnItem *item = NULL;
-    ObDefaultValueUtils utils(del_upd_stmt, &params_, static_cast<ObDMLResolver*>(this));
-    for (int64_t i = 0; i < table_info.values_desc_.count() && OB_SUCCESS == ret; ++i) {
-      ObRawExpr *expr = NULL;
-      int64_t column_id = table_info.values_desc_.at(i)->get_column_id();
-      if (OB_ISNULL(item = del_upd_stmt->get_column_item_by_id(table_info.table_id_, column_id))) {
-        ret = OB_ERR_UNEXPECTED;
-        LOG_WARN("fail to get column item", K(column_id));
-      } else if (OB_UNLIKELY(item->expr_->is_generated_column())) {
-        if (OB_FAIL(copy_schema_expr(*params_.expr_factory_,
-                                     item->expr_->get_dependant_expr(),
-                                     expr))) {
-        } else if (expr->has_flag(CNT_COLUMN)) {
-          if (OB_FAIL(replace_column_ref(&value_row, expr))) {
-          }
-        }
-        if (OB_SUCC(ret) && OB_FAIL(value_row.push_back(expr))) {
-        }
-      } else if (item->is_auto_increment()) {
-        // insert into t (..) values (); In this scenario, the nextval expression should not be automatically generated, and null should be generated instead
-        // Otherwise there will be a problem:
-        if (OB_FAIL(ObRawExprUtils::build_null_expr(*params_.expr_factory_, expr))) {
-        } else if (OB_FAIL(value_row.push_back(expr))) {
-        }
-      } else {
-        if (OB_FAIL(utils.generate_insert_value(item, expr))) {
-        } else if (OB_FAIL(value_row.push_back(expr))) {
-        }
-      }
-    }
-  }
-  return ret;
-}
-
 int ObDelUpdResolver::check_vec_hnsw_index_vid_opt(const ObTableAssignment &ta,
   const ObTableSchema *table_schema,
   bool &is_vec_hnsw_index_vid_opt)
@@ -2678,20 +2465,6 @@ int ObDelUpdResolver::add_select_list_for_set_stmt(ObSelectStmt &select_stmt)
   return ret;
 }
 
-int ObDelUpdResolver::resolve_insert_update_assignment(rust::Slice<const peg::Node> assignments, ObInsertTableInfo& table_info)
-{
-  int ret = OB_SUCCESS;
-  ObSEArray<ObTableAssignment, 2> tables_assign;
-  if (OB_FAIL(resolve_assignments(assignments, tables_assign, T_UPDATE_SCOPE))) {
-  } else if (OB_FAIL(resolve_additional_assignments(tables_assign, T_INSERT_SCOPE))) {
-  } else if (tables_assign.count() != 1) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(table_info.assignments_.assign(tables_assign.at(0).assignments_))) {
-  } else if (OB_FAIL(add_relation_columns(tables_assign))) {
-  }
-  return ret;
-}
-
 int ObDelUpdResolver::add_relation_columns(ObIArray<ObTableAssignment> &table_assigns)
 {
   int ret = OB_SUCCESS;
@@ -2736,18 +2509,6 @@ int ObDelUpdResolver::add_relation_columns(ObIArray<ObTableAssignment> &table_as
   }
   return ret;
 }
-
-int ObDelUpdResolver::replace_column_ref(ObArray<ObRawExpr*> *value_row,
-                                        ObRawExpr *&expr,
-                                        bool in_generated_column)
-{
-  // For merge stmt, this function does not replace expr
-  UNUSED(expr);
-  UNUSED(value_row);
-  UNUSED(in_generated_column);
-  return OB_SUCCESS;
-}
-
 
 int ObDelUpdResolver::replace_column_ref_for_check_constraint(ObInsertTableInfo& table_info,
                                                               ObRawExpr *&expr)

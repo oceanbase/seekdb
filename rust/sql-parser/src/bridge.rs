@@ -1237,17 +1237,6 @@ pub(crate) mod ffi {
         AliasedRows,
     }
 
-    enum LockKind {
-        Wait,
-        SkipLocked,
-    }
-
-    enum LockWait {
-        Default,
-        NoWait,
-        Duration,
-    }
-
     enum JoinKind {
         Inner,
         Straight,
@@ -1807,30 +1796,6 @@ pub(crate) mod ffi {
     }
 
     enum IntoKind { Absent, Variables, Outfile, Dumpfile }
-    struct FileOutputDefinition<'a> {
-        filename: &'a Node,
-        has_charset: bool,
-        charset: &'a [u8],
-        fields: &'a [Node],
-        lines: &'a [Node],
-        external_format: &'a [Node],
-        file_options: &'a [Node],
-    }
-    enum FileOptionKind { Single, MaxFileSize, BufferSize }
-    struct FileOption<'a> {
-        kind: FileOptionKind,
-        value: &'a Node,
-    }
-    enum ExternalFormatKind {
-        Type, Encoding, FieldTerminated, LineTerminated, Escaped, Enclosed, OptionallyEnclosed,
-        SkipHeader, SkipBlankLines, TrimSpace, NullIf, EmptyFieldAsNull, Compression,
-        BinaryFormat, FileExtension, ParseHeader, IgnoreLastEmptyColumn,
-    }
-    struct ExternalFormatOption<'a> {
-        kind: ExternalFormatKind,
-        value: &'a Node,
-        values: &'a [Node],
-    }
 
     enum LoadLocation { Server, Client }
     enum LoadDuplicate { Stop, Ignore, Replace }
@@ -2381,7 +2346,6 @@ pub(crate) mod ffi {
         fn query_has_limit(query: &Node) -> bool;
         fn query_limit(query: &Node) -> &Node;
         fn query_has_lock(query: &Node) -> bool;
-        fn query_lock(query: &Node) -> &Node;
         fn query_hints(query: &Node) -> &[Node];
         fn query_ctes(query: &Node) -> &[Node];
         fn query_recursive(query: &Node) -> bool;
@@ -2404,9 +2368,6 @@ pub(crate) mod ffi {
         fn limit_count(limit: &Node) -> &Node;
         fn limit_has_offset(limit: &Node) -> bool;
         fn limit_offset(limit: &Node) -> &Node;
-        fn lock_kind(lock: &Node) -> LockKind;
-        fn lock_wait(lock: &Node) -> LockWait;
-        fn lock_wait_seconds(lock: &Node) -> &str;
         fn cte_name(cte: &Node) -> &Node;
         fn cte_columns(cte: &Node) -> &[Node];
         fn cte_query(cte: &Node) -> &Node;
@@ -2586,9 +2547,6 @@ pub(crate) mod ffi {
         fn hint_load_buffer_size(hint: &Node) -> &[u8];
         fn hint_has_load_buffer_size(hint: &Node) -> bool;
         fn query_into_kind(query: &Node) -> IntoKind;
-        unsafe fn file_output_definition<'a>(query: &'a Node) -> FileOutputDefinition<'a>;
-        unsafe fn file_option<'a>(node: &'a Node) -> FileOption<'a>;
-        unsafe fn external_format_option<'a>(node: &'a Node) -> ExternalFormatOption<'a>;
         unsafe fn load_data_definition<'a>(node: &'a Node) -> LoadDataDefinition<'a>;
         unsafe fn load_format_option<'a>(node: &'a Node) -> LoadFormatOption<'a>;
         fn hint_topk_minimum(hint: &Node) -> &Node;
@@ -2621,7 +2579,7 @@ use crate::access::{
     privilege_name,
 };
 use crate::load_data::{load_data_definition, load_format_option};
-use crate::select_into::{query_into_kind, file_output_definition, file_option, external_format_option};
+use crate::select_into::query_into_kind;
 use crate::defaults::{default_expression, default_literal, default_arguments, DefaultArguments};
 use crate::fts::{parse_search_query, SearchNode, SearchTree};
 use crate::inspect::inspect_expression;
@@ -2684,11 +2642,11 @@ use crate::query::{
     insert_assignments, insert_columns, insert_on_duplicate, insert_query, insert_replace, insert_row_alias_table,
     insert_rows, insert_source, insert_target, join_columns, join_condition, join_kind, join_left,
     join_predicate, join_right, limit_count, limit_has_offset, limit_offset,
-    lock_kind, lock_wait, lock_wait_seconds, name_is_wildcard, name_parts,
+    name_is_wildcard, name_parts,
     projection_expression, query_approximate, query_assignments, query_ctes,
     query_filter, query_grouping, query_has_filter, query_has_grouping, query_has_having,
     query_has_limit, query_has_lock, query_having, query_hints, query_ignore,
-    query_into_variables, query_limit, query_lock, query_options, query_order, query_projection,
+    query_into_variables, query_limit, query_options, query_order, query_projection,
     query_recursive, query_set_operands, query_set_operator, query_sources,
     query_vector_parameters, query_windows, relation_database, relation_has_database,
     relation_name, relation_references, row_elements, sample_has_seed, sample_method,

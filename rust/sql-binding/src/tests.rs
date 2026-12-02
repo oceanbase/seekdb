@@ -1,0 +1,1469 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use super::*;
+use crate::catalog::{Column, Table};
+use crate::types::ScalarType;
+use sql_parser::{parse, ParseMode, Parsed, SqlMode, StackBounds};
+use std::convert::Infallible;
+
+struct TestCatalog;
+
+impl CatalogSnapshot for TestCatalog {
+    type Error = Infallible;
+
+    fn read_tables(&self, names: &[TableName<'_>]) -> Vec<Result<RelationLookup, Self::Error>> {
+        names.iter().map(|name| Ok(test_table(*name))).collect()
+    }
+}
+
+impl ParameterFacts for TestCatalog {
+    fn parameter(&self, index: usize) -> ParameterLookup {
+        if index < 2 {
+            ParameterLookup::Prepare
+        } else {
+            ParameterLookup::Missing
+        }
+    }
+
+    fn projection_template(&self, _projection: &Node) -> Option<ProjectionTemplate> {
+        None
+    }
+}
+
+fn test_table(name: TableName<'_>) -> RelationLookup {
+    if name.database == b"db" && name.name == b"tab" {
+        RelationLookup::Table(Table {
+            id: 910,
+            version: 13,
+            has_triggers: false,
+            columns: vec![
+                Column {
+                    id: 19,
+                    name: b"Id".to_vec(),
+                    star_visible: true,
+                    generated: false,
+                    ty: ColumnType {
+                        scalar: ScalarType::Signed32,
+                        nullable: true,
+                        precision: 11,
+                        scale: 0,
+                        length: 4,
+                        collation: 63,
+                        length_in_characters: false,
+                    },
+                },
+                Column {
+                    id: 20,
+                    name: b"secret".to_vec(),
+                    star_visible: false,
+                    generated: true,
+                    ty: ColumnType {
+                        scalar: ScalarType::Signed64,
+                        nullable: false,
+                        precision: 20,
+                        scale: 0,
+                        length: 8,
+                        collation: 63,
+                        length_in_characters: false,
+                    },
+                },
+            ],
+        })
+    } else {
+        RelationLookup::Missing
+    }
+}
+
+fn parse_query(sql: &[u8]) -> Parsed {
+    parse(
+        sql,
+        SqlMode::default(),
+        ParseMode::Sql,
+        StackBounds {
+            low: 0,
+            high: usize::MAX,
+        },
+    )
+    .unwrap_or_else(|_| panic!("parse failed for {}", String::from_utf8_lossy(sql)))
+}
+
+#[test]
+fn binds_ranking_window_to_input_columns_and_keeps_window_scope() {
+    let sql = b"SELECT RANK() OVER (PARTITION BY secret ORDER BY Id DESC) FROM db.tab";
+    let parsed = parse_query(sql);
+    let query = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+        .unwrap()
+        .unwrap();
+    let Expression::Window(window) = &query.projection[0].expression else {
+        panic!("expected bound window");
+    };
+    assert!(window.function == WindowFunction::Rank);
+    assert!(matches!(
+        window.specification.partition.as_slice(),
+        [Expression::Column(ValueRef::Column(ColumnRef { id: 20, .. }))]
+    ));
+    assert!(matches!(
+        window.specification.order.as_slice(),
+        [BoundOrder {
+            expression: Expression::Column(ValueRef::Column(ColumnRef { id: 19, .. })),
+            descending: true,
+            nulls_first: false,
+        }]
+    ));
+    assert!(matches!(window.ty(), Some(ColumnType { scalar: ScalarType::Unsigned64, nullable: false, .. })));
+
+    let sql = b"SELECT ROW_NUMBER() OVER (PARTITION BY missing ORDER BY 1) FROM db.tab";
+    let parsed = parse_query(sql);
+    assert!(matches!(
+        bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog),
+        Err(BindError::Window(WindowError::PositionalOrder))
+    ));
+}
+
+#[test]
+fn ntile_produces_a_nullable_signed_column_in_a_derived_table() {
+    let sql = b"SELECT n FROM (SELECT NTILE(?) OVER (ORDER BY Id) AS n FROM db.tab) d";
+    let parsed = parse_query(sql);
+    let query = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        query.projection[0].expression.scalar_type(),
+        Some(ColumnType {
+            scalar: ScalarType::Signed64,
+            nullable: true,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn nth_value_preserves_its_input_type_and_extends_nullability() {
+    let sql = b"SELECT n FROM (SELECT NTH_VALUE(secret,?) FROM LAST
+        OVER (ORDER BY Id ROWS 2 PRECEDING) AS n FROM db.tab) d";
+    let parsed = parse_query(sql);
+    let query = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        query.projection[0].expression.scalar_type(),
+        Some(ColumnType {
+            scalar: ScalarType::Signed64,
+            nullable: true,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn resolves_named_window_inheritance_before_applying_its_keys() {
+    let sql = b"SELECT ROW_NUMBER() OVER W1 FROM db.tab
+        WINDOW w1 AS (w2 ORDER BY Id), W2 AS (PARTITION BY secret)";
+    let parsed = parse_query(sql);
+    let query = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+        .unwrap()
+        .unwrap();
+    let Expression::Window(window) = &query.projection[0].expression else {
+        panic!("expected bound window");
+    };
+    assert!(matches!(
+        query.named_window_columns.first(),
+        Some(ValueRef::Column(ColumnRef { id: 20, .. }))
+    ));
+    assert!(matches!(
+        window.specification.partition.as_slice(),
+        [Expression::Column(ValueRef::Column(ColumnRef { id: 20, .. }))]
+    ));
+    assert!(matches!(
+        window.specification.order.as_slice(),
+        [BoundOrder {
+            expression: Expression::Column(ValueRef::Column(ColumnRef { id: 19, .. })),
+            ..
+        }]
+    ));
+
+    let sql = b"SELECT ROW_NUMBER() OVER w FROM db.tab
+        WINDOW w AS (ORDER BY missing), w1 AS (w2), w2 AS (w1)";
+    let parsed = parse_query(sql);
+    assert!(matches!(
+        bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog),
+        Err(BindError::UnknownColumn(name, ColumnScope::NamedWindow)) if name == b"missing"
+    ));
+}
+
+#[test]
+fn binds_visible_column_and_keeps_spelling_and_dependency() {
+    let sql = b"SELECT X.iD FROM DB.TAB X";
+    let parsed = parse_query(sql);
+    let bound = bind_query(
+        parsed.root(),
+        sql,
+        QueryContext {
+            lowercase_table_names: true,
+            ..QueryContext::default()
+        },
+        &TestCatalog,
+    )
+    .unwrap()
+    .unwrap();
+    let [BoundRelation::Table(relation)] = bound.relations.as_slice() else {
+        panic!("expected one table")
+    };
+    assert_eq!((relation.id, relation.version), (910, 13));
+    assert!(relation.database_explicit);
+    let [column] = bound.projection.as_slice() else {
+        panic!("expected one field")
+    };
+    assert_eq!(column.display_name.as_ref(), b"iD");
+    assert!(matches!(
+        column.expression,
+        Expression::Column(ValueRef::Column(ColumnRef {
+            relation: RelationId(0),
+            id: 19,
+            ty: ColumnType {
+                scalar: ScalarType::Signed32,
+                nullable: true,
+                precision: 11,
+                ..
+            },
+            ..
+        }))
+    ));
+}
+
+#[test]
+fn alias_shadows_original_table_name() {
+    let sql = b"SELECT tAb.Id FROM tab alias";
+    let parsed = parse_query(sql);
+    let failure = bind_query(
+        parsed.root(),
+        sql,
+        QueryContext {
+            default_database: b"db",
+            ..QueryContext::default()
+        },
+        &TestCatalog,
+    );
+    assert!(matches!(
+        failure,
+        Err(BindError::UnknownColumn(name, ColumnScope::FieldList)) if name == b"tAb.Id"
+    ));
+}
+
+#[test]
+fn resolves_two_aliases_of_the_same_table_to_distinct_occurrences() {
+    let sql = b"SELECT b.Id, a.* FROM db.tab a, db.tab b";
+    let parsed = parse_query(sql);
+    let bound = bind_query(
+        parsed.root(),
+        sql,
+        QueryContext::default(),
+        &TestCatalog,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        bound
+            .relations
+            .iter()
+            .map(|relation| match relation {
+                BoundRelation::Table(table) => table.id,
+                _ => panic!("expected a catalog table"),
+            })
+            .collect::<Vec<_>>(),
+        [910, 910]
+    );
+    let [right, left] = bound.projection.as_slice() else {
+        panic!("expected two fields");
+    };
+    assert!(matches!(
+        right.expression,
+        Expression::Column(ValueRef::Column(ColumnRef {
+            relation: RelationId(1),
+            id: 19,
+            ..
+        }))
+    ));
+    assert!(matches!(
+        left.expression,
+        Expression::Column(ValueRef::Column(ColumnRef {
+            relation: RelationId(0),
+            id: 19,
+            ..
+        }))
+    ));
+}
+
+#[test]
+fn keeps_pseudo_columns_on_legacy_resolution_during_migration() {
+    let sql = b"SELECT t.ora_rowscn FROM tab t";
+    let parsed = parse_query(sql);
+    let bound = bind_query(
+        parsed.root(),
+        sql,
+        QueryContext {
+            default_database: b"db",
+            ..QueryContext::default()
+        },
+        &TestCatalog,
+    );
+    assert!(matches!(bound, Ok(None)));
+}
+
+#[test]
+fn wildcard_uses_catalog_order_and_does_not_expand_invisible_columns() {
+    let sql = b"SELECT tab.*, secret FROM tab";
+    let parsed = parse_query(sql);
+    let bound = bind_query(
+        parsed.root(),
+        sql,
+        QueryContext {
+            default_database: b"db",
+            ..QueryContext::default()
+        },
+        &TestCatalog,
+    )
+    .unwrap()
+    .unwrap();
+    let fields = bound
+        .projection
+        .iter()
+        .map(|field| (field.display_name.as_ref(), field.from_star))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        fields,
+        vec![(b"Id".as_slice(), true), (b"secret".as_slice(), false)]
+    );
+}
+
+#[test]
+fn rejects_duplicate_unqualified_star() {
+    let sql = b"SELECT *, * FROM tab";
+    let parsed = parse_query(sql);
+    let result = bind_query(
+        parsed.root(),
+        sql,
+        QueryContext {
+            default_database: b"db",
+            ..QueryContext::default()
+        },
+        &TestCatalog,
+    );
+    assert!(matches!(result, Err(BindError::DuplicateStar)));
+}
+
+#[test]
+fn unfiltered_delete_honors_safe_updates() {
+    let sql = b"DELETE FROM db.tab";
+    let parsed = parse_query(sql);
+    let bind = |safe_updates| {
+        bind_statement(
+            parsed.root(),
+            sql,
+            StatementContext {
+                query: QueryContext::default(),
+                safe_updates,
+            },
+            &TestCatalog,
+        )
+    };
+    assert!(matches!(
+        bind(true),
+        Err(BindError::SafeUpdatesRequiresFilter)
+    ));
+    assert!(matches!(
+        bind(false),
+        Ok(Some(BoundStatement::Delete(BoundDelete {
+            relation: BoundTable {
+                id: 910,
+                version: 13,
+                ..
+            },
+            filter,
+            ..
+        }))) if filter.is_empty()
+    ));
+}
+
+#[test]
+fn where_null_test_binds_the_qualified_occurrence_before_projection() {
+    let sql = b"SELECT a.Id FROM db.tab a, db.tab b WHERE (b.secret IS NOT NULL)";
+    let parsed = parse_query(sql);
+    let bound = bind_query(
+        parsed.root(),
+        sql,
+        QueryContext::default(),
+        &TestCatalog,
+    )
+    .unwrap()
+    .unwrap();
+    assert!(matches!(
+        bound.filter.as_slice(),
+        [Predicate::NullTest {
+            operand: Expression::Column(ValueRef::Column(ColumnRef {
+                relation: RelationId(1),
+                id: 20,
+                ..
+            })),
+            negated: true,
+        }]
+    ));
+
+    let sql = b"SELECT bad_field FROM db.tab WHERE bad_filter IS NULL";
+    let parsed = parse_query(sql);
+    let result = bind_query(
+        parsed.root(),
+        sql,
+        QueryContext::default(),
+        &TestCatalog,
+    );
+    assert!(matches!(
+        result,
+        Err(BindError::UnknownColumn(name, ColumnScope::Where)) if name == b"bad_filter"
+    ));
+}
+
+#[test]
+fn outer_join_applies_null_extension_after_binding_its_on_clause() {
+    let sql = b"SELECT a.secret, b.secret FROM db.tab a LEFT JOIN db.tab b ON a.secret=b.secret";
+    let parsed = parse_query(sql);
+    let bound = bind_query(
+        parsed.root(),
+        sql,
+        QueryContext::default(),
+        &TestCatalog,
+    )
+    .unwrap()
+    .unwrap();
+    let [a, b] = bound.projection.as_slice() else {
+        panic!("expected two projected columns")
+    };
+    assert!(matches!(&a.expression, Expression::Column(column) if !column.ty().nullable));
+    assert!(matches!(&b.expression, Expression::Column(column) if column.ty().nullable));
+    let Some((root, Source::Join { conditions, .. })) = bound.sources.nodes.last() else {
+        panic!("expected a join")
+    };
+    assert_eq!(root.0, bound.sources.roots[0].0);
+    assert!(matches!(
+        conditions.as_slice(),
+        [Predicate::Compare {
+            left: Expression::Column(ValueRef::Column(left)),
+            right: Expression::Column(ValueRef::Column(right)),
+            ..
+        }] if !left.ty.nullable && !right.ty.nullable && left.relation != right.relation
+    ));
+}
+
+#[test]
+fn join_on_scope_does_not_include_other_from_roots() {
+    let sql = b"SELECT a.id FROM db.tab a, db.tab b JOIN db.tab c ON a.id = c.id";
+    let parsed = parse_query(sql);
+    let result = bind_query(
+        parsed.root(),
+        sql,
+        QueryContext::default(),
+        &TestCatalog,
+    );
+    assert!(matches!(
+        result,
+        Err(BindError::UnknownColumn(name, ColumnScope::On)) if name == b"a.id"
+    ));
+}
+
+#[test]
+fn insert_target_keeps_explicit_order_and_skips_invisible_columns_by_default() {
+    for (sql, expected) in [
+        (b"INSERT INTO db.tab VALUES(7)".as_slice(), vec![19]),
+        (
+            b"REPLACE INTO db.tab(secret, ID) VALUES(9, 7)".as_slice(),
+            vec![20, 19],
+        ),
+    ] {
+        let parsed = parse_query(sql);
+        let Ok(Some(BoundStatement::Insert(bound))) = bind_statement(
+            parsed.root(),
+            sql,
+            StatementContext {
+                query: QueryContext::default(),
+                safe_updates: false,
+            },
+            &TestCatalog,
+        ) else {
+            panic!("expected an insert target")
+        };
+        assert_eq!(bound.relation.id, 910);
+        assert_eq!(
+            bound
+                .columns
+                .iter()
+                .map(|column| column.id)
+                .collect::<Vec<_>>(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn insert_rows_bind_basic_columns_before_generated_columns() {
+    let sql = b"INSERT INTO db.tab(secret,id) VALUES(DEFAULT,7),(19,8),(DEFAULT,9)";
+    let parsed = parse_query(sql);
+    let Ok(Some(BoundStatement::Insert(insert))) = bind_statement(
+        parsed.root(),
+        sql,
+        StatementContext { query: QueryContext::default(), safe_updates: false },
+        &TestCatalog,
+    ) else {
+        panic!("expected INSERT")
+    };
+    let Some(BoundInsertSource::Rows(source)) = insert.source else {
+        panic!("expected INSERT rows")
+    };
+    assert_eq!(source.column_order, [1, 0]);
+    assert!(matches!(&source.rows[..], [
+        InsertRow::Values(first),
+        InsertRow::Error {
+            prefix,
+            error: BindError::GeneratedValuesTarget { table, column },
+        },
+    ] if matches!(&first[..], [
+        AssignmentValue::Scalar(Expression::SignedInteger { value: 7, .. }),
+        AssignmentValue::Default,
+    ]) && matches!(&prefix[..], [
+        AssignmentValue::Scalar(Expression::SignedInteger { value: 8, .. })
+    ]) && table == b"tab" && column == b"secret"));
+}
+
+#[test]
+fn insert_set_preserves_name_errors_before_generated_assignment_checks() {
+    let sql = b"INSERT INTO db.tab SET secret=7, id=missing";
+    let parsed = parse_query(sql);
+    let Ok(Some(BoundStatement::Insert(insert))) = bind_statement(
+        parsed.root(),
+        sql,
+        StatementContext { query: QueryContext::default(), safe_updates: false },
+        &TestCatalog,
+    ) else {
+        panic!("expected INSERT")
+    };
+    let Some(BoundInsertSource::Assignments(source)) = insert.source else {
+        panic!("expected INSERT SET")
+    };
+    assert!(matches!(source.assignments.as_slice(), [first] if first.rejects_generated_write()));
+    assert!(matches!(source.error, Some(BindError::UnknownColumn(name, ColumnScope::FieldList))
+        if name == b"missing"));
+}
+
+#[test]
+fn duplicate_update_distinguishes_inserted_values_from_existing_columns() {
+    let sql = b"INSERT INTO db.tab(id) VALUES(7) ON DUPLICATE KEY UPDATE id=VALUES(id)+id";
+    let parsed = parse_query(sql);
+    let Ok(Some(BoundStatement::Insert(insert))) = bind_statement(
+        parsed.root(),
+        sql,
+        StatementContext { query: QueryContext::default(), safe_updates: false },
+        &TestCatalog,
+    ) else {
+        panic!("expected INSERT")
+    };
+    let update = insert.duplicate_update.expect("bound duplicate update");
+    assert!(update.error.is_none());
+    let [assignment] = update.assignments.as_slice() else { panic!("expected single assignment") };
+    let AssignmentValue::Scalar(Expression::Arithmetic(arithmetic)) = &assignment.value else {
+        panic!("expected arithmetic")
+    };
+    assert!(matches!(arithmetic.left, Expression::InsertedValue(column) if column.id == assignment.target.id));
+    assert!(matches!(arithmetic.right, Expression::Column(ValueRef::Column(column)) if column.id == assignment.target.id));
+}
+
+#[test]
+fn duplicate_update_binds_aliased_values_by_output_position() {
+    let sql = b"INSERT INTO db.tab(id) VALUES(7) AS incoming(new_id) ON DUPLICATE KEY UPDATE id=incoming.new_id";
+    let parsed = parse_query(sql);
+    let Ok(Some(BoundStatement::Insert(insert))) = bind_statement(
+        parsed.root(),
+        sql,
+        StatementContext { query: QueryContext::default(), safe_updates: false },
+        &TestCatalog,
+    ) else {
+        panic!("expected INSERT")
+    };
+    let update = insert.duplicate_update.expect("bound duplicate update");
+    assert!(update.error.is_none());
+    assert!(matches!(update.assignments.as_slice(), [BoundAssignment {
+        target,
+        value: AssignmentValue::Scalar(Expression::Column(ValueRef::Column(source))),
+    }] if target.relation == RelationId(0) && source.relation == RelationId(1) && source.id == 0));
+}
+
+#[test]
+fn duplicate_update_binds_unprojected_insert_select_columns() {
+    let sql = b"INSERT INTO db.tab(id) SELECT upstream.id FROM db.tab AS upstream \
+        ON DUPLICATE KEY UPDATE id=upstream.secret+id, id=VALUES(upstream.secret)";
+    let parsed = parse_query(sql);
+    let mut insert = insert::InsertSelect {
+        syntax: parsed.root(),
+        target: Some(test_table(TableName { database: b"db", name: b"tab" })),
+        update: None,
+    };
+    let select = parsed.root().insert_select().unwrap();
+    let query = bind_root_query(select, sql, QueryContext::default(), &TestCatalog, Some(&mut insert))
+        .unwrap()
+        .unwrap();
+    assert_eq!(query.projection.len(), 1);
+    let update = insert.update.unwrap();
+    assert!(update.assignments.error.is_none());
+    assert!(matches!(update.columns.as_slice(), [column] if column.id == 20));
+    let [first, second] = update.assignments.assignments.as_slice() else {
+        panic!("expected two assignments");
+    };
+    let AssignmentValue::Scalar(Expression::Arithmetic(arithmetic)) = &first.value else {
+        panic!("expected arithmetic");
+    };
+    assert!(matches!(arithmetic.left, Expression::InsertSelectColumn {
+        index: 0, ty: Some(_), inserted_value: false,
+    }));
+    assert!(matches!(arithmetic.right, Expression::Column(ValueRef::Column(column))
+        if column.id == first.target.id));
+    assert!(matches!(second.value, AssignmentValue::Scalar(Expression::InsertSelectColumn {
+        index: 0, ty: None, inserted_value: true,
+    })));
+}
+
+#[test]
+fn binds_top_level_select_into_user_variables_in_projection_order() {
+    let sql = b"SELECT Id,secret INTO @Upper,@lower FROM db.tab";
+    let parsed = parse_query(sql);
+    let bound = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+        .unwrap()
+        .unwrap();
+    let Some(OutputTarget::Variables(variables)) = bound.output_target else {
+        panic!("expected variable destinations");
+    };
+    assert_eq!(variables, [b"upper".to_vec(), b"lower".to_vec()]);
+    assert_eq!(bound.projection.len(), 2);
+
+    let nested = b"SELECT * FROM (SELECT Id INTO @var FROM db.tab) AS invalid";
+    let parsed = parse_query(nested);
+    assert!(bind_query(parsed.root(), nested, QueryContext::default(), &TestCatalog)
+        .unwrap()
+        .is_none());
+}
+
+#[test]
+fn binds_file_delimiters_and_preserves_a_later_terminator_override() {
+    let sql = b"SELECT 7 INTO OUTFILE 'output' FIELDS ENCLOSED BY 'xx' TERMINATED BY x'7c' \
+        LINES STARTING BY 'prefix' TERMINATED BY x'0a'";
+    let parsed = parse_query(sql);
+    let bound = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+        .unwrap()
+        .unwrap();
+    let Some(OutputTarget::File(file)) = bound.output_target else {
+        panic!("expected a file destination");
+    };
+    assert!(!file.invalid_delimiter);
+    let [name, field, line] = file.fields.as_slice() else {
+        panic!("expected filename and two delimiters");
+    };
+    assert!(matches!(name.kind, FileFieldKind::Name) && name.bytes == b"output");
+    assert!(matches!(field.kind, FileFieldKind::FieldTerminated) && field.bytes == b"|");
+    assert!(matches!(line.kind, FileFieldKind::LineTerminated) && line.bytes == b"\n");
+    assert!(field.binary && line.binary);
+}
+
+#[test]
+fn binds_csv_headers_in_order_before_attributes_and_sizes() {
+    use crate::output::{CsvError, CsvSetting, FileSetting, FileSize};
+    let sql = b"SELECT 7 INTO OUTFILE 'output' FORMAT=(FIELD_DELIMITER='|', TYPE='CSV', \
+        PARSE_HEADER=TRUE, SKIP_HEADER=1, FILE_EXTENSION='txt') BUFFER_SIZE='1M' SINGLE=TRUE";
+    let parsed = parse_query(sql);
+    let bound = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+        .unwrap()
+        .unwrap();
+    let Some(OutputTarget::File(file)) = bound.output_target else {
+        panic!("expected a file destination");
+    };
+    assert!(matches!(file.csv.as_slice(), [
+        CsvSetting::Defaults,
+        CsvSetting::FieldTerminator(_),
+        CsvSetting::SkipHeader(1),
+        CsvSetting::ParseHeader(true),
+        CsvSetting::Error(CsvError::SkipParseHeaderConflict),
+    ]));
+    assert!(matches!(file.options.as_slice(), [
+        FileSetting::BufferSize(FileSize::Capacity(b"1M")),
+        FileSetting::Single(true),
+    ]));
+}
+
+#[test]
+fn binds_query_lock_wait_with_microsecond_boundaries() {
+    for (clause, expected) in [
+        ("FOR UPDATE", QueryLock::DefaultWait),
+        ("LOCK IN SHARE MODE", QueryLock::DefaultWait),
+        ("FOR UPDATE NOWAIT", QueryLock::WaitMicros(0)),
+        ("FOR UPDATE SKIP LOCKED", QueryLock::SkipLocked),
+        ("FOR UPDATE WAIT 0.01", QueryLock::WaitMicros(10_000)),
+        ("FOR UPDATE WAIT 9223372036854.775807", QueryLock::WaitMicros(i64::MAX)),
+        ("FOR UPDATE WAIT 9223372036854.775808", QueryLock::DurationOverflow),
+        ("FOR UPDATE WAIT 0.0000000", QueryLock::InvalidFraction),
+    ] {
+        let sql = format!("SELECT Id FROM db.tab {clause}");
+        let parsed = parse_query(sql.as_bytes());
+        let bound = bind_query(parsed.root(), sql.as_bytes(), QueryContext::default(), &TestCatalog)
+            .unwrap()
+            .unwrap();
+        assert_eq!(bound.lock, Some(expected), "{clause}");
+    }
+}
+
+#[test]
+fn carries_found_rows_options_through_constant_and_compound_sets() {
+    let sql = b"SELECT SQL_CALC_FOUND_ROWS DISTINCT 1 UNION ALL SELECT 2 LIMIT 1";
+    let parsed = parse_query(sql);
+    let context = QueryContext::default();
+    let values = bind_query(parsed.root(), sql, context, &TestCatalog).unwrap().unwrap();
+    assert!(matches!(values.set.unwrap().input, SetInput::Values(_)));
+    assert!(values.options.calc_found_rows);
+    assert!(!values.options.distinct);
+
+    let context = QueryContext { allow_union_values: false, ..context };
+    let compound = bind_query(parsed.root(), sql, context, &TestCatalog).unwrap().unwrap();
+    let SetInput::Compound(branches) = compound.set.unwrap().input else {
+        panic!("expected two distinct query scopes");
+    };
+    assert!(branches[0].query.options.calc_found_rows && branches[0].query.options.distinct);
+    assert!(!branches[1].query.options.calc_found_rows);
+
+    let misplaced = b"SELECT id FROM db.tab UNION ALL SELECT SQL_CALC_FOUND_ROWS id FROM db.tab";
+    let parsed = parse_query(misplaced);
+    assert!(matches!(bind_query(parsed.root(), misplaced, context, &TestCatalog),
+        Err(BindError::SelectOptions(SelectOptionError::MisplacedFoundRows))));
+}
+
+#[test]
+fn explicit_parameters_keep_ordinal_and_output_name() {
+    let sql = b"SELECT ? AS first, (?), id FROM db.tab";
+    let parsed = parse_query(sql);
+    let bound = bind_query(
+        parsed.root(),
+        sql,
+        QueryContext::default(),
+        &TestCatalog,
+    )
+    .unwrap()
+    .unwrap();
+    assert!(matches!(
+        bound.projection[0].expression,
+        Expression::Parameter(BoundParameter::Prepare { index: 0 })
+    ));
+    assert!(matches!(
+        bound.projection[1].expression,
+        Expression::Parameter(BoundParameter::Prepare { index: 1 })
+    ));
+    assert_eq!(bound.projection[0].display_name.as_ref(), b"first");
+    assert_eq!(bound.projection[1].display_name.as_ref(), b"(?)");
+}
+
+#[test]
+fn full_join_exposes_merged_keys_to_outer_using_and_where() {
+    let sql = b"SELECT * FROM (db.tab a FULL JOIN db.tab b USING (Id)) LEFT JOIN db.tab c USING (id) WHERE Id IS NOT NULL";
+    let parsed = parse_query(sql);
+    let bound = bind_query(
+        parsed.root(),
+        sql,
+        QueryContext::default(),
+        &TestCatalog,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(bound.projection.len(), 1);
+    assert!(matches!(
+        &bound.projection[0].expression,
+        Expression::Column(ValueRef::Coalesced { index: 0, .. })
+    ));
+    assert!(matches!(
+        bound.filter.as_slice(),
+        [Predicate::NullTest {
+            operand: Expression::Column(ValueRef::Coalesced { index: 0, .. }),
+            negated: true
+        }]
+    ));
+}
+
+#[test]
+fn full_join_using_disallows_qualifying_the_merged_key() {
+    let sql = b"SELECT a.* FROM db.tab a FULL JOIN db.tab b USING (Id)";
+    let parsed = parse_query(sql);
+    assert!(matches!(
+        bind_query(
+            parsed.root(),
+            sql,
+            QueryContext::default(),
+            &TestCatalog
+        ),
+        Err(BindError::QualifiedUsingColumn)
+    ));
+}
+
+#[test]
+fn binds_native_literals_and_parameters_in_predicates() {
+    let sql = b"SELECT id FROM db.tab WHERE Id = ? AND Id >= 15 AND NULL IS NULL";
+    let parsed = parse_query(sql);
+    let bound = bind_query(
+        parsed.root(),
+        sql,
+        QueryContext::default(),
+        &TestCatalog,
+    )
+    .unwrap()
+    .unwrap();
+    assert!(matches!(
+        bound.filter.as_slice(),
+        [
+            Predicate::Compare {
+                right: Expression::Parameter(BoundParameter::Prepare { index: 0 }),
+                ..
+            },
+            Predicate::Compare {
+                right: Expression::SignedInteger { value: 15, .. },
+                ..
+            },
+            Predicate::NullTest {
+                operand: Expression::Null,
+                negated: false
+            },
+        ]
+    ));
+}
+
+#[test]
+fn update_binds_ordered_assignments_before_filter_diagnostics() {
+    let sql = b"UPDATE db.tab t SET t.id = ?, t.secret = id, t.id = DEFAULT WHERE missing = 1";
+    let parsed = parse_query(sql);
+    let statement = bind_statement(
+        parsed.root(),
+        sql,
+        StatementContext {
+            query: QueryContext::default(),
+            safe_updates: false,
+        },
+        &TestCatalog,
+    )
+    .unwrap()
+    .unwrap();
+    let BoundStatement::Update(update) = statement else {
+        panic!("expected update binding");
+    };
+    assert_eq!(update.relation.alias, Some(&b"t"[..]));
+    assert!(!update.assignments[0].rejects_generated_write());
+    assert!(update.assignments[1].rejects_generated_write());
+    assert!(matches!(
+        update.assignments.as_slice(),
+        [
+            BoundAssignment {
+                target: ColumnRef { id: 19, .. },
+                value: AssignmentValue::Scalar(Expression::Parameter(BoundParameter::Prepare {
+                    index: 0
+                })),
+            },
+            BoundAssignment {
+                target: ColumnRef { id: 20, .. },
+                value: AssignmentValue::Scalar(Expression::Column(ValueRef::Column(ColumnRef {
+                    id: 19,
+                    ..
+                }))),
+            },
+            BoundAssignment {
+                target: ColumnRef { id: 19, .. },
+                value: AssignmentValue::Default,
+            }
+        ]
+    ));
+    assert!(matches!(
+        update.filter,
+        Err(BindError::UnknownColumn(name, ColumnScope::Where)) if name == b"missing"
+    ));
+}
+
+#[test]
+fn arithmetic_keeps_operands_scoped_and_infers_nested_result() {
+    let sql =
+        b"SELECT (a.id + 2) * 3 FROM db.tab a JOIN db.tab b ON a.id + 1 = b.id WHERE b.id - 2 > 1";
+    let parsed = parse_query(sql);
+    let query = bind_query(
+        parsed.root(),
+        sql,
+        QueryContext::default(),
+        &TestCatalog,
+    )
+    .unwrap()
+    .unwrap();
+    let output = &query.projection[0];
+    assert_eq!(output.display_name.as_ref(), b"(a.id + 2) * 3");
+    let outer = match &output.expression {
+        Expression::Arithmetic(operation) => operation,
+        _ => panic!("expected multiplication"),
+    };
+    assert!(matches!(outer.operator, ArithmeticOperator::Multiply));
+    assert!(matches!(outer.left, Expression::Arithmetic(_)));
+    assert!(matches!(outer.ty.scalar, ScalarType::Signed64));
+    assert!(outer.ty.nullable);
+    assert_eq!(outer.ty.precision, 13);
+    assert!(matches!(
+        query.filter.as_slice(),
+        [Predicate::Compare {
+            left: Expression::Arithmetic(_),
+            ..
+        }]
+    ));
+}
+
+#[test]
+fn arithmetic_uses_unsigned_subtraction_mode() {
+    let sql = b"SELECT 1 - 9223372036854775808";
+    let parsed = parse_query(sql);
+    for (mode, expected) in [
+        (false, ScalarType::Unsigned64),
+        (true, ScalarType::Signed64),
+    ] {
+        let query = bind_query(
+            parsed.root(),
+            sql,
+            QueryContext {
+                no_unsigned_subtraction: mode,
+                ..QueryContext::default()
+            },
+            &TestCatalog,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(query.projection[0].expression.scalar_type().unwrap().scalar == expected);
+    }
+}
+
+#[test]
+fn division_uses_session_precision_and_can_return_null() {
+    let sql = b"SELECT id/2, id DIV 2, id % 2, (id/2)*3 FROM db.tab";
+    let parsed = parse_query(sql);
+    let context = QueryContext {
+        div_precision_increment: 2,
+        ..QueryContext::default()
+    };
+    let query = bind_query(parsed.root(), sql, context, &TestCatalog)
+        .unwrap()
+        .unwrap();
+    let types: Vec<_> = query
+        .projection
+        .iter()
+        .map(|output| output.expression.scalar_type().unwrap())
+        .collect();
+    assert!(types[0].scalar == ScalarType::Decimal && types[0].scale == 2);
+    assert_eq!(types[0].precision, 13);
+    assert!(types[1..3]
+        .iter()
+        .all(|ty| ty.scalar == ScalarType::Signed64 && ty.scale == 0));
+    assert!(types[3].scalar == ScalarType::Decimal && types[3].scale == 2);
+    assert!(types.iter().all(|ty| ty.nullable));
+}
+
+#[test]
+fn binds_nested_row_membership_with_null_elements() {
+    let sql =
+        b"SELECT id FROM db.tab WHERE NOT ((id, secret) NOT IN ((1,2),(3,NULL)) OR id IS NULL)";
+    let parsed = parse_query(sql);
+    let query = bind_query(
+        parsed.root(),
+        sql,
+        QueryContext::default(),
+        &TestCatalog,
+    )
+    .unwrap()
+    .unwrap();
+    let [Predicate::Not(Expression::Predicate(logical))] = query.filter.as_slice() else {
+        panic!("expected negation");
+    };
+    let Predicate::Logical {
+        operator: LogicalOperator::Or,
+        operands,
+    } = logical.as_ref()
+    else {
+        panic!("expected OR inside NOT");
+    };
+    let Expression::Predicate(membership) = &operands[0] else {
+        panic!("expected membership");
+    };
+    let Predicate::Membership {
+        subject: Expression::Row(row),
+        values,
+        negated: true,
+    } = membership.as_ref()
+    else {
+        panic!("expected row NOT IN");
+    };
+    assert_eq!(row.len(), 2);
+    assert!(matches!(&values[1], Expression::Row(items) if matches!(items[1], Expression::Null)));
+}
+
+#[test]
+fn checks_all_logical_operands_for_unknown_columns() {
+    let sql = b"SELECT id FROM db.tab WHERE TRUE OR (FALSE AND missing=1)";
+    let parsed = parse_query(sql);
+    assert!(matches!(
+        bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog),
+        Err(BindError::UnknownColumn(name, ColumnScope::Where)) if name == b"missing"
+    ));
+}
+
+#[test]
+fn preserves_the_root_in_list_rewrite_threshold() {
+    let sql = b"SELECT id FROM db.tab WHERE id IN (1,2,3)";
+    let parsed = parse_query(sql);
+    let context = QueryContext {
+        inlist_rewrite_threshold: 3,
+        ..QueryContext::default()
+    };
+    assert!(bind_query(parsed.root(), sql, context, &TestCatalog)
+        .unwrap()
+        .is_none());
+}
+
+#[test]
+fn binds_order_scope_and_keeps_comma_limit_parameter_positions() {
+    let sql = b"SELECT 0-Id AS Id FROM db.tab ORDER BY Id DESC, Id+1 LIMIT ?,?";
+    let parsed = parse_query(sql);
+    let query = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        query.order[0],
+        BoundOrder {
+            expression: Expression::OutputColumn { index: 0, .. },
+            descending: true,
+            nulls_first: false
+        }
+    ));
+    let Expression::Arithmetic(operation) = &query.order[1].expression else {
+        panic!("expected arithmetic sort key");
+    };
+    assert!(matches!(operation.left, Expression::Column(ValueRef::Column(ColumnRef { id: 19, .. }))));
+    let limit = query.limit.unwrap();
+    assert!(matches!(limit.count.expression, Expression::Parameter(BoundParameter::Prepare { index: 1 })));
+    let offset = limit.offset.unwrap();
+    assert!(matches!(offset.expression, Expression::Parameter(BoundParameter::Prepare { index: 0 })));
+    assert!(limit.count.cast_signed && offset.cast_signed);
+}
+
+#[test]
+fn safe_delete_with_limit_requires_a_column_filter() {
+    let sql = b"DELETE FROM db.tab WHERE 1=1 ORDER BY Id LIMIT 1";
+    let parsed = parse_query(sql);
+    assert!(matches!(
+        bind_statement(parsed.root(), sql, StatementContext {
+            query: QueryContext::default(),
+            safe_updates: true,
+        }, &TestCatalog),
+        Err(BindError::SafeUpdatesRequiresFilter)
+    ));
+}
+
+#[test]
+fn binds_group_conflicts_and_having_in_clause_order() {
+    let sql = b"SELECT secret AS Id, COUNT(*) AS n FROM db.tab GROUP BY Id HAVING Id>0 AND n>=?";
+    let parsed = parse_query(sql);
+    let query = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+        .unwrap()
+        .unwrap();
+    let grouping = query.grouping.unwrap();
+    assert!(matches!(
+        grouping.keys[0].expression,
+        Expression::Column(ValueRef::Column(ColumnRef { id: 19, .. }))
+    ));
+    assert!(matches!(
+        &query.having[0],
+        Predicate::Compare { left: Expression::Column(ValueRef::Column(ColumnRef { id: 19, .. })), .. }
+    ));
+    assert!(matches!(
+        &query.having[1],
+        Predicate::Compare {
+            left: Expression::OutputColumn { index: 1, .. },
+            right: Expression::Parameter(BoundParameter::Prepare { index: 0 }),
+            ..
+        }
+    ));
+    assert_eq!(query.warnings.len(), 2);
+    assert_eq!(query.warnings[0].location, ColumnScope::Group);
+    assert_eq!(query.warnings[1].location, ColumnScope::Having);
+    assert_eq!(query.warnings[0].column, b"Id");
+    assert!(matches!(
+        query.projection[1].expression,
+        Expression::Aggregate(ref aggregate)
+            if aggregate.function == AggregateFunction::Count && aggregate.arguments.is_empty()
+    ));
+}
+
+#[test]
+fn checks_group_positions_and_having_visibility() {
+    for (sql, scope) in [
+        (b"SELECT Id FROM db.tab GROUP BY 4294967297".as_slice(), ColumnScope::Group),
+        (b"SELECT COUNT(*) FROM db.tab GROUP BY Id HAVING secret>0".as_slice(), ColumnScope::Having),
+    ] {
+        let parsed = parse_query(sql);
+        assert!(matches!(
+            bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog),
+            Err(BindError::UnknownColumn(_, location)) if location == scope
+        ));
+    }
+}
+
+#[test]
+fn binds_a_numeric_having_comparison_against_an_aggregate() {
+    let sql = b"SELECT Id AS bucket, SUM(secret) AS total FROM db.tab GROUP BY bucket HAVING total>1";
+    let parsed = parse_query(sql);
+    let query = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        &query.having[0],
+        Predicate::Compare {
+            left: Expression::OutputColumn { index: 1, ty: Some(ty) },
+            operator: Comparison::Greater,
+            ..
+        } if ty.scalar == ScalarType::Decimal && ty.precision == 42 && ty.nullable
+    ));
+}
+
+#[test]
+fn keeps_derived_outputs_and_catalog_columns_in_their_own_scopes() {
+    let sql = b"SELECT q.renamed, t.Id FROM (SELECT Id, secret FROM db.tab) q(k, renamed) LEFT JOIN db.tab t ON t.Id=q.k ORDER BY q.k";
+    let parsed = parse_query(sql);
+    let bound = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+        .unwrap()
+        .unwrap();
+    let [BoundRelation::Derived { query, column_aliases, .. }, BoundRelation::Table(table)] =
+        bound.relations.as_slice()
+    else {
+        panic!("expected one derived and one catalog table");
+    };
+    assert_eq!(column_aliases, &[b"k".as_slice(), b"renamed".as_slice()]);
+    assert_eq!(table.id, 910);
+    assert!(matches!(
+        query.projection[1].expression,
+        Expression::Column(ValueRef::Column(ColumnRef {
+            relation: RelationId(0), id: 20, ..
+        }))
+    ));
+    assert!(matches!(
+        bound.projection[0].expression,
+        Expression::Column(ValueRef::Column(ColumnRef {
+            relation: RelationId(0), id: 1, ..
+        }))
+    ));
+    assert!(matches!(
+        bound.projection[1].expression,
+        Expression::Column(ValueRef::Column(ColumnRef {
+            relation: RelationId(1), id: 19, ..
+        }))
+    ));
+}
+
+#[test]
+fn checks_derived_column_names_after_applying_the_alias_list() {
+    for (sql, duplicate) in [
+        (b"SELECT q.* FROM (SELECT Id AS n, secret AS n FROM db.tab) q".as_slice(), b"n".as_slice()),
+        (b"SELECT q.* FROM (SELECT Id, secret FROM db.tab) q(K, k)".as_slice(), b"k".as_slice()),
+    ] {
+        let parsed = parse_query(sql);
+        assert!(matches!(
+            bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog),
+            Err(BindError::DuplicateDerivedColumn(name)) if name == duplicate
+        ));
+    }
+}
+
+#[test]
+fn resolves_common_tables_in_definition_order_and_through_nested_scopes() {
+    let sql = b"WITH tab(k) AS (SELECT Id FROM db.tab), q AS (SELECT k FROM tab)
+        SELECT q.k,
+          (WITH q AS (SELECT secret AS k FROM db.tab) SELECT q.k FROM q WHERE q.k=tab.k)
+        FROM tab JOIN q ON q.k=tab.k";
+    let parsed = parse_query(sql);
+    let bound = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+        .unwrap()
+        .unwrap();
+    let [tab, q] = bound.common_tables.as_slice() else { panic!("expected two definitions") };
+    assert_eq!(tab.column_aliases, &[b"k".as_slice()]);
+    assert!(matches!(&tab.query.relations[0], BoundRelation::Table(table) if table.id == 910));
+    assert!(matches!(
+        q.query.relations[0],
+        BoundRelation::CommonTable { reference: CommonTableRef { levels: 0, index: 0 }, .. }
+    ));
+    assert!(matches!(
+        bound.relations[1],
+        BoundRelation::CommonTable { reference: CommonTableRef { levels: 0, index: 1 }, .. }
+    ));
+    let inner = &bound.subqueries[0];
+    assert!(matches!(
+        inner.relations[0],
+        BoundRelation::CommonTable { reference: CommonTableRef { levels: 0, index: 0 }, .. }
+    ));
+    assert!(matches!(
+        &inner.filter[0],
+        Predicate::Compare { right: Expression::OuterColumn { levels: 1, .. }, .. }
+    ));
+
+    let sql = b"WITH q AS (SELECT Id FROM db.tab) SELECT d.Id FROM
+        (WITH r AS (SELECT secret FROM db.tab) SELECT Id FROM q) d";
+    let parsed = parse_query(sql);
+    let bound = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+        .unwrap()
+        .unwrap();
+    let BoundRelation::Derived { query, .. } = &bound.relations[0] else {
+        panic!("expected a derived table");
+    };
+    assert!(matches!(
+        query.relations[0],
+        BoundRelation::CommonTable { reference: CommonTableRef { levels: 1, index: 0 }, .. }
+    ));
+}
+
+#[test]
+fn checks_unused_definitions_and_keeps_explicit_cte_alias_case() {
+    let sql = b"WITH q(k,K) AS (SELECT Id, secret FROM db.tab) SELECT q.* FROM q";
+    let parsed = parse_query(sql);
+    let query = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+        .unwrap()
+        .unwrap();
+    assert_eq!(query.projection[0].display_name.as_ref(), b"k");
+    assert_eq!(query.projection[1].display_name.as_ref(), b"K");
+
+    let sql = b"WITH q(k) AS (SELECT Id, secret FROM db.tab) SELECT 1";
+    let parsed = parse_query(sql);
+    assert!(matches!(
+        bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog),
+        Err(BindError::CommonTableColumnCount)
+    ));
+}
+
+#[test]
+fn binds_set_branches_with_common_tables_and_orders_by_the_first_output() {
+    let sql = b"WITH q AS (SELECT Id FROM db.tab)
+        SELECT Id AS k FROM q
+        UNION ALL
+        (WITH r AS (SELECT Id FROM q) SELECT Id FROM r UNION ALL SELECT NULL FROM db.tab)
+        ORDER BY k DESC LIMIT 3";
+    let parsed = parse_query(sql);
+    let bound = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+        .unwrap()
+        .unwrap();
+    let set = bound.set.as_ref().expect("set query");
+    assert!(set.operator == sql_parser::SetOperator::UnionAll);
+    let SetInput::Compound(branches) = &set.input else { panic!("expected compound query") };
+    assert_eq!(branches.len(), 2);
+    assert!(branches[1].pull_up);
+    assert!(matches!(
+        &branches[0].query.relations[0],
+        BoundRelation::CommonTable { reference: CommonTableRef { index: 0, .. }, .. }
+    ));
+    assert_eq!(bound.projection[0].display_name.as_ref(), b"k");
+    assert!(matches!(
+        &bound.order[0].expression,
+        Expression::OutputColumn { index: 0, ty: Some(ty) }
+            if ty.scalar == ScalarType::Signed32 && ty.nullable
+    ));
+    assert!(bound.order[0].descending);
+    assert!(bound.limit.is_some());
+}
+
+#[test]
+fn diagnoses_set_width_and_rejects_table_qualifiers_in_global_order() {
+    let sql = b"SELECT Id FROM db.tab UNION SELECT Id, secret FROM db.tab";
+    let parsed = parse_query(sql);
+    assert!(matches!(
+        bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog),
+        Err(BindError::SetColumnCount)
+    ));
+
+    let sql = b"SELECT Id FROM db.tab UNION SELECT Id FROM db.tab ORDER BY db.tab.Id";
+    let parsed = parse_query(sql);
+    assert!(matches!(
+        bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog),
+        Err(BindError::SetOrderTable(name)) if name == b"tab"
+    ));
+}
+
+#[test]
+fn binds_constant_union_rows_and_preserves_prepare_shape() {
+    let sql = b"SELECT 2 AS k, NULL AS v UNION ALL SELECT 1, 3 ORDER BY k LIMIT 2";
+    let parsed = parse_query(sql);
+    let query = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+        .unwrap().unwrap();
+    let set = query.set.unwrap();
+    let SetInput::Values(rows) = set.input else { panic!("expected VALUES rows") };
+    assert!(matches!(&rows[..], [
+        Expression::SignedInteger { value: 2, .. }, Expression::Null,
+        Expression::SignedInteger { value: 1, .. }, Expression::SignedInteger { value: 3, .. },
+    ]));
+    assert_eq!(query.projection[0].display_name.as_ref(), b"k");
+    assert!(matches!(query.order[0].expression, Expression::OutputColumn { index: 0, .. }));
+
+    let query = bind_query(
+        parsed.root(), sql, QueryContext { allow_union_values: false, ..QueryContext::default() },
+        &TestCatalog,
+    ).unwrap().unwrap();
+    assert!(matches!(query.set.unwrap().input, SetInput::Compound(_)));
+}
+
+#[test]
+fn constant_union_checks_the_write_target_before_later_rows() {
+    let sql = b"SELECT 1 UNION ALL SELECT 2,3";
+    let parsed = parse_query(sql);
+    let columns = [
+        ValuesTargetColumn { table: b"dst", name: b"g", generated: true },
+        ValuesTargetColumn { table: b"dst", name: b"id", generated: false },
+    ];
+    let context = QueryContext { values_target: &columns, ..QueryContext::default() };
+    assert!(matches!(
+        bind_query(parsed.root(), sql, context, &TestCatalog),
+        Err(BindError::ValuesTargetColumnCount(1))
+    ));
+    let context = QueryContext { values_target: &columns[..1], ..context };
+    assert!(matches!(
+        bind_query(parsed.root(), sql, context, &TestCatalog),
+        Err(BindError::GeneratedValuesTarget { table, column }) if table == b"dst" && column == b"g"
+    ));
+}
+
+#[test]
+fn binds_decimal_and_utf8_literals_in_constant_union_rows() {
+    let sql = "SELECT 0.08 AS n, 'ø' AS k UNION ALL SELECT 10.21, 'x'".as_bytes();
+    let parsed = parse_query(sql);
+    let query = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+        .unwrap()
+        .unwrap();
+    let SetInput::Values(rows) = query.set.unwrap().input else {
+        panic!("expected VALUES rows");
+    };
+    assert!(matches!(&rows[0], Expression::Literal(value)
+        if value.bytes == b"0.08" && value.ty.precision == 2 && value.ty.scale == 2));
+    assert!(matches!(&rows[1], Expression::Literal(value)
+        if value.bytes == "ø".as_bytes() && value.ty.length == 1 && value.ty.collation == 45));
+    assert!(matches!(&rows[2], Expression::Literal(value) if value.ty.precision == 4));
+}
+
+#[test]
+fn recursive_cte_binds_the_working_table_to_nullable_anchor_columns() {
+    let sql = b"WITH RECURSIVE cap AS (SELECT Id AS high FROM db.tab),
+        seq(n) AS (
+            SELECT Id FROM db.tab WHERE Id=1
+            UNION ALL SELECT seq.n+1 FROM seq JOIN cap ON seq.n<cap.high
+        ) SELECT n FROM seq ORDER BY n";
+    let parsed = parse_query(sql);
+    let bound = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+        .unwrap()
+        .unwrap();
+    let sequence = &bound.common_tables[1];
+    let set = sequence.query.set.as_ref().expect("recursive set");
+    let SetInput::Recursive(branches) = &set.input else { panic!("expected recursive query") };
+    assert!(matches!(
+        &branches[1].relations[..],
+        [BoundRelation::WorkingTable { name, .. },
+         BoundRelation::CommonTable { reference: CommonTableRef { levels: 0, index: 0 }, .. }]
+         if name == b"seq"
+    ));
+    assert!(matches!(
+        &bound.projection[0].expression,
+        Expression::Column(ValueRef::Column(ColumnRef { ty, .. }))
+            if ty.scalar == ScalarType::Signed32 && ty.nullable
+    ));
+}
+
+#[test]
+fn recursive_cte_validates_its_anchor_and_reference_position() {
+    for (sql, expected) in [
+        (b"WITH RECURSIVE q(n) AS (SELECT n FROM q UNION ALL SELECT 1) SELECT n FROM q".as_slice(), 0),
+        (b"WITH RECURSIVE q(n) AS (SELECT 1 UNION ALL SELECT n FROM (SELECT n FROM q) t) SELECT n FROM q".as_slice(), 1),
+        (b"WITH RECURSIVE q(n) AS (SELECT 1 UNION ALL SELECT r.n FROM db.tab t LEFT JOIN q r ON r.n=t.Id) SELECT n FROM q".as_slice(), 2),
+    ] {
+        let parsed = parse_query(sql);
+        let result = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog);
+        assert!(matches!(
+            (expected, result),
+            (0, Err(BindError::RecursiveCteRequiresAnchor))
+                | (1, Err(BindError::RecursiveCteNestedReference))
+                | (2, Err(BindError::RecursiveCteJoin))
+        ));
+    }
+}
+
+#[test]
+fn binds_the_nearest_outer_relation_with_a_scope_distance() {
+    let sql = b"SELECT outer_t.Id, (SELECT (SELECT outer_t.Id + inner_t.Id) FROM db.tab inner_t WHERE inner_t.Id=outer_t.Id) AS v FROM db.tab outer_t";
+    let parsed = parse_query(sql);
+    let bound = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+        .unwrap()
+        .unwrap();
+    let [inner] = bound.subqueries.as_slice() else {
+        panic!("expected the scalar child");
+    };
+    let [deep] = inner.subqueries.as_slice() else {
+        panic!("expected the nested scalar child");
+    };
+    let Expression::Arithmetic(ref op) = deep.projection[0].expression else {
+        panic!("expected the expression referencing two outer blocks");
+    };
+    assert!(matches!(
+        op.left,
+        Expression::OuterColumn { levels: 2, value: ValueRef::Column(ColumnRef { id: 19, .. }) }
+    ));
+    assert!(matches!(
+        op.right,
+        Expression::OuterColumn { levels: 1, value: ValueRef::Column(ColumnRef { id: 19, .. }) }
+    ));
+}
+
+#[test]
+fn checks_query_operand_width_before_encoding() {
+    for (sql, width) in [
+        (b"SELECT (SELECT Id, secret FROM db.tab)".as_slice(), 1),
+        (b"SELECT Id FROM db.tab WHERE (Id, secret) IN (SELECT Id FROM db.tab)".as_slice(), 2),
+    ] {
+        let parsed = parse_query(sql);
+        assert!(matches!(
+            bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog),
+            Err(BindError::SubqueryColumnCount(n)) if n == width
+        ));
+    }
+}
+
+#[test]
+fn keeps_row_width_for_compared_subquery_results() {
+    let sql = b"SELECT (SELECT Id, secret FROM db.tab LIMIT 1) IN (SELECT Id, secret FROM db.tab)";
+    let parsed = parse_query(sql);
+    let bound = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+        .unwrap()
+        .unwrap();
+    let Expression::Predicate(ref predicate) = bound.projection[0].expression else {
+        panic!("expected a quantified comparison");
+    };
+    let Predicate::Compare { left, right, .. } = predicate.as_ref() else {
+        panic!("expected two row operands");
+    };
+    assert!(matches!(left, Expression::Subquery { width: 2, set: false, .. }));
+    assert!(matches!(
+        right,
+        Expression::Quantified { query, any: true }
+            if matches!(query.as_ref(), Expression::Subquery { width: 2, set: true, .. })
+    ));
+}

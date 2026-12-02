@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX SQL_RESV
 
+#include "rust/sql_binding.h"
 #include "lib/file/path_operations.h"
 #include "rust/config.h"
 #include <inttypes.h>
@@ -1951,26 +1952,12 @@ int ObResolverUtils::resolve_numeric_literal(const NumericLiteral &literal,
         val.set_uint64(literal.integer);
       }
       val.set_scale(0);
-      int16_t formalized_prec = static_cast<int16_t>(literal.text.length());
-      // for constant integers, reset precision to 4/8/16/20
-      if (!options.from_pl && options.decimal_int
-          && !(ObStmt::is_ddl_stmt(options.statement_type, true) || ObStmt::is_show_stmt(options.statement_type))) {
-        int16_t node_prec = static_cast<int16_t>(literal.text.length());
-        if (options.arithmetic) {
-          if (node_prec <= 4) {
-            formalized_prec = 4;
-          } else if (node_prec <= 8) {
-            formalized_prec = 8;
-          } else if (node_prec <= 16) {
-            formalized_prec = 16;
-          } else {
-            formalized_prec = 20;
-          }
-          formalized_prec = MAX(options.min_integer_precision, formalized_prec);
-        } else {
-          formalized_prec = 20;
-        }
-      }
+      const bool infer_decimal_integer = !options.from_pl && options.decimal_int
+          && !ObStmt::is_ddl_stmt(options.statement_type, true)
+          && !ObStmt::is_show_stmt(options.statement_type);
+      const int16_t formalized_prec = binding::integral_literal_precision(
+          static_cast<int16_t>(literal.text.length()), infer_decimal_integer, options.arithmetic,
+          options.min_integer_precision);
       val.set_precision(formalized_prec);
       val.set_length(static_cast<int16_t>(literal.text.length()));
       val.set_param_meta(val.get_meta());

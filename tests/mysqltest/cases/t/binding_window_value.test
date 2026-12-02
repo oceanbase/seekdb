@@ -1,0 +1,19 @@
+CREATE TABLE binding_value (id INT PRIMARY KEY, grp INT, n INT);
+INSERT INTO binding_value VALUES (1,1,NULL),(2,1,20),(3,1,30),(4,2,40),(5,2,50);
+SELECT id,FIRST_VALUE(n) IGNORE NULLS OVER (PARTITION BY grp ORDER BY id) AS f,
+       LAST_VALUE(n) OVER (PARTITION BY grp ORDER BY id ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) AS l
+FROM binding_value ORDER BY id;
+SELECT id,NTH_VALUE(n,2) FROM LAST OVER w AS n2 FROM binding_value
+WINDOW w AS (ORDER BY id ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) ORDER BY id;
+SELECT id,FIRST_VALUE(n) OVER (ORDER BY id RANGE 2 PRECEDING) AS f FROM binding_value ORDER BY id;
+--error 1210
+SELECT NTH_VALUE(n,id) OVER (ORDER BY id ROWS 1 FOLLOWING) FROM binding_value;
+--error 1149
+SELECT NTH_VALUE(missing,2) OVER (ORDER BY id ROWS 1 FOLLOWING) FROM binding_value;
+--error 5561
+SELECT FIRST_VALUE(n) OVER (ORDER BY id ROWS BETWEEN 1 FOLLOWING AND 1 PRECEDING) FROM binding_value;
+PREPARE binding_value_ps FROM 'SELECT id,NTH_VALUE(n,?) OVER (ORDER BY id ROWS ? PRECEDING) AS n2 FROM binding_value ORDER BY id';
+SET @binding_position=2,@binding_frame_offset=2;
+EXECUTE binding_value_ps USING @binding_position,@binding_frame_offset;
+DEALLOCATE PREPARE binding_value_ps;
+DROP TABLE binding_value;

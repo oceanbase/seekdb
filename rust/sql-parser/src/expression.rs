@@ -274,6 +274,23 @@ pub(crate) fn exists_query(expression: &Node) -> &Node {
 pub(crate) fn is_call_expression(expression: &Node) -> bool {
     child(expression, Kind::CallArguments).is_some()
 }
+
+impl Node {
+    pub fn inserted_value_column(&self) -> Option<&Node> {
+        let expression = self.unparenthesized();
+        if expression.kind != Kind::Function
+            || !is_call_expression(expression)
+            || !call_qualifiers(expression).is_empty()
+            || !call_name(expression).eq_ignore_ascii_case("values")
+        {
+            return None;
+        }
+        let [column] = call_arguments(expression) else {
+            return None;
+        };
+        (column.kind == Kind::Column).then_some(column)
+    }
+}
 pub(crate) fn call_name(call: &Node) -> &str {
     if let Some(name) = child(call, Kind::CallName) {
         return name.children.last().unwrap().text.as_str();
@@ -333,6 +350,32 @@ pub(crate) fn aggregate_quantifier(aggregate: &Node) -> AggregateQuantifier {
         AggregateQuantifier::All
     } else {
         AggregateQuantifier::Default
+    }
+}
+
+impl Node {
+    pub fn aggregate_call(&self) -> (Kind, &[Node], AggregateQuantifier) {
+        let node = self.unparenthesized();
+        (node.kind(), call_arguments(node), aggregate_quantifier(node))
+    }
+
+    pub fn window_call(&self) -> Option<(&Node, WindowSpec<'_>)> {
+        let node = self.unparenthesized();
+        (node.kind == Kind::WindowFunction)
+            .then(|| (window_function(node), WindowSpec(window_definition(node))))
+    }
+
+    pub fn window_modifiers(&self) -> (NullTreatment, NthOrigin) {
+        (window_null_treatment(self), window_nth_origin(self))
+    }
+
+    pub fn call_name(&self) -> &str {
+        call_name(self)
+    }
+
+    pub fn named_window(&self) -> Option<(&[u8], WindowSpec<'_>)> {
+        (self.kind == Kind::NamedWindow)
+            .then(|| (named_window_name(self).as_text(), WindowSpec(named_window_definition(self))))
     }
 }
 pub(crate) fn aggregate_order(aggregate: &Node) -> &[Node] {
@@ -555,6 +598,54 @@ pub(crate) fn named_argument_value(argument: &Node) -> &Node {
 
 pub(crate) fn window_function(expression: &Node) -> &Node {
     &expression.children[0]
+}
+
+#[derive(Clone, Copy)]
+pub struct WindowSpec<'a>(pub(crate) &'a Node);
+
+pub struct WindowFrame<'a> {
+    pub unit: FrameUnit,
+    pub start: FrameEndpoint<'a>,
+    pub end: Option<FrameEndpoint<'a>>,
+}
+
+pub struct FrameEndpoint<'a> {
+    pub kind: FrameBound,
+    pub offset: Option<&'a Node>,
+    pub interval_unit: Option<&'a Node>,
+}
+
+impl<'a> WindowSpec<'a> {
+    pub fn reference(self) -> Option<&'a Node> {
+        window_has_reference(self.0).then(|| window_reference(self.0))
+    }
+
+    pub fn partition(self) -> &'a [Node] {
+        window_partition(self.0)
+    }
+
+    pub fn order(self) -> impl ExactSizeIterator<Item = crate::query::SortKey<'a>> {
+        window_order(self.0).iter().map(crate::query::sort_key)
+    }
+
+    pub fn frame(self) -> Option<WindowFrame<'a>> {
+        let frame = window_has_frame(self.0).then(|| window_frame(self.0))?;
+        let endpoint = |node| {
+            let kind = frame_bound(node);
+            let has_offset = matches!(kind, FrameBound::Preceding | FrameBound::Following);
+            FrameEndpoint {
+                kind,
+                offset: has_offset.then(|| frame_bound_offset(node)),
+                interval_unit: (has_offset && frame_bound_has_unit(node))
+                    .then(|| frame_bound_unit(node)),
+            }
+        };
+        Some(WindowFrame {
+            unit: frame_unit(frame),
+            start: endpoint(frame_start(frame)),
+            end: frame_has_end(frame).then(|| endpoint(frame_end(frame))),
+        })
+    }
 }
 pub(crate) fn window_definition(expression: &Node) -> &Node {
     &expression.children[1]

@@ -25,6 +25,8 @@ namespace oceanbase
 namespace sql
 {
 
+namespace binding { struct AssignmentBinding; struct DecimalTarget; }
+
 // all assignments of one table
 struct ObTableAssignment
 {
@@ -59,6 +61,14 @@ protected:
   int resolve_assignments(rust::Slice<const peg::Node> assignments,
                           common::ObIArray<ObTableAssignment> &table_assigns,
                           ObStmtScope scope);
+
+  int apply_assignments(const common::ObIArray<ObColumnRefRawExpr *> &columns,
+                        const common::ObIArray<ObRawExpr *> &values,
+                        common::ObIArray<ObTableAssignment> &table_assigns,
+                        ObStmtScope scope,
+                        const rust::Vec<binding::AssignmentBinding> *bound = nullptr);
+
+  int prepare_assignment_parameter(const ObColumnRefRawExpr &column, ObRawExpr &value);
 
   int resolve_column_and_values(rust::Slice<const peg::Node> assignments,
                                 ObIArray<ObColumnRefRawExpr *> &target_list,
@@ -154,13 +164,15 @@ protected:
                                                uint64_t base_table_id,
                                                const ObDMLStmt *stmt);
 
-  int generate_column_conv_function(ObInsertTableInfo &table_info);
+  int generate_column_conv_function(ObInsertTableInfo &table_info,
+                                    rust::Slice<const binding::DecimalTarget> decimal_targets);
 
   virtual int find_value_desc(ObInsertTableInfo &table_info, uint64_t column_id, ObRawExpr *&column_ref);
 
   int build_column_conv_function_with_value_desc(ObInsertTableInfo& table_info,
                                                  const int64_t idx,
-                                                 ObRawExpr *column_ref);
+                                                 ObRawExpr *column_ref,
+                                                 const binding::DecimalTarget *decimal_target);
 
   int build_column_conv_function_with_default_expr(ObInsertTableInfo& table_info, const int64_t idx);
 
@@ -169,15 +181,6 @@ protected:
 
   int resolve_insert_columns(rust::Slice<const peg::Node> columns,
                              ObInsertTableInfo& table_info);
-  int resolve_insert_values(rust::Slice<const peg::Node> rows,
-                            ObInsertTableInfo& table_info);
-  int check_column_value_pair(common::ObArray<ObRawExpr*> *value_row,
-                              ObInsertTableInfo& table_info,
-                              const int64_t row_index,
-                              const uint64_t value_count,
-                              bool& is_all_default);
-  int build_row_for_empty_brackets(common::ObArray<ObRawExpr*> &value_row,
-                                   ObInsertTableInfo& table_info);
   
   int check_vec_hnsw_index_vid_opt(const ObTableAssignment &ta,
                                    const ObTableSchema *table_schema,
@@ -212,11 +215,7 @@ protected:
   int generate_insert_table_info(const TableItem &table_item,
                                  ObInsertTableInfo &table_info,
                                  bool add_column = true);
-  virtual int resolve_insert_update_assignment(rust::Slice<const peg::Node> assignments, ObInsertTableInfo& table_info);
   int add_relation_columns(ObIArray<ObTableAssignment> &table_assigns);
-  virtual int replace_column_ref(common::ObArray<ObRawExpr*> *value_row,
-                                 ObRawExpr *&expr,
-                                 bool in_generated_column = false);
   int replace_column_ref_for_check_constraint(ObInsertTableInfo& table_info, ObRawExpr *&expr);
   int check_need_match_all_params(const common::ObIArray<ObColumnRefRawExpr*> &value_desc, bool &need_match);
   int build_autoinc_param(
@@ -232,7 +231,6 @@ protected:
 
 private:
   common::hash::ObPlacementHashSet<uint64_t, 4229> insert_column_ids_;
-  bool is_column_specify_;
 protected:
   bool is_resolve_insert_update_;
 };

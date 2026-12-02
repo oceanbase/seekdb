@@ -1,0 +1,21 @@
+CREATE TABLE nullable_rows (id INT PRIMARY KEY, payload INT, KEY by_payload(payload));
+INSERT INTO nullable_rows VALUES (1, NULL), (2, 22), (3, NULL);
+
+--sorted_result
+SELECT id FROM nullable_rows WHERE payload IS NULL;
+SELECT id FROM nullable_rows WHERE (payload IS NOT NULL);
+--sorted_result
+SELECT a.id AS left_id, b.id AS right_id
+  FROM nullable_rows a, nullable_rows b WHERE b.payload IS NOT NULL;
+--error 1052
+SELECT a.id FROM nullable_rows a, nullable_rows b WHERE payload IS NULL;
+--error 1054
+SELECT missing_projection FROM nullable_rows WHERE missing_filter IS NULL;
+
+SET sql_safe_updates = ON;
+DELETE FROM nullable_rows WHERE payload IS NULL;
+SELECT id, payload FROM nullable_rows;
+SET sql_safe_updates = OFF;
+DELETE FROM nullable_rows r WHERE r.payload IS NOT NULL;
+SELECT id FROM nullable_rows;
+DROP TABLE nullable_rows;

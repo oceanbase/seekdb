@@ -1,0 +1,465 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use sql_parser::{LiteralKind, Node, ParameterLoweringKind};
+
+use crate::aggregate::AggregateInput;
+use crate::grouping::bind_column_reference;
+use crate::namespace::{bind_column, bind_outer_column, bind_subquery, Namespace};
+use crate::predicate::PredicateInput;
+use crate::tail::{output_column, OutputReference};
+use crate::types::{ColumnType, ScalarType};
+use crate::window::WindowInput;
+use crate::{
+    integral_literal_precision, ordinary_column_path, Arithmetic, ArithmeticOperator, BindError,
+    BoundParameter, ColumnScope, Expression, ParameterLookup, ParameterType,
+    QueryContext,
+};
+
+const BINARY_COLLATION: u16 = 63;
+pub(crate) const MAX_EXPRESSION_DEPTH: usize = 64;
+
+pub(crate) enum OperandInput<'sql> {
+    Column(&'sql [Node]),
+    InsertedColumn(&'sql [Node]),
+    Constant(Expression),
+    Parameter(usize),
+    Arithmetic(ArithmeticOperator, Box<[Self; 2]>),
+    Aggregate(AggregateInput<'sql>),
+    Window(WindowInput<'sql>),
+    Predicate(Box<PredicateInput<'sql>>),
+    Row(Vec<Self>),
+    Subquery(&'sql Node),
+}
+
+impl<'sql> OperandInput<'sql> {
+    pub(crate) fn read(node: &'sql Node, context: QueryContext<'_>) -> Option<Self> {
+        Self::read_nested(node, context, false, 0)
+    }
+
+    pub(crate) fn read_membership_operand(
+        node: &'sql Node,
+        context: QueryContext<'_>,
+        depth: usize,
+    ) -> Option<Self> {
+        if let Some(row) = node.row_expression() {
+            let items = row
+                .iter()
+                .map(|item| Self::read_nested(item, context, false, depth))
+                .collect::<Option<Vec<_>>>()?;
+            Some(Self::Row(items))
+        } else {
+            Self::read_nested(node, context, false, depth)
+        }
+    }
+
+    pub(crate) fn read_nested(
+        node: &'sql Node,
+        context: QueryContext<'_>,
+        arithmetic_precision: bool,
+        depth: usize,
+    ) -> Option<Self> {
+        if let Some(binding) = context
+            .parameterization
+            .and_then(|effects| effects.literal_binding(node))
+        {
+            return Some(Self::Parameter(binding.parameter_index));
+        }
+        let lowering = context
+            .parameterization
+            .and_then(|effects| effects.literal_lowering(node));
+        if let Some(lowering) = lowering
+            .filter(|lowering| lowering.operation != ParameterLoweringKind::AddNegatedOperand)
+        {
+            let value = &lowering.value;
+            return numeric_literal(
+                value.kind,
+                value.integer,
+                &value.text,
+                context,
+                arithmetic_precision,
+            )
+            .map(Self::Constant);
+        }
+        if let Some(literal) = node.literal() {
+            if literal.kind == LiteralKind::Placeholder {
+                return Some(Self::Parameter(literal.integer as usize));
+            }
+            if literal.hidden {
+                return None;
+            }
+            if literal.kind == LiteralKind::Null && literal.integer == 0 {
+                return Some(Self::Constant(Expression::Null));
+            }
+            if literal.kind == LiteralKind::Boolean {
+                return Some(Self::Constant(Expression::Boolean(literal.integer == 1)));
+            }
+            if literal.kind == LiteralKind::String && literal.charset.is_empty() {
+                return text_literal(literal.text, context).map(Self::Constant);
+            }
+            return numeric_literal(
+                literal.kind,
+                literal.integer,
+                literal.text,
+                context,
+                arithmetic_precision,
+            )
+            .map(Self::Constant);
+        }
+        if let Some(path) = ordinary_column_path(node) {
+            return Some(Self::Column(path));
+        }
+        if context.allow_inserted_values {
+            if let Some(column) = node.inserted_value_column() {
+                return ordinary_column_path(column).map(Self::InsertedColumn);
+            }
+        }
+        if let Some(query) = node.scalar_query() {
+            return Some(Self::Subquery(query));
+        }
+        if depth == MAX_EXPRESSION_DEPTH {
+            return None;
+        }
+        if let Some(aggregate) = AggregateInput::read(node, context, depth) {
+            return Some(Self::Aggregate(aggregate));
+        }
+        if let Some(window) = WindowInput::read(node, context, depth) {
+            return Some(Self::Window(window));
+        }
+        if let Some(predicate) = PredicateInput::read(node, context, depth) {
+            return Some(Self::Predicate(Box::new(predicate)));
+        }
+        let (operator, left, right) = node.binary_expression()?;
+        let operator = if lowering.is_some() {
+            ArithmeticOperator::Add
+        } else {
+            ArithmeticOperator::from_syntax(operator)?
+        };
+        let precision = operator.adjusts_literal_precision();
+        let left = Self::read_nested(left, context, precision, depth + 1)?;
+        let right = Self::read_nested(right, context, precision, depth + 1)?;
+        Some(Self::Arithmetic(operator, Box::new([left, right])))
+    }
+
+    pub(crate) fn references_column(&self) -> bool {
+        match self {
+            Self::Column(_) | Self::InsertedColumn(_) => true,
+            Self::Arithmetic(_, operands) => operands.iter().any(Self::references_column),
+            Self::Aggregate(aggregate) => aggregate.references_column(),
+            Self::Window(window) => window.references_column(),
+            Self::Predicate(predicate) => predicate.references_column(),
+            Self::Row(items) => items.iter().any(Self::references_column),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn membership_size(&self) -> usize {
+        match self {
+            Self::Predicate(predicate) => predicate.membership_size(),
+            _ => 0,
+        }
+    }
+
+    pub(crate) fn bind<E>(
+        &self,
+        scope: &Namespace<'_, 'sql>,
+        context: QueryContext<'_>,
+        location: ColumnScope,
+        parameters: &impl crate::BindingCatalog<Error = E>,
+    ) -> Result<Option<Expression>, BindError<E>> {
+        let value = match self {
+            Self::InsertedColumn(path) => {
+                let Some(duplicate) = scope.duplicate_key else {
+                    return Ok(None);
+                };
+                return duplicate.bind_column(path, scope, context, true);
+            }
+            Self::Column(path) if matches!(
+                location, ColumnScope::Group | ColumnScope::Having | ColumnScope::HavingAggregate
+            ) => {
+                return match bind_column_reference(path, scope, context, location) {
+                    Err(error @ BindError::UnknownColumn(..)) => {
+                        bind_outer_column(path, scope, context, location, error)
+                    }
+                    result => result,
+                };
+            }
+            Self::Column(path) => {
+                if let Some(duplicate) = scope.duplicate_key {
+                    return duplicate.bind_column(path, scope, context, false);
+                }
+                match bind_column(path, scope, context, location) {
+                    Ok(column) => Expression::Column(column),
+                    Err(error @ BindError::UnknownColumn(..)) => {
+                        if let (ColumnScope::Order, [name]) = (location, *path) {
+                            match output_column(scope, name.as_text(), location)? {
+                                OutputReference::Found(expression) => return Ok(Some(expression)),
+                                OutputReference::NeedsParameterEquality => return Ok(None),
+                                OutputReference::Missing => (),
+                            }
+                        }
+                        return bind_outer_column(path, scope, context, location, error);
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            Self::Constant(value) => value.clone(),
+            Self::Parameter(index) => {
+                let index = *index;
+                let parameter = match parameters.parameter(index) {
+                    ParameterLookup::Prepare => BoundParameter::Prepare { index },
+                    ParameterLookup::Value(ty) => BoundParameter::Value { index, ty },
+                    ParameterLookup::Missing => return Err(BindError::MissingParameter),
+                    ParameterLookup::Unsupported => return Ok(None),
+                };
+                Expression::Parameter(parameter)
+            }
+            Self::Arithmetic(operator, operands) => {
+                let [left, right] = &**operands;
+                let Some(left) = left.bind(scope, context, location, parameters)? else {
+                    return Ok(None);
+                };
+                let Some(right) = right.bind(scope, context, location, parameters)? else {
+                    return Ok(None);
+                };
+                return Ok(Arithmetic::bind(*operator, left, right, context));
+            }
+            Self::Aggregate(aggregate) => return aggregate.bind(scope, context, location, parameters),
+            Self::Window(window) => return window.bind(scope, context, location, parameters),
+            Self::Subquery(query) => {
+                return bind_subquery(query, scope, context, location, parameters, crate::QueryUse::Scalar, Some(1));
+            }
+            Self::Predicate(predicate) => {
+                return predicate
+                    .bind(scope, context, location, parameters)
+                    .map(|result| {
+                        result.map(|predicate| Expression::Predicate(Box::new(predicate)))
+                    });
+            }
+            Self::Row(items) => {
+                let mut row = Vec::with_capacity(items.len());
+                for item in items {
+                    let Some(value) = item.bind(scope, context, location, parameters)? else {
+                        return Ok(None);
+                    };
+                    row.push(value);
+                }
+                Expression::Row(row)
+            }
+        };
+        Ok(Some(value))
+    }
+
+    pub(crate) fn bind_comparison_operand<E>(
+        &self,
+        scope: &Namespace<'_, 'sql>,
+        context: QueryContext<'_>,
+        location: ColumnScope,
+        parameters: &impl crate::BindingCatalog<Error = E>,
+    ) -> Result<Option<Expression>, BindError<E>> {
+        if let Self::Subquery(query) = self {
+            bind_subquery(query, scope, context, location, parameters, crate::QueryUse::Scalar, None)
+        } else {
+            self.bind(scope, context, location, parameters)
+        }
+    }
+}
+
+impl Expression {
+    pub(crate) fn value_width(&self) -> usize {
+        match self {
+            Self::Row(items) => items.len(),
+            Self::Subquery { width, .. } => *width,
+            _ => 1,
+        }
+    }
+    pub(crate) fn uses_parameter(&self) -> bool {
+        match self {
+            Self::Parameter(_) | Self::Subquery { .. } => true,
+            Self::Quantified { query, .. } => query.uses_parameter(),
+            Self::Arithmetic(expression) => {
+                expression.left.uses_parameter() || expression.right.uses_parameter()
+            }
+            Self::Aggregate(aggregate) => aggregate.arguments.iter().any(Expression::uses_parameter),
+            Self::Window(window) => window.expressions().any(Expression::uses_parameter),
+            Self::Predicate(predicate) => predicate.uses_parameter(),
+            Self::Row(items) => items.iter().any(Expression::uses_parameter),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn uses_query_scope(&self, scope: &Namespace<'_, '_>) -> bool {
+        match scope.target(self) {
+            Self::OuterColumn { .. } | Self::OuterOutput { .. } |
+            Self::Subquery { .. } | Self::Quantified { .. } => true,
+            Self::Arithmetic(operation) => operation.left.uses_query_scope(scope) || operation.right.uses_query_scope(scope),
+            Self::Window(window) => window.expressions().any(|value| value.uses_query_scope(scope)),
+            Self::Predicate(test) => test.any_operand(|expr| expr.uses_query_scope(scope)),
+            Self::Row(items) => items.iter().any(|expr| expr.uses_query_scope(scope)),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn has_aggregate(&self, scope: &Namespace<'_, '_>) -> bool {
+        match scope.target(self) {
+            Self::Aggregate(_) => true,
+            Self::Window(window) => window.expressions().any(|value| value.has_aggregate(scope)),
+            Self::Arithmetic(expression) => {
+                expression.left.has_aggregate(scope) || expression.right.has_aggregate(scope)
+            }
+            Self::Predicate(predicate) => predicate.any_operand(|value| value.has_aggregate(scope)),
+            Self::Row(items) => items.iter().any(|value| value.has_aggregate(scope)),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn has_window(&self, scope: &Namespace<'_, '_>) -> bool {
+        match scope.target(self) {
+            Self::Window(_) => true,
+            Self::Arithmetic(value) => value.left.has_window(scope) || value.right.has_window(scope),
+            Self::Predicate(predicate) => predicate.any_operand(|value| value.has_window(scope)),
+            Self::Row(items) => items.iter().any(|value| value.has_window(scope)),
+            _ => false,
+        }
+    }
+
+    pub fn scalar_type(&self) -> Option<ColumnType> {
+        let (scalar, length, precision) = match self {
+            Self::InsertedValue(column) => return Some(column.ty),
+            Self::InsertSelectColumn { ty, .. } => return *ty,
+            Self::Column(value) | Self::OuterColumn { value, .. } => {
+                let ty = value.ty();
+                return (ty.scalar != ScalarType::Untyped).then_some(ty);
+            }
+            Self::Parameter(BoundParameter::Value {
+                ty: ParameterType::Scalar(ty),
+                ..
+            }) => return Some(*ty),
+            Self::SignedInteger {
+                length, precision, ..
+            } => (ScalarType::Signed64, *length, *precision),
+            Self::UnsignedInteger {
+                length, precision, ..
+            } => (ScalarType::Unsigned64, *length, *precision),
+            Self::Arithmetic(expression) => return Some(expression.ty),
+            Self::Literal(literal) => return Some(literal.ty),
+            Self::Aggregate(aggregate) => return aggregate.ty,
+            Self::Window(window) => return window.ty(),
+            Self::OutputColumn { ty, .. } | Self::OuterOutput { ty, .. } | Self::Subquery { ty, .. } => return *ty,
+            Self::Predicate(predicate) => return Some(predicate.ty()),
+            Self::Boolean(_) => (ScalarType::Signed8, 1, 1),
+            Self::Null | Self::Parameter(_) | Self::Row(_) | Self::Quantified { .. } => return None,
+        };
+        Some(ColumnType {
+            scalar,
+            nullable: false,
+            precision,
+            scale: 0,
+            length: i32::from(length),
+            length_in_characters: false,
+            collation: BINARY_COLLATION,
+        })
+    }
+}
+
+fn text_literal(text: &[u8], context: QueryContext<'_>) -> Option<Expression> {
+    i32::try_from(text.len()).ok()?;
+    let length = if text.is_ascii() || context.connection_collation == BINARY_COLLATION {
+        text.len()
+    } else if context.utf8_connection {
+        std::str::from_utf8(text).ok()?.chars().count()
+    } else {
+        return None;
+    };
+    Some(Expression::Literal(Box::new(crate::BoundLiteral {
+        bytes: text.to_vec(),
+        ty: ColumnType {
+            scalar: ScalarType::Varchar,
+            nullable: false,
+            precision: -1,
+            scale: -1,
+            length: i32::try_from(length).ok()?,
+            length_in_characters: true,
+            collation: context.connection_collation,
+        },
+    })))
+}
+
+fn decimal_literal(text: &[u8], context: QueryContext<'_>) -> Option<Expression> {
+    let digits = text
+        .strip_prefix(b"-")
+        .or_else(|| text.strip_prefix(b"+"))
+        .unwrap_or(text);
+    let mut parts = digits.splitn(2, |&byte| byte == b'.');
+    let whole = parts.next()?;
+    let fraction = parts.next().unwrap_or_default();
+    if (whole.is_empty() && fraction.is_empty())
+        || !whole.iter().chain(fraction).all(u8::is_ascii_digit)
+    {
+        return None;
+    }
+    let whole_digits = whole.iter().skip_while(|&&byte| byte == b'0').count();
+    let precision = whole_digits + fraction.len();
+    if precision > 65 || fraction.len() > 30 {
+        return None;
+    }
+    Some(Expression::Literal(Box::new(crate::BoundLiteral {
+        bytes: text.to_vec(),
+        ty: ColumnType {
+            scalar: if context.decimal_literals {
+                ScalarType::CompactDecimal
+            } else {
+                ScalarType::Decimal
+            },
+            nullable: false,
+            precision: precision.max(1) as i16,
+            scale: fraction.len() as i16,
+            length: i32::try_from(text.len()).ok()?,
+            length_in_characters: false,
+            collation: BINARY_COLLATION,
+        },
+    })))
+}
+
+fn numeric_literal(
+    kind: LiteralKind,
+    integer: u64,
+    text: &[u8],
+    context: QueryContext<'_>,
+    arithmetic_precision: bool,
+) -> Option<Expression> {
+    if kind == LiteralKind::Decimal {
+        return decimal_literal(text, context);
+    }
+    let length = i16::try_from(text.len()).ok()?;
+    let precision = integral_literal_precision(
+        length,
+        context.infer_decimal_integer,
+        arithmetic_precision,
+        context.min_integer_precision,
+    );
+    match kind {
+        LiteralKind::Integer => Some(Expression::SignedInteger {
+            value: integer as i64,
+            length,
+            precision,
+        }),
+        LiteralKind::Unsigned => Some(Expression::UnsignedInteger {
+            value: integer,
+            length,
+            precision,
+        }),
+        _ => None,
+    }
+}

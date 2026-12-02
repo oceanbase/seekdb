@@ -1,0 +1,38 @@
+CREATE TABLE join_left (id INT PRIMARY KEY, score INT NOT NULL);
+CREATE TABLE join_right (id INT PRIMARY KEY, grade INT NOT NULL);
+CREATE TABLE join_third (id INT PRIMARY KEY, label VARCHAR(8));
+INSERT INTO join_left VALUES (1, 11), (2, 22);
+INSERT INTO join_right VALUES (2, 22), (3, 33);
+INSERT INTO join_third VALUES (1, 'one'), (2, 'two');
+
+SELECT l.id, r.grade FROM join_left l JOIN join_right r ON l.id = r.id AND l.score = r.grade;
+SELECT l.id, r.grade FROM join_left l STRAIGHT_JOIN join_right r ON l.score < r.grade
+  WHERE l.id = r.id;
+--sorted_result
+SELECT * FROM join_left l LEFT JOIN join_right r ON l.id = r.id;
+--sorted_result
+SELECT * FROM join_left l RIGHT JOIN join_right r ON l.id = r.id;
+--sorted_result
+SELECT l.id, r.id FROM join_left l FULL JOIN join_right r ON l.id = r.id;
+--sorted_result
+SELECT l.id, r.id FROM join_left l CROSS JOIN join_right r;
+--sorted_result
+SELECT l.id, r.grade, t.label FROM (join_left l LEFT JOIN join_right r ON l.id = r.id)
+  JOIN join_third t ON t.id = l.id;
+SELECT l.id FROM join_left l LEFT JOIN join_right r ON l.id = r.id
+  WHERE r.id IS NULL;
+--error 1054
+SELECT l.id FROM join_left l, join_right r JOIN join_third t ON l.id = t.id;
+--error 1052
+SELECT l.id FROM join_left l JOIN join_right r ON id IS NULL;
+--error 1054
+SELECT l.id FROM join_left l JOIN join_right r ON missing.id = r.id, missing_table;
+
+CREATE TABLE join_target (id INT PRIMARY KEY);
+INSERT INTO join_target VALUES (2);
+INSERT INTO join_target SELECT l.id FROM join_left l JOIN join_right r ON l.id = r.id
+  ON DUPLICATE KEY UPDATE id = join_target.id + r.grade;
+SELECT * FROM join_target;
+DELETE FROM join_right WHERE id <> grade AND id IS NOT NULL;
+SELECT * FROM join_right;
+DROP TABLE join_left, join_right, join_third, join_target;

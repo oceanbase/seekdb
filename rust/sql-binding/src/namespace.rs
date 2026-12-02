@@ -1,0 +1,308 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use std::{
+    cell::{Cell, RefCell},
+    ops::Range,
+};
+
+use sql_parser::Node;
+
+use crate::grouping::GroupScope;
+use crate::cte::CteScope;
+use crate::tail::{output_column, OutputReference};
+use crate::{
+    bind_query_block, column_named, matches_qualifiers, qualified_name, BindError, BindingCatalog,
+    BoundQuery, ColumnScope, Expression, OutputColumn, QueryContext, QueryUse, RelationId, Scope,
+    ScopedTable, ValueRef,
+};
+
+#[derive(Clone, Copy)]
+pub(crate) struct QueryScope<'scope, 'sql> {
+    pub(crate) original_sql: &'sql [u8],
+    pub(crate) depth: usize,
+    pub(crate) deferred_child_checks: &'scope Cell<bool>,
+    pub(crate) parent: Option<ParentScope<'scope, 'sql>>,
+    pub(crate) ctes: Option<&'scope CteScope<'scope, 'sql>>,
+    pub(crate) subqueries: &'scope RefCell<Vec<BoundQuery<'sql>>>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ParentScope<'scope, 'sql> {
+    namespace: &'scope Namespace<'scope, 'sql>,
+    location: ColumnScope,
+}
+
+pub(crate) struct RowColumn {
+    pub(crate) name: Vec<u8>,
+    pub(crate) value: ValueRef,
+    pub(crate) star_value: ValueRef,
+    pub(crate) visible: bool,
+}
+
+pub(crate) struct FullJoinKeys {
+    pub(crate) tables: Range<usize>,
+    pub(crate) names: Vec<Vec<u8>>,
+}
+
+impl FullJoinKeys {
+    fn contains(&self, relation: RelationId, name: &[u8]) -> bool {
+        self.tables.contains(&relation.0)
+            && self.names.iter().any(|key| key.eq_ignore_ascii_case(name))
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Namespace<'scope, 'sql> {
+    pub(crate) tables: &'scope Scope<'sql>,
+    pub(crate) rows: Option<[&'scope [RowColumn]; 2]>,
+    pub(crate) full_keys: &'scope [FullJoinKeys],
+    pub(crate) output: Option<&'scope [OutputColumn<'sql>]>,
+    pub(crate) grouping: Option<GroupScope<'scope>>,
+    pub(crate) query_aggregates: bool,
+    pub(crate) query_windows: bool,
+    pub(crate) named_windows: &'scope [crate::window::NamedWindow<'sql>],
+    pub(crate) set_output: bool,
+    pub(crate) duplicate_key: Option<&'scope crate::insert::DuplicateKeyScope<'scope, 'sql>>,
+    pub(crate) query: Option<QueryScope<'scope, 'sql>>,
+}
+
+impl<'scope, 'sql> Namespace<'scope, 'sql> {
+    pub(crate) fn from_tables(tables: &'scope Scope<'sql>) -> Self {
+        Self {
+            tables,
+            rows: None,
+            full_keys: &[],
+            output: None,
+            grouping: None,
+            query_aggregates: false,
+            query_windows: false,
+            named_windows: &[],
+            set_output: false,
+            duplicate_key: None,
+            query: None,
+        }
+    }
+
+    pub(crate) fn target<'a>(&'a self, expression: &'a Expression) -> &'a Expression {
+        if let Expression::OutputColumn { index, .. } = expression {
+            &self.output.expect("bound output namespace")[*index].expression
+        } else {
+            expression
+        }
+    }
+
+    pub(crate) fn check_qualifier<E>(
+        &self,
+        table: &ScopedTable<'_>,
+        name: &[u8],
+    ) -> Result<(), BindError<E>> {
+        if self
+            .full_keys
+            .iter()
+            .any(|keys| keys.contains(table.id, name))
+        {
+            Err(BindError::QualifiedUsingColumn)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+pub(crate) fn bind_subquery<'sql, E>(
+    syntax: &'sql Node,
+    scope: &Namespace<'_, 'sql>,
+    context: QueryContext<'_>,
+    location: ColumnScope,
+    catalog: &impl BindingCatalog<Error = E>,
+    usage: QueryUse,
+    expected: Option<usize>,
+) -> Result<Option<Expression>, BindError<E>> {
+    let Some(frame) = scope.query else {
+        return Ok(None);
+    };
+    let Some(query) = bind_query_block(
+        syntax,
+        frame.original_sql,
+        context,
+        catalog,
+        frame.depth + 1,
+        frame.deferred_child_checks,
+        Some(ParentScope {
+            namespace: scope,
+            location,
+        }),
+        frame.ctes,
+        usage,
+    )?
+    else {
+        return Ok(None);
+    };
+    defer_host_group_checks(&query, frame.deferred_child_checks);
+    let width = query.projection.len();
+    if let Some(expected) = expected {
+        if width != expected {
+            return Err(BindError::SubqueryColumnCount(expected));
+        }
+    }
+    let ty = (width == 1).then(|| &query.projection[0])
+        .and_then(|column| column.expression.scalar_type())
+        .map(|mut ty| {
+            ty.nullable = true;
+            ty
+        });
+    let mut children = frame.subqueries.borrow_mut();
+    let index = children.len();
+    children.push(query);
+    Ok(Some(Expression::Subquery {
+        index,
+        width,
+        ty,
+        set: usage != QueryUse::Scalar,
+    }))
+}
+
+pub(crate) fn defer_host_group_checks(query: &BoundQuery<'_>, pending: &Cell<bool>) {
+    if !pending.get() {
+        let output = Namespace {
+            output: Some(&query.projection),
+            ..Namespace::from_tables(&[])
+        };
+        pending.set(
+            query.grouping.is_some()
+                || !query.having.is_empty()
+                || query
+                    .projection
+                    .iter()
+                    .any(|column| column.expression.has_aggregate(&output)
+                        || column.expression.has_window(&output))
+                || query
+                    .order
+                    .iter()
+                    .any(|key| key.expression.has_aggregate(&output)
+                        || key.expression.has_window(&output)),
+        );
+    }
+}
+
+pub(crate) fn bind_outer_column<E>(
+    path: &[Node],
+    scope: &Namespace<'_, '_>,
+    context: QueryContext<'_>,
+    location: ColumnScope,
+    missing: BindError<E>,
+) -> Result<Option<Expression>, BindError<E>> {
+    let mut parent = scope.query.and_then(|frame| frame.parent);
+    let mut levels = 1;
+    while let Some(current) = parent {
+        if current.location == ColumnScope::Having {
+            return Ok(None);
+        }
+        match bind_column(path, current.namespace, context, location) {
+            Ok(value) => return Ok(Some(Expression::OuterColumn { levels, value })),
+            Err(BindError::UnknownColumn(..)) => (),
+            Err(error) => return Err(error),
+        }
+        if let [name] = path {
+            match output_column(current.namespace, name.as_text(), location)? {
+                OutputReference::Found(Expression::OutputColumn { index, ty }) => {
+                    let expression = &current.namespace.output.unwrap()[index].expression;
+                    if expression.has_aggregate(current.namespace)
+                        || expression.has_window(current.namespace) {
+                        return Ok(None);
+                    }
+                    return Ok(Some(Expression::OuterOutput { levels, index, ty }));
+                }
+                OutputReference::NeedsParameterEquality => return Ok(None),
+                OutputReference::Missing => (),
+                _ => unreachable!("an output name refers to an output slot"),
+            }
+        }
+        parent = current.namespace.query.and_then(|frame| frame.parent);
+        levels += 1;
+    }
+    Err(missing)
+}
+
+pub(crate) fn bind_column<E>(
+    path: &[Node],
+    scope: &Namespace<'_, '_>,
+    context: QueryContext<'_>,
+    location: ColumnScope,
+) -> Result<ValueRef, BindError<E>> {
+    let [qualifier @ .., name] = path else {
+        unreachable!("nonempty column path")
+    };
+    if scope.set_output {
+        if let Some(table) = qualifier.last() {
+            let name = table.as_text();
+            return Err(BindError::SetOrderTable(if context.lowercase_table_names {
+                name.to_ascii_lowercase()
+            } else {
+                name.to_vec()
+            }));
+        }
+    }
+    let name = name.as_text();
+    let diagnostic = || {
+        qualified_name(
+            path,
+            if context.lowercase_table_names {
+                qualifier.len()
+            } else {
+                0
+            },
+        )
+    };
+    if qualifier.is_empty() {
+        if let Some(rows) = scope.rows {
+            return unique(
+                rows.into_iter()
+                    .flatten()
+                    .filter(|column| column.name.eq_ignore_ascii_case(name))
+                    .map(|column| column.value),
+                diagnostic,
+                location,
+            );
+        }
+    }
+    let (table, value) = unique(
+        scope.tables.iter().filter_map(|table| {
+            if !matches_qualifiers(qualifier, &table.relation, context) {
+                return None;
+            }
+            column_named(&table.columns, name).map(|column| (table, table.column_ref(column)))
+        }),
+        diagnostic,
+        location,
+    )?;
+    if !qualifier.is_empty() {
+        scope.check_qualifier(table, name)?;
+    }
+    Ok(ValueRef::Column(value))
+}
+
+pub(crate) fn unique<T, E>(
+    mut matches: impl Iterator<Item = T>,
+    name: impl Fn() -> Vec<u8>,
+    location: ColumnScope,
+) -> Result<T, BindError<E>> {
+    let first = matches
+        .next()
+        .ok_or_else(|| BindError::UnknownColumn(name(), location))?;
+    if matches.next().is_some() {
+        return Err(BindError::AmbiguousColumn(name(), location));
+    }
+    Ok(first)
+}
