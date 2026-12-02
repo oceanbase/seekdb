@@ -12,7 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use sql_types::{FractionalSecondsPrecision, TemporalType};
 use std::cmp::Ordering;
+
+use crate::Error;
 
 /// MySQL dates may contain zero components or an out-of-calendar day.
 #[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
@@ -44,6 +47,15 @@ pub enum Temporal {
     Year(u16),
 }
 
+#[derive(Clone, Copy, Debug)]
+pub enum FractionalSecondsMode {
+    Round,
+    Truncate,
+}
+
+const MIN_DATETIME_MICROSECONDS: i64 = -62_167_132_800_000_000;
+const MAX_DATETIME_MICROSECONDS: i64 = 253_402_300_799_999_999;
+
 impl Temporal {
     /// Date-time and timestamp offsets are in microseconds. Timestamp offsets
     /// are UTC. A TIME value is a signed duration in microseconds.
@@ -58,5 +70,105 @@ impl Temporal {
             (Self::Year(left), Self::Year(right)) => left.cmp(&right),
             _ => return None,
         })
+    }
+
+    pub(crate) fn assign(
+        self,
+        target: TemporalType,
+        mode: FractionalSecondsMode,
+    ) -> Result<Option<Self>, Error> {
+        let value = match (self, target) {
+            (Self::Date(_) | Self::CalendarDate(_), TemporalType::Date)
+            | (Self::Year(_), TemporalType::Year) => Some(self),
+            (Self::DateTime(value), TemporalType::DateTime(precision)) => {
+                adjust_epoch(value, precision, mode, Self::DateTime)?
+            }
+            (Self::Timestamp(value), TemporalType::Timestamp(precision)) => {
+                adjust_epoch(value, precision, mode, Self::Timestamp)?
+            }
+            (Self::CalendarDateTime(value), TemporalType::DateTime(precision)) => {
+                value.adjust(precision, mode)?.map(Self::CalendarDateTime)
+            }
+            (Self::Time(value), TemporalType::Time(precision)) => {
+                Some(Self::Time(mode.adjust(value, precision)?))
+            }
+            _ => return Err(Error::TypeMismatch),
+        };
+        Ok(value)
+    }
+}
+
+impl FractionalSecondsMode {
+    fn adjust(self, value: i64, precision: FractionalSecondsPrecision) -> Result<i64, Error> {
+        let unit = 10_i64.pow(u32::from(FractionalSecondsPrecision::MAX - precision.digits()));
+        let adjustment = match self {
+            Self::Truncate => -(value % unit),
+            Self::Round => {
+                let remainder = value.rem_euclid(unit);
+                if remainder < unit - remainder { -remainder } else { unit - remainder }
+            }
+        };
+        value.checked_add(adjustment).ok_or(Error::TypeMismatch)
+    }
+}
+
+fn adjust_epoch(
+    value: Option<i64>,
+    precision: FractionalSecondsPrecision,
+    mode: FractionalSecondsMode,
+    temporal: impl FnOnce(Option<i64>) -> Temporal,
+) -> Result<Option<Temporal>, Error> {
+    let Some(value) = value else {
+        return Ok(Some(temporal(None)));
+    };
+    let adjusted = mode.adjust(value, precision)?;
+    Ok((MIN_DATETIME_MICROSECONDS..=MAX_DATETIME_MICROSECONDS)
+        .contains(&adjusted)
+        .then(|| temporal(Some(adjusted))))
+}
+
+impl CalendarDateTime {
+    fn adjust(
+        mut self,
+        precision: FractionalSecondsPrecision,
+        mode: FractionalSecondsMode,
+    ) -> Result<Option<Self>, Error> {
+        if self.date.year > 9999 {
+            return Ok(None);
+        }
+        const SECOND: i64 = 1_000_000;
+        const DAY_SECONDS: i64 = 86_400;
+        let seconds = i64::from(self.hour) * 3600 + i64::from(self.minute) * 60
+            + i64::from(self.second);
+        let adjusted = mode.adjust(seconds * SECOND + i64::from(self.microsecond), precision)?;
+        let seconds = adjusted / SECOND;
+        if seconds >= DAY_SECONDS {
+            self.date = self.date.next_day();
+        }
+        self.hour = (seconds / 3600 % 24) as u8;
+        self.minute = (seconds / 60 % 60) as u8;
+        self.second = (seconds % 60) as u8;
+        self.microsecond = (adjusted % SECOND) as u32;
+        Ok((self.date.year <= 9999).then_some(self))
+    }
+}
+
+impl CalendarDate {
+    fn next_day(self) -> Self {
+        let days = match self.month {
+            0 => 0,
+            2 if self.year != 0 && self.year.is_multiple_of(4)
+                && (!self.year.is_multiple_of(100) || self.year.is_multiple_of(400)) => 29,
+            2 => 28,
+            4 | 6 | 9 | 11 => 30,
+            _ => 31,
+        };
+        if self.day < days {
+            Self { day: self.day + 1, ..self }
+        } else if self.month < 12 {
+            Self { month: self.month + 1, day: 1, ..self }
+        } else {
+            Self { year: self.year + 1, month: 1, day: 1 }
+        }
     }
 }

@@ -26,6 +26,7 @@ pub enum SqlType {
     Varbinary(BinaryStringType),
     Char(CharacterType),
     Binary(BinaryStringType),
+    Temporal(TemporalType),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -192,6 +193,10 @@ pub enum TemporalType {
 }
 
 impl TemporalType {
+    pub fn same_kind(self, other: Self) -> bool {
+        std::mem::discriminant(&self) == std::mem::discriminant(&other)
+    }
+
     pub const fn fractional_seconds(self) -> Option<FractionalSecondsPrecision> {
         match self {
             Self::Date | Self::Year => None,

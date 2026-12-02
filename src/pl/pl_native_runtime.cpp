@@ -31,6 +31,7 @@
 #include "share/system_variable/ob_sys_var_meta.h"
 #include "sql/engine/dml/ob_trigger_handler.h"
 #include "sql/engine/expr/ob_expr_lob_utils.h"
+#include "sql/ob_sql_utils.h"
 #include "sql/resolver/ob_stmt.h"
 
 #include <algorithm>
@@ -964,6 +965,20 @@ constexpr struct {
   {64, ObIntType, ObUInt64Type},
 };
 
+constexpr struct {
+  ObObjType obj_type;
+  RoutineTypeKind kind;
+  bool has_fractional_seconds;
+} temporal_types[] = {
+  {ObDateType, RoutineTypeKind::Date, false},
+  {ObMySQLDateType, RoutineTypeKind::CalendarDate, false},
+  {ObDateTimeType, RoutineTypeKind::DateTime, true},
+  {ObMySQLDateTimeType, RoutineTypeKind::CalendarDateTime, true},
+  {ObTimeType, RoutineTypeKind::Time, true},
+  {ObTimestampType, RoutineTypeKind::Timestamp, true},
+  {ObYearType, RoutineTypeKind::Year, false},
+};
+
 runtime::RoutineType to_routine_type(const ObDataType &type)
 {
   using runtime::ScalarKind;
@@ -985,6 +1000,13 @@ runtime::RoutineType to_routine_type(const ObDataType &type)
   if (!type.is_zero_fill()) {
     const auto obj_type = type.get_obj_type();
     const auto scale = type.get_scale();
+    for (const auto &entry : temporal_types) {
+      if (obj_type == entry.obj_type
+          && (!entry.has_fractional_seconds || (scale >= 0 && scale <= OB_MAX_DATETIME_PRECISION))) {
+        return {entry.kind, 0, 0, static_cast<uint8_t>(entry.has_fractional_seconds ? scale : 0),
+                0, ScalarKind::Null};
+      }
+    }
     if (obj_type == ObBitType && type.get_precision() > 0 && type.get_precision() <= UINT8_MAX) {
       return {RoutineTypeKind::Bit, static_cast<uint8_t>(type.get_precision()), 0, 0, 0, ScalarKind::Null};
     }
@@ -1021,6 +1043,20 @@ ObDataType from_routine_type(const runtime::RoutineType &spec)
 {
   ObDataType type;
   ObObjMeta meta;
+  for (const auto &entry : temporal_types) {
+    if (spec.kind == entry.kind) {
+      const auto &accuracy = ObAccuracy::DDL_DEFAULT_ACCURACY[entry.obj_type];
+      type.set_accuracy(accuracy);
+      if (entry.has_fractional_seconds) {
+        type.set_precision(accuracy.get_precision() + spec.scale);
+        type.set_scale(spec.scale);
+      }
+      meta.set_type(entry.obj_type);
+      meta.set_scale(type.get_scale());
+      type.set_meta_type(meta);
+      return type;
+    }
+  }
   if (spec.kind == RoutineTypeKind::Bit) {
     meta.set_type(ObBitType);
     meta.set_scale(spec.width);
@@ -1128,6 +1164,11 @@ int compile_routine_body(const share::schema::ObRoutineInfo &routine, const Pars
   if (session.get_div_precision_increment(div_precision_increment) != OB_SUCCESS) {
     div_precision_increment = -1;
   }
+  bool calendar_dates = false;
+  const int date_mode_ret = ObSQLUtils::check_enable_mysql_compatible_dates(&session, false, calendar_dates);
+  if (date_mode_ret != OB_SUCCESS) {
+    return date_mode_ret;
+  }
   const runtime::BodyOptions options{
       is_strict_mode(mode),
       is_no_unsigned_subtraction(mode),
@@ -1135,7 +1176,9 @@ int compile_routine_body(const share::schema::ObRoutineInfo &routine, const Pars
       div_precision_increment,
       OB_ERR_WRONG_VALUE_FOR_VAR,
       native_text_kind(session.get_local_collation_connection()),
-      is_pad_char_to_full_length(mode)};
+      is_pad_char_to_full_length(mode),
+      is_time_truncate_fractional(mode),
+      calendar_dates};
   auto compilation = runtime::compile_body(*syntax.statement(),
                                            {reinterpret_cast<const uint8_t *>(source.ptr()), static_cast<size_t>(source.length())},
                                            {parameters.data(), parameters.size()},
@@ -1157,6 +1200,11 @@ int compile_routine_body(const share::schema::ObRoutineInfo &routine, const Pars
     case BodyStatus::PrecisionTooLarge: {
       const auto precision = static_cast<int16_t>(std::min<uint64_t>(result->precision, INT16_MAX));
       LOG_USER_ERROR(OB_ERR_TOO_BIG_PRECISION, precision, identifier_text.convert(name), OB_MAX_DECIMAL_PRECISION);
+      return OB_ERR_TOO_BIG_PRECISION;
+    }
+    case BodyStatus::TemporalPrecisionTooLarge: {
+      const auto precision = static_cast<int16_t>(std::min<uint64_t>(result->precision, INT16_MAX));
+      LOG_USER_ERROR(OB_ERR_TOO_BIG_PRECISION, precision, identifier_text.convert(name), OB_MAX_DATETIME_PRECISION);
       return OB_ERR_TOO_BIG_PRECISION;
     }
     case BodyStatus::ScaleTooLarge: {

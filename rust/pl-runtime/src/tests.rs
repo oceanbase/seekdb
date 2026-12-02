@@ -24,6 +24,7 @@ const COMPILE_OPTIONS: CompileOptions = CompileOptions {
     invalid_signal_item_code: 0,
     connection_collation: Some(sql_scalar::TextCollation::Utf8mb4UnicodeCi),
     pad_char_to_full_length: false,
+    fractional_seconds_mode: sql_scalar::FractionalSecondsMode::Round,
 };
 
 #[test]
@@ -46,6 +47,94 @@ fn stored_body_rejects_nested_create_without_binding_its_return() {
             assert!(matches!(result, Err(CompileError::ReturnOutsideFunction)));
         }
     }
+}
+
+#[test]
+fn compiled_temporal_assignments_preserve_the_value_domain_and_use_routine_precision() {
+    use crate::compiler::{CompileError, Parameter, compile_routine};
+    use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
+    use sql_scalar::{
+        CalendarDate, CalendarDateTime, FractionalSecondsMode, FractionalSecondsPrecision,
+        SqlType, Temporal, TemporalType,
+    };
+
+    let precision = |digits| FractionalSecondsPrecision::new(digits).unwrap();
+    let temporal = Value::Temporal;
+    let run = |source: &str, from, to, mode, value| {
+        let parsed = parse(
+            source.as_bytes(),
+            SqlMode::default(),
+            ParseMode::Routine,
+            StackBounds { low: 0, high: usize::MAX },
+        ).unwrap_or_else(|_| panic!("{source} should parse"));
+        let body = compile_routine(
+            parsed.root(), source.as_bytes(),
+            &[Parameter { name: b"input_value", ty: SqlType::Temporal(from), output: false }],
+            Some(SqlType::Temporal(to)), CompileOptions { fractional_seconds_mode: mode, ..COMPILE_OPTIONS },
+        )?.unwrap();
+        let mut runtime = Runtime::default();
+        let frame = runtime.enter(Arc::new(body.program), vec![value]).unwrap();
+        let Event::Complete(Ok(completion)) = runtime.step(frame, 100).unwrap() else {
+            panic!("{source} should complete without host SQL");
+        };
+        let Return::Value(value) = completion.returned else {
+            panic!("{source} should return a value");
+        };
+        Ok(value)
+    };
+
+    use FractionalSecondsMode::{Round, Truncate};
+    let clock = "BEGIN DECLARE v TIME(3) DEFAULT input_value; SET v=input_value; RETURN v; END";
+    for (mode, input, expected) in [
+        (Round, 1_123_500, 1_124_000),
+        (Round, -1_123_500, -1_123_000),
+        (Truncate, -1_123_999, -1_123_000),
+        (Round, 3_016_799_999_500, 3_016_800_000_000),
+    ] {
+        assert_eq!(run(
+            clock, TemporalType::Time(precision(6)), TemporalType::Time(precision(3)),
+            mode, temporal(Temporal::Time(input)),
+        ).unwrap(), temporal(Temporal::Time(expected)));
+    }
+    let date = CalendarDate { year: 2026, month: 2, day: 31 };
+    let invalid_midnight = CalendarDateTime {
+        date, hour: 23, minute: 59, second: 59, microsecond: 500_000,
+    };
+    let rounded_midnight = CalendarDateTime {
+        date: CalendarDate { year: 2026, month: 3, day: 1 },
+        ..CalendarDateTime::default()
+    };
+    let max_date = CalendarDate { year: 9999, month: 12, day: 31 };
+    for (mode, value, expected) in [
+        (Round, temporal(Temporal::CalendarDateTime(invalid_midnight)),
+            temporal(Temporal::CalendarDateTime(rounded_midnight))),
+        (Truncate, temporal(Temporal::CalendarDateTime(invalid_midnight)),
+            temporal(Temporal::CalendarDateTime(CalendarDateTime { microsecond: 0, ..invalid_midnight }))),
+        (Round, temporal(Temporal::CalendarDateTime(CalendarDateTime { date: max_date, ..invalid_midnight })), Value::Null),
+        (Truncate, temporal(Temporal::DateTime(Some(-500_000))), temporal(Temporal::DateTime(Some(0)))),
+        (Round, temporal(Temporal::DateTime(None)), temporal(Temporal::DateTime(None))),
+        (Round, Value::Null, Value::Null),
+    ] {
+        assert_eq!(run(
+            "BEGIN DECLARE v DATETIME(0); SET v=input_value; RETURN v; END",
+            TemporalType::DateTime(precision(6)), TemporalType::DateTime(precision(0)), mode, value,
+        ).unwrap(), expected);
+    }
+    for (declaration, ty, value) in [
+        ("DATE", TemporalType::Date, temporal(Temporal::CalendarDate(date))),
+        ("YEAR(2)", TemporalType::Year, temporal(Temporal::Year(2155))),
+    ] {
+        let source = format!("BEGIN DECLARE v {declaration} DEFAULT input_value; RETURN v; END");
+        assert_eq!(run(&source, ty, ty, Round, value.clone()).unwrap(), value);
+    }
+    assert_eq!(run(
+        "RETURN input_value", TemporalType::Timestamp(precision(6)), TemporalType::Timestamp(precision(0)),
+        Round, temporal(Temporal::Timestamp(Some(2_147_483_647_500_000))),
+    ).unwrap(), temporal(Temporal::Timestamp(Some(2_147_483_648_000_000))));
+    assert!(matches!(run(
+        "BEGIN DECLARE v TIME(7); RETURN v; END",
+        TemporalType::Time(precision(6)), TemporalType::Time(precision(0)), Round, Value::Null,
+    ), Err(CompileError::TemporalPrecisionTooLarge { name, precision: 7 }) if name == b"v"));
 }
 
 #[test]

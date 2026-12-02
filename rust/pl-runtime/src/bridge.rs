@@ -18,8 +18,9 @@ use crate::{
 use sql_scalar::{
     BinaryOp, BitType, BitwiseOp, CalendarDate, CalendarDateTime, CaseSelector, CollationCoercibility,
     Comparison, DecimalDisplay, DecimalOp, DecimalType, DivisionByZero, EnumSetInner, EnumSetKind, EnumSetType,
-    FloatingDeclarationError, FloatingOperation, FloatingType, FloatingWidth, IntegerOperation,
-    IntegerType, IntegerWidth, Node, OverflowPolicy, SqlCollation, Temporal,
+    FloatingDeclarationError, FloatingOperation, FloatingType, FloatingWidth, FractionalSecondsMode,
+    FractionalSecondsPrecision, IntegerOperation, IntegerType, IntegerWidth, Node, OverflowPolicy,
+    SqlCollation, Temporal, TemporalType,
     SqlType, TextCollation, TextType, Truth, Value, BinaryStringType, CharacterType,
 };
 use std::sync::Arc;
@@ -41,6 +42,8 @@ mod ffi {
         invalid_signal_item_code: i32,
         connection_collation: ScalarKind,
         pad_char_to_full_length: bool,
+        truncate_fractional_seconds: bool,
+        calendar_dates: bool,
     }
 
     struct RoutineParameter {
@@ -58,6 +61,7 @@ mod ffi {
         DisplayWidthTooLarge,
         InvalidFloatingPrecision,
         FloatingScaleTooLarge,
+        TemporalPrecisionTooLarge,
         StringWidthTooLarge,
         InvalidIntegerParameter,
         DuplicateVariable,
@@ -94,6 +98,13 @@ mod ffi {
         UnsignedFloat,
         UnsignedDouble,
         Bit,
+        Date,
+        CalendarDate,
+        DateTime,
+        CalendarDateTime,
+        Time,
+        Timestamp,
+        Year,
     }
 
     struct RoutineType {
@@ -964,12 +975,27 @@ fn instruction(
 
 struct PreparedRoutine(Option<Arc<Program>>);
 
-fn decode_routine_type(spec: &ffi::RoutineType) -> Option<SqlType> {
+fn decode_routine_type(spec: &ffi::RoutineType, calendar_dates: bool) -> Option<SqlType> {
     use ffi::RoutineTypeKind as Kind;
     Some(match spec.kind {
         Kind::Signed => SqlType::Integer(IntegerType::Signed(IntegerWidth::from_bits(spec.width)?)),
         Kind::Unsigned => SqlType::Integer(IntegerType::Unsigned(IntegerWidth::from_bits(spec.width)?)),
         Kind::Bit => SqlType::Bit(BitType::declare(u64::from(spec.width))?),
+        Kind::Date if !calendar_dates => SqlType::Temporal(TemporalType::Date),
+        Kind::CalendarDate if calendar_dates => SqlType::Temporal(TemporalType::Date),
+        Kind::DateTime if !calendar_dates => SqlType::Temporal(TemporalType::DateTime(
+            FractionalSecondsPrecision::new(u64::from(spec.scale))?,
+        )),
+        Kind::CalendarDateTime if calendar_dates => SqlType::Temporal(TemporalType::DateTime(
+            FractionalSecondsPrecision::new(u64::from(spec.scale))?,
+        )),
+        Kind::Time => SqlType::Temporal(TemporalType::Time(
+            FractionalSecondsPrecision::new(u64::from(spec.scale))?,
+        )),
+        Kind::Timestamp => SqlType::Temporal(TemporalType::Timestamp(
+            FractionalSecondsPrecision::new(u64::from(spec.scale))?,
+        )),
+        Kind::Year => SqlType::Temporal(TemporalType::Year),
         Kind::Decimal => SqlType::Decimal(DecimalType::new(spec.precision, spec.scale).ok()?),
         Kind::Float | Kind::Double | Kind::UnsignedFloat | Kind::UnsignedDouble => {
             let width = if matches!(spec.kind, Kind::Float | Kind::UnsignedFloat) {
@@ -1002,7 +1028,7 @@ fn decode_routine_type(spec: &ffi::RoutineType) -> Option<SqlType> {
     })
 }
 
-fn encode_routine_type(ty: SqlType) -> ffi::RoutineType {
+fn encode_routine_type(ty: SqlType, calendar_dates: bool) -> ffi::RoutineType {
     use ffi::{RoutineTypeKind as Kind, ScalarKind};
     let mut spec = ffi::RoutineType {
         kind: Kind::Absent, width: 0, precision: 0, scale: 0,
@@ -1020,6 +1046,18 @@ fn encode_routine_type(ty: SqlType) -> ffi::RoutineType {
         SqlType::Bit(ty) => {
             spec.kind = Kind::Bit;
             spec.width = ty.width();
+        }
+        SqlType::Temporal(ty) => {
+            spec.kind = match ty {
+                TemporalType::Date if calendar_dates => Kind::CalendarDate,
+                TemporalType::Date => Kind::Date,
+                TemporalType::DateTime(_) if calendar_dates => Kind::CalendarDateTime,
+                TemporalType::DateTime(_) => Kind::DateTime,
+                TemporalType::Time(_) => Kind::Time,
+                TemporalType::Timestamp(_) => Kind::Timestamp,
+                TemporalType::Year => Kind::Year,
+            };
+            spec.scale = ty.fractional_seconds().map_or(0, FractionalSecondsPrecision::digits);
         }
         SqlType::Decimal(ty) => {
             spec.kind = Kind::Decimal;
@@ -1078,10 +1116,11 @@ fn compile_body(
         sql_commands: Vec::new(),
         cursor_slots: 0,
     };
+    let calendar_dates = options.calendar_dates;
     let parameters = parameters.iter().map(|parameter| {
         Some(Parameter {
             name: &parameter.name,
-            ty: decode_routine_type(&parameter.ty)?,
+            ty: decode_routine_type(&parameter.ty, calendar_dates)?,
             output: parameter.output,
         })
     }).collect::<Option<Vec<_>>>();
@@ -1090,7 +1129,7 @@ fn compile_body(
     };
     let return_type = if result_type.kind == ffi::RoutineTypeKind::Absent {
         None
-    } else if let Some(ty) = decode_routine_type(&result_type) {
+    } else if let Some(ty) = decode_routine_type(&result_type, calendar_dates) {
         Some(ty)
     } else {
         return result;
@@ -1103,6 +1142,11 @@ fn compile_body(
         invalid_signal_item_code: options.invalid_signal_item_code,
         connection_collation: native_collation(options.connection_collation),
         pad_char_to_full_length: options.pad_char_to_full_length,
+        fractional_seconds_mode: if options.truncate_fractional_seconds {
+            FractionalSecondsMode::Truncate
+        } else {
+            FractionalSecondsMode::Round
+        },
     };
     result.status = match compile_routine(syntax, source, &parameters, return_type, options) {
         Ok(None) | Err(CompileError::Unsupported) => BodyStatus::Unsupported,
@@ -1118,8 +1162,8 @@ fn compile_body(
                 };
                 ffi::BoundSql {
                     op, cursor, route_position: query.route_position.unwrap_or(usize::MAX), sql: query.sql,
-                    inputs: query.inputs.into_iter().map(encode_routine_type).collect(),
-                    outputs: query.outputs.into_iter().map(encode_routine_type).collect(),
+                    inputs: query.inputs.into_iter().map(|ty| encode_routine_type(ty, calendar_dates)).collect(),
+                    outputs: query.outputs.into_iter().map(|ty| encode_routine_type(ty, calendar_dates)).collect(),
                 }
             }).collect();
             result.cursor_slots = body.cursor_slots;
@@ -1164,6 +1208,11 @@ fn compile_body(
             result.name = name;
             result.precision = u64::from(limit);
             BodyStatus::StringWidthTooLarge
+        }
+        Err(CompileError::TemporalPrecisionTooLarge { name, precision }) => {
+            result.name = name;
+            result.precision = precision;
+            BodyStatus::TemporalPrecisionTooLarge
         }
         Err(CompileError::InvalidIntegerParameter(text)) => {
             result.name = text;

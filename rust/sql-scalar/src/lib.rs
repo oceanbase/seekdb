@@ -25,11 +25,11 @@ mod temporal;
 pub use sql_decimal::{Decimal, DecimalDisplay, DecimalError};
 pub use sql_types::{
     BinaryStringType, BitType, CharacterType, CollationCoercibility, DecimalType, FloatingDeclarationError,
-    FloatingType, FloatingWidth, IntegerType, IntegerWidth, SqlCollation, SqlType, TextCollation,
-    TextType,
+    FloatingType, FloatingWidth, FractionalSecondsPrecision, IntegerType, IntegerWidth, SqlCollation,
+    SqlType, TemporalType, TextCollation, TextType,
 };
 pub use enumset::{EnumSetInner, EnumSetKind, EnumSetType};
-pub use temporal::{CalendarDate, CalendarDateTime, Temporal};
+pub use temporal::{CalendarDate, CalendarDateTime, FractionalSecondsMode, Temporal};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
@@ -1039,6 +1039,11 @@ pub enum Node {
         target: BitType,
         overflow: OverflowPolicy,
     },
+    AssignTemporal {
+        input: NodeId,
+        target: TemporalType,
+        mode: FractionalSecondsMode,
+    },
     TryInteger(NodeId),
     ReinterpretInteger {
         input: NodeId,
@@ -1084,6 +1089,9 @@ impl Node {
             SqlType::Integer(target) => Self::CastInteger { input, target, overflow },
             SqlType::Bit(target) => Self::CastBit { input, target, overflow },
             SqlType::Decimal(target) => Self::AssignDecimal { input, target, overflow },
+            SqlType::Temporal(target) => Self::AssignTemporal {
+                input, target, mode: FractionalSecondsMode::Round,
+            },
             SqlType::Floating(target) => Self::AssignFloating { input, target, overflow },
             SqlType::Varchar(target) => Self::AssignCharacter {
                 input, target, overflow, assignment: CharacterAssignment::Varying,
@@ -1188,6 +1196,7 @@ impl Program {
                 }
                 Node::CastInteger { input, .. }
                 | Node::CastBit { input, .. }
+                | Node::AssignTemporal { input, .. }
                 | Node::ReinterpretInteger { input, .. }
                 | Node::AssignDecimal { input, .. }
                 | Node::CastEnumSet { input, .. }
@@ -1445,6 +1454,11 @@ impl Program {
                 overflow,
             } => cast_integer(*target, &child(*input)?, *overflow),
             Node::CastBit { input, target, overflow } => cast_bit(*target, &child(*input)?, *overflow),
+            Node::AssignTemporal { input, target, mode } => match child(*input)? {
+                Value::Null => Ok(Value::Null),
+                Value::Temporal(value) => Ok(value.assign(*target, *mode)?.map_or(Value::Null, Value::Temporal)),
+                _ => Err(Error::TypeMismatch),
+            },
             Node::TryInteger(input) => match child(*input) {
                 Err(Error::Overflow { .. } | Error::SignedOutOfRange { .. }) => Ok(Value::Null),
                 result => result,
