@@ -48,8 +48,8 @@ use crate::index_build::{
 };
 use crate::index_definition::{
     self, CreateIndexCommand, IndexDefinitionError, IndexDefinitionService, IndexFlavor,
-    GlobalIndexError, IndexLayout, IndexStorage, IndexTable, InlinePrimaryKey, TableIndex,
-    TableIndexError, TableIndexPlacement,
+    GlobalIndexError, IndexExpressionKind, IndexLayout, IndexStorage, IndexTable, InlinePrimaryKey,
+    TableIndex, TableIndexError, TableIndexPlacement,
 };
 use crate::index_name::IndexNameHistory;
 use crate::index_drop::{self, DropIndex, DropIndexCatalog, DropIndexFacts};
@@ -941,6 +941,25 @@ mod ffi {
         Vector,
         Multivalue,
         UniqueMultivalue,
+    }
+
+    enum IndexExpressionKind {
+        Ordinary,
+        CastArray,
+        JsonQueryScalar,
+        JsonQueryArray,
+    }
+
+    enum IndexKeyExpressionStatus {
+        Ok,
+        ExplicitMultivalueDirection,
+        InvalidForm,
+    }
+
+    struct IndexKeyExpression {
+        status: IndexKeyExpressionStatus,
+        form: IndexForm,
+        multivalue: bool,
     }
 
     enum IndexStorage {
@@ -4160,6 +4179,11 @@ mod ffi {
             index: &CreationIndex<'_>, effective_form: IndexForm, table_partitioned: bool,
             heap_organized: bool, has_heap_primary: bool,
         ) -> InlineIndexLayout;
+        fn classify_index_expression(expression: &[u8], max_bytes: usize) -> IndexExpressionKind;
+        fn bind_index_key_expression(expression: &[u8], max_bytes: usize, form: IndexForm,
+            explicit_direction: bool) -> IndexKeyExpression;
+        fn multivalue_array_definition(scalar: &[u8], max_bytes: usize) -> Vec<u8>;
+        fn matches_multivalue_array_definition(scalar: &[u8], array: &[u8], max_bytes: usize) -> bool;
         fn validate_index_name(name: &[u8], max_chars: usize, max_bytes: usize) -> IndexNameStatus;
         fn validate_inline_index_name(names: &IndexResolverNames, name: &[u8]) -> IndexNameStatus;
         fn select_resolver_index_name(
@@ -6388,6 +6412,44 @@ fn index_flavor(form: ffi::IndexForm) -> Option<IndexFlavor> {
         ffi::IndexForm::UniqueMultivalue => Some(IndexFlavor::UniqueMultivalue),
         _ => None,
     }
+}
+
+fn classify_index_expression(expression: &[u8], max_bytes: usize) -> ffi::IndexExpressionKind {
+    match index_definition::classify_index_expression(expression, max_bytes) {
+        IndexExpressionKind::Ordinary => ffi::IndexExpressionKind::Ordinary,
+        IndexExpressionKind::CastArray => ffi::IndexExpressionKind::CastArray,
+        IndexExpressionKind::JsonQueryScalar => ffi::IndexExpressionKind::JsonQueryScalar,
+        IndexExpressionKind::JsonQueryArray => ffi::IndexExpressionKind::JsonQueryArray,
+    }
+}
+
+fn bind_index_key_expression(
+    expression: &[u8],
+    max_bytes: usize,
+    form: ffi::IndexForm,
+    explicit_direction: bool,
+) -> ffi::IndexKeyExpression {
+    use ffi::IndexKeyExpressionStatus as Status;
+    let rejected = |status| ffi::IndexKeyExpression { status, form, multivalue: false };
+    let Some(flavor) = index_flavor(form) else {
+        return rejected(Status::InvalidForm);
+    };
+    match index_definition::bind_index_key_expression(expression, max_bytes, flavor, explicit_direction) {
+        Ok(bound) => ffi::IndexKeyExpression {
+            status: Status::Ok,
+            form: bound.flavor.into(),
+            multivalue: bound.kind.is_multivalue(),
+        },
+        Err(_) => rejected(Status::ExplicitMultivalueDirection),
+    }
+}
+
+fn multivalue_array_definition(scalar: &[u8], max_bytes: usize) -> Vec<u8> {
+    index_definition::multivalue_array_definition(scalar, max_bytes).unwrap_or_default()
+}
+
+fn matches_multivalue_array_definition(scalar: &[u8], array: &[u8], max_bytes: usize) -> bool {
+    index_definition::matches_multivalue_array_definition(scalar, array, max_bytes)
 }
 
 impl From<IndexStorage> for ffi::IndexStorage {

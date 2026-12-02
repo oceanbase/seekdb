@@ -5313,7 +5313,6 @@ int ObDDLOperator::drop_inner_generated_domain_extra_column(
   int ret = OB_SUCCESS;
 
   const ObColumnSchemaV2 *budy_col = NULL;
-  bool is_match = false;
   int64_t new_schema_version = OB_INVALID_VERSION;
 
   if (OB_ISNULL(ori_data_schema)) {
@@ -5323,8 +5322,7 @@ int ObDDLOperator::drop_inner_generated_domain_extra_column(
     ret = OB_ERR_UNEXPECTED;
   } else if (!ObMulValueIndexBuilderUtil::is_multivalue_array_column(*budy_col)) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(ObMulValueIndexBuilderUtil::is_matched_budy_column(ori_column_schema, *budy_col, is_match))) {
-  } else if (!is_match) {
+  } else if (!ObMulValueIndexBuilderUtil::matches_multivalue_array_column(ori_column_schema, *budy_col)) {
     ret = OB_ERR_COLUMN_NOT_FOUND;
   // delete budy column
   } else if (OB_FAIL(update_prev_id_for_delete_column(*ori_data_schema, new_data_table_schema, *budy_col, trans))) {

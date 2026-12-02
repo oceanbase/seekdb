@@ -95,6 +95,8 @@ ObDDLResolver::INDEX_KEYNAME ObDDLResolver::index_keyname(command::IndexForm for
     case command::IndexForm::Spatial: return SPATIAL_KEY;
     case command::IndexForm::Fulltext: return FTS_KEY;
     case command::IndexForm::Vector: return VEC_KEY;
+    case command::IndexForm::Multivalue: return MULTI_KEY;
+    case command::IndexForm::UniqueMultivalue: return MULTI_UNIQUE_KEY;
     default: return NORMAL_KEY;
   }
 }
@@ -113,6 +115,32 @@ int ObDDLResolver::index_form(INDEX_KEYNAME key, command::IndexForm &form)
     default: return OB_ERR_UNEXPECTED;
   }
   return OB_SUCCESS;
+}
+
+int ObDDLResolver::bind_index_key_expression(const ObString &spelling, bool explicit_direction, bool &multivalue)
+{
+  int ret = OB_SUCCESS;
+  auto form = command::IndexForm::Normal;
+  if (OB_FAIL(index_form(index_keyname_, form))) {
+  } else {
+    const auto bound = command::bind_index_key_expression(sql_bytes(spelling), OB_MAX_COLUMN_NAMES_LENGTH,
+        form, explicit_direction);
+    using Status = command::IndexKeyExpressionStatus;
+    switch (bound.status) {
+      case Status::Ok:
+        index_keyname_ = index_keyname(bound.form);
+        multivalue = bound.multivalue;
+        break;
+      case Status::ExplicitMultivalueDirection:
+        ret = OB_NOT_SUPPORTED;
+        LOG_USER_ERROR(OB_NOT_SUPPORTED, "ASC/DESC for multivalue index is");
+        break;
+      case Status::InvalidForm:
+        ret = OB_ERR_UNEXPECTED;
+        break;
+    }
+  }
+  return ret;
 }
 
 ObIndexType ObDDLResolver::index_storage_type(command::IndexStorage storage)

@@ -283,13 +283,6 @@ public:
    const obcall::ObCreateIndexArg &index_arg,
    ObIAllocator *allocator,
    ObIArray<obcall::ObCreateIndexArg> &index_arg_list);
- static int is_multivalue_index_type(
-   const ObString& column_string,
-   bool& is_multi_value_index);
- static int adjust_index_type(
-   const ObString& column_string,
-   bool& is_multi_value_index,
-   int* index_keyname);
  static int get_mulvalue_col(
    const ObTableSchema &data_schema,
    const obcall::ObCreateIndexArg *index_arg,
@@ -341,12 +334,11 @@ public:
    const obcall::ObCreateIndexArg &arg,
    const ObTableSchema &data_schema,
    ObTableSchema &index_schema);
- static int is_matched_budy_column(
-   const share::schema::ObColumnSchemaV2 &ori_column_schema,
-   const share::schema::ObColumnSchemaV2 &budy_column_schema,
-   bool& is_match);
- static bool is_multivalue_array_column(const ObString& expr_string);
- static bool is_multivalue_index_column(const ObString& expr_string);
+ static bool matches_multivalue_array_column(
+   const share::schema::ObColumnSchemaV2 &scalar_column,
+   const share::schema::ObColumnSchemaV2 &array_column);
+ static void apply_multivalue_column_flags(
+   const ObString &definition, share::schema::ObColumnSchemaV2 &column);
  static bool is_multivalue_array_column(
    const share::schema::ObColumnSchemaV2 &budy_column_schema);
 };

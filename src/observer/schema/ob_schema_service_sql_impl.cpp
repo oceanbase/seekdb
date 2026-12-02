@@ -5434,11 +5434,7 @@ int ObSchemaRetrieveUtils::cascaded_generated_column(ObTableSchema &table_schema
       } else if (T_FUN_SYS_SPATIAL_CELLID == root_expr_type || T_FUN_SYS_SPATIAL_MBR == root_expr_type) {
         column.add_column_flag(SPATIAL_INDEX_GENERATED_COLUMN_FLAG);
       } else if (T_FUN_SYS_JSON_QUERY == root_expr_type) {
-        if (ObMulValueIndexBuilderUtil::is_multivalue_array_column(col_def)) {
-          column.add_column_flag(MULTIVALUE_INDEX_GENERATED_ARRAY_COLUMN_FLAG);
-        } else if (ObMulValueIndexBuilderUtil::is_multivalue_index_column(col_def)) {
-          column.add_column_flag(MULTIVALUE_INDEX_GENERATED_COLUMN_FLAG);
-        }
+        ObMulValueIndexBuilderUtil::apply_multivalue_column_flags(col_def, column);
       } else {
       }
     }

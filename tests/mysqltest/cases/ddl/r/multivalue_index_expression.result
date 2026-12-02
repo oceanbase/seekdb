@@ -1,0 +1,49 @@
+CREATE TABLE mv_cast (id INT PRIMARY KEY,j JSON,INDEX arr((CAST(j->'$.tags' AS UNSIGNED ARRAY))));
+INSERT INTO mv_cast VALUES (1,'{"tags":[4,9]}'),(2,'{"tags":[5]}');
+SHOW CREATE TABLE mv_cast;
+Table	Create Table
+mv_cast	CREATE TABLE `mv_cast` (
+  `id` int(11) NOT NULL,
+  `j` json DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  INDEX `arr` ((json_query(`j`,'$.tags' RETURNING unsigned WITHOUT ARRAY WRAPPER asis error on error null on empty null on mismatch))) BLOCK_SIZE 16384
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+SELECT id FROM mv_cast WHERE 9 MEMBER OF(j->'$.tags') ORDER BY id;
+id
+1
+CREATE TABLE mv_cast_unique (id INT PRIMARY KEY,j JSON,UNIQUE INDEX arr((CAST(j AS UNSIGNED ARRAY))));
+INSERT INTO mv_cast_unique VALUES(1,'[4,9]');
+INSERT INTO mv_cast_unique VALUES(2,'[9,10]');
+ERROR 23000: Duplicate entry '9' for key 'arr'
+SHOW CREATE TABLE mv_cast_unique;
+Table	Create Table
+mv_cast_unique	CREATE TABLE `mv_cast_unique` (
+  `id` int(11) NOT NULL,
+  `j` json DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE  INDEX `arr` ((json_query(`j`,'' RETURNING unsigned WITHOUT ARRAY WRAPPER asis error on error null on empty null on mismatch))) BLOCK_SIZE 16384
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+SELECT id,j FROM mv_cast_unique ORDER BY id;
+id	j
+1	[4, 9]
+CREATE TABLE mv_cast_direction (id INT PRIMARY KEY,j JSON,INDEX arr((CAST(j AS UNSIGNED ARRAY)) ASC));
+ERROR 0A000: ASC/DESC for multivalue index is not supported
+CREATE TABLE mv_cast_composite (id INT PRIMARY KEY,j JSON,k JSON,INDEX arr((CAST(j AS UNSIGNED ARRAY)),(CAST(k AS UNSIGNED ARRAY))));
+ERROR 42000: This version of MySQL doesn't yet support more than one multi-valued key part per index
+CREATE TABLE mv_asis (id INT PRIMARY KEY,j JSON,INDEX arr((JSON_QUERY(j,'$.tags' RETURNING UNSIGNED WITHOUT ARRAY WRAPPER ASIS ERROR ON ERROR NULL ON EMPTY NULL ON MISMATCH))));
+INSERT INTO mv_asis VALUES(1,'{"tags":[4,9]}'),(2,'{"tags":[5]}');
+SHOW CREATE TABLE mv_asis;
+Table	Create Table
+mv_asis	CREATE TABLE `mv_asis` (
+  `id` int(11) NOT NULL,
+  `j` json DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  INDEX `arr` ((json_query(`j`,'$.tags' RETURNING unsigned WITHOUT ARRAY WRAPPER asis error on error null on empty null on mismatch))) BLOCK_SIZE 16384
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+SELECT id,j FROM mv_asis ORDER BY id;
+id	j
+1	{"tags": [4, 9]}
+2	{"tags": [5]}
+CREATE TABLE mv_asis_multi (id INT PRIMARY KEY,j JSON,INDEX arr((JSON_QUERY(j,'$.tags' RETURNING UNSIGNED WITHOUT ARRAY WRAPPER ASIS MULTIVALUE))));
+ERROR 42000: Cannot create a functional index on a function that returns a JSON or GEOMETRY value.
+DROP TABLE mv_cast,mv_cast_unique,mv_asis;
