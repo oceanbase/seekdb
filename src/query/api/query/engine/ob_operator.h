@@ -296,7 +296,6 @@ public:
   int accept(ObOpSpecVisitor &visitor) const;
   int64_t get_rows() const { return rows_; }
   int64_t get_cost() const { return cost_; }
-  int64_t get_plan_depth() const { return plan_depth_; }
 
   // find all specs of the DFO (stop when reach receive)
   template <typename T, typename FILTER>
@@ -347,7 +346,6 @@ public:
   int64_t rows_;
   int64_t width_;
   PxOpSizeFactor px_est_size_factor_;
-  int64_t plan_depth_;
   int64_t max_batch_size_;
   bool need_check_output_datum_;
   ObCompressorType compress_type_;

@@ -32,7 +32,7 @@ namespace oceanbase
 namespace observer
 {
 template<class Op>
-int ObExpVisitor::add_row(const Op &cur_op)
+int ObExpVisitor::add_row(const Op &cur_op, int64_t depth)
 {
   int ret = OB_SUCCESS;
   ObObj *cells = NULL;
@@ -51,12 +51,12 @@ int ObExpVisitor::add_row(const Op &cur_op)
       }
       case ObPlanCachePlanExplain::OP_NAME_COL: {
         char *buf = NULL;
-        int64_t buf_len = cur_op.get_plan_depth() + strlen(cur_op.get_name()) + 1;
+        int64_t buf_len = depth + strlen(cur_op.get_name()) + 1;
         int64_t pos = 0;
         if (OB_ISNULL(buf = static_cast<char *> (allocator_.alloc(buf_len)))) {
           ret = OB_ALLOCATE_MEMORY_FAILED;
         } else {
-          int64_t j = cur_op.get_plan_depth();
+          int64_t j = depth;
           while (j > 0 && pos < buf_len) {
             BUF_PRINTF(" ");
             --j;
@@ -101,7 +101,7 @@ int ObExpVisitor::add_row(const Op &cur_op)
         break;
       }
       case ObPlanCachePlanExplain::PLAN_DEPTH_COL: {
-        cells[i].set_int(cur_op.get_plan_depth());
+        cells[i].set_int(depth);
         break;
       }
       case ObPlanCachePlanExplain::PLAN_LINE_ID_COL: {
@@ -132,9 +132,9 @@ int ObExpVisitor::add_row(const Op &cur_op)
   return ret;
 }
 
-int ObOpSpecExpVisitor::add_row(const sql::ObOpSpec &op)
+int ObOpSpecExpVisitor::pre_visit(const sql::ObOpSpec &spec)
 {
-  return ObExpVisitor::add_row(op);
+  return add_row(spec, depth_++);
 }
 
 template<>

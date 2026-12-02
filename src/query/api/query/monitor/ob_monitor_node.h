@@ -52,7 +52,6 @@ class ObMonitorNode
 public:
   ObMonitorNode() :
       op_id_(0),
-      plan_depth_(0),
       output_batches_(0),
       skipped_rows_count_(0),
       op_type_(PHY_INVALID),
@@ -109,7 +108,6 @@ public:
   void set_op(ObOperator *op) { op_ = op; }
   void set_operator_type(ObPhyOperatorType type) { op_type_ = type; }
   void set_operator_id(int64_t op_id) { op_id_ = op_id; }
-  void set_plan_depth(int64_t plan_depth) { plan_depth_ = plan_depth; }
   const char *get_operator_name() const { return get_phy_op_name(op_type_); }
   ObPhyOperatorType get_operator_type() const { return op_type_; }
   int64_t get_op_id() const { return op_id_; }
@@ -123,7 +121,6 @@ public:
   TO_STRING_KV(K_(op_id), "op_name", get_operator_name(), K_(thread_id));
 public:
   int64_t op_id_;
-  int64_t plan_depth_;
   int64_t output_batches_;
   int64_t skipped_rows_count_;
   ObPhyOperatorType op_type_;

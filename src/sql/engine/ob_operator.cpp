@@ -117,7 +117,6 @@ ObOpSpec::ObOpSpec(ObIAllocator &alloc, const ObPhyOperatorType type)
     rows_(0),
     width_(0),
     px_est_size_factor_(),
-    plan_depth_(0),
     max_batch_size_(0),
     need_check_output_datum_(false),
     compress_type_(NONE_COMPRESSOR)
@@ -190,7 +189,7 @@ int64_t OpExprArray::get_serialize_size() const
   return len;
 }
 
-#define OP_SPEC_PROPERTIES cost_, rows_, width_, px_est_size_factor_, plan_depth_, \
+#define OP_SPEC_PROPERTIES cost_, rows_, width_, px_est_size_factor_, \
   max_batch_size_, need_check_output_datum_, compress_type_
 
 OB_DEF_SERIALIZE(ObOpSpec)
@@ -413,8 +412,7 @@ int ObOpSpec::create_operator_recursive(ObExecContext &exec_ctx, ObOperator *&op
         op->get_monitor_info().set_op(op);
         op->get_monitor_info().set_operator_id(id_);
         op->get_monitor_info().set_operator_type(type_);
-        op->get_monitor_info().set_plan_depth(plan_depth_);
-        
+
         op->get_monitor_info().open_time_ = oceanbase::common::ObClockGenerator::getClock();
         op->get_monitor_info().set_plan_hash_value(plan_->get_plan_hash_value());
         if (OB_FAIL(op->get_monitor_info().set_sql_id(plan_->get_sql_id_string()))) {

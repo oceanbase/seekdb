@@ -578,7 +578,6 @@ int ObStaticEngineCG::generate_spec_basic(ObLogicalOperator &op,
   }
   spec.cost_ = op.get_cost();
   spec.width_ = op.get_width();
-  spec.plan_depth_ = op.get_plan_depth();
   spec.px_est_size_factor_ = op.get_px_est_size_factor();
 
   OZ(generate_rt_exprs(op.get_startup_exprs(), spec.startup_filters_));
