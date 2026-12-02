@@ -116,13 +116,18 @@ pub enum CompileError {
 }
 
 pub struct CompiledBody {
-    pub program: Program,
+    pub program: Result<Program, FirstUseError>,
     pub outputs: Vec<Slot>,
     pub has_return: bool,
     pub has_handlers: bool,
     pub has_signal: bool,
     pub sql_commands: Vec<BoundSql>,
     pub cursor_slots: usize,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub enum FirstUseError {
+    UnsupportedIteration,
 }
 
 pub enum CommandKind {
@@ -1193,6 +1198,7 @@ struct Binder<'a> {
     labels: Vec<LabelScope<'a>>,
     visible_label_start: usize,
     closed_labels: Vec<(&'a [u8], LabelKind)>,
+    first_use_error: Option<FirstUseError>,
 }
 
 impl<'a> Binder<'a> {
@@ -3140,7 +3146,7 @@ impl<'a> Binder<'a> {
         if iterate && scope.kind == LabelKind::HandlerWrappedLoop {
             // The legacy resolver puts this label on the handler's synthetic
             // block. Its lowering rejects ITERATE at the first CALL.
-            return Err(CompileError::Unsupported);
+            self.first_use_error = Some(FirstUseError::UnsupportedIteration);
         }
         let address = self.instructions.len();
         self.instructions.push(Instruction::Jump(0));
@@ -3531,6 +3537,7 @@ pub fn compile_routine(
         labels: Vec::new(),
         visible_label_start: 0,
         closed_labels: Vec::new(),
+        first_use_error: None,
     };
     let mut outputs = Vec::new();
     for parameter in parameters {
@@ -3576,7 +3583,7 @@ pub fn compile_routine(
     .map_err(|_| CompileError::InvalidProgram)?;
     let cursor_slots = program.cursor_slots;
     Ok(Some(CompiledBody {
-        program,
+        program: binder.first_use_error.map_or(Ok(program), Err),
         outputs,
         has_return,
         has_handlers,
