@@ -969,10 +969,7 @@ int ObAggregateProcessor::GroupConcatExtraResult::init(const ObAggrInfo &aggr_in
       int64_t sort_area_size = 0;
       if (OB_FAIL(ObSqlWorkareaUtil::get_workarea_size(
                   SORT_WORK_AREA, &eval_ctx.exec_ctx_, sort_area_size))) {
-      } else if (OB_FAIL(row_store_.init(sort_area_size,
-                                         ObCtxIds::WORK_AREA,
-                                         ObModIds::OB_SQL_AGGR_FUN_GROUP_CONCAT,
-                                         true /* enable dump */))) {
+      } else if (OB_FAIL(row_store_.init(sort_area_size, ObCtxIds::WORK_AREA, true /* enable dump */))) {
       } else {
         row_store_.set_dir_id(dir_id);
         row_store_.set_io_event_observer(io_event_observer);
@@ -1336,7 +1333,6 @@ int ObAggrInfo::eval_param_batch(const ObBatchRows &brs, ObEvalCtx &ctx) const
 
 ObAggregateProcessor::ObAggregateProcessor(ObEvalCtx &eval_ctx,
                                            ObIArray<ObAggrInfo> &aggr_infos,
-                                           const lib::ObLabel &label,
                                            ObMonitorNode &op_monitor_info)
     : has_distinct_(false),
       has_order_by_(false),
@@ -1345,7 +1341,7 @@ ObAggregateProcessor::ObAggregateProcessor(ObEvalCtx &eval_ctx,
       has_extra_(false),
       eval_ctx_(eval_ctx),
       datum_access_ctx_(nullptr),
-      aggr_alloc_(ObMemAttr(label, ObCtxIds::WORK_AREA),
+      aggr_alloc_(ObMemAttr(ObCtxIds::WORK_AREA),
                   common::OB_MALLOC_MIDDLE_BLOCK_SIZE,
                   &get_workarea_backing_allocator()),
       cur_batch_group_idx_(0),
@@ -2193,7 +2189,6 @@ int ObAggregateProcessor::collect_scalar_batch(const ObBatchRows &brs, const int
   return ret;
 }
 
-
 int ObAggregateProcessor::collect_for_empty_set()
 {
   int ret = OB_SUCCESS;
@@ -2510,7 +2505,6 @@ int ObAggregateProcessor::init_one_group(const int64_t group_id,
   }
   return ret;
 }
-
 
 int ObAggregateProcessor::rollup_process(
   const int64_t group_id,
@@ -3111,7 +3105,7 @@ int ObAggregateProcessor::prepare_aggr_result(const ObChunkDatumStore::StoredRow
         } else if (OB_FAIL(extra->topk_fre_hist_.merge_distribute_top_k_fre_items(obj))) {
         }
       } else {
-        common::ObArenaAllocator tmp_alloctor("CalcTopkHist", OB_MALLOC_NORMAL_BLOCK_SIZE);
+        common::ObArenaAllocator tmp_alloctor(OB_MALLOC_NORMAL_BLOCK_SIZE);
         const ObObjMeta obj_meta = aggr_info.param_exprs_.at(0)->obj_meta_;
         ObDatum new_prev_datum;
         if (!obj_meta.is_lob_storage() &&
@@ -3542,7 +3536,7 @@ int ObAggregateProcessor::process_aggr_result(const ObChunkDatumStore::StoredRow
         } else if (OB_FAIL(extra->topk_fre_hist_.merge_distribute_top_k_fre_items(obj))) {
         }
       } else {
-        common::ObArenaAllocator tmp_alloctor("CalcTopkHist", OB_MALLOC_NORMAL_BLOCK_SIZE);
+        common::ObArenaAllocator tmp_alloctor(OB_MALLOC_NORMAL_BLOCK_SIZE);
         const ObObjMeta obj_meta = aggr_info.param_exprs_.at(0)->obj_meta_;
         ObDatum new_prev_datum;
         if (!obj_meta.is_lob_storage() &&
@@ -3892,7 +3886,6 @@ int ObAggregateProcessor::collect_aggr_result(
             // As long as one cell is null, the entire item is skipped
             should_skip = storted_row->cells()[i].is_null();
           }
-
 
           if (!should_skip) {
             if (group_concat_cur_row_num != 0) {
@@ -4949,7 +4942,7 @@ int ObAggregateProcessor::top_fre_hist_calc_batch(
     uint64_t nth_row = selector.get_batch_index(it);
     ObDatum *datum = arg_datums.at(nth_row);
     int32_t origin_str_len = 0;
-    common::ObArenaAllocator tmp_alloctor("BatchTopkHist", OB_MALLOC_NORMAL_BLOCK_SIZE);
+    common::ObArenaAllocator tmp_alloctor(OB_MALLOC_NORMAL_BLOCK_SIZE);
     ObDatum new_prev_datum;
     if (datum->is_null()) {
       continue;
@@ -5927,7 +5920,7 @@ int ObAggregateProcessor::get_wm_concat_result(const ObAggrInfo &aggr_info,
     // Group concat row may be iterated in rollup_process(), rewind here.
   } else if (!extra->is_iterated() && OB_FAIL(extra->finish_add_row())) {
   } else {
-    ObArenaAllocator tmp_alloc(ObMemAttr(aggr_alloc_.get_label(), ObCtxIds::WORK_AREA),
+    ObArenaAllocator tmp_alloc(ObMemAttr(ObCtxIds::WORK_AREA),
                                common::OB_MALLOC_NORMAL_BLOCK_SIZE,
                                &get_workarea_backing_allocator());
     // Default is comma
@@ -6347,7 +6340,7 @@ int ObAggregateProcessor::get_json_arrayagg_result(const ObAggrInfo &aggr_info,
                                                    ObDatum &concat_result)
 {
   int ret = OB_SUCCESS;
-  common::ObArenaAllocator tmp_alloc(ObModIds::OB_SQL_AGGR_FUNC, OB_MALLOC_NORMAL_BLOCK_SIZE);
+  common::ObArenaAllocator tmp_alloc(OB_MALLOC_NORMAL_BLOCK_SIZE);
   const common::ObLobReadOptions *lob_options = nullptr;
   if (OB_FAIL(eval_ctx_.exec_ctx_.get_lob_read_options(lob_options))) {
   } else if (OB_ISNULL(extra) || OB_UNLIKELY(extra->empty())) {
@@ -6441,7 +6434,7 @@ int ObAggregateProcessor::get_ora_json_arrayagg_result(const ObAggrInfo &aggr_in
                                                        ObDatum &concat_result)
 {
   int ret = OB_SUCCESS;
-  common::ObArenaAllocator tmp_alloc(ObModIds::OB_SQL_AGGR_FUNC, OB_MALLOC_NORMAL_BLOCK_SIZE);
+  common::ObArenaAllocator tmp_alloc(OB_MALLOC_NORMAL_BLOCK_SIZE);
   const common::ObLobReadOptions *lob_options = nullptr;
   if (OB_FAIL(eval_ctx_.exec_ctx_.get_lob_read_options(lob_options))) {
   } else if (OB_ISNULL(extra) || OB_UNLIKELY(extra->empty())) {
@@ -6532,7 +6525,7 @@ int ObAggregateProcessor::get_json_objectagg_result(const ObAggrInfo &aggr_info,
 {
   int ret = OB_SUCCESS;
   const int col_num = 2;
-  common::ObArenaAllocator tmp_alloc(ObModIds::OB_SQL_AGGR_FUNC, OB_MALLOC_NORMAL_BLOCK_SIZE);
+  common::ObArenaAllocator tmp_alloc(OB_MALLOC_NORMAL_BLOCK_SIZE);
   const common::ObLobReadOptions *lob_options = nullptr;
   if (OB_FAIL(eval_ctx_.exec_ctx_.get_lob_read_options(lob_options))) {
   } else if (OB_ISNULL(extra) || OB_UNLIKELY(extra->empty())) {
@@ -6622,7 +6615,6 @@ int ObAggregateProcessor::get_json_objectagg_result(const ObAggrInfo &aggr_info,
                   false, false, false, tmp_alloc, eval_ctx_.exec_ctx_.get_my_session(), lob_options, json_binary);
             }
 
-
             if (OB_FAIL(ret)) {
             } else if (OB_FAIL(builder.append_aggregate(key_data, json_binary))) {
             } else if (builder.approximate_length() > OB_MAX_PACKET_LENGTH * 2) {
@@ -6661,7 +6653,7 @@ int ObAggregateProcessor::get_ora_json_objectagg_result(const ObAggrInfo &aggr_i
                                                         ObDatum &concat_result)
 {
   int ret = OB_SUCCESS;
-  common::ObArenaAllocator tmp_alloc(ObModIds::OB_SQL_AGGR_FUNC, OB_MALLOC_NORMAL_BLOCK_SIZE);
+  common::ObArenaAllocator tmp_alloc(OB_MALLOC_NORMAL_BLOCK_SIZE);
   const common::ObLobReadOptions *lob_options = nullptr;
 
   if (OB_FAIL(eval_ctx_.exec_ctx_.get_lob_read_options(lob_options))) {
@@ -7065,7 +7057,7 @@ int ObAggregateProcessor::get_asmvt_result(const ObAggrInfo &aggr_info,
                                            ObDatum &concat_result)
 {
   int ret = OB_SUCCESS;
-  common::ObArenaAllocator tmp_alloc(ObModIds::OB_SQL_AGGR_FUNC, OB_MALLOC_NORMAL_BLOCK_SIZE);
+  common::ObArenaAllocator tmp_alloc(OB_MALLOC_NORMAL_BLOCK_SIZE);
   common::ObILobReadService *lob_read_service =
       eval_ctx_.exec_ctx_.get_lob_read_service();
   if (OB_ISNULL(lob_read_service)) {
@@ -7084,7 +7076,7 @@ int ObAggregateProcessor::get_asmvt_result(const ObAggrInfo &aggr_info,
       if (OB_ISNULL(storted_row)) {
         ret = OB_ERR_UNEXPECTED;
       } else {
-        common::ObArenaAllocator single_row_alloc(ObModIds::OB_SQL_AGGR_FUNC, OB_MALLOC_NORMAL_BLOCK_SIZE);
+        common::ObArenaAllocator single_row_alloc(OB_MALLOC_NORMAL_BLOCK_SIZE);
         // get obj
         if (!inited_tmp_obj
             && OB_ISNULL(tmp_obj = static_cast<ObObj*>(tmp_alloc.alloc(sizeof(ObObj) * (storted_row->cnt_))))) {
@@ -7247,8 +7239,7 @@ int ObAggregateProcessor::get_array_agg_result(const ObAggrInfo &aggr_info,
   int ret = OB_SUCCESS;
   ObIArrayType *arr_obj = NULL;
   const uint16_t meta_id = aggr_info.expr_->obj_meta_.get_subschema_id();
-  common::ObArenaAllocator tmp_alloc(ObModIds::OB_SQL_AGGR_FUNC, OB_MALLOC_NORMAL_BLOCK_SIZE);
-  lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("ARRAY_AGG"));
+  common::ObArenaAllocator tmp_alloc(OB_MALLOC_NORMAL_BLOCK_SIZE);
   if (OB_ISNULL(extra) || OB_UNLIKELY(extra->empty())) {
     ret = OB_ERR_UNEXPECTED;
   } else if (extra->is_iterated() && OB_FAIL(extra->rewind())) {
@@ -7270,7 +7261,7 @@ int ObAggregateProcessor::get_array_agg_result(const ObAggrInfo &aggr_info,
           if (OB_FAIL(arr_obj->push_null())) {
           }
         } else if (ob_is_collection_sql_type(elem_type)) {
-          common::ObArenaAllocator single_row_alloc(ObModIds::OB_SQL_AGGR_FUNC, OB_MALLOC_NORMAL_BLOCK_SIZE);
+          common::ObArenaAllocator single_row_alloc(OB_MALLOC_NORMAL_BLOCK_SIZE);
           ObArrayNested *nest_array = static_cast<ObArrayNested *>(arr_obj);
           if (OB_FAIL(ObArrayExprUtils::add_elem_to_nested_array(single_row_alloc, eval_ctx_, elem_meta.get_subschema_id(),
                                                                  datum_val, nest_array))) {
@@ -7293,7 +7284,6 @@ int ObAggregateProcessor::get_array_agg_result(const ObAggrInfo &aggr_info,
   return ret;
 }
 
-
 int ObAggregateProcessor::check_rows_prefix_str_equal_for_hybrid_hist(const ObChunkDatumStore::LastStoredRow &prev_row,
                                                                       const ObChunkDatumStore::StoredRow &cur_row,
                                                                       const ObAggrInfo &aggr_info,
@@ -7311,7 +7301,7 @@ int ObAggregateProcessor::check_rows_prefix_str_equal_for_hybrid_hist(const ObCh
     is_equal = true;
     for (int64_t i = 0; OB_SUCC(ret) && is_equal && i < aggr_info.get_extra().sort_collations_.count(); ++i) {
       uint32_t index = aggr_info.get_extra().sort_collations_.at(i).field_idx_;
-      common::ObArenaAllocator tmp_alloctor("CalcHybridHist", OB_MALLOC_NORMAL_BLOCK_SIZE);
+      common::ObArenaAllocator tmp_alloctor(OB_MALLOC_NORMAL_BLOCK_SIZE);
       ObDatum new_prev_datum;
       ObDatum new_cur_datum;
       if (OB_UNLIKELY(index >= prev_row.store_row_->cnt_)) {
@@ -7577,7 +7567,6 @@ struct ObDecIntSumOpFunc<ObNumber, ARG_T>
     return ret;
   }
 };
-
 
 #define DECIMAL_INT_BATCH_ACCUM                                               \
   uint16_t i = 0;                                                             \

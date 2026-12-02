@@ -187,7 +187,7 @@ int ObTabletDDLCompleteMdsHelper::process(const char* buf, const int64_t len, co
   } else {
     ObLS *tenant_ls = nullptr;
     ObLSService *ls_service = ::oceanbase::share::server_service<::oceanbase::storage::ObLSService>();
-    common::ObArenaAllocator allocator(ObMemAttr("Ddl_Com_MdsH"));
+    common::ObArenaAllocator allocator(ObMemAttr());
     ObTabletDDLCompleteMdsUserData data;
     /* set flag */
     if (OB_ISNULL(ls_service)) {

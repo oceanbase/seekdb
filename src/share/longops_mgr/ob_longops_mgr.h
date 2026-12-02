@@ -59,7 +59,7 @@ int ObLongopsMgr::alloc_longops(T *&longops)
   int ret = OB_SUCCESS;
   longops = nullptr;
   void *tmp_buf = nullptr;
-  if (OB_ISNULL(tmp_buf = common::ob_malloc(sizeof(T), lib::ObLabel("LongopsMgr")))) {
+  if (OB_ISNULL(tmp_buf = common::ob_malloc(sizeof(T)))) {
     ret = common::OB_ALLOCATE_MEMORY_FAILED;
     RS_LOG(WARN, "alloc longops failed", K(ret));
   } else {

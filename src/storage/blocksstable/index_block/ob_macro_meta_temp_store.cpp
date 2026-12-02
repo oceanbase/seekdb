@@ -122,10 +122,10 @@ int64_t ObMacroMetaTempStore::StoreItem::get_serialize_size() const
 ObMacroMetaTempStore::ObMacroMetaTempStore()
   : io_(),
     io_handle_(),
-    buffer_("MaTmpStore"),
-    allocator_("MaTmpStoreRead"),
-    datum_allocator_("MaTmpStoreIO"),
-    macro_meta_allocator_("MaTmpStoreMeta"),
+    buffer_(),
+    allocator_(),
+    datum_allocator_(),
+    macro_meta_allocator_(),
     macro_reader_(),
     datum_row_(),
     is_inited_(false),
@@ -338,7 +338,7 @@ int ObMacroMetaTempStore::get_macro_meta_from_block_buf(const ObSSTableMacroBloc
 ObMacroMetaTempStoreIter::ObMacroMetaTempStoreIter()
   : io_info_(),
     meta_store_file_length_(0),
-    io_allocator_("MaTmpStoreIO"),
+    io_allocator_(),
     curr_read_item_(),
     submit_io_size_(ObMacroMetaTempStoreIter::META_TEMP_STORE_INITIAL_READ_SIZE),
     meta_store_read_offset_(0),

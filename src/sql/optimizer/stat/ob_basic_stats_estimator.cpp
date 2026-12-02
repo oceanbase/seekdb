@@ -41,7 +41,7 @@ int ObBasicStatsEstimator::estimate(const ObOptStatGatherParam &param,
   src_opt_stat.table_stat_ = &tab_stat;
   ObOptTableStat *src_tab_stat = src_opt_stat.table_stat_;
   ObIArray<ObOptColumnStat*> &src_col_stats = src_opt_stat.column_stats_;
-  ObArenaAllocator allocator("ObBasicStatsEst", OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
   ObSqlString raw_sql;
   int64_t duration_time = -1;
   bool use_plan_cache = dst_opt_stats.count() == 1 && !param.partition_infos_.empty() && 
@@ -780,7 +780,7 @@ int ObBasicStatsEstimator::generate_first_part_idx_map(const ObIArray<PartInfo> 
   int ret = OB_SUCCESS;
   if (OB_UNLIKELY(all_part_infos.empty())) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(first_part_idx_map.create(all_part_infos.count(), "ObStatsEst"))) {
+  } else if (OB_FAIL(first_part_idx_map.create(all_part_infos.count()))) {
   } else {
     for (int64_t i = 0; OB_SUCC(ret) && i < all_part_infos.count(); ++i) {
       if (OB_FAIL(first_part_idx_map.set_refactored(all_part_infos.at(i).part_id_, i))) {

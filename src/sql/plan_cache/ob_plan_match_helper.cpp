@@ -56,7 +56,7 @@ int ObPlanMatchHelper::match_plan(const ObPlanCacheCtx &pc_ctx,
       } else if (!is_matched) {
       } else if (strict_cons.count() <= 0 && non_strict_cons.count() <= 0) {
         // do nothing
-      } else if (OB_FAIL(pwj_map.create(8, ObModIds::OB_PLAN_EXECUTE))) {
+      } else if (OB_FAIL(pwj_map.create(8))) {
       } else if (OB_FAIL(check_inner_constraints(strict_cons, non_strict_cons, phy_tbl_infos,
                                                 pc_ctx, pwj_map, is_matched))) {
       } else {

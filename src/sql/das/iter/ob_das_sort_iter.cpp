@@ -31,7 +31,7 @@ int ObDASSortIter::inner_init(ObDASIterParam &param)
     ret = OB_ERR_UNEXPECTED;
   } else {
     lib::ContextParam context_param;
-    context_param.set_mem_attr("DASSortIter", ObCtxIds::DEFAULT_CTX_ID)
+    context_param.set_mem_attr(ObCtxIds::DEFAULT_CTX_ID)
         .set_properties(lib::USE_TL_PAGE_OPTIONAL);
     if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(sort_memctx_, context_param))) {
     } else {

@@ -112,8 +112,7 @@ int ObDynamicSampling::add_ds_result_cache(ObIArray<ObDSResultItem> &ds_result_i
       } else if (allow_cache_ds_result_to_sql_ctx() &&
                  ds_result_items.at(i).type_ != ObDSResultItemType::OB_DS_BASIC_STAT) {
         if (!query_ctx->filter_ds_stat_cache_.created() &&
-            OB_FAIL(query_ctx->filter_ds_stat_cache_.create(
-                20, "OptDSCache", ObModIds::OB_HASH_NODE))) {
+            OB_FAIL(query_ctx->filter_ds_stat_cache_.create(20))) {
         } else if (OB_FAIL(query_ctx->filter_ds_stat_cache_.set_refactored(ds_result_items.at(i).stat_key_,
                                                                            *ds_result_items.at(i).stat_,
                                                                            /*overwrite*/1))) {
@@ -713,7 +712,7 @@ int ObDynamicSampling::print_filter_exprs(const ObSQLSessionInfo *session_info,
                                           ObSqlString &expr_str)
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator tmp_allocator("ObOptDS");
+  ObArenaAllocator tmp_allocator;
   ObRawExprFactory expr_factory(tmp_allocator);
   for (int64_t i = 0; OB_SUCC(ret) && i < filter_exprs.count(); ++i) {
     ObRawExpr *new_expr = NULL;
@@ -738,7 +737,6 @@ int ObDynamicSampling::print_filter_exprs(const ObSQLSessionInfo *session_info,
   }
   return ret;
 }
-
 
 /*
  * virtual table choose full table scan
@@ -1104,7 +1102,7 @@ int ObDSStatItem::cast_int(const ObObj &obj, int64_t &ret_value)
 {
   int ret = OB_SUCCESS;
   ObObj dest_obj;
-  ObArenaAllocator calc_buffer("ObOptDS");
+  ObArenaAllocator calc_buffer;
   ObCastCtx cast_ctx(&calc_buffer, NULL, CM_NONE, ObCharset::get_system_collation());
   if (OB_FAIL(ObObjCaster::to_type(ObIntType, cast_ctx, obj, dest_obj))) {
   } else if (dest_obj.is_null()) {
@@ -1118,7 +1116,7 @@ int ObDynamicSampling::gen_partition_str(const ObIArray<PartInfo> &partition_inf
                                          ObSqlString &partition_str)
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator allocator("ObOptDS");
+  ObArenaAllocator allocator;
   if (OB_UNLIKELY(partition_infos.empty())) {
     ret = OB_ERR_UNEXPECTED;
   } else {

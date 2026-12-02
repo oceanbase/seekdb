@@ -151,7 +151,6 @@ public:
     return set_refactored(key, value, over_write_value, overwrite);
   }
 
-
   int find_set_pos(const K &key, const V &value, int64_t &pos,
                    int64_t &erased_pos, bool &exist, int overwrite)
   {
@@ -450,8 +449,8 @@ class ObPointerHashMap
 public:
   typedef typename SubMap::Iterator iterator;
 
-  explicit ObPointerHashMap(const lib::ObLabel &label = ObModIds::OB_HASH_NODE)
-    : ObPointerHashMap(lib::ObMemAttr(label))
+  explicit ObPointerHashMap()
+    : ObPointerHashMap(lib::ObMemAttr())
   {
   }
 
@@ -769,7 +768,7 @@ public:
   int64_t get_sub_map_count() const { return sub_map_count_; }
   int64_t get_sub_map_mem_size() const { return sub_map_mem_size_; }
   void set_sub_map_mem_size(int64_t sub_map_mem_size) { sub_map_mem_size_ = sub_map_mem_size; }
-  TO_STRING_KV(KP(this), K_(sub_map_count), K_(sub_map_mem_size), K(allocator_.get_label()));
+  TO_STRING_KV(KP(this), K_(sub_map_count), K_(sub_map_mem_size));
 private:
   ObPointerHashMap(const ObPointerHashMap &other, const int64_t resize_to)
       : sub_map_count_(0), sub_map_mem_size_(resize_to)

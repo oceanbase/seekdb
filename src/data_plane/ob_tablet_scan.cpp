@@ -32,7 +32,7 @@ int ObVTableScanParam::ensure_schema_guard(share::schema::ObSchemaGetterGuard *&
   int ret = OB_SUCCESS;
   using share::schema::ObSchemaGetterGuard;
   if (nullptr == schema_guard_) {
-    schema_guard_ = OB_NEW(ObSchemaGetterGuard, ObMemAttr("VTableSchema"),
+    schema_guard_ = OB_NEW(ObSchemaGetterGuard,
                          share::schema::ObSchemaMgrItem::MOD_VTABLE_SCAN_PARAM);
     if (OB_ISNULL(schema_guard_)) {
       ret = OB_ALLOCATE_MEMORY_FAILED;

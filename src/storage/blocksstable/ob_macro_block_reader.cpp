@@ -29,7 +29,7 @@ namespace blocksstable
 ObMacroBlockReader::ObMacroBlockReader()
     :uncomp_buf_(NULL),
      uncomp_buf_size_(0),
-     allocator_(ObModIds::OB_CS_SSTABLE_READER, OB_MALLOC_NORMAL_BLOCK_SIZE)
+     allocator_(OB_MALLOC_NORMAL_BLOCK_SIZE)
 {
   if (share::is_reserve_mode()) {
     allocator_.set_ctx_id(ObCtxIds::MERGE_RESERVE_CTX_ID);
@@ -129,7 +129,6 @@ int ObMacroBlockReader::expand_record_into(
   }
   return ret;
 }
-
 
 int ObMacroBlockReader::alloc_buf(const int64_t req_size, char *&buf, int64_t &buf_size)
 {

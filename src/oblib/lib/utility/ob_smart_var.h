@@ -67,7 +67,7 @@ inline int precheck(const bool direct_heap, bool &from_heap)
   return ret;
 }
 
-extern void *smart_alloc(const int64_t, const char *);
+extern void *smart_alloc(const int64_t);
 extern void smart_free(void *);
 
 class SVBase
@@ -92,7 +92,7 @@ public:
   {
     if (OB_SUCCESS == ret_) {
       if (from_heap_) {
-        void *ptr = smart_alloc(sizeof(T), "HeapVar");
+        void *ptr = smart_alloc(sizeof(T));
         if (OB_ISNULL(ptr)) {
           ret_ = OB_ALLOCATE_MEMORY_FAILED;
         } else {
@@ -132,7 +132,7 @@ public:
   {
     if (OB_SUCCESS == ret_) {
       if (from_heap_) {
-        void *ptr = smart_alloc(sizeof(Array), "HeapVar");
+        void *ptr = smart_alloc(sizeof(Array));
         if (OB_ISNULL(ptr)) {
           ret_ = OB_ALLOCATE_MEMORY_FAILED;
         } else {

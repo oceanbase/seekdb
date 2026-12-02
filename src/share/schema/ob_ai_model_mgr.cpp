@@ -76,24 +76,23 @@ int ObAiModelSchema::assign(const ObAiServiceModelInfo &model_info)
   return ret;
 }
 
-
 ObAiModelMgr::ObAiModelMgr()
   : is_inited_(false),
-    local_allocator_(lib::ObMemAttr(ObModIds::OB_SCHEMA_GETTER_GUARD, ObCtxIds::SCHEMA_SERVICE)),
+    local_allocator_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
     allocator_(local_allocator_),
-    ai_model_infos_(0, nullptr, lib::ObMemAttr("SchAiModel", ObCtxIds::SCHEMA_SERVICE)),
-    ai_model_id_map_(lib::ObMemAttr("SchAiModel", ObCtxIds::SCHEMA_SERVICE)),
-    ai_model_name_map_(lib::ObMemAttr("SchAiModel", ObCtxIds::SCHEMA_SERVICE))
+    ai_model_infos_(0, nullptr, lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
+    ai_model_id_map_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
+    ai_model_name_map_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE))
 {
 }
 
 ObAiModelMgr::ObAiModelMgr(ObIAllocator &allocator)
   : is_inited_(false),
-    local_allocator_(lib::ObMemAttr(ObModIds::OB_SCHEMA_GETTER_GUARD, ObCtxIds::SCHEMA_SERVICE)),
+    local_allocator_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
     allocator_(allocator),
-    ai_model_infos_(0, nullptr, lib::ObMemAttr("SchAiModel", ObCtxIds::SCHEMA_SERVICE)),
-    ai_model_id_map_(lib::ObMemAttr("SchAiModel", ObCtxIds::SCHEMA_SERVICE)),
-    ai_model_name_map_(lib::ObMemAttr("SchAiModel", ObCtxIds::SCHEMA_SERVICE))
+    ai_model_infos_(0, nullptr, lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
+    ai_model_id_map_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
+    ai_model_name_map_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE))
 {
 }
 
@@ -369,7 +368,6 @@ int ObAiModelMgr::rebuild_ai_model_hashmap()
       }
     }
   }
-
 
   return ret; 
 }

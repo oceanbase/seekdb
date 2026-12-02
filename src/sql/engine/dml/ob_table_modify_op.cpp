@@ -200,8 +200,7 @@ int ForeignKeyHandle::check_exist_inner_sql(ObTableModifyOp &op,
 {
   int ret = OB_SUCCESS;
   const char *select_fmt = "select /*+ no_parallel */ 1 from `%.*s`.`%.*s` where %.*s for update";
-  ObArenaAllocator alloc(ObModIds::OB_MODULE_PAGE_ALLOCATOR,
-                          OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator alloc(OB_MALLOC_NORMAL_BLOCK_SIZE);
   char *stmt_buf = nullptr;
   int64_t stmt_len = 0;
   char *where_buf = nullptr;
@@ -312,8 +311,7 @@ int ForeignKeyHandle::cascade(ObTableModifyOp &op,
                               const ObExprPtrIArray &new_row)
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator alloc(ObModIds::OB_MODULE_PAGE_ALLOCATOR,
-                          OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator alloc(OB_MALLOC_NORMAL_BLOCK_SIZE);
   char *stmt_buf = nullptr;
   int64_t stmt_len = 0;
   char *where_buf = nullptr;
@@ -385,8 +383,7 @@ int ForeignKeyHandle::set_null(ObTableModifyOp &op,
 {
   int ret = OB_SUCCESS;
   
-  ObArenaAllocator alloc(ObModIds::OB_MODULE_PAGE_ALLOCATOR,
-                          OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator alloc(OB_MALLOC_NORMAL_BLOCK_SIZE);
   char *stmt_buf = nullptr;
   int64_t stmt_len = 0;
   char *where_buf = nullptr;
@@ -678,26 +675,7 @@ void ObTableModifyOp::clear_dml_evaluated_flag()
 
 OB_INLINE int ObTableModifyOp::init_das_dml_ctx()
 {
-  ObSQLSessionInfo *session = GET_MY_SESSION(ctx_);
-  const char *label = nullptr;
-  switch(MY_SPEC.type_) {
-  case PHY_INSERT:
-    label = "InsDASCtx";
-    break;
-  case PHY_UPDATE:
-    label = "UpdDASCtx";
-    break;
-  case PHY_DELETE:
-    label = "DelDASCtx";
-    break;
-  case PHY_LOCK:
-    label = "LockDASCtx";
-    break;
-  default:
-    label = "DmlDASCtx";
-    break;
-  }
-  ObMemAttr memattr(label, ObCtxIds::EXECUTE_CTX_ID);
+  ObMemAttr memattr(ObCtxIds::EXECUTE_CTX_ID);
   dml_rtctx_.das_ref_.set_expr_frame_info(nullptr != MY_SPEC.expr_frame_info_
                                         ? MY_SPEC.expr_frame_info_
                                         : &MY_SPEC.plan_->get_expr_frame_info());

@@ -288,7 +288,7 @@ class JsonFilter
 public:
   JsonFilter(const char **regexs,
              const int64_t regexn)
-    : allocator_(common::ObModIds::OB_SQL_PHY_PLAN_STRING),
+    : allocator_(),
       parser_(),
       filter_(),
       root_(NULL)

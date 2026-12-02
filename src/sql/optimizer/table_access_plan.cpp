@@ -30,7 +30,6 @@ using namespace oceanbase::common;
 using namespace oceanbase::share;
 using namespace oceanbase::share::schema;
 
-
 static int is_all_ranges_empty(const ObQueryRangeArray &query_array, bool &is_empty)
 {
   int ret = OB_SUCCESS;
@@ -44,10 +43,6 @@ static int is_all_ranges_empty(const ObQueryRangeArray &query_array, bool &is_em
   }
   return ret;
 }
-
-
-
-
 
 int TableAccessPlan::PartProjector::init_part_projector(ObExecContext *exec_ctx,
                                                         const ObRawExpr *part_expr,
@@ -550,7 +545,6 @@ int ObPLGatherStatNode::deep_copy(
   return ret;
 }
 
-
 int ObPLListValueNode::add_part_calc_node(common::ObIArray<PartitionCalcNode*> &calc_nodes)
 {
   return calc_nodes.push_back(this);
@@ -560,7 +554,6 @@ int ObPLGatherStatNode::add_part_calc_node(common::ObIArray<PartitionCalcNode*> 
 {
   return calc_nodes.push_back(this);
 }
-
 
 TableAccessShape TableAccessPlan::get_access_shape(
     const TabletAccessTargetIArray &tablet_targets) const
@@ -1450,7 +1443,7 @@ int TableAccessPlan::calculate_tablet_ids(ObExecContext &exec_ctx,
       } else {
         ObSEArray<ObTabletID, 1> tmp_tablet_ids;
         ObSEArray<ObObjectID, 1> tmp_part_ids;
-        if (OB_FAIL(partition_id_map.create(128, "PartitionIdMap", "PartitionIdMap"))) {
+        if (OB_FAIL(partition_id_map.create(128))) {
         } else if (OB_FALSE_IT(tablet_mapper.set_partition_id_map(&partition_id_map))) {
         } else if (OB_FAIL(calc_partition_ids_by_calc_node(exec_ctx, tablet_mapper, params,
                                                            calc_node_, gen_col_node_,
@@ -1601,7 +1594,6 @@ int TableAccessPlan::get_part_col_type(const ObRawExpr *expr,
   return ret;
 }
 
-
 int TableAccessPlan::convert_row_obj_type(const ObNewRow &from,
                                           ObNewRow &to,
                                           ObObjType col_type,
@@ -1675,7 +1667,6 @@ int TableAccessPlan::calc_partition_ids_by_in_expr(ObExecContext &exec_ctx,
     OZ(tablet_mapper.get_non_partition_tablet_id(tablet_ids, partition_ids));
   } else if (nullptr != in_values_) {
     ObArenaAllocator allocator(CURRENT_CONTEXT->get_malloc_allocator());
-    allocator.set_label("CalcByInExpr");
     ObExprCtx expr_ctx;
     ObNewRow part_row;
     ObNewRow subpart_row;
@@ -3012,7 +3003,6 @@ int TableAccessPlan::calc_pre_range_graph_partition_ids(ObExecContext &exec_ctx,
     all_part = false;
     ObQueryRangeArray query_ranges;
     ObArenaAllocator allocator(CURRENT_CONTEXT->get_malloc_allocator());
-    allocator.set_label("CalcQRPartIds");
     bool is_all_single_value_ranges = true;
     if (OB_FAIL(calc_node->pre_range_graph_.get_tablet_ranges(allocator, exec_ctx, query_ranges,
                                                               is_all_single_value_ranges, dtc_params))) {
@@ -3070,7 +3060,6 @@ int TableAccessPlan::calc_func_value_partition_ids(
       ObObj tmp;
       ObNewRow tmp_row;
       ObArenaAllocator allocator(CURRENT_CONTEXT->get_malloc_allocator());
-      allocator.set_label("CalcFVPartIds");
       ObCastCtx cast_ctx(&allocator, &dtc_params, CM_NONE, calc_node->vie_.dst_cs_type_);
       if (OB_FAIL(se_calc_value_item(cast_ctx, exec_ctx, params, calc_node->vie_, tmp_row, tmp))) {
       } else if (OB_FAIL(calc_partition_id_by_func_value(tablet_mapper,
@@ -3102,7 +3091,6 @@ int TableAccessPlan::calc_column_value_partition_ids(
     ObObj tmp;
     ObNewRow tmp_row;
     ObArenaAllocator allocator(CURRENT_CONTEXT->get_malloc_allocator());
-    allocator.set_label("CalcCVPartIds");
     ObCastCtx cast_ctx(&allocator, &dtc_params, CM_NONE, calc_node->vie_.dst_cs_type_);
     if (OB_FAIL(se_calc_value_item(cast_ctx, exec_ctx, params, calc_node->vie_, tmp_row, tmp))) {
     } else {
@@ -3147,7 +3135,6 @@ int TableAccessPlan::calc_partition_ids_by_ranges(ObExecContext &exec_ctx,
   ObSEArray<ObNewRange *, 1> new_ranges;
   ObSEArray<ObNewRange *, 8> splited_ranges;
   ObArenaAllocator allocator_for_range(CURRENT_CONTEXT->get_malloc_allocator());
-  allocator_for_range.set_label("CalcByRanges");
   if (NULL != se_gen_col_expr) {
     get_part_by_range = false;
     need_calc_new_range = false;
@@ -3433,7 +3420,6 @@ int TableAccessPlan::get_all_part_ids(
   return ret;
 }
 
-
 int TableAccessPlan::deal_partition_selection(ObIArray<ObTabletID> &tablet_ids,
                                               ObIArray<ObObjectID> &part_ids) const
 {
@@ -3541,7 +3527,6 @@ int TableAccessPlan::init_row(
   }
   return ret;
 }
-
 
 int TableAccessPlan::se_calc_value_item(ObCastCtx cast_ctx,
                                         ObExecContext &exec_ctx,
@@ -3669,7 +3654,6 @@ int TableAccessPlan::replace_ref_table_id(const uint64_t ref_table_id, ObExecCon
   }
   return ret;
 }
-
 
 OB_DEF_SERIALIZE(ObPLAndNode)
 {
@@ -4501,8 +4485,6 @@ int TableAccessPlan::calc_partition_ids_by_range(ObExecContext &exec_ctx,
   return ret;
 }
 
-
-
 int TableAccessPlan::can_get_part_by_range_for_range_columns(const ObRawExpr *part_expr,
                                                              bool &is_valid) const
 {
@@ -4527,7 +4509,6 @@ int TableAccessPlan::can_get_part_by_range_for_range_columns(const ObRawExpr *pa
   }
   return ret;
 }
-
 
 int TableAccessPlan::can_get_part_by_range_for_temporal_column(const ObRawExpr *part_expr,
                                                                bool &is_valid) const
@@ -4794,7 +4775,6 @@ int TableAccessPlan::build_full_table_access(ObDASCtx &das_ctx,
   return ret;
 }
 
-
 int TableAccessPlan::get_list_value_node(const ObPartitionLevel part_level,
                                         const ColumnIArray &partition_columns,
                                         const ObIArray<ObRawExpr*> &filter_exprs,
@@ -4994,7 +4974,6 @@ int TableAccessPlan::try_get_gather_stat_partition_info(
       }
     }
 
-
     if (OB_SUCC(ret) && part_level_ == PARTITION_LEVEL_TWO && NULL == subcalc_node) {
       subpart_get_all_ = true;
     }
@@ -5030,7 +5009,6 @@ int TableAccessPlan::calc_list_value_partition_ids(
   return ret;
 }
 
-
 int TableAccessPlan::calc_gather_stat_partition_ids(
     ObExecContext &exec_ctx,
     ObDASTabletMapper &tablet_mapper,
@@ -5051,7 +5029,6 @@ int TableAccessPlan::calc_gather_stat_partition_ids(
     ObObj tmp;
     ObNewRow tmp_row;
     ObArenaAllocator allocator(CURRENT_CONTEXT->get_malloc_allocator());
-    allocator.set_label("CalcCVPartIds");
     ObCastCtx cast_ctx(&allocator, &dtc_params, CM_NONE, calc_node->vie_.dst_cs_type_);
     if (OB_FAIL(se_calc_value_item(cast_ctx, exec_ctx, params, calc_node->vie_, tmp_row, tmp))) {
     } else if (!tmp.is_int()) {

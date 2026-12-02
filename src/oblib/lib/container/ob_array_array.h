@@ -43,8 +43,8 @@ class ObArrayArray
 public:
   typedef ObSEArray<T, LOCAL_ARRAY_SIZE, BlockAllocatorT, false> LocalArrayT ;
   explicit ObArrayArray(const int64_t block_size = OB_MALLOC_NORMAL_BLOCK_SIZE,
-                        const BlockAllocatorT &alloc = BlockAllocatorT("ObArrayArray"));
-  explicit ObArrayArray(const lib::ObLabel &label,
+                        const BlockAllocatorT &alloc = BlockAllocatorT());
+  explicit ObArrayArray(
                         const int64_t block_size = OB_MALLOC_NORMAL_BLOCK_SIZE);
   virtual ~ObArrayArray();
   void reset();
@@ -115,9 +115,8 @@ ObArrayArray<T, LOCAL_ARRAY_SIZE, ARRAY_ARRAY_SIZE, BlockAllocatorT>::ObArrayArr
 {}
 
 template<typename T, int64_t LOCAL_ARRAY_SIZE, int64_t ARRAY_ARRAY_SIZE, typename BlockAllocatorT>
-ObArrayArray<T, LOCAL_ARRAY_SIZE, ARRAY_ARRAY_SIZE, BlockAllocatorT>::ObArrayArray(
-    const lib::ObLabel &label, const int64_t block_size)
-  : ObArrayArray(block_size, label, AllocatorArgument{})
+ObArrayArray<T, LOCAL_ARRAY_SIZE, ARRAY_ARRAY_SIZE, BlockAllocatorT>::ObArrayArray(const int64_t block_size)
+  : ObArrayArray(block_size, BlockAllocatorT(), AllocatorArgument{})
 {}
 
 template<typename T, int64_t LOCAL_ARRAY_SIZE, int64_t ARRAY_ARRAY_SIZE, typename BlockAllocatorT>
@@ -359,7 +358,6 @@ int ObArrayArray<T, LOCAL_ARRAY_SIZE, ARRAY_ARRAY_SIZE, BlockAllocatorT>::assign
   return ret;
 }
 
-
 template<typename T, int64_t LOCAL_ARRAY_SIZE, int64_t ARRAY_ARRAY_SIZE, typename BlockAllocatorT>
 int ObArrayArray<T, LOCAL_ARRAY_SIZE, ARRAY_ARRAY_SIZE, BlockAllocatorT>::serialize(
     char *buf, const int64_t buf_len, int64_t &pos) const
@@ -407,7 +405,6 @@ const
   }
   return size;
 }
-
 
 } // common
 } // oceanbase

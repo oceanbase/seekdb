@@ -90,7 +90,6 @@ public:
                       warning_reset_generation_(0),
                       error_ret_(OB_SUCCESS)
   {
-    item_.set_label(ObModIds::OB_SQL_SESSION_WARNING_BUFFER);
   }
   ~ObWarningBuffer() {reset();}
 

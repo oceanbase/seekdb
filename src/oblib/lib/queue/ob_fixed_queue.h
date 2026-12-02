@@ -35,8 +35,7 @@ public:
 public:
   int init(const int64_t max_num, char *buf);
   int init(const int64_t max_num,
-           ObIAllocator *allocator = global_default_allocator,
-           const lib::ObLabel &label = ObModIds::OB_FIXED_QUEUE);
+           ObIAllocator *allocator = global_default_allocator);
   int init(const int64_t max_num,
            ObIAllocator *allocator,
            const lib::ObMemAttr &attr);
@@ -86,10 +85,9 @@ ObFixedQueue<T>::~ObFixedQueue()
 }
 
 template <typename T>
-int ObFixedQueue<T>::init(const int64_t max_num, ObIAllocator *allocator, const lib::ObLabel &label)
+int ObFixedQueue<T>::init(const int64_t max_num, ObIAllocator *allocator)
 {
   lib::ObMemAttr attr;
-  attr.label_ = label;
   return init(max_num, allocator, attr);
 }
 
@@ -272,8 +270,7 @@ public:
   }
 public:
   int init(const int64_t max_num,
-           ObIAllocator *allocator = global_default_allocator,
-           const lib::ObLabel &label = ObModIds::OB_FIXED_QUEUE);
+           ObIAllocator *allocator = global_default_allocator);
   int init(const int64_t max_num, ObIAllocator *allocator, const lib::ObMemAttr &attr);
   void destroy();
 public:
@@ -302,10 +299,9 @@ private:
   DISALLOW_COPY_AND_ASSIGN(ObOrderedFixedQueue);
 };
 template <typename T>
-int ObOrderedFixedQueue<T>::init(const int64_t max_num, ObIAllocator *allocator, const lib::ObLabel &label)
+int ObOrderedFixedQueue<T>::init(const int64_t max_num, ObIAllocator *allocator)
 {
   lib::ObMemAttr attr;
-  attr.label_ = label;
   return init(max_num, allocator, attr);
 }
 template <typename T>

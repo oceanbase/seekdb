@@ -36,7 +36,7 @@ namespace storage
 {
 
 ObMultipleMerge::ObMultipleMerge()
-    : padding_allocator_("MULTI_MERGE_PAD"),
+    : padding_allocator_(),
       iters_(),
       access_param_(NULL),
       access_ctx_(NULL),
@@ -178,7 +178,7 @@ int ObMultipleMerge::build_extra_access_ctx()
     const ObIArray<ObForkTabletInfo> *fork_infos = get_table_param_->tablet_iter_.get_fork_infos();
     const int64_t total_cnt = OB_NOT_NULL(fork_infos) ? fork_infos->count() : 0;
     if (0 == total_cnt) {
-    } else if (!extra_access_ctx_.created() && OB_FAIL(extra_access_ctx_.create(total_cnt * 2, "EAccessCtx"))) {
+    } else if (!extra_access_ctx_.created() && OB_FAIL(extra_access_ctx_.create(total_cnt * 2))) {
     } else {
       for (int64_t i = 0; OB_NOT_NULL(fork_infos) && OB_SUCC(ret) && i < fork_infos->count(); i++) {
         const ObForkTabletInfo &fork_info = fork_infos->at(i);

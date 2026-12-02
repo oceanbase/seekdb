@@ -27,7 +27,6 @@
 namespace oceanbase {
 namespace share {
 
-
 /**
  * @brief Generic Resource Throttling Unit
  *
@@ -195,7 +194,7 @@ private:
   int64_t avaliable_resource_after_dt_(const int64_t cur_mem_hold, const int64_t trigger_mem_limit, const int64_t dt);
 
 private:
-  lib::ObLabel unit_name_;
+  const char *unit_name_;
   bool is_inited_;
   bool enable_adaptive_limit_;
   int64_t config_specify_resource_limit_;

@@ -118,10 +118,8 @@ int ObShowTableStatus::inner_open()
                                                                table_schemas_))) {
         } else if (table_schemas_.empty()) {
           // do nothing
-        } else if (OB_FAIL(seq_values_.create(FETCH_SEQ_NUM_ONCE,
-                                              ObModIds::OB_AUTOINCREMENT,
-                                              ObModIds::OB_AUTOINCREMENT))) {
-        } else if (OB_FAIL(tables_statistics_.create(table_schemas_.count(), "TableStat", "TableStat"))) {
+        } else if (OB_FAIL(seq_values_.create(FETCH_SEQ_NUM_ONCE))) {
+        } else if (OB_FAIL(tables_statistics_.create(table_schemas_.count()))) {
         } else {
           bool fetch_inc = false;
           bool fetch_stat = false;

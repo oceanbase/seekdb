@@ -75,7 +75,7 @@ int ObAllVirtualSqlStatIter::init(ObIAllocator *allocator)
     ret = OB_INVALID_ARGUMENT;
   } else {
     const int64_t default_bucket_num  = 64;
-    if (OB_FAIL(tmp_sql_stat_map_.create(default_bucket_num, ObMemAttr("TmpSqlStatMgr")))) {
+    if (OB_FAIL(tmp_sql_stat_map_.create(default_bucket_num, ObMemAttr()))) {
     } else {
       allocator_ = allocator;
     }
@@ -155,7 +155,7 @@ bool ObAllVirtualSqlStatIter::operator()(sql::ObSQLSessionMgr::Key key, ObSQLSes
 
         if (OB_ISNULL(allocator_)) {
           ret = OB_ERR_UNEXPECTED;
-        } else if (OB_ISNULL(buf = allocator_->alloc(sizeof(OwnedSqlStatRecord), ObMemAttr("TmpSqlStatMgr")))) {
+        } else if (OB_ISNULL(buf = allocator_->alloc(sizeof(OwnedSqlStatRecord), ObMemAttr()))) {
           ret = OB_ALLOCATE_MEMORY_FAILED;
         } else if (FALSE_IT(value = new(buf) OwnedSqlStatRecord())) {
         } else if (OB_FAIL(value->get_sql_stat_info().init(key, *sess_info, sql))) {
@@ -532,7 +532,7 @@ int ObAllVirtualSqlStat::inner_get_next_row(common::ObNewRow *&row)
     void *buf = nullptr;
     if (OB_ISNULL(allocator_)) {
       ret = OB_ERR_UNEXPECTED;
-    } else if (OB_ISNULL(buf = allocator_->alloc(sizeof(OwnedSqlStatRecord), ObMemAttr("TmpSqlStat")))) {
+    } else if (OB_ISNULL(buf = allocator_->alloc(sizeof(OwnedSqlStatRecord), ObMemAttr()))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else if (FALSE_IT(sql_stat_record = new(buf) OwnedSqlStatRecord())) {
     } else {

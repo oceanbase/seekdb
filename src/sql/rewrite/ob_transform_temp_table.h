@@ -32,7 +32,7 @@ class ObTransformTempTable : public ObTransformRule
 public:
   explicit ObTransformTempTable(ObTransformerCtx *ctx)
   : ObTransformRule(ctx, TransMethod::ROOT_ONLY, T_MATERIALIZE),
-    allocator_("TempTable"),
+    allocator_(),
     trans_param_(NULL) {}
 
   virtual ~ObTransformTempTable();

@@ -101,7 +101,6 @@ public:
   void *alloc(const int64_t size);
   void *alloc(const int64_t size, const ObMemAttr &attr);
   void free(void *p);
-  void set_label(const lib::ObLabel &label) { attr_.label_ = label; }
   void set_attr(const ObMemAttr &attr) { attr_ = attr; }
   int set_idle(const int64_t idle_size, const bool sync=false);
   int set_max(const int64_t max_size, const bool sync=false);

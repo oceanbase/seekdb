@@ -65,8 +65,7 @@ int deserialize_(BufferCtx *&ctx_, int64_t type_idx, const char *buf, const int6
   if (BufferCtxBindingTypeId<ImplType>::value == type_idx) {
     ImplType *p_impl = nullptr;
     if (OB_ISNULL(p_impl = (ImplType *)allocator.alloc(sizeof(ImplType),
-                                                       ObMemAttr("MDS_CTX_DESE",
-                                                       ObCtxIds::MDS_CTX_ID)))) {
+                                                       ObMemAttr(ObCtxIds::MDS_CTX_ID)))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
       MDS_LOG(ERROR, "fail to alloc buffer ctx memory", KR(ret), K(type_idx), K(IDX));
     } else if (FALSE_IT(new (p_impl) ImplType())) {

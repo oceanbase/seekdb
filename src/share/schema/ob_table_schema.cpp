@@ -193,7 +193,6 @@ int ObSimpleTableSchemaV2::assign(const ObSimpleTableSchemaV2 &other)
   return ret;
 }
 
-
 void ObSimpleTableSchemaV2::reset_partition_schema()
 {
   // Note: Do not directly call the reset of the base class
@@ -1104,7 +1103,6 @@ int ObTableSchema::assign(const ObTableSchema &src_schema)
     }
   }
 
-
   if (OB_SUCC(ret) && OB_FAIL(deep_copy_str(src_schema.index_params_, index_params_))) {
   }
 
@@ -1860,7 +1858,6 @@ int ObTableSchema::create_cons_name_automatically(ObString &cst_name,
   return ret;
 }
 
-
 int ObTableSchema::create_cons_name_for_recyclebin(ObString &cst_name,
                                                  ObIAllocator &allocator,
                                                  ObConstraintType cst_type,
@@ -2150,7 +2147,6 @@ const ObColumnSchemaV2 *ObTableSchema::get_column_schema_by_prev_next_id(
   }
   return column;
 }
-
 
 bool ObTableSchema::is_drop_index() const {
   return 0 != (index_attributes_set_ & ((uint64_t)(1) << INDEX_DROP_INDEX));
@@ -3712,7 +3708,6 @@ int ObTableSchema::check_column_can_be_altered_offline(
   return ret;
 }
 
-
 int ObTableSchema::check_column_can_be_altered_online(
     const ObColumnSchemaV2 *src_schema,
     ObColumnSchemaV2 *dst_schema) const
@@ -4021,7 +4016,6 @@ int ObTableSchema::get_column_ids(ObIArray<uint64_t> &column_ids) const
   return ret;
 }
 
-
 /**
  * @brief Get all the column id of index column and rowkey column.
  * @param column_ids[out] output all column ids of index column and rokey column.
@@ -4276,7 +4270,6 @@ int ObTableSchema::get_skip_index_col_attr(common::ObIArray<ObSkipIndexColumnAtt
   }
   return ret;
 }
-
 
 int ObTableSchema::get_store_column_ids(common::ObIArray<ObColDesc> &column_ids, const bool full_col) const
 {
@@ -4783,7 +4776,6 @@ uint64_t ObSimpleTableSchemaV2::extract_data_table_id_from_index_name(const ObSt
   return data_table_id;
 }
 
-
 int ObSimpleTableSchemaV2::generate_origin_index_name()
 {
   int ret = OB_SUCCESS;
@@ -5001,7 +4993,6 @@ int ObTableSchema::serialize_columns(char *buf, const int64_t data_len,
   }
   return ret;
 }
-
 
 int ObTableSchema::deserialize_columns(const char *buf, const int64_t data_len, int64_t &pos)
 {
@@ -5389,7 +5380,6 @@ int ObTableSchema::get_subpart_ids(
   }
   return ret;
 }
-
 
 const ObConstraint *ObTableSchema::get_constraint_internal(
     std::function<bool(const ObConstraint *val)> func) const
@@ -5898,7 +5888,6 @@ int ObTableSchema::has_before_update_row_trigger(ObSchemaGetterGuard &schema_gua
   return ret;
 }
 
-
 const ObColumnSchemaV2 *ObColumnIterByPrevNextID::get_first_column() const
 {
   ObColumnSchemaV2 *ret_col = NULL;
@@ -5955,7 +5944,6 @@ int ObColumnIterByPrevNextID::next(const ObColumnSchemaV2 *&column_schema)
   }
   return ret;
 }
-
 
 int ObTableSchema::get_column_encodings(common::ObIArray<int64_t> &col_encodings) const
 {
@@ -6267,7 +6255,6 @@ int ObTableSchema::delete_all_view_columns()
   return ret;
 }
 
-
 int ObTableSchema::get_all_column_ids(ObIArray<uint64_t> &column_ids) const
 {
   int ret = OB_SUCCESS;
@@ -6307,7 +6294,7 @@ int ObTableSchema::convert_column_udt_set_ids(const ObHashMap<uint64_t, uint64_t
       } else if (OB_UNLIKELY(new_column_id < OB_APP_MIN_COLUMN_ID)) {
         ret = OB_ERR_UNEXPECTED;
       } else if (!column_udt_set_id_map.created() &&
-                 OB_FAIL(column_udt_set_id_map.create(OB_MAX_COLUMN_NUMBER / 2, lib::ObLabel("DDLSrvTmp")))) {
+                 OB_FAIL(column_udt_set_id_map.create(OB_MAX_COLUMN_NUMBER / 2))) {
       } else if (OB_FAIL(column_udt_set_id_map.set_refactored(column->get_udt_set_id(), new_column_id))) {
       }
     }
@@ -6366,7 +6353,6 @@ int ObTableSchema::convert_geo_generated_col_ids(const ObHashMap<uint64_t, uint6
   }
   return ret;
 }
-
 
 int ObTableSchema::check_is_stored_generated_column_base_column(uint64_t column_id, bool &is_stored_base_col) const
 {

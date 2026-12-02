@@ -375,7 +375,7 @@ int ObDBMSSchedTableOperator::get_dbms_sched_job_is_killed(const ObDBMSSchedJobI
 {
   int ret = OB_SUCCESS;
   is_killed = false;
-  ObArenaAllocator allocator("SchedStateTmp");
+  ObArenaAllocator allocator;
   ObDBMSSchedJobInfo update_job_info;
   OZ(get_dbms_sched_job_info(job_info.job_, job_info.job_name_, allocator, update_job_info));
   if (OB_SUCC(ret) && update_job_info.is_killed()) {

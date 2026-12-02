@@ -19,7 +19,6 @@
 #include "storage/blocksstable/ob_data_store_desc.h"
 #include "ob_index_block_row_struct.h"
 
-
 namespace oceanbase
 {
 using namespace common;
@@ -212,7 +211,7 @@ int ObIndexBlockRowHeader::fill_micro_des_meta(ObMicroBlockDesMeta &des_meta) co
 
 ObIndexBlockRowBuilder::ObIndexBlockRowBuilder()
   : allocator_(nullptr),
-    index_data_allocator_(ObModIds::OB_BLOCK_INDEX_INTERMEDIATE, OB_MALLOC_NORMAL_BLOCK_SIZE),
+    index_data_allocator_(OB_MALLOC_NORMAL_BLOCK_SIZE),
     data_desc_(nullptr),
     row_(),
     rowkey_column_count_(0),
@@ -446,7 +445,6 @@ int ObIndexBlockRowBuilder::append_aggregate_data(
   return ret;
 }
 
-
 ObIndexBlockRowParser::ObIndexBlockRowParser()
   : header_(nullptr),
     minor_meta_info_(nullptr),
@@ -584,7 +582,6 @@ int ObIndexBlockRowParser::get_start_row_offset(int64_t &start_row_offset) const
   }
   return ret;
 }
-
 
 int64_t ObIndexBlockRowParser::get_snapshot_version() const
 {

@@ -327,7 +327,6 @@ int TriggerHandle::init_param_new_row(
   return ret;
 }
 
-
 int TriggerHandle::set_rowid_into_row(
   const ObTriggerColumnsInfo &cols,
   ObEvalCtx &eval_ctx,
@@ -431,7 +430,7 @@ int TriggerHandle::calc_trigger_routine(
   ObArray<int64_t> path;
   trigger_id = ObTriggerInfo::get_trigger_spec_package_id(trigger_id);
   bool old_flag = false;
-  common::ObArenaAllocator tmp_allocator(common::ObMemAttr("TriggerExec"));
+  common::ObArenaAllocator tmp_allocator(common::ObMemAttr());
   CK (OB_NOT_NULL(exec_ctx.get_my_session()));
   OX (old_flag = exec_ctx.get_my_session()->is_for_trigger_package());
   OX (exec_ctx.get_my_session()->set_for_trigger_package(true));
@@ -500,7 +499,7 @@ int TriggerHandle::check_and_update_new_row(
         } else {
           bool is_strict_equal = false;
           if (new_obj.is_lob_storage()) {
-            common::ObArenaAllocator lob_allocator(ObModIds::OB_LOB_READER, OB_MALLOC_NORMAL_BLOCK_SIZE);
+            common::ObArenaAllocator lob_allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
             const common::ObLobReadOptions *lob_read_options = nullptr;
             ObObj cmp_obj;
             ObObj other_obj;

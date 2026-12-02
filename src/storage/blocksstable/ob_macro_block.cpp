@@ -34,8 +34,8 @@ namespace blocksstable
 ObMicroBlockCompressor::ObMicroBlockCompressor()
   : micro_block_size_(0),
     compressor_type_(INVALID_COMPRESSOR),
-    comp_buf_("MicroBlkComp"),
-    decomp_buf_("MicroBlkDecomp")
+    comp_buf_(),
+    decomp_buf_()
 {
 }
 
@@ -135,11 +135,11 @@ int ObMicroBlockCompressor::decompress(const char *in, const int64_t in_size,
 ObMacroBlock::ObMacroBlock()
   : spec_(NULL),
     merge_block_info_(),
-    data_("MacroBlock"),
+    data_(),
     macro_header_(),
     data_base_offset_(0),
     last_rowkey_(),
-    allocator_("MacroBlock"),
+    allocator_(),
     is_dirty_(false),
     common_header_(),
     max_merged_trans_version_(0),

@@ -28,7 +28,7 @@ namespace common
 class DCArrayAlloc: public IAlloc
 {
 public:
-  DCArrayAlloc(): attr_(ObModIds::OB_CONCURRENT_HASH_MAP) {}
+  DCArrayAlloc(): attr_() {}
   virtual ~DCArrayAlloc() {}
   int init(const lib::ObMemAttr &attr)
   {
@@ -45,7 +45,7 @@ public:
     if (sz <= 0) {
       COMMON_LOG_RET(WARN, common::OB_INVALID_ARGUMENT, "invalid argument", K(sz));
     } else {
-      ptr = ob_malloc(sz, attr_);
+      ptr = ob_malloc(sz);
     }
     return ptr;
   }

@@ -89,7 +89,6 @@ int ObLoadDataUtils::build_insert_sql_string_head(ObLoadDupActionType insert_mod
   return ret;
 }
 
-
 int ObLoadDataUtils::check_session_status(ObSQLSessionInfo &session, int64_t reserved_us) {
   int ret = OB_SUCCESS;
   bool is_timeout = false;
@@ -176,7 +175,7 @@ int ObGetAllJobStatusOp::get_next_job_status(ObLoadDataStat *&job_status)
 int ObGlobalLoadDataStatMap::init()
 {
   int ret = OB_SUCCESS;
-  ObMemAttr attr(ObModIds::OB_SQL_LOAD_DATA);
+  ObMemAttr attr;
   if (IS_INIT) {
     ret = OB_INIT_TWICE;
   } else if (OB_FAIL(map_.create(bucket_num,
@@ -216,7 +215,6 @@ int ObGlobalLoadDataStatMap::get_all_job_status(ObGetAllJobStatusOp &job_status_
   return ret;
 }
 
-
 ObGlobalLoadDataStatMap *ObGlobalLoadDataStatMap::getInstance()
 {
   return instance_;
@@ -225,7 +223,6 @@ ObGlobalLoadDataStatMap *ObGlobalLoadDataStatMap::getInstance()
 ObGlobalLoadDataStatMap *ObGlobalLoadDataStatMap::instance_ = new ObGlobalLoadDataStatMap();
 
 volatile int64_t ObLoadDataGID::GlobalLoadDataID = 0;
-
 
 }
 }

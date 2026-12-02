@@ -180,7 +180,7 @@ int ObDeadLockLocalTaskQueue::push_lcl_state(const UserBinaryKey &dest_key,
                                              const int64_t send_ts)
 {
   int ret = OB_SUCCESS;
-  Task *task = OB_NEW(Task, MEMORY_LABEL, TaskType::LCL_STATE);
+  Task *task = OB_NEW(Task, TaskType::LCL_STATE);
   if (OB_ISNULL(task)) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else if (OB_FAIL(task->set_lcl_state(dest_key, lclv, label, send_ts))) {
@@ -194,7 +194,7 @@ int ObDeadLockLocalTaskQueue::push_lcl_state(const UserBinaryKey &dest_key,
 int ObDeadLockLocalTaskQueue::push_cycle_info(const ObDeadLockCycleInfo &cycle_info)
 {
   int ret = OB_SUCCESS;
-  Task *task = OB_NEW(Task, MEMORY_LABEL, TaskType::CYCLE_INFO);
+  Task *task = OB_NEW(Task, TaskType::CYCLE_INFO);
   if (OB_ISNULL(task)) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else if (OB_FAIL(task->set_cycle_info(cycle_info))) {
@@ -209,7 +209,7 @@ int ObDeadLockLocalTaskQueue::push_parent_notification(const UserBinaryKey &pare
                                                        const UserBinaryKey &child_key)
 {
   int ret = OB_SUCCESS;
-  Task *task = OB_NEW(Task, MEMORY_LABEL, TaskType::PARENT_NOTIFICATION);
+  Task *task = OB_NEW(Task, TaskType::PARENT_NOTIFICATION);
   if (OB_ISNULL(task)) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else if (OB_FAIL(task->set_parent_notification(parent_key, child_key))) {
@@ -259,7 +259,7 @@ void ObDeadLockLocalTaskQueue::handle_drop(common::LinkTask *task)
 void ObDeadLockLocalTaskQueue::destroy_task_(Task *task)
 {
   if (OB_NOT_NULL(task)) {
-    OB_DELETE(Task, MEMORY_LABEL, task);
+    OB_DELETE(Task, task);
   }
 }
 
@@ -281,14 +281,14 @@ LinkHashNode<UserBinaryKey>* ObDeadLockDetectorMgr::
   InnerAllocHandle::alloc_node(ObIDeadLockDetector *p)
 {
   UNUSED(p);
-  return OB_NEW(LinkHashNode<UserBinaryKey>, MEMORY_LABEL);
+  return OB_NEW(LinkHashNode<UserBinaryKey>);
 }
 
 void ObDeadLockDetectorMgr::InnerAllocHandle::free_node(LinkHashNode<UserBinaryKey> *node)
 {
   if (node != nullptr) {
     //ob_free(node);
-    OB_DELETE(LinkHashNode<UserBinaryKey>, MEMORY_LABEL, node);
+    OB_DELETE(LinkHashNode<UserBinaryKey>, node);
   }
 }
 
@@ -306,7 +306,7 @@ int ObDeadLockDetectorMgr::InnerAllocHandle::InnerFactory::create(const UserBina
 {
   int ret = OB_SUCCESS;
 
-  ObMemAttr attr(MEMORY_LABEL);
+  ObMemAttr attr;
   int64_t alived_count = ATOMIC_LOAD(&create_count_) - ATOMIC_LOAD(&release_count_);
   if (alived_count > 50 * 1000) {// limit in 5w active nodes
     ret = OB_ERR_UNEXPECTED;
@@ -391,7 +391,7 @@ int ObDeadLockDetectorMgr::init()
     DETECT_LOG(WARN, "deadlock detector manager init twice", PRINT_WRAPPER);
   } else if (OB_FAIL(ObDeadLockInnerTableService::init())) {
   } else {
-    ObMemAttr attr(MEMORY_LABEL);
+    ObMemAttr attr;
     if (OB_FAIL(time_wheel_.init(TIME_WHEEL_PRECISION_US,
                                  TIMER_THREAD_COUNT,
                                  DETECTOR_TIMER_NAME))) {
@@ -616,7 +616,7 @@ int ObDeadLockDetectorMgr::process_parent_notification_(const UserBinaryKey &par
     detector_map_.revert(p_detector);
   } else if (OB_ENTRY_NOT_EXIST == ret) {
     ret = OB_SUCCESS;
-    ObMemAttr attr(MEMORY_LABEL);
+    ObMemAttr attr;
     ObDeadLockDetectorMgr *p_deadlock_detector_mgr = ::oceanbase::share::server_service<::oceanbase::share::detector::ObDeadLockDetectorMgr>();
     if (OB_ISNULL(p_deadlock_detector_mgr)) {
       ret = OB_ERR_UNEXPECTED;

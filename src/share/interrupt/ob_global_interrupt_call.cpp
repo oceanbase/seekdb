@@ -102,9 +102,7 @@ int ObGlobalInterruptManager::init()
     ret = OB_INIT_TWICE;
   } else if (OB_FAIL(map_.create(lib::is_mini_mode()
                                      ? MINI_MODE_HASH_MAP_BUCKETS_COUNT
-                                     : DEFAULT_HASH_MAP_BUCKETS_COUNT,
-                                 ObModIds::OB_HASH_BUCKET_INTERRUPT_CHECKER,
-                                 ObModIds::OB_HASH_NODE_INTERRUPT_CHECKER))) {
+                                     : DEFAULT_HASH_MAP_BUCKETS_COUNT))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
     LIB_LOG(WARN, "create hash table failed", K(ret));
   } else {
@@ -203,7 +201,6 @@ int ObGlobalInterruptManager::unregister_checker(ObInterruptChecker *checker,
   return ret;
 }
 
-
 int ObGlobalInterruptManager::interrupt(const ObInterruptibleTaskID &tid, ObInterruptCode &interrupt_code)
 {
   int ret = OB_SUCCESS;
@@ -223,11 +220,11 @@ int ObGlobalInterruptManager::create_checker_node(ObInterruptChecker *checker,
 {
   int ret = OB_SUCCESS;
   void *ptr = NULL;
-  ObMemAttr attr(ObModIds::OB_INTERRUPT_CHECKER_NODE, common::ObCtxIds::DEFAULT_CTX_ID);
+  ObMemAttr attr(common::ObCtxIds::DEFAULT_CTX_ID);
   if (OB_ISNULL(checker)) {
     ret = OB_INVALID_ARGUMENT;
     LIB_LOG(ERROR, "invaild checker pointer", K(ret));
-  } else if (OB_ISNULL(ptr = ob_malloc(sizeof(ObInterruptCheckerNode), attr))) {
+  } else if (OB_ISNULL(ptr = ob_malloc(sizeof(ObInterruptCheckerNode)))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
     LIB_LOG(WARN, "fail to alloc memory in interrupt manager", K(ret));
   } else {

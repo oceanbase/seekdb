@@ -295,7 +295,7 @@ class ObCStringHelper
   const static int64_t HELPER_MEMORY_LIMIT = 64L << 20;
 public:
   ObCStringHelper()
-    : allocator_("CStringHelper")
+    : allocator_()
   {
     if (is_force_alloc()) {
       force_alloc();

@@ -26,8 +26,6 @@ namespace oceanbase
 namespace storage
 {
 
-constexpr const char RPMetaObjLabel::LABEL[];
-
 
 TryWashTabletFunc::TryWashTabletFunc(ObStorageMetaMemMgr &t3m)
   : t3m_(t3m)

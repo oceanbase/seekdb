@@ -51,8 +51,7 @@ public:
   typedef ObLightyCond Cond;
   ObLightyQueue(): capacity_(0), n_cond_(0), data_(NULL), cond_(NULL), push_(0), pop_(0) {}
   ~ObLightyQueue() { destroy(); }
-  int init(const uint64_t capacity,
-           const lib::ObLabel &label = ObModIds::OB_LIGHTY_QUEUE);
+  int init(const uint64_t capacity);
   void destroy();
   void reset() { clear(); }
   void clear();
@@ -94,8 +93,7 @@ public:
   LightyQueue() {}
   ~LightyQueue() { destroy(); }
 public:
-  int init(const uint64_t capacity,
-           const lib::ObLabel &label = ObModIds::OB_LIGHTY_QUEUE);
+  int init(const uint64_t capacity);
   void destroy() { queue_.destroy(); }
   int64_t size() const { return queue_.get_total(); }
   int64_t curr_size() const { return queue_.get_total(); }

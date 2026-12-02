@@ -19,7 +19,6 @@
 #include "rust/config.h"
 #include "ob_temp_block_store.h"
 
-
 namespace oceanbase
 {
 using namespace common;
@@ -33,20 +32,17 @@ const int64_t ObTempBlockStore::BIG_BLOCK_SIZE;
 ObTempBlockStore::ObTempBlockStore(common::ObIAllocator *alloc /* = NULL */)
   : inited_(false), allocator_(NULL == alloc ? &inner_allocator_ : alloc), blk_(NULL), blk_buf_(),
     block_id_cnt_(0), saved_block_id_cnt_(0), dumped_block_id_cnt_(0), enable_dump_(true),
-    backup_enable_dump_(true), enable_trunc_(false), last_trunc_offset_(0), label_(), ctx_id_(0), mem_limit_(0), mem_hold_(0), mem_used_(0),
+    backup_enable_dump_(true), enable_trunc_(false), last_trunc_offset_(0), ctx_id_(0), mem_limit_(0), mem_hold_(0), mem_used_(0),
     file_size_(0), block_cnt_(0), index_block_cnt_(0), block_cnt_on_disk_(0),
     alloced_mem_size_(0), max_block_size_(0), max_hold_mem_(0), idx_blk_(NULL), mem_stat_(NULL),
     io_observer_(NULL), last_block_on_disk_(false), cur_file_offset_(0)
 {
-  label_[0] = '\0';
   io_.dir_id_ = -1;
   io_.fd_ = -1;
 }
-
 int ObTempBlockStore::init(int64_t mem_limit,
                            bool enable_dump,
                            int64_t mem_ctx_id,
-                           const char *label,
                            common::ObCompressorType compress_type,
                            const bool enable_trunc)
 {
@@ -54,11 +50,7 @@ int ObTempBlockStore::init(int64_t mem_limit,
   mem_limit_ = mem_limit;
   enable_dump_ = enable_dump;
   backup_enable_dump_ = enable_dump_;
-  
   ctx_id_ = mem_ctx_id;
-  const int label_len = MIN(lib::ObLabel::MAX_LENGTH, strlen(label));
-  MEMCPY(label_, label, label_len);
-  label_[label_len] = '\0';
   io_.fd_ = -1;
   inner_reader_.init(this);
   inited_ = true;
@@ -469,7 +461,7 @@ int ObTempBlockStore::alloc_block(Block *&blk, const int64_t min_size, const boo
 
 void *ObTempBlockStore::alloc_blk_mem(const int64_t size, ObDList<LinkNode> *list)
 {
-  ObMemAttr attr(label_, ctx_id_);
+  ObMemAttr attr;
   void *blk = ObChunkStoreUtil::allocate_linked_block<LinkNode>(allocator_, attr, size, list);
   if (nullptr != blk) {
     inc_mem_hold(size + sizeof(LinkNode));
@@ -968,7 +960,6 @@ int ObTempBlockStore::read_file(void *buf, const int64_t size, const int64_t off
   return ret;
 }
 
-
 int ObTempBlockStore::dump_block_if_need(const int64_t extra_size)
 {
   return ObChunkStoreUtil::dump_block_if_need(*this, extra_size);
@@ -1240,8 +1231,7 @@ OB_DEF_SERIALIZE(ObTempBlockStore)
   }
   LST_DO_CODE(OB_UNIS_ENCODE,
               ctx_id_,
-              mem_limit_,
-              label_);
+              mem_limit_);
   const int64_t count = get_block_cnt();
   OB_UNIS_ENCODE(count);
   if (OB_SUCC(ret)) {
@@ -1280,18 +1270,14 @@ OB_DEF_SERIALIZE(ObTempBlockStore)
   return ret;
 }
 
-
 OB_DEF_DESERIALIZE(ObTempBlockStore)
 {
   int ret = OB_SUCCESS;
-  char label[lib::ObLabel::MAX_LENGTH + 1];
   LST_DO_CODE(OB_UNIS_DECODE,
-              
               ctx_id_,
-              mem_limit_,
-              label);
+              mem_limit_);
   if (!is_inited()) {
-    if (OB_FAIL(init(mem_limit_, false, ctx_id_, label,
+    if (OB_FAIL(init(mem_limit_, false, ctx_id_,
                      NONE_COMPRESSOR))) {
     }
   }

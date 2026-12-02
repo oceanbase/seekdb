@@ -495,7 +495,6 @@ int ObDMLSqlSplicer::splice_insert_sql(const char *table_name, ObSqlString &sql)
   return ret;
 }
 
-
 int ObDMLSqlSplicer::splice_insert_update_sql(const char *table_name, ObSqlString &sql) const
 {
   int ret = OB_SUCCESS;
@@ -661,7 +660,7 @@ int ObDMLSqlSplicer::build_rows_matrix(ObIArray<ObString> &all_names, ObIArray<i
   int ret = OB_SUCCESS;
   hash::ObHashMap<ObString, int64_t, hash::NoPthreadDefendMode> name_idx_map;
   if (OB_SUCC(ret)) {
-    if (OB_FAIL(name_idx_map.create(512, ObModIds::OB_HASH_BUCKET))) {
+    if (OB_FAIL(name_idx_map.create(512))) {
     }
   }
 

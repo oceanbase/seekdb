@@ -119,12 +119,10 @@ int ObPL::execute_proc(ObPLExecCtx &ctx,
   } else if (OB_FAIL(ObSPIService::spi_check_early_exit(&ctx))) {
   } else {
     lib::ContextParam param;
-    OX (param.set_mem_attr(ObModIds::OB_PL_TEMP,
-                            ObCtxIds::DEFAULT_CTX_ID));
+    OX (param.set_mem_attr(ObCtxIds::DEFAULT_CTX_ID));
     OZ (CURRENT_CONTEXT->CREATE_CONTEXT(mem_context, param));
     CK (OB_NOT_NULL(mem_context));
     CK (OB_NOT_NULL(ctx.get_top_expr_allocator()));
-
 
     ObSEArray<int64_t, 8> path_array;
     for (int64_t i = 0; OB_SUCC(ret) && i < path_length; ++i) {
@@ -531,7 +529,6 @@ void ObPLContext::dec_and_check_depth(int64_t package_id,
   }
 }
 
-
 int ObPLContext::check_routine_legal(ObPLFunction &routine, bool in_function, bool in_tg)
 {
   int ret = OB_SUCCESS;
@@ -819,7 +816,6 @@ int ObPLContext::set_subprogram_var_from_local(
   return ret;
 }
 
-
 // for common execute routine.
 int ObPL::execute(ObExecContext &ctx,
                   ObIAllocator &allocator,
@@ -839,8 +835,8 @@ int ObPL::execute(ObExecContext &ctx,
   int64_t execute_start = ObTimeUtility::current_time();
   ObObj local_result(ObMaxType);
   int local_status = OB_SUCCESS;
-  ObArenaAllocator tmp_alloc(GET_PL_MOD_STRING(PL_MOD_IDX::OB_PL_ARENA), OB_MALLOC_NORMAL_BLOCK_SIZE);
-  ObPLAllocator1 pl_sym_allocator(PL_MOD_IDX::OB_PL_SYMBOL_TABLE, &tmp_alloc);
+  ObArenaAllocator tmp_alloc(OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObPLAllocator1 pl_sym_allocator(&tmp_alloc);
   OZ (pl_sym_allocator.init(nullptr));
   if (OB_SUCC(ret)) {
     ObPLExecState pl(tmp_alloc,
@@ -1007,8 +1003,7 @@ int ObPL::execute(ObExecContext &ctx, ParamStore &params, const sql::ParsedSql &
    */
   observer::ObReqTimeGuard req_timeinfo_guard;
   OZ (ObPLContext::valid_execute_context(ctx));
-  OX (param.set_mem_attr(ObModIds::OB_PL_TEMP,
-                         ObCtxIds::DEFAULT_CTX_ID));
+  OX (param.set_mem_attr(ObCtxIds::DEFAULT_CTX_ID));
   OZ (CURRENT_CONTEXT->CREATE_CONTEXT(mem_context, param));
   CK (OB_NOT_NULL(mem_context));
 
@@ -1504,7 +1499,7 @@ int ObPL::get_pl_function(ObExecContext &ctx,
   if (OB_FAIL(ret) || OB_NOT_NULL(routine) || !subprogram_path.empty()) {
     // do nothing ...
   } else if (OB_INVALID_ID != package_id) { // package or object routine
-    ObArenaAllocator compile_alloc(GET_PL_MOD_STRING(PL_MOD_IDX::OB_PL_ARENA), OB_MALLOC_NORMAL_BLOCK_SIZE);
+    ObArenaAllocator compile_alloc(OB_MALLOC_NORMAL_BLOCK_SIZE);
     ObPLResolveCtx pl_ctx(compile_alloc,
                           *ctx.get_my_session(),
                           *ctx.get_sql_ctx()->schema_guard_,
@@ -1635,7 +1630,7 @@ int ObPL::generate_pl_function(ObExecContext &ctx,
   ObPLFunction *routine = NULL;
   ObPlanCache *plan_cache = NULL;
   ObPLPackageGuard package_guard{};
-  ObArenaAllocator compile_alloc(GET_PL_MOD_STRING(PL_MOD_IDX::OB_PL_ARENA), OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator compile_alloc(OB_MALLOC_NORMAL_BLOCK_SIZE);
 
   int64_t compile_start = ObTimeUtility::current_time();
 
@@ -2042,7 +2037,6 @@ int ObPLExecState::final(int ret)
     }
   }
 
-
   if (OB_NOT_NULL(top_context_)
       && top_context_->get_exec_stack().count() > 0
       && top_context_->get_exec_stack().at(
@@ -2146,7 +2140,7 @@ int ObPLExecState::init_complex_obj(ObIAllocator &allocator,
 int ObPLExecState::check_anonymous_collection_compatible(const ObPLComposite &composite, const ObPLDataType &dest_type, bool &need_cast)
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator tmp_allocator(GET_PL_MOD_STRING(PL_MOD_IDX::OB_PL_ARENA), OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator tmp_allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
   const ObUserDefinedType *pl_user_type = NULL;
   const ObCollectionType *coll_type = NULL;
   const ObPLCollection *src_coll = NULL;
@@ -2188,7 +2182,7 @@ int ObPLExecState::check_anonymous_collection_compatible(const ObPLComposite &co
 int ObPLExecState::convert_composite(ObObjParam &param, const ObPLDataType &dest_type)
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator tmp_allocator(GET_PL_MOD_STRING(PL_MOD_IDX::OB_PL_ARENA), OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator tmp_allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
   ObSQLSessionInfo *session = NULL;
   share::schema::ObSchemaGetterGuard *schema_guard = NULL;
   common::ObMySQLProxy *sql_proxy = NULL;
@@ -2229,7 +2223,6 @@ int ObPLExecState::convert_composite(ObObjParam &param, const ObPLDataType &dest
   }
   return ret;
 }
-
 
 int ObPLExecState::check_routine_param_legal(ParamStore *params)
 {
@@ -2706,7 +2699,7 @@ int ObPLExecRecursionCtx::inc_and_check_depth(uint64_t package_id, uint64_t proc
       } else {
         if (!recursion_depth_map_.created()) {
           // create hash map && copy all items form array to hash map.
-          if (OB_FAIL(recursion_depth_map_.create(RECURSION_MAP_SIZE, ObModIds::OB_PL_TEMP))) {
+          if (OB_FAIL(recursion_depth_map_.create(RECURSION_MAP_SIZE))) {
           } else {
             FOREACH_CNT_X(it, recursion_depth_array_, OB_SUCC(ret)) {
               if (OB_FAIL(recursion_depth_map_.set_refactored(it->first, it->second))) {
@@ -2895,7 +2888,6 @@ void ObPLExecutableUnit::reset()
   dependency_tables_.reset();
 }
 
-
 int ObPLExecutableUnit::check_need_add_cache_obj_stat(ObILibCacheCtx &ctx, bool &need_real_add)
 {
   int ret = OB_SUCCESS;
@@ -2960,7 +2952,6 @@ ObPLExecutableUnit::ObPLExecutableUnit(sql::ObLibCacheNameSpace ns,
 {
 }
 
-
 int ObPLFunction::set_variables(const ObPLSymbolTable &symbol_table)
 {
   int ret = OB_SUCCESS;
@@ -2982,8 +2973,6 @@ int ObPLFunction::set_variables(const ObPLSymbolTable &symbol_table)
   }
   return ret;
 }
-
-
 
 int ObPLFunction::set_types(const ObPLUserTypeTable &type_table)
 {

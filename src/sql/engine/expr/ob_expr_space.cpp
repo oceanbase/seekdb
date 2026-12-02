@@ -18,7 +18,6 @@
 
 #include "sql/engine/expr/ob_expr_space.h"
 
-
 #include "sql/engine/expr/ob_expr_repeat.h"
 #include "sql/engine/ob_exec_context.h"
 
@@ -90,7 +89,7 @@ inline int ObExprSpace::calc_result_type1(
 int ObExprSpace::calc_result_type(ObExprTypeCtx &type_ctx, const ObObj &obj, ObObjType &res_type) const
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator alloc(ObModIds::OB_SQL_RES_TYPE);
+  ObArenaAllocator alloc;
   const ObDataTypeCastParams dtc_params = type_ctx.get_dtc_params();
   int64_t cur_time = 0;
   ObCastMode cast_mode = CM_NONE;

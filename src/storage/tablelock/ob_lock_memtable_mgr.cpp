@@ -35,7 +35,7 @@ ObLockMemtableMgr::ObLockMemtableMgr()
   : lock_def_()
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(lock_def_.init(lib::ObMemAttr("LockMemtableMgr")))) {
+  if (OB_FAIL(lock_def_.init(ObMemAttr()))) {
   }
   lock_.lock_type_ = LockType::OB_QSYNC_LOCK;
   lock_.lock_ = &lock_def_;

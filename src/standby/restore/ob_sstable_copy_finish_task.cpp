@@ -623,9 +623,9 @@ int ObSSTableCopyFinishTask::alloc_and_init_sstable_creator_(ObCopiedSSTableCrea
   int ret = OB_SUCCESS;
   ObCopiedSSTableCreatorImpl *tmp_creator = nullptr;
   if (sstable_param_->is_empty_sstable()) {
-    tmp_creator = OB_NEW(ObCopiedEmptySSTableCreator, "CopySSTCreator");
+    tmp_creator = OB_NEW(ObCopiedEmptySSTableCreator);
   } else {
-    tmp_creator = OB_NEW(ObCopiedSSTableCreator, "CopySSTCreator");
+    tmp_creator = OB_NEW(ObCopiedSSTableCreator);
   }
 
   if (OB_ISNULL(tmp_creator)) {
@@ -656,10 +656,10 @@ void ObSSTableCopyFinishTask::free_sstable_creator_(ObCopiedSSTableCreatorImpl *
     if (sstable_param_->is_empty_sstable()) {
       ObCopiedEmptySSTableCreator *empty_creator =
           static_cast<ObCopiedEmptySSTableCreator *>(sstable_creator);
-      OB_DELETE(ObCopiedEmptySSTableCreator, "CopySSTCreator", empty_creator);
+      OB_DELETE(ObCopiedEmptySSTableCreator, empty_creator);
     } else {
       ObCopiedSSTableCreator *creator = static_cast<ObCopiedSSTableCreator *>(sstable_creator);
-      OB_DELETE(ObCopiedSSTableCreator, "CopySSTCreator", creator);
+      OB_DELETE(ObCopiedSSTableCreator, creator);
     }
     sstable_creator = nullptr;
   }

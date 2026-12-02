@@ -101,7 +101,7 @@ int64_t ObDagWarningInfo::get_hash() const
 int ObDagWarningHistoryManager::server_module_init(ObDagWarningHistoryManager *&dag_warning_history)
 {
   int64_t max_size = cal_max();
-  return dag_warning_history->init(true, "DagWarnHis", INFO_PAGE_SIZE, max_size);
+  return dag_warning_history->init(true, INFO_PAGE_SIZE, max_size);
 }
 
 int64_t ObDagWarningHistoryManager::cal_max()

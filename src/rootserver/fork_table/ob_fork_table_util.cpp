@@ -47,7 +47,7 @@ int ObForkTableUtil::collect_complete_domain_index_schemas(
   ObSArray<ObTableSchema> shared_schema_array;
   ObSArray<ObTableSchema> domain_schema_array;
   ObSArray<ObTableSchema> aux_schema_array;
-  ObArenaAllocator allocator(lib::ObLabel("ForkTableIdx"));
+  ObArenaAllocator allocator;
   ObSArray<ObTableSchema> complete_index_schemas;
 
   if (OB_FAIL(table_schema.get_simple_index_infos(simple_index_infos))) {
@@ -55,8 +55,7 @@ int ObForkTableUtil::collect_complete_domain_index_schemas(
     if (complete_index_schema_map.created()) {
       if (OB_FAIL(complete_index_schema_map.clear())) {
       }
-    } else if (OB_FAIL(complete_index_schema_map.create(simple_index_infos.count() * 2 + 8,
-                                                        lib::ObLabel("ForkTableIdxMap")))) {
+    } else if (OB_FAIL(complete_index_schema_map.create(simple_index_infos.count() * 2 + 8))) {
     }
     for (int64_t i = 0; OB_SUCC(ret) && i < simple_index_infos.count(); ++i) {
       const ObTableSchema *index_schema = nullptr;

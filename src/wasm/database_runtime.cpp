@@ -129,7 +129,7 @@ int main(int argc, char **argv)
   // engine keeps its files in the seekdb directory (OPFS_DIRECTORY in
   // runtime-host.mjs), the only one that clearing persistent storage removes.
   if (!directory("/storage") || !directory("/storage/seekdb") || chdir("/storage/seekdb") != 0) return 1;
-  for (const char *path : {"run", "log", "etc"}) if (!directory(path)) return 1;
+  for (const char *path : {"run", "etc"}) if (!directory(path)) return 1;
   observer::ObServerOptions options;
   options.embedded_ = true;
   options.nodaemon_ = true;

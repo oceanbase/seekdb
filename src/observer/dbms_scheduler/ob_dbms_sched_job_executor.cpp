@@ -345,7 +345,7 @@ int ObDBMSSchedJobExecutor::run_dbms_sched_job(uint64_t job_id, const ObString &
 {
   int ret = OB_SUCCESS;
   ObDBMSSchedJobInfo job_info;
-  ObArenaAllocator allocator("DBMSSchedTmp");
+  ObArenaAllocator allocator;
 
   THIS_WORKER.set_timeout_ts(INT64_MAX);
 
@@ -390,7 +390,7 @@ int ObDBMSSchedJobExecutor::run_dbms_sched_job(uint64_t job_id, const ObString &
 int ObDBMSSchedJobExecutor::run_timer_driven_dbms_sched_job(const ObString &job_name)
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator allocator("TimerSchedJob");
+  ObArenaAllocator allocator;
   ObDBMSSchedJobInfo job_info;
   THIS_WORKER.set_timeout_ts(INT64_MAX);
   if (OB_UNLIKELY(!inited_)) {

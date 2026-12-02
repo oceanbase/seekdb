@@ -463,7 +463,7 @@ const char *ObSysVarEnableOptimizerRowgoal::ENABLE_OPTIMIZER_ROWGOAL_NAMES[] = {
 };
 
 ObSysVarFactory::ObSysVarFactory()
-  : allocator_(ObMemAttr(ObModIds::OB_COMMON_SYS_VAR_FAC)),
+  : allocator_(ObMemAttr()),
     store_(nullptr), store_buf_(nullptr), all_sys_vars_created_(false)
 {
 }

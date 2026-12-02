@@ -63,7 +63,7 @@ int ObExprVecIVFPQCenterVector::generate_pq_center_vector(
     expr_datum.set_null();
   } else if (4 == expr.arg_cnt_) {
     // for pq centroid table, return residual vector
-    common::ObArenaAllocator tmp_allocator("IVFPQExprPQCVec", OB_MALLOC_NORMAL_BLOCK_SIZE);
+    common::ObArenaAllocator tmp_allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
     ObTableID table_id;
     ObTabletID tablet_id;
     share::ObVectorIndexDistAlgorithm dis_algo = share::VIDA_MAX;

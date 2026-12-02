@@ -126,7 +126,7 @@ int ObTableEstimator::estimate_multi_scan_row_count(
         if (OB_FAIL((static_cast<memtable::ObMemtable *>(current_table))
                         ->get_split_ranges(input_range, sub_range_cnt, store_ranges))) {
         } else if (store_ranges.count() > 1) {
-          common::ObArenaAllocator allocator("OB_STORAGE_EST", OB_MALLOC_NORMAL_BLOCK_SIZE);
+          common::ObArenaAllocator allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
           for (int64_t i = 0; OB_SUCC(ret) && i < store_ranges.count(); ++i) {
             ObPartitionEst sub_cost;
             ObDatumRange datum_range;

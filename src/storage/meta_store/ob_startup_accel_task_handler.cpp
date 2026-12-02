@@ -37,8 +37,7 @@ ObStartupAccelTaskHandler::~ObStartupAccelTaskHandler()
 int ObStartupAccelTaskHandler::init()
 {
   int ret = OB_SUCCESS;
-  ObMemAttr mem_attr = ObMemAttr("StartupTask",
-                                 ObCtxIds::DEFAULT_CTX_ID);
+  ObMemAttr mem_attr = ObMemAttr(ObCtxIds::DEFAULT_CTX_ID);
   if (is_inited_) {
     ret = OB_INIT_TWICE;
     LOG_WARN("ObStartupAccelTaskHandler has already been inited", K(ret));

@@ -242,7 +242,7 @@ class ObMultiKmeansExecutor : public ObKmeansExecutor
 {
 public:
   ObMultiKmeansExecutor(ObIvfMemContext &ivf_build_mem_ctx) : ObKmeansExecutor(ivf_build_mem_ctx), pq_m_size_(0) {
-    algos_.set_attr(ObMemAttr("MKmeansExu"));
+    algos_.set_attr(ObMemAttr());
   }
   virtual ~ObMultiKmeansExecutor();
   virtual int init(

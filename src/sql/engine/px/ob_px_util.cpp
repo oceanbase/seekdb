@@ -23,7 +23,6 @@
 #include "share/schema/ob_part_mgr_util.h"
 #include "sql/engine/px/ob_dfo_scheduler.h"
 
-
 using namespace oceanbase::common;
 using namespace oceanbase::sql;
 using namespace oceanbase::sql::dtl;
@@ -51,7 +50,7 @@ ObBaseOrderMap::~ObBaseOrderMap()
 int ObBaseOrderMap::init(int64_t count)
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(map_.create(count, ObModIds::OB_SQL_PX))) {
+  if (OB_FAIL(map_.create(count))) {
   }
   return ret;
 }
@@ -124,7 +123,6 @@ int ObPxSqcDistributionUtil::alloc_by_data_distribution(const ObIArray<TableAcce
   }
   return ret;
 }
-
 
 int ObPxSqcDistributionUtil::build_dynamic_partition_access_plan(common::ObIArray<const ObTableScanSpec *> &scan_ops,
       const ObIArray<TableAccessPlan> *table_access_plans, ObDfo &dfo)
@@ -307,7 +305,6 @@ int ObPxSqcDistributionUtil::find_dml_ops_inner(common::ObIArray<const ObTableMo
   return ret;
 }
 
-
 int ObPxSqcDistributionUtil::build_dfo_sqc(ObExecContext &ctx,
                                       const DASRuntimeTabletList &accesses,
                                       ObDfo &dfo)
@@ -342,7 +339,6 @@ int ObPxSqcDistributionUtil::build_dfo_sqc(ObExecContext &ctx,
   }
   return ret;
 }
-
 
 int ObPxSqcDistributionUtil::alloc_by_temp_child_distribution(ObExecContext &exec_ctx,
                                                          ObDfo &dfo)
@@ -540,7 +536,6 @@ int ObPxSqcDistributionUtil::find_reference_child(ObDfo &parent, ObDfo *&referen
   return ret;
 }
 
-
 int ObPxSqcDistributionUtil::get_access_partition_order(
   ObDfo &dfo,
   const ObOpSpec *phy_op,
@@ -720,7 +715,6 @@ int ObPxSqcDistributionUtil::set_sqc_tablet_accesses(
   return ret;
 }
 
-
 // used to fast lookup from phy partition id to partition order(index)
 // for a range partition, the greater the range, the greater the partition_index
 // for a hash partition, the index means nothing
@@ -740,7 +734,6 @@ int ObPxSqcDistributionUtil::build_tablet_idx_map(ObSqlExecutorCtx &task_exec_ct
   }
   return ret;
 }
-
 
 class ObPXTabletOrderIndexCmp
 {
@@ -869,7 +862,7 @@ int ObPxSqcDistributionUtil::build_tablet_idx_map(
   int64_t tablet_idx = 0;
   if (OB_ISNULL(table_schema)) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(idx_map.create(table_schema->get_all_part_num(), "TabletOrderIdx"))) {
+  } else if (OB_FAIL(idx_map.create(table_schema->get_all_part_num()))) {
   } else if (is_virtual_table(table_schema->get_table_id())) {
     // Distributed virtual tables expose a single schema partition while workers may use
     // distinct logical partition ids. Map each logical id directly to its array position.
@@ -1114,7 +1107,6 @@ int64_t ObPxTreeSerializer::get_serialize_op_input_size(
   return len;
 }
 
-
 int64_t ObPxTreeSerializer::get_serialize_op_input_tree_size(
   const ObOpSpec &op_spec,
   ObOpKitStore &op_kit_store,
@@ -1299,7 +1291,6 @@ int ObPxChannelUtil::unlink_ch_set(dtl::ObDtlChSet &ch_set, ObDtlFlowControl *df
   return ret;
 }
 
-
 int ObPxChannelUtil::flush_rows(common::ObIArray<dtl::ObDtlChannel*> &channels)
 {
   int ret = OB_SUCCESS;
@@ -1316,7 +1307,6 @@ int ObPxChannelUtil::flush_rows(common::ObIArray<dtl::ObDtlChannel*> &channels)
   }
   return ret;
 }
-
 
 int ObPxChannelUtil::sqcs_channles_asyn_wait(ObIArray<ObPxSqcMeta> &sqcs)
 {
@@ -1495,8 +1485,6 @@ double ObPxSqcUtil::get_sqc_est_worker_ratio(ObExecContext *exec_ctx)
   return ratio;
 }
 
-
-
 int64_t ObPxSqcUtil::get_total_partition_count(ObExecContext *exec_ctx)
 {
   int64_t total_part_cnt = 1;
@@ -1534,7 +1522,6 @@ uint64_t ObPxSqcUtil::get_plan_id(ObExecContext *exec_ctx)
   }
   return plan_id;
 }
-
 
 uint64_t ObPxSqcUtil::get_exec_id(ObExecContext *exec_ctx)
 {
@@ -1864,7 +1851,6 @@ int ObSlaveMapUtil::build_pkey_affinitized_ch_mn_map(ObDfo &parent,
   }
   return ret;
 }
-
 
 int ObSlaveMapUtil::build_pkey_random_ch_mn_map(ObDfo &parent, ObDfo &child)
 {

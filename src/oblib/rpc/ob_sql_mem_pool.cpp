@@ -43,17 +43,16 @@ struct ObSqlMemPool::Page
   int64_t reserved_;
   char base_[];
 };
-static void* rpc_mem_pool_direct_alloc(const char* label, int64_t sz) {
-  ObMemAttr attr(label, common::ObCtxIds::DEFAULT_CTX_ID);
-  return common::ob_malloc(sz, attr);
+static void* rpc_mem_pool_direct_alloc(int64_t sz) {
+  return common::ob_malloc(sz, ObMemAttr(common::ObCtxIds::DEFAULT_CTX_ID));
 }
 static void rpc_mem_pool_direct_free(void* p) { common::ob_free(p); }
-static ObSqlMemPool::Page* rpc_mem_pool_create_page(const char* label, int64_t sz, int64_t cache_sz = ObSqlMemPool::RPC_POOL_PAGE_SIZE) {
+static ObSqlMemPool::Page* rpc_mem_pool_create_page(int64_t sz, int64_t cache_sz = ObSqlMemPool::RPC_POOL_PAGE_SIZE) {
   if (sz < 0 || cache_sz < 0 || sz > INT64_MAX - static_cast<int64_t>(sizeof(ObSqlMemPool::Page))) {
     return nullptr;
   }
   const int64_t alloc_sz = std::max(static_cast<int64_t>(sizeof(ObSqlMemPool::Page)) + sz, cache_sz);
-  ObSqlMemPool::Page* page = (typeof(page))rpc_mem_pool_direct_alloc(label, alloc_sz);
+  ObSqlMemPool::Page* page = (typeof(page))rpc_mem_pool_direct_alloc(alloc_sz);
   if (OB_ISNULL(page)) {
     LOG_WARN_RET(common::OB_ALLOCATE_MEMORY_FAILED, "rpc memory pool alloc memory failed", K(sz), K(alloc_sz));
   } else {
@@ -68,16 +67,16 @@ static void rpc_mem_pool_destroy_page(ObSqlMemPool::Page* page) {
   }
 }
 
-ObSqlMemPool* ObSqlMemPool::create(const char* label, int64_t req_sz, int64_t cache_sz)
+ObSqlMemPool* ObSqlMemPool::create(int64_t req_sz, int64_t cache_sz)
 {
   Page* page = nullptr;
   ObSqlMemPool* pool = nullptr;
   if (req_sz < 0 || req_sz > INT64_MAX - static_cast<int64_t>(sizeof(ObSqlMemPool))) {
     return nullptr;
   }
-  if (OB_NOT_NULL(page = rpc_mem_pool_create_page(label, req_sz + sizeof(ObSqlMemPool), cache_sz))) {
+  if (OB_NOT_NULL(page = rpc_mem_pool_create_page(req_sz + sizeof(ObSqlMemPool), cache_sz))) {
     if (OB_NOT_NULL(pool = (typeof(pool))page->alloc(sizeof(ObSqlMemPool)))) {
-      new(pool)ObSqlMemPool(label); // can not be null
+      new(pool)ObSqlMemPool(); // can not be null
       // This page also owns the pool object. Reuse may release its payload,
       // but subsequent allocations must not overwrite the pool itself.
       page->reserve_prefix();
@@ -94,7 +93,7 @@ void* ObSqlMemPool::alloc(int64_t sz)
   void* ret = NULL;
   Page* page = NULL;
   if (NULL != last_ && NULL != (ret = last_->alloc(sz))) {
-  } else if (NULL == (page = rpc_mem_pool_create_page(mem_label_, sz))) {
+  } else if (NULL == (page = rpc_mem_pool_create_page(sz))) {
   } else {
     ret = page->alloc(sz);
     add_page(page);

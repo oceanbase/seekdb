@@ -47,7 +47,6 @@ int ObRow2ExprsProjector::init(const sql::ObExprPtrIArray &exprs,
       }
     }
 
-
     if (OB_FAIL(ret)) {
     } else if (OB_FAIL(outputs_.prepare_allocate(exprs.count()))) {
     } else {

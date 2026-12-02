@@ -72,7 +72,7 @@ struct ObFormatedJsonPrinter
   DECLARE_TO_STRING{
     int64_t pos = 0;
     int ret = common::OB_SUCCESS;
-    common::ObArenaAllocator allocator(lib::ObLabel("FmtJsonPrint"));
+    common::ObArenaAllocator allocator;
     char *js_buf = NULL;
     if (NULL == obj_) {
       BUF_PRINTF("NULL");

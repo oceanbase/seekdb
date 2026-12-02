@@ -107,7 +107,7 @@ int ObPxMSReceiveOp::inner_open()
 {
   int ret = OB_SUCCESS;
   lib::ContextParam param;
-  param.set_mem_attr("PxMsReceiveOp",
+  param.set_mem_attr(
         ObCtxIds::WORK_AREA)
       .set_malloc_backing(get_workarea_backing_allocator());
   if (OB_FAIL(ObPxReceiveOp::inner_open())) {
@@ -474,7 +474,7 @@ int ObPxMSReceiveOp::GlobalOrderInput::create_chunk_datum_store(
   } else if (OB_ISNULL(buf)) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else {
-    row_store = new (buf) ObChunkDatumStore("PxMSRecvGlobal");
+    row_store = new (buf) ObChunkDatumStore();
     // TODO: llongzhong.wlz Here should use a parameter to control the amount of data stored in row_store, or let SQL memory management control automatically
     int64_t mem_limit = 0;
     row_store->set_allocator(*alloc_);
@@ -482,7 +482,6 @@ int ObPxMSReceiveOp::GlobalOrderInput::create_chunk_datum_store(
     row_store->set_io_event_observer(io_event_observer_);
     if (OB_FAIL(row_store->init(mem_limit,
                               ObCtxIds::WORK_AREA,
-                              "PxMSRecvGlobal",
                               true))) {
       ctx.get_allocator().free(buf);
       row_store = nullptr;
@@ -523,7 +522,6 @@ int ObPxMSReceiveOp::GlobalOrderInput::add_row(
         if (OB_FAIL(add_row_store_->init(
           mem_limit,
           ObCtxIds::WORK_AREA,
-          "PxMSRecvGlobal",
           true))) {
         } else if (OB_FAIL(add_row_reader_->init(add_row_store_))) {
         }
@@ -659,7 +657,6 @@ int ObPxMSReceiveOp::new_local_order_input(MergeSortInput *&out_msi)
     local_input->datum_store_.set_io_event_observer(&io_event_observer_);
     if (OB_FAIL(local_input->datum_store_.init(0,
                               ObCtxIds::WORK_AREA,
-                              "PxMSRecvLocal",
                               true))) {
     } else if (FALSE_IT(local_input->datum_store_.set_dir_id(sql_mem_processor_.get_dir_id()))) {
     } else if (OB_FAIL(merge_inputs_.push_back(local_input))) {

@@ -41,7 +41,7 @@ ObMergeJoinOp::ObMergeJoinOp(ObExecContext &exec_ctx, const ObOpSpec &spec, ObOp
   : ObJoinOp(exec_ctx, spec, input),
     state_(JS_JOIN_BEGIN),
     mem_context_(NULL),
-    right_cache_(ObModIds::OB_SQL_MERGE_JOIN),
+    right_cache_(),
     stored_row_(NULL),
     stored_row_idx_(-1),
     empty_cache_iter_side_(ITER_BOTH),
@@ -134,8 +134,8 @@ int ObMergeJoinOp::inner_open()
   } else if (OB_FAIL(init_mem_context())) {
   } else if (MY_SPEC.is_vectorized()) {
     
-    match_groups_.set_attr(ObMemAttr("SqlMJGroups"));
-    output_cache_.set_attr(ObMemAttr("SqlMJOutput"));
+    match_groups_.set_attr(ObMemAttr());
+    output_cache_.set_attr(ObMemAttr());
     const ObIArray<ObMergeJoinSpec::EqualConditionInfo> &equal_cond_infos =
                                                           MY_SPEC.equal_cond_infos_;
     const int64_t left_width = left_->get_spec().width_;
@@ -170,9 +170,7 @@ int ObMergeJoinOp::inner_open()
                                           MY_SPEC.type_,
                                           MY_SPEC.id_,
                                           &ctx_))) {
-      } else if (OB_FAIL(right_cache_.init(UINT64_MAX,
-                                    ObCtxIds::WORK_AREA,
-                                    ObModIds::OB_SQL_MERGE_JOIN))) {
+      } else if (OB_FAIL(right_cache_.init(UINT64_MAX, ObCtxIds::WORK_AREA))) {
       } else {
         right_cache_.set_allocator(mem_context_->get_malloc_allocator());
         right_cache_.set_callback(&sql_mem_processor_);
@@ -762,7 +760,7 @@ int ObMergeJoinOp::init_mem_context()
     ObSQLSessionInfo *session = ctx_.get_my_session();
     
     lib::ContextParam param;
-    param.set_mem_attr(ObModIds::OB_SQL_MERGE_JOIN,
+    param.set_mem_attr(
                         ObCtxIds::WORK_AREA)
       .set_malloc_backing(get_workarea_backing_allocator())
       .set_properties(lib::USE_TL_PAGE_OPTIONAL);
@@ -849,9 +847,7 @@ int ObMergeJoinOp::ChildBatchFetcher::init(
   // In that case, child return 1 row at a time, set local batch default 1
   batch_size_ =
       child->get_spec().max_batch_size_ == 0 ? 1 : child->get_spec().max_batch_size_;
-  if (OB_FAIL(datum_store_.init(0,
-                                ObCtxIds::WORK_AREA,
-                                ObModIds::OB_SQL_MERGE_JOIN))) {
+  if (OB_FAIL(datum_store_.init(0, ObCtxIds::WORK_AREA))) {
   } else if (OB_FAIL(brs_holder_.init(*all_exprs_, merge_join_op_.eval_ctx_))) {
   } else if (OB_FAIL(equal_param_idx_.init(equal_cond_infos.count()))) {
   } else if (OB_ISNULL(merge_join_op_.mem_context_)) {

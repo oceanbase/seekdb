@@ -113,7 +113,7 @@ public:
   ObTxCtx()
       : ObTransCtx(),
         common::ObLink(),
-        is_inited_(false), mt_ctx_(), reserve_allocator_("PartCtx"),
+        is_inited_(false), mt_ctx_(), reserve_allocator_(),
         exec_info_(reserve_allocator_),
         mds_cache_(reserve_allocator_),
         has_async_index_redo_(false),

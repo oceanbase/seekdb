@@ -219,7 +219,7 @@ int ObDbmsStats::gather_schema_stats(ObExecContext &ctx, ParamStore &params, ObO
       do {
         need_retry = false;
         ObTableStatParam stat_param = global_param;
-        ObArenaAllocator tmp_alloc("OptStatGather", OB_MALLOC_NORMAL_BLOCK_SIZE);
+        ObArenaAllocator tmp_alloc(OB_MALLOC_NORMAL_BLOCK_SIZE);
         stat_param.allocator_ = &tmp_alloc;//use the temp allocator to free memory after gather stats.
         bool is_all_fast_gather = false;
         bool need_refresh_schema = false;
@@ -879,7 +879,7 @@ int ObDbmsStats::delete_schema_stats(ObExecContext &ctx, ParamStore &params, ObO
       LOG_USER_ERROR(OB_ERR_DBMS_STATS_PL,"retry delete schema stats is not allowed");
     } else if (OB_FAIL(get_all_table_ids_in_database(ctx, params.at(0), global_param, table_ids))) {
     } else {
-      ObArenaAllocator tmp_alloc("OptStatDelete", OB_MALLOC_NORMAL_BLOCK_SIZE);
+      ObArenaAllocator tmp_alloc(OB_MALLOC_NORMAL_BLOCK_SIZE);
       for (int64_t i = 0; OB_SUCC(ret) && i < table_ids.count(); ++i) {
         StatTable stat_table;
         stat_table.database_id_ = global_param.db_id_;
@@ -1304,7 +1304,7 @@ int ObDbmsStats::export_schema_stats(ObExecContext &ctx, ParamStore &params, ObO
                                         helper.convert(stat_table_param.tab_name_));
     } else if (!params.at(2).is_null() && OB_FAIL(params.at(2).get_varchar((stat_table_param.stat_id_)))) {
     } else {
-      ObArenaAllocator tmp_alloc("OptStatExport", OB_MALLOC_NORMAL_BLOCK_SIZE);
+      ObArenaAllocator tmp_alloc(OB_MALLOC_NORMAL_BLOCK_SIZE);
       for (int64_t i = 0; OB_SUCC(ret) && i < table_ids.count(); ++i) {
         StatTable stat_table;
         stat_table.database_id_ = global_param.db_id_;
@@ -1607,7 +1607,7 @@ int ObDbmsStats::import_schema_stats(ObExecContext &ctx, ParamStore &params, ObO
                                         helper.convert(stat_table_param.tab_name_));
     } else if (!params.at(2).is_null() && OB_FAIL(params.at(2).get_varchar(stat_table_param.stat_id_))) {
     } else {
-      ObArenaAllocator tmp_alloc("OptStatImport", OB_MALLOC_NORMAL_BLOCK_SIZE);
+      ObArenaAllocator tmp_alloc(OB_MALLOC_NORMAL_BLOCK_SIZE);
       for (int64_t i = 0; OB_SUCC(ret) && i < table_ids.count(); ++i) {
         StatTable stat_table;
         stat_table.database_id_ = global_param.db_id_;
@@ -1872,7 +1872,7 @@ int ObDbmsStats::lock_schema_stats(sql::ObExecContext &ctx,
                                                 stat_type_str))) {
     } else if (OB_FAIL(parse_stat_type(stat_type_str, global_param.stattype_))) {
     } else {
-      ObArenaAllocator tmp_alloc("OptStatLock", OB_MALLOC_NORMAL_BLOCK_SIZE);
+      ObArenaAllocator tmp_alloc(OB_MALLOC_NORMAL_BLOCK_SIZE);
       for (int64_t i = 0; OB_SUCC(ret) && i < table_ids.count(); ++i) {
         StatTable stat_table;
         stat_table.database_id_ = global_param.db_id_;
@@ -2054,7 +2054,7 @@ int ObDbmsStats::unlock_schema_stats(sql::ObExecContext &ctx,
                                                 stat_type_str))) {
     } else if (OB_FAIL(parse_stat_type(stat_type_str, global_param.stattype_))) {
     } else {
-      ObArenaAllocator tmp_alloc("OptStatUnlock", OB_MALLOC_NORMAL_BLOCK_SIZE);
+      ObArenaAllocator tmp_alloc(OB_MALLOC_NORMAL_BLOCK_SIZE);
       for (int64_t i = 0; OB_SUCC(ret) && i < table_ids.count(); ++i) {
         StatTable stat_table;
         stat_table.database_id_ = global_param.db_id_;
@@ -2219,7 +2219,7 @@ int ObDbmsStats::restore_schema_stats(sql::ObExecContext &ctx,
     }
   }
   if (OB_SUCC(ret)) {
-    ObArenaAllocator tmp_alloc("OptStatRestore", OB_MALLOC_NORMAL_BLOCK_SIZE);
+    ObArenaAllocator tmp_alloc(OB_MALLOC_NORMAL_BLOCK_SIZE);
     for (int64_t i = 0; OB_SUCC(ret) && i < table_ids.count(); ++i) {
       StatTable stat_table;
       stat_table.database_id_ = global_param.db_id_;
@@ -4151,7 +4151,7 @@ int ObDbmsStats::parse_size_clause(const peg::Node &clause, MethodOptSizeConf &s
       number::ObNumber nmb;
       int16_t precision = PRECISION_UNKNOWN_YET;
       int16_t scale = SCALE_UNKNOWN_YET;
-      ObArenaAllocator calc_buf(ObModIds::OB_SQL_PARSER);
+      ObArenaAllocator calc_buf;
       if (OB_FAIL(nmb.from(syntax_text(literal.text).ptr(), static_cast<int32_t>(literal.text.size()),
                            calc_buf, &precision, &scale))) {
       } else if (OB_FAIL(nmb.extract_valid_int64_with_round(value))) {
@@ -4262,7 +4262,7 @@ int ObDbmsStats::get_part_ids_from_schema(const ObTableSchema *table_schema,
       ObSEArray<PartInfo, 4> dummy_subpart_infos;
       ObSEArray<int64_t, 4> part_ids;
       ObSEArray<int64_t, 4> subpart_ids;
-      ObArenaAllocator tmp_alloc("GetPartIds");
+      ObArenaAllocator tmp_alloc;
       if (OB_ISNULL(table_schema)) {
         ret = OB_ERR_UNEXPECTED;
       } else if (!table_schema->is_partitioned_table()) {
@@ -4849,7 +4849,6 @@ int ObDbmsStats::gather_database_table_stats(sql::ObExecContext &ctx,
   return ret;
 }
 
-
 int ObDbmsStats::do_gather_table_stats(sql::ObExecContext &ctx,
                                        const int64_t table_id,
                                        const int64_t duration_time,
@@ -4925,9 +4924,9 @@ int ObDbmsStats::build_stat_table_by_async_table(sql::ObExecContext &ctx,
   const int64_t global_part_id = PARTITION_LEVEL_ZERO == table_schema.get_part_level() ? table_id : -1;
   bool is_locked = false;
   ObSEArray<PartInfo, 4> partition_infos;
-  ObArenaAllocator tmp_alloc("GetPartStale", OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator tmp_alloc(OB_MALLOC_NORMAL_BLOCK_SIZE);
   hash::ObHashMap<int64_t, ObPartitionStatInfo *> id_to_part_stat_map;
-  if (!id_to_part_stat_map.created() && OB_FAIL(id_to_part_stat_map.create(64, "partMap", "DBMS_STATS"))) {
+  if (!id_to_part_stat_map.created() && OB_FAIL(id_to_part_stat_map.create(64))) {
   } else if (OB_FAIL(ObBasicStatsEstimator::check_table_statistics_state(
                  ctx, table_id, global_part_id, is_locked, stat_table.partition_stat_infos_))) {
   } else if (is_locked) {
@@ -5053,7 +5052,7 @@ int ObDbmsStats::get_partition_table_stale_percent(sql::ObExecContext &ctx,
   int64_t inc_modified_count = 0;
   int64_t row_cnt = 0;
   ObSEArray<PartInfo, 4> partition_infos;
-  ObArenaAllocator tmp_alloc("GetPartStale", OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator tmp_alloc(OB_MALLOC_NORMAL_BLOCK_SIZE);
   if (OB_UNLIKELY(!table_schema.is_user_table() || -1 != global_part_id)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (stat_table.partition_stat_infos_.empty()) {
@@ -5096,7 +5095,7 @@ int ObDbmsStats::gather_table_stats_with_default_param(ObExecContext &ctx,
                                                        ObOptStatTaskInfo &task_info)
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator tmp_alloc("OptStatGather", OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator tmp_alloc(OB_MALLOC_NORMAL_BLOCK_SIZE);
   ObTableStatParam stat_param;
   stat_param.allocator_ = &tmp_alloc;
   stat_param.db_id_ = stat_table.database_id_;
@@ -5349,7 +5348,7 @@ int ObDbmsStats::get_table_stale_percent_threshold(ObMySQLProxy *mysql_proxy,
   ObObj result;
   ObTableStatParam param;
   ObString opt_name("STALE_PERCENT");
-  ObArenaAllocator tmp_alloc("OptStatPrefs", OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator tmp_alloc(OB_MALLOC_NORMAL_BLOCK_SIZE);
   if (OB_FAIL(ObDbmsStatsPreferences::get_prefs(mysql_proxy, tmp_alloc, table_id,
                                                 opt_name, result))) {
   } else if (!result.is_null()) {
@@ -5664,7 +5663,6 @@ int ObDbmsStats::init_column_group_stat_param(const share::schema::ObTableSchema
   UNUSED(table_schema);
   return ret;
 }
-
 
 //Avoid holding schema guard for a long time to caused dynamic leakage of schema memory, we need refresh runtime schema guard
 int ObDbmsStats::refresh_runtime_schema_guard(ObExecContext &ctx)
@@ -6259,7 +6257,6 @@ int ObDbmsStats::adjust_async_gather_stat_option(ObExecContext &ctx,
         }
       }
     }
-
 
     if (OB_SUCC(ret)) {
       if (OB_FAIL(param.part_infos_.assign(new_part_infos))) {

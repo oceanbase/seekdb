@@ -2816,7 +2816,7 @@ int ObTxCtx::prepare_big_segment_submit_(ObTxLogCb *segment_cb,
     TRANS_LOG(WARN, "inactive segment buf", K(ret), K(big_segment_info_), KPC(this));
   } else if (OB_NOT_NULL(big_segment_info_.submit_log_cb_template_)) {
   } else if (OB_ISNULL(big_segment_info_.submit_log_cb_template_ = static_cast<ObTxLogCb *>(
-                           share::server_malloc(sizeof(ObTxLogCb), "BigSegmentCb")))) {
+                           share::server_malloc(sizeof(ObTxLogCb))))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
     TRANS_LOG(WARN, "alloc log cb template for big segment failed", K(ret), K(big_segment_info_));
   } else if (OB_FALSE_IT(new (big_segment_info_.submit_log_cb_template_) ObTxLogCb())) {
@@ -3354,7 +3354,7 @@ int ObTxCtx::iter_next_log_for_replay(ObTxLogBlock &log_block,
       ret = OB_SUCCESS;
       if (OB_ISNULL(big_segment_info_.submit_log_cb_template_)) {
         if (OB_ISNULL(big_segment_info_.submit_log_cb_template_ = static_cast<ObTxLogCb *>(
-                          share::server_malloc(sizeof(ObTxLogCb), "BigSegmentCb")))) {
+                          share::server_malloc(sizeof(ObTxLogCb))))) {
           ret = OB_ALLOCATE_MEMORY_FAILED;
           TRANS_LOG(WARN, "alloc log cb template for big segment failed", K(ret), K(log_scn),
                     K(big_segment_info_));
@@ -4687,7 +4687,7 @@ int ObTxCtx::submit_multi_data_source_(ObTxLogBlock &log_block)
       // this depend insert tx op and move from mds_cache process when mds redo log callback
       } else if (OB_FAIL(ctx_tx_data_.reserve_tx_op_space(mds_cache_.count()))) {
       } else if (OB_FAIL(ls_tx_ctx_mgr_->get_tx_table()->alloc_tx_data(log_cb->get_tx_data_guard(), true, INT64_MAX))) {
-      } else if (OB_ISNULL(tmp_buf = server_malloc(sizeof(ObTxOpArray), "ObTxOpArray"))) {
+      } else if (OB_ISNULL(tmp_buf = server_malloc(sizeof(ObTxOpArray)))) {
         ret = OB_ALLOCATE_MEMORY_FAILED;
         TRANS_LOG(WARN, "alloc memory failed", KR(ret), KPC(this));
       } else if (FALSE_IT(new (tmp_buf) ObTxOpArray())) {

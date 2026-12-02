@@ -45,8 +45,8 @@ ObWkbConstIterator<T, O>::ObWkbConstIterator(const self& iter, bool do_array_ass
 {
   int ret = OB_SUCCESS; // for log
   if (iter.offsets_ptr_ != nullptr && do_array_assign) {
-    ObMemAttr mem_attr("GeoWkbIter");
-    void *buf = ob_malloc(sizeof(ObWkbIterOffsetArray), mem_attr);
+    ObMemAttr mem_attr;
+    void *buf = ob_malloc(sizeof(ObWkbIterOffsetArray));
     if (nullptr == buf || nullptr == (offsets_ptr_ = new(buf) ObWkbIterOffsetArray(*iter.offsets_ptr_))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
       COMMON_LOG(WARN, "allocate memory for hashmap failed", K(ret));
@@ -57,7 +57,7 @@ ObWkbConstIterator<T, O>::ObWkbConstIterator(const self& iter, bool do_array_ass
 template<typename T, typename O>
 ObWkbConstIterator<T, O>::~ObWkbConstIterator()
 {
-  OB_DELETE(ObWkbIterOffsetArray, "GeoWkbIter", offsets_ptr_);
+  OB_DELETE(ObWkbIterOffsetArray, offsets_ptr_);
 }
 
 // shift iter interface
@@ -99,14 +99,14 @@ const typename ObWkbConstIterator<T, O>::self& ObWkbConstIterator<T, O>::operato
   owner_ = iter.owner_;
   diff_info_ = iter.diff_info_;
   if (iter.offsets_ptr_ == nullptr) {
-    OB_DELETE(ObWkbIterOffsetArray, "GeoWkbIter", offsets_ptr_);
+    OB_DELETE(ObWkbIterOffsetArray, offsets_ptr_);
   } else {
     if (iter.offsets_ptr_ != nullptr) {
       *iter.offsets_ptr_ = *iter.offsets_ptr_;
     } else {
       int ret = OB_SUCCESS; // for log
-      ObMemAttr mem_attr("GeoWkbIter");
-      void *buf = ob_malloc(sizeof(ObWkbIterOffsetArray), mem_attr);
+      ObMemAttr mem_attr;
+      void *buf = ob_malloc(sizeof(ObWkbIterOffsetArray));
       if (nullptr == buf || nullptr == (offsets_ptr_ = new(buf) ObWkbIterOffsetArray(*iter.offsets_ptr_))) {
         ret = OB_ALLOCATE_MEMORY_FAILED;
         COMMON_LOG(WARN, "allocate memory for hashmap failed", K(ret), KP(iter.offsets_ptr_));
@@ -334,8 +334,8 @@ void ObWkbUtils::get_sub_addr_common(const T& obj,
   INIT_SUCC(ret);
   bool enable_offset_info = true;
   if (offsets == nullptr) {
-    ObMemAttr mem_attr("GeoWkbIter");
-    void *buf = ob_malloc(sizeof(ObWkbIterOffsetArray), mem_attr);
+    ObMemAttr mem_attr;
+    void *buf = ob_malloc(sizeof(ObWkbIterOffsetArray));
     if (nullptr == buf || nullptr == (offsets = new(buf) ObWkbIterOffsetArray())) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
       // allocate memory failed, can't maintain ObWkbIterOffsetArray

@@ -32,7 +32,7 @@ ObMdsMinorFilter::ObMdsMinorFilter()
   : ObICompactionFilter(),
     is_inited_(false),
     last_major_snapshot_(0),
-    allocator_(ObMemAttr("MdsMinorFilter"))
+    allocator_(ObMemAttr())
 {
 }
 

@@ -634,7 +634,7 @@ int ObStorageSchema::generate_column_array(const ObTableSchema &input_schema)
   // build column schema map
   common::hash::ObHashMap<uint64_t, uint64_t> tmp_map; // column_id -> index
 
-  if (OB_FAIL(tmp_map.create(input_schema.get_column_count(), "StorageSchema"))) {
+  if (OB_FAIL(tmp_map.create(input_schema.get_column_count()))) {
   } else if (OB_FAIL(input_schema.check_column_array_sorted_by_column_id(true/*skip_rowkey*/))) {
   }
 
@@ -900,7 +900,7 @@ int ObStorageSchema::get_column_default_checksums(
   } else {
     // build column schema map
     common::hash::ObHashMap<uint64_t, uint64_t> tmp_map; // column_id -> index
-    if (OB_FAIL(tmp_map.create(column_array_.count(), "StorageSchema"))) {
+    if (OB_FAIL(tmp_map.create(column_array_.count()))) {
     }
     for (int i = 0; OB_SUCC(ret) && i < column_array_.count(); ++i) {
       if (OB_FAIL(tmp_map.set_refactored(common::OB_APP_MIN_COLUMN_ID + i, i))) {

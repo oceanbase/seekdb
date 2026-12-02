@@ -165,7 +165,7 @@ public:
         task_status_(),
         sys_task_id_(),
         in_thread_pool_(false),
-        allocator_(ObMemAttr("VecIdxTaskCtx")), // set after init
+        allocator_(ObMemAttr()), // set after init
         extra_data_()
   {}
   virtual ~ObVecIndexAsyncTaskCtx();
@@ -199,8 +199,8 @@ class ObVecIndexAsyncTaskOption
 {
 public:
   ObVecIndexAsyncTaskOption() : 
-    mem_attr_("VecIdxATaskCtx"),
-    allocator_(mem_attr_), 
+    mem_attr_(),
+    allocator_(),
     processing_task_cnt_(0),
     stop_(false)
   {
@@ -273,7 +273,7 @@ public:
         vec_idx_mgr_(nullptr),
         old_adapter_(nullptr),
         mem_attr_(mem_attr),
-        allocator_(ObMemAttr("VecIdxASyTask")),
+        allocator_(ObMemAttr()),
         all_finished_(false)
   {}
   virtual ~ObVecIndexIAsyncTask() {}
@@ -334,7 +334,7 @@ class ObVecIndexAsyncTask : public ObVecIndexIAsyncTask
 {
 public:
   ObVecIndexAsyncTask() 
-      : ObVecIndexIAsyncTask(ObMemAttr("VecIdxASyTask"))
+      : ObVecIndexIAsyncTask(ObMemAttr())
   {
   }
   virtual ~ObVecIndexAsyncTask() {}

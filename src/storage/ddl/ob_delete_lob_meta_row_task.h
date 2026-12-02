@@ -40,7 +40,7 @@ public:
     row_store_type_(common::ENCODING_ROW_STORE), schema_version_(0), 
     snapshot_version_(0), task_id_(0), execution_id_(-1), tablet_task_id_(0), delete_lob_meta_ret_(common::OB_SUCCESS),
     data_format_version_(0),
-    allocator_("CompleteDataPar", OB_MALLOC_NORMAL_BLOCK_SIZE)
+    allocator_(OB_MALLOC_NORMAL_BLOCK_SIZE)
   {}
   ~ObDeleteLobMetaRowParam() { destroy(); }
   int init(const obcall::ObDDLLocalBuildArg &arg);

@@ -53,7 +53,7 @@ int ObTimeZoneInfoManager::init()
   if (OB_UNLIKELY(inited_)) {
     ret = OB_INIT_TWICE;
   } else {
-    ObMemAttr attr("TZInfoMgrMap");
+    ObMemAttr attr;
     if (OB_FAIL(tz_info_map_.init(attr))) {
     } else {
       inited_ = true;
@@ -163,7 +163,7 @@ int ObTimeZoneInfoManager::set_tz_info_map(ObTimeZoneInfoPos *&stored_tz_info,
   ObTimeZoneInfoPos *tz_pos_value = NULL;
   ObTZNameIDInfo *name_id_value = NULL;
   bool is_equal = false;
-  lib::ObMemAttr attr1("TZInfoArray");
+  lib::ObMemAttr attr1;
   if (NULL == stored_tz_info) {
     if (OB_ISNULL(tz_pos_value = op_alloc(ObTimeZoneInfoPos))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
@@ -247,7 +247,7 @@ int ObTimeZoneInfoManager::calc_tz_info_offsets(ObTZInfoMap &tz_info_map)
   if (OB_ISNULL(tz_info_map.id_map_)) {
     ret = OB_NOT_INIT;
   } else {
-    ObMemAttr attr("TZInfoMgrMap");
+    ObMemAttr attr;
     if (tz_info_map.offset_map_buf_.created()) {
       tz_info_map.offset_map_buf_.clear();
     } else if (OB_FAIL(tz_info_map.offset_map_buf_.create(ObTZInfoMap::TZ_OFFSET_BUCKET_NUM, attr))) {

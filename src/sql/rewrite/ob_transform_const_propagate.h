@@ -30,7 +30,7 @@ class ObTransformConstPropagate : public ObTransformRule
 public:
   explicit ObTransformConstPropagate(ObTransformerCtx *ctx) : 
     ObTransformRule(ctx, TransMethod::POST_ORDER, T_REPLACE_CONST),
-    allocator_("ConstPropagate") {}
+    allocator_() {}
 
   virtual ~ObTransformConstPropagate();
 

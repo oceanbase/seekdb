@@ -176,7 +176,6 @@ struct ObRelationalTypeFunc<true, L_T, R_T>
     return eval_relational_with_expr_op<DatumCmp>(expr, ctx, expr_datum);
   }
 
-
   inline static int eval_batch(BATCH_EVAL_FUNC_ARG_DECL)
   {
     ObCmpOp cmp_op = ObExprCmpFuncsHelper::get_cmp_op(expr.type_);
@@ -219,7 +218,6 @@ struct ObRelationalStrFunc<true, CS_TYPE, WITH_END_SPACE>
   {
     return eval_relational_with_expr_op<DatumCmp>(expr, ctx, expr_datum);
   }
-
 
   // defined in ObRelationalExtraFunc
   // inline static int eval_batch(BATCH_EVAL_FUNC_ARG_DECL)
@@ -365,7 +363,6 @@ struct ObTextStrRelationEvalWrap {
   }
 };
 
-
 template<bool, ObCollationType CS_TYPE, bool WITH_END_SPACE>
 struct ObRelationalStrTextFunc{};
 
@@ -400,7 +397,6 @@ struct ObStrTextRelationEvalWrap {
            WITH_END_SPACE>::eval(expr, ctx, expr_datum);
   }
 };
-
 
 template<bool, bool HAS_LOB_HEADER>
 struct ObRelationalJsonFunc{};
@@ -571,7 +567,7 @@ struct ObRelationalExtraFunc
       int ret = OB_SUCCESS;
       ObString l_data;
       ObString r_data;
-      common::ObArenaAllocator allocator(ObModIds::OB_LOB_READER, OB_MALLOC_NORMAL_BLOCK_SIZE);
+      common::ObArenaAllocator allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
       ObTextStringIter l_instr_iter(ObLongTextType, cs_type, l.get_string(), true);
       ObTextStringIter r_instr_iter(ObLongTextType, cs_type, r.get_string(), true);
       if (OB_FAIL(l_instr_iter.init(0, &lob_options, &allocator))) {
@@ -611,7 +607,7 @@ struct ObRelationalExtraFunc
     {
       int ret = OB_SUCCESS;
       ObString l_data;
-      common::ObArenaAllocator allocator(ObModIds::OB_LOB_READER, OB_MALLOC_NORMAL_BLOCK_SIZE);
+      common::ObArenaAllocator allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
       ObTextStringIter l_instr_iter(ObLongTextType, cs_type, l.get_string(), true);
       if (OB_FAIL(l_instr_iter.init(0, &lob_options, &allocator))) {
       } else if (OB_FAIL(l_instr_iter.get_full_data(l_data))) {
@@ -648,7 +644,7 @@ struct ObRelationalExtraFunc
     {
       int ret = OB_SUCCESS;
       ObString r_data;
-      common::ObArenaAllocator allocator(ObModIds::OB_LOB_READER, OB_MALLOC_NORMAL_BLOCK_SIZE);
+      common::ObArenaAllocator allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
       ObTextStringIter r_instr_iter(ObLongTextType, cs_type, r.get_string(), true);
       if (OB_FAIL(r_instr_iter.init(0, &lob_options, &allocator))) {
       } else if (OB_FAIL(r_instr_iter.get_full_data(r_data))) {
@@ -686,7 +682,7 @@ struct ObRelationalExtraFunc
       int result = 0;
       ObString l_data;
       ObString r_data;
-      common::ObArenaAllocator allocator(ObModIds::OB_LOB_READER);
+      common::ObArenaAllocator allocator;
       ObTextStringIter l_instr_iter(ObJsonType, CS_TYPE_BINARY, l.get_string(), has_lob_header);
       ObTextStringIter r_instr_iter(ObJsonType, CS_TYPE_BINARY, r.get_string(), has_lob_header);
       if (OB_FAIL(l_instr_iter.init(0, &lob_options, &allocator))) {
@@ -735,7 +731,7 @@ struct ObRelationalExtraFunc
       int result = 0;
       ObString l_data;
       ObString r_data;
-      common::ObArenaAllocator allocator(ObModIds::OB_LOB_READER);
+      common::ObArenaAllocator allocator;
       ObTextStringIter l_instr_iter(ObJsonType, CS_TYPE_BINARY, l.get_string(), has_lob_header);
       ObTextStringIter r_instr_iter(ObJsonType, CS_TYPE_BINARY, r.get_string(), has_lob_header);
       if (OB_FAIL(l_instr_iter.init(0, &lob_options, &allocator))) {

@@ -56,7 +56,7 @@ int ObDBMSSchedJobMaster::init(common::ObMySQLProxy *sql_proxy,
           ) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(table_operator_.init(sql_proxy))) {
-  } else if (OB_FAIL(alive_jobs_.create(1024, ObMemAttr("DbmsSched_Job")))) {
+  } else if (OB_FAIL(alive_jobs_.create(1024, ObMemAttr()))) {
   } else if (OB_FAIL(thread_cond_.init(ObWaitEventIds::REENTRANT_THREAD_COND_WAIT))) {
   } else if (OB_ISNULL(ObCurTraceId::get())) {
     ret = OB_ERR_UNEXPECTED;
@@ -236,7 +236,7 @@ int ObDBMSSchedJobMaster::scheduler_job(ObDBMSSchedJobKey *job_key)
   CK (OB_LIKELY(job_key->is_valid()));
   if (OB_FAIL(ret)) {
   } else {
-    ObArenaAllocator allocator("DBMSSchedTmp");
+    ObArenaAllocator allocator;
     OZ (table_operator_.get_dbms_sched_job_info(
       job_key->get_job_id(), job_key->get_job_name(), allocator, job_info));
     const int64_t now = ObTimeUtility::current_time();
@@ -379,7 +379,7 @@ int ObDBMSSchedJobMaster::check_new_jobs()
 {
   int ret = OB_SUCCESS;
   ObSEArray<ObDBMSSchedJobInfo, 12> job_infos;
-  ObArenaAllocator allocator("DBMSSchedTmp");
+  ObArenaAllocator allocator;
   OZ (table_operator_.get_dbms_sched_job_infos_in_runtime(allocator, job_infos));
   OZ (register_new_jobs(job_infos));
   LOG_INFO("check new jobs", K(ret), K(job_infos));

@@ -38,8 +38,8 @@ class ObRawSEArray final
 {
 public:
   ObRawSEArray(int64_t block_size = OB_MALLOC_NORMAL_BLOCK_SIZE,
-            const BlockAllocatorT &alloc = BlockAllocatorT(ObModIds::OB_SE_ARRAY));
-  ObRawSEArray(const lib::ObLabel &label, int64_t block_size);
+            const BlockAllocatorT &alloc = BlockAllocatorT());
+  ObRawSEArray(int64_t block_size);
   ~ObRawSEArray();
 
   // deep copy
@@ -282,14 +282,13 @@ ObRawSEArray<T, LOCAL_ARRAY_SIZE, BlockAllocatorT, auto_free>::ObRawSEArray(
 }
 
 template<typename T, int64_t LOCAL_ARRAY_SIZE, typename BlockAllocatorT, bool auto_free>
-ObRawSEArray<T, LOCAL_ARRAY_SIZE, BlockAllocatorT, auto_free>::ObRawSEArray(
-    const lib::ObLabel &label, int64_t block_size)
+ObRawSEArray<T, LOCAL_ARRAY_SIZE, BlockAllocatorT, auto_free>::ObRawSEArray(int64_t block_size)
     : local_data_(reinterpret_cast<T *>(local_data_buf_)),
       block_size_(block_size),
       count_(0),
       capacity_(LOCAL_ARRAY_SIZE),
       max_print_count_(DEFAULT_MAX_PRINT_COUNT),
-      block_allocator_(label),
+      block_allocator_(),
       has_alloc_(false),
       mem_context_(nullptr)
 {
@@ -302,7 +301,6 @@ ObRawSEArray<T, LOCAL_ARRAY_SIZE, BlockAllocatorT, auto_free>::~ObRawSEArray()
 {
   destroy();
 }
-
 
 template<typename T, int64_t LOCAL_ARRAY_SIZE, typename BlockAllocatorT, bool auto_free>
 OB_INLINE int ObRawSEArray<T, LOCAL_ARRAY_SIZE, BlockAllocatorT, auto_free>::push_back(

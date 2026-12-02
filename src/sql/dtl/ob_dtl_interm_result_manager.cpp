@@ -127,8 +127,8 @@ int ObDTLIntermResultManager::init()
   int ret = OB_SUCCESS;
   
   int64_t bucket_num = common::calculate_scaled_value_by_memory(BUCKET_NUM_LOWER_LIMIT, DEFAULT_BUCKET_NUM);
-  ObMemAttr interm_res_hash_buck_attr("HashBuckDTLINT");
-  ObMemAttr mem_profile_hash_buck_attr("IRMMemHashBuck");
+  ObMemAttr interm_res_hash_buck_attr;
+  ObMemAttr mem_profile_hash_buck_attr;
   int64_t cpu_quota_concurrency = config::cpu_quota_concurrency();
   if (IS_INIT) {
     ret = OB_INIT_TWICE;
@@ -222,13 +222,13 @@ int ObDTLIntermResultManager::create_interm_result_info(ObMemAttr &attr,
   void *result_info_buf = NULL;
   void *store_buf = NULL;
   const int64_t store_size = sizeof(ObChunkDatumStore);
-  if (OB_ISNULL(result_info_buf = ob_malloc(sizeof(ObDTLIntermResultInfo), attr))) {
+  if (OB_ISNULL(result_info_buf = ob_malloc(sizeof(ObDTLIntermResultInfo)))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (OB_ISNULL(store_buf = ob_malloc(store_size, attr))) {
+  } else if (OB_ISNULL(store_buf = ob_malloc(store_size))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else {
     ObDTLIntermResultInfo *result_info = new(result_info_buf) ObDTLIntermResultInfo();
-    result_info->datum_store_ = new(store_buf) ObChunkDatumStore("DtlIntermRes");
+    result_info->datum_store_ = new(store_buf) ObChunkDatumStore();
     result_info->is_read_ = false;
     result_info->trace_id_ = *ObCurTraceId::get_trace_id();
     result_info->monitor_info_ = monitor_info;
@@ -475,7 +475,7 @@ int ObDTLIntermResultManager::process_interm_result_inner(ObDtlLinkedBuffer &buf
   if (OB_FAIL(get_interm_result_info(interm_res_key, interm_res_info))) {
     if (OB_HASH_NOT_EXIST == ret) {
       ret = OB_SUCCESS;
-      ObMemAttr attr("DtlIntermRes", common::ObCtxIds::EXECUTE_CTX_ID);
+      ObMemAttr attr(common::ObCtxIds::EXECUTE_CTX_ID);
       interm_res_key.start_time_ = oceanbase::common::ObTimeUtility::current_time();
       if (buffer.msg_type() != PX_DATUM_ROW) {
         ret = OB_ERR_UNEXPECTED;
@@ -743,8 +743,8 @@ int ObDTLIntermResultManager::init_mem_profile(const ObDTLMemProfileKey &key,
     } else if (ret == OB_HASH_NOT_EXIST) {
       ret = OB_SUCCESS;
       void *info_buf = nullptr;
-      ObMemAttr mem_info_attr("IRMMemInfo", common::ObCtxIds::EXECUTE_CTX_ID); 
-      ObMemAttr allocator_attr("DtlIntermRes", common::ObCtxIds::WORK_AREA);
+      ObMemAttr mem_info_attr(common::ObCtxIds::EXECUTE_CTX_ID);
+      ObMemAttr allocator_attr(common::ObCtxIds::WORK_AREA);
       int64_t cache_size = buffer.get_input_rows() * buffer.get_input_width();
       if (cache_size <= 0 || cache_size > ObDTLMemProfileInfo::CACHE_SIZE) {
         cache_size = ObDTLMemProfileInfo::CACHE_SIZE;
@@ -848,7 +848,7 @@ int ObDTLIntermResultManager::init_result_info_store(ObDTLIntermResultInfoGuard 
 {
   int ret = OB_SUCCESS;
   if (OB_FAIL(result_info_guard.result_info_->datum_store_->init(
-              0, common::ObCtxIds::EXECUTE_CTX_ID, "DtlIntermRes"))) {
+              0, common::ObCtxIds::EXECUTE_CTX_ID))) {
   }
   return ret;
 }

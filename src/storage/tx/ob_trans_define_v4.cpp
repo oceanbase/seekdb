@@ -29,7 +29,7 @@ namespace transaction
 struct ObTxExecResultImpl
 {
   ObTxExecResultImpl()
-    : allocator_("TxExecResult"),
+    : allocator_(),
       incomplete_(false),
       touched_storage_(false),
       has_write_state_(false),
@@ -64,7 +64,7 @@ public:
     int ret = OB_SUCCESS;
     impl = get(result);
     if (OB_ISNULL(impl)) {
-      impl = OB_NEW(ObTxExecResultImpl, common::ObMemAttr("TxExecResult"));
+      impl = OB_NEW(ObTxExecResultImpl);
       if (OB_ISNULL(impl)) {
         ret = OB_ALLOCATE_MEMORY_FAILED;
       } else {
@@ -78,7 +78,7 @@ public:
   {
     ObTxExecResultImpl *impl = get(result);
     if (OB_NOT_NULL(impl)) {
-      OB_DELETE(ObTxExecResultImpl, common::ObMemAttr("TxExecResult"), impl);
+      OB_DELETE(ObTxExecResultImpl, impl);
       result.impl_ = nullptr;
     }
   }

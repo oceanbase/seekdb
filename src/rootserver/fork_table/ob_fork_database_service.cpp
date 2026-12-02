@@ -56,7 +56,7 @@ int ObDDLService::fork_database(
     bool is_db_in_recyclebin = false;
     ObArray<const ObTableSchema *> src_db_table_schemas;
     ObArray<const ObTableSchema *> user_table_schemas;
-    ObArenaAllocator allocator(lib::ObLabel("ForkDatabase"));
+    ObArenaAllocator allocator;
 
     ObDDLSQLTransaction trans(schema_service_);
     if (OB_FAIL(get_runtime_schema_guard_with_version_in_inner_table(
@@ -293,9 +293,7 @@ int ObDDLService::fork_database(
     ObArray<ObSArray<ObTableSchema>> all_dst_table_schemas;
     const bool need_fk_rebuild = (intra_db_fk_infos.count() > 0);
     if (OB_SUCC(ret) && need_fk_rebuild) {
-      if (OB_FAIL(table_id_map.create(
-              common::max(user_table_schemas.count() * 4, static_cast<int64_t>(64)),
-              lib::ObLabel("ForkDbIdMap")))) {
+      if (OB_FAIL(table_id_map.create(common::max(user_table_schemas.count() * 4, static_cast<int64_t>(64))))) {
       }
     }
     for (int64_t i = 0; OB_SUCC(ret) && i < user_table_schemas.count(); ++i) {
@@ -391,9 +389,7 @@ int ObDDLService::rebuild_fk_in_trans_(const common::ObIArray<const share::schem
   // Group FK infos by child_table_id for batched add_table_foreign_keys calls.
   common::hash::ObHashMap<uint64_t, ObSEArray<int64_t, 4>> child_fk_groups;
   if (OB_SUCC(ret)) {
-    if (OB_FAIL(child_fk_groups.create(
-            common::max(intra_db_fk_infos.count(), static_cast<int64_t>(16)),
-            lib::ObLabel("ForkDbFkGrp")))) {
+    if (OB_FAIL(child_fk_groups.create(common::max(intra_db_fk_infos.count(), static_cast<int64_t>(16))))) {
     }
     for (int64_t i = 0; OB_SUCC(ret) && i < intra_db_fk_infos.count(); ++i) {
       const uint64_t child_id = intra_db_fk_infos.at(i).child_table_id_;

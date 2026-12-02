@@ -18,7 +18,6 @@
 #include "data_plane/transaction/ob_transaction_version.h"
 #include <inttypes.h>
 
-
 #include "ob_table_scan_op.h"
 #include "common/json_type/ob_json_bin.h"
 #include "data_plane/blocksstable/ob_datum_row.h"
@@ -286,8 +285,6 @@ const ObDASScanCtDef *ObTableScanCtDef::get_lookup_ctdef() const
   return lookup_ctdef;
 }
 
-
-
 int ObTableScanCtDef::allocate_dppr_access_plan()
 {
   int ret = OB_SUCCESS;
@@ -409,7 +406,7 @@ OB_INLINE int ObTableScanOp::reuse_table_rescan_allocator()
   if (OB_ISNULL(table_rescan_allocator_)) {
     ObSQLSessionInfo *my_session = GET_MY_SESSION(ctx_);
     lib::ContextParam param;
-    ObMemAttr attr("TableRescanCtx", ObCtxIds::DEFAULT_CTX_ID);
+    ObMemAttr attr(ObCtxIds::DEFAULT_CTX_ID);
     param.set_mem_attr(attr)
        .set_properties(lib::USE_TL_PAGE_OPTIONAL);
     lib::MemoryContext mem_context;
@@ -2644,7 +2641,6 @@ int ObTableScanOp::get_ddl_checksum_task_idx(int64_t &task_idx) const
   return ret;
 }
 
-
 int ObTableScanOp::add_ddl_column_checksum()
 {
   int ret = OB_SUCCESS;
@@ -2900,7 +2896,6 @@ int ObTableScanOp::init_multivalue_index_rows()
   uint32_t data_rowkey_cnt = read_info.get_schema_rowkey_count();
   uint32_t column_count = exprs.count() - 1;
 
-
   void *buf = ctx_.get_allocator().alloc(sizeof(ObDomainIndexRow));
   if (OB_ISNULL(buf)) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
@@ -3061,7 +3056,6 @@ int ObTableScanOp::inner_get_next_multivalue_index_row()
         const ObDASScanCtDef &scan_ctdef = MY_CTDEF.scan_ctdef_;
         int64_t multivalue_idx = domain_index_->domain_column_idx_;
 
-
         ObIndexType index_type = static_cast<ObIndexType>(scan_ctdef.multivalue_type_);
         bool is_unique_index = (index_type == ObIndexType::INDEX_TYPE_UNIQUE_MULTIVALUE_LOCAL);
 
@@ -3141,7 +3135,6 @@ int ObTableScanOp::fill_generated_multivalue_column(blocksstable::ObStorageDatum
   const ObExprPtrIArray &exprs = MY_SPEC.output_;
   uint32_t count = exprs.count();
 
-
   for (int64_t i = 0; i < count && OB_SUCC(ret); i++) {
     ObExpr *expr = exprs.at(i);
     ObDatum *datum = &expr->locate_datum_for_write(get_eval_ctx());
@@ -3171,7 +3164,6 @@ int ObTableScanOp::init_spiv_index_rows()
   const ObExprPtrIArray &exprs = MY_SPEC.output_;
   uint32_t data_rowkey_cnt = read_info.get_schema_rowkey_count();
   uint32_t column_count = exprs.count() - 1;
-
 
   void *buf = ctx_.get_allocator().alloc(sizeof(ObDomainIndexRow));
   if (OB_ISNULL(buf)) {
@@ -3392,7 +3384,7 @@ int ObTableScanOp::inner_get_next_spatial_index_row()
           ObSpatialCellIds cellids;
           ObString mbr_val(0, static_cast<char *>(domain_index_->mbr_buffer_));
 
-          ObArenaAllocator tmp_allocator(ObModIds::OB_LOB_ACCESS_BUFFER, OB_MALLOC_NORMAL_BLOCK_SIZE);
+          ObArenaAllocator tmp_allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
           if (OB_FAIL(ObTextStringHelper::read_real_string_data(
                       get_exec_ctx(), tmp_allocator, *in_datum,
                       expr->datum_meta_, expr->obj_meta_.has_lob_header(), geo_wkb))) {
@@ -3547,7 +3539,7 @@ int ObTableScanOp::fetch_next_fts_index_rows()
       ret = OB_ERR_UNEXPECTED;
     } else {
       ObString ft = ft_datum->get_string();
-      ObArenaAllocator tmp_allocator(ObModIds::OB_LOB_ACCESS_BUFFER, OB_MALLOC_NORMAL_BLOCK_SIZE);
+      ObArenaAllocator tmp_allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
       if (OB_FAIL(ObTextStringHelper::read_real_string_data(get_exec_ctx(),
                                                             tmp_allocator,
                                                             *ft_datum,

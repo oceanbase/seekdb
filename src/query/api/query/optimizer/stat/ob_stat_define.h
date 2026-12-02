@@ -252,8 +252,8 @@ struct StatTable
     async_partition_ids_(),
     consecutive_failed_count_(0)
   {
-    partition_stat_infos_.set_attr(lib::ObMemAttr("StatTable"));
-    async_partition_ids_.set_attr(lib::ObMemAttr("StatTable"));
+    partition_stat_infos_.set_attr(ObMemAttr());
+    async_partition_ids_.set_attr(ObMemAttr());
   }
   int assign(const StatTable &other);
   TO_STRING_KV(K_(database_id),
@@ -830,7 +830,7 @@ struct ObOptStatGatherParam {
 struct ObOptStat
 {
   ObOptStat() : table_stat_(NULL), column_stats_() {
-    column_stats_.set_attr(lib::ObMemAttr("ObOptStat"));
+    column_stats_.set_attr(ObMemAttr());
   }
   virtual ~ObOptStat();
   ObOptTableStat *table_stat_;

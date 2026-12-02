@@ -134,7 +134,7 @@ int ObTransformTempTable::generate_with_clause(ObDMLStmt *&stmt, bool &trans_hap
     OPT_TRACE("temp table transform is disabled");
   } else if (stmt->has_for_update()) {
     OPT_TRACE("stmt has for update, can not extract CTE");
-  } else if (OB_FAIL(parent_map.create(128, "TempTable"))) {
+  } else if (OB_FAIL(parent_map.create(128))) {
   } else if (!ObOptimizerUtil::find_item(ctx_->temp_table_ignore_stmts_, stmt) &&
              OB_FAIL(ObTransformUtils::get_all_child_stmts(stmt, child_stmts, &parent_map, &ctx_->temp_table_ignore_stmts_))) {
   } else {
@@ -864,7 +864,7 @@ int ObTransformTempTable::get_non_correlated_subquery(ObDMLStmt *stmt, ObIArray<
   ObArray<TempTableInfo> temp_table_infos;
   if (OB_ISNULL(stmt)) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(param_level.create(128, "TempTable"))) {
+  } else if (OB_FAIL(param_level.create(128))) {
   } else if (OB_FAIL(get_non_correlated_subquery(stmt, 0, param_level, non_correlated_stmts, min_param_level))) {
   } else if (OB_FAIL(stmt->collect_temp_table_infos(temp_table_infos))) {
   }
@@ -2288,7 +2288,7 @@ int ObTransformTempTable::evaluate_cte_cost_partially(ObDMLStmt *root_stmt,
     ObTransformerImpl trans(ctx_);
     bool trans_happended = false;
     uint64_t trans_rules = ALL_EXPR_LEVEL_HEURISTICS_RULES;
-    param.set_mem_attr("TempTableCost",
+    param.set_mem_attr(
                        ObCtxIds::DEFAULT_CTX_ID)
        .set_properties(lib::USE_TL_PAGE_OPTIONAL)
        .set_page_size(OB_MALLOC_NORMAL_BLOCK_SIZE);
@@ -2376,7 +2376,7 @@ int ObTransformTempTable::evaluate_cte_cost_globally(ObDMLStmt *origin_root,
     ObTransformerImpl trans(ctx_);
     bool trans_happended = false;
     uint64_t trans_rules = ALL_HEURISTICS_RULES | (1L << TEMP_TABLE_OPTIMIZATION);
-    param.set_mem_attr("TempTableCost",
+    param.set_mem_attr(
                        ObCtxIds::DEFAULT_CTX_ID)
        .set_properties(lib::USE_TL_PAGE_OPTIONAL)
        .set_page_size(OB_MALLOC_NORMAL_BLOCK_SIZE);
@@ -2729,7 +2729,7 @@ int ObTransformTempTable::evaluate_inline_materialize_costs(ObDMLStmt *origin_ro
   if (OB_ISNULL(inline_root) || OB_ISNULL(materialize_root) || OB_ISNULL(ctx_) || 
       OB_ISNULL(copy_cte_stmt) || OB_UNLIKELY(copy_inline_stmts.count() != copy_materialize_stmts.count())) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(parent_map.create(128, "TempTable"))) {
+  } else if (OB_FAIL(parent_map.create(128))) {
   } else if (OB_FAIL(ObTransformUtils::get_all_child_stmts(inline_root, dummy, &parent_map))) {
   } else if (OB_FAIL(need_check_global_cte_cost(inline_root,
                                                 copy_inline_stmts, 
@@ -2847,7 +2847,7 @@ int ObTransformTempTable::copy_and_replace_trans_root(ObDMLStmt &root_stmt,
                                           *ctx_->expr_factory_,
                                           old_temp_table_stmts,
                                           new_temp_table_stmts))) {
-  } else if (OB_FAIL(copy_stmt_map.create(128, "TempTable"))) {
+  } else if (OB_FAIL(copy_stmt_map.create(128))) {
   } else if (OB_FAIL(ObTransformUtils::get_stmt_map_after_copy(&root_stmt, copied_stmt, copy_stmt_map))) {
   } else if (NULL != cte_query) {
     uint64_t key = reinterpret_cast<uint64_t>(cte_query);

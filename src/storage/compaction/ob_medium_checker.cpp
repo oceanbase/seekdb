@@ -67,7 +67,7 @@ int ObMediumChecker::init()
   int ret = OB_SUCCESS;
   if (IS_INIT) {
     ret = OB_INIT_TWICE;
-  } else if (OB_FAIL(tablet_check_set_.create(DEFAULT_MAP_BUCKET, "MedCheckSet", "CheckSetNode"))) {
+  } else if (OB_FAIL(tablet_check_set_.create(DEFAULT_MAP_BUCKET))) {
   } else {
     is_inited_ = true;
   }
@@ -110,11 +110,11 @@ int ObMediumChecker::check_medium_finish_schedule()
   } else {
     DEL_SUSPECT_INFO(MEDIUM_MERGE, UNKNOW_TABLET_ID, ObDiagnoseTabletType::TYPE_MEDIUM_MERGE);
     TabletCheckArray tablet_check_infos;
-    tablet_check_infos.set_attr(ObMemAttr("CheckInfos"));
+    tablet_check_infos.set_attr(ObMemAttr());
     TabletCheckArray batch_tablet_check_infos;
-    batch_tablet_check_infos.set_attr(ObMemAttr("BCheckInfos"));
+    batch_tablet_check_infos.set_attr(ObMemAttr());
     TabletCheckArray finish_tablet_check_infos;
-    finish_tablet_check_infos.set_attr(ObMemAttr("FinishInfos"));
+    finish_tablet_check_infos.set_attr(ObMemAttr());
     // copy the tablet check infos from set with lock
     {
       lib::ObMutexGuard guard(lock_);

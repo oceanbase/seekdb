@@ -55,7 +55,7 @@ int ObHashSetOp::inner_open()
   if (OB_ISNULL(left_) || OB_ISNULL(right_)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(ObOperator::inner_open())) {
-  } else if (OB_FAIL(ObSqlMemMgrProcessor::init_work_area_context(mem_context_, "ObHashSetRows"))) {
+  } else if (OB_FAIL(ObSqlMemMgrProcessor::init_work_area_context(mem_context_))) {
   }
   return ret;
 }

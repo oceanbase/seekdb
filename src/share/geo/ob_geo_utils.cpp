@@ -640,7 +640,7 @@ int ObGeoTypeUtil::correct_polygon(ObIAllocator &alloc,
     if (!is_ring_closed && OB_FAIL(ObGeoTypeUtil::geo_close_ring(geo, alloc))) {
     }
     if (OB_SUCC(ret)) {
-      CREATE_WITH_TEMP_CONTEXT(lib::ContextParam().set_mem_attr("GISModule", ObCtxIds::DEFAULT_CTX_ID)) {
+      CREATE_WITH_TEMP_CONTEXT(lib::ContextParam().set_mem_attr(ObCtxIds::DEFAULT_CTX_ID)) {
         ObGeoEvalCtx correct_context(CURRENT_CONTEXT, srs);
         int res_unused;
         if (OB_FAIL(correct_context.append_geo_arg(&geo))) {
@@ -726,7 +726,7 @@ int ObGeoTypeUtil::get_buffered_geo(ObArenaAllocator *allocator,
                                     ObString &res_wkb)
 {
   int ret = OB_SUCCESS;
-  CREATE_WITH_TEMP_CONTEXT(lib::ContextParam().set_mem_attr("GISModule", ObCtxIds::DEFAULT_CTX_ID)) {
+  CREATE_WITH_TEMP_CONTEXT(lib::ContextParam().set_mem_attr(ObCtxIds::DEFAULT_CTX_ID)) {
     ObGeoBufferStrategy buf_strat;
     ObGeoEvalCtx gis_context(CURRENT_CONTEXT, srs);
     int correct_result;
@@ -2615,7 +2615,7 @@ int ObGeoBoostAllocGuard::init()
 {
   int ret = OB_SUCCESS;
   lib::ContextParam param;
-  param.set_mem_attr("GISModule", ObCtxIds::DEFAULT_CTX_ID)
+  param.set_mem_attr(ObCtxIds::DEFAULT_CTX_ID)
        .set_properties(lib::USE_TL_PAGE_OPTIONAL) // todo: need thread safe?
        .set_page_size(OB_MALLOC_NORMAL_BLOCK_SIZE);
   if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(mem_context_, param))) {

@@ -161,7 +161,7 @@ class ObPlanSet : public common::ObDLinkBase<ObPlanSet>
 public:
   static const ObPCUserVarMeta UNKNOWN_VAR_DEFAULT_META;
   explicit ObPlanSet(ObPlanSetType type)
-      : alloc_(common::ObNewModIds::OB_SQL_PLAN_CACHE),
+      : alloc_(),
         plan_cache_value_(NULL),
         type_(type),
         params_info_(sizeof(ObParamInfo), ObWrapperAllocator(alloc_)),
@@ -252,8 +252,6 @@ private:
 
   int init_pre_calc_exprs(const ObPlanCacheObject &cache_obj, common::ObIAllocator* pc_alloc_);
 
-
-
   bool match_decint_precision(const ObParamInfo &param_info, ObPrecision other_prec) const;
   int get_variable_meta(const ObSQLSessionInfo *session_info, const ObString &var_name, ObPCUserVarMeta &meta);
 
@@ -338,7 +336,6 @@ private:
   int add_physical_plan(const ObPhyPlanType plan_type,
                          ObPlanCacheCtx &pc_ctx,
                          ObPhysicalPlan &plan);
-
 
   int get_plan_special(ObPlanCacheCtx &pc_ctx,
                        ObPhysicalPlan *&plan);

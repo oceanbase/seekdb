@@ -312,7 +312,7 @@ int ObRawExprPrinter::print(ObQueryRefRawExpr *expr)
 
 int ObRawExprPrinter::print(ObColumnRefRawExpr *expr)
 {
-  ObArenaAllocator allocator("PrintRefColumn");
+  ObArenaAllocator allocator;
   int ret = OB_SUCCESS;
   if (OB_ISNULL(buf_) || OB_ISNULL(pos_) || OB_ISNULL(expr)) {
     ret = OB_ERR_UNEXPECTED;

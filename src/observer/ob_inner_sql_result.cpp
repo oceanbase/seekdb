@@ -73,8 +73,7 @@ int ObInnerSQLResult::init()
 {
   int ret = OB_SUCCESS;
   lib::ContextParam param;
-  param.set_mem_attr(ObModIds::OB_RESULT_SET,
-                     ObCtxIds::DEFAULT_CTX_ID)
+  param.set_mem_attr(ObCtxIds::DEFAULT_CTX_ID)
     .set_properties(lib::USE_TL_PAGE_OPTIONAL)
     .set_page_size(OB_MALLOC_MIDDLE_BLOCK_SIZE);
   if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(mem_context_, param))) {
@@ -224,8 +223,7 @@ int ObInnerSQLResult::build_column_map() const
   if (!opened_) {
     ret = OB_NOT_INIT;
   } else if (!column_map_created_) {
-    if (OB_FAIL(column_map_.create(COLUMN_MAP_BUCKET_NUM,
-        ObModIds::OB_HASH_BUCKET_SQL_COLUMN_MAP, ObModIds::OB_HASH_NODE_SQL_COLUMN_MAP))) {
+    if (OB_FAIL(column_map_.create(COLUMN_MAP_BUCKET_NUM))) {
     } else {
       column_map_created_ = true;
     }

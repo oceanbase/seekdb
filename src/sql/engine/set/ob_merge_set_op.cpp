@@ -35,7 +35,7 @@ OB_SERIALIZE_MEMBER((ObMergeSetSpec, ObSetSpec));
 
 ObMergeSetOp::ObMergeSetOp(ObExecContext &exec_ctx, const ObOpSpec &spec, ObOpInput *input)
   : ObOperator(exec_ctx, spec, input),
-    alloc_(ObMemAttr(ObModIds::OB_SQL_MERGE_GROUPBY, ObCtxIds::WORK_AREA),
+    alloc_(ObMemAttr(ObCtxIds::WORK_AREA),
            OB_MALLOC_NORMAL_BLOCK_SIZE, &get_workarea_backing_allocator()),
     last_row_(alloc_),
     cmp_(),
@@ -118,7 +118,6 @@ int ObMergeSetOp::do_strict_distinct(
   }
   return ret;
 }
-
 
 int ObMergeSetOp::convert_row(const common::ObIArray<ObExpr*> &src_exprs,
                               const common::ObIArray<ObExpr*> &dst_exprs,
@@ -283,7 +282,6 @@ int ObMergeSetOp::Compare::operator() (const ObChunkDatumStore::StoredRow &l,
   }
   return ret;
 }
-
 
 int ObMergeSetOp::convert_batch(const common::ObIArray<ObExpr*> &src_exprs,
                                 const common::ObIArray<ObExpr*> &dst_exprs,

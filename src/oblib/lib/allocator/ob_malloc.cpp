@@ -128,8 +128,7 @@ int64_t oceanbase::common::ob_malloc_usable_size(void *ptr)
   return usable_size;
 }
 
-
-int oceanbase::common::ObMemBuf::ensure_space(const int64_t size, const lib::ObLabel &label)
+int oceanbase::common::ObMemBuf::ensure_space(const int64_t size)
 {
   int ret         = OB_SUCCESS;
   char *new_buf   = NULL;
@@ -141,7 +140,7 @@ int oceanbase::common::ObMemBuf::ensure_space(const int64_t size, const lib::ObL
               size, buf_ptr_, buf_size_);
     ret = OB_ERROR;
   } else if (NULL == buf_ptr_ || (NULL != buf_ptr_ && size > buf_size_)) {
-    new_buf = static_cast<char *>(ob_malloc(buf_len, label));
+    new_buf = static_cast<char *>(ob_malloc(buf_len));
     if (NULL == new_buf) {
       _OB_LOG(ERROR, "Problem allocate memory for buffer");
       ret = OB_ERROR;
@@ -152,19 +151,15 @@ int oceanbase::common::ObMemBuf::ensure_space(const int64_t size, const lib::ObL
       }
       buf_size_ = buf_len;
       buf_ptr_ = new_buf;
-      label_ = label;
     }
   }
 
   return ret;
 }
 
-void *oceanbase::common::ob_malloc_align(const int64_t alignment, const int64_t nbyte,
-                                         const lib::ObLabel &label)
+void *oceanbase::common::ob_malloc_align(const int64_t alignment, const int64_t nbyte)
 {
-  ObMemAttr attr;
-  attr.label_ = label;
-  return ob_malloc_align(alignment, nbyte, attr);
+  return ob_malloc_align(alignment, nbyte, ObMemAttr());
 }
 
 void *oceanbase::common::ob_malloc_align(const int64_t align, const int64_t nbyte,
@@ -179,10 +174,9 @@ void oceanbase::common::ob_free_align(void *ptr)
   ObAllocAlign::free_align(ptr, [](void *ptr){ ob_free(ptr); });
 }
 
-
 void *ob_zalloc(const int64_t nbyte)
 {
-  return ::oceanbase::common::ob_malloc(nbyte, ::oceanbase::common::ObModIds::OB_ZLIB);
+  return ::oceanbase::common::ob_malloc(nbyte);
 }
 
 void ob_zfree(void *ptr)

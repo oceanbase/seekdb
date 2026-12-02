@@ -155,7 +155,6 @@ int ObExprJsonValue::calc_empty_error_type(ObExprResType* types_stack, uint8_t p
   return ret;
 }
 
-
 int ObExprJsonValue::eval_json_value(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &res)
 {
   INIT_SUCC(ret);
@@ -166,7 +165,6 @@ int ObExprJsonValue::eval_json_value(const ObExpr &expr, ObEvalCtx &ctx, ObDatum
   ObEvalCtx::TempAllocGuard tmp_alloc_g(ctx);
   
   MultimodeAlloctor temp_allocator(tmp_alloc_g.get_allocator());
-  lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("JSONModule"));
   std::optional<rust::Box<common::json::Query>> document;
   std::optional<common::json::PathValueResult> query_result;
   std::optional<ObJsonBin> result_json;
@@ -430,7 +428,6 @@ int ObExprJsonValue::init_ctx_var(const ObExpr &expr, ObJsonParamCacheCtx* param
   return ret;
 }
 
-
 int ObExprJsonValue::get_clause_param_value(const ObExpr &expr, ObEvalCtx &ctx,
                                             ObJsonExprParam* json_param, 
                                             bool &is_cover_by_error)
@@ -594,7 +591,6 @@ void ObExprJsonValue::get_error_option(int8_t error_type,
   }
 }
 
-
 bool ObExprJsonValue::try_set_error_val(const ObExpr &expr,
                                         ObEvalCtx &ctx,
                                         ObDatum &res, int &ret, 
@@ -631,8 +627,6 @@ bool ObExprJsonValue::try_set_error_val(const ObExpr &expr,
   return has_set_res;
 }
 
-
-
 int ObExprJsonValue::get_default_value(ObExpr *expr,
                                       ObEvalCtx &ctx,
                                       const ObAccuracy &accuracy,
@@ -663,7 +657,6 @@ int ObExprJsonValue::get_default_value(ObExpr *expr,
   }
   return ret;
 }
-
 
 DEF_SET_LOCAL_SESSION_VARS(ObExprJsonValue, raw_expr) {
   int ret = OB_SUCCESS;

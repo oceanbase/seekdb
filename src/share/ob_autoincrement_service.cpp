@@ -238,7 +238,7 @@ int ObAutoincrementService::init(ObMySQLProxy *mysql_proxy)
 {
   int ret = OB_SUCCESS;
 
-  ObMemAttr attr(ObModIds::OB_AUTOINCREMENT);
+  ObMemAttr attr;
   if (OB_FAIL(autoinc_store_.init(mysql_proxy))) {
   } else if (OB_FAIL(node_allocator_.init(sizeof(TableNode), attr))) {
   } else if (OB_FAIL(handle_allocator_.init(sizeof(CacheHandle), attr))) {

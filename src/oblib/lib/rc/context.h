@@ -224,11 +224,6 @@ public:
     attr_ = attr;
     return *this;
   }
-  ContextParam &set_label(const ObLabel &label)
-  {
-    attr_.label_ = label;
-    return *this;
-  }
   ContextParam &set_page_size(int64_t page_size)
   {
     page_size_ = page_size;
@@ -467,7 +462,6 @@ public:
     __MemoryContext__ *ref_context = nullptr;
 
     ObMemAttr attr;
-    attr.label_ = "CreateContext";
     void *ptr = allocf(sizeof(__MemoryContext__), attr);
     if (OB_UNLIKELY(nullptr == ptr)) {
       ret = common::OB_ALLOCATE_MEMORY_FAILED;

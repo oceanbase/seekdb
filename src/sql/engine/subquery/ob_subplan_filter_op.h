@@ -78,8 +78,8 @@ public:
   {
     
     return hashmap_.create(param_num * 2,
-                           ObMemAttr("SqlSQIterBKT", ObCtxIds::DEFAULT_CTX_ID),
-                           ObMemAttr("SqlSQIterND", ObCtxIds::DEFAULT_CTX_ID));
+                           ObMemAttr(ObCtxIds::DEFAULT_CTX_ID),
+                           ObMemAttr(ObCtxIds::DEFAULT_CTX_ID));
   }
   bool has_hashmap() const { return hashmap_.created(); }
   int init_probe_row(const int64_t cnt);

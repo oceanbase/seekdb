@@ -209,7 +209,7 @@ int ObTabletMediumCompactionInfoRecorder::inner_replay_clog(
 {
   UNUSED(update_version);
   int ret = OB_SUCCESS;
-  ObArenaAllocator tmp_allocator("MediumReplay", OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator tmp_allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
   ObMediumCompactionInfo replay_medium_info;
   if (OB_FAIL(replay_medium_info.deserialize(tmp_allocator, buf, size, pos))) {
   } else { // new mds path

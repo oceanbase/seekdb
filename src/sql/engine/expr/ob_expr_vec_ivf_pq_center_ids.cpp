@@ -114,7 +114,7 @@ int ObExprVecIVFPQCenterIds::calc_pq_center_ids(
   } else if (OB_UNLIKELY(8 != expr.arg_cnt_) || OB_ISNULL(expr.args_)) {
     ret = OB_INVALID_ARGUMENT;
   } else {
-    common::ObArenaAllocator tmp_allocator("IVFPQExprPqCID", OB_MALLOC_NORMAL_BLOCK_SIZE);
+    common::ObArenaAllocator tmp_allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
     ObExpr *calc_vector_expr = expr.args_[0];
     ObExpr *calc_centroid_table_id_expr = expr.args_[1];
     ObExpr *calc_centroid_part_id_expr = expr.args_[2];

@@ -1038,7 +1038,6 @@ int ObTransformSimplifyExpr::adjust_dummy_expr(const ObIArray<int64_t> &true_exp
   return ret;
 }
 
-
 int ObTransformSimplifyExpr::remove_dummy_case_when(ObDMLStmt *stmt,
                                                     bool &trans_happened)
 {
@@ -2295,7 +2294,7 @@ int ObTransformSimplifyExpr::push_not(ObIArray<ObRawExpr*> &conditions, bool &tr
 {
   int ret = OB_SUCCESS;
   hash::ObHashMap<uint64_t, ObRawExpr *> push_expr_map;
-  if (!push_expr_map.created() && OB_FAIL(push_expr_map.create(20, ObModIds::OB_SQL_COMPILE))) {
+  if (!push_expr_map.created() && OB_FAIL(push_expr_map.create(20))) {
   }
   for (int64_t i = 0; OB_SUCC(ret) && i < conditions.count(); i++) {
     ObRawExpr *&child_expr = conditions.at(i);

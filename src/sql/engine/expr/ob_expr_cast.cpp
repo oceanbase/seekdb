@@ -71,7 +71,6 @@ int ObExprCast::get_cast_inttc_len(ObExprResType &type1,
   return ret;
 }
 
-
 // @res_len: the result length of any type be cast to string
 // for column type
 // such as c1(int),  cast(c1 as binary), the result length is 11.
@@ -164,7 +163,7 @@ int ObExprCast::get_cast_string_len(ObExprResType &type1,
   } else if (OB_ISNULL(type_ctx.get_session())) {
     // calc type don't set ret, just print the log. by design.
   } else { // literal
-    ObArenaAllocator oballocator(ObModIds::BLOCK_ALLOC);
+    ObArenaAllocator oballocator;
     ObCollationType cast_coll_type = (CS_TYPE_INVALID != type2.get_collation_type())
         ? type2.get_collation_type()
         : conn;
@@ -683,7 +682,6 @@ int ObExprCast::cg_expr(ObExprCGCtx &op_cg_ctx,
   }
   return ret;
 }
-
 
 DEF_SET_LOCAL_SESSION_VARS(ObExprCast, raw_expr) {
   int ret = OB_SUCCESS;

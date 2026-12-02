@@ -41,7 +41,6 @@ int ObConcurrentFIFOAllocator::init(const int64_t total_limit,
       lib::is_mini_mode() ? 0 : get_cpu_count() * STORAGE_SIZE_TIMES;
   if (OB_FAIL(inner_allocator_.init(
           page_size,
-          "ConFifoAlloc",
           cache_page_count,
           total_limit))) {
   }
@@ -64,12 +63,10 @@ int ObConcurrentFIFOAllocator::init(const int64_t page_size,
 }
 
 int ObConcurrentFIFOAllocator::init(const int64_t page_size,
-                                    const lib::ObLabel &label,
                                     const int64_t total_limit)
 {
-  return init(page_size, ObMemAttr(label), total_limit);
+  return init(page_size, ObMemAttr(), total_limit);
 }
-
 
 void ObConcurrentFIFOAllocator::set_total_limit(int64_t total_limit)
 {
@@ -86,16 +83,10 @@ void ObConcurrentFIFOAllocator::purge()
   inner_allocator_.purge();
 }
 
-void ObConcurrentFIFOAllocator::set_label(const lib::ObLabel &label)
-{
-  inner_allocator_.set_label(label);
-}
-
 void ObConcurrentFIFOAllocator::set_attr(const lib::ObMemAttr &attr)
 {
   inner_allocator_.set_attr(attr);
 }
-
 
 int64_t ObConcurrentFIFOAllocator::allocated() const
 {

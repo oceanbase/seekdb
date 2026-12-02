@@ -55,7 +55,7 @@ public:
       index_schema_(NULL),
       cur_row_(),
       session_(NULL),
-      row_calc_buf_("VTITER_CALC_BUF"),
+      row_calc_buf_(),
       convert_alloc_(),
       cast_ctx_(),
       scan_param_(NULL)

@@ -28,7 +28,7 @@ using namespace observer;
 ObAllVirtualTableMgr::ObAllVirtualTableMgr()
     : ObVirtualTableScannerIterator(),
       tablet_iter_(nullptr),
-      tablet_allocator_("VTTable"),
+      tablet_allocator_(),
       tablet_handle_(),
       table_store_iter_(),
       iter_buf_(nullptr)

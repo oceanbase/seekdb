@@ -111,7 +111,6 @@
                                                               "user_stats,"\
                                                               "spare1) VALUES "
 
-
 #define INSERT_HISTOGRAM_STAT_SQL "INSERT INTO __all_histogram_stat(table_id," \
                                                                       "partition_id," \
                                                                       "column_id," \
@@ -1025,7 +1024,7 @@ int ObOptStatSqlService::fetch_column_stat(ObIAllocator &allocator,
   hash::ObHashMap<ObOptKeyInfo, int64_t> key_index_map;
   if (key_col_stats.empty()) {
   } else if (OB_FAIL(generate_specified_keys_list_str_for_column(key_col_stats, keys_list_str))) {
-  } else if (OB_FAIL(key_index_map.create(key_col_stats.count(), "OptKeyColStat", "OptColStatNode"))) {
+  } else if (OB_FAIL(key_index_map.create(key_col_stats.count()))) {
   } else if (OB_FAIL(generate_key_index_map(key_col_stats, key_index_map))) {
   } else if (OB_UNLIKELY(key_col_stats.count() < 1) || OB_ISNULL(key_col_stats.at(0).key_)) {
     ret = OB_ERR_UNEXPECTED;
@@ -1371,8 +1370,8 @@ int ObOptStatSqlService::generate_specified_keys_list_str_for_column(ObIArray<Ob
   hash::ObHashMap<uint64_t, bool> column_ids_map;
   if (OB_UNLIKELY(key_col_stats.empty())) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(partition_ids_map.create(10000, "OptKeyColStat"))) {
-  } else if (OB_FAIL(column_ids_map.create(10000, "OptKeyColStat"))) {
+  } else if (OB_FAIL(partition_ids_map.create(10000))) {
+  } else if (OB_FAIL(column_ids_map.create(10000))) {
   } else {
     for (int64_t i = 0; OB_SUCC(ret) && i < key_col_stats.count(); ++i) {
       if (OB_ISNULL(key_col_stats.at(i).key_) || OB_UNLIKELY(!key_col_stats.at(i).key_->is_valid())) {

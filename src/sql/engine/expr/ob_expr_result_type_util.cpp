@@ -41,7 +41,6 @@ constexpr bool is_array_fully_initialized(const T (&arr)[col])
 #include "sql/engine/expr/ob_expr_relational_equal_type.map"
 #include "sql/engine/expr/ob_expr_sum_result_type.map"
 
-
 using namespace share;
 namespace sql
 {
@@ -93,7 +92,6 @@ int ObExprResultTypeUtil::get_relational_equal_type(ObObjType &type,
   }
   return ret;
 }
-
 
 int ObExprResultTypeUtil::get_merge_result_type(ObObjType &type,
                                                 const ObObjType &type1,
@@ -150,7 +148,6 @@ int ObExprResultTypeUtil::get_round_result_type(ObObjType &type,
   }
   return ret;
 }
-
 
 int ObExprResultTypeUtil::get_div_result_type(ObObjType &result_type,
                                               ObObjType &result_ob1_type,
@@ -337,7 +334,6 @@ int ObExprResultTypeUtil::get_add_result_type(ObObjType &result_type,
   return ret;
 }
 
-
 int ObExprResultTypeUtil::get_minus_result_type(ObObjType &type,
                                                 ObObjType &result_ob1_type,
                                                 ObObjType &result_ob2_type,
@@ -348,7 +344,6 @@ int ObExprResultTypeUtil::get_minus_result_type(ObObjType &type,
   ret = get_arith_result_type(type, result_ob1_type, result_ob2_type, type1, type2);
   return ret;
 }
-
 
 int ObExprResultTypeUtil::get_mul_result_type(ObExprResType &res_type,
                                               const ObExprResType &res_type1,
@@ -368,7 +363,6 @@ int ObExprResultTypeUtil::get_mul_result_type(ObExprResType &res_type,
   }
   return ret;
 }
-
 
 int ObExprResultTypeUtil::get_add_result_type(ObExprResType &res_type,
     const ObExprResType &res_type1, const ObExprResType &res_type2)
@@ -405,7 +399,6 @@ int ObExprResultTypeUtil::get_minus_result_type(ObExprResType &res_type,
   }
   return ret;
 }
-
 
 int ObExprResultTypeUtil::get_arith_calc_type(ObObjType &calc_type,
                                               ObObjType &calc_ob1_type,
@@ -468,7 +461,7 @@ int ObExprResultTypeUtil::deduce_max_string_length_extended(const ObDataTypeCast
   if (OB_FAIL(check_string_res_type_extended(target_type))) {
   } else {
     if (orig_type.is_literal()) {
-      ObArenaAllocator oballocator(ObModIds::OB_SQL_RES_TYPE);
+      ObArenaAllocator oballocator;
       ObCastMode cast_mode = CM_WARN_ON_FAIL;
       const ObObj &orig_obj = orig_type.get_param();
       ObAccuracy res_accuracy;

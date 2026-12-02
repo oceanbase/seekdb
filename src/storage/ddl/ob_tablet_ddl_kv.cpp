@@ -33,9 +33,9 @@ using namespace oceanbase::transaction;
 
 /******************             ObBlockMetaTree              **********************/
 ObBlockMetaTree::ObBlockMetaTree()
-  : is_inited_(false), macro_blocks_(), arena_("DDL_Btree", OB_MALLOC_NORMAL_BLOCK_SIZE), tree_allocator_(arena_), block_tree_(tree_allocator_), datum_utils_(nullptr)
+  : is_inited_(false), macro_blocks_(), arena_(OB_MALLOC_NORMAL_BLOCK_SIZE), tree_allocator_(arena_), block_tree_(tree_allocator_), datum_utils_(nullptr)
 {
-  macro_blocks_.set_attr(ObMemAttr("DDL_Btree"));
+  macro_blocks_.set_attr(ObMemAttr());
 }
 
 ObBlockMetaTree::~ObBlockMetaTree()
@@ -51,7 +51,7 @@ int ObBlockMetaTree::init(const ObTablet &tablet,
                           const ObSSTable *first_ddl_sstable)
 {
   int ret = OB_SUCCESS;
-  const ObMemAttr mem_attr("BlockMetaTree");
+  const ObMemAttr mem_attr;
   if (OB_UNLIKELY(is_inited_)) {
     ret = OB_INIT_TWICE;
   } else if (OB_UNLIKELY(!table_key.is_valid() || data_format_version <= 0 || OB_ISNULL(storage_schema))) {
@@ -671,7 +671,7 @@ void ObDDLMemtable::set_scn_range(
 
 ObDDLKV::ObDDLKV()
   : is_inited_(false), is_closed_(false), is_independent_freezed_(false), lock_(), 
-    arena_allocator_("DDL_CONTAINER", OB_MALLOC_NORMAL_BLOCK_SIZE),
+    arena_allocator_(OB_MALLOC_NORMAL_BLOCK_SIZE),
     ddl_memtable_allocator_(),
     tablet_id_(), ddl_start_scn_(SCN::min_scn()), ddl_snapshot_version_(0), data_format_version_(0),
     data_schema_version_(0), column_count_(0),
@@ -695,7 +695,7 @@ int ObDDLKV::init(const ObTabletID &tablet_id,
 
 {
   int ret = OB_SUCCESS;
-  const lib::ObMemAttr attr("DDLKVMemAlloc");
+  const lib::ObMemAttr attr;
   if (OB_UNLIKELY(is_inited_)) {
     ret = OB_INIT_TWICE;
   } else if (OB_UNLIKELY(!tablet_id.is_valid()
@@ -787,11 +787,11 @@ int ObDDLKV::create_ddl_memtable(ObTablet &tablet, const ObITable::TableKey &tab
   } else if (OB_FALSE_IT(ddl_memtable = tmp_ddl_memtable = new (buf) ObDDLMemtable())) {
   } else if (OB_ISNULL(arena_allocator_buf = ddl_memtable_allocator_.alloc(sizeof(ObArenaAllocator)))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (OB_FALSE_IT(allocator_for_ddl_memtable = new (arena_allocator_buf) ObArenaAllocator("AllocForDdlMem", OB_MALLOC_NORMAL_BLOCK_SIZE))) {
+  } else if (OB_FALSE_IT(allocator_for_ddl_memtable = new (arena_allocator_buf) ObArenaAllocator(OB_MALLOC_NORMAL_BLOCK_SIZE))) {
   } else {
     bool need_free_storage_schema = false;
     ObStorageSchema *storage_schema = nullptr;
-    ObArenaAllocator arena("init_ddl_memt", OB_MALLOC_NORMAL_BLOCK_SIZE);
+    ObArenaAllocator arena(OB_MALLOC_NORMAL_BLOCK_SIZE);
     if (OB_FAIL(tablet.load_storage_schema(arena, storage_schema))) {
     } else {
       need_free_storage_schema = true;

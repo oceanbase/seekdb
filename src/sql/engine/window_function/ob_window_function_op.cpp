@@ -516,7 +516,6 @@ int ObWindowFunctionOp::get_param_int_value(ObExpr &expr,
   return ret;
 }
 
-
 int ObWindowFunctionOp::NonAggrCellRowNumber::eval(RowsReader &row_reader,
                                                 const int64_t row_idx,
                                                 const ObRADatumStore::StoredRow &row,
@@ -1103,10 +1102,8 @@ int ObWindowFunctionOp::init()
     }
   }
   if (OB_SUCC(ret)) {
-    rescan_alloc_.set_label("WfRescanAlloc");
     
-    patch_alloc_.set_label("WfPatchAlloc");
-    ObMemAttr attr("WfArray");
+    ObMemAttr attr;
     participator_whole_msg_array_.set_attr(attr);
     pby_hash_values_.set_attr(attr);
     pby_hash_values_sets_.set_attr(attr);
@@ -1341,7 +1338,7 @@ int ObWindowFunctionOp::init_mem_context()
     ObSQLSessionInfo *session = ctx_.get_my_session();
     
     lib::ContextParam param;
-    param.set_mem_attr(ObModIds::OB_SQL_WINDOW_ROW_STORE, ObCtxIds::WORK_AREA)
+    param.set_mem_attr(ObCtxIds::WORK_AREA)
          .set_malloc_backing(get_workarea_backing_allocator())
          .set_properties(lib::USE_TL_PAGE_OPTIONAL);
     if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(mem_context_, param))) {
@@ -2381,7 +2378,6 @@ int ObWindowFunctionOp::final_next_row()
   return ret;
 }
 
-
 int ObWindowFunctionOp::copy_datum_row(const ObRADatumStore::StoredRow &row, ObWinbufPieceMsg &piece,
   int64_t buf_len, char *buf)
 {
@@ -2861,7 +2857,6 @@ int ObWindowFunctionOp::collect_result(const int64_t idx, ObDatum &in_datum, Win
   }
   return ret;
 }
-
 
 int ObWindowFunctionSpec::register_to_datahub(ObExecContext &ctx) const
 {

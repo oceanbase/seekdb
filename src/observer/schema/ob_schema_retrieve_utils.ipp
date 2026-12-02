@@ -17,7 +17,6 @@
 #include "lib/worker.h"
 #include "share/schema/ob_schema_mgr.h"
 
-
 namespace oceanbase
 {
 namespace share
@@ -77,7 +76,7 @@ int ObSchemaRetrieveUtils::retrieve_table_schema(const bool check_deleted,
 {
   int ret = common::OB_SUCCESS;
   uint64_t prev_table_id = common::OB_INVALID_ID;
-  ObArenaAllocator tmp_allocator(ObModIds::OB_TEMP_VARIABLES);
+  ObArenaAllocator tmp_allocator;
   TABLE_SCHEMA table_schema(&tmp_allocator);
   while (OB_SUCC(ret) && OB_SUCC(result.next())) {
     table_schema.reset();
@@ -235,7 +234,6 @@ int ObSchemaRetrieveUtils::retrieve_subpart_info(const bool check_deleted,
   }
   return ret;
 }
-
 
 template<typename T>
 int ObSchemaRetrieveUtils::retrieve_table_schema(const bool check_deleted, T &result,
@@ -787,7 +785,7 @@ int ObSchemaRetrieveUtils::retrieve_recycle_object(T &result,
     ObIArray<ObRecycleObject> &recycle_objs)
 {
   int ret = common::OB_SUCCESS;
-  ObArenaAllocator allocator(ObModIds::OB_TEMP_VARIABLES);
+  ObArenaAllocator allocator;
   ObRecycleObject recycle_obj(&allocator);
   while (OB_SUCCESS == ret && common::OB_SUCCESS == (ret = result.next())) {
     recycle_obj.reset();
@@ -997,7 +995,6 @@ int ObSchemaRetrieveUtils::fill_column_schema(const bool check_deleted, T &resul
   column.reset();
   is_deleted = false;
 
-
   EXTRACT_INT_FIELD_TO_CLASS_MYSQL(result, table_id, column, int64_t);
   EXTRACT_INT_FIELD_TO_CLASS_MYSQL(result, column_id, column, uint64_t);
   if (check_deleted) {
@@ -1084,7 +1081,6 @@ int ObSchemaRetrieveUtils::fill_constraint(const bool check_deleted, T &result,
   int ret = common::OB_SUCCESS;
   constraint.reset();
   is_deleted = false;
-
 
   EXTRACT_INT_FIELD_TO_CLASS_MYSQL(result, table_id, constraint, int64_t);
   EXTRACT_INT_FIELD_TO_CLASS_MYSQL(result, constraint_id, constraint, uint64_t);
@@ -1355,7 +1351,6 @@ int ObSchemaRetrieveUtils::fill_db_priv_schema(T &result, ObDBPriv &db_priv, boo
   db_priv.reset();
   is_deleted = false;
 
-
   EXTRACT_INT_FIELD_TO_CLASS_MYSQL(result, user_id, db_priv, int64_t);
   EXTRACT_VARCHAR_FIELD_TO_CLASS_MYSQL(result, database_name, db_priv);
   EXTRACT_INT_FIELD_MYSQL(result, "is_deleted", is_deleted, bool);
@@ -1400,7 +1395,6 @@ int ObSchemaRetrieveUtils::fill_sys_priv_schema(T &result,
   int ret = common::OB_SUCCESS;
   sys_priv.reset();
 
-
   EXTRACT_INT_FIELD_TO_CLASS_MYSQL(result, grantee_id, sys_priv, int64_t);
   EXTRACT_INT_FIELD_MYSQL(result, "is_deleted", is_deleted, bool);
   EXTRACT_INT_FIELD_MYSQL(result, "priv_id", raw_p_id, uint64_t);
@@ -1416,7 +1410,6 @@ int ObSchemaRetrieveUtils::fill_table_priv_schema(T &result, ObTablePriv &table_
   int ret = common::OB_SUCCESS;
   table_priv.reset();
   is_deleted = false;
-
 
   EXTRACT_INT_FIELD_TO_CLASS_MYSQL(result, user_id, table_priv, int64_t);
   EXTRACT_VARCHAR_FIELD_TO_CLASS_MYSQL(result, database_name, table_priv);
@@ -1455,7 +1448,6 @@ int ObSchemaRetrieveUtils::fill_routine_priv_schema(T &result, ObRoutinePriv &ro
   int ret = common::OB_SUCCESS;
   routine_priv.reset();
   is_deleted = false;
-
 
   EXTRACT_INT_FIELD_TO_CLASS_MYSQL(result, user_id, routine_priv, int64_t);
   EXTRACT_VARCHAR_FIELD_TO_CLASS_MYSQL(result, database_name, routine_priv);
@@ -1510,8 +1502,6 @@ int ObSchemaRetrieveUtils::fill_obj_priv_schema(T &result,
   int ret = common::OB_SUCCESS;
   obj_priv.reset();
   is_deleted = false;
-
-
 
   EXTRACT_INT_FIELD_TO_CLASS_MYSQL(result, obj_id, obj_priv, int64_t);
   EXTRACT_INT_FIELD_TO_CLASS_MYSQL(result, objtype, obj_priv, uint64_t);
@@ -1805,7 +1795,6 @@ int ObSchemaRetrieveUtils::fill_schema_operation(T &result, ObSchemaService::Sch
   return ret;
 }
 
-
 /***********************************************************************
  *
  * for simple schemas
@@ -1867,8 +1856,8 @@ template<typename T, typename SCHEMA>
 int ObSchemaRetrieveUtils::retrieve_system_variable(T &result, SCHEMA &sys_variable_schema)
 {
   int ret = common::OB_SUCCESS;
-  ObArenaAllocator allocator(ObModIds::OB_TEMP_VARIABLES);
-  ObArenaAllocator tmp_allocator(ObModIds::OB_TEMP_VARIABLES);
+  ObArenaAllocator allocator;
+  ObArenaAllocator tmp_allocator;
   ObSysVarSchema sysvar_schema(&allocator);
   ObString prev_sys_name;
   while (OB_SUCC(ret) && OB_SUCC(result.next())) {
@@ -1906,7 +1895,6 @@ int ObSchemaRetrieveUtils::fill_sysvar_schema(T &result, ObSysVarSchema &schema,
   schema.reset();
   is_deleted = false;
 
-
   EXTRACT_VARCHAR_FIELD_TO_CLASS_MYSQL(result, name, schema);
   EXTRACT_INT_FIELD_TO_CLASS_MYSQL_SKIP_RET(result, schema_version, schema, int64_t);
   EXTRACT_INT_FIELD_MYSQL_SKIP_RET(result, "is_deleted", is_deleted, bool);
@@ -1935,7 +1923,7 @@ int ObSchemaRetrieveUtils::fill_sysvar_schema(T &result, ObSysVarSchema &schema,
   {                                                                 \
     int ret = common::OB_SUCCESS;                                           \
     uint64_t prev_id = common::OB_INVALID_ID;                               \
-    ObArenaAllocator allocator(ObModIds::OB_TEMP_VARIABLES); \
+    ObArenaAllocator allocator; \
     S schema(&allocator);                                             \
     int64_t count = 0; \
     while (OB_SUCCESS == ret && common::OB_SUCCESS == (ret = result.next())) {  \
@@ -1978,7 +1966,7 @@ int ObSchemaRetrieveUtils::retrieve_routine_schema(T &result,
     ObIArray<S> &routine_infos)
 {
   int ret = common::OB_SUCCESS;
-  ObArenaAllocator allocator(ObModIds::OB_TEMP_VARIABLES);
+  ObArenaAllocator allocator;
   S routine_info(&allocator);
   uint64_t pre_routine_id = OB_INVALID_ID;
   while (OB_SUCCESS == ret && common::OB_SUCCESS == (ret = result.next())) {
@@ -2041,7 +2029,7 @@ int ObSchemaRetrieveUtils::retrieve_routine_param_schema(T &result,
   uint64_t pre_routine_id = OB_INVALID_ID;
   int64_t pre_sequence = OB_INVALID_ID;
   bool is_deleted = false;
-  ObArenaAllocator allocator(ObModIds::OB_TEMP_VARIABLES);
+  ObArenaAllocator allocator;
   ObRoutineParam cur_param(&allocator);
   ObRoutineParamSetter routine_param_setter(routine_infos);
   while (OB_SUCC(ret) && OB_SUCC(result.next())) {
@@ -2072,8 +2060,8 @@ int ObSchemaRetrieveUtils::retrieve_db_priv_schema(T &result,
     ObIArray<S> &db_priv_array)
 {
   int ret = common::OB_SUCCESS;
-  ObArenaAllocator allocator(ObModIds::OB_TEMP_VARIABLES);
-  ObArenaAllocator tmp_allocator(ObModIds::OB_TEMP_VARIABLES);
+  ObArenaAllocator allocator;
+  ObArenaAllocator tmp_allocator;
   S db_priv(&allocator);
   ObOriginalDBKey pre_priv;
   while (OB_SUCCESS == ret && common::OB_SUCCESS == (ret = result.next())) {
@@ -2161,7 +2149,7 @@ int ObSchemaRetrieveUtils::retrieve_sys_priv_schema_inner(T &result,
   uint64_t option;
   ObPackedPrivArray packed_priv_array;
   bool is_deleted;
-  ObArenaAllocator allocator(ObModIds::OB_TEMP_VARIABLES);
+  ObArenaAllocator allocator;
   S sys_priv(&allocator);
   /* gather sys priv by key <grantee_id, priv_id> */
   while (OB_SUCCESS == ret && common::OB_SUCCESS == (ret = result.next())) {
@@ -2263,8 +2251,8 @@ int ObSchemaRetrieveUtils::retrieve_table_priv_schema(T &result,
     ObIArray<S> &table_priv_array)
 {
   int ret = common::OB_SUCCESS;
-  ObArenaAllocator allocator(ObModIds::OB_TEMP_VARIABLES);
-  ObArenaAllocator tmp_allocator(ObModIds::OB_TEMP_VARIABLES);
+  ObArenaAllocator allocator;
+  ObArenaAllocator tmp_allocator;
   S table_priv(&allocator);
   ObTablePrivSortKey pre_table_sort_key;
   while (OB_SUCCESS == ret && common::OB_SUCCESS == (ret = result.next())) {
@@ -2297,8 +2285,8 @@ int ObSchemaRetrieveUtils::retrieve_routine_priv_schema(T &result,
     ObIArray<S> &routine_priv_array)
 {
   int ret = common::OB_SUCCESS;
-  ObArenaAllocator allocator(ObModIds::OB_TEMP_VARIABLES);
-  ObArenaAllocator tmp_allocator(ObModIds::OB_TEMP_VARIABLES);
+  ObArenaAllocator allocator;
+  ObArenaAllocator tmp_allocator;
   S routine_priv(&allocator);
   ObRoutinePrivSortKey pre_routine_sort_key;
   while (OB_SUCCESS == ret && common::OB_SUCCESS == (ret = result.next())) {
@@ -2331,7 +2319,7 @@ int ObSchemaRetrieveUtils::retrieve_column_priv_schema(T &result,
     ObIArray<S> &column_priv_array)
 {
   int ret = common::OB_SUCCESS;
-  ObArenaAllocator allocator(ObModIds::OB_TEMP_VARIABLES);
+  ObArenaAllocator allocator;
   S column_priv(&allocator);
   ObColumnPrivIdKey pre_column_id_key;
   while (OB_SUCCESS == ret && common::OB_SUCCESS == (ret = result.next())) {
@@ -2417,8 +2405,8 @@ int ObSchemaRetrieveUtils::retrieve_obj_mysql_priv_schema(
     ObIArray<S> &obj_mysql_priv_array)
 {
   int ret = common::OB_SUCCESS;
-  ObArenaAllocator allocator(ObModIds::OB_TEMP_VARIABLES);
-  ObArenaAllocator tmp_allocator(ObModIds::OB_TEMP_VARIABLES);
+  ObArenaAllocator allocator;
+  ObArenaAllocator tmp_allocator;
   S obj_mysql_priv(&allocator);
   ObObjMysqlPrivSortKey pre_obj_mysql_sort_key;
   while (OB_SUCCESS == ret && common::OB_SUCCESS == (ret = result.next())) {
@@ -2574,7 +2562,6 @@ int ObSchemaRetrieveUtils::fill_database_schema(T &result,
   database_schema.reset();
   is_deleted = false;
 
-
   EXTRACT_INT_FIELD_TO_CLASS_MYSQL(result, database_id, database_schema, int64_t);
   EXTRACT_INT_FIELD_MYSQL(result, "is_deleted", is_deleted, bool);
   if (!is_deleted) {
@@ -2593,7 +2580,6 @@ int ObSchemaRetrieveUtils::fill_outline_schema(T &result,
   bool ignore_column_error = true;
   outline_schema.reset();
   is_deleted = false;
-
 
   EXTRACT_INT_FIELD_TO_CLASS_MYSQL(result, outline_id, outline_schema, int64_t);
   EXTRACT_INT_FIELD_MYSQL(result, "is_deleted", is_deleted, bool);
@@ -2804,7 +2790,6 @@ int ObSchemaRetrieveUtils::fill_base_part_info(const bool check_deleted,
   int ret = common::OB_SUCCESS;
   is_deleted = false;
 
-
   EXTRACT_INT_FIELD_TO_CLASS_MYSQL(result, table_id, partition, int64_t);
   if (OB_FAIL(ret)) {
   } else if (!is_subpart_def && is_subpart_template) {
@@ -2963,7 +2948,7 @@ int ObSchemaRetrieveUtils::retrieve_foreign_key_info(T &result,
     TABLE_SCHEMA &table_schema)
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator allocator(ObModIds::OB_TEMP_VARIABLES);
+  ObArenaAllocator allocator;
   ObForeignKeyInfo foreign_key_info(&allocator);
   uint64_t prev_foreign_key_id = common::OB_INVALID_ID;
   bool is_deleted = false;
@@ -3190,7 +3175,6 @@ int ObSchemaRetrieveUtils::retrieve_simple_constraint_info(T &result, ObArray<Ob
   return ret;
 }
 
-
 template<typename T>
 int ObSchemaRetrieveUtils::get_constraint_id_and_name(T &result,
                                                       bool &is_deleted,
@@ -3326,7 +3310,6 @@ int ObSchemaRetrieveUtils::fill_ai_model_schema(T &result,
   int ret = OB_SUCCESS;
 
   schema.reset();
-
 
   int64_t type = 0;
 

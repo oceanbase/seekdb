@@ -301,7 +301,7 @@ void ObCSExecutor::do_finish_batch_(ObCSExecCtx *ctx, ObCSDispatcher &dispatcher
 
   // ── Cleanup (always) ──
   dispatcher.dec_active_batch_count();
-  OB_DELETE(ObCSExecCtx, "CSExecCtx", ctx);
+  OB_DELETE(ObCSExecCtx, ctx);
 }
 
 // ---------------------------------------------------------------------------
@@ -330,8 +330,8 @@ int ObCSWorker::init(int64_t executor_count)
   } else {
     executor_count_ = executor_count;
     
-    const common::ObMemAttr attr("CSExecutors");
-    void *buf = ob_malloc(executor_count_ * sizeof(ObCSExecutor *), attr);
+    const common::ObMemAttr attr;
+    void *buf = ob_malloc(executor_count_ * sizeof(ObCSExecutor *));
     if (OB_ISNULL(buf)) {
       ret = common::OB_ALLOCATE_MEMORY_FAILED;
     } else {
@@ -340,7 +340,7 @@ int ObCSWorker::init(int64_t executor_count)
         executors_[i] = nullptr;
       }
       for (int64_t i = 0; OB_SUCC(ret) && i < executor_count_; ++i) {
-        if (OB_ISNULL(executors_[i] = OB_NEW(ObCSExecutor, attr))) {
+        if (OB_ISNULL(executors_[i] = OB_NEW(ObCSExecutor))) {
           ret = common::OB_ALLOCATE_MEMORY_FAILED;
           break;
         }
@@ -356,7 +356,7 @@ int ObCSWorker::init(int64_t executor_count)
         for (int64_t j = 0; j < executor_count_; ++j) {
           if (OB_NOT_NULL(executors_[j])) {
             executors_[j]->destroy();
-            OB_DELETE(ObCSExecutor, "CSExecutor", executors_[j]);
+            OB_DELETE(ObCSExecutor, executors_[j]);
             executors_[j] = nullptr;
           }
         }
@@ -415,7 +415,7 @@ void ObCSWorker::destroy()
       for (int64_t i = 0; i < executor_count_; ++i) {
         if (OB_NOT_NULL(executors_[i])) {
           executors_[i]->destroy();
-          OB_DELETE(ObCSExecutor, "CSExecutor", executors_[i]);
+          OB_DELETE(ObCSExecutor, executors_[i]);
           executors_[i] = nullptr;
         }
       }

@@ -710,9 +710,8 @@ class ObEncodingRowBufHolder
 {
 public:
   ObEncodingRowBufHolder(
-      const lib::ObLabel &label = blocksstable::OB_ENCODING_LABEL_ROW_BUFFER,
       const int64_t page_size = common::OB_MALLOC_MIDDLE_BLOCK_SIZE)
-    : allocator_(label, page_size), buf_size_limit_(0), alloc_size_(0), alloc_buf_(nullptr), is_inited_(false) {}
+    : allocator_(page_size), buf_size_limit_(0), alloc_size_(0), alloc_buf_(nullptr), is_inited_(false) {}
   virtual ~ObEncodingRowBufHolder() {}
   int init(const int64_t macro_block_size);
   void reset();

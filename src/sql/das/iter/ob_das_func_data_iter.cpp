@@ -150,7 +150,7 @@ int ObDASFuncDataIter::inner_init(ObDASIterParam &param)
   } else {
     ObDASFuncDataIterParam &merge_param = static_cast<ObDASFuncDataIterParam &>(param);
     lib::ContextParam param;
-    param.set_mem_attr("FTSMerge", ObCtxIds::DEFAULT_CTX_ID).set_properties(lib::USE_TL_PAGE_OPTIONAL);
+    param.set_mem_attr(ObCtxIds::DEFAULT_CTX_ID).set_properties(lib::USE_TL_PAGE_OPTIONAL);
     if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(merge_memctx_, param))) {
     } else if (OB_ISNULL(merge_param.doc_id_expr_)) {
       ret = OB_ERR_UNEXPECTED;
@@ -363,7 +363,7 @@ int ObDASFuncDataIter::init_main_lookup_scan_param(
   int ret = OB_SUCCESS;
   
   
-  param.key_ranges_.set_attr(ObMemAttr("SParamKR"));
+  param.key_ranges_.set_attr(ObMemAttr());
   if (OB_ISNULL(ctdef) || OB_ISNULL(rtdef)) {
     ret = OB_ERR_UNEXPECTED;
   } else {

@@ -220,8 +220,8 @@ int ObPartitionExchange::inner_init(
   int ret = OB_SUCCESS;
   if (IS_INIT) {
     ret = OB_INIT_TWICE;
-  } else if (OB_FAIL(used_pt_nt_id_map_.create(MAX_INDEXES, lib::ObLabel("ExchangePart")))) {
-  } else if (OB_FAIL(used_table_to_tablet_ids_map_.create(MAX_INDEXES, lib::ObLabel("ExchangePart")))) {
+  } else if (OB_FAIL(used_pt_nt_id_map_.create(MAX_INDEXES))) {
+  } else if (OB_FAIL(used_table_to_tablet_ids_map_.create(MAX_INDEXES))) {
   } else if (OB_FAIL(generate_auxiliary_table_mapping_(base_table_schema,
                                                        inc_table_schema,
                                                        schema_guard))) {
@@ -2021,7 +2021,6 @@ int ObPartitionExchange::generate_alter_table_part_schema(
   }
   return ret;
 }
-
 
 int ObPartitionExchange::add_table_to_tablet_ids_map(
     const uint64_t table_id,

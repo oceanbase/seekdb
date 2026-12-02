@@ -2980,7 +2980,7 @@ int ObVectorIndexUtil::check_index_param(
     const int64_t default_nbits_value = 8;
     hash::ObHashSet<ObString> param_set;
     if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(param_set.create(parameters.size(), lib::ObMemAttr("VecParamSet")))) {
+    } else if (OB_FAIL(param_set.create(parameters.size(), lib::ObMemAttr()))) {
     }
 
     for (const auto &parameter : parameters) {
@@ -3636,7 +3636,6 @@ int ObVectorIndexUtil::generate_switch_index_names(
   return ret;
 }
 
-
 int ObVectorIndexUtil::generate_hnsw_switch_index_names(
     const ObString &old_domain_index_name,
     const ObString &new_domain_index_name,
@@ -3677,7 +3676,6 @@ int ObVectorIndexUtil::generate_hnsw_switch_index_names(
   }
   return ret;
 }
-
 
 int ObVectorIndexUtil::generate_ivfflat_switch_index_names(
     const ObString &old_domain_index_name,
@@ -3773,7 +3771,6 @@ int ObVectorIndexUtil::generate_ivfsq8_switch_index_names(
 
   return ret;
 }
-
 
 int ObVectorIndexUtil::generate_ivfpq_switch_index_names(
     const ObString &old_domain_index_name,
@@ -4170,7 +4167,7 @@ int ObVectorIndexUtil::generate_index_schema_from_exist_table(
   ObString old_index_table_name;  // The name of the old index table, is composed of the number 3 table and a suffix, and it used to obtain the schema of the old index table.
   ObString new_index_table_name;  // The name of the new index table
   uint64_t new_index_table_id = OB_INVALID_ID;
-  ObArenaAllocator allocator(lib::ObLabel("DdlTaskTmp"));
+  ObArenaAllocator allocator;
   ObSchemaService *schema_service = nullptr;
 
   if (OB_ISNULL(GCTX.schema_service_)) {
@@ -4302,7 +4299,6 @@ int ObVectorIndexUtil::get_dbms_vector_job_info(common::ObISQLClient &sql_client
   return ret;
 }
 
-
 int ObVectorIndexUtil::check_rename_rebuild_confilt(
     share::schema::ObSchemaGetterGuard &schema_guard, 
     common::ObMySQLTransaction &trans,
@@ -4346,7 +4342,7 @@ int ObVectorIndexUtil::check_table_exist(
   const int64_t database_id = data_table_schema.get_database_id();
   const int64_t data_table_id = data_table_schema.get_table_id();
   ObString index_table_name;
-  ObArenaAllocator allocator(ObModIds::OB_SCHEMA);
+  ObArenaAllocator allocator;
 
   if (OB_INVALID_ID == database_id || OB_INVALID_ID == data_table_id ||
       domain_index_name.empty()) {
@@ -4771,7 +4767,7 @@ int ObVectorIndexUtil::get_dropping_vec_index_invisiable_table_schema(
       const share::schema::ObTableSchema *pq_centroid_schema = nullptr;
       const share::schema::ObTableSchema *pq_code_schema = nullptr;
 
-      ObArenaAllocator allocator(ObModIds::OB_SCHEMA);
+      ObArenaAllocator allocator;
       const int64_t database_id = data_table_schema->get_database_id();
       bool already_get_index_id_table = false;
       bool already_get_snapshot_data_table = false;
@@ -5619,7 +5615,6 @@ int ObVecExtraInfoPtr::init(ObIAllocator *allocator, int64_t extra_info_actual_s
   return ret;
 }
 
-
 int ObVectorIndexUtil::alter_vec_aux_column_schema(const ObTableSchema &aux_table_schema,
                                                    const ObColumnSchemaV2 &new_column_schema,
                                                    ObColumnSchemaV2 &new_aux_column_schema)
@@ -5743,7 +5738,6 @@ int ObVecExtraInfo::extra_info_to_buf(const ObVecExtraInfoObj *extra_obj, int64_
 
   return ret;
 }
-
 
 int64_t ObVecExtraInfo::get_encode_size(const ObIArray<ObVecExtraInfoObj> &extra_obj)
 {

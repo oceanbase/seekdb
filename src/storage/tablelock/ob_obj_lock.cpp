@@ -91,7 +91,7 @@ int ObOBJLock::recover_(
   ObTableLockOpLinkNode *lock_op_node = NULL;
   bool need_recover = true;
   
-  ObMemAttr attr("ObTableLockOp");
+  ObMemAttr attr;
   // 1. record lock op.
   if (OB_LIKELY(!lock_op.need_record_lock_op())) {
     // only have lock op, should not have unlock op.
@@ -152,7 +152,7 @@ int ObOBJLock::slow_lock(
   // NOTE that we set enable_lock_priority to false to avoid unexpected cases
   // e.g., no lock operations but priority is not empty
   const bool need_check_first = is_two_phase_lock || enable_lock_priority;
-  ObMemAttr attr("ObTableLockOp");
+  ObMemAttr attr;
   // 1. check lock conflict.
   // 2. record lock op.
   int64_t abs_timeout_us = ObTimeUtility::current_time() + DEFAULT_RWLOCK_TIMEOUT_US;
@@ -251,7 +251,7 @@ int ObOBJLock::unlock_(
   ObTableLockOpList *op_list = NULL;
   ObTableLockOpLinkNode *lock_op = NULL;
   
-  ObMemAttr attr("ObTableLockOp");
+  ObMemAttr attr;
   // 1. check unlock op conflict.
   // 2. record lock op.
   if (OB_FAIL(check_allow_unlock_(unlock_op))) {
@@ -1603,7 +1603,7 @@ int ObOBJLock::check_allow_replace_from_list_(ObTableLockOpList *op_list, const 
   ObTableLockOwnerID owner_id;
   ObTableLockOp *lock_op = nullptr;
 
-  if (OB_FAIL(lock_op_map.create(10, lib::ObMemAttr("TableLockOpMap")))) {
+  if (OB_FAIL(lock_op_map.create(10, ObMemAttr()))) {
   } else {
     DLIST_FOREACH_NORET(curr, *op_list)
     {
@@ -1929,7 +1929,7 @@ int ObOBJLock::get_or_create_op_list(const ObTableLockMode mode,
   void *ptr = NULL;
   int map_index = 0;
   op_list = NULL;
-  ObMemAttr attr("ObTableLockOpL");
+  ObMemAttr attr;
   if (OB_UNLIKELY(!is_lock_mode_valid(mode))) {
     ret = OB_INVALID_ARGUMENT;
   } else if (FALSE_IT(map_index = get_index_by_lock_mode(mode))) {
@@ -2028,7 +2028,7 @@ ObOBJLock *ObOBJLockFactory::alloc(const ObLockID &lock_id)
   ObMemAttr attr(OB_TABLE_LOCK_NODE);
   if (!lock_id.is_valid()) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (NULL != (ptr = ob_malloc(sizeof(ObOBJLock), attr))) {
+  } else if (NULL != (ptr = ob_malloc(sizeof(ObOBJLock)))) {
     obj_lock = new(ptr) ObOBJLock(lock_id);
     (void)ATOMIC_FAA(&alloc_count_, 1);
   }
@@ -2061,7 +2061,7 @@ int ObOBJLockMap::init()
   int ret = OB_SUCCESS;
   if (OB_UNLIKELY(is_inited_)) {
     ret = OB_INIT_TWICE;
-  } else if (OB_FAIL(lock_map_.init(lib::ObMemAttr("ObOBJLockMap")))) {
+  } else if (OB_FAIL(lock_map_.init(ObMemAttr()))) {
   } else {
     is_inited_ = true;
   }
@@ -2605,7 +2605,7 @@ int ObObjLockPriorityQueue::push(
   void *ptr = NULL;
   ObObjLockPriorityTask *task = NULL;
   
-  ObMemAttr attr("ObObjLockPrioT");
+  ObMemAttr attr;
   // step 1, check duplicate
   ObObjLockPriorityTask *exist_task = NULL;
   if (is_exist(id, priority, exist_task)) {
@@ -2682,7 +2682,7 @@ int ObObjLockPriorityQueue::add_with_create_ts(
   ObObjLockPriorityTask *task = NULL;
   ObObjLockPriorityTask *position_task = NULL;
   
-  ObMemAttr attr("ObObjLockPrioT");
+  ObMemAttr attr;
   // step 1, check duplicate
 
   ObObjLockPriorityTaskList *task_list = NULL;

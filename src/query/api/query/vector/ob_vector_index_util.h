@@ -409,7 +409,7 @@ public:
       tablet_id_(),
       center_prefix_(0),
       centers_(),
-      allocator_("IvfCIdCache", OB_MALLOC_NORMAL_BLOCK_SIZE)
+      allocator_(OB_MALLOC_NORMAL_BLOCK_SIZE)
   {}
   virtual ~ObExprVecIvfCenterIdCache() {}
   bool hit(ObTableID table_id, ObTabletID tablet_id) { return table_id == table_id_ && tablet_id == tablet_id_; }
@@ -979,7 +979,7 @@ typedef struct ObExtraInfoIdxType {
 
 class ObVecExtraInfoBuffer : public ObStringBuffer {
 public:
-  ObVecExtraInfoBuffer() : alloctor_("ExtraInfoB", OB_MALLOC_NORMAL_BLOCK_SIZE) {
+  ObVecExtraInfoBuffer() : alloctor_(OB_MALLOC_NORMAL_BLOCK_SIZE) {
     set_allocator(&alloctor_);
   }
   virtual ~ObVecExtraInfoBuffer() {}

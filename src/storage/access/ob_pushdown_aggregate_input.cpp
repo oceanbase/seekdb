@@ -44,7 +44,7 @@ ObPushdownAggregateInput::ObPushdownAggregateInput(
     index_info_(nullptr),
     selection_(),
     is_padding_mode_(is_padding_mode),
-    value_allocator_("PushAggValue"),
+    value_allocator_(),
     value_datums_(nullptr),
     min_datum_(),
     max_datum_()
@@ -68,7 +68,7 @@ ObPushdownAggregateInput::ObPushdownAggregateInput(
     index_info_(nullptr),
     selection_(),
     is_padding_mode_(is_padding_mode),
-    value_allocator_("PushAggValue"),
+    value_allocator_(),
     value_datums_(nullptr),
     min_datum_(),
     max_datum_()
@@ -89,7 +89,7 @@ ObPushdownAggregateInput::ObPushdownAggregateInput(
     index_info_(&index_info),
     selection_(),
     is_padding_mode_(is_padding_mode),
-    value_allocator_("PushAggValue"),
+    value_allocator_(),
     value_datums_(nullptr),
     min_datum_(),
     max_datum_()

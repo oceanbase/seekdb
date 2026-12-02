@@ -59,7 +59,7 @@ int ObTransformConstPropagate::transform_one_stmt(common::ObIArray<ObParentDMLSt
   bool is_on_null_side = false;
   if (OB_ISNULL(stmt) || OB_ISNULL(ctx_) || OB_ISNULL(ctx_->session_info_)) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (!stmt_map_.created() && OB_FAIL(stmt_map_.create(20, ObModIds::OB_SQL_COMPILE))) {
+  } else if (!stmt_map_.created() && OB_FAIL(stmt_map_.create(20))) {
   } else if (OB_NOT_NULL(parent_stmt) && stmt->is_select_stmt() &&
              OB_FAIL(is_parent_null_side(parent_stmt, stmt, is_on_null_side))) {
   } else if (OB_FAIL(do_transform(stmt,
@@ -323,7 +323,6 @@ int ObTransformConstPropagate::do_transform(ObDMLStmt *stmt,
       if (OB_FAIL(const_ctx.expire_const_infos())) {
       }
     }
-
 
     if (OB_SUCC(ret) && stmt->is_select_stmt()) {
       if (!const_ctx.active_const_infos_.empty() && !ignore_all_select_exprs && static_cast<ObSelectStmt*>(stmt)->get_aggr_item_size() > 0) {

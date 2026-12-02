@@ -72,7 +72,7 @@ int ObAiService::get_ai_service_guard(ObAiServiceGuard &ai_service_guard)
 }
 
 ObAiServiceGuard::ObAiServiceGuard()
-  : local_allocator_(ObMemAttr("AiServiceGuard", ObCtxIds::DEFAULT_CTX_ID))
+  : local_allocator_(ObMemAttr(ObCtxIds::DEFAULT_CTX_ID))
 {
 }
 

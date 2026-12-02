@@ -22,7 +22,6 @@
 #include "data_plane/tmp_file/ob_tmp_file.h"
 #include "sql/engine/basic/ob_chunk_datum_store.h"
 
-
 namespace oceanbase
 {
 using namespace common;
@@ -279,7 +278,7 @@ int ObRADatumStore::Block::to_copyable()
 }
 
 ObRADatumStore::ObRADatumStore(common::ObIAllocator *alloc /* = NULL */)
-  : inited_(false), label_(nullptr), ctx_id_(0), mem_limit_(0),
+  : inited_(false), ctx_id_(0), mem_limit_(0),
     idx_blk_(NULL), save_row_cnt_(0), row_cnt_(0), fd_(-1), dir_id_(-1), file_size_(0),
     inner_reader_(*this), mem_hold_(0), allocator_(NULL == alloc ? &inner_allocator_ : alloc),
     row_extend_size_(0), mem_stat_(NULL), io_observer_(NULL)
@@ -288,7 +287,6 @@ ObRADatumStore::ObRADatumStore(common::ObIAllocator *alloc /* = NULL */)
 
 int ObRADatumStore::init(int64_t mem_limit,
     int64_t mem_ctx_id /* = common::ObCtxIds::DEFAULT_CTX_ID */,
-    const char *label /* = common::ObModIds::OB_SQL_ROW_STORE) */,
     uint32_t row_extend_size /* = 0 */)
 {
   int ret = OB_SUCCESS;
@@ -296,7 +294,6 @@ int ObRADatumStore::init(int64_t mem_limit,
     ret = OB_INIT_TWICE;
   } else {
     ctx_id_ = mem_ctx_id;
-    label_ = label;
     mem_limit_ = mem_limit;
     row_extend_size_ = row_extend_size;
     inited_ = true;
@@ -317,7 +314,6 @@ void ObRADatumStore::inc_mem_hold(int64_t hold)
 void ObRADatumStore::reset()
 {
   int ret = OB_SUCCESS;
-  label_ = common::ObModIds::OB_SQL_ROW_STORE;
   ctx_id_ = common::ObCtxIds::DEFAULT_CTX_ID;
   mem_limit_ = 0;
 
@@ -417,7 +413,7 @@ int ObRADatumStore::link_idx_block(IndexBlock *idx_blk)
 
 void *ObRADatumStore::alloc_blk_mem(const int64_t size, const bool link_mem_list)
 {
-  ObMemAttr attr(label_, ctx_id_);
+  ObMemAttr attr;
   void *blk = ObChunkStoreUtil::allocate_linked_block<LinkNode>(allocator_, attr, size, link_mem_list ? &blk_mem_list_ : nullptr);
   if (nullptr != blk) {
     inc_mem_hold(size + sizeof(LinkNode));
@@ -755,7 +751,6 @@ int ObRADatumStore::add_row(const common::ObIArray<ObDatum> &datums,
   return ret;
 }
 
-
 template <bool IS_IB>
 int ObRADatumStore::find_block_idx(Reader &reader, const int64_t row_id, BlockIndex *&bi)
 {
@@ -941,7 +936,6 @@ void ObRADatumStore::Reader::reset()
   store_.free_blk_mem(idx_buf_.data(), idx_buf_.capacity());
   idx_buf_.reset();
 }
-
 
 void ObRADatumStore::Reader::reset_cursor(const int64_t file_size)
 {

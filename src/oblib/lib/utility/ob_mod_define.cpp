@@ -15,16 +15,12 @@
  */
 
 
-#include "lib/allocator/ob_slice_alloc.h"
+#include "lib/utility/ob_mod_define.h"
 
 namespace oceanbase
 {
 namespace common
 {
-
-#define LABEL_ITEM_DEF(name, ...) constexpr const char ObModIds::name[];
-#include "lib/utility/ob_mod_define.h"
-#undef LABEL_ITEM_DEF
 
 }; // end namespace common
 }; // end namespace oceanbase

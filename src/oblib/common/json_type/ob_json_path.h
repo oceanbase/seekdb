@@ -142,11 +142,11 @@ public:
 public:
   ObJsonPathCache(common::ObIAllocator *allocator) :
         allocator_(allocator),
-        page_allocator_(*allocator, common::ObModIds::OB_MODULE_PAGE_ALLOCATOR),
+        page_allocator_(*allocator),
         path_cache_arena_(DEFAULT_PAGE_SIZE, page_allocator_),
         path_arena_(DEFAULT_PAGE_SIZE, page_allocator_),
-        path_arr_ptr_(&path_arena_, common::ObModIds::OB_MODULE_PAGE_ALLOCATOR),
-        stat_arr_(&path_cache_arena_, common::ObModIds::OB_MODULE_PAGE_ALLOCATOR) {}
+        path_arr_ptr_(&path_arena_),
+        stat_arr_(&path_cache_arena_) {}
   ~ObJsonPathCache() {};
 
   ObJsonPath* path_at(size_t idx);

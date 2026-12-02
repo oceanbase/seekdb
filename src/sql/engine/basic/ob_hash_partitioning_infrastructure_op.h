@@ -318,7 +318,7 @@ public:
   {
   public:
     ObIntraPartition() :
-      part_key_(), store_(ObModIds::OB_SQL_HASH_SET)
+      part_key_(), store_()
     {}
     ~ObIntraPartition()
     {
@@ -653,7 +653,7 @@ public:
   int init_distinct_map(const int64_t batch_size) {
     int ret = OB_SUCCESS;
     if (distinct_map_.is_inited()) {
-    } else if (OB_FAIL(distinct_map_.init("HashPartInfra", batch_size))) {
+    } else if (OB_FAIL(distinct_map_.init(batch_size))) {
     }
     return ret;
   }
@@ -850,7 +850,7 @@ inline int ObHashPartInfrastructure<HashCol, HashRowStore>::init_mem_context()
     void *buf = nullptr;
     lib::ContextParam param;
     param.set_properties(lib::USE_TL_PAGE_OPTIONAL)
-      .set_mem_attr("HashPartInfra",
+      .set_mem_attr(
                     common::ObCtxIds::WORK_AREA)
       .set_malloc_backing(get_workarea_backing_allocator());
     if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(mem_context_, param))) {
@@ -862,7 +862,6 @@ inline int ObHashPartInfrastructure<HashCol, HashRowStore>::init_mem_context()
       SQL_ENG_LOG(WARN, "failed to allocate memory", K(ret));
     } else {
       arena_alloc_ = new (buf) ObArenaAllocator(mem_context_->get_malloc_allocator());
-      arena_alloc_->set_label("HashPartInfra");
       alloc_ = &mem_context_->get_malloc_allocator();
     }
   }
@@ -923,7 +922,6 @@ int ObHashPartInfrastructure<HashCol, HashRowStore>::set_need_rewind(bool need_r
   }
   return ret;
 }
-
 
 template<typename HashCol, typename HashRowStore>
 void ObHashPartInfrastructure<HashCol, HashRowStore>::clean_cur_dumping_partitions()
@@ -1168,9 +1166,7 @@ int ObHashPartInfrastructure<HashCol, HashRowStore>::init_set_part(
     part->part_key_.part_shift_ = part_shift_ + delta_shift;
     part->part_key_.level_ = cur_level_ + 1;
     part->part_key_.nth_part_ = nth_part;
-    if (OB_FAIL(part->store_.init(limit, ObCtxIds::WORK_AREA,
-                          ObModIds::OB_SQL_HASH_SET, true /* enable dump */,
-                          sizeof(uint64_t)))) {
+    if (OB_FAIL(part->store_.init(limit, ObCtxIds::WORK_AREA, true /* enable dump */, sizeof(uint64_t)))) {
     } else if (OB_ISNULL(sql_mem_processor_)) {
       ret = OB_ERR_UNEXPECTED;
       SQL_ENG_LOG(WARN, "sql_mem_processor_ is null", K(ret));
@@ -1199,7 +1195,7 @@ int ObHashPartInfrastructure<HashCol, HashRowStore>::init_default_part(
     part->part_key_.level_ = cur_level_ + 1;
     part->part_key_.nth_part_ = nth_part;
     if (OB_FAIL(part->store_.init(limit, ObCtxIds::WORK_AREA,
-                          "HashInfraOp", true /* enable dump */,
+                          true /* enable dump */,
                           sizeof(uint64_t)))) {
     } else if (OB_ISNULL(sql_mem_processor_)) {
       ret = OB_ERR_UNEXPECTED;
@@ -1702,10 +1698,8 @@ int ObHashPartInfrastructure<HashCol, HashRowStore>::create_dumped_partitions(
     SQL_ENG_LOG(WARN, "too deep part level", K(ret), K(part_shift_));
   } else if (!has_create_part_map_) {
     has_create_part_map_ = true;
-    if (OB_FAIL(left_part_map_.create(
-        512, "HashInfraOp", "HashInfraOp"))) {
-    } else if (OB_FAIL(right_part_map_.create(
-        512, "HashInfraOp", "HashInfraOp"))) {
+    if (OB_FAIL(left_part_map_.create(512))) {
+    } else if (OB_FAIL(right_part_map_.create(512))) {
     }
   }
   has_cur_part_dumped_ = true;
@@ -2811,7 +2805,7 @@ int ObHashPartitionExtendHashTable<Item>::init(
                                                     mem_bound_func(),
                                                     min_bucket,
                                                     is_slice_ht_), static_cast<int64_t> (INT_MAX));
-    allocator_ = OB_NEW(ModulePageAllocator, ObModIds::OB_SQL_HASH_SET, ObModIds::OB_SQL_HASH_SET);
+    allocator_ = OB_NEW(ModulePageAllocator);
     if (OB_ISNULL(allocator_)) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
       SQL_ENG_LOG(WARN, "failed to allocate memory", K(ret));

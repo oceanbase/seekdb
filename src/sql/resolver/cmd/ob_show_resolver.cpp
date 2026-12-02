@@ -650,7 +650,7 @@ int ObShowResolver::resolve_show_check_table(const peg::Node &statement,
   int ret = OB_SUCCESS;
   show_resv_ctx.stmt_type_ = stmt::T_SHOW_CHECK_TABLE;
   static const int64_t MAX_CHECK_TABLE_CNT = 10000;
-  ObArenaAllocator alloc("ShowCKTable", OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator alloc(OB_MALLOC_NORMAL_BLOCK_SIZE);
   ObSEArray<CheckTableInfo, 1> infos;
   TableInfoSet tables_set;
   ObSchemaGetterGuard *schema_guard = NULL;

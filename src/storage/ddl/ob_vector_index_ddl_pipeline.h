@@ -122,8 +122,8 @@ class ObVectorIndexRowIterator
 {
 public:
   ObVectorIndexRowIterator()
-    : is_inited_(false), cur_row_pos_(0), current_row_(), iter_allocator_("VectoIndeIter", OB_MALLOC_NORMAL_BLOCK_SIZE),
-      row_allocator_("VectoRow", OB_MALLOC_NORMAL_BLOCK_SIZE),
+    : is_inited_(false), cur_row_pos_(0), current_row_(), iter_allocator_(OB_MALLOC_NORMAL_BLOCK_SIZE),
+      row_allocator_(OB_MALLOC_NORMAL_BLOCK_SIZE),
       tablet_id_(), vec_dim_(0)
   {}
   ~ObVectorIndexRowIterator() = default;

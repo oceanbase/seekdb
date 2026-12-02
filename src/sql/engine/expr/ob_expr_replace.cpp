@@ -18,7 +18,6 @@
 
 #include "sql/engine/expr/ob_expr_replace.h"
 
-
 #include "sql/engine/expr/ob_expr_lob_utils.h"
 #include "sql/engine/ob_exec_context.h"
 #include "sql/session/ob_sql_session_info.h"
@@ -120,8 +119,7 @@ int ObExprReplace::replace(ObString &ret_str,
             || OB_FAIL(ObSQLUtils::check_well_formed_str(from, cs_type, dst_str, is_null, false, false))
             || OB_FAIL(ObSQLUtils::check_well_formed_str(to, cs_type, dst_str, is_null, false, false))) {
   } else {
-    ObSEArray<uint32_t, 4> locations(common::ObModIds::OB_SQL_EXPR_REPLACE,
-                                     common::OB_MALLOC_NORMAL_BLOCK_SIZE);
+    ObSEArray<uint32_t, 4> locations(common::OB_MALLOC_NORMAL_BLOCK_SIZE);
     ObString mb;
     int32_t wc;
     ObStringScanner scanner(text, cs_type, ObStringScanner::IGNORE_INVALID_CHARACTER);

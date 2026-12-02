@@ -120,13 +120,13 @@ int ObCSAsyncIndexProcessor::process(common::ObIArray<ObCSRow> &rows)
   int ret = common::OB_SUCCESS;
   if (rows.count() == 0) {
     // nothing to process
-  } else if (!vec_index_cache_.created() && OB_FAIL(vec_index_cache_.create(64, "CSAsyncIdxCa"))) {
-  } else if (!tablet_to_table_.created() && OB_FAIL(tablet_to_table_.create(64, "CSTabletToTb"))) {
+  } else if (!vec_index_cache_.created() && OB_FAIL(vec_index_cache_.create(64))) {
+  } else if (!tablet_to_table_.created() && OB_FAIL(tablet_to_table_.create(64))) {
   } else if (OB_FAIL(init_schema_guard_())) {
   } else {
     common::ObSEArray<TabletEventGroup, 16> groups;
     common::hash::ObHashMap<GroupKey, int64_t, common::hash::NoPthreadDefendMode> key_to_group;
-    if (OB_FAIL(key_to_group.create(64, "CSAsyncGrp"))) {
+    if (OB_FAIL(key_to_group.create(64))) {
     }
 
     // Step 1 — iterate rows, look up vec_infos, build events, group by (tablet_id, index_id_table_id)
@@ -779,7 +779,7 @@ int ObCSAsyncIndexProcessor::build_insert_buffer_from_events_(common::ObArenaAll
   } else if (OB_FAIL(schema_guard_.get_table_schema( vec_info.index_id_table_id_, index_id_schema))) {
   } else if (OB_ISNULL(index_id_schema)) {
     ret = common::OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(col_id_to_idx_map.create(ins_ctdef->column_ids_.count(), "CSColIdMap"))) {
+  } else if (OB_FAIL(col_id_to_idx_map.create(ins_ctdef->column_ids_.count()))) {
   } else {
     for (int64_t i = 0; OB_SUCC(ret) && i < ins_ctdef->column_ids_.count(); ++i) {
       if (OB_FAIL(col_id_to_idx_map.set_refactored(ins_ctdef->column_ids_.at(i), i))) {
@@ -946,7 +946,7 @@ int ObCSAsyncIndexProcessor::insert_vector_index_log_batch_(
     const ObCSVecIndexInfo &target_vec_info)
 {
   int ret = common::OB_SUCCESS;
-  common::ObArenaAllocator das_allocator(common::ObMemAttr("CSDASInsert"));
+  common::ObArenaAllocator das_allocator(common::ObMemAttr());
   sql::ObDASTaskFactory das_factory(das_allocator);
   transaction::ObTxDesc *tx_desc = nullptr;
   sql::ObIDASTaskOp *das_op = nullptr;
@@ -1100,7 +1100,7 @@ int ObCSAsyncIndexProcessor::write_to_vsag_(
         if (insert_count == 0) {
           // No INSERT events to add, success
         } else {
-          common::ObArenaAllocator tmp_allocator(common::ObMemAttr("CSVsagWrite"));
+          common::ObArenaAllocator tmp_allocator(common::ObMemAttr());
           int64_t *vids = nullptr;
           float *vectors = nullptr;
           const int64_t dim = vec_info.dim_;
@@ -1132,7 +1132,6 @@ int ObCSAsyncIndexProcessor::write_to_vsag_(
             }
 
             if (OB_SUCC(ret) && insert_count > 0) {
-              lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("CSVsagAdd"));
               if (OB_FAIL(obvectorutil::add_index(index_handler,
                                                   vectors,
                                                   vids,
@@ -1248,7 +1247,7 @@ int ObCSPluginAsyncIndex::commit()
 
 ObCSPlugin *create_async_index_plugin()
 {
-  return OB_NEW(ObCSPluginAsyncIndex, common::ObMemAttr("CSAsyncIdx"));
+  return OB_NEW(ObCSPluginAsyncIndex);
 }
 
 }  // namespace share

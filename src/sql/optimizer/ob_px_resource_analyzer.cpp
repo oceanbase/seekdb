@@ -60,13 +60,10 @@ int SchedOrderGenerator::generate(
   return ret;
 }
 
-
-
 // ===================================================================================
 // ===================================================================================
 // ===================================================================================
 // ===================================================================================
-
 
 int LogRuntimeFilterDependencyInfo::describe_dependency(DfoInfo *root_dfo)
 {
@@ -101,7 +98,6 @@ int LogRuntimeFilterDependencyInfo::describe_dependency(DfoInfo *root_dfo)
   return ret;
 }
 
-
 int DfoInfo::add_child(DfoInfo *child)
 {
   int ret = OB_SUCCESS;
@@ -122,22 +118,15 @@ int DfoInfo::get_child(int64_t idx, DfoInfo *&child)
   return ret;
 }
 
-
-
-
 // ===================================================================================
 // ===================================================================================
 // ===================================================================================
 // ===================================================================================
-
-
 
 ObPxResourceAnalyzer::ObPxResourceAnalyzer()
   : allocator_(CURRENT_CONTEXT->get_malloc_allocator())
 {
-  allocator_.set_label("PxResourceAnaly");
 }
-
 
 // entry function
 int ObPxResourceAnalyzer::analyze(
@@ -258,7 +247,6 @@ int ObPxResourceAnalyzer::create_dfo_tree(ObLogExchange &root_op)
   }
   return ret;
 }
-
 
 int ObPxResourceAnalyzer::do_split(
     PxInfo &px_info,

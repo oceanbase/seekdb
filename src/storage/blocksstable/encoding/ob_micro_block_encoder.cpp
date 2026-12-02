@@ -68,7 +68,7 @@ ObMicroBlockEncoder::ObMicroBlockEncoder()
     expand_pct_(DEFAULT_ESTIMATE_REAL_SIZE_PCT),
     is_inited_(false)
 {
-  column_checksums_.set_attr(ObMemAttr("MicroBlkEncoder"));
+  column_checksums_.set_attr(ObMemAttr());
 }
 
 ObMicroBlockEncoder::~ObMicroBlockEncoder()

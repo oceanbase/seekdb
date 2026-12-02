@@ -169,7 +169,7 @@ int ObSSTableSecMetaIterator::open(
     }
   }
 
-  lib::ObMemAttr mem_attr("SecMetaBlkIO");
+  lib::ObMemAttr mem_attr;
   if (OB_FAIL(ret) || is_ddl_mem_sstable) {
     // do nothing
   } else if (is_prefetch_end_) {

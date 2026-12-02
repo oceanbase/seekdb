@@ -107,7 +107,7 @@ int ObTransformPredicateMoveAround::inner_do_transfrom(ObDMLStmt *stmt, bool &tr
     ret = OB_ERR_UNEXPECTED;
   } else if (is_normal_disabled_transform(*stmt)) {
     // do nothing
-  } else if (!stmt_map_.created() && OB_FAIL(stmt_map_.create(20, ObModIds::OB_SQL_COMPILE))) {
+  } else if (!stmt_map_.created() && OB_FAIL(stmt_map_.create(20))) {
   } else if (OB_FAIL(pullup_predicates(stmt, dummy_list, dummy_pullup))) {
   } else if (stmt->is_insert_stmt()
              && (OB_FAIL(create_equal_exprs_for_insert(static_cast<ObDelUpdStmt*>(stmt))))) {
@@ -144,7 +144,7 @@ int ObTransformPredicateMoveAround::adjust_transed_stmts()
 
 ObTransformPredicateMoveAround::ObTransformPredicateMoveAround(ObTransformerCtx *ctx)
     : ObTransformRule(ctx, TransMethod::ROOT_ONLY, T_PRED_DEDUCE),
-      allocator_("PredDeduce"),
+      allocator_(),
       real_happened_(false)
 {}
 
@@ -358,7 +358,6 @@ int ObTransformPredicateMoveAround::pullup_predicates(ObDMLStmt *stmt,
   return ret;
 }
 
-
 int ObTransformPredicateMoveAround::pullup_predicates_from_view(
     ObDMLStmt &stmt, ObIArray<int64_t> &sel_ids, ObIArray<ObRawExpr *> &input_pullup_preds)
 {
@@ -424,7 +423,6 @@ int ObTransformPredicateMoveAround::update_current_property(ObDMLStmt &stmt,
   return ret;
 }
 
-
 int ObTransformPredicateMoveAround::update_subquery_pullup_preds(ObIArray<ObQueryRefRawExpr *> &subquery_exprs,
                                                                  ObIArray<ObRawExpr *> &current_property)
 {
@@ -487,7 +485,6 @@ int ObTransformPredicateMoveAround::generate_pullup_predicates_for_subquery(ObDM
       } else if (OB_FAIL(update_subquery_pullup_preds(subquery_exprs, current_property))) {
       } else if (OB_FAIL(append_array_no_dup(processed_subquery, subquery_exprs))) {
       }
-
 
       //select 
       ObSEArray<ObRawExpr *, 4> select_exprs;

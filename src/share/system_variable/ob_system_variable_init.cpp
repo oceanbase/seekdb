@@ -26,9 +26,9 @@ namespace share
 {
 static ObSysVarFromJson ObSysVars[ObSysVarMeta::ALL_SYS_VARS_COUNT];
 static ObObj ObSysVarDefaultValues[ObSysVarMeta::ALL_SYS_VARS_COUNT];
-static ObArenaAllocator ObSysVarAllocator(ObModIds::OB_COMMON_SYS_VAR_DEFAULT_VALUE);
+static ObArenaAllocator ObSysVarAllocator;
 static ObObj ObSysVarBaseValues[ObSysVarMeta::ALL_SYS_VARS_COUNT];
-static ObArenaAllocator ObBaseSysVarAllocator(ObModIds::OB_COMMON_SYS_VAR_DEFAULT_VALUE);
+static ObArenaAllocator ObBaseSysVarAllocator;
 static int64_t ObSysVarsIdToArrayIdx[ObSysVarMeta::OB_MAX_SYS_VAR_ID];
 // In VarsInit, it is necessary to determine whether the id corresponding to the current maximum SysVars is greater than OB_MAX_SYS_VAR_ID
 // If it is greater than OB_MAX_SYS_VAR_ID, it indicates that there are invalid SysVarsId
@@ -77,7 +77,6 @@ const ObSysVarClassType ESSENTIAL_SYS_VARS[] = {
 };
 
 const int64_t ESSENTIAL_SYS_VARS_COUNT = sizeof(ESSENTIAL_SYS_VARS) / sizeof(ESSENTIAL_SYS_VARS[0]);
-
 
 static struct VarsInit{
   VarsInit(){

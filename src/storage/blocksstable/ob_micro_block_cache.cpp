@@ -60,7 +60,6 @@ ObMicroBlockCacheKey::~ObMicroBlockCacheKey()
 {
 }
 
-
 void ObMicroBlockCacheKey::set(const MacroBlockId &block_id,
                                const int64_t offset,
                                const int64_t size)
@@ -119,8 +118,6 @@ bool ObMicroBlockCacheKey::operator ==(const ObIKVCacheKey &other) const
   }
   return equal;
 }
-
-
 
 uint64_t ObMicroBlockCacheKey::hash() const
 {
@@ -377,8 +374,6 @@ void ObIMicroBlockIOCallback::set_micro_des_meta(const ObIndexBlockRowHeader *id
   block_des_meta_.row_store_type_ = idx_row_header->get_row_store_type();
 }
 
-
-
 int ObIMicroBlockIOCallback::process_block(
     ObMacroBlockReader *reader,
     const char *buffer,
@@ -430,8 +425,8 @@ int ObIMicroBlockIOCallback::get_macro_block_reader(
       ret = OB_ALLOCATE_MEMORY_FAILED;
     }
   } else { // not use thread local reader
-    ObMemAttr attr(ObModIds::OB_CS_SSTABLE_READER);
-    if (OB_ISNULL(reader = static_cast<ObMacroBlockReader *>(ob_malloc(sizeof(ObMacroBlockReader), attr)))) {
+    ObMemAttr attr;
+    if (OB_ISNULL(reader = static_cast<ObMacroBlockReader *>(ob_malloc(sizeof(ObMacroBlockReader))))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else {
       reader = new (reader) ObMacroBlockReader();
@@ -490,8 +485,6 @@ ObAsyncSingleMicroBlockIOCallback::~ObAsyncSingleMicroBlockIOCallback()
     micro_block_ = nullptr;
   }
 }
-
-
 
 int ObAsyncSingleMicroBlockIOCallback::process(const char *data_buffer, const int64_t size)
 {
@@ -555,8 +548,6 @@ ObMultiDataBlockIOCallback::~ObMultiDataBlockIOCallback()
 
   free_result();
 }
-
-
 
 int ObMultiDataBlockIOCallback::process(const char *data_buffer, const int64_t size)
 {
@@ -720,8 +711,6 @@ ObSyncSingleMicroBLockIOCallback::~ObSyncSingleMicroBLockIOCallback()
 {
 }
 
-
-
 int ObSyncSingleMicroBLockIOCallback::process(const char *data_buffer, const int64_t size)
 {
   int ret = OB_SUCCESS;
@@ -750,7 +739,6 @@ const char *ObSyncSingleMicroBLockIOCallback::get_data() const
 {
   return reinterpret_cast<char *>(block_data_);
 }
-
 
 /*----------------------------------------ObIMicroBlockCache--------------------------------------*/
 int ObIMicroBlockCache::get_cache_block(
@@ -893,7 +881,7 @@ int ObDataMicroBlockCache::init(const char *cache_name)
       cache_name))) {
   } else if (OB_FAIL(allocator_.init(mem_limit, OB_MALLOC_MIDDLE_BLOCK_SIZE, OB_MALLOC_MIDDLE_BLOCK_SIZE))) {
   } else {
-    allocator_.set_attr(ObMemAttr(ObModIds::OB_SSTABLE_MICRO_BLOCK_ALLOCATOR));
+    allocator_.set_attr(ObMemAttr());
   }
   return ret;
 }
@@ -973,7 +961,6 @@ int ObDataMicroBlockCache::load_block(
       macro_read_info.offset_ = micro_block_id.offset_;
       macro_read_info.size_ = micro_block_id.size_;
       macro_read_info.io_timeout_ms_ = config::_data_storage_io_timeout() / 1000L;
-
 
       auto owner = storage_io::adopt_callback(callback);
       if (!owner) { ret = OB_ALLOCATE_MEMORY_FAILED; }
@@ -1164,7 +1151,6 @@ int ObIndexMicroBlockCache::load_block(
       macro_read_info.offset_ = micro_block_id.offset_;
       macro_read_info.size_ = micro_block_id.size_;
       macro_read_info.io_timeout_ms_ = config::_data_storage_io_timeout() / 1000L;
-
 
       ObIndexBlockDataTransformer idx_transformer;
       char *transform_buf = nullptr;

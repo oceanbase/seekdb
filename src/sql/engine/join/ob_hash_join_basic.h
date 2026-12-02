@@ -165,7 +165,7 @@ public:
       int32_t part_level,
       int64_t part_shift,
       int64_t batchno)
-  : chunk_row_store_(common::ObModIds::OB_ARENA_HASH_JOIN, &alloc),
+  : chunk_row_store_(&alloc),
     inner_callback_(nullptr),
     part_level_(part_level),
     part_shift_(part_shift),
@@ -435,5 +435,4 @@ int ObHashJoinPartition::get_next_batch(const ObHashJoinStoredJoinRow **stored_r
 } // end namespace oceanbase
 
 #endif /* SRC_SQL_ENGINE_JOIN_OB_HASH_JOIN_BASIC_H_ */
-
 

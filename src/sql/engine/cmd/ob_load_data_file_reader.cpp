@@ -31,9 +31,7 @@ namespace oceanbase
 namespace sql
 {
 
-const lib::ObLabel MEMORY_LABEL = lib::ObLabel("LoadDataReader");
-
-#define MEMORY_ATTR ObMemAttr(MEMORY_LABEL)
+#define MEMORY_ATTR ObMemAttr()
 
 /**
  * ObFileReadParam
@@ -71,11 +69,11 @@ int ObFileReader::open(const ObFileReadParam &param, ObIAllocator &allocator, Ob
   file_reader = nullptr;
   
   if (param.file_location_ == ObLoadFileLocation::SERVER_DISK) {
-    ObRandomFileReader *tmp_reader = OB_NEW(ObRandomFileReader, MEMORY_ATTR, allocator);
+    ObRandomFileReader *tmp_reader = OB_NEW(ObRandomFileReader, allocator);
     if (OB_ISNULL(tmp_reader)) {
       ret = OB_ERR_UNEXPECTED;
     } else if (OB_FAIL(tmp_reader->open(param.filename_))) {
-      OB_DELETE(ObRandomFileReader, MEMORY_ATTR, tmp_reader);
+      OB_DELETE(ObRandomFileReader, tmp_reader);
     } else {
       file_reader = tmp_reader;
     }
@@ -83,11 +81,11 @@ int ObFileReader::open(const ObFileReadParam &param, ObIAllocator &allocator, Ob
     if (OB_ISNULL(param.packet_handle_)) {
       ret = OB_ERR_UNEXPECTED;
     } else {
-      ObPacketStreamFileReader *tmp_reader = OB_NEW(ObPacketStreamFileReader, MEMORY_ATTR, allocator);
+      ObPacketStreamFileReader *tmp_reader = OB_NEW(ObPacketStreamFileReader, allocator);
       if (OB_ISNULL(tmp_reader)) {
         ret = OB_ERR_UNEXPECTED;
       } else if (OB_FAIL(tmp_reader->open(param.filename_, *param.packet_handle_, param.session_, param.timeout_ts_))) {
-        OB_DELETE(ObPacketStreamFileReader, MEMORY_ATTR, tmp_reader);
+        OB_DELETE(ObPacketStreamFileReader, tmp_reader);
       } else {
         file_reader = tmp_reader;
       }
@@ -110,7 +108,7 @@ int ObFileReader::open(const ObFileReadParam &param, ObIAllocator &allocator, Ob
 void ObFileReader::destroy(ObFileReader *file_reader)
 {
   if (OB_NOT_NULL(file_reader)) {
-    OB_DELETE(ObFileReader, MEMORY_ATTR, file_reader);
+    OB_DELETE(ObFileReader, file_reader);
   }
 }
 
@@ -123,12 +121,12 @@ int ObFileReader::open_decompress_reader(const ObFileReadParam &param,
   if (param.compression_format_ == ObCSVGeneralFormat::ObCSVCompression::NONE) {
     file_reader = source_reader;
   } else {
-    ObDecompressFileReader *tmp_reader = OB_NEW(ObDecompressFileReader, MEMORY_ATTR, allocator);
+    ObDecompressFileReader *tmp_reader = OB_NEW(ObDecompressFileReader, allocator);
     if (OB_ISNULL(tmp_reader)) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else if (OB_FAIL(tmp_reader->open(param, source_reader))) {
       LOG_WARN("failed to open decompress file reader");
-      OB_DELETE(ObDecompressFileReader, MEMORY_ATTR, tmp_reader);
+      OB_DELETE(ObDecompressFileReader, tmp_reader);
     } else {
       file_reader = tmp_reader;
     }
@@ -441,11 +439,11 @@ int ObDecompressor::create(ObCSVGeneralFormat::ObCSVCompression format,
 
     case ObCSVGeneralFormat::ObCSVCompression::GZIP:
     case ObCSVGeneralFormat::ObCSVCompression::DEFLATE: {
-      decompressor = OB_NEW(ObZlibDecompressor, MEMORY_ATTR, allocator, format);
+      decompressor = OB_NEW(ObZlibDecompressor, allocator, format);
     } break;
 
     case ObCSVGeneralFormat::ObCSVCompression::ZSTD: {
-      decompressor = OB_NEW(ObZstdDecompressor, MEMORY_ATTR, allocator);
+      decompressor = OB_NEW(ObZstdDecompressor, allocator);
     } break;
 
     default: {
@@ -470,7 +468,7 @@ void ObDecompressor::destroy(ObDecompressor *decompressor)
 {
   if (OB_NOT_NULL(decompressor)) {
     decompressor->destroy();
-    OB_DELETE(ObDecompressor, MEMORY_ATTR, decompressor);
+    OB_DELETE(ObDecompressor, decompressor);
   }
 }
 
@@ -486,7 +484,7 @@ ObDecompressFileReader::ObDecompressFileReader(ObIAllocator &allocator)
 ObDecompressFileReader::~ObDecompressFileReader()
 {
   if (OB_NOT_NULL(source_reader_)) {
-    OB_DELETE(ObFileReader, MEMORY_ATTR, source_reader_);
+    OB_DELETE(ObFileReader, source_reader_);
   }
 
   if (OB_NOT_NULL(decompressor_)) {

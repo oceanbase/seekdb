@@ -32,7 +32,7 @@ public:
       rtree_(this),
       lAnalyzer_(nullptr),
       line_segments_(page_allocator_, point_mode_arena_),
-      input_vertexes_(&point_mode_arena_, common::ObModIds::OB_MODULE_PAGE_ALLOCATOR) {}
+      input_vertexes_(&point_mode_arena_) {}
   virtual ~ObCachedGeoLinestring() {};
   // get segments from origin_geo_
   virtual int init();

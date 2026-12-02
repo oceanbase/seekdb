@@ -27,12 +27,11 @@ namespace common
 
 ERRSIM_POINT_DEF(ERRSIM_SMART_VAR);
 
-void *OB_WEAK_SYMBOL smart_alloc(const int64_t nbyte, const char *label)
+void *OB_WEAK_SYMBOL smart_alloc(const int64_t nbyte)
 {
   int ret = ERRSIM_SMART_VAR ? : OB_SUCCESS;
   ObMemAttr attr;
-  attr.label_ = label;
-  return OB_SUCCESS == ret ? lib::ctxalf(nbyte, attr) : nullptr;
+return OB_SUCCESS == ret ? lib::ctxalf(nbyte, attr) : nullptr;
 }
 
 void OB_WEAK_SYMBOL smart_free(void *ptr)

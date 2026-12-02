@@ -35,7 +35,7 @@ OB_SERIALIZE_MEMBER((ObMergeDistinctSpec, ObDistinctSpec));
 ObMergeDistinctOp::ObMergeDistinctOp(ObExecContext &exec_ctx, const ObOpSpec &spec, ObOpInput *input)
     : ObOperator(exec_ctx, spec, input),
     first_got_row_(true),
-    alloc_(ObMemAttr(ObModIds::OB_SQL_MERGE_GROUPBY, ObCtxIds::WORK_AREA),
+    alloc_(ObMemAttr(ObCtxIds::WORK_AREA),
            OB_MALLOC_NORMAL_BLOCK_SIZE, &get_workarea_backing_allocator()),
     last_row_(alloc_)
 {

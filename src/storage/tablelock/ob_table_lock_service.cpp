@@ -238,7 +238,7 @@ int ObTableLockService::ObOBJLockGarbageCollector::init(common::ObMySQLProxy &sq
 int ObTableLockService::ObOBJLockGarbageCollector::start()
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(timer_.init("OBJLockGC", common::ObMemAttr("OBJLockGC")))) {
+  if (OB_FAIL(timer_.init("OBJLockGC", ObMemAttr()))) {
   } else if (OB_FAIL(timer_.schedule(timer_task_,
                                  GARBAGE_COLLECT_EXEC_INTERVAL,
                                  true /* repeat */,
@@ -1167,7 +1167,7 @@ int ObTableLockService::get_table_partition_level_(const ObTableID table_id,
 {
   int ret = OB_SUCCESS;
   ObSimpleTableSchemaV2 *table_schema = nullptr;
-  ObArenaAllocator allocator("TableSchema");
+  ObArenaAllocator allocator;
 
   if (OB_FAIL(ObSchemaUtils::get_latest_table_schema(
       GCTX.schema_service_,
@@ -1635,7 +1635,7 @@ int ObTableLockService::get_tablet_lock_set_(const ObTableLockMode lock_mode,
 {
   int ret = OB_SUCCESS;
   ObSimpleTableSchemaV2 *table_schema = nullptr;
-  ObArenaAllocator allocator("TableSchema");
+  ObArenaAllocator allocator;
   bool is_allowed = false;
 
   if (OB_FAIL(get_table_schema_(ctx, allocator, table_schema))) {

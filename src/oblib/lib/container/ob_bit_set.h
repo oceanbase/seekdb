@@ -49,7 +49,7 @@ public:
 
   typedef uint32_t BitSetWord;
 
-  explicit ObSegmentBitSet(const BlockAllocatorT &alloc = BlockAllocatorT(ObModIds::OB_BIT_SET));
+  explicit ObSegmentBitSet(const BlockAllocatorT &alloc = BlockAllocatorT());
   virtual ~ObSegmentBitSet() {}
 
   ObSegmentBitSet(const ObSegmentBitSet &other);
@@ -448,7 +448,7 @@ public:
 
   typedef uint32_t BitSetWord;
 
-  explicit ObBitSet(const BlockAllocatorT &alloc = BlockAllocatorT(ObModIds::OB_BIT_SET));
+  explicit ObBitSet(const BlockAllocatorT &alloc = BlockAllocatorT());
   virtual ~ObBitSet() {}
 
   ObBitSet(const ObBitSet &other);
@@ -1055,7 +1055,6 @@ int ObBitSet<N, BlockAllocatorT, auto_free>::find_first(int64_t &find_pos) const
 {
   return find_next(-1, find_pos);
 }
-
 
 }//end of common
 }//end of namespace

@@ -480,7 +480,7 @@ void ObTaskSlotRing::reset()
 // -------------------------------- ObEmbeddingIOCallbackHandle --------------------------------
 ObEmbeddingIOCallbackHandle *ObEmbeddingIOCallbackHandle::create(ObEmbeddingIOCallback *cb)
 {
-  void *mem = ob_malloc(sizeof(ObEmbeddingIOCallbackHandle), ObMemAttr("EmbedCbHandle"));
+  void *mem = ob_malloc(sizeof(ObEmbeddingIOCallbackHandle), ObMemAttr());
   if (nullptr == mem) {
     return nullptr;
   } else {
@@ -605,7 +605,7 @@ int ObEmbeddingTaskMgr::submit_batch_info(ObTaskBatchInfo *&batch_info)
       
       if (OB_SUCC(ret) && embedding_count > 0) {
         // Only create embedding task if there are items to embed
-        void *cb_buf = ob_malloc(sizeof(ObEmbeddingIOCallback), ObMemAttr("EmbedCb"));
+        void *cb_buf = ob_malloc(sizeof(ObEmbeddingIOCallback), ObMemAttr());
         if (OB_ISNULL(cb_buf)) {
           ret = OB_ALLOCATE_MEMORY_FAILED;
         } else {
@@ -616,7 +616,7 @@ int ObEmbeddingTaskMgr::submit_batch_info(ObTaskBatchInfo *&batch_info)
           if (OB_ISNULL(cb_handle = ObEmbeddingIOCallbackHandle::create(cb))) {
             ret = OB_ALLOCATE_MEMORY_FAILED;
           } else {
-            void *task_mem = ob_malloc(sizeof(share::ObEmbeddingTask), ObMemAttr("EmbeddingTask"));
+            void *task_mem = ob_malloc(sizeof(share::ObEmbeddingTask), ObMemAttr());
             if (OB_ISNULL(task_mem)) {
               ret = OB_ALLOCATE_MEMORY_FAILED;
             } else {

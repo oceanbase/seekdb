@@ -165,7 +165,7 @@ ObColDataStoreDesc::ObColDataStoreDesc()
     rowkey_column_count_(0),
     schema_rowkey_col_cnt_(0),
     full_stored_col_cnt_(0),
-    allocator_("DataStoDesc", OB_MALLOC_NORMAL_BLOCK_SIZE),
+    allocator_(OB_MALLOC_NORMAL_BLOCK_SIZE),
     col_default_checksum_array_(allocator_),
     agg_meta_array_(allocator_),
     col_desc_array_(allocator_)

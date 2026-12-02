@@ -27,8 +27,8 @@ namespace common
 class ObSafeArena : public ObIAllocator
 {
 public:
-  ObSafeArena(const lib::ObLabel &label, const int64_t page_size = OB_MALLOC_NORMAL_BLOCK_SIZE)
-      : arena_alloc_(label, page_size),
+  ObSafeArena(const int64_t page_size = OB_MALLOC_NORMAL_BLOCK_SIZE)
+      : arena_alloc_(page_size),
         lock_(ObLatchIds::OB_AREAN_ALLOCATOR_LOCK)
   {}
 

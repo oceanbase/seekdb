@@ -69,7 +69,6 @@ int ObOptEstUtils::extract_column_exprs_with_op_check(
   return ret;
 }
 
-
 int ObOptEstUtils::is_range_expr(const ObRawExpr *qual, bool &is_simple_filter)
 {
   int ret = OB_SUCCESS;
@@ -164,7 +163,6 @@ int ObOptEstUtils::extract_var_op_const(const ObRawExpr *qual,
   }
   return ret;
 }
-
 
 bool ObOptEstUtils::is_calculable_expr(const ObRawExpr &expr, const int64_t param_count)
 {
@@ -374,7 +372,6 @@ int ObOptEstUtils::if_expr_value_equal(ObOptimizerContext &opt_ctx,
   return ret;
 }
 
-
 int ObOptEstObjToScalar::convert_obj_to_scalar(const ObObj *obj, double &scalar)
 {
   int ret = OB_SUCCESS;
@@ -501,7 +498,7 @@ int ObOptEstObjToScalar::convert_obj_to_double(const ObObj *obj, double &num)
   } else if (ObNumberType == obj->get_type() || ObUNumberType == obj->get_type()
              || ObDecimalIntType == obj->get_type()) {
     ObObj calc_obj;
-    ObArenaAllocator calc_buffer(ObModIds::OB_BUFFER);
+    ObArenaAllocator calc_buffer;
     // tz_info is UNUSED in converting number to double
     ObCastCtx cast_ctx(&calc_buffer, NULL, CM_NONE, obj->get_collation_type());
     const ObObj *ref_out = NULL;
@@ -534,7 +531,7 @@ int ObOptEstObjToScalar::convert_obj_to_scalar_obj(const common::ObObj* obj, com
         // same as under
     case ObUNumberType: {
       ObObj calc_obj;
-      ObArenaAllocator calc_buffer(ObModIds::OB_BUFFER);
+      ObArenaAllocator calc_buffer;
       // tz_info is UNUSED in converting number to double
       ObCastCtx cast_ctx(&calc_buffer, NULL, CM_NONE, obj->get_collation_type());
       const ObObj *ref_out = NULL;
@@ -580,7 +577,6 @@ int ObOptEstObjToScalar::convert_obj_to_scalar_obj(const common::ObObj* obj, com
   }
   return ret;
 }
-
 
 int ObOptEstObjToScalar::convert_objs_to_scalars(
     const ObObj *min,
@@ -717,7 +713,7 @@ int ObOptEstObjToScalar::convert_strings_to_scalar(
   double base = 256.0;
   uint8_t offset = 0;
   int64_t common_prefix_length = 0;
-  ObArenaAllocator tmp_alloc("ObOptEstUtils");
+  ObArenaAllocator tmp_alloc;
   common::ObSEArray<common::ObString, 4> sort_keys;
   if (OB_UNLIKELY(origin_strs.count() != cs_type.count())) {
     ret = OB_ERR_UNEXPECTED;
@@ -867,7 +863,7 @@ int ObOptEstObjToScalar::convert_string_to_scalar(ObCollationType cs_type, const
 {
   int ret = OB_SUCCESS;
   ObString sort_key;
-  ObArenaAllocator tmp_alloc("ObOptEstUtils");
+  ObArenaAllocator tmp_alloc;
   if (OB_FAIL(get_string_sort_key(tmp_alloc, cs_type, str, sort_key))) {
   } else {
     scalar = convert_string_to_scalar(sort_key);

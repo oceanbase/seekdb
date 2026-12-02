@@ -388,8 +388,7 @@ int ObFtsIndexBuildTask::prepare_aux_table(
   const uint64_t data_table_id = object_id_;
   int64_t ddl_rpc_timeout = 0;
   if (!dependent_task_result_map_.created() &&
-      OB_FAIL(dependent_task_result_map_.create(num_fts_child_task,
-                                                lib::ObLabel("DepTasMap")))) {
+      OB_FAIL(dependent_task_result_map_.create(num_fts_child_task))) {
   } else if (OB_FAIL(ObDDLUtil::get_ddl_rpc_timeout_by_table(*GCTX.schema_service_, data_table_id,
                                                     ddl_rpc_timeout))) {
   } else {
@@ -599,7 +598,6 @@ int ObFtsIndexBuildTask::construct_fts_doc_word_arg(obcall::ObCreateIndexArg &ar
   return ret;
 }
 
-
 int ObFtsIndexBuildTask::get_index_table_id(
     const obcall::ObCreateIndexArg *create_index_arg,
     uint64_t &index_table_id)
@@ -702,7 +700,6 @@ int ObFtsIndexBuildTask::on_child_task_finish(
   return ObDomainIndexBuilderUtil::record_domain_child_result(
       is_inited_, lock_, dependent_task_result_map_, child_task_key, ret_code);
 }
-
 
 int ObFtsIndexBuildTask::serialize_params_to_message(
     char *buf,
@@ -939,7 +936,7 @@ int ObFtsIndexBuildTask::deserialize_params_from_message(
     }
 
     if (OB_SUCC(ret) && !dependent_task_result_map_.created()
-        && OB_FAIL(dependent_task_result_map_.create(num_fts_child_task, lib::ObLabel("DepTasMap")))) {
+        && OB_FAIL(dependent_task_result_map_.create(num_fts_child_task))) {
     } else if (OB_SUCC(ret)) {
       ret = ObDomainIndexBuilderUtil::restore_dependent_tasks(dependent_task_result_map_, {
           {rowkey_doc_aux_table_id_, rowkey_doc_task_id_},
@@ -1104,7 +1101,7 @@ int ObFtsIndexBuildTask::refresh_task_depend_map_context(const ObFtsIndexBuildTa
   const common::hash::ObHashMap<uint64_t, DependTaskStatus> &complete_child_task_map_ = task.dependent_task_result_map_;
   const int64_t num_fts_child_task = 4;
   if (!dependent_task_result_map_.created() &&
-      OB_FAIL(dependent_task_result_map_.create(num_fts_child_task, lib::ObLabel("DepTasMap")))) {
+      OB_FAIL(dependent_task_result_map_.create(num_fts_child_task))) {
   }
   for (task_iter iter = complete_child_task_map_.begin();
        OB_SUCC(ret) && iter != complete_child_task_map_.end(); ++iter) {
@@ -1452,10 +1449,9 @@ int ObFtsIndexBuildTask::cleanup_impl()
   return ret;
 }
 
-
 int ObFtsIndexBuildTask::update_task_message(common::ObISQLClient &proxy)
 {
-  return persist_task_message("ObFtsIndexBuild", &proxy);
+  return persist_task_message(&proxy);
 }
 
 int ObFtsIndexBuildTask::wait_schema_refresh_and_trans_end()

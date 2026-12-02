@@ -30,14 +30,14 @@ int ob_pthread_create(void **ptr, void *(*start_routine) (void *), void *arg)
   Threads::get_expect_run_wrapper() = NULL;
   DEFER(Threads::get_expect_run_wrapper() = expect_run_wrapper);
   OB_LOG(INFO, "ob_pthread_create start");
-  if (OB_ISNULL(thread = OB_NEW(ObPThread, "PThread", start_routine, arg))) {
+  if (OB_ISNULL(thread = OB_NEW(ObPThread, start_routine, arg))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
     OB_LOG(WARN, "alloc memory failed", K(ret));
   } else if (OB_FAIL(thread->start())) {
   }
   if (OB_FAIL(ret)) {
     if (OB_NOT_NULL(thread)) {
-      OB_DELETE(ObPThread, "PThread", thread);
+      OB_DELETE(ObPThread, thread);
     }
   } else {
     ATOMIC_STORE(ptr, thread);
@@ -52,7 +52,7 @@ int ob_pthread_tryjoin_np(void *ptr)
     ObPThread *thread = (ObPThread*) ptr;
     if (OB_SUCCESS == (ret = thread->try_wait())) {
       OB_LOG(INFO, "ob_pthread_tryjoin_np succeed", KP(thread));
-      OB_DELETE(ObPThread, "PThread", thread);
+      OB_DELETE(ObPThread, thread);
     }
   }
   return ret;

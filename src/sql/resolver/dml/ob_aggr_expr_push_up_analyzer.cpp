@@ -443,7 +443,7 @@ int ObStmtExecParamReplacer::add_replace_exprs(const ObIArray<ObExecParamRawExpr
     LOG_WARN("expr size mismatch", K(from_exprs.count()), K(to_exprs.count()), K(ret));
   } else if (expr_replace_map_.created()) {
     /* do nothing */
-  } else if (OB_FAIL(expr_replace_map_.create(bucket_size, ObModIds::OB_SQL_COMPILE))) {
+  } else if (OB_FAIL(expr_replace_map_.create(bucket_size))) {
   } else if (OB_FAIL(to_exprs_.create(bucket_size))) {
   }
   const ObRawExpr *from_expr = NULL;

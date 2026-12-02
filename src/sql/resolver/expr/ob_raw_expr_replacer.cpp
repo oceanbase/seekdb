@@ -365,7 +365,7 @@ int ObRawExprReplacer::try_init_expr_map(int64_t bucket_size)
   int ret = OB_SUCCESS;
   if (OB_UNLIKELY(!expr_replace_map_.created())) {
     bucket_size = MAX(bucket_size, DEFAULT_BUCKET_SIZE);
-    if (OB_FAIL(expr_replace_map_.create(bucket_size, ObModIds::OB_SQL_COMPILE))) {
+    if (OB_FAIL(expr_replace_map_.create(bucket_size))) {
     } else if (OB_FAIL(to_exprs_.create(bucket_size))) {
     }
   }

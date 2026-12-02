@@ -274,8 +274,8 @@ int ObDbmsStatsExecutor::do_split_gather_stats(ObExecContext &ctx,
                                                GatherHelper &gather_helper)
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator tmp_allocator("SplitTmpStat", OB_MALLOC_NORMAL_BLOCK_SIZE);
-  ObArenaAllocator allocator("SplitGatherStat", OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator tmp_allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
   // table level's avg_length depends on each column avg-length
   ObSEArray<ObOptTableStat *, 4> all_table_tats;
   derive_param.allocator_ = &allocator;
@@ -424,7 +424,7 @@ int ObDbmsStatsExecutor::split_column_param(const ObTableStatParam &stat_param,
   } else {
     void *buf = NULL;
     TaskColumnParam *task_col_param = NULL;
-    ObArenaAllocator temp_allocator("SplitGatherStat", OB_MALLOC_NORMAL_BLOCK_SIZE);
+    ObArenaAllocator temp_allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
     int idx_col = 0;
     while (OB_SUCC(ret) && idx_col < stat_param.column_params_.count()) {
       if (OB_ISNULL(buf = temp_allocator.alloc(sizeof(TaskColumnParam)))) {
@@ -583,9 +583,9 @@ int ObDbmsStatsExecutor::construct_part_to_subpart_map(const ObTableStatParam &s
   int ret = OB_SUCCESS;
   // init
   if (!part_id_to_approx_part_map.created() &&
-      OB_FAIL(part_id_to_approx_part_map.create(64, "aproxPartMap", "DBMS_STATS"))) {
+      OB_FAIL(part_id_to_approx_part_map.create(64))) {
   } else if (!part_id_to_subpart_map.created() &&
-             OB_FAIL(part_id_to_subpart_map.create(64, "idToSubMap", "DBMS_STATS"))) {
+             OB_FAIL(part_id_to_subpart_map.create(64))) {
   }
 
   // set part_id_to_subpart_map
@@ -629,9 +629,7 @@ int ObDbmsStatsExecutor::prepare_gather_stats(ObExecContext &ctx,
 {
   int ret = OB_SUCCESS;
     int64_t start_time = 0;
-  if (OB_FAIL(partition_id_block_map.create(10000,
-                                            ObModIds::OB_HASH_BUCKET_TABLE_STATISTICS,
-                                            ObModIds::OB_HASH_BUCKET_TABLE_STATISTICS))) {
+  if (OB_FAIL(partition_id_block_map.create(10000))) {
   } else if (OB_FALSE_IT(start_time = ObTimeUtility::current_time())) {
     //do nothing
   } else if (param.need_estimate_block_ &&
@@ -670,7 +668,7 @@ int ObDbmsStatsExecutor::do_gather_stats_with_retry(ObExecContext &ctx,
   int ret = OB_SUCCESS;
   ObSEArray<ObOptStat, 4> opt_stats;
   ObSEArray<ObOptColumnStat *, 4> all_cstats;
-  ObArenaAllocator allocator("SplitGatherStat", OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
   SMART_VAR(ObOptStatGatherParam, gather_param)
   {
     gather_param.allocator_ = &allocator;
@@ -823,7 +821,7 @@ int ObDbmsStatsExecutor::set_table_stats(ObExecContext &ctx,
 {
   int ret = OB_SUCCESS;
   UNUSED(ctx);
-  ObArenaAllocator alloc("ObSetTableStats", OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator alloc(OB_MALLOC_NORMAL_BLOCK_SIZE);
   ObOptTableStat table_stat;
   ObOptStatManager &mgr = ObOptStatManager::get_instance();
   int64_t partition_id = param.table_param_.global_part_id_;
@@ -1190,9 +1188,7 @@ int ObDbmsStatsExecutor::gather_index_stats(ObExecContext &ctx,
   ObOptStatGatherParam gather_param;
   PartitionIdBlockMap partition_id_block_map;
   ObSEArray<ObOptColumnStat*, 4> copy_stats;
-  if (OB_FAIL(partition_id_block_map.create(10000,
-                                            ObModIds::OB_HASH_BUCKET_TABLE_STATISTICS,
-                                            ObModIds::OB_HASH_BUCKET_TABLE_STATISTICS))) {
+  if (OB_FAIL(partition_id_block_map.create(10000))) {
   } else if (param.need_estimate_block_ && OB_FAIL(ObBasicStatsEstimator::estimate_block_count(
                                                ctx, param, partition_id_block_map))) {
   } else if (OB_FAIL(ObDbmsStatsUtils::prepare_gather_stat_param(param,
@@ -1321,7 +1317,7 @@ int ObDbmsStatsExecutor::update_online_stat(ObExecContext &ctx,
                                             const ColStatIndMap &online_column_stats)
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator allocator("ObOnlineStat", OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
   ObSEArray<ObOptTableStat *, 4> cur_table_stats;
   ObSEArray<ObOptColumnStat *, 4> cur_column_stats;
   ObSEArray<ObOptTableStat *, 4>  table_stats;
@@ -1597,8 +1593,6 @@ int ObDbmsStatsExecutor::set_system_stats(ObExecContext &ctx, const ObSetSystemS
   return ret;
 }
 
-
-
 int ObDbmsStatsExecutor::determine_auto_sample_table(ObExecContext &ctx, ObTableStatParam &param)
 {
   int ret = OB_SUCCESS;
@@ -1773,7 +1767,6 @@ int ObDbmsStatsExecutor::collect_executed_part_ids(const ObTableStatParam &stat_
   return ret;
 }
 
-
 int ObDbmsStatsExecutor::get_stats_collect_batch_size(ObMySQLProxy *mysql_proxy,
                                                       const uint64_t table_id,
                                                       int64_t &batch_part_size)
@@ -1781,7 +1774,7 @@ int ObDbmsStatsExecutor::get_stats_collect_batch_size(ObMySQLProxy *mysql_proxy,
   int ret = OB_SUCCESS;
   ObObj result;
   ObString opt_name("GATHER_STATS_BATCH_SIZE");
-  ObArenaAllocator tmp_alloc("OptStatPrefs", OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator tmp_alloc(OB_MALLOC_NORMAL_BLOCK_SIZE);
   if (OB_FAIL(ObDbmsStatsPreferences::get_prefs(mysql_proxy, tmp_alloc, table_id, opt_name, result))) {
   } else if (!result.is_null()) {
     ObCastCtx cast_ctx(&tmp_alloc, NULL, CM_NONE, ObCharset::get_system_collation());

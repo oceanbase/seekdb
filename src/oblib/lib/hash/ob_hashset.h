@@ -57,7 +57,7 @@ public:
   typedef typename hashtable::iterator iterator;
   typedef typename hashtable::const_iterator const_iterator;
 public:
-  ObHashSet() : bucket_allocer_(ObModIds::OB_HASH_BUCKET), ht_()
+  ObHashSet() : bucket_allocer_(), ht_()
   {
     static_assert(((EXTEND_RATIO <= 1)
                    || (EXTEND_RATIO > 1 && std::is_same<_defendmode, NoPthreadDefendMode>::value)),
@@ -115,12 +115,6 @@ public:
   int create(int64_t bucket_num, _allocer *allocer, _bucket_allocer *bucket_allocer)
   {
     return ht_.create(cal_next_prime(bucket_num), allocer, bucket_allocer);
-  }
-  int create(int64_t bucket_num, const char *bucket_label, const char *node_label)
-  {
-    allocer_.set_attr(ObMemAttr(node_label));
-    bucket_allocer_.set_attr(ObMemAttr(bucket_label));
-    return ht_.create(cal_next_prime(bucket_num), &allocer_, &bucket_allocer_);
   }
   int create(int64_t bucket_num, _allocer *allocer)
   {

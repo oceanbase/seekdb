@@ -27,7 +27,7 @@ CachedIteratorNode::CachedIteratorNode()
     is_exception_occur_(false),
     iter_(nullptr),
     stmt_iter_pool_(nullptr),
-    iter_allocator_("GlobalIter", OB_MALLOC_NORMAL_BLOCK_SIZE)
+    iter_allocator_(OB_MALLOC_NORMAL_BLOCK_SIZE)
 {
 }
 
@@ -89,7 +89,7 @@ ObGlobalIteratorPool::ObGlobalIteratorPool()
     get_cnt_(0),
     bucket_cnt_(0),
     memory_budget_(0),
-    allocator_(ObModIds::OB_TABLE_SCAN_ITER, OB_MALLOC_NORMAL_BLOCK_SIZE)
+    allocator_(OB_MALLOC_NORMAL_BLOCK_SIZE)
 {
   MEMSET(cached_node_array_, 0, sizeof(cached_node_array_));
 }

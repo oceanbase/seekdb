@@ -141,10 +141,10 @@ public:
     char * buffer_trans_id = nullptr;
     char * buffer_current_sql = nullptr;
     int step = 0;
-    if (OB_UNLIKELY(nullptr == (buffer_trans_id = (char*)ob_malloc(trans_id_str_len, "deadlockCB")))) {
+    if (OB_UNLIKELY(nullptr == (buffer_trans_id = (char*)ob_malloc(trans_id_str_len)))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
       DETECT_LOG(WARN, "alloc memory failed", KR(ret));
-    } else if (OB_UNLIKELY(nullptr == (buffer_current_sql = (char*)ob_malloc(current_sql_str_len, "deadlockCB")))) {
+    } else if (OB_UNLIKELY(nullptr == (buffer_current_sql = (char*)ob_malloc(current_sql_str_len)))) {
       ob_free(buffer_trans_id);
       ret = OB_ALLOCATE_MEMORY_FAILED;
       DETECT_LOG(WARN, "alloc memory failed", KR(ret));
@@ -555,7 +555,7 @@ int ObTransDeadlockDetectorAdapter::inner_tx_register_to_deadlock(const ObTransI
                                                     ObSharedGuard<char> ptr;
                                                     ptr.assign((char*)"detector", [](char*){});
                                                     report_info.set_module_name(ptr);
-                                                    char *buffer = (char *)ob_malloc(sizeof(char) * 64, "DeadLockDA");
+                                                    char *buffer = (char *)ob_malloc(sizeof(char) * 64);
                                                     if (OB_NOT_NULL(buffer)) {
                                                       last_trans_id.to_string(buffer, 64);
                                                       buffer[63] = '\0';

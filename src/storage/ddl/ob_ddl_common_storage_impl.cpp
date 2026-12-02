@@ -267,7 +267,7 @@ int oceanbase::storage::ObDDLStorageUtil::prepare_lob_writer(const ObTabletID &t
   int ret = OB_SUCCESS;
   if (nullptr == lob_writer) {
     if (OB_UNLIKELY(!tablet_id.is_valid() || slice_idx < 0 || !param.is_valid())) {
-    } else if (OB_ISNULL(lob_writer = OB_NEW(ObLobMacroBlockWriter, ObMemAttr("lob_writer")))) {
+    } else if (OB_ISNULL(lob_writer = OB_NEW(ObLobMacroBlockWriter))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else {
       ObMacroDataSeq start_seq;
@@ -380,7 +380,7 @@ int oceanbase::storage::ObDDLStorageUtil::convert_to_storage_row(
           // skip
         } else {
           if (nullptr == lob_writer) {
-            if (OB_ISNULL(lob_writer = OB_NEW(ObLobMacroBlockWriter, ObMemAttr("lob_writer")))) {
+            if (OB_ISNULL(lob_writer = OB_NEW(ObLobMacroBlockWriter))) {
               ret = OB_ALLOCATE_MEMORY_FAILED;
             } else {
               ObMacroDataSeq start_seq;
@@ -635,7 +635,7 @@ int oceanbase::storage::ObDDLStorageUtil::handle_lob_columns(
         if (OB_FAIL(check_skip_handle_lob_column(datum, lob_inrow_threshold, can_skip))) {
         } else if (!can_skip) {
           if (nullptr == lob_writer) {
-            if (OB_ISNULL(lob_writer = OB_NEW(ObLobMacroBlockWriter, ObMemAttr("lob_writer")))) {
+            if (OB_ISNULL(lob_writer = OB_NEW(ObLobMacroBlockWriter))) {
               ret = OB_ALLOCATE_MEMORY_FAILED;
             } else {
               ObMacroDataSeq start_seq;
@@ -918,7 +918,7 @@ int ObDDLStorageUtil::check_null_and_length(
   } else {
     int64_t *rowkey_len = nullptr;
     int64_t row_count = batch_rows.row_count_;
-    if (OB_ISNULL(rowkey_len = static_cast<int64_t *>(ob_malloc(sizeof(int64_t) * row_count, "DDL_CheckRK")))) {
+    if (OB_ISNULL(rowkey_len = static_cast<int64_t *>(ob_malloc(sizeof(int64_t) * row_count)))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else {
       memset(rowkey_len, 0, sizeof(int64_t) * row_count);

@@ -31,7 +31,7 @@ namespace sql
 {
 
 LogFileAppender::LogFileAppender()
-  :allocator_("LogFileAppender"),
+  :allocator_(),
   identifier_(""),
   log_file_name_("OPT_TRACE")
 {
@@ -142,7 +142,7 @@ int LogFileAppender::open_log_file()
 }
 
 ObOptimizerTraceImpl::ObOptimizerTraceImpl()
-  :allocator_("OptimizerTrace"),
+  :allocator_(),
     sql_id_(""),
     session_info_(NULL),
     start_time_us_(0),

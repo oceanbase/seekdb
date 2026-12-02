@@ -70,7 +70,6 @@ struct ObPLSqlCodeInfo;
 class ObPLContext;
 class ObPLServerCursorInfo;
 
-
 } // namespace pl
 
 namespace query
@@ -243,18 +242,16 @@ public:
       {
         int ret = OB_SUCCESS;
         if (OB_FAIL(ROOT_CONTEXT->CREATE_CONTEXT(mem_context_,
-            lib::ContextParam().set_mem_attr(ObModIds::OB_PL)))) {
+            lib::ContextParam().set_mem_attr()))) {
         } else if (OB_ISNULL(mem_context_)) {
           ret = OB_ERR_UNEXPECTED;
           SQL_ENG_LOG(WARN, "null memory entity returned");
         } else if (!pl_cursor_map_.created() &&
-                   OB_FAIL(pl_cursor_map_.create(common::hash::cal_next_prime(32),
-                                                 ObModIds::OB_HASH_BUCKET, ObModIds::OB_HASH_NODE))) {
+                   OB_FAIL(pl_cursor_map_.create(common::hash::cal_next_prime(32)))) {
           lib::destroy_and_reset_context(mem_context_);
           SQL_ENG_LOG(WARN, "create cursor map failed", K(ret));
         } else if (!pl_non_session_cursor_map_.created() &&
-                   OB_FAIL(pl_non_session_cursor_map_.create(common::hash::cal_next_prime(32),
-                                                       ObModIds::OB_HASH_BUCKET, ObModIds::OB_HASH_NODE))) {
+                   OB_FAIL(pl_non_session_cursor_map_.create(common::hash::cal_next_prime(32)))) {
           if (pl_cursor_map_.created()) {
             pl_cursor_map_.destroy();
           }
@@ -389,7 +386,6 @@ public:
     TO_STRING_KV(K_(module_name), K_(action_name), K_(client_info));
   };
 
-
 public:
   ObSQLSessionInfo();
   virtual ~ObSQLSessionInfo();
@@ -455,7 +451,6 @@ public:
 
   void set_sess_create_time(const int64_t t) { sess_create_time_ = t; };
   int64_t get_sess_create_time() const { return sess_create_time_; };
-
 
   void set_has_temp_table_flag() { has_temp_table_flag_ = true; };
   bool get_has_temp_table_flag() const { return has_temp_table_flag_; };
@@ -897,9 +892,7 @@ private:
     int ret = OB_SUCCESS;
     static const int64_t PS_BUCKET_NUM = 64;
     if (OB_UNLIKELY(!ps_session_info_map_.created())) {
-      ret = ps_session_info_map_.create(common::hash::cal_next_prime(PS_BUCKET_NUM),
-                                        common::ObModIds::OB_HASH_BUCKET_PS_SESSION_INFO,
-                                        common::ObModIds::OB_HASH_NODE_PS_SESSION_INFO);
+      ret = ps_session_info_map_.create(common::hash::cal_next_prime(PS_BUCKET_NUM));
     }
     return ret;
   }
@@ -909,9 +902,7 @@ private:
     int ret = OB_SUCCESS;
     static const int64_t PS_BUCKET_NUM = 64;
     if (OB_UNLIKELY(!in_use_ps_stmt_id_set_.created())) {
-      ret = in_use_ps_stmt_id_set_.create(common::hash::cal_next_prime(PS_BUCKET_NUM),
-                                   common::ObModIds::OB_HASH_BUCKET_PS_SESSION_INFO,
-                                   common::ObModIds::OB_HASH_NODE_PS_SESSION_INFO);
+      ret = in_use_ps_stmt_id_set_.create(common::hash::cal_next_prime(PS_BUCKET_NUM));
     }
     return ret;
   }
@@ -924,9 +915,7 @@ private:
     int ret = OB_SUCCESS;
     static const int64_t PS_BUCKET_NUM = 64;
     if (OB_UNLIKELY(!ps_name_id_map_.created())) {
-      ret = ps_name_id_map_.create(common::hash::cal_next_prime(PS_BUCKET_NUM),
-                                   common::ObModIds::OB_HASH_BUCKET_PS_SESSION_INFO,
-                                   common::ObModIds::OB_HASH_NODE_PS_SESSION_INFO);
+      ret = ps_name_id_map_.create(common::hash::cal_next_prime(PS_BUCKET_NUM));
     }
     return ret;
   }
@@ -1010,7 +999,6 @@ private:
   ObExecutingSqlStatRecord executing_sql_stat_record_;
 };
 
-
 inline bool ObSQLSessionInfo::is_terminate(int &ret) const
 {
   bool bret = false;
@@ -1032,7 +1020,6 @@ inline bool ObSQLSessionInfo::is_terminate(int &ret) const
   }
   return bret;
 }
-
 
 } // namespace sql
 } // namespace oceanbase

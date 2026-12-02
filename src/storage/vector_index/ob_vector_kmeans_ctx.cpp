@@ -51,7 +51,7 @@ int ObKmeansCtx::init(
     LOG_USER_ERROR(OB_INVALID_ARGUMENT,
                    "ivf vector index param nlist_value * sample_per_nlist_value should less than int64_max");
   } else {
-    sample_vectors_.set_attr(ObMemAttr("KmeansSample"));
+    sample_vectors_.set_attr(ObMemAttr());
     
     sample_dim_ = dim;
     dim_ = sample_dim_ / pq_m;
@@ -514,7 +514,7 @@ int ObMultiKmeansExecutor::build(storage::ObInsertMonitor *insert_monitor)
   } else {
     ObArenaAllocator tmp_alloc;
     // init spilited_arrs, size: m * sample_vectors_.count()
-    ObArrayArray<float*> splited_arrs(OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator(tmp_alloc, "MulKmeans"));
+    ObArrayArray<float*> splited_arrs(OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator(tmp_alloc));
     if (OB_FAIL(prepare_splited_arrs(splited_arrs))) {
     } else if (OB_NOT_NULL(insert_monitor)) {
       if (OB_NOT_NULL(insert_monitor->vec_index_task_total_cnt_)) {
@@ -617,7 +617,7 @@ int ObMultiKmeansExecutor::build_parallel(const common::ObTableID &table_id,
     LOG_INFO("start build_parallel", K(table_id), K(tablet_id), K(ctx_));
     ObArenaAllocator tmp_alloc;
     // init spilited_arrs, size: m * sample_vectors_.count()
-    ObArrayArray<float *> splited_arrs(OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator(tmp_alloc, "MulKmeans"));
+    ObArrayArray<float *> splited_arrs(OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator(tmp_alloc));
     if (OB_FAIL(prepare_splited_arrs(splited_arrs))) {
     } else {
       // build_parallel
@@ -926,7 +926,7 @@ int ObIvfBuildHelper::init(ObString &init_str, lib::MemoryContext &parent_mem_ct
   if (OB_FAIL(ObVectorIndexUtil::parser_params_from_string(init_str, ObVectorIndexType::VIT_IVF_INDEX, param_))) {
   } else if (OB_ISNULL(ivf_build_mem_ctx_ = OB_NEWx(ObIvfMemContext, get_allocator(), all_vsag_use_mem))) { 
     ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (OB_FAIL(ivf_build_mem_ctx_->init(parent_mem_ctx, all_vsag_use_mem, ObIvfMemContext::IVF_BUILD_LABEL))) {
+  } else if (OB_FAIL(ivf_build_mem_ctx_->init(parent_mem_ctx, all_vsag_use_mem))) {
     get_allocator()->free(ivf_build_mem_ctx_);
     ivf_build_mem_ctx_ = nullptr;
   } else {

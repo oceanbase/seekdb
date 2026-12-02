@@ -101,7 +101,7 @@ int ObIvfCacheMgr::init(lib::MemoryContext &parent_mem_ctx,
                         int64_t dim, int64_t table_id, uint64_t* all_vsag_use_mem)
 {
   int ret = OB_SUCCESS;
-  ObMemAttr attr("IvfCacheCtx");
+  ObMemAttr attr;
   if (!key.is_valid() || dim <= 0 || OB_ISNULL(all_vsag_use_mem)) {
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_ISNULL(mem_ctx_ = OB_NEWx(ObIvfMemContext, &get_self_allocator(), all_vsag_use_mem))) {

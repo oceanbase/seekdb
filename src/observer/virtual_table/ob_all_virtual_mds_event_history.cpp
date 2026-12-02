@@ -105,7 +105,7 @@ int ObAllVirtualMdsEventHistory::inner_get_next_row(common::ObNewRow *&row)
     } else {
       char *temp_buffer = nullptr;
       constexpr int64_t BUFFER_SIZE = 32_MB;
-      if (OB_ISNULL(temp_buffer = (char *)ob_malloc(BUFFER_SIZE, "VirMdsEvent"))) {
+      if (OB_ISNULL(temp_buffer = (char *)ob_malloc(BUFFER_SIZE))) {
         ret = OB_ALLOCATE_MEMORY_FAILED;
         MDS_LOG(WARN, "fail to alloc buffer", K(*this));
       } else {

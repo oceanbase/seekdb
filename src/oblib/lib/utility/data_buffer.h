@@ -90,11 +90,6 @@ public:
     UNUSED(ptr);
   }
 
-  inline void set_label(const lib::ObLabel &label)
-  {
-    UNUSED(label);
-  }
-
   inline const char *get_data() const { return data_; }
   inline char *get_data() { return data_; }
 

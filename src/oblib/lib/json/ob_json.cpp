@@ -694,7 +694,7 @@ int Tidy::on_object_member_start(int level, Type parent, const Pair *kv)
 
 ////////////////////////////////////////////////////////////////
 RegexFilter::RegexFilter(): Tidy(NULL),
-                            allocator_(ObModIds::OB_REGEX),
+                            allocator_(),
                             regex_list_(allocator_)
 {
 }

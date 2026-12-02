@@ -127,7 +127,7 @@ int ObMacroBlockDataIterator::next_micro_block(ObMicroBlock &micro_block)
 
 ObIndexBlockMicroIterator::ObIndexBlockMicroIterator()
   : data_iter_(), range_(), micro_block_(),
-    macro_handle_(), allocator_("IBMI_IOUB", OB_MALLOC_NORMAL_BLOCK_SIZE), is_inited_(false) {}
+    macro_handle_(), allocator_(OB_MALLOC_NORMAL_BLOCK_SIZE), is_inited_(false) {}
 
 void ObIndexBlockMicroIterator::reset()
 {

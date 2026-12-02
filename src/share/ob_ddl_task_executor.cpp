@@ -33,7 +33,6 @@ namespace share
 ObDDLTaskQueue::ObDDLTaskQueue()
   : task_list_(), task_set_(), lock_(ObLatchIds::DDL_LOCK), is_inited_(false), allocator_()
 {
-  allocator_.set_label(common::ObModIds::OB_BUILD_INDEX_SCHEDULER);
 }
 
 ObDDLTaskQueue::~ObDDLTaskQueue()
@@ -187,10 +186,6 @@ ObDDLTaskExecutor::ObDDLTaskExecutor()
 ObDDLTaskExecutor::~ObDDLTaskExecutor()
 {
 }
-
-
-
-
 
 void ObDDLTaskExecutor::run1()
 {

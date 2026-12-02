@@ -162,7 +162,7 @@ int ObPxSqcHandler::init(
   void *buf = nullptr;
   share::ObGlobalContext &gctx = GCTX;
   lib::ContextParam param;
-  param.set_mem_attr("SqcHandlerParam")
+  param.set_mem_attr()
     .set_parallel(4)
     .set_properties(lib::ALLOC_THREAD_SAFE);
   ObIAllocator *allocator = nullptr;

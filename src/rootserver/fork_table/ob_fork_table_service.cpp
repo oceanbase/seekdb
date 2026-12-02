@@ -47,7 +47,7 @@ int ObDDLService::fork_single_table_in_trans_(const ObTableSchema &src_table_sch
     const bool preserve_constraint_names) {
   int ret = OB_SUCCESS;
   ObSchemaService *schema_service = schema_service_->get_schema_service();
-  ObArenaAllocator inner_allocator(ObModIds::OB_RS_PARTITION_TABLE_TEMP);
+  ObArenaAllocator inner_allocator;
   ObSArray<ObTableSchema> table_schemas;
   ObArray<ObMockFKParentTableSchema> mock_fk_parent_table_schema_array;
   const ObTableSchema *dst_table_schema = nullptr;
@@ -263,7 +263,7 @@ int ObDDLService::fork_table(const obcall::ObForkTableArg &fork_table_arg,
     int64_t fork_snapshot_version = 0;
     int64_t fork_snapshot_schema_version = 0;
     ObDDLSQLTransaction trans(schema_service_);
-    ObArenaAllocator allocator(lib::ObLabel("ForkTable"));
+    ObArenaAllocator allocator;
     bool is_db_in_recyclebin = false;
     ObSEArray<const ObTableSchema*, 1> src_table_schemas;
 

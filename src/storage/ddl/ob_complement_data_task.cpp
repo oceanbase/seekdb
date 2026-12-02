@@ -750,7 +750,7 @@ ObComplementWriteTask::ObComplementWriteTask()
     is_inited_(false), task_id_(0), param_(nullptr),
     context_(nullptr), col_ids_(), org_col_ids_(), output_projector_(),
     write_op_(this), scan_(nullptr),
-    allocator_("CompleWriAlloc", OB_MALLOC_NORMAL_BLOCK_SIZE),
+    allocator_(OB_MALLOC_NORMAL_BLOCK_SIZE),
     row_iter_(), slice_row_iter_()
 {
 }
@@ -1190,8 +1190,8 @@ int ObComplementMergeTask::process()
 ObLocalScan::ObLocalScan() : is_inited_(false), table_id_(OB_INVALID_ID),
     dest_table_id_(OB_INVALID_ID), schema_version_(0), extended_gc_(),
     default_row_(), write_row_(), row_iter_(nullptr), scan_merge_(nullptr), ctx_(), access_param_(),
-    access_ctx_(), get_table_param_(), allocator_("ObLocalScan", OB_MALLOC_NORMAL_BLOCK_SIZE),
-    calc_buf_(ObModIds::OB_SQL_EXPR_CALC, OB_MALLOC_NORMAL_BLOCK_SIZE), col_params_(), read_info_(),
+    access_ctx_(), get_table_param_(), allocator_(OB_MALLOC_NORMAL_BLOCK_SIZE),
+    calc_buf_(OB_MALLOC_NORMAL_BLOCK_SIZE), col_params_(), read_info_(),
     exist_column_mapping_(allocator_)
 {}
 

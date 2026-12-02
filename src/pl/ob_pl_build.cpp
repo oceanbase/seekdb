@@ -130,7 +130,6 @@ int ObPLBuilder::check_dep_schema(ObSchemaGetterGuard &schema_guard,
   return ret;
 }
 
-
 int ObPLBuilder::init_anonymous_scalar_type(const ObObjParam &param,
     bool is_prepare_protocol, ObPLDataType &pl_type)
 {
@@ -156,7 +155,6 @@ int ObPLBuilder::init_anonymous_scalar_type(const ObObjParam &param,
   OZ (ObPLResolver::adjust_routine_param_type(pl_type));
   return ret;
 }
-
 
 int ObPLBuilder::init_anonymous_ast(
   ObPLFunctionAST &func_ast,
@@ -310,7 +308,6 @@ int ObPLBuilder::compile(
     //Step 3：Code Generator
     if (OB_SUCC(ret)) {
       {
-        lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr(GET_PL_MOD_STRING(OB_PL_BUILD)));
         // Prepare expressions and AST metadata for interpreter execution.
         if (OB_FAIL(ObPL::check_session_alive(session_info_))) {
         } else {
@@ -511,7 +508,6 @@ int ObPLBuilder::compile(
   if (OB_SUCC(ret)) {
     {
       // Prepare expressions and AST metadata for interpreter execution.
-      lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr(GET_PL_MOD_STRING(OB_PL_BUILD)));
       OZ (pl_prepare_expressions(func_ast, func));
       OZ (pl_finalize_expressions(session_info_, schema_guard_, func_ast, func));
       OZ (func.get_enum_set_ctx().assgin(func_ast.get_enum_set_ctx()));
@@ -803,7 +799,6 @@ int ObPLBuilder::build_package(const ObPackageInfo &package_info,
 
   if (OB_SUCC(ret)) {
     {
-      lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr(GET_PL_MOD_STRING(pl::OB_PL_BUILD)));
       // Prepare package expressions for interpreter execution.
       OZ (ObPL::check_session_alive(session_info_));
       OZ (pl_prepare_expressions(package_ast, package));
@@ -1208,7 +1203,6 @@ int ObPLBuilder::compile_subprogram_table(common::ObIAllocator &allocator,
         new (routine) ObPLFunction(compile_unit.get_mem_context());
         OZ (init_function(schema_guard, exec_env, *routine_info, *routine));
         if (OB_SUCC(ret)) {
-          lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr(GET_PL_MOD_STRING(pl::OB_PL_BUILD)));
           // Prepare expressions and AST metadata for interpreter execution.
           OZ (pl_prepare_expressions(*routine_ast, *routine));
           OZ (pl_finalize_expressions(session_info, schema_guard, *routine_ast, *routine));

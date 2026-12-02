@@ -148,14 +148,14 @@ ObPlanCacheValue::ObPlanCacheValue()
 {
   MEMSET(sql_id_, 0, sizeof(sql_id_));
   MEMSET(format_sql_id_, 0, sizeof(format_sql_id_));
-  not_param_index_.set_attr(ObMemAttr("NotParamIdex"));
-  neg_param_index_.set_attr(ObMemAttr("NegParamIdex"));
-  must_be_positive_idx_.set_attr(ObMemAttr("MustBePosiIdx"));
-  not_param_info_.set_attr(ObMemAttr("NotParamInfo"));
-  not_param_var_.set_attr(ObMemAttr("NotParamVar"));
-  param_charset_type_.set_attr(ObMemAttr("ParamCharsType"));
+  not_param_index_.set_attr(ObMemAttr());
+  neg_param_index_.set_attr(ObMemAttr());
+  must_be_positive_idx_.set_attr(ObMemAttr());
+  not_param_info_.set_attr(ObMemAttr());
+  not_param_var_.set_attr(ObMemAttr());
+  param_charset_type_.set_attr(ObMemAttr());
   param_charset_type_.set_block_size(PARAM_CHARSET_TYPE_BLOCK_SIZE);
-  fmt_int_or_ch_decint_idx_.set_attr(ObMemAttr("FMTIntPrecIdx"));
+  fmt_int_or_ch_decint_idx_.set_attr(ObMemAttr());
 }
 
 int ObPlanCacheValue::init(ObPCVSet *pcv_set, const ObILibCacheObject *cache_obj, ObPlanCacheCtx &pc_ctx)

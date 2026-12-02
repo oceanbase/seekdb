@@ -59,9 +59,9 @@ public:
   ObCachedGeomBase(ObGeometry *geom, ObIAllocator &allocator, const ObSrsItem *srs)
     : origin_geo_(geom),
       allocator_(&allocator),
-      page_allocator_(allocator, common::ObModIds::OB_MODULE_PAGE_ALLOCATOR),
+      page_allocator_(allocator),
       point_mode_arena_(DEFAULT_PAGE_SIZE_GEO, page_allocator_),
-      vertexes_(&point_mode_arena_, common::ObModIds::OB_MODULE_PAGE_ALLOCATOR),
+      vertexes_(&point_mode_arena_),
       srs_(srs),
       x_min_(NAN), x_max_(NAN), is_inited_(false) {}
   virtual ~ObCachedGeomBase() {};

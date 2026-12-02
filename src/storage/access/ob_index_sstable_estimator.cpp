@@ -45,7 +45,7 @@ int ObPartitionEst::add(const ObPartitionEst &pe)
 ObIndexBlockScanEstimator::ObIndexBlockScanEstimator(const ObIndexSSTableEstimateContext &context)
   : level_(0),
     context_(context),
-    allocator_("OB_STORAGE_EST", OB_MALLOC_MIDDLE_BLOCK_SIZE)
+    allocator_(OB_MALLOC_MIDDLE_BLOCK_SIZE)
 {
 }
 

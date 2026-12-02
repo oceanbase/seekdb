@@ -75,9 +75,9 @@ public:
     return blk_size;
   }
 
-  static ObFixedClassAllocator<T> *get(const char* label = "ConcurObjPool")
+  static ObFixedClassAllocator<T> *get()
   {
-    static ObFixedClassAllocator<T> instance(ObMemAttr(label),
+    static ObFixedClassAllocator<T> instance(ObMemAttr(),
                                              common::get_cpu_count());
     return &instance;
   }
@@ -136,7 +136,7 @@ inline void free_helper(T *ptr)
 #define op_alloc_args(type, args...) \
   ({ \
     common::ObFixedClassAllocator<type> *instance = \
-      common::ObFixedClassAllocator<type>::get(#type); \
+      common::ObFixedClassAllocator<type>::get(); \
     op_instance_alloc_args(instance, type, args); \
   })
 

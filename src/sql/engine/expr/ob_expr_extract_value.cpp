@@ -22,7 +22,6 @@
 
 #define USING_LOG_PREFIX SQL_ENG
 
-
 using namespace oceanbase::common;
 
 namespace oceanbase
@@ -90,7 +89,6 @@ int ObExprExtractValue::eval_mysql_extract_value(const ObExpr &expr, ObEvalCtx &
   ObStringBuffer xml_res(&allocator);
 
   ObMulModeMemCtx* xml_mem_ctx = nullptr;
-  lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("XMLModule"));
   if (OB_FAIL(ObXmlUtil::create_mulmode_tree_context(&allocator, xml_mem_ctx))) {
   } else if (expr.arg_cnt_ != 2) {
     ret = OB_ERR_PARAM_SIZE;

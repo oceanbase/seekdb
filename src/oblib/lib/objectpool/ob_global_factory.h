@@ -28,7 +28,7 @@ class ObTCBlock;
 class ObTCBlock: public common::ObDLinkBase<common::ObTCBlock>
 {
 public:
-  static ObTCBlock *new_block(int32_t obj_size, const lib::ObLabel &label);
+  static ObTCBlock *new_block(int32_t obj_size);
   static void delete_block(ObTCBlock *blk);
   static ObTCBlock *get_block_by_obj(void *obj);
   static int32_t get_batch_count_by_obj_size(int32_t obj_size);
@@ -63,10 +63,10 @@ private:
   char data_[0];
 };
 
-inline ObTCBlock *ObTCBlock::new_block(int32_t obj_size, const lib::ObLabel &label)
+inline ObTCBlock *ObTCBlock::new_block(int32_t obj_size)
 {
   ObTCBlock *blk_ret = NULL;
-  ObMemAttr memattr(label);
+  ObMemAttr memattr;
   void *ptr = ob_malloc(BLOCK_SIZE, memattr);
   if (OB_ISNULL(ptr)) {
     LIB_LOG_RET(WARN, common::OB_ALLOCATE_MEMORY_FAILED, "no memory");
@@ -194,13 +194,13 @@ inline void ObTCBlock::free(void *ptr)
   }
 }
 ////////////////////////////////////////////////////////////////
-template <typename T, int64_t MAX_CLASS_NUM, const char *LABEL>
+template <typename T, int64_t MAX_CLASS_NUM>
 class ObGlobalFactory;
 
-template<typename T, int64_t MAX_CLASS_NUM, const char *LABEL>
+template<typename T, int64_t MAX_CLASS_NUM>
 class ObGlobalFreeList
 {
-  typedef typename ObGlobalFactory<T, MAX_CLASS_NUM, LABEL>::create_method_t create_method_t;
+  typedef typename ObGlobalFactory<T, MAX_CLASS_NUM>::create_method_t create_method_t;
 public:
   ObGlobalFreeList()
     : lock_(ObLatchIds::OB_GLOBAL_FREE_LIST_LOCK),
@@ -320,7 +320,7 @@ private:
     for (int32_t i = 0; OB_SUCC(ret) && i < num; ++i) {
       if (nonempty_blocks_.get_size() <= 0) {
         //
-        ObTCBlock *blk = ObTCBlock::new_block(obj_size, LABEL);
+        ObTCBlock *blk = ObTCBlock::new_block(obj_size);
         if (OB_ISNULL(blk)) {
           ret = OB_ALLOCATE_MEMORY_FAILED;
           LIB_LOG(ERROR, "fail to alloc block", K(ret));
@@ -391,7 +391,7 @@ private:
   DISALLOW_COPY_AND_ASSIGN(ObGlobalFreeList);
 };
 ////////////////////////////////////////////////////////////////
-template <typename T, int64_t MAX_CLASS_NUM, const char *LABEL>
+template <typename T, int64_t MAX_CLASS_NUM>
 class ObGlobalFactory
 {
 public:
@@ -411,8 +411,8 @@ public:
   void stat();
 private:
   // types and constants
-  typedef ObGlobalFactory<T, MAX_CLASS_NUM, LABEL> self_t;
-  typedef ObGlobalFreeList<T, MAX_CLASS_NUM, LABEL> freelist_t;
+  typedef ObGlobalFactory<T, MAX_CLASS_NUM> self_t;
+  typedef ObGlobalFreeList<T, MAX_CLASS_NUM> freelist_t;
 private:
   // function members
   ObGlobalFactory()
@@ -434,8 +434,8 @@ private:
   DISALLOW_COPY_AND_ASSIGN(ObGlobalFactory);
 };
 
-template <typename T, int64_t MAX_CLASS_NUM, const char *LABEL>
-int ObGlobalFactory<T, MAX_CLASS_NUM, LABEL>::register_class(int32_t type_id,
+template <typename T, int64_t MAX_CLASS_NUM>
+int ObGlobalFactory<T, MAX_CLASS_NUM>::register_class(int32_t type_id,
                                                              create_method_t creator,
                                                              int32_t obj_size)
 {
@@ -457,8 +457,8 @@ int ObGlobalFactory<T, MAX_CLASS_NUM, LABEL>::register_class(int32_t type_id,
   return ret;
 }
 
-template <typename T, int64_t MAX_CLASS_NUM, const char *LABEL>
-int ObGlobalFactory<T, MAX_CLASS_NUM, LABEL>::init()
+template <typename T, int64_t MAX_CLASS_NUM>
+int ObGlobalFactory<T, MAX_CLASS_NUM>::init()
 {
   int ret = OB_SUCCESS;
   for (int64_t type_id = 0; OB_SUCC(ret) && type_id < MAX_CLASS_NUM; ++type_id) {
@@ -471,11 +471,11 @@ int ObGlobalFactory<T, MAX_CLASS_NUM, LABEL>::init()
   return ret;
 }
 
-template <typename T, int64_t MAX_CLASS_NUM, const char *LABEL>
-ObGlobalFactory<T, MAX_CLASS_NUM, LABEL> *ObGlobalFactory<T, MAX_CLASS_NUM, LABEL>::INSTANCE = NULL;
+template <typename T, int64_t MAX_CLASS_NUM>
+ObGlobalFactory<T, MAX_CLASS_NUM> *ObGlobalFactory<T, MAX_CLASS_NUM>::INSTANCE = NULL;
 
-template <typename T, int64_t MAX_CLASS_NUM, const char *LABEL>
-ObGlobalFactory<T, MAX_CLASS_NUM, LABEL> *ObGlobalFactory<T, MAX_CLASS_NUM, LABEL>::get_instance()
+template <typename T, int64_t MAX_CLASS_NUM>
+ObGlobalFactory<T, MAX_CLASS_NUM> *ObGlobalFactory<T, MAX_CLASS_NUM>::get_instance()
 {
   if (OB_ISNULL(INSTANCE)) {
     INSTANCE = new(std::nothrow) self_t();
@@ -486,8 +486,8 @@ ObGlobalFactory<T, MAX_CLASS_NUM, LABEL> *ObGlobalFactory<T, MAX_CLASS_NUM, LABE
   return INSTANCE;
 }
 
-template <typename T, int64_t MAX_CLASS_NUM, const char *LABEL>
-int ObGlobalFactory<T, MAX_CLASS_NUM, LABEL>::get_objs(int32_t type_id, int32_t num,
+template <typename T, int64_t MAX_CLASS_NUM>
+int ObGlobalFactory<T, MAX_CLASS_NUM>::get_objs(int32_t type_id, int32_t num,
                                                         common::ObDList<T> &objs)
 {
   freelist_t &l = freelists_[type_id];
@@ -495,16 +495,16 @@ int ObGlobalFactory<T, MAX_CLASS_NUM, LABEL>::get_objs(int32_t type_id, int32_t 
                      create_methods_[type_id], objs);
 }
 
-template <typename T, int64_t MAX_CLASS_NUM, const char *LABEL>
-void ObGlobalFactory<T, MAX_CLASS_NUM, LABEL>::put_objs(int32_t type_id,
+template <typename T, int64_t MAX_CLASS_NUM>
+void ObGlobalFactory<T, MAX_CLASS_NUM>::put_objs(int32_t type_id,
                                                         common::ObDList<T> &objs)
 {
   freelist_t &l = freelists_[type_id];
   l.push_range(objs, get_batch_count(type_id));
 }
 
-template <typename T, int64_t MAX_CLASS_NUM, const char *LABEL>
-void ObGlobalFactory<T, MAX_CLASS_NUM, LABEL>::stat()
+template <typename T, int64_t MAX_CLASS_NUM>
+void ObGlobalFactory<T, MAX_CLASS_NUM>::stat()
 {
   int ret = OB_SUCCESS;
   for (int32_t type_id = 0; OB_SUCC(ret) && type_id < MAX_CLASS_NUM; ++type_id) {
@@ -527,7 +527,6 @@ void ObGlobalFactory<T, MAX_CLASS_NUM, LABEL>::stat()
     T* obj_ret = new(ptr) D();                                                            \
     return obj_ret;                                                                       \
   }
-
 
 #define REGISTER_CREATOR(FACTORY, T, D, TYPE_ID)                                          \
   DEFINE_CREATOR(T, D);                                                                   \

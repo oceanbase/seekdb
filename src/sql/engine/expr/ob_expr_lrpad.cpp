@@ -59,7 +59,7 @@ int ObExprBaseLRpad::calc_type_length_mysql(const ObExprResType result_type,
   ObString str_pad;
   result_size = max_result_size;
   ObExprCtx expr_ctx;
-  ObArenaAllocator allocator(common::ObModIds::OB_SQL_EXPR_CALC);
+  ObArenaAllocator allocator;
   expr_ctx.calc_buf_ = &allocator;
   max_result_size = type_ctx.get_max_allowed_packet();
   if (OB_FAIL(ret)) {

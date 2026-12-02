@@ -391,7 +391,7 @@ int ObTabletMajorMergeCtx::prepare_schema()
     ret = OB_CANCELED;
     LOG_INFO("Merge has been paused", KR(ret), "param", get_dag_param());
   } else {
-    ObArenaAllocator allocator("GetMediumInfo", OB_MALLOC_NORMAL_BLOCK_SIZE);
+    ObArenaAllocator allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
     ObMediumCompactionInfo *medium_info = nullptr;
     if (OB_FAIL(OB_FAIL(ObTabletMediumInfoReader::get_medium_info_with_merge_version(get_merge_version(), *get_tablet(), allocator, medium_info)))) {
     } else if (OB_FAIL(prepare_from_medium_compaction_info(medium_info))) {

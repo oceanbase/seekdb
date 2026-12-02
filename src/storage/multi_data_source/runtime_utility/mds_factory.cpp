@@ -51,8 +51,7 @@ int deepcopy(const transaction::ObTransID &trans_id,
         }
       } else if (CLICK() &&
           OB_ISNULL(p_impl = (ImplType *)allocator.alloc(sizeof(ImplType),
-                                                         ObMemAttr("MDS_CTX_COPY",
-                                                         ObCtxIds::MDS_CTX_ID)))) {
+                                                         ObMemAttr(ObCtxIds::MDS_CTX_ID)))) {
         ret = OB_ALLOCATE_MEMORY_FAILED;
         MDS_LOG(WARN, "alloc memory failed", KR(ret), K(IDX));
       } else {

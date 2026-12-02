@@ -34,7 +34,7 @@ int ObAdaptiveAutoDop::calculate_table_auto_dop(const ObPhysicalPlan &plan, Auto
   int ret = OB_SUCCESS;
   is_single_part = false;
   int64_t table_dop = -1;
-  ObMemAttr attr("AutoDopMap");
+  ObMemAttr attr;
   const ObOpSpec *root_spec = plan.get_root_op_spec();
   if (OB_ISNULL(root_spec)) {
     ret = OB_ERR_UNEXPECTED;

@@ -154,7 +154,7 @@ public:
       } else {
         ref_num_ = cpu_count;
       }
-      if (OB_ISNULL(ref_array_ = (Ref*)ob_malloc(sizeof(Ref) * ref_num_, mem_attr))) {
+      if (OB_ISNULL(ref_array_ = (Ref*)ob_malloc(sizeof(Ref) * ref_num_))) {
         ret = OB_ALLOCATE_MEMORY_FAILED;
         COMMON_LOG(ERROR, "Fail to allocate Ref memory, ", K(ret), LITERAL_K(ref_num_));
       } else {

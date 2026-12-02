@@ -34,7 +34,6 @@ namespace common
 
 ObKVMemBlockHandle* mb_handles;
 
-
 uint32_t handle_index_of(ObKVMemBlockHandle* mb_handle)
 {
   return mb_handle - mb_handles;
@@ -124,7 +123,7 @@ int ObKVCacheStore::init(const int64_t max_cache_size,
     max_mb_num_ = compute_mb_handle_num(max_cache_size, block_size);
     if (NULL == (mb_handles_ = static_cast<ObKVMemBlockHandle*>(
                             buf = ob_malloc((sizeof(ObKVMemBlockHandle) + sizeof(ObKVMemBlockHandle*)) * max_mb_num_,
-                                ObMemAttr("CACHE_MB_HANDLE", ObCtxIds::DEFAULT_CTX_ID))))) {
+                                ObMemAttr(ObCtxIds::DEFAULT_CTX_ID))))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
       COMMON_LOG(ERROR, "Fail to allocate memory for mb_handles_, ", K_(max_mb_num), K(ret));
     } else if (FALSE_IT(mb_handles = mb_handles_)) {
@@ -202,7 +201,6 @@ int ObKVCacheStore::set_cache_memory_limit(const int64_t cache_memory_limit)
   }
   return ret;
 }
-
 
 // implement functions of ObIKVStore<ObKVMemBlockHandle>
 int ObKVCacheStore::alloc(const enum ObKVCachePolicy policy,
@@ -314,7 +312,6 @@ bool ObKVCacheStore::mb_status_match(
 {
   return policy == mb_handle->policy_;
 }
-
 
 int ObKVCacheStore::refresh_score()
 {
@@ -758,7 +755,7 @@ int ObKVCacheStore::print_memblock_info(ObDLink* head)
     COMMON_LOG(WARN, "Unexpected nullptr", K(ret), KP(head));
   } else {
     ContextParam param;
-    param.set_mem_attr(ObModIds::OB_TEMP_VARIABLES);
+    param.set_mem_attr();
     CREATE_WITH_TEMP_CONTEXT(param) {
       static const int64_t BUFLEN = 1 << 18;
       char *buf = (char *)ctxalp(BUFLEN);
@@ -841,7 +838,6 @@ int ObKVCacheStore::free_mbhandle(ObKVMemBlockHandle *mb_handle, const bool do_r
   }
   return ret;
 }
-
 
 int ObKVCacheStore::alloc_mbhandle(
   const enum ObKVCachePolicy policy,
@@ -1102,7 +1098,7 @@ int ObKVCacheStore::init_wash_heap(WashHeap &heap, const int64_t heap_size)
   heap.mb_cnt_ = 0;
   if (heap_size > 0) {
     heap.heap_size_ = heap_size;
-    heap.heap_ = static_cast<ObKVMemBlockHandle **>(ob_malloc(heap_size * sizeof(ObKVMemBlockHandle *), ObModIds::OB_KVSTORE_CACHE_WASH_STRUCT));
+    heap.heap_ = static_cast<ObKVMemBlockHandle **>(ob_malloc(heap_size * sizeof(ObKVMemBlockHandle *)));
     if (NULL == heap.heap_) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
       COMMON_LOG(WARN, "init_wash_heap ob_malloc failed", K(ret), K(heap_size));
@@ -1141,7 +1137,7 @@ void *ObKVCacheStore::alloc_mb(const int64_t block_size)
     ret = OB_INVALID_ARGUMENT;
     COMMON_LOG(WARN, "invalid arguments", K(ret), K(block_size), K_(block_size));
   } else if (NULL == (ptr = ob_malloc(
-      block_size, ObMemAttr(ObNewModIds::OB_KVSTORE_CACHE_MB, ObCtxIds::KVSTORE_CACHE_ID)))) {
+      block_size, ObMemAttr(ObCtxIds::KVSTORE_CACHE_ID)))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
     COMMON_LOG(WARN, "failed to alloc cache mem block", K(block_size));
   }

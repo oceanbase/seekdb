@@ -362,7 +362,6 @@ public:
 
 public:
   ObSelfBufferWriter(
-      const char *label,
       const int64_t size = 0,
       const bool need_align = false,
       const bool use_fixed_blk = true);
@@ -372,16 +371,14 @@ public:
   bool is_dirty() const { return OB_NOT_NULL(data_) && pos_ > 0; }
   inline void reuse() { pos_ = 0; }
   inline void reset() { free(); pos_= 0; capacity_ = 0; }
-  inline void set_prop(const char *label, const bool need_align)
+  inline void set_prop(const bool need_align)
   {
-    label_ = label;
     is_aligned_ = need_align;
   }
 private:
   char *alloc(const int64_t size);
   void free();
 private:
-  const char *label_;
   bool is_aligned_;
   bool use_fixed_blk_;
 };

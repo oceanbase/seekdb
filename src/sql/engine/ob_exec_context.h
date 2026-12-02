@@ -138,7 +138,7 @@ struct ObDiagnosisManager : public common::ObRowDiagnosisInfo
 {
   ObDiagnosisManager() : cur_file_url_(NULL), cur_line_number_(0)
   {
-    ObMemAttr attr("DiagnosisMgr");
+    ObMemAttr attr;
     idxs_.set_attr(attr);
     rets_.set_attr(attr);
     col_names_.set_attr(attr);

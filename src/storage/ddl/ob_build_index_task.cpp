@@ -546,8 +546,7 @@ int ObUniqueCheckingDag::alloc_global_index_task_callback(
   } else if (OB_UNLIKELY(!tablet_id.is_valid() || OB_INVALID_ID == index_id || OB_INVALID_ID == data_table_id || schema_version <= 0 || task_id <= 0)) {
     ret = OB_INVALID_ARGUMENT;
     STORAGE_LOG(WARN, "invalid arguments", K(ret), K(tablet_id), K(index_id), K(data_table_id), K(schema_version), K(task_id));
-  } else if (OB_ISNULL(buf = ob_malloc(sizeof(ObGlobalUniqueIndexCallback),
-      ObModIds::OB_CS_BUILD_INDEX))) {
+  } else if (OB_ISNULL(buf = ob_malloc(sizeof(ObGlobalUniqueIndexCallback)))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
     STORAGE_LOG(WARN, "fail to allocate memory", K(ret));
   } else if (OB_ISNULL(callback = new (buf) ObGlobalUniqueIndexCallback(tablet_id, index_id, data_table_id, schema_version, task_id))) {
@@ -800,7 +799,6 @@ int ObSimpleUniqueCheckingTask::generate_next_task(ObITask *&next_task)
   return ret;
 }
 
-
 ObUniqueCheckingMergeTask::ObUniqueCheckingMergeTask()
   : ObITask(TASK_TYPE_UNIQUE_CHECKING_MERGE), is_inited_(false), param_(nullptr), context_(nullptr)
 {
@@ -1028,7 +1026,6 @@ int ObUniqueCheckingContext::init(const ObUniqueCheckingParam *param)
   }
   return ret;
 }
-
 
 int ObUniqueCheckingContext::add_column_checksum(const ObIArray<int64_t> &report_col_checksums)
 {

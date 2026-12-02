@@ -28,7 +28,6 @@
 #include "share/ob_structured_event_logger.h"
 #include "lib/stat/ob_diagnostic_info_guard.h"
 
-
 namespace oceanbase
 {
 using namespace lib;
@@ -247,7 +246,6 @@ int ObINodeWithChild::erase_node(const ObINodeWithChild *node, const bool node_i
   }
   return ret;
 }
-
 
 /********************************************ObITask impl******************************************/
 
@@ -1286,7 +1284,7 @@ int ObIDagNet::add_dag_into_dag_net(ObIDag &dag)
   } else if (is_cancel_) {
     ret = OB_CANCELED;
   } else {
-    if (!dag_record_map_.created() && OB_FAIL(dag_record_map_.create(DEFAULT_DAG_BUCKET, "DagRecordMap", "DagRecordNode"))) {
+    if (!dag_record_map_.created() && OB_FAIL(dag_record_map_.create(DEFAULT_DAG_BUCKET))) {
       COMMON_LOG(WARN, "failed to create dag record map", K(ret), K(dag));
     } else if (OB_HASH_NOT_EXIST != (hash_ret = dag_record_map_.get_refactored(&dag, dag_record))) {
       ret = OB_SUCCESS == hash_ret ? OB_ERR_UNEXPECTED : hash_ret;
@@ -1432,7 +1430,6 @@ int ObIDagNet::erase_dag_from_dag_net(ObIDag &dag)
   }
   return ret;
 }
-
 
 int64_t ObIDagNet::to_string(char* buf, const int64_t buf_len) const
 {
@@ -1637,7 +1634,6 @@ const char *ObIDag::get_dag_module_str(const enum ObDagType::ObDagTypeEnum type)
   return str;
 }
 
-
 ObDagInfo::ObDagInfo()
   : dag_type_(ObDagType::DAG_TYPE_MAX),
     dag_net_type_(ObDagNetType::DAG_NET_TYPE_MAX),
@@ -1692,7 +1688,6 @@ const char *ObDagSchedulerInfo::ObValueTypeStr[VALUE_TYPE_MAX] =
     "DAG_NET_COUNT",
     "RUNNING_TASK_CNT",
 };
-
 
 ObDagSchedulerInfo::ObDagSchedulerInfo()
   : value_type_(VALUE_TYPE_MAX),
@@ -2000,7 +1995,7 @@ int ObDagPrioScheduler::init(
   if (0 >= dag_limit) {
     ret = OB_INVALID_ARGUMENT;
     COMMON_LOG(WARN, "init ObDagPrioScheduler with invalid arguments", K(ret), K(dag_limit));
-  } else if (OB_FAIL(dag_map_.create(ObDagScheduler::DAG_MAP_BUCKET_NUM, "DagMap", "DagNode"))) {
+  } else if (OB_FAIL(dag_map_.create(ObDagScheduler::DAG_MAP_BUCKET_NUM))) {
   } else {
     allocator_ = &allocator;
     reserved_allocator_ = &reserved_allocator;
@@ -3198,8 +3193,8 @@ int ObDagNetScheduler::init(
   if (0 >= dag_limit) {
     ret = OB_INVALID_ARGUMENT;
     COMMON_LOG(WARN, "init ObDagNetScheduler with invalid arguments", K(ret), K(dag_limit));
-  } else if (OB_FAIL(dag_net_map_.create(ObDagScheduler::DAG_MAP_BUCKET_NUM, "DagNetMap", "DagNetNode"))) {
-  } else if (OB_FAIL(dag_net_id_map_.create(ObDagScheduler::DAG_MAP_BUCKET_NUM, "DagNetIdMap", "DagNetIdNode"))) {
+  } else if (OB_FAIL(dag_net_map_.create(ObDagScheduler::DAG_MAP_BUCKET_NUM))) {
+  } else if (OB_FAIL(dag_net_id_map_.create(ObDagScheduler::DAG_MAP_BUCKET_NUM))) {
   } else {
     allocator_ = &allocator;
     reserved_allocator_ = &reserved_allocator;
@@ -3658,12 +3653,11 @@ void ObDagScheduler::reload_config()
 }
 
 int ObDagScheduler::init_allocator(
-    const lib::ObLabel &label,
     lib::MemoryContext &mem_context)
 {
   int ret = OB_SUCCESS;
   ContextParam param;
-  param.set_mem_attr(label, common::ObCtxIds::DEFAULT_CTX_ID)
+  param.set_mem_attr(common::ObCtxIds::DEFAULT_CTX_ID)
       .set_properties(ALLOC_THREAD_SAFE)
       .set_parallel(8);
   if (OB_FAIL(ROOT_CONTEXT->CREATE_CONTEXT(mem_context, param))) {
@@ -3688,9 +3682,9 @@ int ObDagScheduler::init(
     COMMON_LOG(WARN, "init ObDagScheduler with invalid arguments", K(ret), K(dag_limit));
   } else if (OB_FAIL(scheduler_sync_.init(ObWaitEventIds::SCHEDULER_COND_WAIT))) {
   } else if (OB_FAIL(lib::ThreadPool::init())) {
-  } else if (OB_FAIL(init_allocator(ObModIds::OB_SCHEDULER, mem_context_))) {
-  } else if (OB_FAIL(init_allocator("ReservedSched", reserved_mem_context_))) {
-  } else if (OB_FAIL(init_allocator("Independent", independent_mem_context_))) {
+  } else if (OB_FAIL(init_allocator(mem_context_))) {
+  } else if (OB_FAIL(init_allocator(reserved_mem_context_))) {
+  } else if (OB_FAIL(init_allocator(independent_mem_context_))) {
   } else if (OB_FAIL(dag_net_sche_.init(
       dag_limit, get_allocator(false/*use_reserved_allocator*/), get_allocator(true/*use_reserved_allocator*/), *this))) {
   } else {
@@ -4207,7 +4201,6 @@ int ObDagScheduler::get_max_major_finish_time(const int64_t version, int64_t &es
   return ret;
 }
 
-
 int ObDagScheduler::diagnose_dag(
     const ObIDag *dag,
     compaction::ObDiagnoseTabletCompProgress &progress)
@@ -4319,7 +4312,6 @@ int64_t ObReclaimUtil::compute_expected_reclaim_worker_cnt(
   }
   return expected_reclaim_worker_cnt;
 }
-
 
 void ObDagScheduler::notify()
 {
@@ -4494,7 +4486,7 @@ int ObDagScheduler::create_worker()
 {
   int ret = OB_SUCCESS;
   // TODO add an upper worker count limit
-  ObDagWorker *worker = OB_NEW(ObDagWorker, ObModIds::OB_SCHEDULER);
+  ObDagWorker *worker = OB_NEW(ObDagWorker);
   if (OB_ISNULL(worker)) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
     COMMON_LOG(WARN, "failed to allocate ObDagWorker", K(ret));
@@ -4635,7 +4627,6 @@ int ObDagScheduler::get_limit(const int64_t prio, int64_t &limit)
   }
   return ret;
 }
-
 
 int ObDagScheduler::check_dag_exist(const ObIDag *dag, bool &exist)
 {

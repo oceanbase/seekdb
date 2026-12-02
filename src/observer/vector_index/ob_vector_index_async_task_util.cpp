@@ -73,7 +73,7 @@ ObVecIndexAsyncTaskOption::~ObVecIndexAsyncTaskOption()
 int ObVecIndexAsyncTaskOption::init(const int64_t capacity)
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(task_ctx_map_.create(capacity, mem_attr_.label_, mem_attr_.label_))) {
+  if (OB_FAIL(task_ctx_map_.create(capacity))) {
   }
   return ret;
 }

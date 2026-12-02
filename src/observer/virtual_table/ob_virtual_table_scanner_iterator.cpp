@@ -219,7 +219,7 @@ void ObVirtualTableScannerIterator::reset()
   ObVirtualTableIterator::reset();
 }
 
-int StatusTableScanner::read_status_row(ObNewRow *&row, const lib::ObLabel &bucket_label)
+int StatusTableScanner::read_status_row(ObNewRow *&row)
 {
   int ret = OB_SUCCESS;
   if (!start_to_read_) {
@@ -238,8 +238,7 @@ int StatusTableScanner::read_status_row(ObNewRow *&row, const lib::ObLabel &buck
                  K(reserved_column_cnt_));
     } else {
       AllStatus all_status;
-      if (OB_FAIL(all_status.create(STATUS_MAP_BUCKET_NUM,
-                                    bucket_label))) {
+      if (OB_FAIL(all_status.create(STATUS_MAP_BUCKET_NUM))) {
       } else if (OB_FAIL(fetch_all_status(all_status))) {
       } else {
         ObObj casted_cell;

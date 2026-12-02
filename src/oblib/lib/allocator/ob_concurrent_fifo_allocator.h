@@ -32,7 +32,6 @@ public:
            const int64_t hold_limit,
            const int64_t page_size);
   int init(const int64_t page_size,
-           const lib::ObLabel &label,
            const int64_t total_limit);
   int init(const int64_t page_size,
            const lib::ObMemAttr &attr,
@@ -40,7 +39,6 @@ public:
   void destroy();
   void purge();
 public:
-  void set_label(const lib::ObLabel &label);
   void set_attr(const lib::ObMemAttr &attr);
   void set_nway(int nway) { inner_allocator_.set_nway(nway); }
   void *alloc(const int64_t size);

@@ -91,7 +91,7 @@ int ObLocalSessionVar::gen_local_session_var_str(ObIAllocator &allocator,
   char *binary_str = NULL;
   char *hex_str = NULL;
   int64_t hex_pos = 0;
-  ObArenaAllocator tmp_allocator(ObModIds::OB_TEMP_VARIABLES);
+  ObArenaAllocator tmp_allocator;
   if (OB_ISNULL(binary_str = static_cast<char *>(tmp_allocator.alloc(buf_len)))
       || OB_ISNULL(hex_str = static_cast<char *>(allocator.alloc(buf_len * 2)))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
@@ -106,7 +106,7 @@ int ObLocalSessionVar::gen_local_session_var_str(ObIAllocator &allocator,
 int ObLocalSessionVar::fill_local_session_var_from_str(const ObString &local_session_var_str)
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator tmp_allocator(ObModIds::OB_TEMP_VARIABLES);
+  ObArenaAllocator tmp_allocator;
   char *value_buf = NULL;
   ObLength len = 0;
   int64_t pos = 0;

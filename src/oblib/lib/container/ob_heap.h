@@ -73,8 +73,8 @@ ObBinaryHeapBase<T, CompareFunctor, LOCAL_ARRAY_SIZE>::ObBinaryHeapBase(
     CompareFunctor &cmp, common::ObIAllocator *allocator)
     : array_(OB_MALLOC_NORMAL_BLOCK_SIZE,
         NULL == allocator
-        ? ModulePageAllocator(ObModIds::OB_SE_ARRAY)
-        : ModulePageAllocator(*allocator, ObModIds::OB_SE_ARRAY)),
+        ? ModulePageAllocator()
+        : ModulePageAllocator(*allocator)),
     cmp_(cmp)
 {
   STATIC_ASSERT(LOCAL_ARRAY_SIZE > 0, "array size invalid");

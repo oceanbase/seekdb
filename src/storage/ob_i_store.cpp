@@ -199,7 +199,7 @@ int ObStoreCtx::get_fork_snapshot_scn(const common::ObTabletID &tablet_id,
     const ObIArray<share::ObForkTabletInfo> *fork_infos = table_iter_->get_fork_infos();
     if (OB_ISNULL(fork_infos) || fork_infos->empty()) {
       fork_snapshot_map_inited_ = true;
-    } else if (OB_FAIL(fork_snapshot_map_.create(fork_infos->count() * 2, "ForkSnapMap"))) {
+    } else if (OB_FAIL(fork_snapshot_map_.create(fork_infos->count() * 2))) {
     } else {
       for (int64_t i = 0; OB_SUCC(ret) && i < fork_infos->count(); ++i) {
         const share::ObForkTabletInfo &fork_info = fork_infos->at(i);

@@ -21,7 +21,6 @@
 #include "ob_ra_row_store.h"
 #include "data_plane/tmp_file/ob_tmp_file.h"
 
-
 namespace oceanbase
 {
 using namespace common;
@@ -146,7 +145,7 @@ int ObRARowStore::Block::to_copyable()
 
 ObRARowStore::ObRARowStore(common::ObIAllocator *alloc /* = NULL */,
     const bool keep_projector /* = false */ )
-  : inited_(false), label_(0), ctx_id_(0), mem_limit_(0),
+  : inited_(false), ctx_id_(0), mem_limit_(0),
     idx_blk_(NULL), save_row_cnt_(0), row_cnt_(0), fd_(-1), dir_id_(-1), file_size_(0),
     inner_reader_(*this), mem_hold_(0), allocator_(NULL == alloc ? inner_allocator_ : *alloc),
     keep_projector_(keep_projector), projector_(NULL), projector_size_(0)
@@ -154,15 +153,13 @@ ObRARowStore::ObRARowStore(common::ObIAllocator *alloc /* = NULL */,
 }
 
 int ObRARowStore::init(int64_t mem_limit,
-    int64_t mem_ctx_id /* = common::ObCtxIds::DEFAULT_CTX_ID */,
-    const char *label /* = common::ObNewModIds::OB_SQL_ROW_STORE) */)
+    int64_t mem_ctx_id /* = common::ObCtxIds::DEFAULT_CTX_ID */)
 {
   int ret = OB_SUCCESS;
   if (inited_) {
     ret = OB_INIT_TWICE;
   } else {
     ctx_id_ = mem_ctx_id;
-    label_ = label;
     mem_limit_ = mem_limit;
     inited_ = true;
   }
@@ -172,7 +169,6 @@ int ObRARowStore::init(int64_t mem_limit,
 void ObRARowStore::reset()
 {
   int ret = OB_SUCCESS;
-  label_ = common::ObModIds::OB_SQL_ROW_STORE;
   ctx_id_ = common::ObCtxIds::DEFAULT_CTX_ID;
   mem_limit_ = 0;
 
@@ -210,7 +206,6 @@ void ObRARowStore::reset()
   inited_ = false;
 }
 
-
 int ObRARowStore::setup_block(BlockBuf &blkbuf) const
 {
   int ret = OB_SUCCESS;
@@ -236,7 +231,7 @@ void *ObRARowStore::alloc_blk_mem(const int64_t size)
   int ret = OB_SUCCESS;
   if (size < 0) {
   } else {
-    ObMemAttr attr(label_, ctx_id_);
+    ObMemAttr attr(ctx_id_);
     void *mem = allocator_.alloc(size + sizeof(LinkNode), attr);
     if (NULL == mem) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
@@ -494,7 +489,7 @@ int ObRARowStore::add_row(const common::ObNewRow &row)
     ObNewRow &r = const_cast<ObNewRow &>(row);
     if (keep_projector_ && NULL != row.projector_ && row.projector_size_ > 0) {
       if (OB_ISNULL(projector_)) {
-        ObMemAttr attr(label_, ctx_id_);
+        ObMemAttr attr(ctx_id_);
         projector_size_ = row.projector_size_;
         const int64_t size = projector_size_ * sizeof(*projector_);
         projector_ = static_cast<int32_t *>(allocator_.alloc(size));
@@ -747,7 +742,6 @@ int ObRARowStore::Reader::get_row(const int64_t row_id, const ObNewRow *&row)
   }
   return ret;
 }
-
 
 int ObRARowStore::Reader::get_row(const int64_t row_id, const common::ObNewRow &row)
 {

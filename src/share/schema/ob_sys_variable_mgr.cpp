@@ -94,19 +94,19 @@ ObSimpleSysVariableSchema &ObSimpleSysVariableSchema::operator =(const ObSimpleS
 
 ObSysVariableMgr::ObSysVariableMgr() :
     is_inited_(false),
-    local_allocator_(lib::ObMemAttr(ObModIds::OB_SCHEMA_GETTER_GUARD, ObCtxIds::SCHEMA_SERVICE)),
+    local_allocator_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
     allocator_(local_allocator_),
-    sys_variable_infos_(0, NULL, lib::ObMemAttr(ObModIds::OB_SCHEMA_SYS_VARIABLE, ObCtxIds::SCHEMA_SERVICE)),
-    sys_variable_map_(lib::ObMemAttr(ObModIds::OB_SCHEMA_SYS_VARIABLE, ObCtxIds::SCHEMA_SERVICE))
+    sys_variable_infos_(0, NULL, lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
+    sys_variable_map_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE))
   {
   }
 
 ObSysVariableMgr::ObSysVariableMgr(common::ObIAllocator &allocator) :
     is_inited_(false),
-    local_allocator_(lib::ObMemAttr(ObModIds::OB_SCHEMA_GETTER_GUARD, ObCtxIds::SCHEMA_SERVICE)),
+    local_allocator_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
     allocator_(allocator),
-    sys_variable_infos_(0, NULL, lib::ObMemAttr(ObModIds::OB_SCHEMA_SYS_VARIABLE, ObCtxIds::SCHEMA_SERVICE)),
-    sys_variable_map_(ObMemAttr(ObModIds::OB_SCHEMA_SYS_VARIABLE, ObCtxIds::SCHEMA_SERVICE))
+    sys_variable_infos_(0, NULL, lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
+    sys_variable_map_(ObMemAttr(ObCtxIds::SCHEMA_SERVICE))
 {
 }
 
@@ -135,7 +135,6 @@ void ObSysVariableMgr::reset()
     sys_variable_map_.clear();
   }
 }
-
 
 int ObSysVariableMgr::assign(const ObSysVariableMgr &other)
 {
@@ -297,8 +296,6 @@ int ObSysVariableMgr::del_sys_variable()
   }
   return ret;
 }
-
-
 
 int ObSysVariableMgr::get_sys_variable_schema_count(int64_t &sys_variable_schema_count) const
 {

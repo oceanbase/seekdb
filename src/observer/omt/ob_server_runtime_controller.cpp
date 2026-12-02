@@ -16,7 +16,6 @@
 
 #define USING_LOG_PREFIX SERVER_OMT
 
-
 #include "share/ob_server_struct.h"
 #include "rust/config.h"
 #include "lib/stat/ob_diagnostic_info_guard.h"
@@ -99,7 +98,6 @@ using namespace oceanbase::rootserver;
 using namespace oceanbase::blocksstable;
 using namespace oceanbase::tmp_file;
 
-
 ObServerRuntimeController::ObServerRuntimeController()
     : is_inited_(false),
       runtime_(nullptr),
@@ -170,7 +168,7 @@ int ObServerRuntimeController::start()
     ret = OB_NOT_INIT;
   } else {
     if (!timer_.inited()
-        && OB_FAIL(timer_.init("ServerRuntimeTimer", ObMemAttr("RuntimeTimer")))) {
+        && OB_FAIL(timer_.init("ServerRuntimeTimer", ObMemAttr()))) {
       LOG_ERROR("create multi runtime timer failed", K(ret));
     } else if (OB_FAIL(timer_.start())) {
     } else {
@@ -179,7 +177,7 @@ int ObServerRuntimeController::start()
     if (OB_FAIL(ret)) {
     } else if (OB_FAIL(timer_.schedule(*this, TIME_SLICE_PERIOD, true/*is_repeat*/))) {
     } else if (!memory_printer_timer_.inited()
-        && OB_FAIL(memory_printer_timer_.init("MemPrinter", ObMemAttr("MemPrinter")))) {
+        && OB_FAIL(memory_printer_timer_.init("MemPrinter", ObMemAttr()))) {
       LOG_ERROR("create memory printer timer failed", K(ret));
     } else if (OB_FAIL(memory_printer_timer_.start())) {
     } else if (OB_FAIL(printer.register_timer_task(memory_printer_timer_))) {
@@ -187,7 +185,6 @@ int ObServerRuntimeController::start()
       LOG_INFO("succ to start multi runtime");
     }
   }
-
 
   if (OB_FAIL(ret)) {
     stop();
@@ -221,7 +218,6 @@ void ObServerRuntimeController::wait()
     memory_printer_timer_.wait();
   }
 }
-
 
 void ObServerRuntimeController::destroy()
 {
@@ -330,7 +326,7 @@ int ObServerRuntimeController::create_runtime(const ObServerRuntimeMeta &meta)
   }
 
   if (OB_FAIL(ret)) {
-  } else if (OB_ISNULL(runtime_ = OB_NEW(ObServerRuntime, ObModIds::OMT))) {
+  } else if (OB_ISNULL(runtime_ = OB_NEW(ObServerRuntime))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else if (FALSE_IT(create_step = ObRuntimeCreateStep::STEP_RUNTIME_CREATED)) { //step5
   } else {
@@ -513,7 +509,6 @@ int ObServerRuntimeController::update_server_log_disk_size(const int64_t old_log
   }
   return ret;
 }
-
 
 int ObServerRuntimeController::update_server_config()
 {
@@ -709,8 +704,6 @@ int ObServerRuntimeController::recv_request(ObRequest &req) const
   return ret;
 }
 
-
-
 int ObServerRuntimeController::get_server_cpu(double &min_cpu, double &max_cpu) const
 {
   int ret = OB_SUCCESS;
@@ -903,7 +896,7 @@ int ObSharedTimer::server_module_init(ObSharedTimer *&st)
 {
   int ret = common::OB_SUCCESS;
   if (st != NULL) {
-    if (OB_FAIL(st->timer_.init("TntSharedTimer", common::ObMemAttr("TntSharedTimer")))) {
+    if (OB_FAIL(st->timer_.init("TntSharedTimer", common::ObMemAttr()))) {
     }
   }
   return ret;

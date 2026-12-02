@@ -196,8 +196,8 @@ int ObCompactionMemPool::server_module_init(ObCompactionMemPool* &mem_pool)
 
 ObCompactionMemPool::ObCompactionMemPool()
   : mem_shrink_task_(*this),
-    chunk_allocator_("MrgMemPoolChk"),
-    piece_allocator_("MrgMemPoolPce"),
+    chunk_allocator_(),
+    piece_allocator_(),
     chunk_lock_(),
     piece_lock_(),
     chunk_list_(),
@@ -271,7 +271,7 @@ int ObCompactionMemPool::init()
 
   if (IS_INIT) {
     ret = OB_INIT_TWICE;
-  } else if (OB_FAIL(shrink_timer_.init("MergeMemPool", ObMemAttr("MergeMemPool")))) {
+  } else if (OB_FAIL(shrink_timer_.init("MergeMemPool", ObMemAttr()))) {
   } else if (OB_FAIL(shrink_timer_.schedule(mem_shrink_task_, CHECK_SHRINK_INTERVAL, repeat))) {
   } else {
 
@@ -526,11 +526,9 @@ void ObCompactionMemPool::uplevel_memory_mode(const bool is_reserve_mode)
 
 /* ********************************************** ObCompactionBufferWriter ********************************************** */
 ObCompactionBufferWriter::ObCompactionBufferWriter(
-    const char *label,
     const int64_t size,
     const bool use_mem_pool)
   : ObBufferWriter(NULL, 0, 0),
-    label_(label),
     use_mem_pool_(use_mem_pool),
     ref_mem_ctx_(nullptr),
     block_()
@@ -625,7 +623,7 @@ int ObCompactionBufferWriter::alloc_block(
   if (use_mem_pool_ && OB_FAIL(::oceanbase::share::server_service<::oceanbase::storage::ObCompactionMemPool>()->alloc(size, block))) {
   } else if (!use_mem_pool_) {
     void *buf = nullptr;
-    if (OB_ISNULL(buf = server_malloc(size, label_))) {
+    if (OB_ISNULL(buf = server_malloc(size))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else if (OB_FAIL(block.set_piece_block(buf, size, ObCompactionBufferBlock::SERVER_PIECE_TYPE))) {
     }

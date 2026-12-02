@@ -74,7 +74,7 @@ public:
   ObHashMap() : ht_()
   {
     // default
-    ObMemAttr attr(ObModIds::OB_HASH_BUCKET);
+    ObMemAttr attr;
     bucket_allocer_.set_attr(attr);
   };
   ~ObHashMap()
@@ -188,19 +188,17 @@ public:
   {
     return create(bucket_num, bucket_attr, bucket_attr);
   }
-  int create(int64_t bucket_num, const lib::ObLabel &bucket_label,
-             const lib::ObLabel &node_label = ObModIds::OB_HASH_NODE,
+  int create(int64_t bucket_num,
              uint64_t ctx_id = ObCtxIds::DEFAULT_CTX_ID)
   {
-    allocer_.set_attr(ObMemAttr(node_label, ctx_id));
-    bucket_allocer_.set_attr(ObMemAttr(bucket_label, ctx_id));
+    allocer_.set_attr(ObMemAttr(ctx_id));
+    bucket_allocer_.set_attr(ObMemAttr(ctx_id));
     return ht_.create(cal_next_prime(bucket_num), &allocer_, &bucket_allocer_);
   };
-  int create(int64_t bucket_num, _allocer *allocer, const lib::ObLabel &bucket_label,
-             const lib::ObLabel &node_label = ObModIds::OB_HASH_NODE)
+  int create(int64_t bucket_num, _allocer *allocer)
   {
-    allocer_.set_attr(ObMemAttr(node_label));
-    bucket_allocer_.set_attr(ObMemAttr(bucket_label));
+    allocer_.set_attr(ObMemAttr());
+    bucket_allocer_.set_attr(ObMemAttr());
     return ht_.create(cal_next_prime(bucket_num), allocer, &bucket_allocer_);
   };
   int create(int64_t bucket_num, _allocer *allocer, _bucket_allocer *bucket_allocer)

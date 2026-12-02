@@ -61,7 +61,7 @@ int ObSchemaPrinter::print_table_definition(const uint64_t table_id,
   int ret = OB_SUCCESS;
   const ObTableSchema *table_schema = NULL;
   const ObDatabaseSchema *db_schema = NULL;
-  ObArenaAllocator allocator(ObModIds::OB_SCHEMA);
+  ObArenaAllocator allocator;
   const char* prefix_arr[4] = {"", " TEMPORARY", " GLOBAL TEMPORARY", " EXTERNAL"};
   int prefix_idx = 0;
   if (OB_FAIL(get_table_schema_(table_id, table_schema))) {
@@ -134,7 +134,7 @@ int ObSchemaPrinter::print_table_definition_columns(const ObTableSchema &table_s
   bool is_first_col = true;
   ObColumnIterByPrevNextID iter(table_schema);
   const ObColumnSchemaV2 *col = NULL;
-  ObArenaAllocator allocator(ObModIds::OB_SCHEMA);
+  ObArenaAllocator allocator;
   while (OB_SUCC(ret) && OB_SUCC(iter.next(col))) {
     if (OB_ISNULL(col)) {
       ret = OB_ERR_UNEXPECTED;
@@ -343,7 +343,7 @@ int ObSchemaPrinter::print_generated_column_definition(const ObColumnSchemaV2 &g
 {
   int ret = OB_SUCCESS;
   ObString expr_str;
-  ObArenaAllocator allocator("SchemaPrinter");
+  ObArenaAllocator allocator;
   sql::ObRawExprFactory expr_factory(allocator);
   sql::ObRawExpr *expr = NULL;
   ObTimeZoneInfo tz_infos;
@@ -372,7 +372,6 @@ int ObSchemaPrinter::print_generated_column_definition(const ObColumnSchemaV2 &g
   }
   return ret;
 }
-
 
 int ObSchemaPrinter::print_single_index_definition(const ObTableSchema *index_schema,
     const ObTableSchema &table_schema, ObIAllocator &allocator, char* buf, const int64_t& buf_len,
@@ -546,7 +545,7 @@ int ObSchemaPrinter::print_table_definition_indexes(const ObTableSchema &table_s
                                                     const ObTimeZoneInfo *tz_info) const
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator arena_allocator(ObModIds::OB_SCHEMA);
+  ObArenaAllocator arena_allocator;
   ObSEArray<ObAuxTableMetaInfo, 16> simple_index_infos;
   if (OB_FAIL(table_schema.get_simple_index_infos(simple_index_infos))) {
   }
@@ -623,7 +622,7 @@ int ObSchemaPrinter::print_table_definition_constraints(const ObTableSchema &tab
   int ret = OB_SUCCESS;
   ObTableSchema::const_constraint_iterator it_begin = table_schema.constraint_begin();
   ObTableSchema::const_constraint_iterator it_end = table_schema.constraint_end();
-  ObArenaAllocator allocator(ObModIds::OB_SCHEMA);
+  ObArenaAllocator allocator;
   ObString new_cst_name;
   for (ObTableSchema::const_constraint_iterator it = it_begin;
        OB_SUCC(ret) && it != it_end; it++) {
@@ -662,7 +661,7 @@ int ObSchemaPrinter::print_vector_index_column(const ObTableSchema &table_schema
   int ret = OB_SUCCESS;
   
   ObArray<uint64_t> ctxcat_ids;
-  ObArenaAllocator allocator(ObModIds::OB_SCHEMA);
+  ObArenaAllocator allocator;
   const ObColumnSchemaV2 *table_column = table_schema.get_column_schema(column.get_column_id());
   if (OB_ISNULL(table_column)) {
     ret = OB_ERR_UNEXPECTED;
@@ -697,7 +696,7 @@ int ObSchemaPrinter::print_fulltext_index_column(const ObTableSchema &table_sche
 {
   int ret = OB_SUCCESS;
   ObArray<uint64_t> ctxcat_ids;
-  ObArenaAllocator allocator(ObModIds::OB_SCHEMA);
+  ObArenaAllocator allocator;
   const ObColumnSchemaV2 *table_column = table_schema.get_column_schema(column.get_column_id());
   if (OB_ISNULL(table_column)) {
     ret = OB_ERR_UNEXPECTED;
@@ -755,7 +754,7 @@ int ObSchemaPrinter::print_spatial_index_column(const ObTableSchema &table_schem
   } else if (ObVarcharType == column.get_meta_type().get_type()) {
     // do nothing
   } else { // ObUInt64Type, cellid column
-    ObArenaAllocator allocator(ObModIds::OB_SCHEMA);
+    ObArenaAllocator allocator;
     uint64_t geo_col_id = column.get_geo_col_id();
     const ObColumnSchemaV2 *geo_col = table_schema.get_column_schema(geo_col_id);
     ObString new_col_name;
@@ -781,7 +780,7 @@ int ObSchemaPrinter::print_prefix_index_column(const ObColumnSchemaV2 &column,
   const ObString &expr_str = column.get_cur_default_value().is_null() ?
       column.get_orig_default_value().get_string() :
       column.get_cur_default_value().get_string();
-  ObArenaAllocator allocator(ObModIds::OB_SCHEMA);
+  ObArenaAllocator allocator;
   sql::ObRawExprFactory expr_factory(allocator);
   sql::ObRawExpr *expr = NULL;
   ObArray<sql::ObQualifiedName> columns;
@@ -864,7 +863,7 @@ int ObSchemaPrinter::print_index_column(const ObTableSchema &table_schema,
                                         int64_t &pos) const
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator allocator(ObModIds::OB_SCHEMA);
+  ObArenaAllocator allocator;
   ObString new_col_name;
   if (column.is_hidden() && column.is_generated_column()) { //automatic generated column
     if (column.is_vec_index_column()) {
@@ -922,7 +921,7 @@ int ObSchemaPrinter::print_table_definition_fulltext_indexs(
     int64_t &pos) const
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator allocator(ObModIds::OB_SCHEMA);
+  ObArenaAllocator allocator;
   ObString new_col_name;
   if (fulltext_indexs.count() > 0) {
     if (OB_FAIL(databuff_printf(buf, buf_len, pos, " CTXCAT("))) {
@@ -996,7 +995,7 @@ int ObSchemaPrinter::print_rowkey_info(
   const ObRowkeyInfo& rowkey_info = table_schema.get_rowkey_info();
   
   const uint64_t table_id = table_schema.get_table_id();
-  ObArenaAllocator allocator("PrintRowkeyInfo");
+  ObArenaAllocator allocator;
   bool is_first_col = true;
   for (int64_t j = 0; OB_SUCC(ret) && j < rowkey_info.get_size(); j++) {
     const ObColumnSchemaV2* col = NULL;
@@ -1076,7 +1075,7 @@ int ObSchemaPrinter::print_table_definition_foreign_keys(const ObTableSchema &ta
     int64_t &pos) const
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator allocator(ObModIds::OB_SCHEMA);
+  ObArenaAllocator allocator;
   // foreign key information should be attached to the child table
   if (table_schema.is_child_table()) {
     const ObIArray<ObForeignKeyInfo> &foreign_key_infos = table_schema.get_foreign_key_infos();
@@ -1183,7 +1182,7 @@ int ObSchemaPrinter::print_column_list(const T &table_schema,
 {
   int ret = OB_SUCCESS;
   bool is_first_col = true;
-  ObArenaAllocator allocator(ObModIds::OB_SCHEMA);
+  ObArenaAllocator allocator;
   for (int64_t i = 0; OB_SUCC(ret) && i < column_ids.count(); ++i) {
     bool is_column_exist = false;
     ObString ori_col_name;
@@ -1210,7 +1209,6 @@ int ObSchemaPrinter::print_column_list(const T &table_schema,
   return ret;
 }
 
-
 int ObSchemaPrinter::print_table_definition_table_options(const ObTableSchema &table_schema,
                                                           char* buf,
                                                           const int64_t& buf_len,
@@ -1222,7 +1220,6 @@ int ObSchemaPrinter::print_table_definition_table_options(const ObTableSchema &t
   int ret = OB_SUCCESS;
   const bool is_index_tbl = table_schema.is_index_table();
   
-
 
   if (OB_SUCCESS == ret && !is_index_tbl && !is_for_table_status
       && !is_no_field_options(sql_mode) && !is_no_table_options(sql_mode)) {
@@ -1401,7 +1398,6 @@ static int print_partition_func(const ObTableSchema &table_schema,
   
   return ret;
 }
-
 
 int ObSchemaPrinter::print_table_definition_partition_options(const ObTableSchema &table_schema,
                                                               char* buf,
@@ -1676,7 +1672,7 @@ int ObSchemaPrinter::print_index_definition_columns(
               const ObString &expr_str = data_col->get_cur_default_value().is_null() ?
                 data_col->get_orig_default_value().get_string() :
                 data_col->get_cur_default_value().get_string();
-              ObArenaAllocator allocator(ObModIds::OB_SCHEMA);
+              ObArenaAllocator allocator;
               sql::ObRawExprFactory expr_factory(allocator);
               sql::ObRawExpr *expr = NULL;
               ObArray<sql::ObQualifiedName> columns;
@@ -2065,7 +2061,6 @@ int ObSchemaPrinter::print_range_sub_partition_elements(
   }
   return ret;
 }
-
 
 int ObSchemaPrinter::print_template_sub_partition_elements(const ObPartitionSchema *&schema,
                                                            char* buf,
@@ -3085,7 +3080,7 @@ int ObSchemaPrinter::print_heap_table_pk_info(const ObTableSchema &table_schema,
   const uint64_t table_id = table_schema.get_table_id();
   bool has_pk = false;
   const ObTableSchema *index_schema = NULL;
-  ObArenaAllocator allocator("PrintHeapTblPk", OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
 
   const common::ObIArray<ObAuxTableMetaInfo> &simple_index_infos = table_schema.get_simple_index_infos();
   for (int64_t i = 0; OB_SUCC(ret) && i < simple_index_infos.count(); ++i) {

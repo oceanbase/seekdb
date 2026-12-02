@@ -102,24 +102,19 @@ int ObPsCache::init(const int64_t hash_bucket)
   lib::ObMutexGuard guard(mutex_);
   if (!inited_) {
     ObMemAttr attr;
-    attr.label_ = ObModIds::OB_SQL_PS_CACHE;
 
     lib::ContextParam param;
     param.set_properties(lib::ALLOC_THREAD_SAFE |
                         lib::RETURN_MALLOC_DEFAULT)
     .set_parallel(4)
     .set_mem_attr(attr);
-    if (OB_FAIL(stmt_id_map_.create(hash::cal_next_prime(hash_bucket),
-                                    ObModIds::OB_HASH_BUCKET_PS_CACHE,
-                                    ObModIds::OB_HASH_NODE_PS_CACHE))) {
-    } else if (OB_FAIL(stmt_info_map_.create(hash::cal_next_prime(hash_bucket),
-                                             ObModIds::OB_HASH_BUCKET_PS_INFO,
-                                             ObModIds::OB_HASH_NODE_PS_INFO))) {
+    if (OB_FAIL(stmt_id_map_.create(hash::cal_next_prime(hash_bucket)))) {
+    } else if (OB_FAIL(stmt_info_map_.create(hash::cal_next_prime(hash_bucket)))) {
     } else if (OB_FAIL(ROOT_CONTEXT->CREATE_CONTEXT(
         mem_context_,
         param))) {
     } else if (FALSE_IT(evict_task_.ps_cache_ = this)) {
-    } else if (OB_FAIL(evict_timer_.init("PsCacheEvict", ObMemAttr("PsCacheEvict")))) {
+    } else if (OB_FAIL(evict_timer_.init("PsCacheEvict", ObMemAttr()))) {
     } else if (OB_FAIL(evict_timer_.schedule(evict_task_, config::plan_cache_evict_interval(), true))) {
     } else if (OB_ISNULL(mem_context_)) {
       ret = OB_ERR_UNEXPECTED;
@@ -814,7 +809,6 @@ int ObPsCache::destroy_cached_ps(const ObPsStmtId inner_stmt_id)
   }
   return ret;
 }
-
 
 int ObPsCache::mem_total(int64_t &mem_total) const
 {

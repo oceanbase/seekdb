@@ -35,11 +35,11 @@ ObNestedLoopJoinOp::ObNestedLoopJoinOp(ObExecContext &exec_ctx,
                                        const ObOpSpec &spec,
                                        ObOpInput *input)
   : ObBasicNestedLoopJoinOp(exec_ctx, spec, input),
-    state_(JS_READ_LEFT), mem_context_(nullptr), left_store_("NljLStore"), is_left_end_(false),
+    state_(JS_READ_LEFT), mem_context_(nullptr), left_store_(), is_left_end_(false),
     last_store_row_(), save_last_row_(false), defered_right_rescan_(false),
     batch_rescan_ctl_(),
     batch_state_(JS_FILL_LEFT), save_last_batch_(false),
-    batch_mem_ctx_(NULL), stored_rows_(NULL), right_store_("NljRStore"), left_brs_(NULL),
+    batch_mem_ctx_(NULL), stored_rows_(NULL), right_store_(), left_brs_(NULL),
     group_left_brs_(), left_matched_(NULL),
     need_switch_iter_(false), iter_end_(false), op_max_batch_size_(0),
     max_group_size_(OB_MAX_BULK_JOIN_ROWS),
@@ -89,7 +89,7 @@ int ObNestedLoopJoinOp::inner_open()
       
       lib::ContextParam param;
       const int64_t mem_limit = 8 * 1024 * 1024; //8M;
-      param.set_mem_attr(ObModIds::OB_SQL_NLJ_CACHE,
+      param.set_mem_attr(
                          ObCtxIds::WORK_AREA)
         .set_malloc_backing(get_workarea_backing_allocator())
         .set_properties(lib::USE_TL_PAGE_OPTIONAL);
@@ -387,7 +387,6 @@ int ObNestedLoopJoinOp::read_left_operate()
   return ret;
 }
 
-
 int ObNestedLoopJoinOp::rescan_params_batch_one(int64_t batch_idx)
 {
   int ret = OB_SUCCESS;
@@ -445,7 +444,7 @@ int ObNestedLoopJoinOp::group_read_left_operate()
           ObSQLSessionInfo *session = ctx_.get_my_session();
           
           lib::ContextParam param;
-          param.set_mem_attr(ObModIds::OB_SQL_NLJ_CACHE,
+          param.set_mem_attr(
                              ObCtxIds::WORK_AREA)
             .set_malloc_backing(get_workarea_backing_allocator())
             .set_properties(lib::USE_TL_PAGE_OPTIONAL);
@@ -662,7 +661,7 @@ int ObNestedLoopJoinOp::group_get_left_batch(const ObBatchRows *&group_left_brs)
           ObSQLSessionInfo *session = ctx_.get_my_session();
           
           lib::ContextParam param;
-          param.set_mem_attr(ObModIds::OB_SQL_NLJ_CACHE,
+          param.set_mem_attr(
                              ObCtxIds::WORK_AREA)
             .set_malloc_backing(get_workarea_backing_allocator())
             .set_properties(lib::USE_TL_PAGE_OPTIONAL);
@@ -783,8 +782,6 @@ int ObNestedLoopJoinOp::group_get_left_batch(const ObBatchRows *&group_left_brs)
   group_left_brs = &group_left_brs_;
   return ret;
 }
-
-
 
 int ObNestedLoopJoinOp::rescan_right_op()
 {
@@ -1056,7 +1053,6 @@ int ObNestedLoopJoinOp::inner_get_next_batch(const int64_t max_row_cnt)
 
   return ret;
 }
-
 
 //calc other conditions
 int ObNestedLoopJoinOp::calc_other_conds(bool &is_match)

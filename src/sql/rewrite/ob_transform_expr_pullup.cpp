@@ -280,7 +280,7 @@ int ObExprNodeMap::add_expr_map(ObRawExpr *expr)
 int ObExprNodeMap::init()
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(expr_map_.create(256, ObModIds::OB_HASH_BUCKET, ObModIds::OB_HASH_NODE))) {
+  if (OB_FAIL(expr_map_.create(256))) {
   }
   return ret;
 }

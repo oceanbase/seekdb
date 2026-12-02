@@ -37,16 +37,12 @@ static void *roaring_malloc(size_t size) {
     // reserve header for mem_mgr, reserved id and size, returning data ptr
     // | mem_mgr | reserved | size | data |
     size_t alloc_size = size + sizeof(ObRbMemMgr *) + sizeof(uint64_t) + sizeof(size_t);
-    lib::ObMemAttr last_mem_attr = lib::ObMallocHookAttrGuard::get_tl_mem_attr();
     if (OB_ISNULL(mem_mgr = get_rb_mem_mgr())) {
       int ret = OB_ERR_UNEXPECTED;
       LOG_ERROR("mem_mgr is null");
       ob_abort();
-    } else if (last_mem_attr.label_.is_valid() && 
-               last_mem_attr.label_[0] == 'V' && 
-               last_mem_attr.label_[1] == 'I' && 
-               last_mem_attr.label_[2] == 'B') {
-      alloc_ptr = ob_malloc(alloc_size, lib::ObMemAttr(last_mem_attr.label_));
+    } else if (lib::VectorIndexAllocGuard::active()) {
+      alloc_ptr = ob_malloc(alloc_size);
       mem_mgr->incr_vec_idx_used(alloc_size);
     } else {
       alloc_ptr = mem_mgr->alloc(alloc_size);
@@ -76,13 +72,9 @@ static void roaring_free(void *ptr) {
       size_t alloc_location = ptr_location - sizeof(size_t) - sizeof(uint64_t) - sizeof(ObRbMemMgr *);
       void * alloc_ptr = reinterpret_cast<void *>(alloc_location);
       ObRbMemMgr *mem_mgr = *reinterpret_cast<ObRbMemMgr **>(alloc_ptr);
-      lib::ObMemAttr last_mem_attr = lib::ObMallocHookAttrGuard::get_tl_mem_attr();
       if (OB_ISNULL(mem_mgr)) {
         ob_free(alloc_ptr);
-      } else if (last_mem_attr.label_.is_valid() && 
-                 last_mem_attr.label_[0] == 'V' && 
-                 last_mem_attr.label_[1] == 'I' && 
-                 last_mem_attr.label_[2] == 'B') {
+      } else if (lib::VectorIndexAllocGuard::active()) {
         void *size_ptr = reinterpret_cast<void *>(ptr_location - sizeof(size_t));
         size_t free_size = *reinterpret_cast<size_t *>(size_ptr);
         ob_free(alloc_ptr);
@@ -168,7 +160,7 @@ int ObRbMemMgr::init()
 {
   int ret = OB_SUCCESS;
   
-  lib::ObMemAttr mem_attr("RoaringBitmap");
+  lib::ObMemAttr mem_attr;
   if (IS_INIT) {
     ret = OB_INIT_TWICE;
   } else if (OB_FAIL(allocator_.init(OB_MALLOC_BIG_BLOCK_SIZE, block_alloc_, mem_attr))) {

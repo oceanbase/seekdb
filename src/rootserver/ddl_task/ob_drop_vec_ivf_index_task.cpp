@@ -250,7 +250,7 @@ int64_t ObDropVecIVFIndexTask::get_serialize_param_size() const
 // TODO@xiajin : update task_id_ in RS drop_index func
 int ObDropVecIVFIndexTask::update_task_message()
 {
-  return persist_task_message("ObVecReBuild", nullptr);
+  return persist_task_message(nullptr);
 }
 
 int ObDropVecIVFIndexTask::check_switch_succ()

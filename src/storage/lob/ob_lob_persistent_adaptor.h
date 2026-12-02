@@ -35,7 +35,7 @@ class ObPersistentLobApator : public ObILobApator
 {
 public:
   explicit ObPersistentLobApator():
-    allocator_(lib::ObMemAttr("LobPersist", ObCtxIds::LOB_CTX_ID)),
+    allocator_(ObMemAttr(ObCtxIds::LOB_CTX_ID)),
     table_param_inited_(false),
     meta_table_param_(nullptr),
     meta_table_dml_param_(nullptr)

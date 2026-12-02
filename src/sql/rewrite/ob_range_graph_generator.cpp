@@ -1263,15 +1263,15 @@ int ObRangeGraphGenerator::crop_final_range_node(ObRangeNode *&range_node, int64
   uint64_t node_count = 0;
   common::hash::ObHashMap<uint64_t, ObRangeNode*> refined_ranges;
   common::hash::ObHashSet<uint64_t> shared_ranges;
-  ObArenaAllocator alloc("CropRangeAlloc", OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator alloc(OB_MALLOC_NORMAL_BLOCK_SIZE);
   ObRangeNode *out_range_node = nullptr;
   RangeNodeConnectInfo connect_info;
   bool check_range_graph = ERRSIM_CROP_RANGE_GRAPH_WITH_CHECK;
   if (OB_ISNULL(out_range_node = range_node)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(generate_node_id(range_node, node_count))) {
-  } else if (OB_FAIL(refined_ranges.create(node_count, "RefinedRanges", "RefinedRanges"))) {
-  } else if (OB_FAIL(shared_ranges.create(1000, "SharedRanges", "SharedRanges"))) {
+  } else if (OB_FAIL(refined_ranges.create(node_count))) {
+  } else if (OB_FAIL(shared_ranges.create(1000))) {
   } else if (check_range_graph && 
              OB_FAIL(generate_range_node_connect_info(alloc, range_node, node_count, connect_info))) {
   } else {

@@ -110,7 +110,7 @@ namespace future
 
 struct DefaultFutureAllocator : public ObIAllocator {
   void *alloc(const int64_t size) override {
-    return ob_malloc(size, "ObFuture");
+    return ob_malloc(size);
   }
   void* alloc(const int64_t size, const ObMemAttr &attr) override {
     UNUSED(attr);

@@ -56,7 +56,7 @@ int ObCreateIndexExecutor::execute(ObExecContext &ctx, ObCreateIndexStmt &stmt)
   int64_t ddl_task_time = 0;
   int64_t end_time = 0;
   ObSArray<ObIndexArg *> index_arg_list;
-  ObArenaAllocator allocator("CreateIndexExec");
+  ObArenaAllocator allocator;
 
   if (OB_FAIL(stmt.get_first_stmt(first_stmt))) {
   } else {

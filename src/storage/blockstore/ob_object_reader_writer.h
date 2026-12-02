@@ -68,8 +68,8 @@ public:
   ObObjectsWriteCtx()
     : addr_(), block_ids_()
   {
-    block_ids_.set_attr(ObMemAttr("ObjectWCtx"));
-    holds_.set_attr(ObMemAttr("ObjectHolds"));
+    block_ids_.set_attr(ObMemAttr());
+    holds_.set_attr(ObMemAttr());
   }
   ~ObObjectsWriteCtx();
   bool is_valid() const;

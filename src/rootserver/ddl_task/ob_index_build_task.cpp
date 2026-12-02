@@ -48,7 +48,7 @@ int ObIndexSSTableBuildTask::set_addition_info(const ObIArray<ObTabletID> &index
 int ObIndexSSTableBuildTask::process()
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator arena("index_sst_build");
+  ObArenaAllocator arena;
   ObTraceIdGuard trace_id_guard(trace_id_);
   ObDDLEventInfo ddl_event_info(GCTX.self_addr());
   ddl_event_info.set_inner_sql_id(execution_id_);
@@ -988,7 +988,7 @@ int ObIndexBuildTask::check_need_verify_checksum(bool &need_verify)
     need_verify = false;
   } else if (is_unique_index_) {
     ObDDLTaskRecord task_record;
-    ObArenaAllocator allocator("uk_checksum");
+    ObArenaAllocator allocator;
     if (parent_task_id_ != 0 && OB_FAIL(ObDDLTaskRecordOperator::get_ddl_task_record( parent_task_id_, *GCTX.sql_proxy_, allocator, task_record))) {
     } else {
       need_verify = true;
@@ -1538,7 +1538,7 @@ int ObIndexBuildTask::serialize_and_update_message()
     if (serialize_size <= 0) {
       ret = OB_ERR_UNEXPECTED;
     } else {
-      ObArenaAllocator allocator("IndexBuildTask");
+      ObArenaAllocator allocator;
       char *buf = static_cast<char*>(allocator.alloc(serialize_size));
       if (OB_ISNULL(buf)) {
         ret = OB_ALLOCATE_MEMORY_FAILED;

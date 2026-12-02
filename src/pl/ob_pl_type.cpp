@@ -295,7 +295,6 @@ uint64_t ObPLDataType::get_user_type_id() const
 }
 // Basic PL values are represented as ObObj values.
 
-
 int ObPLDataType::newx(common::ObIAllocator &allocator, const ObPLINS *ns, int64_t &ptr) const
 {
   int ret = OB_SUCCESS;
@@ -303,7 +302,7 @@ int ObPLDataType::newx(common::ObIAllocator &allocator, const ObPLINS *ns, int64
     ret = OB_ERR_UNEXPECTED;
     LOG_ERROR("NOoooooooo, please don't do that", K(type_), K(obj_type_), K(ret));
   } else {
-    ObArenaAllocator tmp_allocator(GET_PL_MOD_STRING(PL_MOD_IDX::OB_PL_ARENA), OB_MALLOC_NORMAL_BLOCK_SIZE);
+    ObArenaAllocator tmp_allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
     CK (OB_NOT_NULL(ns));
     const ObUserDefinedType *user_type = NULL;
     OZ (ns->get_user_type(get_user_type_id(), user_type, &tmp_allocator));
@@ -326,7 +325,6 @@ int ObPLDataType::get_size(ObPLTypeSize type, int64_t &size) const
   return ret;
 }
 
-
 int ObPLDataType::init_session_var(const ObPLResolveCtx &resolve_ctx,
                                    ObIAllocator &obj_allocator,
                                    ObExecContext &exec_ctx,
@@ -341,7 +339,7 @@ int ObPLDataType::init_session_var(const ObPLResolveCtx &resolve_ctx,
       // do nothing ...
     } else {
       ObObj calc_obj;
-      ObArenaAllocator tmp_allocator(GET_PL_MOD_STRING(PL_MOD_IDX::OB_PL_INIT_SESSION_VAR), OB_MALLOC_NORMAL_BLOCK_SIZE);
+      ObArenaAllocator tmp_allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
       if (OB_FAIL(ObSQLUtils::calc_sql_expression_without_row(exec_ctx,*default_expr,calc_obj, &tmp_allocator))) {
       } else if (calc_obj.need_deep_copy()) {
         char *copy_data = NULL;
@@ -377,7 +375,7 @@ int ObPLDataType::convert(ObPLResolveCtx &ctx, ObObj *&src, ObObj *&dst) const
   CK (OB_NOT_NULL(src));
   CK (OB_NOT_NULL(dst));
   if (is_obj_type()) {
-    ObArenaAllocator tmp_alloc(GET_PL_MOD_STRING(PL_MOD_IDX::OB_PL_ARENA), OB_MALLOC_NORMAL_BLOCK_SIZE);
+    ObArenaAllocator tmp_alloc(OB_MALLOC_NORMAL_BLOCK_SIZE);
     ObRawExprResType result_type;
     ObObj tmp;
     result_type.reset();
@@ -391,7 +389,7 @@ int ObPLDataType::convert(ObPLResolveCtx &ctx, ObObj *&src, ObObj *&dst) const
     OX (src ++);
     OX (dst ++);
   } else {
-    ObArenaAllocator allocator(GET_PL_MOD_STRING(PL_MOD_IDX::OB_PL_ARENA), OB_MALLOC_NORMAL_BLOCK_SIZE);
+    ObArenaAllocator allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
     const ObUserDefinedType *user_type = NULL;
     OZ (ctx.get_user_type(get_user_type_id(), user_type, &allocator));
     CK (OB_NOT_NULL(user_type));
@@ -668,7 +666,7 @@ int ObPLEnumSetCtx::init()
   if (is_inited_) {
     ret = OB_ERR_UNEXPECTED;
   } else {
-    if (OB_FAIL(enum_type_info_reverse_map_.create(common::hash::cal_next_prime(32), ObModIds::OB_HASH_BUCKET, ObModIds::OB_HASH_NODE))) {
+    if (OB_FAIL(enum_type_info_reverse_map_.create(common::hash::cal_next_prime(32)))) {
     } else {
       is_inited_ = true;
       used_type_info_id_ = 0;
@@ -1089,7 +1087,6 @@ bool ObObjAccessIdx::is_type(
   return is_local_type(access_idxs) || is_pkg_type(access_idxs);
 }
 
-
 const ObPLDataType &ObObjAccessIdx::get_final_type(const common::ObIArray<ObObjAccessIdx> &access_idxs)
 {
   return access_idxs.at(access_idxs.count() - 1).elem_type_;
@@ -1430,7 +1427,7 @@ int ObPLCursorInfo::prepare_entity(ObSQLSessionInfo &session,
     
     lib::MemoryContext parent_entity = session.get_cursor_cache().mem_context_;
     lib::ContextParam param;
-    param.set_mem_attr(ObModIds::OB_PL_TEMP, ObCtxIds::DEFAULT_CTX_ID)
+    param.set_mem_attr(ObCtxIds::DEFAULT_CTX_ID)
       .set_page_size(OB_MALLOC_NORMAL_BLOCK_SIZE);
     OV (OB_NOT_NULL(parent_entity));
     OZ (parent_entity->CREATE_CONTEXT(entity, param));
@@ -1500,8 +1497,7 @@ int ObPLCursorInfo::prepare_spi_cursor(ObSPICursor *&spi_cursor,
       mem_limit = config::_chunk_row_store_mem_limit();
     }
     OZ (spi_cursor->row_store_.init(mem_limit,
-                                common::ObCtxIds::DEFAULT_CTX_ID,
-                                "PSCursorRowStore"));
+                                common::ObCtxIds::DEFAULT_CTX_ID));
   }
   return ret;
 }

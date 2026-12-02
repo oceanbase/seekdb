@@ -121,7 +121,7 @@ int ObFreezeInfoMgr::init(ObISQLClient &sql_proxy)
     STORAGE_LOG(WARN, "init twice", K(ret));
   } else if (OB_FAIL(freeze_info_mgr_.init(*GCTX.sql_proxy_))) {
   } else if (OB_FAIL(reload_task_.init())) {
-  } else if (OB_FAIL(reload_timer_.init("FreInfoReload", ObMemAttr("FreInfoReload")))) {
+  } else if (OB_FAIL(reload_timer_.init("FreInfoReload", ObMemAttr()))) {
   } else {
     inited_ = true;
   }

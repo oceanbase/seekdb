@@ -94,7 +94,7 @@ int ObDDLSlice::init(const ObTabletID &tablet_id, const int64_t slice_idx)
     ret = OB_INIT_TWICE;
   } else if (OB_UNLIKELY(!tablet_id.is_valid() || slice_idx < 0)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(chunk_queue_.init(queue_cap, "DDL_ChunkQueue"))) {
+  } else if (OB_FAIL(chunk_queue_.init(queue_cap))) {
   } else {
     tablet_id_ = tablet_id;
     slice_idx_ = slice_idx;
@@ -142,7 +142,7 @@ int ObDDLSlice::pop_chunk(ObChunk *&chunk_data)
 }
 
 ObDDLTabletContext::ObDDLTabletContext()
-  : is_inited_(false), arena_(ObMemAttr("ddl_tblt_ctx")),
+  : is_inited_(false), arena_(ObMemAttr()),
     slice_count_(0), table_slice_offset_(0), scan_task_(nullptr),
     lob_read_service_(nullptr),
     last_lob_id_(0), last_autoinc_val_(0), bucket_count_(0),
@@ -191,7 +191,7 @@ int ObDDLTabletContext::init(
     tablet_id_ = tablet_id;
     lob_read_service_ = &lob_read_service;
     bucket_count_ = ddl_thread_count * 2;
-    if (OB_FAIL(slice_map_.create(bucket_count_, ObMemAttr("tblt_slice_map")))) {
+    if (OB_FAIL(slice_map_.create(bucket_count_, ObMemAttr()))) {
     } else if (OB_FAIL(bucket_lock_.init(bucket_count_))) {
     } else {
       ObLS *ls = nullptr;
@@ -298,7 +298,7 @@ int ObDDLTabletContext::get_or_create_slice(const int64_t slice_idx, ObDDLSlice 
       is_new_slice = false;
     } else if (OB_HASH_NOT_EXIST != ret) {
     } else {
-      ObDDLSlice *tmp_slice = OB_NEW(ObDDLSlice, ObMemAttr("dag_ddl_slice"));
+      ObDDLSlice *tmp_slice = OB_NEW(ObDDLSlice);
       if (OB_ISNULL(tmp_slice)) {
         ret = OB_ALLOCATE_MEMORY_FAILED;
       } else if (OB_FAIL(tmp_slice->init(tablet_id_, slice_idx))) {

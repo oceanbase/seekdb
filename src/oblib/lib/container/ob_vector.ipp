@@ -26,20 +26,19 @@ namespace common
 // class ObVector<T, Allocator> implements
 // --------------------------------------------------------
 template <typename T, typename Allocator>
-ObVector<T, Allocator>::ObVector(Allocator *alloc, const lib::ObLabel &label)
+ObVector<T, Allocator>::ObVector(Allocator *alloc)
     : mem_begin_(NULL), mem_end_(NULL), mem_end_of_storage_(NULL)
 {
   if (NULL == alloc) {
     pallocator_ = &default_allocator_;
-    pallocator_->set_label(label);
   } else {
     pallocator_ = alloc;
   }
 }
 
 template <typename T, typename Allocator>
-ObVector<T, Allocator>::ObVector(int64_t size, Allocator *alloc, const lib::ObLabel &label)
-    : ObVector(size, alloc, ObMemAttr(label)) {}
+ObVector<T, Allocator>::ObVector(int64_t size, Allocator *alloc)
+    : ObVector(size, alloc, ObMemAttr()) {}
 
 template <typename T, typename Allocator>
 ObVector<T, Allocator>::ObVector(int64_t size, Allocator *alloc, const lib::ObMemAttr &attr)
@@ -67,7 +66,6 @@ ObVector<T, Allocator>::ObVector(const ObVector<T, Allocator> &other)
     : mem_begin_(NULL), mem_end_(NULL), mem_end_of_storage_(NULL),
       pallocator_(&default_allocator_)
 {
-  pallocator_->set_label(ObModIds::VECTOR);
   *this = other;
 }
 
@@ -237,7 +235,6 @@ typename ObVector<T, Allocator>::iterator ObVector<T, Allocator>::find_if(const_
 
   return pos;
 }
-
 
 template <typename T, typename Allocator>
 int ObVector<T, Allocator>::remove(iterator pos)
@@ -489,7 +486,6 @@ int ObSortedVector<T, Allocator>::insert_unique(const_value_type value,
         ret = OB_CONFLICT_VALUE;
       }
     }
-
 
     if (OB_SUCC(ret)) {
       ret = vector_.insert(insert_pos, value);

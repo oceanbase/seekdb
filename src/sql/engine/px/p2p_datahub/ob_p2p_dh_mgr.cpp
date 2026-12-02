@@ -36,9 +36,7 @@ int ObP2PDatahubManager::init()
   int ret = OB_SUCCESS;
   if (IS_INIT) {
     ret = OB_INIT_TWICE;
-  } else if (OB_FAIL(map_.create(BUCKET_NUM,
-      "PxP2PDhMgrKey",
-      "PxP2PDhMgrNode"))) {
+  } else if (OB_FAIL(map_.create(BUCKET_NUM))) {
   } else {
     is_inited_ = true;
   }
@@ -72,10 +70,10 @@ int ObP2PDatahubManager::alloc_msg(
     ObP2PDatahubMsgBase::ObP2PDatahubMsgType type,
     ObP2PDatahubMsgBase *&msg_ptr)
 {
-#define ALLOC_MSG_HELPER(msg_type, detail_class, label)                                            \
+#define ALLOC_MSG_HELPER(msg_type, detail_class)                                                   \
   case ObP2PDatahubMsgBase::msg_type: {                                                            \
     detail_class *new_msg = nullptr;                                                               \
-    ObMemAttr attr(label);                                                     \
+    ObMemAttr attr;                                                     \
     if (OB_FAIL(alloc_msg<detail_class>(allocator, new_msg, attr))) {                              \
       LOG_WARN("fail to alloc msg", K(ret));                                                       \
     } else {                                                                                       \
@@ -86,10 +84,10 @@ int ObP2PDatahubManager::alloc_msg(
 
   int ret = OB_SUCCESS;
   switch(type) {
-    ALLOC_MSG_HELPER(BLOOM_FILTER_MSG, ObRFBloomFilterMsg, "PxBfMsg")
-    ALLOC_MSG_HELPER(RANGE_FILTER_MSG, ObRFRangeFilterMsg, "PxRangeMsg")
-    ALLOC_MSG_HELPER(IN_FILTER_MSG, ObRFInFilterMsg, "PxInMsg")
-    ALLOC_MSG_HELPER(PD_TOPN_FILTER_MSG, ObPushDownTopNFilterMsg,  "PxTopNMsg")
+    ALLOC_MSG_HELPER(BLOOM_FILTER_MSG, ObRFBloomFilterMsg)
+    ALLOC_MSG_HELPER(RANGE_FILTER_MSG, ObRFRangeFilterMsg)
+    ALLOC_MSG_HELPER(IN_FILTER_MSG, ObRFInFilterMsg)
+    ALLOC_MSG_HELPER(PD_TOPN_FILTER_MSG, ObPushDownTopNFilterMsg)
     default: {
       ret = OB_ERR_UNEXPECTED;
     }

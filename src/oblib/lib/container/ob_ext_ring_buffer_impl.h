@@ -56,13 +56,12 @@ class RingBufferAlloc : public ObIAllocator
 public:
   RingBufferAlloc() : mem_attr_()
   {
-    mem_attr_.label_ = ObModIds::OB_RING_BUFFER;
     
   }
   virtual ~RingBufferAlloc() { }
   virtual void* alloc(const int64_t size) { return alloc(size, mem_attr_); }
   virtual void* alloc(const int64_t size, const ObMemAttr& attr)
-  { return ob_malloc(size, attr); }
+  { return ob_malloc(size); }
   virtual void free(void* ptr) { ob_free(ptr); }
   virtual void set_attr(const ObMemAttr& attr) { mem_attr_ = attr; }
 private:
@@ -142,7 +141,6 @@ private:
 // add all kinds of data access interface that can take functor to modify its behaviour
 
 // data type should have its default value. Because, user may pop an entry that has not been initialized.
-
 
 // Just write function definitions inside the class
 template <typename ValT, typename SlotT, typename RefT = DummyRef<ValT>>
@@ -851,7 +849,6 @@ private:
   ObIAllocator *allocator_;
   DISALLOW_COPY_AND_ASSIGN(ObExtendibleRingBufferBase);
 };
-
 
 }
 }

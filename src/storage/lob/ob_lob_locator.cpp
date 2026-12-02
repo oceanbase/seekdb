@@ -19,7 +19,6 @@
 #include "share/rc/ob_server_runtime.h"
 #include "storage/tx_storage/ob_ls_service.h"
 
-
 namespace oceanbase
 {
 using namespace common;
@@ -33,7 +32,7 @@ ObLobLocatorHelper::ObLobLocatorHelper()
     tx_read_snapshot_(),
     fb_snapshot_(),
     rowid_objs_(),
-    locator_allocator_(ObModIds::OB_LOB_READER, OB_MALLOC_NORMAL_BLOCK_SIZE),
+    locator_allocator_(OB_MALLOC_NORMAL_BLOCK_SIZE),
     rowkey_str_(),
     enable_locator_v2_(),
     is_inited_(false),
@@ -46,7 +45,6 @@ ObLobLocatorHelper::ObLobLocatorHelper()
 ObLobLocatorHelper::~ObLobLocatorHelper()
 {
 }
-
 
 int ObLobLocatorHelper::init(const ObTableScanParam &scan_param,
                              const ObStoreCtx &ctx,
@@ -474,7 +472,7 @@ int ObLobLocatorHelper::build_lob_locatorv2(ObLobLocatorV2 &locator,
 
             // read full data to new locator
             // use tmp allocator for read lob col instead of batch level allocator
-            ObArenaAllocator tmp_lob_allocator(ObModIds::OB_LOB_READER, OB_MALLOC_NORMAL_BLOCK_SIZE);
+            ObArenaAllocator tmp_lob_allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
             ObLobAccessParam param;
             param.tx_desc_ = NULL;
             param.sql_mode_ = access_ctx.sql_mode_;

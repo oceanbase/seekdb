@@ -133,8 +133,7 @@ int ObDedupQueue::init(const int64_t thread_num /*= DEFAULT_THREAD_NUM*/,
                        const int64_t task_map_size /*= TASK_MAP_SIZE*/,
                        const int64_t total_mem_limit /*= TOTAL_LIMIT*/,
                        const int64_t hold_mem_limit /*= HOLD_LIMIT*/,
-                       const int64_t page_size /*= OB_SERVER_RUNTIME_ID*/,
-                       const lib::ObLabel &label /*= "DedupQueue"*/)
+                       const int64_t page_size /*= ALLOC_PAGE_SIZE*/)
 {
   int ret = OB_SUCCESS;
   if (is_inited_) {
@@ -153,7 +152,7 @@ int ObDedupQueue::init(const int64_t thread_num /*= DEFAULT_THREAD_NUM*/,
     work_thread_num_ = thread_num;
     set_thread_count(thread_num);
 
-    if (OB_SUCCESS != (ret = allocator_.init(page_size, label, total_mem_limit))) {
+    if (OB_SUCCESS != (ret = allocator_.init(page_size, total_mem_limit))) {
     } else if (OB_SUCCESS != (ret = task_map_.create(task_map_size, &hash_allocator_,
                                                       &bucket_allocator_))) {
     } else if (OB_SUCCESS != (ret = task_queue_.init(queue_size, &allocator_))) {
@@ -201,7 +200,6 @@ void ObDedupQueue::destroy()
   work_thread_sync_.destroy();
   is_inited_ = false;
 }
-
 
 int ObDedupQueue::add_task(const IObDedupTask &task)
 {

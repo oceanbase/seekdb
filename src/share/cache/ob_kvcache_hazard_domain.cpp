@@ -68,8 +68,8 @@ void HazptrTLCache::flush()
 }
 
 HazardDomain::HazardDomain()
-    : bit_set_attr_("CACHE_BITMAP"),
-      hazptr_attr_("CACHE_HAZPTR"),
+    : bit_set_attr_(),
+      hazptr_attr_(),
       hazptr_allocator_(hazptr_attr_),
       bit_set_(),
       bit_set_mu_(),

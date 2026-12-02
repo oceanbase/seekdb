@@ -9296,7 +9296,7 @@ int ObDMLResolver::estimate_values_table_stats(ObValuesTableDef &table_def)
   const int64_t compute_ndv_thredhold = 2000;
   char *llc_bitmap = NULL;
   const int64_t llc_bitmap_size = ObOptColumnStat::NUM_LLC_BUCKET;
-  ObArenaAllocator alloc("ValuesTableStat");
+  ObArenaAllocator alloc;
   const ParamStore *param_store = params_.param_list_;
   bool is_ps_prepare = false;
   bool has_ps_param = false;

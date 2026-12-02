@@ -27,7 +27,7 @@ ObVirtualTableTabletIter::ObVirtualTableTabletIter()
     : ObVirtualTableScannerIterator(),
       addr_(),
       tablet_iter_(nullptr),
-      tablet_allocator_("VTTable"),
+      tablet_allocator_(),
       tablet_handle_(),
       iter_buf_(nullptr)
 {

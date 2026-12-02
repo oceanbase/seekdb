@@ -35,7 +35,6 @@ class ObRowStore;
 namespace sql
 {
 
-
 // Auto extended hash table, extend to double buckets size if hash table is quarter filled.
 template <typename Item>
 class ObExtendHashTable
@@ -62,7 +61,7 @@ public:
     : initial_bucket_num_(0),
       size_(0),
       buckets_(NULL),
-      allocator_("ExtendHTBucket"),
+      allocator_(),
       probe_cnt_(0)
   {
   }
@@ -173,7 +172,6 @@ int ObExtendHashTable<Item>::init(
   } else {
     mem_attr_ = mem_attr;
     allocator_.set_allocator(allocator);
-    allocator_.set_label(mem_attr.label_);
     void *buckets_buf = NULL;
     if (OB_ISNULL(buckets_buf = allocator_.alloc(sizeof(BucketArray), mem_attr))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
@@ -311,7 +309,6 @@ int ObExtendHashTable<Item>::extend()
   return ret;
 }
 
-
 //Used for calc hash for columns
 class ObHashCols
 {
@@ -356,8 +353,6 @@ public:
   }
 
   uint64_t inner_hash() const;
-
-
 
   ObHashCols *&next() { return *reinterpret_cast<ObHashCols **>(&next_); };
 

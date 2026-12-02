@@ -43,7 +43,6 @@ int ObThrottleUnit<ALLOCATOR>::init()
   int ret = OB_SUCCESS;
   ObMemAttr attr;
   
-  attr.label_ = "ThrottleInfoMap";
   attr.ctx_id_ = ObCtxIds::DEFAULT_CTX_ID;
   if (IS_INIT) {
     ret = OB_INIT_TWICE;

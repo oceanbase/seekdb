@@ -2312,9 +2312,8 @@ static void ob_charset_error_reporter(enum loglevel level, unsigned int ecode, .
 static void *charset_malloc(size_t size) {
   void *ptr = NULL;
   ObMemAttr attr;
-  attr.label_ = CHARSET_INIT_MEM_ATTR;
-  do {
-    ptr = ob_malloc(size, attr);
+do {
+    ptr = ob_malloc(size);
     if (OB_ISNULL(ptr)) {
       ob_usleep(10000, true); // 10ms
     }
@@ -2325,8 +2324,7 @@ static void *charset_malloc(size_t size) {
 static void *charset_realloc(void *ptr, size_t size) {
   void *nptr = NULL;
   ObMemAttr attr;
-  attr.label_ = CHARSET_INIT_MEM_ATTR;
-  do {
+do {
     nptr = ob_realloc(ptr, size, attr);
     if (OB_ISNULL(nptr)) {
       ob_usleep(10000, true); // 10ms

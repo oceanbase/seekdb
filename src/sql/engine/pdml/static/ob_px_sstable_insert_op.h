@@ -64,7 +64,7 @@ public:
                                const ObOpSpec &spec,
                                ObOpInput *input)
     : ObPxMultiPartInsertOp(exec_ctx, spec, input),
-      allocator_("SSTABLE_INS"),
+      allocator_(),
       is_all_partition_finished_(false),
       is_partitioned_table_(false),
       is_vec_gen_vid_(false),

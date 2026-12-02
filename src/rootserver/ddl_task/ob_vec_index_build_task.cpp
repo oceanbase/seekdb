@@ -687,7 +687,6 @@ int ObVecIndexBuildTask::on_child_task_finish(
       is_inited_, lock_, dependent_task_result_map_, child_task_key, ret_code);
 }
 
-
 int ObVecIndexBuildTask::serialize_params_to_message(
     char *buf,
     const int64_t buf_len,
@@ -942,7 +941,7 @@ int ObVecIndexBuildTask::deserialize_params_from_message(
                                                 &is_retryable_ddl))) {
     } else if (FALSE_IT(map_num = is_post_create_hybrid_vector ? OB_HYBRID_VEC_INDEX_BUILD_CHILD_TASK_NUM : OB_VEC_INDEX_BUILD_CHILD_TASK_NUM)) {
     } else if (!dependent_task_result_map_.created() &&
-              OB_FAIL(dependent_task_result_map_.create(map_num, lib::ObLabel("DepTasMap")))) {
+              OB_FAIL(dependent_task_result_map_.create(map_num))) {
     } else {
       rowkey_vid_task_submitted_ = rowkey_vid_submitted;
       vid_rowkey_task_submitted_ = vid_rowkey_submitted;
@@ -1333,7 +1332,7 @@ int ObVecIndexBuildTask::cleanup_impl()
 
 int ObVecIndexBuildTask::update_task_message(common::ObISQLClient &proxy)
 {
-  return persist_task_message("ObVecIndexBuild", &proxy);
+  return persist_task_message(&proxy);
 }
 
 } // end namespace rootserver

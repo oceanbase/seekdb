@@ -125,7 +125,7 @@ int ObBlockCipher::encrypt(const char *key, const int64_t key_len,
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(cipher_error(info.result, OB_ERR_AES_ENCRYPT))) {
   } else {
-    ObArenaAllocator allocator("CryptoInput");
+    ObArenaAllocator allocator;
     rust::Slice<const uint8_t> key_input, iv_input, aad_input, data_input;
     if (OB_FAIL(borrow_input(key, key_len, buf, buf_len, tag, tag_size, allocator, key_input))) {
     } else if (OB_FAIL(borrow_input(iv, iv_size, buf, buf_len, tag, tag_size, allocator, iv_input))) {
@@ -163,7 +163,7 @@ int ObBlockCipher::decrypt(const char *key, const int64_t key_len,
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(cipher_error(info.result, OB_ERR_AES_DECRYPT))) {
   } else {
-    ObArenaAllocator allocator("CryptoInput");
+    ObArenaAllocator allocator;
     rust::Slice<const uint8_t> key_input, iv_input, aad_input, data_input, tag_input;
     if (OB_FAIL(borrow_input(key, key_len, buf, buf_len, nullptr, 0, allocator, key_input))) {
     } else if (OB_FAIL(borrow_input(iv, iv_size, buf, buf_len, nullptr, 0, allocator, iv_input))) {
@@ -229,7 +229,7 @@ int ObHashUtil::hash(const enum ObHashAlgorithm algo, const char *data, const in
   } else if (OB_UNLIKELY(buf_len < expect_out_len)) {
     ret = OB_INVALID_ARGUMENT;
   } else {
-    ObArenaAllocator allocator("CryptoInput");
+    ObArenaAllocator allocator;
     rust::Slice<const uint8_t> input;
     if (OB_FAIL(borrow_input(data, data_len, buf, buf_len, nullptr, 0, allocator, input))) {
     } else {

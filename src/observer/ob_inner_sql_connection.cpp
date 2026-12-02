@@ -44,8 +44,6 @@ using namespace transaction::tablelock;
 namespace observer
 {
 
-constexpr const char ObInnerSQLConnection::LABEL[];
-
 class ObInnerSQLConnection::ObSqlQueryExecutor : public sqlclient::ObIExecutor
 {
 public:
@@ -193,13 +191,12 @@ int ObInnerSQLConnection::create_impl(
   if (OB_ISNULL(sql_engine) || OB_ISNULL(::oceanbase::share::server_service<::oceanbase::observer::ObVTIterCreator>())) {
     ret = OB_NOT_INIT;
   } else if (use_spi_allocator) {
-    if (OB_ISNULL(new_conn = rp_alloc(ObInnerSQLConnection,
-                                      ObInnerSQLConnection::LABEL))) {
+    if (OB_ISNULL(new_conn = rp_alloc(ObInnerSQLConnection))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     }
   } else {
     void *mem = ob_malloc(sizeof(ObInnerSQLConnection),
-                          ObMemAttr(ObModIds::OB_INNER_SQL_CONN));
+                          ObMemAttr());
     if (OB_ISNULL(mem)) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else {
@@ -290,7 +287,7 @@ void ObInnerSQLConnection::free_self()
     LOG_WARN_RET(ret, "destroy inner sql connection failed");
   }
   if (use_spi_allocator) {
-    rp_free(this, ObInnerSQLConnection::LABEL);
+    rp_free(this);
   } else {
     this->~ObInnerSQLConnection();
     ob_free(this);
@@ -905,7 +902,6 @@ int ObInnerSQLConnection::start_transaction(
   return ret;
 }
 
-
 int ObInnerSQLConnection::start_transaction_inner(
     bool with_snap_shot /* = false */)
 {
@@ -976,7 +972,6 @@ int ObInnerSQLConnection::register_multi_data_source(
       }
     }
   }
-
 
   LOG_INFO("register mds in inner_sql_connection",
            KR(ret),
@@ -1352,7 +1347,7 @@ int ObInnerSQLConnection::create_default_session()
 {
   int ret = OB_SUCCESS;
   ObArenaAllocator *allocator = NULL;
-  void *buf = ob_malloc(sizeof(ObSQLSessionInfo), ObModIds::OB_SQL_SESSION_SBLOCK);
+  void *buf = ob_malloc(sizeof(ObSQLSessionInfo));
   if (OB_ISNULL(buf)) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else if (FALSE_IT(inner_session_ = new(buf) ObSQLSessionInfo())) {

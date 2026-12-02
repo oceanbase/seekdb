@@ -68,10 +68,10 @@ int ObArrayWithMap<ITEM>::init(
   const int64_t expect_val_cnt)
 {
   int ret = OB_SUCCESS;
-  array_.set_attr(ObMemAttr("ArrayIdxArr"));
+  array_.set_attr(ObMemAttr());
   if (OB_FAIL(array_.reserve(expect_val_cnt))) {
   } else if (need_index_map_ && expect_val_cnt > BUILD_HASH_MAP_THRESHOLD && !map_.created()) {
-    if (OB_FAIL(map_.create(expect_val_cnt, "ArrayIdxMap", "ArrayIdxMap"))) {
+    if (OB_FAIL(map_.create(expect_val_cnt))) {
     }
   }
   return ret;

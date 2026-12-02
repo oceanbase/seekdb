@@ -196,11 +196,11 @@ int ObOutfileStreamCompressor::create(CsvCompressType format, ObIAllocator &allo
 
     case CsvCompressType::GZIP:
     case CsvCompressType::DEFLATE: {
-      compressor = OB_NEW(ObOutfileGzipStreamCompressor, ObMemAttr("ExportWriter"), allocator);
+      compressor = OB_NEW(ObOutfileGzipStreamCompressor, allocator);
     } break;
 
     case CsvCompressType::ZSTD: {
-      compressor = OB_NEW(ObOutfileZstdStreamCompressor, ObMemAttr("ExportWriter"), allocator);
+      compressor = OB_NEW(ObOutfileZstdStreamCompressor, allocator);
     } break;
 
     default: {
@@ -225,7 +225,7 @@ void ObOutfileStreamCompressor::destroy(ObOutfileStreamCompressor *compressor)
 {
   if (OB_NOT_NULL(compressor)) {
     compressor->reset();
-    OB_DELETE(ObOutfileStreamCompressor, ObMemAttr("ExportWriter"), compressor);
+    OB_DELETE(ObOutfileStreamCompressor, compressor);
   }
 }
 

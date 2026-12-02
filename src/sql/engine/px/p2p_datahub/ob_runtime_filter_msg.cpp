@@ -38,7 +38,7 @@ int ObRFBloomFilterMsg::deep_copy_msg(ObP2PDatahubMsgBase *&new_msg_ptr)
 {
   int ret = OB_SUCCESS;
   ObRFBloomFilterMsg *bf_msg = nullptr;
-  ObMemAttr attr("PxBfMsg");
+  ObMemAttr attr;
   if (OB_FAIL(PX_P2P_DH.alloc_msg<ObRFBloomFilterMsg>(attr, bf_msg))) {
   } else if (OB_FAIL(bf_msg->assign(*this))) {
   } else {
@@ -382,7 +382,7 @@ int ObRFRangeFilterMsg::deep_copy_msg(ObP2PDatahubMsgBase *&new_msg_ptr)
 {
   int ret = OB_SUCCESS;
   ObRFRangeFilterMsg *rf_msg = nullptr;
-  ObMemAttr attr("PxRangeMsg");
+  ObMemAttr attr;
   if (OB_FAIL(PX_P2P_DH.alloc_msg<ObRFRangeFilterMsg>(attr, rf_msg))) {
   } else if (OB_FAIL(rf_msg->assign(*this))) {
   } else {
@@ -845,12 +845,10 @@ int ObRFInFilterMsg::deep_copy_msg(ObP2PDatahubMsgBase *&new_msg_ptr)
   int ret = OB_SUCCESS;
   ObRFInFilterMsg *in_msg = nullptr;
   int64_t row_cnt = max(serial_rows_.count(), 1);
-  ObMemAttr attr("PxInMsg");
+  ObMemAttr attr;
   if (OB_FAIL(PX_P2P_DH.alloc_msg<ObRFInFilterMsg>(attr, in_msg))) {
   } else if (OB_FAIL(in_msg->assign(*this))) {
-  } else if (OB_FAIL(in_msg->rows_set_.create(row_cnt * 2,
-        "RFCPInFilter",
-        "RFCPInFilter"))) {
+  } else if (OB_FAIL(in_msg->rows_set_.create(row_cnt * 2))) {
   } else {
     int64_t row_cnt = serial_rows_.count();
     if (0 == row_cnt) {
@@ -1316,7 +1314,7 @@ int ObRFInFilterMsg::process_query_ranges_with_deduplicate()
   ObCmpFuncs cmp_funcs(tmp_allocator);
   const ObIArray<int64_t> &prefix_col_idxs = query_range_info_.prefix_col_idxs_;
 
-  if (OB_FAIL(tmp_rows_set.create(rows_set_.size() * 2, "RFInTmpHashSet", "RFInTmpHashSet"))) {
+  if (OB_FAIL(tmp_rows_set.create(rows_set_.size() * 2))) {
   } else if (OB_FAIL(hash_func.init(prefix_col_idxs.count()))) {
   } else if (OB_FAIL(cmp_funcs.init(prefix_col_idxs.count()))) {
   }

@@ -102,7 +102,7 @@ int ObExprCurrentRole::eval_current_role(const ObExpr &expr, ObEvalCtx &ctx, ObD
   ObSchemaGetterGuard schema_guard;
   ObSQLSessionInfo *session_info = NULL;
   ObSqlString data;
-  lib::ObMemAttr attr(ObModIds::OB_SQL_STRING);
+  lib::ObMemAttr attr;
   data.set_attr(attr);
 
   if (OB_ISNULL(session_info = ctx.exec_ctx_.get_my_session())) {
