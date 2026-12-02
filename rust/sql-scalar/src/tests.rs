@@ -538,6 +538,41 @@ fn floating_values_order_nan_after_numbers_and_treat_signed_zero_as_equal() {
 }
 
 #[test]
+fn membership_and_case_convert_only_the_floating_comparison_pairs() {
+    let program = Program::prepare(vec![
+        Node::Input(0),
+        Node::Input(1),
+        Node::Input(2),
+        signed(1),
+        signed(2),
+        signed(0),
+        Node::In {
+            input: 0,
+            members: vec![1, 2],
+            collation: None,
+            negated: false,
+        },
+        Node::Case {
+            selector: Some(CaseSelector { input: 0, collation: None }),
+            arms: vec![(1, 3), (2, 4)],
+            otherwise: Some(5),
+            text_type: None,
+        },
+    ]).unwrap();
+    let mut values = [
+        Value::Signed(9_007_199_254_740_993),
+        Value::Float64(0.0),
+        Value::Signed(9_007_199_254_740_992),
+    ];
+    assert_eq!(program.evaluate(6, &values), Ok(Value::Signed(0)));
+    assert_eq!(program.evaluate(7, &values), Ok(Value::Signed(0)));
+
+    values[1] = Value::Float64(9_007_199_254_740_992.0);
+    assert_eq!(program.evaluate(6, &values), Ok(Value::Signed(1)));
+    assert_eq!(program.evaluate(7, &values), Ok(Value::Signed(1)));
+}
+
+#[test]
 fn calendar_zero_values_and_nulls_have_separate_ordering() {
     let zero = ValueRef::Temporal(Temporal::Date(None));
     let before_epoch = ValueRef::Temporal(Temporal::Date(Some(-1)));

@@ -1,4 +1,6 @@
 --disable_query_log
+SET @saved_floating_values_mode = @@sql_mode;
+SET sql_mode = 'STRICT_TRANS_TABLES';
 CREATE TABLE fp_rows (seq BIGINT PRIMARY KEY, single_value FLOAT, double_value DOUBLE);
 DELIMITER //;
 CREATE PROCEDURE fp_copy(IN seq_in BIGINT, IN a FLOAT, IN b DOUBLE, IN comparison DOUBLE,
@@ -20,6 +22,27 @@ BEGIN
   INSERT INTO fp_rows VALUES (seq_in, single_local, double_local);
   SELECT single_value, double_value INTO s, d FROM fp_rows WHERE seq = seq_in;
 END//
+CREATE FUNCTION fp_promoted(input_value DOUBLE) RETURNS DOUBLE
+BEGIN
+  DECLARE local_value FLOAT(25) DEFAULT input_value;
+  RETURN local_value;
+END//
+CREATE FUNCTION fp_single(input_value DOUBLE) RETURNS DOUBLE
+BEGIN
+  DECLARE local_value FLOAT(24) DEFAULT input_value;
+  RETURN local_value;
+END//
+CREATE FUNCTION fp_mixed(i BIGINT, j BIGINT, f DOUBLE) RETURNS BIGINT
+BEGIN
+  RETURN (i IN (f,j)) + 10*(i BETWEEN j AND f)
+    + 100*(CASE i WHEN f THEN 2 WHEN j THEN 1 ELSE 0 END);
+END//
+--error 1063
+CREATE FUNCTION fp_bad_precision() RETURNS DOUBLE
+BEGIN
+  DECLARE local_value FLOAT(54);
+  RETURN local_value;
+END//
 DELIMITER ;//
 --enable_query_log
 CALL fp_copy(1, 0.3333333333333, -1.234567890123, -1.0, @s, @d, @order_flag);
@@ -28,7 +51,15 @@ CALL fp_copy(2, NULL, -0.125, -0.125, @s, @d, @order_flag);
 SELECT @s, @d, @order_flag, single_value, double_value FROM fp_rows WHERE seq=2;
 CALL fp_copy(3, 0.125, 1.25, 1.0, @s, @d, @order_flag);
 SELECT @s, @d, @order_flag, single_value, double_value FROM fp_rows WHERE seq=3;
+SELECT fp_promoted(1E40) AS wide;
+--error 1264
+SELECT fp_single(1E40);
+SELECT fp_mixed(9007199254740992,9007199254740993,1E20) AS mixed;
 --disable_query_log
 DROP PROCEDURE fp_copy;
+DROP FUNCTION fp_promoted;
+DROP FUNCTION fp_single;
+DROP FUNCTION fp_mixed;
 DROP TABLE fp_rows;
+SET sql_mode = @saved_floating_values_mode;
 --enable_query_log

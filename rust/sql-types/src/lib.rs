@@ -20,10 +20,27 @@ pub use sql_decimal::DecimalType;
 pub enum SqlType {
     Integer(IntegerType),
     Decimal(DecimalType),
+    Floating(FloatingType),
     Varchar(CharacterType),
     Varbinary(BinaryStringType),
     Char(CharacterType),
     Binary(BinaryStringType),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FloatingType {
+    Single,
+    Double,
+}
+
+impl FloatingType {
+    pub fn from_binary_precision(bits: u64) -> Option<Self> {
+        match bits {
+            0..=24 => Some(Self::Single),
+            25..=53 => Some(Self::Double),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

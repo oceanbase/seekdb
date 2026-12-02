@@ -24,8 +24,8 @@ mod enumset;
 mod temporal;
 pub use sql_decimal::{Decimal, DecimalDisplay, DecimalError};
 pub use sql_types::{
-    CollationCoercibility, DecimalType, IntegerType, IntegerWidth, SqlCollation, SqlType,
-    TextCollation, TextType, BinaryStringType, CharacterType,
+    BinaryStringType, CharacterType, CollationCoercibility, DecimalType, FloatingType, IntegerType,
+    IntegerWidth, SqlCollation, SqlType, TextCollation, TextType,
 };
 pub use enumset::{EnumSetInner, EnumSetKind, EnumSetType};
 pub use temporal::{CalendarDate, CalendarDateTime, Temporal};
@@ -196,6 +196,37 @@ impl ValueRef<'_> {
                 _ => Err(Error::TypeMismatch),
             },
         }
+    }
+
+    fn to_double(self) -> Result<f64, Error> {
+        match self {
+            Self::Signed(value) => Ok(value as f64),
+            Self::Unsigned(value) => Ok(value as f64),
+            Self::Float32(value) => Ok(f64::from(value)),
+            Self::Float64(value) => Ok(value),
+            Self::Decimal(value) => value.to_sql_text().parse().map_err(|_| Error::FloatOutOfRange),
+            _ => Err(Error::TypeMismatch),
+        }
+    }
+
+    fn equals_in_choice(
+        self,
+        right: ValueRef<'_>,
+        collation: Option<TextCollation>,
+    ) -> Result<bool, Error> {
+        use ValueRef::{Decimal as DecimalValue, Float32, Float64, Signed, Unsigned};
+        Ok(match (self, right) {
+            (Float32(_) | Float64(_), _) | (_, Float32(_) | Float64(_)) => {
+                compare_float(self.to_double()?, right.to_double()?).is_eq()
+            }
+            (Signed(value), DecimalValue(decimal)) | (DecimalValue(decimal), Signed(value)) => {
+                Decimal::from_integer(i128::from(value)).compare(decimal).is_eq()
+            }
+            (Unsigned(value), DecimalValue(decimal)) | (DecimalValue(decimal), Unsigned(value)) => {
+                Decimal::from_integer(i128::from(value)).compare(decimal).is_eq()
+            }
+            _ => self.compare_with_collation(right, collation)?.is_eq(),
+        })
     }
 
     fn integer_bits(self) -> Result<u64, Error> {
@@ -801,6 +832,7 @@ pub enum Node {
     CharacterLength(NodeId),
     ToDouble(NodeId),
     ToFloat { input: NodeId, overflow: OverflowPolicy },
+    NegateDouble(NodeId),
     Sqrt(NodeId),
     Substring {
         input: NodeId,
@@ -877,6 +909,8 @@ impl Node {
         match target {
             SqlType::Integer(target) => Self::CastInteger { input, target, overflow },
             SqlType::Decimal(target) => Self::AssignDecimal { input, target, overflow },
+            SqlType::Floating(FloatingType::Single) => Self::ToFloat { input, overflow },
+            SqlType::Floating(FloatingType::Double) => Self::ToDouble(input),
             SqlType::Varchar(target) => Self::AssignCharacter {
                 input, target, overflow, assignment: CharacterAssignment::Varying,
             },
@@ -943,6 +977,7 @@ impl Program {
                 | Node::ByteLength(child)
                 | Node::CharacterLength(child)
                 | Node::ToDouble(child)
+                | Node::NegateDouble(child)
                 | Node::Sqrt(child) => {
                     visit(*child)?;
                 }
@@ -1090,7 +1125,7 @@ impl Program {
                     let member = child(id)?;
                     if member.is_null() {
                         contains_null = true;
-                    } else if value.as_ref().compare_with_collation(member.as_ref(), *collation)?.is_eq() {
+                    } else if value.as_ref().equals_in_choice(member.as_ref(), *collation)? {
                         return Ok(Truth::from(!*negated).into());
                     }
                 }
@@ -1123,11 +1158,7 @@ impl Program {
             }
             Node::ToDouble(id) => match child(*id)? {
                 Value::Null => Ok(Value::Null),
-                Value::Signed(value) => Ok(Value::Float64(value as f64)),
-                Value::Unsigned(value) => Ok(Value::Float64(value as f64)),
-                Value::Float32(value) => Ok(Value::Float64(f64::from(value))),
-                Value::Float64(value) => Ok(Value::Float64(value)),
-                _ => Err(Error::TypeMismatch),
+                value => value.as_ref().to_double().map(Value::Float64),
             },
             Node::ToFloat { input, overflow } => match child(*input)? {
                 Value::Null => Ok(Value::Null),
@@ -1139,6 +1170,11 @@ impl Program {
                     }
                     Ok(Value::Float32(value.clamp(-bound, bound) as f32))
                 }
+                _ => Err(Error::TypeMismatch),
+            },
+            Node::NegateDouble(input) => match child(*input)? {
+                Value::Null => Ok(Value::Null),
+                Value::Float64(value) => Ok(Value::Float64(-value)),
                 _ => Err(Error::TypeMismatch),
             },
             Node::Sqrt(id) => match child(*id)? {
@@ -1309,7 +1345,7 @@ impl Program {
                         None => condition.truth()? == Truth::True,
                         Some(_) if condition.is_null() => false,
                         Some((selector, collation)) => selector.as_ref()
-                            .compare_with_collation(condition.as_ref(), *collation)? == Ordering::Equal,
+                            .equals_in_choice(condition.as_ref(), *collation)?,
                     };
                     if matches {
                         selected = Some(value);

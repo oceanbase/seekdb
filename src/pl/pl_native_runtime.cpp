@@ -983,6 +983,12 @@ runtime::RoutineType to_routine_type(const ObDataType &type)
     }
   }
   if (!type.is_zero_fill()) {
+    const auto obj_type = type.get_obj_type();
+    const auto scale = type.get_scale();
+    if ((obj_type == ObFloatType || obj_type == ObDoubleType) && (scale < 0 || scale >= OB_NOT_FIXED_SCALE)) {
+      const auto kind = obj_type == ObFloatType ? RoutineTypeKind::Float : RoutineTypeKind::Double;
+      return {kind, 0, 0, 0, 0, ScalarKind::Null};
+    }
     for (const auto &entry : integer_types) {
       if (type.get_obj_type() == entry.signed_type) {
         return {RoutineTypeKind::Signed, entry.width, 0, 0, 0, ScalarKind::Null};
@@ -1009,6 +1015,10 @@ ObDataType from_routine_type(const runtime::RoutineType &spec)
     meta.set_number();
     type.set_precision(spec.precision);
     type.set_scale(spec.scale);
+  } else if (spec.kind == RoutineTypeKind::Float || spec.kind == RoutineTypeKind::Double) {
+    const auto obj_type = spec.kind == RoutineTypeKind::Float ? ObFloatType : ObDoubleType;
+    meta.set_type(obj_type);
+    type.set_accuracy(ObAccuracy::DDL_DEFAULT_ACCURACY[obj_type]);
   } else if (spec.kind == RoutineTypeKind::Varchar || spec.kind == RoutineTypeKind::Char) {
     using runtime::ScalarKind;
     const auto collation = spec.text_collation == ScalarKind::Utf8mb4Bin ? CS_TYPE_UTF8MB4_BIN
@@ -1138,6 +1148,9 @@ int compile_routine_body(const share::schema::ObRoutineInfo &routine, const Pars
     case BodyStatus::IntegerWidthTooLarge:
       LOG_USER_ERROR(OB_ERR_TOO_BIG_DISPLAYWIDTH, identifier_text.convert(name), static_cast<int64_t>(result->precision));
       return OB_ERR_TOO_BIG_DISPLAYWIDTH;
+    case BodyStatus::InvalidFloatingPrecision:
+      LOG_USER_ERROR(OB_ERR_COLUMN_SPEC, name.length(), name.ptr());
+      return OB_ERR_COLUMN_SPEC;
     case BodyStatus::StringWidthTooLarge:
       LOG_USER_ERROR(OB_ERR_TOO_LONG_COLUMN_LENGTH,
           identifier_text.convert(name), static_cast<int>(result->precision));

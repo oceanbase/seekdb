@@ -18,7 +18,7 @@ use crate::{
 use sql_scalar::{
     BinaryOp, BitwiseOp, CalendarDate, CalendarDateTime, CaseSelector, CollationCoercibility,
     Comparison, DecimalDisplay, DecimalOp, DecimalType, DivisionByZero, EnumSetInner, EnumSetKind, EnumSetType,
-    FloatingOperation, IntegerOperation, IntegerType, IntegerWidth, Node, OverflowPolicy, SqlCollation, Temporal,
+    FloatingOperation, FloatingType, IntegerOperation, IntegerType, IntegerWidth, Node, OverflowPolicy, SqlCollation, Temporal,
     SqlType, TextCollation, TextType, Truth, Value, BinaryStringType, CharacterType,
 };
 use std::sync::Arc;
@@ -55,6 +55,7 @@ mod ffi {
         ScaleTooLarge,
         ScaleExceedsPrecision,
         IntegerWidthTooLarge,
+        InvalidFloatingPrecision,
         StringWidthTooLarge,
         InvalidIntegerParameter,
         DuplicateVariable,
@@ -85,6 +86,8 @@ mod ffi {
         Varbinary,
         Char,
         Binary,
+        Float,
+        Double,
     }
 
     struct RoutineType {
@@ -957,6 +960,8 @@ fn decode_routine_type(spec: &ffi::RoutineType) -> Option<SqlType> {
         Kind::Signed => SqlType::Integer(IntegerType::Signed(IntegerWidth::from_bits(spec.width)?)),
         Kind::Unsigned => SqlType::Integer(IntegerType::Unsigned(IntegerWidth::from_bits(spec.width)?)),
         Kind::Decimal => SqlType::Decimal(DecimalType::new(spec.precision, spec.scale).ok()?),
+        Kind::Float => SqlType::Floating(FloatingType::Single),
+        Kind::Double => SqlType::Floating(FloatingType::Double),
         Kind::Varchar | Kind::Char => {
             let ty = CharacterType {
                 max_chars: spec.max_length,
@@ -998,6 +1003,8 @@ fn encode_routine_type(ty: SqlType) -> ffi::RoutineType {
             spec.precision = ty.precision();
             spec.scale = ty.scale();
         }
+        SqlType::Floating(FloatingType::Single) => spec.kind = Kind::Float,
+        SqlType::Floating(FloatingType::Double) => spec.kind = Kind::Double,
         SqlType::Varchar(text) | SqlType::Char(text) => {
             spec.kind = if matches!(ty, SqlType::Char(_)) { Kind::Char } else { Kind::Varchar };
             let ty = text;
@@ -1107,6 +1114,10 @@ fn compile_body(
             result.name = name;
             result.precision = sql_parser::INTEGER_DISPLAY_WIDTH_LIMIT as u64;
             BodyStatus::IntegerWidthTooLarge
+        }
+        Err(CompileError::InvalidFloatingPrecision(name)) => {
+            result.name = name;
+            BodyStatus::InvalidFloatingPrecision
         }
         Err(CompileError::StringWidthTooLarge { name, limit }) => {
             result.name = name;
