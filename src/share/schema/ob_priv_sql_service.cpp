@@ -457,7 +457,6 @@ int ObPrivSqlService::grant_column(
     int64_t affected_rows = 0;
     ObDMLExecHelper exec(sql_client);
     ObDMLSqlSplicer dml;
-    uint64_t new_column_priv_id = OB_INVALID_ID;
     if (OB_FAIL(gen_column_priv_dml(column_priv_key, column_priv_id, priv_set, dml))) {
     }
     // insert into __all_column_privilege

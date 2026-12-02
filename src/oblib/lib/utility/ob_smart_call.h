@@ -17,6 +17,7 @@
 #ifndef _OCEANBASE_SMART_CALL_
 #define _OCEANBASE_SMART_CALL_
 
+#include <algorithm>
 #include "lib/utility/ob_common_utility.h"
 #include "lib/utility/utility.h"
 #include "lib/thread/protected_stack_allocator.h"
@@ -29,74 +30,33 @@ static constexpr int64_t ALL_STACK_LIMIT = 10L << 20;
 static constexpr int64_t STACK_PER_EXTEND = (2L << 20) - ACHUNK_PRESERVE_SIZE * 2;
 static constexpr int64_t STACK_RESERVED_SIZE = 64L << 10;
 
-// If we use a small thread stack span (e.g. 256 KiB), ~64 KiB is treated as already consumed by TLS,
-// guard pages, and similar fixed overhead at the stack edge. (256 - 64) KiB is therefore
-// the rough usable span on that layout, and matching it here makes SMART_CALL_LARGE switch
-// to an extended stack before the deep planner/parser paths exhaust that headroom.
-static constexpr int64_t STACK_RESERVED_SIZE_LARGE = (256L - 64L) << 10;
+static constexpr int64_t STACK_RESERVED_SIZE_LARGE = 192L << 10;
 RLOCAL_EXTERN(int64_t, all_stack_size);
 
-int jump_call(void * arg_, int(*func_) (void*), void* stack_addr);
-
-inline int call_with_new_stack(void * arg_, int(*func_) (void*), void *stack_addr, size_t stack_size)
-{
-  int ret = OB_SUCCESS;
-#if defined(__x86_64__) || defined(__aarch64__)
-  void *ori_stack_addr = nullptr;
-  size_t ori_stack_size = 0;
-  if (OB_FAIL(get_stackattr(ori_stack_addr, ori_stack_size))) {
-  } else {
-    // To prevent the check_stack_overflow call before the jump
-    // Do not introduce other code between the two set_stackattr
-    set_stackattr(stack_addr, stack_size);
-    DEFER(set_stackattr(ori_stack_addr, ori_stack_size));
-#ifdef _WIN32
-    // Windows SEH validates RSP against TIB StackBase/StackLimit when
-    // dispatching exceptions. Without updating TIB, any exception on the
-    // new heap-allocated stack is undispatchable, causing std::terminate.
-    NT_TIB *tib = reinterpret_cast<NT_TIB *>(NtCurrentTeb());
-    void *ori_tib_base = tib->StackBase;
-    void *ori_tib_limit = tib->StackLimit;
-    tib->StackBase = static_cast<char *>(stack_addr) + stack_size;
-    tib->StackLimit = stack_addr;
-    DEFER(tib->StackBase = ori_tib_base; tib->StackLimit = ori_tib_limit);
-#endif
-    ret = jump_call(arg_, func_, (char *)stack_addr + stack_size);
-  }
-#elif defined(__EMSCRIPTEN__)
-  // A native stack pointer swap cannot extend the Wasm execution stack. Do
-  // not invoke a deep callback on the already exhausted stack. The caller can
-  // report OB_SIZE_OVERFLOW and the host can configure a larger worker stack.
-  ret = OB_SIZE_OVERFLOW;
-#else
-  ret = func_(arg_);
-#endif
-  return ret;
-}
+size_t get_stack_probe_limit();
+int call_with_new_stack(void * arg_, int(*func_) (void*), void *stack_addr, size_t stack_size);
 
 inline int alloc_stack(const size_t stack_size, void *&stack_addr)
 {
-#ifdef __EMSCRIPTEN__
-  stack_addr = nullptr;
-  return OB_SIZE_OVERFLOW;
-#else
   int ret = OB_SUCCESS;
   void *ori_stack_addr = nullptr;
   size_t ori_stack_size = 0;
   stack_addr = nullptr;
-  
-  if (OB_FAIL(get_stackattr(ori_stack_addr, ori_stack_size))) {
-  } else if (FALSE_IT(all_stack_size = 0 == all_stack_size ?
-    ori_stack_size : all_stack_size)) {
-  } else if (all_stack_size + stack_size > ALL_STACK_LIMIT) {
-    ret = OB_SIZE_OVERFLOW;
-  } else if (OB_ISNULL(stack_addr = lib::g_stack_allocer.smart_call_alloc(stack_size))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else {
-    all_stack_size += stack_size;
+
+  if (OB_SUCC(get_stackattr(ori_stack_addr, ori_stack_size))) {
+    if (all_stack_size == 0) {
+      // Charge the initial probe window against the per-thread expansion budget.
+      all_stack_size = std::min(ori_stack_size, get_stack_probe_limit());
+    }
+    if (all_stack_size + stack_size > ALL_STACK_LIMIT) {
+      ret = OB_SIZE_OVERFLOW;
+    } else if (OB_ISNULL(stack_addr = lib::g_stack_allocer.smart_call_alloc(stack_size))) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+    } else {
+      all_stack_size += stack_size;
+    }
   }
   return ret;
-#endif
 }
 
 inline void dealloc_stack(void *stack_addr, size_t stack_size)
@@ -109,7 +69,7 @@ inline void dealloc_stack(void *stack_addr, size_t stack_size)
 #define CALL_WITH_NEW_STACK(func, stack_addr, stack_size)                 \
   ({                                                                      \
     int ret = OB_SUCCESS;                                                 \
-    std::function<int()> f = [&]() {                                      \
+    auto f = [&]() {                                                      \
       int ret = func;                                                     \
       return ret;                                                         \
     };                                                                    \
@@ -123,7 +83,9 @@ inline void dealloc_stack(void *stack_addr, size_t stack_size)
   ({                                                                        \
     int ret = OB_SUCCESS;                                                   \
     bool is_overflow = false;                                               \
-    if (OB_FAIL(check_stack_overflow(is_overflow, reserved_size))) {        \
+    if (OB_FAIL(check_stack_overflow(                                      \
+        is_overflow, reserved_size, nullptr,                               \
+        ::oceanbase::common::get_stack_probe_limit()))) {                  \
     } else if (!is_overflow) {                                              \
       ret = func;                                                           \
     } else {                                                                \
@@ -138,13 +100,7 @@ inline void dealloc_stack(void *stack_addr, size_t stack_size)
   })
 
 #define SMART_CALL(func) __SMART_CALL_IMPL(STACK_RESERVED_SIZE, func)
-// Like SMART_CALL, but uses STACK_RESERVED_SIZE_LARGE when probing stack headroom, so we
-// switch to a heap-allocated stack extension sooner. Worker threads are often created with
-// a relatively small stack (e.g. 256 KiB); on deep recursive paths the default margin
-// would be hit repeatedly or risk real overflow. Use SMART_CALL_LARGE for subtrees that
-// routinely need extra stack, such as generating execution plans for complex SQL or
-// parsing complex PL statements, so the extended stack is taken before the remaining native
-// stack is too tight for those call chains.
+// Switch earlier for deep entry points such as SQL plan generation and PL compilation.
 #define SMART_CALL_LARGE(func) __SMART_CALL_IMPL(STACK_RESERVED_SIZE_LARGE, func)
 
 } // end of namespace common

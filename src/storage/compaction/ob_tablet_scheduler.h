@@ -107,12 +107,6 @@ public:
   void stop();
   void wait() { timer_task_mgr_.wait(); }
   int reload_runtime_config();
-  OB_INLINE bool schedule_ignore_error(const int ret)
-  {
-    return OB_ITER_END == ret
-      || OB_STATE_NOT_MATCH == ret
-      || OB_LS_NOT_EXIST == ret;
-  }
   int64_t get_bf_queue_size() const { return bf_queue_.task_count(); }
   virtual int schedule_merge(const int64_t broadcast_version) override;
   int update_upper_trans_version_and_gc_sstable();
@@ -162,13 +156,6 @@ public:
       const ObMergeType merge_type,
       const int64_t &merge_snapshot_version,
       const ObDagId *dag_net_id = nullptr);
-#ifdef ERRSIM
-  static void errsim_after_mini_schedule_adaptive(
-    const ObTabletID &tablet_id,
-    const ObAdaptiveMergePolicy::AdaptiveCompactionEvent &event,
-    bool &medium_is_cooling_down,
-    ObAdaptiveMergePolicy::AdaptiveMergeReason &reason);
-#endif
   static int try_schedule_adaptive_merge(
     ObLS *ls,
     ObTabletHandle &tablet_handle,
@@ -176,7 +163,6 @@ public:
     const int64_t update_row_cnt,
     const int64_t delete_row_cnt,
     bool &create_dag);
-  int get_min_dependent_schema_version(int64_t &min_schema_version);
   int user_request_schedule_medium_merge(
     const common::ObTabletID &tablet_id);
   OB_INLINE int64_t get_schedule_batch_size() const { return batch_size_mgr_.get_schedule_batch_size(); }

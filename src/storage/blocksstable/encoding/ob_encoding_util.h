@@ -706,19 +706,6 @@ private:
 
 typedef ObPodFix2dArray<ObDatum, 1 << 20, common::OB_MALLOC_NORMAL_BLOCK_SIZE> ObColDatums;
 
-class ObMapAttrOperator
-{
-public:
-  enum ObMapAttr
-  {
-    ROW_ID_ONE_BYTE = 0x1,
-    ROW_ID_TWO_BYTE = 0x2,
-    REF_ONE_BYTE = 0x4,
-    REF_TWO_BYTE = 0x8
-  };
-
-};
-
 class ObEncodingRowBufHolder
 {
 public:

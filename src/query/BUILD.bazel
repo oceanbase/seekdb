@@ -1,6 +1,8 @@
+load("//bazel:parser.bzl", "parser_type_names")
 load(
     "//bazel:defs.bzl",
     "cc_library",
+    "C_COPTS",
 )
 load(
     ":query_build_defs.bzl",
@@ -27,6 +29,7 @@ cc_library(
         ":sql_expression_interface",
         "//src/oblib:oblib_db_meta",
         "//src/oblib:oblib_base",
+        "//src/share:datum_func_serialization",
         "//src/share:diagnostics",
         "//src/share:semistruct",
     ],
@@ -128,18 +131,6 @@ cc_library(
 )
 
 cc_library(
-    name = "split_range_sampler_interface",
-    hdrs = ["api/query/split/ob_split_range_sampler.h"],
-    deps = [
-        "//src/oblib:oblib_foundation",
-    ],
-    includes = ["api"],
-    features = ["layering_check"],
-    tags = ["manual"],
-    visibility = ["//src:__subpackages__"],
-)
-
-cc_library(
     name = "vector_index_interface",
     hdrs = [
         "api/query/vector/ob_vector_index_adaptor.h",
@@ -175,7 +166,7 @@ cc_library(
     deps = [
         ":vector_index_interface",
         "//src/oblib:oblib_foundation",
-        "//src/share:io",
+        "//src/share:io_request",
         "//src/share:json_access",
         "//src/share:runtime_context",
         "//src/share:tenant_runtime",
@@ -194,18 +185,7 @@ cc_library(
         "//src/oblib:oblib_concurrency_primitives",
         "//src/oblib:oblib_db_meta",
         "//src/oblib:oblib_encoding_primitives",
-        "//src/oblib:oblib_restore",
     ],
-)
-
-cc_library(
-    name = "root_service_serialization",
-    hdrs = ["api/query/command/ob_root_service_serialization.h"],
-    deps = ["//src/oblib:oblib_foundation"],
-    includes = ["api"],
-    features = ["layering_check"],
-    tags = ["manual"],
-    visibility = ["//src:__subpackages__"],
 )
 
 cc_library(
@@ -326,16 +306,17 @@ cc_library(
     visibility = ["//src:__subpackages__"],
 )
 
-filegroup(
-    name = "_sql_item_type_definition",
-    srcs = ["api/query/parser/ob_item_type.h"],
-    visibility = ["//src/sql/parser:__pkg__"],
+parser_type_names(
+    name = "generate_item_type_names",
+    src = "api/query/engine/expr/ob_item_type.h",
+    out = "type_name.c",
 )
 
 cc_library(
-    name = "_sql_parser_types",
-    hdrs = ["api/query/parser/ob_item_type.h", "api/query/parser/parse_node.h"],
-    deps = ["//src/oblib:common_sql_mode"],
-    includes = ["api"],
-    visibility = ["//src/sql/parser:__pkg__"],
+    name = "item_type_names",
+    srcs = ["type_name.c"],
+    implementation_deps = [":query_api_interface"],
+    copts = C_COPTS,
+    tags = ["manual"],
+    visibility = ["//src:__subpackages__"],
 )

@@ -71,9 +71,6 @@
 #      * Real table name placeholder: # 12393: __all_virtual_virtual_long_ops_status_mysql_sys_agent
 #      * Base table name placeholder: # 15009: __all_virtual_sql_audit
 #      * Real table name placeholder: # 15009: ALL_VIRTUAL_SQL_AUDIT
-#    - Example 3: def_table_schema(**gen_sys_agent_virtual_table_def('15111', all_def_keywords['__all_routine_param']))
-#      * Base table name placeholder: # 15111: __all_routine_param
-#      * Real table name placeholder: # 15111: ALL_VIRTUAL_ROUTINE_PARAM_SYS_AGENT
 # 5. Index table placeholder requirements TABLE_NAME should be used as follows: base table (data table) name, index name (index_name), actual index table name
 #    For example: 100001 The placeholder method for the index table can be:
 #       * # 100001: __idx_3_idx_data_table_id
@@ -1602,7 +1599,6 @@ def_table_schema(
       ('dba_message', 'varchar:OB_MAX_ERROR_MSG_LEN', 'true'),
       ('parent_task_id', 'int', 'false', 0),
       ('trace_id', 'varchar:OB_MAX_TRACE_ID_BUFFER_SIZE', 'true'),
-      ('published_schema_version', 'int', 'false', '-1')
                      ]
   )
 
@@ -1637,7 +1633,6 @@ def_table_schema(
     ('ddl_stmt_str', 'longtext', 'true'),
     ('ret_code', 'int', 'false', '0'),
     ('message', 'longtext', 'true'),
-    ('published_schema_version', 'int', 'false', '-1'),
     ('schedule_info', 'longtext', 'true')
                    ]
   )
@@ -2546,9 +2541,6 @@ def_table_schema(**gen_history_table_def(1134, all_objauth_mysql_def))
 #      * Real table name placeholder: # 12393: __all_virtual_virtual_long_ops_status_mysql_sys_agent
 #      * Base table name placeholder: # 15009: __all_virtual_sql_audit
 #      * Real table name placeholder: # 15009: ALL_VIRTUAL_SQL_AUDIT
-#    - Example 3: def_table_schema(**gen_sys_agent_virtual_table_def('15111', all_def_keywords['__all_routine_param']))
-#      * Base table name placeholder: # 15111: __all_routine_param
-#      * Real table name placeholder: # 15111: ALL_VIRTUAL_ROUTINE_PARAM_SYS_AGENT
 # 5. Index table placeholder requirements TABLE_NAME should be used as follows: base table (data table) name, index name (index_name), actual index table name
 #    For example: 100001 The placeholder method for the index table can be:
 #       * # 100001: __idx_3_idx_data_table_id
@@ -2946,7 +2938,6 @@ def_table_schema(
       ('object_status', 'int'),
       ('rule_name', 'varchar:256'),
       ('is_in_pc', 'bool'),
-      ('erase_time', 'timestamp'),
       ('compile_time', 'uint'),
       ('pl_evict_version', 'int'),
       ('first_get_plan_time', 'int'),
@@ -3060,8 +3051,6 @@ def_table_schema(
   ('total_size', 'int', 'false'),
   ('used_size', 'int', 'false'),
   ('free_size', 'int', 'false'),
-  ('is_disk_valid', 'int', 'false'),
-  ('disk_error_begin_ts', 'int', 'false'),
   ('allocated_size', 'int', 'false')
   ],  )
 
@@ -3735,56 +3724,23 @@ def_table_schema(
       ('execute_time', 'int')
                      ],  )
 
-def_table_schema(
-    owner             = 'jianyun.sjy',
-    table_name        = '__all_virtual_io_calibration_status',
-    table_id          = '11113',
-    table_type        = 'VIRTUAL_TABLE',
-    gm_columns        = [],
-    rowkey_columns    = [],
-    normal_columns    = [
-      ('storage_name',  'varchar:1024'),
-      ('status',        'varchar:256'),
-      ('start_time',    'timestamp'),
-      ('finish_time',   'timestamp')
-  ],    )
+# 11113: __all_virtual_io_calibration_status # removed calibration placeholder; ID reserved
+
+# 11114: __all_virtual_io_benchmark # removed always-empty benchmark; ID reserved
 
 def_table_schema(
     owner             = 'jianyun.sjy',
-    table_name        = '__all_virtual_io_benchmark',
-    table_id          = '11114',
-    table_type        = 'VIRTUAL_TABLE',
-    gm_columns        = [],
-    rowkey_columns    = [],
-    normal_columns    = [
-      ('storage_name',  'varchar:1024'),
-      ('mode',          'varchar:256'),
-      ('size',          'int'),
-      ('iops',          'int'),
-      ('mbps',          'int'),
-      ('latency',       'int')
-  ],    )
-
-
-def_table_schema(
-    owner             = 'jianyun.sjy',
-    table_name        = '__all_virtual_io_quota',
+    table_name        = '__all_virtual_io_stat',
     table_id          = '11115',
     table_type        = 'VIRTUAL_TABLE',
     gm_columns        = [],
     rowkey_columns    = [],
     normal_columns    = [
-      ('group_id',      'int'),
+      ('module_id',     'int'),
       ('mode',          'varchar:256'),
       ('size',          'int'),
-      ('min_iops',      'int'),
-      ('max_iops',      'int'),
-      ('real_iops',     'int'),
-      ('min_mbps',      'int'),
-      ('max_mbps',      'int'),
-      ('real_mbps',     'int'),
-      ('schedule_us',   'int'),
-      ('io_delay_us',   'int'),
+      ('iops',          'int'),
+      ('mbps',          'int'),
       ('total_us',      'int')
     ],    )
 
@@ -3823,34 +3779,6 @@ def_table_schema(
       ('insert_row_cnt', 'int'),
       ('update_row_cnt', 'int'),
       ('delete_row_cnt', 'int')
-  ],  )
-
-def_table_schema(
-  owner = 'jianyun.sjy',
-  table_name = '__all_virtual_ddl_sim_point',
-  table_id = '11118',
-  table_type = 'VIRTUAL_TABLE',
-  gm_columns = [],
-  rowkey_columns = [],
-  normal_columns = [
-    ('sim_point_id', 'int'),
-    ('sim_point_name', 'varchar:1024'),
-    ('sim_point_description', 'varchar:OB_MAX_CHAR_LENGTH'),
-    ('sim_point_action', 'varchar:OB_MAX_CHAR_LENGTH')
-  ],
-  )
-
-def_table_schema(
-  owner = 'jianyun.sjy',
-  table_name = '__all_virtual_ddl_sim_point_stat',
-  table_id = '11119',
-  table_type = 'VIRTUAL_TABLE',
-  gm_columns = [],
-  rowkey_columns = [],
-  normal_columns = [
-    ('ddl_task_id', 'int'),
-    ('sim_point_id', 'int'),
-    ('trigger_count', 'int')
   ],  )
 
 # 11120: __all_virtual_res_mgr_sysstat # removed
@@ -4917,8 +4845,6 @@ def_table_schema(
       ('mem_assigned', 'int'),
       ('data_disk_capacity', 'int'),
       ('data_disk_in_use', 'int'),
-      ('data_disk_health_status', 'varchar:OB_MAX_DEVICE_HEALTH_STATUS_STR_LENGTH'),
-      ('data_disk_abnormal_time', 'int'),
       ('log_disk_capacity', 'int'),
       ('log_disk_assigned', 'int'),
       ('log_disk_in_use', 'int'),
@@ -5934,24 +5860,8 @@ def_table_schema(
   ('limit_value', 'bigint')
   ],  )
 
-def_table_schema(
-  owner      = 'wyh329796',
-  table_name = '__all_virtual_group_io_stat',
-  table_id = '12483',
-  table_type = 'VIRTUAL_TABLE',
-  gm_columns     = [],
-  rowkey_columns = [
-    ('group_id', 'int')
-  ],
-  normal_columns = [
-    ('group_name', 'varchar:OB_MAX_RESOURCE_PLAN_NAME_LENGTH'),
-    ('mode', 'varchar:OB_MAX_RESOURCE_PLAN_NAME_LENGTH'),
-    ('min_iops', 'int'),
-    ('max_iops', 'int'),
-    ('real_iops', 'int'),
-    ('norm_iops', 'int')
-                   ],  )
 
+# 12483: __all_virtual_group_io_stat removed with unused I/O QoS.
 # 21485: __all_virtual_storage_io_usage (abandoned)
 # 12486: __all_virtual_zone_storage (abandoned)
 
@@ -6197,18 +6107,6 @@ def_local_table(
 )
 
 def_local_table(
-  table_name = '__all_palf_meta',
-  namespace = 'palf_meta',
-  namespace_id = 9,
-  columns = [
-    ('id', 'int', 'false'),
-    ('payload', 'varbinary:65536', 'false'),
-    ('expected_next_block_id', 'int', 'false'),
-  ],
-  primary_key = ['id'],
-)
-
-def_local_table(
   table_name = '__all_telemetry',
   namespace = 'telemetry',
   namespace_id = 10,
@@ -6243,9 +6141,6 @@ def_local_table(
 #      * Real table name placeholder: # 12393: __all_virtual_virtual_long_ops_status_mysql_sys_agent
 #      * Base table name placeholder: # 15009: __all_virtual_sql_audit
 #      * Real table name placeholder: # 15009: ALL_VIRTUAL_SQL_AUDIT
-#    - Example 3: def_table_schema(**gen_sys_agent_virtual_table_def('15111', all_def_keywords['__all_routine_param']))
-#      * Base table name placeholder: # 15111: __all_routine_param
-#      * Real table name placeholder: # 15111: ALL_VIRTUAL_ROUTINE_PARAM_SYS_AGENT
 # 5. Index table placeholder requirements TABLE_NAME should be used as follows: base table (data table) name, index name (index_name), actual index table name
 #    For example: 100001 The placeholder method for the index table can be:
 #       * # 100001: __idx_3_idx_data_table_id
@@ -6282,9 +6177,6 @@ def_local_table(
 #      * Real table name placeholder: # 12393: __all_virtual_virtual_long_ops_status_mysql_sys_agent
 #      * Base table name placeholder: # 15009: __all_virtual_sql_audit
 #      * Real table name placeholder: # 15009: ALL_VIRTUAL_SQL_AUDIT
-#    - Example 3: def_table_schema(**gen_sys_agent_virtual_table_def('15111', all_def_keywords['__all_routine_param']))
-#      * Base table name placeholder: # 15111: __all_routine_param
-#      * Real table name placeholder: # 15111: ALL_VIRTUAL_ROUTINE_PARAM_SYS_AGENT
 # 5. Index table placeholder requirements TABLE_NAME should be used as follows: base table (data table) name, index name (index_name), actual index table name
 #    For example: 100001 The placeholder method for the index table can be:
 #       * # 100001: __idx_3_idx_data_table_id
@@ -7711,10 +7603,9 @@ SELECT
     when 0 then 'MEMTABLE' when 1 then 'TX_DATA_MEMTABLE' when 2 then 'TX_CTX_MEMTABLE'
     when 3 then 'LOCK_MEMTABLE' when 10 then 'MAJOR' when 11 then 'MINOR'
     when 12 then 'MINI' when 13 then 'META'
-    when 14 then 'DDL_DUMP' when 15 then 'REMOTE_LOGICAL_MINOR' when 16 then 'DDL_MEM'
-    when 17 then 'DDL_MEM_MINI_SSTABLE' when 18 then 'MDS_MINI' when 19 then 'MDS_MINOR'
-    when 20 then 'MICRO_MINI_SSTABLE' when 21 then 'INC_MAJOR'
-    when 22 then 'INC_MAJOR_DDL_DUMP' when 23 then 'INC_MAJOR_DDL_MEM'
+    when 14 then 'DDL_DUMP' when 15 then 'DDL_MEM' when 16 then 'DDL_MEM_MINI_SSTABLE'
+    when 17 then 'MDS_MINI' when 18 then 'MDS_MINOR' when 19 then 'MICRO_MINI_SSTABLE'
+    when 20 then 'INC_MAJOR' when 21 then 'INC_MAJOR_DDL_DUMP' when 22 then 'INC_MAJOR_DDL_MEM'
     else 'INVALID'
  end) as TABLE_TYPE,
  M.TABLET_ID,
@@ -9160,13 +9051,8 @@ def_table_schema(
                         LOG_DISK_IN_USE,
                         DATA_DISK_CAPACITY,
                         DATA_DISK_IN_USE,
-                        DATA_DISK_HEALTH_STATUS,
                         MEMORY_LIMIT,
                         DATA_DISK_ALLOCATED,
-                        (CASE
-                            WHEN data_disk_abnormal_time > 0 THEN usec_to_time(data_disk_abnormal_time)
-                            ELSE NULL
-                         END) AS DATA_DISK_ABNORMAL_TIME,
                         (CASE
                             WHEN rpc_cert_expire_time > 0 THEN usec_to_time(rpc_cert_expire_time)
                             ELSE NULL
@@ -9403,13 +9289,13 @@ def_table_schema(
 
 # 21238: V$OB_DTL_INTERM_RESULT_MONITOR # removed (single-tenant GV/V collapse; use oceanbase.__all_virtual_dtl_interm_result_monitor)
 
-# 21239: GV$OB_IO_CALIBRATION_STATUS # removed (single-tenant GV/V collapse; use oceanbase.__all_virtual_io_calibration_status)
+# 21239: GV$OB_IO_CALIBRATION_STATUS # removed; ID reserved
 
-# 21240: V$OB_IO_CALIBRATION_STATUS # removed (single-tenant GV/V collapse; use oceanbase.__all_virtual_io_calibration_status)
+# 21240: V$OB_IO_CALIBRATION_STATUS # removed; ID reserved
 
-# 21241: GV$OB_IO_BENCHMARK # removed (single-tenant GV/V collapse; use oceanbase.__all_virtual_io_benchmark)
+# 21241: GV$OB_IO_BENCHMARK # removed; ID reserved
 
-# 21242: V$OB_IO_BENCHMARK # removed (single-tenant GV/V collapse; use oceanbase.__all_virtual_io_benchmark)
+# 21242: V$OB_IO_BENCHMARK # removed; ID reserved
 
 # 21243: GV$OB_IO_QUOTA
 # 21244: V$OB_IO_QUOTA
@@ -12504,30 +12390,9 @@ def_table_schema(
 """.replace("\n", " ")
 )
 
-def_table_schema(
-  owner           = 'wyh329796',
-  table_name      = 'V$OB_GROUP_IO_STAT',
-  table_id        = '21558',
-  table_type      = 'SYSTEM_VIEW',
-  rowkey_columns  = [],
-  normal_columns  = [],
-  gm_columns      = [],
-  view_definition = """
-                      SELECT
-                        A.GROUP_ID AS GROUP_ID,
-                        A.GROUP_NAME AS GROUP_NAME,
-                        A.MODE AS MODE,
-                        A.MIN_IOPS AS MIN_IOPS,
-                        A.MAX_IOPS AS MAX_IOPS,
-                        A.NORM_IOPS AS NORM_IOPS,
-                        A.REAL_IOPS AS REAL_IOPS
-                      FROM
-                        OCEANBASE.__ALL_VIRTUAL_GROUP_IO_STAT AS A
-                    """.replace("\n", " ")
-)
 
-# 21559: GV$OB_GROUP_IO_STAT # removed (single-tenant GV/V collapse; folded into V$OB_GROUP_IO_STAT)
-
+# 21558: V$OB_GROUP_IO_STAT removed with unused I/O QoS.
+# 21559: GV$OB_GROUP_IO_STAT removed.
 # 21560: DBA_OB_STORAGE_IO_USAGE (abandoned)
 # 21561: CDB_OB_STORAGE_IO_USAGE (abandoned)
 
@@ -13649,9 +13514,6 @@ def_table_schema(
 #      * Real table name placeholder: # 12393: __all_virtual_virtual_long_ops_status_mysql_sys_agent
 #      * Base table name placeholder: # 15009: __all_virtual_sql_audit
 #      * Real table name placeholder: # 15009: ALL_VIRTUAL_SQL_AUDIT
-#    - Example 3: def_table_schema(**gen_sys_agent_virtual_table_def('15111', all_def_keywords['__all_routine_param']))
-#      * Base table name placeholder: # 15111: __all_routine_param
-#      * Real table name placeholder: # 15111: ALL_VIRTUAL_ROUTINE_PARAM_SYS_AGENT
 # 5. Index table placeholder requirements TABLE_NAME should be used as follows: base table (data table) name, index name (index_name), actual index table name
 #    For example: 100001 The placeholder method for the index table can be:
 #       * # 100001: __idx_3_idx_data_table_id
@@ -13689,9 +13551,6 @@ def_table_schema(
 #      * Real table name placeholder: # 12393: __all_virtual_virtual_long_ops_status_mysql_sys_agent
 #      * Base table name placeholder: # 15009: __all_virtual_sql_audit
 #      * Real table name placeholder: # 15009: ALL_VIRTUAL_SQL_AUDIT
-#    - Example 3: def_table_schema(**gen_sys_agent_virtual_table_def('15111', all_def_keywords['__all_routine_param']))
-#      * Base table name placeholder: # 15111: __all_routine_param
-#      * Real table name placeholder: # 15111: ALL_VIRTUAL_ROUTINE_PARAM_SYS_AGENT
 # 5. Index table placeholder requirements TABLE_NAME should be used as follows: base table (data table) name, index name (index_name), actual index table name
 #    For example: 100001 The placeholder method for the index table can be:
 #       * # 100001: __idx_3_idx_data_table_id
@@ -14210,9 +14069,6 @@ def_sys_index_table(
 #      * Real table name placeholder: # 12393: __all_virtual_virtual_long_ops_status_mysql_sys_agent
 #      * Base table name placeholder: # 15009: __all_virtual_sql_audit
 #      * Real table name placeholder: # 15009: ALL_VIRTUAL_SQL_AUDIT
-#    - Example 3: def_table_schema(**gen_sys_agent_virtual_table_def('15111', all_def_keywords['__all_routine_param']))
-#      * Base table name placeholder: # 15111: __all_routine_param
-#      * Real table name placeholder: # 15111: ALL_VIRTUAL_ROUTINE_PARAM_SYS_AGENT
 # 5. Index table placeholder requirements TABLE_NAME should be used as follows: base table (data table) name, index name (index_name), actual index table name
 #    For example: 100001 The placeholder method for the index table can be:
 #       * # 100001: __idx_3_idx_data_table_id

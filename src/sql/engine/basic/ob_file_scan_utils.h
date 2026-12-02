@@ -194,4 +194,3 @@ private:
 
 } // namespace sql
 } // namespace oceanbase
-

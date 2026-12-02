@@ -180,7 +180,7 @@ static bool fast_check_vector_is_all_null(ObIVector *vector, const int64_t batch
   return is_all_null;
 }
 
-static int new_discrete_vector(VecValueTypeClass value_tc,
+int ObDatumReshape::new_discrete_vector(VecValueTypeClass value_tc,
                                const int64_t max_batch_size,
                                ObIAllocator &allocator,
                                ObDiscreteBase *&result_vec)

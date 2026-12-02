@@ -82,7 +82,7 @@ public:
   static int to_outfile_str(const ObExpr &expr,
                             ObEvalCtx &ctx,
                             ObDatum &datum);
-  static int extract_fisrt_wchar_from_varhcar(const common::ObObj &obj, int32_t &wchar);
+  static int extract_first_wchar_from_varchar(const common::ObObj &obj, int32_t &wchar);
   static int print_field(char *buf, const int64_t buf_len, int64_t &pos, const common::ObObj &obj,
                          ObExprOutFileInfo &out_info);
   static int print_wchar_to_buf(char *buf, const int64_t buf_len, int64_t &pos,

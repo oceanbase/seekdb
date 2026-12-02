@@ -23,7 +23,7 @@ pub mod ffi {
         fetch_macro_block,
         get_ls_view_tablet_count,
         check_restore_precondition,
-        fetch_standby_palf_base_info,
+        fetch_standby_wal_base_info,
         fetch_log,
         get_promotion_boundary,
     }
@@ -53,10 +53,12 @@ pub mod ffi {
         buf: Vec<u8>,
         size: u64,
         entry_type: i32,
+        copy_view_id: String,
         start_lsn: u64,
         max_bytes: u64,
         source_lsn: u64,
         end_scn: u64,
+        zero_padding_before: u32,
     }
     struct Trace {
         id: String,
@@ -111,6 +113,7 @@ pub mod ffi {
         fn cancel(self: &ClientStream);
         fn write(self: &Writer, frame: Frame) -> bool;
         fn cancelled(self: &Writer) -> bool;
+        fn wait_closed(self: &Writer);
     }
 }
 use crate::{

@@ -409,14 +409,6 @@ public:
   virtual int gen_new_schema_version(const int64_t refreshed_schema_version,
                                      int64_t &schema_version);
 
-  // gen schema versions in [start_version, end_version] with specified schema version cnt.
-  // @param[out]:
-  // - schema_version: end_version
-  virtual int gen_batch_new_schema_versions(const int64_t refreshed_schema_version,
-              const int64_t version_cnt,
-              int64_t &schema_version);
-
-
   virtual int get_new_schema_version(int64_t &schema_version);
 
   virtual int get_ori_schema_version(const ObRefreshSchemaStatus &schema_status, const uint64_t table_id, int64_t &last_schema_version);
@@ -483,95 +475,6 @@ public:
       const common::ObIArray<uint64_t> &table_ids,
       common::ObIArray<ObTableLatestSchemaVersion> &table_schema_versions);
 
-  /*----------- interfaces for latest schema start -----------*/
-  virtual int get_database_id(
-              common::ObISQLClient &sql_client,
-              const ObString &database_name,
-              uint64_t &database_id) override;
-
-  virtual int get_table_id(
-              common::ObISQLClient &sql_client,
-              const uint64_t database_id,
-              const uint64_t session_id,
-              const ObString &table_name,
-              uint64_t &table_id,
-              ObTableType &table_type,
-              int64_t &schema_version) override;
-
-  // index_name comparison is case insensitive.
-  // @param[int]:
-  // - index_name : should be a "full" index name, can't be a original index name
-  // @param[out]:
-  // - index_id : OB_INVALID_ID means that index doesn't exist
-  virtual int get_index_id(
-              common::ObISQLClient &sql_client,
-              const uint64_t database_id,
-              const ObString &index_name,
-              uint64_t &index_id) override;
-
-  virtual int get_mock_fk_parent_table_id(
-              common::ObISQLClient &sql_client,
-              const uint64_t database_id,
-              const ObString &table_name,
-              uint64_t &mock_fk_parent_table_id) override;
-
-  virtual int get_constraint_id(
-              common::ObISQLClient &sql_client,
-              const uint64_t database_id,
-              const ObString &constraint_name,
-              uint64_t &constraint_id) override;
-
-  virtual int get_foreign_key_id(
-              common::ObISQLClient &sql_client,
-              const uint64_t database_id,
-              const ObString &foreign_key_name,
-              uint64_t &foreign_key_id) override;
-
-  virtual int get_package_id(
-              common::ObISQLClient &sql_client,
-              const uint64_t database_id,
-              const ObString &package_name,
-              const ObPackageType package_type,
-              uint64_t &package_id) override;
-
-  virtual int get_routine_id(
-              common::ObISQLClient &sql_client,
-              const uint64_t database_id,
-              const uint64_t package_id,
-              const uint64_t overload,
-              const ObString &routine_name,
-              common::ObIArray<std::pair<uint64_t, share::schema::ObRoutineType>> &routine_pairs) override;
-
-  virtual int get_table_schema_versions(
-              common::ObISQLClient &sql_client,
-              const common::ObIArray<uint64_t> &table_ids,
-              common::ObIArray<ObSchemaIdVersion> &versions) override;
-
-  virtual int get_mock_fk_parent_table_schema_versions(
-              common::ObISQLClient &sql_client,
-              const common::ObIArray<uint64_t> &table_ids,
-              common::ObIArray<ObSchemaIdVersion> &versions) override;
-
-  virtual int get_table_index_infos(
-              common::ObIAllocator &allocator,
-              common::ObISQLClient &sql_client,
-              const uint64_t database_id,
-              const uint64_t data_table_id,
-              common::ObIArray<ObIndexSchemaInfo> &index_infos) override;
-
-  virtual bool schema_name_is_equal(
-               const ObString &src,
-               const ObString &dst,
-               const bool case_compare,
-               const bool compare_with_collation) override;
-
-  virtual int get_obj_priv_with_obj_id(
-              common::ObISQLClient &sql_client,
-              const uint64_t obj_id,
-              const uint64_t obj_type,
-              ObIArray<ObObjPriv> &obj_privs) override;
-
-  /*----------- interfaces for latest schema end -------------*/
 
 private:
   int get_core_table_schemas_at_version(common::ObISQLClient &sql_client,
@@ -822,23 +725,8 @@ private:
                                  common::ObObj &var_value);
 
   int gen_runtime_new_schema_version_(const int64_t refreshed_schema_version,
-      const int64_t version_cnt,
-      int64_t &schema_version);
-  int gen_new_schema_version_(
-      const int64_t refreshed_schema_version,
-      const int64_t gen_schema_version,
-      const int64_t version_cnt,
       int64_t &schema_version);
 
-  int retrieve_schema_id_with_name_(
-      common::ObISQLClient &sql_client,
-      const ObSqlString &sql,
-      const char* id_col_name,
-      const char* name_col_name,
-      const ObString &schema_name,
-      const bool case_compare,
-      const bool compare_with_collation,
-      uint64_t &schema_id);
 
 
   int fetch_table_latest_schema_versions_(

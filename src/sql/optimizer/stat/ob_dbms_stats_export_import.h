@@ -136,9 +136,6 @@ private:
   static int gen_col_sel_str(const ObTableStatParam &param,
                              ObSqlString &col_str);
 
-  static int convert_bin_hex_raw_to_obj(ObIAllocator &allocator,
-                                        const ObObj &src_obj,
-                                        ObObj &dst_obj);
 
   static int convert_bin_hex_text_to_obj(ObExecContext &ctx,
                                          ObIAllocator &allocator,

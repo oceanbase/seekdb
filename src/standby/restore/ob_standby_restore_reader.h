@@ -101,7 +101,8 @@ public:
       const ObCopyMacroRangeInfo &copy_macro_range_info,
       const int64_t data_version,
       const share::SCN backfill_tx_scn,
-      const int64_t io_timeout_ms);
+      const int64_t io_timeout_ms,
+      const ObTabletHandle &handle);
   int get_next_macro_block(
       blocksstable::ObBufferReader &data,
       obcall::ObCopyMacroBlockHeader &copy_macro_block_header);
@@ -130,7 +131,6 @@ private:
   common::ObArenaAllocator allocator_;
   ObSSTableSecMetaIterator second_meta_iterator_;
   common::ObArenaAllocator io_allocator_;
-  char *io_buf_[MAX_PREFETCH_MACRO_BLOCK_NUM];
   ObSelfBufferWriter meta_row_buf_; // buffer for macro meta row (ObDatumRow)
   DISALLOW_COPY_AND_ASSIGN(ObCopyMacroBlockObProducer);
 };
@@ -176,7 +176,7 @@ class ObCopySSTableInfoObProducer
 public:
   ObCopySSTableInfoObProducer();
   virtual ~ObCopySSTableInfoObProducer() {}
-  int init(const obcall::ObCopyTabletSSTableInfoArg &tablet_sstable_info, ObLS *ls);
+  int init(const obcall::ObCopyTabletSSTableInfoArg &tablet_sstable_info, const ObTabletHandle &handle);
   int get_next_sstable_info(obcall::ObCopyTabletSSTableInfo &sstable_info);
   int get_copy_tablet_sstable_header(obcall::ObCopyTabletSSTableHeader &copy_header);
 private:
@@ -224,7 +224,8 @@ public:
       const share::ObLSID & ls_id,
       const common::ObTabletID &tablet_id,
       const common::ObIArray<ObITable::TableKey> &copy_table_key_array,
-      const int64_t macro_range_max_marco_count);
+      const int64_t macro_range_max_marco_count,
+      const ObTabletHandle &handle);
 
   int get_next_sstable_macro_range_info(obcall::ObCopySSTableMacroRangeInfoHeader &header);
 private:
@@ -235,7 +236,6 @@ private:
   common::ObArray<ObITable::TableKey> copy_table_key_array_;
   int64_t sstable_index_;
   bool is_sstable_iter_init_;
-  ObLS *ls_;
   ObTabletHandle tablet_handle_;
   int64_t macro_range_max_marco_count_;
   DISALLOW_COPY_AND_ASSIGN(ObCopySSTableMacroObProducer);
@@ -267,7 +267,8 @@ public:
       const share::ObLSID &ls_id,
       const common::ObTabletID &tablet_id,
       const obcall::ObCopySSTableMacroRangeInfoHeader &header,
-      const int64_t macro_range_max_marco_count);
+      const int64_t macro_range_max_marco_count,
+      const ObTabletHandle &handle);
   virtual int get_next_macro_range_info(ObCopyMacroRangeInfo &macro_range_info);
   virtual Type get_type() const { return COPY_SSTABLE_MACRO_RANGE_INFO_OB_PRODUCER; }
 

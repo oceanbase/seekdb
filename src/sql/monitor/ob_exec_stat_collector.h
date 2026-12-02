@@ -40,7 +40,6 @@ public:
   ObExecStatCollector() : length_(0) {}
   ~ObExecStatCollector() {}
 
-  int add_raw_stat(const common::ObString &str);
   int get_extend_info(common::ObIAllocator &allocator, common::ObString &str);
 private:
   DISALLOW_COPY_AND_ASSIGN(ObExecStatCollector);

@@ -238,7 +238,6 @@ private:
   int64_t max_cache_size_;
   int64_t cache_memory_limit_;
   int64_t block_size_;
-  int64_t block_payload_size_;
   ObKVMemBlockHandle *mb_handles_;
   ObFixedQueue<ObKVMemBlockHandle> mb_handles_pool_;
   ObKVMemBlockHandle *active_mb_handles_[MAX_POLICY];

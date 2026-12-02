@@ -676,8 +676,6 @@ public:
   
   int get_tablet_ids(
       common::ObIArray<ObTabletID> &tablet_ids) const;
-  int get_first_level_hidden_tablet_ids(
-      common::ObIArray<ObTabletID> &tablet_ids) const;
   int get_part_idx_by_tablet(
       const ObTabletID &tablet_id,
       int64_t &part_id,
@@ -696,9 +694,6 @@ public:
       const ObIArray<int64_t> &part_ids,
       ObIArray<int64_t> &part_idx,
       ObIArray<int64_t> &subpart_idx) const;
-  int get_hidden_part_id_by_tablet_id(
-      const ObTabletID &tablet_id,
-      int64_t &part_id) const;
   /**
    * first_level_part_id represent the first level part id of subpartition,
    * otherwise its value is OB_INVALID_ID
@@ -730,17 +725,6 @@ public:
   int get_tablet_id_by_object_id(
       const ObObjectID &object_id,
       ObTabletID &tablet_id) const;
-  int check_has_all_server_readonly_replica(
-      share::schema::ObSchemaGetterGuard &guard,
-      bool &has) const;
-  int check_is_all_server_readonly_replica(
-      share::schema::ObSchemaGetterGuard &guard,
-      bool &is) const;
-  static int compare_partition_option(const schema::ObSimpleTableSchemaV2 &t1,
-                                      const schema::ObSimpleTableSchemaV2 &t2,
-                                      bool check_subpart,
-                                      bool &is_matched,
-                                      ObSqlString *user_error = NULL);
   int check_if_tablet_exists(const common::ObTabletID &tablet_id, bool &exists) const;
 
   int add_simple_foreign_key_info(const uint64_t database_id,
@@ -981,18 +965,6 @@ public:
                                             ObConstraintType cst_type,
                                             const uint64_t table_id,
                                             const uint64_t constraint_id);
-  static int create_cons_name_automatically_with_dup_check(common::ObString &cst_name,
-                                                  const common::ObString &table_name,
-                                                  common::ObIAllocator &allocator,
-                                                  ObConstraintType cst_type,
-                                                  share::schema::ObSchemaGetterGuard &schema_guard,
-                                                  const uint64_t database_id,
-                                                  const int64_t retry_times,
-                                                  bool &cst_name_generated);
-  static int create_new_idx_name_after_recyclebin_restore(ObTableSchema &new_table_schema,
-                                                          common::ObString &new_idx_name,
-                                                          common::ObIAllocator &allocator,
-                                                          ObSchemaGetterGuard &guard);
 public:
   typedef ObColumnSchemaV2* const *const_column_iterator;
   typedef ObConstraint * const *const_constraint_iterator;
@@ -1087,7 +1059,6 @@ public:
   int delete_constraint(const common::ObString &constraint_name);
   // Copy all constraint information in src_schema
   int assign_constraint(const ObTableSchema &other);
-  int is_range_col_part_type(bool &is_range_column_type) const;
   void clear_constraint();
   int add_ai_column_schema(const ObAIColumnSchema &ai_column_schema);
   int delete_ai_column_schema(const uint64_t column_id);
@@ -1131,7 +1102,6 @@ public:
   int get_pk_constraint_name(common::ObString &pk_name) const;
   const ObConstraint *get_pk_constraint() const;
   int64_t get_index_count() const;
-  int64_t get_column_idx(const uint64_t column_id, const bool ignore_hidden_column = false) const;
   int64_t get_tablet_size() const { return tablet_size_; }
   int64_t get_pctfree() const { return pctfree_; }
   inline int64_t get_index_tid_count() const { return simple_index_infos_.count(); }
@@ -1241,11 +1211,6 @@ public:
   int get_generated_column_ids(common::ObIArray<uint64_t> &column_ids) const;
   inline bool has_generated_column() const { return generated_columns_.num_members() > 0; }
   int has_not_null_unique_key(ObSchemaGetterGuard &schema_guard, bool &bool_result) const;
-  // returns true when user defined primary key is given
-  // Return true: User explicitly specified the primary key column (IOT mode and HEAP mode);
-  int is_table_with_logic_pk(ObSchemaGetterGuard &schema_guard, bool &bool_result) const;
-  // Return the user-specified primary key column (IOT mode and HEAP mode);
-  int get_logic_pk_column_ids(ObSchemaGetterGuard *schema_guard, ObIArray<uint64_t> &pk_ids) const;
   int get_heap_table_pk(ObSchemaGetterGuard *schema_guard, ObIArray<uint64_t> &pk_ids) const;
 
   // The table has a generated column that is a partition key.
@@ -1254,7 +1219,6 @@ public:
   // Check whether the data table column has prefix index column deps.
   int check_prefix_index_columns_depend(const ObColumnSchemaV2 &data_column_schema, ObSchemaGetterGuard &schema_guard, bool &has_prefix_idx_col_deps) const;
   int check_functional_index_columns_depend(const ObColumnSchemaV2 &data_column_schema, ObSchemaGetterGuard &schema_guard, bool &has_prefix_idx_col_deps) const;
-  int check_column_has_multivalue_index_depend(const ObColumnSchemaV2 &data_column_schema, bool &has_func_idx_col_deps) const;
   int add_depend_table_id(uint64_t depend_table_id) { return depend_table_ids_.push_back(depend_table_id); }
   int add_depend_mock_fk_parent_table_id(uint64_t depend_table_id) { return depend_mock_fk_parent_table_ids_.push_back(depend_table_id); }
   const common::ObIArray<uint64_t>& get_depend_table_ids() const { return depend_table_ids_; }
@@ -1336,7 +1300,6 @@ public:
 
   virtual int alloc_partition(const ObPartition *&partition);
   virtual int alloc_partition(const ObSubPartition *&subpartition);
-  int extract_actual_index_rowkey_columns_name(ObIArray<ObString> &rowkey_columns_name) const;
   int check_primary_key_cover_partition_column();
   int check_rowkey_cover_partition_keys(const common::ObPartitionKeyInfo &part_key);
   int check_index_table_cover_partition_keys(const common::ObPartitionKeyInfo &part_key) const;
@@ -1344,8 +1307,6 @@ public:
 
   int get_subpart_ids(const int64_t part_id, common::ObIArray<int64_t> &subpart_ids) const;
 
-  virtual int calc_part_func_expr_num(int64_t &part_func_expr_num) const;
-  virtual int calc_subpart_func_expr_num(int64_t &subpart_func_expr_num) const;
 
   // checking the column is partition key or subpartition key.
   int is_tbl_partition_key(const uint64_t column_id, bool &result) const;
@@ -1465,7 +1426,6 @@ public:
   int check_has_trigger_on_table(ObSchemaGetterGuard &schema_guard,
                                  bool &is_enable,
                                  uint64_t trig_event = ObTriggerEvents::get_all_event()) const;
-  int get_not_null_constraint_map(hash::ObHashMap<uint64_t, uint64_t> &cst_map) const;
   int is_need_padding_for_generated_column(bool &need_padding) const;
   int has_generated_column_using_udf_expr(bool &ans) const;
   int generate_new_column_id_map(common::hash::ObHashMap<uint64_t, uint64_t> &column_id_map) const;
@@ -1505,7 +1465,6 @@ public:
   uint64_t get_aux_lob_meta_tid() const { return aux_lob_meta_tid_; }
   uint64_t get_aux_lob_piece_tid() const { return aux_lob_piece_tid_; }
   bool has_lob_column(const bool ignore_unused_column) const;
-  int64_t get_lob_columns_count() const;
   bool has_lob_aux_table() const { return (aux_lob_meta_tid_ != OB_INVALID_ID && aux_lob_piece_tid_ != OB_INVALID_ID); }
   // ObColumnIterByPrevNextID's column id is not in order, it means table has add column instant and return true
   int has_add_column_instant(bool &add_column_instant) const;
@@ -1553,10 +1512,6 @@ private:
   const IdHashArray *get_id_hash_array() const {return id_hash_array_;}
 
   int insert_col_to_column_array(ObColumnSchemaV2 *column);
-  int get_default_row(
-      get_default_value func,
-      const common::ObIArray<share::schema::ObColDesc> &column_ids,
-      common::ObNewRow &default_row) const;
   inline int64_t get_id_hash_array_mem_size(const int64_t column_cnt) const;
   inline int64_t get_name_hash_array_mem_size(const int64_t column_cnt) const;
   template <typename ArrayType>
@@ -1572,8 +1527,6 @@ private:
       std::function<bool(const ObConstraint *val)> func) const;
   int check_alter_column_in_foreign_key(const ObColumnSchemaV2 &src_schema,
                                         const ObColumnSchemaV2 &dst_schema) const;
-  int convert_char_to_byte_semantics(const ObColumnSchemaV2 *col_schema,
-                                     int32_t &col_byte_len) const;
   int check_need_convert_id_hash_array(bool &need_convert_id_hash_array) const;
   int convert_basic_column_ids(
       const common::hash::ObHashMap<uint64_t, uint64_t> &column_id_map);

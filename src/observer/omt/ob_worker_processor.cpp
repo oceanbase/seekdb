@@ -44,17 +44,11 @@ void ObWorkerProcessor::th_destroy()
   translator_.th_destroy();
 }
 
-#ifdef ERRSIM
-ERRSIM_POINT_DEF(EN_WORKER_PROCESS_REQUEST)
-#endif
 
 OB_NOINLINE int ObWorkerProcessor::process_err_test()
 {
   int ret = OB_SUCCESS;
 
-#ifdef ERRSIM
-  ret = EN_WORKER_PROCESS_REQUEST;
-#endif
 
   if(OB_FAIL(ret))
   {
@@ -75,7 +69,6 @@ inline int ObWorkerProcessor::process_one(rpc::ObRequest &req)
     LOG_ERROR("unexpected condition", K(ret));
   } else {
     NG_TRACE(before_processor_run);
-    req.on_process_begin();
     req.set_trace_point(ObRequest::OB_REQUEST_WORKER_PROCESSOR_RUN);
     if (OB_FAIL(processor->run())) {
     }

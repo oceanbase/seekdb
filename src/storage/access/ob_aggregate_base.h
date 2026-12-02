@@ -75,72 +75,6 @@ enum FillDatumType
   ZERO_DATUM
 };
 
-struct ObPushdownRowIdCtx
-{
-public:
-  ObPushdownRowIdCtx()
-    : row_ids_(nullptr),
-      row_cap_(0),
-      begin_(-1),
-      end_(-1),
-      bound_row_id_(INVALID_AGG_ROW_ID),
-      is_reverse_(false)
-  {}
-  ObPushdownRowIdCtx(const int32_t *row_ids, int64_t row_cap, const bool check_scan_order = true)
-    : row_ids_(row_ids),
-      row_cap_(row_cap),
-      begin_(-1),
-      end_(-1),
-      bound_row_id_(INVALID_AGG_ROW_ID)
-  {
-    if (check_scan_order) {
-      is_reverse_ = row_cap_ > 1 && row_ids_[1] < row_ids_[0];
-    }
-  }
-  void reuse()
-  {
-    row_ids_ = nullptr;
-    row_cap_ = 0;
-    begin_ = -1;
-    end_ = -1;
-    bound_row_id_ = INVALID_AGG_ROW_ID;
-    is_reverse_ = false;
-  }
-  OB_INLINE bool is_valid() const
-  { 
-    bool is_valid_bound = (INVALID_AGG_ROW_ID == bound_row_id_
-                           || (is_reverse_ && bound_row_id_ <= begin_) 
-                           || (!is_reverse_ && bound_row_id_ >= end_));
-    return (nullptr != row_ids_ && row_cap_ > 0)
-        || (nullptr == row_ids_ && begin_ >= 0 && end_ >= begin_ && is_valid_bound);
-  }
-  OB_INLINE int64_t get_row_count() const
-  {
-    return row_ids_ == nullptr ? (end_ - begin_ + 1) : row_cap_;
-  }
-  OB_INLINE int64_t get_row_id(const int64_t idx) const
-  {
-    int64_t row_id = 0;
-    if (row_ids_ != nullptr) {
-      row_id = is_reverse_ ? row_ids_[row_cap_ - 1 - idx] : row_ids_[idx];
-    } else {
-      row_id = begin_ + idx;
-    }
-    return row_id;
-  }
-  TO_STRING_KV(KP_(row_ids), K_(row_cap), K_(begin), K_(end), K_(bound_row_id), K_(is_reverse));
-  /**
-   * if row_ids_ != nullptr, row_ids_ and row_cap_ are valid.
-   * if row_ids_ == nullptr, begin_ and end_ are valid. ==> row_ids: [begin_, end_]
-   */
-  const int32_t *row_ids_;
-  int64_t row_cap_;
-  int64_t begin_;
-  int64_t end_;
-  int64_t bound_row_id_; // row_id boundary reached in one pushdown decoder scan.
-  bool is_reverse_; 
-};
-
 // Common interface classes for aggregate pushdown in vectorization 1.0 and 2.0
 class ObAggCellBase
 {
@@ -156,7 +90,6 @@ public:
   // virtual bool need_access_data() const = 0;
   // virtual int32_t get_col_offset() const = 0;
   virtual ObObjType get_obj_type() const = 0;
-  int reserve_bitmap(const int64_t size);
   OB_INLINE bool is_assigned_to_group_by_processor() const 
   { return is_assigned_to_group_by_processor_; }
   OB_INLINE void set_assigned_to_group_by_processor()

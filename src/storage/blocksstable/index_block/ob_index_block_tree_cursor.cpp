@@ -698,71 +698,6 @@ int ObIndexBlockTreeCursor::move_until_cannot_skip(int64_t &remain_step)
   return ret;
 }
 
-int ObIndexBlockTreeCursor::move_forward_micro(const uint64_t step)
-{
-  int ret = OB_SUCCESS;
-  
-  int64_t remain_step = step;
-  int64_t next_idx = 0;
-
-  const ObIndexBlockRowHeader *idx_row_header = nullptr;
-  bool reach_target_depth = false;
-
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-  } else if (FALSE_IT(next_idx = curr_path_item_->curr_row_idx_ + step)) {
-  } else if (next_idx >= curr_path_item_->row_count_) {
-
-    // remain row in current block is less than remain_step, pull up and find next node
-    if (OB_FAIL(idx_row_parser_.get_header(idx_row_header))) {
-    } else if (OB_ISNULL(idx_row_header)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_UNLIKELY(!idx_row_header->is_data_block())) {
-      ret = OB_INVALID_ARGUMENT;
-    } else {
-      // firstly, skip current node
-      remain_step -= curr_path_item_->row_count_ - curr_path_item_->curr_row_idx_ - 1;
-      curr_path_item_->curr_row_idx_ = curr_path_item_->row_count_;
-    }
-
-    while (OB_SUCC(ret) && !cursor_path_.empty() && remain_step > 0
-           && curr_path_item_->curr_row_idx_ >= curr_path_item_->row_count_) {
-      // try to pull up
-      if (OB_FAIL(pull_up(true /* cascade */, false))) {
-      } else if (FALSE_IT(curr_path_item_->curr_row_idx_++)){
-      } else if (OB_FAIL(move_until_cannot_skip(remain_step))) {
-      }
-    }
-
-    if (OB_FAIL(ret)) {
-    } else if (cursor_path_.empty() && curr_path_item_->curr_row_idx_ >= curr_path_item_->row_count_) {
-      // Scan finished
-      ret = OB_ITER_END;
-    } else {
-      while (OB_SUCC(ret) && !reach_target_depth && remain_step > 0) {
-        if (OB_FAIL(drill_down())) {
-        } else if (FALSE_IT(curr_path_item_->curr_row_idx_ = 0)) {
-        } else if (OB_FAIL(read_next_level_row(curr_path_item_->curr_row_idx_))) {
-        } else if (OB_FAIL(check_reach_target_depth(LEAF, reach_target_depth))) {
-        } else if (reach_target_depth) {
-          // ! remain_step = 1 means curr_row_idx should be 0 (because we are move from last block)
-          curr_path_item_->curr_row_idx_ = remain_step - 1;
-          if (OB_UNLIKELY(curr_path_item_->curr_row_idx_ >= curr_path_item_->row_count_)) {
-            ret = OB_ERR_UNEXPECTED;
-          } else if (OB_FAIL(read_next_level_row(curr_path_item_->curr_row_idx_))) {
-          } 
-        } else if (OB_FAIL(move_until_cannot_skip(remain_step))) {
-        }
-      }
-    }
-
-  } else if (FALSE_IT(curr_path_item_->curr_row_idx_ = next_idx)) {
-  } else if (OB_FAIL(read_next_level_row(curr_path_item_->curr_row_idx_))) {
-  }
-
-  return ret;
-}
-
 int ObIndexBlockTreeCursor::move_forward(const bool is_reverse_scan)
 {
   int ret = OB_SUCCESS;
@@ -1187,9 +1122,6 @@ int ObIndexBlockTreeCursor::load_micro_block_data(const MacroBlockId &macro_bloc
   // TODO: optimize with prefetch
   // Cache miss, read in sync IO
   int ret = OB_SUCCESS;
-  // Need to pay attention!!!
-  // The allocator is used to allocate io data buffer, and its memory life cycle needs to be longer than the object handle.
-  ObArenaAllocator io_allocator("IBTC_IOUB", OB_MALLOC_NORMAL_BLOCK_SIZE);
   ObStorageObjectHandle macro_handle;
   ObMacroBlockReader macro_reader;
   ObStorageObjectReadInfo read_info;
@@ -1199,41 +1131,34 @@ int ObIndexBlockTreeCursor::load_micro_block_data(const MacroBlockId &macro_bloc
   read_info.offset_ = block_offset;
   read_info.size_ = idx_row_header.get_block_size();
   read_info.io_desc_.set_mode(ObIOMode::READ);
-  read_info.io_desc_.set_wait_event(ObWaitEventIds::DB_FILE_DATA_READ);
   read_info.io_desc_.set_sys_module_id(ObIOModule::INDEX_BLOCK_TREE_CURSOR_IO);
   read_info.io_timeout_ms_ = config::_data_storage_io_timeout() / 1000L;
   
 
   idx_row_header.fill_deserialize_meta(block_des_meta);
-  if (OB_ISNULL(read_info.buf_ =
-      reinterpret_cast<char*>(io_allocator.alloc(read_info.size_)))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-    STORAGE_LOG(WARN, "failed to alloc macro read info buffer", K(ret), K(read_info.size_));
+  if (OB_FAIL(ObObjectManager::read_object(read_info, macro_handle))) {
   } else {
-    if (OB_FAIL(ObObjectManager::read_object(read_info, macro_handle))) {
+    const char *src_block_buf = macro_handle.get_buffer();
+    const int64_t src_buf_size = idx_row_header.get_block_size();
+    ObMicroBlockHeader header;
+    if (OB_FAIL(header.deserialize_and_check_header(src_block_buf, src_buf_size))) {
     } else {
-      const char *src_block_buf = macro_handle.get_buffer();
-      const int64_t src_buf_size = idx_row_header.get_block_size();
-      ObMicroBlockHeader header;
-      if (OB_FAIL(header.deserialize_and_check_header(src_block_buf, src_buf_size))) {
+      bool is_compressed = false;
+      if (OB_FAIL(macro_reader.do_decompress_data(
+          header, block_des_meta,
+          src_block_buf, src_buf_size,
+          curr_path_item_->block_data_.get_buf(),
+          curr_path_item_->block_data_.get_buf_size(),
+          is_compressed,
+          true, /* need deep copy */
+          cursor_path_.get_allocator()))) {
       } else {
-        bool is_compressed = false;
-        if (OB_FAIL(macro_reader.do_decompress_data(
-            header, block_des_meta,
-            src_block_buf, src_buf_size,
-            curr_path_item_->block_data_.get_buf(),
-            curr_path_item_->block_data_.get_buf_size(),
-            is_compressed,
-            true, /* need deep copy */
-            cursor_path_.get_allocator()))) {
-        } else {
-          curr_path_item_->is_block_allocated_ = true;
-        }
+        curr_path_item_->is_block_allocated_ = true;
       }
     }
   }
+
   macro_handle.reset();
-  io_allocator.reset();
   return ret;
 }
 

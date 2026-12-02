@@ -18,9 +18,8 @@
 #include "ob_ddl_retry_task.h"
 #include <inttypes.h>
 #include "share/rc/ob_server_runtime.h"
-#include "rootserver/ob_local_ddl_serial_call.h"
+#include "share/ob_local_ddl_serial_call.h"
 #include "rootserver/ob_ddl_service_launcher.h" // for ObDDLServiceLauncher
-#include "share/ob_ddl_sim_point.h"
 #include "sql/engine/cmd/ob_ddl_executor_util.h"
 
 using namespace oceanbase::lib;
@@ -164,7 +163,6 @@ int ObDDLRetryTask::init(const ObDDLTaskRecord &task_record)
   int ret = OB_SUCCESS;
   if (OB_UNLIKELY(!task_record.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(DDL_SIM(task_record.task_id_, DDL_TASK_INIT_BY_RECORD_FAILED))) {
   } else if (OB_ISNULL(local_management_service_ = ::oceanbase::share::server_service<::oceanbase::rootserver::ObLocalManagementService>())) {
     ret = OB_ERR_SYS;
   } else {
@@ -196,12 +194,7 @@ int ObDDLRetryTask::init(const ObDDLTaskRecord &task_record)
 
 int ObDDLRetryTask::prepare(const ObDDLTaskStatus next_task_status)
 {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (OB_FAIL(switch_status(next_task_status, true, ret))) {
-  }
-  return ret;
+  return switch_status_if_inited(next_task_status);
 }
 
 int ObDDLRetryTask::get_forward_user_message(const rpc::frame::ObResultCode &rcode)
@@ -248,7 +241,6 @@ int ObDDLRetryTask::check_schema_change_done()
     // do nothing.
   } else if (OB_ISNULL(GCTX.sql_proxy_)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(DDL_SIM(task_id_, RETRY_TASK_CHECK_SCHEMA_CHANGED_FAILED))) {
   } else {
     common::ObMySQLProxy &proxy = *GCTX.sql_proxy_;
     SMART_VAR(ObMySQLProxy::MySQLResult, res) {
@@ -259,7 +251,6 @@ int ObDDLRetryTask::check_schema_change_done()
       } else if (OB_FAIL(query_string.assign_fmt(
           " SELECT status FROM %s WHERE task_id = %" PRIu64 "",
           OB_ALL_DDL_TASK_STATUS_TNAME, task_id_))) {
-      } else if (OB_FAIL(DDL_SIM(task_id_, RETRY_TASK_CHECK_SCHEMA_CHANGED_SLOW))) {
       } else if (OB_FAIL(proxy.read(res, query_string.ptr()))) {
       } else if (OB_UNLIKELY(nullptr == (result = res.get_result()))) {
         ret = OB_ERR_UNEXPECTED;
@@ -283,7 +274,6 @@ int ObDDLRetryTask::drop_schema(const ObDDLTaskStatus next_task_status)
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_ISNULL(ddl_arg_)) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(DDL_SIM(task_id_, RETRY_TASK_DROP_SCHEMA_FAILED))) {
   } else if (OB_FAIL(check_schema_change_done())) {
   } else if (is_schema_change_done_) {
     // schema has already changed.
@@ -298,7 +288,7 @@ int ObDDLRetryTask::drop_schema(const ObDDLTaskStatus next_task_status)
         arg->task_id_ = task_id_;
         ObDDLUtil::get_ddl_rpc_timeout_for_database(
             *GCTX.schema_service_, object_id_, timeout_us);
-        if (OB_FAIL(rootserver::local_ddl_serial_call([&]{ return ::oceanbase::share::server_service<::oceanbase::rootserver::ObLocalManagementService>()->drop_database(*arg, drop_database_res); }))) {
+        if (OB_FAIL(share::local_ddl_serial_call([&]{ return ::oceanbase::share::server_service<::oceanbase::rootserver::ObLocalManagementService>()->drop_database(*arg, drop_database_res); }))) {
         } else {
           affected_rows_ = drop_database_res.affected_row_;
         }
@@ -309,7 +299,7 @@ int ObDDLRetryTask::drop_schema(const ObDDLTaskStatus next_task_status)
         obcall::ObDropTableArg *arg = static_cast<obcall::ObDropTableArg *>(ddl_arg_);
         arg->is_add_to_scheduler_ = false;
         arg->task_id_ = task_id_;
-        if (OB_FAIL(rootserver::local_ddl_serial_call([&]{ return ::oceanbase::share::server_service<::oceanbase::rootserver::ObLocalManagementService>()->drop_table(*arg, res); }))) {
+        if (OB_FAIL(share::local_ddl_serial_call([&]{ return ::oceanbase::share::server_service<::oceanbase::rootserver::ObLocalManagementService>()->drop_table(*arg, res); }))) {
         }
         break;
       }
@@ -318,7 +308,7 @@ int ObDDLRetryTask::drop_schema(const ObDDLTaskStatus next_task_status)
         obcall::ObTruncateTableArg *arg = static_cast<obcall::ObTruncateTableArg *>(ddl_arg_);
         arg->is_add_to_scheduler_ = false;
         arg->task_id_ = task_id_;
-        if (OB_FAIL(rootserver::local_ddl_serial_call([&]{ return ::oceanbase::share::server_service<::oceanbase::rootserver::ObLocalManagementService>()->truncate_table(*arg, res); }))) {
+        if (OB_FAIL(share::local_ddl_serial_call([&]{ return ::oceanbase::share::server_service<::oceanbase::rootserver::ObLocalManagementService>()->truncate_table(*arg, res); }))) {
         }
         break;
       }
@@ -331,7 +321,7 @@ int ObDDLRetryTask::drop_schema(const ObDDLTaskStatus next_task_status)
         obcall::ObAlterTableArg *arg = static_cast<obcall::ObAlterTableArg *>(ddl_arg_);
         arg->is_add_to_scheduler_ = false;
         arg->task_id_ = task_id_;
-        if (OB_FAIL(rootserver::local_ddl_serial_call([&]{ return ::oceanbase::share::server_service<::oceanbase::rootserver::ObLocalManagementService>()->alter_table(*arg, alter_table_res_); }))) {
+        if (OB_FAIL(share::local_ddl_serial_call([&]{ return ::oceanbase::share::server_service<::oceanbase::rootserver::ObLocalManagementService>()->alter_table(*arg, alter_table_res_); }))) {
         }
         break;
       }
@@ -369,7 +359,6 @@ int ObDDLRetryTask::wait_alter_table(const ObDDLTaskStatus new_status)
     ret = OB_NOT_INIT;
   } else if (OB_ISNULL(ddl_arg_)) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(DDL_SIM(task_id_, RETRY_TASK_WAIT_ALTER_TABLE_FAILED))) {
   } else {
     switch (task_type_) {
     case ObDDLType::DDL_DROP_DATABASE:
@@ -426,9 +415,8 @@ int ObDDLRetryTask::cleanup_impl()
   } else if (OB_ISNULL(GCTX.sql_proxy_)) {
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(report_error_code(forward_user_message_, affected_rows_))) {
-  } else if (OB_FAIL(ObDDLTaskRecordOperator::delete_record(*GCTX.sql_proxy_, task_id_))) {
   } else {
-    need_retry_ = false;
+    ret = delete_task_record_and_stop_retry();
   }
   LOG_INFO("clean task finished", K(ret), K(*this));
   return ret;
@@ -446,16 +434,7 @@ int ObDDLRetryTask::fail()
 
 int ObDDLRetryTask::check_health()
 {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (!ObDDLServiceLauncher::is_ddl_service_started()) {
-    ret = OB_STATE_NOT_MATCH;
-    need_retry_ = false;
-  } else if (OB_FAIL(refresh_status())) {
-  } else if (OB_FAIL(refresh_schema_version())) {
-  }
-  return ret;
+  return refresh_task_status_and_schema();
 }
 
 int ObDDLRetryTask::process()
@@ -572,7 +551,6 @@ int ObDDLRetryTask::update_task_status_wait_child_task_finish(
     const int64_t task_id)
 {
   int ret = OB_SUCCESS;
-  int64_t affected_rows = 0;
   ObSqlString sql_string;
   int64_t curr_task_status = 0;
   int64_t execution_id = -1; /*unused*/
@@ -581,7 +559,6 @@ int ObDDLRetryTask::update_task_status_wait_child_task_finish(
   int64_t unused_snapshot_ver = OB_INVALID_VERSION;
   if (OB_UNLIKELY(task_id <= 0)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(DDL_SIM(task_id, RETRY_TASK_UPDATE_BY_CHILD_FAILED))) {
   } else if (OB_FAIL(ObDDLTaskRecordOperator::select_for_update(trans, task_id, curr_task_status, 
       execution_id, ret_code, unused_snapshot_ver))) {
   } else if (OB_UNLIKELY(ObDDLTaskStatus::DROP_SCHEMA != curr_task_status)) {

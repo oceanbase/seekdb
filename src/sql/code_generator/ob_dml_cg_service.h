@@ -168,10 +168,6 @@ private:
                            const ObIArray<uint64_t> &upd_cids,
                            bool &upd_rowkey);
 
-  int append_udt_hidden_column_id(const ObTableSchema *table_schema,
-                                  const uint64_t column_id,
-                                  const uint64_t udt_set_id,
-                                  ObIArray<uint64_t> &minimal_column_ids);
 
   int check_unique_key_is_updated(ObSchemaGetterGuard *schema_guard,
                                   const ObTableSchema *table_schema,
@@ -237,6 +233,9 @@ private:
                                 const ObIArray<uint64_t> &dml_column_ids,
                                 ObDASDMLBaseCtDef &das_ctdef,
                                 IntFixedArray &row_projector);
+  template<typename ExprType>
+  int set_embedded_vec_datum_flag(const ObIArray<ExprType*> &cur_row,
+                                  ObDASDMLBaseCtDef &das_ctdef);
   int fill_multivalue_extra_info_on_table_param(
                             share::schema::ObSchemaGetterGuard *guard,
                             const ObTableSchema *index_schema,
@@ -407,16 +406,6 @@ private:
                                ObSqlSchemaGuard *schema_guard,
                                common::ObIArray<share::DomainIdxs>& domain_id_col_ids,
                                common::ObIArray<uint64_t> &flatten_domain_id_col_ids);
-  int generate_scan_with_doc_id_ctdef(ObLogInsert &op,
-                                      const IndexDMLInfo &index_dml_info,
-                                      const uint64_t rowkey_domain_tid,
-                                      ObDASScanCtDef &scan_ctdef,
-                                      ObDASAttachSpec &attach_spec);
-  int generate_scan_with_vec_vid_ctdef(ObLogInsert &op,
-                                       const IndexDMLInfo &index_dml_info,
-                                       const uint64_t rowkey_domain_tid,
-                                       ObDASScanCtDef &scan_ctdef,
-                                       ObDASAttachSpec &attach_spec);
   int check_is_main_table_in_fts_ddl(ObLogicalOperator &op,
                                      const uint64_t table_id,
                                      const IndexDMLInfo &index_dml_info,

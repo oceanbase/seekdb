@@ -24,6 +24,10 @@
 
 namespace oceanbase
 {
+namespace common
+{
+struct ObDatum;
+}
 namespace sql
 {
 class ObDynamicFilterExecutor;
@@ -32,7 +36,6 @@ class ObBatchRows;
 class ObPxQueryRangeInfo;
 class ObP2PDatahubMsgBase
 {
-  OB_UNIS_VERSION_V(1);
 public:
 #define P2P_DATAHUB_MSG_TYPE(ACT)                                                                  \
   ACT(NOT_INIT, = 0)                                                                               \
@@ -52,8 +55,7 @@ public:
       is_ready_(false), is_empty_(true), ref_count_(0) {}
   virtual ~ObP2PDatahubMsgBase() {}
 
-  // this interface will be used both in send and receive process, ensure copy all
-  // members that need to been serialize.
+  // Copy the message state needed by the local datahub.
   virtual int assign(const ObP2PDatahubMsgBase &);
   virtual int merge(ObP2PDatahubMsgBase &) = 0;
   virtual int deep_copy_msg(ObP2PDatahubMsgBase *&new_msg_ptr) = 0;
@@ -125,6 +127,7 @@ public:
   int64_t cas_ref_count(int64_t expect, int64_t new_val) { return ATOMIC_CAS(&ref_count_, expect, new_val); }
   TO_STRING_KV(K(p2p_datahub_id_), K_(px_sequence_id), K(timeout_ts_), K(is_active_), K(msg_type_));
 protected:
+  int copy_filter_cell(const common::ObDatum &src, common::ObDatum &target, int64_t &cell_size);
   int fill_empty_query_range(const ObPxQueryRangeInfo &query_range_info,
                              common::ObIAllocator &allocator, ObNewRange &query_range);
 

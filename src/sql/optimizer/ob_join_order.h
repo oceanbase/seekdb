@@ -145,7 +145,6 @@ namespace sql
     BaseTableOptInfo ()
     : optimization_method_(OptimizationMethod::MAX_METHOD),
       heuristic_rule_(HeuristicRule::MAX_RULE),
-      available_index_id_(),
       available_index_name_(),
       pruned_index_name_(),
       unstable_index_name_()
@@ -154,7 +153,6 @@ namespace sql
     // this following variables are tracked to remember how base table access path are generated
     OptimizationMethod optimization_method_;
     HeuristicRule heuristic_rule_;
-    common::ObSEArray<uint64_t, 4, common::ModulePageAllocator, true> available_index_id_;
     common::ObSEArray<common::ObString, 4, common::ModulePageAllocator, true> available_index_name_;
     common::ObSEArray<common::ObString, 4, common::ModulePageAllocator, true> pruned_index_name_;
     common::ObSEArray<common::ObString, 4, common::ModulePageAllocator, true> unstable_index_name_;
@@ -419,13 +417,7 @@ class Path
     inline ObIArray<ObShardingInfo*> &get_weak_sharding() { return weak_sharding_; }
     inline ObShardingInfo* get_sharding() const
     {
-      ObShardingInfo *ret_sharding = NULL;
-      if (NULL != strong_sharding_) {
-        ret_sharding = strong_sharding_;
-      } else if (!weak_sharding_.empty()) {
-        ret_sharding = weak_sharding_.at(0);
-      }
-      return ret_sharding;
+      return ObShardingInfo::select_preferred(strong_sharding_, weak_sharding_);
     }
     inline ObShardingInfo* try_get_sharding_with_access_targets() const
     {
@@ -449,8 +441,7 @@ class Path
     }
     inline bool is_distributed() const
     {
-      return (NULL != strong_sharding_ && strong_sharding_->is_distributed())
-              || !weak_sharding_.empty();
+      return ObShardingInfo::has_distributed_sharding(strong_sharding_, weak_sharding_);
     }
     inline bool is_sharding() const
     {
@@ -460,6 +451,7 @@ class Path
     {
       return is_local() || is_match_all();
     }
+    int set_unit_cost();
     virtual int estimate_cost()=0;
     virtual int re_estimate_cost(EstimateCostInfo &info, double &card, double &cost);
     double get_path_output_rows() const;
@@ -1716,11 +1708,6 @@ struct NullAwareAntiJoinInfo {
                               PathHelper &helper,
                               AccessPath &access_path,
                               const QueryRangeInfo &range_info);
-    int process_basic_vec_info_for_index_merge_node(const ObDMLStmt *stmt,
-                                                  const uint64_t table_id,
-                                                  const uint64_t ref_table_id,
-                                                  IndexMergePath* index_merge_path,
-                                                  ObIndexMergeNode* root_node);
     int create_access_paths(const uint64_t table_id,
                             const uint64_t ref_table_id,
                             PathHelper &helper,
@@ -2517,8 +2504,7 @@ struct NullAwareAntiJoinInfo {
                             ObIArray<uint64_t> &valid_index_id);
     int get_valid_index_ids_with_no_index_hint(ObSqlSchemaGuard &schema_guard,
                                                const uint64_t ref_table_id,
-                                               uint64_t *tids,
-                                               const int64_t index_count,
+                                               const ObIArray<uint64_t> &index_ids,
                                                const ObIArray<uint64_t> &ignore_index_ids,
                                                ObIArray<uint64_t> &valid_index_ids);
     // table heuristics
@@ -2738,7 +2724,7 @@ struct NullAwareAntiJoinInfo {
                                 ObQueryRangeProvider *query_range,
                                 int64_t &query_range_row_count,
                                 double &selectivity);
-    int add_valid_fts_index_ids(PathHelper &helper, uint64_t *index_tid_array, int64_t &size);
+    int add_valid_fts_index_ids(PathHelper &helper, ObIArray<uint64_t> &index_ids);
     int add_valid_fts_index_ids_for_dml(const PathHelper &helper, 
                                         const uint64_t table_id,
                                         ObIArray<uint64_t> &valid_index_ids);
@@ -2750,8 +2736,7 @@ struct NullAwareAntiJoinInfo {
                                 const uint64_t table_id,
                                 const uint64_t ref_table_id,
                                 const bool has_aggr,
-                                uint64_t *index_tid_array, 
-                                int64_t &size,
+                                ObIArray<uint64_t> &index_ids,
                                 PathHelper &helper);
     int add_valid_vec_index_ids(const ObDMLStmt &stmt,
                                 ObSqlSchemaGuard *schema_guard,

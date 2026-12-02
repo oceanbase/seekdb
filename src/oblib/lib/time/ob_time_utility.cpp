@@ -172,11 +172,6 @@ int64_t ObTimeUtility::current_time()
 #endif
 }
 
-int64_t ObTimeUtility::current_time_s()
-{
-  return (ObTimeUtility::current_time() / 1000000L);
-}
-
 int64_t ObTimeUtility::current_time_ms()
 {
   return (ObTimeUtility::current_time() / 1000L);
@@ -205,68 +200,6 @@ int64_t ObTimeUtility::current_time_ns()
   }
   return static_cast<int64_t>(ts.tv_sec) * 1000000000L +
     static_cast<int64_t>(ts.tv_nsec);
-#endif
-}
-
-int64_t ObTimeUtility::current_monotonic_raw_time()
-{
-#ifdef _WIN32
-  LARGE_INTEGER freq, counter;
-  QueryPerformanceFrequency(&freq);
-  QueryPerformanceCounter(&counter);
-  int64_t sec = counter.QuadPart / freq.QuadPart;
-  int64_t frac = counter.QuadPart % freq.QuadPart;
-  return sec * 1000000L + frac * 1000000L / freq.QuadPart;
-#else
-  int64_t ret_val = 0;
-  int err_ret = 0;
-  struct timespec ts;
-
-  if (IS_SYSTEM_SUPPORT_MONOTONIC_RAW) {
-    if (OB_UNLIKELY((err_ret = clock_gettime(CLOCK_MONOTONIC_RAW, &ts)) != 0)) {
-      LIB_LOG_RET(WARN, err_ret, "current system not support CLOCK_MONOTONIC_RAW", K(err_ret), K(errno));
-      IS_SYSTEM_SUPPORT_MONOTONIC_RAW = false;
-      ret_val = current_time();
-    } else {
-      // TODO: div 1000 can be replace to bitwise
-      ret_val = static_cast<int64_t>(ts.tv_sec) * 1000000L +
-        static_cast<int64_t>(ts.tv_nsec / 1000);
-    }
-  } else {
-    // not support monotonic raw, use real time instead
-    ret_val = current_time();
-  }
-
-  return ret_val;
-#endif
-}
-
-int64_t ObTimeUtility::current_time_coarse()
-{
-#if defined(__APPLE__) || defined(_WIN32)
-  // On macOS, use the same time source as current_time() to avoid clock skew.
-  // This is because current_time() uses mach_absolute_time() with a fixed base,
-  // while clock_gettime(CLOCK_REALTIME) returns the actual system clock which
-  // may drift due to NTP adjustments. Using different time sources causes
-  // check_clock() in timer service to detect false "Hardware clock skew" and
-  // generate massive warning logs, leading to CPU exhaustion over time.
-  return current_time();
-#else
-  struct timespec t;
-  int err_ret = 0;
-  if (OB_UNLIKELY((err_ret = clock_gettime(
-#ifdef HAVE_REALTIME_COARSE
-                      CLOCK_REALTIME_COARSE,
-#else
-                      CLOCK_REALTIME,
-#endif
-                      &t)) != 0)) {
-    LIB_LOG_RET(ERROR, err_ret, "clock_gettime error", K(err_ret), K(errno));
-    systime_error = true;
-    ob_abort();
-  }
-  return (static_cast<int64_t>(t.tv_sec) * 1000000L +
-          static_cast<int64_t>(t.tv_nsec / 1000));
 #endif
 }
 

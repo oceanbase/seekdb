@@ -1,0 +1,26 @@
+{
+  "name": "h2",
+  "crate_name": "h2",
+  "version": "0.4.16",
+  "source": "https://crates.io/crates/h2/0.4.16",
+  "packaged_as": "Resolved normal dependency of the native seekdb-rust static library; build/dev-only dependencies and proc-macro host binaries are excluded",
+  "license": "MIT",
+  "modified": "No local source patch; upstream crate archive verified against Cargo.lock",
+  "license_files": [
+    "LICENSE"
+  ],
+  "redistribution": "Retain the bundled upstream license, copyright and third-party notice texts, including their permission conditions and disclaimers; preserve applicable Apache-2.0 notices when using that license option.",
+  "evidence": "Cargo.lock exact name/version/checksum; rust/seekdb-rust/Cargo.toml and BUILD.bazel; cargo metadata --locked --filter-platform for the listed native triples, native-http enabled; normal dependency closure from seekdb-rust, excluding proc-macro host binaries; notice files copied verbatim from the checksum-verified crate archive",
+  "archive_sha256": "a9f37a958b41b3b19ee2707c06439c0e9e547e847223eb791ecb0cb821c65e27",
+  "targets": [
+    "aarch64-unknown-linux-gnu",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "aarch64-pc-windows-msvc",
+    "x86_64-pc-windows-msvc"
+  ],
+  "shipped_in": [
+    "engine"
+  ]
+}

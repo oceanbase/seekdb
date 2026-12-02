@@ -158,27 +158,14 @@ public:
 
   // for frozen_status whose frozen_scn is less than @frozen_scn, get the one with biggest frozen_scn
 
-  // get frozen_status whose frozen_scn <= @frozen_scn
-  // If @get_all = true, means 'get all matched'; Else, only get one record with highest frozen_scn.
-  int get_frozen_info_less_than(common::ObISQLClient &sql_proxy,
-                                const SCN &frozen_scn,
-                                common::ObIArray<ObFreezeInfo> &frozen_status_arr,
-                                bool get_all = true);
 
   // get frozen_status of max frozen_scn
   int get_max_freeze_info(common::ObISQLClient &sql_proxy,
                           ObFreezeInfo &frozen_status);
 
-  int get_freeze_schema_info(common::ObISQLClient &sql_proxy,
-                            const SCN &frozen_scn,
-                            SchemaVersionInfo &schema_version_info);
 
 
 private:
-  int get_min_major_available_and_larger_info_inner_(common::ObISQLClient &sql_proxy,
-                                                     const SCN &frozen_scn,
-                                                     SCN &min_frozen_scn,
-                                                     common::ObIArray<ObFreezeInfo> &frozen_statuses);
   
   int construct_frozen_status_(common::sqlclient::ObMySQLResult &result,
                                ObFreezeInfo &frozen_status);

@@ -63,7 +63,6 @@ ObMultipleMerge::ObMultipleMerge()
       skip_bit_(nullptr),
       long_life_allocator_(nullptr),
       stmt_iter_pool_(nullptr),
-      out_project_cols_(),
       lob_reader_(),
       scan_state_(ScanState::NONE)
   {
@@ -148,16 +147,8 @@ int ObMultipleMerge::init(
     unprojected_row_.count_ = 0;
     get_table_param_ = &get_table_param;
     access_param_->iter_param_.set_tablet_handle(get_table_param.tablet_iter_.get_tablet_handle_ptr());
-    const ObITableReadInfo *read_info = access_param_->iter_param_.get_read_info();
     const int64_t batch_size = access_param_->iter_param_.vectorized_enabled_ ? access_param_->get_op()->get_batch_size() : 1;
-    for (int64_t i = 0; OB_SUCC(ret) && i < param.iter_param_.out_cols_project_->count(); i++) {
-      if (OB_FAIL(out_project_cols_.push_back(read_info->get_columns_desc().at(param.iter_param_.out_cols_project_->at(i))))) {
-      } else if (out_project_cols_.at(i).col_type_.is_lob_storage()) {
-        out_project_cols_.at(i).col_type_.set_has_lob_header();
-      }
-    }
-    if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(prepare_read_tables())) {
+    if (OB_FAIL(prepare_read_tables())) {
     } else if (OB_ISNULL(skip_bit_ = to_bit_vector(long_life_allocator_->alloc(ObBitVector::memory_size(batch_size))))) {
       ret = common::OB_ALLOCATE_MEMORY_FAILED;
     } else if (OB_UNLIKELY(access_param_->iter_param_.need_truncate_filter()) &&
@@ -319,15 +310,6 @@ int ObMultipleMerge::switch_table(
     if (OB_ISNULL(read_info)) {
       ret = OB_ERR_UNEXPECTED;
       STORAGE_LOG(WARN, "Unexpected null read_info", K(ret));
-    } else {
-      for (int64_t i = 0; OB_SUCC(ret) && i < param.iter_param_.out_cols_project_->count(); i++) {
-        if (OB_FAIL(out_project_cols_.push_back(read_info->get_columns_desc().at(param.iter_param_.out_cols_project_->at(i))))) {
-        } else if (out_project_cols_.at(i).col_type_.is_lob_storage()) {
-          out_project_cols_.at(i).col_type_.set_has_lob_header();
-        }
-      }
-    }
-    if (OB_FAIL(ret)) {
     } else if (OB_FAIL(prepare_read_tables())) {
     } else if (OB_UNLIKELY(param.iter_param_.need_truncate_filter()) && OB_FAIL(prepare_truncate_filter())) {
     } else if (OB_FAIL(alloc_row_store(context, param))) {
@@ -464,7 +446,6 @@ int ObMultipleMerge::get_next_row(ObDatumRow *&row)
 {
   int ret = OB_SUCCESS;
   bool not_using_static_engine = false;
-  bool do_pause = false;
   if (OB_UNLIKELY(!inited_)) {
     ret = OB_NOT_INIT;
     STORAGE_LOG(WARN, "The ObMultipleMerge has not been inited, ", K(ret));
@@ -498,11 +479,6 @@ int ObMultipleMerge::get_next_row(ObDatumRow *&row)
         if (OB_SUCC(ret)) {
           is_unprojected_row_valid_ = true;
           scan_state_ = ScanState::SINGLE_ROW;
-          // `unprojected_row_` is used to generate range in pause
-          if (OB_FAIL(pause(do_pause))) {
-          } else if (do_pause) {
-            ret = OB_ITER_END;
-          }
         }
       }
       if (OB_SUCC(ret)) {
@@ -582,7 +558,6 @@ int ObMultipleMerge::get_next_rows(int64_t &count, int64_t capacity)
 int ObMultipleMerge::get_next_normal_rows(int64_t &count, int64_t capacity)
 {
   int ret = OB_SUCCESS;
-  bool do_pause = false;
   if (OB_UNLIKELY(!inited_)) {
     ret = OB_NOT_INIT;
   } else if (OB_UNLIKELY(nullptr == access_param_->get_op()
@@ -621,10 +596,6 @@ int ObMultipleMerge::get_next_normal_rows(int64_t &count, int64_t capacity)
             } else if (!can_batch) {
               scan_state_ = ScanState::SINGLE_ROW;
               break;
-            // `can_batch` must be true
-            } else if (OB_FAIL(pause(do_pause))) {
-            } else if (OB_UNLIKELY(do_pause)) {
-              ret = OB_ITER_END;
             } else if (OB_FAIL(inner_get_next_rows())) {
               if (OB_UNLIKELY(OB_PUSHDOWN_STATUS_CHANGED != ret && OB_ITER_END != ret)) {
               } else {
@@ -643,10 +614,6 @@ int ObMultipleMerge::get_next_normal_rows(int64_t &count, int64_t capacity)
                 scan_state_ = ScanState::BATCH;
                 break;
               }
-            // `unprojected_row_` is used to generate range in pause
-            } else if (OB_FAIL(pause(do_pause))) {
-            } else if (OB_UNLIKELY(do_pause)) {
-              ret = OB_ITER_END;
             } else {
               is_unprojected_row_valid_ = true;
             }
@@ -912,7 +879,6 @@ void ObMultipleMerge::reset()
   reset_iter_array();
   inner_reset();
   tables_.reset();
-  out_project_cols_.reset();
   long_life_allocator_ = nullptr;
   stmt_iter_pool_ = nullptr;
   inited_ = false;
@@ -940,7 +906,6 @@ void ObMultipleMerge::reclaim()
   tables_.reuse();
   unprojected_row_.row_flag_.reset();
   unprojected_row_.trans_info_ = nullptr;
-  out_project_cols_.reuse();
 }
 
 void ObMultipleMerge::inner_reset()
@@ -1437,20 +1402,10 @@ int ObMultipleMerge::prepare_tables_from_iterator(
   if (OB_SUCC(ret) && memtable_cnt == tables_.count()) {
     read_memtable_only_ = true;
   }
-  #ifdef ENABLE_DEBUG_LOG
-  if ((config::_enable_defensive_check() > 0) && read_released_memtable) {
-    for (int64_t i = 0; i < tables_.count(); ++i) {
-      LOG_INFO("dump read tables", KPC(tables_.at(i)));
-    }
-  }
-  #endif
 
   return ret;
 }
 
-#ifdef ERRSIM
-ERRSIM_POINT_DEF(ERRSIM_SET_NEED_REFRESH);
-#endif
 int ObMultipleMerge::refresh_table_on_demand()
 {
   int ret = OB_SUCCESS;
@@ -1467,11 +1422,7 @@ int ObMultipleMerge::refresh_table_on_demand()
         K(get_table_param_->sample_info_.is_block_sample()), K(get_table_param_->sample_info_.is_ddl_block_sample()), KPC(block_row_store_));
   } else if (OB_FAIL(check_need_refresh_table(need_refresh))) {
     STORAGE_LOG(WARN, "fail to check need refresh table", K(ret));
-#ifdef ERRSIM
-  } else if (need_refresh || ERRSIM_SET_NEED_REFRESH) {
-#else
   } else if (need_refresh) {
-#endif
     bool refreshed = false;
     if (ScanState::BATCH == scan_state_) {
       if (OB_NOT_NULL(block_row_store_)) {
@@ -1741,25 +1692,6 @@ void ObMultipleMerge::set_base_version() const {
   if (is_scan()) {
     access_ctx_->trans_version_range_.base_version_ = major_table_version_;
   }
-}
-
-int ObMultipleMerge::is_paused(bool& do_pause) const
-{
-  INIT_SUCC(ret);
-  do_pause = false;
-  ScanResumePoint *scan_resume_point = access_ctx_->scan_resume_point_;
-  if (scan_resume_point == nullptr || !scan_resume_point->is_paused()) {
-  } else if (OB_UNLIKELY(!scan_resume_point->empty())) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_WARN("ranges is not empty", K(scan_resume_point->get_ranges()));
-  } else if (OB_UNLIKELY(!is_scan())) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_WARN("get cannot be paused");
-  } else if (ScanState::NONE == scan_state_) {
-  } else {
-    do_pause = true;
-  }
-  return ret;
 }
 
 int64_t ObMultipleMerge::generate_read_tables_version() const

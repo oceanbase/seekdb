@@ -563,3 +563,9 @@ TEST(TestFileScanUtils, parquet_impala_plain_snappy_and_dictionary)
 
 } // namespace sql
 } // namespace oceanbase
+
+int main(int argc, char **argv)
+{
+  ::testing::InitGoogleTest(&argc, argv);
+  return RUN_ALL_TESTS();
+}

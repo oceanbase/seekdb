@@ -234,30 +234,6 @@ int ObKVCacheInstMap::get_cache_inst(
   return ret;
 }
 
-int ObKVCacheInstMap::mark_all_delete()
-{
-  int ret = OB_SUCCESS;
-
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-    COMMON_LOG(WARN, "The ObKVCacheInstMap has not been inited", K(ret));
-  } else {
-    ObKVCacheInst *inst = nullptr;
-    DRWLock::WRLockGuard wr_guard(lock_);
-    for (KVCacheInstMap::iterator iter = inst_map_.begin() ; OB_SUCC(ret) && iter != inst_map_.end() ; ++iter) {
-      if (OB_ISNULL(iter->second)) {
-        ret = OB_ERR_UNEXPECTED;
-        COMMON_LOG(WARN, "Unexpected null cache inst", K(ret));
-      } else {
-        iter->second->try_mark_delete();
-      }
-    }
-    COMMON_LOG(INFO, "mark delete details", K(ret));
-  }
-
-  return ret;
-}
-
 int ObKVCacheInstMap::erase_all()
 {
   int ret = OB_SUCCESS;

@@ -181,7 +181,6 @@ public:
   int scan_mds_table_with_op(
       const int64_t mds_construct_sequence,
       ObMdsMiniMergeOperator &op) const;
-  int get_valid_last_major_column_count(int64_t &last_major_column_cnt) const;
 
 public:
   // first time create tablet
@@ -280,7 +279,6 @@ public:
   bool is_empty_shell() const;
   // major merge or medium merge call
   bool is_data_complete() const;
-  int get_ready_for_read_param(ObReadyForReadParam &parm) const;
 
   // serialize & deserialize
   // TODO: change the impl of serialize and get_serialize_size after rebase
@@ -313,16 +311,10 @@ public:
       const char *buf,
       const int64_t len,
       int64_t &pos);
-  int release_ref_cnt(
-      common::ObArenaAllocator &allocator,
-      const char *buf,
-      const int64_t len,
-      int64_t &pos);
   int64_t get_serialize_size(const ObSArray<ObInlineSecondaryMeta> &meta_arr = ObSArray<ObInlineSecondaryMeta>()) const;
   ObMetaObjGuard<ObTablet> &get_next_tablet_guard() { return next_tablet_guard_; }
   const ObMetaObjGuard<ObTablet> &get_next_tablet_guard() const { return next_tablet_guard_; }
   void set_next_tablet_guard(const ObTabletHandle &next_tablet_guard);
-  void trim_tablet_list();
 
   // dml operation
   int insert_rows(
@@ -472,11 +464,6 @@ public:
       share::ObTabletRuntimeInfo &runtime_info,
       share::ObTabletLocalChecksumItem &tablet_checksum) const;
   int check_and_set_initial_state();
-  int read_mds_table(
-      common::ObIAllocator &allocator,
-      ObTabletMdsData &mds_data,
-      const bool for_flush,
-      const int64_t mds_construct_sequence = 0) const;
   int get_mds_table_for_dump(mds::MdsTableHandle &mds_table) const;
   int64_t get_memtable_count() const { return memtable_count_; }
 
@@ -579,7 +566,6 @@ private:
   int inc_table_store_ref_cnt(bool &inc_success);
   static int inc_addr_ref_cnt(const ObMetaDiskAddr &addr, bool &inc_success);
   static void dec_addr_ref_cnt(const ObMetaDiskAddr &addr);
-  static int inc_linked_block_ref_cnt(const ObMetaDiskAddr &head_addr, bool &inc_success);
   static void dec_linked_block_ref_cnt(const ObMetaDiskAddr &head_addr);
   int64_t get_try_cache_size() const;
   int inner_release_memtables(const share::SCN scn);
@@ -592,7 +578,6 @@ private:
       storage::ObTruncateInfoArray &truncate_info_array,
       ObMdsReadInfoCollector &collector) const;
 private:
-  static bool ignore_ret(const int ret);
   int inner_check_valid(const bool ignore_local_status = false) const;
   int self_serialize(char *buf, const int64_t len, int64_t &pos) const;
   int64_t get_self_serialize_size() const;
@@ -710,7 +695,6 @@ private:
       const share::SCN &clog_checkpoint_scn,
       common::ObIArray<ObTableHandleV2> &handle_array);
   int add_memtable(ObIMemtable* const table);
-  bool exist_memtable_with_end_scn(const ObITable *table, const share::SCN &end_scn);
   int assign_memtables(ObIMemtable * const *memtables, const int64_t memtable_count);
   int assign_ddl_kvs(ObDDLKV * const *ddl_kvs, const int64_t ddl_kv_count);
   int pull_ddl_memtables(ObArenaAllocator &allocator, ObDDLKV **&ddl_kvs_addr, int64_t &ddl_kv_count);

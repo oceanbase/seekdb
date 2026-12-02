@@ -17,7 +17,7 @@
 #ifndef OCEANBASE_OBSERVER_VIRTUAL_TABLE_OB_SHOW_TABLES_
 #define OCEANBASE_OBSERVER_VIRTUAL_TABLE_OB_SHOW_TABLES_
 
-#include "observer/virtual_table/ob_virtual_table_iterator.h"
+#include "observer/virtual_table/show_table_iterator.h"
 #include "common/ob_range.h"
 #include "lib/container/ob_se_array.h"
 #include "lib/ob_define.h"
@@ -41,23 +41,16 @@ class ObSimpleTableSchemaV2;
 }
 namespace observer
 {
-class ObShowTables : public common::ObVirtualTableIterator
+class ObShowTables : public ShowTableIterator
 {
-  enum TABLE_STATUS_COLUMN
-  {
-    DATABASE_ID = OB_APP_MIN_COLUMN_ID,
-    TABLE_NAME = OB_APP_MIN_COLUMN_ID + 1,
-    TABLE_TYPE = OB_APP_MIN_COLUMN_ID + 2,
-  };
 public:
   ObShowTables();
   virtual ~ObShowTables();
   virtual int inner_open();
-  virtual int inner_get_next_row(common::ObNewRow *&row);
   virtual void reset();
 
 private:
-  int inner_get_next_row();
+  int read_next_visible_table() override;
 private:
   uint64_t database_id_;
   common::ObString database_name_;

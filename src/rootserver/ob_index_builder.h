@@ -188,10 +188,6 @@ private:
                               const int64_t aux_doc_rowkey_ith,
                               const int64_t schema_count);
 
-  int check_index_for_if_not_exist_(const ObString database_name,
-                                    const ObString index_name,
-                                    share::schema::ObSchemaGetterGuard &schema_guard,
-                                    obcall::ObAlterTableRes &res);
 
 private:
   ObDDLService &ddl_service_;

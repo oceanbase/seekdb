@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX SQL_ENG
 #include "sql/engine/expr/ob_expr_st_buffer.h"
+#include "sql/engine/expr/ob_expr_lob_utils.h"
 #include "share/geo/ob_geo_func_register.h"
 #include "share/geo/ob_geo_normalize_visitor.h"
 
@@ -386,7 +387,7 @@ int ObExprSTBuffer::eval_st_buffer(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &
                && geo_str.length() < WKB_DATA_OFFSET + WKB_GEO_TYPE_SIZE) {
       // Consist with mysql, return original invalid wkb if distance is too small. 
       // However pg will return fixed geometry.
-      if (OB_FAIL(ObGeoExprUtils::pack_geo_res(expr, ctx, res, geo_str))) {
+      if (OB_FAIL(ObTextStringHelper::string_to_templob_result(expr, ctx, res, geo_str))) {
       }
     } else if (OB_FAIL(ObGeoExprUtils::get_srs_item(ctx, srs_guard, geo_str, srs,
         true, N_ST_BUFFER))) {

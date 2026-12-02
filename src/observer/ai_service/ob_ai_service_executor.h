@@ -21,6 +21,7 @@
 
 namespace oceanbase
 {
+namespace common { class ObMySQLTransaction; }
 namespace share
 {
 
@@ -34,7 +35,6 @@ public:
   static int create_ai_model_endpoint(common::ObArenaAllocator &allocator, const ObString &endpoint_name, const ObIJsonBase &create_jbase);
   static int alter_ai_model_endpoint(ObArenaAllocator &allocator, const ObString &endpoint_name, const ObIJsonBase &alter_jbase);
   static int drop_ai_model_endpoint(const ObString &endpoint_name);
-  static int read_ai_endpoint(ObArenaAllocator &allocator, const ObString &endpoint_name, ObAiModelEndpointInfo &endpoint_info);
   static int read_ai_endpoint_by_ai_model_name(ObArenaAllocator &allocator, const ObString &ai_model_name, ObAiModelEndpointInfo &endpoint_info);
 
 private:
@@ -45,8 +45,8 @@ private:
                                     const ObIJsonBase &alter_jbase,
                                     ObAiModelEndpointInfo &new_endpoint);
   static int fetch_new_ai_model_endpoint_id(uint64_t &new_ai_model_endpoint_id);
-  static int lock_and_fetch_endpoint_version(ObMySQLTransaction &trans, int64_t &endpoint_version);
-  static int insert_special_endpoint_for_version(ObMySQLTransaction &trans);
+  static int lock_and_fetch_endpoint_version(common::ObMySQLTransaction &trans, int64_t &endpoint_version);
+  static int insert_special_endpoint_for_version(common::ObMySQLTransaction &trans);
 };
 
 } // namespace share

@@ -271,7 +271,6 @@ public:
   void set_ps_protocol() { ps_protocol_ = STD_PS; }
   bool is_simple_ps_protocol() const { return SIMPLE_PS == ps_protocol_; };
   void set_simple_ps_protocol() { ps_protocol_ = SIMPLE_PS; }
-  int get_read_consistency(ObConsistencyLevel &consistency);
   void set_has_global_variable(bool has_global_variable) { has_global_variable_ = has_global_variable;}
   bool has_global_variable() const { return has_global_variable_; }
   void set_user_sql(bool is_user_sql) { is_user_sql_ = is_user_sql; }
@@ -357,7 +356,7 @@ private:
 
   // make final field name
   int make_final_field_name(char *src, int64_t len, common::ObString &field_name);
-  // Remove extra spaces from raw_text in ParseNode
+  // Remove extra spaces from the original expression text
   // Always called in the ObResultSet constructor
   void update_start_time() const
   {
@@ -433,33 +432,6 @@ private:
   common::ObFunction<void(const int, int&)> close_fail_cb_;
 };
 
-
-//inline ObResultSet *ObResultSet::alloc(ObSQLSessionInfo &session, common::ObIAllocator &allocator)
-//{
-//  ObResultSet *rs = op_reclaim_alloc_args(ObResultSet, session, allocator);
-//  if (rs != nullptr) {
-//    rs->inc_ref_count();
-//  }
-//  return rs;
-//}
-//
-//inline void ObResultSet::free(ObResultSet *rs)
-//{
-//  if (rs != nullptr) {
-//    int64_t ref_count = rs->def_ref_count();
-//    if (0 == ref_count) {
-//      op_reclaim_free(rs);
-//    }
-//  }
-//}
-//
-//inline ObResultSet *ObResultSet::assign(ObResultSet *other)
-//{
-//  if (other != nullptr) {
-//    other->inc_ref_count();
-//  }
-//  return other;
-//}
 
 inline ObResultSet::ObResultSet(
     ObSQLSessionInfo &session,

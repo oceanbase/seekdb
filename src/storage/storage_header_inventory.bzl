@@ -12,7 +12,6 @@ STORAGE_PUBLIC_HEADER_ROOTS = [
     "api/storage/vector/ob_i_vector_index_runtime.h",
     "blocksstable/index_block/ob_index_block_dual_meta_iterator.h",
     "blocksstable/index_block/ob_index_block_macro_iterator.h",
-    "blocksstable/index_block/ob_index_block_util.h",
     "blocksstable/ob_block_manager.h",
     "blocksstable/ob_block_sstable_struct.h",
     "blocksstable/ob_datum_range.h",
@@ -70,7 +69,6 @@ STORAGE_PUBLIC_HEADER_ROOTS = [
     "ob_disk_usage_reporter.h",
     "ob_file_system_router.h",
     "ob_i_table.h",
-    "ob_micro_block_format_version_helper.h",
     "ob_storage_rpc_arg.h",
     "ob_table_dml_param.h",
     "ob_table_store_stat_mgr.h",
@@ -505,10 +503,8 @@ STORAGE_INTERFACE_CLOSURE_HEADERS = [
     "throttle/ob_throttle_info.h",
     "throttle/ob_throttle_unit.h",
     "throttle/ob_throttle_unit.ipp",
-    "tmp_file/ob_i_tmp_file.h",
-    "tmp_file/ob_i_tmp_file_manager.h",
+    "tmp_file/ob_tmp_file_types.h",
     "tmp_file/ob_shared_nothing_tmp_file.h",
-    "tmp_file/ob_sn_tmp_file_manager.h",
     "tmp_file/ob_tmp_file_block_manager.h",
     "tmp_file/ob_tmp_file_eviction_manager.h",
     "tmp_file/ob_tmp_file_flush_ctx.h",
@@ -582,7 +578,6 @@ STORAGE_INTERFACE_CLOSURE_HEADERS = [
 
 
 STORAGE_SEMANTIC_HEADERS = [
-    "blocksstable/ob_io_bench_controller.h",
     "ls/ob_i_ls_runtime_adapter.h",
     "memtable/ob_i_multi_source_data_unit.h",
     "meta_mem/ob_i_storage_meta_obj.h",

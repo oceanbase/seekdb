@@ -64,7 +64,6 @@ private:
                                      common::ObIJsonBase *&normalized_result_array);
   static int get_doc_array_from_documents_array_with_key(ObIAllocator &allocator, ObIJsonBase *document_object_array, ObString &doc_key, ObIJsonBase *&doc_array);
   static int sort_document_array_by_model_result(common::ObIAllocator &allocator, common::ObIJsonBase *document_array, common::ObIJsonBase *model_result_array, common::ObIJsonBase *&sorted_document_array);
-  static int construct_config_json(common::ObIAllocator &allocator, int64_t top_k, int64_t return_doc, common::ObIJsonBase *&config_json);
   static int construct_batch_document_array(common::ObIAllocator &allocator, common::ObIJsonBase *document_array, int64_t start_idx, int64_t end_idx, common::ObIJsonBase *&batch_document_array);
   static int compact_json_array_by_key(common::ObIAllocator &allocator, common::ObIJsonBase *array1, common::ObIJsonBase *array2, common::ObString &score_key, common::ObIJsonBase *&compact_array);
   static constexpr int MODEL_IDX = 0;

@@ -38,10 +38,9 @@ struct ObEvalCtx;
 namespace common
 {
 class ObIAllocator;
-// Serialized SQL query result.
+// Row container for virtual-table scans.
 class ObScanner
 {
-  OB_UNIS_VERSION(1);
 public:
   static const int64_t DEFAULT_MAX_SERIALIZE_SIZE
     = (OB_MAX_PACKET_LENGTH - OB_MAX_ROW_KEY_LENGTH * 2 - 1024);
@@ -86,7 +85,6 @@ public:
   ObRowStore &get_row_store() { return row_store_; }
   sql::ObChunkDatumStore &get_datum_store() { return datum_store_; }
   const sql::ObChunkDatumStore &get_datum_store() const { return datum_store_; }
-  int set_extend_info(const ObString &extend_info);
   const ObString &get_extend_info() const { return extend_info_; }
 
   void set_label(const char *label) { row_store_.set_label(label); }
@@ -136,7 +134,6 @@ public:
   void store_err_msg(const common::ObString &msg);
   const char *get_err_msg() const { return rcode_.msg_; }
   const sql::ObSessionValMap& get_session_var_map() const {return user_var_map_;}
-  int set_session_var_map(const sql::ObSQLSessionInfo *p_session_info);
 
   /// copy ObScanner
   int assign(const ObScanner &other_scanner);
@@ -149,7 +146,6 @@ public:
   const common::ObIArray<sql::ObImplicitCursorInfo> &get_implicit_cursors() const
   { return implicit_cursors_; }
   sql::ObExecFeedbackInfo &get_feedback_info() { return fb_info_; }
-  //NEED_SERIALIZE_AND_DESERIALIZE;
   //TODO(yaoying.yyy): set "is_result_accurate" as macro after library is merged
   TO_STRING_KV(N_ROWSTORE, row_store_,
                N_MEM_LIMIT, mem_size_limit_,

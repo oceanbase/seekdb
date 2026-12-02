@@ -211,7 +211,6 @@ int ObAiServiceProxy::build_ai_endpoint_(ObArenaAllocator &allocator, ObMySQLRes
   ObString response_transform_fn;
   int64_t max_concurrency = ObAiModelEndpointInfo::DEFAULT_MAX_CONCURRENCY;
   int64_t effective_max_concurrency = ObAiModelEndpointInfo::DEFAULT_MAX_CONCURRENCY;
-  int64_t type = 0;
   EXTRACT_INT_FIELD_MYSQL(result, "endpoint_id", endpoint.endpoint_id_, uint64_t);
   EXTRACT_VARCHAR_FIELD_MYSQL(result, "endpoint_name", name);
   EXTRACT_VARCHAR_FIELD_MYSQL(result, "ai_model_name", ai_model_name);

@@ -137,10 +137,10 @@ int ObExprToOutfileRow::calc_outfile_info(const ObExpr &expr,
     out_info.print_params_.cs_type_ = static_cast<ObCollationType>(objs_array[PARAM_CHARSET].get_int());
   }
 
-  OZ(extract_fisrt_wchar_from_varhcar(out_info.field_, out_info.wchar_field_));
-  OZ(extract_fisrt_wchar_from_varhcar(out_info.line_, out_info.wchar_line_));
-  OZ(extract_fisrt_wchar_from_varhcar(out_info.enclose_, out_info.wchar_enclose_));
-  OZ(extract_fisrt_wchar_from_varhcar(out_info.escape_, out_info.wchar_escape_));
+  OZ(extract_first_wchar_from_varchar(out_info.field_, out_info.wchar_field_));
+  OZ(extract_first_wchar_from_varchar(out_info.line_, out_info.wchar_line_));
+  OZ(extract_first_wchar_from_varchar(out_info.enclose_, out_info.wchar_enclose_));
+  OZ(extract_first_wchar_from_varchar(out_info.escape_, out_info.wchar_escape_));
   OZ(extend_buffer(out_info, allocator));
   return ret;
 }
@@ -207,7 +207,7 @@ int ObExprToOutfileRow::to_outfile_str(const ObExpr &expr, ObEvalCtx &ctx, ObDat
   return ret;
 }
 
-int ObExprToOutfileRow::extract_fisrt_wchar_from_varhcar(const ObObj &obj, int32_t &wchar)
+int ObExprToOutfileRow::extract_first_wchar_from_varchar(const ObObj &obj, int32_t &wchar)
 {
   int ret = OB_SUCCESS;
   int32_t length = 0;

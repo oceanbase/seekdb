@@ -64,49 +64,6 @@ bool ObIJsonBase::is_json_scalar(ObJsonNodeType json_type) const
   return ret_bool;
 }
 
-bool ObIJsonBase::is_json_string(ObJsonNodeType json_type) const 
-{
-  bool ret_bool = false;
-  switch (json_type) {
-    case ObJsonNodeType::J_STRING:
-    case ObJsonNodeType::J_OBINARY:
-    case ObJsonNodeType::J_OOID:
-    case ObJsonNodeType::J_ORAWHEX:
-    case ObJsonNodeType::J_ORAWID:
-    case ObJsonNodeType::J_ODAYSECOND:
-    case ObJsonNodeType::J_OYEARMONTH: {
-      ret_bool = true;
-      break;
-    }
-    default: {
-      ret_bool = false;
-    }
-  }
-  return ret_bool;
-}
-
-bool ObIJsonBase::is_json_date(ObJsonNodeType json_type) const 
-{
-  bool ret_bool = false;
-  switch (json_type) {
-    case ObJsonNodeType::J_DATE:
-    case ObJsonNodeType::J_DATETIME:
-    case ObJsonNodeType::J_MYSQL_DATE:
-    case ObJsonNodeType::J_MYSQL_DATETIME:
-    case ObJsonNodeType::J_TIMESTAMP:
-    case ObJsonNodeType::J_JSON_DATE_EXT:
-    case ObJsonNodeType::J_OTIMESTAMP:
-    case ObJsonNodeType::J_ODATE: {
-      ret_bool = true;
-      break;
-    }
-    default: {
-      ret_bool = false;
-    }
-  }
-  return ret_bool;
-}
-
 bool ObIJsonBase::is_real_json_null(const ObIJsonBase *value) const
 {
   return value->json_type() == ObJsonNodeType::J_NULL;
@@ -379,6 +336,8 @@ OrderResult compare_temporal(rust::Slice<const uint8_t> left, rust::Slice<const 
   ObDTMode mode_b;
   if (OB_FAIL(a.reset_iter())) {
   } else if (OB_FAIL(b.reset_iter())) {
+  } else if (a.json_type() == ObJsonNodeType::J_TIME && b.json_type() == ObJsonNodeType::J_TIME) {
+    result.order = (a.get_int() > b.get_int()) - (a.get_int() < b.get_int());
   } else if (OB_FAIL(ObJsonBaseUtil::get_dt_mode_by_json_type(b.json_type(), mode_b))) {
   } else if (OB_FAIL(a.get_obtime(time_a))) {
   } else if (OB_FAIL(b.get_obtime(time_b))) {
@@ -444,6 +403,8 @@ json::HashResult json::HashCapability::hash_database_scalar(uint64_t seed, uint8
     result.value = append_bytes(seed, {reinterpret_cast<const uint8_t *>(number.get_digits()), length});
   } else if (OB_SUCC(ret) && type == ObJsonNodeType::J_OPAQUE) {
     result.value = append_bytes(seed, payload);
+  } else if (OB_SUCC(ret) && type == ObJsonNodeType::J_TIME) {
+    result.value = append_bytes(seed, {reinterpret_cast<const uint8_t *>(&integer), sizeof(integer)});
   } else if (OB_SUCC(ret)) {
     ObTime time;
     ObDTMode mode = DT_TYPE_DATE;
@@ -457,10 +418,6 @@ json::HashResult json::HashCapability::hash_database_scalar(uint64_t seed, uint8
       case ObJsonNodeType::J_MYSQL_DATE:
         time.mode_ |= DT_TYPE_MYSQL_DATE;
         ret = ObTimeConverter::mdate_to_ob_time(integer, time);
-        break;
-      case ObJsonNodeType::J_TIME:
-        mode = DT_TYPE_TIME;
-        ret = ObTimeConverter::time_to_ob_time(integer, time);
         break;
       case ObJsonNodeType::J_DATETIME:
       case ObJsonNodeType::J_TIMESTAMP:
@@ -1395,11 +1352,7 @@ int ObIJsonBase::to_time(int64_t &value) const
       break;
     }
     case ObJsonNodeType::J_TIME: {
-      ObTime t;
-      if (OB_FAIL(get_obtime(t))) {
-      } else {
-        value = ObTimeConverter::ob_time_to_time(t);
-      }
+      value = get_int();
       break;
     }
 
@@ -1631,21 +1584,6 @@ int ObJsonBaseFactory::get_json_base(ObIAllocator *allocator, const char *ptr, u
 
 
 
-
-bool ObJsonBaseUtil::is_time_type(ObJsonNodeType j_type)
-{
-  bool bool_ret = (j_type == ObJsonNodeType::J_DATETIME
-                  || j_type == ObJsonNodeType::J_DATE
-                  || j_type == ObJsonNodeType::J_MYSQL_DATE
-                  || j_type == ObJsonNodeType::J_MYSQL_DATETIME
-                  || j_type == ObJsonNodeType::J_TIME 
-                  || j_type == ObJsonNodeType::J_TIMESTAMP
-                  || j_type == ObJsonNodeType::J_JSON_DATE_EXT
-                  || j_type == ObJsonNodeType::J_ODATE
-                  || j_type == ObJsonNodeType::J_OTIMESTAMP
-                  || j_type == ObJsonNodeType::J_OTIMESTAMPTZ);
-  return bool_ret;
-}
 
 ObObjType ObJsonBaseUtil::get_time_type(ObJsonNodeType json_type)
 {
@@ -1909,62 +1847,6 @@ int ObJsonBaseUtil::string_to_bit(ObString &str, uint64_t &value)
     value = bit;
   }
 
-  return ret;
-}
-
-int ObJsonBaseUtil::str_low_to_up(ObIAllocator* allocator, const ObString &src, ObString &dst)
-{
-  int ret = OB_SUCCESS;
-  const ObString::obstr_size_t src_len = src.length();
-  const char *src_ptr = src.ptr();
-  char *dst_ptr = NULL;
-  void *ptr = NULL;
-  char letter='\0';
-  if (OB_ISNULL(src_ptr) || OB_UNLIKELY(0 >= src_len)) {
-    dst.assign(NULL, 0);
-  } else if (NULL == (ptr = allocator->alloc(src_len))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-    LIB_LOG(ERROR, "allocate memory failed", K(ret), "size", src_len);
-  } else {
-    dst_ptr = static_cast<char *>(ptr);
-    for(ObString::obstr_size_t i = 0; i < src_len; ++i) {
-      letter = src_ptr[i];
-      if (letter >= 'a' && letter <= 'z') {
-        dst_ptr[i] = static_cast<char>(letter - 32);
-      } else{
-        dst_ptr[i] = letter;
-      }
-    }
-    dst.assign_ptr(dst_ptr, src_len);
-  }
-  return ret;
-}
-
-int ObJsonBaseUtil::str_up_to_low(ObIAllocator* allocator, const ObString &src, ObString &dst)
-{
-  int ret = OB_SUCCESS;
-  const ObString::obstr_size_t src_len = src.length();
-  const char *src_ptr = src.ptr();
-  char *dst_ptr = NULL;
-  void *ptr = NULL;
-  char letter='\0';
-  if (OB_ISNULL(src_ptr) || OB_UNLIKELY(0 >= src_len)) {
-    dst.assign(NULL, 0);
-  } else if (NULL == (ptr = allocator->alloc(src_len))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-    LIB_LOG(ERROR, "allocate memory failed", K(ret), "size", src_len);
-  } else {
-    dst_ptr = static_cast<char *>(ptr);
-    for(ObString::obstr_size_t i = 0; i < src_len; ++i) {
-      letter = src_ptr[i];
-      if (letter >= 'A' && letter <= 'Z') {
-        dst_ptr[i] = static_cast<char>(letter + 32);
-      } else{
-        dst_ptr[i] = letter;
-      }
-    }
-    dst.assign_ptr(dst_ptr, src_len);
-  }
   return ret;
 }
 

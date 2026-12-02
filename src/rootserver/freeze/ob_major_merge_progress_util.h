@@ -33,7 +33,6 @@ enum ObTabletCompactionStatusEnum
   INITIAL = 0,
   COMPACTED, // tablet finished compaction
   CAN_SKIP_VERIFYING,  // tablet finished compaction and not need to verify
-  STATUS_MAX
 };
 
 struct ObTableCompactionInfo {
@@ -145,10 +144,6 @@ public:
   {
     return total_table_cnt_ == get_finish_verified_table_cnt() + 1; // rest tables are in finish_verified status
   }
-  bool all_table_verified() const
-  {
-    return total_table_cnt_ == get_finish_verified_table_cnt(); // rest tables are in finish_verified status
-  }
   void update_table_cnt(const ObTableCompactionInfo::Status status)
   {
     if (status >= ObTableCompactionInfo::INITIAL && status < RECORD_TABLE_TYPE_CNT) {
@@ -162,10 +157,6 @@ public:
   void deal_with_special_tablet()
   {
     ++table_cnt_[ObTableCompactionInfo::VERIFIED];
-    merge_finish_ = true;
-  }
-  void set_merge_finished()
-  {
     merge_finish_ = true;
   }
   void clear_before_each_loop()

@@ -24,19 +24,21 @@
  * .h file
  */
 
-#define DEFINE_CUSTOM_FUNC_FOR_THROTTLE(throttle_name)                                                           \
-  static const lib::ObLabel throttle_unit_name()                                                                 \
-  {                                                                                                              \
-    static lib::ObLabel label(#throttle_name);                                                                   \
-    return label;                                                                                                \
-  }                                                                                                              \
-  static int64_t resource_unit_size();                                                                           \
+#define DEFINE_THROTTLE_UNIT_NAME(throttle_name) \
+  static const lib::ObLabel throttle_unit_name() \
+  { \
+    static lib::ObLabel label(#throttle_name); \
+    return label; \
+  }
+
+#define DEFINE_CUSTOM_FUNC_FOR_THROTTLE(throttle_name) \
+  DEFINE_THROTTLE_UNIT_NAME(throttle_name) \
+  static int64_t resource_unit_size(); \
   static void init_throttle_config(int64_t &resource_limit, int64_t &trigger_percentage, int64_t &max_duration); \
-  static void adaptive_update_limit(                                                     \
-                                    const int64_t holding_size,                                                  \
-                                    const int64_t config_specify_resource_limit,                                 \
-                                    int64_t &resource_limit,                                                     \
-                                    int64_t &last_update_limit_ts,                                               \
+  static void adaptive_update_limit(int64_t holding_size, \
+                                    int64_t config_specify_resource_limit, \
+                                    int64_t &resource_limit, \
+                                    int64_t &last_update_limit_ts, \
                                     bool &is_updated);
 
 #define DEFINE_SHARE_THROTTLE(ThrottleName, ...)      \
@@ -86,6 +88,19 @@ DEFINE_SHARE_THROTTLE(TxShare,
                       ObMdsAllocator)
 
 int64_t get_tx_share_memory_limit();
+
+void read_writing_throttle_config(int64_t &trigger_percentage, int64_t &max_duration);
+
+class BlockAllocatorThrottlePolicy
+{
+public:
+  static int64_t resource_unit_size();
+  static void adaptive_update_limit(int64_t holding_size,
+                                    int64_t configured_limit,
+                                    int64_t &resource_limit,
+                                    int64_t &last_update_limit_ts,
+                                    bool &is_updated);
+};
 
 
 class ObThrottleInfoGuard;

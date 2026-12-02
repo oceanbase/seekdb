@@ -79,7 +79,6 @@ protected:
   common::ObThreadCond &get_cond()
   { return cond_; }
   int idle_wait(const int64_t idle_time_ms);
-  int idle_wait_us(const int64_t idle_time_us);
 private:
   void run1() final;
 

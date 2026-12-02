@@ -43,7 +43,6 @@ public:
   int init(const ObIDagInitParam *param, const ObDagId *dag_id = nullptr, const bool inherit_trace_id = false);
   int process();
   void dump_dag_status(const char *log_info = "Print the status of independent dag");
-  void post_signal();
   VIRTUAL_TO_STRING_KV(KP(this), K_(id), "type", get_dag_type_str(type_),
       K_(is_inited), K_(is_stop), K_(dag_status), K_(start_time), K_(dag_ret),
       "ready_task_count", task_list_.get_size(), "waiting_task_count", waiting_task_list_.get_size(),

@@ -47,7 +47,6 @@ public:
   
   int wait_task_completion(int& ret);
   
-  bool is_task_completed() const;
   
   static int64_t get_thread_count() { return 1; }
   

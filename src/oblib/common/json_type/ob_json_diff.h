@@ -63,7 +63,6 @@ public:
 
   bool is_no_update() const;
   bool is_rebuild_all() const;
-  void mark_rebuild_all();
   int64_t logical_diff_count() const;
   int64_t binary_diff_count() const;
   BinaryDiff binary_diff(int64_t index) const;
@@ -77,9 +76,7 @@ public:
   void set_lob_cursor(ObILobCursor *cursor) { cursor_ = cursor; }
 
   int record_inline_diff(ObJsonDiffOp op, uint8_t value_type, const ObString &path, uint8_t entry_var_type, const ObString &value);
-  int record_remove_diff(const ObString &path);
   int record_diff(ObJsonDiffOp op, uint8_t value_type, const ObString &path, const ObString &value);
-  int record_binary_diff(int64_t offset, int64_t len);
 
 public:
   ObIAllocator *allocator_;

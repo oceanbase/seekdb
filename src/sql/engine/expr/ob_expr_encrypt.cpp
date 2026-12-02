@@ -691,12 +691,9 @@ ObExprEncode::ObExprEncode(ObIAllocator& alloc)
 }
 ObExprEncode::~ObExprEncode() {}
 
-int ObExprEncode::calc_result_type2(ObExprResType &type,
-                                 ObExprResType &type1,
-                                 ObExprResType &type2,
-                                 ObExprTypeCtx &type_ctx) const
+static int calc_encode_decode_type(
+    ObExprResType &type, ObExprResType &type1, ObExprResType &type2)
 {
-  UNUSED(type_ctx);
   int ret = OB_SUCCESS;
   int64_t mbmaxlen = 0;
   if (OB_FAIL(ObCharset::get_mbmaxlen_by_coll(type1.get_collation_type(), mbmaxlen))) {
@@ -712,6 +709,15 @@ int ObExprEncode::calc_result_type2(ObExprResType &type,
     type.set_collation_level(CS_LEVEL_COERCIBLE);
   }
   return ret;
+}
+
+int ObExprEncode::calc_result_type2(ObExprResType &type,
+                                 ObExprResType &type1,
+                                 ObExprResType &type2,
+                                 ObExprTypeCtx &type_ctx) const
+{
+  UNUSED(type_ctx);
+  return calc_encode_decode_type(type, type1, type2);
 }
 
 int ObExprEncode::eval_encode(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &res) {
@@ -832,21 +838,7 @@ int ObExprDecode::calc_result_type2(ObExprResType &type,
                                  ObExprTypeCtx &type_ctx) const
 {
   UNUSED(type_ctx);
-  int ret = OB_SUCCESS;
-  int64_t mbmaxlen = 0;
-  if (OB_FAIL(ObCharset::get_mbmaxlen_by_coll(type1.get_collation_type(), mbmaxlen))) {
-  } else {
-    type1.set_calc_type(common::ObVarcharType);
-    type1.set_calc_collation_type(type1.get_collation_type());
-    type1.set_calc_collation_level(type1.get_collation_level());
-    type2.set_calc_type(common::ObVarcharType);
-    type2.set_calc_collation_type(type2.get_collation_type());
-    type2.set_calc_collation_level(type2.get_collation_level());
-    type.set_varbinary();
-    type.set_length(type1.get_length() * mbmaxlen);
-    type.set_collation_level(CS_LEVEL_COERCIBLE);
-  }
-  return ret;
+  return calc_encode_decode_type(type, type1, type2);
 }
 
 int ObExprDecode::eval_decode(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &res) {

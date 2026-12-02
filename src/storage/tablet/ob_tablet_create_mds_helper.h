@@ -112,7 +112,6 @@ private:
   static bool is_pure_data_tablets(const obcall::ObCreateTabletInfo &info);
   static bool is_mixed_tablets(const obcall::ObCreateTabletInfo &info);
   static bool is_pure_aux_tablets(const obcall::ObCreateTabletInfo &info);
-  static bool is_bind_hidden_tablets(const obcall::ObCreateTabletInfo &info);
   static int check_pure_data_or_mixed_tablets_info(
       const obcall::ObCreateTabletInfo &info,
       bool &valid);

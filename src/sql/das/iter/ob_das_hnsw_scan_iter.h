@@ -498,7 +498,6 @@ private:
                                        int &brute_cnt,
                                        bool is_vectorized,
                                        int64_t batch_row_count);
-  int build_extra_info_range(const ObNewRange &range, const ObNewRange *&const_extra_range);
 private:
   static const uint64_t MAX_VSAG_QUERY_RES_SIZE = 16384;
   static const uint64_t VSAG_MAX_EF_SEARCH = 160000;

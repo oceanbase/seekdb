@@ -111,10 +111,6 @@ public:
       const blocksstable::ObSSTable *sstable,
       const int64_t report_version,
       ObTabletReportStatus &report_status);
-  static int update_meta_last_persisted_committed_tablet_status(
-    const ObTabletTxMultiSourceDataUnit &tx_data,
-    const share::SCN &create_commit_scn,
-    ObTabletCreateDeleteMdsUserData &last_persisted_committed_tablet_status);
 public:
   TO_STRING_KV(K_(version),
                K_(tablet_id),

@@ -18,7 +18,6 @@
 #include "ob_array_type.h"
 #include "lib/ob_errno.h"
 #include "ob_map_type.h"
-#include <map>
 
 namespace oceanbase {
 namespace common {
@@ -97,18 +96,7 @@ int ObMapType::get_data_binary(char *res_buf, int64_t buf_len)
 
 int ObMapType::init(ObString &raw_data)
 {
-  int ret = OB_SUCCESS;
-  char *raw_str = raw_data.ptr();
-  if (raw_data.length() < sizeof(length_)) {
-    ret = OB_ERR_UNEXPECTED;
-    OB_LOG(WARN, "raw data len is invalid", K(ret), K(raw_data.length()));
-  } else {
-    length_ = *reinterpret_cast<uint32_t *>(raw_str);
-    ObString data_str(raw_data.length() - sizeof(length_), raw_data.ptr() + sizeof(length_));
-    if (OB_FAIL(init(length_, data_str))) {
-    }
-  }
-  return ret;
+  return init_length_prefixed(raw_data, length_);
 }
 
 int ObMapType::init(uint32_t length, ObString &data_binary)
@@ -244,28 +232,6 @@ int ObMapType::clone_empty(ObIAllocator &alloc, ObIArrayType *&output, bool read
   return ret;
 }
 
-#define CALC_KEY_IDX(Element_Type, Get_Func)                                                      \
-  std::map<Element_Type, uint32_t> idx_map;                                                       \
-  if (OB_ISNULL(keys_)) {                                                                         \
-    ret = OB_ERR_NULL_VALUE;                                                                      \
-    LOG_WARN("key array is null", K(ret));                                                        \
-  }                                                                                               \
-  for (uint32_t i = 0; i < keys_->size() && OB_SUCC(ret); i++) {                                  \
-    ObObj elem_obj;                                                                               \
-    if (keys_->is_null(i)) {                                                                      \
-      idx_arr[0] = i;                                                                             \
-      idx_count = 1;                                                                              \
-    } else if (OB_FAIL(keys_->elem_at(i, elem_obj))) {                                            \
-      LOG_WARN("failed to get element", K(ret), K(i));                                            \
-    } else {                                                                                      \
-      idx_map[elem_obj.Get_Func()] = i;                                                           \
-    }                                                                                             \
-  }                                                                                               \
-  std::map<Element_Type, uint32_t>::iterator it = idx_map.begin();                                \
-  for (; it != idx_map.end() && OB_SUCC(ret); ++it) {                                             \
-    idx_arr[idx_count++] = it->second;                                                            \
-  }
-
 int ObMapType::distinct(ObIAllocator &alloc, ObIArrayType *&output) const
 {
   int ret = OB_SUCCESS;
@@ -290,57 +256,27 @@ int ObMapType::distinct(ObIAllocator &alloc, ObIArrayType *&output) const
     } else if (OB_ISNULL(idx_arr = static_cast<uint32_t *>(alloc.alloc(length_ * sizeof(uint32_t))))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else {
-      switch (key_elem_type->basic_meta_.get_obj_type()) {
-        case ObNullType: {
-          ret = OB_ERR_UNEXPECTED;
-          break;
+      auto collect = [&](auto &key_indexes, auto get_key) {
+        int ret = OB_SUCCESS;
+        if (OB_ISNULL(keys_)) {
+          ret = OB_ERR_NULL_VALUE;
+          LOG_WARN("key array is null", K(ret));
         }
-        case ObTinyIntType: {
-          CALC_KEY_IDX(int8_t, get_tinyint);
-          break;
+        for (uint32_t i = 0; i < keys_->size() && OB_SUCC(ret); i++) {
+          ObObj elem_obj;
+          if (keys_->is_null(i)) {
+            idx_arr[0] = i;
+            idx_count = 1;
+          } else if (OB_FAIL(keys_->elem_at(i, elem_obj))) {
+            LOG_WARN("failed to get element", K(ret), K(i));
+          } else {
+            key_indexes[get_key(elem_obj)] = i;
+          }
         }
-        case ObSmallIntType: {
-          CALC_KEY_IDX(int16_t, get_smallint);
-          break;
-        }
-        case ObInt32Type: {
-          CALC_KEY_IDX(int32_t, get_int32);
-          break;
-        }
-        case ObIntType: {
-          CALC_KEY_IDX(int64_t, get_int);
-          break;
-        }
-        case ObUTinyIntType: {
-          CALC_KEY_IDX(uint8_t, get_utinyint);
-          break;
-        }
-        case ObUSmallIntType: {
-          CALC_KEY_IDX(uint16_t, get_usmallint);
-          break;
-        }
-        case ObUInt32Type: {
-          CALC_KEY_IDX(uint32_t, get_uint32);
-          break;
-        }
-        case ObUInt64Type: {
-          CALC_KEY_IDX(uint64_t, get_uint64);
-          break;
-        }
-        case ObUFloatType:
-        case ObFloatType: {
-          CALC_KEY_IDX(float, get_float);
-          break;
-        }
-        case ObUDoubleType:
-        case ObDoubleType: {
-          CALC_KEY_IDX(double, get_double);
-          break;
-        }
-        default: {
-          ret = OB_NOT_SUPPORTED;
-        }
-      } // end switch
+        return ret;
+      };
+      ret = map_detail::collect_numeric_key_indexes<ObObj>(
+          key_elem_type->basic_meta_.get_obj_type(), idx_arr, idx_count, collect);
     }
 
     for (int i = 0; i < idx_count && OB_SUCC(ret); i++) {

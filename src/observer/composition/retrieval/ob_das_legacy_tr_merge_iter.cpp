@@ -18,6 +18,7 @@
 #include "observer/composition/retrieval/ob_das_legacy_tr_merge_iter.h"
 #include "sql/das/iter/ob_das_scan_iter.h"
 #include "sql/das/iter/ob_das_text_retrieval_eval_node.h"
+#include "rust/sql_parser.h"
 #include "sql/das/iter/sparse_retrieval/ob_das_text_retrieval_engine.h"
 #include "sql/das/ob_das_ir_define.h"
 
@@ -570,7 +571,8 @@ int ObDASLegacyTRMergeIter::set_children_iter_rangekey()
     ObNewRange inv_idx_scan_range;
     const int64_t dim_iter_cnt = taat_mode_ ? 1 : query_tokens_.count();
     for (int64_t i = 0; OB_SUCC(ret) && i < dim_iter_cnt; ++i) {
-      if (OB_FAIL(gen_inv_idx_scan_default_range(query_tokens_[i], inv_idx_scan_range))) {
+      if (OB_FAIL(ir_ctdef_->build_inv_idx_token_range(
+          mem_context_->get_arena_allocator(), query_tokens_[i], inv_idx_scan_range))) {
       } else if (ir_ctdef_->need_inv_idx_agg()
           && OB_FAIL(inv_agg_params_[i]->key_ranges_.push_back(inv_idx_scan_range))) {
       } else if (FALSE_IT(inv_idx_scan_range.group_idx_ = group_idx)) {
@@ -612,7 +614,8 @@ int ObDASLegacyTRMergeIter::set_children_iter_rangekey(const common::ObIArray<st
     const int64_t dim_iter_cnt = taat_mode_ ? 1 : query_tokens_.count();
     for (int64_t i = 0; OB_SUCC(ret) && i < dim_iter_cnt; ++i) {
       for (int64_t j = 0; OB_SUCC(ret) && j < batch_size; ++j) {
-        if (OB_FAIL(gen_inv_idx_scan_one_range(query_tokens_[i],
+        if (OB_FAIL(ir_ctdef_->build_inv_idx_doc_range(
+          mem_context_->get_arena_allocator(), query_tokens_[i],
                                                virtual_rangekeys.at(j).first,
                                                inv_idx_scan_range))) {
         } else if (FALSE_IT(inv_idx_scan_range.group_idx_ = group_idx)) {
@@ -621,7 +624,8 @@ int ObDASLegacyTRMergeIter::set_children_iter_rangekey(const common::ObIArray<st
       }
 
       if (!ir_ctdef_->need_inv_idx_agg()) {
-      } else if (OB_FAIL(gen_inv_idx_scan_default_range(query_tokens_[i], inv_idx_scan_range))) {
+      } else if (OB_FAIL(ir_ctdef_->build_inv_idx_token_range(
+          mem_context_->get_arena_allocator(), query_tokens_[i], inv_idx_scan_range))) {
       } else if (OB_FAIL(inv_agg_params_[i]->key_ranges_.push_back(inv_idx_scan_range))) {
       }
     }
@@ -631,66 +635,6 @@ int ObDASLegacyTRMergeIter::set_children_iter_rangekey(const common::ObIArray<st
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(static_cast<ObSRLookupIter *>(sparse_retrieval_iter_)
       ->set_hints(virtual_rangekeys, batch_size))) {
-  }
-  return ret;
-}
-
-int ObDASLegacyTRMergeIter::gen_inv_idx_scan_default_range(const ObString &query_token, ObNewRange &scan_range)
-{
-  int ret = OB_SUCCESS;
-  void *buf = nullptr;
-  ObObj *obj_ptr = nullptr;
-  common::ObArenaAllocator &ctx_alloc = mem_context_->get_arena_allocator();
-  constexpr int64_t obj_cnt = INV_IDX_ROWKEY_COL_CNT * 2;
-  ObObj tmp_obj;
-  tmp_obj.set_string(ObVarcharType, query_token);
-  // We need to ensure collation type / level between query text and token column is compatible
-  tmp_obj.set_meta_type(ir_ctdef_->search_text_->obj_meta_);
-
-  if (OB_ISNULL(buf = ctx_alloc.alloc(sizeof(ObObj) * obj_cnt))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (OB_ISNULL(obj_ptr = new (buf) ObObj[obj_cnt])) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(ob_write_obj(ctx_alloc, tmp_obj, obj_ptr[0]))) {
-  } else if (OB_FAIL(ob_write_obj(ctx_alloc, tmp_obj, obj_ptr[2]))) {
-  } else {
-    obj_ptr[1].set_min_value();
-    obj_ptr[3].set_max_value();
-    ObRowkey start_key(obj_ptr, INV_IDX_ROWKEY_COL_CNT);
-    ObRowkey end_key(&obj_ptr[2], INV_IDX_ROWKEY_COL_CNT);
-    common::ObTableID inv_table_id = ir_ctdef_->get_inv_idx_scan_ctdef()->ref_table_id_;
-    scan_range.table_id_ = inv_table_id;
-    scan_range.start_key_.assign(obj_ptr, INV_IDX_ROWKEY_COL_CNT);
-    scan_range.end_key_.assign(&obj_ptr[2], INV_IDX_ROWKEY_COL_CNT);
-    scan_range.border_flag_.set_inclusive_start();
-    scan_range.border_flag_.set_inclusive_end();
-  }
-  return ret;
-}
-
-int ObDASLegacyTRMergeIter::gen_inv_idx_scan_one_range(const ObString &query_token, const ObDocIdExt &doc_id, ObNewRange &scan_range)
-{
-  int ret = OB_SUCCESS;
-  void *buf = nullptr;
-  ObObj *obj_ptr = nullptr;
-  common::ObArenaAllocator &ctx_alloc = mem_context_->get_arena_allocator();
-  constexpr int64_t obj_cnt = INV_IDX_ROWKEY_COL_CNT;
-  ObObj tmp_obj;
-  tmp_obj.set_string(ObVarcharType, query_token);
-  // We need to ensure collation type / level between query text and token column is compatible
-  tmp_obj.set_meta_type(ir_ctdef_->search_text_->obj_meta_);
-
-  if (OB_ISNULL(buf = ctx_alloc.alloc(sizeof(ObObj) * obj_cnt))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (OB_ISNULL(obj_ptr = new (buf) ObObj[obj_cnt])) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(ob_write_obj(ctx_alloc, tmp_obj, obj_ptr[0]))) {
-  } else if (OB_FAIL(doc_id.get_datum().to_obj(obj_ptr[1], ir_ctdef_->inv_scan_domain_id_col_->obj_meta_))) {
-  } else {
-    ObRowkey row_key(obj_ptr, obj_cnt);
-    common::ObTableID inv_table_id = ir_ctdef_->get_inv_idx_scan_ctdef()->ref_table_id_;
-    if (OB_FAIL(scan_range.build_range(inv_table_id, row_key))) {
-    }
   }
   return ret;
 }
@@ -1060,44 +1004,20 @@ int ObDASLegacyTRMergeIter::build_query_tokens(const ObDASIRScanCtDef *ir_ctdef,
     } else if (OB_FAIL(ObCharset::tolower(cs_type, search_text_string, str_dest, alloc))){
     }
 
-    void *buf = nullptr;
-    FtsParserResult *fts_parser;
-    if (OB_FAIL(ret)) {
-    } else if (OB_ISNULL(buf = (&alloc)->alloc(sizeof(FtsParserResult)))) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else {
-      fts_parser = static_cast<FtsParserResult *>(buf);
-    }
-
-    if (OB_FAIL(ret)) {
-    } else if (OB_ISNULL(buf = (&alloc)->alloc(str_dest.length() + 1))) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else {
-      MEMSET(buf, 0, str_dest.length() + 1);
-      MEMCPY(buf, str_dest.ptr(), str_dest.length());
-    }
-
-    if (OB_FAIL(ret)) {
-    } else if (FALSE_IT(fts_parse_docment(static_cast<char *>(buf), str_dest.length(), &alloc, fts_parser))) {
-    } else if (FTS_OK != fts_parser->ret_) {
-      if (FTS_ERROR_MEMORY == fts_parser->ret_) {
-        ret = OB_ALLOCATE_MEMORY_FAILED;
-      } else if (FTS_ERROR_SYNTAX == fts_parser->ret_) {
+    if (OB_SUCC(ret)) {
+      const auto parsed = peg::parse_search_query(rust::Slice<const uint8_t>(
+          reinterpret_cast<const uint8_t *>(str_dest.ptr()), str_dest.length()));
+      if (!parsed->error().empty()) {
         ret = OB_ERR_PARSER_SYNTAX;
-      } else if (FTS_ERROR_OTHER == fts_parser->ret_) {
-        ret = OB_ERR_UNEXPECTED;
-      }
-    } else if (OB_ISNULL(fts_parser->root_)) {
-      // do nothing
-    } else {
-      FtsNode *node = fts_parser->root_;
-      ObFtsEvalNode *parant_node =nullptr;
-      hash::ObHashMap<ObString, int32_t> tokens_map;
-      const int64_t ft_word_bkt_cnt = MAX(search_text_string.length() / 10, 2);
-      if (OB_FAIL(tokens_map.create(ft_word_bkt_cnt, common::ObMemAttr("FTWordMap")))) {
-      } else if (OB_FAIL(ObFtsEvalNode::fts_boolean_node_create(parant_node, node, cs_type, alloc, query_tokens, tokens_map, has_duplicate_boolean_tokens))) {
-      } else {
-        root_node = parant_node;
+      } else if (!parsed->root().children().empty()) {
+        ObFtsEvalNode *parant_node =nullptr;
+        hash::ObHashMap<ObString, int32_t> tokens_map;
+        const int64_t ft_word_bkt_cnt = MAX(search_text_string.length() / 10, 2);
+        if (OB_FAIL(tokens_map.create(ft_word_bkt_cnt, common::ObMemAttr("FTWordMap")))) {
+        } else if (OB_FAIL(ObFtsEvalNode::fts_boolean_node_create(parant_node, parsed->root(), cs_type, alloc, query_tokens, tokens_map, has_duplicate_boolean_tokens))) {
+        } else {
+          root_node = parant_node;
+        }
       }
     }
   } else {

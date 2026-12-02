@@ -15,6 +15,7 @@
  */
 
 #define USING_LOG_PREFIX SQL_ENG
+#include "sql/engine/expr/cast_type_descriptor.h"
 #include "sql/engine/expr/ob_expr_cast.h"
 #include "sql/engine/expr/ob_datum_cast.h"
 #include "share/geo/ob_geometry_cast.h"
@@ -22,7 +23,6 @@
 #include "sql/engine/subquery/ob_subplan_filter_op.h"
 #include "sql/pl/ob_pl_resolver.h"
 
-// from sql_parser_base.h
 #define DEFAULT_STR_LENGTH -1
 
 namespace oceanbase
@@ -404,7 +404,7 @@ int ObExprCast::calc_result_type2(ObExprResType &type,
             && 0 == dst_type.get_precision()) {
           // MySql:cast (1 as decimal(0)) = cast(1 as decimal)
           // Use the compatibility-mode default precision for number casts.
-          type.set_precision(ObAccuracy::DDL_DEFAULT_ACCURACY2[0][ObNumberType].get_precision());
+          type.set_precision(ObAccuracy::DDL_DEFAULT_ACCURACY[ObNumberType].get_precision());
         } else if ((ObIntTC == dst_type.get_type_class() || ObUIntTC == dst_type.get_type_class())
                    && dst_type.get_precision() <= 0) {
           // for int or uint , the precision = len
@@ -417,7 +417,7 @@ int ObExprCast::calc_result_type2(ObExprResType &type,
             type.set_precision(static_cast<int16_t>(len));
           }
         } else if (ObYearType == dst_type.get_type()) {
-          ObAccuracy acc = ObAccuracy::DDL_DEFAULT_ACCURACY2[0][dst_type.get_type()];
+          ObAccuracy acc = ObAccuracy::DDL_DEFAULT_ACCURACY[dst_type.get_type()];
           type.set_accuracy(acc);
           if (type1.is_decimal_int() && acc.precision_ < type1.get_precision()) {
             acc.precision_ = type1.get_precision();
@@ -484,9 +484,8 @@ int ObExprCast::calc_result_type2(ObExprResType &type,
           if (ob_is_geometry_tc(dst_type.get_type())) {
             ObCastMode cast_mode = cast_raw_expr->get_cast_mode();
             const ObObj &param = type2.get_param();
-            ParseNode parse_node;
-            parse_node.value_ = param.get_int();
-            ObGeoType geo_type = static_cast<ObGeoType>(parse_node.int16_values_[OB_NODE_CAST_GEO_TYPE_IDX]);
+            CastTypeDescriptor type_descriptor(param.get_int());
+            ObGeoType geo_type = static_cast<ObGeoType>(type_descriptor.geometry_type());
             if (OB_FAIL(ObGeoCastUtils::set_geo_type_to_cast_mode(geo_type, cast_mode))) {
             } else {
               cast_raw_expr->set_cast_mode(cast_mode);
@@ -537,15 +536,14 @@ int ObExprCast::get_cast_type(const bool enable_decimal_int,
     LOG_WARN("cast param type is unexpected", K(param_type2));
   } else {
     const ObObj &param = param_type2.get_param();
-    ParseNode parse_node;
-    parse_node.value_ = param.get_int();
-    ObObjType obj_type = static_cast<ObObjType>(parse_node.int16_values_[OB_NODE_CAST_TYPE_IDX]);
+    CastTypeDescriptor type_descriptor(param.get_int());
+    ObObjType obj_type = static_cast<ObObjType>(type_descriptor.type());
     bool is_explicit_cast = CM_IS_EXPLICIT_CAST(cast_mode);
-    dst_type.set_collation_type(static_cast<ObCollationType>(parse_node.int16_values_[OB_NODE_CAST_COLL_IDX]));
+    dst_type.set_collation_type(static_cast<ObCollationType>(type_descriptor.collation()));
     dst_type.set_type(obj_type);
     int64_t maxblen = ObCharset::CharConvertFactorNum;
     if (ob_is_string_type(obj_type)) {
-      dst_type.set_full_length(parse_node.int32_values_[OB_NODE_CAST_C_LEN_IDX], param_type2.get_accuracy().get_length_semantics());
+      dst_type.set_full_length(type_descriptor.length(), param_type2.get_accuracy().get_length_semantics());
       if (is_explicit_cast && !dst_type.is_binary() && !dst_type.is_varbinary()) {
         if (dst_type.get_length() > OB_MAX_CAST_CHAR_VARCHAR_LENGTH && dst_type.get_length() <= OB_MAX_CAST_CHAR_TEXT_LENGTH) {
           dst_type.set_type(ObTextType);
@@ -563,8 +561,8 @@ int ObExprCast::get_cast_type(const bool enable_decimal_int,
       dst_type.set_udt_id(param_type2.get_udt_id());
       if (ob_is_collection_sql_type(obj_type)) {
         // recover subschema id
-        dst_type.set_cs_type(static_cast<ObCollationType>(parse_node.int16_values_[OB_NODE_CAST_COLL_IDX]));
-        dst_type.set_cs_level(static_cast<ObCollationLevel>(parse_node.int16_values_[OB_NODE_CAST_CS_LEVEL_IDX]));
+        dst_type.set_cs_type(static_cast<ObCollationType>(type_descriptor.collation()));
+        dst_type.set_cs_level(static_cast<ObCollationLevel>(type_descriptor.collation_level()));
       }
     } else if (ob_is_json(obj_type)) {
       dst_type.set_collation_type(CS_TYPE_UTF8MB4_BIN);
@@ -572,15 +570,15 @@ int ObExprCast::get_cast_type(const bool enable_decimal_int,
       dst_type.set_collation_type(CS_TYPE_BINARY);
       dst_type.set_collation_level(CS_LEVEL_IMPLICIT);
     } else if (ObNumberType == obj_type) {
-      dst_type.set_precision(parse_node.int16_values_[OB_NODE_CAST_N_PREC_IDX]);
-      dst_type.set_scale(parse_node.int16_values_[OB_NODE_CAST_N_SCALE_IDX]);
+      dst_type.set_precision(type_descriptor.precision());
+      dst_type.set_scale(type_descriptor.scale());
       if (enable_decimal_int && CM_IS_EXPLICIT_CAST(cast_mode)) {
         // in mysql mode, if cast is explicit, change dst type from NumberType to DecimalIntType
         dst_type.set_type(ObDecimalIntType);
       }
     } else {
-      dst_type.set_precision(parse_node.int16_values_[OB_NODE_CAST_N_PREC_IDX]);
-      dst_type.set_scale(parse_node.int16_values_[OB_NODE_CAST_N_SCALE_IDX]);
+      dst_type.set_precision(type_descriptor.precision());
+      dst_type.set_scale(type_descriptor.scale());
     }
     if (OB_SUCC(ret) && CM_IS_EXPLICIT_CAST(cast_mode)) {
       if (type_ctx.enable_mysql_compatible_dates()) {
@@ -616,7 +614,7 @@ int ObExprCast::cg_expr(ObExprCGCtx &op_cg_ctx,
   ObScale in_scale = rt_expr.args_[0]->datum_meta_.scale_;
   if (ob_is_integer_type(in_type)) {
     in_scale = 0;
-    in_prec = ObAccuracy::MAX_ACCURACY2[0][in_type].get_precision();
+    in_prec = ObAccuracy::MAX_ACCURACY[in_type].get_precision();
   }
   // suppose we have (P1, S1) -> (P2, S2)
   // if S2 > S1 && P1 + S2 - S1 <= P2, sizeof(result_type) is wide enough to store result value
@@ -706,27 +704,6 @@ DEF_SET_LOCAL_SESSION_VARS(ObExprCast, raw_expr) {
     }
   }
   return ret;
-}
-
-OB_DEF_SERIALIZE(ObExprCast)
-{
-  int ret = OB_SUCCESS;
-  ret = ObExprOperator::serialize_(buf, buf_len, pos);
-  return ret;
-}
-
-OB_DEF_DESERIALIZE(ObExprCast)
-{
-  int ret = OB_SUCCESS;
-  ret = ObExprOperator::deserialize_(buf, data_len, pos);
-  return ret;
-}
-
-OB_DEF_SERIALIZE_SIZE(ObExprCast)
-{
-  int64_t len = 0;
-  len = ObExprOperator::get_serialize_size_();
-  return len;
 }
 
 }

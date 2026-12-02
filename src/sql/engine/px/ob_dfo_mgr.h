@@ -46,10 +46,6 @@ public:
   virtual int get_ready_dfo(ObDfo *&dfo) const; // Only used for single-layer dfo scheduling
   // Can be selected for the upcoming scheduling queue DFO
   virtual int get_ready_dfos(common::ObIArray<ObDfo *> &dfos) const;
-  // Already selected DFO to be scheduled in the queue
-  virtual int get_active_dfos(common::ObIArray<ObDfo *> &dfos) const;
-  // Already scheduled DFO
-  virtual int get_scheduled_dfos(ObIArray<ObDfo*> &dfos) const;
   // Already scheduled, but not yet completed DFO
   virtual int get_running_dfos(ObIArray<ObDfo*> &dfos) const;
 

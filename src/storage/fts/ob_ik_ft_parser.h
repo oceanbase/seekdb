@@ -110,14 +110,13 @@ private:
   DISABLE_COPY_ASSIGN(ObIKFTParser);
 };
 
-class ObIKFTParserDesc final : public ObIFTParserDesc
+class ObIKFTParserDesc final : public LowercaseWordGroupParserDesc
 {
 public:
   ObIKFTParserDesc() {}
   virtual ~ObIKFTParserDesc() = default;
   virtual int segment(ObFTParserParam *param, ObITokenIterator *&iter) const override;
   virtual void free_token_iter(ObFTParserParam *param, ObITokenIterator *&iter) const override;
-  virtual int get_add_word_flag(ObAddWordFlag &flag) const override;
 };
 
 } //  namespace storage

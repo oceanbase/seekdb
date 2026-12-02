@@ -377,11 +377,6 @@ private:
   bool is_big_table_;
   int64_t sample_big_table_rown_cnt_;
   ObString table_clause_;
-  //following members will be used for dynamic sampling join in the future
-  //ObString join_type_;
-  //ObString join_conditions_;
-  //int64_t micro_total_count2_;
-  //bool is_left_sample_;
 };
 
 class ObDynamicSamplingUtils
@@ -445,34 +440,6 @@ private:
 
 }
 ;
-
-
-// struct ObOptDSJoinParam {
-//   ObOptDSJoinParam() :
-//     left_table_param_(),
-//     right_table_param_(),
-//     join_type_(UNKNOWN_JOIN),
-//     max_ds_timeout_(0),
-//     join_conditions_(NULL)
-//   {}
-
-//   bool is_valid() const { return left_table_param_.is_valid() &&
-//                                  right_table_param_.is_valid() &&
-//                                  join_type_ != UNKNOWN_JOIN &&
-//                                  max_ds_timeout_ > 0 &&
-//                                  join_conditions_ != NULL; }
-//   ObOptDSBaseParam left_table_param_;
-//   ObOptDSBaseParam right_table_param_;
-//   ObJoinType join_type_;
-//   int64_t max_ds_timeout_;
-//   const ObIArray<ObRawExpr*> *join_conditions_;
-
-//   TO_STRING_KV(K(left_table_param_),
-//                K(right_table_param_),
-//                K(join_type_),
-//                K(max_ds_timeout_),
-//                KPC(join_conditions_));
-// };
 
 }  // end of namespace common
 }  // end of namespace oceanbase

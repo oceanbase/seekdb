@@ -31,16 +31,7 @@ public:
   ObExprNotEqual();
   explicit  ObExprNotEqual(common::ObIAllocator &alloc);
   virtual ~ObExprNotEqual() {};
-  virtual int calc_result_type2(ObExprResType &type,
-                                ObExprResType &type1,
-                                ObExprResType &type2,
-                                common::ObExprTypeCtx &type_ctx) const;
 
-  virtual int cg_expr(ObExprCGCtx &expr_cg_ctx, const ObRawExpr &raw_expr,
-              ObExpr &rt_expr) const override
-  {
-    return ObRelationalExprOperator::cg_expr(expr_cg_ctx, raw_expr, rt_expr);
-  }
 
 private:
   DISALLOW_COPY_AND_ASSIGN(ObExprNotEqual);

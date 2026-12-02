@@ -144,7 +144,6 @@ int ObMdsTableMgr::flush(SCN recycle_scn, bool need_freeze)
   int ret = OB_SUCCESS;
   MdsTableFreezeGuard freeze_guard;
   freeze_guard.init(this);
-  int64_t flushed_table_cnt = 0;
   MdsTableHandle *flushing_mds_table = nullptr;
   share::SCN max_consequent_callbacked_scn;
   FlusherForSome order_flusher_for_some;

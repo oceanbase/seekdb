@@ -42,9 +42,7 @@ _SQL_RUNTIME_ONLY_SHARE_DEPS = [
     "//src/share:cluster_topology",
     "//src/share:compaction_runtime",
     "//src/share:config_value_support",
-    "//src/share:device_manager_interface",
     "//src/share:diagnostics",
-    "//src/share:external_storage",
     "//src/share:geo_visitors",
     "//src/share:roaringbitmap",
     "//src/share:schema_persistence",
@@ -61,8 +59,6 @@ _SQL_PRIVATE_HEADER_SHARE_DEPS = [
     "//src/share:config_parser_interface",
     "//src/share:geo_algorithms",
     "//src/share:geo_serialization",
-    "//src/share:sequence_option",
-    "//src/share:sequence_runtime",
     "//src/share:sql_persistence_support",
     "//src/share:vector",
 ]
@@ -116,21 +112,15 @@ _SQL_RUNTIME_NON_SHARE_DEPS = [
 _SQL_SEMANTIC_HEADER_PREFIXES = [
     "engine/prepare/",
     "optimizer/",
-    "parser/",
     "resolver/prepare/",
 ]
-
-
-_SQL_RETRIEVAL_COMPOSITION_HEADERS = headers_outside(
-    SQL_COMPOSITION_HEADERS,
-    ["parser/"],
-)
 
 
 # C++ sources include these table files textually. Their non-header extension
 # requires an explicit CcInfo owner.
 cc_library(
     name = "_textual_sql_map_inputs",
+    includes = [".."],
     textual_hdrs = glob(["**/*.map"]),
     visibility = ["//src/sql:__subpackages__"],
 )
@@ -140,6 +130,7 @@ cc_library(
 # targets; no implementation target is pulled into this interface.
 cc_library(
     name = "sql_runtime_interface",
+    includes = [".."],
     hdrs = headers_outside(
         SQL_PUBLIC_HEADER_ROOTS,
         _SQL_SEMANTIC_HEADER_PREFIXES,
@@ -152,7 +143,7 @@ cc_library(
         "//rust:compression_headers",
         "//rust:config_headers",
         "//src/sql/optimizer:optimizer_public_headers",
-        "//src/sql/parser:parser_public_headers",
+        "//rust:sql_parser_headers",
         "//src/sql/resolver/prepare:resolver_prepare_public_headers",
     ],
     implementation_deps = [
@@ -173,11 +164,12 @@ cc_library(
 # the rest of SQL's implementation headers remain SQL-private.
 cc_library(
     name = "sql_retrieval_composition_headers",
-    hdrs = _SQL_RETRIEVAL_COMPOSITION_HEADERS,
+    includes = [".."],
+    hdrs = SQL_COMPOSITION_HEADERS,
     deps = [
         ":sql_runtime_interface",
         "//src/sql/optimizer:optimizer_internal_headers",
-        "//src/sql/parser:retrieval_composition_parser_headers",
+        "//rust:sql_parser_headers",
     ],
     tags = ["manual"],
     visibility = ["//src/observer:__pkg__"],
@@ -187,6 +179,7 @@ cc_library(
 # Submodule header owners are visible only through this SQL-internal seam.
 cc_library(
     name = "sql_runtime_internal_headers",
+    includes = [".."],
     hdrs = glob(
         ["**/*.h", "**/*.ipp", "**/*.def"],
         allow_empty = True,
@@ -198,7 +191,6 @@ cc_library(
         "//rust:config_headers",
         "//src/sql/engine/prepare:engine_prepare_internal_headers",
         "//src/sql/optimizer:optimizer_internal_headers",
-        "//src/sql/parser:parser_internal_headers",
         "//src/sql/resolver/prepare:resolver_prepare_internal_headers",
     ],
     implementation_deps = _SQL_PRIVATE_HEADER_SHARE_DEPS,
@@ -226,13 +218,14 @@ _SQL_RUNTIME_IMPLEMENTATION_DEPS = [
     "//rust:compression_headers",
     "//rust:config_headers",
     "//rust:json",
+    "//src/share:local_ddl_serial_call",
     "//src/share:math_compat",
+    "//rust:sql_parser_headers",
     ":_textual_sql_map_inputs",
     ":sql_runtime_interface",
     ":sql_runtime_internal_headers",
     "//src/sql/engine/prepare:engine_prepare",
     "//src/sql/optimizer:optimizer",
-    "//src/sql/parser:sql_parser_driver",
     "//src/sql/resolver/prepare:resolver_prepare",
 ] + _SQL_RUNTIME_NON_SHARE_DEPS
 
@@ -255,7 +248,6 @@ grouped_unity_cc_library(
         "//src/oblib:oblib_io_primitives",
         "//src/oblib:oblib_memory_primitives",
         "//src/oblib:oblib_mysql_protocol",
-        "//src/oblib:oblib_restore",
         "//src/oblib:oblib_rpc",
         "//src/oblib:oblib_vector",
     ] + [
@@ -264,7 +256,6 @@ grouped_unity_cc_library(
         "//src/share:ai_endpoint_interface",
         "//src/share:autoincrement_runtime",
         "//src/share:cache",
-        "//src/share:catalog_access",
         "//src/share:cluster_topology",
         "//src/share:cluster_version_interface",
         "//src/share:collection_types",
@@ -275,23 +266,20 @@ grouped_unity_cc_library(
         "//src/share:ddl_coordination",
         "//src/share:ddl_protocol",
         "//src/share:debug_sync_interface",
-        "//src/share:device_manager_interface",
         "//src/share:diagnostics",
         "//src/share:error_codes",
         "//src/share:est_row_count_record",
         "//src/share:execution_contracts",
-        "//src/share:external_storage",
         "//src/share:geo_algorithms",
         "//src/share:geo_cast_interface",
         "//src/share:geo_serialization",
         "//src/share:geo_types",
         "//src/share:geo_visitors",
         "//src/share:interrupt_runtime",
-        "//src/share:io",
+        "//src/share:io_request",
         "//src/share:json_access",
         "//src/share:lob_runtime",
         "//src/share:memory_support",
-        "//src/share:module_data_protocol",
         "//src/share:object_cast",
         "//src/share:object_cast_runtime_interface",
         "//src/share:pl_integer_type",
@@ -307,12 +295,9 @@ grouped_unity_cc_library(
         "//src/share:schema_registry",
         "//src/share:scn_interface",
         "//src/share:runtime_foundation",
-        "//src/share:sequence_option",
-        "//src/share:sequence_runtime",
         "//src/share:sql_persistence_support",
         "//src/share:srs_provider_interface",
         "//src/share:statement_type",
-        "//src/share:storage_cache_policy",
         "//src/share:system_variable_metadata",
         "//src/share:table_access_runtime",
         "//src/share:table_load_protocol",
@@ -322,7 +307,6 @@ grouped_unity_cc_library(
         "//src/share:tenant_role_transition_interface",
         "//src/share:tenant_runtime",
         "//src/share:timezone_runtime",
-        "//src/share:unit_topology",
         "//src/share:utility_types",
         "//src/share:vector",
         "//src/share:worker_runtime",
@@ -348,11 +332,9 @@ grouped_unity_cc_library(
         "//src/oblib:oblib_foundation",
         "//src/oblib:oblib_memory_primitives",
         "//src/oblib:oblib_mysql_protocol",
-        "//src/oblib:oblib_restore",
         "//src/oblib:oblib_rpc",
     ] + [
         "//src/share:autoincrement_runtime",
-        "//src/share:catalog_access",
         "//src/share:cluster_version_interface",
         "//src/share:collection_types",
         "//src/share:config",
@@ -415,7 +397,6 @@ grouped_unity_cc_library(
     visibility = ["//src/observer:__pkg__"],
 )
 
-# Complete checked-in SQL object closure except generated server-parser objects.
 cc_library(
     name = "sql_objects",
     implementation_deps = [
@@ -428,9 +409,22 @@ cc_library(
 )
 
 cc_library(
-    name = "file_sql_test_headers",
+    name = "file_scan_test_support",
     testonly = True,
-    hdrs = ["engine/basic/ob_file_scan_utils.h"],
-    deps = [":sql_runtime_interface"],
+    srcs = [
+        "engine/basic/ob_file_scan_utils.cpp",
+        "engine/basic/ob_parquet_reader.cpp",
+    ],
+    hdrs = [
+        "engine/basic/ob_file_scan_utils.h",
+        "engine/basic/ob_parquet_reader.h",
+    ],
+    includes = [".."],
+    deps = [
+        ":sql_runtime_interface",
+        "//src/oblib:oblib_base",
+        "//src/oblib:oblib_common",
+        "//src/share:error_codes",
+    ],
     visibility = ["//unittest/sql:__pkg__"],
 )

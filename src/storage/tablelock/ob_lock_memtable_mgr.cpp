@@ -54,10 +54,7 @@ void ObLockMemtableMgr::destroy()
     LOG_ERROR("ref cnt is NOT 0", K(ret), K(ref_cnt), KPC(this));
   }
 
-  MemMgrWLockGuard lock_guard(lock_);
-  reset_tables();
-  freezer_ = NULL;
-  is_inited_ = false;
+  reset_memtable_state();
 }
 
 int ObLockMemtableMgr::init(
@@ -165,7 +162,6 @@ int ObLockMemtableMgr::release_head_memtable_(storage::ObIMemtable *imemtable,
                                               const bool force)
 {
   int ret = OB_SUCCESS;
-  int tmp_ret = OB_SUCCESS;
 
   LOG_INFO("lock memtable mgr release head memtable", KP(imemtable), K(force));
   ObLockMemtable *memtable = static_cast<ObLockMemtable *>(imemtable);

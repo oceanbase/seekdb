@@ -141,11 +141,7 @@ public:
 
 private:
   const int64_t MAX_DIAGNOSE_NUM = 3;
-#ifdef ERRSIM
-  const int64_t DIAGNOSE_PROCESSING_TIME = 30 * 1000 * 1000L; // 30s
-#else
   const int64_t DIAGNOSE_PROCESSING_TIME = 20 * 60 * 1000 * 1000L; // 20 min
-#endif
 
 private:
   struct Group : public common::ObDLinkBase<Group>

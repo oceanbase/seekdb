@@ -18,7 +18,7 @@
 #include <utility>
 #include <vector>
 #include "lib/oblog/ob_log.h"
-#include "lib/thread/protected_stack_allocator.h"
+#include "lib/utility/ob_common_utility.h"
 #include "lib/worker.h"
 #include "observer/ob_server.h"
 #include "observer/ob_server_options.h"
@@ -37,7 +37,10 @@ namespace in_process {
 int32_t run_server(rust::Str directory, rust::Slice<const rust::String> parameters,
                    rust::Fn<void()> report_running)
 {
-  int ret = OB_SUCCESS;
+  int ret = check_startup_stack("in-process engine thread");
+  if (OB_SUCCESS != ret) {
+    return ret;
+  }
   static std::vector<std::string> storage;
   for (const rust::String &parameter : parameters) {
     storage.emplace_back(parameter);
@@ -50,7 +53,6 @@ int32_t run_server(rust::Str directory, rust::Slice<const rust::String> paramete
     ret = options.parameters_.push_back(std::make_pair(ObString(storage[i].c_str()), ObString(storage[i + 1].c_str())));
   }
   if (OB_SUCC(ret)) {
-    lib::ObStackHeaderGuard stack_header_guard;
     lib::Worker worker;
     lib::Worker::set_worker_to_thread_local(&worker);
     OB_LOGGER.set_log_level(DEFAULT_LOG_LEVEL);

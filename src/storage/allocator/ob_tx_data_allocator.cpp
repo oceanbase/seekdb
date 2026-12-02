@@ -37,12 +37,6 @@ int64_t ObTxDataAllocator::hold() const
   return nullptr != manager ? manager->tx_data_quota_used() : slice_backing();
 }
 
-int64_t ObTxDataAllocator::resource_unit_size()
-{
-  static const int64_t TX_DATA_RESOURCE_UNIT_SIZE = OB_MALLOC_NORMAL_BLOCK_SIZE; /* 8KB */
-  return TX_DATA_RESOURCE_UNIT_SIZE;
-}
-
 int64_t ObTxDataAllocator::get_memory_limit()
 {
   static constexpr int64_t TX_DATA_MEMORY_PERCENTAGE = 25;
@@ -55,21 +49,8 @@ void ObTxDataAllocator::init_throttle_config(int64_t &resource_limit,
                                                    int64_t &max_duration)
 {
   resource_limit = get_memory_limit();
-  trigger_percentage = config::writing_throttling_trigger_percentage();
-  max_duration = config::writing_throttling_maximum_duration();
+  read_writing_throttle_config(trigger_percentage, max_duration);
 }
-void ObTxDataAllocator::adaptive_update_limit(const int64_t holding_size,
-                                              const int64_t config_specify_resource_limit,
-                                              int64_t &resource_limit,
-                                              int64_t &last_update_limit_ts,
-                                              bool &is_updated)
-{
-  (void)holding_size;
-  (void)last_update_limit_ts;
-  is_updated = resource_limit != config_specify_resource_limit;
-  resource_limit = config_specify_resource_limit;
-}
-
 void ObTxDataAllocator::reset()
 {
   is_inited_ = false;
@@ -129,12 +110,7 @@ void *ObTxDataOpAllocator::alloc(const int64_t size, const ObMemAttr &attr)
 
 void *ObTxDataOpAllocator::alloc(const int64_t size, const int64_t abs_expire_time)
 {
-  bool is_throttled = false;
-  (void)throttle_tool_->alloc_resource<ObTxDataAllocator>(
-      size, abs_expire_time, is_throttled);
-  if (OB_UNLIKELY(is_throttled)) {
-    share::tx_data_throttled_alloc() += size;
-  }
+  throttle_tool_->alloc_and_record_resource<ObTxDataAllocator>(size, abs_expire_time, tx_data_throttled_alloc);
   void *obj = allocator_.alloc(size);
   return obj;
 }

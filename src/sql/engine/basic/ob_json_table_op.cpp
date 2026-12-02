@@ -958,22 +958,6 @@ int UnnestTableFunc::get_iter_value(ObRegCol &col_node, JtScanCtx* ctx, bool &is
   return ret;
 }
 
-// default value cast type check
-bool RegularCol::check_cast_allowed(const ObObjType orig_type,
-                                    const ObCollationType orig_cs_type,
-                                    const ObObjType expect_type,
-                                    const ObCollationType expect_cs_type,
-                                    const bool is_explicit_cast)
-{
-  UNUSED(expect_cs_type);
-  bool res = true;
-  ObObjTypeClass ori_tc = ob_obj_type_class(orig_type);
-  ObObjTypeClass expect_tc = ob_obj_type_class(expect_type);
-  bool is_expect_lob_tc = (ObLobTC == expect_tc || ObTextTC == expect_tc);
-  bool is_ori_lob_tc = (ObLobTC == ori_tc || ObTextTC == ori_tc);
-  return res;
-}
-
 // scan node function implement
 
 

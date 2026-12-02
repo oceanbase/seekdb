@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX SQL_ENG
 #include "sql/engine/expr/ob_expr_priv_st_makepoint.h"
+#include "sql/engine/expr/ob_expr_lob_utils.h"
 #include "sql/session/ob_sql_session_info.h"
 #include "share/geo/ob_geo_func_common.h"
 #include "share/geo/ob_geo_common.h"
@@ -118,7 +119,7 @@ int ObExprPrivSTMakePoint::eval_priv_st_makepoint(
   if (OB_SUCC(ret)) {
     if (is_null_result) {
       res.set_null();
-    } else if (OB_FAIL(ObGeoExprUtils::pack_geo_res(expr, ctx, res, res_wkb_buf.string()))) {
+    } else if (OB_FAIL(ObTextStringHelper::string_to_templob_result(expr, ctx, res, res_wkb_buf.string()))) {
     }
   }
 

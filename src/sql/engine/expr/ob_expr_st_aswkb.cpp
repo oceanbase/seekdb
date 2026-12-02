@@ -72,27 +72,7 @@ int ObExprGeomWkb::calc_result_typeN(ObExprResType& type,
   type.set_collation_type(CS_TYPE_BINARY);
   type.set_accuracy(ObAccuracy::DDL_DEFAULT_ACCURACY[ObLongTextType]);
 
-  if (1 == param_num) {
-    ObObjType data_type = types_stack[0].get_type();
-    if (ob_is_geometry(data_type) || ob_is_null(data_type)) {
-      // do nothing
-    } else {
-      types_stack[0].set_calc_type(ObLongTextType);
-      types_stack[0].set_calc_collation_type(CS_TYPE_BINARY);
-      types_stack[0].set_calc_collation_level(CS_LEVEL_IMPLICIT);
-    }
-  }
-
-  if (2 == param_num) {
-    ObObjType option_type = types_stack[1].get_type();
-    if (ob_is_string_type(option_type) || ob_is_null(option_type)) {
-      // do nothing
-    } else {
-      types_stack[1].set_calc_type(ObVarcharType);
-      types_stack[1].set_calc_collation_type(types_stack[1].get_collation_type());
-      types_stack[1].set_calc_collation_level(types_stack[1].get_collation_level());
-    }
-  }
+  ObGeoExprUtils::set_geometry_output_arg_types(types_stack, param_num);
 
   return ret;
 }
@@ -114,20 +94,12 @@ int ObExprGeomWkb::eval_geom_wkb(const ObExpr &expr,
   bool is_lat_long_order = false;
   bool need_reverse = false;
   bool srid_default_ordering = true;
-  ObDatum *wkb_datum = NULL;
-  ObString wkb;
   ObGeometry *geo = NULL;
   ObGeoAxisOrder axis_order = ObGeoAxisOrder::INVALID;
 
-  if (OB_FAIL(tmp_allocator.eval_arg(expr.args_[0], ctx, wkb_datum))) {
-  } else if (wkb_datum->is_null()) {
-    is_null_result = true;
-  } else if (FALSE_IT(wkb = wkb_datum->get_string())) {
-  } else if (OB_FAIL(ObTextStringHelper::read_real_string_data_with_copy(ctx.exec_ctx_, tmp_allocator, *wkb_datum,
-             expr.args_[0]->datum_meta_, expr.args_[0]->obj_meta_.has_lob_header(), wkb))) {
-  } else if (OB_FAIL(ObGeoExprUtils::construct_geometry(ctx, tmp_allocator,
-      wkb, srs_guard, srs, geo, get_func_name(), true, false))) {
-  } else if (OB_NOT_NULL(srs)) {
+  if (OB_FAIL(ObGeoExprUtils::read_geometry_output_arg(
+          expr, ctx, tmp_allocator, srs_guard, srs, geo, is_null_result, get_func_name()))) {
+  } else if (!is_null_result && OB_NOT_NULL(srs)) {
     is_geog = srs->is_geographical_srs();
     is_lat_long_order = srs->is_lat_long_order();
     need_reverse = is_geog && is_lat_long_order;
@@ -188,6 +160,21 @@ int ObExprGeomWkb::eval_geom_wkb(const ObExpr &expr,
   return ret;
 }
 
+template <typename Operator>
+static int eval_geometry_wkb(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &res)
+{
+  ObEvalCtx::TempAllocGuard tmp_alloc_g(ctx);
+  Operator op(tmp_alloc_g.get_allocator());
+  return static_cast<ObExprGeomWkb &>(op).eval_geom_wkb(expr, ctx, res);
+}
+
+int ObExprGeomWkb::cg_expr(ObExprCGCtx &, const ObRawExpr &, ObExpr &rt_expr) const
+{
+  rt_expr.eval_func_ = T_FUN_SYS_ST_ASBINARY == get_expr_type()
+      ? eval_geometry_wkb<ObExprSTAsBinary> : eval_geometry_wkb<ObExprSTAsWkb>;
+  return common::OB_SUCCESS;
+}
+
 ObExprSTAsWkb::ObExprSTAsWkb(common::ObIAllocator &alloc)
     : ObExprGeomWkb(alloc,
                     T_FUN_SYS_ST_ASWKB,
@@ -199,26 +186,6 @@ ObExprSTAsWkb::ObExprSTAsWkb(common::ObIAllocator &alloc)
 
 ObExprSTAsWkb::~ObExprSTAsWkb()
 {
-}
-
-int ObExprSTAsWkb::eval_st_aswkb(const ObExpr &expr,
-                                 ObEvalCtx &ctx,
-                                 ObDatum &res)
-{
-  ObEvalCtx::TempAllocGuard tmp_alloc_g(ctx);
-  common::ObArenaAllocator &tmp_allocator = tmp_alloc_g.get_allocator();
-  ObExprSTAsWkb aswkb(tmp_allocator);
-  ObExprGeomWkb *p = &aswkb;
-  return p->eval_geom_wkb(expr, ctx, res);
-}
-
-int ObExprSTAsWkb::cg_expr(ObExprCGCtx &expr_cg_ctx,
-                           const ObRawExpr &raw_expr,
-                           ObExpr &rt_expr) const
-{
-  UNUSEDx(expr_cg_ctx, raw_expr);
-  rt_expr.eval_func_ = eval_st_aswkb;
-  return common::OB_SUCCESS;
 }
 
 ObExprSTAsBinary::ObExprSTAsBinary(common::ObIAllocator &alloc)
@@ -234,24 +201,5 @@ ObExprSTAsBinary::~ObExprSTAsBinary()
 {
 }
 
-int ObExprSTAsBinary::eval_st_asbinary(const ObExpr &expr,
-                                       ObEvalCtx &ctx,
-                                       ObDatum &res)
-{
-  ObEvalCtx::TempAllocGuard tmp_alloc_g(ctx);
-  common::ObArenaAllocator &tmp_allocator = tmp_alloc_g.get_allocator();
-  ObExprSTAsBinary asbin(tmp_allocator);
-  ObExprGeomWkb *p = &asbin;
-  return p->eval_geom_wkb(expr, ctx, res);
-}
-
-int ObExprSTAsBinary::cg_expr(ObExprCGCtx &expr_cg_ctx,
-                              const ObRawExpr &raw_expr,
-                              ObExpr &rt_expr) const
-{
-  UNUSEDx(expr_cg_ctx, raw_expr);
-  rt_expr.eval_func_ = eval_st_asbinary;
-  return common::OB_SUCCESS;
-}
 } // namespace sql
 } // namespace oceanbase

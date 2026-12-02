@@ -5,7 +5,6 @@ OBSERVER_UNITY_GROUPS = [
         srcs = [
             "src/observer/ai_service/ob_ai_service_proxy.cpp",
             "src/observer/ai_service/ob_ai_service_executor.cpp",
-            "src/observer/ob_system_package_load_service.cpp",
             "src/observer/ob_tablet_runtime_meta_updater.cpp",
         ],
     ),
@@ -138,7 +137,6 @@ OBSERVER_UNITY_GROUPS = [
         srcs = [
             "src/observer/schema/ob_schema_service_sql_impl.cpp",
             "src/observer/ob_server_duty_task.cpp",
-            "src/observer/ob_system_package_load_task.cpp",
         ],
     ),
     struct(
@@ -235,7 +233,6 @@ OBSERVER_UNITY_GROUPS = [
             "src/observer/virtual_table/ob_all_virtual_sys_task_status.cpp",
             "src/observer/virtual_table/ob_all_virtual_table_mgr.cpp",
             "src/observer/virtual_table/ob_all_virtual_tablet_ddl_kv_info.cpp",
-            "src/observer/virtual_table/ob_all_virtual_ddl_sim_point_stat.cpp",
             "src/observer/virtual_table/ob_all_virtual_tablet_info.cpp",
             "src/observer/virtual_table/ob_all_virtual_server.cpp",
             "src/observer/virtual_table/ob_all_virtual_local_tables.cpp",

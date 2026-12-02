@@ -29,21 +29,6 @@ namespace common
 // --------------------------------------------------------
 // class ObAddr implements
 // --------------------------------------------------------
-ObAddr::ObAddr(const easy_addr_t& addr)
-{
-  if (addr.family == AF_INET) {
-    version_ = IPV4;
-    ip_.v4_ = addr.u.addr;
-  } else if (addr.family == AF_INET6) {
-    version_ = IPV6;
-    MEMCPY(ip_.v6_, addr.u.addr6, sizeof(ip_.v6_));
-  } else if (addr.family == AF_UNIX) {
-    version_ = UNIX;
-    MEMCPY(ip_.unix_path_, addr.u.unix_path, sizeof(ip_.unix_path_));
-  }
-  port_ = addr.port;
-}
-
 void ObAddr::from_sockaddr(struct sockaddr_storage *sock_addr)
 {
   reset();
@@ -112,11 +97,6 @@ int ObAddr::parse_from_string(const ObString &str)
   return ret;
 }
 
-int ObAddr::parse_from_cstring(const char *ipport)
-{
-  return parse_from_string(ObString::make_string(ipport));
-}
-
 bool ObAddr::set_ipv6_addr(const void *buff, const int32_t port)
 {
   bool ret = false;
@@ -149,8 +129,8 @@ bool ObAddr::set_unix_addr(const char *unix_path)
   bool ret = false;
   version_ = UNIX;
   if (nullptr != unix_path) {
-    int n = snprintf(ip_.unix_path_, UNIX_PATH_MAX_, "%s", unix_path);
-    if (n < UNIX_PATH_MAX_ && n >= 0) {
+    const int n = snprintf(ip_.unix_path_, sizeof(ip_.unix_path_), "%s", unix_path);
+    if (n >= 0 && static_cast<size_t>(n) < sizeof(ip_.unix_path_)) {
       ret = true;
     }
   }
@@ -176,12 +156,6 @@ int64_t ObAddr::inner_to_string(char *buffer, const int64_t size) const
   int64_t pos = 0;
   if (nullptr != buffer && size > 0) {
     //databuff_printf(buffer, size, pos, "version=%d ", version_);
-#ifdef ENABLE_DEBUG_LOG
-    if (size < MAX_IP_PORT_LENGTH && (version_ == IPV4 || version_ == IPV6)) {
-      LOG_ERROR_RET(OB_BUF_NOT_ENOUGH, "buffer size is not enough for an ip string",
-                    K(size));
-    }
-#endif
     if (version_ == IPV4) {
       databuff_printf(buffer, size, pos, "\"%d.%d.%d.%d:%d\"",
                       (ip_.v4_ >> 24) & 0xFF,
@@ -204,11 +178,6 @@ bool ObAddr::inner_ip_to_string(char *buffer, const int32_t size) const
 {
   bool res = false;
   if (nullptr != buffer && size > 0) {
-#ifdef ENABLE_DEBUG_LOG
-    if (size < MAX_IP_ADDR_LENGTH && (version_ == IPV4 || version_ == IPV6)) {
-      LOG_ERROR_RET(OB_BUF_NOT_ENOUGH, "buffer size is not enough for an ip string", K(size));
-    }
-#endif
     if (version_ == IPV4) {
       snprintf(buffer, size, "%d.%d.%d.%d",
                (ip_.v4_ >> 24) & 0XFF,
@@ -232,12 +201,6 @@ int ObAddr::inner_ip_port_to_string(char *buffer, const int32_t size) const
 {
   int ret = OB_SUCCESS;
   int ret_len = 0;
-#ifdef ENABLE_DEBUG_LOG
-  if (size < MAX_IP_PORT_LENGTH) {
-    LOG_ERROR_RET(OB_BUF_NOT_ENOUGH, "buffer size is not enough for an ip string",
-                  K(size));
-  }
-#endif
   if (NULL == buffer || size <= 0) {
     ret = OB_INVALID_ARGUMENT;
   } else if (version_ == IPV6) {
@@ -266,12 +229,6 @@ int ObAddr::inner_ip_port_to_string(char *buffer, const int32_t size) const
 int ObAddr::inner_addr_to_buffer(char *buffer, const int32_t size, int32_t &ret_len) const
 {
   int ret = OB_SUCCESS;
-#ifdef ENABLE_DEBUG_LOG
-  if (size < MAX_IP_PORT_LENGTH) {
-    LOG_ERROR_RET(OB_BUF_NOT_ENOUGH, "buffer size is not enough for an ip string",
-                  K(size));
-  }
-#endif
   if (NULL == buffer || size <= 0) {
     ret = OB_INVALID_ARGUMENT;
   } else if (version_ == IPV6) {
@@ -375,27 +332,6 @@ bool ObAddr::set_ip_addr(const ObString &ip, const int32_t port)
   return ret;
 }
 
-int64_t ObAddr::get_ipv4_server_id() const
-{
-  int64_t server_id = 0;
-  if (IPV4 == version_) {
-    server_id = ip_.v4_;
-    server_id <<= 32;
-    server_id |= port_;
-  } else {
-    LOG_ERROR_RET(OB_ERROR, "this is ipv6 addr", K(*this));
-  }
-  return server_id;
-}
-
-void ObAddr::set_ipv4_server_id(const int64_t ipv4_server_id)
-{
-  version_ = IPV4;
-  ip_.v4_ = static_cast<int32_t>(0x00000000ffffffff & (ipv4_server_id >> 32));
-  reset_v4_extraneous();
-  port_ = static_cast<int32_t>(0x00000000ffffffff & ipv4_server_id);
-}
-
 bool ObAddr::as_mask(int64_t mask_bits, int32_t version)
 {
   int ret = false;
@@ -440,12 +376,6 @@ bool ObAddr::operator >(const ObAddr &rv) const
   return compare_refactored(rv) > 0;
 }
 
-bool ObAddr::is_equal_except_port(const ObAddr &rv) const
-{
-  return version_ == rv.version_
-      && 0 == MEMCMP(&ip_, &rv.ip_, sizeof (rv.ip_));
-}
-
 
 uint64_t ObAddr::get_ipv6_high() const
 {
@@ -463,11 +393,6 @@ void ObAddr::set_max()
 {
   port_ = UINT32_MAX;
   memset(&ip_, 0xff, sizeof (ip_));
-}
-
-void ObAddr::set_port(int32_t port)
-{
-  port_ = port;
 }
 
 OB_DEF_SERIALIZE(ObAddr)

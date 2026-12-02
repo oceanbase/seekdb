@@ -44,28 +44,6 @@ using namespace memtable::tablelock;
 namespace memtable
 {
 
-static const uint64_t TRANS_FLAG = 1ULL << 63;       // 10
-static const uint64_t TABLE_LOCK_FLAG = 1ULL << 62;  // 01
-static const uint64_t ROW_FLAG = 0L;                // 00
-static const uint64_t HASH_MASK = ~(TRANS_FLAG | TABLE_LOCK_FLAG);
-
-static inline
-uint64_t hash_rowkey(const ObTabletID &tablet_id, const ObLockWaitMgr::Key &key)
-{
-  uint64_t hash_id = tablet_id.hash();
-  uint64_t hash_key = key.hash();
-  uint64_t hash = murmurhash(&hash_key, sizeof(hash_key), hash_id);
-  return ((hash & HASH_MASK) | ROW_FLAG) | 1;
-}
-
-static inline
-uint64_t hash_trans(const ObTransID &tx_id)
-{
-  return ((murmurhash(&tx_id, sizeof(tx_id), 0) & HASH_MASK) | TRANS_FLAG) | 1;
-}
-
-
-
 ObLockWaitMgr::ObLockWaitMgr()
     : is_inited_(false),
       session_service_(nullptr),
@@ -130,7 +108,7 @@ void RowHolderMapper::set_hash_holder(const ObTabletID &tablet_id,
                                       const transaction::ObTransID &tx_id) {
   if (OB_LIKELY(ObDeadLockDetectorMgr::is_deadlock_enabled())) {
     int ret = OB_SUCCESS;
-    uint64_t hash = hash_rowkey(tablet_id, key);
+    uint64_t hash = LockHashHelper::hash_rowkey(tablet_id, key);
     if (!tx_id.is_valid()) {
       TRANS_LOG(WARN, "trans_id is invalid", KR(ret), K(hash), K(tx_id));
     } else if (OB_FAIL(map_.insert(ObIntWarp(hash), tx_id)) && OB_ENTRY_EXIST != ret) {
@@ -535,8 +513,8 @@ int ObLockWaitMgr::post_lock(const int tmp_ret,
     Key key(&row_key);
     uint64_t &hold_key = get_thread_hold_key();
     if (OB_TRY_LOCK_ROW_CONFLICT == tmp_ret) {
-      uint64_t row_hash = hash_rowkey(tablet_id, key);
-      uint64_t tx_hash = hash_trans(holder_tx_id);
+      uint64_t row_hash = LockHashHelper::hash_rowkey(tablet_id, key);
+      uint64_t tx_hash = LockHashHelper::hash_trans(holder_tx_id);
       int64_t row_lock_seq = get_seq(row_hash);
       int64_t tx_lock_seq = get_seq(tx_hash);
       bool locked = false, wait_on_row = true;

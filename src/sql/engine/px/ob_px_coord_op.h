@@ -112,7 +112,12 @@ protected:
 
   virtual int wait_all_running_dfos_exit();
 
+  int open_and_setup_loop_proc();
   virtual int setup_loop_proc();
+  void select_scheduler(ObPxMsgProc &msg_proc,
+                        ObDfoSchedulerBasic &serial_scheduler,
+                        ObDfoSchedulerBasic &parallel_scheduler,
+                        bool force_parallel = false) const;
 
   int check_all_sqc(common::ObIArray<ObDfo *> &active_dfos,
       int64_t &time_offset,
@@ -155,6 +160,17 @@ protected:
   int64_t last_px_batch_rescan_size_;
   ObString query_sql_;
   bool use_serial_scheduler_;
+};
+
+class SortedPxCoordOp : public ObPxCoordOp
+{
+public:
+  using ObPxCoordOp::ObPxCoordOp;
+  int receive_channel_root_dfo(ObExecContext &ctx, ObDfo &parent, ObPxTaskChSets &parent_ch_sets) override;
+  int receive_channel_root_dfo(ObExecContext &ctx, ObDfo &parent, dtl::ObDtlChTotalInfo &ch_info) override;
+
+protected:
+  virtual int setup_readers() = 0;
 };
 
 class ObPxCoordSpec : public ObPxReceiveSpec

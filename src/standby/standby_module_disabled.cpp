@@ -138,44 +138,8 @@ public:
   IStandbyHost *host_;
 };
 
-StandbyModule::StandbyModule() : impl_(nullptr) {}
-StandbyModule::~StandbyModule() { destroy(); }
-
-int StandbyModule::init(const StandbyConfig &config, IStandbyHost &host)
-{
-  int ret = OB_SUCCESS;
-  if (nullptr != impl_) {
-    ret = OB_INIT_TWICE;
-  } else if (OB_ISNULL(impl_ = OB_NEW(Impl, "StandbyModule"))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (OB_FAIL(impl_->init(config, host))) {
-    OB_DELETE(Impl, "StandbyModule", impl_);
-    impl_ = nullptr;
-  }
-  return ret;
-}
-
 int StandbyModule::stop() { return nullptr == impl_ ? OB_NOT_INIT : OB_SUCCESS; }
 int StandbyModule::wait() { return nullptr == impl_ ? OB_NOT_INIT : OB_SUCCESS; }
-
-void StandbyModule::destroy()
-{
-  if (nullptr != impl_) {
-    impl_->destroy();
-    OB_DELETE(Impl, "StandbyModule", impl_);
-    impl_ = nullptr;
-  }
-}
-
-int StandbyModule::prepare_storage_replay()
-{
-  return nullptr == impl_ ? OB_NOT_INIT : impl_->prepare_storage_replay();
-}
-
-int StandbyModule::prepare_service_start(const bool need_bootstrap)
-{
-  return nullptr == impl_ ? OB_NOT_INIT : impl_->prepare_service_start(need_bootstrap);
-}
 
 int StandbyModule::start() { return nullptr == impl_ ? OB_NOT_INIT : OB_SUCCESS; }
 
@@ -184,20 +148,7 @@ int StandbyModule::wait_replay_ready(const std::function<bool()> &)
   return nullptr == impl_ ? OB_NOT_INIT : OB_SUCCESS;
 }
 
-int StandbyModule::wait_metadata_ready()
-{
-  return nullptr == impl_ ? OB_NOT_INIT : impl_->wait_metadata_ready();
-}
-
-int StandbyModule::reload_config(const bool rpc_service_enabled)
-{
-  return nullptr == impl_ ? OB_NOT_INIT : impl_->reload_config(rpc_service_enabled);
-}
-
-int StandbyModule::start_listener()
-{
-  return nullptr == impl_ ? OB_NOT_INIT : impl_->start_listener();
-}
-
 } // namespace standby
 } // namespace oceanbase
+
+#include "standby_module_common.ipp"

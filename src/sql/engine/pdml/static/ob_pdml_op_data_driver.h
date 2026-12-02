@@ -67,6 +67,7 @@ public:
            const bool with_barrier = false);
 
   int destroy();
+  int destroy_after_close(int close_ret);
 
   int set_dh_barrier_param(uint64_t op_id, const ObPxMultiPartModifyOpInput *modify_input);
 

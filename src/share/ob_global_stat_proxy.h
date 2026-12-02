@@ -69,8 +69,6 @@ public:
 
   virtual int get_baseline_schema_version(int64_t &baseline_schema_version);
 
-  virtual int get_snapshot_info(int64_t &snapshot_gc_scn,
-                                int64_t &gc_schema_version);
   static int select_snapshot_gc_scn_for_update_nowait(common::ObISQLClient &sql_client,
                                                SCN &snapshot_gc_scn);
   static int select_snapshot_gc_scn_for_update(common::ObISQLClient &sql_client,

@@ -56,47 +56,6 @@ private:
   int64_t column_cnt_;
 };
 
-class ObColumnChecksumAccumulator
-{
-public:
-  ObColumnChecksumAccumulator();
-  virtual ~ObColumnChecksumAccumulator();
-  int add_column_checksum(const int64_t column_cnt,
-      const int64_t *column_checksum);
-  int64_t *get_column_checksum() const { return column_checksum_; }
-  int64_t get_column_count() const { return column_cnt_; }
-private:
-  bool is_inited_;
-  int64_t *column_checksum_;
-  common::ObArenaAllocator allocator_;
-  int64_t column_cnt_;
-  lib::ObMutex lock_;
-};
-
-class ObSSTableColumnChecksum
-{
-public:
-  ObSSTableColumnChecksum();
-  virtual ~ObSSTableColumnChecksum();
-  int init(const int64_t concurrent_cnt,
-      const share::schema::ObTableSchema &table_schema,
-      const bool need_org_checksum,
-      const common::ObIArray<const blocksstable::ObSSTableMeta*> &org_sstable_metas);
-  int64_t *get_column_checksum() const { return accumulator_.get_column_checksum(); }
-  int64_t get_column_count() const { return accumulator_.get_column_count(); }
-private:
-  int init_column_checksum(
-      const share::schema::ObTableSchema &table_schema,
-      const bool need_org_checksum,
-      const common::ObIArray<const blocksstable::ObSSTableMeta *> &org_sstable_metas);
-  void destroy();
-private:
-  bool is_inited_;
-  common::ObSEArray<compaction::ObColumnChecksumCalculator *, OB_DEFAULT_SE_ARRAY_COUNT> checksums_;
-  ObColumnChecksumAccumulator accumulator_;
-  common::ObArenaAllocator allocator_;
-};
-
 }  // end namespace compaction
 }  // end namespace oceanbase
 

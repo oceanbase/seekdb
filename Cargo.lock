@@ -548,6 +548,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
+name = "file-io"
+version = "0.1.0"
+dependencies = [
+ "cxx",
+ "libc",
+ "tokio",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "find-msvc-tools"
 version = "0.1.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -728,7 +738,6 @@ dependencies = [
 name = "http-client"
 version = "0.1.0"
 dependencies = [
- "cc",
  "cxx",
  "rustls",
 ]
@@ -829,6 +838,7 @@ name = "in-process"
 version = "0.1.0"
 dependencies = [
  "cxx",
+ "file-io",
  "libc",
 ]
 
@@ -868,17 +878,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "json"
-version = "0.1.0"
-dependencies = [
- "cxx",
- "memchr",
- "ryu",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "js-sys"
 version = "0.3.106"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -890,10 +889,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "json"
+version = "0.1.0"
+dependencies = [
+ "cxx",
+ "memchr",
+ "ryu",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "kv"
 version = "0.1.0"
 dependencies = [
- "windows-sys 0.61.2",
+ "file-io",
 ]
 
 [[package]]
@@ -907,6 +917,12 @@ name = "libc"
 version = "0.2.189"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3eaf3ede3fee6db1a4c2ee091bf8a8b4dccdc6d17f656fb07896ee72867612f2"
+
+[[package]]
+name = "libm"
+version = "0.2.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
 name = "link-cplusplus"
@@ -928,6 +944,7 @@ name = "local"
 version = "0.1.0"
 dependencies = [
  "cxx",
+ "file-io",
  "kv",
 ]
 
@@ -952,11 +969,11 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "cxx",
+ "file-io",
  "libc",
  "log",
  "mio",
  "spdlog-rs",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1030,12 +1047,6 @@ name = "matchit"
 version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3"
-
-[[package]]
-name = "libm"
-version = "0.2.16"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
 name = "math"
@@ -1220,6 +1231,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "peg"
+version = "0.8.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0aad070be5b63aa72103f2fcdd70a83adbd5e90112ce5b574171ff1c65501773"
+dependencies = [
+ "peg-macros",
+ "peg-runtime",
+]
+
+[[package]]
+name = "peg-macros"
+version = "0.8.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ddd8ef6825cae95355031ae26a99b616a2a21f22ba2de0197c43dfb05acbe7ee"
+dependencies = [
+ "peg-runtime",
+ "proc-macro2",
+ "quote",
+]
+
+[[package]]
+name = "peg-runtime"
+version = "0.8.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7011d97b484a5ebdc4b1fdb3b12d5e4bbbea56e9d22b688f2e79e04b65a7d8a6"
+
+[[package]]
 name = "percent-encoding"
 version = "2.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1391,6 +1429,15 @@ dependencies = [
  "miette",
  "prost-types",
  "thiserror",
+]
+
+[[package]]
+name = "psm"
+version = "0.1.24"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "200b9ff220857e53e184257720a14553b2f4aa02577d2ed9842d45d4b9654810"
+dependencies = [
+ "cc",
 ]
 
 [[package]]
@@ -1604,6 +1651,7 @@ dependencies = [
  "compression",
  "config",
  "crypto",
+ "file-io",
  "http-client",
  "in-process",
  "json",
@@ -1616,9 +1664,12 @@ dependencies = [
  "regex-engine",
  "spatial-covering",
  "sql-nio",
+ "sql-parser",
  "standby-rpc",
+ "storage-io",
  "uuid-generator",
  "vector-kernels",
+ "wal",
  "xml-parser",
 ]
 
@@ -1794,6 +1845,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "sql-parser"
+version = "0.1.0"
+dependencies = [
+ "cxx",
+ "peg",
+ "psm",
+]
+
+[[package]]
 name = "standby-rpc"
 version = "0.1.0"
 dependencies = [
@@ -1804,6 +1864,16 @@ dependencies = [
  "tokio-stream",
  "tonic",
  "tonic-prost",
+]
+
+[[package]]
+name = "storage-io"
+version = "0.1.0"
+dependencies = [
+ "cxx",
+ "file-io",
+ "libc",
+ "tokio",
 ]
 
 [[package]]
@@ -2301,6 +2371,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "wal"
+version = "0.1.0"
+dependencies = [
+ "cxx",
+ "file-io",
+ "log",
+]
+
+[[package]]
 name = "walkdir"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2594,16 +2673,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e13c156562582aa81c60cb29407084cdb54c4164760106ab78e6c5b0858cf64e"
 
 [[package]]
-name = "zmij"
-version = "1.0.23"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
-
-[[package]]
 name = "zlib-rs"
 version = "0.6.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b268e58e7c693d7c271f93ffc4ba3b380412554231c85bf61ca7af91042a4112"
+
+[[package]]
+name = "zmij"
+version = "1.0.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 
 [[package]]
 name = "zstd-safe"

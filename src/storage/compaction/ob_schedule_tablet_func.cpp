@@ -163,13 +163,6 @@ int ObScheduleTabletFunc::schedule_tablet_execute(
   ObTablet &tablet)
 {
   int ret = OB_SUCCESS;
-#ifdef ERRSIM
-  ret = OB_E(EventTable::EN_MEDIUM_CREATE_DAG) ret;
-  if (OB_FAIL(ret)) {
-    FLOG_INFO("ERRSIM EN_MEDIUM_CREATE_DAG", K(ret));
-    return ret;
-  }
-#endif
   const ObTabletID &tablet_id = tablet.get_tablet_id();
   bool can_merge = false;
   int64_t schedule_scn = 0;

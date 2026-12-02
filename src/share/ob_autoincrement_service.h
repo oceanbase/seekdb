@@ -210,12 +210,6 @@ public:
                          const int64_t autoinc_version,
                          uint64_t &seq_value,
                          uint64_t &sync_value);
-  int read_and_push_inner_table(const AutoincKey &key,
-                                const uint64_t max_value,
-                                const uint64_t cache_end,
-                                const int64_t autoinc_version,
-                                bool &is_valid,
-                                uint64_t &new_end);
 private:
   int check_inner_autoinc_version(const int64_t &request_autoinc_version,
                                   const int64_t &inner_autoinc_version,

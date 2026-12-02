@@ -357,33 +357,6 @@ int ObPlanSet::match_multi_stmt_info(const ParamStore &params,
   }
   return ret;
 }
-// Determine whether all parameters in the same column across multiple groups are true/false, and return the first parameter that is true/false
-
-/*//Determine if each obj in the array parameter of param store is always true/false*/
-//int ObPlanSet::check_array_bind_same_bool_param(const Ob2DArray<ObParamInfo,
-                                                //OB_MALLOC_BIG_BLOCK_SIZE,
-                                                //ObWrapperAllocator, false> &param_infos,
-                                                //const ParamStore &param_store,
-                                                //bool &same_bool_param)
-//{
-  //int ret = OB_SUCCESS;
-  //bool first_val = false;
-  //same_bool_param = true;
-  //for (int64_t i = 0; OB_SUCC(ret) && same_bool_param && i < param_store.count(); ++i) {
-    //if (param_infos.at(i).flag_.need_to_check_bool_value_
-        //&& param_store.at(i).is_ext()) {
-      ////Check the result of each group of parameters is true/false
-      //if (OB_FAIL(check_vector_param_same_bool(param_store.at(i),
-                                               //first_val,
-                                               //same_bool_param))) {
-        //LOG_WARN("fail to check vector param same bool", K(ret));
-      //}
-    //}
-  //} //for end
-
-  //return ret;
-/*}*/
-
 //used for add plan
 int ObPlanSet::match_params_info(const Ob2DArray<ObParamInfo,
                                          OB_MALLOC_BIG_BLOCK_SIZE,
@@ -1052,13 +1025,6 @@ int ObSqlPlanSet::init_new_set(const ObPlanCacheCtx &pc_ctx,
                                                         *plan_cache_value_->get_pcv_set()->get_allocator()))) {
   } else if (OB_FAIL(dist_plans_.init(this))) {
   } else {
-    //if (pc_ctx.sql_ctx_.multi_stmt_rowkey_pos_.empty()) {
-      //for (int64_t i = 0; i < plan.get_params_info().count(); ++i) {
-        //if (ObExtendType == plan.get_params_info().at(i).type_) {
-          //has_array_binding_ = true;
-        //}
-      //}
-    //}
     for (int64_t i = 0; !is_contain_virtual_table_ && i < plan.get_dependency_table().count(); i++) {
       const ObSchemaObjVersion &schema_obj = plan.get_dependency_table().at(i);
       if (TABLE_SCHEMA == schema_obj.get_schema_type()

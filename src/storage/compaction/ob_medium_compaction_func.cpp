@@ -147,10 +147,6 @@ int ObMediumCompactionScheduleFunc::find_valid_freeze_info(
         // do nothing, end loop
       } else if (OB_ERR_SCHEMA_HISTORY_EMPTY == ret) {
         if (freeze_info.frozen_scn_.get_val_for_tx() <= scheduler_frozen_version) {
-#ifdef ERRSIM
-          SERVER_EVENT_SYNC_ADD("merge_errsim", "schema_recycled", "tablet_id", tablet_id,
-              "merge_version", scheduler_frozen_version, "ret", ret);
-#endif
           FLOG_INFO("table schema may recycled, use newer freeze info instead", K(ret), KPC(last_major), K(freeze_info),
             K(scheduler_frozen_version));
           schedule_snapshot = freeze_info.frozen_scn_.get_val_for_tx();
@@ -196,17 +192,6 @@ int ObMediumCompactionScheduleFunc::choose_major_snapshot(
 
   if (FAILEDx(ObPartitionMergePolicy::get_result_by_snapshot(tablet, medium_info.medium_snapshot_, result))) {
   } else {
-#ifdef ERRSIM
-    if (tablet.get_tablet_meta().tablet_id_.id() == 1) {
-      ret = OB_E(EventTable::EN_SPECIAL_TABLE_HAVE_LARGER_SCN) ret;
-      if (OB_FAIL(ret)) {
-        ret = OB_SUCCESS;
-        medium_info.compaction_type_ = ObMediumCompactionInfo::MEDIUM_COMPACTION;
-        medium_info.medium_snapshot_ += 100;
-        FLOG_INFO("ERRSIM EN_SPECIAL_TABLE_HAVE_LARGER_SCN", KPC(this),K(medium_info));
-      }
-    }
-#endif
   }
   return ret;
 }
@@ -258,20 +243,6 @@ int ObMediumCompactionScheduleFunc::schedule_next_medium_for_leader(
     bool &medium_clog_submitted)
 {
   int ret = OB_SUCCESS;
-#ifdef ERRSIM
-  ret = OB_E(EventTable::EN_SKIP_INDEX_MAJOR) ret;
-  // skip schedule major for user index table
-  ObTablet *tablet = nullptr;
-  if (OB_FAIL(ret) && tablet_handle_.is_valid() && OB_NOT_NULL(tablet = tablet_handle_.get_obj())) {
-    if (tablet->get_tablet_meta().tablet_id_.id() > ObTabletID::MIN_USER_TABLET_ID
-      && tablet->get_tablet_meta().tablet_id_ != tablet->get_tablet_meta().data_tablet_id_) {
-      LOG_INFO("ERRSIM EN_SKIP_INDEX_MAJOR", K(ret), KPC(tablet), K(major_snapshot));
-      return ret;
-    } else {
-      ret = OB_SUCCESS;
-    }
-  }
-#endif
   ret = schedule_next_medium_primary_cluster(major_snapshot, medium_clog_submitted);
   return ret;
 }
@@ -296,19 +267,6 @@ int ObMediumCompactionScheduleFunc::get_adaptive_reason(
       ret = OB_SUCCESS;
     }
   }
-#ifdef ERRSIM
-    if (OB_SUCC(ret)) {
-      if (tablet->get_tablet_meta().tablet_id_.id() > ObTabletID::MIN_USER_TABLET_ID) {
-        ret = OB_E(EventTable::EN_SCHEDULE_MEDIUM_COMPACTION) ret;
-        LOG_INFO("errsim", K(ret), KPC(this));
-        if (OB_FAIL(ret)) {
-          FLOG_INFO("errsim EN_SCHEDULE_MEDIUM_COMPACTION", KPC(this));
-          ret = OB_SUCCESS;
-          merge_reason_ = ObAdaptiveMergePolicy::AdaptiveMergeReason::LOAD_DATA_SCENE;
-        }
-      }
-    }
-#endif
   return ret;
 }
 
@@ -336,18 +294,6 @@ int ObMediumCompactionScheduleFunc::schedule_next_medium_primary_cluster(
   } else if (ObAdaptiveMergePolicy::is_valid_merge_reason(merge_reason_)) {
     schedule_medium_flag = true;
   }
-#ifdef ERRSIM
-    if (OB_SUCC(ret)) {
-      if (tablet->get_tablet_meta().tablet_id_.id() > ObTabletID::MIN_USER_TABLET_ID) {
-        ret = OB_E(EventTable::EN_SCHEDULE_MEDIUM_COMPACTION) ret;
-        if (OB_FAIL(ret)) {
-          FLOG_INFO("ERRSIM EN_SCHEDULE_MEDIUM_COMPACTION", KPC(this));
-          ret = OB_SUCCESS;
-          schedule_medium_flag = true;
-        }
-      }
-    }
-#endif
   bool schedule_flag = false;
   if (OB_FAIL(ret) || !schedule_medium_flag) {
   } else if (MERGE_SCHEDULER_PTR->get_inner_table_merged_scn() >= last_major_snapshot_version) {
@@ -547,17 +493,6 @@ int ObMediumCompactionScheduleFunc::decide_medium_snapshot(bool &medium_clog_sub
       LOG_INFO("medium snapshot is smaller than least medium snapshot by truncate info, no need merge", K(ret),
           K(medium_info), K(least_medium_snapshot_), KPC(this));
     }
-#ifdef ERRSIM
-    if (OB_SUCC(ret) || OB_NO_NEED_MERGE == ret) {
-      ret = errsim_choose_medium_snapshot(max_sync_medium_scn, schema_version, medium_info, result);
-    }
-    if (OB_SUCC(ret)) {
-      ret = OB_E(EventTable::EN_SCHEDULE_MEDIUM_FAILED) ret;
-      if (OB_FAIL(ret)) {
-        LOG_INFO("ERRSIM EN_SCHEDULE_MEDIUM_FAILED", K(ret));
-      }
-    }
-#endif
     if (FAILEDx(prepare_medium_info(result, schema_version, medium_info))) {
       if (OB_TABLE_IS_DELETED == ret || OB_NO_NEED_MERGE == ret) {
         ret = OB_SUCCESS;
@@ -590,54 +525,12 @@ int ObMediumCompactionScheduleFunc::decide_medium_snapshot(bool &medium_clog_sub
   return ret;
 }
 
-#ifdef ERRSIM
-int ObMediumCompactionScheduleFunc::errsim_choose_medium_snapshot(
-  const int64_t max_sync_medium_scn,
-  int64_t &schema_version,
-  ObMediumCompactionInfo &medium_info,
-  ObGetMergeTablesResult &result)
-{
-  int ret = OB_SUCCESS;
-  ObTablet &tablet = *tablet_handle_.get_obj();
-  if (tablet.get_tablet_meta().tablet_id_.id() > ObTabletID::MIN_USER_TABLET_ID) {
-    ret = OB_E(EventTable::EN_SCHEDULE_MEDIUM_COMPACTION) ret;
-  }
-  if (OB_FAIL(ret)) {
-    LOG_INFO("ERRSIM EN_SCHEDULE_MEDIUM_COMPACTION", K(ret), KPC(this));
-    const int64_t snapshot_gc_ts =
-        ::oceanbase::share::server_service<::oceanbase::storage::ObFreezeInfoMgr>()->get_snapshot_gc_ts();
-    medium_info.medium_snapshot_ = MIN(weak_read_ts_, snapshot_gc_ts);
-    medium_info.compaction_type_ = ObMediumCompactionInfo::MEDIUM_COMPACTION;
-    int64_t max_reserved_snapshot = 0;
-    (void) result.reset();
-    if (OB_FAIL(tablet.get_schema_version_from_storage_schema(schema_version))) {
-    } else if (OB_FAIL(get_max_reserved_snapshot(max_reserved_snapshot))) {
-    } else if (medium_info.medium_snapshot_ <= max_sync_medium_scn
-        || medium_info.medium_snapshot_ < max_reserved_snapshot) {
-      ret = OB_NO_NEED_MERGE;
-    } else if (OB_FAIL(ObPartitionMergePolicy::get_result_by_snapshot(tablet, medium_info.medium_snapshot_, result))) { 
-    } else {
-      FLOG_INFO("ERRSIM EN_SCHEDULE_MEDIUM_COMPACTION", KPC(this));
-      ret = OB_SUCCESS;
-    }
-  }
-  return ret;
-}
-#endif
 
 int ObMediumCompactionScheduleFunc::check_if_schema_changed(ObMediumCompactionInfo &medium_info)
 {
   int ret = OB_SUCCESS;
   bool is_schema_changed = false;
   if (OB_FAIL(check_if_schema_changed(*tablet_handle_.get_obj(), medium_info.storage_schema_, is_schema_changed))) {
-#ifdef ERRSIM
-  } else if (OB_UNLIKELY(EN_COMPACTION_SKIP_INIT_SCHEMA_CHANGED)) {
-    bool is_progressive_merge = false;
-    medium_info.is_schema_changed_ = false;
-    medium_info.storage_schema_.progressive_merge_round_ = 1;
-    FLOG_INFO("ERRSIM EN_COMPACTION_SKIP_INIT_SCHEMA_CHANGED", KPC(this), K(is_schema_changed), K(is_progressive_merge),
-      K(medium_info));
-#endif
   } else {
     medium_info.is_schema_changed_ = is_schema_changed;
   }
@@ -720,23 +613,6 @@ int ObMediumCompactionScheduleFunc::init_parallel_range_and_schema_changed(
       expected_task_count = 1;
     }
 
-#ifdef ERRSIM
-  if (OB_SUCC(ret)) {
-    ret = OB_E(EventTable::EN_COMPACTION_MEDIUM_INIT_PARALLEL_RANGE) ret;
-    if (OB_FAIL(ret)) {
-      expected_task_count = 2;
-      LOG_INFO("ERRSIM EN_COMPACTION_MEDIUM_INIT_PARALLEL_RANGE", KPC(this), K(expected_task_count));
-      ret = OB_SUCCESS;
-    } else {
-      ret = OB_E(EventTable::EN_COMPACTION_MEDIUM_INIT_LARGE_PARALLEL_RANGE) ret;
-      if (OB_FAIL(ret)) {
-        expected_task_count = 64;
-        LOG_INFO("ERRSIM EN_COMPACTION_MEDIUM_INIT_LARGE_PARALLEL_RANGE", KPC(this), K(expected_task_count));
-        ret = OB_SUCCESS;
-      }
-    }
-  }
-#endif
 
     // check if schema changed for sn
     if (OB_FAIL(ret)) {
@@ -769,15 +645,6 @@ int ObMediumCompactionScheduleFunc::init_parallel_range_and_schema_changed(
           } else if (OB_FAIL(medium_info.gene_parallel_info(range_array))) {
           } else {
             int64_t buf_len = ObTabletMediumCompactionInfoRecorder::cal_buf_len(tablet->get_tablet_meta().tablet_id_, medium_info, nullptr/*log_header*/);
-#ifdef ERRSIM
-            ret = OB_E(EventTable::EN_COMPACTION_MEDIUM_INIT_LARGE_PARALLEL_RANGE) ret;
-            if (OB_FAIL(ret)) {
-              ret = OB_SUCCESS;
-              if (!recalc_count_flag) {
-                buf_len = common::OB_MAX_LOG_ALLOWED_SIZE;
-              }
-            }
-#endif
             if (buf_len < common::OB_MAX_LOG_ALLOWED_SIZE) {
               LOG_TRACE("success to split ranges", KR(ret), K(buf_len), K(medium_info.parallel_merge_info_), K(range_array), K(medium_info.parallel_merge_info_.get_serialize_size()));
               break;
@@ -926,24 +793,6 @@ int ObMediumCompactionScheduleFunc::get_table_schema_to_merge(
     ret = OB_TABLE_IS_DELETED;
   }
 
-#ifdef ERRSIM
-  if (OB_SUCC(ret)) {
-    static bool have_set_errno = false;
-    static ObTabletID errno_tablet_id;
-    ret = OB_E(EventTable::EN_SCHEDULE_MAJOR_GET_TABLE_SCHEMA) ret;
-    if (OB_FAIL(ret)) {
-      if (tablet_id.id() > ObTabletID::MIN_USER_TABLET_ID
-        && tablet_id != tablet.get_tablet_meta().data_tablet_id_
-        && ATOMIC_BCAS(&have_set_errno, false, true)) {
-        LOG_INFO("ERRSIM EN_SCHEDULE_MAJOR_GET_TABLE_SCHEMA", K(ret), K(table_id), K(tablet_id), K(storage_schema));
-        errno_tablet_id = tablet_id;
-        return ret;
-      } else {
-        ret = OB_SUCCESS;
-      }
-    }
-  }
-#endif
   // Build the storage schema used by the scheduled merge.
   if (FAILEDx(storage_schema.init(allocator, *table_schema, false/*skip_column_info*/))) {
   } else {
@@ -960,13 +809,6 @@ int ObMediumCompactionScheduleFunc::submit_medium_clog(
 {
   int ret = OB_SUCCESS;
 
-#ifdef ERRSIM
-  ret = OB_E(EventTable::EN_MEDIUM_COMPACTION_SUBMIT_CLOG_FAILED) ret;
-  if (OB_FAIL(ret)) {
-    LOG_INFO("ERRSIM EN_MEDIUM_COMPACTION_SUBMIT_CLOG_FAILED", KPC(this));
-    return ret;
-  }
-#endif
   ObTablet *tablet = nullptr;
   if (OB_UNLIKELY(!tablet_handle_.is_valid())) {
     ret = OB_ERR_UNEXPECTED;
@@ -1124,16 +966,6 @@ int ObMediumCompactionScheduleFunc::fill_mds_filter_info(ObMediumCompactionInfo 
     ret = OB_ERR_UNEXPECTED;
   } else {
     medium_info.contain_mds_filter_info_ = true;
-#ifdef ERRSIM
-    ret = OB_E(EventTable::EN_COMPACTION_SKIP_WRITE_MDS_IN_MEDIUM_CLOG) ret;
-    if (OB_FAIL(ret)) {
-      FLOG_INFO("ERRSIM EN_COMPACTION_SKIP_WRITE_MDS_IN_MEDIUM_CLOG", KR(ret));
-      if (-1 == ret) { // only special errno will skip mds
-        medium_info.contain_mds_filter_info_ = false;
-      }
-      ret = OB_SUCCESS;
-    }
-#endif
   }
   return ret;
 }

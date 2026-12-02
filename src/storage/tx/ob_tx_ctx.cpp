@@ -40,7 +40,7 @@ using namespace memtable;
 using namespace share;
 using namespace sql;
 using namespace storage;
-using namespace palf;
+using namespace wal;
 
 namespace transaction {
 using namespace tablelock;
@@ -117,9 +117,6 @@ int ObTxCtx::init(const uint32_t session_id,
     } else {
       tlog_ = &trace_log_;
     }
-#ifdef ENABLE_DEBUG_LOG
-    tlog_ = &trace_log_;
-#endif
     is_inited_ = true;
   } else {
     // reset immediately
@@ -150,11 +147,6 @@ void ObTxCtx::destroy()
   int ret = OB_SUCCESS;
   if (OB_LIKELY(is_inited_)) {
 
-#ifdef ENABLE_DEBUG_LOG
-    if (trans_service_ != NULL && NULL != trans_service_->get_defensive_check_mgr()) {
-      trans_service_->get_defensive_check_mgr()->del(trans_id_);
-    }
-#endif
 
     // Defensive Check 1 : earse ctx id descriptor
     mt_ctx_.reset();
@@ -223,7 +215,6 @@ void ObTxCtx::default_init_()
   // lock_.reset();
   stc_.reset();
   commit_cb_.reset();
-  pending_callback_param_ = OB_SUCCESS;
   trans_need_wait_wrap_.reset();
   is_exiting_ = false;
   for_replay_ = false;
@@ -240,7 +231,6 @@ void ObTxCtx::default_init_()
   end_log_ts_.set_max();
   trans_expired_time_ = INT64_MAX;
   stmt_expired_time_ = INT64_MAX;
-  cur_query_start_time_ = 0;
   target_state_ = ObTxState::INIT;
   exec_info_.reset();
   ctx_tx_data_.reset();
@@ -414,20 +404,6 @@ int ObTxCtx::handle_timeout(const int64_t delay)
         } else if (commit_expired) {
           tmp_ret = post_tx_commit_resp_(OB_TRANS_STMT_TIMEOUT);
           TRANS_LOG(INFO, "callback scheduler txn commit has timeout", K(tmp_ret), KPC(this));
-        } else {
-          // make scheduler retry commit if clog disk has fatal error
-          bool clog_is_full = false;
-          bool clog_is_hang = false;
-          logservice::ObLogService *log_service = ::oceanbase::share::server_service<::oceanbase::logservice::ObLogService>();
-          if (OB_ISNULL(log_service)) {
-            ret = OB_ERR_UNEXPECTED;
-            TRANS_LOG(WARN, "log service is null", KR(ret));
-          } else if (OB_FAIL(logservice::check_clog_disk_full_or_hang(
-              *log_service, clog_is_full, clog_is_hang))) {
-          } else if (clog_is_full || clog_is_hang) {
-            tmp_ret = post_tx_commit_resp_(OB_EAGAIN);
-            TRANS_LOG(WARN, "clog disk has fatal error, make scheduler retry commit", K(tmp_ret), KPC(this));
-          }
         }
       }
 
@@ -837,7 +813,6 @@ int ObTxCtx::trans_replay_commit_(const SCN &commit_version,
 
   if (OB_FAIL(update_publish_version_(commit_version, true))) {
   } else {
-    int64_t freeze_ts = 0;
     if (OB_FAIL(mt_ctx_.trans_replay_end(true, /*commit*/
                                          commit_version,
                                          final_log_ts,
@@ -969,7 +944,6 @@ bool ObTxCtx::need_to_check_tx_status_()
 int ObTxCtx::gc_ctx_()
 {
   int ret = OB_SUCCESS;
-  bool has_redo_log = false;
   if (OB_FAIL(prepare_mul_data_source_tx_end_(false))) {
   } else {
     TRANS_LOG(INFO, "[TRANS GC] participant will **abort** itself due to scheduler has quit", KPC(this));
@@ -1350,11 +1324,6 @@ bool ObTxCtx::should_switch_to_parallel_logging_()
   if (config::_enable_parallel_redo_logging()) {
     const int64_t switch_size = config::_parallel_redo_logging_trigger();
     ok = pending_write_ > 1 && mt_ctx_.get_pending_log_size() > switch_size;
-#ifdef ENABLE_DEBUG_LOG
-    if (!ok) {
-      ok = trans_id_ % 5 == 0;  // force 20% transaction go parallel logging
-    }
-#endif
   }
  return ok;
 }
@@ -1448,15 +1417,10 @@ int ObTxCtx::compensate_abort_log_()
 
   } else if (OB_FAIL(submit_log_impl_(ObTxLogType::TX_ABORT_LOG))) {
     const int submit_ret = ret;
-    int tmp_ret = OB_SUCCESS;
-    if (OB_TMP_FAIL(restart_commit_retry_timer_())) {
-      TRANS_LOG(WARN, "restart abort log retry timer failed", KR(ret), KR(tmp_ret), K(*this));
-    } else if (OB_TX_NOLOGCB == ret) {
-      // Callback exhaustion is temporary. The abort has been accepted and
-      // handle_timeout will resubmit its log once a callback becomes available.
-      // Let explicit rollback wait for that decision instead of returning the
-      // internal flow-control error to the client.
-      ret = OB_SUCCESS;
+    // A registered retry accepts the abort; explicit rollback still waits for
+    // its decision before returning success to the client.
+    if (OB_FAIL(restart_commit_retry_timer_())) {
+      TRANS_LOG(WARN, "restart abort log retry timer failed", KR(submit_ret), KR(ret), K(*this));
     }
     TRANS_LOG(WARN, "submit abort log failed", KR(submit_ret), KR(ret), K(*this));
   } else {
@@ -1559,9 +1523,6 @@ int ObTxCtx::tx_end_(const bool commit)
   return ret;
 }
 
-#ifdef ERRSIM
-ERRSIM_POINT_DEF(EN_TX_ON_SUCCESS_DELAY)
-#endif
 
 int ObTxCtx::on_success(ObTxLogCb *log_cb)
 {
@@ -1588,16 +1549,6 @@ int ObTxCtx::on_success(ObTxLogCb *log_cb)
   bool need_return_log_cb = false;
   bool retry_submit_mds = false;
   {
-    #ifdef ERRSIM
-    uint64_t sleep_us = abs(EN_TX_ON_SUCCESS_DELAY);
-    if (sleep_us > 0) {
-      usleep(sleep_us);
-      TRANS_LOG(INFO, "ERRSIM: delay tx on_success", K(ret), KPC(log_cb), K(sleep_us),
-                K(EN_TX_ON_SUCCESS_DELAY));
-    } else if (sleep_us < 0) {
-      TRANS_LOG(WARN, "ERRSIM: unexpectd sleep us", K(ret), KPC(log_cb), K(sleep_us),K(EN_TX_ON_SUCCESS_DELAY));
-    }
-    #endif
 
     // allow fill redo concurrently with log callback
     CtxLockGuard guard(lock_, is_committing_() ? CtxLockGuard::MODE::ALL : CtxLockGuard::MODE::CTX);
@@ -1887,7 +1838,7 @@ int ObTxCtx::on_success_ops_(ObTxLogCb *log_cb)
 {
   int ret = OB_SUCCESS;
   const SCN log_ts = log_cb->get_log_ts();
-  const palf::LSN log_lsn = log_cb->get_lsn();
+  const wal::LSN log_lsn = log_cb->get_lsn();
   const ObTxCbArgArray &cb_arg_array = log_cb->get_cb_arg_array();
 
   if (OB_FAIL(common_on_success_(log_cb))) {
@@ -1896,7 +1847,7 @@ int ObTxCtx::on_success_ops_(ObTxLogCb *log_cb)
     const ObTxLogType log_type = cb_arg_array.at(i).get_log_type();
     if (ObTxLogType::TX_REDO_LOG == log_type) {
       // do nothing
-    }  else if (ObTxLogType::TX_MULTI_DATA_SOURCE_LOG == log_type) {
+    } else if (ObTxLogType::TX_MULTI_DATA_SOURCE_LOG == log_type) {
       share::SCN notify_redo_scn =
         log_cb->get_first_part_scn().is_valid() ? log_cb->get_first_part_scn() : log_ts;
       if (OB_FAIL(log_cb->get_mds_range().move_from_cache_to_arr(mds_cache_,
@@ -1963,7 +1914,7 @@ int ObTxCtx::common_on_success_(ObTxLogCb *log_cb)
   int tmp_ret = OB_SUCCESS;
 
   const SCN log_ts = log_cb->get_log_ts();
-  const palf::LSN lsn = log_cb->get_lsn();
+  const wal::LSN lsn = log_cb->get_lsn();
   const ObTxLogType last_log_type = log_cb->get_last_log_type();
   if (log_ts > exec_info_.max_applying_log_ts_) {
     exec_info_.max_applying_log_ts_ = log_ts;
@@ -2044,10 +1995,10 @@ int ObTxCtx::on_failure(ObTxLogCb *log_cb)
   int ret = OB_SUCCESS;
   share::SCN max_committed_scn;
   if (OB_FAIL(ls_tx_ctx_mgr_->get_ls_log_adapter()->get_max_decided_scn(max_committed_scn))) {
-    TRANS_LOG(ERROR, "get palf max committed scn fail, need retry", K(ret), KPC(this));
+    TRANS_LOG(ERROR, "get wal max committed scn fail, need retry", K(ret), KPC(this));
     OB_SAFE_ABORT();
   } else {
-    TRANS_LOG(INFO, "succ get palf max_commited_scn", K(max_committed_scn), KPC(log_cb));
+    TRANS_LOG(INFO, "succ get wal max_commited_scn", K(max_committed_scn), KPC(log_cb));
   }
   if (OB_SUCC(ret)) {
     {
@@ -2134,15 +2085,6 @@ int ObTxCtx::on_failure(ObTxLogCb *log_cb)
     int tmp_ret = OB_SUCCESS;
     if (OB_SUCCESS != (tmp_ret = ls_tx_ctx_mgr_->revert_tx_ctx_without_lock(this))) {
     }
-  }
-  return ret;
-}
-
-int ObTxCtx::get_local_max_read_version_(SCN &local_max_read_version)
-{
-  int ret = OB_SUCCESS;
-  local_max_read_version = trans_service_->get_tx_version_mgr().get_max_read_ts();
-  if (OB_FAIL(ret)) {
   }
   return ret;
 }
@@ -2247,55 +2189,6 @@ int ObTxCtx::wait_gts_elapse_commit_version_(bool &need_wait)
     }
     TRANS_LOG(INFO, "need wait gts elapse", KR(ret), KPC(this));
     REC_TRANS_TRACE_EXT2(tlog_, wait_gts_elapse, OB_ID(ref), get_ref());
-  }
-
-  return ret;
-}
-
-int ObTxCtx::generate_prepare_version_()
-{
-  int ret = OB_SUCCESS;
-
-  if (!mt_ctx_.is_prepared() || !exec_info_.prepare_version_.is_valid()) {
-    SCN gts = SCN::min_scn();
-    SCN local_max_read_version = SCN::min_scn();
-    bool is_gts_ok = false;
-    // Only the root participant require to request gts
-    const bool need_gts = true;
-
-    if (need_gts) {
-      if (OB_FAIL(get_gts_(gts))) {
-        if (OB_EAGAIN == ret) {
-          is_gts_ok = false;
-          TRANS_LOG(INFO, "get gts eagain", KR(ret), KPC(this));
-          ret = OB_SUCCESS;
-        } else {
-          is_gts_ok = false;
-          TRANS_LOG(ERROR, "get gts failed", KR(ret), K(*this));
-        }
-      } else {
-        is_gts_ok = true;
-      }
-    }
-
-    if (OB_SUCC(ret)
-        && ((need_gts && is_gts_ok)
-            || !need_gts)) {
-      // To order around the read-write conflict(anti dependency), we need push
-      // the txn version upper than all previous read version. So we record all
-      // read version each access begins and get the max read version to handle
-      // the dependency conflict
-      mt_ctx_.before_prepare(gts);
-      if (OB_FAIL(get_local_max_read_version_(local_max_read_version))) {
-      } else {
-        // should not overwrite the prepare version of another participant context
-        exec_info_.prepare_version_ = SCN::max(SCN::max(gts, local_max_read_version),
-                                               exec_info_.prepare_version_);
-        if (exec_info_.prepare_version_ > gts) {
-          mt_ctx_.before_prepare(exec_info_.prepare_version_);
-        }
-      }
-    }
   }
 
   return ret;
@@ -2513,7 +2406,7 @@ int ObTxCtx::submit_commit_log_()
 {
   int ret = OB_SUCCESS;
   ObTxLogBlock log_block;
-  palf::LSN prev_lsn;
+  wal::LSN prev_lsn;
   bool has_redo = false;
   ObRedoLogSubmitHelper helper;
   const int64_t replay_hint = trans_id_.get_id();
@@ -2762,7 +2655,7 @@ int ObTxCtx::submit_abort_log_()
     return_log_cb_(log_cb);
     log_cb = NULL;
   } else if (OB_FAIL(acquire_ctx_ref_())) {
-  } else if (OB_FAIL(submit_log_block_out_(log_block, SCN::min_scn(), log_cb, replay_hint, abort_log_barrier_type, 50 * 1000))) {
+  } else if (OB_FAIL(submit_log_block_out_(log_block, SCN::min_scn(), log_cb, replay_hint, abort_log_barrier_type))) {
     TRANS_LOG(ERROR, "submit log to clog adapter failed", KR(ret), K(*this));
     return_log_cb_(log_cb);
     log_cb = NULL;
@@ -2866,13 +2759,12 @@ int ObTxCtx::submit_big_segment_log_()
 
   // TODO set replay_barrier_type
 
-  // if one part of big segment log submit into palf failed , the transaction must drive into abort
+  // if one part of big segment log submit into wal failed , the transaction must drive into abort
   // phase.
   if (OB_FAIL(init_log_block_(log_block))) {
   }
   while (OB_SUCC(ret) && big_segment_info_.segment_buf_.is_active()) {
     const char *submit_buf = nullptr;
-    int64_t submit_buf_len = 0;
     if (OB_FAIL(prepare_log_cb_(log_cb))) {
       if (OB_UNLIKELY(OB_TX_NOLOGCB != ret)) {
         TRANS_LOG(WARN, "get log cb failed", KR(ret), K(*this));
@@ -2895,8 +2787,7 @@ int ObTxCtx::submit_big_segment_log_()
                                              big_segment_info_.submit_base_scn_,
                                              log_cb,
                                              0,
-                                             ObReplayBarrierType::NO_NEED_BARRIER,
-                                             INT64_MAX))) {
+                                             ObReplayBarrierType::NO_NEED_BARRIER))) {
       TRANS_LOG(ERROR, "submit log to clog adapter failed", KR(ret), K(*this));
       return_log_cb_(log_cb);
       log_cb = NULL;
@@ -3011,8 +2902,7 @@ int ObTxCtx::submit_log_block_out_(ObTxLogBlock &log_block,
                                           const share::SCN &base_scn,
                                           ObTxLogCb *&log_cb,
                                           const int64_t replay_hint,
-                                          const logservice::ObReplayBarrierType barrier,
-                                          const int64_t retry_timeout_us)
+                                          const logservice::ObReplayBarrierType barrier)
 {
   int ret = OB_SUCCESS;
   if ((!is_contain(log_block.get_cb_arg_array(), ObTxLogType::TX_ABORT_LOG)
@@ -3034,9 +2924,7 @@ int ObTxCtx::submit_log_block_out_(ObTxLogBlock &log_block,
                        ->submit_log(log_block.get_buf(),
                                     log_block.get_size(),
                                     base_scn,
-                                    log_cb,
-                                    true,
-                                    retry_timeout_us))) {
+                                    log_cb))) {
       busy_cbs_.add_last(log_cb);
       log_cb->set_log_size(log_block.get_size());
     }
@@ -3150,14 +3038,6 @@ bool ObTxCtx::need_record_log_() const
   // Record Log will be generated if the number of log ids
   // is no less than the max size of prev_redo_log_ids_
   uint64_t prev_redo_lsns_count = MAX_PREV_LOG_IDS_COUNT;
-   #ifdef ERRSIM
-  // Error injection test, used for changing prev_redo_lsns_count for test
-  int tmp_ret = OB_E(EventTable::EN_LOG_IDS_COUNT_ERROR) OB_SUCCESS;
-  if (tmp_ret != OB_SUCCESS) {
-    prev_redo_lsns_count = 2;
-    TRANS_LOG(INFO, "need_record_log: ", K(prev_redo_lsns_count));
-  }
-  #endif
   return get_redo_log_no_() >= prev_redo_lsns_count && !runtime_state_.is_info_log_submitted();
 }
 
@@ -3270,11 +3150,11 @@ int ObTxCtx::after_submit_log_(ObTxLogBlock &log_block,
   return ret;
 }
 
-int ObTxCtx::get_max_submitting_log_info_(palf::LSN &lsn, SCN &log_ts)
+int ObTxCtx::get_max_submitting_log_info_(wal::LSN &lsn, SCN &log_ts)
 {
   int ret = OB_SUCCESS;
   ObTxLogCb *log_cb = NULL;
-  lsn = LSN(palf::PALF_INITIAL_LSN_VAL);
+  lsn = LSN(wal::WAL_INITIAL_LSN_VAL);
   log_ts.reset();
   if (!busy_cbs_.is_empty()) {
     log_cb = busy_cbs_.get_last();
@@ -3298,12 +3178,11 @@ int ObTxCtx::get_max_submitting_log_info_(palf::LSN &lsn, SCN &log_ts)
 
 int ObTxCtx::get_prev_log_lsn_(const ObTxLogBlock &log_block,
                                       ObTxPrevLogType &prev_log_type,
-                                      palf::LSN &lsn)
+                                      wal::LSN &lsn)
 {
   int ret = OB_SUCCESS;
-  palf::LSN tmp_lsn;
+  wal::LSN tmp_lsn;
   SCN tmp_log_ts;
-  bool in_same_block = false;
 
   if (!prev_log_type.is_normal_log() || !log_block.is_inited()) {
     ret = OB_INVALID_ARGUMENT;
@@ -3353,7 +3232,7 @@ int ObTxCtx::try_submit_next_log()
 }
 
 //***************************** for 4.0
-int ObTxCtx::check_replay_avaliable_(const palf::LSN &offset,
+int ObTxCtx::check_replay_avaliable_(const wal::LSN &offset,
                                             const SCN &timestamp,
                                             const int64_t &part_log_no,
                                             bool &need_replay)
@@ -3422,7 +3301,7 @@ int ObTxCtx::push_replaying_log_ts(const SCN log_ts_ns, const int64_t log_entry_
 }
 
 int ObTxCtx::push_replayed_log_ts(const SCN log_ts_ns,
-                                         const palf::LSN &offset,
+                                         const wal::LSN &offset,
                                          const int64_t log_entry_no)
 {
   int ret = OB_SUCCESS;
@@ -3452,11 +3331,6 @@ int ObTxCtx::push_replayed_log_ts(const SCN log_ts_ns,
       //     == big_segment_info_.unsynced_segment_part_cbs_.get_first()) {
         remove_unsynced_segment_cb_(big_segment_info_.unsynced_segment_part_cbs_[0].self_scn_);
         big_segment_info_.reuse();
-      // } else {
-      //   ret = OB_ERR_UNEXPECTED;
-      //   TRANS_LOG(ERROR, "unexpectd unsynced_segment_part_cbs_", K(ret), K(log_ts_ns),
-      //             K(big_segment_info_), KPC(this));
-      // }
     }
   }
 
@@ -3509,7 +3383,7 @@ int ObTxCtx::iter_next_log_for_replay(ObTxLogBlock &log_block,
   return ret;
 }
 
-int ObTxCtx::replay_one_part_of_big_segment(const palf::LSN &offset,
+int ObTxCtx::replay_one_part_of_big_segment(const wal::LSN &offset,
                                                    const share::SCN &timestamp,
                                                    const int64_t &part_log_no)
 {
@@ -3671,7 +3545,7 @@ void ObTxCtx::check_no_need_replay_checksum(const SCN &log_ts, const int index)
  *
  */
 int ObTxCtx::replay_redo_in_ctx(const ObTxRedoLog &redo_log,
-                                       const palf::LSN &offset,
+                                       const wal::LSN &offset,
                                        const SCN &timestamp,
                                        const int64_t &part_log_no,
                                        const bool is_tx_log_queue,
@@ -3732,7 +3606,7 @@ int ObTxCtx::replay_redo_in_ctx(const ObTxRedoLog &redo_log,
 //
 //
 int ObTxCtx::replay_rollback_to(const ObTxRollbackToLog &log,
-                                       const palf::LSN &offset,
+                                       const wal::LSN &offset,
                                        const SCN &timestamp,
                                        const int64_t &part_log_no,
                                        const bool is_tx_log_queue,
@@ -3871,7 +3745,7 @@ int ObTxCtx::replay_rollback_to(const ObTxRollbackToLog &log,
 }
 
 int ObTxCtx::replay_commit_info(const ObTxCommitInfoLog &commit_info_log,
-                                       const palf::LSN &offset,
+                                       const wal::LSN &offset,
                                        const SCN &timestamp,
                                        const int64_t &part_log_no,
                                        const bool pre_barrier)
@@ -3934,7 +3808,7 @@ ERRSIM_POINT_DEF(TX_REPLAY_COMMIT_FAIL_AFTER_NOTIFY_TABLELOCK)
 ERRSIM_POINT_DEF(TX_REPLAY_COMMIT_FAIL_AFTER_NOTIFY_ON_COMMIT)
 ERRSIM_POINT_DEF(TX_REPLAY_COMMIT_FAIL_AFTER_COMMIT)
 int ObTxCtx::replay_commit(const ObTxCommitLog &commit_log,
-                                  const palf::LSN &offset,
+                                  const wal::LSN &offset,
                                   const SCN &timestamp,
                                   const int64_t &part_log_no,
                                   const SCN &replay_compact_version)
@@ -4019,7 +3893,7 @@ int ObTxCtx::replay_commit(const ObTxCommitLog &commit_log,
 }
 
 int ObTxCtx::replay_clear(const ObTxClearLog &clear_log,
-                                 const palf::LSN &offset,
+                                 const wal::LSN &offset,
                                  const SCN &timestamp,
                                  const int64_t &part_log_no)
 {
@@ -4071,7 +3945,7 @@ ERRSIM_POINT_DEF(TX_REPLAY_ABORT_FAIL_AFTER_ABORT)
 ERRSIM_POINT_DEF(TX_REPLAY_ABORT_FAIL_AFTER_CLEAR)
 ERRSIM_POINT_DEF(TX_REPLAY_ABORT_FAIL_AFTER_NOTIFY_ON_ABORT)
 int ObTxCtx::replay_abort(const ObTxAbortLog &abort_log,
-                                 const palf::LSN &offset,
+                                 const wal::LSN &offset,
                                  const SCN &timestamp,
                                  const int64_t &part_log_no)
 {
@@ -4149,7 +4023,7 @@ int ObTxCtx::replay_abort(const ObTxAbortLog &abort_log,
 }
 
 int ObTxCtx::replay_multi_data_source(const ObTxMultiDataSourceLog &log,
-                                             const palf::LSN &lsn,
+                                             const wal::LSN &lsn,
                                              const SCN &timestamp,
                                              const int64_t &part_log_no)
 {
@@ -4233,7 +4107,7 @@ int ObTxCtx::replay_multi_data_source(const ObTxMultiDataSourceLog &log,
 }
 
 int ObTxCtx::replay_record(const ObTxRecordLog &log,
-                                  const palf::LSN &lsn,
+                                  const wal::LSN &lsn,
                                   const SCN &timestamp,
                                   const int64_t &part_log_no)
 {
@@ -4506,11 +4380,6 @@ int ObTxCtx::deep_copy_mds_array_(const ObTxBufferNodeArray &mds_array,
       ObString tmp_data;
       if (OB_FAIL(mds_cache_.alloc_mds_node(this, node.data_.ptr(), len, tmp_data, node.get_register_no()))) {
       } else {
-      // if (OB_ISNULL(ptr = mtl_malloc(len, ""))) {
-      //   ret = OB_ALLOCATE_MEMORY_FAILED;
-      //   TRANS_LOG(WARN, "allocate memory failed", KR(ret), K(*this), K(len));
-      // } else {
-        // MEMCPY(ptr, node.data_.ptr(), len);
         ObTxBufferNode new_node;
         // ObString data;
         // data.assign_ptr(reinterpret_cast<char *>(ptr), len);
@@ -4884,17 +4753,11 @@ int ObTxCtx::prepare_mul_data_source_tx_end_(bool is_commit)
   return ret;
 }
 
-#ifdef ERRSIM
-ERRSIM_POINT_DEF(EN_NOTIFY_MDS)
-#endif
 
 OB_NOINLINE OB_WEAK_SYMBOL int ObTxCtx::errsim_notify_mds_()
 {
   int ret = OB_SUCCESS;
 
-#ifdef ERRSIM
-  ret = EN_NOTIFY_MDS;
-#endif
 
   if (OB_FAIL(ret)) {
   }
@@ -5100,47 +4963,6 @@ int ObTxCtx::register_multi_data_source(const ObTxDataSourceType data_source_typ
 
   REC_TRANS_TRACE_EXT2(tlog_, register_multi_data_source, OB_ID(ret), ret, OB_ID(type),
                        data_source_type);
-
-  return ret;
-}
-
-int ObTxCtx::submit_pending_log_block_(ObTxLogBlock &log_block,
-                                              memtable::ObRedoLogSubmitHelper &helper,
-                                              const logservice::ObReplayBarrierType &barrier)
-{
-  int ret = OB_SUCCESS;
-
-  if (log_block.get_cb_arg_array().empty()) {
-    TRANS_LOG(INFO, "no need to submit pending log block because of empty", K(ret), K(trans_id_),
-              K(log_block));
-  } else {
-    const int64_t replay_hint = trans_id_.get_id();
-    ObTxLogCb *log_cb = NULL;
-    if (OB_FAIL(prepare_log_cb_(log_cb))) {
-      if (OB_UNLIKELY(OB_TX_NOLOGCB != ret)) {
-        TRANS_LOG(WARN, "get log cb failed", KR(ret), K(*this));
-      }
-    } else if (log_block.get_cb_arg_array().count() == 0) {
-      ret = OB_ERR_UNEXPECTED;
-      TRANS_LOG(ERROR, "cb arg array is empty", K(ret), K(log_block));
-      return_log_cb_(log_cb);
-      log_cb = NULL;
-    } else if (OB_FAIL(log_cb->reserve_callbacks(helper.callbacks_.count()))) {
-      TRANS_LOG(WARN, "resolve callbacks failed", K(ret), KPC(this));
-      return_log_cb_(log_cb);
-      log_cb = NULL;
-    } else if (OB_FAIL(acquire_ctx_ref_())) {
-    } else if (OB_FAIL(submit_log_block_out_(log_block, share::SCN::min_scn(), log_cb, replay_hint, barrier))) {
-      TRANS_LOG(ERROR, "submit log to clog adapter failed", KR(ret), K(*this));
-      return_log_cb_(log_cb);
-      log_cb = NULL;
-      release_ctx_ref_();
-    } else if (OB_FAIL(after_submit_log_(log_block, log_cb, &helper))) {
-    } else {
-      // TRANS_LOG(INFO, "submit pending log block in clog adapter success", K(*log_cb));
-      log_cb = NULL;
-    }
-  }
 
   return ret;
 }
@@ -5390,7 +5212,6 @@ int ObTxCtx::rollback_to_savepoint(const int64_t op_sn,
                                           const int64_t seq_base)
 {
   int ret = OB_SUCCESS;
-  bool need_write_log = false;
   CtxLockGuard guard(lock_);
   if (OB_FAIL(check_status_())) {
   } else if(is_logging_()) {
@@ -5443,7 +5264,6 @@ int ObTxCtx::rollback_to_savepoint_(const ObTxSEQ from_scn,
    *  2. add UndoAction into tx_ctx's tx_data
    *  3. insert tx-data into tx_data_table after log sync success
    */
-  bool need_update_tx_data = false;
   ObTxDataGuard tmp_tx_data_guard;
   ObTxDataGuard update_tx_data_guard;
   tmp_tx_data_guard.reset();
@@ -5561,18 +5381,6 @@ int ObTxCtx::abort(const int reason)
     }
     last_request_ts_ = ObClockGenerator::getClock();
   }
-  return ret;
-}
-
-int ObTxCtx::handle_tx_keepalive_response(const int64_t status)
-{
-  int ret = OB_SUCCESS;
-
-  if (OB_SUCCESS == lock_.try_lock()) {
-    CtxLockGuard guard(lock_, false);
-    ret = tx_keepalive_response_(status);
-  }
-
   return ret;
 }
 
@@ -5834,42 +5642,6 @@ int ObTxCtx::dump_2_text(FILE *fd)
 }
 
 // Check whether an old transaction has already aborted in tx data.
-int ObTxCtx::check_is_aborted_in_tx_data_(const ObTransID tx_id,
-                                                 bool &is_aborted)
-{
-  int ret = OB_SUCCESS;
-  ObTxTable *tx_table = nullptr;
-  ObTxTableGuard guard;
-  int64_t state;
-  share::SCN trans_version;
-  share::SCN recycled_scn;
-  ctx_tx_data_.get_tx_table(tx_table);
-
-  if (OB_FAIL(tx_table->get_tx_table_guard(guard))) {
-  } else if (!guard.is_valid()) {
-    ret = OB_ERR_UNEXPECTED;
-    TRANS_LOG(WARN, "tx table is null", K(ret));
-  } else if (OB_FAIL(guard.try_get_tx_state(tx_id,
-                                            state,
-                                            trans_version,
-                                            recycled_scn))) {
-    if (OB_TRANS_CTX_NOT_EXIST == ret) {
-      is_aborted = false;
-      ret = OB_SUCCESS;
-    } else {
-      TRANS_LOG(WARN, "get tx state from tx data failed", K(ret), KPC(this));
-    }
-  } else if (ObTxData::ABORT == state) {
-    is_aborted = true;
-    TRANS_LOG(INFO, "check is aborted in tx data", K(tx_id), K(state), KPC(this));
-  } else {
-    is_aborted = false;
-    TRANS_LOG(INFO, "check is not aborted in tx data", K(tx_id), K(state), KPC(this));
-  }
-
-  return ret;
-}
-
 void ObTxCtx::print_first_mvcc_callback_()
 {
   mt_ctx_.print_first_mvcc_callback();
@@ -5919,7 +5691,7 @@ int ObTxCtx::submit_redo_log_out(ObTxLogBlock &log_block,
   } else if (FALSE_IT(time_guard.click("before_submit_log_block"))) {
   } else if (OB_FAIL(submit_log_block_out_(log_block, share::SCN::min_scn(), log_cb, replay_hint))) {
   } else {
-    time_guard.click("submit_out_to_palf");
+    time_guard.click("submit_out_to_wal");
     submitted_scn = log_cb->get_log_ts();
     ret = after_submit_log_(log_block, log_cb, &helper);
     time_guard.click("after_submit");
@@ -6152,13 +5924,6 @@ int ObTxCtx::recover_tx_ctx_from_tx_op_(ObTxOpVector &tx_op_list, const SCN repl
   return ret;
 }
 
-
-int ObTxCtx::update_local_max_commit_version_(const SCN &commit_version)
-{
-  int ret = OB_SUCCESS;
-  trans_service_->get_tx_version_mgr().update_max_commit_ts(commit_version, false);
-  return ret;
-}
 
 } // namespace transaction
 } // namespace oceanbase

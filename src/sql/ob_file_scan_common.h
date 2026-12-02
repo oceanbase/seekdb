@@ -107,4 +107,3 @@ struct ObFileTableDef
 
 } // namespace sql
 } // namespace oceanbase
-

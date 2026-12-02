@@ -386,11 +386,10 @@ private:
   int join_end_operate();
   int join_end_func_end();
   // JS_JOIN_BEGIN state operation and transfer functions.
-  int join_begin_operate();
+  int fetch_left_row();
   int join_begin_func_going();
   int join_begin_func_end();
   // JS_LEFT_JOIN state operation and transfer functions.
-  int left_join_operate();
   int left_join_func_going();
   int left_join_func_end();
   // JS_RIGHT_JOIN_CACHE state operation and transfer functions.
@@ -398,7 +397,7 @@ private:
   int right_join_cache_func_going();
   int right_join_cache_func_end();
   // JS_RIGHT_JOIN state operation and transfer functions.
-  int right_join_operate();
+  int fetch_right_row();
   int right_join_func_going();
   int right_join_func_end();
   // JS_READ_CACHE state operation and transfer functions.
@@ -416,7 +415,6 @@ private:
   int empty_cache_func_diff();
   int empty_cache_func_end();
   // JS_FILL_CACHE state operation and transfer functions.
-  int fill_cache_operate();
   int fill_cache_func_equal();
   int fill_cache_func_diff_end();
   // implementation functions used by state operations and transfer functions.
@@ -448,10 +446,7 @@ private:
   int init_mem_context();
   void destroy_mem_context()
   {
-    if (nullptr != mem_context_) {
-      DESTROY_CONTEXT(mem_context_);
-      mem_context_ = nullptr;
-    }
+    lib::destroy_and_reset_context(mem_context_);
   }
   int calc_equal_conds_with_batch_idx(int64_t &cmp_res);
   template<bool is_left_table_stored_row>

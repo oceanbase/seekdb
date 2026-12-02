@@ -7,12 +7,11 @@ cc_library(
     name = "file_sql_cases",
     srcs = [
         "engine/basic/test_file_scan_utils.cpp",
-        "parser/test_file_sql_parser.cpp",
     ],
     alwayslink = True,
     deps = [
         "//bazel/third_party:gtest",
-        "//src/sql:file_sql_test_headers",
+        "//src/sql:file_scan_test_support",
     ],
 )
 
@@ -23,6 +22,6 @@ cc_test(
     target_compatible_with = ["@platforms//os:linux"],
     deps = [
         ":file_sql_cases",
-        "//src/observer:liboceanbase",
+        "//src/oblib:oblib_test_runtime",
     ],
 )

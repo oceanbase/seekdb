@@ -114,8 +114,7 @@ private:
       T obj_;
       Block* block_;
     };
-    // Compute capacity from the target ABI after Block is complete. In wasm32
-    // the pointer/list fields do not occupy the native LP64 header's 40 bytes.
+    // Compute capacity from the target ABI after Block is complete.
     static constexpr int64_t max_num()
     {
       return (OB_MALLOC_NORMAL_BLOCK_SIZE - sizeof(Block)) / sizeof(Wrapper);
@@ -139,7 +138,6 @@ private:
       return ret;
     }
 
-    int64_t allocated_time_us_;
     Block* next_;
     SList<T> list_;
     Wrapper all_objs_[0];
@@ -346,7 +344,6 @@ FixedTinyAllocator<T>::Block::Block(): next_(nullptr)
     list_.push(&all_objs_[i].obj_);
     all_objs_[i].block_ = this;
   }
-  allocated_time_us_ = ObTimeUtil::current_time_us();
 }
 
 template <typename T>

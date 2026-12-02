@@ -36,6 +36,15 @@ public:
   static const uint32_t CHECK_USAGE_INTERVAL = 20;
   static const int64_t CHECK_RESOURCE_UNIT_SIZE = 2LL * 1024LL * 1024LL; /* 2MB */
 
+protected:
+  constexpr static int64_t MEM_PTR_HEAD_SIZE = 16;
+
+  static int64_t context_hold(const lib::MemoryContext &context);
+  static int64_t context_used(const lib::MemoryContext &context);
+  template <typename Size>
+  void *allocate_accounted(Size size, uint64_t *used_mem);
+  void deallocate_accounted(void *ptr, uint64_t *used_mem);
+
 private:
   // when check_cnt_ exceed CHECK_USAGE_INTERVAL, check memory usage
   uint32_t check_cnt_;
@@ -75,45 +84,27 @@ public:
   ObVsagMemContext(uint64_t *all_vsag_use_mem)
     : all_vsag_use_mem_(all_vsag_use_mem),
       mem_context_(nullptr) {};
-  ~ObVsagMemContext() {
-    if (mem_context_ != nullptr) {
-      DESTROY_CONTEXT(mem_context_);
-      mem_context_ = nullptr;
-    }
-  }
+  ~ObVsagMemContext() { lib::destroy_and_reset_context(mem_context_); }
   int init(lib::MemoryContext &parent_mem_context, uint64_t *all_vsag_use_mem);
   bool is_inited() { return OB_NOT_NULL(mem_context_); }
 
   std::string Name() override {
     return "ObVsagAlloc";
   }
-  void* Allocate(uint64_t size) override;
+  void* Allocate(vsag::AllocatorSize size) override;
 
   void Deallocate(void* p) override;
 
-  void* Reallocate(void* p, uint64_t size) override;
+  void* Reallocate(void* p, vsag::AllocatorSize size) override;
 
-  int64_t hold() {
-    int res = 0;
-    if (mem_context_.ref_context() != NULL) {
-      res = mem_context_->hold();
-    }
-    return res;
-  }
+  int64_t hold() { return context_hold(mem_context_); }
 
-  int64_t used() {
-    int res = 0;
-    if (mem_context_.ref_context() != NULL) {
-      res = mem_context_->used();
-    }
-    return res;
-  }
+  int64_t used() { return context_used(mem_context_); }
   inline lib::MemoryContext &mem_ctx() { return mem_context_; }
 
 private:
   uint64_t *all_vsag_use_mem_;
   lib::MemoryContext mem_context_;
-  constexpr static int64_t MEM_PTR_HEAD_SIZE = 16;
 };
 
 class ObIvfMemContext : public ObVectorMemContext,
@@ -123,12 +114,7 @@ public:
   ObIvfMemContext(uint64_t *all_vsag_use_mem)
     : all_vsag_use_mem_(all_vsag_use_mem),
       mem_context_(nullptr) {};
-  ~ObIvfMemContext() {
-    if (mem_context_ != nullptr) {
-      DESTROY_CONTEXT(mem_context_);
-      mem_context_ = nullptr;
-    }
-  }
+  ~ObIvfMemContext() { lib::destroy_and_reset_context(mem_context_); }
   int init(lib::MemoryContext &parent_mem_context, uint64_t *all_vsag_use_mem, const char *label = IVF_CACHE_LABEL);
   bool is_inited() { return OB_NOT_NULL(mem_context_); }
   void* Allocate(size_t size);
@@ -136,21 +122,9 @@ public:
   void *allocate(size_t size) override { return Allocate(size); }
   void deallocate(void *p) override { Deallocate(p); }
   uint64_t allocated_bytes() const override { return ATOMIC_LOAD(all_vsag_use_mem_); }
-  int64_t hold() {
-    int res = 0;
-    if (mem_context_.ref_context() != NULL) {
-      res = mem_context_->hold();
-    }
-    return res;
-  }
+  int64_t hold() { return context_hold(mem_context_); }
 
-  int64_t used() {
-    int res = 0;
-    if (mem_context_.ref_context() != NULL) {
-      res = mem_context_->used();
-    }
-    return res;
-  }
+  int64_t used() { return context_used(mem_context_); }
   inline uint64_t * get_all_vsag_use_mem() { return all_vsag_use_mem_; }
   inline uint64_t get_all_vsag_use_mem_byte() { return ATOMIC_LOAD(all_vsag_use_mem_); }
   inline lib::MemoryContext &get_mem_context() { return mem_context_;}
@@ -160,7 +134,6 @@ public:
 private:
   uint64_t *all_vsag_use_mem_;
   lib::MemoryContext mem_context_;
-  constexpr static int64_t MEM_PTR_HEAD_SIZE = 16;
 };
 
 }  // namespace share

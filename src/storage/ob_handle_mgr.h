@@ -31,7 +31,6 @@ public:
   ObHandleMgr()
     : is_inited_(false),
       is_multi_(false),
-      is_ordered_(false),
       last_handle_(NULL),
       handle_cache_(NULL)
   {}
@@ -39,7 +38,6 @@ public:
   void reset()
   {
     is_multi_ = false;
-    is_ordered_ = false;
     if (NULL != last_handle_) {
       last_handle_->~Handle();
       last_handle_ = NULL;
@@ -76,7 +74,6 @@ public:
     }
     if (OB_SUCC(ret)) {
       is_multi_ = is_multi;
-      is_ordered_ = is_ordered;
       is_inited_ = true;
     }
     return ret;
@@ -87,7 +84,6 @@ protected:
   typedef ObHandleCache<Key, Handle, N> HandleCache;
   bool is_inited_;
   bool is_multi_;
-  bool is_ordered_;
   Handle *last_handle_;
   HandleCache *handle_cache_;
 };

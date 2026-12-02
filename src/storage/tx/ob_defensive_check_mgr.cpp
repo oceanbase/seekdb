@@ -79,21 +79,6 @@ int ObSingleTabletDefensiveCheckInfo::init(const ObTransID &tx_id)
   return ret;
 }
 
-int ObSingleTabletDefensiveCheckInfo::add_record(SingleRowDefensiveRecord *record)
-{
-  int ret = OB_SUCCESS;
-
-  if (NULL == record) {
-    ret = OB_INVALID_ARGUMENT;
-    TRANS_LOG(WARN, "invalid argument", K(ret), KP(record));
-  } else if (OB_FAIL(record_arr_.push_back(record))) {
-  } else {
-    // do nothing
-  }
-
-  return ret;
-}
-
 int64_t ObDefensiveCheckMgr::max_record_cnt_ = 128;
 
 

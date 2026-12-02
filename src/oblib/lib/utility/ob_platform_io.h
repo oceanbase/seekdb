@@ -56,7 +56,7 @@ int64_t ob_pwrite_fd(int fd, const void *buf, int64_t count, int64_t offset);
 // Flushes an open descriptor. POSIX: fsync(2). Windows: _commit, then
 // FlushFileBuffers on the underlying handle. A directory descriptor cannot be
 // flushed by the CRT; because NTFS journals directory metadata, the flush of a
-// directory is reported as success, which is the contract the PALF Windows shim
+// directory is reported as success, which is the contract the WAL Windows shim
 // this replaces had. File descriptors report a failed flush as -1 with errno.
 int ob_fsync_fd(int fd);
 
@@ -65,7 +65,7 @@ int ob_ftruncate_fd(int fd, int64_t length);
 
 // Reserves `length` bytes for an open file, growing it when it is shorter.
 // Linux: fallocate(fd, 0, 0, length); macOS: ftruncate (the new bytes read as
-// zero); Windows: _chsize_s. PALF calls this on the empty file it just created
+// zero); Windows: _chsize_s. WAL calls this on the empty file it just created
 // with O_EXCL, so growing the file and Linux's allocate-without-shrinking
 // contract coincide.
 int ob_fallocate_fd(int fd, int64_t length);
@@ -196,11 +196,6 @@ int ob_closedir_utf8(ObPlatformDir *dir);
 
 // Absolute UTF-8 path of the running executable (without a verbatim prefix).
 int ob_get_executable_path_utf8(char *buffer, int64_t buffer_size);
-
-// Creates/refreshes `alias_path` as an alias of the running executable:
-// a symbolic link on POSIX/macOS, and on Windows a hard link (copy fallback)
-// named `<alias_path>.exe`. The previous alias is removed first.
-int ob_create_executable_alias_utf8(const char *alias_path);
 
 #ifdef _WIN32
 // Maps a Win32 error code (GetLastError()) to the errno value this layer would

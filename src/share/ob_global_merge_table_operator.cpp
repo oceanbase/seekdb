@@ -93,49 +93,5 @@ int ObGlobalMergeTableOperator::update_partial_global_merge_info(
   return ret;
 }
 
-int ObGlobalMergeTableOperator::check_scn_revert(
-    ObISQLClient &sql_client,
-    const ObGlobalMergeInfo &info)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!info.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    HEAP_VAR(ObGlobalMergeInfo, global_merge_info) {
-      if (OB_FAIL(ObGlobalMergeTableOperator::load_global_merge_info(sql_client,
-                                                                     global_merge_info))) {
-      } else {
-        const ObMergeInfoItem *it = info.list_.get_first();
-        while (OB_SUCC(ret) && (it != info.list_.get_header())) {
-          if (NULL == it) {
-            ret = OB_ERR_UNEXPECTED;
-          } else {
-            if (it->need_update_ && it->is_scn_) {
-              if (0 == STRCMP(it->name_, "frozen_scn")) {
-                if (it->get_scn() < global_merge_info.frozen_scn_.get_scn()) {
-                  LOG_WARN("frozen_scn revert", "new_frozen_scn", it->get_scn(),
-                    "origin_frozen_scn", global_merge_info.frozen_scn_.get_scn());
-                }
-              } else if (0 == STRCMP(it->name_, "global_broadcast_scn")) {
-                if (it->get_scn() < global_merge_info.global_broadcast_scn_.get_scn()) {
-                  LOG_WARN("global_broadcast_scn revert", "new_global_broadcast_scn",
-                    it->get_scn(), "origin_global_broadcast_scn", global_merge_info.global_broadcast_scn_.get_scn());
-                }
-              } else if (0 == STRCMP(it->name_, "last_merged_scn")) {
-                if (it->get_scn() < global_merge_info.last_merged_scn_.get_scn()) {
-                  LOG_WARN("last_merged_scn revert", "new_last_merged_scn",
-                    it->get_scn(), "origin_last_merged_scn", global_merge_info.last_merged_scn_.get_scn());
-                }
-              }
-            }
-            it = it->get_next();
-          }
-        }
-      }
-    }
-  }
-  return ret;
-}
-
 } // end namespace share
 } // end namespace oceanbase

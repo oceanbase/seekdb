@@ -164,20 +164,6 @@ int ObChecksumValidator::get_tablet_ids(
     } else if (OB_FAIL(finish_tablet_ids_.reserve(tablet_ids.count()))) {
     } else if (OB_FAIL(cur_tablet_ids_.assign(tablet_ids))) {
     } else {
-#ifdef ERRSIM
-        static int64_t enter_cnt = 0;
-        if (OB_SUCC(ret) && simple_schema.is_global_index_table()) {
-          ret = OB_E(EventTable::EN_GET_TABLET_LS_PAIR_IN_RS) OB_SUCCESS;
-          if (OB_FAIL(ret)) {
-            if (enter_cnt++ == 0) {
-              ret = OB_ITEM_NOT_MATCH;
-              STORAGE_LOG(INFO, "ERRSIM EN_GET_TABLET_LS_PAIR_IN_RS", K(ret), K(simple_schema), K_(cur_tablet_ids));
-            } else {
-              ret = OB_SUCCESS;
-            }
-          }
-        }
-#endif
     }
   }
   return ret;
@@ -284,16 +270,6 @@ int ObChecksumValidator::update_table_compaction_info_by_tablet()
         ret = OB_SUCCESS;
         table_compaction_info_.set_uncompacted();
         (void) uncompact_info_.add_tablet(tablet_id);
-#ifdef ERRSIM
-        ret = OB_E(EventTable::EN_SKIP_INDEX_MAJOR) ret;
-        if (OB_FAIL(ret)) {
-          ret = OB_SUCCESS;
-          if (tablet_id.id() > ObTabletID::MIN_USER_TABLET_ID) {
-            LOG_INFO("ERRSIM EN_SKIP_INDEX_MAJOR", K(ret), K(tablet_id));
-            table_compaction_info_.set_can_skip_verifying();
-          }
-        }
-#endif
         break;
       } else {
       }
@@ -371,9 +347,6 @@ int ObChecksumValidator::push_finish_tablet_ids_with_update(
   } else {
     bool need_update_report_scn = (finish_tablet_ids_.count() >= MAX_BATCH_INSERT_COUNT)
       || table_id == SPECIAL_TABLE_ID;
-#ifdef ERRSIM
-    need_update_report_scn = true;
-#endif
     if (need_update_report_scn) {
       int64_t tmp_ret = OB_SUCCESS;
       if (OB_TMP_FAIL(batch_update_report_scn())) {
@@ -396,20 +369,8 @@ int ObChecksumValidator::validate_index_checksum() {
   } else if (simple_schema_->is_index_table()) { // for index table, do not check status
     bool should_handle_index_table = true;
     // only for case : check special index table first
-#ifdef ERRSIM
-    if (EN_SPECIAL_INDEX_TABLE_VERIFY && !simple_schema_->should_not_validate_data_index_ckm()) { 
-      should_handle_index_table = false;
-    }
-#endif
     if (should_handle_index_table && !table_compaction_info_.finish_idx_verified() && OB_FAIL(handle_index_table(*simple_schema_))) {
     }
-#ifdef ERRSIM
-    if (EN_SPECIAL_INDEX_TABLE_VERIFY && simple_schema_->should_not_validate_data_index_ckm()) { 
-      SERVER_EVENT_ADD("storage_engine", "special_index_table_verify",
-        "index_table_id", simple_schema_->get_table_id(),
-        "data_table_id", simple_schema_->get_data_table_id());
-    }
-#endif
   } else if (table_compaction_info_.need_check_fts_) {
     LOG_INFO("check fts for data table", KR(ret), K_(table_compaction_info));
   } else if (table_compaction_info_.is_compacted()) { // for data table, check status
@@ -450,20 +411,6 @@ int ObChecksumValidator::handle_index_table(
     LOG_INFO("skip fts or multivalue index", KR(ret), K(index_table_id), K(index_compaction_info));
   } else {
       if (index_compaction_info.is_compacted() && data_compaction_info.is_compacted()) {
-#ifdef ERRSIM
-        if (OB_SUCC(ret)) {
-          ret = OB_E(EventTable::EN_MEDIUM_VERIFY_GROUP_SKIP_SET_VERIFY) OB_SUCCESS;
-          if (OB_FAIL(ret)) {
-            if (!is_inner_table(index_table_id)) {
-              ret = OB_EAGAIN;
-              STORAGE_LOG(INFO, "ERRSIM EN_MEDIUM_VERIFY_GROUP_SKIP_SET_VERIFY failed", K(ret));
-            } else {
-              ret = OB_SUCCESS;
-            }
-            return ret;
-          }
-        }
-#endif
       // set it to false, if succ to handle_table_can_not_verify
       // both tables' all tablets finished compaction, validate column
       // checksum if need_validate()

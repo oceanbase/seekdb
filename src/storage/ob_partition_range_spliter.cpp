@@ -527,7 +527,6 @@ int ObMultiRangeRowEstimateContext::init(const ObIArray<ObPairStoreAndDatumRange
   } else if (OB_FAIL(ranges_.reserve(ranges.count()))) {
   } else {
     curr_range_idx_ = 0;
-    range_precision_ = range_precision;
     sample_step_ = max(1.0, 1.0 * 100 / range_precision);
     for (int64_t i = 0; OB_SUCC(ret) && i < ranges.count(); i++) {
       if (OB_FAIL(ranges_.push_back(ObRangeInfo(&ranges.at(i).datum_range_)))) {
@@ -1566,46 +1565,6 @@ int ObPartitionMultiRangeSpliter::get_multi_range_size(const ObIArray<ObStoreRan
   return ret;
 }
 
-int ObPartitionMultiRangeSpliter::get_multi_ranges_row_count(const ObIArray<ObStoreRange> &ranges,
-                                                            const ObITableReadInfo &index_read_info,
-                                                            ObTableStoreIterator &table_iter,
-                                                            int64_t &row_count,
-                                                            int64_t &macro_block_count,
-                                                            const int64_t max_time,
-                                                            int64_t range_precision)
-{
-  int ret = OB_SUCCESS;
-
-  int64_t unused_total_size = 0;
-  row_count = 0;
-  macro_block_count = 0;
-
-  ObSEArray<ObITable *, 8> tables;
-
-  if (OB_UNLIKELY(!index_read_info.is_valid() || range_precision < 0 || range_precision > 100
-                  || max_time <= 0)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (FALSE_IT(recalc_range_precision(ranges, range_precision))) {
-  } else if (OB_FAIL(get_tables(table_iter, tables))) {
-  } else if (ranges.empty()) {
-    // do nothing
-  } else if (tables.empty()) {
-    // only small tables
-    row_count = ranges.count();
-    macro_block_count = 1;
-  } else if (OB_FAIL(estimate_ranges_info(ranges,
-                                          index_read_info,
-                                          tables,
-                                          unused_total_size,
-                                          row_count,
-                                          macro_block_count,
-                                          max_time,
-                                          range_precision))) {
-  }
-
-  return ret;
-}
-
 int ObPartitionMultiRangeSpliter::get_multi_range_size(const ObIArray<ObStoreRange> &ranges,
                                                        const ObITableReadInfo &index_read_info,
                                                        ObTableStoreIterator &table_iter,
@@ -2255,50 +2214,6 @@ int ObPartitionIncrementalRangeSpliter::scan_major_sstable_secondary_meta(
     merge_ctx_->get_tablet()->get_rowkey_read_info();
   if (OB_FAIL(major_sstable_->scan_secondary_meta(*allocator_, scan_range, rowkey_read_info,
                                                   DATA_BLOCK_META, meta_iter))) {
-  }
-  return ret;
-}
-
-int ObPartitionIncrementalRangeSpliter::check_is_incremental(bool &is_incremental)
-{
-  int ret = OB_SUCCESS;
-  const int64_t tables_handle_cnt = merge_ctx_->get_tables_handle().get_count();
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-    STORAGE_LOG(WARN, "ObPartitionIncrementalRangeSpliter not init", KR(ret));
-  } else if (tables_handle_cnt <= 1) {
-    // no incremental data
-    is_incremental = false;
-  } else if (major_sstable_->is_empty()) {
-    // no base data
-    is_incremental = true;
-  } else {
-    const ObDatumRow *row = nullptr;
-    int64_t row_count = 0;
-    is_incremental = false;
-    if (OB_FAIL(init_incremental_iter())) {
-    } else {
-      // skip a few rows to avoid updated noise
-      while (OB_SUCC(ret) && OB_SUCC(iter_->get_next_row(row)) && OB_NOT_NULL(row) &&
-            ++row_count <= default_noisy_row_num_skipped_);
-      if (OB_ITER_END == ret) {
-        ret = OB_SUCCESS;
-      } else if (OB_SUCC(ret) && row_count > default_noisy_row_num_skipped_) {
-        // compare with base sstable last rowkey
-        int cmp_ret = 0;
-        ObDatumRowkey row_rowkey;
-        ObDatumRowkey end_rowkey;
-        const int64_t rowkey_column_num = merge_ctx_->get_schema()->get_rowkey_column_num();
-        const ObStorageDatumUtils &datum_utils =
-          merge_ctx_->get_tablet()->get_rowkey_read_info().get_datum_utils();
-        if (OB_FAIL(row_rowkey.assign(row->storage_datums_, rowkey_column_num))) {
-        } else if (OB_FAIL(get_major_sstable_end_rowkey(end_rowkey))) {
-        } else if (OB_FAIL(row_rowkey.compare(end_rowkey, datum_utils, cmp_ret))) {
-        } else if (cmp_ret > 0) {
-          is_incremental = true;
-        }
-      }
-    }
   }
   return ret;
 }

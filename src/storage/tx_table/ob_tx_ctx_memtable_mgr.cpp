@@ -25,7 +25,7 @@
 namespace oceanbase
 {
 using namespace share;
-using namespace palf;
+using namespace wal;
 namespace storage
 {
 
@@ -49,10 +49,7 @@ void ObTxCtxMemtableMgr::destroy()
     LOG_ERROR("ref cnt is NOT 0", K(ret), K(ref_cnt), KPC(this));
   }
 
-  MemMgrWLockGuard lock_guard(lock_);
-  reset_tables();
-  freezer_ = NULL;
-  is_inited_ = false;
+  reset_memtable_state();
 }
 
 int ObTxCtxMemtableMgr::init(const common::ObTabletID &tablet_id,

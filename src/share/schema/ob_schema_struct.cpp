@@ -48,40 +48,6 @@ bool check_hidden_partition(const ObCheckPartitionMode check_partition_mode)
   return (CHECK_PARTITION_HIDDEN_FLAG & check_partition_mode) > 0;
 }
 
-int ObIndexSchemaInfo::init(
-    const ObString &index_name,
-    const uint64_t index_id,
-    const int64_t schema_version,
-    const ObIndexType index_type)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(index_name.empty()
-      || OB_INVALID_ID == index_id
-      || schema_version <= 0
-      || index_type <= INDEX_TYPE_IS_NOT)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    index_name_ = index_name;
-    index_id_ = index_id;
-    schema_version_ = schema_version;
-    index_type_ = index_type;
-  }
-  return ret;
-}
-bool ObIndexSchemaInfo::is_valid() const
-{
-  return !index_name_.empty() && OB_INVALID_ID != index_id_ && schema_version_ > 0 && index_type_ != INDEX_TYPE_IS_NOT;
-}
-int ObIndexSchemaInfo::assign(const ObIndexSchemaInfo &other)
-{
-  int ret = OB_SUCCESS;
-  index_name_ = other.get_index_name();
-  index_id_ = other.get_index_id();
-  schema_version_ = other.get_schema_version();
-  index_type_ = other.get_index_type();
-  return ret;
-}
-
 int ObSchemaIdVersion::init(
     const uint64_t schema_id,
     const int64_t schema_version)
@@ -101,77 +67,6 @@ void ObSchemaIdVersion::reset()
 {
   schema_id_ = OB_INVALID_ID;
   schema_version_ = OB_INVALID_VERSION;
-}
-
-int ObSchemaVersionGenerator::init(
-    const int64_t start_version,
-    const int64_t end_version)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(start_version <= 0
-      || end_version <= 0
-      || start_version > end_version)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(ObIDGenerator::init(SCHEMA_VERSION_INC_STEP,
-                                         static_cast<uint64_t>(start_version),
-                                         static_cast<uint64_t>(end_version)))) {
-  }
-  return ret;
-}
-
-int ObSchemaVersionGenerator::next_version(int64_t &current_version)
-{
-  int ret = OB_SUCCESS;
-  uint64_t id = OB_INVALID_ID;
-  if (OB_FAIL(ObIDGenerator::next(id))) {
-  } else {
-    current_version = static_cast<int64_t>(id);
-  }
-  return ret;
-}
-
-int ObSchemaVersionGenerator::get_start_version(int64_t &start_version) const
-{
-  int ret = OB_SUCCESS;
-  uint64_t id = OB_INVALID_ID;
-  if (OB_FAIL(ObIDGenerator::get_start_id(id))) {
-  } else {
-    start_version = static_cast<int64_t>(id);
-  }
-  return ret;
-}
-
-int ObSchemaVersionGenerator::get_current_version(int64_t &current_version) const
-{
-  int ret = OB_SUCCESS;
-  uint64_t id = OB_INVALID_ID;
-  if (OB_FAIL(ObIDGenerator::get_current_id(id))) {
-  } else {
-    current_version = static_cast<int64_t>(id);
-  }
-  return ret;
-}
-
-int ObSchemaVersionGenerator::get_end_version(int64_t &end_version) const
-{
-  int ret = OB_SUCCESS;
-  uint64_t id = OB_INVALID_ID;
-  if (OB_FAIL(ObIDGenerator::get_end_id(id))) {
-  } else {
-    end_version = static_cast<int64_t>(id);
-  }
-  return ret;
-}
-
-int ObSchemaVersionGenerator::get_version_cnt(int64_t &version_cnt) const
-{
-  int ret = OB_SUCCESS;
-  uint64_t id_cnt = OB_INVALID_ID;
-  if (OB_FAIL(ObIDGenerator::get_id_cnt(id_cnt))) {
-  } else {
-    version_cnt = static_cast<int64_t>(id_cnt);
-  }
-  return ret;
 }
 
 uint64_t ObSysTableChecker::TableNameWrapper::hash() const
@@ -1061,48 +956,6 @@ void ObSchema::free(void *ptr)
   }
 }
 
-int ObSchema::string_array2str(const common::ObIArray<common::ObString> &string_array,
-                               char *str, const int64_t buf_size) const
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(str) || buf_size <= 0) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    MEMSET(str, 0, static_cast<uint32_t>(buf_size));
-    int64_t nwrite = 0;
-    int64_t n = 0;
-    for (int64_t i = 0; OB_SUCC(ret) && i < string_array.count(); ++i) {
-      ObCStringHelper helper;
-      n = snprintf(str + nwrite, static_cast<uint32_t>(buf_size - nwrite),
-          "%s%s", helper.convert(string_array.at(i)), (i != string_array.count() - 1) ? ";" : "");
-      if (n <= 0 || n >= buf_size - nwrite) {
-        ret = OB_BUF_NOT_ENOUGH;
-      } else {
-        nwrite += n;
-      }
-    }
-  }
-  return ret;
-}
-
-int ObSchema::str2string_array(const char *str,
-                               common::ObIArray<common::ObString> &string_array) const
-{
-  int ret = OB_SUCCESS;
-  char *item_str = NULL;
-  char *save_ptr = NULL;
-  while (OB_SUCC(ret)) {
-    item_str = strtok_r((NULL == item_str ? const_cast<char *>(str) : NULL), ";", &save_ptr);
-    if (NULL != item_str) {
-      if (OB_FAIL(string_array.push_back(ObString::make_string(item_str)))) {
-      }
-    } else {
-      break;
-    }
-  }
-  return ret;
-}
-
 int ObSchema::deep_copy_str(const char *src, ObString &dest)
 {
   int ret = OB_SUCCESS;
@@ -1344,6 +1197,15 @@ int ObSchema::deserialize_string_array(const char *buf, const int64_t data_len, 
     pos = temp_pos;
   }
   return ret;
+}
+
+int64_t ObSchema::get_string_array_convert_size(const ObIArray<ObString> &strings)
+{
+  int64_t size = strings.count() * static_cast<int64_t>(sizeof(ObString));
+  for (int64_t i = 0; i < strings.count(); ++i) {
+    size += strings.at(i).length() + 1;
+  }
+  return size;
 }
 
 int64_t ObSchema::get_string_array_serialize_size(
@@ -1719,15 +1581,6 @@ bool ObSysVarSchema::is_equal_except_value(const ObSysVarSchema &other) const
   return bret;
 }
 
-bool ObSysVarSchema::is_equal_for_add(const ObSysVarSchema &other) const
-{
-  bool bret = false;
-  if (is_equal_except_value(other)
-      && 0 == value_.compare(other.value_)) {
-    bret = true;
-  }
-  return bret;
-}
 /*-------------------------------------------------------------------------------------------------
  * ------------------------------ObDatabaseSchema-------------------------------------------
  ----------------------------------------------------------------------------------------------------*/
@@ -2230,36 +2083,6 @@ int ObPartitionSchema::try_init_partition_idx()
   return ret;
 }
 
-int ObPartitionSchema::get_max_part_id(int64_t &part_id) const
-{
-  int ret = OB_SUCCESS;
-
-  if (PARTITION_LEVEL_ZERO == part_level_) {
-    part_id = get_object_id();
-  } else if (OB_ISNULL(partition_array_)
-             || partition_num_ <= 0) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    int64_t max_part_id = OB_INVALID_ID;
-    for (int64_t i = 0; OB_SUCC(ret) && i < partition_num_; i++) {
-      const ObPartition *part = partition_array_[i];
-      if (OB_ISNULL(part)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        max_part_id = max(max_part_id, part->get_part_id());
-      }
-    } // end for
-    if (OB_SUCC(ret)) {
-      if (max_part_id < 0) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        part_id = max_part_id;
-      }
-    }
-  }
-  return ret;
-}
-
 int ObPartitionSchema::get_max_part_idx(int64_t &part_idx) const
 {
   int ret = OB_SUCCESS;
@@ -2515,50 +2338,6 @@ int ObPartitionSchema::inner_add_partition(const T &part, T **&part_array,
 }
 
 
-
-int ObPartitionSchema::deserialize_partitions(const char *buf,
-    const int64_t data_len, int64_t &pos)
-{
-  int ret = OB_SUCCESS;
-  int64_t count = 0;
-  if (OB_ISNULL(buf) || OB_UNLIKELY(data_len <= 0) || OB_UNLIKELY(pos > data_len)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (pos == data_len) {
-    //do nothing
-  } else if (OB_FAIL(serialization::decode_vi64(buf, data_len, pos, &count))) {
-  } else {
-    ObPartition partition;
-    for (int64_t i = 0; OB_SUCC(ret) && i < count; i++) {
-      partition.reset();
-      if (OB_FAIL(partition.deserialize(buf, data_len, pos))) {
-      } else if (OB_FAIL(add_partition(partition))) {
-      }
-    }
-  }
-  return ret;
-}
-
-int ObPartitionSchema::deserialize_def_subpartitions(const char *buf,
-    const int64_t data_len, int64_t &pos)
-{
-  int ret = OB_SUCCESS;
-  int64_t count = 0;
-  if (OB_ISNULL(buf) || OB_UNLIKELY(data_len <= 0) || OB_UNLIKELY(pos > data_len)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (pos == data_len) {
-    //do nothing
-  } else if (OB_FAIL(serialization::decode_vi64(buf, data_len, pos, &count))) {
-  } else {
-    ObSubPartition subpartition;
-    for (int64_t i = 0; OB_SUCC(ret) && i < count; i++) {
-      subpartition.reset();
-      if (OB_FAIL(subpartition.deserialize(buf, data_len, pos))) {
-      } else if (OB_FAIL(add_def_subpartition(subpartition))) {
-      }
-    }
-  }
-  return ret;
-}
 
 int64_t ObPartitionSchema::to_string(char *buf, const int64_t buf_len) const
 {
@@ -3212,10 +2991,7 @@ void ObPartitionOption::reset()
 
 void ObPartitionOption::reuse()
 {
-  part_func_type_ = PARTITION_FUNC_TYPE_HASH;
-  part_num_ = 1;
-  reset_string(part_func_expr_);
-  ObSchema::reset();
+  ObPartitionOption::reset();
 }
 
 int64_t ObPartitionOption::get_convert_size() const
@@ -5234,17 +5010,6 @@ int ObPartitionUtils::calc_hash_part_idx(const uint64_t val,
   return ret;
 }
 
-bool ObPartitionUtils::is_default_list_part(const ObPartition &part)
-{
-  bool is_default = false;
-  if (part.get_list_row_values().count() == 1
-      && part.get_list_row_values().at(0).get_count() >= 1
-      && part.get_list_row_values().at(0).get_cell(0).is_max_value()) {
-    is_default = true;
-  }
-  return is_default;
-}
-
 /// special case: char and varchar
 bool ObPartitionUtils::is_types_equal_for_partition_check(
      const common::ObObjType &type1,
@@ -6746,15 +6511,6 @@ bool is_normal_schema(const ObSchemaType schema_type)
       false;
 }
 
-#if 0
-//------Funcs of outlineinfo-----//
-ObOutlineId &ObOutlineId::operator =(const ObOutlineId &outline_id)
-{
-  outline_id_ = outline_id.outline_id_;
-  return *this;
-}
-#endif
-
 ObOutlineInfo::ObOutlineInfo() : ObSchema()
 {
   reset();
@@ -6911,26 +6667,6 @@ int64_t ObOutlineInfo::get_convert_size() const
   convert_size += owner_.length() + 1;
   convert_size += version_.length() + 1;
   return convert_size;
-}
-
-int ObOutlineInfo::gen_valid_allocator()
-{
-  int ret = OB_SUCCESS;
-  if (NULL == allocator_) {
-    if (!THIS_WORKER.has_req_flag()) {
-      if (NULL == (allocator_ = OB_NEW(ObArenaAllocator,
-                                       ObModIds::OB_SCHEMA_OB_SCHEMA_ARENA,
-                                       ObModIds::OB_SCHEMA_OB_SCHEMA_ARENA))) {
-        ret = OB_ALLOCATE_MEMORY_FAILED;
-        LOG_ERROR("Fail to new allocator.", K(ret));
-      } else {
-        is_inner_allocator_ = true;
-      }
-    } else {
-      allocator_ = &THIS_WORKER.get_allocator();
-    }
-  }
-  return ret;
 }
 
 int ObOutlineInfo::get_visible_signature(ObString &visiable_signature) const
@@ -7508,22 +7244,32 @@ int ObMockFKParentTableSchema::set_foreign_key_infos(const ObIArray<ObForeignKey
   return ret;
 }
 
-int ObMockFKParentTableSchema::add_foreign_key_info(const ObForeignKeyInfo &foreign_key_info)
+int ObSchema::copy_foreign_key_info(const ObForeignKeyInfo &src, ObForeignKeyInfo &dst)
 {
   int ret = OB_SUCCESS;
-  int64_t new_fk_idx = foreign_key_infos_.count();
-  if (OB_FAIL(foreign_key_infos_.push_back(ObForeignKeyInfo()))) {
-  } else {
-    const ObString &foreign_key_name = foreign_key_info.foreign_key_name_;
-    ObForeignKeyInfo &foreign_info = foreign_key_infos_.at(new_fk_idx);
-    if (nullptr == new (&foreign_info) ObForeignKeyInfo(allocator_)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(foreign_info.assign(foreign_key_info))) {
-    } else if (!foreign_key_name.empty()
-               && OB_FAIL(deep_copy_str(foreign_key_name, foreign_info.foreign_key_name_))) {
-    }
+  if (nullptr == new (&dst) ObForeignKeyInfo(allocator_)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(dst.assign(src))) {
+  } else if (!src.foreign_key_name_.empty()
+             && OB_FAIL(deep_copy_str(src.foreign_key_name_, dst.foreign_key_name_))) {
   }
   return ret;
+}
+
+int ObSchema::append_foreign_key_info(
+    ObIArray<ObForeignKeyInfo> &foreign_key_infos, const ObForeignKeyInfo &foreign_key_info)
+{
+  int ret = OB_SUCCESS;
+  const int64_t new_fk_idx = foreign_key_infos.count();
+  if (OB_FAIL(foreign_key_infos.push_back(ObForeignKeyInfo()))) {
+  } else if (OB_FAIL(copy_foreign_key_info(foreign_key_info, foreign_key_infos.at(new_fk_idx)))) {
+  }
+  return ret;
+}
+
+int ObMockFKParentTableSchema::add_foreign_key_info(const ObForeignKeyInfo &foreign_key_info)
+{
+  return append_foreign_key_info(foreign_key_infos_, foreign_key_info);
 }
 
 int ObMockFKParentTableSchema::set_column_array(const ObMockFKParentTableColumnArray &other)

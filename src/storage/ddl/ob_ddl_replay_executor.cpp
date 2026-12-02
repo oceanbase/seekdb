@@ -104,21 +104,7 @@ int ObDDLRedoReplayExecutor::init(
     const ObDDLRedoLog &log,
     const SCN &scn)
 {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(is_inited_)) {
-    ret = OB_INIT_TWICE;
-  } else if (OB_ISNULL(ls)
-          || OB_UNLIKELY(!log.is_valid())
-          || OB_UNLIKELY(!scn.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    ls_ = ls;
-    log_ = &log;
-    scn_ = scn;
-    is_inited_ = true;
-  }
-
-  return ret;
+  return init_log_replay(ls, log, scn, log_);
 }
 
 int ObDDLRedoReplayExecutor::do_replay_(ObTabletHandle &tablet_handle)
@@ -136,7 +122,6 @@ int ObDDLRedoReplayExecutor::do_replay_(ObTabletHandle &tablet_handle)
     bool can_skip = false;
     write_info.buffer_ = redo_info.data_buffer_.ptr();
     write_info.size_= redo_info.data_buffer_.length();
-    write_info.io_desc_.set_wait_event(ObWaitEventIds::DB_FILE_COMPACT_WRITE);
     write_info.io_timeout_ms_ = max(DDL_FLUSH_MACRO_BLOCK_TIMEOUT / 1000L, config::_data_storage_io_timeout() / 1000L);
     macro_block.block_type_ = redo_info.block_type_;
     macro_block.logic_id_ = redo_info.logic_id_;
@@ -246,8 +231,6 @@ int ObDDLRedoReplayExecutor::do_full_replay_(
     write_info.buffer_ = redo_info.data_buffer_.ptr();
     write_info.size_= redo_info.data_buffer_.length();
     write_info.offset_ = 0;
-    write_info.io_desc_.set_wait_event(ObWaitEventIds::DB_FILE_COMPACT_WRITE);
-    write_info.io_desc_.set_sealed();
     write_info.io_timeout_ms_ = max(DDL_FLUSH_MACRO_BLOCK_TIMEOUT / 1000L, config::_data_storage_io_timeout() / 1000L);
     
 
@@ -303,14 +286,6 @@ int ObDDLRedoReplayExecutor::filter_redo_log_(
   UNUSED(redo_info);
   UNUSED(tablet_handle);
   can_skip = false;
-#ifdef ERRSIM
-  if (OB_SUCC(ret)) {
-    ret = EN_REPLAY_REDO_DDL_LOG_WAIT;
-    if (OB_FAIL(ret)) {
-      LOG_INFO("EN_REPLAY_REDO_DDL_LOG_WAIT replay ddl redo failed", K(ret), K(redo_info), K(can_skip));
-    }
-  }
-#endif
   return ret;
 }
 
@@ -325,18 +300,7 @@ int ObTabletForkFreezeReplayExecutor::init(
     const ObTableForkFreezeLog &log,
     const SCN &scn)
 {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(is_inited_)) {
-    ret = OB_INIT_TWICE;
-  } else if (OB_ISNULL(ls) || OB_UNLIKELY(!log.is_valid()) || OB_UNLIKELY(!scn.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    ls_ = ls;
-    log_ = &log;
-    scn_ = scn;
-    is_inited_ = true;
-  }
-  return ret;
+  return init_log_replay(ls, log, scn, log_);
 }
 
 int ObTabletForkFreezeReplayExecutor::do_replay_(ObTabletHandle &handle)
@@ -370,18 +334,7 @@ int ObTabletForkStartReplayExecutor::init(
     const ObTableForkStartLog &log,
     const SCN &scn)
 {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(is_inited_)) {
-    ret = OB_INIT_TWICE;
-  } else if (OB_ISNULL(ls) || OB_UNLIKELY(!log.is_valid()) || OB_UNLIKELY(!scn.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    ls_ = ls;
-    log_ = &log;
-    scn_ = scn;
-    is_inited_ = true;
-  }
-  return ret;
+  return init_log_replay(ls, log, scn, log_);
 }
 
 int ObTabletForkStartReplayExecutor::do_replay_(ObTabletHandle &handle)
@@ -428,18 +381,7 @@ int ObTabletForkFinishReplayExecutor::init(
     const ObTableForkFinishLog &log,
     const SCN &scn)
 {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(is_inited_)) {
-    ret = OB_INIT_TWICE;
-  } else if (OB_ISNULL(ls) || OB_UNLIKELY(!log.is_valid()) || OB_UNLIKELY(!scn.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    ls_ = ls;
-    log_ = &log;
-    scn_ = scn;
-    is_inited_ = true;
-  }
-  return ret;
+  return init_log_replay(ls, log, scn, log_);
 }
 
 int ObTabletForkFinishReplayExecutor::do_replay_(ObTabletHandle &handle)

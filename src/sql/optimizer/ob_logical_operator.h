@@ -332,7 +332,6 @@ public:
     GIS_NORMAL = 0,
     GIS_IN_PARTITION_WISE,
     GIS_PARTITION_WITH_AFFINITY,
-    GIS_PARTITION,
     GIS_AFFINITY,
   };
 public:
@@ -345,7 +344,8 @@ public:
 		multi_child_op_above_count_in_dfo_(0),
 		partition_count_(0),
     hash_part_(false),
-    is_valid_for_gi_(false)
+    is_valid_for_gi_(false),
+    is_force_partition_(false)
   {
   }
   ~AllocGIContext()
@@ -354,7 +354,6 @@ public:
   bool managed_by_gi();
   bool is_in_partition_wise_state();
   bool is_in_pw_affinity_state();
-  bool is_partition_gi() { return GIS_PARTITION == state_; };
   void set_in_partition_wise_state(ObLogicalOperator *op_ptr);
   bool is_op_set_pw(ObLogicalOperator *op_ptr);
   int set_pw_affinity_state();
@@ -366,8 +365,8 @@ public:
   bool multi_child_op_above() { return 0 != multi_child_op_above_count_in_dfo_; }
   void delete_multi_child_op_count() { multi_child_op_above_count_in_dfo_--; }
   void reset_state() { state_ = GIS_NORMAL; }
-  void set_force_partition() { state_ = GIS_PARTITION; }
-  bool force_partition() { return GIS_PARTITION == state_; }
+  void set_force_partition() { is_force_partition_ = true; }
+  bool is_force_partition() const { return is_force_partition_; }
   // In the MANUAL_TABLE_DOP case, the exchange operator can only be called in alloc_gi_pre
   int push_current_dfo_dop(int64_t dop);
   // In the MANUAL_TABLE_DOP case, the exchange operator can only be called in alloc_gi_post
@@ -388,6 +387,7 @@ public:
   // Recorded whether the current GI direct TSC is a hash/key partition table
   bool hash_part_;
   bool is_valid_for_gi_;
+  bool is_force_partition_;
 };
 
 class ObAllocGIInfo
@@ -1282,6 +1282,7 @@ public:
 
   int re_est_cost(EstimateCostInfo &param, double &card, double &cost);
   virtual int do_re_est_cost(EstimateCostInfo &param, double &card, double &op_cost, double &cost);
+  int set_estimated_cost_from_reestimate();
 
   virtual int est_ambient_card();
   int inner_est_ambient_card_by_child(int64_t child_idx);
@@ -1551,8 +1552,7 @@ public:
   }
   inline bool is_distributed() const
   {
-    return (NULL != strong_sharding_ && strong_sharding_->is_distributed())
-            || !weak_sharding_.empty();
+    return ObShardingInfo::has_distributed_sharding(strong_sharding_, weak_sharding_);
   }
   inline bool is_sharding() const
   {
@@ -1564,13 +1564,7 @@ public:
   }
   inline ObShardingInfo* get_sharding() const
   {
-    ObShardingInfo *ret_sharding = NULL;
-    if (NULL != strong_sharding_) {
-      ret_sharding = strong_sharding_;
-    } else if (!weak_sharding_.empty()) {
-      ret_sharding = weak_sharding_.at(0);
-    }
-    return ret_sharding;
+    return ObShardingInfo::select_preferred(strong_sharding_, weak_sharding_);
   }
   int get_part_column_exprs(const uint64_t table_id,
                             const uint64_t ref_table_id,
@@ -1677,6 +1671,13 @@ public:
   ObSEArray<ObPCConstParamInfo, 4, common::ModulePageAllocator, true> const_param_constraints_;
   ObSEArray<ObExprConstraint, 4, common::ModulePageAllocator, true> expr_constraints_;
 protected:
+  uint64_t hash_named_table(const common::ObString &table_name, uint64_t seed) const;
+  int compute_values_parallel_info();
+  int compute_partition_wise_parallel_info(const bool &is_push_down);
+  int limit_partition_wise_parallelism(const bool is_push_down);
+  int get_width_estimate_output_exprs(ObIArray<ObRawExpr *> &output_exprs);
+  int append_explicit_table_columns(const uint64_t table_id, ObIArray<ObRawExpr *> &access_exprs);
+  int allocate_table_access_exprs_post(ObIArray<ObRawExpr *> &access_exprs, ObAllocExprContext &ctx);
   enum TraverseType
   {
     JOIN_METHOD,

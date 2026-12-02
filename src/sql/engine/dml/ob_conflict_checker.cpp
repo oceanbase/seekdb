@@ -491,9 +491,11 @@ int ObConflictChecker::delete_old_row(const ObChunkDatumStore::StoredRow *replac
 }
 // Insert new line into hash map
 int ObConflictChecker::insert_new_row(const ObChunkDatumStore::StoredRow *new_row,
-                                      ObNewRowSource from)
+                                      ObNewRowSource from,
+                                      bool is_from_insert)
 {
   int ret = OB_SUCCESS;
+  const bool row_from_insert = is_from_insert || (ObNewRowSource::FROM_INSERT == from);
   if (OB_FAIL(to_expr(new_row))) {
   } else {
     LOG_DEBUG("insert one row to hash_map", K(ret),
@@ -528,12 +530,14 @@ int ObConflictChecker::insert_new_row(const ObChunkDatumStore::StoredRow *new_ro
         // map hit, indicating that the base row was deleted, then a new row was inserted
         constraint_value->current_datum_row_ = new_row;
         constraint_value->new_row_source_ = from;
+        constraint_value->is_from_insert_ = row_from_insert;
       }
     } else {
       // Real insert new line to map
       ObConflictValue new_constraint_value;
       new_constraint_value.current_datum_row_ = new_row;
       new_constraint_value.new_row_source_ = from;
+      new_constraint_value.is_from_insert_ = row_from_insert;
       if (OB_FAIL(build_rowkey(insert_rowkey, rowkey_cst_ctdef))) {
       } else if (OB_ISNULL(insert_rowkey)) {
         ret = OB_ERR_UNEXPECTED;
@@ -546,11 +550,12 @@ int ObConflictChecker::insert_new_row(const ObChunkDatumStore::StoredRow *new_ro
 }
 
 int ObConflictChecker::update_row(const ObChunkDatumStore::StoredRow *new_row,
-                                  const ObChunkDatumStore::StoredRow *old_row)
+                                  const ObChunkDatumStore::StoredRow *old_row,
+                                  bool is_from_insert)
 {
   int ret = OB_SUCCESS;
   if (OB_FAIL(delete_old_row(old_row, ObNewRowSource::FROM_INSERT))) {
-  } else if (OB_FAIL(insert_new_row(new_row, ObNewRowSource::FROM_UPDATE))) {
+  } else if (OB_FAIL(insert_new_row(new_row, ObNewRowSource::FROM_UPDATE, is_from_insert))) {
   }
   return ret;
 }
@@ -758,7 +763,7 @@ int ObConflictChecker::get_das_scan_op(DASRuntimeTabletAccess *tablet_access, Ob
     }
     if (OB_SUCC(ret) && OB_NOT_NULL(attach_rtinfo_)) {
       if (OB_FAIL(das_scan_op->reserve_related_buffer(attach_rtinfo_->related_scan_cnt_))) {
-      } else if (OB_FAIL(attach_related_taskinfo(*das_scan_op, attach_rtinfo_->attach_rtdef_))) {
+      } else if (OB_FAIL(ObDASUtils::attach_related_scan_tasks(*das_scan_op, attach_rtinfo_->attach_rtdef_))) {
       } else {
         das_scan_op->set_attach_ctdef(checker_ctdef_.attach_spec_.attach_ctdef_);
         das_scan_op->set_attach_rtdef(attach_rtinfo_->attach_rtdef_);
@@ -1014,34 +1019,6 @@ int ObConflictChecker::init_attach_scan_rtdef(const ObDASBaseCtDef *attach_ctdef
         if (attach_scan_rtdef->table_access_->access_meta_->is_weak_read_) {
           attach_scan_rtdef->scan_flag_.set_is_select_follower();
         }
-      }
-    }
-  }
-  return ret;
-}
-
-int ObConflictChecker::attach_related_taskinfo(ObDASScanOp &target_op, ObDASBaseRtDef *attach_rtdef)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(attach_rtdef) || OB_ISNULL(attach_rtdef->ctdef_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (attach_rtdef->op_type_ == DAS_OP_TABLE_SCAN) {
-    const ObDASScanCtDef *scan_ctdef = static_cast<const ObDASScanCtDef*>(attach_rtdef->ctdef_);
-    ObDASScanRtDef *scan_rtdef = static_cast<ObDASScanRtDef*>(attach_rtdef);
-    DASRuntimeTableAccess *table_access = scan_rtdef->table_access_;
-    DASRuntimeTabletAccess *tablet_access = ObDASUtils::get_related_tablet_access(
-        *target_op.get_tablet_access(), table_access->access_meta_->ref_table_id_);
-    if (OB_ISNULL(tablet_access)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(target_op.set_related_task_info(scan_ctdef,
-                                                       scan_rtdef,
-                                                       tablet_access->tablet_id_))) {
-    } else {
-      table_access->is_reading_ = true;
-    }
-  } else {
-    for (int i = 0; OB_SUCC(ret) && i < attach_rtdef->children_cnt_; ++i) {
-      if (OB_FAIL(attach_related_taskinfo(target_op, attach_rtdef->children_[i]))) {
       }
     }
   }

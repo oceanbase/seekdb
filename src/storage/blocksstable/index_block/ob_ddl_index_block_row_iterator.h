@@ -77,8 +77,6 @@ public:
   bool is_valid() { return OB_NOT_NULL(block_meta_tree_); }
   int get_next_meta(const ObDataMacroBlockMeta *&meta);
 private:
-  int inner_get_current(const ObIndexBlockRowHeader *&idx_row_header,
-                        ObCommonDatumRowkey &endkey);
 private:
   bool is_iter_start_;
   bool is_iter_finish_;

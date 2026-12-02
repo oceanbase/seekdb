@@ -77,7 +77,6 @@ private:
                                    ObIMulModeBase *&xml_tree,
                                    ObUpdateXMLRetType &res_origin);
   static int update_xml_child_text(ObXmlNode *old_node, ObXmlNode *text_node);
-  static int update_xml_node(ObMulModeMemCtx* xml_mem_ctx, const ObExpr *expr, ObEvalCtx &ctx, ObXmlUpdateNodeInfoArray &update_info, ObIMulModeBase *node);
   // for text node and attribute
   static int update_text_or_attribute_node(ObMulModeMemCtx* xml_mem_ctx, 
                                            ObXmlNode *xml_node, 
@@ -86,12 +85,10 @@ private:
                                            bool is_text,
                                            ObXmlUpdateNodeInfo *&update_info);
   static int update_attribute_node(ObIAllocator &allocator, ObXmlNode *xml_node, const ObExpr *expr, ObEvalCtx &ctx);
-  static int update_attribute_xml_node(ObXmlNode *old_node, ObXmlNode *update_node);
   // for cdata and comment
   static int update_cdata_and_comment_node(ObMulModeMemCtx* xml_mem_ctx, ObXmlNode *xml_node, const ObExpr *expr, ObEvalCtx &ctx, ObXmlUpdateNodeInfo *&update_info);
   // for namespace
   static int update_namespace_node(ObMulModeMemCtx* xml_mem_ctx, ObXmlNode *xml_node, const ObExpr *expr, ObEvalCtx &ctx, ObXmlUpdateNodeInfo *&update_info);
-  static int update_namespace_xml_node(ObIAllocator &allocator, ObXmlNode *old_node, ObXmlNode *update_node);
   static int update_namespace_value(ObIAllocator &allocator, ObXmlNode *xml_node, const ObString &ns_value);
   static int get_valid_default_ns_from_parent(ObXmlNode *cur_node, ObXmlAttribute* &default_ns);
   static int set_ns_recrusively(ObXmlNode *update_node, ObXmlAttribute *ns);
@@ -115,10 +112,6 @@ private:
                                  ObEvalCtx &ctx, 
                                  ObXmlUpdateNodeInfo *&update_info);
 
-  static int get_update_xml_info(ObMulModeMemCtx* xml_mem_ctx, 
-                                 const ObExpr *expr,
-                                 ObEvalCtx &ctx, 
-                                 ObXmlUpdateNodeInfo *&update_info);
 
   static int get_update_parse_str_info(ObMulModeMemCtx* xml_mem_ctx, 
                                        const ObExpr *expr,

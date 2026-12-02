@@ -41,7 +41,6 @@ public:
 
   ~ObReqQueue();
 
-  void set_qhandler(ObiReqQHandler *handler);
 
   bool push(ObRequest *req, int max_queue_len, bool block = true);
   void loop();

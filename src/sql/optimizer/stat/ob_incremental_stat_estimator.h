@@ -72,10 +72,6 @@ private:
     ObOptStatGatherAudit *audit,
     ObIArray<ObOptStat> &approx_part_opt_stats);
 
-  static int get_table_and_column_stats(ObOptStat &src_opt_stat,
-                                        const ObTableStatParam &param,
-                                        ObIArray<ObOptTableStat> &table_stats,
-                                        ObIArray<ObOptColumnStatHandle> &col_handles);
 
   static int get_part_ids_and_column_ids_info(ObOptStat &src_opt_stat,
                                               const ObTableStatParam &param,
@@ -141,16 +137,7 @@ private:
                             ObIArray<uint64_t> &column_ids);
 
 
-  static int get_no_regather_subpart_stats(const ObTableStatParam &param,
-                                           ObIArray<ObOptTableStat> &no_regather_table_stats,
-                                           ObIArray<ObOptColumnStatHandle> &no_regather_col_handles,
-                                           ObIArray<ObOptStat> &subpart_opt_stats);
 
-  static int get_all_part_opt_stats(const ObTableStatParam param,
-                                    const ObIArray<PartInfo> &partition_infos,
-                                    ObIArray<ObOptTableStat> &part_tab_stats,
-                                    ObIArray<ObOptColumnStatHandle> &part_col_handles,
-                                    ObIArray<ObOptStat> &part_opt_stats);
 
   static int get_partition_ids(const ObIArray<PartInfo> &partition_infos,
                                ObIArray<int64_t> &partition_ids);

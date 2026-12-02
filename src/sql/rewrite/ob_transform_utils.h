@@ -17,6 +17,7 @@
 #ifndef OCEANBASE_SQL_REWRITE_OB_TRANSFORM_UTILS_H_
 #define OCEANBASE_SQL_REWRITE_OB_TRANSFORM_UTILS_H_ 1
 
+#include "lib/container/ob_2d_array.h"
 #include "sql/resolver/expr/ob_raw_expr.h"
 #include "sql/resolver/dml/ob_dml_stmt.h"
 #include "sql/resolver/dml/ob_select_stmt.h"
@@ -243,11 +244,6 @@ public:
                                  bool &has_nested);
 
 
-  static int is_columns_unique(const ObIArray<ObRawExpr *> &exprs,
-                               uint64_t table_id,
-                               ObSchemaChecker *schema_checker,
-                               ObSQLSessionInfo *session_info,
-                               bool &is_unique);
 
   static int exprs_has_unique_subset(const common::ObIArray<ObRawExpr*> &full,
                                      const common::ObRowkeyInfo &sub,
@@ -1120,9 +1116,6 @@ public:
                                                bool &need_pushdown);
 
 
-  static int transform_aggregation_exprs(ObTransformerCtx *ctx,
-                                         ObSelectStmt *select_stmt,
-                                         TableItem &view_item);
   static int transform_aggregation_expr(ObTransformerCtx *ctx,
                                         ObSelectStmt *select_stmt,
                                         TableItem &view_item,
@@ -1171,9 +1164,21 @@ public:
                                    ObIArray<ObRawExpr *> &other_conds);
   static int replace_columns_and_aggrs(ObRawExpr *&expr, ObTransformerCtx *ctx);
 
+  static int get_single_row_int_param(ObTransformerCtx *ctx, const ObDMLStmt *stmt,
+                                      ObRawExpr *param, bool require_plan_ctx,
+                                      bool &is_valid, int64_t &value);
+
+  static int build_single_row_aggr_expr(ObTransformerCtx *ctx, ObSelectStmt *select_stmt,
+                                        ObRawExpr *expr, bool require_plan_ctx,
+                                        ObRawExpr *&param_expr);
+
   static int build_const_expr_for_count(ObRawExprFactory &expr_factory,
                                         const int64_t value,
                                         ObConstRawExpr *&expr);
+
+  // Keep the projected expression null if the outer join null-extends the child row.
+  static int wrap_null_extended_expr(ObTransformerCtx *ctx, ObSelectStmt &child_stmt,
+                                     ObRawExpr *not_null_column, ObRawExpr *&expr);
 
   static int build_case_when_expr(ObDMLStmt &stmt,
                                   ObRawExpr *expr,
@@ -1326,11 +1331,6 @@ public:
 
   static int free_stmt(ObStmtFactory &stmt_factory, ObDMLStmt *stmt);
 
-  static int extract_shared_expr(ObDMLStmt *upper_stmt,
-                                 ObDMLStmt *child_stmt,
-                                 ObIArray<ObRawExpr*> &shared_exprs,
-                                 ObIArray<DmlStmtScope> *upper_scopes = NULL,
-                                 ObIArray<DmlStmtScope> *child_scopes = NULL);
 
   static int check_for_update_validity(ObSelectStmt *stmt);
 
@@ -1381,16 +1381,10 @@ public:
                                                   ObTransformerCtx *trans_ctx);
 
 
-  static bool check_objparam_abs_equal(const ObObjParam &obj1, const ObObjParam &obj2,
-                                       const bool ovrride_ora_const_numeric_cmp = false);
   static int add_compare_int_constraint(ObTransformerCtx *trans_ctx,
                                         ObRawExpr *expr,
                                         const ObItemType op_type,
                                         int64_t val);
-  static int add_equal_expr_value_constraint(ObTransformerCtx *trans_ctx,
-                                             ObRawExpr *left,
-                                             ObRawExpr *right);
-  static bool check_objparam_negative(const ObObjParam &obj1);
   static int add_param_bool_constraint(ObTransformerCtx *ctx,
                                        ObRawExpr *bool_expr,
                                        const bool is_true,
@@ -1700,7 +1694,6 @@ public:
 
   static int check_has_assignment(const ObDMLStmt &stmt, bool &has_assignment);
 
-  static int check_exprs_contain_lob_type(ObIArray<ObRawExpr *> &exprs, bool &has_lob);
   
 
 
@@ -1747,6 +1740,18 @@ public:
   static int check_stmt_is_only_full_group_by(const ObSelectStmt *stmt,
                                               bool &is_only_full_group_by);
 
+  static int sort_stmt_groups(common::Ob2DArray<common::ObSEArray<ObSelectStmt *, 4> *> &stmt_groups);
+
+  static int find_null_propagate_column(
+      ObRawExpr *condition,
+      common::ObIArray<ObRawExpr *> &columns,
+      ObRawExpr *&null_propagate_column,
+      bool &is_valid);
+  static int append_transform_table_group(
+      const ObDMLStmt *stmt,
+      const TableItem *table,
+      common::ObIArray<common::ObSEArray<TableItem *, 4>> &trans_tables);
+  static int check_groupby_column_collations(const ObDMLStmt &stmt, bool &is_valid);
   static int check_group_by_subset(ObRawExpr *expr, 
                                    const ObIArray<ObRawExpr *> &group_exprs, 
                                    bool &bret);

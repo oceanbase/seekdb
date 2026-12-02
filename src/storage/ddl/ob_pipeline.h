@@ -118,6 +118,18 @@ protected:
   ObPipeline *pipeline_;
 };
 
+template <typename Base>
+class PipelineSinkOperator : public Base
+{
+public:
+  using Base::Base;
+
+  int try_execute_finish(const ObChunk &, ObPipelineOperator::ResultState &, ObChunk &) override
+  {
+    return common::OB_SUCCESS;
+  }
+};
+
 class ObPipeline: public share::ObITask
 {
 public:

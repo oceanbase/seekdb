@@ -51,20 +51,6 @@ const TableItem *ObColumnNamespaceChecker::ObTableItemIterator::get_next_table_i
   return table_item;
 }
 
-int ObColumnNamespaceChecker::remove_reference_table(int64_t tid)
-{
-  int ret = OB_SUCCESS;
-  cur_joined_table_ = NULL;
-  for (int64_t i = 0; OB_SUCC(ret) && i < all_table_refs_.count(); i++) {
-    if (tid == all_table_refs_.at(i)->table_id_) {
-      if (OB_FAIL(all_table_refs_.remove(i))) {
-      }
-      break;
-    }
-  }
-  return ret;
-}
-
 /*
  * If database name or table name is not specified, check column uniqueness in
  * tables with the same name. If table name is specified, make sure the column
@@ -187,37 +173,6 @@ int ObColumnNamespaceChecker::check_column_existence_in_using_clause(const uint6
                                                                            *joined_table.right_table_,
                                                                            exist)))) {
       } else { /*do nothing*/ }
-    }
-  }
-  return ret;
-}
-
-int ObColumnNamespaceChecker::check_ext_table_column_namespace(
-    const ObQualifiedName &q_name,
-    const TableItem *&table_item) {
-  int ret = OB_SUCCESS;
-  table_item = nullptr;
-  const TableItem *cur_table = nullptr;
-  ObTableItemIterator table_item_iter(*this);
-  while (OB_SUCC(ret)
-      && (cur_table = table_item_iter.get_next_table_item()) != nullptr) {
-    if (q_name.tbl_name_.empty()) {
-      if (nullptr == table_item) {
-        table_item = cur_table;
-      } else {
-        ret = OB_NON_UNIQ_ERROR;
-      }
-    } else {
-      bool is_match = true;
-      if (OB_FAIL(ObResolverUtils::name_case_cmp(params_.session_info_,
-              q_name.tbl_name_,
-              cur_table->get_object_name(),
-              OB_TABLE_NAME_CLASS,
-              is_match))) {
-      } else if (is_match) {
-        table_item = cur_table;
-        break;
-      }
     }
   }
   return ret;

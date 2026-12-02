@@ -150,7 +150,7 @@ int ObLSTabletService::online()
 int ObLSTabletService::replay(
     const void *buffer,
     const int64_t nbytes,
-    const palf::LSN &lsn,
+    const wal::LSN &lsn,
     const SCN &scn)
 {
   int ret = OB_SUCCESS;
@@ -1004,12 +1004,6 @@ int ObLSTabletService::update_tablet_restore_status(
       } else if (OB_FAIL(safe_update_cas_tablet(key, disk_addr, tablet_handle, new_tablet_handle, time_guard))) {
       } else {
         LOG_INFO("succeeded to build new tablet", K(ret), K(key), K(disk_addr), K(restore_status), K(tablet_handle));
-#ifdef ERRSIM
-        SERVER_EVENT_SYNC_ADD("physical_restore", "update_tablet_restore_status",
-                              "tablet_id", tablet_id.id(),
-                              "old_restore_status", current_status,
-                              "new_restore_status", restore_status);
-#endif
       }
 
       if (OB_FAIL(ret)) {
@@ -1127,9 +1121,6 @@ int ObLSTabletService::get_tablet_with_timeout(
 
 int ObLSTabletService::direct_get_tablet(const common::ObTabletID &tablet_id, ObTabletHandle &handle)
 {
-#ifdef ENABLE_DEBUG_LOG
-  ObTimeGuard tg("direct_get_tablet", 10_ms);
-#endif
   int ret = OB_SUCCESS;
   const ObTabletMapKey key(tablet_id);
 
@@ -1225,31 +1216,28 @@ int ObLSTabletService::create_tablet(
   ObFreezer *freezer = ls_->get_freezer();
   tablet_handle.reset();
 
-  if (OB_FAIL(ObTabletCreateDeleteHelper::prepare_create_msd_tablet())) {
+  ObUpdateTabletPointerParam param;
+  ObBucketHashWLockGuard lock_guard(bucket_lock_, key.tablet_id_.hash());
+  if (OB_FAIL(ObTabletCreateDeleteHelper::create_msd_tablet(key, tablet_handle))) {
+  } else if (OB_ISNULL(tablet = tablet_handle.get_obj())
+      || OB_ISNULL(allocator = tablet_handle.get_allocator())) {
+    ret = OB_ERR_UNEXPECTED;
+    LOG_ERROR("new tablet is null", K(ret), KP(tablet), KP(allocator), K(tablet_handle));
+  } else if (OB_FAIL(tablet->init_for_first_time_creation(*allocator, tablet_id, data_tablet_id,
+      create_scn, snapshot_version, create_tablet_schema, need_create_empty_major_sstable, clog_checkpoint_scn, mds_checkpoint_scn,
+      micro_index_clustered, freezer, fork_info))) {
+  } else if (OB_FAIL(tablet->get_updating_tablet_pointer_param(param))) {
+  } else if (OB_FAIL(t3m->compare_and_swap_tablet(key, tablet_handle, tablet_handle, param))) {
+  } else if (OB_FAIL(tablet_id_set_.set(tablet_id))) {
   } else {
-    ObUpdateTabletPointerParam param;
-    ObBucketHashWLockGuard lock_guard(bucket_lock_, key.tablet_id_.hash());
-    if (OB_FAIL(ObTabletCreateDeleteHelper::create_msd_tablet(key, tablet_handle))) {
-    } else if (OB_ISNULL(tablet = tablet_handle.get_obj())
-        || OB_ISNULL(allocator = tablet_handle.get_allocator())) {
-      ret = OB_ERR_UNEXPECTED;
-      LOG_ERROR("new tablet is null", K(ret), KP(tablet), KP(allocator), K(tablet_handle));
-    } else if (OB_FAIL(tablet->init_for_first_time_creation(*allocator, tablet_id, data_tablet_id,
-        create_scn, snapshot_version, create_tablet_schema, need_create_empty_major_sstable, clog_checkpoint_scn, mds_checkpoint_scn,
-        micro_index_clustered, freezer, fork_info))) {
-    } else if (OB_FAIL(tablet->get_updating_tablet_pointer_param(param))) {
-    } else if (OB_FAIL(t3m->compare_and_swap_tablet(key, tablet_handle, tablet_handle, param))) {
-    } else if (OB_FAIL(tablet_id_set_.set(tablet_id))) {
-    } else {
-      report_tablet_to_rs(tablet_id);
-    }
+    report_tablet_to_rs(tablet_id);
+  }
 
-    if (OB_SUCC(ret)) {
-      LOG_INFO("succeed to create tablet", K(ret), K(tablet_id));
-    } else {
-      int tmp_ret = OB_SUCCESS;
-      if (OB_TMP_FAIL(rollback_remove_tablet_without_lock(tablet_id))) {
-      }
+  if (OB_SUCC(ret)) {
+    LOG_INFO("succeed to create tablet", K(ret), K(tablet_id));
+  } else {
+    int tmp_ret = OB_SUCCESS;
+    if (OB_TMP_FAIL(rollback_remove_tablet_without_lock(tablet_id))) {
     }
   }
 
@@ -1316,9 +1304,7 @@ int ObLSTabletService::create_inner_tablet(
     ObTabletHandle &tablet_handle)
 {
   int ret = OB_SUCCESS;
-  uint64_t compat_version = 0;
   
-  bool need_create_empty_major_old_version = true;
   common::ObArenaAllocator allocator(common::ObMemAttr("LSCreateTab"));
   ObStorageMetaMemMgr *t3m = ::oceanbase::share::server_service<::oceanbase::storage::ObStorageMetaMemMgr>();
   const ObTabletMapKey key(tablet_id);
@@ -1688,7 +1674,6 @@ int ObLSTabletService::insert_rows(
                             ctx.mvcc_acc_ctx_.mem_ctx_->get_query_allocator(),
                             ObDmlFlag::DF_INSERT) {
     int64_t row_count = 0;
-    int64_t batch_idx = 0;
     ObDatumRow *rows = nullptr;
     if (OB_FAIL(prepare_dml_running_ctx(&column_ids, nullptr, tablet_handle, run_ctx))) {
     } else {
@@ -1940,7 +1925,6 @@ int ObLSTabletService::update_rows(
   NG_TRACE(S_update_rows_begin);
   const ObTabletID &data_tablet_id = ctx.tablet_id_;
   int64_t afct_num = 0;
-  int64_t dup_num = 0;
 
   if (OB_UNLIKELY(!is_inited_)) {
     ret = OB_NOT_INIT;
@@ -2332,7 +2316,6 @@ int ObLSTabletService::delete_rows(
          ObIAllocator &work_allocator = run_ctx.allocator_;
         int64_t cur_time = 0;
         ObTabletHandle tmp_handle;
-        int64_t max_row_cnt = 0;
 
         while (OB_SUCC(ret) && OB_SUCC(get_next_rows(row_iter, rows, row_count))) {
           // need to be called just after get_next_row to ensure that previous row's LOB memoroy is valid if get_next_row accesses it
@@ -2449,7 +2432,6 @@ int ObLSTabletService::lock_rows(
         }
         ObRelativeTable &relative_table = run_ctx.relative_table_;
         const ObStorageDatumUtils &datum_utils = dml_param.table_param_->get_data_table().get_read_info().get_datum_utils();
-        bool is_exists = true;
         if (ObTimeUtility::current_time() > dml_param.timeout_) {
           ret = OB_TIMEOUT;
           int64_t cur_time = ObClockGenerator::getClock();
@@ -2763,7 +2745,7 @@ int ObLSTabletService::check_is_gencol_check_failed(const ObRelativeTable &data_
     if (OB_ISNULL(schema_service)) {
       ret = OB_ERR_UNEXPECTED;
     } else if (OB_FAIL(schema_service->get_runtime_schema_guard(schema_guard))) {
-    }  else if (OB_FAIL(schema_guard.get_table_schema( index_table_id, index_table_schema))) {
+    } else if (OB_FAIL(schema_guard.get_table_schema( index_table_id, index_table_schema))) {
     } else if (OB_ISNULL(index_table_schema)) {
       ret = OB_ERR_UNEXPECTED;
     } else if (OB_FAIL(schema_guard.get_table_schema( index_table_schema->get_data_table_id(), data_table_schema))) {
@@ -2869,12 +2851,10 @@ int ObLSTabletService::insert_tablet_rows(
                                  rows_info))) {
       if (OB_ERR_PRIMARY_KEY_DUPLICATE == ret) {
         blocksstable::ObDatumRowkey &duplicate_rowkey = rows_info.get_conflict_rowkey();
-#ifndef OB_BUILD_PACKAGE
         if (table.is_fts_index()) {
           ret = OB_ERR_UNEXPECTED;
           LOG_ERROR("unexpected error, duplicated row", K(ret), K(table));
         }
-#endif
       } else if (OB_TRY_LOCK_ROW_CONFLICT != ret) {
         LOG_WARN("Failed to insert rows to tablet", K(ret), K(rows_info));
       }
@@ -4437,16 +4417,6 @@ void ObLSTabletService::dump_diag_info_for_old_row_loss(
         get_merge = nullptr;
       }
     }
-#ifdef ENABLE_DEBUG_LOG
-    // print single row check info
-    if (store_ctx.mvcc_acc_ctx_.tx_id_.is_valid()) {
-      transaction::ObTransService *trx = ::oceanbase::share::server_service<::oceanbase::transaction::ObTransService>();
-      if (OB_NOT_NULL(trx)
-          && NULL != trx->get_defensive_check_mgr()) {
-        (void)trx->get_defensive_check_mgr()->dump(store_ctx.mvcc_acc_ctx_.tx_id_);
-      }
-    }
-#endif
   }
 }
 
@@ -4697,6 +4667,8 @@ int ObLSTabletService::estimate_block_count_and_row_count(
     int64_t &memtable_row_count)
 {
   int ret = OB_SUCCESS;
+  const int64_t start_us = ObTimeUtility::current_time();
+  int64_t read_timeout_us = 0;
   ObTabletHandle tablet_handle;
   ObTabletTableIterator tablet_iter;
   share::SCN max_readable_scn;
@@ -4705,12 +4677,14 @@ int ObLSTabletService::estimate_block_count_and_row_count(
 
   if (IS_NOT_INIT) {
     ret = OB_NOT_INIT;
-  } else if (OB_FAIL(OB_TS_MGR.get_gts(max_readable_scn))) {
+  } else if (OB_FAIL(OB_TS_MGR.get_gts_sync(timeout_us, max_readable_scn))) {
+  } else if ((read_timeout_us = timeout_us - (ObTimeUtility::current_time() - start_us)) <= 0) {
+    ret = OB_TIMEOUT;
   } else if (FALSE_IT(snapshot_version_for_tablet = static_cast<int64_t>(max_readable_scn.get_val_for_sql()))) {
   } else if (FALSE_IT(snapshot_version_for_tables = static_cast<int64_t>(max_readable_scn.get_val_for_sql()))) {
   } else if (OB_FAIL(inner_get_read_tables(
           tablet_id,
-          timeout_us,
+          read_timeout_us,
           snapshot_version_for_tablet,
           snapshot_version_for_tables,
           tablet_iter,
@@ -4830,26 +4804,6 @@ int ObLSTabletService::build_tablet_iter(ObLSTabletIterator &iter, const bool ex
   }
   if (OB_FAIL(ret)) {
     iter.reset();
-  }
-  return ret;
-}
-
-int ObLSTabletService::is_tablet_exist(const common::ObTabletID &tablet_id, bool &is_exist)
-{
-  int ret = OB_SUCCESS;
-  is_exist = false;
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-    STORAGE_LOG(WARN, "not inited", KR(ret));
-  } else if (OB_FAIL(tablet_id_set_.exist(tablet_id))) {
-    if (OB_HASH_EXIST == ret) {
-      ret = OB_SUCCESS; // ignore ret
-      is_exist = true;
-    } else if (OB_HASH_NOT_EXIST == ret) {
-      ret = OB_SUCCESS; // ignore ret
-    } else {
-      STORAGE_LOG(WARN, "fail to check is tablet exist", KR(ret), K(tablet_id));
-    }
   }
   return ret;
 }
@@ -5031,7 +4985,6 @@ int ObLSTabletService::offline_gc_uncommitted_tablets_()
   ObLSTabletIterator tablet_iter(ObMDSGetTabletMode::READ_WITHOUT_CHECK);
   bool tablet_status_is_written = false;
   ObTabletCreateDeleteMdsUserData data;
-  bool is_finish = false;
   // get deleted_tablets
   if (OB_FAIL(build_tablet_iter(tablet_iter))) {
   } else {

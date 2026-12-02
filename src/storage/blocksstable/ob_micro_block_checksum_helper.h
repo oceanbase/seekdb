@@ -66,8 +66,6 @@ public:
     }
     return ret;
   }
-  int cal_rows_checksum(const common::ObArray<ObColDatums *> &all_col_datums,
-                        const int64_t row_count);
   int cal_column_checksum(const common::ObIArray<common::ObIVector *> &vectors,
                           const int64_t start,
                           const int64_t row_count,

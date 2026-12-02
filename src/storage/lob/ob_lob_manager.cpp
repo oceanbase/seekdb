@@ -284,7 +284,6 @@ int ObLobManager::query(
     ObLobQueryIter *&result)
 {
   int ret = OB_SUCCESS;
-  bool is_in_row = false;
   bool is_char = param.coll_type_ != common::ObCollationType::CS_TYPE_BINARY;
   if (OB_UNLIKELY(!is_inited_)) {
     ret = OB_NOT_INIT;

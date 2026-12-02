@@ -240,15 +240,18 @@ int ObForkSnapshotRowScan::get_next_row(const ObDatumRow *&tmp_row)
           }
         }
         if (!need_skip) {
-          if (!row->is_first_multi_version_row() || !row->is_last_multi_version_row()) {
-            LOG_WARN("fork scan: unexpected multi-version row", KPC(row));
-            ObDatumRow *mutable_row = const_cast<ObDatumRow *>(row);
-            mutable_row->mvcc_row_flag_.set_first_multi_version_row(true);
-            mutable_row->mvcc_row_flag_.set_last_multi_version_row(true);
-            tmp_row = mutable_row;
-          } else {
-            tmp_row = row;
+          ObDatumRow *snapshot_row = const_cast<ObDatumRow *>(row);
+          if (snapshot_row->is_shadow_row()) {
+            // The scanner emits one visible row per key. Persist it as a
+            // regular version because a shadow row requires a following version.
+            const int64_t sql_sequence_idx = ObMultiVersionRowkeyHelpper::get_sql_sequence_col_store_index(
+                read_info->get_schema_rowkey_count(), true /* is_multi_version */);
+            snapshot_row->storage_datums_[sql_sequence_idx].set_int(0);
+            snapshot_row->mvcc_row_flag_.set_shadow_row(false);
           }
+          snapshot_row->mvcc_row_flag_.set_first_multi_version_row(true);
+          snapshot_row->mvcc_row_flag_.set_last_multi_version_row(true);
+          tmp_row = snapshot_row;
           break;
         }
       }
@@ -686,19 +689,26 @@ int ObTabletForkDag::calc_total_row_count()
   return ret;
 }
 
-int ObTabletForkPrepareTask::init(ObTabletForkParam &param, ObTabletForkCtx &ctx)
+static int init_fork_task_context(
+    ObTabletForkParam &param, ObTabletForkCtx &ctx,
+    ObTabletForkParam *&stored_param, ObTabletForkCtx *&stored_context, bool &inited)
 {
   int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(is_inited_)) {
+  if (OB_UNLIKELY(inited)) {
     ret = OB_INIT_TWICE;
   } else if (OB_UNLIKELY(!param.is_valid() || !ctx.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
   } else {
-    param_ = &param;
-    context_ = &ctx;
-    is_inited_ = true;
+    stored_param = &param;
+    stored_context = &ctx;
+    inited = true;
   }
   return ret;
+}
+
+int ObTabletForkPrepareTask::init(ObTabletForkParam &param, ObTabletForkCtx &ctx)
+{
+  return init_fork_task_context(param, ctx, param_, context_, is_inited_);
 }
 
 int ObTabletForkPrepareTask::prepare_context()
@@ -739,22 +749,22 @@ int ObTabletForkPrepareTask::process()
   return ret;
 }
 
-ObTabletForkReuseTask::ObTabletForkReuseTask()
-  : ObITask(TASK_TYPE_DDL_FORK_REUSE),
+ObTabletForkSSTableTask::ObTabletForkSSTableTask(ObITaskType type, const lib::ObLabel &label)
+  : ObITask(type),
     is_inited_(false),
     param_(nullptr),
     context_(nullptr),
     sstable_(nullptr),
-    allocator_("ForkReuseTask", OB_MALLOC_NORMAL_BLOCK_SIZE)
+    allocator_(label, OB_MALLOC_NORMAL_BLOCK_SIZE)
 {
 }
 
-ObTabletForkReuseTask::~ObTabletForkReuseTask()
+ObTabletForkSSTableTask::~ObTabletForkSSTableTask()
 {
   allocator_.reset();
 }
 
-int ObTabletForkReuseTask::init(
+int ObTabletForkSSTableTask::init(
     ObTabletForkParam &param,
     ObTabletForkCtx &ctx,
     storage::ObITable *sstable)
@@ -773,6 +783,10 @@ int ObTabletForkReuseTask::init(
   return ret;
 }
 
+ObTabletForkReuseTask::ObTabletForkReuseTask()
+  : ObTabletForkSSTableTask(TASK_TYPE_DDL_FORK_REUSE, "ForkReuseTask")
+{
+}
 int ObTabletForkReuseTask::process()
 {
   int ret = OB_SUCCESS;
@@ -827,39 +841,9 @@ int ObTabletForkReuseTask::process_reuse_sstable()
 }
 
 ObTabletForkRewriteTask::ObTabletForkRewriteTask()
-  : ObITask(TASK_TYPE_DDL_FORK_REWRITE),
-    is_inited_(false),
-    param_(nullptr),
-    context_(nullptr),
-    sstable_(nullptr),
-    allocator_("ForkRewriteTask", OB_MALLOC_NORMAL_BLOCK_SIZE)
+  : ObTabletForkSSTableTask(TASK_TYPE_DDL_FORK_REWRITE, "ForkRewriteTask")
 {
 }
-
-ObTabletForkRewriteTask::~ObTabletForkRewriteTask()
-{
-  allocator_.reset();
-}
-
-int ObTabletForkRewriteTask::init(
-    ObTabletForkParam &param,
-    ObTabletForkCtx &ctx,
-    storage::ObITable *sstable)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(is_inited_)) {
-    ret = OB_INIT_TWICE;
-  } else if (OB_UNLIKELY(!param.is_valid() || !ctx.is_valid() || nullptr == sstable)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    param_ = &param;
-    context_ = &ctx;
-    sstable_ = static_cast<blocksstable::ObSSTable *>(sstable);
-    is_inited_ = true;
-  }
-  return ret;
-}
-
 int ObTabletForkRewriteTask::process()
 {
   int ret = OB_SUCCESS;
@@ -1063,17 +1047,7 @@ int ObTabletForkRewriteTask::process_rewrite_sstable_task(
 
 int ObTabletForkMergeTask::init(ObTabletForkParam &param, ObTabletForkCtx &ctx)
 {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(is_inited_)) {
-    ret = OB_INIT_TWICE;
-  } else if (OB_UNLIKELY(!param.is_valid() || !ctx.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    param_ = &param;
-    context_ = &ctx;
-    is_inited_ = true;
-  }
-  return ret;
+  return init_fork_task_context(param, ctx, param_, context_, is_inited_);
 }
 
 int ObTabletForkMergeTask::process()

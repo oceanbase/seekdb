@@ -163,8 +163,6 @@ private:
       ObColClusterInfoMask::BYTES_LEN &offset_type);
   template<class T>
   OB_INLINE int append(const T &value);
-  template<class T>
-  void append_with_no_check(const T &value);
   OB_INLINE int write_uint(const uint64_t value, const int64_t bytes);
   OB_INLINE int write_number(const common::number::ObNumber &number);
   OB_INLINE int write_char(

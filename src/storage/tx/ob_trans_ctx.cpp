@@ -219,16 +219,6 @@ int ObTransCtx::prepare_commit_cb_for_role_change_(const int cb_ret, ObTxCommitC
   return ret;
 }
 
-void ObTransCtx::generate_request_id_()
-{
-  const int64_t request_id = ObClockGenerator::getClock();
-  if (OB_INVALID_TIMESTAMP == request_id_ || request_id > request_id_) {
-    request_id_ = request_id;
-  } else {
-    ++request_id_;
-  }
-}
-
 int ObTransCtx::register_timeout_task_(const int64_t interval_us)
 {
   int ret = OB_SUCCESS;

@@ -17,6 +17,7 @@
 #ifndef OCEANBASE_ENGINE_PX_EXCHANGE_OB_PX_FIFO_COORD_OP_H_
 #define OCEANBASE_ENGINE_PX_EXCHANGE_OB_PX_FIFO_COORD_OP_H_
 
+#include "sql/engine/px/exchange/ob_px_coord_message_processors.h"
 #include "sql/engine/px/ob_px_coord_op.h"
 #include "sql/engine/px/ob_dfo_mgr.h"
 #include "sql/engine/px/ob_px_data_ch_provider.h"
@@ -25,12 +26,6 @@
 #include "sql/dtl/ob_dtl_channel_loop.h"
 #include "sql/engine/px/ob_px_scheduler.h"
 #include "sql/engine/px/ob_dfo_scheduler.h"
-#include "sql/engine/px/datahub/components/ob_dh_barrier.h"
-#include "sql/engine/px/datahub/components/ob_dh_winbuf.h"
-#include "sql/engine/px/datahub/components/ob_dh_sample.h"
-#include "sql/engine/px/datahub/components/ob_dh_init_channel.h"
-#include "sql/engine/px/datahub/components/ob_dh_second_stage_reporting_wf.h"
-#include "sql/engine/px/datahub/components/ob_dh_join_filter_count_row.h"
 
 namespace oceanbase
 {
@@ -76,12 +71,10 @@ public:
   {
     ObPxCoordOp::destroy();
     // no need to reset interrupt_proc_
-    // no need to reset sqc_init_msg_proc_
     // no need to reset sqc_finish_msg_proc_
     // no need to reset msg_proc_
     // no need to reset listener_
   }
-  virtual int inner_close() override;
   virtual int inner_get_next_row() override;
 
   virtual int inner_get_next_batch(const int64_t max_row_cnt) override;
@@ -102,17 +95,7 @@ private:
   ObSerialDfoScheduler serial_scheduler_;
   ObParallelDfoScheduler parallel_scheduler_;
   ObPxMsgProc msg_proc_; // msg_loop processing message callback function
-  ObPxFinishSqcResultP sqc_finish_msg_proc_;
-  ObPxInitSqcResultP sqc_init_msg_proc_;
-  ObBarrierPieceMsgP barrier_piece_msg_proc_;
-  ObWinbufPieceMsgP winbuf_piece_msg_proc_;
-  ObPxQcInterruptedP interrupt_proc_;
-  ObDynamicSamplePieceMsgP sample_piece_msg_proc_;
-  ObRDWFPieceMsgP rd_wf_piece_msg_proc_;
-  ObInitChannelPieceMsgP init_channel_piece_msg_proc_;
-  ObReportingWFPieceMsgP reporting_wf_piece_msg_proc_;
-  ObOptStatsGatherPieceMsgP opt_stats_gather_piece_msg_proc_;
-  ObJoinFilterCountRowPieceMsgP join_filter_count_row_piece_msg_proc_;
+  ObPxCoordMessageProcessors message_processors_;
 };
 
 } // end namespace sql

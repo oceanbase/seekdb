@@ -17,7 +17,7 @@
 #define USING_LOG_PREFIX SQL
 
 #include "common/json_type/json_builder.h"
-
+#include "sql/engine/expr/cast_type_descriptor.h"
 #ifdef _WIN32
 #include "lib/utility/alloc_assist.h"
 #define memmem ob_memmem
@@ -157,38 +157,6 @@ static const int64_t power_of_10[INT32_MAX_DIGITS_LEN] = {
 //2147483647
 };
 
-static OB_INLINE int get_cast_ret(const ObCastMode &cast_mode, int ret, int &warning)
-{
-  // Timestamp parsing can produce a valid local datetime before discovering that the
-  // remaining suffix is not a valid time zone.  Treat that as an invalid datetime so
-  // column conversion reports the normal 1292 error instead of storing the partial value.
-  if (OB_UNLIKELY(OB_ERR_UNEXPECTED_TZ_TRANSITION == ret) ||
-      OB_UNLIKELY(OB_ERR_UNKNOWN_TIME_ZONE == ret)) {
-    ret = OB_INVALID_DATE_VALUE;
-  } else if (OB_SUCCESS != ret && CM_IS_WARN_ON_FAIL(cast_mode)) {
-    warning = ret;
-    ret = OB_SUCCESS;
-  }
-  return ret;
-}
-
-static OB_INLINE ObDateSqlMode get_date_sql_mode(const ObCastMode cast_mode){
-  ObDateSqlMode date_sql_mode;
-  date_sql_mode.allow_invalid_dates_ =
-        CM_IS_EXPLICIT_CAST(cast_mode) ? false : CM_IS_ALLOW_INVALID_DATES(cast_mode);
-  date_sql_mode.no_zero_date_ =
-        CM_IS_EXPLICIT_CAST(cast_mode) ? false : CM_IS_NO_ZERO_DATE(cast_mode);
-  date_sql_mode.no_zero_in_date_ =
-        CM_IS_EXPLICIT_CAST(cast_mode) ? false : CM_IS_NO_ZERO_IN_DATE(cast_mode);
-  return date_sql_mode;
-}
-
-// Original static function get_cast_ret() cannot be called from util.ipp
-// A better solution is needed?
-int get_cast_ret_wrap(const ObCastMode &cast_mode, int ret, int &warning)
-{
-  return get_cast_ret(cast_mode, ret, warning);
-}
 // When an error occurs, handle as follows:
 // If only WARN_ON_FAIL is set, it will override the error code
 // If WARN_ON_FAIL and ZERO_ON_WARN are set, it will override the error code, and the result will be set to 0
@@ -259,26 +227,6 @@ int get_cast_ret_wrap(const ObCastMode &cast_mode, int ret, int &warning)
   SET_RES_OBJ(expr.extra_, datetime, expr.datum_meta_.type_ == ObMySQLDateTimeType ? ObTimeConverter::MYSQL_ZERO_DATETIME : ObTimeConverter::ZERO_DATETIME, value)
 
 static const int64_t MAX_DOUBLE_STRICT_PRINT_SIZE = 512;
-
-
-static OB_INLINE int serialize_obnumber(number::ObNumber &nmb,
-                                        ObIAllocator &allocator,
-                                        ObString &out_str)
-{
-  int ret = OB_SUCCESS;
-  const number::ObNumber::Desc &nmb_desc = nmb.get_desc();
-  uint32_t *digits = nmb.get_digits();
-  char *buf = NULL;
-  int64_t buf_len = sizeof(nmb_desc) + nmb_desc.len_ * sizeof(uint32_t);
-  if (OB_ISNULL(buf = reinterpret_cast<char*>(allocator.alloc(buf_len)))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else {
-    MEMCPY(buf, &nmb_desc, sizeof(nmb_desc));
-    MEMCPY(buf + sizeof(nmb_desc), digits, nmb_desc.len_ * sizeof(uint32_t));
-    out_str.assign_ptr(buf, static_cast<int32_t>(buf_len));
-  }
-  return ret;
-}
 
 int ObDatumHexUtils::hex(const ObExpr &expr, const ObString &in_str, ObEvalCtx &ctx,
                          ObIAllocator &calc_alloc, ObDatum &res_datum, bool upper_case)
@@ -354,20 +302,6 @@ int ObDatumHexUtils::hex(const ObExpr &expr, const ObString &in_str, ObEvalCtx &
 static OB_INLINE int common_construct_otimestamp(const ObObjType type,
                                                  const ObDatum &in_datum,
                                                  ObOTimestampData &out_val);
-
-int ObDatumHexUtils::hextoraw_string(const ObExpr &expr,
-                              const ObString &in_str,
-                              ObEvalCtx &ctx,
-                              ObDatum &res_datum,
-                              bool &has_set_res)
-{
-  int ret = OB_SUCCESS;
-  if (0 == in_str.length()) {
-    res_datum.set_null();
-  } else if (OB_FAIL(unhex(expr, in_str, ctx, res_datum, has_set_res))) {
-  }
-  return ret;
-}
 
 static int common_json_bin(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &res_datum, ObString &raw_bin)
 {
@@ -688,10 +622,11 @@ static OB_INLINE int common_uint_int(const ObExpr &expr,
                                      const ObObjType &out_type,
                                      uint64_t in_val,
                                      ObEvalCtx &ctx,
-                                     int64_t &out_val)
+                                     int64_t &out_val,
+                                     int &warning)
 {
   int ret = OB_SUCCESS;
-  int warning = OB_SUCCESS;
+  warning = OB_SUCCESS;
   out_val = static_cast<int64_t>(in_val);
   UNUSED(ctx);
   if (CM_NEED_RANGE_CHECK(expr.extra_) &&
@@ -700,14 +635,14 @@ static OB_INLINE int common_uint_int(const ObExpr &expr,
   return ret;
 }
 
-int ObDataTypeCastUtil::common_uint_int_wrap(
-    const ObExpr &expr,
-    const ObObjType &out_type,
-    uint64_t in_val,
-    ObEvalCtx &ctx,
-    int64_t &out_val)
+static OB_INLINE int common_uint_int(const ObExpr &expr,
+                                     const ObObjType &out_type,
+                                     uint64_t in_val,
+                                     ObEvalCtx &ctx,
+                                     int64_t &out_val)
 {
-  return common_uint_int(expr, out_type, in_val, ctx, out_val);
+  int warning = OB_SUCCESS;
+  return common_uint_int(expr, out_type, in_val, ctx, out_val, warning);
 }
 
 static int common_string_int(const ObExpr &expr,
@@ -835,14 +770,6 @@ static OB_INLINE int common_double_float(const ObExpr &expr,
   return ret;
 }
 
-int ObDataTypeCastUtil::common_double_float_wrap(
-    const ObExpr &expr,
-    const double in_val,
-    float &out_val)
-{
-  return common_double_float(expr, in_val, out_val);
-}
-
 static OB_INLINE int common_string_float(const ObExpr &expr,
                                const ObString &in_str,
                                float &out_val)
@@ -857,14 +784,6 @@ static OB_INLINE int common_string_float(const ObExpr &expr,
   } else if (OB_FAIL(common_double_float(expr, tmp_double, out_val))) {
   }
   return ret;
-}
-
-int ObDataTypeCastUtil::common_string_float_wrap(
-    const ObExpr &expr,
-    const ObString &in_str,
-    float &out_val)
-{
-  return common_string_float(expr, in_str, out_val);
 }
 
 static OB_INLINE int common_string_date(const ObExpr &expr,
@@ -1034,15 +953,6 @@ static OB_INLINE int common_string_number(const ObExpr &expr,
   return ret;
 }
 
-int ObDataTypeCastUtil::common_string_number_wrap(const ObExpr &expr,
-                                                  const ObString &in_str,
-                                                  const ObUserLoggingCtx *user_logging_ctx,
-                                                  ObIAllocator &alloc,
-                                                  number::ObNumber &nmb)
-{
-  return common_string_number(expr, in_str, user_logging_ctx, alloc, nmb);
-}
-
 static int common_string_decimalint(const ObExpr &expr, const ObString &in_str,
                                     const ObUserLoggingCtx *user_logging_ctx,
                                     ObDecimalIntBuilder &res_val)
@@ -1175,13 +1085,6 @@ static int common_string_decimalint(const ObExpr &expr, const ObString &in_str,
   }
   return ret;
 #undef SET_ZERO
-}
-
-int ObDataTypeCastUtil::common_string_decimalint_wrap(const ObExpr &expr, const ObString &in_str,
-                                                      const ObUserLoggingCtx *user_logging_ctx,
-                                                      ObDecimalIntBuilder &res_val)
-{
-  return common_string_decimalint(expr, in_str, user_logging_ctx, res_val);
 }
 
 static OB_INLINE int common_string_datetime(const ObExpr &expr,
@@ -1381,35 +1284,6 @@ static OB_INLINE int common_bit_date(const ObExpr &expr, const ObDatum *child_re
   return ret;
 }
 
-static OB_INLINE int common_get_bit_len(const ObString &str, int32_t &bit_len)
-{
-  int ret = OB_SUCCESS;
-  if (str.empty()) {
-    bit_len = 1;
-  } else {
-    const char *ptr = str.ptr();
-    uint32_t uneven_value = reinterpret_cast<const unsigned char&>(ptr[0]);
-    int32_t len = str.length();
-    if (0 == uneven_value) {
-      if (len > 8) {
-        // Compatible with MySQL, if the length of bit string greater than 8 Bytes,
-        // it would be considered too long. We set bit_len to OB_MAX_BIT_LENGTH + 1.
-        bit_len = OB_MAX_BIT_LENGTH + 1;
-      } else {
-        bit_len = 1;
-      }
-    } else {
-      //Built-in Function: int __builtin_clz (unsigned int x).
-      //Returns the number of leading 0-bits in x, starting at the most significant bit position.
-      //If x is 0, the result is undefined.
-      int32_t uneven_len = static_cast<int32_t>(
-          sizeof(unsigned int) * 8 - __builtin_clz(uneven_value));
-      bit_len = uneven_len + 8 * (len - 1);
-    }
-  }
-  return ret;
-}
-
 static int common_string_bit(const ObExpr &expr,
                              const ObString &in_str,
                              ObEvalCtx &ctx,
@@ -1419,7 +1293,7 @@ static int common_string_bit(const ObExpr &expr,
   UNUSED(ctx);
   int warning = OB_SUCCESS;
   int32_t bit_len = 0;
-  if (OB_FAIL(common_get_bit_len(in_str, bit_len))) {
+  if (OB_FAIL(common::get_bit_len(in_str, bit_len))) {
   } else {
     ObObjType in_type = expr.args_[0]->datum_meta_.type_;
     uint64_t out_val = 0;
@@ -1798,25 +1672,6 @@ static OB_INLINE int common_decimalint_string(const ObExpr &expr, const ObDatum 
   }
   return ret;
 }
-
-
-int ObDatumCast::align_decint_precision_unsafe(const ObDecimalInt *decint, const int32_t int_bytes,
-                                               const int32_t expected_int_bytes,
-                                               ObDecimalIntBuilder &res)
-{
-  int ret = OB_SUCCESS;
-  res.from(decint, int_bytes);
-  if (int_bytes > expected_int_bytes) {
-    res.truncate(expected_int_bytes);
-  } else if (int_bytes < expected_int_bytes) {
-    res.extend(expected_int_bytes);
-  } else {
-    // do nothing
-  }
-  return ret;
-}
-
-
 
 int ObDatumCast::common_scale_decimalint(const ObDecimalInt *decint, const int32_t int_bytes,
                                          const ObScale in_scale, const ObScale out_scale,
@@ -2224,38 +2079,6 @@ static int common_year_int(const ObExpr &expr,
 }
 // trunc_min_value and trunc_max_value are the values that in should be truncated to when it is less than the minimum value and greater than the maximum value, respectively.
 // float to int when exceeding LLONG_MAX should be truncated to LLONG_MIN, while double to int when exceeding LLONG_MAX should be truncated to LLONG_MAX
-int common_double_int(const double in, int64_t &out,
-                      const int64_t trunc_min_value,
-                      const int64_t trunc_max_value)
-{
-  int ret = OB_SUCCESS;
-  out = 0;
-  if (in <= static_cast<double>(LLONG_MIN)) {
-    out = trunc_min_value;
-    if (in < static_cast<double>(LLONG_MIN)) {
-      ret = OB_DATA_OUT_OF_RANGE;
-    }
-  } else if (in >= static_cast<double>(LLONG_MAX)) {
-    // Put the equal case here to handle it, because floating-point numbers equal to LLONG_MAX may result in LLONG_MIN or LLONG_MAX when converted to int.
-    // double to int, as well as float to int when used as insert value, the result is LLONG_MAX;
-    // In other cases, the result of float to int conversion is LLONG_MIN. The behavior without error is also compatible with mysql
-    out = trunc_max_value;
-    if (in > static_cast<double>(LLONG_MAX)) {
-      ret = OB_DATA_OUT_OF_RANGE;
-    }
-  } else {
-    out = static_cast<int64_t>(rint(in));
-  }
-  return ret;
-}
-
-int ObDataTypeCastUtil::common_double_int_wrap(
-    const double in, int64_t &out,
-    const int64_t trunc_min_value,
-    const int64_t trunc_max_value)
-{
-  return common_double_int(in, out, trunc_min_value, trunc_max_value);
-}
 // According to type, construct ObOTimestampData object from the space pointed by ptr
 // So the construction logic is different
 static OB_INLINE int common_construct_otimestamp(const ObObjType type,
@@ -2315,16 +2138,6 @@ static int common_number_datetime(const number::ObNumber nmb,
   return ret;
 }
 
-int ObDataTypeCastUtil::common_number_datetime_wrap(
-    const number::ObNumber nmb,
-    const ObTimeConvertCtx &cvrt_ctx,
-    int64_t &out_val,
-    const ObCastMode cast_mode,
-    bool is_mysql_compat_dates)
-{
-  return common_number_datetime(nmb, cvrt_ctx, out_val, cast_mode, is_mysql_compat_dates);
-}
-
 static int common_number_date(const number::ObNumber &nmb, const ObCastMode cast_mode,
                               int32_t &out_val, bool is_mysql_compat_dates)
 {
@@ -2348,15 +2161,6 @@ static int common_number_date(const number::ObNumber &nmb, const ObCastMode cast
     }
   }
   return ret;
-}
-
-int ObDataTypeCastUtil::common_number_date_wrap(
-    const number::ObNumber &nmb,
-    const ObCastMode cast_mode,
-    int32_t &out_val,
-    bool is_mysql_compat_dates)
-{
-  return common_number_date(nmb, cast_mode, out_val, is_mysql_compat_dates);
 }
 
 int cast_not_expected(const sql::ObExpr &expr,
@@ -2455,12 +2259,7 @@ int cast_not_expected_enum_set(const sql::ObExpr &expr,
                                sql::ObEvalCtx &ctx,
                                sql::ObDatum &res_datum)
 {
-  int ret = OB_ERR_UNEXPECTED;
-  UNUSED(ctx);
-  UNUSED(res_datum);
-  ObObjType in_type = expr.args_[0]->datum_meta_.type_;
-  ObObjType out_type = expr.datum_meta_.type_;
-  return ret;
+  return cast_not_expected(expr, ctx, res_datum);
 }
 
 CAST_FUNC_NAME(unknown, other)
@@ -2527,6 +2326,28 @@ int cast_eval_arg_batch(const ObExpr &expr,
   return ret;
 }
 
+static OB_INLINE void log_integer_range_warning(const ObExpr &expr,
+                                                ObEvalCtx &ctx,
+                                                const int warning)
+{
+  const bool is_truncated = OB_UNLIKELY(OB_DATA_OUT_OF_RANGE == warning)
+                            && CM_IS_COLUMN_CONVERT(expr.extra_)
+                            && CM_IS_WARN_ON_FAIL(expr.extra_);
+  // Keep the diagnostic attached to the conversion result. The result may be
+  // cached and reused by later DML rows without executing this cast again.
+  expr.get_eval_info(ctx).integer_range_warning_ = is_truncated;
+  if (is_truncated) {
+    const ObUserLoggingCtx *logging_ctx = ctx.exec_ctx_.get_user_logging_ctx();
+    if (OB_NOT_NULL(logging_ctx) && !logging_ctx->skip_logging()) {
+      // The cast has clipped the value, so column accuracy checking can no
+      // longer recover this diagnostic. The DML owner supplies column and row.
+      const ObString *column_name = logging_ctx->get_column_name();
+      LOG_USER_WARN(OB_DATA_OUT_OF_RANGE, column_name->length(), column_name->ptr(),
+                    logging_ctx->get_row_num());
+    }
+  }
+}
+
 CAST_FUNC_NAME(int, int)
 {
   EVAL_ARG()
@@ -2536,6 +2357,7 @@ CAST_FUNC_NAME(int, int)
     if (in_type > out_type && CAST_FAIL(int_range_check(out_type, val_int, val_int))) {
     } else {
       res_datum.set_int(val_int);
+      log_integer_range_warning(expr, ctx, warning);
     }
   }
   return ret;
@@ -2554,6 +2376,7 @@ CAST_FUNC_NAME(int, uint)
           CAST_FAIL(uint_range_check(out_type, in_val, out_val))) {
       } else {
         res_datum.set_uint(out_val);
+        log_integer_range_warning(expr, ctx, warning);
       }
     }
   }
@@ -2728,7 +2551,7 @@ CAST_FUNC_NAME(int, decimalint)
     ObScale in_scale = 0;
     ObPrecision out_prec = expr.datum_meta_.precision_;
     ObPrecision in_prec =
-      ObAccuracy::MAX_ACCURACY2[0][expr.args_[0]->datum_meta_.type_]
+      ObAccuracy::MAX_ACCURACY[expr.args_[0]->datum_meta_.type_]
         .get_precision();
     const static int64_t DECINT64_MAX = get_scale_factor<int64_t>(MAX_PRECISION_DECIMAL_INT_64);
     if (in_prec > MAX_PRECISION_DECIMAL_INT_64 && in_val < DECINT64_MAX) {
@@ -2786,9 +2609,11 @@ CAST_FUNC_NAME(uint, int)
   {
      uint64_t in_val = child_res->get_uint();
      int64_t out_val = 0;
-     if (OB_FAIL(common_uint_int(expr, expr.datum_meta_.type_, in_val, ctx, out_val))) {
+     int warning = OB_SUCCESS;
+     if (OB_FAIL(common_uint_int(expr, expr.datum_meta_.type_, in_val, ctx, out_val, warning))) {
      } else {
        res_datum.set_int(out_val);
+       log_integer_range_warning(expr, ctx, warning);
      }
   }
   return ret;
@@ -2804,6 +2629,7 @@ CAST_FUNC_NAME(uint, uint)
         CAST_FAIL(uint_upper_check(out_type, in_val))) {
     } else {
       res_datum.set_uint(in_val);
+      log_integer_range_warning(expr, ctx, warning);
     }
   }
   return ret;
@@ -2985,7 +2811,7 @@ CAST_FUNC_NAME(uint, decimalint)
     ObScale out_scale = expr.datum_meta_.scale_;
     ObPrecision out_prec = expr.datum_meta_.precision_;
     ObPrecision in_prec =
-      ObAccuracy::MAX_ACCURACY2[0][expr.args_[0]->datum_meta_.type_]
+      ObAccuracy::MAX_ACCURACY[expr.args_[0]->datum_meta_.type_]
         .get_precision();
     const static uint64_t DECINT64_MAX = get_scale_factor<uint64_t>(MAX_PRECISION_DECIMAL_INT_64);
     if (in_prec > MAX_PRECISION_DECIMAL_INT_64 && in_val < DECINT64_MAX) {
@@ -8186,8 +8012,8 @@ CAST_FUNC_NAME(json, decimalint)
     ObDecimalIntBuilder res_val;
     if (OB_FAIL(common_json_number(*child_res, expr, ObNumberType, ctx, temp_allocator, out_nmb))) {
     } else if (OB_FAIL(wide::from_number(out_nmb, temp_allocator, out_scale, decint, int_bytes))) {
-    } else if (OB_FAIL(ObDatumCast::align_decint_precision_unsafe(decint, int_bytes,
-                                                                  expected_int_bytes, res_val))) {
+    } else if (OB_FAIL(decint_scale::align_decint_precision_unsafe(
+        decint, int_bytes, expected_int_bytes, res_val))) {
     } else {
       res_datum.set_decimal_int(res_val.get_decimal_int(), res_val.get_int_bytes());
     }
@@ -8862,14 +8688,13 @@ int get_accuracy_from_parse_node(const ObExpr &expr, ObEvalCtx &ctx,
   } else if (OB_FAIL(expr.args_[1]->eval(ctx, dst_type_dat))) {
   } else {
     int64_t maxblen = ObCharset::CharConvertFactorNum;
-    ParseNode node;
-    node.value_ = dst_type_dat->get_int();
-    ObObjType obj_type = static_cast<ObObjType>(node.int16_values_[OB_NODE_CAST_TYPE_IDX]);
-    dst_type.set_collation_type(static_cast<ObCollationType>(node.int16_values_[OB_NODE_CAST_COLL_IDX]));
+    CastTypeDescriptor type_descriptor(dst_type_dat->get_int());
+    ObObjType obj_type = static_cast<ObObjType>(type_descriptor.type());
+    dst_type.set_collation_type(static_cast<ObCollationType>(type_descriptor.collation()));
     dst_type.set_type(obj_type);
-    int64_t text_length = node.int32_values_[1];
+    int64_t text_length = type_descriptor.length();
     if (!dst_type.is_binary() && !dst_type.is_varbinary()) {
-      dst_type.set_full_length(node.int32_values_[OB_NODE_CAST_C_LEN_IDX], expr.datum_meta_.length_semantics_);
+      dst_type.set_full_length(type_descriptor.length(), expr.datum_meta_.length_semantics_);
       if (dst_type.get_length() > OB_MAX_CAST_CHAR_VARCHAR_LENGTH && dst_type.get_length() <= OB_MAX_CAST_CHAR_TEXT_LENGTH) {
         dst_type.set_type(ObTextType);
         dst_type.set_length(OB_MAX_CAST_CHAR_TEXT_LENGTH);
@@ -8887,21 +8712,21 @@ int get_accuracy_from_parse_node(const ObExpr &expr, ObEvalCtx &ctx,
     if (ObStringTC == dest_tc) {
       // parser will abort all negative number
       // if length < 0 means DEFAULT_STR_LENGTH or OUT_OF_STR_LEN.
-      accuracy.set_full_length(node.int32_values_[1], expr.datum_meta_.length_semantics_);
+      accuracy.set_full_length(type_descriptor.length(), expr.datum_meta_.length_semantics_);
     } else if (ObRawTC == dest_tc) {
-      accuracy.set_length(node.int32_values_[1]);
+      accuracy.set_length(type_descriptor.length());
     } else if(ObTextTC == dest_tc || ObJsonTC == dest_tc) {
       accuracy.set_length(text_length < 0 ?
           ObAccuracy::DDL_DEFAULT_ACCURACY[dest_type].get_length() : text_length);
     } else {
       const ObAccuracy &def_acc =
-        ObAccuracy::DDL_DEFAULT_ACCURACY2[0][dest_type];
-      if (ObNumberType == dest_type && 0 == node.int16_values_[2]) {
+        ObAccuracy::DDL_DEFAULT_ACCURACY[dest_type];
+      if (ObNumberType == dest_type && 0 == type_descriptor.precision()) {
         accuracy.set_precision(def_acc.get_precision());
       } else {
-        accuracy.set_precision(node.int16_values_[2]);
+        accuracy.set_precision(type_descriptor.precision());
       }
-      accuracy.set_scale(node.int16_values_[3]);
+      accuracy.set_scale(type_descriptor.scale());
     }
   }
   return ret;
@@ -10922,38 +10747,24 @@ static int float_range_check(const ObCastMode &cast_mode,
   return ret;
 }
 
-int string_length_check(const ObExpr &expr,
-                        const ObCastMode &cast_mode,
-                        const ObAccuracy &accuracy,
-                        const ObObjType type,
-                        const ObCollationType cs_type,
-                        ObEvalCtx &ctx,
-                        const ObDatum &in_datum,
-                        ObDatum &res_datum,
-                        int &warning)
+template <typename GetData, typename ClearResult, typename TruncateResult>
+static int check_string_length(
+    ObCastMode cast_mode, ObLength max_accuracy_len, ObCollationType cs_type,
+    const ObObjMeta &meta, int32_t str_len_byte, int &warning, GetData get_data,
+    ClearResult clear_result, TruncateResult truncate_result)
 {
   int ret = OB_SUCCESS;
-  UNUSED(expr);
-  UNUSED(ctx);
-  const ObLength max_accuracy_len = accuracy.get_length();
-  const int32_t str_len_byte = in_datum.len_;
-  bool is_from_pl = !expr.is_called_in_sql_;
-  ObObjMeta meta;
-  meta.set_type_simple(type);
-  meta.set_collation_type(cs_type);
-  // remember not to change in_datum
-  res_datum.set_datum(in_datum);
   // Handle exception cases, but str_len_byte greater than max_len_char may not be a problem, further judgment is still needed
   if (max_accuracy_len <= 0 || str_len_byte > max_accuracy_len) {
     int &cast_ret = (CM_IS_ERROR_ON_FAIL(cast_mode))
                     ? ret
                     : warning;
-    const char *str = in_datum.ptr_;
+    const char *str = get_data();
     int32_t str_len_char = -1;
     // In parse, if the length is greater than the maximum value of int32_t, length will be set to -1
     if (max_accuracy_len == -1) {
     } else if (OB_UNLIKELY(max_accuracy_len <= 0)) {
-      res_datum.set_string(NULL, 0);
+      clear_result();
       if (OB_UNLIKELY(0 == max_accuracy_len && str_len_byte > 0)) {
         cast_ret = OB_ERR_DATA_TOO_LONG;
         str_len_char = meta.is_lob() ?
@@ -11027,7 +10838,7 @@ int string_length_check(const ObExpr &expr,
             trunc_len_byte = static_cast<int32_t>(ObCharset::strlen_byte_no_sp(cs_type,
                                                                   str, trunc_len_byte));
           }
-          res_datum.len_ = trunc_len_byte;
+          truncate_result(trunc_len_byte);
         } else {
           // do nothing
         }
@@ -11047,117 +10858,48 @@ int string_length_check(const ObExpr &expr,
                         const ObObjType type,
                         const ObCollationType cs_type,
                         ObEvalCtx &ctx,
+                        const ObDatum &in_datum,
+                        ObDatum &res_datum,
+                        int &warning)
+{
+  UNUSED(expr);
+  UNUSED(ctx);
+  const ObLength max_accuracy_len = accuracy.get_length();
+  const int32_t str_len_byte = in_datum.len_;
+  ObObjMeta meta;
+  meta.set_type_simple(type);
+  meta.set_collation_type(cs_type);
+  // remember not to change in_datum
+  res_datum.set_datum(in_datum);
+  return check_string_length(cast_mode, max_accuracy_len, cs_type, meta, str_len_byte, warning,
+      [&]() { return in_datum.ptr_; },
+      [&]() { res_datum.set_string(NULL, 0); },
+      [&](const int32_t length) { res_datum.len_ = length; });
+}
+
+int string_length_check(const ObExpr &expr,
+                        const ObCastMode &cast_mode,
+                        const ObAccuracy &accuracy,
+                        const ObObjType type,
+                        const ObCollationType cs_type,
+                        ObEvalCtx &ctx,
                         const int64_t idx,
                         const ObString &in_str,
                         ObIVector &out_vec,
                         int &warning)
 {
-  int ret = OB_SUCCESS;
   UNUSED(expr);
   UNUSED(ctx);
   const ObLength max_accuracy_len = accuracy.get_length();
   const int32_t str_len_byte = in_str.length();
-  bool is_from_pl = !expr.is_called_in_sql_;
   ObObjMeta meta;
   meta.set_type_simple(type);
   meta.set_collation_type(cs_type);
   out_vec.set_payload_shallow(idx, in_str.ptr(), in_str.length());
-  // Handle exception cases, but str_len_byte greater than max_len_char may not be a problem, further judgment is still needed
-  if (max_accuracy_len <= 0 || str_len_byte > max_accuracy_len) {
-    int &cast_ret = (CM_IS_ERROR_ON_FAIL(cast_mode))
-                    ? ret
-                    : warning;
-    const char *str = in_str.ptr();
-    int32_t str_len_char = -1;
-    // In parse, if the length is greater than the maximum value of int32_t, length will be set to -1
-    if (max_accuracy_len == -1) {
-    } else if (OB_UNLIKELY(max_accuracy_len <= 0)) {
-      out_vec.set_string(idx, NULL, 0);
-      if (OB_UNLIKELY(0 == max_accuracy_len && str_len_byte > 0)) {
-        cast_ret = OB_ERR_DATA_TOO_LONG;
-        str_len_char = meta.is_lob() ?
-                        str_len_byte :
-                        static_cast<int32_t>(ObCharset::strlen_char(
-                                                        cs_type, str, str_len_byte));
-        OB_LOG(WARN, "char type length is too long", K(max_accuracy_len),
-                      K(str_len_char));
-      }
-    } else {
-      int32_t trunc_len_byte = -1;
-      int32_t trunc_len_char = -1;
-      if (meta.is_varbinary() || meta.is_binary() ||
-          meta.is_blob()) {
-        str_len_char = meta.is_blob() ?
-          str_len_byte : static_cast<int32_t>(ObCharset::strlen_char(cs_type,
-                                                                     str, str_len_byte));
-        if (OB_UNLIKELY(str_len_char > max_accuracy_len)) {
-          cast_ret = OB_ERR_DATA_TOO_LONG;
-          LOG_WARN("binary type length is too long", K(max_accuracy_len),
-                    K(str_len_char));
-        }
-      } else { // character varchar/char path
-        // trunc_len_char > max_accuracy_len means an error or warning, without tail ' '
-        // str_len_char > max_accuracy_len means only warning, even in strict mode.
-        // lengthsp()  - returns the length of the given string without trailing spaces.
-        // So strlen_byte_no_sp returns the result that is less than or equal to the length of str
-        trunc_len_byte =
-          static_cast<int32_t>(ObCharset::strlen_byte_no_sp(cs_type, str, str_len_byte));
-        trunc_len_char = meta.is_lob() ?
-          trunc_len_byte :
-          static_cast<int32_t>(ObCharset::strlen_char(cs_type, str, trunc_len_byte));
-
-        if (OB_UNLIKELY(trunc_len_char > max_accuracy_len)) {
-          cast_ret = OB_ERR_DATA_TOO_LONG;
-          LOG_WARN("char type length is too long", K(max_accuracy_len),
-                    K(trunc_len_char));
-        } else {
-          str_len_char = meta.is_lob() ?
-            str_len_byte :
-            static_cast<int32_t>(ObCharset::strlen_char(cs_type, str, str_len_byte));
-          if (OB_UNLIKELY(str_len_char > max_accuracy_len)) {
-            warning = OB_ERR_DATA_TOO_LONG;
-            LOG_WARN("char type length is too long", K(max_accuracy_len),
-                      K(str_len_char));
-          }
-        }
-      }
-      if (OB_SUCCESS != cast_ret) {
-      }
-      if (OB_SUCC(ret)) {
-        if (OB_UNLIKELY(OB_ERR_DATA_TOO_LONG == warning)) {
-          // when warning, always trunc to max_accuracy_len first.
-          // besides, if char (not binary), trunc to trunc_len_char again,
-          // trim tail ' ' after first trunc.
-          // the reason of two-trunc for char (not binary):
-          // insert 'ab  ! ' to char(3), we get an 'ab' in column, not 'ab ':
-          // first trunc: 'ab  ! ' to 'ab ',
-          // second trunc: 'ab ' to 'ab'.
-          if (meta.is_text() || meta.is_json()) {
-            int64_t char_len = 0;
-            trunc_len_byte = static_cast<int32_t>(ObCharset::max_bytes_charpos(cs_type,
-                                                  str, str_len_byte,
-                                                  max_accuracy_len, char_len));
-          } else {
-            trunc_len_byte = static_cast<int32_t>(ObCharset::charpos(cs_type, str,
-                                                    str_len_byte, max_accuracy_len));
-          }
-          if (meta.is_fixed_len_char_type() &&
-                     !meta.is_binary()) {
-            trunc_len_byte = static_cast<int32_t>(ObCharset::strlen_byte_no_sp(cs_type,
-                                                                  str, trunc_len_byte));
-          }
-          out_vec.set_length(idx, trunc_len_byte);
-        } else {
-          // do nothing
-        }
-      }
-    }
-  } else {
-    // Normal branch
-    // do nothing
-  }
-
-  return ret;
+  return check_string_length(cast_mode, max_accuracy_len, cs_type, meta, str_len_byte, warning,
+      [&]() { return in_str.ptr(); },
+      [&]() { out_vec.set_string(idx, NULL, 0); },
+      [&](const int32_t length) { out_vec.set_length(idx, length); });
 }
 
 int text_length_check(const ObExpr &expr,

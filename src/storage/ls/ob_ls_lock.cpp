@@ -207,22 +207,5 @@ ObLSLockGuard::~ObLSLockGuard()
 }
 
 
-// ================== ls state guard =====================
-ObLSStateGuard::ObLSStateGuard(ObLS *ls)
-  : ls_(ls),
-    begin_state_seq_(-1)
-{
-  if (OB_NOT_NULL(ls_)) {
-    begin_state_seq_ = ls_->get_state_seq();
-  }
-}
-
-ObLSStateGuard::~ObLSStateGuard()
-{
-  ls_ = nullptr;
-  begin_state_seq_ = -1;
-}
-
-
 } // storage
 } // oceanbase

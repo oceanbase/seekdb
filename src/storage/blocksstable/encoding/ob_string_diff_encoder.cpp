@@ -367,23 +367,7 @@ int64_t ObStringDiffEncoder::calc_size() const
 
 int ObStringDiffEncoder::store_fix_data(ObBufferWriter &buf_writer)
 {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (OB_UNLIKELY(!is_valid_fix_encoder())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_UNLIKELY(0 >= desc_.fix_data_length_)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    if (desc_.fix_data_length_ > 0) {
-      header_->length_ = static_cast<uint32_t>(desc_.fix_data_length_);
-    }
-    EmptyGetter getter;
-    FixedDataFiller filler(*this);
-    if (OB_FAIL(fill_fixed_data(buf_writer, *ctx_->col_datums_, getter, filler))) {
-    }
-  }
-  return ret;
+  return store_fixed_string_data<FixedDataFiller>(buf_writer, header_, *this);
 }
 
 } // end namespace blocksstable

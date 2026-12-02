@@ -836,7 +836,7 @@ void ObExprOperatorFactory::register_expr_operators()
     REG_OP(ObExprCanAccessTrigger);
     REG_OP(ObExprMysqlProcInfo);
     REG_OP(ObExprInnerTypeToEnumSet);
-#if  defined(ENABLE_DEBUG_LOG) || !defined(NDEBUG)
+#if !defined(NDEBUG)
     // convert input value into an OceanBase error number and throw out as exception
     REG_OP(ObExprErrno);
 #endif
@@ -1108,20 +1108,6 @@ int ObExprOperatorFactory::alloc_fast_expr(ObExprOperatorType type, ObFastExprOp
 #undef END_ALLOC
 #undef ALLOC_FAST_EXPR
 }
-
-//int ObExprOperatorFactory::free(ObExprOperator *&expr_op)
-//{
-//  int ret = OB_SUCCESS;
-//  if (OB_ISNULL(expr_op)) {
-//    ret = OB_INVALID_ARGUMENT;
-//    OB_LOG(WARN, "invalid argument", K(ret), K(expr_op));
-//  } else {
-//    expr_op->~ObExprOperator();
-//    alloc_.free(expr_op);
-//    expr_op = NULL;
-//  }
-//  return ret;
-//}
 
 template <typename ClassT>
 int ObExprOperatorFactory::alloc(common::ObIAllocator &alloc, ObExprOperator *&expr_op)

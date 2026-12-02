@@ -61,7 +61,7 @@ cc_library(
         "//src/share:datum",
         "//src/share:error_codes",
         "//src/share:execution_contracts",
-        "//src/share:io",
+        "//src/share:io_request",
         "//src/share:memory_support",
         "//src/share:schema_entities",
         "//src/share:schema_model_interface",
@@ -135,6 +135,7 @@ cc_library(
     features = ["layering_check"],
     tags = ["manual"],
     visibility = [
+        "//src/rootserver:__subpackages__",
         "//src/sql:__subpackages__",
         "//src/storage:__subpackages__",
     ],
@@ -173,17 +174,6 @@ cc_library(
         "//src/share:datum",
     ],
     includes = ["api"],
-    features = ["layering_check"],
-    tags = ["manual"],
-    visibility = [
-        "//src/sql:__subpackages__",
-        "//src/storage:__subpackages__",
-    ],
-)
-
-cc_library(
-    name = "transaction_statistic_interface",
-    hdrs = ["api/data_plane/transaction/ob_transaction_statistic.h"],
     features = ["layering_check"],
     tags = ["manual"],
     visibility = [
@@ -344,17 +334,6 @@ cc_library(
     visibility = ["//src:__subpackages__"],
 )
 
-cc_library(
-    name = "xa_id_interface",
-    hdrs = ["api/data_plane/transaction/ob_xa_id.h"],
-    deps = [
-        "//src/oblib:oblib_foundation",
-    ],
-    includes = ["api"],
-    features = ["layering_check"],
-    tags = ["manual"],
-    visibility = ["//src:__subpackages__"],
-)
 
 cc_library(
     name = "parallel_range_task_planner",
@@ -385,18 +364,6 @@ cc_library(
     tags = ["manual"],
     visibility = [
         "//src/observer:__subpackages__",
-        "//src/sql:__subpackages__",
-        "//src/storage:__subpackages__",
-    ],
-)
-
-cc_library(
-    name = "tablet_split_type_interface",
-    hdrs = ["api/data_plane/access/ob_tablet_split_type.h"],
-    includes = ["api"],
-    features = ["layering_check"],
-    tags = ["manual"],
-    visibility = [
         "//src/sql:__subpackages__",
         "//src/storage:__subpackages__",
     ],

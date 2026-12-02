@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX SQL_ENG
 #include "sql/engine/expr/ob_expr_st_astext.h"
+#include "sql/engine/expr/ob_expr_lob_utils.h"
 #include "sql/engine/expr/ob_geo_expr_utils.h"
 #include "share/geo/ob_geo_to_wkt_visitor.h"
 #include "share/geo/ob_geo_3d.h"
@@ -29,7 +30,7 @@ namespace oceanbase
 namespace sql
 {
 ObExprSTAsText::ObExprSTAsText(ObIAllocator &alloc)
-    : ObFuncExprOperator(alloc, T_FUN_SYS_ST_ASTEXT, N_ST_ASTEXT, MORE_THAN_ZERO, VALID_FOR_GENERATED_COL, NOT_ROW_DIMENSION)
+    : ObExprSTAsText(alloc, T_FUN_SYS_ST_ASTEXT, N_ST_ASTEXT, MORE_THAN_ZERO, NOT_ROW_DIMENSION)
 {
 }
 
@@ -53,28 +54,7 @@ int ObExprSTAsText::calc_result_typeN(ObExprResType& type,
     ret = OB_ERR_PARAM_SIZE;
     LOG_USER_ERROR(OB_ERR_PARAM_SIZE, fun_name.length(), fun_name.ptr());
   } else {
-    if (1 == param_num) {
-      ObObjType data_type = types_stack[0].get_type();
-      if (ob_is_geometry(data_type) || ob_is_null(data_type)) {
-        // do nothing
-      } else {
-        types_stack[0].set_calc_type(ObLongTextType);
-        types_stack[0].set_calc_collation_type(CS_TYPE_BINARY);
-        types_stack[0].set_calc_collation_level(CS_LEVEL_IMPLICIT);
-      }
-    }
-
-    if (2 == param_num) {
-      ObObjType option_type = types_stack[1].get_type();
-      if (ob_is_string_type(option_type) || ob_is_null(option_type)) {
-        // do nothing
-      } else {
-        types_stack[1].set_calc_type(ObVarcharType);
-        types_stack[1].set_calc_collation_type(types_stack[1].get_collation_type());
-        types_stack[1].set_calc_collation_level(types_stack[1].get_collation_level());
-      }
-    }
-
+    ObGeoExprUtils::set_geometry_output_arg_types(types_stack, param_num);
     if (OB_SUCC(ret)) {
       type.set_type(ObLongTextType);
       type.set_collation_type(CS_TYPE_UTF8MB4_GENERAL_CI);
@@ -103,19 +83,11 @@ int ObExprSTAsText::eval_st_astext_common(const ObExpr &expr,
   ObGeometry *geo = NULL;
   bool is_geog = false;
   bool need_reverse = false;
-  ObDatum *gis_datum = NULL;
-  ObString wkb;
   bool is_3d_geo = false;
   // get geo
-  if (OB_FAIL(tmp_allocator.eval_arg(expr.args_[0], ctx, gis_datum))) {
-  } else if (gis_datum->is_null()) {
-    is_null_result = true;
-  } else if (FALSE_IT(wkb = gis_datum->get_string())) {
-  } else if (OB_FAIL(ObTextStringHelper::read_real_string_data_with_copy(ctx.exec_ctx_, tmp_allocator, *gis_datum,
-             expr.args_[0]->datum_meta_, expr.args_[0]->obj_meta_.has_lob_header(), wkb))) {
-  } else if (OB_FAIL(ObGeoExprUtils::construct_geometry(ctx, tmp_allocator,
-      wkb, srs_guard, srs, geo, func_name, true, false))) {
-  } else if (OB_NOT_NULL(srs)){
+  if (OB_FAIL(ObGeoExprUtils::read_geometry_output_arg(
+          expr, ctx, tmp_allocator, srs_guard, srs, geo, is_null_result, func_name))) {
+  } else if (!is_null_result && OB_NOT_NULL(srs)){
     is_geog = srs->is_geographical_srs();
     need_reverse = is_geog && (srs->is_lat_long_order());
   }
@@ -173,7 +145,7 @@ int ObExprSTAsText::eval_st_astext_common(const ObExpr &expr,
   if (OB_FAIL(ret)) {
   } else if (is_null_result) {
     res.set_null();
-  } else if (OB_FAIL(ObGeoExprUtils::pack_geo_res(expr, ctx, res, res_wkt))) {
+  } else if (OB_FAIL(ObTextStringHelper::string_to_templob_result(expr, ctx, res, res_wkt))) {
   }
 
   return ret;
@@ -200,33 +172,17 @@ int ObExprSTAsText::to_wkt(ObIAllocator &allocator, ObGeometry *geo, ObString &r
   return ret;
 }
 
-int ObExprSTAsText::eval_st_astext(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &res)
+template <ObItemType Type>
+static int eval_geometry_text(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &res)
 {
-  return eval_st_astext_common(expr, ctx, res, N_ST_ASTEXT);
+  const char *func_name = T_FUN_SYS_ST_ASWKT == Type ? N_ST_ASWKT : N_ST_ASTEXT;
+  return ObExprSTAsText::eval_st_astext_common(expr, ctx, res, func_name);
 }
 
-int ObExprSTAsWkt::eval_st_astext(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &res)
+int ObExprSTAsText::cg_expr(ObExprCGCtx &, const ObRawExpr &, ObExpr &rt_expr) const
 {
-  return eval_st_astext_common(expr, ctx, res, N_ST_ASWKT);
-}
-
-int ObExprSTAsText::cg_expr(ObExprCGCtx &expr_cg_ctx,
-                            const ObRawExpr &raw_expr,
-                            ObExpr &rt_expr) const
-{
-  UNUSED(expr_cg_ctx);
-  UNUSED(raw_expr);
-  rt_expr.eval_func_ = eval_st_astext;
-  return OB_SUCCESS;
-}
-
-int ObExprSTAsWkt::cg_expr(ObExprCGCtx &expr_cg_ctx,
-                                  const ObRawExpr &raw_expr,
-                                  ObExpr &rt_expr) const
-{
-  UNUSED(expr_cg_ctx);
-  UNUSED(raw_expr);
-  rt_expr.eval_func_ = eval_st_astext;
+  rt_expr.eval_func_ = T_FUN_SYS_ST_ASWKT == get_type()
+      ? eval_geometry_text<T_FUN_SYS_ST_ASWKT> : eval_geometry_text<T_FUN_SYS_ST_ASTEXT>;
   return OB_SUCCESS;
 }
 

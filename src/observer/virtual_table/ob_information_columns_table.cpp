@@ -42,7 +42,6 @@ ObInfoSchemaColumnsTable::ObInfoSchemaColumnsTable() :
     column_type_str_len_(-1),
     is_filter_db_(false),
     last_filter_table_idx_(-1),
-    last_filter_column_idx_(-1),
     database_schema_array_(),
     filter_table_schema_array_(),
     mem_context_(nullptr),
@@ -326,7 +325,6 @@ int ObInfoSchemaColumnsTable::iterate_column_schema_array(
         if (OB_SIZE_OVERFLOW == ret) {
           if (is_filter_table_schema) {
             last_filter_table_idx_ = last_table_idx;
-            last_filter_column_idx_ = logical_index;
           } else {
             last_schema_idx_ = last_db_schema_idx;
             last_table_idx_ = last_table_idx;
@@ -845,40 +843,7 @@ int ObInfoSchemaColumnsTable::fill_row_cells(const ObString &database_name,
             break;
           }
         case PRIVILEGES: {
-            char *buf = NULL;
-            int64_t buf_len = 200;
-            int64_t pos = 0;
-            ObSessionPrivInfo session_priv;
-            const common::ObIArray<uint64_t> &enable_role_id_array = session_->get_enable_role_array();
-            if (OB_FAIL(session_->get_session_priv_info(session_priv))) {
-            } else if (OB_UNLIKELY(!session_priv.is_valid())) {
-              ret = OB_INVALID_ARGUMENT;
-              SERVER_LOG(WARN, "session priv is invalid", 
-                         "user_id", session_priv.user_id_, K(ret));
-            } else if (OB_ISNULL(buf = static_cast<char*>(allocator_->alloc(buf_len)))) {
-              ret = OB_ALLOCATE_MEMORY_FAILED;
-              SERVER_LOG(WARN, "fail to allocate memory", K(ret));
-            } else {
-              ObNeedPriv need_priv(database_name, table_schema->get_table_name(),
-                                   OB_PRIV_TABLE_LEVEL, OB_PRIV_SELECT, false);
-              if (OB_FAIL(fill_col_privs(session_priv, enable_role_id_array, need_priv, OB_PRIV_SELECT,
-                                         "select,", buf, buf_len, pos))) {
-              } else if (OB_FAIL(fill_col_privs(session_priv, enable_role_id_array, need_priv, OB_PRIV_INSERT,
-                                                "insert,", buf, buf_len, pos))) {
-              } else if (OB_FAIL(fill_col_privs(session_priv, enable_role_id_array, need_priv, OB_PRIV_UPDATE,
-                                                "update,", buf, buf_len, pos))) {
-              } else if (OB_FAIL(fill_col_privs(session_priv, enable_role_id_array, need_priv, OB_PRIV_REFERENCES,
-                                                "reference,", buf, buf_len, pos))) {
-              } else {
-                if (pos > 0) {
-                  cells[cell_idx].set_varchar(ObString(0, pos - 1, buf));
-                } else {
-                  cells[cell_idx].set_varchar(ObString(""));
-                }
-                cells[cell_idx].set_collation_type(ObCharset::get_default_collation(
-                                                   ObCharset::get_default_charset()));
-              }
-            }
+            ret = fill_column_privileges(database_name, table_schema, cells[cell_idx]);
             break;
           }
         case COLUMN_COMMENT: {
@@ -942,6 +907,47 @@ int ObInfoSchemaColumnsTable::fill_row_cells(const ObString &database_name,
     }
   }
 
+  return ret;
+}
+
+int ObInfoSchemaColumnsTable::fill_column_privileges(
+    const ObString &database_name, const ObTableSchema *table_schema, ObObj &cell)
+{
+  int ret = OB_SUCCESS;
+  char *buf = NULL;
+  int64_t buf_len = 200;
+  int64_t pos = 0;
+  ObSessionPrivInfo session_priv;
+  const common::ObIArray<uint64_t> &enable_role_id_array = session_->get_enable_role_array();
+  if (OB_FAIL(session_->get_session_priv_info(session_priv))) {
+  } else if (OB_UNLIKELY(!session_priv.is_valid())) {
+    ret = OB_INVALID_ARGUMENT;
+    SERVER_LOG(WARN, "session priv is invalid",
+               "user_id", session_priv.user_id_, K(ret));
+  } else if (OB_ISNULL(buf = static_cast<char*>(allocator_->alloc(buf_len)))) {
+    ret = OB_ALLOCATE_MEMORY_FAILED;
+    SERVER_LOG(WARN, "fail to allocate memory", K(ret));
+  } else {
+    ObNeedPriv need_priv(database_name, table_schema->get_table_name(),
+                         OB_PRIV_TABLE_LEVEL, OB_PRIV_SELECT, false);
+    if (OB_FAIL(fill_col_privs(session_priv, enable_role_id_array, need_priv, OB_PRIV_SELECT,
+                               "select,", buf, buf_len, pos))) {
+    } else if (OB_FAIL(fill_col_privs(session_priv, enable_role_id_array, need_priv, OB_PRIV_INSERT,
+                                      "insert,", buf, buf_len, pos))) {
+    } else if (OB_FAIL(fill_col_privs(session_priv, enable_role_id_array, need_priv, OB_PRIV_UPDATE,
+                                      "update,", buf, buf_len, pos))) {
+    } else if (OB_FAIL(fill_col_privs(session_priv, enable_role_id_array, need_priv, OB_PRIV_REFERENCES,
+                                      "reference,", buf, buf_len, pos))) {
+    } else {
+      if (pos > 0) {
+        cell.set_varchar(ObString(0, pos - 1, buf));
+      } else {
+        cell.set_varchar(ObString(""));
+      }
+      cell.set_collation_type(ObCharset::get_default_collation(
+                                         ObCharset::get_default_charset()));
+    }
+  }
   return ret;
 }
 
@@ -1075,7 +1081,6 @@ int ObInfoSchemaColumnsTable::fill_row_cells(const common::ObString &database_na
                 }
               } else {
                 ObArray<common::ObString> extended_type_info;
-                const ObLengthSemantics default_length_semantics = session_->get_default_length_semantics();
                 if (OB_FAIL(ObRawExprUtils::extract_extended_type_info(select_item.expr_,
                                                                        session_,
                                                                        extended_type_info))) {
@@ -1258,40 +1263,7 @@ int ObInfoSchemaColumnsTable::fill_row_cells(const common::ObString &database_na
             break;
           }
         case PRIVILEGES: {
-            char *buf = NULL;
-            int64_t buf_len = 200;
-            int64_t pos = 0;
-            ObSessionPrivInfo session_priv;
-            const common::ObIArray<uint64_t> &enable_role_id_array = session_->get_enable_role_array();
-            if (OB_FAIL(session_->get_session_priv_info(session_priv))) {
-            } else if (OB_UNLIKELY(!session_priv.is_valid())) {
-              ret = OB_INVALID_ARGUMENT;
-              SERVER_LOG(WARN, "session priv is invalid", 
-                         "user_id", session_priv.user_id_, K(ret));
-            } else if (OB_ISNULL(buf = static_cast<char*>(allocator_->alloc(buf_len)))) {
-              ret = OB_ALLOCATE_MEMORY_FAILED;
-              SERVER_LOG(WARN, "fail to allocate memory", K(ret));
-            } else {
-              ObNeedPriv need_priv(database_name, table_schema->get_table_name(),
-                                   OB_PRIV_TABLE_LEVEL, OB_PRIV_SELECT, false);
-              if (OB_FAIL(fill_col_privs(session_priv, enable_role_id_array, need_priv, OB_PRIV_SELECT,
-                                         "select,", buf, buf_len, pos))) {
-              } else if (OB_FAIL(fill_col_privs(session_priv, enable_role_id_array, need_priv, OB_PRIV_INSERT,
-                                                "insert,", buf, buf_len, pos))) {
-              } else if (OB_FAIL(fill_col_privs(session_priv, enable_role_id_array, need_priv, OB_PRIV_UPDATE,
-                                                "update,", buf, buf_len, pos))) {
-              } else if (OB_FAIL(fill_col_privs(session_priv, enable_role_id_array, need_priv, OB_PRIV_REFERENCES,
-                                                "reference,", buf, buf_len, pos))) {
-              } else {
-                if (pos > 0) {
-                  cells[cell_idx].set_varchar(ObString(0, pos - 1, buf));
-                } else {
-                  cells[cell_idx].set_varchar(ObString(""));
-                }
-                cells[cell_idx].set_collation_type(ObCharset::get_default_collation(
-                                                   ObCharset::get_default_charset()));
-              }
-            }
+            ret = fill_column_privileges(database_name, table_schema, cells[cell_idx]);
             break;
           }
         case COLUMN_COMMENT: {

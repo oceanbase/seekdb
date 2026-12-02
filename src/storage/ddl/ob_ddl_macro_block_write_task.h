@@ -73,11 +73,11 @@ protected:
   ObTabletSliceWriter slice_writer_;
 };
 
-class ObDDLWriteMacroBlockOperator : public ObWriteMacroBaseOperator
+class ObDDLWriteMacroBlockOperator : public PipelineSinkOperator<ObWriteMacroBaseOperator>
 {
 public:
   explicit ObDDLWriteMacroBlockOperator(ObPipeline *pipeline)
-    : ObWriteMacroBaseOperator(pipeline)
+    : PipelineSinkOperator(pipeline)
   {}
   virtual ~ObDDLWriteMacroBlockOperator() = default;
   INHERIT_TO_STRING_KV("ObWriteMacroBaseOperator", ObWriteMacroBaseOperator, KP_(pipeline));
@@ -87,13 +87,7 @@ protected:
       const ObChunk &input_chunk,
       ResultState &result_state,
       ObChunk &output_chunk) override;
-  virtual int try_execute_finish(
-      const ObChunk &input_chunk,
-      ResultState &result_state,
-      ObChunk &output_chunk) override
-  {
-    return OB_SUCCESS;
-  }
+  using PipelineSinkOperator::try_execute_finish;
 };
 
 class ObDDLRowFileWriteMacroBlockOperator : public ObWriteMacroBaseOperator

@@ -135,6 +135,8 @@ public:
 protected:
   int prepare(const share::ObDDLTaskStatus next_task_status);
   int check_table_empty(const share::ObDDLTaskStatus next_task_status);
+  int finish_dependent_object_copy(
+      share::ObDDLTaskStatus next_task_status, int ret, const bool &ignore_child_errors);
   virtual int obtain_snapshot(const share::ObDDLTaskStatus next_task_status);
   virtual int wait_data_complement(const share::ObDDLTaskStatus next_task_status);
   int send_local_build_request();
@@ -157,7 +159,6 @@ protected:
   int modify_autoinc(const share::ObDDLTaskStatus next_task_status);
   int finish();
   int check_health();
-  int check_update_autoinc_end(bool &is_end);
   int check_check_table_empty_end(bool &is_end);
   int sync_stats_info();
   bool is_stats_sync_lock_conflict(const int ret) const;

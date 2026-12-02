@@ -73,8 +73,6 @@ public:
   static int broadcast_dfo(ObDfo *dfo, int code);
   // SQC sends an interrupt to all tasks to urge them to exit as soon as possible. Handles the scenario where a task misses the QC interrupt
   static int interrupt_tasks(ObPxSqcMeta &sqc, int code);
-  // DFO retry, need to use a new interrupt number to avoid being misinterrupted by interrupt residue
-  static int regenerate_interrupt_id(ObDfo &dfo);
   // SQC and Tasks send interrupt to QC
   static int interrupt_qc(ObPxSqcMeta &sqc, int code);
   static int interrupt_qc(ObPxTask &task, int code);

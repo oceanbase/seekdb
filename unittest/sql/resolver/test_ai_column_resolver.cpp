@@ -17,7 +17,7 @@
 #define USING_LOG_PREFIX SQL_RESV
 
 #include <gtest/gtest.h>
-#include "sql/parser/ob_parser.h"
+#include "sql/syntax.h"
 #include "sql/resolver/ddl/ob_ai_column_resolver.h"
 
 using namespace oceanbase;
@@ -27,19 +27,6 @@ using namespace sql;
 
 namespace
 {
-
-const ParseNode *find_ai_column_definition(const ParseNode *node)
-{
-  const ParseNode *found = nullptr;
-  if (ObAIColumnResolver::is_ai_column_definition(node)) {
-    found = node;
-  }
-  for (int64_t i = 0; nullptr == found && nullptr != node
-       && i < node->num_child_; ++i) {
-    found = find_ai_column_definition(node->children_[i]);
-  }
-  return found;
-}
 
 void prepare_columns(ObColumnSchemaV2 &content,
                      ObColumnSchemaV2 &summary,
@@ -74,7 +61,7 @@ int parse_and_resolve_definition(const char *sql,
   int ret = OB_SUCCESS;
   ObArenaAllocator parser_allocator(ObModIds::TEST);
   ObParser parser(parser_allocator, SMO_DEFAULT);
-  ParseResult result;
+  ParsedSql result;
   ObSEArray<const ObColumnSchemaV2 *, 2> columns;
   prepare_columns(content, summary, columns);
   content.set_is_ai_column(content_is_ai);
@@ -89,15 +76,20 @@ int parse_and_resolve_definition(const char *sql,
   }
   if (OB_FAIL(parser.parse(ObString::make_string(sql), result))) {
   } else {
-    const ParseNode *definition = find_ai_column_definition(result.result_tree_);
+    const peg::Node *definition = nullptr;
+    for (const auto &element : peg::table_definition(*result.statement()).elements) {
+      if (ObAIColumnResolver::is_ai_column_definition(&element)) {
+        definition = &element;
+        break;
+      }
+    }
     if (nullptr == definition) {
       ret = OB_ERR_UNEXPECTED;
     } else {
       ret = ObAIColumnResolver::resolve_definition(
-          *definition, summary.get_table_id(), summary, columns,
+          *definition, result, summary.get_table_id(), summary, columns,
           ai_schema, model_name);
     }
-    parser.free_result(result);
   }
   return ret;
 }

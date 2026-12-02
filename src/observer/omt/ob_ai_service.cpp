@@ -23,7 +23,6 @@
 #include "sql/engine/expr/ob_expr_uuid.h"
 #include "observer/ob_inner_sql_connection.h"
 #include "share/schema/ob_schema_getter_guard.h"
-#include "share/schema/ob_latest_schema_guard.h"
 #include "share/schema/ob_table_schema.h"
 #include "share/schema/ob_schema_utils.h"
 #include "share/schema/ob_ai_column_schema.h"
@@ -1239,21 +1238,6 @@ int ObAiServiceGuard::check_access_privilege()
     }
   }
 
-  return ret;
-}
-
-int ObAiServiceGuard::get_ai_endpoint(const common::ObString &name, const share::ObAiModelEndpointInfo *&endpoint_info)
-{
-  int ret = OB_SUCCESS;
-  ObAiModelEndpointInfo *tmp_endpoint_info = nullptr;
-
-  if (OB_FAIL(check_access_privilege())) {
-  } else if (OB_ISNULL(tmp_endpoint_info = OB_NEWx(ObAiModelEndpointInfo, &local_allocator_))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (OB_FAIL(ObAiServiceExecutor::read_ai_endpoint(local_allocator_, name, *tmp_endpoint_info))) {
-  } else {
-    endpoint_info = tmp_endpoint_info;
-  }
   return ret;
 }
 

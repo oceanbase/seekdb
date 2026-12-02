@@ -136,13 +136,9 @@ KVNode<K, V> *ObRecycleMultiKVCache<K, V>::HashBkt::find_list(const K &key,
 
 template <typename K, typename V>
 uint64_t ObRecycleMultiKVCache<K, V>::HashBkt::re_hash_idx_(const K &key) const {
-#ifdef UNITTEST_DEBUG
-  return key.hash();
-#else
   uint64_t hash = key.hash();
   hash = murmurhash(&rehash_seed_, sizeof(rehash_seed_), hash);
   return hash % hash_bkt_num_;
-#endif
 }
 
 template <typename K, typename V>

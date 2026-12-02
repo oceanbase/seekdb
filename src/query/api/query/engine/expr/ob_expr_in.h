@@ -300,7 +300,6 @@ class ObExprInOrNotIn : public ObVectorExprOperator
     common::ObFixedArray<ObExprCalcType, common::ObIAllocator> cmp_types_;
   };
 
-  OB_UNIS_VERSION_V(1);
 public:
   ObExprInOrNotIn(common::ObIAllocator &alloc,
                   ObExprOperatorType type,
@@ -351,7 +350,6 @@ public:
                                         ObEvalCtx &ctx,
                                         ObDatum &expr_datum,
                                         ObExpr **l_row);
-  static int eval_pl_udt_in(EVAL_FUNC_ARG_DECL);
   static int build_right_hash_without_row(const int64_t in_id,
                                           const int64_t right_param_num,
                                           const ObExpr &expr,
@@ -382,10 +380,6 @@ protected:
   inline bool is_param_all_ext_type() const;
   inline bool is_param_is_subquery() const;
   inline bool is_param_can_vectorized() const;
-  // Get subquery row type information
-  int get_param_types(const ObRawExpr &param,
-                       const bool is_iter,
-                       common::ObIArray<sql::ObExprResType> &types) const;
   // Get row from subquery iter
   static int setup_row(ObExpr **expr, ObEvalCtx &ctx, const bool is_iter,
                        const int64_t cmp_func_cnt, ObSubQueryIterator *&iter, ObExpr **&row);

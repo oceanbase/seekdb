@@ -1,0 +1,42 @@
+CREATE TABLE cte_sequence_start (n INT PRIMARY KEY);
+INSERT INTO cte_sequence_start VALUES (1);
+CREATE USER cte_sequence_reader IDENTIFIED BY 'Reader_cte_123';
+GRANT SELECT (n) ON test.cte_sequence_start TO cte_sequence_reader;
+GRANT CREATE VIEW ON test.* TO cte_sequence_reader;
+connect (cte_reader,$OBMYSQL_MS0,cte_sequence_reader,Reader_cte_123,test,$OBMYSQL_PORT);
+connection cte_reader;
+
+WITH RECURSIVE seq(n) AS (
+  SELECT n FROM cte_sequence_start
+  UNION ALL
+  SELECT n + 1 FROM seq WHERE n < 3
+)
+SELECT a.n, b.n AS next_n
+FROM seq a JOIN seq b ON b.n = a.n + 1
+ORDER BY a.n;
+
+CREATE VIEW cte_sequence_view AS
+WITH seq AS (SELECT n FROM cte_sequence_start),
+     unused_seq AS (SELECT n FROM cte_sequence_start)
+SELECT n FROM seq;
+
+connection default;
+disconnect cte_reader;
+SELECT n FROM cte_sequence_view ORDER BY n;
+
+CREATE USER cte_view_reader IDENTIFIED BY 'View_cte_123';
+GRANT SELECT ON test.cte_sequence_view TO cte_view_reader;
+GRANT CREATE VIEW ON test.* TO cte_view_reader;
+connect (view_reader,$OBMYSQL_MS0,cte_view_reader,View_cte_123,test,$OBMYSQL_PORT);
+connection view_reader;
+CREATE VIEW cte_nested_view AS SELECT n FROM cte_sequence_view;
+
+connection default;
+disconnect view_reader;
+SELECT n FROM cte_nested_view ORDER BY n;
+DROP VIEW cte_nested_view;
+DROP VIEW cte_sequence_view;
+
+DROP USER cte_view_reader;
+DROP USER cte_sequence_reader;
+DROP TABLE cte_sequence_start;

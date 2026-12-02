@@ -87,16 +87,6 @@ private:
   const ObLS *ls_;
 };
 
-class ObLSStateGuard
-{
-public:
-  ObLSStateGuard(ObLS *ls);
-  ~ObLSStateGuard();
-private:
-  ObLS *ls_;
-  int64_t begin_state_seq_;
-};
-
 } // storage
 } // oceanbase
 

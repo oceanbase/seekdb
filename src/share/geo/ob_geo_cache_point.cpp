@@ -25,7 +25,6 @@ namespace common
 int ObCachedGeoPoint::intersects(ObGeometry& geo, ObGeoEvalCtx& gis_context, bool &res)
 {
   int ret = OB_SUCCESS;
-  bool is_intersects = false;
   if (!is_inited() && OB_FAIL(init())) {
   } else if (OB_FAIL(ObCachedGeomBase::check_any_vertexes_in_geo(geo, res))) {
   }

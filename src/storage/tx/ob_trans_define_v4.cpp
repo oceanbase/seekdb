@@ -406,9 +406,6 @@ ObTxDesc::ObTxDesc()
     cb_tid_(-1),
     exec_info_reap_ts_(0),
     commit_task_()
-#ifdef ENABLE_DEBUG_LOG
-  , alloc_link_()
-#endif
 {}
 
 /**
@@ -900,9 +897,6 @@ bool ObTxDesc::execute_commit_cb()
         cb = commit_cb_;
         commit_cb_ = NULL;
         if (0 <= cb_tid_) {
-#ifdef ENABLE_DEBUG_LOG
-          ob_abort();
-#endif
           TRANS_LOG(ERROR, "unexpected error happen, cb_tid_ should smaller than 0",
                     KP(this), K(tx_id), KP(cb_tid_));
         }
@@ -982,12 +976,6 @@ int ObTxDesc::fetch_conflict_txs(ObIArray<ObTransID> &array)
   return ret;
 }
 
-int ObTxDesc::add_conflict_tx(const ObTransID &conflict_tx)
-{
-  ObSpinLockGuard guard(lock_);
-  return add_conflict_tx_(conflict_tx);
-}
-
 int ObTxDesc::add_conflict_tx_(const ObTransID &conflict_tx)
 {
   int ret = OB_SUCCESS;
@@ -1001,12 +989,6 @@ int ObTxDesc::add_conflict_tx_(const ObTransID &conflict_tx)
     }
   }
   return ret;
-}
-
-int ObTxDesc::merge_conflict_txs(const ObIArray<ObTransID> &conflict_txs)
-{
-  ObSpinLockGuard guard(lock_);
-  return merge_conflict_txs_(conflict_txs);
 }
 
 int ObTxDesc::merge_conflict_txs_(const ObIArray<ObTransID> &conflict_txs)
@@ -1040,16 +1022,6 @@ void ObTxDesc::reset_write_state()
   has_write_state_ = false;
 	  write_state_ = ObTxWriteState();
   state_change_flags_.WRITE_STATE_CHANGED_ = true;
-}
-
-int ObTxDesc::assign_write_state(const ObTxWriteState &participant)
-{
-  int ret = OB_SUCCESS;
-  ObSpinLockGuard guard(lock_);
-  write_state_ = participant;
-  has_write_state_ = true;
-  state_change_flags_.WRITE_STATE_CHANGED_ = true;
-  return ret;
 }
 
 int ObTxDesc::fill_read_snapshot_write_state(ObTxReadSnapshot &snapshot) const
@@ -1506,11 +1478,7 @@ int ObTxDescMgr::wait()
       ret = OB_TIMEOUT;
       TRANS_LOG(WARN, "txDescMgr.wait timeout", K(ret));
       PrintTxDescFunctor fn(128);
-#ifdef ENABLE_DEBUG_LOG
-      (void)map_.alloc_handle_.for_each(fn);
-#else
       (void)map_.for_each(fn);
-#endif
     }
   }
   TRANS_LOG(INFO, "txDescMgr.wait", K(ret), K(inited_), K(stoped_), K(active_cnt));
@@ -1651,11 +1619,6 @@ int ObTxDesc::clear_state_for_autocommit_retry()
     }
   }
   return OB_SUCCESS;
-}
-
-bool ObTxDesc::is_write_state_clean() const
-{
-  return !has_write_state_ || write_state_.is_clean();
 }
 
 bool ObTxDesc::is_write_state_without_valid_write() const

@@ -18,7 +18,7 @@
 #include "ob_dml_cg_service.h"
 #include "sql/code_generator/ob_static_engine_cg.h"
 #include "sql/engine/ob_physical_plan.h"
-#include "sql/parser/ob_parser.h"
+#include "sql/syntax.h"
 #include "sql/optimizer/ob_log_for_update.h"
 #include "sql/optimizer/ob_log_insert.h"
 #include "sql/optimizer/ob_log_update.h"
@@ -1222,26 +1222,6 @@ int ObDmlCgService::append_time_type_column_id(const ObTableSchema *table_schema
   return ret;
 }
 
-int ObDmlCgService::append_udt_hidden_column_id(const ObTableSchema *table_schema,
-                                                const uint64_t column_id,
-                                                const uint64_t udt_set_id,
-                                                ObIArray<uint64_t> &minimal_column_ids)
-{
-  int ret = OB_SUCCESS;
-  ObSEArray<ObColumnSchemaV2 *, 1> hidden_cols;
-  if (OB_FAIL(table_schema->get_column_schema_in_same_col_group(column_id,
-                                                                udt_set_id,
-                                                                hidden_cols))) {
-  } else {
-    for (int j = 0; OB_SUCC(ret) && j < hidden_cols.count(); j++) {
-      if (OB_FAIL(add_var_to_array_no_dup(minimal_column_ids, hidden_cols.at(j)->get_column_id()))) {
-      }
-    }
-  }
-
-  return ret;
-}
-
 int ObDmlCgService::check_has_upd_rowkey(ObLogicalOperator &op,
                                          const ObTableSchema *table_schema,
                                          const ObIArray<uint64_t> &upd_cids,
@@ -1565,6 +1545,43 @@ int ObDmlCgService::append_all_uk_column_id(ObSchemaGetterGuard *schema_guard,
   return ret;
 }
 
+// Projectors may wrap the source column in casts or other expressions, so
+// inspect the whole tree instead of only the top-level node.
+static bool expr_refs_column(const ObRawExpr *expr, const uint64_t column_id)
+{
+  bool found = false;
+  if (OB_NOT_NULL(expr)) {
+    if (expr->is_column_ref_expr()) {
+      const ObColumnRefRawExpr *column_expr = static_cast<const ObColumnRefRawExpr *>(expr);
+      found = column_expr->get_column_id() == column_id
+              && column_expr->is_hybrid_embedded_vec_column();
+    }
+    for (int64_t i = 0; !found && i < expr->get_param_count(); ++i) {
+      found = expr_refs_column(expr->get_param_expr(i), column_id);
+    }
+  }
+  return found;
+}
+
+template<typename ExprType>
+int ObDmlCgService::set_embedded_vec_datum_flag(const ObIArray<ExprType*> &cur_row,
+                                                ObDASDMLBaseCtDef &das_ctdef)
+{
+  // The embedded vector column is an encoded vector only when the new row
+  // projects a column reference, i.e. the value comes from an existing row.
+  // When an update is expanded into DELETE + INSERT this distinction keeps the
+  // stored vector from being embedded a second time.
+  int ret = OB_SUCCESS;
+  const uint64_t embedded_col_id =
+      das_ctdef.table_param_.get_data_table().get_embedded_vec_col_id();
+  das_ctdef.is_embedded_vec_from_old_row_ = false;
+  for (int64_t i = 0; OB_SUCC(ret) && !das_ctdef.is_embedded_vec_from_old_row_
+       && i < cur_row.count(); ++i) {
+    das_ctdef.is_embedded_vec_from_old_row_ = expr_refs_column(cur_row.at(i), embedded_col_id);
+  }
+  return ret;
+}
+
 template<typename OldExprType, typename NewExprType>
 int ObDmlCgService::generate_das_projector(const ObIArray<uint64_t> &dml_column_ids,
                                            const ObIArray<uint64_t> &storage_column_ids,
@@ -1581,6 +1598,8 @@ int ObDmlCgService::generate_das_projector(const ObIArray<uint64_t> &dml_column_
                           && !das_ctdef.table_param_.get_data_table().is_ivf_vector_index()
                           && das_ctdef.op_type_ == DAS_OP_TABLE_UPDATE;
   bool is_spatial_index = das_ctdef.table_param_.get_data_table().is_spatial_index();
+  bool is_semantic_embedded_index = share::schema::is_hybrid_vec_index_embedded_type(
+      das_ctdef.table_param_.get_data_table().get_index_type());
   uint8_t extra_geo = (is_spatial_index) ? 1 : 0;
   //generate old row projector
   if (!old_row.empty()) {
@@ -1648,6 +1667,10 @@ int ObDmlCgService::generate_das_projector(const ObIArray<uint64_t> &dml_column_
     }
     if (OB_SUCC(ret) && is_vec_vid_index &&
         OB_FAIL(add_vec_idx_col_projector(new_row, full_row, dml_column_ids, das_ctdef, new_row_projector))) {
+    }
+    if (OB_SUCC(ret) && is_semantic_embedded_index
+        && OB_FAIL(set_embedded_vec_datum_flag(new_row, das_ctdef))) {
+      LOG_WARN("failed to set embedded vector datum flag", K(ret));
     }
   }
 
@@ -3069,68 +3092,6 @@ int ObDmlCgService::check_need_domain_id_merge_iter(
     if (OB_SUCC(ret)
         && OB_FAIL(ObDomainIdUtils::resort_domain_info_by_base_cols(
             *sql_schema_guard, *table_schema, base_col_ids, domain_types, domain_tids))) {
-    }
-  }
-  return ret;
-}
-
-int ObDmlCgService::generate_scan_with_doc_id_ctdef(
-    ObLogInsert &op,
-    const IndexDMLInfo &index_dml_info,
-    const uint64_t rowkey_domain_tid,
-    ObDASScanCtDef &scan_ctdef,
-    ObDASAttachSpec &attach_spec)
-{
-  int ret = OB_SUCCESS;
-  ObDASDocIdMergeCtDef *doc_id_merge_ctdef = nullptr;
-  ObDASScanCtDef *rowkey_doc_scan_ctdef = nullptr;
-  ObArray<ObExpr*> result_outputs;
-  if (OB_FAIL(ObDASTaskFactory::alloc_das_ctdef(DAS_OP_DOC_ID_MERGE, cg_.phy_plan_->get_allocator(),
-          doc_id_merge_ctdef))) {
-  } else if (OB_ISNULL(doc_id_merge_ctdef->children_ = OB_NEW_ARRAY(ObDASBaseCtDef*, &cg_.phy_plan_->get_allocator(), 2))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (OB_FAIL(generate_rowkey_domain_ctdef(op, index_dml_info, rowkey_domain_tid, attach_spec, rowkey_doc_scan_ctdef))) {
-  } else if (OB_FAIL(result_outputs.assign(scan_ctdef.result_output_))) {
-  } else if (OB_UNLIKELY(result_outputs.empty())) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    doc_id_merge_ctdef->children_cnt_ = 2;
-    doc_id_merge_ctdef->children_[0] = &scan_ctdef;
-    doc_id_merge_ctdef->children_[1] = rowkey_doc_scan_ctdef;
-    if (OB_FAIL(doc_id_merge_ctdef->result_output_.assign(result_outputs))) {
-    } else {
-      attach_spec.attach_ctdef_ = static_cast<ObDASBaseCtDef *>(doc_id_merge_ctdef);
-    }
-  }
-  return ret;
-}
-
-int ObDmlCgService::generate_scan_with_vec_vid_ctdef(
-    ObLogInsert &op,
-    const IndexDMLInfo &index_dml_info,
-    const uint64_t rowkey_domain_tid,
-    ObDASScanCtDef &scan_ctdef,
-    ObDASAttachSpec &attach_spec)
-{
-  int ret = OB_SUCCESS;
-  ObDASVIdMergeCtDef *vec_vid_merge_ctdef = nullptr;
-  ObDASScanCtDef *rowkey_vid_scan_ctdef = nullptr;
-  ObArray<ObExpr*> result_outputs;
-  if (OB_FAIL(ObDASTaskFactory::alloc_das_ctdef(DAS_OP_VID_MERGE, cg_.phy_plan_->get_allocator(),
-          vec_vid_merge_ctdef))) {
-  } else if (OB_ISNULL(vec_vid_merge_ctdef->children_ = OB_NEW_ARRAY(ObDASBaseCtDef*, &cg_.phy_plan_->get_allocator(), 2))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (OB_FAIL(generate_rowkey_domain_ctdef(op, index_dml_info, rowkey_domain_tid, attach_spec, rowkey_vid_scan_ctdef))) {
-  } else if (OB_FAIL(result_outputs.assign(scan_ctdef.result_output_))) {
-  } else if (OB_UNLIKELY(result_outputs.empty())) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    vec_vid_merge_ctdef->children_cnt_ = 2;
-    vec_vid_merge_ctdef->children_[0] = &scan_ctdef;
-    vec_vid_merge_ctdef->children_[1] = rowkey_vid_scan_ctdef;
-    if (OB_FAIL(vec_vid_merge_ctdef->result_output_.assign(result_outputs))) {
-    } else {
-      attach_spec.attach_ctdef_ = static_cast<ObDASBaseCtDef *>(vec_vid_merge_ctdef);
     }
   }
   return ret;

@@ -95,8 +95,8 @@ struct ModulePageAllocator: public ObIAllocator
   ModulePageAllocator(const lib::ObLabel &label = ObModIds::OB_MODULE_PAGE_ALLOCATOR,
                       int64_t ctx_id = 0)
     : ModulePageAllocator(ObMemAttr(label, ctx_id)) {}
-  ModulePageAllocator(const lib::ObMemAttr &attr)
-    : allocator_(NULL), attr_(attr) {}
+  ModulePageAllocator(const lib::ObMemAttr &attr, ObIAllocator *allocator = nullptr)
+    : allocator_(allocator), attr_(attr) {}
   ModulePageAllocator(const ModulePageAllocator &that)
     : allocator_(that.allocator_), attr_(that.attr_) {}
   explicit ModulePageAllocator(ObIAllocator &allocator,
@@ -116,32 +116,20 @@ struct ModulePageAllocator: public ObIAllocator
   lib::ObLabel get_label() const { return attr_.label_; }
   void *alloc(const int64_t sz)
   {
-    MemoryUsageTracker *tracker = resolve_memory_usage_tracker(attr_.ctx_id_);
-    return nullptr != tracker
-        ? tracked_alloc(sz, attr_, tracker)
-        : ((nullptr != allocator_
-            && !attr_.label_.is_valid()
-            && 0 == attr_.ctx_id_)
-                ? allocator_->alloc(sz) : alloc(sz, attr_));
+    return nullptr != allocator_ && !attr_.label_.is_valid() && 0 == attr_.ctx_id_
+        ? allocator_->alloc(sz) : alloc(sz, attr_);
   }
   void *alloc(const int64_t size, const ObMemAttr &attr)
   {
-    MemoryUsageTracker *tracker = resolve_memory_usage_tracker(attr_.ctx_id_);
-    return nullptr != tracker
-        ? tracked_alloc(size, attr, tracker)
-        : ((NULL == allocator_) ? ob_malloc(size, attr) : allocator_->alloc(size, attr));
+    return nullptr == allocator_ ? ob_malloc(size, attr) : allocator_->alloc(size, attr);
   }
   void free(void *p)
   {
-    MemoryUsageTracker *tracker = resolve_memory_usage_tracker(attr_.ctx_id_);
-    if (nullptr != tracker) {
-      tracked_free(p, tracker);
-    } else if (NULL == allocator_) {
+    if (nullptr == allocator_) {
       ob_free(p);
     } else {
       allocator_->free(p);
     }
-    p = NULL;
   }
   void freed(const int64_t sz) {UNUSED(sz); /* mostly for effcient bulk stat reporting */ }
   void set_allocator(ObIAllocator *allocator) { allocator_ = allocator; }
@@ -153,34 +141,6 @@ struct ModulePageAllocator: public ObIAllocator
     return *this;
   }
 protected:
-  void *tracked_alloc(const int64_t size,
-                      const ObMemAttr &attr,
-                      MemoryUsageTracker *tracker)
-  {
-    void *ptr = nullptr;
-    if (NULL == allocator_) {
-      ObMalloc fallback_allocator(attr);
-      TrackedAllocator tracked_allocator(fallback_allocator, tracker, attr);
-      ptr = tracked_allocator.alloc(size, attr);
-    } else {
-      TrackedAllocator tracked_allocator(*allocator_, tracker, attr);
-      ptr = tracked_allocator.alloc(size, attr);
-    }
-    return ptr;
-  }
-
-  void tracked_free(void *ptr, MemoryUsageTracker *tracker)
-  {
-    if (NULL == allocator_) {
-      ObMalloc fallback_allocator(attr_);
-      TrackedAllocator tracked_allocator(fallback_allocator, tracker, attr_);
-      tracked_allocator.free(ptr);
-    } else {
-      TrackedAllocator tracked_allocator(*allocator_, tracker, attr_);
-      tracked_allocator.free(ptr);
-    }
-  }
-
   ObIAllocator *allocator_;
   lib::ObMemAttr attr_;
 };
@@ -984,8 +944,9 @@ public:
                    const int64_t page_size = OB_MALLOC_NORMAL_BLOCK_SIZE)
     : arena_(page_size, ModulePageAllocator(allocator)), tracker_(nullptr) {};
   ObArenaAllocator(const lib::ObMemAttr &attr,
-                   const int64_t page_size = OB_MALLOC_NORMAL_BLOCK_SIZE)
-    : arena_(page_size, ModulePageAllocator(attr)), tracker_(nullptr) {}
+                   const int64_t page_size = OB_MALLOC_NORMAL_BLOCK_SIZE,
+                   ObIAllocator *backing = nullptr)
+    : arena_(page_size, ModulePageAllocator(attr, backing)), tracker_(nullptr) {}
   virtual ~ObArenaAllocator()
   {
     update_tracker(-arena_.total());

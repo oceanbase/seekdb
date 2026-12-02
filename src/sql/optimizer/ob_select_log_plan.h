@@ -911,7 +911,6 @@ int generate_window_functions_plan(WinFuncOpHelper &win_func_helper,
                                       ObOpPseudoColumnRawExpr *wf_aggr_status_expr = NULL,
                                       const ObIArray<bool> *pushdown_info = NULL);
 
-  int candi_allocate_late_materialization();
 
   int get_late_materialization_operator(ObLogicalOperator *top,
                                         ObLogSort *&sort_op,

@@ -309,6 +309,54 @@ int ObDASIterUtils::create_group_fold_iter(const ObTableScanCtDef &tsc_ctdef,
   return ret;
 }
 
+static int set_common_retrieval_related_ids(
+    const ObDASOpType op_type, const ObDASIterType iter_type, ObDASBaseRtDef *attach_rtdef,
+    const ObDASRelatedTabletID &related_tablet_ids, ObDASIter *root_iter,
+    const bool validate_table_scan, bool &need_set_child)
+{
+  int ret = OB_SUCCESS;
+  need_set_child = false;
+  switch (op_type) {
+    case ObDASOpType::DAS_OP_IR_AUX_LOOKUP: {
+      if (OB_UNLIKELY(iter_type != ObDASIterType::DAS_ITER_LOCAL_LOOKUP)) {
+        ret = OB_ERR_UNEXPECTED;
+      } else {
+        auto *aux_lookup_iter = static_cast<ObDASLocalLookupIter *>(root_iter);
+        aux_lookup_iter->set_tablet_id(related_tablet_ids.doc_rowkey_tablet_id_);
+        need_set_child = true;
+      }
+      break;
+    }
+    case ObDASOpType::DAS_OP_SORT: {
+      if (OB_UNLIKELY(iter_type != ObDASIterType::DAS_ITER_SORT)) {
+        ret = OB_ERR_UNEXPECTED;
+      } else {
+        need_set_child = true;
+      }
+      break;
+    }
+    case ObDASOpType::DAS_OP_IR_SCAN: {
+      if (OB_UNLIKELY(iter_type != ObDASIterType::DAS_ITER_TEXT_RETRIEVAL_MERGE)) {
+        ret = OB_ERR_UNEXPECTED;
+      } else {
+        auto *tr_merge_iter = static_cast<ObDASTRMergeIter *>(root_iter);
+        const int64_t fts_idx = static_cast<ObDASIRScanRtDef *>(attach_rtdef)->fts_idx_;
+        ret = tr_merge_iter->set_related_tablet_ids(related_tablet_ids.fts_tablet_ids_.at(fts_idx));
+      }
+      break;
+    }
+    case ObDASOpType::DAS_OP_TABLE_SCAN: {
+      if (validate_table_scan && OB_UNLIKELY(iter_type != ObDASIterType::DAS_ITER_SCAN)) {
+        ret = OB_ERR_UNEXPECTED;
+      }
+      break;
+    }
+    default:
+      break;
+  }
+  return ret;
+}
+
 int ObDASIterUtils::set_text_retrieval_related_ids(const ObDASBaseCtDef *attach_ctdef,
                                                    ObDASBaseRtDef *attach_rtdef,
                                                   const ObDASRelatedTabletID &related_tablet_ids,
@@ -341,24 +389,6 @@ int ObDASIterUtils::set_text_retrieval_related_ids(const ObDASBaseCtDef *attach_
       }
       break;
     }
-    case ObDASOpType::DAS_OP_IR_AUX_LOOKUP: {
-      if (OB_UNLIKELY(iter_type != ObDASIterType::DAS_ITER_LOCAL_LOOKUP)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        ObDASLocalLookupIter *aux_lookup_iter = static_cast<ObDASLocalLookupIter *>(root_iter);
-        aux_lookup_iter->set_tablet_id(related_tablet_ids.doc_rowkey_tablet_id_);
-        need_set_child = true;
-      }
-      break;
-    }
-    case ObDASOpType::DAS_OP_SORT: {
-      if (OB_UNLIKELY(iter_type != ObDASIterType::DAS_ITER_SORT)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        need_set_child = true;
-      }
-      break;
-    }
     case ObDASOpType::DAS_OP_IR_ES_MATCH: {
       if (OB_UNLIKELY(iter_type != ObDASIterType::DAS_ITER_ES_MATCH)) {
         ret = OB_ERR_UNEXPECTED;
@@ -375,20 +405,9 @@ int ObDASIterUtils::set_text_retrieval_related_ids(const ObDASBaseCtDef *attach_
       }
       break;
     }
-    case ObDASOpType::DAS_OP_IR_SCAN: {
-      if (OB_UNLIKELY(iter_type != ObDASIterType::DAS_ITER_TEXT_RETRIEVAL_MERGE)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        ObDASTRMergeIter *tr_merge_iter = static_cast<ObDASTRMergeIter *>(root_iter);
-        need_set_child = false;
-        const int64_t fts_idx = static_cast<ObDASIRScanRtDef *>(attach_rtdef)->fts_idx_;
-        if (OB_FAIL(tr_merge_iter->set_related_tablet_ids(related_tablet_ids.fts_tablet_ids_.at(fts_idx)))) {
-        }
-      }
-      break;
-    }
     default: {
-      need_set_child = false;
+      ret = set_common_retrieval_related_ids(attach_ctdef->op_type_, iter_type, attach_rtdef,
+          related_tablet_ids, root_iter, false /* validate_table_scan */, need_set_child);
       break;
     }
     }
@@ -453,46 +472,9 @@ int ObDASIterUtils::set_index_merge_related_ids(const ObDASBaseCtDef *attach_ctd
         }
         break;
       }
-      case ObDASOpType::DAS_OP_IR_AUX_LOOKUP: {
-        if (OB_UNLIKELY(iter_type != ObDASIterType::DAS_ITER_LOCAL_LOOKUP)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else {
-          ObDASLocalLookupIter *aux_lookup_iter = static_cast<ObDASLocalLookupIter *>(root_iter);
-          aux_lookup_iter->set_tablet_id(related_tablet_ids.doc_rowkey_tablet_id_);
-          need_set_child = true;
-        }
-        break;
-      }
-      case ObDASOpType::DAS_OP_SORT: {
-        if (OB_UNLIKELY(iter_type != ObDASIterType::DAS_ITER_SORT)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else {
-          need_set_child = true;
-        }
-        break;
-      }
-      case ObDASOpType::DAS_OP_IR_SCAN: {
-        if (OB_UNLIKELY(iter_type != ObDASIterType::DAS_ITER_TEXT_RETRIEVAL_MERGE)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else {
-          ObDASTRMergeIter *tr_merge_iter = static_cast<ObDASTRMergeIter *>(root_iter);
-          int64_t fts_index_idx = static_cast<ObDASIRScanRtDef*>(attach_rtdef)->fts_idx_;
-          if (OB_FAIL(tr_merge_iter->set_related_tablet_ids(related_tablet_ids.fts_tablet_ids_.at(fts_index_idx)))) {
-          }
-          need_set_child = false;
-        }
-        break;
-      }
-      case ObDASOpType::DAS_OP_TABLE_SCAN: {
-        if (OB_UNLIKELY(iter_type != ObDASIterType::DAS_ITER_SCAN)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else {
-          need_set_child = false;
-        }
-        break;
-      }
       default: {
-        need_set_child = false;
+        ret = set_common_retrieval_related_ids(attach_ctdef->op_type_, iter_type, attach_rtdef,
+            related_tablet_ids, root_iter, true /* validate_table_scan */, need_set_child);
         break;
       }
     }
@@ -571,44 +553,6 @@ int ObDASIterUtils::set_func_lookup_iter_related_ids(const ObDASBaseCtDef *attac
       }
       break;
     }
-    case ObDASOpType::DAS_OP_IR_AUX_LOOKUP: {
-      if (OB_UNLIKELY(iter_type != ObDASIterType::DAS_ITER_LOCAL_LOOKUP)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        ObDASLocalLookupIter *aux_lookup_iter = static_cast<ObDASLocalLookupIter *>(root_iter);
-        aux_lookup_iter->set_tablet_id(related_tablet_ids.doc_rowkey_tablet_id_);
-        need_set_child = true;
-      }
-      break;
-    }
-    case ObDASOpType::DAS_OP_SORT: {
-      if (OB_UNLIKELY(iter_type != ObDASIterType::DAS_ITER_SORT)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        need_set_child = true;
-      }
-      break;
-    }
-    case ObDASOpType::DAS_OP_IR_SCAN: {
-      if (OB_UNLIKELY(iter_type != ObDASIterType::DAS_ITER_TEXT_RETRIEVAL_MERGE)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        ObDASTRMergeIter *tr_merge_iter = static_cast<ObDASTRMergeIter *>(root_iter);
-        int64_t fts_index_idx = static_cast<ObDASIRScanRtDef*>(attach_rtdef)->fts_idx_;
-        if (OB_FAIL(tr_merge_iter->set_related_tablet_ids(related_tablet_ids.fts_tablet_ids_.at(fts_index_idx)))) {
-        }
-        need_set_child = false;
-      }
-      break;
-    }
-    case ObDASOpType::DAS_OP_TABLE_SCAN: {
-      if (OB_UNLIKELY(iter_type != ObDASIterType::DAS_ITER_SCAN)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        need_set_child = false;
-      }
-      break;
-    }
     case ObDASOpType::DAS_OP_INDEX_MERGE: {
       if (OB_UNLIKELY(iter_type != ObDASIterType::DAS_ITER_INDEX_MERGE)) {
         ret = OB_ERR_UNEXPECTED;
@@ -621,7 +565,8 @@ int ObDASIterUtils::set_func_lookup_iter_related_ids(const ObDASBaseCtDef *attac
       break;
     }
     default: {
-      need_set_child = false;
+      ret = set_common_retrieval_related_ids(attach_ctdef->op_type_, iter_type, attach_rtdef,
+          related_tablet_ids, root_iter, true /* validate_table_scan */, need_set_child);
       break;
     }
     }
@@ -1564,11 +1509,11 @@ int ObDASIterUtils::create_text_retrieval_sub_tree(
   return ret;
 }
 
-int ObDASIterUtils::create_doc_id_scan_sub_tree(
-    ObTableScanParam &scan_param,
+int ObDASIterUtils::create_single_domain_scan_sub_tree(
     common::ObIAllocator &alloc,
-    const ObDASDocIdMergeCtDef *merge_ctdef,
-    ObDASDocIdMergeRtDef *merge_rtdef,
+    const ObDASAttachCtDef *merge_ctdef,
+    ObDASAttachRtDef *merge_rtdef,
+    ObDomainIdUtils::ObDomainIDType domain_type,
     const ObDASRelatedTabletID &related_tablet_ids,
     transaction::ObTxDesc *trans_desc,
     transaction::ObTxReadSnapshot *snapshot,
@@ -1583,16 +1528,16 @@ int ObDASIterUtils::create_doc_id_scan_sub_tree(
   } else {
     ObDASDomainIdMergeIterParam domain_id_merge_param;
     ObDASDomainIdMergeIter *domain_id_merge_iter = nullptr;
-    ObDASScanIter *rowkey_doc_iter = nullptr;
+    ObDASScanIter *rowkey_domain_iter = nullptr;
     ObDASScanCtDef* data_ctdef = static_cast<ObDASScanCtDef *>(merge_ctdef->children_[0]);
     ObDASScanRtDef* data_rtdef = static_cast<ObDASScanRtDef *>(merge_rtdef->children_[0]);
-    ObDASScanCtDef* doc_id_ctdef = static_cast<ObDASScanCtDef *>(merge_ctdef->children_[1]);
-    ObDASScanRtDef* doc_id_rtdef = static_cast<ObDASScanRtDef *>(merge_rtdef->children_[1]);
+    ObDASScanCtDef* domain_ctdef = static_cast<ObDASScanCtDef *>(merge_ctdef->children_[1]);
+    ObDASScanRtDef* domain_rtdef = static_cast<ObDASScanRtDef *>(merge_rtdef->children_[1]);
     if (OB_FAIL(create_das_scan_iter(alloc, data_ctdef, data_rtdef, data_table_iter))) {
-    } else if (OB_FAIL(create_das_scan_iter(alloc, doc_id_ctdef, doc_id_rtdef, rowkey_doc_iter))) {
-    } else if (OB_FAIL(domain_id_merge_param.rowkey_domain_table_iters_.push_back(rowkey_doc_iter))) {
-    } else if (OB_FAIL(domain_id_merge_param.rowkey_domain_ctdefs_.push_back(doc_id_ctdef))) {
-    } else if (OB_FAIL(domain_id_merge_param.rowkey_domain_rtdefs_.push_back(doc_id_rtdef))) {
+    } else if (OB_FAIL(create_das_scan_iter(alloc, domain_ctdef, domain_rtdef, rowkey_domain_iter))) {
+    } else if (OB_FAIL(domain_id_merge_param.rowkey_domain_table_iters_.push_back(rowkey_domain_iter))) {
+    } else if (OB_FAIL(domain_id_merge_param.rowkey_domain_ctdefs_.push_back(domain_ctdef))) {
+    } else if (OB_FAIL(domain_id_merge_param.rowkey_domain_rtdefs_.push_back(domain_rtdef))) {
     } else if (OB_FAIL(domain_id_merge_param.rowkey_domain_tablet_ids_.push_back(related_tablet_ids.domain_tablet_ids_.at(0)))) {
     } else {
       DomainIdxs domain_idx;
@@ -1608,8 +1553,9 @@ int ObDASIterUtils::create_doc_id_scan_sub_tree(
       } else if (OB_FAIL(data_ctdef->domain_types_.init(1))) {
       } else if (OB_FAIL(data_ctdef->domain_id_idxs_.init(1))) {
       } else if (OB_FAIL(data_ctdef->domain_tids_.push_back(domain_id_merge_param.rowkey_domain_ctdefs_.at(0)->ref_table_id_))) {
-      } else if (OB_FAIL(data_ctdef->domain_types_.push_back(ObDomainIdUtils::ObDomainIDType::DOC_ID))) {
-      } else if (OB_FAIL(domain_idx.push_back(data_ctdef->doc_id_idx_))) {
+      } else if (OB_FAIL(data_ctdef->domain_types_.push_back(domain_type))) {
+      } else if (OB_FAIL(domain_idx.push_back(domain_type == ObDomainIdUtils::ObDomainIDType::DOC_ID
+                                                 ? data_ctdef->doc_id_idx_ : data_ctdef->vec_vid_idx_))) {
       } else if (OB_FAIL(data_ctdef->domain_id_idxs_.push_back(domain_idx))) {
       }
       if (OB_FAIL(ret)) {
@@ -1636,6 +1582,22 @@ int ObDASIterUtils::create_doc_id_scan_sub_tree(
   return ret;
 }
 
+int ObDASIterUtils::create_doc_id_scan_sub_tree(
+    ObTableScanParam &scan_param,
+    common::ObIAllocator &alloc,
+    const ObDASDocIdMergeCtDef *merge_ctdef,
+    ObDASDocIdMergeRtDef *merge_rtdef,
+    const ObDASRelatedTabletID &related_tablet_ids,
+    transaction::ObTxDesc *trans_desc,
+    transaction::ObTxReadSnapshot *snapshot,
+    ObDASScanIter *&data_table_iter,
+    ObDASIter *&iter_tree)
+{
+  return create_single_domain_scan_sub_tree(
+      alloc, merge_ctdef, merge_rtdef, ObDomainIdUtils::ObDomainIDType::DOC_ID,
+      related_tablet_ids, trans_desc, snapshot, data_table_iter, iter_tree);
+}
+
 int ObDASIterUtils::create_vid_scan_sub_tree(
     ObTableScanParam &scan_param,
     common::ObIAllocator &alloc,
@@ -1647,66 +1609,9 @@ int ObDASIterUtils::create_vid_scan_sub_tree(
     ObDASScanIter *&data_table_iter,
     ObDASIter *&iter_tree)
 {
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(merge_ctdef) || OB_ISNULL(merge_rtdef) || OB_UNLIKELY(2 != merge_ctdef->children_cnt_)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (related_tablet_ids.domain_tablet_ids_.count() + 1 != merge_ctdef->children_cnt_) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    // create domain iter by vid merge ctdef
-    ObDASDomainIdMergeIterParam domain_id_merge_param;
-    ObDASDomainIdMergeIter *domain_id_merge_iter = nullptr;
-    ObDASScanIter *rowkey_vid_iter = nullptr;
-    ObDASScanCtDef* data_ctdef = static_cast<ObDASScanCtDef *>(merge_ctdef->children_[0]);
-    ObDASScanRtDef* data_rtdef = static_cast<ObDASScanRtDef *>(merge_rtdef->children_[0]);
-    ObDASScanCtDef* vid_ctdef = static_cast<ObDASScanCtDef *>(merge_ctdef->children_[1]);
-    ObDASScanRtDef* vid_rtdef = static_cast<ObDASScanRtDef *>(merge_rtdef->children_[1]);
-    if (OB_FAIL(create_das_scan_iter(alloc, data_ctdef, data_rtdef, data_table_iter))) {
-    } else if (OB_FAIL(create_das_scan_iter(alloc, vid_ctdef, vid_rtdef, rowkey_vid_iter))) {
-    } else if (OB_FAIL(domain_id_merge_param.rowkey_domain_table_iters_.push_back(rowkey_vid_iter))) {
-    } else if (OB_FAIL(domain_id_merge_param.rowkey_domain_ctdefs_.push_back(vid_ctdef))) {
-    } else if (OB_FAIL(domain_id_merge_param.rowkey_domain_rtdefs_.push_back(vid_rtdef))) {
-    } else if (OB_FAIL(domain_id_merge_param.rowkey_domain_tablet_ids_.push_back(related_tablet_ids.domain_tablet_ids_.at(0)))) {
-    } else {
-
-      DomainIdxs domain_idx;
-      // build domain info for data ctdef
-      if (data_ctdef->domain_types_.count() != data_ctdef->domain_tids_.count() ||
-          data_ctdef->domain_types_.count() != data_ctdef->domain_id_idxs_.count()) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (data_ctdef->domain_types_.count() > 0) {
-        if (data_ctdef->domain_types_.count() != 1) {
-          ret = OB_ERR_UNEXPECTED;
-        }
-      } else if (OB_FAIL(data_ctdef->domain_tids_.init(1))) {
-      } else if (OB_FAIL(data_ctdef->domain_types_.init(1))) {
-      } else if (OB_FAIL(data_ctdef->domain_id_idxs_.init(1))) {
-      } else if (OB_FAIL(data_ctdef->domain_tids_.push_back(domain_id_merge_param.rowkey_domain_ctdefs_.at(0)->ref_table_id_))) {
-      } else if (OB_FAIL(data_ctdef->domain_types_.push_back(ObDomainIdUtils::ObDomainIDType::VID))) {
-      } else if (OB_FAIL(domain_idx.push_back(data_ctdef->vec_vid_idx_))) {
-      } else if (OB_FAIL(data_ctdef->domain_id_idxs_.push_back(domain_idx))) {
-      }
-      if (OB_FAIL(ret)) {
-      } else {
-        domain_id_merge_param.data_table_iter_     = data_table_iter;
-        domain_id_merge_param.data_table_ctdef_    = data_ctdef;
-        domain_id_merge_param.data_table_rtdef_    = data_rtdef;
-        domain_id_merge_param.trans_desc_          = trans_desc;
-        domain_id_merge_param.snapshot_            = snapshot;
-        if (OB_FAIL(create_das_iter(alloc, domain_id_merge_param, domain_id_merge_iter))) {
-        } else if (OB_FAIL(create_iter_children_array(merge_ctdef->children_cnt_, alloc, domain_id_merge_iter))) {
-        } else {
-          domain_id_merge_iter->get_children()[0] = data_table_iter;
-          for (int64_t i = 1; i < merge_ctdef->children_cnt_; i++) {
-            domain_id_merge_iter->get_children()[i] = domain_id_merge_param.rowkey_domain_table_iters_.at(i - 1);
-            domain_id_merge_param.rowkey_domain_table_iters_.at(i - 1)->set_scan_param(domain_id_merge_iter->get_rowkey_domain_scan_param(i - 1));
-          }
-          iter_tree = domain_id_merge_iter;
-        }
-      }
-    }
-  }
-  return ret;
+  return create_single_domain_scan_sub_tree(
+      alloc, merge_ctdef, merge_rtdef, ObDomainIdUtils::ObDomainIDType::VID,
+      related_tablet_ids, trans_desc, snapshot, data_table_iter, iter_tree);
 }
 
 int ObDASIterUtils::create_domain_id_scan_sub_tree(
@@ -2472,9 +2377,11 @@ int ObDASIterUtils::create_mvi_lookup_tree(ObTableScanParam &scan_param,
 
   if (OB_FAIL(ret)) {
   } else if (OB_FAIL(ObDASUtils::find_target_das_def(attach_ctdef, attach_rtdef, DAS_OP_TABLE_LOOKUP, lookup_ctdef, lookup_rtdef))) {
-    // multivalue index scan and don't need to index back lookup.
-    ret = OB_SUCCESS;
-    iter_tree = sort_iter;
+    if (OB_ENTRY_NOT_EXIST == ret) {
+      // multivalue index scan and don't need to index back lookup.
+      ret = OB_SUCCESS;
+      iter_tree = sort_iter;
+    }
   } else if (!in_vec_pre_filter && OB_FAIL(create_local_lookup_sub_tree(scan_param, alloc, lookup_ctdef->get_rowkey_scan_ctdef(), lookup_rtdef->get_rowkey_scan_rtdef(),
                                                   lookup_ctdef->get_lookup_scan_ctdef(), lookup_rtdef->get_lookup_scan_rtdef(), lookup_ctdef,
                                                   lookup_rtdef, related_tablet_ids, trans_desc, snapshot, related_tablet_ids.lookup_tablet_id_, sort_iter, iter_tree))) {

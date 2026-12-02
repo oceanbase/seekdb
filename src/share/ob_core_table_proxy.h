@@ -210,8 +210,6 @@ public:
   //it is used for resolve some value can not backoff.
   //in the RS switch, the new value will be overwrite while old query may execute on new leader.
   int incremental_replace_row(const common::ObIArray<UpdateCell> &cells, int64_t &affected_rows);
-  //update while old value is larger then new value, otherwise do nothing.
-  int incremental_update_row(const common::ObIArray<UpdateCell> &cells, int64_t &affected_rows);
   // delete logic rows
   // return logic affected row count (not rows in kv table)
   // %cells should all be filter cells

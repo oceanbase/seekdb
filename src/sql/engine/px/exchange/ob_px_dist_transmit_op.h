@@ -104,6 +104,8 @@ protected:
       ObDynamicSamplePieceMsg &piece_msg) override;
   int add_batch_row_for_piece_msg(ObChunkDatumStore &sample_store);
   int add_row_for_piece_msg(ObChunkDatumStore &sample_store);
+  int update_sampling_memory_bound(int64_t &mem_hold);
+  int append_sampled_rows(ObChunkDatumStore &sample_store);
 private:
   int build_row_sample_piece_msg(int64_t expected_range_count,
     ObDynamicSamplePieceMsg &piece_msg);

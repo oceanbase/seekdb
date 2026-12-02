@@ -114,18 +114,6 @@ public:
   virtual ~JsonProcessor() {}
   virtual void process_value(String &key, Value *value) = 0;
 };
-class ToStringJsonProcessor : public ::oceanbase::json::JsonProcessor
-{
-public:
-  virtual void process_value(::oceanbase::json::String &key, ::oceanbase::json::Value *value)
-  {
-    if ((key == N_TID) && (value->get_type() == JT_NUMBER) &&
-        (value->get_number() <= 0)) {
-      value->set_type(JT_NULL);
-    }
-  }
-};
-
 class Parser
 {
 public:

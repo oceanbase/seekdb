@@ -20,7 +20,7 @@
 #include "lib/container/ob_iarray.h"
 #include "share/schema/ob_ai_column_schema.h"
 #include "share/schema/ob_column_schema.h"
-#include "sql/parser/parse_node.h"
+#include "sql/syntax.h"
 
 namespace oceanbase
 {
@@ -37,13 +37,13 @@ public:
                      ObSchemaChecker &schema_checker);
   ~ObAIColumnResolver() = default;
 
-  static bool is_ai_column_definition(const ParseNode *column_definition);
+  static bool is_ai_column_definition(const peg::Node *column_definition);
 
   // Resolve the self-contained definition first. This split keeps parse-tree
   // validation independently testable and prevents any model invocation from
   // being introduced into DDL resolution.
   static int resolve_definition(
-      const ParseNode &column_definition,
+      const peg::Node &column_definition, const ParsedSql &syntax,
       const uint64_t table_id,
       const share::schema::ObColumnSchemaV2 &column,
       const common::ObIArray<const share::schema::ObColumnSchemaV2 *> &all_columns,
@@ -51,7 +51,7 @@ public:
       common::ObString &model_name);
 
   int resolve(
-      const ParseNode &column_definition,
+      const peg::Node &column_definition, const ParsedSql &syntax,
       const uint64_t table_id,
       const share::schema::ObColumnSchemaV2 &column,
       const common::ObIArray<const share::schema::ObColumnSchemaV2 *> &all_columns,

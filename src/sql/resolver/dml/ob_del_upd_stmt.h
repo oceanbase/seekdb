@@ -373,6 +373,67 @@ public:
   bool is_pdml_disabled() const { return pdml_disabled_; }
   void set_pdml_disabled() { pdml_disabled_ = true; }
 protected:
+  template <typename TableInfoArray>
+  int assign_dml_table_infos(const ObDelUpdStmt &other,
+                             TableInfoArray &tables, const TableInfoArray &other_tables)
+  {
+    int ret = ObDelUpdStmt::assign(other);
+    return OB_SUCC(ret) ? tables.assign(other_tables) : ret;
+  }
+
+  template <typename TableInfoArray>
+  static bool has_modified_table(const TableInfoArray &tables, const uint64_t ref_table_id)
+  {
+    bool found = false;
+    for (int64_t i = 0; !found && i < tables.count(); ++i) {
+      const auto *table = tables.at(i);
+      if (nullptr != table && table->ref_table_id_ == ref_table_id) {
+        found = true;
+      }
+    }
+    return found;
+  }
+
+  template <typename TableInfoArray>
+  static int append_view_check_exprs(const TableInfoArray &tables, ObIArray<ObRawExpr *> &exprs)
+  {
+    int ret = common::OB_SUCCESS;
+    for (int64_t i = 0; OB_SUCC(ret) && i < tables.count(); ++i) {
+      const auto *table = tables.at(i);
+      if (nullptr == table) {
+        ret = common::OB_ERR_UNEXPECTED;
+      } else {
+        ret = append(exprs, table->view_check_exprs_);
+      }
+    }
+    return ret;
+  }
+
+  template <typename TableInfoArray>
+  static int remove_dml_table_info(const TableItem *table, TableInfoArray &table_info)
+  {
+    int ret = OB_SUCCESS;
+    int64_t idx = 0;
+    if (OB_ISNULL(table)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else {
+      for (; idx < table_info.count(); ++idx) {
+        if (OB_ISNULL(table_info.at(idx))) {
+          ret = OB_ERR_UNEXPECTED;
+        } else if (table_info.at(idx)->table_id_ == table->table_id_) {
+          break;
+        }
+      }
+      if (idx >= table_info.count()) {
+        // not find, do nothing
+      } else if (table_info.count() == 1) {
+        ret = OB_ERR_UNEXPECTED;
+      } else if (OB_FAIL(table_info.remove(idx))) {
+      }
+    }
+    return ret;
+  }
+
   common::ObSEArray<ObRawExpr*, 16, common::ModulePageAllocator, true> group_param_exprs_;
   bool ignore_;
   bool has_global_index_;

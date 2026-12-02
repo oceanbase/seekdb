@@ -28,6 +28,8 @@ static inline int backtrace(void **buffer, int size)
   if (size > 0) memset(buffer, 0, sizeof(void*) * size);
   return 0;
 }
+#elif !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+#include <execinfo.h>
 #endif
 
 namespace oceanbase

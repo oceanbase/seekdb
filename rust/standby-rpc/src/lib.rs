@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#![cfg(not(target_family = "wasm"))]
+
 mod bridge;
 mod control;
 use control::*;
@@ -36,7 +38,10 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tokio::{sync::mpsc, task::AbortHandle};
+use tokio::{
+    sync::{mpsc, watch},
+    task::AbortHandle,
+};
 use tokio_stream::{wrappers::ReceiverStream, Stream, StreamExt};
 use tonic::{transport::Channel, Request, Response, Status};
 impl Frame {
@@ -60,10 +65,12 @@ impl Frame {
             buf: Vec::new(),
             size: 0,
             entry_type: 0,
+            copy_view_id: String::new(),
             start_lsn: 0,
             max_bytes: 0,
             source_lsn: 0,
             end_scn: 0,
+            zero_padding_before: 0,
         }
     }
 }
@@ -131,16 +138,27 @@ unsafe impl Sync for Service {}
 struct Handler {
     service: cxx::SharedPtr<Service>,
     active: Arc<Dispatches>,
+    shutdown: watch::Receiver<bool>,
 }
 pub struct Writer {
     sender: mpsc::Sender<Result<Frame, Status>>,
+    shutdown: watch::Receiver<bool>,
 }
 impl Writer {
     fn write(&self, frame: Frame) -> bool {
         self.sender.blocking_send(Ok(frame)).is_ok()
     }
     fn cancelled(&self) -> bool {
-        self.sender.is_closed()
+        self.sender.is_closed() || *self.shutdown.borrow()
+    }
+    fn wait_closed(&self) {
+        let mut shutdown = self.shutdown.clone();
+        runtime().block_on(async {
+            tokio::select! {
+                () = self.sender.closed() => {}
+                _ = shutdown.wait_for(|stopped| *stopped) => {}
+            }
+        });
     }
 }
 impl Handler {
@@ -153,9 +171,10 @@ impl Handler {
         let (sender, receiver) = mpsc::channel(2);
         let service = self.service.clone();
         let active = self.active.enter();
+        let shutdown = self.shutdown.clone();
         runtime().spawn_blocking(move || {
             let _active = active;
-            let writer = Writer { sender };
+            let writer = Writer { sender, shutdown };
             let mut completion = Completion::new(method, String::new(), trace.id.clone(), true);
             let error = service.dispatch(method, request, &trace, &writer);
             completion.report.error = error;
@@ -165,6 +184,18 @@ impl Handler {
         });
         ReceiverStream::new(receiver)
     }
+}
+async fn read_unary_frame(
+    stream: &mut ReceiverStream<Result<Frame, Status>>,
+) -> Result<Frame, Status> {
+    let frame = stream
+        .next()
+        .await
+        .ok_or_else(|| Status::internal("missing response"))??;
+    if let Some(result) = stream.next().await {
+        result?;
+    }
+    Ok(frame)
 }
 fn request_trace(metadata: &tonic::metadata::MetadataMap) -> Trace {
     Trace {
@@ -190,6 +221,7 @@ impl StandbyService for Handler {
             Frame {
                 buf: request.buf,
                 size: request.size,
+                copy_view_id: request.copy_view_id,
                 ..Frame::empty()
             },
             trace,
@@ -239,6 +271,7 @@ impl StandbyService for Handler {
             Frame {
                 buf: request.buf,
                 size: request.size,
+                copy_view_id: request.copy_view_id,
                 ..Frame::empty()
             },
             trace,
@@ -263,6 +296,7 @@ impl StandbyService for Handler {
             Frame {
                 buf: request.buf,
                 size: request.size,
+                copy_view_id: request.copy_view_id,
                 ..Frame::empty()
             },
             trace,
@@ -287,6 +321,7 @@ impl StandbyService for Handler {
             Frame {
                 buf: request.buf,
                 size: request.size,
+                copy_view_id: request.copy_view_id,
                 ..Frame::empty()
             },
             trace,
@@ -304,13 +339,7 @@ impl StandbyService for Handler {
     ) -> Result<Response<GetLsViewTabletCountRes>, Status> {
         let trace = request_trace(request.metadata());
         let mut stream = self.stream(Method::get_ls_view_tablet_count, Frame::empty(), trace);
-        let frame = stream
-            .next()
-            .await
-            .ok_or_else(|| Status::internal("missing response"))??;
-        if let Some(result) = stream.next().await {
-            result?;
-        }
+        let frame = read_unary_frame(&mut stream).await?;
         Ok(Response::new(count_response(frame)?))
     }
 
@@ -320,24 +349,18 @@ impl StandbyService for Handler {
     ) -> Result<Response<CheckRestorePreconditionRes>, Status> {
         let trace = request_trace(request.metadata());
         let mut stream = self.stream(Method::check_restore_precondition, Frame::empty(), trace);
-        let frame = stream
-            .next()
-            .await
-            .ok_or_else(|| Status::internal("missing response"))??;
-        if let Some(result) = stream.next().await {
-            result?;
-        }
+        let frame = read_unary_frame(&mut stream).await?;
         Ok(Response::new(precondition_response(frame)?))
     }
 
-    async fn fetch_standby_palf_base_info(
+    async fn fetch_standby_wal_base_info(
         &self,
-        request: Request<FetchStandbyPalfBaseInfoReq>,
-    ) -> Result<Response<FetchStandbyPalfBaseInfoRes>, Status> {
+        request: Request<FetchStandbyWalBaseInfoReq>,
+    ) -> Result<Response<FetchStandbyWalBaseInfoRes>, Status> {
         let trace = request_trace(request.metadata());
         let request = request.into_inner();
         let mut stream = self.stream(
-            Method::fetch_standby_palf_base_info,
+            Method::fetch_standby_wal_base_info,
             Frame {
                 buf: request.buf,
                 size: request.size,
@@ -345,14 +368,8 @@ impl StandbyService for Handler {
             },
             trace,
         );
-        let frame = stream
-            .next()
-            .await
-            .ok_or_else(|| Status::internal("missing response"))??;
-        if let Some(result) = stream.next().await {
-            result?;
-        }
-        Ok(Response::new(FetchStandbyPalfBaseInfoRes {
+        let frame = read_unary_frame(&mut stream).await?;
+        Ok(Response::new(FetchStandbyWalBaseInfoRes {
             buf: frame.buf,
             size: frame.size,
         }))
@@ -379,6 +396,7 @@ impl StandbyService for Handler {
                 size: frame.size,
                 source_lsn: frame.source_lsn,
                 end_scn: frame.end_scn,
+                zero_padding_before: frame.zero_padding_before,
             })
         }))))
     }
@@ -393,17 +411,14 @@ impl StandbyService for Handler {
             boundary_request_frame(request)?,
             trace,
         );
-        let frame = stream
-            .next()
-            .await
-            .ok_or_else(|| Status::internal("missing response"))??;
-        if let Some(result) = stream.next().await {
-            result?;
-        }
+        let frame = read_unary_frame(&mut stream).await?;
         Ok(Response::new(boundary_response(frame)?))
     }
 }
-pub struct ServerHandle(rpc::RpcServer);
+pub struct ServerHandle {
+    server: rpc::RpcServer,
+    shutdown: watch::Sender<bool>,
+}
 fn start_server(
     port: u16,
     tls: bool,
@@ -413,22 +428,31 @@ fn start_server(
         return Err("missing standby service".into());
     }
     let active = Arc::new(Dispatches::default());
+    let (shutdown, stopped) = watch::channel(false);
     let service = StandbyServiceServer::new(Handler {
         service,
         active: active.clone(),
+        shutdown: stopped,
     })
     .max_decoding_message_size(MAX_MESSAGE)
     .max_encoding_message_size(MAX_MESSAGE);
-    Ok(Box::new(ServerHandle(rpc::start_server(
-        port, tls, service, active,
-    )?)))
+    Ok(Box::new(ServerHandle {
+        server: rpc::start_server(port, tls, service, active)?,
+        shutdown,
+    }))
 }
 impl ServerHandle {
     fn stop(&mut self) {
-        self.0.stop();
+        self.shutdown.send_replace(true);
+        self.server.stop();
     }
     fn cert_expire_time(&self) -> i64 {
-        self.0.cert_expire_time()
+        self.server.cert_expire_time()
+    }
+}
+impl Drop for ServerHandle {
+    fn drop(&mut self) {
+        self.stop();
     }
 }
 pub struct ClientStream {
@@ -493,11 +517,12 @@ impl ClientHandle {
         let (sender, receiver) = mpsc::channel(2);
         let task = runtime().spawn(async move {
             let mut completion = completion;
-            let result = rpc::with_timeout(
-                timeout,
-                client_call(channel, method, request, &trace, timeout, &sender),
-            )
-            .await;
+            let call = client_call(channel, method, request, &trace, timeout, &sender);
+            let result = if method == Method::fetch_ls_view {
+                call.await
+            } else {
+                rpc::with_timeout(timeout, call).await
+            };
             completion.report.error = result.as_ref().err().map_or(0, status_error);
             if let Err(status) = result {
                 let _ = sender.send(Err(status)).await;
@@ -532,24 +557,40 @@ async fn client_call(
         .max_encoding_message_size(MAX_MESSAGE);
     match method {
         Method::fetch_ls_view => {
-            let mut request = Request::new(FetchLsViewReq {
+            let request = Request::new(FetchLsViewReq {
                 buf: frame.buf,
                 size: frame.size,
+                copy_view_id: frame.copy_view_id,
             });
-            request.set_timeout(timeout);
-            let mut stream = client.fetch_ls_view(request).await?.into_inner();
-            while let Some(response) = stream.message().await? {
-                if sender
-                    .send(Ok(Frame {
-                        entry_type: response.entry_type,
-                        buf: response.buf,
-                        size: response.size,
-                        ..Frame::empty()
-                    }))
-                    .await
-                    .is_err()
-                {
-                    return Ok(());
+            let lease = rpc::with_timeout(timeout, async {
+                let mut stream = client.fetch_ls_view(request).await?.into_inner();
+                while let Some(response) = stream.message().await? {
+                    let end = response.entry_type == FetchLsViewEntryType::ViewEnd as i32;
+                    if sender
+                        .send(Ok(Frame {
+                            entry_type: response.entry_type,
+                            buf: response.buf,
+                            size: response.size,
+                            ..Frame::empty()
+                        }))
+                        .await
+                        .is_err()
+                    {
+                        return Ok(None);
+                    }
+                    if end {
+                        return Ok(Some(stream));
+                    }
+                }
+                Err(Status::internal("missing LS view end marker"))
+            })
+            .await?;
+            // The listing has a deadline. The view stays live until the copy drops its reader.
+            if let Some(mut stream) = lease {
+                if stream.message().await?.is_some() {
+                    return Err(Status::internal(
+                        "unexpected LS view response after end marker",
+                    ));
                 }
             }
         }
@@ -578,6 +619,7 @@ async fn client_call(
             let mut request = Request::new(FetchTabletSsTableInfoReq {
                 buf: frame.buf,
                 size: frame.size,
+                copy_view_id: frame.copy_view_id,
             });
             request.set_timeout(timeout);
             let mut stream = client
@@ -602,6 +644,7 @@ async fn client_call(
             let mut request = Request::new(FetchSsTableMacroInfoReq {
                 buf: frame.buf,
                 size: frame.size,
+                copy_view_id: frame.copy_view_id,
             });
             request.set_timeout(timeout);
             let mut stream = client.fetch_sstable_macro_info(request).await?.into_inner();
@@ -623,6 +666,7 @@ async fn client_call(
             let mut request = Request::new(FetchMacroBlockReq {
                 buf: frame.buf,
                 size: frame.size,
+                copy_view_id: frame.copy_view_id,
             });
             request.set_timeout(timeout);
             let mut stream = client.fetch_macro_block(request).await?.into_inner();
@@ -667,14 +711,14 @@ async fn client_call(
                 return Ok(());
             }
         }
-        Method::fetch_standby_palf_base_info => {
-            let mut request = Request::new(FetchStandbyPalfBaseInfoReq {
+        Method::fetch_standby_wal_base_info => {
+            let mut request = Request::new(FetchStandbyWalBaseInfoReq {
                 buf: frame.buf,
                 size: frame.size,
             });
             request.set_timeout(timeout);
             let response = client
-                .fetch_standby_palf_base_info(request)
+                .fetch_standby_wal_base_info(request)
                 .await?
                 .into_inner();
             if sender
@@ -703,6 +747,7 @@ async fn client_call(
                         size: response.size,
                         source_lsn: response.source_lsn,
                         end_scn: response.end_scn,
+                        zero_padding_before: response.zero_padding_before,
                         ..Frame::empty()
                     }))
                     .await

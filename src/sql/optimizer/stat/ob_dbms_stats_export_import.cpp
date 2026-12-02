@@ -1232,14 +1232,6 @@ int ObDbmsStatsExportImport::gen_col_sel_str(const ObTableStatParam &param,
   return ret;
 }
 
-int ObDbmsStatsExportImport::convert_bin_hex_raw_to_obj(ObIAllocator &allocator,
-                                                        const ObObj &src_obj,
-                                                        ObObj &dst_obj)
-{
-  int ret = OB_ERR_UNEXPECTED;
-  return ret;
-}
-
 int ObDbmsStatsExportImport::convert_bin_hex_text_to_obj(
     ObExecContext &ctx,
     ObIAllocator &allocator,

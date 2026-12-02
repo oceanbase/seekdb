@@ -53,9 +53,6 @@ namespace occam
 
 struct DefaultAllocator : public ObIAllocator {
   void *alloc(const int64_t size) {
-#ifdef UNITTEST_DEBUG
-    total_alive_num++;
-#endif
     return ob_malloc(size, "OccamThreadPool");
   }
   void* alloc(const int64_t size, const ObMemAttr &attr) override {
@@ -63,14 +60,8 @@ struct DefaultAllocator : public ObIAllocator {
     return alloc(size);
   }
   void free(void *ptr) override {
-#ifdef UNITTEST_DEBUG
-    total_alive_num--;
-#endif
     ob_free(ptr);
   }
-#ifdef UNITTEST_DEBUG
-  int total_alive_num = 0;
-#endif
   static DefaultAllocator &get_default_allocator() {
     static DefaultAllocator default_allocator;
     return default_allocator;

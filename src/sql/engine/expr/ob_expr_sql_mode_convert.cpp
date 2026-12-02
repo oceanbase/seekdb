@@ -43,10 +43,7 @@ int ObExprSqlModeConvert::calc_result_type1(ObExprResType &type,
   UNUSED(type1);
 
   int ret = OB_SUCCESS;
-  type.set_varchar();
-  type.set_default_collation_type();
-  type.set_collation_level(CS_LEVEL_SYSCONST);
-  type.set_length(static_cast<common::ObLength>(OB_MAX_SYS_VAR_VAL_LENGTH));
+  type.set_sysconst_varchar(static_cast<common::ObLength>(OB_MAX_SYS_VAR_VAL_LENGTH));
   return ret;
 }
 

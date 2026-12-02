@@ -738,11 +738,33 @@ int ObDMLService::check_column_type(const ExprFixedArray &dml_row,
     dml_op.get_exec_ctx().set_cur_column_name(&column_name);
     ObExpr *expr = dml_row.at(column_info.projector_index_);
     ObDatum *datum = nullptr;
+    ObExpr *value_expr = nullptr;
+    bool value_evaluated_before = false;
+    if (T_FUN_COLUMN_CONV == expr->type_ && expr->arg_cnt_ > 4) {
+      value_expr = expr->args_[4];
+      value_evaluated_before = !value_expr->is_batch_result()
+          && value_expr->get_eval_info(dml_op.get_eval_ctx()).evaluated_;
+    }
     if (OB_FAIL(expr->eval(dml_op.get_eval_ctx(), datum))) {
       ret = ObDMLService::log_user_error_inner(ret, row_num, column_name, dml_op.get_exec_ctx(),
                                                expr->datum_meta_.type_);
     } else if (OB_ISNULL(datum)) {
       // impossible
+    } else if (datum->is_null()) {
+      // A NULL assignment has no out-of-range diagnostic.
+    } else if (T_FUN_COLUMN_CONV == expr->type_
+               && ob_is_integer_type(expr->datum_meta_.type_)
+               && OB_NOT_NULL(value_expr)
+               && value_expr->get_eval_info(dml_op.get_eval_ctx()).integer_range_warning_
+               && row_num > 0) {
+      if (T_QUESTIONMARK == value_expr->type_
+          || (value_evaluated_before && T_FUN_SYS_CAST == value_expr->type_)) {
+        // A constant assignment can reuse its converted datum across DML rows.
+        // The question mark never reports while evaluating; the cast reported
+        // only when it actually ran. Publish the retained diagnostic once for
+        // this target column and row, without duplicating a fresh conversion.
+        LOG_USER_WARN(OB_DATA_OUT_OF_RANGE, column_name.length(), column_name.ptr(), row_num);
+      }
     } else if (OB_FAIL(check_geometry_type(dml_op.get_eval_ctx(),
                                            dml_row,
                                            column_info,
@@ -1423,7 +1445,8 @@ int ObDMLService::insert_row(const ObDASInsCtDef &ins_ctdef,
                              const DASRuntimeTabletAccess *tablet_access,
                              ObDMLRtCtx &dml_rtctx,
                              const ExprFixedArray &new_row,
-                             ObChunkDatumStore::StoredRow *&stored_row)
+                             ObChunkDatumStore::StoredRow *&stored_row,
+                             bool force_text_embedding)
 {
   int ret = OB_SUCCESS;
   ret = write_row_to_das_op<DAS_OP_TABLE_INSERT>(ins_ctdef,
@@ -1432,7 +1455,8 @@ int ObDMLService::insert_row(const ObDASInsCtDef &ins_ctdef,
                                                  dml_rtctx,
                                                  new_row,
                                                  nullptr,
-                                                 stored_row);
+                                                 stored_row,
+                                                 force_text_embedding);
   return ret;
 }
 
@@ -1506,9 +1530,6 @@ int ObDMLService::split_upd_to_del_and_ins(const ObUpdCtDef &upd_ctdef,
                                            ObChunkDatumStore::StoredRow *&new_row)
 {
   int ret = OB_SUCCESS;
-  if (dml_rtctx.das_ref_.get_parallel_type() == DAS_STREAMING_PARALLEL) {
-    dml_rtctx.das_ref_.get_das_parallel_ctx().set_das_parallel_type(DAS_BLOCKING_PARALLEL);
-  }
   if (OB_LIKELY(old_tablet_access != new_tablet_access && !upd_ctdef.multi_ctdef_->is_enable_row_movement_)) {
     ret = OB_ERR_UPD_CAUSE_PART_CHANGE;
   } else if (OB_ISNULL(upd_rtdef.ddel_rtdef_)) {
@@ -2207,62 +2228,6 @@ int ObDMLService::init_lock_rtdef(ObDMLRtCtx &dml_rtctx,
   return init_das_dml_rtdef(dml_rtctx, lock_ctdef.das_ctdef_, lock_rtdef.das_rtdef_, access_meta);
 }
 
-int ObDMLService::check_agg_task_state(ObDMLRtCtx &dml_rtctx, ObIDASTaskOp *das_op, int64_t row_size, bool &reach_mem_limit)
-{
-  int ret = OB_SUCCESS;
-  ObDasAggregatedTask *agg_task = nullptr;
-  reach_mem_limit = false;
-  int64_t simulate_buffer_size = - EVENT_CALL(EventTable::EN_DAS_SIMULATE_AGG_TASK_BUFF_LIMIT);
-  int64_t buffer_size_limit = das::OB_DAS_TASK_BUFFER_SIZE;
-  if (OB_UNLIKELY(simulate_buffer_size > 0)) {
-    buffer_size_limit = simulate_buffer_size;
-  }
-  if (dml_rtctx.das_ref_.get_parallel_type() != DAS_SERIALIZATION) {
-    if (OB_ISNULL(agg_task = das_op->get_agg_task())) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (FALSE_IT(agg_task->add_mem_used(row_size))) {
-      // do nothing
-    } else if (agg_task->get_mem_used() >= buffer_size_limit) {
-      agg_task->start_status_ = DAS_AGG_TASK_REACH_MEM_LIMIT;
-      reach_mem_limit = true;
-      LOG_TRACE("this agg_task buff is reach memory limit", K(agg_task->get_mem_used()), K(buffer_size_limit));
-    }
-  }
-  return ret;
-}
-
-int ObDMLService::parallel_submit_das_task(ObDMLRtCtx &dml_rtctx, ObDasAggregatedTask *agg_task)
-{
-  int ret = OB_SUCCESS;
-  if (dml_rtctx.das_ref_.get_parallel_type() == DAS_SERIALIZATION) {
-    // not support parallel_submit
-    LOG_TRACE("can't parallel submit", K(dml_rtctx.das_ref_.get_parallel_type()));
-  } else if (dml_rtctx.das_ref_.get_parallel_type() == DAS_STREAMING_PARALLEL) {
-    if (dml_rtctx.das_ref_.get_submitted_task_count() >= dml_rtctx.das_ref_.get_das_dop()) {
-      LOG_INFO("submitted tasks reach dop", "submitted_cnt", dml_rtctx.das_ref_.get_submitted_task_count(),
-          "das_dop", dml_rtctx.das_ref_.get_das_dop());
-    } else if (OB_FAIL(dml_rtctx.das_ref_.parallel_submit_agg_task(agg_task))) {
-    } else {
-      dml_rtctx.add_das_parallel_task_size(agg_task->get_mem_used());
-      dml_rtctx.das_ref_.get_das_parallel_ctx().add_submitted_task_count(1);
-      LOG_TRACE("succeed parallel submit one agg_task", K(agg_task), K(agg_task->get_start_status()),
-              K(dml_rtctx.get_das_task_memory_size()), K(dml_rtctx.get_das_parallel_task_size()));
-    }
-  } else if (dml_rtctx.das_ref_.get_parallel_type() == DAS_BLOCKING_PARALLEL) {
-    // Blocking submission, temporarily not committing, but will wait until there are enough parallel task numbers to truly submit all at once
-    if (dml_rtctx.das_ref_.get_submitted_task_count() >= dml_rtctx.das_ref_.get_das_dop()) {
-      LOG_INFO("submitted tasks reach dop", "submitted_cnt", dml_rtctx.das_ref_.get_submitted_task_count(),
-          "das_dop", dml_rtctx.das_ref_.get_das_dop());
-    } else {
-      dml_rtctx.add_das_parallel_task_size(agg_task->get_mem_used());
-      dml_rtctx.das_ref_.get_das_parallel_ctx().add_submitted_task_count(1);
-      LOG_TRACE("block parallel submit one agg_task", K(agg_task), K(agg_task->get_start_status()),
-              K(dml_rtctx.get_das_task_memory_size()), K(dml_rtctx.get_das_parallel_task_size()));
-    }
-  }
-  return ret;
-}
-
 template <int N>
 int ObDMLService::write_row_to_das_op(const ObDASDMLBaseCtDef &ctdef,
                                       ObDASDMLBaseRtDef &rtdef,
@@ -2270,11 +2235,11 @@ int ObDMLService::write_row_to_das_op(const ObDASDMLBaseCtDef &ctdef,
                                       ObDMLRtCtx &dml_rtctx,
                                       const ExprFixedArray &row,
                                       ObExpr *trans_info_expr,
-                                      ObChunkDatumStore::StoredRow *&stored_row)
+                                      ObChunkDatumStore::StoredRow *&stored_row,
+                                      bool force_text_embedding)
 {
   int ret = OB_SUCCESS;
   bool need_retry = false;
-  bool reach_agg_mem_limit = false;
   bool is_strict_defensive_check = trans_info_expr == nullptr ? false : true;
   typedef typename das_reg::ObDASOpTypeTraits<N>::DASCtDef CtDefType;
   typedef typename das_reg::ObDASOpTypeTraits<N>::DASRtDef RtDefType;
@@ -2285,8 +2250,24 @@ int ObDMLService::write_row_to_das_op(const ObDASDMLBaseCtDef &ctdef,
       ObDASWriteBuffer::DAS_WITH_TRANS_INFO_EXTEND_SIZE : ObDASWriteBuffer::DAS_ROW_DEFAULT_EXTEND_SIZE;
   // 1. find das dml op
   OpType *dml_op = nullptr;
-  if (OB_UNLIKELY(!dml_rtctx.das_ref_.has_das_op(tablet_access, dml_op))) {
-    if (OB_FAIL(dml_rtctx.das_ref_.prepare_das_task(tablet_access, dml_op))) {
+  // One upsert batch can carry both statement text and vectors fetched from
+  // storage. They need different projectors, so they cannot share one task.
+  DasVecDatumKind vec_datum_kind = DAS_VEC_DATUM_TEXT;
+  if (N == DAS_OP_TABLE_INSERT && !force_text_embedding) {
+    bool uses_stored_embedding = ctdef.is_embedded_vec_from_old_row_;
+    if (OB_NOT_NULL(rtdef.related_ctdefs_)) {
+      for (int64_t i = 0; !uses_stored_embedding && i < rtdef.related_ctdefs_->count(); ++i) {
+        const ObDASDMLBaseCtDef *related_ctdef = rtdef.related_ctdefs_->at(i);
+        uses_stored_embedding = OB_NOT_NULL(related_ctdef)
+            && related_ctdef->is_embedded_vec_from_old_row_;
+      }
+    }
+    if (uses_stored_embedding) {
+      vec_datum_kind = DAS_VEC_DATUM_EMBEDDED;
+    }
+  }
+  if (OB_UNLIKELY(!dml_rtctx.das_ref_.has_das_op(tablet_access, dml_op, vec_datum_kind))) {
+    if (OB_FAIL(dml_rtctx.das_ref_.prepare_das_task(tablet_access, dml_op, vec_datum_kind))) {
     } else if (OB_FAIL(dml_op->init_task_info(extend_size))) {
     } else {
       dml_op->set_das_ctdef(static_cast<const CtDefType*>(&ctdef));
@@ -2328,16 +2309,6 @@ int ObDMLService::write_row_to_das_op(const ObDASDMLBaseCtDef &ctdef,
     // do nothing
   } else if (OB_NOT_NULL(trans_info_expr) &&
       OB_FAIL(ObDMLService::add_trans_info_datum(trans_info_expr, dml_rtctx.get_eval_ctx(), stored_row))) {
-  } else if (dml_rtctx.das_ref_.get_parallel_type() != DAS_SERIALIZATION) {
-    // parallel submit
-    if (OB_FAIL(check_agg_task_state(dml_rtctx, dml_op, stored_row->row_size_, reach_agg_mem_limit))) {
-    } else if (!reach_agg_mem_limit) {
-    } else if (OB_FAIL(parallel_submit_das_task(dml_rtctx, dml_op->get_agg_task()))) {
-    } else {
-      dml_rtctx.das_ref_.clear_task_map();
-    }
-  } else {
-    // serialize submit
   }
   return ret;
 }

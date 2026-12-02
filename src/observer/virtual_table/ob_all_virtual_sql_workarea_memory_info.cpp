@@ -17,7 +17,6 @@
 #define USING_LOG_PREFIX SQL_ENG
 
 #include "ob_all_virtual_sql_workarea_memory_info.h"
-#include "share/rc/ob_server_runtime.h"
 
 using namespace oceanbase::common;
 using namespace oceanbase::sql;
@@ -25,7 +24,7 @@ using namespace oceanbase::observer;
 using namespace oceanbase::share;
 
 ObSqlWorkareaMemoryInfoIterator::ObSqlWorkareaMemoryInfoIterator() :
-  memory_info_(), done_(false)
+  memory_info_()
 {}
 
 void ObSqlWorkareaMemoryInfoIterator::destroy()
@@ -39,32 +38,9 @@ void ObSqlWorkareaMemoryInfoIterator::reset()
   done_ = false;
 }
 
-int ObSqlWorkareaMemoryInfoIterator::init()
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(
-          ::oceanbase::share::server_service<::oceanbase::sql::ObSqlMemoryManager>())) {
-    ret = OB_ERR_UNEXPECTED;
-  }
-  return ret;
-}
-
 int ObSqlWorkareaMemoryInfoIterator::get_next_batch_wa_memory_info()
 {
-  int ret = OB_SUCCESS;
-  if (done_) {
-    ret = OB_ITER_END;
-  } else {
-    
-    SERVER_MODULE_SCOPE {
-      ObSqlMemoryManager *sql_mem_mgr = nullptr;
-      sql_mem_mgr = ::oceanbase::share::server_service<::oceanbase::sql::ObSqlMemoryManager>();
-      if (nullptr != sql_mem_mgr && OB_FAIL(sql_mem_mgr->get_workarea_memory_info(memory_info_))) {
-      }
-    }
-    done_ = true;
-  }
-  return ret;
+  return read_workarea_once(&ObSqlMemoryManager::get_workarea_memory_info, memory_info_);
 }
 
 int ObSqlWorkareaMemoryInfoIterator::get_next_wa_memory_info(
@@ -96,27 +72,7 @@ void ObSqlWorkareaMemoryInfo::destroy()
 
 void ObSqlWorkareaMemoryInfo::reset()
 {
-  port_ = 0;
-  ipstr_.reset();
-  iter_.reset();
-  start_to_read_ = false;
-}
-
-int ObSqlWorkareaMemoryInfo::get_server_ip_and_port()
-{
-  int ret = OB_SUCCESS;
-  char ipbuf[common::OB_IP_STR_BUFF];
-  const common::ObAddr &addr = GCTX.self_addr();
-  if (!addr.ip_to_string(ipbuf, sizeof(ipbuf))) {
-    SERVER_LOG(ERROR, "ip to string failed");
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    ipstr_ = ObString::make_string(ipbuf);
-    if (OB_FAIL(ob_write_string(*allocator_, ipstr_, ipstr_))) {
-    }
-    port_ = addr.get_port();
-  }
-  return ret;
+  reset_server_scan(ipstr_, port_, iter_);
 }
 
 int ObSqlWorkareaMemoryInfo::fill_row(
@@ -178,15 +134,7 @@ int ObSqlWorkareaMemoryInfo::fill_row(
 
 int ObSqlWorkareaMemoryInfo::inner_get_next_row(common::ObNewRow *&row)
 {
-  int ret = OB_SUCCESS;
-  if (!start_to_read_) {
-    if (OB_FAIL(iter_.init())) {
-    } else {
-      start_to_read_ = true;
-      if (OB_FAIL(get_server_ip_and_port())) {
-      }
-    }
-  }
+  int ret = init_server_scan(ipstr_, port_, [this]() { return iter_.init(); });
   ObSqlWorkareaCurrentMemoryInfo *memory_info = nullptr;
   if (OB_FAIL(ret)) {
     // do nothing

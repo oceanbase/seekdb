@@ -801,7 +801,6 @@ public:
   static int char_to_filter_type(const ObXpathFilterChar& ch, ObFilterType& type);
   static int pop_char_stack(ObFilterCharPointers& char_stack);
   static int pop_node_stack(ObPathVectorPointers& node_stack, ObPathNode*& top_node); 
-  static int alloc_seek_result(ObIAllocator *allocator, ObPathArgNode* arg, ObSeekResult*& res);
   static int alloc_num_arg(ObMulModeMemCtx *ctx, ObPathArgNode*& arg, ObParserType parser_type, double num);
   static int alloc_boolean_arg(ObMulModeMemCtx *ctx, ObPathArgNode*& arg, ObParserType parser_type, bool ans);
   static int trans_scalar_to_base(ObIAllocator *allocator, ObPathArgNode* arg, ObIMulModeBase*& base);
@@ -921,12 +920,9 @@ public:
   int get_next_node(ObIMulModeBase*& res);
 
   int get_first_node(ObPathNode*& loc);
-  int get_first_axis(ObPathNodeAxis& first_axis);
-  int get_first_seektype(ObSeekType& first_seektype);
   ObIMulModeBase* get_cur_res_parent();
   bool is_first_init() { return !is_open_; }
   bool get_add_ns() {return add_ns_;}
-  void set_add_ns(bool add_ns);
   ObString& get_path_str() { return path_; }
   int close();
   int reset(ObIMulModeBase* doc, ObIAllocator *tmp_allocator);

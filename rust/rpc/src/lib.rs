@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#![cfg(not(target_family = "wasm"))]
+
 use std::{
     collections::VecDeque,
     sync::{Arc, Condvar, Mutex, OnceLock},
@@ -102,7 +104,9 @@ where
         + 'static,
     S::Future: Send + 'static,
 {
-    let mut builder = Server::builder();
+    let mut builder = Server::builder()
+        .http2_keepalive_interval(Some(Duration::from_secs(30)))
+        .http2_keepalive_timeout(Some(Duration::from_secs(10)));
     let cert_expire_time_us = if tls {
         let wallet = Wallet::load()?;
         builder = builder.tls_config(

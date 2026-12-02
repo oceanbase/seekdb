@@ -146,7 +146,7 @@ int ObTransformJoinElimination::do_join_elimination_self_key(ObDMLStmt *stmt,
                                                          equal_sets))) {
   } else if (!can_be_eliminated) {
     /*do nothing*/
-  } else if (OB_FAIL(construct_eliminated_table(stmt, target_table, trans_tables))) {
+  } else if (OB_FAIL(ObTransformUtils::append_transform_table_group(stmt, target_table, trans_tables))) {
   } else if (OB_FAIL(adjust_table_items(stmt, source_table, target_table, stmt_map_info))) {
   } else if (OB_FAIL(trans_table_item(stmt, source_table, target_table))) {
   } else if (OB_FAIL(append(ctx_->equal_param_constraints_, stmt_map_info.equal_param_map_))) {
@@ -771,7 +771,7 @@ int ObTransformJoinElimination::eliminate_outer_join_in_joined_table(ObDMLStmt *
       } else {
         trans_happen = true;
       }
-    } else if (OB_FAIL(construct_eliminated_table(stmt, joined_table->right_table_,
+    } else if (OB_FAIL(ObTransformUtils::append_transform_table_group(stmt, joined_table->right_table_,
                                                   trans_tables))) {
     } else if (OB_FAIL(ObTransformUtils::remove_tables_from_stmt(stmt, joined_table->right_table_,
                                                                  table_ids))) {
@@ -962,7 +962,7 @@ int ObTransformJoinElimination::do_eliminate_left_outer_join(ObDMLStmt *stmt,
     }
 
     if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(construct_eliminated_table(stmt, right_table, trans_tables))) {
+    } else if (OB_FAIL(ObTransformUtils::append_transform_table_group(stmt, right_table, trans_tables))) {
     } else if (OB_FAIL(stmt->remove_table_info(right_table_items))) {
     } else if (OB_FAIL(stmt->replace_relation_exprs(from_exprs, to_exprs))) {
     } else {
@@ -1470,7 +1470,7 @@ int ObTransformJoinElimination::eliminate_semi_join_self_key(ObDMLStmt *stmt,
     } else if (NULL != left_table) {
       OPT_TRACE("eliminate right table", right_table, "with left table", left_table);
       if (OB_FAIL(ObOptimizerUtil::remove_item(stmt->get_semi_infos(), semi_info))) {
-      } else if (OB_FAIL(construct_eliminated_table(stmt, right_table, trans_tables))) {
+      } else if (OB_FAIL(ObTransformUtils::append_transform_table_group(stmt, right_table, trans_tables))) {
       } else if (OB_FAIL(trans_semi_condition_exprs(stmt, semi_info))) {
       } else if (OB_FAIL(adjust_table_items(stmt, left_table, right_table,
                                             stmt_map_info))) {
@@ -1533,7 +1533,7 @@ int ObTransformJoinElimination::eliminate_semi_join_foreign_key(ObDMLStmt *stmt,
                                                           foreign_key_info))) {
     } else if (NULL == left_table || NULL == foreign_key_info) {
       /* do nothing */
-    } else if (OB_FAIL(construct_eliminated_table(stmt, right_table, trans_tables))) {
+    } else if (OB_FAIL(ObTransformUtils::append_transform_table_group(stmt, right_table, trans_tables))) {
     } else if (OB_FAIL(ObOptimizerUtil::remove_item(stmt->get_semi_infos(), semi_info))) {
     } else if (OB_FAIL(trans_semi_condition_exprs(stmt, semi_info))) {
     } else if (OB_FAIL(trans_column_items_foreign_key(stmt, left_table,
@@ -3149,7 +3149,7 @@ int ObTransformJoinElimination::eliminate_candi_tables(ObDMLStmt *stmt,
         } else if (!find) {
           LOG_WARN("can not find one eliminable group, circle elimination may exists");
           break;
-        } else if (OB_FAIL(construct_eliminated_table(stmt, parent, trans_tables))) {
+        } else if (OB_FAIL(ObTransformUtils::append_transform_table_group(stmt, parent, trans_tables))) {
         } else if (OB_FAIL(do_join_elimination_foreign_key(stmt, child, parent, info))) {
         } else if (OB_FAIL(removed_tables.push_back(parent))) {
         } else {
@@ -3425,35 +3425,11 @@ int ObTransformJoinElimination::construct_eliminated_tables(const ObDMLStmt *stm
     for (int64_t i = 0; OB_SUCC(ret) && i < removed_tables.count(); ++i) {
       if (OB_ISNULL(removed_tables.at(i))) {
         ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(construct_eliminated_table(stmt,
+      } else if (OB_FAIL(ObTransformUtils::append_transform_table_group(stmt,
                                                     removed_tables.at(i),
                                                     trans_tables))) {
       }
     }
-  }
-  return ret;
-}
-
-int ObTransformJoinElimination::construct_eliminated_table(const ObDMLStmt *stmt,
-                                                           const TableItem *table,
-                                                           ObIArray<ObSEArray<TableItem *, 4>> &trans_tables)
-{
-  int ret = OB_SUCCESS;
-  ObSEArray<TableItem *, 4> trans_table;
-  if (OB_ISNULL(stmt) || OB_ISNULL(table)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (table->is_joined_table()) {
-    const JoinedTable *joined_table = static_cast<const JoinedTable *>(table);
-    for (int64_t i = 0; OB_SUCC(ret) && i < joined_table->single_table_ids_.count(); ++i) {
-      TableItem *table = stmt->get_table_item_by_id(joined_table->single_table_ids_.at(i));
-      if (OB_ISNULL(table)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(trans_table.push_back(table))) {
-      }
-    }
-  } else if (OB_FAIL(trans_table.push_back(const_cast<TableItem *>(table)))) {
-  }
-  if (OB_SUCC(ret) && OB_FAIL(trans_tables.push_back(trans_table))) {
   }
   return ret;
 }

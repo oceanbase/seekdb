@@ -80,11 +80,7 @@ public:
                      const char *tag, const int64_t tag_len, const ObCipherOpMode mode, char *buf,
                      int64_t &out_len);
   static bool is_valid_cipher_opmode(const ObCipherOpMode opmode);
-  static bool is_need_iv(const ObCipherOpMode opmode);
-  static bool is_need_aead(const ObCipherOpMode opmode);
-  static int get_key_length(const ObCipherOpMode opmode);
   static int64_t get_iv_length(const ObCipherOpMode opmode);
-  static int64_t get_ciphertext_length(const ObCipherOpMode opmode, const int64_t plaintext_len);
 private:
   static bool is_need_padding(const ObCipherOpMode opmode);
 public:
@@ -106,8 +102,7 @@ public:
 
 enum ObHashAlgorithm {
   OB_HASH_INVALID = 0,
-  OB_HASH_MD4,
-  OB_HASH_MD5,
+  OB_HASH_MD5 = 2,
   OB_HASH_SH1,
   OB_HASH_SH224,
   OB_HASH_SH256,

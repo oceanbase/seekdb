@@ -26,6 +26,20 @@ namespace oceanbase
 namespace common
 {
 
+template <typename Array>
+int serialize_counted_pointer_array(const Array &entries, char *buf, const int64_t len, int64_t &pos)
+{
+  int ret = serialization::encode_vi64(buf, len, pos, entries.count());
+  for (int64_t i = 0; OB_SUCC(ret) && i < entries.count(); ++i) {
+    if (OB_ISNULL(entries.at(i))) {
+      ret = OB_ERR_UNEXPECTED;
+    } else {
+      ret = entries.at(i)->serialize(buf, len, pos);
+    }
+  }
+  return ret;
+}
+
 template <typename T>
 struct DefaultItemEncode
 {

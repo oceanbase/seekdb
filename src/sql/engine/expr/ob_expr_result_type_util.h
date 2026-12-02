@@ -102,11 +102,6 @@ public:
                                  const ObExprResType &res_type1,
                                  const ObExprResType &res_type2);
 
-  static int get_remainder_result_type(common::ObObjType &result_type,
-                                 common::ObObjType &result_ob1_type,
-                                 common::ObObjType &result_ob2_type,
-                                 const common::ObObjType type1,
-                                 const common::ObObjType type2);
 
   static int get_arith_result_type(common::ObObjType &result_type,
                                    common::ObObjType &result_ob1_type,

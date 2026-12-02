@@ -139,11 +139,6 @@ int ObMemtableSingleRowReader::check_is_range_scan_(const blocksstable::ObDatumR
               read_info_->get_datum_utils(),
               is_single))) {
   } else {
-    // ObStoreRange store_range;
-    // store_range.set_start_key(new_range_to_scan.get_start_key().get_store_rowkey());
-    // store_range.set_end_key(new_range_to_scan.get_end_key().get_store_rowkey());
-    // store_range.set_border_flag(new_range_to_scan.get_border_flag());
-    // is_range_scan_ = !store_range.is_single_rowkey();
 
     is_range_scan_ = !is_single;
   }
