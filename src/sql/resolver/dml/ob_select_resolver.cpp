@@ -1576,6 +1576,8 @@ struct BoundExpressions {
   int lower(const binding::ExpressionBinding &expression, ObRawExpr *&expr);
   int lower_outer(binding::ExpressionBinding expression, ObRawExpr *&expr);
   int lower_subquery(const binding::ExpressionBinding &expression, ObRawExpr *&expr);
+  int lower_condition_subqueries(const binding::OperationBinding &operation);
+  int lower_condition_subqueries(const binding::ExpressionBinding &value);
   int lower_window(const binding::WindowBinding &window, ObRawExpr *&expr);
   int share(ObRawExpr *&expr);
   int lower_operation(const binding::OperationBinding &operation, ObRawExpr *&expr);
@@ -2249,7 +2251,19 @@ int BoundExpressions::lower_operation(const binding::OperationBinding &operation
     } else {
       CK(type != T_INVALID);
       OZ(lower(operation.right, right));
-      OZ(ObRawExprUtils::build_common_binary_op_expr(*params.expr_factory_, type, left, right, expr));
+      if (OB_SUCC(ret) && type >= T_OP_EQ && type <= T_OP_NE && left->is_exec_param_expr()
+          && right->is_column_ref_expr()) {
+        // The correlated parameter represents a column when the comparison is formed.
+        // set_param_exprs would commute it as a constant after materialization.
+        ObOpRawExpr *comparison = nullptr;
+        OZ(params.expr_factory_->create_raw_expr(type, comparison));
+        OZ(comparison->init_param_exprs(2));
+        OZ(comparison->add_param_expr(left));
+        OZ(comparison->add_param_expr(right));
+        OX(expr = comparison);
+      } else {
+        OZ(ObRawExprUtils::build_common_binary_op_expr(*params.expr_factory_, type, left, right, expr));
+      }
     }
   }
   return ret;
@@ -2362,10 +2376,43 @@ int BoundExpressions::create_aggregate(ObItemType type, size_t first, size_t cou
   return ret;
 }
 
+int BoundExpressions::lower_condition_subqueries(const binding::ExpressionBinding &value)
+{
+  int ret = OB_SUCCESS;
+  if (value.kind == ExpressionKind::Subquery) {
+    ObRawExpr *reference = nullptr;
+    OZ(lower_subquery(value, reference));
+  } else if (value.kind == ExpressionKind::Operation) {
+    CK(value.relation < bound.operations.size());
+    OZ(SMART_CALL(lower_condition_subqueries(bound.operations[value.relation])));
+  }
+  return ret;
+}
+
+int BoundExpressions::lower_condition_subqueries(const binding::OperationBinding &operation)
+{
+  int ret = OB_SUCCESS;
+  OZ(lower_condition_subqueries(operation.left));
+  OZ(lower_condition_subqueries(operation.right));
+  CK(operation.first_operand <= bound.operands.size());
+  CK(operation.operand_count <= bound.operands.size() - operation.first_operand);
+  for (size_t i = 0; OB_SUCC(ret) && i < operation.operand_count; ++i) {
+    OZ(lower_condition_subqueries(bound.operands[operation.first_operand + i]));
+  }
+  return ret;
+}
+
 int BoundExpressions::predicates(const rust::Vec<binding::OperationBinding> &predicates,
                                  ObIArray<ObRawExpr *> &conditions)
 {
   int ret = OB_SUCCESS;
+  // Correlations register outer columns before the condition registers its own columns.
+  if (!bound.subqueries.empty()) {
+    for (const auto &test : predicates) {
+      OZ(lower_condition_subqueries(test));
+      if (OB_FAIL(ret)) { break; }
+    }
+  }
   for (const auto &test : predicates) {
     ObRawExpr *predicate = nullptr;
     ObRawExpr *condition = nullptr;
