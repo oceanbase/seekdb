@@ -1833,9 +1833,10 @@ int BoundExpressions::lower_window(const binding::WindowBinding &window, ObRawEx
   }
   const size_t first = window.first_argument;
   CK(first <= bound.operands.size(), window.argument_count <= bound.operands.size() - first);
-  if (IS_AGGR_FUN(type)) {
+  if (window.aggregation != binding::Aggregation::None) {
     ObAggFunRawExpr *aggregate = nullptr;
-    OZ(create_aggregate(type, first, window.argument_count, window.distinct, aggregate));
+    OZ(create_aggregate(type, first, window.argument_count,
+                        window.aggregation == binding::Aggregation::Distinct, aggregate));
     OX(result->set_agg_expr(aggregate));
   } else {
     for (size_t i = 0; OB_SUCC(ret) && i < window.argument_count; ++i) {
@@ -2204,7 +2205,7 @@ int BoundExpressions::lower_operation(const binding::OperationBinding &operation
     OZ(lower_scalar_cast(operation, params, lower_value, expr));
   } else if (kind == Kind::Case || kind == Kind::ArgumentCase) {
     OZ(lower_case_operation(operation, bound.operands, type, *params.expr_factory_, lower_value, expr));
-  } else if (IS_AGGR_FUN(type)) {
+  } else if (operation.aggregation != binding::Aggregation::None) {
     OZ(lower_aggregate(operation, type, expr));
   } else if (kind == Kind::And || kind == Kind::Or || kind == Kind::Xor || kind == Kind::Row) {
     OZ(lower_nary_operation(operation, bound.operands, type, *params.expr_factory_, lower_value, expr));
@@ -2318,7 +2319,7 @@ int BoundExpressions::lower_aggregate(const binding::OperationBinding &operation
   ObAggFunRawExpr *aggregate = nullptr;
   CK(stmt.is_select_stmt());
   OZ(create_aggregate(type, operation.first_operand, operation.operand_count,
-                      operation.distinct, aggregate));
+                      operation.aggregation == binding::Aggregation::Distinct, aggregate));
   OZ(static_cast<ObSelectResolver &>(resolver).add_aggr_expr(aggregate));
   OX(expr = aggregate);
   return ret;

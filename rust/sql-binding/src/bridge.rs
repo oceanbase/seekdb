@@ -430,13 +430,15 @@ mod ffi {
         frame: WindowFrame,
     }
 
+    enum Aggregation { None, All, Distinct }
+
     struct WindowBinding {
         function: OperationKind,
         frame: WindowFrame,
         frame_written: bool,
         from_first: bool,
         ignore_nulls: bool,
-        distinct: bool,
+        aggregation: Aggregation,
         start_interval_unit: FrameIntervalUnit,
         end_interval_unit: FrameIntervalUnit,
         argument_count: usize,
@@ -675,7 +677,7 @@ mod ffi {
 
     struct OperationBinding {
         kind: OperationKind,
-        distinct: bool,
+        aggregation: Aggregation,
         cast_collation: u16,
         cast_accuracy: u32,
         left: ExpressionBinding,
@@ -1030,6 +1032,12 @@ fn bind_partitions(nodes: &[sql_parser::Node], table: &ffi::TableSchemaReader) -
         Err((failed_name, error)) => ffi::PartitionBinding {
             names: Vec::new(), ids: Vec::new(), error, failed_name,
         },
+    }
+}
+
+impl ffi::Aggregation {
+    fn from_distinct(distinct: bool) -> Self {
+        if distinct { Self::Distinct } else { Self::All }
     }
 }
 
@@ -2336,7 +2344,10 @@ impl EncodedExpressions {
             argument_count,
             from_first: window.from_first,
             ignore_nulls: window.ignore_nulls,
-            distinct: window.distinct,
+            aggregation: match window.function {
+                crate::WindowFunction::Aggregate(_) => ffi::Aggregation::from_distinct(window.distinct),
+                _ => ffi::Aggregation::None,
+            },
             start_interval_unit: interval_units[0],
             end_interval_unit: interval_units[1],
             first_argument,
@@ -2594,7 +2605,7 @@ impl EncodedExpressions {
                 self.has_aggregate = true;
                 let kind = Self::aggregate_operation(aggregate.function);
                 let mut binding = self.operation(kind, Expression::Null, Expression::Null, aggregate.arguments);
-                binding.distinct = aggregate.distinct;
+                binding.aggregation = ffi::Aggregation::from_distinct(aggregate.distinct);
                 return self.push_operation(binding);
             }
             Expression::Window(window) => {
@@ -2695,7 +2706,7 @@ impl EncodedExpressions {
         let first_operand = self.push_operands(extra);
         ffi::OperationBinding {
             kind,
-            distinct: false,
+            aggregation: ffi::Aggregation::None,
             cast_collation: 0,
             cast_accuracy: 0,
             left,
