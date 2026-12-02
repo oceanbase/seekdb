@@ -18,6 +18,7 @@ mod bridge;
 mod case;
 pub mod catalog;
 mod cte;
+mod delete;
 mod grouping;
 mod insert;
 mod lock;
@@ -46,6 +47,7 @@ use std::{
 };
 
 use catalog::{CatalogSnapshot, Column, ColumnType, RelationLookup, TableName};
+pub use delete::BoundDelete;
 pub use cte::{BoundCommonTable, CommonTableRef};
 use cte::CteScope;
 use sql_parser::{expression::CastTarget, query::NamedTable, Node, NodeKind, ParameterEffects};
@@ -101,6 +103,8 @@ pub struct QueryContext<'a> {
     pub allow_inserted_values: bool,
     pub allow_into: bool,
     pub allow_found_rows: bool,
+    /// The query is defining a view and uses view expression rules.
+    pub view_definition: bool,
     pub values_target: &'a [ValuesTargetColumn<'a>],
     pub connection_collation: u16,
     pub cast_default_collation: u16,
@@ -128,6 +132,7 @@ impl Default for QueryContext<'_> {
             allow_inserted_values: false,
             allow_into: true,
             allow_found_rows: true,
+            view_definition: false,
             values_target: &[],
             connection_collation: 45,
             cast_default_collation: 45,
@@ -149,15 +154,15 @@ pub struct StatementContext<'a> {
 
 pub enum BoundStatement<'sql, E> {
     Query(BoundQuery<'sql>),
-    Delete(BoundDelete<'sql>),
+    Delete(BoundDelete<'sql, E>),
     Insert(BoundInsert<'sql, E>),
     Update(BoundUpdate<'sql, E>),
 }
 
-pub struct BoundDelete<'sql> {
-    pub relation: BoundRelation<'sql>,
-    pub filter: Vec<Predicate>,
-    pub tail: BoundTail,
+pub struct BoundWriteFrom<'sql> {
+    pub relations: Vec<BoundRelation<'sql>>,
+    pub sources: Sources,
+    pub subqueries: Vec<BoundQuery<'sql>>,
 }
 
 pub struct BoundQuery<'sql> {
@@ -348,12 +353,14 @@ pub enum BindError<CatalogError> {
     RecursiveView { database: Vec<u8>, name: Vec<u8> },
     InvalidSourceSpan,
     MissingParameter,
+    ViewVariable,
     NoDatabase,
     SafeUpdatesRequiresFilter,
     MissingTable { database: Vec<u8>, name: Vec<u8> },
     UnknownColumn(Vec<u8>, ColumnScope),
     AmbiguousColumn(Vec<u8>, ColumnScope),
     DuplicateTable(Vec<u8>),
+    UnknownDeleteTarget(Vec<u8>),
     DuplicateWriteColumn(Vec<u8>),
     DuplicateDerivedColumn(Vec<u8>),
     DerivedColumnCount,
@@ -394,7 +401,7 @@ pub fn bind_statement<'sql, C: CatalogSnapshot + ParameterFacts>(
         NodeKind::Select => bind_query(syntax, original_sql, context.query, catalog)
             .map(|query| query.map(BoundStatement::Query)),
         NodeKind::Delete => {
-            bind_delete(syntax, original_sql, context, catalog).map(|delete| delete.map(BoundStatement::Delete))
+            delete::bind_delete(syntax, original_sql, context, catalog).map(|delete| delete.map(BoundStatement::Delete))
         }
         NodeKind::Insert => insert::bind_insert(syntax, original_sql, context.query, catalog)
             .map(|insert| insert.map(BoundStatement::Insert)),
@@ -402,62 +409,6 @@ pub fn bind_statement<'sql, C: CatalogSnapshot + ParameterFacts>(
             .map(|update| update.map(BoundStatement::Update)),
         _ => Ok(None),
     }
-}
-
-fn bind_delete<'sql, C: CatalogSnapshot + ParameterFacts>(
-    syntax: &'sql Node,
-    original_sql: &'sql [u8],
-    context: StatementContext<'sql>,
-    catalog: &C,
-) -> Result<Option<BoundDelete<'sql>>, BindError<C::Error>> {
-    let Some(delete) = syntax.simple_delete() else {
-        return Ok(None);
-    };
-    let Some(filter) = Conditions::read(delete.filter(), context.query) else {
-        return Ok(None);
-    };
-    let Some(tail) = tail::TailInput::read(
-        delete.order(),
-        delete.limit(),
-        context.query,
-        tail::TailScope::Write,
-    ) else {
-        return Ok(None);
-    };
-    let Some(target) = bind_write_target(delete.target, original_sql, context.query, catalog)? else {
-        return Ok(None);
-    };
-    if target.has_triggers {
-        return Ok(None);
-    }
-    let is_view = matches!(target.relation, BoundRelation::View { .. });
-    let namespace = Namespace::from_tables(std::slice::from_ref(&target));
-    let has_column_filter = filter.references_column();
-    let filter = filter.bind(&namespace, context.query, ColumnScope::Where, catalog);
-    // The host checks view deletability before reporting errors in WHERE and ORDER BY.
-    if is_view && matches!(filter, Err(BindError::UnknownColumn(..) | BindError::AmbiguousColumn(..))) {
-        return Ok(None);
-    }
-    let Some(filter) = filter? else {
-        return Ok(None);
-    };
-    let tail = tail.bind(&namespace, context.query, catalog);
-    if is_view && matches!(tail, Err(BindError::UnknownColumn(..) | BindError::AmbiguousColumn(..))) {
-        return Ok(None);
-    }
-    let Some(tail) = tail? else {
-        return Ok(None);
-    };
-    if !is_view && context.safe_updates
-        && (filter.is_empty() || (tail.limit.is_some() && !has_column_filter))
-    {
-        return Err(BindError::SafeUpdatesRequiresFilter);
-    }
-    Ok(Some(BoundDelete {
-        relation: target.relation,
-        filter,
-        tail,
-    }))
 }
 
 /// Binds a query using the original SQL for field names.
@@ -868,6 +819,84 @@ struct SourceName<'sql> {
     database_explicit: bool,
 }
 
+#[derive(Default)]
+struct WriteScope<'sql> {
+    deferred_child_checks: Cell<bool>,
+    subqueries: RefCell<Vec<BoundQuery<'sql>>>,
+}
+
+impl<'sql> WriteScope<'sql> {
+    fn frame(&self, original_sql: &'sql [u8], context: QueryContext<'sql>) -> namespace::QueryScope<'_, 'sql> {
+        namespace::QueryScope {
+            original_sql,
+            depth: 0,
+            deferred_child_checks: &self.deferred_child_checks,
+            parent: None,
+            ctes: None,
+            subqueries: &self.subqueries,
+            view: ViewScope::root(context.view_definitions),
+        }
+    }
+}
+
+impl<'sql> BoundFrom<'sql> {
+    fn write_namespace<'scope>(&'scope self, frame: namespace::QueryScope<'scope, 'sql>) -> Namespace<'scope, 'sql> {
+        Namespace {
+            rows: self.row.as_ref().map(|row| [row.columns.as_slice(), &[]]),
+            full_keys: self.row.as_ref().map_or(&[], |row| row.full_keys.as_slice()),
+            query: Some(frame),
+            ..Namespace::from_tables(&self.scope)
+        }
+    }
+
+    fn into_write_from(self, subqueries: Vec<BoundQuery<'sql>>) -> BoundWriteFrom<'sql> {
+        BoundWriteFrom {
+            relations: self.scope.into_iter().map(|table| table.relation).collect(),
+            sources: self.sources,
+            subqueries,
+        }
+    }
+}
+
+fn bind_write_from<'sql, C: BindingCatalog>(
+    sources: &'sql [Node],
+    frame: namespace::QueryScope<'_, 'sql>,
+    context: QueryContext<'sql>,
+    catalog: &C,
+) -> Result<Option<BoundFrom<'sql>>, BindError<C::Error>> {
+    let named = match sources {
+        [source] => source.as_named_table(),
+        _ => None,
+    };
+    if let Some(target) = named {
+        return Ok(bind_write_target(target, frame.original_sql, context, catalog)?
+            .filter(|table| !table.has_triggers)
+            .map(|table| BoundFrom {
+                scope: vec![table],
+                sources: Sources { nodes: Vec::new(), roots: Vec::new() },
+                row: None,
+            }));
+    }
+    let Some(input) = SourceInput::read(sources, context) else {
+        return Ok(None);
+    };
+    let result = input.bind(frame, context, catalog);
+    if frame.deferred_child_checks.get() {
+        return Ok(None);
+    }
+    Ok(result?.filter(|from| {
+        !from.scope.is_empty() && !from.scope.iter().any(|table| table.has_triggers)
+    }))
+}
+
+fn bound_write_target(relation: &BoundRelation<'_>) -> bool {
+    match relation {
+        BoundRelation::Table(_) => true,
+        BoundRelation::View { query, .. } => view::has_write_sources(query),
+        _ => false,
+    }
+}
+
 fn bind_write_target<'sql, C: BindingCatalog>(
     target: NamedTable<'sql>,
     original_sql: &'sql [u8],
@@ -1069,6 +1098,13 @@ fn qualified_name(path: &[Node], lowercase: usize) -> Vec<u8> {
 }
 
 impl BoundRelation<'_> {
+    fn named_table(&self) -> Option<&BoundTable<'_>> {
+        match self {
+            Self::Table(table) | Self::View { table, .. } => Some(table),
+            _ => None,
+        }
+    }
+
     fn database(&self) -> &[u8] {
         match self {
             Self::Table(table) | Self::View { table, .. } => &table.database,

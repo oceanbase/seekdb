@@ -37,6 +37,10 @@ namespace binding {
 class CatalogReader;
 struct StatementBinding;
 struct TableBinding;
+struct BoundExpressions;
+struct DerivedBinding;
+struct OuterScope;
+struct CteScope;
 }
 
 static char *str_to_lower(char *pszBuf, int64_t length);
@@ -331,6 +335,14 @@ public:
   int lower_stored_column(const TableItem &table, const share::schema::ObColumnSchemaV2 &column,
                           ObDMLStmt &stmt, ObRawExpr *&expr);
   int lower_derived_column(const TableItem &table, uint64_t ordinal, ObRawExpr *&expr);
+  int lower_bound_query_relation(const binding::DerivedBinding &bound,
+                                 const binding::CatalogReader &catalog,
+                                 const binding::OuterScope *outer,
+                                 const binding::CteScope *ctes,
+                                 const ObString *cte_name, ObSelectStmt *&query);
+  int lower_bound_sources(binding::BoundExpressions &expressions, bool register_namespace);
+  int lower_write_sources(const binding::StatementBinding &bound, const binding::CatalogReader &catalog,
+                          ObIArray<ObRawExpr *> &coalesced);
   int lower_bound_view_relation(const binding::TableBinding &relation,
                                 const binding::StatementBinding &bound,
                                 const binding::CatalogReader &catalog,

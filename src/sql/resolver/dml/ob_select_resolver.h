@@ -139,11 +139,6 @@ protected:
                       const binding::CteScope *ctes, const binding::CteDeclaration *cte);
   int lower_bound_values(binding::BoundExpressions &expressions);
   int lower_bound_output_target(const binding::StatementBinding &bound);
-  int lower_bound_query_relation(const binding::DerivedBinding &bound,
-                                 const binding::CatalogReader &catalog,
-                                 const binding::OuterScope *outer,
-                                 const binding::CteScope *ctes,
-                                 const ObString *cte_name, ObSelectStmt *&query);
   friend class ObDMLResolver;
   friend struct binding::BoundExpressions;
   virtual int check_special_join_table(const TableItem &join_table, bool is_left_child, peg::JoinKind join_type) override;

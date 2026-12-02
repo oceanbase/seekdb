@@ -97,7 +97,8 @@ impl<'sql> TailInput<'sql> {
                     OrderInput::Position(literal.integer as i32)
                 }
                 Some(literal)
-                    if literal.kind == LiteralKind::Placeholder && scope == TailScope::Select =>
+                    if literal.kind == LiteralKind::Placeholder
+                        && scope == TailScope::Select && !context.view_definition =>
                 {
                     match context.order_parameter {
                         OrderParameter::Unsupported => return None,
@@ -126,7 +127,8 @@ impl<'sql> TailInput<'sql> {
                     node.kind(),
                     NodeKind::Int | NodeKind::Uint | NodeKind::Parameter
                 )
-                .then(|| OperandInput::read(node, context))
+                // LIMIT/OFFSET use the host's limit expression context, which permits markers.
+                .then(|| OperandInput::read(node, QueryContext { view_definition: false, ..context }))
                 .flatten()
             };
             let offset = match limit.offset {

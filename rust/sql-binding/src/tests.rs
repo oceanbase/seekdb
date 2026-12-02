@@ -25,6 +25,43 @@ use std::convert::Infallible;
 struct TestCatalog;
 
 #[test]
+fn view_binding_checks_parameter_and_variable_uses_in_resolution_order() {
+    let context = QueryContext { view_definition: true, ..QueryContext::default() };
+    for sql in [
+        b"SELECT ?".as_slice(),
+        b"SELECT EXISTS(SELECT ?)",
+        b"SELECT @value",
+        b"SELECT @@sql_mode",
+        b"SELECT ? AS value, missing FROM db.tab",
+        b"SELECT id FROM db.tab ORDER BY ?",
+    ] {
+        let parsed = parse_query(sql);
+        assert!(matches!(
+            bind_query(parsed.root(), sql, context, &TestCatalog),
+            Err(BindError::ViewVariable)
+        ), "{}", String::from_utf8_lossy(sql));
+    }
+
+    let sql = b"SELECT missing, ? FROM db.tab";
+    let parsed = parse_query(sql);
+    assert!(matches!(
+        bind_query(parsed.root(), sql, context, &TestCatalog),
+        Err(BindError::UnknownColumn(name, ColumnScope::FieldList)) if name == b"missing"
+    ));
+
+    let sql = b"SELECT '?' AS spelling LIMIT ?";
+    let parsed = parse_query(sql);
+    let bound = bind_query(parsed.root(), sql, context, &TestCatalog).unwrap().unwrap();
+    assert!(matches!(bound.projection[0].expression, Expression::Literal(_)));
+    assert!(matches!(bound.limit.unwrap().count.expression, Expression::Parameter(_)));
+
+    let sql = b"SELECT ?";
+    let parsed = parse_query(sql);
+    let bound = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog).unwrap().unwrap();
+    assert!(matches!(bound.projection[0].expression, Expression::Parameter(_)));
+}
+
+#[test]
 fn stored_views_bind_in_their_own_scope_and_reject_cycles() {
     struct ViewCatalog;
 
@@ -580,15 +617,62 @@ fn unfiltered_delete_honors_safe_updates() {
     assert!(matches!(
         bind(false),
         Ok(Some(BoundStatement::Delete(BoundDelete {
-            relation: BoundRelation::Table(BoundTable {
-                id: 910,
-                version: 13,
-                ..
-            }),
-            filter,
+            from,
+            filter: Ok(Some(filter)),
             ..
         }))) if filter.is_empty()
+            && matches!(&from.relations[..], [BoundRelation::Table(BoundTable { id: 910, version: 13, .. })])
     ));
+}
+
+#[test]
+fn multi_delete_uses_the_default_database_for_physical_names_only() {
+    struct MultiDatabaseCatalog;
+
+    impl CatalogSnapshot for MultiDatabaseCatalog {
+        type Error = Infallible;
+
+        fn read_tables(&self, names: &[TableName<'_>]) -> Vec<Result<RelationLookup, Self::Error>> {
+            names.iter().map(|name| {
+                let mut table = test_table(TableName { database: b"db", name: name.name });
+                if let RelationLookup::Table(table) = &mut table {
+                    table.id = if name.database == b"db" { 910 } else { 912 };
+                }
+                Ok(table)
+            }).collect()
+        }
+    }
+
+    impl ParameterFacts for MultiDatabaseCatalog {
+        fn parameter(&self, index: usize) -> ParameterLookup {
+            TestCatalog.parameter(index)
+        }
+
+        fn projection_template(&self, projection: &Node) -> Option<ProjectionTemplate> {
+            TestCatalog.projection_template(projection)
+        }
+    }
+
+    fn bind<'sql>(sql: &'sql [u8], parsed: &'sql Parsed)
+        -> Result<Option<BoundStatement<'sql, Infallible>>, BindError<Infallible>>
+    {
+        bind_statement(
+            parsed.root(), sql,
+            StatementContext {
+                query: QueryContext { default_database: b"db", ..QueryContext::default() },
+                safe_updates: false,
+            },
+            &MultiDatabaseCatalog,
+        )
+    }
+    let sql = b"DELETE tab FROM other.tab,db.tab WHERE 1=1";
+    let parsed = parse_query(sql);
+    assert!(matches!(bind(sql, &parsed), Ok(Some(BoundStatement::Delete(delete)))
+        if delete.targets == [RelationId(1)]));
+
+    let sql = b"DELETE x FROM db.tab x,other.tab x WHERE 1=1";
+    let parsed = parse_query(sql);
+    assert!(matches!(bind(sql, &parsed), Err(BindError::UnknownDeleteTarget(name)) if name == b"x"));
 }
 
 #[test]
@@ -1060,7 +1144,7 @@ fn update_binds_ordered_assignments_before_filter_diagnostics() {
     let BoundStatement::Update(update) = statement else {
         panic!("expected update binding");
     };
-    assert!(matches!(update.relation, BoundRelation::Table(table) if table.alias == Some(&b"t"[..])));
+    assert!(matches!(&update.from.relations[..], [BoundRelation::Table(table)] if table.alias == Some(&b"t"[..])));
     assert!(!update.assignments[0].rejects_generated_write());
     assert!(update.assignments[1].rejects_generated_write());
     assert!(matches!(

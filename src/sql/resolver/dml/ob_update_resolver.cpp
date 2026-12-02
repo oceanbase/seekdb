@@ -44,6 +44,7 @@ int ObUpdateResolver::resolve(const peg::Node &query)
   const bool allow_views = session_info_ != nullptr && !session_info_->is_table_name_hidden();
   binding::CatalogReader catalog(params_, schemas, true, allow_views);
   binding::StatementBinding bound;
+  ObSEArray<ObRawExpr *, 4> coalesced;
   bool bound_in_rust = false;
   if (query.kind() != peg::NodeKind::Update || OB_ISNULL(session_info_)) {
     ret = OB_ERR_UNEXPECTED;
@@ -69,13 +70,20 @@ int ObUpdateResolver::resolve(const peg::Node &query)
     OZ(binding::bind(query, params_, false, catalog, bound));
     if (OB_SUCC(ret) && bound.diagnostic.status == binding::BindStatus::Bound) {
       bound_in_rust = true;
-      TableItem *target = nullptr;
-      const uint64_t occurrence_id = generate_table_id();
-      OZ(binding::lower_write_relation(bound, catalog, occurrence_id, *update_stmt, params_, *this, target));
-      OZ(column_namespace_checker_.add_reference_table(target));
-      OZ(update_stmt->add_from_item(occurrence_id, false));
-      if (OB_SUCC(ret) && target->is_view_table_) {
-        OZ(check_need_fired_trigger(target));
+      if (bound.sources.empty()) {
+        TableItem *target = nullptr;
+        const uint64_t occurrence_id = generate_table_id();
+        OZ(binding::lower_write_relation(bound, catalog, occurrence_id, *update_stmt, params_, *this, target));
+        OZ(column_namespace_checker_.add_reference_table(target));
+        OZ(update_stmt->add_from_item(occurrence_id, false));
+        if (OB_SUCC(ret) && target->is_view_table_) {
+          OZ(check_need_fired_trigger(target));
+        }
+      } else {
+        OZ(lower_write_sources(bound, catalog, coalesced));
+        for (int64_t i = 0; OB_SUCC(ret) && i < update_stmt->get_from_item_size(); ++i) {
+          OZ(check_need_fired_trigger(update_stmt->get_table_item(update_stmt->get_from_item(i))));
+        }
       }
     } else if (OB_SUCC(ret) && bound.diagnostic.status != binding::BindStatus::Unsupported) {
       ret = binding::report_error(bound.diagnostic);
@@ -91,12 +99,12 @@ int ObUpdateResolver::resolve(const peg::Node &query)
     if (bound_in_rust) {
       ObSEArray<ObColumnRefRawExpr *, 8> columns;
       ObSEArray<ObRawExpr *, 8> values;
-      OZ(binding::lower_assignments(bound, bound.assignments, catalog, *update_stmt, params_, *this, columns, values));
+      OZ(binding::lower_assignments(bound, bound.assignments, catalog, *update_stmt, params_, *this,
+                                   columns, values, nullptr, &coalesced));
       for (int64_t i = 0; OB_SUCC(ret) && i < columns.count(); ++i) {
         OZ(prepare_assignment_parameter(*columns.at(i), *values.at(i)));
       }
-      OZ(apply_assignments(columns, values, tables_assign, current_scope_, &bound.assignments,
-                           binding::view_definition(bound, 0)));
+      OZ(apply_assignments(columns, values, tables_assign, current_scope_, &bound.assignments, &bound));
     } else {
       OZ(resolve_assignments(peg::query_assignments(query), tables_assign, current_scope_));
     }
@@ -147,7 +155,7 @@ int ObUpdateResolver::resolve(const peg::Node &query)
     if (OB_SUCC(ret) && bound_in_rust && bound.filter_diagnostic.status == binding::BindStatus::Bound) {
       if (!bound.filter.empty()) {
         current_scope_ = T_WHERE_SCOPE;
-        OZ(binding::lower_filter(bound, catalog, *update_stmt, params_, *this));
+        OZ(binding::lower_filter(bound, catalog, *update_stmt, params_, *this, &coalesced));
       }
     } else if (OB_SUCC(ret) && bound_in_rust &&
                bound.filter_diagnostic.status != binding::BindStatus::Unsupported) {
@@ -164,7 +172,7 @@ int ObUpdateResolver::resolve(const peg::Node &query)
     if (!bound.order.empty()) {
       current_scope_ = T_ORDER_SCOPE;
     }
-    OZ(binding::lower_write_tail(bound, catalog, *update_stmt, params_, *this));
+    OZ(binding::lower_write_tail(bound, catalog, *update_stmt, params_, *this, &coalesced));
   } else if (OB_SUCC(ret) && bound_in_rust &&
              bound.tail_diagnostic.status != binding::BindStatus::Unsupported) {
     ret = binding::report_error(bound.tail_diagnostic);

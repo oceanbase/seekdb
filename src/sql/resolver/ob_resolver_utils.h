@@ -315,6 +315,9 @@ public:
                                          ObRawExprFactory &expr_factory,
                                          int64_t &prepare_param_count,
                                          ObRawExpr *&expr);
+  static int register_dynamic_sql_parameter(ExternalParams &params,
+                                            ObConstRawExpr &expr,
+                                            int64_t &prepare_param_count);
 
   static int revert_external_param_info(ExternalParams &param_info,
                                         ObRawExprFactory &expr_factory,

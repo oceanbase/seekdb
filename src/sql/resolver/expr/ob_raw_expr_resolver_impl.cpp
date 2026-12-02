@@ -1215,20 +1215,8 @@ int ObRawExprResolverImpl::process_datatype_or_questionmark(const peg::Node &nod
           if (NULL == ctx_.external_param_info_) {
             /*do nothing...*/
           } else if (ctx_.is_for_dynamic_sql_ && OB_NOT_NULL(session_info->get_pl_context())){
-            // PL dynamic SQL already prepares question marks in the parse stage.
-            bool need_save = true;
-            for (int64_t i = 0; OB_SUCC(ret) && i < ctx_.external_param_info_->count(); ++i) {
-              CK (OB_NOT_NULL(ctx_.external_param_info_->at(i).element<0>()));
-              if (OB_SUCC(ret)
-                  && ctx_.external_param_info_->at(i).element<0>()->same_as(*c_expr)) {
-                need_save = false;
-                break;
-              }
-            }
-            if (OB_SUCC(ret) && need_save) {
-              OZ (ctx_.external_param_info_->push_back(ExternalParamInfo(c_expr, c_expr, 1)));
-              OX (ctx_.prepare_param_count_++);
-            }
+            OZ (ObResolverUtils::register_dynamic_sql_parameter(
+                *ctx_.external_param_info_, *c_expr, ctx_.prepare_param_count_));
           } else {
             // prepare stmt does not need type, only need to count the number of ?
             if (OB_SUCC(ret) && nullptr != ctx_.secondary_namespace_) {

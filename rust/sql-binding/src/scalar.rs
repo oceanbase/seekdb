@@ -16,7 +16,7 @@ use std::borrow::Cow;
 
 use sql_types::{IntegerType::{Signed, Unsigned}, IntegerWidth::{Bits8, Bits64}};
 use sql_parser::expression::{CastTarget, StringCastKind, TemporalCastKind};
-use sql_parser::{BinaryOperator, LiteralKind, Node, ParameterLoweringKind};
+use sql_parser::{BinaryOperator, LiteralKind, Node, NodeKind, ParameterLoweringKind};
 
 use crate::aggregate::AggregateInput;
 use crate::case::CaseInput;
@@ -41,6 +41,7 @@ pub(crate) enum OperandInput<'sql> {
     Constant(Expression),
     TemporalLiteral(TemporalKind, &'sql [u8]),
     Parameter(usize),
+    ViewVariable,
     Arithmetic(ArithmeticOperator, Box<[Self; 2]>),
     Bitwise(BitwiseOperator, Box<[Self]>),
     Cast { value: Box<Self>, target: CastTarget, charset: &'sql [u8] },
@@ -79,6 +80,14 @@ impl<'sql> OperandInput<'sql> {
         arithmetic_precision: bool,
         depth: usize,
     ) -> Option<Self> {
+        if context.view_definition
+            && matches!(
+                node.kind(),
+                NodeKind::Parameter | NodeKind::GetUserVariable | NodeKind::SystemVariable
+            )
+        {
+            return Some(Self::ViewVariable);
+        }
         if let Some(binding) = context
             .parameterization
             .and_then(|effects| effects.literal_binding(node))
@@ -314,6 +323,7 @@ impl<'sql> OperandInput<'sql> {
                 };
                 Expression::Parameter(parameter)
             }
+            Self::ViewVariable => return Err(BindError::ViewVariable),
             Self::Arithmetic(operator, operands) => {
                 let [left, right] = &**operands;
                 let Some(left) = left.bind(scope, context, location, parameters)? else {

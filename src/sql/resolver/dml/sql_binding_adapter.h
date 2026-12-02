@@ -86,17 +86,20 @@ int lower_column(uint64_t column_id, const share::schema::ObTableSchema &schema,
 
 int lower_filter(const StatementBinding &result, const CatalogReader &catalog,
                  ObDMLStmt &stmt, ObResolverParams &params,
-                 ObDMLResolver &resolver);
+                 ObDMLResolver &resolver,
+                 const common::ObIArray<ObRawExpr *> *coalesced = nullptr);
 
 int lower_write_tail(const StatementBinding &result, const CatalogReader &catalog,
-                     ObDMLStmt &stmt, ObResolverParams &params, ObDMLResolver &resolver);
+                     ObDMLStmt &stmt, ObResolverParams &params, ObDMLResolver &resolver,
+                     const common::ObIArray<ObRawExpr *> *coalesced = nullptr);
 
 int lower_assignments(const StatementBinding &result, const rust::Vec<AssignmentBinding> &assignments,
                       const CatalogReader &catalog,
                       ObDMLStmt &stmt, ObResolverParams &params, ObDMLResolver &resolver,
                       common::ObIArray<ObColumnRefRawExpr *> &targets,
                       common::ObIArray<ObRawExpr *> &values,
-                      const common::ObIArray<ObRawExpr *> *source_columns = nullptr);
+                      const common::ObIArray<ObRawExpr *> *source_columns = nullptr,
+                      const common::ObIArray<ObRawExpr *> *coalesced = nullptr);
 
 void apply_scalar_parameter(const common::ObObjParam &value, bool binary_protocol,
                             const ObSQLSessionInfo &session, ObConstRawExpr &expr);

@@ -32,6 +32,8 @@ public:
   virtual int resolve(const peg::Node &query);
   ObDeleteStmt *get_delete_stmt() { return static_cast<ObDeleteStmt*>(stmt_); }
 private:
+  int lower_bound_delete_targets(const binding::StatementBinding &bound, const binding::CatalogReader &catalog,
+                                  ObIArray<ObRawExpr *> &coalesced, bool &view_target);
   int resolve_table_list(const peg::Node &query, bool &is_multi_table_delete);
   int generate_delete_table_info(const TableItem &table_item);
   int check_multi_delete_table_conflict();

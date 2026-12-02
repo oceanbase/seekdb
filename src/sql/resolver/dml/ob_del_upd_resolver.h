@@ -67,7 +67,7 @@ protected:
                         common::ObIArray<ObTableAssignment> &table_assigns,
                         ObStmtScope scope,
                         const rust::Vec<binding::AssignmentBinding> *bound = nullptr,
-                        const binding::StatementBinding *bound_view = nullptr);
+                        const binding::StatementBinding *write_target = nullptr);
 
   int prepare_assignment_parameter(const ObColumnRefRawExpr &column, ObRawExpr &value);
 
