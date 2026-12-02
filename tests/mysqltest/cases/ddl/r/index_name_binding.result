@@ -1,0 +1,162 @@
+CREATE TABLE in_auto (a INT,b INT,c INT,KEY(a),KEY(a,b),KEY(a,c));
+SHOW CREATE TABLE in_auto;
+Table	Create Table
+in_auto	CREATE TABLE `in_auto` (
+  `a` int(11) DEFAULT NULL,
+  `b` int(11) DEFAULT NULL,
+  `c` int(11) DEFAULT NULL,
+  KEY `a` (`a`) BLOCK_SIZE 16384 LOCAL,
+  KEY `a_2` (`a`, `b`) BLOCK_SIZE 16384 LOCAL,
+  KEY `a_3` (`a`, `c`) BLOCK_SIZE 16384 LOCAL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+CREATE TABLE in_fold (a INT,b INT,KEY ka(a),KEY KA(b));
+ERROR 42000: Duplicate key name 'KA'
+CREATE TABLE in_fold_suffix (a INT,b INT,c INT,KEY A(a),KEY a_2(b),KEY (a,c));
+SHOW CREATE TABLE in_fold_suffix;
+Table	Create Table
+in_fold_suffix	CREATE TABLE `in_fold_suffix` (
+  `a` int(11) DEFAULT NULL,
+  `b` int(11) DEFAULT NULL,
+  `c` int(11) DEFAULT NULL,
+  KEY `A` (`a`) BLOCK_SIZE 16384 LOCAL,
+  KEY `a_2` (`b`) BLOCK_SIZE 16384 LOCAL,
+  KEY `a_3` (`a`, `c`) BLOCK_SIZE 16384 LOCAL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+CREATE TABLE in_reserved (a INT,KEY `PRIMARY`(a));
+ERROR 42000: Incorrect index name 'PRIMARY'
+CREATE TABLE in_badspace (a INT,KEY `space `(a));
+ERROR 42000: Incorrect index name 'space '
+CREATE TABLE in_func (a INT,b INT,KEY ((ABS(a))),KEY ((ABS(b))));
+SHOW CREATE TABLE in_func;
+Table	Create Table
+in_func	CREATE TABLE `in_func` (
+  `a` int(11) DEFAULT NULL,
+  `b` int(11) DEFAULT NULL,
+  KEY `functional_index` ((ABS(`a`))) BLOCK_SIZE 16384 LOCAL,
+  KEY `functional_index_2` ((ABS(`b`))) BLOCK_SIZE 16384 LOCAL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+CREATE TABLE in_alter (a INT,b INT,c INT,KEY a(a),KEY a_2(b));
+ALTER TABLE in_alter ADD KEY (a,c);
+ALTER TABLE in_alter ADD KEY `PRIMARY`(c);
+ALTER TABLE in_alter ADD KEY `space `(c);
+ERROR 42000: Incorrect index name 'space '
+ALTER TABLE in_alter ADD KEY A(c);
+ERROR 42000: Duplicate key name 'A'
+SHOW CREATE TABLE in_alter;
+Table	Create Table
+in_alter	CREATE TABLE `in_alter` (
+  `a` int(11) DEFAULT NULL,
+  `b` int(11) DEFAULT NULL,
+  `c` int(11) DEFAULT NULL,
+  KEY `a` (`a`) BLOCK_SIZE 16384 LOCAL,
+  KEY `a_2` (`b`) BLOCK_SIZE 16384 LOCAL,
+  KEY `a_3` (`a`, `c`) BLOCK_SIZE 16384 LOCAL,
+  KEY `PRIMARY` (`c`) BLOCK_SIZE 16384 LOCAL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ALTER TABLE in_alter RENAME INDEX a_2 TO `space `;
+ERROR 42000: Incorrect index name 'space '
+ALTER TABLE in_alter RENAME INDEX a_2 TO `PRIMARY`;
+ERROR 42000: Duplicate key name 'PRIMARY'
+SHOW CREATE TABLE in_alter;
+Table	Create Table
+in_alter	CREATE TABLE `in_alter` (
+  `a` int(11) DEFAULT NULL,
+  `b` int(11) DEFAULT NULL,
+  `c` int(11) DEFAULT NULL,
+  KEY `a` (`a`) BLOCK_SIZE 16384 LOCAL,
+  KEY `a_2` (`b`) BLOCK_SIZE 16384 LOCAL,
+  KEY `a_3` (`a`, `c`) BLOCK_SIZE 16384 LOCAL,
+  KEY `PRIMARY` (`c`) BLOCK_SIZE 16384 LOCAL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+CREATE TABLE in_standalone (a INT,b INT);
+CREATE INDEX `PRIMARY` ON in_standalone(a);
+CREATE INDEX `space ` ON in_standalone(b);
+ERROR 42000: Incorrect index name 'space '
+CREATE INDEX Ka ON in_standalone(a);
+CREATE INDEX kA ON in_standalone(b);
+ERROR 42000: Duplicate key name 'kA'
+SHOW CREATE TABLE in_standalone;
+Table	Create Table
+in_standalone	CREATE TABLE `in_standalone` (
+  `a` int(11) DEFAULT NULL,
+  `b` int(11) DEFAULT NULL,
+  KEY `PRIMARY` (`a`) BLOCK_SIZE 16384 LOCAL,
+  KEY `Ka` (`a`) BLOCK_SIZE 16384 LOCAL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+CREATE TABLE in_suffix_long (`aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa` INT,b INT,KEY `aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`(b),KEY(`aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`));
+ERROR 42000: Identifier name 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa_2' is too long
+CREATE TABLE in_mb_ok (a INT,KEY `键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键`(a));
+SHOW CREATE TABLE in_mb_ok;
+Table	Create Table
+in_mb_ok	CREATE TABLE `in_mb_ok` (
+  `a` int(11) DEFAULT NULL,
+  KEY `键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键` (`a`) BLOCK_SIZE 16384 LOCAL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+CREATE TABLE in_mb_over (a INT,KEY `键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键`(a));
+ERROR 42000: Identifier name '键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键' is too long
+CREATE INDEX `键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键` ON in_standalone(b);
+ERROR 42000: Identifier name '键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键' is too long
+ALTER TABLE in_standalone RENAME INDEX Ka TO `键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键`;
+ERROR 42000: Identifier name '键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键键' is too long
+CREATE TABLE in_generated_primary (`PRIMARY` INT, KEY(`PRIMARY`));
+SHOW CREATE TABLE in_generated_primary;
+Table	Create Table
+in_generated_primary	CREATE TABLE `in_generated_primary` (
+  `PRIMARY` int(11) DEFAULT NULL,
+  KEY `PRIMARY` (`PRIMARY`) BLOCK_SIZE 16384 LOCAL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+CREATE TABLE in_extra (a INT,b INT,c INT, KEY ka(a));
+INSERT INTO in_extra VALUES(1,11,111),(2,22,222);
+CREATE INDEX IF NOT EXISTS Ka ON in_extra(b);
+Warnings:
+Warning	1061	Duplicate key name 'Ka'
+ALTER TABLE in_extra RENAME INDEX ka TO kb;
+SELECT a,b,c FROM in_extra FORCE INDEX(kb) WHERE a=1;
+a	b	c
+1	11	111
+ALTER TABLE in_extra ADD KEY(a,b), ADD KEY(a,c);
+SHOW CREATE TABLE in_extra;
+Table	Create Table
+in_extra	CREATE TABLE `in_extra` (
+  `a` int(11) DEFAULT NULL,
+  `b` int(11) DEFAULT NULL,
+  `c` int(11) DEFAULT NULL,
+  KEY `kb` (`a`) BLOCK_SIZE 16384 LOCAL,
+  KEY `a` (`a`, `b`) BLOCK_SIZE 16384 LOCAL,
+  KEY `a_2` (`a`, `c`) BLOCK_SIZE 16384 LOCAL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+CREATE INDEX `tab	` ON in_extra(c);
+ERROR 42000: Incorrect index name 'tab	'
+CREATE INDEX `path./name` ON in_extra(c);
+CREATE INDEX `bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb ` ON in_extra(c);
+ERROR 42000: Identifier name 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb ' is too long
+CREATE TABLE in_alt_suffix_long (`aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa` INT,b INT,KEY `aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`(b));
+ALTER TABLE in_alt_suffix_long ADD KEY(`aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`);
+SHOW CREATE TABLE in_alt_suffix_long;
+Table	Create Table
+in_alt_suffix_long	CREATE TABLE `in_alt_suffix_long` (
+  `aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa` int(11) DEFAULT NULL,
+  `b` int(11) DEFAULT NULL,
+  KEY `aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa` (`b`) BLOCK_SIZE 16384 LOCAL,
+  KEY `aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa_2` (`aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`) BLOCK_SIZE 16384 LOCAL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+CREATE TABLE in_4byte_standalone (c INT);
+CREATE TABLE in_aux_conflict (id INT,name VARCHAR(20),FULLTEXT INDEX f101(name) WITH PARSER ngram,INDEX fts_doc_rowkey(id),INDEX fts_rowkey_doc(id),INDEX f101_fts_doc_word(name));
+ERROR 42000: Duplicate key name 'f101_fts_doc_word'
+CREATE TABLE in_accent (`café` INT,b INT,KEY cafe(b),KEY(`café`));
+SHOW CREATE TABLE in_accent;
+Table	Create Table
+in_accent	CREATE TABLE `in_accent` (
+  `café` int(11) DEFAULT NULL,
+  `b` int(11) DEFAULT NULL,
+  KEY `cafe` (`b`) BLOCK_SIZE 16384 LOCAL,
+  KEY `café_2` (`café`) BLOCK_SIZE 16384 LOCAL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+CREATE TABLE in_4byte (a INT,KEY `😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀`(a));
+ERROR 42000: Identifier name '😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀' is too long
+SELECT COUNT(*) AS failed_creates FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='in_4byte';
+failed_creates
+0
+CREATE INDEX `😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀` ON in_4byte_standalone(c);
+ERROR 42000: Identifier name '😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀' is too long
+DROP TABLE in_auto,in_fold_suffix,in_func,in_alter,in_standalone,in_mb_ok,in_generated_primary,in_extra,in_alt_suffix_long,in_4byte_standalone,in_accent;

@@ -1823,6 +1823,7 @@ int ObCreateTableResolver::apply_index(const command::CreationIndex &index)
     ObTableSchema &tbl_schema = create_table_stmt->get_create_table_arg().schema_;
     int64_t vec_index_col_id = 0;
     bool process_heap_table_primary_key = false;
+    bool functional_index = false;
     if (index.declared) {
       const auto &columns = index.columns;
       int64_t index_data_length = 0;
@@ -1836,7 +1837,6 @@ int ObCreateTableResolver::apply_index(const command::CreationIndex &index)
         default: ret = OB_ERR_UNEXPECTED; break;
       }
       index_keyname_ = declared_kind;
-      bool cnt_func_index_mysql = false;
       bool is_multi_value_index = false;
       const bool is_vec_index = declared_kind == VEC_KEY;
       for (int32_t i = 0; OB_SUCC(ret) && i < columns.size(); ++i) {
@@ -1844,7 +1844,7 @@ int ObCreateTableResolver::apply_index(const command::CreationIndex &index)
         const auto &expression = index_column.expression;
         ObString &column_name = sort_item.column_name_;
         sort_item.is_func_index_ = index_column.functional;
-        cnt_func_index_mysql |= sort_item.is_func_index_;
+        functional_index |= sort_item.is_func_index_;
         const ObString spelling = sort_item.is_func_index_
             ? params_.syntax_->source(expression)
             : syntax_text(index_column.name);
@@ -1991,9 +1991,6 @@ int ObCreateTableResolver::apply_index(const command::CreationIndex &index)
         }
       }
 
-      if (OB_SUCC(ret) && cnt_func_index_mysql) {
-        first_column_name = ObString::make_string("functional_index");
-      }
     } else {
       process_heap_table_primary_key = index.table_primary;
       if (is_organization_set_to_heap() && index.column_primary) {
@@ -2010,7 +2007,7 @@ int ObCreateTableResolver::apply_index(const command::CreationIndex &index)
     if (OB_SUCC(ret)) {
       has_index_using_type_ = false;
       const ObString user_name = syntax_text(index.name);
-      if (OB_FAIL(resolve_index_name(index.has_name ? &user_name : nullptr, first_column_name))) {
+      if (OB_FAIL(resolve_index_name(index.has_name ? &user_name : nullptr, first_column_name, functional_index))) {
       } else if (index.declared && OB_FAIL(apply_index_options(index.options))) {
         SQL_RESV_LOG(WARN, "resolve index options failed", K(ret));
       } else if (index.local_with_partition) {
@@ -2098,79 +2095,36 @@ int ObCreateTableResolver::apply_index(const command::CreationIndex &index)
 }
 
 int ObCreateTableResolver::resolve_index_name(
-    const ObString *name,
-    const ObString &first_column_name)
+    const ObString *name, const ObString &first_column, bool functional)
 {
-  int ret =OB_SUCCESS;
+  int ret = OB_SUCCESS;
   name_generated_type_ = GENERATED_TYPE_USER;
-  if (nullptr == name) {
-    if (OB_FAIL(generate_index_name(index_name_, current_index_name_set_, first_column_name))) {
+  if (name == nullptr) {
+    if (OB_FAIL(select_generated_index_name(index_name_, current_index_name_set_, first_column, functional))) {
     } else {
       name_generated_type_ = GENERATED_TYPE_SYSTEM;
     }
   } else if (OB_FAIL(ob_write_string(*allocator_, *name, index_name_))) {
   } else {
-    //check duplicate for index_name
-    ObIndexNameHashWrapper index_key(index_name_);
-    if (OB_HASH_EXIST == (ret = current_index_name_set_.exist_refactored(index_key))) {
-      SQL_RESV_LOG(WARN, "duplicate index name", K(ret), K(index_name_));
-      ret = OB_ERR_KEY_NAME_DUPLICATE;
-      LOG_USER_ERROR(OB_ERR_KEY_NAME_DUPLICATE,
-                     index_name_.length(),
-                     index_name_.ptr());
-    } else if (0 == ObString::make_string("primary").case_compare(index_name_)) {
-    //index name can not be 'primary'
-      ret = OB_WRONG_NAME_FOR_INDEX;
-      LOG_USER_ERROR(OB_WRONG_NAME_FOR_INDEX, index_name_.length(), index_name_.ptr());
-    } else if (index_name_.empty()) {
-      ret = OB_WRONG_NAME_FOR_INDEX;
-      SQL_RESV_LOG(WARN, "index name is empty", K(ret), K(index_name_));
-      LOG_USER_ERROR(OB_WRONG_NAME_FOR_INDEX, index_name_.length(), index_name_.ptr());
-    } else {
-      ret = OB_SUCCESS;
-    }
+    ret = check_inline_index_name(index_name_, current_index_name_set_);
   }
-
-  if (OB_SUCC(ret)) {
-    ObCollationType cs_type = CS_TYPE_INVALID;
-    if (OB_UNLIKELY(NULL == session_info_)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(session_info_->get_collation_connection(cs_type))) {
-    } else if (OB_FAIL(ObSQLUtils::check_index_name(cs_type, index_name_))) {
-    }
-  }
-
+  OZ(check_index_name(index_name_));
   return ret;
 }
 
 int ObCreateTableResolver::check_building_domain_index_legal()
 {
-  int ret = OB_SUCCESS;
-  if (!index_aux_name_set_.created() &&
-      OB_FAIL(index_aux_name_set_.create(common::OB_MAX_COLUMN_NUMBER))) {
-  } else {
-    ObCreateTableStmt *create_table_stmt = static_cast<ObCreateTableStmt*>(stmt_);
-    const ObSArray<obcall::ObCreateIndexArg> &index_arg_list = create_table_stmt->get_index_arg_list();
-    for (int64_t i = 0; OB_SUCC(ret) && i < index_arg_list.count(); ++i) {
-      const obcall::ObCreateIndexArg &index_arg = index_arg_list.at(i);
-      ObIndexNameHashWrapper index_name_key(index_arg.index_name_);
-      if (OB_FAIL(index_aux_name_set_.exist_refactored(index_name_key))) {
-        if (OB_HASH_EXIST == ret) {
-          ret = OB_ERR_KEY_NAME_DUPLICATE;
-          LOG_USER_ERROR(OB_ERR_KEY_NAME_DUPLICATE,
-              index_arg.index_name_.length(), index_arg.index_name_.ptr());
-        } else if (OB_HASH_NOT_EXIST == ret) {
-          ret = OB_SUCCESS;
-        } else {
-        }
-        if (OB_SUCC(ret)) {
-          if (OB_FAIL(index_aux_name_set_.set_refactored(index_name_key))) {
-          }
-        }
-      }
-    }
+  auto *statement = static_cast<ObCreateTableStmt *>(stmt_);
+  const auto &indexes = statement->get_index_arg_list();
+  rust::Vec<command::IndexColumnName> names;
+  names.reserve(indexes.count());
+  for (int64_t i = 0; i < indexes.count(); ++i) {
+    names.push_back({sql_bytes(indexes.at(i).index_name_)});
   }
-  return ret;
+  const size_t duplicate = command::find_duplicate_auxiliary_index_name({names.data(), names.size()});
+  return duplicate < names.size()
+      ? report_index_name_error(command::IndexNameStatus::Duplicate, indexes.at(duplicate).index_name_)
+      : OB_SUCCESS;
 }
 
 int ObCreateTableResolver::apply_implicit_index_columns(

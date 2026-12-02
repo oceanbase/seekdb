@@ -86,6 +86,32 @@ using namespace transaction::tablelock;
 
 namespace sql::command
 {
+struct IndexCatalogNames
+{
+  rootserver::ObDDLService &service;
+  const schema::ObTableSchema &table;
+  const rootserver::ObDDLService::AddIndexNameHashSet &added;
+  const rootserver::ObDDLService::DropIndexNameHashSet &dropped;
+  schema::ObSchemaGetterGuard &guard;
+
+  IndexNameCatalogFact lookup(const ObString &candidate) const
+  {
+    bool present = false;
+    const int ret = service.check_index_table_exist(table.get_database_id(), table.get_table_id(),
+        candidate, guard, present);
+    const ObIndexNameHashWrapper key(candidate);
+    return {ret, present,
+        ret == OB_SUCCESS && added.exist_refactored(key) == OB_HASH_EXIST,
+        ret == OB_SUCCESS && dropped.exist_refactored(key) == OB_HASH_EXIST};
+  }
+};
+
+IndexNameCatalogFact read_catalog_index_name(const IndexCatalogNames &names,
+    rust::Slice<const uint8_t> candidate) noexcept
+{
+  return names.lookup(syntax_text(candidate));
+}
+
 struct PrimaryKeyExecutionCatalog
 {
   const schema::ObTableSchema &original;
@@ -1763,7 +1789,7 @@ int ObDDLService::set_raw_table_options(
   return ret;
 }
 
-int ObDDLService::generate_index_name(ObCreateIndexArg &create_index_arg,
+int ObDDLService::assign_generated_index_name(ObCreateIndexArg &create_index_arg,
                                       const ObTableSchema &origin_table_schema,
                                       const AddIndexNameHashSet &add_index_name_set,
                                       const DropIndexNameHashSet &drop_index_name_set,
@@ -1771,70 +1797,19 @@ int ObDDLService::generate_index_name(ObCreateIndexArg &create_index_arg,
                                       ObArenaAllocator &allocator)
 {
   int ret = OB_SUCCESS;
-  //inspect whether first_column_name is exist
   if (create_index_arg.index_columns_.count() < 1) {
     ret = OB_ERR_UNEXPECTED;
   } else {
-    const ObColumnSortItem &sort_column = create_index_arg.index_columns_.at(0);
-    const ObString &first_col_name = sort_column.column_name_;
-    //check in old database
-    
-    const uint64_t database_id = origin_table_schema.get_database_id();
-
-    //short index name
-    ObString index_name = first_col_name;
-    bool exist = true;
-    //use first column name as index name
-    if (OB_FAIL(check_index_table_exist(database_id,
-                                        origin_table_schema.get_table_id(),
-                                        index_name,
-                                        schema_guard,
-                                        exist))) {
+    const ObString &first_column = create_index_arg.index_columns_.at(0).column_name_;
+    const sql::command::IndexCatalogNames names{*this, origin_table_schema, add_index_name_set,
+        drop_index_name_set, schema_guard};
+    const auto result = sql::command::select_catalog_index_name(names, sql::sql_bytes(first_column),
+        number::ObNumber::MAX_PRINTABLE_SIZE - 1);
+    if (result.code != OB_SUCCESS) {
+      ret = result.code;
+    } else if (OB_FAIL(sql::ObDDLResolver::report_index_name_error(result.status, first_column))) {
     } else {
-      ObIndexNameHashWrapper index_key(index_name);
-      if (!exist) {
-        if (OB_HASH_EXIST == add_index_name_set.exist_refactored(index_key)) {
-          exist = true;
-        }
-      } else {
-        if (OB_HASH_EXIST == drop_index_name_set.exist_refactored(index_key)) {
-          exist = false;
-        }
-      }
-    }
-    //genereate new index name use the first column c1_2, c1_3..
-    if (OB_SUCC(ret) && exist) {
-      index_name.reset();
-      char buffer[number::ObNumber::MAX_PRINTABLE_SIZE];
-      for (int32_t i = 2; OB_SUCC(ret) && exist; ++i) {
-        (void)snprintf(buffer, sizeof(buffer), "%.*s_%d", first_col_name.length(),
-                 first_col_name.ptr(), i);
-        if (OB_FAIL(ob_write_string(allocator,
-                                    ObString::make_string(buffer),
-                                    index_name))) {
-        } else if (OB_FAIL(check_index_table_exist(database_id,
-                                                   origin_table_schema.get_table_id(),
-                                                   index_name,
-                                                   schema_guard,
-                                                   exist))) {
-        } else if (exist) {
-          continue;
-        } else {
-          ObIndexNameHashWrapper index_key(index_name);
-          if (!exist) {
-            if (OB_HASH_EXIST == add_index_name_set.exist_refactored(index_key)) {
-              exist = true;
-            }
-          } else {
-            if (OB_HASH_EXIST == drop_index_name_set.exist_refactored(index_key)) {
-              exist = false;
-            }
-          }
-        }
-      }
-    }
-    if (OB_SUCC(ret)) {
-      create_index_arg.index_name_ = index_name;
+      ret = ob_write_string(allocator, sql::syntax_text(result.name), create_index_arg.index_name_);
     }
   }
   return ret;
@@ -5021,7 +4996,7 @@ int ObDDLService::alter_table_index(obcall::ObAlterTableArg &alter_table_arg,
           }
           if (OB_FAIL(ret)) {
           } else if (create_index_arg->index_name_.empty()) {
-            if (OB_FAIL(generate_index_name(*create_index_arg,
+            if (OB_FAIL(assign_generated_index_name(*create_index_arg,
                                             new_table_schema,
                                             add_index_name_set,
                                             drop_index_name_set,
@@ -13711,7 +13686,7 @@ int ObDDLService::add_new_index_schema(obcall::ObAlterTableArg &alter_table_arg,
             }
             if (create_index_arg->index_name_.empty()) {
               // check whether the index table exists based on the origin table rather than the hidden one.
-              if (OB_FAIL(generate_index_name(*create_index_arg,
+              if (OB_FAIL(assign_generated_index_name(*create_index_arg,
                                               orig_table_schema,
                                               add_index_name_set,
                                               drop_index_name_set,

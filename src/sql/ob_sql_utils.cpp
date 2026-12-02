@@ -692,35 +692,6 @@ int ObSQLUtils::check_and_convert_table_name(const ObCollationType cs_type,
   return ret;
 }
 
-int ObSQLUtils::check_index_name(const ObCollationType cs_type, ObString &name)
-{
-  /* If the index name is greater than 64 characters, report OB_ERR_TOO_LONG_IDENT.
-   * If the last character of index name is a space, report OB_WRONG_NAME_FOR_INDEX.
-   */
-  UNUSED(cs_type);
-  int ret = OB_SUCCESS;
-  int64_t name_len = name.length();
-  const char *name_str = name.ptr();
-  const int64_t max_user_table_name_length = OB_MAX_USER_TABLE_NAME_LENGTH_MYSQL;
-  if (name_len > (max_user_table_name_length * OB_MAX_CHAR_LEN)) {
-    ret = OB_ERR_TOO_LONG_IDENT;
-    LOG_USER_ERROR(OB_ERR_TOO_LONG_IDENT, static_cast<int32_t>(name_len), name_str);
-  } else if (0 == name_len) {
-    ret = OB_WRONG_NAME_FOR_INDEX;
-    LOG_USER_ERROR(OB_WRONG_NAME_FOR_INDEX, static_cast<int32_t>(name_len), name_str);
-  } else {
-    bool check_for_path_chars = false;
-    if (OB_ERR_WRONG_IDENT_NAME == (ret = check_ident_name(CS_TYPE_UTF8MB4_GENERAL_CI, name, check_for_path_chars,
-                                                           max_user_table_name_length))) {
-      ret = OB_WRONG_NAME_FOR_INDEX;
-      LOG_USER_ERROR(OB_WRONG_NAME_FOR_INDEX, name.length(), name.ptr());
-    } else if (OB_ERR_TOO_LONG_IDENT == ret) {
-      LOG_USER_ERROR(OB_ERR_TOO_LONG_IDENT, name.length(), name.ptr());
-    } else if (OB_FAIL(ret)) {
-    }
-  }
-  return ret;
-}
 int ObSQLUtils::check_column_name(const ObCollationType cs_type, ObString &name, bool is_from_view)
 {
   /*If the byte count of table name is greater than 128, report error OB_ERR_TOO_LONG_IDENT;

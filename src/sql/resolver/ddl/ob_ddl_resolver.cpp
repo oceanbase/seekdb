@@ -3580,43 +3580,94 @@ int ObDDLResolver::apply_check_constraint(const peg::Node &expression, const ObS
 
 
 
-int ObDDLResolver::generate_index_name(ObString &index_name,
-    IndexNameSet &current_index_name_set,
-    const common::ObString &first_col_name)
+namespace command
+{
+struct IndexResolverNames
+{
+  const common::hash::ObPlacementHashSet<ObIndexNameHashWrapper, OB_MAX_COLUMN_NUMBER> &names;
+};
+
+size_t index_name_character_width(rust::Slice<const uint8_t> bytes) noexcept
+{
+  const ObString text = syntax_text(bytes);
+  constexpr auto collation = CS_TYPE_UTF8MB4_GENERAL_CI;
+  return !text.empty() && ObCharset::is_mbchar(collation, text.ptr(), text.ptr() + text.length())
+      ? ObCharset::charpos(collation, text.ptr(), text.length(), 1) : 1;
+}
+
+bool index_name_byte_is_space(uint8_t byte) noexcept
+{
+  return ObCharset::is_space(CS_TYPE_UTF8MB4_GENERAL_CI, static_cast<char>(byte));
+}
+
+bool resolver_index_name_exists(const IndexResolverNames &names, rust::Slice<const uint8_t> candidate) noexcept
+{
+  return names.names.exist_refactored(ObIndexNameHashWrapper(syntax_text(candidate))) == OB_HASH_EXIST;
+}
+} // namespace command
+
+int ObDDLResolver::report_index_name_error(command::IndexNameStatus status, const ObString &name)
+{
+  using Status = command::IndexNameStatus;
+  switch (status) {
+    case Status::Ok:
+      return OB_SUCCESS;
+    case Status::Invalid:
+      LOG_USER_ERROR(OB_WRONG_NAME_FOR_INDEX, name.length(), name.ptr());
+      return OB_WRONG_NAME_FOR_INDEX;
+    case Status::TooLong:
+      LOG_USER_ERROR(OB_ERR_TOO_LONG_IDENT, name.length(), name.ptr());
+      return OB_ERR_TOO_LONG_IDENT;
+    case Status::Duplicate:
+      LOG_USER_ERROR(OB_ERR_KEY_NAME_DUPLICATE, name.length(), name.ptr());
+      return OB_ERR_KEY_NAME_DUPLICATE;
+    case Status::Exhausted:
+      return OB_SIZE_OVERFLOW;
+  }
+  return OB_ERR_UNEXPECTED;
+}
+
+int ObDDLResolver::select_generated_index_name(ObString &index_name, const IndexNameSet &names,
+    const ObString &first_column, bool functional)
 {
   int ret = OB_SUCCESS;
-  //inspect whether first_column_name is exist
-  ObIndexNameHashWrapper index_key(first_col_name);
   if (OB_ISNULL(allocator_)) {
     ret = OB_NOT_INIT;
-    SQL_RESV_LOG(WARN, "allocator is null.", K(ret));
-  } else if (OB_HASH_EXIST != current_index_name_set.exist_refactored(index_key)) {
-    if (OB_FAIL(ob_write_string(*allocator_, first_col_name, index_name))) {
-    }
   } else {
-    char buffer[number::ObNumber::MAX_PRINTABLE_SIZE];
-    ObString str;
-    bool b_flag = false;
-    ObIndexNameHashWrapper tmp_key;
-    for (int32_t i = 2; OB_SUCC(ret) && !b_flag; ++i) {
-      if (snprintf(buffer, sizeof(buffer), "%.*s_%d", first_col_name.length(),
-                   first_col_name.ptr(), i) < 0) {
-        ret = OB_SIZE_OVERFLOW;
-        SQL_RESV_LOG(WARN, "failed to generate buffer", K(first_col_name), K(ret));
-      } else if (OB_FAIL(ob_write_string(*allocator_,
-          ObString::make_string(buffer), str))) {
-      } else {
-        tmp_key.set_name(str);
-        if (OB_HASH_EXIST != current_index_name_set.exist_refactored(tmp_key)) {
-          b_flag = true;
-        }
-      }
+    const command::IndexResolverNames lookup{names};
+    const auto result = command::select_resolver_index_name(lookup, sql_bytes(first_column),
+        functional, number::ObNumber::MAX_PRINTABLE_SIZE - 1);
+    if (result.code != OB_SUCCESS) {
+      ret = result.code;
+    } else if (OB_FAIL(report_index_name_error(result.status, first_column))) {
+    } else {
+      ret = ob_write_string(*allocator_, syntax_text(result.name), index_name);
     }
-    index_name.assign_ptr(str.ptr(), str.length());
   }
-
   return ret;
 }
+
+int ObDDLResolver::check_inline_index_name(const ObString &name, const IndexNameSet &names)
+{
+  const command::IndexResolverNames lookup{names};
+  return report_index_name_error(command::validate_inline_index_name(lookup, sql_bytes(name)), name);
+}
+
+int ObDDLResolver::check_index_name(const ObString &name) const
+{
+  int ret = OB_SUCCESS;
+  ObCollationType collation = CS_TYPE_INVALID;
+  if (OB_ISNULL(session_info_)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(session_info_->get_collation_connection(collation))) {
+  } else {
+    constexpr auto max_chars = OB_MAX_USER_TABLE_NAME_LENGTH_MYSQL;
+    ret = report_index_name_error(command::validate_index_name(sql_bytes(name),
+        max_chars, max_chars * OB_MAX_CHAR_LEN), name);
+  }
+  return ret;
+}
+
 int ObDDLResolver::apply_foreign_key(const command::BoundForeignKey &key,
                                     obcall::ObCreateForeignKeyArg &arg,
                                     bool is_alter_table)

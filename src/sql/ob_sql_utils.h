@@ -293,7 +293,6 @@ public:
                                           common::ObString &name,
                                           const stmt::StmtType stmt_type = stmt::T_NONE,
                                           const bool is_index_table = false);
-  static int check_index_name(const common::ObCollationType cs_type, common::ObString &name);
   static int check_column_name(const common::ObCollationType cs_type,
                                common::ObString &name,
                                bool is_from_view = false);

@@ -1695,6 +1695,27 @@ mod ffi {
         text: &'a [u8],
     }
 
+    enum IndexNameStatus {
+        Ok,
+        Invalid,
+        TooLong,
+        Duplicate,
+        Exhausted,
+    }
+
+    struct IndexNameResult {
+        code: i32,
+        status: IndexNameStatus,
+        name: Vec<u8>,
+    }
+
+    struct IndexNameCatalogFact {
+        code: i32,
+        present: bool,
+        added: bool,
+        dropped: bool,
+    }
+
     struct CreationIndex<'a> {
         declared: bool,
         columns: Vec<IndexColumnInput<'a>>,
@@ -3202,6 +3223,12 @@ mod ffi {
             qualifier: &[u8],
         ) -> IndexQualifierResult;
         fn lower_index_name(ctx: Pin<&mut IndexDefinitionAdapter>, name: &[u8]) -> i32;
+        fn index_name_character_width(bytes: &[u8]) -> usize;
+        fn index_name_byte_is_space(byte: u8) -> bool;
+        type IndexResolverNames;
+        fn resolver_index_name_exists(names: &IndexResolverNames, candidate: &[u8]) -> bool;
+        type IndexCatalogNames;
+        fn read_catalog_index_name(names: &IndexCatalogNames, candidate: &[u8]) -> IndexNameCatalogFact;
         fn lower_index_columns_and_options(
             ctx: Pin<&mut IndexDefinitionAdapter>,
             columns: &[IndexColumnInput<'_>],
@@ -4093,6 +4120,15 @@ mod ffi {
 
         fn effective_ddl_parallelism(hint: u64, table: u64, session: &ObSQLSessionInfo) -> DdlParallelismDegree;
         fn validate_global_index(form: IndexForm, table_partitioned: bool) -> GlobalIndexStatus;
+        fn validate_index_name(name: &[u8], max_chars: usize, max_bytes: usize) -> IndexNameStatus;
+        fn validate_inline_index_name(names: &IndexResolverNames, name: &[u8]) -> IndexNameStatus;
+        fn select_resolver_index_name(
+            names: &IndexResolverNames, first_column: &[u8], functional: bool, suffix_capacity: usize,
+        ) -> IndexNameResult;
+        fn select_catalog_index_name(
+            names: &IndexCatalogNames, first_column: &[u8], suffix_capacity: usize,
+        ) -> IndexNameResult;
+        fn find_duplicate_auxiliary_index_name(names: &[IndexColumnName<'_>]) -> usize;
         fn index_prefix_column(
             length: i32, column_length: i32, string_class: bool, text_class: bool, generated: bool,
         ) -> IndexKeyDiagnostic;
@@ -6327,6 +6363,67 @@ impl From<crate::index_key::Diagnostic> for ffi::IndexKeyDiagnostic {
             Collection => Self::Collection,
         }
     }
+}
+
+impl From<crate::index_name::Diagnostic> for ffi::IndexNameStatus {
+    fn from(diagnostic: crate::index_name::Diagnostic) -> Self {
+        use crate::index_name::Diagnostic;
+        match diagnostic {
+            Diagnostic::Invalid => Self::Invalid,
+            Diagnostic::TooLong => Self::TooLong,
+            Diagnostic::Duplicate => Self::Duplicate,
+            Diagnostic::Exhausted => Self::Exhausted,
+        }
+    }
+}
+
+fn validate_index_name(name: &[u8], max_chars: usize, max_bytes: usize) -> ffi::IndexNameStatus {
+    crate::index_name::validate(name, max_chars, max_bytes,
+        ffi::index_name_character_width, ffi::index_name_byte_is_space)
+        .err().map_or(ffi::IndexNameStatus::Ok, Into::into)
+}
+
+fn validate_inline_index_name(names: &ffi::IndexResolverNames, name: &[u8]) -> ffi::IndexNameStatus {
+    crate::index_name::inline_explicit(name, ffi::resolver_index_name_exists(names, name))
+        .err().map_or(ffi::IndexNameStatus::Ok, Into::into)
+}
+
+fn index_name_result(result: Result<Vec<u8>, crate::index_name::NameError<i32>>) -> ffi::IndexNameResult {
+    use crate::index_name::NameError;
+    let (code, status, name) = match result {
+        Ok(name) => (0, ffi::IndexNameStatus::Ok, name),
+        Err(NameError::Lookup(code)) => (code, ffi::IndexNameStatus::Ok, Vec::new()),
+        Err(NameError::Diagnostic(status)) => (0, status.into(), Vec::new()),
+    };
+    ffi::IndexNameResult { code, status, name }
+}
+
+fn select_resolver_index_name(
+    names: &ffi::IndexResolverNames,
+    first_column: &[u8],
+    functional: bool,
+    suffix_capacity: usize,
+) -> ffi::IndexNameResult {
+    index_name_result(crate::index_name::generate(first_column, functional, suffix_capacity,
+        |_, candidate| Ok(ffi::resolver_index_name_exists(names, candidate))))
+}
+
+fn select_catalog_index_name(
+    names: &ffi::IndexCatalogNames,
+    first_column: &[u8],
+    suffix_capacity: usize,
+) -> ffi::IndexNameResult {
+    use crate::index_name::{catalog_occupied, generate};
+    index_name_result(generate(first_column, false, suffix_capacity, |kind, candidate| {
+        let facts = ffi::read_catalog_index_name(names, candidate);
+        service_result(facts.code)?;
+        Ok(catalog_occupied(kind, facts.present, facts.added, facts.dropped))
+    }))
+}
+
+fn find_duplicate_auxiliary_index_name(names: &[ffi::IndexColumnName<'_>]) -> usize {
+    crate::index_name::first_duplicate(names.iter().map(|name| name.text),
+        ffi::creation_column_name_hash, ffi::creation_column_names_equal).unwrap_or(names.len())
 }
 
 fn index_prefix_column(

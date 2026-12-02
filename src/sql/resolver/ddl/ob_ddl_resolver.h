@@ -41,6 +41,7 @@ namespace sql
 {
 namespace command {
 enum class IndexKeyDiagnostic : uint8_t;
+enum class IndexNameStatus : uint8_t;
 struct ColumnAttributeAdapter;
 struct BoundColumnDeclaration;
 struct BoundColumnName;
@@ -187,6 +188,7 @@ public:
   static command::PrimaryKeyTypeFacts primary_key_type_facts(const ObColumnSchemaV2 &column_schema);
   static int report_primary_key_diagnostic(command::PrimaryKeyDiagnostic diagnostic, const ObString &name);
   static int report_index_key_error(command::IndexKeyDiagnostic diagnostic, const ObString &name);
+  static int report_index_name_error(command::IndexNameStatus status, const ObString &name);
   static int check_index_prefix(
       const int32_t prefix_len,
       const share::schema::ObColumnSchemaV2 &column_schema, bool generated = false);
@@ -315,7 +317,10 @@ public:
   static int get_row_store_type(const ObStoreFormatType store_format, ObRowStoreType &row_store_type);
 
   typedef common::hash::ObPlacementHashSet<share::schema::ObIndexNameHashWrapper, common::OB_MAX_COLUMN_NUMBER> IndexNameSet;
-  int generate_index_name(ObString &index_name, IndexNameSet &current_index_name_set, const common::ObString &first_col_name);
+  int select_generated_index_name(ObString &index_name, const IndexNameSet &names,
+      const ObString &first_column, bool functional);
+  static int check_inline_index_name(const ObString &name, const IndexNameSet &names);
+  int check_index_name(const ObString &name) const;
    int resolve_partition_hash_or_key(
        ObPartitionedStmt *stmt,
        const command::BoundPartition &partition,
