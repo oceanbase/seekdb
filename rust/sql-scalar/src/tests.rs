@@ -502,6 +502,39 @@ fn exact_numeric_casts_round_before_checking_width_and_preserve_unsigned_magnitu
 }
 
 #[test]
+fn bit_assignment_preserves_full_width_and_checks_narrow_targets() {
+    let strict = OverflowPolicy::Error;
+    let loose = OverflowPolicy::Clamp;
+    let full = BitType::declare(64).unwrap();
+    let narrow = BitType::declare(9).unwrap();
+    let default_width = BitType::declare(0).unwrap();
+    assert_eq!(BitType::declare(65), None);
+    assert_eq!(cast_bit(full, &Value::Signed(-1), strict), Ok(Value::Bit(u64::MAX)));
+    assert_eq!(cast_bit(narrow, &Value::Signed(-1), strict), Err(Error::ValueTooLong));
+    assert_eq!(cast_bit(narrow, &Value::Signed(-1), loose), Ok(Value::Bit(511)));
+    assert_eq!(cast_bit(default_width, &Value::Unsigned(2), strict), Err(Error::ValueTooLong));
+    assert_eq!(cast_bit(narrow, &Value::Binary(Arc::from([1, 1])), strict), Ok(Value::Bit(257)));
+    assert_eq!(
+        cast_integer(IntegerType::Signed(IntegerWidth::Bits64), &Value::Bit(u64::MAX), strict),
+        Ok(Value::Signed(-1)),
+    );
+}
+
+#[test]
+fn bit_division_retains_the_out_of_range_condition_for_negative_quotients() {
+    let operation = BinaryOp::BitDivision(DivisionByZero::Null);
+    assert_eq!(
+        operation.apply(&Value::Unsigned(257), &Value::Signed(-2)),
+        Err(Error::BitDivisionOutOfRange),
+    );
+    assert_eq!(
+        operation.apply(&Value::Signed(-1), &Value::Unsigned(2)),
+        Ok(Value::Unsigned(0)),
+    );
+    assert_eq!(operation.apply(&Value::Unsigned(1), &Value::Signed(0)), Ok(Value::Null));
+}
+
+#[test]
 fn borrowed_values_have_explicit_null_order_and_can_outlive_input_buffers() {
     let owned = {
         let row_bytes = vec![0, 255];

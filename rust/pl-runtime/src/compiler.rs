@@ -18,7 +18,7 @@ use crate::{
 };
 use sql_decimal::{Decimal, DecimalArithmeticType, DecimalType, DeclarationError};
 use sql_parser::{
-    bind_integer_declaration, decode_binary_literal, embedded_sql_symbols,
+    bind_bit_declaration, bind_integer_declaration, decode_binary_literal, embedded_sql_symbols,
     expression::{
         between_lower, between_upper, case_arms, case_condition, case_else, case_has_else,
         case_has_operand, case_operand, case_result, is_test, membership_expressions,
@@ -43,7 +43,7 @@ use sql_parser::{
     TypeName, UnaryOperator,
 };
 use sql_scalar::{
-    BinaryOp, BinaryStringType, BitwiseOp, CaseSelector, CharacterAssignment, CharacterType,
+    BinaryOp, BinaryStringType, BitType, BitwiseOp, CaseSelector, CharacterAssignment, CharacterType,
     CollationCoercibility, Comparison, DecimalOp, DivisionByZero, FloatingDeclarationError,
     FloatingOperation, FloatingType, FloatingWidth, IntegerOperation, IntegerType, IntegerWidth,
     Node as Expr, NodeId, OverflowPolicy,
@@ -76,7 +76,7 @@ pub enum CompileError {
         scale: u64,
         error: DeclarationError,
     },
-    IntegerWidthTooLarge(Vec<u8>),
+    DisplayWidthTooLarge { name: Vec<u8>, limit: u64 },
     FloatingDeclaration {
         name: Vec<u8>,
         scale: Option<u64>,
@@ -416,6 +416,7 @@ struct Declaration<'a> {
 }
 
 enum DeclaredType<'a> {
+    Bit(Result<BitType, IntegerDeclarationError<'a>>),
     Decimal {
         precision: u64,
         scale: u64,
@@ -747,6 +748,9 @@ impl<'a> Declaration<'a> {
         let ty = match bind_integer_declaration(&syntax) {
             Ok(Some(ty)) => DeclaredType::Integer(Ok(ty)),
             Err(error) => DeclaredType::Integer(Err(error)),
+            Ok(None) if syntax.name == TypeName::Bit && syntax.argument_count <= 1 => {
+                DeclaredType::Bit(bind_bit_declaration(&syntax))
+            }
             Ok(None)
                 if syntax.name == TypeName::Decimal && !syntax.is_unsigned && !syntax.zerofill =>
             {
@@ -1378,8 +1382,15 @@ impl<'a> Binder<'a> {
         };
         let zero = self.options.division_by_zero;
         if unsigned {
+            let operator = if operation == IntegerOperation::Div
+                && (self.is_bit_variable(left_operand) || self.is_bit_variable(right_operand))
+            {
+                BinaryOp::BitDivision(zero)
+            } else {
+                BinaryOp::Unsigned(operation, zero)
+            };
             return Ok((
-                BinaryOp::Unsigned(operation, zero),
+                operator,
                 ArithmeticType::Integer(IntegerType::Unsigned(IntegerWidth::Bits64)),
             ));
         }
@@ -1439,10 +1450,20 @@ impl<'a> Binder<'a> {
     }
 
     fn arithmetic_operand_type(&self, input: &Input<'_>) -> Result<ArithmeticType, CompileError> {
+        if self.is_bit_variable(input) {
+            return Ok(ArithmeticType::Integer(IntegerType::Unsigned(IntegerWidth::Bits64)));
+        }
         match self.choice_operand_type(input)? {
             ChoiceType::Numeric(ty) => Ok(ty),
             ChoiceType::String { .. } => Err(CompileError::Unsupported),
         }
+    }
+
+    fn is_bit_variable(&self, input: &Input<'_>) -> bool {
+        let Input::Variable(name) = input else {
+            return false;
+        };
+        self.lookup(name).is_some_and(|binding| matches!(binding.ty, SqlType::Bit(_)))
     }
 
     fn decimal_arithmetic_type(input: &Input<'_>, ty: ArithmeticType) -> DecimalArithmeticType {
@@ -1512,6 +1533,7 @@ impl<'a> Binder<'a> {
                     Some(SqlType::Decimal(ty)) => ArithmeticType::Decimal(ty.into()),
                     Some(SqlType::Integer(ty)) => ArithmeticType::Integer(ty),
                     Some(SqlType::Floating(ty)) => ArithmeticType::Floating(ty),
+                    Some(SqlType::Bit(_)) => return Err(CompileError::Unsupported),
                     None => ArithmeticType::Null,
                 }
             }
@@ -1726,6 +1748,7 @@ impl<'a> Binder<'a> {
             (Some(SqlType::Floating(target)), SqlType::Floating(source)) if target == source => Ok(()),
             (None, _)
             | (Some(SqlType::Decimal(_)), SqlType::Decimal(_))
+            | (Some(SqlType::Bit(_)), SqlType::Bit(_))
             | (
                 Some(SqlType::Varchar(_) | SqlType::Char(_)),
                 SqlType::Varchar(_) | SqlType::Char(_),
@@ -1752,7 +1775,7 @@ impl<'a> Binder<'a> {
             Input::Integer(value) if u64::try_from(*value).is_ok() => Ok(Some(UNSIGNED_BIGINT)),
             Input::Literal(Value::Null) => Ok(None),
             _ => match self.input_type(input)? {
-                ty @ Some(SqlType::Integer(_)) => Ok(ty),
+                ty @ Some(SqlType::Integer(_) | SqlType::Bit(_)) => Ok(ty),
                 _ => Err(CompileError::Unsupported),
             },
         }
@@ -1773,8 +1796,20 @@ impl<'a> Binder<'a> {
         input: &Input<'_>,
     ) -> Result<(NodeId, Option<SqlType>), CompileError> {
         let source = self.arithmetic_operand_type(input)?.value_type();
-        let id = self.bind_input(input, source)?;
+        let id = self.bind_arithmetic_input(input, source)?;
         Ok((id, source))
+    }
+
+    fn bind_arithmetic_input(
+        &mut self,
+        input: &Input<'_>,
+        ty: Option<SqlType>,
+    ) -> Result<NodeId, CompileError> {
+        if self.is_bit_variable(input) {
+            let input = self.bind_input(input, None)?;
+            return Ok(self.emit_expression(Expr::ReinterpretInteger { input, signed: false }));
+        }
+        self.bind_input(input, ty)
     }
 
     fn widen_to_double(&mut self, input: NodeId, source: Option<SqlType>) -> NodeId {
@@ -1796,7 +1831,10 @@ impl<'a> Binder<'a> {
         } else {
             let left_type = self.arithmetic_operand_type(left)?.value_type();
             let right_type = self.arithmetic_operand_type(right)?.value_type();
-            (self.bind_input(left, left_type)?, self.bind_input(right, right_type)?)
+            (
+                self.bind_arithmetic_input(left, left_type)?,
+                self.bind_arithmetic_input(right, right_type)?,
+            )
         };
         Ok(Expr::Binary(operation, left, right))
     }
@@ -1818,7 +1856,7 @@ impl<'a> Binder<'a> {
                 if let Some(ty) = self.input_type(input)? {
                     Self::check_input_type(target, ty)?;
                 } else if !value.is_null()
-                    && (matches!(target, Some(SqlType::Integer(_)))
+                    && (matches!(target, Some(SqlType::Integer(_) | SqlType::Bit(_)))
                         || target.and_then(StringType::from_sql_type).is_some())
                 {
                     return Err(CompileError::Unsupported);
@@ -1889,6 +1927,8 @@ impl<'a> Binder<'a> {
                 Self::check_input_type(target, ty)?;
                 if matches!(ty, SqlType::Floating(_)) {
                     Expr::NegateDouble(self.bind_as_double(operand)?)
+                } else if self.is_bit_variable(operand) {
+                    Expr::NegateInteger(self.bind_input(operand, None)?)
                 } else {
                     Expr::NegateInteger(self.bind_input(operand, Some(SIGNED_BIGINT))?)
                 }
@@ -1905,7 +1945,8 @@ impl<'a> Binder<'a> {
                     SqlType::Varchar(_)
                     | SqlType::Varbinary(_)
                     | SqlType::Char(_)
-                    | SqlType::Binary(_),
+                    | SqlType::Binary(_)
+                    | SqlType::Bit(_),
                 ) => return Err(CompileError::Unsupported),
                 Some(SqlType::Integer(IntegerType::Signed(_))) => {
                     Value::Signed((*value).try_into().map_err(|_| CompileError::Unsupported)?)
@@ -1928,7 +1969,7 @@ impl<'a> Binder<'a> {
             SqlType::Varbinary(_) | SqlType::Binary(_) => self.bind_string_argument(input, true)?,
             SqlType::Char(_) => self.bind_string_argument(input, false)?,
             SqlType::Floating(_) => {
-                let (input, source) = self.bind_numeric_value(input)?;
+                let (input, source) = self.bind_numeric_assignment_input(input, target)?;
                 if source == Some(target) {
                     return Ok(input);
                 }
@@ -1937,7 +1978,9 @@ impl<'a> Binder<'a> {
             SqlType::Decimal(_) if matches!(input, Input::Integer(_)) => {
                 self.bind_input(input, Some(target))?
             }
-            SqlType::Integer(_) | SqlType::Decimal(_) => self.bind_numeric_value(input)?.0,
+            SqlType::Integer(_) | SqlType::Decimal(_) | SqlType::Bit(_) => {
+                self.bind_numeric_assignment_input(input, target)?.0
+            }
             _ => self.bind_input(input, Some(target))?,
         };
         let overflow = self.options.overflow;
@@ -1960,9 +2003,39 @@ impl<'a> Binder<'a> {
         Ok(self.emit_expression(expression))
     }
 
+    fn bind_numeric_assignment_input(
+        &mut self,
+        input: &Input<'_>,
+        target: SqlType,
+    ) -> Result<(NodeId, Option<SqlType>), CompileError> {
+        let source = self.input_type(input)?;
+        match (target, source) {
+            (_, Some(SqlType::Bit(_))) => Ok((self.bind_input(input, source)?, source)),
+            (SqlType::Bit(_), Some(SqlType::Varbinary(binary) | SqlType::Binary(binary)))
+                if binary.max_bytes <= 8
+                    && !matches!(input, Input::Literal(Value::Binary(bytes)) if bytes.is_empty()) =>
+            {
+                Ok((self.bind_input(input, source)?, source))
+            }
+            (SqlType::Bit(_), Some(SqlType::Floating(_))) => Err(CompileError::Unsupported),
+            _ => self.bind_numeric_value(input),
+        }
+    }
+
     fn bind_local(&mut self, declaration: Declaration<'a>) -> Result<(), CompileError> {
         let before = self.instructions.len();
         let ty = match declaration.ty {
+            DeclaredType::Bit(Ok(ty)) => SqlType::Bit(ty),
+            DeclaredType::Bit(Err(IntegerDeclarationError::DisplayWidthTooLarge)) => {
+                return Err(CompileError::DisplayWidthTooLarge {
+                    name: declaration.names[0].to_vec(),
+                    limit: u64::from(BitType::MAX_WIDTH),
+                });
+            }
+            DeclaredType::Bit(Err(IntegerDeclarationError::InvalidParameter(text)))
+            | DeclaredType::Integer(Err(IntegerDeclarationError::InvalidParameter(text))) => {
+                return Err(CompileError::InvalidIntegerParameter(text.to_vec()));
+            }
             DeclaredType::Floating { width, unsigned, precision, scale } => {
                 let ty = match FloatingType::declare(width, unsigned, precision, scale) {
                     Ok(ty) => ty,
@@ -2029,12 +2102,10 @@ impl<'a> Binder<'a> {
             }
             DeclaredType::Integer(Ok(declaration)) => SqlType::Integer(declaration.ty),
             DeclaredType::Integer(Err(IntegerDeclarationError::DisplayWidthTooLarge)) => {
-                return Err(CompileError::IntegerWidthTooLarge(
-                    declaration.names[0].to_vec(),
-                ));
-            }
-            DeclaredType::Integer(Err(IntegerDeclarationError::InvalidParameter(text))) => {
-                return Err(CompileError::InvalidIntegerParameter(text.to_vec()));
+                return Err(CompileError::DisplayWidthTooLarge {
+                    name: declaration.names[0].to_vec(),
+                    limit: sql_parser::INTEGER_DISPLAY_WIDTH_LIMIT as u64,
+                });
             }
         };
         let default = declaration
@@ -2303,10 +2374,10 @@ impl<'a> Binder<'a> {
                 (None, None) => {}
             }
         }
+        Self::check_comparable(left, right)?;
         if [left, right].into_iter().any(|ty| matches!(ty, Some(SqlType::Floating(_)))) {
             return Ok(Some(DOUBLE));
         }
-        Self::check_comparable(left, right)?;
         Ok(left.or(right))
     }
 
@@ -2507,6 +2578,11 @@ impl<'a> Binder<'a> {
     }
 
     fn check_comparable(left: Option<SqlType>, right: Option<SqlType>) -> Result<(), CompileError> {
+        if let (Some(left), Some(right)) = (left, right) {
+            if matches!(left, SqlType::Bit(_)) != matches!(right, SqlType::Bit(_)) {
+                return Err(CompileError::Unsupported);
+            }
+        }
         if matches!(
             (left, right),
             (Some(SqlType::Decimal(_)), Some(SqlType::Integer(_)))
@@ -2558,6 +2634,7 @@ impl<'a> Binder<'a> {
                             value_type,
                             Some(
                                 SqlType::Integer(_)
+                                    | SqlType::Bit(_)
                                     | SqlType::Varchar(_)
                                     | SqlType::Varbinary(_)
                                     | SqlType::Char(_)
