@@ -73,6 +73,23 @@ pub struct DerivedTable<'a> {
     pub columns: &'a [Node],
 }
 
+#[derive(Clone, Copy)]
+pub struct WithClause<'a>(Option<&'a Node>);
+
+impl<'a> WithClause<'a> {
+    pub fn definitions(self) -> impl ExactSizeIterator<Item = CommonTable<'a>> {
+        self.0.map_or(&[][..], |with| with.children.as_slice()).iter().map(|cte| CommonTable {
+            name: cte_name(cte),
+            columns: cte_columns(cte),
+            query: cte_query(cte),
+        })
+    }
+
+    pub fn is_recursive(self) -> bool {
+        self.0.is_some_and(|with| with.value != 0)
+    }
+}
+
 pub struct CommonTable<'a> {
     pub name: &'a Node,
     pub columns: &'a [Node],
@@ -124,12 +141,16 @@ impl Node {
         (self.kind == Kind::Select).then_some(Query(self))
     }
 
+    pub fn with_clause(&self) -> WithClause<'_> {
+        WithClause(child(self, Kind::WithClause))
+    }
+
     pub fn as_delete(&self) -> Option<Delete<'_>> {
         if self.kind != Kind::Delete
             || !self.children.iter().all(|node| {
                 matches!(
                     node.kind,
-                    Kind::FromList | Kind::DeleteTargets | Kind::Where | Kind::Order | Kind::Limit | Kind::CommaLimit
+                    Kind::WithClause | Kind::FromList | Kind::DeleteTargets | Kind::Where | Kind::Order | Kind::Limit | Kind::CommaLimit
                 )
             })
         {
@@ -141,7 +162,7 @@ impl Node {
     pub fn as_update(&self) -> Option<Update<'_>> {
         if self.kind != Kind::Update
             || !self.children.iter().all(|node| matches!(node.kind,
-                Kind::FromList | Kind::AssignList | Kind::Where | Kind::Order | Kind::Limit | Kind::CommaLimit | Kind::Ignore))
+                Kind::WithClause | Kind::FromList | Kind::AssignList | Kind::Where | Kind::Order | Kind::Limit | Kind::CommaLimit | Kind::Ignore))
         {
             return None;
         }
@@ -397,16 +418,8 @@ impl<'a> Query<'a> {
         limit_parts(self.0)
     }
 
-    pub fn common_tables(self) -> impl ExactSizeIterator<Item = CommonTable<'a>> {
-        query_ctes(self.0).iter().map(|cte| CommonTable {
-            name: cte_name(cte),
-            columns: cte_columns(cte),
-            query: cte_query(cte),
-        })
-    }
-
-    pub fn is_recursive(self) -> bool {
-        query_recursive(self.0)
+    pub fn with_clause(self) -> WithClause<'a> {
+        self.0.with_clause()
     }
 
     pub fn relations(self) -> impl Iterator<Item = RelationName<'a>> {

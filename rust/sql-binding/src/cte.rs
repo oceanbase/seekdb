@@ -16,7 +16,7 @@ use std::{cell::RefCell, collections::HashSet};
 
 use sql_parser::{
     JoinKind, Node, SetOperator,
-    query::{CommonTable, Query},
+    query::{CommonTable, Query, WithClause},
 };
 
 use crate::{
@@ -108,12 +108,12 @@ impl CteScope<'_, '_> {
 }
 
 pub(crate) fn bind_common_tables<'sql, C: BindingCatalog>(
-    owner: Query<'sql>,
+    clause: WithClause<'sql>,
     frame: QueryScope<'_, 'sql>,
     context: QueryContext<'_>,
     catalog: &C,
 ) -> Result<Option<Vec<BoundCommonTable<'sql>>>, BindError<C::Error>> {
-    let tables = owner.common_tables();
+    let tables = clause.definitions();
     let mut definitions: Vec<BoundCommonTable<'sql>> = Vec::with_capacity(tables.len());
     for table in tables {
         let name = table.name.as_text();
@@ -136,7 +136,7 @@ pub(crate) fn bind_common_tables<'sql, C: BindingCatalog>(
         let Some(syntax) = table.query.as_query() else {
             return Ok(None);
         };
-        let query = if owner.is_recursive() && self_references(syntax, name, context) > 0 {
+        let query = if clause.is_recursive() && self_references(syntax, name, context) > 0 {
             let subqueries = RefCell::new(Vec::new());
             let frame = QueryScope {
                 depth: frame.depth + 1,

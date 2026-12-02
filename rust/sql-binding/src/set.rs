@@ -70,7 +70,7 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
     };
     let outer = context;
     let context = QueryContext { allow_found_rows: false, ..outer };
-    let Some(common_tables) = bind_common_tables(query, frame, context, catalog)? else {
+    let Some(common_tables) = bind_common_tables(query.with_clause(), frame, context, catalog)? else {
         return Ok(None);
     };
     let local_ctes = CteScope::definitions(&common_tables, frame.ctes);

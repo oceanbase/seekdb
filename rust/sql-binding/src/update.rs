@@ -109,10 +109,22 @@ pub(crate) fn bind_update<'sql, C: CatalogSnapshot + ParameterFacts>(
         return Ok(None);
     };
     let state = WriteScope::default();
-    let frame = state.frame(original_sql, context);
+    let mut frame = state.frame(original_sql, context);
+    let Some(common_tables) = state.common_tables(syntax, frame, context, catalog)? else {
+        return Ok(None);
+    };
+    let ctes = crate::cte::CteScope::definitions(&common_tables, None);
+    if !common_tables.is_empty() {
+        frame.ctes = Some(&ctes);
+    }
     let Some(from) = bind_write_from(update.sources(), frame, context, catalog)? else {
         return Ok(None);
     };
+    if let [table] = from.scope.as_slice() {
+        if matches!(table.relation, crate::BoundRelation::CommonTable { .. }) {
+            return Err(BindError::NonUpdatableUpdateTarget(table.relation.visible_name().to_vec()));
+        }
+    }
     let scope = from.write_namespace(frame);
     let mut assignments = Vec::with_capacity(inputs.len());
     for input in inputs {
@@ -139,8 +151,11 @@ pub(crate) fn bind_update<'sql, C: CatalogSnapshot + ParameterFacts>(
     if state.deferred_child_checks.get() {
         return Ok(None);
     }
+    if !common_tables.is_empty() && (matches!(filter, Ok(None)) || matches!(tail, Ok(None))) {
+        return Ok(None);
+    }
     Ok(Some(BoundUpdate {
-        from: from.into_write_from(state.subqueries.into_inner()),
+        from: from.into_write_from(common_tables, state.subqueries.into_inner()),
         assignments,
         filter,
         tail,
