@@ -176,7 +176,7 @@ int LoadDataResolver::resolve(const peg::Node &node)
     OZ(resolve_fields(definition.input_fields, case_mode, *target_schema, *statement));
     OZ(resolve_assignments(definition.assignments, case_mode, *target_schema, *statement));
     OZ(resolve_hints(definition.hints, *statement));
-    OZ(resolve_partitions(definition.partitions, *statement));
+    OZ(resolve_partitions(definition.partitions, *target_schema, *statement));
     if (OB_SUCC(ret) && arguments.dupl_action_ == ObLoadDupActionType::LOAD_STOP_ON_DUP
         && arguments.load_file_storage_ == ObLoadFileLocation::CLIENT_DISK) {
       arguments.dupl_action_ = ObLoadDupActionType::LOAD_IGNORE;
@@ -520,13 +520,12 @@ int LoadDataResolver::resolve_hints(rust::Slice<const peg::Node> hints, ObLoadDa
   return ret;
 }
 
-int LoadDataResolver::resolve_partitions(rust::Slice<const peg::Node> names, ObLoadDataStmt &statement)
+int LoadDataResolver::resolve_partitions(rust::Slice<const peg::Node> names,
+                                         const ObTableSchema &schema, ObLoadDataStmt &statement)
 {
   int ret = OB_SUCCESS;
   if (!names.empty()) {
-    const ObTableSchema *schema = nullptr;
-    OZ(schema_checker_->get_table_schema(statement.get_load_arguments().table_id_, schema));
-    if (OB_SUCC(ret) && OB_ISNULL(schema)) { ret = OB_ERR_UNEXPECTED; }
+    ObPartGetter getter(schema);
     ObArray<ObObjectID> ids;
     ObArray<ObString> partition_names;
     for (const auto &node : names) {
@@ -536,11 +535,10 @@ int LoadDataResolver::resolve_partitions(rust::Slice<const peg::Node> names, ObL
       OZ(ob_write_string(*allocator_, syntax_text(text), name));
       OX(ObCharset::casedn(CS_TYPE_UTF8MB4_GENERAL_CI, name));
       ObArray<ObObjectID> partition_ids;
-      ObPartGetter getter(*schema);
       if (OB_SUCC(ret) && OB_FAIL(getter.get_part_ids(name, partition_ids))) {
         if (ret == OB_UNKNOWN_PARTITION) {
           LOG_USER_ERROR(OB_UNKNOWN_PARTITION, name.length(), name.ptr(),
-              schema->get_table_name_str().length(), schema->get_table_name_str().ptr());
+              schema.get_table_name_str().length(), schema.get_table_name_str().ptr());
         }
       }
       OZ(append_array_no_dup(ids, partition_ids));
