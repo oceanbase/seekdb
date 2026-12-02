@@ -154,7 +154,6 @@ struct CreateTableCompileAdapter
   uint64_t source_database_id = OB_INVALID_ID;
   ObArray<int> indexes;
   ObArray<int> foreign_keys;
-  ObArray<int> checks;
 
   CreateTableCompileAdapter(ObCreateTableResolver &resolver, CreateTableCommandStmt &statement)
       : resolver(resolver), statement(statement) {}
@@ -275,7 +274,7 @@ struct CreateTableCompileAdapter
       case TableElementPass::Columns: rule = ObCreateTableResolver::RESOLVE_COL_ONLY; break;
       case TableElementPass::Other: rule = ObCreateTableResolver::RESOLVE_NON_COL; break;
     }
-    return resolver.resolve_table_elements(input, indexes, foreign_keys, checks, rule);
+    return resolver.resolve_table_elements(input, indexes, foreign_keys, rule);
   }
 
   int query(const peg::Node &node, bool specified_columns)
@@ -310,12 +309,22 @@ struct CreateTableCompileAdapter
     return ret;
   }
 
+  DefinitionName new_check_name() const
+  {
+    return generate_check_name(resolver.params_, sql_bytes(resolver.table_name_));
+  }
+
+  int apply_check(const peg::Node &expression, const ObString &name, bool generated, bool enforced)
+  {
+    return resolver.apply_check_constraint(expression, name, generated, enforced,
+        statement.get_create_table_arg().constraint_list_, nullptr);
+  }
+
   int relations(rust::Slice<const peg::Node> input, TableRelationPass pass)
   {
     switch (pass) {
       case TableRelationPass::Indexes: return resolver.resolve_index(input, indexes);
       case TableRelationPass::ForeignKeys: return resolver.resolve_foreign_key(input, foreign_keys);
-      case TableRelationPass::Checks: return resolver.resolve_table_level_constraint_for_mysql(input, checks);
     }
     return OB_ERR_UNEXPECTED;
   }
@@ -379,6 +388,34 @@ int32_t bind_creation_relations(CreateTableCompileAdapter &ctx, rust::Slice<cons
   return ctx.relations(elements, pass);
 }
 
+rust::Vec<ExistingCheckName> existing_creation_checks(const CreateTableCompileAdapter &ctx) noexcept
+{
+  const auto &constraints = ctx.statement.get_create_table_arg().constraint_list_;
+  rust::Vec<ExistingCheckName> names;
+  names.reserve(constraints.count());
+  for (int64_t i = 0; i < constraints.count(); ++i) {
+    ExistingCheckName entry{};
+    const auto text = sql_bytes(constraints.at(i).get_constraint_name_str());
+    entry.text.reserve(text.size());
+    for (const auto byte : text) {
+      entry.text.push_back(byte);
+    }
+    names.push_back(std::move(entry));
+  }
+  return names;
+}
+
+DefinitionName generate_creation_check_name(const CreateTableCompileAdapter &ctx) noexcept
+{
+  return ctx.new_check_name();
+}
+
+int32_t apply_creation_check(CreateTableCompileAdapter &ctx, const peg::Node &expression,
+    rust::Slice<const uint8_t> name, bool generated, bool enforced) noexcept
+{
+  return ctx.apply_check(expression, syntax_text(name), generated, enforced);
+}
+
 int32_t retain_creation_partitions(CreateTableCompileAdapter &ctx) noexcept
 {
   return ctx.retain_partitions();
@@ -425,19 +462,31 @@ int ObCreateTableResolver::resolve(const peg::Node &node)
           break;
         case Status::UnknownCharset: {
           ret = OB_ERR_UNKNOWN_CHARSET;
-          const ObString name(syntax_text(request->creation_encoding_name()));
+          const ObString name(syntax_text(request->creation_diagnostic_name()));
           LOG_USER_ERROR(OB_ERR_UNKNOWN_CHARSET, name.length(), name.ptr());
           break;
         }
         case Status::UnknownCollation: {
           ret = OB_ERR_UNKNOWN_COLLATION;
-          const ObString name(syntax_text(request->creation_encoding_name()));
+          const ObString name(syntax_text(request->creation_diagnostic_name()));
           LOG_USER_ERROR(OB_ERR_UNKNOWN_COLLATION, name.length(), name.ptr());
           break;
         }
         case Status::CollationMismatch:
           ret = OB_ERR_COLLATION_MISMATCH;
           break;
+        case Status::EmptyCheckName:
+          ret = OB_ERR_ZERO_LENGTH_IDENTIFIER;
+          break;
+        case Status::LongCheckName:
+          ret = OB_ERR_TOO_LONG_IDENT;
+          break;
+        case Status::DuplicateCheckName: {
+          ret = OB_ERR_CONSTRAINT_NAME_DUPLICATE;
+          const ObString name(syntax_text(request->creation_diagnostic_name()));
+          LOG_USER_ERROR(OB_ERR_CONSTRAINT_NAME_DUPLICATE, name.length(), name.ptr());
+          break;
+        }
         case Status::MissingColumns:
           ret = OB_INVALID_ARGUMENT;
           break;
@@ -598,7 +647,6 @@ int ObCreateTableResolver::get_resolve_stats_from_table_schema(
 int ObCreateTableResolver::resolve_table_elements(rust::Slice<const peg::Node> elements,
                                                   ObArray<int> &index_node_position_list,
                                                   ObArray<int> &foreign_key_node_position_list,
-                                                  ObArray<int> &table_level_constraint_list,
                                                   const int resolve_rule) // Query table creation will call twice, first time only parse columns
                                                                           // Second parsing non-column
 {
@@ -862,10 +910,7 @@ int ObCreateTableResolver::resolve_table_elements(rust::Slice<const peg::Node> e
           LOG_USER_ERROR(OB_ERR_TOO_MANY_KEYS, OB_MAX_INDEX_PER_TABLE);
         } else if (OB_FAIL(foreign_key_node_position_list.push_back(i))){
         } else { /*do nothing*/ }
-      } else if (peg::NodeKind::CheckConstraint == element->kind()) {
-        if (OB_FAIL(table_level_constraint_list.push_back(i))) {
-        }
-      } else {
+      } else if (peg::NodeKind::CheckConstraint != element->kind()) {
         // won't be here
         ret = OB_ERR_UNEXPECTED;
         SQL_RESV_LOG(WARN, "unexpected branch", K(ret));
@@ -1392,27 +1437,6 @@ int ObCreateTableResolver::set_storing_column()
   }
   for (int64_t i = 0; OB_SUCC(ret) && i < hidden_store_column_names_.count(); ++i) {
     ret = index_arg_.hidden_store_columns_.push_back(hidden_store_column_names_.at(i));
-  }
-  return ret;
-}
-
-int ObCreateTableResolver::resolve_table_level_constraint_for_mysql(
-    rust::Slice<const peg::Node> elements, ObArray<int>& constraint_position_list)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(stmt_)) {
-    ret = OB_NOT_INIT;
-  } else {
-    ObCreateTableStmt* create_table_stmt = static_cast<ObCreateTableStmt*>(stmt_);
-    ObSEArray<ObConstraint, 4>& csts = create_table_stmt->get_create_table_arg().constraint_list_;
-    for (int64_t i = 0; OB_SUCC(ret) && i < constraint_position_list.size(); ++i) {
-      if (OB_UNLIKELY(constraint_position_list.at(i) >= elements.size())) {
-        ret = OB_ERR_UNEXPECTED;
-        SQL_RESV_LOG(WARN, "invalid argument.", K(ret), K(constraint_position_list.at(i)));
-      } else if (OB_FAIL(resolve_check_constraint_node(elements[constraint_position_list.at(i)], csts))) {
-      } else { /*do nothing*/
-      }
-    }
   }
   return ret;
 }

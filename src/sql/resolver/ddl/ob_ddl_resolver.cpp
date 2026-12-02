@@ -4208,30 +4208,35 @@ int ObDDLResolver::resolve_check_constraint_node(
     case Status::DuplicateName:
       LOG_USER_ERROR(OB_ERR_CONSTRAINT_NAME_DUPLICATE, name.length(), name.ptr());
       return OB_ERR_CONSTRAINT_NAME_DUPLICATE;
-    case Status::Bound: break;
+    case Status::Bound:
+      return apply_check_constraint(bound.expression, name, bound.generated, bound.enforced, csts, column_schema);
   }
+  return OB_ERR_UNEXPECTED;
+}
+
+int ObDDLResolver::apply_check_constraint(const peg::Node &expression, const ObString &name,
+    bool generated, bool enforced, ObIArray<ObConstraint> &constraints, const ObColumnSchemaV2 *column)
+{
+  int ret = OB_SUCCESS;
+  ObConstraint constraint;
+  ObRawExpr *check_expr = nullptr;
+  const ObTableSchema *schema = nullptr;
+  OZ(get_table_schema_for_check(schema));
+  if (OB_SUCC(ret) && OB_ISNULL(schema)) {
+    ret = OB_ERR_UNEXPECTED;
+  }
+  OZ(constraint.set_constraint_name(name));
+  OZ(ObResolverUtils::resolve_check_constraint_expr(params_, expression,
+      params_.syntax_->source(), *schema, constraint, check_expr, column));
   if (OB_SUCC(ret)) {
-    ObConstraint constraint;
-    ObRawExpr *check_expr = nullptr;
-    const ObTableSchema *schema = nullptr;
-    OZ(get_table_schema_for_check(schema));
-    if (OB_SUCC(ret) && OB_ISNULL(schema)) {
+    if (OB_ISNULL(check_expr)) {
       ret = OB_ERR_UNEXPECTED;
-    }
-    OZ(constraint.set_constraint_name(name));
-    OZ(ObResolverUtils::resolve_check_constraint_expr(params_, bound.expression,
-        params_.syntax_->source(), *schema, constraint, check_expr, column_schema));
-    if (OB_SUCC(ret)) {
-      if (OB_ISNULL(check_expr)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        constraint.set_name_generated_type(bound.generated ? GENERATED_TYPE_SYSTEM : GENERATED_TYPE_USER);
-        const bool enforced = bound.enforced;
-        constraint.set_enable_flag(enforced);
-        constraint.set_validate_flag(enforced ? CST_FK_VALIDATED : CST_FK_NO_VALIDATE);
-        constraint.set_constraint_type(CONSTRAINT_TYPE_CHECK);
-        OZ(csts.push_back(constraint));
-      }
+    } else {
+      constraint.set_name_generated_type(generated ? GENERATED_TYPE_SYSTEM : GENERATED_TYPE_USER);
+      constraint.set_enable_flag(enforced);
+      constraint.set_validate_flag(enforced ? CST_FK_VALIDATED : CST_FK_NO_VALIDATE);
+      constraint.set_constraint_type(CONSTRAINT_TYPE_CHECK);
+      OZ(constraints.push_back(constraint));
     }
   }
   return ret;

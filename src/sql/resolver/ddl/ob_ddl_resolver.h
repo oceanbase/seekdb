@@ -554,6 +554,8 @@ protected:
   int do_generate_global_index_schema(
       obcall::ObCreateIndexArg &create_index_arg,
       share::schema::ObTableSchema &table_schema);
+  int apply_check_constraint(const peg::Node &expression, const common::ObString &name, bool generated, bool enforced,
+      common::ObIArray<share::schema::ObConstraint> &constraints, const share::schema::ObColumnSchemaV2 *column);
   int resolve_check_constraint_node(
       const peg::Node &cst_node,
       common::ObIArray<share::schema::ObConstraint> &csts,

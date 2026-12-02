@@ -259,6 +259,8 @@ void observe_failed_alter_index(AlterTableExecutionAdapter &ctx) noexcept;
 struct CreateTableCompileAdapter;
 struct CreationTargetFact;
 struct EncodingFact;
+struct DefinitionName;
+struct ExistingCheckName;
 enum class TableElementPass : uint8_t;
 enum class TableRelationPass : uint8_t;
 CreationTargetFact resolve_creation_target(CreateTableCompileAdapter &ctx, TableNameInput name) noexcept;
@@ -273,6 +275,10 @@ int32_t bind_creation_partition(CreateTableCompileAdapter &ctx, rust::Slice<cons
 int32_t complete_creation_schema(CreateTableCompileAdapter &ctx, bool if_not_exists) noexcept;
 int32_t bind_creation_relations(CreateTableCompileAdapter &ctx, rust::Slice<const peg::Node> elements,
     TableRelationPass pass) noexcept;
+rust::Vec<ExistingCheckName> existing_creation_checks(const CreateTableCompileAdapter &ctx) noexcept;
+DefinitionName generate_creation_check_name(const CreateTableCompileAdapter &ctx) noexcept;
+int32_t apply_creation_check(CreateTableCompileAdapter &ctx, const peg::Node &expression,
+    rust::Slice<const uint8_t> name, bool generated, bool enforced) noexcept;
 int32_t retain_creation_partitions(CreateTableCompileAdapter &ctx) noexcept;
 int32_t bind_creation_hints(CreateTableCompileAdapter &ctx, rust::Slice<const peg::Node> hints) noexcept;
 struct CreateTableExecutionAdapter;
@@ -524,7 +530,6 @@ ForkResult submit_fork_table(const ObExecContext &ctx, TablePair names,
     rust::Slice<const uint8_t> ddl_sql) noexcept;
 
 struct DatabaseNameResult;
-struct DefinitionName;
 DefinitionName generate_check_name(const ObResolverParams &ctx, rust::Slice<const uint8_t> table) noexcept;
 struct EncodingLookup;
 struct DefinitionOptions;

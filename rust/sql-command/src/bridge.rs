@@ -145,6 +145,9 @@ mod ffi {
     struct ConstraintName<'a> {
         text: &'a [u8],
     }
+    struct ExistingCheckName {
+        text: Vec<u8>,
+    }
     enum CheckBindStatus {
         Bound,
         InvalidSyntax,
@@ -620,7 +623,6 @@ mod ffi {
     enum TableRelationPass {
         Indexes,
         ForeignKeys,
-        Checks,
     }
 
     struct CreationTargetFact {
@@ -764,6 +766,9 @@ mod ffi {
         UnknownCharset,
         UnknownCollation,
         CollationMismatch,
+        EmptyCheckName,
+        LongCheckName,
+        DuplicateCheckName,
     }
 
     enum CreationInsertMode {
@@ -2019,6 +2024,10 @@ mod ffi {
             elements: &[Node],
             pass: TableRelationPass,
         ) -> i32;
+        fn existing_creation_checks(ctx: &CreateTableCompileAdapter) -> Vec<ExistingCheckName>;
+        fn generate_creation_check_name(ctx: &CreateTableCompileAdapter) -> DefinitionName;
+        fn apply_creation_check(ctx: Pin<&mut CreateTableCompileAdapter>, expression: &Node,
+            name: &[u8], generated: bool, enforced: bool) -> i32;
         fn retain_creation_partitions(ctx: Pin<&mut CreateTableCompileAdapter>) -> i32;
         fn bind_creation_hints(ctx: Pin<&mut CreateTableCompileAdapter>, hints: &[Node]) -> i32;
 
@@ -2546,7 +2555,7 @@ mod ffi {
         ) -> Box<TableCreationBinding>;
         fn creation_status(self: &TableCreationBinding) -> TableCreationStatus;
         fn creation_compiler_code(self: &TableCreationBinding) -> i32;
-        fn creation_encoding_name(self: &TableCreationBinding) -> &[u8];
+        fn creation_diagnostic_name(self: &TableCreationBinding) -> &[u8];
         fn creation_database(self: &TableCreationBinding) -> &[u8];
         fn creation_table(self: &TableCreationBinding) -> &[u8];
         fn creation_insert_mode(self: &TableCreationBinding) -> CreationInsertMode;
@@ -6213,13 +6222,28 @@ impl TableDefinitionCompiler for TableDefinitionWire<'_> {
         let pass = match kind {
             RelatedDefinition::Indexes => ffi::TableRelationPass::Indexes,
             RelatedDefinition::ForeignKeys => ffi::TableRelationPass::ForeignKeys,
-            RelatedDefinition::Checks => ffi::TableRelationPass::Checks,
         };
         service_result(ffi::bind_creation_relations(
             self.0.as_mut(),
             elements,
             pass,
         ))
+    }
+
+    fn existing_check_names(&self) -> Vec<Box<[u8]>> {
+        ffi::existing_creation_checks(self.0.as_ref().get_ref()).into_iter()
+            .map(|name| name.text.into_boxed_slice()).collect()
+    }
+
+    fn generate_check_name(&mut self) -> Result<Box<[u8]>, i32> {
+        let next = ffi::generate_creation_check_name(self.0.as_ref().get_ref());
+        service_result(next.code)?;
+        Ok(next.name.into_boxed_slice())
+    }
+
+    fn apply_check(&mut self, check: &crate::check_constraint::CheckConstraint<'_>) -> Result<(), i32> {
+        service_result(ffi::apply_creation_check(self.0.as_mut(), check.expression,
+            &check.name, check.generated, check.enforced))
     }
 
     fn retain_partition_expressions(&mut self) -> Result<(), i32> {
@@ -6470,6 +6494,7 @@ fn bind_table_creation(
 impl TableCreationBinding {
     fn creation_status(&self) -> ffi::TableCreationStatus {
         use ffi::TableCreationStatus as Status;
+        use crate::check_constraint::CheckError;
         match self.0 {
             Ok(Some(_)) => Status::Bound,
             Ok(None) => Status::NotCreateTable,
@@ -6480,6 +6505,10 @@ impl TableCreationBinding {
             Err(TableCreationBindError::UnknownEncoding(EncodingKind::Collation, _)) => Status::UnknownCollation,
             Err(TableCreationBindError::CollationMismatch) => Status::CollationMismatch,
             Err(TableCreationBindError::MissingEncodingFact) => Status::CompilerError,
+            Err(TableCreationBindError::Check(CheckError::NameService(_))) => Status::CompilerError,
+            Err(TableCreationBindError::Check(CheckError::EmptyName)) => Status::EmptyCheckName,
+            Err(TableCreationBindError::Check(CheckError::LongName)) => Status::LongCheckName,
+            Err(TableCreationBindError::Check(CheckError::DuplicateName(_))) => Status::DuplicateCheckName,
             Err(TableCreationBindError::MissingColumns) => Status::MissingColumns,
             Err(TableCreationBindError::ProtectedDatabase) => Status::ProtectedDatabase,
         }
@@ -6487,14 +6516,16 @@ impl TableCreationBinding {
 
     fn creation_compiler_code(&self) -> i32 {
         match self.0 {
-            Err(TableCreationBindError::Compiler(code)) => code,
+            Err(TableCreationBindError::Compiler(code))
+            | Err(TableCreationBindError::Check(crate::check_constraint::CheckError::NameService(code))) => code,
             _ => ERR_UNEXPECTED,
         }
     }
 
-    fn creation_encoding_name(&self) -> &[u8] {
+    fn creation_diagnostic_name(&self) -> &[u8] {
         match &self.0 {
-            Err(TableCreationBindError::UnknownEncoding(_, name)) => name,
+            Err(TableCreationBindError::UnknownEncoding(_, name))
+            | Err(TableCreationBindError::Check(crate::check_constraint::CheckError::DuplicateName(name))) => name,
             _ => &[],
         }
     }

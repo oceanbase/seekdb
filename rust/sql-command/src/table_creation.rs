@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::check_constraint::{CheckConstraint, CheckError};
 use crate::database_definition::{DatabaseEncoding, EncodingKind, EncodingLookupResult, EncodingOption};
 use crate::table_copy::TableName;
 use sql_parser::{DatabaseOption, Node, TableNameSyntax, TableOrganization, TableSelectMode};
@@ -25,6 +26,7 @@ pub enum InsertMode {
 
 pub enum TableCreationBindError<E> {
     Compiler(E),
+    Check(CheckError<E>),
     UnknownEncoding(EncodingKind, Box<[u8]>),
     CollationMismatch,
     MissingEncodingFact,
@@ -56,7 +58,6 @@ pub enum ColumnPass {
 pub enum RelatedDefinition {
     Indexes,
     ForeignKeys,
-    Checks,
 }
 
 pub trait TableDefinitionCompiler {
@@ -76,6 +77,9 @@ pub trait TableDefinitionCompiler {
         elements: &[Node],
         kind: RelatedDefinition,
     ) -> Result<(), Self::Error>;
+    fn existing_check_names(&self) -> Vec<Box<[u8]>>;
+    fn generate_check_name(&mut self) -> Result<Box<[u8]>, Self::Error>;
+    fn apply_check(&mut self, check: &CheckConstraint<'_>) -> Result<(), Self::Error>;
     fn retain_partition_expressions(&mut self) -> Result<(), Self::Error>;
     fn bind_query_hints(&mut self, hints: &[Node]) -> Result<(), Self::Error>;
 }
@@ -206,11 +210,21 @@ impl TableCreation {
         for kind in [
             RelatedDefinition::Indexes,
             RelatedDefinition::ForeignKeys,
-            RelatedDefinition::Checks,
         ] {
             compiler
                 .bind_related(syntax.elements, kind)
                 .map_err(Compiler)?;
+        }
+        let mut checks = syntax.elements.iter().filter_map(Node::check_constraint).peekable();
+        if checks.peek().is_some() {
+            let mut names = compiler.existing_check_names();
+            for syntax in checks {
+                let check = CheckConstraint::bind(syntax, names.iter().map(Box::as_ref), || {
+                    compiler.generate_check_name()
+                }).map_err(Check)?;
+                compiler.apply_check(&check).map_err(Compiler)?;
+                names.push(check.name);
+            }
         }
         compiler.retain_partition_expressions().map_err(Compiler)?;
         if insert.is_some() {

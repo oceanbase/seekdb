@@ -83,7 +83,6 @@ private:
   int resolve_table_elements(rust::Slice<const peg::Node> elements,
                              common::ObArray<int> &idx_index_node,
                              common::ObArray<int> &foreign_key_node_position_list,
-                             common::ObArray<int> &table_level_constraint_list,
                              const int resolve_rule);
   int resolve_table_elements_from_select(const peg::Node &query, bool specified_columns);
 
@@ -98,8 +97,6 @@ private:
   int resolve_index_name(
       const peg::Node *node,
       const common::ObString &first_column_name);
-  int resolve_table_level_constraint_for_mysql(
-      rust::Slice<const peg::Node> elements, ObArray<int> &constraint_position_list);
   int build_partition_key_info(share::schema::ObTableSchema &table_schema,
                                const bool is_subpart);
   //resolve partition option only used in ObCreateTableResolver now.
