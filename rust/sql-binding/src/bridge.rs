@@ -17,7 +17,7 @@ use sql_types::{IntegerType::{Signed, Unsigned}, IntegerWidth::{Bits8, Bits16, B
 use crate::types::ScalarType;
 use crate::{
     bind_statement as bind_native_statement,
-    catalog::{CatalogSnapshot, Column, ColumnType, RelationLookup, Table, TableName},
+    catalog::{CatalogSnapshot, Column, ColumnType, ColumnVisibility, RelationLookup, Table, TableName},
     integral_literal_precision, ArithmeticOperator, AssignmentValue, BindError, BoundParameter,
     BoundStatement, BoundTail, ColumnRef, ColumnScope, Comparison, Expression, LogicalOperator,
     OrderParameter, ParameterFacts, ParameterLookup, ParameterType, Predicate, ProjectionTemplate,
@@ -293,7 +293,8 @@ mod ffi {
     struct CatalogColumn {
         id: u64,
         name: Vec<u8>,
-        star_visible: bool,
+        hidden: bool,
+        invisible: bool,
         not_null_for_read: bool,
         generated: bool,
         ty: TypeFacts,
@@ -1306,7 +1307,13 @@ fn table_lookup(facts: ffi::TableFacts) -> Result<RelationLookup, i32> {
                 .map(|column| Column {
                     id: column.id,
                     name: column.name,
-                    star_visible: column.star_visible,
+                    visibility: if column.hidden {
+                        ColumnVisibility::Hidden
+                    } else if column.invisible {
+                        ColumnVisibility::Invisible
+                    } else {
+                        ColumnVisibility::Visible
+                    },
                     not_null_for_read: column.not_null_for_read,
                     generated: column.generated,
                     ty: column_type(column.ty),

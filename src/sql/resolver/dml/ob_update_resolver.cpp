@@ -42,7 +42,7 @@ int ObUpdateResolver::resolve(const peg::Node &query)
   ObSEArray<ObTableAssignment, 2> tables_assign;
   ObSEArray<const ObTableSchema *, 1> schemas;
   const bool allow_views = session_info_ != nullptr && !session_info_->is_table_name_hidden();
-  binding::CatalogReader catalog(params_, schemas, true, allow_views);
+  binding::CatalogReader catalog(params_, schemas, binding::CatalogUse::Write, allow_views);
   binding::StatementBinding bound;
   ObSEArray<ObRawExpr *, 4> coalesced;
   bool bound_in_rust = false;

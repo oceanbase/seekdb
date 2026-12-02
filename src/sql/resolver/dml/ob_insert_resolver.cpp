@@ -105,7 +105,7 @@ int ObInsertResolver::resolve_insert_clause(const peg::Node &query)
   ObInsertStmt *insert_stmt = get_insert_stmt();
   ObSEArray<const ObTableSchema *, 1> schemas;
   const bool allow_views = session_info_ != nullptr && !session_info_->is_table_name_hidden();
-  binding::CatalogReader catalog(params_, schemas, true, allow_views);
+  binding::CatalogReader catalog(params_, schemas, binding::CatalogUse::Write, allow_views);
   binding::StatementBinding bound;
   binding::InsertSelectUpdate source_update{catalog, nullptr, {}, {}};
   if (OB_ISNULL(session_info_) || OB_ISNULL(insert_stmt)) {

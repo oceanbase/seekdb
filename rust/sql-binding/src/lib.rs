@@ -49,7 +49,7 @@ use std::{
     cell::{Cell, RefCell},
 };
 
-use catalog::{CatalogSnapshot, Column, ColumnType, RelationLookup, TableName};
+use catalog::{CatalogSnapshot, Column, ColumnType, ColumnVisibility, RelationLookup, TableName};
 pub use delete::BoundDelete;
 pub use cte::{BoundCommonTable, CommonTableRef};
 use cte::CteScope;
@@ -680,7 +680,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
                     for column in table
                         .columns
                         .iter()
-                        .filter(|column| column.star_visible)
+                        .filter(|column| column.visibility == ColumnVisibility::Visible)
                     {
                         if !qualifiers.is_empty() {
                             namespace.check_qualifier(table, &column.name)?;

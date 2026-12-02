@@ -573,7 +573,7 @@ fn test_table(name: TableName<'_>) -> RelationLookup {
                 .map(|(i, (name, integer, precision, nullable))| Column {
                     id: 16 + i as u64,
                     name: name.as_bytes().to_vec(),
-                    star_visible: true,
+                    visibility: ColumnVisibility::Visible,
                     not_null_for_read: !nullable,
                     generated: false,
                     ty: ColumnType {
@@ -588,6 +588,14 @@ fn test_table(name: TableName<'_>) -> RelationLookup {
                 })
                 .collect(),
         })
+    } else if name.database == b"db" && name.name == b"indexed" {
+        let RelationLookup::Table(mut table) = test_table(TableName { database: b"db", name: b"tab" }) else { unreachable!() };
+        let mut prefix = table.columns[1].clone();
+        prefix.id = 21;
+        prefix.name = b"__substr2_19".to_vec();
+        prefix.visibility = ColumnVisibility::Hidden;
+        table.columns.push(prefix);
+        RelationLookup::Table(table)
     } else if name.database == b"db" && name.name == b"dates" {
         let RelationLookup::Table(mut table) = test_table(TableName { database: b"db", name: b"tab" }) else { unreachable!() };
         table.columns[0].ty.scalar = ScalarType::MysqlDateTime;
@@ -602,7 +610,7 @@ fn test_table(name: TableName<'_>) -> RelationLookup {
                 Column {
                     id: 19,
                     name: b"Id".to_vec(),
-                    star_visible: true,
+                    visibility: ColumnVisibility::Visible,
                     not_null_for_read: false,
                     generated: false,
                     ty: ColumnType {
@@ -618,7 +626,7 @@ fn test_table(name: TableName<'_>) -> RelationLookup {
                 Column {
                     id: 20,
                     name: b"secret".to_vec(),
-                    star_visible: false,
+                    visibility: ColumnVisibility::Invisible,
                     not_null_for_read: true,
                     generated: true,
                     ty: ColumnType {
@@ -1883,6 +1891,26 @@ fn keeps_derived_outputs_and_catalog_columns_in_their_own_scopes() {
             relation: RelationId(1), id: 19, ..
         }))
     ));
+}
+
+#[test]
+fn hidden_index_columns_bind_by_name_and_stay_out_of_implicit_joins_and_stars() {
+    let sql = b"SELECT *, a.__substr2_19 FROM db.indexed a NATURAL JOIN db.indexed b";
+    let syntax = parse_query(sql);
+    let query = bind_query(syntax.root(), sql, QueryContext::default(), &TestCatalog).unwrap().unwrap();
+    assert_eq!(query.projection.len(), 2);
+    assert_eq!(query.projection[0].display_name.as_ref(), b"Id");
+    assert!(matches!(query.projection[1].expression,
+        Expression::Column(ValueRef::Column(ColumnRef { id: 21, relation: RelationId(0), .. }))));
+    let Some((_, Source::Join { keys, .. })) = query.sources.nodes.last() else { panic!("expected a join") };
+    assert_eq!(keys.iter().map(|key| key.name.as_slice()).collect::<Vec<_>>(), [b"Id".as_slice(), b"secret"]);
+
+    let sql = b"SELECT * FROM db.indexed a JOIN db.indexed b USING (__substr2_19)";
+    let syntax = parse_query(sql);
+    let query = bind_query(syntax.root(), sql, QueryContext::default(), &TestCatalog).unwrap().unwrap();
+    let Some((_, Source::Join { keys, .. })) = query.sources.nodes.last() else { panic!("expected a join") };
+    assert_eq!(keys.len(), 1);
+    assert_eq!(keys[0].name, b"__substr2_19");
 }
 
 #[test]

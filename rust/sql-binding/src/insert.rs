@@ -19,7 +19,7 @@ use sql_parser::{InsertSource, Node, NodeKind};
 use crate::{namespace::QueryScope, update::AssignmentInput};
 use crate::{
     AssignmentValue, BindError, BindingCatalog, BoundAssignment, BoundRelation, Column,
-    ColumnRef, ColumnScope, ColumnType, Expression, Namespace, OperandInput, QueryContext,
+    ColumnRef, ColumnScope, ColumnType, ColumnVisibility, Expression, Namespace, OperandInput, QueryContext,
     RelationId, RelationLookup, ScopedTable, ValueRef, bind_catalog_write_target, bind_write_target, column_named,
     ordinary_identifier, qualified_name, source_names, table_name_matches,
 };
@@ -315,7 +315,7 @@ pub(crate) fn bind_insert<'sql, C: BindingCatalog>(
         table
             .columns
             .iter()
-            .filter(|column| column.star_visible)
+            .filter(|column| column.visibility == ColumnVisibility::Visible)
             .collect()
     };
     let source = syntax

@@ -989,8 +989,7 @@ binding::TableFacts binding::CatalogReader::read_table_facts(const ObTableSchema
 {
   TableFacts facts{};
   facts.status = LookupStatus::Unsupported;
-  if (!allow_stored_column_expressions_ && schema.has_generated_column()) {
-    // Prefix index columns belong to the optimizer and are hidden from SQL name resolution.
+  if (use_ == CatalogUse::Delete && schema.has_generated_column()) {
     for (auto it = schema.column_begin(); it != schema.column_end(); ++it) {
       const auto *column = *it;
       if (column == nullptr || (column->is_generated_column() && !column->is_prefix_column())) {
@@ -1008,9 +1007,11 @@ binding::TableFacts binding::CatalogReader::read_table_facts(const ObTableSchema
       facts.error = OB_ERR_UNEXPECTED;
       return facts;
     }
-    if (!column->is_hidden() && !column->is_shadow_column()) {
+    const bool index_expression = use_ != CatalogUse::Write &&
+        (column->is_prefix_column() || column->is_func_idx_column());
+    if ((!column->is_hidden() || index_expression) && !column->is_shadow_column()) {
       const auto scalar = catalog_scalar(column->get_data_type());
-      if (!scalar || (!allow_stored_column_expressions_ && column->is_default_expr_v2_column())) {
+      if (!scalar || (use_ == CatalogUse::Delete && column->is_default_expr_v2_column())) {
         return facts;
       }
       const TypeFacts type{*scalar, column->is_nullable(), column->get_accuracy().get_precision(),
@@ -1018,7 +1019,7 @@ binding::TableFacts binding::CatalogReader::read_table_facts(const ObTableSchema
           column->get_accuracy().get_length_semantics() == LS_CHAR,
           static_cast<uint16_t>(column->get_collation_type())};
       facts.columns.push_back(CatalogColumn{column->get_column_id(),
-          copy_name(column->get_column_name_str()), !column->is_invisible_column(), column->is_not_null_for_read(),
+          copy_name(column->get_column_name_str()), column->is_hidden(), column->is_invisible_column(), column->is_not_null_for_read(),
           column->is_generated_column(), type});
     }
   }
@@ -3417,7 +3418,7 @@ int ObSelectResolver::try_bind_query(const peg::Node &parse_tree, bool &handled,
         : binding::TableRequest{};
     const bool allow_views = (!params_.is_from_create_view_ || !creating_view.name.empty()) && !params_.is_in_view_
         && !session_info_->is_table_name_hidden();
-    binding::CatalogReader catalog(params_, schemas, true, allow_views);
+    binding::CatalogReader catalog(params_, schemas, binding::CatalogUse::Query, allow_views);
     binding::StatementBinding result;
     ObSEArray<binding::ValuesTargetColumn, 4> values_target;
     const auto operation = peg::query_set_operator(parse_tree);

@@ -1179,7 +1179,8 @@ int ObDMLResolver::lower_stored_column(const TableItem &table, const ObColumnSch
 {
   int ret = OB_SUCCESS;
   ColumnItem *item = nullptr;
-  OZ(resolve_basic_column_item(table, column.get_column_name_str(), false, item, &stmt));
+  const bool index_expression = column.is_prefix_column() || column.is_func_idx_column();
+  OZ(resolve_basic_column_item(table, column.get_column_name_str(), index_expression, item, &stmt));
   CK(OB_NOT_NULL(item));
   OX(expr = item->expr_);
   return ret;
