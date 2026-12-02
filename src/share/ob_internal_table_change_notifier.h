@@ -102,8 +102,10 @@ public:
   // supported table entries, so a late-initialized watcher is safe.
   int init_watched_tables(std::initializer_list<uint64_t> table_ids);
 
-  // Captures the current target versions and checks GTS visibility. The caller
-  // must call mark_refreshed() only after the associated refresh succeeds.
+  // Captures current target versions and checks GTS visibility when writes are
+  // enabled. Read-only/replay servers refresh on every check because replay
+  // does not emit local commit notifications. Call mark_refreshed() only after
+  // the associated refresh succeeds.
   int check_changed(CheckResult &result);
 
   // Advances only to the target captured by the most recent REFRESH_ALLOWED

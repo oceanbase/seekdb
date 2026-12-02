@@ -21,6 +21,7 @@
 #include "lib/utility/ob_sort.h"
 #include "share/inner_table/ob_inner_table_schema_constants.h"
 #include "share/ob_server_struct.h"
+#include "share/rc/ob_server_runtime.h"
 
 namespace oceanbase
 {
@@ -221,6 +222,9 @@ int InternalTableChangeWatcher::check_changed(CheckResult &result)
   int ret = OB_SUCCESS;
   bool changed = false;
   bool is_visible = false;
+  // Replay applies inner-table changes without local commit callbacks.
+  // Keep polling while writes are disabled so consumers cannot miss them.
+  const bool periodic_refresh = !server_is_write_enabled();
   result = NO_CHANGE;
   InternalTableChangeNotifier *notifier = GCTX.internal_table_change_notifier_;
   OB_ASSERT(nullptr != notifier);
@@ -241,7 +245,10 @@ int InternalTableChangeWatcher::check_changed(CheckResult &result)
                    watched_table.target_version_.commit_version_);
     }
   }
-  if (OB_SUCC(ret) && !changed) {
+  if (OB_SUCC(ret) && periodic_refresh) {
+    result = REFRESH_ALLOWED;
+    target_captured_ = true;
+  } else if (OB_SUCC(ret) && !changed) {
     result = NO_CHANGE;
   } else if (OB_SUCC(ret) && OB_FAIL(notifier->is_change_visible(
                                  target_commit_version_, is_visible))) {
