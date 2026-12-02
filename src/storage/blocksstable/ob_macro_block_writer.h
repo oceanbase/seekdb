@@ -23,7 +23,9 @@
 #include "lib/container/ob_array_wrap.h"
 #include "index_block/ob_index_block_row_struct.h"
 #include "index_block/ob_index_block_aggregator.h"
-#include "ob_block_manager.h"
+#include "storage/blocksstable/ob_storage_object_handle.h"
+#include "storage/blocksstable/ob_storage_object_rw_info.h"
+#include "storage/blocksstable/ob_block_sstable_struct.h"
 #include "ob_macro_block_checker.h"
 #include "ob_macro_block_reader.h"
 #include "ob_macro_block.h"
@@ -273,7 +275,7 @@ private:
                                  ObIMacroBlockFlusher *&final_flusher);
   int prepare_default_macro_block_flusher(const bool is_close_flush);
   int post_flush_normal_macro_block(const ObMacroBlock &macro_block,
-                                    const MacroBlockId &macro_block_id);
+                                    const ObStorageObjectHandle &handle);
   int post_flush_small_sstable_data_macro_block(const ObBlockInfo &block_info);
   int try_active_flush_macro_block();
   int wait_io_finish(ObStorageObjectHandle &macro_handle, ObMacroBlock *macro_block);

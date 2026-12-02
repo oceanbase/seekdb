@@ -23,6 +23,8 @@
 #include "share/config/ob_server_config.h"
 #include "sql/engine/table/ob_i_virtual_table_iterator_factory.h"
 
+namespace oceanbase::storage_io { struct BlockOwner; }
+
 namespace oceanbase
 {
 namespace common
@@ -44,12 +46,15 @@ class ObLocalManagementService;
 }
 namespace observer
 {
+class ObService;
+
 class ObVTIterCreator
 {
 public:
-  ObVTIterCreator(rootserver::ObLocalManagementService &local_management_service, common::ObAddr &addr)
+  ObVTIterCreator(rootserver::ObLocalManagementService &local_management_service,
+                  common::ObAddr &addr, ObService &ob_service, storage_io::BlockOwner &block_file)
     : local_management_service_(local_management_service),
-      addr_(addr)
+      addr_(addr), ob_service_(ob_service), block_file_(block_file)
   {}
   virtual ~ObVTIterCreator() {}
   int get_latest_expected_schema(const uint64_t table_id,
@@ -65,6 +70,8 @@ public:
 private:
   rootserver::ObLocalManagementService &local_management_service_;
   common::ObAddr &addr_;
+  ObService &ob_service_;
+  storage_io::BlockOwner &block_file_;
 };
 
 class ObVirtualTableIteratorFactory : public sql::ObIVirtualTableIteratorFactory
@@ -72,7 +79,8 @@ class ObVirtualTableIteratorFactory : public sql::ObIVirtualTableIteratorFactory
 public:
   explicit ObVirtualTableIteratorFactory(ObVTIterCreator &vt_iter_creator);
   ObVirtualTableIteratorFactory(rootserver::ObLocalManagementService &local_management_service,
-                                common::ObAddr &addr);
+                                common::ObAddr &addr, ObService &ob_service,
+                                storage_io::BlockOwner &block_file);
   virtual ~ObVirtualTableIteratorFactory();
   virtual int create_virtual_table_iterator(common::ObVTableScanParam &params,
                                             common::ObVirtualTableIterator *&vt_iter);

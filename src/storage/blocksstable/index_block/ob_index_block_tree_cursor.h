@@ -264,6 +264,7 @@ private:
   ObDatumRowkey vector_endkey_;
   ObIndexBlockRowParser idx_row_parser_;
   const ObITableReadInfo *read_info_;
+  storage_io::BlockOwner *blocks_ = nullptr;
   ObSSTableMetaHandle sstable_meta_handle_;
   bool is_inited_;
 };

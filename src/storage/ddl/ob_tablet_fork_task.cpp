@@ -494,7 +494,7 @@ int ObTabletForkCtx::prepare_index_builder(const ObTabletForkParam &param)
       const int64_t snapshot_version = param.fork_snapshot_version_;
 
       if (OB_FAIL(data_desc.init(
-          true/*is_ddl*/, *storage_schema,
+          dst_tablet_handle_.get_obj()->block_file(), true/*is_ddl*/, *storage_schema,
           param.dest_tablet_id_, merge_type, snapshot_version, param.data_format_version_,
           dst_tablet_handle_.get_obj()->get_tablet_meta().micro_index_clustered_,
           0/*concurrent_cnt*/,
@@ -825,7 +825,7 @@ int ObTabletForkReuseTask::process_reuse_sstable()
     } else if (OB_FAIL(context_->src_tablet_handle_.get_obj()->build_sstable_clone_param(
         src_table_key, clone_sstable_param))) {
     } else if (OB_FAIL(param.init_for_fork(clone_sstable_param, param_->dest_tablet_id_, src_table_key, meta_handle.get_sstable_meta(), fork_snapshot_scn))) {
-    } else if (OB_FAIL(context_->create_sstable(param, table_handle))) {
+    } else if (OB_FAIL(context_->create_sstable(context_->ls_->block_file(), param, table_handle))) {
     }
 
     if (OB_SUCC(ret)) {
@@ -883,7 +883,7 @@ int ObTabletForkRewriteTask::process()
         if (OB_FAIL(max_end_scn.convert_for_tx(param_->fork_snapshot_version_))) {
         } else if (OB_FAIL(create_param.init_for_fork(param_->dest_tablet_id_, src_table_key, basic_meta,
             basic_meta.schema_version_, merge_res, max_end_scn))) {
-        } else if (OB_FAIL(context_->create_sstable(create_param, table_handle))) {
+        } else if (OB_FAIL(context_->create_sstable(context_->ls_->block_file(), create_param, table_handle))) {
         }
         if (OB_SUCC(ret)) {
           if (OB_FAIL(context_->add_created_sstable(table_handle))) {
@@ -950,7 +950,7 @@ int ObTabletForkRewriteTask::prepare_macro_block_writer(
     const int64_t snapshot_version = param_->fork_snapshot_version_;
     const bool micro_index_clustered = context_->dst_tablet_handle_.get_obj()->get_tablet_meta().micro_index_clustered_;
     if (OB_FAIL(data_desc.init(
-        true/*is_ddl*/, clipped_storage_schema,
+        context_->dst_tablet_handle_.get_obj()->block_file(), true/*is_ddl*/, clipped_storage_schema,
         param_->dest_tablet_id_,
         merge_type,
         snapshot_version,
@@ -1150,7 +1150,7 @@ int ObTabletForkMergeTask::create_sstables()
                 param_->dest_tablet_id_,
                 end_scn,
                 create_sstable_param))) {
-        } else if (OB_FAIL(context_->create_sstable(create_sstable_param, table_handle))) {
+        } else if (OB_FAIL(context_->create_sstable(context_->ls_->block_file(), create_sstable_param, table_handle))) {
         }
         if (OB_SUCC(ret)) {
           if (OB_FAIL(batch_sstables_handle.add_table(table_handle))) {

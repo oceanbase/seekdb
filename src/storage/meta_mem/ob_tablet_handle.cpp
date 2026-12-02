@@ -98,7 +98,6 @@ void ObTabletHandle::reset()
             ob_usleep(1000 * 1000);
             ob_abort();
           }
-          obj_->dec_macro_ref_cnt();
           obj_->~ObTablet();
           allocator_->free(obj_);
         } else if (OB_FAIL(t3m_->push_tablet_into_gc_queue(obj_))) {

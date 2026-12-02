@@ -21,7 +21,7 @@
 #include "share/rc/ob_server_runtime.h"
 #include "share/ob_define.h"
 #include "storage/meta_mem/ob_storage_meta_obj_pool.h"
-#include "storage/blocksstable/ob_macro_block_handle.h"
+#include "storage/blocksstable/ob_macro_block_id.h"
 #include "storage/meta_mem/ob_i_storage_meta_obj.h"  // interfaces have been made layer-neutral(conf L2), backfill
 
 namespace oceanbase

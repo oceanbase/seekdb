@@ -137,12 +137,7 @@ int ObLSService::wait()
   return ret;
 }
 
-int ObLSService::server_module_init(ObLSService* &ls_service)
-{
-  return ls_service->init();
-}
-
-int ObLSService::init()
+int ObLSService::init(storage_io::BlockOwner &block_file)
 {
   int ret = OB_SUCCESS;
   const char *OB_LS_SERVICE = "LSSvr";
@@ -154,6 +149,7 @@ int ObLSService::init()
                                         OB_LS_SERVICE,
                                         LS_ALLOC_TOTAL_LIMIT))) {
   } else {
+    block_file_ = &block_file;
     is_inited_ = true;
   }
   if (OB_FAIL(ret)) {
@@ -191,7 +187,7 @@ int ObLSService::inner_create_ls_(const ObRestoreStatus &restore_status,
   void *buf = NULL;
   if (OB_ISNULL(buf = ls_allocator_.alloc(sizeof(ObLS), memattr))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (FALSE_IT(ls = new (buf) ObLS())) {
+  } else if (FALSE_IT(ls = new (buf) ObLS(*block_file_))) {
 
   } else if (OB_FAIL(ls->init(restore_status, create_scn, clog_base_lsn))) {
   }

@@ -145,11 +145,12 @@ public:
   int get_created_sstable(const int64_t idx, ObTableHandleV2 &table_handle);
   // Thread-safe wrapper for create_sstable with allocator protection
   template <typename T = blocksstable::ObSSTable>
-  int create_sstable(const ObTabletCreateSSTableParam &param, ObTableHandleV2 &table_handle)
+  int create_sstable(storage_io::BlockOwner &blocks,
+      const ObTabletCreateSSTableParam &param, ObTableHandleV2 &table_handle)
   {
     int ret = common::OB_SUCCESS;
     common::ObSpinLockGuard guard(allocator_lock_);
-    if (OB_FAIL(ObTabletCreateDeleteHelper::create_sstable<T>(param, allocator_, table_handle))) {
+    if (OB_FAIL(ObTabletCreateDeleteHelper::create_sstable<T>(blocks, param, allocator_, table_handle))) {
     }
     return ret;
   }

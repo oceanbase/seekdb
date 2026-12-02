@@ -643,6 +643,7 @@ int ObDDLMemtable::init(
           && OB_FAIL(ddl_table_iter.get_boundary_table(false/*is_last*/, first_ddl_sstable))) {
       } else if (OB_FAIL(block_meta_tree_.init(tablet, table_key, ddl_start_scn, data_format_version, storage_schema, static_cast<ObSSTable *>(first_ddl_sstable)))) {
       } else if (OB_FAIL(init_sstable_param(*storage_schema, table_key, ddl_start_scn, sstable_param))) {
+      } else if (FALSE_IT(bind_block_file(tablet.block_file()))) {
       } else if (OB_FAIL(ObSSTable::init(sstable_param, &allocator))) {
       } else {
         ddl_kv_type_ = ddl_kv_type;
@@ -865,7 +866,7 @@ int ObDDLKV::set_macro_block(
     const bool can_freeze)
 {
   int ret = OB_SUCCESS;
-  const int64_t MAX_DDL_BLOCK_COUNT = 10LL * 10LL * 1024LL * 1024LL * 1024LL / OB_STORAGE_OBJECT_MGR.get_macro_block_size();
+  const int64_t MAX_DDL_BLOCK_COUNT = 10LL * 10LL * 1024LL * 1024LL * 1024LL / OB_DEFAULT_MACRO_BLOCK_SIZE;
   const int64_t MEMORY_LIMIT = 50 * 1024 * 1024; // 50M
   int64_t freeze_block_count = MAX_DDL_BLOCK_COUNT;
   if (OB_UNLIKELY(!is_inited_)) {
@@ -882,7 +883,7 @@ int ObDDLKV::set_macro_block(
     } else if (OB_TMP_FAIL(runtime->get_server_log_disk_size(log_disk_size))) {
     } else {
       const int64_t log_allowed_block_count =
-          log_disk_size * 0.2 / OB_STORAGE_OBJECT_MGR.get_macro_block_size();
+          log_disk_size * 0.2 / OB_DEFAULT_MACRO_BLOCK_SIZE;
       if (log_allowed_block_count <= 0) {
         tmp_ret = OB_INVALID_ARGUMENT;
         LOG_WARN("invalid macro block count by log disk size", K(tmp_ret),

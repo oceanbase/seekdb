@@ -49,13 +49,14 @@ const uint64_t ObLS::INNER_TABLET_ID_LIST[TOTAL_INNER_TABLET_NUM] = {
     common::ObTabletID::LS_LOCK_TABLET_ID,
 };
 
-ObLS::ObLS()
+ObLS::ObLS(storage_io::BlockOwner &block_file)
   : ls_tx_svr_(this),
     replay_handler_(),
     ls_freezer_(this),
     ls_sync_tablet_seq_handler_(),
     ls_ddl_log_handler_(),
     vector_idx_scheduler_(nullptr),
+    block_file_(block_file),
     is_inited_(false),
     running_state_(),
     switch_epoch_(0),

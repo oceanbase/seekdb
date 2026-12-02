@@ -483,7 +483,7 @@ int ObTxDataMemtable::get_past_commit_versions_(ObCommitVersionsArray &past_comm
       ObSSTable *tmp_sstable = nullptr;
       if (sstable->is_loaded()) {
         tmp_sstable = sstable;
-      } else if (OB_FAIL(ObCacheSSTableHelper::load_sstable(sstable->get_addr(), sstable_handle))) {
+      } else if (OB_FAIL(ObCacheSSTableHelper::load_sstable(sstable->block_file(), sstable->get_addr(), sstable_handle))) {
       } else if (OB_FAIL(sstable_handle.get_sstable(tmp_sstable))) {
       }
       if (OB_SUCC(ret)) {

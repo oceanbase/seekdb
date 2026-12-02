@@ -52,7 +52,8 @@ public:
   void destroy();
   int reuse();
   // ObTabletMacroType::MAX means iterate all kinds of ids
-  int init(const ObTabletMacroType target_type, const ObTabletMacroInfo &macro_info);
+  int init(storage_io::BlockOwner &block_file, const ObTabletMacroType target_type,
+      const ObTabletMacroInfo &macro_info);
   int get_next(ObTabletBlockInfo &block_info);
   TO_STRING_KV(KPC_(macro_info), K_(cur_type), K_(target_type), K_(is_linked));
 private:
@@ -62,6 +63,7 @@ private:
   int convert_to_block_info(const ObTabletMacroInfo::ObBlockInfoArray<ObSharedBlockInfo> &tmp_arr);
   int convert_to_block_info(const ObTabletMacroInfo::ObBlockInfoArray<blocksstable::MacroBlockId> &tmp_arr);
 private:
+  storage_io::BlockOwner *block_file_ = nullptr;
   const ObTabletMacroInfo *macro_info_;
   ObLinkedMacroBlockItemReader block_reader_;
   int64_t cur_pos_;

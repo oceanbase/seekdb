@@ -17,10 +17,14 @@
 #ifndef OB_ALL_VIRTUAL_BAD_BLOCK_TABLE_H
 #define OB_ALL_VIRTUAL_BAD_BLOCK_TABLE_H
 
-#include "storage/blocksstable/ob_block_manager.h"
+#include "storage/blocksstable/ob_storage_object_handle.h"
+#include "storage/blocksstable/ob_storage_object_rw_info.h"
+#include "storage/blocksstable/ob_block_sstable_struct.h"
 #include "observer/virtual_table/ob_virtual_table_scanner_iterator.h"
 #include "sql/ob_scanner.h"
 #include "common/row/ob_row.h"
+
+namespace oceanbase::storage_io { struct BlockOwner; }
 
 namespace oceanbase
 {
@@ -34,7 +38,7 @@ public:
   virtual ~ObVirtualBadBlockTable();
   virtual int inner_get_next_row(common::ObNewRow *&row) override;
   virtual void reset() override;
-  int init(const common::ObAddr &addr);
+  int init(const common::ObAddr &addr, storage_io::BlockOwner &block_file);
 private:
   enum BAD_BLOCK_COLUMN
   {

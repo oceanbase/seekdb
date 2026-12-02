@@ -166,6 +166,7 @@ int init_tablet_param(ObTablet *tablet, ObStorageSchema *storage_schema, const O
     const ObTabletMeta &tablet_meta = tablet->get_tablet_meta();
     tablet_param.is_micro_index_clustered_ = tablet_meta.micro_index_clustered_;
     tablet_param.storage_schema_ = storage_schema;
+    tablet_param.blocks_ = &tablet->block_file();
     if (OB_FAIL(tablet->get_ddl_kv_mgr(ddl_kv_mgr_handle, true /*try_create]*/))) {
     }
   }

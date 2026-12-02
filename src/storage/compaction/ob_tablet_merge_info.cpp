@@ -188,7 +188,7 @@ int ObTabletMergeInfo::create_sstable(
       } else if (FALSE_IT(res.root_macro_seq_ = new_root_macro_seq)) {
       } else if (OB_FAIL(build_create_sstable_param(ctx, res, param))) {
       } else if (OB_FAIL(ObTabletCreateDeleteHelper::create_sstable(
-          param, ctx.mem_ctx_.get_allocator(), merge_table_handle))) {
+          ctx.get_tablet()->block_file(), param, ctx.mem_ctx_.get_allocator(), merge_table_handle))) {
         LOG_ERROR("fail to create sstable", K(ret), K(param));
         CTX_SET_DIAGNOSE_LOCATION(ctx);
       }

@@ -79,9 +79,7 @@ STORAGE_UNITY_GROUPS = [
         srcs = [
             "src/storage/blocksstable/ob_kvcache_pointer_swizzle.cpp",
             "src/storage/blocksstable/ob_kvcache_pre_warmer.cpp",
-            "src/storage/blocksstable/ob_block_manager.cpp",
             "src/storage/blocksstable/ob_macro_seq_generator.cpp",
-            "src/storage/blocksstable/ob_object_manager.cpp",
             "src/storage/blocksstable/ob_block_sstable_struct.cpp",
             "src/storage/blocksstable/ob_bloom_filter_cache.cpp",
             "src/storage/blocksstable/ob_data_buffer.cpp",
@@ -94,7 +92,6 @@ STORAGE_UNITY_GROUPS = [
             "src/storage/blocksstable/ob_macro_block_checker.cpp",
             "src/storage/blocksstable/ob_macro_block_common_header.cpp",
             "src/storage/blocksstable/ob_macro_block_flusher.cpp",
-            "src/storage/blocksstable/ob_macro_block_handle.cpp",
             "src/storage/blocksstable/ob_macro_block_id.cpp",
             "src/storage/blocksstable/ob_macro_block_meta_mgr.cpp",
             "src/storage/blocksstable/ob_macro_block_meta.cpp",

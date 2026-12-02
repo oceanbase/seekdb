@@ -67,7 +67,7 @@ namespace oceanbase { namespace observer { common::ObILobReadService * ObServer:
 #include "storage/tx/ob_ts_mgr.h"
 #include "storage/ob_file_system_router.h"
 #include "sql/engine/px/ob_px_target_monitor.h"
-#include "storage/blocksstable/ob_block_manager.h"
+#include "storage/blocksstable/ob_storage_object_handle.h"
 #include "storage/ob_tablet_autoincrement_service.h"
 #include "storage/tx_storage/ob_memstore_freezer.h"
 #include "storage/memtable/ob_lock_wait_mgr.h"
@@ -135,6 +135,11 @@ class ObServer::StandbyHostAdapter final : public standby::IStandbyHost
 {
 public:
   explicit StandbyHostAdapter(ObServer &server) : server_(server) {}
+
+  int check_restore_disk_space(int64_t required_size) const override
+  {
+    return blocksstable::check_block_space(*server_.block_file_, required_size);
+  }
 
   int load_log_restore_source(
       common::ObIAllocator &allocator,
@@ -670,7 +675,7 @@ ObServer::ObServer()
     stop_(true), need_bootstrap_(false), has_stopped_(true), has_destroy_(false),
     net_frame_(gctx_),
     sql_proxy_(),
-    reload_config_(gctx_), config_mgr_(reload_config_),
+    reload_config_(gctx_, *block_file_), config_mgr_(reload_config_),
     timezone_mgr_(omt::ObTimezoneMgr::get_instance()),
     schema_service_sql_impl_(NULL),
     schema_service_(share::schema::ObMultiVersionSchemaService::get_instance()),
@@ -685,9 +690,10 @@ ObServer::ObServer()
     session_mgr_(),
     standby_host_(nullptr),
     standby_module_(nullptr),
-    ob_service_(gctx_, *this, local_store_),
+    ob_service_(gctx_, *this, local_store_, *block_file_),
     debug_sync_broadcaster_(ob_service_),
-    server_runtime_controller_(), vt_data_service_(local_management_service_, self_addr_),
+    server_runtime_controller_(),
+    vt_data_service_(local_management_service_, self_addr_, ob_service_, *block_file_),
     start_time_(ObTimeUtility::current_time()),
     warm_up_start_time_(0),
     scramble_rand_(),
@@ -898,7 +904,7 @@ int ObServer::init(const ObServerOptions &opts)
       LOG_ERROR("init ObLogAllocatorMgr failed", KR(ret));
     } else if (OB_FAIL(startup_accel_handler_.init())) {
       LOG_ERROR("init server startup task handler failed", KR(ret));
-    } else if (OB_FAIL(STORAGE_META_SERVICE.init(server_runtime_controller_, local_store_))) {
+    } else if (OB_FAIL(STORAGE_META_SERVICE.init(server_runtime_controller_, local_store_, *block_file_))) {
       LOG_ERROR("init server storage meta handler failed", KR(ret));
     } else if (OB_FAIL(init_server_runtime())) {
       LOG_ERROR("init server runtime failed", KR(ret));
@@ -1114,10 +1120,6 @@ void ObServer::destroy()
     ObQueryRetryCtrl::destroy();
     FLOG_INFO("query retry ctrl destroy");
 
-    FLOG_INFO("begin to destroy storage object mgr");
-    OB_STORAGE_OBJECT_MGR.destroy();
-    FLOG_INFO("storage object mgr destroyed");
-
     FLOG_INFO("begin to destroy server startup task handler");
     startup_accel_handler_.destroy();
     FLOG_INFO("server startup task handler destroyed");
@@ -1147,7 +1149,7 @@ void ObServer::destroy()
 
     deinit_fts();
 
-    const int data_close_error = OB_SERVER_BLOCK_MGR.close_file();
+    const int data_close_error = convert_storage_error(block_file_->close_blocks());
     if (data_close_error != OB_SUCCESS) {
       LOG_ERROR_RET(data_close_error, "data file close failed");
     }
@@ -1215,10 +1217,10 @@ int ObServer::start()
     if (OB_FAIL(ret)) {
     } else if (OB_FAIL(STORAGE_META_SERVICE.get_reserved_size(metadata_reserved_size))) {
       LOG_WARN("fail to get local metadata reserved size", KR(ret), K(metadata_reserved_size));
-    } else if (OB_FAIL(OB_STORAGE_OBJECT_MGR.start(metadata_reserved_size))) {
-      LOG_ERROR("start storage object mgr fail", KR(ret), K(metadata_reserved_size));
+    } else if (OB_FAIL(start_block_file(metadata_reserved_size))) {
+      LOG_ERROR("failed to open block file", KR(ret), K(metadata_reserved_size));
     } else {
-      FLOG_INFO("success to start storage object manager");
+      FLOG_INFO("block file opened");
     }
     if (FAILEDx(standby_module_->prepare_storage_replay())) {
       LOG_ERROR("fail to restore server role before runtime and storage replay", KR(ret));
@@ -1565,11 +1567,6 @@ int ObServer::stop()
     FLOG_INFO("begin to sql nio stop");
     net_frame_.sql_nio_stop();
     FLOG_INFO("sql nio stopped");
-
-
-    FLOG_INFO("begin to stop storage object mgr");
-    OB_STORAGE_OBJECT_MGR.stop();
-    FLOG_INFO("storage object mgr stopped");
 
     FLOG_INFO("begin to stop timer monitor");
     ObTimerMonitor::get_instance().stop();
@@ -2011,7 +2008,7 @@ int ObServer::validate_io_threads()
   const int64_t data_threads = config::sync_io_thread_count();
   const int64_t log_threads = config::disk_io_thread_count();
   if (data_threads < 0 || log_threads < 0) { return OB_INVALID_ARGUMENT; }
-  return OB_SERVER_BLOCK_MGR.validate_io_threads(data_threads);
+  return convert_storage_error(block_file_->validate_block_workers(data_threads));
 }
 
 int ObServer::configure_io(int64_t server_memory_bytes, int64_t callback_threads)
@@ -2043,7 +2040,6 @@ int ObServer::init_io()
       } else {
         storage_env_.data_dir_ = OB_FILE_SYSTEM_ROUTER.get_data_dir();
         storage_env_.sstable_dir_ = OB_FILE_SYSTEM_ROUTER.get_sstable_dir();
-        storage_env_.default_block_size_ = OB_DEFAULT_MACRO_BLOCK_SIZE;  // 2MB
 
         // log
         storage_env_.clog_dir_ = OB_FILE_SYSTEM_ROUTER.get_clog_dir();
@@ -2078,13 +2074,79 @@ int ObServer::init_io()
         }
 
         if (OB_SUCC(ret)) {
-          ret = OB_SERVER_BLOCK_MGR.prepare_file(*io_service_,
-              storage_env_.data_dir_, storage_env_.sstable_dir_, storage_env_.default_block_size_,
-              storage_env_.data_disk_size_, storage_env_.data_disk_percentage_, sync_threads, max_io_depth);
+          storage_io::ExecutionOptions execution{};
+          execution.worker_threads = sync_threads;
+          execution.max_depth = max_io_depth;
+          const char *directory = storage_env_.sstable_dir_;
+          ret = convert_storage_error(block_file_->prepare_blocks(*io_service_,
+              {reinterpret_cast<const uint8_t *>(directory), STRLEN(directory)}, execution));
         }
       }
     }
   }
+  return ret;
+}
+
+int ObServer::start_block_file(const int64_t reserved_size)
+{
+  int ret = OB_SUCCESS;
+  LOG_DBA_INFO_V2(OB_SERVER_BLOCK_MANAGER_START_BEGIN,
+                  DBA_STEP_INC_INFO(server_start),
+                  "block file open begin.");
+
+  char path[common::OB_MAX_FILE_NAME_LENGTH];
+  if (reserved_size < 0) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_FAIL(databuff_printf(path, sizeof(path), "%s/%s/%s",
+      storage_env_.data_dir_, BLOCK_SSTBALE_DIR_NAME, BLOCK_SSTBALE_FILE_NAME))) {
+  } else {
+    storage_io::BlockOptions options{};
+    options.block_size = OB_DEFAULT_MACRO_BLOCK_SIZE;
+    options.initial_size = storage_env_.data_disk_size_;
+    options.initial_percentage = storage_env_.data_disk_percentage_;
+    options.reserved_bytes = reserved_size;
+    options.punch_holes = config::_enable_block_file_punch_hole();
+    auto opened = block_file_->open_blocks(
+        {reinterpret_cast<const uint8_t *>(path), STRLEN(path)}, options);
+    ret = convert_block_status(opened.status);
+    if (ret != OB_SUCCESS) {
+      LOG_WARN("data file open failed", K(ret), K(path),
+          "native_error", opened.primary_error.native_code, "error", opened.primary_error.message.c_str());
+    }
+    auto &summary = opened.directory_summary;
+    if (summary.count != 0) {
+      LOG_WARN("directory durability unconfirmed; only first failure detail retained", K(ret),
+          "failed_flush_count", summary.count, "count_is_lower_bound", summary.count == UINT64_MAX,
+          "first_path", ObString(static_cast<int32_t>(summary.first_path.size()),
+              reinterpret_cast<const char *>(summary.first_path.data())),
+          "native_error", summary.first_error.native_code, "error", summary.first_error.message.c_str());
+    }
+    if (opened.sync.stage != file_io::SyncStage::Complete) {
+      LOG_WARN("data file creation directory sync failed", K(ret), K(path),
+          "stage", static_cast<int>(opened.sync.stage), "native_error", opened.sync.primary.native_code,
+          "error", opened.sync.primary.message.c_str(), "close_error", opened.sync.close.native_code);
+    }
+    if (opened.cleanup_close.domain != file_io::ErrorDomain::None
+        || opened.cleanup_remove.domain != file_io::ErrorDomain::None
+        || opened.cleanup_sync.stage != file_io::SyncStage::Complete) {
+      LOG_WARN("data file creation cleanup failed", K(ret), K(path),
+          "close_error", opened.cleanup_close.native_code, "remove_error", opened.cleanup_remove.native_code,
+          "sync_error", opened.cleanup_sync.primary.native_code, "sync_close_error", opened.cleanup_sync.close.native_code);
+    }
+  }
+
+  if (ret != OB_SUCCESS) {
+    LOG_DBA_ERROR_V2(OB_SERVER_BLOCK_MANAGER_START_FAIL, ret,
+                     DBA_STEP_INC_INFO(server_start),
+                     "block file open failed. ",
+                     "you may find solutions in previous error logs or seek "
+                     "help from official technicians.");
+  } else {
+    LOG_DBA_INFO_V2(OB_SERVER_BLOCK_MANAGER_START_SUCCESS,
+                    DBA_STEP_INC_INFO(server_start),
+                    "block file open succeeded.");
+  }
+
   return ret;
 }
 
@@ -2435,8 +2497,6 @@ int ObServer::init_storage()
   }
   if (OB_SUCC(ret)) {
     if (OB_FAIL(OB_STORE_CACHE.init(storage_env_.bf_cache_miss_count_threshold_))) {
-    } else if (OB_FAIL(OB_STORAGE_OBJECT_MGR.init(
-        storage_env_.default_block_size_))) {
     } else if (OB_FAIL(disk_usage_report_task_.init(sql_proxy_))) {
     }
   }

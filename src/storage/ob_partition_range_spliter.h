@@ -190,7 +190,7 @@ private:
             CacheNode *&cache_node,
             bool &is_in_cache);
 
-    int prefetch(const ObMicroIndexInfo &micro_index_info, ObMicroBlockDataHandle &micro_handle);
+    int prefetch(storage_io::BlockOwner &block_file, const ObMicroIndexInfo &micro_index_info, ObMicroBlockDataHandle &micro_handle);
 
   private:
     ObArenaAllocator allocator_;

@@ -26,6 +26,7 @@
 #include "storage/allocator/ob_shared_memory_allocator_mgr.h"
 #include "storage/compaction/ob_tablet_scheduler.h"
 #include "storage/meta_store/storage_meta_service.h"
+#include "share/io_request.h"
 #include "storage/tmp_file/tmp_file_service.h"
 
 #include <string>
@@ -36,8 +37,9 @@ using namespace oceanbase::observer;
 using namespace oceanbase::storage;
 using namespace oceanbase::share;
 
-ObServerReloadConfig::ObServerReloadConfig(ObGlobalContext &gctx)
-  : gctx_(gctx)
+ObServerReloadConfig::ObServerReloadConfig(
+    ObGlobalContext &gctx, const storage_io::BlockOwner &block_file)
+  : gctx_(gctx), block_file_(block_file)
 {
 }
 
@@ -98,8 +100,11 @@ int ObServerReloadConfig::operator()()
     if (OB_TMP_FAIL(ObServerUtils::get_data_disk_info_in_config(data_disk_size,
                                                                 data_disk_percentage))) {
     } else if (OB_TMP_FAIL(STORAGE_META_SERVICE.get_reserved_size(reserved_size))) {
-    } else if (OB_TMP_FAIL(OB_SERVER_BLOCK_MGR.resize_file(
-        data_disk_size, data_disk_percentage, reserved_size))) {
+    } else if (data_disk_size < 0 || data_disk_percentage < 0 || data_disk_percentage >= 100
+        || reserved_size < 0) {
+      tmp_ret = OB_INVALID_ARGUMENT;
+    } else if (OB_TMP_FAIL(convert_block_status(block_file_.resize_blocks(
+        data_disk_size, data_disk_percentage, reserved_size)))) {
     }
 
   {

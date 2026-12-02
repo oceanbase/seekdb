@@ -31,6 +31,8 @@
 #include "query/command/ob_local_command_service.h"
 #include "rootserver/ob_rootserver_local_runtime.h"
 
+namespace oceanbase::storage_io { struct BlockOwner; }
+
 namespace oceanbase
 {
 namespace share
@@ -83,7 +85,8 @@ public:
   ObService(
       const share::ObGlobalContext &gctx,
       query::ObIChangeStreamService &change_stream_service,
-      share::LocalStore &store);
+      share::LocalStore &store,
+      const storage_io::BlockOwner &block_file);
   virtual ~ObService();
 
   int init(common::ObMySQLProxy &sql_proxy);
@@ -170,6 +173,7 @@ private:
 
   //lease
   const share::ObGlobalContext &gctx_;
+  const storage_io::BlockOwner &block_file_;
   query::ObIChangeStreamService &change_stream_service_;
   ObSchemaReleaseTimeTask schema_release_task_;
   TelemetryTask telemetry_task_;

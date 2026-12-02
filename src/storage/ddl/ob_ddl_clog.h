@@ -89,7 +89,7 @@ class ObDDLMacroBlockClogCb : public logservice::AppendCb
 {
 public:
   ObDDLMacroBlockClogCb();
-  virtual ~ObDDLMacroBlockClogCb();
+  ~ObDDLMacroBlockClogCb() override = default;
   int init(const storage::ObDDLMacroBlockRedoInfo &redo_info,
            const blocksstable::MacroBlockId &macro_block_id,
            ObTabletHandle &tablet_handle,
@@ -105,7 +105,6 @@ public:
 private:
   bool is_inited_;
   ObDDLClogCbStatus status_;
-  blocksstable::MacroBlockId macro_block_id_;
   ObSpinLock data_buffer_lock_;
   bool is_data_buffer_freed_;
   ObTabletHandle tablet_handle_;

@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX STORAGE
 
 #include "ob_sstable.h"
+#include "share/io_request.h"
 #include "share/rc/ob_server_runtime.h"
 #include "storage/access/ob_sstable_multi_version_row_iterator.h"
 #include "storage/access/ob_sstable_row_lock_checker.h"
@@ -200,15 +201,62 @@ OB_DEF_SERIALIZE_SIZE_SIMPLE(ObSSTableMetaCache)
   return len;
 }
 
+class SSTableBlockHold final
+{
+public:
+  SSTableBlockHold() : physical_(storage_io::new_block_group()) {}
+  ~SSTableBlockHold()
+  {
+    if (shared_bytes_ > 0) {
+      if (auto *manager = server_service<ObSharedMacroBlockMgr>()) {
+        // One charge comes from SSTable creation and one from the packed writer.
+        for (int i = 0; i < 2; ++i) {
+          const int ret = manager->free_block(shared_id_, shared_bytes_);
+          if (ret != OB_SUCCESS) {
+            LOG_ERROR_RET(ret, "failed to release SSTable shared block occupancy", K_(shared_id), K_(shared_bytes));
+          }
+        }
+      }
+    }
+  }
+
+  int hold(const storage_io::BlockOwner &block_file, rust::Slice<const storage_io::BlockMember> members)
+  {
+    return convert_block_status(block_file.hold_blocks(members, *physical_));
+  }
+
+  int track_shared_block(const MacroBlockId &id, int64_t bytes)
+  {
+    int ret = OB_SUCCESS;
+    auto *manager = server_service<ObSharedMacroBlockMgr>();
+    if (OB_UNLIKELY(bytes <= 0)) {
+      ret = OB_INVALID_DATA;
+    } else if (OB_ISNULL(manager)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (OB_FAIL(manager->add_block(id, bytes))) {
+    } else {
+      shared_id_ = id;
+      shared_bytes_ = bytes;
+    }
+    return ret;
+  }
+
+private:
+  rust::Box<storage_io::BlockGroupHandle> physical_;
+  MacroBlockId shared_id_;
+  int64_t shared_bytes_ = 0;
+};
+
 ObSSTable::ObSSTable()
   : addr_(),
     meta_cache_(),
     valid_for_reading_(false),
     is_tmp_sstable_(false),
+    block_hold_(),
     meta_(nullptr)
 {
 #if defined(__x86_64__)
-  static_assert(sizeof(ObSSTable) <= 264, "The size of ObSSTable will affect the meta memory manager, and the necessity of adding new fields needs to be considered.");
+  static_assert(sizeof(ObSSTable) <= 272, "The size of ObSSTable will affect the meta memory manager, and the necessity of adding new fields needs to be considered.");
 #endif
 }
 
@@ -221,62 +269,41 @@ int ObSSTable::init(
     const ObTabletCreateSSTableParam &param,
     common::ObArenaAllocator *allocator)
 {
-  int ret = OB_SUCCESS;
-  bool inc_success = false;
   if (OB_UNLIKELY(valid_for_reading_)) {
-    ret = OB_STATE_NOT_MATCH;
-  } else if (OB_UNLIKELY(!param.is_valid()) || OB_ISNULL(allocator)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(ObITable::init(param.table_key()))) {
+    return OB_STATE_NOT_MATCH;
+  }
+  if (OB_UNLIKELY(!param.is_valid()) || OB_ISNULL(allocator)) {
+    return OB_INVALID_ARGUMENT;
+  }
+  if (OB_NOT_NULL(meta_)) {
+    return OB_INIT_TWICE;
+  }
+
+  int ret = OB_SUCCESS;
+  if (OB_FAIL(ObITable::init(param.table_key()))) {
   } else if (OB_FAIL(init_sstable_meta(param, allocator))) {
   } else if (FALSE_IT(addr_.set_mem_addr(0, sizeof(ObSSTable)))) {
-  } else if (OB_FAIL(inc_macro_ref(inc_success))) {
-  } else if (FALSE_IT(meta_->macro_info_.dec_linked_block_ref_cnt())) {
-  } else if (FALSE_IT(is_tmp_sstable_ = true)) {
-  } else if (param.is_ready_for_read()) {
-    if (OB_FAIL(check_valid_for_reading())) {
-    }
-  }
-
-  if (OB_FAIL(ret)) {
+  } else if (OB_FAIL(hold_blocks(param))) {
+  } else if (param.is_ready_for_read() && OB_FAIL(check_valid_for_reading())) {
   } else if (OB_UNLIKELY(!(SSTABLE_READY_FOR_READ == meta_->get_basic_meta().status_
                         || SSTABLE_WRITE_BUILDING == meta_->get_basic_meta().status_))) {
-    if (OB_SUCCESS == ret) {
-      ret = OB_STATE_NOT_MATCH;
-    }
-    reset();
-  } else if (!lib::is_log_reduction()) {
-    FLOG_INFO("succeeded to init sstable", K(ret), KPC(this));
+    ret = OB_STATE_NOT_MATCH;
   }
-  return ret;
-}
 
-int ObSSTable::copy_from_old_sstable(const ObSSTable &src, common::ObArenaAllocator &allocator, ObSSTable *&dst)
-{
-  int ret = OB_SUCCESS;
-  ObSSTable *sstable = nullptr;
-  if (OB_UNLIKELY(!src.is_valid() || !src.is_loaded())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(src.inner_deep_copy_and_inc_macro_ref(allocator, sstable))) {
-  }
   if (OB_FAIL(ret)) {
-    if (OB_NOT_NULL(sstable)) {
-      sstable->reset();
-    }
+    reset();
   } else {
-    dst = sstable;
-    FLOG_INFO("succeeded to init sstable", K(ret), KPC(dst));
+    is_tmp_sstable_ = true;
+    if (!lib::is_log_reduction()) {
+      FLOG_INFO("succeeded to init sstable", K(ret), KPC(this));
+    }
   }
   return ret;
 }
 
 void ObSSTable::reset()
 {
-  // dec ref first, then reset sstable meta
-  if (is_tmp_sstable_) {
-    ObSSTable::dec_macro_ref(); // dec the used_size added by sstable::init()
-    dec_used_size(); // dec the used_size added by shared macro block manager
-  }
+  block_hold_.reset();
   if (nullptr != meta_) {
     meta_->reset();
   }
@@ -766,7 +793,7 @@ int ObSSTable::get_last_rowkey(
   return ret;
 }
 
-int ObSSTable::deep_copy(ObIAllocator &allocator, ObSSTable *&dst, const bool move_macro_ref) const
+int ObSSTable::deep_copy(ObIAllocator &allocator, ObSSTable *&dst) const
 {
   int ret = OB_SUCCESS;
   const int64_t deep_copy_size = get_deep_copy_size();
@@ -777,10 +804,6 @@ int ObSSTable::deep_copy(ObIAllocator &allocator, ObSSTable *&dst, const bool mo
   } else if (OB_FAIL(deep_copy(buf, deep_copy_size, meta_obj))) {
   } else {
     dst = static_cast<ObSSTable *>(meta_obj);
-    if (move_macro_ref) {
-      const_cast<ObSSTable *>(this)->is_tmp_sstable_ = false;
-      dst->is_tmp_sstable_ = true;
-    }
   }
   return ret;
 }
@@ -801,8 +824,8 @@ int ObSSTable::deep_copy(char *buf, const int64_t buf_len, ObIStorageMetaObj *&v
     int64_t pos = sizeof(ObSSTable);
     pvalue->key_ = key_;
     pvalue->addr_ = addr_;
+    pvalue->block_file_ = block_file_;
     pvalue->meta_cache_ = meta_cache_;
-    pvalue->is_tmp_sstable_ = false;
     pvalue->valid_for_reading_ = valid_for_reading_;
     if (is_loaded()) {
       if (OB_FAIL(meta_->deep_copy(buf, buf_len, pos, pvalue->meta_))) {
@@ -934,7 +957,7 @@ int ObSSTable::deserialize(common::ObArenaAllocator &allocator,
       if (OB_ISNULL(meta_buf = static_cast<char *>(allocator.alloc(sizeof(ObSSTableMeta))))) {
         ret = OB_ALLOCATE_MEMORY_FAILED;
       } else if (FALSE_IT(meta_ = new (meta_buf) ObSSTableMeta())) {
-      } else if (OB_FAIL(meta_->deserialize(allocator, buf, data_len, pos))) {
+      } else if (OB_FAIL(meta_->deserialize(block_file(), allocator, buf, data_len, pos))) {
       } else if (OB_UNLIKELY(!meta_->is_valid())) {
         ret = OB_ERR_UNEXPECTED;
       } else if (OB_FAIL(ObSSTableMetaCompactUtil::fix_filled_tx_scn_value_for_compact(key_, meta_->get_basic_meta().filled_tx_scn_))) {
@@ -1092,234 +1115,36 @@ int64_t ObSSTable::get_ref() const
   return cnt;
 }
 
-void ObSSTable::dec_macro_ref() const
+int ObSSTable::hold_blocks(const ObTabletCreateSSTableParam &param)
 {
   int ret = OB_SUCCESS;
-  MacroBlockId macro_id;
-  ObMacroIdIterator iterator;
-  common::ObArenaAllocator tmp_allocator(common::ObMemAttr("CacheSST"));
-  ObSafeArenaAllocator safe_allocator(tmp_allocator);
-  ObSSTableMetaHandle meta_handle;
-
-  if (OB_FAIL(dec_used_size())) {
-  }
-  do {
-    safe_allocator.reuse();
-    ret = get_meta(meta_handle, &safe_allocator);
-  } while (is_retryable_macro_ref_error(ret));
-  if (OB_FAIL(ret)) {
-  } else if (OB_UNLIKELY(!meta_handle.is_valid())) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_ERROR("meta handle is invalid", K(ret), K(meta_handle));
-  } else {
-    do {
-      iterator.reset();
-      ret = meta_handle.get_sstable_meta().get_macro_info().get_data_block_iter(iterator);
-    } while (is_retryable_macro_ref_error(ret));
-    if (OB_FAIL(ret)) {
-    } else {
-      while (OB_SUCC(iterator.get_next_macro_id(macro_id))) {
-        if (OB_FAIL(OB_STORAGE_OBJECT_MGR.dec_ref(macro_id))) {
-        } else {
-          LOG_DEBUG("barry debug decrease data ref cnt", K(macro_id), KPC(this), K(lbt()));
-        }
-      }
-    }
-
-    do {
-      iterator.reset();
-      ret = meta_handle.get_sstable_meta().get_macro_info().get_other_block_iter(iterator);
-    } while (is_retryable_macro_ref_error(ret));
-    if (OB_FAIL(ret)) {
-    } else {
-      while (OB_SUCC(iterator.get_next_macro_id(macro_id))) {
-        if (OB_FAIL(OB_STORAGE_OBJECT_MGR.dec_ref(macro_id))) {
-        } else {
-          LOG_DEBUG("barry debug decrease other ref cnt", K(macro_id), KPC(this), K(lbt()));
-        }
-      }
-    }
-    iterator.reset();
-    if (OB_FAIL(meta_handle.get_sstable_meta().get_macro_info().get_linked_block_iter(iterator))) {
-    } else {
-      while (OB_SUCC(iterator.get_next_macro_id(macro_id))) {
-        if (OB_FAIL(OB_STORAGE_OBJECT_MGR.dec_ref(macro_id))) {
-        } else {
-          LOG_DEBUG("barry debug decrease link ref cnt", K(macro_id), KPC(this), K(lbt()));
-        }
-      }
-    }
-  }
-}
-
-int ObSSTable::inc_macro_ref(bool &inc_success) const
-{
-  int ret = OB_SUCCESS;
-  int tmp_ret = OB_SUCCESS;
-  inc_success = false;
-  MacroBlockId macro_id;
-  ObMacroIdIterator iter;
-  int64_t data_blk_cnt = 0;
-  int64_t other_blk_cnt = 0;
-  int64_t linked_blk_cnt = 0;
-  common::ObArenaAllocator tmp_allocator(common::ObMemAttr("CacheSST"));
-  ObSafeArenaAllocator safe_allocator(tmp_allocator);
-  ObSSTableMetaHandle meta_handle;
-  if (OB_FAIL(get_meta(meta_handle, &safe_allocator))) {
-  } else if (OB_UNLIKELY(!meta_handle.is_valid())) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(meta_handle.get_sstable_meta().get_macro_info().get_data_block_iter(iter))) {
-  } else if (OB_UNLIKELY(!iter.is_valid())) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    while (OB_SUCC(ret)) {
-      if (OB_FAIL(iter.get_next_macro_id(macro_id))) {
-        if (OB_UNLIKELY(OB_ITER_END != ret)) {
-        }
-      } else if (OB_FAIL(OB_STORAGE_OBJECT_MGR.inc_ref(macro_id))) {
+  ObSEArray<storage_io::BlockMember, 16> members;
+  const auto append = [&](const ObIArray<MacroBlockId> &ids, storage_io::BlockKind kind) {
+    int result = OB_SUCCESS;
+    for (int64_t i = 0; result == OB_SUCCESS && i < ids.count(); ++i) {
+      const auto &id = ids.at(i);
+      if (OB_UNLIKELY(!id.is_valid() || id.block_index() <= 0)) {
+        result = OB_INVALID_DATA;
       } else {
-        ++data_blk_cnt;
+        result = members.push_back({{static_cast<uint64_t>(id.block_index()), id.write_seq()}, kind});
       }
-      LOG_DEBUG("barry debug increase data ref cnt", K(ret), K(macro_id), KPC(this), K(lbt()));
     }
-    iter.reset();
-  }
-
-  if (OB_FAIL(ret) && OB_ITER_END != ret) {
-  } else if (OB_FAIL(meta_handle.get_sstable_meta().get_macro_info().get_other_block_iter(iter))) {
-  } else if (OB_UNLIKELY(!iter.is_valid())) {
+    return result;
+  };
+  const bool shared = is_small_sstable() && get_data_macro_block_count() != 0;
+  if (shared && OB_UNLIKELY(param.data_block_ids_.count() != 1 || get_data_macro_block_count() != 1)) {
     ret = OB_ERR_UNEXPECTED;
-  } else {
-    while (OB_SUCC(ret)) {
-      if (OB_FAIL(iter.get_next_macro_id(macro_id))) {
-        if (OB_UNLIKELY(OB_ITER_END != ret)) {
-        }
-      } else if (OB_FAIL(OB_STORAGE_OBJECT_MGR.inc_ref(macro_id))) {
-      } else {
-        ++other_blk_cnt;
-      }
-      LOG_DEBUG("barry debug increase other ref cnt", K(ret), K(macro_id), KPC(this), K(lbt()));
+  } else if (OB_FAIL(append(param.data_block_ids_, storage_io::BlockKind::Data))) {
+  } else if (OB_FAIL(append(param.other_block_ids_, storage_io::BlockKind::Metadata))) {
+  } else if (!members.empty()) {
+    std::unique_ptr<SSTableBlockHold> hold(new (std::nothrow) SSTableBlockHold());
+    if (!hold) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+    } else if (OB_FAIL(hold->hold(block_file(), {members.get_data(), static_cast<size_t>(members.count())}))) {
+    } else if (shared && OB_FAIL(hold->track_shared_block(param.data_block_ids_.at(0), get_macro_read_size()))) {
     }
-    iter.reset();
-  }
-
-  if (OB_FAIL(ret) && OB_ITER_END != ret) {
-  } else if (OB_FAIL(meta_handle.get_sstable_meta().get_macro_info().get_linked_block_iter(iter))) {
-  } else if (OB_UNLIKELY(!iter.is_valid())) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    while (OB_SUCC(ret)) {
-      if (OB_FAIL(iter.get_next_macro_id(macro_id))) {
-        if (OB_UNLIKELY(OB_ITER_END != ret)) {
-        }
-      } else if (OB_FAIL(OB_STORAGE_OBJECT_MGR.inc_ref(macro_id))) {
-      } else {
-        ++linked_blk_cnt;
-      }
-      LOG_DEBUG("barry debug increase link ref cnt", K(ret), K(macro_id), KPC(this), K(lbt()));
-    }
-    iter.reset();
-  }
-
-  if (OB_SUCCESS == ret || OB_ITER_END == ret) {
-    ret = OB_SUCCESS;
-  }
-
-  if ((OB_SUCC(ret) || OB_LIKELY(OB_ITER_END == ret))
-      && OB_FAIL(add_used_size())) {
-  }
-
-  if (OB_SUCC(ret)) {
-    inc_success = true;
-  } else if (meta_handle.is_valid()) {
-    int tmp_ret = OB_SUCCESS;
-    if (OB_TMP_FAIL(meta_handle.get_sstable_meta().get_macro_info().get_data_block_iter(iter))) {
-    } else {
-      for (int64_t i = data_blk_cnt; i > 0; --i) { // ignore ret
-        if (OB_TMP_FAIL(iter.get_next_macro_id(macro_id))) {
-        } else if (OB_TMP_FAIL(OB_STORAGE_OBJECT_MGR.dec_ref(macro_id))) {
-        } else {
-          LOG_DEBUG("barry debug decrease data ref cnt", K(macro_id), KPC(this), K(lbt()));
-        }
-      }
-      iter.reset();
-    }
-    if (OB_TMP_FAIL(meta_handle.get_sstable_meta().get_macro_info().get_other_block_iter(iter))) {
-    } else {
-      for (int64_t i = other_blk_cnt; i > 0; --i) { // ignore ret
-        if (OB_TMP_FAIL(iter.get_next_macro_id(macro_id))) {
-        } else if (OB_TMP_FAIL(OB_STORAGE_OBJECT_MGR.dec_ref(macro_id))) {
-        } else {
-          LOG_DEBUG("barry debug decrease other ref cnt", K(macro_id), KPC(this), K(lbt()));
-        }
-      }
-      iter.reset();
-    }
-    if (OB_TMP_FAIL(meta_handle.get_sstable_meta().get_macro_info().get_linked_block_iter(iter))) {
-    } else {
-      for (int64_t i = linked_blk_cnt; i > 0; --i) {
-        if (OB_TMP_FAIL(iter.get_next_macro_id(macro_id))) {
-        } else if (OB_TMP_FAIL(OB_STORAGE_OBJECT_MGR.dec_ref(macro_id))) {
-        } else {
-          LOG_DEBUG("barry debug decrease link ref cnt", K(macro_id), KPC(this), K(lbt()));
-        }
-      }
-      iter.reset();
-    }
-  }
-
-  return ret;
-}
-
-int ObSSTable::add_used_size() const
-{
-  int ret = OB_SUCCESS;
-  ObSSTableMetaHandle meta_handle;
-  ObMacroIdIterator id_iterator;
-  MacroBlockId macro_id;
-  if (OB_FAIL(get_meta(meta_handle))) {
-  } else if (!is_small_sstable() || 0 == get_data_macro_block_count()) {
-    // A normal or empty SSTable occupies no nested range.
-  } else if (OB_UNLIKELY(1 != get_data_macro_block_count())) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(meta_handle.get_sstable_meta()
-                         .get_macro_info()
-                         .get_data_block_iter(id_iterator))) {
-  } else if (OB_FAIL(id_iterator.get_next_macro_id(macro_id))) {
-  } else {
-    ObSharedMacroBlockMgr *shared_block_mgr =
-        ::oceanbase::share::server_service<::oceanbase::blocksstable::ObSharedMacroBlockMgr>();
-    if (OB_ISNULL(shared_block_mgr)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(
-                   shared_block_mgr->add_block(macro_id, get_macro_read_size()))) {
-    }
-  }
-  return ret;
-}
-
-int ObSSTable::dec_used_size() const
-{
-  int ret = OB_SUCCESS;
-  ObSSTableMetaHandle meta_handle;
-  ObMacroIdIterator id_iterator;
-  MacroBlockId macro_id;
-  if (OB_FAIL(get_meta(meta_handle))) {
-  } else if (!is_small_sstable() || 0 == get_data_macro_block_count()) {
-    // A normal or empty SSTable occupies no nested range.
-  } else if (OB_UNLIKELY(1 != get_data_macro_block_count())) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(meta_handle.get_sstable_meta()
-                         .get_macro_info()
-                         .get_data_block_iter(id_iterator))) {
-  } else if (OB_FAIL(id_iterator.get_next_macro_id(macro_id))) {
-  } else {
-    ObSharedMacroBlockMgr *shared_block_mgr =
-        ::oceanbase::share::server_service<::oceanbase::blocksstable::ObSharedMacroBlockMgr>();
-    if (OB_ISNULL(shared_block_mgr)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(
-                   shared_block_mgr->free_block(macro_id, get_macro_read_size()))) {
+    if (OB_SUCC(ret)) {
+      block_hold_ = std::move(hold);
     }
   }
   return ret;
@@ -1462,9 +1287,9 @@ int ObSSTable::get_meta(
     ObStorageMetaValue::MetaType meta_type = ObStorageMetaValue::MetaType::SSTABLE;
     const bool bypass_cache = nullptr != allocator;
     if (!bypass_cache) {
-      if (OB_FAIL(meta_cache.get_meta(meta_type, meta_key, meta_handle.handle_, nullptr))) {
+      if (OB_FAIL(meta_cache.get_meta(block_file(), meta_type, meta_key, meta_handle.handle_, nullptr))) {
       }
-    } else if (OB_FAIL(meta_cache.bypass_get_meta(meta_type, meta_key, *allocator, meta_handle.handle_))) {
+    } else if (OB_FAIL(meta_cache.bypass_get_meta(block_file(), meta_type, meta_key, *allocator, meta_handle.handle_))) {
     }
     if (FAILEDx(meta_handle.handle_.get_value(value))) {
     } else if (OB_ISNULL(value)) {
@@ -1499,7 +1324,7 @@ int ObSSTable::bypass_load_meta(common::ObArenaAllocator &allocator)
     ObSSTable *sstable_ptr = nullptr;
     ObStorageMetaKey meta_key(addr_);
     ObStorageMetaValue::MetaType meta_type = ObStorageMetaValue::MetaType::SSTABLE;
-    if (OB_FAIL(meta_cache.bypass_get_meta(meta_type, meta_key, safe_allocator, meta_handle.handle_))) {
+    if (OB_FAIL(meta_cache.bypass_get_meta(block_file(), meta_type, meta_key, safe_allocator, meta_handle.handle_))) {
     } else if (OB_FAIL(meta_handle.handle_.get_value(value))) {
     } else if (OB_ISNULL(value)) {
       ret = OB_ERR_UNEXPECTED;
@@ -1529,7 +1354,7 @@ int ObSSTable::init_sstable_meta(
     if (OB_ISNULL(buf)) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else if (FALSE_IT(meta_ = new (buf) ObSSTableMeta())) {
-    } else if (OB_FAIL(meta_->init(param, *allocator))) {
+    } else if (OB_FAIL(meta_->init(block_file(), param, *allocator))) {
     } else if (OB_FAIL(meta_->transform_root_block_extra_buf(*allocator))) {
     } else if (OB_FAIL(meta_cache_.init(meta_, is_multi_version_table()))) {
     }
@@ -1548,44 +1373,6 @@ int ObSSTable::fill_column_ckm_array(ObIArray<int64_t> &column_checksums) const
     }
   }
   return ret;
-}
-
-int ObSSTable::inner_deep_copy_and_inc_macro_ref(
-    common::ObIAllocator &allocator,
-    ObSSTable *&sstable) const
-{
-  int ret = OB_SUCCESS;
-  bool inc_success = false;
-  const int64_t deep_copy_size = get_deep_copy_size();
-  char *buf = nullptr;
-  ObIStorageMetaObj *meta_obj = nullptr;
-  ObSSTable *table = nullptr;
-  if (OB_ISNULL(buf = static_cast<char *>(allocator.alloc(deep_copy_size)))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (OB_FAIL(deep_copy(buf, deep_copy_size, meta_obj))) {
-  } else {
-    table = static_cast<ObSSTable *>(meta_obj);
-    table->addr_.set_mem_addr(0, deep_copy_size);
-    if (OB_FAIL(table->inc_macro_ref(inc_success))) {
-    } else if (!inc_success) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      table->is_tmp_sstable_ = true;
-    }
-  }
-  if (OB_FAIL(ret)) {
-    if (OB_NOT_NULL(table)) {
-      table->reset();
-    }
-    if (OB_NOT_NULL(buf)) {
-      allocator.free(buf);
-    }
-  } else {
-    sstable = table;
-    LOG_INFO("succeeded to copy sstable and increase macro reference count", K(ret), KPC(sstable));
-  }
-
-return ret;
 }
 
 } // namespace blocksstable

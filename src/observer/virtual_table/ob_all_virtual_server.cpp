@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "observer/ob_data_file_stats.h"
 #include "rust/config.h"
 #include "observer/virtual_table/ob_all_virtual_server.h"
 #include "share/rc/ob_server_runtime.h"
@@ -33,8 +34,10 @@ using namespace oceanbase;
 using namespace oceanbase::observer;
 using namespace oceanbase::common;
 
-ObAllVirtualServer::ObAllVirtualServer()
+ObAllVirtualServer::ObAllVirtualServer(ObService &ob_service, const storage_io::BlockOwner &block_file)
     : ObVirtualTableScannerIterator(),
+      ob_service_(ob_service),
+      block_file_(block_file),
       addr_()
 {
   ip_buf_[0] = '\0';
@@ -73,14 +76,10 @@ int ObAllVirtualServer::inner_get_next_row(ObNewRow *&row)
   } else if (OB_ISNULL(cur_row_.cells_)) {
     ret = OB_ERR_UNEXPECTED;
     SERVER_LOG(ERROR, "cur row cell is NULL", KR(ret));
-  } else if (OB_ISNULL(::oceanbase::share::server_service<::oceanbase::observer::ObService>())) {
-    ret = OB_ERR_UNEXPECTED;
-    SERVER_LOG(ERROR, "ob_service_ is NULL", KR(ret), KP(::oceanbase::share::server_service<::oceanbase::observer::ObService>()));
-  } else if (OB_FAIL(::oceanbase::share::server_service<::oceanbase::observer::ObService>()->get_server_resource_info(resource_info))) {
+  } else if (OB_FAIL(ob_service_.get_server_resource_info(resource_info))) {
   } else {
     const int64_t col_count = output_column_ids_.count();
-    const int64_t data_disk_allocated =
-        OB_STORAGE_OBJECT_MGR.get_total_macro_block_count() * OB_STORAGE_OBJECT_MGR.get_macro_block_size();
+    const int64_t data_disk_allocated = read_data_file_stats(block_file_).capacity;
     const share::ObServerRole::Role active_role = share::server_role();
     share::ObServerInfo server_info;
     const share::IServerRoleStateProvider *role_state_provider =
