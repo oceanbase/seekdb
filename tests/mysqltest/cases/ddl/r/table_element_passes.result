@@ -1,0 +1,80 @@
+CREATE TABLE element_layout (
+a INT,
+CONSTRAINT element_check CHECK (a > 0),
+KEY element_lookup (b),
+b INT,
+PRIMARY KEY USING HASH (b,a) COMMENT 'primary layout'
+) ORGANIZATION INDEX;
+INSERT INTO element_layout VALUES (1,5),(2,6);
+SELECT a,b FROM element_layout ORDER BY a;
+a	b
+1	5
+2	6
+SELECT index_name,seq_in_index,column_name,index_type,index_comment
+FROM information_schema.statistics
+WHERE table_schema=DATABASE() AND table_name='element_layout'
+ORDER BY index_name,seq_in_index;
+index_name	seq_in_index	column_name	index_type	index_comment
+element_lookup	1	b	BTREE
+PRIMARY	1	b	HASH
+PRIMARY	2	a	HASH
+SHOW CREATE TABLE element_layout;
+Table	Create Table
+element_layout	CREATE TABLE `element_layout` (
+  `a` int(11) NOT NULL,
+  `b` int(11) NOT NULL,
+  PRIMARY KEY (`b`, `a`) COMMENT 'primary layout',
+  KEY `element_lookup` (`b`) BLOCK_SIZE 16384 LOCAL,
+  CONSTRAINT `element_check` CHECK ((`a` > 0))
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+CREATE TABLE element_heap (
+PRIMARY KEY (b,a) COMMENT 'heap layout',
+a INT,
+CONSTRAINT heap_element_check CHECK (a > 0),
+b INT,
+KEY heap_lookup (a)
+) ORGANIZATION HEAP;
+INSERT INTO element_heap VALUES (7,8);
+SHOW CREATE TABLE element_heap;
+Table	Create Table
+element_heap	CREATE TABLE `element_heap` (
+  `a` int(11) NOT NULL,
+  `b` int(11) NOT NULL,
+  PRIMARY KEY (`b`, `a`) COMMENT 'heap layout',
+  KEY `heap_lookup` (`a`) BLOCK_SIZE 16384 LOCAL,
+  CONSTRAINT `heap_element_check` CHECK ((`a` > 0))
+) ORGANIZATION HEAP DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+CREATE TABLE element_copy (
+a INT,
+CONSTRAINT copy_element_check CHECK (a > 0),
+KEY copy_lookup (b),
+PRIMARY KEY (a) COMMENT 'ctas layout'
+) ORGANIZATION INDEX AS SELECT a,b FROM element_layout;
+SELECT a,b FROM element_copy ORDER BY a;
+a	b
+1	5
+2	6
+SHOW CREATE TABLE element_copy;
+Table	Create Table
+element_copy	CREATE TABLE `element_copy` (
+  `a` int(11) NOT NULL,
+  `b` int(11) NOT NULL,
+  PRIMARY KEY (`a`) COMMENT 'ctas layout',
+  KEY `copy_lookup` (`b`) BLOCK_SIZE 16384 LOCAL,
+  CONSTRAINT `copy_element_check` CHECK ((`a` > 0))
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+CREATE TABLE element_plain AS SELECT a,b FROM element_layout;
+SELECT COUNT(*) FROM element_plain;
+COUNT(*)
+2
+CREATE TABLE element_duplicate (a INT, KEY duplicate_lookup (a), A INT);
+ERROR 42S21: Duplicate column name 'A'
+CREATE TABLE element_duplicate_key (a INT, PRIMARY KEY(a), b INT, PRIMARY KEY(b)) ORGANIZATION INDEX;
+ERROR 23000: Duplicated primary key
+CREATE TABLE element_missing_key (a INT, PRIMARY KEY(missing)) ORGANIZATION INDEX;
+ERROR 42000: Key column 'missing' doesn't exist in table
+CREATE TABLE element_no_visible (id INT INVISIBLE, PRIMARY KEY(id)) ORGANIZATION INDEX;
+ERROR HY000: table must have at least one column that is not invisible
+CREATE TABLE element_ctas_only_key (PRIMARY KEY(a)) AS SELECT a FROM element_layout;
+ERROR HY000: table must have at least one column that is not invisible
+DROP TABLE element_plain,element_copy,element_heap,element_layout;

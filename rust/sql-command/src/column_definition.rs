@@ -12,9 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::collection_definition::{self, CollectionError};
 use sql_decimal::{DecimalType, DeclarationError};
 use sql_parser::{
-    bind_integer_declaration, type_parameter_integer_part, IntegerDeclarationError, Node, NodeKind,
+    bind_integer_declaration, type_parameter_integer_part, GeometryType, IntegerDeclarationError, Node, NodeKind,
     TypeName, TypeSyntax,
 };
 use sql_types::{IntegerType, IntegerWidth};
@@ -106,6 +107,9 @@ pub enum ColumnType<'a> {
     Temporal(TemporalColumnType),
     Bit(i16),
     Character(CharacterColumnType<'a>),
+    Json,
+    Geometry(GeometryType),
+    Collection,
 }
 
 pub use sql_parser::INTEGER_DISPLAY_WIDTH_LIMIT as DISPLAY_WIDTH_LIMIT;
@@ -125,6 +129,7 @@ pub enum ColumnTypeError<'a> {
     FloatingScaleTooLarge(i16),
     InvalidFloatingPrecision,
     InvalidDeclaration(DeclarationError, u64, u64),
+    Collection(CollectionError),
 }
 
 fn parse_digits(digits: &[u8]) -> u64 {
@@ -139,6 +144,12 @@ impl<'a> From<IntegerDeclarationError<'a>> for ColumnTypeError<'a> {
             IntegerDeclarationError::InvalidParameter(text) => Self::InvalidParameter(text),
             IntegerDeclarationError::DisplayWidthTooLarge => Self::DisplayWidthTooLarge,
         }
+    }
+}
+
+impl From<CollectionError> for ColumnTypeError<'_> {
+    fn from(error: CollectionError) -> Self {
+        Self::Collection(error)
     }
 }
 
@@ -251,7 +262,7 @@ fn bit_width<'a>(syntax: &TypeSyntax<'a>) -> Result<i16, ColumnTypeError<'a>> {
     Ok(width.max(1) as i16)
 }
 
-fn character_type<'a>(
+pub(crate) fn character_type<'a>(
     syntax: &TypeSyntax<'a>,
     for_pl: bool,
 ) -> Result<Option<CharacterColumnType<'a>>, ColumnTypeError<'a>> {
@@ -320,6 +331,15 @@ impl<'a> ColumnType<'a> {
                 temporal_type(&syntax, options.mysql_compatible_dates).map(|ty| Some(Self::Temporal(ty)))
             }
             TypeName::Bit => bit_width(&syntax).map(|width| Some(Self::Bit(width))),
+            TypeName::Json => Ok(Some(Self::Json)),
+            TypeName::Geometry => Ok(Some(Self::Geometry(syntax.geometry))),
+            TypeName::Array | TypeName::Vector | TypeName::Map | TypeName::SparseVector => {
+                // An overflowing vector dimension used to fail before its nested storage descriptor is built.
+                for parameter in syntax.parameters {
+                    type_parameter_integer_part(parameter)?;
+                }
+                Ok(Some(Self::Collection))
+            }
             _ => match IntegerColumnType::from_syntax(&syntax)? {
                 Some(ty) => Ok(Some(Self::Integer(ty))),
                 None => character_type(&syntax, options.for_pl).map(|ty| ty.map(Self::Character)),
@@ -423,10 +443,94 @@ pub enum ColumnNullability {
     Required,
 }
 
+pub(crate) enum GeneratedAttribute<'a> {
+    Null,
+    NotNull,
+    Unique,
+    Comment(&'a [u8]),
+    Check(&'a Node),
+    Srid(u64),
+    InvalidSrid,
+    PrimaryKey,
+    CheckOnAlter,
+    Unsupported,
+}
+
+pub(crate) struct GeneratedColumn<'a> {
+    pub expression: sql_parser::Span,
+    pub stored: bool,
+    pub pad_char: bool,
+    pub attributes: Vec<GeneratedAttribute<'a>>,
+    pub conflicting_nullability: bool,
+}
+
+pub(crate) fn bind_generated_column<'a>(
+    node: &'a Node,
+    definition: &sql_parser::ColumnDefinition<'a>,
+    create: bool,
+    pad_char: bool,
+) -> Option<GeneratedColumn<'a>> {
+    let expression = node.generated_expression()?.span();
+    let mut nullable = false;
+    let mut required = false;
+    let attributes = definition.attributes.iter().filter_map(|attribute| {
+        use GeneratedAttribute::*;
+        let bound = match attribute.kind() {
+            NodeKind::Nullable => {
+                nullable = true;
+                Null
+            }
+            NodeKind::NotNull => {
+                required = true;
+                NotNull
+            }
+            NodeKind::UniqueKey => Unique,
+            NodeKind::ColumnPrimaryKey => PrimaryKey,
+            NodeKind::ColumnComment => Comment(attribute.column_comment().unwrap_or_default()),
+            NodeKind::CheckConstraint if create => Check(attribute),
+            NodeKind::CheckConstraint => CheckOnAlter,
+            NodeKind::Srid => attribute.declared_srid().map_or(InvalidSrid, Srid),
+            NodeKind::ColumnVisible | NodeKind::ColumnInvisible => return None,
+            _ => Unsupported,
+        };
+        Some(bound)
+    }).collect();
+    Some(GeneratedColumn {
+        expression,
+        stored: definition.generation == sql_parser::ColumnGeneration::Stored,
+        pad_char,
+        attributes,
+        conflicting_nullability: nullable && required,
+    })
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ColumnVisibility {
+    Implicit,
+    Visible,
+    Invisible,
+    Forbidden,
+}
+
+pub(crate) fn bind_visibility(attributes: &[Node], disallow_invisible: bool) -> ColumnVisibility {
+    let mut visibility = ColumnVisibility::Implicit;
+    for attribute in attributes {
+        match attribute.kind() {
+            NodeKind::ColumnInvisible if disallow_invisible => return ColumnVisibility::Forbidden,
+            NodeKind::ColumnInvisible => visibility = ColumnVisibility::Invisible,
+            NodeKind::ColumnVisible => visibility = ColumnVisibility::Visible,
+            _ => (),
+        }
+    }
+    visibility
+}
+
 pub struct ColumnDeclaration<'a> {
     pub name: &'a [u8],
     pub ty: Option<ColumnType<'a>>,
     pub collation_override: Option<&'a [u8]>,
+    pub collection_descriptor: Option<String>,
+    pub enum_set_members: Vec<std::borrow::Cow<'a, [u8]>>,
     pub nullability: Option<ColumnNullability>,
 }
 
@@ -450,14 +554,30 @@ impl<'a> ColumnDeclaration<'a> {
             .map_err(ColumnDeclarationError::Name)?;
         let ty = ColumnType::bind(definition.data_type, options)
             .map_err(|err| ColumnDeclarationError::Type(name, err))?;
+        let collection_descriptor = if matches!(&ty, Some(ColumnType::Collection)) {
+            Some(collection_definition::bind(definition.data_type)
+                .map_err(|err| ColumnDeclarationError::Type(name, err))?)
+        } else {
+            None
+        };
+        let enum_set_members = match &ty {
+            Some(ColumnType::Character(ty)) if matches!(ty.storage, CharacterStorage::Enum | CharacterStorage::Set) => {
+                definition.data_type.enum_set_members().collect()
+            }
+            _ => Vec::new(),
+        };
         let collation_override = match &ty {
             Some(ColumnType::Character(ty)) if ty.allows_column_collation() => definition.attributes
                 .iter().rev().find(|attribute| attribute.kind() == NodeKind::Collation)
                 .map(Node::as_text),
             _ => None,
         };
+        let simple_scalar = matches!(&ty, Some(
+            ColumnType::Integer(_) | ColumnType::Decimal(_) | ColumnType::Floating(_)
+            | ColumnType::Temporal(_) | ColumnType::Bit(_)
+        ));
         let nullability =
-            if ty.is_some() && !matches!(ty, Some(ColumnType::Character(_))) && definition.generation == sql_parser::ColumnGeneration::None {
+            if simple_scalar && definition.generation == sql_parser::ColumnGeneration::None {
                 bind_nullability(name, definition.attributes)?
             } else {
                 None
@@ -466,6 +586,8 @@ impl<'a> ColumnDeclaration<'a> {
             name,
             ty,
             collation_override,
+            collection_descriptor,
+            enum_set_members,
             nullability,
         })
     }

@@ -18,7 +18,7 @@ use crate::foreign_key::ForeignKeyDeclaration;
 use crate::index_definition::{TableIndex, TableIndexError};
 use crate::partition_definition::PartitionDefinition;
 use crate::table_copy::TableName;
-use sql_parser::{DatabaseOption, Node, TableNameSyntax, TableOrganization, TableSelectMode};
+use sql_parser::{DatabaseOption, Node, NodeKind, TablePrimaryKey, TableNameSyntax, TableOrganization, TableSelectMode};
 
 #[derive(Clone, Copy)]
 pub enum InsertMode {
@@ -53,10 +53,71 @@ pub struct DefinitionTarget {
 }
 
 #[derive(Clone, Copy)]
-pub enum ColumnPass {
-    AllElements,
-    Columns,
-    OtherElements,
+enum ColumnPass {
+    All,
+    Declared,
+    AfterQuery,
+}
+
+pub struct PlannedColumn<'a> {
+    pub name: &'a [u8],
+    pub declaration: &'a Node,
+}
+
+pub enum TableElementEffect {
+    Column(usize),
+    PrimaryKey(usize),
+    Index,
+    ForeignKey,
+    Invalid,
+}
+
+pub struct TableElementPlan<'a> {
+    pub has_declarations: bool,
+    pub ctas_columns: bool,
+    pub query_columns: bool,
+    pub columns: Vec<PlannedColumn<'a>>,
+    pub primary_keys: Vec<TablePrimaryKey<'a>>,
+    pub effects: Vec<(usize, TableElementEffect)>,
+}
+
+impl<'a> TableElementPlan<'a> {
+    fn bind(elements: &'a [Node], pass: ColumnPass) -> Self {
+        let mut plan = Self {
+            has_declarations: !elements.is_empty(),
+            ctas_columns: matches!(pass, ColumnPass::Declared),
+            query_columns: matches!(pass, ColumnPass::AfterQuery),
+            columns: Vec::new(),
+            primary_keys: Vec::new(),
+            effects: Vec::new(),
+        };
+        for (position, node) in elements.iter().enumerate() {
+            let effect = if let Some(column) = node.as_column_definition() {
+                if plan.query_columns {
+                    continue;
+                }
+                let index = plan.columns.len();
+                let name = sql_parser::name_parts(column.name).last().map_or(&[][..], Node::as_text);
+                plan.columns.push(PlannedColumn { name, declaration: node });
+                TableElementEffect::Column(index)
+            } else if plan.ctas_columns {
+                continue;
+            } else if let Some(key) = node.table_primary_key() {
+                let index = plan.primary_keys.len();
+                plan.primary_keys.push(key);
+                TableElementEffect::PrimaryKey(index)
+            } else {
+                match node.kind() {
+                    NodeKind::Index => TableElementEffect::Index,
+                    NodeKind::ForeignKey => TableElementEffect::ForeignKey,
+                    NodeKind::CheckConstraint => continue,
+                    _ => TableElementEffect::Invalid,
+                }
+            };
+            plan.effects.push((position, effect));
+        }
+        plan
+    }
 }
 
 pub trait TableDefinitionCompiler {
@@ -66,7 +127,7 @@ pub trait TableDefinitionCompiler {
     fn initialize(&mut self, target: &TableName) -> Result<(), Self::Error>;
     fn encoding_options(&mut self, options: &[EncodingOption<'_>]) -> Vec<EncodingLookupResult>;
     fn database_encoding(&mut self) -> Result<DatabaseEncoding, Self::Error>;
-    fn bind_elements(&mut self, elements: &[Node], pass: ColumnPass, organization: TableOrganization, encoding: DatabaseEncoding) -> Result<(), Self::Error>;
+    fn apply_element_plan(&mut self, plan: TableElementPlan<'_>, organization: TableOrganization, encoding: DatabaseEncoding) -> Result<(), Self::Error>;
     fn bind_query(&mut self, query: &Node, specified_columns: bool) -> Result<(), Self::Error>;
     fn bind_options(&mut self, options: &[Node], encoding: DatabaseEncoding) -> Result<(), Self::Error>;
     fn bind_partition(&mut self, partition: Option<&PartitionDefinition<'_>>) -> Result<(), Self::Error>;
@@ -198,18 +259,18 @@ impl TableCreation {
                 _ => InsertMode::Insert,
             };
             compiler
-                .bind_elements(syntax.elements, ColumnPass::Columns, organization, encoding)
+                .apply_element_plan(TableElementPlan::bind(syntax.elements, ColumnPass::Declared), organization, encoding)
                 .map_err(Compiler)?;
             compiler
                 .bind_query(query.statement, !syntax.elements.is_empty())
                 .map_err(Compiler)?;
             compiler
-                .bind_elements(syntax.elements, ColumnPass::OtherElements, organization, encoding)
+                .apply_element_plan(TableElementPlan::bind(syntax.elements, ColumnPass::AfterQuery), organization, encoding)
                 .map_err(Compiler)?;
             Some(insert)
         } else {
             compiler
-                .bind_elements(syntax.elements, ColumnPass::AllElements, organization, encoding)
+                .apply_element_plan(TableElementPlan::bind(syntax.elements, ColumnPass::All), organization, encoding)
                 .map_err(Compiler)?;
             None
         };

@@ -47,11 +47,8 @@ pub fn type_parameter_integer_part(
     })))
 }
 
-/// Bind the integer type and validate explicit width syntax. Consumers supply
-/// their own display defaults and retain any presentation attributes.
-pub fn bind_integer_declaration<'a>(
-    syntax: &TypeSyntax<'a>,
-) -> Result<Option<IntegerDeclaration>, IntegerDeclarationError<'a>> {
+/// Select the logical integer representation independently of display width.
+pub fn declared_integer_type(syntax: &TypeSyntax<'_>) -> Option<IntegerType> {
     use IntegerWidth::*;
     let width = match syntax.name {
         TypeName::TinyInteger | TypeName::Boolean => Bits8,
@@ -59,12 +56,22 @@ pub fn bind_integer_declaration<'a>(
         TypeName::MediumInteger => Bits24,
         TypeName::Integer => Bits32,
         TypeName::BigInteger | TypeName::Signed | TypeName::Unsigned => Bits64,
-        _ => return Ok(None),
+        _ => return None,
     };
-    let ty = if syntax.is_unsigned || syntax.zerofill || syntax.name == TypeName::Unsigned {
+    Some(if syntax.is_unsigned || syntax.zerofill || syntax.name == TypeName::Unsigned {
         IntegerType::Unsigned(width)
     } else {
         IntegerType::Signed(width)
+    })
+}
+
+/// Bind the integer type and validate explicit width syntax. Consumers supply
+/// their own display defaults and retain any presentation attributes.
+pub fn bind_integer_declaration<'a>(
+    syntax: &TypeSyntax<'a>,
+) -> Result<Option<IntegerDeclaration>, IntegerDeclarationError<'a>> {
+    let Some(ty) = declared_integer_type(syntax) else {
+        return Ok(None);
     };
     let mut length = syntax.length;
     for (index, parameter) in syntax.parameters.iter().enumerate() {

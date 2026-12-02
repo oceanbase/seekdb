@@ -104,9 +104,9 @@ use crate::table_copy::{
 use crate::foreign_key::{Action as ReferenceAction, ActionError, ForeignKeyDeclaration};
 use crate::partition_definition::{CountError, PartitionDefinition, PartitionLevel, SubpartitionLayout};
 use crate::table_creation::{
-    ColumnPass, CreateTableService, CreationError, DefinitionTarget, InsertMode, PublishError,
+    CreateTableService, CreationError, DefinitionTarget, InsertMode, PublishError,
     PublishedTable, StagingIdentity, TableCreation, TableCreationBindError,
-    TableDefinitionCompiler,
+    TableDefinitionCompiler, TableElementEffect, TableElementPlan,
 };
 use crate::table_mutation::{
     self, DropContext, DropTables, DropType, NameListRules, RenameContext, RenameTable,
@@ -228,6 +228,12 @@ mod ffi {
         LongText,
         Enum,
         Set,
+        Json,
+        Geometry,
+        Collection,
+        CollectionUnsupported,
+        CollectionVarcharLength,
+        InvalidCollection,
         CharacterLengthTooLarge,
         InvalidParameter,
         DisplayWidthTooLarge,
@@ -272,6 +278,7 @@ mod ffi {
         zerofill: bool,
         parameter: &'a [u8],
         character: CharacterTypeInput<'a>,
+        geometry_subtype: u8,
     }
     enum ColumnNullability {
         Pending,
@@ -280,12 +287,284 @@ mod ffi {
         Required,
         Conflicting,
     }
+    struct BoundEnumSetMember<'a> {
+        text: &'a [u8],
+        binary: Vec<u8>,
+    }
+
+    struct EnumSetMemberFact<'a> {
+        bytes: &'a [u8],
+        character_count: i32,
+        contains_separator: bool,
+    }
+
+    enum EnumSetStatus {
+        Valid,
+        MemberTooLong,
+        SetSeparator,
+        Duplicate,
+        TooMany,
+    }
+
+    struct EnumSetValidation {
+        status: EnumSetStatus,
+        member: usize,
+        warnings: Vec<usize>,
+        display_length: i32,
+    }
+
+    enum DefaultLiteralKind {
+        Date,
+        Time,
+        Timestamp,
+    }
+
+    enum DefaultTemporalKind {
+        Date,
+        MySqlDate,
+        Time,
+        DateTime,
+    }
+
+    struct DefaultTemporalResult {
+        code: i32,
+        kind: DefaultTemporalKind,
+        value: i64,
+        scale: i16,
+    }
+
+    struct DefaultFloatResult {
+        code: i32,
+        value: f64,
+    }
+
+    enum DefaultBindStatus {
+        Valid,
+        IllegalType,
+        InvalidPoint,
+        InvalidSign,
+        Unsupported,
+        Service,
+    }
+
+    enum DefaultDiagnostic {
+        None,
+        ColumnReference,
+        Concatenation,
+    }
+
+    enum DefaultValueKind {
+        Keep,
+        Signed,
+        Unsigned,
+        Boolean,
+        Null,
+        Float,
+        Text,
+        Binary,
+        Decimal,
+        Date,
+        MySqlDate,
+        Time,
+        DateTime,
+        CurrentTimestamp,
+        Expression,
+    }
+
+    struct BoundDefaultValue<'a> {
+        status: DefaultBindStatus,
+        code: i32,
+        diagnostic: DefaultDiagnostic,
+        kind: DefaultValueKind,
+        integer: i64,
+        unsigned_value: u64,
+        float_value: f64,
+        scale: i16,
+        text: &'a [u8],
+        owned_text: Vec<u8>,
+        expression_start: usize,
+        expression_end: usize,
+    }
+
+    struct ScalarOptionContext {
+        create_table: bool,
+        alter_table: bool,
+        index: bool,
+        user_table: bool,
+        has_session: bool,
+        pctfree_limit: i32,
+        lob_threshold_max: i64,
+    }
+
+    enum ScalarOptionStatus {
+        Unhandled,
+        Apply,
+        UnsignedRequired,
+        InvalidArgument,
+        Unsupported,
+        BlockSize,
+        InvalidConfig,
+        NotAllowed,
+        ParseSql,
+        Unexpected,
+    }
+
+    enum ScalarOptionEffect {
+        None,
+        SemistructEncoding,
+        ProgressiveMerge,
+        MicroIndex,
+        Parallel,
+        BlockSize,
+        TabletSize,
+        PctFree,
+        AutoIncrementCache,
+        LobThreshold,
+        ReadOnly,
+        Organization,
+    }
+
+    struct BoundScalarOption<'a> {
+        status: ScalarOptionStatus,
+        effect: ScalarOptionEffect,
+        value: i64,
+        message: &'a [u8],
+    }
+
+    enum ColumnAttributeStorage {
+        Text,
+        Json,
+        Geometry,
+        Collection,
+        Other,
+    }
+
+    struct ColumnAttributeFacts {
+        storage: ColumnAttributeStorage,
+        forbid_lob_key: bool,
+        udt: bool,
+        default_timestamp: bool,
+        update_timestamp: bool,
+        scale: i16,
+        numeric_auto_increment: bool,
+        skip_index_forbidden: bool,
+        skip_sum_supported: bool,
+        collation_supported: bool,
+        nullable: bool,
+        auto_increment: bool,
+        skip_sum: bool,
+    }
+
+    enum ColumnAttributeAction {
+        Null,
+        NotNull,
+        PrimaryKey,
+        Unique,
+        AutoIncrement,
+        Comment,
+        OnUpdate,
+        Check,
+        Srid,
+        Chunk,
+        SkipIndex,
+        Collation,
+        PublishDefault,
+        PublishChecks,
+        RequireValue,
+    }
+
+    struct ColumnAttributeEffect<'a> {
+        action: ColumnAttributeAction,
+        text: &'a [u8],
+        node: &'a Node,
+        srid: u64,
+        enabled: bool,
+        sum: bool,
+    }
+
+    struct PreparedColumnDefault {
+        code: i32,
+        null: bool,
+        current_timestamp: bool,
+        scale: i16,
+    }
+
+    enum ColumnAttributeStatus {
+        Valid,
+        Service,
+        WrongKey,
+        JsonKey,
+        SpatialKey,
+        DefaultNotAllowed,
+        InvalidDefault,
+        LobDefault,
+        InvalidSyntax,
+        ColumnSpec,
+        OnUpdate,
+        InvalidSrid,
+        SkipIndex,
+        AmbiguousNullability,
+    }
+
+    struct ColumnAttributeResult {
+        status: ColumnAttributeStatus,
+        code: i32,
+    }
+
+    enum GeneratedAttributeKind {
+        Null,
+        NotNull,
+        Unique,
+        Comment,
+        Check,
+        Srid,
+        InvalidSrid,
+        PrimaryKey,
+        CheckOnAlter,
+        Unsupported,
+    }
+
+    struct BoundGeneratedAttribute<'a> {
+        kind: GeneratedAttributeKind,
+        text: &'a [u8],
+        check: &'a Node,
+        srid: u64,
+    }
+
+    struct BoundColumnGeneration<'a> {
+        present: bool,
+        expression_start: usize,
+        expression_end: usize,
+        stored: bool,
+        pad_char: bool,
+        attributes: Vec<BoundGeneratedAttribute<'a>>,
+        conflicting_nullability: bool,
+    }
+
+    enum ColumnVisibility {
+        Implicit,
+        Visible,
+        Invisible,
+        Forbidden,
+    }
+
+    struct ColumnDeclarationContext {
+        create: bool,
+        pad_char: bool,
+        disallow_invisible: bool,
+    }
+
     struct BoundColumnDeclaration<'a> {
         name: BoundColumnName<'a>,
         nullability: ColumnNullability,
         ty: BoundColumnType<'a>,
         has_collation_override: bool,
         collation_override: &'a [u8],
+        collection_descriptor: Vec<u8>,
+        enum_set_members: Vec<BoundEnumSetMember<'a>>,
+        generation: BoundColumnGeneration<'a>,
+        visibility: ColumnVisibility,
+        has_normal_attributes: bool,
     }
 
     enum TaskWaitMode {
@@ -700,10 +979,39 @@ mod ffi {
         index_results: usize,
     }
 
-    enum TableElementPass {
-        All,
-        Columns,
-        Other,
+    enum CreationElementKind {
+        Column,
+        PrimaryKey,
+        Index,
+        ForeignKey,
+        Invalid,
+    }
+
+    struct CreationElementStep {
+        kind: CreationElementKind,
+        ordinal: usize,
+        slot: usize,
+    }
+
+    struct CreationColumnSyntax<'a> {
+        name: &'a [u8],
+        declaration: &'a Node,
+    }
+
+    struct CreationPrimaryKey<'a> {
+        columns: Vec<CreationIndexName<'a>>,
+        hash: bool,
+        has_comment: bool,
+        comment: &'a [u8],
+    }
+
+    struct CreationElementPlan<'a> {
+        has_declarations: bool,
+        ctas_columns: bool,
+        query_columns: bool,
+        columns: Vec<CreationColumnSyntax<'a>>,
+        primary_keys: Vec<CreationPrimaryKey<'a>>,
+        steps: Vec<CreationElementStep>,
     }
 
     struct CreationTargetFact {
@@ -1725,6 +2033,19 @@ mod ffi {
         #[namespace = "oceanbase::sql"]
         type ObResolverParams;
 
+        type NormalColumnAdapter;
+        fn apply_column_attribute(ctx: Pin<&mut NormalColumnAdapter>, effect: ColumnAttributeEffect<'_>) -> i32;
+        fn column_literal_context(ctx: &NormalColumnAdapter) -> &DefaultLiteralContext;
+        fn prepare_column_default(ctx: Pin<&mut NormalColumnAdapter>, value: &BoundDefaultValue<'_>) -> PreparedColumnDefault;
+        fn stored_column_default_is_null(ctx: &NormalColumnAdapter) -> bool;
+
+        type DefaultLiteralContext;
+        fn default_temporal(ctx: &DefaultLiteralContext, kind: DefaultLiteralKind, text: &[u8]) -> DefaultTemporalResult;
+        fn default_float(text: &[u8]) -> DefaultFloatResult;
+        fn default_date_unit(name: &[u8], fallback: i64) -> i64;
+
+        fn compare_enum_set_members(collation: i32, left: &[u8], right: &[u8]) -> i32;
+
         type ComparisonCatalogAdapter;
         fn read_comparison_catalog(
             ctx: &ComparisonCatalogAdapter,
@@ -2156,10 +2477,9 @@ mod ffi {
             charset: u16,
             collation: u16,
         ) -> i32;
-        fn bind_creation_elements(
+        fn apply_creation_elements(
             ctx: Pin<&mut CreateTableCompileAdapter>,
-            elements: &[Node],
-            pass: TableElementPass,
+            plan: &CreationElementPlan<'_>,
             heap_organized: bool,
             charset: u16,
             collation: u16,
@@ -2697,6 +3017,24 @@ mod ffi {
         unsafe fn bind_column_name<'a>(
             reference: &'a Node, database: &[u8], table: &[u8],
         ) -> BoundColumnName<'a>;
+        unsafe fn bind_scalar_table_option<'a>(node: &'a Node, facts: ScalarOptionContext) -> BoundScalarOption<'a>;
+        fn bind_normal_column_attributes(
+            node: &Node, ctx: Pin<&mut NormalColumnAdapter>, facts: ColumnAttributeFacts, allow_default: bool,
+        ) -> ColumnAttributeResult;
+
+        unsafe fn bind_default_value<'a>(
+            node: &'a Node, context: &DefaultLiteralContext,
+        ) -> BoundDefaultValue<'a>;
+
+        unsafe fn bind_enum_set_members<'a>(node: &'a Node) -> Vec<BoundEnumSetMember<'a>>;
+        fn validate_enum_set_members(
+            members: &[EnumSetMemberFact<'_>],
+            is_set: bool,
+            separator_length: i32,
+            collation: i32,
+            strict: bool,
+        ) -> EnumSetValidation;
+
         unsafe fn bind_column_type<'a>(
             node: &'a Node, options: ColumnTypeOptions,
         ) -> BoundColumnType<'a>;
@@ -2705,6 +3043,7 @@ mod ffi {
             database: &[u8],
             table: &[u8],
             options: ColumnTypeOptions,
+            context: ColumnDeclarationContext,
         ) -> BoundColumnDeclaration<'a>;
 
         type TableCreationBinding;
@@ -6345,14 +6684,35 @@ impl TableDefinitionCompiler for TableDefinitionWire<'_> {
         Ok(DatabaseEncoding { charset: fact.charset, collation: fact.collation })
     }
 
-    fn bind_elements(&mut self, elements: &[Node], pass: ColumnPass, organization: sql_parser::TableOrganization, encoding: DatabaseEncoding) -> Result<(), i32> {
-        let pass = match pass {
-            ColumnPass::AllElements => ffi::TableElementPass::All,
-            ColumnPass::Columns => ffi::TableElementPass::Columns,
-            ColumnPass::OtherElements => ffi::TableElementPass::Other,
+    fn apply_element_plan(&mut self, plan: TableElementPlan<'_>, organization: sql_parser::TableOrganization, encoding: DatabaseEncoding) -> Result<(), i32> {
+        use ffi::CreationElementKind as Kind;
+        let wire = ffi::CreationElementPlan {
+            has_declarations: plan.has_declarations,
+            ctas_columns: plan.ctas_columns,
+            query_columns: plan.query_columns,
+            columns: plan.columns.into_iter().map(|column| ffi::CreationColumnSyntax {
+                name: column.name,
+                declaration: column.declaration,
+            }).collect(),
+            primary_keys: plan.primary_keys.into_iter().map(|key| ffi::CreationPrimaryKey {
+                columns: key.names.iter().map(|node| ffi::CreationIndexName { text: node.as_text() }).collect(),
+                hash: key.hash,
+                has_comment: key.comment.is_some(),
+                comment: key.comment.unwrap_or_default(),
+            }).collect(),
+            steps: plan.effects.into_iter().map(|(ordinal, effect)| {
+                let (kind, slot) = match effect {
+                    TableElementEffect::Column(index) => (Kind::Column, index),
+                    TableElementEffect::PrimaryKey(index) => (Kind::PrimaryKey, index),
+                    TableElementEffect::Index => (Kind::Index, 0),
+                    TableElementEffect::ForeignKey => (Kind::ForeignKey, 0),
+                    TableElementEffect::Invalid => (Kind::Invalid, 0),
+                };
+                ffi::CreationElementStep { kind, ordinal, slot }
+            }).collect(),
         };
-        service_result(ffi::bind_creation_elements(
-            self.0.as_mut(), elements, pass, organization == sql_parser::TableOrganization::Heap, encoding.charset, encoding.collation,
+        service_result(ffi::apply_creation_elements(
+            self.0.as_mut(), &wire, organization == sql_parser::TableOrganization::Heap, encoding.charset, encoding.collation,
         ))
     }
 
@@ -6749,6 +7109,7 @@ impl<'a> ffi::BoundColumnType<'a> {
             limit: 0,
             zerofill: false,
             parameter: &[],
+            geometry_subtype: 0,
             character: ffi::CharacterTypeInput {
                 present: false,
                 set_length: false,
@@ -6857,6 +7218,13 @@ impl<'a> ffi::BoundColumnType<'a> {
                 },
                 ..Self::other()
             },
+            ColumnType::Json => Self { kind: Kind::Json, ..Self::other() },
+            ColumnType::Geometry(subtype) => Self {
+                kind: Kind::Geometry,
+                geometry_subtype: subtype.repr,
+                ..Self::other()
+            },
+            ColumnType::Collection => Self { kind: Kind::Collection, ..Self::other() },
         }
     }
 
@@ -6901,6 +7269,26 @@ impl<'a> ffi::BoundColumnType<'a> {
                 kind: Kind::InvalidFloatingPrecision,
                 ..Self::other()
             },
+            ColumnTypeError::Collection(error) => {
+                use crate::collection_definition::{CollectionError, MAX_VARCHAR_ELEMENT_LENGTH};
+                let detail: &[u8] = match error {
+                    CollectionError::UnsupportedElement => &[],
+                    CollectionError::CollectionKey => b"map key in colloction type is",
+                    CollectionError::BinaryElement => b"array element in binary type",
+                    CollectionError::Depth => b"ARRAY DEPTH exceeds the maximum allowed(6)",
+                    CollectionError::VectorDimension => b"vector column dim less or equal to zero or larger than 16000 is",
+                    CollectionError::VarcharLength => return Self {
+                        kind: Kind::CollectionVarcharLength,
+                        limit: i64::from(MAX_VARCHAR_ELEMENT_LENGTH),
+                        ..Self::other()
+                    },
+                    CollectionError::InvalidSyntax => return Self {
+                        kind: Kind::InvalidCollection,
+                        ..Self::other()
+                    },
+                };
+                Self { kind: Kind::CollectionUnsupported, parameter: detail, ..Self::other() }
+            }
             ColumnTypeError::InvalidDeclaration(error, precision, scale) => Self {
                 kind: match error {
                     DeclarationError::PrecisionTooLarge => Kind::PrecisionTooLarge,
@@ -6931,6 +7319,351 @@ impl From<ffi::ColumnTypeOptions> for crate::column_definition::ColumnTypeOption
     }
 }
 
+fn bind_scalar_table_option(node: &Node, facts: ffi::ScalarOptionContext) -> ffi::BoundScalarOption<'_> {
+    use crate::scalar_table_option::{self, Context, Effect, Error};
+    use ffi::{ScalarOptionEffect as Action, ScalarOptionStatus as Status};
+    let mut result = ffi::BoundScalarOption {
+        status: Status::Unhandled, effect: Action::None, value: 0, message: &[],
+    };
+    let context = Context {
+        create_table: facts.create_table, alter_table: facts.alter_table, index: facts.index,
+        user_table: facts.user_table, has_session: facts.has_session, pctfree_limit: facts.pctfree_limit,
+        lob_threshold_max: facts.lob_threshold_max,
+    };
+    let (effect, value) = match scalar_table_option::bind(node, context) {
+        Ok(Some(bound)) => bound,
+        Ok(None) => return result,
+        Err(error) => {
+            result.status = match error {
+                Error::UnsignedRequired => Status::UnsignedRequired,
+                Error::InvalidArgument(message) => {
+                    result.message = message.as_bytes();
+                    Status::InvalidArgument
+                }
+                Error::Unsupported(message) => {
+                    result.message = message.as_bytes();
+                    Status::Unsupported
+                }
+                Error::BlockSize => Status::BlockSize,
+                Error::InvalidConfig => Status::InvalidConfig,
+                Error::NotAllowed => Status::NotAllowed,
+                Error::ParseSql => Status::ParseSql,
+                Error::Unexpected => Status::Unexpected,
+            };
+            return result;
+        }
+    };
+    result.status = Status::Apply;
+    result.value = value;
+    result.effect = match effect {
+        Effect::SemistructEncoding => Action::SemistructEncoding,
+        Effect::ProgressiveMerge => Action::ProgressiveMerge,
+        Effect::MicroIndex => Action::MicroIndex,
+        Effect::Parallel => Action::Parallel,
+        Effect::BlockSize => Action::BlockSize,
+        Effect::TabletSize => Action::TabletSize,
+        Effect::PctFree => Action::PctFree,
+        Effect::AutoIncrementCache => Action::AutoIncrementCache,
+        Effect::LobThreshold => Action::LobThreshold,
+        Effect::ReadOnly => Action::ReadOnly,
+        Effect::Organization => Action::Organization,
+    };
+    result
+}
+
+struct NormalColumnWire<'a> {
+    ctx: Pin<&'a mut ffi::NormalColumnAdapter>,
+    declaration: &'a Node,
+}
+
+impl crate::column_attributes::ColumnWriter for NormalColumnWire<'_> {
+    type Error = i32;
+
+    fn apply(&mut self, action: crate::column_attributes::Action<'_>) -> Result<(), i32> {
+        use crate::column_attributes::Action;
+        use ffi::ColumnAttributeAction as Wire;
+        let mut effect = ffi::ColumnAttributeEffect {
+            action: Wire::PublishChecks,
+            text: &[],
+            node: self.declaration,
+            srid: 0,
+            enabled: false,
+            sum: false,
+        };
+        effect.action = match action {
+            Action::Null { nullable } => {
+                effect.enabled = nullable;
+                Wire::Null
+            }
+            Action::NotNull => Wire::NotNull,
+            Action::PrimaryKey => Wire::PrimaryKey,
+            Action::Unique => Wire::Unique,
+            Action::AutoIncrement => Wire::AutoIncrement,
+            Action::Comment(text) => {
+                effect.text = text;
+                Wire::Comment
+            }
+            Action::OnUpdate => Wire::OnUpdate,
+            Action::Check(node) => {
+                effect.node = node;
+                Wire::Check
+            }
+            Action::Srid(srid) => {
+                effect.srid = srid;
+                Wire::Srid
+            }
+            Action::Chunk(node) => {
+                effect.node = node;
+                Wire::Chunk
+            }
+            Action::SkipIndex { min_max, sum } => {
+                effect.enabled = min_max;
+                effect.sum = sum;
+                Wire::SkipIndex
+            }
+            Action::Collation(text) => {
+                effect.text = text;
+                Wire::Collation
+            }
+            Action::PublishDefault => Wire::PublishDefault,
+            Action::PublishChecks => Wire::PublishChecks,
+            Action::RequireValue => Wire::RequireValue,
+        };
+        service_result(ffi::apply_column_attribute(self.ctx.as_mut(), effect))
+    }
+
+    fn prepare_default(&mut self, syntax: &Node) -> Result<crate::column_attributes::DefaultValue, i32> {
+        let bound = bind_default_value(syntax, ffi::column_literal_context(self.ctx.as_ref().get_ref()));
+        let fact = ffi::prepare_column_default(self.ctx.as_mut(), &bound);
+        service_result(fact.code)?;
+        Ok(crate::column_attributes::DefaultValue {
+            null: fact.null,
+            timestamp_scale: fact.current_timestamp.then_some(fact.scale),
+        })
+    }
+
+    fn stored_default_is_null(&self) -> bool {
+        ffi::stored_column_default_is_null(self.ctx.as_ref().get_ref())
+    }
+}
+
+fn bind_normal_column_attributes(
+    node: &Node, ctx: Pin<&mut ffi::NormalColumnAdapter>, facts: ffi::ColumnAttributeFacts, allow_default: bool,
+) -> ffi::ColumnAttributeResult {
+    use crate::column_attributes::{self, Capabilities, Error, InitialState, Storage};
+    use ffi::{ColumnAttributeStatus as Status, ColumnAttributeStorage as Wire};
+    let Some(definition) = node.as_column_definition() else {
+        return ffi::ColumnAttributeResult { status: Status::InvalidSyntax, code: 0 };
+    };
+    let capabilities = Capabilities {
+        storage: match facts.storage {
+            Wire::Text => Storage::Text,
+            Wire::Json => Storage::Json,
+            Wire::Geometry => Storage::Geometry,
+            Wire::Collection => Storage::Collection,
+            _ => Storage::Other,
+        },
+        forbid_lob_key: facts.forbid_lob_key,
+        udt: facts.udt,
+        default_timestamp: facts.default_timestamp,
+        update_timestamp: facts.update_timestamp,
+        scale: facts.scale,
+        numeric_auto_increment: facts.numeric_auto_increment,
+        skip_index_forbidden: facts.skip_index_forbidden,
+        skip_sum_supported: facts.skip_sum_supported,
+        collation_supported: facts.collation_supported,
+    };
+    let initial = InitialState { nullable: facts.nullable, auto_increment: facts.auto_increment, skip_sum: facts.skip_sum };
+    let result = column_attributes::bind(definition.attributes, capabilities, initial, allow_default,
+        &mut NormalColumnWire { ctx, declaration: node });
+    let status = match result {
+        Ok(()) => Status::Valid,
+        Err(Error::Service(code)) => return ffi::ColumnAttributeResult { status: Status::Service, code },
+        Err(Error::WrongKey) => Status::WrongKey,
+        Err(Error::JsonKey) => Status::JsonKey,
+        Err(Error::SpatialKey) => Status::SpatialKey,
+        Err(Error::DefaultNotAllowed) => Status::DefaultNotAllowed,
+        Err(Error::InvalidDefault) => Status::InvalidDefault,
+        Err(Error::LobDefault) => Status::LobDefault,
+        Err(Error::InvalidSyntax) => Status::InvalidSyntax,
+        Err(Error::ColumnSpec) => Status::ColumnSpec,
+        Err(Error::OnUpdate) => Status::OnUpdate,
+        Err(Error::InvalidSrid) => Status::InvalidSrid,
+        Err(Error::SkipIndex) => Status::SkipIndex,
+        Err(Error::AmbiguousNullability) => Status::AmbiguousNullability,
+    };
+    ffi::ColumnAttributeResult { status, code: 0 }
+}
+
+struct DefaultLiteralWire<'a>(&'a ffi::DefaultLiteralContext);
+
+impl crate::column_default::LiteralServices for DefaultLiteralWire<'_> {
+    fn temporal(
+        &mut self, kind: crate::column_default::TemporalInput, text: &[u8],
+    ) -> Result<crate::column_default::TemporalValue, i32> {
+        use crate::column_default::{TemporalInput, TemporalValue};
+        use ffi::{DefaultLiteralKind as Input, DefaultTemporalKind as Output};
+        let kind = match kind {
+            TemporalInput::Date => Input::Date,
+            TemporalInput::Time => Input::Time,
+            TemporalInput::Timestamp => Input::Timestamp,
+        };
+        let result = ffi::default_temporal(self.0, kind, text);
+        service_result(result.code)?;
+        Ok(match result.kind {
+            Output::Date => TemporalValue::Date(result.value as i32),
+            Output::MySqlDate => TemporalValue::MySqlDate(result.value as i32),
+            Output::Time => TemporalValue::Time(result.value, result.scale),
+            Output::DateTime => TemporalValue::DateTime(result.value, result.scale),
+            _ => unreachable!("default temporal result"),
+        })
+    }
+
+    fn float(&mut self, text: &[u8]) -> Result<f64, i32> {
+        let result = ffi::default_float(text);
+        service_result(result.code)?;
+        Ok(result.value)
+    }
+
+    fn date_unit(&mut self, name: &[u8], fallback: i64) -> i64 {
+        ffi::default_date_unit(name, fallback)
+    }
+}
+
+fn bind_default_value<'a>(node: &'a Node, context: &ffi::DefaultLiteralContext) -> ffi::BoundDefaultValue<'a> {
+    use crate::column_default::{self, Diagnostic, Error, TemporalValue, Value};
+    use ffi::{DefaultBindStatus as Status, DefaultDiagnostic as Detail, DefaultValueKind as Kind};
+    let mut result = ffi::BoundDefaultValue {
+        status: Status::Valid,
+        code: 0,
+        diagnostic: Detail::None,
+        kind: Kind::Keep,
+        integer: 0,
+        unsigned_value: 0,
+        float_value: 0.0,
+        scale: 0,
+        text: &[],
+        owned_text: Vec::new(),
+        expression_start: 0,
+        expression_end: 0,
+    };
+    let bound = match column_default::bind(node, &mut DefaultLiteralWire(context)) {
+        Ok(value) => value,
+        Err(failure) => {
+            result.status = match failure.error {
+                Error::IllegalType => Status::IllegalType,
+                Error::InvalidPoint => Status::InvalidPoint,
+                Error::InvalidSign => Status::InvalidSign,
+                Error::Unsupported => Status::Unsupported,
+                Error::Service(code) => {
+                    result.code = code;
+                    Status::Service
+                }
+            };
+            result.diagnostic = match failure.diagnostic {
+                Some(Diagnostic::ColumnReference) => Detail::ColumnReference,
+                Some(Diagnostic::Concatenation) => Detail::Concatenation,
+                None => Detail::None,
+            };
+            return result;
+        }
+    };
+    if let Some(span) = bound.expression {
+        result.kind = Kind::Expression;
+        result.expression_start = span.start;
+        result.expression_end = span.end;
+        return result;
+    }
+    match bound.value {
+        Value::Keep => {},
+        Value::Signed(value) => {
+            result.kind = Kind::Signed;
+            result.integer = value;
+        }
+        Value::Unsigned(value) => {
+            result.kind = Kind::Unsigned;
+            result.unsigned_value = value;
+        }
+        Value::Boolean(value) => {
+            result.kind = Kind::Boolean;
+            result.integer = i64::from(value);
+        }
+        Value::Null => result.kind = Kind::Null,
+        Value::Float(value) => {
+            result.kind = Kind::Float;
+            result.float_value = value;
+        }
+        Value::Text(value) => result.set_text(Kind::Text, value),
+        Value::Binary(value) => result.set_text(Kind::Binary, value),
+        Value::Decimal(value) => result.set_text(Kind::Decimal, value),
+        Value::Temporal(value) => {
+            let (kind, integer, scale) = match value {
+                TemporalValue::Date(value) => (Kind::Date, i64::from(value), 0),
+                TemporalValue::MySqlDate(value) => (Kind::MySqlDate, i64::from(value), 0),
+                TemporalValue::Time(value, scale) => (Kind::Time, value, scale),
+                TemporalValue::DateTime(value, scale) => (Kind::DateTime, value, scale),
+            };
+            result.kind = kind;
+            result.integer = integer;
+            result.scale = scale;
+        }
+        Value::CurrentTimestamp(scale, _) => {
+            result.kind = Kind::CurrentTimestamp;
+            result.scale = scale;
+        }
+        Value::Expression => unreachable!("default expression has source"),
+    }
+    result
+}
+
+impl<'a> ffi::BoundDefaultValue<'a> {
+    fn set_text(&mut self, kind: ffi::DefaultValueKind, value: std::borrow::Cow<'a, [u8]>) {
+        self.kind = kind;
+        match value {
+            std::borrow::Cow::Borrowed(value) => self.text = value,
+            std::borrow::Cow::Owned(value) => self.owned_text = value,
+        }
+    }
+}
+
+fn bound_enum_set_member(member: std::borrow::Cow<'_, [u8]>) -> ffi::BoundEnumSetMember<'_> {
+    match member {
+        std::borrow::Cow::Borrowed(text) => ffi::BoundEnumSetMember { text, binary: Vec::new() },
+        std::borrow::Cow::Owned(binary) => ffi::BoundEnumSetMember { text: &[], binary },
+    }
+}
+
+fn bind_enum_set_members(node: &Node) -> Vec<ffi::BoundEnumSetMember<'_>> {
+    node.enum_set_members().map(bound_enum_set_member).collect()
+}
+
+fn validate_enum_set_members(
+    members: &[ffi::EnumSetMemberFact<'_>],
+    is_set: bool,
+    separator_length: i32,
+    collation: i32,
+    strict: bool,
+) -> ffi::EnumSetValidation {
+    use crate::enum_set_definition::{self, Error, Kind, Member};
+    use ffi::EnumSetStatus as Status;
+    let members: Vec<_> = members.iter().map(|member| Member {
+        bytes: member.bytes,
+        character_count: member.character_count,
+        contains_separator: member.contains_separator,
+    }).collect();
+    let kind = if is_set { Kind::Set } else { Kind::Enum };
+    let validation = enum_set_definition::validate(kind, &members, separator_length, strict,
+        |left, right| ffi::compare_enum_set_members(collation, left, right).cmp(&0));
+    let (status, member, display_length) = match validation.result {
+        Ok(length) => (Status::Valid, 0, length),
+        Err(Error::MemberTooLong) => (Status::MemberTooLong, 0, 0),
+        Err(Error::SetSeparator(index)) => (Status::SetSeparator, index, 0),
+        Err(Error::Duplicate(index)) => (Status::Duplicate, index, 0),
+        Err(Error::TooMany) => (Status::TooMany, 0, 0),
+    };
+    ffi::EnumSetValidation { status, member, warnings: validation.warnings, display_length }
+}
+
 fn bind_column_type(node: &Node, options: ffi::ColumnTypeOptions) -> ffi::BoundColumnType<'_> {
     use crate::column_definition::ColumnType;
     match ColumnType::bind(node, options.into()) {
@@ -6945,17 +7678,68 @@ fn bind_column_declaration<'a>(
     database: &[u8],
     table: &[u8],
     options: ffi::ColumnTypeOptions,
+    context: ffi::ColumnDeclarationContext,
 ) -> ffi::BoundColumnDeclaration<'a> {
-    use crate::column_definition::{ColumnDeclaration, ColumnDeclarationError, ColumnNullability};
+    use crate::column_definition::{
+        bind_generated_column, bind_visibility, ColumnDeclaration, ColumnDeclarationError, ColumnNullability,
+        ColumnVisibility, GeneratedAttribute,
+    };
     let mut result = ffi::BoundColumnDeclaration {
         name: column_name_result(Ok(&[])),
         nullability: ffi::ColumnNullability::Pending,
         ty: ffi::BoundColumnType::other(),
         has_collation_override: false,
         collation_override: &[],
+        collection_descriptor: Vec::new(),
+        enum_set_members: Vec::new(),
+        generation: ffi::BoundColumnGeneration {
+            present: false,
+            expression_start: 0,
+            expression_end: 0,
+            stored: false,
+            pad_char: false,
+            attributes: Vec::new(),
+            conflicting_nullability: false,
+        },
+        visibility: ffi::ColumnVisibility::Implicit,
+        has_normal_attributes: false,
     };
     match ColumnDeclaration::bind(node, database, table, options.into()) {
         Ok(bound) => {
+            let definition = node.as_column_definition().expect("bound column definition");
+            result.has_normal_attributes = !definition.attributes.is_empty();
+            result.visibility = match bind_visibility(definition.attributes, context.disallow_invisible) {
+                ColumnVisibility::Implicit => ffi::ColumnVisibility::Implicit,
+                ColumnVisibility::Visible => ffi::ColumnVisibility::Visible,
+                ColumnVisibility::Invisible => ffi::ColumnVisibility::Invisible,
+                ColumnVisibility::Forbidden => ffi::ColumnVisibility::Forbidden,
+            };
+            if let Some(generated) = bind_generated_column(node, &definition, context.create, context.pad_char) {
+                use ffi::GeneratedAttributeKind as Kind;
+                result.generation = ffi::BoundColumnGeneration {
+                    present: true,
+                    expression_start: generated.expression.start,
+                    expression_end: generated.expression.end,
+                    stored: generated.stored,
+                    pad_char: generated.pad_char,
+                    conflicting_nullability: generated.conflicting_nullability,
+                    attributes: generated.attributes.into_iter().map(|attribute| {
+                        let (kind, text, check, srid) = match attribute {
+                            GeneratedAttribute::Null => (Kind::Null, &[][..], node, 0),
+                            GeneratedAttribute::NotNull => (Kind::NotNull, &[][..], node, 0),
+                            GeneratedAttribute::Unique => (Kind::Unique, &[][..], node, 0),
+                            GeneratedAttribute::Comment(text) => (Kind::Comment, text, node, 0),
+                            GeneratedAttribute::Check(check) => (Kind::Check, &[][..], check, 0),
+                            GeneratedAttribute::Srid(srid) => (Kind::Srid, &[][..], node, srid),
+                            GeneratedAttribute::InvalidSrid => (Kind::InvalidSrid, &[][..], node, 0),
+                            GeneratedAttribute::PrimaryKey => (Kind::PrimaryKey, &[][..], node, 0),
+                            GeneratedAttribute::CheckOnAlter => (Kind::CheckOnAlter, &[][..], node, 0),
+                            GeneratedAttribute::Unsupported => (Kind::Unsupported, &[][..], node, 0),
+                        };
+                        ffi::BoundGeneratedAttribute { kind, text, check, srid }
+                    }).collect(),
+                };
+            }
             result.name = column_name_result(Ok(bound.name));
             result.nullability = match bound.nullability {
                 Some(ColumnNullability::Implicit) => ffi::ColumnNullability::Implicit,
@@ -6965,6 +7749,8 @@ fn bind_column_declaration<'a>(
             };
             result.has_collation_override = bound.collation_override.is_some();
             result.collation_override = bound.collation_override.unwrap_or_default();
+            result.enum_set_members = bound.enum_set_members.into_iter().map(bound_enum_set_member).collect();
+            result.collection_descriptor = bound.collection_descriptor.map_or_else(Vec::new, String::into_bytes);
             result.ty = bound.ty.map_or_else(ffi::BoundColumnType::other, ffi::BoundColumnType::from_type);
         }
         Err(ColumnDeclarationError::Name(error)) => {

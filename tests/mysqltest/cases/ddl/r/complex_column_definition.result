@@ -1,0 +1,42 @@
+CREATE TABLE complex_decl (
+id INT PRIMARY KEY, info JSON, pt POINT NOT NULL, bounds LINESTRING,
+nums ARRAY(INT), nested VARCHAR(8)[][], vec VECTOR(3)
+);
+SELECT column_name,column_type,character_set_name,collation_name
+FROM information_schema.columns WHERE table_schema = DATABASE()
+AND table_name = 'complex_decl' ORDER BY ordinal_position;
+column_name	column_type	character_set_name	collation_name
+id	int(11)	NULL	NULL
+info	json	NULL	NULL
+pt	point	NULL	NULL
+bounds	linestring	NULL	NULL
+nums	ARRAY(INT)	NULL	NULL
+nested	ARRAY(ARRAY(VARCHAR(8)))	NULL	NULL
+vec	VECTOR(3)	NULL	NULL
+INSERT INTO complex_decl(id,info,pt,bounds,nums,vec)
+VALUES (1,'{"answer":42}',ST_GeomFromText('POINT(4 5)'),
+ST_GeomFromText('LINESTRING(0 0,1 1)'),'[1,2]','[1,2,3]');
+SELECT JSON_EXTRACT(info,'$.answer'), ST_AsText(pt),ST_AsText(bounds),nums,vec FROM complex_decl;
+JSON_EXTRACT(info,'$.answer')	ST_AsText(pt)	ST_AsText(bounds)	nums	vec
+42	POINT(4 5)	LINESTRING(0 0,1 1)	[1,2]	[1,2,3]
+ALTER TABLE complex_decl ADD COLUMN more JSON;
+ALTER TABLE complex_decl ADD COLUMN other MULTIPOINT;
+ALTER TABLE complex_decl ADD COLUMN vec2 VECTOR(2);
+SELECT column_name,column_type FROM information_schema.columns WHERE table_schema = DATABASE()
+AND table_name = 'complex_decl' AND column_name IN ('more','other','vec2') ORDER BY ordinal_position;
+column_name	column_type
+more	json
+other	multipoint
+vec2	VECTOR(2)
+CREATE TABLE bad_zero_vector (v VECTOR(0));
+ERROR 0A000: vector column dim less or equal to zero or larger than 16000 is not supported
+CREATE TABLE bad_large_vector (v VECTOR(16001));
+ERROR 0A000: vector column dim less or equal to zero or larger than 16000 is not supported
+CREATE TABLE bad_overflow_vector (v VECTOR(18446744073709551616));
+ERROR HY000: Type parameter '18446744073709551616' is outside the unsigned integer range
+CREATE TABLE bad_array_geometry (v ARRAY(POINT));
+ERROR 0A000: Not supported feature or function
+SELECT payload FROM JSON_TABLE('[{"x":4}]','$[*]' COLUMNS(payload JSON PATH '$')) t;
+payload
+{"x": 4}
+DROP TABLE complex_decl;

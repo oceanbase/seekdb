@@ -67,7 +67,7 @@ impl Node {
 }
 
 use crate::bridge::ffi::{
-    AlterSubpartitionAddition, AnalyzeAction, AnalyzeDefinition, ColumnDefinition, ColumnGeneration, ColumnPosition, ColumnSkipIndexSyntax,
+    AlterSubpartitionAddition, AnalyzeAction, AnalyzeDefinition, ColumnDefinition, ColumnGeneration, ColumnPosition,
     JsonStorageDefinition,
     IndexDefinition, IndexKind, IndexMethod, PartitionElement, PartitionKind,
     PartitionValues, TableDefinition,
@@ -428,9 +428,37 @@ pub(crate) fn column_definition(node: &Node) -> ColumnDefinition<'_> {
         },
     }
 }
-pub(crate) fn column_generation_expression(node: &Node) -> &Node {
-    &child(node, Kind::GeneratedColumn).unwrap().children[0]
+impl Node {
+    pub fn generated_expression(&self) -> Option<&Node> {
+        child(self, Kind::GeneratedColumn).map(|generated| &generated.children[0])
+    }
+
+    pub fn column_timestamp_update_scale(&self) -> Option<i16> {
+        (self.kind == Kind::OnUpdate).then(|| {
+            crate::expression::call_arguments(column_attribute_expression(self))
+                .first()
+                .map_or(0, |argument| crate::expression::integer_literal_value(argument) as i16)
+        })
+    }
+
+    pub fn declared_skip_index(&self) -> Option<(bool, bool)> {
+        (self.kind == Kind::ColumnSkipIndex).then(|| {
+            (
+                child(self, Kind::SkipIndexMinMax).is_some(),
+                child(self, Kind::SkipIndexSum).is_some(),
+            )
+        })
+    }
+
+    pub fn column_comment(&self) -> Option<&[u8]> {
+        (self.kind == Kind::ColumnComment).then(|| column_attribute_text(self))
+    }
+
+    pub fn declared_srid(&self) -> Option<u64> {
+        child(self, Kind::Int).filter(|_| self.kind == Kind::Srid).map(|value| value.value)
+    }
 }
+
 pub(crate) fn column_position_name(node: &Node) -> &Node {
     &column_position(node).unwrap().children[0]
 }
@@ -444,16 +472,6 @@ pub(crate) fn column_attribute_text(attribute: &Node) -> &[u8] {
         attribute.children[0].text.as_bytes()
     }
 }
-pub(crate) fn column_srid(attribute: &Node) -> u64 {
-    attribute.children[0].value
-}
-pub(crate) fn column_skip_index(attribute: &Node) -> ColumnSkipIndexSyntax {
-    ColumnSkipIndexSyntax {
-        min_max: child(attribute, Kind::SkipIndexMinMax).is_some(),
-        sum: child(attribute, Kind::SkipIndexSum).is_some(),
-    }
-}
-
 pub(crate) struct Index {
     pub kind: u64,
     pub name: Option<Node>,
@@ -532,6 +550,22 @@ pub(crate) fn index_column_has_prefix(node: &Node) -> bool {
 pub(crate) fn index_column_prefix(node: &Node) -> u64 {
     node.children[1].value
 }
+pub struct TablePrimaryKey<'a> {
+    pub names: &'a [Node],
+    pub hash: bool,
+    pub comment: Option<&'a [u8]>,
+}
+
+impl Node {
+    pub fn table_primary_key(&self) -> Option<TablePrimaryKey<'_>> {
+        (self.kind == Kind::PrimaryKey).then(|| TablePrimaryKey {
+            names: primary_key_columns(self),
+            hash: primary_key_method(self) == IndexMethod::Hash,
+            comment: primary_key_has_comment(self).then(|| primary_key_comment(self).as_text()),
+        })
+    }
+}
+
 pub(crate) fn primary_key_columns(node: &Node) -> &[Node] {
     &node.children[0].children
 }
@@ -804,6 +838,25 @@ pub(crate) fn table_option_properties(node: &Node) -> &[Node] {
 pub(crate) fn table_option_charset(node: &Node) -> &Node {
     &node.children[0]
 }
+impl Node {
+    pub fn numeric_table_option(&self) -> Option<(u64, bool)> {
+        matches!(
+            self.kind,
+            Kind::ProgressiveMergeNum | Kind::AutoIncrementCacheSize | Kind::MicroIndexClustered
+                | Kind::Parallel | Kind::BlockSize | Kind::TabletSize | Kind::PctFree
+                | Kind::LobInrowThreshold
+        ).then(|| {
+            let value = table_option_value(self);
+            let unsigned = matches!(value.kind(), Kind::Int | Kind::Uint | Kind::SampleInt);
+            (value.value, unsigned)
+        })
+    }
+
+    pub fn semistruct_encoding_name(&self) -> Option<&[u8]> {
+        (self.kind == Kind::SemistructEncodingType).then(|| table_option_text(self))
+    }
+}
+
 impl Node {
     pub fn table_encoding_option(&self) -> Option<DatabaseOption<'_>> {
         match self.kind {

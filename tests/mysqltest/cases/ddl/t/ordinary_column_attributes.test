@@ -1,0 +1,56 @@
+SET @attributes_mode = @@sql_mode;
+SET sql_mode = 'STRICT_ALL_TABLES';
+SET @attributes_time_zone = @@time_zone;
+SET time_zone = '+00:00';
+CREATE TABLE ordinary_attributes (
+  id BIGINT AUTO_INCREMENT PRIMARY KEY,
+  amount INT DEFAULT 7 NULL COMMENT 'quantity',
+  label VARCHAR(8) UNIQUE,
+  updated DATETIME(3) DEFAULT TIMESTAMP '2024-02-29 01:02:03.125' ON UPDATE CURRENT_TIMESTAMP(3),
+  score INT SKIP_INDEX(MIN_MAX,SUM)
+);
+INSERT INTO ordinary_attributes(label,score) VALUES ('a',10);
+SET timestamp = 1709251200;
+UPDATE ordinary_attributes SET amount=amount+1 WHERE label='a';
+SET timestamp = DEFAULT;
+SELECT id,amount,label,updated,score FROM ordinary_attributes;
+SELECT column_name,column_key,is_nullable,extra,column_comment FROM information_schema.columns
+WHERE table_schema=DATABASE() AND table_name='ordinary_attributes' ORDER BY ordinal_position;
+SHOW CREATE TABLE ordinary_attributes;
+ALTER TABLE ordinary_attributes ADD COLUMN checked INT DEFAULT 1 CHECK (checked > 0);
+SELECT checked FROM ordinary_attributes;
+--error 3819
+UPDATE ordinary_attributes SET checked=0 WHERE id=1;
+--error 1294
+ALTER TABLE ordinary_attributes ADD COLUMN bad_update INT ON UPDATE CURRENT_TIMESTAMP;
+--error 1294
+CREATE TABLE ordinary_bad_update (v DATETIME(3) ON UPDATE CURRENT_TIMESTAMP(2));
+--error 1067
+CREATE TABLE ordinary_null_first (v INT NULL NOT NULL DEFAULT NULL);
+--error 5252
+CREATE TABLE ordinary_conflict_first (v INT NOT NULL NULL DEFAULT NULL);
+--error 1067
+CREATE TABLE ordinary_primary_null (v INT PRIMARY KEY NULL DEFAULT NULL);
+CREATE TABLE ordinary_repeated_default (v INT DEFAULT 1 DEFAULT 2);
+INSERT INTO ordinary_repeated_default VALUES ();
+SELECT v FROM ordinary_repeated_default;
+DROP TABLE ordinary_repeated_default;
+--error 5023
+CREATE TABLE ordinary_bad_second_default (v INT DEFAULT 1 DEFAULT (CAST(2 AS SIGNED)));
+--error 3152
+CREATE TABLE ordinary_json_key (v JSON UNIQUE DEFAULT ('[]'));
+--error 1101
+CREATE TABLE ordinary_json_default (v JSON DEFAULT ('[]') UNIQUE);
+--error 1167
+CREATE TABLE ordinary_text_primary (v TEXT PRIMARY KEY);
+--error 1063
+CREATE TABLE ordinary_bad_auto_type (v VARCHAR(8) AUTO_INCREMENT);
+--error 1067
+CREATE TABLE ordinary_bad_auto_default (v VARCHAR(8) AUTO_INCREMENT DEFAULT '1');
+--error 1235
+CREATE TABLE ordinary_bad_skip (v JSON SKIP_INDEX(MIN_MAX));
+--error 1235
+CREATE TABLE ordinary_skip_previous (v VARCHAR(8) SKIP_INDEX(SUM) SKIP_INDEX(MIN_MAX));
+DROP TABLE ordinary_attributes;
+SET time_zone = @attributes_time_zone;
+SET sql_mode = @attributes_mode;

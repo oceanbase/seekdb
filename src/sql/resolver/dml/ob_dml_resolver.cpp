@@ -5611,10 +5611,8 @@ int ObDMLResolver::resolve_json_table_column_type(const peg::Node &column,
     OZ(ObSQLUtils::check_enable_mysql_compatible_dates(session_info_, false, mysql_dates));
     OZ(ObResolverUtils::resolve_data_type(peg::json_column_type(column),
         definition->col_base_info_.col_name_, data_type, false,
-        session_info_->get_session_nls_params(), decimal, mysql_dates, decimal));
+        decimal, mysql_dates, decimal, &definition->col_base_info_.geometry_type_));
     if (OB_SUCC(ret)) {
-      definition->col_base_info_.geometry_type_ = ObResolverUtils::resolve_geometry_type(
-          peg::type_syntax(peg::json_column_type(column)).geometry);
       ObCharsetType charset = data_type.get_charset_type();
       ObCollationType collation = data_type.get_collation_type();
       if (collation == CS_TYPE_INVALID || charset == CHARSET_INVALID) {

@@ -27,6 +27,13 @@ pub struct Binary<'a>(&'a Node);
 #[derive(Clone, Copy)]
 pub struct Unary<'a>(&'a Node);
 
+pub enum CollectionChildren<'a> {
+    Array(&'a Node),
+    Vector,
+    Map { key: &'a Node, value: &'a Node },
+    SparseVector,
+}
+
 impl Node {
     pub(crate) fn odbc_escape(action: &str, operand: Self, start: usize, end: usize) -> Result<Self, &'static str> {
         let action = if action.eq_ignore_ascii_case("d") {
@@ -52,6 +59,19 @@ impl Node {
     pub fn declared_type(&self) -> Option<TypeSyntax<'_>> {
         matches!(self.kind, Kind::DataType | Kind::CollectionType | Kind::EnumType | Kind::SetType)
             .then(|| type_syntax(self))
+    }
+
+    pub fn collection_children(&self) -> Option<CollectionChildren<'_>> {
+        if self.kind != Kind::CollectionType {
+            return None;
+        }
+        match self.value {
+            0 => Some(CollectionChildren::Array(type_element(self))),
+            1 => Some(CollectionChildren::Vector),
+            2 => Some(CollectionChildren::Map { key: type_key(self), value: type_value(self) }),
+            3 => Some(CollectionChildren::SparseVector),
+            _ => None,
+        }
     }
 
     pub fn as_literal(&self) -> Option<ExpressionLiteral<'_>> {
@@ -683,8 +703,16 @@ pub(crate) fn type_key(target: &Node) -> &Node {
 pub(crate) fn type_value(target: &Node) -> &Node {
     &target.children[1]
 }
-pub(crate) fn type_members(target: &Node) -> &[Node] {
-    list(target, Kind::StringList)
+impl Node {
+    pub fn enum_set_members(&self) -> impl Iterator<Item = std::borrow::Cow<'_, [u8]>> {
+        list(self, Kind::StringList).iter().map(|member| {
+            let literal = expression_literal(member);
+            match literal.binary_notation {
+                BinaryNotation::None => std::borrow::Cow::Borrowed(literal.text),
+                notation => std::borrow::Cow::Owned(crate::decode_binary_literal(literal.text, notation)),
+            }
+        })
+    }
 }
 pub(crate) fn variable_name(expression: &Node) -> &str {
     if matches!(

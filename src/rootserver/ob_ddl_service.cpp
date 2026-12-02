@@ -6207,6 +6207,7 @@ int ObDDLService::fill_column_collation(
                        table_schema.get_table_id(), true))) {
     }
   } else if (ObEnumSetTC == col_tc) {
+    int32_t length = 0;
     if (OB_FAIL(ObDDLResolver::check_and_fill_column_charset_info(column_schema, charset_type, collation_type))) {
     } else if (OB_FAIL(ObResolverUtils::check_extended_type_info(
                 allocator,
@@ -6215,8 +6216,9 @@ int ObDDLService::fill_column_collation(
                 column_schema.get_column_name_str(),
                 column_schema.get_data_type(),
                 column_schema.get_collation_type(),
-                sql_mode))) {
-    } else if (OB_FAIL(ObDDLResolver::calc_enum_or_set_data_length(column_schema))) {
+                sql_mode, length))) {
+    } else {
+      column_schema.set_data_length(length);
     }
   } else if (ObCollectionSQLTC == col_tc && !column_schema.is_nullable()) {
     ret = OB_ER_INVALID_USE_OF_NULL;

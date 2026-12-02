@@ -33,6 +33,27 @@ enum class PrivilegeObject : uint8_t;
 
 namespace command
 {
+struct NormalColumnAdapter;
+struct DefaultLiteralContext;
+struct BoundDefaultValue;
+struct ColumnAttributeEffect;
+struct PreparedColumnDefault;
+int32_t apply_column_attribute(NormalColumnAdapter &ctx, ColumnAttributeEffect effect) noexcept;
+const DefaultLiteralContext &column_literal_context(const NormalColumnAdapter &ctx) noexcept;
+PreparedColumnDefault prepare_column_default(NormalColumnAdapter &ctx, const BoundDefaultValue &value) noexcept;
+bool stored_column_default_is_null(const NormalColumnAdapter &ctx) noexcept;
+
+struct DefaultTemporalResult;
+struct DefaultFloatResult;
+enum class DefaultLiteralKind : uint8_t;
+DefaultTemporalResult default_temporal(const DefaultLiteralContext &ctx, DefaultLiteralKind kind,
+    rust::Slice<const uint8_t> text) noexcept;
+DefaultFloatResult default_float(rust::Slice<const uint8_t> text) noexcept;
+int64_t default_date_unit(rust::Slice<const uint8_t> name, int64_t fallback) noexcept;
+
+int32_t compare_enum_set_members(int32_t collation, rust::Slice<const uint8_t> left,
+    rust::Slice<const uint8_t> right) noexcept;
+
 struct DdlWaitAdapter;
 struct TaskObservation;
 TaskObservation observe_ddl_task(DdlWaitAdapter &ctx, int64_t task_id, bool retry_task) noexcept;
@@ -261,15 +282,15 @@ struct CreationTargetFact;
 struct EncodingFact;
 struct DefinitionName;
 struct ExistingCheckName;
-enum class TableElementPass : uint8_t;
+struct CreationElementPlan;
 struct BoundForeignKey;
 CreationTargetFact resolve_creation_target(CreateTableCompileAdapter &ctx, TableNameInput name) noexcept;
 int32_t initialize_creation_schema(CreateTableCompileAdapter &ctx, TableNameInput name) noexcept;
 EncodingFact read_creation_database_encoding(const CreateTableCompileAdapter &ctx) noexcept;
 int32_t bind_creation_options(CreateTableCompileAdapter &ctx, rust::Slice<const peg::Node> options,
     uint16_t charset, uint16_t collation) noexcept;
-int32_t bind_creation_elements(CreateTableCompileAdapter &ctx, rust::Slice<const peg::Node> elements,
-    TableElementPass pass, bool heap_organized, uint16_t charset, uint16_t collation) noexcept;
+int32_t apply_creation_elements(CreateTableCompileAdapter &ctx, const CreationElementPlan &plan,
+    bool heap_organized, uint16_t charset, uint16_t collation) noexcept;
 int32_t bind_creation_query(CreateTableCompileAdapter &ctx, const peg::Node &query, bool specified_columns) noexcept;
 struct BoundPartition;
 int32_t apply_creation_partition(CreateTableCompileAdapter &ctx, const BoundPartition &partition) noexcept;

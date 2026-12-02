@@ -1,0 +1,78 @@
+SET @attributes_mode = @@sql_mode;
+SET sql_mode = 'STRICT_ALL_TABLES';
+SET @attributes_time_zone = @@time_zone;
+SET time_zone = '+00:00';
+CREATE TABLE ordinary_attributes (
+id BIGINT AUTO_INCREMENT PRIMARY KEY,
+amount INT DEFAULT 7 NULL COMMENT 'quantity',
+label VARCHAR(8) UNIQUE,
+updated DATETIME(3) DEFAULT TIMESTAMP '2024-02-29 01:02:03.125' ON UPDATE CURRENT_TIMESTAMP(3),
+score INT SKIP_INDEX(MIN_MAX,SUM)
+);
+INSERT INTO ordinary_attributes(label,score) VALUES ('a',10);
+SET timestamp = 1709251200;
+UPDATE ordinary_attributes SET amount=amount+1 WHERE label='a';
+SET timestamp = DEFAULT;
+SELECT id,amount,label,updated,score FROM ordinary_attributes;
+id	amount	label	updated	score
+1	8	a	2024-03-01 00:00:00.000	10
+SELECT column_name,column_key,is_nullable,extra,column_comment FROM information_schema.columns
+WHERE table_schema=DATABASE() AND table_name='ordinary_attributes' ORDER BY ordinal_position;
+column_name	column_key	is_nullable	extra	column_comment
+id	PRI	NO	auto_increment
+amount		YES		quantity
+label	UNI	YES
+updated		YES	on update current_timestamp(3)
+score		YES
+SHOW CREATE TABLE ordinary_attributes;
+Table	Create Table
+ordinary_attributes	CREATE TABLE `ordinary_attributes` (
+  `id` bigint(20) NOT NULL AUTO_INCREMENT,
+  `amount` int(11) DEFAULT '7' COMMENT 'quantity',
+  `label` varchar(8) DEFAULT NULL,
+  `updated` datetime(3) DEFAULT '2024-02-29 01:02:03.125' ON UPDATE CURRENT_TIMESTAMP(3),
+  `score` int(11) DEFAULT NULL SKIP_INDEX(MIN_MAX, SUM),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `label` (`label`) BLOCK_SIZE 16384 LOCAL
+) ORGANIZATION INDEX AUTO_INCREMENT = 2 DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ALTER TABLE ordinary_attributes ADD COLUMN checked INT DEFAULT 1 CHECK (checked > 0);
+SELECT checked FROM ordinary_attributes;
+checked
+1
+UPDATE ordinary_attributes SET checked=0 WHERE id=1;
+ERROR HY000: check constraint violated
+ALTER TABLE ordinary_attributes ADD COLUMN bad_update INT ON UPDATE CURRENT_TIMESTAMP;
+ERROR HY000: Invalid ON UPDATE clause for 'bad_update' column
+CREATE TABLE ordinary_bad_update (v DATETIME(3) ON UPDATE CURRENT_TIMESTAMP(2));
+ERROR HY000: Invalid ON UPDATE clause for 'v' column
+CREATE TABLE ordinary_null_first (v INT NULL NOT NULL DEFAULT NULL);
+ERROR 42000: Invalid default value for 'v'
+CREATE TABLE ordinary_conflict_first (v INT NOT NULL NULL DEFAULT NULL);
+ERROR HY000: Column 'v' definition is ambiguous. Column has both NULL and NOT NULL attributes
+CREATE TABLE ordinary_primary_null (v INT PRIMARY KEY NULL DEFAULT NULL);
+ERROR 42000: Invalid default value for 'v'
+CREATE TABLE ordinary_repeated_default (v INT DEFAULT 1 DEFAULT 2);
+INSERT INTO ordinary_repeated_default VALUES ();
+SELECT v FROM ordinary_repeated_default;
+v
+2
+DROP TABLE ordinary_repeated_default;
+CREATE TABLE ordinary_bad_second_default (v INT DEFAULT 1 DEFAULT (CAST(2 AS SIGNED)));
+ERROR S1004: Illegal type
+CREATE TABLE ordinary_json_key (v JSON UNIQUE DEFAULT ('[]'));
+ERROR 42000: JSON column 'v' cannot be used in key specification.
+CREATE TABLE ordinary_json_default (v JSON DEFAULT ('[]') UNIQUE);
+ERROR 42000: BLOB, TEXT, GEOMETRY or JSON column 'v' can't have a default value
+CREATE TABLE ordinary_text_primary (v TEXT PRIMARY KEY);
+ERROR 42000: The used storage engine can't index column 'v'
+CREATE TABLE ordinary_bad_auto_type (v VARCHAR(8) AUTO_INCREMENT);
+ERROR 42000: Incorrect column specifier for column 'v'
+CREATE TABLE ordinary_bad_auto_default (v VARCHAR(8) AUTO_INCREMENT DEFAULT '1');
+ERROR 42000: Invalid default value for 'v'
+CREATE TABLE ordinary_bad_skip (v JSON SKIP_INDEX(MIN_MAX));
+ERROR 0A000: build skip index on invalid type not supported
+CREATE TABLE ordinary_skip_previous (v VARCHAR(8) SKIP_INDEX(SUM) SKIP_INDEX(MIN_MAX));
+ERROR 0A000: build skip index on invalid type not supported
+DROP TABLE ordinary_attributes;
+SET time_zone = @attributes_time_zone;
+SET sql_mode = @attributes_mode;

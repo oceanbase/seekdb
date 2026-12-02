@@ -40,6 +40,11 @@ struct ObObjCastParams;
 namespace sql
 {
 namespace command {
+struct NormalColumnAdapter;
+struct BoundColumnGeneration;
+struct BoundDefaultValue;
+struct BoundScalarOption;
+struct BoundEnumSetMember;
 struct BoundForeignKey;
 struct BoundPartition;
 struct BoundPartitionLevel;
@@ -141,9 +146,6 @@ public:
     OB_ORGANIZATION_MAX
   };
 
-  static const int64_t MAX_PROGRESSIVE_MERGE_NUM = 100;
-  static const int64_t MIN_BLOCK_SIZE = 1024;
-  static const int64_t MAX_BLOCK_SIZE = 1048576;
   static const int64_t DEFAULT_TABLE_DOP = 1;
   explicit ObDDLResolver(ObResolverParams &params);
   virtual ~ObDDLResolver();
@@ -179,8 +181,6 @@ public:
   int resolve_default_value(
       const peg::Node &node,
       ObDefaultValueRes &resolve_res);
-  int resolve_sign_in_default_value(
-      const peg::DefaultExpression &syntax, ObDefaultValueRes &resolve_res);
   static int check_and_fill_column_charset_info(
       share::schema::ObColumnSchemaV2 &column,
       const common::ObCharsetType table_charset_type,
@@ -288,20 +288,6 @@ public:
                                         sql::ObSQLSessionInfo &session_info,
                                         share::schema::ObColumnSchemaV2 &column);
 
-  // { used for enum and set
-  int fill_extended_type_info(
-      const peg::Node &type_node,
-      share::schema::ObColumnSchemaV2 &column);
-  int check_extended_type_info(
-      share::schema::ObColumnSchemaV2 &column,
-      ObSQLMode sql_mode);
-  static int calc_enum_or_set_data_length(
-      const ObIArray<common::ObString> &type_info,
-      const ObCollationType &collation_type,
-      const ObObjType &type,
-      int32_t &length);
-  static int calc_enum_or_set_data_length(
-      share::schema::ObColumnSchemaV2 &column);
   static int check_type_info_incremental_change(
       const share::schema::ObColumnSchemaV2 &ori_schema,
       const share::schema::ObColumnSchemaV2 &new_schema,
@@ -459,34 +445,23 @@ protected:
       const bool is_create_table_as = false,
       const bool allow_has_default = true);
   int drop_not_null_constraint(const share::schema::ObColumnSchemaV2 &column);
-  int resolve_normal_column_attribute_constr_not_null(ObColumnSchemaV2 &column,
-                                                      const peg::Node &attribute,
-                                                      ObColumnResolveStat &resolve_stat);
-  int resolve_normal_column_attribute_constr_default(ObColumnSchemaV2 &column,
-                                                     const peg::Node &attribute,
-                                                     ObColumnResolveStat &resolve_stat,
-                                                     ObObjParam& default_value,
-                                                     bool& is_set_cur_default);
-  int resolve_normal_column_attribute_constr_null(ObColumnSchemaV2 &column,
-                                                  ObColumnResolveStat &resolve_stat);
+  friend struct command::NormalColumnAdapter;
+  int apply_bound_default_value(const command::BoundDefaultValue &bound, ObDefaultValueRes &resolve_res);
   int resolve_normal_column_attribute(share::schema::ObColumnSchemaV2 &column,
-                                      rust::Slice<const peg::Node> attributes,
-                                      ObColumnResolveStat &reslove_stat,
-                                      common::ObString &pk_name,
-                                      bool &is_modify_column,
-                                      bool &is_modify_column_visibility,
-                                      const bool allow_has_default = true);
+                                      const peg::Node &node,
+                                      ObColumnResolveStat &resolve_stat,
+                                      bool allow_has_default);
   int resolve_normal_column_attribute_check_cons(ObColumnSchemaV2 &column,
                                                  const peg::Node &attribute,
                                                  ObCreateTableStmt *create_table_stmt);
 
-  int resolve_generated_column_attribute(share::schema::ObColumnSchemaV2 &column,
-                                         rust::Slice<const peg::Node> attributes,
-                                         ObColumnResolveStat &reslove_stat);
-  int resolve_srid_node(share::schema::ObColumnSchemaV2 &column,
-                        const peg::Node &node);
+  int apply_generated_column_attributes(share::schema::ObColumnSchemaV2 &column,
+                                        const command::BoundColumnGeneration &generation,
+                                        ObColumnResolveStat &resolve_stat);
+  int apply_column_comment(share::schema::ObColumnSchemaV2 &column, const ObString &text);
+  int apply_column_srid(share::schema::ObColumnSchemaV2 &column, uint64_t value);
   int check_skip_index(share::schema::ObTableSchema &table_schema);
-  int resolve_lob_inrow_threshold(const peg::Node &option, const bool is_index_option);
+  int apply_scalar_table_option(const command::BoundScalarOption &bound, bool alter_table);
 
 
   virtual int add_storing_column(
@@ -529,13 +504,9 @@ protected:
       share::schema::ObTableSchema &table_schema,
       common::ObIArray<common::ObString> &partition_keys,
       bool is_subpart);
-    int resolve_enum_or_set_column(
-      const peg::Node *type_node,
+  int resolve_enum_or_set_column(
+      rust::Slice<const command::BoundEnumSetMember> members,
       share::schema::ObColumnSchemaV2 &column);
-    int resolve_collection_column(
-      const peg::Node *type_node,
-      share::schema::ObColumnSchemaV2 &column);
-
 
   static int is_gen_col_with_udf(const ObTableSchema &table_schema,
                                  const ObRawExpr *col_expr,

@@ -52,7 +52,7 @@ namespace sql
 {
 class ObSchemaChecker;
 namespace peg { struct Node; }
-namespace command { struct BoundColumnType; }
+namespace command { struct BoundColumnType; struct BoundEnumSetMember; }
 struct LiteralToken;
 struct LiteralDecodeOptions;
 struct NumericLiteral;
@@ -169,42 +169,18 @@ public:
   static int resolve_extended_type_info(const peg::Node &type_node,
                                         common::ObIAllocator &allocator,
                                         ObIArray<ObString>& type_info_array);
-  static int resolve_collection_type_info(const peg::Node &type_node,
-                                          ObStringBuffer &buf,
-                                          uint8_t &depth);
-  static int resolve_basic_type_info(const peg::Node &type_node,
-                                     ObStringBuffer &buf);
-  static int resolve_array_type_info(const peg::Node &type_node,
-                                     ObStringBuffer &buf,
-                                     uint8_t &depth);
-  static int resolve_vector_type_info(const peg::Node &type_node,
-                                          ObStringBuffer &buf,
-                                          uint8_t &depth);
-  static int resolve_map_type_info(const peg::Node &type_node,
-                                   ObStringBuffer &buf,
-                                   uint8_t &depth);
-  static int resolve_sparse_vector_type_info(const peg::Node &type_node,
-                                      ObStringBuffer &buf,
-                                      uint8_t &depth);
-  inline static bool is_collection_support_type(const ObObjType type);
-  // type_infos is %ori_cs_type, need convert to %cs_type first
+  static int copy_enum_set_members(rust::Slice<const command::BoundEnumSetMember> members,
+                                   common::ObIAllocator &allocator,
+                                   ObIArray<ObString> &type_info_array);
+  // Convert members from the source collation before applying the declaration rules.
   static int check_extended_type_info(common::ObIAllocator &alloc,
                                       ObIArray<ObString> &type_infos,
                                       ObCollationType ori_cs_type,
                                       const ObString &col_name,
                                       ObObjType col_type,
                                       ObCollationType cs_type,
-                                      ObSQLMode sql_mode);
-  static int check_duplicates_in_type_infos(const ObIArray<common::ObString> &type_infos,
-                                            const ObString &col_name,
-                                            ObObjType col_type,
-                                            ObCollationType cs_type,
-                                            ObSQLMode sql_mode,
-                                            int32_t &dup_cnt);
-  static int check_max_val_count(common::ObObjType type,
-                                 const common::ObString &col_name,
-                                 int64_t val_cnt,
-                                 int32_t dup_cnt);
+                                      ObSQLMode sql_mode,
+                                      int32_t &display_length);
   static int get_candidate_routines(ObSchemaChecker &schema_checker,
                               const ObString &current_database,
                               const ObString &db_name,
@@ -405,10 +381,10 @@ public:
                                const common::ObString &ident_name,
                                common::ObDataType &data_type,
                                const bool is_for_pl_type,
-                               const ObSessionNLSParams &nls_session_param,
                                const bool enable_decimal_int_type,
                                const bool enable_mysql_compatible_dates,
-                               const bool convert_real_type_to_decimal = false);
+                               const bool convert_real_type_to_decimal = false,
+                               common::ObGeoType *geometry_type = nullptr);
 
   static int resolve_timestamp_node(const bool is_set_null,
                                     const bool is_set_default,

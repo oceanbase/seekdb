@@ -262,18 +262,11 @@ struct CreateTableCompileAdapter
     return ret;
   }
 
-  int elements(rust::Slice<const peg::Node> input, TableElementPass pass, bool heap_organized,
-      uint16_t charset, uint16_t collation)
+  int elements(const CreationElementPlan &plan, bool heap_organized, uint16_t charset, uint16_t collation)
   {
     apply_encoding(charset, collation);
     resolver.table_organization_ = heap_organized ? ObDDLResolver::OB_HEAP_ORGANIZATION : ObDDLResolver::OB_INDEX_ORGANIZATION;
-    ObCreateTableResolver::ResolveRule rule = ObCreateTableResolver::RESOLVE_ALL;
-    switch (pass) {
-      case TableElementPass::All: break;
-      case TableElementPass::Columns: rule = ObCreateTableResolver::RESOLVE_COL_ONLY; break;
-      case TableElementPass::Other: rule = ObCreateTableResolver::RESOLVE_NON_COL; break;
-    }
-    return resolver.resolve_table_elements(input, indexes, rule);
+    return resolver.apply_table_element_plan(plan, indexes);
   }
 
   int query(const peg::Node &node, bool specified_columns)
@@ -390,10 +383,10 @@ int32_t bind_creation_options(CreateTableCompileAdapter &ctx, rust::Slice<const 
   return ctx.options(options, charset, collation);
 }
 
-int32_t bind_creation_elements(CreateTableCompileAdapter &ctx, rust::Slice<const peg::Node> elements,
-    TableElementPass pass, bool heap_organized, uint16_t charset, uint16_t collation) noexcept
+int32_t apply_creation_elements(CreateTableCompileAdapter &ctx, const CreationElementPlan &plan,
+    bool heap_organized, uint16_t charset, uint16_t collation) noexcept
 {
-  return ctx.elements(elements, pass, heap_organized, charset, collation);
+  return ctx.elements(plan, heap_organized, charset, collation);
 }
 
 int32_t bind_creation_query(CreateTableCompileAdapter &ctx, const peg::Node &query, bool specified_columns) noexcept
@@ -613,18 +606,14 @@ int ObCreateTableResolver::check_generated_partition_column(ObTableSchema &table
   return ret;
 }
 
-int ObCreateTableResolver::check_column_name_duplicate(rust::Slice<const peg::Node> elements)
+int ObCreateTableResolver::check_column_name_duplicate(const rust::Vec<command::CreationColumnSyntax> &columns)
 {
   int ret = OB_SUCCESS;
-  for (const auto &element : elements) {
+  for (const auto &column : columns) {
     if (OB_FAIL(ret)) {
       break;
-    } else if (element.kind() == peg::NodeKind::ColumnDefinition) {
-      const auto &name_node = peg::column_definition(element).name;
-      const auto names = peg::name_parts(name_node);
-      const auto &name_part = names[names.size() - 1];
-      const auto name_part_text = name_part.text();
-      const ObString spelling(syntax_text(name_part_text));
+    } else {
+      const ObString spelling(syntax_text(column.name));
       ObString name;
       ObCollationType cs_type = CS_TYPE_INVALID;
       if (OB_USER_ROW_MAX_COLUMNS_COUNT < column_name_set_.count()) {
@@ -651,30 +640,27 @@ int ObCreateTableResolver::check_column_name_duplicate(rust::Slice<const peg::No
   return ret;
 }
 
-int ObCreateTableResolver::resolve_primary_key_node(const peg::Node &pk_node,
+int ObCreateTableResolver::apply_primary_key_options(const command::CreationPrimaryKey &key)
+{
+  auto *create_table_stmt = static_cast<ObCreateTableStmt *>(stmt_);
+  create_table_stmt->set_index_using_type(key.hash
+      ? share::schema::USING_HASH : share::schema::USING_BTREE);
+  return key.has_comment ? create_table_stmt->get_create_table_arg().schema_.set_pk_comment(
+      syntax_text(key.comment)) : OB_SUCCESS;
+}
+
+int ObCreateTableResolver::apply_table_primary_key(const command::CreationPrimaryKey &key,
                                                     ObArray<ObColumnResolveStat> &stats)
 {
   int ret = OB_SUCCESS;
   int64_t pk_data_length = 0;
-  for (const auto &column : peg::primary_key_columns(pk_node)) {
+  for (const auto &column : key.columns) {
     if (OB_FAIL(ret)) {
       break;
-    } else if (const auto column_text = column.text();
-               OB_FAIL(add_primary_key_part(syntax_text(column_text),
-                                           stats, pk_data_length))) {
     }
+    OZ(add_primary_key_part(syntax_text(column.text), stats, pk_data_length));
   }
-  if (OB_SUCC(ret)) {
-    ObCreateTableStmt *create_table_stmt = static_cast<ObCreateTableStmt *>(stmt_);
-    create_table_stmt->set_index_using_type(peg::primary_key_method(pk_node) == peg::IndexMethod::Hash
-        ? share::schema::USING_HASH : share::schema::USING_BTREE);
-    if (peg::primary_key_has_comment(pk_node)) {
-      const auto &comment = peg::primary_key_comment(pk_node);
-      const auto comment_text = comment.text();
-      ret = create_table_stmt->get_create_table_arg().schema_.set_pk_comment(
-          syntax_text(comment_text));
-    }
-  }
+  OZ(apply_primary_key_options(key));
   return ret;
 }
 
@@ -702,20 +688,18 @@ int ObCreateTableResolver::get_resolve_stats_from_table_schema(
   return ret;
 }
 
-int ObCreateTableResolver::resolve_table_elements(rust::Slice<const peg::Node> elements,
-                                                  ObArray<int> &index_node_position_list,
-                                                  const int resolve_rule) // Query table creation will call twice, first time only parse columns
-                                                                          // Second parsing non-column
+int ObCreateTableResolver::apply_table_element_plan(const command::CreationElementPlan &plan,
+                                                     ObArray<int> &index_node_position_list)
 {
   int ret = OB_SUCCESS;
-  if (elements.empty()) {
+  if (!plan.has_declarations) {
     // CREATE TABLE AS SELECT can omit column definitions.
   } else if (OB_ISNULL(stmt_) || OB_ISNULL(session_info_)) {
     ret = OB_NOT_INIT;
   } else {
     ObSEArray<ObString, 4> gen_col_expr_arr;
-    const peg::Node *primary_node = NULL;
-    const peg::Node *primary_node_in_heap_table = NULL;
+    const command::CreationPrimaryKey *primary_node = NULL;
+    const command::CreationPrimaryKey *primary_node_in_heap_table = NULL;
     ObCreateTableStmt *create_table_stmt = static_cast<ObCreateTableStmt*>(stmt_);
     int64_t foreign_key_count = 0;
     uint64_t autoinc_column_id = 0;
@@ -729,68 +713,42 @@ int ObCreateTableResolver::resolve_table_elements(rust::Slice<const peg::Node> e
     // Store the column schema after resolve_column_definition in resolved_cols
     // To support generating columns in any order, all column_schema are generated first and then uniformly stored in table_schema
     ObSEArray<ObColumnSchemaV2, SEARRAY_INIT_NUM> resolved_cols;
-    // Resolve column names with the runtime name-case mode.
-    //RESOLVE_NON_COL needs to add the columns in the query to stats in order to resolve PK constraint information etc.
-    if (OB_FAIL(ret)) {
-      //do nothing ...
-    } else if (RESOLVE_NON_COL == resolve_rule) {
-      if (OB_FAIL(get_resolve_stats_from_table_schema(table_schema, stats))) {
-      }
-    } else if (OB_FAIL(check_column_name_duplicate(elements))) {
+    if (plan.query_columns) {
+      OZ(get_resolve_stats_from_table_schema(table_schema, stats));
+    } else {
+      OZ(check_column_name_duplicate(plan.columns));
     }
-    // To implement defining generated columns in any order, we need to traverse the node twice
-    // First traversal, parse all column names, generate column_schema and store in resolved_cols
-    for (int32_t i = 0; OB_SUCC(ret) && i < elements.size(); ++i) {
-      const peg::Node *element = &elements[i];
-      CK (OB_NOT_NULL(element));
+    // Declare names before binding any generated expression.
+    for (const auto &planned : plan.columns) {
       if (OB_FAIL(ret)) {
-      } else if ((RESOLVE_NON_COL == resolve_rule && peg::NodeKind::ColumnDefinition == element->kind())
-                 || (RESOLVE_COL_ONLY == resolve_rule && peg::NodeKind::ColumnDefinition != element->kind())) {
-        //continue
-      } else if (OB_LIKELY(peg::NodeKind::ColumnDefinition == element->kind())) {
-        ObColumnSchemaV2 column;
-        
-        ObColumnResolveStat stat;
-        common::ObString pk_name;
-        if (OB_INVALID_ID == column.get_column_id()) {
-          column.set_column_id(gen_column_id());
-        } else {
-          // column id set by user sql such as "c1 int comment 'manual' id 17"
-        }
-        if (OB_FAIL(ret)) {
-        } else if (OB_FAIL(resolve_column_name(column, *element))) {
-        } else {
-          OZ (resolved_cols.push_back(column));
-        }
+        break;
       }
+      ObColumnSchemaV2 column;
+      column.set_column_id(gen_column_id());
+      OZ(resolve_column_name(column, planned.declaration));
+      OZ(resolved_cols.push_back(column));
     }
 
-    int64_t resolved_cols_count = resolved_cols.count();
-    // Second pass traversal, use resolved_cols to parse out all column schema and save to table_schema
-    // And parse index etc
-    for (int32_t i = 0, ele_pos = 0; OB_SUCC(ret) && i < elements.size(); ++i) {
-      const peg::Node *element = &elements[i];
-      CK (OB_NOT_NULL(element));
+    const int64_t resolved_cols_count = resolved_cols.count();
+    using Kind = command::CreationElementKind;
+    for (const auto &step : plan.steps) {
       if (OB_FAIL(ret)) {
-      } else if ((RESOLVE_NON_COL == resolve_rule && peg::NodeKind::ColumnDefinition == element->kind())
-                 || (RESOLVE_COL_ONLY == resolve_rule && peg::NodeKind::ColumnDefinition != element->kind())) {
-        continue;
-      } else if (OB_LIKELY(peg::NodeKind::ColumnDefinition == element->kind())) {
+        break;
+      }
+      const int32_t i = static_cast<int32_t>(step.ordinal);
+      if (step.kind == Kind::Column) {
         bool is_modify_column_visibility = false;
-        const bool is_create_table_as = (RESOLVE_COL_ONLY == resolve_rule);
-        CK (ele_pos >= 0 && ele_pos < resolved_cols_count);
+        CK (step.slot < static_cast<size_t>(resolved_cols_count));
         if (OB_SUCC(ret)) {
-          ObColumnSchemaV2 &column = resolved_cols.at(ele_pos);
+          ObColumnSchemaV2 &column = resolved_cols.at(step.slot);
           ObColumnResolveStat stat;
           common::ObString pk_name;
-          // ele_pos + 1, points to the next column_schema
-          ++ele_pos;
-          if (OB_FAIL(resolve_column_definition(column, *element, stat,
+          if (OB_FAIL(resolve_column_definition(column, plan.columns[step.slot].declaration, stat,
                                                 is_modify_column_visibility,
                                                 pk_name,
                                                 table_schema,
                                                 false,
-                                                is_create_table_as))) {
+                                                plan.ctas_columns))) {
           } else if (OB_FAIL(check_default_value(column.get_cur_default_value(),
                                           session_info_->get_tz_info_wrap(),
                                           NULL,
@@ -938,35 +896,35 @@ int ObCreateTableResolver::resolve_table_elements(rust::Slice<const peg::Node> e
             }
           }
         }
-      } else if (peg::NodeKind::PrimaryKey == element->kind()) {
+      } else if (step.kind == Kind::PrimaryKey) {
         if (primary_key_set_in_heap_table) {
           ret = OB_ERR_PRIMARY_KEY_DUPLICATE;
           SQL_RESV_LOG(WARN, "multiple primary key defined");
         } else if (NULL == primary_node) {
           if (is_organization_set_to_heap()) {
-            primary_node_in_heap_table = element;
+            primary_node_in_heap_table = &plan.primary_keys[step.slot];
             if (OB_FAIL(uk_or_heap_table_pk_add_to_index_list(index_node_position_list, i))) {
             }
           } else {
-            primary_node = element;
+            primary_node = &plan.primary_keys[step.slot];
           }
         } else {
           ret = OB_ERR_PRIMARY_KEY_DUPLICATE;
           SQL_RESV_LOG(WARN, "multiple primary key defined");
         }
-      } else if(peg::NodeKind::Index == element->kind()) {
+      } else if(step.kind == Kind::Index) {
         if (OB_MAX_INDEX_PER_TABLE == index_node_position_list.count()) {
           ret = OB_ERR_TOO_MANY_KEYS;
           LOG_USER_ERROR(OB_ERR_TOO_MANY_KEYS, OB_MAX_INDEX_PER_TABLE);
         } else if (OB_FAIL(index_node_position_list.push_back(i))){
         } else { /*do nothing*/ }
-      } else if (peg::NodeKind::ForeignKey == element->kind()) {
+      } else if (step.kind == Kind::ForeignKey) {
         // FIXME: foreign key maximum quantity limit is the same as index quantity
         if (++foreign_key_count > OB_MAX_INDEX_PER_TABLE) {
           ret = OB_ERR_TOO_MANY_KEYS;
           LOG_USER_ERROR(OB_ERR_TOO_MANY_KEYS, OB_MAX_INDEX_PER_TABLE);
         }
-      } else if (peg::NodeKind::CheckConstraint != element->kind()) {
+      } else {
         // won't be here
         ret = OB_ERR_UNEXPECTED;
         SQL_RESV_LOG(WARN, "unexpected branch", K(ret));
@@ -987,8 +945,7 @@ int ObCreateTableResolver::resolve_table_elements(rust::Slice<const peg::Node> e
 
     // A table must have at least one column as a visible column
     if (OB_SUCC(ret)) {
-      // RESOLVE_NON_COL == resolve_rule when, only parse non-column definitions
-      if (RESOLVE_NON_COL != resolve_rule && !has_visible_col) {
+      if (!plan.query_columns && !has_visible_col) {
         ret = OB_ERR_ONLY_HAVE_INVISIBLE_COL_IN_TABLE;
         SQL_RESV_LOG(WARN, "table must have at least one column that is not invisible", K(ret));
       }
@@ -1018,7 +975,7 @@ int ObCreateTableResolver::resolve_table_elements(rust::Slice<const peg::Node> e
         SQL_RESV_LOG(WARN, "multiple primary key defined");
       } else if (NULL == primary_node) {
         // do nothing
-      } else if (OB_FAIL(resolve_primary_key_node(*primary_node, stats))) {
+      } else if (OB_FAIL(apply_table_primary_key(*primary_node, stats))) {
       }
       if (OB_SUCC(ret)) {
         table_schema.set_max_used_column_id(cur_column_id_);
@@ -1036,7 +993,7 @@ int ObCreateTableResolver::resolve_table_elements(rust::Slice<const peg::Node> e
       } else if (NULL == primary_node_in_heap_table) {
         // do nothing
       // todo@lanyi This function should be placed in a separate document
-      } else if (OB_FAIL(resolve_primary_key_node_in_heap_table(*primary_node_in_heap_table, stats))) {
+      } else if (OB_FAIL(apply_heap_primary_key(*primary_node_in_heap_table, stats))) {
       }
     }
   }
@@ -1949,17 +1906,16 @@ int ObCreateTableResolver::check_building_domain_index_legal()
   return ret;
 }
 
-int ObCreateTableResolver::resolve_primary_key_node_in_heap_table(const peg::Node &element,
+int ObCreateTableResolver::apply_heap_primary_key(const command::CreationPrimaryKey &key,
                                                                   ObArray<ObColumnResolveStat> &stats)
 {
   int ret = OB_SUCCESS;
-  const auto columns = peg::primary_key_columns(element);
+  const auto &columns = key.columns;
   for (const auto &column : columns) {
     if (OB_FAIL(ret)) {
       break;
     }
-    const auto column_text = column.text();
-    const ObString column_name(syntax_text(column_text));
+    const ObString column_name(syntax_text(column.text));
     ObColumnSchemaV2 *col = NULL;
     ObCreateTableStmt *create_table_stmt = static_cast<ObCreateTableStmt*>(stmt_);
     ObTableSchema &table_schema = create_table_stmt->get_create_table_arg().schema_;
@@ -2011,17 +1967,7 @@ int ObCreateTableResolver::resolve_primary_key_node_in_heap_table(const peg::Nod
       ret = OB_ERR_PRIMARY_CANT_HAVE_NULL;
     }
   }
-  if (OB_SUCC(ret)) {
-    ObCreateTableStmt *create_table_stmt = static_cast<ObCreateTableStmt *>(stmt_);
-    create_table_stmt->set_index_using_type(peg::primary_key_method(element) == peg::IndexMethod::Hash
-        ? share::schema::USING_HASH : share::schema::USING_BTREE);
-    if (peg::primary_key_has_comment(element)) {
-      const auto &comment = peg::primary_key_comment(element);
-      const auto comment_text = comment.text();
-      ret = create_table_stmt->get_create_table_arg().schema_.set_pk_comment(
-          syntax_text(comment_text));
-    }
-  }
+  OZ(apply_primary_key_options(key));
   return ret;
 }
 

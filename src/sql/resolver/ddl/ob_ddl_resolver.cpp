@@ -252,275 +252,175 @@ int ObDDLResolver::check_add_column_as_pk_allowed(const ObColumnSchemaV2 &column
   return ret;
 }
 
-/**
- * set default value for primary key
- */
+namespace command
+{
+
+struct DefaultLiteralContext {
+  ObSQLSessionInfo *session;
+};
+
+DefaultTemporalResult default_temporal(const DefaultLiteralContext &context,
+                                       DefaultLiteralKind kind,
+                                       rust::Slice<const uint8_t> text) noexcept
+{
+  DefaultTemporalResult result{};
+  const ObString value(syntax_text(text));
+  ObDateSqlMode mode;
+  mode.init(context.session->get_sql_mode());
+  const char *type_name = nullptr;
+  switch (kind) {
+    case DefaultLiteralKind::Date: {
+      bool compatible_dates = false;
+      result.code = ObSQLUtils::check_enable_mysql_compatible_dates(context.session, true, compatible_dates);
+      if (OB_SUCCESS == result.code && compatible_dates) {
+        ObMySQLDate date;
+        result.kind = DefaultTemporalKind::MySqlDate;
+        result.code = ObTimeConverter::str_to_mdate(value, date, mode);
+        result.value = date.date_;
+        type_name = "DATE";
+      } else if (OB_SUCCESS == result.code) {
+        int32_t date = 0;
+        result.kind = DefaultTemporalKind::Date;
+        result.code = ObTimeConverter::str_to_date(value, date, mode);
+        result.value = date;
+        type_name = "DATE";
+      }
+      break;
+    }
+    case DefaultLiteralKind::Time:
+      result.kind = DefaultTemporalKind::Time;
+      result.scale = -1;
+      result.code = ObTimeConverter::str_to_time(value, result.value, &result.scale);
+      type_name = "TIME";
+      break;
+    case DefaultLiteralKind::Timestamp: {
+      result.kind = DefaultTemporalKind::DateTime;
+      result.scale = -1;
+      mode.allow_invalid_dates_ = false;
+      ObTimeConvertCtx cvrt_ctx(TZ_INFO(context.session), false);
+      result.code = ObTimeConverter::str_to_datetime(value, cvrt_ctx, result.value, &result.scale, mode);
+      type_name = "TIMESTAMP";
+      break;
+    }
+  }
+  if (OB_SUCCESS != result.code && nullptr != type_name) {
+    ObCStringHelper helper;
+    result.code = OB_ERR_WRONG_VALUE;
+    LOG_USER_ERROR(OB_ERR_WRONG_VALUE, type_name, helper.convert(value));
+  }
+  return result;
+}
+
+DefaultFloatResult default_float(rust::Slice<const uint8_t> text) noexcept
+{
+  int error = 0;
+  char *end = nullptr;
+  const double number = ObCharset::strntod(
+      reinterpret_cast<const char *>(text.data()), text.size(), &end, &error);
+  return {error == EOVERFLOW ? OB_DATA_OUT_OF_RANGE : OB_SUCCESS, number};
+}
+
+int64_t default_date_unit(rust::Slice<const uint8_t> text, int64_t fallback) noexcept
+{
+  const ObString unit(syntax_text(text));
+  for (int i = DATE_UNIT_MICROSECOND; i < DATE_UNIT_MAX; ++i) {
+    if (unit == ObString::make_string(ob_date_unit_type_str(static_cast<ObDateUnitType>(i)))) {
+      return i;
+    }
+  }
+  return fallback;
+}
+
+} // namespace command
 
 int ObDDLResolver::resolve_default_value(const peg::Node &node, ObDefaultValueRes &resolve_res)
 {
-  int ret = OB_SUCCESS;
-  const auto syntax = peg::default_expression(node);
-  const peg::Node &value = syntax.node;
-  const auto form = syntax.form;
-  using Form = peg::DefaultForm;
-  ObObjParam &default_value = resolve_res.value_;
-  resolve_res.is_literal_ = true;
   if (OB_ISNULL(allocator_) || OB_ISNULL(session_info_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (form == Form::Hidden) {
-  } else if (form == Form::Literal) {
-    const auto literal = peg::default_literal(value);
-    ObString text(syntax_text(literal.text));
-    ObString owned_text;
-    int16_t scale = -1;
-    if (literal.binary_notation != peg::BinaryNotation::None) {
-      const auto bytes = peg::decode_binary_literal(literal.text, literal.binary_notation);
-      OZ (ob_write_string(*allocator_,
-          ObString(bytes.size(), reinterpret_cast<const char *>(bytes.data())), text, true));
-    }
-    if (OB_SUCC(ret)) {
-      switch (literal.kind) {
-      case peg::LiteralKind::Integer: {
-        int64_t integer = literal.integer;
-        if (!literal.date_unit.empty()) {
-          const ObString unit(syntax_text(literal.date_unit));
-          for (int i = DATE_UNIT_MICROSECOND; i < DATE_UNIT_MAX; ++i) {
-            if (unit == ObString::make_string(ob_date_unit_type_str(static_cast<ObDateUnitType>(i)))) {
-              integer = i;
-              break;
-            }
-          }
-        }
-        default_value.set_int(integer);
-        default_value.set_param_meta();
-        break;
-      }
-      case peg::LiteralKind::Unsigned:
-        default_value.set_uint64(literal.integer);
-        default_value.set_param_meta();
-        break;
-      case peg::LiteralKind::String:
-      case peg::LiteralKind::NationalString:
-        OZ(ob_write_string(*allocator_, text, owned_text));
-        if (OB_SUCC(ret)) {
-          default_value.set_varchar(owned_text);
-          default_value.set_collation_type(session_info_->get_local_collation_connection());
-          default_value.set_param_meta();
-        }
-        break;
-      case peg::LiteralKind::Binary:
-        OZ(ob_write_string(*allocator_, text, owned_text));
-        if (OB_SUCC(ret)) {
-          default_value.set_hex_string(owned_text);
-          default_value.set_scale(0);
-          default_value.set_param_meta();
-        }
-        break;
-      case peg::LiteralKind::Date: {
-        ObString time_str(text.length(), text.ptr());
-        ObDateSqlMode date_sql_mode;
-        bool enable_mysql_compatible_dates = false;
-        ObCStringHelper helper;
-        if (OB_ISNULL(session_info_)) {
-          ret = OB_ERR_UNEXPECTED;
-          SQL_RESV_LOG(WARN, "session_info_ is null", K(ret));
-        } else if (OB_FAIL(ObSQLUtils::check_enable_mysql_compatible_dates(session_info_, true,
-                      enable_mysql_compatible_dates))) {
-        } else if (FALSE_IT(date_sql_mode.init(session_info_->get_sql_mode()))) {
-        } else if (enable_mysql_compatible_dates) {
-          ObMySQLDate mdate;
-          if (OB_FAIL(ObTimeConverter::str_to_mdate(time_str, mdate, date_sql_mode))) {
-            ret = OB_ERR_WRONG_VALUE;
-            LOG_USER_ERROR(OB_ERR_WRONG_VALUE, "DATE", helper.convert(time_str));
-          } else {
-            default_value.set_mysql_date(mdate);
-          }
-        } else {
-          int32_t time_val = 0;
-          if (OB_FAIL(ObTimeConverter::str_to_date(time_str, time_val, date_sql_mode))) {
-            ret = OB_ERR_WRONG_VALUE;
-            LOG_USER_ERROR(OB_ERR_WRONG_VALUE, "DATE", helper.convert(time_str));
-          } else {
-            default_value.set_date(time_val);
-          }
-        }
-        if (OB_SUCC(ret)) {
-          default_value.set_scale(0);
-          default_value.set_param_meta();
-        }
-        break;
-      }
-      case peg::LiteralKind::Time: {
-        ObString time_str(text.length(), text.ptr());
-        int64_t time_val = 0;
-        if (OB_FAIL(ObTimeConverter::str_to_time(time_str, time_val, &scale))) {
-          ret = OB_ERR_WRONG_VALUE;
-          ObCStringHelper helper;
-          LOG_USER_ERROR(OB_ERR_WRONG_VALUE, "TIME", helper.convert(time_str));
-        } else {
-          default_value.set_time(time_val);
-          default_value.set_scale(scale);
-          default_value.set_param_meta();
-        }
-        break;
-      }
-      case peg::LiteralKind::Timestamp: {
-        ObString time_str(text.length(), text.ptr());
-        int64_t time_val = 0;
-        ObDateSqlMode date_sql_mode;
-        ObTimeConvertCtx cvrt_ctx(TZ_INFO(session_info_), false);
-        if (OB_ISNULL(session_info_)) {
-          ret = OB_ERR_UNEXPECTED;
-          SQL_RESV_LOG(WARN, "session_info_ is null", K(ret));
-        } else if (FALSE_IT(date_sql_mode.init(session_info_->get_sql_mode()))) {
-        } else if (FALSE_IT(date_sql_mode.allow_invalid_dates_ = false)) {
-        } else if (OB_FAIL(ObTimeConverter::str_to_datetime(time_str, cvrt_ctx, time_val, &scale, date_sql_mode))) {
-          ret = OB_ERR_WRONG_VALUE;
-          ObCStringHelper helper;
-          LOG_USER_ERROR(OB_ERR_WRONG_VALUE, "TIMESTAMP", helper.convert(time_str));
-        } else {
-          default_value.set_datetime(time_val);
-          default_value.set_scale(scale);
-          default_value.set_param_meta();
-        }
-        break;
-      }
-
-      case peg::LiteralKind::Float: {
-        int error = 0;
-        char *end = nullptr;
-        const double number = ObCharset::strntod(text.ptr(), text.length(), &end, &error);
-        if (error == EOVERFLOW) {
-          ret = OB_DATA_OUT_OF_RANGE;
-        } else {
-          default_value.set_double(number);
-          default_value.set_param_meta();
-        }
-        break;
-      }
-      case peg::LiteralKind::Decimal:
-        OZ(ob_write_string(*allocator_, text, owned_text));
-        if (OB_SUCC(ret)) {
-          default_value.set_varchar(owned_text);
-          default_value.set_collation_type(ObCharset::get_system_collation());
-          default_value.set_param_meta();
-        }
-        break;
-      case peg::LiteralKind::Boolean:
-        default_value.set_bool(literal.integer != 0);
-        default_value.set_param_meta();
-        break;
-      case peg::LiteralKind::Null:
-        default_value.set_null();
-        default_value.set_param_meta();
-        break;
-      default:
-        ret = OB_ERR_ILLEGAL_TYPE;
-        break;
-      }
-    }
-  } else if (form == Form::Timestamp) {
-    resolve_res.is_literal_ = syntax.literal_timestamp;
-    default_value.set_ext(ObActionFlag::OP_DEFAULT_NOW_FLAG);
-    default_value.set_param_meta();
-    default_value.set_scale(static_cast<int16_t>(syntax.timestamp_precision));
-  } else if (form == Form::Positive || form == Form::MinimumInteger ||
-             form == Form::UnsignedDecimal || form == Form::NegateValue ||
-             form == Form::NegateDecimal) {
-    OZ(resolve_sign_in_default_value(syntax, resolve_res));
-  } else {
-    resolve_res.is_literal_ = false;
-    switch (form) {
-      case Form::ColumnReference:
-        ret = OB_NOT_SUPPORTED;
-        LOG_USER_ERROR(OB_NOT_SUPPORTED, "Column reference in default value expression");
-        break;
-      case Form::Concatenation:
-        ret = OB_NOT_SUPPORTED;
-        LOG_USER_ERROR(OB_NOT_SUPPORTED, "Connect operator in default value expression");
-        break;
-      case Form::InvalidPoint:
-        ret = OB_INVALID_ARGUMENT;
-        break;
-      case Form::Expression:
-      case Form::QueryMembership:
-      case Form::Cast: {
-        auto arguments = peg::default_arguments(value);
-        while (arguments->advance()) {
-          ObObjParam result;
-          ObDefaultValueRes resolved(result);
-          OZ(SMART_CALL(resolve_default_value(arguments->argument(), resolved)));
-        }
-        if (form == Form::QueryMembership) {
-          ret = OB_ERR_ILLEGAL_TYPE;
-        } else if (form == Form::Cast && OB_SUCC(ret)) {
-          ret = OB_ERR_ILLEGAL_TYPE;
-        }
-        break;
-      }
-      default:
-        ret = OB_ERR_ILLEGAL_TYPE;
-        break;
-    }
+    return OB_ERR_UNEXPECTED;
   }
-  return ret;
+  const auto bound = command::bind_default_value(node, command::DefaultLiteralContext{session_info_});
+  return apply_bound_default_value(bound, resolve_res);
 }
 
-int ObDDLResolver::resolve_sign_in_default_value(const peg::DefaultExpression &syntax,
-                                                 ObDefaultValueRes &resolve_res)
+int ObDDLResolver::apply_bound_default_value(const command::BoundDefaultValue &bound,
+                                             ObDefaultValueRes &resolve_res)
 {
   int ret = OB_SUCCESS;
-  using Form = peg::DefaultForm;
-  const peg::Node &operand = syntax.node;
-  if (syntax.form == Form::Positive) {
-    OZ(resolve_default_value(operand, resolve_res));
-  } else {
-    if (syntax.form == Form::MinimumInteger || syntax.form == Form::UnsignedDecimal) {
-      if (syntax.form == Form::MinimumInteger) {
-        resolve_res.value_.set_int(INT64_MIN);
-      } else {
-        const auto literal = peg::default_literal(operand);
-        ObString source(syntax_text(literal.text));
-        char *bytes = static_cast<char *>(allocator_->alloc(source.length() + 1));
-        if (OB_ISNULL(bytes)) {
-          ret = OB_ALLOCATE_MEMORY_FAILED;
-        } else {
-          bytes[0] = '-';
-          MEMCPY(bytes + 1, source.ptr(), source.length());
-          resolve_res.value_.set_varchar(ObString(source.length() + 1, bytes));
-          resolve_res.value_.set_collation_type(ObCharset::get_system_collation());
-        }
+  using Status = command::DefaultBindStatus;
+  using Detail = command::DefaultDiagnostic;
+  using Kind = command::DefaultValueKind;
+  if (bound.diagnostic == Detail::ColumnReference) {
+    LOG_USER_ERROR(OB_NOT_SUPPORTED, "Column reference in default value expression");
+  } else if (bound.diagnostic == Detail::Concatenation) {
+    LOG_USER_ERROR(OB_NOT_SUPPORTED, "Connect operator in default value expression");
+  }
+  switch (bound.status) {
+    case Status::Valid: break;
+    case Status::IllegalType: return OB_ERR_ILLEGAL_TYPE;
+    case Status::InvalidPoint: return OB_INVALID_ARGUMENT;
+    case Status::InvalidSign: return OB_ERR_PARSER_SYNTAX;
+    case Status::Unsupported: return OB_NOT_SUPPORTED;
+    case Status::Service: return bound.code;
+  }
+
+  ObObjParam &value = resolve_res.value_;
+  resolve_res.is_literal_ = bound.kind != Kind::Expression;
+  switch (bound.kind) {
+    case Kind::Keep:
+      return ret;
+    case Kind::Signed: value.set_int(bound.integer); break;
+    case Kind::Unsigned: value.set_uint64(bound.unsigned_value); break;
+    case Kind::Boolean: value.set_bool(bound.integer != 0); break;
+    case Kind::Null: value.set_null(); break;
+    case Kind::Float: value.set_double(bound.float_value); break;
+    case Kind::Date: value.set_date(static_cast<int32_t>(bound.integer)); break;
+    case Kind::MySqlDate: value.set_mysql_date(ObMySQLDate(static_cast<int32_t>(bound.integer))); break;
+    case Kind::Time: value.set_time(bound.integer); break;
+    case Kind::DateTime: value.set_datetime(bound.integer); break;
+    case Kind::CurrentTimestamp: value.set_ext(ObActionFlag::OP_DEFAULT_NOW_FLAG); break;
+    case Kind::Text:
+    case Kind::Binary:
+    case Kind::Decimal: {
+      const ObString source = bound.owned_text.empty() ? syntax_text(bound.text) : syntax_text(bound.owned_text);
+      ObString text;
+      OZ(ob_write_string(*allocator_, source, text));
+      if (OB_SUCC(ret) && bound.kind == Kind::Binary) {
+        value.set_hex_string(text);
+      } else if (OB_SUCC(ret)) {
+        value.set_varchar(text);
+        value.set_collation_type(bound.kind == Kind::Decimal
+            ? ObCharset::get_system_collation() : session_info_->get_local_collation_connection());
       }
-      resolve_res.value_.set_param_meta();
+      break;
+    }
+    case Kind::Expression: {
+      if (OB_ISNULL(params_.syntax_)) {
+        return OB_ERR_UNEXPECTED;
+      }
+      const ObString source(bound.expression_end - bound.expression_start,
+          params_.syntax_->source().ptr() + bound.expression_start);
+      ObString expression;
+      OZ(ob_write_string(*allocator_, source, expression));
+      OZ(ObSQLUtils::convert_sql_text_to_schema_for_storing(
+          *allocator_, session_info_->get_dtc_params(), expression));
+      if (OB_SUCC(ret)) {
+        value.set_varchar(expression);
+        value.set_collation_type(CS_TYPE_UTF8MB4_BIN);
+      }
+      break;
+    }
+  }
+  if (OB_SUCC(ret)) {
+    // CURRENT_TIMESTAMP sets its scale after copying the parameter metadata.
+    if (bound.kind == Kind::CurrentTimestamp) {
+      value.set_param_meta();
+      value.set_scale(bound.scale);
     } else {
-      ObObjParam value;
-      ObDefaultValueRes previous(value);
-      OZ(resolve_default_value(operand, previous));
-      resolve_res.is_literal_ = previous.is_literal_;
-      if (OB_FAIL(ret)) {
-      } else if (value.is_int()) {
-        resolve_res.value_.set_int(-value.get_int());
-        resolve_res.value_.set_param_meta();
-      } else if (value.is_float()) {
-        resolve_res.value_.set_float(-value.get_float());
-        resolve_res.value_.set_param_meta();
-      } else if (value.is_double()) {
-        resolve_res.value_.set_double(-value.get_double());
-        resolve_res.value_.set_param_meta();
-      } else if (syntax.form == Form::NegateDecimal) {
-        ObString str;
-        char buffer[number::ObNumber::MAX_PRINTABLE_SIZE];
-        OZ(value.get_varchar(str));
-        if (OB_SUCC(ret)) {
-          snprintf(buffer, sizeof(buffer), "-%.*s", str.length(), str.ptr());
-          OZ(ob_write_string(*allocator_, ObString::make_string(buffer), str));
-          resolve_res.value_.set_varchar(str);
-          resolve_res.value_.set_collation_type(ObCharset::get_system_collation());
-          resolve_res.value_.set_param_meta();
-        }
-      } else {
-        ret = OB_ERR_PARSER_SYNTAX;
+      if (bound.kind == Kind::Date || bound.kind == Kind::MySqlDate || bound.kind == Kind::Time
+          || bound.kind == Kind::DateTime || bound.kind == Kind::Binary) {
+        value.set_scale(bound.scale);
       }
+      value.set_param_meta();
     }
   }
   return ret;
@@ -781,87 +681,121 @@ int ObDDLResolver::resolve_storage_chunk(ObColumnSchemaV2 &column, const peg::No
   return ret;
 }
 
+int ObDDLResolver::apply_scalar_table_option(const command::BoundScalarOption &bound, bool alter_table)
+{
+  using Status = command::ScalarOptionStatus;
+  using Effect = command::ScalarOptionEffect;
+  switch (bound.status) {
+    case Status::Apply: break;
+    case Status::InvalidArgument: {
+      ObCStringHelper helper;
+      LOG_USER_ERROR(OB_INVALID_ARGUMENT, helper.convert(syntax_text(bound.message)));
+      return OB_INVALID_ARGUMENT;
+    }
+    case Status::Unsupported:
+      if (!bound.message.empty()) {
+        ObCStringHelper helper;
+        LOG_USER_ERROR(OB_NOT_SUPPORTED, helper.convert(syntax_text(bound.message)));
+      }
+      return OB_NOT_SUPPORTED;
+    case Status::BlockSize: return OB_ERR_INVALID_BLOCK_SIZE;
+    case Status::InvalidConfig: return OB_INVALID_CONFIG;
+    case Status::NotAllowed: return OB_OP_NOT_ALLOW;
+    case Status::ParseSql: return OB_ERR_PARSE_SQL;
+    default: return OB_ERR_UNEXPECTED;
+  }
+
+  int ret = OB_SUCCESS;
+  int64_t alter_bit = -1;
+  switch (bound.effect) {
+    case Effect::SemistructEncoding:
+      semistruct_encoding_type_.mode_ = bound.value ? ObSemiStructEncodingType::Mode::ENCODING
+                                                   : ObSemiStructEncodingType::Mode::NONE;
+      alter_bit = ObAlterTableArg::SEMISTRUCT_ENCODING_TYPE;
+      break;
+    case Effect::ProgressiveMerge:
+      progressive_merge_num_ = bound.value;
+      alter_bit = ObAlterTableArg::PROGRESSIVE_MERGE_NUM;
+      break;
+    case Effect::MicroIndex:
+      static_cast<ObCreateTableStmt *>(stmt_)->get_create_table_arg().schema_.set_micro_index_clustered(bound.value != 0);
+      break;
+    case Effect::Parallel:
+      table_dop_ = bound.value;
+      alter_bit = ObAlterTableArg::TABLE_DOP;
+      break;
+    case Effect::BlockSize:
+      block_size_ = bound.value;
+      alter_bit = ObAlterTableArg::BLOCK_SIZE;
+      break;
+    case Effect::TabletSize:
+      tablet_size_ = bound.value;
+      alter_bit = ObAlterTableArg::TABLET_SIZE;
+      break;
+    case Effect::PctFree:
+      pctfree_ = static_cast<int32_t>(bound.value);
+      alter_bit = ObAlterTableArg::PCTFREE;
+      break;
+    case Effect::AutoIncrementCache:
+      auto_increment_cache_size_ = bound.value;
+      if (alter_table) {
+        const ObTableSchema *schema = nullptr;
+        OZ(get_table_schema_for_check(schema));
+        if (OB_SUCC(ret)) {
+          if (OB_ISNULL(schema)) {
+            ret = OB_ERR_UNEXPECTED;
+          } else if (auto_increment_cache_size_ != schema->get_auto_increment_cache_size()) {
+            alter_bit = ObAlterTableArg::INCREMENT_CACHE_SIZE;
+          }
+        }
+      }
+      break;
+    case Effect::LobThreshold:
+      lob_inrow_threshold_ = bound.value;
+      is_set_lob_inrow_threshold_ = true;
+      alter_bit = ObAlterTableArg::LOB_INROW_THRESHOLD;
+      break;
+    case Effect::ReadOnly:
+      read_only_ = bound.value != 0;
+      alter_bit = ObAlterTableArg::READ_ONLY;
+      break;
+    case Effect::Organization:
+      break;
+    default:
+      ret = OB_ERR_UNEXPECTED;
+      break;
+  }
+  if (alter_table && alter_bit >= 0) {
+    OZ(alter_table_bitset_.add_member(alter_bit));
+  }
+  return ret;
+}
+
 int ObDDLResolver::resolve_table_option(const peg::Node &option, const bool is_index_option)
 {
   int ret = OB_SUCCESS;
   uint64_t database_id = OB_INVALID_ID;
-  if (option.kind() == peg::NodeKind::ProgressiveMergeNum || option.kind() == peg::NodeKind::AutoIncrementCacheSize) {
-    uint64_t value = 0;
-    if (OB_FAIL(ObResolverUtils::resolve_unsigned_integer(peg::table_option_value(option), "Table option", value))) return ret;
+  const bool create_table = OB_NOT_NULL(stmt_) && stmt_->get_stmt_type() == stmt::T_CREATE_TABLE;
+  const bool alter_table = OB_NOT_NULL(stmt_) && stmt_->get_stmt_type() == stmt::T_ALTER_TABLE;
+  const bool user_table = create_table
+      && static_cast<ObCreateTableStmt *>(stmt_)->get_create_table_arg().schema_.is_user_table();
+  const auto bound = command::bind_scalar_table_option(option, {create_table, alter_table,
+      is_index_option, user_table, OB_NOT_NULL(session_info_), OB_MAX_PCTFREE, OB_MAX_LOB_INROW_THRESHOLD});
+  using Status = command::ScalarOptionStatus;
+  if (bound.status == Status::UnsignedRequired) {
+    _LOG_USER_MSG(USER_ERROR, OB_INVALID_ARGUMENT, "%s requires an unsigned integer", "Table option");
+    return OB_INVALID_ARGUMENT;
   }
   if (OB_ISNULL(stmt_) || OB_ISNULL(allocator_) || OB_ISNULL(schema_checker_)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(schema_checker_->get_database_id(database_name_, database_id))) {
+  } else if (bound.status != Status::Unhandled) {
+    ret = apply_scalar_table_option(bound, alter_table);
   } else {
     switch (option.kind()) {
       case peg::NodeKind::JsonStorage:
         OZ(resolve_json_storage(option));
         break;
-      case peg::NodeKind::SemistructEncodingType: {
-        if (is_index_option) {
-          ret = OB_NOT_SUPPORTED;
-        } else {
-          const auto text = peg::table_option_text(option);
-          const ObString type(syntax_text(text));
-          if (type.empty()) {
-            semistruct_encoding_type_.mode_ = ObSemiStructEncodingType::Mode::NONE;
-          } else if (0 == type.case_compare("encoding")) {
-            semistruct_encoding_type_.mode_ = ObSemiStructEncodingType::Mode::ENCODING;
-          } else {
-            ret = OB_INVALID_ARGUMENT;
-            LOG_USER_ERROR(OB_INVALID_ARGUMENT, "semistruct encoding type, should be none or encoding");
-          }
-          if (OB_SUCC(ret) && stmt::T_ALTER_TABLE == stmt_->get_stmt_type()) {
-            OZ(alter_table_bitset_.add_member(ObAlterTableArg::SEMISTRUCT_ENCODING_TYPE));
-          }
-        }
-        break;
-      }
-      case peg::NodeKind::ProgressiveMergeNum: {
-        if (is_index_option) {
-          ret = OB_NOT_SUPPORTED;
-          LOG_USER_ERROR(OB_NOT_SUPPORTED, "specify progressive merge num in index option");
-        } else {
-          progressive_merge_num_ = peg::table_option_number(option);
-          if (progressive_merge_num_ < 0 || progressive_merge_num_ > MAX_PROGRESSIVE_MERGE_NUM) {
-            ret = OB_INVALID_ARGUMENT;
-            LOG_USER_ERROR(OB_INVALID_ARGUMENT, "progressive_merge_num");
-          } else if (stmt::T_ALTER_TABLE == stmt_->get_stmt_type()) {
-            OZ(alter_table_bitset_.add_member(ObAlterTableArg::PROGRESSIVE_MERGE_NUM));
-          } else if (stmt::T_CREATE_TABLE == stmt_->get_stmt_type()) {
-            const auto &schema = static_cast<ObCreateTableStmt *>(stmt_)->get_create_table_arg().schema_;
-            if (!schema.is_user_table()) {
-              ret = OB_OP_NOT_ALLOW;
-            }
-          } else {
-            ret = OB_ERR_PARSE_SQL;
-          }
-        }
-        break;
-      }
-      case peg::NodeKind::MicroIndexClustered: {
-        if (is_index_option || stmt_->get_stmt_type() != stmt::T_CREATE_TABLE) {
-          ret = OB_NOT_SUPPORTED;
-          LOG_USER_ERROR(OB_NOT_SUPPORTED, "micro_index_clustered outside CREATE TABLE");
-        } else {
-          auto &schema = static_cast<ObCreateTableStmt *>(stmt_)->get_create_table_arg().schema_;
-          schema.set_micro_index_clustered(peg::table_option_number(option) != 0);
-        }
-        break;
-      }
-      case peg::NodeKind::Parallel: {
-        const uint64_t degree = peg::table_option_number(option);
-        if (degree == 0 || degree > INT64_MAX) {
-          ret = OB_INVALID_ARGUMENT;
-          LOG_USER_ERROR(OB_INVALID_ARGUMENT, "positive parallel degree");
-        } else {
-          table_dop_ = static_cast<int64_t>(degree);
-        }
-        if (OB_SUCC(ret) && stmt::T_ALTER_TABLE == stmt_->get_stmt_type()) {
-          OZ(alter_table_bitset_.add_member(ObAlterTableArg::TABLE_DOP));
-        }
-        break;
-      }
       case peg::NodeKind::Engine: {
         const auto &name = peg::table_option_engine_name(option);
         const auto text = name.text();
@@ -873,42 +807,6 @@ int ObDDLResolver::resolve_table_option(const peg::Node &option, const bool is_i
           const ObString spelling = params_.syntax_->source(name);
           LOG_USER_ERROR(OB_ERR_PARSE_SQL, ob_errpkt_strerror(OB_ERR_PARSER_SYNTAX),
                          spelling.length(), spelling.ptr(), 1);
-        }
-        break;
-      }
-      case peg::NodeKind::BlockSize: {
-        const int64_t block_size = peg::table_option_number(option);
-        if (block_size < MIN_BLOCK_SIZE || block_size > MAX_BLOCK_SIZE) {
-          ret = OB_ERR_INVALID_BLOCK_SIZE;
-        } else {
-          block_size_ = block_size;
-        }
-        if (OB_SUCC(ret) && stmt::T_ALTER_TABLE == stmt_->get_stmt_type()) {
-          OZ(alter_table_bitset_.add_member(ObAlterTableArg::BLOCK_SIZE));
-        }
-        break;
-      }
-      case peg::NodeKind::TabletSize: {
-        if (is_index_option) {
-          ret = OB_ERR_UNEXPECTED;
-        } else {
-          tablet_size_ = peg::table_option_number(option);
-          if (tablet_size_ < 0 || tablet_size_ & ((1 << 21) - 1)) {
-            ret = OB_INVALID_CONFIG;
-          }
-          if (OB_SUCC(ret) && stmt::T_ALTER_TABLE == stmt_->get_stmt_type()) {
-            OZ(alter_table_bitset_.add_member(ObAlterTableArg::TABLET_SIZE));
-          }
-        }
-        break;
-      }
-      case peg::NodeKind::PctFree: {
-        pctfree_ = static_cast<int32_t>(peg::table_option_number(option));
-        if (pctfree_ < 0 || pctfree_ >= OB_MAX_PCTFREE) {
-          ret = OB_INVALID_CONFIG;
-        }
-        if (OB_SUCC(ret) && stmt::T_ALTER_TABLE == stmt_->get_stmt_type()) {
-          OZ(alter_table_bitset_.add_member(ObAlterTableArg::PCTFREE));
         }
         break;
       }
@@ -1117,14 +1015,6 @@ int ObDDLResolver::resolve_table_option(const peg::Node &option, const bool is_i
         }
         break;
       }
-      case peg::NodeKind::ReadOnly:
-      case peg::NodeKind::ReadWrite: {
-        read_only_ = option.kind() == peg::NodeKind::ReadOnly;
-        if (stmt::T_ALTER_TABLE == stmt_->get_stmt_type()) {
-          OZ(alter_table_bitset_.add_member(ObAlterTableArg::READ_ONLY));
-        }
-        break;
-      }
       case peg::NodeKind::TableAutoIncrement: {
         if (is_index_option) {
           ret = OB_NOT_SUPPORTED;
@@ -1143,27 +1033,6 @@ int ObDDLResolver::resolve_table_option(const peg::Node &option, const bool is_i
           }
           if (OB_SUCC(ret) && stmt::T_ALTER_TABLE == stmt_->get_stmt_type()) {
             OZ(alter_table_bitset_.add_member(ObAlterTableArg::AUTO_INCREMENT));
-          }
-        }
-        break;
-      }
-      case peg::NodeKind::AutoIncrementCacheSize: {
-        const uint64_t cache_size = peg::table_option_number(option);
-        if (cache_size > 100000000) {
-          ret = OB_INVALID_ARGUMENT;
-          LOG_USER_ERROR(OB_INVALID_ARGUMENT, "table auto_increment_cache_size");
-        } else {
-          auto_increment_cache_size_ = cache_size;
-        }
-        if (OB_SUCC(ret) && stmt_->get_stmt_type() == stmt::T_ALTER_TABLE) {
-          const ObTableSchema *schema = nullptr;
-          OZ(get_table_schema_for_check(schema));
-          if (OB_SUCC(ret)) {
-            if (OB_ISNULL(schema)) {
-              ret = OB_ERR_UNEXPECTED;
-            } else if (auto_increment_cache_size_ != schema->get_auto_increment_cache_size()) {
-              OZ(alter_table_bitset_.add_member(ObAlterTableArg::INCREMENT_CACHE_SIZE));
-            }
           }
         }
         break;
@@ -1199,17 +1068,6 @@ int ObDDLResolver::resolve_table_option(const peg::Node &option, const bool is_i
       case peg::NodeKind::UsingHash: {
         has_index_using_type_ = true;
         index_using_type_ = USING_HASH;
-        break;
-      }
-      case peg::NodeKind::LobInrowThreshold: {
-        ret = resolve_lob_inrow_threshold(option, is_index_option);
-        break;
-      }
-      case peg::NodeKind::Organization: {
-        if (stmt_->get_stmt_type() == stmt::T_ALTER_TABLE) {
-          ret = OB_NOT_SUPPORTED;
-          LOG_USER_ERROR(OB_NOT_SUPPORTED, "organization in the alter table statement");
-        }
         break;
       }
       default: {
@@ -1312,8 +1170,12 @@ int ObDDLResolver::resolve_column_definition(ObColumnSchemaV2 &column,
   }
   const command::ColumnTypeOptions type_options{enable_decimalint_type, convert_real_to_decimal,
                                                  enable_mysql_compatible_dates, false};
+  const command::ColumnDeclarationContext context{
+      stmt::T_CREATE_TABLE == stmt_->get_stmt_type(),
+      is_pad_char_to_full_length(session_info_->get_sql_mode()),
+      is_modify_column && is_sys_database_id(table_schema.get_database_id())};
   const auto bound = command::bind_column_declaration(
-      node, sql_bytes(database_name_), sql_bytes(table_name_), type_options);
+      node, sql_bytes(database_name_), sql_bytes(table_name_), type_options, context);
   using Nullability = command::ColumnNullability;
   if (OB_FAIL(column_name_status(bound.name))) {
   } else if (OB_FAIL(column.set_column_name(syntax_text(bound.name.text)))) {
@@ -1322,7 +1184,7 @@ int ObDDLResolver::resolve_column_definition(ObColumnSchemaV2 &column,
     ret = OB_ERR_COLUMN_DEFINITION_AMBIGUOUS;
     const ObString name = column.get_column_name_str();
     LOG_USER_ERROR(OB_ERR_COLUMN_DEFINITION_AMBIGUOUS, name.length(), name.ptr());
-  } else if (bound.ty.kind != command::ColumnTypeKind::Other) {
+  } else {
     ret = ObResolverUtils::apply_bound_column_type(bound.ty, column.get_column_name_str(), data_type);
   }
 
@@ -1341,16 +1203,7 @@ int ObDDLResolver::resolve_column_definition(ObColumnSchemaV2 &column,
   if (OB_FAIL(ret)) {
     return ret;
   }
-  const auto definition = peg::column_definition(node);
-  const peg::Node *type_node = &definition.data_type;
-  const bool needs_legacy_type = bound.ty.kind == command::ColumnTypeKind::Other;
-  if (needs_legacy_type) {
-    ret = ObResolverUtils::resolve_data_type(*type_node, column.get_column_name_str(), data_type, false,
-        session_info_->get_session_nls_params(), enable_decimalint_type,
-        enable_mysql_compatible_dates, convert_real_to_decimal);
-  }
   if (OB_SUCC(ret)) {
-    const auto type_syntax = needs_legacy_type ? peg::type_syntax(*type_node) : peg::TypeSyntax{};
     if (bound.has_collation_override) {
       const ObString name(syntax_text(bound.collation_override));
       const ObCollationType collation = ObCharset::collation_type(name);
@@ -1396,411 +1249,273 @@ int ObDDLResolver::resolve_column_definition(ObColumnSchemaV2 &column,
       }
     }
     if (OB_SUCC(ret) && column.is_enum_or_set()) {
-      if (OB_FAIL(resolve_enum_or_set_column(type_node, column))) {
+      if (OB_FAIL(resolve_enum_or_set_column({bound.enum_set_members.data(), bound.enum_set_members.size()}, column))) {
       }
     }
-    if (OB_SUCC(ret) && column.is_geometry() && OB_FAIL(column.set_geo_type(static_cast<int32_t>(type_syntax.geometry)))) {
+    if (OB_SUCC(ret) && column.is_geometry() && OB_FAIL(column.set_geo_type(static_cast<int32_t>(bound.ty.geometry_subtype)))) {
       SQL_RESV_LOG(WARN, "fail to set geometry sub type", K(ret), K(column));
     }
 
     if (OB_SUCC(ret) && column.is_collection()) {
-      if (OB_FAIL(resolve_collection_column(type_node, column))) {
-      }
+      ObSEArray<ObString, 1> descriptor;
+      const ObString text(bound.collection_descriptor.size(),
+          reinterpret_cast<const char *>(bound.collection_descriptor.data()));
+      OZ(descriptor.push_back(text));
+      OZ(column.set_extended_type_info(descriptor));
     }
   }
-  if (OB_SUCC(ret) && definition.generation != peg::ColumnGeneration::None) {
-    {
-      ObString expr_str;
-      OZ(ob_write_string(*allocator_, params_.syntax_->source(peg::column_generation_expression(node)), expr_str));
+  if (OB_SUCC(ret) && bound.generation.present) {
+    const auto &generated = bound.generation;
+    ObString expr_str;
+    const ObString source(generated.expression_end - generated.expression_start,
+        params_.syntax_->source().ptr() + generated.expression_start);
+    OZ(ob_write_string(*allocator_, source, expr_str));
+    bool is_no_backslash_escapes = false;
+    IS_NO_BACKSLASH_ESCAPES(session_info_->get_sql_mode(), is_no_backslash_escapes);
+    if (OB_SUCC(ret) && is_no_backslash_escapes) {
+      OZ(ObSQLUtils::convert_escape_char(*allocator_, expr_str, expr_str));
+    }
+    OZ(ObSQLUtils::convert_sql_text_to_schema_for_storing(
+        *allocator_, session_info_->get_dtc_params(), expr_str));
+    if (OB_SUCC(ret)) {
       ObObj default_value;
-      /* bugfix:
-       * in NO_BACKSLAH_ESCAPES sql_mode, mysql will convert '\\' to '\\\\';
-       */
-      bool is_no_backslash_escapes = false;
-      IS_NO_BACKSLASH_ESCAPES(session_info_->get_sql_mode(), is_no_backslash_escapes);
-      if (OB_FAIL(ret)) {
-      } else if (is_no_backslash_escapes &&
-          OB_FAIL(ObSQLUtils::convert_escape_char(*allocator_, expr_str, expr_str))) {
-      } else if (OB_FAIL(ObSQLUtils::convert_sql_text_to_schema_for_storing(*allocator_,
-                                                    session_info_->get_dtc_params(), expr_str))) {
-      } else {
-        default_value.set_varchar(expr_str);
-        default_value.set_collation_type(ObCharset::get_system_collation());
-        default_value.set_collation_level(CS_LEVEL_COERCIBLE);
-        if (OB_FAIL(column.set_cur_default_value(
-                default_value,
-                column.is_default_expr_v2_column()))) {
-        } else if (definition.generation == peg::ColumnGeneration::Stored) {
-          column.add_column_flag(STORED_GENERATED_COLUMN_FLAG);
-        } else {
-          column.add_column_flag(VIRTUAL_GENERATED_COLUMN_FLAG);
-        }
-      }
-      if (OB_SUCC(ret) && is_pad_char_to_full_length(session_info_->get_sql_mode())) {
+      default_value.set_varchar(expr_str);
+      default_value.set_collation_type(ObCharset::get_system_collation());
+      default_value.set_collation_level(CS_LEVEL_COERCIBLE);
+      OZ(column.set_cur_default_value(default_value, column.is_default_expr_v2_column()));
+      OX(column.add_column_flag(generated.stored ? STORED_GENERATED_COLUMN_FLAG : VIRTUAL_GENERATED_COLUMN_FLAG));
+      if (OB_SUCC(ret) && generated.pad_char) {
         column.add_column_flag(PAD_WHEN_CALC_GENERATED_COLUMN_FLAG);
       }
+      OZ(apply_generated_column_attributes(column, generated, resolve_stat));
+    }
+  } else if (OB_SUCC(ret) && bound.has_normal_attributes) {
+    OZ(resolve_normal_column_attribute(column, node, resolve_stat, allow_has_default));
+  }
+  using Visibility = command::ColumnVisibility;
+  if (OB_SUCC(ret) && bound.visibility != Visibility::Implicit) {
+    if (is_modify_column) {
+      is_modify_column_visibility = true;
+    }
+    if (bound.visibility == Visibility::Forbidden) {
+      ret = OB_ERR_MODIFY_COL_VISIBILITY_BY_SYS_USER;
+    } else if (bound.visibility == Visibility::Invisible) {
+      column.add_column_flag(INVISIBLE_COLUMN_FLAG);
+    } else {
+      column.del_column_flag(INVISIBLE_COLUMN_FLAG);
     }
   }
-  if (OB_SUCC(ret)) {
-    const auto attributes = definition.attributes;
-    if (!attributes.empty()) {
-      if (column.is_generated_column()) {
-        if (OB_FAIL(resolve_generated_column_attribute(column, attributes, resolve_stat))) {
+  return ret;
+}
+
+namespace command
+{
+
+struct NormalColumnAdapter {
+  ObDDLResolver &resolver;
+  ObColumnSchemaV2 &column;
+  ObColumnResolveStat &stat;
+  DefaultLiteralContext literal_context;
+  ObSArray<ObConstraint> alter_checks;
+  ObObjParam default_value;
+  bool literal_default = true;
+
+  PreparedColumnDefault prepare_default(const BoundDefaultValue &value)
+  {
+    ObDefaultValueRes result(default_value);
+    const int ret = resolver.apply_bound_default_value(value, result);
+    literal_default = result.is_literal_;
+    return {ret, default_value.is_null(),
+        literal_default && IS_DEFAULT_NOW_OBJ(default_value), default_value.get_scale()};
+  }
+
+  int apply(ColumnAttributeEffect effect)
+  {
+    int ret = OB_SUCCESS;
+    using Action = ColumnAttributeAction;
+    switch (effect.action) {
+      case Action::Null:
+        column.set_nullable(effect.enabled);
+        stat.is_set_null_ = true;
+        break;
+      case Action::NotNull:
+        column.set_nullable(false);
+        stat.is_set_not_null_ = true;
+        break;
+      case Action::PrimaryKey:
+        column.set_nullable(false);
+        stat.is_primary_key_ = true;
+        break;
+      case Action::Unique:
+        stat.is_unique_key_ = true;
+        break;
+      case Action::AutoIncrement:
+        column.set_autoincrement(true);
+        stat.is_autoincrement_ = true;
+        break;
+      case Action::Comment:
+        OZ(resolver.apply_column_comment(column, syntax_text(effect.text)));
+        break;
+      case Action::OnUpdate:
+        column.set_on_update_current_timestamp(true);
+        break;
+      case Action::Check:
+        switch (resolver.stmt_->get_stmt_type()) {
+          case stmt::T_CREATE_TABLE:
+            OZ(resolver.resolve_normal_column_attribute_check_cons(
+                column, effect.node, static_cast<ObCreateTableStmt *>(resolver.stmt_)));
+            break;
+          case stmt::T_ALTER_TABLE:
+            OZ(resolver.resolve_check_constraint_node(effect.node, alter_checks, &column));
+            break;
+          default:
+            ret = OB_ERR_UNEXPECTED;
+            break;
         }
-      } else if (OB_FAIL(resolve_normal_column_attribute(column,
-                                                         attributes,
-                                                         resolve_stat,
-                                                         pk_name,
-                                                         is_modify_column,
-                                                         is_modify_column_visibility,
-                                                         allow_has_default))) {
+        break;
+      case Action::Srid:
+        OZ(resolver.apply_column_srid(column, effect.srid));
+        break;
+      case Action::Chunk:
+        OZ(resolver.resolve_storage_chunk(column, effect.node));
+        break;
+      case Action::SkipIndex: {
+        ObSkipIndexColumnAttr attr;
+        if (effect.enabled) { attr.set_min_max(); }
+        if (effect.sum) { attr.set_sum(); }
+        column.set_skip_index_attr(attr.get_packed_value());
+        break;
       }
-    }
-    for (size_t i = 0; OB_SUCC(ret) && i < attributes.size(); ++i) {
-      const auto kind = attributes[i].kind();
-      if (kind == peg::NodeKind::ColumnVisible || kind == peg::NodeKind::ColumnInvisible) {
-        if (is_modify_column) { is_modify_column_visibility = true; }
-        if (kind == peg::NodeKind::ColumnInvisible) {
-          if (is_modify_column && is_sys_database_id(table_schema.get_database_id())) {
-            ret = OB_ERR_MODIFY_COL_VISIBILITY_BY_SYS_USER;
-          } else {
-            column.add_column_flag(INVISIBLE_COLUMN_FLAG);
-          }
+      case Action::Collation: {
+        const ObString name(syntax_text(effect.text));
+        ObCollationType collation_type = ObCharset::collation_type(name);
+        ObCharsetType charset_type = column.get_charset_type();
+        if (CS_TYPE_INVALID == collation_type) {
+          ret = OB_ERR_UNKNOWN_COLLATION;
+          LOG_USER_ERROR(OB_ERR_UNKNOWN_COLLATION, name.length(), name.ptr());
         } else {
-          column.del_column_flag(INVISIBLE_COLUMN_FLAG);
+          OZ(ObCharset::check_and_fill_info(charset_type, collation_type));
         }
+        break;
       }
+      case Action::PublishDefault:
+        stat.is_set_default_value_ = true;
+        column.set_cur_default_value(default_value, !literal_default);
+        break;
+      case Action::PublishChecks:
+        if (alter_checks.count() > 0) {
+          auto &arg = static_cast<ObAlterTableStmt *>(resolver.stmt_)->get_alter_table_arg();
+          for (int64_t i = 0; OB_SUCC(ret) && i < alter_checks.count(); ++i) {
+            OZ(arg.alter_table_schema_.add_constraint(alter_checks.at(i)));
+          }
+          arg.alter_constraint_type_ = ObAlterTableArg::ADD_CONSTRAINT;
+        }
+        break;
+      case Action::RequireValue:
+        column.set_nullable(false);
+        break;
     }
+    return ret;
   }
-  return ret;
-}
+};
 
-int ObDDLResolver::resolve_normal_column_attribute_constr_not_null(ObColumnSchemaV2 &column,
-                                                   const peg::Node &attribute,
-                                                   ObColumnResolveStat &resolve_stat)
+int32_t apply_column_attribute(NormalColumnAdapter &ctx, ColumnAttributeEffect effect) noexcept
 {
-  INIT_SUCC(ret);
-  column.set_nullable(false);
-  resolve_stat.is_set_not_null_ = true;
-  return ret;
+  return ctx.apply(effect);
 }
 
-int ObDDLResolver::resolve_normal_column_attribute_constr_null(ObColumnSchemaV2 &column,
-                                                   ObColumnResolveStat &resolve_stat)
+const DefaultLiteralContext &column_literal_context(const NormalColumnAdapter &ctx) noexcept
 {
-  INIT_SUCC(ret);
-  //set non_primary_key_column to nullable
-  if (!resolve_stat.is_primary_key_) {
-    column.set_nullable(true);
-  }
-  resolve_stat.is_set_null_ = true;
-  return ret;
+  return ctx.literal_context;
 }
 
-int ObDDLResolver::resolve_normal_column_attribute_constr_default(ObColumnSchemaV2 &column,
-                                                                  const peg::Node &attribute,
-                                                                  ObColumnResolveStat &resolve_stat,
-                                                                  ObObjParam& default_value,
-                                                                  bool& is_set_cur_default)
+PreparedColumnDefault prepare_column_default(NormalColumnAdapter &ctx, const BoundDefaultValue &value) noexcept
 {
-  INIT_SUCC(ret);
-  ObDefaultValueRes resolve_res(default_value);
-  if (OB_FAIL(resolve_default_value(attribute, resolve_res))) {
-  } else if (!resolve_res.is_literal_) {
-    // default value expression is not literal
-    if (OB_ISNULL(session_info_)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      ObString expr_str;
-      if (OB_FAIL(ob_write_string(*allocator_, params_.syntax_->source(peg::column_attribute_expression(attribute)), expr_str))) {
-      } else if (OB_FAIL(ObSQLUtils::convert_sql_text_to_schema_for_storing(
-                            *allocator_, session_info_->get_dtc_params(), expr_str))) {
-      } else {
-        default_value.set_varchar(expr_str);
-        default_value.set_collation_type(CS_TYPE_UTF8MB4_BIN);
-        default_value.set_param_meta();
-      }
-    }
-  } else if (IS_DEFAULT_NOW_OBJ(default_value)) {
-    if ((ObDateTimeTC != column.get_data_type_class() &&
-            ObOTimestampTC != column.get_data_type_class() &&
-            ObMySQLDateTimeTC != column.get_data_type_class())
-        || default_value.get_scale() != column.get_accuracy().get_scale()) {
-      ret = OB_INVALID_DEFAULT;
-      LOG_USER_ERROR(OB_INVALID_DEFAULT, column.get_column_name_str().length(),
-                    column.get_column_name_str().ptr());
-      SQL_RESV_LOG(WARN, "Invalid default value", K(column), K(default_value), K(ret));
-    } else {
-      default_value.set_scale(column.get_accuracy().get_scale());
-    }
-  }
-
-  if (OB_FAIL(ret)) {
-    //do nothing
-  } else if (!default_value.is_null() && ob_is_text_tc(column.get_data_type())) {
-    ret = OB_INVALID_DEFAULT;
-    LOG_USER_ERROR(OB_INVALID_DEFAULT, column.get_column_name_str().length(), column.get_column_name_str().ptr());
-    SQL_RESV_LOG(WARN, "BLOB, TEXT column can't have a default value", K(column), K(default_value), K(ret));
-  } else if (!default_value.is_null()
-    && (ob_is_json_tc(column.get_data_type()) || ob_is_geometry_tc(column.get_data_type()) || ob_is_collection_sql_type(column.get_data_type()))) {
-    ret = OB_ERR_BLOB_CANT_HAVE_DEFAULT;
-    LOG_USER_ERROR(OB_ERR_BLOB_CANT_HAVE_DEFAULT, column.get_column_name_str().length(), column.get_column_name_str().ptr());
-    SQL_RESV_LOG(WARN, "JSON or GEOM or ARRAY column can't have a default value", K(column),
-                K(default_value), K(ret));
-  } else if (is_set_cur_default) {
-    ret = OB_ERR_PARSER_SYNTAX;
-    SQL_RESV_LOG(WARN, "cannot set current default value twice", K(ret));
-  } else {
-    resolve_stat.is_set_default_value_ = true;
-    is_set_cur_default = true;
-    column.set_cur_default_value(default_value, !resolve_res.is_literal_);
-  }
-  return ret;
+  return ctx.prepare_default(value);
 }
 
+bool stored_column_default_is_null(const NormalColumnAdapter &ctx) noexcept
+{
+  return ctx.column.get_cur_default_value().is_null();
+}
 
+} // namespace command
 
 int ObDDLResolver::resolve_normal_column_attribute(ObColumnSchemaV2 &column,
-                                                   rust::Slice<const peg::Node> attributes,
+                                                   const peg::Node &node,
                                                    ObColumnResolveStat &resolve_stat,
-                                                   ObString &pk_name,
-                                                   bool &is_modify_column,
-                                                   bool &is_modify_column_visibility,
                                                    const bool allow_has_default)
 {
   int ret = OB_SUCCESS;
-  ObObjParam default_value;
-  default_value.set_null();
-  bool is_set_cur_default = false;
+  using Storage = command::ColumnAttributeStorage;
+  using Status = command::ColumnAttributeStatus;
+  const ObObjType type = column.get_data_type();
+  const auto type_class = column.get_data_type_class();
+  command::ColumnAttributeFacts facts{};
+  facts.storage = ob_is_text_tc(type) ? Storage::Text
+      : ob_is_json_tc(type) ? Storage::Json
+      : ob_is_geometry_tc(type) ? Storage::Geometry
+      : ob_is_collection_sql_type(type) ? Storage::Collection : Storage::Other;
+  facts.forbid_lob_key = column.is_key_forbid_lob();
+  facts.udt = ob_is_extend(type);
+  facts.default_timestamp = type_class == ObDateTimeTC || type_class == ObOTimestampTC
+      || type_class == ObMySQLDateTimeTC;
+  facts.update_timestamp = type == ObDateTimeType || type == ObTimestampType || type == ObMySQLDateTimeType;
+  facts.scale = column.get_accuracy().get_scale();
+  facts.numeric_auto_increment = type >= ObTinyIntType && type <= ObUDoubleType;
+  facts.skip_index_forbidden = blocksstable::is_skip_index_black_list_type(type);
+  facts.skip_sum_supported = blocksstable::can_agg_sum(type);
+  facts.collation_supported = column.is_string_type() || column.is_enum_or_set();
+  facts.nullable = column.is_nullable();
+  facts.auto_increment = column.is_autoincrement();
+  facts.skip_sum = column.get_skip_index_attr().has_sum();
 
-  SMART_VAR(ObSArray<ObConstraint>, alter_csts) {
-    ObCreateTableStmt *create_table_stmt = nullptr;
-    ObAlterTableStmt *alter_table_stmt = nullptr;
-    if (stmt::T_ALTER_TABLE == stmt_->get_stmt_type()) {
-      alter_table_stmt = static_cast<ObAlterTableStmt*>(stmt_);
-    } else {
-      create_table_stmt = static_cast<ObCreateTableStmt*>(stmt_);
-    }
-
-    for (size_t i = 0; OB_SUCC(ret) && i < attributes.size(); ++i) {
-      const peg::Node &attribute = attributes[i];
-      switch (attribute.kind()) {
-      case peg::NodeKind::NotNull: {
-        if (OB_FAIL(resolve_normal_column_attribute_constr_not_null(column, attribute, resolve_stat))) {
-        }
-        break;
-      }
-      case peg::NodeKind::Nullable:
-        if (OB_FAIL(resolve_normal_column_attribute_constr_null(column, resolve_stat))) {
-        }
-        break;
-      case peg::NodeKind::ColumnPrimaryKey: {
-        resolve_stat.is_primary_key_ = true;
-        // primary key should not be nullable
-        column.set_nullable(false);
-        if (ob_is_collection_sql_type(column.get_data_type())) {
-          ret = OB_ERR_WRONG_KEY_COLUMN;
-          LOG_USER_ERROR(OB_ERR_WRONG_KEY_COLUMN, column.get_column_name_str().length(), column.get_column_name_str().ptr());
-          SQL_RESV_LOG(WARN, "VECTOR, TEXT column can't be primary key", K(column), K(ret));
-        } else if (column.is_key_forbid_lob()) {
-          ret = OB_ERR_WRONG_KEY_COLUMN;
-          LOG_USER_ERROR(OB_ERR_WRONG_KEY_COLUMN, column.get_column_name_str().length(), column.get_column_name_str().ptr());
-          SQL_RESV_LOG(WARN, "BLOB, TEXT column can't be primary key", K(column), K(ret));
-        } else if (ob_is_extend(column.get_data_type())) {
-          ret = OB_ERR_WRONG_KEY_COLUMN;
-          LOG_USER_ERROR(OB_ERR_WRONG_KEY_COLUMN, column.get_column_name_str().length(), column.get_column_name_str().ptr());
-          SQL_RESV_LOG(WARN, "udt column can't be primary key", K(column), K(ret));
-        } else if (ob_is_json_tc(column.get_data_type())) {
-          ret = OB_ERR_JSON_USED_AS_KEY;
-          LOG_USER_ERROR(OB_ERR_JSON_USED_AS_KEY, column.get_column_name_str().length(), column.get_column_name_str().ptr());
-          SQL_RESV_LOG(WARN, "JSON column can't be primary key", K(column), K(ret));
-        } else if (ob_is_geometry(column.get_data_type())) {
-          ret = OB_ERR_SPATIAL_UNIQUE_INDEX;
-          LOG_USER_ERROR(OB_ERR_SPATIAL_UNIQUE_INDEX);
-          SQL_RESV_LOG(WARN, "geometry column can't be primary key", K(column), K(ret));
-        }
-        break;
-      }
-      case peg::NodeKind::UniqueKey: {
-        resolve_stat.is_unique_key_ = true;
-        if (ob_is_collection_sql_type(column.get_data_type())) {
-          ret = OB_ERR_WRONG_KEY_COLUMN;
-          LOG_USER_ERROR(OB_ERR_WRONG_KEY_COLUMN, column.get_column_name_str().length(), column.get_column_name_str().ptr());
-          SQL_RESV_LOG(WARN, "VECTOR, TEXT column can't be unique key", K(column), K(ret));
-        } else if (column.is_key_forbid_lob()) {
-          ret = OB_ERR_WRONG_KEY_COLUMN;
-          LOG_USER_ERROR(OB_ERR_WRONG_KEY_COLUMN, column.get_column_name_str().length(), column.get_column_name_str().ptr());
-          SQL_RESV_LOG(WARN, "BLOB, TEXT column can't be unique key", K(column), K(ret));
-        } else if (ob_is_extend(column.get_data_type())) {
-          ret = OB_ERR_WRONG_KEY_COLUMN;
-          LOG_USER_ERROR(OB_ERR_WRONG_KEY_COLUMN, column.get_column_name_str().length(), column.get_column_name_str().ptr());
-          SQL_RESV_LOG(WARN, "UDT column can't be unique key", K(column), K(ret));
-        } else if (ob_is_json_tc(column.get_data_type())) {
-          ret = OB_ERR_JSON_USED_AS_KEY;
-          LOG_USER_ERROR(OB_ERR_JSON_USED_AS_KEY, column.get_column_name_str().length(), column.get_column_name_str().ptr());
-          SQL_RESV_LOG(WARN, "JSON column can't be unique key", K(column), K(ret));
-        } else if (ob_is_geometry(column.get_data_type())) {
-          ret = OB_ERR_SPATIAL_UNIQUE_INDEX;
-          LOG_USER_ERROR(OB_ERR_SPATIAL_UNIQUE_INDEX);
-          SQL_RESV_LOG(WARN, "geometry column can't be unique key", K(column), K(ret));
-        }
-        break;
-      }
-      case peg::NodeKind::ColumnDefault: {
-        if (!allow_has_default) {
-          ret = OB_ERR_DEFAULT_NOT_ALLOWED;
-        } else if (OB_FAIL(resolve_normal_column_attribute_constr_default(column, attribute, resolve_stat,
-                                                                   default_value, is_set_cur_default))) {
-        }
-        break;
-      }
-      case peg::NodeKind::AutoIncrement:
-        if (ob_is_text_tc(column.get_data_type()) || ob_is_json_tc(column.get_data_type())
-            || ob_is_geometry_tc(column.get_data_type())) {
-          ret = OB_ERR_COLUMN_SPEC;
-          LOG_USER_ERROR(OB_ERR_COLUMN_SPEC, column.get_column_name_str().length(), column.get_column_name_str().ptr());
-          SQL_RESV_LOG(WARN, "BLOB, TEXT column can't set autoincrement", K(column), K(default_value), K(ret));
-        } else {
-          column.set_autoincrement(true);
-          resolve_stat.is_autoincrement_ = true;
-        }
-        break;
-      case peg::NodeKind::ColumnComment: {
-        const auto syntax = peg::column_attribute_text(attribute);
-        ObString comment;
-        OZ(ob_write_string(*allocator_, syntax_text(syntax), comment));
-        OZ(ObSQLUtils::convert_sql_text_to_schema_for_storing(*allocator_, session_info_->get_dtc_params(), comment));
-        if (OB_SUCC(ret)) {
-          int64_t length = comment.length();
-          char *bytes = const_cast<char *>(comment.ptr());
-          OZ(ObResolverUtils::check_comment_length(session_info_, bytes, &length, MAX_COLUMN_COMMENT_CHAR_LENGTH));
-          if (OB_SUCC(ret)) { column.set_comment(ObString(length, bytes)); }
-        }
-        break;
-      }
-      case peg::NodeKind::OnUpdate: {
-        if (ObDateTimeType == column.get_data_type() || ObTimestampType == column.get_data_type()
-            || ObMySQLDateTimeType == column.get_data_type()) {
-          const auto arguments = peg::call_arguments(peg::column_attribute_expression(attribute));
-          const int16_t scale = arguments.empty() ? 0 : static_cast<int16_t>(peg::integer_literal_value(arguments[0]));
-          if (column.get_accuracy().get_scale() != scale) {
-            ret = OB_INVALID_ON_UPDATE;
-            LOG_USER_ERROR(OB_INVALID_ON_UPDATE, column.get_column_name());
-          } else {
-            column.set_on_update_current_timestamp(true);
-          }
-        } else {
-          ret = OB_INVALID_ON_UPDATE;
-          LOG_USER_ERROR(OB_INVALID_ON_UPDATE, column.get_column_name());
-        }
-        break;
-      }
-      case peg::NodeKind::CheckConstraint: {
-        if (stmt::T_ALTER_TABLE == stmt_->get_stmt_type()) {
-          // Adding a column-level check constraint is only supported in mysql mode
-          if (OB_FAIL(resolve_check_constraint_node(attribute, alter_csts, &column))) {
-          }
-        } else if (stmt::T_CREATE_TABLE == stmt_->get_stmt_type()) {
-          if (OB_FAIL(resolve_normal_column_attribute_check_cons(column, attribute, create_table_stmt))){
-          }
-        } else {
-          ret = OB_ERR_UNEXPECTED;
-        }
-        break;
-      }
-      case peg::NodeKind::Srid: {
-        if (OB_FAIL(resolve_srid_node(column, attribute))) {
-        }
-        break;
-      }
-      case peg::NodeKind::StorageChunk:
-        OZ(resolve_storage_chunk(column, attribute));
-        break;
-      case peg::NodeKind::ColumnSkipIndex: {
-        const auto syntax = peg::column_skip_index(attribute);
-        // Nonempty attributes validate earlier SUM state before replacing it.
-        if ((syntax.min_max || syntax.sum)
-            && (blocksstable::is_skip_index_black_list_type(column.get_data_type())
-                || (column.get_skip_index_attr().has_sum()
-                    && !blocksstable::can_agg_sum(column.get_data_type())))) {
-          ret = OB_NOT_SUPPORTED;
-          LOG_USER_ERROR(OB_NOT_SUPPORTED, "build skip index on invalid type");
-        } else {
-          ObSkipIndexColumnAttr attr;
-          if (syntax.min_max) { attr.set_min_max(); }
-          if (syntax.sum) { attr.set_sum(); }
-          column.set_skip_index_attr(attr.get_packed_value());
-        }
-        break;
-      }
-      case peg::NodeKind::Collation: {
-        if (column.is_string_type() || column.is_enum_or_set()) {
-          //To compat with mysql, only check here.
-          ObString collation;
-          ObCollationType collation_type;
-          ObCharsetType charset_type = column.get_charset_type();
-          const auto spelling = peg::column_attribute_text(attribute);
-          collation.assign_ptr(syntax_text(spelling).ptr(), static_cast<int32_t>(spelling.size()));
-          if (CS_TYPE_INVALID == (collation_type = ObCharset::collation_type(collation))) {
-            ret = OB_ERR_UNKNOWN_COLLATION;
-            LOG_USER_ERROR(OB_ERR_UNKNOWN_COLLATION, collation.length(), collation.ptr());
-          } else if (OB_FAIL(ObCharset::check_and_fill_info(charset_type, collation_type))) {
-          }
-        }
-        break;
-      }
-      case peg::NodeKind::ColumnVisible:
-      case peg::NodeKind::ColumnInvisible:
-        break;
-      default:  // won't be here
-        ret = OB_ERR_PARSER_SYNTAX;
-        SQL_RESV_LOG(WARN, "Wrong column attribute", K(ret), "kind", static_cast<int>(attribute.kind()));
-        break;
-      }
-    }
-    if (OB_SUCC(ret) && stmt::T_ALTER_TABLE == stmt_->get_stmt_type() && alter_csts.count() > 0) {
-      AlterTableSchema* alter_table_schema = &alter_table_stmt->get_alter_table_arg().alter_table_schema_;
-      for (int64_t i = 0;OB_SUCC(ret) && i < alter_csts.count(); ++i) {
-        if (OB_FAIL(alter_table_schema->add_constraint(alter_csts.at(i)))) {
-        }
-      }
-      alter_table_stmt->get_alter_table_arg().alter_constraint_type_ = ObAlterTableArg::ADD_CONSTRAINT;
-    }
-    if (OB_SUCC(ret) && column.get_cur_default_value().is_null()
-        && resolve_stat.is_set_default_value_
-        && (!column.is_nullable() || resolve_stat.is_primary_key_)) {
+  command::NormalColumnAdapter adapter{*this, column, resolve_stat, {session_info_}, {}, {}};
+  adapter.default_value.set_null();
+  const auto result = command::bind_normal_column_attributes(node, adapter, facts, allow_has_default);
+  const ObString name = column.get_column_name_str();
+  switch (result.status) {
+    case Status::Valid: break;
+    case Status::Service: ret = result.code; break;
+    case Status::WrongKey:
+      ret = OB_ERR_WRONG_KEY_COLUMN;
+      LOG_USER_ERROR(OB_ERR_WRONG_KEY_COLUMN, name.length(), name.ptr());
+      break;
+    case Status::JsonKey:
+      ret = OB_ERR_JSON_USED_AS_KEY;
+      LOG_USER_ERROR(OB_ERR_JSON_USED_AS_KEY, name.length(), name.ptr());
+      break;
+    case Status::SpatialKey:
+      ret = OB_ERR_SPATIAL_UNIQUE_INDEX;
+      LOG_USER_ERROR(OB_ERR_SPATIAL_UNIQUE_INDEX);
+      break;
+    case Status::DefaultNotAllowed: ret = OB_ERR_DEFAULT_NOT_ALLOWED; break;
+    case Status::InvalidDefault:
       ret = OB_INVALID_DEFAULT;
-      LOG_USER_ERROR(OB_INVALID_DEFAULT, column.get_column_name_str().length(), column.get_column_name_str().ptr());
-      SQL_RESV_LOG(WARN, "Invalid default value", K(column), K(ret));
-    }
-    // Do not allow setting both null and not null attributes at the same time;
-    // mysql behaves as if there is no error, but he acknowledges that this is a BUG;
-    //http://bugs.mysql.com/bug.php?id=79645
-    if (OB_SUCC(ret) && resolve_stat.is_set_null_
-        && resolve_stat.is_set_not_null_) {
+      LOG_USER_ERROR(OB_INVALID_DEFAULT, name.length(), name.ptr());
+      break;
+    case Status::LobDefault:
+      ret = OB_ERR_BLOB_CANT_HAVE_DEFAULT;
+      LOG_USER_ERROR(OB_ERR_BLOB_CANT_HAVE_DEFAULT, name.length(), name.ptr());
+      break;
+    case Status::InvalidSyntax: ret = OB_ERR_PARSER_SYNTAX; break;
+    case Status::ColumnSpec:
+      ret = OB_ERR_COLUMN_SPEC;
+      LOG_USER_ERROR(OB_ERR_COLUMN_SPEC, name.length(), name.ptr());
+      break;
+    case Status::OnUpdate:
+      ret = OB_INVALID_ON_UPDATE;
+      LOG_USER_ERROR(OB_INVALID_ON_UPDATE, column.get_column_name());
+      break;
+    case Status::InvalidSrid: ret = OB_ERR_UNEXPECTED; break;
+    case Status::SkipIndex:
+      ret = OB_NOT_SUPPORTED;
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "build skip index on invalid type");
+      break;
+    case Status::AmbiguousNullability:
       ret = OB_ERR_COLUMN_DEFINITION_AMBIGUOUS;
-      LOG_USER_ERROR(OB_ERR_COLUMN_DEFINITION_AMBIGUOUS, column.get_column_name_str().length(), column.get_column_name_str().ptr());
-    }
-    if (OB_SUCC(ret) && column.is_autoincrement()) {
-      if (column.get_cur_default_value().get_type() != ObNullType) {
-        ret = OB_INVALID_DEFAULT;
-        LOG_USER_ERROR(OB_INVALID_DEFAULT, column.get_column_name_str().length(), column.get_column_name_str().ptr());
-        SQL_RESV_LOG(WARN, "can not set default value for auto_increment column", K(ret));
-      }
-
-      if (OB_SUCC(ret)) {
-        // for show create table
-        // set auto-increment column default null => still not null
-        column.set_nullable(false);
-
-        if (column.get_data_type() < ObTinyIntType || column.get_data_type() > ObUDoubleType) {
-          ret = OB_ERR_COLUMN_SPEC;
-          LOG_USER_ERROR(OB_ERR_COLUMN_SPEC, column.get_column_name_str().length(),
-                        column.get_column_name_str().ptr());
-          SQL_RESV_LOG(WARN, "wrong column type for auto_increment", K(ret));
-        }
-      }
-    }
+      LOG_USER_ERROR(OB_ERR_COLUMN_DEFINITION_AMBIGUOUS, name.length(), name.ptr());
+      break;
   }
   return ret;
 }
@@ -1819,113 +1534,80 @@ int ObDDLResolver::resolve_normal_column_attribute_check_cons(ObColumnSchemaV2 &
 }
 
 
-int ObDDLResolver::resolve_generated_column_attribute(ObColumnSchemaV2 &column,
-                                                      rust::Slice<const peg::Node> attributes,
-                                                      ObColumnResolveStat &resolve_stat)
+int ObDDLResolver::apply_generated_column_attributes(ObColumnSchemaV2 &column,
+                                                       const command::BoundColumnGeneration &generation,
+                                                       ObColumnResolveStat &resolve_stat)
 {
   int ret = OB_SUCCESS;
-  bool is_add_column = false;
-  if (stmt::T_ALTER_TABLE == stmt_->get_stmt_type()) {
-    AlterColumnSchema &alter_col_schema = static_cast<AlterColumnSchema &>(column);
-    is_add_column = OB_DDL_ADD_COLUMN == alter_col_schema.alter_type_;
-  }
-  for (size_t i = 0; OB_SUCC(ret) && i < attributes.size(); ++i) {
-    const peg::Node &attribute = attributes[i];
-    switch (attribute.kind()) {
-    case peg::NodeKind::NotNull:
-      column.set_nullable(false);
-      resolve_stat.is_set_not_null_ = true;
-      break;
-    case peg::NodeKind::Nullable:
-      {
-        if (!resolve_stat.is_primary_key_) {
-          column.set_nullable(true);
-        }
-      }
-      resolve_stat.is_set_null_ = true;
-      break;
-    case peg::NodeKind::ColumnPrimaryKey: {
-//        if (column.is_stored_generated_column()) {
-//          resolve_stat.is_primary_key_ = true;
-        // primary key should not be nullable
-//          column.set_nullable(false);
-//        } else {
+  using Kind = command::GeneratedAttributeKind;
+  for (size_t i = 0; OB_SUCC(ret) && i < generation.attributes.size(); ++i) {
+    const auto &attribute = generation.attributes[i];
+    switch (attribute.kind) {
+      case Kind::NotNull:
+        column.set_nullable(false);
+        resolve_stat.is_set_not_null_ = true;
+        break;
+      case Kind::Null:
+        column.set_nullable(true);
+        resolve_stat.is_set_null_ = true;
+        break;
+      case Kind::Unique:
+        resolve_stat.is_unique_key_ = true;
+        break;
+      case Kind::Comment:
+        OZ(apply_column_comment(column, syntax_text(attribute.text)));
+        break;
+      case Kind::Check:
+        OZ(resolve_normal_column_attribute_check_cons(
+            column, attribute.check, static_cast<ObCreateTableStmt *>(stmt_)));
+        break;
+      case Kind::Srid:
+        OZ(apply_column_srid(column, attribute.srid));
+        break;
+      case Kind::InvalidSrid:
+        ret = OB_ERR_UNEXPECTED;
+        break;
+      case Kind::PrimaryKey:
         ret = OB_ERR_UNSUPPORTED_ACTION_ON_GENERATED_COLUMN;
-        LOG_USER_ERROR(OB_ERR_UNSUPPORTED_ACTION_ON_GENERATED_COLUMN,
-                       "Defining a generated column as primary key");
-//        }
-      break;
-    }
-    case peg::NodeKind::UniqueKey: {
-      resolve_stat.is_unique_key_ = true;
-      break;
-    }
-    case peg::NodeKind::ColumnComment: {
-      const auto syntax = peg::column_attribute_text(attribute);
-      ObString comment;
-      OZ(ob_write_string(*allocator_, syntax_text(syntax), comment));
-      OZ(ObSQLUtils::convert_sql_text_to_schema_for_storing(*allocator_, session_info_->get_dtc_params(), comment));
-      if (OB_SUCC(ret)) {
-        int64_t length = comment.length();
-        char *bytes = const_cast<char *>(comment.ptr());
-        OZ(ObResolverUtils::check_comment_length(session_info_, bytes, &length, MAX_COLUMN_COMMENT_CHAR_LENGTH));
-        if (OB_SUCC(ret)) { column.set_comment(ObString(length, bytes)); }
-      }
-      break;
-    }
-    case peg::NodeKind::CheckConstraint: {
-      if (stmt::T_CREATE_TABLE != stmt_->get_stmt_type()) {
+        LOG_USER_ERROR(OB_ERR_UNSUPPORTED_ACTION_ON_GENERATED_COLUMN, "Defining a generated column as primary key");
+        break;
+      case Kind::CheckOnAlter:
         ret = OB_NOT_SUPPORTED;
-        SQL_RESV_LOG(WARN,
-            "Adding column-level check cst while altering table not supported",
-            K(ret), K(stmt_->stmt_type_));
         LOG_USER_ERROR(OB_NOT_SUPPORTED, "Add column-level check constraint while altering table");
-      } else {
-        ObCreateTableStmt *create_table_stmt = static_cast<ObCreateTableStmt*>(stmt_);
-        if (OB_FAIL(resolve_normal_column_attribute_check_cons(column,
-                                                               attribute,
-                                                               create_table_stmt))){
-        }
-      }
-      break;
-    }
-    case peg::NodeKind::Srid: {
-      if (OB_FAIL(resolve_srid_node(column, attribute))) {
-      }
-      break;
-    }
-    case peg::NodeKind::ColumnDefault: {
-      ret = OB_ERR_PARSER_SYNTAX;
-      SQL_RESV_LOG(WARN, "Wrong column attribute", K(ret), "kind", static_cast<int>(attribute.kind()));
-      break;
-    }
-    case peg::NodeKind::ColumnVisible:
-    case peg::NodeKind::ColumnInvisible:
-      break;
-    default:  // won't be here
-      ret = OB_ERR_PARSER_SYNTAX;
-      SQL_RESV_LOG(WARN, "Wrong column attribute", K(ret), "kind", static_cast<int>(attribute.kind()));
-      break;
+        break;
+      case Kind::Unsupported:
+        ret = OB_ERR_PARSER_SYNTAX;
+        break;
     }
   }
-  // Not allowed to set null and not null attributes simultaneously;
-  // mysql behaves as if there is no error, but he acknowledges that this is a BUG;
-  //http://bugs.mysql.com/bug.php?id=79645
-  if (OB_SUCCESS == ret && resolve_stat.is_set_null_
-      && resolve_stat.is_set_not_null_) {
+  if (OB_SUCC(ret) && generation.conflicting_nullability) {
     ret = OB_ERR_COLUMN_DEFINITION_AMBIGUOUS;
-    LOG_USER_ERROR(OB_ERR_COLUMN_DEFINITION_AMBIGUOUS, column.get_column_name_str().length(), column.get_column_name_str().ptr());
+    const ObString name = column.get_column_name_str();
+    LOG_USER_ERROR(OB_ERR_COLUMN_DEFINITION_AMBIGUOUS, name.length(), name.ptr());
   }
   return ret;
 }
 
-int ObDDLResolver::resolve_srid_node(ObColumnSchemaV2 &column, const peg::Node &node)
+int ObDDLResolver::apply_column_comment(ObColumnSchemaV2 &column, const ObString &text)
 {
   int ret = OB_SUCCESS;
-  const uint64_t value = peg::column_srid(node);
-  if (peg::column_attribute_expression(node).kind() != peg::NodeKind::Int) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (!ob_is_geometry_tc(column.get_data_type())) {
+  ObString comment;
+  OZ(ob_write_string(*allocator_, text, comment));
+  OZ(ObSQLUtils::convert_sql_text_to_schema_for_storing(
+      *allocator_, session_info_->get_dtc_params(), comment));
+  if (OB_SUCC(ret)) {
+    int64_t length = comment.length();
+    char *bytes = const_cast<char *>(comment.ptr());
+    OZ(ObResolverUtils::check_comment_length(session_info_, bytes, &length, MAX_COLUMN_COMMENT_CHAR_LENGTH));
+    OX(column.set_comment(ObString(length, bytes)));
+  }
+  return ret;
+}
+
+int ObDDLResolver::apply_column_srid(ObColumnSchemaV2 &column, uint64_t value)
+{
+  int ret = OB_SUCCESS;
+  if (!ob_is_geometry_tc(column.get_data_type())) {
     ret = OB_ERR_SRID_WRONG_USAGE;
     LOG_USER_ERROR(OB_ERR_SRID_WRONG_USAGE);
   } else if (OB_ISNULL(params_.srs_provider_)) {
@@ -1939,27 +1621,6 @@ int ObDDLResolver::resolve_srid_node(ObColumnSchemaV2 &column, const peg::Node &
 
 
 
-
-
-int ObDDLResolver::resolve_lob_inrow_threshold(const peg::Node &option, const bool is_index_option)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(session_info_) || OB_ISNULL(stmt_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (is_index_option) {
-    ret = OB_NOT_SUPPORTED;
-  } else {
-    lob_inrow_threshold_ = peg::table_option_number(option);
-    is_set_lob_inrow_threshold_ = true;
-    if (lob_inrow_threshold_ < OB_MIN_LOB_INROW_THRESHOLD || lob_inrow_threshold_ > OB_MAX_LOB_INROW_THRESHOLD) {
-      ret = OB_INVALID_ARGUMENT;
-      LOG_USER_ERROR(OB_INVALID_ARGUMENT, "lob inrow threshold, should be [0, 786432]");
-    } else if (stmt::T_ALTER_TABLE == stmt_->get_stmt_type()) {
-      OZ(alter_table_bitset_.add_member(ObAlterTableArg::LOB_INROW_THRESHOLD));
-    }
-  }
-  return ret;
-}
 
 
 int ObDDLResolver::cast_default_value(ObSQLSessionInfo *session_info,
@@ -2566,116 +2227,30 @@ int ObDDLResolver::check_partition_name_duplicate(rust::Slice<const peg::Node> e
   return ret;
 }
 
-int ObDDLResolver::resolve_collection_column(const peg::Node *type_node, ObColumnSchemaV2 &column)
+int ObDDLResolver::resolve_enum_or_set_column(rust::Slice<const command::BoundEnumSetMember> members,
+                                              ObColumnSchemaV2 &column)
 {
   int ret = OB_SUCCESS;
   ObArray<ObString> type_info_array;
-  ObStringBuffer buf(allocator_);
-  uint8_t depth = 0;
-  if (OB_ISNULL(type_node)
-      || OB_ISNULL(allocator_)
-      || OB_ISNULL(session_info_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(ObResolverUtils::resolve_collection_type_info(*type_node, buf, depth))) {
-  } else if (OB_FAIL(type_info_array.push_back(buf.string()))) {
-  } else if (OB_FAIL(column.set_extended_type_info(type_info_array))) {
-  }
-  return ret;
-}
-
-int ObDDLResolver::fill_extended_type_info(const peg::Node &type_node, ObColumnSchemaV2 &column)
-{
-  int ret = OB_SUCCESS;
-  ObArray<ObString> type_info_array;
-  CK(NULL != session_info_);
-  CK(NULL != allocator_);
-  if (OB_FAIL(ret)) {
-  } else if (OB_FAIL(ObResolverUtils::resolve_extended_type_info(type_node, *allocator_, type_info_array))) {
-  } else {
-    // The resolved extended type info's collation is session connection collation,
-    // need convert to column collation finally. The converting may be done in RS,
-    // but the session connection collation info is lost in RS, so we convert to a
-    // intermediate collation (system collation) here. Convert from the intermediate
-    // collation to column collation finally in ObResolverUtils::check_extended_type_info().
-    ObCollationType src = session_info_->get_local_collation_connection();
-    ObCollationType dst = ObCharset::get_system_collation();
-    FOREACH_CNT_X(str, type_info_array, OB_SUCC(ret)) {
-      OZ(ObCharset::charset_convert(*allocator_, *str, src, dst, *str));
-    }
+  const ObCollationType source = session_info_->get_local_collation_connection();
+  const ObCollationType intermediate = ObCharset::get_system_collation();
+  OZ(ObResolverUtils::copy_enum_set_members(members, *allocator_, type_info_array));
+  // Stage members in system collation so rootserver can finish ALTER resolution
+  // when the connection collation is no longer available.
+  FOREACH_CNT_X(value, type_info_array, OB_SUCC(ret)) {
+    OZ(ObCharset::charset_convert(*allocator_, *value, source, intermediate, *value));
   }
   OZ(column.set_extended_type_info(type_info_array));
-  return ret;
-}
-
-int ObDDLResolver::resolve_enum_or_set_column(const peg::Node *type_node, ObColumnSchemaV2 &column)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(type_node)
-      || OB_ISNULL(allocator_)
-      || OB_ISNULL(session_info_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(fill_extended_type_info(*type_node, column))) {
-  } else if (stmt::T_ALTER_TABLE == stmt_->get_stmt_type()) {
-    //The following operations may depend on the charset of the table, therefore alter table should be completed in RS.
-  } else if (OB_FAIL(check_and_fill_column_charset_info(column, charset_type_, collation_type_))) {
-  } else if (OB_FAIL(check_extended_type_info(column, session_info_->get_sql_mode()))) {
-  } else if (OB_FAIL(calc_enum_or_set_data_length(column))) {
+  if (OB_SUCC(ret) && stmt::T_ALTER_TABLE != stmt_->get_stmt_type()) {
+    int32_t length = 0;
+    OZ(check_and_fill_column_charset_info(column, charset_type_, collation_type_));
+    OZ(ObResolverUtils::check_extended_type_info(*allocator_,
+        column.get_extended_type_info(), intermediate, column.get_column_name_str(),
+        column.get_data_type(), column.get_collation_type(), session_info_->get_sql_mode(), length));
+    OX(column.set_data_length(length));
   }
   return ret;
 }
-
-int ObDDLResolver::calc_enum_or_set_data_length(const ObIArray<common::ObString> &type_info,
-                                                const ObCollationType &collation_type,
-                                                const ObObjType &type,
-                                                int32_t &length)
-{
-  int ret = OB_SUCCESS;
-  int32_t cur_len = 0;
-  if (OB_UNLIKELY(ObEnumType != type && ObSetType != type)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (ObEnumType == type) {
-    for (int64_t i = 0; OB_SUCC(ret) && i < type_info.count(); ++i) {
-      const ObString &type_str = type_info.at(i);
-      cur_len = static_cast<int32_t>(ObCharset::strlen_char(collation_type, type_str.ptr(), type_str.length()));
-      length = length < cur_len ? cur_len : length;
-    }
-  } else {
-    for (int64_t i = 0; OB_SUCC(ret) && i < type_info.count(); ++i) {
-      const ObString &type_str = type_info.at(i);
-      cur_len = static_cast<int32_t>(ObCharset::strlen_char(collation_type, type_str.ptr(), type_str.length()));
-      length += cur_len;
-    }
-    length += (static_cast<int32_t>(type_info.count()) - 1)
-        * ObCharsetUtils::get_const_str(collation_type, ',').length();
-  }
-  return ret;
-}
-
-int ObDDLResolver::calc_enum_or_set_data_length(ObColumnSchemaV2 &column)
-{
-  int ret = OB_SUCCESS;
-  int32_t length = 0;
-  if (OB_FAIL(calc_enum_or_set_data_length(column.get_extended_type_info(),
-                                           column.get_collation_type(),
-                                           column.get_data_type(),
-                                           length))) {
-  } else {
-    column.set_data_length(length);
-  }
-  return ret;
-}
-
-int ObDDLResolver::check_extended_type_info(ObColumnSchemaV2 &column, ObSQLMode sql_mode)
-{
-  return ObResolverUtils::check_extended_type_info(*allocator_,
-                                                   column.get_extended_type_info(),
-                                                   ObCharset::get_system_collation(),
-                                                   column.get_column_name_str(),
-                                                   column.get_data_type(),
-                                                   column.get_collation_type(),
-                                                   sql_mode);
-}
-
 
 int ObDDLResolver::check_type_info_incremental_change(const ObColumnSchemaV2 &ori_schema,
                                                       const ObColumnSchemaV2 &new_schema,

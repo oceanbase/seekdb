@@ -33,6 +33,9 @@ namespace command {
 struct CreateTableCompileAdapter;
 struct CreationIndex;
 struct CreationIndexName;
+struct CreationColumnSyntax;
+struct CreationPrimaryKey;
+struct CreationElementPlan;
 }
 
 class ObCreateTableResolver: public ObCreateTableResolverBase
@@ -67,12 +70,6 @@ public:
 private:
   friend struct command::CreateTableCompileAdapter;
 
-  enum ResolveRule
-    {
-      RESOLVE_ALL = 0,
-      RESOLVE_COL_ONLY,
-      RESOLVE_NON_COL
-    };
   // types and constants
 private:
   // disallow copy
@@ -82,11 +79,10 @@ private:
   int64_t get_primary_key_size() const;
   int add_primary_key_part(const common::ObString &column_name, common::ObArray<ObColumnResolveStat> &stats, int64_t &pk_data_length);
   int add_hidden_tablet_seq_col();
-  int check_column_name_duplicate(rust::Slice<const peg::Node> elements);
-  int resolve_primary_key_node(const peg::Node &pk_node, common::ObArray<ObColumnResolveStat> &stats);
-  int resolve_table_elements(rust::Slice<const peg::Node> elements,
-                             common::ObArray<int> &idx_index_node,
-                             const int resolve_rule);
+  int check_column_name_duplicate(const rust::Vec<command::CreationColumnSyntax> &columns);
+  int apply_primary_key_options(const command::CreationPrimaryKey &key);
+  int apply_table_primary_key(const command::CreationPrimaryKey &key, common::ObArray<ObColumnResolveStat> &stats);
+  int apply_table_element_plan(const command::CreationElementPlan &plan, common::ObArray<int> &indexes);
   int resolve_table_elements_from_select(const peg::Node &query, bool specified_columns);
 
   //index
@@ -114,7 +110,7 @@ private:
   int add_inner_index_for_heap_gtt();
   int check_max_row_data_length(const ObTableSchema &table_schema);  
   int set_default_micro_index_clustered_(share::schema::ObTableSchema &table_schema);
-  int resolve_primary_key_node_in_heap_table(const peg::Node &element,
+  int apply_heap_primary_key(const command::CreationPrimaryKey &key,
                                             common::ObArray<ObColumnResolveStat> &stats);
   int apply_implicit_index_columns(const rust::Vec<command::CreationIndexName> &columns,
                                    ObTableSchema &table_schema, ObString &first_column_name);

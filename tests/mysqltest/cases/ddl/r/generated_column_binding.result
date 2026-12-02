@@ -1,0 +1,57 @@
+SET @generated_mode = @@sql_mode;
+SET sql_mode = 'STRICT_ALL_TABLES';
+CREATE TABLE generated_attr (
+id INT PRIMARY KEY,
+src INT NOT NULL,
+stored_value INT AS (src + 1) STORED NOT NULL UNIQUE COMMENT 'stored',
+virtual_value INT AS (src * 2) VIRTUAL NULL COMMENT 'virtual' VISIBLE INVISIBLE,
+checked_value INT AS (src + 2) STORED CHECK (checked_value > 0),
+hidden_src INT DEFAULT 5 VISIBLE INVISIBLE
+);
+INSERT INTO generated_attr(id,src) VALUES (1,4);
+SELECT * FROM generated_attr ORDER BY id;
+id	src	stored_value	checked_value
+1	4	5	6
+SELECT id,stored_value,virtual_value,checked_value,hidden_src FROM generated_attr;
+id	stored_value	virtual_value	checked_value	hidden_src
+1	5	8	6	5
+SELECT column_name,column_key,extra,is_nullable,column_comment
+FROM information_schema.columns
+WHERE table_schema=DATABASE() AND table_name='generated_attr' ORDER BY ordinal_position;
+column_name	column_key	extra	is_nullable	column_comment
+id	PRI		NO
+src			NO
+stored_value	UNI	STORED GENERATED	NO	stored
+virtual_value		VIRTUAL GENERATED INVISIBLE	YES	virtual
+checked_value		STORED GENERATED	YES
+hidden_src		INVISIBLE	YES
+CREATE TABLE generated_pk (a INT, v INT AS (a + 1) STORED PRIMARY KEY);
+ERROR HY000: 'Defining a generated column as primary key' is not supported for generated columns.
+CREATE TABLE generated_nullability (a INT, v INT AS (a + 1) NULL NOT NULL);
+ERROR HY000: Column 'v' definition is ambiguous. Column has both NULL and NOT NULL attributes
+CREATE TABLE generated_error_order (a INT, v INT AS (a + 1) NULL NOT NULL PRIMARY KEY);
+ERROR HY000: 'Defining a generated column as primary key' is not supported for generated columns.
+ALTER TABLE generated_attr ADD COLUMN bad_check INT AS (src + 3) CHECK (bad_check > 0);
+ERROR 0A000: Add column-level check constraint while altering table not supported
+ALTER TABLE generated_attr ADD COLUMN more INT AS (src + 3) VIRTUAL INVISIBLE COMMENT 'added';
+ALTER TABLE generated_attr MODIFY COLUMN virtual_value INT AS (src * 2) VIRTUAL NULL COMMENT 'now visible' VISIBLE;
+SELECT * FROM generated_attr;
+id	src	stored_value	virtual_value	checked_value
+1	4	5	8	6
+SELECT more FROM generated_attr;
+more
+7
+DROP TABLE generated_attr;
+SET sql_mode = 'PAD_CHAR_TO_FULL_LENGTH';
+CREATE TABLE generated_pad (c CHAR(4), char_width INT AS (LENGTH(c)) STORED);
+SET sql_mode = '';
+INSERT INTO generated_pad(c) VALUES ('x');
+Warnings:
+Warning	5540	System variable 'sql_mode' is different from the old value solidified for 'char_width'(old value:2147483648).
+SELECT LENGTH(c), char_width FROM generated_pad;
+LENGTH(c)	char_width
+1	4
+Warnings:
+Warning	5540	System variable 'sql_mode' is different from the old value solidified for 'char_width'(old value:2147483648).
+DROP TABLE generated_pad;
+SET sql_mode = @generated_mode;

@@ -314,17 +314,6 @@ int ObResolverUtils::collect_schema_version(share::schema::ObSchemaGetterGuard &
   return ret;
 }
 
-inline bool ObResolverUtils::is_collection_support_type(const ObObjType type)
-{
-  return (type == ObTinyIntType || type == ObSmallIntType ||
-          type == ObInt32Type || type == ObIntType ||
-          type == ObUTinyIntType || type == ObUSmallIntType ||
-          type == ObUInt32Type || type == ObUInt64Type ||
-          type == ObFloatType || type == ObDoubleType ||
-          type == ObUFloatType || type == ObUDoubleType ||
-          type == ObVarcharType || type == ObCollectionSQLType);
-}
-
 namespace {
 bool is_binary_type_name(peg::TypeName name)
 {
@@ -476,229 +465,107 @@ int ObResolverUtils::resolve_cast_type(const peg::Node &node, const ObString &sp
   return OB_SUCCESS;
 }
 
-int ObResolverUtils::resolve_collection_type_info(const peg::Node &type_node, ObStringBuffer &buf, uint8_t &depth)
+int32_t command::compare_enum_set_members(int32_t collation, rust::Slice<const uint8_t> left,
+    rust::Slice<const uint8_t> right) noexcept
 {
-  int ret = OB_SUCCESS;
-  bool overflow = false;
-  if (OB_FAIL(check_stack_overflow(overflow))) {
-  } else if (overflow) {
-    ret = OB_SIZE_OVERFLOW;
-  } else if (++depth > 6) {
-    ret = OB_NOT_SUPPORTED;
-    LOG_USER_ERROR(OB_NOT_SUPPORTED, "ARRAY DEPTH exceeds the maximum allowed(6)");
-  } else {
-    switch (peg::type_syntax(type_node).name) {
-      case peg::TypeName::Array: ret = resolve_array_type_info(type_node, buf, depth); break;
-      case peg::TypeName::Vector: ret = resolve_vector_type_info(type_node, buf, depth); break;
-      case peg::TypeName::Map: ret = resolve_map_type_info(type_node, buf, depth); break;
-      case peg::TypeName::SparseVector: ret = resolve_sparse_vector_type_info(type_node, buf, depth); break;
-      default: ret = OB_ERR_UNEXPECTED; break;
-    }
-  }
-  return ret;
-}
-
-int ObResolverUtils::resolve_basic_type_info(const peg::Node &type_node, ObStringBuffer &buf)
-{
-  int ret = OB_SUCCESS;
-  peg::TypeSyntax syntax;
-  if (OB_FAIL(resolve_type_syntax(type_node, syntax))) return ret;
-  const ObObjType type = type_object_type(syntax);
-  if (!is_collection_support_type(type)) {
-    ret = OB_NOT_SUPPORTED;
-  } else if (OB_FAIL(buf.append(ob_sql_type_str(type)))) {
-  } else if (type == ObCharType || type == ObVarcharType) {
-    const int64_t length = syntax.has_length ? std::min<uint64_t>(syntax.length, INT32_MAX) : type == ObCharType ? 1 : 0;
-    if (is_binary_type_name(syntax.name) || syntax.name == peg::TypeName::String) {
-      ret = OB_NOT_SUPPORTED;
-      LOG_USER_ERROR(OB_NOT_SUPPORTED, "array element in binary type");
-    } else if (length <= -1 || length > OB_MAX_VARCHAR_LENGTH / 4) {
-      ret = OB_ERR_TOO_LONG_COLUMN_LENGTH;
-      LOG_USER_ERROR(OB_ERR_TOO_LONG_COLUMN_LENGTH, "varchar", static_cast<int>(OB_MAX_VARCHAR_LENGTH / 4));
-    } else {
-      char text[64]; int64_t pos = 0;
-      OZ(databuff_printf(text, sizeof(text), pos, "(%ld)", length));
-      OZ(buf.append(text, pos));
-    }
-  }
-  return ret;
-}
-
-int ObResolverUtils::resolve_array_type_info(const peg::Node &type_node, ObStringBuffer &buf, uint8_t &depth)
-{
-  int ret = OB_SUCCESS;
-  const peg::Node &element = peg::type_element(type_node);
-  const auto type = type_object_type(peg::type_syntax(element));
-  const auto name = peg::type_syntax(element).name;
-  OZ(buf.append("ARRAY("));
-  if (OB_SUCC(ret) && (name == peg::TypeName::Map || name == peg::TypeName::SparseVector)) {
-    ret = OB_NOT_SUPPORTED;
-  } else if (type == ObCollectionSQLType) {
-    OZ(resolve_collection_type_info(element, buf, depth));
-  } else {
-    OZ(resolve_basic_type_info(element, buf));
-  }
-  OZ(buf.append(")"));
-  return ret;
-}
-
-int ObResolverUtils::resolve_vector_type_info(const peg::Node &type_node, ObStringBuffer &buf, uint8_t &depth)
-{
-  int ret = OB_SUCCESS;
-  peg::TypeSyntax syntax;
-  if (OB_FAIL(resolve_type_syntax(type_node, syntax))) return ret;
-  const uint64_t dimension = syntax.length;
-  if (dimension == 0 || dimension > 16000) {
-    ret = OB_NOT_SUPPORTED;
-    LOG_USER_ERROR(OB_NOT_SUPPORTED, "vector column dim less or equal to zero or larger than 16000 is");
-  } else {
-    char text[64]; int64_t pos = 0;
-    OZ(databuff_printf(text, sizeof(text), pos, "VECTOR(%" PRIu64 ")", dimension));
-    OZ(buf.append(text, pos));
-  }
-  return ret;
-}
-
-int ObResolverUtils::resolve_map_type_info(const peg::Node &type_node, ObStringBuffer &buf, uint8_t &depth)
-{
-  int ret = OB_SUCCESS;
-  const peg::Node &key = peg::type_key(type_node);
-  const peg::Node &value = peg::type_value(type_node);
-  const auto value_name = peg::type_syntax(value).name;
-  OZ(buf.append("MAP("));
-  if (type_object_type(peg::type_syntax(key)) == ObCollectionSQLType) {
-    ret = OB_NOT_SUPPORTED;
-    LOG_USER_ERROR(OB_NOT_SUPPORTED, "map key in colloction type is");
-  } else {
-    OZ(resolve_basic_type_info(key, buf));
-    OZ(buf.append(","));
-    if (value_name == peg::TypeName::Map || value_name == peg::TypeName::SparseVector) {
-      ret = OB_NOT_SUPPORTED;
-    } else if (type_object_type(peg::type_syntax(value)) == ObCollectionSQLType) {
-      OZ(resolve_collection_type_info(value, buf, depth));
-    } else {
-      OZ(resolve_basic_type_info(value, buf));
-    }
-    OZ(buf.append(")"));
-  }
-  return ret;
-}
-
-int ObResolverUtils::resolve_sparse_vector_type_info(const peg::Node &type_node, ObStringBuffer &buf, uint8_t &depth)
-{
-  return buf.append("SPARSEVECTOR");
+  return ObCharset::strcmp(static_cast<ObCollationType>(collation),
+      reinterpret_cast<const char *>(left.data()), left.size(),
+      reinterpret_cast<const char *>(right.data()), right.size());
 }
 
 int ObResolverUtils::resolve_extended_type_info(const peg::Node &type_node,
                                                ObIAllocator &allocator,
                                                ObIArray<ObString> &type_info_array)
 {
+  const auto members = command::bind_enum_set_members(type_node);
+  return copy_enum_set_members({members.data(), members.size()}, allocator, type_info_array);
+}
+
+int ObResolverUtils::copy_enum_set_members(rust::Slice<const command::BoundEnumSetMember> members,
+                                          ObIAllocator &allocator,
+                                          ObIArray<ObString> &type_info_array)
+{
   int ret = OB_SUCCESS;
-  for (const auto &member : peg::type_members(type_node)) {
-    const auto literal = peg::expression_literal(member);
+  for (const auto &member : members) {
+    const ObString source = member.binary.empty()
+        ? syntax_text(member.text)
+        : ObString(member.binary.size(), reinterpret_cast<const char *>(member.binary.data()));
     ObString value;
-    if (literal.binary_notation != peg::BinaryNotation::None) {
-      const auto bytes = peg::decode_binary_literal(literal.text, literal.binary_notation);
-      OZ(ob_write_string(allocator,
-          ObString(bytes.size(), reinterpret_cast<const char *>(bytes.data())), value));
-    } else {
-      OZ(ob_write_string(allocator, syntax_text(literal.text), value));
-    }
+    OZ(ob_write_string(allocator, source, value));
     OZ(type_info_array.push_back(value));
   }
   return ret;
 }
 
-int ObResolverUtils::check_extended_type_info(common::ObIAllocator &alloc,
+int ObResolverUtils::check_extended_type_info(ObIAllocator &alloc,
                                               ObIArray<ObString> &type_infos,
                                               ObCollationType ori_cs_type,
                                               const ObString &col_name,
                                               ObObjType col_type,
                                               ObCollationType cs_type,
-                                              ObSQLMode sql_mode)
+                                              ObSQLMode sql_mode,
+                                              int32_t &display_length)
 {
   int ret = OB_SUCCESS;
-  ObString cur_type_info;
-  const ObString &sep = ObCharsetUtils::get_const_str(cs_type, ',');
-  int32_t dup_cnt;
-  // convert type infos from %ori_cs_type to %cs_type first
-  FOREACH_CNT_X(str, type_infos, OB_SUCC(ret)) {
-    OZ(ObCharset::charset_convert(alloc, *str, ori_cs_type, cs_type, *str));
+  const bool is_set = col_type == ObSetType;
+  const ObString &separator = ObCharsetUtils::get_const_str(cs_type, ',');
+  ObSEArray<command::EnumSetMemberFact, 8> members;
+  FOREACH_CNT_X(value, type_infos, OB_SUCC(ret)) {
+    OZ(ObCharset::charset_convert(alloc, *value, ori_cs_type, cs_type, *value));
+  }
+  FOREACH_CNT_X(value, type_infos, OB_SUCC(ret)) {
+    const auto length = static_cast<ObString::obstr_size_t>(
+        ObCharset::strlen_byte_no_sp(cs_type, value->ptr(), value->length()));
+    value->assign_ptr(value->ptr(), length);
+    const auto character_count = static_cast<int32_t>(
+        ObCharset::strlen_char(cs_type, value->ptr(), value->length()));
+    const bool contains_separator = is_set && ObCharset::instr(
+        cs_type, value->ptr(), value->length(), separator.ptr(), separator.length()) != 0;
+    OZ(members.push_back(command::EnumSetMemberFact{sql_bytes(*value), character_count, contains_separator}));
   }
   if (OB_SUCC(ret)) {
-  }
-
-  for (int64_t i = 0; OB_SUCC(ret) && i < type_infos.count(); ++i) {
-    ObString &cur_val = type_infos.at(i);
-    int32_t no_sp_len = static_cast<int32_t>(ObCharset::strlen_byte_no_sp(cs_type, cur_val.ptr(), cur_val.length()));
-    cur_val.assign_ptr(cur_val.ptr(), static_cast<ObString::obstr_size_t>(no_sp_len)); //remove tail space
-    int32_t char_len = static_cast<int32_t>(ObCharset::strlen_char(cs_type, cur_val.ptr(), cur_val.length()));
-    if (OB_UNLIKELY(char_len > OB_MAX_INTERVAL_VALUE_LENGTH)) { //max value length
-      ret = OB_ER_TOO_LONG_SET_ENUM_VALUE;
-      LOG_USER_ERROR(OB_ER_TOO_LONG_SET_ENUM_VALUE, col_name.length(), col_name.ptr());
-    } else if (ObSetType == col_type //set can't contain commas
-               && 0 != ObCharset::instr(cs_type, cur_val.ptr(), cur_val.length(),
-                                        sep.ptr(), sep.length())) {
-      ret = OB_ERR_ILLEGAL_VALUE_FOR_TYPE;
-      LOG_USER_ERROR(OB_ERR_ILLEGAL_VALUE_FOR_TYPE, "set", cur_val.length(), cur_val.ptr());
-    } else {/*do nothing*/}
-  }
-  if (OB_FAIL(ret)) {
-  } else if (OB_FAIL(check_duplicates_in_type_infos(//check duplicate value
-                         type_infos, col_name, col_type, cs_type, sql_mode, dup_cnt))) {
-  } else if (OB_FAIL(check_max_val_count(//check value count
-                         col_type, col_name, type_infos.count(), dup_cnt))) {
-  } else {/*do nothing*/}
-  return ret;
-}
-
-int ObResolverUtils::check_duplicates_in_type_infos(const ObIArray<common::ObString> &type_infos,
-                                                    const ObString &col_name,
-                                                    ObObjType col_type,
-                                                    ObCollationType cs_type,
-                                                    ObSQLMode sql_mode,
-                                                    int32_t &dup_cnt)
-{
-  int ret = OB_SUCCESS;
-  dup_cnt = 0;
-  for (uint32_t i = 0; OB_SUCC(ret) && i < type_infos.count() - 1; ++i) {
-    int32_t pos = i + 1;
-    const ObString &cur_val = type_infos.at(i);
-    if (OB_FAIL(find_type(type_infos, cs_type, cur_val, pos))) {
-    } else if (OB_UNLIKELY(pos >= 0)) {
-      ++dup_cnt;
-      if (is_strict_mode(sql_mode)) {
+    using Status = command::EnumSetStatus;
+    const auto validation = command::validate_enum_set_members({members.get_data(), static_cast<size_t>(members.count())},
+        is_set, separator.length(), cs_type, is_strict_mode(sql_mode));
+    for (const size_t index : validation.warnings) {
+      const ObString &value = type_infos.at(index);
+      LOG_USER_WARN(OB_ER_DUPLICATED_VALUE_IN_TYPE, col_name.length(), col_name.ptr(),
+                     value.length(), value.ptr(), ob_sql_type_str(col_type));
+    }
+    switch (validation.status) {
+      case Status::Valid:
+        display_length = validation.display_length;
+        break;
+      case Status::MemberTooLong:
+        ret = OB_ER_TOO_LONG_SET_ENUM_VALUE;
+        LOG_USER_ERROR(OB_ER_TOO_LONG_SET_ENUM_VALUE, col_name.length(), col_name.ptr());
+        break;
+      case Status::SetSeparator: {
+        const ObString &value = type_infos.at(validation.member);
+        ret = OB_ERR_ILLEGAL_VALUE_FOR_TYPE;
+        LOG_USER_ERROR(OB_ERR_ILLEGAL_VALUE_FOR_TYPE, "set", value.length(), value.ptr());
+        break;
+      }
+      case Status::Duplicate: {
+        const ObString &value = type_infos.at(validation.member);
         ret = OB_ER_DUPLICATED_VALUE_IN_TYPE;
         LOG_USER_ERROR(OB_ER_DUPLICATED_VALUE_IN_TYPE, col_name.length(), col_name.ptr(),
-                       cur_val.length(), cur_val.ptr(), ob_sql_type_str(col_type));
-      } else {
-        LOG_USER_WARN(OB_ER_DUPLICATED_VALUE_IN_TYPE, col_name.length(), col_name.ptr(),
-                       cur_val.length(), cur_val.ptr(), ob_sql_type_str(col_type));
+                       value.length(), value.ptr(), ob_sql_type_str(col_type));
+        break;
       }
+      case Status::TooMany:
+        if (is_set) {
+          ret = OB_ERR_TOO_BIG_SET;
+          LOG_USER_ERROR(OB_ERR_TOO_BIG_SET, col_name.length(), col_name.ptr());
+        } else {
+          ret = OB_ER_TOO_BIG_ENUM;
+          LOG_USER_ERROR(OB_ER_TOO_BIG_ENUM, col_name.length(), col_name.ptr());
+        }
+        break;
     }
   }
   return ret;
 }
-
-int ObResolverUtils::check_max_val_count(ObObjType type, const ObString &col_name, int64_t val_cnt, int32_t dup_cnt)
-{
-  int ret = OB_SUCCESS;
-  if (ObEnumType == type) {
-    if (val_cnt > OB_MAX_ENUM_ELEMENT_NUM) {
-      ret = OB_ER_TOO_BIG_ENUM;
-      LOG_USER_ERROR(OB_ER_TOO_BIG_ENUM, col_name.length(), col_name.ptr());
-    }
-  } else if (ObSetType == type) {
-    if (val_cnt - dup_cnt > OB_MAX_SET_ELEMENT_NUM) {
-      ret = OB_ERR_TOO_BIG_SET;
-      LOG_USER_ERROR(OB_ERR_TOO_BIG_SET, col_name.length(), col_name.ptr());
-    }
-  } else {
-    ret = OB_ERR_UNEXPECTED;
-  }
-  return ret;
-}
-
 
 int ObResolverUtils::check_routine_exists(const ObSQLSessionInfo *session_info,
                                           ObSchemaChecker *schema_checker,
@@ -4221,14 +4088,40 @@ int ObResolverUtils::apply_bound_column_type(const command::BoundColumnType &typ
       ret = OB_ERR_M_BIGGER_THAN_D;
       LOG_USER_ERROR(OB_ERR_M_BIGGER_THAN_D, identifier.convert(ident_name));
       break;
-    case Kind::Other:
+    case Kind::Json: object_type = ObJsonType; break;
+    case Kind::Geometry: object_type = ObGeometryType; break;
+    case Kind::Collection: object_type = ObCollectionSQLType; break;
+    case Kind::CollectionUnsupported:
+      ret = OB_NOT_SUPPORTED;
+      if (!type.parameter.empty()) {
+        LOG_USER_ERROR(OB_NOT_SUPPORTED, identifier.convert(syntax_text(type.parameter)));
+      }
+      break;
+    case Kind::CollectionVarcharLength:
+      ret = OB_ERR_TOO_LONG_COLUMN_LENGTH;
+      LOG_USER_ERROR(OB_ERR_TOO_LONG_COLUMN_LENGTH, "varchar", static_cast<int>(type.limit));
+      break;
+    case Kind::InvalidCollection:
       ret = OB_ERR_UNEXPECTED;
+      break;
+    case Kind::Other:
+      ret = OB_ERR_ILLEGAL_TYPE;
       break;
   }
   if (OB_SUCC(ret)) {
     data_type.set_obj_type(object_type);
     const auto &character = type.character;
-    if (!character.present) {
+    if (type.kind == Kind::Json || type.kind == Kind::Geometry || type.kind == Kind::Collection) {
+      data_type.set_length(0);
+      data_type.set_scale(type.scale);
+      if (type.kind == Kind::Json) {
+        data_type.set_charset_type(CHARSET_UTF8MB4);
+        data_type.set_collation_type(CS_TYPE_UTF8MB4_BIN);
+      } else {
+        data_type.set_charset_type(CHARSET_BINARY);
+        data_type.set_collation_type(type.kind == Kind::Geometry ? CS_TYPE_BINARY : CS_TYPE_INVALID);
+      }
+    } else if (!character.present) {
       data_type.set_precision(type.precision);
       data_type.set_scale(type.scale);
       data_type.set_zero_fill(type.zerofill);
@@ -4270,69 +4163,19 @@ int ObResolverUtils::apply_bound_column_type(const command::BoundColumnType &typ
 int ObResolverUtils::resolve_data_type(const peg::Node &type_node,
                                        const ObString &ident_name,
                                        ObDataType &data_type,
-                                       const bool is_for_pl_type,
-                                       const ObSessionNLSParams &nls_session_param,
-                                       const bool enable_decimal_int_type,
-                                       const bool enable_mysql_compatible_dates,
-                                       const bool convert_real_type_to_decimal /*false*/)
+                                       bool is_for_pl_type,
+                                       bool enable_decimal_int_type,
+                                       bool enable_mysql_compatible_dates,
+                                       bool convert_real_type_to_decimal,
+                                       ObGeoType *geometry_type)
 {
   const command::ColumnTypeOptions options{enable_decimal_int_type, convert_real_type_to_decimal,
                                             enable_mysql_compatible_dates, is_for_pl_type};
   const auto bound = command::bind_column_type(type_node, options);
-  if (bound.kind != command::ColumnTypeKind::Other) {
-    return apply_bound_column_type(bound, ident_name, data_type);
+  const int ret = apply_bound_column_type(bound, ident_name, data_type);
+  if (OB_SUCCESS == ret && geometry_type != nullptr) {
+    *geometry_type = static_cast<ObGeoType>(bound.geometry_subtype);
   }
-  int ret = OB_SUCCESS;
-  peg::TypeSyntax syntax;
-  if (OB_FAIL(resolve_type_syntax(type_node, syntax))) return ret;
-  const ObObjType object_type = type_object_type(syntax);
-  if (OB_UNLIKELY(!ob_is_valid_obj_type(object_type))) {
-    ret = OB_ERR_ILLEGAL_TYPE;
-  } else {
-  data_type.set_obj_type(object_type);
-  int32_t length = syntax.has_length ? std::min<uint64_t>(syntax.length, INT32_MAX)
-      : object_type == ObCharType ? 1 : 0;
-  const ObAccuracy &default_accuracy = ObAccuracy::DDL_DEFAULT_ACCURACY[object_type];
-
-  switch (data_type.get_type_class()) {
-    case ObRawTC:
-      data_type.set_length(length);
-      data_type.set_charset_type(CHARSET_BINARY);
-      data_type.set_collation_type(CS_TYPE_BINARY);
-      break;
-    case ObJsonTC:
-      if (OB_SUCC(ret)) {
-        data_type.set_length(length);
-        data_type.set_scale(default_accuracy.get_scale());
-        data_type.set_charset_type(CHARSET_UTF8MB4);
-        data_type.set_collation_type(CS_TYPE_UTF8MB4_BIN);
-      }
-      break;
-    case ObGeometryTC: {
-      data_type.set_length(length);
-      data_type.set_scale(default_accuracy.get_scale());
-      data_type.set_charset_type(CHARSET_BINARY);
-      data_type.set_collation_type(CS_TYPE_BINARY);
-      break;
-    }
-    case ObExtendTC:
-      // Extended type requires no additional datatype attributes here.
-      break;
-    case ObCollectionSQLTC: {
-      length = 0;
-      data_type.set_length(length);
-      data_type.set_scale(default_accuracy.get_scale());
-      data_type.set_charset_type(CHARSET_BINARY);
-      data_type.set_collation_type(CS_TYPE_INVALID);
-      break;
-    }
-    default:
-      ret = OB_ERR_ILLEGAL_TYPE;
-      SQL_RESV_LOG(WARN, "Unsupport data type of column definiton", K(ident_name), K(data_type), K(ret));
-      break;
-  }
-  }
-  LOG_DEBUG("resolve data type", K(ret), K(data_type), K(lbt()));
   return ret;
 }
 

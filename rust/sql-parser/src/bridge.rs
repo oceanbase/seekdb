@@ -1015,31 +1015,6 @@ pub(crate) mod ffi {
         StackLimit,
     }
 
-    enum DefaultForm {
-        Hidden,
-        Literal,
-        Timestamp,
-        Positive,
-        MinimumInteger,
-        UnsignedDecimal,
-        NegateValue,
-        NegateDecimal,
-        Expression,
-        ColumnReference,
-        Concatenation,
-        IllegalType,
-        QueryMembership,
-        Cast,
-        InvalidPoint,
-    }
-
-    struct DefaultExpression<'a> {
-        node: &'a Node,
-        form: DefaultForm,
-        literal_timestamp: bool,
-        timestamp_precision: u64,
-    }
-
     enum SearchOccurrence {
         Optional,
         Required,
@@ -1932,10 +1907,6 @@ pub(crate) mod ffi {
         marker: &'a [u8],
         target: &'a [u8],
     }
-    struct ColumnSkipIndexSyntax {
-        min_max: bool,
-        sum: bool,
-    }
 
     struct ColumnDefinition<'a> {
         name: &'a Node,
@@ -2044,8 +2015,6 @@ pub(crate) mod ffi {
         fn identifier_requires_quotes(input: &[u8]) -> bool;
         fn decode_binary_literal(text: &[u8], notation: BinaryNotation) -> Vec<u8>;
         fn index_column_has_direction(node: &Node) -> bool;
-        fn primary_key_has_comment(node: &Node) -> bool;
-        fn primary_key_comment(node: &Node) -> &Node;
         fn index_hints(node: &Node) -> &[Node];
         fn alter_table_options(node: &Node) -> &[Node];
         fn alter_index_name(node: &Node) -> &Node;
@@ -2116,12 +2085,9 @@ pub(crate) mod ffi {
         fn table_definition_query(node: &Node) -> &Node;
         fn table_definition_partition(node: &Node) -> &Node;
         unsafe fn column_definition<'a>(node: &'a Node) -> ColumnDefinition<'a>;
-        fn column_generation_expression(node: &Node) -> &Node;
         fn column_position_name(node: &Node) -> &Node;
         fn column_attribute_expression(attribute: &Node) -> &Node;
         fn column_attribute_text(attribute: &Node) -> &[u8];
-        fn column_srid(attribute: &Node) -> u64;
-        fn column_skip_index(attribute: &Node) -> ColumnSkipIndexSyntax;
         unsafe fn index_definition<'a>(node: &'a Node) -> IndexDefinition<'a>;
         fn index_definition_name(node: &Node) -> &Node;
         fn index_definition_table(node: &Node) -> &Node;
@@ -2130,7 +2096,6 @@ pub(crate) mod ffi {
         fn index_column_has_prefix(node: &Node) -> bool;
         fn index_column_prefix(node: &Node) -> u64;
         fn primary_key_columns(node: &Node) -> &[Node];
-        fn primary_key_method(node: &Node) -> IndexMethod;
         unsafe fn partition_element<'a>(node: &'a Node) -> PartitionElement<'a>;
         unsafe fn json_storage_definition<'a>(node: &'a Node) -> JsonStorageDefinition<'a>;
         fn table_option_value(node: &Node) -> &Node;
@@ -2273,12 +2238,6 @@ pub(crate) mod ffi {
         fn collation_name(expression: &Node) -> &[u8];
         fn scan_sql(sql: &[u8], options: ScanOptions) -> ScanResult;
         fn split_sql(sql: &[u8], mode: SqlMode, first_only: bool, bounds: StackBounds) -> StatementSplits;
-        unsafe fn default_expression<'a>(node: &'a Node) -> DefaultExpression<'a>;
-        unsafe fn default_literal<'a>(node: &'a Node) -> ExpressionLiteral<'a>;
-        type DefaultArguments<'a>;
-        unsafe fn default_arguments<'a>(node: &'a Node) -> Box<DefaultArguments<'a>>;
-        fn advance(self: &mut DefaultArguments<'_>) -> bool;
-        unsafe fn argument<'a>(self: &DefaultArguments<'a>) -> &'a Node;
         type SearchNode;
         type SearchTree;
         fn is_term(self: &SearchNode) -> bool;
@@ -2447,10 +2406,6 @@ pub(crate) mod ffi {
         fn cast_ignore(cast: &Node) -> bool;
         fn cast_array(cast: &Node) -> bool;
         unsafe fn type_syntax<'a>(target: &'a Node) -> TypeSyntax<'a>;
-        fn type_element(target: &Node) -> &Node;
-        fn type_key(target: &Node) -> &Node;
-        fn type_value(target: &Node) -> &Node;
-        fn type_members(target: &Node) -> &[Node];
         fn variable_name(expression: &Node) -> &str;
         fn variable_scope(expression: &Node) -> VariableScope;
         fn variable_assignment_value(expression: &Node) -> &Node;
@@ -2563,7 +2518,6 @@ use crate::access::{
 };
 use crate::load_data::{load_data_definition, load_format_option};
 use crate::select_into::query_into_kind;
-use crate::defaults::{default_expression, default_literal, default_arguments, DefaultArguments};
 use crate::fts::{parse_search_query, SearchNode, SearchTree};
 use crate::inspect::inspect_expression;
 use crate::scan::scan_sql;
@@ -2656,8 +2610,8 @@ use crate::expression::{
     logical_operands, membership_expressions, membership_query, membership_source, named_argument_name,
     named_argument_value, named_window_definition, named_window_name, parenthesized_expression,
     odbc_action, odbc_operand, placeholder_index, predicate_negated, predicate_subject,
-    quantified_comparison, quantified_query, type_element, type_key,
-    type_members, type_syntax, type_value,
+    quantified_comparison, quantified_query,
+    type_syntax,
     unary_operand, unary_operator, variable_assignment_value, variable_name,
     variable_scope, vector_metric, window_definition, window_frame, window_function,
     window_has_frame, window_has_reference, window_nth_origin, window_null_treatment, window_order,
@@ -2707,12 +2661,11 @@ use crate::ddl::{
     alter_partition_definition, alter_partition_exchange_name, alter_partition_exchange_table,
     alter_partition_names, alter_table_actions, alter_table_relation, alter_table_renamed_relation,
     column_attribute_expression, column_attribute_text, column_definition,
-    column_generation_expression, column_position_name, column_skip_index, column_srid,
+    column_position_name,
     database_name,
     index_column_expression, index_column_has_prefix, index_column_prefix, index_definition,
     index_definition_name, index_definition_partition, index_definition_table, index_option_global,
     partition_element, primary_key_columns,
-    primary_key_method,
     table_definition, table_definition_partition,
     table_definition_query,
     table_option_charset, table_option_engine_name, table_option_names,
@@ -2759,7 +2712,7 @@ use crate::lex::{decode_binary_literal, identifier_requires_quotes};
 use crate::embedded_sql::{embedded_sql_symbols, rewrite_embedded_sql};
 
 use crate::ddl::{
-    index_column_has_direction, index_hints, primary_key_comment, primary_key_has_comment,
+    index_column_has_direction, index_hints,
 };
 
 use crate::parameterize::{parameterize, classify_parameter_tokens, rewrite_parameter_sql, fold_parameter_in_lists, unchecked_parameter_types};
