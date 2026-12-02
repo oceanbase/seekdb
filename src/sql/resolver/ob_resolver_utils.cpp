@@ -4234,14 +4234,27 @@ int ObResolverUtils::apply_bound_column_type(const command::BoundColumnType &typ
       ret = OB_ERR_M_BIGGER_THAN_D;
       LOG_USER_ERROR(OB_ERR_M_BIGGER_THAN_D, identifier.convert(ident_name));
       break;
+    case Kind::Json: object_type = ObJsonType; break;
+    case Kind::Geometry: object_type = ObGeometryType; break;
+    case Kind::Collection: object_type = ObCollectionSQLType; break;
     case Kind::Other:
-      ret = OB_ERR_UNEXPECTED;
+      ret = OB_ERR_ILLEGAL_TYPE;
       break;
   }
   if (OB_SUCC(ret)) {
     data_type.set_obj_type(object_type);
     const auto &character = type.character;
-    if (!character.present) {
+    if (type.kind == Kind::Json || type.kind == Kind::Geometry || type.kind == Kind::Collection) {
+      data_type.set_length(0);
+      data_type.set_scale(type.scale);
+      if (type.kind == Kind::Json) {
+        data_type.set_charset_type(CHARSET_UTF8MB4);
+        data_type.set_collation_type(CS_TYPE_UTF8MB4_BIN);
+      } else {
+        data_type.set_charset_type(CHARSET_BINARY);
+        data_type.set_collation_type(type.kind == Kind::Geometry ? CS_TYPE_BINARY : CS_TYPE_INVALID);
+      }
+    } else if (!character.present) {
       data_type.set_precision(type.precision);
       data_type.set_scale(type.scale);
       data_type.set_zero_fill(type.zerofill);
@@ -4283,69 +4296,19 @@ int ObResolverUtils::apply_bound_column_type(const command::BoundColumnType &typ
 int ObResolverUtils::resolve_data_type(const peg::Node &type_node,
                                        const ObString &ident_name,
                                        ObDataType &data_type,
-                                       const bool is_for_pl_type,
-                                       const ObSessionNLSParams &nls_session_param,
-                                       const bool enable_decimal_int_type,
-                                       const bool enable_mysql_compatible_dates,
-                                       const bool convert_real_type_to_decimal /*false*/)
+                                       bool is_for_pl_type,
+                                       bool enable_decimal_int_type,
+                                       bool enable_mysql_compatible_dates,
+                                       bool convert_real_type_to_decimal,
+                                       ObGeoType *geometry_type)
 {
   const command::ColumnTypeOptions options{enable_decimal_int_type, convert_real_type_to_decimal,
                                             enable_mysql_compatible_dates, is_for_pl_type};
   const auto bound = command::bind_column_type(type_node, options);
-  if (bound.kind != command::ColumnTypeKind::Other) {
-    return apply_bound_column_type(bound, ident_name, data_type);
+  const int ret = apply_bound_column_type(bound, ident_name, data_type);
+  if (OB_SUCCESS == ret && geometry_type != nullptr) {
+    *geometry_type = static_cast<ObGeoType>(bound.geometry_subtype);
   }
-  int ret = OB_SUCCESS;
-  peg::TypeSyntax syntax;
-  if (OB_FAIL(resolve_type_syntax(type_node, syntax))) return ret;
-  const ObObjType object_type = type_object_type(syntax);
-  if (OB_UNLIKELY(!ob_is_valid_obj_type(object_type))) {
-    ret = OB_ERR_ILLEGAL_TYPE;
-  } else {
-  data_type.set_obj_type(object_type);
-  int32_t length = syntax.has_length ? std::min<uint64_t>(syntax.length, INT32_MAX)
-      : object_type == ObCharType ? 1 : 0;
-  const ObAccuracy &default_accuracy = ObAccuracy::DDL_DEFAULT_ACCURACY[object_type];
-
-  switch (data_type.get_type_class()) {
-    case ObRawTC:
-      data_type.set_length(length);
-      data_type.set_charset_type(CHARSET_BINARY);
-      data_type.set_collation_type(CS_TYPE_BINARY);
-      break;
-    case ObJsonTC:
-      if (OB_SUCC(ret)) {
-        data_type.set_length(length);
-        data_type.set_scale(default_accuracy.get_scale());
-        data_type.set_charset_type(CHARSET_UTF8MB4);
-        data_type.set_collation_type(CS_TYPE_UTF8MB4_BIN);
-      }
-      break;
-    case ObGeometryTC: {
-      data_type.set_length(length);
-      data_type.set_scale(default_accuracy.get_scale());
-      data_type.set_charset_type(CHARSET_BINARY);
-      data_type.set_collation_type(CS_TYPE_BINARY);
-      break;
-    }
-    case ObExtendTC:
-      // Extended type requires no additional datatype attributes here.
-      break;
-    case ObCollectionSQLTC: {
-      length = 0;
-      data_type.set_length(length);
-      data_type.set_scale(default_accuracy.get_scale());
-      data_type.set_charset_type(CHARSET_BINARY);
-      data_type.set_collation_type(CS_TYPE_INVALID);
-      break;
-    }
-    default:
-      ret = OB_ERR_ILLEGAL_TYPE;
-      SQL_RESV_LOG(WARN, "Unsupport data type of column definiton", K(ident_name), K(data_type), K(ret));
-      break;
-  }
-  }
-  LOG_DEBUG("resolve data type", K(ret), K(data_type), K(lbt()));
   return ret;
 }
 

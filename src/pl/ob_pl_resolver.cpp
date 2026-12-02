@@ -813,7 +813,6 @@ int ObPLResolver::resolve_sp_scalar_type(ObIAllocator &allocator,
                                       ident_name,
                                       scalar_data_type,
                                       true,
-                                      session_info.get_session_nls_params(),
                                       false, // TODO
                                       enable_mysql_compatible_dates,
                                       convert_real_to_decimal))) {

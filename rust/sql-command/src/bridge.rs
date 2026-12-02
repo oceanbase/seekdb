@@ -228,6 +228,9 @@ mod ffi {
         LongText,
         Enum,
         Set,
+        Json,
+        Geometry,
+        Collection,
         CharacterLengthTooLarge,
         InvalidParameter,
         DisplayWidthTooLarge,
@@ -272,6 +275,7 @@ mod ffi {
         zerofill: bool,
         parameter: &'a [u8],
         character: CharacterTypeInput<'a>,
+        geometry_subtype: u8,
     }
     enum ColumnNullability {
         Pending,
@@ -6749,6 +6753,7 @@ impl<'a> ffi::BoundColumnType<'a> {
             limit: 0,
             zerofill: false,
             parameter: &[],
+            geometry_subtype: 0,
             character: ffi::CharacterTypeInput {
                 present: false,
                 set_length: false,
@@ -6857,6 +6862,13 @@ impl<'a> ffi::BoundColumnType<'a> {
                 },
                 ..Self::other()
             },
+            ColumnType::Json => Self { kind: Kind::Json, ..Self::other() },
+            ColumnType::Geometry(subtype) => Self {
+                kind: Kind::Geometry,
+                geometry_subtype: subtype.repr,
+                ..Self::other()
+            },
+            ColumnType::Collection => Self { kind: Kind::Collection, ..Self::other() },
         }
     }
 

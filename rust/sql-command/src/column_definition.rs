@@ -14,7 +14,7 @@
 
 use sql_decimal::{DecimalType, DeclarationError};
 use sql_parser::{
-    bind_integer_declaration, type_parameter_integer_part, IntegerDeclarationError, Node, NodeKind,
+    bind_integer_declaration, type_parameter_integer_part, GeometryType, IntegerDeclarationError, Node, NodeKind,
     TypeName, TypeSyntax,
 };
 use sql_types::{IntegerType, IntegerWidth};
@@ -106,6 +106,9 @@ pub enum ColumnType<'a> {
     Temporal(TemporalColumnType),
     Bit(i16),
     Character(CharacterColumnType<'a>),
+    Json,
+    Geometry(GeometryType),
+    Collection,
 }
 
 pub use sql_parser::INTEGER_DISPLAY_WIDTH_LIMIT as DISPLAY_WIDTH_LIMIT;
@@ -320,6 +323,15 @@ impl<'a> ColumnType<'a> {
                 temporal_type(&syntax, options.mysql_compatible_dates).map(|ty| Some(Self::Temporal(ty)))
             }
             TypeName::Bit => bit_width(&syntax).map(|width| Some(Self::Bit(width))),
+            TypeName::Json => Ok(Some(Self::Json)),
+            TypeName::Geometry => Ok(Some(Self::Geometry(syntax.geometry))),
+            TypeName::Array | TypeName::Vector | TypeName::Map | TypeName::SparseVector => {
+                // An overflowing vector dimension used to fail before its nested storage descriptor is built.
+                for parameter in syntax.parameters {
+                    type_parameter_integer_part(parameter)?;
+                }
+                Ok(Some(Self::Collection))
+            }
             _ => match IntegerColumnType::from_syntax(&syntax)? {
                 Some(ty) => Ok(Some(Self::Integer(ty))),
                 None => character_type(&syntax, options.for_pl).map(|ty| ty.map(Self::Character)),
@@ -456,8 +468,12 @@ impl<'a> ColumnDeclaration<'a> {
                 .map(Node::as_text),
             _ => None,
         };
+        let simple_scalar = matches!(&ty, Some(
+            ColumnType::Integer(_) | ColumnType::Decimal(_) | ColumnType::Floating(_)
+            | ColumnType::Temporal(_) | ColumnType::Bit(_)
+        ));
         let nullability =
-            if ty.is_some() && !matches!(ty, Some(ColumnType::Character(_))) && definition.generation == sql_parser::ColumnGeneration::None {
+            if simple_scalar && definition.generation == sql_parser::ColumnGeneration::None {
                 bind_nullability(name, definition.attributes)?
             } else {
                 None

@@ -1322,7 +1322,7 @@ int ObDDLResolver::resolve_column_definition(ObColumnSchemaV2 &column,
     ret = OB_ERR_COLUMN_DEFINITION_AMBIGUOUS;
     const ObString name = column.get_column_name_str();
     LOG_USER_ERROR(OB_ERR_COLUMN_DEFINITION_AMBIGUOUS, name.length(), name.ptr());
-  } else if (bound.ty.kind != command::ColumnTypeKind::Other) {
+  } else {
     ret = ObResolverUtils::apply_bound_column_type(bound.ty, column.get_column_name_str(), data_type);
   }
 
@@ -1343,14 +1343,7 @@ int ObDDLResolver::resolve_column_definition(ObColumnSchemaV2 &column,
   }
   const auto definition = peg::column_definition(node);
   const peg::Node *type_node = &definition.data_type;
-  const bool needs_legacy_type = bound.ty.kind == command::ColumnTypeKind::Other;
-  if (needs_legacy_type) {
-    ret = ObResolverUtils::resolve_data_type(*type_node, column.get_column_name_str(), data_type, false,
-        session_info_->get_session_nls_params(), enable_decimalint_type,
-        enable_mysql_compatible_dates, convert_real_to_decimal);
-  }
   if (OB_SUCC(ret)) {
-    const auto type_syntax = needs_legacy_type ? peg::type_syntax(*type_node) : peg::TypeSyntax{};
     if (bound.has_collation_override) {
       const ObString name(syntax_text(bound.collation_override));
       const ObCollationType collation = ObCharset::collation_type(name);
@@ -1399,7 +1392,7 @@ int ObDDLResolver::resolve_column_definition(ObColumnSchemaV2 &column,
       if (OB_FAIL(resolve_enum_or_set_column(type_node, column))) {
       }
     }
-    if (OB_SUCC(ret) && column.is_geometry() && OB_FAIL(column.set_geo_type(static_cast<int32_t>(type_syntax.geometry)))) {
+    if (OB_SUCC(ret) && column.is_geometry() && OB_FAIL(column.set_geo_type(static_cast<int32_t>(bound.ty.geometry_subtype)))) {
       SQL_RESV_LOG(WARN, "fail to set geometry sub type", K(ret), K(column));
     }
 

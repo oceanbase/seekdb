@@ -405,10 +405,10 @@ public:
                                const common::ObString &ident_name,
                                common::ObDataType &data_type,
                                const bool is_for_pl_type,
-                               const ObSessionNLSParams &nls_session_param,
                                const bool enable_decimal_int_type,
                                const bool enable_mysql_compatible_dates,
-                               const bool convert_real_type_to_decimal = false);
+                               const bool convert_real_type_to_decimal = false,
+                               common::ObGeoType *geometry_type = nullptr);
 
   static int resolve_timestamp_node(const bool is_set_null,
                                     const bool is_set_default,
