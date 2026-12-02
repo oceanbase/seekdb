@@ -92,6 +92,11 @@ struct NativeCall
     int64_t expression_;
     size_t row_slot_;
   };
+  struct SessionInput
+  {
+    int64_t argument_;
+    int64_t expression_;
+  };
 
   uint64_t package_id_;
   uint64_t routine_id_;
@@ -99,6 +104,7 @@ struct NativeCall
   std::vector<SqlArgument> sql_arguments_;
   std::vector<size_t> sql_input_slots_;
   int deferred_error_ = OB_SUCCESS;
+  std::vector<SessionInput> session_inputs_ = {};
 };
 
 struct NativeInterface

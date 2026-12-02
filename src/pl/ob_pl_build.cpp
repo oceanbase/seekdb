@@ -531,6 +531,10 @@ int ObPLBuilder::compile(
   LOG_INFO(">>>>>>>>Resolve Time: ", K(routine.get_routine_id()), K(routine.get_routine_name()), K(resolve_end - parse_end));
   //Step 4: Code Generator
   if (OB_SUCC(ret) && native_body) {
+    if (func_ast.get_expr_count() != 0) {
+      OZ (pl_prepare_expressions(func_ast, func));
+      OZ (pl_finalize_expressions(session_info_, schema_guard_, func_ast, func));
+    }
     OZ (func.set_variables(func_ast.get_symbol_table()));
     OX (func.set_ret_type(func_ast.get_ret_type()));
     OZ (func.add_members(func_ast.get_flag()));

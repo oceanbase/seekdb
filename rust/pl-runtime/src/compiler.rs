@@ -166,9 +166,19 @@ pub enum ProcedureLookup {
 }
 
 pub enum ProcedureCall {
-    Invoke { procedure: ProcedureVersion, output_arguments: Vec<usize> },
+    Invoke {
+        procedure: ProcedureVersion,
+        output_arguments: Vec<usize>,
+        user_arguments: Vec<UserVariableArgument>,
+    },
     Missing,
     WrongArity(ProcedureVersion),
+}
+
+pub struct UserVariableArgument {
+    pub index: usize,
+    pub name: Vec<u8>,
+    pub mode: ProcedureMode,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -634,19 +644,27 @@ impl<'a> CaseStatement<'a> {
 
 struct CallArgument<'a> {
     name: Option<&'a [u8]>,
-    input: Input<'a>,
+    operand: CallOperand<'a>,
+}
+
+enum CallOperand<'a> {
+    Scalar(Input<'a>),
+    UserVariable(&'a [u8]),
 }
 
 impl<'a> CallArgument<'a> {
     fn decode(argument: &'a Node) -> Option<Self> {
-        if argument.kind() == NodeKind::PlNamedArgument {
-            Some(Self {
-                name: Some(identifier(named_argument_name(argument))?),
-                input: Input::decode(named_argument_value(argument))?,
-            })
+        let (name, value) = if argument.kind() == NodeKind::PlNamedArgument {
+            (Some(identifier(named_argument_name(argument))?), named_argument_value(argument))
         } else {
-            Some(Self { name: None, input: Input::decode(argument)? })
-        }
+            (None, argument)
+        };
+        let operand = if matches!(value.kind(), NodeKind::UserVariable | NodeKind::GetUserVariable) {
+            CallOperand::UserVariable(host_variable_name(value, SettingScope::User)?)
+        } else {
+            CallOperand::Scalar(Input::decode(value)?)
+        };
+        Some(Self { name, operand })
     }
 }
 
@@ -743,15 +761,16 @@ impl<'a> Assignment<'a> {
             NodeKind::SystemVariable => SettingScope::Session,
             _ => return Some(Self::Unqualified { name: identifier(target)?, value }),
         };
-        let name = variable_name(target).as_bytes();
-        if name.is_empty() || !name.iter().all(|byte| byte.is_ascii_alphanumeric()
-            || matches!(byte, b'_' | b'$')
-            || (scope == SettingScope::User && *byte == b'.'))
-        {
-            return None;
-        }
+        let name = host_variable_name(target, scope)?;
         Some(Self::Setting { name, scope, value })
     }
+}
+
+fn host_variable_name(target: &Node, scope: SettingScope) -> Option<&[u8]> {
+    let name = variable_name(target).as_bytes();
+    (!name.is_empty() && name.iter().all(|byte| byte.is_ascii_alphanumeric()
+        || matches!(byte, b'_' | b'$')
+        || (scope == SettingScope::User && *byte == b'.'))).then_some(name)
 }
 
 struct Block<'a> {
@@ -3442,7 +3461,10 @@ impl<'a> Binder<'a> {
         if matches!(lookup, ProcedureLookup::Unsupported) {
             return Err(CompileError::Unsupported);
         }
-        let actual_types = arguments.iter().map(|argument| self.scalar_argument_type(&argument.input))
+        let actual_types = arguments.iter().map(|argument| match &argument.operand {
+            CallOperand::Scalar(input) => self.scalar_argument_type(input).map(Some),
+            CallOperand::UserVariable(_) => Ok(None),
+        })
             .collect::<Result<Vec<_>, _>>()?;
         let mut inputs = Vec::new();
         let mut bindings = Vec::new();
@@ -3459,9 +3481,21 @@ impl<'a> Binder<'a> {
                     }
                     CallAssociation::Matched(actuals) => {
                         let mut output_arguments = Vec::new();
+                        let mut user_arguments = Vec::new();
                         let mut clear_diagnostics = false;
                         for (index, (actual, formal)) in actuals.into_iter().zip(parameters).enumerate() {
-                            let argument = &arguments[actual].input;
+                            let argument = match &arguments[actual].operand {
+                                CallOperand::Scalar(argument) => argument,
+                                CallOperand::UserVariable(name) => {
+                                    // The SQL host reads the variable using the expression type bound at compile time.
+                                    user_arguments.push(UserVariableArgument {
+                                        index, name: name.to_vec(), mode: formal.mode,
+                                    });
+                                    inputs.push(formal.ty);
+                                    bindings.push(self.emit_expression(Expr::Constant(Value::Null)));
+                                    continue;
+                                }
+                            };
                             if formal.mode != ProcedureMode::In {
                                 let Input::Variable(name) = argument else {
                                     return Err(CompileError::Unsupported);
@@ -3475,17 +3509,22 @@ impl<'a> Binder<'a> {
                                 inputs.push(formal.ty);
                                 bindings.push(self.emit_expression(Expr::Constant(Value::Null)));
                             } else {
-                                let ty = actual_types[actual];
+                                let ty = actual_types[actual].ok_or(CompileError::InvalidProgram)?;
                                 inputs.push(ty);
                                 clear_diagnostics |= !matches!(argument,
                                     Input::Variable(_) | Input::Literal(_) | Input::Integer(_) | Input::String(..));
                                 bindings.push(self.bind_input(argument, Some(ty))?);
                             }
                         }
+                        // Host operands can fail or warn while evaluating a cached SQL type.
+                        // Keep mixed evaluation on the existing ordered path when a scalar can do the same.
+                        if clear_diagnostics && !user_arguments.is_empty() {
+                            return Err(CompileError::Unsupported);
+                        }
                         if clear_diagnostics {
                             self.instructions.push(Instruction::ClearDiagnostics);
                         }
-                        ProcedureCall::Invoke { procedure, output_arguments }
+                        ProcedureCall::Invoke { procedure, output_arguments, user_arguments }
                     }
                 }
             }
