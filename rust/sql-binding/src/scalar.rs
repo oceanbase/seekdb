@@ -35,6 +35,47 @@ use crate::{
 const UTF8MB4_BIN_COLLATION: u16 = 46;
 pub(crate) const MAX_EXPRESSION_DEPTH: usize = 64;
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum CastOutput {
+    Known(ColumnType),
+    Deferred { collation: u16 },
+}
+
+impl CastOutput {
+    pub(crate) fn collation(self) -> u16 {
+        match self {
+            Self::Known(ty) => ty.collation,
+            Self::Deferred { collation } => collation,
+        }
+    }
+
+    fn scalar_type(self) -> Option<ColumnType> {
+        match self {
+            Self::Known(ty) => Some(ty),
+            Self::Deferred { .. } => None,
+        }
+    }
+}
+
+pub(crate) fn cast_target_collation(
+    target: CastTarget,
+    charset: &[u8],
+    context: QueryContext<'_>,
+    catalog: &impl crate::CatalogSnapshot,
+) -> Option<u16> {
+    match target {
+        CastTarget::Json => Some(UTF8MB4_BIN_COLLATION),
+        CastTarget::String { kind: StringCastKind::Char, .. } => {
+            if charset.is_empty() {
+                Some(context.cast_default_collation)
+            } else {
+                catalog.charset_collation(charset)
+            }
+        }
+        _ => Some(BINARY_COLLATION),
+    }
+}
+
 pub(crate) enum OperandInput<'sql> {
     Column(&'sql [Node]),
     InsertedColumn(&'sql [Node]),
@@ -373,7 +414,9 @@ impl<'sql> OperandInput<'sql> {
                     return Ok(None);
                 }
                 let nullable = || value.scalar_type().is_none_or(|ty| ty.nullable);
-                let mut collation = BINARY_COLLATION;
+                let Some(collation) = cast_target_collation(*target, charset, context, parameters) else {
+                    return Ok(None);
+                };
                 let mut length_in_characters = false;
                 let (scalar, precision, scale, length, nullable) = match *target {
                     CastTarget::Integer(integer) => {
@@ -399,23 +442,13 @@ impl<'sql> OperandInput<'sql> {
                     }
                     CastTarget::Double => (ScalarType::Float64, -1, -1, 0, nullable()),
                     CastTarget::Json => {
-                        collation = UTF8MB4_BIN_COLLATION;
                         let Some((length, characters)) = inferred_string_cast_length(&value, collation, context) else {
                             return Ok(None);
                         };
                         length_in_characters = characters;
                         (ScalarType::Json, -1, -1, length, nullable())
                     }
-                    CastTarget::String { length, kind } => {
-                        collation = if kind != StringCastKind::Char {
-                            BINARY_COLLATION
-                        } else if charset.is_empty() {
-                            context.cast_default_collation
-                        } else if let Some(collation) = parameters.charset_collation(charset) {
-                            collation
-                        } else {
-                            return Ok(None);
-                        };
+                    CastTarget::String { length, .. } => {
                         let (scalar, length) = if length > 0 {
                             string_cast_type(length, collation)
                         } else {
@@ -442,7 +475,7 @@ impl<'sql> OperandInput<'sql> {
                 Expression::Cast {
                     value: Box::new(value),
                     target: *target,
-                    ty: ColumnType {
+                    output: CastOutput::Known(ColumnType {
                         scalar,
                         nullable,
                         precision,
@@ -450,7 +483,7 @@ impl<'sql> OperandInput<'sql> {
                         length,
                         length_in_characters,
                         collation,
-                    },
+                    }),
                 }
             }
             Self::Subquery(query) => {
@@ -581,7 +614,8 @@ impl Expression {
                 length, precision, ..
             } => (ScalarType::Integer(Unsigned(Bits64)), *length, *precision),
             Self::Arithmetic(expression) => return expression.ty,
-            Self::Cast { ty, .. } | Self::Bitwise { ty, .. } => return Some(*ty),
+            Self::Cast { output, .. } => return output.scalar_type(),
+            Self::Bitwise { ty, .. } => return Some(*ty),
             Self::Case(case) => return case.ty,
             Self::Literal(literal) => return Some(literal.ty),
             Self::TemporalLiteral(literal) => return Some(literal.ty()),

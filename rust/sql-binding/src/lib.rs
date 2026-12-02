@@ -77,6 +77,7 @@ pub use parameters::{
 use predicate::Conditions;
 pub use predicate::{Comparison, LogicalOperator, Predicate};
 use scalar::OperandInput;
+pub use scalar::CastOutput;
 pub use set::{BoundSet, SetInput};
 use sources::{BoundFrom, SourceInput};
 pub use sources::{Source, SourceId, Sources};
@@ -273,7 +274,7 @@ pub enum Expression {
     Cast {
         value: Box<Expression>,
         target: CastTarget,
-        ty: ColumnType,
+        output: CastOutput,
     },
     Case(Box<BoundCase>),
     Aggregate(Box<Aggregate>),

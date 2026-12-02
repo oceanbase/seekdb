@@ -1563,7 +1563,6 @@ struct BoundExpressions {
   int lower_window(const binding::WindowBinding &window, ObRawExpr *&expr);
   int share(ObRawExpr *&expr);
   int lower_operation(const binding::OperationBinding &operation, ObRawExpr *&expr);
-  int lower_cast(const binding::OperationBinding &operation, ObRawExpr *&expr);
   int lower_case(const binding::OperationBinding &operation, ObItemType type, ObRawExpr *&expr);
   int lower_aggregate(const binding::OperationBinding &operation, ObItemType type, ObRawExpr *&expr);
   int create_aggregate(ObItemType type, size_t first, size_t count,
@@ -2020,6 +2019,61 @@ int BoundExpressions::lower_operands(const binding::OperationBinding &operation,
   return ret;
 }
 
+template <typename LowerValue>
+static int lower_scalar_cast(const OperationBinding &operation, ObResolverParams &params,
+                             LowerValue lower_value, ObRawExpr *&expr)
+{
+  using Kind = binding::OperationKind;
+  int ret = OB_SUCCESS;
+  ObObjType type = ObMaxType;
+  switch (operation.kind) {
+    case Kind::CastSigned: type = ObIntType; break;
+    case Kind::CastUnsigned: type = ObUInt64Type; break;
+    case Kind::CastDecimal: type = ObNumberType; break;
+    case Kind::CastDate: type = ObDateType; break;
+    case Kind::CastDateTime: type = ObDateTimeType; break;
+    case Kind::CastTime: type = ObTimeType; break;
+    case Kind::CastYear: type = ObYearType; break;
+    case Kind::CastFloat: type = ObFloatType; break;
+    case Kind::CastDouble: type = ObDoubleType; break;
+    case Kind::CastString: type = ObCharType; break;
+    case Kind::CastBinaryOperator: type = ObVarcharType; break;
+    case Kind::CastJson: type = ObJsonType; break;
+    default: ret = OB_ERR_UNEXPECTED; break;
+  }
+  ObRawExpr *value = nullptr;
+  ObConstRawExpr *descriptor = nullptr;
+  ObSysFunRawExpr *cast = nullptr;
+  ObCollationType collation = CS_TYPE_INVALID;
+  const bool string_target = operation.kind == Kind::CastString || operation.kind == Kind::CastBinaryOperator;
+  if (string_target) {
+    collation = static_cast<ObCollationType>(operation.cast_collation);
+  } else if (params.is_in_sys_view_) {
+    collation = ObCharset::get_system_collation();
+  } else {
+    OZ(params.session_info_->get_collation_connection(collation));
+  }
+  ObRawExprResType target;
+  target.set_type(type);
+  target.set_collation_type(collation);
+  const CastTypeDescriptor accuracy(static_cast<int64_t>(uint64_t{operation.cast_accuracy} << 32));
+  if (string_target) {
+    target.set_length(accuracy.length());
+  } else {
+    target.set_precision(accuracy.precision());
+    target.set_scale(accuracy.scale());
+  }
+  OZ(lower_value(operation.left, value));
+  OZ(ObRawExprUtils::create_type_expr(*params.expr_factory_, descriptor, target));
+  OZ(params.expr_factory_->create_raw_expr(T_FUN_SYS_CAST, cast));
+  OX(cast->set_func_name(ObString::make_string("cast")));
+  OX(cast->set_cast_mode(CM_EXPLICIT_CAST));
+  OZ(cast->set_param_exprs(value, descriptor));
+  OZ(cast->check_param_num());
+  OX(expr = cast);
+  return ret;
+}
+
 int BoundExpressions::lower_operation(const binding::OperationBinding &operation, ObRawExpr *&expr)
 {
   using Kind = binding::OperationKind;
@@ -2030,7 +2084,10 @@ int BoundExpressions::lower_operation(const binding::OperationBinding &operation
   const Kind kind = operation.kind;
   const ObItemType type = bound_operation_type(kind);
   if (type == T_FUN_SYS_CAST) {
-    OZ(lower_cast(operation, expr));
+    OZ(lower_scalar_cast(operation, params,
+        [this](const ExpressionBinding &value, ObRawExpr *&result) {
+          return lower(value, result);
+        }, expr));
   } else if (kind == Kind::Case || kind == Kind::ArgumentCase) {
     OZ(lower_case(operation, type, expr));
   } else if (IS_AGGR_FUN(type)) {
@@ -2096,13 +2153,21 @@ static int lower_load_value(const ExpressionBinding &value, const LoadValueBindi
   if (OB_SUCC(ret)) {
     const auto &operation = program.operations[value.relation];
     const ObItemType type = bound_operation_type(operation.kind);
-    CK(type != T_INVALID);
-    ObRawExpr *left = nullptr;
-    ObRawExpr *right = nullptr;
-    OZ(lower_load_value(operation.left, program, params, left));
-    OZ(lower_load_value(operation.right, program, params, right));
-    OZ(ObRawExprUtils::build_common_binary_op_expr(
-        *params.expr_factory_, type, left, right, expression));
+    const auto lower_value = [&program, &params](const ExpressionBinding &operand,
+                                                 ObRawExpr *&result) {
+      return lower_load_value(operand, program, params, result);
+    };
+    if (type == T_FUN_SYS_CAST) {
+      OZ(lower_scalar_cast(operation, params, lower_value, expression));
+    } else {
+      CK(type != T_INVALID);
+      ObRawExpr *left = nullptr;
+      ObRawExpr *right = nullptr;
+      OZ(lower_value(operation.left, left));
+      OZ(lower_value(operation.right, right));
+      OZ(ObRawExprUtils::build_common_binary_op_expr(
+          *params.expr_factory_, type, left, right, expression));
+    }
   }
   return ret;
 }
@@ -2131,59 +2196,6 @@ int try_lower_load_value(const peg::Node &syntax, ObResolverParams &params,
           : report_error(value.diagnostic);
     }
   }
-  return ret;
-}
-
-int BoundExpressions::lower_cast(const binding::OperationBinding &operation, ObRawExpr *&expr)
-{
-  using Kind = binding::OperationKind;
-  int ret = OB_SUCCESS;
-  ObObjType type = ObMaxType;
-  switch (operation.kind) {
-    case Kind::CastSigned: type = ObIntType; break;
-    case Kind::CastUnsigned: type = ObUInt64Type; break;
-    case Kind::CastDecimal: type = ObNumberType; break;
-    case Kind::CastDate: type = ObDateType; break;
-    case Kind::CastDateTime: type = ObDateTimeType; break;
-    case Kind::CastTime: type = ObTimeType; break;
-    case Kind::CastYear: type = ObYearType; break;
-    case Kind::CastFloat: type = ObFloatType; break;
-    case Kind::CastDouble: type = ObDoubleType; break;
-    case Kind::CastString: type = ObCharType; break;
-    case Kind::CastBinaryOperator: type = ObVarcharType; break;
-    case Kind::CastJson: type = ObJsonType; break;
-    default: ret = OB_ERR_UNEXPECTED; break;
-  }
-  ObRawExpr *value = nullptr;
-  ObConstRawExpr *descriptor = nullptr;
-  ObSysFunRawExpr *cast = nullptr;
-  ObCollationType collation = CS_TYPE_INVALID;
-  const bool string_target = operation.kind == Kind::CastString || operation.kind == Kind::CastBinaryOperator;
-  if (string_target) {
-    collation = static_cast<ObCollationType>(operation.cast_collation);
-  } else if (params.is_in_sys_view_) {
-    collation = ObCharset::get_system_collation();
-  } else {
-    OZ(params.session_info_->get_collation_connection(collation));
-  }
-  ObRawExprResType target;
-  target.set_type(type);
-  target.set_collation_type(collation);
-  const CastTypeDescriptor accuracy(static_cast<int64_t>(uint64_t{operation.cast_accuracy} << 32));
-  if (string_target) {
-    target.set_length(accuracy.length());
-  } else {
-    target.set_precision(accuracy.precision());
-    target.set_scale(accuracy.scale());
-  }
-  OZ(lower(operation.left, value));
-  OZ(ObRawExprUtils::create_type_expr(*params.expr_factory_, descriptor, target));
-  OZ(params.expr_factory_->create_raw_expr(T_FUN_SYS_CAST, cast));
-  OX(cast->set_func_name(ObString::make_string("cast")));
-  OX(cast->set_cast_mode(CM_EXPLICIT_CAST));
-  OZ(cast->set_param_exprs(value, descriptor));
-  OZ(cast->check_param_num());
-  OX(expr = cast);
   return ret;
 }
 

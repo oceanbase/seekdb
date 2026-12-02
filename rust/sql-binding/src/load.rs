@@ -17,8 +17,9 @@ use std::{borrow::Cow, collections::HashSet};
 use sql_parser::{Node, NodeKind};
 
 use crate::{
-    scalar::MAX_EXPRESSION_DEPTH, Arithmetic, ArithmeticOperator, BindError, CatalogSnapshot,
-    ColumnScope, Expression, Namespace, OperandInput, ParameterFacts, QueryContext,
+    scalar::{cast_target_collation, MAX_EXPRESSION_DEPTH},
+    Arithmetic, ArithmeticOperator, BindError, CastOutput, CatalogSnapshot, ColumnScope,
+    Expression, Namespace, OperandInput, ParameterFacts, QueryContext,
 };
 
 /// Binds SET values before the load executor supplies the file column types.
@@ -42,6 +43,20 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
     }
     if let Some(name) = input.user_variable_reference() {
         return Ok(Some(Expression::UserVariable(name.to_vec())));
+    }
+    if let Some(cast) = input.scalar_cast() {
+        let Some(value) = bind_set_value(cast.value, context, catalog, depth + 1)? else {
+            return Ok(None);
+        };
+        let Some(collation) = cast_target_collation(cast.target, cast.charset, context, catalog)
+        else {
+            return Ok(None);
+        };
+        return Ok(Some(Expression::Cast {
+            value: Box::new(value),
+            target: cast.target,
+            output: CastOutput::Deferred { collation },
+        }));
     }
     if let Some((operator, left, right)) = input.binary_expression() {
         let Some(operator) = ArithmeticOperator::from_syntax(operator) else {
