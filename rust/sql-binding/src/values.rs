@@ -86,8 +86,13 @@ pub(crate) fn bind_integer_table<'sql, C: crate::BindingCatalog>(
                     id: index as u64, name: format!("column_{index}").into_bytes(),
                     visibility: ColumnVisibility::Visible, not_null_for_read: !ty.nullable, generated: false, ty,
                 });
-            } else if columns[index].ty != ty {
-                return Ok(None);
+            } else {
+                let output = &mut columns[index].ty;
+                if ty != (crate::ColumnType { precision: ty.precision, length: ty.length, ..*output }) {
+                    return Ok(None);
+                }
+                output.precision = output.precision.max(ty.precision);
+                output.length = output.length.max(ty.length);
             }
             cells.push(value);
         }

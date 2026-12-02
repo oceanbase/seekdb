@@ -3153,8 +3153,9 @@ int ObDMLResolver::lower_bound_values_table(const binding::ValuesTableBinding &s
   ObValuesTableDef *table = nullptr;
   const size_t width = source.column_precisions.size();
   CK(width > 0, source.cells.size() >= width);
-  OX(item = stmt.create_table_item(*allocator_));
-  CK(OB_NOT_NULL(item));
+  if (OB_SUCC(ret) && OB_ISNULL(item = stmt.create_table_item(*allocator_))) {
+    ret = OB_ALLOCATE_MEMORY_FAILED;
+  }
   OZ(stmt.generate_values_table_name(*allocator_, item->table_name_));
   if (OB_SUCC(ret)) {
     void *buffer = allocator_->alloc(sizeof(ObValuesTableDef));

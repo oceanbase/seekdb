@@ -506,6 +506,19 @@ fn values_query_exposes_integer_rows_and_ordinal_column_names() {
 }
 
 #[test]
+fn values_rows_with_different_literal_widths_bind_named_and_positional_sort_keys() {
+    let sql = b"VALUES ROW(2,100),ROW(19,1),ROW(3,6) ORDER BY column_1,1 DESC LIMIT 1";
+    let parsed = parse_query(sql);
+    let query = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+        .unwrap().expect("ordered VALUES binds");
+    assert_eq!(query.projection.len(), 2);
+    assert!(query.projection.iter().all(|output| output.expression.scalar_type().unwrap().precision == 20));
+    assert_eq!(query.order.len(), 2);
+    assert!(!query.order[0].descending && query.order[1].descending);
+    assert!(query.limit.is_some());
+}
+
+#[test]
 fn substring_of_a_bound_column_preserves_collation_and_derives_projection_width() {
     let sql = b"SELECT SUBSTR(s,1,2),SUBSTRING(s,3),SUBSTR(s,0,1),SUBSTR(s,11,2),SUBSTR(s,1,0) \
                 FROM (SELECT CAST(id AS CHAR(10)) AS s FROM db.tab) d";
