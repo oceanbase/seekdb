@@ -581,7 +581,7 @@ int ObSSTableIndexScanner::init_level_scanners(
     } else if (0 == i) {
       if (OB_FAIL(level_scanner->prefetch_root_block(sstable))) {
       }
-    } else if (OB_FAIL(level_scanner->prefetch_next_index_block(sstable_->block_file(), *level_scanners_.at(i - 1)))) {
+    } else if (OB_FAIL(level_scanner->prefetch_next_index_block(sstable.block_file(), *level_scanners_.at(i - 1)))) {
     }
   }
 
