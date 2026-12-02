@@ -313,6 +313,49 @@ mod ffi {
         display_length: i32,
     }
 
+    enum GeneratedAttributeKind {
+        Null,
+        NotNull,
+        Unique,
+        Comment,
+        Check,
+        Srid,
+        InvalidSrid,
+        PrimaryKey,
+        CheckOnAlter,
+        Unsupported,
+    }
+
+    struct BoundGeneratedAttribute<'a> {
+        kind: GeneratedAttributeKind,
+        text: &'a [u8],
+        check: &'a Node,
+        srid: u64,
+    }
+
+    struct BoundColumnGeneration<'a> {
+        present: bool,
+        expression_start: usize,
+        expression_end: usize,
+        stored: bool,
+        pad_char: bool,
+        attributes: Vec<BoundGeneratedAttribute<'a>>,
+        conflicting_nullability: bool,
+    }
+
+    enum ColumnVisibility {
+        Implicit,
+        Visible,
+        Invisible,
+        Forbidden,
+    }
+
+    struct ColumnDeclarationContext {
+        create: bool,
+        pad_char: bool,
+        disallow_invisible: bool,
+    }
+
     struct BoundColumnDeclaration<'a> {
         name: BoundColumnName<'a>,
         nullability: ColumnNullability,
@@ -321,6 +364,8 @@ mod ffi {
         collation_override: &'a [u8],
         collection_descriptor: Vec<u8>,
         enum_set_members: Vec<BoundEnumSetMember<'a>>,
+        generation: BoundColumnGeneration<'a>,
+        visibility: ColumnVisibility,
     }
 
     enum TaskWaitMode {
@@ -2751,6 +2796,7 @@ mod ffi {
             database: &[u8],
             table: &[u8],
             options: ColumnTypeOptions,
+            context: ColumnDeclarationContext,
         ) -> BoundColumnDeclaration<'a>;
 
         type TableCreationBinding;
@@ -7057,8 +7103,12 @@ fn bind_column_declaration<'a>(
     database: &[u8],
     table: &[u8],
     options: ffi::ColumnTypeOptions,
+    context: ffi::ColumnDeclarationContext,
 ) -> ffi::BoundColumnDeclaration<'a> {
-    use crate::column_definition::{ColumnDeclaration, ColumnDeclarationError, ColumnNullability};
+    use crate::column_definition::{
+        bind_generated_column, bind_visibility, ColumnDeclaration, ColumnDeclarationError, ColumnNullability,
+        ColumnVisibility, GeneratedAttribute,
+    };
     let mut result = ffi::BoundColumnDeclaration {
         name: column_name_result(Ok(&[])),
         nullability: ffi::ColumnNullability::Pending,
@@ -7067,9 +7117,52 @@ fn bind_column_declaration<'a>(
         collation_override: &[],
         collection_descriptor: Vec::new(),
         enum_set_members: Vec::new(),
+        generation: ffi::BoundColumnGeneration {
+            present: false,
+            expression_start: 0,
+            expression_end: 0,
+            stored: false,
+            pad_char: false,
+            attributes: Vec::new(),
+            conflicting_nullability: false,
+        },
+        visibility: ffi::ColumnVisibility::Implicit,
     };
     match ColumnDeclaration::bind(node, database, table, options.into()) {
         Ok(bound) => {
+            let definition = node.as_column_definition().expect("bound column definition");
+            result.visibility = match bind_visibility(definition.attributes, context.disallow_invisible) {
+                ColumnVisibility::Implicit => ffi::ColumnVisibility::Implicit,
+                ColumnVisibility::Visible => ffi::ColumnVisibility::Visible,
+                ColumnVisibility::Invisible => ffi::ColumnVisibility::Invisible,
+                ColumnVisibility::Forbidden => ffi::ColumnVisibility::Forbidden,
+            };
+            if let Some(generated) = bind_generated_column(node, &definition, context.create, context.pad_char) {
+                use ffi::GeneratedAttributeKind as Kind;
+                result.generation = ffi::BoundColumnGeneration {
+                    present: true,
+                    expression_start: generated.expression.start,
+                    expression_end: generated.expression.end,
+                    stored: generated.stored,
+                    pad_char: generated.pad_char,
+                    conflicting_nullability: generated.conflicting_nullability,
+                    attributes: generated.attributes.into_iter().map(|attribute| {
+                        let (kind, text, check, srid) = match attribute {
+                            GeneratedAttribute::Null => (Kind::Null, &[][..], node, 0),
+                            GeneratedAttribute::NotNull => (Kind::NotNull, &[][..], node, 0),
+                            GeneratedAttribute::Unique => (Kind::Unique, &[][..], node, 0),
+                            GeneratedAttribute::Comment(text) => (Kind::Comment, text, node, 0),
+                            GeneratedAttribute::Check(check) => (Kind::Check, &[][..], check, 0),
+                            GeneratedAttribute::Srid(srid) => (Kind::Srid, &[][..], node, srid),
+                            GeneratedAttribute::InvalidSrid => (Kind::InvalidSrid, &[][..], node, 0),
+                            GeneratedAttribute::PrimaryKey => (Kind::PrimaryKey, &[][..], node, 0),
+                            GeneratedAttribute::CheckOnAlter => (Kind::CheckOnAlter, &[][..], node, 0),
+                            GeneratedAttribute::Unsupported => (Kind::Unsupported, &[][..], node, 0),
+                        };
+                        ffi::BoundGeneratedAttribute { kind, text, check, srid }
+                    }).collect(),
+                };
+            }
             result.name = column_name_result(Ok(bound.name));
             result.nullability = match bound.nullability {
                 Some(ColumnNullability::Implicit) => ffi::ColumnNullability::Implicit,

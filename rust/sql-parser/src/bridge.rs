@@ -2126,7 +2126,6 @@ pub(crate) mod ffi {
         fn table_definition_query(node: &Node) -> &Node;
         fn table_definition_partition(node: &Node) -> &Node;
         unsafe fn column_definition<'a>(node: &'a Node) -> ColumnDefinition<'a>;
-        fn column_generation_expression(node: &Node) -> &Node;
         fn column_position_name(node: &Node) -> &Node;
         fn column_attribute_expression(attribute: &Node) -> &Node;
         fn column_attribute_text(attribute: &Node) -> &[u8];
@@ -2720,7 +2719,7 @@ use crate::ddl::{
     alter_partition_definition, alter_partition_exchange_name, alter_partition_exchange_table,
     alter_partition_names, alter_table_actions, alter_table_relation, alter_table_renamed_relation,
     column_attribute_expression, column_attribute_text, column_definition,
-    column_generation_expression, column_position_name, column_skip_index, column_srid,
+    column_position_name, column_skip_index, column_srid,
     database_name,
     index_column_expression, index_column_has_prefix, index_column_prefix, index_definition,
     index_definition_name, index_definition_partition, index_definition_table, index_option_global,

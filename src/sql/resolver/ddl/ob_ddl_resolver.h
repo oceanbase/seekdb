@@ -40,6 +40,7 @@ struct ObObjCastParams;
 namespace sql
 {
 namespace command {
+struct BoundColumnGeneration;
 struct BoundEnumSetMember;
 struct BoundForeignKey;
 struct BoundPartition;
@@ -459,19 +460,18 @@ protected:
   int resolve_normal_column_attribute(share::schema::ObColumnSchemaV2 &column,
                                       rust::Slice<const peg::Node> attributes,
                                       ObColumnResolveStat &reslove_stat,
-                                      common::ObString &pk_name,
-                                      bool &is_modify_column,
-                                      bool &is_modify_column_visibility,
                                       const bool allow_has_default = true);
   int resolve_normal_column_attribute_check_cons(ObColumnSchemaV2 &column,
                                                  const peg::Node &attribute,
                                                  ObCreateTableStmt *create_table_stmt);
 
-  int resolve_generated_column_attribute(share::schema::ObColumnSchemaV2 &column,
-                                         rust::Slice<const peg::Node> attributes,
-                                         ObColumnResolveStat &reslove_stat);
+  int apply_generated_column_attributes(share::schema::ObColumnSchemaV2 &column,
+                                        const command::BoundColumnGeneration &generation,
+                                        ObColumnResolveStat &resolve_stat);
   int resolve_srid_node(share::schema::ObColumnSchemaV2 &column,
                         const peg::Node &node);
+  int apply_column_comment(share::schema::ObColumnSchemaV2 &column, const ObString &text);
+  int apply_column_srid(share::schema::ObColumnSchemaV2 &column, uint64_t value);
   int check_skip_index(share::schema::ObTableSchema &table_schema);
   int resolve_lob_inrow_threshold(const peg::Node &option, const bool is_index_option);
 

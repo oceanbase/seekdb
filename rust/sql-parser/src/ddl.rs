@@ -428,9 +428,20 @@ pub(crate) fn column_definition(node: &Node) -> ColumnDefinition<'_> {
         },
     }
 }
-pub(crate) fn column_generation_expression(node: &Node) -> &Node {
-    &child(node, Kind::GeneratedColumn).unwrap().children[0]
+impl Node {
+    pub fn generated_expression(&self) -> Option<&Node> {
+        child(self, Kind::GeneratedColumn).map(|generated| &generated.children[0])
+    }
+
+    pub fn column_comment(&self) -> Option<&[u8]> {
+        (self.kind == Kind::ColumnComment).then(|| column_attribute_text(self))
+    }
+
+    pub fn declared_srid(&self) -> Option<u64> {
+        child(self, Kind::Int).filter(|_| self.kind == Kind::Srid).map(|value| value.value)
+    }
 }
+
 pub(crate) fn column_position_name(node: &Node) -> &Node {
     &column_position(node).unwrap().children[0]
 }

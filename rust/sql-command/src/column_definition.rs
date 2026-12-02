@@ -443,6 +443,88 @@ pub enum ColumnNullability {
     Required,
 }
 
+pub(crate) enum GeneratedAttribute<'a> {
+    Null,
+    NotNull,
+    Unique,
+    Comment(&'a [u8]),
+    Check(&'a Node),
+    Srid(u64),
+    InvalidSrid,
+    PrimaryKey,
+    CheckOnAlter,
+    Unsupported,
+}
+
+pub(crate) struct GeneratedColumn<'a> {
+    pub expression: sql_parser::Span,
+    pub stored: bool,
+    pub pad_char: bool,
+    pub attributes: Vec<GeneratedAttribute<'a>>,
+    pub conflicting_nullability: bool,
+}
+
+pub(crate) fn bind_generated_column<'a>(
+    node: &'a Node,
+    definition: &sql_parser::ColumnDefinition<'a>,
+    create: bool,
+    pad_char: bool,
+) -> Option<GeneratedColumn<'a>> {
+    let expression = node.generated_expression()?.span();
+    let mut nullable = false;
+    let mut required = false;
+    let attributes = definition.attributes.iter().filter_map(|attribute| {
+        use GeneratedAttribute::*;
+        let bound = match attribute.kind() {
+            NodeKind::Nullable => {
+                nullable = true;
+                Null
+            }
+            NodeKind::NotNull => {
+                required = true;
+                NotNull
+            }
+            NodeKind::UniqueKey => Unique,
+            NodeKind::ColumnPrimaryKey => PrimaryKey,
+            NodeKind::ColumnComment => Comment(attribute.column_comment().unwrap_or_default()),
+            NodeKind::CheckConstraint if create => Check(attribute),
+            NodeKind::CheckConstraint => CheckOnAlter,
+            NodeKind::Srid => attribute.declared_srid().map_or(InvalidSrid, Srid),
+            NodeKind::ColumnVisible | NodeKind::ColumnInvisible => return None,
+            _ => Unsupported,
+        };
+        Some(bound)
+    }).collect();
+    Some(GeneratedColumn {
+        expression,
+        stored: definition.generation == sql_parser::ColumnGeneration::Stored,
+        pad_char,
+        attributes,
+        conflicting_nullability: nullable && required,
+    })
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ColumnVisibility {
+    Implicit,
+    Visible,
+    Invisible,
+    Forbidden,
+}
+
+pub(crate) fn bind_visibility(attributes: &[Node], disallow_invisible: bool) -> ColumnVisibility {
+    let mut visibility = ColumnVisibility::Implicit;
+    for attribute in attributes {
+        match attribute.kind() {
+            NodeKind::ColumnInvisible if disallow_invisible => return ColumnVisibility::Forbidden,
+            NodeKind::ColumnInvisible => visibility = ColumnVisibility::Invisible,
+            NodeKind::ColumnVisible => visibility = ColumnVisibility::Visible,
+            _ => (),
+        }
+    }
+    visibility
+}
+
 pub struct ColumnDeclaration<'a> {
     pub name: &'a [u8],
     pub ty: Option<ColumnType<'a>>,
