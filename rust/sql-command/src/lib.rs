@@ -39,6 +39,7 @@ pub mod object_privileges;
 pub mod outline_command;
 pub mod package_command;
 pub mod partition_definition;
+mod partition_expression;
 pub mod partition_keys;
 mod partition_names;
 mod partition_values;

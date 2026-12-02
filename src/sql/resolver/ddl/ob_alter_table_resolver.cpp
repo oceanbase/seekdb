@@ -18,7 +18,7 @@
 #include "rust/config.h"
 #include "sql/resolver/ddl/alter_table_command.h"
 #include "sql/resolver/ddl/ob_alter_table_resolver.h"
-#include "sql/resolver/expr/ob_raw_expr_part_expr_checker.h"
+#include "sql/resolver/expr/partition_expression_adapter.h"
 #include "sql/resolver/dml/ob_delete_resolver.h"
 #include "sql/resolver/ddl/ob_index_builder_util.h"
 #include "sql/resolver/ddl/ob_fts_index_builder_util.h"
@@ -2685,7 +2685,6 @@ int ObAlterTableResolver::check_alter_part_key_allowed(const ObTableSchema &tabl
       OZ (delete_resolver.resolve_partition_expr(table_item, table_schema,
       part_type, part_str, part_expr));
     }
-    ObRawExprPartExprChecker part_expr_checker(part_type);
     if (OB_FAIL(ret)) {
     } else if (OB_ISNULL(part_expr)) {
       ret = OB_ERR_UNEXPECTED;
@@ -2713,7 +2712,7 @@ int ObAlterTableResolver::check_alter_part_key_allowed(const ObTableSchema &tabl
         *part_expr, part_type, table_schema));
     }
     if (OB_SUCC(ret) && !is_key_part(part_type)) {
-      OZ (part_expr->preorder_accept(part_expr_checker));
+      OZ (validate_partition_operands(*part_expr, part_type));
     }
   }
   return ret;

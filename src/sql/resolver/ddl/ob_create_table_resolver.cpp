@@ -827,15 +827,7 @@ int ObCreateTableResolver::check_generated_partition_column(ObTableSchema &table
                                                                      table_schema,
                                                                      dependant_expr,
                                                                      schema_checker_))) {
-      } /*
-        if gc column is partition key, then this is no restriction
-        else {
-        //check Expr Function for generated column whether allowed.
-        ObRawExprPartFuncChecker part_func_checker(true);
-        if (OB_FAIL(gen_col_expr->preorder_accept(part_func_checker))) {
-          LOG_WARN("check partition function failed", K(ret));
-        }
-      }*/
+      }
     } else { }//do nothing
   }
 

@@ -37,8 +37,7 @@
 #include "sql/resolver/cmd/ob_load_data_stmt.h"
 #include "lib/utility/utility.h"
 #include "sql/resolver/expr/ob_raw_expr_resolver_impl.h"
-#include "sql/resolver/expr/ob_raw_expr_part_func_checker.h"
-#include "sql/resolver/expr/ob_raw_expr_part_expr_checker.h"
+#include "sql/resolver/expr/partition_expression_adapter.h"
 #include "sql/resolver/ddl/ob_ddl_resolver.h"
 #include "sql/pl/ob_pl_package.h"
 #include "sql/pl/ob_pl_build.h"
@@ -2496,8 +2495,7 @@ int ObResolverUtils::check_partition_value_expr_for_range(const ObString &part_n
 {
   int ret = OB_SUCCESS;
   // Keep the expression whitelist ahead of value-type diagnostics.
-  ObRawExprPartFuncChecker checker(false, false);
-  if (OB_FAIL(part_value_expr.preorder_accept(checker))) {
+  if (OB_FAIL(validate_partition_functions(part_value_expr))) {
   } else {
     const auto *column = part_func_expr.is_column_ref_expr()
         ? static_cast<const ObColumnRefRawExpr *>(&part_func_expr) : nullptr;
@@ -2556,14 +2554,7 @@ int ObResolverUtils::check_expr_valid_for_partition(ObRawExpr &expr,
           *param_expr, part_type, tbl_schema));
       }
     } else if (OB_FAIL(check_column_valid_for_partition(*part_expr, part_type, tbl_schema))) {
-    } else {
-      // Check the whitelist of allowed functions in partition by hash(to_days(c1))
-      // Check whitelist of allowed functions in partition by range(xxx)
-      bool gen_col_check = false;
-      bool accept_charset_function = false;
-      ObRawExprPartFuncChecker part_func_checker(gen_col_check, accept_charset_function);
-      if (OB_FAIL(part_expr->preorder_accept(part_func_checker))) {
-      }
+    } else if (OB_FAIL(validate_partition_functions(*part_expr))) {
     }
 
     if (OB_FAIL(ret)) {
@@ -2572,9 +2563,8 @@ int ObResolverUtils::check_expr_valid_for_partition(ObRawExpr &expr,
     } else {
       // Check the parameters of allowed functions, for example partition by hash(to_days(c1)) c1 can only be date or datetime type
       // partition by range(to_days(c1)) similarly
-      ObRawExprPartExprChecker part_expr_checker(part_type);
       if (OB_FAIL(part_expr->formalize(&session_info))) {
-      } else if (OB_FAIL(part_expr->preorder_accept(part_expr_checker))) {
+      } else if (OB_FAIL(validate_partition_operands(*part_expr, part_type))) {
       }
     }
   }

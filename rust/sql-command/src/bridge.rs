@@ -1752,6 +1752,47 @@ mod ffi {
         Unexpected,
     }
 
+    enum PartitionExpressionClass {
+        Operator,
+        Builtin,
+        Case,
+        Aggregate,
+        FullText,
+        Query,
+        Set,
+        Alias,
+    }
+
+    struct PartitionExpressionFacts<'a> {
+        kind: PartitionExpressionClass,
+        name: &'a [u8],
+        implicit_cast: bool,
+        check_operands: bool,
+        columns: bool,
+        integer_result: bool,
+    }
+
+    enum PartitionExpressionCheck {
+        Accept,
+        Disallowed,
+        IntegerRequired,
+        Unexpected,
+        NoTimestamp,
+        DateOrDateTime,
+        TimeOrDateTime,
+        Timestamp,
+        NonCalendar,
+        Extract,
+    }
+
+    enum PartitionOperand {
+        Date,
+        DateTime,
+        Time,
+        Timestamp,
+        Other,
+    }
+
     struct BoundPartitionScalar<'a> {
         expression: &'a [Node],
         key: usize,
@@ -3790,6 +3831,8 @@ mod ffi {
         fn bind_partition_value_type(family: PartitionFamily, facts: PartitionValueTypeFacts) -> PartitionValueTypeAction;
         fn partition_column_type_allowed(family: PartitionFamily, column: PartitionColumnType, logical_string: bool) -> bool;
         fn partition_type_requires_range_columns(column: PartitionColumnType) -> bool;
+        fn check_partition_expression(facts: &PartitionExpressionFacts<'_>) -> PartitionExpressionCheck;
+        fn accepts_partition_operand(check: PartitionExpressionCheck, operand: PartitionOperand, unit: &[u8]) -> bool;
         fn apply_partition_name_policy(
             ctx: Pin<&mut PartitionNameAdapter>, pass: PartitionNamePass, options: &PartitionNameOptions,
         ) -> PartitionNameResult;
@@ -8401,6 +8444,67 @@ fn partition_column_type_allowed(
 fn partition_type_requires_range_columns(column: ffi::PartitionColumnType) -> bool {
     partition_column_type(column)
         .is_some_and(crate::partition_values::ColumnType::requires_range_columns)
+}
+
+fn check_partition_expression(facts: &ffi::PartitionExpressionFacts<'_>) -> ffi::PartitionExpressionCheck {
+    use crate::partition_expression::{check, Check, Expression, Stage};
+    use ffi::{PartitionExpressionCheck as Wire, PartitionExpressionClass as Kind};
+
+    let stage = if facts.check_operands {
+        Stage::Operands { columns: facts.columns, integer_result: facts.integer_result }
+    } else {
+        Stage::Functions
+    };
+    let expression = match facts.kind {
+        Kind::Operator => Expression::Operator(facts.name),
+        Kind::Builtin => Expression::Builtin { name: facts.name, implicit_cast: facts.implicit_cast },
+        Kind::Case => Expression::Case,
+        Kind::Aggregate => Expression::Aggregate,
+        Kind::FullText => Expression::FullText,
+        Kind::Query => Expression::Query,
+        Kind::Set => Expression::Set,
+        Kind::Alias => Expression::Alias,
+        _ => return Wire::Unexpected,
+    };
+    match check(stage, expression) {
+        Check::Accept => Wire::Accept,
+        Check::Disallowed => Wire::Disallowed,
+        Check::IntegerRequired => Wire::IntegerRequired,
+        Check::Unexpected => Wire::Unexpected,
+        Check::NoTimestamp => Wire::NoTimestamp,
+        Check::DateOrDateTime => Wire::DateOrDateTime,
+        Check::TimeOrDateTime => Wire::TimeOrDateTime,
+        Check::Timestamp => Wire::Timestamp,
+        Check::NonCalendar => Wire::NonCalendar,
+        Check::Extract => Wire::Extract,
+    }
+}
+
+fn accepts_partition_operand(
+    check: ffi::PartitionExpressionCheck,
+    operand: ffi::PartitionOperand,
+    unit: &[u8],
+) -> bool {
+    use crate::partition_expression::{accepts_operand, Check, Operand};
+    use ffi::{PartitionExpressionCheck as Rule, PartitionOperand as Wire};
+
+    let check = match check {
+        Rule::NoTimestamp => Check::NoTimestamp,
+        Rule::DateOrDateTime => Check::DateOrDateTime,
+        Rule::TimeOrDateTime => Check::TimeOrDateTime,
+        Rule::Timestamp => Check::Timestamp,
+        Rule::NonCalendar => Check::NonCalendar,
+        Rule::Extract => Check::Extract,
+        _ => return false,
+    };
+    let operand = match operand {
+        Wire::Date => Operand::Date,
+        Wire::DateTime => Operand::DateTime,
+        Wire::Time => Operand::Time,
+        Wire::Timestamp => Operand::Timestamp,
+        _ => Operand::Other,
+    };
+    accepts_operand(check, operand, unit)
 }
 
 fn bind_partition_value_type(
