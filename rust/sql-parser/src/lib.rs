@@ -72,7 +72,7 @@ pub use bridge::ffi::{
 };
 pub use access::{PrivilegeChangeSyntax, PrivilegeMutation, RoleActivationSyntax, RoleMembershipSyntax, PasswordChangeSyntax, CredentialSyntax, UserCreationInput, UserCreationSyntax, AccountLockSyntax, AccountMutationInput, AccountMutationKind, AccountMutationSyntax, AccountPrincipal};
 pub use command::{SessionKillSyntax, TableLockInput, TableLockSyntax, TableLocks, GlobalAssignmentScope, GlobalVariableSyntax, CacheSelector, CacheSyntax, ConfigurationAction, ConfigurationSyntax, FreezeSyntax, FreezeTarget, RoleTransition, RoleTransitionSyntax, TracepointOption};
-pub use ddl::{AlterColumnDeclarationSyntax, AlterColumnMutationSyntax, AlterConstraintSyntax, AlterIndexSyntax, AlterPartitionSyntax, PartitionElementSyntax, PartitionSyntax, ForeignKeySyntax, ReferenceAction, ReferenceEvent, CheckConstraintSyntax, AlterTableSyntax, CreateTableQuery, CreateTableSyntax};
+pub use ddl::{AlterColumnDeclarationSyntax, AlterColumnMutationSyntax, AlterConstraintSyntax, AlterIndexSyntax, AlterPartitionSyntax, PartitionElementSyntax, PartitionSyntax, PartitionValueSyntax, ForeignKeySyntax, ReferenceAction, ReferenceEvent, CheckConstraintSyntax, AlterTableSyntax, CreateTableQuery, CreateTableSyntax};
 pub use ddl::{OutlineMutation, OutlineSyntax, OutlineSyntaxSource};
 pub use ddl::AlterTableOptionSyntax;
 pub use ddl::{TableIndexSource, TableIndexSyntax, CreateIndexSyntax, IndexColumnSyntax, IndexKind, IndexMethod, DatabaseDefinitionSyntax, DatabaseOption, DatabaseRecycleSyntax, DropDatabaseSyntax, DropIndexSyntax, ForkDatabaseSyntax, RecycleObjectSyntax, TableComparisonKind, TableComparisonSyntax, TableMergeStrategy, TableMutationSyntax, TableCopyKind, TableCopySyntax, TableNameSyntax};

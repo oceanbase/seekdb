@@ -2689,41 +2689,6 @@ int ObResolverUtils::check_partition_value_expr_for_range(const ObString &part_n
   return ret;
 }
 
-int ObResolverUtils::check_partition_value_expr_for_range(const ObString &part_name,
-                                                          ObRawExpr &part_value_expr,
-                                                          const ObPartitionFuncType part_type)
-{
-  int ret = OB_SUCCESS;
-  // Check the type of expr for value less than (xxx), specific details can refer to MySQL's whitelist
-  if (OB_SUCC(ret)) {
-    bool gen_col_check = false;
-    bool accept_charset_function = false;
-    ObRawExprPartFuncChecker part_func_checker(gen_col_check, accept_charset_function);
-    if (OB_FAIL(part_value_expr.preorder_accept(part_func_checker))) {
-    }
-  }
-
-  if (OB_SUCC(ret)) {
-    if (PARTITION_FUNC_TYPE_RANGE == part_type || PARTITION_FUNC_TYPE_LIST == part_type) {
-      //partition by range(xx) partition p0 values less than (expr) expr only allows integer type
-      if (!ob_is_integer_type(part_value_expr.get_data_type())) {
-        ret = OB_ERR_VALUES_IS_NOT_INT_TYPE_ERROR;
-        LOG_USER_ERROR(OB_ERR_VALUES_IS_NOT_INT_TYPE_ERROR,
-                       part_name.length(), part_name.ptr());
-      }
-    } else if (PARTITION_FUNC_TYPE_RANGE_COLUMNS == part_type
-               || PARTITION_FUNC_TYPE_LIST_COLUMNS == part_type) {
-      const ObObjType value_type = part_value_expr.get_data_type();
-      if (!is_valid_partition_column_type(value_type, part_type, true)) {
-        ret = OB_ERR_WRONG_TYPE_COLUMN_VALUE_ERROR;
-        LOG_USER_ERROR(OB_ERR_WRONG_TYPE_COLUMN_VALUE_ERROR);
-      }
-    } else {
-      ret = OB_ERR_UNEXPECTED;
-    }
-  }
-  return ret;
-}
 // Used for hash partition validity checks: multi-key support, data type
 // restrictions, and character set restrictions for char/varchar.
 
@@ -2827,59 +2792,6 @@ int ObResolverUtils::log_err_msg_for_partition_value(const ObQualifiedName &name
   return ret;
 }
 
-int ObResolverUtils::resolve_partition_list_value_expr(ObResolverParams &params,
-                                                       const peg::Node &syntax,
-                                                       const ObString &part_name,
-                                                       const ObPartitionFuncType part_type,
-                                                       const ObIArray<ObRawExpr *> &part_func_exprs,
-                                                       ObIArray<ObRawExpr *> &part_value_expr_array)
-{
-  int ret = OB_SUCCESS;
-  const peg::Node *value = &syntax;
-  while (value->kind() == peg::NodeKind::Parenthesized) {
-    value = &peg::parenthesized_expression(*value);
-  }
-  const peg::Node &node = *value;
-  if ((node.kind() == peg::NodeKind::ExprList || node.kind() == peg::NodeKind::ValueVector)) {
-    if (peg::row_elements(node).size() != part_func_exprs.count()) {
-      ret = OB_ERR_PARTITION_COLUMN_LIST_ERROR;
-      LOG_ERROR("Inconsistency in usage of column lists for partitioning near", K(ret),
-               "node_child_num", peg::row_elements(node).size(), "part_func_expr", part_func_exprs.count());
-    }
-    for (int64_t i = 0; OB_SUCC(ret) && i < peg::row_elements(node).size(); i ++) {
-      ObRawExpr *part_value_expr = NULL;
-      ObRawExpr *part_func_expr = NULL;
-      if (OB_FAIL(part_func_exprs.at(i, part_func_expr))) {
-      } else if (OB_ISNULL(part_func_expr)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(ObResolverUtils::resolve_partition_range_value_expr(params,
-                                                                             peg::row_elements(node)[i],
-                                                                             part_name,
-                                                                             part_type,
-                                                                             *part_func_expr,
-                                                                             part_value_expr))) {
-      } else if (OB_FAIL(part_value_expr_array.push_back(part_value_expr))) {
-      } else { }
-    }
-  } else {
-    ObRawExpr *part_value_expr = NULL;
-    ObRawExpr *part_func_expr = NULL;
-    if (OB_FAIL(part_func_exprs.at(0, part_func_expr))) {
-    } else if (OB_ISNULL(part_func_expr)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(ObResolverUtils::resolve_partition_range_value_expr(params,
-                                                                           node,
-                                                                           part_name,
-                                                                           part_type,
-                                                                           *part_func_expr,
-                                                                           part_value_expr))) {
-    } else if (OB_FAIL(part_value_expr_array.push_back(part_value_expr))) {
-    } else { }
-  }
-  return ret;
-}
-// This function needs to be written by yourself, the other functions can be reused.
-// This function is to analyze
 int ObResolverUtils::resolve_partition_range_value_expr(ObResolverParams &params,
                                                         const peg::Node &node,
                                                         const ObString &part_name,
@@ -2950,51 +2862,6 @@ int ObResolverUtils::resolve_partition_range_value_expr(ObResolverParams &params
   return ret;
 }
 
-int ObResolverUtils::resolve_partition_list_value_expr(ObResolverParams &params,
-                                                       const peg::Node &syntax,
-                                                       const ObString &part_name,
-                                                       const ObPartitionFuncType part_type,
-                                                       int64_t &expr_num,
-                                                       ObIArray<ObRawExpr *> &part_value_expr_array)
-{
-  int ret = OB_SUCCESS;
-  const peg::Node *value = &syntax;
-  while (value->kind() == peg::NodeKind::Parenthesized) {
-    value = &peg::parenthesized_expression(*value);
-  }
-  const peg::Node &node = *value;
-  if ((node.kind() == peg::NodeKind::ExprList || node.kind() == peg::NodeKind::ValueVector)) {
-    if (OB_INVALID_COUNT != expr_num
-        && peg::row_elements(node).size() != expr_num) {
-      ret = OB_ERR_PARTITION_COLUMN_LIST_ERROR;
-      LOG_ERROR("Inconsistency in usage of column lists for partitioning near", K(ret), K(expr_num), "child_num", peg::row_elements(node).size());
-    } else {
-      expr_num = peg::row_elements(node).size();
-    }
-    for (int64_t i = 0; OB_SUCC(ret) && i < peg::row_elements(node).size(); i++) {
-      ObRawExpr *part_value_expr = NULL;
-      if (OB_FAIL(ObResolverUtils::resolve_partition_range_value_expr(params,
-                                                                      peg::row_elements(node)[i],
-                                                                      part_name,
-                                                                      part_type,
-                                                                      part_value_expr))) {
-      } else if (OB_FAIL(part_value_expr_array.push_back(part_value_expr))) {
-      }
-    }
-  } else {
-    expr_num = 1;
-    ObRawExpr *part_value_expr = NULL;
-    if (OB_FAIL(ObResolverUtils::resolve_partition_range_value_expr(params,
-                                                                    node,
-                                                                    part_name,
-                                                                    part_type,
-                                                                    part_value_expr))) {
-    } else if (OB_FAIL(part_value_expr_array.push_back(part_value_expr))) {
-    } else { }
-  }
-  return ret;
-}
-
 //for recursively process columns item in resolve_partition_range_value_expr
 //just wrap columns process logic in resolve_partition_range_value_expr
 int ObResolverUtils::resolve_columns_for_partition_range_value_expr(ObRawExpr *&expr,
@@ -3023,85 +2890,6 @@ int ObResolverUtils::resolve_columns_for_partition_range_value_expr(ObRawExpr *&
       }
     } else {
       if (OB_FAIL(log_err_msg_for_partition_value(q_name))) {
-      }
-    }
-  }
-  return ret;
-}
-
-int ObResolverUtils::resolve_partition_range_value_expr(ObResolverParams &params,
-                                                        const peg::Node &node,
-                                                        const ObString &part_name,
-                                                        const ObPartitionFuncType part_type,
-                                                        ObRawExpr *&part_value_expr)
-{
-  int ret = OB_SUCCESS;
-  ObCollationType collation_connection = CS_TYPE_INVALID;
-  ObCharsetType character_set_connection = CHARSET_INVALID;
-  if (part_name.empty()) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_ISNULL(params.expr_factory_) || OB_ISNULL(params.session_info_)) {
-    ret = OB_NOT_INIT;
-    LOG_WARN("resolve status is invalid", K_(params.expr_factory), K_(params.session_info));
-  } else if (OB_FAIL(params.session_info_->get_collation_connection(collation_connection))) {
-  } else if (OB_FAIL(params.session_info_->get_character_set_connection(character_set_connection))) {
-  } else {
-    ObArray<ObQualifiedName> columns;
-    ObArray<ObSubQueryInfo> sub_query_info;
-    ObArray<ObVarInfo> sys_vars;
-    ObArray<ObAggFunRawExpr*> aggr_exprs;
-    ObArray<ObWinFunRawExpr*> win_exprs;
-    ObArray<ObUDFInfo> udf_info;
-    ObArray<ObColumnRefRawExpr*> part_column_refs;
-    ObArray<ObOpRawExpr*> op_exprs;
-    ObSEArray<ObUserVarIdentRawExpr*, 1> user_var_exprs;
-    ObArray<ObInListInfo> inlist_infos;
-    ObSEArray<ObMatchFunRawExpr*, 1> match_exprs;
-    ObExprResolveContext ctx(*params.expr_factory_,
-                             params.session_info_->get_timezone_info(),
-                             OB_NAME_CASE_INVALID);
-    ctx.syntax_source_ = params.syntax_->source();
-    ctx.dest_collation_ = collation_connection;
-    ctx.connection_charset_ = character_set_connection;
-    ctx.param_list_ = params.param_list_;
-    ctx.parameterization_ = params.parameterization_;
-    ctx.session_info_ = params.session_info_;
-    ctx.query_ctx_ = params.query_ctx_;
-    ObRawExprResolverImpl expr_resolver(ctx);
-    if (OB_FAIL(params.session_info_->get_name_case_mode(ctx.case_mode_))) {
-    } else if (OB_FAIL(expr_resolver.resolve(node,
-                                             part_value_expr,
-                                             columns,
-                                             sys_vars,
-                                             sub_query_info,
-                                             aggr_exprs,
-                                             win_exprs,
-                                             udf_info,
-                                             op_exprs,
-                                             user_var_exprs,
-                                             inlist_infos,
-                                             match_exprs))) {
-    } else if (sub_query_info.count() > 0) {
-      ret = OB_ERR_PARTITION_FUNCTION_IS_NOT_ALLOWED;
-
-    } else if (OB_FAIL(resolve_columns_for_partition_range_value_expr(part_value_expr, columns))) {
-    } else if (OB_UNLIKELY(udf_info.count() > 0)) {
-      ret = OB_ERR_UNEXPECTED;
-      LOG_ERROR("UDFInfo should not found be here!!!", K(ret));
-    } else if (OB_UNLIKELY(!inlist_infos.empty())) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_UNLIKELY(match_exprs.count() > 0)) {
-      ret = OB_NOT_SUPPORTED;
-      LOG_USER_ERROR(OB_NOT_SUPPORTED, "fulltext search func");
-    } else {/* do nothing */}
-
-    if (OB_SUCC(ret)) {
-      if (OB_ISNULL(part_value_expr)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(part_value_expr->formalize(params.session_info_))) {
-      } else if (OB_FAIL(check_partition_value_expr_for_range(part_name,
-                                                              *part_value_expr,
-                                                              part_type))) {
       }
     }
   }

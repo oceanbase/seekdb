@@ -1690,9 +1690,29 @@ mod ffi {
         name: &'a [u8],
         supported_engine: bool,
         values: &'a [Node],
-        values_clause: &'a [Node],
         default_value: bool,
         subpartitions: Vec<BoundPartitionElement<'a>>,
+    }
+
+    enum PartitionValueStatus {
+        Bound,
+        RangeWidth,
+        NullRange,
+        RangeRow,
+        ListShape,
+    }
+
+    struct BoundPartitionScalar<'a> {
+        expression: &'a [Node],
+        key: usize,
+    }
+
+    struct PartitionValuePlan<'a> {
+        values: Vec<BoundPartitionScalar<'a>>,
+        group_ends: Vec<usize>,
+        list_group_count: usize,
+        default_list: bool,
+        status: PartitionValueStatus,
     }
 
     struct BoundPartitionLevel<'a> {
@@ -3716,6 +3736,7 @@ mod ffi {
             partition_keys: usize, subpartition_keys: usize,
         ) -> PartitionCoverageResult;
         fn preflight_partition_names(elements: &[BoundPartitionElement<'_>], limit: usize) -> PartitionNameResult;
+        unsafe fn bind_partition_values<'a>(element: &BoundPartitionElement<'a>, key_count: usize) -> PartitionValuePlan<'a>;
         fn apply_partition_name_policy(
             ctx: Pin<&mut PartitionNameAdapter>, pass: PartitionNamePass, options: &PartitionNameOptions,
         ) -> PartitionNameResult;
@@ -8237,11 +8258,38 @@ fn partition_elements_wire(elements: PartitionElements<'_>) -> Vec<ffi::BoundPar
             name: entry.syntax.name,
             supported_engine: entry.supported_engine,
             values: entry.syntax.values,
-            values_clause: entry.syntax.values_clause.map_or(&[], std::slice::from_ref),
             default_value: entry.syntax.default_value,
             subpartitions: partition_elements_wire(entry.subpartitions()),
         }
     }).collect()
+}
+
+fn bind_partition_values<'a>(element: &ffi::BoundPartitionElement<'a>, key_count: usize) -> ffi::PartitionValuePlan<'a> {
+    use crate::partition_values::{Error, Plan, Value};
+    use ffi::PartitionValueStatus as Status;
+    let plan = if element.kind == ffi::PartitionElementKind::Range {
+        Plan::range(element.values, key_count)
+    } else {
+        Plan::list(element.values, element.default_value, key_count)
+    };
+    ffi::PartitionValuePlan {
+        values: plan.values.into_iter().map(|value| match value {
+            Value::Scalar { expression, key } => ffi::BoundPartitionScalar {
+                expression: std::slice::from_ref(expression), key,
+            },
+            Value::Maximum => ffi::BoundPartitionScalar { expression: &[], key: 0 },
+        }).collect(),
+        group_ends: plan.group_ends,
+        list_group_count: plan.list_group_count,
+        default_list: plan.default_list,
+        status: match plan.error {
+            None => Status::Bound,
+            Some(Error::RangeWidth) => Status::RangeWidth,
+            Some(Error::NullRange) => Status::NullRange,
+            Some(Error::RangeRow) => Status::RangeRow,
+            Some(Error::ListShape) => Status::ListShape,
+        },
+    }
 }
 
 fn partition_level_wire<'a>(level: &PartitionLevel<'a>) -> ffi::BoundPartitionLevel<'a> {

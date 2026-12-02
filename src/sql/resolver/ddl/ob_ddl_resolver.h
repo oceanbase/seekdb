@@ -57,6 +57,7 @@ struct BoundForeignKey;
 struct BoundPartition;
 struct BoundPartitionLevel;
 struct BoundPartitionElement;
+struct PartitionValuePlan;
 }
 typedef common::hash::ObPlacementHashSet<share::schema::ObColumnNameHashWrapper, common::OB_MAX_COLUMN_NUMBER> ObReducedVisibleColSet;
 struct PartitionInfo
@@ -605,7 +606,7 @@ protected:
                                          const ObIArray<ObRawExpr *> &part_func_exprs,
                                          ObDDLStmt::array_t &list_value_exprs);
 
-  int resolve_range_partition_values(const rust::Slice<const peg::Node> values,
+  int resolve_range_partition_values(const command::PartitionValuePlan &plan,
                                          const ObString &partition_name,
                                          const share::schema::ObPartitionFuncType part_type,
                                          const ObIArray<ObRawExpr *> &part_func_exprs,

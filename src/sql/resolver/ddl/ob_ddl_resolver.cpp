@@ -4757,11 +4757,12 @@ int ObDDLResolver::resolve_range_partition_elements(ObPartitionedStmt *stmt,
       partition.reset();
       ObString partition_name;
       const auto &definition = elements[i];
-      if (part_func_exprs.count() != definition.values.size()) {
+      const auto values = command::bind_partition_values(definition, part_func_exprs.count());
+      if (values.status == command::PartitionValueStatus::RangeWidth) {
         ret = OB_ERR_PARTITION_COLUMN_LIST_ERROR;
       } else if (OB_FAIL(resolve_partition_element(definition,
                                                 partition_name, partition))) {
-      } else if (OB_FAIL(resolve_range_partition_values(definition.values, partition_name,
+      } else if (OB_FAIL(resolve_range_partition_values(values, partition_name,
                                                             part_type, part_func_exprs,
                                                             range_value_exprs))) {
       }
@@ -4815,11 +4816,12 @@ int ObDDLResolver::resolve_range_subpartition_elements(ObPartitionedStmt *stmt,
       subpartition.reset();
       ObString partition_name;
       const auto &definition = elements[i];
-      if (part_func_exprs.count() != definition.values.size()) {
+      const auto values = command::bind_partition_values(definition, part_func_exprs.count());
+      if (values.status == command::PartitionValueStatus::RangeWidth) {
         ret = OB_ERR_PARTITION_COLUMN_LIST_ERROR;
       } else if (OB_FAIL(resolve_partition_element(definition,
                                                 partition_name, subpartition))) {
-      } else if (OB_FAIL(resolve_range_partition_values(definition.values, partition_name,
+      } else if (OB_FAIL(resolve_range_partition_values(values, partition_name,
                                                             part_type, part_func_exprs,
                                                             range_value_exprs))) {
       }
@@ -4942,140 +4944,108 @@ int ObDDLResolver::resolve_list_subpartition_elements(ObPartitionedStmt *stmt,
   return ret;
 }
 
-int ObDDLResolver::resolve_range_partition_values(const rust::Slice<const peg::Node> values,
-                                                      const ObString &partition_name,
-                                                      const ObPartitionFuncType part_type,
-                                                      const ObIArray<ObRawExpr *> &part_func_exprs,
-                                                      ObIArray<ObRawExpr *> &range_value_exprs)
+namespace
+{
+int partition_value_status(command::PartitionValueStatus status)
+{
+  using Status = command::PartitionValueStatus;
+  switch (status) {
+    case Status::Bound: return OB_SUCCESS;
+    case Status::RangeWidth:
+    case Status::ListShape: return OB_ERR_PARTITION_COLUMN_LIST_ERROR;
+    case Status::NullRange: return OB_EER_NULL_IN_VALUES_LESS_THAN;
+    case Status::RangeRow: return OB_ERR_PARSER_SYNTAX;
+  }
+  return OB_ERR_UNEXPECTED;
+}
+
+int make_partition_maximum(ObIAllocator &allocator, ObRawExpr *&value)
+{
+  auto *buffer = allocator.alloc(sizeof(ObConstRawExpr));
+  if (buffer == nullptr) {
+    return OB_ALLOCATE_MEMORY_FAILED;
+  }
+  value = new (buffer) ObConstRawExpr();
+  value->set_data_type(ObMaxType);
+  return OB_SUCCESS;
+}
+
+int apply_partition_value_group(ObResolverParams &params, ObIAllocator &allocator,
+    rust::Slice<const command::BoundPartitionScalar> group, const ObString &name, ObPartitionFuncType part_type,
+    const ObIArray<ObRawExpr *> &keys, ObIArray<ObRawExpr *> &output)
 {
   int ret = OB_SUCCESS;
-  for (int64_t i = 0; OB_SUCC(ret) && i < values.size(); ++i) {
-    const auto kind = partition_value_expression(values[i]).kind();
-    if (peg::NodeKind::Null == kind) {
-      ret = OB_EER_NULL_IN_VALUES_LESS_THAN;
-    } else if (peg::NodeKind::MaxValue == kind) {
-      ObRawExpr *maxvalue_expr = NULL;
-      ObConstRawExpr *c_expr = NULL;
-      c_expr = (ObConstRawExpr *)allocator_->alloc(sizeof(ObConstRawExpr));
-      if (OB_ISNULL(c_expr)) {
-        ret = OB_ALLOCATE_MEMORY_FAILED;
-      } else {
-        c_expr = new (c_expr) ObConstRawExpr();
-        maxvalue_expr = c_expr;
-        maxvalue_expr->set_data_type(common::ObMaxType);
-        if (OB_FAIL(range_value_exprs.push_back(maxvalue_expr))) {
-        }
-      }
-    } else if (peg::NodeKind::ExprList != kind) {
-      ObRawExpr *part_value_expr = NULL;
-      ObRawExpr *part_func_expr = NULL;
-      if (OB_FAIL(part_func_exprs.at(i, part_func_expr))) {
-      } else if (OB_ISNULL(part_func_expr)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(ObResolverUtils::resolve_partition_range_value_expr(params_,
-                                                                             values[i],
-                                                                             partition_name,
-                                                                             part_type,
-                                                                             *part_func_expr,
-                                                                             part_value_expr))) {
-      } else if (OB_FAIL(range_value_exprs.push_back(part_value_expr))) {
-      }
-    } else {
-      ret = OB_ERR_PARSER_SYNTAX;
+  for (const auto &bound : group) {
+    if (OB_FAIL(ret)) {
+      break;
     }
+    ObRawExpr *value = nullptr;
+    if (bound.expression.empty()) {
+      OZ(make_partition_maximum(allocator, value));
+    } else {
+      ObRawExpr *key = nullptr;
+      if (OB_FAIL(keys.at(bound.key, key))) {
+      } else if (OB_ISNULL(key)) {
+        ret = OB_ERR_UNEXPECTED;
+      } else {
+        OZ(ObResolverUtils::resolve_partition_range_value_expr(params, bound.expression[0], name,
+            part_type, *key, value));
+      }
+    }
+    OZ(output.push_back(value));
   }
+  return ret;
+}
+} // namespace
+
+int ObDDLResolver::resolve_range_partition_values(const command::PartitionValuePlan &plan,
+    const ObString &partition_name, ObPartitionFuncType part_type,
+    const ObIArray<ObRawExpr *> &part_func_exprs, ObIArray<ObRawExpr *> &range_value_exprs)
+{
+  int ret = OB_SUCCESS;
+  OZ(apply_partition_value_group(params_, *allocator_, {plan.values.data(), plan.values.size()}, partition_name,
+      part_type, part_func_exprs, range_value_exprs));
+  OZ(partition_value_status(plan.status));
   return ret;
 }
 
 int ObDDLResolver::resolve_list_partition_values(const command::BoundPartitionElement &element,
-                                                     const ObString &partition_name,
-                                                     const ObPartitionFuncType part_type,
-                                                     const ObIArray<ObRawExpr *> &part_func_exprs,
-                                                     ObDDLStmt::array_t &list_value_exprs)
+    const ObString &partition_name, const ObPartitionFuncType part_type,
+    const ObIArray<ObRawExpr *> &part_func_exprs, ObDDLStmt::array_t &list_value_exprs)
 {
   int ret = OB_SUCCESS;
-  const auto values = element.values;
-  ObOpRawExpr *row_expr = NULL;
+  ObOpRawExpr *row = nullptr;
   if (OB_ISNULL(params_.expr_factory_)) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(params_.expr_factory_->create_raw_expr(T_OP_ROW, row_expr))) {
-  } else if (OB_ISNULL(row_expr)) {
+  } else if (OB_FAIL(params_.expr_factory_->create_raw_expr(T_OP_ROW, row))) {
+  } else if (OB_ISNULL(row)) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (element.default_value) {
-    // Here use max to replace default value
-    ObRawExpr *maxvalue_expr = NULL;
-    ObConstRawExpr *c_expr = NULL;
-    c_expr = (ObConstRawExpr *) allocator_->alloc(sizeof(ObConstRawExpr));
-    if (OB_ISNULL(c_expr)) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else {
-      c_expr = new(c_expr) ObConstRawExpr();
-      maxvalue_expr = c_expr;
-      maxvalue_expr->set_data_type(common::ObMaxType);
-      if (OB_FAIL(row_expr->set_param_expr(maxvalue_expr))) {
-      }
-    }
   } else {
-    ObSEArray<ObRawExpr *, 16> part_value_exprs;
-    bool is_all_expr_list = false;
-    if (values.size() > 0) {
-      is_all_expr_list = (partition_value_expression(values[0]).kind() == peg::NodeKind::ExprList);
-    }
-    /* multi cols in partition key and only one vector in values
-    CREATE TABLE W0CASE (W0_TEST0 NVARCHAR2(100),W0_TEST1 DATE)
-    PARTITION BY LIST (W0_TEST1,W0_TEST0)
-    (PARTITION P0 VALUES (DATE'2020-02-02',1));
-    */
-    if (!is_all_expr_list && part_func_exprs.count() > 1) {
-      if (OB_FAIL(ObResolverUtils::resolve_partition_list_value_expr(params_,
-                                                                  element.values_clause[0],
-                                                                  partition_name,
-                                                                  part_type,
-                                                                  part_func_exprs,
-                                                                  part_value_exprs))) {
-      } else if (OB_FAIL(row_expr->init_param_exprs(part_value_exprs.count()))) {
-      }
-      for (int64_t j = 0; OB_SUCC(ret) && j < part_value_exprs.count(); ++j) {
-        if (OB_FAIL(row_expr->add_param_expr(part_value_exprs.at(j)))) {
-        }
-      }
+    const auto plan = command::bind_partition_values(element, part_func_exprs.count());
+    if (plan.default_list) {
+      ObRawExpr *value = nullptr;
+      OZ(make_partition_maximum(*allocator_, value));
+      OZ(row->set_param_expr(value));
     } else {
-      for (int64_t i = 0; OB_SUCC(ret) && i < values.size(); ++i) {
-        part_value_exprs.reset();
-        const bool is_row = partition_value_expression(values[i]).kind() == peg::NodeKind::ExprList;
-        if (is_all_expr_list != is_row) {
-          ret = OB_ERR_PARTITION_COLUMN_LIST_ERROR;
-          LOG_ERROR("Inconsistency in usage of column lists for partitioning near", K(ret));
-        } else if (OB_FAIL(ObResolverUtils::resolve_partition_list_value_expr(params_,
-                                                                              values[i],
-                                                                              partition_name,
-                                                                              part_type,
-                                                                              part_func_exprs,
-                                                                              part_value_exprs))) {
+      ObSEArray<ObRawExpr *, 16> values;
+      size_t start = 0;
+      for (size_t index = 0; OB_SUCC(ret) && index < plan.group_ends.size(); ++index) {
+        const size_t end = plan.group_ends[index];
+        values.reset();
+        OZ(apply_partition_value_group(params_, *allocator_, {plan.values.data() + start, end - start},
+            partition_name, part_type, part_func_exprs, values));
+        start = end;
+        if (index == 0) {
+          OZ(row->init_param_exprs(plan.list_group_count * values.count()));
         }
-        if (OB_SUCC(ret) && 0 == i) {
-          if (OB_FAIL(row_expr->init_param_exprs(values.size() * part_value_exprs.count()))) {
-          }
-        }
-        for (int64_t j = 0; OB_SUCC(ret) && j < part_value_exprs.count(); ++j) {
-          if (OB_FAIL(row_expr->add_param_expr(part_value_exprs.at(j)))) {
-          }
+        for (int64_t i = 0; OB_SUCC(ret) && i < values.count(); ++i) {
+          OZ(row->add_param_expr(values.at(i)));
         }
       }
-    }
-    if (OB_SUCC(ret)) {
-      if (part_func_exprs.count() > 1 && !is_all_expr_list) {
-        if (row_expr->get_param_count() != part_func_exprs.count()) {
-          ret = OB_ERR_PARTITION_COLUMN_LIST_ERROR;
-          LOG_ERROR("Inconsistency in usage of column lists for partitioning near", K(ret));
-        }
-      }
+      OZ(partition_value_status(plan.status));
     }
   }
-  if (OB_SUCC(ret)) {
-    if (OB_FAIL(list_value_exprs.push_back(row_expr))) {
-    }
-  }
+  OZ(list_value_exprs.push_back(row));
   return ret;
 }
 
