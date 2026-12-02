@@ -44,16 +44,31 @@ pub struct IntegerColumnType {
     pub zerofill: bool,
 }
 
+pub struct FloatingColumnType {
+    pub double_precision: bool,
+    pub unsigned: bool,
+    pub precision: i16,
+    pub scale: i16,
+    pub zerofill: bool,
+}
+
 pub enum ColumnType {
     Integer(IntegerColumnType),
     Decimal(DecimalColumnType),
+    Floating(FloatingColumnType),
 }
 
-pub const INTEGER_DISPLAY_WIDTH_LIMIT: i16 = 255;
+pub const DISPLAY_WIDTH_LIMIT: i16 = 255;
+pub const FLOATING_SCALE_LIMIT: i16 = 30;
+const FLOATING_PRECISION_LIMIT: i16 = 53;
+const FLOAT_PRECISION_LIMIT: i16 = 24;
+const UNSPECIFIED: i16 = -1;
 
 pub enum ColumnTypeError<'a> {
     InvalidParameter(&'a [u8]),
     DisplayWidthTooLarge,
+    FloatingScaleTooLarge(i16),
+    InvalidFloatingPrecision,
     InvalidDeclaration(DeclarationError, u64, u64),
 }
 
@@ -71,13 +86,6 @@ fn integer_part(parameter: &Node) -> Result<Option<u64>, ColumnTypeError<'_>> {
 }
 
 impl IntegerColumnType {
-    pub fn bind(node: &Node) -> Result<Option<Self>, ColumnTypeError<'_>> {
-        match node.declared_type() {
-            Some(syntax) => Self::from_syntax(&syntax),
-            None => Ok(None),
-        }
-    }
-
     fn from_syntax<'a>(syntax: &TypeSyntax<'a>) -> Result<Option<Self>, ColumnTypeError<'a>> {
         use IntegerSize::*;
         let size = match syntax.name {
@@ -114,7 +122,7 @@ impl IntegerColumnType {
                 (Big, _) => 20,
             }
         };
-        if display_width > INTEGER_DISPLAY_WIDTH_LIMIT {
+        if display_width > DISPLAY_WIDTH_LIMIT {
             return Err(ColumnTypeError::DisplayWidthTooLarge);
         }
         Ok(Some(Self { size, unsigned, display_width, zerofill: syntax.zerofill }))
@@ -126,21 +134,18 @@ impl DecimalColumnType {
         syntax: &TypeSyntax<'a>,
         enable_decimal_int: bool,
         convert_real_to_decimal: bool,
-    ) -> Result<Option<Self>, ColumnTypeError<'a>> {
-        if syntax.name != TypeName::Decimal {
-            return Ok(None);
-        }
-        let mut precision = if syntax.has_precision {
-            syntax.precision
-        } else {
-            10
-        };
-        let mut scale = syntax.scale;
-        for (parameter, value) in syntax.parameters.iter().zip([&mut precision, &mut scale]) {
-            if let Some(integer) = integer_part(parameter)? {
-                *value = integer;
-            }
-        }
+    ) -> Result<Self, ColumnTypeError<'a>> {
+        let (precision, scale) = numeric_parameters(syntax, 10)?;
+        Self::from_parameters(precision, scale, syntax, enable_decimal_int, convert_real_to_decimal)
+    }
+
+    fn from_parameters<'a>(
+        precision: u64,
+        scale: u64,
+        syntax: &TypeSyntax<'a>,
+        enable_decimal_int: bool,
+        convert_real_to_decimal: bool,
+    ) -> Result<Self, ColumnTypeError<'a>> {
         let ty = DecimalType::declare(precision, scale)
             .map_err(|err| ColumnTypeError::InvalidDeclaration(err, precision, scale))?;
         let storage = if syntax.is_unsigned || syntax.zerofill {
@@ -150,9 +155,91 @@ impl DecimalColumnType {
         } else {
             DecimalStorage::Signed
         };
-        Ok(Some(Self {
+        Ok(Self {
             ty,
             storage,
+            zerofill: syntax.zerofill,
+        })
+    }
+}
+
+fn numeric_parameters<'a>(
+    syntax: &TypeSyntax<'a>,
+    default_precision: u64,
+) -> Result<(u64, u64), ColumnTypeError<'a>> {
+    let mut precision = if syntax.has_precision { syntax.precision } else { default_precision };
+    let mut scale = syntax.scale;
+    for (parameter, value) in syntax.parameters.iter().zip([&mut precision, &mut scale]) {
+        if let Some(integer) = integer_part(parameter)? {
+            *value = integer;
+        }
+    }
+    Ok((precision, scale))
+}
+
+impl ColumnType {
+    pub fn bind(
+        node: &Node,
+        enable_decimal_int: bool,
+        convert_real_to_decimal: bool,
+    ) -> Result<Option<Self>, ColumnTypeError<'_>> {
+        let Some(syntax) = node.declared_type() else {
+            return Ok(None);
+        };
+        match syntax.name {
+            TypeName::Decimal => {
+                DecimalColumnType::from_syntax(&syntax, enable_decimal_int, convert_real_to_decimal)
+                    .map(|ty| Some(Self::Decimal(ty)))
+            }
+            TypeName::Float | TypeName::Double => {
+                Self::bind_floating(&syntax, convert_real_to_decimal).map(Some)
+            }
+            _ => IntegerColumnType::from_syntax(&syntax).map(|ty| ty.map(Self::Integer)),
+        }
+    }
+
+    fn bind_floating<'a>(
+        syntax: &TypeSyntax<'a>,
+        convert_real_to_decimal: bool,
+    ) -> Result<Self, ColumnTypeError<'a>> {
+        let (precision, scale) = numeric_parameters(syntax, 0)?;
+        if convert_real_to_decimal && syntax.has_precision && syntax.has_scale {
+            return DecimalColumnType::from_parameters(precision, scale, syntax, false, true)
+                .map(Self::Decimal);
+        }
+
+        let unsigned = syntax.is_unsigned || syntax.zerofill;
+        let mut precision = if syntax.has_precision {
+            precision.min(i16::MAX as u64) as i16
+        } else {
+            UNSPECIFIED
+        };
+        let mut scale = if syntax.has_scale { scale.min(i16::MAX as u64) as i16 } else { UNSPECIFIED };
+        if scale > FLOATING_SCALE_LIMIT {
+            return Err(ColumnTypeError::FloatingScaleTooLarge(scale));
+        }
+        if scale == UNSPECIFIED && precision > FLOATING_PRECISION_LIMIT {
+            return Err(ColumnTypeError::InvalidFloatingPrecision);
+        }
+        if scale != UNSPECIFIED && (precision > DISPLAY_WIDTH_LIMIT || (scale == 0 && precision == 0)) {
+            return Err(ColumnTypeError::DisplayWidthTooLarge);
+        }
+        if precision < scale {
+            return Err(ColumnTypeError::InvalidDeclaration(
+                DeclarationError::ScaleExceedsPrecision, precision as u64, scale as u64,
+            ));
+        }
+        if precision <= 0 && scale <= 0 {
+            precision = UNSPECIFIED;
+            scale = UNSPECIFIED;
+        }
+        Ok(Self::Floating(FloatingColumnType {
+            // Only the signed FLOAT precision form is promoted.
+            double_precision: syntax.name == TypeName::Double
+                || (!unsigned && scale == UNSPECIFIED && precision > FLOAT_PRECISION_LIMIT),
+            unsigned,
+            precision,
+            scale,
             zerofill: syntax.zerofill,
         }))
     }
@@ -232,18 +319,8 @@ impl<'a> ColumnDeclaration<'a> {
             .ok_or(ColumnDeclarationError::Name(ColumnNameError::Missing))?;
         let name = bind_column_name(definition.name, database, table)
             .map_err(ColumnDeclarationError::Name)?;
-        let ty = match definition.data_type.declared_type() {
-            Some(syntax) => {
-                let result = if syntax.name == TypeName::Decimal {
-                    DecimalColumnType::from_syntax(&syntax, enable_decimal_int, convert_real_to_decimal)
-                        .map(|ty| ty.map(ColumnType::Decimal))
-                } else {
-                    IntegerColumnType::from_syntax(&syntax).map(|ty| ty.map(ColumnType::Integer))
-                };
-                result.map_err(|err| ColumnDeclarationError::Type(name, err))?
-            }
-            None => None,
-        };
+        let ty = ColumnType::bind(definition.data_type, enable_decimal_int, convert_real_to_decimal)
+            .map_err(|err| ColumnDeclarationError::Type(name, err))?;
         let nullability =
             if ty.is_some() && definition.generation == sql_parser::ColumnGeneration::None {
                 bind_nullability(name, definition.attributes)?

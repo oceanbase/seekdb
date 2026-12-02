@@ -207,11 +207,14 @@ mod ffi {
     enum ColumnTypeKind {
         Other,
         Integer,
+        Float,
+        Double,
         Decimal,
         UnsignedDecimal,
         DecimalInt,
         InvalidParameter,
         DisplayWidthTooLarge,
+        InvalidFloatingPrecision,
         PrecisionTooLarge,
         ScaleTooLarge,
         ScaleExceedsPrecision,
@@ -226,9 +229,10 @@ mod ffi {
     struct BoundColumnType<'a> {
         kind: ColumnTypeKind,
         integer_size: IntegerColumnSize,
-        integer_unsigned: bool,
-        precision: u64,
-        scale: u64,
+        is_unsigned: bool,
+        precision: i16,
+        scale: i16,
+        limit: i64,
         zerofill: bool,
         parameter: &'a [u8],
     }
@@ -2654,7 +2658,9 @@ mod ffi {
         unsafe fn bind_column_name<'a>(
             reference: &'a Node, database: &[u8], table: &[u8],
         ) -> BoundColumnName<'a>;
-        unsafe fn bind_integer_column_type<'a>(node: &'a Node) -> BoundColumnType<'a>;
+        unsafe fn bind_numeric_column_type<'a>(
+            node: &'a Node, enable_decimal_int: bool, convert_real_to_decimal: bool,
+        ) -> BoundColumnType<'a>;
         unsafe fn bind_column_declaration<'a>(
             node: &'a Node,
             database: &[u8],
@@ -6699,9 +6705,10 @@ impl<'a> ffi::BoundColumnType<'a> {
         Self {
             kind: ffi::ColumnTypeKind::Other,
             integer_size: ffi::IntegerColumnSize::Regular,
-            integer_unsigned: false,
+            is_unsigned: false,
             precision: 0,
             scale: 0,
+            limit: 0,
             zerofill: false,
             parameter: &[],
         }
@@ -6719,15 +6726,42 @@ impl<'a> ffi::BoundColumnType<'a> {
                 IntegerSize::Regular => Size::Regular,
                 IntegerSize::Big => Size::Big,
             },
-            integer_unsigned: ty.unsigned,
-            precision: ty.display_width as u64,
+            is_unsigned: ty.unsigned,
+            precision: ty.display_width,
             zerofill: ty.zerofill,
             ..Self::other()
         }
     }
 
+    fn from_type(ty: crate::column_definition::ColumnType) -> Self {
+        use crate::column_definition::{ColumnType, DecimalStorage};
+        use ffi::ColumnTypeKind as Kind;
+        match ty {
+            ColumnType::Integer(ty) => Self::integer(ty),
+            ColumnType::Decimal(ty) => Self {
+                kind: match ty.storage {
+                    DecimalStorage::Signed => Kind::Decimal,
+                    DecimalStorage::Unsigned => Kind::UnsignedDecimal,
+                    DecimalStorage::DecimalInt => Kind::DecimalInt,
+                },
+                precision: i16::from(ty.ty.precision()),
+                scale: i16::from(ty.ty.scale()),
+                zerofill: ty.zerofill,
+                ..Self::other()
+            },
+            ColumnType::Floating(ty) => Self {
+                kind: if ty.double_precision { Kind::Double } else { Kind::Float },
+                is_unsigned: ty.unsigned,
+                precision: ty.precision,
+                scale: ty.scale,
+                zerofill: ty.zerofill,
+                ..Self::other()
+            },
+        }
+    }
+
     fn error(error: crate::column_definition::ColumnTypeError<'a>) -> Self {
-        use crate::column_definition::{ColumnTypeError, INTEGER_DISPLAY_WIDTH_LIMIT};
+        use crate::column_definition::{ColumnTypeError, DISPLAY_WIDTH_LIMIT, FLOATING_SCALE_LIMIT};
         use ffi::ColumnTypeKind as Kind;
         use sql_decimal::DeclarationError;
         match error {
@@ -6738,7 +6772,17 @@ impl<'a> ffi::BoundColumnType<'a> {
             },
             ColumnTypeError::DisplayWidthTooLarge => Self {
                 kind: Kind::DisplayWidthTooLarge,
-                precision: INTEGER_DISPLAY_WIDTH_LIMIT as u64,
+                limit: i64::from(DISPLAY_WIDTH_LIMIT),
+                ..Self::other()
+            },
+            ColumnTypeError::FloatingScaleTooLarge(scale) => Self {
+                kind: Kind::ScaleTooLarge,
+                scale,
+                limit: i64::from(FLOATING_SCALE_LIMIT),
+                ..Self::other()
+            },
+            ColumnTypeError::InvalidFloatingPrecision => Self {
+                kind: Kind::InvalidFloatingPrecision,
                 ..Self::other()
             },
             ColumnTypeError::InvalidDeclaration(error, precision, scale) => Self {
@@ -6747,18 +6791,25 @@ impl<'a> ffi::BoundColumnType<'a> {
                     DeclarationError::ScaleTooLarge => Kind::ScaleTooLarge,
                     DeclarationError::ScaleExceedsPrecision => Kind::ScaleExceedsPrecision,
                 },
-                precision,
-                scale,
+                precision: precision.min(i16::MAX as u64) as i16,
+                scale: scale.min(i16::MAX as u64) as i16,
+                limit: match error {
+                    DeclarationError::PrecisionTooLarge => i64::from(sql_decimal::MAX_PRECISION),
+                    DeclarationError::ScaleTooLarge => i64::from(sql_decimal::MAX_SCALE),
+                    DeclarationError::ScaleExceedsPrecision => 0,
+                },
                 ..Self::other()
             },
         }
     }
 }
 
-fn bind_integer_column_type(node: &Node) -> ffi::BoundColumnType<'_> {
-    use crate::column_definition::IntegerColumnType;
-    match IntegerColumnType::bind(node) {
-        Ok(Some(ty)) => ffi::BoundColumnType::integer(ty),
+fn bind_numeric_column_type(
+    node: &Node, enable_decimal_int: bool, convert_real_to_decimal: bool,
+) -> ffi::BoundColumnType<'_> {
+    use crate::column_definition::ColumnType;
+    match ColumnType::bind(node, enable_decimal_int, convert_real_to_decimal) {
+        Ok(Some(ty)) => ffi::BoundColumnType::from_type(ty),
         Ok(None) => ffi::BoundColumnType::other(),
         Err(error) => ffi::BoundColumnType::error(error),
     }
@@ -6771,8 +6822,7 @@ fn bind_column_declaration<'a>(
     enable_decimal_int: bool,
     convert_real_to_decimal: bool,
 ) -> ffi::BoundColumnDeclaration<'a> {
-    use crate::column_definition::{ColumnDeclaration, ColumnDeclarationError, ColumnNullability, ColumnType, DecimalStorage};
-    use ffi::ColumnTypeKind as Kind;
+    use crate::column_definition::{ColumnDeclaration, ColumnDeclarationError, ColumnNullability};
     let mut result = ffi::BoundColumnDeclaration {
         name: column_name_result(Ok(&[])),
         nullability: ffi::ColumnNullability::Pending,
@@ -6787,21 +6837,7 @@ fn bind_column_declaration<'a>(
                 Some(ColumnNullability::Required) => ffi::ColumnNullability::Required,
                 None => ffi::ColumnNullability::Pending,
             };
-            result.ty = match bound.ty {
-                Some(ColumnType::Integer(ty)) => ffi::BoundColumnType::integer(ty),
-                Some(ColumnType::Decimal(ty)) => ffi::BoundColumnType {
-                    kind: match ty.storage {
-                        DecimalStorage::Signed => Kind::Decimal,
-                        DecimalStorage::Unsigned => Kind::UnsignedDecimal,
-                        DecimalStorage::DecimalInt => Kind::DecimalInt,
-                    },
-                    precision: u64::from(ty.ty.precision()),
-                    scale: u64::from(ty.ty.scale()),
-                    zerofill: ty.zerofill,
-                    ..ffi::BoundColumnType::other()
-                },
-                None => ffi::BoundColumnType::other(),
-            };
+            result.ty = bound.ty.map_or_else(ffi::BoundColumnType::other, ffi::BoundColumnType::from_type);
         }
         Err(ColumnDeclarationError::Name(error)) => {
             result.name = column_name_result(Err(error));

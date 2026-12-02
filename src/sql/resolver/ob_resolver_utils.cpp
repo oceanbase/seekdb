@@ -376,7 +376,6 @@ ObObjType type_object_type(const peg::TypeSyntax &syntax)
 int16_t type_precision(const peg::TypeSyntax &syntax)
 {
   if (syntax.has_precision) return static_cast<int16_t>(std::min<uint64_t>(syntax.precision, INT16_MAX));
-  if (syntax.name == peg::TypeName::Decimal) return 10;
   if (syntax.has_length) {
     return static_cast<int16_t>(std::min<uint64_t>(syntax.length, INT16_MAX));
   }
@@ -386,7 +385,7 @@ int16_t type_precision(const peg::TypeSyntax &syntax)
 int16_t type_scale(const peg::TypeSyntax &syntax)
 {
   if (syntax.has_scale) return static_cast<int16_t>(std::min<uint64_t>(syntax.scale, INT16_MAX));
-  return syntax.name == peg::TypeName::Float || syntax.name == peg::TypeName::Double ? -1 : 0;
+  return 0;
 }
 }
 
@@ -4185,13 +4184,15 @@ int ObResolverUtils::apply_bound_column_type(const command::BoundColumnType &typ
   switch (type.kind) {
     case Kind::Integer:
       switch (type.integer_size) {
-        case Size::Tiny: object_type = type.integer_unsigned ? ObUTinyIntType : ObTinyIntType; break;
-        case Size::Small: object_type = type.integer_unsigned ? ObUSmallIntType : ObSmallIntType; break;
-        case Size::Medium: object_type = type.integer_unsigned ? ObUMediumIntType : ObMediumIntType; break;
-        case Size::Regular: object_type = type.integer_unsigned ? ObUInt32Type : ObInt32Type; break;
-        case Size::Big: object_type = type.integer_unsigned ? ObUInt64Type : ObIntType; break;
+        case Size::Tiny: object_type = type.is_unsigned ? ObUTinyIntType : ObTinyIntType; break;
+        case Size::Small: object_type = type.is_unsigned ? ObUSmallIntType : ObSmallIntType; break;
+        case Size::Medium: object_type = type.is_unsigned ? ObUMediumIntType : ObMediumIntType; break;
+        case Size::Regular: object_type = type.is_unsigned ? ObUInt32Type : ObInt32Type; break;
+        case Size::Big: object_type = type.is_unsigned ? ObUInt64Type : ObIntType; break;
       }
       break;
+    case Kind::Float: object_type = type.is_unsigned ? ObUFloatType : ObFloatType; break;
+    case Kind::Double: object_type = type.is_unsigned ? ObUDoubleType : ObDoubleType; break;
     case Kind::Decimal: object_type = ObNumberType; break;
     case Kind::UnsignedDecimal: object_type = ObUNumberType; break;
     case Kind::DecimalInt: object_type = ObDecimalIntType; break;
@@ -4202,17 +4203,21 @@ int ObResolverUtils::apply_bound_column_type(const command::BoundColumnType &typ
       break;
     case Kind::DisplayWidthTooLarge:
       ret = OB_ERR_TOO_BIG_DISPLAYWIDTH;
-      LOG_USER_ERROR(OB_ERR_TOO_BIG_DISPLAYWIDTH, identifier.convert(ident_name), static_cast<int64_t>(type.precision));
+      LOG_USER_ERROR(OB_ERR_TOO_BIG_DISPLAYWIDTH, identifier.convert(ident_name), type.limit);
       break;
     case Kind::PrecisionTooLarge:
       ret = OB_ERR_TOO_BIG_PRECISION;
-      LOG_USER_ERROR(OB_ERR_TOO_BIG_PRECISION, static_cast<int>(std::min<uint64_t>(type.precision, INT16_MAX)),
-          identifier.convert(ident_name), OB_MAX_DECIMAL_PRECISION);
+      LOG_USER_ERROR(OB_ERR_TOO_BIG_PRECISION, static_cast<int>(type.precision),
+          identifier.convert(ident_name), type.limit);
+      break;
+    case Kind::InvalidFloatingPrecision:
+      ret = OB_ERR_COLUMN_SPEC;
+      LOG_USER_ERROR(OB_ERR_COLUMN_SPEC, ident_name.length(), ident_name.ptr());
       break;
     case Kind::ScaleTooLarge:
       ret = OB_ERR_TOO_BIG_SCALE;
-      LOG_USER_ERROR(OB_ERR_TOO_BIG_SCALE, static_cast<int>(std::min<uint64_t>(type.scale, INT16_MAX)),
-          identifier.convert(ident_name), OB_MAX_DECIMAL_SCALE);
+      LOG_USER_ERROR(OB_ERR_TOO_BIG_SCALE, static_cast<int>(type.scale),
+          identifier.convert(ident_name), type.limit);
       break;
     case Kind::ScaleExceedsPrecision:
       ret = OB_ERR_M_BIGGER_THAN_D;
@@ -4224,8 +4229,8 @@ int ObResolverUtils::apply_bound_column_type(const command::BoundColumnType &typ
   }
   if (OB_SUCC(ret)) {
     data_type.set_obj_type(object_type);
-    data_type.set_precision(static_cast<int16_t>(type.precision));
-    data_type.set_scale(static_cast<int16_t>(type.scale));
+    data_type.set_precision(type.precision);
+    data_type.set_scale(type.scale);
     data_type.set_zero_fill(type.zerofill);
   }
   return ret;
@@ -4240,9 +4245,9 @@ int ObResolverUtils::resolve_data_type(const peg::Node &type_node,
                                        const bool enable_mysql_compatible_dates,
                                        const bool convert_real_type_to_decimal /*false*/)
 {
-  const auto integer = command::bind_integer_column_type(type_node);
-  if (integer.kind != command::ColumnTypeKind::Other) {
-    return apply_bound_column_type(integer, ident_name, data_type);
+  const auto numeric = command::bind_numeric_column_type(type_node, enable_decimal_int_type, convert_real_type_to_decimal);
+  if (numeric.kind != command::ColumnTypeKind::Other) {
+    return apply_bound_column_type(numeric, ident_name, data_type);
   }
   int ret = OB_SUCCESS;
   ObCStringHelper identifier_text;
@@ -4260,99 +4265,9 @@ int ObResolverUtils::resolve_data_type(const peg::Node &type_node,
   const bool has_specify_scale = syntax.has_scale;
   uint64_t data_version = 0;
 
-  if (convert_real_type_to_decimal &&
-      (precision >= 0 && scale >= 0)) {
-      if (object_type == ObFloatType ||
-          object_type == ObDoubleType) {
-        data_type.set_obj_type(ObNumberType);
-      } else if (object_type == ObUFloatType ||
-                  object_type == ObUDoubleType) {
-        data_type.set_obj_type(ObUNumberType);
-      }
-  }
-  const ObAccuracy &default_accuracy = ObAccuracy::DDL_DEFAULT_ACCURACY[data_type.get_obj_type()];
+  const ObAccuracy &default_accuracy = ObAccuracy::DDL_DEFAULT_ACCURACY[object_type];
 
   switch (data_type.get_type_class()) {
-    case ObFloatTC:
-      // fallthrough
-    case ObDoubleTC: {
-      {
-        if (OB_UNLIKELY(scale > OB_MAX_DOUBLE_FLOAT_SCALE)) {
-          ret = OB_ERR_TOO_BIG_SCALE;
-          LOG_USER_ERROR(OB_ERR_TOO_BIG_SCALE, scale, identifier_text.convert(ident_name), OB_MAX_DOUBLE_FLOAT_SCALE);
-        } else if (OB_UNLIKELY(OB_DECIMAL_NOT_SPECIFIED == scale &&
-                              precision > OB_MAX_DOUBLE_FLOAT_PRECISION)) {
-          ret = OB_ERR_COLUMN_SPEC;
-          LOG_USER_ERROR(OB_ERR_COLUMN_SPEC, ident_name.length(), ident_name.ptr());
-        } else if (OB_UNLIKELY(OB_DECIMAL_NOT_SPECIFIED != scale &&
-                  precision > OB_MAX_DOUBLE_FLOAT_DISPLAY_WIDTH ||
-                  (0 == scale && 0 == precision))) {
-          ret = OB_ERR_TOO_BIG_DISPLAYWIDTH;
-          LOG_USER_ERROR(OB_ERR_TOO_BIG_DISPLAYWIDTH,
-                        identifier_text.convert(ident_name),
-                        OB_MAX_INTEGER_DISPLAY_WIDTH);
-        } else if (OB_UNLIKELY(precision < scale)) {
-          ret = OB_ERR_M_BIGGER_THAN_D;
-          LOG_USER_ERROR(OB_ERR_M_BIGGER_THAN_D, identifier_text.convert(ident_name));
-        } else {
-          // mysql> create table t1(a decimal(0, 0));
-          // mysql> desc t1;
-          // +-------+---------------+------+-----+---------+-------+
-          // | Field | Type          | Null | Key | Default | Extra |
-          // +-------+---------------+------+-----+---------+-------+
-          // | a     | decimal(10,0) | YES  |     | NULL    |       |
-          // +-------+---------------+------+-----+---------+-------+
-          // the same as float and double.
-          if (precision <= 0 && scale <= 0) {
-            precision = default_accuracy.get_precision();
-            scale = default_accuracy.get_scale();
-          }
-          //A precision from 24 to 53 results in an 8-byte double-precision DOUBLE column.
-          if (ObFloatType == object_type
-              && precision > OB_MAX_FLOAT_PRECISION
-              && -1 == scale) {
-            data_type.set_obj_type(ObDoubleType);
-          }
-          data_type.set_precision(precision);
-          data_type.set_scale(scale);
-          data_type.set_zero_fill(static_cast<bool>(syntax.zerofill));
-        }
-      }
-      break;
-    }
-    case ObNumberTC: {
-      if (OB_UNLIKELY(precision > OB_MAX_DECIMAL_PRECISION)) {
-        ret = OB_ERR_TOO_BIG_PRECISION;
-        LOG_USER_ERROR(OB_ERR_TOO_BIG_PRECISION, precision, identifier_text.convert(ident_name), OB_MAX_DECIMAL_PRECISION);
-      } else if (OB_UNLIKELY(scale > OB_MAX_DECIMAL_SCALE)) {
-        ret = OB_ERR_TOO_BIG_SCALE;
-        LOG_USER_ERROR(OB_ERR_TOO_BIG_SCALE, scale, identifier_text.convert(ident_name), OB_MAX_DECIMAL_SCALE);
-      } else if (OB_UNLIKELY(precision < scale)) {
-        ret = OB_ERR_M_BIGGER_THAN_D;
-        LOG_USER_ERROR(OB_ERR_M_BIGGER_THAN_D, identifier_text.convert(ident_name));
-      } else {
-        // mysql> create table t1(a decimal(0, 0));
-        // mysql> desc t1;
-        // +-------+---------------+------+-----+---------+-------+
-        // | Field | Type          | Null | Key | Default | Extra |
-        // +-------+---------------+------+-----+---------+-------+
-        // | a     | decimal(10,0) | YES  |     | NULL    |       |
-        // +-------+---------------+------+-----+---------+-------+
-        // the same as float and double.
-        if (precision <= 0 && scale <= 0) {
-          precision = default_accuracy.get_precision();
-          scale = default_accuracy.get_scale();
-        }
-        data_type.set_precision(precision);
-        data_type.set_scale(scale);
-        data_type.set_zero_fill(static_cast<bool>(syntax.zerofill));
-        if (enable_decimal_int_type && !convert_real_type_to_decimal
-            && !data_type.get_meta_type().is_unumber()) {
-          data_type.set_obj_type(ObDecimalIntType);
-        }
-      }
-    }
-    break;
     case ObOTimestampTC:
       {
         if (!has_specify_scale) {
