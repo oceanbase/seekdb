@@ -166,9 +166,6 @@ static int get_native_stackattr(void *&stackaddr, size_t &stacksize)
 static int worker_ret;
 
 #ifdef _WIN32
-// Windows: _beginthreadex needs an unsigned __stdcall entry; the lambda form
-// used on POSIX cannot provide one. This trampoline runs the same stack probe
-// in a fresh thread so the result mirrors the POSIX path.
 static unsigned __stdcall stack_probe_win(void * /*arg*/)
 {
   void *stackaddr = nullptr;
@@ -208,8 +205,6 @@ int check_startup_stack(const char *startup_thread_name)
   ret = check_stack(startup_thread_name);
   if (OB_SUCC(ret)) {
 #ifdef _WIN32
-    // Windows: _beginthreadex (Windows UCRT API) keeps the pthread_create-style
-    // error-code contract of this probe; no std::thread (throwing ctor).
     const uintptr_t probe_handle = _beginthreadex(nullptr, 0, stack_probe_win, nullptr, 0, nullptr);
     if (probe_handle == 0) {
       ret = OB_ERR_SYS;

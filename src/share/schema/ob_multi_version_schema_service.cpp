@@ -143,9 +143,6 @@ void ObSchemaConstructTask::wait(const int64_t version)
   if (dbg_construct_task) {
     LOG_WARN_RET(OB_SUCCESS, "task: waiting", K(version), K(count()));
   }
-  // Relative 1s timed wait: monotonic clock on Linux, relative_np on macOS,
-  // steady_clock on Windows. The return value is ignored on purpose — the
-  // caller loops and re-checks exist()/count() until the version appears.
   (void)schema_cond_.timed_wait_us(schema_mutex_, 1000000 /* 1 second */);
 }
 

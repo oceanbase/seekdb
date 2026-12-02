@@ -39,9 +39,6 @@ namespace obsys
 {
 
 #ifdef _WIN32
-// std::shared_mutex (SRWLOCK on MSVC). Safe here: every ObRWLock user was
-// audited and acquires read locks without recursion, and no user overlaps a
-// read scope with a write scope on the same thread.
 typedef std::shared_mutex rwlock_type_t;
 #else
 typedef pthread_rwlock_t rwlock_type_t;

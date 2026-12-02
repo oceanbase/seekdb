@@ -16,7 +16,7 @@
 
 #include "ob_tsi_utils.h"
 #include "lib/utility/utility.h"
-#include "lib/utility/ob_platform_utils.h"  // ffsl() on Windows; windows.h on _WIN32
+#include "lib/utility/ob_platform_utils.h"
 
 namespace oceanbase
 {
@@ -29,9 +29,6 @@ volatile int64_t max_used_itid = INVALID_ITID;
 // when thread exits.
 class FreeItid {
 #ifdef _WIN32
-  // pthread_key_t is gone on Windows (devdeps-pthreads removed). FlsAlloc
-  // provides the same per-thread slot with an exit callback (TlsAlloc would
-  // not invoke one when a thread exits).
   static DWORD the_key;
 public:
   static void WINAPI free_itid_cb(void *arg)

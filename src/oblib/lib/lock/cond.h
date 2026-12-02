@@ -50,25 +50,8 @@ public:
 
   void signal();
   void broadcast();
-
-  // Wait until signaled. The mutex must be held by the caller and is still
-  // held on return (the pthread_cond_wait contract). Returns false on native
-  // failure. ObMonitor<Mutex> drives the same primitives through its friend
-  // access.
   bool wait(const Mutex& mutex) const;
-
-  // Timed wait with an ObSysTime timeout; internally a relative duration on
-  // the cond's monotonic clock (Linux), relative_np (macOS) and steady_clock
-  // (Windows). Returns false only on native failure other than timeout; a
-  // timeout is not an error (returns true, matching the behaviour ObMonitor
-  // relies on). Use timed_wait_us when the ETIMEDOUT signal is needed.
   bool timed_wait(const Mutex& mutex, const ObSysTime& timeout) const;
-
-  // Timed wait with a relative timeout in microseconds. Returns 0 when woken,
-  // ETIMEDOUT on timeout, or another errno value on failure. The mutex must be
-  // held by the caller and is still held on return (the pthread_cond_timedwait
-  // contract). Internally waits on the monotonic clock on Linux (see the
-  // ctor's condattr) and steady_clock on Windows.
   inline int timed_wait_us(const Mutex& mutex, const int64_t timeout_us) const;
 private:
   DISALLOW_COPY_AND_ASSIGN(Cond);
@@ -97,10 +80,6 @@ Cond::wait_impl(const Mutex& mutex) const
   LockState state;
   mutex.unlock(state);
   {
-    // unlock(LockState&) only records the mutex; it is still held here.
-    // adopt_lock + release() lets std::condition_variable do the atomic
-    // unlock/wait/relock and keeps the mutex locked on return, matching the
-    // pthread_cond_wait contract.
     std::unique_lock<std::mutex> ul(*state.mutex, std::adopt_lock);
     _cond.wait(ul);
     (void)ul.release();
@@ -156,10 +135,6 @@ inline int obutil::Cond::timed_wait_us(const Mutex& mutex, const int64_t timeout
   typedef Mutex::LockState LockState;
   LockState state;
   mutex.unlock(state);
-  // Cond's condattr selects CLOCK_MONOTONIC on Linux (see the ctor), so the
-  // helper is called with use_monotonic=true; on macOS it maps to
-  // pthread_cond_timedwait_relative_np and on Windows to a steady_clock
-  // wait_for — all three take the timeout as a relative duration.
   const int rc = ob_pthread_cond_timedwait_us(&_cond, state.mutex, timeout_us, true);
   mutex.lock(state);
   return rc;

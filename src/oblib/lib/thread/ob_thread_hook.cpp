@@ -135,10 +135,6 @@ int ob_pthread_cond_timedwait_us(std::condition_variable *__restrict __cond,
                                  bool use_monotonic)
 {
   (void)use_monotonic;
-  // The caller holds the mutex (same contract as pthread_cond_timedwait);
-  // adopt_lock hands it to the condition_variable and release() keeps it
-  // locked on return. steady_clock-based relative wait: no wall-clock jump
-  // sensitivity and no dependence on the removed pthreads4w package.
   std::unique_lock<std::mutex> ul(*__mutex, std::adopt_lock);
   const std::cv_status status =
       __cond->wait_for(ul, std::chrono::microseconds(timeout_us));

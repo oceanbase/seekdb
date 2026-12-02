@@ -106,9 +106,6 @@ public:
 private:
   static void* __th_start(void *th);
 #ifdef _WIN32
-  // Windows threads are created with _beginthreadex, which requires an
-  // unsigned __stdcall entry; __th_start returns void* and stays shared
-  // with the POSIX path, so adapt it here.
   static unsigned __stdcall th_start_win(void *th);
 #endif
   static thread_local Thread* current_thread_;
@@ -117,8 +114,6 @@ private:
   static int64_t total_thread_count_;
 private:
 #ifdef _WIN32
-  // Thread handle returned by _beginthreadex. Strictly private: it only
-  // feeds wait()/try_wait() join semantics and never escapes this class.
   void *pth_;
 #else
   pthread_t pth_;

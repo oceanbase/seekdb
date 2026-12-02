@@ -60,8 +60,6 @@ ObRWLock::ObRWLock(LockMode lockMode)
   : rlock_(&rwlock_),
     wlock_(&rwlock_)
 {
-  // std::shared_mutex is ready after construction; the Linux-specific
-  // pthread_rwlockattr_setkind_np priority modes have no Windows equivalent.
   (void)lockMode;
 }
 

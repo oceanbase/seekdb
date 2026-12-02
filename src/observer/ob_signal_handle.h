@@ -90,7 +90,6 @@ public:
   //deal signals. Called in the signal handle thread.
   static int deal_signals(int signum);
 
-  // Store thread id for macOS wakeup (Windows/other platforms never read it)
 #ifdef __APPLE__
   pthread_t thread_id_;
 #endif

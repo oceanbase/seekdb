@@ -439,8 +439,6 @@ struct is_pthread_like<const _opaque_pthread_t *> {
 };
 #endif
 #else
-// pthread_t no longer exists on Windows (devdeps-pthreads removed); nothing is
-// pthread-like there.
 template <typename U>
 struct is_pthread_like {
   static constexpr bool value = false;

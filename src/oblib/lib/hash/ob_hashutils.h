@@ -51,10 +51,6 @@ inline int gettimeofday(struct timeval* tp, void* tzp) {
   return 0;
 }
 #endif
-// Lock and cond primitives come from the lib/lock wrappers: obutil::Mutex and
-// obutil::Cond are std-based on Windows and pthread-based on POSIX, so the
-// hash utilities below need no pthread/std synchronization includes of their
-// own. ObRWLock serves the Linux rwlock DefendMode.
 #include "lib/lock/mutex.h"
 #include "lib/lock/cond.h"
 #include "lib/lock/ob_rwlock.h"
@@ -149,11 +145,6 @@ int get_chained_hash_value(const bool inited, const Key &key, Node *bucket, Valu
   }
   return ret;
 }
-// Every lock/cond type used here (obutil::Mutex, obutil::Cond, ObRWLock,
-// SpinRWLock, ob_pthread_spinlock_t, NLock/NCond) is ready after construction
-// and needs no explicit init/destroy — except the spin lock, whose POSIX
-// native init goes through the ob_pthread_spin_* compat layer (it backs
-// SimpleAllocer's default DefendMode). The generic fallbacks cover the rest.
 inline int init_hash_sync(ob_pthread_spinlock_t &value) { return ob_pthread_spin_init(&value, PTHREAD_PROCESS_PRIVATE); }
 inline void destroy_hash_sync(ob_pthread_spinlock_t &value) { ob_pthread_spin_destroy(&value); }
 template <typename T> inline int init_hash_sync(T &) { return 0; }
@@ -251,9 +242,6 @@ class MutexLocker
 public:
   explicit MutexLocker(obutil::Mutex &mutex) : succ_(false), mutex_(NULL)
   {
-    // ObUtilMutex::lock() has no error return: it logs (and asserts/throws on)
-    // native failures internally, so treat the acquisition as unconditional —
-    // the same contract the previous Windows std::mutex path used.
     mutex.lock();
     mutex_ = &mutex;
     succ_ = true;
@@ -282,10 +270,6 @@ public:
   ~MutexWaiter() {}
   int operator()(obutil::Cond &cond, obutil::Mutex &lock, struct timespec &ts)
   {
-    // Callers pass an absolute epoch-microseconds deadline in ts (wall clock,
-    // see the microseconds_to_ts users); the cond waits on a relative duration
-    // (monotonic on Linux, steady_clock on Windows), so convert it back and
-    // clamp to a non-negative wait.
     struct timeval now_tv;
     (void)gettimeofday(&now_tv, NULL);
     const int64_t abs_us = (int64_t)ts.tv_sec * 1000000 + (int64_t)ts.tv_nsec / 1000;
@@ -294,9 +278,6 @@ public:
     if (rel_us < 0) {
       rel_us = 0;
     }
-    // The caller holds the mutex (bucket_lock_cond); timed_wait_us unlocks it
-    // for the wait and keeps it locked on return, matching the
-    // pthread_cond_timedwait contract. Returns 0 or ETIMEDOUT.
     return cond.timed_wait_us(lock, rel_us);
   }
 };
@@ -526,8 +507,6 @@ public:
   explicit MutexIniter(obutil::Mutex &mutex) : succ_(true)
   {
     (void)mutex;
-    // obutil::Mutex initializes its native primitive in its own constructor;
-    // nothing to initialize here.
   }
   bool lock_succ() const
   {
@@ -577,14 +556,11 @@ private:
 class NullLocker
 {
 public:
-  // Accepts any lock type (NLock, ob_pthread_spinlock_t, obutil::Mutex, ...);
-  // performs no locking.
   template <typename T>
   explicit NullLocker(T &lock)
   {
     T *usr = &lock;
     UNUSED(usr);
-    //HASH_WRITE_LOG(HASH_DEBUG, "nulllocker lock succ");
   }
   ~NullLocker()
   {
@@ -636,12 +612,8 @@ struct LatchReadWriteDefendMode
   typedef NBroadCaster cond_broadcaster;
 };
 
-// macOS pthread_rwlock has known issues that can cause deadlocks or EINVAL,
-// so it keeps mutex-based locking as a safer alternative (sacrifices some read
-// concurrency for stability). Windows used to take the same fallback because
-// pthreads4w's rwlock was buggy; with devdeps-pthreads removed, its ObRWLock
-// is std::shared_mutex (SRWLOCK) and rejoins the rwlock branch with real read
-// concurrency, matching the Linux semantics.
+// On macOS, pthread_rwlock has known issues that can cause deadlocks or EINVAL.
+// Use mutex-based locking as a safer alternative (sacrifices some read concurrency for stability).
 #if defined(__APPLE__)
 struct ReadWriteDefendMode
 {

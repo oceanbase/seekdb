@@ -158,10 +158,6 @@ typedef pthread_mutex_t pthread_spinlock_t;
 
 #elif defined(_WIN32)
 
-// Windows: devdeps-pthreads is gone. Implement a true spinlock (not a mutex
-// wrapper) on std::atomic<bool> with a test-and-test-and-set loop; atomic<bool>
-// is lock-free on supported Windows targets and keeps C++17 compatibility
-// (std::atomic_flag::test would need C++20).
 class ob_pthread_spinlock_t
 {
 public:
@@ -172,7 +168,6 @@ public:
     while (!locked_.compare_exchange_strong(expected, true,
             std::memory_order_acquire, std::memory_order_relaxed)) {
       expected = false;
-      // TATAS: spin on a plain load before retrying the read-modify-write.
       while (locked_.load(std::memory_order_relaxed)) {
       }
     }
@@ -488,7 +483,7 @@ inline int ob_pthread_attr_set_qos(pthread_attr_t *attr, ObThreadQoS qos)
   return 0;
 #endif
 }
-#endif // !defined(_WIN32)
+#endif
 
 // ============================================================================
 // Section 8: Process Information

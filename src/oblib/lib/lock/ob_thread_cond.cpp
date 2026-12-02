@@ -33,8 +33,6 @@ int ObThreadCond::init(const int32_t event_no)
     COMMON_LOG(WARN, "The thread cond has been inited, ", K(this), KCSTRING(common::lbt()), K(ret));
 #ifdef _WIN32
   } else {
-    // std::mutex/std::condition_variable are ready after construction; the
-    // init/destroy flags below only keep the is_inited_ lifecycle intact.
     (void)tmp_ret;
     mutex_inited_ = true;
     event_no_ = event_no;
@@ -69,8 +67,6 @@ void ObThreadCond::destroy()
 {
   int ret = 0;
 #ifdef _WIN32
-  // Nothing to release for std::mutex/std::condition_variable; keep the flag
-  // protocol so init() can be called again for reuse.
   cond_inited_ = false;
   mutex_inited_ = false;
 #else
@@ -104,9 +100,6 @@ int ObThreadCond::wait_us(const uint64_t time_us)
     if (0 == time_us) {
 #ifdef _WIN32
       {
-        // The mutex is already held by the caller (lock()/ObThreadCondGuard);
-        // adopt_lock + release() hands it to the condition_variable and keeps
-        // it locked on return, matching the pthread_cond_wait contract.
         std::unique_lock<std::mutex> ul(mutex_, std::adopt_lock);
         cond_.wait(ul);
         (void)ul.release();
@@ -121,7 +114,6 @@ int ObThreadCond::wait_us(const uint64_t time_us)
 #ifdef _WIN32
       {
         std::unique_lock<std::mutex> ul(mutex_, std::adopt_lock);
-        // steady_clock-based relative wait; no wall-clock jump sensitivity.
         const std::cv_status status =
             cond_.wait_for(ul, std::chrono::microseconds(time_us));
         if (status == std::cv_status::timeout) {

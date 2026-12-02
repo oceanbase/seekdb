@@ -441,8 +441,6 @@ void hex_dump(const void *data, const int32_t size,
   char hexstr[ 16 * 3 + 5] = {0};
   char charstr[16 * 1 + 5] = {0};
 #ifdef _WIN32
-  // pthread_t is gone on Windows (devdeps-pthreads removed); print the native
-  // thread id instead. POSIX keeps pthread_self() byte-identical.
   const int64_t cur_thread_id = static_cast<int64_t>(GetCurrentThreadId());
 #else
   const int64_t cur_thread_id = static_cast<int64_t>(reinterpret_cast<uintptr_t>(pthread_self()));

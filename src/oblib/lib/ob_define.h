@@ -121,7 +121,6 @@ static inline int ob_win_setsockopt(SOCKET s, int level, int optname,
 #include <pthread.h>
 #endif
 #ifdef _WIN32
-// ob_pthread_cond_timedwait_us uses std::condition_variable/std::mutex on Windows
 #include <condition_variable>
 #include <mutex>
 #endif
@@ -1999,10 +1998,6 @@ inline bool is_x86() {
 #define DISABLE_WARNING_GCC_ATTRIBUTES DISABLE_WARNING_GCC("-Wattributes")
 
 #if defined(_WIN32)
-// Portable timed wait with relative timeout in microseconds.
-// On Windows the condition variable is std::condition_variable (devdeps-pthreads
-// removed); the helper name is kept so call sites do not change. The waiting
-// mutex must be held by the caller and is still held on return.
 int ob_pthread_cond_timedwait_us(std::condition_variable *__restrict __cond,
                                  std::mutex *__restrict __mutex,
                                  int64_t timeout_us,
@@ -2019,7 +2014,7 @@ extern int ob_pthread_cond_timedwait_us(pthread_cond_t *__restrict __cond,
                                         int64_t timeout_us,
                                         bool use_monotonic = false);
 }
-#endif // _WIN32
+#endif
 
 
 #endif // OCEANBASE_COMMON_DEFINE_H_

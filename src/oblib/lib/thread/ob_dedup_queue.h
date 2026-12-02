@@ -207,8 +207,6 @@ private:
     const IObDedupTask *running_task_;
     int64_t busy_start_time_;
 #ifdef _WIN32
-    // pthread_t is gone on Windows (devdeps-pthreads removed); keep a printable
-    // native thread id for to_string() only.
     uint64_t pthread_id_;
 #else
     pthread_t pthread_id_;

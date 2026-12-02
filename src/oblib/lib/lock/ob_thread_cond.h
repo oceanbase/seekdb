@@ -57,8 +57,6 @@ public:
 #ifdef _WIN32
     } else {
       (void)tmp_ret;
-      // std::mutex::lock() throws on error instead of returning errno; callers
-      // treat this member as infallible beyond the init check.
       mutex_.lock();
 #else
     } else if (OB_UNLIKELY(0 != (tmp_ret = pthread_mutex_lock(&mutex_)))) {

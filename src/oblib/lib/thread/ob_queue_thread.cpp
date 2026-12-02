@@ -25,7 +25,6 @@ namespace common
 ObCond::ObCond() : bcond_(false)
 {
 #ifdef _WIN32
-  // std::condition_variable/std::mutex are ready after construction.
 #else
   pthread_mutex_init(&mutex_, NULL);
   if (0 != pthread_cond_init(&cond_, NULL)) {

@@ -76,12 +76,6 @@ int Thread::start()
   }
 #ifdef _WIN32
   else {
-    // Windows: _beginthreadex (Windows UCRT API) instead of CreateThread so
-    // the new thread gets CRT per-thread state; keep the pthread_create-style
-    // error-code semantics instead of std::thread's throwing constructor.
-    // Threads use the stack provided by the platform's default thread
-    // attributes. SMART_CALL based stack checks keep working: they query the
-    // real stack bounds with GetCurrentThreadStackLimits().
     ATOMIC_STORE(&stop_, false);
     pth_ = reinterpret_cast<void *>(_beginthreadex(nullptr, 0, th_start_win, this, 0, nullptr));
     if (pth_ == nullptr) {
@@ -226,7 +220,6 @@ int Thread::try_wait()
     {
       DWORD wait_ret = WaitForSingleObject(static_cast<HANDLE>(pth_), 0);
       if (wait_ret == WAIT_OBJECT_0) {
-        // The thread has finished; close the handle to reap it.
         CloseHandle(static_cast<HANDLE>(pth_));
         pth_ = nullptr;
       } else {
@@ -307,9 +300,6 @@ void* Thread::__th_start(void *arg)
 #ifdef _WIN32
 unsigned __stdcall Thread::th_start_win(void *th)
 {
-  // Adapts the void*-returning POSIX entry to the unsigned __stdcall entry
-  // required by _beginthreadex. The return value is unused; wait()/try_wait()
-  // reap the thread through the handle.
   (void)__th_start(th);
   return 0;
 }
