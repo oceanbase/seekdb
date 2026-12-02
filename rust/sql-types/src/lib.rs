@@ -20,8 +20,10 @@ pub use sql_decimal::DecimalType;
 pub enum SqlType {
     Integer(IntegerType),
     Decimal(DecimalType),
-    Varchar(VarcharType),
-    Varbinary(VarbinaryType),
+    Varchar(CharacterType),
+    Varbinary(BinaryStringType),
+    Char(CharacterType),
+    Binary(BinaryStringType),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -121,23 +123,24 @@ impl TextCollation {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct VarcharType {
+pub struct CharacterType {
     pub max_chars: u32,
     pub text: TextType,
 }
 
-impl VarcharType {
+impl CharacterType {
     pub const MAX_BYTES: usize = 1024 * 1024;
+    pub const MAX_CHAR_WIDTH: u32 = 256;
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct VarbinaryType {
+pub struct BinaryStringType {
     pub max_bytes: u32,
     pub coercibility: CollationCoercibility,
 }
 
-impl VarbinaryType {
-    pub const MAX_DECLARED_BYTES: u32 = 65_535;
+impl BinaryStringType {
+    pub const MAX_VARBINARY_BYTES: u32 = 65_535;
 }
 
 impl TextType {

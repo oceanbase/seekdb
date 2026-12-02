@@ -25,7 +25,7 @@ mod temporal;
 pub use sql_decimal::{Decimal, DecimalDisplay, DecimalError};
 pub use sql_types::{
     CollationCoercibility, DecimalType, IntegerType, IntegerWidth, SqlCollation, SqlType,
-    TextCollation, TextType, VarbinaryType, VarcharType,
+    TextCollation, TextType, BinaryStringType, CharacterType,
 };
 pub use enumset::{EnumSetInner, EnumSetKind, EnumSetType};
 pub use temporal::{CalendarDate, CalendarDateTime, Temporal};
@@ -672,6 +672,50 @@ fn utf8_character_widths(mut bytes: &[u8]) -> impl Iterator<Item = usize> + '_ {
     })
 }
 
+fn assign_character(
+    bytes: Arc<[u8]>,
+    target: CharacterType,
+    overflow: OverflowPolicy,
+    assignment: CharacterAssignment,
+) -> Result<Value, Error> {
+    let width = target.max_chars as usize;
+    let pad = matches!(assignment, CharacterAssignment::Fixed { pad: true });
+    if !pad && bytes.len() <= width {
+        return Ok(Value::Text(bytes, target.text));
+    }
+
+    let (mut chars, mut end) = utf8_character_widths(&bytes)
+        .take(width)
+        .fold((0, 0), |(chars, end), size| (chars + 1, end + size));
+    if end < bytes.len() {
+        if overflow == OverflowPolicy::Error
+            && (width == 0 || bytes[end..].iter().any(|&byte| byte != b' '))
+        {
+            return Err(Error::ValueTooLong);
+        }
+        if matches!(assignment, CharacterAssignment::Fixed { .. }) {
+            let trimmed = bytes[..end]
+                .iter()
+                .rposition(|&byte| byte != b' ')
+                .map_or(0, |index| index + 1);
+            chars -= end - trimmed;
+            end = trimmed;
+        }
+    }
+    let padding = if pad { width - chars } else { 0 };
+    let bytes = if padding != 0 {
+        let mut padded = Vec::with_capacity(end + padding);
+        padded.extend_from_slice(&bytes[..end]);
+        padded.resize(end + padding, b' ');
+        Arc::from(padded)
+    } else if end != bytes.len() {
+        Arc::from(&bytes[..end])
+    } else {
+        bytes
+    };
+    Ok(Value::Text(bytes, target.text))
+}
+
 fn substring(bytes: &[u8], position: i64, length: i64, multibyte: bool) -> &[u8] {
     if position == 0 || length <= 0 || position.unsigned_abs() > bytes.len() as u64 {
         return &[];
@@ -705,6 +749,12 @@ pub type NodeId = usize;
 pub struct CaseSelector {
     pub input: NodeId,
     pub collation: Option<TextCollation>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum CharacterAssignment {
+    Varying,
+    Fixed { pad: bool },
 }
 
 #[derive(Clone, Debug)]
@@ -763,12 +813,13 @@ pub enum Node {
         text_type: Option<TextType>,
         max_bytes: usize,
     },
-    AssignVarchar {
+    AssignCharacter {
         input: NodeId,
-        target: VarcharType,
+        target: CharacterType,
         overflow: OverflowPolicy,
+        assignment: CharacterAssignment,
     },
-    AssignVarbinary {
+    AssignBinary {
         input: NodeId,
         max_bytes: u32,
         overflow: OverflowPolicy,
@@ -826,8 +877,15 @@ impl Node {
         match target {
             SqlType::Integer(target) => Self::CastInteger { input, target, overflow },
             SqlType::Decimal(target) => Self::AssignDecimal { input, target, overflow },
-            SqlType::Varchar(target) => Self::AssignVarchar { input, target, overflow },
-            SqlType::Varbinary(target) => Self::AssignVarbinary { input, max_bytes: target.max_bytes, overflow },
+            SqlType::Varchar(target) => Self::AssignCharacter {
+                input, target, overflow, assignment: CharacterAssignment::Varying,
+            },
+            SqlType::Char(target) => Self::AssignCharacter {
+                input, target, overflow, assignment: CharacterAssignment::Fixed { pad: false },
+            },
+            SqlType::Varbinary(target) | SqlType::Binary(target) => {
+                Self::AssignBinary { input, max_bytes: target.max_bytes, overflow }
+            }
         }
     }
 }
@@ -925,8 +983,8 @@ impl Program {
                 | Node::CastEnumSet { input, .. }
                 | Node::EnumSetToText { input, .. }
                 | Node::EnumSetToInner { input, .. }
-                | Node::AssignVarchar { input, .. }
-                | Node::AssignVarbinary { input, .. }
+                | Node::AssignCharacter { input, .. }
+                | Node::AssignBinary { input, .. }
                 | Node::ToBinary(input)
                 | Node::ToUtf8Text { input, .. }
                 | Node::ToFloat { input, .. } => visit(*input)?,
@@ -1140,43 +1198,19 @@ impl Program {
                     Ok(Value::Binary(Arc::from(bytes)))
                 }
             }
-            Node::AssignVarchar { input, target, overflow } => {
-                let value = child(*input)?;
-                match value {
-                    Value::Null => Ok(value),
+            Node::AssignCharacter { input, target, overflow, assignment } => {
+                match child(*input)? {
+                    value @ Value::Null => Ok(value),
                     Value::Text(bytes, source)
                         if matches!((target.text.collation, source.collation),
                             (SqlCollation::Native(_), SqlCollation::Native(_))) =>
                     {
-                        let mut remaining = bytes.as_ref();
-                        // Every encoded character occupies at least one byte.
-                        if remaining.len() > target.max_chars as usize {
-                            for _ in 0..target.max_chars {
-                                if remaining.is_empty() {
-                                    break;
-                                }
-                                let width =
-                                    collation::decode_utf8(remaining).map_or(1, |(_, width)| width);
-                                remaining = &remaining[width..];
-                            }
-                        } else {
-                            remaining = &[];
-                        }
-                        if remaining.is_empty() {
-                            Ok(Value::Text(bytes, target.text))
-                        } else if *overflow == OverflowPolicy::Error
-                            && (target.max_chars == 0 || remaining.iter().any(|&byte| byte != b' '))
-                        {
-                            Err(Error::ValueTooLong)
-                        } else {
-                            let length = bytes.len() - remaining.len();
-                            Ok(Value::Text(Arc::from(&bytes[..length]), target.text))
-                        }
+                        assign_character(bytes, *target, *overflow, *assignment)
                     }
                     _ => Err(Error::TypeMismatch),
                 }
             }
-            Node::AssignVarbinary { input, max_bytes, overflow } => match child(*input)? {
+            Node::AssignBinary { input, max_bytes, overflow } => match child(*input)? {
                 value @ Value::Null => Ok(value),
                 Value::Binary(bytes) if bytes.len() <= *max_bytes as usize => Ok(Value::Binary(bytes)),
                 Value::Binary(_) if *overflow == OverflowPolicy::Error => Err(Error::ValueTooLong),
