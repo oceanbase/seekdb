@@ -101,7 +101,6 @@ public:
   void reset();
   void *alloc(const int64_t size);
   void *alloc(const int64_t size, const ObMemAttr &attr);
-  using ObIAllocator::alloc_align;
   void *alloc_align(const int64_t size, const int64_t align) override;
   void free(void *p);
   void set_label(const lib::ObLabel &label) { attr_.label_ = label; }
