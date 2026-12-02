@@ -513,6 +513,10 @@ public:
              ObIArray<ObQualifiedName> *res_columns = NULL);
   static int create_not_null_expr_str(const ObString &column_name, common::ObIAllocator &allocator,
                                       ObString &expr_str);
+  static int bind_implicit_partition_key_columns(
+      const share::schema::ObTableSchema &table_schema,
+      bool require_primary_key,
+      common::ObIArray<const share::schema::ObColumnSchemaV2 *> &columns);
   static int build_partition_key_expr(ObResolverParams &params,
                                       const share::schema::ObTableSchema &table_schema,
                                       ObRawExpr *&partition_key_expr,

@@ -1290,7 +1290,6 @@ SQL_UNITY_GROUPS = [
         language = "c++",
         srcs = [
             "src/sql/resolver/ddl/ob_create_table_resolver.cpp",
-            "src/sql/resolver/ddl/ob_create_table_resolver_base.cpp",
             "src/sql/resolver/ddl/ob_create_table_stmt.cpp",
             "src/sql/resolver/ddl/ob_create_view_resolver.cpp",
             "src/sql/resolver/ddl/outline_resolver.cpp",

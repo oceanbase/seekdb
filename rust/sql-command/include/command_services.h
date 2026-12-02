@@ -268,6 +268,13 @@ struct ExistingCheckName;
 struct BoundForeignKey;
 struct BoundAlterIndex;
 struct BoundIndexMutation;
+struct BoundPrimaryMutation;
+struct AlterPrimaryKeyWriter;
+struct AlterPrimaryFacts;
+struct AlterPrimaryVectorInfo;
+struct AlterPrimaryMember;
+enum class AlterPrimaryDiagnostic : uint8_t;
+enum class PrimaryKeyDiagnostic : uint8_t;
 struct AlterVisibility;
 struct AlterConstraintChanges;
 struct AlterOptionsFact;
@@ -295,6 +302,19 @@ AlterConstraintMatches lookup_alteration_constraint(const AlterTableCompileAdapt
     rust::Slice<const uint8_t> name, ConstraintLookupKind lookup) noexcept;
 void register_alteration_index_addition(AlterTableCompileAdapter &ctx) noexcept;
 int32_t apply_alteration_index_mutation(AlterTableCompileAdapter &ctx, const BoundIndexMutation &mutation) noexcept;
+int32_t apply_alteration_primary_key(AlterTableCompileAdapter &ctx, const BoundPrimaryMutation &mutation) noexcept;
+AlterPrimaryFacts read_alteration_primary_facts(const AlterPrimaryKeyWriter &writer) noexcept;
+AlterPrimaryVectorInfo read_alteration_primary_vector_info(const AlterPrimaryKeyWriter &writer) noexcept;
+int32_t begin_alteration_primary_key(AlterPrimaryKeyWriter &writer, bool replace) noexcept;
+AlterPrimaryMember prepare_alteration_primary_member(AlterPrimaryKeyWriter &writer,
+    rust::Slice<const uint8_t> name) noexcept;
+int32_t append_alteration_primary_member(AlterPrimaryKeyWriter &writer) noexcept;
+int32_t submit_alteration_primary_key(AlterPrimaryKeyWriter &writer) noexcept;
+int32_t submit_alteration_primary_drop(AlterPrimaryKeyWriter &writer) noexcept;
+int32_t report_alteration_primary_error(const AlterPrimaryKeyWriter &writer,
+    AlterPrimaryDiagnostic diagnostic) noexcept;
+int32_t report_alteration_primary_column_error(const AlterPrimaryKeyWriter &writer,
+    PrimaryKeyDiagnostic diagnostic) noexcept;
 struct BoundPartitionChange;
 int32_t apply_alteration_partition_change(AlterTableCompileAdapter &ctx,
     const BoundPartitionChange &change) noexcept;
@@ -384,7 +404,16 @@ int32_t apply_creation_column_key(CreateTableElementWriter &writer, size_t slot,
 int32_t publish_creation_column(CreateTableElementWriter &writer, size_t slot, CreationTimestampPosition timestamp) noexcept;
 int32_t publish_creation_hidden_columns(CreateTableElementWriter &writer) noexcept;
 CreationUserColumn creation_user_column(const CreateTableElementWriter &writer) noexcept;
-int32_t apply_creation_table_primary(CreateTableElementWriter &writer, size_t slot, bool heap) noexcept;
+struct DeclaredPrimaryContext;
+struct DeclaredPrimaryMember;
+struct DeclaredPrimaryNullability;
+DeclaredPrimaryContext declared_primary_context(const CreateTableElementWriter &writer, size_t slot) noexcept;
+DeclaredPrimaryMember read_declared_primary_member(const CreateTableElementWriter &writer, size_t key, size_t slot) noexcept;
+CreationKeyLength install_declared_primary_member(CreateTableElementWriter &writer, uint64_t id, size_t position, bool measure) noexcept;
+DeclaredPrimaryNullability finish_declared_primary_member(CreateTableElementWriter &writer, uint64_t id, bool record_rowkey) noexcept;
+int32_t apply_declared_primary_options(CreateTableElementWriter &writer, size_t key) noexcept;
+int32_t report_declared_primary_error(const CreateTableElementWriter &writer, size_t key, size_t slot,
+    PrimaryKeyDiagnostic error) noexcept;
 void finalize_creation_column_ids(CreateTableElementWriter &writer, bool has_auto_increment, uint64_t auto_increment) noexcept;
 int32_t bind_creation_query(CreateTableCompileAdapter &ctx, const peg::Node &query, bool specified_columns) noexcept;
 struct CreateTableProjectionWriter;
@@ -403,6 +432,9 @@ int32_t apply_projection_type(CreateTableProjectionWriter &writer, bool null_as_
 ProjectionTarget read_projection_target(CreateTableProjectionWriter &writer) noexcept;
 ProjectionNullability read_projection_nullability(const CreateTableProjectionWriter &writer, bool top_scope) noexcept;
 int32_t publish_projection(CreateTableProjectionWriter &writer, const ProjectionEdit &edit) noexcept;
+struct ImplicitPartitionKeyReader;
+struct ImplicitKeyColumnFact;
+ImplicitKeyColumnFact read_implicit_key_column(const ImplicitPartitionKeyReader &reader, size_t slot) noexcept;
 struct PartitionKeyCoverageReader;
 struct PartitionCoverageColumn;
 struct PrimaryKeyMember;
@@ -438,7 +470,12 @@ PartitionNameFact read_partition_name(const PartitionNameAdapter &ctx, const Par
 PartitionNameSeed partition_name_seed(const PartitionNameAdapter &ctx) noexcept;
 int32_t write_partition_name(PartitionNameAdapter &ctx, const PartitionNamePosition &slot,
     rust::Slice<const uint8_t> name) noexcept;
-int32_t apply_creation_partition(CreateTableCompileAdapter &ctx, const BoundPartition &partition) noexcept;
+struct CreationGeneratedPartitionKey;
+int32_t apply_creation_partition_layout(CreateTableCompileAdapter &ctx, const BoundPartition &partition) noexcept;
+size_t creation_primary_partition_key_count(const CreateTableCompileAdapter &ctx) noexcept;
+CreationGeneratedPartitionKey read_creation_generated_partition_key(const CreateTableCompileAdapter &ctx, size_t slot) noexcept;
+int32_t rebind_creation_generated_partition_key(CreateTableCompileAdapter &ctx, uint64_t column_id) noexcept;
+int32_t check_creation_partition_coverage(CreateTableCompileAdapter &ctx) noexcept;
 int32_t complete_creation_schema(CreateTableCompileAdapter &ctx, bool if_not_exists, bool add_tablet_sequence) noexcept;
 struct CreationIndex;
 size_t begin_creation_indexes(CreateTableCompileAdapter &ctx) noexcept;

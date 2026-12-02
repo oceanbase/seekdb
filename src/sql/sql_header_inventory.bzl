@@ -366,7 +366,6 @@ SQL_INTERFACE_CLOSURE_HEADERS = [
     "resolver/cmd/ob_load_data_stmt.h",
     "resolver/ddl/ob_alter_table_stmt.h",
     "resolver/ddl/ob_create_index_stmt.h",
-    "resolver/ddl/ob_create_table_resolver_base.h",
     "resolver/ddl/ob_create_table_stmt.h",
     "resolver/ddl/ob_ddl_stmt.h",
     "resolver/ddl/ob_explain_stmt.h",

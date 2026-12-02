@@ -253,36 +253,44 @@ int ObDDLResolver::append_multivalue_args(
   return ret;
 }
 
-// check whether the column is allowed to be selected as part of primary key.
-int ObDDLResolver::check_add_column_as_pk_allowed(const ObColumnSchemaV2 &column_schema) {
-  int ret = OB_SUCCESS;
-  if (column_schema.is_key_forbid_lob()) {
-    ret = OB_ERR_WRONG_KEY_COLUMN;
-    LOG_USER_ERROR(OB_ERR_WRONG_KEY_COLUMN, column_schema.get_column_name_str().length(), column_schema.get_column_name_str().ptr());
-    SQL_RESV_LOG(WARN, "BLOB, TEXT column can't be primary key", K(ret), K(column_schema));
-  } else if (ob_is_extend(column_schema.get_data_type())) {
-    ret = OB_ERR_WRONG_KEY_COLUMN;
-    LOG_USER_ERROR(OB_ERR_WRONG_KEY_COLUMN, column_schema.get_column_name_str().length(), column_schema.get_column_name_str().ptr());
-    SQL_RESV_LOG(WARN, "udt column can't be primary key", K(ret), K(column_schema));
-  } else if (ob_is_json_tc(column_schema.get_data_type())) {
-    ret = OB_ERR_JSON_USED_AS_KEY;
-    LOG_USER_ERROR(OB_ERR_JSON_USED_AS_KEY, column_schema.get_column_name_str().length(), column_schema.get_column_name_str().ptr());
-    SQL_RESV_LOG(WARN, "JSON column can't be primary key", K(ret), K(column_schema));
-  } else if (ob_is_geometry(column_schema.get_data_type())) {
-    ret = OB_ERR_SPATIAL_UNIQUE_INDEX;
-    LOG_USER_ERROR(OB_ERR_SPATIAL_UNIQUE_INDEX);
-    SQL_RESV_LOG(WARN, "GEO column can't be primary key", K(ret), K(column_schema));
-  } else if (ob_is_collection_sql_type(column_schema.get_data_type())) {
-    ret = OB_ERR_WRONG_KEY_COLUMN;
-    LOG_USER_ERROR(OB_ERR_WRONG_KEY_COLUMN, column_schema.get_column_name_str().length(), column_schema.get_column_name_str().ptr());
-    SQL_RESV_LOG(WARN, "Vector/Array column can't be primary key", K(ret), K(column_schema));
-  } else if (column_schema.is_generated_column()) {
-    ret = OB_ERR_UNSUPPORTED_ACTION_ON_GENERATED_COLUMN;
-    LOG_USER_ERROR(OB_ERR_UNSUPPORTED_ACTION_ON_GENERATED_COLUMN,
-                  "Defining a generated column as primary key");
-    SQL_RESV_LOG(WARN, "virtual and stored generated column can't be primary key", K(ret), K(column_schema));
+command::PrimaryKeyTypeFacts ObDDLResolver::primary_key_type_facts(const ObColumnSchemaV2 &column)
+{
+  const auto type = column.get_data_type();
+  return {column.is_key_forbid_lob(), ob_is_extend(type), ob_is_json_tc(type),
+          ob_is_geometry(type), ob_is_collection_sql_type(type), column.is_generated_column()};
+}
+
+int ObDDLResolver::report_primary_key_diagnostic(command::PrimaryKeyDiagnostic diagnostic, const ObString &name)
+{
+  using Diagnostic = command::PrimaryKeyDiagnostic;
+  switch (diagnostic) {
+    case Diagnostic::WrongType:
+    case Diagnostic::WrongLength:
+      LOG_USER_ERROR(OB_ERR_WRONG_KEY_COLUMN, name.length(), name.ptr());
+      return OB_ERR_WRONG_KEY_COLUMN;
+    case Diagnostic::Json:
+      LOG_USER_ERROR(OB_ERR_JSON_USED_AS_KEY, name.length(), name.ptr());
+      return OB_ERR_JSON_USED_AS_KEY;
+    case Diagnostic::Spatial:
+      LOG_USER_ERROR(OB_ERR_SPATIAL_UNIQUE_INDEX);
+      return OB_ERR_SPATIAL_UNIQUE_INDEX;
+    case Diagnostic::Generated:
+      LOG_USER_ERROR(OB_ERR_UNSUPPORTED_ACTION_ON_GENERATED_COLUMN,
+                    "Defining a generated column as primary key");
+      return OB_ERR_UNSUPPORTED_ACTION_ON_GENERATED_COLUMN;
+    case Diagnostic::Duplicate:
+      LOG_USER_ERROR(OB_ERR_COLUMN_DUPLICATE, name.length(), name.ptr());
+      return OB_ERR_COLUMN_DUPLICATE;
+    case Diagnostic::TooMany:
+      LOG_USER_ERROR(OB_ERR_TOO_MANY_ROWKEY_COLUMNS, OB_USER_MAX_ROWKEY_COLUMN_NUMBER);
+      return OB_ERR_TOO_MANY_ROWKEY_COLUMNS;
+    case Diagnostic::TooLong:
+      LOG_USER_ERROR(OB_ERR_TOO_LONG_KEY_LENGTH, OB_MAX_USER_ROW_KEY_LENGTH);
+      return OB_ERR_TOO_LONG_KEY_LENGTH;
+    case Diagnostic::Nullable:
+      return OB_ERR_PRIMARY_CANT_HAVE_NULL;
   }
-  return ret;
+  return OB_ERR_UNEXPECTED;
 }
 
 namespace command
@@ -1681,23 +1689,15 @@ int ObDDLResolver::check_default_value_length(const ObColumnSchemaV2 &column,
   return ret;
 }
 
-int ObDDLResolver::build_partition_key_info(ObTableSchema &table_schema,
-                                            common::ObSEArray<ObString, 4> &partition_keys,
-                                            const ObPartitionFuncType &part_func_type)
+int ObDDLResolver::bind_implicit_partition_keys(
+    const ObTableSchema &table_schema, ObIArray<ObString> &partition_keys)
 {
   int ret = OB_SUCCESS;
-  ObRawExpr *partition_key_expr = NULL;
-  ObArray<ObQualifiedName> qualified_names;
-  if (OB_FAIL(ObResolverUtils::build_partition_key_expr(
-          params_, table_schema, partition_key_expr, &qualified_names))) {
-  } else if (OB_UNLIKELY(qualified_names.count() <= 0)) {
-    //no primary key, error now
-    ret = OB_ERR_FIELD_NOT_FOUND_PART;
+  ObSEArray<const ObColumnSchemaV2 *, 4> columns;
+  if (OB_FAIL(ObResolverUtils::bind_implicit_partition_key_columns(table_schema, true, columns))) {
   } else {
-    for (int64_t i = 0; OB_SUCC(ret) && i < qualified_names.count(); ++i) {
-      ObQualifiedName &q_name = qualified_names.at(i);
-      if (OB_FAIL(partition_keys.push_back(q_name.col_name_))) {
-      }
+    for (int64_t i = 0; OB_SUCC(ret) && i < columns.count(); ++i) {
+      OZ (partition_keys.push_back(columns.at(i)->get_column_name_str()));
     }
   }
   return ret;
@@ -4134,7 +4134,7 @@ int ObDDLResolver::resolve_hash_or_key_partition_basic_infos(const command::Boun
     ObSEArray<ObString, 4> partition_keys;
     if (definition.implicit_key) { //partition by key()
       part_func_type = share::schema::PARTITION_FUNC_TYPE_KEY_IMPLICIT;
-      if (OB_FAIL(build_partition_key_info(table_schema, partition_keys, part_func_type))) {
+      if (OB_FAIL(bind_implicit_partition_keys(table_schema, partition_keys))) {
       }
     } else {
       ObSEArray<ObRawExpr *, 4> dummy_part_func_exprs;

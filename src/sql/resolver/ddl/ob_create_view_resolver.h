@@ -21,7 +21,7 @@
 #include "rust/cxx.h"
 #include "sql/resolver/ddl/ob_ddl_resolver.h"
 #include "sql/resolver/dml/ob_view_table_resolver.h" // resolve select clause
-#include "sql/resolver/ddl/ob_create_table_resolver_base.h"
+#include "sql/resolver/ddl/ob_ddl_resolver.h"
 #include "share/schema/ob_table_schema.h"
 #include "lib/hash/ob_hashset.h"
 #include "sql/resolver/ddl/ob_create_table_stmt.h" // share CREATE TABLE stmt
@@ -57,7 +57,7 @@ private:
   std::optional<rust::Box<command::ViewBinding>> binding_;
 };
 
-class ObCreateViewResolver : public ObCreateTableResolverBase
+class ObCreateViewResolver : public ObDDLResolver
 {
 
 public:

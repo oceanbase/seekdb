@@ -58,6 +58,8 @@ struct BoundPartition;
 struct BoundPartitionLevel;
 struct BoundPartitionElement;
 struct PartitionValuePlan;
+struct PrimaryKeyTypeFacts;
+enum class PrimaryKeyDiagnostic : uint8_t;
 }
 typedef common::hash::ObPlacementHashSet<share::schema::ObColumnNameHashWrapper, common::OB_MAX_COLUMN_NUMBER> ObReducedVisibleColSet;
 struct PartitionInfo
@@ -181,7 +183,8 @@ public:
                                const bool is_byte_length = false);
   static int rewrite_text_length_mysql(ObObjType &type, int32_t &length);
   // check whether the column is allowed to be primary key.
-  int check_add_column_as_pk_allowed(const ObColumnSchemaV2 &column_schema);
+  static command::PrimaryKeyTypeFacts primary_key_type_facts(const ObColumnSchemaV2 &column_schema);
+  static int report_primary_key_diagnostic(command::PrimaryKeyDiagnostic diagnostic, const ObString &name);
   static bool is_valid_prefix_key_type(
       const common::ObObjTypeClass column_type_class);
   static int check_prefix_key(
@@ -478,10 +481,8 @@ protected:
       common::ObIArray<common::ObString> &partition_keys);
     int set_partition_option_to_schema(
       share::schema::ObTableSchema &table_schema);
-  int build_partition_key_info(
-      share::schema::ObTableSchema &table_schema,
-      common::ObSEArray<ObString, 4> &partition_keys,
-      const share::schema::ObPartitionFuncType &part_func_type);
+  int bind_implicit_partition_keys(
+      const share::schema::ObTableSchema &table_schema, common::ObIArray<common::ObString> &partition_keys);
   int set_partition_keys(
       share::schema::ObTableSchema &table_schema,
       common::ObIArray<common::ObString> &partition_keys,

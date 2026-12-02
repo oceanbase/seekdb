@@ -1398,6 +1398,49 @@ mod ffi {
         visible: bool,
     }
 
+    struct PrimaryKeyTypeFacts {
+        forbid_lob: bool,
+        extension: bool,
+        json: bool,
+        geometry: bool,
+        collection: bool,
+        generated: bool,
+    }
+
+    enum PrimaryKeyDiagnostic {
+        WrongType,
+        Json,
+        Spatial,
+        Generated,
+        Duplicate,
+        TooMany,
+        TooLong,
+        WrongLength,
+        Nullable,
+    }
+
+    struct DeclaredPrimaryContext {
+        code: i32,
+        members: usize,
+        rowkeys: usize,
+        max_columns: usize,
+        max_bytes: i64,
+    }
+
+    struct DeclaredPrimaryMember {
+        code: i32,
+        id: u64,
+        column_type: PrimaryKeyTypeFacts,
+        already_rowkey: bool,
+        string: bool,
+        string_lob: bool,
+    }
+
+    struct DeclaredPrimaryNullability {
+        code: i32,
+        explicit_null: bool,
+    }
+
     struct CreationKeyLength {
         code: i32,
         bytes: i64,
@@ -1637,15 +1680,6 @@ mod ffi {
         Rename,
         Visibility,
         Parallel,
-        AddPrimary,
-        ReplacePrimary,
-        DropPrimary,
-    }
-
-    enum PrimaryDropMode {
-        Drop,
-        Replacement,
-        UnsupportedCompound,
     }
 
     struct BoundIndexMutation<'a> {
@@ -1654,8 +1688,50 @@ mod ffi {
         new_name: &'a [u8],
         visible: bool,
         degree: i64,
-        primary_columns: Vec<IndexColumnName<'a>>,
-        primary_drop: PrimaryDropMode,
+    }
+
+    enum PrimaryMutationKind {
+        AddPrimary,
+        ReplacePrimary,
+        DropPrimary,
+        DropForReplacement,
+        DropInCompound,
+    }
+
+    struct BoundPrimaryMutation<'a> {
+        kind: PrimaryMutationKind,
+        columns: Vec<IndexColumnName<'a>>,
+    }
+
+    struct AlterPrimaryFacts {
+        code: i32,
+        with_primary: bool,
+        without_primary: bool,
+        heap: bool,
+        implicit_partition_key: bool,
+        max_columns: usize,
+    }
+
+    struct AlterPrimaryVectorInfo {
+        code: i32,
+        has_extra_info: bool,
+    }
+
+    struct AlterPrimaryMember {
+        code: i32,
+        exists: bool,
+        column_type: PrimaryKeyTypeFacts,
+        duplicate: bool,
+    }
+
+    enum AlterPrimaryDiagnostic {
+        AlreadyExists,
+        MissingPrimary,
+        HeapDrop,
+        ImplicitPartitionKey,
+        CompoundDrop,
+        VectorExtraInfo,
+        MissingColumn,
     }
 
     enum PartitionFamily {
@@ -1750,6 +1826,29 @@ mod ffi {
         UnsupportedKey,
         WrongValue,
         Unexpected,
+    }
+
+    struct CreationGeneratedPartitionKey {
+        code: i32,
+        generated: bool,
+        column_id: u64,
+    }
+
+    struct ImplicitKeyColumnFact {
+        present: bool,
+        original_rowkey: bool,
+        hidden: bool,
+    }
+
+    enum ImplicitKeyStatus {
+        Bound,
+        MissingSchemaColumn,
+        NoPrimaryKey,
+    }
+
+    struct ImplicitKeyPlan {
+        status: ImplicitKeyStatus,
+        slots: Vec<usize>,
     }
 
     enum ListBoundStatus {
@@ -3133,6 +3232,25 @@ mod ffi {
             ctx: Pin<&mut AlterTableCompileAdapter>,
             mutation: &BoundIndexMutation<'_>,
         ) -> i32;
+        fn apply_alteration_primary_key(
+            ctx: Pin<&mut AlterTableCompileAdapter>, mutation: &BoundPrimaryMutation<'_>,
+        ) -> i32;
+        type AlterPrimaryKeyWriter;
+        fn read_alteration_primary_facts(writer: &AlterPrimaryKeyWriter) -> AlterPrimaryFacts;
+        fn read_alteration_primary_vector_info(writer: &AlterPrimaryKeyWriter) -> AlterPrimaryVectorInfo;
+        fn begin_alteration_primary_key(writer: Pin<&mut AlterPrimaryKeyWriter>, replace: bool) -> i32;
+        fn prepare_alteration_primary_member(
+            writer: Pin<&mut AlterPrimaryKeyWriter>, name: &[u8],
+        ) -> AlterPrimaryMember;
+        fn append_alteration_primary_member(writer: Pin<&mut AlterPrimaryKeyWriter>) -> i32;
+        fn submit_alteration_primary_key(writer: Pin<&mut AlterPrimaryKeyWriter>) -> i32;
+        fn submit_alteration_primary_drop(writer: Pin<&mut AlterPrimaryKeyWriter>) -> i32;
+        fn report_alteration_primary_error(
+            writer: &AlterPrimaryKeyWriter, diagnostic: AlterPrimaryDiagnostic,
+        ) -> i32;
+        fn report_alteration_primary_column_error(
+            writer: &AlterPrimaryKeyWriter, diagnostic: PrimaryKeyDiagnostic,
+        ) -> i32;
         fn apply_alteration_partition_change(
             ctx: Pin<&mut AlterTableCompileAdapter>,
             change: &BoundPartitionChange<'_>,
@@ -3273,8 +3391,19 @@ mod ffi {
         ) -> i32;
         fn publish_creation_hidden_columns(writer: Pin<&mut CreateTableElementWriter>) -> i32;
         fn creation_user_column(writer: &CreateTableElementWriter) -> CreationUserColumn;
-        fn apply_creation_table_primary(
-            writer: Pin<&mut CreateTableElementWriter>, slot: usize, heap: bool,
+        fn declared_primary_context(writer: &CreateTableElementWriter, slot: usize) -> DeclaredPrimaryContext;
+        fn read_declared_primary_member(
+            writer: &CreateTableElementWriter, key: usize, slot: usize,
+        ) -> DeclaredPrimaryMember;
+        fn install_declared_primary_member(
+            writer: Pin<&mut CreateTableElementWriter>, id: u64, position: usize, measure: bool,
+        ) -> CreationKeyLength;
+        fn finish_declared_primary_member(
+            writer: Pin<&mut CreateTableElementWriter>, id: u64, record_rowkey: bool,
+        ) -> DeclaredPrimaryNullability;
+        fn apply_declared_primary_options(writer: Pin<&mut CreateTableElementWriter>, key: usize) -> i32;
+        fn report_declared_primary_error(
+            writer: &CreateTableElementWriter, key: usize, slot: usize, error: PrimaryKeyDiagnostic,
         ) -> i32;
         fn finalize_creation_column_ids(
             writer: Pin<&mut CreateTableElementWriter>, has_auto_increment: bool, auto_increment: u64,
@@ -3293,6 +3422,8 @@ mod ffi {
         fn read_projection_target(writer: Pin<&mut CreateTableProjectionWriter>) -> ProjectionTarget;
         fn read_projection_nullability(writer: &CreateTableProjectionWriter, top_scope: bool) -> ProjectionNullability;
         fn publish_projection(writer: Pin<&mut CreateTableProjectionWriter>, edit: &ProjectionEdit) -> i32;
+        type ImplicitPartitionKeyReader;
+        fn read_implicit_key_column(reader: &ImplicitPartitionKeyReader, slot: usize) -> ImplicitKeyColumnFact;
         type PartitionKeyCoverageReader;
         fn read_partition_coverage_column(
             reader: &PartitionKeyCoverageReader, subpartition: bool, slot: usize,
@@ -3318,7 +3449,11 @@ mod ffi {
         fn read_partition_name(ctx: &PartitionNameAdapter, slot: &PartitionNamePosition) -> PartitionNameFact;
         fn partition_name_seed(ctx: &PartitionNameAdapter) -> PartitionNameSeed;
         fn write_partition_name(ctx: Pin<&mut PartitionNameAdapter>, slot: &PartitionNamePosition, name: &[u8]) -> i32;
-        fn apply_creation_partition(ctx: Pin<&mut CreateTableCompileAdapter>, partition: &BoundPartition<'_>) -> i32;
+        fn apply_creation_partition_layout(ctx: Pin<&mut CreateTableCompileAdapter>, partition: &BoundPartition<'_>) -> i32;
+        fn creation_primary_partition_key_count(ctx: &CreateTableCompileAdapter) -> usize;
+        fn read_creation_generated_partition_key(ctx: &CreateTableCompileAdapter, slot: usize) -> CreationGeneratedPartitionKey;
+        fn rebind_creation_generated_partition_key(ctx: Pin<&mut CreateTableCompileAdapter>, column_id: u64) -> i32;
+        fn check_creation_partition_coverage(ctx: Pin<&mut CreateTableCompileAdapter>) -> i32;
         fn complete_creation_schema(
             ctx: Pin<&mut CreateTableCompileAdapter>,
             if_not_exists: bool,
@@ -3881,6 +4016,12 @@ mod ffi {
             max_length: usize,
         ) -> CreationProjectionNameCheck;
         fn apply_creation_projections(writer: Pin<&mut CreateTableProjectionWriter>, count: usize) -> i32;
+        fn bind_alteration_primary_key(
+            writer: Pin<&mut AlterPrimaryKeyWriter>, mutation: &BoundPrimaryMutation<'_>,
+        ) -> i32;
+        fn bind_implicit_partition_key(
+            reader: &ImplicitPartitionKeyReader, column_count: usize, require_primary_key: bool,
+        ) -> ImplicitKeyPlan;
         fn check_partition_key_coverage(
             reader: &PartitionKeyCoverageReader, partitioned: bool, has_primary_key: bool,
             partition_keys: usize, subpartition_keys: usize,
@@ -7545,7 +7686,7 @@ impl AlterDefinitionCompiler for AlterDefinitionWire<'_> {
     }
 
     fn apply_index_mutation(&mut self, mutation: IndexMutation<'_>) -> Result<(), i32> {
-        use ffi::{IndexMutationKind as Kind, PrimaryDropMode as Mode};
+        use ffi::{IndexMutationKind as Kind, PrimaryMutationKind as Primary};
 
         let mut bound = ffi::BoundIndexMutation {
             kind: Kind::Drop,
@@ -7553,8 +7694,6 @@ impl AlterDefinitionCompiler for AlterDefinitionWire<'_> {
             new_name: &[],
             visible: false,
             degree: 0,
-            primary_columns: Vec::new(),
-            primary_drop: Mode::Drop,
         };
         match mutation {
             IndexMutation::Drop(name) => bound.name = name,
@@ -7574,16 +7713,22 @@ impl AlterDefinitionCompiler for AlterDefinitionWire<'_> {
                 bound.degree = degree.unwrap_or(0);
             }
             IndexMutation::SetPrimary { columns, replace } => {
-                bound.kind = if replace { Kind::ReplacePrimary } else { Kind::AddPrimary };
-                bound.primary_columns = columns.into_iter().map(|text| ffi::IndexColumnName { text }).collect();
+                let primary = ffi::BoundPrimaryMutation {
+                    kind: if replace { Primary::ReplacePrimary } else { Primary::AddPrimary },
+                    columns: columns.into_iter().map(|text| ffi::IndexColumnName { text }).collect(),
+                };
+                return service_result(ffi::apply_alteration_primary_key(self.0.as_mut(), &primary));
             }
             IndexMutation::DropPrimary(mode) => {
-                bound.kind = Kind::DropPrimary;
-                bound.primary_drop = match mode {
-                    PrimaryKeyDrop::Drop => Mode::Drop,
-                    PrimaryKeyDrop::Replacement => Mode::Replacement,
-                    PrimaryKeyDrop::UnsupportedCompound => Mode::UnsupportedCompound,
+                let primary = ffi::BoundPrimaryMutation {
+                    kind: match mode {
+                        PrimaryKeyDrop::Drop => Primary::DropPrimary,
+                        PrimaryKeyDrop::Replacement => Primary::DropForReplacement,
+                        PrimaryKeyDrop::UnsupportedCompound => Primary::DropInCompound,
+                    },
+                    columns: Vec::new(),
                 };
+                return service_result(ffi::apply_alteration_primary_key(self.0.as_mut(), &primary));
             }
         }
         service_result(ffi::apply_alteration_index_mutation(self.0.as_mut(), &bound))
@@ -7856,6 +8001,156 @@ struct TableElementOrder(Vec<(usize, TableElementEffect)>);
 
 struct TableElementWire<'a>(Pin<&'a mut ffi::CreateTableElementWriter>);
 
+impl From<ffi::PrimaryKeyTypeFacts> for crate::primary_key::TypeFacts {
+    fn from(facts: ffi::PrimaryKeyTypeFacts) -> Self {
+        Self {
+            forbid_lob: facts.forbid_lob,
+            extension: facts.extension,
+            json: facts.json,
+            geometry: facts.geometry,
+            collection: facts.collection,
+            generated: facts.generated,
+        }
+    }
+}
+
+impl From<crate::primary_key::Diagnostic> for ffi::PrimaryKeyDiagnostic {
+    fn from(error: crate::primary_key::Diagnostic) -> Self {
+        use crate::primary_key::Diagnostic;
+        match error {
+            Diagnostic::WrongType => Self::WrongType,
+            Diagnostic::Json => Self::Json,
+            Diagnostic::Spatial => Self::Spatial,
+            Diagnostic::Generated => Self::Generated,
+            Diagnostic::Duplicate => Self::Duplicate,
+            Diagnostic::TooMany => Self::TooMany,
+            Diagnostic::TooLong => Self::TooLong,
+            Diagnostic::WrongLength => Self::WrongLength,
+            Diagnostic::Nullable => Self::Nullable,
+        }
+    }
+}
+
+struct AlterPrimaryWire<'a>(Pin<&'a mut ffi::AlterPrimaryKeyWriter>);
+
+impl crate::primary_key::AlterWriter for AlterPrimaryWire<'_> {
+    type Error = i32;
+
+    fn has_vector_extra_info(&self) -> Result<bool, i32> {
+        let facts = ffi::read_alteration_primary_vector_info(&self.0);
+        service_result(facts.code)?;
+        Ok(facts.has_extra_info)
+    }
+
+    fn begin_key(&mut self, replace: bool) -> Result<(), i32> {
+        service_result(ffi::begin_alteration_primary_key(self.0.as_mut(), replace))
+    }
+
+    fn prepare_member(&mut self, name: &[u8]) -> Result<Option<crate::primary_key::AlterMember>, i32> {
+        let member = ffi::prepare_alteration_primary_member(self.0.as_mut(), name);
+        service_result(member.code)?;
+        Ok(member.exists.then_some(crate::primary_key::AlterMember {
+            column_type: member.column_type.into(),
+            duplicate: member.duplicate,
+        }))
+    }
+
+    fn append_member(&mut self) -> Result<(), i32> {
+        service_result(ffi::append_alteration_primary_member(self.0.as_mut()))
+    }
+
+    fn submit_key(&mut self) -> Result<(), i32> {
+        service_result(ffi::submit_alteration_primary_key(self.0.as_mut()))
+    }
+
+    fn drop_key(&mut self) -> Result<(), i32> {
+        service_result(ffi::submit_alteration_primary_drop(self.0.as_mut()))
+    }
+}
+
+fn bind_alteration_primary_key(
+    writer: Pin<&mut ffi::AlterPrimaryKeyWriter>,
+    mutation: &ffi::BoundPrimaryMutation<'_>,
+) -> i32 {
+    use crate::primary_key::{self, AlterAction, AlterDiagnostic, AlterError};
+    use ffi::{AlterPrimaryDiagnostic as Diagnostic, PrimaryMutationKind as Kind};
+
+    let action = match mutation.kind {
+        Kind::AddPrimary => AlterAction::Add,
+        Kind::ReplacePrimary => AlterAction::Replace,
+        Kind::DropPrimary => AlterAction::Drop,
+        Kind::DropForReplacement => AlterAction::DropForReplacement,
+        Kind::DropInCompound => AlterAction::DropInCompound,
+        _ => return ERR_UNEXPECTED,
+    };
+    let facts = ffi::read_alteration_primary_facts(&writer);
+    if facts.code != 0 {
+        return facts.code;
+    }
+    let context = primary_key::AlterContext {
+        with_primary: facts.with_primary,
+        without_primary: facts.without_primary,
+        heap: facts.heap,
+        implicit_partition_key: facts.implicit_partition_key,
+        max_columns: facts.max_columns,
+    };
+    let mut writer = AlterPrimaryWire(writer);
+    match primary_key::alter(context, action, mutation.columns.iter().map(|column| column.text), &mut writer) {
+        Ok(()) => 0,
+        Err(AlterError::Service(code)) => code,
+        Err(AlterError::Column(error)) => ffi::report_alteration_primary_column_error(&writer.0, error.into()),
+        Err(AlterError::Operation(error)) => {
+            let diagnostic = match error {
+                AlterDiagnostic::AlreadyExists => Diagnostic::AlreadyExists,
+                AlterDiagnostic::MissingPrimary => Diagnostic::MissingPrimary,
+                AlterDiagnostic::HeapDrop => Diagnostic::HeapDrop,
+                AlterDiagnostic::ImplicitPartitionKey => Diagnostic::ImplicitPartitionKey,
+                AlterDiagnostic::CompoundDrop => Diagnostic::CompoundDrop,
+                AlterDiagnostic::VectorExtraInfo => Diagnostic::VectorExtraInfo,
+                AlterDiagnostic::MissingColumn => Diagnostic::MissingColumn,
+            };
+            ffi::report_alteration_primary_error(&writer.0, diagnostic)
+        }
+    }
+}
+
+struct DeclaredPrimaryWire<'a> {
+    writer: Pin<&'a mut ffi::CreateTableElementWriter>,
+    key: usize,
+}
+
+impl crate::primary_key::Writer for DeclaredPrimaryWire<'_> {
+    type Error = i32;
+
+    fn member(&self, slot: usize) -> Result<crate::primary_key::Member, i32> {
+        let member = ffi::read_declared_primary_member(&self.writer, self.key, slot);
+        service_result(member.code)?;
+        Ok(crate::primary_key::Member {
+            id: member.id,
+            column_type: member.column_type.into(),
+            already_rowkey: member.already_rowkey,
+            string: member.string,
+            string_lob: member.string_lob,
+        })
+    }
+
+    fn install(&mut self, id: u64, position: Option<usize>, measure: bool) -> Result<i64, i32> {
+        let result = ffi::install_declared_primary_member(self.writer.as_mut(), id, position.unwrap_or(0), measure);
+        service_result(result.code)?;
+        Ok(result.bytes)
+    }
+
+    fn finish_member(&mut self, id: u64, record_rowkey: bool) -> Result<bool, i32> {
+        let result = ffi::finish_declared_primary_member(self.writer.as_mut(), id, record_rowkey);
+        service_result(result.code)?;
+        Ok(result.explicit_null)
+    }
+
+    fn apply_options(&mut self) -> Result<(), i32> {
+        service_result(ffi::apply_declared_primary_options(self.writer.as_mut(), self.key))
+    }
+}
+
 impl From<ffi::CreationStorageLimits> for crate::table_elements::StorageLimits {
     fn from(limits: ffi::CreationStorageLimits) -> Self {
         Self {
@@ -7981,7 +8276,25 @@ impl crate::table_elements::Writer for TableElementWire<'_> {
     }
 
     fn apply_table_primary(&mut self, slot: usize, heap: bool) -> Result<(), i32> {
-        service_result(ffi::apply_creation_table_primary(self.0.as_mut(), slot, heap))
+        use crate::primary_key::{apply, Context, Error, Layout};
+
+        let ctx = ffi::declared_primary_context(&self.0, slot);
+        service_result(ctx.code)?;
+        let context = Context {
+            members: ctx.members,
+            rowkeys: ctx.rowkeys,
+            max_columns: ctx.max_columns,
+            max_bytes: ctx.max_bytes,
+            layout: if heap { Layout::Heap } else { Layout::Index },
+        };
+        let result = apply(context, &mut DeclaredPrimaryWire { writer: self.0.as_mut(), key: slot });
+        match result {
+            Ok(()) => Ok(()),
+            Err(Error::Service(code)) => Err(code),
+            Err(Error::Member { slot: member, diagnostic }) => {
+                service_result(ffi::report_declared_primary_error(&self.0, slot, member, diagnostic.into()))
+            }
+        }
     }
 
     fn finish_columns(&mut self, auto_increment: Option<u64>) {
@@ -8043,6 +8356,28 @@ fn creation_column_collation() -> crate::table_creation::ColumnNameCollation {
         character_count: ffi::creation_column_name_chars,
         hash: ffi::creation_column_name_hash,
         equal: ffi::creation_column_names_equal,
+    }
+}
+
+impl crate::partition_keys::CreationPartitionChecks for TableDefinitionWire<'_> {
+    type Error = i32;
+
+    fn primary_partition_key_count(&self) -> usize {
+        ffi::creation_primary_partition_key_count(&self.0)
+    }
+
+    fn generated_key(&self, slot: usize) -> Result<Option<u64>, i32> {
+        let fact = ffi::read_creation_generated_partition_key(&self.0, slot);
+        service_result(fact.code)?;
+        Ok(fact.generated.then_some(fact.column_id))
+    }
+
+    fn rebind_generated_key(&mut self, column_id: u64) -> Result<(), i32> {
+        service_result(ffi::rebind_creation_generated_partition_key(self.0.as_mut(), column_id))
+    }
+
+    fn check_primary_key_coverage(&mut self) -> Result<(), i32> {
+        service_result(ffi::check_creation_partition_coverage(self.0.as_mut()))
     }
 }
 
@@ -8202,7 +8537,11 @@ impl TableDefinitionCompiler for TableDefinitionWire<'_> {
     }
 
     fn bind_partition(&mut self, partition: Option<&PartitionDefinition<'_>>) -> Result<(), i32> {
-        service_result(ffi::apply_creation_partition(self.0.as_mut(), &partition_wire(partition)))
+        service_result(ffi::apply_creation_partition_layout(self.0.as_mut(), &partition_wire(partition)))?;
+        if partition.is_some() {
+            crate::partition_keys::validate_creation_partition_keys(self)?;
+        }
+        Ok(())
     }
 
     fn complete_schema(&mut self, if_not_exists: bool, add_tablet_sequence: bool) -> Result<(), i32> {
@@ -8507,6 +8846,29 @@ fn partition_column_type_allowed(
 fn partition_type_requires_range_columns(column: ffi::PartitionColumnType) -> bool {
     partition_column_type(column)
         .is_some_and(crate::partition_values::ColumnType::requires_range_columns)
+}
+
+fn bind_implicit_partition_key(
+    reader: &ffi::ImplicitPartitionKeyReader,
+    column_count: usize,
+    require_primary_key: bool,
+) -> ffi::ImplicitKeyPlan {
+    use crate::partition_keys::{bind_implicit_key, ImplicitKeyColumn, ImplicitKeyError};
+    use ffi::ImplicitKeyStatus as Status;
+
+    let columns = (0..column_count).map(|slot| {
+        let fact = ffi::read_implicit_key_column(reader, slot);
+        fact.present.then_some(ImplicitKeyColumn {
+            original_rowkey: fact.original_rowkey,
+            hidden: fact.hidden,
+        })
+    });
+    let (status, slots) = match bind_implicit_key(columns, require_primary_key) {
+        Ok(slots) => (Status::Bound, slots),
+        Err(ImplicitKeyError::MissingSchemaColumn) => (Status::MissingSchemaColumn, Vec::new()),
+        Err(ImplicitKeyError::NoPrimaryKey) => (Status::NoPrimaryKey, Vec::new()),
+    };
+    ffi::ImplicitKeyPlan { status, slots }
 }
 
 fn list_bound_result<E>(result: Result<(), crate::partition_list_membership::Error<E>>) -> ffi::ListBoundStatus {

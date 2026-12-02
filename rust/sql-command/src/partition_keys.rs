@@ -67,9 +67,131 @@ pub fn validate_primary_key_coverage<E, Dependencies: IntoIterator<Item = u64>>(
     Ok(())
 }
 
+pub(crate) trait CreationPartitionChecks {
+    type Error;
+
+    fn primary_partition_key_count(&self) -> usize;
+    fn generated_key(&self, slot: usize) -> Result<Option<u64>, Self::Error>;
+    fn rebind_generated_key(&mut self, column_id: u64) -> Result<(), Self::Error>;
+    fn check_primary_key_coverage(&mut self) -> Result<(), Self::Error>;
+}
+
+pub(crate) fn validate_creation_partition_keys<C: CreationPartitionChecks>(
+    checks: &mut C,
+) -> Result<(), C::Error> {
+    for slot in 0..checks.primary_partition_key_count() {
+        if let Some(column_id) = checks.generated_key(slot)? {
+            checks.rebind_generated_key(column_id)?;
+        }
+    }
+    checks.check_primary_key_coverage()
+}
+
+pub struct ImplicitKeyColumn {
+    pub original_rowkey: bool,
+    pub hidden: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ImplicitKeyError {
+    MissingSchemaColumn,
+    NoPrimaryKey,
+}
+
+pub fn bind_implicit_key(
+    columns: impl IntoIterator<Item = Option<ImplicitKeyColumn>>,
+    require_primary_key: bool,
+) -> Result<Vec<usize>, ImplicitKeyError> {
+    let mut slots = Vec::new();
+    // KEY() follows schema column order, which can differ from the PRIMARY KEY clause.
+    for (slot, column) in columns.into_iter().enumerate() {
+        let column = column.ok_or(ImplicitKeyError::MissingSchemaColumn)?;
+        if column.original_rowkey && !column.hidden {
+            slots.push(slot);
+        }
+    }
+    if slots.is_empty() && require_primary_key {
+        Err(ImplicitKeyError::NoPrimaryKey)
+    } else {
+        Ok(slots)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn final_generated_partition_binding_precedes_coverage() {
+        struct Checks {
+            rebind: Vec<u64>,
+            coverage: bool,
+        }
+
+        impl CreationPartitionChecks for Checks {
+            type Error = &'static str;
+
+            fn primary_partition_key_count(&self) -> usize {
+                3
+            }
+
+            fn generated_key(&self, slot: usize) -> Result<Option<u64>, Self::Error> {
+                Ok([None, Some(12), Some(14)][slot])
+            }
+
+            fn rebind_generated_key(&mut self, column_id: u64) -> Result<(), Self::Error> {
+                self.rebind.push(column_id);
+                Err("late generated dependency")
+            }
+
+            fn check_primary_key_coverage(&mut self) -> Result<(), Self::Error> {
+                self.coverage = true;
+                Err("missing primary-key dependency")
+            }
+        }
+
+        let mut checks = Checks {
+            rebind: vec![],
+            coverage: false,
+        };
+        assert_eq!(
+            validate_creation_partition_keys(&mut checks),
+            Err("late generated dependency")
+        );
+        assert_eq!(checks.rebind, [12]);
+        assert!(!checks.coverage);
+    }
+
+    #[test]
+    fn implicit_key_preserves_schema_order_and_excludes_hidden_columns() {
+        let column = |original_rowkey, hidden| {
+            Some(ImplicitKeyColumn {
+                original_rowkey,
+                hidden,
+            })
+        };
+        assert_eq!(
+            bind_implicit_key(
+                [
+                    column(true, true),
+                    column(true, false),
+                    column(false, false),
+                    column(true, false)
+                ],
+                true,
+            ),
+            Ok(vec![1, 3])
+        );
+        assert_eq!(
+            bind_implicit_key([column(true, true)], true),
+            Err(ImplicitKeyError::NoPrimaryKey)
+        );
+        assert_eq!(bind_implicit_key([column(true, true)], false), Ok(vec![]));
+        assert_eq!(
+            bind_implicit_key([None], true),
+            Err(ImplicitKeyError::MissingSchemaColumn)
+        );
+    }
 
     #[test]
     fn constant_generated_key_finishes_only_its_own_level() {
