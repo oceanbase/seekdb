@@ -2461,9 +2461,6 @@ pub(crate) mod ffi {
         fn cast_ignore(cast: &Node) -> bool;
         fn cast_array(cast: &Node) -> bool;
         unsafe fn type_syntax<'a>(target: &'a Node) -> TypeSyntax<'a>;
-        fn type_element(target: &Node) -> &Node;
-        fn type_key(target: &Node) -> &Node;
-        fn type_value(target: &Node) -> &Node;
         fn type_members(target: &Node) -> &[Node];
         fn variable_name(expression: &Node) -> &str;
         fn variable_scope(expression: &Node) -> VariableScope;
@@ -2673,8 +2670,8 @@ use crate::expression::{
     logical_operands, membership_expressions, membership_query, membership_source, named_argument_name,
     named_argument_value, named_window_definition, named_window_name, parenthesized_expression,
     odbc_action, odbc_operand, placeholder_index, predicate_negated, predicate_subject,
-    quantified_comparison, quantified_query, type_element, type_key,
-    type_members, type_syntax, type_value,
+    quantified_comparison, quantified_query,
+    type_members, type_syntax,
     unary_operand, unary_operator, variable_assignment_value, variable_name,
     variable_scope, vector_metric, window_definition, window_frame, window_function,
     window_has_frame, window_has_reference, window_nth_origin, window_null_treatment, window_order,

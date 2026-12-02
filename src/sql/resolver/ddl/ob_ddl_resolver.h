@@ -532,10 +532,6 @@ protected:
     int resolve_enum_or_set_column(
       const peg::Node *type_node,
       share::schema::ObColumnSchemaV2 &column);
-    int resolve_collection_column(
-      const peg::Node *type_node,
-      share::schema::ObColumnSchemaV2 &column);
-
 
   static int is_gen_col_with_udf(const ObTableSchema &table_schema,
                                  const ObRawExpr *col_expr,

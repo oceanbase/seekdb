@@ -313,17 +313,6 @@ int ObResolverUtils::collect_schema_version(share::schema::ObSchemaGetterGuard &
   return ret;
 }
 
-inline bool ObResolverUtils::is_collection_support_type(const ObObjType type)
-{
-  return (type == ObTinyIntType || type == ObSmallIntType ||
-          type == ObInt32Type || type == ObIntType ||
-          type == ObUTinyIntType || type == ObUSmallIntType ||
-          type == ObUInt32Type || type == ObUInt64Type ||
-          type == ObFloatType || type == ObDoubleType ||
-          type == ObUFloatType || type == ObUDoubleType ||
-          type == ObVarcharType || type == ObCollectionSQLType);
-}
-
 namespace {
 bool is_binary_type_name(peg::TypeName name)
 {
@@ -473,119 +462,6 @@ int ObResolverUtils::resolve_cast_type(const peg::Node &node, const ObString &sp
     target.set_scale(std::min<uint64_t>(syntax.length, INT16_MAX));
   }
   return OB_SUCCESS;
-}
-
-int ObResolverUtils::resolve_collection_type_info(const peg::Node &type_node, ObStringBuffer &buf, uint8_t &depth)
-{
-  int ret = OB_SUCCESS;
-  bool overflow = false;
-  if (OB_FAIL(check_stack_overflow(overflow))) {
-  } else if (overflow) {
-    ret = OB_SIZE_OVERFLOW;
-  } else if (++depth > 6) {
-    ret = OB_NOT_SUPPORTED;
-    LOG_USER_ERROR(OB_NOT_SUPPORTED, "ARRAY DEPTH exceeds the maximum allowed(6)");
-  } else {
-    switch (peg::type_syntax(type_node).name) {
-      case peg::TypeName::Array: ret = resolve_array_type_info(type_node, buf, depth); break;
-      case peg::TypeName::Vector: ret = resolve_vector_type_info(type_node, buf, depth); break;
-      case peg::TypeName::Map: ret = resolve_map_type_info(type_node, buf, depth); break;
-      case peg::TypeName::SparseVector: ret = resolve_sparse_vector_type_info(type_node, buf, depth); break;
-      default: ret = OB_ERR_UNEXPECTED; break;
-    }
-  }
-  return ret;
-}
-
-int ObResolverUtils::resolve_basic_type_info(const peg::Node &type_node, ObStringBuffer &buf)
-{
-  int ret = OB_SUCCESS;
-  peg::TypeSyntax syntax;
-  if (OB_FAIL(resolve_type_syntax(type_node, syntax))) return ret;
-  const ObObjType type = type_object_type(syntax);
-  if (!is_collection_support_type(type)) {
-    ret = OB_NOT_SUPPORTED;
-  } else if (OB_FAIL(buf.append(ob_sql_type_str(type)))) {
-  } else if (type == ObCharType || type == ObVarcharType) {
-    const int64_t length = syntax.has_length ? std::min<uint64_t>(syntax.length, INT32_MAX) : type == ObCharType ? 1 : 0;
-    if (is_binary_type_name(syntax.name) || syntax.name == peg::TypeName::String) {
-      ret = OB_NOT_SUPPORTED;
-      LOG_USER_ERROR(OB_NOT_SUPPORTED, "array element in binary type");
-    } else if (length <= -1 || length > OB_MAX_VARCHAR_LENGTH / 4) {
-      ret = OB_ERR_TOO_LONG_COLUMN_LENGTH;
-      LOG_USER_ERROR(OB_ERR_TOO_LONG_COLUMN_LENGTH, "varchar", static_cast<int>(OB_MAX_VARCHAR_LENGTH / 4));
-    } else {
-      char text[64]; int64_t pos = 0;
-      OZ(databuff_printf(text, sizeof(text), pos, "(%ld)", length));
-      OZ(buf.append(text, pos));
-    }
-  }
-  return ret;
-}
-
-int ObResolverUtils::resolve_array_type_info(const peg::Node &type_node, ObStringBuffer &buf, uint8_t &depth)
-{
-  int ret = OB_SUCCESS;
-  const peg::Node &element = peg::type_element(type_node);
-  const auto type = type_object_type(peg::type_syntax(element));
-  const auto name = peg::type_syntax(element).name;
-  OZ(buf.append("ARRAY("));
-  if (OB_SUCC(ret) && (name == peg::TypeName::Map || name == peg::TypeName::SparseVector)) {
-    ret = OB_NOT_SUPPORTED;
-  } else if (type == ObCollectionSQLType) {
-    OZ(resolve_collection_type_info(element, buf, depth));
-  } else {
-    OZ(resolve_basic_type_info(element, buf));
-  }
-  OZ(buf.append(")"));
-  return ret;
-}
-
-int ObResolverUtils::resolve_vector_type_info(const peg::Node &type_node, ObStringBuffer &buf, uint8_t &depth)
-{
-  int ret = OB_SUCCESS;
-  peg::TypeSyntax syntax;
-  if (OB_FAIL(resolve_type_syntax(type_node, syntax))) return ret;
-  const uint64_t dimension = syntax.length;
-  if (dimension == 0 || dimension > 16000) {
-    ret = OB_NOT_SUPPORTED;
-    LOG_USER_ERROR(OB_NOT_SUPPORTED, "vector column dim less or equal to zero or larger than 16000 is");
-  } else {
-    char text[64]; int64_t pos = 0;
-    OZ(databuff_printf(text, sizeof(text), pos, "VECTOR(%" PRIu64 ")", dimension));
-    OZ(buf.append(text, pos));
-  }
-  return ret;
-}
-
-int ObResolverUtils::resolve_map_type_info(const peg::Node &type_node, ObStringBuffer &buf, uint8_t &depth)
-{
-  int ret = OB_SUCCESS;
-  const peg::Node &key = peg::type_key(type_node);
-  const peg::Node &value = peg::type_value(type_node);
-  const auto value_name = peg::type_syntax(value).name;
-  OZ(buf.append("MAP("));
-  if (type_object_type(peg::type_syntax(key)) == ObCollectionSQLType) {
-    ret = OB_NOT_SUPPORTED;
-    LOG_USER_ERROR(OB_NOT_SUPPORTED, "map key in colloction type is");
-  } else {
-    OZ(resolve_basic_type_info(key, buf));
-    OZ(buf.append(","));
-    if (value_name == peg::TypeName::Map || value_name == peg::TypeName::SparseVector) {
-      ret = OB_NOT_SUPPORTED;
-    } else if (type_object_type(peg::type_syntax(value)) == ObCollectionSQLType) {
-      OZ(resolve_collection_type_info(value, buf, depth));
-    } else {
-      OZ(resolve_basic_type_info(value, buf));
-    }
-    OZ(buf.append(")"));
-  }
-  return ret;
-}
-
-int ObResolverUtils::resolve_sparse_vector_type_info(const peg::Node &type_node, ObStringBuffer &buf, uint8_t &depth)
-{
-  return buf.append("SPARSEVECTOR");
 }
 
 int ObResolverUtils::resolve_extended_type_info(const peg::Node &type_node,
@@ -4237,6 +4113,19 @@ int ObResolverUtils::apply_bound_column_type(const command::BoundColumnType &typ
     case Kind::Json: object_type = ObJsonType; break;
     case Kind::Geometry: object_type = ObGeometryType; break;
     case Kind::Collection: object_type = ObCollectionSQLType; break;
+    case Kind::CollectionUnsupported:
+      ret = OB_NOT_SUPPORTED;
+      if (!type.parameter.empty()) {
+        LOG_USER_ERROR(OB_NOT_SUPPORTED, identifier.convert(syntax_text(type.parameter)));
+      }
+      break;
+    case Kind::CollectionVarcharLength:
+      ret = OB_ERR_TOO_LONG_COLUMN_LENGTH;
+      LOG_USER_ERROR(OB_ERR_TOO_LONG_COLUMN_LENGTH, "varchar", static_cast<int>(type.limit));
+      break;
+    case Kind::InvalidCollection:
+      ret = OB_ERR_UNEXPECTED;
+      break;
     case Kind::Other:
       ret = OB_ERR_ILLEGAL_TYPE;
       break;

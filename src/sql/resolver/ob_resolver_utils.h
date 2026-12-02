@@ -169,24 +169,6 @@ public:
   static int resolve_extended_type_info(const peg::Node &type_node,
                                         common::ObIAllocator &allocator,
                                         ObIArray<ObString>& type_info_array);
-  static int resolve_collection_type_info(const peg::Node &type_node,
-                                          ObStringBuffer &buf,
-                                          uint8_t &depth);
-  static int resolve_basic_type_info(const peg::Node &type_node,
-                                     ObStringBuffer &buf);
-  static int resolve_array_type_info(const peg::Node &type_node,
-                                     ObStringBuffer &buf,
-                                     uint8_t &depth);
-  static int resolve_vector_type_info(const peg::Node &type_node,
-                                          ObStringBuffer &buf,
-                                          uint8_t &depth);
-  static int resolve_map_type_info(const peg::Node &type_node,
-                                   ObStringBuffer &buf,
-                                   uint8_t &depth);
-  static int resolve_sparse_vector_type_info(const peg::Node &type_node,
-                                      ObStringBuffer &buf,
-                                      uint8_t &depth);
-  inline static bool is_collection_support_type(const ObObjType type);
   // type_infos is %ori_cs_type, need convert to %cs_type first
   static int check_extended_type_info(common::ObIAllocator &alloc,
                                       ObIArray<ObString> &type_infos,

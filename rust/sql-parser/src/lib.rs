@@ -90,7 +90,8 @@ pub use lex::{decode_binary_literal, identifier_requires_quotes, normalize_numer
 
 pub use defaults::{default_expression, default_literal, default_arguments, DefaultArguments};
 mod integer_declaration;
+pub use expression::CollectionChildren;
 pub use integer_declaration::{
-    bind_integer_declaration, type_parameter_integer_part, IntegerDeclaration, IntegerDeclarationError,
+    bind_integer_declaration, declared_integer_type, type_parameter_integer_part, IntegerDeclaration, IntegerDeclarationError,
     INTEGER_DISPLAY_WIDTH_LIMIT,
 };

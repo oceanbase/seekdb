@@ -231,6 +231,9 @@ mod ffi {
         Json,
         Geometry,
         Collection,
+        CollectionUnsupported,
+        CollectionVarcharLength,
+        InvalidCollection,
         CharacterLengthTooLarge,
         InvalidParameter,
         DisplayWidthTooLarge,
@@ -290,6 +293,7 @@ mod ffi {
         ty: BoundColumnType<'a>,
         has_collation_override: bool,
         collation_override: &'a [u8],
+        collection_descriptor: Vec<u8>,
     }
 
     enum TaskWaitMode {
@@ -6913,6 +6917,26 @@ impl<'a> ffi::BoundColumnType<'a> {
                 kind: Kind::InvalidFloatingPrecision,
                 ..Self::other()
             },
+            ColumnTypeError::Collection(error) => {
+                use crate::collection_definition::{CollectionError, MAX_VARCHAR_ELEMENT_LENGTH};
+                let detail: &[u8] = match error {
+                    CollectionError::UnsupportedElement => &[],
+                    CollectionError::CollectionKey => b"map key in colloction type is",
+                    CollectionError::BinaryElement => b"array element in binary type",
+                    CollectionError::Depth => b"ARRAY DEPTH exceeds the maximum allowed(6)",
+                    CollectionError::VectorDimension => b"vector column dim less or equal to zero or larger than 16000 is",
+                    CollectionError::VarcharLength => return Self {
+                        kind: Kind::CollectionVarcharLength,
+                        limit: i64::from(MAX_VARCHAR_ELEMENT_LENGTH),
+                        ..Self::other()
+                    },
+                    CollectionError::InvalidSyntax => return Self {
+                        kind: Kind::InvalidCollection,
+                        ..Self::other()
+                    },
+                };
+                Self { kind: Kind::CollectionUnsupported, parameter: detail, ..Self::other() }
+            }
             ColumnTypeError::InvalidDeclaration(error, precision, scale) => Self {
                 kind: match error {
                     DeclarationError::PrecisionTooLarge => Kind::PrecisionTooLarge,
@@ -6965,6 +6989,7 @@ fn bind_column_declaration<'a>(
         ty: ffi::BoundColumnType::other(),
         has_collation_override: false,
         collation_override: &[],
+        collection_descriptor: Vec::new(),
     };
     match ColumnDeclaration::bind(node, database, table, options.into()) {
         Ok(bound) => {
@@ -6977,6 +7002,7 @@ fn bind_column_declaration<'a>(
             };
             result.has_collation_override = bound.collation_override.is_some();
             result.collation_override = bound.collation_override.unwrap_or_default();
+            result.collection_descriptor = bound.collection_descriptor.map_or_else(Vec::new, String::into_bytes);
             result.ty = bound.ty.map_or_else(ffi::BoundColumnType::other, ffi::BoundColumnType::from_type);
         }
         Err(ColumnDeclarationError::Name(error)) => {

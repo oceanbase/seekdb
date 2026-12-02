@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::collection_definition::{self, CollectionError};
 use sql_decimal::{DecimalType, DeclarationError};
 use sql_parser::{
     bind_integer_declaration, type_parameter_integer_part, GeometryType, IntegerDeclarationError, Node, NodeKind,
@@ -128,6 +129,7 @@ pub enum ColumnTypeError<'a> {
     FloatingScaleTooLarge(i16),
     InvalidFloatingPrecision,
     InvalidDeclaration(DeclarationError, u64, u64),
+    Collection(CollectionError),
 }
 
 fn parse_digits(digits: &[u8]) -> u64 {
@@ -142,6 +144,12 @@ impl<'a> From<IntegerDeclarationError<'a>> for ColumnTypeError<'a> {
             IntegerDeclarationError::InvalidParameter(text) => Self::InvalidParameter(text),
             IntegerDeclarationError::DisplayWidthTooLarge => Self::DisplayWidthTooLarge,
         }
+    }
+}
+
+impl From<CollectionError> for ColumnTypeError<'_> {
+    fn from(error: CollectionError) -> Self {
+        Self::Collection(error)
     }
 }
 
@@ -254,7 +262,7 @@ fn bit_width<'a>(syntax: &TypeSyntax<'a>) -> Result<i16, ColumnTypeError<'a>> {
     Ok(width.max(1) as i16)
 }
 
-fn character_type<'a>(
+pub(crate) fn character_type<'a>(
     syntax: &TypeSyntax<'a>,
     for_pl: bool,
 ) -> Result<Option<CharacterColumnType<'a>>, ColumnTypeError<'a>> {
@@ -439,6 +447,7 @@ pub struct ColumnDeclaration<'a> {
     pub name: &'a [u8],
     pub ty: Option<ColumnType<'a>>,
     pub collation_override: Option<&'a [u8]>,
+    pub collection_descriptor: Option<String>,
     pub nullability: Option<ColumnNullability>,
 }
 
@@ -462,6 +471,12 @@ impl<'a> ColumnDeclaration<'a> {
             .map_err(ColumnDeclarationError::Name)?;
         let ty = ColumnType::bind(definition.data_type, options)
             .map_err(|err| ColumnDeclarationError::Type(name, err))?;
+        let collection_descriptor = if matches!(&ty, Some(ColumnType::Collection)) {
+            Some(collection_definition::bind(definition.data_type)
+                .map_err(|err| ColumnDeclarationError::Type(name, err))?)
+        } else {
+            None
+        };
         let collation_override = match &ty {
             Some(ColumnType::Character(ty)) if ty.allows_column_collation() => definition.attributes
                 .iter().rev().find(|attribute| attribute.kind() == NodeKind::Collation)
@@ -482,6 +497,7 @@ impl<'a> ColumnDeclaration<'a> {
             name,
             ty,
             collation_override,
+            collection_descriptor,
             nullability,
         })
     }

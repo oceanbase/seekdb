@@ -1397,8 +1397,11 @@ int ObDDLResolver::resolve_column_definition(ObColumnSchemaV2 &column,
     }
 
     if (OB_SUCC(ret) && column.is_collection()) {
-      if (OB_FAIL(resolve_collection_column(type_node, column))) {
-      }
+      ObSEArray<ObString, 1> descriptor;
+      const ObString text(bound.collection_descriptor.size(),
+          reinterpret_cast<const char *>(bound.collection_descriptor.data()));
+      OZ(descriptor.push_back(text));
+      OZ(column.set_extended_type_info(descriptor));
     }
   }
   if (OB_SUCC(ret) && definition.generation != peg::ColumnGeneration::None) {
@@ -2555,23 +2558,6 @@ int ObDDLResolver::check_partition_name_duplicate(rust::Slice<const peg::Node> e
     } else {
       OZ(set_partition_name_in_hashset(key, names));
     }
-  }
-  return ret;
-}
-
-int ObDDLResolver::resolve_collection_column(const peg::Node *type_node, ObColumnSchemaV2 &column)
-{
-  int ret = OB_SUCCESS;
-  ObArray<ObString> type_info_array;
-  ObStringBuffer buf(allocator_);
-  uint8_t depth = 0;
-  if (OB_ISNULL(type_node)
-      || OB_ISNULL(allocator_)
-      || OB_ISNULL(session_info_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(ObResolverUtils::resolve_collection_type_info(*type_node, buf, depth))) {
-  } else if (OB_FAIL(type_info_array.push_back(buf.string()))) {
-  } else if (OB_FAIL(column.set_extended_type_info(type_info_array))) {
   }
   return ret;
 }
