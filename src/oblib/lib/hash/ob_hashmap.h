@@ -21,9 +21,6 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <new>
-#ifndef _WIN32
-#include <pthread.h>
-#endif
 #include <type_traits>
 #include "lib/hash/ob_hashutils.h"
 #include "lib/hash/ob_hashtable.h"

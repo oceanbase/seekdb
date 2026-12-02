@@ -18,9 +18,6 @@
 #define OCEANBASE_COMMON_OB_CLOCK_GENERATOR_
 
 #include <stdint.h>
-#ifndef _WIN32
-#include <pthread.h>
-#endif
 #include "lib/ob_define.h"
 #include "lib/oblog/ob_log.h"
 #include "lib/atomic/ob_atomic.h"
