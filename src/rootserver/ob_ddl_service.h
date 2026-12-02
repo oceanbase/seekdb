@@ -24,7 +24,6 @@
 #include "lib/string/ob_string.h"
 #include "lib/allocator/page_arena.h"
 #include "lib/container/ob_array.h"
-#include "lib/hash/ob_placement_hashset.h"
 #include "query/ddl/ob_ddl_schema_service.h"
 #include "share/ob_rpc_struct.h"
 #include "share/schema/ob_schema_getter_guard.h"
@@ -79,6 +78,7 @@ namespace wal
 namespace sql::command
 {
 struct IndexCatalogNames;
+struct IndexNameHistory;
 }
 namespace rootserver
 {
@@ -1646,14 +1646,9 @@ private:
   int drop_user_in_trans(const common::ObIArray<uint64_t> &user_ids,
                          const ObString *ddl_stmt_str);
 
-  typedef common::hash::ObPlacementHashSet<share::schema::ObIndexNameHashWrapper, common::OB_MAX_COLUMN_NUMBER> AddIndexNameHashSet;
-  typedef common::hash::ObPlacementHashSet<share::schema::ObIndexNameHashWrapper, common::OB_MAX_COLUMN_NUMBER> DropIndexNameHashSet;
-  typedef common::hash::ObPlacementHashSet<share::schema::ObIndexNameHashWrapper, common::OB_MAX_COLUMN_NUMBER> RenameIndexNameHashSet;
-  typedef common::hash::ObPlacementHashSet<share::schema::ObIndexNameHashWrapper, common::OB_MAX_COLUMN_NUMBER> AlterIndexNameHashSet;
   int assign_generated_index_name(obcall::ObCreateIndexArg &create_index_arg,
                           const share::schema::ObTableSchema &origin_table_schema,
-                          const AddIndexNameHashSet &add_index_name_set,
-                          const DropIndexNameHashSet &drop_index_name_set,
+                          const sql::command::IndexNameHistory &history,
                           share::schema::ObSchemaGetterGuard &schema_guard,
                           common::ObArenaAllocator &allocator);
   int check_index_table_exist(const uint64_t database_id,

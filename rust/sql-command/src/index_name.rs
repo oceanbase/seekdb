@@ -115,16 +115,202 @@ pub(crate) fn generate<E>(
     Err(NameError::Diagnostic(Diagnostic::Exhausted))
 }
 
-pub(crate) fn catalog_occupied(
-    kind: CandidateKind,
-    present: bool,
-    added: bool,
-    dropped: bool,
-) -> bool {
+fn catalog_occupied(kind: CandidateKind, present: bool, added: bool, dropped: bool) -> bool {
     if present {
         kind == CandidateKind::Suffixed || !dropped
     } else {
         added
+    }
+}
+
+#[derive(Clone, Copy)]
+#[repr(u8)]
+enum NameRole {
+    Added,
+    Dropped,
+    Consumed,
+    RenamedTo,
+    Visibility,
+}
+
+#[derive(Default)]
+struct NameRoles(u8);
+
+impl NameRoles {
+    fn has(&self, role: NameRole) -> bool {
+        self.0 & (1 << role as u8) != 0
+    }
+
+    fn insert(&mut self, role: NameRole) {
+        self.0 |= 1 << role as u8;
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Conflict {
+    DuplicateTarget,
+    MissingOrigin,
+    RepeatedDrop,
+    VisibilityChanged,
+    RepeatedVisibility,
+    AlreadyRecorded,
+    Capacity,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ChangeError<E> {
+    Lookup(E),
+    Conflict(Conflict),
+}
+
+type NameHash = fn(&[u8]) -> u64;
+type NameEqual = fn(&[u8], &[u8]) -> bool;
+
+struct NameEntry {
+    name: Box<[u8]>,
+    roles: NameRoles,
+}
+
+// The caller discards the history when the DDL attempt ends or fails.
+pub(crate) struct IndexNameHistory {
+    names: std::collections::HashMap<u64, Vec<NameEntry>>,
+    counts: [usize; 5],
+    limit: usize,
+    hash: NameHash,
+    equal: NameEqual,
+}
+
+impl IndexNameHistory {
+    pub(crate) fn new(limit: usize, hash: NameHash, equal: NameEqual) -> Self {
+        Self {
+            names: Default::default(),
+            counts: [0; 5],
+            limit,
+            hash,
+            equal,
+        }
+    }
+
+    fn roles(&self, name: &[u8]) -> Option<&NameRoles> {
+        self.names
+            .get(&(self.hash)(name))?
+            .iter()
+            .find_map(|entry| (self.equal)(&entry.name, name).then_some(&entry.roles))
+    }
+
+    fn has(&self, role: NameRole, name: &[u8]) -> bool {
+        self.roles(name).is_some_and(|roles| roles.has(role))
+    }
+
+    fn record(&mut self, role: NameRole, name: &[u8]) -> Result<(), Conflict> {
+        let entries = self.names.entry((self.hash)(name)).or_default();
+        let existing = entries
+            .iter_mut()
+            .find(|entry| (self.equal)(&entry.name, name));
+        let count = &mut self.counts[role as usize];
+        if existing.as_ref().is_some_and(|entry| entry.roles.has(role)) {
+            return Err(Conflict::AlreadyRecorded);
+        }
+        if *count >= self.limit {
+            return Err(Conflict::Capacity);
+        }
+        if let Some(entry) = existing {
+            entry.roles.insert(role);
+        } else {
+            let mut roles = NameRoles::default();
+            roles.insert(role);
+            entries.push(NameEntry {
+                name: name.into(),
+                roles,
+            });
+        }
+        *count += 1;
+        Ok(())
+    }
+
+    pub(crate) fn prepare_drop(&mut self, name: &[u8]) -> Result<(), Conflict> {
+        if self.has(NameRole::Dropped, name) {
+            return Err(Conflict::RepeatedDrop);
+        }
+        self.record(NameRole::Consumed, name)
+            .map_err(|_| Conflict::MissingOrigin)?;
+        self.record(NameRole::Dropped, name)
+    }
+
+    pub(crate) fn check_add(&self, name: &[u8], present: bool) -> Result<(), Conflict> {
+        let conflict = if present {
+            !self.has(NameRole::Consumed, name) && !self.has(NameRole::Dropped, name)
+        } else {
+            self.has(NameRole::Added, name) || self.has(NameRole::RenamedTo, name)
+        };
+        if conflict {
+            Err(Conflict::DuplicateTarget)
+        } else {
+            Ok(())
+        }
+    }
+
+    pub(crate) fn record_add(&mut self, name: &[u8]) -> Result<(), Conflict> {
+        self.record(NameRole::Added, name)
+    }
+
+    pub(crate) fn generated_candidate_occupied(
+        &self,
+        kind: CandidateKind,
+        candidate: &[u8],
+        present: bool,
+    ) -> bool {
+        catalog_occupied(
+            kind,
+            present,
+            self.has(NameRole::Added, candidate),
+            self.has(NameRole::Dropped, candidate),
+        )
+    }
+
+    pub(crate) fn check_visibility(&self, name: &[u8], present: bool) -> Result<(), Conflict> {
+        if !present || self.has(NameRole::Consumed, name) || self.has(NameRole::RenamedTo, name) {
+            Err(Conflict::MissingOrigin)
+        } else {
+            Ok(())
+        }
+    }
+
+    pub(crate) fn record_visibility(&mut self, name: &[u8]) -> Result<(), Conflict> {
+        if self.has(NameRole::Visibility, name) {
+            return Err(Conflict::RepeatedVisibility);
+        }
+        self.record(NameRole::Visibility, name)
+    }
+
+    pub(crate) fn check_rename<E>(
+        &self,
+        source: &[u8],
+        target: &[u8],
+        mut present: impl FnMut(&[u8]) -> Result<bool, E>,
+    ) -> Result<(), ChangeError<E>> {
+        use ChangeError::{Conflict as Rejected, Lookup};
+        if !present(source).map_err(Lookup)? || self.has(NameRole::Added, source) {
+            return Err(Rejected(Conflict::MissingOrigin));
+        }
+        if self.has(NameRole::Visibility, source) {
+            return Err(Rejected(Conflict::VisibilityChanged));
+        }
+        if (present(target).map_err(Lookup)? && !self.has(NameRole::Dropped, target))
+            || self.has(NameRole::Added, target)
+        {
+            return Err(Rejected(Conflict::DuplicateTarget));
+        }
+        if self.has(NameRole::Dropped, source) {
+            return Err(Rejected(Conflict::MissingOrigin));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn record_rename(&mut self, source: &[u8], target: &[u8]) -> Result<(), Conflict> {
+        self.record(NameRole::Consumed, source)
+            .map_err(|_| Conflict::MissingOrigin)?;
+        self.record(NameRole::RenamedTo, target)
     }
 }
 
@@ -147,6 +333,35 @@ pub(crate) fn first_duplicate<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn history() -> IndexNameHistory {
+        IndexNameHistory::new(8, |_| 0, <[u8]>::eq_ignore_ascii_case)
+    }
+
+    #[test]
+    fn rename_checks_target_before_rejecting_a_dropped_source() {
+        let mut history = history();
+        assert_eq!(history.prepare_drop(b"source"), Ok(()));
+        let result = history.check_rename(b"SOURCE", b"target", |_| Ok::<_, ()>(true));
+        assert_eq!(
+            result,
+            Err(ChangeError::Conflict(Conflict::DuplicateTarget))
+        );
+    }
+
+    #[test]
+    fn visibility_change_rejects_rename_without_reading_target() {
+        let mut history = history();
+        assert_eq!(history.record_visibility(b"source"), Ok(()));
+        let result = history.check_rename(b"SOURCE", b"target", |name| {
+            assert_eq!(name, b"SOURCE");
+            Ok::<_, ()>(true)
+        });
+        assert_eq!(
+            result,
+            Err(ChangeError::Conflict(Conflict::VisibilityChanged))
+        );
+    }
 
     #[test]
     fn generated_name_uses_first_free_functional_suffix() {

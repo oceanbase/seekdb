@@ -1,0 +1,65 @@
+CREATE TABLE inc_rename_add_old (id INT PRIMARY KEY,a INT,b INT,c INT,KEY ix_old(a),KEY ix_other(b));
+INSERT INTO inc_rename_add_old VALUES (1,11,111,1111),(2,22,222,2222);
+ALTER TABLE inc_rename_add_old RENAME INDEX ix_old TO ix_new, ADD KEY ix_old(c);
+SHOW CREATE TABLE inc_rename_add_old;
+SELECT id,a,b,c FROM inc_rename_add_old ORDER BY id;
+CREATE TABLE inc_rename_add_new (id INT PRIMARY KEY,a INT,b INT,c INT,KEY ix_old(a),KEY ix_other(b));
+INSERT INTO inc_rename_add_new VALUES (1,11,111,1111),(2,22,222,2222);
+--error 1061
+ALTER TABLE inc_rename_add_new RENAME INDEX ix_old TO ix_new, ADD KEY ix_new(c);
+SHOW CREATE TABLE inc_rename_add_new;
+SELECT id,a,b,c FROM inc_rename_add_new ORDER BY id;
+CREATE TABLE inc_drop_rename (id INT PRIMARY KEY,a INT,b INT,c INT,KEY ix_old(a),KEY ix_other(b));
+INSERT INTO inc_drop_rename VALUES (1,11,111,1111),(2,22,222,2222);
+ALTER TABLE inc_drop_rename DROP INDEX ix_other, RENAME INDEX ix_old TO ix_other;
+SHOW CREATE TABLE inc_drop_rename;
+SELECT id,a,b,c FROM inc_drop_rename ORDER BY id;
+CREATE TABLE inc_added_target (id INT PRIMARY KEY,a INT,b INT,c INT,KEY ix_old(a),KEY ix_other(b));
+INSERT INTO inc_added_target VALUES (1,11,111,1111),(2,22,222,2222);
+--error 1061
+ALTER TABLE inc_added_target ADD KEY ix_new(b,c), RENAME INDEX ix_old TO ix_new;
+SHOW CREATE TABLE inc_added_target;
+SELECT id,a,b,c FROM inc_added_target ORDER BY id;
+CREATE TABLE inc_visibility (id INT PRIMARY KEY,a INT,b INT,c INT,KEY ix_old(a),KEY ix_other(b));
+INSERT INTO inc_visibility VALUES (1,11,111,1111),(2,22,222,2222);
+--error 1347
+ALTER TABLE inc_visibility ALTER INDEX ix_old INVISIBLE, RENAME INDEX ix_old TO ix_new;
+SHOW CREATE TABLE inc_visibility;
+SELECT id,a,b,c FROM inc_visibility ORDER BY id;
+CREATE TABLE inc_redefine_duplicate (id INT PRIMARY KEY,a INT,b INT,c INT,KEY ix_old(a),KEY ix_other(b));
+INSERT INTO inc_redefine_duplicate VALUES (1,11,111,1111),(2,22,222,2222);
+--error 1061
+ALTER TABLE inc_redefine_duplicate MODIFY COLUMN c BIGINT, ADD KEY ix_old(c);
+SHOW CREATE TABLE inc_redefine_duplicate;
+SELECT id,a,b,c FROM inc_redefine_duplicate ORDER BY id;
+CREATE TABLE inc_drop_twice (id INT PRIMARY KEY,a INT,b INT,c INT,KEY ix_old(a),KEY ix_other(b));
+INSERT INTO inc_drop_twice VALUES (1,11,111,1111),(2,22,222,2222);
+--error 1072
+ALTER TABLE inc_drop_twice DROP INDEX ix_old, DROP INDEX ix_old;
+SHOW CREATE TABLE inc_drop_twice;
+SELECT id,a,b,c FROM inc_drop_twice ORDER BY id;
+CREATE TABLE inc_rename_drop_old (id INT PRIMARY KEY,a INT,b INT,c INT,KEY ix_old(a),KEY ix_other(b));
+INSERT INTO inc_rename_drop_old VALUES (1,11,111,1111),(2,22,222,2222);
+--error 1176
+ALTER TABLE inc_rename_drop_old RENAME INDEX ix_old TO ix_new, DROP INDEX ix_old;
+SHOW CREATE TABLE inc_rename_drop_old;
+SELECT id,a,b,c FROM inc_rename_drop_old ORDER BY id;
+CREATE TABLE inc_visibility_twice (id INT PRIMARY KEY,a INT,b INT,c INT,KEY ix_old(a),KEY ix_other(b));
+INSERT INTO inc_visibility_twice VALUES (1,11,111,1111),(2,22,222,2222);
+--error 5564
+ALTER TABLE inc_visibility_twice ALTER INDEX ix_old INVISIBLE, ALTER INDEX ix_old VISIBLE;
+SHOW CREATE TABLE inc_visibility_twice;
+SELECT id,a,b,c FROM inc_visibility_twice ORDER BY id;
+CREATE TABLE inc_dropped_source_taken_target (id INT PRIMARY KEY,a INT,b INT,c INT,KEY ix_old(a),KEY ix_other(b));
+INSERT INTO inc_dropped_source_taken_target VALUES (1,11,111,1111),(2,22,222,2222);
+--error 1061
+ALTER TABLE inc_dropped_source_taken_target DROP INDEX ix_old, RENAME INDEX ix_old TO ix_other;
+SHOW CREATE TABLE inc_dropped_source_taken_target;
+SELECT id,a,b,c FROM inc_dropped_source_taken_target ORDER BY id;
+CREATE TABLE inc_redefine_added_twice (id INT PRIMARY KEY,a INT,b INT,c INT,KEY ix_old(a),KEY ix_other(b));
+INSERT INTO inc_redefine_added_twice VALUES (1,11,111,1111),(2,22,222,2222);
+--error 1061
+ALTER TABLE inc_redefine_added_twice MODIFY COLUMN c BIGINT, ADD KEY ix_new(b,c), ADD KEY IX_NEW(c);
+SHOW CREATE TABLE inc_redefine_added_twice;
+SELECT id,a,b,c FROM inc_redefine_added_twice ORDER BY id;
+DROP TABLE inc_rename_add_old,inc_rename_add_new,inc_drop_rename,inc_added_target,inc_visibility,inc_redefine_duplicate,inc_drop_twice,inc_rename_drop_old,inc_visibility_twice,inc_dropped_source_taken_target,inc_redefine_added_twice;

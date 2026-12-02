@@ -50,6 +50,7 @@ use crate::index_definition::{
     self, CreateIndexCommand, IndexDefinitionError, IndexDefinitionService, IndexFlavor,
     GlobalIndexError, IndexLayout, IndexTable, TableIndex, TableIndexError, TableIndexPlacement,
 };
+use crate::index_name::IndexNameHistory;
 use crate::index_drop::{self, DropIndex, DropIndexCatalog, DropIndexFacts};
 use crate::object_privileges::{
     Action, Names, Object, ObjectFact, PrivilegeBindError, PrivilegeCatalog, PrivilegeChange,
@@ -1712,8 +1713,22 @@ mod ffi {
     struct IndexNameCatalogFact {
         code: i32,
         present: bool,
-        added: bool,
-        dropped: bool,
+    }
+
+    enum IndexNameConflict {
+        Ok,
+        DuplicateTarget,
+        MissingOrigin,
+        RepeatedDrop,
+        VisibilityChanged,
+        RepeatedVisibility,
+        AlreadyRecorded,
+        Capacity,
+    }
+
+    struct IndexAlterNameResult {
+        code: i32,
+        status: IndexNameConflict,
     }
 
     struct CreationIndex<'a> {
@@ -4126,8 +4141,26 @@ mod ffi {
             names: &IndexResolverNames, first_column: &[u8], functional: bool, suffix_capacity: usize,
         ) -> IndexNameResult;
         fn select_catalog_index_name(
-            names: &IndexCatalogNames, first_column: &[u8], suffix_capacity: usize,
+            names: &IndexCatalogNames, history: &IndexNameHistory,
+            first_column: &[u8], suffix_capacity: usize,
         ) -> IndexNameResult;
+        type IndexNameHistory;
+        fn new_index_name_history(capacity: usize) -> Box<IndexNameHistory>;
+        fn check_index_add_name(
+            names: &IndexCatalogNames, history: &IndexNameHistory, name: &[u8],
+        ) -> IndexAlterNameResult;
+        fn prepare_index_drop_name(history: &mut IndexNameHistory, name: &[u8]) -> IndexAlterNameResult;
+        fn check_index_visibility_name(
+            names: &IndexCatalogNames, history: &IndexNameHistory, name: &[u8],
+        ) -> IndexAlterNameResult;
+        fn check_index_rename_names(
+            names: &IndexCatalogNames, history: &IndexNameHistory, source: &[u8], target: &[u8],
+        ) -> IndexAlterNameResult;
+        fn record_index_add_name(history: &mut IndexNameHistory, name: &[u8]) -> IndexAlterNameResult;
+        fn record_index_visibility_name(history: &mut IndexNameHistory, name: &[u8]) -> IndexAlterNameResult;
+        fn record_index_rename_names(
+            history: &mut IndexNameHistory, source: &[u8], target: &[u8],
+        ) -> IndexAlterNameResult;
         fn find_duplicate_auxiliary_index_name(names: &[IndexColumnName<'_>]) -> usize;
         fn index_prefix_column(
             length: i32, column_length: i32, string_class: bool, text_class: bool, generated: bool,
@@ -6410,15 +6443,91 @@ fn select_resolver_index_name(
 
 fn select_catalog_index_name(
     names: &ffi::IndexCatalogNames,
+    history: &IndexNameHistory,
     first_column: &[u8],
     suffix_capacity: usize,
 ) -> ffi::IndexNameResult {
-    use crate::index_name::{catalog_occupied, generate};
-    index_name_result(generate(first_column, false, suffix_capacity, |kind, candidate| {
-        let facts = ffi::read_catalog_index_name(names, candidate);
-        service_result(facts.code)?;
-        Ok(catalog_occupied(kind, facts.present, facts.added, facts.dropped))
+    index_name_result(crate::index_name::generate(first_column, false, suffix_capacity, |kind, candidate| {
+        let present = catalog_index_present(names, candidate)?;
+        Ok(history.generated_candidate_occupied(kind, candidate, present))
     }))
+}
+
+fn catalog_index_present(names: &ffi::IndexCatalogNames, name: &[u8]) -> Result<bool, i32> {
+    let facts = ffi::read_catalog_index_name(names, name);
+    service_result(facts.code)?;
+    Ok(facts.present)
+}
+
+fn new_index_name_history(capacity: usize) -> Box<IndexNameHistory> {
+    Box::new(IndexNameHistory::new(capacity, ffi::creation_column_name_hash, ffi::creation_column_names_equal))
+}
+
+fn index_alter_name_result(result: Result<(), crate::index_name::Conflict>) -> ffi::IndexAlterNameResult {
+    use crate::index_name::Conflict;
+    use ffi::IndexNameConflict as Status;
+    let status = match result {
+        Ok(()) => Status::Ok,
+        Err(Conflict::DuplicateTarget) => Status::DuplicateTarget,
+        Err(Conflict::MissingOrigin) => Status::MissingOrigin,
+        Err(Conflict::RepeatedDrop) => Status::RepeatedDrop,
+        Err(Conflict::VisibilityChanged) => Status::VisibilityChanged,
+        Err(Conflict::RepeatedVisibility) => Status::RepeatedVisibility,
+        Err(Conflict::AlreadyRecorded) => Status::AlreadyRecorded,
+        Err(Conflict::Capacity) => Status::Capacity,
+    };
+    ffi::IndexAlterNameResult { code: 0, status }
+}
+
+fn index_alter_lookup_error(code: i32) -> ffi::IndexAlterNameResult {
+    ffi::IndexAlterNameResult { code, status: ffi::IndexNameConflict::Ok }
+}
+
+fn check_index_add_name(
+    names: &ffi::IndexCatalogNames, history: &IndexNameHistory, name: &[u8],
+) -> ffi::IndexAlterNameResult {
+    match catalog_index_present(names, name) {
+        Ok(present) => index_alter_name_result(history.check_add(name, present)),
+        Err(code) => index_alter_lookup_error(code),
+    }
+}
+
+fn prepare_index_drop_name(history: &mut IndexNameHistory, name: &[u8]) -> ffi::IndexAlterNameResult {
+    index_alter_name_result(history.prepare_drop(name))
+}
+
+fn check_index_visibility_name(
+    names: &ffi::IndexCatalogNames, history: &IndexNameHistory, name: &[u8],
+) -> ffi::IndexAlterNameResult {
+    match catalog_index_present(names, name) {
+        Ok(present) => index_alter_name_result(history.check_visibility(name, present)),
+        Err(code) => index_alter_lookup_error(code),
+    }
+}
+
+fn check_index_rename_names(
+    names: &ffi::IndexCatalogNames, history: &IndexNameHistory, source: &[u8], target: &[u8],
+) -> ffi::IndexAlterNameResult {
+    use crate::index_name::ChangeError;
+    match history.check_rename(source, target, |name| catalog_index_present(names, name)) {
+        Ok(()) => index_alter_name_result(Ok(())),
+        Err(ChangeError::Conflict(error)) => index_alter_name_result(Err(error)),
+        Err(ChangeError::Lookup(code)) => index_alter_lookup_error(code),
+    }
+}
+
+fn record_index_add_name(history: &mut IndexNameHistory, name: &[u8]) -> ffi::IndexAlterNameResult {
+    index_alter_name_result(history.record_add(name))
+}
+
+fn record_index_visibility_name(history: &mut IndexNameHistory, name: &[u8]) -> ffi::IndexAlterNameResult {
+    index_alter_name_result(history.record_visibility(name))
+}
+
+fn record_index_rename_names(
+    history: &mut IndexNameHistory, source: &[u8], target: &[u8],
+) -> ffi::IndexAlterNameResult {
+    index_alter_name_result(history.record_rename(source, target))
 }
 
 fn find_duplicate_auxiliary_index_name(names: &[ffi::IndexColumnName<'_>]) -> usize {
