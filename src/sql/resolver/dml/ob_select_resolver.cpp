@@ -1833,7 +1833,8 @@ ObItemType bound_operation_type(binding::OperationKind kind)
     case Kind::CastYear:
     case Kind::CastFloat:
     case Kind::CastDouble:
-    case Kind::CastString: return T_FUN_SYS_CAST;
+    case Kind::CastString:
+    case Kind::CastBinaryOperator: return T_FUN_SYS_CAST;
     case Kind::Between: return T_OP_BTW;
     case Kind::NotBetween: return T_OP_NOT_BTW;
     case Kind::In: return T_OP_IN;
@@ -1947,13 +1948,15 @@ int BoundExpressions::lower_cast(const binding::OperationBinding &operation, ObR
     case Kind::CastFloat: type = ObFloatType; break;
     case Kind::CastDouble: type = ObDoubleType; break;
     case Kind::CastString: type = ObCharType; break;
+    case Kind::CastBinaryOperator: type = ObVarcharType; break;
     default: ret = OB_ERR_UNEXPECTED; break;
   }
   ObRawExpr *value = nullptr;
   ObConstRawExpr *descriptor = nullptr;
   ObSysFunRawExpr *cast = nullptr;
   ObCollationType collation = CS_TYPE_INVALID;
-  if (operation.kind == Kind::CastString) {
+  const bool string_target = operation.kind == Kind::CastString || operation.kind == Kind::CastBinaryOperator;
+  if (string_target) {
     collation = static_cast<ObCollationType>(operation.cast_collation);
   } else if (params.is_in_sys_view_) {
     collation = ObCharset::get_system_collation();
@@ -1964,7 +1967,7 @@ int BoundExpressions::lower_cast(const binding::OperationBinding &operation, ObR
   target.set_type(type);
   target.set_collation_type(collation);
   const CastTypeDescriptor accuracy(static_cast<int64_t>(uint64_t{operation.cast_accuracy} << 32));
-  if (operation.kind == Kind::CastString) {
+  if (string_target) {
     target.set_length(accuracy.length());
   } else {
     target.set_precision(accuracy.precision());

@@ -448,7 +448,14 @@ pub enum CastTarget {
     Float { precision: u8 },
     Double,
     Temporal { kind: TemporalCastKind, scale: i16 },
-    String { length: i32, binary: bool },
+    String { length: i32, kind: StringCastKind },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum StringCastKind {
+    Char,
+    Binary,
+    BinaryOperator,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -478,19 +485,26 @@ impl Node {
             return None;
         }
         let syntax = type_syntax(target);
-        if matches!(syntax.name, TypeName::Char | TypeName::Binary) {
-            let parameter = syntax.parameters.first()?;
-            let length = match parameter.kind {
-                Kind::Int | Kind::Uint => i32::try_from(parameter.value).ok()?,
-                Kind::Number => parameter.text.as_str().split_once('.')?.0.parse().ok()?,
-                _ => return None,
+        if matches!(syntax.name, TypeName::Char | TypeName::Binary | TypeName::VarBinary) {
+            let length = match syntax.parameters.first() {
+                None => -1,
+                Some(parameter) if matches!(parameter.kind, Kind::Int | Kind::Uint) => {
+                    i32::try_from(parameter.value).ok()?
+                }
+                Some(parameter) if parameter.kind == Kind::Number => {
+                    let whole = parameter.text.as_str().split_once('.')?.0;
+                    if whole.is_empty() { 0 } else { whole.parse().ok()? }
+                }
+                Some(_) => return None,
             };
-            if length <= 0 {
-                return None;
-            }
+            let kind = match syntax.name {
+                TypeName::Char => StringCastKind::Char,
+                TypeName::Binary => StringCastKind::Binary,
+                _ => StringCastKind::BinaryOperator,
+            };
             return Some(CastSyntax {
                 value: cast_argument(node),
-                target: CastTarget::String { length, binary: syntax.name == TypeName::Binary },
+                target: CastTarget::String { length, kind },
                 charset: syntax.charset,
             });
         }

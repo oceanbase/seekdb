@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use sql_parser::expression::{CastTarget, TemporalCastKind};
+use sql_parser::expression::{CastTarget, StringCastKind, TemporalCastKind};
 use sql_types::{IntegerType::{Signed, Unsigned}, IntegerWidth::{Bits8, Bits16, Bits24, Bits32, Bits64}, SqlType};
 use crate::types::ScalarType;
 use crate::{
@@ -187,6 +187,7 @@ mod ffi {
         CastFloat,
         CastDouble,
         CastString,
+        CastBinaryOperator,
     }
 
     enum CatalogScalar {
@@ -1939,7 +1940,11 @@ impl EncodedExpressions {
                         };
                         numeric_accuracy(kind, 0, scale)
                     }
-                    CastTarget::String { length, .. } => (Kind::CastString, length as u32, ty.collation),
+                    CastTarget::String { length, kind } => (
+                        if kind == StringCastKind::BinaryOperator { Kind::CastBinaryOperator } else { Kind::CastString },
+                        length as u32,
+                        ty.collation,
+                    ),
                 };
                 let mut binding = self.operation(kind, *value, Expression::Null, Vec::new());
                 binding.cast_accuracy = accuracy;

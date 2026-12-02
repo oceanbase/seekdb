@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use sql_types::{IntegerType::{Signed, Unsigned}, IntegerWidth::{Bits8, Bits64}, SqlType};
-use sql_parser::expression::{CastTarget, TemporalCastKind};
+use sql_parser::expression::{CastTarget, StringCastKind, TemporalCastKind};
 use sql_parser::{LiteralKind, Node, ParameterLoweringKind};
 
 use crate::aggregate::AggregateInput;
@@ -273,6 +273,7 @@ impl<'sql> OperandInput<'sql> {
                 }
                 let nullable = || value.scalar_type().is_none_or(|ty| ty.nullable);
                 let mut collation = BINARY_COLLATION;
+                let mut length_in_characters = false;
                 let (scalar, precision, scale, length, nullable) = match *target {
                     CastTarget::Numeric { ty: SqlType::Integer(integer), .. } => {
                         let Some((precision, nullable)) = integer_cast_metadata(&value) else {
@@ -296,8 +297,8 @@ impl<'sql> OperandInput<'sql> {
                         (scalar, i16::from(precision), -1, 0, nullable())
                     }
                     CastTarget::Double => (ScalarType::Float64, -1, -1, 0, nullable()),
-                    CastTarget::String { length, binary } => {
-                        collation = if binary {
+                    CastTarget::String { length, kind } => {
+                        collation = if kind != StringCastKind::Char {
                             BINARY_COLLATION
                         } else if charset.is_empty() {
                             context.cast_default_collation
@@ -306,7 +307,15 @@ impl<'sql> OperandInput<'sql> {
                         } else {
                             return Ok(None);
                         };
-                        let (scalar, length) = string_cast_type(length, collation);
+                        let (scalar, length) = if length > 0 {
+                            string_cast_type(length, collation)
+                        } else {
+                            let Some((length, characters)) = inferred_string_cast_length(&value, collation, context) else {
+                                return Ok(None);
+                            };
+                            length_in_characters = characters;
+                            (ScalarType::Varchar, length)
+                        };
                         (scalar, -1, -1, length, nullable())
                     }
                     CastTarget::Temporal { kind, scale } => {
@@ -330,7 +339,7 @@ impl<'sql> OperandInput<'sql> {
                         precision,
                         scale,
                         length,
-                        length_in_characters: false,
+                        length_in_characters,
                         collation,
                     },
                 }
@@ -491,6 +500,63 @@ fn string_cast_type(length: i32, collation: u16) -> (ScalarType, i32) {
         16_384..=4_194_303 => (ScalarType::MediumText, 4_194_303),
         _ => (ScalarType::LongText, 134_217_727),
     }
+}
+
+fn inferred_string_cast_length(
+    value: &Expression,
+    collation: u16,
+    context: QueryContext<'_>,
+) -> Option<(i32, bool)> {
+    use ScalarType::*;
+
+    if crate::set::is_null_output(value) {
+        return Some((0, false));
+    }
+    let ty = value.scalar_type()?;
+    let literal_length = match value {
+        Expression::Literal(literal) if ty.scalar == Varchar => {
+            let bytes = &literal.bytes;
+            let size = if collation == BINARY_COLLATION {
+                bytes.len()
+            } else if collation == context.connection_collation && context.utf8_connection {
+                std::str::from_utf8(bytes).ok()?.trim_end_matches(' ').chars().count()
+            } else {
+                return None;
+            };
+            Some(size)
+        }
+        Expression::Literal(literal) if ty.scalar == CompactDecimal => {
+            let number = sql_decimal::Decimal::from_sql_text(&literal.bytes).ok()?;
+            Some(number.to_sql_text().len() + 1)
+        }
+        Expression::Literal(_) => return None,
+        Expression::SignedInteger { value, .. } => Some(value.to_string().len()),
+        Expression::UnsignedInteger { value, .. } => Some(value.to_string().len()),
+        Expression::Boolean(_) => Some(1),
+        _ => None,
+    };
+    if let Some(length) = literal_length {
+        return Some((i32::try_from(length).ok()?, true));
+    }
+    let length = match ty.scalar {
+        Integer(integer) => i32::from(ty.precision.max(crate::types::integer_display_precision(integer))),
+        Float32 | UnsignedFloat32 => 12,
+        Float64 | UnsignedFloat64 => 23,
+        Decimal | UnsignedDecimal | CompactDecimal if ty.precision > 0 => {
+            i32::from(ty.precision) + 1 + i32::from(ty.scale > 0)
+        }
+        Decimal | UnsignedDecimal | CompactDecimal => 11,
+        DateTime | MysqlDateTime | Timestamp => 19 + i32::from(ty.scale.max(0)) + i32::from(ty.scale > 0),
+        Time => 10 + i32::from(ty.scale.max(0)) + i32::from(ty.scale > 0),
+        Date | MysqlDate => 10,
+        Year => 4,
+        Bit => (i32::from(if ty.scale > 0 { ty.scale } else { 64 }) + 7) / 8,
+        Varchar | Character | TinyText | Text | MediumText | LongText | Json => {
+            return Some((ty.length, ty.length_in_characters));
+        }
+        Untyped => return None,
+    };
+    Some((length, false))
 }
 
 fn integer_cast_metadata(value: &Expression) -> Option<(i16, bool)> {
