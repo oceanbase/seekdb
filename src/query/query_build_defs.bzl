@@ -72,7 +72,6 @@ QUERY_API_INTERFACE_HEADERS = [
     "api/query/engine/expr/ob_item_type.h",
     "api/query/engine/expr/ob_item_type_str.h",
     "api/query/plan_cache/ob_lib_cache_register.h",
-    "api/query/resolver/ob_partition_type_policy.h",
     "api/query/resolver/ob_raw_expr_traits.h",
     "api/query/resolver/ob_schema_lookup.h",
     "api/query/session/ob_deadlock_session.h",

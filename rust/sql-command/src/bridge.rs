@@ -1702,6 +1702,142 @@ mod ffi {
         ListShape,
     }
 
+    enum PartitionColumnType {
+        Missing,
+        Signed,
+        Unsigned,
+        Year,
+        Bit,
+        String,
+        HexString,
+        DateTime,
+        DateOrTime,
+        Timestamp,
+        Approximate,
+        Number,
+        UnsignedNumber,
+        Decimal,
+        MediumText,
+        Text,
+        Json,
+        Collection,
+        Other,
+    }
+
+    enum PartitionValueClass {
+        Signed,
+        Unsigned,
+        Approximate,
+        Number,
+        Decimal,
+        String,
+        Null,
+        Other,
+    }
+
+    struct PartitionValueTypeFacts {
+        key: PartitionColumnType,
+        value_class: PartitionValueClass,
+        calendar_or_time: bool,
+        same_type: bool,
+        constant: bool,
+    }
+
+    enum PartitionValueTypeAction {
+        Accept,
+        CastUnsigned,
+        IntegerRequired,
+        UnsupportedKey,
+        WrongValue,
+        Unexpected,
+    }
+
+    enum ListBoundStatus {
+        Valid,
+        Unexpected,
+        IncompatibleTypes,
+        Duplicate,
+        DefaultNotLast,
+        AppendAfterDefault,
+        Storage,
+    }
+
+    enum ListGroupRelation {
+        Distinct,
+        Match,
+        Unexpected,
+        IncompatibleTypes,
+    }
+
+    struct ListExistingRow {
+        width: usize,
+        starts_with_maximum: bool,
+    }
+
+    struct ListAppendResult {
+        status: ListBoundStatus,
+        storage_code: i32,
+    }
+
+    enum RangeBoundMode {
+        NewLayout,
+        Append,
+    }
+
+    struct RangeBoundColumn {
+        comparable: bool,
+        previous_maximum: bool,
+        current_maximum: bool,
+    }
+
+    enum RangeBoundStatus {
+        Valid,
+        WidthMismatch,
+        IncompatibleTypes,
+        NotIncreasing,
+    }
+
+    enum PartitionExpressionClass {
+        Operator,
+        Builtin,
+        Case,
+        Aggregate,
+        FullText,
+        Query,
+        Set,
+        Alias,
+    }
+
+    struct PartitionExpressionFacts<'a> {
+        kind: PartitionExpressionClass,
+        name: &'a [u8],
+        implicit_cast: bool,
+        check_operands: bool,
+        columns: bool,
+        integer_result: bool,
+    }
+
+    enum PartitionExpressionCheck {
+        Accept,
+        Disallowed,
+        IntegerRequired,
+        Unexpected,
+        NoTimestamp,
+        DateOrDateTime,
+        TimeOrDateTime,
+        Timestamp,
+        NonCalendar,
+        Extract,
+    }
+
+    enum PartitionOperand {
+        Date,
+        DateTime,
+        Time,
+        Timestamp,
+        Other,
+    }
+
     struct BoundPartitionScalar<'a> {
         expression: &'a [Node],
         key: usize,
@@ -3162,6 +3298,20 @@ mod ffi {
             reader: &PartitionKeyCoverageReader, subpartition: bool, slot: usize,
         ) -> PartitionCoverageColumn;
         fn read_primary_key_member(reader: &PartitionKeyCoverageReader, column_id: u64) -> PrimaryKeyMember;
+        type ListRowComparison;
+        fn list_comparison_group_count(ctx: &ListRowComparison) -> usize;
+        fn compare_list_group(ctx: &ListRowComparison, group: usize) -> ListGroupRelation;
+        type ListAppendComparison;
+        fn list_append_group_count(ctx: &ListAppendComparison, proposed: bool) -> usize;
+        fn list_append_row_count(ctx: &ListAppendComparison, proposed: bool, group: usize) -> i64;
+        fn list_existing_row(ctx: &ListAppendComparison, group: usize, row: usize) -> ListExistingRow;
+        fn remember_list_row(ctx: Pin<&mut ListAppendComparison>, group: usize, row: usize) -> i32;
+        fn matches_existing_list_row(ctx: &ListAppendComparison, group: usize, row: usize) -> bool;
+        type RangeBoundPair;
+        fn range_bound_width(bounds: &RangeBoundPair) -> i64;
+        fn range_bound_column(bounds: &RangeBoundPair, slot: usize) -> RangeBoundColumn;
+        fn compare_range_bound_rows(bounds: &RangeBoundPair) -> i32;
+        fn compare_range_bound_columns(bounds: &RangeBoundPair, slot: usize) -> i32;
         type PartitionNameAdapter;
         fn partition_names_equal(left: &[u8], right: &[u8]) -> bool;
         fn partition_name_count(ctx: &PartitionNameAdapter, group: PartitionNameGroup, parent: usize) -> PartitionNameCount;
@@ -3737,6 +3887,15 @@ mod ffi {
         ) -> PartitionCoverageResult;
         fn preflight_partition_names(elements: &[BoundPartitionElement<'_>], limit: usize) -> PartitionNameResult;
         unsafe fn bind_partition_values<'a>(element: &BoundPartitionElement<'a>, key_count: usize) -> PartitionValuePlan<'a>;
+        fn bind_partition_value_type(family: PartitionFamily, facts: PartitionValueTypeFacts) -> PartitionValueTypeAction;
+        fn partition_column_type_allowed(family: PartitionFamily, column: PartitionColumnType, logical_string: bool) -> bool;
+        fn partition_type_requires_range_columns(column: PartitionColumnType) -> bool;
+        fn validate_list_default(group: usize, group_count: usize, width: usize) -> ListBoundStatus;
+        fn validate_new_list_row(ctx: &ListRowComparison) -> ListBoundStatus;
+        fn validate_append_list_rows(ctx: Pin<&mut ListAppendComparison>, subpartition: bool) -> ListAppendResult;
+        fn validate_range_bound_pair(bounds: &RangeBoundPair, mode: RangeBoundMode) -> RangeBoundStatus;
+        fn check_partition_expression(facts: &PartitionExpressionFacts<'_>) -> PartitionExpressionCheck;
+        fn accepts_partition_operand(check: PartitionExpressionCheck, operand: PartitionOperand, unit: &[u8]) -> bool;
         fn apply_partition_name_policy(
             ctx: Pin<&mut PartitionNameAdapter>, pass: PartitionNamePass, options: &PartitionNameOptions,
         ) -> PartitionNameResult;
@@ -8289,6 +8448,276 @@ fn bind_partition_values<'a>(element: &ffi::BoundPartitionElement<'a>, key_count
             Some(Error::RangeRow) => Status::RangeRow,
             Some(Error::ListShape) => Status::ListShape,
         },
+    }
+}
+
+fn partition_family(family: ffi::PartitionFamily) -> crate::partition_values::Family {
+    use crate::partition_values::Family;
+    use ffi::PartitionFamily as Method;
+
+    match family {
+        Method::Hash => Family::Hash,
+        Method::Key => Family::Key,
+        Method::Range => Family::Range,
+        Method::List => Family::List,
+        Method::RangeColumns => Family::RangeColumns,
+        Method::ListColumns => Family::ListColumns,
+        _ => Family::Other,
+    }
+}
+
+fn partition_column_type(
+    column: ffi::PartitionColumnType,
+) -> Option<crate::partition_values::ColumnType> {
+    use crate::partition_values::ColumnType;
+    use ffi::PartitionColumnType as Wire;
+
+    Some(match column {
+        Wire::Missing => return None,
+        Wire::Signed => ColumnType::Signed,
+        Wire::Unsigned => ColumnType::Unsigned,
+        Wire::Year => ColumnType::Year,
+        Wire::Bit => ColumnType::Bit,
+        Wire::String => ColumnType::String,
+        Wire::HexString => ColumnType::HexString,
+        Wire::DateTime => ColumnType::DateTime,
+        Wire::DateOrTime => ColumnType::DateOrTime,
+        Wire::Timestamp => ColumnType::Timestamp,
+        Wire::Approximate => ColumnType::Approximate,
+        Wire::Number => ColumnType::Number,
+        Wire::UnsignedNumber => ColumnType::UnsignedNumber,
+        Wire::Decimal => ColumnType::Decimal,
+        Wire::MediumText => ColumnType::MediumText,
+        Wire::Text => ColumnType::Text,
+        Wire::Json => ColumnType::Json,
+        Wire::Collection => ColumnType::Collection,
+        _ => ColumnType::Other,
+    })
+}
+
+fn partition_column_type_allowed(
+    family: ffi::PartitionFamily,
+    column: ffi::PartitionColumnType,
+    logical_string: bool,
+) -> bool {
+    partition_column_type(column)
+        .is_some_and(|column| column.allowed_as_key(partition_family(family), logical_string))
+}
+
+fn partition_type_requires_range_columns(column: ffi::PartitionColumnType) -> bool {
+    partition_column_type(column)
+        .is_some_and(crate::partition_values::ColumnType::requires_range_columns)
+}
+
+fn list_bound_result<E>(result: Result<(), crate::partition_list_membership::Error<E>>) -> ffi::ListBoundStatus {
+    use crate::partition_list_membership::Error;
+    use ffi::ListBoundStatus as Status;
+
+    match result {
+        Ok(()) => Status::Valid,
+        Err(Error::Unexpected) => Status::Unexpected,
+        Err(Error::IncompatibleTypes) => Status::IncompatibleTypes,
+        Err(Error::Duplicate) => Status::Duplicate,
+        Err(Error::DefaultNotLast) => Status::DefaultNotLast,
+        Err(Error::AppendAfterDefault) => Status::AppendAfterDefault,
+        Err(Error::Storage(_)) => Status::Storage,
+    }
+}
+
+fn validate_list_default(group: usize, group_count: usize, width: usize) -> ffi::ListBoundStatus {
+    list_bound_result(crate::partition_list_membership::validate_default(group, group_count, width))
+}
+
+fn validate_new_list_row(ctx: &ffi::ListRowComparison) -> ffi::ListBoundStatus {
+    use crate::partition_list_membership::{validate_new_row, Error};
+    use ffi::ListGroupRelation as Relation;
+
+    let groups = (0..ffi::list_comparison_group_count(ctx)).map(|group| {
+        match ffi::compare_list_group(ctx, group) {
+            Relation::Distinct => Ok(false),
+            Relation::Match => Ok(true),
+            Relation::IncompatibleTypes => Err(Error::IncompatibleTypes),
+            _ => Err(Error::Unexpected),
+        }
+    });
+    list_bound_result(validate_new_row(groups))
+}
+
+struct ListAppendWire<'a>(Pin<&'a mut ffi::ListAppendComparison>);
+
+impl crate::partition_list_membership::AppendRows for ListAppendWire<'_> {
+    type StorageError = i32;
+
+    fn group_count(&self, proposed: bool) -> usize {
+        ffi::list_append_group_count(&self.0, proposed)
+    }
+
+    fn row_count(&self, proposed: bool, group: usize) -> Option<usize> {
+        usize::try_from(ffi::list_append_row_count(&self.0, proposed, group)).ok()
+    }
+
+    fn existing_row(&self, group: usize, row: usize) -> crate::partition_list_membership::ExistingRow {
+        let facts = ffi::list_existing_row(&self.0, group, row);
+        crate::partition_list_membership::ExistingRow {
+            width: facts.width,
+            starts_with_maximum: facts.starts_with_maximum,
+        }
+    }
+
+    fn remember_existing(&mut self, group: usize, row: usize) -> Result<(), i32> {
+        service_result(ffi::remember_list_row(self.0.as_mut(), group, row))
+    }
+
+    fn contains_proposed(&self, group: usize, row: usize) -> bool {
+        ffi::matches_existing_list_row(&self.0, group, row)
+    }
+}
+
+fn validate_append_list_rows(ctx: Pin<&mut ffi::ListAppendComparison>, subpartition: bool) -> ffi::ListAppendResult {
+    use crate::partition_list_membership::{validate_append, Error};
+
+    let result = validate_append(&mut ListAppendWire(ctx), subpartition);
+    let storage_code = match &result {
+        Err(Error::Storage(code)) => *code,
+        _ => 0,
+    };
+    ffi::ListAppendResult { status: list_bound_result(result), storage_code }
+}
+
+impl crate::partition_bound_order::AdjacentBounds for ffi::RangeBoundPair {
+    fn width(&self) -> Option<usize> {
+        usize::try_from(ffi::range_bound_width(self)).ok()
+    }
+
+    fn column(&self, slot: usize) -> crate::partition_bound_order::Column {
+        let column = ffi::range_bound_column(self, slot);
+        crate::partition_bound_order::Column {
+            comparable: column.comparable,
+            previous_maximum: column.previous_maximum,
+            current_maximum: column.current_maximum,
+        }
+    }
+
+    fn compare_rows(&self) -> std::cmp::Ordering {
+        ffi::compare_range_bound_rows(self).cmp(&0)
+    }
+
+    fn compare_columns(&self, slot: usize) -> std::cmp::Ordering {
+        ffi::compare_range_bound_columns(self, slot).cmp(&0)
+    }
+}
+
+fn validate_range_bound_pair(bounds: &ffi::RangeBoundPair, mode: ffi::RangeBoundMode) -> ffi::RangeBoundStatus {
+    use crate::partition_bound_order::{validate, Error, Mode};
+    use ffi::{RangeBoundMode as Wire, RangeBoundStatus as Status};
+
+    let mode = match mode {
+        Wire::NewLayout => Mode::NewLayout,
+        Wire::Append => Mode::Append,
+        _ => return Status::WidthMismatch,
+    };
+    match validate(mode, bounds) {
+        Ok(()) => Status::Valid,
+        Err(Error::Width) => Status::WidthMismatch,
+        Err(Error::IncompatibleTypes) => Status::IncompatibleTypes,
+        Err(Error::NotIncreasing) => Status::NotIncreasing,
+    }
+}
+
+fn check_partition_expression(facts: &ffi::PartitionExpressionFacts<'_>) -> ffi::PartitionExpressionCheck {
+    use crate::partition_expression::{check, Check, Expression, Stage};
+    use ffi::{PartitionExpressionCheck as Wire, PartitionExpressionClass as Kind};
+
+    let stage = if facts.check_operands {
+        Stage::Operands { columns: facts.columns, integer_result: facts.integer_result }
+    } else {
+        Stage::Functions
+    };
+    let expression = match facts.kind {
+        Kind::Operator => Expression::Operator(facts.name),
+        Kind::Builtin => Expression::Builtin { name: facts.name, implicit_cast: facts.implicit_cast },
+        Kind::Case => Expression::Case,
+        Kind::Aggregate => Expression::Aggregate,
+        Kind::FullText => Expression::FullText,
+        Kind::Query => Expression::Query,
+        Kind::Set => Expression::Set,
+        Kind::Alias => Expression::Alias,
+        _ => return Wire::Unexpected,
+    };
+    match check(stage, expression) {
+        Check::Accept => Wire::Accept,
+        Check::Disallowed => Wire::Disallowed,
+        Check::IntegerRequired => Wire::IntegerRequired,
+        Check::Unexpected => Wire::Unexpected,
+        Check::NoTimestamp => Wire::NoTimestamp,
+        Check::DateOrDateTime => Wire::DateOrDateTime,
+        Check::TimeOrDateTime => Wire::TimeOrDateTime,
+        Check::Timestamp => Wire::Timestamp,
+        Check::NonCalendar => Wire::NonCalendar,
+        Check::Extract => Wire::Extract,
+    }
+}
+
+fn accepts_partition_operand(
+    check: ffi::PartitionExpressionCheck,
+    operand: ffi::PartitionOperand,
+    unit: &[u8],
+) -> bool {
+    use crate::partition_expression::{accepts_operand, Check, Operand};
+    use ffi::{PartitionExpressionCheck as Rule, PartitionOperand as Wire};
+
+    let check = match check {
+        Rule::NoTimestamp => Check::NoTimestamp,
+        Rule::DateOrDateTime => Check::DateOrDateTime,
+        Rule::TimeOrDateTime => Check::TimeOrDateTime,
+        Rule::Timestamp => Check::Timestamp,
+        Rule::NonCalendar => Check::NonCalendar,
+        Rule::Extract => Check::Extract,
+        _ => return false,
+    };
+    let operand = match operand {
+        Wire::Date => Operand::Date,
+        Wire::DateTime => Operand::DateTime,
+        Wire::Time => Operand::Time,
+        Wire::Timestamp => Operand::Timestamp,
+        _ => Operand::Other,
+    };
+    accepts_operand(check, operand, unit)
+}
+
+fn bind_partition_value_type(
+    family: ffi::PartitionFamily,
+    facts: ffi::PartitionValueTypeFacts,
+) -> ffi::PartitionValueTypeAction {
+    use crate::partition_values::{value_type_action, TypeAction, ValueClass, ValueType};
+    use ffi::{PartitionValueClass as Class, PartitionValueTypeAction as Action};
+
+    let value = ValueType {
+        class: match facts.value_class {
+            Class::Signed => ValueClass::Signed,
+            Class::Unsigned => ValueClass::Unsigned,
+            Class::Approximate => ValueClass::Approximate,
+            Class::Number => ValueClass::Number,
+            Class::Decimal => ValueClass::Decimal,
+            Class::String => ValueClass::String,
+            Class::Null => ValueClass::Null,
+            _ => ValueClass::Other,
+        },
+        calendar_or_time: facts.calendar_or_time,
+        same_type: facts.same_type,
+        constant: facts.constant,
+    };
+    match value_type_action(
+        partition_family(family),
+        partition_column_type(facts.key),
+        value,
+    ) {
+        TypeAction::Accept => Action::Accept,
+        TypeAction::CastUnsigned => Action::CastUnsigned,
+        TypeAction::IntegerRequired => Action::IntegerRequired,
+        TypeAction::UnsupportedKey => Action::UnsupportedKey,
+        TypeAction::WrongValue => Action::WrongValue,
+        TypeAction::Unexpected => Action::Unexpected,
     }
 }
 
