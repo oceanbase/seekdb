@@ -671,9 +671,10 @@ impl<'a> CallArgument<'a> {
         } else {
             (None, argument)
         };
-        let scope = match value.kind() {
+        let variable = strip_parentheses(value);
+        let scope = match variable.kind() {
             NodeKind::UserVariable | NodeKind::GetUserVariable => Some(VariableArgumentScope::User),
-            NodeKind::SystemVariable => Some(match variable_scope(value) {
+            NodeKind::SystemVariable => Some(match variable_scope(variable) {
                 sql_parser::VariableScope::Default => VariableArgumentScope::DefaultSystem,
                 sql_parser::VariableScope::Session => VariableArgumentScope::SessionSystem,
                 sql_parser::VariableScope::Global => VariableArgumentScope::GlobalSystem,
@@ -683,7 +684,7 @@ impl<'a> CallArgument<'a> {
         };
         let operand = match scope {
             Some(scope) => CallOperand::Variable {
-                name: host_variable_name(value, scope == VariableArgumentScope::User)?,
+                name: host_variable_name(variable, scope == VariableArgumentScope::User)?,
                 scope,
             },
             None => CallOperand::Scalar(Input::decode(value)?),

@@ -534,7 +534,7 @@ fn procedure_call_binds_inputs_and_writes_aliased_outputs_in_order() {
 }
 
 #[test]
-fn procedure_call_binds_a_bare_user_variable_to_the_host() {
+fn procedure_call_binds_a_user_variable_to_the_host() {
     use crate::compiler::{
         compile_routine, CommandKind, ProcedureCall, ProcedureLookup, ProcedureMode,
         ProcedureParameter, ProcedureVersion, VariableArgumentScope,
@@ -553,6 +553,7 @@ fn procedure_call_binds_a_bare_user_variable_to_the_host() {
     let options = CompileOptions { procedure_lookup: &lookup, ..COMPILE_OPTIONS };
     for (arguments, ordered) in [
         ("result=>@destination,input=>1", false),
+        ("result=>((@destination)),input=>1", false),
         ("1,@destination", false),
         ("1+2,@destination", true),
     ] {
@@ -617,6 +618,7 @@ fn procedure_call_retains_system_variable_scope_and_rejects_output_at_first_use(
         ("@@LOCAL.autocommit", VariableArgumentScope::SessionSystem),
         ("@@SESSION.autocommit", VariableArgumentScope::SessionSystem),
         ("@@GLOBAL.autocommit", VariableArgumentScope::GlobalSystem),
+        ("((@@GLOBAL.autocommit))", VariableArgumentScope::GlobalSystem),
     ] {
         let source = format!("CALL transfer(result=>@destination,input=>{spelling})");
         let body = compile(source.as_bytes()).unwrap().expect("native CALL with a system input");
@@ -626,8 +628,10 @@ fn procedure_call_retains_system_variable_scope_and_rejects_output_at_first_use(
             if variable_arguments.len() == 2 && variable_arguments[0].scope == scope
                 && variable_arguments[0].index == 0 && !variable_arguments[0].write_back));
     }
-    let body = compile(b"CALL transfer(1,@@autocommit)").unwrap().expect("CREATE accepts the CALL");
-    assert!(matches!(body.program, Err(FirstUseError::SystemVariableOutput)));
+    for source in [b"CALL transfer(1,@@autocommit)".as_slice(), b"CALL transfer(1,((@@autocommit)))"] {
+        let body = compile(source).unwrap().expect("CREATE accepts the CALL");
+        assert!(matches!(body.program, Err(FirstUseError::SystemVariableOutput)));
+    }
     assert!(matches!(compile(b"CALL transfer(@@unknown_var,@destination)"),
         Err(CompileError::UnknownSystemVariable { name, offset: 14 }) if name == b"unknown_var"));
 }
