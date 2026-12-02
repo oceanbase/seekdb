@@ -39,7 +39,11 @@ struct ObObjCastParams;
 
 namespace sql
 {
-namespace command { struct BoundForeignKey; }
+namespace command {
+struct BoundForeignKey;
+struct BoundPartition;
+struct BoundPartitionLevel;
+}
 typedef common::hash::ObPlacementHashSet<share::schema::ObColumnNameHashWrapper, common::OB_MAX_COLUMN_NUMBER> ObReducedVisibleColSet;
 typedef common::hash::ObPlacementHashSet<share::schema::ObPartitionNameHashWrapper, common::OB_MAX_EXTENDED_PARTITION_NUM> ObPartitionNameSet;
 struct PartitionInfo
@@ -323,7 +327,7 @@ public:
                                        common::ObIArray<share::schema::ObSubPartition> &subpartitions);
    int resolve_partition_hash_or_key(
        ObPartitionedStmt *stmt,
-       const peg::Node &node,
+       const command::BoundPartition &partition,
        const bool is_subpartition,
        share::schema::ObTableSchema &table_schema);
   int check_column_in_foreign_key(const share::schema::ObTableSchema &table_schema,
@@ -348,9 +352,10 @@ public:
   int resolve_partition_node(ObPartitionedStmt *stmt,
                              const peg::Node &part_node,
                              share::schema::ObTableSchema &table_schema);
-  int resolve_subpartition_option(ObPartitionedStmt *stmt,
-                                  const peg::Node &subpart_node,
-                                  share::schema::ObTableSchema &table_schema);
+  int apply_partition(ObPartitionedStmt *stmt, const command::BoundPartition &partition,
+                      share::schema::ObTableSchema &table_schema);
+  int apply_partition_level(ObPartitionedStmt *stmt, const command::BoundPartition &partition,
+                            bool is_subpartition, share::schema::ObTableSchema &table_schema);
   // @param [in] resolved_cols the columns which have been resolved in alter table, default null
   int resolve_spatial_index_constraint(
       const share::schema::ObTableSchema &table_schema,
@@ -499,12 +504,12 @@ protected:
       const common::ObString &table_name);
   int resolve_partition_range(
       ObPartitionedStmt *stmt,
-      const peg::Node &node,
+      const command::BoundPartition &partition,
       const bool is_subpartition,
       share::schema::ObTableSchema &table_schema);
   int resolve_partition_list(
       ObPartitionedStmt *stmt,
-      const peg::Node &node,
+      const command::BoundPartition &partition,
       const bool is_subpartition,
       share::schema::ObTableSchema &table_schema);
     static int resolve_part_func(
@@ -596,24 +601,11 @@ protected:
                         share::schema::ObColumnNameWrapper &column_key,
                         bool check_prefix_len);
 
-  inline bool is_hash_type_partition(peg::NodeKind type) const
-  {
-    return peg::NodeKind::HashPartition == type || peg::NodeKind::KeyPartition == type;
-  }
-  inline bool is_range_type_partition(peg::NodeKind type) const
-  {
-    return peg::NodeKind::RangePartition == type || peg::NodeKind::RangeColumnsPartition == type;
-  }
-  inline bool is_list_type_partition(peg::NodeKind type) const
-  {
-    return peg::NodeKind::ListPartition == type || peg::NodeKind::ListColumnsPartition == type;
-  }
-
+  int prepare_subpartition(ObPartitionedStmt *stmt, const command::BoundPartition &partition,
+                           share::schema::ObTableSchema &table_schema);
   int resolve_individual_subpartition(ObPartitionedStmt *stmt,
-                                      rust::Slice<const peg::Node> elements,
-                                      const peg::Node &subpart_node,
-                                      share::schema::ObTableSchema &table_schema,
-                                      bool &force_template);
+                                      const command::BoundPartitionLevel &definition,
+                                      share::schema::ObTableSchema &table_schema);
 
   int resolve_subpartition_elements(ObPartitionedStmt *stmt,
                                     rust::Slice<const peg::Node> elements,
@@ -624,20 +616,20 @@ protected:
                              ObString &partition_name,
                              share::schema::ObBasePartition &partition);
 
-  int resolve_hash_or_key_partition_basic_infos(const peg::Node &node,
+  int resolve_hash_or_key_partition_basic_infos(const command::BoundPartitionLevel &definition,
                                                 bool is_subpartition,
                                                 share::schema::ObTableSchema &table_schema,
                                                 share::schema::ObPartitionFuncType &part_func_type,
                                                 ObString &func_expr_name);
 
-  int resolve_range_partition_basic_infos(const peg::Node &node,
+  int resolve_range_partition_basic_infos(const command::BoundPartitionLevel &definition,
                                           bool is_subpartition,
                                           share::schema::ObTableSchema &table_schema,
                                           share::schema::ObPartitionFuncType &part_func_type,
                                           ObString &func_expr_name,
                                           ObIArray<ObRawExpr*> &part_func_exprs);
 
-  int resolve_list_partition_basic_infos(const peg::Node &node,
+  int resolve_list_partition_basic_infos(const command::BoundPartitionLevel &definition,
                                          bool is_subpartition,
                                          share::schema::ObTableSchema &table_schema,
                                          share::schema::ObPartitionFuncType &part_func_type,

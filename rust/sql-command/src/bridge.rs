@@ -102,6 +102,7 @@ use crate::table_copy::{
     Tables,
 };
 use crate::foreign_key::{Action as ReferenceAction, ActionError, ForeignKeyDeclaration};
+use crate::partition_definition::{CountError, PartitionDefinition, PartitionLevel, SubpartitionLayout};
 use crate::table_creation::{
     ColumnPass, CreateTableService, CreationError, DefinitionTarget, InsertMode, PublishError,
     PublishedTable, StagingIdentity, TableCreation, TableCreationBindError,
@@ -813,6 +814,44 @@ mod ffi {
         partition: &'a [Node],
     }
 
+    enum PartitionFamily {
+        Hash,
+        Key,
+        Range,
+        RangeColumns,
+        List,
+        ListColumns,
+    }
+    enum PartitionCountStatus {
+        Valid,
+        MissingElements,
+        Mismatch,
+        Zero,
+        Limit,
+    }
+    enum PartitionTemplate {
+        None,
+        Explicit,
+        Inferred,
+        Individual,
+    }
+    struct BoundPartitionLevel<'a> {
+        family: PartitionFamily,
+        expression: &'a Node,
+        elements: &'a [Node],
+        span_start: usize,
+        span_end: usize,
+        count_status: PartitionCountStatus,
+        count: i64,
+        individual_hash_count: i64,
+        implicit_key: bool,
+    }
+    struct BoundPartition<'a> {
+        levels: Vec<BoundPartitionLevel<'a>>,
+        subpartition_mode: PartitionTemplate,
+        max_count: i64,
+    }
+
     enum TableCreationStatus {
         Bound,
         NotCreateTable,
@@ -820,6 +859,7 @@ mod ffi {
         Temporary,
         CompilerError,
         MissingColumns,
+        InvalidPartition,
         ProtectedDatabase,
         UnknownCharset,
         UnknownCollation,
@@ -2072,10 +2112,7 @@ mod ffi {
             query: &Node,
             specified_columns: bool,
         ) -> i32;
-        fn bind_creation_partition(
-            ctx: Pin<&mut CreateTableCompileAdapter>,
-            partition: &[Node],
-        ) -> i32;
+        fn apply_creation_partition(ctx: Pin<&mut CreateTableCompileAdapter>, partition: &BoundPartition<'_>) -> i32;
         fn complete_creation_schema(
             ctx: Pin<&mut CreateTableCompileAdapter>,
             if_not_exists: bool,
@@ -2591,6 +2628,7 @@ mod ffi {
             ctx: Pin<&mut AlterTableExecutionAdapter>,
         ) -> i32;
 
+        unsafe fn bind_partition_definition<'a>(node: &'a Node) -> BoundPartition<'a>;
         fn validate_global_index(form: IndexForm, table_partitioned: bool) -> GlobalIndexStatus;
         unsafe fn bind_foreign_key<'a>(node: &'a Node) -> BoundForeignKey<'a>;
         unsafe fn bind_check_constraint<'a>(
@@ -6276,11 +6314,8 @@ impl TableDefinitionCompiler for TableDefinitionWire<'_> {
         ))
     }
 
-    fn bind_partition(&mut self, partition: Option<&Node>) -> Result<(), i32> {
-        service_result(ffi::bind_creation_partition(
-            self.0.as_mut(),
-            partition.map_or(&[], std::slice::from_ref),
-        ))
+    fn bind_partition(&mut self, partition: Option<&PartitionDefinition<'_>>) -> Result<(), i32> {
+        service_result(ffi::apply_creation_partition(self.0.as_mut(), &partition_wire(partition)))
     }
 
     fn complete_schema(&mut self, if_not_exists: bool) -> Result<(), i32> {
@@ -6476,6 +6511,58 @@ impl CreateTableService for CreateTableServiceWire<'_> {
 }
 
 struct TableCreationBinding(Result<Option<TableCreation>, TableCreationBindError<i32>>);
+
+fn partition_level_wire<'a>(level: &PartitionLevel<'a>) -> ffi::BoundPartitionLevel<'a> {
+    use ffi::{PartitionCountStatus as Status, PartitionFamily as Family};
+    use sql_parser::PartitionKind;
+    let family = match level.syntax.kind {
+        PartitionKind::Hash => Family::Hash,
+        PartitionKind::Key => Family::Key,
+        PartitionKind::Range => Family::Range,
+        PartitionKind::RangeColumns => Family::RangeColumns,
+        PartitionKind::List => Family::List,
+        PartitionKind::ListColumns => Family::ListColumns,
+        _ => unreachable!("partition syntax has a supported kind"),
+    };
+    let count_status = match level.count {
+        Ok(_) => Status::Valid,
+        Err(CountError::MissingElements) => Status::MissingElements,
+        Err(CountError::Mismatch) => Status::Mismatch,
+        Err(CountError::Zero) => Status::Zero,
+        Err(CountError::Limit) => Status::Limit,
+    };
+    ffi::BoundPartitionLevel {
+        family,
+        expression: level.syntax.expression,
+        elements: level.syntax.elements,
+        span_start: level.syntax.span.start,
+        span_end: level.syntax.span.end,
+        count_status,
+        count: level.count.unwrap_or_default(),
+        individual_hash_count: level.individual_hash_count,
+        implicit_key: level.syntax.implicit_key(),
+    }
+}
+
+fn partition_wire<'a>(definition: Option<&PartitionDefinition<'a>>) -> ffi::BoundPartition<'a> {
+    use ffi::PartitionTemplate as Template;
+    let Some(definition) = definition else {
+        return ffi::BoundPartition { levels: Vec::new(), subpartition_mode: Template::None, max_count: 0 };
+    };
+    let mut levels = vec![partition_level_wire(&definition.primary)];
+    levels.extend(definition.secondary.as_ref().map(partition_level_wire));
+    let template = match definition.subpartition_layout {
+        SubpartitionLayout::None => Template::None,
+        SubpartitionLayout::ExplicitTemplate => Template::Explicit,
+        SubpartitionLayout::InferredTemplate => Template::Inferred,
+        SubpartitionLayout::Individual => Template::Individual,
+    };
+    ffi::BoundPartition { levels, subpartition_mode: template, max_count: definition.max_count }
+}
+
+fn bind_partition_definition(node: &Node) -> ffi::BoundPartition<'_> {
+    partition_wire(PartitionDefinition::bind(node, config::config::max_partition_num()).as_ref())
+}
 
 fn foreign_key_wire<'a>(key: &ForeignKeyDeclaration<'a>) -> ffi::BoundForeignKey<'a> {
     use ffi::ForeignKeyStatus as Status;
@@ -6689,6 +6776,7 @@ impl TableCreationBinding {
             Err(TableCreationBindError::Index(TableIndexError::TooManyColumns)) => Status::TooManyIndexColumns,
             Err(TableCreationBindError::Index(TableIndexError::MultipleVectorColumns)) => Status::MultipleVectorColumns,
             Err(TableCreationBindError::MissingColumns) => Status::MissingColumns,
+            Err(TableCreationBindError::InvalidPartition) => Status::InvalidPartition,
             Err(TableCreationBindError::ProtectedDatabase) => Status::ProtectedDatabase,
         }
     }

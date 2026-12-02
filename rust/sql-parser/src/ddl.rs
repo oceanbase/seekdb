@@ -69,7 +69,7 @@ impl Node {
 use crate::bridge::ffi::{
     AlterSubpartitionAddition, AnalyzeAction, AnalyzeDefinition, ColumnDefinition, ColumnGeneration, ColumnPosition, ColumnSkipIndexSyntax,
     JsonStorageDefinition,
-    IndexDefinition, IndexKind, IndexMethod, PartitionDefinition, PartitionElement, PartitionKind,
+    IndexDefinition, IndexKind, IndexMethod, PartitionElement, PartitionKind,
     PartitionValues, TableDefinition,
     TableOrganization, TableRowFormat, TableSelectMode,
 };
@@ -583,28 +583,48 @@ fn partition_elements(node: &Node) -> &[Node] {
         .map_or(&[], |elements| &elements.children)
 }
 
-pub(crate) fn partition_definition(node: &Node) -> PartitionDefinition<'_> {
-    let count = child(node, Kind::PartitionCount);
-    PartitionDefinition {
-        kind: match node.kind {
+pub struct PartitionSyntax<'a> {
+    pub kind: PartitionKind,
+    pub expression: &'a Node,
+    pub elements: &'a [Node],
+    pub count: Option<u64>,
+    pub subpartition: Option<&'a Node>,
+    pub template: bool,
+    pub span: crate::Span,
+}
+
+impl PartitionSyntax<'_> {
+    pub fn implicit_key(&self) -> bool {
+        matches!(self.kind, PartitionKind::Key)
+            && crate::expression::call_arguments(self.expression).is_empty()
+    }
+}
+
+impl Node {
+    pub fn partition(&self) -> Option<PartitionSyntax<'_>> {
+        let kind = match self.kind {
             Kind::HashPartition => PartitionKind::Hash,
             Kind::KeyPartition => PartitionKind::Key,
             Kind::RangePartition => PartitionKind::Range,
             Kind::RangeColumnsPartition => PartitionKind::RangeColumns,
             Kind::ListPartition => PartitionKind::List,
             Kind::ListColumnsPartition => PartitionKind::ListColumns,
-            _ => unreachable!(),
-        },
-        expression: &child(node, Kind::PartitionExpression).unwrap().children[0],
-        elements: partition_elements(node),
-        has_count: count.is_some(),
-        count: count.map_or(0, |count| count.children[0].value),
-        has_subpartition: subpartition(node).is_some(),
-        is_template: node.value != 0,
+            _ => return None,
+        };
+        Some(PartitionSyntax {
+            kind,
+            expression: &child(self, Kind::PartitionExpression)?.children[0],
+            elements: partition_elements(self),
+            count: child(self, Kind::PartitionCount).map(|count| count.children[0].value),
+            subpartition: subpartition(self),
+            template: self.value != 0,
+            span: self.span(),
+        })
     }
-}
-pub(crate) fn partition_subpartition(node: &Node) -> &Node {
-    subpartition(node).unwrap()
+
+    pub fn has_individual_subpartitions(&self) -> bool {
+        !partition_elements(self).is_empty()
+    }
 }
 
 pub(crate) struct PartitionEntry {

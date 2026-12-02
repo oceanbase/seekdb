@@ -38,7 +38,7 @@ public:
 
 protected:
   //resolve partition option only used in ObCreateTableResolver now.
-  int resolve_partition_option(const peg::Node *definition,
+  int resolve_partition_option(const command::BoundPartition &definition,
                                share::schema::ObTableSchema &table_schema);
   int set_table_option_to_schema(share::schema::ObTableSchema &table_schema);
   int add_primary_key_part(const ObString &column_name,

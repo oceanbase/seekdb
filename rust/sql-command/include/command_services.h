@@ -271,7 +271,8 @@ int32_t bind_creation_options(CreateTableCompileAdapter &ctx, rust::Slice<const 
 int32_t bind_creation_elements(CreateTableCompileAdapter &ctx, rust::Slice<const peg::Node> elements,
     TableElementPass pass, bool heap_organized, uint16_t charset, uint16_t collation) noexcept;
 int32_t bind_creation_query(CreateTableCompileAdapter &ctx, const peg::Node &query, bool specified_columns) noexcept;
-int32_t bind_creation_partition(CreateTableCompileAdapter &ctx, rust::Slice<const peg::Node> partition) noexcept;
+struct BoundPartition;
+int32_t apply_creation_partition(CreateTableCompileAdapter &ctx, const BoundPartition &partition) noexcept;
 int32_t complete_creation_schema(CreateTableCompileAdapter &ctx, bool if_not_exists) noexcept;
 struct CreationIndexWork;
 struct CreationIndex;

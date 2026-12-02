@@ -4813,29 +4813,60 @@ int ObDDLResolver::resolve_partition_element(const peg::PartitionElement &defini
   return ret;
 }
 
+namespace
+{
+using PartitionFamily = command::PartitionFamily;
+using PartitionCountStatus = command::PartitionCountStatus;
+using PartitionTemplate = command::PartitionTemplate;
+
+ObString partition_expression_source(const ParsedSql &syntax,
+                                     const command::BoundPartitionLevel &definition)
+{
+  return ObString(definition.span_end - definition.span_start,
+                  syntax.source().ptr() + definition.span_start);
+}
+
+int partition_count_error(const command::BoundPartitionLevel &definition)
+{
+  switch (definition.count_status) {
+    case PartitionCountStatus::Valid: return OB_SUCCESS;
+    case PartitionCountStatus::MissingElements:
+      return definition.family == PartitionFamily::List || definition.family == PartitionFamily::ListColumns
+          ? OB_ERR_PARSER_SYNTAX : OB_ERR_PARSE_PARTITION_RANGE;
+    case PartitionCountStatus::Mismatch:
+      return definition.family == PartitionFamily::List || definition.family == PartitionFamily::ListColumns
+          ? OB_ERR_PARSE_PARTITION_LIST : OB_ERR_PARSE_PARTITION_RANGE;
+    case PartitionCountStatus::Zero:
+      LOG_USER_ERROR(OB_NO_PARTS_ERROR);
+      return OB_NO_PARTS_ERROR;
+    case PartitionCountStatus::Limit: return OB_TOO_MANY_PARTITIONS_ERROR;
+  }
+  return OB_ERR_UNEXPECTED;
+}
+} // namespace
+
 // resolve hash/key partition basic infos, include:
 // 1. partition function type
 // 2. partition function expr name
 // 3. partition keys (set in this function)
-int ObDDLResolver::resolve_hash_or_key_partition_basic_infos(const peg::Node &node,
+int ObDDLResolver::resolve_hash_or_key_partition_basic_infos(const command::BoundPartitionLevel &definition,
                                                              bool is_subpartition,
                                                              ObTableSchema &table_schema,
                                                              ObPartitionFuncType &part_func_type,
                                                              ObString &func_expr_name)
 {
   int ret = OB_SUCCESS;
-  const auto definition = peg::partition_definition(node);
   const peg::Node &partition_fun_node = definition.expression;
   part_func_type = PARTITION_FUNC_TYPE_HASH;
   if (OB_ISNULL(schema_checker_) || OB_ISNULL(session_info_)) {
     ret = OB_ERR_UNEXPECTED;
   } else {
-    part_func_type = definition.kind == peg::PartitionKind::Hash ? PARTITION_FUNC_TYPE_HASH : PARTITION_FUNC_TYPE_KEY;
+    part_func_type = definition.family == PartitionFamily::Hash ? PARTITION_FUNC_TYPE_HASH : PARTITION_FUNC_TYPE_KEY;
   }
 
   if (OB_SUCC(ret)) {
     ObSEArray<ObString, 4> partition_keys;
-    if (peg::call_arguments(partition_fun_node).empty()) { //partition by key()
+    if (definition.implicit_key) { //partition by key()
       part_func_type = share::schema::PARTITION_FUNC_TYPE_KEY_IMPLICIT;
       if (OB_FAIL(build_partition_key_info(table_schema, partition_keys, part_func_type))) {
       }
@@ -4852,7 +4883,7 @@ int ObDDLResolver::resolve_hash_or_key_partition_basic_infos(const peg::Node &no
   }
 
   if (OB_SUCC(ret)) {
-    if (OB_FAIL(ob_write_string(*allocator_, params_.syntax_->source(node), func_expr_name))) {
+    if (OB_FAIL(ob_write_string(*allocator_, partition_expression_source(*params_.syntax_, definition), func_expr_name))) {
     } else if (OB_FAIL(ObSQLUtils::convert_sql_text_to_schema_for_storing(
                   *allocator_, session_info_->get_dtc_params(), func_expr_name))) {
     } else {
@@ -4869,7 +4900,7 @@ int ObDDLResolver::resolve_hash_or_key_partition_basic_infos(const peg::Node &no
 // 2. partition function expr name
 // 3. partition function exprs
 // 4. partition keys (set in this function)
-int ObDDLResolver::resolve_range_partition_basic_infos(const peg::Node &node,
+int ObDDLResolver::resolve_range_partition_basic_infos(const command::BoundPartitionLevel &definition,
                                                        bool is_subpartition,
                                                        ObTableSchema &table_schema,
                                                        ObPartitionFuncType &part_func_type,
@@ -4877,16 +4908,15 @@ int ObDDLResolver::resolve_range_partition_basic_infos(const peg::Node &node,
                                                        ObIArray<ObRawExpr*> &part_func_exprs)
 {
   int ret = OB_SUCCESS;
-  const auto definition = peg::partition_definition(node);
   const peg::Node &partition_fun_node = definition.expression;
   part_func_type = PARTITION_FUNC_TYPE_RANGE;
   ObSEArray<ObString, 4> partition_keys;
-  if (definition.kind == peg::PartitionKind::RangeColumns) {
+  if (definition.family == PartitionFamily::RangeColumns) {
     part_func_type = PARTITION_FUNC_TYPE_RANGE_COLUMNS;
   }
 
   if (OB_SUCC(ret)) {
-    if (OB_FAIL(ob_write_string(*allocator_, params_.syntax_->source(node), func_expr_name))) {
+    if (OB_FAIL(ob_write_string(*allocator_, partition_expression_source(*params_.syntax_, definition), func_expr_name))) {
     } else if (OB_FAIL(ObSQLUtils::convert_sql_text_to_schema_for_storing(
                   *allocator_, session_info_->get_dtc_params(), func_expr_name))) {
     } else if (OB_FAIL(resolve_part_func(params_, partition_fun_node, part_func_type,
@@ -4902,7 +4932,7 @@ int ObDDLResolver::resolve_range_partition_basic_infos(const peg::Node &node,
 // 2. partition function expr name
 // 3. partition function exprs
 // 4. partition keys (set in this function)
-int ObDDLResolver::resolve_list_partition_basic_infos(const peg::Node &node,
+int ObDDLResolver::resolve_list_partition_basic_infos(const command::BoundPartitionLevel &definition,
                                                       bool is_subpartition,
                                                       ObTableSchema &table_schema,
                                                       ObPartitionFuncType &part_func_type,
@@ -4910,16 +4940,15 @@ int ObDDLResolver::resolve_list_partition_basic_infos(const peg::Node &node,
                                                       ObIArray<ObRawExpr*> &part_func_exprs)
 {
   int ret = OB_SUCCESS;
-  const auto definition = peg::partition_definition(node);
   const peg::Node &partition_fun_node = definition.expression;
   part_func_type = PARTITION_FUNC_TYPE_LIST;
   ObSEArray<ObString, 4> partition_keys;
-  if (definition.kind == peg::PartitionKind::ListColumns) {
+  if (definition.family == PartitionFamily::ListColumns) {
     part_func_type = PARTITION_FUNC_TYPE_LIST_COLUMNS;
   }
 
   if (OB_SUCC(ret)) {
-    if (OB_FAIL(ob_write_string(*allocator_, params_.syntax_->source(node), func_expr_name))) {
+    if (OB_FAIL(ob_write_string(*allocator_, partition_expression_source(*params_.syntax_, definition), func_expr_name))) {
     } else if (OB_FAIL(ObSQLUtils::convert_sql_text_to_schema_for_storing(
                   *allocator_, session_info_->get_dtc_params(), func_expr_name))) {
     } else if (OB_FAIL(resolve_part_func(params_, partition_fun_node, part_func_type,
@@ -4931,21 +4960,17 @@ int ObDDLResolver::resolve_list_partition_basic_infos(const peg::Node &node,
 }
 
 int ObDDLResolver::resolve_partition_node(ObPartitionedStmt *stmt,
-                                          const peg::Node &part_node,
+                                          const peg::Node &node,
                                           ObTableSchema &table_schema)
 {
-  int ret = OB_SUCCESS;
-  if (is_hash_type_partition(part_node.kind())) {
-    ret = resolve_partition_hash_or_key(stmt, part_node, false, table_schema);
-  } else if (is_range_type_partition(part_node.kind())) {
-    ret = resolve_partition_range(stmt, part_node, false, table_schema);
-  } else if (is_list_type_partition(part_node.kind())) {
-    ret = resolve_partition_list(stmt, part_node, false, table_schema);
-  } else {
-    ret = OB_INVALID_ARGUMENT;
-    SQL_RESV_LOG(WARN, "node type is invalid.", K(ret), K(part_node.kind()));
-  }
+  return apply_partition(stmt, command::bind_partition_definition(node), table_schema);
+}
 
+int ObDDLResolver::apply_partition(ObPartitionedStmt *stmt,
+                                    const command::BoundPartition &partition,
+                                    ObTableSchema &table_schema)
+{
+  int ret = apply_partition_level(stmt, partition, false, table_schema);
   if (OB_SUCC(ret)) {
     int64_t partnum = 0;
     if (stmt->use_def_sub_part()) {
@@ -4953,120 +4978,106 @@ int ObDDLResolver::resolve_partition_node(ObPartitionedStmt *stmt,
     } else {
       partnum = table_schema.get_all_part_num();
     }
-    if (partnum > ObResolverUtils::get_mysql_max_partition_num()) {
-      ret = common::OB_TOO_MANY_PARTITIONS_ERROR;
+    if (partnum > partition.max_count) {
+      ret = OB_TOO_MANY_PARTITIONS_ERROR;
     }
   }
-
   if (OB_SUCC(ret)) {
     if (PARTITION_LEVEL_ZERO == table_schema.get_part_level()) {
       ret = OB_ERR_UNEXPECTED;
     } else if (OB_FAIL(check_and_set_partition_names(stmt, table_schema))) {
     }
   }
-
   return ret;
 }
 
-int ObDDLResolver::resolve_subpartition_option(ObPartitionedStmt *stmt,
-                                               const peg::Node &subpart_node,
-                                               ObTableSchema &table_schema)
+int ObDDLResolver::apply_partition_level(ObPartitionedStmt *stmt,
+                                          const command::BoundPartition &partition,
+                                          bool is_subpartition,
+                                          ObTableSchema &table_schema)
+{
+  const size_t level = is_subpartition ? 1 : 0;
+  if (level >= partition.levels.size()) {
+    return is_subpartition ? OB_ERR_UNEXPECTED : OB_INVALID_ARGUMENT;
+  }
+  switch (partition.levels[level].family) {
+    case PartitionFamily::Hash:
+    case PartitionFamily::Key:
+      return resolve_partition_hash_or_key(stmt, partition, is_subpartition, table_schema);
+    case PartitionFamily::Range:
+    case PartitionFamily::RangeColumns:
+      return resolve_partition_range(stmt, partition, is_subpartition, table_schema);
+    case PartitionFamily::List:
+    case PartitionFamily::ListColumns:
+      return resolve_partition_list(stmt, partition, is_subpartition, table_schema);
+  }
+  return OB_INVALID_ARGUMENT;
+}
+
+int ObDDLResolver::prepare_subpartition(ObPartitionedStmt *stmt,
+                                          const command::BoundPartition &partition,
+                                          ObTableSchema &table_schema)
 {
   int ret = OB_SUCCESS;
-  if (is_hash_type_partition(subpart_node.kind())) {
-    if (OB_FAIL(resolve_partition_hash_or_key(stmt, subpart_node, true, table_schema))) {
-    }
-  } else if (is_range_type_partition(subpart_node.kind())) {
-    if (OB_FAIL(resolve_partition_range(stmt, subpart_node, true, table_schema))) {
-    }
-  } else if (is_list_type_partition(subpart_node.kind())) {
-    if (OB_FAIL(resolve_partition_list(stmt, subpart_node, true, table_schema))) {
-    }
-  } else {
-    ret = OB_ERR_UNEXPECTED;
-    SQL_RESV_LOG(WARN, "get unexpected subpartition type", K(ret), K(subpart_node.kind()));
+  switch (partition.subpartition_mode) {
+    case PartitionTemplate::Explicit:
+      stmt->set_use_def_sub_part(true);
+      break;
+    case PartitionTemplate::Inferred:
+      table_schema.set_part_level(PARTITION_LEVEL_TWO);
+      stmt->set_use_def_sub_part(true);
+      break;
+    case PartitionTemplate::Individual:
+      if (OB_FAIL(resolve_individual_subpartition(stmt, partition.levels[1], table_schema))) {
+      } else {
+        stmt->set_use_def_sub_part(false);
+      }
+      break;
+    case PartitionTemplate::None:
+      break;
   }
   return ret;
 }
 
 int ObDDLResolver::resolve_individual_subpartition(ObPartitionedStmt *stmt,
-                                                   rust::Slice<const peg::Node> elements,
-                                                   const peg::Node &subpart_node,
-                                                   share::schema::ObTableSchema &table_schema,
-                                                   bool &force_template)
+                                                   const command::BoundPartitionLevel &definition,
+                                                   ObTableSchema &table_schema)
 {
   int ret = OB_SUCCESS;
-  share::schema::ObPartitionFuncType partition_func_type = share::schema::PARTITION_FUNC_TYPE_HASH;
+  ObPartitionFuncType partition_func_type = PARTITION_FUNC_TYPE_HASH;
   ObString func_expr_name;
-  common::ObSEArray<ObRawExpr*, 8> part_func_exprs;
-  table_schema.set_part_level(share::schema::PARTITION_LEVEL_TWO);
-  force_template = false;
+  ObSEArray<ObRawExpr*, 8> part_func_exprs;
+  table_schema.set_part_level(PARTITION_LEVEL_TWO);
 
-  if (OB_ISNULL(stmt)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (is_range_type_partition(subpart_node.kind())) {
-    // range subpartition
-    if (OB_FAIL(resolve_range_partition_basic_infos(subpart_node, true, table_schema,
-                                                    partition_func_type, func_expr_name,
-                                                    part_func_exprs))) {
-    } else if (OB_FAIL(stmt->get_subpart_fun_exprs().assign(part_func_exprs))) {
-    }
-  } else if (is_list_type_partition(subpart_node.kind())) {
-    // list subpartition
-    if (OB_FAIL(resolve_list_partition_basic_infos(subpart_node, true, table_schema,
-                                                   partition_func_type, func_expr_name,
-                                                   part_func_exprs))) {
-    } else if (OB_FAIL(stmt->get_subpart_fun_exprs().assign(part_func_exprs))) {
-    }
-  } else if (is_hash_type_partition(subpart_node.kind())) {
-    /**
-     * Defined hash partitions through subpartitions number, essentially non-template semantics, but before version 2.2.70,
-     * they were processed with template semantics. Backup and recovery require that backups from lower versions can be restored
-     * on higher versions. To maintain compatibility, for hash partitions defined through subpartitions number, it is necessary to
-     * check if there is a definition of non-template secondary partitions in the primary partition definition. If it exists, it is
-     * considered a non-template secondary partition; otherwise, it is considered a templated secondary partition.
-     * e.g. The following t1 is considered a templated secondary partition table, t2 is considered a non-templated secondary partition table
-     *  create table t1 (c1 int, c2 int) partition by range (c1)
-     *  subpartition by hash (c2) subpartitions 3
-     *  (
-     *    partition p0 values less than (100),
-     *    partition p1 values less than (200)
-     *  );
-     *  create table t2 (c1 int, c2 int) partition by range (c1)
-     *  subpartition by hash (c2) subpartitions 3
-     *  (
-     *    partition p0 values less than (100)
-     *    (
-     *      subpartition p0_h1,
-     *      subpartition p0_h2
-     *    ),
-     *    partition p1 values less than (200)
-     *  );
-     */
-    force_template = true;
-    for (size_t i = 0; force_template && i < elements.size(); ++i) {
-      force_template = peg::partition_element(elements[i]).subpartitions.empty();
-    }
-
-    if (OB_SUCC(ret) && !force_template) {
-      if (OB_FAIL(resolve_hash_or_key_partition_basic_infos(subpart_node, true, table_schema,
-                                                            partition_func_type, func_expr_name))) {
-      } else if (peg::partition_definition(subpart_node).has_count) {
-        hash_subpart_num_ = peg::partition_definition(subpart_node).count;
-        if (hash_subpart_num_ <= 0) {
-          ret = common::OB_NO_PARTS_ERROR;
-          LOG_USER_ERROR(OB_NO_PARTS_ERROR);
-        }
+  switch (definition.family) {
+    case PartitionFamily::Range:
+    case PartitionFamily::RangeColumns:
+      OZ(resolve_range_partition_basic_infos(definition, true, table_schema,
+          partition_func_type, func_expr_name, part_func_exprs));
+      OZ(stmt->get_subpart_fun_exprs().assign(part_func_exprs));
+      break;
+    case PartitionFamily::List:
+    case PartitionFamily::ListColumns:
+      OZ(resolve_list_partition_basic_infos(definition, true, table_schema,
+          partition_func_type, func_expr_name, part_func_exprs));
+      OZ(stmt->get_subpart_fun_exprs().assign(part_func_exprs));
+      break;
+    case PartitionFamily::Hash:
+    case PartitionFamily::Key:
+      if (OB_FAIL(resolve_hash_or_key_partition_basic_infos(definition, true, table_schema,
+                                                           partition_func_type, func_expr_name))) {
+      } else if (definition.individual_hash_count <= 0) {
+        ret = OB_NO_PARTS_ERROR;
+        LOG_USER_ERROR(OB_NO_PARTS_ERROR);
       } else {
-        hash_subpart_num_ = 1;
+        hash_subpart_num_ = definition.individual_hash_count;
       }
-    }
+      break;
   }
 
-  if (OB_SUCC(ret) && !force_template) {
+  if (OB_SUCC(ret)) {
     table_schema.get_sub_part_option().set_part_func_type(partition_func_type);
-    if (OB_FAIL(table_schema.get_sub_part_option().set_part_expr(func_expr_name))) {
-    }
+    OZ(table_schema.get_sub_part_option().set_part_expr(func_expr_name));
   }
   return ret;
 }
@@ -5131,16 +5142,15 @@ int ObDDLResolver::resolve_subpartition_elements(ObPartitionedStmt *stmt,
 
 int ObDDLResolver::resolve_partition_hash_or_key(
     ObPartitionedStmt *stmt,
-    const peg::Node &node,
+    const command::BoundPartition &partition,
     const bool is_subpartition,
     ObTableSchema &table_schema)
 {
   int ret = common::OB_SUCCESS;
-  const auto definition = peg::partition_definition(node);
-  const peg::Node *subpartition = definition.has_subpartition ? &peg::partition_subpartition(node) : nullptr;
+  const auto &definition = partition.levels[is_subpartition ? 1 : 0];
+  const bool has_subpartition = !is_subpartition && partition.levels.size() == 2;
   ObString partition_expr;
   ObPartitionFuncType partition_func_type = PARTITION_FUNC_TYPE_HASH;
-  int64_t partition_num = 0;
   ObPartitionOption *partition_option = NULL;
 
   if (OB_ISNULL(stmt)) {
@@ -5152,28 +5162,13 @@ int ObDDLResolver::resolve_partition_hash_or_key(
     partition_option = &(table_schema.get_part_option());
     table_schema.set_part_level(share::schema::PARTITION_LEVEL_ONE);
   }
-  // Determine if the secondary partition is templated
-  if (OB_SUCC(ret)) {
-    if (nullptr != subpartition) {
-      bool force_template = false;
-      if (peg::partition_definition(*subpartition).is_template) {
-        // Template-based secondary partition definition will be parsed later
-        stmt->set_use_def_sub_part(true);
-      } else if (OB_FAIL(resolve_individual_subpartition(stmt,
-                                                         definition.elements,
-                                                         *subpartition,
-                                                         table_schema, force_template))) {
-      } else if (force_template) {
-        stmt->set_use_def_sub_part(true);
-      } else {
-        stmt->set_use_def_sub_part(false);
-      }
-    }
+  if (OB_SUCC(ret) && has_subpartition) {
+    OZ(prepare_subpartition(stmt, partition, table_schema));
   }
 
   // 1. resolve partition type, partition keys, partition expr
   if (OB_SUCC(ret)) {
-    if (OB_FAIL(resolve_hash_or_key_partition_basic_infos(node, is_subpartition, table_schema,
+    if (OB_FAIL(resolve_hash_or_key_partition_basic_infos(definition, is_subpartition, table_schema,
                                                           partition_func_type, partition_expr))) {
     } else {
       partition_option->set_part_func_type(partition_func_type);
@@ -5183,47 +5178,8 @@ int ObDDLResolver::resolve_partition_hash_or_key(
   }
   // 2. Process the definition of each partition
   if (OB_SUCC(ret)) {
-    /**
-     * 1. Only defined the number of partitions (implicitly defined)
-     *    Automatically generate partition names in the order of p0, p1, p2, ...
-     * 2. Only defined partition names (explicitly defined)
-     *    Generate the corresponding number of partitions according to the defined partition names
-     * 3. Used both implicit and explicit definitions simultaneously
-     *    First-level partition: Generate each partition according to the explicitly defined partition names,
-     *                           and check that the number of explicitly defined partitions equals the number
-     *                           of implicitly defined partitions.
-     *    Second-level partition: 1. When second-level partitions are explicitly defined in a template form,
-     *                               simultaneous definition is not allowed.
-     *                            2. When second-level partitions are explicitly defined in a non-template form,
-     *                               simultaneous definition is allowed, and the implicitly and explicitly
-     *                               defined partition counts must match.
-     * 4. Neither explicitly defined nor implicitly defined
-     *    Considered as implicitly defining one partition, i.e., `partitions 1`
-     */
-    if (definition.has_count) {
-      // case 1, 3: partition number is initially set to the implicitly defined quantity
-      partition_num = definition.count;
-    } else if (definition.elements.empty()) {
-      // case 4: partition count is 1
-      partition_num = 1;
-    } else {
-      // case 2: partition number is initially set to 1
-      partition_num = 1;
-    }
-
-    if (definition.has_count &&
-        !definition.elements.empty()) {
-      if (partition_num != definition.elements.size()) {
-        ret = OB_ERR_PARSE_PARTITION_RANGE;
-      }
-    }
-
-    if (OB_FAIL(ret)) {
-    } else if (partition_num <= 0) {
-      ret = common::OB_NO_PARTS_ERROR;
-      LOG_USER_ERROR(OB_NO_PARTS_ERROR);
-    } else if (partition_num > sql::ObResolverUtils::get_mysql_max_partition_num()) {
-      ret = common::OB_TOO_MANY_PARTITIONS_ERROR;
+    const int64_t partition_num = definition.count;
+    if (OB_FAIL(partition_count_error(definition))) {
     } else if (is_subpartition) {
       if (!definition.elements.empty()) {
         // Parse explicitly defined partitions
@@ -5263,8 +5219,8 @@ int ObDDLResolver::resolve_partition_hash_or_key(
   }
   // 6. Parse template-based secondary partition definition
   if (OB_SUCC(ret)) {
-    if (nullptr != subpartition && stmt->use_def_sub_part()) {
-      if (OB_FAIL(resolve_subpartition_option(stmt, *subpartition, table_schema))) {
+    if (has_subpartition && stmt->use_def_sub_part()) {
+      if (OB_FAIL(apply_partition_level(stmt, partition, true, table_schema))) {
       }
     }
   }
@@ -5272,15 +5228,14 @@ int ObDDLResolver::resolve_partition_hash_or_key(
 }
 
 int ObDDLResolver::resolve_partition_range(ObPartitionedStmt *stmt,
-                                           const peg::Node &node,
+                                           const command::BoundPartition &partition,
                                            const bool is_subpartition,
                                            ObTableSchema &table_schema)
 {
   int ret = OB_SUCCESS;
-  const auto definition = peg::partition_definition(node);
-  const peg::Node *subpartition = definition.has_subpartition ? &peg::partition_subpartition(node) : nullptr;
+  const auto &definition = partition.levels[is_subpartition ? 1 : 0];
+  const bool has_subpartition = !is_subpartition && partition.levels.size() == 2;
   ObString func_expr_name;
-  int64_t partition_num = 0;
   share::schema::ObPartitionFuncType part_func_type = share::schema::PARTITION_FUNC_TYPE_RANGE;
   common::ObSEArray<ObRawExpr*, 8> part_func_exprs;
   common::ObSEArray<ObRawExpr*, 8> range_values_exprs;
@@ -5288,8 +5243,8 @@ int ObDDLResolver::resolve_partition_range(ObPartitionedStmt *stmt,
 
   if (OB_ISNULL(stmt)) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (definition.elements.empty()) {
-    ret = OB_ERR_PARSE_PARTITION_RANGE;
+  } else if (definition.count_status == PartitionCountStatus::MissingElements) {
+    ret = partition_count_error(definition);
   } else {
     if (is_subpartition) {
       partition_option = &(table_schema.get_sub_part_option());
@@ -5299,27 +5254,13 @@ int ObDDLResolver::resolve_partition_range(ObPartitionedStmt *stmt,
       table_schema.set_part_level(share::schema::PARTITION_LEVEL_ONE);
     }
 
-    if (OB_SUCC(ret)) {
-      if (nullptr != subpartition) {
-        bool force_template = false;
-        if (peg::partition_definition(*subpartition).is_template) {
-          // Template-based secondary partition definition to be parsed later
-          stmt->set_use_def_sub_part(true);
-        } else if (OB_FAIL(resolve_individual_subpartition(stmt,
-                                                          definition.elements,
-                                                          *subpartition,
-                                                          table_schema, force_template))) {
-        } else if (force_template) {
-          stmt->set_use_def_sub_part(true);
-        } else {
-          stmt->set_use_def_sub_part(false);
-        }
-      }
+    if (OB_SUCC(ret) && has_subpartition) {
+      OZ(prepare_subpartition(stmt, partition, table_schema));
     }
 
     // 1. resolve partition type, partition keys, partition expr
     if (OB_SUCC(ret)) {
-      if (OB_FAIL(resolve_range_partition_basic_infos(node, is_subpartition, table_schema,
+      if (OB_FAIL(resolve_range_partition_basic_infos(definition, is_subpartition, table_schema,
                                                       part_func_type, func_expr_name, part_func_exprs))) {
       } else if (OB_FAIL(partition_option->set_part_expr(func_expr_name))) {
       } else {
@@ -5329,15 +5270,10 @@ int ObDDLResolver::resolve_partition_range(ObPartitionedStmt *stmt,
 
     // 2. resolve range partition define
     if (OB_SUCC(ret)) {
-      if (definition.has_count) {
-        partition_num = definition.count;
-        if (partition_num != definition.elements.size()) {
-          ret = OB_ERR_PARSE_PARTITION_RANGE;
-        }
-      } else {
-        partition_num = definition.elements.size();
+      OZ(partition_count_error(definition));
+      if (OB_SUCC(ret)) {
+        partition_option->set_part_num(definition.count);
       }
-      partition_option->set_part_num(partition_num);
       if (OB_SUCC(ret)) {
         if (OB_FAIL(check_partition_name_duplicate(definition.elements))) {
         } else if (is_subpartition) {
@@ -5362,8 +5298,8 @@ int ObDDLResolver::resolve_partition_range(ObPartitionedStmt *stmt,
     }
     // Parse templated secondary partition definition
     if (OB_SUCC(ret)) {
-      if (nullptr != subpartition && stmt->use_def_sub_part()) {
-        if (OB_FAIL(resolve_subpartition_option(stmt, *subpartition, table_schema))) {
+      if (has_subpartition && stmt->use_def_sub_part()) {
+        if (OB_FAIL(apply_partition_level(stmt, partition, true, table_schema))) {
         }
       }
     }
@@ -5384,24 +5320,23 @@ int ObDDLResolver::resolve_partition_range(ObPartitionedStmt *stmt,
 }
 
 int ObDDLResolver::resolve_partition_list(ObPartitionedStmt *stmt,
-                                          const peg::Node &node,
+                                          const command::BoundPartition &partition,
                                           const bool is_subpartition,
                                           ObTableSchema &table_schema)
 {
   int ret = OB_SUCCESS;
-  const auto definition = peg::partition_definition(node);
-  const peg::Node *subpartition = definition.has_subpartition ? &peg::partition_subpartition(node) : nullptr;
+  const auto &definition = partition.levels[is_subpartition ? 1 : 0];
+  const bool has_subpartition = !is_subpartition && partition.levels.size() == 2;
   ObString func_expr_name;
   ObPartitionOption *partition_option = NULL;
-  int64_t partition_num = 0;
   ObPartitionFuncType part_func_type = PARTITION_FUNC_TYPE_LIST;
   common::ObSEArray<ObRawExpr*, 8> part_func_exprs;
   ObDDLStmt::array_t list_values_exprs;
 
   if (OB_ISNULL(stmt)) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (definition.elements.empty()) {
-    ret = OB_ERR_PARSER_SYNTAX;
+  } else if (definition.count_status == PartitionCountStatus::MissingElements) {
+    ret = partition_count_error(definition);
   } else if (is_subpartition) {
     partition_option = &(table_schema.get_sub_part_option());
     table_schema.set_part_level(share::schema::PARTITION_LEVEL_TWO);
@@ -5410,26 +5345,12 @@ int ObDDLResolver::resolve_partition_list(ObPartitionedStmt *stmt,
     table_schema.set_part_level(share::schema::PARTITION_LEVEL_ONE);
   }
 
-  if (OB_SUCC(ret)) {
-    if (nullptr != subpartition) {
-      bool force_template = false;
-      if (peg::partition_definition(*subpartition).is_template) {
-        // Template-based secondary partition definition will be parsed later
-        stmt->set_use_def_sub_part(true);
-      } else if (OB_FAIL(resolve_individual_subpartition(stmt,
-                                                         definition.elements,
-                                                         *subpartition,
-                                                         table_schema, force_template))) {
-      } else if (force_template) {
-        stmt->set_use_def_sub_part(true);
-      } else {
-        stmt->set_use_def_sub_part(false);
-      }
-    }
+  if (OB_SUCC(ret) && has_subpartition) {
+    OZ(prepare_subpartition(stmt, partition, table_schema));
   }
   // 1. resolve partition type, partition keys, partition expr
   if (OB_SUCC(ret)) {
-    if (OB_FAIL(resolve_list_partition_basic_infos(node, is_subpartition, table_schema,
+    if (OB_FAIL(resolve_list_partition_basic_infos(definition, is_subpartition, table_schema,
                                                    part_func_type, func_expr_name, part_func_exprs))) {
     } else if (OB_FAIL(partition_option->set_part_expr(func_expr_name))) {
     } else {
@@ -5438,17 +5359,10 @@ int ObDDLResolver::resolve_partition_list(ObPartitionedStmt *stmt,
   }
 
   if (OB_SUCC(ret)) {
-    if (definition.has_count) {
-      partition_num = definition.count;
-      if (partition_num != definition.elements.size()) {
-        ret = common::OB_ERR_PARSE_PARTITION_LIST;
-      }
-    } else if (definition.elements.empty()) {
-      partition_num = 0;
-    } else {
-      partition_num = definition.elements.size();
+    OZ(partition_count_error(definition));
+    if (OB_SUCC(ret)) {
+      partition_option->set_part_num(definition.count);
     }
-    partition_option->set_part_num(partition_num);
     if (OB_SUCC(ret)) {
       if (OB_FAIL(check_partition_name_duplicate(definition.elements))) {
       } else if (is_subpartition) {
@@ -5473,8 +5387,8 @@ int ObDDLResolver::resolve_partition_list(ObPartitionedStmt *stmt,
   }
   // Parse templated secondary partition definition
   if (OB_SUCC(ret)) {
-    if (nullptr != subpartition && stmt->use_def_sub_part()) {
-      if (OB_FAIL(resolve_subpartition_option(stmt, *subpartition, table_schema))) {
+    if (has_subpartition && stmt->use_def_sub_part()) {
+      if (OB_FAIL(apply_partition_level(stmt, partition, true, table_schema))) {
       }
     }
   }

@@ -100,7 +100,7 @@ private:
   int build_partition_key_info(share::schema::ObTableSchema &table_schema,
                                const bool is_subpart);
   //resolve partition option only used in ObCreateTableResolver now.
-  int resolve_partition_option(const peg::Node *node,
+  int resolve_partition_option(const command::BoundPartition &definition,
                                share::schema::ObTableSchema &table_schema);
   //check generated column whether valid
   int check_generated_partition_column(share::schema::ObTableSchema &table_schema);

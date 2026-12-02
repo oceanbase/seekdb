@@ -1,0 +1,49 @@
+CREATE TABLE partition_default (id INT PRIMARY KEY) PARTITION BY KEY();
+CREATE TABLE partition_named (id INT PRIMARY KEY)
+PARTITION BY HASH(id) PARTITIONS 2 (PARTITION pa, PARTITION pb);
+CREATE TABLE partition_inferred (a INT, b INT, PRIMARY KEY(a,b))
+PARTITION BY RANGE(a) SUBPARTITION BY HASH(b) SUBPARTITIONS 2
+(PARTITION pa VALUES LESS THAN (10), PARTITION pb VALUES LESS THAN (MAXVALUE));
+CREATE TABLE partition_individual (a INT, b INT, PRIMARY KEY(a,b))
+PARTITION BY RANGE(a) SUBPARTITION BY HASH(b) SUBPARTITIONS 2
+(PARTITION pa VALUES LESS THAN (10) (SUBPARTITION pa_a, SUBPARTITION pa_b),
+PARTITION pb VALUES LESS THAN (MAXVALUE));
+CREATE TABLE partition_template (a INT, b INT, PRIMARY KEY(a,b))
+PARTITION BY LIST(a) SUBPARTITION BY HASH(b)
+SUBPARTITION TEMPLATE (SUBPARTITION sa, SUBPARTITION sb)
+(PARTITION pa VALUES IN (1), PARTITION pb VALUES IN (2));
+SELECT TABLE_NAME, PARTITION_NAME, SUBPARTITION_NAME
+FROM information_schema.PARTITIONS WHERE TABLE_SCHEMA = DATABASE()
+AND TABLE_NAME IN ('partition_default','partition_named','partition_inferred',
+'partition_individual','partition_template')
+ORDER BY TABLE_NAME, PARTITION_ORDINAL_POSITION, SUBPARTITION_ORDINAL_POSITION;
+TABLE_NAME	PARTITION_NAME	SUBPARTITION_NAME
+partition_default	p0	NULL
+partition_individual	pa	pa_a
+partition_individual	pa	pa_b
+partition_individual	pb	pbsp0
+partition_individual	pb	pbsp1
+partition_inferred	pa	pasp0
+partition_inferred	pa	pasp1
+partition_inferred	pb	pbsp0
+partition_inferred	pb	pbsp1
+partition_named	pa	NULL
+partition_named	pb	NULL
+partition_template	pa	passa
+partition_template	pa	passb
+partition_template	pb	pbssa
+partition_template	pb	pbssb
+INSERT INTO partition_individual VALUES (1,1),(12,1);
+SELECT a,b FROM partition_individual PARTITION (pb);
+a	b
+12	1
+CREATE TABLE partition_zero (id INT) PARTITION BY HASH(id) PARTITIONS 0;
+ERROR HY000: Number of partitions = 0 is not an allowed value
+CREATE TABLE partition_limit (id INT) PARTITION BY HASH(id) PARTITIONS 65537;
+ERROR HY000: Too many partitions (including subpartitions) were defined
+CREATE TABLE partition_mismatch (id INT)
+PARTITION BY HASH(id) PARTITIONS 3 (PARTITION pa, PARTITION pb);
+ERROR 42000: Wrong number of partitions defined, mismatch with previous setting
+CREATE TABLE partition_range_empty (id INT) PARTITION BY RANGE(id);
+ERROR 42000: Wrong number of partitions defined, mismatch with previous setting
+DROP TABLE partition_default, partition_named, partition_inferred, partition_individual, partition_template;

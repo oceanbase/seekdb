@@ -16,6 +16,7 @@ use crate::check_constraint::{CheckConstraint, CheckError};
 use crate::database_definition::{DatabaseEncoding, EncodingKind, EncodingLookupResult, EncodingOption};
 use crate::foreign_key::ForeignKeyDeclaration;
 use crate::index_definition::{TableIndex, TableIndexError};
+use crate::partition_definition::PartitionDefinition;
 use crate::table_copy::TableName;
 use sql_parser::{DatabaseOption, Node, TableNameSyntax, TableOrganization, TableSelectMode};
 
@@ -34,6 +35,7 @@ pub enum TableCreationBindError<E> {
     CollationMismatch,
     MissingEncodingFact,
     MissingColumns,
+    InvalidPartition,
     ProtectedDatabase,
     TemporaryPartitioned,
     Temporary,
@@ -67,7 +69,7 @@ pub trait TableDefinitionCompiler {
     fn bind_elements(&mut self, elements: &[Node], pass: ColumnPass, organization: TableOrganization, encoding: DatabaseEncoding) -> Result<(), Self::Error>;
     fn bind_query(&mut self, query: &Node, specified_columns: bool) -> Result<(), Self::Error>;
     fn bind_options(&mut self, options: &[Node], encoding: DatabaseEncoding) -> Result<(), Self::Error>;
-    fn bind_partition(&mut self, partition: Option<&Node>) -> Result<(), Self::Error>;
+    fn bind_partition(&mut self, partition: Option<&PartitionDefinition<'_>>) -> Result<(), Self::Error>;
     fn complete_schema(&mut self, if_not_exists: bool) -> Result<(), Self::Error>;
     fn begin_indexes(&mut self) -> (Vec<usize>, usize);
     fn apply_index(&mut self, index: &TableIndex<'_>) -> Result<(), Self::Error>;
@@ -212,9 +214,12 @@ impl TableCreation {
             None
         };
         compiler.bind_options(syntax.options, encoding).map_err(Compiler)?;
-        compiler
-            .bind_partition(syntax.partition)
-            .map_err(Compiler)?;
+        let partition = match syntax.partition {
+            Some(node) => Some(PartitionDefinition::bind(node, config::config::max_partition_num())
+                .ok_or(InvalidPartition)?),
+            None => None,
+        };
+        compiler.bind_partition(partition.as_ref()).map_err(Compiler)?;
         compiler
             .complete_schema(syntax.if_not_exists)
             .map_err(Compiler)?;

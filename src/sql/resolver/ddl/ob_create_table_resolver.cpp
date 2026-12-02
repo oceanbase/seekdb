@@ -281,9 +281,9 @@ struct CreateTableCompileAdapter
     return resolver.resolve_table_elements_from_select(node, specified_columns);
   }
 
-  int part(const peg::Node *node)
+  int part(const BoundPartition &definition)
   {
-    return resolver.resolve_partition_option(node, statement.get_create_table_arg().schema_);
+    return resolver.resolve_partition_option(definition, statement.get_create_table_arg().schema_);
   }
 
   int complete(bool if_not_exists)
@@ -401,9 +401,9 @@ int32_t bind_creation_query(CreateTableCompileAdapter &ctx, const peg::Node &que
   return ctx.query(query, specified_columns);
 }
 
-int32_t bind_creation_partition(CreateTableCompileAdapter &ctx, rust::Slice<const peg::Node> partition) noexcept
+int32_t apply_creation_partition(CreateTableCompileAdapter &ctx, const BoundPartition &partition) noexcept
 {
-  return ctx.part(partition.empty() ? nullptr : &partition[0]);
+  return ctx.part(partition);
 }
 
 int32_t complete_creation_schema(CreateTableCompileAdapter &ctx, bool if_not_exists) noexcept
@@ -491,6 +491,9 @@ int ObCreateTableResolver::resolve(const peg::Node &node)
         case Status::Bound:
           statement->set_creation_request(std::move(request));
           break;
+        case Status::InvalidPartition:
+          ret = OB_INVALID_ARGUMENT;
+          break;
         case Status::InvalidIndexSource:
           ret = OB_ERR_UNEXPECTED;
           break;
@@ -560,12 +563,12 @@ int ObCreateTableResolver::resolve(const peg::Node &node)
 // Check if the unique index and unique index are built on exactly the same (including order) columns or column families
 
 int ObCreateTableResolver::resolve_partition_option(
-    const peg::Node *node, ObTableSchema &table_schema)
+    const command::BoundPartition &definition, ObTableSchema &table_schema)
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(ObCreateTableResolverBase::resolve_partition_option(node, table_schema))) {
+  if (OB_FAIL(ObCreateTableResolverBase::resolve_partition_option(definition, table_schema))) {
   }
-  if (OB_SUCC(ret) && OB_NOT_NULL(node)) {
+  if (OB_SUCC(ret) && !definition.levels.empty()) {
     if (OB_FAIL(check_generated_partition_column(table_schema))) {
     } else if (OB_FAIL(table_schema.check_primary_key_cover_partition_column())) {
     }

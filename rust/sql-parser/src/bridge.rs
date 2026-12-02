@@ -1963,15 +1963,6 @@ pub(crate) mod ffi {
         has_partition: bool,
         if_not_exists: bool,
     }
-    struct PartitionDefinition<'a> {
-        kind: PartitionKind,
-        expression: &'a Node,
-        elements: &'a [Node],
-        has_count: bool,
-        count: u64,
-        has_subpartition: bool,
-        is_template: bool,
-    }
     struct PartitionElement<'a> {
         name: &'a Node,
         engine: &'a [Node],
@@ -2150,8 +2141,6 @@ pub(crate) mod ffi {
         fn index_column_prefix(node: &Node) -> u64;
         fn primary_key_columns(node: &Node) -> &[Node];
         fn primary_key_method(node: &Node) -> IndexMethod;
-        unsafe fn partition_definition<'a>(node: &'a Node) -> PartitionDefinition<'a>;
-        fn partition_subpartition(node: &Node) -> &Node;
         unsafe fn partition_element<'a>(node: &'a Node) -> PartitionElement<'a>;
         unsafe fn json_storage_definition<'a>(node: &'a Node) -> JsonStorageDefinition<'a>;
         fn table_option_value(node: &Node) -> &Node;
@@ -2739,7 +2728,7 @@ use crate::ddl::{
     database_name,
     index_column_expression, index_column_has_prefix, index_column_prefix, index_definition,
     index_definition_name, index_definition_partition, index_definition_table, index_option_global,
-    partition_definition, partition_element, partition_subpartition, primary_key_columns,
+    partition_element, primary_key_columns,
     primary_key_method,
     table_definition, table_definition_partition,
     table_definition_query,

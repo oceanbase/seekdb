@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX SQL_RESV
 #include "rust/config.h"
+#include "rust/sql_command.h"
 #include "sql/resolver/ddl/ob_create_table_resolver_base.h"
 
 namespace oceanbase
@@ -36,14 +37,14 @@ ObCreateTableResolverBase::~ObCreateTableResolverBase()
 }
 
 int ObCreateTableResolverBase::resolve_partition_option(
-    const peg::Node *definition, ObTableSchema &table_schema)
+    const command::BoundPartition &definition, ObTableSchema &table_schema)
 {
   int ret = OB_SUCCESS;
   if (OB_ISNULL(stmt_) || OB_ISNULL(allocator_) || OB_ISNULL(session_info_)) {
     ret = OB_NOT_INIT;
     SQL_RESV_LOG(WARN, "failed to build partition key info", KR(ret), KP(session_info_));
-  } else if (definition != nullptr) {
-    ret = resolve_partition_node(static_cast<ObCreateTableStmt *>(stmt_), *definition, table_schema);
+  } else if (!definition.levels.empty()) {
+    ret = apply_partition(static_cast<ObCreateTableStmt *>(stmt_), definition, table_schema);
   }
   return ret;
 }
