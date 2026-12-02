@@ -1171,6 +1171,28 @@ mod ffi {
         index: usize,
     }
 
+    enum PartitionCoverageColumnKind {
+        PrimaryKey,
+        Ordinary,
+        Generated,
+    }
+
+    struct PartitionCoverageColumn {
+        code: i32,
+        kind: PartitionCoverageColumnKind,
+        dependencies: Vec<u64>,
+    }
+
+    struct PrimaryKeyMember {
+        code: i32,
+        contains: bool,
+    }
+
+    struct PartitionCoverageResult {
+        code: i32,
+        missing_primary_key_column: bool,
+    }
+
     enum ProjectionSource {
         None,
         BaseTable,
@@ -3069,6 +3091,11 @@ mod ffi {
         fn read_projection_target(writer: Pin<&mut CreateTableProjectionWriter>) -> ProjectionTarget;
         fn read_projection_nullability(writer: &CreateTableProjectionWriter, top_scope: bool) -> ProjectionNullability;
         fn publish_projection(writer: Pin<&mut CreateTableProjectionWriter>, edit: &ProjectionEdit) -> i32;
+        type PartitionKeyCoverageReader;
+        fn read_partition_coverage_column(
+            reader: &PartitionKeyCoverageReader, subpartition: bool, slot: usize,
+        ) -> PartitionCoverageColumn;
+        fn read_primary_key_member(reader: &PartitionKeyCoverageReader, column_id: u64) -> PrimaryKeyMember;
         fn apply_creation_partition(ctx: Pin<&mut CreateTableCompileAdapter>, partition: &BoundPartition<'_>) -> i32;
         fn complete_creation_schema(
             ctx: Pin<&mut CreateTableCompileAdapter>,
@@ -3632,6 +3659,10 @@ mod ffi {
             max_length: usize,
         ) -> CreationProjectionNameCheck;
         fn apply_creation_projections(writer: Pin<&mut CreateTableProjectionWriter>, count: usize) -> i32;
+        fn check_partition_key_coverage(
+            reader: &PartitionKeyCoverageReader, partitioned: bool, has_primary_key: bool,
+            partition_keys: usize, subpartition_keys: usize,
+        ) -> PartitionCoverageResult;
         type TableElementOrder;
         fn apply_creation_element_order(
             writer: Pin<&mut CreateTableElementWriter>,
@@ -9156,6 +9187,44 @@ fn apply_creation_projections(
     count: usize,
 ) -> i32 {
     table_projection::apply(writer, count).err().unwrap_or(0)
+}
+
+fn check_partition_key_coverage(
+    reader: &ffi::PartitionKeyCoverageReader,
+    partitioned: bool,
+    has_primary_key: bool,
+    partition_keys: usize,
+    subpartition_keys: usize,
+) -> ffi::PartitionCoverageResult {
+    use crate::partition_keys::{validate_primary_key_coverage, Column, CoverageError, Level};
+    use ffi::PartitionCoverageColumnKind as Kind;
+
+    let result = validate_primary_key_coverage(
+        partitioned,
+        has_primary_key,
+        partition_keys,
+        subpartition_keys,
+        |level, slot| {
+            let fact = ffi::read_partition_coverage_column(reader, matches!(level, Level::Subpartition), slot);
+            service_result(fact.code)?;
+            Ok(match fact.kind {
+                Kind::PrimaryKey => Column::PrimaryKey,
+                Kind::Generated => Column::Generated(fact.dependencies),
+                _ => Column::Ordinary,
+            })
+        },
+        |column_id| {
+            let member = ffi::read_primary_key_member(reader, column_id);
+            service_result(member.code)?;
+            Ok(member.contains)
+        },
+    );
+    let (code, missing_primary_key_column) = match result {
+        Ok(()) => (0, false),
+        Err(CoverageError::Read(code)) => (code, false),
+        Err(CoverageError::MissingPrimaryKeyColumn) => (0, true),
+    };
+    ffi::PartitionCoverageResult { code, missing_primary_key_column }
 }
 
 impl TableCreationBinding {

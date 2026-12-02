@@ -1,0 +1,38 @@
+CREATE TABLE part_facts_pk (k INT PRIMARY KEY, v INT) PARTITION BY HASH(k) PARTITIONS 2;
+--error 1503
+CREATE TABLE part_facts_missing (k INT PRIMARY KEY, v INT) PARTITION BY HASH(v) PARTITIONS 2;
+CREATE TABLE part_facts_sequence (k INT, v INT) PARTITION BY HASH(v) PARTITIONS 2;
+CREATE TABLE part_facts_generated (k INT PRIMARY KEY, g INT AS (k+1) STORED) PARTITION BY HASH(g) PARTITIONS 2;
+--error 1503
+CREATE TABLE part_facts_generated_missing (k INT PRIMARY KEY, v INT, g INT AS (v+1) STORED) PARTITION BY HASH(g) PARTITIONS 2;
+CREATE TABLE part_facts_sub (k INT, v INT, PRIMARY KEY(k,v)) PARTITION BY RANGE(k) SUBPARTITION BY HASH(v) SUBPARTITIONS 2 (PARTITION p0 VALUES LESS THAN(10), PARTITION p1 VALUES LESS THAN MAXVALUE);
+--error 1503
+CREATE TABLE part_facts_sub_missing (k INT PRIMARY KEY, v INT) PARTITION BY RANGE(k) SUBPARTITION BY HASH(v) SUBPARTITIONS 2 (PARTITION p0 VALUES LESS THAN(10), PARTITION p1 VALUES LESS THAN MAXVALUE);
+INSERT INTO part_facts_pk VALUES (1,10),(2,20);
+INSERT INTO part_facts_sequence VALUES (1,10),(1,20);
+INSERT INTO part_facts_generated(k) VALUES (1),(2);
+INSERT INTO part_facts_sub VALUES (1,10),(11,20);
+SELECT k,v FROM part_facts_pk ORDER BY k;
+SELECT k,v FROM part_facts_sequence ORDER BY k,v;
+SELECT k,g FROM part_facts_generated ORDER BY k;
+SELECT k,v FROM part_facts_sub ORDER BY k;
+SELECT table_name,partition_name,subpartition_name FROM information_schema.partitions WHERE table_schema=DATABASE() AND table_name LIKE 'part_facts_%' ORDER BY table_name,partition_ordinal_position,subpartition_ordinal_position;
+DROP TABLE part_facts_pk,part_facts_sequence,part_facts_generated,part_facts_sub;
+CREATE TABLE part_empty_dep (k INT PRIMARY KEY, v INT, g INT AS (1) STORED) PARTITION BY KEY(g,v) PARTITIONS 2;
+--error 1503
+CREATE TABLE part_empty_reverse (k INT PRIMARY KEY, v INT, g INT AS (1) STORED) PARTITION BY KEY(v,g) PARTITIONS 2;
+--error 1503
+CREATE TABLE part_empty_sub (k INT PRIMARY KEY, v INT, g INT AS (1) STORED) PARTITION BY RANGE(g) SUBPARTITION BY HASH(v) SUBPARTITIONS 2 (PARTITION p0 VALUES LESS THAN(10), PARTITION p1 VALUES LESS THAN MAXVALUE);
+CREATE TABLE part_alter_rewrite (k INT, v INT, PRIMARY KEY(k,v));
+INSERT INTO part_alter_rewrite VALUES (1,10),(2,20);
+ALTER TABLE part_alter_rewrite PARTITION BY HASH(v) PARTITIONS 2;
+--error 1503
+ALTER TABLE part_alter_rewrite DROP PRIMARY KEY, ADD PRIMARY KEY(k);
+ALTER TABLE part_alter_rewrite DROP PRIMARY KEY, ADD PRIMARY KEY(v,k);
+SELECT k,v FROM part_alter_rewrite ORDER BY k;
+SHOW CREATE TABLE part_alter_rewrite;
+CREATE TABLE part_alter_bad (k INT PRIMARY KEY, v INT);
+--error 1503
+ALTER TABLE part_alter_bad PARTITION BY HASH(v) PARTITIONS 2;
+SHOW CREATE TABLE part_alter_bad;
+DROP TABLE part_empty_dep,part_alter_rewrite,part_alter_bad;

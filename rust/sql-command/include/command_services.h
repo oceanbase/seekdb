@@ -403,6 +403,12 @@ int32_t apply_projection_type(CreateTableProjectionWriter &writer, bool null_as_
 ProjectionTarget read_projection_target(CreateTableProjectionWriter &writer) noexcept;
 ProjectionNullability read_projection_nullability(const CreateTableProjectionWriter &writer, bool top_scope) noexcept;
 int32_t publish_projection(CreateTableProjectionWriter &writer, const ProjectionEdit &edit) noexcept;
+struct PartitionKeyCoverageReader;
+struct PartitionCoverageColumn;
+struct PrimaryKeyMember;
+PartitionCoverageColumn read_partition_coverage_column(
+    const PartitionKeyCoverageReader &reader, bool subpartition, size_t slot) noexcept;
+PrimaryKeyMember read_primary_key_member(const PartitionKeyCoverageReader &reader, uint64_t column_id) noexcept;
 int32_t apply_creation_partition(CreateTableCompileAdapter &ctx, const BoundPartition &partition) noexcept;
 int32_t complete_creation_schema(CreateTableCompileAdapter &ctx, bool if_not_exists, bool add_tablet_sequence) noexcept;
 struct CreationIndex;

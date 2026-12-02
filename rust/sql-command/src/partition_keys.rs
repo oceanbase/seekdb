@@ -1,0 +1,90 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+#[derive(Clone, Copy)]
+pub enum Level {
+    Partition,
+    Subpartition,
+}
+
+pub enum Column<Dependencies> {
+    PrimaryKey,
+    Ordinary,
+    Generated(Dependencies),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum CoverageError<E> {
+    Read(E),
+    MissingPrimaryKeyColumn,
+}
+
+pub fn validate_primary_key_coverage<E, Dependencies: IntoIterator<Item = u64>>(
+    partitioned: bool,
+    has_primary_key: bool,
+    partition_keys: usize,
+    subpartition_keys: usize,
+    mut read_key: impl FnMut(Level, usize) -> Result<Column<Dependencies>, E>,
+    mut primary_key_contains: impl FnMut(u64) -> Result<bool, E>,
+) -> Result<(), CoverageError<E>> {
+    if !partitioned || !has_primary_key {
+        return Ok(());
+    }
+    for (level, count) in [
+        (Level::Partition, partition_keys),
+        (Level::Subpartition, subpartition_keys),
+    ] {
+        for slot in 0..count {
+            match read_key(level, slot).map_err(CoverageError::Read)? {
+                Column::PrimaryKey => (),
+                Column::Ordinary => return Err(CoverageError::MissingPrimaryKeyColumn),
+                Column::Generated(dependencies) => {
+                    let mut dependencies = dependencies.into_iter().peekable();
+                    if dependencies.peek().is_none() {
+                        // A constant generated key completes this level's coverage check.
+                        break;
+                    }
+                    for dependency in dependencies {
+                        if !primary_key_contains(dependency).map_err(CoverageError::Read)? {
+                            return Err(CoverageError::MissingPrimaryKeyColumn);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn constant_generated_key_finishes_only_its_own_level() {
+        let result = validate_primary_key_coverage(
+            true,
+            true,
+            2,
+            1,
+            |level, slot| match (level, slot) {
+                (Level::Partition, 0) => Ok(Column::Generated([])),
+                (Level::Partition, _) => Ok(Column::Ordinary),
+                (Level::Subpartition, _) => Err("subpartition read"),
+            },
+            |_| panic!("constant generated keys have no dependencies"),
+        );
+        assert_eq!(result, Err(CoverageError::Read("subpartition read")));
+    }
+}
