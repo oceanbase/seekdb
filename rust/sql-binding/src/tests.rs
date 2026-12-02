@@ -1793,6 +1793,26 @@ fn checks_group_positions_and_having_visibility() {
 }
 
 #[test]
+fn bitwise_aggregates_bind_unsigned_results_in_groups_and_windows() {
+    let unsigned = ScalarType::Integer(sql_types::IntegerType::Unsigned(sql_types::IntegerWidth::Bits64));
+    for sql in [
+        &b"SELECT BIT_OR(Id), BIT_AND(Id), BIT_XOR(Id) FROM db.tab"[..],
+        &b"SELECT BIT_XOR(Id) OVER (ORDER BY Id) FROM db.tab"[..],
+    ] {
+        let parsed = parse_query(sql);
+        let query = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog).unwrap().unwrap();
+        for output in &query.projection {
+            let ty = output.expression.scalar_type().unwrap();
+            assert!(ty.scalar == unsigned && ty.nullable);
+        }
+    }
+    let sql = b"SELECT BIT_XOR(DISTINCT missing) OVER () FROM db.tab";
+    let parsed = parse_query(sql);
+    assert!(matches!(bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog),
+        Err(BindError::DistinctNotAllowed)));
+}
+
+#[test]
 fn statistical_aggregates_bind_nullable_doubles_and_reject_distinct_before_name_lookup() {
     let context = QueryContext::default();
     for sql in [

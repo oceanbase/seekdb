@@ -1599,7 +1599,7 @@ int ObDMLResolver::resolve_basic_table_without_cte(const peg::Node &parse_tree, 
         ret = OB_NOT_SUPPORTED;
         LOG_USER_ERROR(OB_NOT_SUPPORTED, "View/Table's column refers to a temporary table");
       } else if (OB_FAIL(resolve_table_partition_expr(*table_item, *table_schema))) {
-      } else if (OB_FAIL(resolve_generated_column_expr_temp(table_item))) {
+      } else if (OB_FAIL(resolve_generated_column_expr_temp(*table_item, *table_schema))) {
       } else if (OB_FAIL(resolve_table_constraint_items(table_item, table_schema))) {
       } else if (stmt->is_select_stmt() && OB_FAIL(resolve_geo_mbr_column())) {
       } else if (!index_hints.empty() &&
@@ -5130,32 +5130,22 @@ int ObDMLResolver::resolve_generated_column_expr(const ObString &expr_str,
   return ret;
 }
 
-int ObDMLResolver::resolve_generated_column_expr_temp(TableItem *table_item)
+int ObDMLResolver::resolve_generated_column_expr_temp(TableItem &table_item, const ObTableSchema &table_schema)
 {
   int ret = OB_SUCCESS;
   bool has_index = false;
   const ObColumnSchemaV2 *col_schema = NULL;
-  const share::schema::ObTableSchema *table_schema = NULL;
-  if (OB_ISNULL(params_.expr_factory_) || OB_ISNULL(schema_checker_) ||
-      OB_ISNULL(params_.session_info_) || OB_ISNULL(table_item)) {
+  if (OB_ISNULL(params_.expr_factory_) || OB_ISNULL(schema_checker_) || OB_ISNULL(session_info_)) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (!table_item->is_basic_table()) {
-    //do nothing
-  } else if (table_item->ref_id_ == OB_INVALID_ID) {
-    //do nothing
-  } else if (OB_FAIL(schema_checker_->get_table_schema( table_item->ref_id_,
-              table_schema))) {
-  } else if (OB_ISNULL(table_schema)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (table_schema->has_generated_column()) {
+  } else if (table_item.is_basic_table() && table_item.ref_id_ != OB_INVALID_ID && table_schema.has_generated_column()) {
     ObArray<uint64_t> column_ids;
     ObRawExpr *expr = NULL;
-    if (OB_FAIL(table_schema->get_generated_column_ids(column_ids))) {
+    if (OB_FAIL(table_schema.get_generated_column_ids(column_ids))) {
     }
     for (int64_t i = 0; OB_SUCC(ret) && i < column_ids.count(); ++i) {
       ObString expr_def;
       ColumnItem *col_item = NULL;
-      if (OB_ISNULL(col_schema = table_schema->get_column_schema(column_ids.at(i)))) {
+      if (OB_ISNULL(col_schema = table_schema.get_column_schema(column_ids.at(i)))) {
         ret = OB_ERR_UNEXPECTED;
         LOG_WARN("get column schema failed", K(column_ids.at(i)));
       } else if (!col_schema->is_generated_column()) {
@@ -5176,8 +5166,8 @@ int ObDMLResolver::resolve_generated_column_expr_temp(TableItem *table_item)
       } else if (col_schema->is_fulltext_column() && col_schema->is_virtual_generated_column()) {
         // fulltext columns on main table are hidden virtual generated columns, do not access it by default
         // for view, cid need to be resolved in data_table select stmt
-      } else if (NULL == get_stmt()->get_column_item_by_id(table_item->table_id_, col_schema->get_column_id())) {
-        if (OB_FAIL(resolve_basic_column_item(*table_item, col_schema->get_column_name_str(), true, col_item, get_stmt()))) {
+      } else if (NULL == get_stmt()->get_column_item_by_id(table_item.table_id_, col_schema->get_column_id())) {
+        if (OB_FAIL(resolve_basic_column_item(table_item, col_schema->get_column_name_str(), true, col_item, get_stmt()))) {
         }
       }
     }

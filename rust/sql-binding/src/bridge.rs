@@ -221,6 +221,9 @@ mod ffi {
         Variance,
         VarPop,
         VarSamp,
+        AggregateBitAnd,
+        AggregateBitOr,
+        AggregateBitXor,
         Count,
         Sum,
         Avg,
@@ -2303,6 +2306,9 @@ impl EncodedExpressions {
             AggregateFunction::Variance => ffi::OperationKind::Variance,
             AggregateFunction::VarPop => ffi::OperationKind::VarPop,
             AggregateFunction::VarSamp => ffi::OperationKind::VarSamp,
+            AggregateFunction::BitAnd => ffi::OperationKind::AggregateBitAnd,
+            AggregateFunction::BitOr => ffi::OperationKind::AggregateBitOr,
+            AggregateFunction::BitXor => ffi::OperationKind::AggregateBitXor,
         }
     }
 

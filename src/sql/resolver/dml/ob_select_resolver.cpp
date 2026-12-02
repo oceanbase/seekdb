@@ -965,7 +965,6 @@ binding::TableFacts binding::CatalogReader::read_table(const TableRequest &reque
     }
   } else if (schema != nullptr && schema->is_user_table() && !schema->is_ctas_tmp_table()
       && !schema->is_partitioned_table()
-      && (allow_stored_column_expressions_ || !schema->has_generated_column())
       && !schema->is_in_recyclebin() && schema->get_constraint_count() == 0
       && schema->get_foreign_key_infos().empty()) {
     facts = read_table_facts(*schema);
@@ -990,6 +989,15 @@ binding::TableFacts binding::CatalogReader::read_table_facts(const ObTableSchema
 {
   TableFacts facts{};
   facts.status = LookupStatus::Unsupported;
+  if (!allow_stored_column_expressions_ && schema.has_generated_column()) {
+    // Prefix index columns belong to the optimizer and are hidden from SQL name resolution.
+    for (auto it = schema.column_begin(); it != schema.column_end(); ++it) {
+      const auto *column = *it;
+      if (column == nullptr || (column->is_generated_column() && !column->is_prefix_column())) {
+        return facts;
+      }
+    }
+  }
   facts.columns.reserve(schema.get_column_count());
   ObColumnIterByPrevNextID columns(schema);
   const ObColumnSchemaV2 *column = nullptr;
@@ -2004,6 +2012,9 @@ ObItemType bound_operation_type(binding::OperationKind kind)
     case Kind::Variance: return T_FUN_VARIANCE;
     case Kind::VarPop: return T_FUN_VAR_POP;
     case Kind::VarSamp: return T_FUN_VAR_SAMP;
+    case Kind::AggregateBitAnd: return T_FUN_SYS_BIT_AND;
+    case Kind::AggregateBitOr: return T_FUN_SYS_BIT_OR;
+    case Kind::AggregateBitXor: return T_FUN_SYS_BIT_XOR;
     case Kind::Count: return T_FUN_COUNT;
     case Kind::Sum: return T_FUN_SUM;
     case Kind::Avg: return T_FUN_AVG;
@@ -3129,6 +3140,9 @@ int ObDMLResolver::lower_bound_sources(binding::BoundExpressions &expressions, b
           const ObTableSchema *schema = catalog.table_by_id(relation.id, source.table);
           CK(OB_NOT_NULL(schema));
           OZ(binding::lower_table(relation, *schema, table_id, stmt, params_, *this, item));
+          if (OB_SUCC(ret) && stmt.is_select_stmt() && schema->has_generated_column()) {
+            OZ(resolve_generated_column_expr_temp(*item, *schema));
+          }
         }
       }
     } else {
