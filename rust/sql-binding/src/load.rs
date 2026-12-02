@@ -61,6 +61,23 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
             Expression::Predicate(Box::new(Predicate::Not(operand)))
         }));
     }
+    if let Some((subject, values, negated)) = input.membership_list() {
+        if values.is_empty() {
+            return Ok(None);
+        }
+        let Some(subject) = bind_set_value(subject, context, catalog, depth + 1)? else {
+            return Ok(None);
+        };
+        let mut operands = Vec::with_capacity(values.len());
+        for value in values {
+            let Some(value) = bind_set_value(value, context, catalog, depth + 1)? else {
+                return Ok(None);
+            };
+            operands.push(value);
+        }
+        let predicate = Predicate::membership(subject, operands, negated);
+        return Ok(Some(Expression::Predicate(Box::new(predicate))));
+    }
     if let Some(cast) = input.scalar_cast() {
         let Some(value) = bind_set_value(cast.value, context, catalog, depth + 1)? else {
             return Ok(None);

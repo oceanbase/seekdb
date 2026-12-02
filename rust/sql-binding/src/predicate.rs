@@ -117,6 +117,18 @@ pub enum Predicate {
 }
 
 impl Predicate {
+    pub(crate) fn membership(subject: Expression, mut values: Vec<Expression>, negated: bool) -> Self {
+        if values.len() == 1 {
+            Self::Compare {
+                operator: if negated { Comparison::NotEqual } else { Comparison::Equal },
+                left: subject,
+                right: values.pop().unwrap(),
+            }
+        } else {
+            Self::Membership { subject, values, negated }
+        }
+    }
+
     pub(crate) fn any_operand(&self, mut test: impl FnMut(&Expression) -> bool) -> bool {
         match self {
             Self::NullTest { operand, .. } | Self::Not(operand) | Self::Truth(operand)
@@ -347,23 +359,7 @@ impl<'sql> PredicateInput<'sql> {
                     }
                     values.push(value);
                 }
-                if values.len() == 1 {
-                    Predicate::Compare {
-                        operator: if *negated {
-                            Comparison::NotEqual
-                        } else {
-                            Comparison::Equal
-                        },
-                        left: subject,
-                        right: values.pop().unwrap(),
-                    }
-                } else {
-                    Predicate::Membership {
-                        subject,
-                        values,
-                        negated: *negated,
-                    }
-                }
+                Predicate::membership(subject, values, *negated)
             }
             Self::Between([subject, lower, upper], negated) => {
                 let (subject, lower, upper) = (bind!(subject), bind!(lower), bind!(upper));

@@ -146,6 +146,38 @@ fn load_set_logical_operands_preserve_order_and_negation() {
 }
 
 #[test]
+fn load_set_membership_keeps_file_operands_and_null_list_elements() {
+    let statement = parse_query(
+        b"LOAD DATA INFILE 'in.csv' INTO TABLE tab (id,@field) SET a=@field IN (10,NULL), b=@field NOT IN (2)",
+    );
+    let mut assignments = statement.root().load_data_assignments().unwrap();
+    let (_, value) = assignments.next().unwrap();
+    let Some(Expression::Predicate(predicate)) =
+        bind_load_set_value(value, QueryContext::default(), &TestCatalog).unwrap()
+    else {
+        panic!("expected a membership expression");
+    };
+    let Predicate::Membership {
+        subject: Expression::UserVariable(name), values, negated: false,
+    } = predicate.as_ref() else {
+        panic!("expected a file variable and a list");
+    };
+    assert_eq!(name, b"field");
+    assert!(matches!(values.as_slice(), [
+        Expression::SignedInteger { value: 10, .. }, Expression::Null,
+    ]));
+    let (_, value) = assignments.next().unwrap();
+    assert!(matches!(
+        bind_load_set_value(value, QueryContext::default(), &TestCatalog).unwrap(),
+        Some(Expression::Predicate(predicate)) if matches!(predicate.as_ref(), Predicate::Compare {
+            operator: Comparison::NotEqual,
+            left: Expression::UserVariable(name),
+            right: Expression::SignedInteger { value: 2, .. },
+        } if name == b"field")
+    ));
+}
+
+#[test]
 fn load_data_binds_input_positions_and_reports_the_first_bad_field() {
     struct Names;
     impl LoadNames for Names {

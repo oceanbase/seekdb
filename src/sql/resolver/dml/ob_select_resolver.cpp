@@ -2148,6 +2148,19 @@ static int lower_case_operation(const OperationBinding &operation,
   return ret;
 }
 
+template <typename LowerValue>
+static int lower_membership(const OperationBinding &operation,
+                            const rust::Vec<ExpressionBinding> &operands,
+                            ObItemType type, ObRawExprFactory &factory,
+                            const LowerValue &lower_value, ObRawExpr *left, ObRawExpr *&expr)
+{
+  int ret = OB_SUCCESS;
+  ObRawExpr *row = nullptr;
+  OZ(lower_nary_operation(operation, operands, T_OP_ROW, factory, lower_value, row));
+  OZ(ObRawExprUtils::build_common_binary_op_expr(factory, type, left, row, expr));
+  return ret;
+}
+
 int BoundExpressions::lower_operation(const binding::OperationBinding &operation, ObRawExpr *&expr)
 {
   using Kind = binding::OperationKind;
@@ -2180,11 +2193,8 @@ int BoundExpressions::lower_operation(const binding::OperationBinding &operation
       OZ(build_unary_operation(*params.expr_factory_, type, left, node));
       OX(expr = node);
     } else if (kind == Kind::In || kind == Kind::NotIn) {
-      ObOpRawExpr *row = nullptr;
-      OZ(params.expr_factory_->create_raw_expr(T_OP_ROW, row));
-      OZ(row->init_param_exprs(operation.operand_count));
-      OZ(lower_operands(operation, *row));
-      OZ(ObRawExprUtils::build_common_binary_op_expr(*params.expr_factory_, type, left, row, expr));
+      OZ(lower_membership(operation, bound.operands, type,
+                          *params.expr_factory_, lower_value, left, expr));
     } else if (kind == Kind::Between || kind == Kind::NotBetween) {
       OZ(lower(operation.right, right));
       OZ(params.expr_factory_->create_raw_expr(type, node));
@@ -2233,6 +2243,9 @@ static int lower_load_value(const ExpressionBinding &value, const LoadValueBindi
       if (kind == Kind::IsNull || kind == Kind::IsNotNull) {
         OZ(ObRawExprUtils::build_is_not_null_expr(
             *params.expr_factory_, left, kind == Kind::IsNotNull, expression));
+      } else if (kind == Kind::In || kind == Kind::NotIn) {
+        OZ(lower_membership(operation, program.operands, type,
+                            *params.expr_factory_, lower_value, left, expression));
       } else if (kind == Kind::Not || kind == Kind::BitNot) {
         ObOpRawExpr *node = nullptr;
         OZ(build_unary_operation(*params.expr_factory_, type, left, node));
