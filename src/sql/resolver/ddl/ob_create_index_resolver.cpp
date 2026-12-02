@@ -51,7 +51,7 @@ struct IndexDefinitionAdapter
   int lower_name(rust::Slice<const uint8_t> input);
   IndexOptionsResult lower_columns_and_options(const peg::Node &syntax,
       rust::Slice<const IndexColumnInput> columns, bool use_hash);
-  int build(const peg::Node &syntax, const IndexBuildLayout &layout);
+  int build(const peg::Node &syntax, const IndexBuildLayout &layout, DdlParallelHint hint);
 };
 
 static ObString index_definition_text(rust::Slice<const uint8_t> text)
@@ -171,7 +171,7 @@ IndexOptionsResult IndexDefinitionAdapter::lower_columns_and_options(const peg::
   return result;
 }
 
-int IndexDefinitionAdapter::build(const peg::Node &syntax, const IndexBuildLayout &layout)
+int IndexDefinitionAdapter::build(const peg::Node &syntax, const IndexBuildLayout &layout, DdlParallelHint hint)
 {
   int ret = OB_SUCCESS;
   auto &index = stmt->get_create_index_arg();
@@ -186,8 +186,7 @@ int IndexDefinitionAdapter::build(const peg::Node &syntax, const IndexBuildLayou
     }
   }
 
-  if (OB_SUCC(ret) && OB_FAIL(resolver.resolve_hints(peg::index_hints(syntax), *stmt, *table))) {
-  }
+  OZ(resolver.apply_parallel_hint(hint, *stmt, stmt->get_index_dop()));
   if (OB_SUCC(ret) && is_vec_index(index.index_type_)) {
     int64_t pos = 0;
     char *buf = nullptr;
@@ -238,9 +237,10 @@ IndexOptionsResult lower_index_columns_and_options(IndexDefinitionAdapter &ctx, 
   return ctx.lower_columns_and_options(statement, columns, use_hash);
 }
 
-int32_t build_index_schema(IndexDefinitionAdapter &ctx, const peg::Node &statement, IndexBuildLayout layout) noexcept
+int32_t build_index_schema(IndexDefinitionAdapter &ctx, const peg::Node &statement,
+    IndexBuildLayout layout, DdlParallelHint hint) noexcept
 {
-  return ctx.build(statement, layout);
+  return ctx.build(statement, layout, hint);
 }
 } // namespace command
 

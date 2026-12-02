@@ -368,9 +368,9 @@ struct CreateTableCompileAdapter
     return resolver.deep_copy_string_in_part_expr(&statement);
   }
 
-  int hints(rust::Slice<const peg::Node> input)
+  int parallel_hint(DdlParallelHint hint)
   {
-    return resolver.resolve_hints(input, statement, statement.get_create_table_arg().schema_);
+    return resolver.apply_parallel_hint(hint, statement, statement.get_create_table_arg().schema_.get_dop());
   }
 };
 
@@ -483,9 +483,9 @@ int32_t retain_creation_partitions(CreateTableCompileAdapter &ctx) noexcept
   return ctx.retain_partitions();
 }
 
-int32_t bind_creation_hints(CreateTableCompileAdapter &ctx, rust::Slice<const peg::Node> hints) noexcept
+int32_t apply_creation_parallel_hint(CreateTableCompileAdapter &ctx, DdlParallelHint hint) noexcept
 {
-  return ctx.hints(hints);
+  return ctx.parallel_hint(hint);
 }
 } // namespace command
 

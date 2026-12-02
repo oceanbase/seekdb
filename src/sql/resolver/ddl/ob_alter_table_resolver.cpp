@@ -345,10 +345,10 @@ struct AlterTableCompileAdapter
     return ret;
   }
 
-  int hints(rust::Slice<const peg::Node> syntax)
+  int parallel_hint(DdlParallelHint hint)
   {
     const auto &schema = resolver.index_schema_ == nullptr ? *resolver.table_schema_ : *resolver.index_schema_;
-    return resolver.resolve_hints(syntax, statement, schema);
+    return resolver.apply_parallel_hint(hint, statement, schema.get_dop());
   }
 
   int finish()
@@ -425,9 +425,9 @@ int32_t pin_alteration_dependencies(AlterTableCompileAdapter &ctx) noexcept
   return ctx.pin_schema();
 }
 
-int32_t compile_alteration_hints(AlterTableCompileAdapter &ctx, rust::Slice<const peg::Node> hints) noexcept
+int32_t apply_alteration_parallel_hint(AlterTableCompileAdapter &ctx, DdlParallelHint hint) noexcept
 {
-  return ctx.hints(hints);
+  return ctx.parallel_hint(hint);
 }
 
 int32_t finish_alteration_definition(AlterTableCompileAdapter &ctx) noexcept

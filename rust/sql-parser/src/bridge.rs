@@ -2025,7 +2025,6 @@ pub(crate) mod ffi {
         fn identifier_requires_quotes(input: &[u8]) -> bool;
         fn decode_binary_literal(text: &[u8], notation: BinaryNotation) -> Vec<u8>;
         fn index_column_has_direction(node: &Node) -> bool;
-        fn index_hints(node: &Node) -> &[Node];
         fn alter_table_options(node: &Node) -> &[Node];
         fn alter_index_name(node: &Node) -> &Node;
         fn alter_index_new_name(node: &Node) -> &Node;
@@ -2725,7 +2724,7 @@ use crate::lex::{decode_binary_literal, identifier_requires_quotes};
 use crate::embedded_sql::{embedded_sql_symbols, rewrite_embedded_sql};
 
 use crate::ddl::{
-    index_column_has_direction, index_hints,
+    index_column_has_direction,
 };
 
 use crate::parameterize::{parameterize, classify_parameter_tokens, rewrite_parameter_sql, fold_parameter_in_lists, unchecked_parameter_types};

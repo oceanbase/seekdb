@@ -37,6 +37,7 @@ use crate::database_definition::{
     DatabaseEncoding, DefinitionCatalog, DefinitionError, DefinitionService, EncodingKind, EncodingLookupResult,
     EncodingOption,
 };
+use crate::ddl_parallelism::{self, ParallelHint};
 use crate::ddl_wait::{
     wait_for_task, DdlTaskId, DdlTaskObserver, TaskCompletion, UnknownStatus, WaitOutcome,
     WaitPolicy,
@@ -907,6 +908,21 @@ mod ffi {
     struct IndexOptionsResult {
         code: i32,
         form: IndexForm,
+    }
+
+    struct DdlParallelHint {
+        degree: u64,
+        has_explicit: bool,
+    }
+
+    struct DdlParallelismDegree {
+        code: i32,
+        degree: u64,
+    }
+
+    struct DdlParallelismEnabled {
+        code: i32,
+        enabled: bool,
     }
 
     struct IndexBuildLayout {
@@ -2090,6 +2106,11 @@ mod ffi {
         type ObExecContext;
 
         #[namespace = "oceanbase::sql"]
+        type ObSQLSessionInfo;
+        fn forced_ddl_parallelism(session: &ObSQLSessionInfo) -> DdlParallelismDegree;
+        fn ddl_parallelism_enabled(session: &ObSQLSessionInfo) -> DdlParallelismEnabled;
+
+        #[namespace = "oceanbase::sql"]
         type ObResolverParams;
 
         type NormalColumnAdapter;
@@ -2369,6 +2390,7 @@ mod ffi {
             ctx: Pin<&mut IndexDefinitionAdapter>,
             statement: &Node,
             layout: IndexBuildLayout,
+            hint: DdlParallelHint,
         ) -> i32;
 
         type CreateIndexAdapter;
@@ -2479,7 +2501,7 @@ mod ffi {
         fn finalize_alteration_options(ctx: Pin<&mut AlterTableCompileAdapter>)
             -> AlterOptionsFact;
         fn pin_alteration_dependencies(ctx: Pin<&mut AlterTableCompileAdapter>) -> i32;
-        fn compile_alteration_hints(ctx: Pin<&mut AlterTableCompileAdapter>, hints: &[Node])
+        fn apply_alteration_parallel_hint(ctx: Pin<&mut AlterTableCompileAdapter>, hint: DdlParallelHint)
             -> i32;
         fn finish_alteration_definition(ctx: Pin<&mut AlterTableCompileAdapter>) -> i32;
 
@@ -2568,7 +2590,7 @@ mod ffi {
         fn apply_creation_check(ctx: Pin<&mut CreateTableCompileAdapter>, expression: &Node,
             name: &[u8], generated: bool, enforced: bool) -> i32;
         fn retain_creation_partitions(ctx: Pin<&mut CreateTableCompileAdapter>) -> i32;
-        fn bind_creation_hints(ctx: Pin<&mut CreateTableCompileAdapter>, hints: &[Node]) -> i32;
+        fn apply_creation_parallel_hint(ctx: Pin<&mut CreateTableCompileAdapter>, hint: DdlParallelHint) -> i32;
 
         type CreateTableExecutionAdapter;
         fn prepare_table_write(ctx: Pin<&mut CreateTableExecutionAdapter>) -> i32;
@@ -3071,6 +3093,7 @@ mod ffi {
         ) -> i32;
 
         unsafe fn bind_partition_definition<'a>(node: &'a Node) -> BoundPartition<'a>;
+        fn effective_ddl_parallelism(hint: u64, table: u64, session: &ObSQLSessionInfo) -> DdlParallelismDegree;
         fn validate_global_index(form: IndexForm, table_partitioned: bool) -> GlobalIndexStatus;
         unsafe fn bind_foreign_key<'a>(node: &'a Node) -> BoundForeignKey<'a>;
         unsafe fn bind_check_constraint<'a>(
@@ -5243,6 +5266,26 @@ fn validate_global_index(form: ffi::IndexForm, table_partitioned: bool) -> ffi::
     }
 }
 
+impl From<ParallelHint> for ffi::DdlParallelHint {
+    fn from(hint: ParallelHint) -> Self {
+        Self { degree: hint.degree, has_explicit: hint.explicit }
+    }
+}
+
+fn effective_ddl_parallelism(hint: u64, table: u64, session: &ffi::ObSQLSessionInfo) -> ffi::DdlParallelismDegree {
+    let resolved = ddl_parallelism::effective_degree(hint, table, || {
+        let forced = ffi::forced_ddl_parallelism(session);
+        service_result(forced.code).map(|()| forced.degree)
+    }, || {
+        let enabled = ffi::ddl_parallelism_enabled(session);
+        service_result(enabled.code).map(|()| enabled.enabled)
+    });
+    match resolved {
+        Ok(degree) => ffi::DdlParallelismDegree { code: 0, degree },
+        Err(code) => ffi::DdlParallelismDegree { code, degree: 1 },
+    }
+}
+
 struct IndexDefinitionCapability<'a, 'syntax> {
     ctx: Pin<&'a mut ffi::IndexDefinitionAdapter>,
     statement: &'syntax Node,
@@ -5299,7 +5342,8 @@ impl IndexDefinitionService for IndexDefinitionCapability<'_, '_> {
         Ok(index_flavor(result.form).expect("index layout capability validates form"))
     }
 
-    fn build(&mut self, layout: IndexLayout, inherit_block_size: bool) -> Result<(), Self::Error> {
+    fn build(&mut self, layout: IndexLayout, inherit_block_size: bool, hint: ParallelHint)
+        -> Result<(), Self::Error> {
         service_result(ffi::build_index_schema(
             self.ctx.as_mut(),
             self.statement,
@@ -5310,6 +5354,7 @@ impl IndexDefinitionService for IndexDefinitionCapability<'_, '_> {
                 inherit_block_size,
                 if_not_exists: self.syntax.if_not_exists,
             },
+            hint.into(),
         ))
     }
 }
@@ -6658,8 +6703,8 @@ impl AlterDefinitionCompiler for AlterDefinitionWire<'_> {
         service_result(ffi::pin_alteration_dependencies(self.0.as_mut()))
     }
 
-    fn compile_hints(&mut self, hints: &[Node]) -> Result<(), i32> {
-        service_result(ffi::compile_alteration_hints(self.0.as_mut(), hints))
+    fn apply_parallel_hint(&mut self, hint: ParallelHint) -> Result<(), i32> {
+        service_result(ffi::apply_alteration_parallel_hint(self.0.as_mut(), hint.into()))
     }
 
     fn finish_definition(&mut self) -> Result<(), i32> {
@@ -6921,8 +6966,8 @@ impl TableDefinitionCompiler for TableDefinitionWire<'_> {
         service_result(ffi::retain_creation_partitions(self.0.as_mut()))
     }
 
-    fn bind_query_hints(&mut self, hints: &[Node]) -> Result<(), i32> {
-        service_result(ffi::bind_creation_hints(self.0.as_mut(), hints))
+    fn apply_parallel_hint(&mut self, hint: ParallelHint) -> Result<(), i32> {
+        service_result(ffi::apply_creation_parallel_hint(self.0.as_mut(), hint.into()))
     }
 }
 

@@ -28,6 +28,7 @@ mod enum_set_definition;
 pub mod configuration;
 pub mod database;
 pub mod database_definition;
+pub mod ddl_parallelism;
 pub mod ddl_wait;
 pub mod foreign_key;
 pub mod index_build;

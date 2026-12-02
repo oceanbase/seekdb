@@ -717,6 +717,13 @@ pub(crate) fn hint_aggregation_sort(hint: &Node) -> AggregationSort {
         _ => unreachable!(),
     }
 }
+impl Node {
+    pub fn explicit_parallel_hint_degree(&self) -> Option<i64> {
+        (self.kind == Kind::Parallel && hint_parallel_policy(self) == ParallelPolicy::Explicit)
+            .then(|| hint_parallel_degree(self).value as i64)
+    }
+}
+
 pub(crate) fn hint_parallel_policy(hint: &Node) -> ParallelPolicy {
     match hint.value {
         0 => ParallelPolicy::Explicit,

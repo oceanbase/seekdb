@@ -44,6 +44,7 @@ struct NormalColumnAdapter;
 struct BoundColumnGeneration;
 struct BoundDefaultValue;
 struct BoundScalarOption;
+struct DdlParallelHint;
 struct TableCompressorName;
 struct BoundJsonStorage;
 struct BoundEnumSetMember;
@@ -412,8 +413,7 @@ protected:
       ObIArray<obcall::ObCreateIndexArg> &index_arg_list,
       ObIAllocator *allocator);
 
-  int resolve_hints(rust::Slice<const peg::Node> hints, ObDDLStmt &stmt, const ObTableSchema &table_schema);
-  int calc_ddl_parallelism(const uint64_t hint_parallelism, const uint64_t table_dop, uint64_t &parallelism);
+  int apply_parallel_hint(command::DdlParallelHint hint, ObDDLStmt &stmt, uint64_t table_dop);
   int deep_copy_str(const common::ObString &src, common::ObString &dest);
   int set_vec_column_name(
       const common::ObString &column_name);

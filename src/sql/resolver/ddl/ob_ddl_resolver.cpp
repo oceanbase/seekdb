@@ -5771,57 +5771,38 @@ int ObDDLResolver::set_partition_name_in_hashset(const ObPartitionNameHashWrappe
   return ret;
 }
 
-int ObDDLResolver::calc_ddl_parallelism(const uint64_t hint_parallelism, const uint64_t table_dop, uint64_t &parallelism)
+namespace command
 {
-  int ret = OB_SUCCESS;
-  if (hint_parallelism > 1) {
-    parallelism = hint_parallelism;
-  } else {
-    uint64_t force_parallel_ddl_dop = 0;
-    bool enable_parallel_ddl = false;
-    if (OB_FAIL(session_info_->get_force_parallel_ddl_dop(force_parallel_ddl_dop))) {
-    } else {
-      if (force_parallel_ddl_dop > 1) {
-        parallelism = force_parallel_ddl_dop;
-      } else {
-        if (OB_FAIL(session_info_->get_enable_parallel_ddl(enable_parallel_ddl))) {
-        } else if (enable_parallel_ddl) {
-          parallelism = table_dop;
-        } else {
-          parallelism = 1;
-        }
-      }
-    }
-  }
-  LOG_INFO("calc ddl parallelism", K(parallelism));
-  return ret;
+DdlParallelismDegree forced_ddl_parallelism(const ObSQLSessionInfo &session) noexcept
+{
+  uint64_t degree = 0;
+  const int ret = session.get_force_parallel_ddl_dop(degree);
+  return {ret, degree};
 }
 
-int ObDDLResolver::resolve_hints(rust::Slice<const peg::Node> hints, ObDDLStmt &stmt, const ObTableSchema &table_schema)
+DdlParallelismEnabled ddl_parallelism_enabled(const ObSQLSessionInfo &session) noexcept
 {
-  int ret = OB_SUCCESS;
-  uint64_t hint_parallel = 1;
-  uint64_t parallelism = 1;
-  if (OB_NOT_NULL(session_info_)) {
-    for (size_t i = 0; i < hints.size(); ++i) {
-      const auto &hint = hints[i];
-      if (hint.kind() == peg::NodeKind::Parallel &&
-          peg::hint_parallel_policy(hint) == peg::ParallelPolicy::Explicit) {
-        const int64_t degree = peg::integer_literal_value(peg::hint_parallel_degree(hint));
-        if (degree < 1) {
-          hint_parallel = 1;
-        } else {
-          hint_parallel = degree;
-          stmt.set_has_parallel_hint(true);
-        }
-      }
-    }
+  bool enabled = false;
+  const int ret = session.get_enable_parallel_ddl(enabled);
+  return {ret, enabled};
+}
+} // namespace command
+
+int ObDDLResolver::apply_parallel_hint(command::DdlParallelHint hint, ObDDLStmt &stmt, uint64_t table_dop)
+{
+  if (OB_ISNULL(session_info_)) {
+    return OB_ERR_UNEXPECTED;
   }
-  const int64_t table_dop = stmt::T_CREATE_INDEX == stmt.get_cmd_type()
-      ? static_cast<ObCreateIndexStmt &>(stmt).get_index_dop() : table_schema.get_dop();
-  OZ(calc_ddl_parallelism(hint_parallel, table_dop, parallelism));
-  if (OB_SUCC(ret)) { stmt.set_parallelism(parallelism); }
-  return ret;
+  if (hint.has_explicit) {
+    stmt.set_has_parallel_hint(true);
+  }
+  const auto resolved = command::effective_ddl_parallelism(hint.degree, table_dop, *session_info_);
+  const uint64_t parallelism = resolved.degree;
+  LOG_INFO("calc ddl parallelism", K(parallelism));
+  if (OB_SUCCESS == resolved.code) {
+    stmt.set_parallelism(parallelism);
+  }
+  return resolved.code;
 }
 
 int ObDDLResolver::deep_copy_string_in_part_expr(ObPartitionedStmt* stmt)

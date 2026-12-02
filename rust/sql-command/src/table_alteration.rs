@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::ddl_parallelism::ParallelHint;
 use crate::table_copy::TableName;
 use sql_parser::{Node, NodeKind, TableNameSyntax};
 
@@ -284,7 +285,7 @@ pub trait AlterDefinitionCompiler {
     fn use_inplace_algorithm(&mut self);
     fn finalize_table_options(&mut self) -> Result<bool, Self::Error>;
     fn pin_schema_dependencies(&mut self) -> Result<(), Self::Error>;
-    fn compile_hints(&mut self, hints: &[Node]) -> Result<(), Self::Error>;
+    fn apply_parallel_hint(&mut self, hint: ParallelHint) -> Result<(), Self::Error>;
     fn finish_definition(&mut self) -> Result<(), Self::Error>;
 }
 
@@ -406,7 +407,7 @@ impl TableAlteration {
             return Err(RenameToMockParentWithOtherActions);
         }
         compiler.pin_schema_dependencies().map_err(Compiler)?;
-        compiler.compile_hints(syntax.hints).map_err(Compiler)?;
+        compiler.apply_parallel_hint(ParallelHint::bind(syntax.hints)).map_err(Compiler)?;
         compiler.finish_definition().map_err(Compiler)?;
         let exchange_partition = syntax
             .actions

@@ -14,6 +14,7 @@
 
 use crate::check_constraint::{CheckConstraint, CheckError};
 use crate::database_definition::{DatabaseEncoding, EncodingKind, EncodingLookupResult, EncodingOption};
+use crate::ddl_parallelism::ParallelHint;
 use crate::foreign_key::ForeignKeyDeclaration;
 use crate::index_definition::{TableIndex, TableIndexError};
 use crate::partition_definition::PartitionDefinition;
@@ -145,7 +146,7 @@ pub(crate) trait TableDefinitionCompiler {
     fn generate_check_name(&mut self) -> Result<Box<[u8]>, Self::Error>;
     fn apply_check(&mut self, check: &CheckConstraint<'_>) -> Result<(), Self::Error>;
     fn retain_partition_expressions(&mut self) -> Result<(), Self::Error>;
-    fn bind_query_hints(&mut self, hints: &[Node]) -> Result<(), Self::Error>;
+    fn apply_parallel_hint(&mut self, hint: ParallelHint) -> Result<(), Self::Error>;
 }
 
 fn table_encoding<C: TableDefinitionCompiler>(
@@ -320,7 +321,7 @@ impl TableCreation {
         }
         compiler.retain_partition_expressions().map_err(Compiler)?;
         if insert.is_some() {
-            compiler.bind_query_hints(syntax.hints).map_err(Compiler)?;
+            compiler.apply_parallel_hint(ParallelHint::bind(syntax.hints)).map_err(Compiler)?;
         }
         Ok(Some(Self {
             name: target.name,

@@ -1017,6 +1017,7 @@ pub struct CreateIndexSyntax<'a> {
     pub method: IndexMethod,
     pub if_not_exists: bool,
     pub partition: Option<&'a Node>,
+    pub hints: &'a [Node],
     options: &'a [Node],
     columns: &'a [Node],
 }
@@ -1120,6 +1121,7 @@ impl Node {
             method: definition.method,
             if_not_exists: definition.if_not_exists,
             partition: definition.has_partition.then(|| index_definition_partition(self)),
+            hints: list(self, Kind::Hints),
             options: definition.options,
             columns: definition.columns,
         })
@@ -1505,7 +1507,4 @@ pub(crate) fn primary_key_has_comment(node: &Node) -> bool {
 }
 pub(crate) fn primary_key_comment(node: &Node) -> &Node {
     &node.children[2]
-}
-pub(crate) fn index_hints(node: &Node) -> &[Node] {
-    list(node, Kind::Hints)
 }

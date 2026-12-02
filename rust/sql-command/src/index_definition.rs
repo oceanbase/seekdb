@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::ddl_parallelism::ParallelHint;
 use sql_parser::{CreateIndexSyntax, IndexColumnSyntax, IndexKind, Node, TableIndexSource, TableIndexSyntax};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -117,7 +118,8 @@ pub trait IndexDefinitionService {
     fn qualifier_matches(&mut self, qualifier: &[u8]) -> Result<bool, Self::Error>;
     fn name(&mut self, name: &[u8]) -> Result<(), Self::Error>;
     fn columns_and_options(&mut self) -> Result<IndexFlavor, Self::Error>;
-    fn build(&mut self, layout: IndexLayout, inherit_block_size: bool) -> Result<(), Self::Error>;
+    fn build(&mut self, layout: IndexLayout, inherit_block_size: bool, hint: ParallelHint)
+        -> Result<(), Self::Error>;
 }
 
 pub struct CreateIndexCommand {
@@ -164,7 +166,7 @@ pub fn bind_create_index<S: IndexDefinitionService>(
         explicit_placement: placement != IndexPlacement::Default,
     };
     service
-        .build(layout, !syntax.has_block_size())
+        .build(layout, !syntax.has_block_size(), ParallelHint::bind(syntax.hints))
         .map_err(Semantic)?;
     Ok(CreateIndexCommand {
         target,
