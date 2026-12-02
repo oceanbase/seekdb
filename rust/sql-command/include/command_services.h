@@ -381,6 +381,22 @@ CreationUserColumn creation_user_column(const CreateTableElementWriter &writer) 
 int32_t apply_creation_table_primary(CreateTableElementWriter &writer, size_t slot, bool heap) noexcept;
 void finalize_creation_column_ids(CreateTableElementWriter &writer, bool has_auto_increment, uint64_t auto_increment) noexcept;
 int32_t bind_creation_query(CreateTableCompileAdapter &ctx, const peg::Node &query, bool specified_columns) noexcept;
+struct CreateTableProjectionWriter;
+struct ProjectionFact;
+struct ProjectionSourceDefault;
+struct ProjectionTarget;
+struct ProjectionNullability;
+struct ProjectionEdit;
+struct ProjectionAccuracy;
+enum class ProjectionDefault : uint8_t;
+ProjectionFact read_projection(CreateTableProjectionWriter &writer, size_t slot) noexcept;
+ProjectionSourceDefault read_projection_source_default(CreateTableProjectionWriter &writer) noexcept;
+int32_t apply_projection_default(CreateTableProjectionWriter &writer, ProjectionDefault value) noexcept;
+int32_t apply_projection_type(CreateTableProjectionWriter &writer, bool null_as_binary,
+    const ProjectionAccuracy &accuracy) noexcept;
+ProjectionTarget read_projection_target(CreateTableProjectionWriter &writer) noexcept;
+ProjectionNullability read_projection_nullability(const CreateTableProjectionWriter &writer, bool top_scope) noexcept;
+int32_t publish_projection(CreateTableProjectionWriter &writer, const ProjectionEdit &edit) noexcept;
 int32_t apply_creation_partition(CreateTableCompileAdapter &ctx, const BoundPartition &partition) noexcept;
 int32_t complete_creation_schema(CreateTableCompileAdapter &ctx, bool if_not_exists) noexcept;
 struct CreationIndex;

@@ -1128,6 +1128,93 @@ mod ffi {
         index: usize,
     }
 
+    enum ProjectionSource {
+        None,
+        BaseTable,
+        OtherTable,
+    }
+
+    enum ProjectionWindow {
+        Other,
+        Rank,
+        Distribution,
+    }
+
+    struct ProjectionAccuracy {
+        decimal: bool,
+        precision: i16,
+        scale: i16,
+    }
+
+    struct ProjectionFact {
+        code: i32,
+        source: ProjectionSource,
+        static_scalar: bool,
+        zero_eligible: bool,
+        null_type: bool,
+        restore_sequence: bool,
+        window: ProjectionWindow,
+        accuracy: ProjectionAccuracy,
+    }
+
+    struct ProjectionSourceDefault {
+        code: i32,
+        available: bool,
+        generated: bool,
+        non_null: bool,
+    }
+
+    enum ProjectionDefault {
+        Preserve,
+        Source,
+        SignedZero,
+        UnsignedZero,
+        DoubleZero,
+    }
+
+    struct ProjectionTarget {
+        code: i32,
+        existing: bool,
+        columns: usize,
+        explicit_nullability: bool,
+        check_width: bool,
+        text_width: bool,
+        geometry_reference: bool,
+        hex: bool,
+    }
+
+    struct ProjectionNullability {
+        code: i32,
+        not_null: bool,
+    }
+
+    enum ProjectionPlacement {
+        Append,
+        KeepPosition,
+        MoveToEnd,
+    }
+
+    enum ProjectionWidth {
+        Unchecked,
+        String,
+        Text,
+    }
+
+    enum ProjectionStorage {
+        Preserve,
+        CopySrs,
+        HexAsVarchar,
+    }
+
+    struct ProjectionEdit {
+        placement: ProjectionPlacement,
+        set_nullability: bool,
+        nullable: bool,
+        default_value: ProjectionDefault,
+        width: ProjectionWidth,
+        storage: ProjectionStorage,
+    }
+
     struct CreationPrimaryKey<'a> {
         columns: Vec<IndexColumnName<'a>>,
         hash: bool,
@@ -2925,6 +3012,15 @@ mod ffi {
             query: &Node,
             specified_columns: bool,
         ) -> i32;
+        type CreateTableProjectionWriter;
+        fn read_projection(writer: Pin<&mut CreateTableProjectionWriter>, slot: usize) -> ProjectionFact;
+        fn read_projection_source_default(writer: Pin<&mut CreateTableProjectionWriter>) -> ProjectionSourceDefault;
+        fn apply_projection_default(writer: Pin<&mut CreateTableProjectionWriter>, value: ProjectionDefault) -> i32;
+        fn apply_projection_type(writer: Pin<&mut CreateTableProjectionWriter>, null_as_binary: bool,
+            accuracy: &ProjectionAccuracy) -> i32;
+        fn read_projection_target(writer: Pin<&mut CreateTableProjectionWriter>) -> ProjectionTarget;
+        fn read_projection_nullability(writer: &CreateTableProjectionWriter, top_scope: bool) -> ProjectionNullability;
+        fn publish_projection(writer: Pin<&mut CreateTableProjectionWriter>, edit: &ProjectionEdit) -> i32;
         fn apply_creation_partition(ctx: Pin<&mut CreateTableCompileAdapter>, partition: &BoundPartition<'_>) -> i32;
         fn complete_creation_schema(
             ctx: Pin<&mut CreateTableCompileAdapter>,
@@ -3490,6 +3586,7 @@ mod ffi {
             names: &[CreationProjectionName<'_>],
             max_length: usize,
         ) -> CreationProjectionNameCheck;
+        fn apply_creation_projections(writer: Pin<&mut CreateTableProjectionWriter>, count: usize) -> i32;
         type TableElementOrder;
         fn apply_creation_element_order(
             writer: Pin<&mut CreateTableElementWriter>,
@@ -8962,6 +9059,16 @@ fn validate_creation_projection_names(
         Err((index, error)) => (index, creation_column_status(error)),
     };
     ffi::CreationProjectionNameCheck { status, index }
+}
+
+#[path = "table_projection.rs"]
+mod table_projection;
+
+fn apply_creation_projections(
+    writer: Pin<&mut ffi::CreateTableProjectionWriter>,
+    count: usize,
+) -> i32 {
+    table_projection::apply(writer, count).err().unwrap_or(0)
 }
 
 impl TableCreationBinding {

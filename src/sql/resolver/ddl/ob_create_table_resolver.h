@@ -32,6 +32,7 @@ namespace sql
 namespace command {
 struct CreateTableCompileAdapter;
 struct CreateTableElementWriter;
+struct CreateTableProjectionWriter;
 struct CreationIndex;
 struct IndexColumnName;
 struct CreationPrimaryKey;
@@ -62,15 +63,10 @@ public:
   virtual ~ObCreateTableResolver();
 
   int resolve(const peg::Node &parse_tree);
-  static int set_nullable_for_cta_column(ObSelectStmt *select_stmt,
-                                  share::schema::ObColumnSchemaV2& column,
-                                  const ObRawExpr *expr,
-                                  const ObString &table_name,
-                                  common::ObIAllocator &allocator,
-                                  ObStmt *stmt);
 private:
   friend struct command::CreateTableCompileAdapter;
   friend struct command::CreateTableElementWriter;
+  friend struct command::CreateTableProjectionWriter;
 
   // types and constants
 private:
@@ -85,7 +81,7 @@ private:
   int apply_table_primary_key(const command::CreationPrimaryKey &key, common::ObArray<ObColumnResolveStat> &stats);
   int apply_table_element_plan(
       const command::CreationElementPlan &plan, const command::TableElementOrder &order, rust::Vec<size_t> &indexes);
-  int resolve_table_elements_from_select(const peg::Node &query, bool specified_columns);
+  int bind_ctas_query(const peg::Node &query, bool specified_columns);
 
   //index
   int add_sort_column(const obcall::ObColumnSortItem &sort_column);
