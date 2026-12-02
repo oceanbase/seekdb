@@ -32,15 +32,15 @@ class ObMallocAllocator
     : public common::ObIAllocator
 {
 public:
-  static constexpr int64_t PAGE_ALIGNMENT = 16;
+  static constexpr int64_t ALIGNED_ALLOC_ALIGNMENT = 16;
 
   ObMallocAllocator();
   virtual ~ObMallocAllocator();
 
   void *alloc(const int64_t size);
   void *alloc(const int64_t size, const ObMemAttr &attr);
-  // Returns a PAGE_ALIGNMENT-aligned page that can be released with free().
-  void *alloc_page(const int64_t size, const ObMemAttr &attr);
+  // Returns a 16-byte-aligned allocation that can be released with free().
+  void *alloc_aligned_16(const int64_t size, const ObMemAttr &attr);
   void *realloc(const void *ptr, const int64_t size, const ObMemAttr &attr);
   void free(void *ptr);
 

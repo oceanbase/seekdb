@@ -45,21 +45,21 @@ void *ObMallocAllocator::alloc(const int64_t size,
   return size > 0 ? realloc(NULL, size, attr) : NULL;
 }
 
-void *ObMallocAllocator::alloc_page(const int64_t size, const ObMemAttr &attr)
+void *ObMallocAllocator::alloc_aligned_16(const int64_t size, const ObMemAttr &attr)
 {
   if (size <= 0 || static_cast<uint64_t>(size) > SIZE_MAX) {
     return nullptr;
   }
 #if defined(OB_HAVE_BUNDLED_JEMALLOC) && !defined(OB_USE_ASAN)
   UNUSED(attr);
-  return jemalloc_memalign(PAGE_ALIGNMENT, static_cast<size_t>(size));
+  return jemalloc_memalign(ALIGNED_ALLOC_ALIGNMENT, static_cast<size_t>(size));
 #elif defined(_WIN64)
-  // The Windows x64 CRT already provides this alignment for page-sized allocations.
+  // The Windows x64 CRT already provides 16-byte alignment.
   return alloc(size, attr);
 #else
   UNUSED(attr);
   void *ptr = nullptr;
-  return 0 == ::posix_memalign(&ptr, PAGE_ALIGNMENT, static_cast<size_t>(size)) ? ptr : nullptr;
+  return 0 == ::posix_memalign(&ptr, ALIGNED_ALLOC_ALIGNMENT, static_cast<size_t>(size)) ? ptr : nullptr;
 #endif
 }
 
