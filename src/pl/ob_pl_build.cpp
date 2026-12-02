@@ -498,7 +498,8 @@ int ObPLBuilder::compile(
   }
 
   // Step 3: Resolver for bodies outside the Rust compiler's coverage.
-  if (OB_SUCC(ret) && !native_body) {
+  const bool resolve_legacy_body = OB_SUCC(ret) && !native_body;
+  if (resolve_legacy_body) {
     bool is_prepare_protocol = false;
     ObPLResolver resolver(allocator_, session_info_, schema_guard_, package_guard_, sql_proxy_,
                           &plan_cache_, pl_sql_runtime_, pl_engine_, srs_provider_, lob_read_service_,
@@ -507,6 +508,9 @@ int ObPLBuilder::compile(
     OZ (resolver.init(func_ast));
     OZ (resolver.init_default_exprs(func_ast, routine.get_routine_params()));
     OZ (resolver.resolve_root(syntax, func_ast));
+  }
+  // CALL association errors use the resolver-stage diagnostics on either path.
+  if (resolve_legacy_body || (native_body && ret == OB_ERR_POSITIONAL_FOLLOW_NAME)) {
     ObErrorInfo error_info;
     
     if (OB_SUCC(ret)) {

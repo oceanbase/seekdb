@@ -489,38 +489,48 @@ fn procedure_call_binds_inputs_and_writes_aliased_outputs_in_order() {
     use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
     use sql_scalar::{IntegerType, IntegerWidth, SqlType};
 
-    let source = b"BEGIN SET result=40; CALL number_step(3,result,result); END";
-    let parsed = parse(
-        source, SqlMode::default(), ParseMode::Routine, StackBounds { low: 0, high: usize::MAX },
-    ).unwrap();
     let ty = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
     let procedure = ProcedureVersion { id: 14, version: 51 };
     let lookup = |_: &sql_parser::Node| ProcedureLookup::Found {
         procedure,
-        parameters: [ProcedureMode::In, ProcedureMode::InOut, ProcedureMode::Out].into_iter()
-            .map(|mode| ProcedureParameter { mode, ty }).collect(),
+        parameters: [
+            (b"amount".as_slice(), ProcedureMode::In),
+            (b"current", ProcedureMode::InOut),
+            (b"next", ProcedureMode::Out),
+        ].into_iter().map(|(name, mode)| ProcedureParameter { name: name.to_vec(), mode, ty }).collect(),
     };
     let options = CompileOptions { procedure_lookup: &lookup, ..COMPILE_OPTIONS };
     let parameters = [Parameter { name: b"result", ty, output: true }];
-    let body = compile_routine(parsed.root(), source, &parameters, None, options).unwrap().unwrap();
-    let [call] = body.sql_commands.as_slice() else {
-        panic!("expected one procedure call");
-    };
-    assert!(matches!(&call.kind, CommandKind::Call(ProcedureCall::Invoke {
-        procedure: target, output_arguments,
-    }) if *target == procedure && output_arguments == &[1, 2]));
-    let mut runtime = Runtime::default();
-    let frame = runtime.enter(Arc::new(body.program.unwrap()), vec![]).unwrap();
-    let Event::Sql(request) = runtime.step(frame, 100).unwrap() else {
-        panic!("expected a procedure call request");
-    };
-    assert_eq!(request.bindings, [Value::Signed(3), Value::Signed(40), Value::Null]);
-    runtime.resume(request.id, SqlReply::Values(vec![Value::Signed(43), Value::Signed(44)]),
-        crate::WarningWindow::default()).unwrap();
-    let Event::Complete(Ok(completed)) = runtime.step(frame, 100).unwrap() else {
-        panic!("expected the procedure output");
-    };
-    assert_eq!(completed.outputs, [Value::Signed(44)]);
+    for arguments in [
+        "3,result,result",
+        "next=>result,amount=>3,CURRENT=>result",
+        "3,next=>result,current=>result",
+    ] {
+        let sql = format!("BEGIN SET result=40; CALL number_step({arguments}); END");
+        let source = sql.as_bytes();
+        let parsed = parse(
+            source, SqlMode::default(), ParseMode::Routine, StackBounds { low: 0, high: usize::MAX },
+        ).unwrap();
+        let body = compile_routine(parsed.root(), source, &parameters, None, options).unwrap().unwrap();
+        let [call] = body.sql_commands.as_slice() else {
+            panic!("expected one procedure call");
+        };
+        assert!(matches!(&call.kind, CommandKind::Call(ProcedureCall::Invoke {
+            procedure: target, output_arguments,
+        }) if *target == procedure && output_arguments == &[1, 2]));
+        let mut runtime = Runtime::default();
+        let frame = runtime.enter(Arc::new(body.program.unwrap()), vec![]).unwrap();
+        let Event::Sql(request) = runtime.step(frame, 100).unwrap() else {
+            panic!("expected a procedure call request");
+        };
+        assert_eq!(request.bindings, [Value::Signed(3), Value::Signed(40), Value::Null]);
+        runtime.resume(request.id, SqlReply::Values(vec![Value::Signed(43), Value::Signed(44)]),
+            crate::WarningWindow::default()).unwrap();
+        let Event::Complete(Ok(completed)) = runtime.step(frame, 100).unwrap() else {
+            panic!("expected the procedure output");
+        };
+        assert_eq!(completed.outputs, [Value::Signed(44)]);
+    }
 }
 
 #[test]

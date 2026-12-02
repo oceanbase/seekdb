@@ -87,6 +87,7 @@ mod ffi {
         DuplicateLabel,
         UnknownTarget,
         UnknownSource,
+        PositionalAfterNamed,
         RestrictedAutocommit,
         ReturnOutsideFunction,
         NestedRoutineDefinition,
@@ -162,6 +163,7 @@ mod ffi {
     }
 
     struct ProcedureParameter {
+        name: Vec<u8>,
         mode: ProcedureMode,
         ty: RoutineType,
     }
@@ -201,6 +203,7 @@ mod ffi {
     struct BodyCompilation {
         status: BodyStatus,
         first_use_error: FirstUseError,
+        error_offset: usize,
         name: Vec<u8>,
         precision: u64,
         scale: u64,
@@ -1190,6 +1193,7 @@ fn compile_body(
     let mut result = ffi::BodyCompilation {
         status: BodyStatus::Unsupported,
         first_use_error: ffi::FirstUseError::None,
+        error_offset: 0,
         name: Vec::new(),
         precision: 0,
         scale: 0,
@@ -1234,7 +1238,11 @@ fn compile_body(
                 ffi::ProcedureMode::InOut => ProcedureMode::InOut,
                 _ => return None,
             };
-            Some(ProcedureParameter { mode, ty: decode_routine_type(&parameter.ty, calendar_dates)? })
+            Some(ProcedureParameter {
+                name: parameter.name,
+                mode,
+                ty: decode_routine_type(&parameter.ty, calendar_dates)?,
+            })
         }).collect::<Option<Vec<_>>>();
         match parameters {
             Some(parameters) => ProcedureLookup::Found {
@@ -1402,6 +1410,10 @@ fn compile_body(
         Err(CompileError::UnknownSource(name)) => {
             result.name = name;
             BodyStatus::UnknownSource
+        }
+        Err(CompileError::PositionalAfterNamed { offset }) => {
+            result.error_offset = offset;
+            BodyStatus::PositionalAfterNamed
         }
         Err(CompileError::RestrictedAutocommit) => BodyStatus::RestrictedAutocommit,
         Err(CompileError::InvalidProgram) => BodyStatus::InvalidProgram,

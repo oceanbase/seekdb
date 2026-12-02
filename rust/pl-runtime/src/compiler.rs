@@ -23,8 +23,8 @@ use sql_parser::{
     expression::{
         between_lower, between_upper, case_arms, case_condition, case_else, case_has_else,
         case_has_operand, case_operand, case_result, is_test, membership_expressions,
-        membership_source, parenthesized_expression, predicate_negated, predicate_subject,
-        type_syntax, variable_name,
+        membership_source, named_argument_name, named_argument_value, parenthesized_expression,
+        predicate_negated, predicate_subject, type_syntax, variable_name,
     },
     is_supported_cursor_query,
     query::{assignment_target, assignment_value, name_is_wildcard, name_parts},
@@ -99,6 +99,7 @@ pub enum CompileError {
     DuplicateLabel,
     UnknownTarget(Vec<u8>),
     UnknownSource(Vec<u8>),
+    PositionalAfterNamed { offset: usize },
     RestrictedAutocommit,
     ReturnOutsideFunction,
     NestedRoutineDefinition,
@@ -147,6 +148,7 @@ pub enum ProcedureMode {
 }
 
 pub struct ProcedureParameter {
+    pub name: Vec<u8>,
     pub mode: ProcedureMode,
     pub ty: SqlType,
 }
@@ -630,13 +632,68 @@ impl<'a> CaseStatement<'a> {
     }
 }
 
+struct CallArgument<'a> {
+    name: Option<&'a [u8]>,
+    input: Input<'a>,
+}
+
+impl<'a> CallArgument<'a> {
+    fn decode(argument: &'a Node) -> Option<Self> {
+        if argument.kind() == NodeKind::PlNamedArgument {
+            Some(Self {
+                name: Some(identifier(named_argument_name(argument))?),
+                input: Input::decode(named_argument_value(argument))?,
+            })
+        } else {
+            Some(Self { name: None, input: Input::decode(argument)? })
+        }
+    }
+}
+
+enum CallAssociation {
+    Matched(Vec<usize>),
+    WrongArity,
+    PositionalAfterNamed,
+}
+
+fn associate_call_arguments(
+    arguments: &[CallArgument<'_>],
+    parameters: &[ProcedureParameter],
+) -> CallAssociation {
+    if arguments.len() > parameters.len() {
+        return CallAssociation::WrongArity;
+    }
+    let mut actual_by_formal = vec![None; parameters.len()];
+    let mut seen_named = false;
+    for (actual, argument) in arguments.iter().enumerate() {
+        let formal = if let Some(name) = argument.name {
+            seen_named = true;
+            let Some(index) = parameters.iter().position(|parameter| parameter.name.eq_ignore_ascii_case(name)) else {
+                return CallAssociation::WrongArity;
+            };
+            index
+        } else if seen_named {
+            return CallAssociation::PositionalAfterNamed;
+        } else {
+            actual
+        };
+        if actual_by_formal[formal].replace(actual).is_some() {
+            return CallAssociation::WrongArity;
+        }
+    }
+    match actual_by_formal.into_iter().collect::<Option<Vec<_>>>() {
+        Some(actuals) => CallAssociation::Matched(actuals),
+        None => CallAssociation::WrongArity,
+    }
+}
+
 enum Statement<'a> {
     Block {
         label: Option<Label<'a>>,
         block: Block<'a>,
     },
     Set(Vec<Assignment<'a>>),
-    Call(&'a Node, Vec<Input<'a>>),
+    Call(&'a Node, Vec<CallArgument<'a>>),
     Return(Input<'a>),
     Signal(SignalStatement<'a>),
     Case(CaseStatement<'a>),
@@ -787,7 +844,7 @@ impl<'a> Statement<'a> {
             }
             NodeKind::PlCall => Some(Self::Call(
                 statement,
-                routine_call_arguments(statement).iter().map(Input::decode).collect::<Option<_>>()?,
+                routine_call_arguments(statement).iter().map(CallArgument::decode).collect::<Option<_>>()?,
             )),
             NodeKind::PlOpen | NodeKind::PlFetch | NodeKind::PlClose => {
                 let (action, targets) = match statement.kind() {
@@ -3380,56 +3437,59 @@ impl<'a> Binder<'a> {
         .ok_or(CompileError::Unsupported)
     }
 
-    fn bind_call(&mut self, statement: &'a Node, arguments: &[Input<'a>]) -> Result<(), CompileError> {
+    fn bind_call(&mut self, statement: &'a Node, arguments: &[CallArgument<'a>]) -> Result<(), CompileError> {
         let lookup = (self.options.procedure_lookup)(statement);
         if matches!(lookup, ProcedureLookup::Unsupported) {
             return Err(CompileError::Unsupported);
         }
-        let mut inputs = arguments.iter().map(|input| self.scalar_argument_type(input))
+        let actual_types = arguments.iter().map(|argument| self.scalar_argument_type(&argument.input))
             .collect::<Result<Vec<_>, _>>()?;
+        let mut inputs = Vec::new();
         let mut bindings = Vec::new();
         let mut destinations = Vec::new();
         let mut outputs = Vec::new();
         let call = match lookup {
             ProcedureLookup::Unsupported => unreachable!(),
             ProcedureLookup::Missing => ProcedureCall::Missing,
-            ProcedureLookup::Found { procedure, parameters } if parameters.len() != arguments.len() => {
-                if parameters.is_empty() {
-                    return Err(CompileError::Unsupported);
-                }
-                ProcedureCall::WrongArity(procedure)
-            }
             ProcedureLookup::Found { procedure, parameters } => {
-                let mut output_arguments = Vec::new();
-                let mut clear_diagnostics = false;
-                for (index, (argument, formal)) in arguments.iter().zip(parameters).enumerate() {
-                    if formal.mode != ProcedureMode::In {
-                        let Input::Variable(name) = argument else {
-                            return Err(CompileError::Unsupported);
-                        };
-                        let local = self.lookup(name).ok_or(CompileError::InvalidProgram)?;
-                        output_arguments.push(index);
-                        destinations.push(local.slot);
-                        outputs.push(local.ty);
+                match associate_call_arguments(arguments, &parameters) {
+                    CallAssociation::WrongArity => ProcedureCall::WrongArity(procedure),
+                    CallAssociation::PositionalAfterNamed => {
+                        return Err(CompileError::PositionalAfterNamed { offset: statement.span().start });
                     }
-                    if formal.mode == ProcedureMode::Out {
-                        inputs[index] = formal.ty;
-                        bindings.push(self.emit_expression(Expr::Constant(Value::Null)));
-                    } else {
-                        clear_diagnostics |= !matches!(argument,
-                            Input::Variable(_) | Input::Literal(_) | Input::Integer(_) | Input::String(..));
-                        bindings.push(self.bind_input(argument, Some(inputs[index]))?);
+                    CallAssociation::Matched(actuals) => {
+                        let mut output_arguments = Vec::new();
+                        let mut clear_diagnostics = false;
+                        for (index, (actual, formal)) in actuals.into_iter().zip(parameters).enumerate() {
+                            let argument = &arguments[actual].input;
+                            if formal.mode != ProcedureMode::In {
+                                let Input::Variable(name) = argument else {
+                                    return Err(CompileError::Unsupported);
+                                };
+                                let local = self.lookup(name).ok_or(CompileError::InvalidProgram)?;
+                                output_arguments.push(index);
+                                destinations.push(local.slot);
+                                outputs.push(local.ty);
+                            }
+                            if formal.mode == ProcedureMode::Out {
+                                inputs.push(formal.ty);
+                                bindings.push(self.emit_expression(Expr::Constant(Value::Null)));
+                            } else {
+                                let ty = actual_types[actual];
+                                inputs.push(ty);
+                                clear_diagnostics |= !matches!(argument,
+                                    Input::Variable(_) | Input::Literal(_) | Input::Integer(_) | Input::String(..));
+                                bindings.push(self.bind_input(argument, Some(ty))?);
+                            }
+                        }
+                        if clear_diagnostics {
+                            self.instructions.push(Instruction::ClearDiagnostics);
+                        }
+                        ProcedureCall::Invoke { procedure, output_arguments }
                     }
                 }
-                if clear_diagnostics {
-                    self.instructions.push(Instruction::ClearDiagnostics);
-                }
-                ProcedureCall::Invoke { procedure, output_arguments }
             }
         };
-        if bindings.is_empty() {
-            inputs.clear();
-        }
         let command = self.add_sql(BoundSql {
             kind: CommandKind::Call(call), route_position: None, sql: Vec::new(), inputs, outputs,
         })?;
