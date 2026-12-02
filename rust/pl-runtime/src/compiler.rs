@@ -18,9 +18,12 @@ use crate::{
 };
 use sql_decimal::{Decimal, DecimalType, DeclarationError};
 use sql_parser::{
+    BinaryOperator, EmbeddedSql, IntegerDeclaration, IntegerDeclarationError, LiteralKind,
+    MembershipSource, Node, NodeKind, SqlSymbolBinding, TypeName, UnaryOperator,
     bind_integer_declaration, embedded_sql_symbols,
     expression::{
-        is_test, parenthesized_expression, predicate_negated, predicate_subject, type_syntax,
+        between_lower, between_upper, is_test, membership_expressions, membership_source,
+        parenthesized_expression, predicate_negated, predicate_subject, type_syntax,
     },
     is_supported_cursor_query,
     query::{assignment_target, assignment_value, name_is_wildcard, name_parts},
@@ -35,9 +38,7 @@ use sql_parser::{
         return_expression, routine_body, routine_sql_statement, signal_condition,
         signal_has_condition, signal_item_expression, signal_item_name, signal_items,
     },
-    routine_sql_targets, setting_assignments, BinaryOperator, EmbeddedSql, IntegerDeclaration,
-    IntegerDeclarationError, LiteralKind, Node, NodeKind, SqlSymbolBinding, TypeName,
-    UnaryOperator,
+    routine_sql_targets, setting_assignments,
 };
 use sql_scalar::{
     BinaryOp, Comparison, IntegerType, IntegerWidth, Node as Expr, NodeId, OverflowPolicy,
@@ -112,6 +113,7 @@ enum Input<'a> {
     Literal(Value),
     Integer(i128),
     Arithmetic(BinaryOp, Box<[Input<'a>; 2]>),
+    Predicate(Box<Predicate<'a>>),
 }
 
 enum LogicalOperator {
@@ -121,13 +123,21 @@ enum LogicalOperator {
 }
 
 enum Predicate<'a> {
-    Truth(Input<'a>),
     Compare(Comparison, Input<'a>, Input<'a>),
-    Logical(LogicalOperator, Box<[Predicate<'a>; 2]>),
-    Not(Box<Predicate<'a>>),
+    Logical(LogicalOperator, [Input<'a>; 2]),
+    Not(Input<'a>),
     Is {
-        subject: Box<Predicate<'a>>,
+        subject: Input<'a>,
         expected: Truth,
+        negated: bool,
+    },
+    Between {
+        operands: [Input<'a>; 3],
+        negated: bool,
+    },
+    In {
+        subject: Input<'a>,
+        members: Vec<Input<'a>>,
         negated: bool,
     },
 }
@@ -210,13 +220,13 @@ struct Label<'a> {
 
 enum LoopCondition<'a> {
     Always,
-    While(Predicate<'a>),
-    Until(Predicate<'a>),
+    While(Input<'a>),
+    Until(Input<'a>),
 }
 
 enum CaseTest<'a> {
     Equal(Input<'a>),
-    Predicate(Predicate<'a>),
+    Predicate(Input<'a>),
 }
 
 struct CaseStatement<'a> {
@@ -240,7 +250,7 @@ impl<'a> CaseStatement<'a> {
                 let test = if selector.is_some() {
                     CaseTest::Equal(Input::decode(condition)?)
                 } else {
-                    CaseTest::Predicate(Predicate::decode(condition)?)
+                    CaseTest::Predicate(Input::decode(condition)?)
                 };
                 Some((test, Statement::decode_list(control_body(arm), depth)?))
             })
@@ -277,7 +287,7 @@ enum Statement<'a> {
         targets: Vec<&'a [u8]>,
     },
     If {
-        condition: Predicate<'a>,
+        condition: Input<'a>,
         body: Vec<Statement<'a>>,
         alternative: Vec<Statement<'a>>,
     },
@@ -411,7 +421,7 @@ impl<'a> Statement<'a> {
                     Vec::new()
                 };
                 Some(Self::If {
-                    condition: Predicate::decode(control_condition(statement))?,
+                    condition: Input::decode(control_condition(statement))?,
                     body: Self::decode_list(control_body(statement), depth + 1)?,
                     alternative,
                 })
@@ -419,10 +429,10 @@ impl<'a> Statement<'a> {
             NodeKind::PlWhile | NodeKind::PlLoop | NodeKind::PlRepeat => {
                 let condition = match statement.kind() {
                     NodeKind::PlWhile => {
-                        LoopCondition::While(Predicate::decode(control_condition(statement))?)
+                        LoopCondition::While(Input::decode(control_condition(statement))?)
                     }
                     NodeKind::PlRepeat => {
-                        LoopCondition::Until(Predicate::decode(control_condition(statement))?)
+                        LoopCondition::Until(Input::decode(control_condition(statement))?)
                     }
                     _ => LoopCondition::Always,
                 };
@@ -505,6 +515,9 @@ impl<'a> Input<'a> {
             return None;
         }
         let node = strip_parentheses(node);
+        if let Some(predicate) = Predicate::decode(node, depth + 1) {
+            return Some(Self::Predicate(Box::new(predicate)));
+        }
         if let Some(binary) = node.as_binary() {
             let operation = match binary.operator() {
                 BinaryOperator::Add => BinaryOp::AddSigned,
@@ -553,40 +566,52 @@ impl<'a> Input<'a> {
 }
 
 impl<'a> Predicate<'a> {
-    fn decode(node: &'a Node) -> Option<Self> {
-        Self::decode_at(node, 0)
-    }
-
-    fn decode_at(node: &'a Node, depth: usize) -> Option<Self> {
-        if depth >= MAX_SCALAR_SOURCE_DEPTH {
-            return None;
-        }
-        let node = strip_parentheses(node);
+    fn decode(node: &'a Node, child_depth: usize) -> Option<Self> {
+        let decode = |node| Input::decode_at(node, child_depth);
         if let Some(unary) = node.as_unary() {
             if unary.operator() == UnaryOperator::LogicalNot {
-                return Some(Self::Not(Box::new(Self::decode_at(
-                    unary.operand(),
-                    depth + 1,
-                )?)));
+                return Some(Self::Not(decode(unary.operand())?));
             }
         }
-        if node.kind() == NodeKind::Is {
-            let test = is_test(node).as_literal()?;
-            let expected = match test.kind {
-                LiteralKind::Null => Truth::Unknown,
-                LiteralKind::Boolean if test.integer == 0 => Truth::False,
-                LiteralKind::Boolean => Truth::True,
-                _ => return None,
-            };
-            return Some(Self::Is {
-                subject: Box::new(Self::decode_at(predicate_subject(node), depth + 1)?),
-                expected,
-                negated: predicate_negated(node),
-            });
+        match node.kind() {
+            NodeKind::Is => {
+                let test = is_test(node).as_literal()?;
+                let expected = match test.kind {
+                    LiteralKind::Null => Truth::Unknown,
+                    LiteralKind::Boolean if test.integer == 0 => Truth::False,
+                    LiteralKind::Boolean => Truth::True,
+                    _ => return None,
+                };
+                return Some(Self::Is {
+                    subject: decode(predicate_subject(node))?,
+                    expected,
+                    negated: predicate_negated(node),
+                });
+            }
+            NodeKind::Between => {
+                return Some(Self::Between {
+                    operands: [
+                        decode(predicate_subject(node))?,
+                        decode(between_lower(node))?,
+                        decode(between_upper(node))?,
+                    ],
+                    negated: predicate_negated(node),
+                });
+            }
+            NodeKind::In if membership_source(node) == MembershipSource::Expressions => {
+                let members = membership_expressions(node)
+                    .iter()
+                    .map(decode)
+                    .collect::<Option<Vec<_>>>()?;
+                return Some(Self::In {
+                    subject: decode(predicate_subject(node))?,
+                    members,
+                    negated: predicate_negated(node),
+                });
+            }
+            _ => {}
         }
-        let Some(binary) = node.as_binary() else {
-            return Input::decode_at(node, depth).map(Self::Truth);
-        };
+        let binary = node.as_binary()?;
         let logical = match binary.operator() {
             BinaryOperator::LogicalAnd => Some(LogicalOperator::And),
             BinaryOperator::LogicalOr => Some(LogicalOperator::Or),
@@ -596,10 +621,7 @@ impl<'a> Predicate<'a> {
         if let Some(operation) = logical {
             return Some(Self::Logical(
                 operation,
-                Box::new([
-                    Self::decode_at(binary.left(), depth + 1)?,
-                    Self::decode_at(binary.right(), depth + 1)?,
-                ]),
+                [decode(binary.left())?, decode(binary.right())?],
             ));
         }
         let comparison = match binary.operator() {
@@ -610,12 +632,12 @@ impl<'a> Predicate<'a> {
             BinaryOperator::Greater => Comparison::Gt,
             BinaryOperator::GreaterEqual => Comparison::Ge,
             BinaryOperator::NullSafeEqual => Comparison::NullSafeEq,
-            _ => return Input::decode_at(node, depth).map(Self::Truth),
+            _ => return None,
         };
         Some(Self::Compare(
             comparison,
-            Input::decode_at(binary.left(), depth + 1)?,
-            Input::decode_at(binary.right(), depth + 1)?,
+            decode(binary.left())?,
+            decode(binary.right())?,
         ))
     }
 }
@@ -740,7 +762,7 @@ impl<'a> Binder<'a> {
                 .lookup(name)
                 .map(|binding| Some(binding.ty))
                 .ok_or_else(|| CompileError::UnknownSource(name.to_vec())),
-            Input::Arithmetic(..) => Ok(Some(SIGNED_BIGINT)),
+            Input::Arithmetic(..) | Input::Predicate(_) => Ok(Some(SIGNED_BIGINT)),
             _ => Ok(None),
         }
     }
@@ -774,6 +796,14 @@ impl<'a> Binder<'a> {
                     return Err(CompileError::Unsupported);
                 }
                 Expr::Constant(value.clone())
+            }
+            Input::Predicate(predicate) => {
+                if target.is_some_and(|target| {
+                    !matches!(target, SqlType::Integer(IntegerType::Signed(_)))
+                }) {
+                    return Err(CompileError::Unsupported);
+                }
+                self.bind_predicate(predicate)?
             }
             Input::Arithmetic(operation, operands) => {
                 if target.is_some_and(|target| {
@@ -885,7 +915,7 @@ impl<'a> Binder<'a> {
                 BlockDeclaration::Local(_) | BlockDeclaration::Condition(..)
                     if skip_handlers.is_none() =>
                 {
-                    return Err(CompileError::Unsupported)
+                    return Err(CompileError::Unsupported);
                 }
                 BlockDeclaration::Handler {
                     continues,
@@ -1063,32 +1093,30 @@ impl<'a> Binder<'a> {
         }
     }
 
-    fn bind_condition(&mut self, predicate: &Predicate<'_>) -> Result<NodeId, CompileError> {
-        match predicate {
-            Predicate::Truth(input) => self.bind_input(input, None),
+    fn bind_predicate(&mut self, predicate: &Predicate<'_>) -> Result<Expr, CompileError> {
+        Ok(match predicate {
             Predicate::Logical(operation, operands) => {
                 let children = operands
                     .iter()
-                    .map(|operand| self.bind_condition(operand))
+                    .map(|operand| self.bind_input(operand, None))
                     .collect::<Result<Vec<_>, _>>()?;
-                let expression = match operation {
+                match operation {
                     LogicalOperator::And => Expr::And(children),
                     LogicalOperator::Or => Expr::Or(children),
                     LogicalOperator::Xor => Expr::Xor(children),
-                };
-                Ok(self.emit_expression(expression))
+                }
             }
             Predicate::Not(subject) => {
-                let child = self.bind_condition(subject)?;
-                Ok(self.emit_expression(Expr::Not(child)))
+                let child = self.bind_input(subject, None)?;
+                Expr::Not(child)
             }
             Predicate::Is {
                 subject,
                 expected,
                 negated,
             } => {
-                let input = self.bind_condition(subject)?;
-                let expression = match (expected, negated) {
+                let input = self.bind_input(subject, None)?;
+                match (expected, negated) {
                     (Truth::Unknown, false) => Expr::IsNull(input),
                     (Truth::Unknown, true) => Expr::IsNotNull(input),
                     _ => Expr::IsTruth {
@@ -1096,8 +1124,7 @@ impl<'a> Binder<'a> {
                         expected: *expected,
                         negated: *negated,
                     },
-                };
-                Ok(self.emit_expression(expression))
+                }
             }
             Predicate::Compare(operation, left, right) => {
                 let left_type = self.input_type(left)?;
@@ -1105,9 +1132,54 @@ impl<'a> Binder<'a> {
                 Self::check_comparable(left_type, right_type)?;
                 let left = self.bind_input(left, left_type.or(right_type))?;
                 let right = self.bind_input(right, right_type.or(left_type))?;
-                Ok(self.emit_expression(Expr::Binary(BinaryOp::Compare(*operation), left, right)))
+                Expr::Binary(BinaryOp::Compare(*operation), left, right)
             }
+            Predicate::Between { operands, negated } => {
+                let ty = self.compound_comparison_type(operands.iter())?;
+                let [value, lower, upper] = operands;
+                Expr::Between {
+                    input: self.bind_input(value, ty)?,
+                    lower: self.bind_input(lower, ty)?,
+                    upper: self.bind_input(upper, ty)?,
+                    collation: None,
+                    negated: *negated,
+                }
+            }
+            Predicate::In {
+                subject,
+                members,
+                negated,
+            } => {
+                let ty = self.compound_comparison_type(std::iter::once(subject).chain(members))?;
+                let input = self.bind_input(subject, ty)?;
+                let members = members
+                    .iter()
+                    .map(|member| self.bind_input(member, ty))
+                    .collect::<Result<Vec<_>, _>>()?;
+                Expr::In {
+                    input,
+                    members,
+                    collation: None,
+                    negated: *negated,
+                }
+            }
+        })
+    }
+
+    fn compound_comparison_type<'b>(
+        &self,
+        operands: impl IntoIterator<Item = &'b Input<'a>>,
+    ) -> Result<Option<SqlType>, CompileError>
+    where
+        'a: 'b,
+    {
+        let mut comparison_type = None;
+        for operand in operands {
+            let ty = self.input_type(operand)?;
+            Self::check_comparable(comparison_type, ty)?;
+            comparison_type = comparison_type.or(ty);
         }
+        Ok(comparison_type)
     }
 
     fn check_comparable(left: Option<SqlType>, right: Option<SqlType>) -> Result<(), CompileError> {
@@ -1165,7 +1237,7 @@ impl<'a> Binder<'a> {
                         value,
                     ))
                 }
-                CaseTest::Predicate(predicate) => self.bind_condition(&predicate)?,
+                CaseTest::Predicate(predicate) => self.bind_input(&predicate, None)?,
             };
             let branch = self.instructions.len();
             checks.push(branch);
@@ -1252,7 +1324,7 @@ impl<'a> Binder<'a> {
         }
         let entry = self.instructions.len();
         let while_condition = if let LoopCondition::While(ref predicate) = condition {
-            let condition = self.bind_condition(predicate)?;
+            let condition = self.bind_input(predicate, None)?;
             self.instructions.push(Instruction::Branch {
                 condition,
                 otherwise: 0,
@@ -1264,7 +1336,7 @@ impl<'a> Binder<'a> {
         self.bind_statements(body)?;
         let test = self.instructions.len();
         let iterate_at = if let LoopCondition::Until(predicate) = condition {
-            let condition = self.bind_condition(&predicate)?;
+            let condition = self.bind_input(&predicate, None)?;
             self.instructions.push(Instruction::Branch {
                 condition,
                 otherwise: entry,
@@ -1381,7 +1453,7 @@ impl<'a> Binder<'a> {
                     body,
                     alternative,
                 } => {
-                    let condition = self.bind_condition(&condition)?;
+                    let condition = self.bind_input(&condition, None)?;
                     let branch = self.instructions.len();
                     self.instructions.push(Instruction::Branch {
                         condition,
@@ -1644,8 +1716,11 @@ pub fn compile_routine(
         .instructions
         .iter()
         .any(|instruction| matches!(instruction, Instruction::SignalFromExpressions(_)));
-    let expressions =
-        Expressions::prepare(binder.expressions).map_err(|_| CompileError::InvalidProgram)?;
+    let expressions = match Expressions::prepare(binder.expressions) {
+        Ok(expressions) => expressions,
+        Err(sql_scalar::Error::ProgramLimit) => return Ok(None),
+        Err(_) => return Err(CompileError::InvalidProgram),
+    };
     let handlers: Vec<_> = binder
         .handlers
         .into_iter()

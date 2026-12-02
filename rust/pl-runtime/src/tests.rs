@@ -147,6 +147,75 @@ fn repeat_iterate_checks_until_before_reentering_the_body() {
 }
 
 #[test]
+fn compiled_membership_returns_signed_truth_and_stops_on_a_match() {
+    use crate::compiler::{Parameter, compile_routine};
+    use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
+    use sql_scalar::{IntegerType, IntegerWidth, OverflowPolicy, SqlType};
+
+    let ty = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    let parameters = [
+        Parameter { name: b"needle", ty, output: false },
+        Parameter { name: b"bound", ty, output: false },
+        Parameter { name: b"result", ty, output: true },
+    ];
+    let source = b"PROCEDURE p(IN needle BIGINT, IN bound BIGINT, OUT result BIGINT) BEGIN
+        DECLARE member BIGINT DEFAULT needle NOT IN (1, bound + 1, NULL);
+        SET result = member;
+    END";
+    let parsed = parse(
+        source, SqlMode::default(), ParseMode::Routine,
+        StackBounds { low: 0, high: usize::MAX },
+    ).unwrap_or_else(|_| panic!("stored procedure should parse"));
+    let compiled = compile_routine(parsed.root(), source, &parameters, None, OverflowPolicy::Error, 0)
+        .expect("membership should bind")
+        .expect("membership should compile without a SQL host");
+    assert!(compiled.sql_commands.is_empty());
+    let program = Arc::new(compiled.program);
+    for (needle, bound, expected) in [
+        (1, i64::MAX, Value::Signed(0)),
+        (2, 1, Value::Signed(0)),
+        (2, 3, Value::Null),
+    ] {
+        let mut runtime = Runtime::default();
+        let frame = runtime
+            .enter(Arc::clone(&program), vec![Value::Signed(needle), Value::Signed(bound), Value::Null])
+            .unwrap();
+        assert_eq!(
+            runtime.step(frame, 100),
+            Ok(Event::Complete(Ok(Completion {
+                returned: Return::FellThrough,
+                outputs: vec![expected],
+                restore_diagnostics: false,
+                consume_warning: false,
+            }))),
+        );
+    }
+}
+
+#[test]
+fn oversized_membership_uses_the_legacy_compiler() {
+    use crate::compiler::{Parameter, compile_routine};
+    use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
+    use sql_scalar::{IntegerType, IntegerWidth, OverflowPolicy, SqlType};
+
+    let ty = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    let parameters = [Parameter { name: b"needle", ty, output: false }];
+    let source = format!(
+        "FUNCTION f(needle BIGINT) RETURNS BIGINT BEGIN RETURN needle IN ({}1); END",
+        "1,".repeat(65_535)
+    );
+    let parsed = parse(
+        source.as_bytes(), SqlMode::default(), ParseMode::Routine,
+        StackBounds { low: 0, high: usize::MAX },
+    ).unwrap_or_else(|_| panic!("stored function should parse"));
+    assert!(
+        compile_routine(parsed.root(), source.as_bytes(), &parameters, Some(ty), OverflowPolicy::Error, 0)
+            .expect("the evaluator limit should not reject the function")
+            .is_none()
+    );
+}
+
+#[test]
 fn compiled_case_without_else_returns_case_not_found() {
     use crate::compiler::compile_routine;
     use sql_parser::{parse, ParseMode, SqlMode, StackBounds};

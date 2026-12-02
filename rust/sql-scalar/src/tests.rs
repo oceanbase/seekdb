@@ -219,7 +219,7 @@ fn resolved_comparisons_keep_integer_precision_and_binary_bytes() {
 }
 
 #[test]
-fn malformed_programs_are_rejected_at_preparation() {
+fn preparation_rejects_malformed_programs_and_limits_work() {
     assert!(matches!(
         Program::prepare(vec![Node::Not(0)]),
         Err(Error::InvalidProgram)
@@ -229,14 +229,14 @@ fn malformed_programs_are_rejected_at_preparation() {
     nodes.extend((0..MAX_DEPTH).map(Node::Not));
     assert!(matches!(
         Program::prepare(nodes),
-        Err(Error::InvalidProgram)
+        Err(Error::ProgramLimit)
     ));
 
     let mut shared = vec![signed(1)];
     shared.extend((0..16).map(|node| Node::Binary(BinaryOp::AddSigned, node, node)));
     assert!(matches!(
         Program::prepare(shared),
-        Err(Error::InvalidProgram)
+        Err(Error::ProgramLimit)
     ));
 }
 

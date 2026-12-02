@@ -245,6 +245,7 @@ impl From<Truth> for Value {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
     InvalidProgram,
+    ProgramLimit,
     MissingInput,
     TypeMismatch,
     Overflow {
@@ -789,7 +790,7 @@ impl Program {
                 depth = depth.max(child_depth + 1);
                 size += child_size;
                 if depth > MAX_DEPTH || size > MAX_EVALUATION_NODES {
-                    return Err(Error::InvalidProgram);
+                    return Err(Error::ProgramLimit);
                 }
                 Ok(())
             };

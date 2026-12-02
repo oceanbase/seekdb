@@ -230,23 +230,23 @@ pub fn predicate_negated(expression: &Node) -> bool {
 pub fn predicate_subject(expression: &Node) -> &Node {
     &expression.children[0]
 }
-pub(crate) fn between_lower(expression: &Node) -> &Node {
+pub fn between_lower(expression: &Node) -> &Node {
     &expression.children[1]
 }
-pub(crate) fn between_upper(expression: &Node) -> &Node {
+pub fn between_upper(expression: &Node) -> &Node {
     &expression.children[2]
 }
 pub fn is_test(expression: &Node) -> &Node {
     &expression.children[1]
 }
-pub(crate) fn membership_source(expression: &Node) -> MembershipSource {
+pub fn membership_source(expression: &Node) -> MembershipSource {
     if expression.children[1].kind == Kind::Select {
         MembershipSource::Query
     } else {
         MembershipSource::Expressions
     }
 }
-pub(crate) fn membership_expressions(expression: &Node) -> &[Node] {
+pub fn membership_expressions(expression: &Node) -> &[Node] {
     &expression.children[1].children
 }
 pub(crate) fn membership_query(expression: &Node) -> &Node {
