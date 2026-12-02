@@ -574,3 +574,37 @@ fn varchar_assignment_measures_characters_and_retains_target_collation() {
     assert_eq!(program.evaluate(2, &[input("中😀é")]), Ok(narrowed));
     assert_eq!(program.evaluate(1, &[Value::Null]), Ok(Value::Null));
 }
+
+#[test]
+fn procedural_when_evaluates_a_reached_candidate_with_null_selector() {
+    let program = Program::prepare(vec![
+        Node::Constant(Value::Null),
+        signed(1),
+        signed(0),
+        Node::Binary(BinaryOp::DivSigned(DivisionByZero::Error), 1, 2),
+        Node::CaseWhenEqual { selector: 0, candidate: 3, collation: None },
+    ]).unwrap();
+    assert_eq!(program.evaluate(4, &[]), Err(Error::DivisionByZero));
+}
+
+#[test]
+fn varbinary_assignment_counts_raw_bytes_and_keeps_spaces_significant() {
+    let target = SqlType::Varbinary(VarbinaryType {
+        max_bytes: 2,
+        coercibility: CollationCoercibility::Implicit,
+    });
+    let program = Program::prepare(vec![
+        Node::Input(0),
+        Node::assignment(0, target, OverflowPolicy::Error),
+        Node::assignment(0, target, OverflowPolicy::Clamp),
+    ])
+    .unwrap();
+    let source = Value::Binary(Arc::from("😀".as_bytes()));
+    assert_eq!(program.evaluate(1, &[source.clone()]), Err(Error::ValueTooLong));
+    assert_eq!(program.evaluate(2, &[source]), Ok(Value::Binary(Arc::from(&[0xf0, 0x9f][..]))));
+    assert_eq!(
+        program.evaluate(1, &[Value::Binary(Arc::from(&b"a  "[..]))]),
+        Err(Error::ValueTooLong),
+    );
+    assert_eq!(program.evaluate(1, &[Value::Null]), Ok(Value::Null));
+}

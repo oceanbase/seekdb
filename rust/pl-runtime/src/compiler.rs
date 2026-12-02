@@ -18,7 +18,7 @@ use crate::{
 };
 use sql_decimal::{Decimal, DecimalArithmeticType, DecimalType, DeclarationError};
 use sql_parser::{
-    bind_integer_declaration, embedded_sql_symbols,
+    bind_integer_declaration, decode_binary_literal, embedded_sql_symbols,
     expression::{
         between_lower, between_upper, case_arms, case_condition, case_else, case_has_else,
         case_has_operand, case_operand, case_result, is_test, membership_expressions,
@@ -46,7 +46,7 @@ use sql_scalar::{
     BinaryOp, BitwiseOp, CaseSelector, CollationCoercibility, Comparison, DecimalOp,
     DivisionByZero, IntegerOperation, IntegerType, IntegerWidth, Node as Expr, NodeId,
     OverflowPolicy, Program as Expressions, SqlCollation, SqlType, TextCollation, TextType, Truth,
-    Value, VarcharType,
+    Value, VarbinaryType, VarcharType,
 };
 use std::{collections::HashMap, ops::Range, sync::Arc};
 
@@ -75,6 +75,7 @@ pub enum CompileError {
         error: DeclarationError,
     },
     IntegerWidthTooLarge(Vec<u8>),
+    VarbinaryWidthTooLarge(Vec<u8>),
     InvalidIntegerParameter(Vec<u8>),
     DuplicateVariable(Vec<u8>),
     LabelMismatch(Vec<u8>),
@@ -141,22 +142,87 @@ impl ArithmeticType {
 }
 
 #[derive(Clone, Copy)]
-enum ChoiceType {
-    Numeric(ArithmeticType),
+enum StringType {
     Text(VarcharType),
+    Binary(VarbinaryType),
 }
 
-impl ChoiceType {
-    fn value_type(self) -> Option<SqlType> {
+impl StringType {
+    fn from_sql_type(ty: SqlType) -> Option<Self> {
+        match ty {
+            SqlType::Varchar(ty) => Some(Self::Text(ty)),
+            SqlType::Varbinary(ty) => Some(Self::Binary(ty)),
+            _ => None,
+        }
+    }
+
+    fn sql_type(self) -> SqlType {
         match self {
-            Self::Numeric(ty) => ty.value_type(),
-            Self::Text(ty) => Some(SqlType::Varchar(ty)),
+            Self::Text(ty) => SqlType::Varchar(ty),
+            Self::Binary(ty) => SqlType::Varbinary(ty),
         }
     }
 
     fn text_type(self) -> Option<TextType> {
         match self {
             Self::Text(ty) => Some(ty.text),
+            Self::Binary(_) => None,
+        }
+    }
+
+    fn merge(
+        self,
+        other: Self,
+        combine_lengths: impl Fn(u32, u32) -> u32,
+    ) -> Result<Self, CompileError> {
+        use StringType::{Binary, Text};
+        Ok(match (self, other) {
+            (Text(left), Text(right)) => Text(VarcharType {
+                text: left
+                    .text
+                    .merge_utf8mb4(right.text)
+                    .ok_or(CompileError::Unsupported)?,
+                max_chars: combine_lengths(left.max_chars, right.max_chars),
+            }),
+            (Binary(left), Binary(right)) => Binary(VarbinaryType {
+                max_bytes: combine_lengths(left.max_bytes, right.max_bytes),
+                coercibility: left.coercibility.min(right.coercibility),
+            }),
+            (Binary(binary), Text(text)) | (Text(text), Binary(binary))
+                if binary.coercibility <= text.text.coercibility =>
+            {
+                Binary(VarbinaryType {
+                    max_bytes: combine_lengths(binary.max_bytes, text.max_chars.saturating_mul(4)),
+                    coercibility: binary.coercibility,
+                })
+            }
+            (Binary(binary), Text(text)) | (Text(text), Binary(binary))
+                if binary.coercibility == CollationCoercibility::Ignorable =>
+            {
+                Text(text)
+            }
+            _ => return Err(CompileError::Unsupported),
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ChoiceType {
+    Numeric(ArithmeticType),
+    String(StringType),
+}
+
+impl ChoiceType {
+    fn value_type(self) -> Option<SqlType> {
+        match self {
+            Self::Numeric(ty) => ty.value_type(),
+            Self::String(ty) => Some(ty.sql_type()),
+        }
+    }
+
+    fn text_type(self) -> Option<TextType> {
+        match self {
+            Self::String(ty) => ty.text_type(),
             Self::Numeric(_) => None,
         }
     }
@@ -176,6 +242,59 @@ enum Input<'a> {
     IntegerCast(IntegerType, Box<Input<'a>>),
     Predicate(Box<Predicate<'a>>),
     Choice(Box<Choice<'a>>),
+    TextBuiltin(Box<TextBuiltin<'a>>),
+}
+
+enum TextBuiltin<'a> {
+    Length {
+        input: Input<'a>,
+        characters: bool,
+    },
+    Substring {
+        input: Input<'a>,
+        position: Input<'a>,
+        length: Option<Input<'a>>,
+    },
+    Concat(Vec<Input<'a>>),
+}
+
+impl<'a> TextBuiltin<'a> {
+    fn decode(node: &'a Node, depth: usize) -> Option<Self> {
+        let (name, arguments) = node.unqualified_call()?;
+        let decode = |operand| Input::decode_at(operand, depth);
+        let characters = name.eq_ignore_ascii_case("char_length")
+            || name.eq_ignore_ascii_case("character_length");
+        if characters
+            || name.eq_ignore_ascii_case("length")
+            || name.eq_ignore_ascii_case("octet_length")
+        {
+            let [input] = arguments else { return None };
+            Some(Self::Length {
+                input: decode(input)?,
+                characters,
+            })
+        } else if name.eq_ignore_ascii_case("substr") {
+            match arguments {
+                [input, position] => Some(Self::Substring {
+                    input: decode(input)?,
+                    position: decode(position)?,
+                    length: None,
+                }),
+                [input, position, length] => Some(Self::Substring {
+                    input: decode(input)?,
+                    position: decode(position)?,
+                    length: Some(decode(length)?),
+                }),
+                _ => None,
+            }
+        } else if name.eq_ignore_ascii_case("concat") && !arguments.is_empty() {
+            Some(Self::Concat(
+                arguments.iter().map(decode).collect::<Option<_>>()?,
+            ))
+        } else {
+            None
+        }
+    }
 }
 
 enum Choice<'a> {
@@ -277,6 +396,7 @@ enum DeclaredType<'a> {
         max_chars: u32,
         collation: Option<TextCollation>,
     },
+    Varbinary(u64),
 }
 
 enum BlockDeclaration<'a> {
@@ -615,6 +735,9 @@ impl<'a> Declaration<'a> {
                     collation,
                 }
             }
+            Ok(None) if syntax.name == TypeName::VarBinary && syntax.argument_count == 1 => {
+                DeclaredType::Varbinary(syntax.length)
+            }
             Ok(None) => return None,
         };
         let names = declaration_names(node)
@@ -669,6 +792,9 @@ impl<'a> Input<'a> {
         if let Some(choice) = Choice::decode(node, depth + 1) {
             return Some(Self::Choice(Box::new(choice)));
         }
+        if let Some(builtin) = TextBuiltin::decode(node, depth + 1) {
+            return Some(Self::TextBuiltin(Box::new(builtin)));
+        }
         if let Some(predicate) = Predicate::decode(node, depth + 1) {
             return Some(Self::Predicate(Box::new(predicate)));
         }
@@ -715,6 +841,7 @@ impl<'a> Input<'a> {
             return Some(Self::Variable(name));
         }
         let bare_string = node.kind() == NodeKind::String;
+        let bare_binary = matches!(node.kind(), NodeKind::HexString | NodeKind::BitString);
         let (node, sign) = match node.as_unary() {
             Some(unary) => {
                 let operand = unary.operand();
@@ -747,6 +874,9 @@ impl<'a> Input<'a> {
                     literal.text,
                     u32::try_from(text.chars().count()).ok()?,
                 ));
+            }
+            LiteralKind::Binary if bare_binary => {
+                Value::Binary(decode_binary_literal(literal.text, literal.binary_notation).into())
             }
             LiteralKind::Decimal => {
                 let value = std::str::from_utf8(literal.text).ok()?;
@@ -964,16 +1094,14 @@ impl<'a> Binder<'a> {
                 .lookup(name)
                 .map(|binding| Some(binding.ty))
                 .ok_or_else(|| CompileError::UnknownSource(name.to_vec())),
-            Input::String(_, max_chars) => {
-                let collation = self
-                    .options
-                    .connection_collation
-                    .ok_or(CompileError::Unsupported)?;
-                Ok(Some(SqlType::Varchar(VarcharType {
-                    max_chars: *max_chars,
-                    text: TextType::utf8mb4(collation, CollationCoercibility::Coercible),
-                })))
-            }
+            Input::Literal(Value::Binary(bytes)) => Ok(Some(SqlType::Varbinary(VarbinaryType {
+                max_bytes: u32::try_from(bytes.len()).map_err(|_| CompileError::Unsupported)?,
+                coercibility: CollationCoercibility::Coercible,
+            }))),
+            Input::String(_, max_chars) => Ok(Some(SqlType::Varchar(VarcharType {
+                max_chars: *max_chars,
+                text: self.connection_text(CollationCoercibility::Coercible)?,
+            }))),
             Input::Collate(operand, collation) => {
                 let Some(SqlType::Varchar(mut ty)) = self.input_type(operand)? else {
                     return Err(CompileError::Unsupported);
@@ -989,11 +1117,143 @@ impl<'a> Binder<'a> {
                 self.quotient_type(operands)?.calculation_type(),
             ))),
             Input::Choice(choice) => Ok(self.choice_type(choice)?.value_type()),
+            Input::TextBuiltin(builtin) => self.text_builtin_type(builtin).map(Some),
             Input::Bitwise(..) | Input::InvertBits(_) => Ok(Some(UNSIGNED_BIGINT)),
             Input::Predicate(_) | Input::NegateInteger(_) => Ok(Some(SIGNED_BIGINT)),
             Input::IntegerCast(ty, _) => Ok(Some(SqlType::Integer(*ty))),
             _ => Ok(None),
         }
+    }
+
+    fn connection_text(
+        &self,
+        coercibility: CollationCoercibility,
+    ) -> Result<TextType, CompileError> {
+        self.options
+            .connection_collation
+            .map(|collation| TextType::utf8mb4(collation, coercibility))
+            .ok_or(CompileError::Unsupported)
+    }
+
+    fn string_argument_type(&self, input: &Input<'_>) -> Result<Option<StringType>, CompileError> {
+        let ty = match self.choice_operand_type(input)? {
+            ChoiceType::String(ty) => ty,
+            ChoiceType::Numeric(ArithmeticType::Null) => return Ok(None),
+            ChoiceType::Numeric(ArithmeticType::Integer(ty)) => {
+                let max_chars = match ty {
+                    IntegerType::Signed(width) => (width.unsigned_max() >> 1).ilog10() + 2,
+                    IntegerType::Unsigned(width) => width.unsigned_max().ilog10() + 1,
+                };
+                StringType::Text(VarcharType {
+                    max_chars,
+                    text: self.connection_text(CollationCoercibility::Numeric)?,
+                })
+            }
+            ChoiceType::Numeric(ArithmeticType::Decimal(_)) => {
+                return Err(CompileError::Unsupported)
+            }
+        };
+        Ok(Some(ty))
+    }
+
+    fn text_builtin_type(&self, builtin: &TextBuiltin<'_>) -> Result<SqlType, CompileError> {
+        let result = match builtin {
+            TextBuiltin::Length { .. } => return Ok(SIGNED_BIGINT),
+            TextBuiltin::Substring { input, .. } => self.string_argument_type(input)?,
+            TextBuiltin::Concat(inputs) => {
+                let mut result: Option<StringType> = None;
+                for input in inputs {
+                    if let Some(ty) = self.string_argument_type(input)? {
+                        result = Some(match result {
+                            None => ty,
+                            Some(previous) => previous.merge(ty, |left, right| {
+                                left.saturating_add(right)
+                                    .min(VarcharType::MAX_BYTES as u32)
+                            })?,
+                        });
+                    }
+                }
+                result
+            }
+        };
+        // String functions with only untyped NULL operands have binary metadata.
+        let mut ty = result.unwrap_or(StringType::Binary(VarbinaryType {
+            max_bytes: 0,
+            coercibility: CollationCoercibility::Ignorable,
+        }));
+        if let StringType::Text(text) = &mut ty {
+            if text.text.coercibility == CollationCoercibility::Numeric {
+                text.text.coercibility = CollationCoercibility::Coercible;
+            }
+        }
+        Ok(ty.sql_type())
+    }
+
+    fn bind_string_argument(
+        &mut self,
+        input: &Input<'_>,
+        binary: bool,
+    ) -> Result<NodeId, CompileError> {
+        let ty = self.choice_operand_type(input)?.value_type();
+        let convert = match ty {
+            Some(SqlType::Decimal(_)) => return Err(CompileError::Unsupported),
+            Some(SqlType::Integer(_)) => true,
+            Some(SqlType::Varchar(_)) => binary,
+            _ => false,
+        };
+        let input = self.bind_input(input, ty)?;
+        if !convert {
+            return Ok(input);
+        }
+        let expression = if binary {
+            Expr::ToBinary(input)
+        } else {
+            let target = self.connection_text(CollationCoercibility::Coercible)?;
+            Expr::ToUtf8Text { input, target }
+        };
+        Ok(self.emit_expression(expression))
+    }
+
+    fn bind_text_builtin(
+        &mut self,
+        builtin: &TextBuiltin<'_>,
+        ty: SqlType,
+    ) -> Result<Expr, CompileError> {
+        if let TextBuiltin::Length { input, characters } = builtin {
+            let input = self.bind_string_argument(input, false)?;
+            return Ok(if *characters {
+                Expr::CharacterLength(input)
+            } else {
+                Expr::ByteLength(input)
+            });
+        }
+        let ty = StringType::from_sql_type(ty).ok_or(CompileError::InvalidProgram)?;
+        let binary = matches!(ty, StringType::Binary(_));
+        let text_type = ty.text_type();
+        Ok(match builtin {
+            TextBuiltin::Substring {
+                input,
+                position,
+                length,
+            } => Expr::Substring {
+                input: self.bind_string_argument(input, binary)?,
+                position: self.bind_input(position, Some(SIGNED_BIGINT))?,
+                length: length
+                    .as_ref()
+                    .map(|input| self.bind_input(input, Some(SIGNED_BIGINT)))
+                    .transpose()?,
+                text_type,
+            },
+            TextBuiltin::Concat(inputs) => Expr::Concat {
+                inputs: inputs
+                    .iter()
+                    .map(|input| self.bind_string_argument(input, binary))
+                    .collect::<Result<_, _>>()?,
+                text_type,
+                max_bytes: VarcharType::MAX_BYTES,
+            },
+            TextBuiltin::Length { .. } => return Err(CompileError::InvalidProgram),
+        })
     }
 
     fn arithmetic_operation(
@@ -1064,7 +1324,7 @@ impl<'a> Binder<'a> {
     fn arithmetic_operand_type(&self, input: &Input<'_>) -> Result<ArithmeticType, CompileError> {
         match self.choice_operand_type(input)? {
             ChoiceType::Numeric(ty) => Ok(ty),
-            ChoiceType::Text(_) => Err(CompileError::Unsupported),
+            ChoiceType::String(_) => Err(CompileError::Unsupported),
         }
     }
 
@@ -1110,7 +1370,12 @@ impl<'a> Binder<'a> {
                     None => self.integer_operand_type(input)?,
                 };
                 match ty {
-                    Some(SqlType::Varchar(ty)) => return Ok(ChoiceType::Text(ty)),
+                    Some(SqlType::Varchar(ty)) => {
+                        return Ok(ChoiceType::String(StringType::Text(ty)))
+                    }
+                    Some(SqlType::Varbinary(ty)) => {
+                        return Ok(ChoiceType::String(StringType::Binary(ty)))
+                    }
                     Some(SqlType::Decimal(ty)) => ArithmeticType::Decimal(ty.into()),
                     Some(SqlType::Integer(ty)) => ArithmeticType::Integer(ty),
                     None => ArithmeticType::Null,
@@ -1120,31 +1385,18 @@ impl<'a> Binder<'a> {
         Ok(ChoiceType::Numeric(numeric))
     }
 
-    fn merge_text_types(
-        left: VarcharType,
-        right: VarcharType,
-    ) -> Result<VarcharType, CompileError> {
-        Ok(VarcharType {
-            text: left
-                .text
-                .merge_utf8mb4(right.text)
-                .ok_or(CompileError::Unsupported)?,
-            max_chars: left.max_chars.max(right.max_chars),
-        })
-    }
-
     fn merge_choice_types<'b>(
         &self,
         values: impl Iterator<Item = &'b Input<'b>>,
     ) -> Result<ChoiceType, CompileError> {
         let mut result = ArithmeticType::Null;
         let mut decimal = None;
-        let mut text = None;
+        let mut string: Option<StringType> = None;
         for value in values {
             let ty = match self.choice_operand_type(value)? {
-                ChoiceType::Text(ty) => {
-                    text = Some(match text {
-                        Some(previous) => Self::merge_text_types(previous, ty)?,
+                ChoiceType::String(ty) => {
+                    string = Some(match string {
+                        Some(previous) => previous.merge(ty, u32::max)?,
                         None => ty,
                     });
                     continue;
@@ -1190,8 +1442,8 @@ impl<'a> Binder<'a> {
                 _ => ArithmeticType::Decimal(bound),
             };
         }
-        match (text, result) {
-            (Some(ty), ArithmeticType::Null) => Ok(ChoiceType::Text(ty)),
+        match (string, result) {
+            (Some(ty), ArithmeticType::Null) => Ok(ChoiceType::String(ty)),
             (Some(_), _) => Err(CompileError::Unsupported),
             (None, ArithmeticType::Decimal(_)) => Ok(ChoiceType::Numeric(ArithmeticType::Decimal(
                 decimal.ok_or(CompileError::InvalidProgram)?,
@@ -1208,7 +1460,7 @@ impl<'a> Binder<'a> {
         let source = self.choice_operand_type(input)?;
         let id = self.bind_input(input, source.value_type())?;
         let (ChoiceType::Numeric(source), ChoiceType::Numeric(target)) = (source, target) else {
-            return Ok(id);
+            return Ok(self.coerce_string_to_binary(id, source.value_type(), target.value_type()));
         };
         let convert = match (source, target) {
             (ArithmeticType::Integer(_), ArithmeticType::Decimal(_)) => Expr::IntegerToDecimal(id),
@@ -1285,6 +1537,7 @@ impl<'a> Binder<'a> {
             (None, _)
             | (Some(SqlType::Decimal(_)), SqlType::Decimal(_))
             | (Some(SqlType::Varchar(_)), SqlType::Varchar(_))
+            | (Some(SqlType::Varbinary(_)), SqlType::Varbinary(_))
             | (
                 Some(SqlType::Integer(IntegerType::Signed(_))),
                 SqlType::Integer(IntegerType::Signed(_)),
@@ -1328,8 +1581,13 @@ impl<'a> Binder<'a> {
                 Expr::Input(binding.slot)
             }
             Input::Literal(value) => {
-                if !value.is_null()
-                    && matches!(target, Some(SqlType::Integer(_) | SqlType::Varchar(_)))
+                if let Some(ty) = self.input_type(input)? {
+                    Self::check_input_type(target, ty)?;
+                } else if !value.is_null()
+                    && matches!(
+                        target,
+                        Some(SqlType::Integer(_) | SqlType::Varchar(_) | SqlType::Varbinary(_))
+                    )
                 {
                     return Err(CompileError::Unsupported);
                 }
@@ -1351,6 +1609,11 @@ impl<'a> Binder<'a> {
                     input: self.bind_input(operand, Some(ty))?,
                     target: source.text,
                 }
+            }
+            Input::TextBuiltin(builtin) => {
+                let ty = self.text_builtin_type(builtin)?;
+                Self::check_input_type(target, ty)?;
+                self.bind_text_builtin(builtin, ty)?
             }
             Input::Predicate(predicate) => {
                 Self::check_input_type(target, SIGNED_BIGINT)?;
@@ -1413,7 +1676,9 @@ impl<'a> Binder<'a> {
                 }
             }
             Input::Integer(value) => Expr::Constant(match target {
-                Some(SqlType::Varchar(_)) => return Err(CompileError::Unsupported),
+                Some(SqlType::Varchar(_) | SqlType::Varbinary(_)) => {
+                    return Err(CompileError::Unsupported)
+                }
                 Some(SqlType::Integer(IntegerType::Signed(_))) => {
                     Value::Signed((*value).try_into().map_err(|_| CompileError::Unsupported)?)
                 }
@@ -1424,6 +1689,18 @@ impl<'a> Binder<'a> {
             }),
         };
         Ok(self.emit_expression(expression))
+    }
+
+    fn bind_assignment_input(
+        &mut self,
+        input: &Input<'_>,
+        target: SqlType,
+    ) -> Result<NodeId, CompileError> {
+        if matches!(target, SqlType::Varbinary(_)) {
+            self.bind_string_argument(input, true)
+        } else {
+            self.bind_input(input, Some(target))
+        }
     }
 
     fn coerce(&mut self, target: SqlType, input: NodeId) -> NodeId {
@@ -1463,6 +1740,17 @@ impl<'a> Binder<'a> {
                     text: TextType::utf8mb4(collation, CollationCoercibility::Implicit),
                 })
             }
+            DeclaredType::Varbinary(max_bytes) => {
+                if max_bytes > u64::from(VarbinaryType::MAX_DECLARED_BYTES) {
+                    return Err(CompileError::VarbinaryWidthTooLarge(
+                        declaration.names[0].to_vec(),
+                    ));
+                }
+                SqlType::Varbinary(VarbinaryType {
+                    max_bytes: max_bytes as u32,
+                    coercibility: CollationCoercibility::Implicit,
+                })
+            }
             DeclaredType::Integer(Ok(declaration)) => SqlType::Integer(declaration.ty),
             DeclaredType::Integer(Err(IntegerDeclarationError::DisplayWidthTooLarge)) => {
                 return Err(CompileError::IntegerWidthTooLarge(
@@ -1476,7 +1764,7 @@ impl<'a> Binder<'a> {
         let default = declaration
             .default
             .as_ref()
-            .map(|input| self.bind_input(input, Some(ty)))
+            .map(|input| self.bind_assignment_input(input, ty))
             .transpose()?
             .unwrap_or_else(|| self.emit_expression(Expr::Constant(Value::Null)));
         for name in declaration.names {
@@ -1700,7 +1988,11 @@ impl<'a> Binder<'a> {
     }
 
     fn bind_condition(&mut self, input: &Input<'_>) -> Result<NodeId, CompileError> {
-        if matches!(self.input_type(input)?, Some(SqlType::Varchar(_))) {
+        if self
+            .input_type(input)?
+            .and_then(StringType::from_sql_type)
+            .is_some()
+        {
             return Err(CompileError::Unsupported);
         }
         self.bind_input(input, None)
@@ -1720,20 +2012,51 @@ impl<'a> Binder<'a> {
         left: Option<SqlType>,
         right: Option<SqlType>,
     ) -> Result<Option<SqlType>, CompileError> {
-        match (left, right) {
-            (Some(SqlType::Varchar(left)), Some(SqlType::Varchar(right))) => {
-                Ok(Some(SqlType::Varchar(Self::merge_text_types(left, right)?)))
-            }
-            (Some(l), Some(r))
-                if matches!(l, SqlType::Varchar(_)) || matches!(r, SqlType::Varchar(_)) =>
-            {
-                Err(CompileError::Unsupported)
-            }
-            _ => {
-                Self::check_comparable(left, right)?;
-                Ok(left.or(right))
+        if let (Some(left), Some(right)) = (left, right) {
+            match (
+                StringType::from_sql_type(left),
+                StringType::from_sql_type(right),
+            ) {
+                (Some(left), Some(right)) => {
+                    return Ok(Some(left.merge(right, u32::max)?.sql_type()))
+                }
+                (Some(_), None) | (None, Some(_)) => return Err(CompileError::Unsupported),
+                (None, None) => {}
             }
         }
+        Self::check_comparable(left, right)?;
+        Ok(left.or(right))
+    }
+
+    fn coerce_string_to_binary(
+        &mut self,
+        input: NodeId,
+        source: Option<SqlType>,
+        target: Option<SqlType>,
+    ) -> NodeId {
+        if matches!(
+            (source, target),
+            (Some(SqlType::Varchar(_)), Some(SqlType::Varbinary(_)))
+        ) {
+            self.emit_expression(Expr::ToBinary(input))
+        } else {
+            input
+        }
+    }
+
+    fn bind_comparison_input(
+        &mut self,
+        input: &Input<'_>,
+        target: Option<SqlType>,
+    ) -> Result<NodeId, CompileError> {
+        if matches!(target, Some(SqlType::Varbinary(_))) {
+            let source = self.input_type(input)?;
+            if matches!(source, Some(SqlType::Varchar(_))) {
+                let id = self.bind_input(input, source)?;
+                return Ok(self.coerce_string_to_binary(id, source, target));
+            }
+        }
+        self.bind_input(input, target)
     }
 
     fn comparison_collation(ty: Option<SqlType>) -> Result<Option<TextCollation>, CompileError> {
@@ -1790,15 +2113,19 @@ impl<'a> Binder<'a> {
                     });
                 let left = self.bind_input(left, left_type.or(right_type))?;
                 let right = self.bind_input(right, right_type.or(left_type))?;
-                Expr::Binary(operator, left, right)
+                Expr::Binary(
+                    operator,
+                    self.coerce_string_to_binary(left, left_type, comparison_type),
+                    self.coerce_string_to_binary(right, right_type, comparison_type),
+                )
             }
             Predicate::Between { operands, negated } => {
                 let ty = self.compound_comparison_type(operands.iter())?;
                 let [value, lower, upper] = operands;
                 Expr::Between {
-                    input: self.bind_input(value, ty)?,
-                    lower: self.bind_input(lower, ty)?,
-                    upper: self.bind_input(upper, ty)?,
+                    input: self.bind_comparison_input(value, ty)?,
+                    lower: self.bind_comparison_input(lower, ty)?,
+                    upper: self.bind_comparison_input(upper, ty)?,
                     collation: Self::comparison_collation(ty)?,
                     negated: *negated,
                 }
@@ -1809,10 +2136,10 @@ impl<'a> Binder<'a> {
                 negated,
             } => {
                 let ty = self.compound_comparison_type(std::iter::once(subject).chain(members))?;
-                let input = self.bind_input(subject, ty)?;
+                let input = self.bind_comparison_input(subject, ty)?;
                 let members = members
                     .iter()
-                    .map(|member| self.bind_input(member, ty))
+                    .map(|member| self.bind_comparison_input(member, ty))
                     .collect::<Result<Vec<_>, _>>()?;
                 Expr::In {
                     input,
@@ -1863,9 +2190,6 @@ impl<'a> Binder<'a> {
                     }
                 }
             }
-            if matches!(ty, Some(SqlType::Varchar(_))) {
-                return Err(CompileError::Unsupported);
-            }
             let expression = self.bind_input(&input, ty)?;
             let slot = self.slots;
             self.slots += 1;
@@ -1885,19 +2209,26 @@ impl<'a> Binder<'a> {
                     let (selector, ty, is_null) =
                         selector.as_ref().ok_or(CompileError::InvalidProgram)?;
                     let value_type = self.input_type(&value)?;
-                    if matches!(value_type, Some(SqlType::Varchar(_))) {
+                    if ty.is_none()
+                        && matches!(
+                            value_type,
+                            Some(SqlType::Integer(_) | SqlType::Varchar(_) | SqlType::Varbinary(_))
+                        )
+                        && !is_null
+                    {
                         return Err(CompileError::Unsupported);
                     }
-                    Self::check_comparable(*ty, value_type)?;
-                    if ty.is_none() && matches!(value_type, Some(SqlType::Integer(_))) && !is_null {
-                        return Err(CompileError::Unsupported);
-                    }
-                    let value = self.bind_input(&value, value_type.or(*ty))?;
-                    self.emit_expression(Expr::Binary(
-                        BinaryOp::Compare(Comparison::Eq),
-                        *selector,
-                        value,
-                    ))
+                    let comparison_type = Self::comparison_type(*ty, value_type)?;
+                    let candidate = self.bind_input(&value, value_type.or(*ty))?;
+                    // Procedural CASE compares each reached WHEN even when the stored selector is NULL.
+                    let selector = self.coerce_string_to_binary(*selector, *ty, comparison_type);
+                    let candidate =
+                        self.coerce_string_to_binary(candidate, value_type, comparison_type);
+                    self.emit_expression(Expr::CaseWhenEqual {
+                        selector,
+                        candidate,
+                        collation: Self::comparison_collation(comparison_type)?,
+                    })
                 }
                 CaseTest::Predicate(predicate) => self.bind_condition(&predicate)?,
             };
@@ -2097,7 +2428,7 @@ impl<'a> Binder<'a> {
                     let target = self
                         .return_type
                         .ok_or(CompileError::ReturnOutsideFunction)?;
-                    let input = self.bind_input(&input, Some(target))?;
+                    let input = self.bind_assignment_input(&input, target)?;
                     let result = self.coerce(target, input);
                     self.instructions.push(Instruction::Return(Some(result)));
                 }
@@ -2106,7 +2437,7 @@ impl<'a> Binder<'a> {
                         let target = self
                             .lookup(name)
                             .ok_or_else(|| CompileError::UnknownTarget(name.to_vec()))?;
-                        let input = self.bind_input(&input, Some(target.ty))?;
+                        let input = self.bind_assignment_input(&input, target.ty)?;
                         self.assign(target, input);
                     }
                 }

@@ -25,7 +25,7 @@ mod temporal;
 pub use sql_decimal::{Decimal, DecimalDisplay, DecimalError};
 pub use sql_types::{
     CollationCoercibility, DecimalType, IntegerType, IntegerWidth, SqlCollation, SqlType,
-    TextCollation, TextType, VarcharType,
+    TextCollation, TextType, VarbinaryType, VarcharType,
 };
 pub use enumset::{EnumSetInner, EnumSetKind, EnumSetType};
 pub use temporal::{CalendarDate, CalendarDateTime, Temporal};
@@ -712,6 +712,12 @@ pub enum Node {
     Input(usize),
     Constant(Value),
     Binary(BinaryOp, NodeId, NodeId),
+    /// A reached procedural WHEN evaluates its expression even for a NULL selector.
+    CaseWhenEqual {
+        selector: NodeId,
+        candidate: NodeId,
+        collation: Option<TextCollation>,
+    },
     And(Vec<NodeId>),
     Or(Vec<NodeId>),
     Xor(Vec<NodeId>),
@@ -762,6 +768,12 @@ pub enum Node {
         target: VarcharType,
         overflow: OverflowPolicy,
     },
+    AssignVarbinary {
+        input: NodeId,
+        max_bytes: u32,
+        overflow: OverflowPolicy,
+    },
+    ToBinary(NodeId),
     ToUtf8Text {
         input: NodeId,
         target: TextType,
@@ -815,6 +827,7 @@ impl Node {
             SqlType::Integer(target) => Self::CastInteger { input, target, overflow },
             SqlType::Decimal(target) => Self::AssignDecimal { input, target, overflow },
             SqlType::Varchar(target) => Self::AssignVarchar { input, target, overflow },
+            SqlType::Varbinary(target) => Self::AssignVarbinary { input, max_bytes: target.max_bytes, overflow },
         }
     }
 }
@@ -847,7 +860,8 @@ impl Program {
             };
             match node {
                 Node::Input(_) | Node::Constant(_) => {}
-                Node::Binary(_, left, right) => {
+                Node::Binary(_, left, right)
+                | Node::CaseWhenEqual { selector: left, candidate: right, .. } => {
                     visit(*left)?;
                     visit(*right)?;
                 }
@@ -912,6 +926,8 @@ impl Program {
                 | Node::EnumSetToText { input, .. }
                 | Node::EnumSetToInner { input, .. }
                 | Node::AssignVarchar { input, .. }
+                | Node::AssignVarbinary { input, .. }
+                | Node::ToBinary(input)
                 | Node::ToUtf8Text { input, .. }
                 | Node::ToFloat { input, .. } => visit(*input)?,
             }
@@ -940,6 +956,12 @@ impl Program {
                     return Ok(Value::Null);
                 }
                 op.apply(&left, &child(*right)?)
+            }
+            Node::CaseWhenEqual { selector, candidate, collation } => {
+                let operator = collation.map_or(BinaryOp::Compare(Comparison::Eq), |collation| {
+                    BinaryOp::CompareText(Comparison::Eq, collation)
+                });
+                operator.apply(&child(*selector)?, &child(*candidate)?)
             }
             Node::And(children) | Node::Or(children) => {
                 let conjunction = matches!(&self.nodes[root], Node::And(_));
@@ -1154,6 +1176,20 @@ impl Program {
                     _ => Err(Error::TypeMismatch),
                 }
             }
+            Node::AssignVarbinary { input, max_bytes, overflow } => match child(*input)? {
+                value @ Value::Null => Ok(value),
+                Value::Binary(bytes) if bytes.len() <= *max_bytes as usize => Ok(Value::Binary(bytes)),
+                Value::Binary(_) if *overflow == OverflowPolicy::Error => Err(Error::ValueTooLong),
+                Value::Binary(bytes) => Ok(Value::Binary(Arc::from(&bytes[..*max_bytes as usize]))),
+                _ => Err(Error::TypeMismatch),
+            },
+            Node::ToBinary(input) => match child(*input)? {
+                value @ (Value::Null | Value::Binary(_)) => Ok(value),
+                Value::Text(bytes, _) => Ok(Value::Binary(bytes)),
+                Value::Signed(value) => Ok(Value::Binary(Arc::from(value.to_string().into_bytes()))),
+                Value::Unsigned(value) => Ok(Value::Binary(Arc::from(value.to_string().into_bytes()))),
+                _ => Err(Error::TypeMismatch),
+            },
             Node::ToUtf8Text { input, target } => {
                 let bytes = match child(*input)? {
                     Value::Null => return Ok(Value::Null),

@@ -21,6 +21,7 @@ pub enum SqlType {
     Integer(IntegerType),
     Decimal(DecimalType),
     Varchar(VarcharType),
+    Varbinary(VarbinaryType),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -123,6 +124,20 @@ impl TextCollation {
 pub struct VarcharType {
     pub max_chars: u32,
     pub text: TextType,
+}
+
+impl VarcharType {
+    pub const MAX_BYTES: usize = 1024 * 1024;
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct VarbinaryType {
+    pub max_bytes: u32,
+    pub coercibility: CollationCoercibility,
+}
+
+impl VarbinaryType {
+    pub const MAX_DECLARED_BYTES: u32 = 65_535;
 }
 
 impl TextType {

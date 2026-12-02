@@ -8,6 +8,12 @@ BEGIN
   INSERT INTO binary_rows VALUES (n, tmp);
   SELECT v INTO data_out FROM binary_rows WHERE id = n;
 END//
+CREATE FUNCTION binary_tag(raw_value VARBINARY(8), text_value VARCHAR(4))
+RETURNS VARBINARY(16)
+BEGIN
+  RETURN CONCAT(CASE WHEN raw_value = text_value THEN X'01' ELSE X'00' END,
+                SUBSTR(raw_value,-2));
+END//
 DELIMITER ;//
 START TRANSACTION;
 SAVEPOINT before_call;
@@ -21,7 +27,10 @@ SELECT LENGTH(@data_out) AS returned_size, LENGTH(v) AS stored_size FROM binary_
 ROLLBACK TO SAVEPOINT before_call;
 SELECT COUNT(*) FROM binary_rows;
 ROLLBACK;
+SELECT HEX(binary_tag(X'6120','a')) AS padded, HEX(binary_tag(X'61','a')) AS exact,
+       HEX(binary_tag(NULL,'a')) AS missing;
 --disable_query_log
 DROP PROCEDURE binary_roundtrip;
+DROP FUNCTION binary_tag;
 DROP TABLE binary_rows;
 --enable_query_log
