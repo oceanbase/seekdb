@@ -1123,48 +1123,49 @@ int ObDDLResolver::resolve_column_name(common::ObString &col_name, const peg::No
   return ret;
 }
 
-int ObDDLResolver::resolve_column_name(ObColumnSchemaV2 &column, const peg::Node &node)
+int ObDDLResolver::apply_column_name(ObColumnSchemaV2 &column, const command::BoundColumnName &name)
 {
-  return resolve_column_definition_ref(column, peg::column_definition(node).name, false);
+  int ret = column_name_status(name);
+  OZ(column.set_column_name(syntax_text(name.text)));
+  return ret;
 }
 
-int ObDDLResolver::resolve_column_definition(ObColumnSchemaV2 &column,
-                                             const peg::Node &node,
-                                             ObColumnResolveStat &resolve_stat,
-                                             bool &is_modify_column_visibility,
-                                             common::ObString &pk_name,
-                                             const ObTableSchema &table_schema,
-                                             const bool unused_flag,
-                                             const bool is_create_table_as,
-                                             const bool allow_has_default)
+command::ColumnBindingFacts ObDDLResolver::column_binding_facts(bool disallow_invisible) const
+{
+  command::ColumnBindingFacts facts{};
+  if (OB_ISNULL(session_info_) || OB_ISNULL(allocator_)) {
+    facts.code = OB_ERR_UNEXPECTED;
+  } else {
+    facts.options.convert_real_to_decimal = config::_enable_convert_real_to_decimal();
+    facts.code = ObSQLUtils::check_enable_decimalint(session_info_, facts.options.enable_decimal_int);
+    if (OB_SUCCESS == facts.code) {
+      facts.code = ObSQLUtils::check_enable_mysql_compatible_dates(
+          session_info_, true, facts.options.mysql_compatible_dates);
+    }
+    facts.context = {stmt::T_CREATE_TABLE == stmt_->get_stmt_type(),
+        is_pad_char_to_full_length(session_info_->get_sql_mode()), disallow_invisible};
+  }
+  return facts;
+}
+
+int ObDDLResolver::apply_column_definition(ObColumnSchemaV2 &column,
+                                           const command::BoundColumnDeclaration &bound,
+                                           int session_status,
+                                           ObColumnResolveStat &resolve_stat,
+                                           bool &is_modify_column_visibility,
+                                           bool allow_has_default)
 {
   int ret = OB_SUCCESS;
-  bool is_modify_column = stmt::T_ALTER_TABLE == stmt_->get_stmt_type()
-                  && OB_DDL_MODIFY_COLUMN == (static_cast<AlterColumnSchema &>(column)).alter_type_;
+  const bool is_modify_column = stmt::T_ALTER_TABLE == stmt_->get_stmt_type()
+      && OB_DDL_MODIFY_COLUMN == static_cast<AlterColumnSchema &>(column).alter_type_;
   if (OB_ISNULL(allocator_) || OB_ISNULL(session_info_)) {
     return OB_ERR_UNEXPECTED;
   }
   resolve_stat.reset();
   ObDataType data_type;
-  const bool convert_real_to_decimal = config::_enable_convert_real_to_decimal();
-  bool enable_decimalint_type = false;
-  bool enable_mysql_compatible_dates = false;
-  int session_ret = ObSQLUtils::check_enable_decimalint(session_info_, enable_decimalint_type);
-  if (OB_SUCCESS == session_ret) {
-    session_ret = ObSQLUtils::check_enable_mysql_compatible_dates(session_info_, true, enable_mysql_compatible_dates);
-  }
-  const command::ColumnTypeOptions type_options{enable_decimalint_type, convert_real_to_decimal,
-                                                 enable_mysql_compatible_dates, false};
-  const command::ColumnDeclarationContext context{
-      stmt::T_CREATE_TABLE == stmt_->get_stmt_type(),
-      is_pad_char_to_full_length(session_info_->get_sql_mode()),
-      is_modify_column && is_sys_database_id(table_schema.get_database_id())};
-  const auto bound = command::bind_column_declaration(
-      node, sql_bytes(database_name_), sql_bytes(table_name_), type_options, context);
   using Nullability = command::ColumnNullability;
-  if (OB_FAIL(column_name_status(bound.name))) {
-  } else if (OB_FAIL(column.set_column_name(syntax_text(bound.name.text)))) {
-  } else if (OB_FAIL(session_ret)) {
+  if (OB_FAIL(apply_column_name(column, bound.name))) {
+  } else if (OB_FAIL(session_status)) {
   } else if (bound.nullability == Nullability::Conflicting) {
     ret = OB_ERR_COLUMN_DEFINITION_AMBIGUOUS;
     const ObString name = column.get_column_name_str();
@@ -1274,8 +1275,8 @@ int ObDDLResolver::resolve_column_definition(ObColumnSchemaV2 &column,
       }
       OZ(apply_generated_column_attributes(column, generated, resolve_stat));
     }
-  } else if (OB_SUCC(ret) && bound.has_normal_attributes) {
-    OZ(resolve_normal_column_attribute(column, node, resolve_stat, allow_has_default));
+  } else if (OB_SUCC(ret) && !bound.normal_attributes.empty()) {
+    OZ(apply_normal_column_attributes(column, bound.normal_attributes, resolve_stat, allow_has_default));
   }
   using Visibility = command::ColumnVisibility;
   if (OB_SUCC(ret) && bound.visibility != Visibility::Implicit) {
@@ -1348,10 +1349,10 @@ struct NormalColumnAdapter {
         switch (resolver.stmt_->get_stmt_type()) {
           case stmt::T_CREATE_TABLE:
             OZ(resolver.resolve_normal_column_attribute_check_cons(
-                column, effect.node, static_cast<ObCreateTableStmt *>(resolver.stmt_)));
+                column, effect.check[0], static_cast<ObCreateTableStmt *>(resolver.stmt_)));
             break;
           case stmt::T_ALTER_TABLE:
-            OZ(resolver.resolve_check_constraint_node(effect.node, alter_checks, &column));
+            OZ(resolver.resolve_check_constraint_node(effect.check[0], alter_checks, &column));
             break;
           default:
             ret = OB_ERR_UNEXPECTED;
@@ -1426,10 +1427,10 @@ bool stored_column_default_is_null(const NormalColumnAdapter &ctx) noexcept
 
 } // namespace command
 
-int ObDDLResolver::resolve_normal_column_attribute(ObColumnSchemaV2 &column,
-                                                   const peg::Node &node,
-                                                   ObColumnResolveStat &resolve_stat,
-                                                   const bool allow_has_default)
+int ObDDLResolver::apply_normal_column_attributes(ObColumnSchemaV2 &column,
+                                                  rust::Slice<const peg::Node> attributes,
+                                                  ObColumnResolveStat &resolve_stat,
+                                                  bool allow_has_default)
 {
   int ret = OB_SUCCESS;
   using Storage = command::ColumnAttributeStorage;
@@ -1458,7 +1459,7 @@ int ObDDLResolver::resolve_normal_column_attribute(ObColumnSchemaV2 &column,
 
   command::NormalColumnAdapter adapter{*this, column, resolve_stat, {session_info_}, {}, {}};
   adapter.default_value.set_null();
-  const auto result = command::bind_normal_column_attributes(node, adapter, facts, allow_has_default);
+  const auto result = command::apply_normal_column_attributes(attributes, adapter, facts, allow_has_default);
   const ObString name = column.get_column_name_str();
   switch (result.status) {
     case Status::Valid: break;
@@ -1546,7 +1547,7 @@ int ObDDLResolver::apply_generated_column_attributes(ObColumnSchemaV2 &column,
         break;
       case Kind::Check:
         OZ(resolve_normal_column_attribute_check_cons(
-            column, attribute.check, static_cast<ObCreateTableStmt *>(stmt_)));
+            column, attribute.check[0], static_cast<ObCreateTableStmt *>(stmt_)));
         break;
       case Kind::Srid:
         OZ(apply_column_srid(column, attribute.srid));

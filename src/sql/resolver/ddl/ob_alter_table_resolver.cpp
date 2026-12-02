@@ -2471,20 +2471,22 @@ int ObAlterTableResolver::resolve_alter_table_column_definition(AlterColumnSchem
                                                                 const bool allow_has_default)
 {
   int ret = OB_SUCCESS;
-  common::ObString pk_name;
   ObAlterTableStmt* alter_table_stmt = get_alter_table_stmt();
   AlterTableSchema& alter_table_schema = alter_table_stmt->get_alter_table_arg().alter_table_schema_;
   int64_t cst_cnt = alter_table_schema.get_constraint_count();
   ObSEArray<ObString, 4> gen_col_expr_arr;
   ObTableSchema tmp_table_schema; // check_default_value will change table_schema
   if (OB_FAIL(tmp_table_schema.assign(*table_schema_))) {
-  } else if (OB_FAIL(resolve_column_definition(column, node, stat,
-              is_modify_column_visibility, pk_name, *table_schema_,
-              false,
-              false,
-              allow_has_default))) {
-  } else { // add column level constraint
-    add_or_modify_check_cst_times_ += alter_table_schema.get_constraint_count() - cst_cnt;
+  } else {
+    const bool restrict_visibility = column.alter_type_ == OB_DDL_MODIFY_COLUMN
+        && is_sys_database_id(table_schema_->get_database_id());
+    const auto facts = column_binding_facts(restrict_visibility);
+    const auto bound = command::bind_column_declaration(
+        node, sql_bytes(database_name_), sql_bytes(table_name_), facts.options, facts.context);
+    if (OB_SUCC(ret = apply_column_definition(
+            column, bound, facts.code, stat, is_modify_column_visibility, allow_has_default))) {
+      add_or_modify_check_cst_times_ += alter_table_schema.get_constraint_count() - cst_cnt;
+    }
   }
   // else if (OB_FAIL(process_default_value(stat, column))) {
   //   SQL_RESV_LOG(WARN, "failed to set default value", K(ret));

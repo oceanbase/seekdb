@@ -76,7 +76,6 @@ pub enum TableElementEffect {
 
 pub struct TableElementPlan<'a> {
     pub has_declarations: bool,
-    pub ctas_columns: bool,
     pub query_columns: bool,
     pub columns: Vec<PlannedColumn<'a>>,
     pub primary_keys: Vec<TablePrimaryKey<'a>>,
@@ -87,7 +86,6 @@ impl<'a> TableElementPlan<'a> {
     fn bind(elements: &'a [Node], pass: ColumnPass) -> Self {
         let mut plan = Self {
             has_declarations: !elements.is_empty(),
-            ctas_columns: matches!(pass, ColumnPass::Declared),
             query_columns: matches!(pass, ColumnPass::AfterQuery),
             columns: Vec::new(),
             primary_keys: Vec::new(),
@@ -102,7 +100,7 @@ impl<'a> TableElementPlan<'a> {
                 let name = sql_parser::name_parts(column.name).last().map_or(&[][..], Node::as_text);
                 plan.columns.push(PlannedColumn { name, declaration: node });
                 TableElementEffect::Column(index)
-            } else if plan.ctas_columns {
+            } else if matches!(pass, ColumnPass::Declared) {
                 continue;
             } else if let Some(key) = node.table_primary_key() {
                 let index = plan.primary_keys.len();
@@ -129,7 +127,13 @@ pub(crate) trait TableDefinitionCompiler {
     fn initialize(&mut self, target: &TableName) -> Result<(), Self::Error>;
     fn encoding_options(&mut self, options: &[EncodingOption<'_>]) -> Vec<EncodingLookupResult>;
     fn database_encoding(&mut self) -> Result<DatabaseEncoding, Self::Error>;
-    fn apply_element_plan(&mut self, plan: TableElementPlan<'_>, organization: TableOrganization, encoding: DatabaseEncoding) -> Result<(), Self::Error>;
+    fn apply_element_plan(
+        &mut self,
+        plan: TableElementPlan<'_>,
+        target: &TableName,
+        organization: TableOrganization,
+        encoding: DatabaseEncoding,
+    ) -> Result<(), Self::Error>;
     fn bind_query(&mut self, query: &Node, specified_columns: bool) -> Result<(), Self::Error>;
     fn begin_options(&mut self, encoding: DatabaseEncoding)
         -> Result<(scalar_table_option::Context, storage_chunk::Limits), Self::Error>;
@@ -266,18 +270,18 @@ impl TableCreation {
                 _ => InsertMode::Insert,
             };
             compiler
-                .apply_element_plan(TableElementPlan::bind(syntax.elements, ColumnPass::Declared), organization, encoding)
+                .apply_element_plan(TableElementPlan::bind(syntax.elements, ColumnPass::Declared), &target.name, organization, encoding)
                 .map_err(Compiler)?;
             compiler
                 .bind_query(query.statement, !syntax.elements.is_empty())
                 .map_err(Compiler)?;
             compiler
-                .apply_element_plan(TableElementPlan::bind(syntax.elements, ColumnPass::AfterQuery), organization, encoding)
+                .apply_element_plan(TableElementPlan::bind(syntax.elements, ColumnPass::AfterQuery), &target.name, organization, encoding)
                 .map_err(Compiler)?;
             Some(insert)
         } else {
             compiler
-                .apply_element_plan(TableElementPlan::bind(syntax.elements, ColumnPass::All), organization, encoding)
+                .apply_element_plan(TableElementPlan::bind(syntax.elements, ColumnPass::All), &target.name, organization, encoding)
                 .map_err(Compiler)?;
             None
         };
