@@ -2204,8 +2204,6 @@ int ObSelectResolver::lower_bound_set(const binding::StatementBinding &bound,
     return OB_ERR_UNEXPECTED;
   }
   CK(!bound.recursive_set || (OB_NOT_NULL(cte) && bound.set_branches.size() == 2));
-  OZ(set_stmt_set_type(statement, bound.set_operator));
-  OZ(lower_bound_output_target(bound));
   const bool values = bound.values_count != 0;
   BoundExpressions expressions{catalog, *statement, params_, bound, *this, {}, outer, {}, ctes};
   if (values) {
@@ -2302,6 +2300,9 @@ int ObSelectResolver::lower_bound_query(const binding::StatementBinding &result,
   }
   if (result.set_operator == peg::SetOperator::None) {
     OZ(resolve_hints({}));
+  } else {
+    OZ(set_stmt_set_type(select_stmt, result.set_operator));
+    OZ(lower_bound_output_target(result));
   }
   const binding::CteScope local_ctes{&select_stmt->get_cte_definitions(), ctes};
   for (const auto &definition : result.common_tables) {
@@ -4341,8 +4342,10 @@ int ObSelectResolver::resolve_into_clause(const peg::Node &query)
         OZ(resolve_into_variables(peg::query_into_variables(query),
             into_item->user_vars_, into_item->pl_vars_, select_stmt));
       } else {
-        into_item->into_type_ = kind == peg::IntoKind::Outfile ? T_INTO_OUTFILE : T_INTO_DUMPFILE;
-        OZ(resolve_file_output(peg::file_output_definition(query), *into_item));
+        const auto *effects = params_.parameterization_ == nullptr ? nullptr : params_.parameterization_->effects();
+        const auto output = binding::bind_file_destination(query, effects);
+        CK(output.size() == 1);
+        OZ(lower_bound_file_output(output[0], *into_item));
       }
       if (OB_SUCC(ret)) {
         select_stmt->set_select_into(into_item);

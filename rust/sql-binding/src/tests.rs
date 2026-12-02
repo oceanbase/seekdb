@@ -579,6 +579,31 @@ fn binds_file_delimiters_and_preserves_a_later_terminator_override() {
 }
 
 #[test]
+fn binds_csv_headers_in_order_before_attributes_and_sizes() {
+    use crate::output::{CsvError, CsvSetting, FileSetting, FileSize};
+    let sql = b"SELECT 7 INTO OUTFILE 'output' FORMAT=(FIELD_DELIMITER='|', TYPE='CSV', \
+        PARSE_HEADER=TRUE, SKIP_HEADER=1, FILE_EXTENSION='txt') BUFFER_SIZE='1M' SINGLE=TRUE";
+    let parsed = parse_query(sql);
+    let bound = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+        .unwrap()
+        .unwrap();
+    let Some(OutputTarget::File(file)) = bound.output_target else {
+        panic!("expected a file destination");
+    };
+    assert!(matches!(file.csv.as_slice(), [
+        CsvSetting::Defaults,
+        CsvSetting::FieldTerminator(_),
+        CsvSetting::SkipHeader(1),
+        CsvSetting::ParseHeader(true),
+        CsvSetting::Error(CsvError::SkipParseHeaderConflict),
+    ]));
+    assert!(matches!(file.options.as_slice(), [
+        FileSetting::BufferSize(FileSize::Capacity(b"1M")),
+        FileSetting::Single(true),
+    ]));
+}
+
+#[test]
 fn explicit_parameters_keep_ordinal_and_output_name() {
     let sql = b"SELECT ? AS first, (?), id FROM db.tab";
     let parsed = parse_query(sql);

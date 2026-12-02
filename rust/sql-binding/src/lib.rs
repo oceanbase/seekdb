@@ -132,7 +132,7 @@ pub struct BoundDelete<'sql> {
 }
 
 pub struct BoundQuery<'sql> {
-    pub output_target: Option<OutputTarget>,
+    pub output_target: Option<OutputTarget<'sql>>,
     pub projection: Vec<OutputColumn<'sql>>,
     pub relations: Vec<BoundRelation<'sql>>,
     pub sources: Sources,
@@ -404,13 +404,18 @@ fn bind_root_query<'sql, C: BindingCatalog>(
     } else {
         None
     };
+    // Set statements check the file target before resolving their branches.
+    let output_before_diagnostic = matches!(&output_target, Some(OutputTarget::File(file))
+        if file.charset.is_some() || file.invalid_delimiter
+            || !file.options.is_empty() || !file.csv.is_empty())
+        && syntax.as_query().is_some_and(|query| query.set_query().is_some());
     let deferred_child_checks = Cell::new(false);
     let result = bind_query_with_output(
         syntax, original_sql, context, catalog, 0, &deferred_child_checks, None, None,
         QueryUse::Select, insert, output_target,
     );
-    if result.is_err() && deferred_child_checks.get() {
-        // Child grouping validation and warnings must precede any enclosing diagnostic.
+    if result.is_err() && (deferred_child_checks.get() || output_before_diagnostic) {
+        // Preserve diagnostics that the host can raise before the bound error.
         Ok(None)
     } else {
         result
@@ -447,7 +452,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
     ctes: Option<&CteScope<'_, 'sql>>,
     usage: QueryUse,
     insert: Option<&mut insert::InsertSelect<'sql, C::Error>>,
-    output_target: Option<OutputTarget>,
+    output_target: Option<OutputTarget<'sql>>,
 ) -> Result<Option<BoundQuery<'sql>>, BindError<C::Error>> {
     if depth >= 32 {
         return Ok(None);

@@ -13,11 +13,57 @@
 // limitations under the License.
 
 use crate::{
-    bridge::ffi::{ExternalFormatKind, ExternalFormatOption, FileOption, FileOptionKind,
-        FileOutputDefinition, IntoKind},
+    bridge::ffi::IntoKind,
     node::{Kind, Node},
     query::{child, into, list},
 };
+
+pub struct FileOutputDefinition<'a> {
+    pub filename: &'a Node,
+    pub charset: Option<&'a [u8]>,
+    pub fields: &'a [Node],
+    pub lines: &'a [Node],
+    pub external_format: &'a [Node],
+    pub file_options: &'a [Node],
+}
+
+pub enum FileOptionKind {
+    Single,
+    MaxFileSize,
+    BufferSize,
+}
+
+pub struct FileOption<'a> {
+    pub kind: FileOptionKind,
+    pub value: &'a Node,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ExternalFormatKind {
+    Type,
+    Encoding,
+    FieldTerminated,
+    LineTerminated,
+    Escaped,
+    Enclosed,
+    OptionallyEnclosed,
+    SkipHeader,
+    SkipBlankLines,
+    TrimSpace,
+    NullIf,
+    EmptyFieldAsNull,
+    Compression,
+    BinaryFormat,
+    FileExtension,
+    ParseHeader,
+    IgnoreLastEmptyColumn,
+}
+
+pub struct ExternalFormatOption<'a> {
+    pub kind: ExternalFormatKind,
+    pub value: &'a Node,
+    pub values: &'a [Node],
+}
 
 #[derive(Default)]
 pub(crate) struct FileOutput {
@@ -72,8 +118,7 @@ pub(crate) fn file_output_definition(query: &Node) -> FileOutputDefinition<'_> {
     let charset = metadata.and_then(|node| child(node, Kind::OutputCharset));
     FileOutputDefinition {
         filename: &child(output, Kind::OutputFilename).unwrap().children[0],
-        has_charset: charset.is_some(),
-        charset: charset.map_or(&[][..], |node| node.children[0].text.as_bytes()),
+        charset: charset.map(|node| node.children[0].text.as_bytes()),
         fields: metadata.map_or(&[], |node| list(node, Kind::OutputFields)),
         lines: metadata.map_or(&[], |node| list(node, Kind::OutputLines)),
         external_format: metadata.map_or(&[], |node| list(node, Kind::OutputFormat)),
@@ -81,7 +126,7 @@ pub(crate) fn file_output_definition(query: &Node) -> FileOutputDefinition<'_> {
     }
 }
 
-pub(crate) fn file_option(node: &Node) -> FileOption<'_> {
+pub fn file_option(node: &Node) -> FileOption<'_> {
     FileOption {
         kind: match node.kind {
             Kind::OutputSingle => FileOptionKind::Single,
@@ -93,7 +138,7 @@ pub(crate) fn file_option(node: &Node) -> FileOption<'_> {
     }
 }
 
-pub(crate) fn external_format_option(node: &Node) -> ExternalFormatOption<'_> {
+pub fn external_format_option(node: &Node) -> ExternalFormatOption<'_> {
     ExternalFormatOption {
         kind: match node.kind {
             Kind::OutputFormatType => ExternalFormatKind::Type,

@@ -313,6 +313,68 @@ mod ffi {
         fields: Vec<FileFieldBinding>,
         optionally_enclosed: bool,
         invalid_delimiter: bool,
+        options: Vec<FileSettingBinding>,
+        csv: Vec<CsvSettingBinding>,
+    }
+
+    enum FileSettingKind {
+        Single,
+        MaxSize,
+        BufferSize,
+    }
+
+    enum FileSizeKind {
+        Bytes,
+        Capacity,
+        InvalidInteger,
+        Negative,
+    }
+
+    struct FileSettingBinding {
+        kind: FileSettingKind,
+        size: FileSizeKind,
+        integer: i64,
+        text: Vec<u8>,
+    }
+
+    enum CsvSettingKind {
+        Encoding,
+        Defaults,
+        FieldTerminator,
+        LineTerminator,
+        Escape,
+        Enclosure,
+        NullIf,
+        SkipHeader,
+        ParseHeader,
+        SkipBlankLines,
+        TrimSpace,
+        EmptyFieldAsNull,
+        IgnoreLastEmptyColumn,
+        Compression,
+        Hex,
+        Base64,
+        FileExtension,
+        UnknownFormat,
+        MissingFormatType,
+        InvalidSkipHeader,
+        SkipParseHeaderConflict,
+        UnknownBinaryFormat,
+        FileExtensionSeparator,
+    }
+
+    struct CsvValueBinding {
+        expression: *const Node,
+    }
+
+    struct CsvSettingBinding {
+        kind: CsvSettingKind,
+        text: Vec<u8>,
+        integer: u64,
+        // These nodes borrow the query until the host evaluates the FORMAT constant.
+        expression: *const Node,
+        origin: *const Node,
+        values: Vec<CsvValueBinding>,
     }
 
     enum FileFieldKind {
@@ -514,6 +576,12 @@ mod ffi {
             values_target: &[ValuesTargetColumn<'_>],
             reader: Pin<&mut CatalogReader>,
         ) -> StatementBinding;
+
+        // The query and its effects remain live until C++ lowers this destination.
+        unsafe fn bind_file_destination(
+            query: &Node,
+            effects: *const ParameterEffects,
+        ) -> Vec<FileOutputBinding>;
     }
 }
 
@@ -845,8 +913,20 @@ fn encode_derived(query: crate::BoundQuery<'_>, aliases: Vec<&[u8]>) -> ffi::Der
     }
 }
 
-fn encode_output_target(target: crate::OutputTarget) -> ffi::OutputTargetBinding {
-    use crate::{FileFieldKind, OutputTarget};
+unsafe fn bind_file_destination(
+    query: &sql_parser::Node,
+    effects: *const sql_parser::ParameterEffects,
+) -> Vec<ffi::FileOutputBinding> {
+    query.as_query().and_then(|query| query.into_file())
+        .and_then(|(kind, file)| {
+            // SAFETY: C++ borrows the active parser's effects during lowering.
+            crate::output::bind_file(kind, file, unsafe { effects.as_ref() })
+        })
+        .map(encode_file_output).into_iter().collect()
+}
+
+fn encode_output_target(target: crate::OutputTarget<'_>) -> ffi::OutputTargetBinding {
+    use crate::OutputTarget;
     match target {
         OutputTarget::Variables(names) => ffi::OutputTargetBinding {
             variables: names.into_iter().map(|name| ffi::IntoVariable { name }).collect(),
@@ -854,27 +934,97 @@ fn encode_output_target(target: crate::OutputTarget) -> ffi::OutputTargetBinding
         },
         OutputTarget::File(file) => ffi::OutputTargetBinding {
             variables: Vec::new(),
-            file: vec![ffi::FileOutputBinding {
-                dumpfile: file.dumpfile,
-                has_charset: file.charset.is_some(),
-                charset: file.charset.unwrap_or_default(),
-                fields: file.fields.into_iter().map(|field| ffi::FileFieldBinding {
-                    kind: match field.kind {
-                        FileFieldKind::Name => ffi::FileFieldKind::Name,
-                        FileFieldKind::FieldTerminated => ffi::FileFieldKind::FieldTerminated,
-                        FileFieldKind::Enclosed => ffi::FileFieldKind::Enclosed,
-                        FileFieldKind::Escaped => ffi::FileFieldKind::Escaped,
-                        FileFieldKind::LineTerminated => ffi::FileFieldKind::LineTerminated,
-                    },
-                    parameter: field.parameter.map_or(-1, |index| index as i64),
-                    bytes: field.bytes,
-                    binary: field.binary,
-                }).collect(),
-                optionally_enclosed: file.optionally_enclosed,
-                invalid_delimiter: file.invalid_delimiter,
-            }],
+            file: vec![encode_file_output(*file)],
         },
     }
+}
+
+fn encode_file_output(file: crate::FileOutput<'_>) -> ffi::FileOutputBinding {
+    use crate::FileFieldKind;
+    ffi::FileOutputBinding {
+        dumpfile: file.dumpfile,
+        has_charset: file.charset.is_some(),
+        charset: file.charset.unwrap_or_default(),
+        fields: file.fields.into_iter().map(|field| ffi::FileFieldBinding {
+            kind: match field.kind {
+                FileFieldKind::Name => ffi::FileFieldKind::Name,
+                FileFieldKind::FieldTerminated => ffi::FileFieldKind::FieldTerminated,
+                FileFieldKind::Enclosed => ffi::FileFieldKind::Enclosed,
+                FileFieldKind::Escaped => ffi::FileFieldKind::Escaped,
+                FileFieldKind::LineTerminated => ffi::FileFieldKind::LineTerminated,
+            },
+            parameter: field.parameter.map_or(-1, |index| index as i64),
+            bytes: field.bytes,
+            binary: field.binary,
+        }).collect(),
+        optionally_enclosed: file.optionally_enclosed,
+        invalid_delimiter: file.invalid_delimiter,
+        options: file.options.into_iter().map(encode_file_setting).collect(),
+        csv: file.csv.into_iter().map(encode_csv_setting).collect(),
+    }
+}
+
+fn encode_file_setting(setting: crate::output::FileSetting<'_>) -> ffi::FileSettingBinding {
+    use crate::output::{FileSetting, FileSize};
+    use ffi::{FileSettingKind as Kind, FileSizeKind};
+    let (kind, size) = match setting {
+        FileSetting::Single(single) => (Kind::Single, FileSize::Bytes(i64::from(single))),
+        FileSetting::MaxSize(size) => (Kind::MaxSize, size),
+        FileSetting::BufferSize(size) => (Kind::BufferSize, size),
+    };
+    let (size, integer, text) = match size {
+        FileSize::Bytes(bytes) => (FileSizeKind::Bytes, bytes, Vec::new()),
+        FileSize::Capacity(text) => (FileSizeKind::Capacity, 0, text.to_vec()),
+        FileSize::InvalidInteger => (FileSizeKind::InvalidInteger, 0, Vec::new()),
+        FileSize::Negative => (FileSizeKind::Negative, 0, Vec::new()),
+    };
+    ffi::FileSettingBinding { kind, size, integer, text }
+}
+
+fn encode_csv_setting(setting: crate::output::CsvSetting<'_>) -> ffi::CsvSettingBinding {
+    use crate::output::{CsvError, CsvSetting};
+    use ffi::CsvSettingKind as Kind;
+    use std::ptr::null;
+    let (kind, text, integer, value) = match setting {
+        CsvSetting::Encoding(name) => (Kind::Encoding, name, 0, None),
+        CsvSetting::Defaults => (Kind::Defaults, &[][..], 0, None),
+        CsvSetting::FieldTerminator(value) => (Kind::FieldTerminator, &[][..], 0, Some(value)),
+        CsvSetting::LineTerminator(value) => (Kind::LineTerminator, &[][..], 0, Some(value)),
+        CsvSetting::Escape(value) => (Kind::Escape, &[][..], 0, Some(value)),
+        CsvSetting::Enclosure { value, optional } => (Kind::Enclosure, &[][..], optional.into(), Some(value)),
+        CsvSetting::NullIf { values, origin } => {
+            return ffi::CsvSettingBinding {
+                kind: Kind::NullIf,
+                text: Vec::new(),
+                integer: 0,
+                expression: null(),
+                origin,
+                values: values.iter().map(|expression| ffi::CsvValueBinding { expression }).collect(),
+            };
+        }
+        CsvSetting::SkipHeader(lines) => (Kind::SkipHeader, &[][..], lines, None),
+        CsvSetting::ParseHeader(value) => (Kind::ParseHeader, &[][..], value.into(), None),
+        CsvSetting::SkipBlankLines(value) => (Kind::SkipBlankLines, &[][..], value.into(), None),
+        CsvSetting::TrimSpace(value) => (Kind::TrimSpace, &[][..], value.into(), None),
+        CsvSetting::EmptyFieldAsNull(value) => (Kind::EmptyFieldAsNull, &[][..], value.into(), None),
+        CsvSetting::IgnoreLastEmptyColumn(value) => (Kind::IgnoreLastEmptyColumn, &[][..], value.into(), None),
+        CsvSetting::Compression(name) => (Kind::Compression, name, 0, None),
+        CsvSetting::Hex => (Kind::Hex, &[][..], 0, None),
+        CsvSetting::Base64 => (Kind::Base64, &[][..], 0, None),
+        CsvSetting::FileExtension(extension) => (Kind::FileExtension, extension, 0, None),
+        CsvSetting::Error(error) => match error {
+            CsvError::UnknownFormat(name) => (Kind::UnknownFormat, name, 0, None),
+            CsvError::MissingFormatType => (Kind::MissingFormatType, &[][..], 0, None),
+            CsvError::InvalidSkipHeader => (Kind::InvalidSkipHeader, &[][..], 0, None),
+            CsvError::SkipParseHeaderConflict => (Kind::SkipParseHeaderConflict, &[][..], 0, None),
+            CsvError::UnknownBinaryFormat(name) => (Kind::UnknownBinaryFormat, name, 0, None),
+            CsvError::FileExtensionSeparator => (Kind::FileExtensionSeparator, &[][..], 0, None),
+        },
+    };
+    let (expression, origin) = value.map_or((null(), null()), |value| {
+        (value.expression as *const _, value.origin as *const _)
+    });
+    ffi::CsvSettingBinding { kind, text: text.to_vec(), integer, expression, origin, values: Vec::new() }
 }
 
 fn encode_statement(statement: BoundStatement<'_, i32>) -> ffi::StatementBinding {

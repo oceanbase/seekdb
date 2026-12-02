@@ -52,6 +52,7 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
     let union = matches!(set.operator, SetOperator::Union | SetOperator::UnionAll);
     let values = union
         && context.allow_union_values
+        && !query.has_into()
         && set.operands.len() >= 2
         && set.operands.iter().all(|operand| {
             operand

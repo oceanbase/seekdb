@@ -13,23 +13,74 @@
 // limitations under the License.
 
 use sql_parser::{
-    BinaryNotation, IntoKind, LiteralKind, LoadFormatKind, Node, NodeKind, decode_binary_literal,
-    load_format_option,
+    BinaryNotation, ExternalFormatKind, FileOptionKind, FileOutputDefinition, IntoKind,
+    LiteralKind, LoadFormatKind, Node, NodeKind, ParameterEffects, decode_binary_literal,
+    external_format_option, file_option, load_format_option,
 };
 
 use crate::QueryContext;
 
-pub enum OutputTarget {
+pub enum OutputTarget<'sql> {
     Variables(Vec<Vec<u8>>),
-    File(Box<FileOutput>),
+    File(Box<FileOutput<'sql>>),
 }
 
-pub struct FileOutput {
+pub struct FileOutput<'sql> {
     pub dumpfile: bool,
     pub charset: Option<Vec<u8>>,
     pub fields: Vec<FileField>,
     pub optionally_enclosed: bool,
     pub invalid_delimiter: bool,
+    pub options: Vec<FileSetting<'sql>>,
+    pub csv: Vec<CsvSetting<'sql>>,
+}
+
+pub enum FileSetting<'sql> {
+    Single(bool),
+    MaxSize(FileSize<'sql>),
+    BufferSize(FileSize<'sql>),
+}
+
+pub enum FileSize<'sql> {
+    Bytes(i64),
+    Capacity(&'sql [u8]),
+    InvalidInteger,
+    Negative,
+}
+
+pub enum CsvSetting<'sql> {
+    Encoding(&'sql [u8]),
+    Defaults,
+    FieldTerminator(CsvExpression<'sql>),
+    LineTerminator(CsvExpression<'sql>),
+    Escape(CsvExpression<'sql>),
+    Enclosure { value: CsvExpression<'sql>, optional: bool },
+    NullIf { values: &'sql [Node], origin: &'sql Node },
+    SkipHeader(u64),
+    ParseHeader(bool),
+    SkipBlankLines(bool),
+    TrimSpace(bool),
+    EmptyFieldAsNull(bool),
+    IgnoreLastEmptyColumn(bool),
+    Compression(&'sql [u8]),
+    Hex,
+    Base64,
+    FileExtension(&'sql [u8]),
+    Error(CsvError<'sql>),
+}
+
+pub struct CsvExpression<'sql> {
+    pub expression: &'sql Node,
+    pub origin: &'sql Node,
+}
+
+pub enum CsvError<'sql> {
+    UnknownFormat(&'sql [u8]),
+    MissingFormatType,
+    InvalidSkipHeader,
+    SkipParseHeaderConflict,
+    UnknownBinaryFormat(&'sql [u8]),
+    FileExtensionSeparator,
 }
 
 pub struct FileField {
@@ -48,10 +99,10 @@ pub enum FileFieldKind {
     LineTerminated,
 }
 
-pub(crate) fn bind_target(
-    syntax: &Node,
+pub(crate) fn bind_target<'sql>(
+    syntax: &'sql Node,
     context: QueryContext<'_>,
-) -> Option<Option<OutputTarget>> {
+) -> Option<Option<OutputTarget<'sql>>> {
     let Some(query) = syntax.as_query() else {
         return Some(None);
     };
@@ -66,15 +117,23 @@ pub(crate) fn bind_target(
     let Some((kind, file)) = query.into_file() else {
         return Some(None);
     };
-    if query.set_query().is_some() || !file.external_format.is_empty() || !file.file_options.is_empty() {
-        return None;
-    }
+    let output = bind_file(kind, file, context.parameterization)?;
+    Some(Some(OutputTarget::File(Box::new(output))))
+}
+
+pub fn bind_file<'sql>(
+    kind: IntoKind,
+    file: FileOutputDefinition<'sql>,
+    effects: Option<&ParameterEffects>,
+) -> Option<FileOutput<'sql>> {
     let mut output = FileOutput {
         dumpfile: kind == IntoKind::Dumpfile,
-        charset: file.has_charset.then(|| file.charset.to_vec()),
-        fields: vec![bind_field(FileFieldKind::Name, file.filename, context)?],
+        charset: file.charset.map(<[u8]>::to_vec),
+        fields: vec![bind_field(FileFieldKind::Name, file.filename, effects)?],
         optionally_enclosed: false,
         invalid_delimiter: false,
+        options: file.file_options.iter().map(bind_file_setting).collect::<Option<_>>()?,
+        csv: bind_csv(file.external_format)?,
     };
     for option in file.fields.iter().chain(file.lines).map(load_format_option) {
         let field_kind = match option.kind {
@@ -90,7 +149,7 @@ pub(crate) fn bind_target(
             _ => return None,
         };
         output.optionally_enclosed |= option.kind == LoadFormatKind::OptionallyEnclosed;
-        let field = bind_field(field_kind, option.value, context)?;
+        let field = bind_field(field_kind, option.value, effects)?;
         if matches!(field_kind, FileFieldKind::Enclosed | FileFieldKind::Escaped) {
             if field.parameter.is_some() {
                 return None;
@@ -102,11 +161,11 @@ pub(crate) fn bind_target(
         }
         output.fields.push(field);
     }
-    Some(Some(OutputTarget::File(Box::new(output))))
+    Some(output)
 }
 
-fn bind_field(kind: FileFieldKind, syntax: &Node, context: QueryContext<'_>) -> Option<FileField> {
-    let parameter = context.parameterization.and_then(|effects| effects.binding(syntax))
+fn bind_field(kind: FileFieldKind, syntax: &Node, effects: Option<&ParameterEffects>) -> Option<FileField> {
+    let parameter = effects.and_then(|effects| effects.binding(syntax))
         .map(|binding| binding.parameter_index);
     let literal = syntax.literal()?;
     if !matches!(literal.kind, LiteralKind::String | LiteralKind::Binary) {
@@ -121,4 +180,131 @@ fn bind_field(kind: FileFieldKind, syntax: &Node, context: QueryContext<'_>) -> 
         literal.text.to_vec()
     };
     Some(FileField { kind, parameter, bytes, binary })
+}
+
+fn bind_file_setting(node: &Node) -> Option<FileSetting<'_>> {
+    let option = file_option(node);
+    let literal = option.value.literal()?;
+    let size = || match literal.kind {
+        LiteralKind::String => FileSize::Capacity(literal.text),
+        LiteralKind::Integer | LiteralKind::Unsigned => match i64::try_from(literal.integer) {
+            Ok(bytes) => FileSize::Bytes(bytes),
+            Err(_) => FileSize::Negative,
+        },
+        _ => FileSize::InvalidInteger,
+    };
+    Some(match option.kind {
+        FileOptionKind::Single => FileSetting::Single(literal.integer != 0),
+        FileOptionKind::MaxFileSize => FileSetting::MaxSize(size()),
+        FileOptionKind::BufferSize => FileSetting::BufferSize(size()),
+    })
+}
+
+fn bind_csv(options: &[Node]) -> Option<Vec<CsvSetting<'_>>> {
+    use CsvError::*;
+    use ExternalFormatKind as Kind;
+    if options.is_empty() {
+        return Some(Vec::new());
+    }
+    let mut settings = Vec::with_capacity(options.len() + 1);
+    let mut has_type = false;
+    for option in options.iter().map(external_format_option) {
+        match option.kind {
+            Kind::Encoding => settings.push(CsvSetting::Encoding(trim(option.value.as_text(), |byte| byte == b' '))),
+            Kind::Type => {
+                let name = trim(option.value.as_text(), |byte| byte == b' ');
+                if name.eq_ignore_ascii_case(b"csv") {
+                    has_type = true;
+                } else if !has_type {
+                    settings.push(CsvSetting::Error(UnknownFormat(name)));
+                    return Some(settings);
+                }
+            }
+            _ => (),
+        }
+    }
+    if !has_type {
+        settings.push(CsvSetting::Error(MissingFormatType));
+        return Some(settings);
+    }
+    settings.push(CsvSetting::Defaults);
+    let mut skip_header = 0;
+    let mut parse_header = false;
+    for node in options {
+        let option = external_format_option(node);
+        let expression = || CsvExpression { expression: option.value, origin: node };
+        let flag = || Some(option.value.literal()?.integer != 0);
+        let value = match option.kind {
+            Kind::Type | Kind::Encoding => continue,
+            Kind::FieldTerminated => CsvSetting::FieldTerminator(expression()),
+            Kind::LineTerminated => CsvSetting::LineTerminator(expression()),
+            Kind::Escaped => CsvSetting::Escape(expression()),
+            Kind::Enclosed | Kind::OptionallyEnclosed => CsvSetting::Enclosure {
+                value: expression(), optional: option.kind == Kind::OptionallyEnclosed,
+            },
+            Kind::NullIf => CsvSetting::NullIf { values: option.values, origin: node },
+            Kind::SkipHeader => {
+                let literal = option.value.literal()?;
+                skip_header = literal.integer;
+                if !matches!(literal.kind, LiteralKind::Integer | LiteralKind::Unsigned) {
+                    CsvSetting::Error(InvalidSkipHeader)
+                } else if parse_header && skip_header as i64 > 0 {
+                    CsvSetting::Error(SkipParseHeaderConflict)
+                } else {
+                    CsvSetting::SkipHeader(skip_header)
+                }
+            }
+            Kind::ParseHeader => {
+                if skip_header as i64 > 0 {
+                    CsvSetting::Error(SkipParseHeaderConflict)
+                } else {
+                    parse_header = flag()?;
+                    if parse_header && skip_header == 0 {
+                        skip_header = 1;
+                        settings.push(CsvSetting::SkipHeader(skip_header));
+                    }
+                    CsvSetting::ParseHeader(parse_header)
+                }
+            }
+            Kind::SkipBlankLines => CsvSetting::SkipBlankLines(flag()?),
+            Kind::TrimSpace => CsvSetting::TrimSpace(flag()?),
+            Kind::EmptyFieldAsNull => CsvSetting::EmptyFieldAsNull(flag()?),
+            Kind::IgnoreLastEmptyColumn => CsvSetting::IgnoreLastEmptyColumn(flag()?),
+            Kind::Compression => CsvSetting::Compression(option.value.as_text()),
+            Kind::BinaryFormat => {
+                let name = trim(option.value.as_text(), |byte| matches!(byte, b' ' | b'\t'..=b'\r'));
+                if name.eq_ignore_ascii_case(b"hex") {
+                    CsvSetting::Hex
+                } else if name.eq_ignore_ascii_case(b"base64") {
+                    CsvSetting::Base64
+                } else {
+                    CsvSetting::Error(UnknownBinaryFormat(name))
+                }
+            }
+            Kind::FileExtension => {
+                let extension = trim(option.value.as_text(), |byte| byte == b' ');
+                if extension.contains(&b'/') {
+                    CsvSetting::Error(FileExtensionSeparator)
+                } else {
+                    CsvSetting::FileExtension(extension)
+                }
+            }
+        };
+        let failed = matches!(value, CsvSetting::Error(_));
+        settings.push(value);
+        if failed { break; }
+    }
+    Some(settings)
+}
+
+fn trim(mut bytes: &[u8], remove: fn(u8) -> bool) -> &[u8] {
+    while let Some((&first, rest)) = bytes.split_first() {
+        if !remove(first) { break; }
+        bytes = rest;
+    }
+    while let Some((&last, rest)) = bytes.split_last() {
+        if !remove(last) { break; }
+        bytes = rest;
+    }
+    bytes
 }

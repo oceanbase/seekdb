@@ -29,7 +29,6 @@ namespace oceanbase
 {
 namespace sql
 {
-struct ObExternalFileFormat;
 namespace binding {
 class CatalogReader;
 struct StatementBinding;
@@ -40,6 +39,7 @@ struct CteScope;
 struct CteDeclaration;
 struct InsertSelectUpdate;
 struct FileOutputBinding;
+struct CsvSettingBinding;
 }
 
 // Provide an interface class for parsing various subqueries, including where subqueries, union subqueries, view subqueries, generated table subqueries
@@ -246,12 +246,7 @@ protected:
   int check_set_child_into_pullup(ObSelectStmt &select_stmt, ObSelectStmt &child_stmt, bool is_first_child);
 private:
   int lower_bound_file_output(const binding::FileOutputBinding &output, ObSelectIntoItem &into_item);
-  int resolve_file_output(const peg::FileOutputDefinition &output, ObSelectIntoItem &into_item);
-  int resolve_output_literal(const peg::Node &node, common::ObObj &value);
-  int resolve_output_fields(rust::Slice<const peg::Node> fields, ObSelectIntoItem &into_item);
-  int resolve_output_file_options(rust::Slice<const peg::Node> options, ObSelectIntoItem &into_item);
-  int resolve_output_format(rust::Slice<const peg::Node> options, ObSelectIntoItem &into_item);
-  int resolve_output_format_option(const peg::Node &node, ObExternalFileFormat &format);
+  int lower_bound_csv(const rust::Vec<binding::CsvSettingBinding> &settings, ObSelectIntoItem &item);
   int resolve_output_format_string(const peg::Node &node, common::ObCharsetType charset,
                                    common::ObString &value);
 

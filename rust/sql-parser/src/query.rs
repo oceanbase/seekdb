@@ -330,6 +330,10 @@ impl<'a> Query<'a> {
             .then(|| list(target, Kind::IntoVariableList))
     }
 
+    pub fn has_into(self) -> bool {
+        into(self.0).is_some()
+    }
+
     pub fn into_file(self) -> Option<(crate::IntoKind, crate::FileOutputDefinition<'a>)> {
         let kind = crate::select_into::query_into_kind(self.0);
         matches!(kind, crate::IntoKind::Outfile | crate::IntoKind::Dumpfile)
