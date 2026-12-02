@@ -1,0 +1,34 @@
+CREATE TABLE table_name_dupe_before_type (a DECIMAL(5,7), A INT);
+ERROR 42S21: Duplicate column name 'A'
+CREATE TABLE table_name_qualified_before_type (a DECIMAL(5,7), other.b INT);
+ERROR 42000: Incorrect table name 'other'
+CREATE TABLE table_name_accent (e INT, `é` INT);
+ERROR 42S21: Duplicate column name 'é'
+CREATE TABLE table_name_empty (`` INT);
+ERROR 42000: Incorrect column name ''
+CREATE TABLE table_name_space (`bad ` INT, a DECIMAL(5,7));
+ERROR 42000: Incorrect column name 'bad '
+CREATE TABLE table_name_nested (a INT, `名` INT, `名` VARCHAR(5));
+ERROR 42S21: Duplicate column name '名'
+CREATE TABLE table_name_max_chars (`界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界` INT);
+SELECT LENGTH(column_name),CHAR_LENGTH(column_name) FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='table_name_max_chars';
+LENGTH(column_name)	CHAR_LENGTH(column_name)
+384	128
+CREATE TABLE table_name_over_chars (`界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界` INT);
+ERROR 42000: Identifier name '界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界' is too long
+CREATE TABLE table_name_ctas_many_bytes AS SELECT 1 AS `界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界`;
+ERROR 42000: Identifier name '界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界界' is too long
+CREATE TABLE table_name_ctas_duplicate AS SELECT 1 AS e, 2 AS `É`;
+ERROR 42S21: Duplicate column name 'É'
+CREATE TABLE table_name_ctas_same_declared (id INT) AS SELECT 4 AS ID;
+SELECT * FROM table_name_ctas_same_declared;
+id
+4
+DROP TABLE IF EXISTS table_name_max_chars,table_name_ctas_same_declared;
+CREATE TABLE projection_equal_hash AS SELECT 1 AS a, 2 AS `a `, 3 AS `A `;
+ERROR 42S21: Duplicate column name 'A '
+CREATE TABLE projection_distinct_names AS SELECT 1 AS a, 2 AS `a `;
+SELECT a AS ordinary, `a ` AS with_trailing_space FROM projection_distinct_names;
+ordinary	with_trailing_space
+1	2
+DROP TABLE projection_distinct_names;

@@ -33,7 +33,6 @@ namespace command {
 struct CreateTableCompileAdapter;
 struct CreationIndex;
 struct IndexColumnName;
-struct DeclaredCreationColumn;
 struct CreationPrimaryKey;
 struct CreationElementPlan;
 }
@@ -79,7 +78,6 @@ private:
   int64_t get_primary_key_size() const;
   int add_primary_key_part(const common::ObString &column_name, common::ObArray<ObColumnResolveStat> &stats, int64_t &pk_data_length);
   int add_hidden_tablet_seq_col();
-  int check_column_name_duplicate(const rust::Vec<command::DeclaredCreationColumn> &columns);
   int apply_primary_key_options(const command::CreationPrimaryKey &key);
   int apply_table_primary_key(const command::CreationPrimaryKey &key, common::ObArray<ObColumnResolveStat> &stats);
   int apply_table_element_plan(const command::CreationElementPlan &plan, common::ObArray<int> &indexes);

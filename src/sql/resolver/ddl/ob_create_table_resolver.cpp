@@ -420,6 +420,27 @@ ColumnBindingFacts read_creation_column_facts(const CreateTableCompileAdapter &c
   return ctx.column_facts();
 }
 
+CreationColumnNameLimits creation_column_name_limits() noexcept
+{
+  return {OB_USER_ROW_MAX_COLUMNS_COUNT, OB_MAX_COLUMN_NAME_LENGTH};
+}
+
+size_t creation_column_name_chars(rust::Slice<const uint8_t> name) noexcept
+{
+  const ObString text = syntax_text(name);
+  return ObCharset::strlen_char(CS_TYPE_UTF8MB4_GENERAL_CI, text.ptr(), text.length());
+}
+
+uint64_t creation_column_name_hash(rust::Slice<const uint8_t> name) noexcept
+{
+  return ObColumnNameHashWrapper(syntax_text(name)).hash();
+}
+
+bool creation_column_names_equal(rust::Slice<const uint8_t> left, rust::Slice<const uint8_t> right) noexcept
+{
+  return ObCharset::case_insensitive_equal(syntax_text(left), syntax_text(right));
+}
+
 int32_t apply_creation_elements(CreateTableCompileAdapter &ctx, const CreationElementPlan &plan,
     bool heap_organized, uint16_t charset, uint16_t collation) noexcept
 {
@@ -500,6 +521,29 @@ int32_t apply_creation_parallel_hint(CreateTableCompileAdapter &ctx, DdlParallel
 }
 } // namespace command
 
+static int report_creation_column_name_error(command::CreationColumnNameStatus status, const ObString &name)
+{
+  using Status = command::CreationColumnNameStatus;
+  switch (status) {
+    case Status::Valid:
+      return OB_SUCCESS;
+    case Status::TooMany:
+      return OB_ERR_TOO_MANY_COLUMNS;
+    case Status::Invalid:
+      LOG_USER_ERROR(OB_WRONG_COLUMN_NAME, name.length(), name.ptr());
+      return OB_WRONG_COLUMN_NAME;
+    case Status::InvalidByte:
+      return OB_WRONG_COLUMN_NAME;
+    case Status::TooLong:
+      LOG_USER_ERROR(OB_ERR_TOO_LONG_IDENT, name.length(), name.ptr());
+      return OB_ERR_TOO_LONG_IDENT;
+    case Status::Duplicate:
+      LOG_USER_ERROR(OB_ERR_COLUMN_DUPLICATE, name.length(), name.ptr());
+      return OB_ERR_COLUMN_DUPLICATE;
+  }
+  return OB_ERR_UNEXPECTED;
+}
+
 int ObCreateTableResolver::resolve(const peg::Node &node)
 {
   int ret = OB_SUCCESS;
@@ -537,6 +581,10 @@ int ObCreateTableResolver::resolve(const peg::Node &node)
           break;
         case Status::CompilerError:
           ret = request->creation_compiler_code();
+          break;
+        case Status::ColumnName:
+          ret = report_creation_column_name_error(request->creation_column_name_status(),
+              syntax_text(request->creation_diagnostic_name()));
           break;
         case Status::TemporaryPartitioned:
           ret = OB_ERR_TEMPORARY_TABLE_WITH_PARTITION;
@@ -640,40 +688,6 @@ int ObCreateTableResolver::check_generated_partition_column(ObTableSchema &table
     } else { }//do nothing
   }
 
-  return ret;
-}
-
-int ObCreateTableResolver::check_column_name_duplicate(const rust::Vec<command::DeclaredCreationColumn> &columns)
-{
-  int ret = OB_SUCCESS;
-  for (const auto &column : columns) {
-    if (OB_FAIL(ret)) {
-      break;
-    } else {
-      const ObString spelling(syntax_text(column.spelling));
-      ObString name;
-      ObCollationType cs_type = CS_TYPE_INVALID;
-      if (OB_USER_ROW_MAX_COLUMNS_COUNT < column_name_set_.count()) {
-        ret = OB_ERR_TOO_MANY_COLUMNS;
-      } else if (spelling.empty()) {
-        ret = OB_WRONG_COLUMN_NAME;
-        LOG_USER_ERROR(OB_WRONG_COLUMN_NAME, spelling.length(), spelling.ptr());
-      } else if (OB_FAIL(ob_write_string(*allocator_, spelling, name))) {
-      } else if (OB_FAIL(session_info_->get_collation_connection(cs_type))) {
-      } else if (OB_FAIL(ObSQLUtils::check_column_name(cs_type, name))) {
-      } else {
-        ObColumnNameHashWrapper key(name);
-        if (OB_HASH_EXIST == column_name_set_.exist_refactored(key)) {
-          ret = OB_ERR_COLUMN_DUPLICATE;
-          LOG_USER_ERROR(OB_ERR_COLUMN_DUPLICATE, name.length(), name.ptr());
-        } else if (OB_FAIL(column_name_set_.set_refactored(key))) {
-        }
-      }
-    }
-  }
-  if (OB_SUCC(ret)) {
-    column_name_set_.reset();
-  }
   return ret;
 }
 
@@ -797,8 +811,6 @@ int ObCreateTableResolver::apply_table_element_plan(const command::CreationEleme
     ObSEArray<ObColumnSchemaV2, SEARRAY_INIT_NUM> resolved_cols;
     if (plan.query_columns) {
       OZ(get_resolve_stats_from_table_schema(table_schema, stats));
-    } else {
-      OZ(check_column_name_duplicate(plan.columns));
     }
     // Declare names before binding any generated expression.
     for (const auto &planned : plan.columns) {
@@ -807,7 +819,7 @@ int ObCreateTableResolver::apply_table_element_plan(const command::CreationEleme
       }
       ObColumnSchemaV2 column;
       column.set_column_id(gen_column_id());
-      OZ(apply_column_name(column, planned.definition.name));
+      OZ(apply_column_name(column, planned.name));
       OZ(resolved_cols.push_back(column));
     }
 
@@ -823,7 +835,7 @@ int ObCreateTableResolver::apply_table_element_plan(const command::CreationEleme
         if (OB_SUCC(ret)) {
           ObColumnSchemaV2 &column = resolved_cols.at(step.slot);
           ObColumnResolveStat stat;
-          if (OB_FAIL(apply_column_definition(column, plan.columns[step.slot].definition,
+          if (OB_FAIL(apply_column_definition(column, plan.columns[step.slot],
                                               plan.column_session_status, stat))) {
           } else if (OB_FAIL(check_default_value(column.get_cur_default_value(),
                                           session_info_->get_tz_info_wrap(),
@@ -1123,6 +1135,28 @@ int ObCreateTableResolver::set_nullable_for_cta_column(ObSelectStmt *select_stmt
   }
   return ret;
 }
+static const ObString &creation_projection_name(const SelectItem &item)
+{
+  return item.alias_name_.empty() ? item.expr_name_ : item.alias_name_;
+}
+
+static int validate_creation_projection_names(const ObIArray<SelectItem> &items)
+{
+  int ret = OB_SUCCESS;
+  ObSEArray<command::CreationProjectionName, 16> names;
+  for (int64_t i = 0; OB_SUCC(ret) && i < items.count(); ++i) {
+    OZ(names.push_back({sql_bytes(creation_projection_name(items.at(i)))}));
+  }
+  if (OB_SUCC(ret)) {
+    const auto check = command::validate_creation_projection_names(
+        {names.get_data(), static_cast<size_t>(names.count())}, OB_MAX_COLUMN_NAME_LENGTH);
+    if (check.status != command::CreationColumnNameStatus::Valid) {
+      ret = report_creation_column_name_error(check.status, creation_projection_name(items.at(check.index)));
+    }
+  }
+  return ret;
+}
+
 // Parse column_list and query, then set the column names and data types of the new table based on opt_column_list (which may be absent) and the query
 int ObCreateTableResolver::resolve_table_elements_from_select(const peg::Node &query, bool specified_columns)
 {
@@ -1160,33 +1194,7 @@ int ObCreateTableResolver::resolve_table_elements_from_select(const peg::Node &q
       ObColumnSchemaV2 column;
       create_table_stmt->set_sub_select(select_stmt);
       const int64_t create_table_column_count = table_schema.get_column_count();
-      // Check for duplicate names among query items, if any, report an error; query item names can be the same as column names in the table definition;
-      for (int64_t i = 0; OB_SUCC(ret) && i < select_items.count(); ++i) {
-        const SelectItem &cur_item = select_items.at(i);
-        const ObString *cur_name = NULL;
-        if (!cur_item.alias_name_.empty()) {
-            cur_name = &cur_item.alias_name_;
-        } else {
-            cur_name = &cur_item.expr_name_;
-        }
-        if (cur_name->length() > OB_MAX_COLUMN_NAME_LENGTH) {
-          ret = OB_ERR_TOO_LONG_IDENT;
-          LOG_USER_ERROR(OB_ERR_TOO_LONG_IDENT, cur_name->length(), cur_name->ptr());
-        }
-        for (int64_t j = 0; OB_SUCC(ret) && j < i; ++j) {
-          const SelectItem &pre_item = select_items.at(j);
-          const ObString *prev_name = NULL;
-          if (!pre_item.alias_name_.empty()) {
-            prev_name = &pre_item.alias_name_;
-          } else {
-            prev_name = &pre_item.expr_name_;
-          }
-          if (ObCharset::case_insensitive_equal(*prev_name, *cur_name)) {
-            ret = OB_ERR_COLUMN_DUPLICATE;
-            LOG_USER_ERROR(OB_ERR_COLUMN_DUPLICATE, cur_name->length(), cur_name->ptr());
-          }
-        }
-      }
+      OZ(validate_creation_projection_names(select_items));
       for (int64_t i = 0; OB_SUCC(ret) && i < select_items.count(); ++i) {
         const SelectItem &select_item = select_items.at(i);
         ObRawExpr *expr = select_item.expr_;
@@ -1196,11 +1204,7 @@ int ObCreateTableResolver::resolve_table_elements_from_select(const peg::Node &q
           ret = OB_ERR_UNEXPECTED;
         } else {
           column.reset();
-          if (!select_item.alias_name_.empty()) {
-            OZ(column.set_column_name(select_item.alias_name_));
-          } else {
-            OZ(column.set_column_name(select_item.expr_name_));
-          }
+          OZ(column.set_column_name(creation_projection_name(select_item)));
           if (OB_SUCC(ret)) {
             if (new_table_item != NULL && new_table_item->is_basic_table()) {
               if (base_table_schema == NULL &&

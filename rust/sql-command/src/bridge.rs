@@ -1119,9 +1119,27 @@ mod ffi {
         slot: usize,
     }
 
-    struct DeclaredCreationColumn<'a> {
-        spelling: &'a [u8],
-        definition: BoundColumnDeclaration<'a>,
+    struct CreationColumnNameLimits {
+        columns: usize,
+        length: usize,
+    }
+
+    enum CreationColumnNameStatus {
+        Valid,
+        TooMany,
+        Invalid,
+        InvalidByte,
+        TooLong,
+        Duplicate,
+    }
+
+    struct CreationProjectionName<'a> {
+        text: &'a [u8],
+    }
+
+    struct CreationProjectionNameCheck {
+        status: CreationColumnNameStatus,
+        index: usize,
     }
 
     struct CreationPrimaryKey<'a> {
@@ -1134,7 +1152,7 @@ mod ffi {
     struct CreationElementPlan<'a> {
         has_declarations: bool,
         query_columns: bool,
-        columns: Vec<DeclaredCreationColumn<'a>>,
+        columns: Vec<BoundColumnDeclaration<'a>>,
         column_session_status: i32,
         primary_keys: Vec<CreationPrimaryKey<'a>>,
         steps: Vec<CreationElementStep>,
@@ -1444,6 +1462,7 @@ mod ffi {
         TemporaryPartitioned,
         Temporary,
         CompilerError,
+        ColumnName,
         MissingColumns,
         InvalidPartition,
         ProtectedDatabase,
@@ -2784,6 +2803,10 @@ mod ffi {
         ) -> i32;
         fn finish_creation_options(ctx: Pin<&mut CreateTableCompileAdapter>) -> i32;
         fn read_creation_column_facts(ctx: &CreateTableCompileAdapter) -> ColumnBindingFacts;
+        fn creation_column_name_limits() -> CreationColumnNameLimits;
+        fn creation_column_name_chars(name: &[u8]) -> usize;
+        fn creation_column_name_hash(name: &[u8]) -> u64;
+        fn creation_column_names_equal(left: &[u8], right: &[u8]) -> bool;
         fn apply_creation_elements(
             ctx: Pin<&mut CreateTableCompileAdapter>,
             plan: &CreationElementPlan<'_>,
@@ -3356,6 +3379,11 @@ mod ffi {
         fn creation_status(self: &TableCreationBinding) -> TableCreationStatus;
         fn creation_compiler_code(self: &TableCreationBinding) -> i32;
         fn creation_diagnostic_name(self: &TableCreationBinding) -> &[u8];
+        fn creation_column_name_status(self: &TableCreationBinding) -> CreationColumnNameStatus;
+        fn validate_creation_projection_names(
+            names: &[CreationProjectionName<'_>],
+            max_length: usize,
+        ) -> CreationProjectionNameCheck;
         fn creation_database(self: &TableCreationBinding) -> &[u8];
         fn creation_table(self: &TableCreationBinding) -> &[u8];
         fn creation_insert_mode(self: &TableCreationBinding) -> CreationInsertMode;
@@ -7293,6 +7321,14 @@ impl TableAlterationBinding {
 
 struct TableDefinitionWire<'a>(Pin<&'a mut ffi::CreateTableCompileAdapter>);
 
+fn creation_column_collation() -> crate::table_creation::ColumnNameCollation {
+    crate::table_creation::ColumnNameCollation {
+        character_count: ffi::creation_column_name_chars,
+        hash: ffi::creation_column_name_hash,
+        equal: ffi::creation_column_names_equal,
+    }
+}
+
 impl TableDefinitionCompiler for TableDefinitionWire<'_> {
     type Error = i32;
 
@@ -7322,6 +7358,15 @@ impl TableDefinitionCompiler for TableDefinitionWire<'_> {
         Ok(DatabaseEncoding { charset: fact.charset, collation: fact.collation })
     }
 
+    fn column_name_limits(&self) -> (usize, usize) {
+        let limits = ffi::creation_column_name_limits();
+        (limits.columns, limits.length)
+    }
+
+    fn column_name_collation(&self) -> crate::table_creation::ColumnNameCollation {
+        creation_column_collation()
+    }
+
     fn apply_element_plan(
         &mut self,
         plan: TableElementPlan<'_>,
@@ -7334,11 +7379,10 @@ impl TableDefinitionCompiler for TableDefinitionWire<'_> {
             (Vec::new(), 0)
         } else {
             let facts = ffi::read_creation_column_facts(self.0.as_ref().get_ref());
-            let columns = plan.columns.into_iter().map(|column| ffi::DeclaredCreationColumn {
-                spelling: column.name,
-                definition: bind_column_declaration(
+            let columns = plan.columns.into_iter().map(|column| {
+                bind_column_declaration(
                     column.declaration, &target.database, &target.table, facts.options, facts.context,
-                ),
+                )
             }).collect();
             (columns, facts.code)
         };
@@ -8591,6 +8635,37 @@ fn bind_table_creation(
     )))
 }
 
+fn creation_column_status(
+    error: crate::table_creation::ColumnNameError,
+) -> ffi::CreationColumnNameStatus {
+    use crate::table_creation::ColumnNameError as Error;
+    use ffi::CreationColumnNameStatus as Status;
+    match error {
+        Error::TooMany => Status::TooMany,
+        Error::Invalid => Status::Invalid,
+        Error::InvalidByte => Status::InvalidByte,
+        Error::TooLong => Status::TooLong,
+        Error::Duplicate => Status::Duplicate,
+    }
+}
+
+fn validate_creation_projection_names(
+    names: &[ffi::CreationProjectionName<'_>],
+    max_length: usize,
+) -> ffi::CreationProjectionNameCheck {
+    use crate::table_creation::{validate_column_names, ColumnNames};
+    let (index, status) = match validate_column_names(
+        names.iter().map(|name| name.text),
+        ColumnNames::Projection,
+        max_length,
+        creation_column_collation(),
+    ) {
+        Ok(()) => (0, ffi::CreationColumnNameStatus::Valid),
+        Err((index, error)) => (index, creation_column_status(error)),
+    };
+    ffi::CreationProjectionNameCheck { status, index }
+}
+
 impl TableCreationBinding {
     fn creation_status(&self) -> ffi::TableCreationStatus {
         use ffi::TableCreationStatus as Status;
@@ -8601,6 +8676,7 @@ impl TableCreationBinding {
             Err(TableCreationBindError::TemporaryPartitioned) => Status::TemporaryPartitioned,
             Err(TableCreationBindError::Temporary) => Status::Temporary,
             Err(TableCreationBindError::Compiler(_)) => Status::CompilerError,
+            Err(TableCreationBindError::ColumnName(_, _)) => Status::ColumnName,
             Err(TableCreationBindError::UnknownEncoding(EncodingKind::Charset, _)) => Status::UnknownCharset,
             Err(TableCreationBindError::UnknownEncoding(EncodingKind::Collation, _)) => Status::UnknownCollation,
             Err(TableCreationBindError::CollationMismatch) => Status::CollationMismatch,
@@ -8629,8 +8705,16 @@ impl TableCreationBinding {
     fn creation_diagnostic_name(&self) -> &[u8] {
         match &self.0 {
             Err(TableCreationBindError::UnknownEncoding(_, name))
+            | Err(TableCreationBindError::ColumnName(_, name))
             | Err(TableCreationBindError::Check(crate::check_constraint::CheckError::DuplicateName(name))) => name,
             _ => &[],
+        }
+    }
+
+    fn creation_column_name_status(&self) -> ffi::CreationColumnNameStatus {
+        match self.0 {
+            Err(TableCreationBindError::ColumnName(error, _)) => creation_column_status(error),
+            _ => ffi::CreationColumnNameStatus::Valid,
         }
     }
 

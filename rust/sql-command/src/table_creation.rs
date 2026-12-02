@@ -12,6 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::collections::hash_map::Entry;
+use std::collections::HashMap;
+
 use crate::check_constraint::{CheckConstraint, CheckError};
 use crate::database_definition::{DatabaseEncoding, EncodingKind, EncodingLookupResult, EncodingOption};
 use crate::ddl_parallelism::ParallelHint;
@@ -31,6 +34,7 @@ pub enum InsertMode {
 
 pub enum TableCreationBindError<E> {
     Compiler(E),
+    ColumnName(ColumnNameError, Box<[u8]>),
     Check(CheckError<E>),
     Index(TableIndexError),
     UnknownEncoding(EncodingKind, Box<[u8]>),
@@ -64,6 +68,75 @@ enum ColumnPass {
 pub struct PlannedColumn<'a> {
     pub name: &'a [u8],
     pub declaration: &'a Node,
+}
+
+#[derive(Clone, Copy)]
+pub enum ColumnNameError {
+    TooMany,
+    Invalid,
+    InvalidByte,
+    TooLong,
+    Duplicate,
+}
+
+pub(crate) struct ColumnNameCollation {
+    pub character_count: fn(&[u8]) -> usize,
+    pub hash: fn(&[u8]) -> u64,
+    pub equal: fn(&[u8], &[u8]) -> bool,
+}
+
+pub(crate) enum ColumnNames {
+    Declared { max_columns: usize },
+    Projection,
+}
+
+struct ColumnNameBucket<'a> {
+    first: &'a [u8],
+    collisions: Vec<&'a [u8]>,
+}
+
+pub(crate) fn validate_column_names<'a>(
+    names: impl Iterator<Item = &'a [u8]>,
+    source: ColumnNames,
+    max_length: usize,
+    collation: ColumnNameCollation,
+) -> Result<(), (usize, ColumnNameError)> {
+    let mut seen = HashMap::<u64, ColumnNameBucket<'_>>::new();
+    for (index, name) in names.enumerate() {
+        let length = match source {
+            ColumnNames::Declared { max_columns } => {
+                if index > max_columns {
+                    return Err((index, ColumnNameError::TooMany));
+                }
+                if name.contains(&0xff) {
+                    return Err((index, ColumnNameError::InvalidByte));
+                }
+                if name.is_empty() || name.ends_with(b" ") {
+                    return Err((index, ColumnNameError::Invalid));
+                }
+                (collation.character_count)(name)
+            }
+            ColumnNames::Projection => name.len(),
+        };
+        if length > max_length {
+            return Err((index, ColumnNameError::TooLong));
+        }
+        match seen.entry((collation.hash)(name)) {
+            Entry::Vacant(slot) => {
+                slot.insert(ColumnNameBucket { first: name, collisions: Vec::new() });
+            }
+            Entry::Occupied(mut slot) => {
+                let bucket = slot.get_mut();
+                if (collation.equal)(bucket.first, name)
+                    || bucket.collisions.iter().any(|previous| (collation.equal)(previous, name))
+                {
+                    return Err((index, ColumnNameError::Duplicate));
+                }
+                bucket.collisions.push(name);
+            }
+        }
+    }
+    Ok(())
 }
 
 pub enum TableElementEffect {
@@ -127,6 +200,8 @@ pub(crate) trait TableDefinitionCompiler {
     fn initialize(&mut self, target: &TableName) -> Result<(), Self::Error>;
     fn encoding_options(&mut self, options: &[EncodingOption<'_>]) -> Vec<EncodingLookupResult>;
     fn database_encoding(&mut self) -> Result<DatabaseEncoding, Self::Error>;
+    fn column_name_limits(&self) -> (usize, usize);
+    fn column_name_collation(&self) -> ColumnNameCollation;
     fn apply_element_plan(
         &mut self,
         plan: TableElementPlan<'_>,
@@ -263,15 +338,24 @@ impl TableCreation {
                     TableOrganization::Index
                 }
             });
+        let pass = if syntax.query.is_some() { ColumnPass::Declared } else { ColumnPass::All };
+        let plan = TableElementPlan::bind(syntax.elements, pass);
+        if !plan.columns.is_empty() {
+            let (max_columns, max_length) = compiler.column_name_limits();
+            validate_column_names(
+                plan.columns.iter().map(|column| column.name),
+                ColumnNames::Declared { max_columns },
+                max_length,
+                compiler.column_name_collation(),
+            ).map_err(|(index, error)| ColumnName(error, Box::from(plan.columns[index].name)))?;
+        }
+        compiler.apply_element_plan(plan, &target.name, organization, encoding).map_err(Compiler)?;
         let insert = if let Some(query) = syntax.query {
             let insert = match query.insert_mode {
                 TableSelectMode::Ignore => InsertMode::IgnoreDuplicates,
                 TableSelectMode::Replace => InsertMode::ReplaceDuplicates,
                 _ => InsertMode::Insert,
             };
-            compiler
-                .apply_element_plan(TableElementPlan::bind(syntax.elements, ColumnPass::Declared), &target.name, organization, encoding)
-                .map_err(Compiler)?;
             compiler
                 .bind_query(query.statement, !syntax.elements.is_empty())
                 .map_err(Compiler)?;
@@ -280,9 +364,6 @@ impl TableCreation {
                 .map_err(Compiler)?;
             Some(insert)
         } else {
-            compiler
-                .apply_element_plan(TableElementPlan::bind(syntax.elements, ColumnPass::All), &target.name, organization, encoding)
-                .map_err(Compiler)?;
             None
         };
         let (option_context, chunk_limits) = compiler.begin_options(encoding).map_err(Compiler)?;

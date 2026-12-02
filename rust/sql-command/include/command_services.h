@@ -347,6 +347,7 @@ struct EncodingFact;
 struct ExistingCheckName;
 struct CreationElementPlan;
 struct ColumnBindingFacts;
+struct CreationColumnNameLimits;
 CreationTargetFact resolve_creation_target(CreateTableCompileAdapter &ctx, TableNameInput name) noexcept;
 int32_t initialize_creation_schema(CreateTableCompileAdapter &ctx, TableNameInput name) noexcept;
 EncodingFact read_creation_database_encoding(const CreateTableCompileAdapter &ctx) noexcept;
@@ -355,6 +356,10 @@ int32_t apply_creation_scalar_option(CreateTableCompileAdapter &ctx, const Bound
 int32_t apply_creation_json_storage(CreateTableCompileAdapter &ctx, const BoundJsonStorage &bound) noexcept;
 int32_t finish_creation_options(CreateTableCompileAdapter &ctx) noexcept;
 ColumnBindingFacts read_creation_column_facts(const CreateTableCompileAdapter &ctx) noexcept;
+CreationColumnNameLimits creation_column_name_limits() noexcept;
+size_t creation_column_name_chars(rust::Slice<const uint8_t> name) noexcept;
+uint64_t creation_column_name_hash(rust::Slice<const uint8_t> name) noexcept;
+bool creation_column_names_equal(rust::Slice<const uint8_t> left, rust::Slice<const uint8_t> right) noexcept;
 int32_t apply_creation_elements(CreateTableCompileAdapter &ctx, const CreationElementPlan &plan,
     bool heap_organized, uint16_t charset, uint16_t collation) noexcept;
 int32_t bind_creation_query(CreateTableCompileAdapter &ctx, const peg::Node &query, bool specified_columns) noexcept;
