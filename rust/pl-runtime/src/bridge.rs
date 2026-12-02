@@ -180,6 +180,13 @@ mod ffi {
         id: u64,
         version: i64,
         output_arguments: Vec<usize>,
+        user_arguments: Vec<UserVariableArgument>,
+    }
+
+    struct UserVariableArgument {
+        index: usize,
+        name: Vec<u8>,
+        mode: ProcedureMode,
     }
 
     struct BoundSql {
@@ -1285,6 +1292,7 @@ fn compile_body(
                 };
                 let mut call = ffi::ProcedureCall {
                     state: ffi::CallState::None, id: 0, version: 0, output_arguments: Vec::new(),
+                    user_arguments: Vec::new(),
                 };
                 let (op, cursor, diagnostic_slots, stacked_diagnostics) = match query.kind {
                     CommandKind::Sql => (Op::Sql, 0, Vec::new(), false),
@@ -1303,11 +1311,20 @@ fn compile_body(
                     CommandKind::Diagnostics { stacked, slots } => (Op::Sql, 0, slots, stacked),
                     CommandKind::Call(procedure) => {
                         match procedure {
-                            ProcedureCall::Invoke { procedure, output_arguments } => {
+                            ProcedureCall::Invoke { procedure, output_arguments, user_arguments } => {
                                 call.state = ffi::CallState::Resolved;
                                 call.id = procedure.id;
                                 call.version = procedure.version;
                                 call.output_arguments = output_arguments;
+                                call.user_arguments = user_arguments.into_iter().map(|argument| ffi::UserVariableArgument {
+                                    index: argument.index,
+                                    name: argument.name,
+                                    mode: match argument.mode {
+                                        ProcedureMode::In => ffi::ProcedureMode::In,
+                                        ProcedureMode::Out => ffi::ProcedureMode::Out,
+                                        ProcedureMode::InOut => ffi::ProcedureMode::InOut,
+                                    },
+                                }).collect();
                             }
                             ProcedureCall::Missing => call.state = ffi::CallState::Missing,
                             ProcedureCall::WrongArity(procedure) => {

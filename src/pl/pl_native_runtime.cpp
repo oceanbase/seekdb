@@ -33,6 +33,7 @@
 #include "sql/engine/dml/ob_trigger_handler.h"
 #include "sql/engine/expr/ob_expr_lob_utils.h"
 #include "sql/ob_sql_utils.h"
+#include "sql/resolver/expr/ob_raw_expr_util.h"
 #include "sql/resolver/ob_schema_checker.h"
 #include "sql/resolver/ob_stmt.h"
 
@@ -605,10 +606,14 @@ int invoke_routine(ObPLExecCtx &ctx, const NativeRoutine &caller, const NativeCa
     return routine.deferred_error_;
   }
   ob_reset_tsi_warning_buffer();
-  if (routine.sql_arguments_.empty()) {
-    return call_with_arguments(ctx, routine, bindings, allocator, outputs);
-  }
   int ret = OB_SUCCESS;
+  if (routine.sql_arguments_.empty()) {
+    for (const auto &input : routine.session_inputs_) {
+      OZ (ObSPIService::spi_calc_expr_at_idx(&ctx, input.expression_, OB_INVALID_INDEX, &bindings.at(input.argument_)));
+    }
+    OZ (call_with_arguments(ctx, routine, bindings, allocator, outputs));
+    return ret;
+  }
   ParamStore arguments{ObWrapperAllocator(allocator)};
   {
     ScalarBindings inputs(ctx, caller, routine.sql_input_slots_);
@@ -1397,6 +1402,39 @@ int compile_routine_body(const share::schema::ObRoutineInfo &routine, const Pars
   }
 }
 
+static int prepare_resolved_call(NativeSqlPrepareContext &context, const runtime::ProcedureCall &procedure,
+                                 const NativeOutputs &outputs, size_t argument_count, NativeCall &call)
+{
+  int ret = OB_SUCCESS;
+  for (size_t index = 0; OB_SUCC(ret) && index < outputs.types_.size(); ++index) {
+    const auto argument = procedure.output_arguments[index];
+    CK (argument < argument_count);
+    OX (call.outputs_.push_back({static_cast<int64_t>(argument), NativeCall::TypedOutput{outputs.types_[index]}}));
+  }
+  for (const auto &variable : procedure.user_arguments) {
+    const ObString name(variable.name.size(), reinterpret_cast<const char *>(variable.name.data()));
+    const int64_t expression = context.ast_.get_expr_count();
+    ObRawExpr *value = nullptr;
+    CK (variable.index < argument_count);
+    OZ (ObRawExprUtils::build_get_user_var(context.ast_.get_expr_factory(), name, value, &context.session_));
+    OZ (context.ast_.add_expr(value));
+    if (OB_SUCC(ret)) {
+      const auto argument = static_cast<int64_t>(variable.index);
+      // The SQL call path evaluates external OUT operands as well as IN and INOUT operands.
+      call.session_inputs_.push_back({argument, expression});
+      if (variable.mode != runtime::ProcedureMode::In) {
+        call.outputs_.push_back({argument, NativeCall::SessionOutput{expression}});
+      }
+      context.ast_.set_external_state();
+    }
+  }
+  if (OB_SUCC(ret) && !procedure.user_arguments.empty()) {
+    std::sort(call.outputs_.begin(), call.outputs_.end(),
+              [](const NativeCall::Output &a, const NativeCall::Output &b) { return a.argument_ < b.argument_; });
+  }
+  return ret;
+}
+
 int prepare_routine_sql(NativeSqlPrepareContext &context,
                             const rust::Vec<runtime::BoundSql> &sql_commands,
                             std::vector<NativeCommand> &commands,
@@ -1439,11 +1477,7 @@ int prepare_routine_sql(NativeSqlPrepareContext &context,
             share::schema::ObSchemaObjVersion(procedure.id, procedure.version, share::schema::DEPENDENCY_PROCEDURE)));
       }
       if (procedure.state == runtime::CallState::Resolved) {
-        for (size_t index = 0; OB_SUCC(ret) && index < outputs.types_.size(); ++index) {
-          const auto argument = procedure.output_arguments[index];
-          CK (argument < bindings.size());
-          OX (call.outputs_.push_back({static_cast<int64_t>(argument), NativeCall::TypedOutput{outputs.types_[index]}}));
-        }
+        OZ (prepare_resolved_call(context, procedure, outputs, bindings.size(), call));
       } else {
         CK (bindings.empty() && outputs.types_.empty());
         call.deferred_error_ = procedure.state == runtime::CallState::Missing
@@ -1565,7 +1599,7 @@ int ObPLFunction::compile_native_body(const share::schema::ObRoutineInfo &routin
   }
   native_routine_ = OB_NEWx(NativeRoutine, (&get_allocator()), std::move(compilation->program),
       std::move(compilation->outputs), std::move(commands), std::vector<NativeRowField>(),
-      compilation->has_handlers, false, compilation->cursor_slots);
+      compilation->has_handlers, context.ast_.get_expr_count() != 0, compilation->cursor_slots);
   return native_routine_ == nullptr ? OB_ALLOCATE_MEMORY_FAILED : OB_SUCCESS;
 }
 

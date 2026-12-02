@@ -516,7 +516,7 @@ fn procedure_call_binds_inputs_and_writes_aliased_outputs_in_order() {
             panic!("expected one procedure call");
         };
         assert!(matches!(&call.kind, CommandKind::Call(ProcedureCall::Invoke {
-            procedure: target, output_arguments,
+            procedure: target, output_arguments, ..
         }) if *target == procedure && output_arguments == &[1, 2]));
         let mut runtime = Runtime::default();
         let frame = runtime.enter(Arc::new(body.program.unwrap()), vec![]).unwrap();
@@ -530,6 +530,46 @@ fn procedure_call_binds_inputs_and_writes_aliased_outputs_in_order() {
             panic!("expected the procedure output");
         };
         assert_eq!(completed.outputs, [Value::Signed(44)]);
+    }
+}
+
+#[test]
+fn procedure_call_binds_a_bare_user_variable_to_the_host() {
+    use crate::compiler::{
+        compile_routine, CommandKind, ProcedureCall, ProcedureLookup, ProcedureMode,
+        ProcedureParameter, ProcedureVersion,
+    };
+    use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
+    use sql_scalar::{IntegerType, IntegerWidth, SqlType};
+
+    let ty = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    let lookup = |_: &sql_parser::Node| ProcedureLookup::Found {
+        procedure: ProcedureVersion { id: 14, version: 51 },
+        parameters: vec![
+            ProcedureParameter { name: b"input".to_vec(), mode: ProcedureMode::In, ty },
+            ProcedureParameter { name: b"result".to_vec(), mode: ProcedureMode::Out, ty },
+        ],
+    };
+    let options = CompileOptions { procedure_lookup: &lookup, ..COMPILE_OPTIONS };
+    for (arguments, native) in [
+        ("result=>@destination,input=>1", true),
+        ("1,@destination", true),
+        ("1+2,@destination", false),
+    ] {
+        let statement = format!("CALL number_step({arguments})");
+        let source = statement.as_bytes();
+        let parsed = parse(
+            source, SqlMode::default(), ParseMode::Routine, StackBounds { low: 0, high: usize::MAX },
+        ).unwrap();
+        let body = compile_routine(parsed.root(), source, &[], None, options).unwrap();
+        assert_eq!(body.is_some(), native);
+        if let Some(body) = body {
+            assert!(matches!(&body.sql_commands[0].kind, CommandKind::Call(
+                ProcedureCall::Invoke { user_arguments, output_arguments, .. })
+                if output_arguments.is_empty() && user_arguments.len() == 1
+                    && user_arguments[0].index == 1 && user_arguments[0].name == b"destination"
+                    && user_arguments[0].mode == ProcedureMode::Out));
+        }
     }
 }
 
