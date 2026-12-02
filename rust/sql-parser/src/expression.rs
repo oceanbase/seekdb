@@ -224,10 +224,10 @@ pub(crate) fn like_has_escape(expression: &Node) -> bool {
 pub(crate) fn like_escape(expression: &Node) -> &Node {
     &expression.children[2]
 }
-pub(crate) fn predicate_negated(expression: &Node) -> bool {
+pub fn predicate_negated(expression: &Node) -> bool {
     expression.value != 0
 }
-pub(crate) fn predicate_subject(expression: &Node) -> &Node {
+pub fn predicate_subject(expression: &Node) -> &Node {
     &expression.children[0]
 }
 pub(crate) fn between_lower(expression: &Node) -> &Node {
@@ -236,7 +236,7 @@ pub(crate) fn between_lower(expression: &Node) -> &Node {
 pub(crate) fn between_upper(expression: &Node) -> &Node {
     &expression.children[2]
 }
-pub(crate) fn is_test(expression: &Node) -> &Node {
+pub fn is_test(expression: &Node) -> &Node {
     &expression.children[1]
 }
 pub(crate) fn membership_source(expression: &Node) -> MembershipSource {

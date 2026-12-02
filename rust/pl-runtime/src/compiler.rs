@@ -19,7 +19,9 @@ use crate::{
 use sql_decimal::{Decimal, DecimalType, DeclarationError};
 use sql_parser::{
     bind_integer_declaration, embedded_sql_symbols,
-    expression::{parenthesized_expression, type_syntax},
+    expression::{
+        is_test, parenthesized_expression, predicate_negated, predicate_subject, type_syntax,
+    },
     is_supported_cursor_query,
     query::{assignment_target, assignment_value, name_is_wildcard, name_parts},
     rewrite_cursor_query, rewrite_routine_sql,
@@ -39,7 +41,7 @@ use sql_parser::{
 };
 use sql_scalar::{
     BinaryOp, Comparison, IntegerType, IntegerWidth, Node as Expr, NodeId, OverflowPolicy,
-    Program as Expressions, SqlType, Value,
+    Program as Expressions, SqlType, Truth, Value,
 };
 use std::{collections::HashMap, ops::Range, sync::Arc};
 
@@ -102,6 +104,7 @@ pub struct BoundSql {
     pub outputs: Vec<SqlType>,
 }
 
+const MAX_SCALAR_SOURCE_DEPTH: usize = 60;
 const SIGNED_BIGINT: SqlType = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
 
 enum Input<'a> {
@@ -111,9 +114,22 @@ enum Input<'a> {
     Arithmetic(BinaryOp, Box<[Input<'a>; 2]>),
 }
 
+enum LogicalOperator {
+    And,
+    Or,
+    Xor,
+}
+
 enum Predicate<'a> {
     Truth(Input<'a>),
     Compare(Comparison, Input<'a>, Input<'a>),
+    Logical(LogicalOperator, Box<[Predicate<'a>; 2]>),
+    Not(Box<Predicate<'a>>),
+    Is {
+        subject: Box<Predicate<'a>>,
+        expected: Truth,
+        negated: bool,
+    },
 }
 
 struct Declaration<'a> {
@@ -485,7 +501,7 @@ impl<'a> Input<'a> {
 
     fn decode_at(node: &'a Node, depth: usize) -> Option<Self> {
         // Leave room for the enclosing comparison or assignment in the scalar program.
-        if depth >= 60 {
+        if depth >= MAX_SCALAR_SOURCE_DEPTH {
             return None;
         }
         let node = strip_parentheses(node);
@@ -522,7 +538,7 @@ impl<'a> Input<'a> {
                     Decimal::from_sql_text(format!("{sign}{value}").as_bytes()).ok()?,
                 ))
             }
-            LiteralKind::Integer | LiteralKind::Unsigned => {
+            LiteralKind::Integer | LiteralKind::Unsigned | LiteralKind::Boolean => {
                 let magnitude = i128::from(literal.integer);
                 return Some(Self::Integer(if sign == "-" {
                     -magnitude
@@ -538,10 +554,54 @@ impl<'a> Input<'a> {
 
 impl<'a> Predicate<'a> {
     fn decode(node: &'a Node) -> Option<Self> {
+        Self::decode_at(node, 0)
+    }
+
+    fn decode_at(node: &'a Node, depth: usize) -> Option<Self> {
+        if depth >= MAX_SCALAR_SOURCE_DEPTH {
+            return None;
+        }
         let node = strip_parentheses(node);
+        if let Some(unary) = node.as_unary() {
+            if unary.operator() == UnaryOperator::LogicalNot {
+                return Some(Self::Not(Box::new(Self::decode_at(
+                    unary.operand(),
+                    depth + 1,
+                )?)));
+            }
+        }
+        if node.kind() == NodeKind::Is {
+            let test = is_test(node).as_literal()?;
+            let expected = match test.kind {
+                LiteralKind::Null => Truth::Unknown,
+                LiteralKind::Boolean if test.integer == 0 => Truth::False,
+                LiteralKind::Boolean => Truth::True,
+                _ => return None,
+            };
+            return Some(Self::Is {
+                subject: Box::new(Self::decode_at(predicate_subject(node), depth + 1)?),
+                expected,
+                negated: predicate_negated(node),
+            });
+        }
         let Some(binary) = node.as_binary() else {
-            return Input::decode(node).map(Self::Truth);
+            return Input::decode_at(node, depth).map(Self::Truth);
         };
+        let logical = match binary.operator() {
+            BinaryOperator::LogicalAnd => Some(LogicalOperator::And),
+            BinaryOperator::LogicalOr => Some(LogicalOperator::Or),
+            BinaryOperator::LogicalXor => Some(LogicalOperator::Xor),
+            _ => None,
+        };
+        if let Some(operation) = logical {
+            return Some(Self::Logical(
+                operation,
+                Box::new([
+                    Self::decode_at(binary.left(), depth + 1)?,
+                    Self::decode_at(binary.right(), depth + 1)?,
+                ]),
+            ));
+        }
         let comparison = match binary.operator() {
             BinaryOperator::Equal => Comparison::Eq,
             BinaryOperator::NotEqual => Comparison::Ne,
@@ -550,12 +610,12 @@ impl<'a> Predicate<'a> {
             BinaryOperator::Greater => Comparison::Gt,
             BinaryOperator::GreaterEqual => Comparison::Ge,
             BinaryOperator::NullSafeEqual => Comparison::NullSafeEq,
-            _ => return Input::decode(node).map(Self::Truth),
+            _ => return Input::decode_at(node, depth).map(Self::Truth),
         };
         Some(Self::Compare(
             comparison,
-            Input::decode(binary.left())?,
-            Input::decode(binary.right())?,
+            Input::decode_at(binary.left(), depth + 1)?,
+            Input::decode_at(binary.right(), depth + 1)?,
         ))
     }
 }
@@ -1006,6 +1066,39 @@ impl<'a> Binder<'a> {
     fn bind_condition(&mut self, predicate: &Predicate<'_>) -> Result<NodeId, CompileError> {
         match predicate {
             Predicate::Truth(input) => self.bind_input(input, None),
+            Predicate::Logical(operation, operands) => {
+                let children = operands
+                    .iter()
+                    .map(|operand| self.bind_condition(operand))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let expression = match operation {
+                    LogicalOperator::And => Expr::And(children),
+                    LogicalOperator::Or => Expr::Or(children),
+                    LogicalOperator::Xor => Expr::Xor(children),
+                };
+                Ok(self.emit_expression(expression))
+            }
+            Predicate::Not(subject) => {
+                let child = self.bind_condition(subject)?;
+                Ok(self.emit_expression(Expr::Not(child)))
+            }
+            Predicate::Is {
+                subject,
+                expected,
+                negated,
+            } => {
+                let input = self.bind_condition(subject)?;
+                let expression = match (expected, negated) {
+                    (Truth::Unknown, false) => Expr::IsNull(input),
+                    (Truth::Unknown, true) => Expr::IsNotNull(input),
+                    _ => Expr::IsTruth {
+                        input,
+                        expected: *expected,
+                        negated: *negated,
+                    },
+                };
+                Ok(self.emit_expression(expression))
+            }
             Predicate::Compare(operation, left, right) => {
                 let left_type = self.input_type(left)?;
                 let right_type = self.input_type(right)?;
