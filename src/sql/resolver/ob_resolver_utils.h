@@ -733,21 +733,7 @@ private:
                         char **endptr, int *err);
   static bool is_synonymous_type(ObObjType type1, ObObjType type2);
 private:
-  static int check_part_value_result_type(const ObPartitionFuncType part_func_type,
-                                          const ObObjType part_column_expr_type,
-                                          const ObObjMeta part_res_type,
-                                          const ObObjTypeClass expect_value_tc,
-                                          bool is_const_expr,
-                                          ObObj &part_value);
-  static int deduce_expect_value_tc(const ObObjType part_column_expr_type,
-                                    const ObPartitionFuncType part_func_type,
-                                    const ObCollationType coll_type,
-                                    const ObString &column_name,
-                                    ObObjTypeClass &expect_value_tc);
   static int log_err_msg_for_partition_value(const ObQualifiedName &name);
-  static int check_partition_range_value_result_type(const share::schema::ObPartitionFuncType part_type,
-                                                     const ObColumnRefRawExpr &part_column_expr,
-                                                     ObRawExpr &part_value_expr);
 
   static const common::ObString stmt_type_string[];
 

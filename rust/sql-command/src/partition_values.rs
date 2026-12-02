@@ -14,6 +14,118 @@
 
 use sql_parser::{Node, NodeKind};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Family {
+    Range,
+    List,
+    RangeColumns,
+    ListColumns,
+    Other,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum KeyType {
+    Signed,
+    Unsigned,
+    String,
+    DateTime,
+    Approximate,
+    Number,
+    FlexibleDecimal,
+    Unsupported,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ValueClass {
+    Signed,
+    Unsigned,
+    Approximate,
+    Number,
+    Decimal,
+    String,
+    Null,
+    Other,
+}
+
+pub(crate) struct ValueType {
+    pub class: ValueClass,
+    pub calendar_or_time: bool,
+    pub same_type: bool,
+    pub constant: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum TypeAction {
+    Accept,
+    CastUnsigned,
+    IntegerRequired,
+    UnsupportedKey,
+    WrongValue,
+    Unexpected,
+}
+
+pub(crate) fn value_type_action(
+    family: Family,
+    key: Option<KeyType>,
+    value: ValueType,
+) -> TypeAction {
+    use TypeAction::*;
+    use ValueClass as Class;
+
+    match family {
+        Family::Range | Family::List => {
+            return if matches!(value.class, Class::Signed | Class::Unsigned)
+                || (family == Family::List && value.class == Class::Null)
+            {
+                Accept
+            } else {
+                IntegerRequired
+            };
+        }
+        Family::Other => return Unexpected,
+        Family::RangeColumns | Family::ListColumns => (),
+    }
+    let Some(key) = key else {
+        return Unexpected;
+    };
+    let expected = match key {
+        KeyType::Unsupported => return UnsupportedKey,
+        KeyType::Signed => Class::Signed,
+        KeyType::Unsigned => Class::Unsigned,
+        KeyType::Number | KeyType::FlexibleDecimal if family == Family::RangeColumns => {
+            Class::Decimal
+        }
+        _ => Class::String,
+    };
+    if value.class == expected || (family == Family::ListColumns && value.class == Class::Null) {
+        return Accept;
+    }
+    if expected == Class::Unsigned
+        && value.constant
+        && matches!(value.class, Class::Signed | Class::Number)
+    {
+        return CastUnsigned;
+    }
+    let compatible = match key {
+        KeyType::Approximate | KeyType::FlexibleDecimal => matches!(
+            value.class,
+            Class::Signed
+                | Class::Unsigned
+                | Class::Approximate
+                | Class::Number
+                | Class::Decimal
+                | Class::String
+        ),
+        KeyType::DateTime => value.same_type || value.calendar_or_time,
+        _ => value.same_type,
+    };
+    if compatible {
+        Accept
+    } else {
+        WrongValue
+    }
+}
+
 pub(crate) enum Value<'a> {
     Scalar { expression: &'a Node, key: usize },
     Maximum,
@@ -130,6 +242,44 @@ fn bindings(values: &[Node]) -> impl Iterator<Item = Value<'_>> {
 mod tests {
     use super::*;
     use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
+
+    #[test]
+    fn casts_unsigned_partition_limits_only_for_supported_constant_classes() {
+        let signed = ValueType {
+            class: ValueClass::Signed,
+            calendar_or_time: false,
+            same_type: false,
+            constant: false,
+        };
+        let key = Some(KeyType::Unsigned);
+        assert_eq!(
+            value_type_action(
+                Family::RangeColumns,
+                key,
+                ValueType {
+                    constant: true,
+                    ..signed
+                }
+            ),
+            TypeAction::CastUnsigned
+        );
+        assert_eq!(
+            value_type_action(
+                Family::RangeColumns,
+                key,
+                ValueType {
+                    class: ValueClass::Decimal,
+                    constant: true,
+                    ..signed
+                }
+            ),
+            TypeAction::WrongValue
+        );
+        assert_eq!(
+            value_type_action(Family::RangeColumns, key, signed),
+            TypeAction::WrongValue
+        );
+    }
 
     #[test]
     fn keeps_bindable_values_before_a_later_shape_error() {

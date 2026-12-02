@@ -1702,6 +1702,46 @@ mod ffi {
         ListShape,
     }
 
+    enum PartitionValueKey {
+        Missing,
+        Signed,
+        Unsigned,
+        String,
+        DateTime,
+        Approximate,
+        Number,
+        FlexibleDecimal,
+        Unsupported,
+    }
+
+    enum PartitionValueClass {
+        Signed,
+        Unsigned,
+        Approximate,
+        Number,
+        Decimal,
+        String,
+        Null,
+        Other,
+    }
+
+    struct PartitionValueTypeFacts {
+        key: PartitionValueKey,
+        value_class: PartitionValueClass,
+        calendar_or_time: bool,
+        same_type: bool,
+        constant: bool,
+    }
+
+    enum PartitionValueTypeAction {
+        Accept,
+        CastUnsigned,
+        IntegerRequired,
+        UnsupportedKey,
+        WrongValue,
+        Unexpected,
+    }
+
     struct BoundPartitionScalar<'a> {
         expression: &'a [Node],
         key: usize,
@@ -3737,6 +3777,7 @@ mod ffi {
         ) -> PartitionCoverageResult;
         fn preflight_partition_names(elements: &[BoundPartitionElement<'_>], limit: usize) -> PartitionNameResult;
         unsafe fn bind_partition_values<'a>(element: &BoundPartitionElement<'a>, key_count: usize) -> PartitionValuePlan<'a>;
+        fn bind_partition_value_type(family: PartitionFamily, facts: PartitionValueTypeFacts) -> PartitionValueTypeAction;
         fn apply_partition_name_policy(
             ctx: Pin<&mut PartitionNameAdapter>, pass: PartitionNamePass, options: &PartitionNameOptions,
         ) -> PartitionNameResult;
@@ -8289,6 +8330,61 @@ fn bind_partition_values<'a>(element: &ffi::BoundPartitionElement<'a>, key_count
             Some(Error::RangeRow) => Status::RangeRow,
             Some(Error::ListShape) => Status::ListShape,
         },
+    }
+}
+
+fn bind_partition_value_type(
+    family: ffi::PartitionFamily,
+    facts: ffi::PartitionValueTypeFacts,
+) -> ffi::PartitionValueTypeAction {
+    use crate::partition_values::{
+        value_type_action, Family, KeyType, TypeAction, ValueClass, ValueType,
+    };
+    use ffi::{
+        PartitionFamily as Method, PartitionValueClass as Class, PartitionValueKey as Key,
+        PartitionValueTypeAction as Action,
+    };
+
+    let family = match family {
+        Method::Range => Family::Range,
+        Method::List => Family::List,
+        Method::RangeColumns => Family::RangeColumns,
+        Method::ListColumns => Family::ListColumns,
+        _ => Family::Other,
+    };
+    let key = match facts.key {
+        Key::Missing => None,
+        Key::Signed => Some(KeyType::Signed),
+        Key::Unsigned => Some(KeyType::Unsigned),
+        Key::String => Some(KeyType::String),
+        Key::DateTime => Some(KeyType::DateTime),
+        Key::Approximate => Some(KeyType::Approximate),
+        Key::Number => Some(KeyType::Number),
+        Key::FlexibleDecimal => Some(KeyType::FlexibleDecimal),
+        _ => Some(KeyType::Unsupported),
+    };
+    let value = ValueType {
+        class: match facts.value_class {
+            Class::Signed => ValueClass::Signed,
+            Class::Unsigned => ValueClass::Unsigned,
+            Class::Approximate => ValueClass::Approximate,
+            Class::Number => ValueClass::Number,
+            Class::Decimal => ValueClass::Decimal,
+            Class::String => ValueClass::String,
+            Class::Null => ValueClass::Null,
+            _ => ValueClass::Other,
+        },
+        calendar_or_time: facts.calendar_or_time,
+        same_type: facts.same_type,
+        constant: facts.constant,
+    };
+    match value_type_action(family, key, value) {
+        TypeAction::Accept => Action::Accept,
+        TypeAction::CastUnsigned => Action::CastUnsigned,
+        TypeAction::IntegerRequired => Action::IntegerRequired,
+        TypeAction::UnsupportedKey => Action::UnsupportedKey,
+        TypeAction::WrongValue => Action::WrongValue,
+        TypeAction::Unexpected => Action::Unexpected,
     }
 }
 
