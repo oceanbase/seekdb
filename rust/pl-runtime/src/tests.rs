@@ -290,7 +290,7 @@ fn timestamp_conversion_reacquires_the_time_zone_after_sql() {
     use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
     use sql_scalar::{
         CalendarDate, CalendarDateTime, DateRepresentation, Error, FractionalSecondsPrecision,
-        IntegerType, IntegerWidth, SqlType, Temporal, TemporalType, TimestampTimeZone,
+        SqlType, Temporal, TemporalContext, TemporalType, TimestampTimeZone,
     };
 
     struct Offset(i32);
@@ -338,14 +338,16 @@ fn timestamp_conversion_reacquires_the_time_zone_after_sql() {
         let mut runtime = Runtime::default();
         let frame = runtime.enter(Arc::new(body.program), vec![stamp.clone()]).unwrap();
         let request = loop {
-            match runtime.step_with_time_zone(frame, 100, Some(&Offset(0))).unwrap() {
+            let context = TemporalContext { time_zone: Some(&Offset(0)), ..TemporalContext::default() };
+            match runtime.step_with_context(frame, 100, context).unwrap() {
                 Event::CheckStatus => {}
                 Event::Sql(request) => break request,
                 event => panic!("expected SQL request, got {event:?}"),
             }
         };
         runtime.resume(request.id, SqlReply::Values(vec![Value::Signed(1)]), WarningWindow::default()).unwrap();
-        let Event::Complete(Ok(result)) = runtime.step_with_time_zone(frame, 100, Some(&Offset(19_800))).unwrap() else {
+        let context = TemporalContext { time_zone: Some(&Offset(19_800)), ..TemporalContext::default() };
+        let Event::Complete(Ok(result)) = runtime.step_with_context(frame, 100, context).unwrap() else {
             panic!("temporal conversions should complete after the host reply");
         };
         assert_eq!(result.outputs, vec![Value::Temporal(before), Value::Temporal(after), stamp.clone()]);
@@ -358,7 +360,7 @@ fn local_timestamp_gap_respects_calendar_conversion_mode() {
     use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
     use sql_scalar::{
         CalendarDate, CalendarDateTime, Error, FractionalSecondsPrecision, SqlType, Temporal,
-        TemporalType, TimestampTimeZone,
+        TemporalContext, TemporalType, TimestampTimeZone,
     };
 
     struct Gap;
@@ -397,7 +399,8 @@ fn local_timestamp_gap_respects_calendar_conversion_mode() {
         ).unwrap().unwrap();
         let mut runtime = Runtime::default();
         let frame = runtime.enter(Arc::new(body.program), vec![Value::Temporal(input)]).unwrap();
-        let Event::Complete(result) = runtime.step_with_time_zone(frame, 100, Some(&Gap)).unwrap() else {
+        let context = TemporalContext { time_zone: Some(&Gap), ..TemporalContext::default() };
+        let Event::Complete(result) = runtime.step_with_context(frame, 100, context).unwrap() else {
             panic!("time-zone conversion should complete without host SQL");
         };
         assert_eq!(result.map(|output| output.returned), expected);
@@ -410,7 +413,7 @@ fn timestamp_choices_compare_each_pair_in_the_legacy_domain() {
     use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
     use sql_scalar::{
         CalendarDate, CalendarDateTime, DateRepresentation, Error, FractionalSecondsPrecision,
-        IntegerType, IntegerWidth, SqlType, Temporal, TemporalType, TimestampTimeZone,
+        IntegerType, IntegerWidth, SqlType, Temporal, TemporalContext, TemporalType, TimestampTimeZone,
     };
 
     struct FallBack;
@@ -448,7 +451,8 @@ fn timestamp_choices_compare_each_pair_in_the_legacy_domain() {
             Value::Temporal(Temporal::Timestamp(Some(1_730_615_400_123_456))),
             wall,
         ]).unwrap();
-        let Event::Complete(Ok(result)) = runtime.step_with_time_zone(frame, 100, Some(&FallBack)).unwrap() else {
+        let context = TemporalContext { time_zone: Some(&FallBack), ..TemporalContext::default() };
+        let Event::Complete(Ok(result)) = runtime.step_with_context(frame, 100, context).unwrap() else {
             panic!("the selected temporal comparison should complete without SQL");
         };
         assert_eq!(result.returned, Return::Value(expected));
@@ -469,6 +473,130 @@ fn timestamp_choices_compare_each_pair_in_the_legacy_domain() {
         b"RETURN a IN (wall,b)",
         Value::Temporal(Temporal::CalendarDateTime(CalendarDateTime { hour: 0, ..local })),
         Value::Signed(0),
+    );
+}
+
+#[test]
+fn compiled_diagnostics_project_local_slots_and_request_the_active_condition() {
+    use crate::compiler::{CommandKind, Parameter, compile_routine};
+    use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
+    use sql_scalar::{IntegerType, IntegerWidth, SqlType};
+
+    let source = b"BEGIN
+      DECLARE which_condition BIGINT DEFAULT 1;
+      DECLARE saved_errno BIGINT;
+      DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
+        GET STACKED DIAGNOSTICS CONDITION which_condition
+          saved_errno = MYSQL_ERRNO, @saved_state = RETURNED_SQLSTATE;
+      SIGNAL SQLSTATE '45000' SET MYSQL_ERRNO=30001;
+      GET CURRENT DIAGNOSTICS @condition_count = NUMBER;
+      SET observed = saved_errno;
+    END";
+    let runtime_type = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    let parameters = [Parameter { name: b"observed", ty: runtime_type, output: true }];
+    let parsed = parse(
+        source, SqlMode::default(), ParseMode::Routine, StackBounds { low: 0, high: usize::MAX },
+    ).unwrap_or_else(|error| panic!("diagnostics routine failed to parse: {error:?}"));
+    let body = compile_routine(parsed.root(), source, &parameters, None, COMPILE_OPTIONS)
+        .unwrap().expect("diagnostics have a compiled routine");
+    let [stacked, current] = body.sql_commands.as_slice() else {
+        panic!("each diagnostics statement should have one host command");
+    };
+    assert!(matches!(stacked.kind, CommandKind::Diagnostics { stacked: true, ref slots } if slots == &[1, 2]));
+    assert!(matches!(current.kind, CommandKind::Diagnostics { stacked: false, ref slots } if slots.is_empty()));
+    let sql = std::str::from_utf8(&stacked.sql).unwrap();
+    assert!(sql.contains("CONDITION :1"), "{sql}");
+    assert!(sql.contains(":2 = MYSQL_ERRNO, @saved_state = RETURNED_SQLSTATE"), "{sql}");
+
+    let mut runtime = Runtime::default();
+    let frame = runtime.enter(Arc::new(body.program), vec![]).unwrap();
+    let mut requests = 0;
+    loop {
+        match runtime.step(frame, 100).unwrap() {
+            Event::CheckStatus | Event::HandlerExited => {}
+            Event::HandlerBoundary => assert_eq!(
+                runtime.capture_handler_warning_count(frame, 1).unwrap().condition.mysql_errno,
+                30001,
+            ),
+            Event::Sql(request) => {
+                let values = if requests == 0 {
+                    assert_eq!(request.bindings, [Value::Signed(1), Value::Null]);
+                    assert_eq!(runtime.stacked_diagnostics(request.id).unwrap().unwrap().condition.sqlstate, *b"45000");
+                    vec![Value::Signed(1), Value::Signed(30001)]
+                } else {
+                    assert!(request.bindings.is_empty());
+                    assert!(runtime.stacked_diagnostics(request.id).unwrap().is_none());
+                    vec![]
+                };
+                runtime.resume(request.id, SqlReply::Values(values), WarningWindow::default()).unwrap();
+                requests += 1;
+            }
+            Event::Complete(Ok(result)) => {
+                assert_eq!(requests, 2);
+                assert_eq!(result.outputs, [Value::Signed(30001)]);
+                break;
+            }
+            event => panic!("unexpected diagnostics event {event:?}"),
+        }
+    }
+}
+
+#[test]
+fn time_casts_use_the_current_statement_date_and_report_zone_transition_errors() {
+    use crate::compiler::{Parameter, compile_routine};
+    use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
+    use sql_scalar::{
+        CalendarDate, DateRepresentation, Error, FractionalSecondsPrecision, SqlType, Temporal,
+        TemporalContext, TemporalType, TimestampTimeZone,
+    };
+
+    struct Zone { offset: i32, reject_local: bool }
+    impl TimestampTimeZone for Zone {
+        fn offset_at_utc(&self, _: i64) -> Result<i32, Error> {
+            Ok(self.offset)
+        }
+        fn offset_at_local(&self, _: i64) -> Result<i32, Error> {
+            if self.reject_local { Err(Error::InvalidTemporal) } else { Ok(self.offset) }
+        }
+    }
+
+    let precision = FractionalSecondsPrecision::new(6).unwrap();
+    let as_sql_type = SqlType::Temporal;
+    let param = Parameter { name: b"span", ty: as_sql_type(TemporalType::Time(precision)), output: false };
+    let run = |source: &[u8], return_type, date_representation, zone: &Zone, duration| {
+        let parsed = parse(
+            source, SqlMode::default(), ParseMode::Routine, StackBounds { low: 0, high: usize::MAX },
+        ).unwrap();
+        let compiled = compile_routine(
+            parsed.root(), source, std::slice::from_ref(&param), Some(as_sql_type(return_type)),
+            CompileOptions { date_representation, overflow: OverflowPolicy::Clamp, ..COMPILE_OPTIONS },
+        ).unwrap().unwrap();
+        let mut runtime = Runtime::default();
+        let frame = runtime.enter(Arc::new(compiled.program), vec![Value::Temporal(Temporal::Time(duration))]).unwrap();
+        let context = TemporalContext {
+            time_zone: Some(zone),
+            statement_timestamp: Some(1_704_670_200_000_000),
+        };
+        let Event::Complete(result) = runtime.step_with_context(frame, 100, context).unwrap() else {
+            panic!("TIME conversion should complete without host SQL");
+        };
+        result.map(|value| value.returned)
+    };
+    let utc = Zone { offset: 0, reject_local: false };
+    let east = Zone { offset: 19_800, reject_local: false };
+    let gap = Zone { offset: -14_400, reject_local: true };
+    let timestamp = TemporalType::Timestamp(precision);
+    assert_eq!(
+        run(b"RETURN CAST(span AS DATE)", TemporalType::Date, DateRepresentation::Calendar, &east, -1_000_001),
+        Ok(Return::Value(Value::Temporal(Temporal::CalendarDate(CalendarDate { year: 2024, month: 1, day: 7 })))),
+    );
+    assert_eq!(
+        run(b"RETURN span", timestamp, DateRepresentation::Epoch, &utc, 176_462_345_678),
+        Ok(Return::Value(Value::Temporal(Temporal::Timestamp(Some(1_704_762_062_345_678))))),
+    );
+    assert_eq!(
+        run(b"RETURN span", timestamp, DateRepresentation::Calendar, &gap, 9_000_123_456),
+        Err(Fault::Scalar(Error::UnexpectedTimeZoneTransition)),
     );
 }
 

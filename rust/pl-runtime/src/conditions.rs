@@ -348,6 +348,18 @@ pub(crate) fn scalar_condition(error: sql_scalar::Error) -> Option<Condition> {
         }
         Error::DivisionByZero => (1365, *b"22012", Box::from(&b"Divided by zero"[..])),
         Error::InvalidTemporal => (1292, *b"22007", Box::from(&b"Incorrect value"[..])),
+        Error::UnexpectedTimeZoneTransition => {
+            // The server exposes 5297 in diagnostics without a MySQL handler number.
+            return Some(Condition {
+                code: 0,
+                mysql_errno: 0,
+                diagnostic_code: Some(5297),
+                sqlstate: *b"HY000",
+                message: Box::from(&b"unexpected time zone info transition"[..]),
+                severity: Severity::Error,
+                internal: false,
+            });
+        }
         Error::StringTooLong => (4019, *b"HY000", Box::from(&b"Size overflow"[..])),
         Error::ValueTooLong => (1406, *b"22001", Box::from(&b"Data too long for column"[..])),
         Error::DataTruncated => (1265, *b"01000", Box::from(&b"Data truncated for argument"[..])),

@@ -66,6 +66,13 @@ pub trait TimestampTimeZone {
     fn offset_at_local(&self, seconds: i64) -> Result<i32, Error>;
 }
 
+/// Inputs borrowed for a scalar evaluation. The statement timestamp is UTC in microseconds.
+#[derive(Clone, Copy, Default)]
+pub struct TemporalContext<'a> {
+    pub time_zone: Option<&'a dyn TimestampTimeZone>,
+    pub statement_timestamp: Option<i64>,
+}
+
 const MIN_DATETIME_MICROSECONDS: i64 = -62_167_132_800_000_000;
 const MAX_DATETIME_MICROSECONDS: i64 = 253_402_300_799_999_999;
 const MICROS_PER_DAY: i64 = 86_400_000_000;
@@ -109,7 +116,7 @@ impl Temporal {
                 TemporalType::DateTime(precision),
                 FractionalSecondsMode::Round,
                 dates,
-                zone,
+                TemporalContext { time_zone: zone, ..TemporalContext::default() },
                 OverflowPolicy::Error,
             )?.ok_or(Error::InvalidTemporal)
         };
@@ -121,9 +128,10 @@ impl Temporal {
         target: TemporalType,
         mode: FractionalSecondsMode,
         dates: DateRepresentation,
-        zone: Option<&dyn TimestampTimeZone>,
+        context: TemporalContext<'_>,
         overflow: OverflowPolicy,
     ) -> Result<Option<Self>, Error> {
+        let zone = context.time_zone;
         let value = match (self, target) {
             (Self::Date(_) | Self::CalendarDate(_), TemporalType::Date)
             | (Self::Year(_), TemporalType::Year) => Some(self),
@@ -140,7 +148,7 @@ impl Temporal {
             (Self::CalendarDate(date), TemporalType::DateTime(_) | TemporalType::Timestamp(_)) => {
                 let midnight = Self::CalendarDateTime(CalendarDateTime { date, ..CalendarDateTime::default() });
                 if matches!(target, TemporalType::Timestamp(_)) {
-                    return midnight.assign(target, mode, dates, zone, overflow);
+                    return midnight.assign(target, mode, dates, context, overflow);
                 }
                 Some(midnight)
             }
@@ -174,7 +182,7 @@ impl Temporal {
                     }
                     _ => Self::DateTime(local),
                 };
-                return value.assign(target, mode, dates, zone, overflow);
+                return value.assign(target, mode, dates, context, overflow);
             }
             (Self::DateTime(value), TemporalType::Timestamp(precision)) => {
                 local_to_timestamp(value, precision, mode, zone, false)?
@@ -190,6 +198,26 @@ impl Temporal {
             (Self::CalendarDateTime(value), TemporalType::DateTime(precision)) => {
                 value.adjust(precision, mode)?.map(Self::CalendarDateTime)
             }
+            (Self::Time(duration), TemporalType::Date | TemporalType::DateTime(_) | TemporalType::Timestamp(_)) => {
+                let local = local_datetime_from_time(duration, context)?;
+                if let TemporalType::Timestamp(precision) = target {
+                    let utc = shift_by_zone(local, zone, false).map_err(|error| match error {
+                        Error::InvalidTemporal => Error::UnexpectedTimeZoneTransition,
+                        error => error,
+                    })?;
+                    return adjust_epoch(Some(utc), precision, mode, Self::Timestamp);
+                }
+                let value = match dates {
+                    DateRepresentation::Epoch => Self::DateTime(Some(local)),
+                    DateRepresentation::Calendar => {
+                        let Some(date) = CalendarDateTime::from_epoch(Some(local)) else {
+                            return Ok(None);
+                        };
+                        Self::CalendarDateTime(date)
+                    }
+                };
+                return value.assign(target, mode, dates, context, overflow);
+            }
             (Self::Time(value), TemporalType::Time(precision)) => {
                 Some(Self::Time(mode.adjust(value, precision)?))
             }
@@ -197,6 +225,17 @@ impl Temporal {
         };
         Ok(value)
     }
+}
+
+fn local_datetime_from_time(duration: i64, context: TemporalContext<'_>) -> Result<i64, Error> {
+    let now = context.statement_timestamp.ok_or(Error::InvalidProgram)?;
+    let local = shift_by_zone(now, context.time_zone, true)?;
+    let days = local / MICROS_PER_DAY;
+    // The SQL TIME cast uses truncating division, then subtracts a day for a negative quotient.
+    let base_day = if days < 0 { days - 1 } else { days };
+    base_day.checked_mul(MICROS_PER_DAY)
+        .and_then(|midnight| midnight.checked_add(duration))
+        .ok_or(Error::InvalidTemporal)
 }
 
 fn shift_by_zone(

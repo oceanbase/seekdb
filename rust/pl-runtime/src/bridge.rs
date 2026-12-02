@@ -134,6 +134,8 @@ mod ffi {
         sql: Vec<u8>,
         inputs: Vec<RoutineType>,
         outputs: Vec<RoutineType>,
+        diagnostic_slots: Vec<usize>,
+        stacked_diagnostics: bool,
     }
 
     struct BodyCompilation {
@@ -350,6 +352,7 @@ mod ffi {
         CursorNotOpen,
         DivisionByZero,
         InvalidTemporal,
+        UnexpectedTimeZoneTransition,
         SqlError,
         CaseNotFound,
         SignalError,
@@ -470,8 +473,10 @@ mod ffi {
             row_start: usize,
             row_fields: Vec<Scalar>,
         ) -> u64;
-        fn step(runtime: &mut Runtime, frame: u64, budget: usize) -> StepResult;
-        fn step_with_time_zone(runtime: &mut Runtime, frame: u64, budget: usize, zone: &ObTimeZoneInfo) -> StepResult;
+        fn step(runtime: &mut Runtime, frame: u64, budget: usize, statement_timestamp: i64) -> StepResult;
+        fn step_with_time_zone(
+            runtime: &mut Runtime, frame: u64, budget: usize, statement_timestamp: i64, zone: &ObTimeZoneInfo,
+        ) -> StepResult;
         fn capture_handler_warning_count(runtime: &mut Runtime, frame: u64, count: u32) -> StackedDiagnostics;
         fn stacked_diagnostics(runtime: &Runtime, frame: u64, ordinal: u64) -> StackedDiagnostics;
         fn resume(
@@ -1172,16 +1177,24 @@ fn compile_body(
             result.sql_commands = body.sql_commands.into_iter().map(|query| {
                 use crate::CursorAction;
                 use ffi::StatementOp as Op;
-                let (op, cursor) = match query.kind {
-                    CommandKind::Sql => (Op::Sql, 0),
-                    CommandKind::Cursor(CursorAction::Open, slot) => (Op::CursorOpen, slot),
-                    CommandKind::Cursor(CursorAction::Fetch, slot) => (Op::CursorFetch, slot),
-                    CommandKind::Cursor(CursorAction::Close, slot) => (Op::CursorClose, slot),
+                let (op, cursor, diagnostic_slots, stacked_diagnostics) = match query.kind {
+                    CommandKind::Sql => (Op::Sql, 0, Vec::new(), false),
+                    CommandKind::Diagnostics { stacked, slots } => (Op::Sql, 0, slots, stacked),
+                    CommandKind::Cursor(action, slot) => {
+                        let op = match action {
+                            CursorAction::Open => Op::CursorOpen,
+                            CursorAction::Fetch => Op::CursorFetch,
+                            CursorAction::Close => Op::CursorClose,
+                        };
+                        (op, slot, Vec::new(), false)
+                    }
                 };
                 ffi::BoundSql {
                     op, cursor, route_position: query.route_position.unwrap_or(usize::MAX), sql: query.sql,
                     inputs: query.inputs.into_iter().map(|ty| encode_routine_type(ty, calendar_dates)).collect(),
                     outputs: query.outputs.into_iter().map(|ty| encode_routine_type(ty, calendar_dates)).collect(),
+                    diagnostic_slots,
+                    stacked_diagnostics,
                 }
             }).collect();
             result.cursor_slots = body.cursor_slots;
@@ -1523,6 +1536,9 @@ impl From<Event> for ffi::StepResult {
             Event::Complete(Err(Fault::Scalar(sql_scalar::Error::InvalidTemporal))) => {
                 Self::new(Kind::InvalidTemporal)
             }
+            Event::Complete(Err(Fault::Scalar(sql_scalar::Error::UnexpectedTimeZoneTransition))) => {
+                Self::new(Kind::UnexpectedTimeZoneTransition)
+            }
             Event::Complete(Err(Fault::Scalar(sql_scalar::Error::StringTooLong))) => {
                 Self::new(Kind::StringTooLong)
             }
@@ -1572,9 +1588,11 @@ impl From<Event> for ffi::StepResult {
     }
 }
 
-fn step(runtime: &mut Runtime, frame: u64, budget: usize) -> ffi::StepResult {
-    runtime
-        .step(FrameId(frame), budget)
+fn step(runtime: &mut Runtime, frame: u64, budget: usize, statement_timestamp: i64) -> ffi::StepResult {
+    runtime.step_with_context(
+        FrameId(frame), budget,
+        sql_scalar::TemporalContext { time_zone: None, statement_timestamp: Some(statement_timestamp) },
+    )
         .map_or_else(|_| ffi::StepResult::new(ffi::StepKind::Invalid), Into::into)
 }
 
@@ -1600,9 +1618,12 @@ impl sql_scalar::TimestampTimeZone for ffi::ObTimeZoneInfo {
 }
 
 fn step_with_time_zone(
-    runtime: &mut Runtime, frame: u64, budget: usize, zone: &ffi::ObTimeZoneInfo,
+    runtime: &mut Runtime, frame: u64, budget: usize, statement_timestamp: i64, zone: &ffi::ObTimeZoneInfo,
 ) -> ffi::StepResult {
-    runtime.step_with_time_zone(FrameId(frame), budget, Some(zone))
+    runtime.step_with_context(
+        FrameId(frame), budget,
+        sql_scalar::TemporalContext { time_zone: Some(zone), statement_timestamp: Some(statement_timestamp) },
+    )
         .map_or_else(|_| ffi::StepResult::new(ffi::StepKind::Invalid), Into::into)
 }
 

@@ -31,7 +31,7 @@ pub use sql_types::{
 pub use enumset::{EnumSetInner, EnumSetKind, EnumSetType};
 pub use temporal::{
     CalendarDate, CalendarDateTime, DateRepresentation, FractionalSecondsMode, Temporal,
-    TimestampTimeZone,
+    TemporalContext, TimestampTimeZone,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -320,6 +320,7 @@ pub enum Error {
     MissingInput,
     TypeMismatch,
     InvalidTemporal,
+    UnexpectedTimeZoneTransition,
     Overflow {
         operation: IntegerOperation,
         left: i64,
@@ -1225,23 +1226,23 @@ impl Program {
     }
 
     pub fn evaluate(&self, root: NodeId, inputs: &[Value]) -> Result<Value, Error> {
-        self.evaluate_with_time_zone(root, inputs, None)
+        self.evaluate_with_context(root, inputs, TemporalContext::default())
     }
 
-    pub fn evaluate_with_time_zone(
+    pub fn evaluate_with_context(
         &self,
         root: NodeId,
         inputs: &[Value],
-        zone: Option<&dyn TimestampTimeZone>,
+        context: TemporalContext<'_>,
     ) -> Result<Value, Error> {
         if !self.contains(root) {
             return Err(Error::InvalidProgram);
         }
-        self.eval(root, inputs, zone)
+        self.eval(root, inputs, context)
     }
 
-    fn eval(&self, root: NodeId, inputs: &[Value], zone: Option<&dyn TimestampTimeZone>) -> Result<Value, Error> {
-        let child = |id| self.eval(id, inputs, zone);
+    fn eval(&self, root: NodeId, inputs: &[Value], context: TemporalContext<'_>) -> Result<Value, Error> {
+        let child = |id| self.eval(id, inputs, context);
         match &self.nodes[root] {
             Node::Input(input) => inputs.get(*input).cloned().ok_or(Error::MissingInput),
             Node::Constant(value) => Ok(value.clone()),
@@ -1325,7 +1326,7 @@ impl Program {
                     if member.is_null() {
                         contains_null = true;
                     } else if value.as_ref().equals_in_choice(
-                        member.as_ref(), *collation, fixed_scales.get(index).copied().flatten(), zone,
+                        member.as_ref(), *collation, fixed_scales.get(index).copied().flatten(), context.time_zone,
                     )? {
                         return Ok(Truth::from(!*negated).into());
                     }
@@ -1473,7 +1474,7 @@ impl Program {
             Node::CastBit { input, target, overflow } => cast_bit(*target, &child(*input)?, *overflow),
             Node::AssignTemporal { input, target, mode, dates, overflow } => match child(*input)? {
                 Value::Null => Ok(Value::Null),
-                Value::Temporal(value) => Ok(value.assign(*target, *mode, *dates, zone, *overflow)?.map_or(Value::Null, Value::Temporal)),
+                Value::Temporal(value) => Ok(value.assign(*target, *mode, *dates, context, *overflow)?.map_or(Value::Null, Value::Temporal)),
                 _ => Err(Error::TypeMismatch),
             },
             Node::TryInteger(input) => match child(*input) {
@@ -1552,7 +1553,7 @@ impl Program {
                         None => condition.truth()? == Truth::True,
                         Some(_) if condition.is_null() => false,
                         Some((selector, collation)) => selector.as_ref()
-                            .equals_in_choice(condition.as_ref(), *collation, fixed_scales.get(index).copied().flatten(), zone)?,
+                            .equals_in_choice(condition.as_ref(), *collation, fixed_scales.get(index).copied().flatten(), context.time_zone)?,
                     };
                     if matches {
                         selected = Some(value);

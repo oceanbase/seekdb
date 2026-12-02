@@ -208,6 +208,10 @@ impl TemporalType {
         matches!((source, self), (Timestamp(_), Date | DateTime(_) | Time(_)) | (Date | DateTime(_), Timestamp(_)))
     }
 
+    pub fn converts_using_statement_date(self, source: Self) -> bool {
+        matches!((source, self), (Self::Time(_), Self::Date | Self::DateTime(_) | Self::Timestamp(_)))
+    }
+
     pub fn common_choice_type(self, other: Self) -> Option<Self> {
         use TemporalType::*;
         Some(match (self, other) {

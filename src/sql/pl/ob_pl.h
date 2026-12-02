@@ -548,6 +548,7 @@ public:
   ObPLFunction &get_function() { return func_; }
   int get_var(int64_t var_idx, ObObjParam& result);
   int set_var(int64_t var_idx, const ObObjParam& value);
+  const common::ObObjMeta *diagnostic_variable_meta(int64_t index) const;
   const StackedDiagnostic *stacked_diagnostic() const;
   ObPLExecCtx& get_exec_ctx() { return ctx_; }
   ObPLExecState *get_parent_sql_state() const { return parent_sql_state_; }
