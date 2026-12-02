@@ -1023,11 +1023,18 @@ binding::ProjectionTemplateBinding binding::CatalogReader::read_projection_templ
   return result;
 }
 
+static const peg::Node *binding_root(const ObResolverParams &params)
+{
+  const auto *statement = params.syntax_ != nullptr ? params.syntax_->statement() : nullptr;
+  return statement != nullptr && statement->kind() == peg::NodeKind::Explain
+      ? &peg::explain_statement(*statement) : statement;
+}
+
 bool binding::is_candidate(const peg::Node &syntax, const ObResolverParams &params,
                            bool allow_insert_source)
 {
   const ObSQLSessionInfo *session = params.session_info_;
-  const peg::Node *statement = params.syntax_ != nullptr ? params.syntax_->statement() : nullptr;
+  const peg::Node *statement = binding_root(params);
   if (session == nullptr || statement == nullptr) {
     return false;
   }
@@ -1080,7 +1087,7 @@ int binding::bind(const peg::Node &syntax, const ObResolverParams &params,
       case_mode == OB_ORIGIN_AND_SENSITIVE, case_mode == OB_LOWERCASE_AND_INSENSITIVE, safe_updates,
       !params.is_prepare_stage_ && !params.is_dynamic_sql_ && params.secondary_namespace_ == nullptr
           && !params.is_from_create_table_ && !params.is_from_create_view_,
-      params.syntax_->statement() == &syntax, allow_found_rows,
+      binding_root(params) == &syntax, allow_found_rows,
       static_cast<uint16_t>(collation), ObCharset::charset_type_by_coll(collation) == CHARSET_UTF8MB4,
       !params.is_prepare_protocol_ ? OrderParameterMode::Unsupported
           : params.is_prepare_stage_ ? OrderParameterMode::Prepare : OrderParameterMode::Constant};
