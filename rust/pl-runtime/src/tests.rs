@@ -16,7 +16,7 @@ use super::*;
 use crate::compiler::CompileOptions;
 use sql_scalar::{BinaryOp, Comparison, DivisionByZero, Node, OverflowPolicy};
 
-const COMPILE_OPTIONS: CompileOptions = CompileOptions {
+const COMPILE_OPTIONS: CompileOptions<'static> = CompileOptions {
     overflow: OverflowPolicy::Error,
     no_unsigned_subtraction: false,
     division_by_zero: DivisionByZero::Null,
@@ -29,6 +29,7 @@ const COMPILE_OPTIONS: CompileOptions = CompileOptions {
     system_variable_exists: |name| [b"time_zone".as_slice(), b"sql_select_limit", b"autocommit"]
         .iter().any(|setting| name.eq_ignore_ascii_case(setting)),
     in_trigger: false,
+    procedure_lookup: &|_| crate::compiler::ProcedureLookup::Unsupported,
 };
 
 #[test]
@@ -477,6 +478,49 @@ fn timestamp_choices_compare_each_pair_in_the_legacy_domain() {
         Value::Temporal(Temporal::CalendarDateTime(CalendarDateTime { hour: 0, ..local })),
         Value::Signed(0),
     );
+}
+
+#[test]
+fn procedure_call_binds_inputs_and_writes_aliased_outputs_in_order() {
+    use crate::compiler::{
+        compile_routine, CommandKind, Parameter, ProcedureCall, ProcedureLookup, ProcedureMode,
+        ProcedureParameter, ProcedureVersion,
+    };
+    use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
+    use sql_scalar::{IntegerType, IntegerWidth, SqlType};
+
+    let source = b"BEGIN SET result=40; CALL number_step(3,result,result); END";
+    let parsed = parse(
+        source, SqlMode::default(), ParseMode::Routine, StackBounds { low: 0, high: usize::MAX },
+    ).unwrap();
+    let ty = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    let procedure = ProcedureVersion { id: 14, version: 51 };
+    let lookup = |_: &sql_parser::Node| ProcedureLookup::Found {
+        procedure,
+        parameters: [ProcedureMode::In, ProcedureMode::InOut, ProcedureMode::Out].into_iter()
+            .map(|mode| ProcedureParameter { mode, ty }).collect(),
+    };
+    let options = CompileOptions { procedure_lookup: &lookup, ..COMPILE_OPTIONS };
+    let parameters = [Parameter { name: b"result", ty, output: true }];
+    let body = compile_routine(parsed.root(), source, &parameters, None, options).unwrap().unwrap();
+    let [call] = body.sql_commands.as_slice() else {
+        panic!("expected one procedure call");
+    };
+    assert!(matches!(&call.kind, CommandKind::Call(ProcedureCall::Invoke {
+        procedure: target, output_arguments,
+    }) if *target == procedure && output_arguments == &[1, 2]));
+    let mut runtime = Runtime::default();
+    let frame = runtime.enter(Arc::new(body.program.unwrap()), vec![]).unwrap();
+    let Event::Sql(request) = runtime.step(frame, 100).unwrap() else {
+        panic!("expected a procedure call request");
+    };
+    assert_eq!(request.bindings, [Value::Signed(3), Value::Signed(40), Value::Null]);
+    runtime.resume(request.id, SqlReply::Values(vec![Value::Signed(43), Value::Signed(44)]),
+        crate::WarningWindow::default()).unwrap();
+    let Event::Complete(Ok(completed)) = runtime.step(frame, 100).unwrap() else {
+        panic!("expected the procedure output");
+    };
+    assert_eq!(completed.outputs, [Value::Signed(44)]);
 }
 
 #[test]

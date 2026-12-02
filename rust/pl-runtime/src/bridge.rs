@@ -29,6 +29,7 @@ use std::sync::Arc;
 mod ffi {
     unsafe extern "C++" {
         include!("rust/sql_parser.h");
+        include!("rust/pl-runtime/include/pl_runtime_procedures.h");
         include!("rust/pl-runtime/include/pl_runtime_system_variables.h");
         include!("rust/pl-runtime/include/pl_runtime_time_zone.h");
         #[namespace = "oceanbase::sql::peg"]
@@ -36,6 +37,9 @@ mod ffi {
         type SyntaxNode = sql_parser::Node;
         #[namespace = "oceanbase::common"]
         type ObTimeZoneInfo;
+        #[namespace = "oceanbase::pl"]
+        type NativeSqlPrepareContext;
+        fn lookup_procedure(context: &NativeSqlPrepareContext, call: &SyntaxNode) -> ProcedureSignature;
         fn system_variable_exists(name: &[u8]) -> bool;
         fn time_zone_offset(zone: &ObTimeZoneInfo, seconds: i64, from_utc: bool, offset: &mut i32) -> TimeZoneLookup;
     }
@@ -144,6 +148,38 @@ mod ffi {
         is_default: bool,
     }
 
+    enum CallState {
+        None,
+        Resolved,
+        Missing,
+        WrongArity,
+    }
+
+    enum ProcedureMode {
+        In,
+        Out,
+        InOut,
+    }
+
+    struct ProcedureParameter {
+        mode: ProcedureMode,
+        ty: RoutineType,
+    }
+
+    struct ProcedureSignature {
+        state: CallState,
+        id: u64,
+        version: i64,
+        parameters: Vec<ProcedureParameter>,
+    }
+
+    struct ProcedureCall {
+        state: CallState,
+        id: u64,
+        version: i64,
+        output_arguments: Vec<usize>,
+    }
+
     struct BoundSql {
         op: StatementOp,
         cursor: usize,
@@ -154,6 +190,7 @@ mod ffi {
         diagnostic_slots: Vec<usize>,
         stacked_diagnostics: bool,
         setting: VariableSetting,
+        procedure: ProcedureCall,
     }
 
     enum FirstUseError {
@@ -475,6 +512,7 @@ mod ffi {
             parameters: &[RoutineParameter],
             result_type: RoutineType,
             options: BodyOptions,
+            context: &NativeSqlPrepareContext,
         ) -> BodyCompilation;
         fn prepare(
             expressions: &[ExpressionSpec],
@@ -1140,8 +1178,12 @@ fn compile_body(
     parameters: &[ffi::RoutineParameter],
     result_type: ffi::RoutineType,
     options: ffi::BodyOptions,
+    context: &ffi::NativeSqlPrepareContext,
 ) -> ffi::BodyCompilation {
-    use crate::compiler::{compile_routine, CommandKind, CompileError, CompileOptions, FirstUseError, Parameter};
+    use crate::compiler::{
+        compile_routine, CommandKind, CompileError, CompileOptions, FirstUseError, Parameter,
+        ProcedureCall, ProcedureLookup, ProcedureMode, ProcedureParameter, ProcedureVersion,
+    };
     use ffi::BodyStatus;
     use sql_decimal::DeclarationError;
 
@@ -1177,6 +1219,30 @@ fn compile_body(
     } else {
         return result;
     };
+    let procedure_lookup = |node: &sql_parser::Node| {
+        let signature = ffi::lookup_procedure(context, node);
+        if signature.state == ffi::CallState::Missing {
+            return ProcedureLookup::Missing;
+        }
+        if signature.state != ffi::CallState::Resolved {
+            return ProcedureLookup::Unsupported;
+        }
+        let parameters = signature.parameters.into_iter().map(|parameter| {
+            let mode = match parameter.mode {
+                ffi::ProcedureMode::In => ProcedureMode::In,
+                ffi::ProcedureMode::Out => ProcedureMode::Out,
+                ffi::ProcedureMode::InOut => ProcedureMode::InOut,
+                _ => return None,
+            };
+            Some(ProcedureParameter { mode, ty: decode_routine_type(&parameter.ty, calendar_dates)? })
+        }).collect::<Option<Vec<_>>>();
+        match parameters {
+            Some(parameters) => ProcedureLookup::Found {
+                procedure: ProcedureVersion { id: signature.id, version: signature.version }, parameters,
+            },
+            None => ProcedureLookup::Unsupported,
+        }
+    };
     let options = CompileOptions {
         overflow: if options.strict { OverflowPolicy::Error } else { OverflowPolicy::Clamp },
         no_unsigned_subtraction: options.no_unsigned_subtraction,
@@ -1197,6 +1263,7 @@ fn compile_body(
         },
         system_variable_exists: ffi::system_variable_exists,
         in_trigger: options.in_trigger,
+        procedure_lookup: &procedure_lookup,
     };
     result.status = match compile_routine(syntax, source, &parameters, return_type, options) {
         Ok(None) | Err(CompileError::Unsupported) => BodyStatus::Unsupported,
@@ -1207,6 +1274,9 @@ fn compile_body(
                 use ffi::StatementOp as Op;
                 let mut setting = ffi::VariableSetting {
                     scope: ffi::SettingScope::None, name: Vec::new(), is_default: false,
+                };
+                let mut call = ffi::ProcedureCall {
+                    state: ffi::CallState::None, id: 0, version: 0, output_arguments: Vec::new(),
                 };
                 let (op, cursor, diagnostic_slots, stacked_diagnostics) = match query.kind {
                     CommandKind::Sql => (Op::Sql, 0, Vec::new(), false),
@@ -1223,6 +1293,23 @@ fn compile_body(
                         (Op::Sql, 0, Vec::new(), false)
                     }
                     CommandKind::Diagnostics { stacked, slots } => (Op::Sql, 0, slots, stacked),
+                    CommandKind::Call(procedure) => {
+                        match procedure {
+                            ProcedureCall::Invoke { procedure, output_arguments } => {
+                                call.state = ffi::CallState::Resolved;
+                                call.id = procedure.id;
+                                call.version = procedure.version;
+                                call.output_arguments = output_arguments;
+                            }
+                            ProcedureCall::Missing => call.state = ffi::CallState::Missing,
+                            ProcedureCall::WrongArity(procedure) => {
+                                call.state = ffi::CallState::WrongArity;
+                                call.id = procedure.id;
+                                call.version = procedure.version;
+                            }
+                        }
+                        (Op::Sql, 0, Vec::new(), false)
+                    }
                     CommandKind::Cursor(action, slot) => {
                         let op = match action {
                             CursorAction::Open => Op::CursorOpen,
@@ -1239,6 +1326,7 @@ fn compile_body(
                     diagnostic_slots,
                     stacked_diagnostics,
                     setting,
+                    procedure: call,
                 }
             }).collect();
             result.cursor_slots = body.cursor_slots;

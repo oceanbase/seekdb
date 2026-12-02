@@ -4,6 +4,7 @@ load("@rust_crates//:crates.bzl", "aliases", "all_crate_deps")
 package(default_visibility = ["//rust:__subpackages__"])
 
 exports_files([
+    "include/pl_runtime_procedures.h",
     "include/pl_runtime_system_variables.h",
     "include/pl_runtime_time_zone.h",
     "src/bridge.rs",

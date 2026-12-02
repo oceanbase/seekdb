@@ -32,6 +32,7 @@
 #include "sql/engine/dml/ob_trigger_handler.h"
 #include "sql/engine/expr/ob_expr_lob_utils.h"
 #include "sql/ob_sql_utils.h"
+#include "sql/resolver/ob_schema_checker.h"
 #include "sql/resolver/ob_stmt.h"
 
 #include <algorithm>
@@ -482,6 +483,15 @@ int call_with_arguments(ObPLExecCtx &ctx, const NativeCall &routine, ParamStore 
       ObObjParam param;
       OZ (ObSPIService::spi_convert_objparam(&ctx, &value, local->slot_, &param, false));
       OZ (outputs.push_back(param));
+    } else if (const auto *local = std::get_if<NativeCall::TypedOutput>(&output.target_); local != nullptr) {
+      ObObjParam param;
+      ObExprResType type;
+      type.set_meta(local->type_.get_meta_type());
+      type.set_accuracy(local->type_.get_accuracy());
+      auto &exec = *ctx.exec_ctx_;
+      OZ (ObSPIService::spi_convert(exec.get_my_session(), &allocator, value, type, param,
+          exec.get_srs_provider(), exec.get_lob_read_service()));
+      OZ (outputs.push_back(param));
     } else if (const auto *session = std::get_if<NativeCall::SessionOutput>(&output.target_); session != nullptr) {
       OZ (ObSPIService::spi_set_variable_to_expr(&ctx, session->expression_, &value));
     } else {
@@ -590,6 +600,9 @@ private:
 int invoke_routine(ObPLExecCtx &ctx, const NativeRoutine &caller, const NativeCall &routine, ParamStore &bindings,
                    ObIAllocator &allocator, ParamStore &outputs)
 {
+  if (routine.deferred_error_ != OB_SUCCESS) {
+    return routine.deferred_error_;
+  }
   ob_reset_tsi_warning_buffer();
   if (routine.sql_arguments_.empty()) {
     return call_with_arguments(ctx, routine, bindings, allocator, outputs);
@@ -1141,6 +1154,63 @@ ObDataType from_routine_type(const runtime::RoutineType &spec)
 }
 } // namespace
 
+runtime::ProcedureSignature runtime::lookup_procedure(const NativeSqlPrepareContext &context,
+                                                        const peg::Node &call) noexcept
+{
+  ProcedureSignature result{};
+  result.state = CallState::None;
+  const auto names = peg::routine_call_names(call);
+  if (names.empty() || names.size() > 2) {
+    return result;
+  }
+  ObSchemaChecker checker;
+  uint64_t database = OB_INVALID_ID;
+  if (checker.init(context.schema_guard_, context.session_.get_server_sid()) != OB_SUCCESS
+      || checker.get_database_id(context.session_.get_database_name(), database) != OB_SUCCESS) {
+    return result;
+  }
+  if (names.size() == 2) {
+    const auto qualifier = syntax_text(names[0].text());
+    uint64_t package = OB_INVALID_ID;
+    if (checker.get_package_id(database, qualifier, package) != OB_ERR_PACKAGE_DOSE_NOT_EXIST
+        || checker.get_database_id(qualifier, database) != OB_SUCCESS) {
+      return result;
+    }
+  }
+  const auto name = syntax_text(names[names.size() - 1].text());
+  const share::schema::ObRoutineInfo *routine = nullptr;
+  const int ret = checker.get_standalone_procedure_info(database, name, routine);
+  if (routine == nullptr && (ret == OB_SUCCESS || ret == OB_ERR_SP_DOES_NOT_EXIST)) {
+    const int function_ret = checker.get_standalone_function_info(database, name, routine);
+    if (routine == nullptr && (function_ret == OB_SUCCESS || function_ret == OB_ERR_SP_DOES_NOT_EXIST)) {
+      result.state = CallState::Missing;
+    }
+    return result;
+  }
+  if (ret != OB_SUCCESS || routine == nullptr) {
+    return result;
+  }
+  const auto &parameters = routine->get_routine_params();
+  result.parameters.reserve(parameters.count());
+  for (int64_t index = 0; index < parameters.count(); ++index) {
+    const auto *parameter = parameters.at(index);
+    if (parameter == nullptr || !parameter->get_default_value().empty()) {
+      return result;
+    }
+    const auto type = to_routine_type(parameter->get_param_type());
+    if (type.kind == RoutineTypeKind::Absent) {
+      return result;
+    }
+    const auto mode = parameter->is_inout_sp_param() ? ProcedureMode::InOut
+        : parameter->is_out_sp_param() ? ProcedureMode::Out : ProcedureMode::In;
+    result.parameters.push_back({mode, type});
+  }
+  result.state = CallState::Resolved;
+  result.id = routine->get_routine_id();
+  result.version = routine->get_schema_version();
+  return result;
+}
+
 bool native_division_by_zero_is_error(const ObSQLSessionInfo &session)
 {
   const auto mode = session.get_sql_mode();
@@ -1150,12 +1220,13 @@ bool native_division_by_zero_is_error(const ObSQLSessionInfo &session)
 }
 
 int compile_routine_body(const share::schema::ObRoutineInfo &routine, const ParsedSql &syntax,
-                         const ObSQLSessionInfo &session, std::optional<runtime::BodyCompilation> &result)
+                         const NativeSqlPrepareContext &context, std::optional<runtime::BodyCompilation> &result)
 {
   using share::schema::ROUTINE_FUNCTION_TYPE;
   using share::schema::ROUTINE_PROCEDURE_TYPE;
   using share::schema::TG_TIMING_EVENT_INVALID;
   using runtime::BodyStatus;
+  const auto &session = context.session_;
   const bool is_function = routine.get_routine_type() == ROUTINE_FUNCTION_TYPE;
   if ((!is_function && routine.get_routine_type() != ROUTINE_PROCEDURE_TYPE)
       || routine.get_tg_timing_event() != TG_TIMING_EVENT_INVALID) {
@@ -1217,7 +1288,7 @@ int compile_routine_body(const share::schema::ObRoutineInfo &routine, const Pars
   auto compilation = runtime::compile_body(*syntax.statement(),
                                            {reinterpret_cast<const uint8_t *>(source.ptr()), static_cast<size_t>(source.length())},
                                            {parameters.data(), parameters.size()},
-                                           result_type, options);
+                                           result_type, options, context);
   if (compilation.status == BodyStatus::Unsupported) {
     return OB_SUCCESS;
   }
@@ -1351,6 +1422,32 @@ int prepare_routine_sql(NativeSqlPrepareContext &context,
       const auto type = from_routine_type(input);
       bindings.push_back({type.get_meta_type(), type.get_accuracy(), type.get_obj_type() == ObCharType});
     }
+    if (command.procedure.state != runtime::CallState::None) {
+      const auto &procedure = command.procedure;
+      NativeCall call{OB_INVALID_ID, procedure.id, {}, {}, {}};
+      CK (command.op == Op::Sql && procedure.output_arguments.size() == outputs.types_.size());
+      if (procedure.state != runtime::CallState::Missing) {
+        OZ (ObPLDependencyUtil::add_dependency_object_impl(context.ast_.get_dependency_table(),
+            share::schema::ObSchemaObjVersion(procedure.id, procedure.version, share::schema::DEPENDENCY_PROCEDURE)));
+      }
+      if (procedure.state == runtime::CallState::Resolved) {
+        for (size_t index = 0; OB_SUCC(ret) && index < outputs.types_.size(); ++index) {
+          const auto argument = procedure.output_arguments[index];
+          CK (argument < bindings.size());
+          OX (call.outputs_.push_back({static_cast<int64_t>(argument), NativeCall::TypedOutput{outputs.types_[index]}}));
+        }
+      } else {
+        CK (bindings.empty() && outputs.types_.empty());
+        call.deferred_error_ = procedure.state == runtime::CallState::Missing
+            ? OB_ERR_SP_DOES_NOT_EXIST : OB_ERR_SP_WRONG_ARG_NUM;
+        context.ast_.set_has_incomplete_rt_dep_error(true);
+        if (!context.ast_.is_reads_sql_data() && !context.ast_.is_modifies_sql_data()) {
+          context.ast_.set_contains_sql();
+        }
+      }
+      OX (commands.push_back({std::move(call), std::move(bindings)}));
+      continue;
+    }
     if (command.setting.scope != runtime::SettingScope::None) {
       const auto &setting = command.setting;
       const ObString name(setting.name.size(), reinterpret_cast<const char *>(setting.name.data()));
@@ -1442,7 +1539,7 @@ int ObPLFunction::compile_native_body(const share::schema::ObRoutineInfo &routin
                                       NativeSqlPrepareContext &context, bool &handled, int &first_use_error)
 {
   std::optional<runtime::BodyCompilation> compilation;
-  const int result = compile_routine_body(routine, syntax, context.session_, compilation);
+  const int result = compile_routine_body(routine, syntax, context, compilation);
   handled = compilation.has_value();
   if (result != OB_SUCCESS || !handled) {
     return result;

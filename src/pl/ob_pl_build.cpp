@@ -532,6 +532,7 @@ int ObPLBuilder::compile(
     OZ (func.add_members(func_ast.get_flag()));
     OZ (func.get_dependency_table().assign(func_ast.get_dependency_table()));
     OZ (func.set_runtime_and_system_schema_versions(schema_guard_));
+    OX (func.set_has_incomplete_rt_dep_error(func_ast.has_incomplete_rt_dep_error()));
     OX (func.set_is_all_sql_stmt(false));
     OX (func.get_stat_for_update().schema_version_ = routine.get_schema_version());
     OZ (check_dep_schema(schema_guard_, func.get_dependency_table()));

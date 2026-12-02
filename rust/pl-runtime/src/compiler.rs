@@ -36,7 +36,7 @@ use sql_parser::{
         control_has_alternative, cursor_fetch_targets, cursor_name, cursor_query,
         declaration_default, declaration_has_default, declaration_names, declaration_type,
         handler_body, handler_conditions, handler_continues, labeled_body, loop_target,
-        return_expression, routine_sql_statement, signal_condition,
+        return_expression, routine_call_arguments, routine_sql_statement, signal_condition,
         signal_has_condition, signal_item_expression, signal_item_name, signal_items,
     },
     routine_sql_targets, setting_assignments, setting_scope, BinaryOperator, EmbeddedSql, IntegerDeclaration,
@@ -53,7 +53,7 @@ use sql_scalar::{
 use std::{collections::HashMap, ops::Range, sync::Arc};
 
 #[derive(Clone, Copy)]
-pub struct CompileOptions {
+pub struct CompileOptions<'a> {
     pub overflow: OverflowPolicy,
     pub no_unsigned_subtraction: bool,
     pub division_by_zero: DivisionByZero,
@@ -65,6 +65,7 @@ pub struct CompileOptions {
     pub date_representation: DateRepresentation,
     pub system_variable_exists: fn(&[u8]) -> bool,
     pub in_trigger: bool,
+    pub procedure_lookup: &'a dyn Fn(&Node) -> ProcedureLookup,
 }
 
 pub struct Parameter<'a> {
@@ -134,7 +135,38 @@ pub enum CommandKind {
     Sql,
     Diagnostics { stacked: bool, slots: Vec<Slot> },
     Setting { name: Vec<u8>, scope: SettingScope, is_default: bool },
+    Call(ProcedureCall),
     Cursor(CursorAction, Slot),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ProcedureMode {
+    In,
+    Out,
+    InOut,
+}
+
+pub struct ProcedureParameter {
+    pub mode: ProcedureMode,
+    pub ty: SqlType,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ProcedureVersion {
+    pub id: u64,
+    pub version: i64,
+}
+
+pub enum ProcedureLookup {
+    Found { procedure: ProcedureVersion, parameters: Vec<ProcedureParameter> },
+    Missing,
+    Unsupported,
+}
+
+pub enum ProcedureCall {
+    Invoke { procedure: ProcedureVersion, output_arguments: Vec<usize> },
+    Missing,
+    WrongArity(ProcedureVersion),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -604,6 +636,7 @@ enum Statement<'a> {
         block: Block<'a>,
     },
     Set(Vec<Assignment<'a>>),
+    Call(&'a Node, Vec<Input<'a>>),
     Return(Input<'a>),
     Signal(SignalStatement<'a>),
     Case(CaseStatement<'a>),
@@ -752,6 +785,10 @@ impl<'a> Statement<'a> {
                     .collect::<Option<_>>()?;
                 Some(Self::Set(assignments))
             }
+            NodeKind::PlCall => Some(Self::Call(
+                statement,
+                routine_call_arguments(statement).iter().map(Input::decode).collect::<Option<_>>()?,
+            )),
             NodeKind::PlOpen | NodeKind::PlFetch | NodeKind::PlClose => {
                 let (action, targets) = match statement.kind() {
                     NodeKind::PlOpen => (CursorAction::Open, Vec::new()),
@@ -1187,7 +1224,7 @@ struct Binder<'a> {
     slots: usize,
     instructions: Vec<Instruction>,
     expressions: Vec<Expr>,
-    options: CompileOptions,
+    options: CompileOptions<'a>,
     return_type: Option<SqlType>,
     source: &'a [u8],
     sql_commands: Vec<BoundSql>,
@@ -3195,6 +3232,7 @@ impl<'a> Binder<'a> {
                     targets,
                 } => self.bind_cursor(name, action, &targets)?,
                 Statement::Sql { statement, targets } => self.bind_sql(statement, &targets)?,
+                Statement::Call(statement, arguments) => self.bind_call(statement, &arguments)?,
                 Statement::Return(input) => {
                     let target = self
                         .return_type
@@ -3332,6 +3370,75 @@ impl<'a> Binder<'a> {
         Ok(command)
     }
 
+    fn scalar_argument_type(&self, input: &Input<'a>) -> Result<SqlType, CompileError> {
+        match input {
+            Input::Integer(_) => self.integer_operand_type(input)?,
+            Input::Literal(Value::Decimal(value)) => Some(SqlType::Decimal(value.exact_type())),
+            Input::Literal(Value::Null) => Some(SIGNED_BIGINT),
+            _ => self.input_type(input)?,
+        }
+        .ok_or(CompileError::Unsupported)
+    }
+
+    fn bind_call(&mut self, statement: &'a Node, arguments: &[Input<'a>]) -> Result<(), CompileError> {
+        let lookup = (self.options.procedure_lookup)(statement);
+        if matches!(lookup, ProcedureLookup::Unsupported) {
+            return Err(CompileError::Unsupported);
+        }
+        let mut inputs = arguments.iter().map(|input| self.scalar_argument_type(input))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut bindings = Vec::new();
+        let mut destinations = Vec::new();
+        let mut outputs = Vec::new();
+        let call = match lookup {
+            ProcedureLookup::Unsupported => unreachable!(),
+            ProcedureLookup::Missing => ProcedureCall::Missing,
+            ProcedureLookup::Found { procedure, parameters } if parameters.len() != arguments.len() => {
+                if parameters.is_empty() {
+                    return Err(CompileError::Unsupported);
+                }
+                ProcedureCall::WrongArity(procedure)
+            }
+            ProcedureLookup::Found { procedure, parameters } => {
+                let mut output_arguments = Vec::new();
+                let mut clear_diagnostics = false;
+                for (index, (argument, formal)) in arguments.iter().zip(parameters).enumerate() {
+                    if formal.mode != ProcedureMode::In {
+                        let Input::Variable(name) = argument else {
+                            return Err(CompileError::Unsupported);
+                        };
+                        let local = self.lookup(name).ok_or(CompileError::InvalidProgram)?;
+                        output_arguments.push(index);
+                        destinations.push(local.slot);
+                        outputs.push(local.ty);
+                    }
+                    if formal.mode == ProcedureMode::Out {
+                        inputs[index] = formal.ty;
+                        bindings.push(self.emit_expression(Expr::Constant(Value::Null)));
+                    } else {
+                        clear_diagnostics |= !matches!(argument,
+                            Input::Variable(_) | Input::Literal(_) | Input::Integer(_) | Input::String(..));
+                        bindings.push(self.bind_input(argument, Some(inputs[index]))?);
+                    }
+                }
+                if clear_diagnostics {
+                    self.instructions.push(Instruction::ClearDiagnostics);
+                }
+                ProcedureCall::Invoke { procedure, output_arguments }
+            }
+        };
+        if bindings.is_empty() {
+            inputs.clear();
+        }
+        let command = self.add_sql(BoundSql {
+            kind: CommandKind::Call(call), route_position: None, sql: Vec::new(), inputs, outputs,
+        })?;
+        self.instructions.push(Instruction::Sql {
+            command, bindings: bindings.into_boxed_slice(), outputs: destinations.into_boxed_slice(),
+        });
+        Ok(())
+    }
+
     fn bind_setting(&mut self, name: &[u8], scope: SettingScope, value: Option<&Input<'a>>) -> Result<(), CompileError> {
         if scope != SettingScope::User {
             if !(self.options.system_variable_exists)(name) {
@@ -3350,11 +3457,7 @@ impl<'a> Binder<'a> {
                 (Box::from([input]), vec![SqlType::Decimal(ty)])
             }
             Some(value) => {
-                let ty = match value {
-                    Input::Integer(_) => self.integer_operand_type(value)?,
-                    Input::Literal(Value::Null) => Some(SIGNED_BIGINT),
-                    _ => self.input_type(value)?,
-                }.ok_or(CompileError::Unsupported)?;
+                let ty = self.scalar_argument_type(value)?;
                 // Computed DECIMALs can have a SQL display scale different from their calculation type.
                 if matches!(ty, SqlType::Decimal(_)) && !matches!(value, Input::Variable(_)) {
                     return Err(CompileError::Unsupported);
@@ -3486,7 +3589,7 @@ pub fn compile_routine(
     source: &[u8],
     parameters: &[Parameter<'_>],
     return_type: Option<SqlType>,
-    options: CompileOptions,
+    options: CompileOptions<'_>,
 ) -> Result<Option<CompiledBody>, CompileError> {
     if matches!(
         syntax.kind(),
@@ -3503,6 +3606,7 @@ pub fn compile_routine(
             | NodeKind::PlSignal
             | NodeKind::PlResignal
             | NodeKind::VariableSet
+            | NodeKind::PlCall
             | NodeKind::PlLabeledBlock
             | NodeKind::PlLabeledControl
             | NodeKind::PlLoop
