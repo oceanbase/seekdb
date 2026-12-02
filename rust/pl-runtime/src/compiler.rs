@@ -532,9 +532,16 @@ impl BoundHandler {
     }
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum LabelKind {
+    Block,
+    Loop,
+    HandlerWrappedLoop,
+}
+
 struct LabelScope<'a> {
     name: &'a [u8],
-    is_loop: bool,
+    kind: LabelKind,
     leaves: Vec<Address>,
     iterations: Vec<Address>,
 }
@@ -553,7 +560,7 @@ struct Binder<'a> {
     handler_depth: usize,
     labels: Vec<LabelScope<'a>>,
     visible_label_start: usize,
-    closed_labels: Vec<(&'a [u8], bool)>,
+    closed_labels: Vec<(&'a [u8], LabelKind)>,
     invalid_signal_item_code: i32,
 }
 
@@ -997,7 +1004,7 @@ impl<'a> Binder<'a> {
         Ok(())
     }
 
-    fn begin_label(&mut self, label: &Label<'a>, is_loop: bool) -> Result<(), CompileError> {
+    fn begin_label(&mut self, label: &Label<'a>, kind: LabelKind) -> Result<(), CompileError> {
         if let Some(end) = label.end {
             if !end.eq_ignore_ascii_case(label.start) {
                 return Err(CompileError::LabelMismatch(end.to_vec()));
@@ -1011,7 +1018,7 @@ impl<'a> Binder<'a> {
         }
         self.labels.push(LabelScope {
             name: label.start,
-            is_loop,
+            kind,
             leaves: Vec::new(),
             iterations: Vec::new(),
         });
@@ -1020,7 +1027,7 @@ impl<'a> Binder<'a> {
 
     fn end_label(&mut self, iterate_at: Address) -> Result<(), CompileError> {
         let scope = self.labels.pop().ok_or(CompileError::InvalidProgram)?;
-        self.closed_labels.push((scope.name, scope.is_loop));
+        self.closed_labels.push((scope.name, scope.kind));
         let end = self.instructions.len();
         for address in scope.leaves {
             self.instructions[address] = Instruction::Jump(end);
@@ -1038,7 +1045,17 @@ impl<'a> Binder<'a> {
         body: Vec<Statement<'a>>,
     ) -> Result<(), CompileError> {
         if let Some(label) = &label {
-            self.begin_label(label, true)?;
+            let wrapped = !matches!(condition, LoopCondition::Always)
+                && self
+                    .active_handlers
+                    .iter()
+                    .any(|&index| self.handlers[index].continues);
+            let kind = if wrapped {
+                LabelKind::HandlerWrappedLoop
+            } else {
+                LabelKind::Loop
+            };
+            self.begin_label(label, kind)?;
         }
         let entry = self.instructions.len();
         let while_condition = if let LoopCondition::While(ref predicate) = condition {
@@ -1083,19 +1100,25 @@ impl<'a> Binder<'a> {
         let scope = self.labels[self.visible_label_start..]
             .iter_mut()
             .rev()
-            .find(|scope| (!iterate || scope.is_loop) && label.eq_ignore_ascii_case(scope.name));
+            .find(|scope| {
+                (!iterate || scope.kind != LabelKind::Block)
+                    && label.eq_ignore_ascii_case(scope.name)
+            });
         let Some(scope) = scope else {
             // The old resolver sometimes accepts an ended label at CREATE and
             // only the cold compiler rejects the jump. Preserve that boundary.
-            if self
-                .closed_labels
-                .iter()
-                .any(|(name, is_loop)| (!iterate || *is_loop) && label.eq_ignore_ascii_case(name))
-            {
+            if self.closed_labels.iter().any(|(name, kind)| {
+                (!iterate || *kind != LabelKind::Block) && label.eq_ignore_ascii_case(name)
+            }) {
                 return Err(CompileError::Unsupported);
             }
             return Err(CompileError::LabelMismatch(label.to_vec()));
         };
+        if iterate && scope.kind == LabelKind::HandlerWrappedLoop {
+            // The legacy resolver puts this label on the handler's synthetic
+            // block. Its lowering rejects ITERATE at the first CALL.
+            return Err(CompileError::Unsupported);
+        }
         let address = self.instructions.len();
         self.instructions.push(Instruction::Jump(0));
         if iterate {
@@ -1113,7 +1136,7 @@ impl<'a> Binder<'a> {
             match statement {
                 Statement::Block { label, block } => {
                     if let Some(label) = &label {
-                        self.begin_label(label, false)?;
+                        self.begin_label(label, LabelKind::Block)?;
                     }
                     self.bind_block(block)?;
                     if label.is_some() {

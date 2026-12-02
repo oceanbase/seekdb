@@ -11,8 +11,10 @@ SELECT @selected, @caught;
 @selected	@caught
 20	20
 CALL labeled_repeat(@repeat_result);
+ERROR 0A000: Not supported feature or function
 SHOW WARNINGS;
 Level	Code	Message
+Error	1235	Not supported feature or function
 SELECT @repeat_result;
 @repeat_result
-2
+NULL

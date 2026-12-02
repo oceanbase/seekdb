@@ -58,6 +58,7 @@ CALL warning_case(2, @selected, @caught);
 SELECT @selected, @caught;
 CALL warning_case(3, @selected, @caught);
 SELECT @selected, @caught;
+--error 1235
 CALL labeled_repeat(@repeat_result);
 SHOW WARNINGS;
 SELECT @repeat_result;
