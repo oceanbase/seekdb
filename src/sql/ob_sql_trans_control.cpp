@@ -125,7 +125,7 @@ int ObSqlTransControl::explicit_start_trans(ObSQLSessionInfo *session,
   return ret;
 }
 
-static data_plane::ILocalTransaction *local_parent_transaction(ObExecContext &ctx)
+static data_plane::ILocalWritableTransaction *local_parent_transaction(ObExecContext &ctx)
 {
   if (!ObSQLUtils::is_nested_sql(&ctx)) {
     return nullptr;
@@ -145,12 +145,17 @@ static bool is_optimizer_read(ObExecContext &ctx)
   return session != nullptr && session->is_optimizer_read_child(ctx.get_parent_ctx());
 }
 
+bool ObSqlTransControl::owns_implicit_end(ObExecContext &exec_ctx)
+{
+  return !is_optimizer_read(exec_ctx) && local_parent_transaction(exec_ctx) == nullptr;
+}
+
 int ObSqlTransControl::implicit_end_trans(ObExecContext &exec_ctx,
                                           const bool is_rollback,
                                           ObEndTransAsyncCallback *callback,
                                           bool reset_trans_variable)
 {
-  if (is_optimizer_read(exec_ctx) || local_parent_transaction(exec_ctx) != nullptr) {
+  if (!owns_implicit_end(exec_ctx)) {
     return OB_SUCCESS;
   }
   return end_trans(exec_ctx.get_my_session(),
@@ -450,7 +455,12 @@ int ObSqlTransControl::start_stmt(ObExecContext &exec_ctx)
   ObDASCtx &das_ctx = DAS_CTX(exec_ctx);
   CK (OB_NOT_NULL(session), OB_NOT_NULL(plan_ctx), OB_NOT_NULL(plan));
   OX (session->set_task_cleanup_incomplete(false));
+  if (OB_SUCC(ret) && das_ctx.has_local_statement()) {
+    ret = OB_STATE_NOT_MATCH;
+  }
   if (OB_SUCC(ret)) {
+    using Role = LocalStatement::Role;
+    using SessionScope = LocalStatement::SessionScope;
     ObSQLSessionInfo::LockGuard guard(session->get_thread_data_lock());
     auto &local = session->local_transaction();
     const auto stmt_type = plan->get_stmt_type();
@@ -464,8 +474,12 @@ int ObSqlTransControl::start_stmt(ObExecContext &exec_ctx)
       if (!plan->is_plain_select() || is_dml) {
         return OB_NOT_SUPPORTED;
       }
-      return data_plane::open_local_read(local.get(), deadline, das_ctx.get_snapshot(),
-                                         data_plane::LocalReadScope::CURRENT_STATEMENT);
+      ret = data_plane::open_local_read(local.get(), deadline, das_ctx.get_snapshot(),
+                                        data_plane::LocalReadScope::CURRENT_STATEMENT);
+      if (OB_SUCC(ret)) {
+        das_ctx.admit_local_statement({Role::OPTIMIZER_READ}, nullptr);
+      }
+      return ret;
     }
     if (uses_held_ddl_snapshot(*session, *plan)) {
       ObTxReadSnapshot held;
@@ -477,29 +491,31 @@ int ObSqlTransControl::start_stmt(ObExecContext &exec_ctx)
       } else {
         // PX serializes the version. Each worker opens its own Rust read view.
         das_ctx.get_snapshot().init_weak_read(held.version());
+        das_ctx.admit_local_statement({Role::HELD_DDL_READ, SessionScope::OWNED}, nullptr);
         session->set_reserved_snapshot_version(held.version());
         session->get_raw_audit_record().seq_num_ = ObSequence::get_max_seq_no();
       }
       return ret;
     }
-    if (auto *parent = local_parent_transaction(exec_ctx); parent != nullptr && parent == local.get()) {
+    if (auto *parent = local_parent_transaction(exec_ctx); parent != nullptr && local && parent == local->writable()) {
       const bool supported = is_dml
           ? !plan->has_link_sfd()
           : (plan->is_plain_select() || select_with_udf_writes) && plan->is_local_plan();
       auto &snapshot = das_ctx.get_snapshot();
       const bool start_session_statement = !session->has_start_stmt();
+      data_plane::ILocalStatementWriter *writer = nullptr;
       if (!supported) {
         ret = OB_NOT_SUPPORTED;
-      } else if (OB_FAIL(parent->begin_nested_statement(snapshot, session->get_trx_lock_timeout()))) {
+      } else if (OB_FAIL(parent->begin_write_statement(snapshot, writer, session->get_trx_lock_timeout(),
+          data_plane::LocalWriteStatementScope::NESTED))) {
       } else if (start_session_statement && OB_FAIL(session->set_start_stmt())) {
-        (void)parent->end_nested_statement(true);
+        (void)parent->finish_write_statement(true, false, data_plane::LocalWriteStatementScope::NESTED);
         snapshot.reset();
       } else {
-        das_ctx.set_local_write(parent);
-        das_ctx.set_session_statement_started(start_session_statement);
-        if (!is_dml) {
-          das_ctx.set_local_writer(nullptr);
-        }
+        das_ctx.admit_local_statement(
+            {Role::NESTED_TRANSACTION,
+             start_session_statement ? SessionScope::OWNED : SessionScope::BORROWED, parent},
+            is_dml ? writer : nullptr);
       }
       return ret;
     }
@@ -520,17 +536,21 @@ int ObSqlTransControl::start_stmt(ObExecContext &exec_ctx)
       if (implicit) {
         ret = begin_implicit_local_transaction(*session, deadline);
       }
+      auto *writable = local ? local->writable() : nullptr;
+      data_plane::ILocalStatementWriter *writer = nullptr;
       if (OB_FAIL(ret)) {
-      } else if (OB_FAIL(local->begin_statement(snapshot, session->get_trx_lock_timeout()))) {
+      } else if (writable == nullptr) {
+        ret = OB_ERR_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION;
+      } else if (OB_FAIL(writable->begin_write_statement(snapshot, writer, session->get_trx_lock_timeout()))) {
       } else if (!borrow_session_statement && OB_FAIL(session->set_start_stmt())) {
-        (void)local->end_statement(true);
+        (void)writable->finish_write_statement(true);
         snapshot.reset();
       } else {
-        das_ctx.set_local_write(local.get(), implicit);
-        das_ctx.set_session_statement_started(!borrow_session_statement);
-        if (select_with_udf_writes) {
-          das_ctx.set_local_writer(nullptr);
-        }
+        das_ctx.admit_local_statement(
+            {Role::TRANSACTION,
+             borrow_session_statement ? SessionScope::BORROWED : SessionScope::OWNED,
+             writable, implicit && !session->get_local_autocommit()},
+            select_with_udf_writes ? nullptr : writer);
         session->set_reserved_snapshot_version(snapshot.version());
         session->get_raw_audit_record().seq_num_ = ObSequence::get_max_seq_no();
       }
@@ -565,18 +585,19 @@ int ObSqlTransControl::start_stmt(ObExecContext &exec_ctx)
     }
     if (OB_SUCC(ret) && snapshot.local_read_view() != nullptr) {
       if (borrow_session_statement || OB_SUCC(ret = session->set_start_stmt())) {
-        das_ctx.set_session_statement_started(!borrow_session_statement);
+        das_ctx.admit_local_statement(
+            {Role::READ, borrow_session_statement ? SessionScope::BORROWED : SessionScope::OWNED}, nullptr);
         session->set_reserved_snapshot_version(snapshot.version());
         session->get_raw_audit_record().seq_num_ = ObSequence::get_max_seq_no();
         return OB_SUCCESS;
       }
       snapshot.reset();
     }
-    if (OB_FAIL(ret)) {
-      if (start_for_read) {
-        local.reset();
-      }
-      return ret;
+    if (OB_SUCC(ret)) {
+      ret = OB_STATE_NOT_MATCH;
+    }
+    if (start_for_read) {
+      local.reset();
     }
   }
   return ret;
@@ -666,8 +687,14 @@ int ObSqlTransControl::begin_savepoint_scope(ObExecContext &exec_ctx, int64_t &o
     if (started) {
       ret = begin_implicit_local_transaction(*session, get_stmt_expire_ts(nullptr, *session));
     }
-    if (OB_SUCC(ret) && OB_SUCC(ret = tx->begin_savepoint_scope())) {
-      owner = tx->id();
+    if (OB_SUCC(ret)) {
+      auto *writable = tx->writable();
+      if (writable == nullptr) {
+        ret = OB_NOT_SUPPORTED;
+      } else if (OB_FAIL(writable->begin_savepoint_scope())) {
+      } else {
+        owner = writable->id();
+      }
     }
     if (OB_FAIL(ret) && started) {
       tx.reset();
@@ -684,7 +711,11 @@ int ObSqlTransControl::end_savepoint_scope(ObExecContext &exec_ctx, const int64_
   }
   ObSQLSessionInfo::LockGuard guard(session->get_thread_data_lock());
   const auto &tx = session->local_transaction();
-  return tx && tx->id() == owner ? tx->end_savepoint_scope() : OB_SUCCESS;
+  if (!tx || tx->id() != owner) {
+    return OB_SUCCESS;
+  }
+  auto *writable = tx->writable();
+  return writable ? writable->end_savepoint_scope() : OB_NOT_SUPPORTED;
 }
 
 int ObSqlTransControl::release_savepoint(ObExecContext &exec_ctx,
@@ -705,61 +736,33 @@ int ObSqlTransControl::release_savepoint(ObExecContext &exec_ctx,
 
 int ObSqlTransControl::end_stmt(ObExecContext &exec_ctx, const bool rollback, const bool will_retry)
 {
+  using Role = LocalStatement::Role;
   int ret = OB_SUCCESS;
-  ObSQLSessionInfo *session = GET_MY_SESSION(exec_ctx);
-  ObPhysicalPlanCtx *plan_ctx = GET_PHY_PLAN_CTX(exec_ctx);
-  ObDASCtx &das_ctx = DAS_CTX(exec_ctx);
-  const int exec_errcode = exec_ctx.get_errcode();
-
-  if (auto *local = das_ctx.get_local_transaction(); local != nullptr) {
-    const bool started_transaction = das_ctx.local_write_started_transaction();
-    const bool nested = local_parent_transaction(exec_ctx) == local;
-    const bool end_session_statement = das_ctx.session_statement_started();
-    if (nested) {
-      ret = local->end_nested_statement(rollback);
-    } else {
-      ret = local->end_statement(rollback, will_retry);
-    }
-    das_ctx.set_local_write(nullptr);
-    das_ctx.get_snapshot().reset();
-    if (end_session_statement) {
-      const int end_ret = session == nullptr ? OB_INVALID_ARGUMENT : session->set_end_stmt();
-      ret = COVER_SUCC(end_ret);
-    }
-    // Autocommit has its own transaction cleanup after statement close.
-    if (rollback && started_transaction && session != nullptr && !session->get_local_autocommit()
-        && decide_stmt_rollback_tx_clean_policy_(exec_errcode, will_retry) != ObTxCleanPolicy::KEEP) {
-      const int abort_ret = finish_local_transaction(*session, true);
+  auto &das_ctx = DAS_CTX(exec_ctx);
+  if (!das_ctx.has_local_statement()) {
+    return OB_SUCCESS;
+  }
+  const auto statement = das_ctx.take_local_statement();
+  auto *session = GET_MY_SESSION(exec_ctx);
+  if (auto *local = statement.transaction; local != nullptr) {
+    const auto scope = statement.role == Role::NESTED_TRANSACTION
+        ? data_plane::LocalWriteStatementScope::NESTED : data_plane::LocalWriteStatementScope::ROOT;
+    ret = local->finish_write_statement(rollback, will_retry, scope);
+  }
+  das_ctx.get_snapshot().reset();
+  if (statement.session_scope == LocalStatement::SessionScope::OWNED) {
+    const int end_ret = session == nullptr ? OB_INVALID_ARGUMENT : session->set_end_stmt();
+    ret = COVER_SUCC(end_ret);
+    if (session != nullptr && statement.role == Role::HELD_DDL_READ) {
       session->reset_reserved_snapshot_version();
-      ret = COVER_SUCC(abort_ret);
     }
-    return ret;
   }
-  if (das_ctx.get_snapshot().local_read_view() != nullptr) {
-    das_ctx.get_snapshot().reset();
-    if (das_ctx.session_statement_started()) {
-      ret = session == nullptr ? OB_INVALID_ARGUMENT : session->set_end_stmt();
-    }
-    return ret;
-  }
-
-  if (session != nullptr && plan_ctx != nullptr && plan_ctx->get_phy_plan() != nullptr
-      && uses_held_ddl_snapshot(*session, *plan_ctx->get_phy_plan())) {
-    das_ctx.get_snapshot().reset();
+  // Autocommit ends the transaction after the statement closes.
+  if (rollback && statement.abort_implicit_on_statement_failure && session != nullptr
+      && decide_stmt_rollback_tx_clean_policy_(exec_ctx.get_errcode(), will_retry) != ObTxCleanPolicy::KEEP) {
+    const int abort_ret = finish_local_transaction(*session, true);
     session->reset_reserved_snapshot_version();
-    return session->set_end_stmt();
-  }
-
-  if (session == nullptr || plan_ctx == nullptr || plan_ctx->get_phy_plan() == nullptr) {
-    return OB_INVALID_ARGUMENT;
-  }
-  // A detached plain SELECT cursor can close after its transaction ends.
-  if (!plan_ctx->get_phy_plan()->is_plain_select()) {
-    return OB_STATE_NOT_MATCH;
-  }
-  if (!ObSQLUtils::is_nested_sql(&exec_ctx) && session->has_start_stmt()) {
-    ret = session->set_end_stmt();
-    session->reset_reserved_snapshot_version();
+    ret = COVER_SUCC(abort_ret);
   }
   return ret;
 }
@@ -800,11 +803,9 @@ int ObSqlTransControl::reset_trans_for_autocommit_lock_conflict(ObExecContext &e
     ret = OB_INVALID_ARGUMENT;
   } else {
     ObSQLSessionInfo::LockGuard guard(session->get_thread_data_lock());
-    if (auto &local = session->local_transaction(); local) {
-      ret = local->refresh_retry_snapshot();
-    } else {
-      ret = OB_ERR_UNEXPECTED;
-    }
+    const auto &local = session->local_transaction();
+    auto *writable = local ? local->writable() : nullptr;
+    ret = writable ? writable->refresh_retry_snapshot() : OB_ERR_UNEXPECTED;
   }
   return ret;
 }

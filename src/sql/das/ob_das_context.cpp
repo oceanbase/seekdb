@@ -32,14 +32,20 @@ using namespace share;
 namespace sql
 {
 
-void ObDASCtx::set_local_write(data_plane::ILocalTransaction *tx, const bool started_transaction)
+void ObDASCtx::admit_local_statement(LocalStatement statement,
+                                     data_plane::ILocalStatementWriter *writer)
 {
-  local_transaction_ = tx;
-  local_write_ = tx;
-  local_write_started_transaction_ = started_transaction;
-  session_statement_started_ = false;
+  local_statement_ = statement;
+  local_write_ = writer;
 }
 
+LocalStatement ObDASCtx::take_local_statement()
+{
+  const LocalStatement statement = local_statement_;
+  local_statement_ = {};
+  local_write_ = nullptr;
+  return statement;
+}
 
 int ObDASCtx::validate_tablet_access(uint64_t ref_table_id,
                                     const ObTabletID &tablet_id)

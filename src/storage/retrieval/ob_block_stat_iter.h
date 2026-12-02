@@ -205,7 +205,7 @@ private:
   ObTableAccessContext main_table_ctx_;
   ObSSTableIndexScanParam sstable_idx_scan_param_;
   common::ObSEArray<ObITable *, 4> scan_tables_;
-  std::unique_ptr<data_plane::ILocalPhysicalRead> transaction_read_;
+  TabletPhysicalRead transaction_read_;
   common::ObSEArray<MemTableIter, 4> memtable_iters_;
   common::ObSEArray<SSTableIter, 4>sstable_iters_;
   ObBlockStatKeyCmp key_cmp_;

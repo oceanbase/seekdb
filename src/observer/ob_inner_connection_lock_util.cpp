@@ -185,7 +185,8 @@ int ObInnerConnectionLockRuntime::lock_tablet(
   if (inner_conn != nullptr && inner_conn->is_in_trans()
       && inner_conn->get_session().local_transaction()
       && lock_mode == EXCLUSIVE && timeout_us == 0) {
-    ret = inner_conn->get_session().local_transaction()->reserve_tablet_writes(tablet_ids);
+    auto *tx = inner_conn->get_session().local_transaction()->writable();
+    ret = tx ? tx->reserve_tablet_writes(tablet_ids) : OB_ERR_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION;
     return ret == OB_TRY_LOCK_ROW_CONFLICT ? OB_EAGAIN : ret;
   }
   ObLockTabletsRequest lock_arg;
@@ -243,10 +244,13 @@ int ObInnerConnectionLockRuntime::lock_obj(
           || arg.obj_type_ == ObLockOBJType::OBJ_TYPE_COMMON_OBJ)
       && arg.op_type_ == ObTableLockOpType::IN_TRANS_COMMON_LOCK
       && (arg.lock_mode_ == SHARE || arg.lock_mode_ == EXCLUSIVE)) {
-    auto &tx = *inner->get_session().local_transaction();
+    auto *tx = inner->get_session().local_transaction()->writable();
+    if (tx == nullptr) {
+      return OB_ERR_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION;
+    }
     const int64_t start = ObTimeUtility::current_monotonic_time();
     int ret = OB_SUCCESS;
-    while (OB_TRY_LOCK_ROW_CONFLICT == (ret = tx.try_lock_schema(
+    while (OB_TRY_LOCK_ROW_CONFLICT == (ret = tx->try_lock_schema(
         arg.obj_type_, arg.obj_id_, arg.lock_mode_ == EXCLUSIVE))) {
       const int64_t elapsed = ObTimeUtility::current_monotonic_time() - start;
       if (elapsed >= arg.timeout_us_) {
@@ -374,7 +378,11 @@ static int request_local_object_lock(data_plane::ILocalTransaction &tx, const Ob
     default:
       ret = OB_NOT_SUPPORTED;
   }
-  return ret == OB_SUCCESS ? tx.lock_objects(objects, arg, intent_table) : ret;
+  if (ret == OB_SUCCESS) {
+    auto *writable = tx.writable();
+    ret = writable ? writable->lock_objects(objects, arg, intent_table) : OB_NOT_SUPPORTED;
+  }
+  return ret;
 }
 
 int ObInnerConnectionLockRuntime::request_lock_(const ObLockRequest &arg,

@@ -36,7 +36,8 @@ ObMultipleGetMerge::~ObMultipleGetMerge()
   reset();
 }
 
-int ObMultipleGetMerge::open(const common::ObIArray<ObDatumRowkey> &rowkeys)
+int ObMultipleGetMerge::open(const common::ObIArray<ObDatumRowkey> &rowkeys,
+                                const data_plane::ILocalReadView *view)
 {
   local_changes_.clear();
   int ret = OB_SUCCESS;
@@ -44,7 +45,7 @@ int ObMultipleGetMerge::open(const common::ObIArray<ObDatumRowkey> &rowkeys)
   if (OB_UNLIKELY(rowkeys.count() <= 0)) {
     ret = OB_INVALID_ARGUMENT;
     STORAGE_LOG(WARN, "Invalid argument to do multi get", K(ret), K(rowkeys));
-  } else if (OB_FAIL(ObMultipleMerge::open())) {
+  } else if (OB_FAIL(ObMultipleMerge::open(view))) {
   } else {
     rowkeys_ = &rowkeys;
     if (OB_FAIL(construct_iters())) {

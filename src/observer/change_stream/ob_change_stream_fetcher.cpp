@@ -101,7 +101,7 @@ ObCSFetcher::ObCSFetcher()
     wake_armed_(0),
     current_lsn_(),
     min_dep_lsn_(),
-    processed_end_lsn_(0),
+    completed_end_lsn_(0),
     current_scn_(),
     current_schema_version_(0),
     total_tx_committed_(0),
@@ -235,7 +235,7 @@ int ObCSFetcher::init_consumption_position_()
       }
       if (OB_SUCC(ret)) {
         current_lsn_ = start_lsn;
-        ATOMIC_STORE(&processed_end_lsn_, static_cast<int64_t>(start_lsn.val_));
+        ATOMIC_STORE(&completed_end_lsn_, start_lsn.val_);
         FLOG_INFO("CSFetcher: initialized consumption position",
                   K(start_lsn), K(base_lsn), K(end_lsn),
                   K(persisted_min_dep_lsn), K(cached_min_dep_lsn));
@@ -259,6 +259,7 @@ int ObCSFetcher::bind_log_()
 
 void ObCSFetcher::unbind_log_()
 {
+  dispatcher_->begin_refresh_source_change();
   ATOMIC_STORE(&wake_armed_, 0);
   native_cursor_.reset();
   native_source_.reset();
@@ -301,7 +302,7 @@ int ObCSFetcher::publish_native_progress_(const uint64_t end_lsn, const uint64_t
     } else {
       current_scn_ = scn;
       current_lsn_ = wal::LSN(end_lsn);
-      ATOMIC_STORE(&processed_end_lsn_, static_cast<int64_t>(end_lsn));
+      ATOMIC_STORE(&completed_end_lsn_, end_lsn);
     }
   }
   return ret;
@@ -325,15 +326,18 @@ int ObCSFetcher::open_native_source_()
     if (OB_FAIL(native_source_error(cursor->status()))) {
       LOG_WARN("CSFetcher: could not open durable row source", KR(ret), "code", cursor->status());
     } else {
-      native_source_.reset(new (std::nothrow) NativeChangeSource(std::move(cursor)));
-      if (!native_source_) {
+      auto source = std::unique_ptr<NativeChangeSource>(new (std::nothrow) NativeChangeSource(std::move(cursor)));
+      if (!source) {
         ret = OB_ALLOCATE_MEMORY_FAILED;
       } else {
+        // The new cursor can resume behind the old catalog cursor's progress.
+        dispatcher_->begin_refresh_source_change();
+        native_source_ = std::move(source);
         native_cursor_.reset();
         publish_native_replay_lsn_();
         native_applied_scn_.set_min();
         current_lsn_ = wal::LSN(native_source_->durable_.position.delivered_through_lsn);
-        ATOMIC_STORE(&processed_end_lsn_, static_cast<int64_t>(current_lsn_.val_));
+        ATOMIC_STORE(&completed_end_lsn_, current_lsn_.val_);
         FLOG_INFO("CSFetcher: opened native row source", K(current_lsn_),
                   "replay_lsn", native_source_->durable_.position.replay_lsn);
       }
@@ -500,11 +504,14 @@ int ObCSFetcher::consume_native_source_()
       if (!checkpoint) {
         ret = OB_ALLOCATE_MEMORY_FAILED;
       } else if (OB_FAIL(checkpoint->key_.assign(reinterpret_cast<const char *>(CHANGE_POSITION_KEY)))) {
-      } else if (OB_FAIL(enqueue_native_commit(catalog_version, reader, checkpoint))) {
+      } else if (OB_FAIL(enqueue_native_commit(
+          catalog_version, reader, checkpoint, source.completion_sn_))) {
       } else {
         source.outstanding_ = std::move(checkpoint);
-        source.completion_sn_ = dispatcher_->get_next_sn();
         source.commit_scn_ = entry.scn;
+        // Publish the already handled prefix before this batch. Its own
+        // WAL entry advances the frontier only after destination commit.
+        ATOMIC_STORE(&completed_end_lsn_, entry.completed_end_lsn);
       }
     }
   }
@@ -583,7 +590,7 @@ void ObCSFetcher::destroy()
   if (is_inited_) {
     stop();
     wait();
-    unbind_log_();
+    // run1() unbinds the cursor and closes its refresh gate before it exits.
     // Clean up any remaining in-flight transactions.
     for (common::hash::ObHashMap<int64_t, ObCSTxInfo *>::iterator it = tx_info_.begin();
          it != tx_info_.end(); ++it) {
@@ -599,7 +606,7 @@ void ObCSFetcher::destroy()
     observed_schema_publish_epoch_ = 0;
     current_lsn_.reset();
     ATOMIC_STORE(&min_dep_lsn_.val_, wal::LOG_INVALID_LSN_VAL);
-    ATOMIC_STORE(&processed_end_lsn_, 0);
+    ATOMIC_STORE(&completed_end_lsn_, 0);
     current_scn_.reset();
     pending_ready_schema_version_ = 0;
     async_schema_state_.reset();
@@ -745,6 +752,26 @@ int ObCSFetcher::get_async_schema_state(ObCSAsyncSchemaState &state) const
     state = async_schema_state_;
   }
   return ret;
+}
+
+int ObCSFetcher::get_refresh_progress(
+    const int64_t schema_version, const wal::LSN &fence, RefreshProgress &progress) const
+{
+  progress = RefreshProgress::Pending;
+  if (!is_inited_) {
+    return OB_NOT_INIT;
+  }
+
+  ObThreadCondGuard guard(schema_state_cond_);
+  if (async_schema_state_.last_no_async_index_drained_schema_version_ >= schema_version) {
+    progress = RefreshProgress::Drained;
+  } else if (fence.is_valid() && ATOMIC_LOAD(&completed_end_lsn_) >= fence.val_) {
+    // Primary row delivery advances the completed prefix only after the
+    // destination transaction committed both its changes and its checkpoint.
+    // Scan-only progress has no destination changes to commit.
+    progress = RefreshProgress::CompletedFence;
+  }
+  return OB_SUCCESS;
 }
 
 int ObCSFetcher::wait_async_schema_ready(
@@ -956,6 +983,7 @@ int ObCSFetcher::drain_to_idle_(const int64_t schema_version)
   } else {
     DEBUG_SYNC(CS_FETCHER_AFTER_NO_ASYNC_DRAIN);
     publish_schema_state_(schema_version, false, true);
+    dispatcher_->finish_refresh_source_change();
     LOG_INFO("CSFetcher: no-async schema is ready and drained",
              K(schema_version), K(drain_sn));
   }
@@ -1079,7 +1107,8 @@ int ObCSFetcher::release_committed_tx(const ObCSTxInfo &committed)
 int ObCSFetcher::enqueue_native_commit(
     const int64_t schema_version,
     ::rust::Box<native_tx::ChangeRowReaderHandle> &reader,
-    const std::shared_ptr<const NativeChangeCheckpoint> &checkpoint)
+    const std::shared_ptr<const NativeChangeCheckpoint> &checkpoint,
+    int64_t &completion_sn)
 {
   int ret = OB_SUCCESS;
   ObCSTxInfo *tx = nullptr;
@@ -1108,7 +1137,7 @@ int ObCSFetcher::enqueue_native_commit(
     tx->native_checkpoint_ = checkpoint;
     const int64_t key = tx->tx_id_;
     if (OB_FAIL(tx_info_.set_refactored(key, tx))) {
-    } else if (OB_FAIL(dispatcher_->push(tx))) {
+    } else if (OB_FAIL(dispatcher_->push(tx, completion_sn))) {
       const int erase_ret = tx_info_.erase_refactored(key);
       if (OB_SUCCESS != erase_ret) {
         LOG_ERROR("CSFetcher: failed to undo native queue registration", KR(erase_ret), K(key));
@@ -1208,6 +1237,7 @@ void ObCSFetcher::run1()
           publish_schema_state_(pending_ready_schema_version_, true, false);
           pending_ready_schema_version_ = 0;
         }
+        dispatcher_->finish_refresh_source_change();
         FLOG_INFO("CSFetcher: iterator initialized, starting consumption",
                   K(current_lsn_), K(current_scn_));
       }
@@ -1221,7 +1251,9 @@ void ObCSFetcher::run1()
     // The standby catalog cursor can be replaced when promotion publishes an Engine.
     if (!native_source_ && REACH_TIME_INTERVAL(CS_FETCHER_INIT_FAIL_SLEEP_US)) {
       const int open_ret = open_native_source_();
-      if (open_ret != OB_SUCCESS && open_ret != OB_ENTRY_NOT_EXIST) {
+      if (open_ret == OB_SUCCESS) {
+        dispatcher_->finish_refresh_source_change();
+      } else if (open_ret != OB_ENTRY_NOT_EXIST) {
         LOG_WARN("CSFetcher: native source promotion not ready", KR(open_ret));
       }
     }

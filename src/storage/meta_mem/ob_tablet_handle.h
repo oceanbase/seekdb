@@ -17,13 +17,21 @@
 #ifndef OCEANBASE_STORAGE_OB_TABLET_HANDLE
 #define OCEANBASE_STORAGE_OB_TABLET_HANDLE
 
+#include <memory>
+
 #include "storage/meta_mem/ob_meta_obj_struct.h"
+#include "storage/tablet/transaction_row_coverage.h"
 #include "storage/tablet/ob_table_store_util.h"
 #include "storage/tablet/ob_tablet_table_store_iterator.h"
 #include "share/ob_ddl_common.h"
 
 namespace oceanbase
 {
+namespace data_plane
+{
+class ILocalPhysicalRead;
+class ILocalReadView;
+}
 namespace storage
 {
 enum class WashTabletPriority : int8_t
@@ -115,6 +123,10 @@ public:
   {
     return (nullptr == fork_ctx_ || fork_ctx_->fork_infos_.empty()) ? nullptr : &fork_ctx_->fork_infos_;
   }
+  TransactionRowCoverage certify_transaction_rows(
+      const ObIArray<ObITable *> &tables, bool applies_truncate_filter = false) const;
+  TransactionRowCoverage certify_complete_transaction_rows(int64_t snapshot_version,
+                                                            bool applies_truncate_filter = false) const;
   int set_tablet_handle(const ObTabletHandle &tablet_handle);
   int add_fork_tablet_handle(const ObTabletHandle &tablet_handle, share::ObForkTabletInfo &fork_info);
   int refresh_read_tables_from_tablet(
@@ -156,6 +168,25 @@ private:
   ObTableStoreIterator table_store_iter_;
   ForkCtx *fork_ctx_;
   DISALLOW_COPY_AND_ASSIGN(ObTabletTableIterator);
+};
+
+// Rust only reclaims rows that the pinned storage source can supply. The
+// caller keeps that source alive for the entire lifetime of this lease.
+class TabletPhysicalRead final
+{
+public:
+  TabletPhysicalRead();
+  TabletPhysicalRead(TabletPhysicalRead &&other) noexcept;
+  ~TabletPhysicalRead();
+  void reset();
+  int open(const data_plane::ILocalReadView &view, common::ObTabletID tablet_id,
+           const ObTabletTableIterator &source, TransactionRowCoverage proof = {});
+  const data_plane::ILocalPhysicalRead *get() const { return read_.get(); }
+  const TransactionRowCoverage &coverage() const { return coverage_; }
+
+private:
+  std::unique_ptr<data_plane::ILocalPhysicalRead> read_;
+  TransactionRowCoverage coverage_;
 };
 
 struct ObGetTableParam final

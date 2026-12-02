@@ -18,7 +18,7 @@ use wal::{BaseInfo, Next, Stream};
 
 use crate::{
     log::{self, Decoded},
-    txn::{Outcome, Reader, State},
+    txn::{Decision, Outcome, Reader, State},
     Checkpoint, Engine, Error, FrozenTabletRow, Result, Snapshot, StorageEffect, TabletId, TxId,
 };
 
@@ -294,7 +294,7 @@ impl Recovery {
             return Ok(());
         }
         if self.partial_redo.contains_key(&id) {
-            if !matches!(event, Decoded::Abort) {
+            if !matches!(event, Decoded::Decision(Decision::Abort)) {
                 return Err(Error::InvalidLog);
             }
             self.partial_redo.remove(&id);
@@ -312,8 +312,7 @@ impl Recovery {
                 return Err(Error::InvalidLog);
             }
             if effects.iter().all(StorageEffect::installs_in_engine) {
-                apply(&mut state, scn, id, part, Decoded::Commit)?;
-                state.install_effects(id, scn, &effects);
+                state.apply_decision(id, part, Decision::Commit, scn, &effects);
                 return Ok(());
             }
             self.effect_commit = Some(ReplayEffectCommit {
@@ -371,23 +370,13 @@ impl Recovery {
             .as_ref()
             .filter(|commit| commit.lsn == lsn)
             .ok_or(Error::InvalidHandle)?;
-        let (version, transaction, part) = (commit.version, commit.transaction, commit.part);
-        if commit.storage_only {
-            self.effect_commit = None;
-            self.last_applied = Some((lsn, version));
-            return Ok(());
-        }
-        let result = {
-            let mut state = self.reader.state.write().unwrap();
-            let result = apply(&mut state, version, transaction, part, Decoded::Commit);
-            if result.is_ok() {
-                state.install_effects(commit.transaction, version, &commit.effects);
-            }
-            result
-        };
-        if let Err(error) = result {
-            self.fail_replay(error);
-            return Err(error);
+        let version = commit.version;
+        if !commit.storage_only {
+            // Admission validated the decision before exposing any effects. No
+            // subsequent record can change the transaction until this acknowledgement.
+            self.reader.state.write().unwrap().apply_decision(
+                commit.transaction, commit.part, Decision::Commit, version, &commit.effects,
+            );
         }
         self.effect_commit = None;
         self.last_applied = Some((lsn, version));
@@ -597,18 +586,11 @@ fn apply(state: &mut State, scn: u64, id: TxId, part: u64, event: Decoded<'_>) -
                 entry.undo(range.after, range.through);
             }
         }
-        Decoded::Intent if entry.outcome == Outcome::Active => {
-            entry.outcome = Outcome::IntentDurable;
-        }
-        Decoded::Commit
-            if matches!(entry.outcome, Outcome::Active | Outcome::IntentDurable)
-                && scn > state.latest_version =>
+        Decoded::Decision(decision) if decision.can_follow(entry.outcome)
+            && (decision != Decision::Commit || scn > state.latest_version) =>
         {
-            entry.outcome = Outcome::Committed { version: scn };
-            state.latest_version = scn;
-        }
-        Decoded::Abort if entry.outcome == Outcome::Active => {
-            entry.outcome = Outcome::Aborted;
+            state.apply_decision::<&[u8]>(id, part, decision, scn, &[]);
+            return Ok(());
         }
         _ => return Err(Error::InvalidLog),
     }

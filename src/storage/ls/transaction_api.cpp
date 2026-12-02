@@ -67,6 +67,7 @@ int local_transaction_error(native_tx::Code code)
     case Code::DuplicateKey: return OB_ERR_PRIMARY_KEY_DUPLICATE;
     case Code::AdmissionClosed:
     case Code::LocalAppendDisabled: return OB_NOT_MASTER;
+    case Code::CommitUnknown: return OB_TRANS_UNKNOWN;
     case Code::Finished:
     case Code::Fenced: return OB_TRANS_HAS_DECIDED;
     case Code::ReplayIncomplete:
@@ -102,6 +103,11 @@ public:
   explicit LocalPhysicalRead(::rust::Box<native_tx::PhysicalReadHandle> lease)
     : lease_(std::move(lease))
   {}
+
+  int check_no_resident_rows() const override
+  {
+    return local_transaction_error(lease_->check_no_resident_rows());
+  }
 
   int check_physical_scan(const LocalScanBound lower, const LocalScanBound upper) const override
   {
@@ -200,21 +206,6 @@ public:
     : snapshot_(std::move(snapshot))
   {}
 
-  int check_physical_scan(const uint64_t tablet_id, const uint64_t version) const override
-  {
-    return snapshot_->version() == version
-        ? local_transaction_error(snapshot_->check_physical_scan(tablet_id))
-        : common::OB_INVALID_ARGUMENT;
-  }
-
-  int check_physical_scan_range(const uint64_t tablet_id, const LocalScanBound lower,
-                                const LocalScanBound upper) const override
-  {
-    return local_transaction_error(snapshot_->check_physical_scan_range(
-        tablet_id, local_bound_kind(lower), local_bound_bytes(lower),
-        local_bound_kind(upper), local_bound_bytes(upper)));
-  }
-
   int pin_physical(const uint64_t tablet_id, const LocalTabletCoverage &coverage,
                    std::unique_ptr<ILocalPhysicalRead> &read) const override
   {
@@ -280,58 +271,10 @@ public:
     return ret == common::OB_SUCCESS ? set_local_read_view((*tx_)->snapshot(), snapshot) : ret;
   }
 
-  int begin_statement(transaction::ObTxReadSnapshot &, int64_t) override
-  {
-    return common::OB_ERR_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION;
-  }
-
-  int end_statement(bool, bool) override { return common::OB_ERR_UNEXPECTED; }
-  int refresh_retry_snapshot() override { return common::OB_ERR_UNEXPECTED; }
-  int refresh_statement_read(transaction::ObTxReadSnapshot &) override { return common::OB_ERR_UNEXPECTED; }
-  int begin_statement_savepoint() override { return common::OB_ERR_UNEXPECTED; }
-  int finish_statement_savepoint(bool) override { return common::OB_ERR_UNEXPECTED; }
-  int reserve_tablet_writes(const common::ObIArray<common::ObTabletID> &) override
-  {
-    return common::OB_ERR_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION;
-  }
-
-  int stage_write_schema(const common::ObIArray<common::ObTabletID> &, int64_t) override
-  {
-    return common::OB_ERR_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION;
-  }
-
-  int stage_write_reservation(uint64_t, const common::ObIArray<common::ObTabletID> &) override
-  {
-    return common::OB_ERR_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION;
-  }
-
-  int stage_snapshot_hold(uint64_t, bool) override
-  {
-    return common::OB_ERR_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION;
-  }
-
-  int try_lock_schema(transaction::tablelock::ObLockOBJType, uint64_t, bool) override
-  {
-    return common::OB_ERR_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION;
-  }
-
-  int write_rows(LocalWriteMode, const common::ObTabletID &, LocalWriteSchema,
-                 const transaction::ObTxReadSnapshot &, int64_t,
-                 const common::ObIArray<share::schema::ObColDesc> &, int64_t,
-                 const blocksstable::ObDatumRow *, int64_t,
-                 const blocksstable::ObDatumRow *, int64_t, int64_t *, int64_t *, int64_t *) override
-  {
-    return common::OB_ERR_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION;
-  }
-
   bool is_explicit() const override { return explicit_; }
   int64_t id() const override { return 0; }
   const char *state_name() const override { return tx_ ? "ACTIVE" : "FINISHED"; }
   bool is_read_only() const override { return true; }
-  int stage_ddl_effect(transaction::ObTxDataSourceType, const char *, int64_t) override
-  {
-    return common::OB_ERR_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION;
-  }
 
   int finish(bool rollback) override
   {
@@ -430,11 +373,13 @@ public:
   LocalParallelLaunch(::rust::Box<native_tx::ParallelLaunchHandle> launch,
                       LocalLaunchKind kind, uint64_t transaction_id)
     : launch_(std::move(launch)), kind_(kind), transaction_id_(transaction_id) {}
-  bool is_writer() const override { return kind_ != LocalLaunchKind::READ; }
-  int open_writer(std::unique_ptr<ILocalParallelWriter> &writer) override
+  int open_task_writer(std::unique_ptr<ILocalParallelWriter> &writer) override
   {
     if (!launch_) {
       return common::OB_STATE_NOT_MATCH;
+    }
+    if (kind_ == LocalLaunchKind::READ) {
+      return common::OB_SUCCESS;
     }
     auto branch = (*launch_)->open_writer(kind_ == LocalLaunchKind::PARTITION_WRITE);
     const int ret = local_parallel_error(branch->status());
@@ -457,28 +402,21 @@ private:
   const uint64_t transaction_id_;
 };
 
-class LocalTransaction final : public IChangeStreamTransaction
+// Both primary-server transaction modes use the engine's durable transaction identity.
+template <typename Interface>
+class LocalEngineTransaction : public Interface
 {
 public:
-  LocalTransaction(storage::TransactionEngineLease lease, const bool explicit_start, const uint32_t session_id)
-    : lease_(std::move(lease)), explicit_(explicit_start), session_id_(session_id)
+  LocalEngineTransaction(storage::TransactionEngineLease lease, const bool explicit_start, const uint32_t session_id)
+    : lease_(std::move(lease)), session_id_(session_id), explicit_(explicit_start)
   {}
-
-  ~LocalTransaction() override
-  {
-    if (tx_) {
-      const int ret = finish(true);
-      if (ret != common::OB_SUCCESS && ret != common::OB_TRANS_HAS_DECIDED && ret != common::OB_TRANS_COMMITED) {
-        TRANS_LOG(WARN, "could not abort local transaction during session cleanup", K(ret));
-      }
-    }
-  }
 
   int begin(const transaction::ObTxParam &param)
   {
     using transaction::ObTxAccessMode;
     using transaction::ObTxIsolationLevel;
-    if (!param.is_valid()) {
+    const bool read_only = this->is_read_only();
+    if (!param.is_valid() || param.access_mode_ != (read_only ? ObTxAccessMode::RD_ONLY : ObTxAccessMode::RW)) {
       return common::OB_INVALID_ARGUMENT;
     }
     if (param.isolation_ != ObTxIsolationLevel::RC && !transaction::is_RR_or_SERIAL_isolevel(param.isolation_)) {
@@ -486,7 +424,7 @@ public:
     }
     const bool repeatable_read = transaction::is_RR_or_SERIAL_isolevel(param.isolation_);
     auto tx = lease_.get()->begin(
-        repeatable_read, param.access_mode_ == ObTxAccessMode::RD_ONLY, param.timeout_us_, session_id_, explicit_);
+        repeatable_read, read_only, param.timeout_us_, session_id_, explicit_);
     const int ret = local_transaction_error(tx->status());
     if (ret == common::OB_SUCCESS) {
       tx_.emplace(std::move(tx));
@@ -503,32 +441,180 @@ public:
         lease_.get()->update_idle_isolation(**tx_, transaction::is_RR_or_SERIAL_isolevel(isolation)));
   }
 
-  int read_snapshot(transaction::ObTxReadSnapshot &snapshot, int64_t, LocalReadScope scope) override
+  int read_snapshot(transaction::ObTxReadSnapshot &snapshot, int64_t, LocalReadScope) override
+  {
+    return set_local_read_view(lease_.get()->txn_snapshot(**tx_), snapshot);
+  }
+
+  bool is_explicit() const override { return explicit_; }
+  int64_t id() const override { return static_cast<int64_t>((*tx_)->id()); }
+
+  const char *state_name() const override
+  {
+    const auto outcome = lease_.get()->outcome(**tx_);
+    if (outcome.code == native_tx::Code::Fenced) {
+      return "COMMIT_UNKNOWN";
+    }
+    if (outcome.code == native_tx::Code::Ok) {
+      switch (outcome.state) {
+        case native_tx::ResultState::Active: return "ACTIVE";
+        case native_tx::ResultState::IntentDurable: return "IN_TERMINATE";
+        case native_tx::ResultState::Committed: return "COMMITTED";
+        case native_tx::ResultState::Aborted: return "ABORTED";
+        default: break;
+      }
+    }
+    return "INVALID";
+  }
+
+  int finish(const bool rollback) override
+  {
+    if (!tx_) {
+      return common::OB_SUCCESS;
+    }
+    const auto code = rollback ? lease_.get()->abort(**tx_) : lease_.commit(**tx_);
+    int ret = local_transaction_error(code);
+    if (code == native_tx::Code::Ok) {
+      wake_native_waiters();
+      tx_.reset();
+    } else if (code == native_tx::Code::CommitUnknown) {
+      wake_native_waiters();
+    } else if (code == native_tx::Code::TimedOut) {
+      wake_native_waiters();
+      ret = common::OB_TRANS_ROLLBACKED;
+    } else if (code == native_tx::Code::Finished) {
+      const auto outcome = lease_.get()->outcome(**tx_);
+      if (outcome.code == native_tx::Code::Ok) {
+        if (outcome.state == native_tx::ResultState::Aborted) {
+          ret = common::OB_TRANS_ROLLBACKED;
+        } else if (outcome.state == native_tx::ResultState::Committed) {
+          ret = common::OB_TRANS_COMMITED;
+        }
+      }
+    }
+    return ret;
+  }
+
+  int abort() override
+  {
+    const auto code = lease_.get()->abort(**tx_);
+    if (code == native_tx::Code::Ok) {
+      wake_native_waiters();
+    }
+    return local_transaction_error(code);
+  }
+
+  int savepoint(const common::ObString &name, const bool replace) override
+  {
+    return local_transaction_error(lease_.get()->savepoint_named(**tx_, savepoint_name(name), replace));
+  }
+  int has_pending_changes(const common::ObString &since, bool &has_changes) const override
+  {
+    return tx_ ? local_transaction_error(lease_.get()->has_pending_changes(**tx_, savepoint_name(since), has_changes))
+               : common::OB_STATE_NOT_MATCH;
+  }
+  int rollback_to(const common::ObString &name) override
+  {
+    const auto code = lease_.get()->rollback_to_named(**tx_, savepoint_name(name));
+    if (code == native_tx::Code::Ok) {
+      wake_native_waiters();
+    }
+    return local_transaction_error(code);
+  }
+  int release_savepoint(const common::ObString &name) override
+  {
+    return local_transaction_error(lease_.get()->release_savepoint_named(**tx_, savepoint_name(name)));
+  }
+
+protected:
+  void destroy_transaction()
+  {
+    if (tx_) {
+      const int ret = this->finish(true);
+      if (ret != common::OB_SUCCESS && ret != common::OB_TRANS_HAS_DECIDED && ret != common::OB_TRANS_COMMITED) {
+        TRANS_LOG(WARN, "could not abort local transaction during session cleanup", K(ret));
+      }
+    }
+  }
+
+  void wake_native_waiters() const { notify_native_waiters(id()); }
+
+  storage::TransactionEngineLease lease_;
+  std::optional<::rust::Box<native_tx::TransactionHandle>> tx_;
+  const uint32_t session_id_;
+
+private:
+  const bool explicit_;
+};
+
+class LocalPrimaryReadTransaction final : public LocalEngineTransaction<ILocalTransaction>
+{
+public:
+  using LocalEngineTransaction::LocalEngineTransaction;
+
+  ~LocalPrimaryReadTransaction() override { destroy_transaction(); }
+  bool is_read_only() const override { return true; }
+};
+
+class LocalTransaction final
+  : public LocalEngineTransaction<IChangeStreamTransaction>, private ILocalStatementWriter
+{
+  using EngineTransaction = LocalEngineTransaction<IChangeStreamTransaction>;
+public:
+  using EngineTransaction::EngineTransaction;
+
+  ~LocalTransaction() override { destroy_transaction(); }
+
+  int read_snapshot(transaction::ObTxReadSnapshot &snapshot, int64_t deadline_us, LocalReadScope scope) override
   {
     if (statement_) {
       return scope == LocalReadScope::CURRENT_STATEMENT
           ? refresh_statement_read(snapshot) : common::OB_STATE_NOT_MATCH;
     }
-    return set_local_read_view(lease_.get()->txn_snapshot(**tx_), snapshot);
+    return EngineTransaction::read_snapshot(snapshot, deadline_us, scope);
   }
 
-  int begin_statement(transaction::ObTxReadSnapshot &snapshot,
-                      const int64_t lock_timeout_us = -1) override
+  int begin_write_statement(transaction::ObTxReadSnapshot &snapshot, ILocalStatementWriter *&writer,
+                            const int64_t lock_timeout_us = -1,
+                            const LocalWriteStatementScope scope = LocalWriteStatementScope::ROOT) override
+  {
+    writer = nullptr;
+    if (scope == LocalWriteStatementScope::ROOT && !outer_statements_.empty()) {
+      return common::OB_STATE_NOT_MATCH;
+    }
+    const int ret = scope == LocalWriteStatementScope::NESTED
+        ? begin_nested_statement(snapshot, lock_timeout_us) : begin_statement(snapshot, lock_timeout_us);
+    if (ret == common::OB_SUCCESS) {
+      writer = this;
+    }
+    return ret;
+  }
+
+  int finish_write_statement(const bool rollback, const bool will_retry = false,
+                             const LocalWriteStatementScope scope = LocalWriteStatementScope::ROOT) override
+  {
+    if (scope == LocalWriteStatementScope::NESTED) {
+      return end_nested_statement(rollback);
+    }
+    return outer_statements_.empty() ? finish_active_statement(rollback, will_retry) : common::OB_STATE_NOT_MATCH;
+  }
+
+  int begin_statement(transaction::ObTxReadSnapshot &snapshot, const int64_t lock_timeout_us)
   {
     if (!tx_ || statement_) {
       return common::OB_ERR_UNEXPECTED;
-    } else if (is_read_only()) {
-      return common::OB_ERR_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION;
     }
     auto statement = lease_.get()->begin_statement(**tx_);
     int ret = local_transaction_error(statement->status());
     if (ret == common::OB_SUCCESS) {
-      ret = set_local_read_view(lease_.get()->statement_snapshot(*statement), snapshot);
-      if (ret == common::OB_SUCCESS) {
-        statement_.emplace(std::move(statement));
-        lock_timeout_us_ = lock_timeout_us;
-      } else {
-        (void)lease_.get()->end_statement(**tx_, *statement, true);
+      statement_.emplace(std::move(statement));
+      lock_timeout_us_ = lock_timeout_us;
+      ret = set_local_read_view(lease_.get()->statement_snapshot(**statement_), snapshot);
+      if (ret != common::OB_SUCCESS) {
+        const int cleanup_ret = finish_active_statement(true, false);
+        if (cleanup_ret != common::OB_SUCCESS && cleanup_ret != common::OB_TRANS_ROLLBACKED) {
+          ret = cleanup_ret;
+        }
       }
     }
     return ret;
@@ -587,7 +673,7 @@ public:
     return local_transaction_error(code);
   }
 
-  int begin_nested_statement(transaction::ObTxReadSnapshot &snapshot, int64_t lock_timeout) override
+  int begin_nested_statement(transaction::ObTxReadSnapshot &snapshot, int64_t lock_timeout)
   {
     if (!statement_) {
       return common::OB_STATE_NOT_MATCH;
@@ -612,18 +698,12 @@ public:
     return ret;
   }
 
-  int end_nested_statement(bool rollback) override
+  int end_nested_statement(bool rollback)
   {
     if (outer_statements_.empty()) {
       return common::OB_STATE_NOT_MATCH;
     }
-    int ret = end_statement(rollback);
-    if (statement_) {
-      // The inner boundary is still open. Only a full abort can release its writes now.
-      const int abort_ret = abort();
-      TRANS_LOG_RET(WARN, ret, "aborting transaction after nested statement cleanup failed", K(abort_ret));
-      ret = abort_ret == common::OB_SUCCESS ? common::OB_TRANS_ROLLBACKED : abort_ret;
-    }
+    const int ret = finish_active_statement(rollback, false);
     restore_outer_statement();
     return ret;
   }
@@ -681,7 +761,27 @@ public:
     return ret;
   }
 
-  int end_statement(const bool rollback, const bool will_retry = false) override
+  int finish_active_statement(const bool rollback, const bool will_retry)
+  {
+    const int ret = end_statement(rollback, will_retry);
+    if (!tx_ || !statement_) {
+      return ret;
+    }
+    // Retryable lock errors after a successful close no longer own a statement.
+    // An open boundary needs a full abort before the transaction can continue.
+    const int abort_ret = abort();
+    TRANS_LOG_RET(WARN, ret, "aborting transaction after statement cleanup failed", K(abort_ret));
+    if (abort_ret == common::OB_SUCCESS) {
+      statement_savepoint_.reset();
+      statement_.reset();
+      lock_wait_started_at_us_ = 0;
+      return common::OB_TRANS_ROLLBACKED;
+    }
+    // The engine keeps a failed abort retryable and rejects further commits.
+    return abort_ret;
+  }
+
+  int end_statement(const bool rollback, const bool will_retry)
   {
     if (!tx_ || !statement_) {
       return common::OB_ERR_UNEXPECTED;
@@ -730,7 +830,7 @@ public:
 
   int refresh_retry_snapshot() override
   {
-    return tx_ && !explicit_ && !statement_ && !statement_savepoint_
+    return tx_ && !is_explicit() && !statement_ && !statement_savepoint_
         ? local_transaction_error(lease_.get()->refresh_retry_snapshot(**tx_))
         : common::OB_STATE_NOT_MATCH;
   }
@@ -859,33 +959,11 @@ public:
     return ret;
   }
 
-  bool is_explicit() const override { return explicit_; }
 
   int register_suspended_parent(const int64_t parent_id) override
   {
     return local_transaction_error(lease_.get()->register_suspended_parent(**tx_, parent_id));
   }
-  int64_t id() const override { return static_cast<int64_t>((*tx_)->id()); }
-  bool is_read_only() const override { return (*tx_)->is_read_only(); }
-
-  const char *state_name() const override
-  {
-    const auto outcome = lease_.get()->outcome(**tx_);
-    if (outcome.code == native_tx::Code::Fenced) {
-      return "COMMIT_UNKNOWN";
-    }
-    if (outcome.code == native_tx::Code::Ok) {
-      switch (outcome.state) {
-        case native_tx::ResultState::Active: return "ACTIVE";
-        case native_tx::ResultState::IntentDurable: return "IN_TERMINATE";
-        case native_tx::ResultState::Committed: return "COMMITTED";
-        case native_tx::ResultState::Aborted: return "ABORTED";
-        default: break;
-      }
-    }
-    return "INVALID";
-  }
-
   int stage_ddl_effect(const transaction::ObTxDataSourceType type,
                        const char *buf, const int64_t len) override
   {
@@ -998,13 +1076,13 @@ public:
     transaction::ObTxReadSnapshot progress_snapshot;
     if (!tx_ || !statement_ || !tablet.is_valid() || key.empty()) {
       ret = OB_INVALID_ARGUMENT;
-    } else if (OB_FAIL(end_statement(false))) {
-    } else if (OB_FAIL(begin_statement(progress_snapshot))) {
+    } else if (OB_FAIL(finish_write_statement(false))) {
+    } else if (OB_FAIL(begin_statement(progress_snapshot, -1))) {
     } else if (OB_FAIL(local_transaction_error(lease_.get()->stage_change_position(
                    **tx_, **statement_, tablet.id(),
                    {reinterpret_cast<const uint8_t *>(key.ptr()), static_cast<size_t>(key.length())},
                    checkpoint, expected)))) {
-    } else if (OB_FAIL(end_statement(false))) {
+    } else if (OB_FAIL(finish_write_statement(false))) {
     } else {
       ret = finish(false);
     }
@@ -1013,96 +1091,17 @@ public:
 
   int finish(const bool rollback) override
   {
-    if (!tx_) {
-      return common::OB_SUCCESS;
-    }
-    if (!rollback && statement_) {
+    if (tx_ && !rollback && statement_) {
       return common::OB_ERR_UNEXPECTED;
     }
-    native_tx::Code code;
-    if (rollback) {
-      code = lease_.get()->abort(**tx_);
-    } else {
-      int install_status = common::OB_SUCCESS;
-      {
-        auto commit = lease_.get()->commit_with_storage(**tx_);
-        code = commit->status();
-        if (code == native_tx::Code::Ok && commit->effect_count() != 0) {
-          share::SCN scn;
-          install_status = scn.convert_for_logservice(commit->version());
-          const storage::TransactionEffectSource source(*commit);
-          for (size_t i = 0; install_status == common::OB_SUCCESS && i < commit->effect_count(); ++i) {
-            install_status = storage::install_transaction_effect(commit->effect_kind(i),
-                                                                 commit->effect_payload(i), scn, source);
-          }
-          if (install_status == common::OB_SUCCESS) {
-            code = native_tx::publish_storage_commit(std::move(commit));
-          } else {
-            TRANS_LOG_RET(ERROR, install_status, "durable Tablet effect needs recovery", K(scn));
-          }
-        }
-      }
-      if (install_status != common::OB_SUCCESS) {
-        // Let the receipt fence the engine before requests try again.
-        wake_native_waiters();
-        return common::OB_TRANS_UNKNOWN;
-      }
-    }
-    int ret = local_transaction_error(code);
-    if (code == native_tx::Code::Ok) {
-      wake_native_waiters();
+    const int ret = EngineTransaction::finish(rollback);
+    if (ret == common::OB_SUCCESS) {
       statement_.reset();
-      tx_.reset();
-    } else if (code == native_tx::Code::TimedOut) {
-      wake_native_waiters();
-      ret = common::OB_TRANS_ROLLBACKED;
-    } else if (code == native_tx::Code::Finished) {
-      const auto outcome = lease_.get()->outcome(**tx_);
-      if (outcome.code == native_tx::Code::Ok) {
-        if (outcome.state == native_tx::ResultState::Aborted) {
-          ret = common::OB_TRANS_ROLLBACKED;
-        } else if (outcome.state == native_tx::ResultState::Committed) {
-          ret = common::OB_TRANS_COMMITED;
-        }
-      }
     }
     return ret;
   }
 
-  int abort() override
-  {
-    const auto code = lease_.get()->abort(**tx_);
-    if (code == native_tx::Code::Ok) {
-      wake_native_waiters();
-    }
-    return local_transaction_error(code);
-  }
-
-  int savepoint(const common::ObString &name, const bool replace) override
-  {
-    return local_transaction_error(lease_.get()->savepoint_named(**tx_, savepoint_name(name), replace));
-  }
-  int has_pending_changes(const common::ObString &since, bool &has_changes) const override
-  {
-    return tx_ ? local_transaction_error(lease_.get()->has_pending_changes(**tx_, savepoint_name(since), has_changes))
-               : common::OB_STATE_NOT_MATCH;
-  }
-  int rollback_to(const common::ObString &name) override
-  {
-    const auto code = lease_.get()->rollback_to_named(**tx_, savepoint_name(name));
-    if (code == native_tx::Code::Ok) {
-      wake_native_waiters();
-    }
-    return local_transaction_error(code);
-  }
-  int release_savepoint(const common::ObString &name) override
-  {
-    return local_transaction_error(lease_.get()->release_savepoint_named(**tx_, savepoint_name(name)));
-  }
-
 private:
-  void wake_native_waiters() const { notify_native_waiters(id()); }
-
   int collect_write_tablets(const common::ObIArray<common::ObTabletID> &tablets,
                             std::vector<uint64_t> &ids) const
   {
@@ -1186,12 +1185,8 @@ private:
     outer_statements_.pop_back();
   }
 
-  storage::TransactionEngineLease lease_;
-  const bool explicit_;
-  const uint32_t session_id_;
   int64_t lock_timeout_us_ = -1;
   int64_t lock_wait_started_at_us_ = 0;
-  std::optional<::rust::Box<native_tx::TransactionHandle>> tx_;
   std::optional<::rust::Box<native_tx::StatementHandle>> statement_;
   std::vector<StatementFrame> outer_statements_;
   std::vector<::rust::Box<native_tx::SavepointScopeHandle>> savepoint_scopes_;
@@ -1276,11 +1271,12 @@ static int write_local_rows(const LocalWriteMode mode, const common::ObTabletID 
     return OB_ERR_UNEXPECTED;
   }
   ObTabletTableIterator pinned;
+  TabletPhysicalRead physical_read;
   native_tx::InsertProbe probe{target, 0, 0, 0};
   ObSEArray<uint8_t, 32> present;
   bool needs_unique_key_reservation = false;
   ret = access->probe_insert_base(tablet_id, snapshot, deadline_us, keys, columns,
-      false /* unique_keys_reserved */, pinned, probe.upper_version, probe.physical_after,
+      false /* unique_keys_reserved */, pinned, physical_read, probe.upper_version, probe.physical_after,
       probe.physical_through, present, needs_unique_key_reservation);
   if (ret == OB_REPLICA_NOT_READABLE && needs_unique_key_reservation) {
     ret = status(lock(batch, target), batch, target, deadline_us);
@@ -1288,7 +1284,7 @@ static int write_local_rows(const LocalWriteMode mode, const common::ObTabletID 
       // Repin the Tablet after taking the locks. A major may have become
       // readable since the first probe.
       ret = access->probe_insert_base(tablet_id, snapshot, deadline_us, keys, columns,
-          true /* unique_keys_reserved */, pinned, probe.upper_version, probe.physical_after,
+          true /* unique_keys_reserved */, pinned, physical_read, probe.upper_version, probe.physical_after,
           probe.physical_through, present, needs_unique_key_reservation);
     }
   }
@@ -1364,18 +1360,16 @@ int LocalParallelWriter::write_rows(const LocalWriteMode mode, const common::ObT
       [](auto code, const auto &, const auto &, auto) { return local_parallel_error(code); });
 }
 
-int begin_writable_local_transaction(storage::ObLSService &service,
-                                     const transaction::ObTxParam &param,
-                                     const bool explicit_start,
-                                     const int64_t deadline_us,
-                                     const uint32_t session_id,
-                                     std::unique_ptr<LocalTransaction> &tx)
+template <typename Tx>
+int begin_engine_transaction(storage::ObLSService &service, const transaction::ObTxParam &param,
+                             const bool explicit_start, const int64_t deadline_us, const uint32_t session_id,
+                             std::unique_ptr<Tx> &tx)
 {
   using namespace common;
   storage::TransactionEngineLease lease;
   int ret = service.lease_transaction_engine(lease, deadline_us);
   if (ret == OB_SUCCESS) {
-    std::unique_ptr<LocalTransaction> local(new (std::nothrow) LocalTransaction(std::move(lease), explicit_start, session_id));
+    std::unique_ptr<Tx> local(new (std::nothrow) Tx(std::move(lease), explicit_start, session_id));
     if (!local) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else if (OB_SUCCESS == (ret = local->begin(param))) {
@@ -1514,8 +1508,8 @@ int begin_local_transaction(const transaction::ObTxParam &param, const bool expl
   if (service == nullptr) {
     return OB_NOT_INIT;
   }
-  if (!share::server_is_write_enabled()
-      && param.access_mode_ == transaction::ObTxAccessMode::RD_ONLY) {
+  // A transaction admitted behind the write fence stays read-only across promotion.
+  if (!share::server_is_write_enabled()) {
     using transaction::ObTxIsolationLevel;
     if (!param.is_valid()) {
       return OB_INVALID_ARGUMENT;
@@ -1537,8 +1531,16 @@ int begin_local_transaction(const transaction::ObTxParam &param, const bool expl
     }
     return ret;
   }
+  if (param.access_mode_ == transaction::ObTxAccessMode::RD_ONLY) {
+    std::unique_ptr<LocalPrimaryReadTransaction> local;
+    const int ret = begin_engine_transaction(*service, param, explicit_start, deadline_us, session_id, local);
+    if (ret == OB_SUCCESS) {
+      tx = std::move(local);
+    }
+    return ret;
+  }
   std::unique_ptr<LocalTransaction> local;
-  const int ret = begin_writable_local_transaction(*service, param, explicit_start, deadline_us, session_id, local);
+  const int ret = begin_engine_transaction(*service, param, explicit_start, deadline_us, session_id, local);
   if (ret == OB_SUCCESS) {
     tx = std::move(local);
   }
@@ -1546,9 +1548,11 @@ int begin_local_transaction(const transaction::ObTxParam &param, const bool expl
 }
 
 int begin_change_stream_transaction(const int64_t deadline_us,
+                                    transaction::ObTxReadSnapshot &snapshot, ILocalStatementWriter *&writer,
                                     std::unique_ptr<IChangeStreamTransaction> &tx)
 {
   using namespace common;
+  writer = nullptr;
   auto *service = share::server_service<storage::ObLSService>();
   if (!uses_local_transaction_engine(service)) {
     return OB_NOT_SUPPORTED;
@@ -1560,8 +1564,10 @@ int begin_change_stream_transaction(const int64_t deadline_us,
   transaction::ObTxParam param;
   param.timeout_us_ = deadline_us - now;
   std::unique_ptr<LocalTransaction> local;
-  const int ret = begin_writable_local_transaction(*service, param, false, deadline_us, 0, local);
-  if (ret == OB_SUCCESS) {
+  int ret = begin_engine_transaction(*service, param, false, deadline_us, 0, local);
+  if (OB_FAIL(ret)) {
+  } else if (OB_FAIL(local->begin_write_statement(snapshot, writer))) {
+  } else {
     tx = std::move(local);
   }
   return ret;

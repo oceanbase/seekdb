@@ -97,15 +97,19 @@ int session_tablet_locks(const ObLockTableRequest &request, common::ObIArray<ObL
 
 int stage_session_lock(ILocalTransaction &tx, const ObLockRequest &request)
 {
+  const auto lock_objects = [&](const common::ObIArray<ObLockID> &objects) {
+    auto *writable = tx.writable();
+    return writable ? writable->lock_objects(objects, request, OB_INVALID_ID) : common::OB_NOT_SUPPORTED;
+  };
   switch (request.type_) {
     case ObLockRequest::ObLockMsgType::LOCK_OBJ_REQ:
     case ObLockRequest::ObLockMsgType::UNLOCK_OBJ_REQ:
-      return tx.lock_objects(static_cast<const ObLockObjsRequest &>(request).objs_, request, OB_INVALID_ID);
+      return lock_objects(static_cast<const ObLockObjsRequest &>(request).objs_);
     case ObLockRequest::ObLockMsgType::LOCK_TABLE_REQ:
     case ObLockRequest::ObLockMsgType::UNLOCK_TABLE_REQ: {
       common::ObSEArray<ObLockID, 8> objects;
       const int ret = session_tablet_locks(static_cast<const ObLockTableRequest &>(request), objects);
-      return ret == common::OB_SUCCESS ? tx.lock_objects(objects, request, OB_INVALID_ID) : ret;
+      return ret == common::OB_SUCCESS ? lock_objects(objects) : ret;
     }
     default:
       return common::OB_NOT_SUPPORTED;

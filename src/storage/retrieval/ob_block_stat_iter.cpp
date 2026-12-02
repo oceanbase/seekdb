@@ -427,15 +427,11 @@ int ObBlockStatIterator::prepare_scan_tables()
       const auto &snapshot = scan_param_->get_scan_param()->snapshot_;
       if (const auto *view = snapshot.local_read_view(); view != nullptr) {
         const auto &tablet_iter = get_table_param_.tablet_iter_;
-        auto coverage = TransactionRowCoverage{};
-        if (get_table_param_.frozen_version_ == -1 && tablet_iter.get_fork_infos() == nullptr) {
-          coverage = tablet_iter.get_tablet()->certify_transaction_read_tables(scan_tables_);
-        }
-        const data_plane::LocalTabletCoverage proof{
-          coverage.from_version_, coverage.through_version_, coverage.replay_lsn_};
-        if (OB_FAIL(view->pin_physical(tablet_iter.get_tablet()->get_tablet_meta().tablet_id_.id(),
-                                      proof, transaction_read_))) {
-        } else if (OB_FAIL(transaction_read_->check_physical_scan())) {
+        const auto proof = get_table_param_.frozen_version_ == -1
+            ? tablet_iter.certify_transaction_rows(scan_tables_) : TransactionRowCoverage{};
+        if (OB_FAIL(transaction_read_.open(*view, main_table_param_.iter_param_.tablet_id_,
+                                          tablet_iter, proof))) {
+        } else if (OB_FAIL(transaction_read_.get()->check_physical_scan())) {
         }
       }
     }

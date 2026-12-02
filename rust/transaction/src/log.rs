@@ -16,7 +16,7 @@ use std::num::NonZeroU64;
 
 use wal::MAX_LOG_BODY_SIZE;
 
-use crate::{Dml, Error, Mutation, Result, RowData, TabletId, TxId};
+use crate::{txn::Decision, Dml, Error, Mutation, Result, RowData, TabletId, TxId};
 
 const MAGIC: [u8; 4] = *b"TXN2";
 // ObLogBaseHeader consists of the version, service type, replay flags, and
@@ -397,10 +397,8 @@ pub(crate) enum Event<'a> {
         through: u64,
     },
     BranchUndo(&'a [UndoRange]),
-    Intent,
-    Commit,
+    Decision(Decision),
     CommitEffects(&'a EffectBatch),
-    Abort,
     ReserveIds(u64),
     FreezeBoundary,
     HistoryFloor(u64),
@@ -448,10 +446,10 @@ pub(crate) fn encode(id: TxId, part: u64, event: Event<'_>) -> Result<Vec<u8>> {
         Event::RedoChunk(_) => REDO_CHUNK,
         Event::Undo { .. } => 1,
         Event::BranchUndo(_) => BRANCH_UNDO,
-        Event::Intent => 2,
-        Event::Commit => 3,
+        Event::Decision(Decision::Intent) => 2,
+        Event::Decision(Decision::Commit) => 3,
         Event::CommitEffects(_) => COMMIT_EFFECTS,
-        Event::Abort => 4,
+        Event::Decision(Decision::Abort) => 4,
         Event::ReserveIds(_) => 5,
         Event::FreezeBoundary => FREEZE_BOUNDARY,
         Event::HistoryFloor(_) => HISTORY_FLOOR,
@@ -543,7 +541,7 @@ pub(crate) fn encode(id: TxId, part: u64, event: Event<'_>) -> Result<Vec<u8>> {
                 data.extend(effect.payload.as_ref());
             }
         }
-        Event::Intent | Event::Commit | Event::Abort | Event::FreezeBoundary => {}
+        Event::Decision(_) | Event::FreezeBoundary => {}
     }
     Ok(data)
 }
@@ -560,10 +558,8 @@ pub(crate) enum Decoded<'a> {
         through: u64,
     },
     BranchUndo(Vec<UndoRange>),
-    Intent,
-    Commit,
+    Decision(Decision),
     CommitEffects(Vec<StorageEffect<&'a [u8]>>),
-    Abort,
     ReserveIds(u64),
     FreezeBoundary,
     HistoryFloor(u64),
@@ -679,9 +675,9 @@ fn decode_record(data: &[u8], size_limit: usize) -> Result<(TxId, u64, Decoded<'
             }
             Decoded::BranchUndo(ranges)
         }
-        2 => Decoded::Intent,
-        3 => Decoded::Commit,
-        4 => Decoded::Abort,
+        2 => Decoded::Decision(Decision::Intent),
+        3 => Decoded::Decision(Decision::Commit),
+        4 => Decoded::Decision(Decision::Abort),
         5 => Decoded::ReserveIds(data.u64()?),
         FREEZE_BOUNDARY => Decoded::FreezeBoundary,
         HISTORY_FLOOR => Decoded::HistoryFloor(data.u64()?),

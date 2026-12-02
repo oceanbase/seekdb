@@ -178,6 +178,7 @@ int ObAccessService::probe_insert_base(
     const ObIArray<share::schema::ObColDesc> &columns,
     const bool unique_keys_reserved,
     ObTabletTableIterator &pinned,
+    TabletPhysicalRead &physical_read,
     uint64_t &upper_version,
     uint64_t &physical_after, uint64_t &physical_through,
     ObIArray<uint8_t> &present,
@@ -409,15 +410,17 @@ int ObAccessService::probe_insert_base(
       }
       ObTabletObjLoadHelper::free(allocator, schema);
     }
-    if (OB_SUCC(ret)) {
-      // A successful truncate check with an empty filter also certifies
-      // physical presence. Only an active filter needs the full projection.
-      if (covers_rust_rows) {
-        const auto proof = tablet.certify_transaction_read_tables(selected_tables, true /* applies_truncate_filter */);
-        if (proof.is_valid() && proof.from_version_ < static_cast<uint64_t>(version)) {
-          physical_after = proof.from_version_;
-          physical_through = MIN(proof.through_version_, static_cast<uint64_t>(version));
-        }
+    // A successful truncate check with an empty filter also certifies
+    // physical presence. Only an active filter needs the full projection.
+    const auto proof = OB_SUCC(ret) && covers_rust_rows
+        ? pinned.certify_transaction_rows(selected_tables, true /* applies_truncate_filter */)
+        : TransactionRowCoverage{};
+    if (OB_FAIL(ret)) {
+    } else if (OB_FAIL(physical_read.open(*snapshot.local_read_view(), tablet_id, pinned, proof))) {
+    } else {
+      if (proof.is_valid() && proof.from_version_ < static_cast<uint64_t>(version)) {
+        physical_after = proof.from_version_;
+        physical_through = MIN(proof.through_version_, static_cast<uint64_t>(version));
       }
       int64_t need_lookup = lookup_keys.count();
       // The table store returns the base first, followed by newer SSTables.
@@ -480,6 +483,7 @@ int ObAccessService::probe_insert_base(
   }
 
   if (OB_FAIL(ret)) {
+    physical_read.reset();
     pinned.reset();
     present.reuse();
     upper_version = 0;

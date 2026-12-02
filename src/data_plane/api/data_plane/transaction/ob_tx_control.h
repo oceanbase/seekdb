@@ -49,6 +49,10 @@ namespace blocksstable
 {
 struct ObDatumRow;
 }
+namespace storage
+{
+class TabletPhysicalRead;
+}
 namespace transaction
 {
 class ObTxReadSnapshot;
@@ -108,6 +112,7 @@ class ILocalPhysicalRead
 {
 public:
   virtual ~ILocalPhysicalRead() = default;
+  virtual int check_no_resident_rows() const = 0;
   virtual int check_physical_scan(LocalScanBound lower = {}, LocalScanBound upper = {}) const = 0;
   virtual int count_uncovered_rows(LocalScanBound lower, LocalScanBound upper,
                                    size_t version_budget, BoundedRowCount &count) const = 0;
@@ -122,9 +127,9 @@ class ILocalReadView
 {
 public:
   virtual ~ILocalReadView() = default;
-  virtual int check_physical_scan(uint64_t tablet_id, uint64_t version) const = 0;
-  virtual int check_physical_scan_range(uint64_t tablet_id,
-                                        LocalScanBound lower, LocalScanBound upper) const = 0;
+
+private:
+  friend class storage::TabletPhysicalRead;
   virtual int pin_physical(uint64_t tablet_id, const LocalTabletCoverage &coverage,
                            std::unique_ptr<ILocalPhysicalRead> &read) const = 0;
 };
@@ -191,38 +196,55 @@ class ILocalParallelLaunch
 {
 public:
   virtual ~ILocalParallelLaunch() = default;
-  virtual bool is_writer() const = 0;
-  virtual int open_writer(std::unique_ptr<ILocalParallelWriter> &writer) = 0;
+  // Read launches succeed without opening a writer.
+  virtual int open_task_writer(std::unique_ptr<ILocalParallelWriter> &writer) = 0;
   virtual void finish(bool success) = 0;
 };
 
 // The session owns its native transaction from admission to completion.
 enum class LocalReadScope { TRANSACTION, CURRENT_STATEMENT };
+enum class LocalWriteStatementScope { ROOT, NESTED };
 
-class ILocalTransaction : public ILocalStatementWriter
+class ILocalWritableTransaction;
+
+class ILocalTransaction
 {
 public:
-  ~ILocalTransaction() override = default;
-  virtual int enable_parallel() { return common::OB_NOT_SUPPORTED; }
-  virtual bool has_parallel_statement() const { return false; }
-  virtual int register_parallel_launch(LocalLaunchKind, std::shared_ptr<ILocalParallelLaunch> &)
-  {
-    return common::OB_NOT_SUPPORTED;
-  }
-  virtual int begin_nested_statement(transaction::ObTxReadSnapshot &, int64_t)
-  {
-    return common::OB_NOT_SUPPORTED;
-  }
-  virtual int end_nested_statement(bool) { return common::OB_NOT_SUPPORTED; }
-  virtual int begin_savepoint_scope() { return common::OB_NOT_SUPPORTED; }
-  virtual int end_savepoint_scope() { return common::OB_NOT_SUPPORTED; }
-  virtual int register_suspended_parent(int64_t parent_id) { return common::OB_NOT_SUPPORTED; }
+  virtual ~ILocalTransaction() = default;
+  virtual ILocalWritableTransaction *writable() { return nullptr; }
   virtual int update_idle_isolation(transaction::ObTxIsolationLevel isolation) = 0;
   virtual int read_snapshot(transaction::ObTxReadSnapshot &snapshot, int64_t deadline_us,
                             LocalReadScope scope) = 0;
-  virtual int begin_statement(transaction::ObTxReadSnapshot &snapshot,
-                              int64_t lock_timeout_us = -1) = 0;
-  virtual int end_statement(bool rollback, bool will_retry = false) = 0;
+  virtual bool is_explicit() const = 0;
+  virtual int64_t id() const = 0;
+  virtual const char *state_name() const = 0;
+  virtual bool is_read_only() const = 0;
+  virtual int finish(bool rollback) = 0;
+  virtual int abort() = 0;
+  virtual int savepoint(const common::ObString &name, bool replace = true) = 0;
+  virtual int has_pending_changes(const common::ObString &since, bool &has_changes) const = 0;
+  virtual int rollback_to(const common::ObString &name) = 0;
+  virtual int release_savepoint(const common::ObString &name) = 0;
+};
+
+class ILocalWritableTransaction : public ILocalTransaction
+{
+public:
+  ILocalWritableTransaction *writable() final { return this; }
+  bool is_read_only() const final { return false; }
+
+  virtual int enable_parallel() = 0;
+  virtual bool has_parallel_statement() const = 0;
+  virtual int register_parallel_launch(LocalLaunchKind, std::shared_ptr<ILocalParallelLaunch> &) = 0;
+  virtual int begin_savepoint_scope() = 0;
+  virtual int end_savepoint_scope() = 0;
+  virtual int register_suspended_parent(int64_t parent_id) = 0;
+  // The returned writer belongs to the admitted statement, through its close.
+  virtual int begin_write_statement(transaction::ObTxReadSnapshot &snapshot,
+                                    ILocalStatementWriter *&writer, int64_t lock_timeout_us = -1,
+                                    LocalWriteStatementScope scope = LocalWriteStatementScope::ROOT) = 0;
+  virtual int finish_write_statement(bool rollback, bool will_retry = false,
+                                     LocalWriteStatementScope scope = LocalWriteStatementScope::ROOT) = 0;
   virtual int refresh_retry_snapshot() = 0;
   virtual int reserve_tablet_writes(const common::ObIArray<common::ObTabletID> &tablets) = 0;
   virtual int stage_write_schema(const common::ObIArray<common::ObTabletID> &tablets,
@@ -232,23 +254,8 @@ public:
   virtual int try_lock_schema(transaction::tablelock::ObLockOBJType resource, uint64_t object_id,
                               bool exclusive) = 0;
   virtual int lock_objects(const common::ObIArray<transaction::tablelock::ObLockID> &objects,
-                           const transaction::tablelock::ObLockRequest &request,
-                           uint64_t intent_table)
-  {
-    return common::OB_NOT_SUPPORTED;
-  }
-  virtual bool is_explicit() const = 0;
-  virtual int64_t id() const = 0;
-  virtual const char *state_name() const = 0;
-  virtual bool is_read_only() const = 0;
-  virtual int stage_ddl_effect(transaction::ObTxDataSourceType type,
-                               const char *buf, int64_t len) = 0;
-  virtual int finish(bool rollback) = 0;
-  virtual int abort() = 0;
-  virtual int savepoint(const common::ObString &name, bool replace = true) = 0;
-  virtual int has_pending_changes(const common::ObString &since, bool &has_changes) const = 0;
-  virtual int rollback_to(const common::ObString &name) = 0;
-  virtual int release_savepoint(const common::ObString &name) = 0;
+                           const transaction::tablelock::ObLockRequest &request, uint64_t intent_table) = 0;
+  virtual int stage_ddl_effect(transaction::ObTxDataSourceType type, const char *buf, int64_t len) = 0;
 };
 
 struct TabletDmlCounts

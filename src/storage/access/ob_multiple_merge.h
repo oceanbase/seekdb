@@ -38,7 +38,6 @@ namespace oceanbase
 namespace data_plane
 {
 struct LocalPointChange;
-struct LocalTabletCoverage;
 class ILocalPhysicalRead;
 class ILocalReadView;
 }
@@ -90,12 +89,13 @@ public:
   OB_INLINE void set_iter_del_row(const bool iter_del_row) { iter_del_row_ = iter_del_row; }
   OB_INLINE bool need_iter_del_row() const { return iter_del_row_; }
   OB_INLINE blocksstable::ObDatumRow &get_unprojected_row() { return unprojected_row_; }
-  int pin_local_read(const data_plane::ILocalReadView &view);
+  int check_local_physical_range(const blocksstable::ObDatumRange &range) const;
   const data_plane::ILocalPhysicalRead *local_physical_read() const { return local_physical_read_.get(); }
+  int pin_local_read(const data_plane::ILocalReadView &view, TabletPhysicalRead &read) const;
 protected:
   int open(const data_plane::ILocalReadView *view = nullptr,
            std::span<const blocksstable::ObDatumRange> physical_ranges = {},
-           bool *needs_overlay = nullptr);
+           bool *needs_overlay = nullptr, bool allow_overlay = true);
   virtual int calc_scan_range() = 0;
   virtual int construct_iters() = 0;
   virtual int is_range_valid() const = 0;
@@ -167,13 +167,12 @@ private:
   int update_and_report_tablet_stat();
   void inner_reset();
   int prepare_truncate_filter();
-  data_plane::LocalTabletCoverage local_tablet_coverage_() const;
   void reset_extra_access_ctx();
 
 protected:
   common::ObArenaAllocator padding_allocator_;
   common::ObArenaAllocator local_row_allocator_;
-  std::unique_ptr<data_plane::ILocalPhysicalRead> local_physical_read_;
+  TabletPhysicalRead local_physical_read_;
   MergeIterators iters_;
   ObTableAccessParam *access_param_;
   ObTableAccessContext *access_ctx_;

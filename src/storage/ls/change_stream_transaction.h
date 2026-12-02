@@ -29,7 +29,7 @@ struct LoadedChangePosition;
 namespace oceanbase::data_plane
 {
 
-class IChangeStreamTransaction : public ILocalTransaction
+class IChangeStreamTransaction : public ILocalWritableTransaction
 {
 public:
   virtual int commit_change_batch(
@@ -38,7 +38,8 @@ public:
       const transaction::transaction_rs::LoadedChangePosition &expected) = 0;
 };
 
-int begin_change_stream_transaction(int64_t deadline_us,
+int begin_change_stream_transaction(int64_t deadline_us, transaction::ObTxReadSnapshot &snapshot,
+                                    ILocalStatementWriter *&writer,
                                     std::unique_ptr<IChangeStreamTransaction> &tx);
 
 }

@@ -181,15 +181,13 @@ int ObChangeStreamMgr::wait_refresh_scn(
     ObCSAsyncSchemaState schema_state;
     SCN target_scn;
     wal::LSN fence_lsn;
-    const int64_t capture_epoch = mgr->dispatcher_.get_epoch();
+    const int64_t capture_epoch = mgr->dispatcher_.get_refresh_epoch();
     const int64_t now = ObTimeUtility::current_time();
 
     if (now >= abs_timeout_us) {
       ret = OB_TIMEOUT;
-    } else if (mgr->dispatcher_.is_recovering()) {
-      // The epoch has changed, but its persisted applied_scn baseline and
-      // Fetcher schema state are not ready yet.  Do not capture against the
-      // previous generation's in-memory state.
+    } else if (capture_epoch < 0) {
+      // Wait for recovery or for the Fetcher to install its new source.
       ob_usleep(1000);
       continue;
     } else if (OB_ISNULL(GCTX.schema_service_)) {
@@ -221,8 +219,7 @@ int ObChangeStreamMgr::wait_refresh_scn(
       // The (schema state, GTS) pair was not captured from one stable schema.
       ob_usleep(1000);
       continue;
-    } else if (mgr->dispatcher_.is_recovering()
-               || mgr->dispatcher_.get_epoch() != capture_epoch) {
+    } else if (mgr->dispatcher_.get_refresh_epoch() != capture_epoch) {
       continue;
     } else if (schema_state.has_async_index_) {
       storage::ObLS *ls = nullptr;
@@ -234,62 +231,30 @@ int ObChangeStreamMgr::wait_refresh_scn(
 
     if (OB_SUCC(ret)) {
       DEBUG_SYNC(CS_REFRESH_AFTER_TARGET_CAPTURE);
-      if (mgr->dispatcher_.is_recovering()
-          || mgr->dispatcher_.get_epoch() != capture_epoch) {
-        continue;
-      } else if (!schema_state.has_async_index_) {
-        // wait_async_schema_ready() proves old tasks were drained for this
-        // no-async schema version.  applied_scn intentionally remains unchanged.
-        bool published = false;
-        ret = mgr->dispatcher_.try_publish_refresh_scn(
-            static_cast<int64_t>(target_scn.get_val_for_gts()),
-            capture_epoch,
-            published);
-        refresh_completed = OB_SUCC(ret) && published;
-      } else {
-        bool target_completed = false;
-        bool need_recapture = false;
-        bool fence_processed = false;
-        int64_t barrier_sn = 0;
-        while (OB_SUCC(ret) && !target_completed && !need_recapture) {
-          const int64_t wait_now = ObTimeUtility::current_time();
-          ObCSAsyncSchemaState current_state;
-          if (wait_now >= abs_timeout_us) {
-            ret = OB_TIMEOUT;
-          } else if (mgr->dispatcher_.is_recovering()
-                     || mgr->dispatcher_.get_epoch() != capture_epoch) {
-            need_recapture = true;
-          } else if (OB_FAIL(mgr->fetcher_.get_async_schema_state(current_state))) {
-            LOG_WARN("failed to get async schema state while waiting refresh", KR(ret));
-          } else if (current_state.last_no_async_index_drained_schema_version_
-                     > schema_version_v1) {
-            // Historical proof remains valid even if a newer async generation
-            // has already become ACTIVE.
-            target_completed = true;
-          } else if (!fence_processed
-                     && mgr->fetcher_.get_processed_end_lsn()
-                        >= static_cast<int64_t>(fence_lsn.val_)) {
-            barrier_sn = mgr->dispatcher_.get_next_sn();
-            fence_processed = true;
-            DEBUG_SYNC(CS_REFRESH_AFTER_FENCE_PROCESSED);
-          } else if (fence_processed
-                     && mgr->dispatcher_.get_next_commit_sn() >= barrier_sn) {
-            target_completed = true;
-          } else {
-            ob_usleep(1000);
-          }
-        }
+    }
 
-        if (need_recapture) {
-          continue;
-        } else if (OB_SUCC(ret) && target_completed) {
-          bool published = false;
-          ret = mgr->dispatcher_.try_publish_refresh_scn(
-              static_cast<int64_t>(target_scn.get_val_for_gts()),
-              capture_epoch,
-              published);
-          refresh_completed = OB_SUCC(ret) && published;
+    while (OB_SUCC(ret)) {
+      ObCSFetcher::RefreshProgress progress;
+      if (ObTimeUtility::current_time() >= abs_timeout_us) {
+        ret = OB_TIMEOUT;
+      } else if (mgr->dispatcher_.get_refresh_epoch() != capture_epoch) {
+        break;
+      } else if (OB_FAIL(mgr->fetcher_.get_refresh_progress(
+                     schema_version_v1, fence_lsn, progress))) {
+        LOG_WARN("failed to get async index refresh progress", KR(ret));
+      } else if (progress == ObCSFetcher::RefreshProgress::Pending) {
+        ob_usleep(1000);
+      } else {
+        if (progress == ObCSFetcher::RefreshProgress::CompletedFence) {
+          DEBUG_SYNC(CS_REFRESH_AFTER_FENCE_PROCESSED);
         }
+        if (ObTimeUtility::current_time() >= abs_timeout_us) {
+          ret = OB_TIMEOUT;
+        } else {
+          ret = mgr->dispatcher_.try_publish_refresh_scn(
+              static_cast<int64_t>(target_scn.get_val_for_gts()), capture_epoch, refresh_completed);
+        }
+        break;
       }
     }
   }

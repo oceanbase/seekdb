@@ -49,7 +49,9 @@ ObCSDispatcher::ObCSDispatcher()
     epoch_(0),
     dispatcher_epoch_(0),
     active_batch_count_(0),
-    recovery_in_progress_(1)
+    refresh_epoch_(0),
+    refresh_recovering_(true),
+    refresh_source_ready_(false)
 {
 }
 
@@ -71,7 +73,6 @@ int ObCSDispatcher::init()
     next_sn_ = 0;
     dispatch_sn_ = 0;
     next_commit_sn_ = 0;
-    recovery_in_progress_ = 1;
     is_inited_ = true;
   }
   return ret;
@@ -155,7 +156,11 @@ void ObCSDispatcher::destroy()
     epoch_ = 0;
     dispatcher_epoch_ = 0;
     active_batch_count_ = 0;
-    recovery_in_progress_ = 1;
+    {
+      common::ObSpinLockGuard guard(refresh_epoch_lock_);
+      refresh_recovering_ = true;
+      refresh_source_ready_ = false;
+    }
     is_inited_ = false;
   }
 }
@@ -178,8 +183,30 @@ int ObCSDispatcher::update_applied_scn(const int64_t applied_scn)
 void ObCSDispatcher::inc_epoch()
 {
   common::ObSpinLockGuard guard(refresh_epoch_lock_);
-  ATOMIC_STORE(&recovery_in_progress_, 1);
+  refresh_recovering_ = true;
+  ++refresh_epoch_;
   ATOMIC_INC(&epoch_);
+}
+
+void ObCSDispatcher::begin_refresh_source_change()
+{
+  common::ObSpinLockGuard guard(refresh_epoch_lock_);
+  if (refresh_source_ready_) {
+    refresh_source_ready_ = false;
+    ++refresh_epoch_;
+  }
+}
+
+void ObCSDispatcher::finish_refresh_source_change()
+{
+  common::ObSpinLockGuard guard(refresh_epoch_lock_);
+  refresh_source_ready_ = true;
+}
+
+int64_t ObCSDispatcher::get_refresh_epoch()
+{
+  common::ObSpinLockGuard guard(refresh_epoch_lock_);
+  return refresh_source_ready_ && !refresh_recovering_ ? refresh_epoch_ : -1;
 }
 
 int ObCSDispatcher::try_publish_refresh_scn(
@@ -190,8 +217,7 @@ int ObCSDispatcher::try_publish_refresh_scn(
   int ret = OB_SUCCESS;
   published = false;
   common::ObSpinLockGuard guard(refresh_epoch_lock_);
-  if (ATOMIC_LOAD(&epoch_) == expected_epoch
-      && 0 == ATOMIC_LOAD(&recovery_in_progress_)) {
+  if (refresh_source_ready_ && !refresh_recovering_ && refresh_epoch_ == expected_epoch) {
     ObChangeStreamMgr *mgr = share::server_service<ObChangeStreamMgr>();
     if (OB_ISNULL(mgr)) {
       ret = OB_NOT_INIT;
@@ -204,7 +230,7 @@ int ObCSDispatcher::try_publish_refresh_scn(
   return ret;
 }
 
-int ObCSDispatcher::push(ObCSTxInfo *tx)
+int ObCSDispatcher::push(ObCSTxInfo *tx, int64_t &completion_sn)
 {
   int ret = common::OB_SUCCESS;
   if (!is_inited_ || OB_ISNULL(tx)) {
@@ -226,7 +252,8 @@ int ObCSDispatcher::push(ObCSTxInfo *tx)
     tx->in_dispatch_time_ = ObTimeUtil::current_time();
     if (OB_FAIL(tx_ring_.set(sn, tx))) {
     } else {
-      ATOMIC_STORE(&next_sn_, sn + 1);
+      completion_sn = sn + 1;
+      ATOMIC_STORE(&next_sn_, completion_sn);
       ObThreadCondGuard cond_guard(dispatch_cond_);
       dispatch_cond_.signal();
     }
@@ -346,7 +373,7 @@ void ObCSDispatcher::run1()
           // Startup uses the same gate as recovery: explicit refresh cannot
           // capture until the persisted applied_scn baseline is installed.
           common::ObSpinLockGuard guard(refresh_epoch_lock_);
-          ATOMIC_STORE(&recovery_in_progress_, 0);
+          refresh_recovering_ = false;
         }
         init_applied_scn = true;
       } else {
@@ -389,7 +416,7 @@ void ObCSDispatcher::run1()
         // are both complete.
         common::ObSpinLockGuard guard(refresh_epoch_lock_);
         dispatcher_epoch_ = ATOMIC_LOAD(&epoch_);
-        ATOMIC_STORE(&recovery_in_progress_, 0);
+        refresh_recovering_ = false;
       }
       LOG_INFO("ObCSDispatcher: recovery complete, retry from",
                K(dispatch_sn_), K(dispatcher_epoch_));
@@ -602,8 +629,8 @@ int ObCSExecCtx::begin_native_destination(
   auto destination = std::unique_ptr<AsyncIndexDestination>(new (std::nothrow) AsyncIndexDestination());
   if (!destination) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (OB_FAIL(data_plane::begin_change_stream_transaction(deadline_us, destination->transaction_))) {
-  } else if (OB_FAIL(destination->transaction_->begin_statement(destination->snapshot_))) {
+  } else if (OB_FAIL(data_plane::begin_change_stream_transaction(
+      deadline_us, destination->snapshot_, destination->writer_, destination->transaction_))) {
   } else {
     destination->checkpoint_ = checkpoint;
     destination->deadline_us_ = deadline_us;
@@ -617,12 +644,12 @@ int ObCSExecCtx::end_destination(const bool commit)
   if (!native_index_destination_) {
     return OB_NOT_INIT;
   }
-  auto &destination = *native_index_destination_;
+  auto destination = std::move(native_index_destination_);
   if (!commit) {
-    return destination.transaction_->finish(true);
+    return destination->transaction_->finish(true);
   }
-  const auto &checkpoint = *destination.checkpoint_;
-  return destination.transaction_->commit_change_batch(
+  const auto &checkpoint = *destination->checkpoint_;
+  return destination->transaction_->commit_change_batch(
       checkpoint.tablet_, checkpoint.key_.string(), *checkpoint.proposal_, checkpoint.expected_);
 }
 

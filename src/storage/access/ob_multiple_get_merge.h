@@ -59,7 +59,8 @@ class ObMultipleGetMerge : public ObMultipleMerge
 public:
   ObMultipleGetMerge();
   virtual ~ObMultipleGetMerge();
-  int open(const common::ObIArray<blocksstable::ObDatumRowkey> &rowkeys);
+  int open(const common::ObIArray<blocksstable::ObDatumRowkey> &rowkeys,
+           const data_plane::ILocalReadView *view = nullptr);
   void set_local_point_changes(std::vector<data_plane::LocalPointChange> &&changes);
   virtual void reset() override;
   virtual void reuse() override;

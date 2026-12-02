@@ -38,7 +38,7 @@ public:
 public:
   int open(const blocksstable::ObDatumRange &range,
            const data_plane::ILocalReadView *local_view = nullptr,
-                             bool check_physical_coverage = false);
+                             bool check_physical_coverage = false, bool allow_overlay = true);
   int count_visible_rows(int64_t row_budget, int64_t &row_count);
   int prepare_in_memory_block_sample();
   virtual int init(

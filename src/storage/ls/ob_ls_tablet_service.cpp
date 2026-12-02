@@ -2128,7 +2128,7 @@ int ObLSTabletService::estimate_row_count(
   ObTxReadSnapshot snapshot;
   ObGetTableParam pinned_tables;
   auto &tablet_iter = pinned_tables.tablet_iter_;
-  std::unique_ptr<data_plane::ILocalPhysicalRead> physical_read;
+  TabletPhysicalRead physical_read;
   common::ObSEArray<ObITable*, 4> tables;
   common::ObSEArray<ObITable*, 4> selected_tables;
 
@@ -2188,24 +2188,17 @@ int ObLSTabletService::estimate_row_count(
       }
     }
     const bool single_range = !scan_range.is_get() && scan_range.get_ranges().count() == 1;
-    bool certified = false;
     bool needs_overlay = false;
     if (OB_SUCC(ret) && view != nullptr) {
-      const auto coverage = tablet_iter.get_fork_infos() == nullptr
-          ? tablet_iter.get_tablet()->certify_transaction_read_tables(selected_tables)
-          : TransactionRowCoverage{};
-      const auto proof = coverage.is_valid()
-          ? data_plane::LocalTabletCoverage{coverage.from_version_, coverage.through_version_, coverage.replay_lsn_}
-          : data_plane::LocalTabletCoverage{};
-      certified = coverage.is_valid();
-      if (OB_FAIL(view->pin_physical(param.tablet_id_.id(), proof, physical_read))) {
+      const auto proof = tablet_iter.certify_transaction_rows(selected_tables);
+      if (OB_FAIL(physical_read.open(*view, param.tablet_id_, tablet_iter, proof))) {
       } else if (tables.empty()) {
-        if (OB_FAIL(count_uncovered_ranges_in_estimate(*physical_read,
+        if (OB_FAIL(count_uncovered_ranges_in_estimate(*physical_read.get(),
             tablet_iter.get_tablet()->get_rowkey_read_info(), scan_range.get_ranges(),
             version_budget, batch_est.logical_row_count_, lower_bound))) {
           if (ret == OB_NOT_SUPPORTED && single_range && scan_range.get_ranges().at(0).is_whole_range()) {
             std::optional<size_t> rows;
-            if (OB_FAIL(physical_read->estimate_resident_rows(version_budget, rows))) {
+            if (OB_FAIL(physical_read.get()->estimate_resident_rows(version_budget, rows))) {
             } else if (!rows) {
               ret = OB_NOT_SUPPORTED;
             } else {
@@ -2215,7 +2208,7 @@ int ObLSTabletService::estimate_row_count(
         } else {
           batch_est.physical_row_count_ = batch_est.logical_row_count_;
         }
-      } else if (OB_FAIL(physical_read->check_physical_scan()) && ret == OB_NOT_SUPPORTED
+      } else if (OB_FAIL(physical_read.get()->check_physical_scan()) && ret == OB_NOT_SUPPORTED
                  && single_range && tablet_iter.get_fork_infos() == nullptr) {
         // A pinned read can merge resident changes with a built index SSTable
         // even when that SSTable has no Rust publication record.
@@ -2231,6 +2224,7 @@ int ObLSTabletService::estimate_row_count(
       } else if (OB_FAIL(ObTableEstimator::estimate_row_count_for_scan(base_input, scan_range.get_ranges(), batch_est, est_records))) {
       } else if (view != nullptr && (needs_overlay || batch_est.physical_row_count_ > 0)) {
         std::optional<int64_t> complete_count;
+        const bool certified = physical_read.coverage().is_valid();
         if (certified && !needs_overlay && single_range && scan_range.get_ranges().at(0).is_whole_range()
             && !tablet_iter.get_tablet()->has_truncate_info()) {
           complete_count = count_complete_tablet_intervals(selected_tables, param.tablet_id_, snapshot_version);
@@ -2258,7 +2252,7 @@ int ObLSTabletService::estimate_row_count(
           }
           if (can_count && needs_overlay) {
             data_plane::BoundedRowCount count;
-            if (OB_FAIL(count_uncovered_rows_in_estimate(*physical_read, tablet_iter.get_tablet()->get_rowkey_read_info(),
+            if (OB_FAIL(count_uncovered_rows_in_estimate(*physical_read.get(), tablet_iter.get_tablet()->get_rowkey_read_info(),
                 scan_range.get_ranges().at(0), version_budget, count))) {
             } else {
               can_count = count.complete;

@@ -30,7 +30,7 @@ namespace oceanbase
 {
 namespace data_plane
 {
-  class ILocalTransaction;
+  class ILocalStatementWriter;
   enum class LocalWriteMode;
 }
 namespace storage
@@ -46,7 +46,7 @@ class ObPluginVectorIndexMgr;
 
 // UPDATE uses the storage iterator convention of an old row followed by its replacement.
 int write_vector_tablet_rows(
-    data_plane::ILocalTransaction &tx,
+    data_plane::ILocalStatementWriter &tx,
     data_plane::LocalWriteMode mode,
     const common::ObTabletID &tablet,
     const schema::ObTableSchema &schema,
@@ -372,7 +372,7 @@ private:
   int refresh_snapshot_index_data(ObPluginVectorIndexAdaptor &adaptor,
                                   const transaction::ObTxReadSnapshot &snapshot,
                                   int64_t timeout_us,
-                                  data_plane::ILocalTransaction &local_tx);
+                                  data_plane::ILocalStatementWriter &local_tx);
   int get_old_snapshot_data(
       int64_t snapshot_column_count,
       int64_t vector_key_col_idx,
@@ -389,12 +389,12 @@ private:
       storage::ObTableScanIterator *table_scan_iter,
       ObSEArray<uint64_t, 4> &dml_column_ids,
       const schema::ObTableSchema &table_schema,
-      data_plane::ILocalTransaction &local_tx,
+      data_plane::ILocalStatementWriter &local_tx,
       bool check_null_chunk = false);
   int delete_incr_table_data(ObPluginVectorIndexAdaptor &adaptor,
                              const transaction::ObTxReadSnapshot &snapshot,
                              int64_t timeout_us,
-                             data_plane::ILocalTransaction &local_tx);
+                             data_plane::ILocalStatementWriter &local_tx);
   bool check_task_satisfied_memory_limited(ObPluginVectorIndexAdaptor &adaptor);
 private:
   DISALLOW_COPY_AND_ASSIGN(ObVecIndexAsyncTask);

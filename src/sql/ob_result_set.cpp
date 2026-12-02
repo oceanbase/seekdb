@@ -134,6 +134,7 @@ OB_INLINE int ObResultSet::open_plan()
     ret = OB_ERR_UNEXPECTED;
     LOG_ERROR("invalid physical plan", K(physical_plan_));
   } else {
+    owns_implicit_end_ = ObSqlTransControl::owns_implicit_end(get_exec_context());
     has_top_limit_ = physical_plan_->has_top_limit();
     // PX admission is done in do_open_plan (right before execute_plan), not here.
     if (OB_SUCC(ret)) {
@@ -299,15 +300,11 @@ int ObResultSet::start_stmt()
     if (OB_FAIL(ret)) {
       // do nothing
     } else if (OB_LIKELY(phy_plan->is_need_trans())) {
-      if (get_trans_state().is_start_stmt_executed()) {
-        ret = OB_ERR_UNEXPECTED;
-        LOG_ERROR("invalid transaction state", K(get_trans_state().is_start_stmt_executed()));
-      } else if (OB_FAIL(ObSqlTransControl::start_stmt(get_exec_context()))) {
+      if (OB_FAIL(ObSqlTransControl::start_stmt(get_exec_context()))) {
       } else {
         stmt::StmtType literal_stmt_type = literal_stmt_type_ != stmt::T_NONE ? literal_stmt_type_ : stmt_type_;
         my_session_.set_first_need_txn_stmt_type(literal_stmt_type);
       }
-      get_trans_state().set_start_stmt_executed(OB_SUCC(ret));
     }
   }
   NG_TRACE(sql_start_stmt_end);
@@ -316,29 +313,8 @@ int ObResultSet::start_stmt()
 
 int ObResultSet::end_stmt(const bool is_rollback)
 {
-  int ret = OB_SUCCESS;
   NG_TRACE(start_end_stmt);
-  ObPhysicalPlanCtx *plan_ctx = GET_PHY_PLAN_CTX(get_exec_context());
-  if (OB_ISNULL(plan_ctx)) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_WARN("invalid inner state", K(plan_ctx));
-  }
-  if (OB_FAIL(ret)) {
-    // do nothing
-  } else if (get_trans_state().is_start_stmt_executed()) {
-    if (get_trans_state().is_start_stmt_success()) {
-      const auto *physical_plan = static_cast<const ObPhysicalPlan*>(cache_obj_guard_.get_cache_obj());
-      if (OB_ISNULL(physical_plan)) {
-        ret = OB_ERR_UNEXPECTED;
-        LOG_ERROR("invalid inner state", K(physical_plan));
-      } else if (physical_plan->is_need_trans()) {
-        ret = ObSqlTransControl::end_stmt(get_exec_context(), is_rollback, is_will_retry_());
-      }
-    }
-    get_trans_state().clear_start_stmt_executed();
-  } else {
-    // do nothing
-  }
+  const int ret = ObSqlTransControl::end_stmt(get_exec_context(), is_rollback, is_will_retry_());
   NG_TRACE(end_stmt);
   return ret;
 }
@@ -810,7 +786,7 @@ int ObResultSet::do_close(int *client_ret)
 
   int prev_ret = ret;
   bool async = false; // for debug purpose
-  if (OB_NOT_NULL(physical_plan_)) {
+  if (OB_NOT_NULL(physical_plan_) && owns_implicit_end_) {
     if (is_end_trans_async()) {
       const ObCurTraceId::TraceId *cur_trace_id = NULL;
       if (OB_ISNULL(cur_trace_id = ObCurTraceId::get_trace_id())) {
@@ -911,10 +887,9 @@ OB_INLINE int ObResultSet::auto_end_plan_trans(ObPhysicalPlan& plan,
         // If end_trans_cb is not set, use the synchronous interface. This is mainly provided for InnerSQL.
         // Because InnerSQL did not go through the Obmp_query interface, but directly operated on ResultSet
         int save_ret = ret;
-        if (OB_FAIL(ObSqlTransControl::implicit_end_trans(get_exec_context(),
-                                                          is_rollback,
-                                                          NULL,
-                                                          reset_tx_variable))) {
+        if (OB_FAIL(ObSqlTransControl::end_trans(&my_session_,
+                get_exec_context().get_need_disconnect_for_update(), get_trans_state(),
+                is_rollback, false, nullptr, reset_tx_variable))) {
           if (OB_REPLICA_NOT_READABLE != ret) {
               LOG_WARN("sync end trans callback return an error!", K(ret),
                        K(is_rollback), "tx_id", my_session_.get_tx_id());
@@ -925,10 +900,9 @@ OB_INLINE int ObResultSet::auto_end_plan_trans(ObPhysicalPlan& plan,
       } else {
         int save_ret = ret;
         my_session_.get_end_trans_cb().set_last_error(ret);
-        ret = ObSqlTransControl::implicit_end_trans(get_exec_context(),
-                                                    is_rollback,
-                                                    &my_session_.get_end_trans_cb(),
-                                                    reset_tx_variable);
+        ret = ObSqlTransControl::end_trans(&my_session_,
+            get_exec_context().get_need_disconnect_for_update(), get_trans_state(),
+            is_rollback, false, &my_session_.get_end_trans_cb(), reset_tx_variable);
         // NOTE: async callback client will not issued if:
         // 1) it is a rollback, which will succeed immediately
         // 2) the commit submit/starting failed, in this case

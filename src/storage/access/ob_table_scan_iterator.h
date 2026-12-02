@@ -85,7 +85,8 @@ private:
   int rescan_for_iter();
   int switch_param_for_iter();
   int open_iter();
-  int check_local_physical_ranges(bool *merge_local_range = nullptr, bool defer_physical_check = false);
+  int check_local_physical_ranges(const data_plane::ILocalPhysicalRead *read = nullptr,
+                                  bool *merge_local_range = nullptr);
   int check_local_sampling(const data_plane::ILocalReadView &view, int64_t version);
   bool supports_local_range_merge() const;
   int encode_local_key(const blocksstable::ObDatumRowkey &key, common::ObSqlString &encoded) const;
@@ -100,7 +101,7 @@ private:
   // for read uncommitted data, txn possible rollbacked before iterate
   // check txn status after read rows to ensure read result is correct
   int init_and_open_get_merge_iter_();
-  int init_and_open_scan_merge_iter_(bool merge_local_range, bool check_pinned_ranges);
+  int init_and_open_scan_merge_iter_(bool block_row_merge);
   int init_and_open_block_sample_iter_();
   int init_and_open_row_sample_iter_();
   int init_and_open_memtable_row_sample_iter_(const ObIArray<blocksstable::ObDatumRange> &scan_ranges);
@@ -123,7 +124,7 @@ private:
   ObTableScanParam *scan_param_;
   ObTableScanRange table_scan_range_;
   ObQueryRowIterator *main_iter_;
-  std::unique_ptr<data_plane::ILocalPhysicalRead> sampling_read_;
+  TabletPhysicalRead sampling_read_;
   CachedIteratorNode *cached_iter_node_;
   ObQueryRowIterator **cached_iter_;
   ObDDLBlockSampleIterator *ddl_block_sample_iterator_;

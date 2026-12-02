@@ -293,8 +293,8 @@ int ObPxSqcHandler::destroy_sqc(int &report_ret)
     LOG_WARN("end ddl failed", K(tmp_ret));
     end_ret = OB_SUCCESS == end_ret ? tmp_ret : end_ret;
   }
-  if (local_launch_) {
-    local_launch_->finish(end_ret == OB_SUCCESS && has_flag(OB_SQC_HANDLER_QC_SQC_LINKED));
+  if (auto launch = std::move(local_launch_); launch) {
+    launch->finish(end_ret == OB_SUCCESS && has_flag(OB_SQC_HANDLER_QC_SQC_LINKED));
   }
   if (has_flag(OB_SQC_HANDLER_QC_SQC_LINKED)) {
     /**

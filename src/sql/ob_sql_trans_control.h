@@ -48,20 +48,12 @@ private:
   /* Two bits represent an action: the low bit indicates whether to execute, the high bit indicates whether it was successful */
   static const uint32_t START_TRANS_EXECUTED_BIT   = (1 << 0);
   static const uint32_t END_TRANS_EXECUTED_BIT     = (1 << 2);
-  static const uint32_t START_STMT_EXECUTED_BIT    = (1 << 4);
-  static const uint32_t END_STMT_EXECUTED_BIT      = (1 << 6);
   static const uint32_t START_TRANS_SUCC_BIT       = (1 << 1);
   static const uint32_t END_TRANS_SUCC_BIT         = (1 << 3);
-  static const uint32_t START_STMT_SUCC_BIT        = (1 << 5);
-  static const uint32_t END_STMT_SUCC_BIT          = (1 << 7);
   static const uint32_t START_TRANS_EXECUTED_SHIFT = 1;
   static const uint32_t END_TRANS_EXECUTED_SHIFT   = 3;
-  static const uint32_t START_STMT_EXECUTED_SHIFT  = 5;
-  static const uint32_t END_STMT_EXECUTED_SHIFT    = 7;
   static const uint32_t START_TRANS_EXECUTED_MASK = (0xFFFFFFFF ^ (0x3 << 0));
   static const uint32_t END_TRANS_EXECUTED_MASK   = (0xFFFFFFFF ^ (0x3 << 2));
-  static const uint32_t START_STMT_EXECUTED_MASK  = (0xFFFFFFFF ^ (0x3 << 4));
-  static const uint32_t END_STMT_EXECUTED_MASK    = (0xFFFFFFFF ^ (0x3 << 6));
 public:
   TransState() : state_(0) {}
   ~TransState() {}
@@ -69,43 +61,27 @@ public:
   { state_ = ((state_ | START_TRANS_EXECUTED_BIT) | (is_succ << START_TRANS_EXECUTED_SHIFT)); }
   void set_end_trans_executed(bool is_succ)
   { state_ = ((state_ | END_TRANS_EXECUTED_BIT) | (is_succ << END_TRANS_EXECUTED_SHIFT)); }
-  void set_start_stmt_executed(bool is_succ)
-  { state_ = ((state_ | START_STMT_EXECUTED_BIT) | (is_succ << START_STMT_EXECUTED_SHIFT)); }
-  void set_end_stmt_executed(bool is_succ)
-  { state_ = ((state_ | END_STMT_EXECUTED_BIT) | (is_succ << END_STMT_EXECUTED_SHIFT)); }
 
   void clear_start_trans_executed()
   { state_ = (state_ & START_TRANS_EXECUTED_MASK); }
-  void clear_start_stmt_executed()
-  { state_ = (state_ & START_STMT_EXECUTED_MASK); }
   void clear_end_trans_executed()
   { state_ = (state_ & END_TRANS_EXECUTED_MASK); }
-  void clear_end_stmt_executed()
-  { state_ = (state_ & END_STMT_EXECUTED_MASK); }
 
   bool is_start_trans_executed() const
   { return state_ & START_TRANS_EXECUTED_BIT; }
   bool is_end_trans_executed() const
   { return state_ & END_TRANS_EXECUTED_BIT; }
-  bool is_start_stmt_executed() const
-  { return state_ & START_STMT_EXECUTED_BIT; }
-  bool is_end_stmt_executed() const
-  { return state_ & END_STMT_EXECUTED_BIT; }
   bool is_start_trans_success() const
   { return state_ & START_TRANS_SUCC_BIT; }
   bool is_end_trans_success() const
   { return state_ & END_TRANS_SUCC_BIT; }
-  bool is_start_stmt_success() const
-  { return state_ & START_STMT_SUCC_BIT; }
-  bool is_end_stmt_success() const
-  { return state_ & END_STMT_SUCC_BIT; }
 
   void reset()
   { state_ = 0; }
 
 private:
   uint32_t state_;
-  // cached for transaction and statement lifecycle
+  // cached for transaction lifecycle
 };
 
 class ObSqlTransControl
@@ -126,6 +102,7 @@ public:
                                   const bool read_only,
                                   const ObString hint = ObString());
   static int explicit_end_trans(ObExecContext &exec_ctx, const bool is_rollback, const ObString hint = ObString());
+  static bool owns_implicit_end(ObExecContext &exec_ctx);
   static int implicit_end_trans(ObExecContext &exec_ctx,
                                 const bool is_rollback,
                                 ObEndTransAsyncCallback *callback = NULL,

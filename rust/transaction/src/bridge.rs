@@ -60,6 +60,7 @@ mod ffi {
         SnapshotNotYetReadable,
         SnapshotExpired,
         RollbackRequired,
+        CommitUnknown,
     }
 
     enum SchemaResourceKind {
@@ -206,6 +207,7 @@ mod ffi {
         tx_id: u64,
         lsn: u64,
         end_lsn: u64,
+        completed_end_lsn: u64,
         scn: u64,
         catalog_version: u64,
         service: u16,
@@ -728,16 +730,6 @@ mod ffi {
         fn status(self: &SnapshotHandle) -> Code;
         fn version(self: &SnapshotHandle) -> u64;
         fn committed_at(self: &SnapshotHandle, version: u64) -> Box<SnapshotHandle>;
-        fn check_physical_scan(self: &SnapshotHandle, tablet: u64)
-        -> Code;
-        fn check_physical_scan_range(
-            self: &SnapshotHandle,
-            tablet: u64,
-            lower_kind: BoundKind,
-            lower: &[u8],
-            upper_kind: BoundKind,
-            upper: &[u8],
-        ) -> Code;
         fn pin_physical(
             self: &SnapshotHandle,
             tablet: u64,
@@ -746,6 +738,7 @@ mod ffi {
             replay_lsn: u64,
         ) -> Box<PhysicalReadHandle>;
         fn status(self: &PhysicalReadHandle) -> Code;
+        fn check_no_resident_rows(self: &PhysicalReadHandle) -> Code;
         fn check_physical_scan(
             self: &PhysicalReadHandle, lower_kind: BoundKind, lower: &[u8],
             upper_kind: BoundKind, upper: &[u8],
@@ -846,6 +839,7 @@ impl From<&Error> for Code {
             Error::SnapshotExpired => Self::SnapshotExpired,
             Error::InvalidStatement => Self::InvalidStatement,
             Error::RollbackRequired => Self::RollbackRequired,
+            Error::CommitUnknown => Self::CommitUnknown,
             Error::InvalidVersion => Self::InvalidVersion,
             Error::InvalidBatch => Self::InvalidBatch,
             Error::InvalidLog => Self::InvalidLog,
@@ -992,6 +986,7 @@ impl RowChangeCursorHandle {
             tx_id: 0,
             lsn: 0,
             end_lsn: 0,
+            completed_end_lsn: 0,
             scn: 0,
             catalog_version: 0,
             service: 0,
@@ -1016,6 +1011,7 @@ impl RowChangeCursorHandle {
             };
             entry.catalog_version = stream.catalog_version().map_or(0, |version| version.get());
             (entry.end_lsn, entry.scn) = stream.scanned_position();
+            entry.completed_end_lsn = stream.completed_end_lsn()?;
             Ok(())
         })();
         entry.code = status(&result);
@@ -2716,31 +2712,6 @@ impl SnapshotHandle {
         Box::new(Self(self.with_snapshot(|snapshot| snapshot.committed_at(version))))
     }
 
-    fn check_physical_scan(&self, tablet: u64) -> Code {
-        status(&self.with_snapshot(|snapshot| {
-            snapshot.reader().check_physical_scan(snapshot, TabletId(tablet))
-        }))
-    }
-
-    fn check_physical_scan_range(
-        &self,
-        tablet: u64,
-        lower_kind: BoundKind,
-        lower: &[u8],
-        upper_kind: BoundKind,
-        upper: &[u8],
-    ) -> Code {
-        status(&self.with_snapshot(|snapshot| {
-            let range = ScanRange {
-                lower: key_bound(lower_kind, lower)?,
-                upper: key_bound(upper_kind, upper)?,
-                reverse: false,
-                limit: 1,
-            };
-            snapshot.reader().check_physical_scan_range(snapshot, TabletId(tablet), range)
-        }))
-    }
-
     fn pin_physical(
         &self,
         tablet: u64,
@@ -2773,6 +2744,10 @@ fn bounded_row_count(result: Result<Option<usize>>) -> ffi::BoundedRowCount {
 impl PhysicalReadHandle {
     fn status(&self) -> Code {
         status(&self.0)
+    }
+
+    fn check_no_resident_rows(&self) -> Code {
+        status(&self.0.as_ref().map_err(|error| *error).and_then(crate::PhysicalReadLease::check_no_resident_rows))
     }
 
     fn check_physical_scan(

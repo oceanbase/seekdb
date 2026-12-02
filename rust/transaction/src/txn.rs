@@ -60,6 +60,19 @@ pub enum Outcome {
     Aborted,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Decision {
+    Intent,
+    Commit,
+    Abort,
+}
+
+impl Decision {
+    pub(crate) fn can_follow(self, previous: Outcome) -> bool {
+        previous == Outcome::Active || (self == Self::Commit && previous == Outcome::IntentDurable)
+    }
+}
+
 impl Outcome {
     fn is_undecided(self) -> bool {
         matches!(self, Self::Active | Self::IntentDurable)
@@ -117,6 +130,8 @@ pub enum Error {
     SnapshotExpired,
     InvalidStatement,
     RollbackRequired,
+    /// A submitted commit could not be confirmed before this engine stopped publishing.
+    CommitUnknown,
     InvalidVersion,
     InvalidBatch,
     InvalidLog,
@@ -408,6 +423,18 @@ pub struct PhysicalReadLease {
 }
 
 impl PhysicalReadLease {
+    /// Fast path for callers that can skip encoding a key when there are no
+    /// resident versions at all. Resident versions require an exact check.
+    pub fn check_no_resident_rows(&self) -> Result<()> {
+        let reader = self.snapshot.reader();
+        let state = reader.state.read().unwrap();
+        reader.validate_snapshot(&state, &self.snapshot)?;
+        if state.rows.contains_tablet(self.tablet) {
+            return Err(Error::PhysicalMergeRequired);
+        }
+        Ok(())
+    }
+
     /// Verify that this pinned physical view needs no transaction overlay.
     pub fn check_physical_scan(&self) -> Result<()> {
         self.check_physical_scan_range(ScanRange {
@@ -416,9 +443,13 @@ impl PhysicalReadLease {
     }
 
     pub fn check_physical_scan_range(&self, range: ScanRange<'_>) -> Result<()> {
-        self.snapshot.reader.check_physical_scan_range_with_coverage(
-            &self.snapshot, self.tablet, range, self.coverage,
-        )
+        let range = ScanRange { limit: 1, ..range };
+        let changes = self.snapshot.reader.scan_rows(
+            &self.snapshot, self.tablet, range, self.coverage, |_, _, version| {
+                (!self.coverage.is_some_and(|proof| proof.covers_version(version))).then_some(())
+            },
+        )?;
+        if changes.is_empty() { Ok(()) } else { Err(Error::PhysicalMergeRequired) }
     }
 
     /// Return visible point changes in request order. Absence delegates the key
@@ -1305,12 +1336,28 @@ impl State {
         Ok(())
     }
 
-    pub(crate) fn install_effects<T: AsRef<[u8]>>(
+    /// Install a durable decision after its physical effects (if any) are installed.
+    /// The caller owns WAL ordering and, for an online transaction, its waiters.
+    pub(crate) fn apply_decision<T: AsRef<[u8]>>(
         &mut self,
         tx: TxId,
+        part: u64,
+        decision: Decision,
         version: u64,
         effects: &[StorageEffect<T>],
-    ) {
+    ) -> Outcome {
+        let outcome = match decision {
+            Decision::Intent => Outcome::IntentDurable,
+            Decision::Commit => Outcome::Committed { version },
+            Decision::Abort => Outcome::Aborted,
+        };
+        let entry = self.transactions.entry(tx).or_default();
+        entry.part = part;
+        entry.outcome = outcome;
+        if decision != Decision::Commit {
+            return outcome;
+        }
+        self.latest_version = version;
         if let Some(catalog_version) = effects.iter().filter_map(StorageEffect::schema_version).max() {
             self.catalog_version = self.catalog_version.max(catalog_version.get());
         }
@@ -1366,6 +1413,7 @@ impl State {
                 }
             }
         }
+        outcome
     }
 
     fn release_row_locks(&mut self, tx: TxId, retained: usize) -> bool {
@@ -1581,49 +1629,6 @@ impl Reader {
                 Ok(resolve_version(snapshot.view, entry, row))
             })
             .collect()
-    }
-
-    /// Keys are supplied in the caller's order-preserving Tablet encoding.
-    /// Check a scan backed by physical storage without a Rust row iterator.
-    /// A tombstone also requires the merge even if the visible result is empty.
-    pub fn check_physical_scan(&self, snapshot: &Snapshot, tablet: TabletId) -> Result<()> {
-        let state = self.state.read().unwrap();
-        self.validate_snapshot(&state, snapshot)?;
-        state.require_physical_coverage(tablet, None)?;
-        if state.rows.contains_tablet(tablet) {
-            return Err(Error::PhysicalMergeRequired);
-        }
-        Ok(())
-    }
-
-    /// Check whether a physical scan can omit the Rust row source in this range.
-    pub fn check_physical_scan_range(
-        &self,
-        snapshot: &Snapshot,
-        tablet: TabletId,
-        range: ScanRange<'_>,
-    ) -> Result<()> {
-        self.check_physical_scan_range_with_coverage(snapshot, tablet, range, None)
-    }
-
-    fn check_physical_scan_range_with_coverage(
-        &self,
-        snapshot: &Snapshot,
-        tablet: TabletId,
-        range: ScanRange<'_>,
-        coverage: Option<crate::TabletPublication>,
-    ) -> Result<()> {
-        let range = ScanRange { limit: 1, ..range };
-        if self
-            .scan_rows(snapshot, tablet, range, coverage, |_, _, version| {
-                (!coverage.is_some_and(|proof| proof.covers_version(version))).then_some(())
-            })?
-            .is_empty()
-        {
-            Ok(())
-        } else {
-            Err(Error::PhysicalMergeRequired)
-        }
     }
 
     pub fn scan(
@@ -2376,9 +2381,10 @@ impl Engine {
 
     /// Revoke retained handles after the instance has drained WAL writes and application.
     pub fn retire(&self) {
+        // Commit submission takes the publication queue before the append lease.
+        let mut pending = self.pending_commits.lock().unwrap();
         let _enqueues = self.append_lifetime.write().unwrap();
-        self.state.write().unwrap().fence();
-        self.deadlines.stop();
+        self.fence_pending(&mut pending);
     }
 
     fn reserve_ids(&self) -> Result<()> {
@@ -2848,7 +2854,7 @@ impl Engine {
                 None => return Ok(Some(Self::register_wait(state, tx, holder))),
                 Some((victim, None)) => {
                     drop(state);
-                    self.decide_locked(victim, Event::Abort, WaitEnd::Cancelled)?;
+                    self.decide_locked(victim, Decision::Abort, WaitEnd::Cancelled)?;
                     return Err(Error::Deadlock);
                 }
                 Some((victim, Some(edge))) => {
@@ -2859,7 +2865,7 @@ impl Engine {
                         return Err(Error::Conflict);
                     }
                     drop(state);
-                    self.decide_locked(victim, Event::Abort, WaitEnd::Cancelled)?;
+                    self.decide_locked(victim, Decision::Abort, WaitEnd::Cancelled)?;
                     *operation = TransactionOperation::DeadlockVictim;
                     // The abort might have changed the keys and the wait graph.
                 }
@@ -3752,11 +3758,11 @@ impl Engine {
     }
 
     pub fn prepare_commit(&self, tx: &Transaction) -> Result<()> {
-        self.decide(tx, Event::Intent).map(|_| ())
+        self.decide(tx, Decision::Intent).map(|_| ())
     }
 
     pub fn commit(&self, tx: &Transaction) -> Result<u64> {
-        match self.decide(tx, Event::Commit)? {
+        match self.decide(tx, Decision::Commit)? {
             Outcome::Committed { version } => Ok(version),
             _ => unreachable!(),
         }
@@ -4114,7 +4120,7 @@ impl Engine {
             }
         };
         let Some((part, payload)) = staged_commit else {
-            return match self.decide_locked(tx.id, Event::Commit, WaitEnd::Cancelled)? {
+            return match self.decide_locked(tx.id, Decision::Commit, WaitEnd::Cancelled)? {
                 Outcome::Committed { version } => Ok(CommitProgress::Published(version)),
                 _ => unreachable!(),
             };
@@ -4143,7 +4149,7 @@ impl Engine {
     }
 
     pub fn abort(&self, tx: &Transaction) -> Result<()> {
-        self.decide(tx, Event::Abort).map(|_| ())
+        self.decide(tx, Decision::Abort).map(|_| ())
     }
 
     /// Find an undecided writer that still crosses a Tablet's DDL boundary.
@@ -4280,15 +4286,15 @@ impl Engine {
     fn expire_locked(&self, id: TxId) -> Result<Outcome> {
         let outcome = self.outcome(id)?.ok_or(Error::InvalidHandle)?;
         if outcome == Outcome::Active {
-            self.decide_locked(id, Event::Abort, WaitEnd::Expired)
+            self.decide_locked(id, Decision::Abort, WaitEnd::Expired)
         } else {
             Ok(outcome)
         }
     }
 
-    fn decide(&self, tx: &Transaction, event: Event<'_>) -> Result<Outcome> {
+    fn decide(&self, tx: &Transaction, decision: Decision) -> Result<Outcome> {
         self.check_owner(&tx.owner)?;
-        let deciding = matches!(event, Event::Intent | Event::Commit);
+        let deciding = decision != Decision::Abort;
         let mut operation = if deciding { tx.lock_operation()? } else { tx.lock_for_rollback()? };
         if deciding {
             operation.require_serial()?;
@@ -4296,7 +4302,7 @@ impl Engine {
         } else if let TransactionOperation::Parallel(scope) = &*operation {
             scope.seal(true);
         }
-        let outcome = self.decide_locked(tx.id, event, WaitEnd::Cancelled);
+        let outcome = self.decide_locked(tx.id, decision, WaitEnd::Cancelled);
         if !deciding {
             if outcome.is_ok() {
                 *operation = TransactionOperation::Idle;
@@ -4308,50 +4314,50 @@ impl Engine {
         outcome
     }
 
-    fn decide_locked(&self, id: TxId, event: Event<'_>, wait_end: WaitEnd) -> Result<Outcome> {
+    fn decide_locked(&self, id: TxId, decision: Decision, wait_end: WaitEnd) -> Result<Outcome> {
         let part = {
             let state = self.state.read().unwrap();
             state.running()?;
             let entry = &state.transactions[&id];
-            if entry.effects.is_some() && matches!(event, Event::Intent | Event::Commit) {
+            if entry.effects.is_some() && decision != Decision::Abort {
                 return Err(Error::EffectsPending);
             }
-            match (&event, entry.outcome) {
-                (Event::Intent, Outcome::IntentDurable)
-                | (Event::Commit, Outcome::Committed { .. })
-                | (Event::Abort, Outcome::Aborted) => return Ok(entry.outcome),
-                (_, Outcome::Active) | (Event::Commit, Outcome::IntentDurable) => entry.last_part(),
+            match (decision, entry.outcome) {
+                (Decision::Intent, Outcome::IntentDurable)
+                | (Decision::Commit, Outcome::Committed { .. })
+                | (Decision::Abort, Outcome::Aborted) => return Ok(entry.outcome),
+                _ if decision.can_follow(entry.outcome) => entry.last_part(),
                 _ => return Err(Error::Finished),
             }
         };
 
         let next_part = part.checked_add(1).ok_or(Error::Exhausted)?;
-        let outcome = match event {
-            Event::Intent => Outcome::IntentDurable,
-            Event::Commit => return self.commit_durable(id, next_part),
-            Event::Abort => Outcome::Aborted,
-            _ => unreachable!(),
-        };
-
-        self.flush_buffered_redo(id)?;
-        let apply = self.append(log::encode(id, next_part, event)?)?;
-        let mut state = self.state.write().unwrap();
-        if next_part == 1 && outcome == Outcome::IntentDurable {
-            state.active_writers.entry(id).or_default().first_lsn = Some(apply.position().lsn);
+        if decision == Decision::Commit {
+            return self.commit_durable(id, next_part);
         }
-        self.set_decision(&mut state, id, next_part, outcome, wait_end);
+        self.flush_buffered_redo(id)?;
+        let apply = self.append(log::encode(id, next_part, Event::Decision(decision))?)?;
+        let position = apply.position();
+        let mut state = self.state.write().unwrap();
+        if next_part == 1 && decision == Decision::Intent {
+            state.active_writers.entry(id).or_default().first_lsn = Some(position.lsn);
+        }
+        let outcome = state.apply_decision::<&[u8]>(id, next_part, decision, position.scn, &[]);
+        self.release_decision_resources(&mut state, id, outcome, wait_end);
         drop(state);
         self.check_append(apply.mark_applied())?;
         Ok(outcome)
     }
 
     fn commit_durable(&self, id: TxId, part: u64) -> Result<Outcome> {
-        let payload = log::encode(id, part, Event::Commit)?;
+        let payload = log::encode(id, part, Event::Decision(Decision::Commit))?;
         let apply = self.enqueue_commit(id, payload)?;
         self.publish_commit(id, part, apply, &[])
     }
 
     fn enqueue_commit(&self, id: TxId, payload: Vec<u8>) -> Result<DurableApply> {
+        #[cfg(test)]
+        self.pause_before_enqueue();
         let (redo, ticket) = {
             let mut pending = self.pending_commits.lock().unwrap();
             let buffered = self.state.read().unwrap().active_writers.get(&id)
@@ -4368,11 +4374,11 @@ impl Engine {
             pending.push_back(ticket.position().lsn);
             (redo, ticket)
         };
-        let apply = self.check_append(ticket.wait())?;
+        let apply = self.check_append(ticket.wait()).map_err(|_| Error::CommitUnknown)?;
         if let Some(redo) = redo {
-            let redo = self.check_append(redo.wait())?;
+            let redo = self.check_append(redo.wait()).map_err(|_| Error::CommitUnknown)?;
             self.state.write().unwrap().confirm_buffered_redo(id, redo.position());
-            self.check_append(redo.mark_applied())?;
+            self.check_append(redo.mark_applied()).map_err(|_| Error::CommitUnknown)?;
         }
 
         #[cfg(test)]
@@ -4393,7 +4399,7 @@ impl Engine {
         let mut pending = self.pending_commits.lock().unwrap();
         loop {
             let state = self.state.write().unwrap();
-            state.running()?;
+            state.running().map_err(|_| Error::CommitUnknown)?;
             if pending.front() == Some(&lsn) {
                 return Ok((pending, state));
             }
@@ -4411,28 +4417,26 @@ impl Engine {
     ) -> Result<Outcome> {
         let receipt = apply.position();
         let (mut pending, mut state) = self.wait_for_commit(receipt.lsn)?;
-        let outcome = Outcome::Committed { version: receipt.scn };
-        state.latest_version = receipt.scn;
-        state.install_effects(id, receipt.scn, effects);
-        self.set_decision(&mut state, id, part, outcome, WaitEnd::Cancelled);
+        let outcome = state.apply_decision(id, part, Decision::Commit, receipt.scn, effects);
+        self.release_decision_resources(&mut state, id, outcome, WaitEnd::Cancelled);
         drop(state);
         #[cfg(test)]
         if let Some(callback) = self.before_mark_applied.lock().unwrap().clone() {
             callback(id);
         }
-        apply
-            .mark_applied()
-            .map_err(|error| self.fence(error, &mut pending))?;
+        if apply.mark_applied().is_err() {
+            self.fence_pending(&mut pending);
+            return Err(Error::CommitUnknown);
+        }
         pending.pop_front();
         self.published.notify_all();
         Ok(outcome)
     }
 
-    fn set_decision(
+    fn release_decision_resources(
         &self,
         state: &mut State,
         id: TxId,
-        part: u64,
         outcome: Outcome,
         wait_end: WaitEnd,
     ) {
@@ -4462,8 +4466,6 @@ impl Engine {
         if let Some(deadline) = entry.deadline.take() {
             self.deadlines.remove(deadline, id);
         }
-        entry.outcome = outcome;
-        entry.part = part;
         entry.savepoints = None;
         entry.effects = None;
         if !outcome.is_undecided() {
@@ -4472,7 +4474,17 @@ impl Engine {
         }
     }
 
+    #[cfg(test)]
+    fn pause_before_enqueue(&self) {
+        let callback = self.before_enqueue.lock().unwrap().clone();
+        if let Some(callback) = callback {
+            callback();
+        }
+    }
+
     fn append(&self, payload: Vec<u8>) -> Result<DurableApply> {
+        #[cfg(test)]
+        self.pause_before_enqueue();
         let ticket = self.enqueue(payload, 0, |error| self.handle_append_error(error))?;
         self.check_append(ticket.wait())
     }
@@ -4491,11 +4503,6 @@ impl Engine {
         submit: impl FnOnce(&Stream) -> std::result::Result<T, wal::Error>,
         on_wal_error: impl FnOnce(wal::Error) -> Error,
     ) -> Result<T> {
-        #[cfg(test)]
-        if let Some(callback) = self.before_enqueue.lock().unwrap().clone() {
-            callback();
-        }
-
         // A retired engine cannot submit to a WAL reopened by a new owner.
         let submission = {
             let _lifetime = self.append_lifetime.read().unwrap();

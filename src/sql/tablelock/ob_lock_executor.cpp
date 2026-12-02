@@ -89,8 +89,14 @@ int ObLockContext::init(ObExecContext &ctx,
         has_inner_tx_ = true;
       }
       if (OB_SUCC(ret) && parent_tx_id.is_valid()) {
-        auto &child = session_info->local_transaction();
-        ret = child ? child->register_suspended_parent(parent_tx_id.get_id()) : OB_ERR_UNEXPECTED;
+        const auto &child = session_info->local_transaction();
+        if (!child) {
+          ret = OB_ERR_UNEXPECTED;
+        } else if (auto *writable = child->writable(); writable != nullptr) {
+          ret = writable->register_suspended_parent(parent_tx_id.get_id());
+        } else {
+          ret = OB_NOT_SUPPORTED;
+        }
       }
     }
     OX (my_exec_ctx_ = &ctx);

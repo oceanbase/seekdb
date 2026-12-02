@@ -164,8 +164,11 @@ public:
   void reset_async_schema_state();
   int wait_for_native_index_writes(const common::ObTabletID &tablet, int64_t schema_version, int64_t abs_timeout_us);
 
-  /// End LSN of the last log entry successfully processed or safely skipped.
-  int64_t get_processed_end_lsn() const { return ATOMIC_LOAD(&processed_end_lsn_); }
+  enum class RefreshProgress { Pending, CompletedFence, Drained };
+
+  /// A default LSN asks for the drained proof of a no-async schema.
+  int get_refresh_progress(int64_t schema_version, const wal::LSN &fence,
+                           RefreshProgress &progress) const;
 
   transaction::ObTransID get_current_processing_tx_id() const;
   int64_t get_current_processing_tx_count() const;
@@ -181,7 +184,8 @@ public:
   int enqueue_native_commit(
       int64_t schema_version,
       ::rust::Box<transaction::transaction_rs::ChangeRowReaderHandle> &reader,
-      const std::shared_ptr<const NativeChangeCheckpoint> &checkpoint);
+      const std::shared_ptr<const NativeChangeCheckpoint> &checkpoint,
+      int64_t &completion_sn);
 
 protected:
   void run1() override;
@@ -227,7 +231,7 @@ private:
   int32_t wake_armed_;
   wal::LSN current_lsn_;
   wal::LSN min_dep_lsn_;          // Atomically published; only Fetcher writes.
-  int64_t processed_end_lsn_;
+  uint64_t completed_end_lsn_;
   SCN current_scn_;
   int64_t current_schema_version_;
   common::hash::ObHashMap<int64_t, ObCSTxInfo *> tx_info_; // tx_id -> ObCSTxInfo

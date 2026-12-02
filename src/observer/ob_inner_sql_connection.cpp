@@ -942,7 +942,8 @@ int ObInnerSQLConnection::register_multi_data_source(
   } else if (!is_in_trans() || !get_session().local_transaction()) {
     return OB_STATE_NOT_MATCH;
   }
-  return get_session().local_transaction()->stage_ddl_effect(type, buf, buf_len);
+  auto *tx = get_session().local_transaction()->writable();
+  return tx ? tx->stage_ddl_effect(type, buf, buf_len) : OB_ERR_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION;
 }
 
 int ObInnerSQLConnection::rollback()
@@ -1449,7 +1450,8 @@ int ObInnerSQLConnectionAccess::stage_write_schema(
   if (inner == nullptr || !inner->is_in_trans() || !inner->get_session().local_transaction()) {
     return common::OB_ERR_UNEXPECTED;
   }
-  return inner->get_session().local_transaction()->stage_write_schema(tablets, version);
+  auto *tx = inner->get_session().local_transaction()->writable();
+  return tx ? tx->stage_write_schema(tablets, version) : common::OB_ERR_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION;
 }
 
 int ObInnerSQLConnectionAccess::stage_write_reservation(
@@ -1461,7 +1463,8 @@ int ObInnerSQLConnectionAccess::stage_write_reservation(
   if (inner == nullptr || !inner->is_in_trans() || !inner->get_session().local_transaction()) {
     return common::OB_ERR_UNEXPECTED;
   }
-  return inner->get_session().local_transaction()->stage_write_reservation(owner, tablets);
+  auto *tx = inner->get_session().local_transaction()->writable();
+  return tx ? tx->stage_write_reservation(owner, tablets) : common::OB_ERR_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION;
 }
 
 int ObInnerSQLConnectionAccess::stage_snapshot_hold(
@@ -1471,7 +1474,8 @@ int ObInnerSQLConnectionAccess::stage_snapshot_hold(
   if (inner == nullptr || !inner->is_in_trans() || !inner->get_session().local_transaction()) {
     return common::OB_ERR_UNEXPECTED;
   }
-  return inner->get_session().local_transaction()->stage_snapshot_hold(id, retain);
+  auto *tx = inner->get_session().local_transaction()->writable();
+  return tx ? tx->stage_snapshot_hold(id, retain) : common::OB_ERR_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION;
 }
 
 int ObInnerSQLConnectionAccess::register_multi_data_source(

@@ -168,8 +168,8 @@ public:
   void wait();
   void destroy();
 
-  /// Fetcher calls this when a transaction commits.
-  int push(ObCSTxInfo *tx);
+  /// Return the commit cursor boundary for exactly this enqueued transaction.
+  int push(ObCSTxInfo *tx, int64_t &completion_sn);
 
   /// Last SCN durably applied by Worker.  Dispatcher uses only this value
   /// when deciding whether a transaction can be skipped during recovery.
@@ -183,10 +183,15 @@ public:
   /// Global abort epoch — incremented by last-worker on batch failure.
   /// Workers compare ctx->epoch_ with this to detect abort.
   int64_t get_epoch() const { return ATOMIC_LOAD(&epoch_); }
-  bool is_recovering() const { return 0 != ATOMIC_LOAD(&recovery_in_progress_); }
   void inc_epoch();
-  /// Try to publish an explicit refresh proof only if recovery has not changed epoch
-  /// and the new epoch has finished reloading its persisted baseline.
+
+  /// Only the Fetcher changes the source gate. A source becomes ready after
+  /// its restart position is installed, or after the no-async drain completes.
+  void begin_refresh_source_change();
+  void finish_refresh_source_change();
+  int64_t get_refresh_epoch();
+
+  /// Publish only for the same ready source and recovery generation.
   int try_publish_refresh_scn(const int64_t refresh_scn,
                               const int64_t expected_epoch,
                               bool &published);
@@ -223,8 +228,10 @@ private:
   int64_t epoch_;              // Global abort epoch (atomic).  Incremented on batch failure.
   int64_t dispatcher_epoch_;   // Dispatcher's local epoch cache; compared with epoch_ to detect failure.
   int64_t active_batch_count_; // Atomic count of in-flight batches.
-  int64_t recovery_in_progress_; // Atomic flag: startup/recovery baseline reload is incomplete.
-  common::ObSpinLock refresh_epoch_lock_; // Serializes epoch changes, recovery reset and refresh publish.
+  common::ObSpinLock refresh_epoch_lock_;
+  int64_t refresh_epoch_;
+  bool refresh_recovering_;
+  bool refresh_source_ready_;
 
   // Condition variable: Fetcher signals after push(), Dispatcher waits when idle.
   common::ObThreadCond dispatch_cond_;

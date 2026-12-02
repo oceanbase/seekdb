@@ -143,10 +143,10 @@ private:
   int init_endpoint(ObPluginVectorIndexAdaptor &adaptor);
   int prepare_for_embedding(ObPluginVectorIndexAdaptor &adaptor);
   int prepare_index_id_data(storage::ObValueRowIterator &index_id_iter, storage::ObValueRowIterator &delta_delete_iter);
-  int do_refresh_only(ObPluginVectorIndexAdaptor &adaptor, data_plane::ILocalTransaction &tx,
+  int do_refresh_only(ObPluginVectorIndexAdaptor &adaptor, data_plane::ILocalStatementWriter &tx,
       const transaction::ObTxReadSnapshot &snapshot, storage::ObValueRowIterator &index_id_iter,
       storage::ObValueRowIterator &delta_delete_iter);
-  int delete_embedded_table(ObPluginVectorIndexAdaptor &adaptor, data_plane::ILocalTransaction &tx,
+  int delete_embedded_table(ObPluginVectorIndexAdaptor &adaptor, data_plane::ILocalStatementWriter &tx,
       const transaction::ObTxReadSnapshot &snapshot);
   int after_embedding(ObPluginVectorIndexAdaptor &adaptor);
 };

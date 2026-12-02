@@ -23,7 +23,7 @@ use std::{
 use wal::{BaseInfo, ImportedGroup, Next, Stream};
 
 use crate::{
-    log, Engine, Error, Isolation, Mutation, Outcome, PhysicalRowVersion, Recovery, RowSource,
+    log, txn::Decision, Engine, Error, Isolation, Mutation, Outcome, PhysicalRowVersion, Recovery, RowSource,
     ScanRange, SchemaLockMode, TabletId, TxId, VersionRef, Visibility, VisibleVersion,
 };
 
@@ -639,7 +639,7 @@ fn admitted_physical_scan_requires_a_merge_even_for_a_tombstone() {
     let engine = Engine::recover(fixture.create_wal()).unwrap();
     let before = engine.admit_read().unwrap();
     assert_eq!(before.version(), 0);
-    assert_eq!(engine.check_physical_scan(&before, TEST_TABLET), Ok(()));
+    assert_eq!(before.pin_physical(TEST_TABLET, None).unwrap().check_no_resident_rows(), Ok(()));
 
     let tx = engine.begin(Isolation::RepeatableRead).unwrap();
     engine
@@ -659,7 +659,7 @@ fn admitted_physical_scan_requires_a_merge_even_for_a_tombstone() {
         Ok(RowSource::Transaction)
     );
     assert_eq!(
-        engine.check_physical_scan(&after, TEST_TABLET),
+        after.pin_physical(TEST_TABLET, None).unwrap().check_no_resident_rows(),
         Err(Error::PhysicalMergeRequired)
     );
     let range = |lower| ScanRange {
@@ -669,15 +669,7 @@ fn admitted_physical_scan_requires_a_merge_even_for_a_tombstone() {
         limit: 0,
     };
     assert_eq!(
-        engine.check_physical_scan_range(&before, TEST_TABLET, range(Included(KEY))),
-        Ok(())
-    );
-    assert_eq!(
-        engine.check_physical_scan_range(&after, TEST_TABLET, range(Included(KEY))),
-        Err(Error::PhysicalMergeRequired)
-    );
-    assert_eq!(
-        engine.check_physical_scan_range(&after, TEST_TABLET, range(Excluded(KEY))),
+        before.pin_physical(TEST_TABLET, None).unwrap().check_physical_scan_range(range(Included(KEY))),
         Ok(())
     );
     let lease = after.pin_physical(TEST_TABLET, None).unwrap();
@@ -685,13 +677,13 @@ fn admitted_physical_scan_requires_a_merge_even_for_a_tombstone() {
     assert_eq!(
         lease.check_physical_scan_range(range(Included(KEY))), Err(Error::PhysicalMergeRequired)
     );
-    assert_eq!(engine.check_physical_scan(&before, TabletId(2)), Ok(()));
+    assert_eq!(before.pin_physical(TabletId(2), None).unwrap().check_no_resident_rows(), Ok(()));
     engine.close_admission().unwrap();
     assert!(matches!(engine.admit_read(), Err(Error::AdmissionClosed)));
     let current = engine.snapshot(None).unwrap();
     assert_eq!(current.version(), after.version());
-    assert_eq!(engine.check_physical_scan(&current, TabletId(2)), Ok(()));
-    assert_eq!(engine.check_physical_scan(&after, TabletId(2)), Ok(()));
+    assert_eq!(current.pin_physical(TabletId(2), None).unwrap().check_no_resident_rows(), Ok(()));
+    assert_eq!(after.pin_physical(TabletId(2), None).unwrap().check_no_resident_rows(), Ok(()));
 }
 
 #[test]
@@ -1575,7 +1567,7 @@ fn recovery_rejects_invalid_transaction_part() {
         0,
     )
     .unwrap();
-    let payload = log::encode(TxId(1), 2, log::Event::Commit).unwrap();
+    let payload = log::encode(TxId(1), 2, log::Event::Decision(Decision::Commit)).unwrap();
     wal.append(&payload, 0).unwrap();
     assert!(matches!(Engine::recover(wal), Err(Error::InvalidLog)));
 }
@@ -2310,13 +2302,13 @@ fn checkpoints_reclaim_rolled_back_rows_while_preserving_visibility() {
     let snapshot = engine.admit_read().unwrap();
 
     assert_eq!(
-        engine.check_physical_scan(&snapshot, TEST_TABLET),
+        snapshot.pin_physical(TEST_TABLET, None).unwrap().check_no_resident_rows(),
         Err(Error::PhysicalMergeRequired)
     );
     engine.checkpoint().unwrap();
-    assert_eq!(engine.check_physical_scan(&snapshot, TEST_TABLET), Ok(()));
+    assert_eq!(snapshot.pin_physical(TEST_TABLET, None).unwrap().check_no_resident_rows(), Ok(()));
     assert_eq!(
-        engine.check_physical_scan(&snapshot, other),
+        snapshot.pin_physical(other, None).unwrap().check_no_resident_rows(),
         Err(Error::PhysicalMergeRequired)
     );
     let added = TabletId(3);
@@ -2327,13 +2319,13 @@ fn checkpoints_reclaim_rolled_back_rows_while_preserving_visibility() {
     engine.abort(&later_abort).unwrap();
 
     engine.checkpoint().unwrap();
-    assert_eq!(engine.check_physical_scan(&snapshot, other), Ok(()));
+    assert_eq!(snapshot.pin_physical(other, None).unwrap().check_no_resident_rows(), Ok(()));
     assert_eq!(
-        engine.check_physical_scan(&snapshot, added),
+        snapshot.pin_physical(added, None).unwrap().check_no_resident_rows(),
         Err(Error::PhysicalMergeRequired)
     );
     engine.checkpoint().unwrap();
-    assert_eq!(engine.check_physical_scan(&snapshot, added), Ok(()));
+    assert_eq!(snapshot.pin_physical(added, None).unwrap().check_no_resident_rows(), Ok(()));
 
     let refs = [
         VersionRef {
@@ -4060,7 +4052,7 @@ fn change_stream_pins_redo_until_commit_is_applied_and_acknowledged() {
         Ok(ChangePoll::Yielded)
     );
     assert_eq!(stream.poll(u64::MAX, budget), Ok(ChangePoll::CaughtUp));
-    let commit = log::encode(id, 2, Event::Commit).unwrap();
+    let commit = log::encode(id, 2, Event::Decision(Decision::Commit)).unwrap();
     let receipt = wal.submit_for_apply(&commit, 0).unwrap().wait().unwrap();
     assert_eq!(stream.poll(u64::MAX, budget), Ok(ChangePoll::CaughtUp));
     receipt.mark_applied().unwrap();
@@ -4182,6 +4174,8 @@ fn dispatched_changes_restart_from_the_first_unacknowledged_worker() {
     else {
         panic!("first commit was not delivered");
     };
+    assert_eq!(stream.completed_end_lsn(), Ok(first_commit.lsn));
+    assert!(stream.scanned_position().0 > first_commit.lsn);
     let first_worker = stream.dispatch_commit(first_commit).unwrap();
     let ChangePoll::Ready(second_event @ ChangeEvent::Commit(second_commit)) =
         stream.poll(u64::MAX, budget).unwrap()
@@ -4204,6 +4198,7 @@ fn dispatched_changes_restart_from_the_first_unacknowledged_worker() {
         panic!("external record was not delivered");
     };
     assert_eq!(stream.checkpoint().unwrap().delivered_through_lsn, first_commit.lsn);
+    assert_eq!(stream.completed_end_lsn(), Ok(first_commit.lsn));
 
     let second_result = std::thread::spawn(move || second_worker.changes().last().unwrap())
         .join()
@@ -4234,6 +4229,7 @@ fn dispatched_changes_restart_from_the_first_unacknowledged_worker() {
     assert_eq!(stream.acknowledge_batch(&batch), Err(Error::InvalidHandle));
     drop(batch);
     assert_eq!(stream.checkpoint(), Ok(newer));
+    assert_eq!(stream.completed_end_lsn(), Ok(third_commit.lsn));
     drop(first_worker);
     drop(third_worker);
     // Scanning moved past the abort while the consumer persisted the earlier ticket.
@@ -4297,7 +4293,7 @@ fn reads_only_committed_catalog_boundaries_from_validated_records() {
     )
     .unwrap();
     assert_eq!(log::committed_schema_version(&redo), Ok(None));
-    let plain_commit = log::encode(id, 2, log::Event::Commit).unwrap();
+    let plain_commit = log::encode(id, 2, log::Event::Decision(Decision::Commit)).unwrap();
     assert_eq!(log::committed_schema_version(&plain_commit), Ok(None));
 
     let mut effects = log::EffectBatch::default();
@@ -4572,6 +4568,47 @@ fn storage_effect_uses_the_same_source_versions_on_commit_and_replay() {
         recovery.committed_source_rows(lsn, TEST_TABLET, 0, source_version),
         Err(Error::InvalidHandle)
     );
+}
+
+#[test]
+fn retiring_wakes_commits_queued_behind_physical_installation() {
+    use std::{sync::{Arc, mpsc}, thread, time::Duration};
+
+    let fixture = Fixture::new();
+    let wal = fixture.create_wal();
+    let engine = Arc::new(Engine::recover(wal.clone()).unwrap());
+    let ddl = engine.begin(Isolation::ReadCommitted).unwrap();
+    engine.stage_tablet_removal(&ddl, &[TEST_TABLET]).unwrap();
+    let crate::CommitProgress::Install(receipt) = engine.commit_with_storage(&ddl).unwrap() else {
+        panic!("expected tablet installation");
+    };
+
+    let writer = engine.begin(Isolation::ReadCommitted).unwrap();
+    let id = writer.id();
+    let (durable, appended) = mpsc::sync_channel(1);
+    *engine.before_publish.lock().unwrap() = Some(Arc::new(move |_| durable.send(()).unwrap()));
+    let (completed, result) = mpsc::sync_channel(1);
+    let owner = engine.clone();
+    let worker = thread::spawn(move || completed.send(owner.commit(&writer)).unwrap());
+    let timeout = Duration::from_secs(10);
+    appended.recv_timeout(timeout).unwrap();
+    assert!(matches!(result.recv_timeout(Duration::from_millis(20)), Err(mpsc::RecvTimeoutError::Timeout)));
+    engine.retire();
+    let returned = result.recv_timeout(timeout);
+    drop(receipt);
+    worker.join().unwrap();
+    assert_eq!(returned.unwrap(), Err(Error::CommitUnknown));
+    drop(engine);
+
+    let mut recovery = Recovery::open(wal.clone(), None).unwrap();
+    let mut cursor = wal.cursor(0, false);
+    while cursor.next(u64::MAX - 1).unwrap() == Next::Entry {
+        match recovery.apply_record(cursor.lsn(), cursor.scn(), cursor.payload()) {
+            Err(Error::EffectsPending) => recovery.acknowledge_effect_commit(cursor.lsn()).unwrap(),
+            result => result.unwrap(),
+        }
+    }
+    assert!(matches!(recovery.outcome(id), Ok(Some(Outcome::Committed { .. }))));
 }
 
 #[test]

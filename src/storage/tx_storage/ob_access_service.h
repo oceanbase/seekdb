@@ -84,6 +84,7 @@ public:
                         const common::ObIArray<share::schema::ObColDesc> &columns,
                         bool unique_keys_reserved,
                         ObTabletTableIterator &pinned,
+                        TabletPhysicalRead &read,
                         uint64_t &upper_version,
                         uint64_t &physical_after, uint64_t &physical_through,
                         common::ObIArray<uint8_t> &present,

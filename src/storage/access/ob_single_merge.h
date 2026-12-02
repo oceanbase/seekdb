@@ -30,7 +30,8 @@ class ObSingleMerge : public ObMultipleMerge
 public:
   ObSingleMerge();
   virtual ~ObSingleMerge();
-  int open(const blocksstable::ObDatumRowkey &rowkey);
+  int open(const blocksstable::ObDatumRowkey &rowkey,
+           const data_plane::ILocalReadView *view = nullptr);
   void set_local_point_change(data_plane::LocalPointChange &&change);
   virtual void reset() override;
   virtual void reuse() override;

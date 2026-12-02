@@ -714,7 +714,7 @@ int ObCSAsyncIndexProcessor::stage_native_index_rows_(const TabletEventGroup &gr
         }
       }
       if (OB_SUCC(ret)) {
-        ret = destination.transaction_->write_rows(data_plane::LocalWriteMode::INSERT, tablet,
+        ret = destination.writer_->write_rows(data_plane::LocalWriteMode::INSERT, tablet,
             data_plane::LocalWriteSchema::from(*index_schema), destination.snapshot_, destination.deadline_us_,
             columns, IndexEventLayout::KEY_COLUMNS, rows, count);
       }
@@ -770,7 +770,7 @@ int ObCSPluginAsyncIndex::process(common::ObIArray<ObCSRow> &rows, ObCSExecCtx &
     // nothing to process, ret stays OB_SUCCESS
   } else {
     const auto *destination = ctx.native_index_destination_.get();
-    if (OB_ISNULL(destination)) {
+    if (OB_ISNULL(destination) || OB_ISNULL(destination->writer_)) {
       ret = OB_ERR_UNEXPECTED;
     } else {
       ObCSAsyncIndexProcessor processor(ctx);

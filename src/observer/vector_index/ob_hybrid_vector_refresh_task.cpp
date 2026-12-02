@@ -527,7 +527,7 @@ int ObHybridVectorRefreshTask::check_embedding_finish(bool &finish)
 }
 
 static int write_hybrid_vector_rows(
-    data_plane::ILocalTransaction &tx, data_plane::LocalWriteMode mode,
+    data_plane::ILocalStatementWriter &tx, data_plane::LocalWriteMode mode,
     const uint64_t table_id, const ObTabletID &tablet_id, const ObIArray<uint64_t> &column_ids,
     const transaction::ObTxReadSnapshot &snapshot, blocksstable::ObDatumRowIterator &rows)
 {
@@ -547,7 +547,7 @@ static int write_hybrid_vector_rows(
 
 int ObHybridVectorRefreshTask::do_refresh_only(
     ObPluginVectorIndexAdaptor &adaptor,
-    data_plane::ILocalTransaction &tx,
+    data_plane::ILocalStatementWriter &tx,
     const transaction::ObTxReadSnapshot &snapshot,
     storage::ObValueRowIterator &index_id_iter,
     storage::ObValueRowIterator &delta_delete_iter)
@@ -633,7 +633,7 @@ int ObHybridVectorRefreshTask::prepare_index_id_data(storage::ObValueRowIterator
 }
 
 int ObHybridVectorRefreshTask::delete_embedded_table(
-    ObPluginVectorIndexAdaptor &adaptor, data_plane::ILocalTransaction &tx,
+    ObPluginVectorIndexAdaptor &adaptor, data_plane::ILocalStatementWriter &tx,
     const transaction::ObTxReadSnapshot &snapshot)
 {
   int ret = OB_SUCCESS;
@@ -715,6 +715,8 @@ int ObHybridVectorRefreshTask::after_embedding(ObPluginVectorIndexAdaptor &adapt
   ObHybridVectorRefreshTaskCtx *task_ctx = static_cast<ObHybridVectorRefreshTaskCtx *>(get_task_ctx());
   ObVecIndexATaskUpdIterator embedded_iter;
   std::unique_ptr<data_plane::ILocalTransaction> local_tx;
+  data_plane::ILocalWritableTransaction *writable = nullptr;
+  data_plane::ILocalStatementWriter *writer = nullptr;
   storage::ObValueRowIterator index_id_iter;
   storage::ObValueRowIterator delta_delete_iter;
   embedded_iter.init();
@@ -736,14 +738,16 @@ int ObHybridVectorRefreshTask::after_embedding(ObPluginVectorIndexAdaptor &adapt
     if (OB_FAIL(data_plane::begin_local_transaction(param, false, timeout_us, 0, local_tx))) {
     } else if (!local_tx) {
       ret = OB_NOT_MASTER;
-    } else if (OB_FAIL(local_tx->begin_statement(snapshot))) {
+    } else if (OB_ISNULL(writable = local_tx->writable())) {
+      ret = OB_ERR_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION;
+    } else if (OB_FAIL(writable->begin_write_statement(snapshot, writer))) {
     }
   }
 
   if (OB_FAIL(ret) || !embedding_finish) {
   } else if (OB_FAIL(do_refresh_only(
-      adaptor, *local_tx, snapshot, index_id_iter, delta_delete_iter))) {
-  } else if (OB_FAIL(delete_embedded_table(adaptor, *local_tx, snapshot))) {
+      adaptor, *writer, snapshot, index_id_iter, delta_delete_iter))) {
+  } else if (OB_FAIL(delete_embedded_table(adaptor, *writer, snapshot))) {
   } else if (OB_ISNULL(task_ctx->embedding_task_)) {
   } else if (OB_FAIL(task_ctx->embedding_task_->get_async_result(output_vector))) {
   } else if (output_vector.count() != task_ctx->embedding_vids_.count()) {
@@ -883,7 +887,7 @@ int ObHybridVectorRefreshTask::after_embedding(ObPluginVectorIndexAdaptor &adapt
     }
 
     if (OB_SUCC(ret)) {
-      ret = write_hybrid_vector_rows(*local_tx, data_plane::LocalWriteMode::UPDATE,
+      ret = write_hybrid_vector_rows(*writer, data_plane::LocalWriteMode::UPDATE,
           adaptor.get_embedded_table_id(), adaptor.get_embedded_tablet_id(),
           task_ctx->embedded_table_column_ids_, snapshot, embedded_iter);
     }
@@ -896,7 +900,7 @@ int ObHybridVectorRefreshTask::after_embedding(ObPluginVectorIndexAdaptor &adapt
   embedded_iter.reset();
   if (local_tx != nullptr) {
     if (OB_SUCC(ret)) {
-      ret = local_tx->end_statement(false);
+      ret = writable->finish_write_statement(false);
     }
     const int finish_ret = local_tx->finish(ret != OB_SUCCESS);
     if (OB_SUCC(ret)) {

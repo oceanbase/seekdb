@@ -452,48 +452,57 @@ static bool can_use_transaction_coverage(const SampleInfo &sample)
           && sample.scope_ != SampleInfo::SAMPLE_BASE_DATA);
 }
 
-int ObMultipleMerge::pin_local_read(const data_plane::ILocalReadView &view)
-{
-  const auto &tablet_id = access_param_->iter_param_.tablet_id_;
-  return view.pin_physical(tablet_id.id(), local_tablet_coverage_(), local_physical_read_);
-}
-
-data_plane::LocalTabletCoverage ObMultipleMerge::local_tablet_coverage_() const
+int ObMultipleMerge::pin_local_read(const data_plane::ILocalReadView &view, TabletPhysicalRead &read) const
 {
   const auto &param = *get_table_param_;
   const auto &iter = param.tablet_iter_;
-  const ObTablet *tablet = iter.get_tablet();
-  if (tablet == nullptr || !param.pin_tables_ || param.frozen_version_ != -1
-      || !can_use_transaction_coverage(param.sample_info_) || iter.get_fork_infos() != nullptr
-      || access_param_->iter_param_.is_mds_query_) {
-    return {};
-  }
-  if (tablet->get_tablet_meta().tablet_id_ != access_param_->iter_param_.tablet_id_) {
-    return {};
-  }
-  // Certify the view with the same truncate semantics used by the row merge.
-  // Other callers, including raw block sampling, use the default unfiltered proof.
-  const auto *truncate_filter = access_ctx_->get_truncate_part_filter();
-  const bool applies_truncate_filter = access_param_->iter_param_.need_truncate_filter()
-      && truncate_filter != nullptr && truncate_filter->is_valid_filter();
-  const bool incremental_sample = param.sample_info_.scope_ == SampleInfo::SAMPLE_INCR_DATA;
-  TransactionRowCoverage coverage;
-  if (!incremental_sample) {
-    coverage = tablet->certify_transaction_read_tables(tables_, applies_truncate_filter);
-  }
-  if (incremental_sample || (!coverage.is_valid() && iter.table_iter()->count() > tables_.count()
-      && tablet->get_tablet_meta().has_readable_transaction_row_coverage(applies_truncate_filter))) {
-    // A sampling restriction or an empty SSTable can remove a source from the
-    // row iterator while its publication evidence still applies to this view.
-    ObTabletTableIterator complete;
-    ObSEArray<ObITable *, 8> sources;
-    if (complete.set_tablet_handle(*iter.get_tablet_handle_ptr()) == OB_SUCCESS
-        && complete.get_read_tables_from_tablet(generate_read_tables_version(), false, false, sources) == OB_SUCCESS
-        && complete.get_fork_infos() == nullptr) {
-      coverage = tablet->certify_transaction_read_tables(sources, applies_truncate_filter);
+  const auto &iter_param = access_param_->iter_param_;
+  const auto *tablet = iter.get_tablet();
+  TransactionRowCoverage proof;
+  if (tablet != nullptr && param.pin_tables_ && param.frozen_version_ == -1
+      && can_use_transaction_coverage(param.sample_info_) && !iter_param.is_mds_query_) {
+    const auto *truncate_filter = access_ctx_->get_truncate_part_filter();
+    const bool applies_truncate_filter = iter_param.need_truncate_filter()
+        && truncate_filter != nullptr && truncate_filter->is_valid_filter();
+    const bool incremental_sample = param.sample_info_.scope_ == SampleInfo::SAMPLE_INCR_DATA;
+    if (!incremental_sample) {
+      proof = iter.certify_transaction_rows(tables_, applies_truncate_filter);
+    }
+    // Incremental sampling and empty tables can omit publication evidence
+    // from the row iterator without discarding it from the pinned root.
+    if (incremental_sample || (!proof.is_valid() && iter.table_iter()->count() > tables_.count()
+        && tablet->get_tablet_meta().has_readable_transaction_row_coverage(applies_truncate_filter))) {
+      proof = iter.certify_complete_transaction_rows(generate_read_tables_version(), applies_truncate_filter);
     }
   }
-  return {coverage.from_version_, coverage.through_version_, coverage.replay_lsn_};
+  return read.open(view, iter_param.tablet_id_, iter, proof);
+}
+
+int ObMultipleMerge::check_local_physical_range(const ObDatumRange &range) const
+{
+  const auto *read = local_physical_read();
+  if (read == nullptr) {
+    return OB_SUCCESS;
+  }
+  int ret = OB_SUCCESS;
+  ObSqlString lower_key;
+  ObSqlString upper_key;
+  data_plane::LocalScanBound lower;
+  data_plane::LocalScanBound upper;
+  const auto &read_info = get_table_param_->tablet_iter_.get_tablet()->get_rowkey_read_info();
+  if (!range.get_start_key().is_min_rowkey()) {
+    if (OB_FAIL(TransactionRowBatch::encode_key(range.get_start_key(), read_info, lower_key))) {
+      return ret;
+    }
+    lower = {std::string_view(lower_key.ptr(), lower_key.length()), range.is_left_closed()};
+  }
+  if (!range.get_end_key().is_max_rowkey()) {
+    if (OB_FAIL(TransactionRowBatch::encode_key(range.get_end_key(), read_info, upper_key))) {
+      return ret;
+    }
+    upper = {std::string_view(upper_key.ptr(), upper_key.length()), range.is_right_closed()};
+  }
+  return read->check_physical_scan(lower, upper);
 }
 
 int ObMultipleMerge::select_local_point_change(const data_plane::LocalPointChange &change,
@@ -1128,9 +1137,9 @@ void ObMultipleMerge::reset()
 
 void ObMultipleMerge::reuse()
 {
-  local_physical_read_.reset();
   local_row_allocator_.reset();
   reuse_iter_array();
+  local_physical_read_.reset();
   range_idx_delta_ = 0;
   unprojected_row_.row_flag_.reset();
   if (nullptr != block_row_store_) {
@@ -1285,7 +1294,7 @@ void ObMultipleMerge::reclaim_iter_array()
 
 int ObMultipleMerge::open(const data_plane::ILocalReadView *view,
                           const std::span<const ObDatumRange> physical_ranges,
-                          bool *needs_overlay)
+                          bool *needs_overlay, const bool allow_overlay)
 {
   int ret = OB_SUCCESS;
   if (OB_UNLIKELY(!inited_)) {
@@ -1304,34 +1313,20 @@ int ObMultipleMerge::open(const data_plane::ILocalReadView *view,
   }
   if (OB_SUCC(ret)) {
     access_ctx_->block_row_store_ = block_row_store_;
+    // Keep the previous generation pinned until the replacement is admitted.
+    TabletPhysicalRead previous_read(std::move(local_physical_read_));
     ObMultipleMerge::reuse();
-    if (view != nullptr && OB_FAIL(pin_local_read(*view))) {
+    if (view != nullptr && OB_FAIL(pin_local_read(*view, local_physical_read_))) {
     } else if (view != nullptr && needs_overlay != nullptr) {
-      ObSqlString lower_key;
-      ObSqlString upper_key;
-      const auto &read_info = get_table_param_->tablet_iter_.get_tablet()->get_rowkey_read_info();
-      for (const auto &range : physical_ranges) {
-        data_plane::LocalScanBound lower;
-        data_plane::LocalScanBound upper;
-        lower_key.reset();
-        upper_key.reset();
-        if (!range.get_start_key().is_min_rowkey()) {
-          if (OB_FAIL(TransactionRowBatch::encode_key(range.get_start_key(), read_info, lower_key))) {
+      if (allow_overlay || (ret = local_physical_read()->check_physical_scan()) == OB_NOT_SUPPORTED) {
+        ret = OB_SUCCESS;
+        for (const auto &range : physical_ranges) {
+          if (OB_FAIL(check_local_physical_range(range))) {
             break;
           }
-          lower = {std::string_view(lower_key.ptr(), lower_key.length()), range.is_left_closed()};
-        }
-        if (!range.get_end_key().is_max_rowkey()) {
-          if (OB_FAIL(TransactionRowBatch::encode_key(range.get_end_key(), read_info, upper_key))) {
-            break;
-          }
-          upper = {std::string_view(upper_key.ptr(), upper_key.length()), range.is_right_closed()};
-        }
-        if (OB_FAIL(local_physical_read_->check_physical_scan(lower, upper))) {
-          break;
         }
       }
-      if (ret == OB_NOT_SUPPORTED) {
+      if (ret == OB_NOT_SUPPORTED && allow_overlay) {
         *needs_overlay = true;
         access_param_->iter_param_.disable_blockscan();
         access_param_->iter_param_.disable_pd_filter();
@@ -1706,7 +1701,7 @@ int ObMultipleMerge::refresh_table_on_demand()
     ret = OB_NOT_INIT;
     STORAGE_LOG(WARN, "ObMultipleMerge has not been inited", K(ret));
   } else if (ScanState::NONE == scan_state_) {
-  } else if (get_table_param_->sample_info_.is_block_sample() ||
+  } else if (get_table_param_->pin_tables_ || get_table_param_->sample_info_.is_block_sample() ||
              get_table_param_->sample_info_.is_ddl_block_sample() ||
              (nullptr != block_row_store_ && !block_row_store_->can_refresh())) {
     // TODO : @yuanzhe refactor block sample for table refresh

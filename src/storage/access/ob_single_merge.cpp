@@ -37,11 +37,12 @@ ObSingleMerge::~ObSingleMerge()
 {
 }
 
-int ObSingleMerge::open(const ObDatumRowkey &rowkey)
+int ObSingleMerge::open(const ObDatumRowkey &rowkey,
+                       const data_plane::ILocalReadView *view)
 {
   local_change_ = {};
   int ret = OB_SUCCESS;
-  if (OB_FAIL(ObMultipleMerge::open())) {
+  if (OB_FAIL(ObMultipleMerge::open(view))) {
   } else if (OB_ISNULL(get_table_param_)) {
     ret = OB_NOT_INIT;
   } else {

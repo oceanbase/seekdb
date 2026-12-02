@@ -1479,6 +1479,8 @@ int ObVecIndexAsyncTask::optimize_vector_index(ObPluginVectorIndexAdaptor &adapt
   transaction::ObTxReadSnapshot snapshot;
   const int64_t timeout_us = ObTimeUtility::current_time() + ObInsertLobColumnHelper::LOB_TX_TIMEOUT;
   std::unique_ptr<data_plane::ILocalTransaction> local_tx;
+  data_plane::ILocalWritableTransaction *writable = nullptr;
+  data_plane::ILocalStatementWriter *writer = nullptr;
   transaction::ObTxParam param;
   param.access_mode_ = transaction::ObTxAccessMode::RW;
   param.isolation_ = transaction::ObTxIsolationLevel::RC;
@@ -1486,12 +1488,14 @@ int ObVecIndexAsyncTask::optimize_vector_index(ObPluginVectorIndexAdaptor &adapt
   if (OB_FAIL(data_plane::begin_local_transaction(param, false, timeout_us, 0, local_tx))) {
   } else if (!local_tx) {
     ret = OB_NOT_MASTER;
-  } else if (OB_FAIL(local_tx->begin_statement(snapshot))) {
+  } else if (OB_ISNULL(writable = local_tx->writable())) {
+    ret = OB_ERR_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION;
+  } else if (OB_FAIL(writable->begin_write_statement(snapshot, writer))) {
   }
   if (OB_FAIL(ret)) {
   } else if (FALSE_IT(ctx_->task_status_.target_scn_ = snapshot.version())) {
   } else if (OB_FAIL(process_data_for_index(adaptor, &snapshot))) {
-  } else if (OB_FAIL(refresh_snapshot_index_data(adaptor, snapshot, timeout_us, *local_tx))) {
+  } else if (OB_FAIL(refresh_snapshot_index_data(adaptor, snapshot, timeout_us, *writer))) {
   } else if (OB_FAIL(adaptor.renew_single_snap_index(adaptor.get_snap_index_type() == VIAT_HNSW_BQ))) {
   } else if (OB_FAIL(adaptor.init_vbitmap_scn_after_snapshot_build(snapshot.version()))) {
   }
@@ -1504,7 +1508,7 @@ int ObVecIndexAsyncTask::optimize_vector_index(ObPluginVectorIndexAdaptor &adapt
   int tmp_ret = OB_SUCCESS;
   if (local_tx) {
     if (OB_SUCC(ret)) {
-      ret = local_tx->end_statement(false);
+      ret = writable->finish_write_statement(false);
     }
     tmp_ret = local_tx->finish(ret != OB_SUCCESS);
     if (OB_SUCC(ret)) {
@@ -1519,7 +1523,7 @@ int ObVecIndexAsyncTask::optimize_vector_index(ObPluginVectorIndexAdaptor &adapt
 }
 
 int write_vector_tablet_rows(
-    data_plane::ILocalTransaction &tx,
+    data_plane::ILocalStatementWriter &tx,
     const data_plane::LocalWriteMode mode,
     const ObTabletID &tablet,
     const ObTableSchema &schema,
@@ -1603,7 +1607,7 @@ int write_vector_tablet_rows(
 
 int ObVecIndexAsyncTask::refresh_snapshot_index_data(
     ObPluginVectorIndexAdaptor &adaptor, const transaction::ObTxReadSnapshot &snapshot,
-    const int64_t timeout_us, data_plane::ILocalTransaction &local_tx)
+    const int64_t timeout_us, data_plane::ILocalStatementWriter &local_tx)
 {
   int ret = OB_SUCCESS;
   ObSchemaGetterGuard schema_guard;
@@ -1865,7 +1869,7 @@ int ObVecIndexAsyncTask::delete_tablet_data(
     ObTableScanIterator *table_scan_iter,
     ObSEArray<uint64_t, 4> &dml_column_ids,
     const ObTableSchema &table_schema,
-    data_plane::ILocalTransaction &local_tx,
+    data_plane::ILocalStatementWriter &local_tx,
     bool check_null_chunk)
 {
   int ret = OB_SUCCESS;
@@ -1915,7 +1919,7 @@ int ObVecIndexAsyncTask::delete_tablet_data(
 
 int ObVecIndexAsyncTask::delete_incr_table_data(
     ObPluginVectorIndexAdaptor &adaptor, const transaction::ObTxReadSnapshot &snapshot,
-    const int64_t timeout_us, data_plane::ILocalTransaction &local_tx)
+    const int64_t timeout_us, data_plane::ILocalStatementWriter &local_tx)
 {
   int ret = OB_SUCCESS;
   // You can consider using inner SQL to delete data.

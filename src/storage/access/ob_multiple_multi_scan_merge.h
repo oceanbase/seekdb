@@ -32,7 +32,7 @@ public:
 public:
   int open(const common::ObIArray<blocksstable::ObDatumRange> &ranges,
            const data_plane::ILocalReadView *local_view = nullptr,
-                                  bool check_physical_coverage = false);
+                                  bool check_physical_coverage = false, bool allow_overlay = true);
   virtual void reset();
 protected:
   virtual int calc_scan_range() override;

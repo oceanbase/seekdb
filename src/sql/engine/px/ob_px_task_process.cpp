@@ -329,7 +329,7 @@ int ObPxTaskProcess::do_process()
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(check_inner_stat())) {
   } else if (auto *launch = arg_.sqc_handler_->get_local_launch();
-             launch != nullptr && launch->is_writer() && OB_FAIL(launch->open_writer(writer))) {
+             launch != nullptr && OB_FAIL(launch->open_task_writer(writer))) {
   } else {
     if (writer) {
       DAS_CTX(*arg_.exec_ctx_).set_local_writer(writer.get());

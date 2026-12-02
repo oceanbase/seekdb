@@ -22,7 +22,7 @@ use wal::{Cursor, EntryPosition, Next, ReadRetention, Stream};
 
 use crate::{
     log::{self, Decoded},
-    txn::{insert_range, range_contains},
+    txn::{Decision, insert_range, range_contains},
     Dml, Engine, Error, Mutation, Result, RowData, Snapshot, Statement, StorageEffect, TabletId,
     Transaction, TxId,
 };
@@ -754,7 +754,7 @@ impl ChangeStream {
         };
         match log::decode(self.cursor.payload())?.2 {
             Decoded::CommitEffects(effects) => Ok(effects),
-            Decoded::Commit => Ok(Vec::new()),
+            Decoded::Decision(Decision::Commit) => Ok(Vec::new()),
             _ => Err(Error::InvalidLog),
         }
     }
@@ -848,6 +848,13 @@ impl ChangeStream {
         Ok(())
     }
 
+    /// Exclusive end of the scanned prefix that needs no further delivery.
+    /// This position alone does not authorize WAL reclamation.
+    pub fn completed_end_lsn(&self) -> Result<u64> {
+        self.check_running()?;
+        Ok(self.delivery_boundary(0, self.delivery.as_ref()))
+    }
+
     /// Proposed resume position through the last acknowledged delivery.
     /// Any dispatched or current delivery is returned again after reopening.
     pub fn checkpoint(&self) -> Result<ChangeCheckpoint> {
@@ -877,6 +884,15 @@ impl ChangeStream {
         self.retain_checkpoint(checkpoint)
     }
 
+    fn delivery_boundary(&self, acknowledged: usize, delivery: Option<&Delivery>) -> u64 {
+        self.dispatched
+            .get(acknowledged)
+            .map(|dispatch| dispatch.commit.lsn)
+            .or_else(|| delivery.map(|delivery| delivery.event().lsn()))
+            .unwrap_or(self.scanned_through_lsn)
+            .max(self.resume.delivered_through_lsn)
+    }
+
     fn resume_position(&self, acknowledged: usize, delivery: Option<&Delivery>) -> ChangeCheckpoint {
         let mut outstanding = self
             .dispatched
@@ -885,9 +901,7 @@ impl ChangeStream {
             .map(|dispatch| (ChangeEvent::Commit(dispatch.commit), dispatch.first_lsn, dispatch.catalog_before))
             .chain(delivery.map(|delivery| (delivery.event(), delivery.first_lsn(), self.catalog_before_delivery)));
         let first = outstanding.next();
-        let delivered_through_lsn = first
-            .map_or(self.scanned_through_lsn, |(event, _, _)| event.lsn())
-            .max(self.resume.delivered_through_lsn);
+        let delivered_through_lsn = self.delivery_boundary(acknowledged, delivery);
         let replay_lsn = self
             .pending
             .first_records
@@ -968,7 +982,7 @@ fn record(
         return Err(Error::InvalidLog);
     }
     tx.part = part;
-    if tx.partial_redo.is_some() && !matches!(event, Decoded::RedoChunk(_) | Decoded::Abort) {
+    if tx.partial_redo.is_some() && !matches!(event, Decoded::RedoChunk(_) | Decoded::Decision(Decision::Abort)) {
         return Err(Error::InvalidLog);
     }
     match event {
@@ -1012,15 +1026,15 @@ fn record(
                 insert_range(&mut tx.undo, range.after, range.through);
             }
         }
-        Decoded::Intent if !tx.intent => tx.intent = true,
-        Decoded::Abort if !tx.intent => {
+        Decoded::Decision(Decision::Intent) if !tx.intent => tx.intent = true,
+        Decoded::Decision(Decision::Abort) if !tx.intent => {
             let first_lsn = tx.first_lsn;
             pending.remove(id);
             if !historical {
                 return Ok(RecordedCommit::Discarded(first_lsn));
             }
         }
-        Decoded::Commit | Decoded::CommitEffects(_) => {
+        Decoded::Decision(Decision::Commit) | Decoded::CommitEffects(_) => {
             let has_effects = matches!(event, Decoded::CommitEffects(_));
             if has_effects && tx.intent {
                 return Err(Error::InvalidLog);

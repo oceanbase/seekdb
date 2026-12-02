@@ -38,6 +38,7 @@ public:
   TransactionEffectSource(const transaction::transaction_rs::RecoveryHandle &recovery, uint64_t lsn)
     : recovery_(&recovery), lsn_(lsn) {}
 
+  int install_all(const share::SCN &scn) const;
   int source_version(uint64_t &version) const;
   ::rust::Box<transaction::transaction_rs::FrozenTabletHandle> freeze(
       uint64_t tablet, uint64_t lower, uint64_t through) const;
@@ -48,10 +49,6 @@ private:
   uint64_t lsn_ = 0;
 };
 
-int install_transaction_effect(transaction::transaction_rs::StorageEffectKind kind,
-                               ::rust::Slice<const uint8_t> payload, const share::SCN &scn,
-                               const TransactionEffectSource &source);
-
 class TransactionEngineLease
 {
 public:
@@ -59,6 +56,7 @@ public:
   {
     return engine_ ? engine_->operator->() : nullptr;
   }
+  transaction::transaction_rs::Code commit(const transaction::transaction_rs::TransactionHandle &tx) const;
   void reset() { engine_.reset(); }
 
 private:

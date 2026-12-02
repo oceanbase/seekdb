@@ -232,6 +232,7 @@ struct NativeChangeCheckpoint
 struct AsyncIndexDestination
 {
   std::unique_ptr<data_plane::IChangeStreamTransaction> transaction_;
+  data_plane::ILocalStatementWriter *writer_ = nullptr;
   transaction::ObTxReadSnapshot snapshot_;
   std::shared_ptr<const NativeChangeCheckpoint> checkpoint_;
   int64_t deadline_us_ = 0;

@@ -90,7 +90,7 @@ int TransactionEffectSource::source_version(uint64_t &version) const
                             : recovery_->freeze_effect_source(lsn_, tablet, lower, through);
 }
 
-int install_transaction_effect(const native_tx::StorageEffectKind kind,
+static int install_transaction_effect(const native_tx::StorageEffectKind kind,
                                const ::rust::Slice<const uint8_t> payload, const share::SCN &scn,
                                const TransactionEffectSource &source)
 {
@@ -123,6 +123,47 @@ int install_transaction_effect(const native_tx::StorageEffectKind kind,
     default:
       return OB_CHECKSUM_ERROR;
   }
+}
+
+int TransactionEffectSource::install_all(const share::SCN &scn) const
+{
+  const size_t count = commit_ != nullptr ? commit_->effect_count() : recovery_->effect_count(lsn_);
+  // Replay may be called with a later LSN while an earlier installation is pending.
+  if (count == 0) {
+    return OB_EAGAIN;
+  }
+  for (size_t i = 0; i < count; ++i) {
+    const auto kind = commit_ != nullptr ? commit_->effect_kind(i) : recovery_->effect_kind(lsn_, i);
+    const auto payload = commit_ != nullptr ? commit_->effect_payload(i) : recovery_->effect_payload(lsn_, i);
+    const int ret = install_transaction_effect(kind, payload, scn, *this);
+    if (ret != OB_SUCCESS) {
+      LOG_WARN("failed to install durable transaction effect", K(ret), K(scn), K(kind), K(i));
+      return ret;
+    }
+  }
+  return OB_SUCCESS;
+}
+
+native_tx::Code TransactionEngineLease::commit(const native_tx::TransactionHandle &tx) const
+{
+  auto receipt = get()->commit_with_storage(tx);
+  if (receipt->status() != native_tx::Code::Ok || receipt->effect_count() == 0) {
+    return receipt->status();
+  }
+  share::SCN scn;
+  int ret = OB_SUCCESS;
+  if (OB_FAIL(scn.convert_for_logservice(receipt->version()))
+      || OB_FAIL(TransactionEffectSource(*receipt).install_all(scn))) {
+    LOG_ERROR("durable transaction requires recovery", K(ret), K(scn));
+    // Dropping the unpublished receipt fences the engine before returning to SQL.
+    return native_tx::Code::CommitUnknown;
+  }
+  const auto code = native_tx::publish_storage_commit(std::move(receipt));
+  if (code != native_tx::Code::Ok) {
+    LOG_ERROR("failed to publish installed transaction", K(code), K(scn));
+    return native_tx::Code::CommitUnknown;
+  }
+  return code;
 }
 
 static int validate_transaction_checkpoint_roots(ObLS &ls, native_tx::RecoveryHandle &recovery)
@@ -246,18 +287,7 @@ int RustTransactionRuntime::replay(const void *buffer, const int64_t nbytes,
   if (code != native_tx::Code::ApplyPending) {
     return replay_error(code);
   }
-  int ret = OB_SUCCESS;
-  const size_t count = recovery.effect_count(lsn.val_);
-  if (count == 0) {
-    ret = OB_EAGAIN;
-  }
-  const TransactionEffectSource source(recovery, lsn.val_);
-  for (size_t i = 0; OB_SUCC(ret) && i < count; ++i) {
-    const auto kind = recovery.effect_kind(lsn.val_, i);
-    if (OB_FAIL(install_transaction_effect(kind, recovery.effect_payload(lsn.val_, i), scn, source))) {
-      LOG_WARN("failed to install a durable transaction effect", K(ret), K(lsn), K(scn), K(kind), K(i));
-    }
-  }
+  int ret = TransactionEffectSource(recovery, lsn.val_).install_all(scn);
   if (OB_SUCC(ret)) {
     ret = replay_error(recovery.acknowledge_effect_commit(lsn.val_));
   }
