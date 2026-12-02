@@ -63,6 +63,8 @@ pub struct CompileOptions {
     pub pad_char_to_full_length: bool,
     pub fractional_seconds_mode: FractionalSecondsMode,
     pub date_representation: DateRepresentation,
+    pub system_variable_exists: fn(&[u8]) -> bool,
+    pub in_trigger: bool,
 }
 
 pub struct Parameter<'a> {
@@ -96,6 +98,7 @@ pub enum CompileError {
     DuplicateLabel,
     UnknownTarget(Vec<u8>),
     UnknownSource(Vec<u8>),
+    RestrictedAutocommit,
     ReturnOutsideFunction,
     NestedRoutineDefinition,
     DuplicateCondition(Vec<u8>),
@@ -625,7 +628,7 @@ enum Statement<'a> {
 }
 
 enum Assignment<'a> {
-    Local { name: &'a [u8], value: Input<'a> },
+    Unqualified { name: &'a [u8], value: Option<Input<'a>> },
     Setting { name: &'a [u8], scope: SettingScope, value: Option<Input<'a>> },
 }
 
@@ -633,13 +636,17 @@ impl<'a> Assignment<'a> {
     fn decode(assignment: &'a Node) -> Option<Self> {
         let target = assignment_target(assignment);
         let value = assignment_value(assignment);
+        let value = match value.kind() {
+            NodeKind::Default if target.kind() != NodeKind::UserVariable => None,
+            _ => Some(Input::decode(value)?),
+        };
         let scope = match target.kind() {
             NodeKind::UserVariable => SettingScope::User,
             NodeKind::SystemVariable if setting_scope(assignment) == sql_parser::VariableScope::Global => {
                 SettingScope::Global
             }
             NodeKind::SystemVariable => SettingScope::Session,
-            _ => return Some(Self::Local { name: identifier(target)?, value: Input::decode(value)? }),
+            _ => return Some(Self::Unqualified { name: identifier(target)?, value }),
         };
         let name = variable_name(target).as_bytes();
         if name.is_empty() || !name.iter().all(|byte| byte.is_ascii_alphanumeric()
@@ -648,10 +655,6 @@ impl<'a> Assignment<'a> {
         {
             return None;
         }
-        let value = match value.kind() {
-            NodeKind::Default if scope != SettingScope::User => None,
-            _ => Some(Input::decode(value)?),
-        };
         Some(Self::Setting { name, scope, value })
     }
 }
@@ -3203,11 +3206,14 @@ impl<'a> Binder<'a> {
                     let compound = assignments.len() > 1;
                     for assignment in assignments {
                         match assignment {
-                            Assignment::Local { name, value } => {
-                                let target = self.lookup(name)
-                                    .ok_or_else(|| CompileError::UnknownTarget(name.to_vec()))?;
-                                let expression = self.bind_assignment(&value, target.ty)?;
-                                self.instructions.push(Instruction::Assign { slot: target.slot, expression });
+                            Assignment::Unqualified { name, value } => {
+                                if let Some(target) = self.lookup(name) {
+                                    let value = value.as_ref().ok_or(CompileError::Unsupported)?;
+                                    let expression = self.bind_assignment(value, target.ty)?;
+                                    self.instructions.push(Instruction::Assign { slot: target.slot, expression });
+                                } else {
+                                    self.bind_setting(name, SettingScope::Session, value.as_ref())?;
+                                }
                             }
                             Assignment::Setting { name, scope, value } => {
                                 self.bind_setting(name, scope, value.as_ref())?;
@@ -3321,6 +3327,14 @@ impl<'a> Binder<'a> {
     }
 
     fn bind_setting(&mut self, name: &[u8], scope: SettingScope, value: Option<&Input<'a>>) -> Result<(), CompileError> {
+        if scope != SettingScope::User {
+            if !(self.options.system_variable_exists)(name) {
+                return Err(CompileError::UnknownTarget(name.to_vec()));
+            }
+            if name.eq_ignore_ascii_case(b"autocommit") && (self.return_type.is_some() || self.options.in_trigger) {
+                return Err(CompileError::RestrictedAutocommit);
+            }
+        }
         let (bindings, inputs) = match value {
             None => (Box::default(), Vec::new()),
             Some(Input::Literal(Value::Decimal(value))) => {

@@ -29,12 +29,14 @@ use std::sync::Arc;
 mod ffi {
     unsafe extern "C++" {
         include!("rust/sql_parser.h");
+        include!("rust/pl-runtime/include/pl_runtime_system_variables.h");
         include!("rust/pl-runtime/include/pl_runtime_time_zone.h");
         #[namespace = "oceanbase::sql::peg"]
         #[cxx_name = "Node"]
         type SyntaxNode = sql_parser::Node;
         #[namespace = "oceanbase::common"]
         type ObTimeZoneInfo;
+        fn system_variable_exists(name: &[u8]) -> bool;
         fn time_zone_offset(zone: &ObTimeZoneInfo, seconds: i64, from_utc: bool, offset: &mut i32) -> TimeZoneLookup;
     }
 
@@ -55,6 +57,7 @@ mod ffi {
         pad_char_to_full_length: bool,
         truncate_fractional_seconds: bool,
         calendar_dates: bool,
+        in_trigger: bool,
     }
 
     struct RoutineParameter {
@@ -80,6 +83,7 @@ mod ffi {
         DuplicateLabel,
         UnknownTarget,
         UnknownSource,
+        RestrictedAutocommit,
         ReturnOutsideFunction,
         NestedRoutineDefinition,
         DuplicateCondition,
@@ -1184,6 +1188,8 @@ fn compile_body(
         } else {
             sql_scalar::DateRepresentation::Epoch
         },
+        system_variable_exists: ffi::system_variable_exists,
+        in_trigger: options.in_trigger,
     };
     result.status = match compile_routine(syntax, source, &parameters, return_type, options) {
         Ok(None) | Err(CompileError::Unsupported) => BodyStatus::Unsupported,
@@ -1297,6 +1303,7 @@ fn compile_body(
             result.name = name;
             BodyStatus::UnknownSource
         }
+        Err(CompileError::RestrictedAutocommit) => BodyStatus::RestrictedAutocommit,
         Err(CompileError::InvalidProgram) => BodyStatus::InvalidProgram,
         Err(CompileError::ReturnOutsideFunction) => BodyStatus::ReturnOutsideFunction,
         Err(CompileError::NestedRoutineDefinition) => BodyStatus::NestedRoutineDefinition,
