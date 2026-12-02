@@ -51,10 +51,6 @@ void *ObMallocAllocator::alloc(const int64_t size,
 
 void *ObMallocAllocator::alloc_align(const int64_t size, const int64_t align)
 {
-  if (size <= 0 || static_cast<uint64_t>(size) > SIZE_MAX
-      || !is_valid_alloc_alignment(align) || static_cast<uint64_t>(align) > SIZE_MAX) {
-    return nullptr;
-  }
   const size_t alignment = std::max(static_cast<size_t>(align), sizeof(void *));
 #if defined(OB_HAVE_BUNDLED_JEMALLOC) && !defined(OB_USE_ASAN)
   return jemalloc_memalign(alignment, static_cast<size_t>(size));
