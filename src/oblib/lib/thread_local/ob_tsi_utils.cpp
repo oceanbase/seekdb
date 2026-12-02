@@ -25,85 +25,20 @@ namespace common
 volatile int64_t max_itid = INVALID_ITID;
 volatile int64_t max_used_itid = INVALID_ITID;
 
-// This class defines a class which is used to free thread local itid
-// when thread exits.
-class FreeItid {
-#ifdef _WIN32
-  static DWORD the_key;
+struct ItidGuard
+{
 public:
-  static void WINAPI free_itid_cb(void *arg)
+  ItidGuard() : itid_(INVALID_ITID) {}
+  ~ItidGuard()
   {
-    int64_t itid_plus_1 = reinterpret_cast<int64_t>(arg);
-    if (itid_plus_1 != INVALID_ITID) {
-      free_itid(itid_plus_1-1);
+    if (INVALID_ITID != itid_) {
+      free_itid(itid_);
     }
   }
-  FreeItid() {
-    the_key = FlsAlloc(&FreeItid::free_itid_cb);
-    ret_ = (FLS_OUT_OF_INDEXES == the_key) ? OB_ERR_SYS : OB_SUCCESS;
-  }
-  ~FreeItid()
-  {
-    if (OB_SUCCESS == ret_) {
-      (void)FlsFree(the_key);
-    }
-  }
-  int set_itid(int64_t itid) {
-    int ret = ret_;
-    if (OB_SUCC(ret)) {
-      if (itid != INVALID_ITID) {
-        (void)FlsSetValue(the_key, (void*)(itid+1));
-      } else {
-        (void)FlsSetValue(the_key, (void*)(INVALID_ITID));
-      }
-    }
-    return ret;
-  }
-#else
-  static pthread_key_t the_key;
-public:
-  FreeItid() {
-    int ret = pthread_key_create(&the_key, [](void *arg) {
-      int64_t itid_plus_1 = reinterpret_cast<int64_t>(arg);
-      if (itid_plus_1 != INVALID_ITID) {
-        free_itid(itid_plus_1-1);
-      }
-    });
-    if (ret != 0) {
-      ret_ = OB_ERR_SYS;
-    } else {
-      ret_ = OB_SUCCESS;
-    }
-  }
-  ~FreeItid()
-  {
-    if (OB_SUCCESS == ret_) {
-      pthread_key_delete(the_key);
-    }
-  }
-  int set_itid(int64_t itid) {
-    int ret = ret_;
-    if (OB_SUCC(ret)) {
-      if (itid != INVALID_ITID) {
-        pthread_setspecific(the_key, (void*)(itid+1));
-      } else {
-        pthread_setspecific(the_key, (void*)(INVALID_ITID));
-      }
-    }
-    return ret;
-  }
-#endif
-  int ret_;
+  int64_t itid_;
 };
-#ifdef _WIN32
-DWORD FreeItid::the_key;
-#else
-pthread_key_t FreeItid::the_key;
-#endif
 
-// Construct early so ~FreeItid is registered with atexit before libc may
-// re-enter OB malloc hooks from nested __cxa_atexit during static init.
-static FreeItid g_free_itid __attribute__((init_priority(101)));
+static thread_local ItidGuard t_itid_guard;
 
 static bool itid_lock = 0;
 
@@ -143,11 +78,7 @@ int64_t alloc_itid()
 void defer_free_itid(int64_t &itid)
 {
   if (itid != INVALID_ITID) {
-    int ret = OB_SUCCESS;
-    if (OB_FAIL(g_free_itid.set_itid(itid))) {
-      free_itid(itid);
-      itid = INVALID_ITID;
-    }
+    t_itid_guard.itid_ = itid;
   }
 }
 
