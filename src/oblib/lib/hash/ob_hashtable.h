@@ -20,9 +20,6 @@
 #include <inttypes.h>
 #include <stdint.h>
 #include <stdio.h>
-#ifndef _WIN32
-#include <pthread.h>
-#endif
 #include <new>
 #include "lib/atomic/ob_atomic.h"
 #include "lib/hash/ob_hashutils.h"

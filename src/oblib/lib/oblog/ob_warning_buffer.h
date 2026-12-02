@@ -21,9 +21,6 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
-#ifndef _WIN32
-#include <pthread.h>
-#endif
 #include <new>
 
 #include "lib/oblog/ob_log.h"

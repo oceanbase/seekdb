@@ -19,9 +19,6 @@
 #include <stdlib.h>
 #include <stdint.h>
 #include <stdio.h>
-#ifndef _WIN32
-#include <pthread.h>
-#endif
 #include "lib/ob_define.h"
 #include "lib/stat/ob_latch_define.h"
 #include "lib/lock/ob_latch.h"

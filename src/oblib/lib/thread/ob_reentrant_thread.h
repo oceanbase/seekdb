@@ -17,9 +17,6 @@
 #ifndef OCEANBASE_SHARE_OB_REENTRANT_THREAD_H_
 #define OCEANBASE_SHARE_OB_REENTRANT_THREAD_H_
 
-#ifndef _WIN32
-#include <pthread.h>
-#endif
 #include "lib/container/ob_se_array.h"
 #include "lib/lock/ob_thread_cond.h"
 #include "lib/thread/thread_pool.h"
