@@ -49,3 +49,38 @@ SPATIAL KEY bad_spatial(p) GLOBAL
 ) PARTITION BY HASH(id) PARTITIONS 2;
 ERROR 0A000: spatial global index not supported
 DROP TABLE scope_binding;
+CREATE TABLE si_spatial (id INT PRIMARY KEY,g POINT NOT NULL, g2 POINT NOT NULL);
+CREATE SPATIAL INDEX si_sg ON si_spatial(g) GLOBAL;
+CREATE SPATIAL INDEX si_sl ON si_spatial(g2) LOCAL;
+INSERT INTO si_spatial VALUES(1,ST_GeomFromText('POINT(1 2)'),ST_GeomFromText('POINT(2 1)'));
+SHOW CREATE TABLE si_spatial;
+Table	Create Table
+si_spatial	CREATE TABLE `si_spatial` (
+  `id` int(11) NOT NULL,
+  `g` point NOT NULL,
+  `g2` point NOT NULL,
+  PRIMARY KEY (`id`),
+  SPATIAL KEY `si_sg` (`g`) BLOCK_SIZE 16384 GLOBAL,
+  SPATIAL KEY `si_sl` (`g2`) BLOCK_SIZE 16384 LOCAL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+SELECT id,ST_AsText(g),ST_AsText(g2) FROM si_spatial;
+id	ST_AsText(g)	ST_AsText(g2)
+1	POINT(1 2)	POINT(2 1)
+CREATE TABLE si_spatial_part (id INT PRIMARY KEY,g POINT NOT NULL) PARTITION BY HASH(id) PARTITIONS 2;
+CREATE SPATIAL INDEX si_sg ON si_spatial_part(g) GLOBAL;
+ERROR 0A000: spatial global index not supported
+CREATE SPATIAL INDEX si_sl ON si_spatial_part(g) LOCAL;
+SHOW CREATE TABLE si_spatial_part;
+Table	Create Table
+si_spatial_part	CREATE TABLE `si_spatial_part` (
+  `id` int(11) NOT NULL,
+  `g` point NOT NULL,
+  PRIMARY KEY (`id`),
+  SPATIAL KEY `si_sl` (`g`) BLOCK_SIZE 16384 LOCAL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ partition by hash(id)
+(partition `p0`,
+partition `p1`)
+CREATE TABLE il_bad_missing_fts (id INT PRIMARY KEY,content TEXT,FULLTEXT KEY ft(missing) GLOBAL);
+ERROR 42000: Key column 'missing' doesn't exist in table
+DROP TABLE si_spatial, si_spatial_part;

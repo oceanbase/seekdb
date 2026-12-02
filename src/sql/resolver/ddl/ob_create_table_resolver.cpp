@@ -1639,95 +1639,63 @@ int ObCreateTableResolver::get_table_schema_for_check(const ObTableSchema *&tabl
   return ret;
 }
 
-int ObCreateTableResolver::generate_index_arg(const command::CreationIndex &index,
-                                              bool process_heap_table_primary_key)
+int ObCreateTableResolver::generate_index_arg(const command::CreationIndex &index)
 {
   int ret = OB_SUCCESS;
+  auto form = command::IndexForm::Normal;
 
   if (OB_ISNULL(stmt_) || OB_ISNULL(session_info_)) {
     ret = OB_NOT_INIT;
     SQL_RESV_LOG(WARN, "variables are not inited.", K(ret), KP(stmt_));
   } else if (OB_FAIL(set_index_name())) {
   } else if (OB_FAIL(set_index_option_to_arg())) {
-  } else if(OB_FAIL(set_storing_column())) {
+  } else if (OB_FAIL(set_storing_column())) {
+  } else if (OB_FAIL(index_form(index_keyname_, form))) {
   } else {
-    using Form = command::IndexForm;
-    using Status = command::GlobalIndexStatus;
-    ObIndexType type = INDEX_TYPE_IS_NOT;
-    Form form = Form::Normal;
+    auto &stmt = static_cast<ObCreateTableStmt &>(*stmt_);
+    ObTableSchema &table_schema = stmt.get_create_table_arg().schema_;
+    const bool heap_organized = is_organization_set_to_heap();
+    bool has_heap_primary = false;
+    if (index.column_primary && heap_organized) {
+      const auto &args = stmt.get_index_arg_list();
+      for (int64_t i = 0; !has_heap_primary && i < args.count(); ++i) {
+        has_heap_primary = INDEX_TYPE_HEAP_ORGANIZED_TABLE_PRIMARY == args.at(i).index_type_;
+      }
+    }
     global_ = index.global;
-    ObCreateTableStmt *create_table_stmt = static_cast<ObCreateTableStmt*>(stmt_);
-    ObTableSchema &table_schema = create_table_stmt->get_create_table_arg().schema_;
-    switch (index_keyname_) {
-      case UNIQUE_KEY:
-        form = Form::Unique;
-        type = process_heap_table_primary_key ? INDEX_TYPE_HEAP_ORGANIZED_TABLE_PRIMARY
-            : (global_ ? INDEX_TYPE_UNIQUE_GLOBAL : INDEX_TYPE_UNIQUE_LOCAL);
+    const auto layout = command::bind_inline_index_layout(index, form, table_schema.is_partitioned_table(),
+        heap_organized, has_heap_primary);
+    using Status = command::InlineIndexLayoutStatus;
+    switch (layout.status) {
+      case Status::Allowed:
+        index_arg_.index_type_ = index_storage_type(layout.storage);
+        index_arg_.index_option_.index_status_ = INDEX_STATUS_AVAILABLE;
+        index_arg_.index_option_.index_attributes_set_ = index_attributes_set_;
+        index_arg_.sql_mode_ = session_info_->get_sql_mode();
+        index_arg_.is_index_scope_specified_ = index.scope_specified;
         break;
-      case NORMAL_KEY:
-        type = global_ ? INDEX_TYPE_NORMAL_GLOBAL : INDEX_TYPE_NORMAL_LOCAL;
+      case Status::Fulltext:
+        ret = OB_NOT_SUPPORTED;
+        LOG_USER_ERROR(OB_NOT_SUPPORTED, "global fulltext index is");
         break;
-      case SPATIAL_KEY:
-        form = Form::Spatial;
-        type = global_ ? INDEX_TYPE_SPATIAL_GLOBAL : INDEX_TYPE_SPATIAL_LOCAL;
+      case Status::SpatialOnPartitionedTable:
+        ret = OB_NOT_SUPPORTED;
+        LOG_USER_ERROR(OB_NOT_SUPPORTED, "spatial global index");
         break;
-      case VEC_KEY:
-        form = Form::Vector;
-        type = INDEX_TYPE_VEC_DELTA_BUFFER_LOCAL;
+      case Status::Multivalue:
+      case Status::Vector:
+        ret = OB_NOT_SUPPORTED;
         break;
-      case FTS_KEY:
-        form = Form::Fulltext;
-        type = INDEX_TYPE_FTS_INDEX_LOCAL;
-        break;
-      case MULTI_KEY:
-        form = Form::Multivalue;
-        type = INDEX_TYPE_NORMAL_MULTIVALUE_LOCAL;
-        break;
-      case MULTI_UNIQUE_KEY:
-        form = Form::UniqueMultivalue;
-        type = INDEX_TYPE_UNIQUE_MULTIVALUE_LOCAL;
-        break;
-      default:
+      case Status::InvalidForm:
         ret = OB_ERR_UNEXPECTED;
         break;
     }
-    if (OB_SUCC(ret) && global_) {
-      switch (command::validate_global_index(form, table_schema.is_partitioned_table())) {
-        case Status::Allowed:
-          break;
-        case Status::Fulltext:
-          ret = OB_NOT_SUPPORTED;
-          LOG_USER_ERROR(OB_NOT_SUPPORTED, "global fulltext index is");
-          break;
-        case Status::SpatialOnPartitionedTable:
-          ret = OB_NOT_SUPPORTED;
-          LOG_USER_ERROR(OB_NOT_SUPPORTED, "spatial global index");
-          break;
-        case Status::Multivalue:
-        case Status::Vector:
-          ret = OB_NOT_SUPPORTED;
-          break;
-        case Status::InvalidForm:
-          ret = OB_ERR_UNEXPECTED;
-          break;
-      }
-    }
-    if (OB_SUCC(ret)) {
-      index_arg_.index_type_ = type;
-      index_arg_.index_option_.index_status_ = INDEX_STATUS_AVAILABLE;
-      index_arg_.index_option_.index_attributes_set_ = index_attributes_set_;
-      index_arg_.sql_mode_ = session_info_->get_sql_mode();
-      index_arg_.is_index_scope_specified_ = index.scope_specified;
-    }
-    if (OB_FAIL(ret)) {
-      // skip
-    } else if (INDEX_TYPE_UNIQUE_GLOBAL == type
-               || INDEX_TYPE_NORMAL_GLOBAL == type) {
+    if (OB_SUCC(ret) && layout.build_global_schema) {
       ObArray<ObColumnSchemaV2 *> gen_columns;
       ObTableSchema &index_schema = index_arg_.index_schema_;
       index_schema.set_table_type(USER_INDEX);
       index_schema.set_index_type(index_arg_.index_type_);
-      
+
       bool check_data_schema = false;
       if (OB_FAIL(share::ObIndexBuilderUtil::adjust_expr_index_args(
               index_arg_, table_schema, *allocator_, gen_columns))) {
@@ -1822,7 +1790,6 @@ int ObCreateTableResolver::apply_index(const command::CreationIndex &index)
     ObCreateTableStmt *create_table_stmt = static_cast<ObCreateTableStmt*>(stmt_);
     ObTableSchema &tbl_schema = create_table_stmt->get_create_table_arg().schema_;
     int64_t vec_index_col_id = 0;
-    bool process_heap_table_primary_key = false;
     bool functional_index = false;
     if (index.declared) {
       const auto &columns = index.columns;
@@ -1992,15 +1959,6 @@ int ObCreateTableResolver::apply_index(const command::CreationIndex &index)
       }
 
     } else {
-      process_heap_table_primary_key = index.table_primary;
-      if (is_organization_set_to_heap() && index.column_primary) {
-        const auto &args = create_table_stmt->get_index_arg_list();
-        bool has_primary = false;
-        for (int64_t i = 0; i < args.count(); ++i) {
-          has_primary |= INDEX_TYPE_HEAP_ORGANIZED_TABLE_PRIMARY == args.at(i).index_type_;
-        }
-        process_heap_table_primary_key = !has_primary;
-      }
       OZ(apply_implicit_index_columns(index.implicit_columns, tbl_schema, first_column_name));
     }
 
@@ -2013,7 +1971,7 @@ int ObCreateTableResolver::apply_index(const command::CreationIndex &index)
       } else if (index.local_with_partition) {
         ret = OB_NOT_SUPPORTED;
         LOG_USER_ERROR(OB_NOT_SUPPORTED, "specify partition option of local index");
-      } else if (OB_FAIL(generate_index_arg(index, process_heap_table_primary_key))) {
+      } else if (OB_FAIL(generate_index_arg(index))) {
       } else {
         if (has_index_using_type_) {
           index_arg_.index_using_type_ = index_using_type_;

@@ -31,3 +31,17 @@ CREATE TABLE scope_bad_spatial (
   SPATIAL KEY bad_spatial(p) GLOBAL
 ) PARTITION BY HASH(id) PARTITIONS 2;
 DROP TABLE scope_binding;
+CREATE TABLE si_spatial (id INT PRIMARY KEY,g POINT NOT NULL, g2 POINT NOT NULL);
+CREATE SPATIAL INDEX si_sg ON si_spatial(g) GLOBAL;
+CREATE SPATIAL INDEX si_sl ON si_spatial(g2) LOCAL;
+INSERT INTO si_spatial VALUES(1,ST_GeomFromText('POINT(1 2)'),ST_GeomFromText('POINT(2 1)'));
+SHOW CREATE TABLE si_spatial;
+SELECT id,ST_AsText(g),ST_AsText(g2) FROM si_spatial;
+CREATE TABLE si_spatial_part (id INT PRIMARY KEY,g POINT NOT NULL) PARTITION BY HASH(id) PARTITIONS 2;
+--error 1235
+CREATE SPATIAL INDEX si_sg ON si_spatial_part(g) GLOBAL;
+CREATE SPATIAL INDEX si_sl ON si_spatial_part(g) LOCAL;
+SHOW CREATE TABLE si_spatial_part;
+--error 1072
+CREATE TABLE il_bad_missing_fts (id INT PRIMARY KEY,content TEXT,FULLTEXT KEY ft(missing) GLOBAL);
+DROP TABLE si_spatial, si_spatial_part;

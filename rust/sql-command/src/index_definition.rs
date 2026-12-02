@@ -64,14 +64,77 @@ pub enum GlobalIndexError {
     SpatialOnPartitionedTable,
 }
 
-pub fn validate_global_index(flavor: IndexFlavor, table_partitioned: bool) -> Result<(), GlobalIndexError> {
-    match flavor {
-        IndexFlavor::Fulltext => Err(GlobalIndexError::Fulltext),
-        IndexFlavor::Multivalue | IndexFlavor::UniqueMultivalue => Err(GlobalIndexError::Multivalue),
-        IndexFlavor::Vector => Err(GlobalIndexError::Vector),
-        IndexFlavor::Spatial if table_partitioned => Err(GlobalIndexError::SpatialOnPartitionedTable),
-        _ => Ok(()),
+#[derive(Clone, Copy)]
+pub enum IndexStorage {
+    NormalLocal,
+    NormalGlobal,
+    UniqueLocal,
+    UniqueGlobal,
+    HeapPrimary,
+    SpatialLocal,
+    SpatialGlobal,
+    FulltextLocal,
+    VectorLocal,
+    MultivalueLocal,
+    UniqueMultivalueLocal,
+}
+
+impl IndexStorage {
+    fn bind(
+        flavor: IndexFlavor,
+        global: bool,
+        table_partitioned: bool,
+        heap_primary: bool,
+    ) -> Result<Self, GlobalIndexError> {
+        use IndexFlavor as Flavor;
+        match (flavor, global) {
+            (Flavor::Normal, false) => Ok(Self::NormalLocal),
+            (Flavor::Normal, true) => Ok(Self::NormalGlobal),
+            (Flavor::Unique, _) if heap_primary => Ok(Self::HeapPrimary),
+            (Flavor::Unique, false) => Ok(Self::UniqueLocal),
+            (Flavor::Unique, true) => Ok(Self::UniqueGlobal),
+            (Flavor::Spatial, false) => Ok(Self::SpatialLocal),
+            (Flavor::Spatial, true) if table_partitioned => Err(GlobalIndexError::SpatialOnPartitionedTable),
+            (Flavor::Spatial, true) => Ok(Self::SpatialGlobal),
+            (Flavor::Fulltext, false) => Ok(Self::FulltextLocal),
+            (Flavor::Fulltext, true) => Err(GlobalIndexError::Fulltext),
+            (Flavor::Vector, false) => Ok(Self::VectorLocal),
+            (Flavor::Vector, true) => Err(GlobalIndexError::Vector),
+            (Flavor::Multivalue, false) => Ok(Self::MultivalueLocal),
+            (Flavor::UniqueMultivalue, false) => Ok(Self::UniqueMultivalueLocal),
+            (Flavor::Multivalue | Flavor::UniqueMultivalue, true) => Err(GlobalIndexError::Multivalue),
+        }
     }
+
+    pub fn needs_inline_global_schema(self) -> bool {
+        matches!(self, Self::NormalGlobal | Self::UniqueGlobal)
+    }
+}
+
+pub enum InlinePrimaryKey {
+    None,
+    Table,
+    Column {
+        heap_organized: bool,
+        has_heap_primary: bool,
+    },
+}
+
+pub fn bind_inline_index(
+    flavor: IndexFlavor,
+    global: bool,
+    table_partitioned: bool,
+    primary: InlinePrimaryKey,
+) -> Result<IndexStorage, GlobalIndexError> {
+    let heap_primary = matches!(
+        primary,
+        InlinePrimaryKey::Table
+            | InlinePrimaryKey::Column {
+                heap_organized: true,
+                has_heap_primary: false,
+            }
+    );
+    IndexStorage::bind(flavor, global, table_partitioned, heap_primary)
 }
 
 pub struct TableIndexPlacement {
@@ -96,7 +159,7 @@ impl TableIndexPlacement {
 }
 
 pub struct IndexLayout {
-    pub flavor: IndexFlavor,
+    pub storage: IndexStorage,
     pub global: bool,
     pub explicit_placement: bool,
 }
@@ -152,16 +215,15 @@ pub fn bind_create_index<S: IndexDefinitionService>(
     let flavor = service.columns_and_options().map_err(Semantic)?;
     let placement = IndexPlacement::from_explicit_global(syntax.explicit_global());
     let global = placement.is_global(syntax.partition.is_some());
-    if global {
-        validate_global_index(flavor, target.partitioned).map_err(|error| match error {
+    let storage = IndexStorage::bind(flavor, global, target.partitioned, false)
+        .map_err(|error| match error {
             GlobalIndexError::Fulltext => GlobalFulltext,
             GlobalIndexError::Multivalue => GlobalMultivalue,
             GlobalIndexError::Vector => GlobalVector,
             GlobalIndexError::SpatialOnPartitionedTable => GlobalSpatialOnPartitionedTable,
         })?;
-    }
     let layout = IndexLayout {
-        flavor,
+        storage,
         global,
         explicit_placement: placement != IndexPlacement::Default,
     };
@@ -210,5 +272,40 @@ impl<'a> TableIndex<'a> {
                 Ok(Self::Column { name: name.as_text(), primary })
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn column_primary_uses_heap_storage_only_before_an_existing_heap_primary() {
+        let first = InlinePrimaryKey::Column { heap_organized: true, has_heap_primary: false };
+        let following = InlinePrimaryKey::Column { heap_organized: true, has_heap_primary: true };
+        assert!(matches!(
+            bind_inline_index(IndexFlavor::Unique, false, false, first),
+            Ok(IndexStorage::HeapPrimary)
+        ));
+        assert!(matches!(
+            bind_inline_index(IndexFlavor::Unique, false, false, following),
+            Ok(IndexStorage::UniqueLocal)
+        ));
+    }
+
+    #[test]
+    fn spatial_global_requires_an_unpartitioned_table() {
+        assert!(matches!(
+            IndexStorage::bind(IndexFlavor::Spatial, false, true, false),
+            Ok(IndexStorage::SpatialLocal)
+        ));
+        assert!(matches!(
+            IndexStorage::bind(IndexFlavor::Spatial, true, false, false),
+            Ok(IndexStorage::SpatialGlobal)
+        ));
+        assert!(matches!(
+            IndexStorage::bind(IndexFlavor::Spatial, true, true, false),
+            Err(GlobalIndexError::SpatialOnPartitionedTable)
+        ));
     }
 }
