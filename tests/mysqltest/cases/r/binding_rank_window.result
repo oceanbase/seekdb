@@ -1,0 +1,47 @@
+CREATE TABLE binding_rank (id INT PRIMARY KEY, grp INT, val INT);
+INSERT INTO binding_rank VALUES (1,1,10),(2,1,10),(3,1,20),(4,2,NULL),(5,2,30);
+SELECT id,ROW_NUMBER() OVER (PARTITION BY grp ORDER BY id DESC) AS rn,
+RANK() OVER (PARTITION BY grp ORDER BY val) AS rk,
+DENSE_RANK() OVER (PARTITION BY grp ORDER BY val) AS dr
+FROM binding_rank ORDER BY id;
+id	rn	rk	dr
+1	3	1	1
+2	2	1	1
+3	1	3	2
+4	2	1	1
+5	1	2	2
+SELECT grp,RANK() OVER (ORDER BY COUNT(*) DESC) AS rk
+FROM binding_rank GROUP BY grp ORDER BY grp;
+grp	rk
+1	1
+2	2
+SELECT r.rn FROM (
+SELECT ROW_NUMBER() OVER (ORDER BY id) AS rn FROM binding_rank
+) r WHERE r.rn=2;
+rn
+2
+SELECT id AS alias_id FROM binding_rank
+ORDER BY ROW_NUMBER() OVER (ORDER BY alias_id DESC);
+alias_id
+5
+4
+3
+2
+1
+SELECT ROW_NUMBER() OVER (ORDER BY 1) FROM binding_rank;
+ERROR HY000: Window '<unnamed window>': ORDER BY or PARTITION BY uses legacy position indication which is not supported use expression.
+SELECT RANK(1) OVER (ORDER BY id) FROM binding_rank;
+ERROR 42000: Incorrect parameter count in the call to native function 'RANK'
+SELECT ROW_NUMBER() OVER (ORDER BY missing) FROM binding_rank;
+ERROR 42S22: Unknown column 'missing' in 'field list'
+SELECT ROW_NUMBER() OVER () AS rn FROM binding_rank GROUP BY rn;
+ERROR HY000: Invalid use of window function
+SELECT ROW_NUMBER() OVER (ORDER BY id) AS rn FROM binding_rank GROUP BY 1;
+ERROR 42000: Can't group on 'rn'
+WITH RECURSIVE seq(n,r) AS (
+SELECT 1,1 UNION ALL SELECT n+1,ROW_NUMBER() OVER (ORDER BY n) FROM seq WHERE n<2
+) SELECT n,r FROM seq ORDER BY n;
+ERROR HY000: ORDER BY / LIMIT / SELECT DISTINCT / HAVING / WINDOW FUNCTION / GROUP BY in recursive query block of Common Table Expression not supported
+SELECT id FROM binding_rank WHERE ROW_NUMBER() OVER (ORDER BY id)>1;
+ERROR HY000: Window Function not allowed here
+DROP TABLE binding_rank;

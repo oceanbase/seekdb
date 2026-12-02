@@ -1,0 +1,30 @@
+CREATE TABLE binding_rank (id INT PRIMARY KEY, grp INT, val INT);
+INSERT INTO binding_rank VALUES (1,1,10),(2,1,10),(3,1,20),(4,2,NULL),(5,2,30);
+SELECT id,ROW_NUMBER() OVER (PARTITION BY grp ORDER BY id DESC) AS rn,
+       RANK() OVER (PARTITION BY grp ORDER BY val) AS rk,
+       DENSE_RANK() OVER (PARTITION BY grp ORDER BY val) AS dr
+FROM binding_rank ORDER BY id;
+SELECT grp,RANK() OVER (ORDER BY COUNT(*) DESC) AS rk
+FROM binding_rank GROUP BY grp ORDER BY grp;
+SELECT r.rn FROM (
+    SELECT ROW_NUMBER() OVER (ORDER BY id) AS rn FROM binding_rank
+) r WHERE r.rn=2;
+SELECT id AS alias_id FROM binding_rank
+ORDER BY ROW_NUMBER() OVER (ORDER BY alias_id DESC);
+--error 3592
+SELECT ROW_NUMBER() OVER (ORDER BY 1) FROM binding_rank;
+--error 1582
+SELECT RANK(1) OVER (ORDER BY id) FROM binding_rank;
+--error 1054
+SELECT ROW_NUMBER() OVER (ORDER BY missing) FROM binding_rank;
+--error 5561
+SELECT ROW_NUMBER() OVER () AS rn FROM binding_rank GROUP BY rn;
+--error 1056
+SELECT ROW_NUMBER() OVER (ORDER BY id) AS rn FROM binding_rank GROUP BY 1;
+--error 3575
+WITH RECURSIVE seq(n,r) AS (
+    SELECT 1,1 UNION ALL SELECT n+1,ROW_NUMBER() OVER (ORDER BY n) FROM seq WHERE n<2
+) SELECT n,r FROM seq ORDER BY n;
+--error 5338
+SELECT id FROM binding_rank WHERE ROW_NUMBER() OVER (ORDER BY id)>1;
+DROP TABLE binding_rank;

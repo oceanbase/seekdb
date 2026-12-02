@@ -101,9 +101,10 @@ impl<'sql> AggregateInput<'sql> {
         } else {
             location
         };
+        let inputs = Namespace { query_windows: false, ..*scope };
         let mut arguments = Vec::with_capacity(self.arguments.len());
         for argument in &self.arguments {
-            let Some(argument) = argument.bind(scope, context, argument_scope, parameters)? else {
+            let Some(argument) = argument.bind(&inputs, context, argument_scope, parameters)? else {
                 return Ok(None);
             };
             if matches!(argument, Expression::Row(_)) {
@@ -111,6 +112,9 @@ impl<'sql> AggregateInput<'sql> {
             }
             if argument.has_aggregate(scope) || argument.uses_query_scope(scope) {
                 return Ok(None);
+            }
+            if argument.has_window(scope) {
+                return Err(BindError::Window(crate::WindowError::InvalidPlacement));
             }
             arguments.push(argument);
         }

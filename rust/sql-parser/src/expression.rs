@@ -353,6 +353,16 @@ impl Node {
         let node = self.unparenthesized();
         (node.kind(), call_arguments(node), aggregate_quantifier(node))
     }
+
+    pub fn window_call(&self) -> Option<(&Node, WindowSpec<'_>)> {
+        let node = self.unparenthesized();
+        (node.kind == Kind::WindowFunction)
+            .then(|| (window_function(node), WindowSpec(window_definition(node))))
+    }
+
+    pub fn call_name(&self) -> &str {
+        call_name(self)
+    }
 }
 pub(crate) fn aggregate_order(aggregate: &Node) -> &[Node] {
     list(aggregate, Kind::Order)
@@ -574,6 +584,27 @@ pub(crate) fn named_argument_value(argument: &Node) -> &Node {
 
 pub(crate) fn window_function(expression: &Node) -> &Node {
     &expression.children[0]
+}
+
+#[derive(Clone, Copy)]
+pub struct WindowSpec<'a>(pub(crate) &'a Node);
+
+impl<'a> WindowSpec<'a> {
+    pub fn reference(self) -> Option<&'a Node> {
+        window_has_reference(self.0).then(|| window_reference(self.0))
+    }
+
+    pub fn partition(self) -> &'a [Node] {
+        window_partition(self.0)
+    }
+
+    pub fn order(self) -> impl ExactSizeIterator<Item = crate::query::SortKey<'a>> {
+        window_order(self.0).iter().map(crate::query::sort_key)
+    }
+
+    pub fn has_frame(self) -> bool {
+        window_has_frame(self.0)
+    }
 }
 pub(crate) fn window_definition(expression: &Node) -> &Node {
     &expression.children[1]

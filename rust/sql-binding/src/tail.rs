@@ -27,6 +27,7 @@ pub enum OrderParameter {
     Constant,
 }
 
+#[derive(Clone, PartialEq)]
 pub struct BoundOrder {
     pub expression: Expression,
     pub descending: bool,

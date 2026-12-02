@@ -448,7 +448,7 @@ fn sort_keys(query: &Node) -> impl ExactSizeIterator<Item = SortKey<'_>> {
     query_order(query).iter().map(sort_key)
 }
 
-fn sort_key(sort: &Node) -> SortKey<'_> {
+pub(crate) fn sort_key(sort: &Node) -> SortKey<'_> {
     SortKey {
         expression: sort_expression(sort),
         direction: sort_direction(sort),

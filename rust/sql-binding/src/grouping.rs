@@ -106,7 +106,7 @@ impl<'sql> GroupingInput<'sql> {
                             ColumnScope::Group,
                         ));
                     };
-                    if column.expression.has_aggregate(scope) {
+                    if column.expression.has_aggregate(scope) || column.expression.has_window(scope) {
                         return Err(BindError::InvalidGroupKey(column.display_name.to_vec()));
                     }
                     output(index, column)
@@ -121,6 +121,9 @@ impl<'sql> GroupingInput<'sql> {
                 }
                 GroupKey::NestedRow => return Err(BindError::NestedGroupRow),
             };
+            if expression.has_window(scope) {
+                return Err(BindError::Window(crate::WindowError::InvalidUse));
+            }
             let descending = sort.direction == SortDirection::Descending;
             explicit_direction |= sort.direction != SortDirection::Unspecified;
             keys.push(BoundOrder {

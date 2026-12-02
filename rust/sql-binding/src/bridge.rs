@@ -45,6 +45,7 @@ mod ffi {
         OuterCoalesced,
         OuterOutput,
         Subquery,
+        Window,
     }
 
     enum BindStatus {
@@ -84,6 +85,11 @@ mod ffi {
         NestedGroupRow,
         ConflictingSelectQuantifiers,
         MisplacedFoundRows,
+        InvalidWindowPlacement,
+        InvalidWindowUse,
+        PositionalWindowOrder,
+        WindowArgumentCount,
+        WindowArgumentQuantifier,
         CatalogError,
     }
 
@@ -289,6 +295,7 @@ mod ffi {
         assignments: Vec<AssignmentBinding>,
         output_target: Vec<OutputTargetBinding>,
         operations: Vec<OperationBinding>,
+        windows: Vec<WindowBinding>,
         operands: Vec<ExpressionBinding>,
         literal_bytes: Vec<u8>,
         relations: Vec<TableBinding>,
@@ -312,6 +319,21 @@ mod ffi {
         common_tables: Vec<CommonTableBinding>,
         set_branches: Vec<SetBranchBinding>,
         values_count: usize,
+    }
+
+    enum WindowFunction {
+        RowNumber,
+        Rank,
+        DenseRank,
+        PercentRank,
+        CumeDist,
+    }
+
+    struct WindowBinding {
+        function: WindowFunction,
+        partition: Vec<ExpressionBinding>,
+        order: Vec<OrderBinding>,
+        sort_text: Vec<u8>,
     }
 
     struct SelectOptionsBinding {
@@ -830,6 +852,22 @@ fn diagnostic(error: BindError<i32>) -> ffi::Diagnostic {
         }
         BindError::NestedGroupRow => BindStatus::NestedGroupRow,
         BindError::SelectOptions(error) => select_options_status(error),
+        BindError::Window(error) => {
+            use crate::WindowError;
+            match error {
+                WindowError::InvalidPlacement => BindStatus::InvalidWindowPlacement,
+                WindowError::InvalidUse => BindStatus::InvalidWindowUse,
+                WindowError::PositionalOrder => BindStatus::PositionalWindowOrder,
+                WindowError::ArgumentCount(name) => {
+                    diagnostic.name = name;
+                    BindStatus::WindowArgumentCount
+                }
+                WindowError::ArgumentQuantifier(name) => {
+                    diagnostic.name = name;
+                    BindStatus::WindowArgumentQuantifier
+                }
+            }
+        }
         BindError::Catalog(code) => {
             diagnostic.catalog_error = code;
             BindStatus::CatalogError
@@ -957,6 +995,7 @@ fn empty_binding() -> ffi::StatementBinding {
         assignments: Vec::new(),
         output_target: Vec::new(),
         operations: Vec::new(),
+        windows: Vec::new(),
         operands: Vec::new(),
         literal_bytes: Vec::new(),
         relations: Vec::new(),
@@ -1379,6 +1418,7 @@ fn encode_with_insert_update(
     let values: Vec<_> = values.into_iter().map(|value| expressions.expression(value)).collect();
     expressions.operands.extend(values);
     result.operations = expressions.operations;
+    result.windows = expressions.windows;
     result.operands = expressions.operands;
     result.literal_bytes = expressions.literal_bytes;
     result.has_aggregate = expressions.has_aggregate;
@@ -1403,6 +1443,7 @@ impl From<ColumnScope> for ffi::ColumnScope {
 #[derive(Default)]
 struct EncodedExpressions {
     operations: Vec<ffi::OperationBinding>,
+    windows: Vec<ffi::WindowBinding>,
     operands: Vec<ffi::ExpressionBinding>,
     literal_bytes: Vec<u8>,
     has_aggregate: bool,
@@ -1421,6 +1462,21 @@ fn empty_insert_source(kind: ffi::InsertSourceKind) -> ffi::InsertSourceBinding 
 }
 
 impl EncodedExpressions {
+    fn window(&mut self, window: crate::Window) -> usize {
+        let function = match window.function {
+            crate::WindowFunction::RowNumber => ffi::WindowFunction::RowNumber,
+            crate::WindowFunction::Rank => ffi::WindowFunction::Rank,
+            crate::WindowFunction::DenseRank => ffi::WindowFunction::DenseRank,
+            crate::WindowFunction::PercentRank => ffi::WindowFunction::PercentRank,
+            crate::WindowFunction::CumeDist => ffi::WindowFunction::CumeDist,
+        };
+        let partition = window.partition.into_iter().map(|key| self.expression(key)).collect();
+        let order = self.order(window.order);
+        let index = self.windows.len();
+        self.windows.push(ffi::WindowBinding { function, partition, order, sort_text: window.sort_text });
+        index
+    }
+
     fn write_assignments(&mut self, source: crate::InsertAssignments<i32>) -> ffi::WriteAssignmentsBinding {
         ffi::WriteAssignmentsBinding {
             assignments: source.assignments.into_iter().map(|assignment| self.assignment(assignment)).collect(),
@@ -1567,6 +1623,10 @@ impl EncodedExpressions {
                 let mut binding = self.operation(kind, Expression::Null, Expression::Null, aggregate.arguments);
                 binding.distinct = aggregate.distinct;
                 return self.push_operation(binding);
+            }
+            Expression::Window(window) => {
+                let index = self.window(*window);
+                (ExpressionKind::Window, index, 0, 0, 0)
             }
             Expression::Predicate(predicate) => {
                 let binding = self.predicate(*predicate);

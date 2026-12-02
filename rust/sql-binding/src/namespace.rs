@@ -63,6 +63,7 @@ impl FullJoinKeys {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct Namespace<'scope, 'sql> {
     pub(crate) tables: &'scope Scope<'sql>,
     pub(crate) rows: Option<[&'scope [RowColumn]; 2]>,
@@ -70,6 +71,7 @@ pub(crate) struct Namespace<'scope, 'sql> {
     pub(crate) output: Option<&'scope [OutputColumn<'sql>]>,
     pub(crate) grouping: Option<GroupScope<'scope>>,
     pub(crate) query_aggregates: bool,
+    pub(crate) query_windows: bool,
     pub(crate) set_output: bool,
     pub(crate) duplicate_key: Option<&'scope crate::insert::DuplicateKeyScope<'scope, 'sql>>,
     pub(crate) query: Option<QueryScope<'scope, 'sql>>,
@@ -84,6 +86,7 @@ impl<'scope, 'sql> Namespace<'scope, 'sql> {
             output: None,
             grouping: None,
             query_aggregates: false,
+            query_windows: false,
             set_output: false,
             duplicate_key: None,
             query: None,
@@ -180,11 +183,13 @@ pub(crate) fn defer_host_group_checks(query: &BoundQuery<'_>, pending: &Cell<boo
                 || query
                     .projection
                     .iter()
-                    .any(|column| column.expression.has_aggregate(&output))
+                    .any(|column| column.expression.has_aggregate(&output)
+                        || column.expression.has_window(&output))
                 || query
                     .order
                     .iter()
-                    .any(|key| key.expression.has_aggregate(&output)),
+                    .any(|key| key.expression.has_aggregate(&output)
+                        || key.expression.has_window(&output)),
         );
     }
 }
@@ -210,10 +215,9 @@ pub(crate) fn bind_outer_column<E>(
         if let [name] = path {
             match output_column(current.namespace, name.as_text(), location)? {
                 OutputReference::Found(Expression::OutputColumn { index, ty }) => {
-                    if current.namespace.output.unwrap()[index]
-                        .expression
-                        .has_aggregate(current.namespace)
-                    {
+                    let expression = &current.namespace.output.unwrap()[index].expression;
+                    if expression.has_aggregate(current.namespace)
+                        || expression.has_window(current.namespace) {
                         return Ok(None);
                     }
                     return Ok(Some(Expression::OuterOutput { levels, index, ty }));

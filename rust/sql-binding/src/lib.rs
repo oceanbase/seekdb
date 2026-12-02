@@ -31,6 +31,7 @@ mod sources;
 mod tail;
 pub mod types;
 mod update;
+mod window;
 
 #[cfg(test)]
 mod tests;
@@ -64,6 +65,7 @@ use sources::{BoundFrom, SourceInput};
 pub use sources::{Source, SourceId, Sources};
 pub use tail::{BoundLimit, BoundOrder, BoundTail, LimitValue, OrderParameter};
 pub use update::{AssignmentValue, BoundAssignment, BoundUpdate};
+pub use window::{Window, WindowError, WindowFunction};
 
 pub(crate) trait BindingCatalog: CatalogSnapshot + ParameterFacts {}
 impl<C: CatalogSnapshot + ParameterFacts> BindingCatalog for C {}
@@ -230,6 +232,7 @@ pub enum Expression {
     },
     Arithmetic(Box<Arithmetic>),
     Aggregate(Box<Aggregate>),
+    Window(Box<Window>),
     Predicate(Box<Predicate>),
     Row(Vec<Expression>),
     OutputColumn {
@@ -322,6 +325,7 @@ pub enum BindError<CatalogError> {
     InvalidGroupKey(Vec<u8>),
     NestedGroupRow,
     SelectOptions(SelectOptionError),
+    Window(WindowError),
     Catalog(CatalogError),
 }
 
@@ -564,6 +568,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
         output: None,
         grouping: None,
         query_aggregates: true,
+        query_windows: true,
         set_output: false,
         duplicate_key: None,
         query: Some(query_scope),

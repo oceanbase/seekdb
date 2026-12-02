@@ -100,6 +100,39 @@ fn parse_query(sql: &[u8]) -> Parsed {
 }
 
 #[test]
+fn binds_ranking_window_to_input_columns_and_keeps_window_scope() {
+    let sql = b"SELECT RANK() OVER (PARTITION BY secret ORDER BY Id DESC) FROM db.tab";
+    let parsed = parse_query(sql);
+    let query = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+        .unwrap()
+        .unwrap();
+    let Expression::Window(window) = &query.projection[0].expression else {
+        panic!("expected bound window");
+    };
+    assert!(window.function == WindowFunction::Rank);
+    assert!(matches!(
+        window.partition.as_slice(),
+        [Expression::Column(ValueRef::Column(ColumnRef { id: 20, .. }))]
+    ));
+    assert!(matches!(
+        window.order.as_slice(),
+        [BoundOrder {
+            expression: Expression::Column(ValueRef::Column(ColumnRef { id: 19, .. })),
+            descending: true,
+            nulls_first: false,
+        }]
+    ));
+    assert!(window.ty().scalar == ScalarType::Unsigned64 && !window.ty().nullable);
+
+    let sql = b"SELECT ROW_NUMBER() OVER (PARTITION BY missing ORDER BY 1) FROM db.tab";
+    let parsed = parse_query(sql);
+    assert!(matches!(
+        bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog),
+        Err(BindError::Window(WindowError::PositionalOrder))
+    ));
+}
+
+#[test]
 fn binds_visible_column_and_keeps_spelling_and_dependency() {
     let sql = b"SELECT X.iD FROM DB.TAB X";
     let parsed = parse_query(sql);

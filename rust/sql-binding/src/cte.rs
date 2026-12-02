@@ -370,7 +370,8 @@ fn bind_recursive_table<'sql, C: BindingCatalog>(
         || step
             .projection
             .iter()
-            .any(|column| column.expression.has_aggregate(&scope))
+            .any(|column| column.expression.has_aggregate(&scope)
+                || column.expression.has_window(&scope))
     {
         return Err(BindError::RecursiveCteInvalidBranch);
     }

@@ -1235,6 +1235,22 @@ int binding::report_error(const Diagnostic &result)
     }
     case Status::CatalogError:
       return result.catalog_error;
+    case Status::InvalidWindowPlacement:
+      return OB_ERR_INVALID_WINDOW_FUNCTION_PLACE;
+    case Status::InvalidWindowUse:
+      return OB_ERR_INVALID_WINDOW_FUNC_USE;
+    case Status::PositionalWindowOrder:
+      return OB_ERR_WINDOW_ILLEGAL_ORDER_BY;
+    case Status::WindowArgumentCount: {
+      const ObString name = syntax_text(result.name);
+      LOG_USER_ERROR(OB_ERR_PARAM_SIZE, name.length(), name.ptr());
+      return OB_ERR_PARAM_SIZE;
+    }
+    case Status::WindowArgumentQuantifier: {
+      const ObString name = syntax_text(result.name);
+      LOG_USER_ERROR(OB_ERR_WRONG_PARAMETERS_TO_NATIVE_FCT, name.length(), name.ptr());
+      return OB_ERR_WRONG_PARAMETERS_TO_NATIVE_FCT;
+    }
     default:
       return OB_ERR_UNEXPECTED;
   }
@@ -1384,6 +1400,7 @@ struct BoundExpressions {
   int lower(const binding::ExpressionBinding &expression, ObRawExpr *&expr);
   int lower_outer(binding::ExpressionBinding expression, ObRawExpr *&expr);
   int lower_subquery(const binding::ExpressionBinding &expression, ObRawExpr *&expr);
+  int lower_window(const binding::WindowBinding &window, ObRawExpr *&expr);
   int share(ObRawExpr *&expr);
   int lower_operation(const binding::OperationBinding &operation, ObRawExpr *&expr);
   int lower_aggregate(const binding::OperationBinding &operation, ObItemType type, ObRawExpr *&expr);
@@ -1484,6 +1501,10 @@ int BoundExpressions::lower(const binding::ExpressionBinding &value, ObRawExpr *
     case Kind::Subquery:
       OZ(lower_subquery(value, expr));
       break;
+    case Kind::Window:
+      CK(value.relation < bound.windows.size());
+      OZ(lower_window(bound.windows[value.relation], expr));
+      break;
     case Kind::Default: {
       ObConstRawExpr *value_expr = nullptr;
       OZ(params.expr_factory_->create_raw_expr(T_DEFAULT, value_expr));
@@ -1562,6 +1583,47 @@ int BoundExpressions::share(ObRawExpr *&expr)
   OZ(expr->extract_info());
   OZ(expr->calc_hash());
   OZ(resolver.share_resolved_expr(expr));
+  return ret;
+}
+
+int BoundExpressions::lower_window(const binding::WindowBinding &window, ObRawExpr *&expr)
+{
+  int ret = OB_SUCCESS;
+  ObItemType type = T_INVALID;
+  switch (window.function) {
+    case binding::WindowFunction::RowNumber: type = T_WIN_FUN_ROW_NUMBER; break;
+    case binding::WindowFunction::Rank: type = T_WIN_FUN_RANK; break;
+    case binding::WindowFunction::DenseRank: type = T_WIN_FUN_DENSE_RANK; break;
+    case binding::WindowFunction::PercentRank: type = T_WIN_FUN_PERCENT_RANK; break;
+    case binding::WindowFunction::CumeDist: type = T_WIN_FUN_CUME_DIST; break;
+  }
+  CK(stmt.is_select_stmt(), type != T_INVALID);
+  ObWinFunRawExpr *result = nullptr;
+  OZ(params.expr_factory_->create_raw_expr(T_WINDOW_FUNCTION, result));
+  if (OB_SUCC(ret)) {
+    result->set_func_type(type);
+    result->set_is_from_first(true);
+    result->set_window_type(WINDOW_RANGE);
+    result->set_is_between(true);
+    result->get_upper().is_preceding_ = true;
+  }
+  for (const auto &key : window.partition) {
+    if (OB_FAIL(ret)) { break; }
+    ObRawExpr *value = nullptr;
+    OZ(lower(key, value));
+    OZ(result->get_partition_exprs().push_back(value));
+  }
+  for (const auto &key : window.order) {
+    if (OB_FAIL(ret)) { break; }
+    OrderItem item;
+    OZ(lower_order(key, item));
+    OZ(result->get_order_items().push_back(item));
+  }
+  OZ(ob_write_string(*params.allocator_, syntax_text(window.sort_text), result->sort_str_));
+  ObSEArray<ObWinFunRawExpr *, 1> windows;
+  OZ(windows.push_back(result));
+  OX(expr = result);
+  OZ(static_cast<ObSelectResolver &>(resolver).resolve_win_func_exprs(expr, windows));
   return ret;
 }
 
@@ -2464,7 +2526,8 @@ int ObSelectResolver::lower_bound_query(const binding::StatementBinding &result,
     SelectItem item;
     OZ(expressions.lower(column.expression, item.expr_));
     if (column.expression.kind == binding::ExpressionKind::Operation
-        || column.expression.kind == binding::ExpressionKind::Subquery) {
+        || column.expression.kind == binding::ExpressionKind::Subquery
+        || column.expression.kind == binding::ExpressionKind::Window) {
       OZ(expressions.share(item.expr_));
       formalize_projections = true;
     }
@@ -2550,7 +2613,8 @@ int ObSelectResolver::lower_bound_query(const binding::StatementBinding &result,
   } else if (formalize_projections) {
     for (size_t i = 0; OB_SUCC(ret) && i < result.projection.size(); ++i) {
       if (result.projection[i].expression.kind == binding::ExpressionKind::Operation
-          || result.projection[i].expression.kind == binding::ExpressionKind::Subquery) {
+          || result.projection[i].expression.kind == binding::ExpressionKind::Subquery
+          || result.projection[i].expression.kind == binding::ExpressionKind::Window) {
         OZ(select_stmt->get_select_item(i).expr_->formalize(session_info_));
       }
     }
@@ -2560,6 +2624,9 @@ int ObSelectResolver::lower_bound_query(const binding::StatementBinding &result,
       OZ(select_stmt->get_order_items().at(i).expr_->formalize(session_info_));
     }
     OZ(select_stmt->formalize_stmt(session_info_, false));
+  }
+  if (!result.windows.empty()) {
+    OZ(check_window_exprs());
   }
   if (OB_SUCC(ret) && insert_update != nullptr && !result.insert_source.empty()) {
     for (const auto &column : result.insert_source[0].query_columns) {
