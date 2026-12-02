@@ -273,7 +273,11 @@ int32_t bind_creation_elements(CreateTableCompileAdapter &ctx, rust::Slice<const
 int32_t bind_creation_query(CreateTableCompileAdapter &ctx, const peg::Node &query, bool specified_columns) noexcept;
 int32_t bind_creation_partition(CreateTableCompileAdapter &ctx, rust::Slice<const peg::Node> partition) noexcept;
 int32_t complete_creation_schema(CreateTableCompileAdapter &ctx, bool if_not_exists) noexcept;
-int32_t bind_creation_indexes(CreateTableCompileAdapter &ctx, rust::Slice<const peg::Node> elements) noexcept;
+struct CreationIndexWork;
+struct CreationIndex;
+CreationIndexWork begin_creation_indexes(CreateTableCompileAdapter &ctx) noexcept;
+int32_t apply_creation_index(CreateTableCompileAdapter &ctx, const CreationIndex &index) noexcept;
+int32_t finish_creation_indexes(CreateTableCompileAdapter &ctx, bool validate) noexcept;
 int32_t apply_creation_foreign_key(CreateTableCompileAdapter &ctx, const BoundForeignKey &key) noexcept;
 rust::Vec<ExistingCheckName> existing_creation_checks(const CreateTableCompileAdapter &ctx) noexcept;
 DefinitionName generate_creation_check_name(const CreateTableCompileAdapter &ctx) noexcept;

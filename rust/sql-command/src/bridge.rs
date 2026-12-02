@@ -47,7 +47,7 @@ use crate::index_build::{
 };
 use crate::index_definition::{
     self, CreateIndexCommand, IndexDefinitionError, IndexDefinitionService, IndexFlavor,
-    IndexLayout, IndexOptions, IndexPlacement, IndexTable,
+    IndexLayout, IndexOptions, IndexPlacement, IndexTable, TableIndex, TableIndexError,
 };
 use crate::index_drop::{self, DropIndex, DropIndexCatalog, DropIndexFacts};
 use crate::object_privileges::{
@@ -776,6 +776,38 @@ mod ffi {
         mock_parent: bool,
     }
 
+    struct CreationIndexWork {
+        positions: Vec<usize>,
+        max_columns: usize,
+    }
+
+    struct CreationIndexColumn<'a> {
+        expression: &'a Node,
+        name: &'a [u8],
+        functional: bool,
+        prefix: i32,
+        zero_prefix: bool,
+        explicit_direction: bool,
+    }
+
+    struct CreationIndexName<'a> {
+        text: &'a [u8],
+    }
+
+    struct CreationIndex<'a> {
+        declared: bool,
+        columns: Vec<CreationIndexColumn<'a>>,
+        implicit_columns: Vec<CreationIndexName<'a>>,
+        table_primary: bool,
+        column_primary: bool,
+        form: IndexForm,
+        hash_method: bool,
+        has_name: bool,
+        name: &'a [u8],
+        options: &'a [Node],
+        partition: &'a [Node],
+    }
+
     enum TableCreationStatus {
         Bound,
         NotCreateTable,
@@ -790,6 +822,9 @@ mod ffi {
         EmptyCheckName,
         LongCheckName,
         DuplicateCheckName,
+        InvalidIndexSource,
+        TooManyIndexColumns,
+        MultipleVectorColumns,
     }
 
     enum CreationInsertMode {
@@ -2040,7 +2075,9 @@ mod ffi {
             ctx: Pin<&mut CreateTableCompileAdapter>,
             if_not_exists: bool,
         ) -> i32;
-        fn bind_creation_indexes(ctx: Pin<&mut CreateTableCompileAdapter>, elements: &[Node]) -> i32;
+        fn begin_creation_indexes(ctx: Pin<&mut CreateTableCompileAdapter>) -> CreationIndexWork;
+        fn apply_creation_index(ctx: Pin<&mut CreateTableCompileAdapter>, index: &CreationIndex<'_>) -> i32;
+        fn finish_creation_indexes(ctx: Pin<&mut CreateTableCompileAdapter>, validate: bool) -> i32;
         fn apply_creation_foreign_key(ctx: Pin<&mut CreateTableCompileAdapter>, key: &BoundForeignKey<'_>) -> i32;
         fn existing_creation_checks(ctx: &CreateTableCompileAdapter) -> Vec<ExistingCheckName>;
         fn generate_creation_check_name(ctx: &CreateTableCompileAdapter) -> DefinitionName;
@@ -6237,8 +6274,61 @@ impl TableDefinitionCompiler for TableDefinitionWire<'_> {
         ))
     }
 
-    fn bind_indexes(&mut self, elements: &[Node]) -> Result<(), i32> {
-        service_result(ffi::bind_creation_indexes(self.0.as_mut(), elements))
+    fn begin_indexes(&mut self) -> (Vec<usize>, usize) {
+        let work = ffi::begin_creation_indexes(self.0.as_mut());
+        (work.positions, work.max_columns)
+    }
+
+    fn apply_index(&mut self, index: &TableIndex<'_>) -> Result<(), i32> {
+        let mut wire = ffi::CreationIndex {
+            declared: false,
+            columns: Vec::new(),
+            implicit_columns: Vec::new(),
+            table_primary: false,
+            column_primary: false,
+            form: ffi::IndexForm::Unique,
+            hash_method: false,
+            has_name: false,
+            name: &[],
+            options: &[],
+            partition: &[],
+        };
+        match index {
+            TableIndex::Explicit { syntax, columns } => {
+                wire.declared = true;
+                wire.columns = columns.iter().map(|column| {
+                    let prefix = column.prefix.unwrap_or_default() as i32;
+                    ffi::CreationIndexColumn {
+                        expression: column.expression,
+                        name: column.plain_name.unwrap_or_default(),
+                        functional: column.plain_name.is_none(),
+                        prefix,
+                        zero_prefix: column.prefix.is_some() && prefix == 0,
+                        explicit_direction: column.explicit_direction,
+                    }
+                }).collect();
+                wire.form = index_form(syntax.kind);
+                wire.hash_method = syntax.method == IndexMethod::Hash;
+                wire.has_name = syntax.name.is_some();
+                wire.name = syntax.name.unwrap_or_default();
+                wire.options = syntax.options;
+                wire.partition = syntax.partition.map_or(&[], std::slice::from_ref);
+            }
+            TableIndex::PrimaryKey(columns) => {
+                wire.table_primary = true;
+                wire.implicit_columns = columns.iter().map(|column|
+                    ffi::CreationIndexName { text: column.as_text() }).collect();
+            }
+            TableIndex::Column { name, primary } => {
+                wire.column_primary = *primary;
+                wire.implicit_columns.push(ffi::CreationIndexName { text: name });
+            }
+        }
+        service_result(ffi::apply_creation_index(self.0.as_mut(), &wire))
+    }
+
+    fn finish_indexes(&mut self, validate: bool) -> Result<(), i32> {
+        service_result(ffi::finish_creation_indexes(self.0.as_mut(), validate))
     }
 
     fn apply_foreign_key(&mut self, key: &ForeignKeyDeclaration<'_>) -> Result<(), i32> {
@@ -6572,6 +6662,9 @@ impl TableCreationBinding {
             Err(TableCreationBindError::Check(CheckError::EmptyName)) => Status::EmptyCheckName,
             Err(TableCreationBindError::Check(CheckError::LongName)) => Status::LongCheckName,
             Err(TableCreationBindError::Check(CheckError::DuplicateName(_))) => Status::DuplicateCheckName,
+            Err(TableCreationBindError::Index(TableIndexError::InvalidSource)) => Status::InvalidIndexSource,
+            Err(TableCreationBindError::Index(TableIndexError::TooManyColumns)) => Status::TooManyIndexColumns,
+            Err(TableCreationBindError::Index(TableIndexError::MultipleVectorColumns)) => Status::MultipleVectorColumns,
             Err(TableCreationBindError::MissingColumns) => Status::MissingColumns,
             Err(TableCreationBindError::ProtectedDatabase) => Status::ProtectedDatabase,
         }

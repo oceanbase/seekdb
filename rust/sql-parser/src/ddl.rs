@@ -936,25 +936,74 @@ pub struct IndexColumnSyntax<'a> {
     pub explicit_direction: bool,
 }
 
+fn index_key_parts(columns: &[Node]) -> impl ExactSizeIterator<Item = IndexColumnSyntax<'_>> {
+    columns.iter().map(|column| {
+        let expression = index_column_expression(column);
+        IndexColumnSyntax {
+            expression,
+            plain_name: (expression.kind == Kind::Ident).then(|| expression.as_text()),
+            prefix: index_column_has_prefix(column).then(|| index_column_prefix(column)),
+            explicit_direction: index_column_has_direction(column),
+        }
+    })
+}
+
+pub struct TableIndexSyntax<'a> {
+    pub name: Option<&'a [u8]>,
+    pub kind: IndexKind,
+    pub method: IndexMethod,
+    pub partition: Option<&'a Node>,
+    pub options: &'a [Node],
+    columns: &'a [Node],
+}
+
+impl<'a> TableIndexSyntax<'a> {
+    pub fn columns(&self) -> impl ExactSizeIterator<Item = IndexColumnSyntax<'a>> {
+        index_key_parts(self.columns)
+    }
+}
+
+pub enum TableIndexSource<'a> {
+    Explicit(TableIndexSyntax<'a>),
+    PrimaryKey(&'a [Node]),
+    Column { name: &'a Node, primary: bool },
+}
+
 impl CreateIndexSyntax<'_> {
     pub fn has_block_size(&self) -> bool {
         self.options.iter().any(|option| option.kind == Kind::BlockSize)
     }
 
     pub fn columns(&self) -> impl ExactSizeIterator<Item = IndexColumnSyntax<'_>> {
-        self.columns.iter().map(|column| {
-            let expression = index_column_expression(column);
-            IndexColumnSyntax {
-                expression,
-                plain_name: (expression.kind == Kind::Ident).then(|| expression.text.as_bytes()),
-                prefix: index_column_has_prefix(column).then(|| index_column_prefix(column)),
-                explicit_direction: index_column_has_direction(column),
-            }
-        })
+        index_key_parts(self.columns)
     }
 }
 
 impl Node {
+    pub fn table_index_source(&self) -> Option<TableIndexSource<'_>> {
+        match self.kind {
+            Kind::Index => {
+                let definition = index_definition(self);
+                Some(TableIndexSource::Explicit(TableIndexSyntax {
+                    name: definition.has_name.then(|| index_definition_name(self).as_text()),
+                    kind: definition.kind,
+                    method: definition.method,
+                    partition: definition.has_partition.then(|| index_definition_partition(self)),
+                    options: definition.options,
+                    columns: definition.columns,
+                }))
+            }
+            Kind::PrimaryKey => Some(TableIndexSource::PrimaryKey(primary_key_columns(self))),
+            Kind::ColumnDefinition => {
+                let definition = column_definition(self);
+                let name = crate::query::name_parts(definition.name).last()?;
+                let primary = definition.attributes.iter().any(|attr| attr.kind == Kind::ColumnPrimaryKey);
+                Some(TableIndexSource::Column { name, primary })
+            }
+            _ => None,
+        }
+    }
+
     pub fn create_index(&self) -> Option<CreateIndexSyntax<'_>> {
         if self.kind != Kind::CreateIndex {
             return None;

@@ -15,6 +15,7 @@
 use crate::check_constraint::{CheckConstraint, CheckError};
 use crate::database_definition::{DatabaseEncoding, EncodingKind, EncodingLookupResult, EncodingOption};
 use crate::foreign_key::ForeignKeyDeclaration;
+use crate::index_definition::{TableIndex, TableIndexError};
 use crate::table_copy::TableName;
 use sql_parser::{DatabaseOption, Node, TableNameSyntax, TableOrganization, TableSelectMode};
 
@@ -28,6 +29,7 @@ pub enum InsertMode {
 pub enum TableCreationBindError<E> {
     Compiler(E),
     Check(CheckError<E>),
+    Index(TableIndexError),
     UnknownEncoding(EncodingKind, Box<[u8]>),
     CollationMismatch,
     MissingEncodingFact,
@@ -67,7 +69,9 @@ pub trait TableDefinitionCompiler {
     fn bind_options(&mut self, options: &[Node], encoding: DatabaseEncoding) -> Result<(), Self::Error>;
     fn bind_partition(&mut self, partition: Option<&Node>) -> Result<(), Self::Error>;
     fn complete_schema(&mut self, if_not_exists: bool) -> Result<(), Self::Error>;
-    fn bind_indexes(&mut self, elements: &[Node]) -> Result<(), Self::Error>;
+    fn begin_indexes(&mut self) -> (Vec<usize>, usize);
+    fn apply_index(&mut self, index: &TableIndex<'_>) -> Result<(), Self::Error>;
+    fn finish_indexes(&mut self, validate: bool) -> Result<(), Self::Error>;
     fn apply_foreign_key(&mut self, key: &ForeignKeyDeclaration<'_>) -> Result<(), Self::Error>;
     fn existing_check_names(&self) -> Vec<Box<[u8]>>;
     fn generate_check_name(&mut self) -> Result<Box<[u8]>, Self::Error>;
@@ -136,6 +140,21 @@ fn table_encoding<C: TableDefinitionCompiler>(
     }
 }
 
+fn bind_indexes<C: TableDefinitionCompiler>(
+    elements: &[Node],
+    compiler: &mut C,
+) -> Result<(), TableCreationBindError<C::Error>> {
+    use TableCreationBindError::{Compiler, Index};
+    let (positions, max_columns) = compiler.begin_indexes();
+    let result = positions.into_iter().try_for_each(|position| {
+        let node = elements.get(position).ok_or(Index(TableIndexError::InvalidSource))?;
+        let index = TableIndex::bind(node, max_columns).map_err(Index)?;
+        compiler.apply_index(&index).map_err(Compiler)
+    });
+    let finished = compiler.finish_indexes(result.is_ok()).map_err(Compiler);
+    result.and(finished)
+}
+
 impl TableCreation {
     pub fn bind<C: TableDefinitionCompiler>(
         statement: &Node,
@@ -199,7 +218,7 @@ impl TableCreation {
         compiler
             .complete_schema(syntax.if_not_exists)
             .map_err(Compiler)?;
-        compiler.bind_indexes(syntax.elements).map_err(Compiler)?;
+        bind_indexes(syntax.elements, compiler)?;
         for syntax in syntax.elements.iter().filter_map(Node::foreign_key) {
             let key = ForeignKeyDeclaration::bind(syntax);
             compiler.apply_foreign_key(&key).map_err(Compiler)?;

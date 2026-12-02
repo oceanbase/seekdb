@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use sql_parser::{CreateIndexSyntax, IndexKind};
+use sql_parser::{CreateIndexSyntax, IndexColumnSyntax, IndexKind, Node, TableIndexSource, TableIndexSyntax};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum IndexFlavor {
@@ -127,4 +127,41 @@ pub fn bind_create_index<S: IndexDefinitionService>(
         target,
         if_not_exists: syntax.if_not_exists,
     })
+}
+
+pub enum TableIndexError {
+    InvalidSource,
+    TooManyColumns,
+    MultipleVectorColumns,
+}
+
+pub enum TableIndex<'a> {
+    Explicit {
+        syntax: TableIndexSyntax<'a>,
+        columns: Vec<IndexColumnSyntax<'a>>,
+    },
+    PrimaryKey(&'a [Node]),
+    Column { name: &'a [u8], primary: bool },
+}
+
+impl<'a> TableIndex<'a> {
+    pub fn bind(node: &'a Node, max_columns: usize) -> Result<Self, TableIndexError> {
+        match node.table_index_source().ok_or(TableIndexError::InvalidSource)? {
+            TableIndexSource::Explicit(syntax) => {
+                let columns = syntax.columns();
+                if columns.len() > max_columns {
+                    return Err(TableIndexError::TooManyColumns);
+                }
+                if syntax.kind == IndexKind::Vector && columns.len() > 1 {
+                    return Err(TableIndexError::MultipleVectorColumns);
+                }
+                let columns = columns.collect();
+                Ok(Self::Explicit { syntax, columns })
+            }
+            TableIndexSource::PrimaryKey(columns) => Ok(Self::PrimaryKey(columns)),
+            TableIndexSource::Column { name, primary } => {
+                Ok(Self::Column { name: name.as_text(), primary })
+            }
+        }
+    }
 }
