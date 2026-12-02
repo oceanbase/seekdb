@@ -2366,7 +2366,7 @@ impl EncodedExpressions {
                 let binding = self.operation(kind, left, right, Vec::new());
                 return self.push_operation(binding);
             }
-            Expression::Cast { value, target, ty } => {
+            Expression::Cast { value, target, output } => {
                 use ffi::OperationKind as Kind;
                 let numeric_accuracy = |kind, precision: i16, scale: i16| {
                     let accuracy = u32::from(precision as u16) | (u32::from(scale as u16) << 16);
@@ -2395,7 +2395,7 @@ impl EncodedExpressions {
                     CastTarget::String { length, kind } => (
                         if kind == StringCastKind::BinaryOperator { Kind::CastBinaryOperator } else { Kind::CastString },
                         length as u32,
-                        ty.collation,
+                        output.collation(),
                     ),
                 };
                 let mut binding = self.operation(kind, *value, Expression::Null, Vec::new());

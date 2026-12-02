@@ -1563,7 +1563,6 @@ struct BoundExpressions {
   int lower_window(const binding::WindowBinding &window, ObRawExpr *&expr);
   int share(ObRawExpr *&expr);
   int lower_operation(const binding::OperationBinding &operation, ObRawExpr *&expr);
-  int lower_cast(const binding::OperationBinding &operation, ObRawExpr *&expr);
   int lower_case(const binding::OperationBinding &operation, ObItemType type, ObRawExpr *&expr);
   int lower_aggregate(const binding::OperationBinding &operation, ObItemType type, ObRawExpr *&expr);
   int create_aggregate(ObItemType type, size_t first, size_t count,
@@ -2020,121 +2019,9 @@ int BoundExpressions::lower_operands(const binding::OperationBinding &operation,
   return ret;
 }
 
-int BoundExpressions::lower_operation(const binding::OperationBinding &operation, ObRawExpr *&expr)
-{
-  using Kind = binding::OperationKind;
-  int ret = OB_SUCCESS;
-  ObRawExpr *left = nullptr;
-  ObRawExpr *right = nullptr;
-  ObOpRawExpr *node = nullptr;
-  const Kind kind = operation.kind;
-  const ObItemType type = bound_operation_type(kind);
-  if (type == T_FUN_SYS_CAST) {
-    OZ(lower_cast(operation, expr));
-  } else if (kind == Kind::Case || kind == Kind::ArgumentCase) {
-    OZ(lower_case(operation, type, expr));
-  } else if (IS_AGGR_FUN(type)) {
-    OZ(lower_aggregate(operation, type, expr));
-  } else if (kind == Kind::And || kind == Kind::Or || kind == Kind::Xor || kind == Kind::Row) {
-    OZ(params.expr_factory_->create_raw_expr(type, node));
-    OZ(node->init_param_exprs(operation.operand_count));
-    OZ(lower_operands(operation, *node));
-    if (kind != Kind::Row) {
-      OZ(ObRawExprUtils::try_add_bool_expr(node, *params.expr_factory_));
-    }
-    OX(expr = node);
-  } else {
-    OZ(lower(operation.left, left));
-    if (kind == Kind::Truth) {
-      OX(expr = left);
-    } else if (kind == Kind::IsNull || kind == Kind::IsNotNull) {
-      OZ(ObRawExprUtils::build_is_not_null_expr(
-          *params.expr_factory_, left, kind == Kind::IsNotNull, expr));
-    } else if (kind == Kind::Not || kind == Kind::BitNot) {
-      OZ(params.expr_factory_->create_raw_expr(type, node));
-      OZ(node->set_param_expr(left));
-      if (kind == Kind::Not) {
-        OZ(ObRawExprUtils::try_add_bool_expr(node, *params.expr_factory_));
-      }
-      OX(expr = node);
-    } else if (kind == Kind::Exists || kind == Kind::NotExists
-               || kind == Kind::Any || kind == Kind::All) {
-      OZ(params.expr_factory_->create_raw_expr(type, node));
-      OZ(node->set_param_expr(left));
-      OX(expr = node);
-    } else if (kind == Kind::In || kind == Kind::NotIn) {
-      ObOpRawExpr *row = nullptr;
-      OZ(params.expr_factory_->create_raw_expr(T_OP_ROW, row));
-      OZ(row->init_param_exprs(operation.operand_count));
-      OZ(lower_operands(operation, *row));
-      OZ(ObRawExprUtils::build_common_binary_op_expr(*params.expr_factory_, type, left, row, expr));
-    } else if (kind == Kind::Between || kind == Kind::NotBetween) {
-      OZ(lower(operation.right, right));
-      OZ(params.expr_factory_->create_raw_expr(type, node));
-      OZ(node->init_param_exprs(3));
-      OZ(node->add_param_expr(left));
-      OZ(node->add_param_expr(right));
-      OZ(lower_operands(operation, *node));
-      OX(expr = node);
-    } else {
-      CK(type != T_INVALID);
-      OZ(lower(operation.right, right));
-      OZ(ObRawExprUtils::build_common_binary_op_expr(*params.expr_factory_, type, left, right, expr));
-    }
-  }
-  return ret;
-}
-
-static int lower_load_value(const ExpressionBinding &value, const LoadValueBinding &program,
-                            ObResolverParams &params, ObRawExpr *&expression)
-{
-  if (value.kind != ExpressionKind::Operation) {
-    return lower_scalar_leaf(value, program.literal_bytes, params, expression);
-  }
-  int ret = OB_SUCCESS;
-  CK(value.relation < program.operations.size());
-  if (OB_SUCC(ret)) {
-    const auto &operation = program.operations[value.relation];
-    const ObItemType type = bound_operation_type(operation.kind);
-    CK(type != T_INVALID);
-    ObRawExpr *left = nullptr;
-    ObRawExpr *right = nullptr;
-    OZ(lower_load_value(operation.left, program, params, left));
-    OZ(lower_load_value(operation.right, program, params, right));
-    OZ(ObRawExprUtils::build_common_binary_op_expr(
-        *params.expr_factory_, type, left, right, expression));
-  }
-  return ret;
-}
-
-int try_lower_load_value(const peg::Node &syntax, ObResolverParams &params,
-                         ObRawExpr *&expression, bool &bound)
-{
-  int ret = OB_SUCCESS;
-  bool decimal_literals = false;
-  bool mysql_dates = false;
-  ObCollationType collation = CS_TYPE_INVALID;
-  OZ(ObSQLUtils::check_enable_decimalint(params.session_info_, decimal_literals));
-  OZ(ObSQLUtils::check_enable_mysql_compatible_dates(params.session_info_, false, mysql_dates));
-  OZ(params.session_info_->get_collation_connection(collation));
-  if (OB_SUCC(ret)) {
-    ObSEArray<const ObTableSchema *, 1> tables;
-    CatalogReader catalog(params, tables);
-    const auto value = bind_load_rhs(syntax, LoadValueContext{decimal_literals, mysql_dates,
-        ObCharset::charset_type_by_coll(collation) == CHARSET_UTF8MB4,
-        static_cast<uint16_t>(collation), params.session_info_->get_min_const_integer_precision(),
-        params.session_info_->get_sql_mode()}, catalog);
-    bound = value.diagnostic.status != BindStatus::Unsupported;
-    if (bound) {
-      ret = value.diagnostic.status == BindStatus::Bound
-          ? lower_load_value(value.expression, value, params, expression)
-          : report_error(value.diagnostic);
-    }
-  }
-  return ret;
-}
-
-int BoundExpressions::lower_cast(const binding::OperationBinding &operation, ObRawExpr *&expr)
+template <typename LowerValue>
+static int lower_scalar_cast(const OperationBinding &operation, ObResolverParams &params,
+                             LowerValue lower_value, ObRawExpr *&expr)
 {
   using Kind = binding::OperationKind;
   int ret = OB_SUCCESS;
@@ -2176,7 +2063,7 @@ int BoundExpressions::lower_cast(const binding::OperationBinding &operation, ObR
     target.set_precision(accuracy.precision());
     target.set_scale(accuracy.scale());
   }
-  OZ(lower(operation.left, value));
+  OZ(lower_value(operation.left, value));
   OZ(ObRawExprUtils::create_type_expr(*params.expr_factory_, descriptor, target));
   OZ(params.expr_factory_->create_raw_expr(T_FUN_SYS_CAST, cast));
   OX(cast->set_func_name(ObString::make_string("cast")));
@@ -2184,6 +2071,141 @@ int BoundExpressions::lower_cast(const binding::OperationBinding &operation, ObR
   OZ(cast->set_param_exprs(value, descriptor));
   OZ(cast->check_param_num());
   OX(expr = cast);
+  return ret;
+}
+
+static int build_unary_operation(ObRawExprFactory &factory, ObItemType type,
+                                 ObRawExpr *operand, ObOpRawExpr *&node)
+{
+  int ret = OB_SUCCESS;
+  OZ(factory.create_raw_expr(type, node));
+  OZ(node->set_param_expr(operand));
+  return ret;
+}
+
+int BoundExpressions::lower_operation(const binding::OperationBinding &operation, ObRawExpr *&expr)
+{
+  using Kind = binding::OperationKind;
+  int ret = OB_SUCCESS;
+  ObRawExpr *left = nullptr;
+  ObRawExpr *right = nullptr;
+  ObOpRawExpr *node = nullptr;
+  const Kind kind = operation.kind;
+  const ObItemType type = bound_operation_type(kind);
+  if (type == T_FUN_SYS_CAST) {
+    OZ(lower_scalar_cast(operation, params,
+        [this](const ExpressionBinding &value, ObRawExpr *&result) {
+          return lower(value, result);
+        }, expr));
+  } else if (kind == Kind::Case || kind == Kind::ArgumentCase) {
+    OZ(lower_case(operation, type, expr));
+  } else if (IS_AGGR_FUN(type)) {
+    OZ(lower_aggregate(operation, type, expr));
+  } else if (kind == Kind::And || kind == Kind::Or || kind == Kind::Xor || kind == Kind::Row) {
+    OZ(params.expr_factory_->create_raw_expr(type, node));
+    OZ(node->init_param_exprs(operation.operand_count));
+    OZ(lower_operands(operation, *node));
+    if (kind != Kind::Row) {
+      OZ(ObRawExprUtils::try_add_bool_expr(node, *params.expr_factory_));
+    }
+    OX(expr = node);
+  } else {
+    OZ(lower(operation.left, left));
+    if (kind == Kind::Truth) {
+      OX(expr = left);
+    } else if (kind == Kind::IsNull || kind == Kind::IsNotNull) {
+      OZ(ObRawExprUtils::build_is_not_null_expr(
+          *params.expr_factory_, left, kind == Kind::IsNotNull, expr));
+    } else if (kind == Kind::Not || kind == Kind::BitNot || kind == Kind::Exists
+               || kind == Kind::NotExists || kind == Kind::Any || kind == Kind::All) {
+      OZ(build_unary_operation(*params.expr_factory_, type, left, node));
+      if (kind == Kind::Not) {
+        OZ(ObRawExprUtils::try_add_bool_expr(node, *params.expr_factory_));
+      }
+      OX(expr = node);
+    } else if (kind == Kind::In || kind == Kind::NotIn) {
+      ObOpRawExpr *row = nullptr;
+      OZ(params.expr_factory_->create_raw_expr(T_OP_ROW, row));
+      OZ(row->init_param_exprs(operation.operand_count));
+      OZ(lower_operands(operation, *row));
+      OZ(ObRawExprUtils::build_common_binary_op_expr(*params.expr_factory_, type, left, row, expr));
+    } else if (kind == Kind::Between || kind == Kind::NotBetween) {
+      OZ(lower(operation.right, right));
+      OZ(params.expr_factory_->create_raw_expr(type, node));
+      OZ(node->init_param_exprs(3));
+      OZ(node->add_param_expr(left));
+      OZ(node->add_param_expr(right));
+      OZ(lower_operands(operation, *node));
+      OX(expr = node);
+    } else {
+      CK(type != T_INVALID);
+      OZ(lower(operation.right, right));
+      OZ(ObRawExprUtils::build_common_binary_op_expr(*params.expr_factory_, type, left, right, expr));
+    }
+  }
+  return ret;
+}
+
+static int lower_load_value(const ExpressionBinding &value, const LoadValueBinding &program,
+                            ObResolverParams &params, ObRawExpr *&expression)
+{
+  if (value.kind != ExpressionKind::Operation) {
+    return lower_scalar_leaf(value, program.literal_bytes, params, expression);
+  }
+  int ret = OB_SUCCESS;
+  CK(value.relation < program.operations.size());
+  if (OB_SUCC(ret)) {
+    const auto &operation = program.operations[value.relation];
+    const ObItemType type = bound_operation_type(operation.kind);
+    const auto lower_value = [&program, &params](const ExpressionBinding &operand,
+                                                 ObRawExpr *&result) {
+      return lower_load_value(operand, program, params, result);
+    };
+    if (type == T_FUN_SYS_CAST) {
+      OZ(lower_scalar_cast(operation, params, lower_value, expression));
+    } else {
+      CK(type != T_INVALID);
+      ObRawExpr *left = nullptr;
+      OZ(lower_value(operation.left, left));
+      if (operation.kind == OperationKind::BitNot) {
+        ObOpRawExpr *node = nullptr;
+        OZ(build_unary_operation(*params.expr_factory_, type, left, node));
+        OX(expression = node);
+      } else {
+        ObRawExpr *right = nullptr;
+        OZ(lower_value(operation.right, right));
+        OZ(ObRawExprUtils::build_common_binary_op_expr(
+            *params.expr_factory_, type, left, right, expression));
+      }
+    }
+  }
+  return ret;
+}
+
+int try_lower_load_value(const peg::Node &syntax, ObResolverParams &params,
+                         ObRawExpr *&expression, bool &bound)
+{
+  int ret = OB_SUCCESS;
+  bool decimal_literals = false;
+  bool mysql_dates = false;
+  ObCollationType collation = CS_TYPE_INVALID;
+  OZ(ObSQLUtils::check_enable_decimalint(params.session_info_, decimal_literals));
+  OZ(ObSQLUtils::check_enable_mysql_compatible_dates(params.session_info_, false, mysql_dates));
+  OZ(params.session_info_->get_collation_connection(collation));
+  if (OB_SUCC(ret)) {
+    ObSEArray<const ObTableSchema *, 1> tables;
+    CatalogReader catalog(params, tables);
+    const auto value = bind_load_rhs(syntax, LoadValueContext{decimal_literals, mysql_dates,
+        ObCharset::charset_type_by_coll(collation) == CHARSET_UTF8MB4,
+        static_cast<uint16_t>(collation), params.session_info_->get_min_const_integer_precision(),
+        params.session_info_->get_sql_mode()}, catalog);
+    bound = value.diagnostic.status != BindStatus::Unsupported;
+    if (bound) {
+      ret = value.diagnostic.status == BindStatus::Bound
+          ? lower_load_value(value.expression, value, params, expression)
+          : report_error(value.diagnostic);
+    }
+  }
   return ret;
 }
 

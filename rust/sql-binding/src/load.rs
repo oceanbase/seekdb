@@ -17,8 +17,9 @@ use std::{borrow::Cow, collections::HashSet};
 use sql_parser::{Node, NodeKind};
 
 use crate::{
-    scalar::MAX_EXPRESSION_DEPTH, Arithmetic, ArithmeticOperator, BindError, CatalogSnapshot,
-    ColumnScope, Expression, Namespace, OperandInput, ParameterFacts, QueryContext,
+    scalar::{cast_target_collation, MAX_EXPRESSION_DEPTH},
+    Arithmetic, ArithmeticOperator, BindError, BitwiseOperator, CastOutput, CatalogSnapshot, ColumnScope,
+    Expression, Namespace, OperandInput, ParameterFacts, QueryContext,
 };
 
 /// Binds SET values before the load executor supplies the file column types.
@@ -43,9 +44,41 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
     if let Some(name) = input.user_variable_reference() {
         return Ok(Some(Expression::UserVariable(name.to_vec())));
     }
-    if let Some((operator, left, right)) = input.binary_expression() {
-        let Some(operator) = ArithmeticOperator::from_syntax(operator) else {
+    if let Some(cast) = input.scalar_cast() {
+        let Some(value) = bind_set_value(cast.value, context, catalog, depth + 1)? else {
             return Ok(None);
+        };
+        let Some(collation) = cast_target_collation(cast.target, cast.charset, context, catalog)
+        else {
+            return Ok(None);
+        };
+        return Ok(Some(Expression::Cast {
+            value: Box::new(value),
+            target: cast.target,
+            output: CastOutput::Deferred { collation },
+        }));
+    }
+    if let Some(value) = input.bitwise_negation() {
+        return Ok(bind_set_value(value, context, catalog, depth + 1)?.map(|operand| {
+            Expression::Bitwise {
+                operator: BitwiseOperator::Not,
+                operands: Box::new([operand]),
+                ty: None,
+            }
+        }));
+    }
+    if let Some((operator, left, right)) = input.binary_expression() {
+        enum Operator {
+            Arithmetic(ArithmeticOperator),
+            Bitwise(BitwiseOperator),
+        }
+        let operator = match (
+            ArithmeticOperator::from_syntax(operator),
+            BitwiseOperator::from_binary(operator),
+        ) {
+            (Some(operator), _) => Operator::Arithmetic(operator),
+            (_, Some(operator)) => Operator::Bitwise(operator),
+            _ => return Ok(None),
         };
         let Some(left) = bind_set_value(left, context, catalog, depth + 1)? else {
             return Ok(None);
@@ -53,12 +86,17 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
         let Some(right) = bind_set_value(right, context, catalog, depth + 1)? else {
             return Ok(None);
         };
-        return Ok(Some(Expression::Arithmetic(Box::new(Arithmetic {
-            operator,
-            left,
-            right,
-            ty: None,
-        }))));
+        let value = match operator {
+            Operator::Arithmetic(operator) => {
+                Expression::Arithmetic(Box::new(Arithmetic { operator, left, right, ty: None }))
+            }
+            Operator::Bitwise(operator) => Expression::Bitwise {
+                operator,
+                operands: Box::new([left, right]),
+                ty: None,
+            },
+        };
+        return Ok(Some(value));
     }
     match OperandInput::read(input, context) {
         Some(value @ (OperandInput::Constant(_) | OperandInput::TemporalLiteral(..))) => value

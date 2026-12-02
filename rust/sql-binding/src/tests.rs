@@ -25,6 +25,36 @@ use std::convert::Infallible;
 struct TestCatalog;
 
 #[test]
+fn load_set_cast_preserves_the_declaration_until_file_types_are_available() {
+    let statement = parse_query(
+        b"LOAD DATA INFILE 'in.csv' INTO TABLE tab (id,@field) SET n=CAST(@field AS DECIMAL(0)), s=CAST(@field AS CHAR(1))",
+    );
+    let context = QueryContext { cast_default_collation: 46, ..QueryContext::default() };
+    let mut assignments = statement.root().load_data_assignments().unwrap();
+    let (_, value) = assignments.next().unwrap();
+    let bound = bind_load_set_value(value, context, &TestCatalog).unwrap().unwrap();
+    assert!(bound.scalar_type().is_none());
+    assert!(matches!(
+        bound,
+        Expression::Cast {
+            target: CastTarget::Decimal { ty, zero_precision: true },
+            value,
+            ..
+        } if ty.precision() == 10 && ty.scale() == 0
+            && matches!(value.as_ref(), Expression::UserVariable(name) if name == b"field")
+    ));
+    let (_, value) = assignments.next().unwrap();
+    assert!(matches!(
+        bind_load_set_value(value, context, &TestCatalog).unwrap(),
+        Some(Expression::Cast {
+            target: CastTarget::String { length: 1, .. },
+            output: CastOutput::Deferred { collation: 46 },
+            ..
+        })
+    ));
+}
+
+#[test]
 fn load_set_arithmetic_keeps_file_variables_untyped() {
     let statement = parse_query(
         b"LOAD DATA INFILE 'in.csv' INTO TABLE tab (id,@field) SET n=(@field+2)*3",
@@ -43,6 +73,25 @@ fn load_set_arithmetic_keeps_file_variables_untyped() {
     assert!(matches!(sum.left, Expression::UserVariable(name) if name == b"field"));
     assert!(matches!(sum.right, Expression::SignedInteger { value: 2, .. }));
     assert!(matches!(product.right, Expression::SignedInteger { value: 3, .. }));
+}
+
+#[test]
+fn load_set_bitwise_defers_coercion_until_file_types_are_available() {
+    let statement = parse_query(
+        b"LOAD DATA INFILE 'in.csv' INTO TABLE tab (id,@field) SET n=(~@field >> 1)",
+    );
+    let (_, value) = statement.root().load_data_assignments().unwrap().next().unwrap();
+    let Some(Expression::Bitwise { operator: BitwiseOperator::ShiftRight, operands, ty: None }) =
+        bind_load_set_value(value, QueryContext::default(), &TestCatalog).unwrap()
+    else {
+        panic!("expected a deferred shift");
+    };
+    let [Expression::Bitwise { operator: BitwiseOperator::Not, operands: negated, ty: None },
+         Expression::SignedInteger { value: 1, .. }] = operands.as_ref()
+    else {
+        panic!("expected complement and shift count");
+    };
+    assert!(matches!(negated.as_ref(), [Expression::UserVariable(name)] if name == b"field"));
 }
 
 #[test]
