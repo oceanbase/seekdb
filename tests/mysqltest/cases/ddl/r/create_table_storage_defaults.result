@@ -1,0 +1,62 @@
+ALTER SYSTEM SET default_compress_func='NoNe';
+ALTER SYSTEM SET default_row_format='compact';
+SET SESSION ob_default_lob_inrow_threshold=1024;
+CREATE TABLE opts_index_key (k INT PRIMARY KEY, t TEXT) ORGANIZATION INDEX;
+CREATE TABLE opts_index_seq (k INT, t TEXT) ORGANIZATION INDEX;
+CREATE TABLE opts_heap_key (k INT PRIMARY KEY, t TEXT) ORGANIZATION HEAP;
+CREATE TABLE opts_heap_seq (k INT, t TEXT) ORGANIZATION HEAP;
+CREATE TABLE opts_overrides (k INT PRIMARY KEY, t TEXT) ROW_FORMAT=DYNAMIC COMPRESSION='zstd' LOB_INROW_THRESHOLD=2048 PROGRESSIVE_MERGE_NUM=2;
+SHOW CREATE TABLE opts_index_key;
+Table	Create Table
+opts_index_key	CREATE TABLE `opts_index_key` (
+  `k` int(11) NOT NULL,
+  `t` text DEFAULT NULL,
+  PRIMARY KEY (`k`)
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = COMPACT COMPRESSION = 'none' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0 LOB_INROW_THRESHOLD=1024
+SHOW CREATE TABLE opts_index_seq;
+Table	Create Table
+opts_index_seq	CREATE TABLE `opts_index_seq` (
+  `k` int(11) DEFAULT NULL,
+  `t` text DEFAULT NULL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = COMPACT COMPRESSION = 'none' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0 LOB_INROW_THRESHOLD=1024
+SHOW CREATE TABLE opts_heap_key;
+Table	Create Table
+opts_heap_key	CREATE TABLE `opts_heap_key` (
+  `k` int(11) NOT NULL,
+  `t` text DEFAULT NULL,
+  PRIMARY KEY (`k`)
+) ORGANIZATION HEAP DEFAULT CHARSET = utf8mb4 ROW_FORMAT = COMPACT COMPRESSION = 'none' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0 LOB_INROW_THRESHOLD=1024
+SHOW CREATE TABLE opts_heap_seq;
+Table	Create Table
+opts_heap_seq	CREATE TABLE `opts_heap_seq` (
+  `k` int(11) DEFAULT NULL,
+  `t` text DEFAULT NULL
+) ORGANIZATION HEAP DEFAULT CHARSET = utf8mb4 ROW_FORMAT = COMPACT COMPRESSION = 'none' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0 LOB_INROW_THRESHOLD=1024
+SHOW CREATE TABLE opts_overrides;
+Table	Create Table
+opts_overrides	CREATE TABLE `opts_overrides` (
+  `k` int(11) NOT NULL,
+  `t` text DEFAULT NULL,
+  PRIMARY KEY (`k`)
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0 PROGRESSIVE_MERGE_NUM = 2 LOB_INROW_THRESHOLD=2048
+INSERT INTO opts_index_key VALUES (1,'key');
+INSERT INTO opts_index_seq VALUES (2,'seq'), (2,'repeat');
+INSERT INTO opts_heap_key VALUES (3,'heap-key');
+INSERT INTO opts_heap_seq VALUES (4,'heap-seq'), (4,'repeat');
+INSERT INTO opts_overrides VALUES (5,'overrides');
+INSERT INTO opts_heap_key VALUES (3,'duplicate');
+ERROR 23000: Duplicate entry '3' for key 'k'
+SELECT k,t FROM opts_index_seq ORDER BY k,t;
+k	t
+2	repeat
+2	seq
+SELECT k,t FROM opts_heap_seq ORDER BY k,t;
+k	t
+4	heap-seq
+4	repeat
+SELECT k,t FROM opts_overrides;
+k	t
+5	overrides
+CREATE TABLE opts_inrow_error (k INT) LOB_INROW_THRESHOLD=786433;
+ERROR HY000: Incorrect arguments to lob inrow threshold, should be [0, 786432]
+DROP TABLE opts_index_key,opts_index_seq,opts_heap_key,opts_heap_seq,opts_overrides;

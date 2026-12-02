@@ -352,10 +352,16 @@ struct CreationColumnNameLimits;
 CreationTargetFact resolve_creation_target(CreateTableCompileAdapter &ctx, TableNameInput name) noexcept;
 int32_t initialize_creation_schema(CreateTableCompileAdapter &ctx, TableNameInput name) noexcept;
 EncodingFact read_creation_database_encoding(const CreateTableCompileAdapter &ctx) noexcept;
-TableOptionFacts begin_creation_options(CreateTableCompileAdapter &ctx, uint16_t charset, uint16_t collation) noexcept;
+struct CreationKeyLayout;
+struct CreationStorageFacts;
+struct CreationStorageOptions;
+bool creation_has_physical_primary(const CreateTableCompileAdapter &ctx) noexcept;
+TableOptionFacts begin_creation_options(CreateTableCompileAdapter &ctx, uint16_t charset, uint16_t collation,
+    const CreationKeyLayout &layout) noexcept;
 int32_t apply_creation_scalar_option(CreateTableCompileAdapter &ctx, const BoundScalarOption &bound) noexcept;
 int32_t apply_creation_json_storage(CreateTableCompileAdapter &ctx, const BoundJsonStorage &bound) noexcept;
-int32_t finish_creation_options(CreateTableCompileAdapter &ctx) noexcept;
+CreationStorageFacts read_creation_storage_options(const CreateTableCompileAdapter &ctx) noexcept;
+int32_t apply_creation_storage_options(CreateTableCompileAdapter &ctx, const CreationStorageOptions &options) noexcept;
 struct CreationStoredColumn;
 CreationStoredColumn creation_storage_column(const CreateTableCompileAdapter &ctx, size_t slot) noexcept;
 ColumnBindingFacts read_creation_column_facts(const CreateTableCompileAdapter &ctx) noexcept;
@@ -398,7 +404,7 @@ ProjectionTarget read_projection_target(CreateTableProjectionWriter &writer) noe
 ProjectionNullability read_projection_nullability(const CreateTableProjectionWriter &writer, bool top_scope) noexcept;
 int32_t publish_projection(CreateTableProjectionWriter &writer, const ProjectionEdit &edit) noexcept;
 int32_t apply_creation_partition(CreateTableCompileAdapter &ctx, const BoundPartition &partition) noexcept;
-int32_t complete_creation_schema(CreateTableCompileAdapter &ctx, bool if_not_exists) noexcept;
+int32_t complete_creation_schema(CreateTableCompileAdapter &ctx, bool if_not_exists, bool add_tablet_sequence) noexcept;
 struct CreationIndex;
 size_t begin_creation_indexes(CreateTableCompileAdapter &ctx) noexcept;
 int32_t apply_creation_index(CreateTableCompileAdapter &ctx, const CreationIndex &index) noexcept;

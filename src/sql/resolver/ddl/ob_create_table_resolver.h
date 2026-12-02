@@ -106,7 +106,6 @@ private:
 
   typedef common::hash::ObPlacementHashSet<uint64_t, common::OB_MAX_USER_DEFINED_COLUMNS_COUNT> VPColumnIdHashSet;
   int add_inner_index_for_heap_gtt();
-  int set_default_micro_index_clustered_(share::schema::ObTableSchema &table_schema);
   int apply_heap_primary_key(const command::CreationPrimaryKey &key,
                                             common::ObArray<ObColumnResolveStat> &stats);
   int apply_implicit_index_columns(const rust::Vec<command::IndexColumnName> &columns,

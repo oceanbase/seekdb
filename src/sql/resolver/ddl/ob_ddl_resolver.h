@@ -444,7 +444,6 @@ protected:
   int apply_bound_scalar_option(const command::BoundScalarOption &bound, bool alter_table, bool index_option);
   int apply_scalar_table_option(const command::BoundScalarOption &bound, bool alter_table, bool index_option);
   static rust::Slice<const command::TableCompressorName> table_option_compressors();
-  static int resolve_configured_table_compression(ObString &method);
 
 
   virtual int add_storing_column(

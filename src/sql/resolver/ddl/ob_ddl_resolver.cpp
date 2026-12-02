@@ -712,21 +712,6 @@ int ObDDLResolver::apply_bound_scalar_option(
   return ret;
 }
 
-int ObDDLResolver::resolve_configured_table_compression(ObString &method)
-{
-  const rust::String configured = config::default_compress_func();
-  if (configured.size() >= OB_MAX_HEADER_COMPRESSOR_NAME_LENGTH) {
-    return OB_BUF_NOT_ENOUGH;
-  }
-  const auto name = command::configured_table_compressor(
-      {reinterpret_cast<const uint8_t *>(configured.data()), configured.size()}, table_option_compressors());
-  if (name.empty()) {
-    return OB_ERR_UNEXPECTED;
-  }
-  method = syntax_text(name);
-  return OB_SUCCESS;
-}
-
 int ObDDLResolver::apply_scalar_table_option(
     const command::BoundScalarOption &bound, bool alter_table, bool index_option)
 {

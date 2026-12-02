@@ -134,18 +134,6 @@ int ObCreateTableResolver::add_hidden_tablet_seq_col()
   return ret;
 }
 
-int ObCreateTableResolver::set_default_micro_index_clustered_(share::schema::ObTableSchema &table_schema)
-{
-  int ret = OB_SUCCESS;
-  // set default value. If user_specified, it is modifed in resolve_table_option.
-  if (OB_FAIL(ret)) {
-    // error occurred
-  } else {
-    table_schema.set_micro_index_clustered(false);
-  }
-  return ret;
-}
-
 namespace command
 {
 static CreationStorageLimits creation_storage_limits()
@@ -246,23 +234,26 @@ struct CreateTableCompileAdapter
     resolver.collation_type_ = static_cast<ObCollationType>(collation);
   }
 
-  TableOptionFacts begin_options(uint16_t charset, uint16_t collation)
+  bool has_physical_primary() const
+  {
+    return resolver.get_primary_key_size() > 0;
+  }
+
+  TableOptionFacts begin_options(uint16_t charset, uint16_t collation, const CreationKeyLayout &layout)
   {
     resolver.reset();
     apply_encoding(charset, collation);
-    if (resolver.get_primary_key_size() == 0 || resolver.is_organization_set_to_heap()) {
-      resolver.table_mode_.table_organization_mode_ =
-          resolver.is_organization_set_to_heap() ? TOM_HEAP_ORGANIZED : TOM_INDEX_ORGANIZED;
-      resolver.table_mode_.pk_exists_ = resolver.get_primary_key_size() == 0
-          ? TOM_TABLE_WITHOUT_PK : TOM_TABLE_WITH_PK;
+    if (layout.tablet_sequence_mode) {
+      resolver.table_mode_.table_organization_mode_ = layout.heap ? TOM_HEAP_ORGANIZED : TOM_INDEX_ORGANIZED;
+      resolver.table_mode_.pk_exists_ = layout.has_physical_primary ? TOM_TABLE_WITH_PK : TOM_TABLE_WITHOUT_PK;
       resolver.table_mode_.pk_mode_ = TPKM_TABLET_SEQ_PK;
     }
     auto &schema = statement.get_create_table_arg().schema_;
     if (!schema.is_sys_table()) {
       resolver.pctfree_ = 0;
     }
-    const int ret = resolver.set_default_micro_index_clustered_(schema);
-    return {ret, {true, false, false, schema.is_user_table(), OB_NOT_NULL(resolver.session_info_),
+    schema.set_micro_index_clustered(false);
+    return {OB_SUCCESS, {true, false, false, schema.is_user_table(), OB_NOT_NULL(resolver.session_info_),
         OB_MAX_PCTFREE, OB_MAX_LOB_INROW_THRESHOLD}, {OB_MIN_LOB_CHUNK_SIZE, OB_MAX_LOB_CHUNK_SIZE}};
   }
 
@@ -278,11 +269,102 @@ struct CreateTableCompileAdapter
     return ret;
   }
 
-  int finish_options()
+  CreationStorageFacts storage_facts() const
+  {
+    CreationStorageFacts facts{};
+    if (OB_ISNULL(resolver.session_info_)) {
+      facts.code = OB_NOT_INIT;
+      SQL_RESV_LOG_RET(WARN, facts.code, "session_info is null.");
+    } else {
+      facts.tablet_size = resolver.tablet_size_;
+      facts.progressive_merge_num = resolver.progressive_merge_num_;
+      facts.explicit_format = resolver.store_format_ != OB_STORE_FORMAT_INVALID;
+      facts.explicit_compressor = !resolver.compress_method_.empty();
+      facts.max_compressor_buffer = OB_MAX_HEADER_COMPRESSOR_NAME_LENGTH;
+      facts.has_lob_threshold = resolver.is_set_lob_inrow_threshold_;
+      facts.lob_threshold = resolver.lob_inrow_threshold_;
+      if (!facts.has_lob_threshold) {
+        facts.session_lob_threshold = resolver.session_info_->get_default_lob_inrow_threshold();
+      }
+      facts.min_lob_threshold = OB_MIN_LOB_INROW_THRESHOLD;
+      facts.max_lob_threshold = OB_MAX_LOB_INROW_THRESHOLD;
+      facts.auto_increment_cache = resolver.auto_increment_cache_size_;
+      facts.semistruct_encoding = resolver.semistruct_encoding_type_.is_enable_semistruct_encoding();
+    }
+    return facts;
+  }
+
+  int apply_storage(const CreationStorageOptions &options)
   {
     int ret = OB_SUCCESS;
     auto &schema = statement.get_create_table_arg().schema_;
-    OZ(resolver.set_table_option_to_schema(schema));
+    schema.set_block_size(resolver.block_size_);
+    schema.set_tablet_size(options.tablet_size);
+    schema.set_pctfree(resolver.pctfree_);
+    schema.set_collation_type(resolver.collation_type_);
+    schema.set_charset_type(resolver.charset_type_);
+    schema.set_auto_increment(resolver.auto_increment_);
+    schema.set_read_only(resolver.read_only_);
+    schema.set_enable_row_movement(resolver.enable_row_movement_);
+    schema.set_table_mode_struct(resolver.table_mode_);
+    schema.set_dop(resolver.table_dop_);
+    schema.set_progressive_merge_num(options.progressive_merge_num);
+
+    if (options.use_default_format) {
+      if (OB_FAIL(ObStoreFormat::find_store_format_type(syntax_text(options.default_format), resolver.store_format_))) {
+        ret = OB_ERR_UNEXPECTED;
+      } else if (!ObStoreFormat::is_store_format_valid(resolver.store_format_)) {
+        ret = OB_ERR_UNEXPECTED;
+      }
+    }
+    OZ(resolver.get_row_store_type(resolver.store_format_, resolver.row_store_type_));
+
+    if (OB_SUCC(ret)) {
+      switch (options.compression) {
+        case CreationCompression::Explicit:
+          break;
+        case CreationCompression::Configured:
+          resolver.compress_method_ = syntax_text(options.compressor_name);
+          break;
+        case CreationCompression::NameTooLong:
+          ret = OB_BUF_NOT_ENOUGH;
+          break;
+        case CreationCompression::Unknown:
+          ret = OB_ERR_UNEXPECTED;
+          break;
+      }
+    }
+    if (OB_SUCC(ret)) {
+      schema.set_row_store_type(resolver.row_store_type_);
+      schema.set_store_format(resolver.store_format_);
+      schema.set_progressive_merge_round(1);
+      if (OB_FAIL(schema.set_compress_func_name(resolver.compress_method_))
+          || OB_FAIL(schema.set_comment(resolver.comment_))) {
+        SQL_RESV_LOG(WARN, "set table options failed", K(ret));
+      }
+    }
+    if (OB_SUCC(ret)) {
+      resolver.lob_inrow_threshold_ = options.lob_threshold;
+      if (!options.valid_lob_threshold) {
+        ret = OB_INVALID_ARGUMENT;
+        SQL_RESV_LOG(ERROR, "invalid inrow threshold", K(ret), K(options.lob_threshold));
+        LOG_USER_ERROR(OB_INVALID_ARGUMENT, "invalid inrow threshold");
+      } else {
+        schema.set_lob_inrow_threshold(options.lob_threshold);
+      }
+    }
+    if (OB_SUCC(ret) && options.set_auto_increment_cache) {
+      schema.set_auto_increment_cache_size(options.auto_increment_cache);
+    }
+    if (OB_SUCC(ret)) {
+      if (!options.semistruct_supported) {
+        ret = OB_NOT_SUPPORTED;
+        LOG_USER_ERROR(OB_NOT_SUPPORTED, "semistruct encoding is not supported");
+      } else {
+        schema.set_semistruct_encoding_type(resolver.semistruct_encoding_type_);
+      }
+    }
+
     if (OB_SUCC(ret)) {
       const auto storage = validate_creation_storage(*this, schema.get_column_count(),
           schema.get_lob_inrow_threshold(), creation_storage_limits());
@@ -359,14 +441,11 @@ struct CreateTableCompileAdapter
     return resolver.resolve_partition_option(definition, statement.get_create_table_arg().schema_);
   }
 
-  int complete(bool if_not_exists)
+  int complete(bool if_not_exists, bool add_tablet_sequence)
   {
     int ret = OB_SUCCESS;
     auto &schema = statement.get_create_table_arg().schema_;
-    const auto &mode = resolver.table_mode_;
-    if ((resolver.get_primary_key_size() == 0 || resolver.is_organization_set_to_heap())
-        && (mode.table_organization_mode_ == TOM_HEAP_ORGANIZED
-            || (mode.table_organization_mode_ == TOM_INDEX_ORGANIZED && mode.pk_exists_ == TOM_TABLE_WITHOUT_PK))) {
+    if (add_tablet_sequence) {
       OZ(resolver.add_hidden_tablet_seq_col());
     }
     OZ(resolver.check_skip_index(schema));
@@ -451,9 +530,15 @@ EncodingFact read_creation_database_encoding(const CreateTableCompileAdapter &ct
   return ctx.database_encoding();
 }
 
-TableOptionFacts begin_creation_options(CreateTableCompileAdapter &ctx, uint16_t charset, uint16_t collation) noexcept
+bool creation_has_physical_primary(const CreateTableCompileAdapter &ctx) noexcept
 {
-  return ctx.begin_options(charset, collation);
+  return ctx.has_physical_primary();
+}
+
+TableOptionFacts begin_creation_options(CreateTableCompileAdapter &ctx, uint16_t charset, uint16_t collation,
+    const CreationKeyLayout &layout) noexcept
+{
+  return ctx.begin_options(charset, collation, layout);
 }
 
 int32_t apply_creation_scalar_option(CreateTableCompileAdapter &ctx, const BoundScalarOption &bound) noexcept
@@ -466,9 +551,14 @@ int32_t apply_creation_json_storage(CreateTableCompileAdapter &ctx, const BoundJ
   return ctx.json_storage(bound);
 }
 
-int32_t finish_creation_options(CreateTableCompileAdapter &ctx) noexcept
+CreationStorageFacts read_creation_storage_options(const CreateTableCompileAdapter &ctx) noexcept
 {
-  return ctx.finish_options();
+  return ctx.storage_facts();
+}
+
+int32_t apply_creation_storage_options(CreateTableCompileAdapter &ctx, const CreationStorageOptions &options) noexcept
+{
+  return ctx.apply_storage(options);
 }
 
 CreationStoredColumn creation_storage_column(const CreateTableCompileAdapter &ctx, size_t slot) noexcept
@@ -518,9 +608,9 @@ int32_t apply_creation_partition(CreateTableCompileAdapter &ctx, const BoundPart
   return ctx.part(partition);
 }
 
-int32_t complete_creation_schema(CreateTableCompileAdapter &ctx, bool if_not_exists) noexcept
+int32_t complete_creation_schema(CreateTableCompileAdapter &ctx, bool if_not_exists, bool add_tablet_sequence) noexcept
 {
-  return ctx.complete(if_not_exists);
+  return ctx.complete(if_not_exists, add_tablet_sequence);
 }
 
 size_t begin_creation_indexes(CreateTableCompileAdapter &ctx) noexcept

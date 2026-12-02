@@ -51,6 +51,7 @@ pub mod table_copy;
 pub mod table_alteration;
 pub mod table_creation;
 mod table_elements;
+mod table_storage;
 pub mod table_mutation;
 pub mod task;
 pub mod trigger_binding;
