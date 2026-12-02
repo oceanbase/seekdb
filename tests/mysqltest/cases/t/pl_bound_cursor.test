@@ -20,6 +20,31 @@ BEGIN
   OPEN cur;
   OPEN cur;
 END//
+CREATE PROCEDURE nested_cursor_shadow(OUT first_value INT, OUT second_value INT)
+BEGIN
+  DECLARE c CURSOR FOR SELECT 1;
+  OPEN c;
+  BEGIN
+    DECLARE c CURSOR FOR SELECT 2;
+    OPEN c;
+    FETCH c INTO second_value;
+    CLOSE c;
+  END;
+  FETCH c INTO first_value;
+  CLOSE c;
+END//
+CREATE PROCEDURE nested_cursor_reentry(OUT observed INT)
+BEGIN
+  DECLARE rounds INT DEFAULT 0;
+  WHILE rounds < 2 DO
+    BEGIN
+      DECLARE c CURSOR FOR SELECT 3;
+      OPEN c;
+      FETCH c INTO observed;
+    END;
+    SET rounds = rounds + 1;
+  END WHILE;
+END//
 DELIMITER ;//
 --enable_query_log
 CALL cursor_collect(2, @total);
@@ -28,7 +53,14 @@ SELECT @total AS total;
 CALL cursor_double_open();
 CALL cursor_collect(2, @total);
 SELECT @total AS after_error;
+CALL nested_cursor_shadow(@outer_value, @inner_value);
+SELECT @outer_value, @inner_value;
+--error ER_SP_CURSOR_ALREADY_OPEN
+CALL nested_cursor_reentry(@reentry_value);
+SELECT @reentry_value;
 --disable_query_log
+DROP PROCEDURE nested_cursor_shadow;
+DROP PROCEDURE nested_cursor_reentry;
 DROP PROCEDURE cursor_collect;
 DROP PROCEDURE cursor_double_open;
 DROP TABLE cursor_rows;

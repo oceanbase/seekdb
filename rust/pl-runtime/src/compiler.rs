@@ -570,6 +570,7 @@ struct Binding {
 struct Scope<'a> {
     variables: HashMap<Vec<u8>, Binding>,
     conditions: HashMap<Vec<u8>, &'a Node>,
+    cursors: HashMap<Vec<u8>, CursorBinding>,
 }
 
 struct BoundHandler {
@@ -636,7 +637,6 @@ struct Binder<'a> {
     visible_label_start: usize,
     closed_labels: Vec<(&'a [u8], LabelKind)>,
     invalid_signal_item_code: i32,
-    cursors: HashMap<Vec<u8>, CursorBinding>,
 }
 
 impl<'a> Binder<'a> {
@@ -799,15 +799,14 @@ impl<'a> Binder<'a> {
         let enclosing_count = self.active_handlers.len();
         let mut handlers = Vec::new();
         let mut skip_handlers = None;
+        let mut declared_cursor = false;
         for declaration in block.declarations {
             match declaration {
-                BlockDeclaration::Local(local)
-                    if skip_handlers.is_none() && (depth != 2 || self.cursors.is_empty()) =>
-                {
+                BlockDeclaration::Local(local) if skip_handlers.is_none() && !declared_cursor => {
                     self.bind_local(local)?
                 }
                 BlockDeclaration::Condition(name, node)
-                    if skip_handlers.is_none() && (depth != 2 || self.cursors.is_empty()) =>
+                    if skip_handlers.is_none() && !declared_cursor =>
                 {
                     let scope = self.scopes.last_mut().ok_or(CompileError::InvalidProgram)?;
                     if scope
@@ -818,8 +817,9 @@ impl<'a> Binder<'a> {
                         return Err(CompileError::DuplicateCondition(name.to_vec()));
                     }
                 }
-                BlockDeclaration::Cursor(name, query) if depth == 2 && skip_handlers.is_none() => {
+                BlockDeclaration::Cursor(name, query) if skip_handlers.is_none() => {
                     self.declare_cursor(name, query)?;
+                    declared_cursor = true;
                 }
                 BlockDeclaration::Cursor(..) => return Err(CompileError::Unsupported),
                 BlockDeclaration::Local(_) | BlockDeclaration::Condition(..)
@@ -1395,7 +1395,8 @@ impl<'a> Binder<'a> {
 
     fn declare_cursor(&mut self, name: &[u8], query: &'a Node) -> Result<(), CompileError> {
         let key = name.to_ascii_lowercase();
-        if self.cursors.contains_key(&key) {
+        let scope = self.scopes.last().ok_or(CompileError::InvalidProgram)?;
+        if scope.cursors.contains_key(&key) {
             return Err(CompileError::DuplicateCursor(name.to_vec()));
         }
         if self.lookup(name).is_some() {
@@ -1412,7 +1413,8 @@ impl<'a> Binder<'a> {
             inputs,
             outputs: Vec::new(),
         })?;
-        self.cursors.insert(
+        let scope = self.scopes.last_mut().ok_or(CompileError::InvalidProgram)?;
+        scope.cursors.insert(
             key,
             CursorBinding {
                 slot,
@@ -1429,9 +1431,12 @@ impl<'a> Binder<'a> {
         action: CursorAction,
         targets: &[&[u8]],
     ) -> Result<(), CompileError> {
+        let key = name.to_ascii_lowercase();
         let cursor = self
-            .cursors
-            .get(&name.to_ascii_lowercase())
+            .scopes
+            .iter()
+            .rev()
+            .find_map(|scope| scope.cursors.get(&key))
             .ok_or_else(|| CompileError::UnknownCursor(name.to_vec()))?;
         let slot = cursor.slot;
         let destinations = self.sql_outputs(targets)?;
@@ -1523,7 +1528,6 @@ pub fn compile_routine(
         visible_label_start: 0,
         closed_labels: Vec::new(),
         invalid_signal_item_code,
-        cursors: HashMap::new(),
     };
     let mut outputs = Vec::new();
     for parameter in parameters {
