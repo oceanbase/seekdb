@@ -202,7 +202,8 @@ int ObPLRouter::simple_resolve(ObPLFunctionAST &func_ast, ObString &route_sql, b
       ret = OB_ERR_UNEXPECTED;
     } else {
       std::optional<runtime::BodyCompilation> compilation;
-      ret = compile_routine_body(routine_info_, syntax, session_info_, compilation);
+      NativeSqlPrepareContext context{inner_allocator_, session_info_, schema_guard_, pl_sql_runtime_, func_ast};
+      ret = compile_routine_body(routine_info_, syntax, context, compilation);
       native_body = compilation.has_value();
       if (native_body) {
         if (compilation->has_return) {
@@ -211,7 +212,6 @@ int ObPLRouter::simple_resolve(ObPLFunctionAST &func_ast, ObString &route_sql, b
         if (compilation->has_signal) {
           func_ast.set_contains_sql();
         }
-        NativeSqlPrepareContext context{inner_allocator_, session_info_, schema_guard_, pl_sql_runtime_, func_ast};
         std::vector<NativeCommand> commands;
         OZ (prepare_routine_sql(context, compilation->sql_commands, commands, &route_sql));
         LOG_TRACE("compiled PL body in Rust", "phase", "create", "routine", routine_info_.get_routine_name(), K(ret));

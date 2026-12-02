@@ -68,6 +68,10 @@ struct NativeCall
   {
     int64_t slot_;
   };
+  struct TypedOutput
+  {
+    common::ObDataType type_;
+  };
   struct SessionOutput
   {
     int64_t expression_;
@@ -81,7 +85,7 @@ struct NativeCall
   struct Output
   {
     int64_t argument_;
-    std::variant<LocalOutput, SessionOutput, RowOutput> target_;
+    std::variant<LocalOutput, TypedOutput, SessionOutput, RowOutput> target_;
   };
   struct SqlArgument
   {
@@ -94,6 +98,7 @@ struct NativeCall
   std::vector<Output> outputs_;
   std::vector<SqlArgument> sql_arguments_;
   std::vector<size_t> sql_input_slots_;
+  int deferred_error_ = OB_SUCCESS;
 };
 
 struct NativeInterface
@@ -209,7 +214,7 @@ struct NativeSqlPrepareContext
 
 bool native_division_by_zero_is_error(const sql::ObSQLSessionInfo &session);
 int compile_routine_body(const share::schema::ObRoutineInfo &routine, const sql::ParsedSql &syntax,
-                         const sql::ObSQLSessionInfo &session, std::optional<runtime::BodyCompilation> &result);
+                         const NativeSqlPrepareContext &context, std::optional<runtime::BodyCompilation> &result);
 int prepare_routine_sql(NativeSqlPrepareContext &context,
                             const rust::Vec<runtime::BoundSql> &sql_commands,
                             std::vector<NativeCommand> &commands,

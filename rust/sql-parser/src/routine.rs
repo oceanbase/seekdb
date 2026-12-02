@@ -203,7 +203,7 @@ pub(crate) fn routine_call_names(node: &Node) -> &[Node] {
         .unwrap()..]
 }
 
-pub(crate) fn routine_call_arguments(node: &Node) -> &[Node] {
+pub fn routine_call_arguments(node: &Node) -> &[Node] {
     &node.children[1].children
 }
 
