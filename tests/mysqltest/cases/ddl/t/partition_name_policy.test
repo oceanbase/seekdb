@@ -1,0 +1,29 @@
+--error 1517
+CREATE TABLE name_duplicates (id INT) PARTITION BY RANGE(id) (PARTITION mixed VALUES LESS THAN(10) ENGINE=MyISAM, PARTITION MiXeD VALUES LESS THAN(MAXVALUE));
+--error 1517
+CREATE TABLE name_hash_duplicates (id INT) PARTITION BY HASH(id) (PARTITION low, PARTITION LOW);
+--error 1054
+CREATE TABLE name_bad_expression (id INT) PARTITION BY RANGE(absent) (PARTITION a VALUES LESS THAN(10), PARTITION A VALUES LESS THAN(MAXVALUE));
+--error 1517
+CREATE TABLE name_accents (id INT) PARTITION BY RANGE(id) (PARTITION e VALUES LESS THAN(10), PARTITION `é` VALUES LESS THAN(MAXVALUE));
+CREATE TABLE name_individual (id INT PRIMARY KEY) PARTITION BY RANGE(id) SUBPARTITION BY LIST(id) (PARTITION p8192 VALUES LESS THAN(10) (SUBPARTITION p8193 VALUES IN(1)), PARTITION high VALUES LESS THAN(20));
+INSERT INTO name_individual VALUES (1),(11);
+SELECT partition_name,subpartition_name FROM information_schema.partitions WHERE table_schema=DATABASE() AND table_name='name_individual' ORDER BY partition_ordinal_position,subpartition_ordinal_position;
+SELECT id FROM name_individual ORDER BY id;
+ALTER TABLE name_individual ADD PARTITION (PARTITION more VALUES LESS THAN(30));
+INSERT INTO name_individual VALUES (21);
+SELECT partition_name,subpartition_name FROM information_schema.partitions WHERE table_schema=DATABASE() AND table_name='name_individual' ORDER BY partition_ordinal_position,subpartition_ordinal_position;
+SELECT id FROM name_individual PARTITION (more);
+--error 5867
+CREATE TABLE name_child_collision (id INT PRIMARY KEY) PARTITION BY RANGE(id) SUBPARTITION BY LIST(id) (PARTITION first_part VALUES LESS THAN(10) (SUBPARTITION first_part VALUES IN(1)), PARTITION last_part VALUES LESS THAN(20));
+--error 4200
+CREATE TABLE name_parent_collision (id INT PRIMARY KEY) PARTITION BY RANGE(id) SUBPARTITION BY LIST(id) (PARTITION first_part VALUES LESS THAN(10) (SUBPARTITION last_part VALUES IN(1)), PARTITION last_part VALUES LESS THAN(20));
+CREATE TABLE name_template_namespace (id INT PRIMARY KEY) PARTITION BY RANGE(id) SUBPARTITION BY LIST(id) SUBPARTITION TEMPLATE (SUBPARTITION repeated VALUES IN(1), SUBPARTITION remaining VALUES IN(DEFAULT)) (PARTITION repeated VALUES LESS THAN(10), PARTITION high VALUES LESS THAN(20));
+INSERT INTO name_template_namespace VALUES (1),(11);
+SELECT partition_name,subpartition_name FROM information_schema.partitions WHERE table_schema=DATABASE() AND table_name='name_template_namespace' ORDER BY partition_ordinal_position,subpartition_ordinal_position;
+SELECT id FROM name_template_namespace ORDER BY id;
+DROP TABLE name_individual,name_template_namespace;
+--error 1499
+CREATE TABLE name_count_limit (id INT PRIMARY KEY) PARTITION BY HASH(id) PARTITIONS 64 SUBPARTITION BY HASH(id) SUBPARTITIONS 129;
+--error 1054
+CREATE TABLE name_count_limit_invalid (id INT PRIMARY KEY) PARTITION BY HASH(absent) PARTITIONS 64 SUBPARTITION BY HASH(id) SUBPARTITIONS 129;

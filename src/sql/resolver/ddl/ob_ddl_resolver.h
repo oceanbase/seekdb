@@ -59,7 +59,6 @@ struct BoundPartitionLevel;
 struct BoundPartitionElement;
 }
 typedef common::hash::ObPlacementHashSet<share::schema::ObColumnNameHashWrapper, common::OB_MAX_COLUMN_NUMBER> ObReducedVisibleColSet;
-typedef common::hash::ObPlacementHashSet<share::schema::ObPartitionNameHashWrapper, common::OB_MAX_EXTENDED_PARTITION_NUM> ObPartitionNameSet;
 struct PartitionInfo
 {
   share::schema::ObPartitionLevel part_level_;
@@ -636,15 +635,12 @@ protected:
                                     ObPartition *partition,
                                     ObIArray<ObRawExpr *> &list_value_exprs);
 
+  int finalize_partition_layout(ObPartitionedStmt *stmt,
+                                share::schema::ObTableSchema &table_schema, int64_t max_count);
   int check_and_set_partition_names(ObPartitionedStmt *stmt,
                                     share::schema::ObTableSchema &table_schema);
-  int check_and_set_partition_names(ObPartitionedStmt *stmt,
-                                    share::schema::ObTableSchema &table_schema,
-                                    bool is_subpart);
   int check_and_set_individual_subpartition_names(ObPartitionedStmt *stmt,
                                                   share::schema::ObTableSchema &table_schema);
-  int set_partition_name_in_hashset(const share::schema::ObPartitionNameHashWrapper &partition_name_key, 
-                                    ObPartitionNameSet &partition_name_set);
   int deep_copy_string_in_part_expr(ObPartitionedStmt* stmt);
   int deep_copy_column_expr_name(common::ObIAllocator &allocator, ObIArray<ObRawExpr*> &exprs);
 

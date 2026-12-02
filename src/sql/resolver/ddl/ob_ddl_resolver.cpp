@@ -2084,23 +2084,34 @@ int ObDDLResolver::resolve_part_func(ObResolverParams &params,
 
 
 
-int ObDDLResolver::check_partition_name_duplicate(const rust::Vec<command::BoundPartitionElement> &elements)
+static int report_partition_name_result(const command::PartitionNameResult &result)
 {
-  int ret = OB_SUCCESS;
-  void *buffer = allocator_->alloc(sizeof(ObPartitionNameSet));
-  if (buffer == nullptr) return OB_ALLOCATE_MEMORY_FAILED;
-  auto &names = *new (buffer) ObPartitionNameSet();
-  for (size_t i = 0; OB_SUCC(ret) && i < elements.size(); ++i) {
-    const ObString text(syntax_text(elements[i].name));
-    ObPartitionNameHashWrapper key(text);
-    if (OB_HASH_EXIST == names.exist_refactored(key)) {
-      ret = OB_ERR_SAME_NAME_PARTITION;
-      LOG_USER_ERROR(OB_ERR_SAME_NAME_PARTITION, text.length(), text.ptr());
-    } else {
-      OZ(set_partition_name_in_hashset(key, names));
+  using Status = command::PartitionNameStatus;
+  int ret = result.code;
+  const ObString name = syntax_text(result.name);
+  if (OB_SUCC(ret)) {
+    switch (result.status) {
+      case Status::Ok: break;
+      case Status::Duplicate:
+        ret = OB_ERR_SAME_NAME_PARTITION;
+        LOG_USER_ERROR(OB_ERR_SAME_NAME_PARTITION, name.length(), name.ptr());
+        break;
+      case Status::DuplicateChild:
+        ret = OB_ERR_SAME_NAME_SUBPARTITION;
+        LOG_USER_ERROR(OB_ERR_SAME_NAME_SUBPARTITION, name.length(), name.ptr());
+        break;
+      case Status::DuplicateParent: ret = OB_HASH_EXIST; break;
+      case Status::Limit: ret = OB_TOO_MANY_PARTITIONS_ERROR; break;
+      case Status::MissingLayout: ret = OB_ERR_UNEXPECTED; break;
     }
   }
   return ret;
+}
+
+int ObDDLResolver::check_partition_name_duplicate(const rust::Vec<command::BoundPartitionElement> &elements)
+{
+  return report_partition_name_result(
+      command::preflight_partition_names({elements.data(), elements.size()}, OB_MAX_EXTENDED_PARTITION_NUM));
 }
 
 int ObDDLResolver::resolve_enum_or_set_column(rust::Slice<const command::BoundEnumSetMember> members,
@@ -4219,23 +4230,7 @@ int ObDDLResolver::apply_partition(ObPartitionedStmt *stmt,
                                     ObTableSchema &table_schema)
 {
   int ret = apply_partition_level(stmt, partition, false, table_schema);
-  if (OB_SUCC(ret)) {
-    int64_t partnum = 0;
-    if (stmt->use_def_sub_part()) {
-      partnum = table_schema.get_partition_num() * table_schema.get_def_sub_part_num();
-    } else {
-      partnum = table_schema.get_all_part_num();
-    }
-    if (partnum > partition.max_count) {
-      ret = OB_TOO_MANY_PARTITIONS_ERROR;
-    }
-  }
-  if (OB_SUCC(ret)) {
-    if (PARTITION_LEVEL_ZERO == table_schema.get_part_level()) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(check_and_set_partition_names(stmt, table_schema))) {
-    }
-  }
+  OZ(finalize_partition_layout(stmt, table_schema, partition.max_count));
   return ret;
 }
 
@@ -5280,225 +5275,142 @@ int ObDDLResolver::generate_default_list_subpart(
   return ret;
 }
 
-int ObDDLResolver::check_and_set_partition_names(ObPartitionedStmt *stmt,
-                                                 ObTableSchema &table_schema)
+namespace command
 {
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(stmt)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(check_and_set_partition_names(stmt, table_schema, false))) {
-  } else if (PARTITION_LEVEL_TWO == table_schema.get_part_level()) {
-    if (stmt->use_def_sub_part()) {
-      if (OB_FAIL(check_and_set_partition_names(stmt, table_schema, true))) {
-      }
-    } else if (OB_FAIL(check_and_set_individual_subpartition_names(stmt, table_schema))) {
+struct PartitionNameAdapter
+{
+  ObTableSchema &schema;
+  ObSchemaChecker *schema_checker;
+
+  ObBasePartition *entry(const PartitionNamePosition &slot) const
+  {
+    switch (slot.group) {
+      case PartitionNameGroup::Partitions:
+        return schema.get_part_array()[slot.index];
+      case PartitionNameGroup::Template:
+        return schema.get_def_subpart_array()[slot.index];
+      case PartitionNameGroup::Children:
+        return schema.get_part_array()[slot.parent]->get_subpart_array()[slot.index];
     }
+    return nullptr;
   }
-  return ret;
+};
+
+bool partition_names_equal(rust::Slice<const uint8_t> left, rust::Slice<const uint8_t> right) noexcept
+{
+  return ObPartitionNameHashWrapper(syntax_text(left)) == ObPartitionNameHashWrapper(syntax_text(right));
 }
 
-int ObDDLResolver::check_and_set_partition_names(ObPartitionedStmt *stmt,
-                                                 ObTableSchema &table_schema,
-                                                 bool is_subpart)
+PartitionNameCount partition_name_count(const PartitionNameAdapter &ctx, PartitionNameGroup group, size_t parent) noexcept
+{
+  const auto &schema = ctx.schema;
+  switch (group) {
+    case PartitionNameGroup::Partitions:
+      if (schema.get_part_array() != nullptr) {
+        return {OB_SUCCESS, static_cast<size_t>(schema.get_first_part_num())};
+      }
+      break;
+    case PartitionNameGroup::Template:
+      if (schema.get_def_subpart_array() != nullptr) {
+        return {OB_SUCCESS, static_cast<size_t>(schema.get_def_sub_part_num())};
+      }
+      break;
+    case PartitionNameGroup::Children: {
+      const auto *part = schema.get_part_array()[parent];
+      if (part != nullptr && part->get_subpart_array() != nullptr) {
+        return {OB_SUCCESS, static_cast<size_t>(part->get_sub_part_num())};
+      }
+      break;
+    }
+  }
+  return {OB_ERR_UNEXPECTED, 0};
+}
+
+PartitionNameFact read_partition_name(const PartitionNameAdapter &ctx, const PartitionNamePosition &slot) noexcept
+{
+  PartitionNameFact fact{};
+  const auto *partition = ctx.entry(slot);
+  if (partition == nullptr) {
+    fact.code = OB_ERR_UNEXPECTED;
+  } else if (!partition->is_empty_partition_name()) {
+    fact.has_name = true;
+    const auto bytes = sql_bytes(partition->get_part_name());
+    fact.name.reserve(bytes.size());
+    for (const auto byte : bytes) {
+      fact.name.push_back(byte);
+    }
+  }
+  return fact;
+}
+
+PartitionNameSeed partition_name_seed(const PartitionNameAdapter &ctx) noexcept
 {
   int ret = OB_SUCCESS;
-  ObPartitionNameSet *partition_name_set = nullptr;
-  void *buf = nullptr;
-  int64_t partition_num = is_subpart ?
-      table_schema.get_def_sub_part_num() : table_schema.get_first_part_num();
-  ObBasePartition *partition = NULL;
-  ObPartition **partition_array = table_schema.get_part_array();
-  ObSubPartition **subpartition_array = table_schema.get_def_subpart_array();
-  ObSEArray<int64_t, 128> empty_part_idx;
-  if (is_subpart && OB_ISNULL(subpartition_array)) {
+  int64_t index = OB_INVALID_ID;
+  const ObTableSchema *original = nullptr;
+  if (OB_ISNULL(ctx.schema_checker)) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (!is_subpart && OB_ISNULL(partition_array)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_ISNULL(buf = allocator_->alloc(sizeof(
-      ObPartitionNameSet)))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
+  } else if (OB_FAIL(ctx.schema_checker->get_table_schema(ctx.schema.get_table_id(), original))) {
+  } else if (OB_ISNULL(original)) {
+    ret = OB_TABLE_NOT_EXIST;
   } else {
-    partition_name_set = new(buf)ObPartitionNameSet();
-    OB_ASSERT(partition_name_set != nullptr);
+    OZ(original->get_max_part_idx(index));
   }
-
-  for (int64_t i = 0; OB_SUCC(ret) && i < partition_num; ++i) {
-    if (is_subpart) {
-      partition = subpartition_array[i];
-    } else {
-      partition = partition_array[i];
-    }
-    if (OB_ISNULL(partition)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (partition->is_empty_partition_name()) {
-      if (OB_FAIL(empty_part_idx.push_back(i))) {
-      }
-    } else {
-      const ObString &partition_name = partition->get_part_name();
-      ObPartitionNameHashWrapper partition_name_key(partition_name);
-      if (OB_HASH_EXIST == partition_name_set->exist_refactored(partition_name_key)) {
-        ret = OB_ERR_SAME_NAME_PARTITION;
-        LOG_USER_ERROR(OB_ERR_SAME_NAME_PARTITION, partition_name.length(), partition_name.ptr());
-      } else if (OB_FAIL(set_partition_name_in_hashset(partition_name_key, *partition_name_set))) {
-      }
-    }
-  }
-
-  if (OB_SUCC(ret) && !empty_part_idx.empty() &&
-      (stmt::T_CREATE_TABLE == stmt->get_stmt_type() ||
-       stmt::T_CREATE_INDEX == stmt->get_stmt_type())) {
-    //FIXME: partition_name may still conflict in one table since we can specify partition_name.
-    int64_t max_part_id = OB_MAX_PARTITION_NUM_MYSQL;
-    ObString part_name_str;
-    for (int64_t i = 0; OB_SUCC(ret) && i < empty_part_idx.count(); ++i) {
-      const int64_t part_idx = empty_part_idx.at(i);
-      if (is_subpart) {
-        partition = subpartition_array[part_idx];
-      } else {
-        partition = partition_array[part_idx];
-      }
-      bool is_valid = false;
-      while (OB_SUCC(ret) && !is_valid) {
-        char part_name[OB_MAX_PARTITION_NAME_LENGTH];
-        int64_t pos = 0;
-        if (OB_FAIL(databuff_printf(part_name, OB_MAX_PARTITION_NAME_LENGTH, pos, "P%" PRId64 "", max_part_id))) {
-        } else {
-          part_name_str.assign(part_name, static_cast<int32_t>(pos));
-          ObPartitionNameHashWrapper partition_name_key(part_name_str);
-          if (OB_HASH_EXIST == partition_name_set->exist_refactored(partition_name_key)) {
-            // do nothing
-          } else if (OB_FAIL(set_partition_name_in_hashset(partition_name_key, *partition_name_set))) {
-          } else if (OB_FAIL(partition->set_part_name(part_name_str))) {
-          } else {
-            partition->set_is_empty_partition_name(false);
-            is_valid = true;
-          }
-        }
-        ++max_part_id;
-      }
-    }
-  }
-  return ret;
+  return {ret, index};
 }
 
-int ObDDLResolver::check_and_set_individual_subpartition_names(ObPartitionedStmt *stmt,
-                                                               ObTableSchema &table_schema)
+int32_t write_partition_name(PartitionNameAdapter &ctx, const PartitionNamePosition &slot,
+    rust::Slice<const uint8_t> name) noexcept
 {
   int ret = OB_SUCCESS;
-  ObPartitionNameSet *partition_name_set = nullptr;
-  void *buf = nullptr;
-  int64_t partition_num = table_schema.get_first_part_num();
-  ObPartition **partition_array = NULL;
-  ObPartition *partition = NULL;
-  ObSubPartition **subpartition_array = NULL;
-  ObSubPartition *subpartition = NULL;
-  ObSEArray<int64_t, 128> empty_part_idx;
-  ObSEArray<int64_t, 128> empty_subpart_idx;
-  if (OB_ISNULL(stmt) || OB_UNLIKELY(stmt->use_def_sub_part())) {
+  auto *partition = ctx.entry(slot);
+  if (OB_ISNULL(partition)) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_ISNULL(partition_array = table_schema.get_part_array())) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_ISNULL(buf = allocator_->alloc(sizeof(
-      ObPartitionNameSet)))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
+  } else if (OB_FAIL(partition->set_part_name(syntax_text(name)))) {
   } else {
-    partition_name_set = new(buf)ObPartitionNameSet();
-    OB_ASSERT(partition_name_set != nullptr);
-  }
-
-  for (int64_t i = 0; OB_SUCC(ret) && i < partition_num; ++i) {
-    if (OB_ISNULL(partition = partition_array[i]) ||
-        OB_ISNULL(subpartition_array = partition->get_subpart_array())) {
-      ret = OB_ERR_UNEXPECTED;
-    }
-    /* part name and subpart name share one namespace .
-       So, add partition name to hash table */
-    if (!partition->is_empty_partition_name()) {
-      const ObString &partition_name = partition->get_part_name();
-      ObPartitionNameHashWrapper partition_name_key(partition_name);
-      if (OB_FAIL(set_partition_name_in_hashset(partition_name_key, *partition_name_set))) {
-      }
-    }
-    for (int64_t j = 0; OB_SUCC(ret) && j < partition->get_sub_part_num(); ++j) {
-      if (OB_ISNULL(subpartition = subpartition_array[j])) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (subpartition->is_empty_partition_name()) {
-        if (OB_FAIL(empty_part_idx.push_back(i))) {
-        } else if (OB_FAIL(empty_subpart_idx.push_back(j))) {
-        }
-      } else {
-        const ObString &partition_name = subpartition->get_part_name();
-        ObPartitionNameHashWrapper partition_name_key(partition_name);
-        if (OB_HASH_EXIST == partition_name_set->exist_refactored(partition_name_key)) {
-          ret = OB_ERR_SAME_NAME_SUBPARTITION;
-          LOG_USER_ERROR(OB_ERR_SAME_NAME_SUBPARTITION, partition_name.length(), partition_name.ptr());
-        } else if (OB_FAIL(set_partition_name_in_hashset(partition_name_key, *partition_name_set))) {
-        }
-      }
-    }
-  }
-
-  if (OB_SUCC(ret) &&
-      !empty_part_idx.empty() &&
-      (stmt::T_CREATE_TABLE == stmt->get_stmt_type() ||
-       stmt::T_CREATE_INDEX == stmt->get_stmt_type() ||
-       stmt::T_ALTER_TABLE == stmt->get_stmt_type())) {
-    //FIXME: partition_name may still conflict in one table since we can specify partition_name.
-    int64_t max_part_id = OB_MAX_PARTITION_NUM_MYSQL;
-    if (stmt::T_ALTER_TABLE == stmt->get_stmt_type()) {
-      const ObTableSchema *orig_table_schema = NULL;
-      int64_t max_part_idx = OB_INVALID_ID;
-      if (OB_ISNULL(schema_checker_)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(schema_checker_->get_table_schema(
-        table_schema.get_table_id(), orig_table_schema))) {
-      } else if (OB_ISNULL(orig_table_schema)) {
-        ret = OB_TABLE_NOT_EXIST;
-      } else if (OB_FAIL(orig_table_schema->get_max_part_idx(max_part_idx))) {
-      } else {
-        max_part_id += max_part_idx;
-      }
-    }
-    ObString part_name_str;
-    for (int64_t i = 0; OB_SUCC(ret) && i < empty_part_idx.count(); ++i) {
-      int64_t part_idx = empty_part_idx.at(i);
-      int64_t subpart_idx = empty_subpart_idx.at(i);
-      subpartition = partition_array[part_idx]->get_subpart_array()[subpart_idx];
-      bool is_valid = false;
-      while (OB_SUCC(ret) && !is_valid) {
-        char part_name[OB_MAX_PARTITION_NAME_LENGTH];
-        int64_t pos = 0;
-        if (OB_FAIL(databuff_printf(part_name, OB_MAX_PARTITION_NAME_LENGTH, pos, "P%" PRId64 "", max_part_id))) {
-        } else {
-          part_name_str.assign(part_name, static_cast<int32_t>(pos));
-          ObPartitionNameHashWrapper partition_name_key(part_name_str);
-          if (OB_HASH_EXIST == partition_name_set->exist_refactored(partition_name_key)) {
-            // do nothing
-          } else if (OB_FAIL(set_partition_name_in_hashset(partition_name_key, *partition_name_set))) {
-          } else if (OB_FAIL(subpartition->set_part_name(part_name_str))) {
-          } else {
-            subpartition->set_is_empty_partition_name(false);
-            is_valid = true;
-          }
-        }
-        ++max_part_id;
-      }
-    }
+    partition->set_is_empty_partition_name(false);
   }
   return ret;
 }
+} // namespace command
 
-int ObDDLResolver::set_partition_name_in_hashset(const ObPartitionNameHashWrapper &partition_name_key,
-                                                 ObPartitionNameSet &partition_name_set)
+static int apply_partition_names(ObPartitionedStmt *stmt, ObTableSchema &schema,
+    ObSchemaChecker *schema_checker, command::PartitionNamePass pass, int64_t max_count = 0)
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(partition_name_set.set_refactored(partition_name_key))) {
-    // for better error message
-    if (OB_HASH_FULL == ret) {
-      ret = OB_TOO_MANY_PARTITIONS_ERROR;
-    }
+  using Operation = command::PartitionNameOperation;
+  if (stmt == nullptr) {
+    return OB_ERR_UNEXPECTED;
   }
-  return ret;
+  Operation operation = Operation::Other;
+  if (stmt::T_CREATE_TABLE == stmt->get_stmt_type() || stmt::T_CREATE_INDEX == stmt->get_stmt_type()) {
+    operation = Operation::Create;
+  } else if (stmt::T_ALTER_TABLE == stmt->get_stmt_type()) {
+    operation = Operation::Alter;
+  }
+  const bool is_template = stmt->use_def_sub_part();
+  const bool count_individual = pass == command::PartitionNamePass::Schema && !is_template;
+  const command::PartitionNameOptions options{
+      operation, OB_MAX_EXTENDED_PARTITION_NUM, OB_MAX_PARTITION_NUM_MYSQL,
+      schema.get_part_level() != PARTITION_LEVEL_ZERO, schema.get_part_level() == PARTITION_LEVEL_TWO,
+      is_template, schema.get_partition_num(), schema.get_def_sub_part_num(),
+      count_individual ? schema.get_all_part_num() : 0, max_count};
+  command::PartitionNameAdapter names{schema, schema_checker};
+  return report_partition_name_result(command::apply_partition_name_policy(names, pass, options));
+}
+
+int ObDDLResolver::finalize_partition_layout(ObPartitionedStmt *stmt, ObTableSchema &table_schema, int64_t max_count)
+{
+  return apply_partition_names(stmt, table_schema, schema_checker_, command::PartitionNamePass::Schema, max_count);
+}
+
+int ObDDLResolver::check_and_set_partition_names(ObPartitionedStmt *stmt, ObTableSchema &table_schema)
+{
+  return apply_partition_names(stmt, table_schema, schema_checker_, command::PartitionNamePass::Partitions);
+}
+
+int ObDDLResolver::check_and_set_individual_subpartition_names(ObPartitionedStmt *stmt, ObTableSchema &table_schema)
+{
+  return apply_partition_names(stmt, table_schema, schema_checker_, command::PartitionNamePass::Individual);
 }
 
 namespace command

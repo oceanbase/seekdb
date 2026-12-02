@@ -40,6 +40,7 @@ pub mod outline_command;
 pub mod package_command;
 pub mod partition_definition;
 pub mod partition_keys;
+mod partition_names;
 pub mod recycle_objects;
 pub mod role_membership;
 pub mod routine_definition;

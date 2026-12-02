@@ -409,6 +409,18 @@ struct PrimaryKeyMember;
 PartitionCoverageColumn read_partition_coverage_column(
     const PartitionKeyCoverageReader &reader, bool subpartition, size_t slot) noexcept;
 PrimaryKeyMember read_primary_key_member(const PartitionKeyCoverageReader &reader, uint64_t column_id) noexcept;
+struct PartitionNameAdapter;
+struct PartitionNameCount;
+struct PartitionNamePosition;
+struct PartitionNameFact;
+struct PartitionNameSeed;
+enum class PartitionNameGroup : uint8_t;
+bool partition_names_equal(rust::Slice<const uint8_t> left, rust::Slice<const uint8_t> right) noexcept;
+PartitionNameCount partition_name_count(const PartitionNameAdapter &ctx, PartitionNameGroup group, size_t parent) noexcept;
+PartitionNameFact read_partition_name(const PartitionNameAdapter &ctx, const PartitionNamePosition &slot) noexcept;
+PartitionNameSeed partition_name_seed(const PartitionNameAdapter &ctx) noexcept;
+int32_t write_partition_name(PartitionNameAdapter &ctx, const PartitionNamePosition &slot,
+    rust::Slice<const uint8_t> name) noexcept;
 int32_t apply_creation_partition(CreateTableCompileAdapter &ctx, const BoundPartition &partition) noexcept;
 int32_t complete_creation_schema(CreateTableCompileAdapter &ctx, bool if_not_exists, bool add_tablet_sequence) noexcept;
 struct CreationIndex;
