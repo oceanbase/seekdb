@@ -1082,7 +1082,7 @@ int binding::bind(const peg::Node &syntax, const ObResolverParams &params,
   const stmt::StmtType statement_type = params.session_info_->get_stmt_type();
   const bool infer_decimal_integer = decimal_literals
       && !ObStmt::is_ddl_stmt(statement_type, true) && !ObStmt::is_show_stmt(statement_type);
-  const Context context{decimal_literals, mysql_dates, infer_decimal_integer,
+  const Context context{decimal_literals, infer_decimal_integer,
       params.session_info_->get_min_const_integer_precision(),
       is_no_unsigned_subtraction(params.session_info_->get_sql_mode()), static_cast<int16_t>(div_precision_increment),
       static_cast<size_t>(std::max<int64_t>(0, inlist_threshold)),
@@ -1092,7 +1092,8 @@ int binding::bind(const peg::Node &syntax, const ObResolverParams &params,
       binding_root(params) == &syntax, allow_found_rows,
       static_cast<uint16_t>(collation), ObCharset::charset_type_by_coll(collation) == CHARSET_UTF8MB4,
       !params.is_prepare_protocol_ ? OrderParameterMode::Unsupported
-          : params.is_prepare_stage_ ? OrderParameterMode::Prepare : OrderParameterMode::Constant};
+          : params.is_prepare_stage_ ? OrderParameterMode::Prepare : OrderParameterMode::Constant,
+      mysql_dates};
   const ParseInput input{sql_bytes(params.syntax_->original_source()), effects,
                          insert == nullptr ? nullptr : insert->syntax};
   OX(result = bind_statement(syntax, input,

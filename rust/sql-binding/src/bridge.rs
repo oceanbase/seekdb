@@ -641,7 +641,6 @@ mod ffi {
 
     struct Context {
         decimal_literals: bool,
-        mysql_dates: bool,
         infer_decimal_integer: bool,
         min_integer_precision: i16,
         no_unsigned_subtraction: bool,
@@ -656,6 +655,7 @@ mod ffi {
         connection_collation: u16,
         utf8_connection: bool,
         order_parameter: OrderParameterMode,
+        mysql_dates: bool,
     }
 
     struct ParseInput<'a> {
