@@ -910,7 +910,7 @@ fn bind_catalog_write_target<'sql, C: BindingCatalog>(
                 return Ok(None);
             }
             Ok(tables.pop().filter(|table| {
-                matches!(&table.relation, BoundRelation::View { query, .. } if view::has_single_write_source(query))
+                matches!(&table.relation, BoundRelation::View { query, .. } if view::has_write_sources(query))
             }))
         }
         lookup => {

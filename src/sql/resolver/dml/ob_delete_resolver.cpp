@@ -93,7 +93,7 @@ int ObDeleteResolver::resolve(const peg::Node &query)
         OZ(delete_tables_.push_back(target));
         if (bound_view_target) {
           OZ(check_need_fired_trigger(target));
-          OZ(set_base_table_for_view(*target));
+          OZ(set_base_table_for_view(*target, true, binding::view_definition(result, 0)));
           OZ(add_all_column_to_updatable_view(*delete_stmt, *target));
         }
       } else if (OB_SUCC(ret) && result.diagnostic.status != binding::BindStatus::Unsupported) {

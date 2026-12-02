@@ -66,7 +66,8 @@ protected:
                         const common::ObIArray<ObRawExpr *> &values,
                         common::ObIArray<ObTableAssignment> &table_assigns,
                         ObStmtScope scope,
-                        const rust::Vec<binding::AssignmentBinding> *bound = nullptr);
+                        const rust::Vec<binding::AssignmentBinding> *bound = nullptr,
+                        const binding::StatementBinding *bound_view = nullptr);
 
   int prepare_assignment_parameter(const ObColumnRefRawExpr &column, ObRawExpr &value);
 
@@ -95,13 +96,18 @@ protected:
                             const share::schema::ObColumnSchemaV2 &column,
                             bool &need_assign);
 
-  int set_base_table_for_updatable_view(TableItem &table_item,
-                                        const ObColumnRefRawExpr &col_ref,
+  int resolve_view_base_column(TableItem &view, const ObColumnRefRawExpr &column,
+                               const binding::StatementBinding *bound_view);
+  int set_base_table_for_updatable_view(TableItem &table_item, uint64_t column_id,
+                                        const common::ObString &column_name,
+                                        const binding::StatementBinding *bound_view,
                                         const bool log_error = true);
   int set_base_table_for_view(TableItem &table_item,
-                              const bool log_error = true);
-  int check_same_base_table(const TableItem &table_item,
-                            const ObColumnRefRawExpr &col_ref,
+                              const bool log_error = true,
+                              const binding::StatementBinding *bound_view = nullptr);
+  int check_same_base_table(const TableItem &table_item, uint64_t column_id,
+                            const common::ObString &column_name,
+                            const binding::StatementBinding *bound_view,
                             const bool log_error = true);
   // for update view, add all columns to select item.
   int add_all_column_to_updatable_view(ObDMLStmt &stmt,
@@ -182,7 +188,8 @@ protected:
 
   int resolve_insert_columns(rust::Slice<const peg::Node> columns,
                              ObInsertTableInfo& table_info);
-  int set_insert_view_base(TableItem &view, const ObInsertTableInfo &table_info);
+  int set_insert_view_base(TableItem &view, const ObInsertTableInfo &table_info,
+                           const binding::StatementBinding *bound_view = nullptr);
   
   int check_vec_hnsw_index_vid_opt(const ObTableAssignment &ta,
                                    const ObTableSchema *table_schema,

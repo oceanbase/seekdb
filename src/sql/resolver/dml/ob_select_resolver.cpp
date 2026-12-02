@@ -2710,6 +2710,16 @@ int ObDMLResolver::lower_bound_view_relation(const binding::TableBinding &relati
   return ret;
 }
 
+const binding::StatementBinding *binding::view_definition(const StatementBinding &bound, size_t relation)
+{
+  if (relation >= bound.relations.size()) {
+    return nullptr;
+  }
+  const auto &table = bound.relations[relation];
+  return table.view && table.derived_index > 0 && table.derived_index <= bound.derived.size()
+      ? &bound.derived[table.derived_index - 1].query : nullptr;
+}
+
 int binding::lower_write_relation(const StatementBinding &bound, const CatalogReader &catalog,
                                   uint64_t occurrence_id, ObDMLStmt &stmt, ObResolverParams &params,
                                   ObDMLResolver &resolver, TableItem *&item)
@@ -2719,9 +2729,9 @@ int binding::lower_write_relation(const StatementBinding &bound, const CatalogRe
   if (OB_SUCC(ret)) {
     const auto &relation = bound.relations[0];
     if (relation.view) {
-      CK(relation.derived_index > 0, relation.derived_index <= bound.derived.size());
-      OZ(resolver.lower_bound_view_relation(relation, bound.derived[relation.derived_index - 1].query,
-                                           catalog, occurrence_id, item));
+      const auto *query = view_definition(bound, 0);
+      CK(OB_NOT_NULL(query));
+      OZ(resolver.lower_bound_view_relation(relation, *query, catalog, occurrence_id, item));
     } else {
       const auto *schema = catalog.table(0);
       CK(OB_NOT_NULL(schema));

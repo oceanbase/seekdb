@@ -409,7 +409,8 @@ int ObInsertResolver::resolve_insert_field(const peg::Node &query, binding::Cata
       OZ(mock_values_column_ref(static_cast<ObColumnRefRawExpr *>(expr)));
     }
     if (view && peg::insert_source(query) != peg::InsertSource::Assignments) {
-      OZ(set_insert_view_base(*table_item, insert_stmt->get_insert_table_info()));
+      OZ(set_insert_view_base(*table_item, insert_stmt->get_insert_table_info(),
+                              binding::view_definition(bound, 0)));
     }
   } else if (OB_SUCC(ret) && peg::insert_source(query) != peg::InsertSource::Assignments) {
     OZ(resolve_insert_columns(peg::insert_columns(query), insert_stmt->get_insert_table_info()));
@@ -598,7 +599,7 @@ int ObInsertResolver::resolve_insert_assign(rust::Slice<const peg::Node> assignm
     OZ(resolve_assignments(assignments, tables_assign, current_scope_));
   } else {
     OZ(resolve_bound_insert_assignments(bound, bound.assignments, bound.insert_source[0].diagnostic,
-                                         catalog, tables_assign, current_scope_));
+                                         catalog, tables_assign, current_scope_, binding::view_definition(bound, 0)));
   }
 
   ObArray<ObRawExpr *> values;
@@ -628,7 +629,7 @@ int ObInsertResolver::resolve_insert_assign(rust::Slice<const peg::Node> assignm
 int ObInsertResolver::resolve_bound_insert_assignments(const binding::StatementBinding &bound,
     const rust::Vec<binding::AssignmentBinding> &assignments, const binding::Diagnostic &diagnostic,
     const binding::CatalogReader &catalog, ObIArray<ObTableAssignment> &tables_assign, ObStmtScope scope,
-    const ObIArray<ObRawExpr *> *source_columns)
+    const binding::StatementBinding *bound_view, const ObIArray<ObRawExpr *> *source_columns)
 {
   int ret = OB_SUCCESS;
   ObSEArray<ObColumnRefRawExpr *, 8> columns;
@@ -642,7 +643,7 @@ int ObInsertResolver::resolve_bound_insert_assignments(const binding::StatementB
   if (OB_SUCC(ret) && diagnostic.status != binding::BindStatus::Bound) {
     ret = binding::report_error(diagnostic);
   }
-  OZ(apply_assignments(columns, values, tables_assign, scope, &assignments));
+  OZ(apply_assignments(columns, values, tables_assign, scope, &assignments, bound_view));
   return ret;
 }
 
@@ -941,17 +942,18 @@ int ObInsertResolver::resolve_insert_update_assignment(rust::Slice<const peg::No
   } else {
     is_resolve_insert_update_ = true;
     ObSEArray<ObTableAssignment, 2> tables_assign;
+    const auto *view = binding::view_definition(bound, 0);
     if (source_update.binding.has_value()) {
       const auto &source = *source_update.binding;
       const auto &update = source.insert_source[0].duplicate_update[0];
       OZ(resolve_bound_insert_assignments(source, update.assignments, update.diagnostic,
-                                           catalog, tables_assign, T_UPDATE_SCOPE, &source_update.columns));
+                                           catalog, tables_assign, T_UPDATE_SCOPE, view, &source_update.columns));
     } else if (bound.insert_source.empty() || bound.insert_source[0].duplicate_update.empty()) {
       OZ(resolve_assignments(assignments, tables_assign, T_UPDATE_SCOPE));
     } else {
       const auto &update = bound.insert_source[0].duplicate_update[0];
       OZ(resolve_bound_insert_assignments(bound, update.assignments, update.diagnostic,
-                                           catalog, tables_assign, T_UPDATE_SCOPE));
+                                           catalog, tables_assign, T_UPDATE_SCOPE, view));
     }
     OZ(resolve_additional_assignments(tables_assign, T_INSERT_SCOPE));
     CK(tables_assign.count() == 1);
@@ -1044,8 +1046,9 @@ int ObInsertResolver::check_view_insertable()
         if (OB_FAIL(ObRawExprUtils::extract_column_exprs(assignments.at(i).expr_, col_exprs))) {
         } else {
           FOREACH_CNT_X(col, col_exprs, OB_SUCC(ret)) {
-            if (OB_FAIL(check_same_base_table(*table,
-                *static_cast<ObColumnRefRawExpr *>(*col), log_error))) {
+            auto &column = *static_cast<ObColumnRefRawExpr *>(*col);
+            if (OB_FAIL(check_same_base_table(*table, column.get_column_id(), column.get_column_name(),
+                                               nullptr, log_error))) {
             }
           }
         }

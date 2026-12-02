@@ -95,7 +95,8 @@ int ObUpdateResolver::resolve(const peg::Node &query)
       for (int64_t i = 0; OB_SUCC(ret) && i < columns.count(); ++i) {
         OZ(prepare_assignment_parameter(*columns.at(i), *values.at(i)));
       }
-      OZ(apply_assignments(columns, values, tables_assign, current_scope_, &bound.assignments));
+      OZ(apply_assignments(columns, values, tables_assign, current_scope_, &bound.assignments,
+                           binding::view_definition(bound, 0)));
     } else {
       OZ(resolve_assignments(peg::query_assignments(query), tables_assign, current_scope_));
     }
