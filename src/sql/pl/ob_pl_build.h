@@ -142,7 +142,8 @@ private:
                                 const uint64_t package_id,
                                 ObString &database_name,
                                 ObString &package_name);
-  int compile(const share::schema::ObRoutineInfo &routine, ObPLFunctionAST &func_ast, ObPLFunction &func);
+  int compile(const share::schema::ObRoutineInfo &routine, ObPLFunctionAST &func_ast, ObPLFunction &func,
+              int &first_use_error);
 public:
   // Bind a resolved raw expr's runtime ObExpr into the PL ObSqlExpression.
   static int link_sql_expr_rt(sql::ObRawExpr &raw_expr, sql::ObSqlExpression &sql_expr);

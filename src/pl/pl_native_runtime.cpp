@@ -1439,7 +1439,7 @@ int prepare_routine_sql(NativeSqlPrepareContext &context,
 }
 
 int ObPLFunction::compile_native_body(const share::schema::ObRoutineInfo &routine, const ParsedSql &syntax,
-                                      NativeSqlPrepareContext &context, bool &handled)
+                                      NativeSqlPrepareContext &context, bool &handled, int &first_use_error)
 {
   std::optional<runtime::BodyCompilation> compilation;
   const int result = compile_routine_body(routine, syntax, context.session_, compilation);
@@ -1455,7 +1455,8 @@ int ObPLFunction::compile_native_body(const share::schema::ObRoutineInfo &routin
     return error;
   }
   if (compilation->first_use_error == runtime::FirstUseError::UnsupportedIteration) {
-    return OB_NOT_SUPPORTED;
+    first_use_error = OB_NOT_SUPPORTED;
+    return OB_SUCCESS;
   }
   native_routine_ = OB_NEWx(NativeRoutine, (&get_allocator()), std::move(compilation->program),
       std::move(compilation->outputs), std::move(commands), std::vector<NativeRowField>(),

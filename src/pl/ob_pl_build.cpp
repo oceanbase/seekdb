@@ -396,16 +396,23 @@ int ObPLBuilder::compile(const uint64_t id, ObPLFunction &func)
       ret = OB_ERR_SP_DOES_NOT_EXIST;
     }
     OZ (init_function(routine, func));
-    OZ (compile(*routine, *func_ast, func));
+    int first_use_error = OB_SUCCESS;
+    OZ (compile(*routine, *func_ast, func, first_use_error));
     if (OB_SUCC(ret) && func.get_native_routine() == nullptr) {
-      OZ (func.prepare_routine(*func_ast, session_info_));
+      // Reject first use at the same stage as native preparation from a legacy body.
+      if (first_use_error != OB_SUCCESS) {
+        ret = first_use_error;
+      } else {
+        OZ (func.prepare_routine(*func_ast, session_info_));
+      }
     }
   }
   return ret;
 }
 
 int ObPLBuilder::compile(
-  const share::schema::ObRoutineInfo &routine, ObPLFunctionAST &func_ast, ObPLFunction &func)
+  const share::schema::ObRoutineInfo &routine, ObPLFunctionAST &func_ast, ObPLFunction &func,
+  int &first_use_error)
 {
   int ret = OB_SUCCESS;
   ObPLBuilderEnvGuard env_guard(routine, session_info_, schema_guard_, func_ast, ret);
@@ -484,7 +491,7 @@ int ObPLBuilder::compile(
   if (OB_SUCC(ret)) {
     CK (OB_NOT_NULL(syntax.statement()));
     NativeSqlPrepareContext context{func.get_allocator(), session_info_, schema_guard_, pl_sql_runtime_, func_ast};
-    OZ (func.compile_native_body(routine, syntax, context, native_body));
+    OZ (func.compile_native_body(routine, syntax, context, native_body, first_use_error));
     if (native_body) {
       LOG_TRACE("compiled PL body in Rust", "phase", "call", "routine", routine.get_routine_name(), K(ret));
     }
