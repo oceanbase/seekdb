@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use sql_parser::{AggregateQuantifier, FrameUnit, Node, NodeKind, NthOrigin, NullTreatment};
+use sql_parser::{AggregateQuantifier, Node, NodeKind, NthOrigin, NullTreatment};
 use sql_parser::{expression::WindowSpec, query::SortDirection};
 
 use crate::aggregate::{self, AggregateFunction, AggregateInput};
@@ -576,13 +576,6 @@ impl<'sql> WindowSpecInput<'sql> {
                 .to_vec();
         }
         let frame = frame.map_err(|error| BindError::Window(WindowError::Frame(error)))?;
-        if name.is_some()
-            && written
-            && frame.unit == FrameUnit::Range
-            && (window_frame::is_offset(frame.start) || window_frame::is_offset(frame.end))
-        {
-            return Ok(None);
-        }
         let mut offsets = [None, None];
         if !ignores_frame {
             if let Some(source) = &self.frame {
@@ -683,7 +676,7 @@ pub(crate) fn bind_named_windows<'sql, E>(
     let mut windows = Vec::with_capacity(order.len());
     for index in order {
         let (name, spec) = named_window(&definitions[index]);
-        let Some(input) = WindowSpecInput::read(spec, context, 0, false) else {
+        let Some(input) = WindowSpecInput::read(spec, context, 0, true) else {
             return Ok(None);
         };
         let names = Namespace {

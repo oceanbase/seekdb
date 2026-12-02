@@ -1,0 +1,23 @@
+CREATE TABLE binding_named_range (id INT PRIMARY KEY, happened DATETIME, amount INT);
+INSERT INTO binding_named_range VALUES (1,'2026-01-01',10),(2,'2026-01-02',20),(3,'2026-01-04',30);
+SELECT id,SUM(amount) OVER w AS n FROM binding_named_range
+WINDOW w AS (ORDER BY id RANGE 1 PRECEDING) ORDER BY id;
+SELECT id,SUM(amount) OVER w AS n FROM binding_named_range
+WINDOW w AS (base RANGE INTERVAL 1 DAY PRECEDING),base AS (ORDER BY happened) ORDER BY id;
+SELECT id FROM binding_named_range WINDOW unused AS (ORDER BY happened RANGE 1 PRECEDING) ORDER BY id;
+--error 3587
+SELECT id FROM binding_named_range WINDOW w AS (RANGE INTERVAL 1 DAY PRECEDING) ORDER BY id;
+--error 3582
+SELECT id,SUM(amount) OVER child AS n FROM binding_named_range
+WINDOW w AS (ORDER BY id RANGE 1 PRECEDING),child AS (w) ORDER BY id;
+--error 3589
+SELECT id,SUM(amount) OVER w AS n FROM binding_named_range
+WINDOW w AS (ORDER BY id RANGE INTERVAL 1 DAY PRECEDING) ORDER BY id;
+PREPARE binding_named_range_ps FROM 'SELECT id,SUM(amount) OVER w AS n FROM binding_named_range WINDOW w AS (ORDER BY happened RANGE INTERVAL ? DAY PRECEDING) ORDER BY id';
+SET @binding_days=2;
+EXECUTE binding_named_range_ps USING @binding_days;
+SET @binding_days=-1;
+--error 3586
+EXECUTE binding_named_range_ps USING @binding_days;
+DEALLOCATE PREPARE binding_named_range_ps;
+DROP TABLE binding_named_range;
