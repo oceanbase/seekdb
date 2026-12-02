@@ -26,6 +26,32 @@ pub enum DecimalError {
     DivisionByZero,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DeclarationError {
+    PrecisionTooLarge,
+    ScaleTooLarge,
+    ScaleExceedsPrecision,
+}
+
+/// Range handling selected by the caller for the statement being executed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AssignmentMode {
+    Strict,
+    Clamp,
+    ClampWithWarning,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AssignmentWarning {
+    OutOfRange,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Assignment {
+    pub value: Option<Decimal>,
+    pub warning: Option<AssignmentWarning>,
+}
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum DecimalDisplay {
     #[default]
@@ -41,6 +67,23 @@ pub struct DecimalType {
 }
 
 impl DecimalType {
+    /// Resolve an explicit SQL declaration. The parser supplies omitted defaults.
+    pub fn declare(precision: u64, scale: u64) -> Result<Self, DeclarationError> {
+        if precision > u64::from(MAX_PRECISION) {
+            return Err(DeclarationError::PrecisionTooLarge);
+        }
+        if scale > u64::from(MAX_SCALE) {
+            return Err(DeclarationError::ScaleTooLarge);
+        }
+        if scale > precision {
+            return Err(DeclarationError::ScaleExceedsPrecision);
+        }
+        Ok(Self {
+            precision: if precision == 0 { 10 } else { precision as u8 },
+            scale: scale as u8,
+        })
+    }
+
     pub fn new(precision: u8, scale: u8) -> Result<Self, DecimalError> {
         if precision == 0 || precision > MAX_PRECISION || scale > MAX_SCALE || scale > precision {
             return Err(DecimalError::InvalidType);
@@ -191,17 +234,6 @@ impl Decimal {
         Self::quantize(self.coefficient.clone(), self.scale, ty)
     }
 
-    pub fn cast_with_overflow(&self, ty: DecimalType, overflow: crate::OverflowPolicy) -> Result<Self, DecimalError> {
-        match self.cast(ty) {
-            Err(DecimalError::OutOfRange) if overflow == crate::OverflowPolicy::Clamp => {
-                let limit = power(ty.precision) - 1u8;
-                let coefficient = if self.coefficient.sign() == Sign::Minus { -limit } else { limit };
-                Self::from_coefficient(coefficient, ty)
-            }
-            result => result,
-        }
-    }
-
     pub fn add(&self, rhs: &Self, ty: DecimalType) -> Result<Self, DecimalError> {
         let scale = self.scale.max(rhs.scale);
         Self::quantize(
@@ -258,6 +290,44 @@ impl Decimal {
         Self::from_coefficient(adjusted, ty)
     }
 }
+
+/// Assign an already resolved exact numeric source to a nullable DECIMAL.
+/// Check the range after rounding to the target scale.
+pub fn assign_decimal(
+    input: Option<&Decimal>,
+    target: DecimalType,
+    mode: AssignmentMode,
+) -> Result<Assignment, DecimalError> {
+    let Some(input) = input else {
+        return Ok(Assignment {
+            value: None,
+            warning: None,
+        });
+    };
+    let (value, warning) = match input.cast(target) {
+        Ok(value) => (value, None),
+        Err(DecimalError::OutOfRange) if mode != AssignmentMode::Strict => {
+            let limit = power(target.precision) - 1u8;
+            let coefficient = if input.coefficient.sign() == Sign::Minus {
+                -limit
+            } else {
+                limit
+            };
+            let value = Decimal::from_coefficient(coefficient, target)?;
+            let warning =
+                (mode == AssignmentMode::ClampWithWarning).then_some(AssignmentWarning::OutOfRange);
+            (value, warning)
+        }
+        Err(error) => return Err(error),
+    };
+    Ok(Assignment {
+        value: Some(value),
+        warning,
+    })
+}
+
+#[cfg(test)]
+mod tests;
 
 fn power(scale: u8) -> BigInt {
     BigInt::from(10).pow(scale.into())

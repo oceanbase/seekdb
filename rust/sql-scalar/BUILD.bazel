@@ -12,7 +12,7 @@ rust_library(
     compile_data = ["//src/oblib:utf8_collation_data"],
     edition = "2021",
     crate_features = ["cxx"],
-    deps = all_crate_deps(normal = True),
+    deps = all_crate_deps(normal = True) + ["//rust/sql-decimal:sql_decimal"],
     proc_macro_deps = all_crate_deps(proc_macro = True),
     aliases = aliases(),
 )

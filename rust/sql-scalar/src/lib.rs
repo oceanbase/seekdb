@@ -20,11 +20,10 @@ use std::sync::Arc;
 #[cfg(feature = "cxx")]
 mod bridge;
 mod collation;
-mod decimal;
 mod enumset;
 mod temporal;
 pub use collation::{CollationCoercibility, SqlCollation, TextCollation, TextType};
-pub use decimal::{Decimal, DecimalDisplay, DecimalError, DecimalType};
+pub use sql_decimal::{Decimal, DecimalDisplay, DecimalError, DecimalType};
 pub use enumset::{EnumSetInner, EnumSetKind, EnumSetType};
 pub use temporal::{CalendarDate, CalendarDateTime, Temporal};
 
@@ -751,7 +750,7 @@ pub enum Node {
     },
     NegateInteger(NodeId),
     InvertBits(NodeId),
-    CastDecimal {
+    AssignDecimal {
         input: NodeId,
         target: DecimalType,
         overflow: OverflowPolicy,
@@ -868,7 +867,7 @@ impl Program {
                 }
                 Node::CastInteger { input, .. }
                 | Node::ReinterpretInteger { input, .. }
-                | Node::CastDecimal { input, .. }
+                | Node::AssignDecimal { input, .. }
                 | Node::CastEnumSet { input, .. }
                 | Node::EnumSetToText { input, .. }
                 | Node::EnumSetToInner { input, .. }
@@ -1121,13 +1120,20 @@ impl Program {
                     Ok(Value::Unsigned(!value.as_ref().integer_bits()?))
                 }
             }
-            Node::CastDecimal { input, target, overflow } => match child(*input)? {
-                Value::Null => Ok(Value::Null),
-                Value::Decimal(value) => value.cast_with_overflow(*target, *overflow)
-                    .map(|decimal| Value::Decimal(Arc::new(decimal)))
-                    .map_err(Error::Decimal),
-                _ => Err(Error::TypeMismatch),
-            },
+            Node::AssignDecimal { input, target, overflow } => {
+                let value = child(*input)?;
+                let source = match &value {
+                    Value::Null => None,
+                    Value::Decimal(decimal) => Some(decimal.as_ref()),
+                    _ => return Err(Error::TypeMismatch),
+                };
+                let mode = match overflow {
+                    OverflowPolicy::Error => sql_decimal::AssignmentMode::Strict,
+                    OverflowPolicy::Clamp => sql_decimal::AssignmentMode::Clamp,
+                };
+                let assignment = sql_decimal::assign_decimal(source, *target, mode).map_err(Error::Decimal)?;
+                Ok(assignment.value.map_or(Value::Null, |decimal| Value::Decimal(Arc::new(decimal))))
+            }
             Node::CastEnumSet { input, target, overflow } => target.cast(child(*input)?.as_ref(), *overflow),
             Node::EnumSetToText { input, source, text_type } => source.to_text(child(*input)?.as_ref(), *text_type),
             Node::EnumSetToInner { input, source } => source.to_inner(child(*input)?.as_ref()),

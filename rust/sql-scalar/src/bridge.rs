@@ -16,9 +16,44 @@ use crate::IntegerOperation;
 
 #[cxx::bridge(namespace = "oceanbase::sql::scalar")]
 mod ffi {
+    enum DecimalDeclarationStatus {
+        Valid,
+        PrecisionTooLarge,
+        ScaleTooLarge,
+        ScaleExceedsPrecision,
+    }
+
+    struct DecimalDeclaration {
+        status: DecimalDeclarationStatus,
+        precision: u8,
+        scale: u8,
+    }
+
     extern "Rust" {
+        fn declare_decimal(precision: u64, scale: u64) -> DecimalDeclaration;
         fn add_signed(left: i64, right: i64, output: &mut i64) -> bool;
         fn add_unsigned(left: u64, right: u64, output: &mut u64) -> bool;
+    }
+}
+
+fn declare_decimal(precision: u64, scale: u64) -> ffi::DecimalDeclaration {
+    use ffi::DecimalDeclarationStatus as Status;
+    use sql_decimal::DeclarationError;
+    match sql_decimal::DecimalType::declare(precision, scale) {
+        Ok(ty) => ffi::DecimalDeclaration {
+            status: Status::Valid,
+            precision: ty.precision(),
+            scale: ty.scale(),
+        },
+        Err(error) => ffi::DecimalDeclaration {
+            status: match error {
+                DeclarationError::PrecisionTooLarge => Status::PrecisionTooLarge,
+                DeclarationError::ScaleTooLarge => Status::ScaleTooLarge,
+                DeclarationError::ScaleExceedsPrecision => Status::ScaleExceedsPrecision,
+            },
+            precision: 0,
+            scale: 0,
+        },
     }
 }
 

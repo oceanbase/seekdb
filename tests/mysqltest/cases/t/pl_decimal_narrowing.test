@@ -19,6 +19,10 @@ BEGIN
 END//
 DELIMITER ;//
 --enable_query_log
+SET @decimal_input = 1.236;
+CALL strict_d(@decimal_input, @number);
+SHOW WARNINGS;
+SELECT @number;
 CALL strict_d(12.3450, @number);
 SHOW WARNINGS;
 SELECT @number;
@@ -27,6 +31,14 @@ SHOW WARNINGS;
 SELECT @number;
 --error 1264
 CALL strict_d(999.9950, @number);
+SHOW WARNINGS;
+CALL strict_d(NULL, @number);
+SHOW WARNINGS;
+SELECT @number;
+SET sql_mode = 'STRICT_TRANS_TABLES';
+CALL relaxed_d(@decimal_input, @number);
+SHOW WARNINGS;
+SELECT @number;
 CALL relaxed_d(12.3450, @number);
 SHOW WARNINGS;
 SELECT @number;
@@ -34,6 +46,9 @@ CALL relaxed_d(999.9950, @number);
 SHOW WARNINGS;
 SELECT @number;
 CALL relaxed_d(-999.9950, @number);
+SHOW WARNINGS;
+SELECT @number;
+CALL relaxed_d(NULL, @number);
 SHOW WARNINGS;
 SELECT @number;
 --disable_query_log

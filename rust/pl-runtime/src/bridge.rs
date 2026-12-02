@@ -136,7 +136,7 @@ mod ffi {
         TryInteger,
         ReinterpretSigned,
         ReinterpretUnsigned,
-        CastDecimal,
+        AssignDecimal,
         FirstNonNull,
         ByteLength,
         CharacterLength,
@@ -752,9 +752,9 @@ fn expression(spec: &ffi::ExpressionSpec, slots: usize) -> Option<Node> {
             let [input] = *operands else { return None };
             Some(Node::ReinterpretInteger { input, signed: spec.op == Op::ReinterpretSigned })
         }
-        Op::CastDecimal => {
+        Op::AssignDecimal => {
             let [input] = *operands else { return None };
-            Some(Node::CastDecimal {
+            Some(Node::AssignDecimal {
                 input,
                 target: DecimalType::new(spec.precision, spec.scale).ok()?,
                 overflow,
