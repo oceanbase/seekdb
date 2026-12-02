@@ -54,6 +54,7 @@ pub enum Start {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
     Invalid,
+    NonPositiveFieldBoost,
     NoMemory,
     Source(i32),
 }
@@ -539,8 +540,10 @@ impl Ranker {
     pub fn new(query: Query) -> Result<Self, Error> {
         let terms = query.boosts.len();
         let is_boolean = matches!(query.rule, MatchRule::Boolean(_));
+        if query.field_boost <= 0.0 {
+            return Err(Error::NonPositiveFieldBoost);
+        }
         if !query.field_boost.is_finite()
-            || query.field_boost <= 0.0
             || query
                 .boosts
                 .iter()

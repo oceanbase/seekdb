@@ -335,6 +335,11 @@ int rank_status(const fulltext::RankStatus &status)
   switch (status.code) {
     case fulltext::RankCode::Ok: return OB_SUCCESS;
     case fulltext::RankCode::Invalid: return OB_ERR_UNEXPECTED;
+    case fulltext::RankCode::NonPositiveFieldBoost: {
+      int ret = OB_NOT_SUPPORTED;
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "field boost < 0 is");
+      return ret;
+    }
     case fulltext::RankCode::NoMemory: return OB_ALLOCATE_MEMORY_FAILED;
     case fulltext::RankCode::Source: return status.source_error;
   }
@@ -374,9 +379,6 @@ int TextRetrievalScan::init_ranking()
     } else if (OB_ISNULL(boost) || boost->is_null()) {
       ret = OB_NOT_SUPPORTED;
       LOG_USER_ERROR(OB_NOT_SUPPORTED, "null field boost is");
-    } else if (boost->get_double() <= 0.0) {
-      ret = OB_NOT_SUPPORTED;
-      LOG_USER_ERROR(OB_NOT_SUPPORTED, "field boost < 0 is");
     } else {
       options.field_boost = boost->get_double();
     }

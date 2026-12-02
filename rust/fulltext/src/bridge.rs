@@ -27,6 +27,14 @@ mod ffi {
         NoMemory,
     }
 
+    enum QueryScanMode {
+        Ordered,
+        TopK,
+        Accumulate,
+        InvalidLookup,
+        UnsupportedBoolean,
+    }
+
     struct QueryTerm {
         offset: usize,
         length: usize,
@@ -44,6 +52,14 @@ mod ffi {
     extern "Rust" {
         type BooleanProgram;
 
+        fn query_scan_mode(
+            terms: usize,
+            boolean: bool,
+            repeated_boolean_terms: bool,
+            scored: bool,
+            pushdown_topk: bool,
+            lookup: bool,
+        ) -> QueryScanMode;
         fn compile_query(input: &[u8], syntax: QuerySyntax, compact: bool) -> QueryBatch;
         fn bm25_weighted_score(
             weight: f64,
@@ -79,6 +95,31 @@ pub struct BooleanProgram(pub(super) Option<std::sync::Arc<crate::query::Boolean
 unsafe impl cxx::ExternType for BooleanProgram {
     type Id = cxx::type_id!("oceanbase::fulltext::BooleanProgram");
     type Kind = cxx::kind::Opaque;
+}
+
+fn query_scan_mode(
+    terms: usize,
+    boolean: bool,
+    repeated_boolean_terms: bool,
+    scored: bool,
+    pushdown_topk: bool,
+    lookup: bool,
+) -> ffi::QueryScanMode {
+    use crate::query::{ScanMode, ScanModeError, select_scan_mode};
+    match select_scan_mode(
+        terms,
+        boolean,
+        repeated_boolean_terms,
+        scored,
+        pushdown_topk,
+        lookup,
+    ) {
+        Ok(ScanMode::Ordered) => ffi::QueryScanMode::Ordered,
+        Ok(ScanMode::TopK) => ffi::QueryScanMode::TopK,
+        Ok(ScanMode::Accumulate) => ffi::QueryScanMode::Accumulate,
+        Err(ScanModeError::InvalidLookup) => ffi::QueryScanMode::InvalidLookup,
+        Err(ScanModeError::UnsupportedBoolean) => ffi::QueryScanMode::UnsupportedBoolean,
+    }
 }
 
 fn compile_query(input: &[u8], syntax: ffi::QuerySyntax, compact: bool) -> ffi::QueryBatch {

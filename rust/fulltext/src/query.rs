@@ -92,6 +92,42 @@ pub enum QueryError {
     NoMemory,
 }
 
+#[derive(Debug, Eq, PartialEq)]
+pub enum ScanMode {
+    Ordered,
+    TopK,
+    Accumulate,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub enum ScanModeError {
+    InvalidLookup,
+    UnsupportedBoolean,
+}
+
+pub fn select_scan_mode(
+    terms: usize,
+    boolean: bool,
+    repeated_boolean_terms: bool,
+    scored: bool,
+    pushdown_topk: bool,
+    lookup: bool,
+) -> Result<ScanMode, ScanModeError> {
+    if lookup && (!scored || pushdown_topk) {
+        Err(ScanModeError::InvalidLookup)
+    } else if pushdown_topk && !repeated_boolean_terms {
+        Ok(ScanMode::TopK)
+    } else if terms > 256 || (!lookup && !scored) {
+        if boolean {
+            Err(ScanModeError::UnsupportedBoolean)
+        } else {
+            Ok(ScanMode::Accumulate)
+        }
+    } else {
+        Ok(ScanMode::Ordered)
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub struct Term {
     pub bytes: Range<usize>,
@@ -245,6 +281,34 @@ pub fn compile_boosted(mut input: &[u8], compact: bool) -> Result<Query, QueryEr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scan_mode_keeps_lookup_and_boolean_constraints() {
+        assert_eq!(
+            select_scan_mode(1, false, false, false, false, false),
+            Ok(ScanMode::Accumulate)
+        );
+        assert_eq!(
+            select_scan_mode(256, true, false, true, false, false),
+            Ok(ScanMode::Ordered)
+        );
+        assert_eq!(
+            select_scan_mode(257, true, false, true, false, false),
+            Err(ScanModeError::UnsupportedBoolean)
+        );
+        assert_eq!(
+            select_scan_mode(20, true, false, true, true, false),
+            Ok(ScanMode::TopK)
+        );
+        assert_eq!(
+            select_scan_mode(20, true, true, true, true, false),
+            Ok(ScanMode::Ordered)
+        );
+        assert_eq!(
+            select_scan_mode(20, false, false, true, true, true),
+            Err(ScanModeError::InvalidLookup)
+        );
+    }
 
     #[test]
     fn boolean_keeps_group_and_repeat_semantics() {

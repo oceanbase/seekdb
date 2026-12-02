@@ -31,8 +31,6 @@ namespace oceanbase
 namespace sql
 {
 
-static constexpr int64_t OB_MAX_TEXT_RETRIEVAL_TOKEN_CNT = 256;
-
 /***************** PUBLIC BEGIN *****************/
 void ObDASIterUtils::init_scan_iter_param(ObDASScanIterParam &param, const ObDASScanCtDef *scan_ctdef, ObDASBaseRtDef *scan_rtdef)
 {
@@ -1436,24 +1434,29 @@ int ObDASIterUtils::create_text_retrieval_sub_tree(
                                                    merge_iter_param.dim_weights_,
                                                    merge_iter_param.boolean_program_,
                                                    has_duplicate_boolean_tokens))) {
-  } else if (OB_UNLIKELY(is_func_lookup && !ir_scan_ctdef->need_proj_relevance_score())) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_UNLIKELY(is_func_lookup && ir_scan_ctdef->has_pushdown_topk())) {
-    ret = OB_ERR_UNEXPECTED;
   } else {
-    merge_iter_param.function_lookup_mode_ = is_func_lookup ? 1 : 0;
-    if (ir_scan_ctdef->has_pushdown_topk() && !has_duplicate_boolean_tokens) {
-      merge_iter_param.topk_mode_ = 1;
-      merge_iter_param.daat_mode_ = 1;
-    } else if (merge_iter_param.query_tokens_.count() > OB_MAX_TEXT_RETRIEVAL_TOKEN_CNT
-        || (!is_func_lookup && !ir_scan_ctdef->need_proj_relevance_score())) {
-      if (BOOLEAN_MODE == ir_scan_ctdef->mode_flag_) {
+    const auto mode = fulltext::query_scan_mode(
+        merge_iter_param.query_tokens_.count(),
+        BOOLEAN_MODE == ir_scan_ctdef->mode_flag_,
+        has_duplicate_boolean_tokens, ir_scan_ctdef->need_proj_relevance_score(),
+        ir_scan_ctdef->has_pushdown_topk(), is_func_lookup);
+    merge_iter_param.function_lookup_mode_ = is_func_lookup;
+    switch (mode) {
+      case fulltext::QueryScanMode::TopK:
+        merge_iter_param.topk_mode_ = 1;
+        break;
+      case fulltext::QueryScanMode::Ordered:
+        break;
+      case fulltext::QueryScanMode::Accumulate:
+        merge_iter_param.taat_mode_ = 1;
+        break;
+      case fulltext::QueryScanMode::UnsupportedBoolean:
         ret = OB_NOT_SUPPORTED;
         LOG_USER_ERROR(OB_NOT_SUPPORTED, "Boolean mode with more than 256 tokens is");
-      }
-      merge_iter_param.taat_mode_ = 1;
-    } else {
-      merge_iter_param.daat_mode_ = 1;
+        break;
+      default:
+        ret = OB_ERR_UNEXPECTED;
+        break;
     }
     if (OB_SUCC(ret) && ir_scan_ctdef->has_pushdown_topk() && has_duplicate_boolean_tokens) {
       FLOG_INFO("disable pushdown topk since boolean query has duplicate tokens", K(merge_iter_param.topk_mode_));

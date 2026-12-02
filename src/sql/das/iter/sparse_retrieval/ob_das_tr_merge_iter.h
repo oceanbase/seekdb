@@ -64,9 +64,8 @@ struct ObDASTRMergeIterParam : public ObDASIterParam
     struct {
       uint32_t function_lookup_mode_  : 1;
       uint32_t topk_mode_             : 1;
-      uint32_t daat_mode_             : 1;
       uint32_t taat_mode_             : 1;
-      uint32_t reserve                : 28;
+      uint32_t reserve                : 29;
     };
     uint32_t flags_;
   };

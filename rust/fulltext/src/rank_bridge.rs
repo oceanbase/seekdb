@@ -93,6 +93,7 @@ mod ffi {
     enum RankCode {
         Ok,
         Invalid,
+        NonPositiveFieldBoost,
         NoMemory,
         Source,
     }
@@ -299,6 +300,7 @@ impl From<Result<(), ranker::Error>> for RankStatus {
         let (code, source_error) = match result {
             Ok(()) => (RankCode::Ok, 0),
             Err(ranker::Error::Invalid) => (RankCode::Invalid, 0),
+            Err(ranker::Error::NonPositiveFieldBoost) => (RankCode::NonPositiveFieldBoost, 0),
             Err(ranker::Error::NoMemory) => (RankCode::NoMemory, 0),
             Err(ranker::Error::Source(code)) => (RankCode::Source, code),
         };
