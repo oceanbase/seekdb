@@ -1145,19 +1145,52 @@ mod ffi {
 
     struct CreationElementLimits {
         indexes: usize,
+        storage: CreationStorageLimits,
+    }
+
+    struct CreationStorageLimits {
         row_bytes: i64,
         varchar_bytes: i64,
         lob_handle_bytes: i64,
         key_bytes: i64,
     }
 
-    struct CreationColumnFacts {
-        code: i32,
-        id: u64,
+    struct CreationColumnWidth {
         bytes: i64,
         varchar: bool,
         lob: bool,
         lob_max: i64,
+    }
+
+    struct CreationStoredColumn {
+        code: i32,
+        width: CreationColumnWidth,
+        collection: bool,
+        collection_default: i64,
+        rowkey: bool,
+        string_lob: bool,
+    }
+
+    enum CreationStorageStatus {
+        Valid,
+        ReadError,
+        ColumnLength,
+        RowSize,
+    }
+
+    struct CreationStorageResult {
+        status: CreationStorageStatus,
+        code: i32,
+        slot: usize,
+        max_length: i64,
+        data_bytes: i64,
+        key_bytes: i64,
+    }
+
+    struct CreationColumnFacts {
+        code: i32,
+        id: u64,
+        width: CreationColumnWidth,
         string_key: bool,
         inline_primary: bool,
         explicit_null: bool,
@@ -2852,6 +2885,7 @@ mod ffi {
             ctx: Pin<&mut CreateTableCompileAdapter>, bound: &BoundJsonStorage<'_>,
         ) -> i32;
         fn finish_creation_options(ctx: Pin<&mut CreateTableCompileAdapter>) -> i32;
+        fn creation_storage_column(ctx: &CreateTableCompileAdapter, slot: usize) -> CreationStoredColumn;
         fn read_creation_column_facts(ctx: &CreateTableCompileAdapter) -> ColumnBindingFacts;
         fn creation_column_name_limits() -> CreationColumnNameLimits;
         fn creation_column_name_chars(name: &[u8]) -> usize;
@@ -3466,6 +3500,12 @@ mod ffi {
             limits: CreationElementLimits,
             indexes: &mut Vec<usize>,
         ) -> CreationElementResult;
+        fn validate_creation_storage(
+            ctx: &CreateTableCompileAdapter,
+            column_count: usize,
+            inrow_threshold: i64,
+            limits: CreationStorageLimits,
+        ) -> CreationStorageResult;
         fn creation_database(self: &TableCreationBinding) -> &[u8];
         fn creation_table(self: &TableCreationBinding) -> &[u8];
         fn creation_insert_mode(self: &TableCreationBinding) -> CreationInsertMode;
@@ -7407,6 +7447,69 @@ struct TableElementOrder(Vec<(usize, TableElementEffect)>);
 
 struct TableElementWire<'a>(Pin<&'a mut ffi::CreateTableElementWriter>);
 
+impl From<ffi::CreationStorageLimits> for crate::table_elements::StorageLimits {
+    fn from(limits: ffi::CreationStorageLimits) -> Self {
+        Self {
+            row_bytes: limits.row_bytes,
+            varchar_bytes: limits.varchar_bytes,
+            lob_handle_bytes: limits.lob_handle_bytes,
+            key_bytes: limits.key_bytes,
+        }
+    }
+}
+
+impl From<ffi::CreationColumnWidth> for crate::table_elements::ColumnWidth {
+    fn from(width: ffi::CreationColumnWidth) -> Self {
+        Self {
+            bytes: width.bytes,
+            varchar: width.varchar,
+            lob_max: width.lob.then_some(width.lob_max),
+        }
+    }
+}
+
+fn validate_creation_storage(
+    ctx: &ffi::CreateTableCompileAdapter,
+    column_count: usize,
+    inrow_threshold: i64,
+    limits: ffi::CreationStorageLimits,
+) -> ffi::CreationStorageResult {
+    use crate::table_elements::{validate_storage, StorageColumn, StorageError, StorageKey};
+    use ffi::CreationStorageStatus as Status;
+    let columns = (0..column_count).map(|slot| {
+        let facts = ffi::creation_storage_column(ctx, slot);
+        service_result(facts.code)?;
+        let key = match (facts.rowkey, facts.string_lob) {
+            (true, true) => StorageKey::LobRowKey,
+            (true, false) => StorageKey::RowKey,
+            (false, _) => StorageKey::Data,
+        };
+        Ok(StorageColumn {
+            width: facts.width.into(),
+            collection_default: facts.collection.then_some(facts.collection_default),
+            key,
+        })
+    });
+    let mut response = ffi::CreationStorageResult {
+        status: Status::Valid, code: 0, slot: 0, max_length: 0, data_bytes: 0, key_bytes: 0,
+    };
+    response.status = match validate_storage(columns, inrow_threshold, limits.into()) {
+        Ok(()) => Status::Valid,
+        Err(StorageError::Read(code)) => { response.code = code; Status::ReadError }
+        Err(StorageError::ColumnLength { slot, max }) => {
+            response.slot = slot;
+            response.max_length = max;
+            Status::ColumnLength
+        }
+        Err(StorageError::RowSize { data_bytes, key_bytes }) => {
+            response.data_bytes = data_bytes;
+            response.key_bytes = key_bytes;
+            Status::RowSize
+        }
+    };
+    response
+}
+
 impl crate::table_elements::Writer for TableElementWire<'_> {
     type Error = i32;
 
@@ -7415,9 +7518,7 @@ impl crate::table_elements::Writer for TableElementWire<'_> {
         service_result(facts.code)?;
         Ok(crate::table_elements::Column {
             id: facts.id,
-            bytes: facts.bytes,
-            varchar: facts.varchar,
-            lob_max: facts.lob.then_some(facts.lob_max),
+            width: facts.width.into(),
             string_key: facts.string_key,
             inline_primary: facts.inline_primary,
             explicit_null: facts.explicit_null,
@@ -7497,10 +7598,7 @@ fn apply_creation_element_order(
         table_elements::Pass { heap, query_columns, has_primary_key },
         table_elements::Limits {
             indexes: limits.indexes,
-            row_bytes: limits.row_bytes,
-            varchar_bytes: limits.varchar_bytes,
-            lob_handle_bytes: limits.lob_handle_bytes,
-            key_bytes: limits.key_bytes,
+            storage: limits.storage.into(),
         },
         indexes,
         &mut TableElementWire(writer),

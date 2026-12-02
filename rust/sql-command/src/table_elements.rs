@@ -16,6 +16,10 @@ use crate::table_creation::TableElementEffect;
 
 pub(crate) struct Limits {
     pub indexes: usize,
+    pub storage: StorageLimits,
+}
+
+pub(crate) struct StorageLimits {
     pub row_bytes: i64,
     pub varchar_bytes: i64,
     pub lob_handle_bytes: i64,
@@ -30,9 +34,7 @@ pub(crate) struct Pass {
 
 pub(crate) struct Column {
     pub id: u64,
-    pub bytes: i64,
-    pub varchar: bool,
-    pub lob_max: Option<i64>,
+    pub width: ColumnWidth,
     pub string_key: bool,
     pub inline_primary: bool,
     pub explicit_null: bool,
@@ -40,6 +42,84 @@ pub(crate) struct Column {
     pub auto_increment: bool,
     pub timestamp: bool,
     pub visible: bool,
+}
+
+pub(crate) struct ColumnWidth {
+    pub bytes: i64,
+    pub varchar: bool,
+    pub lob_max: Option<i64>,
+}
+
+impl ColumnWidth {
+    fn checked_bytes(&self, varchar_limit: i64) -> Result<i64, i64> {
+        if self.varchar && self.bytes > varchar_limit {
+            return Err(varchar_limit);
+        }
+        if let Some(max) = self.lob_max {
+            if self.bytes > max {
+                return Err(max);
+            }
+        }
+        Ok(self.bytes)
+    }
+}
+
+pub(crate) enum StorageKey {
+    Data,
+    RowKey,
+    LobRowKey,
+}
+
+pub(crate) struct StorageColumn {
+    pub width: ColumnWidth,
+    pub collection_default: Option<i64>,
+    pub key: StorageKey,
+}
+
+pub(crate) enum StorageError<E> {
+    Read(E),
+    ColumnLength { slot: usize, max: i64 },
+    RowSize { data_bytes: i64, key_bytes: i64 },
+}
+
+pub(crate) fn validate_storage<E>(
+    columns: impl IntoIterator<Item = Result<StorageColumn, E>>,
+    inrow_threshold: i64,
+    limits: StorageLimits,
+) -> Result<(), StorageError<E>> {
+    let lob_budget = inrow_threshold.max(limits.lob_handle_bytes);
+    let mut data_bytes = 0;
+    let mut key_bytes = 0;
+    let mut has_lob_key = false;
+    for (slot, column) in columns.into_iter().enumerate() {
+        let column = column.map_err(StorageError::Read)?;
+        let mut bytes = column
+            .width
+            .checked_bytes(limits.varchar_bytes)
+            .map_err(|max| StorageError::ColumnLength { slot, max })?;
+        if column.width.lob_max.is_some() {
+            if bytes <= 0 {
+                bytes = column.collection_default.unwrap_or(bytes);
+            }
+            bytes = bytes.min(lob_budget);
+        }
+        match column.key {
+            StorageKey::Data => data_bytes += bytes,
+            StorageKey::RowKey => key_bytes += bytes,
+            StorageKey::LobRowKey => has_lob_key = true,
+        }
+    }
+    if has_lob_key {
+        key_bytes = limits.key_bytes;
+    }
+    if data_bytes + key_bytes > limits.row_bytes {
+        Err(StorageError::RowSize {
+            data_bytes,
+            key_bytes,
+        })
+    } else {
+        Ok(())
+    }
 }
 
 pub(crate) enum ColumnKey {
@@ -88,20 +168,18 @@ pub(crate) trait Writer {
     fn finish_columns(&mut self, auto_increment: Option<u64>);
 }
 
-fn column_row_bytes<E>(slot: usize, column: &Column, limits: &Limits) -> Result<i64, Error<E>> {
-    if column.varchar && column.bytes > limits.varchar_bytes {
-        return Err(Error::ColumnLength {
-            slot,
-            max: limits.varchar_bytes,
-        });
+fn column_row_bytes<E>(
+    slot: usize,
+    width: &ColumnWidth,
+    limits: &StorageLimits,
+) -> Result<i64, Error<E>> {
+    let bytes = width
+        .checked_bytes(limits.varchar_bytes)
+        .map_err(|max| Error::ColumnLength { slot, max })?;
+    if width.lob_max.is_some() {
+        return Ok(bytes.min(limits.lob_handle_bytes));
     }
-    if let Some(max) = column.lob_max {
-        if column.bytes > max {
-            return Err(Error::ColumnLength { slot, max });
-        }
-        return Ok(column.bytes.min(limits.lob_handle_bytes));
-    }
-    Ok(column.bytes)
+    Ok(bytes)
 }
 
 fn record_index<E>(indexes: &mut Vec<usize>, ordinal: usize, limit: usize) -> Result<(), Error<E>> {
@@ -133,8 +211,8 @@ pub(crate) fn apply<W: Writer>(
         match effect {
             TableElementEffect::Column(slot) => {
                 let column = writer.prepare_column(slot).map_err(Service)?;
-                row_bytes += column_row_bytes(slot, &column, &limits)?;
-                if row_bytes > limits.row_bytes {
+                row_bytes += column_row_bytes(slot, &column.width, &limits.storage)?;
+                if row_bytes > limits.storage.row_bytes {
                     return Err(RowSize);
                 }
                 writer.preserve_generated_default(slot).map_err(Service)?;
@@ -153,7 +231,7 @@ pub(crate) fn apply<W: Writer>(
                     }
                     if column.string_key {
                         let bytes = writer.column_key_bytes(slot).map_err(Service)?;
-                        if bytes > limits.key_bytes {
+                        if bytes > limits.storage.key_bytes {
                             return Err(KeyLength);
                         }
                         if bytes <= 0 {
@@ -244,9 +322,11 @@ mod tests {
             }
             Ok(Column {
                 id: 1,
-                bytes: 0,
-                varchar: false,
-                lob_max: None,
+                width: ColumnWidth {
+                    bytes: 0,
+                    varchar: false,
+                    lob_max: None,
+                },
                 string_key: false,
                 inline_primary: false,
                 explicit_null: false,
@@ -309,14 +389,80 @@ mod tests {
             },
             Limits {
                 indexes: 1,
-                row_bytes: 100,
-                varchar_bytes: 100,
-                lob_handle_bytes: 30,
-                key_bytes: 50,
+                storage: storage_limits(),
             },
             indexes,
             table,
         )
+    }
+
+    fn storage_limits() -> StorageLimits {
+        StorageLimits {
+            row_bytes: 100,
+            varchar_bytes: 100,
+            lob_handle_bytes: 30,
+            key_bytes: 50,
+        }
+    }
+
+    #[test]
+    fn final_storage_reports_column_length_before_aggregate_size() {
+        let columns = [60, 60, 101, 0].into_iter().map(|bytes| {
+            assert_ne!(bytes, 0, "columns after a width error should not be read");
+            Ok::<_, ()>(StorageColumn {
+                width: ColumnWidth {
+                    bytes,
+                    varchar: true,
+                    lob_max: None,
+                },
+                collection_default: None,
+                key: StorageKey::Data,
+            })
+        });
+        assert!(matches!(
+            validate_storage(columns, 0, storage_limits()),
+            Err(StorageError::ColumnLength { slot: 2, max: 100 })
+        ));
+    }
+
+    #[test]
+    fn final_storage_caps_collection_bytes_and_replaces_the_lob_rowkey_size() {
+        let columns = [
+            StorageColumn {
+                width: ColumnWidth {
+                    bytes: 0,
+                    varchar: false,
+                    lob_max: Some(999),
+                },
+                collection_default: Some(90),
+                key: StorageKey::Data,
+            },
+            StorageColumn {
+                width: ColumnWidth {
+                    bytes: 99,
+                    varchar: true,
+                    lob_max: None,
+                },
+                collection_default: None,
+                key: StorageKey::RowKey,
+            },
+            StorageColumn {
+                width: ColumnWidth {
+                    bytes: 99,
+                    varchar: false,
+                    lob_max: Some(999),
+                },
+                collection_default: None,
+                key: StorageKey::LobRowKey,
+            },
+        ];
+        assert!(matches!(
+            validate_storage(columns.into_iter().map(Ok::<_, ()>), 51, storage_limits()),
+            Err(StorageError::RowSize {
+                data_bytes: 51,
+                key_bytes: 50
+            })
+        ));
     }
 
     #[test]

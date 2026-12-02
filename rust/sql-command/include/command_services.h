@@ -356,6 +356,8 @@ TableOptionFacts begin_creation_options(CreateTableCompileAdapter &ctx, uint16_t
 int32_t apply_creation_scalar_option(CreateTableCompileAdapter &ctx, const BoundScalarOption &bound) noexcept;
 int32_t apply_creation_json_storage(CreateTableCompileAdapter &ctx, const BoundJsonStorage &bound) noexcept;
 int32_t finish_creation_options(CreateTableCompileAdapter &ctx) noexcept;
+struct CreationStoredColumn;
+CreationStoredColumn creation_storage_column(const CreateTableCompileAdapter &ctx, size_t slot) noexcept;
 ColumnBindingFacts read_creation_column_facts(const CreateTableCompileAdapter &ctx) noexcept;
 CreationColumnNameLimits creation_column_name_limits() noexcept;
 size_t creation_column_name_chars(rust::Slice<const uint8_t> name) noexcept;

@@ -148,6 +148,23 @@ int ObCreateTableResolver::set_default_micro_index_clustered_(share::schema::ObT
 
 namespace command
 {
+static CreationStorageLimits creation_storage_limits()
+{
+  return {OB_MAX_USER_ROW_LENGTH, OB_MAX_VARCHAR_LENGTH, OB_MAX_LOB_HANDLE_LENGTH, OB_MAX_VARCHAR_LENGTH_KEY};
+}
+
+static int read_creation_column_width(const ObColumnSchemaV2 &column, CreationColumnWidth &width)
+{
+  const auto type = column.get_data_type();
+  width.varchar = ob_is_string_tc(type);
+  width.lob = is_lob_storage(type);
+  if (width.lob) {
+    width.lob_max = ObAccuracy::MAX_ACCURACY[type].get_length();
+  }
+  return column.is_string_type() || width.lob
+      ? column.get_byte_length(width.bytes, false) : OB_SUCCESS;
+}
+
 struct CreateTableCompileAdapter
 {
   ObCreateTableResolver &resolver;
@@ -266,12 +283,57 @@ struct CreateTableCompileAdapter
     int ret = OB_SUCCESS;
     auto &schema = statement.get_create_table_arg().schema_;
     OZ(resolver.set_table_option_to_schema(schema));
-    OZ(resolver.check_max_row_data_length(schema));
+    if (OB_SUCC(ret)) {
+      const auto storage = validate_creation_storage(*this, schema.get_column_count(),
+          schema.get_lob_inrow_threshold(), creation_storage_limits());
+      using Status = CreationStorageStatus;
+      switch (storage.status) {
+        case Status::Valid:
+          break;
+        case Status::ReadError:
+          ret = storage.code;
+          break;
+        case Status::ColumnLength: {
+          const auto *column = schema.get_column_schema_by_idx(storage.slot);
+          if (OB_ISNULL(column)) {
+            ret = OB_ERR_UNEXPECTED;
+          } else {
+            ret = OB_ERR_TOO_LONG_COLUMN_LENGTH;
+            LOG_USER_ERROR(OB_ERR_TOO_LONG_COLUMN_LENGTH, column->get_column_name(),
+                static_cast<int32_t>(storage.max_length));
+          }
+          break;
+        }
+        case Status::RowSize:
+          ret = OB_ERR_TOO_BIG_ROWSIZE;
+          SQL_RESV_LOG(WARN, "too big rowsize", KR(ret), K(storage.data_bytes), K(storage.key_bytes));
+          break;
+      }
+    }
     if (OB_SUCC(ret)) {
       schema.set_collation_type(resolver.collation_type_);
       schema.set_charset_type(resolver.charset_type_);
     }
     return ret;
+  }
+
+  CreationStoredColumn storage_column(size_t slot) const
+  {
+    CreationStoredColumn facts{};
+    const auto &schema = statement.get_create_table_arg().schema_;
+    const auto *column = schema.get_column_schema_by_idx(slot);
+    if (OB_ISNULL(column)) {
+      facts.code = OB_ERR_UNEXPECTED;
+    } else {
+      facts.code = read_creation_column_width(*column, facts.width);
+      facts.collection = column->is_collection();
+      if (facts.collection) {
+        facts.collection_default = ObAccuracy::DDL_DEFAULT_ACCURACY[ObCollectionSQLType].get_length();
+      }
+      facts.rowkey = column->is_rowkey_column();
+      facts.string_lob = column->is_string_lob();
+    }
+    return facts;
   }
 
   ColumnBindingFacts column_facts() const
@@ -407,6 +469,11 @@ int32_t apply_creation_json_storage(CreateTableCompileAdapter &ctx, const BoundJ
 int32_t finish_creation_options(CreateTableCompileAdapter &ctx) noexcept
 {
   return ctx.finish_options();
+}
+
+CreationStoredColumn creation_storage_column(const CreateTableCompileAdapter &ctx, size_t slot) noexcept
+{
+  return ctx.storage_column(slot);
 }
 
 ColumnBindingFacts read_creation_column_facts(const CreateTableCompileAdapter &ctx) noexcept
@@ -829,16 +896,9 @@ struct CreateTableElementWriter
     if (OB_SUCC(ret)) {
       const auto &column = columns.at(slot);
       const auto type = column.get_data_type();
-      facts.varchar = ob_is_string_tc(type);
-      facts.lob = is_lob_storage(type);
-      if (column.is_string_type() || facts.lob) {
-        OZ(column.get_byte_length(facts.bytes, false));
-      }
-      if (facts.lob) {
-        facts.lob_max = ObAccuracy::MAX_ACCURACY[type].get_length();
-      }
+      OZ(read_creation_column_width(column, facts.width));
       facts.id = column.get_column_id();
-      facts.string_key = facts.varchar && !column.is_string_lob();
+      facts.string_key = facts.width.varchar && !column.is_string_lob();
       facts.inline_primary = current_stat.is_primary_key_;
       facts.explicit_null = current_stat.is_set_null_;
       facts.unique = current_stat.is_unique_key_;
@@ -1057,8 +1117,7 @@ int ObCreateTableResolver::apply_table_element_plan(
     } else {
       auto &schema = static_cast<ObCreateTableStmt *>(stmt_)->get_create_table_arg().schema_;
       command::CreateTableElementWriter writer(*this, plan, schema);
-      const command::CreationElementLimits limits{OB_MAX_INDEX_PER_TABLE, OB_MAX_USER_ROW_LENGTH,
-          OB_MAX_VARCHAR_LENGTH, OB_MAX_LOB_HANDLE_LENGTH, OB_MAX_VARCHAR_LENGTH_KEY};
+      const command::CreationElementLimits limits{OB_MAX_INDEX_PER_TABLE, command::creation_storage_limits()};
       OZ(writer.declare_columns());
       if (OB_SUCC(ret)) {
         const auto result = command::apply_creation_element_order(writer, order,
@@ -1876,62 +1935,6 @@ int ObCreateTableResolver::resolve_index_name(
       ret = OB_ERR_UNEXPECTED;
     } else if (OB_FAIL(session_info_->get_collation_connection(cs_type))) {
     } else if (OB_FAIL(ObSQLUtils::check_index_name(cs_type, index_name_))) {
-    }
-  }
-
-  return ret;
-}
-
-int ObCreateTableResolver::check_max_row_data_length(const ObTableSchema &table_schema)
-{
-  int ret = OB_SUCCESS;
-  int64_t row_data_length = 0;
-  int64_t rowkey_data_length = 0;
-  bool has_string_lob = false;
-  for (int64_t i = 0; OB_SUCC(ret) && i < table_schema.get_column_count(); ++i) {
-    int64_t length = 0;
-    const ObColumnSchemaV2 *column = table_schema.get_column_schema_by_idx(i);
-    if (OB_ISNULL(column)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (! column->is_string_type() && ! is_lob_storage(column->get_data_type()) ) { // skip non string or lob storage type
-    } else if (OB_FAIL(column->get_byte_length(length, false))) {
-    } else if (ob_is_string_tc(column->get_data_type()) && length > OB_MAX_VARCHAR_LENGTH) {
-      ret = OB_ERR_TOO_LONG_COLUMN_LENGTH;
-      LOG_USER_ERROR(OB_ERR_TOO_LONG_COLUMN_LENGTH, column->get_column_name(), static_cast<int32_t>(OB_MAX_VARCHAR_LENGTH));
-    } else if (is_lob_storage(column->get_data_type())) {
-      ObLength max_length = 0;
-      max_length = ObAccuracy::MAX_ACCURACY[column->get_data_type()].get_length();
-      if (length > max_length) {
-        ret = OB_ERR_TOO_LONG_COLUMN_LENGTH;
-        LOG_USER_ERROR(OB_ERR_TOO_LONG_COLUMN_LENGTH, column->get_column_name(),
-            ObAccuracy::MAX_ACCURACY[column->get_data_type()].get_length());
-      } else {
-        if (length <= 0) {  // Temporary workaround for collection types.
-          if (column->is_collection()) {
-            length = ObAccuracy::DDL_DEFAULT_ACCURACY[ObCollectionSQLType].get_length();
-          }
-        }
-        length = min(length, max(table_schema.get_lob_inrow_threshold(), OB_MAX_LOB_HANDLE_LENGTH));
-      }
-    }
-    if (OB_FAIL(ret)) {
-    } else if (column->is_rowkey_column()) {
-      if (column->is_string_lob()) {
-        has_string_lob = true;
-      } else {
-        rowkey_data_length += length;
-      }
-    } else {
-      row_data_length += length;
-    }
-  }
-  if (OB_SUCC(ret)) {
-    if (has_string_lob) {
-      rowkey_data_length = OB_MAX_VARCHAR_LENGTH_KEY;
-    }
-    if (row_data_length + rowkey_data_length > OB_MAX_USER_ROW_LENGTH) {
-      ret = OB_ERR_TOO_BIG_ROWSIZE;
-      SQL_RESV_LOG(WARN, "too big rowsize", KR(ret), K(row_data_length), K(rowkey_data_length));
     }
   }
 
