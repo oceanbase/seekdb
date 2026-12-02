@@ -1934,11 +1934,10 @@ impl<'a> Binder<'a> {
                 }
                 input
             }
-            SqlType::Integer(_) | SqlType::Decimal(_) => {
-                let source = self.input_type(input)?;
-                let source = source.filter(|ty| matches!(ty, SqlType::Floating(_)));
-                self.bind_input(input, source.or(Some(target)))?
+            SqlType::Decimal(_) if matches!(input, Input::Integer(_)) => {
+                self.bind_input(input, Some(target))?
             }
+            SqlType::Integer(_) | SqlType::Decimal(_) => self.bind_numeric_value(input)?.0,
             _ => self.bind_input(input, Some(target))?,
         };
         let overflow = self.options.overflow;

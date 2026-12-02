@@ -358,6 +358,7 @@ pub(crate) fn scalar_condition(error: sql_scalar::Error) -> Option<Condition> {
         ),
         Error::SignedOutOfRange { .. }
         | Error::UnsignedOutOfRange { .. }
+        | Error::IntegerDomainOutOfRange
         | Error::FloatOutOfRange
         | Error::Decimal(sql_scalar::DecimalError::OutOfRange) => {
             (1264, *b"22003", Box::from(&b"Out of range value for column"[..]))

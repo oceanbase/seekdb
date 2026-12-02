@@ -339,6 +339,7 @@ pub enum Error {
     DataTruncated,
     NegationOverflow,
     FloatOutOfRange,
+    IntegerDomainOutOfRange,
     Decimal(DecimalError),
     SignedOutOfRange {
         width: IntegerWidth,
@@ -351,26 +352,52 @@ pub enum Error {
 }
 
 fn cast_integer(target: IntegerType, value: &Value, overflow: OverflowPolicy) -> Result<Value, Error> {
-    match (target, value) {
-        (_, Value::Null) => Ok(Value::Null),
-        (IntegerType::Signed(width), &Value::Signed(value)) => {
-            let max = (width.unsigned_max() >> 1) as i64;
+    match value {
+        Value::Null => Ok(Value::Null),
+        Value::Signed(value) => exact_to_integer(target, i128::from(*value), overflow),
+        Value::Unsigned(value) => exact_to_integer(target, i128::from(*value), overflow),
+        Value::Decimal(value) => {
+            let rounded = if matches!(target, IntegerType::Unsigned(_)) && value.is_negative() {
+                // A negative DECIMAL is outside the unsigned domain even when it rounds to zero.
+                -1
+            } else {
+                value.round_to_i128_saturating()
+            };
+            exact_to_integer(target, rounded, overflow)
+        }
+        Value::Float32(value) => floating_to_integer(target, f64::from(*value), overflow),
+        Value::Float64(value) => floating_to_integer(target, *value, overflow),
+        _ => Err(Error::TypeMismatch),
+    }
+}
+
+fn exact_to_integer(
+    target: IntegerType,
+    value: i128,
+    overflow: OverflowPolicy,
+) -> Result<Value, Error> {
+    match target {
+        IntegerType::Signed(width) => {
+            let max = i128::from(width.unsigned_max() >> 1);
             let clamped = value.clamp(-max - 1, max);
             if clamped != value && overflow == OverflowPolicy::Error {
-                return Err(Error::SignedOutOfRange { width, value });
+                return Err(i64::try_from(value).map_or(
+                    Error::IntegerDomainOutOfRange,
+                    |value| Error::SignedOutOfRange { width, value },
+                ));
             }
-            Ok(Value::Signed(clamped))
+            Ok(Value::Signed(clamped as i64))
         }
-        (IntegerType::Unsigned(width), &Value::Unsigned(value)) => {
-            let clamped = value.min(width.unsigned_max());
+        IntegerType::Unsigned(width) => {
+            let clamped = value.clamp(0, i128::from(width.unsigned_max()));
             if clamped != value && overflow == OverflowPolicy::Error {
-                return Err(Error::UnsignedOutOfRange { width, value });
+                return Err(u64::try_from(value).map_or(
+                    Error::IntegerDomainOutOfRange,
+                    |value| Error::UnsignedOutOfRange { width, value },
+                ));
             }
-            Ok(Value::Unsigned(clamped))
+            Ok(Value::Unsigned(clamped as u64))
         }
-        (_, Value::Float32(value)) => floating_to_integer(target, f64::from(*value), overflow),
-        (_, Value::Float64(value)) => floating_to_integer(target, *value, overflow),
-        _ => Err(Error::TypeMismatch),
     }
 }
 
@@ -1412,16 +1439,15 @@ impl Program {
                 };
                 let source = match &value {
                     Value::Null => None,
-                    Value::Decimal(decimal) => Some(decimal.as_ref()),
                     Value::Float32(_) | Value::Float64(_) => {
                         return sql_decimal::assign_floating_decimal(value.as_ref().to_double()?, *target, mode)
                             .map(|decimal| Value::Decimal(Arc::new(decimal)))
                             .map_err(Error::Decimal);
                     }
-                    _ => return Err(Error::TypeMismatch),
+                    value => Some(decimal_operand(value)?),
                 };
                 let context = sql_decimal::AssignmentContext { mode, warn_on_truncation: false };
-                let assignment = sql_decimal::assign_decimal(source, *target, context);
+                let assignment = sql_decimal::assign_decimal(source.as_deref(), *target, context);
                 assignment.value
                     .map(|value| value.map_or(Value::Null, |decimal| Value::Decimal(Arc::new(decimal))))
                     .map_err(Error::Decimal)

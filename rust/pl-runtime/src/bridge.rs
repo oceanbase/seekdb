@@ -1465,6 +1465,7 @@ impl From<Event> for ffi::StepResult {
             Event::Complete(Err(Fault::Scalar(
                 sql_scalar::Error::SignedOutOfRange { .. }
                 | sql_scalar::Error::UnsignedOutOfRange { .. }
+                | sql_scalar::Error::IntegerDomainOutOfRange
                 | sql_scalar::Error::FloatOutOfRange
                 | sql_scalar::Error::Decimal(sql_scalar::DecimalError::OutOfRange),
             ))) => {

@@ -470,6 +470,38 @@ fn unsigned_casts_use_the_resolved_width_and_preserve_u64_values() {
 }
 
 #[test]
+fn exact_numeric_casts_round_before_checking_width_and_preserve_unsigned_magnitude() {
+    let signed = IntegerType::Signed(IntegerWidth::Bits8);
+    let unsigned = IntegerType::Unsigned(IntegerWidth::Bits64);
+    let decimal = |text: &str| Value::Decimal(Arc::new(Decimal::from_sql_text(text.as_bytes()).unwrap()));
+    let strict = OverflowPolicy::Error;
+    let loose = OverflowPolicy::Clamp;
+
+    assert_eq!(cast_integer(signed, &decimal("-2.5"), strict), Ok(Value::Signed(-3)));
+    assert_eq!(cast_integer(signed, &decimal("127.49"), strict), Ok(Value::Signed(127)));
+    assert_eq!(
+        cast_integer(signed, &decimal("127.5"), strict),
+        Err(Error::SignedOutOfRange { width: IntegerWidth::Bits8, value: 128 }),
+    );
+    assert_eq!(cast_integer(unsigned, &decimal("-0.4"), strict), Err(Error::IntegerDomainOutOfRange));
+    assert_eq!(cast_integer(unsigned, &decimal("-0.4"), loose), Ok(Value::Unsigned(0)));
+    assert_eq!(cast_integer(unsigned, &Value::Signed(-1), strict), Err(Error::IntegerDomainOutOfRange));
+    assert_eq!(cast_integer(signed, &Value::Unsigned(200), loose), Ok(Value::Signed(127)));
+    assert_eq!(
+        cast_integer(unsigned, &decimal("18446744073709551615.49"), strict),
+        Ok(Value::Unsigned(u64::MAX)),
+    );
+    assert_eq!(
+        cast_integer(unsigned, &decimal("18446744073709551615.5"), strict),
+        Err(Error::IntegerDomainOutOfRange),
+    );
+    assert_eq!(
+        cast_integer(unsigned, &decimal("9999999999999999999999999999999999999999"), loose),
+        Ok(Value::Unsigned(u64::MAX)),
+    );
+}
+
+#[test]
 fn borrowed_values_have_explicit_null_order_and_can_outlive_input_buffers() {
     let owned = {
         let row_bytes = vec![0, 255];

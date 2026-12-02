@@ -316,6 +316,20 @@ impl Decimal {
         self.coefficient.sign() == Sign::NoSign
     }
 
+    pub fn is_negative(&self) -> bool {
+        self.coefficient.sign() == Sign::Minus
+    }
+
+    /// Round ties away from zero, saturating at the bounds of the carrier.
+    pub fn round_to_i128_saturating(&self) -> i128 {
+        let rounded = if self.scale == 0 {
+            self.coefficient.clone()
+        } else {
+            round_quotient(self.coefficient.clone(), &power(self.scale))
+        };
+        i128::try_from(rounded).unwrap_or(if self.is_negative() { i128::MIN } else { i128::MAX })
+    }
+
     pub fn compare(&self, rhs: &Self) -> Ordering {
         let scale = self.scale.max(rhs.scale);
         self.coefficient_at(scale).cmp(&rhs.coefficient_at(scale))
