@@ -188,6 +188,14 @@ impl Select {
 }
 
 impl Node {
+    pub(crate) fn unparenthesized(&self) -> &Self {
+        let mut node = self;
+        while node.kind == Kind::Parenthesized {
+            node = crate::expression::parenthesized_expression(node);
+        }
+        node
+    }
+
     pub fn kind(&self) -> Kind { self.kind }
     pub fn as_text(&self) -> &[u8] { self.text.as_bytes() }
     pub fn span(&self) -> ffi::Span { ffi::Span { start: self.start, end: self.end } }
