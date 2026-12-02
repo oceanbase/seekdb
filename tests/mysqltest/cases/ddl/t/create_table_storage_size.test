@@ -1,0 +1,18 @@
+CREATE TABLE row_size_at_threshold (a LONGTEXT,b LONGTEXT,c LONGTEXT) LOB_INROW_THRESHOLD=524288;
+SHOW CREATE TABLE row_size_at_threshold;
+--error 1118
+CREATE TABLE row_size_over_threshold (a LONGTEXT,b LONGTEXT,c LONGTEXT,d LONGTEXT) LOB_INROW_THRESHOLD=524288;
+--error 1210
+CREATE TABLE row_size_bad_option (a LONGTEXT,b LONGTEXT,c LONGTEXT,d LONGTEXT) LOB_INROW_THRESHOLD=786433;
+CREATE TABLE row_size_small_threshold (a LONGTEXT,b LONGTEXT,c LONGTEXT,d LONGTEXT) LOB_INROW_THRESHOLD=0;
+INSERT INTO row_size_small_threshold VALUES ('one','two','three','four');
+SELECT a,b,c,d FROM row_size_small_threshold;
+DROP TABLE row_size_at_threshold,row_size_small_threshold;
+--error 1210
+CREATE TABLE row_size_lob_key_exact (id STRING PRIMARY KEY,a LONGTEXT,b LONGTEXT) LOB_INROW_THRESHOLD=778240;
+--error 1118
+CREATE TABLE row_size_lob_key_over (id STRING PRIMARY KEY,a LONGTEXT,b LONGTEXT) LOB_INROW_THRESHOLD=778241;
+CREATE TABLE row_size_lob_key (id STRING PRIMARY KEY,a LONGTEXT,b LONGTEXT) LOB_INROW_THRESHOLD=524288;
+INSERT INTO row_size_lob_key VALUES ('key','alpha','beta');
+SELECT id,a,b FROM row_size_lob_key;
+DROP TABLE row_size_lob_key;

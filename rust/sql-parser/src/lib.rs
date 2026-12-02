@@ -101,6 +101,6 @@ pub use defaults::{default_expression, default_literal, default_arguments, defau
 mod integer_declaration;
 pub use expression::CollectionChildren;
 pub use integer_declaration::{
-    bind_integer_declaration, declared_integer_type, type_parameter_integer_part, IntegerDeclaration, IntegerDeclarationError,
-    INTEGER_DISPLAY_WIDTH_LIMIT,
+    bind_bit_declaration, bind_integer_declaration, declared_integer_type, type_parameter_integer_part,
+    IntegerDeclaration, IntegerDeclarationError, INTEGER_DISPLAY_WIDTH_LIMIT,
 };

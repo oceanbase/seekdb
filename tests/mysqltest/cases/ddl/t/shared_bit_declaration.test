@@ -1,0 +1,21 @@
+SET @shared_bit_mode = @@sql_mode;
+SET SESSION sql_mode = 'STRICT_ALL_TABLES';
+CREATE TABLE shared_bit_widths (id INT PRIMARY KEY, default_width BIT, zero_width BIT(0), nine_bits BIT(9), max_width BIT(64));
+SELECT column_name,column_type,numeric_precision,is_nullable FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='shared_bit_widths' ORDER BY ordinal_position;
+INSERT INTO shared_bit_widths VALUES (1,b'1',b'0',257,18446744073709551615);
+SELECT id,default_width+0,zero_width+0,nine_bits+0,max_width+0 FROM shared_bit_widths;
+ALTER TABLE shared_bit_widths ADD COLUMN changed BIT(0) NULL;
+SELECT column_type,numeric_precision FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='shared_bit_widths' AND column_name='changed';
+ALTER TABLE shared_bit_widths MODIFY COLUMN changed BIT(9) NULL;
+--error 1439
+ALTER TABLE shared_bit_widths MODIFY COLUMN changed BIT(65);
+--error 1439
+CREATE TABLE shared_bit_wide (wide_value BIT(65));
+--error 1210
+CREATE TABLE shared_bit_overflow (wide_value BIT(18446744073709551616));
+--error 1064
+CREATE TABLE shared_bit_negative (wide_value BIT(-1));
+SELECT column_name,column_type,numeric_precision,is_nullable FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='shared_bit_widths' ORDER BY ordinal_position;
+SELECT id,changed+0,max_width+0 FROM shared_bit_widths;
+DROP TABLE shared_bit_widths;
+SET SESSION sql_mode = @shared_bit_mode;

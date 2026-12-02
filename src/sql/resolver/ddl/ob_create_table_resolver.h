@@ -31,10 +31,12 @@ namespace sql
 
 namespace command {
 struct CreateTableCompileAdapter;
+struct CreateTableElementWriter;
 struct CreationIndex;
 struct IndexColumnName;
 struct CreationPrimaryKey;
 struct CreationElementPlan;
+struct TableElementOrder;
 }
 
 class ObCreateTableResolver: public ObCreateTableResolverBase
@@ -68,6 +70,7 @@ public:
                                   ObStmt *stmt);
 private:
   friend struct command::CreateTableCompileAdapter;
+  friend struct command::CreateTableElementWriter;
 
   // types and constants
 private:
@@ -80,7 +83,8 @@ private:
   int add_hidden_tablet_seq_col();
   int apply_primary_key_options(const command::CreationPrimaryKey &key);
   int apply_table_primary_key(const command::CreationPrimaryKey &key, common::ObArray<ObColumnResolveStat> &stats);
-  int apply_table_element_plan(const command::CreationElementPlan &plan, common::ObArray<int> &indexes);
+  int apply_table_element_plan(
+      const command::CreationElementPlan &plan, const command::TableElementOrder &order, rust::Vec<size_t> &indexes);
   int resolve_table_elements_from_select(const peg::Node &query, bool specified_columns);
 
   //index
@@ -106,13 +110,11 @@ private:
 
   typedef common::hash::ObPlacementHashSet<uint64_t, common::OB_MAX_USER_DEFINED_COLUMNS_COUNT> VPColumnIdHashSet;
   int add_inner_index_for_heap_gtt();
-  int check_max_row_data_length(const ObTableSchema &table_schema);  
   int set_default_micro_index_clustered_(share::schema::ObTableSchema &table_schema);
   int apply_heap_primary_key(const command::CreationPrimaryKey &key,
                                             common::ObArray<ObColumnResolveStat> &stats);
   int apply_implicit_index_columns(const rust::Vec<command::IndexColumnName> &columns,
                                    ObTableSchema &table_schema, ObString &first_column_name);
-  int uk_or_heap_table_pk_add_to_index_list(ObArray<int> &index_node_position_list, const int32_t node_index);
   int check_building_domain_index_legal();
 
 private:

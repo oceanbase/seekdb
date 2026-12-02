@@ -139,6 +139,7 @@ pub(crate) fn validate_column_names<'a>(
     Ok(())
 }
 
+#[derive(Clone, Copy)]
 pub enum TableElementEffect {
     Column(usize),
     PrimaryKey(usize),
@@ -208,6 +209,7 @@ pub(crate) trait TableDefinitionCompiler {
         target: &TableName,
         organization: TableOrganization,
         encoding: DatabaseEncoding,
+        indexes: &mut Vec<usize>,
     ) -> Result<(), Self::Error>;
     fn bind_query(&mut self, query: &Node, specified_columns: bool) -> Result<(), Self::Error>;
     fn begin_options(&mut self, encoding: DatabaseEncoding)
@@ -217,7 +219,7 @@ pub(crate) trait TableDefinitionCompiler {
     fn finish_options(&mut self) -> Result<(), Self::Error>;
     fn bind_partition(&mut self, partition: Option<&PartitionDefinition<'_>>) -> Result<(), Self::Error>;
     fn complete_schema(&mut self, if_not_exists: bool) -> Result<(), Self::Error>;
-    fn begin_indexes(&mut self) -> (Vec<usize>, usize);
+    fn begin_indexes(&mut self) -> usize;
     fn apply_index(&mut self, index: &TableIndex<'_>) -> Result<(), Self::Error>;
     fn finish_indexes(&mut self, validate: bool) -> Result<(), Self::Error>;
     fn apply_foreign_key(&mut self, key: &ForeignKeyDeclaration<'_>) -> Result<(), Self::Error>;
@@ -290,10 +292,11 @@ fn table_encoding<C: TableDefinitionCompiler>(
 
 fn bind_indexes<C: TableDefinitionCompiler>(
     elements: &[Node],
+    positions: Vec<usize>,
     compiler: &mut C,
 ) -> Result<(), TableCreationBindError<C::Error>> {
     use TableCreationBindError::{Compiler, Index};
-    let (positions, max_columns) = compiler.begin_indexes();
+    let max_columns = compiler.begin_indexes();
     let result = positions.into_iter().try_for_each(|position| {
         let node = elements.get(position).ok_or(Index(TableIndexError::InvalidSource))?;
         let index = TableIndex::bind(node, max_columns).map_err(Index)?;
@@ -349,7 +352,9 @@ impl TableCreation {
                 compiler.column_name_collation(),
             ).map_err(|(index, error)| ColumnName(error, Box::from(plan.columns[index].name)))?;
         }
-        compiler.apply_element_plan(plan, &target.name, organization, encoding).map_err(Compiler)?;
+        let mut indexes = Vec::new();
+        compiler.apply_element_plan(plan, &target.name, organization, encoding, &mut indexes)
+            .map_err(Compiler)?;
         let insert = if let Some(query) = syntax.query {
             let insert = match query.insert_mode {
                 TableSelectMode::Ignore => InsertMode::IgnoreDuplicates,
@@ -360,7 +365,10 @@ impl TableCreation {
                 .bind_query(query.statement, !syntax.elements.is_empty())
                 .map_err(Compiler)?;
             compiler
-                .apply_element_plan(TableElementPlan::bind(syntax.elements, ColumnPass::AfterQuery), &target.name, organization, encoding)
+                .apply_element_plan(
+                    TableElementPlan::bind(syntax.elements, ColumnPass::AfterQuery),
+                    &target.name, organization, encoding, &mut indexes,
+                )
                 .map_err(Compiler)?;
             Some(insert)
         } else {
@@ -388,7 +396,7 @@ impl TableCreation {
         compiler
             .complete_schema(syntax.if_not_exists)
             .map_err(Compiler)?;
-        bind_indexes(syntax.elements, compiler)?;
+        bind_indexes(syntax.elements, indexes, compiler)?;
         for syntax in syntax.elements.iter().filter_map(Node::foreign_key) {
             let key = ForeignKeyDeclaration::bind(syntax);
             compiler.apply_foreign_key(&key).map_err(Compiler)?;

@@ -148,12 +148,28 @@ int ObCreateTableResolver::set_default_micro_index_clustered_(share::schema::ObT
 
 namespace command
 {
+static CreationStorageLimits creation_storage_limits()
+{
+  return {OB_MAX_USER_ROW_LENGTH, OB_MAX_VARCHAR_LENGTH, OB_MAX_LOB_HANDLE_LENGTH, OB_MAX_VARCHAR_LENGTH_KEY};
+}
+
+static int read_creation_column_width(const ObColumnSchemaV2 &column, CreationColumnWidth &width)
+{
+  const auto type = column.get_data_type();
+  width.varchar = ob_is_string_tc(type);
+  width.lob = is_lob_storage(type);
+  if (width.lob) {
+    width.lob_max = ObAccuracy::MAX_ACCURACY[type].get_length();
+  }
+  return column.is_string_type() || width.lob
+      ? column.get_byte_length(width.bytes, false) : OB_SUCCESS;
+}
+
 struct CreateTableCompileAdapter
 {
   ObCreateTableResolver &resolver;
   CreateTableCommandStmt &statement;
   uint64_t source_database_id = OB_INVALID_ID;
-  ObArray<int> indexes;
 
   CreateTableCompileAdapter(ObCreateTableResolver &resolver, CreateTableCommandStmt &statement)
       : resolver(resolver), statement(statement) {}
@@ -267,7 +283,33 @@ struct CreateTableCompileAdapter
     int ret = OB_SUCCESS;
     auto &schema = statement.get_create_table_arg().schema_;
     OZ(resolver.set_table_option_to_schema(schema));
-    OZ(resolver.check_max_row_data_length(schema));
+    if (OB_SUCC(ret)) {
+      const auto storage = validate_creation_storage(*this, schema.get_column_count(),
+          schema.get_lob_inrow_threshold(), creation_storage_limits());
+      using Status = CreationStorageStatus;
+      switch (storage.status) {
+        case Status::Valid:
+          break;
+        case Status::ReadError:
+          ret = storage.code;
+          break;
+        case Status::ColumnLength: {
+          const auto *column = schema.get_column_schema_by_idx(storage.slot);
+          if (OB_ISNULL(column)) {
+            ret = OB_ERR_UNEXPECTED;
+          } else {
+            ret = OB_ERR_TOO_LONG_COLUMN_LENGTH;
+            LOG_USER_ERROR(OB_ERR_TOO_LONG_COLUMN_LENGTH, column->get_column_name(),
+                static_cast<int32_t>(storage.max_length));
+          }
+          break;
+        }
+        case Status::RowSize:
+          ret = OB_ERR_TOO_BIG_ROWSIZE;
+          SQL_RESV_LOG(WARN, "too big rowsize", KR(ret), K(storage.data_bytes), K(storage.key_bytes));
+          break;
+      }
+    }
     if (OB_SUCC(ret)) {
       schema.set_collation_type(resolver.collation_type_);
       schema.set_charset_type(resolver.charset_type_);
@@ -275,16 +317,36 @@ struct CreateTableCompileAdapter
     return ret;
   }
 
+  CreationStoredColumn storage_column(size_t slot) const
+  {
+    CreationStoredColumn facts{};
+    const auto &schema = statement.get_create_table_arg().schema_;
+    const auto *column = schema.get_column_schema_by_idx(slot);
+    if (OB_ISNULL(column)) {
+      facts.code = OB_ERR_UNEXPECTED;
+    } else {
+      facts.code = read_creation_column_width(*column, facts.width);
+      facts.collection = column->is_collection();
+      if (facts.collection) {
+        facts.collection_default = ObAccuracy::DDL_DEFAULT_ACCURACY[ObCollectionSQLType].get_length();
+      }
+      facts.rowkey = column->is_rowkey_column();
+      facts.string_lob = column->is_string_lob();
+    }
+    return facts;
+  }
+
   ColumnBindingFacts column_facts() const
   {
     return resolver.column_binding_facts(false);
   }
 
-  int elements(const CreationElementPlan &plan, bool heap_organized, uint16_t charset, uint16_t collation)
+  int elements(const CreationElementPlan &plan, const TableElementOrder &order,
+               bool heap_organized, uint16_t charset, uint16_t collation, rust::Vec<size_t> &indexes)
   {
     apply_encoding(charset, collation);
     resolver.table_organization_ = heap_organized ? ObDDLResolver::OB_HEAP_ORGANIZATION : ObDDLResolver::OB_INDEX_ORGANIZATION;
-    return resolver.apply_table_element_plan(plan, indexes);
+    return resolver.apply_table_element_plan(plan, order, indexes);
   }
 
   int query(const peg::Node &node, bool specified_columns)
@@ -330,18 +392,12 @@ struct CreateTableCompileAdapter
         statement.get_create_table_arg().constraint_list_, nullptr);
   }
 
-  CreationIndexWork begin_indexes()
+  size_t begin_indexes()
   {
     resolver.vec_index_col_ids_.reset();
     resolver.has_vec_index_ = false;
     resolver.has_fts_index_ = false;
-    CreationIndexWork work{};
-    work.max_columns = OB_USER_MAX_ROWKEY_COLUMN_NUMBER;
-    work.positions.reserve(indexes.count());
-    for (int64_t i = 0; i < indexes.count(); ++i) {
-      work.positions.push_back(static_cast<size_t>(indexes.at(i)));
-    }
-    return work;
+    return OB_USER_MAX_ROWKEY_COLUMN_NUMBER;
   }
 
   int apply_index(const CreationIndex &index)
@@ -415,6 +471,11 @@ int32_t finish_creation_options(CreateTableCompileAdapter &ctx) noexcept
   return ctx.finish_options();
 }
 
+CreationStoredColumn creation_storage_column(const CreateTableCompileAdapter &ctx, size_t slot) noexcept
+{
+  return ctx.storage_column(slot);
+}
+
 ColumnBindingFacts read_creation_column_facts(const CreateTableCompileAdapter &ctx) noexcept
 {
   return ctx.column_facts();
@@ -441,10 +502,10 @@ bool creation_column_names_equal(rust::Slice<const uint8_t> left, rust::Slice<co
   return ObCharset::case_insensitive_equal(syntax_text(left), syntax_text(right));
 }
 
-int32_t apply_creation_elements(CreateTableCompileAdapter &ctx, const CreationElementPlan &plan,
-    bool heap_organized, uint16_t charset, uint16_t collation) noexcept
+int32_t apply_creation_elements(CreateTableCompileAdapter &ctx, const CreationElementPlan &plan, const TableElementOrder &order,
+    bool heap_organized, uint16_t charset, uint16_t collation, rust::Vec<size_t> &indexes) noexcept
 {
-  return ctx.elements(plan, heap_organized, charset, collation);
+  return ctx.elements(plan, order, heap_organized, charset, collation, indexes);
 }
 
 int32_t bind_creation_query(CreateTableCompileAdapter &ctx, const peg::Node &query, bool specified_columns) noexcept
@@ -462,7 +523,7 @@ int32_t complete_creation_schema(CreateTableCompileAdapter &ctx, bool if_not_exi
   return ctx.complete(if_not_exists);
 }
 
-CreationIndexWork begin_creation_indexes(CreateTableCompileAdapter &ctx) noexcept
+size_t begin_creation_indexes(CreateTableCompileAdapter &ctx) noexcept
 {
   return ctx.begin_indexes();
 }
@@ -784,296 +845,284 @@ static int apply_implicit_timestamp_default(const ObSQLSessionInfo &session,
   return ret;
 }
 
-int ObCreateTableResolver::apply_table_element_plan(const command::CreationElementPlan &plan,
-                                                     ObArray<int> &index_node_position_list)
+namespace command
 {
-  int ret = OB_SUCCESS;
-  if (!plan.has_declarations) {
-    // CREATE TABLE AS SELECT can omit column definitions.
-  } else if (OB_ISNULL(stmt_) || OB_ISNULL(session_info_)) {
-    ret = OB_NOT_INIT;
-  } else {
-    ObSEArray<ObString, 4> gen_col_expr_arr;
-    const command::CreationPrimaryKey *primary_node = NULL;
-    const command::CreationPrimaryKey *primary_node_in_heap_table = NULL;
-    ObCreateTableStmt *create_table_stmt = static_cast<ObCreateTableStmt*>(stmt_);
-    int64_t foreign_key_count = 0;
-    uint64_t autoinc_column_id = 0;
-    bool seen_timestamp = false;
-    int64_t row_data_length = 0;
-    ObArray<ObColumnResolveStat> stats;
-    ObTableSchema &table_schema = create_table_stmt->get_create_table_arg().schema_;
-    
-    bool has_visible_col = false;
-    bool primary_key_set_in_heap_table = false;
-    // Store the column schema after resolve_column_definition in resolved_cols
-    // To support generating columns in any order, all column_schema are generated first and then uniformly stored in table_schema
-    ObSEArray<ObColumnSchemaV2, SEARRAY_INIT_NUM> resolved_cols;
+struct CreateTableElementWriter
+{
+  ObCreateTableResolver &resolver;
+  const CreationElementPlan &plan;
+  ObTableSchema &schema;
+  ObSEArray<ObString, 4> generated_exprs;
+  ObArray<ObColumnResolveStat> stats;
+  ObColumnResolveStat current_stat;
+  ObSEArray<ObColumnSchemaV2, SEARRAY_INIT_NUM> columns;
+
+  CreateTableElementWriter(ObCreateTableResolver &resolver, const CreationElementPlan &plan, ObTableSchema &schema)
+      : resolver(resolver), plan(plan), schema(schema) {}
+
+  int declare_columns()
+  {
+    int ret = OB_SUCCESS;
     if (plan.query_columns) {
-      OZ(get_resolve_stats_from_table_schema(table_schema, stats));
+      OZ(resolver.get_resolve_stats_from_table_schema(schema, stats));
     }
-    // Declare names before binding any generated expression.
-    for (const auto &planned : plan.columns) {
+    // Declare names before resolving any generated expression.
+    for (const auto &definition : plan.columns) {
       if (OB_FAIL(ret)) {
         break;
       }
       ObColumnSchemaV2 column;
-      column.set_column_id(gen_column_id());
-      OZ(apply_column_name(column, planned.name));
-      OZ(resolved_cols.push_back(column));
+      column.set_column_id(resolver.gen_column_id());
+      OZ(resolver.apply_column_name(column, definition.name));
+      OZ(columns.push_back(column));
     }
+    return ret;
+  }
 
-    const int64_t resolved_cols_count = resolved_cols.count();
-    using Kind = command::CreationElementKind;
-    for (const auto &step : plan.steps) {
-      if (OB_FAIL(ret)) {
+  CreationColumnFacts prepare_column(size_t slot)
+  {
+    int ret = OB_SUCCESS;
+    CreationColumnFacts facts{};
+    CK(slot < plan.columns.size());
+    if (OB_SUCC(ret)) {
+      auto &column = columns.at(slot);
+      current_stat.reset();
+      OZ(resolver.apply_column_definition(column, plan.columns[slot], plan.column_session_status, current_stat));
+      OZ(resolver.check_default_value(column.get_cur_default_value(),
+          resolver.session_info_->get_tz_info_wrap(), nullptr, *resolver.allocator_, schema, columns,
+          column, generated_exprs, resolver.session_info_->get_sql_mode(), resolver.session_info_,
+          resolver.schema_checker_, resolver.params_.srs_provider_, resolver.params_.lob_read_service_, false));
+    }
+    if (OB_SUCC(ret)) {
+      const auto &column = columns.at(slot);
+      const auto type = column.get_data_type();
+      OZ(read_creation_column_width(column, facts.width));
+      facts.id = column.get_column_id();
+      facts.string_key = facts.width.varchar && !column.is_string_lob();
+      facts.inline_primary = current_stat.is_primary_key_;
+      facts.explicit_null = current_stat.is_set_null_;
+      facts.unique = current_stat.is_unique_key_;
+      facts.auto_increment = current_stat.is_autoincrement_;
+      facts.timestamp = ObTimestampType == type;
+      facts.visible = !column.is_invisible_column();
+    }
+    facts.code = ret;
+    return facts;
+  }
+
+  int preserve_generated_default(size_t slot)
+  {
+    auto &column = columns.at(slot);
+    return column.is_generated_column() ? column.set_orig_default_value(column.get_cur_default_value()) : OB_SUCCESS;
+  }
+
+  CreationKeyLength column_key_length(size_t slot) const
+  {
+    CreationKeyLength length{};
+    length.code = columns.at(slot).get_byte_length(length.bytes, false);
+    return length;
+  }
+
+  int apply_column_key(size_t slot, CreationColumnKey key)
+  {
+    int ret = OB_SUCCESS;
+    auto &column = columns.at(slot);
+    current_stat.column_id_ = column.get_column_id();
+    switch (key) {
+      case CreationColumnKey::None:
+        column.set_rowkey_position(0);
         break;
-      }
-      const int32_t i = static_cast<int32_t>(step.ordinal);
-      if (step.kind == Kind::Column) {
-        CK (step.slot < static_cast<size_t>(resolved_cols_count));
-        if (OB_SUCC(ret)) {
-          ObColumnSchemaV2 &column = resolved_cols.at(step.slot);
-          ObColumnResolveStat stat;
-          if (OB_FAIL(apply_column_definition(column, plan.columns[step.slot],
-                                              plan.column_session_status, stat))) {
-          } else if (OB_FAIL(check_default_value(column.get_cur_default_value(),
-                                          session_info_->get_tz_info_wrap(),
-                                          NULL,
-                                          *allocator_,
-                                          table_schema,
-                                          resolved_cols,
-                                          column,
-                                          gen_col_expr_arr,
-                                          session_info_->get_sql_mode(),
-                                          session_info_,
-                                          schema_checker_,
-                                          params_.srs_provider_,
-                                          params_.lob_read_service_,
-                                          false))) {
-          } else if (column.is_string_type() || is_lob_storage(column.get_data_type())) {
-            int64_t length = 0;
-            if (OB_FAIL(column.get_byte_length(length, false))) {
-            } else if (ob_is_string_tc(column.get_data_type()) && length > OB_MAX_VARCHAR_LENGTH) {
-              ret = OB_ERR_TOO_LONG_COLUMN_LENGTH;
-              LOG_USER_ERROR(OB_ERR_TOO_LONG_COLUMN_LENGTH, column.get_column_name(), static_cast<int32_t>(OB_MAX_VARCHAR_LENGTH));
-            } else if (is_lob_storage(column.get_data_type())) {
-              ObLength max_length = 0;
-              max_length = ObAccuracy::MAX_ACCURACY[column.get_data_type()].get_length();
-              if (length > max_length) {
-                ret = OB_ERR_TOO_LONG_COLUMN_LENGTH;
-                LOG_USER_ERROR(OB_ERR_TOO_LONG_COLUMN_LENGTH, column.get_column_name(),
-                    ObAccuracy::MAX_ACCURACY[column.get_data_type()].get_length());
-              } else {
-                // table lob inrow theshold has not been parsed, so use handle length check
-                // will recheck after parsing table lob inrow theshold
-                length = min(length, OB_MAX_LOB_HANDLE_LENGTH);
-              }
-            }
-            if (OB_SUCC(ret) && (row_data_length += length) > OB_MAX_USER_ROW_LENGTH) {
-              ret = OB_ERR_TOO_BIG_ROWSIZE;
-            }
-          }
-
-          if (OB_SUCC(ret) && column.is_generated_column()) {
-            if (OB_FAIL(column.set_orig_default_value(column.get_cur_default_value()))) {
-            }
-          }
-          if (OB_SUCC(ret)){
-            stat.column_id_ = column.get_column_id();
-            if (stat.is_primary_key_) {
-              if (is_organization_set_to_heap()) {
-                primary_key_set_in_heap_table = true;
-                if (OB_FAIL(uk_or_heap_table_pk_add_to_index_list(index_node_position_list, i))) {
-                } else if (OB_FALSE_IT(column.add_column_flag(HEAP_TABLE_PRIMARY_KEY_FLAG))) {
-                } else if (OB_FALSE_IT(column.set_rowkey_position(0))) {
-                } else { /*do nothing*/ }
-              } else {
-                int64_t pk_data_length = 0;
-                if (get_primary_key_size() > 0) {
-                  ret = OB_ERR_MULTIPLE_PRI_KEY;
-                  SQL_RESV_LOG(WARN, "Multiple primary key defined");
-                } else if (stat.is_set_null_) {
-                  ret = OB_ERR_PRIMARY_CANT_HAVE_NULL;
-                } else if (ob_is_string_tc(column.get_data_type()) && !column.is_string_lob()) {
-                  int64_t length = 0;
-                  if (OB_FAIL(column.get_byte_length(length, false))){
-                  } else if (pk_data_length += length > OB_MAX_VARCHAR_LENGTH_KEY) {
-                    ret = OB_ERR_TOO_LONG_KEY_LENGTH;
-                    LOG_USER_ERROR(OB_ERR_TOO_LONG_KEY_LENGTH, OB_MAX_VARCHAR_LENGTH_KEY);
-                  } else if (length <= 0) {
-                    ret = OB_ERR_WRONG_KEY_COLUMN;
-                    LOG_USER_ERROR(OB_ERR_WRONG_KEY_COLUMN, column.get_column_name_str().length(), column.get_column_name());
-                  } else {
-                    // do nothing
-                  }
-                }
-                if (OB_SUCC(ret)) {
-                  if (OB_FAIL(primary_keys_.push_back(column.get_column_id()))) {
-                  } else {
-                    column.set_rowkey_position(get_primary_key_size());
-                  }
-                }
-              }
-            } else {
-              column.set_rowkey_position(0);
-            }
-          }
-
-          if (OB_SUCC(ret)) {
-            // In MySQL mode, when column definitions are provided in a CTAS,
-            // they are always complete (name,type,attri,...) and will ignore the deduced attributes from SELECT statement.
-            if (OB_FAIL(cols_with_nullable_specified_.push_back(column.get_column_name_str()))) {
-            }
-          }
-
-          if (OB_SUCC(ret)) {
-            if (stat.is_unique_key_) {
-              // Include the column-level UNIQUE in the index binding pass.
-              if (OB_FAIL(uk_or_heap_table_pk_add_to_index_list(index_node_position_list, i))) {
-              }
-            }
-          }
-
-          if (OB_SUCC(ret)) {
-            if (stat.is_autoincrement_) {
-              if (0 == autoinc_column_id) {
-                autoinc_column_id = column.get_column_id();
-              } else {
-                ret = OB_ERR_WRONG_AUTO_KEY;
-                LOG_USER_ERROR(OB_ERR_WRONG_AUTO_KEY);
-                SQL_RESV_LOG(WARN, "only one auto-increment column permitted", K(ret));
-              }
-            }
-          }
-
-          if (OB_SUCC(ret) && ObTimestampType == column.get_data_type()) {
-            OZ(apply_implicit_timestamp_default(*session_info_, stat, !seen_timestamp, column));
-            seen_timestamp = true;
-          }
-
-          if (OB_SUCC(ret)) {
-            ObColumnSchemaV2 *tmp_col = NULL;
-            if (OB_FAIL(table_schema.add_column(column))) {
-            } else if (OB_ISNULL(tmp_col = table_schema.get_column_schema(column.get_column_id()))) {
-              ret = OB_ERR_UNEXPECTED;
-              LOG_WARN("get column schema failed", K(column));
-            } else {
-              ObColumnNameHashWrapper name_key(tmp_col->get_column_name_str());
-              if (OB_FAIL(column_name_set_.set_refactored(name_key))) {
-              } else {
-                ret = OB_SUCCESS;
-              }
-            }
-          }
-
-          if (OB_SUCC(ret) && !column.is_invisible_column()) {
-            has_visible_col = true;
-          }
-
-          if (OB_SUCC(ret)) {
-            if (OB_FAIL(stats.push_back(stat))) {
-            }
-          }
-        }
-      } else if (step.kind == Kind::PrimaryKey) {
-        if (primary_key_set_in_heap_table) {
-          ret = OB_ERR_PRIMARY_KEY_DUPLICATE;
-          SQL_RESV_LOG(WARN, "multiple primary key defined");
-        } else if (NULL == primary_node) {
-          if (is_organization_set_to_heap()) {
-            primary_node_in_heap_table = &plan.primary_keys[step.slot];
-            if (OB_FAIL(uk_or_heap_table_pk_add_to_index_list(index_node_position_list, i))) {
-            }
-          } else {
-            primary_node = &plan.primary_keys[step.slot];
-          }
-        } else {
-          ret = OB_ERR_PRIMARY_KEY_DUPLICATE;
-          SQL_RESV_LOG(WARN, "multiple primary key defined");
-        }
-      } else if(step.kind == Kind::Index) {
-        if (OB_MAX_INDEX_PER_TABLE == index_node_position_list.count()) {
-          ret = OB_ERR_TOO_MANY_KEYS;
-          LOG_USER_ERROR(OB_ERR_TOO_MANY_KEYS, OB_MAX_INDEX_PER_TABLE);
-        } else if (OB_FAIL(index_node_position_list.push_back(i))){
-        } else { /*do nothing*/ }
-      } else if (step.kind == Kind::ForeignKey) {
-        // FIXME: foreign key maximum quantity limit is the same as index quantity
-        if (++foreign_key_count > OB_MAX_INDEX_PER_TABLE) {
-          ret = OB_ERR_TOO_MANY_KEYS;
-          LOG_USER_ERROR(OB_ERR_TOO_MANY_KEYS, OB_MAX_INDEX_PER_TABLE);
-        }
-      } else {
-        // won't be here
-        ret = OB_ERR_UNEXPECTED;
-        SQL_RESV_LOG(WARN, "unexpected branch", K(ret));
-      }
+      case CreationColumnKey::Primary:
+        OZ(resolver.primary_keys_.push_back(column.get_column_id()));
+        OX(column.set_rowkey_position(resolver.get_primary_key_size()));
+        break;
+      case CreationColumnKey::HeapPrimary:
+        column.add_column_flag(HEAP_TABLE_PRIMARY_KEY_FLAG);
+        column.set_rowkey_position(0);
+        break;
     }
+    OZ(resolver.cols_with_nullable_specified_.push_back(column.get_column_name_str()));
+    return ret;
+  }
 
-    if (OB_SUCC(ret)) {
-      for (int32_t i = resolved_cols_count; i < resolved_cols.count() && OB_SUCC(ret); i++) {
-        ObColumnSchemaV2 &hidden_col = resolved_cols.at(i);
-        if (OB_FAIL(table_schema.add_column(hidden_col))) {
-        } else {
-          ObColumnNameHashWrapper name_key(hidden_col.get_column_name_str());
-          if (OB_FAIL(column_name_set_.set_refactored(name_key))) {
-          }
-        }
-      }
+  int publish_column(size_t slot, CreationTimestampPosition timestamp)
+  {
+    int ret = OB_SUCCESS;
+    auto &column = columns.at(slot);
+    if (timestamp != CreationTimestampPosition::None) {
+      OZ(apply_implicit_timestamp_default(*resolver.session_info_, current_stat,
+          timestamp == CreationTimestampPosition::First, column));
     }
-
-    // A table must have at least one column as a visible column
-    if (OB_SUCC(ret)) {
-      if (!plan.query_columns && !has_visible_col) {
-        ret = OB_ERR_ONLY_HAVE_INVISIBLE_COL_IN_TABLE;
-        SQL_RESV_LOG(WARN, "table must have at least one column that is not invisible", K(ret));
-      }
+    OZ(schema.add_column(column));
+    ObColumnSchemaV2 *stored = nullptr;
+    if (OB_SUCC(ret) && OB_ISNULL(stored = schema.get_column_schema(column.get_column_id()))) {
+      ret = OB_ERR_UNEXPECTED;
+      LOG_WARN("get column schema failed", K(column));
     }
-
-    // MySQL mode, a table must have at least one non-hidden column
     if (OB_SUCC(ret)) {
-      bool has_non_hidden_column = false;
-      for (int64_t i = 0;
-           OB_SUCC(ret) && !has_non_hidden_column && i < table_schema.get_column_count();
-           ++i) {
-        const ObColumnSchemaV2 *column = table_schema.get_column_schema_by_idx(i);
-        CK (OB_NOT_NULL(column));
-        if (OB_SUCC(ret) && !column->is_hidden()) {
-          has_non_hidden_column = true;
-        }
-      }
-      if (OB_SUCC(ret) && !has_non_hidden_column) {
-        ret = OB_ERR_AT_LEAST_ONE_COLUMN_NOT_VIRTUAL;
-        SQL_RESV_LOG(WARN, "table must have at least one column that is not hidden", K(ret));
-      }
+      OZ(resolver.column_name_set_.set_refactored(ObColumnNameHashWrapper(stored->get_column_name_str())));
+      OZ(stats.push_back(current_stat));
     }
+    return ret;
+  }
 
-    if (OB_SUCC(ret)) {
-      if (OB_UNLIKELY(get_primary_key_size() > 0 && NULL != primary_node)) {
-        ret = OB_ERR_PRIMARY_KEY_DUPLICATE;
-        SQL_RESV_LOG(WARN, "multiple primary key defined");
-      } else if (NULL == primary_node) {
-        // do nothing
-      } else if (OB_FAIL(apply_table_primary_key(*primary_node, stats))) {
-      }
+  int publish_hidden_columns()
+  {
+    int ret = OB_SUCCESS;
+    for (int64_t i = static_cast<int64_t>(plan.columns.size()); OB_SUCC(ret) && i < columns.count(); ++i) {
+      const auto &column = columns.at(i);
+      OZ(schema.add_column(column));
+      OZ(resolver.column_name_set_.set_refactored(ObColumnNameHashWrapper(column.get_column_name_str())));
+    }
+    return ret;
+  }
+
+  CreationUserColumn user_column() const
+  {
+    int ret = OB_SUCCESS;
+    bool present = false;
+    for (int64_t i = 0; OB_SUCC(ret) && !present && i < schema.get_column_count(); ++i) {
+      const auto *column = schema.get_column_schema_by_idx(i);
+      CK(OB_NOT_NULL(column));
       if (OB_SUCC(ret)) {
-        table_schema.set_max_used_column_id(cur_column_id_);
-        if (0 != autoinc_column_id) {
-          table_schema.set_autoinc_column_id(autoinc_column_id);
-        }
+        present = !column->is_hidden();
       }
     }
+    return {ret, present};
+  }
 
-    if (OB_SUCC(ret)) {
-      // todo@lanyi add related case
-      if (OB_UNLIKELY(is_organization_set_to_heap() && primary_key_set_in_heap_table && NULL != primary_node_in_heap_table)) {
-        ret = OB_ERR_PRIMARY_KEY_DUPLICATE;
-        SQL_RESV_LOG(WARN, "multiple primary key defined");
-      } else if (NULL == primary_node_in_heap_table) {
-        // do nothing
-      // todo@lanyi This function should be placed in a separate document
-      } else if (OB_FAIL(apply_heap_primary_key(*primary_node_in_heap_table, stats))) {
+  int apply_table_primary(size_t slot, bool heap)
+  {
+    if (slot >= plan.primary_keys.size()) {
+      return OB_ERR_UNEXPECTED;
+    }
+    return heap ? resolver.apply_heap_primary_key(plan.primary_keys[slot], stats)
+                : resolver.apply_table_primary_key(plan.primary_keys[slot], stats);
+  }
+
+  void finalize_columns(bool has_auto_increment, uint64_t auto_increment)
+  {
+    schema.set_max_used_column_id(resolver.cur_column_id_);
+    if (has_auto_increment) {
+      schema.set_autoinc_column_id(auto_increment);
+    }
+  }
+
+  int report(const CreationElementResult &result) const
+  {
+    using Status = CreationElementStatus;
+    switch (result.status) {
+      case Status::Applied:
+        return OB_SUCCESS;
+      case Status::Service:
+        return result.code;
+      case Status::ColumnLength:
+        LOG_USER_ERROR(OB_ERR_TOO_LONG_COLUMN_LENGTH, columns.at(result.slot).get_column_name(),
+            static_cast<int32_t>(result.max_length));
+        return OB_ERR_TOO_LONG_COLUMN_LENGTH;
+      case Status::RowSize:
+        return OB_ERR_TOO_BIG_ROWSIZE;
+      case Status::DuplicatePrimary:
+        SQL_RESV_LOG_RET(WARN, OB_ERR_PRIMARY_KEY_DUPLICATE, "multiple primary key defined");
+        return OB_ERR_PRIMARY_KEY_DUPLICATE;
+      case Status::MultipleInlinePrimary:
+        SQL_RESV_LOG_RET(WARN, OB_ERR_MULTIPLE_PRI_KEY, "Multiple primary key defined");
+        return OB_ERR_MULTIPLE_PRI_KEY;
+      case Status::PrimaryNullable:
+        return OB_ERR_PRIMARY_CANT_HAVE_NULL;
+      case Status::KeyLength:
+        LOG_USER_ERROR(OB_ERR_TOO_LONG_KEY_LENGTH, OB_MAX_VARCHAR_LENGTH_KEY);
+        return OB_ERR_TOO_LONG_KEY_LENGTH;
+      case Status::InvalidKeyColumn: {
+        const ObString name = columns.at(result.slot).get_column_name_str();
+        LOG_USER_ERROR(OB_ERR_WRONG_KEY_COLUMN, name.length(), name.ptr());
+        return OB_ERR_WRONG_KEY_COLUMN;
+      }
+      case Status::TooManyKeys:
+        LOG_USER_ERROR(OB_ERR_TOO_MANY_KEYS, OB_MAX_INDEX_PER_TABLE);
+        return OB_ERR_TOO_MANY_KEYS;
+      case Status::DuplicateAutoIncrement:
+        LOG_USER_ERROR(OB_ERR_WRONG_AUTO_KEY);
+        SQL_RESV_LOG_RET(WARN, OB_ERR_WRONG_AUTO_KEY, "only one auto-increment column permitted");
+        return OB_ERR_WRONG_AUTO_KEY;
+      case Status::InvisibleColumns:
+        SQL_RESV_LOG_RET(WARN, OB_ERR_ONLY_HAVE_INVISIBLE_COL_IN_TABLE,
+            "table must have at least one column that is not invisible");
+        return OB_ERR_ONLY_HAVE_INVISIBLE_COL_IN_TABLE;
+      case Status::NoUserColumns:
+        SQL_RESV_LOG_RET(WARN, OB_ERR_AT_LEAST_ONE_COLUMN_NOT_VIRTUAL,
+            "table must have at least one column that is not hidden");
+        return OB_ERR_AT_LEAST_ONE_COLUMN_NOT_VIRTUAL;
+      case Status::InvalidElement:
+        SQL_RESV_LOG_RET(WARN, OB_ERR_UNEXPECTED, "unexpected table element");
+        return OB_ERR_UNEXPECTED;
+    }
+    return OB_ERR_UNEXPECTED;
+  }
+};
+
+CreationColumnFacts prepare_creation_column(CreateTableElementWriter &writer, size_t slot) noexcept
+{
+  return writer.prepare_column(slot);
+}
+
+int32_t preserve_creation_generated_default(CreateTableElementWriter &writer, size_t slot) noexcept
+{
+  return writer.preserve_generated_default(slot);
+}
+
+CreationKeyLength creation_column_key_length(const CreateTableElementWriter &writer, size_t slot) noexcept
+{
+  return writer.column_key_length(slot);
+}
+
+int32_t apply_creation_column_key(CreateTableElementWriter &writer, size_t slot, CreationColumnKey key) noexcept
+{
+  return writer.apply_column_key(slot, key);
+}
+
+int32_t publish_creation_column(CreateTableElementWriter &writer, size_t slot, CreationTimestampPosition timestamp) noexcept
+{
+  return writer.publish_column(slot, timestamp);
+}
+
+int32_t publish_creation_hidden_columns(CreateTableElementWriter &writer) noexcept
+{
+  return writer.publish_hidden_columns();
+}
+
+CreationUserColumn creation_user_column(const CreateTableElementWriter &writer) noexcept
+{
+  return writer.user_column();
+}
+
+int32_t apply_creation_table_primary(CreateTableElementWriter &writer, size_t slot, bool heap) noexcept
+{
+  return writer.apply_table_primary(slot, heap);
+}
+
+void finalize_creation_column_ids(CreateTableElementWriter &writer, bool has_auto_increment, uint64_t auto_increment) noexcept
+{
+  writer.finalize_columns(has_auto_increment, auto_increment);
+}
+} // namespace command
+
+int ObCreateTableResolver::apply_table_element_plan(
+    const command::CreationElementPlan &plan, const command::TableElementOrder &order, rust::Vec<size_t> &indexes)
+{
+  int ret = OB_SUCCESS;
+  if (plan.has_declarations) {
+    if (OB_ISNULL(stmt_) || OB_ISNULL(session_info_)) {
+      ret = OB_NOT_INIT;
+    } else {
+      auto &schema = static_cast<ObCreateTableStmt *>(stmt_)->get_create_table_arg().schema_;
+      command::CreateTableElementWriter writer(*this, plan, schema);
+      const command::CreationElementLimits limits{OB_MAX_INDEX_PER_TABLE, command::creation_storage_limits()};
+      OZ(writer.declare_columns());
+      if (OB_SUCC(ret)) {
+        const auto result = command::apply_creation_element_order(writer, order,
+            is_organization_set_to_heap(), plan.query_columns, get_primary_key_size() > 0, limits, indexes);
+        ret = writer.report(result);
       }
     }
   }
@@ -1892,62 +1941,6 @@ int ObCreateTableResolver::resolve_index_name(
   return ret;
 }
 
-int ObCreateTableResolver::check_max_row_data_length(const ObTableSchema &table_schema)
-{
-  int ret = OB_SUCCESS;
-  int64_t row_data_length = 0;
-  int64_t rowkey_data_length = 0;
-  bool has_string_lob = false;
-  for (int64_t i = 0; OB_SUCC(ret) && i < table_schema.get_column_count(); ++i) {
-    int64_t length = 0;
-    const ObColumnSchemaV2 *column = table_schema.get_column_schema_by_idx(i);
-    if (OB_ISNULL(column)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (! column->is_string_type() && ! is_lob_storage(column->get_data_type()) ) { // skip non string or lob storage type
-    } else if (OB_FAIL(column->get_byte_length(length, false))) {
-    } else if (ob_is_string_tc(column->get_data_type()) && length > OB_MAX_VARCHAR_LENGTH) {
-      ret = OB_ERR_TOO_LONG_COLUMN_LENGTH;
-      LOG_USER_ERROR(OB_ERR_TOO_LONG_COLUMN_LENGTH, column->get_column_name(), static_cast<int32_t>(OB_MAX_VARCHAR_LENGTH));
-    } else if (is_lob_storage(column->get_data_type())) {
-      ObLength max_length = 0;
-      max_length = ObAccuracy::MAX_ACCURACY[column->get_data_type()].get_length();
-      if (length > max_length) {
-        ret = OB_ERR_TOO_LONG_COLUMN_LENGTH;
-        LOG_USER_ERROR(OB_ERR_TOO_LONG_COLUMN_LENGTH, column->get_column_name(),
-            ObAccuracy::MAX_ACCURACY[column->get_data_type()].get_length());
-      } else {
-        if (length <= 0) {  // Temporary workaround for collection types.
-          if (column->is_collection()) {
-            length = ObAccuracy::DDL_DEFAULT_ACCURACY[ObCollectionSQLType].get_length();
-          }
-        }
-        length = min(length, max(table_schema.get_lob_inrow_threshold(), OB_MAX_LOB_HANDLE_LENGTH));
-      }
-    }
-    if (OB_FAIL(ret)) {
-    } else if (column->is_rowkey_column()) {
-      if (column->is_string_lob()) {
-        has_string_lob = true;
-      } else {
-        rowkey_data_length += length;
-      }
-    } else {
-      row_data_length += length;
-    }
-  }
-  if (OB_SUCC(ret)) {
-    if (has_string_lob) {
-      rowkey_data_length = OB_MAX_VARCHAR_LENGTH_KEY;
-    }
-    if (row_data_length + rowkey_data_length > OB_MAX_USER_ROW_LENGTH) {
-      ret = OB_ERR_TOO_BIG_ROWSIZE;
-      SQL_RESV_LOG(WARN, "too big rowsize", KR(ret), K(row_data_length), K(rowkey_data_length));
-    }
-  }
-
-  return ret;
-}
-
 int ObCreateTableResolver::check_building_domain_index_legal()
 {
   int ret = OB_SUCCESS;
@@ -2087,16 +2080,5 @@ int ObCreateTableResolver::apply_implicit_index_columns(
   return ret;
 }
 
-int ObCreateTableResolver::uk_or_heap_table_pk_add_to_index_list(ObArray<int> &index_node_position_list, const int32_t node_index)
-{
-  int ret = OB_SUCCESS;
-  if (OB_MAX_INDEX_PER_TABLE == index_node_position_list.count()) {
-    ret = OB_ERR_TOO_MANY_KEYS;
-    LOG_USER_ERROR(OB_ERR_TOO_MANY_KEYS, OB_MAX_INDEX_PER_TABLE);
-  } else if (OB_FAIL(index_node_position_list.push_back(node_index))){
-  } else {
-  }
-  return ret;
-}
 }//end namespace sql
 }//end namespace oceanbase
