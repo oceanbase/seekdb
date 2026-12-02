@@ -1719,12 +1719,19 @@ int ObPLExecState::execute()
       }
       ObArenaAllocator bind_allocator("PlSqlBind", OB_MALLOC_NORMAL_BLOCK_SIZE);
       ParamStore bindings{ObWrapperAllocator(bind_allocator)};
+      const auto *setting = std::get_if<NativeSessionAssignment>(&command.operation_);
       for (size_t index = 0; OB_SUCC(ret) && index < result.values.size(); ++index) {
         ObObjParam binding;
         const auto meta = sql_boundary_meta(command.bind_types_[index].meta_);
-        OZ (write_scalar(result.values[index], meta, command.bind_types_[index].accuracy_, bind_allocator, binding));
-        OX (binding.set_param_meta(is_text_kind(result.values[index].kind) ? binding.get_meta() : meta));
+        const auto &value = result.values[index];
+        OZ (write_scalar(value, meta, command.bind_types_[index].accuracy_, bind_allocator, binding));
+        OX (binding.set_param_meta(is_text_kind(value.kind) ? binding.get_meta() : meta));
         OX (binding.set_accuracy(command.bind_types_[index].accuracy_));
+        if (OB_SUCC(ret) && setting != nullptr && std::holds_alternative<NativeVariableTarget>(setting->target_)
+            && value.kind == runtime::ScalarKind::Decimal && !value.has_decimal_display_scale) {
+          // A Rust-initialized DECIMAL local uses its declared scale when printed by SET.
+          binding.set_scale(binding.get_accuracy().get_scale());
+        }
         if (command.bind_types_[index].read_local_) {
           OZ (normalize_local_binding(*ctx.exec_ctx_->get_my_session(), bind_allocator, binding));
         }

@@ -518,6 +518,12 @@ fn named_set_binds_numeric_literals_with_their_sql_types() {
         }
         runtime.resume(request.id, SqlReply::Values(vec![]), crate::WarningWindow::default()).unwrap();
     }
+
+    let computed = b"SET @fraction=123.40+0.00";
+    let parsed = parse(
+        computed, SqlMode::default(), ParseMode::Routine, StackBounds { low: 0, high: usize::MAX },
+    ).unwrap();
+    assert!(compile_routine(parsed.root(), computed, &[], None, COMPILE_OPTIONS).unwrap().is_none());
 }
 
 #[test]

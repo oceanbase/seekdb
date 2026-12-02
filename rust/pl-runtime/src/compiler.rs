@@ -3335,6 +3335,10 @@ impl<'a> Binder<'a> {
                     Input::Literal(Value::Null) => Some(SIGNED_BIGINT),
                     _ => self.input_type(value)?,
                 }.ok_or(CompileError::Unsupported)?;
+                // Computed DECIMALs can have a SQL display scale different from their calculation type.
+                if matches!(ty, SqlType::Decimal(_)) && !matches!(value, Input::Variable(_)) {
+                    return Err(CompileError::Unsupported);
+                }
                 let input = self.bind_input(value, Some(ty))?;
                 (Box::from([input]), vec![ty])
             }
