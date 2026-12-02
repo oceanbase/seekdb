@@ -1,0 +1,22 @@
+CALL unsigned_roundtrip(1, 18446744073709551615, @output_value, @sort_sign);
+SELECT @output_value, @sort_sign, v FROM unsigned_rows WHERE id = 1;
+@output_value	@sort_sign	v
+18446744073709551615	1	18446744073709551615
+CALL unsigned_roundtrip(2, 255, @output_value, @sort_sign);
+SELECT @output_value, @sort_sign, v FROM unsigned_rows WHERE id = 2;
+@output_value	@sort_sign	v
+255	0	255
+CALL unsigned_roundtrip(3, NULL, @output_value, @sort_sign);
+SELECT @output_value, @sort_sign, v FROM unsigned_rows WHERE id = 3;
+@output_value	@sort_sign	v
+NULL	NULL	NULL
+CALL unsigned_narrow(255, @small);
+SELECT @small;
+@small
+255
+CALL unsigned_narrow(256, @small);
+ERROR 22003: Out of range value for column
+CALL unsigned_clamp(18446744073709551615, @small);
+SELECT @small;
+@small
+255

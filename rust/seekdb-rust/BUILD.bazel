@@ -26,6 +26,8 @@ rust_static_library(
         "//rust/sql-nio:sql_nio",
         "//rust/sql-command:sql_command",
         "//rust/sql-parser:sql_parser",
+        "//rust/sql-scalar:sql_scalar",
+        "//rust/pl-runtime:pl_runtime",
         "//rust/regex-engine:regex_engine",
         "//rust/xml-parser:xml_parser",
         "//rust/compression",

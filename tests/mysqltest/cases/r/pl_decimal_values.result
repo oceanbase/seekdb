@@ -1,0 +1,12 @@
+CALL decimal_add(23.1234, 10.0011, @result);
+SELECT @result;
+@result
+33.1245
+CALL decimals(1, 999999999999999999999999999999999999.9997, 0.0123, @result, @larger);
+SELECT @result, CAST(@result AS DECIMAL(42,4)) AS exact_out, @larger, amount FROM decimal_rows WHERE id = 1;
+@result	exact_out	@larger	amount
+1000000000000000000000000000000000000	1000000000000000000000000000000000000.0120	1	1000000000000000000000000000000000000.0120
+CALL decimals(2, NULL, 0.0123, @result, @larger);
+SELECT @result, @larger, amount FROM decimal_rows WHERE id = 2;
+@result	@larger	amount
+NULL	0	NULL

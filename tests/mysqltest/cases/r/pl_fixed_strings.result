@@ -1,0 +1,12 @@
+CALL fixed_copy(1, 'A', 'A ', 0x4100, @text, @raw, @same);
+SELECT HEX(@text), HEX(@raw), @same;
+HEX(@text)	HEX(@raw)	@same
+41202020	41000000	1
+CALL fixed_copy(2, 'a', 'A', 0x41102030, @text, @raw, @same);
+SELECT HEX(@text), HEX(@raw), @same;
+HEX(@text)	HEX(@raw)	@same
+61202020	41102030	0
+CALL fixed_copy(3, NULL, 'A', NULL, @text, @raw, @same);
+SELECT HEX(@text), HEX(@raw), @same;
+HEX(@text)	HEX(@raw)	@same
+NULL	NULL	NULL

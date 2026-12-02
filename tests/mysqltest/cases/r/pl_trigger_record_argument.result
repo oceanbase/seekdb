@@ -1,0 +1,4 @@
+INSERT INTO pl_record_rows VALUES (1,9);
+SELECT @received;
+@received
+9

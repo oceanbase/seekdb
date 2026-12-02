@@ -1,0 +1,26 @@
+CALL put_enum_values(1,'Z  ',@code,@state);
+SELECT @code,@state;
+@code	@state
+NULL	NULL
+CALL put_enum_values(2,'9',@code,@state);
+SELECT @code,@state;
+@code	@state
+1265	01000
+CALL put_enum_values(3,'',@code,@state);
+SELECT @code,@state;
+@code	@state
+NULL	NULL
+CALL put_enum_values(4,NULL,@code,@state);
+SELECT @code,@state;
+@code	@state
+NULL	NULL
+CALL put_relaxed_enum_values(5,'9');
+CALL put_relaxed_enum_values(6,'a,z,garbage');
+SELECT id,e,e+0 AS ordinal,s,s+0 AS mask FROM pl_enum_edits ORDER BY id;
+id	e	ordinal	s	mask
+1	z	1	z	1
+2	NULL	NULL	z,	9
+3		4		0
+4	NULL	NULL	NULL	NULL
+5		4	z,	9
+6		4	z,a	3

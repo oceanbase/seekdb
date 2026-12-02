@@ -1,0 +1,41 @@
+--disable_query_log
+SET NAMES utf8mb4;
+DELIMITER //;
+CREATE PROCEDURE native_text_slice(IN a VARCHAR(40), IN b VARBINARY(40), IN p INT, IN l INT,
+  OUT text_slice VARCHAR(40), OUT bytes_slice VARBINARY(40), OUT suffix VARCHAR(40))
+BEGIN
+  SET text_slice=SUBSTR(a,p,l);
+  SET bytes_slice=SUBSTRING(b,p,l);
+  SET suffix=SUBSTR(a,p);
+END//
+CREATE PROCEDURE native_host_effects(IN delay DOUBLE, OUT valid INT, OUT timestamp_present INT,
+  OUT waited INT, OUT pinned INT)
+BEGIN
+  DECLARE value VARCHAR(36) DEFAULT UUID();
+  DECLARE instant DATETIME DEFAULT CURRENT_TIMESTAMP();
+  SET valid=LENGTH(value)=36 AND SUBSTR(value,9,1)='-';
+  SET timestamp_present=instant IS NOT NULL;
+  SET waited=SLEEP(delay);
+  SET pinned=CURRENT_TIMESTAMP()=instant;
+END//
+DELIMITER ;//
+--enable_query_log
+CALL native_text_slice('a界😀z',X'00FF6566',2,2,@a,@b,@c);
+SELECT @a,HEX(@b),@c;
+CALL native_text_slice('a界😀z',X'00FF6566',-3,2,@a,@b,@c);
+SELECT @a,HEX(@b),@c;
+CALL native_text_slice('a界😀z',X'00FF6566',0,2,@a,@b,@c);
+SELECT LENGTH(@a),LENGTH(@b),LENGTH(@c);
+CALL native_text_slice('a界😀z',X'00FF6566',6,2,@a,@b,@c);
+SELECT LENGTH(@a),LENGTH(@b),LENGTH(@c);
+CALL native_text_slice('a界😀z',X'00FF6566',1,-2,@a,@b,@c);
+SELECT LENGTH(@a),LENGTH(@b),@c;
+CALL native_text_slice('a界😀z',X'00FF6566',1,NULL,@a,@b,@c);
+SELECT @a,HEX(@b),@c;
+CALL native_text_slice(NULL,NULL,-1,1,@a,@b,@c);
+SELECT @a,HEX(@b),@c;
+CALL native_host_effects(0,@valid,@timestamp_present,@waited,@pinned);
+SELECT @valid,@timestamp_present,@waited,@pinned;
+--disable_query_log
+DROP PROCEDURE native_text_slice;
+DROP PROCEDURE native_host_effects;

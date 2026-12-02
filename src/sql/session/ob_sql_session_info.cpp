@@ -1134,19 +1134,13 @@ int ObSQLSessionInfo::make_server_cursor(pl::ObPLServerCursorInfo *&cursor,
 
 int64_t ObSQLSessionInfo::get_plsql_exec_time()
 {
-  return (NULL == pl_context_ || 0 == pl_context_->get_exec_stack().count()
-          || NULL == pl_context_->get_exec_stack().at(pl_context_->get_exec_stack().count()-1))
-            ? plsql_exec_time_
-            : pl_context_->get_exec_stack().at(pl_context_->get_exec_stack().count()-1)->get_sub_plsql_exec_time();
+  const auto *state = pl_context_ == nullptr ? nullptr : pl_context_->get_current_state();
+  return state == nullptr ? plsql_exec_time_ : state->get_sub_plsql_exec_time();
 }
 
 void ObSQLSessionInfo::update_pure_sql_exec_time(int64_t elapsed_time)
 {
-  if (OB_NOT_NULL(pl_context_)
-      && pl_context_->get_exec_stack().count() > 0
-      && OB_NOT_NULL(pl_context_->get_exec_stack().at(pl_context_->get_exec_stack().count()-1))) {
-    int64_t pos = pl_context_->get_exec_stack().count()-1;
-    pl::ObPLExecState *state = pl_context_->get_exec_stack().at(pos);
+  if (auto *state = pl_context_ == nullptr ? nullptr : pl_context_->get_current_state(); state != nullptr) {
     state->add_pure_sql_exec_time(elapsed_time - state->get_sub_plsql_exec_time() - state->get_pure_sql_exec_time());
   }
 }

@@ -462,17 +462,6 @@ public:
                               const ObSqlExpression* expr,
                               const ObObjParam *value,
                               bool is_default = false);
-  static int spi_query_into_expr_idx(pl::ObPLExecCtx *ctx,
-                                     const ObString &sql,
-                                     int64_t type,
-                                     const int64_t *into_exprs_idx = NULL,
-                                     int64_t into_count = 0,
-                                     const ObDataType *column_types = NULL,
-                                     int64_t type_count = 0,
-                                     const bool *exprs_not_null_flag = NULL,
-                                     const int64_t *pl_integer_ranges = NULL,
-                                     bool is_type_record = false,
-                                     bool for_update = false);
   static int spi_query(pl::ObPLExecCtx *ctx,
                        const ObString &sql,
                        int64_t type,
@@ -484,6 +473,24 @@ public:
                        const int64_t *pl_integer_ranges = NULL,
                        bool is_type_record = false,
                        bool for_update = false);
+  struct BoundSessionOutput
+  {
+    int64_t expression_ = OB_INVALID_INDEX;
+    bool not_null_ = false;
+    int64_t integer_range_ = 0;
+  };
+
+  static int execute_bound_sql(pl::ObPLExecCtx &ctx,
+                               const ObString &sql,
+                               const ObString &prepared_sql,
+                               stmt::StmtType type,
+                               bool for_update,
+                               const ParamStore &bindings,
+                               const ObDataType *output_types,
+                               int64_t output_count,
+                               const ObIArray<ObString> *const *output_enum_labels,
+                               const BoundSessionOutput *session_outputs,
+                               ParamStore &outputs);
   static int spi_prepare(common::ObIAllocator &allocator,
                          ObSQLSessionInfo &session,
                          ObMySQLProxy &sql_proxy,
@@ -496,32 +503,6 @@ public:
                          ObSPIPrepareResult &prepare_result,
                          const peg::Node &origin,
                          const ObString &origin_source);
-  static int spi_execute_with_expr_idx(pl::ObPLExecCtx *ctx,
-                                       const ObString &ps_sql,
-                                       int64_t type,
-                                       const int64_t *param_exprs_idx,
-                                       int64_t param_count,
-                                       const int64_t *into_exprs_idx,
-                                       int64_t into_count,
-                                       const ObDataType *column_types,
-                                       int64_t type_count,
-                                       const bool *exprs_not_null_flag,
-                                       const int64_t *pl_integer_ranges,
-                                       bool is_type_record,
-                                       bool for_update);
-  static int spi_execute(pl::ObPLExecCtx *ctx,
-                         const ObString &ps_sql,
-                         int64_t type,
-                         const ObSqlExpression **param_exprs,
-                         int64_t param_count,
-                         const ObSqlExpression **into_exprs,
-                         int64_t into_count,
-                         const ObDataType *column_types,
-                         int64_t type_count,
-                         const bool *exprs_not_null_flag,
-                         const int64_t *pl_integer_ranges,
-                         bool is_type_record = false,
-                         bool for_update = false);
 
   static int spi_execute_immediate(pl::ObPLExecCtx *ctx,
                                    const int64_t sql_dix,
@@ -615,8 +596,6 @@ public:
                                  common::ObObjParam &param);
   static int spi_cursor_alloc(common::ObIAllocator &allocator,
                               ObObj &obj);
-  static int spi_cursor_init(pl::ObPLExecCtx *ctx,
-                             int64_t cursor_index);
   static int cursor_open_check(pl::ObPLExecCtx *ctx,
                                    int64_t package_id,
                                    int64_t routine_id,
@@ -664,21 +643,23 @@ public:
   static int open_server_cursor(pl::ObPLExecCtx *ctx,
                                 pl::ObPLServerCursorInfo &cursor,
                                 int64_t max_result_rows = INT64_MAX);
+  static int open_bound_cursor(pl::ObPLExecCtx &ctx,
+                                pl::ObPLCursorInfo &cursor,
+                                const ObString &sql,
+                                const ObString &prepared_sql,
+                                const ParamStore &bindings,
+                                bool for_update,
+                                bool hidden_rowid);
+  static int fetch_bound_cursor(pl::ObPLExecCtx &ctx,
+                                  pl::ObPLCursorInfo &cursor,
+                                  bool session_cursor,
+                                  const ObDataType *output_types,
+                                  int64_t output_count,
+                                  const ObIArray<ObString> *const *output_enum_labels,
+                                  const BoundSessionOutput *session_outputs,
+                                  ParamStore &outputs);
   static int fetch_server_cursor(pl::ObPLExecCtx *ctx,
                                  pl::ObPLServerCursorInfo &cursor);
-  static int spi_cursor_fetch(pl::ObPLExecCtx *ctx,
-                              uint64_t package_id,
-                              uint64_t routine_id,
-                              int64_t cursor_index,
-                              const int64_t *into_exprs,
-                              int64_t into_count,
-                              const ObDataType *column_types,
-                              int64_t type_count,
-                              const bool *exprs_not_null_flag,
-                              const int64_t *pl_integer_ranges,
-                              const ObDataType *return_types,
-                              int64_t return_type_count,
-                              bool is_type_record = false);
   static int spi_cursor_close(pl::ObPLExecCtx *ctx,
                               uint64_t package_id,
                               uint64_t routine_id,
@@ -696,13 +677,6 @@ public:
 
 
 
-  static int spi_process_resignal(pl::ObPLExecCtx *ctx,
-                                  const int64_t errcode_expr,
-                                  const int64_t errmsg_expr,
-                                  const char *sql_state,
-                                  int *error_code,
-                                  const char *resignal_sql_state,
-                                  bool is_signal);
 
 
 
@@ -737,9 +711,7 @@ public:
                                           ObObj *result);
 
 
-  static int spi_set_pl_exception_code(pl::ObPLExecCtx *ctx, int64_t code, bool is_pop_warning_buf, int level);
 
-  static int spi_get_pl_exception_code(pl::ObPLExecCtx *ctx, int64_t *code);
 
   static int spi_check_early_exit(pl::ObPLExecCtx *ctx);
   static int spi_check_timeout(sql::ObExecContext &exec_ctx);
@@ -838,6 +810,12 @@ private:
                                const peg::Node &origin,
                                const ObString &origin_source);
 
+  struct BoundOutputs
+  {
+    ParamStore &values_;
+    const ObIArray<ObString> *const *enum_labels_;
+    const BoundSessionOutput *session_outputs_ = nullptr;
+  };
 
   static int spi_inner_execute(pl::ObPLExecCtx *ctx,
                                ObIAllocator &out_param_alloc,
@@ -855,7 +833,9 @@ private:
                                bool is_type_record = false,
                                bool for_update = false,
                                bool is_dynamic_sql = false,
-                               bool is_cursor_params = false);
+                               bool is_cursor_params = false,
+                               const ParamStore *evaluated_bindings = nullptr,
+                               const BoundOutputs *bound_outputs = nullptr);
 
   static int adjust_out_params(ObResultSet &result_set,
                                ObSPIOutParams &out_params);
@@ -895,7 +875,8 @@ private:
                          bool for_cursor = false,
                          const ObDataType *return_types = nullptr,
                          int64_t return_type_count = 0,
-                         bool is_type_record = false);
+                         bool is_type_record = false,
+                         const BoundOutputs *bound_outputs = nullptr);
     static int inner_fetch_with_retry(
                          pl::ObPLExecCtx *ctx,
                          ObSPIResultSet &spi_result,
@@ -922,7 +903,8 @@ private:
                           ObIArray<ObObj> &obj_array,
                           const ObDataType *trans_type,
                           int64_t trans_type_count,
-                          ObIArray<ObObj> &calc_array);
+                          ObIArray<ObObj> &calc_array,
+                          const ObIArray<ObString> *const *output_enum_labels = nullptr);
 
   static int get_result(pl::ObPLExecCtx *ctx,
                          void *result_set,
@@ -940,7 +922,8 @@ private:
                          bool for_cursor = false,
                          const ObDataType *return_types = nullptr,
                          int64_t return_type_count = 0,
-                         bool is_type_record = false);
+                         bool is_type_record = false,
+                         const BoundOutputs *bound_outputs = nullptr);
 
   static int fetch_row(void *result_set,
                        bool is_streaming,
@@ -1052,7 +1035,8 @@ private:
                                      const int64_t *pl_integer_ranges,
                                      const ObDataType *return_types = nullptr,
                                      int64_t return_type_count = 0,
-                                     bool is_type_record = false);
+                                     bool is_type_record = false,
+                                     const BoundOutputs *bound_outputs = nullptr);
 
   static int prepare_cursor_parameters(pl::ObPLExecCtx *ctx,
                                     ObSQLSessionInfo &session_info,
@@ -1089,7 +1073,8 @@ private:
                                      bool for_update,
                                      bool has_hidden_rowid,
                                      bool is_prepared_stmt_cursor = false,
-                                     int64_t max_result_rows = INT64_MAX);
+                                     int64_t max_result_rows = INT64_MAX,
+                                     const ParamStore *evaluated_bindings = nullptr);
 
   static int setup_cursor_snapshot_verify_(pl::ObPLCursorInfo *cursor, ObSPIResultSet *spi_result);
   static int save_unstreaming_cursor_sql(pl::ObPLCursorInfo &cursor, const ObString &sql_text);

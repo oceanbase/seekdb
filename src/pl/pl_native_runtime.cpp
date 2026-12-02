@@ -1,0 +1,1402 @@
+/*
+ * Copyright (c) 2026 OceanBase.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+#define USING_LOG_PREFIX PL
+
+#include "pl_native_program.h"
+#include "ob_pl_stmt.h"
+#include "common/timezone/ob_time_convert.h"
+#include "common/wide_integer/ob_wide_integer_str_funcs.h"
+#include "lib/charset/ob_charset.h"
+#include "lib/oblog/ob_warning_buffer.h"
+#include "lib/string/ob_sql_string.h"
+#include "lib/utility/ob_defer.h"
+#include "share/mysql_errno.h"
+#include "share/object/ob_decint_scale_util.h"
+#include "share/ob_lob_access_utils.h"
+#include "sql/engine/dml/ob_trigger_handler.h"
+#include "sql/engine/expr/ob_expr_lob_utils.h"
+
+#include <algorithm>
+#include "sql/ob_spi.h"
+
+#include <utility>
+#include <variant>
+#include <vector>
+
+namespace oceanbase::pl
+{
+using namespace common;
+using namespace sql;
+
+struct DiagnosticBindings
+{
+  const std::vector<size_t> &slots_;
+  ParamStore &values_;
+  ObIAllocator &allocator_;
+  const StackedDiagnostic *stacked_;
+};
+
+bool is_native_trigger_body(const ObPLFunction &function)
+{
+  return TriggerHandle::is_trigger_body_routine(
+      function.get_package_id(), function.get_routine_id(), function.get_proc_type());
+}
+
+static runtime::ScalarKind native_byte_kind(const ObObjMeta &meta)
+{
+  using Kind = runtime::ScalarKind;
+  if (meta.is_json()) {
+    return Kind::Json;
+  }
+  if (meta.is_geometry()) {
+    return Kind::Geometry;
+  }
+  if (is_native_binary(meta)) {
+    return Kind::Binary;
+  }
+  if (meta.is_varchar_or_char() || meta.is_text()) {
+    const auto kind = native_text_kind(meta.get_collation_type());
+    return kind == Kind::Null ? Kind::OtherCollationText : kind;
+  }
+  return Kind::Null;
+}
+
+static bool is_text_kind(runtime::ScalarKind kind)
+{
+  using Kind = runtime::ScalarKind;
+  return kind == Kind::Utf8mb4Bin || kind == Kind::Utf8mb4GeneralCi
+      || kind == Kind::Utf8mb4UnicodeCi || kind == Kind::OtherCollationText;
+}
+
+static void copy_scalar_bytes(runtime::Scalar &value, runtime::ScalarKind kind, const ObString &bytes,
+                              const ObObjMeta &meta)
+{
+  value.kind = kind;
+  if (is_text_kind(kind)) {
+    value.text_collation_id = static_cast<uint16_t>(meta.get_collation_type());
+    value.text_coercibility = static_cast<uint8_t>(meta.get_collation_level());
+  }
+  value.bytes.reserve(bytes.length());
+  for (int32_t index = 0; index < bytes.length(); ++index) {
+    value.bytes.push_back(static_cast<uint8_t>(bytes.ptr()[index]));
+  }
+}
+
+static bool read_native_temporal(const ObObj &object, runtime::Scalar &value)
+{
+  using Kind = runtime::ScalarKind;
+  value.kind = native_temporal_kind(object.get_type());
+  switch (value.kind) {
+    case Kind::Date:
+      value.signed_value = object.get_date();
+      value.zero_date = value.signed_value == ObTimeConverter::ZERO_DATE;
+      return true;
+    case Kind::DateTime:
+    case Kind::Timestamp:
+      value.signed_value = object.get_datetime();
+      value.zero_date = value.signed_value == ObTimeConverter::ZERO_DATETIME;
+      return true;
+    case Kind::CalendarDate: {
+      const auto date = object.get_mysql_date();
+      value.calendar.year = date.year_;
+      value.calendar.month = date.month_;
+      value.calendar.day = date.day_;
+      return true;
+    }
+    case Kind::CalendarDateTime: {
+      const auto datetime = object.get_mysql_datetime();
+      value.calendar.year = datetime.year();
+      value.calendar.month = datetime.month();
+      value.calendar.day = datetime.day_;
+      value.calendar.hour = datetime.hour_;
+      value.calendar.minute = datetime.minute_;
+      value.calendar.second = datetime.second_;
+      value.calendar.microsecond = datetime.microseconds_;
+      return true;
+    }
+    case Kind::Time:
+      value.signed_value = object.get_time();
+      return true;
+    case Kind::Year:
+      return ObTimeConverter::year_to_int(object.get_year(), value.signed_value) == OB_SUCCESS;
+    default:
+      return false;
+  }
+}
+
+bool read_native_scalar(const ObObj &object, runtime::Scalar &value)
+{
+  if (object.is_null()) {
+    value.kind = runtime::ScalarKind::Null;
+  } else if (object.is_signed_integer()) {
+    value.kind = runtime::ScalarKind::Signed;
+    value.signed_value = object.get_int();
+  } else if (object.is_unsigned_integer()) {
+    value.kind = runtime::ScalarKind::Unsigned;
+    value.unsigned_value = object.get_uint64();
+  } else if (object.is_bit()) {
+    value.kind = runtime::ScalarKind::Bit;
+    value.unsigned_value = object.get_bit();
+  } else if (object.is_enum()) {
+    value.kind = runtime::ScalarKind::Enum;
+    value.unsigned_value = object.get_enum();
+  } else if (object.is_set()) {
+    value.kind = runtime::ScalarKind::Set;
+    value.unsigned_value = object.get_set();
+  } else if (object.get_meta().is_enumset_inner_type()) {
+    ObEnumSetInnerValue inner;
+    if (OB_SUCCESS != object.get_enumset_inner_value(inner)) {
+      return false;
+    }
+    const auto kind = object.get_type() == ObEnumInnerType ? runtime::ScalarKind::EnumInner : runtime::ScalarKind::SetInner;
+    copy_scalar_bytes(value, kind, inner.string_value_, object.get_meta());
+    value.unsigned_value = inner.numberic_value_;
+  } else if (ob_is_float_type(object.get_type())) {
+    value.kind = runtime::ScalarKind::Float32;
+    value.float_value = object.get_float();
+  } else if (ob_is_double_type(object.get_type())) {
+    value.kind = runtime::ScalarKind::Float64;
+    value.float_value = object.get_double();
+  } else if (is_native_temporal(object.get_type())) {
+    return read_native_temporal(object, value);
+  } else if (is_native_decimal(object.get_meta())) {
+    char text[128];
+    int64_t length = 0;
+    const int code = object.is_decimal_int()
+        ? wide::to_string(object.get_decimal_int(), object.get_int_bytes(), object.get_scale(), text, sizeof(text), length)
+        : object.get_number().format(text, sizeof(text), length, -1);
+    if (code != OB_SUCCESS) {
+      return false;
+    }
+    value.kind = runtime::ScalarKind::Decimal;
+    value.decimal_display_scale = object.get_scale();
+    value.has_decimal_display_scale = true;
+    value.bytes.reserve(length);
+    for (int64_t index = 0; index < length; ++index) {
+      value.bytes.push_back(static_cast<uint8_t>(text[index]));
+    }
+  } else if (const auto kind = native_byte_kind(object.get_meta());
+             kind != runtime::ScalarKind::Null && !object.has_lob_header()) {
+    copy_scalar_bytes(value, kind, object.get_string(), object.get_meta());
+  } else {
+    return false;
+  }
+  return true;
+}
+
+namespace
+{
+int read_runtime_scalar(ObPLExecCtx &ctx, ObIAllocator &allocator, const ObObj &object, runtime::Scalar &value)
+{
+  int ret = OB_SUCCESS;
+  const auto kind = native_byte_kind(object.get_meta());
+  if (object.has_lob_header() && kind != runtime::ScalarKind::Null) {
+    ObString data;
+    OZ (ObTextStringHelper::read_real_string_data(*ctx.exec_ctx_, &allocator, object, data));
+    OX (copy_scalar_bytes(value, kind, data, object.get_meta()));
+  } else if (!read_native_scalar(object, value)) {
+    ret = OB_NOT_SUPPORTED;
+  }
+  return ret;
+}
+
+
+using runtime::StatementOp;
+
+struct FrameGuard
+{
+  runtime::Runtime &runtime_;
+  uint64_t frame_;
+
+  ~FrameGuard() { runtime::cancel(runtime_, frame_); }
+};
+
+ObPLRecord *trigger_row(ObPLExecCtx &ctx, const NativeRowField &field)
+{
+  const auto &argument = ctx.params_->at(field.parameter_);
+  return argument.is_ext() ? reinterpret_cast<ObPLRecord *>(argument.get_ext()) : nullptr;
+}
+
+int write_native_temporal(const runtime::Scalar &value, const ObObjMeta &meta, ObObj &target)
+{
+  using Kind = runtime::ScalarKind;
+  int ret = OB_SUCCESS;
+  const auto offset = value.signed_value;
+  const auto usecs = value.zero_date ? ObTimeConverter::ZERO_DATETIME : offset;
+  switch (value.kind) {
+    case Kind::Date:
+      CK (offset >= INT32_MIN && offset <= INT32_MAX);
+      OX (target.set_date(value.zero_date ? ObTimeConverter::ZERO_DATE : static_cast<int32_t>(offset)));
+      break;
+    case Kind::DateTime:
+      target.set_datetime(usecs);
+      break;
+    case Kind::CalendarDate: {
+      ObMySQLDate date;
+      date.year_ = value.calendar.year;
+      date.month_ = value.calendar.month;
+      date.day_ = value.calendar.day;
+      target.set_mysql_date(date);
+      break;
+    }
+    case Kind::CalendarDateTime: {
+      ObMySQLDateTime datetime;
+      datetime.year_month_ = ObMySQLDateTime::year_month(value.calendar.year, value.calendar.month);
+      datetime.day_ = value.calendar.day;
+      datetime.hour_ = value.calendar.hour;
+      datetime.minute_ = value.calendar.minute;
+      datetime.second_ = value.calendar.second;
+      datetime.microseconds_ = value.calendar.microsecond;
+      target.set_mysql_datetime(datetime);
+      break;
+    }
+    case Kind::Timestamp:
+      target.set_timestamp(usecs);
+      break;
+    case Kind::Time:
+      target.set_time(offset);
+      break;
+    case Kind::Year: {
+      uint8_t year = 0;
+      OZ (ObTimeConverter::int_to_year(offset, year));
+      OX (target.set_year(year));
+      break;
+    }
+    default:
+      ret = OB_ERR_UNEXPECTED;
+      break;
+  }
+  OX (target.set_meta_type(meta));
+  return ret;
+}
+
+ObObjMeta sql_boundary_meta(ObObjMeta meta)
+{
+  if (meta.is_lob_storage()) {
+    meta.set_has_lob_header();
+  }
+  return meta;
+}
+
+int write_decimal_int(const runtime::Scalar &value, const ObAccuracy &accuracy, ObIAllocator &allocator, ObObj &target)
+{
+  int ret = OB_SUCCESS;
+  ObScale scale = 0;
+  ObPrecision precision = 0;
+  int32_t bytes = 0;
+  ObDecimalInt *decimal = nullptr;
+  OZ (wide::from_string(reinterpret_cast<const char *>(value.bytes.data()), value.bytes.size(), allocator,
+                        scale, precision, bytes, decimal));
+  if (OB_SUCC(ret) && accuracy.get_precision() > 0 && accuracy.get_scale() >= 0
+      && decint_scale::need_scale(scale, bytes, accuracy.get_scale(),
+                                  wide::ObDecimalIntConstValue::get_int_bytes_by_precision(accuracy.get_precision()))) {
+    ObDecimalIntBuilder adjusted;
+    OZ (decint_scale::scale_const_decimalint_expr(
+        decimal, bytes, scale, accuracy.get_scale(), accuracy.get_precision(), CM_NONE, adjusted));
+    ObObj temporary;
+    OX (temporary.set_decimal_int(adjusted.get_int_bytes(), accuracy.get_scale(),
+                                   const_cast<ObDecimalInt *>(adjusted.get_decimal_int())));
+    OZ (ob_write_obj(allocator, temporary, target));
+  } else {
+    OX (target.set_decimal_int(bytes, scale, decimal));
+  }
+  return ret;
+}
+
+int write_scalar(const runtime::Scalar &value, const ObObjMeta &meta, const ObAccuracy &accuracy,
+                 ObIAllocator &allocator, ObObj &target)
+{
+  int ret = OB_SUCCESS;
+  const auto byte_kind = native_byte_kind(meta);
+  if (value.kind == runtime::ScalarKind::Signed && meta.is_signed_integer()) {
+    target.set_int(meta.get_type(), value.signed_value);
+  } else if (value.kind == runtime::ScalarKind::Unsigned && meta.is_unsigned_integer()) {
+    target.set_uint(meta.get_type(), value.unsigned_value);
+  } else if (value.kind == runtime::ScalarKind::Float32 && ob_is_float_type(meta.get_type())) {
+    target.set_float(meta.get_type(), static_cast<float>(value.float_value));
+  } else if (value.kind == runtime::ScalarKind::Float64 && ob_is_double_type(meta.get_type())) {
+    target.set_double(meta.get_type(), value.float_value);
+  } else if (value.kind == runtime::ScalarKind::Decimal && meta.is_decimal_int()) {
+    ret = write_decimal_int(value, accuracy, allocator, target);
+  } else if (value.kind == runtime::ScalarKind::Decimal && is_native_decimal(meta)) {
+    number::ObNumber number;
+    OZ (number.from(reinterpret_cast<const char *>(value.bytes.data()), value.bytes.size(), allocator));
+    OX (target.set_number(number));
+    OX (target.set_meta_type(meta));
+    if (OB_SUCC(ret) && value.has_decimal_display_scale) {
+      target.set_scale(value.decimal_display_scale);
+    }
+  } else if (value.kind == runtime::ScalarKind::Null) {
+    target.set_null();
+  } else if (meta.is_bit() && value.kind == runtime::ScalarKind::Bit) {
+    target.set_bit(value.unsigned_value);
+    target.set_meta_type(meta);
+  } else if (meta.is_enum() && value.kind == runtime::ScalarKind::Enum) {
+    target.set_enum(value.unsigned_value);
+    target.set_meta_type(meta);
+  } else if (meta.is_set() && value.kind == runtime::ScalarKind::Set) {
+    target.set_set(value.unsigned_value);
+    target.set_meta_type(meta);
+  } else if ((meta.get_type() == ObEnumInnerType && value.kind == runtime::ScalarKind::EnumInner)
+             || (meta.get_type() == ObSetInnerType && value.kind == runtime::ScalarKind::SetInner)) {
+    CK (value.bytes.size() <= INT32_MAX);
+    ObString label(static_cast<int32_t>(value.bytes.size()), reinterpret_cast<const char *>(value.bytes.data()));
+    ObEnumSetInnerValue inner(value.unsigned_value, label);
+    int64_t length = inner.get_serialize_size();
+    int64_t position = 0;
+    CK (length <= INT32_MAX);
+    auto *bytes = static_cast<char *>(OB_SUCC(ret) ? allocator.alloc(length) : nullptr);
+    if (OB_SUCC(ret) && bytes == nullptr) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+    }
+    OZ (inner.serialize(bytes, length, position));
+    OX (target.set_string(meta.get_type(), ObString(static_cast<int32_t>(position), bytes)));
+    OX (target.set_meta_type(meta));
+  } else if (value.kind == native_temporal_kind(meta.get_type())) {
+    ret = write_native_temporal(value, meta, target);
+  } else if (value.kind == byte_kind || (is_text_kind(value.kind) && is_text_kind(byte_kind))) {
+    CK (value.bytes.size() <= INT32_MAX);
+    const ObString view(static_cast<int32_t>(value.bytes.size()),
+        reinterpret_cast<const char *>(value.bytes.data()));
+    ObString owned;
+    if (meta.has_lob_header()) {
+      ObTextStringResult lob(meta.get_type(), true, &allocator);
+      OZ (lob.init(view.length()));
+      OZ (lob.append(view));
+      OX (lob.get_result_buffer(owned));
+    } else {
+      OZ (ob_write_string(allocator, view, owned));
+    }
+    OX (target.set_string(meta.get_type(), owned));
+    OX (target.set_meta_type(meta));
+    if (OB_SUCC(ret) && is_text_kind(value.kind)) {
+      const auto collation = value.kind == runtime::ScalarKind::Utf8mb4Bin ? CS_TYPE_UTF8MB4_BIN
+          : value.kind == runtime::ScalarKind::Utf8mb4GeneralCi ? CS_TYPE_UTF8MB4_GENERAL_CI
+          : value.kind == runtime::ScalarKind::Utf8mb4UnicodeCi ? CS_TYPE_UTF8MB4_UNICODE_CI
+          : static_cast<ObCollationType>(value.text_collation_id);
+      target.set_collation_type(collation);
+      target.set_collation_level(static_cast<ObCollationLevel>(value.text_coercibility));
+    }
+  } else {
+    ret = OB_ERR_UNEXPECTED;
+  }
+  return ret;
+}
+
+int normalize_local_binding(ObSQLSessionInfo &session, ObIAllocator &allocator, ObObjParam &binding)
+{
+  int ret = OB_SUCCESS;
+  if (binding.get_type() != ObCharType) {
+    return ret;
+  }
+  const auto &accuracy = binding.get_accuracy();
+  if (binding.is_binary()) {
+    ret = ObSPIService::spi_pad_binary(&session, accuracy, &allocator, &binding);
+  } else if (is_pad_char_to_full_length(session.get_sql_mode())) {
+    ret = ObSPIService::spi_pad_char_or_varchar(&session, ObCharType, accuracy, &allocator, &binding);
+  } else {
+    ObString bytes = binding.get_string();
+    OZ (ObCharsetUtils::remove_char_endspace(bytes, ObCharset::get_charset(binding.get_collation_type())));
+    OX (binding.val_len_ = bytes.length());
+  }
+  return ret;
+}
+
+int call_with_arguments(ObPLExecCtx &ctx, const NativeCall &routine, ParamStore &args,
+                        ObIAllocator &allocator, ParamStore &outputs)
+{
+  int ret = OB_SUCCESS;
+  ObSEArray<ObObjParam *, 4> argv;
+  for (const auto &output : routine.outputs_) {
+    auto *row = std::get_if<NativeCall::RowOutput>(&output.target_);
+    auto &value = args.at(output.argument_);
+    if (OB_SUCC(ret) && row != nullptr && row->has_input_ && value.is_enum()
+        && row->type_info_id_ != OB_INVALID_ID) {
+      // A trigger column and an INOUT parameter may have different ENUM indexes.
+      ObIArray<ObString> *labels = nullptr;
+      OZ (ctx.func_->get_enum_set_ctx().get_enum_type_info(row->type_info_id_, labels));
+      CK (OB_NOT_NULL(labels));
+      const uint64_t index = value.get_enum();
+      ObString text;
+      if (OB_SUCC(ret) && index > 0 && index <= static_cast<uint64_t>(labels->count())) {
+        OZ (ob_write_string(allocator, labels->at(index - 1), text));
+      }
+      const auto collation = value.get_collation_type();
+      OX (value.set_varchar(text));
+      OX (value.set_collation_type(collation));
+      OX (value.set_collation_level(CS_LEVEL_IMPLICIT));
+      OX (value.set_param_meta());
+    }
+  }
+  for (int64_t i = 0; OB_SUCC(ret) && i < args.count(); ++i) {
+    OZ (argv.push_back(&args.at(i)));
+  }
+  OZ (SMART_CALL(ObPL::execute_proc(ctx, routine.package_id_, routine.routine_id_, nullptr, 0, 0,
+      argv.count(), argv.empty() ? nullptr : &argv.at(0))));
+  for (const auto &output : routine.outputs_) {
+    auto &value = args.at(output.argument_);
+    if (const auto *local = std::get_if<NativeCall::LocalOutput>(&output.target_); local != nullptr) {
+      ObObjParam param;
+      OZ (ObSPIService::spi_convert_objparam(&ctx, &value, local->slot_, &param, false));
+      OZ (outputs.push_back(param));
+    } else if (const auto *session = std::get_if<NativeCall::SessionOutput>(&output.target_); session != nullptr) {
+      OZ (ObSPIService::spi_set_variable_to_expr(&ctx, session->expression_, &value));
+    } else {
+      const auto &row = std::get<NativeCall::RowOutput>(output.target_);
+      ObObjParam param;
+      ObDataType type = row.type_;
+      OZ (ObSPIService::spi_copy_datum(&ctx, &allocator, &value, &param, &type, OB_INVALID_ID, row.type_info_id_));
+      OZ (outputs.push_back(param));
+    }
+  }
+  return ret;
+}
+
+int invoke_interface(ObPLExecCtx &ctx, const NativeInterface &operation, ParamStore &arguments,
+                     ObIAllocator &request_allocator, ParamStore &outputs)
+{
+  int ret = OB_SUCCESS;
+  ObSqlString entry;
+  ObObjParam result;
+  ObPLExecCtx interface_ctx(&request_allocator, ctx.exec_ctx_, &arguments, &result,
+      ctx.status_, ctx.func_, ctx.in_function_, ctx.guard_, ctx.ai_endpoint_admin_, ctx.resource_limit_calculator_);
+  OZ (entry.assign(operation.entry_));
+  OZ (ObSPIService::spi_interface_impl(&interface_ctx, entry.ptr()));
+  for (const auto index : operation.outputs_) {
+    OZ (outputs.push_back(arguments.at(index)));
+  }
+  if (operation.returns_value_) {
+    OZ (outputs.push_back(result));
+  }
+  return ret;
+}
+
+class ScalarBindings
+{
+public:
+  ScalarBindings(ObPLExecCtx &ctx, const NativeRoutine &routine, const std::vector<size_t> &slots)
+    : ctx_(ctx), params_(*ctx.params_), routine_(routine), slots_(slots),
+      declared_slots_(ctx.func_->get_variables().count()), initial_count_(params_.count())
+  {}
+
+  ~ScalarBindings()
+  {
+    for (const auto &field : original_fields_) {
+      *field.first = field.second;
+    }
+    for (const auto &slot : original_locals_) {
+      params_.at(slot.first) = slot.second;
+    }
+    while (params_.count() > initial_count_) {
+      params_.pop_back();
+    }
+  }
+
+  int install(const ParamStore &values)
+  {
+    int ret = OB_SUCCESS;
+    CK (slots_.size() == static_cast<size_t>(values.count()));
+    int64_t count = initial_count_;
+    for (const size_t slot : slots_) {
+      if (slot < declared_slots_) {
+        count = std::max(count, static_cast<int64_t>(slot) + 1);
+      }
+    }
+    if (OB_SUCC(ret) && count > initial_count_) {
+      // The SQL evaluator indexes local bindings by their bound slot number.
+      OZ (params_.reserve(count));
+      for (int64_t index = params_.count(); OB_SUCC(ret) && index < count; ++index) {
+        OZ (params_.push_back(ObObjParam{}));
+      }
+    }
+    for (size_t index = 0; OB_SUCC(ret) && index < slots_.size(); ++index) {
+      const auto slot = slots_[index];
+      if (slot < declared_slots_) {
+        OZ (original_locals_.push_back({slot, params_.at(slot)}));
+        OX (params_.at(slot) = values.at(index));
+      } else {
+        // Compiled SQL refers to NEW and OLD through the trigger's record arguments.
+        const size_t field_index = slot - declared_slots_ - TRIGGER_TEMPORARIES;
+        CK (field_index < routine_.row_fields_.size());
+        if (OB_SUCC(ret)) {
+          const auto &field = routine_.row_fields_[field_index];
+          auto *row = trigger_row(ctx_, field);
+          ObObj *target = nullptr;
+          CK (OB_NOT_NULL(row));
+          OZ (row->get_element(field.member_, target));
+          CK (OB_NOT_NULL(target));
+          OZ (original_fields_.push_back({target, *target}));
+          OX (*target = values.at(index));
+        }
+      }
+    }
+    return ret;
+  }
+
+private:
+  ObPLExecCtx &ctx_;
+  ParamStore &params_;
+  const NativeRoutine &routine_;
+  const std::vector<size_t> &slots_;
+  const size_t declared_slots_;
+  const int64_t initial_count_;
+  ObSEArray<std::pair<size_t, ObObjParam>, 4> original_locals_;
+  ObSEArray<std::pair<ObObj *, ObObj>, 4> original_fields_;
+};
+
+int invoke_routine(ObPLExecCtx &ctx, const NativeRoutine &caller, const NativeCall &routine, ParamStore &bindings,
+                   ObIAllocator &allocator, ParamStore &outputs)
+{
+  ob_reset_tsi_warning_buffer();
+  if (routine.sql_arguments_.empty()) {
+    return call_with_arguments(ctx, routine, bindings, allocator, outputs);
+  }
+  int ret = OB_SUCCESS;
+  ParamStore arguments{ObWrapperAllocator(allocator)};
+  {
+    ScalarBindings inputs(ctx, caller, routine.sql_input_slots_);
+    OZ (inputs.install(bindings));
+    for (const auto &argument : routine.sql_arguments_) {
+      ObObjParam value;
+      if (argument.row_slot_ != SIZE_MAX) {
+        const size_t row_start = ctx.func_->get_variables().count() + TRIGGER_TEMPORARIES;
+        const size_t field_index = argument.row_slot_ - row_start;
+        CK (field_index < caller.row_fields_.size());
+        if (OB_SUCC(ret)) {
+          const auto &field = caller.row_fields_[field_index];
+          const auto *row = trigger_row(ctx, field);
+          ObObj item;
+          CK (OB_NOT_NULL(row));
+          OZ (row->get_element(field.member_, item));
+          OX (value = item);
+          OX (value.set_param_meta());
+        }
+      } else if (argument.expression_ != OB_INVALID_INDEX) {
+        OZ (ObSPIService::spi_calc_expr_at_idx(&ctx, argument.expression_, OB_INVALID_INDEX, &value));
+      }
+      OZ (arguments.push_back(value));
+    }
+  }
+  OZ (call_with_arguments(ctx, routine, arguments, allocator, outputs));
+  return ret;
+}
+
+int evaluate_sql_scalar(ObPLExecCtx &ctx, const NativeRoutine &routine, const NativeSqlScalar &request, const ParamStore &bindings,
+                        ObObjParam &value)
+{
+  int ret = OB_SUCCESS;
+  ScalarBindings inputs(ctx, routine, request.input_slots_);
+  OZ (inputs.install(bindings));
+  OZ (ObSPIService::spi_calc_expr_at_idx(&ctx, request.expression_, OB_INVALID_INDEX, &value));
+  return ret;
+}
+
+int assign_session_variable(ObPLExecCtx &ctx, const NativeRoutine &routine, const NativeSessionAssignment &request,
+                            const ParamStore &bindings)
+{
+  int ret = OB_SUCCESS;
+  ObObjParam value;
+  if (request.sql_value_.has_value()) {
+    OZ (evaluate_sql_scalar(ctx, routine, *request.sql_value_, bindings, value));
+  } else {
+    CK (bindings.count() == 1);
+    OX (value = bindings.at(0));
+  }
+  OZ (ObSPIService::spi_set_variable_to_expr(&ctx, request.target_expression_, &value, request.is_default_));
+  return ret;
+}
+
+int convert_signal_inputs(ObPLExecCtx &ctx, const NativeRoutine &routine, const NativeSignalInputs &request,
+                           const ParamStore &bindings, ParamStore &outputs)
+{
+  int ret = OB_SUCCESS;
+  ScalarBindings inputs(ctx, routine, request.input_slots_);
+  OZ (inputs.install(bindings));
+  auto convert = [&](int64_t expression, ObObjType type, ObObjParam &result) {
+    int ret = OB_SUCCESS;
+    ObObjParam value;
+    OZ (ObSPIService::spi_calc_expr_at_idx(&ctx, expression, OB_INVALID_INDEX, &value));
+    ObExprResType expected;
+    OX (expected.set_type(type));
+    OX (expected.set_collation_type(value.get_collation_type()));
+    OZ (ObSPIService::spi_convert(ctx.exec_ctx_->get_my_session(), ctx.get_top_expr_allocator(), value, expected,
+        result, ctx.exec_ctx_->get_srs_provider(), ctx.exec_ctx_->get_lob_read_service()));
+    return ret;
+  };
+  if (request.errno_expression_ != OB_INVALID_INDEX) {
+    ObObjParam value;
+    OZ (convert(request.errno_expression_, ObInt32Type, value));
+    if (OB_SUCC(ret) && (value.is_null() || value.get_int32() <= 0 || value.get_int32() > UINT16_MAX)) {
+      char error[20] = "NULL";
+      if (!value.is_null()) {
+        snprintf(error, sizeof(error), "%d", value.get_int32());
+      }
+      ret = OB_ERR_WRONG_VALUE_FOR_VAR;
+      LOG_USER_ERROR(OB_ERR_WRONG_VALUE_FOR_VAR, 11, "MYSQL_ERRNO", static_cast<int32_t>(STRLEN(error)), error);
+    }
+    OZ (outputs.push_back(value));
+  }
+  if (request.message_expression_ != OB_INVALID_INDEX) {
+    ObObjParam value;
+    OZ (convert(request.message_expression_, ObVarcharType, value));
+    if (OB_SUCC(ret) && value.is_null()) {
+      ret = OB_ERR_WRONG_VALUE_FOR_VAR;
+      LOG_USER_ERROR(OB_ERR_WRONG_VALUE_FOR_VAR, 12, "MESSAGE_TEXT", 4, "NULL");
+    }
+    OZ (outputs.push_back(value));
+  }
+  return ret;
+}
+
+int convert_trigger_field(ObPLExecCtx &ctx, const NativeRoutine &routine, const NativeTriggerAssignment &request,
+                          const ParamStore &bindings, ObIAllocator &allocator, ParamStore &outputs,
+                          std::optional<int> &diagnostic_code)
+{
+  int ret = OB_SUCCESS;
+  ObObjParam source;
+  if (request.sql_value_.has_value()) {
+    OZ (evaluate_sql_scalar(ctx, routine, *request.sql_value_, bindings, source));
+  } else {
+    CK (bindings.count() == 1);
+    OX (source = bindings.at(0));
+  }
+  if (OB_SUCC(ret)) {
+    ObObjParam converted;
+    ObDataType type = request.type_;
+    if (request.not_null_ && source.is_null()) {
+      ret = OB_ERR_NUMERIC_OR_VALUE_ERROR;
+    } else {
+      OZ (ObSPIService::spi_copy_datum(&ctx, &allocator, &source, &converted, &type));
+    }
+    OZ (outputs.push_back(converted));
+  }
+  if (OB_FAIL(ret)) {
+    if (const auto *warnings = ob_get_tsi_warning_buffer(); warnings != nullptr) {
+      diagnostic_code = warnings->get_err_code();
+    }
+  }
+  return ret;
+}
+
+int execute_dynamic_sql(ObPLExecCtx &ctx, const NativeDynamicSql &request, ParamStore &bindings)
+{
+  int ret = OB_SUCCESS;
+  ObSEArray<ObObjParam *, 4> argv;
+  for (int64_t index = 0; OB_SUCC(ret) && index < bindings.count(); ++index) {
+    OZ (argv.push_back(&bindings.at(index)));
+  }
+  OZ (ObSPIService::spi_execute_immediate(&ctx, request.sql_expression_,
+      argv.empty() ? nullptr : &argv.at(0), argv.count(), &request.target_expression_, 1,
+      &request.target_type_, 1, &request.not_null_, &request.integer_range_, false));
+  return ret;
+}
+
+class CursorResources
+{
+public:
+  CursorResources(ObPLExecCtx &ctx, size_t slots) : ctx_(ctx), cursors_(slots, nullptr)
+  {}
+
+  ~CursorResources()
+  {
+    for (auto *cursor : cursors_) {
+      if (cursor != nullptr) {
+        if (cursor->isopen()) {
+          cursor->close(*ctx_.exec_ctx_->get_my_session(), false);
+        }
+        cursor->~ObPLCursorInfo();
+      }
+    }
+  }
+
+  int execute(const NativeCursor &request, const ParamStore &bindings, ParamStore &outputs)
+  {
+    if (request.package_id_ != OB_INVALID_ID) {
+      return execute_package(request, outputs);
+    }
+    ObPLCursorInfo *&cursor = cursors_[request.slot_];
+    if (request.action_ == StatementOp::CursorOpen) {
+      if (cursor == nullptr) {
+        auto *allocator = ctx_.get_top_expr_allocator();
+        cursor = OB_NEWx(ObPLCursorInfo, allocator, allocator);
+        if (cursor == nullptr) {
+          return OB_ALLOCATE_MEMORY_FAILED;
+        }
+      }
+      return ObSPIService::open_bound_cursor(ctx_, *cursor, request.sql_, request.prepared_sql_, bindings,
+          request.for_update_, request.hidden_rowid_);
+    }
+    if (cursor == nullptr || !cursor->isopen()) {
+      return OB_ERR_UNEXPECTED;
+    }
+    if (request.action_ == StatementOp::CursorFetch) {
+      return fetch(request, *cursor, false, outputs);
+    }
+    return cursor->close(*ctx_.exec_ctx_->get_my_session(), false);
+  }
+
+private:
+  int fetch(const NativeCursor &request, ObPLCursorInfo &cursor, bool session_cursor, ParamStore &outputs)
+  {
+    return ObSPIService::fetch_bound_cursor(ctx_, cursor, session_cursor, request.outputs_.types_.data(),
+        static_cast<int64_t>(request.outputs_.types_.size()), request.outputs_.enum_labels_.data(),
+        request.session_outputs_.empty() ? nullptr : request.session_outputs_.data(), outputs);
+  }
+
+  int execute_package(const NativeCursor &request, ParamStore &outputs)
+  {
+    if (request.action_ == StatementOp::CursorOpen) {
+      const auto &parameters = request.package_sql_parameters_;
+      return ObSPIService::spi_cursor_open_with_param_idx(&ctx_,
+          parameters.empty() ? request.sql_ : ObString(), request.prepared_sql_, stmt::T_SELECT,
+          request.for_update_, request.hidden_rowid_, parameters.data(), parameters.size(),
+          request.package_id_, OB_INVALID_ID, request.slot_, nullptr, nullptr, 0, false);
+    }
+    if (request.action_ == StatementOp::CursorClose) {
+      return ObSPIService::spi_cursor_close(&ctx_, request.package_id_, OB_INVALID_ID, request.slot_, false);
+    }
+    int ret = OB_SUCCESS;
+    ObPLCursorInfo *cursor = nullptr;
+    ObObjParam stored;
+    OZ (ObSPIService::spi_get_package_cursor_info(&ctx_, request.package_id_, OB_INVALID_ID,
+        request.slot_, cursor, stored));
+    if (OB_SUCC(ret) && cursor == nullptr) {
+      ret = OB_ERR_INVALID_CURSOR;
+    }
+    OZ (fetch(request, *cursor, true, outputs));
+    return ret;
+  }
+
+  ObPLExecCtx &ctx_;
+  std::vector<ObPLCursorInfo *> cursors_;
+};
+
+runtime::ConditionSpec condition(int code, runtime::ConditionSeverity severity,
+    const char *state, const char *message, int mysql_errno)
+{
+  runtime::ConditionSpec result{};
+  result.error_code = code;
+  result.severity = severity;
+  result.mysql_errno = mysql_errno > 0 ? static_cast<uint32_t>(mysql_errno) : 0;
+  result.internal = code == OB_TRY_LOCK_ROW_CONFLICT || code == OB_ERR_UNEXPECTED
+      || code == OB_EAGAIN || code == OB_NOT_MASTER || code == OB_SNAPSHOT_DISCARDED;
+  if (state != nullptr && state[0] != '\0') {
+    MEMCPY(result.sqlstate.data(), state, result.sqlstate.size());
+  }
+  if (message != nullptr) {
+    for (const char *byte = message; *byte != '\0'; ++byte) {
+      result.message.push_back(static_cast<uint8_t>(*byte));
+    }
+  }
+  return result;
+}
+
+runtime::ConditionSpec sql_error(int code)
+{
+  const auto *warnings = ob_get_tsi_warning_buffer();
+  if (code == OB_ERR_SIGNAL_EXCEPTION && warnings != nullptr) {
+    return condition(code, runtime::ConditionSeverity::Error, warnings->get_sql_state(),
+        warnings->get_err_msg(), warnings->get_err_code());
+  }
+  const int mysql_errno = ob_mysql_errno(code);
+  const bool has_detail = warnings != nullptr && warnings->get_err_msg()[0] != '\0'
+      && (warnings->get_err_code() == code || warnings->get_err_code() == mysql_errno);
+  return condition(code, runtime::ConditionSeverity::Error, ob_sqlstate(code),
+      has_detail ? warnings->get_err_msg() : ob_strerror(code), mysql_errno);
+}
+
+void publish_signal(ObSQLSessionInfo &session, const runtime::ConditionSpec &condition, bool warning)
+{
+  char state[6]{};
+  MEMCPY(state, condition.sqlstate.data(), condition.sqlstate.size());
+  char message[ObWarningBuffer::WarningItem::STR_LEN]{};
+  if (!condition.message.empty()) {
+    MEMCPY(message, condition.message.data(), MIN(sizeof(message) - 1, condition.message.size()));
+  }
+  const int mysql_errno = static_cast<int>(condition.mysql_errno);
+  if (auto *buffer = ob_get_tsi_warning_buffer(); buffer != nullptr) {
+    if (warning) {
+      if (mysql_errno == ER_SIGNAL_WARN && 0 == MEMCMP(state, "01000", 5)) {
+        buffer->append_warning(message, OB_ERR_SIGNAL_WARN);
+      } else {
+        buffer->append_warning(message, mysql_errno, state);
+      }
+      buffer->reset_err();
+    } else {
+      const int code = condition.error_code == OB_ERR_WRONG_VALUE_FOR_VAR
+          ? condition.error_code : mysql_errno;
+      buffer->set_error(message, code);
+      buffer->set_sql_state(state);
+    }
+  }
+  if (auto *sqlcode = session.get_pl_sqlcode_info(); sqlcode != nullptr) {
+    sqlcode->set_sqlcode(warning ? OB_SUCCESS : mysql_errno);
+  }
+}
+
+bool sql_completion(const runtime::ConditionSpec &condition)
+{
+  return condition.sqlstate[0] == '0'
+      && (condition.sqlstate[1] == '1' || condition.sqlstate[1] == '2');
+}
+
+runtime::WarningWindow warning_window(bool reset = false)
+{
+  const auto *buffer = ob_get_tsi_warning_buffer();
+  const uint32_t total = buffer == nullptr ? 0 : buffer->get_total_warning_count();
+  const uint32_t count = buffer == nullptr ? 0 : buffer->get_readable_warning_count();
+  return {total - count, total, reset};
+}
+
+void consume_warning()
+{
+  if (auto *buffer = ob_get_tsi_warning_buffer(); buffer != nullptr) {
+    buffer->reset_warning();
+  }
+}
+
+void publish_caught_condition(ObWarningBuffer &buffer, const runtime::ConditionSpec &condition)
+{
+  char state[6]{};
+  MEMCPY(state, condition.sqlstate.data(), condition.sqlstate.size());
+  char message[ObWarningBuffer::WarningItem::STR_LEN]{};
+  if (!condition.message.empty()) {
+    MEMCPY(message, condition.message.data(), MIN(sizeof(message) - 1, condition.message.size()));
+  }
+  const int code = condition.has_diagnostic_code ? condition.diagnostic_code
+      : condition.mysql_errno == 0 ? condition.error_code : static_cast<int>(condition.mysql_errno);
+  buffer.set_error(message, code);
+  buffer.set_sql_state(state);
+  buffer.reset_warning();
+}
+
+struct WarningSnapshot
+{
+  const ObWarningBuffer *buffer_ = nullptr;
+  uint32_t total_ = 0;
+  uint64_t generation_ = 0;
+
+  explicit WarningSnapshot(bool enabled)
+  {
+    if (enabled) {
+      buffer_ = ob_get_tsi_warning_buffer();
+      if (buffer_ != nullptr) {
+        total_ = buffer_->get_total_warning_count();
+        generation_ = buffer_->get_warning_reset_generation();
+      }
+    }
+  }
+
+  bool was_reset() const
+  {
+    const auto *buffer = ob_get_tsi_warning_buffer();
+    return buffer != buffer_ || (buffer != nullptr
+        && (buffer->get_warning_reset_generation() != generation_ || buffer->get_total_warning_count() < total_));
+  }
+
+  rust::Vec<runtime::ConditionSpec> changes() const
+  {
+    rust::Vec<runtime::ConditionSpec> warnings;
+    const auto *buffer = ob_get_tsi_warning_buffer();
+    if (buffer != nullptr) {
+      const bool reset = was_reset();
+      const uint32_t count = buffer->get_readable_warning_count();
+      const uint32_t total = buffer->get_total_warning_count();
+      if (reset || total > total_) {
+        const uint32_t added = reset ? count : total - total_;
+        const uint32_t first = count > added ? count - added : 0;
+        for (uint32_t i = first; i < count; ++i) {
+          if (const auto *item = buffer->get_warning_item(i); item != nullptr) {
+            const int code = item->get_code();
+            const auto severity = item->log_level_ == USER_WARN
+                ? runtime::ConditionSeverity::Warning : runtime::ConditionSeverity::Note;
+            const char *state = item->get_sql_state();
+            warnings.push_back(condition(code, severity,
+                state == nullptr || state[0] == '\0' ? ob_sqlstate(code) : state,
+                item->get(), code < 0 ? ob_mysql_errno(code) : code));
+          }
+        }
+      }
+    }
+    return warnings;
+  }
+};
+
+} // namespace
+
+ObPLFunction::~ObPLFunction()
+{
+  if (native_routine_ != nullptr) {
+    native_routine_->~NativeRoutine();
+  }
+}
+
+int ObPLFunction::prepare_routine(ObPLFunctionAST &ast, const ObSQLSessionInfo &session)
+{
+  if (native_routine_ != nullptr) {
+    return OB_INIT_TWICE;
+  }
+  native_routine_ = prepare_native_routine(*this, ast.get_body(), session);
+  LOG_TRACE("prepared native PL routine", "routine", get_function_name(), "proc_type", get_proc_type(),
+      "prepared", native_routine_ != nullptr);
+  return native_routine_ == nullptr ? OB_NOT_SUPPORTED : OB_SUCCESS;
+}
+
+bool ObPLFunction::needs_sql_expression_context() const
+{
+  return native_routine_ == nullptr || native_routine_->uses_sql_expressions_;
+}
+
+ObObjParam *ObPLExecState::variable_slot(int64_t index)
+{
+  if (index < 0) {
+    return nullptr;
+  }
+  if (diagnostic_bindings_ != nullptr) {
+    const auto &slots = diagnostic_bindings_->slots_;
+    const auto found = std::find(slots.begin(), slots.end(), static_cast<size_t>(index));
+    return found == slots.end() ? nullptr : &diagnostic_bindings_->values_.at(found - slots.begin());
+  }
+  return ctx_.params_ == nullptr || index >= ctx_.params_->count() ? nullptr : &ctx_.params_->at(index);
+}
+
+ObIAllocator *ObPLExecState::variable_allocator()
+{
+  return diagnostic_bindings_ == nullptr ? get_allocator() : &diagnostic_bindings_->allocator_;
+}
+
+const StackedDiagnostic *ObPLExecState::stacked_diagnostic() const
+{
+  return diagnostic_bindings_ == nullptr ? nullptr : diagnostic_bindings_->stacked_;
+}
+
+int ObPLExecState::execute_native_sql(const NativeSql &sql, const ParamStore &bindings,
+                                      ObIAllocator &request_allocator, ParamStore &outputs,
+                                      const StackedDiagnostic *stacked)
+{
+  auto execute = [&]() {
+    return ObSPIService::execute_bound_sql(ctx_, sql.text_, sql.prepared_text_, sql.kind_,
+        sql.for_update_, bindings, sql.outputs_.types_.data(), static_cast<int64_t>(sql.outputs_.types_.size()),
+        sql.outputs_.enum_labels_.data(), sql.session_outputs_.empty() ? nullptr : sql.session_outputs_.data(), outputs);
+  };
+  if (sql.diagnostic_slots_.empty() && stacked == nullptr) {
+    return execute();
+  }
+  int ret = OB_SUCCESS;
+  ParamStore projected{ObWrapperAllocator(request_allocator)};
+  CK (sql.diagnostic_slots_.size() == static_cast<size_t>(bindings.count()));
+  // A diagnostic assignment can update a slot that is also a prepared SQL bind.
+  for (int64_t index = 0; OB_SUCC(ret) && index < bindings.count(); ++index) {
+    ObObjParam value;
+    OZ (deep_copy_objparam(request_allocator, bindings.at(index), value));
+    if (OB_SUCC(ret) && value.is_null() && value.get_param_meta().is_number()) {
+      // The diagnostics executor copies the destination's display scale.
+      value.ObObj::set_scale(value.get_accuracy().get_scale());
+    }
+    OZ (projected.push_back(value));
+  }
+  if (OB_SUCC(ret)) {
+    DiagnosticBindings view{sql.diagnostic_slots_, projected, request_allocator, stacked};
+    auto *previous = diagnostic_bindings_;
+    diagnostic_bindings_ = &view;
+    DEFER(diagnostic_bindings_ = previous);
+    ret = execute();
+    OZ (outputs.assign(projected));
+  }
+  return ret;
+}
+
+runtime::Runtime &ObPLContext::native_runtime()
+{
+  if (native_runtime_ == nullptr) {
+    native_runtime_ = runtime::new_runtime().into_raw();
+  }
+  return *native_runtime_;
+}
+
+int ObPLContext::inc_and_check_depth(int64_t package_id, int64_t routine_id, bool is_function)
+{
+  int ret = OB_SUCCESS;
+  auto *root = is_top_stack() ? this : get_stack_pl_ctx();
+  CK (OB_NOT_NULL(root));
+  if (OB_SUCC(ret)) {
+    const int64_t limit = is_function ? 0 : root->max_recursion_depth_;
+    if (runtime::admit_call(root->native_runtime(), package_id, routine_id, limit)) {
+      inc_recursion_depth_ = true;
+    } else if (is_function) {
+      ret = OB_ER_SP_NO_RECURSION;
+      LOG_USER_ERROR(OB_ER_SP_NO_RECURSION);
+    } else {
+      ret = OB_ER_SP_RECURSION_LIMIT;
+      LOG_USER_ERROR(OB_ER_SP_RECURSION_LIMIT, limit);
+    }
+  }
+  return ret;
+}
+
+void ObPLContext::dec_and_check_depth(int64_t package_id, int64_t routine_id, int &ret)
+{
+  if (inc_recursion_depth_) {
+    auto *root = is_top_stack() ? this : get_stack_pl_ctx();
+    if (root == nullptr || !runtime::release_call(root->native_runtime(), package_id, routine_id)) {
+      LOG_WARN("failed to release the routine admission", K(package_id), K(routine_id));
+      ret = COVER_SUCC(OB_ERR_UNEXPECTED);
+    }
+    inc_recursion_depth_ = false;
+  }
+}
+
+void ObPLContext::reset_native_runtime()
+{
+  auto owner = rust::Box<runtime::Runtime>::from_raw(native_runtime_);
+  native_runtime_ = nullptr;
+}
+
+int ObPLExecState::execute()
+{
+  int ret = OB_SUCCESS;
+  const NativeRoutine *routine = get_function().get_native_routine();
+  ObPLExecCtx &ctx = get_exec_ctx();
+  const int64_t declared_slots = get_function().get_variables().count();
+  if (routine == nullptr || ctx.params_ == nullptr
+      || ctx.params_->count() < get_function().get_arg_count()
+      || ctx.params_->count() > declared_slots) {
+    return OB_ERR_UNEXPECTED;
+  }
+
+  rust::Vec<runtime::Scalar> inputs;
+  ObArenaAllocator lob_inputs("PlLobInput", OB_MALLOC_NORMAL_BLOCK_SIZE);
+  for (int64_t slot = 0; slot < ctx.params_->count(); ++slot) {
+    runtime::Scalar value{};
+    if (is_host_record_argument(get_function(), slot)) {
+      value.kind = runtime::ScalarKind::Null;
+    } else {
+      const int code = read_runtime_scalar(ctx, lob_inputs, ctx.params_->at(slot), value);
+      if (code != OB_SUCCESS) {
+        return code;
+      }
+    }
+    inputs.push_back(std::move(value));
+  }
+  rust::Vec<runtime::Scalar> row_fields;
+  for (const auto &field : routine->row_fields_) {
+    const auto *record = trigger_row(ctx, field);
+    ObObj object;
+    runtime::Scalar value{};
+    if (record == nullptr || record->get_element(field.member_, object) != OB_SUCCESS) {
+      return OB_ERR_UNEXPECTED;
+    }
+    const int code = read_runtime_scalar(ctx, lob_inputs, object, value);
+    if (code != OB_SUCCESS) {
+      return code;
+    }
+    row_fields.push_back(std::move(value));
+  }
+  lob_inputs.reset();
+
+  ObPLContext *session_pl = ctx.exec_ctx_->get_my_session()->get_pl_context();
+  if (session_pl == nullptr) {
+    return OB_ERR_UNEXPECTED;
+  }
+  auto &executor = session_pl->native_runtime();
+  const uint64_t frame = runtime::enter(executor, *routine->program_, std::move(inputs),
+      static_cast<size_t>(declared_slots) + TRIGGER_TEMPORARIES, std::move(row_fields));
+  if (frame == 0) {
+    return OB_ERR_UNEXPECTED;
+  }
+  const FrameGuard frame_guard{executor, frame};
+  CursorResources cursors(ctx, routine->cursor_slots_);
+  ObSEArray<ObObjMeta, 4> interface_outputs;
+
+  using Kind = runtime::StepKind;
+  constexpr size_t STEP_BUDGET = 10000;
+  ret = ObSPIService::spi_check_early_exit(&ctx);
+  auto result = ret == OB_SUCCESS ? runtime::step(executor, frame, STEP_BUDGET)
+                                  : runtime::cancel(executor, frame);
+  size_t sql_requests = 0;
+  size_t session_reads = 0;
+  while (ret == OB_SUCCESS && (result.kind == Kind::CheckStatus || result.kind == Kind::Sql
+      || result.kind == Kind::HandlerBoundary || result.kind == Kind::HandlerExited
+      || result.kind == Kind::Warning || result.kind == Kind::ClearDiagnostics
+      || result.kind == Kind::WarningConsumed)) {
+    if (result.kind == Kind::HandlerBoundary) {
+      auto *buffer = ob_get_tsi_warning_buffer();
+      const uint32_t count = buffer == nullptr ? 0 : buffer->get_readable_warning_count();
+      const auto caught = runtime::capture_handler_warning_count(executor, frame, count);
+      if (caught.count == 0) {
+        ret = OB_ERR_UNEXPECTED;
+        break;
+      }
+      if (buffer != nullptr) {
+        publish_caught_condition(*buffer, caught.condition);
+      }
+      result = runtime::step(executor, frame, STEP_BUDGET);
+    } else if (result.kind == Kind::HandlerExited) {
+      ctx.exec_ctx_->get_my_session()->set_show_warnings_buf(OB_SUCCESS);
+      result = runtime::step(executor, frame, STEP_BUDGET);
+    } else if (result.kind == Kind::ClearDiagnostics) {
+      ob_reset_tsi_warning_buffer();
+      result = runtime::step(executor, frame, STEP_BUDGET);
+    } else if (result.kind == Kind::WarningConsumed) {
+      consume_warning();
+      ctx.exec_ctx_->get_my_session()->set_show_warnings_buf(OB_SUCCESS);
+      result = runtime::step(executor, frame, STEP_BUDGET);
+    } else if (result.kind == Kind::Warning) {
+      publish_signal(*ctx.exec_ctx_->get_my_session(), result.condition, true);
+      if (routine->has_handlers_) {
+        runtime::prune_warnings(executor, frame, warning_window());
+      }
+      result = runtime::step(executor, frame, STEP_BUDGET);
+    } else if (result.kind == Kind::CheckStatus) {
+      ret = ObSPIService::spi_check_early_exit(&ctx);
+      result = ret == OB_SUCCESS ? runtime::step(executor, frame, STEP_BUDGET)
+                                 : runtime::cancel(executor, frame);
+    } else if (result.command >= routine->commands_.size()) {
+      ret = OB_ERR_UNEXPECTED;
+    } else {
+      const NativeCommand &command = routine->commands_[result.command];
+      if (result.values.size() != command.bind_types_.size()) {
+        ret = OB_ERR_UNEXPECTED;
+      }
+      ObArenaAllocator bind_allocator("PlSqlBind", OB_MALLOC_NORMAL_BLOCK_SIZE);
+      ParamStore bindings{ObWrapperAllocator(bind_allocator)};
+      for (size_t index = 0; OB_SUCC(ret) && index < result.values.size(); ++index) {
+        ObObjParam binding;
+        const auto meta = sql_boundary_meta(command.bind_types_[index].meta_);
+        OZ (write_scalar(result.values[index], meta, command.bind_types_[index].accuracy_, bind_allocator, binding));
+        OX (binding.set_param_meta(is_text_kind(result.values[index].kind) ? binding.get_meta() : meta));
+        OX (binding.set_accuracy(command.bind_types_[index].accuracy_));
+        if (command.bind_types_[index].read_local_) {
+          OZ (normalize_local_binding(*ctx.exec_ctx_->get_my_session(), bind_allocator, binding));
+        }
+        OX (binding.set_need_to_check_type(true));
+        OZ (bindings.push_back(binding));
+      }
+      if (OB_SUCC(ret)) {
+        if (std::holds_alternative<NativeSessionRead>(command.operation_)) {
+          ++session_reads;
+        } else {
+          ++sql_requests;
+        }
+        runtime::SqlFailure failure{};
+        ParamStore values{ObWrapperAllocator(bind_allocator)};
+        const WarningSnapshot warnings(routine->has_handlers_);
+        int code = OB_SUCCESS;
+        if (const auto *sql = std::get_if<NativeSql>(&command.operation_); sql != nullptr) {
+          if (sql->stacked_diagnostics_) {
+            const auto caught = runtime::stacked_diagnostics(executor, frame, result.ordinal);
+            const auto &condition = caught.condition;
+            const StackedDiagnostic snapshot{
+                condition.has_diagnostic_code ? condition.diagnostic_code
+                    : condition.mysql_errno == 0 ? static_cast<int64_t>(condition.error_code) : condition.mysql_errno,
+                ObString(static_cast<int32_t>(condition.message.size()),
+                    reinterpret_cast<const char *>(condition.message.data())),
+                ObString(static_cast<int32_t>(condition.sqlstate.size()),
+                    reinterpret_cast<const char *>(condition.sqlstate.data())), caught.count};
+            code = caught.count == 0 ? OB_ERR_GET_STACKED_DIAGNOSTICS
+                : execute_native_sql(*sql, bindings, bind_allocator, values, &snapshot);
+          } else {
+            code = execute_native_sql(*sql, bindings, bind_allocator, values, nullptr);
+          }
+          if (code != OB_SUCCESS) {
+            failure.condition = sql_error(code);
+            failure.leave_outputs_unchanged = sql_completion(failure.condition);
+          }
+        } else {
+          std::optional<int> diagnostic_code;
+          if (const auto *call = std::get_if<NativeCall>(&command.operation_); call != nullptr) {
+            code = invoke_routine(ctx, *routine, *call, bindings, bind_allocator, values);
+          } else if (const auto *interface = std::get_if<NativeInterface>(&command.operation_); interface != nullptr) {
+            code = invoke_interface(ctx, *interface, bindings, bind_allocator, values);
+          } else if (const auto *assignment = std::get_if<NativeSessionAssignment>(&command.operation_);
+                     assignment != nullptr) {
+            code = assign_session_variable(ctx, *routine, *assignment, bindings);
+          } else if (const auto *assignment = std::get_if<NativeTriggerAssignment>(&command.operation_);
+                     assignment != nullptr) {
+            code = convert_trigger_field(ctx, *routine, *assignment, bindings, bind_allocator, values, diagnostic_code);
+          } else if (const auto *signal = std::get_if<NativeSignalInputs>(&command.operation_); signal != nullptr) {
+            code = convert_signal_inputs(ctx, *routine, *signal, bindings, values);
+          } else if (const auto *read = std::get_if<NativeSessionRead>(&command.operation_); read != nullptr) {
+            ObObjParam value;
+            const auto *variable = ctx.exec_ctx_->get_my_session()->get_user_variable(read->variable_);
+            if (variable != nullptr && variable->meta_.is_signed_integer() && variable->value_.is_signed_integer()) {
+              value.set_int(variable->value_.get_int());
+            } else {
+              value.set_null();
+            }
+            code = values.push_back(value);
+          } else if (const auto *cursor = std::get_if<NativeCursor>(&command.operation_); cursor != nullptr) {
+            code = cursors.execute(*cursor, bindings, values);
+          } else if (const auto *scalar = std::get_if<NativeSqlScalar>(&command.operation_); scalar != nullptr) {
+            ObObjParam value;
+            code = evaluate_sql_scalar(ctx, *routine, *scalar, bindings, value);
+            if (code == OB_SUCCESS && scalar->returns_value_) {
+              code = values.push_back(value);
+            }
+          } else if (const auto *dynamic = std::get_if<NativeDynamicSql>(&command.operation_); dynamic != nullptr) {
+            code = execute_dynamic_sql(ctx, *dynamic, bindings);
+          } else {
+            code = OB_ERR_UNEXPECTED;
+          }
+          if (code != OB_SUCCESS) {
+            failure.condition = sql_error(code);
+            if (diagnostic_code.has_value()) {
+              failure.condition.diagnostic_code = *diagnostic_code;
+              failure.condition.has_diagnostic_code = true;
+            }
+          }
+        }
+        rust::Vec<runtime::Scalar> outputs;
+        const bool preserve_applied_outputs = std::holds_alternative<NativeSql>(command.operation_)
+            || std::holds_alternative<NativeCursor>(command.operation_)
+            || std::holds_alternative<NativeCall>(command.operation_);
+        for (int64_t index = 0; (code == OB_SUCCESS || preserve_applied_outputs)
+            && OB_SUCC(ret) && index < values.count(); ++index) {
+          runtime::Scalar value{};
+          ret = read_runtime_scalar(ctx, bind_allocator, values.at(index), value);
+          if (OB_SUCC(ret)) {
+            outputs.push_back(std::move(value));
+            // A package callback can return a scalar whose SQL type differs from its declaration.
+            if (std::holds_alternative<NativeInterface>(command.operation_)) {
+              OZ (interface_outputs.push_back(values.at(index).get_meta()));
+            }
+          } else if (ret == OB_NOT_SUPPORTED) {
+            ret = OB_ERR_UNEXPECTED;
+          }
+        }
+        if (OB_SUCC(ret)) {
+          result = runtime::resume(executor, frame, result.ordinal,
+              std::move(outputs), std::move(failure),
+              code == OB_SUCCESS && routine->has_handlers_ ? warnings.changes()
+                  : rust::Vec<runtime::ConditionSpec>{},
+              routine->has_handlers_ ? warning_window(warnings.was_reset()) : runtime::WarningWindow{});
+        }
+      }
+    }
+  }
+
+  if (ret == OB_SUCCESS) {
+    if (result.consume_warning) {
+      consume_warning();
+    }
+    if (result.restore_diagnostics) {
+      ctx.exec_ctx_->get_my_session()->set_show_warnings_buf(OB_SUCCESS);
+    }
+    switch (result.kind) {
+      case Kind::FellThrough:
+      case Kind::ReturnVoid:
+      case Kind::ReturnValue: {
+        const bool returns_value = result.kind == Kind::ReturnValue;
+        if (result.values.size() != routine->outputs_.size()) {
+          ret = OB_ERR_UNEXPECTED;
+        } else if (!interface_outputs.empty()
+                   && static_cast<size_t>(interface_outputs.count()) != result.values.size() + returns_value) {
+          ret = OB_ERR_UNEXPECTED;
+        } else if (!returns_value && get_function().is_function()) {
+          ret = OB_ER_SP_NORETURNEND;
+        } else {
+          if (returns_value && ctx.result_ != nullptr) {
+            const auto &type = *get_function().get_ret_type().get_data_type();
+            const auto &meta = interface_outputs.empty()
+                ? type.get_meta_type()
+                : interface_outputs.at(interface_outputs.count() - 1);
+            // SQL callers consume LOB results as temporary locators.
+            ret = write_scalar(result.returned, sql_boundary_meta(meta), type.get_accuracy(), *ctx.allocator_, *ctx.result_);
+          }
+          for (size_t i = 0; OB_SUCC(ret) && i < result.values.size(); ++i) {
+            const size_t slot = routine->outputs_[i];
+            if (slot < static_cast<size_t>(declared_slots)) {
+              if (slot >= static_cast<size_t>(ctx.params_->count())) {
+                ret = OB_ERR_UNEXPECTED;
+                break;
+              }
+              ObObjParam &target = ctx.params_->at(slot);
+              const auto &type = *get_function().get_variables().at(slot).get_data_type();
+              const auto &meta = interface_outputs.empty() ? type.get_meta_type() : interface_outputs.at(i);
+              OZ (write_scalar(result.values[i], meta, type.get_accuracy(), *ctx.allocator_, target));
+              OX (target.set_param_meta());
+            } else {
+              const auto &field = routine->row_fields_[slot - declared_slots - TRIGGER_TEMPORARIES];
+              auto *record = trigger_row(ctx, field);
+              ObObj *target = nullptr;
+              ObObj updated;
+              const auto &meta = field.type_.get_meta_type();
+              CK (OB_NOT_NULL(record), OB_NOT_NULL(record->get_allocator()));
+              OZ (record->get_element(field.member_, target));
+              CK (OB_NOT_NULL(target));
+              OZ (write_scalar(result.values[i], sql_boundary_meta(meta), field.type_.get_accuracy(),
+                                *record->get_allocator(), updated));
+              if (OB_SUCC(ret) && is_text_kind(result.values[i].kind)) {
+                OX (updated.set_collation(meta));
+              }
+              OZ (ObUserDefinedType::destruct_objparam(*record->get_allocator(), *target));
+              OX (*target = updated);
+            }
+          }
+        }
+        break;
+      }
+      case Kind::SqlError:
+        ret = result.error_code;
+        break;
+      case Kind::SignalError:
+        publish_signal(*ctx.exec_ctx_->get_my_session(), result.condition, false);
+        ret = result.condition.error_code == OB_ERR_WRONG_VALUE_FOR_VAR
+            ? OB_ERR_WRONG_VALUE_FOR_VAR : OB_ERR_SIGNAL_EXCEPTION;
+        break;
+      case Kind::CursorAlreadyOpen:
+        ret = OB_ER_SP_CURSOR_ALREADY_OPEN;
+        LOG_USER_ERROR(OB_ER_SP_CURSOR_ALREADY_OPEN);
+        break;
+      case Kind::CursorNotOpen:
+        ret = OB_ER_SP_CURSOR_NOT_OPEN;
+        LOG_USER_ERROR(OB_ER_SP_CURSOR_NOT_OPEN);
+        break;
+      case Kind::ValueOutOfRange:
+        ret = OB_DATA_OUT_OF_RANGE;
+        break;
+      case Kind::StringTooLong:
+        ret = OB_SIZE_OVERFLOW;
+        break;
+      case Kind::DataTruncated:
+        ret = OB_ERR_DATA_TRUNCATED;
+        break;
+      case Kind::NegationOverflow:
+        ret = OB_OPERATE_OVERFLOW;
+        break;
+      case Kind::DivisionByZero:
+        ret = OB_DIVISION_BY_ZERO;
+        break;
+      case Kind::Overflow: {
+        ret = OB_OPERATE_OVERFLOW;
+        LOG_USER_ERROR(OB_OPERATE_OVERFLOW, reinterpret_cast<const char *>(result.overflow_type.data()),
+            reinterpret_cast<const char *>(result.overflow_expression.data()));
+        break;
+      }
+      default:
+        ret = OB_ERR_UNEXPECTED;
+        break;
+    }
+  }
+  LOG_TRACE("executed native PL routine", K(ret), K(frame), K(sql_requests), K(session_reads),
+      "routine", get_function().get_function_name(), "proc_type", get_function().get_proc_type(),
+      "sql_expression_context", sql_expression_context_initialized_,
+      "cpp_parameter_slots", ctx.params_->count(), K(declared_slots));
+  return ret;
+}
+
+} // namespace oceanbase::pl

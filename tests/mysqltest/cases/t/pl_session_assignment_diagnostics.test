@@ -1,0 +1,39 @@
+--disable_query_log
+DELIMITER //;
+CREATE PROCEDURE diag_reset_for_set()
+BEGIN
+  DROP TABLE IF EXISTS missing_diag_table;
+  GET CURRENT DIAGNOSTICS @before_count = NUMBER;
+  SET @triggered = 1;
+  GET CURRENT DIAGNOSTICS @after_count = NUMBER;
+END//
+DELIMITER ;//
+--enable_query_log
+--disable_warnings
+CALL diag_reset_for_set();
+--enable_warnings
+SELECT @before_count, @after_count, @triggered;
+--disable_query_log
+DROP PROCEDURE diag_reset_for_set;
+--enable_query_log
+--disable_query_log
+DELIMITER //;
+CREATE PROCEDURE diag_reset_before_overflow(IN operand BIGINT)
+BEGIN
+  DECLARE EXIT HANDLER FOR 1690
+  BEGIN
+    GET STACKED DIAGNOSTICS @overflow_count = NUMBER;
+    GET STACKED DIAGNOSTICS CONDITION 1 @overflow_errno = MYSQL_ERRNO;
+  END;
+  DROP TABLE IF EXISTS missing_overflow_table;
+  SET @triggered = operand + 1;
+END//
+DELIMITER ;//
+--enable_query_log
+--disable_warnings
+CALL diag_reset_before_overflow(9223372036854775807);
+--enable_warnings
+SELECT @overflow_count, @overflow_errno, @triggered;
+--disable_query_log
+DROP PROCEDURE diag_reset_before_overflow;
+--enable_query_log

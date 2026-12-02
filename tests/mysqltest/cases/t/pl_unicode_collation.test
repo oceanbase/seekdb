@@ -1,0 +1,40 @@
+--disable_query_log
+SET NAMES utf8mb4 COLLATE utf8mb4_unicode_ci;
+DELIMITER //;
+CREATE FUNCTION unicode_compare(a VARCHAR(40) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
+                                b VARCHAR(40) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci)
+RETURNS INT DETERMINISTIC
+BEGIN
+ RETURN CASE WHEN a IS NULL OR b IS NULL THEN NULL WHEN a = b THEN 0 WHEN a < b THEN -1 ELSE 1 END;
+END//
+CREATE PROCEDURE unicode_word(IN src VARCHAR(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci, OUT bytes INT)
+BEGIN
+ DECLARE copied VARCHAR(40) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+ SET copied = CONCAT(src,src);
+ SET bytes = LENGTH(copied);
+ SELECT HEX(copied) AS hex_bytes, COLLATION(copied) AS collation_name, COERCIBILITY(copied) AS coercibility;
+END//
+CREATE FUNCTION unicode_enum(input VARCHAR(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci)
+RETURNS VARCHAR(40) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DETERMINISTIC
+BEGIN
+ DECLARE entry ENUM('Straße','e') CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+ SET entry=input;
+ RETURN entry;
+END//
+DELIMITER ;//
+--enable_query_log
+SELECT unicode_compare('Straße','strasse') AS expansion, unicode_compare('é','e') AS accent,
+ unicode_compare('é','é') AS combining_mark, unicode_compare('a ','a') AS pad_space;
+SELECT unicode_compare('一','二') AS ideograph, unicode_compare('㐀','一') AS implicit_weights,
+ unicode_compare('😀','🚀') AS supplementary, unicode_compare(NULL,'a') AS null_value,
+ unicode_compare('',CONVERT(X'00' USING utf8mb4)) AS ignorable;
+CALL unicode_word('首é',@bytes);
+SELECT @bytes;
+CALL unicode_word(NULL,@bytes);
+SELECT @bytes;
+SELECT HEX(unicode_enum('strasse')) AS expanded_label, HEX(unicode_enum('é')) AS accent_label;
+--disable_query_log
+DROP FUNCTION unicode_compare;
+DROP PROCEDURE unicode_word;
+DROP FUNCTION unicode_enum;
+--enable_query_log

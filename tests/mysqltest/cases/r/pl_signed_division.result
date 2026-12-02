@@ -1,0 +1,19 @@
+CALL signed_div_rem(-11, 4, @q, @r);
+SELECT @q, @r;
+@q	@r
+-2	-3
+CALL signed_div_rem(11, 0, @q, @r);
+SHOW WARNINGS;
+Level	Code	Message
+SELECT @q, @r;
+@q	@r
+NULL	NULL
+CALL signed_div_rem(NULL, 4, @q, @r);
+SELECT @q, @r;
+@q	@r
+NULL	NULL
+SELECT signed_rem(-9223372036854775808, -1) AS valid_remainder;
+valid_remainder
+0
+CALL signed_div_rem(-9223372036854775808, -1, @q, @r);
+ERROR 22003: BIGINT value is out of range in ''(-9223372036854775808 div -1)''

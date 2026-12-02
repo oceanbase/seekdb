@@ -1,0 +1,24 @@
+--disable_query_log
+SET NAMES utf8mb4 COLLATE utf8mb4_general_ci;
+DELIMITER //;
+CREATE PROCEDURE compose_text(
+    IN word VARCHAR(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci,
+    IN counter BIGINT, OUT phrase VARCHAR(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci,
+    OUT byte_count BIGINT)
+BEGIN
+  DECLARE start_text VARCHAR(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci;
+  SET start_text = COALESCE(word, 'missing');
+  SET phrase = CONCAT(start_text, ':', counter, ':', '尾');
+  SET byte_count = LENGTH(phrase);
+END//
+DELIMITER ;//
+--enable_query_log
+CALL compose_text('首', -42, @phrase, @bytes);
+SELECT @phrase, @bytes;
+CALL compose_text(NULL, 0, @phrase, @bytes);
+SELECT @phrase, @bytes;
+CALL compose_text('word', NULL, @phrase, @bytes);
+SELECT @phrase, @bytes;
+--disable_query_log
+DROP PROCEDURE compose_text;
+--enable_query_log

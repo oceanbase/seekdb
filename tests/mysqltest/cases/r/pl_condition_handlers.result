@@ -1,0 +1,18 @@
+CALL native_handler(@total);
+SHOW WARNINGS;
+Level	Code	Message
+SELECT @total AS continued;
+continued
+12
+CALL native_exit_handler(@total);
+SHOW WARNINGS;
+Level	Code	Message
+SELECT @total AS exited_block;
+exited_block
+12
+CALL native_warning_handler(@total);
+SHOW WARNINGS;
+Level	Code	Message
+SELECT @total AS caught_warning;
+caught_warning
+12

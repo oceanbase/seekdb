@@ -1,0 +1,18 @@
+CALL warning_loops(@n, @cw, @cr);
+SELECT @n, @cw, @cr;
+@n	@cw	@cr
+2	3	NULL
+CALL warning_case(2, @selected, @caught);
+SELECT @selected, @caught;
+@selected	@caught
+10	10
+CALL warning_case(3, @selected, @caught);
+SELECT @selected, @caught;
+@selected	@caught
+20	20
+CALL warning_iterate(@n, @caught);
+SELECT @n, @caught;
+@n	@caught
+4	0
+SHOW WARNINGS;
+Level	Code	Message

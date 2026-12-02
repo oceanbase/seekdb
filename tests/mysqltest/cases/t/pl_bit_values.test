@@ -1,0 +1,30 @@
+--disable_query_log
+CREATE TABLE bit_rows (id BIGINT PRIMARY KEY, bit_value BIT(9));
+DELIMITER //;
+CREATE PROCEDURE bit_copy(IN id_in BIGINT, IN bits_in BIT(9), IN other_bits BIT(9), OUT bits_out BIT(9), OUT comparison BIGINT)
+BEGIN
+  DECLARE destination BIT(9);
+  SET destination = bits_in;
+  IF destination IS NULL THEN
+    SET comparison = NULL;
+  ELSEIF destination = other_bits THEN
+    SET comparison = 1;
+  ELSE
+    SET comparison = 0;
+  END IF;
+  INSERT INTO bit_rows VALUES (id_in, destination);
+  SELECT bit_value INTO bits_out FROM bit_rows WHERE id = id_in;
+END//
+DELIMITER ;//
+--enable_query_log
+CALL bit_copy(1, B'100000001', B'100000001', @bits_out, @comparison);
+SELECT HEX(@bits_out), @comparison;
+CALL bit_copy(2, B'000000001', B'100000001', @bits_out, @comparison);
+SELECT HEX(@bits_out), @comparison;
+CALL bit_copy(3, NULL, B'100000001', @bits_out, @comparison);
+SELECT HEX(@bits_out), @comparison;
+SELECT id, HEX(bit_value) FROM bit_rows ORDER BY id;
+--disable_query_log
+DROP PROCEDURE bit_copy;
+DROP TABLE bit_rows;
+--enable_query_log

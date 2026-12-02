@@ -1,0 +1,11 @@
+CALL diag_locals(7, @condition_count, @warning_seen, @previous);
+SELECT @condition_count, @warning_seen, @previous;
+@condition_count	@warning_seen	@previous
+1	1051	-1
+SELECT slot, value_seen FROM local_diag_results ORDER BY slot;
+slot	value_seen
+1	7
+2	1051
+CALL diag_text();
+current_message	stacked_message
+Column 'non_null_value' cannot be null	Column 'non_null_value' cannot be null

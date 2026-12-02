@@ -1,0 +1,12 @@
+CALL compose_text('首', -42, @phrase, @bytes);
+SELECT @phrase, @bytes;
+@phrase	@bytes
+首:-42:尾	11
+CALL compose_text(NULL, 0, @phrase, @bytes);
+SELECT @phrase, @bytes;
+@phrase	@bytes
+missing:0:尾	13
+CALL compose_text('word', NULL, @phrase, @bytes);
+SELECT @phrase, @bytes;
+@phrase	@bytes
+NULL	NULL

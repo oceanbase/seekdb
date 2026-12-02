@@ -1,0 +1,29 @@
+--disable_query_log
+SET NAMES utf8mb4;
+CREATE TABLE call_rows(id INT PRIMARY KEY, amount INT, label VARCHAR(20));
+DELIMITER //;
+CREATE PROCEDURE modify_values(INOUT amount INT, OUT label VARCHAR(20), IN adjustment INT)
+BEGIN
+  SET amount=amount+adjustment;
+  SET label=CONCAT('value-',amount);
+END//
+CREATE PROCEDURE call_with_session()
+BEGIN
+  SET @amount=5;
+  CALL modify_values(@amount,@label,2);
+END//
+CREATE TRIGGER call_with_new BEFORE INSERT ON call_rows FOR EACH ROW
+BEGIN
+  CALL modify_values(NEW.amount, NEW.label, ABS(NEW.id)+1);
+END//
+DELIMITER ;//
+--enable_query_log
+CALL call_with_session();
+SELECT @amount,@label;
+INSERT INTO call_rows VALUES(1,17,'changed'),(2,3,NULL);
+SELECT * FROM call_rows ORDER BY id;
+--disable_query_log
+DROP TRIGGER call_with_new;
+DROP PROCEDURE call_with_session;
+DROP PROCEDURE modify_values;
+DROP TABLE call_rows;

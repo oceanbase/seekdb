@@ -1,0 +1,444 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use super::*;
+
+fn signed(value: i64) -> Node {
+    Node::Constant(Value::Signed(value))
+}
+
+#[test]
+fn unicode_collation_expands_weights_and_applies_sql_space_padding() {
+    let collation = TextCollation::Utf8mb4UnicodeCi;
+    for (left, right, expected) in [
+        ("Straße", "strasse", Ordering::Equal),
+        ("e\u{301}", "é", Ordering::Equal),
+        ("a ", "a", Ordering::Equal),
+        ("a-", "a", Ordering::Greater),
+        ("㐀", "一", Ordering::Greater),
+        ("一", "二", Ordering::Less),
+        ("😀", "🚀", Ordering::Equal),
+        ("", "\0", Ordering::Equal),
+    ] {
+        assert_eq!(collation.compare(left.as_bytes(), right.as_bytes()), expected);
+    }
+    assert_eq!(collation.compare_no_pad(b"a ", b"a"), Ordering::Greater);
+}
+
+#[test]
+fn enum_and_set_casts_resolve_labels_and_numeric_fallback() {
+    let text_type = TextType {
+        collation: SqlCollation::Native(TextCollation::Utf8mb4GeneralCi),
+        coercibility: CollationCoercibility::Implicit,
+    };
+    let definition = |kind, labels: &[&[u8]]| {
+        EnumSetType::new(
+            kind,
+            labels.iter().map(|&bytes| Arc::from(bytes)).collect(),
+            TextCollation::Utf8mb4GeneralCi,
+        )
+        .unwrap()
+    };
+    let enumeration = definition(EnumSetKind::Enum, &[b"z", b"a", b"3", b""]);
+    let set = definition(EnumSetKind::Set, &[b"z", b"a", b"b", b""]);
+    let text = |bytes| ValueRef::Text(bytes, text_type);
+    for (input, expected) in [
+        (&b"Z  "[..], Value::Enum(1)),
+        (&b"2"[..], Value::Enum(2)),
+        (&b""[..], Value::Enum(4)),
+    ] {
+        assert_eq!(enumeration.cast(text(input), OverflowPolicy::Error), Ok(expected));
+    }
+    assert_eq!(enumeration.cast(text(b"-0"), OverflowPolicy::Error), Err(Error::DataTruncated));
+    assert_eq!(set.cast(text(b"a,z,invalid"), OverflowPolicy::Clamp), Ok(Value::Set(3)));
+    assert_eq!(set.cast(text(b"a,z,invalid"), OverflowPolicy::Error), Err(Error::DataTruncated));
+    assert_eq!(set.cast(text(b"a ,z"), OverflowPolicy::Clamp), Ok(Value::Set(1)));
+    assert_eq!(set.cast(text(b"9"), OverflowPolicy::Error), Ok(Value::Set(9)));
+    assert_eq!(
+        set.to_text(ValueRef::Set(9), text_type),
+        Ok(Value::Text(Arc::from(&b"z,"[..]), text_type))
+    );
+    let set_with_empty_label = definition(EnumSetKind::Set, &[b"", b"z"]);
+    assert_eq!(
+        set_with_empty_label.to_inner(ValueRef::Set(3)),
+        Ok(Value::EnumSetInner(Arc::new(EnumSetInner {
+            kind: EnumSetKind::Set,
+            numeric: 3,
+            label: Arc::from(&b",z"[..]),
+        })))
+    );
+}
+
+#[test]
+fn logical_nodes_preserve_nulls_and_short_circuit() {
+    let program = Program::prepare(vec![
+        Node::Constant(Value::Null),
+        signed(0),
+        signed(1),
+        Node::Binary(BinaryOp::DivSigned(DivisionByZero::Error), 2, 1),
+        Node::And(vec![0, 1, 3]),
+        Node::Or(vec![0, 2, 3]),
+        Node::And(vec![0, 2]),
+        Node::Or(vec![0, 1]),
+        Node::Or(vec![0, 3]),
+        Node::Binary(BinaryOp::Compare(Comparison::Eq), 0, 3),
+        Node::Binary(BinaryOp::Compare(Comparison::NullSafeEq), 0, 0),
+        Node::Case {
+            selector: None,
+            arms: vec![(0, 3), (2, 1)],
+            otherwise: Some(3),
+            text_type: None,
+        },
+    ])
+    .unwrap();
+
+    for (root, expected) in [
+        (4, Ok(Value::Signed(0))),
+        (5, Ok(Value::Signed(1))),
+        (6, Ok(Value::Null)),
+        (7, Ok(Value::Null)),
+        (8, Err(Error::DivisionByZero)),
+        (9, Ok(Value::Null)),
+        (10, Ok(Value::Signed(1))),
+        (11, Ok(Value::Signed(0))),
+    ] {
+        assert_eq!(program.evaluate(root, &[]), expected, "root {root}");
+    }
+}
+
+#[test]
+fn text_nodes_keep_bytes_and_apply_their_null_evaluation_rules() {
+    let text_type = TextType {
+        collation: SqlCollation::Native(TextCollation::Utf8mb4GeneralCi),
+        coercibility: CollationCoercibility::Implicit,
+    };
+    let program = Program::prepare(vec![
+        Node::Constant(Value::Null),
+        Node::Constant(Value::Text(Arc::from("首".as_bytes()), text_type)),
+        signed(-42),
+        Node::ToUtf8Text { input: 2, target: text_type },
+        Node::Concat {
+            inputs: vec![1, 3],
+            text_type: Some(text_type),
+            max_bytes: 6,
+        },
+        Node::ByteLength(4),
+        signed(0),
+        Node::Binary(BinaryOp::DivSigned(DivisionByZero::Error), 2, 6),
+        Node::FirstNonNull { inputs: vec![0, 1, 7], text_type: Some(text_type) },
+        Node::Concat {
+            inputs: vec![0, 1, 3],
+            text_type: Some(text_type),
+            max_bytes: 5,
+        },
+    ])
+    .unwrap();
+    assert_eq!(program.evaluate(5, &[]), Ok(Value::Signed(6)));
+    assert_eq!(
+        program.evaluate(8, &[]),
+        Ok(Value::Text(Arc::from("首".as_bytes()), text_type)),
+    );
+    assert_eq!(program.evaluate(9, &[]), Err(Error::StringTooLong));
+}
+
+#[test]
+fn signed_arithmetic_reports_overflow_and_handles_division_mode() {
+    let program = Program::prepare(vec![
+        Node::Input(0),
+        signed(i64::MIN),
+        signed(-1),
+        signed(0),
+        Node::Binary(BinaryOp::AddSigned, 0, 2),
+        Node::Binary(BinaryOp::DivSigned(DivisionByZero::Null), 1, 3),
+        Node::Binary(BinaryOp::DivSigned(DivisionByZero::Null), 1, 2),
+        Node::Binary(BinaryOp::ModSigned(DivisionByZero::Null), 1, 2),
+        Node::Binary(BinaryOp::ModSigned(DivisionByZero::Error), 1, 3),
+    ])
+    .unwrap();
+
+    assert_eq!(
+        program.evaluate(4, &[Value::Signed(7)]),
+        Ok(Value::Signed(6))
+    );
+    assert_eq!(program.evaluate(4, &[Value::Null]), Ok(Value::Null));
+    assert_eq!(
+        program.evaluate(4, &[Value::Signed(i64::MIN)]),
+        Err(Error::Overflow {
+            operation: IntegerOperation::Add,
+            left: i64::MIN,
+            right: -1
+        })
+    );
+    assert_eq!(program.evaluate(5, &[]), Ok(Value::Null));
+    assert_eq!(
+        program.evaluate(6, &[]),
+        Err(Error::Overflow {
+            operation: IntegerOperation::Div,
+            left: i64::MIN,
+            right: -1
+        })
+    );
+    assert_eq!(program.evaluate(7, &[]), Ok(Value::Signed(0)));
+    assert_eq!(program.evaluate(8, &[]), Err(Error::DivisionByZero));
+}
+
+#[test]
+fn resolved_comparisons_keep_integer_precision_and_binary_bytes() {
+    assert_eq!(ValueRef::Bit(0x101).compare(ValueRef::Bit(1)), Ok(Ordering::Greater));
+    let program = Program::prepare(vec![
+        signed(-1),
+        signed(i64::MAX),
+        Node::Constant(Value::Unsigned(u64::MAX)),
+        Node::Constant(Value::Unsigned(i64::MAX as u64)),
+        Node::Input(0),
+        Node::Input(1),
+        Node::Binary(BinaryOp::Compare(Comparison::Lt), 0, 2),
+        Node::Binary(BinaryOp::Compare(Comparison::Eq), 1, 3),
+        Node::Binary(BinaryOp::Compare(Comparison::Lt), 4, 5),
+    ])
+    .unwrap();
+    let bytes = [
+        Value::Binary(Arc::from([0, 255])),
+        Value::Binary(Arc::from([1, 0])),
+    ];
+
+    assert_eq!(program.evaluate(6, &[]), Ok(Value::Signed(1)));
+    assert_eq!(program.evaluate(7, &[]), Ok(Value::Signed(1)));
+    assert_eq!(program.evaluate(8, &bytes), Ok(Value::Signed(1)));
+}
+
+#[test]
+fn malformed_programs_are_rejected_at_preparation() {
+    assert!(matches!(
+        Program::prepare(vec![Node::Not(0)]),
+        Err(Error::InvalidProgram)
+    ));
+
+    let mut nodes = vec![signed(0)];
+    nodes.extend((0..MAX_DEPTH).map(Node::Not));
+    assert!(matches!(
+        Program::prepare(nodes),
+        Err(Error::InvalidProgram)
+    ));
+
+    let mut shared = vec![signed(1)];
+    shared.extend((0..16).map(|node| Node::Binary(BinaryOp::AddSigned, node, node)));
+    assert!(matches!(
+        Program::prepare(shared),
+        Err(Error::InvalidProgram)
+    ));
+}
+
+#[test]
+fn decimal_arithmetic_keeps_precision_and_uses_the_resolved_scale() {
+    let wide = DecimalType::new(65, 2).unwrap();
+    let unit = DecimalType::new(65, 0).unwrap();
+    let left = Decimal::parse_literal(b"123456789012345678901234567890123456789.25", wide).unwrap();
+    let addend = Decimal::parse_literal(b"-0.25", wide).unwrap();
+    let sum = Decimal::parse_literal(b"123456789012345678901234567890123456789", wide).unwrap();
+
+    let program = Program::prepare(vec![
+        Node::Input(0),
+        Node::Input(1),
+        Node::Constant(Value::Decimal(Arc::new(sum.clone()))),
+        Node::Binary(BinaryOp::Decimal(DecimalOp::Add, wide), 0, 1),
+        Node::Binary(BinaryOp::Compare(Comparison::Eq), 3, 2),
+        Node::Binary(
+            BinaryOp::Decimal(DecimalOp::Div(DivisionByZero::Error), unit),
+            0,
+            1,
+        ),
+    ])
+    .unwrap();
+    let inputs = [
+        Value::Decimal(Arc::new(left)),
+        Value::Decimal(Arc::new(addend)),
+    ];
+
+    assert_eq!(
+        program.evaluate(3, &inputs),
+        Ok(Value::Decimal(Arc::new(sum)))
+    );
+    assert_eq!(program.evaluate(4, &inputs), Ok(Value::Signed(1)));
+
+    let one = Decimal::parse_literal(b"1.00", wide).unwrap();
+    let negative_two = Decimal::parse_literal(b"-2.0", DecimalType::new(65, 1).unwrap()).unwrap();
+    assert_eq!(
+        program.evaluate(
+            5,
+            &[
+                Value::Decimal(Arc::new(one)),
+                Value::Decimal(Arc::new(negative_two))
+            ]
+        ),
+        Ok(Value::Decimal(Arc::new(
+            Decimal::parse_literal(b"-1", unit).unwrap()
+        )))
+    );
+}
+
+#[test]
+fn decimal_cast_checks_rounding_overflow_and_preserves_sign_at_the_boundary() {
+    let wide = DecimalType::new(65, 2).unwrap();
+    let narrow = DecimalType::new(3, 1).unwrap();
+    let value = Decimal::parse_literal(b"-99.95", wide).unwrap();
+    assert_eq!(value.cast(narrow), Err(DecimalError::OutOfRange));
+    assert_eq!(
+        Decimal::from_signed_bytes(&value.signed_bytes(), value.scale()),
+        Ok(value)
+    );
+    assert!(Decimal::parse_literal(b"-000.000", wide).unwrap().is_zero());
+    assert_eq!(DecimalType::new(65, 31), Err(DecimalError::InvalidType));
+}
+
+#[test]
+fn signed_casts_use_the_resolved_width_and_overflow_policy() {
+    let width = IntegerWidth::Bits8;
+    let target = IntegerType::Signed(width);
+    let program = Program::prepare(vec![
+        Node::Input(0),
+        Node::CastInteger {
+            input: 0,
+            target,
+            overflow: OverflowPolicy::Error,
+        },
+        Node::CastInteger {
+            input: 0,
+            target,
+            overflow: OverflowPolicy::Clamp,
+        },
+    ])
+    .unwrap();
+    assert_eq!(
+        program.evaluate(1, &[Value::Signed(127)]),
+        Ok(Value::Signed(127))
+    );
+    assert_eq!(
+        program.evaluate(1, &[Value::Signed(128)]),
+        Err(Error::SignedOutOfRange { width, value: 128 })
+    );
+    assert_eq!(
+        program.evaluate(2, &[Value::Signed(128)]),
+        Ok(Value::Signed(127))
+    );
+    assert_eq!(
+        program.evaluate(2, &[Value::Signed(-129)]),
+        Ok(Value::Signed(-128))
+    );
+    assert_eq!(program.evaluate(2, &[Value::Null]), Ok(Value::Null));
+}
+
+#[test]
+fn unsigned_casts_use_the_resolved_width_and_preserve_u64_values() {
+    let width = IntegerWidth::Bits24;
+    let narrow = IntegerType::Unsigned(width);
+    let full_range = Value::Unsigned(u64::MAX);
+    assert_eq!(
+        narrow.convert(&full_range, OverflowPolicy::Error),
+        Err(Error::UnsignedOutOfRange { width, value: u64::MAX })
+    );
+    assert_eq!(
+        narrow.convert(&full_range, OverflowPolicy::Clamp),
+        Ok(Value::Unsigned(16_777_215))
+    );
+    assert_eq!(
+        IntegerType::Unsigned(IntegerWidth::Bits64).convert(&full_range, OverflowPolicy::Error),
+        Ok(full_range)
+    );
+}
+
+#[test]
+fn borrowed_values_have_explicit_null_order_and_can_outlive_input_buffers() {
+    let owned = {
+        let row_bytes = vec![0, 255];
+        let view = ValueRef::Binary(&row_bytes);
+        assert_eq!(
+            view.compare_for_ordering(ValueRef::Null, NullOrder::First),
+            Ok(Ordering::Greater)
+        );
+        assert_eq!(
+            view.compare_for_ordering(ValueRef::Null, NullOrder::Last),
+            Ok(Ordering::Less)
+        );
+        assert_eq!(
+            view.compare(ValueRef::Binary(&[0, 254])),
+            Ok(Ordering::Greater)
+        );
+        view.into_owned()
+    };
+
+    assert_eq!(owned, Value::Binary(Arc::from([0, 255])));
+    assert_eq!(
+        ValueRef::Null.compare_for_ordering(ValueRef::Null, NullOrder::Last),
+        Ok(Ordering::Equal)
+    );
+}
+#[test]
+fn utf8_binary_collation_orders_utf8_bytes_and_compares_missing_bytes_as_spaces() {
+    use crate::TextCollation::Utf8mb4Bin;
+    use std::cmp::Ordering::{Equal, Greater, Less};
+
+    assert_eq!(Utf8mb4Bin.compare(b"abc ", b"abc"), Equal);
+    assert_eq!(Utf8mb4Bin.compare(b"abc\0", b"abc"), Less);
+    assert_eq!(Utf8mb4Bin.compare(b"abc", b"abc \0"), Greater);
+    assert_eq!(Utf8mb4Bin.compare(b"A", b"a"), Less);
+    assert_eq!(Utf8mb4Bin.compare("é".as_bytes(), "海".as_bytes()), Less);
+    assert_eq!(Utf8mb4Bin.compare("海x".as_bytes(), "海".as_bytes()), Greater);
+}
+
+#[test]
+fn utf8_general_collation_uses_seekdb_weights_for_case_and_accents() {
+    use crate::TextCollation::Utf8mb4GeneralCi;
+    use std::cmp::Ordering::{Equal, Greater, Less};
+
+    assert_eq!(Utf8mb4GeneralCi.compare("café ".as_bytes(), b"CAFE"), Equal);
+    assert_eq!(Utf8mb4GeneralCi.compare("Å".as_bytes(), b"a"), Equal);
+    assert_eq!(Utf8mb4GeneralCi.compare("海".as_bytes(), "你".as_bytes()), Greater);
+    assert_eq!(Utf8mb4GeneralCi.compare("😀".as_bytes(), "𠮷".as_bytes()), Equal);
+    assert_eq!(Utf8mb4GeneralCi.compare(b"A\0", b"a"), Less);
+    assert_eq!(Utf8mb4GeneralCi.compare(b"A\xff", b"a\xfe"), Greater);
+}
+
+#[test]
+fn decimal_sql_text_keeps_exact_digits_separate_from_display_scale() {
+    let value = Decimal::from_sql_text(b"-0.00031")
+        .unwrap()
+        .with_display(DecimalDisplay::FixedScale(0));
+    assert_eq!(value.to_sql_text(), "-0.00031");
+    assert_eq!(value.display(), DecimalDisplay::FixedScale(0));
+    assert_eq!(value.compare(&Decimal::from_sql_text(b"-0.000310").unwrap()), Ordering::Equal);
+    assert_eq!(Decimal::from_sql_text(b"0.00").unwrap().to_sql_text(), "0.00");
+}
+
+#[test]
+fn floating_values_order_nan_after_numbers_and_treat_signed_zero_as_equal() {
+    assert_eq!(ValueRef::Float32(-0.0).compare(ValueRef::Float32(0.0)), Ok(Ordering::Equal));
+    assert_eq!(ValueRef::Float64(f64::NAN).compare(ValueRef::Float64(f64::INFINITY)), Ok(Ordering::Greater));
+    assert_eq!(ValueRef::Float64(f64::NAN).compare(ValueRef::Float64(-f64::NAN)), Ok(Ordering::Equal));
+}
+
+#[test]
+fn calendar_zero_values_and_nulls_have_separate_ordering() {
+    let zero = ValueRef::Temporal(Temporal::Date(None));
+    let before_epoch = ValueRef::Temporal(Temporal::Date(Some(-1)));
+    assert_eq!(zero.compare(before_epoch), Ok(Ordering::Less));
+    assert_eq!(zero.compare_for_ordering(ValueRef::Null, NullOrder::First), Ok(Ordering::Greater));
+    assert_eq!(Temporal::Time(-1).compare(Temporal::Time(0)), Some(Ordering::Less));
+    let zero_month = CalendarDate { year: 2026, month: 0, day: 15 };
+    let invalid_day = CalendarDate { year: 2026, month: 2, day: 31 };
+    assert_eq!(Temporal::CalendarDate(zero_month).compare(Temporal::CalendarDate(invalid_day)), Some(Ordering::Less));
+    let datetime = CalendarDateTime { date: invalid_day, ..CalendarDateTime::default() };
+    let later = CalendarDateTime { microsecond: 1, ..datetime };
+    assert_eq!(Temporal::CalendarDateTime(datetime).compare(Temporal::CalendarDateTime(later)), Some(Ordering::Less));
+}

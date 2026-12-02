@@ -1,0 +1,46 @@
+--disable_query_log
+CREATE TABLE local_diag_results (slot BIGINT PRIMARY KEY, value_seen BIGINT);
+CREATE TABLE local_diag_not_null (non_null_value INT NOT NULL);
+DELIMITER //;
+CREATE PROCEDURE diag_locals(IN wanted BIGINT, OUT number_seen BIGINT, OUT warning_seen BIGINT, OUT previous BIGINT)
+BEGIN
+  DECLARE cond_number BIGINT DEFAULT 1;
+  DECLARE local_warning BIGINT DEFAULT 71;
+  DECLARE local_count BIGINT DEFAULT 72;
+  DECLARE local_previous BIGINT DEFAULT 73;
+  INSERT INTO local_diag_results VALUES (1, wanted);
+  GET CURRENT DIAGNOSTICS local_count = NUMBER, local_previous = ROW_COUNT;
+  SET previous = local_previous;
+  DROP TABLE IF EXISTS local_diag_missing;
+  GET CURRENT DIAGNOSTICS local_count = NUMBER;
+  GET CURRENT DIAGNOSTICS CONDITION cond_number local_warning = MYSQL_ERRNO;
+  SET cond_number = 99;
+  GET CURRENT DIAGNOSTICS CONDITION cond_number local_warning = MYSQL_ERRNO;
+  SET number_seen = local_count, warning_seen = local_warning;
+  INSERT INTO local_diag_results VALUES (2, local_warning);
+END//
+CREATE PROCEDURE diag_text()
+BEGIN
+  DECLARE current_message, stacked_message TEXT;
+  DECLARE CONTINUE HANDLER FOR 1048
+  BEGIN
+    GET CURRENT DIAGNOSTICS CONDITION 1 current_message = MESSAGE_TEXT;
+    GET STACKED DIAGNOSTICS CONDITION 1 stacked_message = MESSAGE_TEXT;
+  END;
+  INSERT INTO local_diag_not_null VALUES (NULL);
+  SELECT current_message, stacked_message;
+END//
+DELIMITER ;//
+--enable_query_log
+--disable_warnings
+CALL diag_locals(7, @condition_count, @warning_seen, @previous);
+--enable_warnings
+SELECT @condition_count, @warning_seen, @previous;
+SELECT slot, value_seen FROM local_diag_results ORDER BY slot;
+CALL diag_text();
+--disable_query_log
+DROP PROCEDURE diag_locals;
+DROP PROCEDURE diag_text;
+DROP TABLE local_diag_results;
+DROP TABLE local_diag_not_null;
+--enable_query_log

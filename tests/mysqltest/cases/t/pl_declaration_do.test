@@ -1,0 +1,30 @@
+--disable_query_log
+SET @saved_creators = @@global.log_bin_trust_function_creators;
+SET GLOBAL log_bin_trust_function_creators = 1;
+CREATE TABLE events (id BIGINT, argument BIGINT);
+INSERT INTO events VALUES (99,42);
+DELIMITER //;
+CREATE FUNCTION record_value(input BIGINT) RETURNS BIGINT MODIFIES SQL DATA
+BEGIN
+  INSERT INTO events VALUES (input, input * 3);
+  RETURN input * 2;
+END//
+CREATE PROCEDURE execute_values(IN initial BIGINT, OUT total BIGINT)
+BEGIN
+  DECLARE a BIGINT DEFAULT (SELECT argument FROM events WHERE id = initial);
+  DECLARE b, c BIGINT DEFAULT record_value(a + 1);
+  DO record_value(a + 2), record_value(a + 3);
+  SET total = a + b + c;
+END//
+DELIMITER ;//
+--enable_query_log
+CALL execute_values(99, @total);
+SELECT @total;
+SELECT * FROM events ORDER BY id, argument;
+DO (SELECT argument FROM events WHERE id = 99);
+--disable_query_log
+DROP PROCEDURE execute_values;
+DROP FUNCTION record_value;
+DROP TABLE events;
+SET GLOBAL log_bin_trust_function_creators = @saved_creators;
+--enable_query_log

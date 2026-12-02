@@ -61,6 +61,8 @@ MODULES = {
         "headers": ["include/command_services.h"],
         "deps": [":sql_parser_headers"],
     },
+    "sql-scalar": {"bridge": "src/bridge.rs"},
+    "pl-runtime": {"bridge": "src/bridge.rs"},
     "uuid-generator": {"bridge": "src/bridge.rs"},
     "math": {"bridge": "src/bridge.rs"},
     "vector-kernels": {"bridge": "src/bridge.rs"},

@@ -1,0 +1,29 @@
+--disable_query_log
+SET NAMES utf8mb4;
+DELIMITER //;
+CREATE PROCEDURE case_selector_types(IN label VARCHAR(20) COLLATE utf8mb4_general_ci,
+  IN amount DECIMAL(9,4), OUT text_hit INT, OUT amount_hit INT, OUT null_hit INT)
+BEGIN
+  CASE label
+    WHEN 'e' THEN SET text_hit=1;
+    ELSE SET text_hit=0;
+  END CASE;
+  CASE amount
+    WHEN 1.2400 THEN SET amount_hit=1;
+    ELSE SET amount_hit=0;
+  END CASE;
+  CASE NULL
+    WHEN NULL THEN SET null_hit=0;
+    ELSE SET null_hit=1;
+  END CASE;
+END//
+DELIMITER ;//
+--enable_query_log
+CALL case_selector_types('É',1.2400,@label,@amount,@null);
+SELECT @label,@amount,@null;
+CALL case_selector_types('y',1.2401,@label,@amount,@null);
+SELECT @label,@amount,@null;
+CALL case_selector_types(NULL,NULL,@label,@amount,@null);
+SELECT @label,@amount,@null;
+--disable_query_log
+DROP PROCEDURE case_selector_types;

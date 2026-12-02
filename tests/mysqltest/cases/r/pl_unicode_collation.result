@@ -1,0 +1,24 @@
+SELECT unicode_compare('Straße','strasse') AS expansion, unicode_compare('é','e') AS accent,
+unicode_compare('é','é') AS combining_mark, unicode_compare('a ','a') AS pad_space;
+expansion	accent	combining_mark	pad_space
+0	0	0	0
+SELECT unicode_compare('一','二') AS ideograph, unicode_compare('㐀','一') AS implicit_weights,
+unicode_compare('😀','🚀') AS supplementary, unicode_compare(NULL,'a') AS null_value,
+unicode_compare('',CONVERT(X'00' USING utf8mb4)) AS ignorable;
+ideograph	implicit_weights	supplementary	null_value	ignorable
+-1	1	0	NULL	0
+CALL unicode_word('首é',@bytes);
+hex_bytes	collation_name	coercibility
+E9A696C3A9E9A696C3A9	utf8mb4_unicode_ci	2
+SELECT @bytes;
+@bytes
+10
+CALL unicode_word(NULL,@bytes);
+hex_bytes	collation_name	coercibility
+NULL	utf8mb4_unicode_ci	2
+SELECT @bytes;
+@bytes
+NULL
+SELECT HEX(unicode_enum('strasse')) AS expanded_label, HEX(unicode_enum('é')) AS accent_label;
+expanded_label	accent_label
+53747261C39F65	65

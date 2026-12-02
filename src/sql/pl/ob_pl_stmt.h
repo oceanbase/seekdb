@@ -2106,9 +2106,12 @@ public:
     : ObPLStmt(PL_SQL), ObPLSql(allocator), ObPLInto(allocator) {}
   virtual ~ObPLSqlStmt() {}
 
+  bool uses_stacked_diagnostics() const { return uses_stacked_diagnostics_; }
+  void set_uses_stacked_diagnostics(bool stacked) { uses_stacked_diagnostics_ = stacked; }
+
   TO_STRING_KV(K_(type), K_(label), K_(sql), K_(params), K_(ps_sql), K_(stmt_type), K_(into), K_(data_type));
 private:
-
+  bool uses_stacked_diagnostics_ = false;
 };
 
 struct InOutParam

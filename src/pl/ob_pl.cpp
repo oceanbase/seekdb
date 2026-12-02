@@ -29,7 +29,6 @@
 #include "pl/pl_cache/ob_pl_cache_mgr.h"
 #include "sql/engine/dml/ob_trigger_handler.h"
 #include "pl/ob_pl_exception_handling.h"
-#include "pl/ob_pl_interpreter.h"
 
 namespace oceanbase
 {
@@ -259,7 +258,9 @@ int ObPLContext::init(ObSQLSessionInfo &session_info,
                         : ctx.get_allocator(), session_info.get_current_query_string(), cur_query_));
     OZ (session_info.store_top_query_string(cur_query_));
     OX (session_info.reset_query_string());
-    OZ (recursion_ctx_.init(session_info));
+    ObObj max_recursion;
+    OZ (session_info.get_sys_variable(SYS_VAR_MAX_SP_RECURSION_DEPTH, max_recursion));
+    OX (max_recursion_depth_ = max_recursion.get_int());
     OX (session_info.set_pl_stack_ctx(this));
     OX (need_remove_top_stack = true);
     OX (session_info.set_pl_can_retry(true));
@@ -489,48 +490,6 @@ ObPLContext* ObPLContext::get_stack_pl_ctx()
   return ctx;
 }
 
-int ObPLContext::inc_and_check_depth(int64_t package_id,
-                                      int64_t routine_id,
-                                      bool is_function)
-{
-  int ret = OB_SUCCESS;
-  if (is_top_stack_) {
-    OZ (recursion_ctx_.inc_and_check_depth(package_id, routine_id, is_function));
-  } else {
-    ObPLContext *ctx = NULL;
-    CK (OB_NOT_NULL(ctx = get_stack_pl_ctx()));
-    OZ (ctx->inc_and_check_depth(package_id, routine_id, is_function));
-  }
-  if (OB_SUCC(ret)) {
-    inc_recursion_depth_ = true;
-  }
-  return ret;
-}
-
-void ObPLContext::dec_and_check_depth(int64_t package_id,
-                                       int64_t routine_id,
-                                       int &ret,
-                                       bool inner_call = false)
-{
-  if (is_top_stack_) {
-    int tmp_ret = OB_SUCCESS;
-    if (OB_SUCCESS != (tmp_ret = recursion_ctx_.dec_and_check_depth(package_id, routine_id))) {
-      LOG_WARN("failed to dec and check depth",
-               K(ret), K(tmp_ret), K(package_id), K(routine_id));
-      ret = OB_SUCCESS == ret && inner_call ? tmp_ret : ret;
-    }
-  } else if (inc_recursion_depth_) {
-    ObPLContext *ctx = NULL;
-    if (OB_ISNULL(ctx = get_stack_pl_ctx())) {
-      ret = OB_SUCCESS != ret ? ret : OB_ERR_UNEXPECTED;
-      LOG_ERROR("failed to get top stack pl ctx in session", K(ret), K(ctx));
-    } else {
-      ctx->dec_and_check_depth(package_id, routine_id, ret, true);
-    }
-    inc_recursion_depth_ = false;
-  }
-}
-
 
 int ObPLContext::check_routine_legal(ObPLFunction &routine, bool in_function, bool in_tg)
 {
@@ -748,14 +707,10 @@ int ObPLContext::get_exec_state_from_local(
 {
   int ret = OB_SUCCESS;
   ObPLContext  *top = session_info.get_pl_context();
+  plstate = nullptr;
   if (OB_NOT_NULL(top)) {
-    ObIArray<ObPLExecState*> &exec_stack = top->get_exec_stack();
-    plstate = NULL;
-    for (int64_t i = exec_stack.count() - 1; OB_SUCC(ret) && i >= 0; --i) {
-      ObPLExecState *state = exec_stack.at(i);
-      CK (OB_NOT_NULL(state));
-      if (OB_SUCC(ret)
-          && state->get_function().get_package_id() == package_id
+    for (auto *state = top->get_current_state(); state != nullptr; state = state->get_parent_sql_state()) {
+      if (state->get_function().get_package_id() == package_id
           && state->get_function().get_routine_id() == routine_id) {
         plstate = state;
         break;
@@ -1773,60 +1728,61 @@ ObPLExecState::~ObPLExecState()
 int ObPLExecState::get_var(int64_t var_idx, ObObjParam& result)
 {
   int ret = OB_SUCCESS;
-  ParamStore *params = ctx_.params_;
-  CK (OB_NOT_NULL(params));
-  CK (var_idx >= 0 && var_idx < params->count());
-  OX (result = params->at(var_idx));
+  const ObObjParam *slot = variable_slot(var_idx);
+  CK (OB_NOT_NULL(slot));
+  OX (result = *slot);
   return ret;
 }
 
 int ObPLExecState::set_var(int64_t var_idx, const ObObjParam& value)
 {
   int ret = OB_SUCCESS;
-  ParamStore *params = ctx_.params_;
+  ObObjParam *slot = variable_slot(var_idx);
+  ObIAllocator *allocator = variable_allocator();
   ObObjParam copy_value;
 
-  CK (OB_NOT_NULL(params));
-  CK (OB_NOT_NULL(get_allocator()));
-  CK (var_idx >= 0 && var_idx < params->count());
+  CK (OB_NOT_NULL(slot), OB_NOT_NULL(allocator));
 
   if (OB_FAIL(ret)) {
   } else if (value.is_pl_extend() && value.get_ext() != 0) {
-    OZ (ObUserDefinedType::deep_copy_obj(*get_allocator(), value, copy_value));
+    OZ (ObUserDefinedType::deep_copy_obj(*allocator, value, copy_value));
   } else {
-    OZ (deep_copy_objparam(*get_allocator(), value, copy_value));
+    OZ (deep_copy_objparam(*allocator, value, copy_value));
   }
 
   if (OB_FAIL(ret)) {
-  } else if (copy_value.is_null() && params->at(var_idx).is_pl_extend()) {
+  } else if (copy_value.is_null() && slot->is_pl_extend()) {
     const ObUserDefinedType *user_type = NULL;
-    uint64_t udt_id = params->at(var_idx).get_udt_id();
-    if (params->at(var_idx).get_ext() != 0) {
-      int8_t extend_type = params->at(var_idx).get_meta().get_extend_type();
-      int32_t val_len = params->at(var_idx).get_val_len();
-      OZ (ObUserDefinedType::destruct_objparam(*get_allocator(), params->at(var_idx), ctx_.exec_ctx_->get_my_session()));
-      OX (params->at(var_idx).set_extend(0, extend_type, val_len));
+    uint64_t udt_id = slot->get_udt_id();
+    if (slot->get_ext() != 0) {
+      int8_t extend_type = slot->get_meta().get_extend_type();
+      int32_t val_len = slot->get_val_len();
+      OZ (ObUserDefinedType::destruct_objparam(*allocator, *slot, ctx_.exec_ctx_->get_my_session()));
+      OX (slot->set_extend(0, extend_type, val_len));
     }
-    if (PL_CURSOR_TYPE != params->at(var_idx).get_meta().get_extend_type()) {
+    if (PL_CURSOR_TYPE != slot->get_meta().get_extend_type()) {
       OZ (ctx_.get_user_type(udt_id, user_type), K(udt_id));
       CK (OB_NOT_NULL(user_type));
-      OZ (init_complex_obj(*get_allocator(), *user_type, params->at(var_idx)));
+      OZ (init_complex_obj(*allocator, *user_type, *slot));
     }
   } else if (!copy_value.is_ext()) {
-    copy_value.ObObj::set_scale(params->at(var_idx).get_meta().get_scale());
-    copy_value.set_accuracy(params->at(var_idx).get_accuracy());
-    OZ (ObUserDefinedType::destruct_objparam(*get_allocator(), params->at(var_idx), ctx_.exec_ctx_->get_my_session()));
-    OX (params->at(var_idx) = copy_value);
-    OX (params->at(var_idx).set_param_meta());
-  } else {
-    int64_t udt_id = params->at(var_idx).get_udt_id();
-    if (params->at(var_idx).get_ext() != 0) {
-      OZ (ObUserDefinedType::destruct_objparam(*get_allocator(), params->at(var_idx), ctx_.exec_ctx_->get_my_session()));
+    // LOB payloads store their header flags in the object's scale byte.
+    if (!copy_value.is_lob_storage()) {
+      copy_value.ObObj::set_scale(slot->get_meta().get_scale());
     }
-    OX (params->at(var_idx) = copy_value);
-    OX (params->at(var_idx).set_udt_id(udt_id));
+    copy_value.set_accuracy(slot->get_accuracy());
+    OZ (ObUserDefinedType::destruct_objparam(*allocator, *slot, ctx_.exec_ctx_->get_my_session()));
+    OX (*slot = copy_value);
+    OX (slot->set_param_meta());
+  } else {
+    int64_t udt_id = slot->get_udt_id();
+    if (slot->get_ext() != 0) {
+      OZ (ObUserDefinedType::destruct_objparam(*allocator, *slot, ctx_.exec_ctx_->get_my_session()));
+    }
+    OX (*slot = copy_value);
+    OX (slot->set_udt_id(udt_id));
   }
-  OX (params->at(var_idx).set_param_meta());
+  OX (slot->set_param_meta());
   return ret;
 }
 
@@ -1856,10 +1812,8 @@ int ObPLExecState::add_pl_exec_time(int64_t pl_exec_time, bool is_called_from_sq
   int ret = OB_SUCCESS;
   if (OB_ISNULL(top_context_)) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (top_context_->get_exec_stack().count() > 0) {
-    // get_exec_stack is already pop in final(ret)
-    ObPLExecState *parent = top_context_->get_exec_stack().at(top_context_->get_exec_stack().count() - 1);
-    CK (OB_NOT_NULL(parent));
+  } else if (auto *parent = top_context_->get_current_state(); parent != nullptr) {
+    // The SQL context for this call has already been detached in final().
     CK (parent != this);
     OX (parent->add_sub_plsql_exec_time(pl_exec_time));
     if (!is_called_from_sql) {
@@ -1976,9 +1930,8 @@ int ObPLExecState::final(int ret)
       }
     }
   }
-  for (int64_t i = func_.get_arg_count(); i < func_.get_variables().count(); ++i) {
-    if (func_.get_variables().at(i).is_composite_type()
-        && i < get_params().count() && get_params().at(i).is_ext()) {
+  for (int64_t i = func_.get_arg_count(); i < get_params().count(); ++i) {
+    if (func_.get_variables().at(i).is_composite_type() && get_params().at(i).is_ext()) {
       if (OB_SUCCESS != (tmp_ret = ObUserDefinedType::destruct_objparam(*get_allocator(),
                                                                         get_params().at(i),
                                                                         ctx_.exec_ctx_->get_my_session(),
@@ -2027,7 +1980,7 @@ int ObPLExecState::final(int ret)
           }
         }
       }
-    } else if (func_.get_variables().at(i).is_obj_type() && i < get_params().count()) {
+    } else if (func_.get_variables().at(i).is_obj_type()) {
       ObUserDefinedType::destruct_objparam(*get_allocator(),
                                             get_params().at(i),
                                             ctx_.exec_ctx_->get_my_session());
@@ -2043,12 +1996,8 @@ int ObPLExecState::final(int ret)
   }
 
 
-  if (OB_NOT_NULL(top_context_)
-      && top_context_->get_exec_stack().count() > 0
-      && top_context_->get_exec_stack().at(
-        top_context_->get_exec_stack().count() - 1
-      ) == this) {
-    top_context_->get_exec_stack().pop_back();
+  if (top_context_ != nullptr && top_context_->get_current_state() == this) {
+    top_context_->set_current_state(parent_sql_state_);
   }
 
   // reset physical plan context
@@ -2297,22 +2246,12 @@ int ObPLExecState::check_routine_param_legal(ParamStore *params)
   return ret;
 }
 
-int ObPLExecState::init_params(const ParamStore *params, bool is_anonymous)
+int ObPLExecState::init_parameter_slots(int64_t count, int64_t input_count)
 {
   int ret = OB_SUCCESS;
-  int param_cnt = OB_NOT_NULL(params) ? params->count() : 0;
-
-  CK (OB_NOT_NULL(ctx_.exec_ctx_));
-  if (OB_SUCC(ret) && OB_ISNULL(ctx_.exec_ctx_->get_pl_ctx())) {
-    OZ (ctx_.exec_ctx_->init_pl_ctx());
-    CK (OB_NOT_NULL(ctx_.exec_ctx_->get_pl_ctx()));
-  }
-  if (OB_SUCC(ret) && top_call_ && ctx_.exec_ctx_->get_sql_ctx()->is_execute_call_stmt_) {
-    OZ (check_routine_param_legal(const_cast<ParamStore *>(params)));
-  }
-  OZ (get_params().reserve(func_.get_variables().count()));
+  OZ (get_params().reserve(count));
   ObObjParam param;
-  for (int64_t i = 0; OB_SUCC(ret) && i < func_.get_variables().count(); ++i) {
+  for (int64_t i = get_params().count(); OB_SUCC(ret) && i < count; ++i) {
     param.reset();
     param.ObObj::reset();
     if (func_.get_variables().at(i).is_obj_type()) {
@@ -2320,7 +2259,7 @@ int ObPLExecState::init_params(const ParamStore *params, bool is_anonymous)
       OX (param.set_meta_type(func_.get_variables().at(i).get_data_type()->get_meta_type()));
       OX (param.set_param_meta());
       OX (param.set_accuracy(func_.get_variables().at(i).get_data_type()->get_accuracy()));
-      if (OB_SUCC(ret) && i >= param_cnt) {
+      if (OB_SUCC(ret) && i >= input_count) {
         ObObjMeta param_meta = param.get_meta();
         param.set_null();
         param.set_param_meta(param_meta);
@@ -2337,6 +2276,25 @@ int ObPLExecState::init_params(const ParamStore *params, bool is_anonymous)
     }
     OZ (get_params().push_back(param));
   }
+  return ret;
+}
+
+int ObPLExecState::init_params(const ParamStore *params, bool is_anonymous)
+{
+  int ret = OB_SUCCESS;
+  const int64_t param_cnt = OB_NOT_NULL(params) ? params->count() : 0;
+
+  CK (OB_NOT_NULL(ctx_.exec_ctx_));
+  if (OB_SUCC(ret) && OB_ISNULL(ctx_.exec_ctx_->get_pl_ctx())) {
+    OZ (ctx_.exec_ctx_->init_pl_ctx());
+    CK (OB_NOT_NULL(ctx_.exec_ctx_->get_pl_ctx()));
+  }
+  if (OB_SUCC(ret) && top_call_ && ctx_.exec_ctx_->get_sql_ctx()->is_execute_call_stmt_) {
+    OZ (check_routine_param_legal(const_cast<ParamStore *>(params)));
+  }
+  const int64_t declared_count = func_.get_variables().count();
+  const int64_t host_slots = MIN(declared_count, MAX(func_.get_arg_count(), param_cnt));
+  OZ (init_parameter_slots(host_slots, param_cnt));
 
   if (OB_SUCC(ret)
       && !is_anonymous
@@ -2580,16 +2538,30 @@ void ExecCtxBak::restore(sql::ObExecContext &ctx)
 #undef DO_EXEC_CTX_ATTR_RESTORE
 }
 
+int ObPLExecState::init_sql_expression_context()
+{
+  int ret = OB_SUCCESS;
+  if (!sql_expression_context_initialized_) {
+    ObIAllocator *allocator = ctx_.get_top_expr_allocator();
+    if (func_.get_expr_op_size() > 0) {
+      OZ (ctx_.exec_ctx_->init_expr_op(func_.get_expr_op_size(), allocator));
+    }
+    OZ (func_.get_frame_info().pre_alloc_exec_memory(*ctx_.exec_ctx_, allocator));
+    OX (sql_expression_context_initialized_ = true);
+    OX (self_exec_ctx_bak_.backup(*ctx_.exec_ctx_));
+    OX (self_exec_ctx_bak_.restore(*ctx_.exec_ctx_));
+  }
+  return ret;
+}
+
 int ObPLExecState::init(const ParamStore *params, bool is_anonymous)
 {
   int ret = OB_SUCCESS;
   int64_t query_timeout = 0;
   int64_t total_time = 0;
-  ObIAllocator *expr_alloc = nullptr;
 
   CK (OB_NOT_NULL(ctx_.exec_ctx_));
   OZ (ObPLContext::valid_execute_context(*ctx_.exec_ctx_));
-  OX (expr_alloc = ctx_.get_top_expr_allocator());
   OZ (ctx_.exec_ctx_->get_my_session()->get_query_timeout(query_timeout));
   OX (total_time =
     (ctx_.exec_ctx_->get_physical_plan_ctx() != NULL
@@ -2604,153 +2576,36 @@ int ObPLExecState::init(const ParamStore *params, bool is_anonymous)
   OX (ctx_.exec_ctx_->set_physical_plan_ctx(&get_physical_plan_ctx()));
   OX (ctx_.exec_ctx_->get_physical_plan_ctx()->set_cur_time(ObTimeUtility::current_time(), *ctx_.exec_ctx_->get_my_session()));
   OX (need_reset_physical_plan_ = true);
-  if (OB_SUCC(ret) && func_.get_expr_op_size() > 0)  {
-    OZ (ctx_.exec_ctx_->init_expr_op(func_.get_expr_op_size(), expr_alloc));
-  }
-
-  if (OB_SUCC(ret)) {
-    // Always realloc frame info:
-    // because in spi_calc_expr, frame dynamic memory may alloc by current routine, then frame info can not reuse.
-    // so here use get_top_expr_allocator() to alloc memory, frame memory will release by current routine finish.
-    OZ (func_.get_frame_info().pre_alloc_exec_memory(*ctx_.exec_ctx_, expr_alloc));
-  }
-
-  // Use to Alloc expr ctx, all these expr ctx will destruct on final interface.
   OX (ctx_.exec_ctx_->set_pl_expr_alloc(ctx_.get_top_expr_allocator()));
+  bool needs_sql_expressions = func_.needs_sql_expression_context();
+  for (int64_t index = 0; !needs_sql_expressions && params != nullptr && index < params->count(); ++index) {
+    needs_sql_expressions = params->at(index).is_pl_mock_default_param();
+  }
+  if (needs_sql_expressions) {
+    OZ (init_sql_expression_context());
+  } else {
+    OX (self_exec_ctx_bak_.backup(*ctx_.exec_ctx_));
+    OX (self_exec_ctx_bak_.restore(*ctx_.exec_ctx_));
+  }
 
-  // saved self ctx on stack, will used by spi_calc_subprogram_expr
-  OX (self_exec_ctx_bak_.backup(*ctx_.exec_ctx_));
-  OX (self_exec_ctx_bak_.restore(*ctx_.exec_ctx_));
-
-  // init params may use exec stack, need append to pl context first
+  // Parameter setup may evaluate SQL under this call's host context.
   CK (OB_NOT_NULL(top_context_ = ctx_.exec_ctx_->get_my_session()->get_pl_context()));
+  OX (parent_sql_state_ = top_context_->get_current_state());
   if (OB_SUCC(ret)
       && !is_called_from_sql_
       && !is_anonymous
       && !ObTriggerInfo::is_trigger_package_id(func_.get_package_id())
-      && top_context_->get_exec_stack().count() > 0
+      && parent_sql_state_ != nullptr
       && 0 != this->get_loc()) {
-    ObPLExecState *parent = top_context_->get_exec_stack().at(top_context_->get_exec_stack().count() - 1);
-    CK (OB_NOT_NULL(parent));
-    OX (parent->set_loc(this->get_loc()));
+    OX (parent_sql_state_->set_loc(this->get_loc()));
     OX (this->set_loc(0));
   }
-  OZ (top_context_->get_exec_stack().push_back(this));
+  OX (top_context_->set_current_state(this));
 
   OZ (init_params(params, is_anonymous));
 
   OX (top_context_->set_has_output_arguments(!func_.get_out_args().is_empty()));
 
-  return ret;
-}
-
-int ObPLExecRecursionCtx::init(sql::ObSQLSessionInfo &session_info)
-{
-  int ret = OB_SUCCESS;
-  ObObj max_recursion_value;
-  if (OB_FAIL(session_info.get_sys_variable(
-      SYS_VAR_MAX_SP_RECURSION_DEPTH, max_recursion_value))) {
-  } else {
-    max_recursion_depth_ = max_recursion_value.get_int();
-    init_ = true;
-  }
-  return ret;
-}
-
-int ObPLExecRecursionCtx::inc_and_check_depth(uint64_t package_id, uint64_t proc_id, bool is_function)
-{
-  int ret = OB_SUCCESS;
-  int64_t recursion_depth = 0;
-  int64_t *depth_store = NULL;
-  // Compatible with MySQL, function does not allow nesting
-  int64_t max_recursion_depth = is_function ? 0 : max_recursion_depth_;
-  if (!init_) {
-    ret = OB_NOT_INIT;
-  } else {
-    if (OB_LIKELY(!recursion_depth_map_.created())) {
-      FOREACH_CNT(it, recursion_depth_array_) {
-        if (it->first.first == package_id
-            && it->first.second == proc_id) {
-          recursion_depth = it->second;
-          depth_store = &it->second;
-          break;
-        }
-      }
-    } else {
-      if (OB_FAIL(recursion_depth_map_.get_refactored(std::make_pair(package_id, proc_id), recursion_depth))) {
-        if (OB_HASH_NOT_EXIST == ret) {
-          recursion_depth = 0;
-          ret = OB_SUCCESS;
-        } else {
-        }
-      }
-    }
-  }
-  if (OB_SUCC(ret)) {
-    if (recursion_depth > max_recursion_depth) {
-      if (is_function) {
-        ret = OB_ER_SP_NO_RECURSION;
-        LOG_USER_ERROR(OB_ER_SP_NO_RECURSION);
-      } else {
-        ret = OB_ER_SP_RECURSION_LIMIT;
-        LOG_USER_ERROR(OB_ER_SP_RECURSION_LIMIT, max_recursion_depth);
-      }
-    } else {
-      recursion_depth++;
-      if (NULL != depth_store) {
-        *depth_store = recursion_depth;
-      } else if (recursion_depth_array_.count() < RECURSION_ARRAY_SIZE) {
-        if (OB_FAIL(recursion_depth_array_.push_back(
-                    std::make_pair(std::make_pair(package_id, proc_id), recursion_depth)))) {
-        }
-      } else {
-        if (!recursion_depth_map_.created()) {
-          // create hash map && copy all items form array to hash map.
-          if (OB_FAIL(recursion_depth_map_.create(RECURSION_MAP_SIZE, ObModIds::OB_PL_TEMP))) {
-          } else {
-            FOREACH_CNT_X(it, recursion_depth_array_, OB_SUCC(ret)) {
-              if (OB_FAIL(recursion_depth_map_.set_refactored(it->first, it->second))) {
-              }
-            }
-          }
-        }
-        if (OB_SUCC(ret)) {
-          if (OB_FAIL(recursion_depth_map_.set_refactored(std::make_pair(package_id, proc_id), recursion_depth, true))) {
-          }
-        }
-      }
-    }
-  }
-  return ret;
-}
-
-int ObPLExecRecursionCtx::dec_and_check_depth(uint64_t package_id, uint64_t proc_id)
-{
-  int ret = OB_SUCCESS;
-  if (!init_) {
-    ret = OB_NOT_INIT;
-  } else if (OB_LIKELY(!recursion_depth_map_.created())) {
-    int64_t *depth = NULL;
-    FOREACH_CNT(it, recursion_depth_array_) {
-      if (it->first.first == package_id
-          && it->first.second == proc_id) {
-        depth = &it->second;
-        break;
-      }
-    }
-    if (NULL == depth || *depth <= 0 ) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      *depth -= 1;
-    }
-  } else {
-    int64_t recursion_depth = 0;
-    if (OB_FAIL(recursion_depth_map_.get_refactored(std::make_pair(package_id, proc_id), recursion_depth))) {
-    } else if (recursion_depth <= 0) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(recursion_depth_map_.set_refactored(std::make_pair(package_id, proc_id), --recursion_depth, true))) {
-    }
-  }
   return ret;
 }
 
@@ -2850,12 +2705,6 @@ int ObPL::check_exec_priv(
     }
   }
   return ret;
-}
-
-int ObPLExecState::execute()
-{
-  ObPLInterpreter interpreter(*this);
-  return interpreter.execute();
 }
 
 ObPLExecutableUnit::~ObPLExecutableUnit()

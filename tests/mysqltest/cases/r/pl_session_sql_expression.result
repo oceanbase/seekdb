@@ -1,0 +1,15 @@
+SET @session_value = 10;
+CALL update_session(5);
+CALL update_session(6);
+SELECT @session_value;
+@session_value
+23
+SELECT * FROM observed_session ORDER BY id;
+id	value_seen
+5	16
+6	23
+SET @value_in_handler = NULL;
+CALL update_warning(8);
+SELECT @value_in_handler, @session_value;
+@value_in_handler	@session_value
+9	9

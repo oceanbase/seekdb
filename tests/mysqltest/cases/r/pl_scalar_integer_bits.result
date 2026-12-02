@@ -1,0 +1,28 @@
+SELECT bitcalc(13,7,1) AS masks, bitcalc(1,0,64) AS out_of_range, bitcalc(NULL,0,1) AS null_operand;
+masks	out_of_range	null_operand
+42	1	NULL
+SELECT bitshift(-1,1) AS logical_shift, bitshift(-1,64) AS large_shift, bitshift(-1,-1) AS negative_shift;
+logical_shift	large_shift	negative_shift
+9223372036854775807	0	0
+SELECT bitinvert(0) AS all_ones, bitinvert(-1) AS all_zeros, bitinvert(NULL) AS null_operand;
+all_ones	all_zeros	null_operand
+18446744073709551615	0	NULL
+SELECT wrapping_unsigned(-1) AS unsigned_bits, wrapping_signed(18446744073709551615) AS signed_bits,
+wrapping_signed(9223372036854775808) AS minimum_signed, wrapping_unsigned(NULL) AS null_operand;
+unsigned_bits	signed_bits	minimum_signed	null_operand
+18446744073709551615	-1	-9223372036854775808	NULL
+SHOW WARNINGS;
+Level	Code	Message
+SELECT unary_signed(12) AS negative, unary_signed(-2) AS positive, unary_signed(NULL) AS null_operand;
+negative	positive	null_operand
+-12	2	NULL
+SELECT unary_signed(-9223372036854775808);
+ERROR 22003: value is out of range
+SHOW WARNINGS;
+Level	Code	Message
+Error	1690	value is out of range
+SELECT bitand_order(NULL,9223372036854775807) AS short_circuit;
+short_circuit
+NULL
+SELECT bitand_order(1,9223372036854775807);
+ERROR 22003: BIGINT value is out of range in ''(9223372036854775807 + 1)''

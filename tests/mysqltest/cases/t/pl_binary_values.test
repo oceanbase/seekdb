@@ -1,0 +1,27 @@
+--disable_query_log
+CREATE TABLE binary_rows (id BIGINT PRIMARY KEY, v VARBINARY(8));
+DELIMITER //;
+CREATE PROCEDURE binary_roundtrip(IN n BIGINT, IN data_in VARBINARY(8), OUT data_out VARBINARY(8))
+BEGIN
+  DECLARE tmp VARBINARY(8);
+  SET tmp = data_in;
+  INSERT INTO binary_rows VALUES (n, tmp);
+  SELECT v INTO data_out FROM binary_rows WHERE id = n;
+END//
+DELIMITER ;//
+START TRANSACTION;
+SAVEPOINT before_call;
+--enable_query_log
+CALL binary_roundtrip(1, UNHEX('4100FF'), @data_out);
+SELECT HEX(@data_out) AS data_out, HEX(v) AS stored_bytes FROM binary_rows WHERE id = 1;
+CALL binary_roundtrip(2, NULL, @data_out);
+SELECT @data_out IS NULL AS is_null, v IS NULL AS stored_null FROM binary_rows WHERE id = 2;
+CALL binary_roundtrip(3, UNHEX(''), @data_out);
+SELECT LENGTH(@data_out) AS returned_size, LENGTH(v) AS stored_size FROM binary_rows WHERE id = 3;
+ROLLBACK TO SAVEPOINT before_call;
+SELECT COUNT(*) FROM binary_rows;
+ROLLBACK;
+--disable_query_log
+DROP PROCEDURE binary_roundtrip;
+DROP TABLE binary_rows;
+--enable_query_log

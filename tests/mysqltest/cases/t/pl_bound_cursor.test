@@ -1,0 +1,35 @@
+--disable_query_log
+CREATE TABLE cursor_rows (n BIGINT PRIMARY KEY);
+INSERT INTO cursor_rows VALUES (1), (2);
+DELIMITER //;
+CREATE PROCEDURE cursor_collect(IN minimum BIGINT, OUT total BIGINT)
+BEGIN
+  DECLARE done BIGINT DEFAULT 0;
+  DECLARE item BIGINT DEFAULT 0;
+  DECLARE cur CURSOR FOR SELECT n FROM cursor_rows WHERE n >= minimum ORDER BY n;
+  DECLARE CONTINUE HANDLER FOR NOT FOUND SET done = 1;
+  OPEN cur;
+  FETCH cur INTO item;
+  FETCH cur INTO item;
+  CLOSE cur;
+  SET total = item + done * 10;
+END//
+CREATE PROCEDURE cursor_double_open()
+BEGIN
+  DECLARE cur CURSOR FOR SELECT n FROM cursor_rows;
+  OPEN cur;
+  OPEN cur;
+END//
+DELIMITER ;//
+--enable_query_log
+CALL cursor_collect(2, @total);
+SELECT @total AS total;
+--error ER_SP_CURSOR_ALREADY_OPEN
+CALL cursor_double_open();
+CALL cursor_collect(2, @total);
+SELECT @total AS after_error;
+--disable_query_log
+DROP PROCEDURE cursor_collect;
+DROP PROCEDURE cursor_double_open;
+DROP TABLE cursor_rows;
+--enable_query_log

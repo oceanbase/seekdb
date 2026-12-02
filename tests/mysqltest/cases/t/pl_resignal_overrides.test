@@ -1,0 +1,46 @@
+--disable_query_log
+DELIMITER //;
+CREATE PROCEDURE resignal_text()
+BEGIN
+  DECLARE EXIT HANDLER FOR SQLEXCEPTION RESIGNAL SET MESSAGE_TEXT = 'replacement message';
+  SIGNAL SQLSTATE '45003' SET MYSQL_ERRNO = 30023, MESSAGE_TEXT = 'original message';
+END//
+CREATE PROCEDURE resignal_state()
+BEGIN
+  DECLARE EXIT HANDLER FOR SQLEXCEPTION RESIGNAL SQLSTATE '02000';
+  SIGNAL SQLSTATE '45003' SET MYSQL_ERRNO = 30023, MESSAGE_TEXT = 'original message';
+END//
+CREATE PROCEDURE resignal_warning(OUT n BIGINT)
+BEGIN
+  DECLARE CONTINUE HANDLER FOR SQLEXCEPTION RESIGNAL SQLSTATE '01004' SET MYSQL_ERRNO = 30024;
+  SET n = 1;
+  SIGNAL SQLSTATE '45003' SET MESSAGE_TEXT = 'warning message';
+  SET n = n + 1;
+END//
+CREATE PROCEDURE resignal_warning_errno(OUT n BIGINT)
+BEGIN
+  DECLARE CONTINUE HANDLER FOR SQLWARNING RESIGNAL SET MYSQL_ERRNO = 30025;
+  SET n = 1;
+  SIGNAL SQLSTATE '01004' SET MYSQL_ERRNO = 30024, MESSAGE_TEXT = 'warning message';
+  SET n = n + 1;
+END//
+DELIMITER ;//
+--enable_query_log
+--error 30023
+CALL resignal_text();
+SHOW WARNINGS;
+--error 1643
+CALL resignal_state();
+SHOW WARNINGS;
+CALL resignal_warning(@n);
+SHOW WARNINGS;
+SELECT @n;
+CALL resignal_warning_errno(@n);
+SHOW WARNINGS;
+SELECT @n;
+--disable_query_log
+DROP PROCEDURE resignal_text;
+DROP PROCEDURE resignal_state;
+DROP PROCEDURE resignal_warning;
+DROP PROCEDURE resignal_warning_errno;
+--enable_query_log

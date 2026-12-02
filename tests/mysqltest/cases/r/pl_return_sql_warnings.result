@@ -1,0 +1,25 @@
+SET @handled_return = 0, @handled_if = 0;
+SELECT return_warn(7);
+return_warn(7)
+8
+SHOW WARNINGS;
+Level	Code	Message
+SELECT @handled_return;
+@handled_return
+0
+SELECT if_return_warn(7);
+if_return_warn(7)
+107
+SHOW WARNINGS;
+Level	Code	Message
+SELECT @handled_if;
+@handled_if
+0
+SELECT return_unhandled(7);
+return_unhandled(7)
+8
+Warnings:
+Warning	33105	return warning
+SHOW WARNINGS;
+Level	Code	Message
+Warning	33105	return warning

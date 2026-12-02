@@ -1,0 +1,12 @@
+CALL only_session_into(8);
+SELECT @first,@second,@third;
+@first	@second	@third
+8	x8	NULL
+CALL session_into(6,@first,@seen,@last,@err);
+SELECT @first,@seen,@middle,@third,@last,@err;
+@first	@seen	@middle	@third	@last	@err
+6	6	a	7	4	1264
+CALL local_into(10,@first,@seen,@last,@err);
+SELECT @first,@seen,@last,@err;
+@first	@seen	@last	@err
+10	10	4	1264

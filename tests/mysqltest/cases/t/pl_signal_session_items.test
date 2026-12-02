@@ -1,0 +1,39 @@
+--disable_query_log
+SET @saved_signal_input_mode=@@sql_mode;
+SET NAMES utf8mb4;
+SET sql_mode='STRICT_TRANS_TABLES';
+DELIMITER //;
+CREATE PROCEDURE signal_session_items()
+BEGIN
+  SIGNAL SQLSTATE '45001' SET MYSQL_ERRNO=@sig_errno, MESSAGE_TEXT=@sig_msg;
+END//
+CREATE PROCEDURE resignal_session_items()
+BEGIN
+  DECLARE EXIT HANDLER FOR SQLSTATE '45002'
+    RESIGNAL SET MYSQL_ERRNO=@sig_errno, MESSAGE_TEXT=@sig_msg;
+  SIGNAL SQLSTATE '45002' SET MYSQL_ERRNO=32000, MESSAGE_TEXT='original';
+END//
+DELIMITER ;//
+--enable_query_log
+SET @sig_errno='33888', @sig_msg='带有参数';
+--error 33888
+CALL signal_session_items();
+SET @sig_errno=34000, @sig_msg='replacement';
+--error 34000
+CALL resignal_session_items();
+SET @sig_errno=65536, @sig_msg=NULL;
+--error 1231
+CALL signal_session_items();
+SET @sig_errno=NULL, @sig_msg='not read';
+--error 1231
+CALL signal_session_items();
+SET @sig_errno=33888, @sig_msg=NULL;
+--error 1231
+CALL signal_session_items();
+SET @sig_errno='not a number', @sig_msg='not read';
+--error 1366
+CALL signal_session_items();
+--disable_query_log
+DROP PROCEDURE signal_session_items;
+DROP PROCEDURE resignal_session_items;
+SET sql_mode=@saved_signal_input_mode;

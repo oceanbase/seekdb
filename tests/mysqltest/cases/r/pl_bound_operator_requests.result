@@ -1,0 +1,8 @@
+CALL host_operator_boundary('12',10000,@n,@p,@e,@x,@c);
+SELECT @n,@p,@e,@x,@c,@op_first,@op_second;
+@n	@p	@e	@x	@c	@op_first	@op_second
+10000	12	0	12	12!	12	21
+CALL host_operator_boundary('aaaaaa',2,@n,@p,@e,@x,@c);
+SELECT @n,@p,@e,@x,@c,@op_first,@op_second;
+@n	@p	@e	@x	@c	@op_first	@op_second
+2	8	1292	zzzzzz	aaa!	zzzzzz	aaaaaa

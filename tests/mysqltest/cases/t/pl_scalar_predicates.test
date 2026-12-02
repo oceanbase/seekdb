@@ -1,0 +1,57 @@
+--disable_query_log
+SET NAMES utf8mb4 COLLATE utf8mb4_general_ci;
+DELIMITER //;
+CREATE FUNCTION numeric_between(a BIGINT, b BIGINT, c BIGINT) RETURNS BIGINT DETERMINISTIC
+BEGIN
+ RETURN a BETWEEN b AND c;
+END//
+CREATE FUNCTION text_not_between(a VARCHAR(10), b VARCHAR(10), c VARCHAR(10)) RETURNS BIGINT DETERMINISTIC
+BEGIN
+ RETURN a NOT BETWEEN b AND c;
+END//
+CREATE FUNCTION bound_order(a BIGINT, b BIGINT, c BIGINT) RETURNS BIGINT DETERMINISTIC
+BEGIN
+ RETURN a BETWEEN b AND c + 1;
+END//
+CREATE FUNCTION list_order(a BIGINT, b BIGINT) RETURNS BIGINT DETERMINISTIC
+BEGIN
+ RETURN a IN (1,b + 1,NULL);
+END//
+CREATE FUNCTION list_negative(a BIGINT, b BIGINT) RETURNS BIGINT DETERMINISTIC
+BEGIN
+ RETURN a NOT IN (1,b + 1);
+END//
+CREATE FUNCTION truth_bits(a BIGINT) RETURNS BIGINT DETERMINISTIC
+BEGIN
+ RETURN (a IS TRUE) + 2*(a IS FALSE) + 4*(a IS NOT TRUE) + 8*(a IS NOT FALSE);
+END//
+CREATE FUNCTION xor_order(a BIGINT, b BIGINT) RETURNS BIGINT DETERMINISTIC
+BEGIN
+ RETURN a XOR (b + 1);
+END//
+DELIMITER ;//
+--enable_query_log
+SELECT numeric_between(1,1,4) AS inclusive, numeric_between(7,NULL,4) AS false_result,
+ numeric_between(4,NULL,7) AS unknown_bound, numeric_between(NULL,2,3) AS unknown_value;
+SELECT text_not_between('BC','b','d') AS case_insensitive, text_not_between('z','q','A') AS outside_range;
+SELECT bound_order(NULL,10,9223372036854775807) AS skip_bounds;
+--error 1690
+SELECT bound_order(1,10,9223372036854775807);
+SELECT list_order(1,9223372036854775807) AS first_match, list_order(NULL,9223372036854775807) AS null_input,
+ list_order(10,3) AS null_member, list_negative(2,5) AS absent;
+--error 1690
+SELECT list_order(2,9223372036854775807);
+SELECT truth_bits(NULL) AS null_value, truth_bits(0) AS false_value, truth_bits(-2) AS true_value;
+SELECT xor_order(NULL,9223372036854775807) AS short_circuit, xor_order(1,1) AS even_parity,
+ xor_order(0,1) AS odd_parity;
+--error 1690
+SELECT xor_order(1,9223372036854775807);
+--disable_query_log
+DROP FUNCTION numeric_between;
+DROP FUNCTION text_not_between;
+DROP FUNCTION bound_order;
+DROP FUNCTION list_order;
+DROP FUNCTION list_negative;
+DROP FUNCTION truth_bits;
+DROP FUNCTION xor_order;
+--enable_query_log

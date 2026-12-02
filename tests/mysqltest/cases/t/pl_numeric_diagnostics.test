@@ -1,0 +1,25 @@
+--disable_query_log
+DELIMITER //;
+CREATE PROCEDURE numeric_conditions(
+    OUT unsigned_code BIGINT UNSIGNED, OUT double_code DOUBLE, OUT decimal_code DECIMAL(12,2))
+BEGIN
+  DECLARE first_code BIGINT UNSIGNED;
+  DECLARE second_code DOUBLE;
+  DECLARE third_code DECIMAL(12,2);
+  BEGIN
+    DECLARE CONTINUE HANDLER FOR SQLSTATE '45000'
+    BEGIN
+      GET STACKED DIAGNOSTICS CONDITION 1
+        first_code = MYSQL_ERRNO, second_code = MYSQL_ERRNO, third_code = MYSQL_ERRNO;
+    END;
+    SIGNAL SQLSTATE '45000' SET MYSQL_ERRNO = 64001;
+  END;
+  SET unsigned_code = first_code, double_code = second_code, decimal_code = third_code;
+END//
+DELIMITER ;//
+--enable_query_log
+CALL numeric_conditions(@first, @second, @third);
+SELECT @first, @second, @third;
+--disable_query_log
+DROP PROCEDURE numeric_conditions;
+--enable_query_log

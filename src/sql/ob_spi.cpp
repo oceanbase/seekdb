@@ -16,6 +16,8 @@
 
 #define USING_LOG_PREFIX SQL
 #include "ob_spi.h"
+
+#include <optional>
 #include "sql/syntax.h"
 #include "share/rc/ob_server_runtime.h"
 #include "ob_sql.h"
@@ -31,7 +33,6 @@
 #include "sql/pl/ob_pl_server_cursor.h"
 #include "sql/engine/expr/ob_expr_obj_access.h"
 #include "sql/engine/expr/ob_obj_cast_runtime.h"
-#include "sql/pl/ob_pl_exception_handling.h"
 #include "sql/engine/ob_physical_plan.h"
 #include <vector>
 
@@ -740,8 +741,8 @@ int ObSPIService::spi_convert_objparam(ObPLExecCtx *ctx,
   CK (OB_NOT_NULL(ctx->exec_ctx_->get_my_session()));
   CK (OB_NOT_NULL(ctx->allocator_));
   CK (OB_NOT_NULL(src));
-  CK (ctx->params_->count() == ctx->func_->get_variables().count());
-  CK (result_idx < ctx->params_->count() && result_idx >= 0);
+  CK (result_idx >= 0 && result_idx < ctx->func_->get_variables().count());
+  CK (!need_set || ctx->params_->count() == ctx->func_->get_variables().count());
   CK (OB_NOT_NULL(expected_type = &(ctx->func_->get_variables().at(result_idx))));
   CK (OB_NOT_NULL(expected_type->get_data_type()));
   if (OB_SUCC(ret)) {
@@ -1477,7 +1478,9 @@ int ObSPIService::spi_inner_execute(ObPLExecCtx *ctx,
                                     bool is_type_record,
                                     bool for_update,
                                     bool is_dynamic_sql,
-                                    bool is_cursor_params)
+                                    bool is_cursor_params,
+                                    const ParamStore *evaluated_bindings,
+                                    const BoundOutputs *bound_outputs)
 {
   int ret = OB_SUCCESS;
   CK (OB_NOT_NULL(ctx));
@@ -1509,6 +1512,7 @@ int ObSPIService::spi_inner_execute(ObPLExecCtx *ctx,
           bool can_retry = true;
           int64_t row_count = 0;
           ObArenaAllocator allocator(GET_PL_MOD_STRING(PL_MOD_IDX::OB_PL_STATIC_SQL_EXEC), OB_MALLOC_NORMAL_BLOCK_SIZE);
+          std::optional<ParamStore> execution_params;
           {
             ObPLSPITraceIdGuard trace_id_guard(sql, ps_sql, *session, ret);
             ObPLSubPLSqlTimeGuard guard(ctx);
@@ -1526,19 +1530,29 @@ int ObSPIService::spi_inner_execute(ObPLExecCtx *ctx,
               ob_reset_tsi_warning_buffer();
             }
 
-            OZ (inner_open(ctx,
-                           allocator,
-                           sql,
-                           ps_sql,
-                           type,
-                           params,
-                           param_count,
-                           into_exprs,
-                           into_count,
-                           spi_result,
-                           spi_result.get_out_params(),
-                           is_dynamic_sql,
-                           is_cursor_params), K(sql), K(ps_sql));
+            if (evaluated_bindings != nullptr) {
+              execution_params.emplace(ObWrapperAllocator(allocator));
+              OZ (execution_params->assign(*evaluated_bindings));
+              OZ (inner_open(ctx, sql, ps_sql, type, *execution_params,
+                    spi_result, spi_result.get_out_params(), false));
+            } else {
+              OZ (inner_open(ctx,
+                             allocator,
+                             sql,
+                             ps_sql,
+                             type,
+                             params,
+                             param_count,
+                             into_exprs,
+                             into_count,
+                             spi_result,
+                             spi_result.get_out_params(),
+                             is_dynamic_sql,
+                             is_cursor_params), K(sql), K(ps_sql));
+            }
+            if (bound_outputs != nullptr) {
+              bound_outputs->values_.reuse();
+            }
             OZ (inner_fetch(ctx,
                             can_retry,
                             spi_result,
@@ -1554,7 +1568,8 @@ int ObSPIService::spi_inner_execute(ObPLExecCtx *ctx,
                             false,
                             NULL,
                             0,
-                            is_type_record), K(ps_sql), K(sql), K(type));
+                            is_type_record,
+                            bound_outputs), K(ps_sql), K(sql), K(type));
 
             if (OB_SUCC(ret) && (is_dynamic_sql || is_cursor_params)) {
               OZ (dynamic_out_params(
@@ -1612,30 +1627,24 @@ int ObSPIService::spi_inner_execute(ObPLExecCtx *ctx,
   return ret;
 }
 
-int ObSPIService::spi_query_into_expr_idx(ObPLExecCtx *ctx,
-                                          const ObString &sql,
-                                          int64_t type,
-                                          const int64_t *into_exprs_idx,
-                                          int64_t into_count,
-                                          const ObDataType *column_types,
-                                          int64_t type_count,
-                                          const bool *exprs_not_null_flag,
-                                          const int64_t *pl_integer_ranges,
-                                          bool is_type_record,
-                                          bool for_update)
+int ObSPIService::execute_bound_sql(ObPLExecCtx &ctx,
+                                    const ObString &sql,
+                                    const ObString &prepared_sql,
+                                    stmt::StmtType type,
+                                    bool for_update,
+                                    const ParamStore &bindings,
+                                    const ObDataType *output_types,
+                                    int64_t output_count,
+                                    const ObIArray<ObString> *const *output_enum_labels,
+                                    const BoundSessionOutput *session_outputs,
+                                    ParamStore &outputs)
 {
-  int ret = OB_SUCCESS;
-
-  ObArenaAllocator alloc("SpiTemp", OB_MALLOC_NORMAL_BLOCK_SIZE);
-  const ObSqlExpression **into_exprs = nullptr;
-
-  MAKE_EXPR_BUFFER(alloc, into_exprs_idx, into_count, into_exprs);
-
-  OZ (spi_query(ctx, sql, type, into_exprs, into_count, column_types,
-                type_count, exprs_not_null_flag, pl_integer_ranges,
-                is_type_record, for_update));
-
-  return ret;
+  const BoundOutputs bound_outputs{outputs, output_enum_labels, session_outputs};
+  return spi_inner_execute(&ctx, *ctx.get_top_expr_allocator(),
+      bindings.empty() ? sql : ObString(), prepared_sql, static_cast<int64_t>(type),
+      nullptr, bindings.count(), nullptr, output_count, output_types, output_count,
+      nullptr, nullptr, false, for_update, false, false, &bindings,
+      output_count == 0 ? nullptr : &bound_outputs);
 }
 
 int ObSPIService::spi_query(ObPLExecCtx *ctx,
@@ -1658,59 +1667,6 @@ int ObSPIService::spi_query(ObPLExecCtx *ctx,
                         exprs_not_null_flag,
                         pl_integer_ranges, is_type_record, for_update)),
                         sql, type);
-  return ret;
-}
-
-int ObSPIService::spi_execute_with_expr_idx(ObPLExecCtx *ctx,
-                              const ObString &ps_sql,
-                              int64_t type,
-                              const int64_t *param_exprs_idx,
-                              int64_t param_count,
-                              const int64_t *into_exprs_idx,
-                              int64_t into_count,
-                              const ObDataType *column_types,
-                              int64_t type_count,
-                              const bool *exprs_not_null_flag,
-                              const int64_t *pl_integer_ranges,
-                              bool is_type_record,
-                              bool for_update)
-{
-  int ret = OB_SUCCESS;
-
-  ObArenaAllocator alloc("SpiTemp", OB_MALLOC_NORMAL_BLOCK_SIZE);
-  const ObSqlExpression **param_exprs = nullptr;
-  const ObSqlExpression **into_exprs = nullptr;
-
-  MAKE_EXPR_BUFFER(alloc, param_exprs_idx, param_count, param_exprs);
-  MAKE_EXPR_BUFFER(alloc, into_exprs_idx, into_count, into_exprs);
-
-  OZ (spi_execute(ctx, ps_sql, type, param_exprs, param_count, into_exprs,
-                  into_count, column_types, type_count, exprs_not_null_flag,
-                  pl_integer_ranges, is_type_record,
-                  for_update));
-
-  return ret;
-}
-int ObSPIService::spi_execute(ObPLExecCtx *ctx,
-                              const ObString &ps_sql,
-                              int64_t type,
-                              const ObSqlExpression **param_exprs,
-                              int64_t param_count,
-                              const ObSqlExpression **into_exprs,
-                              int64_t into_count,
-                              const ObDataType *column_types,
-                              int64_t type_count,
-                              const bool *exprs_not_null_flag,
-                              const int64_t *pl_integer_ranges,
-                              bool is_type_record,
-                              bool for_update)
-{
-  int ret = OB_SUCCESS;
-  const ObString empty_sql;
-  OZ (SMART_CALL(spi_inner_execute(ctx, *ctx->get_top_expr_allocator(), empty_sql, ps_sql, type, param_exprs, param_count,
-                        into_exprs, into_count, column_types, type_count,
-                        exprs_not_null_flag, pl_integer_ranges,
-                        is_type_record, for_update)));
   return ret;
 }
 
@@ -2192,31 +2148,6 @@ int ObSPIService::spi_cursor_alloc(ObIAllocator &allocator, ObObj &obj)
   return ret;
 }
 
-int ObSPIService::spi_cursor_init(ObPLExecCtx *ctx, int64_t cursor_index)
-{
-  int ret = OB_SUCCESS;
-  CK(OB_NOT_NULL(ctx));
-  CK(OB_NOT_NULL(ctx->allocator_));
-  CK (OB_NOT_NULL(ctx->params_));
-  CK (cursor_index >= 0 && cursor_index < ctx->params_->count());
-  if (OB_SUCC(ret)) {
-    ObObjParam &obj = ctx->params_->at(cursor_index);
-    LOG_DEBUG("spi cursor init", K(cursor_index), K(obj), K(obj.is_null()));
-    ObPLCursorInfo *cursor_info = NULL;
-    if (obj.is_null()) {
-      OZ (spi_cursor_alloc(*ctx->get_top_expr_allocator(), obj));
-    } else {
-      CK (obj.is_pl_extend());
-      if (OB_SUCC(ret)
-          && obj.get_ext() != 0
-          && OB_NOT_NULL(cursor_info = reinterpret_cast<ObPLCursorInfo *>(obj.get_ext()))) {
-        OX (cursor_info->reset());
-      }
-    }
-  }
-  return ret;
-}
-
 int ObSPIService::cursor_open_check(ObPLExecCtx *ctx,
                                         int64_t package_id,
                                         int64_t routine_id,
@@ -2598,7 +2529,8 @@ int ObSPIService::unstreaming_cursor_open(ObPLExecCtx *ctx,
                                           bool for_update,
                                           bool has_hidden_rowid,
                                           bool is_prepared_stmt_cursor,
-                                          int64_t max_result_rows)
+                                          int64_t max_result_rows,
+                                          const ParamStore *evaluated_bindings)
 {
   int ret = OB_SUCCESS;
 
@@ -2619,25 +2551,34 @@ int ObSPIService::unstreaming_cursor_open(ObPLExecCtx *ctx,
       do {
         ret = OB_SUCCESS;
         uint64_t size = 0;
+        ObArenaAllocator bind_allocator("PlCursorBind", OB_MALLOC_NORMAL_BLOCK_SIZE);
+        std::optional<ParamStore> execution_params;
         {
           ObPLSubPLSqlTimeGuard guard(ctx);
           ObPLSPITraceIdGuard trace_id_guard(sql, ps_sql, session_info, ret);
           ObSPIRetryCtrlGuard retry_guard(retry_ctrl, spi_result, session_info, ret);
 
           CK (OB_NOT_NULL(spi_result.get_memory_ctx()));
-          OZ (inner_open(ctx,
-                         spi_result.get_memory_ctx()->get_arena_allocator(),
-                         sql,
-                         ps_sql,
-                         type,
-                         params,
-                         sql_param_count,
-                         NULL,
-                         0,
-                         spi_result,
-                         spi_result.get_out_params(),
-                         false, /*is_dynamic_sql*/
-                         is_prepared_stmt_cursor /*is_cursor_params*/));
+          if (evaluated_bindings != nullptr) {
+            execution_params.emplace(ObWrapperAllocator(bind_allocator));
+            OZ (execution_params->assign(*evaluated_bindings));
+            OZ (inner_open(ctx, sql, ps_sql, type, *execution_params,
+                spi_result, spi_result.get_out_params(), false));
+          } else {
+            OZ (inner_open(ctx,
+                           spi_result.get_memory_ctx()->get_arena_allocator(),
+                           sql,
+                           ps_sql,
+                           type,
+                           params,
+                           sql_param_count,
+                           NULL,
+                           0,
+                           spi_result,
+                           spi_result.get_out_params(),
+                           false, /*is_dynamic_sql*/
+                           is_prepared_stmt_cursor /*is_cursor_params*/));
+          }
           OZ (session_info.get_tmp_table_size(size));
           OZ (cursor.prepare_spi_cursor(spi_cursor,
                                         size,
@@ -2684,9 +2625,16 @@ int ObSPIService::unstreaming_cursor_open(ObPLExecCtx *ctx,
       }
     }
     if (OB_FAIL(ret) && OB_NOT_NULL(spi_cursor)) {
+      if (evaluated_bindings != nullptr && cursor.get_spi_cursor() == spi_cursor) {
+        cursor.set_spi_cursor(nullptr);
+        cursor.reset();
+      }
       spi_cursor->~ObSPICursor();
     }
     spi_result.end_nested_stmt_if_need(ctx, ret);
+    if (OB_FAIL(ret) && evaluated_bindings != nullptr && cursor.isopen()) {
+      cursor.close(session_info, false);
+    }
   }
   return ret;
 }
@@ -2862,7 +2810,8 @@ int ObSPIService::do_cursor_fetch(ObPLExecCtx *ctx,
                                   const int64_t *pl_integer_ranges,
                                   const ObDataType *return_types,
                                   int64_t return_type_count,
-                                  bool is_type_record)
+                                  bool is_type_record,
+                                  const BoundOutputs *bound_outputs)
 {
   int ret = OB_SUCCESS;
 
@@ -2932,7 +2881,8 @@ int ObSPIService::do_cursor_fetch(ObPLExecCtx *ctx,
                    true/*for_cursor*/,                                                \
                    return_types,                                                      \
                    return_type_count,                                                 \
-                   is_type_record);                                                   \
+                   is_type_record,                                                    \
+                   bound_outputs);                                                     \
     } else {                                                                          \
       ObString sql;                                                                   \
       ObString ps_sql;                                                                \
@@ -2993,6 +2943,43 @@ int ObSPIService::do_cursor_fetch(ObPLExecCtx *ctx,
   return ret;
 }
 
+int ObSPIService::open_bound_cursor(ObPLExecCtx &ctx,
+                                    ObPLCursorInfo &cursor,
+                                    const ObString &sql,
+                                    const ObString &prepared_sql,
+                                    const ParamStore &bindings,
+                                    bool for_update,
+                                    bool hidden_rowid)
+{
+  int ret = OB_SUCCESS;
+  ObSQLSessionInfo &session = *ctx.exec_ctx_->get_my_session();
+  ret = unstreaming_cursor_open(&ctx, cursor, session,
+      bindings.empty() ? sql : ObString(), prepared_sql, stmt::T_SELECT,
+      nullptr, bindings.count(), false, for_update, hidden_rowid, false, INT64_MAX, &bindings);
+  if (OB_SUCCESS != ret) {
+    session.set_show_warnings_buf(ret);
+  }
+  return ret;
+}
+
+int ObSPIService::fetch_bound_cursor(ObPLExecCtx &ctx,
+                                      ObPLCursorInfo &cursor,
+                                      bool session_cursor,
+                                      const ObDataType *output_types,
+                                      int64_t output_count,
+                                      const ObIArray<ObString> *const *output_enum_labels,
+                                      const BoundSessionOutput *session_outputs,
+                                      ParamStore &outputs)
+{
+  const BoundOutputs bound_outputs{outputs, output_enum_labels, session_outputs};
+  int ret = do_cursor_fetch(&ctx, &cursor, session_cursor, nullptr, output_count,
+      output_types, output_count, nullptr, nullptr, nullptr, 0, false, &bound_outputs);
+  if (OB_SUCCESS != ret) {
+    ctx.exec_ctx_->get_my_session()->set_show_warnings_buf(ret);
+  }
+  return ret;
+}
+
 int ObSPIService::fetch_server_cursor(ObPLExecCtx *ctx, ObPLServerCursorInfo &cursor)
 {
   int ret = OB_SUCCESS;
@@ -3007,55 +2994,6 @@ int ObSPIService::fetch_server_cursor(ObPLExecCtx *ctx, ObPLServerCursorInfo &cu
                               NULL))) {
     if (ret != OB_READ_NOTHING) {
     }
-  }
-  return ret;
-}
-
-int ObSPIService::spi_cursor_fetch(ObPLExecCtx *ctx,
-                                   uint64_t package_id,
-                                   uint64_t routine_id,
-                                   int64_t cursor_index,
-                                   const int64_t *into_exprs_idx,
-                                   int64_t into_count,
-                                   const ObDataType *column_types,
-                                   int64_t type_count,
-                                   const bool *exprs_not_null_flag,
-                                   const int64_t *pl_integer_ranges,
-                                   const ObDataType *return_types,
-                                   int64_t return_type_count,
-                                   bool is_type_record)
-{
-  int ret = OB_SUCCESS;
-  ObPLCursorInfo *cursor = NULL;
-  ObObjParam cur_var;
-  ObCusorDeclareLoc loc;
-  ObArenaAllocator alloc("SpiTemp", OB_MALLOC_NORMAL_BLOCK_SIZE);
-  const ObSqlExpression **into_exprs = nullptr;
-  MAKE_EXPR_BUFFER(alloc, into_exprs_idx, into_count, into_exprs);
-  OZ (spi_get_cursor_info(ctx, package_id, routine_id, cursor_index, cursor, cur_var, loc));
-  if (OB_SUCC(ret) && OB_ISNULL(cursor)) {
-      ret = OB_ERR_INVALID_CURSOR;
-  }
-  OZ (do_cursor_fetch(ctx,
-                      cursor,
-                      OB_INVALID_ID != cursor->get_id()
-                        || (package_id != OB_INVALID_ID && OB_INVALID_ID == routine_id),
-                      into_exprs,
-                      into_count,
-                      column_types,
-                      type_count,
-                      exprs_not_null_flag,
-                      pl_integer_ranges,
-                      return_types,
-                      return_type_count,
-                      is_type_record));
-
-  if (OB_FAIL(ret)) {
-    ctx->exec_ctx_->get_my_session()->set_show_warnings_buf(ret);
-  }
-
-  {
-    SET_SPI_STATUS;
   }
   return ret;
 }
@@ -3126,60 +3064,6 @@ int ObSPIService::close_server_cursor(ObExecContext &exec_ctx, ObPLCursorInfo &c
   return ret;
 }
 
-int ObSPIService::spi_set_pl_exception_code(
-  pl::ObPLExecCtx *ctx, int64_t code, bool is_pop_warning_buf, int level)
-{
-  int ret = OB_SUCCESS;
-  ObPLContext *pl_ctx = NULL;
-  ObPLSqlCodeInfo *sqlcode_info = NULL;
-  CK (OB_NOT_NULL(ctx));
-  CK (OB_NOT_NULL(ctx->exec_ctx_));
-  CK (OB_NOT_NULL(ctx->exec_ctx_->get_my_session()));
-  CK (OB_NOT_NULL(pl_ctx = ctx->exec_ctx_->get_my_session()->get_pl_context()));
-  CK (OB_NOT_NULL(sqlcode_info = ctx->exec_ctx_->get_my_session()->get_pl_sqlcode_info()));
-  if (OB_SUCC(ret) && code != sqlcode_info->get_sqlcode()) {
-    OX (sqlcode_info->set_sqlcode(code));
-  }
-  if (is_pop_warning_buf && sqlcode_info->get_stack_warning_buf().count() > 0) {
-    int64_t idx = sqlcode_info->get_stack_warning_buf().count() - 1;
-    OX (sqlcode_info->get_stack_warning_buf().at(idx).~ObWarningBuffer());
-    OX (sqlcode_info->get_stack_warning_buf().pop_back());
-    OX (ctx->exec_ctx_->get_my_session()->set_show_warnings_buf(OB_SUCCESS));
-  }
-
-
-  return ret;
-}
-
-int ObSPIService::spi_get_pl_exception_code(pl::ObPLExecCtx *ctx, int64_t *code)
-{
-  int ret = OB_SUCCESS;
-  ObPLSqlCodeInfo *sqlcode_info = NULL;
-  ObWarningBuffer *wb = NULL;
-  CK (OB_NOT_NULL(ctx));
-  CK (OB_NOT_NULL(ctx->exec_ctx_));
-  CK (OB_NOT_NULL(ctx->exec_ctx_->get_my_session()));
-  CK (OB_NOT_NULL(sqlcode_info = ctx->exec_ctx_->get_my_session()->get_pl_sqlcode_info()));
-  CK (OB_NOT_NULL(code));
-  OX (*code = sqlcode_info->get_sqlcode());
-  if (OB_NOT_NULL(wb = common::ob_get_tsi_warning_buffer())) {
-    // Snapshot the current condition (errno + sqlstate + message) onto the diagnostic
-    // stack BEFORE clearing the TSI buffer, so a bare RESIGNAL in the handler body can
-    // recover the original sqlstate (e.g. 23000, not HY000); then reset the buffer so
-    // the handler body starts clean. The sqlstate may have been wiped off the live buffer
-    // during propagation (errno+message survive), so restore it from the persisted
-    // ObPLSqlCodeInfo first -- otherwise the snapshot (and the bare RESIGNAL) falls back to
-    // HY000.
-    const char *live_ss = wb->get_sql_state();
-    if ((OB_ISNULL(live_ss) || '\0' == live_ss[0]) && '\0' != sqlcode_info->get_sqlstate()[0]) {
-      wb->set_sql_state(sqlcode_info->get_sqlstate());
-    }
-    OZ (sqlcode_info->get_stack_warning_buf().push_back(*wb));
-    OX (wb->reset_warning());
-  }
-  return ret;
-}
-
 int ObSPIService::spi_check_early_exit(pl::ObPLExecCtx *ctx)
 {
   int ret = OB_SUCCESS;
@@ -3212,192 +3096,6 @@ int ObSPIService::spi_check_timeout(sql::ObExecContext &exec_ctx)
   }
   return ret;
 }
-
-#define GET_INTEGER_FROM_OBJ(result, r)               \
-CK (result.is_integer_type() || result.is_number());  \
-if (OB_SUCC(ret)) {                                   \
-  if (result.is_integer_type()) {                     \
-    r = result.get_int();                             \
-  } else if (result.is_number()) {                    \
-    if (!result.get_number().is_valid_int64(r)) {     \
-      number::ObNumber num = result.get_number();     \
-      OZ (num.round(0));                              \
-      if (OB_SUCC(ret) && !num.is_valid_int64(r)) {   \
-        ret = OB_ARRAY_OUT_OF_RANGE;                  \
-        LOG_WARN("wrong array index", K(ret));        \
-      }                                               \
-    }                                                 \
-  }                                                   \
-}
-
-int ObSPIService::spi_process_resignal(pl::ObPLExecCtx *ctx,
-                                       const int64_t errcode_expr_idx,
-                                       const int64_t errmsg_expr_idx,
-                                       const char *sql_state,
-                                       int *error_code,
-                                       const char *resignal_sql_state,
-                                       bool is_signal)
-{
-  int ret = OB_SUCCESS;
-  ObObjParam result;
-  ObPLSqlCodeInfo *sqlcode_info = NULL;
-  ObSQLSessionInfo *session_info = NULL;
-  ObWarningBuffer *wb = NULL;
-  ObPLConditionType type = ObPLConditionType::INVALID_TYPE;
-  int cur_err_code = OB_SUCCESS;
-  static const uint32_t STR_LEN = 128;
-  char err_msg[STR_LEN] = {0};
-  const ObSqlExpression *errcode_expr = nullptr;
-  const ObSqlExpression *errmsg_expr = nullptr;
-
-  CK (OB_NOT_NULL(ctx), ctx->valid());
-  CK (OB_NOT_NULL(ctx->func_));
-  CK (OB_NOT_NULL(session_info = ctx->exec_ctx_->get_my_session()));
-  CK (OB_NOT_NULL(sqlcode_info = ctx->exec_ctx_->get_my_session()->get_pl_sqlcode_info()));
-  OX (wb = common::ob_get_tsi_warning_buffer());
-  CK (OB_NOT_NULL(error_code));
-  OX (GET_NULLABLE_EXPR_BY_IDX(ctx, errcode_expr_idx, errcode_expr));
-  OX (GET_NULLABLE_EXPR_BY_IDX(ctx, errmsg_expr_idx, errmsg_expr));
-  CK (OB_NOT_NULL(ctx->get_top_expr_allocator()));
-
-#define CALC(expr, type, result) \
-  do { \
-    ObObjParam tmp; \
-    ObExprResType expected_type; \
-    OZ (spi_calc_expr(ctx, expr, OB_INVALID_INDEX, &tmp)); \
-    OX (expected_type.set_##type()); \
-    OX (expected_type.set_collation_type(tmp.get_collation_type())); \
-    OZ (spi_convert(ctx->exec_ctx_->get_my_session(), ctx->get_top_expr_allocator(), tmp, expected_type, result, \
-                    ctx->exec_ctx_->get_srs_provider(), ctx->exec_ctx_->get_lob_read_service())); \
-  } while(0)
-
-  if (OB_SUCC(ret)) {
-    // A bare RESIGNAL carries no explicit sqlstate; classify by the caught condition's
-    // sqlstate (resignal_sql_state) so a re-raised warning-class condition ('01000')
-    // downgrades to a warning instead of re-raising as a generic exception.
-    type = ObPLEH::eh_classify_exception(NULL != sql_state ? sql_state : resignal_sql_state);
-    if (OB_NOT_NULL(wb)) {
-      cur_err_code = wb->get_err_code();
-    }
-  }
-  if (OB_FAIL(ret)) {
-  } else if (OB_ISNULL(errcode_expr)) {
-    if (!is_signal && *error_code != -1 && NULL == sql_state) {
-      sqlcode_info->set_sqlcode(*error_code);
-    } else {
-      if (type == ObPLConditionType::NOT_FOUND) {
-        sqlcode_info->set_sqlcode(ER_SIGNAL_NOT_FOUND);
-      } else {
-        sqlcode_info->set_sqlcode(ER_SIGNAL_EXCEPTION);
-      }
-    }
-  } else {
-    CALC(errcode_expr, int32, result);
-    if (OB_SUCC(ret)) {
-      if (result.is_null()) {
-        ret = OB_ERR_WRONG_VALUE_FOR_VAR;
-        LOG_USER_ERROR(OB_ERR_WRONG_VALUE_FOR_VAR, static_cast<int32_t>(STRLEN("MYSQL_ERRNO")), "MYSQL_ERRNO",
-                       static_cast<int32_t>(STRLEN("NULL")), "NULL");
-      } else if (result.get_int32() <= 0 || result.get_int32() > 65535) {
-        char mysql_errno[20] = {0};
-        sprintf(mysql_errno, "%d", result.get_int32());
-        ret = OB_ERR_WRONG_VALUE_FOR_VAR;
-        LOG_USER_ERROR(OB_ERR_WRONG_VALUE_FOR_VAR, static_cast<int32_t>(STRLEN("MYSQL_ERRNO")), "MYSQL_ERRNO",
-                       static_cast<int32_t>(STRLEN(mysql_errno)), mysql_errno);
-      }
-    }
-    OX (sqlcode_info->set_sqlcode(result.get_int32()));
-  }
-
-  if (OB_SUCC(ret)) {
-    if (OB_ISNULL(errmsg_expr)) {
-      if (is_signal) {
-        if (type == ObPLConditionType::NOT_FOUND) {
-          sqlcode_info->set_sqlmsg(ObString("Unhandled user-defined not found condition"));
-        } else {
-          sqlcode_info->set_sqlmsg(ObString("Unhandled user-defined exception condition"));
-        }
-      } else {
-        int64_t idx;
-        CK (sqlcode_info->get_stack_warning_buf().count() > 0);
-        OX (idx = sqlcode_info->get_stack_warning_buf().count() - 1);
-        OX (sqlcode_info->set_sqlmsg(sqlcode_info->get_stack_warning_buf().at(idx).get_err_msg()));
-      }
-    } else {
-      CALC(errmsg_expr, varchar, result);
-      if (OB_SUCC(ret)) {
-        if (result.is_null()) {
-          ret = OB_ERR_WRONG_VALUE_FOR_VAR;
-          LOG_USER_ERROR(OB_ERR_WRONG_VALUE_FOR_VAR, static_cast<int32_t>(STRLEN("MESSAGE_TEXT")), "MESSAGE_TEXT",
-                        static_cast<int32_t>(STRLEN("NULL")), "NULL");
-        }
-      }
-      OX (sqlcode_info->set_sqlmsg(result.get_string()));
-    }
-  }
-
-  if (OB_FAIL(ret)) {
-  } else {
-    snprintf(err_msg, STR_LEN, "%.*s", sqlcode_info->get_sqlmsg().length(), sqlcode_info->get_sqlmsg().ptr());
-    // A warning-class condition downgrades when it is a SIGNAL, an explicit `RESIGNAL SQLSTATE
-    // '01xxx'` (the user pinned a warning sqlstate), or a *bare* RESIGNAL whose caught condition
-    // was itself a warning. A bare RESIGNAL re-raises with the original severity, so an
-    // error-severity warning-class sqlstate (a strict-mode 1265 with '01000' caught by a
-    // SQLWARNING handler) re-raises as an error via the else branch instead of downgrading.
-    if (ObPLConditionType::SQL_WARNING == type
-        && (is_signal || OB_NOT_NULL(sql_state)
-            || OB_ISNULL(sqlcode_info) || !sqlcode_info->is_caught_error())) {
-      if (OB_ISNULL(errcode_expr)) {
-        if (OB_NOT_NULL(wb)) {
-          wb->append_warning(err_msg, OB_ERR_SIGNAL_WARN);
-        }
-      } else {
-        if (OB_NOT_NULL(wb)) {
-          wb->append_warning(err_msg, sqlcode_info->get_sqlcode(), sql_state);
-        }
-      }
-      if (is_signal) {
-        sqlcode_info->set_sqlcode(OB_SUCCESS);
-        if (OB_NOT_NULL(wb)) {
-          wb->reset_err();
-        }
-      } else {
-        // A warning-class RESIGNAL downgrades the caught condition to a warning: clear the
-        // pending error (sqlcode + *error_code) so the handler continues instead of re-raising.
-        sqlcode_info->set_sqlcode(OB_SUCCESS);
-        *error_code = OB_SUCCESS;
-        if (OB_NOT_NULL(wb)) {
-          wb->reset_err();
-        }
-      }
-    } else {
-      if (is_signal) {
-        LOG_MYSQL_USER_ERROR(OB_ERR_SIGNAL_EXCEPTION,
-                            MIN(sqlcode_info->get_sqlmsg().length(), STR_LEN),
-                            sqlcode_info->get_sqlmsg().ptr());
-        if (OB_NOT_NULL(wb)) {
-          wb->set_error_code(sqlcode_info->get_sqlcode());
-          wb->set_sql_state(sql_state);
-        }
-        // Persist the raised sqlstate: error propagation wipes it off the TSI buffer before
-        // the handler / client reads it, while errno+message survive.
-        sqlcode_info->set_sqlstate(sql_state);
-      } else {
-        if (OB_NOT_NULL(wb)) {
-          wb->set_error(err_msg, sqlcode_info->get_sqlcode());
-          wb->set_sql_state(sql_state != NULL
-                             ? sql_state
-                             : (resignal_sql_state != NULL) ? resignal_sql_state : ob_sqlstate(cur_err_code));
-          sqlcode_info->set_sqlstate(wb->get_sql_state());  // persist for the next propagation
-        }
-      }
-      *error_code = sqlcode_info->get_sqlcode();
-    }
-  }
-  return ret;
-}
-
-#undef GET_INTEGER_FROM_OBJ
 
 
 int ObSPIService::spi_set_collection(const ObPLINS *ns,
@@ -4023,7 +3721,8 @@ int ObSPIService::inner_fetch(ObPLExecCtx *ctx,
                               bool for_cursor,
                               const ObDataType *return_types,
                               int64_t return_type_count,
-                              bool is_type_record)
+                              bool is_type_record,
+                              const BoundOutputs *bound_outputs)
 {
   int ret = OB_SUCCESS;
   ObResultSet *result_set = spi_result.get_result_set();
@@ -4051,7 +3750,8 @@ int ObSPIService::inner_fetch(ObPLExecCtx *ctx,
                               for_cursor,
                               return_types,
                               return_type_count,
-                              is_type_record)))) {
+                              is_type_record,
+                              bound_outputs)))) {
         if (!for_cursor || (for_cursor && ret != OB_READ_NOTHING)) {
         }
       }
@@ -4293,7 +3993,8 @@ int ObSPIService::get_result(ObPLExecCtx *ctx,
                              bool for_cursor, // whether to check single line and not found
                              const ObDataType *return_types,
                              int64_t return_type_count,
-                             bool is_type_record)
+                             bool is_type_record,
+                             const BoundOutputs *bound_outputs)
 {
   int ret = OB_SUCCESS;
   ObArenaAllocator tmp_allocator(GET_PL_MOD_STRING(PL_MOD_IDX::OB_PL_ARENA), OB_MALLOC_NORMAL_BLOCK_SIZE);
@@ -4311,7 +4012,7 @@ int ObSPIService::get_result(ObPLExecCtx *ctx,
     // SELECT INTO and FETCH INTO
     if (OB_ISNULL(result_set)
         || ((NULL == column_types || type_count <= 0) && into_count > 0)
-        || (NULL == into_exprs && into_count > 0)
+        || (NULL == into_exprs && NULL == bound_outputs && into_count > 0)
         || (!is_streaming && !for_cursor)) { // If not streaming, then it must be cursor
       ret = OB_INVALID_ARGUMENT;
     } else if (!is_streaming
@@ -4461,11 +4162,47 @@ int ObSPIService::get_result(ObPLExecCtx *ctx,
               // Isolate just the assignment instead of clearing the complete
               // statement warning buffer after SELECT ... INTO.
               ObWarningBufferIgnoreScope ignore_into_assignment_warnings;
-              OZ (store_into_result(ctx, cast_ctx, current_row, into_exprs, column_types, type_count,
+              if (bound_outputs != nullptr) {
+                // Keep reply payloads alive only until the Rust frame consumes this request.
+                ObWrapperAllocator output_allocator(bound_outputs->values_.get_block_allocator());
+                ObSEArray<ObObj, 1> source;
+                ObSEArray<ObObj, 1> converted;
+                ObSEArray<ObDataType, 1> source_type;
+                CK (actual_column_count == type_count && current_row.get_count() >= type_count);
+                for (int64_t i = 0; OB_SUCC(ret) && i < type_count; ++i) {
+                  source.reuse();
+                  converted.reuse();
+                  source_type.reuse();
+                  OZ (source.push_back(current_row.get_cell(i)));
+                  OZ (source_type.push_back(row_desc.at(i)));
+                  const auto *target = bound_outputs->session_outputs_ == nullptr
+                      ? nullptr : &bound_outputs->session_outputs_[i];
+                  if (target != nullptr && target->expression_ != OB_INVALID_INDEX) {
+                    const ObSqlExpression *expr = nullptr;
+                    GET_NULLABLE_EXPR_BY_IDX(ctx, target->expression_, expr);
+                    OZ (store_result(ctx, expr, &column_types[i], 1, &target->not_null_, &target->integer_range_,
+                        source_type, is_strict, cast_ctx, source, nullptr, 0));
+                  } else {
+                    const auto *labels = bound_outputs->enum_labels_ == nullptr
+                        ? nullptr : &bound_outputs->enum_labels_[i];
+                    OZ (convert_obj(ctx, cast_ctx, is_strict, nullptr, source_type,
+                        source, &column_types[i], 1, converted, labels));
+                    if (OB_SUCC(ret)) {
+                      ObObjParam param;
+                      OZ (ob_write_obj(output_allocator, converted.at(0), param));
+                      OX (param.set_param_meta(column_types[i].get_meta_type()));
+                      OX (param.set_accuracy(column_types[i].get_accuracy()));
+                      OZ (bound_outputs->values_.push_back(param));
+                    }
+                  }
+                }
+              } else {
+                OZ (store_into_result(ctx, cast_ctx, current_row, into_exprs, column_types, type_count,
                                into_count, exprs_not_null, pl_integer_ranges, return_types, return_type_count,
                                actual_column_count, row_desc, is_type_record));
+              }
             }
-            for (int64_t i = 0; OB_SUCC(ret) && i < into_count; ++i) {
+            for (int64_t i = 0; bound_outputs == nullptr && OB_SUCC(ret) && i < into_count; ++i) {
               if (is_obj_access_expression(*into_exprs[i])) {
                 std::pair<uint64_t, uint64_t> package_var_info = std::pair<uint64_t, uint64_t>(OB_INVALID_ID, OB_INVALID_ID);
                 OZ (get_package_var_info_by_expr(into_exprs[i], package_var_info.first, package_var_info.second));
@@ -4542,7 +4279,8 @@ int ObSPIService::convert_obj(ObPLExecCtx *ctx,
                               ObIArray<ObObj> &obj_array,
                               const ObDataType *result_types,
                               int64_t type_count,
-                              ObIArray<ObObj> &calc_array)
+                              ObIArray<ObObj> &calc_array,
+                              const ObIArray<ObString> *const *output_enum_labels)
 {
   int ret = OB_SUCCESS;
   CK(OB_NOT_NULL(ctx));
@@ -4603,10 +4341,12 @@ int ObSPIService::convert_obj(ObPLExecCtx *ctx,
     } else {
       LOG_DEBUG("column convert", K(i), K(obj.get_meta()), K(result_types[i].get_meta_type()),
                                   K(current_type.at(i)), K(result_types[i].get_accuracy()));
-      ObIArray<ObString> *type_info = NULL;
+      const ObIArray<ObString> *type_info = nullptr;
       // only mysql mode will run this logic
       if (ob_is_enum_or_set_type(result_types[i].get_obj_type())) {
-        if (OB_ISNULL(result_expr)) {
+        if (output_enum_labels != nullptr) {
+          type_info = output_enum_labels[i];
+        } else if (OB_ISNULL(result_expr)) {
           // do nothing
         } else if (!is_question_mark_expression(*result_expr)) {
           ret = OB_NOT_SUPPORTED;
@@ -4615,7 +4355,9 @@ int ObSPIService::convert_obj(ObPLExecCtx *ctx,
           if (param_idx >= ctx->func_->get_variables().count() || param_idx < 0) {
             ret = OB_ARRAY_OUT_OF_RANGE;
           } else {
-            OZ(ctx->func_->get_variables().at(param_idx).get_type_info(type_info));
+            ObIArray<ObString> *labels = nullptr;
+            OZ (ctx->func_->get_variables().at(param_idx).get_type_info(labels));
+            OX (type_info = labels);
           }
         }
       }
@@ -5463,12 +5205,7 @@ ObPLSubPLSqlTimeGuard::ObPLSubPLSqlTimeGuard(pl::ObPLExecCtx *ctx) :
   execute_start_(ObTimeUtility::current_time()),
   state_(NULL)
 {
-  if (OB_NOT_NULL(ctx)
-      && OB_NOT_NULL(ctx->pl_ctx_)
-      && ctx->pl_ctx_->get_exec_stack().count() > 0) {
-    // hold old time and reset sub time
-    ObIArray<ObPLExecState *> &stack = ctx->pl_ctx_->get_exec_stack();
-    state_ = stack.at(stack.count()-1);
+  if (ctx != nullptr && ctx->pl_ctx_ != nullptr && (state_ = ctx->pl_ctx_->get_current_state()) != nullptr) {
     old_sub_plsql_exec_time_ = state_->get_sub_plsql_exec_time();
     old_pure_sql_exec_time_ = state_->get_pure_sql_exec_time();
     state_->reset_sub_plsql_exec_time();

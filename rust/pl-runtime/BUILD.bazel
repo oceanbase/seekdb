@@ -1,0 +1,22 @@
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
+load("@rust_crates//:crates.bzl", "aliases", "all_crate_deps")
+
+package(default_visibility = ["//rust:__subpackages__"])
+
+exports_files(["src/bridge.rs"], visibility = ["//rust:__pkg__"])
+
+rust_library(
+    name = "pl_runtime",
+    crate_root = "src/lib.rs",
+    srcs = glob(["src/**/*.rs"]),
+    edition = "2021",
+    deps = all_crate_deps(normal = True) + ["//rust/sql-scalar:sql_scalar"],
+    proc_macro_deps = all_crate_deps(proc_macro = True),
+    aliases = aliases(),
+    tags = ["no-remote"],
+)
+
+rust_test(
+    name = "pl_runtime_test",
+    crate = ":pl_runtime",
+)

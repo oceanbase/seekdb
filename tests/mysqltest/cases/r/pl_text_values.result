@@ -1,0 +1,27 @@
+CALL text_roundtrip(1, '海 ', '海', @data_out, @ordering);
+SELECT HEX(@data_out), @ordering;
+HEX(@data_out)	@ordering
+E6B5B720	0
+CALL text_roundtrip(2, CONCAT('A', CHAR(0)), 'A', @data_out, @ordering);
+SELECT HEX(@data_out), @ordering;
+HEX(@data_out)	@ordering
+4100	-1
+CALL text_roundtrip(3, 'A', 'a', @data_out, @ordering);
+SELECT HEX(@data_out), @ordering;
+HEX(@data_out)	@ordering
+41	-1
+CALL text_roundtrip(4, NULL, '', @data_out, @ordering);
+SELECT HEX(@data_out), @ordering;
+HEX(@data_out)	@ordering
+NULL	NULL
+ROLLBACK;
+SELECT COUNT(*) FROM text_rows;
+COUNT(*)
+0
+SELECT text_compare_general('café ', 'CAFE') AS accents,
+text_compare_general('海', '你') AS cjk,
+text_compare_general('😀', '𠮷') AS supplementary,
+text_compare_general(CONCAT('A', CHAR(0)), 'a') AS embedded_nul,
+text_compare_general(NULL, '') AS null_value;
+accents	cjk	supplementary	embedded_nul	null_value
+0	1	0	-1	NULL

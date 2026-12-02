@@ -1,0 +1,13 @@
+CALL control_loops(1, @total);
+SELECT @total AS total;
+total
+7
+CALL control_loops(0, @total);
+SELECT @total AS total;
+total
+99
+SELECT control_result(2) AS present, control_result(99) AS missing;
+present	missing
+5	NULL
+CALL control_loops(2, @total);
+ERROR 20000: Case not found for CASE statement

@@ -1,0 +1,29 @@
+--disable_query_log
+SET @original_mode = @@sql_mode;
+SET sql_mode = 'STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO';
+DELIMITER //;
+CREATE PROCEDURE signed_div_rem(IN numerator BIGINT, IN denominator BIGINT, OUT quotient BIGINT, OUT remainder BIGINT)
+BEGIN
+  SET quotient = numerator DIV denominator, remainder = numerator MOD denominator;
+END//
+CREATE FUNCTION signed_rem(numerator BIGINT, denominator BIGINT) RETURNS BIGINT
+BEGIN
+  RETURN numerator MOD denominator;
+END//
+DELIMITER ;//
+--enable_query_log
+CALL signed_div_rem(-11, 4, @q, @r);
+SELECT @q, @r;
+CALL signed_div_rem(11, 0, @q, @r);
+SHOW WARNINGS;
+SELECT @q, @r;
+CALL signed_div_rem(NULL, 4, @q, @r);
+SELECT @q, @r;
+SELECT signed_rem(-9223372036854775808, -1) AS valid_remainder;
+--error 1690
+CALL signed_div_rem(-9223372036854775808, -1, @q, @r);
+--disable_query_log
+DROP PROCEDURE signed_div_rem;
+DROP FUNCTION signed_rem;
+SET sql_mode = @original_mode;
+--enable_query_log

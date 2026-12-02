@@ -20,6 +20,7 @@
 #include "rust/config.h"
 #include <inttypes.h>
 #include "rust/sql_parser.h"
+#include "rust/sql_scalar.h"
 #include "sql/syntax.h"
 #include "share/config/ob_config_helper.h"
 #include "sql/resolver/cmd/ob_load_data_stmt.h"
@@ -4275,16 +4276,34 @@ int ObResolverUtils::resolve_data_type(const peg::Node &type_node,
       break;
     }
     case ObNumberTC: {
-      if (OB_UNLIKELY(precision > OB_MAX_DECIMAL_PRECISION)) {
+      if (is_for_pl_type && syntax.name == peg::TypeName::Decimal) {
+        using Status = scalar::DecimalDeclarationStatus;
+        const auto declaration = scalar::declare_decimal(precision, scale);
+        switch (declaration.status) {
+          case Status::Valid:
+            precision = declaration.precision;
+            scale = declaration.scale;
+            break;
+          case Status::PrecisionTooLarge: ret = OB_ERR_TOO_BIG_PRECISION; break;
+          case Status::ScaleTooLarge: ret = OB_ERR_TOO_BIG_SCALE; break;
+          case Status::ScaleExceedsPrecision: ret = OB_ERR_M_BIGGER_THAN_D; break;
+          default: ret = OB_ERR_UNEXPECTED; break;
+        }
+      } else if (precision > OB_MAX_DECIMAL_PRECISION) {
         ret = OB_ERR_TOO_BIG_PRECISION;
-        LOG_USER_ERROR(OB_ERR_TOO_BIG_PRECISION, precision, identifier_text.convert(ident_name), OB_MAX_DECIMAL_PRECISION);
-      } else if (OB_UNLIKELY(scale > OB_MAX_DECIMAL_SCALE)) {
+      } else if (scale > OB_MAX_DECIMAL_SCALE) {
         ret = OB_ERR_TOO_BIG_SCALE;
-        LOG_USER_ERROR(OB_ERR_TOO_BIG_SCALE, scale, identifier_text.convert(ident_name), OB_MAX_DECIMAL_SCALE);
-      } else if (OB_UNLIKELY(precision < scale)) {
+      } else if (precision < scale) {
         ret = OB_ERR_M_BIGGER_THAN_D;
+      }
+
+      if (ret == OB_ERR_TOO_BIG_PRECISION) {
+        LOG_USER_ERROR(OB_ERR_TOO_BIG_PRECISION, precision, identifier_text.convert(ident_name), OB_MAX_DECIMAL_PRECISION);
+      } else if (ret == OB_ERR_TOO_BIG_SCALE) {
+        LOG_USER_ERROR(OB_ERR_TOO_BIG_SCALE, scale, identifier_text.convert(ident_name), OB_MAX_DECIMAL_SCALE);
+      } else if (ret == OB_ERR_M_BIGGER_THAN_D) {
         LOG_USER_ERROR(OB_ERR_M_BIGGER_THAN_D, identifier_text.convert(ident_name));
-      } else {
+      } else if (OB_SUCC(ret)) {
         // mysql> create table t1(a decimal(0, 0));
         // mysql> desc t1;
         // +-------+---------------+------+-----+---------+-------+

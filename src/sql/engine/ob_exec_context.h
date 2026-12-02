@@ -88,7 +88,6 @@ class ObPL;
 class ObPLExecState;
 struct ExecCtxBak;
 struct ObPLCtx;
-struct ObPLExecRecursionCtx;
 class ObPLPackageGuard;
 class LinkPLStackGuard;
 } // namespace pl

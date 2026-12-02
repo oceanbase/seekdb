@@ -1,0 +1,14 @@
+CALL fetch_enum(1);
+CALL fetch_enum(2);
+CALL fetch_enum(3);
+CALL fetch_enum_cursor();
+CALL select_text_enum(5,'Z');
+CALL select_text_enum(6,'bad');
+SELECT id,e,e+0 AS ordinal,s,s+0 AS mask FROM pl_enum_target ORDER BY id;
+id	e	ordinal	s	mask
+1	a	2	z	1
+2	z	1	z,a	3
+3	NULL	NULL	NULL	NULL
+4	z	1	z,a	3
+5	z	1	z	1
+6	NULL	NULL	NULL	NULL

@@ -1,0 +1,9 @@
+CALL call_with_session();
+SELECT @amount,@label;
+@amount	@label
+7	value-7
+INSERT INTO call_rows VALUES(1,17,'changed'),(2,3,NULL);
+SELECT * FROM call_rows ORDER BY id;
+id	amount	label
+1	19	value-19
+2	6	value-6

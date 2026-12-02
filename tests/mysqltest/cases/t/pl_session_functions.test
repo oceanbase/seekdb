@@ -1,0 +1,18 @@
+--disable_query_log
+CREATE TABLE session_rows (id BIGINT PRIMARY KEY AUTO_INCREMENT, val BIGINT);
+DELIMITER //;
+CREATE PROCEDURE session_counters(IN val_in BIGINT, OUT row_delta BIGINT, OUT last_id BIGINT)
+BEGIN
+  INSERT INTO session_rows(val) VALUES (val_in), (val_in + 1);
+  SET row_delta = ROW_COUNT();
+  SET last_id = LAST_INSERT_ID();
+END//
+DELIMITER ;//
+--enable_query_log
+CALL session_counters(30, @changed, @id);
+SELECT @changed, @id;
+SELECT * FROM session_rows ORDER BY id;
+--disable_query_log
+DROP PROCEDURE session_counters;
+DROP TABLE session_rows;
+--enable_query_log

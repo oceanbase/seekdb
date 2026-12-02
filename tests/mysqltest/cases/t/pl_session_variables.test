@@ -1,0 +1,59 @@
+--disable_query_log
+CREATE TABLE prepared_rows (id BIGINT PRIMARY KEY);
+CREATE TABLE dynamic_source (id BIGINT PRIMARY KEY, value BIGINT);
+INSERT INTO dynamic_source VALUES (9, 27);
+DELIMITER //;
+CREATE PROCEDURE set_session_values(IN n BIGINT, OUT total BIGINT)
+BEGIN
+  DECLARE value_to_store BIGINT DEFAULT 0;
+  WHILE value_to_store < n DO
+    SET value_to_store = value_to_store + 1;
+  END WHILE;
+  SET @pl_double = value_to_store * 2, @pl_original = value_to_store;
+  SELECT @pl_double + @pl_original INTO total;
+END//
+CREATE PROCEDURE prepared_write(IN n BIGINT, OUT row_count BIGINT)
+BEGIN
+  DECLARE next_id BIGINT DEFAULT 0;
+  WHILE next_id < n DO
+    SET next_id = next_id + 1;
+  END WHILE;
+  SET @prepared_sql = 'INSERT INTO prepared_rows VALUES (?)';
+  SET @bound_id = next_id;
+  PREPARE write_row FROM @prepared_sql;
+  EXECUTE write_row USING @bound_id;
+  DEALLOCATE PREPARE write_row;
+  SELECT COUNT(*) INTO row_count FROM prepared_rows;
+END//
+CREATE PROCEDURE dynamic_into(IN n BIGINT, OUT seen BIGINT)
+BEGIN
+  DECLARE key_to_find BIGINT DEFAULT 0;
+  WHILE key_to_find < n DO
+    SET key_to_find = key_to_find + 1;
+  END WHILE;
+  SET @dynamic_value = (SELECT value FROM dynamic_source WHERE id = key_to_find);
+  SELECT @dynamic_value INTO seen;
+END//
+DELIMITER ;//
+SET @pl_double = NULL, @pl_original = NULL;
+--enable_query_log
+CALL set_session_values(40, @pl_total);
+SELECT @pl_double, @pl_original, @pl_total;
+CALL set_session_values(NULL, @pl_total);
+SELECT @pl_double, @pl_original, @pl_total;
+START TRANSACTION;
+CALL prepared_write(12, @pl_count);
+SELECT @pl_count, id FROM prepared_rows;
+ROLLBACK;
+SELECT COUNT(*) FROM prepared_rows;
+CALL dynamic_into(9, @seen);
+SELECT @dynamic_value, @seen;
+CALL dynamic_into(10, @seen);
+SELECT @dynamic_value, @seen;
+--disable_query_log
+DROP PROCEDURE set_session_values;
+DROP PROCEDURE prepared_write;
+DROP PROCEDURE dynamic_into;
+DROP TABLE prepared_rows;
+DROP TABLE dynamic_source;
+--enable_query_log

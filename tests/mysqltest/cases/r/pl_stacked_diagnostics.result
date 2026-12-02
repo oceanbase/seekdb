@@ -1,0 +1,26 @@
+CALL stacked_nested(@outer, @inner, @restored);
+SELECT @outer, @outer_count, @outer_state, @outer_text;
+@outer	@outer_count	@outer_state	@outer_text
+30090	1	45000	outer signal
+SELECT @inner, @inner_count, @inner_state, @inner_text;
+@inner	@inner_count	@inner_state	@inner_text
+30091	1	45001	inner signal
+SELECT @restored, @restored_state, @restored_text;
+@restored	@restored_state	@restored_text
+30090	45000	outer signal
+CALL stacked_warning();
+SELECT @warning_count, @warning_state, @warning_text;
+@warning_count	@warning_state	@warning_text
+2	01000	caught warning
+CALL stacked_overflow(9223372036854775807, @number_seen);
+SELECT @number_seen, @overflow_state, @overflow_text;
+@number_seen	@overflow_state	@overflow_text
+1690	22003	BIGINT value is out of range in ''(9223372036854775807 + 1)''
+CALL current_from_signal();
+SELECT @condition_count, @signal_number, @signal_message;
+@condition_count	@signal_number	@signal_message
+1	30092	current from signal
+CALL current_from_warning();
+SELECT @warning_count, @warning_number, @warning_message;
+@warning_count	@warning_number	@warning_message
+1	1642	current from warning

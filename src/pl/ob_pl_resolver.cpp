@@ -2184,6 +2184,12 @@ int ObPLResolver::resolve_case(const peg::Node *parse_tree, ObPLCaseStmt *stmt, 
         CK (OB_NOT_NULL(enum_set_meta));
         CK (OB_NOT_NULL(enum_set_meta->get_str_values()));
         OZ (pl_data_type.set_type_info(*enum_set_meta->get_str_values()));
+      } else {
+        const auto &result = case_expr->get_result_type();
+        ObDataType selector_type;
+        selector_type.set_meta_type(result.get_obj_meta());
+        selector_type.set_accuracy(result.get_accuracy());
+        pl_data_type.set_data_type(selector_type);
       }
       OZ (current_block_->get_namespace().add_symbol(
                                           ObString(""), // anonymous variable for holding case expr value
@@ -2686,6 +2692,9 @@ int ObPLResolver::resolve_sql(const peg::Node *parse_tree, ObPLSqlStmt *stmt, Ob
   int ret = OB_SUCCESS;
   CK(OB_NOT_NULL(stmt));
   OZ (resolve_static_sql(parse_tree, *stmt, *stmt, false/*not cursor*/, func));
+  if (OB_SUCC(ret) && stmt->get_stmt_type() == stmt::T_DIAGNOSTICS) {
+    stmt->set_uses_stacked_diagnostics(peg::diagnostics_stacked(peg::routine_sql_statement(*parse_tree)));
+  }
   return ret;
 }
 
@@ -4970,6 +4979,46 @@ int ObPLResolver::check_anonymous_array_compatible (const ObPLINS &ns,
   return ret;
 }
 
+namespace
+{
+int bind_user_variable_arithmetic(const peg::Node &query, ObIAllocator &allocator,
+                                  ObPlUserVariableArithmetic &binding)
+{
+  int ret = OB_SUCCESS;
+  if (query.kind() != peg::NodeKind::PlSubquery) {
+    return ret;
+  }
+  const auto projections = peg::query_projection(query);
+  if (projections.size() != 1) {
+    return ret;
+  }
+  const auto &expression = peg::projection_expression(projections[0]);
+  if (expression.kind() != peg::NodeKind::Binary) {
+    return ret;
+  }
+  const auto &left = peg::binary_left(expression);
+  const auto &right = peg::binary_right(expression);
+  const bool first = left.kind() == peg::NodeKind::GetUserVariable;
+  const auto &local = first ? right : left;
+  const auto &variable = first ? left : right;
+  if (local.kind() != peg::NodeKind::Column || variable.kind() != peg::NodeKind::GetUserVariable) {
+    return ret;
+  }
+  switch (peg::binary_operator(expression)) {
+    case peg::BinaryOperator::Add: binding.operation_ = T_OP_ADD; break;
+    case peg::BinaryOperator::Subtract: binding.operation_ = T_OP_MINUS; break;
+    case peg::BinaryOperator::Multiply: binding.operation_ = T_OP_MUL; break;
+    default: return ret;
+  }
+  const auto name = peg::variable_name(variable);
+  CK (name.size() <= INT32_MAX);
+  OZ (ob_write_string(allocator, ObString(static_cast<int32_t>(name.size()), name.data()), binding.variable_));
+  OX (ObCharset::casedn(CS_TYPE_UTF8MB4_GENERAL_CI, binding.variable_));
+  OX (binding.variable_first_ = first);
+  return ret;
+}
+}
+
 int ObPLResolver::transform_subquery_expr(const peg::Node *node,
                                           ObRawExpr *&expr,
                                           const ObPLDataType *expected_type,
@@ -5075,6 +5124,9 @@ int ObPLResolver::transform_subquery_expr(const peg::Node *node,
           }
         }
         OX (subquery_expr->set_subquery_result_type(result_type));
+        if (OB_SUCC(ret) && subquery_expr->get_param_count() == 1 && result_type.is_signed_integer()) {
+          OZ (bind_user_variable_arithmetic(*node, resolve_ctx_.allocator_, subquery_expr->user_variable_arithmetic()));
+        }
         OX (expr = subquery_expr);
       } else {
         ret = OB_ERR_UNEXPECTED;

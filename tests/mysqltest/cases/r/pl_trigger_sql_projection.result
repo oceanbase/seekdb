@@ -1,0 +1,18 @@
+START TRANSACTION;
+UPDATE trigger_base SET amount=amount+2;
+SELECT * FROM trigger_base ORDER BY id;
+id	amount	seen
+1	4	7
+2	13	10
+SELECT * FROM trigger_audit ORDER BY id;
+id	original	updated
+1	1	4
+2	10	13
+ROLLBACK;
+SELECT * FROM trigger_base ORDER BY id;
+id	amount	seen
+1	1	0
+2	10	0
+SELECT COUNT(*) FROM trigger_audit;
+COUNT(*)
+0

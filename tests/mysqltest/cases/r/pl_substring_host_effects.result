@@ -1,0 +1,32 @@
+CALL native_text_slice('a界😀z',X'00FF6566',2,2,@a,@b,@c);
+SELECT @a,HEX(@b),@c;
+@a	HEX(@b)	@c
+界😀	FF65	界😀z
+CALL native_text_slice('a界😀z',X'00FF6566',-3,2,@a,@b,@c);
+SELECT @a,HEX(@b),@c;
+@a	HEX(@b)	@c
+界😀	FF65	界😀z
+CALL native_text_slice('a界😀z',X'00FF6566',0,2,@a,@b,@c);
+SELECT LENGTH(@a),LENGTH(@b),LENGTH(@c);
+LENGTH(@a)	LENGTH(@b)	LENGTH(@c)
+0	0	0
+CALL native_text_slice('a界😀z',X'00FF6566',6,2,@a,@b,@c);
+SELECT LENGTH(@a),LENGTH(@b),LENGTH(@c);
+LENGTH(@a)	LENGTH(@b)	LENGTH(@c)
+0	0	0
+CALL native_text_slice('a界😀z',X'00FF6566',1,-2,@a,@b,@c);
+SELECT LENGTH(@a),LENGTH(@b),@c;
+LENGTH(@a)	LENGTH(@b)	@c
+0	0	a界😀z
+CALL native_text_slice('a界😀z',X'00FF6566',1,NULL,@a,@b,@c);
+SELECT @a,HEX(@b),@c;
+@a	HEX(@b)	@c
+NULL	NULL	a界😀z
+CALL native_text_slice(NULL,NULL,-1,1,@a,@b,@c);
+SELECT @a,HEX(@b),@c;
+@a	HEX(@b)	@c
+NULL	NULL	NULL
+CALL native_host_effects(0,@valid,@timestamp_present,@waited,@pinned);
+SELECT @valid,@timestamp_present,@waited,@pinned;
+@valid	@timestamp_present	@waited	@pinned
+1	1	0	1

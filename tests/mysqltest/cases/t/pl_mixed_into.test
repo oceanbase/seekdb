@@ -1,0 +1,48 @@
+--disable_query_log
+SET @saved_into_mode=@@sql_mode;
+SET sql_mode='STRICT_TRANS_TABLES';
+DELIMITER //;
+CREATE PROCEDURE session_into(IN seed INT, OUT first_value INT, OUT previous INT, OUT final_value INT, OUT code INT)
+BEGIN
+  DECLARE last_value TINYINT DEFAULT 4;
+  DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
+  BEGIN
+    GET STACKED DIAGNOSTICS CONDITION 1 code=MYSQL_ERRNO;
+    SET previous=first_value;
+  END;
+  SET first_value=1;
+  SET @middle=2;
+  SET code=0;
+  SELECT seed, 'a', seed+1, 128 INTO first_value,@middle,@third,last_value;
+  SET final_value=last_value;
+END//
+CREATE PROCEDURE only_session_into(IN seed INT)
+BEGIN
+  SELECT seed,CONCAT('x',seed),NULL INTO @first,@second,@third;
+END//
+CREATE PROCEDURE local_into(IN seed INT, OUT first_value INT, OUT previous INT, OUT final_value INT, OUT code INT)
+BEGIN
+  DECLARE last_value TINYINT DEFAULT 4;
+  DECLARE CONTINUE HANDLER FOR SQLEXCEPTION
+  BEGIN
+    GET STACKED DIAGNOSTICS CONDITION 1 code=MYSQL_ERRNO;
+    SET previous=first_value;
+  END;
+  SET first_value=1;
+  SET code=0;
+  SELECT seed, 128 INTO first_value,last_value;
+  SET final_value=last_value;
+END//
+DELIMITER ;//
+--enable_query_log
+CALL only_session_into(8);
+SELECT @first,@second,@third;
+CALL session_into(6,@first,@seen,@last,@err);
+SELECT @first,@seen,@middle,@third,@last,@err;
+CALL local_into(10,@first,@seen,@last,@err);
+SELECT @first,@seen,@last,@err;
+--disable_query_log
+DROP PROCEDURE session_into;
+DROP PROCEDURE only_session_into;
+DROP PROCEDURE local_into;
+SET sql_mode=@saved_into_mode;

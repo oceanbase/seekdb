@@ -241,6 +241,18 @@ protected:
 
 class ObPLSymbolTable;
 class ObPLFunctionAST;
+struct NativeRoutine;
+struct NativeSql;
+struct DiagnosticBindings;
+
+struct StackedDiagnostic
+{
+  int64_t error_code_;
+  common::ObString message_;
+  common::ObString sqlstate_;
+  uint32_t count_;
+};
+namespace runtime { struct Runtime; }
 
 class ObPLFunction : public ObPLFunctionBase, public ObPLExecutableUnit
 {
@@ -251,14 +263,15 @@ public:
     default_idxs_(allocator_),
     in_args_(),
     out_args_(),
-    ast_(NULL),
+    native_routine_(NULL),
     is_all_sql_stmt_(true),
     is_invoker_right_(false),
     function_name_(),
     has_parallel_affect_factor_(false) { }
-  virtual ~ObPLFunction() = default;
+  virtual ~ObPLFunction();
 
   inline const common::ObIArray<ObPLDataType> &get_variables() const { return variables_; }
+  bool needs_sql_expression_context() const;
   inline const common::ObIArray<int64_t> &get_default_idxs() const { return default_idxs_; }
   inline sql::ObSqlExpression* get_default_expr(int64_t param)
   {
@@ -273,10 +286,8 @@ public:
   inline const common::ObBitSet<common::OB_DEFAULT_BITSET_SIZE> &get_out_args() const { return out_args_; }
   inline void set_out_args(const common::ObBitSet<common::OB_DEFAULT_BITSET_SIZE> &out_idx) { out_args_ = out_idx; }
   inline int add_out_arg(int64_t i) { return out_args_.add_member(i); }
-  // Resolved AST retained for the tree-walking interpreter (non-owning: lives on
-  // this func's allocator / the test's scope).
-  inline ObPLFunctionAST *get_ast() const { return ast_; }
-  inline void set_ast(ObPLFunctionAST *ast) { ast_ = ast; }
+  int prepare_routine(ObPLFunctionAST &ast, const sql::ObSQLSessionInfo &session);
+  const NativeRoutine *get_native_routine() const { return native_routine_; }
 
   inline bool get_is_all_sql_stmt() const { return is_all_sql_stmt_; }
   inline void set_is_all_sql_stmt(bool is_all_sql_stmt) { is_all_sql_stmt_ = is_all_sql_stmt; }
@@ -329,7 +340,7 @@ private:
   common::ObFixedArray<int64_t, common::ObIAllocator> default_idxs_;
   common::ObBitSet<common::OB_DEFAULT_BITSET_SIZE> in_args_;
   common::ObBitSet<common::OB_DEFAULT_BITSET_SIZE> out_args_;
-  ObPLFunctionAST *ast_;  // retained resolved AST for the interpreter (non-owning)
+  NativeRoutine *native_routine_;
   bool is_all_sql_stmt_;
   bool is_invoker_right_;
 
@@ -342,30 +353,10 @@ private:
   DISALLOW_COPY_AND_ASSIGN(ObPLFunction);
 };
 
-struct ObPLExecRecursionCtx
-{
-public:
-  ObPLExecRecursionCtx() : init_(false), max_recursion_depth_(0), recursion_depth_map_() {}
-  ~ObPLExecRecursionCtx() {}
-  int init(sql::ObSQLSessionInfo &session_info);
-  int inc_and_check_depth(uint64_t package_id, uint64_t proc_id, bool is_function);
-  int dec_and_check_depth(uint64_t package_id, uint64_t proc_id);
-private:
-  static const int64_t RECURSION_ARRAY_SIZE = 4;
-  static const int64_t RECURSION_MAP_SIZE = 10;
-private:
-  bool init_;
-  int64_t max_recursion_depth_;
-  // To avoid hash map initialize cost, we store recursion depth in array
-  // if routines less than RECURSION_ARRAY_SIZE.
-  common::ObSEArray<std::pair<std::pair<uint64_t, uint64_t>, int64_t>, RECURSION_MAP_SIZE> recursion_depth_array_;
-  common::hash::ObHashMap<std::pair<uint64_t, uint64_t>, int64_t> recursion_depth_map_;
-};
-
 struct ObPLSqlCodeInfo
 {
 public:
-  ObPLSqlCodeInfo() : sqlcode_(OB_SUCCESS), sqlmsg_(), is_caught_error_(false) { sqlstate_[0] = '\0'; }
+  ObPLSqlCodeInfo() : sqlcode_(OB_SUCCESS), sqlmsg_() {}
   inline void set_sqlcode(int sqlcode, const ObString &sqlmsg = ObString(""))
   {
     sqlcode_ = sqlcode;
@@ -375,41 +366,14 @@ public:
   {
     sqlcode_ = OB_SUCCESS;
     sqlmsg_ = ObString("");
-    sqlstate_[0] = '\0';
-    is_caught_error_ = false;
-    stakced_warning_buff_.reset();
   }
-  inline void set_sqlmsg(const ObString &sqlmsg) { sqlmsg_ = sqlmsg; }
   inline int get_sqlcode() const { return sqlcode_; }
   inline const ObString& get_sqlmsg() const { return sqlmsg_; }
-  // The diagnostic-area sqlstate. Persisted here (alongside sqlcode_/sqlmsg_) because the TSI
-  // warning buffer's sqlstate is wiped during error propagation while errno+message survive,
-  // so a bare RESIGNAL / GET DIAGNOSTICS must still recover the originally raised sqlstate.
-  inline void set_sqlstate(const char *ss)
-  {
-    if (OB_NOT_NULL(ss)) { snprintf(sqlstate_, sizeof(sqlstate_), "%s", ss); }
-    else { sqlstate_[0] = '\0'; }
-  }
-  inline const char *get_sqlstate() const { return sqlstate_; }
-  // Severity of the condition the currently-running handler caught: true if it was an error
-  // (entered via the error-handler search), false if a warning (the raised-warning search). A
-  // bare RESIGNAL re-raises with the original severity -- a warning-class sqlstate (01000) on an
-  // error-severity condition (strict-mode 1265) must re-raise as an error, not downgrade.
-  inline void set_caught_error(bool v) { is_caught_error_ = v; }
-  inline bool is_caught_error() const { return is_caught_error_; }
-  inline common::ObIArray<ObWarningBuffer>& get_stack_warning_buf()
-  {
-    return stakced_warning_buff_;
-  }
 private:
   int sqlcode_;
   ObString sqlmsg_;
-  char sqlstate_[8];
-  bool is_caught_error_;
-  common::ObSEArray<ObWarningBuffer, 4> stakced_warning_buff_;
 };
 
-struct ObPLException;
 struct ObPLCtx
 {
 public:
@@ -551,7 +515,9 @@ public:
     inner_call_(inner_call),
     top_call_(top_call),
     need_reset_physical_plan_(false),
+    sql_expression_context_initialized_(false),
     top_context_(NULL),
+    parent_sql_state_(nullptr),
     loc_(loc),
     is_called_from_sql_(is_called_from_sql),
     pure_sql_exec_time_(0),
@@ -579,7 +545,9 @@ public:
   ObPLFunction &get_function() { return func_; }
   int get_var(int64_t var_idx, ObObjParam& result);
   int set_var(int64_t var_idx, const ObObjParam& value);
+  const StackedDiagnostic *stacked_diagnostic() const;
   ObPLExecCtx& get_exec_ctx() { return ctx_; }
+  ObPLExecState *get_parent_sql_state() const { return parent_sql_state_; }
 
   inline bool is_top_call() const { return top_call_; }
   inline uint64_t get_loc() const { return loc_; }
@@ -611,7 +579,7 @@ public:
   void add_plsql_exec_time(int64_t plsql_exec_time) { pure_plsql_exec_time_ = plsql_exec_time; }
   int64_t get_plsql_exec_time() { return pure_plsql_exec_time_; }
   void add_sub_plsql_exec_time(int64_t sub_plsql_exec_time) { pure_sub_plsql_exec_time_ += sub_plsql_exec_time; }
-  int64_t get_sub_plsql_exec_time() { return pure_sub_plsql_exec_time_; }
+  int64_t get_sub_plsql_exec_time() const { return pure_sub_plsql_exec_time_; }
   void reset_sub_plsql_exec_time() { pure_sub_plsql_exec_time_ = 0; }
 
   bool need_free_arg(int64_t i)
@@ -630,6 +598,14 @@ public:
                K_(pure_plsql_exec_time),
                K_(pure_sub_plsql_exec_time));
 private:
+  ObObjParam *variable_slot(int64_t index);
+  common::ObIAllocator *variable_allocator();
+  int execute_native_sql(const NativeSql &sql, const ParamStore &bindings,
+                         common::ObIAllocator &request_allocator, ParamStore &outputs,
+                         const StackedDiagnostic *stacked);
+  int init_parameter_slots(int64_t count, int64_t input_count);
+  int init_sql_expression_context();
+
   ObPLFunction &func_;
   sql::ObPhysicalPlanCtx phy_plan_ctx_; //The runtime param values are stored here, corresponding one-to-one with variables_ in ObPLFunction, default values need to be set during initialization
   sql::ObEvalCtx eval_ctx_;
@@ -641,8 +617,11 @@ private:
   ExecCtxBak exec_ctx_bak_;
   ExecCtxBak self_exec_ctx_bak_;
   bool need_reset_physical_plan_;
+  bool sql_expression_context_initialized_;
+  DiagnosticBindings *diagnostic_bindings_ = nullptr;
 
   ObPLContext *top_context_;
+  ObPLExecState *parent_sql_state_;
   uint64_t loc_; // combine of line and column number
   bool is_called_from_sql_;
   int64_t pure_sql_exec_time_;
@@ -661,7 +640,11 @@ public:
   virtual ~ObPLContext() { reset(); }
   void reset()
   {
+    if (native_runtime_ != nullptr) {
+      reset_native_runtime();
+    }
     inc_recursion_depth_ = false;
+    max_recursion_depth_ = 0;
     reset_autocommit_ = false;
     has_stash_savepoint_ = false;
     has_implicit_savepoint_ = false;
@@ -671,7 +654,7 @@ public:
     database_id_ = OB_INVALID_ID;
     need_reset_default_database_ = false;
     session_info_ = NULL;
-    exec_stack_.reset();
+    current_sql_state_ = nullptr;
     need_reset_role_id_array_ = false;
     old_role_id_array_.reset();
     old_priv_user_id_ = OB_INVALID_ID;
@@ -707,6 +690,7 @@ public:
   inline void set_has_implicit_savepoint(bool v) { has_implicit_savepoint_ = v; }
 
   bool is_top_stack() { return is_top_stack_; }
+  runtime::Runtime &native_runtime();
 
   inline bool is_exception_handler_illegal() const { return exception_handler_illegal_; }
   inline void set_exception_handler_illegal() { exception_handler_illegal_ = true; }
@@ -739,7 +723,7 @@ public:
                                     int64_t var_idx,
                                     const ObObjParam &value);
   int inc_and_check_depth(int64_t package_id, int64_t routine_id, bool is_function);
-  void dec_and_check_depth(int64_t package_id, int64_t routine_id, int &ret, bool inner_call);
+  void dec_and_check_depth(int64_t package_id, int64_t routine_id, int &ret);
 
   int set_exec_env(ObPLFunction &routine);
   int set_default_database(ObPLFunction &routine, share::schema::ObSchemaGetterGuard &guard);
@@ -749,12 +733,8 @@ public:
   int set_role_id_array(ObPLFunction &routine, share::schema::ObSchemaGetterGuard &guard);
   void reset_role_id_array(int &ret);
 
-  ObIArray<ObPLExecState *> &get_exec_stack() { return exec_stack_; }
-
-  ObPLExecState *get_current_state()
-  {
-    return exec_stack_.empty() ? NULL : exec_stack_.at(exec_stack_.count() - 1);
-  }
+  ObPLExecState *get_current_state() const { return current_sql_state_; }
+  void set_current_state(ObPLExecState *state) { current_sql_state_ = state; }
   ObPLFunction *get_current_routine()
   {
     return NULL == get_current_state() ? NULL : &get_current_state()->get_function();
@@ -784,6 +764,7 @@ public:
 
 private:
   ObPLContext* get_stack_pl_ctx();
+  void reset_native_runtime();
   void set_parent_stack_ctx(pl::ObPLContext *parent_stack_ctx)
   {
     parent_stack_ctx_ = parent_stack_ctx;
@@ -793,7 +774,8 @@ private:
 private:
   ObPLCursorInfo cursor_info_;
   ObPLSqlCodeInfo sqlcode_info_;
-  ObPLExecRecursionCtx recursion_ctx_;
+  int64_t max_recursion_depth_;
+  runtime::Runtime *native_runtime_ = nullptr;
   bool inc_recursion_depth_;
   bool reset_autocommit_;
   bool has_stash_savepoint_;
@@ -822,7 +804,7 @@ private:
 
   common::ObString cur_query_;
 
-  common::ObSEArray<ObPLExecState*, 4> exec_stack_;
+  ObPLExecState *current_sql_state_;
   ObPLContext *parent_stack_ctx_;
   ObPLContext *top_stack_ctx_;
   sql::ObExecContext *my_exec_ctx_; //my exec context

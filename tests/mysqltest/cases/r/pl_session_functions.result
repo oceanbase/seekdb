@@ -1,0 +1,8 @@
+CALL session_counters(30, @changed, @id);
+SELECT @changed, @id;
+@changed	@id
+2	1
+SELECT * FROM session_rows ORDER BY id;
+id	val
+1	30
+2	31

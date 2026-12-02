@@ -1,0 +1,12 @@
+CALL warning_loops(@n, @cw, @cr);
+SELECT @n, @cw, @cr;
+@n	@cw	@cr
+3	3	3
+CALL warning_case(2, @selected, @caught);
+SELECT @selected, @caught;
+@selected	@caught
+10	10
+CALL warning_case(3, @selected, @caught);
+SELECT @selected, @caught;
+@selected	@caught
+20	20
