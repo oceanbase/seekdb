@@ -722,6 +722,7 @@ mod ffi {
         insert: *const Node,
         view_mode: SqlMode,
         view_stack: StackBounds,
+        creating_view: TableRequest<'a>,
     }
 
     struct ValuesTargetColumn<'a> {
@@ -1650,6 +1651,9 @@ unsafe fn bind_statement(
             mysql_dates: modes.mysql_dates,
             temporal_converter: Some(&temporal_converter),
             view_definitions: view_definitions.as_ref(),
+            creating_view: (!input.creating_view.name.is_empty()).then_some(TableName {
+                database: input.creating_view.database, name: input.creating_view.name,
+            }),
             infer_decimal_integer: modes.infer_decimal_integer,
             min_integer_precision: modes.min_integer_precision,
             no_unsigned_subtraction: modes.no_unsigned_subtraction,

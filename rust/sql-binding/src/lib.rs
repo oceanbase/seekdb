@@ -116,6 +116,8 @@ pub struct QueryContext<'a> {
     pub allow_found_rows: bool,
     /// The query is defining a view and uses view expression rules.
     pub view_definition: bool,
+    /// The resolved target of the enclosing CREATE VIEW, including during stored view expansion.
+    pub creating_view: Option<TableName<'a>>,
     pub values_target: &'a [ValuesTargetColumn<'a>],
     pub connection_collation: u16,
     pub cast_default_collation: u16,
@@ -144,6 +146,7 @@ impl Default for QueryContext<'_> {
             allow_into: true,
             allow_found_rows: true,
             view_definition: false,
+            creating_view: None,
             values_target: &[],
             connection_collation: 45,
             cast_default_collation: 45,

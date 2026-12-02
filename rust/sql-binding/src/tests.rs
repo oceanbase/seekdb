@@ -474,6 +474,13 @@ fn stored_views_bind_in_their_own_scope_and_reject_cycles() {
     }
     assert!(bound.projection.iter().all(|output| output.expression.scalar_type().unwrap().nullable));
 
+    let creating_view = Some(TableName { database: b"db", name: b"v" });
+    assert!(matches!(bind_query(parsed.root(), sql, QueryContext { creating_view, ..context }, &ViewCatalog),
+        Err(BindError::RecursiveView { database, name }) if database == b"db" && name == b"v"));
+    let creating_view = Some(TableName { database: b"other", name: b"v" });
+    assert!(bind_query(parsed.root(), sql, QueryContext { creating_view, ..context }, &ViewCatalog)
+        .ok().flatten().is_some());
+
     let sql = b"SELECT id FROM db.v_cycle";
     let parsed = parse_query(sql);
     assert!(matches!(bind_query(parsed.root(), sql, context, &ViewCatalog),

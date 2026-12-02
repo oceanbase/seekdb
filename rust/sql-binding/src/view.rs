@@ -125,6 +125,11 @@ pub(crate) fn bind_view<'sql, C: BindingCatalog>(
     let Some(definitions) = frame.view.definitions else {
         return Ok(None);
     };
+    if context.creating_view.is_some_and(|target| {
+        target.database == source.database && target.name == source.name
+    }) {
+        return Err(BindError::RecursiveView { database: source.database, name: source.name });
+    }
     let name = source.alias.unwrap_or(&source.name);
     check_table_alias(scope, &source.database, name, context)?;
     let mut ancestor = frame.view.ancestor;
