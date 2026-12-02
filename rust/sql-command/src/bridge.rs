@@ -1702,16 +1702,26 @@ mod ffi {
         ListShape,
     }
 
-    enum PartitionValueKey {
+    enum PartitionColumnType {
         Missing,
         Signed,
         Unsigned,
+        Year,
+        Bit,
         String,
+        HexString,
         DateTime,
+        DateOrTime,
+        Timestamp,
         Approximate,
         Number,
-        FlexibleDecimal,
-        Unsupported,
+        UnsignedNumber,
+        Decimal,
+        MediumText,
+        Text,
+        Json,
+        Collection,
+        Other,
     }
 
     enum PartitionValueClass {
@@ -1726,7 +1736,7 @@ mod ffi {
     }
 
     struct PartitionValueTypeFacts {
-        key: PartitionValueKey,
+        key: PartitionColumnType,
         value_class: PartitionValueClass,
         calendar_or_time: bool,
         same_type: bool,
@@ -3778,6 +3788,8 @@ mod ffi {
         fn preflight_partition_names(elements: &[BoundPartitionElement<'_>], limit: usize) -> PartitionNameResult;
         unsafe fn bind_partition_values<'a>(element: &BoundPartitionElement<'a>, key_count: usize) -> PartitionValuePlan<'a>;
         fn bind_partition_value_type(family: PartitionFamily, facts: PartitionValueTypeFacts) -> PartitionValueTypeAction;
+        fn partition_column_type_allowed(family: PartitionFamily, column: PartitionColumnType, logical_string: bool) -> bool;
+        fn partition_type_requires_range_columns(column: PartitionColumnType) -> bool;
         fn apply_partition_name_policy(
             ctx: Pin<&mut PartitionNameAdapter>, pass: PartitionNamePass, options: &PartitionNameOptions,
         ) -> PartitionNameResult;
@@ -8333,36 +8345,71 @@ fn bind_partition_values<'a>(element: &ffi::BoundPartitionElement<'a>, key_count
     }
 }
 
-fn bind_partition_value_type(
-    family: ffi::PartitionFamily,
-    facts: ffi::PartitionValueTypeFacts,
-) -> ffi::PartitionValueTypeAction {
-    use crate::partition_values::{
-        value_type_action, Family, KeyType, TypeAction, ValueClass, ValueType,
-    };
-    use ffi::{
-        PartitionFamily as Method, PartitionValueClass as Class, PartitionValueKey as Key,
-        PartitionValueTypeAction as Action,
-    };
+fn partition_family(family: ffi::PartitionFamily) -> crate::partition_values::Family {
+    use crate::partition_values::Family;
+    use ffi::PartitionFamily as Method;
 
-    let family = match family {
+    match family {
+        Method::Hash => Family::Hash,
+        Method::Key => Family::Key,
         Method::Range => Family::Range,
         Method::List => Family::List,
         Method::RangeColumns => Family::RangeColumns,
         Method::ListColumns => Family::ListColumns,
         _ => Family::Other,
-    };
-    let key = match facts.key {
-        Key::Missing => None,
-        Key::Signed => Some(KeyType::Signed),
-        Key::Unsigned => Some(KeyType::Unsigned),
-        Key::String => Some(KeyType::String),
-        Key::DateTime => Some(KeyType::DateTime),
-        Key::Approximate => Some(KeyType::Approximate),
-        Key::Number => Some(KeyType::Number),
-        Key::FlexibleDecimal => Some(KeyType::FlexibleDecimal),
-        _ => Some(KeyType::Unsupported),
-    };
+    }
+}
+
+fn partition_column_type(
+    column: ffi::PartitionColumnType,
+) -> Option<crate::partition_values::ColumnType> {
+    use crate::partition_values::ColumnType;
+    use ffi::PartitionColumnType as Wire;
+
+    Some(match column {
+        Wire::Missing => return None,
+        Wire::Signed => ColumnType::Signed,
+        Wire::Unsigned => ColumnType::Unsigned,
+        Wire::Year => ColumnType::Year,
+        Wire::Bit => ColumnType::Bit,
+        Wire::String => ColumnType::String,
+        Wire::HexString => ColumnType::HexString,
+        Wire::DateTime => ColumnType::DateTime,
+        Wire::DateOrTime => ColumnType::DateOrTime,
+        Wire::Timestamp => ColumnType::Timestamp,
+        Wire::Approximate => ColumnType::Approximate,
+        Wire::Number => ColumnType::Number,
+        Wire::UnsignedNumber => ColumnType::UnsignedNumber,
+        Wire::Decimal => ColumnType::Decimal,
+        Wire::MediumText => ColumnType::MediumText,
+        Wire::Text => ColumnType::Text,
+        Wire::Json => ColumnType::Json,
+        Wire::Collection => ColumnType::Collection,
+        _ => ColumnType::Other,
+    })
+}
+
+fn partition_column_type_allowed(
+    family: ffi::PartitionFamily,
+    column: ffi::PartitionColumnType,
+    logical_string: bool,
+) -> bool {
+    partition_column_type(column)
+        .is_some_and(|column| column.allowed_as_key(partition_family(family), logical_string))
+}
+
+fn partition_type_requires_range_columns(column: ffi::PartitionColumnType) -> bool {
+    partition_column_type(column)
+        .is_some_and(crate::partition_values::ColumnType::requires_range_columns)
+}
+
+fn bind_partition_value_type(
+    family: ffi::PartitionFamily,
+    facts: ffi::PartitionValueTypeFacts,
+) -> ffi::PartitionValueTypeAction {
+    use crate::partition_values::{value_type_action, TypeAction, ValueClass, ValueType};
+    use ffi::{PartitionValueClass as Class, PartitionValueTypeAction as Action};
+
     let value = ValueType {
         class: match facts.value_class {
             Class::Signed => ValueClass::Signed,
@@ -8378,7 +8425,11 @@ fn bind_partition_value_type(
         same_type: facts.same_type,
         constant: facts.constant,
     };
-    match value_type_action(family, key, value) {
+    match value_type_action(
+        partition_family(family),
+        partition_column_type(facts.key),
+        value,
+    ) {
         TypeAction::Accept => Action::Accept,
         TypeAction::CastUnsigned => Action::CastUnsigned,
         TypeAction::IntegerRequired => Action::IntegerRequired,

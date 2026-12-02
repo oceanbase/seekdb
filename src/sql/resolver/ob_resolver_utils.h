@@ -525,10 +525,6 @@ public:
                                             ObSQLSessionInfo &session_info,
                                             const share::schema::ObPartitionFuncType part_func_type,
                                             const share::schema::ObTableSchema &tbl_schema);
-  static bool is_valid_partition_column_type(const common::ObObjType type,
-                                             const share::schema::ObPartitionFuncType part_type,
-                                             const bool is_check_value,
-                                             const bool is_string_lob = false);
   static bool is_partition_range_column_type(const common::ObObjType type);
   static bool is_restore_user(ObSQLSessionInfo &session_info);
   static int resolve_udf_name(const common::ObString &name,

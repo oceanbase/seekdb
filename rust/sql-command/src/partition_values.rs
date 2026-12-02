@@ -16,6 +16,8 @@ use sql_parser::{Node, NodeKind};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Family {
+    Hash,
+    Key,
     Range,
     List,
     RangeColumns,
@@ -24,15 +26,66 @@ pub(crate) enum Family {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum KeyType {
+pub(crate) enum ColumnType {
     Signed,
     Unsigned,
+    Year,
+    Bit,
     String,
+    HexString,
     DateTime,
+    DateOrTime,
+    Timestamp,
     Approximate,
     Number,
-    FlexibleDecimal,
-    Unsupported,
+    UnsignedNumber,
+    Decimal,
+    MediumText,
+    Text,
+    Json,
+    Collection,
+    Other,
+}
+
+impl ColumnType {
+    pub(crate) fn requires_range_columns(self) -> bool {
+        use ColumnType::*;
+        matches!(
+            self,
+            String
+                | HexString
+                | DateTime
+                | DateOrTime
+                | Timestamp
+                | Approximate
+                | Number
+                | UnsignedNumber
+                | Decimal
+        )
+    }
+
+    pub(crate) fn allowed_as_key(self, family: Family, logical_string: bool) -> bool {
+        use ColumnType::*;
+        match family {
+            Family::Key => logical_string || !matches!(self, MediumText | Text | Json | Collection),
+            Family::Hash | Family::Range | Family::List => {
+                matches!(self, Signed | Unsigned | Year | Bit)
+            }
+            Family::RangeColumns => {
+                logical_string
+                    || matches!(self, Signed | Unsigned | Year)
+                    || self.requires_range_columns()
+            }
+            Family::ListColumns => {
+                logical_string
+                    || matches!(
+                        self,
+                        Signed | Unsigned | Year | String | HexString | DateTime | DateOrTime
+                    )
+            }
+            Family::Other => false,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -66,9 +119,10 @@ pub(crate) enum TypeAction {
 
 pub(crate) fn value_type_action(
     family: Family,
-    key: Option<KeyType>,
+    key: Option<ColumnType>,
     value: ValueType,
 ) -> TypeAction {
+    use ColumnType as Column;
     use TypeAction::*;
     use ValueClass as Class;
 
@@ -82,20 +136,30 @@ pub(crate) fn value_type_action(
                 IntegerRequired
             };
         }
-        Family::Other => return Unexpected,
+        Family::Hash | Family::Key | Family::Other => return Unexpected,
         Family::RangeColumns | Family::ListColumns => (),
     }
     let Some(key) = key else {
         return Unexpected;
     };
     let expected = match key {
-        KeyType::Unsupported => return UnsupportedKey,
-        KeyType::Signed => Class::Signed,
-        KeyType::Unsigned => Class::Unsigned,
-        KeyType::Number | KeyType::FlexibleDecimal if family == Family::RangeColumns => {
+        Column::Signed | Column::Year => Class::Signed,
+        Column::Unsigned => Class::Unsigned,
+        Column::Number | Column::UnsignedNumber | Column::Decimal
+            if family == Family::RangeColumns =>
+        {
             Class::Decimal
         }
-        _ => Class::String,
+        Column::String
+        | Column::DateOrTime
+        | Column::DateTime
+        | Column::Timestamp
+        | Column::Approximate
+        | Column::Number
+        | Column::UnsignedNumber
+        | Column::Decimal
+        | Column::MediumText => Class::String,
+        _ => return UnsupportedKey,
     };
     if value.class == expected || (family == Family::ListColumns && value.class == Class::Null) {
         return Accept;
@@ -107,7 +171,7 @@ pub(crate) fn value_type_action(
         return CastUnsigned;
     }
     let compatible = match key {
-        KeyType::Approximate | KeyType::FlexibleDecimal => matches!(
+        Column::Approximate | Column::UnsignedNumber | Column::Decimal => matches!(
             value.class,
             Class::Signed
                 | Class::Unsigned
@@ -116,7 +180,7 @@ pub(crate) fn value_type_action(
                 | Class::Decimal
                 | Class::String
         ),
-        KeyType::DateTime => value.same_type || value.calendar_or_time,
+        Column::DateTime | Column::Timestamp => value.same_type || value.calendar_or_time,
         _ => value.same_type,
     };
     if compatible {
@@ -244,6 +308,16 @@ mod tests {
     use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
 
     #[test]
+    fn range_key_rewrite_requires_columns_for_nonintegral_range_types() {
+        assert!(ColumnType::Timestamp.requires_range_columns());
+        assert!(ColumnType::HexString.requires_range_columns());
+        assert!(ColumnType::Decimal.requires_range_columns());
+        assert!(!ColumnType::Signed.requires_range_columns());
+        assert!(!ColumnType::Year.requires_range_columns());
+        assert!(!ColumnType::MediumText.requires_range_columns());
+    }
+
+    #[test]
     fn casts_unsigned_partition_limits_only_for_supported_constant_classes() {
         let signed = ValueType {
             class: ValueClass::Signed,
@@ -251,7 +325,7 @@ mod tests {
             same_type: false,
             constant: false,
         };
-        let key = Some(KeyType::Unsigned);
+        let key = Some(ColumnType::Unsigned);
         assert_eq!(
             value_type_action(
                 Family::RangeColumns,

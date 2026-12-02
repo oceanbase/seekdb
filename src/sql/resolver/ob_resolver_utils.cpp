@@ -19,6 +19,7 @@
 #include "lib/file/path_operations.h"
 #include "rust/config.h"
 #include <inttypes.h>
+#include <optional>
 #include "rust/sql_parser.h"
 #include "rust/sql_command.h"
 #include "sql/syntax.h"
@@ -33,7 +34,6 @@
 #include "sql/resolver/expr/literal_decode_options.h"
 #include "sql/plan_cache/literal_token.h"
 #include "sql/code_generator/ob_column_index_provider.h"
-#include "query/resolver/ob_partition_type_policy.h"
 #include "sql/resolver/cmd/ob_load_data_stmt.h"
 #include "lib/utility/utility.h"
 #include "sql/resolver/expr/ob_raw_expr_resolver_impl.h"
@@ -2337,99 +2337,45 @@ int ObResolverUtils::name_case_cmp(const ObSQLSessionInfo *session_info,
 }
 
 
-bool ObResolverUtils::is_partition_range_column_type(const ObObjType type)
-{
-  return query::ObPartitionTypePolicy::requires_range_columns(type);
-}
-
-bool ObResolverUtils::is_valid_partition_column_type(const ObObjType type,
-                                                     const ObPartitionFuncType part_type,
-                                                     const bool is_check_value,
-                                                     const bool is_string_lob)
-{
-  int bret = false;
-  if (is_key_part(part_type)) {
-    if (!ob_is_text_tc(type) && !ob_is_json_tc(type) && !ob_is_collection_sql_type(type)) {
-      bret = true;
-    } else if (is_string_lob) {
-      bret = true;
-    }
-  } else if (PARTITION_FUNC_TYPE_HASH == part_type ||
-      PARTITION_FUNC_TYPE_RANGE == part_type ||
-      PARTITION_FUNC_TYPE_LIST == part_type) {
-    // Check the type of the column in partition by hash(c1)
-    // Check the type of the column in partition by range(c1)
-    LOG_DEBUG("check partition column type", K(part_type), K(type), K(lbt()));
-    if (ob_is_integer_type(type) || ObYearType == type || ObBitType == type) {
-      bret = true;
-    }
-  } else if (PARTITION_FUNC_TYPE_RANGE_COLUMNS == part_type || PARTITION_FUNC_TYPE_LIST_COLUMNS == part_type) {
-    /**
-      * All integer types: TINYINT, SMALLINT, MEDIUMINT, INT (INTEGER), and BIGINT. (This is the same as with partitioning by RANGE and LIST.)
-      * Other numeric data types (such as DECIMAL or FLOAT) are not supported as partitioning columns.
-      * DATE and DATETIME.
-      * timestamp is not supported as partitioning columns.
-      * The following Text types: TEXT, BLOB and LONGTEXT columns are not supported as partitioning columns, except STRING.
-      */
-    //https://dev.mysql.com/doc/refman/5.7/en/partitioning-columns.html
-    ObObjTypeClass type_class = ob_obj_type_class(type);
-    if (is_string_lob) {
-      bret = true;
-    } else if (ObIntTC == type_class || ObUIntTC == type_class ||
-      (ObDateTimeTC == type_class && ObTimestampType != type) || ObDateTC == type_class ||
-      ObStringTC == type_class || ObYearTC == type_class || ObTimeTC == type_class ||
-      ObMySQLDateTimeTC == type_class || ObMySQLDateTC == type_class) {
-      bret = true;
-    } else if (PARTITION_FUNC_TYPE_RANGE_COLUMNS == part_type &&
-                is_partition_range_column_type(type)) {
-      bret = true;
-    }
-  }
-  return bret;
-}
-
 namespace
 {
-command::PartitionValueKey partition_value_key(ObObjType type)
+std::optional<command::PartitionFamily> partition_family(ObPartitionFuncType type)
 {
-  using Key = command::PartitionValueKey;
+  using Family = command::PartitionFamily;
   switch (type) {
-    case ObTinyIntType:
-    case ObSmallIntType:
-    case ObMediumIntType:
-    case ObInt32Type:
-    case ObIntType:
-    case ObYearType:
-      return Key::Signed;
-    case ObUTinyIntType:
-    case ObUSmallIntType:
-    case ObUMediumIntType:
-    case ObUInt32Type:
-    case ObUInt64Type:
-      return Key::Unsigned;
-    case ObDateTimeType:
-    case ObMySQLDateTimeType:
-    case ObTimestampType:
-      return Key::DateTime;
-    case ObDateType:
-    case ObMySQLDateType:
-    case ObTimeType:
-    case ObVarcharType:
-    case ObCharType:
-    case ObMediumTextType:
-      return Key::String;
-    case ObFloatType:
-    case ObDoubleType:
-    case ObUFloatType:
-    case ObUDoubleType:
-      return Key::Approximate;
-    case ObNumberType:
-      return Key::Number;
-    case ObUNumberType:
-    case ObDecimalIntType:
-      return Key::FlexibleDecimal;
-    default:
-      return Key::Unsupported;
+    case PARTITION_FUNC_TYPE_HASH: return Family::Hash;
+    case PARTITION_FUNC_TYPE_KEY:
+    case PARTITION_FUNC_TYPE_KEY_IMPLICIT: return Family::Key;
+    case PARTITION_FUNC_TYPE_RANGE: return Family::Range;
+    case PARTITION_FUNC_TYPE_LIST: return Family::List;
+    case PARTITION_FUNC_TYPE_RANGE_COLUMNS: return Family::RangeColumns;
+    case PARTITION_FUNC_TYPE_LIST_COLUMNS: return Family::ListColumns;
+    default: return std::nullopt;
+  }
+}
+
+command::PartitionColumnType partition_column_type(ObObjType type)
+{
+  using Column = command::PartitionColumnType;
+  switch (ob_obj_type_class(type)) {
+    case ObIntTC: return Column::Signed;
+    case ObUIntTC: return Column::Unsigned;
+    case ObYearTC: return Column::Year;
+    case ObBitTC: return Column::Bit;
+    case ObStringTC: return type == ObHexStringType ? Column::HexString : Column::String;
+    case ObDateTimeTC: return type == ObTimestampType ? Column::Timestamp : Column::DateTime;
+    case ObMySQLDateTimeTC: return Column::DateTime;
+    case ObDateTC:
+    case ObMySQLDateTC:
+    case ObTimeTC: return Column::DateOrTime;
+    case ObFloatTC:
+    case ObDoubleTC: return Column::Approximate;
+    case ObNumberTC: return type == ObUNumberType ? Column::UnsignedNumber : Column::Number;
+    case ObDecimalIntTC: return Column::Decimal;
+    case ObTextTC: return type == ObMediumTextType ? Column::MediumText : Column::Text;
+    case ObJsonTC: return Column::Json;
+    case ObCollectionSQLTC: return Column::Collection;
+    default: return Column::Other;
   }
 }
 
@@ -2452,23 +2398,18 @@ command::PartitionValueClass partition_value_class(ObObjTypeClass type)
 int validate_partition_scalar(ObPartitionFuncType method, const ObRawExprResType *column,
     const ObString &column_name, const ObString &partition_name, const ObObjMeta &value, ObObj *constant)
 {
-  using Family = command::PartitionFamily;
   using Action = command::PartitionValueTypeAction;
-  Family family;
-  switch (method) {
-    case PARTITION_FUNC_TYPE_RANGE: family = Family::Range; break;
-    case PARTITION_FUNC_TYPE_LIST: family = Family::List; break;
-    case PARTITION_FUNC_TYPE_RANGE_COLUMNS: family = Family::RangeColumns; break;
-    case PARTITION_FUNC_TYPE_LIST_COLUMNS: family = Family::ListColumns; break;
-    default: return OB_ERR_UNEXPECTED;
+  const auto family = partition_family(method);
+  if (!family) {
+    return OB_ERR_UNEXPECTED;
   }
   const auto type = value.get_type();
   const command::PartitionValueTypeFacts facts{
-      column == nullptr ? command::PartitionValueKey::Missing : partition_value_key(column->get_type()),
+      column == nullptr ? command::PartitionColumnType::Missing : partition_column_type(column->get_type()),
       partition_value_class(value.get_type_class()),
       ob_is_datetime_or_mysql_datetime(type) || ob_is_date_or_mysql_date(type) || type == ObTimeType,
       column != nullptr && type == column->get_type(), constant != nullptr};
-  switch (command::bind_partition_value_type(family, facts)) {
+  switch (command::bind_partition_value_type(*family, facts)) {
     case Action::Accept:
       return OB_SUCCESS;
     case Action::CastUnsigned: {
@@ -2493,6 +2434,11 @@ int validate_partition_scalar(ObPartitionFuncType method, const ObRawExprResType
   return OB_ERR_UNEXPECTED;
 }
 } // namespace
+
+bool ObResolverUtils::is_partition_range_column_type(const ObObjType type)
+{
+  return command::partition_type_requires_range_columns(partition_column_type(type));
+}
 
 bool ObResolverUtils::is_expr_can_be_used_in_table_function(const ObRawExpr &expr)
 {
@@ -2526,10 +2472,12 @@ int ObResolverUtils::check_column_valid_for_partition(const ObRawExpr &part_expr
   int ret = OB_SUCCESS;
   if (part_expr.is_column_ref_expr()) {
     const ObColumnRefRawExpr &column_ref = static_cast<const ObColumnRefRawExpr&>(part_expr);
-    const ObColumnSchemaV2 *col_schema = NULL;
+    const auto family = partition_family(part_func_type);
+    const ObColumnSchemaV2 *col_schema = nullptr;
     if (OB_ISNULL(col_schema = tbl_schema.get_column_schema(column_ref.get_column_id()))) {
       ret = OB_ERR_UNEXPECTED;
-    } else if (!is_valid_partition_column_type(column_ref.get_data_type(), part_func_type, false, col_schema->is_string_lob())) {
+    } else if (!family || !command::partition_column_type_allowed(
+                   *family, partition_column_type(column_ref.get_data_type()), col_schema->is_string_lob())) {
       ret = OB_ERR_FIELD_TYPE_NOT_ALLOWED_AS_PARTITION_FIELD;
       LOG_USER_ERROR(OB_ERR_FIELD_TYPE_NOT_ALLOWED_AS_PARTITION_FIELD,
                      column_ref.get_column_name().length(),
