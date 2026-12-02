@@ -3417,7 +3417,7 @@ int ObSelectResolver::try_bind_query(const peg::Node &parse_tree, bool &handled,
         : binding::TableRequest{};
     const bool allow_views = (!params_.is_from_create_view_ || !creating_view.name.empty()) && !params_.is_in_view_
         && !session_info_->is_table_name_hidden();
-    binding::CatalogReader catalog(params_, schemas, false, allow_views);
+    binding::CatalogReader catalog(params_, schemas, true, allow_views);
     binding::StatementBinding result;
     ObSEArray<binding::ValuesTargetColumn, 4> values_target;
     const auto operation = peg::query_set_operator(parse_tree);
