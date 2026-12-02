@@ -176,6 +176,8 @@ mod ffi {
         Max,
         Case,
         ArgumentCase,
+        CastSigned,
+        CastUnsigned,
     }
 
     enum CatalogScalar {
@@ -1889,6 +1891,14 @@ impl EncodedExpressions {
                     case.otherwise,
                     case.arms.into_iter().flatten().collect(),
                 );
+                return self.push_operation(binding);
+            }
+            Expression::IntegerCast { value, target, .. } => {
+                let kind = match target {
+                    Signed(_) => ffi::OperationKind::CastSigned,
+                    Unsigned(_) => ffi::OperationKind::CastUnsigned,
+                };
+                let binding = self.operation(kind, *value, Expression::Null, Vec::new());
                 return self.push_operation(binding);
             }
             Expression::Aggregate(aggregate) => {

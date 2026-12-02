@@ -441,6 +441,28 @@ pub(crate) fn cast_ignore(cast: &Node) -> bool {
 pub(crate) fn cast_array(cast: &Node) -> bool {
     cast.value & 2 != 0
 }
+
+impl Node {
+    pub fn integer_cast(&self) -> Option<(&Node, sql_types::IntegerType)> {
+        use sql_types::{IntegerType, IntegerWidth::Bits64};
+
+        let node = self.unparenthesized();
+        if node.kind != Kind::Cast || cast_ignore(node) || cast_array(node) {
+            return None;
+        }
+        let target = cast_target(node);
+        if target.kind != Kind::CastType {
+            return None;
+        }
+        let integer = match type_syntax(target).name {
+            TypeName::Signed => IntegerType::Signed(Bits64),
+            TypeName::Unsigned => IntegerType::Unsigned(Bits64),
+            _ => return None,
+        };
+        Some((cast_argument(node), integer))
+    }
+}
+
 pub(crate) fn collation_argument(expression: &Node) -> &Node {
     &call_arguments(expression)[0]
 }

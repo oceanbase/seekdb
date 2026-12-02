@@ -1,0 +1,23 @@
+CREATE TABLE binding_integer_cast (id INT PRIMARY KEY, n BIGINT, u BIGINT UNSIGNED, value VARCHAR(30));
+INSERT INTO binding_integer_cast VALUES
+(1,-1,18446744073709551615,'-9223372036854775808'),(2,9223372036854775807,9223372036854775808,'18446744073709551615'),
+(3,NULL,NULL,'12x'),(4,0,0,NULL);
+SELECT id,CAST(n AS UNSIGNED) AS x,CAST(u AS SIGNED INTEGER) AS y FROM binding_integer_cast ORDER BY id;
+SELECT id,CAST(NULL AS SIGNED) AS n,CAST(NULL AS UNSIGNED) AS u FROM binding_integer_cast ORDER BY id;
+SELECT CAST('x' AS SIGNED) AS n,CAST('123x' AS UNSIGNED) AS u;
+SHOW WARNINGS;
+SELECT id,v,v+0 AS n FROM
+(SELECT id,CAST(u AS SIGNED) AS v FROM binding_integer_cast) q ORDER BY id;
+CREATE VIEW binding_integer_cast_v AS SELECT id,CAST(u AS SIGNED) AS v FROM binding_integer_cast;
+SELECT id,v FROM binding_integer_cast_v ORDER BY id;
+DROP VIEW binding_integer_cast_v;
+PREPARE binding_integer_cast_ps FROM 'SELECT CAST(? AS SIGNED) AS n,CAST(? AS UNSIGNED) AS u';
+SET @binding_cast_n=18446744073709551615,@binding_cast_u=-1;
+EXECUTE binding_integer_cast_ps USING @binding_cast_n,@binding_cast_u;
+SET @binding_cast_n=NULL,@binding_cast_u=NULL;
+EXECUTE binding_integer_cast_ps USING @binding_cast_n,@binding_cast_u;
+DEALLOCATE PREPARE binding_integer_cast_ps;
+UPDATE binding_integer_cast SET n=CAST(value AS SIGNED) WHERE id=1;
+INSERT INTO binding_integer_cast(id,n,u) VALUES(5,CAST(18446744073709551615 AS SIGNED),CAST(-1 AS UNSIGNED));
+SELECT id,n,u FROM binding_integer_cast ORDER BY id;
+DROP TABLE binding_integer_cast;

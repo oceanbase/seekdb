@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use sql_types::{IntegerType::{Signed, Unsigned}, IntegerWidth::{Bits8, Bits64}};
+use sql_types::{IntegerType::{self, Signed, Unsigned}, IntegerWidth::{Bits8, Bits64}};
 use sql_parser::{LiteralKind, Node, ParameterLoweringKind};
 
 use crate::aggregate::AggregateInput;
@@ -38,6 +38,7 @@ pub(crate) enum OperandInput<'sql> {
     Constant(Expression),
     Parameter(usize),
     Arithmetic(ArithmeticOperator, Box<[Self; 2]>),
+    IntegerCast { value: Box<Self>, target: IntegerType },
     Case(Box<CaseInput<'sql>>),
     Aggregate(AggregateInput<'sql>),
     Window(WindowInput<'sql>),
@@ -134,6 +135,10 @@ impl<'sql> OperandInput<'sql> {
         if depth == MAX_EXPRESSION_DEPTH {
             return None;
         }
+        if let Some((value, target)) = node.integer_cast() {
+            let value = Self::read_nested(value, context, false, depth + 1)?;
+            return Some(Self::IntegerCast { value: Box::new(value), target });
+        }
         if let Some(case) = CaseInput::read(node, context, depth) {
             return Some(Self::Case(Box::new(case)));
         }
@@ -170,6 +175,7 @@ impl<'sql> OperandInput<'sql> {
         match self {
             Self::Column(_) | Self::InsertedColumn(_) => true,
             Self::Arithmetic(_, operands) => operands.iter().any(Self::references_column),
+            Self::IntegerCast { value, .. } => value.references_column(),
             Self::Case(case) => case.references_column(),
             Self::Aggregate(aggregate) => aggregate.references_column(),
             Self::Window(window) => window.references_column(),
@@ -253,6 +259,23 @@ impl<'sql> OperandInput<'sql> {
             Self::Aggregate(aggregate) => return aggregate.bind(scope, context, location, parameters),
             Self::Window(window) => return window.bind(scope, context, location, parameters),
             Self::Case(case) => return case.bind(scope, context, location, parameters),
+            Self::IntegerCast { value, target } => {
+                let Some(value) = value.bind(scope, context, location, parameters)? else {
+                    return Ok(None);
+                };
+                if value.value_width() != 1 {
+                    return Ok(None);
+                }
+                let Some((precision, nullable)) = integer_cast_metadata(&value) else {
+                    return Ok(None);
+                };
+                Expression::IntegerCast {
+                    value: Box::new(value),
+                    target: *target,
+                    precision,
+                    nullable,
+                }
+            }
             Self::Subquery(query) => {
                 return bind_subquery(query, scope, context, location, parameters, crate::QueryUse::Scalar, Some(1));
             }
@@ -308,6 +331,7 @@ impl Expression {
                 expression.left.uses_parameter() || expression.right.uses_parameter()
             }
             Self::Case(case) => case.expressions().any(Self::uses_parameter),
+            Self::IntegerCast { value, .. } => value.uses_parameter(),
             Self::Aggregate(aggregate) => aggregate.arguments.iter().any(Expression::uses_parameter),
             Self::Window(window) => window.expressions().any(Expression::uses_parameter),
             Self::Predicate(predicate) => predicate.uses_parameter(),
@@ -322,6 +346,7 @@ impl Expression {
             Self::Subquery { .. } | Self::Quantified { .. } => true,
             Self::Arithmetic(operation) => operation.left.uses_query_scope(scope) || operation.right.uses_query_scope(scope),
             Self::Case(case) => case.expressions().any(|value| value.uses_query_scope(scope)),
+            Self::IntegerCast { value, .. } => value.uses_query_scope(scope),
             Self::Window(window) => window.expressions().any(|value| value.uses_query_scope(scope)),
             Self::Predicate(test) => test.any_operand(|expr| expr.uses_query_scope(scope)),
             Self::Row(items) => items.iter().any(|expr| expr.uses_query_scope(scope)),
@@ -337,6 +362,7 @@ impl Expression {
                 expression.left.has_aggregate(scope) || expression.right.has_aggregate(scope)
             }
             Self::Case(case) => case.expressions().any(|value| value.has_aggregate(scope)),
+            Self::IntegerCast { value, .. } => value.has_aggregate(scope),
             Self::Predicate(predicate) => predicate.any_operand(|value| value.has_aggregate(scope)),
             Self::Row(items) => items.iter().any(|value| value.has_aggregate(scope)),
             _ => false,
@@ -348,6 +374,7 @@ impl Expression {
             Self::Window(_) => true,
             Self::Arithmetic(value) => value.left.has_window(scope) || value.right.has_window(scope),
             Self::Case(case) => case.expressions().any(|value| value.has_window(scope)),
+            Self::IntegerCast { value, .. } => value.has_window(scope),
             Self::Predicate(predicate) => predicate.any_operand(|value| value.has_window(scope)),
             Self::Row(items) => items.iter().any(|value| value.has_window(scope)),
             _ => false,
@@ -373,6 +400,17 @@ impl Expression {
                 length, precision, ..
             } => (ScalarType::Integer(Unsigned(Bits64)), *length, *precision),
             Self::Arithmetic(expression) => return Some(expression.ty),
+            Self::IntegerCast { target, precision, nullable, .. } => {
+                return Some(ColumnType {
+                    scalar: ScalarType::Integer(*target),
+                    nullable: *nullable,
+                    precision: *precision,
+                    scale: 0,
+                    length: i32::from(*precision),
+                    length_in_characters: false,
+                    collation: BINARY_COLLATION,
+                });
+            }
             Self::Case(case) => return case.ty,
             Self::Literal(literal) => return Some(literal.ty),
             Self::Aggregate(aggregate) => return aggregate.ty,
@@ -392,6 +430,34 @@ impl Expression {
             collation: BINARY_COLLATION,
         })
     }
+}
+
+fn integer_cast_metadata(value: &Expression) -> Option<(i16, bool)> {
+    if crate::set::is_null_output(value) {
+        return Some((0, true));
+    }
+    let ty = value.scalar_type()?;
+    let length = match ty.scalar {
+        ScalarType::Integer(integer) => {
+            let default = crate::types::integer_display_precision(integer);
+            if matches!(value, Expression::SignedInteger { .. } | Expression::UnsignedInteger { .. } | Expression::Boolean(_))
+                && ty.precision > 0
+            {
+                i32::from(ty.precision)
+            } else {
+                i32::from(ty.precision.max(default))
+            }
+        }
+        ScalarType::Character | ScalarType::Varchar => ty.length,
+        ScalarType::Decimal | ScalarType::UnsignedDecimal | ScalarType::CompactDecimal
+            if ty.precision > 0 && ty.scale >= 0 =>
+        {
+            let sign = !matches!(value, Expression::Literal(_)) || ty.scalar != ScalarType::UnsignedDecimal;
+            i32::from(ty.precision) + i32::from(ty.scale > 0) + i32::from(sign)
+        }
+        _ => return None,
+    };
+    Some((i16::try_from(length.min(21)).ok()?, ty.nullable))
 }
 
 fn text_literal(text: &[u8], context: QueryContext<'_>) -> Option<Expression> {

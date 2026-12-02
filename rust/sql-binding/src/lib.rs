@@ -236,6 +236,12 @@ pub enum Expression {
         precision: i16,
     },
     Arithmetic(Box<Arithmetic>),
+    IntegerCast {
+        value: Box<Expression>,
+        target: sql_types::IntegerType,
+        precision: i16,
+        nullable: bool,
+    },
     Case(Box<BoundCase>),
     Aggregate(Box<Aggregate>),
     Window(Box<Window>),

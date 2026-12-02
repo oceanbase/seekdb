@@ -528,6 +528,7 @@ fn is_insert_scalar(operand: &OperandInput<'_>, allow_predicate: bool) -> bool {
         OperandInput::Arithmetic(_, operands) => operands
             .iter()
             .all(|operand| is_insert_scalar(operand, allow_predicate)),
+        OperandInput::IntegerCast { value, .. } => is_insert_scalar(value, allow_predicate),
         OperandInput::Case(case) => case.operands().all(|operand| is_insert_scalar(operand, true)),
         OperandInput::Predicate(predicate) if allow_predicate => {
             !matches!(predicate.as_ref(), PredicateInput::Exists(_) | PredicateInput::QueryComparison(..))

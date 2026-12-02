@@ -145,6 +145,29 @@ fn case_promotes_integer_results_without_changing_source_types() {
     }
 }
 
+#[test]
+fn integer_cast_keeps_operand_display_precision_and_nullability() {
+    let sql = b"SELECT CAST(12 AS SIGNED), CAST('1234' AS UNSIGNED),
+        CAST(NULL AS SIGNED), CAST(2.55 AS SIGNED)";
+    let parsed = parse_query(sql);
+    let context = QueryContext { decimal_literals: true, ..QueryContext::default() };
+    let query = bind_query(parsed.root(), sql, context, &TestCatalog)
+        .unwrap()
+        .unwrap();
+    let expected = [
+        (Signed(Bits64), 2, false),
+        (Unsigned(Bits64), 4, false),
+        (Signed(Bits64), 0, true),
+        (Signed(Bits64), 5, false),
+    ];
+    assert_eq!(query.projection.len(), expected.len());
+    for (field, (integer, precision, nullable)) in query.projection.iter().zip(expected) {
+        let ty = field.expression.scalar_type().unwrap();
+        assert_eq!(ty.scalar.integer(), Some(integer));
+        assert_eq!((ty.precision, ty.scale, ty.nullable), (precision, 0, nullable));
+    }
+}
+
 fn parse_query(sql: &[u8]) -> Parsed {
     parse(
         sql,
