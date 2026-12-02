@@ -151,12 +151,10 @@ struct AlterTableCompileAdapter
         statement.set_convert_to_character();
         ret = resolver.resolve_convert_to_character(node);
         break;
-      case AlterClauseKind::Column: {
+      case AlterClauseKind::Column:
         statement.set_alter_table_column();
-        bool visibility_changed = false;
-        ret = resolver.resolve_column_options(node, visibility_changed, added_columns, reduced_visibility);
+        ret = resolver.resolve_column_options(node);
         break;
-      }
       case AlterClauseKind::Index:
         statement.set_alter_table_index();
         ret = resolver.resolve_index_options(actions, node);
@@ -178,6 +176,52 @@ struct AlterTableCompileAdapter
       default:
         ret = OB_ERR_UNEXPECTED;
         break;
+    }
+    return ret;
+  }
+
+  AlterColumnFacts column_facts(bool modifying) const
+  {
+    AlterColumnFacts facts{};
+    const bool restrict_visibility = modifying && OB_NOT_NULL(resolver.table_schema_)
+        && is_sys_database_id(resolver.table_schema_->get_database_id());
+    facts.binding = resolver.column_binding_facts(restrict_visibility);
+    for (const auto byte : sql_bytes(resolver.table_name_)) {
+      facts.name.table.push_back(byte);
+    }
+    for (const auto byte : sql_bytes(resolver.database_name_)) {
+      facts.name.database.push_back(byte);
+    }
+    facts.chunk_limits = {OB_MIN_LOB_CHUNK_SIZE, OB_MAX_LOB_CHUNK_SIZE};
+    return facts;
+  }
+
+  int apply_columns(const BoundAlterColumns &plan)
+  {
+    int ret = OB_SUCCESS;
+    statement.inc_alter_table_action_count();
+    statement.set_alter_table_column();
+    if (OB_ISNULL(resolver.table_schema_)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else {
+      switch (plan.kind) {
+        case AlterColumnDeclarationKind::Add:
+          OZ(resolver.apply_added_columns(plan.columns, plan.session_status, added_columns));
+          for (const auto &storage : plan.json_storage) {
+            OZ(resolver.apply_json_storage(storage));
+          }
+          break;
+        case AlterColumnDeclarationKind::Modify:
+          OZ(resolver.apply_modified_columns(plan.columns, plan.session_status, reduced_visibility));
+          break;
+        case AlterColumnDeclarationKind::Change:
+          if (plan.columns.size() != 1) {
+            ret = OB_ERR_UNEXPECTED;
+          } else {
+            OZ(resolver.apply_changed_column(plan.original_name, plan.columns[0], plan.session_status));
+          }
+          break;
+      }
     }
     return ret;
   }
@@ -455,6 +499,16 @@ int32_t apply_alteration_partition_change(AlterTableCompileAdapter &ctx,
   return ctx.apply_partition_change(change);
 }
 
+AlterColumnFacts read_alteration_column_facts(const AlterTableCompileAdapter &ctx, bool modifying) noexcept
+{
+  return ctx.column_facts(modifying);
+}
+
+int32_t apply_alteration_columns(AlterTableCompileAdapter &ctx, const BoundAlterColumns &plan) noexcept
+{
+  return ctx.apply_columns(plan);
+}
+
 int32_t check_alteration_skip_indexes(AlterTableCompileAdapter &ctx) noexcept
 {
   return ctx.check_skip_indexes();
@@ -667,28 +721,15 @@ int ObAlterTableResolver::check_alter_column_schemas_valid(ObAlterTableStmt &stm
   return ret;
 }
 
-int ObAlterTableResolver::resolve_column_options(const peg::Node &node,
-                                                 bool &is_modify_column_visibility,
-                                                 ObColumnNameSet &add_column_names_set,
-                                                 ObReducedVisibleColSet &reduced_visible_col_set)
+int ObAlterTableResolver::resolve_column_options(const peg::Node &node)
 {
   int ret = OB_SUCCESS;
   if (OB_ISNULL(table_schema_)) {
     ret = OB_ERR_UNEXPECTED;
   } else {
     switch (node.kind()) {
-      case peg::NodeKind::ColumnAdd:
-        OZ(resolve_add_column(node, add_column_names_set));
-        for (const auto &storage : peg::alter_column_storage(node)) {
-          const auto bound = command::bind_json_storage(storage, {OB_MIN_LOB_CHUNK_SIZE, OB_MAX_LOB_CHUNK_SIZE});
-          OZ(apply_json_storage(bound));
-        }
-        break;
       case peg::NodeKind::ColumnAlter: OZ(resolve_alter_column(node)); break;
-      case peg::NodeKind::ColumnChange: OZ(resolve_change_column(node)); break;
       case peg::NodeKind::ColumnRename: OZ(resolve_rename_column(node)); break;
-      case peg::NodeKind::ColumnModify:
-        OZ(resolve_modify_column(node, is_modify_column_visibility, reduced_visible_col_set)); break;
       case peg::NodeKind::ColumnDrop: break;
       case peg::NodeKind::TableForce:
         if (!check_can_drop_column_instant()) {
@@ -2363,32 +2404,24 @@ int ObAlterTableResolver::process_timestamp_column(ObColumnResolveStat &stat,
   return ret;
 }
 
-int ObAlterTableResolver::resolve_add_column(const peg::Node &node, ObColumnNameSet &add_column_names_set)
+int ObAlterTableResolver::apply_added_columns(
+    const rust::Vec<command::PlannedAlterColumn> &columns, int session_status, ObColumnNameSet &add_column_names_set)
 {
   int ret = OB_SUCCESS;
-  const auto definitions = peg::alter_column_definitions(node);
   ObAlterTableStmt *alter_table_stmt = get_alter_table_stmt();
   if (OB_ISNULL(alter_table_stmt) || OB_ISNULL(table_schema_)) {
     ret = OB_ERR_UNEXPECTED;
   } else {
     AlterColumnSchema alter_column_schema;
     ObColumnResolveStat stat;
-    for (int i = 0; OB_SUCC(ret) && i < definitions.size(); ++i) {
+    for (size_t i = 0; OB_SUCC(ret) && i < columns.size(); ++i) {
       alter_column_schema.reset();
       alter_column_schema.alter_type_ = OB_DDL_ADD_COLUMN;
       alter_table_stmt->get_alter_table_arg().alter_algorithm_ = obcall::ObAlterTableArg::AlterAlgorithm::INSTANT;
       {
         //resolve column definition
         stat.reset();
-        bool is_modify_column_visibility = false;
-        ObSEArray<ObColumnSchemaV2 *, 8> resolved_cols;
-        if (OB_FAIL(get_table_schema_all_column_schema(resolved_cols, alter_table_stmt->get_alter_table_schema()))) {
-        } else if (OB_FAIL(resolve_alter_table_column_definition(alter_column_schema,
-                                                          definitions[i],
-                                                          stat,
-                                                          is_modify_column_visibility,
-                                                          resolved_cols,
-                                                          false))) {
+        if (OB_FAIL(apply_alter_column_definition(alter_column_schema, columns[i], session_status, stat))) {
         } else if (OB_FAIL(fill_column_schema_according_stat(stat, alter_column_schema))) {
         } else if (OB_FAIL(set_column_collation(alter_column_schema))) {
         }
@@ -2433,20 +2466,21 @@ int ObAlterTableResolver::resolve_add_column(const peg::Node &node, ObColumnName
   return ret;
 }
 
-int ObAlterTableResolver::resolve_pos_column(const peg::Node &definition,
-    share::schema::AlterColumnSchema &column)
+int ObAlterTableResolver::apply_column_position(const command::PlannedAlterColumn &plan,
+                                                AlterColumnSchema &column)
 {
   int ret = OB_SUCCESS;
-  const auto position = peg::column_definition(definition).position;
-  if (position == peg::ColumnPosition::First) {
+  if (plan.position == peg::ColumnPosition::First) {
     column.is_first_ = true;
-  } else if (position != peg::ColumnPosition::None) {
-    const auto &name = peg::column_position_name(definition);
-    const auto name_text = name.text();
-    ObString text(syntax_text(name_text));
-    if (text.empty()) { ret = OB_INVALID_ARGUMENT; }
-    else if (position == peg::ColumnPosition::After) { column.set_prev_column_name(text); }
-    else { column.set_next_column_name(text); }
+  } else if (plan.position != peg::ColumnPosition::None) {
+    const ObString name = syntax_text(plan.relative_to);
+    if (name.empty()) {
+      ret = OB_INVALID_ARGUMENT;
+    } else if (plan.position == peg::ColumnPosition::After) {
+      column.set_prev_column_name(name);
+    } else {
+      column.set_next_column_name(name);
+    }
   }
   return ret;
 }
@@ -2462,38 +2496,17 @@ int ObAlterTableResolver::get_table_schema_all_column_schema(
   return ret;
 }
 
-int ObAlterTableResolver::resolve_alter_table_column_definition(AlterColumnSchema &column,
-                                                                const peg::Node &node,
-                                                                ObColumnResolveStat &stat,
-                                                                bool &is_modify_column_visibility,
-                                                        ObIArray<ObColumnSchemaV2 *> &resolved_cols,
-                                                                const bool unused_flag,
-                                                                const bool allow_has_default)
+int ObAlterTableResolver::apply_alter_column_definition(AlterColumnSchema &column,
+                                                        const command::PlannedAlterColumn &plan,
+                                                        int session_status, ObColumnResolveStat &stat)
 {
-  int ret = OB_SUCCESS;
-  common::ObString pk_name;
-  ObAlterTableStmt* alter_table_stmt = get_alter_table_stmt();
-  AlterTableSchema& alter_table_schema = alter_table_stmt->get_alter_table_arg().alter_table_schema_;
-  int64_t cst_cnt = alter_table_schema.get_constraint_count();
-  ObSEArray<ObString, 4> gen_col_expr_arr;
-  ObTableSchema tmp_table_schema; // check_default_value will change table_schema
-  if (OB_FAIL(tmp_table_schema.assign(*table_schema_))) {
-  } else if (OB_FAIL(resolve_column_definition(column, node, stat,
-              is_modify_column_visibility, pk_name, *table_schema_,
-              false,
-              false,
-              allow_has_default))) {
-  } else { // add column level constraint
-    add_or_modify_check_cst_times_ += alter_table_schema.get_constraint_count() - cst_cnt;
+  auto &schema = get_alter_table_stmt()->get_alter_table_arg().alter_table_schema_;
+  const int64_t previous_constraints = schema.get_constraint_count();
+  int ret = apply_column_definition(column, plan.definition, session_status, stat);
+  if (OB_SUCC(ret)) {
+    add_or_modify_check_cst_times_ += schema.get_constraint_count() - previous_constraints;
   }
-  // else if (OB_FAIL(process_default_value(stat, column))) {
-  //   SQL_RESV_LOG(WARN, "failed to set default value", K(ret));
-  //   //when add new column, the default value should saved in both origin default value
-  //   //and cur_default value
-  //   //in resvolve_column_definition default value is saved in cur_default_value
-  //   //TODO(xiyu):hanlde add column c2 int unique key; support unique key
-  // }
-  OZ(resolve_pos_column(node, column));
+  OZ(apply_column_position(plan, column));
   return ret;
 }
 
@@ -2742,7 +2755,9 @@ int ObAlterTableResolver::check_alter_part_key_allowed(const ObTableSchema &tabl
   return ret;
 }
 
-int ObAlterTableResolver::resolve_change_column(const peg::Node &node)
+int ObAlterTableResolver::apply_changed_column(const command::BoundColumnName &original_name,
+                                                const command::PlannedAlterColumn &replacement,
+                                                int session_status)
 {
   int ret = OB_SUCCESS;
   if (OB_ISNULL(session_info_)) {
@@ -2751,7 +2766,7 @@ int ObAlterTableResolver::resolve_change_column(const peg::Node &node)
     AlterColumnSchema alter_column_schema;
     ObAlterTableStmt *alter_table_stmt = get_alter_table_stmt();
     const ObColumnSchemaV2 *origin_col_schema = NULL;
-    if (OB_FAIL(resolve_column_definition_ref(alter_column_schema, peg::alter_column_name(node), true))) {
+    if (OB_FAIL(apply_origin_column_name(alter_column_schema, original_name))) {
     } else if (OB_ISNULL(alter_table_stmt)) {
       ret = OB_ERR_UNEXPECTED;
       SQL_RESV_LOG(WARN, "alter table stmt should not be null", K(ret));
@@ -2781,11 +2796,8 @@ int ObAlterTableResolver::resolve_change_column(const peg::Node &node)
       alter_column_schema.set_table_id(origin_col_schema->get_table_id());
       alter_column_schema.set_column_id(origin_col_schema->get_column_id());
       // ALTER TABLE CHANGE COLUMN follows the MySQL syntax path.
-      bool is_modify_column_visibility = false;
       alter_column_schema.alter_type_ = OB_DDL_CHANGE_COLUMN;
-      ObSEArray<ObColumnSchemaV2 *, 8> resolved_cols;
-      if (OB_FAIL(get_table_schema_all_column_schema(resolved_cols, alter_table_stmt->get_alter_table_schema()))) {
-      } else if (OB_FAIL(resolve_alter_table_column_definition(alter_column_schema, peg::alter_column_definitions(node)[0], stat, is_modify_column_visibility, resolved_cols))) {
+      if (OB_FAIL(apply_alter_column_definition(alter_column_schema, replacement, session_status, stat))) {
       } else if (!stat.is_primary_key_ && OB_FAIL(resolve_alter_column_not_null(alter_column_schema, *origin_col_schema))) {
       } else {
         //TODO(xiyu):hanlde change column c2 c3 int unique key; support unique key
@@ -2894,25 +2906,23 @@ int ObAlterTableResolver::check_alter_geo_column_allowed(const share::schema::Al
   return ret;
 }
 
-int ObAlterTableResolver::resolve_modify_column(const peg::Node &node,
-                                                bool &is_modify_column_visibility,
-                                                ObReducedVisibleColSet &reduced_visible_col_set)
+int ObAlterTableResolver::apply_modified_columns(const rust::Vec<command::PlannedAlterColumn> &columns,
+                                                  int session_status,
+                                                  ObReducedVisibleColSet &reduced_visible_col_set)
 {
   int ret = OB_SUCCESS;
   {
-    const auto definitions = peg::alter_column_definitions(node);
     AlterColumnSchema alter_column_schema;
     //resolve new column defintion
     ObColumnResolveStat stat;
     //TODO(xiyu):hanlde modify column c2 int unique key; support unique key
-    for (int i = 0; OB_SUCC(ret) && i < definitions.size(); ++i) {
+    for (size_t i = 0; OB_SUCC(ret) && i < columns.size(); ++i) {
       alter_column_schema.reset();
       stat.reset();
       const ObColumnSchemaV2 *origin_col_schema = NULL;
       ObString column_name;
       ObAlterTableStmt *alter_table_stmt = get_alter_table_stmt();
-      if (OB_FAIL(resolve_column_definition_ref(
-                 alter_column_schema, peg::column_definition(definitions[i]).name, false))) {
+      if (OB_FAIL(apply_column_name(alter_column_schema, columns[i].definition.name))) {
       } else {
         column_name = alter_column_schema.get_column_name();
         if (OB_ISNULL(alter_table_stmt)) {
@@ -2943,14 +2953,7 @@ int ObAlterTableResolver::resolve_modify_column(const peg::Node &node,
       }
 
       if (OB_SUCC(ret)) {
-        ObSEArray<ObColumnSchemaV2 *, 8> resolved_cols;
-        bool allow_has_default = true;
-        if (OB_FAIL(get_table_schema_all_column_schema(resolved_cols, alter_table_stmt->get_alter_table_schema()))) {
-        } else if (OB_FAIL(resolve_alter_table_column_definition(
-                    alter_column_schema, definitions[i], stat, is_modify_column_visibility,
-                    resolved_cols,
-                    false,
-                    allow_has_default))) {
+        if (OB_FAIL(apply_alter_column_definition(alter_column_schema, columns[i], session_status, stat))) {
         } else if (!stat.is_primary_key_ &&
                    OB_FAIL(resolve_alter_column_not_null(alter_column_schema, *origin_col_schema))) {
         }

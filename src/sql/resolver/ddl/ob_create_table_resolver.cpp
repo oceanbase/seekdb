@@ -274,6 +274,11 @@ struct CreateTableCompileAdapter
     return ret;
   }
 
+  ColumnBindingFacts column_facts() const
+  {
+    return resolver.column_binding_facts(false);
+  }
+
   int elements(const CreationElementPlan &plan, bool heap_organized, uint16_t charset, uint16_t collation)
   {
     apply_encoding(charset, collation);
@@ -407,6 +412,11 @@ int32_t apply_creation_json_storage(CreateTableCompileAdapter &ctx, const BoundJ
 int32_t finish_creation_options(CreateTableCompileAdapter &ctx) noexcept
 {
   return ctx.finish_options();
+}
+
+ColumnBindingFacts read_creation_column_facts(const CreateTableCompileAdapter &ctx) noexcept
+{
+  return ctx.column_facts();
 }
 
 int32_t apply_creation_elements(CreateTableCompileAdapter &ctx, const CreationElementPlan &plan,
@@ -632,14 +642,14 @@ int ObCreateTableResolver::check_generated_partition_column(ObTableSchema &table
   return ret;
 }
 
-int ObCreateTableResolver::check_column_name_duplicate(const rust::Vec<command::CreationColumnSyntax> &columns)
+int ObCreateTableResolver::check_column_name_duplicate(const rust::Vec<command::DeclaredCreationColumn> &columns)
 {
   int ret = OB_SUCCESS;
   for (const auto &column : columns) {
     if (OB_FAIL(ret)) {
       break;
     } else {
-      const ObString spelling(syntax_text(column.name));
+      const ObString spelling(syntax_text(column.spelling));
       ObString name;
       ObCollationType cs_type = CS_TYPE_INVALID;
       if (OB_USER_ROW_MAX_COLUMNS_COUNT < column_name_set_.count()) {
@@ -751,7 +761,7 @@ int ObCreateTableResolver::apply_table_element_plan(const command::CreationEleme
       }
       ObColumnSchemaV2 column;
       column.set_column_id(gen_column_id());
-      OZ(resolve_column_name(column, planned.declaration));
+      OZ(apply_column_name(column, planned.definition.name));
       OZ(resolved_cols.push_back(column));
     }
 
@@ -763,18 +773,12 @@ int ObCreateTableResolver::apply_table_element_plan(const command::CreationEleme
       }
       const int32_t i = static_cast<int32_t>(step.ordinal);
       if (step.kind == Kind::Column) {
-        bool is_modify_column_visibility = false;
         CK (step.slot < static_cast<size_t>(resolved_cols_count));
         if (OB_SUCC(ret)) {
           ObColumnSchemaV2 &column = resolved_cols.at(step.slot);
           ObColumnResolveStat stat;
-          common::ObString pk_name;
-          if (OB_FAIL(resolve_column_definition(column, plan.columns[step.slot].declaration, stat,
-                                                is_modify_column_visibility,
-                                                pk_name,
-                                                table_schema,
-                                                false,
-                                                plan.ctas_columns))) {
+          if (OB_FAIL(apply_column_definition(column, plan.columns[step.slot].definition,
+                                              plan.column_session_status, stat))) {
           } else if (OB_FAIL(check_default_value(column.get_cur_default_value(),
                                           session_info_->get_tz_info_wrap(),
                                           NULL,

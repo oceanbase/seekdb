@@ -261,6 +261,10 @@ void register_alteration_index_addition(AlterTableCompileAdapter &ctx) noexcept;
 struct BoundPartitionChange;
 int32_t apply_alteration_partition_change(AlterTableCompileAdapter &ctx,
     const BoundPartitionChange &change) noexcept;
+struct AlterColumnFacts;
+struct BoundAlterColumns;
+AlterColumnFacts read_alteration_column_facts(const AlterTableCompileAdapter &ctx, bool modifying) noexcept;
+int32_t apply_alteration_columns(AlterTableCompileAdapter &ctx, const BoundAlterColumns &plan) noexcept;
 int32_t check_alteration_skip_indexes(AlterTableCompileAdapter &ctx) noexcept;
 int32_t compile_alteration_drop_column(AlterTableCompileAdapter &ctx, const peg::Node &action) noexcept;
 int32_t compile_alteration_add_index(AlterTableCompileAdapter &ctx, const BoundAlterIndex &index) noexcept;
@@ -296,6 +300,7 @@ struct EncodingFact;
 struct DefinitionName;
 struct ExistingCheckName;
 struct CreationElementPlan;
+struct ColumnBindingFacts;
 struct CreationOptionFacts;
 struct BoundScalarOption;
 struct BoundJsonStorage;
@@ -307,6 +312,7 @@ CreationOptionFacts begin_creation_options(CreateTableCompileAdapter &ctx, uint1
 int32_t apply_creation_scalar_option(CreateTableCompileAdapter &ctx, const BoundScalarOption &bound) noexcept;
 int32_t apply_creation_json_storage(CreateTableCompileAdapter &ctx, const BoundJsonStorage &bound) noexcept;
 int32_t finish_creation_options(CreateTableCompileAdapter &ctx) noexcept;
+ColumnBindingFacts read_creation_column_facts(const CreateTableCompileAdapter &ctx) noexcept;
 int32_t apply_creation_elements(CreateTableCompileAdapter &ctx, const CreationElementPlan &plan,
     bool heap_organized, uint16_t charset, uint16_t collation) noexcept;
 int32_t bind_creation_query(CreateTableCompileAdapter &ctx, const peg::Node &query, bool specified_columns) noexcept;

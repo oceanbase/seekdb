@@ -29,6 +29,7 @@ namespace command
 struct AlterTableCompileAdapter;
 struct IndexColumnInput;
 struct BoundAlterIndex;
+struct PlannedAlterColumn;
 struct PartitionNameInput;
 struct TableNameInput;
 }
@@ -56,17 +57,12 @@ public:
   int resolve_constraint_options(const peg::Node &node, const bool is_multi_actions);
   int resolve_convert_to_character(const peg::Node &node);
   int resolve_foreign_key_options(const peg::Node &node);
-  int resolve_add_column(const peg::Node &node, ObColumnNameSet &resolve_add_column);
   int resolve_alter_column(const peg::Node &node);
-  int resolve_change_column(const peg::Node &node);
   int check_modify_column_allowed(const share::schema::AlterColumnSchema &alter_column_schema,
                                   const share::schema::ObColumnSchemaV2 &origin_col_schema,
                                   const ObColumnResolveStat &stat);
   int check_alter_geo_column_allowed(const share::schema::AlterColumnSchema &alter_column_schema,
                                      const share::schema::ObColumnSchemaV2 &origin_col_schema);
-  int resolve_modify_column(const peg::Node &node,
-                            bool &is_modify_column_visibility,
-                            ObReducedVisibleColSet &reduced_visible_col_set);
   int resolve_drop_column(const peg::Node &node,
                           ObReducedVisibleColSet &reduced_visible_col_set,
                           ObReducedVisibleColSet &drop_column_names_set);
@@ -79,10 +75,13 @@ public:
 
 private:
   friend struct command::AlterTableCompileAdapter;
-  int resolve_column_options(const peg::Node &node,
-                             bool &is_modify_column_visibility,
-                             ObColumnNameSet &add_column_names_set,
-                             ObReducedVisibleColSet &reduced_visible_col_set);
+  int resolve_column_options(const peg::Node &node);
+  int apply_added_columns(const rust::Vec<command::PlannedAlterColumn> &columns,
+                          int session_status, ObColumnNameSet &added_columns);
+  int apply_modified_columns(const rust::Vec<command::PlannedAlterColumn> &columns,
+                             int session_status, ObReducedVisibleColSet &reduced_visibility);
+  int apply_changed_column(const command::BoundColumnName &original_name,
+                           const command::PlannedAlterColumn &replacement, int session_status);
 
   int check_dup_foreign_keys_exist(
       share::schema::ObSchemaGetterGuard *schema_guard,
@@ -113,12 +112,9 @@ private:
   int resolve_add_primary(const peg::Node &node);
   int resolve_alter_primary(rust::Slice<const peg::Node> actions, const peg::Node &node);
   int generate_index_arg(obcall::ObCreateIndexArg &index_arg, const bool is_unique_key);
-  int resolve_alter_table_column_definition(share::schema::AlterColumnSchema &column,
-                                            const peg::Node &node, ObColumnResolveStat &stat,
-                                            bool &is_modify_column_visibility,
-                                            ObIArray<ObColumnSchemaV2 *> &resolved_cols,
-                                            const bool unused_flag = false,
-                                            const bool allow_has_default = true);
+  int apply_alter_column_definition(share::schema::AlterColumnSchema &column,
+                                    const command::PlannedAlterColumn &plan,
+                                    int session_status, ObColumnResolveStat &stat);
   int resolve_alter_column_not_null(share::schema::AlterColumnSchema &column,
                                      const ObColumnSchemaV2 &ori_column);
   int get_table_schema_all_column_schema(ObIArray<ObColumnSchemaV2 *> &resolved_cols,
@@ -160,7 +156,8 @@ private:
                            common::ObIArray<ObString> &keys);
 
 
-  int resolve_pos_column(const peg::Node &definition, share::schema::AlterColumnSchema &alter_column_schema);
+  int apply_column_position(const command::PlannedAlterColumn &plan,
+                            share::schema::AlterColumnSchema &column);
   int fill_column_schema_according_stat(const ObColumnResolveStat &stat,
                                         share::schema::AlterColumnSchema &alter_column_schema);
   int apply_repartition(const command::BoundPartition &partition,

@@ -42,6 +42,9 @@ namespace sql
 namespace command {
 struct NormalColumnAdapter;
 struct BoundColumnGeneration;
+struct BoundColumnDeclaration;
+struct BoundColumnName;
+struct ColumnBindingFacts;
 struct BoundDefaultValue;
 struct BoundScalarOption;
 struct BoundIndexOptions;
@@ -426,24 +429,21 @@ protected:
       const peg::Node &node,
       bool is_resolve_for_alter_table);
   int resolve_column_name(common::ObString &col_name, const peg::Node *node);
-  int resolve_column_name(share::schema::ObColumnSchemaV2 &column, const peg::Node &node);
-  int resolve_column_definition(
+  command::ColumnBindingFacts column_binding_facts(bool disallow_invisible) const;
+  int apply_column_name(share::schema::ObColumnSchemaV2 &column, const command::BoundColumnName &name);
+  int apply_origin_column_name(share::schema::AlterColumnSchema &column,
+                               const command::BoundColumnName &name);
+  int apply_column_definition(
       share::schema::ObColumnSchemaV2 &column,
-      const peg::Node &node,
-      ObColumnResolveStat &reslove_stat,
-      bool &is_modify_column_visibility,
-      common::ObString &pk_name,
-      const ObTableSchema &table_schema,
-      const bool unused_flag = false,
-      const bool is_create_table_as = false,
-      const bool allow_has_default = true);
+      const command::BoundColumnDeclaration &bound,
+      int session_status,
+      ObColumnResolveStat &resolve_stat);
   int drop_not_null_constraint(const share::schema::ObColumnSchemaV2 &column);
   friend struct command::NormalColumnAdapter;
   int apply_bound_default_value(const command::BoundDefaultValue &bound, ObDefaultValueRes &resolve_res);
-  int resolve_normal_column_attribute(share::schema::ObColumnSchemaV2 &column,
-                                      const peg::Node &node,
-                                      ObColumnResolveStat &resolve_stat,
-                                      bool allow_has_default);
+  int apply_normal_column_attributes(share::schema::ObColumnSchemaV2 &column,
+                                     rust::Slice<const peg::Node> attributes,
+                                     ObColumnResolveStat &resolve_stat);
   int resolve_normal_column_attribute_check_cons(ObColumnSchemaV2 &column,
                                                  const peg::Node &attribute,
                                                  ObCreateTableStmt *create_table_stmt);
