@@ -373,15 +373,6 @@ ObObjType type_object_type(const peg::TypeSyntax &syntax)
   return type;
 }
 
-int16_t type_precision(const peg::TypeSyntax &syntax)
-{
-  if (syntax.has_precision) return static_cast<int16_t>(std::min<uint64_t>(syntax.precision, INT16_MAX));
-  if (syntax.has_length) {
-    return static_cast<int16_t>(std::min<uint64_t>(syntax.length, INT16_MAX));
-  }
-  return syntax.name == peg::TypeName::Bit ? 1 : -1;
-}
-
 int16_t type_scale(const peg::TypeSyntax &syntax)
 {
   if (syntax.has_scale) return static_cast<int16_t>(std::min<uint64_t>(syntax.scale, INT16_MAX));
@@ -4196,6 +4187,14 @@ int ObResolverUtils::apply_bound_column_type(const command::BoundColumnType &typ
     case Kind::Decimal: object_type = ObNumberType; break;
     case Kind::UnsignedDecimal: object_type = ObUNumberType; break;
     case Kind::DecimalInt: object_type = ObDecimalIntType; break;
+    case Kind::Date: object_type = ObDateType; break;
+    case Kind::DateTime: object_type = ObDateTimeType; break;
+    case Kind::MySqlDate: object_type = ObMySQLDateType; break;
+    case Kind::MySqlDateTime: object_type = ObMySQLDateTimeType; break;
+    case Kind::Time: object_type = ObTimeType; break;
+    case Kind::Timestamp: object_type = ObTimestampType; break;
+    case Kind::Year: object_type = ObYearType; break;
+    case Kind::Bit: object_type = ObBitType; break;
     case Kind::InvalidParameter:
       ret = OB_INVALID_ARGUMENT;
       _LOG_USER_MSG(USER_ERROR, OB_INVALID_ARGUMENT, "Type parameter '%.*s' is outside the unsigned integer range",
@@ -4245,9 +4244,11 @@ int ObResolverUtils::resolve_data_type(const peg::Node &type_node,
                                        const bool enable_mysql_compatible_dates,
                                        const bool convert_real_type_to_decimal /*false*/)
 {
-  const auto numeric = command::bind_numeric_column_type(type_node, enable_decimal_int_type, convert_real_type_to_decimal);
-  if (numeric.kind != command::ColumnTypeKind::Other) {
-    return apply_bound_column_type(numeric, ident_name, data_type);
+  const command::ColumnTypeOptions options{enable_decimal_int_type, convert_real_type_to_decimal,
+                                            enable_mysql_compatible_dates};
+  const auto bound = command::bind_column_type(type_node, options);
+  if (bound.kind != command::ColumnTypeKind::Other) {
+    return apply_bound_column_type(bound, ident_name, data_type);
   }
   int ret = OB_SUCCESS;
   ObCStringHelper identifier_text;
@@ -4260,69 +4261,9 @@ int ObResolverUtils::resolve_data_type(const peg::Node &type_node,
   data_type.set_obj_type(object_type);
   int32_t length = syntax.has_length ? std::min<uint64_t>(syntax.length, INT32_MAX)
       : object_type == ObCharType ? 1 : 0;
-  int16_t precision = type_precision(syntax);
-  int16_t scale = type_scale(syntax);
-  const bool has_specify_scale = syntax.has_scale;
-  uint64_t data_version = 0;
-
   const ObAccuracy &default_accuracy = ObAccuracy::DDL_DEFAULT_ACCURACY[object_type];
 
   switch (data_type.get_type_class()) {
-    case ObOTimestampTC:
-      {
-        if (!has_specify_scale) {
-          scale = default_accuracy.get_scale();
-        }
-        if (OB_UNLIKELY(scale > OB_MAX_TIMESTAMP_TZ_PRECISION)) {
-          ret = OB_ERR_DATETIME_INTERVAL_PRECISION_OUT_OF_RANGE;
-
-        } else {
-          data_type.set_precision(static_cast<int16_t>(default_accuracy.get_precision() + scale));
-          data_type.set_scale(scale);
-        }
-      }
-      break;
-    case ObDateTimeTC:
-      if (scale > OB_MAX_DATETIME_PRECISION) {
-        ret = OB_ERR_TOO_BIG_PRECISION;
-        LOG_USER_ERROR(OB_ERR_TOO_BIG_PRECISION, scale, identifier_text.convert(ident_name), OB_MAX_DATETIME_PRECISION);
-      } else {
-        // TODO@nijia.nj Here precision should include one digit after the decimal point, ob_schema_macro_define.h also needs to be modified accordingly
-        data_type.set_precision(static_cast<int16_t>(default_accuracy.get_precision() + scale));
-        data_type.set_scale(scale);
-        // the datetime and timestamp type share the same type class, so we need to distinguish the
-        // datetime and check need convert mysql_datetime type here.
-        if (ObDateTimeType == data_type.get_obj_type() && enable_mysql_compatible_dates) {
-          data_type.set_obj_type(ObMySQLDateTimeType);
-        }
-      }
-      break;
-    case ObDateTC:
-      // nothing to do.
-      data_type.set_precision(default_accuracy.get_precision());
-      data_type.set_scale(default_accuracy.get_scale());
-      if (enable_mysql_compatible_dates) {
-        data_type.set_obj_type(ObMySQLDateType);
-      }
-      break;
-    case ObTimeTC:
-      if (scale > OB_MAX_DATETIME_PRECISION) {
-        ret = OB_ERR_TOO_BIG_PRECISION;
-        LOG_USER_ERROR(OB_ERR_TOO_BIG_PRECISION, scale, identifier_text.convert(ident_name), OB_MAX_DATETIME_PRECISION);
-      } else {
-        if (scale < 0) {
-          scale = default_accuracy.get_scale();
-        }
-        // TODO@nijia.nj Here precision should include one digit after the decimal point, ob_schema_macro_define.h also needs to be modified accordingly
-        data_type.set_precision(static_cast<int16_t>(default_accuracy.get_precision() + scale));
-        data_type.set_scale(scale);
-      }
-      break;
-    case ObYearTC:
-      data_type.set_precision(default_accuracy.get_precision());
-      data_type.set_scale(default_accuracy.get_scale());
-      // nothing to do.
-      break;
     case ObStringTC:
       data_type.set_length(length);
       if (length < -1) { // length is more than 32 bit
@@ -4386,20 +4327,6 @@ int ObResolverUtils::resolve_data_type(const peg::Node &type_node,
       data_type.set_collation_type(CS_TYPE_BINARY);
       break;
     }
-    case ObBitTC:
-      if (precision < 0) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (precision > OB_MAX_BIT_LENGTH) {
-        ret = OB_ERR_TOO_BIG_DISPLAYWIDTH;
-        LOG_USER_ERROR(OB_ERR_TOO_BIG_DISPLAYWIDTH, identifier_text.convert(ident_name), OB_MAX_BIT_LENGTH);
-      } else if (0 == precision ) {//temporarily compatible with 5.6, will error in 5.7}
-        data_type.set_precision(default_accuracy.get_precision());
-        data_type.set_scale(default_accuracy.get_scale());
-      } else {
-        data_type.set_precision(precision);
-        data_type.set_scale(default_accuracy.get_scale());
-      }
-      break;
     case ObEnumSetTC:
       if (OB_FAIL(resolve_str_charset_info(type_node, data_type, is_for_pl_type))) {
       }

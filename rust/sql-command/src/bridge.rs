@@ -212,12 +212,25 @@ mod ffi {
         Decimal,
         UnsignedDecimal,
         DecimalInt,
+        Date,
+        DateTime,
+        MySqlDate,
+        MySqlDateTime,
+        Time,
+        Timestamp,
+        Year,
+        Bit,
         InvalidParameter,
         DisplayWidthTooLarge,
         InvalidFloatingPrecision,
         PrecisionTooLarge,
         ScaleTooLarge,
         ScaleExceedsPrecision,
+    }
+    struct ColumnTypeOptions {
+        enable_decimal_int: bool,
+        convert_real_to_decimal: bool,
+        mysql_compatible_dates: bool,
     }
     enum IntegerColumnSize {
         Tiny,
@@ -2658,15 +2671,14 @@ mod ffi {
         unsafe fn bind_column_name<'a>(
             reference: &'a Node, database: &[u8], table: &[u8],
         ) -> BoundColumnName<'a>;
-        unsafe fn bind_numeric_column_type<'a>(
-            node: &'a Node, enable_decimal_int: bool, convert_real_to_decimal: bool,
+        unsafe fn bind_column_type<'a>(
+            node: &'a Node, options: ColumnTypeOptions,
         ) -> BoundColumnType<'a>;
         unsafe fn bind_column_declaration<'a>(
             node: &'a Node,
             database: &[u8],
             table: &[u8],
-            enable_decimal_int: bool,
-            convert_real_to_decimal: bool,
+            options: ColumnTypeOptions,
         ) -> BoundColumnDeclaration<'a>;
 
         type TableCreationBinding;
@@ -6734,7 +6746,7 @@ impl<'a> ffi::BoundColumnType<'a> {
     }
 
     fn from_type(ty: crate::column_definition::ColumnType) -> Self {
-        use crate::column_definition::{ColumnType, DecimalStorage};
+        use crate::column_definition::{ColumnType, DecimalStorage, TemporalStorage};
         use ffi::ColumnTypeKind as Kind;
         match ty {
             ColumnType::Integer(ty) => Self::integer(ty),
@@ -6757,11 +6769,30 @@ impl<'a> ffi::BoundColumnType<'a> {
                 zerofill: ty.zerofill,
                 ..Self::other()
             },
+            ColumnType::Temporal(ty) => Self {
+                kind: match ty.storage {
+                    TemporalStorage::Date => Kind::Date,
+                    TemporalStorage::DateTime => Kind::DateTime,
+                    TemporalStorage::MySqlDate => Kind::MySqlDate,
+                    TemporalStorage::MySqlDateTime => Kind::MySqlDateTime,
+                    TemporalStorage::Time => Kind::Time,
+                    TemporalStorage::Timestamp => Kind::Timestamp,
+                    TemporalStorage::Year => Kind::Year,
+                },
+                precision: ty.precision,
+                scale: ty.scale,
+                ..Self::other()
+            },
+            ColumnType::Bit(width) => Self {
+                kind: Kind::Bit,
+                precision: width,
+                ..Self::other()
+            },
         }
     }
 
     fn error(error: crate::column_definition::ColumnTypeError<'a>) -> Self {
-        use crate::column_definition::{ColumnTypeError, DISPLAY_WIDTH_LIMIT, FLOATING_SCALE_LIMIT};
+        use crate::column_definition::{ColumnTypeError, BIT_WIDTH_LIMIT, DISPLAY_WIDTH_LIMIT, FLOATING_SCALE_LIMIT, TEMPORAL_SCALE_LIMIT};
         use ffi::ColumnTypeKind as Kind;
         use sql_decimal::DeclarationError;
         match error {
@@ -6773,6 +6804,17 @@ impl<'a> ffi::BoundColumnType<'a> {
             ColumnTypeError::DisplayWidthTooLarge => Self {
                 kind: Kind::DisplayWidthTooLarge,
                 limit: i64::from(DISPLAY_WIDTH_LIMIT),
+                ..Self::other()
+            },
+            ColumnTypeError::BitWidthTooLarge => Self {
+                kind: Kind::DisplayWidthTooLarge,
+                limit: i64::from(BIT_WIDTH_LIMIT),
+                ..Self::other()
+            },
+            ColumnTypeError::TemporalScaleTooLarge(precision) => Self {
+                kind: Kind::PrecisionTooLarge,
+                precision,
+                limit: i64::from(TEMPORAL_SCALE_LIMIT),
                 ..Self::other()
             },
             ColumnTypeError::FloatingScaleTooLarge(scale) => Self {
@@ -6804,11 +6846,19 @@ impl<'a> ffi::BoundColumnType<'a> {
     }
 }
 
-fn bind_numeric_column_type(
-    node: &Node, enable_decimal_int: bool, convert_real_to_decimal: bool,
-) -> ffi::BoundColumnType<'_> {
+impl From<ffi::ColumnTypeOptions> for crate::column_definition::ColumnTypeOptions {
+    fn from(options: ffi::ColumnTypeOptions) -> Self {
+        Self {
+            enable_decimal_int: options.enable_decimal_int,
+            convert_real_to_decimal: options.convert_real_to_decimal,
+            mysql_compatible_dates: options.mysql_compatible_dates,
+        }
+    }
+}
+
+fn bind_column_type(node: &Node, options: ffi::ColumnTypeOptions) -> ffi::BoundColumnType<'_> {
     use crate::column_definition::ColumnType;
-    match ColumnType::bind(node, enable_decimal_int, convert_real_to_decimal) {
+    match ColumnType::bind(node, options.into()) {
         Ok(Some(ty)) => ffi::BoundColumnType::from_type(ty),
         Ok(None) => ffi::BoundColumnType::other(),
         Err(error) => ffi::BoundColumnType::error(error),
@@ -6819,8 +6869,7 @@ fn bind_column_declaration<'a>(
     node: &'a Node,
     database: &[u8],
     table: &[u8],
-    enable_decimal_int: bool,
-    convert_real_to_decimal: bool,
+    options: ffi::ColumnTypeOptions,
 ) -> ffi::BoundColumnDeclaration<'a> {
     use crate::column_definition::{ColumnDeclaration, ColumnDeclarationError, ColumnNullability};
     let mut result = ffi::BoundColumnDeclaration {
@@ -6828,7 +6877,7 @@ fn bind_column_declaration<'a>(
         nullability: ffi::ColumnNullability::Pending,
         ty: ffi::BoundColumnType::other(),
     };
-    match ColumnDeclaration::bind(node, database, table, enable_decimal_int, convert_real_to_decimal) {
+    match ColumnDeclaration::bind(node, database, table, options.into()) {
         Ok(bound) => {
             result.name = column_name_result(Ok(bound.name));
             result.nullability = match bound.nullability {

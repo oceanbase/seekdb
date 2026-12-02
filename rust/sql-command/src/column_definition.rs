@@ -52,14 +52,40 @@ pub struct FloatingColumnType {
     pub zerofill: bool,
 }
 
+pub enum TemporalStorage {
+    Date,
+    DateTime,
+    MySqlDate,
+    MySqlDateTime,
+    Time,
+    Timestamp,
+    Year,
+}
+
+pub struct TemporalColumnType {
+    pub storage: TemporalStorage,
+    pub precision: i16,
+    pub scale: i16,
+}
+
+pub struct ColumnTypeOptions {
+    pub enable_decimal_int: bool,
+    pub convert_real_to_decimal: bool,
+    pub mysql_compatible_dates: bool,
+}
+
 pub enum ColumnType {
     Integer(IntegerColumnType),
     Decimal(DecimalColumnType),
     Floating(FloatingColumnType),
+    Temporal(TemporalColumnType),
+    Bit(i16),
 }
 
 pub const DISPLAY_WIDTH_LIMIT: i16 = 255;
 pub const FLOATING_SCALE_LIMIT: i16 = 30;
+pub const TEMPORAL_SCALE_LIMIT: i16 = 6;
+pub const BIT_WIDTH_LIMIT: i16 = 64;
 const FLOATING_PRECISION_LIMIT: i16 = 53;
 const FLOAT_PRECISION_LIMIT: i16 = 24;
 const UNSPECIFIED: i16 = -1;
@@ -67,6 +93,8 @@ const UNSPECIFIED: i16 = -1;
 pub enum ColumnTypeError<'a> {
     InvalidParameter(&'a [u8]),
     DisplayWidthTooLarge,
+    BitWidthTooLarge,
+    TemporalScaleTooLarge(i16),
     FloatingScaleTooLarge(i16),
     InvalidFloatingPrecision,
     InvalidDeclaration(DeclarationError, u64, u64),
@@ -177,23 +205,65 @@ fn numeric_parameters<'a>(
     Ok((precision, scale))
 }
 
+fn temporal_type<'a>(
+    syntax: &TypeSyntax<'a>,
+    mysql_compatible_dates: bool,
+) -> Result<TemporalColumnType, ColumnTypeError<'a>> {
+    use TemporalStorage::*;
+    let mut scale = syntax.scale;
+    if let Some(parameter) = syntax.parameters.first() {
+        if let Some(value) = integer_part(parameter)? {
+            scale = value;
+        }
+    }
+    let scale = scale.min(i16::MAX as u64) as i16;
+    if scale > TEMPORAL_SCALE_LIMIT {
+        return Err(ColumnTypeError::TemporalScaleTooLarge(scale));
+    }
+    let (storage, base_precision) = match syntax.name {
+        TypeName::Date if mysql_compatible_dates => (MySqlDate, 10),
+        TypeName::Date => (Date, 10),
+        TypeName::DateTime if mysql_compatible_dates => (MySqlDateTime, 19),
+        TypeName::DateTime => (DateTime, 19),
+        TypeName::Timestamp => (Timestamp, 19),
+        TypeName::Time => (Time, 10),
+        TypeName::Year => (Year, 4),
+        _ => unreachable!("temporal declaration type"),
+    };
+    Ok(TemporalColumnType { storage, precision: base_precision + scale, scale })
+}
+
+fn bit_width<'a>(syntax: &TypeSyntax<'a>) -> Result<i16, ColumnTypeError<'a>> {
+    let width = match syntax.parameters.first() {
+        Some(parameter) => integer_part(parameter)?.unwrap_or(syntax.length),
+        None => 1,
+    };
+    if width > BIT_WIDTH_LIMIT as u64 {
+        return Err(ColumnTypeError::BitWidthTooLarge);
+    }
+    Ok(width.max(1) as i16)
+}
+
 impl ColumnType {
     pub fn bind(
         node: &Node,
-        enable_decimal_int: bool,
-        convert_real_to_decimal: bool,
+        options: ColumnTypeOptions,
     ) -> Result<Option<Self>, ColumnTypeError<'_>> {
         let Some(syntax) = node.declared_type() else {
             return Ok(None);
         };
         match syntax.name {
             TypeName::Decimal => {
-                DecimalColumnType::from_syntax(&syntax, enable_decimal_int, convert_real_to_decimal)
+                DecimalColumnType::from_syntax(&syntax, options.enable_decimal_int, options.convert_real_to_decimal)
                     .map(|ty| Some(Self::Decimal(ty)))
             }
             TypeName::Float | TypeName::Double => {
-                Self::bind_floating(&syntax, convert_real_to_decimal).map(Some)
+                Self::bind_floating(&syntax, options.convert_real_to_decimal).map(Some)
             }
+            TypeName::Date | TypeName::DateTime | TypeName::Timestamp | TypeName::Time | TypeName::Year => {
+                temporal_type(&syntax, options.mysql_compatible_dates).map(|ty| Some(Self::Temporal(ty)))
+            }
+            TypeName::Bit => bit_width(&syntax).map(|width| Some(Self::Bit(width))),
             _ => IntegerColumnType::from_syntax(&syntax).map(|ty| ty.map(Self::Integer)),
         }
     }
@@ -311,15 +381,14 @@ impl<'a> ColumnDeclaration<'a> {
         node: &'a Node,
         database: &[u8],
         table: &[u8],
-        enable_decimal_int: bool,
-        convert_real_to_decimal: bool,
+        options: ColumnTypeOptions,
     ) -> Result<Self, ColumnDeclarationError<'a>> {
         let definition = node
             .as_column_definition()
             .ok_or(ColumnDeclarationError::Name(ColumnNameError::Missing))?;
         let name = bind_column_name(definition.name, database, table)
             .map_err(ColumnDeclarationError::Name)?;
-        let ty = ColumnType::bind(definition.data_type, enable_decimal_int, convert_real_to_decimal)
+        let ty = ColumnType::bind(definition.data_type, options)
             .map_err(|err| ColumnDeclarationError::Type(name, err))?;
         let nullability =
             if ty.is_some() && definition.generation == sql_parser::ColumnGeneration::None {
@@ -376,7 +445,11 @@ mod tests {
         .unwrap_or_else(|_| panic!("invalid test SQL"));
         let table = parsed.root().create_table().unwrap();
         let bind = |node| {
-            ColumnDeclaration::bind(node, b"test", b"t", true, false)
+            ColumnDeclaration::bind(node, b"test", b"t", ColumnTypeOptions {
+                enable_decimal_int: true,
+                convert_real_to_decimal: false,
+                mysql_compatible_dates: true,
+            })
                 .unwrap_or_else(|_| panic!("valid DECIMAL declaration was rejected"))
         };
         let first = bind(&table.elements[0]);

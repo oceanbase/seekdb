@@ -1310,8 +1310,10 @@ int ObDDLResolver::resolve_column_definition(ObColumnSchemaV2 &column,
   if (OB_SUCCESS == session_ret) {
     session_ret = ObSQLUtils::check_enable_mysql_compatible_dates(session_info_, true, enable_mysql_compatible_dates);
   }
-  const auto bound = command::bind_column_declaration(node, sql_bytes(database_name_), sql_bytes(table_name_),
-      enable_decimalint_type, convert_real_to_decimal);
+  const command::ColumnTypeOptions type_options{enable_decimalint_type, convert_real_to_decimal,
+                                                 enable_mysql_compatible_dates};
+  const auto bound = command::bind_column_declaration(
+      node, sql_bytes(database_name_), sql_bytes(table_name_), type_options);
   using Nullability = command::ColumnNullability;
   if (OB_FAIL(column_name_status(bound.name))) {
   } else if (OB_FAIL(column.set_column_name(syntax_text(bound.name.text)))) {
