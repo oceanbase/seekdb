@@ -1970,11 +1970,14 @@ fn write_sources_and_filter_subqueries_respect_common_table_shadowing() {
         };
     assert!(matches!(delete.from.subqueries[0].relations[0],
         BoundRelation::CommonTable { reference: CommonTableRef { levels: 0, index: 0 }, .. }));
-    for sql in [b"WITH tab AS (SELECT Id FROM db.tab) DELETE FROM tab".as_slice(),
-                b"WITH tab AS (SELECT Id FROM db.tab) UPDATE tab SET Id=1"] {
-        let syntax = parse_query(sql);
-        assert!(bind_statement(syntax.root(), sql, context(), &TestCatalog).unwrap().is_none());
-    }
+    let sql = b"WITH tab AS (SELECT Id FROM db.tab) UPDATE tab t SET missing=unknown_col";
+    let syntax = parse_query(sql);
+    assert!(matches!(bind_statement(syntax.root(), sql, context(), &TestCatalog),
+        Err(BindError::NonUpdatableUpdateTarget(name)) if name == b"t"));
+    let sql = b"WITH tab AS (SELECT Id FROM db.tab) DELETE FROM tab t WHERE unknown_col=1";
+    let syntax = parse_query(sql);
+    assert!(matches!(bind_statement(syntax.root(), sql, context(), &TestCatalog),
+        Err(BindError::NonUpdatableDeleteTarget(name)) if name == b"t"));
 }
 
 #[test]

@@ -63,6 +63,14 @@ pub(crate) fn bind_delete<'sql, C: CatalogSnapshot + ParameterFacts>(
     let Some(targets) = delete_write_targets(delete.targets(), &from.scope, context.query)? else {
         return Ok(None);
     };
+    let implicit_target = [RelationId(0)];
+    let target_ids = if explicit_targets { targets.as_slice() } else { &implicit_target };
+    for id in target_ids {
+        let relation = &from.scope[id.0].relation;
+        if matches!(relation, BoundRelation::CommonTable { .. }) {
+            return Err(BindError::NonUpdatableDeleteTarget(relation.visible_name().to_vec()));
+        }
+    }
     let namespace = from.write_namespace(frame);
     let has_column_filter = filter.as_ref().is_some_and(Conditions::references_column);
     let mut filter = filter.map_or(Ok(None), |filter| {
@@ -160,17 +168,19 @@ fn delete_write_targets<'sql, E>(
         let Some(selected) = selected else {
             return Err(BindError::UnknownDeleteTarget(qualified()));
         };
-        if !bound_write_target(&selected.relation) {
-            return Ok(None);
-        }
-        let Some(table) = selected.relation.named_table() else {
-            return Ok(None);
+        let (base_name, has_alias) = match &selected.relation {
+            BoundRelation::CommonTable { name, alias, .. } => (*name, alias.is_some()),
+            relation if bound_write_target(relation) => {
+                let Some(table) = relation.named_table() else { return Ok(None) };
+                (table.name.as_slice(), table.alias.is_some())
+            }
+            _ => return Ok(None),
         };
-        if database.is_some() && table.alias.is_some() {
+        if database.is_some() && has_alias {
             return Err(BindError::UnknownDeleteTarget(qualified()));
         }
         if bound.contains(&selected.id) {
-            return Err(BindError::DuplicateTable(table.name.clone()));
+            return Err(BindError::DuplicateTable(base_name.to_vec()));
         }
         bound.push(selected.id);
     }

@@ -379,6 +379,8 @@ pub enum BindError<CatalogError> {
     AmbiguousColumn(Vec<u8>, ColumnScope),
     DuplicateTable(Vec<u8>),
     UnknownDeleteTarget(Vec<u8>),
+    NonUpdatableUpdateTarget(Vec<u8>),
+    NonUpdatableDeleteTarget(Vec<u8>),
     DuplicateWriteColumn(Vec<u8>),
     DuplicateDerivedColumn(Vec<u8>),
     DerivedColumnCount,

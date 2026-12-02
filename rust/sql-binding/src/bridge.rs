@@ -93,6 +93,8 @@ mod ffi {
         AmbiguousColumn,
         DuplicateTable,
         UnknownDeleteTarget,
+        NonUpdatableUpdateTarget,
+        NonUpdatableDeleteTarget,
         DuplicateWriteColumn,
         DuplicateDerivedColumn,
         DerivedColumnCount,
@@ -1448,6 +1450,14 @@ fn diagnostic(error: BindError<i32>) -> ffi::Diagnostic {
         BindError::UnknownDeleteTarget(name) => {
             diagnostic.name = name;
             BindStatus::UnknownDeleteTarget
+        }
+        BindError::NonUpdatableUpdateTarget(name) => {
+            diagnostic.name = name;
+            BindStatus::NonUpdatableUpdateTarget
+        }
+        BindError::NonUpdatableDeleteTarget(name) => {
+            diagnostic.name = name;
+            BindStatus::NonUpdatableDeleteTarget
         }
         BindError::DuplicateTable(name) => {
             diagnostic.name = name;

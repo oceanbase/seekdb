@@ -1274,6 +1274,13 @@ int binding::report_error(const Diagnostic &result)
       LOG_USER_ERROR(OB_NON_UNIQ_ERROR, name.length(), name.ptr(), scope.length(), scope.ptr());
       return OB_NON_UNIQ_ERROR;
     }
+    case Status::NonUpdatableUpdateTarget:
+    case Status::NonUpdatableDeleteTarget: {
+      const ObString name = syntax_text(result.name);
+      const ObString operation = result.status == Status::NonUpdatableUpdateTarget ? "UPDATE" : "DELETE";
+      LOG_USER_ERROR(OB_ERR_NON_UPDATABLE_TABLE, name.length(), name.ptr(), operation.length(), operation.ptr());
+      return OB_ERR_NON_UPDATABLE_TABLE;
+    }
     case Status::UnknownDeleteTarget: {
       const ObString name = syntax_text(result.name);
       const ObString target_scope = ObString::make_string("MULTI DELETE");

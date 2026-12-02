@@ -120,6 +120,11 @@ pub(crate) fn bind_update<'sql, C: CatalogSnapshot + ParameterFacts>(
     let Some(from) = bind_write_from(update.sources(), frame, context, catalog)? else {
         return Ok(None);
     };
+    if let [table] = from.scope.as_slice() {
+        if matches!(table.relation, crate::BoundRelation::CommonTable { .. }) {
+            return Err(BindError::NonUpdatableUpdateTarget(table.relation.visible_name().to_vec()));
+        }
+    }
     let scope = from.write_namespace(frame);
     let mut assignments = Vec::with_capacity(inputs.len());
     for input in inputs {
