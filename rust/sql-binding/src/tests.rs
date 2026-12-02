@@ -178,6 +178,23 @@ fn load_set_membership_keeps_file_operands_and_null_list_elements() {
 }
 
 #[test]
+fn load_set_between_keeps_the_three_operand_order() {
+    let statement = parse_query(
+        b"LOAD DATA INFILE 'in.csv' INTO TABLE tab (id,@field) SET n=@field NOT BETWEEN 10 AND @limit",
+    );
+    let (_, value) = statement.root().load_data_assignments().unwrap().next().unwrap();
+    assert!(matches!(
+        bind_load_set_value(value, QueryContext::default(), &TestCatalog).unwrap(),
+        Some(Expression::Predicate(predicate)) if matches!(predicate.as_ref(), Predicate::Between {
+            subject: Expression::UserVariable(field),
+            lower: Expression::SignedInteger { value: 10, .. },
+            upper: Expression::UserVariable(limit),
+            negated: true,
+        } if field == b"field" && limit == b"limit")
+    ));
+}
+
+#[test]
 fn load_data_binds_input_positions_and_reports_the_first_bad_field() {
     struct Names;
     impl LoadNames for Names {

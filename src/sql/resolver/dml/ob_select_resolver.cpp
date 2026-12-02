@@ -1568,7 +1568,6 @@ struct BoundExpressions {
                        bool distinct, ObAggFunRawExpr *&aggregate);
   int lower_order(const binding::OrderBinding &key, OrderItem &item);
   int lower_limit();
-  int lower_operands(const binding::OperationBinding &operation, ObOpRawExpr &expr);
   int predicates(const rust::Vec<binding::OperationBinding> &predicates,
                  ObIArray<ObRawExpr *> &conditions);
   int join_keys(const rust::Vec<binding::JoinKeyBinding> &keys, ResolverJoinInfo *compatibility);
@@ -2021,14 +2020,6 @@ static int append_operation_operands(const OperationBinding &operation,
   return ret;
 }
 
-int BoundExpressions::lower_operands(const binding::OperationBinding &operation, ObOpRawExpr &expr)
-{
-  return append_operation_operands(operation, bound.operands,
-      [this](const ExpressionBinding &value, ObRawExpr *&result) {
-        return lower(value, result);
-      }, expr);
-}
-
 template <typename LowerValue>
 static int lower_scalar_cast(const OperationBinding &operation, ObResolverParams &params,
                              LowerValue lower_value, ObRawExpr *&expr)
@@ -2161,6 +2152,25 @@ static int lower_membership(const OperationBinding &operation,
   return ret;
 }
 
+template <typename LowerValue>
+static int lower_between(const OperationBinding &operation,
+                         const rust::Vec<ExpressionBinding> &operands,
+                         ObItemType type, ObRawExprFactory &factory,
+                         const LowerValue &lower_value, ObRawExpr *subject, ObRawExpr *&expr)
+{
+  int ret = OB_SUCCESS;
+  ObRawExpr *lower = nullptr;
+  ObOpRawExpr *node = nullptr;
+  OZ(lower_value(operation.right, lower));
+  OZ(factory.create_raw_expr(type, node));
+  OZ(node->init_param_exprs(3));
+  OZ(node->add_param_expr(subject));
+  OZ(node->add_param_expr(lower));
+  OZ(append_operation_operands(operation, operands, lower_value, *node));
+  OX(expr = node);
+  return ret;
+}
+
 int BoundExpressions::lower_operation(const binding::OperationBinding &operation, ObRawExpr *&expr)
 {
   using Kind = binding::OperationKind;
@@ -2196,13 +2206,8 @@ int BoundExpressions::lower_operation(const binding::OperationBinding &operation
       OZ(lower_membership(operation, bound.operands, type,
                           *params.expr_factory_, lower_value, left, expr));
     } else if (kind == Kind::Between || kind == Kind::NotBetween) {
-      OZ(lower(operation.right, right));
-      OZ(params.expr_factory_->create_raw_expr(type, node));
-      OZ(node->init_param_exprs(3));
-      OZ(node->add_param_expr(left));
-      OZ(node->add_param_expr(right));
-      OZ(lower_operands(operation, *node));
-      OX(expr = node);
+      OZ(lower_between(operation, bound.operands, type,
+                       *params.expr_factory_, lower_value, left, expr));
     } else {
       CK(type != T_INVALID);
       OZ(lower(operation.right, right));
@@ -2246,6 +2251,9 @@ static int lower_load_value(const ExpressionBinding &value, const LoadValueBindi
       } else if (kind == Kind::In || kind == Kind::NotIn) {
         OZ(lower_membership(operation, program.operands, type,
                             *params.expr_factory_, lower_value, left, expression));
+      } else if (kind == Kind::Between || kind == Kind::NotBetween) {
+        OZ(lower_between(operation, program.operands, type,
+                         *params.expr_factory_, lower_value, left, expression));
       } else if (kind == Kind::Not || kind == Kind::BitNot) {
         ObOpRawExpr *node = nullptr;
         OZ(build_unary_operation(*params.expr_factory_, type, left, node));
