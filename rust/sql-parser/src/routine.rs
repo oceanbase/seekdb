@@ -89,7 +89,7 @@ pub fn control_alternative(node: &Node) -> &Node {
     &node.children[2].children[0]
 }
 
-pub(crate) fn case_branches(node: &Node) -> &[Node] {
+pub fn case_branches(node: &Node) -> &[Node] {
     &node.children[1].children
 }
 

@@ -294,6 +294,7 @@ mod ffi {
         CursorNotOpen,
         DivisionByZero,
         SqlError,
+        CaseNotFound,
         SignalError,
         Warning,
         Cancelled,
@@ -1327,6 +1328,7 @@ impl From<Event> for ffi::StepResult {
                 condition: condition.into(),
                 ..Self::new(Kind::SignalError)
             },
+            Event::Complete(Err(Fault::CaseNotFound)) => Self::new(Kind::CaseNotFound),
             Event::Complete(Err(Fault::Cancelled)) => Self::new(Kind::Cancelled),
             Event::Complete(Err(Fault::Cursor(crate::CursorError::AlreadyOpen))) => {
                 Self::new(Kind::CursorAlreadyOpen)

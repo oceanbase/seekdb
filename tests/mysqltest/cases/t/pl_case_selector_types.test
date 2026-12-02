@@ -17,6 +17,26 @@ BEGIN
     ELSE SET null_hit=1;
   END CASE;
 END//
+CREATE PROCEDURE native_numeric_case(IN amount DECIMAL(9,4), OUT result INT)
+BEGIN
+  CASE amount
+    WHEN 1.2400 THEN SET result = 1;
+    WHEN NULL THEN SET result = 2;
+    ELSE SET result = 3;
+  END CASE;
+END//
+CREATE PROCEDURE native_case_handler(IN wanted INT, OUT result INT)
+BEGIN
+  DECLARE CONTINUE HANDLER FOR 1339 SET result = 7;
+  CASE wanted
+    WHEN 1 THEN SET result = 11;
+  END CASE;
+  CASE
+    WHEN result = 7 THEN SET result = 8;
+    WHEN result = 11 THEN SET result = 12;
+    ELSE SET result = 30;
+  END CASE;
+END//
 DELIMITER ;//
 --enable_query_log
 CALL case_selector_types('É',1.2400,@label,@amount,@null);
@@ -25,5 +45,15 @@ CALL case_selector_types('y',1.2401,@label,@amount,@null);
 SELECT @label,@amount,@null;
 CALL case_selector_types(NULL,NULL,@label,@amount,@null);
 SELECT @label,@amount,@null;
+CALL native_numeric_case(1.2400,@matched);
+SELECT @matched;
+CALL native_numeric_case(NULL,@matched);
+SELECT @matched;
+CALL native_case_handler(0,@matched);
+SELECT @matched;
+CALL native_case_handler(1,@matched);
+SELECT @matched;
 --disable_query_log
+DROP PROCEDURE native_case_handler;
+DROP PROCEDURE native_numeric_case;
 DROP PROCEDURE case_selector_types;

@@ -21,8 +21,8 @@ use sql_parser::{
     rewrite_routine_sql,
     routine::{
         block_declarations, block_end_label, block_has_end_label, block_label, block_statements,
-        condition_declaration_value, condition_error_code, condition_is_sqlstate, condition_name,
-        condition_sqlstate, control_alternative, control_body, control_condition,
+        case_branches, condition_declaration_value, condition_error_code, condition_is_sqlstate,
+        condition_name, condition_sqlstate, control_alternative, control_body, control_condition,
         control_has_alternative, declaration_default, declaration_has_default, declaration_names,
         declaration_type, handler_body, handler_conditions, handler_continues, labeled_body,
         loop_target, return_expression, routine_body, routine_sql_statement, signal_condition,
@@ -179,6 +179,50 @@ enum LoopCondition<'a> {
     Until(Predicate<'a>),
 }
 
+enum CaseTest<'a> {
+    Equal(Input<'a>),
+    Predicate(Predicate<'a>),
+}
+
+struct CaseStatement<'a> {
+    selector: Option<Input<'a>>,
+    arms: Vec<(CaseTest<'a>, Vec<Statement<'a>>)>,
+    alternative: Option<Vec<Statement<'a>>>,
+}
+
+impl<'a> CaseStatement<'a> {
+    fn decode(node: &'a Node, depth: usize) -> Option<Self> {
+        let selector = control_condition(node);
+        let selector = if selector.kind() == NodeKind::Missing {
+            None
+        } else {
+            Some(Input::decode(selector)?)
+        };
+        let arms = case_branches(node)
+            .iter()
+            .map(|arm| {
+                let condition = control_condition(arm);
+                let test = if selector.is_some() {
+                    CaseTest::Equal(Input::decode(condition)?)
+                } else {
+                    CaseTest::Predicate(Predicate::decode(condition)?)
+                };
+                Some((test, Statement::decode_list(control_body(arm), depth)?))
+            })
+            .collect::<Option<_>>()?;
+        let alternative = if control_has_alternative(node) {
+            Some(Statement::decode_list(control_alternative(node), depth)?)
+        } else {
+            None
+        };
+        Some(Self {
+            selector,
+            arms,
+            alternative,
+        })
+    }
+}
+
 enum Statement<'a> {
     Block {
         label: Option<Label<'a>>,
@@ -187,6 +231,7 @@ enum Statement<'a> {
     Set(Vec<(&'a [u8], Input<'a>)>),
     Return(Input<'a>),
     Signal(SignalStatement<'a>),
+    Case(CaseStatement<'a>),
     Sql {
         statement: &'a Node,
         targets: Vec<&'a [u8]>,
@@ -297,6 +342,7 @@ impl<'a> Statement<'a> {
                     .collect::<Option<_>>()?;
                 Some(Self::Set(assignments))
             }
+            NodeKind::PlCase => Some(Self::Case(CaseStatement::decode(statement, depth + 1)?)),
             NodeKind::PlIf => {
                 let alternative = if control_has_alternative(statement) {
                     Self::decode_list(control_alternative(statement), depth + 1)?
@@ -856,18 +902,99 @@ impl<'a> Binder<'a> {
             Predicate::Compare(operation, left, right) => {
                 let left_type = self.input_type(left)?;
                 let right_type = self.input_type(right)?;
-                if matches!(
-                    (left_type, right_type),
-                    (Some(SqlType::Decimal(_)), Some(SqlType::Integer(_)))
-                        | (Some(SqlType::Integer(_)), Some(SqlType::Decimal(_)))
-                ) {
-                    return Err(CompileError::Unsupported);
-                }
+                Self::check_comparable(left_type, right_type)?;
                 let left = self.bind_input(left, left_type.or(right_type))?;
                 let right = self.bind_input(right, right_type.or(left_type))?;
                 Ok(self.emit_expression(Expr::Binary(BinaryOp::Compare(*operation), left, right)))
             }
         }
+    }
+
+    fn check_comparable(left: Option<SqlType>, right: Option<SqlType>) -> Result<(), CompileError> {
+        if matches!(
+            (left, right),
+            (Some(SqlType::Decimal(_)), Some(SqlType::Integer(_)))
+                | (Some(SqlType::Integer(_)), Some(SqlType::Decimal(_)))
+        ) {
+            return Err(CompileError::Unsupported);
+        }
+        Ok(())
+    }
+
+    fn bind_case(&mut self, statement: CaseStatement<'a>) -> Result<(), CompileError> {
+        let mut checks = Vec::new();
+        let selector = if let Some(input) = statement.selector {
+            let mut ty = self.input_type(&input)?;
+            if ty.is_none() && matches!(input, Input::Integer(_)) {
+                for (test, _) in &statement.arms {
+                    if let CaseTest::Equal(value) = test {
+                        ty = self.input_type(value)?;
+                        if ty.is_some() {
+                            break;
+                        }
+                    }
+                }
+            }
+            let expression = self.bind_input(&input, ty)?;
+            let slot = self.slots;
+            self.slots += 1;
+            checks.push(self.instructions.len());
+            self.instructions
+                .push(Instruction::Assign { slot, expression });
+            let is_null = matches!(input, Input::Literal(Value::Null));
+            Some((self.emit_expression(Expr::Input(slot)), ty, is_null))
+        } else {
+            None
+        };
+
+        let mut completed = Vec::with_capacity(statement.arms.len());
+        for (test, body) in statement.arms {
+            let condition = match test {
+                CaseTest::Equal(value) => {
+                    let (selector, ty, is_null) =
+                        selector.as_ref().ok_or(CompileError::InvalidProgram)?;
+                    let value_type = self.input_type(&value)?;
+                    Self::check_comparable(*ty, value_type)?;
+                    if ty.is_none() && matches!(value_type, Some(SqlType::Integer(_))) && !is_null {
+                        return Err(CompileError::Unsupported);
+                    }
+                    let value = self.bind_input(&value, value_type.or(*ty))?;
+                    self.emit_expression(Expr::Binary(
+                        BinaryOp::Compare(Comparison::Eq),
+                        *selector,
+                        value,
+                    ))
+                }
+                CaseTest::Predicate(predicate) => self.bind_condition(&predicate)?,
+            };
+            let branch = self.instructions.len();
+            checks.push(branch);
+            self.instructions.push(Instruction::Branch {
+                condition,
+                otherwise: 0,
+            });
+            self.bind_statements(body)?;
+            completed.push(self.instructions.len());
+            self.instructions.push(Instruction::Jump(0));
+            self.instructions[branch] = Instruction::Branch {
+                condition,
+                otherwise: self.instructions.len(),
+            };
+        }
+        if let Some(body) = statement.alternative {
+            self.bind_statements(body)?;
+        } else {
+            checks.push(self.instructions.len());
+            self.instructions.push(Instruction::CaseNotFound);
+        }
+        let end = self.instructions.len();
+        for address in completed {
+            self.instructions[address] = Instruction::Jump(end);
+        }
+        for address in checks {
+            self.protect(address..address + 1, end);
+        }
+        Ok(())
     }
 
     fn begin_label(&mut self, label: &Label<'a>, is_loop: bool) -> Result<(), CompileError> {
@@ -1005,6 +1132,10 @@ impl<'a> Binder<'a> {
                 Statement::LoopControl { label, iterate } => {
                     self.bind_loop_control(label, iterate)?
                 }
+                Statement::Case(statement) => {
+                    self.bind_case(statement)?;
+                    continue;
+                }
                 Statement::Signal(statement) => self.bind_signal(statement)?,
                 Statement::Sql { statement, targets } => self.bind_sql(statement, &targets)?,
                 Statement::Return(input) => {
@@ -1133,6 +1264,7 @@ pub fn compile_routine(
             | NodeKind::PlLoop
             | NodeKind::PlRepeat
             | NodeKind::PlWhile
+            | NodeKind::PlCase
     ) {
         return Ok(None);
     }

@@ -1637,6 +1637,9 @@ int ObPLExecState::execute()
         }
         break;
       }
+      case Kind::CaseNotFound:
+        ret = OB_ER_SP_CASE_NOT_FOUND;
+        break;
       case Kind::SqlError:
         ret = result.error_code;
         break;

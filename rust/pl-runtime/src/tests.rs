@@ -146,6 +146,30 @@ fn repeat_iterate_checks_until_before_reentering_the_body() {
     );
 }
 
+#[test]
+fn compiled_case_without_else_returns_case_not_found() {
+    use crate::compiler::compile_routine;
+    use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
+    use sql_scalar::OverflowPolicy;
+
+    let source = b"PROCEDURE p() BEGIN
+        DECLARE result INT DEFAULT 0;
+        CASE 1
+            WHEN 2 THEN SET result = 99;
+        END CASE;
+    END";
+    let parsed = parse(
+        source, SqlMode::default(), ParseMode::Routine,
+        StackBounds { low: 0, high: usize::MAX },
+    ).unwrap_or_else(|_| panic!("stored procedure should parse"));
+    let compiled = compile_routine(parsed.root(), source, &[], None, OverflowPolicy::Error, 0)
+        .expect("stored procedure should bind")
+        .expect("CASE should compile");
+    let mut runtime = Runtime::default();
+    let frame = runtime.enter(Arc::new(compiled.program), vec![]).unwrap();
+    assert_eq!(runtime.step(frame, 100), Ok(Event::Complete(Err(Fault::CaseNotFound))));
+}
+
 fn expressions() -> Expressions {
     Expressions::prepare(vec![
         Node::Input(0),

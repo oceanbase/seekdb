@@ -34,6 +34,18 @@ pub struct Condition {
     pub internal: bool,
 }
 
+pub(crate) fn case_not_found() -> Condition {
+    Condition {
+        code: 0,
+        mysql_errno: 1339,
+        diagnostic_code: None,
+        sqlstate: *b"20000",
+        message: Box::from(&b"Case not found for CASE statement"[..]),
+        severity: Severity::Error,
+        internal: false,
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Signal {
     pub sqlstate: [u8; 5],
