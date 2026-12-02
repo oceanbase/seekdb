@@ -30,11 +30,19 @@ pub enum WindowFunction {
     DenseRank,
     PercentRank,
     CumeDist,
+    Ntile,
+}
+
+impl WindowFunction {
+    fn argument_count(self) -> usize {
+        usize::from(self == Self::Ntile)
+    }
 }
 
 #[derive(Clone, PartialEq)]
 pub struct Window {
     pub function: WindowFunction,
+    pub arguments: Vec<Expression>,
     pub specification: BoundWindowSpec,
     pub frame: Frame,
     pub frame_written: bool,
@@ -67,25 +75,25 @@ pub enum WindowError {
 
 impl Window {
     pub(crate) fn expressions(&self) -> impl Iterator<Item = &Expression> {
-        self.specification
-            .partition
+        self.arguments
             .iter()
+            .chain(&self.specification.partition)
             .chain(self.specification.order.iter().map(|key| &key.expression))
     }
 
     pub(crate) fn ty(&self) -> ColumnType {
-        let fractional = matches!(
-            self.function,
-            WindowFunction::PercentRank | WindowFunction::CumeDist
-        );
-        let (scalar, precision, scale, length) = if fractional {
-            (ScalarType::Float64, -1, -1, -1)
-        } else {
-            (ScalarType::Unsigned64, 20, 0, 20)
+        let (scalar, precision, scale, length, nullable) = match self.function {
+            WindowFunction::PercentRank | WindowFunction::CumeDist => {
+                (ScalarType::Float64, -1, -1, -1, false)
+            }
+            WindowFunction::Ntile => (ScalarType::Signed64, 20, 0, 20, true),
+            WindowFunction::RowNumber | WindowFunction::Rank | WindowFunction::DenseRank => {
+                (ScalarType::Unsigned64, 20, 0, 20, false)
+            }
         };
         ColumnType {
             scalar,
-            nullable: false,
+            nullable,
             precision,
             scale,
             length,
@@ -98,7 +106,8 @@ impl Window {
 pub(crate) struct WindowInput<'sql> {
     function: WindowFunction,
     name: &'sql [u8],
-    has_arguments: bool,
+    argument_count: usize,
+    arguments: Vec<OperandInput<'sql>>,
     quantifier: AggregateQuantifier,
     specification: WindowSpecInput<'sql>,
 }
@@ -129,12 +138,26 @@ impl<'sql> WindowInput<'sql> {
             NodeKind::DenseRank => WindowFunction::DenseRank,
             NodeKind::PercentRank => WindowFunction::PercentRank,
             NodeKind::CumeDist => WindowFunction::CumeDist,
+            NodeKind::Ntile => WindowFunction::Ntile,
             _ => return None,
         };
+        let argument_count = arguments.len();
+        let mut inputs = Vec::new();
+        if argument_count == function.argument_count() && quantifier == AggregateQuantifier::Default
+        {
+            for argument in arguments {
+                let argument = OperandInput::read_nested(argument, context, false, depth + 1)?;
+                if !is_constant_argument(&argument) {
+                    return None;
+                }
+                inputs.push(argument);
+            }
+        }
         Some(Self {
             function,
             name: call.call_name().as_bytes(),
-            has_arguments: !arguments.is_empty(),
+            argument_count,
+            arguments: inputs,
             quantifier,
             specification: WindowSpecInput::read(spec, context, depth + 1)?,
         })
@@ -158,7 +181,7 @@ impl<'sql> WindowInput<'sql> {
         {
             return Err(BindError::Window(WindowError::InvalidPlacement));
         }
-        if self.has_arguments {
+        if self.argument_count != self.function.argument_count() {
             return Err(BindError::Window(WindowError::ArgumentCount(
                 self.name.to_vec(),
             )));
@@ -168,17 +191,34 @@ impl<'sql> WindowInput<'sql> {
                 self.name.to_vec(),
             )));
         }
-        Ok(self
+        let mut arguments = Vec::with_capacity(self.arguments.len());
+        for argument in &self.arguments {
+            let Some(argument) = argument.bind(scope, context, location, catalog)? else {
+                return Ok(None);
+            };
+            arguments.push(argument);
+        }
+        let Some(specification) = self
             .specification
             .bind(None, scope, context, location, catalog)?
-            .map(|specification| {
-                Expression::Window(Box::new(Window {
-                    function: self.function,
-                    specification: specification.keys,
-                    frame: specification.frame,
-                    frame_written: self.specification.frame.is_some(),
-                }))
-            }))
+        else {
+            return Ok(None);
+        };
+        Ok(Some(Expression::Window(Box::new(Window {
+            function: self.function,
+            arguments,
+            specification: specification.keys,
+            frame: specification.frame,
+            frame_written: self.specification.frame.is_some(),
+        }))))
+    }
+}
+
+fn is_constant_argument(argument: &OperandInput<'_>) -> bool {
+    match argument {
+        OperandInput::Constant(_) | OperandInput::Parameter(_) => true,
+        OperandInput::Arithmetic(_, operands) => operands.iter().all(is_constant_argument),
+        _ => false,
     }
 }
 

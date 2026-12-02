@@ -133,6 +133,23 @@ fn binds_ranking_window_to_input_columns_and_keeps_window_scope() {
 }
 
 #[test]
+fn ntile_produces_a_nullable_signed_column_in_a_derived_table() {
+    let sql = b"SELECT n FROM (SELECT NTILE(?) OVER (ORDER BY Id) AS n FROM db.tab) d";
+    let parsed = parse_query(sql);
+    let query = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        query.projection[0].expression.scalar_type(),
+        Some(ColumnType {
+            scalar: ScalarType::Signed64,
+            nullable: true,
+            ..
+        })
+    ));
+}
+
+#[test]
 fn resolves_named_window_inheritance_before_applying_its_keys() {
     let sql = b"SELECT ROW_NUMBER() OVER W1 FROM db.tab
         WINDOW w1 AS (w2 ORDER BY Id), W2 AS (PARTITION BY secret)";

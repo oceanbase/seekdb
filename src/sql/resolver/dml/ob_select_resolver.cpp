@@ -1633,6 +1633,7 @@ int BoundExpressions::lower_window(const binding::WindowBinding &window, ObRawEx
     case binding::WindowFunction::DenseRank: type = T_WIN_FUN_DENSE_RANK; break;
     case binding::WindowFunction::PercentRank: type = T_WIN_FUN_PERCENT_RANK; break;
     case binding::WindowFunction::CumeDist: type = T_WIN_FUN_CUME_DIST; break;
+    case binding::WindowFunction::Ntile: type = T_WIN_FUN_NTILE; break;
   }
   CK(stmt.is_select_stmt(), type != T_INVALID);
   ObWinFunRawExpr *result = nullptr;
@@ -1642,6 +1643,13 @@ int BoundExpressions::lower_window(const binding::WindowBinding &window, ObRawEx
     result->set_is_from_first(true);
     binding::lower_window_frame(window.frame, *result);
     result->set_has_frame_orig(window.frame_written);
+  }
+  const size_t first = window.first_argument;
+  CK(first <= bound.operands.size(), window.argument_count <= bound.operands.size() - first);
+  for (size_t i = 0; OB_SUCC(ret) && i < window.argument_count; ++i) {
+    ObRawExpr *argument = nullptr;
+    OZ(lower(bound.operands[first + i], argument));
+    OZ(result->get_func_params().push_back(argument));
   }
   for (const auto &key : window.partition) {
     if (OB_FAIL(ret)) { break; }

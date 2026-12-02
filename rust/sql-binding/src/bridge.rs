@@ -344,6 +344,7 @@ mod ffi {
         DenseRank,
         PercentRank,
         CumeDist,
+        Ntile,
     }
 
     struct WindowFrame {
@@ -361,6 +362,8 @@ mod ffi {
         function: WindowFunction,
         frame: WindowFrame,
         frame_written: bool,
+        argument_count: u8,
+        first_argument: usize,
         partition: Vec<ExpressionBinding>,
         order: Vec<OrderBinding>,
         sort_text: Vec<u8>,
@@ -1596,7 +1599,10 @@ impl EncodedExpressions {
             crate::WindowFunction::DenseRank => ffi::WindowFunction::DenseRank,
             crate::WindowFunction::PercentRank => ffi::WindowFunction::PercentRank,
             crate::WindowFunction::CumeDist => ffi::WindowFunction::CumeDist,
+            crate::WindowFunction::Ntile => ffi::WindowFunction::Ntile,
         };
+        let argument_count = window.arguments.len() as u8;
+        let first_argument = self.push_operands(window.arguments);
         let crate::BoundWindowSpec { partition, order, sort_text, .. } = window.specification;
         let partition = partition.into_iter().map(|key| self.expression(key)).collect();
         let order = self.order(order);
@@ -1605,6 +1611,8 @@ impl EncodedExpressions {
             function,
             frame: window.frame.into(),
             frame_written: window.frame_written,
+            argument_count,
+            first_argument,
             partition,
             order,
             sort_text,
@@ -1825,6 +1833,19 @@ impl EncodedExpressions {
         reference
     }
 
+    fn push_operands(&mut self, operands: Vec<Expression>) -> usize {
+        let first = self.operands.len();
+        if !operands.is_empty() {
+            let placeholder = self.expression(Expression::Null);
+            self.operands.resize(first + operands.len(), placeholder);
+            for (index, operand) in operands.into_iter().enumerate() {
+                let encoded = self.expression(operand);
+                self.operands[first + index] = encoded;
+            }
+        }
+        first
+    }
+
     fn operation(
         &mut self,
         kind: ffi::OperationKind,
@@ -1835,16 +1856,7 @@ impl EncodedExpressions {
         let left = self.expression(left);
         let right = self.expression(right);
         let operand_count = extra.len();
-        let first_operand = self.operands.len();
-        if operand_count != 0 {
-            let placeholder = self.expression(Expression::Null);
-            self.operands
-                .resize(first_operand + operand_count, placeholder);
-            for (index, operand) in extra.into_iter().enumerate() {
-                let encoded = self.expression(operand);
-                self.operands[first_operand + index] = encoded;
-            }
-        }
+        let first_operand = self.push_operands(extra);
         ffi::OperationBinding {
             kind,
             distinct: false,
