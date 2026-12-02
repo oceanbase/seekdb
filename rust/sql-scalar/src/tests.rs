@@ -574,3 +574,15 @@ fn varchar_assignment_measures_characters_and_retains_target_collation() {
     assert_eq!(program.evaluate(2, &[input("中😀é")]), Ok(narrowed));
     assert_eq!(program.evaluate(1, &[Value::Null]), Ok(Value::Null));
 }
+
+#[test]
+fn procedural_when_evaluates_a_reached_candidate_with_null_selector() {
+    let program = Program::prepare(vec![
+        Node::Constant(Value::Null),
+        signed(1),
+        signed(0),
+        Node::Binary(BinaryOp::DivSigned(DivisionByZero::Error), 1, 2),
+        Node::CaseWhenEqual { selector: 0, candidate: 3, collation: None },
+    ]).unwrap();
+    assert_eq!(program.evaluate(4, &[]), Err(Error::DivisionByZero));
+}

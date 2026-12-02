@@ -712,6 +712,12 @@ pub enum Node {
     Input(usize),
     Constant(Value),
     Binary(BinaryOp, NodeId, NodeId),
+    /// A reached procedural WHEN evaluates its expression even for a NULL selector.
+    CaseWhenEqual {
+        selector: NodeId,
+        candidate: NodeId,
+        collation: Option<TextCollation>,
+    },
     And(Vec<NodeId>),
     Or(Vec<NodeId>),
     Xor(Vec<NodeId>),
@@ -847,7 +853,8 @@ impl Program {
             };
             match node {
                 Node::Input(_) | Node::Constant(_) => {}
-                Node::Binary(_, left, right) => {
+                Node::Binary(_, left, right)
+                | Node::CaseWhenEqual { selector: left, candidate: right, .. } => {
                     visit(*left)?;
                     visit(*right)?;
                 }
@@ -940,6 +947,12 @@ impl Program {
                     return Ok(Value::Null);
                 }
                 op.apply(&left, &child(*right)?)
+            }
+            Node::CaseWhenEqual { selector, candidate, collation } => {
+                let operator = collation.map_or(BinaryOp::Compare(Comparison::Eq), |collation| {
+                    BinaryOp::CompareText(Comparison::Eq, collation)
+                });
+                operator.apply(&child(*selector)?, &child(*candidate)?)
             }
             Node::And(children) | Node::Or(children) => {
                 let conjunction = matches!(&self.nodes[root], Node::And(_));

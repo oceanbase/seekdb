@@ -125,6 +125,10 @@ pub struct VarcharType {
     pub text: TextType,
 }
 
+impl VarcharType {
+    pub const MAX_BYTES: usize = 1024 * 1024;
+}
+
 impl TextType {
     pub const fn utf8mb4(collation: TextCollation, coercibility: CollationCoercibility) -> Self {
         Self {

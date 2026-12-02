@@ -11,6 +11,26 @@ BEGIN
   SET phrase = CONCAT(start_text, ':', counter, ':', '尾');
   SET byte_count = LENGTH(phrase);
 END//
+CREATE FUNCTION text_case_status(word VARCHAR(16), counter BIGINT) RETURNS BIGINT
+BEGIN
+  DECLARE answer BIGINT DEFAULT 0;
+  DECLARE CONTINUE HANDLER FOR 1690 SET answer=9;
+  CASE word
+    WHEN 'ok' THEN SET answer=1;
+    WHEN CONCAT('x',counter+1) THEN SET answer=2;
+    ELSE SET answer=3;
+  END CASE;
+  RETURN answer;
+END//
+CREATE FUNCTION text_slice_count(word VARCHAR(16)) RETURNS BIGINT
+BEGIN
+  DECLARE fragment VARCHAR(16) DEFAULT SUBSTRING(word FROM -2 FOR 1);
+  RETURN OCTET_LENGTH(fragment) * 100 + CHARACTER_LENGTH(fragment);
+END//
+CREATE FUNCTION text_null_collation() RETURNS VARCHAR(16)
+BEGIN
+  RETURN CONCAT(NULL) COLLATE utf8mb4_general_ci;
+END//
 DELIMITER ;//
 --enable_query_log
 CALL compose_text('首', -42, @phrase, @bytes);
@@ -19,6 +39,14 @@ CALL compose_text(NULL, 0, @phrase, @bytes);
 SELECT @phrase, @bytes;
 CALL compose_text('word', NULL, @phrase, @bytes);
 SELECT @phrase, @bytes;
+SELECT text_case_status('OK',9223372036854775807) AS matched,
+  text_case_status(NULL,9223372036854775807) AS caught_when;
+SELECT text_slice_count('a中😀b') AS supplementary, text_slice_count(NULL) AS missing;
+--error 1253
+SELECT text_null_collation();
 --disable_query_log
 DROP PROCEDURE compose_text;
+DROP FUNCTION text_case_status;
+DROP FUNCTION text_slice_count;
+DROP FUNCTION text_null_collation;
 --enable_query_log
