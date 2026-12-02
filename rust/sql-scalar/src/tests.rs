@@ -521,6 +521,20 @@ fn bit_assignment_preserves_full_width_and_checks_narrow_targets() {
 }
 
 #[test]
+fn bit_division_retains_the_out_of_range_condition_for_negative_quotients() {
+    let operation = BinaryOp::BitDivision(DivisionByZero::Null);
+    assert_eq!(
+        operation.apply(&Value::Unsigned(257), &Value::Signed(-2)),
+        Err(Error::BitDivisionOutOfRange),
+    );
+    assert_eq!(
+        operation.apply(&Value::Signed(-1), &Value::Unsigned(2)),
+        Ok(Value::Unsigned(0)),
+    );
+    assert_eq!(operation.apply(&Value::Unsigned(1), &Value::Signed(0)), Ok(Value::Null));
+}
+
+#[test]
 fn borrowed_values_have_explicit_null_order_and_can_outlive_input_buffers() {
     let owned = {
         let row_bytes = vec![0, 255];

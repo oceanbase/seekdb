@@ -29,3 +29,15 @@ ERROR 22001: Data too long for column
 SELECT HEX(bit_loose(-1)), HEX(bit_loose(512));
 HEX(bit_loose(-1))	HEX(bit_loose(512))
 1FF	1FF
+SELECT bit_add_delta(18446744073709551615,-1), bit_add_fraction(18446744073709551615);
+bit_add_delta(18446744073709551615,-1)	bit_add_fraction(18446744073709551615)
+18446744073709551614	18446744073709551615.10
+SELECT bit_add_delta(18446744073709551615,1);
+ERROR 22003: BIGINT UNSIGNED value is out of range in ''(18446744073709551615 + 1)''
+SELECT bit_div_delta(1,-2);
+bit_div_delta(1,-2)
+0
+SELECT bit_div_delta(257,-2);
+ERROR 22003: value is out of range
+SELECT unsigned_div_delta(257,-2);
+ERROR 22003: BIGINT UNSIGNED value is out of range in ''(257 div -2)''

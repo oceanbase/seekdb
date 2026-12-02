@@ -1382,8 +1382,15 @@ impl<'a> Binder<'a> {
         };
         let zero = self.options.division_by_zero;
         if unsigned {
+            let operator = if operation == IntegerOperation::Div
+                && (self.is_bit_variable(left_operand) || self.is_bit_variable(right_operand))
+            {
+                BinaryOp::BitDivision(zero)
+            } else {
+                BinaryOp::Unsigned(operation, zero)
+            };
             return Ok((
-                BinaryOp::Unsigned(operation, zero),
+                operator,
                 ArithmeticType::Integer(IntegerType::Unsigned(IntegerWidth::Bits64)),
             ));
         }
@@ -1443,10 +1450,20 @@ impl<'a> Binder<'a> {
     }
 
     fn arithmetic_operand_type(&self, input: &Input<'_>) -> Result<ArithmeticType, CompileError> {
+        if self.is_bit_variable(input) {
+            return Ok(ArithmeticType::Integer(IntegerType::Unsigned(IntegerWidth::Bits64)));
+        }
         match self.choice_operand_type(input)? {
             ChoiceType::Numeric(ty) => Ok(ty),
             ChoiceType::String { .. } => Err(CompileError::Unsupported),
         }
+    }
+
+    fn is_bit_variable(&self, input: &Input<'_>) -> bool {
+        let Input::Variable(name) = input else {
+            return false;
+        };
+        self.lookup(name).is_some_and(|binding| matches!(binding.ty, SqlType::Bit(_)))
     }
 
     fn decimal_arithmetic_type(input: &Input<'_>, ty: ArithmeticType) -> DecimalArithmeticType {
@@ -1779,8 +1796,20 @@ impl<'a> Binder<'a> {
         input: &Input<'_>,
     ) -> Result<(NodeId, Option<SqlType>), CompileError> {
         let source = self.arithmetic_operand_type(input)?.value_type();
-        let id = self.bind_input(input, source)?;
+        let id = self.bind_arithmetic_input(input, source)?;
         Ok((id, source))
+    }
+
+    fn bind_arithmetic_input(
+        &mut self,
+        input: &Input<'_>,
+        ty: Option<SqlType>,
+    ) -> Result<NodeId, CompileError> {
+        if self.is_bit_variable(input) {
+            let input = self.bind_input(input, None)?;
+            return Ok(self.emit_expression(Expr::ReinterpretInteger { input, signed: false }));
+        }
+        self.bind_input(input, ty)
     }
 
     fn widen_to_double(&mut self, input: NodeId, source: Option<SqlType>) -> NodeId {
@@ -1802,7 +1831,10 @@ impl<'a> Binder<'a> {
         } else {
             let left_type = self.arithmetic_operand_type(left)?.value_type();
             let right_type = self.arithmetic_operand_type(right)?.value_type();
-            (self.bind_input(left, left_type)?, self.bind_input(right, right_type)?)
+            (
+                self.bind_arithmetic_input(left, left_type)?,
+                self.bind_arithmetic_input(right, right_type)?,
+            )
         };
         Ok(Expr::Binary(operation, left, right))
     }
@@ -1895,6 +1927,8 @@ impl<'a> Binder<'a> {
                 Self::check_input_type(target, ty)?;
                 if matches!(ty, SqlType::Floating(_)) {
                     Expr::NegateDouble(self.bind_as_double(operand)?)
+                } else if self.is_bit_variable(operand) {
+                    Expr::NegateInteger(self.bind_input(operand, None)?)
                 } else {
                     Expr::NegateInteger(self.bind_input(operand, Some(SIGNED_BIGINT))?)
                 }

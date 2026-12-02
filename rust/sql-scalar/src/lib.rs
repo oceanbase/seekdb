@@ -338,6 +338,7 @@ pub enum Error {
     ValueTooLong,
     DataTruncated,
     NegationOverflow,
+    BitDivisionOutOfRange,
     FloatOutOfRange,
     IntegerDomainOutOfRange,
     Decimal(DecimalError),
@@ -537,6 +538,7 @@ pub enum BinaryOp {
     DivSigned(DivisionByZero),
     ModSigned(DivisionByZero),
     Unsigned(IntegerOperation, DivisionByZero),
+    BitDivision(DivisionByZero),
     Floating(FloatingOperation, DivisionByZero),
     Decimal(DecimalOp, DecimalType),
     Bitwise(BitwiseOp),
@@ -679,6 +681,14 @@ impl BinaryOp {
 
         let predicate = match self {
             Floating(operation, zero) => return operation.apply(left, right, zero),
+            BitDivision(zero) => {
+                return Unsigned(IntegerOperation::Div, zero).apply(left, right).map_err(|error| {
+                    match error {
+                        Error::MixedIntegerOverflow { .. } => Error::BitDivisionOutOfRange,
+                        error => error,
+                    }
+                });
+            }
             Compare(op) => op.test(left.as_ref().compare(right.as_ref())?),
             CompareText(op, collation) => {
                 op.test(left.as_ref().compare_with_collation(right.as_ref(), Some(collation))?)

@@ -323,7 +323,7 @@ mod ffi {
         StringTooLong,
         ValueTooLong,
         DataTruncated,
-        NegationOverflow,
+        ArithmeticOutOfRange,
         CursorAlreadyOpen,
         CursorNotOpen,
         DivisionByZero,
@@ -1462,8 +1462,10 @@ impl From<Event> for ffi::StepResult {
             Event::Complete(Err(Fault::Scalar(sql_scalar::Error::DataTruncated))) => {
                 Self::new(Kind::DataTruncated)
             }
-            Event::Complete(Err(Fault::Scalar(sql_scalar::Error::NegationOverflow))) => {
-                Self::new(Kind::NegationOverflow)
+            Event::Complete(Err(Fault::Scalar(
+                sql_scalar::Error::NegationOverflow | sql_scalar::Error::BitDivisionOutOfRange,
+            ))) => {
+                Self::new(Kind::ArithmeticOutOfRange)
             }
             Event::Complete(Err(Fault::Scalar(sql_scalar::Error::Decimal(
                 sql_scalar::DecimalError::FloatingSourceOutOfRange,

@@ -350,7 +350,9 @@ pub(crate) fn scalar_condition(error: sql_scalar::Error) -> Option<Condition> {
         Error::StringTooLong => (4019, *b"HY000", Box::from(&b"Size overflow"[..])),
         Error::ValueTooLong => (1406, *b"22001", Box::from(&b"Data too long for column"[..])),
         Error::DataTruncated => (1265, *b"01000", Box::from(&b"Data truncated for argument"[..])),
-        Error::NegationOverflow => (1690, *b"22003", Box::from(&b"value is out of range"[..])),
+        Error::NegationOverflow | Error::BitDivisionOutOfRange => {
+            (1690, *b"22003", Box::from(&b"value is out of range"[..]))
+        }
         Error::Decimal(sql_scalar::DecimalError::FloatingSourceOutOfRange) => (
             1264,
             *b"22003",

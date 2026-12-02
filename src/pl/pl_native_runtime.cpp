@@ -1792,7 +1792,7 @@ int ObPLExecState::execute()
       case Kind::DataTruncated:
         ret = OB_ERR_DATA_TRUNCATED;
         break;
-      case Kind::NegationOverflow:
+      case Kind::ArithmeticOutOfRange:
         ret = OB_OPERATE_OVERFLOW;
         break;
       case Kind::DivisionByZero:

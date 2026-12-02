@@ -26,6 +26,14 @@ BEGIN
 END//
 CREATE FUNCTION bit_decimal_narrow(input_value DECIMAL(12,4)) RETURNS BIT(9) RETURN input_value//
 CREATE FUNCTION bit_from_bytes(input_value VARBINARY(8)) RETURNS BIT(9) RETURN input_value//
+CREATE FUNCTION bit_add_delta(input_value BIT(64), delta BIGINT) RETURNS BIGINT UNSIGNED
+RETURN input_value + delta//
+CREATE FUNCTION bit_add_fraction(input_value BIT(64)) RETURNS DECIMAL(22,2)
+RETURN input_value + 0.10//
+CREATE FUNCTION bit_div_delta(input_value BIT(64), delta BIGINT) RETURNS BIGINT UNSIGNED
+RETURN input_value DIV delta//
+CREATE FUNCTION unsigned_div_delta(input_value BIGINT UNSIGNED, delta BIGINT) RETURNS BIGINT UNSIGNED
+RETURN input_value DIV delta//
 --error 1439
 CREATE PROCEDURE bad_bit_width()
 BEGIN
@@ -52,6 +60,14 @@ SELECT HEX(bit_decimal_narrow(-0.4));
 --error 1406
 SELECT HEX(bit_from_bytes(X'0200'));
 SELECT HEX(bit_loose(-1)), HEX(bit_loose(512));
+SELECT bit_add_delta(18446744073709551615,-1), bit_add_fraction(18446744073709551615);
+--error 1690
+SELECT bit_add_delta(18446744073709551615,1);
+SELECT bit_div_delta(1,-2);
+--error 1690
+SELECT bit_div_delta(257,-2);
+--error 1690
+SELECT unsigned_div_delta(257,-2);
 --disable_query_log
 DROP PROCEDURE bit_copy;
 DROP FUNCTION bit_full_pattern;
@@ -59,6 +75,10 @@ DROP FUNCTION bit_unpack;
 DROP FUNCTION bit_default_width;
 DROP FUNCTION bit_decimal_narrow;
 DROP FUNCTION bit_from_bytes;
+DROP FUNCTION bit_add_delta;
+DROP FUNCTION bit_add_fraction;
+DROP FUNCTION bit_div_delta;
+DROP FUNCTION unsigned_div_delta;
 DROP FUNCTION bit_loose;
 DROP TABLE bit_rows;
 SET sql_mode = @saved_bit_sql_mode;
