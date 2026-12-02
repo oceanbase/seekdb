@@ -153,16 +153,7 @@ IndexOptionsResult IndexDefinitionAdapter::lower_columns_and_options(rust::Slice
   } else if (FALSE_IT(stmt->set_index_using_type(use_hash ? USING_HASH : USING_BTREE))) {
   } else if (OB_FAIL(resolver.apply_index_definition_options(options, *stmt))) {
   } else {
-    switch (resolver.index_keyname_) {
-      case ObDDLResolver::NORMAL_KEY: result.form = IndexForm::Normal; break;
-      case ObDDLResolver::UNIQUE_KEY: result.form = IndexForm::Unique; break;
-      case ObDDLResolver::SPATIAL_KEY: result.form = IndexForm::Spatial; break;
-      case ObDDLResolver::FTS_KEY: result.form = IndexForm::Fulltext; break;
-      case ObDDLResolver::VEC_KEY: result.form = IndexForm::Vector; break;
-      case ObDDLResolver::MULTI_KEY: result.form = IndexForm::Multivalue; break;
-      case ObDDLResolver::MULTI_UNIQUE_KEY: result.form = IndexForm::UniqueMultivalue; break;
-      default: ret = OB_ERR_UNEXPECTED; break;
-    }
+    ret = resolver.index_form(resolver.index_keyname_, result.form);
   }
   result.code = ret;
   return result;
@@ -486,22 +477,7 @@ int ObCreateIndexResolver::apply_index_layout(const ObTableSchema &table,
     index.index_key_ = static_cast<int64_t>(index_keyname_);
     index.index_option_.index_status_ = INDEX_STATUS_UNAVAILABLE;
     global_ = layout.global;
-    using Form = command::IndexForm;
-    switch (layout.form) {
-      case Form::Normal:
-        index.index_type_ = global_ ? INDEX_TYPE_NORMAL_GLOBAL : INDEX_TYPE_NORMAL_LOCAL;
-        break;
-      case Form::Unique:
-        index.index_type_ = global_ ? INDEX_TYPE_UNIQUE_GLOBAL : INDEX_TYPE_UNIQUE_LOCAL;
-        break;
-      case Form::Spatial:
-        index.index_type_ = global_ ? INDEX_TYPE_SPATIAL_GLOBAL : INDEX_TYPE_SPATIAL_LOCAL;
-        break;
-      case Form::Fulltext: index.index_type_ = INDEX_TYPE_FTS_INDEX_LOCAL; break;
-      case Form::Multivalue: index.index_type_ = INDEX_TYPE_NORMAL_MULTIVALUE_LOCAL; break;
-      case Form::UniqueMultivalue: index.index_type_ = INDEX_TYPE_UNIQUE_MULTIVALUE_LOCAL; break;
-      case Form::Vector: index.index_type_ = INDEX_TYPE_VEC_DELTA_BUFFER_LOCAL; break;
-    }
+    index.index_type_ = index_storage_type(layout.storage);
     index.index_option_.block_size_ = block_size_;
     index.index_option_.progressive_merge_num_ = progressive_merge_num_;
     index.index_option_.index_attributes_set_ = index_attributes_set_;
@@ -511,10 +487,10 @@ int ObCreateIndexResolver::apply_index_layout(const ObTableSchema &table,
     index.sql_mode_ = session_info_->get_sql_mode();
     index.is_index_scope_specified_ = layout.explicit_scope;
     stmt.set_comment(comment_);
-    if (layout.form == Form::Vector &&
+    if (layout.storage == command::IndexStorage::VectorLocal &&
         OB_FAIL(share::ObVecIndexBuilderUtil::generate_vec_index_name(
             allocator_, index.index_type_, index.index_name_, index.index_name_))) {
-    } else if (layout.form == Form::Fulltext &&
+    } else if (layout.storage == command::IndexStorage::FulltextLocal &&
         OB_FAIL(share::ObFtsIndexBuilderUtil::generate_fts_parser_name_and_property(table, index, allocator_))) {
     }
   }

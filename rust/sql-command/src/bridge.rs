@@ -48,7 +48,8 @@ use crate::index_build::{
 };
 use crate::index_definition::{
     self, CreateIndexCommand, IndexDefinitionError, IndexDefinitionService, IndexFlavor,
-    GlobalIndexError, IndexLayout, IndexTable, TableIndex, TableIndexError, TableIndexPlacement,
+    GlobalIndexError, IndexLayout, IndexStorage, IndexTable, InlinePrimaryKey, TableIndex,
+    TableIndexError, TableIndexPlacement,
 };
 use crate::index_name::IndexNameHistory;
 use crate::index_drop::{self, DropIndex, DropIndexCatalog, DropIndexFacts};
@@ -942,13 +943,34 @@ mod ffi {
         UniqueMultivalue,
     }
 
-    enum GlobalIndexStatus {
+    enum IndexStorage {
+        Unspecified,
+        NormalLocal,
+        NormalGlobal,
+        UniqueLocal,
+        UniqueGlobal,
+        HeapPrimary,
+        SpatialLocal,
+        SpatialGlobal,
+        FulltextLocal,
+        VectorLocal,
+        MultivalueLocal,
+        UniqueMultivalueLocal,
+    }
+
+    enum InlineIndexLayoutStatus {
         Allowed,
         Fulltext,
         Multivalue,
         Vector,
         SpatialOnPartitionedTable,
         InvalidForm,
+    }
+
+    struct InlineIndexLayout {
+        status: InlineIndexLayoutStatus,
+        storage: IndexStorage,
+        build_global_schema: bool,
     }
 
     struct IndexTableResult {
@@ -1022,7 +1044,7 @@ mod ffi {
     }
 
     struct IndexBuildLayout {
-        form: IndexForm,
+        storage: IndexStorage,
         has_partition: bool,
         global: bool,
         explicit_scope: bool,
@@ -4134,7 +4156,10 @@ mod ffi {
         ) -> i32;
 
         fn effective_ddl_parallelism(hint: u64, table: u64, session: &ObSQLSessionInfo) -> DdlParallelismDegree;
-        fn validate_global_index(form: IndexForm, table_partitioned: bool) -> GlobalIndexStatus;
+        fn bind_inline_index_layout(
+            index: &CreationIndex<'_>, effective_form: IndexForm, table_partitioned: bool,
+            heap_organized: bool, has_heap_primary: bool,
+        ) -> InlineIndexLayout;
         fn validate_index_name(name: &[u8], max_chars: usize, max_bytes: usize) -> IndexNameStatus;
         fn validate_inline_index_name(names: &IndexResolverNames, name: &[u8]) -> IndexNameStatus;
         fn select_resolver_index_name(
@@ -6365,17 +6390,57 @@ fn index_flavor(form: ffi::IndexForm) -> Option<IndexFlavor> {
     }
 }
 
-fn validate_global_index(form: ffi::IndexForm, table_partitioned: bool) -> ffi::GlobalIndexStatus {
-    use ffi::GlobalIndexStatus as Status;
-    let Some(flavor) = index_flavor(form) else {
-        return Status::InvalidForm;
+impl From<IndexStorage> for ffi::IndexStorage {
+    fn from(storage: IndexStorage) -> Self {
+        match storage {
+            IndexStorage::NormalLocal => Self::NormalLocal,
+            IndexStorage::NormalGlobal => Self::NormalGlobal,
+            IndexStorage::UniqueLocal => Self::UniqueLocal,
+            IndexStorage::UniqueGlobal => Self::UniqueGlobal,
+            IndexStorage::HeapPrimary => Self::HeapPrimary,
+            IndexStorage::SpatialLocal => Self::SpatialLocal,
+            IndexStorage::SpatialGlobal => Self::SpatialGlobal,
+            IndexStorage::FulltextLocal => Self::FulltextLocal,
+            IndexStorage::VectorLocal => Self::VectorLocal,
+            IndexStorage::MultivalueLocal => Self::MultivalueLocal,
+            IndexStorage::UniqueMultivalueLocal => Self::UniqueMultivalueLocal,
+        }
+    }
+}
+
+fn bind_inline_index_layout(
+    index: &ffi::CreationIndex<'_>,
+    effective_form: ffi::IndexForm,
+    table_partitioned: bool,
+    heap_organized: bool,
+    has_heap_primary: bool,
+) -> ffi::InlineIndexLayout {
+    use ffi::InlineIndexLayoutStatus as Status;
+    let rejected = |status| ffi::InlineIndexLayout {
+        status,
+        storage: ffi::IndexStorage::Unspecified,
+        build_global_schema: false,
     };
-    match index_definition::validate_global_index(flavor, table_partitioned) {
-        Ok(()) => Status::Allowed,
-        Err(GlobalIndexError::Fulltext) => Status::Fulltext,
-        Err(GlobalIndexError::Multivalue) => Status::Multivalue,
-        Err(GlobalIndexError::Vector) => Status::Vector,
-        Err(GlobalIndexError::SpatialOnPartitionedTable) => Status::SpatialOnPartitionedTable,
+    let Some(flavor) = index_flavor(effective_form) else {
+        return rejected(Status::InvalidForm);
+    };
+    let primary = if index.table_primary {
+        InlinePrimaryKey::Table
+    } else if index.column_primary {
+        InlinePrimaryKey::Column { heap_organized, has_heap_primary }
+    } else {
+        InlinePrimaryKey::None
+    };
+    match index_definition::bind_inline_index(flavor, index.global, table_partitioned, primary) {
+        Ok(storage) => ffi::InlineIndexLayout {
+            status: Status::Allowed,
+            storage: storage.into(),
+            build_global_schema: storage.needs_inline_global_schema(),
+        },
+        Err(GlobalIndexError::Fulltext) => rejected(Status::Fulltext),
+        Err(GlobalIndexError::Multivalue) => rejected(Status::Multivalue),
+        Err(GlobalIndexError::Vector) => rejected(Status::Vector),
+        Err(GlobalIndexError::SpatialOnPartitionedTable) => rejected(Status::SpatialOnPartitionedTable),
     }
 }
 
@@ -6770,7 +6835,7 @@ impl IndexDefinitionService for IndexDefinitionCapability<'_, '_> {
             self.ctx.as_mut(),
             &partition,
             ffi::IndexBuildLayout {
-                form: layout.flavor.into(),
+                storage: layout.storage.into(),
                 has_partition: self.syntax.partition.is_some(),
                 global: layout.global,
                 explicit_scope: layout.explicit_placement,

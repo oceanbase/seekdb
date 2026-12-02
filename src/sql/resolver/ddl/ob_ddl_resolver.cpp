@@ -99,6 +99,42 @@ ObDDLResolver::INDEX_KEYNAME ObDDLResolver::index_keyname(command::IndexForm for
   }
 }
 
+int ObDDLResolver::index_form(INDEX_KEYNAME key, command::IndexForm &form)
+{
+  using Form = command::IndexForm;
+  switch (key) {
+    case NORMAL_KEY: form = Form::Normal; break;
+    case UNIQUE_KEY: form = Form::Unique; break;
+    case SPATIAL_KEY: form = Form::Spatial; break;
+    case FTS_KEY: form = Form::Fulltext; break;
+    case VEC_KEY: form = Form::Vector; break;
+    case MULTI_KEY: form = Form::Multivalue; break;
+    case MULTI_UNIQUE_KEY: form = Form::UniqueMultivalue; break;
+    default: return OB_ERR_UNEXPECTED;
+  }
+  return OB_SUCCESS;
+}
+
+ObIndexType ObDDLResolver::index_storage_type(command::IndexStorage storage)
+{
+  using Storage = command::IndexStorage;
+  switch (storage) {
+    case Storage::NormalLocal: return INDEX_TYPE_NORMAL_LOCAL;
+    case Storage::NormalGlobal: return INDEX_TYPE_NORMAL_GLOBAL;
+    case Storage::UniqueLocal: return INDEX_TYPE_UNIQUE_LOCAL;
+    case Storage::UniqueGlobal: return INDEX_TYPE_UNIQUE_GLOBAL;
+    case Storage::HeapPrimary: return INDEX_TYPE_HEAP_ORGANIZED_TABLE_PRIMARY;
+    case Storage::SpatialLocal: return INDEX_TYPE_SPATIAL_LOCAL;
+    case Storage::SpatialGlobal: return INDEX_TYPE_SPATIAL_GLOBAL;
+    case Storage::FulltextLocal: return INDEX_TYPE_FTS_INDEX_LOCAL;
+    case Storage::VectorLocal: return INDEX_TYPE_VEC_DELTA_BUFFER_LOCAL;
+    case Storage::MultivalueLocal: return INDEX_TYPE_NORMAL_MULTIVALUE_LOCAL;
+    case Storage::UniqueMultivalueLocal: return INDEX_TYPE_UNIQUE_MULTIVALUE_LOCAL;
+    case Storage::Unspecified: return INDEX_TYPE_IS_NOT;
+  }
+  return INDEX_TYPE_IS_NOT;
+}
+
 ObDDLResolver::ObDDLResolver(ObResolverParams &params)
   : ObStmtResolver(params),
     block_size_(OB_DEFAULT_SSTABLE_BLOCK_SIZE),

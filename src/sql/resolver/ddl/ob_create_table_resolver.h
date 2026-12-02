@@ -83,7 +83,7 @@ private:
 
   //index
   int add_sort_column(const obcall::ObColumnSortItem &sort_column);
-  int generate_index_arg(const command::CreationIndex &index, bool process_heap_table_primary_key);
+  int generate_index_arg(const command::CreationIndex &index);
   int set_index_name();
   int set_index_option_to_arg();
   int set_storing_column();
