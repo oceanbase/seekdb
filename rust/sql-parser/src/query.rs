@@ -55,7 +55,6 @@ pub struct Limit<'a> {
 
 pub struct Delete<'a> {
     syntax: &'a Node,
-    pub target: NamedTable<'a>,
 }
 
 #[derive(Clone, Copy)]
@@ -125,37 +124,28 @@ impl Node {
         (self.kind == Kind::Select).then_some(Query(self))
     }
 
-    pub fn simple_delete(&self) -> Option<Delete<'_>> {
+    pub fn as_delete(&self) -> Option<Delete<'_>> {
         if self.kind != Kind::Delete
             || !self.children.iter().all(|node| {
                 matches!(
                     node.kind,
-                    Kind::FromList | Kind::Where | Kind::Order | Kind::Limit | Kind::CommaLimit
+                    Kind::FromList | Kind::DeleteTargets | Kind::Where | Kind::Order | Kind::Limit | Kind::CommaLimit
                 )
             })
         {
             return None;
         }
-        let [table] = query_sources(self) else {
-            return None;
-        };
-        Some(Delete {
-            syntax: self,
-            target: table.as_named_table()?,
-        })
+        Some(Delete { syntax: self })
     }
 
-    pub fn simple_update(&self) -> Option<Update<'_>> {
+    pub fn as_update(&self) -> Option<Update<'_>> {
         if self.kind != Kind::Update
             || !self.children.iter().all(|node| matches!(node.kind,
                 Kind::FromList | Kind::AssignList | Kind::Where | Kind::Order | Kind::Limit | Kind::CommaLimit | Kind::Ignore))
         {
             return None;
         }
-        let [table] = query_sources(self) else {
-            return None;
-        };
-        Some(Update { syntax: self, target: table.as_named_table()? })
+        Some(Update { syntax: self })
     }
 
     pub fn simple_insert_target(&self) -> Option<(NamedTable<'_>, &[Node])> {
@@ -272,10 +262,13 @@ impl Node {
 
 pub struct Update<'a> {
     syntax: &'a Node,
-    pub target: NamedTable<'a>,
 }
 
 impl<'a> Update<'a> {
+    pub fn sources(&self) -> &'a [Node] {
+        query_sources(self.syntax)
+    }
+
     pub fn assignments(&self) -> impl ExactSizeIterator<Item = (&'a Node, &'a Node)> {
         query_assignments(self.syntax).iter().map(assignment_pair)
     }
@@ -294,6 +287,14 @@ impl<'a> Update<'a> {
 }
 
 impl<'a> Delete<'a> {
+    pub fn sources(&self) -> &'a [Node] {
+        query_sources(self.syntax)
+    }
+
+    pub fn targets(&self) -> impl ExactSizeIterator<Item = RelationName<'a>> {
+        delete_targets(self.syntax).iter().map(RelationName::from_node)
+    }
+
     pub fn filter(&self) -> Option<&'a Node> {
         query_has_filter(self.syntax).then(|| query_filter(self.syntax))
     }

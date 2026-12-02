@@ -1,0 +1,168 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use sql_parser::{query::RelationName, Node};
+
+use crate::{
+    bind_write_from, bound_write_target, ordinary_identifier, table_name_matches,
+    tail::{BoundTail, TailInput, TailScope},
+    BindError, BoundRelation, BoundWriteFrom, CatalogSnapshot, ColumnScope, Conditions,
+    ParameterFacts, Predicate, QueryContext, RelationId, Scope, StatementContext, WriteScope,
+};
+
+pub struct BoundDelete<'sql, E> {
+    pub from: BoundWriteFrom<'sql>,
+    pub targets: Vec<RelationId>,
+    pub filter: Result<Option<Vec<Predicate>>, BindError<E>>,
+    pub tail: Result<Option<BoundTail>, BindError<E>>,
+}
+
+pub(crate) fn bind_delete<'sql, C: CatalogSnapshot + ParameterFacts>(
+    syntax: &'sql Node,
+    original_sql: &'sql [u8],
+    context: StatementContext<'sql>,
+    catalog: &C,
+) -> Result<Option<BoundDelete<'sql, C::Error>>, BindError<C::Error>> {
+    let Some(delete) = syntax.as_delete() else {
+        return Ok(None);
+    };
+    let filter = Conditions::read(delete.filter(), context.query);
+    let tail = TailInput::read(
+        delete.order(),
+        delete.limit(),
+        context.query,
+        TailScope::Write,
+    );
+    let explicit_targets = delete.targets().len() != 0;
+    if !explicit_targets && (filter.is_none() || tail.is_none()) {
+        return Ok(None);
+    }
+    let scope = WriteScope::default();
+    let frame = scope.frame(original_sql, context.query);
+    let Some(from) = bind_write_from(delete.sources(), frame, context.query, catalog)? else {
+        return Ok(None);
+    };
+    let Some(targets) = delete_write_targets(delete.targets(), &from.scope, context.query)? else {
+        return Ok(None);
+    };
+    let namespace = from.write_namespace(frame);
+    let has_column_filter = filter.as_ref().is_some_and(Conditions::references_column);
+    let mut filter = filter.map_or(Ok(None), |filter| {
+        filter.bind(&namespace, context.query, ColumnScope::Where, catalog)
+    });
+    let mut tail = tail.map_or(Ok(None), |tail| {
+        tail.bind(&namespace, context.query, catalog)
+    });
+    if scope.deferred_child_checks.get() {
+        return Ok(None);
+    }
+    if !explicit_targets {
+        let [target] = from.scope.as_slice() else {
+            return Ok(None);
+        };
+        if !bound_write_target(&target.relation) {
+            return Ok(None);
+        }
+        if matches!(target.relation, BoundRelation::Table(_)) {
+            let (Some(conditions), Some(order)) = (filter?, tail?) else {
+                return Ok(None);
+            };
+            if context.safe_updates
+                && (conditions.is_empty() || (order.limit.is_some() && !has_column_filter))
+            {
+                return Err(BindError::SafeUpdatesRequiresFilter);
+            }
+            filter = Ok(Some(conditions));
+            tail = Ok(Some(order));
+        }
+    }
+    Ok(Some(BoundDelete {
+        from: from.into_write_from(scope.subqueries.into_inner()),
+        targets,
+        filter,
+        tail,
+    }))
+}
+
+fn delete_write_targets<'sql, E>(
+    targets: impl ExactSizeIterator<Item = RelationName<'sql>>,
+    scope: &Scope<'sql>,
+    context: QueryContext<'_>,
+) -> Result<Option<Vec<RelationId>>, BindError<E>> {
+    let mut bound = Vec::with_capacity(targets.len());
+    for target in targets {
+        let database = target.database.map(Node::as_text);
+        let name = target.name.as_text();
+        if !ordinary_identifier(name) || database.is_some_and(|db| !ordinary_identifier(db)) {
+            return Ok(None);
+        }
+        let mut matches = scope.iter().filter(|table| {
+            table_name_matches(name, table.relation.visible_name(), context)
+                && database
+                    .is_none_or(|db| table_name_matches(db, table.relation.database(), context))
+        });
+        let selected = match (matches.next(), matches.next()) {
+            (Some(first), None) => Some(first),
+            (Some(first), Some(second)) if database.is_none() => {
+                if context.default_database.is_empty() {
+                    return Err(BindError::NoDatabase);
+                }
+                let mut selected = None;
+                for candidate in [first, second].into_iter().chain(matches) {
+                    let Some(table) = candidate.relation.named_table() else {
+                        return Ok(None);
+                    };
+                    if context
+                        .default_database
+                        .eq_ignore_ascii_case(&table.database)
+                        && table.name.eq_ignore_ascii_case(name)
+                    {
+                        selected = Some(candidate);
+                        break;
+                    }
+                }
+                selected
+            }
+            _ => None,
+        };
+        let qualified = || {
+            let mut name = if let Some(database) = database {
+                [database, b".", name].concat()
+            } else {
+                name.to_vec()
+            };
+            if context.lowercase_table_names {
+                name.make_ascii_lowercase();
+            }
+            name
+        };
+        let Some(selected) = selected else {
+            return Err(BindError::UnknownDeleteTarget(qualified()));
+        };
+        if !bound_write_target(&selected.relation) {
+            return Ok(None);
+        }
+        let Some(table) = selected.relation.named_table() else {
+            return Ok(None);
+        };
+        if database.is_some() && table.alias.is_some() {
+            return Err(BindError::UnknownDeleteTarget(qualified()));
+        }
+        if bound.contains(&selected.id) {
+            return Err(BindError::DuplicateTable(table.name.clone()));
+        }
+        bound.push(selected.id);
+    }
+    Ok(Some(bound))
+}

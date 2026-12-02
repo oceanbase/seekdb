@@ -88,6 +88,7 @@ mod ffi {
         UnknownColumn,
         AmbiguousColumn,
         DuplicateTable,
+        UnknownDeleteTarget,
         DuplicateWriteColumn,
         DuplicateDerivedColumn,
         DerivedColumnCount,
@@ -376,6 +377,7 @@ mod ffi {
         projection: Vec<Projection>,
         projection_templates: Vec<ProjectionTemplateBinding>,
         write_columns: Vec<u64>,
+        delete_targets: Vec<usize>,
         insert_source: Vec<InsertSourceBinding>,
         has_aggregate: bool,
         recursive_set: bool,
@@ -1051,6 +1053,10 @@ fn diagnostic(error: BindError<i32>) -> ffi::Diagnostic {
             diagnostic.scope = scope.into();
             BindStatus::AmbiguousColumn
         }
+        BindError::UnknownDeleteTarget(name) => {
+            diagnostic.name = name;
+            BindStatus::UnknownDeleteTarget
+        }
         BindError::DuplicateTable(name) => {
             diagnostic.name = name;
             BindStatus::DuplicateTable
@@ -1304,7 +1310,20 @@ unsafe fn bind_statement(
         bind_native_statement(syntax, input.original_sql, context, &catalog)
     };
     match bound {
-        Ok(Some(statement)) => encode_with_insert_update(statement, insert.and_then(|insert| insert.update)),
+        Ok(Some(statement)) => {
+            let mut result = encode_with_insert_update(statement, insert.and_then(|insert| insert.update));
+            if temporal_converter.invalid_temporal.get() {
+                // A later binding error can discard the earlier invalid literal in the same clause.
+                for diagnostic in [&mut result.filter_diagnostic, &mut result.tail_diagnostic] {
+                    if !matches!(diagnostic.status, ffi::BindStatus::Bound
+                        | ffi::BindStatus::Unsupported | ffi::BindStatus::TemporalConversionError)
+                    {
+                        *diagnostic = empty_diagnostic(ffi::BindStatus::Unsupported);
+                    }
+                }
+            }
+            result
+        }
         Ok(None) => empty_binding(),
         // The resolver's expression lowering can report the invalid value before a later bind error.
         Err(error)
@@ -1375,6 +1394,7 @@ fn empty_binding() -> ffi::StatementBinding {
         projection: Vec::new(),
         projection_templates: Vec::new(),
         write_columns: Vec::new(),
+        delete_targets: Vec::new(),
         insert_source: Vec::new(),
         has_aggregate: false,
         recursive_set: false,
@@ -1607,97 +1627,27 @@ fn encode_with_insert_update(
                 },
                 &mut result,
             );
-            result.from = query.sources.roots.into_iter().map(|id| id.0).collect();
-            result.sources = query
-                .sources
-                .nodes
-                .into_iter()
-                .map(|(id, node)| match node {
-                    Source::Table(table) => ffi::SourceBinding {
-                        id: id.0,
-                        kind: ffi::SourceKind::Table,
-                        table: table.0,
-                        left: 0,
-                        right: 0,
-                        conditions: Vec::new(),
-                        keys: Vec::new(),
-                    },
-                    Source::Join {
-                        kind,
-                        left,
-                        right,
-                        conditions,
-                        keys,
-                    } => ffi::SourceBinding {
-                        id: id.0,
-                        kind: match kind {
-                            sql_parser::JoinKind::Inner => ffi::SourceKind::Inner,
-                            sql_parser::JoinKind::Straight => ffi::SourceKind::Straight,
-                            sql_parser::JoinKind::Left => ffi::SourceKind::Left,
-                            sql_parser::JoinKind::Right => ffi::SourceKind::Right,
-                            sql_parser::JoinKind::Full => ffi::SourceKind::Full,
-                            _ => unreachable!("parser produced a join kind"),
-                        },
-                        table: 0,
-                        left: left.0,
-                        right: right.0,
-                        conditions: conditions
-                            .into_iter()
-                            .map(|predicate| expressions.predicate(predicate))
-                            .collect(),
-                        keys: keys
-                            .into_iter()
-                            .map(|key| {
-                                let mut binding = ffi::JoinKeyBinding {
-                                    name: key.name,
-                                    coalesced: false,
-                                    index: 0,
-                                    left: expressions.expression(Expression::Null),
-                                    right: expressions.expression(Expression::Null),
-                                };
-                                if let Some(merged) = key.coalesced {
-                                    binding.coalesced = true;
-                                    binding.index = merged.index;
-                                    binding.left =
-                                        expressions.expression(Expression::Column(merged.left));
-                                    binding.right =
-                                        expressions.expression(Expression::Column(merged.right));
-                                }
-                                binding
-                            })
-                            .collect(),
-                    },
-                })
-                .collect();
+            expressions.sources(query.sources, &mut result);
             (query.relations, query.projection, query.filter)
         }
         BoundStatement::Delete(delete) => {
-            expressions.tail(delete.tail, &mut result);
-            (vec![delete.relation], Vec::new(), delete.filter)
+            result.delete_targets = delete.targets.into_iter().map(|target| target.0).collect();
+            expressions.sources(delete.from.sources, &mut result);
+            result.subqueries = delete.from.subqueries.into_iter().map(|query| {
+                encode_statement(BoundStatement::Query(query))
+            }).collect();
+            let filter = expressions.write_clauses(delete.filter, delete.tail, &mut result);
+            (delete.from.relations, Vec::new(), filter)
         }
         BoundStatement::Update(update) => {
-            result.assignments = update
-                .assignments
-                .into_iter()
-                .map(|assignment| expressions.assignment(assignment))
-                .collect();
-            let filter = match update.filter {
-                Ok(Some(conditions)) => {
-                    result.filter_diagnostic.status = BindStatus::Bound;
-                    conditions
-                }
-                Ok(None) => Vec::new(),
-                Err(error) => {
-                    result.filter_diagnostic = diagnostic(error);
-                    Vec::new()
-                }
-            };
-            match update.tail {
-                Ok(Some(tail)) => expressions.tail(tail, &mut result),
-                Ok(None) => (),
-                Err(error) => result.tail_diagnostic = diagnostic(error),
-            }
-            (vec![update.relation], Vec::new(), filter)
+            result.assignments = update.assignments.into_iter()
+                .map(|assignment| expressions.assignment(assignment)).collect();
+            expressions.sources(update.from.sources, &mut result);
+            result.subqueries = update.from.subqueries.into_iter().map(|query| {
+                encode_statement(BoundStatement::Query(query))
+            }).collect();
+            let filter = expressions.write_clauses(update.filter, update.tail, &mut result);
+            (update.from.relations, Vec::new(), filter)
         }
         BoundStatement::Insert(insert) => {
             result.write_columns = insert.columns.into_iter().map(|column| column.id).collect();
@@ -1857,6 +1807,94 @@ fn empty_insert_source(kind: ffi::InsertSourceKind) -> ffi::InsertSourceBinding 
 }
 
 impl EncodedExpressions {
+    fn sources(&mut self, sources: crate::Sources, result: &mut ffi::StatementBinding) {
+        result.from = sources.roots.into_iter().map(|id| id.0).collect();
+        result.sources = sources
+            .nodes
+            .into_iter()
+            .map(|(id, node)| match node {
+                Source::Table(table) => ffi::SourceBinding {
+                    id: id.0,
+                    kind: ffi::SourceKind::Table,
+                    table: table.0,
+                    left: 0,
+                    right: 0,
+                    conditions: Vec::new(),
+                    keys: Vec::new(),
+                },
+                Source::Join {
+                    kind,
+                    left,
+                    right,
+                    conditions,
+                    keys,
+                } => ffi::SourceBinding {
+                    id: id.0,
+                    kind: match kind {
+                        sql_parser::JoinKind::Inner => ffi::SourceKind::Inner,
+                        sql_parser::JoinKind::Straight => ffi::SourceKind::Straight,
+                        sql_parser::JoinKind::Left => ffi::SourceKind::Left,
+                        sql_parser::JoinKind::Right => ffi::SourceKind::Right,
+                        sql_parser::JoinKind::Full => ffi::SourceKind::Full,
+                        _ => unreachable!("parser produced a join kind"),
+                    },
+                    table: 0,
+                    left: left.0,
+                    right: right.0,
+                    conditions: conditions
+                        .into_iter()
+                        .map(|predicate| self.predicate(predicate))
+                        .collect(),
+                    keys: keys
+                        .into_iter()
+                        .map(|key| {
+                            let mut binding = ffi::JoinKeyBinding {
+                                name: key.name,
+                                coalesced: false,
+                                index: 0,
+                                left: self.expression(Expression::Null),
+                                right: self.expression(Expression::Null),
+                            };
+                            if let Some(merged) = key.coalesced {
+                                binding.coalesced = true;
+                                binding.index = merged.index;
+                                binding.left =
+                                    self.expression(Expression::Column(merged.left));
+                                binding.right =
+                                    self.expression(Expression::Column(merged.right));
+                            }
+                            binding
+                        })
+                        .collect(),
+                },
+            })
+            .collect();
+    }
+
+    fn write_clauses(
+        &mut self,
+        filter: Result<Option<Vec<crate::Predicate>>, BindError<i32>>,
+        tail: Result<Option<BoundTail>, BindError<i32>>,
+        result: &mut ffi::StatementBinding,
+    ) -> Vec<crate::Predicate> {
+        match tail {
+            Ok(Some(tail)) => self.tail(tail, result),
+            Ok(None) => (),
+            Err(error) => result.tail_diagnostic = diagnostic(error),
+        }
+        match filter {
+            Ok(Some(conditions)) => {
+                result.filter_diagnostic.status = ffi::BindStatus::Bound;
+                conditions
+            }
+            Ok(None) => Vec::new(),
+            Err(error) => {
+                result.filter_diagnostic = diagnostic(error);
+                Vec::new()
+            }
+        }
+    }
+
     fn window(&mut self, window: crate::Window) -> usize {
         use crate::AggregateFunction;
         let function = match window.function {

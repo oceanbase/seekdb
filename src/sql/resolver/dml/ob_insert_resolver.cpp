@@ -599,7 +599,7 @@ int ObInsertResolver::resolve_insert_assign(rust::Slice<const peg::Node> assignm
     OZ(resolve_assignments(assignments, tables_assign, current_scope_));
   } else {
     OZ(resolve_bound_insert_assignments(bound, bound.assignments, bound.insert_source[0].diagnostic,
-                                         catalog, tables_assign, current_scope_, binding::view_definition(bound, 0)));
+                                         catalog, tables_assign, current_scope_, bound));
   }
 
   ObArray<ObRawExpr *> values;
@@ -629,7 +629,7 @@ int ObInsertResolver::resolve_insert_assign(rust::Slice<const peg::Node> assignm
 int ObInsertResolver::resolve_bound_insert_assignments(const binding::StatementBinding &bound,
     const rust::Vec<binding::AssignmentBinding> &assignments, const binding::Diagnostic &diagnostic,
     const binding::CatalogReader &catalog, ObIArray<ObTableAssignment> &tables_assign, ObStmtScope scope,
-    const binding::StatementBinding *bound_view, const ObIArray<ObRawExpr *> *source_columns)
+    const binding::StatementBinding &write_target, const ObIArray<ObRawExpr *> *source_columns)
 {
   int ret = OB_SUCCESS;
   ObSEArray<ObColumnRefRawExpr *, 8> columns;
@@ -643,7 +643,7 @@ int ObInsertResolver::resolve_bound_insert_assignments(const binding::StatementB
   if (OB_SUCC(ret) && diagnostic.status != binding::BindStatus::Bound) {
     ret = binding::report_error(diagnostic);
   }
-  OZ(apply_assignments(columns, values, tables_assign, scope, &assignments, bound_view));
+  OZ(apply_assignments(columns, values, tables_assign, scope, &assignments, &write_target));
   return ret;
 }
 
@@ -942,18 +942,17 @@ int ObInsertResolver::resolve_insert_update_assignment(rust::Slice<const peg::No
   } else {
     is_resolve_insert_update_ = true;
     ObSEArray<ObTableAssignment, 2> tables_assign;
-    const auto *view = binding::view_definition(bound, 0);
     if (source_update.binding.has_value()) {
       const auto &source = *source_update.binding;
       const auto &update = source.insert_source[0].duplicate_update[0];
       OZ(resolve_bound_insert_assignments(source, update.assignments, update.diagnostic,
-                                           catalog, tables_assign, T_UPDATE_SCOPE, view, &source_update.columns));
+                                           catalog, tables_assign, T_UPDATE_SCOPE, bound, &source_update.columns));
     } else if (bound.insert_source.empty() || bound.insert_source[0].duplicate_update.empty()) {
       OZ(resolve_assignments(assignments, tables_assign, T_UPDATE_SCOPE));
     } else {
       const auto &update = bound.insert_source[0].duplicate_update[0];
       OZ(resolve_bound_insert_assignments(bound, update.assignments, update.diagnostic,
-                                           catalog, tables_assign, T_UPDATE_SCOPE, view));
+                                           catalog, tables_assign, T_UPDATE_SCOPE, bound));
     }
     OZ(resolve_additional_assignments(tables_assign, T_INSERT_SCOPE));
     CK(tables_assign.count() == 1);

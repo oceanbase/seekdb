@@ -17,13 +17,13 @@ use sql_parser::{Node, NodeKind};
 use crate::namespace::bind_column;
 use crate::tail::{BoundTail, TailInput, TailScope};
 use crate::{
-    BindError, BoundRelation, CatalogSnapshot, ColumnRef, ColumnScope, Conditions, Expression,
-    Namespace, OperandInput, ParameterFacts, Predicate, QueryContext, ValueRef, bind_write_target,
-    ordinary_column_path,
+    BindError, BoundWriteFrom, CatalogSnapshot, ColumnRef, ColumnScope, Conditions, Expression,
+    Namespace, OperandInput, ParameterFacts, Predicate, QueryContext, ValueRef, WriteScope,
+    bind_write_from, bound_write_target, ordinary_column_path,
 };
 
 pub struct BoundUpdate<'sql, E> {
-    pub relation: BoundRelation<'sql>,
+    pub from: BoundWriteFrom<'sql>,
     pub assignments: Vec<BoundAssignment>,
     /// Conditions are consumed after checking assignments and write constraints.
     pub filter: Result<Option<Vec<Predicate>>, BindError<E>>,
@@ -98,7 +98,7 @@ pub(crate) fn bind_update<'sql, C: CatalogSnapshot + ParameterFacts>(
     context: QueryContext<'sql>,
     catalog: &C,
 ) -> Result<Option<BoundUpdate<'sql, C::Error>>, BindError<C::Error>> {
-    let Some(update) = syntax.simple_update() else {
+    let Some(update) = syntax.as_update() else {
         return Ok(None);
     };
     let Some(inputs) = update
@@ -108,18 +108,24 @@ pub(crate) fn bind_update<'sql, C: CatalogSnapshot + ParameterFacts>(
     else {
         return Ok(None);
     };
-    let Some(target) = bind_write_target(update.target, original_sql, context, catalog)? else {
+    let state = WriteScope::default();
+    let frame = state.frame(original_sql, context);
+    let Some(from) = bind_write_from(update.sources(), frame, context, catalog)? else {
         return Ok(None);
     };
-    if target.has_triggers {
-        return Ok(None);
-    }
-    let scope = Namespace::from_tables(std::slice::from_ref(&target));
+    let scope = from.write_namespace(frame);
     let mut assignments = Vec::with_capacity(inputs.len());
     for input in inputs {
-        let Some(assignment) = input.bind(&scope, context, catalog)? else {
+        let assignment = input.bind(&scope, context, catalog);
+        if state.deferred_child_checks.get() {
+            return Ok(None);
+        }
+        let Some(assignment) = assignment? else {
             return Ok(None);
         };
+        if !bound_write_target(&from.scope[assignment.target.relation.0].relation) {
+            return Ok(None);
+        }
         assignments.push(assignment);
     }
     let filter = match Conditions::read(update.filter(), context) {
@@ -130,8 +136,11 @@ pub(crate) fn bind_update<'sql, C: CatalogSnapshot + ParameterFacts>(
         Some(tail) => tail.bind(&scope, context, catalog),
         None => Ok(None),
     };
+    if state.deferred_child_checks.get() {
+        return Ok(None);
+    }
     Ok(Some(BoundUpdate {
-        relation: target.relation,
+        from: from.into_write_from(state.subqueries.into_inner()),
         assignments,
         filter,
         tail,

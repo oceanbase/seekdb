@@ -76,7 +76,7 @@ private:
                                        const binding::Diagnostic &diagnostic,
                                        const binding::CatalogReader &catalog,
                                        common::ObIArray<ObTableAssignment> &tables_assign, ObStmtScope scope,
-                                       const binding::StatementBinding *bound_view,
+                                       const binding::StatementBinding &write_target,
                                        const common::ObIArray<ObRawExpr *> *source_columns = nullptr);
   int fill_insert_stmt_default_value();
   int check_and_fill_default_value(int64_t col_index, const ColumnItem *column);

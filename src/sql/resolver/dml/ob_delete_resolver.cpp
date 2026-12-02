@@ -75,6 +75,7 @@ int ObDeleteResolver::resolve(const peg::Node &query)
     ObSEArray<const ObTableSchema *, 1> schemas;
     binding::CatalogReader catalog(params_, schemas, false, !session_info_->is_table_name_hidden());
     binding::StatementBinding result;
+    ObSEArray<ObRawExpr *, 4> coalesced;
     OZ(resolve_outline_data_hints());
     if (OB_SUCC(ret) && binding::is_candidate(query, params_)) {
       bool safe_updates = false;
@@ -82,20 +83,8 @@ int ObDeleteResolver::resolve(const peg::Node &query)
       OZ(binding::bind(query, params_, safe_updates, catalog, result));
       if (OB_SUCC(ret) && result.diagnostic.status == binding::BindStatus::Bound) {
         bound_in_rust = true;
-        TableItem *target = nullptr;
-        const uint64_t occurrence_id = generate_table_id();
-        OZ(binding::lower_write_relation(result, catalog, occurrence_id, *delete_stmt, params_, *this, target));
-        OX(bound_view_target = target->is_view_table_);
-        if (bound_view_target) {
-          OZ(column_namespace_checker_.add_reference_table(target));
-        }
-        OZ(delete_stmt->add_from_item(occurrence_id, false));
-        OZ(delete_tables_.push_back(target));
-        if (bound_view_target) {
-          OZ(check_need_fired_trigger(target));
-          OZ(set_base_table_for_view(*target, true, binding::view_definition(result, 0)));
-          OZ(add_all_column_to_updatable_view(*delete_stmt, *target));
-        }
+        is_multi_table_delete = !result.delete_targets.empty();
+        OZ(lower_bound_delete_targets(result, catalog, coalesced, bound_view_target));
       } else if (OB_SUCC(ret) && result.diagnostic.status != binding::BindStatus::Unsupported) {
         ret = binding::report_error(result.diagnostic);
       }
@@ -121,15 +110,29 @@ int ObDeleteResolver::resolve(const peg::Node &query)
 
     if (OB_SUCC(ret) && bound_in_rust) {
       OZ(resolve_hints({}));
-      if (bound_view_target && !result.filter.empty()) {
-        current_scope_ = T_WHERE_SCOPE;
+      if (result.filter_diagnostic.status == binding::BindStatus::Bound) {
+        if (!result.filter.empty()) {
+          current_scope_ = T_WHERE_SCOPE;
+          OZ(binding::lower_filter(result, catalog, *delete_stmt, params_, *this, &coalesced));
+        }
+      } else if (result.filter_diagnostic.status == binding::BindStatus::Unsupported) {
+        OZ(resolve_where_clause(peg::query_has_filter(query) ? &peg::query_filter(query) : nullptr));
+      } else if (OB_SUCC(ret)) {
+        ret = binding::report_error(result.filter_diagnostic);
       }
-      OZ(binding::lower_filter(result, catalog, *delete_stmt, params_, *this));
-      if (!result.order.empty()) {
-        current_scope_ = T_ORDER_SCOPE;
+      if (result.tail_diagnostic.status == binding::BindStatus::Bound) {
+        if (!result.order.empty()) {
+          current_scope_ = T_ORDER_SCOPE;
+        }
+        OZ(binding::lower_write_tail(result, catalog, *delete_stmt, params_, *this, &coalesced));
+      } else if (result.tail_diagnostic.status == binding::BindStatus::Unsupported) {
+        OZ(resolve_order_clause(peg::query_order(query)));
+        OZ(resolve_limit_clause(peg::query_has_limit(query) ? &peg::query_limit(query) : nullptr, true));
+      } else if (OB_SUCC(ret)) {
+        ret = binding::report_error(result.tail_diagnostic);
       }
-      OZ(binding::lower_write_tail(result, catalog, *delete_stmt, params_, *this));
-      OZ(delete_stmt->formalize_stmt(session_info_, bound_view_target));
+      OZ(delete_stmt->formalize_stmt(session_info_,
+          bound_view_target || !result.sources.empty() || !result.subqueries.empty()));
     } else if (OB_SUCC(ret)) {
       if (OB_FAIL(resolve_hints(peg::query_hints(query)))) {
       } else if (OB_FAIL(resolve_where_clause(peg::query_has_filter(query) ? &peg::query_filter(query) : nullptr))) {
@@ -144,9 +147,51 @@ int ObDeleteResolver::resolve(const peg::Node &query)
       } else if (OB_FAIL(check_view_deletable())) {
       } else if (OB_FAIL(delete_stmt->check_dml_need_filter_null())) {
       } else if (OB_FAIL(delete_stmt->check_dml_source_from_join())) {
-      } else if ((!bound_in_rust || bound_view_target)
+      } else if ((!bound_in_rust || bound_view_target || is_multi_table_delete)
                  && OB_FAIL(check_safe_update_mode(delete_stmt, is_multi_table_delete))) {
       } else { /*do nothing */ }
+    }
+  }
+  return ret;
+}
+
+int ObDeleteResolver::lower_bound_delete_targets(const binding::StatementBinding &bound,
+                                                 const binding::CatalogReader &catalog,
+                                                 ObIArray<ObRawExpr *> &coalesced, bool &view_target)
+{
+  int ret = OB_SUCCESS;
+  ObDeleteStmt &stmt = *get_delete_stmt();
+  const bool explicit_targets = !bound.delete_targets.empty();
+  if (bound.sources.empty()) {
+    TableItem *target = nullptr;
+    const uint64_t occurrence_id = generate_table_id();
+    OZ(binding::lower_write_relation(bound, catalog, occurrence_id, stmt, params_, *this, target));
+    if (OB_SUCC(ret) && (explicit_targets || target->is_view_table_)) {
+      OZ(column_namespace_checker_.add_reference_table(target));
+    }
+    OZ(stmt.add_from_item(occurrence_id, false));
+  } else {
+    OZ(lower_write_sources(bound, catalog, coalesced));
+  }
+  const size_t target_count = explicit_targets ? bound.delete_targets.size() : 1;
+  for (size_t i = 0; OB_SUCC(ret) && i < target_count; ++i) {
+    const size_t relation = explicit_targets ? bound.delete_targets[i] : 0;
+    CK(relation < static_cast<size_t>(stmt.get_table_size()));
+    TableItem *target = nullptr;
+    OX(target = stmt.get_table_item(relation));
+    CK(OB_NOT_NULL(target));
+    if (OB_SUCC(ret) && (explicit_targets || target->is_view_table_)) {
+      OZ(check_need_fired_trigger(target));
+    }
+    OZ(delete_tables_.push_back(target));
+  }
+  for (size_t i = 0; OB_SUCC(ret) && i < target_count; ++i) {
+    TableItem &target = *delete_tables_.at(i);
+    if (target.is_view_table_) {
+      view_target = true;
+      const size_t relation = explicit_targets ? bound.delete_targets[i] : 0;
+      OZ(set_base_table_for_view(target, true, binding::view_definition(bound, relation)));
+      OZ(add_all_column_to_updatable_view(stmt, target));
     }
   }
   return ret;

@@ -90,7 +90,7 @@ int ObDelUpdResolver::apply_assignments(const ObIArray<ObColumnRefRawExpr *> &co
                                         const ObIArray<ObRawExpr *> &value_list,
                                         ObIArray<ObTableAssignment> &table_assigns,
                                         ObStmtScope scope, const rust::Vec<binding::AssignmentBinding> *bound,
-                                        const binding::StatementBinding *bound_view)
+                                        const binding::StatementBinding *write_target)
 {
   int ret = OB_SUCCESS;
   ObDMLStmt *stmt = get_stmt();
@@ -122,7 +122,9 @@ int ObDelUpdResolver::apply_assignments(const ObIArray<ObColumnRefRawExpr *> &co
                          scope_name.length(), scope_name.ptr());
         }
         if (OB_SUCC(ret) && (table->is_generated_table() || table->is_temp_table())) {
-          OZ(resolve_view_base_column(*table, *ref_expr, bound_view));
+          const auto *definition = write_target == nullptr || bound == nullptr
+              ? nullptr : binding::view_definition(*write_target, (*bound)[i].target.relation);
+          OZ(resolve_view_base_column(*table, *ref_expr, definition));
         }
       }
       if (OB_SUCC(ret) && T_INSERT_SCOPE == scope) {
