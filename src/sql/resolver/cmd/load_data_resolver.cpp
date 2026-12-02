@@ -18,7 +18,6 @@
 #include "sql/engine/cmd/ob_load_data_file_reader.h"
 #include "sql/resolver/dml/ob_del_upd_resolver.h"
 #include "sql/resolver/dml/sql_binding_adapter.h"
-#include "share/schema/ob_part_mgr_util.h"
 #include "lib/file/path_operations.h"
 #include "rust/path_utils.h"
 #include "rust/sql_binding.h"
@@ -80,7 +79,7 @@ int report_load_field_error(binding::LoadFieldsStatus status, const ObString &na
 }
 }
 
-binding::LoadColumnLookup binding::LoadColumnReader::find_column(
+binding::LoadColumnLookup binding::TableSchemaReader::find_column(
     rust::Slice<const uint8_t> name) const
 {
   const ObColumnSchemaV2 *column = table_.get_column_schema(syntax_text(name));
@@ -90,7 +89,7 @@ binding::LoadColumnLookup binding::LoadColumnReader::find_column(
   return {column->get_column_id(), true, column->is_hidden(), column->is_generated_column()};
 }
 
-size_t binding::fold_load_qualifier(rust::Slice<uint8_t> name)
+size_t binding::fold_identifier(rust::Slice<uint8_t> name)
 {
   ObString text(name.size(), reinterpret_cast<char *>(name.data()));
   return ObCharset::casedn(CS_TYPE_UTF8MB4_GENERAL_CI, text);
@@ -176,7 +175,10 @@ int LoadDataResolver::resolve(const peg::Node &node)
     OZ(resolve_fields(definition.input_fields, case_mode, *target_schema, *statement));
     OZ(resolve_assignments(definition.assignments, case_mode, *target_schema, *statement));
     OZ(resolve_hints(definition.hints, *statement));
-    OZ(resolve_partitions(definition.partitions, *target_schema, *statement));
+    if (!definition.partitions.empty()) {
+      OZ(binding::lower_partitions(definition.partitions, *target_schema, *allocator_,
+                                   statement->get_part_ids(), statement->get_part_names()));
+    }
     if (OB_SUCC(ret) && arguments.dupl_action_ == ObLoadDupActionType::LOAD_STOP_ON_DUP
         && arguments.load_file_storage_ == ObLoadFileLocation::CLIENT_DISK) {
       arguments.dupl_action_ = ObLoadDupActionType::LOAD_IGNORE;
@@ -391,7 +393,7 @@ int LoadDataResolver::resolve_fields(rust::Slice<const peg::Node> fields,
     if (ret == OB_ITER_END) { ret = OB_SUCCESS; }
   }
   if (OB_FAIL(ret)) { return ret; }
-  const binding::LoadColumnReader reader(schema);
+  const binding::TableSchemaReader reader(schema);
   const auto result = binding::bind_load_input_fields(fields,
       rust::Slice<const binding::LoadColumnFacts>(columns.get_data(), columns.count()),
       sql_bytes(arguments.database_name_), case_mode == OB_LOWERCASE_AND_INSENSITIVE,
@@ -452,7 +454,7 @@ int LoadDataResolver::resolve_assignments(rust::Slice<const peg::Node> assignmen
 {
   int ret = OB_SUCCESS;
   const ObString &table_name = statement.get_load_arguments().table_name_;
-  const binding::LoadColumnReader reader(schema);
+  const binding::TableSchemaReader reader(schema);
   for (const auto &node : assignments) {
     if (OB_FAIL(ret)) { break; }
     ObAssignment assignment;
@@ -517,36 +519,6 @@ int LoadDataResolver::resolve_hints(rust::Slice<const peg::Node> hints, ObLoadDa
   OZ(ob_write_string(*allocator_, syntax_text(bound.batch_buffer), buffer));
   OZ(resolved.set_value(ObLoadDataHint::LOG_LEVEL, level));
   OZ(resolved.set_value(ObLoadDataHint::BATCH_BUFFER_SIZE, buffer));
-  return ret;
-}
-
-int LoadDataResolver::resolve_partitions(rust::Slice<const peg::Node> names,
-                                         const ObTableSchema &schema, ObLoadDataStmt &statement)
-{
-  int ret = OB_SUCCESS;
-  if (!names.empty()) {
-    ObPartGetter getter(schema);
-    ObArray<ObObjectID> ids;
-    ObArray<ObString> partition_names;
-    for (const auto &node : names) {
-      if (OB_FAIL(ret)) { break; }
-      const auto text = node.text();
-      ObString name;
-      OZ(ob_write_string(*allocator_, syntax_text(text), name));
-      OX(ObCharset::casedn(CS_TYPE_UTF8MB4_GENERAL_CI, name));
-      ObArray<ObObjectID> partition_ids;
-      if (OB_SUCC(ret) && OB_FAIL(getter.get_part_ids(name, partition_ids))) {
-        if (ret == OB_UNKNOWN_PARTITION) {
-          LOG_USER_ERROR(OB_UNKNOWN_PARTITION, name.length(), name.ptr(),
-              schema.get_table_name_str().length(), schema.get_table_name_str().ptr());
-        }
-      }
-      OZ(append_array_no_dup(ids, partition_ids));
-      OZ(partition_names.push_back(name));
-    }
-    OZ(statement.set_part_ids(ids));
-    OZ(statement.set_part_names(partition_names));
-  }
   return ret;
 }
 

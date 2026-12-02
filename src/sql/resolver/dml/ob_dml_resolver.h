@@ -456,9 +456,6 @@ protected:
                                  const bool need_analyze = true);
   virtual int resolve_win_func_exprs(ObRawExpr *&expr, common::ObIArray<ObWinFunRawExpr*> &win_exprs);
   int do_resolve_subquery_info(const ObSubQueryInfo &subquery_info, ObChildStmtResolver &child_resolver);
-  int resolve_partitions(rust::Slice<const peg::Node> partitions,
-                         const share::schema::ObTableSchema &table_schema,
-                         TableItem &table_item);
   int resolve_sample_clause(const peg::Node *part_node,
                             TableItem &table_item);
   int generate_ddl_sample_info_if_needed(TableItem &table_item);

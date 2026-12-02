@@ -39,8 +39,6 @@ private:
                               const common::ObString &name, ObLoadDataStmt &statement,
                               ObColumnRefRawExpr *&column);
   int resolve_hints(rust::Slice<const peg::Node> hints, ObLoadDataStmt &statement);
-  int resolve_partitions(rust::Slice<const peg::Node> names,
-                         const share::schema::ObTableSchema &schema, ObLoadDataStmt &statement);
   int copy_literal(const peg::Node &node, common::ObString &value);
   int validate_stmt(ObLoadDataStmt &statement);
   int local_infile_enabled(bool &enabled) const;

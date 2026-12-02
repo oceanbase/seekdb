@@ -81,6 +81,10 @@ pub enum LoadHint<'sql> {
 }
 
 impl Node {
+    pub fn load_partitions(&self) -> Option<&[Node]> {
+        (self.kind == Kind::LoadData).then(|| list(self, Kind::LoadPartitions))
+    }
+
     pub fn load_hints(&self) -> Option<&[Node]> {
         (self.kind == Kind::LoadData).then(|| list(self, Kind::Hints))
     }
@@ -144,7 +148,7 @@ pub(crate) fn load_data_definition(node: &Node) -> LoadDataDefinition<'_> {
         format_options: list(node, Kind::LoadFormats),
         input_fields: node.load_data_input_fields().unwrap(),
         assignments: list(node, Kind::AssignList),
-        partitions: list(node, Kind::LoadPartitions),
+        partitions: node.load_partitions().unwrap(),
         hints: node.load_hints().unwrap(),
         contains_sensitive_data: filename
             .text

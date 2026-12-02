@@ -76,6 +76,28 @@ fn load_set_arithmetic_keeps_file_variables_untyped() {
 }
 
 #[test]
+fn explicit_partitions_preserve_names_leaf_order_and_first_error() {
+    let sql = parse_query(b"LOAD DATA INFILE 'in.csv' INTO TABLE t PARTITION (Sp1,P0,SP1,P1)");
+    let nodes = sql.root().load_partitions().unwrap();
+    let bound = PartitionSelection::bind(nodes, <[u8]>::to_ascii_lowercase, |name| match name {
+        b"sp1" => Ok(vec![11]),
+        b"p0" => Ok(vec![10, 11]),
+        b"p1" => Ok(vec![12, 13]),
+        _ => Err(()),
+    }).unwrap();
+    assert_eq!(bound.ids, [11, 10, 12, 13]);
+    assert_eq!(bound.names, [b"sp1".as_slice(), b"p0", b"sp1", b"p1"]);
+
+    let mut requests = Vec::new();
+    let result = PartitionSelection::bind(nodes, <[u8]>::to_ascii_lowercase, |name| {
+        requests.push(name.to_vec());
+        if name == b"sp1" { Ok(vec![11]) } else { Err(1735) }
+    });
+    assert_eq!(result, Err((b"p0".to_vec(), 1735)));
+    assert_eq!(requests, [b"sp1".as_slice(), b"p0"]);
+}
+
+#[test]
 fn load_hints_keep_the_last_valid_value_and_each_warning() {
     let statement = parse_query(concat!(
         "LOAD DATA /*+ query_timeout(101) query_timeout(102) query_timeout(90) ",

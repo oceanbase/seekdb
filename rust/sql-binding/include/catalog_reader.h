@@ -40,12 +40,13 @@ struct LoadColumnLookup;
 
 bool window_names_equal(rust::Slice<const uint8_t> left, rust::Slice<const uint8_t> right);
 uint16_t charset_collation(rust::Slice<const uint8_t> name);
-size_t fold_load_qualifier(rust::Slice<uint8_t> name);
+size_t fold_identifier(rust::Slice<uint8_t> name);
 bool load_qualifier_matches(rust::Slice<const uint8_t> qualifier, rust::Slice<const uint8_t> database);
 
-class LoadColumnReader {
+class TableSchemaReader {
 public:
-  explicit LoadColumnReader(const share::schema::ObTableSchema &table) : table_(table) {}
+  explicit TableSchemaReader(const share::schema::ObTableSchema &table) : table_(table) {}
+  int32_t read_partition_ids(rust::Slice<const uint8_t> name, rust::Vec<uint64_t> &ids) const;
   LoadColumnLookup find_column(rust::Slice<const uint8_t> name) const;
 
 private:

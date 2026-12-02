@@ -27,6 +27,7 @@ mod namespace;
 mod options;
 mod output;
 mod parameters;
+mod partition;
 mod predicate;
 mod scalar;
 mod set;
@@ -68,6 +69,7 @@ pub use load::{
     LoadFieldScope, LoadNames,
 };
 pub use lock::QueryLock;
+pub use partition::PartitionSelection;
 pub use output::{FileField, FileFieldKind, FileOutput, OutputTarget};
 pub use options::{SelectOptionError, SelectOptions, bind_select_options};
 use namespace::Namespace;

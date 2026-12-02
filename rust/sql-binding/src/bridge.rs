@@ -736,6 +736,17 @@ mod ffi {
         virtual_generated: bool,
     }
 
+    struct PartitionName {
+        bytes: Vec<u8>,
+    }
+
+    struct PartitionBinding {
+        names: Vec<PartitionName>,
+        ids: Vec<u64>,
+        error: i32,
+        failed_name: Vec<u8>,
+    }
+
     struct LoadColumnLookup {
         id: u64,
         found: bool,
@@ -833,9 +844,10 @@ mod ffi {
 
         include!("rust/sql-binding/include/catalog_reader.h");
         type CatalogReader;
-        type LoadColumnReader;
-        fn find_column(self: &LoadColumnReader, name: &[u8]) -> LoadColumnLookup;
-        fn fold_load_qualifier(name: &mut [u8]) -> usize;
+        type TableSchemaReader;
+        fn find_column(self: &TableSchemaReader, name: &[u8]) -> LoadColumnLookup;
+        fn read_partition_ids(self: &TableSchemaReader, name: &[u8], ids: &mut Vec<u64>) -> i32;
+        fn fold_identifier(name: &mut [u8]) -> usize;
         fn load_qualifier_matches(qualifier: &[u8], database: &[u8]) -> bool;
         fn window_names_equal(left: &[u8], right: &[u8]) -> bool;
         fn charset_collation(name: &[u8]) -> u16;
@@ -903,6 +915,7 @@ mod ffi {
 
         fn bind_query_options(syntax: &[Node], allow_found_rows: bool) -> SelectOptionsResult;
         fn bind_query_lock(query: &Node) -> QueryLockBinding;
+        fn bind_partitions(nodes: &[Node], table: &TableSchemaReader) -> PartitionBinding;
         fn bind_load_hints(nodes: &[Node], maximum_timeout: i64) -> LoadHintsBinding<'_>;
         fn bind_load_input_fields(
             inputs: &[Node],
@@ -910,14 +923,14 @@ mod ffi {
             database: &[u8],
             lowercase_qualifiers: bool,
             include_hidden: bool,
-            reader: &LoadColumnReader,
+            reader: &TableSchemaReader,
         ) -> LoadFieldsBinding;
         fn bind_load_set_target(
             target: &Node,
             table: &[u8],
             lowercase_qualifiers: bool,
             include_hidden: bool,
-            reader: &LoadColumnReader,
+            reader: &TableSchemaReader,
         ) -> LoadAssignmentTargetBinding;
         fn bind_load_rhs(
             value: &Node,
@@ -961,6 +974,34 @@ fn bind_load_rhs(
     }
 }
 
+fn bind_partitions(nodes: &[sql_parser::Node], table: &ffi::TableSchemaReader) -> ffi::PartitionBinding {
+    let result = crate::PartitionSelection::bind(nodes, folded_identifier, |name| {
+        let mut ids = Vec::new();
+        match table.read_partition_ids(name, &mut ids) {
+            0 => Ok(ids),
+            error => Err(error),
+        }
+    });
+    match result {
+        Ok(selection) => ffi::PartitionBinding {
+            names: selection.names.into_iter().map(|bytes| ffi::PartitionName { bytes }).collect(),
+            ids: selection.ids,
+            error: 0,
+            failed_name: Vec::new(),
+        },
+        Err((failed_name, error)) => ffi::PartitionBinding {
+            names: Vec::new(), ids: Vec::new(), error, failed_name,
+        },
+    }
+}
+
+fn folded_identifier(name: &[u8]) -> Vec<u8> {
+    let mut folded = name.to_vec();
+    let length = ffi::fold_identifier(&mut folded);
+    folded.truncate(length);
+    folded
+}
+
 fn bind_load_hints(nodes: &[sql_parser::Node], maximum_timeout: i64) -> ffi::LoadHintsBinding<'_> {
     use ffi::LoadHintWarningKind as Kind;
     let hints = crate::bind_load_hints(nodes, maximum_timeout);
@@ -989,7 +1030,7 @@ fn bind_load_input_fields(
     database: &[u8],
     lowercase_qualifiers: bool,
     include_hidden: bool,
-    reader: &ffi::LoadColumnReader,
+    reader: &ffi::TableSchemaReader,
 ) -> ffi::LoadFieldsBinding {
     use crate::{BoundLoadField, LoadColumn, LoadFieldScope};
     use ffi::{LoadFieldKind, LoadFieldsStatus};
@@ -1027,7 +1068,7 @@ fn bind_load_set_target(
     table: &[u8],
     lowercase_qualifiers: bool,
     include_hidden: bool,
-    reader: &ffi::LoadColumnReader,
+    reader: &ffi::TableSchemaReader,
 ) -> ffi::LoadAssignmentTargetBinding {
     let scope = crate::LoadFieldScope { qualifier: table, lowercase_qualifiers, include_hidden };
     let (status, column_id, name) = match crate::bind_load_assignment_target(target, scope, reader) {
@@ -1054,7 +1095,7 @@ fn load_field_error(error: crate::LoadFieldError<'_>) -> (ffi::LoadFieldsStatus,
     }
 }
 
-impl crate::LoadNames for ffi::LoadColumnReader {
+impl crate::LoadNames for ffi::TableSchemaReader {
     fn find_column(&self, name: &[u8]) -> Option<crate::LoadColumnIdentity> {
         let facts = self.find_column(name);
         facts.found.then_some(crate::LoadColumnIdentity {
@@ -1063,10 +1104,7 @@ impl crate::LoadNames for ffi::LoadColumnReader {
     }
 
     fn fold_qualifier(&self, name: &[u8]) -> Vec<u8> {
-        let mut folded = name.to_vec();
-        let length = ffi::fold_load_qualifier(&mut folded);
-        folded.truncate(length);
-        folded
+        folded_identifier(name)
     }
 
     fn qualifier_matches(&self, qualifier: &[u8], database: &[u8]) -> bool {

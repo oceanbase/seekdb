@@ -1619,9 +1619,10 @@ int ObDMLResolver::resolve_basic_table_without_cte(const peg::Node &parse_tree, 
           // ret = -14109
           ret = OB_NOT_SUPPORTED;
           LOG_USER_ERROR(OB_NOT_SUPPORTED, "Partitioned cte table with partition hint");
-        } else if (table_item->is_view_table_) {
-        } else if (OB_FAIL(resolve_partitions(partitions, *table_schema, *table_item))) {
-        } else { }
+        } else if (!table_item->is_view_table_) {
+          OZ(binding::lower_partitions(partitions, *table_schema, *allocator_,
+                                       table_item->part_ids_, table_item->part_names_));
+        }
       }
       if (OB_SUCCESS == ret && sample_node != NULL) {
         if (is_virtual_table(table_item->ref_id_)) {
@@ -4483,36 +4484,45 @@ int ObDMLResolver::check_expr_param(const ObRawExpr &expr)
   return ret;
 }
 
-int ObDMLResolver::resolve_partitions(rust::Slice<const peg::Node> partitions,
-                                      const ObTableSchema &schema, TableItem &table)
+int32_t binding::TableSchemaReader::read_partition_ids(rust::Slice<const uint8_t> name,
+                                                       rust::Vec<uint64_t> &ids) const
 {
-  int ret = OB_SUCCESS;
-  ObSEArray<ObObjectID, 4> ids;
-  ObSEArray<ObString, 4> names;
-  for (const auto &partition : partitions) {
-    if (OB_FAIL(ret)) { break; }
-    ObString name;
-    ObSEArray<ObObjectID, 16> partition_ids;
-    const auto partition_text = partition.text();
-    OZ(ob_write_string(*allocator_, syntax_text(partition_text), name));
-    if (OB_SUCC(ret)) {
-      ObCharset::casedn(CS_TYPE_UTF8MB4_GENERAL_CI, name);
-      ObPartGetter getter(schema);
-      if (OB_FAIL(getter.get_part_ids(name, partition_ids))) {
-        if (ret == OB_UNKNOWN_PARTITION) {
-          LOG_USER_ERROR(OB_UNKNOWN_PARTITION, name.length(), name.ptr(),
-                         schema.get_table_name_str().length(), schema.get_table_name_str().ptr());
-        }
-      }
-      OZ(append_array_no_dup(ids, partition_ids));
-      OZ(names.push_back(name));
+  ObSEArray<ObObjectID, 16> leaves;
+  ObPartGetter getter(table_);
+  int ret = getter.get_part_ids(syntax_text(name), leaves);
+  if (OB_SUCC(ret)) {
+    ids.reserve(leaves.count());
+    for (int64_t i = 0; i < leaves.count(); ++i) {
+      ids.push_back(leaves.at(i));
     }
   }
-  OZ(table.part_ids_.assign(ids));
-  OZ(table.part_names_.assign(names));
   return ret;
 }
 
+int binding::lower_partitions(rust::Slice<const peg::Node> nodes, const ObTableSchema &schema,
+                              ObIAllocator &allocator, ObIArray<uint64_t> &ids, ObIArray<ObString> &names)
+{
+  const auto bound = bind_partitions(nodes, TableSchemaReader(schema));
+  int ret = bound.error;
+  if (ret == OB_UNKNOWN_PARTITION) {
+    const ObString name = syntax_text(bound.failed_name);
+    const ObString table_name = schema.get_table_name_str();
+    LOG_USER_ERROR(OB_UNKNOWN_PARTITION, name.length(), name.ptr(), table_name.length(), table_name.ptr());
+  }
+  if (OB_SUCC(ret)) {
+    ids.reuse();
+    names.reuse();
+    for (const auto id : bound.ids) {
+      OZ(ids.push_back(id));
+    }
+    for (const auto &name : bound.names) {
+      ObString copy;
+      OZ(ob_write_string(allocator, syntax_text(name.bytes), copy));
+      OZ(names.push_back(copy));
+    }
+  }
+  return ret;
+}
 
 int ObDMLResolver::check_basic_column_generated(const ObColumnRefRawExpr *col_expr,
                                                 ObDMLStmt *dml_stmt,

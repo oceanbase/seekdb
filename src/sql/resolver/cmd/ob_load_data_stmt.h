@@ -258,8 +258,7 @@ public:
   ObLoadDataHint &get_hints() { return hints_; }
   void set_default_table_columns() { is_default_table_columns_ = true; }
   bool get_default_table_columns() { return is_default_table_columns_; }
-  int set_part_ids(common::ObIArray<ObObjectID> &part_ids);
-  int set_part_names(common::ObIArray<ObString> &part_names);
+  common::ObIArray<ObObjectID> &get_part_ids() { return part_ids_; }
   const common::ObIArray<ObObjectID> &get_part_ids() const { return part_ids_; }
   common::ObIArray<ObString> &get_part_names() { return part_names_; }
   TO_STRING_KV(N_STMT_TYPE, ((int)stmt_type_),
