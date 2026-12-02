@@ -1,0 +1,6 @@
+CREATE TABLE definition_organization (v INT PRIMARY KEY) ORGANIZATION INDEX ORGANIZATION HEAP;
+SHOW CREATE TABLE definition_organization;
+DROP TABLE definition_organization;
+CREATE TABLE definition_organization (v INT PRIMARY KEY) ORGANIZATION HEAP ORGANIZATION INDEX;
+SHOW CREATE TABLE definition_organization;
+DROP TABLE definition_organization;

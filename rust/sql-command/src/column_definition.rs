@@ -13,7 +13,11 @@
 // limitations under the License.
 
 use sql_decimal::{DecimalType, DeclarationError};
-use sql_parser::{Node, NodeKind, TypeName};
+use sql_parser::{
+    bind_integer_declaration, type_parameter_integer_part, IntegerDeclarationError, Node, NodeKind,
+    TypeName, TypeSyntax,
+};
+use sql_types::{IntegerType, IntegerWidth};
 
 #[derive(Clone, Copy)]
 pub enum DecimalStorage {
@@ -28,40 +32,155 @@ pub struct DecimalColumnType {
     pub zerofill: bool,
 }
 
+pub struct IntegerColumnType {
+    pub ty: IntegerType,
+    pub display_width: i16,
+    pub zerofill: bool,
+}
+
+pub struct FloatingColumnType {
+    pub double_precision: bool,
+    pub unsigned: bool,
+    pub precision: i16,
+    pub scale: i16,
+    pub zerofill: bool,
+}
+
+pub enum TemporalStorage {
+    Date,
+    DateTime,
+    MySqlDate,
+    MySqlDateTime,
+    Time,
+    Timestamp,
+    Year,
+}
+
+pub struct TemporalColumnType {
+    pub storage: TemporalStorage,
+    pub precision: i16,
+    pub scale: i16,
+}
+
+#[derive(Clone, Copy)]
+pub enum CharacterStorage {
+    Char,
+    Varchar,
+    TinyText,
+    Text,
+    MediumText,
+    LongText,
+    Enum,
+    Set,
+}
+
+pub struct CharacterColumnType<'a> {
+    pub storage: CharacterStorage,
+    pub length: Option<i32>,
+    pub charset: Option<&'a [u8]>,
+    pub collation: Option<&'a [u8]>,
+    pub binary_encoding: bool,
+    pub binary_collation: bool,
+    pub string_lob: bool,
+    // Catalog errors precede the fixed CHAR length diagnostic.
+    pub length_error_limit: Option<i32>,
+}
+
+impl CharacterColumnType<'_> {
+    fn allows_column_collation(&self) -> bool {
+        !(self.binary_encoding && matches!(self.storage, CharacterStorage::Char | CharacterStorage::Varchar))
+    }
+}
+
+pub struct ColumnTypeOptions {
+    pub enable_decimal_int: bool,
+    pub convert_real_to_decimal: bool,
+    pub mysql_compatible_dates: bool,
+    pub for_pl: bool,
+}
+
+pub enum ColumnType<'a> {
+    Integer(IntegerColumnType),
+    Decimal(DecimalColumnType),
+    Floating(FloatingColumnType),
+    Temporal(TemporalColumnType),
+    Bit(i16),
+    Character(CharacterColumnType<'a>),
+}
+
+pub use sql_parser::INTEGER_DISPLAY_WIDTH_LIMIT as DISPLAY_WIDTH_LIMIT;
+pub const FLOATING_SCALE_LIMIT: i16 = 30;
+pub const TEMPORAL_SCALE_LIMIT: i16 = 6;
+pub const BIT_WIDTH_LIMIT: i16 = 64;
+const FLOATING_PRECISION_LIMIT: i16 = 53;
+const FLOAT_PRECISION_LIMIT: i16 = 24;
+const UNSPECIFIED: i16 = -1;
+
 pub enum ColumnTypeError<'a> {
     InvalidParameter(&'a [u8]),
+    DisplayWidthTooLarge,
+    BitWidthTooLarge,
+    TemporalScaleTooLarge(i16),
+    CharacterLengthTooLarge(i32),
+    FloatingScaleTooLarge(i16),
+    InvalidFloatingPrecision,
     InvalidDeclaration(DeclarationError, u64, u64),
 }
 
+fn parse_digits(digits: &[u8]) -> u64 {
+    digits.iter().fold(0u64, |value, &digit| {
+        value.saturating_mul(10).saturating_add(u64::from(digit - b'0'))
+    })
+}
+
+impl<'a> From<IntegerDeclarationError<'a>> for ColumnTypeError<'a> {
+    fn from(error: IntegerDeclarationError<'a>) -> Self {
+        match error {
+            IntegerDeclarationError::InvalidParameter(text) => Self::InvalidParameter(text),
+            IntegerDeclarationError::DisplayWidthTooLarge => Self::DisplayWidthTooLarge,
+        }
+    }
+}
+
+impl IntegerColumnType {
+    fn from_syntax<'a>(syntax: &TypeSyntax<'a>) -> Result<Option<Self>, ColumnTypeError<'a>> {
+        use IntegerType::*;
+        use IntegerWidth::*;
+        let Some(declaration) = bind_integer_declaration(syntax)? else {
+            return Ok(None);
+        };
+        let display_width = declaration.declared_display_width.unwrap_or(match declaration.ty {
+            Signed(Bits8) => 4,
+            Unsigned(Bits8) => 3,
+            Signed(Bits16) => 6,
+            Unsigned(Bits16) => 5,
+            Signed(Bits24) => 9,
+            Unsigned(Bits24) => 8,
+            Signed(Bits32) => 11,
+            Unsigned(Bits32) => 10,
+            Signed(Bits64) | Unsigned(Bits64) => 20,
+        });
+        Ok(Some(Self { ty: declaration.ty, display_width, zerofill: syntax.zerofill }))
+    }
+}
+
 impl DecimalColumnType {
-    pub fn bind(
-        node: &Node,
+    fn from_syntax<'a>(
+        syntax: &TypeSyntax<'a>,
         enable_decimal_int: bool,
         convert_real_to_decimal: bool,
-    ) -> Result<Option<Self>, ColumnTypeError<'_>> {
-        let Some(syntax) = node.declared_type() else {
-            return Ok(None);
-        };
-        if syntax.name != TypeName::Decimal {
-            return Ok(None);
-        }
-        let mut precision = if syntax.has_precision {
-            syntax.precision
-        } else {
-            10
-        };
-        let mut scale = syntax.scale;
-        for (parameter, value) in syntax.parameters.iter().zip([&mut precision, &mut scale]) {
-            if parameter.kind() == NodeKind::Number {
-                let text = parameter.as_text();
-                let Some(point) = text.iter().position(|&byte| byte == b'.') else {
-                    return Err(ColumnTypeError::InvalidParameter(text));
-                };
-                *value = text[..point].iter().fold(0u64, |n, &digit| {
-                    n.saturating_mul(10).saturating_add(u64::from(digit - b'0'))
-                });
-            }
-        }
+    ) -> Result<Self, ColumnTypeError<'a>> {
+        let (precision, scale) = numeric_parameters(syntax, 10)?;
+        Self::from_parameters(precision, scale, syntax, enable_decimal_int, convert_real_to_decimal)
+    }
+
+    fn from_parameters<'a>(
+        precision: u64,
+        scale: u64,
+        syntax: &TypeSyntax<'a>,
+        enable_decimal_int: bool,
+        convert_real_to_decimal: bool,
+    ) -> Result<Self, ColumnTypeError<'a>> {
         let ty = DecimalType::declare(precision, scale)
             .map_err(|err| ColumnTypeError::InvalidDeclaration(err, precision, scale))?;
         let storage = if syntax.is_unsigned || syntax.zerofill {
@@ -71,9 +190,185 @@ impl DecimalColumnType {
         } else {
             DecimalStorage::Signed
         };
-        Ok(Some(Self {
+        Ok(Self {
             ty,
             storage,
+            zerofill: syntax.zerofill,
+        })
+    }
+}
+
+fn numeric_parameters<'a>(
+    syntax: &TypeSyntax<'a>,
+    default_precision: u64,
+) -> Result<(u64, u64), ColumnTypeError<'a>> {
+    let mut precision = if syntax.has_precision { syntax.precision } else { default_precision };
+    let mut scale = syntax.scale;
+    for (parameter, value) in syntax.parameters.iter().zip([&mut precision, &mut scale]) {
+        if let Some(integer) = type_parameter_integer_part(parameter)? {
+            *value = integer;
+        }
+    }
+    Ok((precision, scale))
+}
+
+fn temporal_type<'a>(
+    syntax: &TypeSyntax<'a>,
+    mysql_compatible_dates: bool,
+) -> Result<TemporalColumnType, ColumnTypeError<'a>> {
+    use TemporalStorage::*;
+    let mut scale = syntax.scale;
+    if let Some(parameter) = syntax.parameters.first() {
+        if let Some(value) = type_parameter_integer_part(parameter)? {
+            scale = value;
+        }
+    }
+    let scale = scale.min(i16::MAX as u64) as i16;
+    if scale > TEMPORAL_SCALE_LIMIT {
+        return Err(ColumnTypeError::TemporalScaleTooLarge(scale));
+    }
+    let (storage, base_precision) = match syntax.name {
+        TypeName::Date if mysql_compatible_dates => (MySqlDate, 10),
+        TypeName::Date => (Date, 10),
+        TypeName::DateTime if mysql_compatible_dates => (MySqlDateTime, 19),
+        TypeName::DateTime => (DateTime, 19),
+        TypeName::Timestamp => (Timestamp, 19),
+        TypeName::Time => (Time, 10),
+        TypeName::Year => (Year, 4),
+        _ => unreachable!("temporal declaration type"),
+    };
+    Ok(TemporalColumnType { storage, precision: base_precision + scale, scale })
+}
+
+fn bit_width<'a>(syntax: &TypeSyntax<'a>) -> Result<i16, ColumnTypeError<'a>> {
+    let width = match syntax.parameters.first() {
+        Some(parameter) => type_parameter_integer_part(parameter)?.unwrap_or(syntax.length),
+        None => 1,
+    };
+    if width > BIT_WIDTH_LIMIT as u64 {
+        return Err(ColumnTypeError::BitWidthTooLarge);
+    }
+    Ok(width.max(1) as i16)
+}
+
+fn character_type<'a>(
+    syntax: &TypeSyntax<'a>,
+    for_pl: bool,
+) -> Result<Option<CharacterColumnType<'a>>, ColumnTypeError<'a>> {
+    use CharacterStorage::*;
+    use TypeName as T;
+    let (storage, binary_encoding) = match syntax.name {
+        T::Char => (Char, false),
+        T::Binary => (Char, true),
+        T::VarChar => (Varchar, false),
+        T::VarBinary => (Varchar, true),
+        T::TinyText => (TinyText, false),
+        T::TinyBlob => (TinyText, true),
+        T::Text => (Text, false),
+        T::Blob => (Text, true),
+        T::MediumText | T::String => (MediumText, false),
+        T::MediumBlob => (MediumText, true),
+        T::LongText => (LongText, false),
+        T::LongBlob => (LongText, true),
+        T::Enum => (Enum, false),
+        T::Set => (Set, false),
+        _ => return Ok(None),
+    };
+    let default_length = u64::from(matches!(storage, Char));
+    let mut length = if syntax.has_length { syntax.length } else { default_length };
+    if let Some(parameter) = syntax.parameters.first().filter(|node| node.kind() == NodeKind::Number) {
+        let text = parameter.as_text();
+        length = parse_digits(text.split(|&byte| byte == b'.').next().unwrap_or_default());
+    }
+    let length = length.min(i32::MAX as u64) as i32;
+    const MAX_PL_VARBINARY_LENGTH: i32 = 65_535;
+    if binary_encoding && matches!(storage, Varchar) && for_pl && length > MAX_PL_VARBINARY_LENGTH {
+        return Err(ColumnTypeError::CharacterLengthTooLarge(MAX_PL_VARBINARY_LENGTH));
+    }
+    const MAX_CHAR_LENGTH: i32 = 256;
+    let length_error_limit = (!binary_encoding && matches!(storage, Char) && length > MAX_CHAR_LENGTH)
+        .then_some(MAX_CHAR_LENGTH);
+    Ok(Some(CharacterColumnType {
+        storage,
+        length: (!matches!(storage, Enum | Set)).then_some(length),
+        charset: syntax.has_charset.then_some(syntax.charset),
+        collation: syntax.has_collation.then_some(syntax.collation),
+        binary_encoding,
+        binary_collation: syntax.binary,
+        string_lob: syntax.name == T::String,
+        length_error_limit,
+    }))
+}
+
+impl<'a> ColumnType<'a> {
+    pub fn bind(
+        node: &'a Node,
+        options: ColumnTypeOptions,
+    ) -> Result<Option<Self>, ColumnTypeError<'a>> {
+        let Some(syntax) = node.declared_type() else {
+            return Ok(None);
+        };
+        match syntax.name {
+            TypeName::Decimal => {
+                DecimalColumnType::from_syntax(&syntax, options.enable_decimal_int, options.convert_real_to_decimal)
+                    .map(|ty| Some(Self::Decimal(ty)))
+            }
+            TypeName::Float | TypeName::Double => {
+                Self::bind_floating(&syntax, options.convert_real_to_decimal).map(Some)
+            }
+            TypeName::Date | TypeName::DateTime | TypeName::Timestamp | TypeName::Time | TypeName::Year => {
+                temporal_type(&syntax, options.mysql_compatible_dates).map(|ty| Some(Self::Temporal(ty)))
+            }
+            TypeName::Bit => bit_width(&syntax).map(|width| Some(Self::Bit(width))),
+            _ => match IntegerColumnType::from_syntax(&syntax)? {
+                Some(ty) => Ok(Some(Self::Integer(ty))),
+                None => character_type(&syntax, options.for_pl).map(|ty| ty.map(Self::Character)),
+            },
+        }
+    }
+
+    fn bind_floating(
+        syntax: &TypeSyntax<'a>,
+        convert_real_to_decimal: bool,
+    ) -> Result<Self, ColumnTypeError<'a>> {
+        let (precision, scale) = numeric_parameters(syntax, 0)?;
+        if convert_real_to_decimal && syntax.has_precision && syntax.has_scale {
+            return DecimalColumnType::from_parameters(precision, scale, syntax, false, true)
+                .map(Self::Decimal);
+        }
+
+        let unsigned = syntax.is_unsigned || syntax.zerofill;
+        let mut precision = if syntax.has_precision {
+            precision.min(i16::MAX as u64) as i16
+        } else {
+            UNSPECIFIED
+        };
+        let mut scale = if syntax.has_scale { scale.min(i16::MAX as u64) as i16 } else { UNSPECIFIED };
+        if scale > FLOATING_SCALE_LIMIT {
+            return Err(ColumnTypeError::FloatingScaleTooLarge(scale));
+        }
+        if scale == UNSPECIFIED && precision > FLOATING_PRECISION_LIMIT {
+            return Err(ColumnTypeError::InvalidFloatingPrecision);
+        }
+        if scale != UNSPECIFIED && (precision > DISPLAY_WIDTH_LIMIT || (scale == 0 && precision == 0)) {
+            return Err(ColumnTypeError::DisplayWidthTooLarge);
+        }
+        if precision < scale {
+            return Err(ColumnTypeError::InvalidDeclaration(
+                DeclarationError::ScaleExceedsPrecision, precision as u64, scale as u64,
+            ));
+        }
+        if precision <= 0 && scale <= 0 {
+            precision = UNSPECIFIED;
+            scale = UNSPECIFIED;
+        }
+        Ok(Self::Floating(FloatingColumnType {
+            // Only the signed FLOAT precision form is promoted.
+            double_precision: syntax.name == TypeName::Double
+                || (!unsigned && scale == UNSPECIFIED && precision > FLOAT_PRECISION_LIMIT),
+            unsigned,
+            precision,
+            scale,
             zerofill: syntax.zerofill,
         }))
     }
@@ -130,7 +425,8 @@ pub enum ColumnNullability {
 
 pub struct ColumnDeclaration<'a> {
     pub name: &'a [u8],
-    pub decimal: Option<DecimalColumnType>,
+    pub ty: Option<ColumnType<'a>>,
+    pub collation_override: Option<&'a [u8]>,
     pub nullability: Option<ColumnNullability>,
 }
 
@@ -145,29 +441,31 @@ impl<'a> ColumnDeclaration<'a> {
         node: &'a Node,
         database: &[u8],
         table: &[u8],
-        enable_decimal_int: bool,
-        convert_real_to_decimal: bool,
+        options: ColumnTypeOptions,
     ) -> Result<Self, ColumnDeclarationError<'a>> {
         let definition = node
             .as_column_definition()
             .ok_or(ColumnDeclarationError::Name(ColumnNameError::Missing))?;
         let name = bind_column_name(definition.name, database, table)
             .map_err(ColumnDeclarationError::Name)?;
-        let decimal = DecimalColumnType::bind(
-            definition.data_type,
-            enable_decimal_int,
-            convert_real_to_decimal,
-        )
-        .map_err(|err| ColumnDeclarationError::Type(name, err))?;
+        let ty = ColumnType::bind(definition.data_type, options)
+            .map_err(|err| ColumnDeclarationError::Type(name, err))?;
+        let collation_override = match &ty {
+            Some(ColumnType::Character(ty)) if ty.allows_column_collation() => definition.attributes
+                .iter().rev().find(|attribute| attribute.kind() == NodeKind::Collation)
+                .map(Node::as_text),
+            _ => None,
+        };
         let nullability =
-            if decimal.is_some() && definition.generation == sql_parser::ColumnGeneration::None {
+            if ty.is_some() && !matches!(ty, Some(ColumnType::Character(_))) && definition.generation == sql_parser::ColumnGeneration::None {
                 bind_nullability(name, definition.attributes)?
             } else {
                 None
             };
         Ok(Self {
             name,
-            decimal,
+            ty,
+            collation_override,
             nullability,
         })
     }
@@ -214,7 +512,12 @@ mod tests {
         .unwrap_or_else(|_| panic!("invalid test SQL"));
         let table = parsed.root().create_table().unwrap();
         let bind = |node| {
-            ColumnDeclaration::bind(node, b"test", b"t", true, false)
+            ColumnDeclaration::bind(node, b"test", b"t", ColumnTypeOptions {
+                enable_decimal_int: true,
+                convert_real_to_decimal: false,
+                mysql_compatible_dates: true,
+                for_pl: false,
+            })
                 .unwrap_or_else(|_| panic!("valid DECIMAL declaration was rejected"))
         };
         let first = bind(&table.elements[0]);
@@ -223,7 +526,7 @@ mod tests {
             first.nullability,
             Some(ColumnNullability::Implicit)
         ));
-        let first = first.decimal.unwrap();
+        let Some(ColumnType::Decimal(first)) = first.ty else { panic!("expected decimal type") };
         assert_eq!((first.ty.precision(), first.ty.scale()), (5, 2));
         assert!(matches!(first.storage, DecimalStorage::DecimalInt));
         assert!(!first.zerofill);
@@ -234,7 +537,7 @@ mod tests {
             second.nullability,
             Some(ColumnNullability::Required)
         ));
-        let second = second.decimal.unwrap();
+        let Some(ColumnType::Decimal(second)) = second.ty else { panic!("expected decimal type") };
         assert_eq!((second.ty.precision(), second.ty.scale()), (10, 0));
         assert!(matches!(second.storage, DecimalStorage::Unsigned));
         assert!(second.zerofill);

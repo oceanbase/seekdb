@@ -590,14 +590,17 @@ int ObDDLResolver::set_vec_column_name(const ObString &column_name)
   return ret;
 }
 
-int ObDDLResolver::resolve_table_options(rust::Slice<const peg::Node> options, bool is_index_option)
+int ObDDLResolver::resolve_table_options(rust::Slice<const peg::Node> options,
+                                        bool is_index_option, bool bind_index_scope)
 {
   int ret = OB_SUCCESS;
   if (OB_ISNULL(session_info_)) {
     ret = OB_ERR_UNEXPECTED;
   }
   for (size_t i = 0; OB_SUCC(ret) && i < options.size(); ++i) {
-    OZ(resolve_table_option(options[i], is_index_option));
+    if (bind_index_scope || options[i].kind() != peg::NodeKind::IndexScope) {
+      OZ(resolve_table_option(options[i], is_index_option));
+    }
   }
   if (OB_SUCC(ret)) {
     if (CHARSET_INVALID == charset_type_
@@ -1307,8 +1310,10 @@ int ObDDLResolver::resolve_column_definition(ObColumnSchemaV2 &column,
   if (OB_SUCCESS == session_ret) {
     session_ret = ObSQLUtils::check_enable_mysql_compatible_dates(session_info_, true, enable_mysql_compatible_dates);
   }
-  const auto bound = command::bind_column_declaration(node, sql_bytes(database_name_), sql_bytes(table_name_),
-      enable_decimalint_type, convert_real_to_decimal);
+  const command::ColumnTypeOptions type_options{enable_decimalint_type, convert_real_to_decimal,
+                                                 enable_mysql_compatible_dates, false};
+  const auto bound = command::bind_column_declaration(
+      node, sql_bytes(database_name_), sql_bytes(table_name_), type_options);
   using Nullability = command::ColumnNullability;
   if (OB_FAIL(column_name_status(bound.name))) {
   } else if (OB_FAIL(column.set_column_name(syntax_text(bound.name.text)))) {
@@ -1317,42 +1322,8 @@ int ObDDLResolver::resolve_column_definition(ObColumnSchemaV2 &column,
     ret = OB_ERR_COLUMN_DEFINITION_AMBIGUOUS;
     const ObString name = column.get_column_name_str();
     LOG_USER_ERROR(OB_ERR_COLUMN_DEFINITION_AMBIGUOUS, name.length(), name.ptr());
-  } else {
-    using Kind = command::DecimalColumnKind;
-    const ObString name = column.get_column_name_str();
-    ObCStringHelper identifier;
-    switch (bound.kind) {
-      case Kind::Other:
-        break;
-      case Kind::Signed:
-      case Kind::Unsigned:
-      case Kind::DecimalInt:
-        data_type.set_obj_type(bound.kind == Kind::DecimalInt ? ObDecimalIntType
-            : bound.kind == Kind::Unsigned ? ObUNumberType : ObNumberType);
-        data_type.set_precision(static_cast<int16_t>(bound.precision));
-        data_type.set_scale(static_cast<int16_t>(bound.scale));
-        data_type.set_zero_fill(bound.zerofill);
-        break;
-      case Kind::InvalidParameter:
-        ret = OB_INVALID_ARGUMENT;
-        _LOG_USER_MSG(USER_ERROR, OB_INVALID_ARGUMENT, "Type parameter '%.*s' is outside the unsigned integer range",
-            static_cast<int>(bound.parameter.size()), reinterpret_cast<const char *>(bound.parameter.data()));
-        break;
-      case Kind::PrecisionTooLarge:
-        ret = OB_ERR_TOO_BIG_PRECISION;
-        LOG_USER_ERROR(OB_ERR_TOO_BIG_PRECISION, static_cast<int>(std::min<uint64_t>(bound.precision, INT16_MAX)),
-            identifier.convert(name), OB_MAX_DECIMAL_PRECISION);
-        break;
-      case Kind::ScaleTooLarge:
-        ret = OB_ERR_TOO_BIG_SCALE;
-        LOG_USER_ERROR(OB_ERR_TOO_BIG_SCALE, static_cast<int>(std::min<uint64_t>(bound.scale, INT16_MAX)),
-            identifier.convert(name), OB_MAX_DECIMAL_SCALE);
-        break;
-      case Kind::ScaleExceedsPrecision:
-        ret = OB_ERR_M_BIGGER_THAN_D;
-        LOG_USER_ERROR(OB_ERR_M_BIGGER_THAN_D, identifier.convert(name));
-        break;
-    }
+  } else if (bound.ty.kind != command::ColumnTypeKind::Other) {
+    ret = ObResolverUtils::apply_bound_column_type(bound.ty, column.get_column_name_str(), data_type);
   }
 
   if (OB_SUCC(ret) && bound.nullability != Nullability::Pending) {
@@ -1372,30 +1343,22 @@ int ObDDLResolver::resolve_column_definition(ObColumnSchemaV2 &column,
   }
   const auto definition = peg::column_definition(node);
   const peg::Node *type_node = &definition.data_type;
-  if (bound.kind == command::DecimalColumnKind::Other) {
+  const bool needs_legacy_type = bound.ty.kind == command::ColumnTypeKind::Other;
+  if (needs_legacy_type) {
     ret = ObResolverUtils::resolve_data_type(*type_node, column.get_column_name_str(), data_type, false,
         session_info_->get_session_nls_params(), enable_decimalint_type,
         enable_mysql_compatible_dates, convert_real_to_decimal);
   }
   if (OB_SUCC(ret)) {
-    const auto type_syntax = peg::type_syntax(*type_node);
-    const bool is_string = type_syntax.name == peg::TypeName::String;
-    if ((data_type.get_meta_type().is_string_type() || data_type.get_meta_type().is_enum_or_set()) &&
-        type_syntax.name != peg::TypeName::Binary && type_syntax.name != peg::TypeName::VarBinary) {
-      const peg::Node *last_collation = nullptr;
-      for (const peg::Node &attribute : definition.attributes) {
-        if (attribute.kind() == peg::NodeKind::Collation) { last_collation = &attribute; }
-      }
-      if (last_collation != nullptr) {
-        const auto last_collation_text = last_collation->text();
-        const ObString name(syntax_text(last_collation_text));
-        const ObCollationType collation = ObCharset::collation_type(name);
-        if (collation == CS_TYPE_INVALID) {
-          ret = OB_ERR_UNKNOWN_COLLATION;
-          LOG_USER_ERROR(OB_ERR_UNKNOWN_COLLATION, name.length(), name.ptr());
-        } else {
-          data_type.set_collation_type(collation);
-        }
+    const auto type_syntax = needs_legacy_type ? peg::type_syntax(*type_node) : peg::TypeSyntax{};
+    if (bound.has_collation_override) {
+      const ObString name(syntax_text(bound.collation_override));
+      const ObCollationType collation = ObCharset::collation_type(name);
+      if (collation == CS_TYPE_INVALID) {
+        ret = OB_ERR_UNKNOWN_COLLATION;
+        LOG_USER_ERROR(OB_ERR_UNKNOWN_COLLATION, name.length(), name.ptr());
+      } else {
+        data_type.set_collation_type(collation);
       }
     }
     column.set_meta_type(data_type.get_meta_type());
@@ -1426,7 +1389,7 @@ int ObDDLResolver::resolve_column_definition(ObColumnSchemaV2 &column,
       } else if (data_type.get_meta_type().is_lob() || data_type.get_meta_type().is_json()
                  || data_type.get_meta_type().is_geometry()) {
         if (OB_FAIL(check_text_column_length_and_promote(column, OB_INVALID_ID))) {
-        } else if (is_string && data_type.get_meta_type().is_text()) {
+        } else if (bound.ty.character.string_lob && data_type.get_meta_type().is_text()) {
           column.set_is_string_lob();
         }
       } else if (OB_FAIL(check_string_column_length(column, params_.is_prepare_stage_))) {
@@ -4165,64 +4128,78 @@ int ObDDLResolver::do_generate_global_index_schema(
   return ret;
 }
 
+namespace command
+{
+DefinitionName generate_check_name(const ObResolverParams &ctx, rust::Slice<const uint8_t> table) noexcept
+{
+  DefinitionName result{};
+  ObString name;
+  result.code = ObTableSchema::create_cons_name_automatically(
+      name, syntax_text(table), *ctx.allocator_, CONSTRAINT_TYPE_CHECK);
+  if (OB_SUCCESS == result.code) {
+    result.name.reserve(name.length());
+    for (const auto byte : sql_bytes(name)) {
+      result.name.push_back(byte);
+    }
+  }
+  return result;
+}
+}
+
 int ObDDLResolver::resolve_check_constraint_node(
     const peg::Node &node,
     ObIArray<ObConstraint> &csts,
     const share::schema::ObColumnSchemaV2 *column_schema)
 {
   int ret = OB_SUCCESS;
-  ObString name;
-  const bool generated = !peg::check_constraint_has_name(node);
-  if (!generated) {
-    const auto &syntax_name = peg::check_constraint_name(node);
-    const auto syntax_name_text = syntax_name.text();
-    name.assign_ptr(syntax_text(syntax_name_text).ptr(), static_cast<int64_t>(syntax_name_text.size()));
-    if (name.empty()) {
-      ret = OB_ERR_ZERO_LENGTH_IDENTIFIER;
-    }
+  ObSEArray<command::ConstraintName, 4> names;
+  for (int64_t i = 0; OB_SUCC(ret) && i < csts.count(); ++i) {
+    OZ(names.push_back({sql_bytes(csts.at(i).get_constraint_name_str())}));
   }
-  bool need_name = generated;
-  do {
-    if (OB_SUCC(ret) && need_name) {
-      OZ(ObTableSchema::create_cons_name_automatically(name, table_name_, *allocator_, CONSTRAINT_TYPE_CHECK));
-      need_name = false;
-    }
-    if (OB_SUCC(ret) && name.length() > OB_MAX_CONSTRAINT_NAME_LENGTH_MYSQL) {
-      ret = OB_ERR_TOO_LONG_IDENT;
-    }
-    for (int64_t i = 0; OB_SUCC(ret) && i < csts.count() && !need_name; ++i) {
-      if (0 == name.case_compare(csts.at(i).get_constraint_name_str())) {
-        if (generated) {
-          need_name = true;
-        } else {
-          ret = OB_ERR_CONSTRAINT_NAME_DUPLICATE;
-          LOG_USER_ERROR(OB_ERR_CONSTRAINT_NAME_DUPLICATE, name.length(), name.ptr());
-        }
-      }
-    }
-  } while (OB_SUCC(ret) && need_name);
+  if (OB_FAIL(ret)) {
+    return ret;
+  }
+  const auto bound = command::bind_check_constraint(node, sql_bytes(table_name_),
+      {names.get_data(), static_cast<size_t>(names.count())}, params_);
+  const ObString name(syntax_text(bound.name));
+  using Status = command::CheckBindStatus;
+  switch (bound.status) {
+    case Status::InvalidSyntax: return OB_ERR_UNEXPECTED;
+    case Status::NameService: return bound.code;
+    case Status::EmptyName: return OB_ERR_ZERO_LENGTH_IDENTIFIER;
+    case Status::LongName: return OB_ERR_TOO_LONG_IDENT;
+    case Status::DuplicateName:
+      LOG_USER_ERROR(OB_ERR_CONSTRAINT_NAME_DUPLICATE, name.length(), name.ptr());
+      return OB_ERR_CONSTRAINT_NAME_DUPLICATE;
+    case Status::Bound:
+      return apply_check_constraint(bound.expression, name, bound.generated, bound.enforced, csts, column_schema);
+  }
+  return OB_ERR_UNEXPECTED;
+}
+
+int ObDDLResolver::apply_check_constraint(const peg::Node &expression, const ObString &name,
+    bool generated, bool enforced, ObIArray<ObConstraint> &constraints, const ObColumnSchemaV2 *column)
+{
+  int ret = OB_SUCCESS;
+  ObConstraint constraint;
+  ObRawExpr *check_expr = nullptr;
+  const ObTableSchema *schema = nullptr;
+  OZ(get_table_schema_for_check(schema));
+  if (OB_SUCC(ret) && OB_ISNULL(schema)) {
+    ret = OB_ERR_UNEXPECTED;
+  }
+  OZ(constraint.set_constraint_name(name));
+  OZ(ObResolverUtils::resolve_check_constraint_expr(params_, expression,
+      params_.syntax_->source(), *schema, constraint, check_expr, column));
   if (OB_SUCC(ret)) {
-    ObConstraint constraint;
-    ObRawExpr *check_expr = nullptr;
-    const ObTableSchema *schema = nullptr;
-    OZ(get_table_schema_for_check(schema));
-    if (OB_SUCC(ret) && OB_ISNULL(schema)) {
+    if (OB_ISNULL(check_expr)) {
       ret = OB_ERR_UNEXPECTED;
-    }
-    OZ(constraint.set_constraint_name(name));
-    OZ(ObResolverUtils::resolve_check_constraint_expr(params_, peg::check_constraint_expression(node),
-        params_.syntax_->source(), *schema, constraint, check_expr, column_schema));
-    if (OB_SUCC(ret)) {
-      if (OB_ISNULL(check_expr)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        constraint.set_name_generated_type(generated ? GENERATED_TYPE_SYSTEM : GENERATED_TYPE_USER);
-        const bool enforced = peg::check_constraint_enforced(node);
-        constraint.set_enable_flag(enforced);
-        constraint.set_validate_flag(enforced ? CST_FK_VALIDATED : CST_FK_NO_VALIDATE);
-        constraint.set_constraint_type(CONSTRAINT_TYPE_CHECK);
-        OZ(csts.push_back(constraint));
-      }
+    } else {
+      constraint.set_name_generated_type(generated ? GENERATED_TYPE_SYSTEM : GENERATED_TYPE_USER);
+      constraint.set_enable_flag(enforced);
+      constraint.set_validate_flag(enforced ? CST_FK_VALIDATED : CST_FK_NO_VALIDATE);
+      constraint.set_constraint_type(CONSTRAINT_TYPE_CHECK);
+      OZ(constraints.push_back(constraint));
     }
   }
   return ret;
@@ -4274,47 +4251,66 @@ int ObDDLResolver::generate_index_name(ObString &index_name,
 
   return ret;
 }
-// description: parsing the relevant syntax for creating tables with foreign keys
-//
-// @param [in] node                create_table parse tree's table_element_list subnode
-// @param [in] node_position_list  table_element_list array of indices of child nodes related to foreign keys in the node
-//
-// @return oceanbase error code defined in lib/ob_errno.def
-int ObDDLResolver::resolve_foreign_key(rust::Slice<const peg::Node> elements,
-                                       ObArray<int> &positions)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(stmt_)) {
-    ret = OB_NOT_INIT;
-  } else {
-    auto *statement = static_cast<ObCreateTableStmt*>(stmt_);
-    for (int64_t i = 0; OB_SUCC(ret) && i < positions.size(); ++i) {
-      const int position = positions.at(i);
-      ObCreateForeignKeyArg arg;
-      if (position < 0 || static_cast<size_t>(position) >= elements.size()) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        OZ(resolve_foreign_key_node(elements[position], arg, false));
-        OZ(statement->get_foreign_key_arg_list().push_back(arg));
-      }
-    }
-    current_foreign_key_name_set_.reset();
-  }
-  return ret;
-}
-
-
 int ObDDLResolver::resolve_foreign_key_node(const peg::Node &node,
                                             obcall::ObCreateForeignKeyArg &arg,
                                             bool is_alter_table)
 {
+  return apply_foreign_key(command::bind_foreign_key(node), arg, is_alter_table);
+}
+
+int ObDDLResolver::apply_foreign_key(const command::BoundForeignKey &key,
+                                    obcall::ObCreateForeignKeyArg &arg,
+                                    bool is_alter_table)
+{
+  using Status = command::ForeignKeyStatus;
+  using Action = command::ForeignKeyAction;
+  auto action_value = [](Action action) {
+    switch (action) {
+      case Action::Restrict: return ACTION_RESTRICT;
+      case Action::Cascade: return ACTION_CASCADE;
+      case Action::SetNull: return ACTION_SET_NULL;
+      case Action::NoAction: return ACTION_NO_ACTION;
+    }
+    return ACTION_INVALID;
+  };
   int ret = OB_SUCCESS;
-  const auto definition = peg::foreign_key_definition(node);
-  OZ(resolve_table_relation_node(&definition.parent, arg.parent_table_, arg.parent_database_));
-  OZ(resolve_foreign_key_columns(definition.columns, arg.child_columns_));
-  OZ(resolve_foreign_key_columns(definition.parent_columns, arg.parent_columns_));
-  OZ(resolve_foreign_key_options(definition.actions, arg.update_action_, arg.delete_action_));
-  OZ(resolve_foreign_key_name(definition.has_name ? &peg::foreign_key_name(node) : nullptr,
+  bool explicit_database = false;
+  if (key.status == Status::InvalidSyntax) {
+    ret = OB_ERR_UNEXPECTED;
+  } else {
+    OZ(resolve_table_name(syntax_text(key.parent.table), key.parent.has_database,
+                          syntax_text(key.parent.database), arg.parent_table_,
+                          arg.parent_database_, explicit_database));
+  }
+  for (const auto &column : key.columns) {
+    ObString name;
+    OZ(ob_write_string(*allocator_, syntax_text(column.text), name));
+    OZ(arg.child_columns_.push_back(name));
+  }
+  for (const auto &column : key.parent_columns) {
+    ObString name;
+    OZ(ob_write_string(*allocator_, syntax_text(column.text), name));
+    OZ(arg.parent_columns_.push_back(name));
+  }
+  if (OB_SUCC(ret)) {
+    switch (key.status) {
+      case Status::Bound:
+        arg.update_action_ = action_value(key.on_update);
+        arg.delete_action_ = action_value(key.on_delete);
+        break;
+      case Status::InvalidOptions:
+        ret = OB_INVALID_ARGUMENT;
+        break;
+      case Status::SetDefault:
+        ret = OB_ERR_CANNOT_ADD_FOREIGN;
+        break;
+      case Status::InvalidSyntax:
+        ret = OB_ERR_UNEXPECTED;
+        break;
+    }
+  }
+  const ObString name = syntax_text(key.name);
+  OZ(resolve_foreign_key_name(key.has_name ? &name : nullptr,
       arg.foreign_key_name_, arg.name_generated_type_));
   OZ(check_foreign_key_reference(arg, is_alter_table, nullptr));
 
@@ -4335,64 +4331,7 @@ int ObDDLResolver::resolve_foreign_key_node(const peg::Node &node,
 
   return ret;
 }
-// description: parse the columns for establishing foreign key relationships
-//
-// @param [in] node      The node related to the column with a foreign key relationship
-// @param [out] columns  Foreign key column names filled into arg
-// @return oceanbase error code defined in lib/ob_errno.def
-int ObDDLResolver::resolve_foreign_key_columns(rust::Slice<const peg::Node> names,
-                                               ObIArray<ObString> &columns)
-{
-  int ret = OB_SUCCESS;
-  for (size_t i = 0; OB_SUCC(ret) && i < names.size(); ++i) {
-    ObString name;
-    const auto name_text = names[i].text();
-    OZ(ob_write_string(*allocator_, syntax_text(name_text), name));
-    OZ(columns.push_back(name));
-  }
-  return ret;
-}
-
-
-int ObDDLResolver::resolve_foreign_key_options(rust::Slice<const peg::Node> options,
-                                               ObReferenceAction &update_action,
-                                               ObReferenceAction &delete_action)
-{
-  int ret = OB_SUCCESS;
-  if (options.size() > 2) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (!options.empty()) {
-    update_action = ACTION_INVALID;
-    delete_action = ACTION_INVALID;
-    for (size_t i = 0; OB_SUCC(ret) && i < options.size(); ++i) {
-      const auto syntax = peg::referential_action(options[i]);
-      ObReferenceAction action = ACTION_INVALID;
-      switch (syntax.action) {
-        case peg::ReferenceAction::Restrict: action = ACTION_RESTRICT; break;
-        case peg::ReferenceAction::Cascade: action = ACTION_CASCADE; break;
-        case peg::ReferenceAction::SetNull: action = ACTION_SET_NULL; break;
-        case peg::ReferenceAction::NoAction: action = ACTION_NO_ACTION; break;
-        case peg::ReferenceAction::SetDefault: ret = OB_ERR_CANNOT_ADD_FOREIGN; break;
-      }
-      if (OB_SUCC(ret)) {
-        ObReferenceAction &target = syntax.event == peg::ReferenceEvent::Update ? update_action : delete_action;
-        if (ACTION_INVALID != target) {
-          ret = OB_INVALID_ARGUMENT;
-        } else {
-          target = action;
-        }
-      }
-    }
-  }
-  if (OB_SUCC(ret)) {
-    if (ACTION_INVALID == update_action) { update_action = ACTION_RESTRICT; }
-    if (ACTION_INVALID == delete_action) { delete_action = ACTION_RESTRICT; }
-  }
-  return ret;
-}
-
-
-int ObDDLResolver::resolve_foreign_key_name(const peg::Node *name,
+int ObDDLResolver::resolve_foreign_key_name(const ObString *name,
                                             ObString &foreign_key_name,
                                             ObNameGeneratedType &name_generated_type)
 {
@@ -4402,10 +4341,10 @@ int ObDDLResolver::resolve_foreign_key_name(const peg::Node *name,
   if (nullptr == name) {
     OZ(create_fk_cons_name_automatically(foreign_key_name));
     if (OB_SUCC(ret)) { name_generated_type = GENERATED_TYPE_SYSTEM; }
-  } else if (const auto name_text = name->text(); name_text.empty()) {
+  } else if (name->empty()) {
     ret = OB_ERR_ZERO_LENGTH_IDENTIFIER;
   } else {
-    OZ(ob_write_string(*allocator_, syntax_text(name_text), foreign_key_name));
+    OZ(ob_write_string(*allocator_, *name, foreign_key_name));
     if (OB_SUCC(ret)) {
       ObForeignKeyNameHashWrapper key(foreign_key_name);
       if (OB_HASH_EXIST == current_foreign_key_name_set_.exist_refactored(key)) {
@@ -4834,29 +4773,60 @@ int ObDDLResolver::resolve_partition_element(const peg::PartitionElement &defini
   return ret;
 }
 
+namespace
+{
+using PartitionFamily = command::PartitionFamily;
+using PartitionCountStatus = command::PartitionCountStatus;
+using PartitionTemplate = command::PartitionTemplate;
+
+ObString partition_expression_source(const ParsedSql &syntax,
+                                     const command::BoundPartitionLevel &definition)
+{
+  return ObString(definition.span_end - definition.span_start,
+                  syntax.source().ptr() + definition.span_start);
+}
+
+int partition_count_error(const command::BoundPartitionLevel &definition)
+{
+  switch (definition.count_status) {
+    case PartitionCountStatus::Valid: return OB_SUCCESS;
+    case PartitionCountStatus::MissingElements:
+      return definition.family == PartitionFamily::List || definition.family == PartitionFamily::ListColumns
+          ? OB_ERR_PARSER_SYNTAX : OB_ERR_PARSE_PARTITION_RANGE;
+    case PartitionCountStatus::Mismatch:
+      return definition.family == PartitionFamily::List || definition.family == PartitionFamily::ListColumns
+          ? OB_ERR_PARSE_PARTITION_LIST : OB_ERR_PARSE_PARTITION_RANGE;
+    case PartitionCountStatus::Zero:
+      LOG_USER_ERROR(OB_NO_PARTS_ERROR);
+      return OB_NO_PARTS_ERROR;
+    case PartitionCountStatus::Limit: return OB_TOO_MANY_PARTITIONS_ERROR;
+  }
+  return OB_ERR_UNEXPECTED;
+}
+} // namespace
+
 // resolve hash/key partition basic infos, include:
 // 1. partition function type
 // 2. partition function expr name
 // 3. partition keys (set in this function)
-int ObDDLResolver::resolve_hash_or_key_partition_basic_infos(const peg::Node &node,
+int ObDDLResolver::resolve_hash_or_key_partition_basic_infos(const command::BoundPartitionLevel &definition,
                                                              bool is_subpartition,
                                                              ObTableSchema &table_schema,
                                                              ObPartitionFuncType &part_func_type,
                                                              ObString &func_expr_name)
 {
   int ret = OB_SUCCESS;
-  const auto definition = peg::partition_definition(node);
   const peg::Node &partition_fun_node = definition.expression;
   part_func_type = PARTITION_FUNC_TYPE_HASH;
   if (OB_ISNULL(schema_checker_) || OB_ISNULL(session_info_)) {
     ret = OB_ERR_UNEXPECTED;
   } else {
-    part_func_type = definition.kind == peg::PartitionKind::Hash ? PARTITION_FUNC_TYPE_HASH : PARTITION_FUNC_TYPE_KEY;
+    part_func_type = definition.family == PartitionFamily::Hash ? PARTITION_FUNC_TYPE_HASH : PARTITION_FUNC_TYPE_KEY;
   }
 
   if (OB_SUCC(ret)) {
     ObSEArray<ObString, 4> partition_keys;
-    if (peg::call_arguments(partition_fun_node).empty()) { //partition by key()
+    if (definition.implicit_key) { //partition by key()
       part_func_type = share::schema::PARTITION_FUNC_TYPE_KEY_IMPLICIT;
       if (OB_FAIL(build_partition_key_info(table_schema, partition_keys, part_func_type))) {
       }
@@ -4873,7 +4843,7 @@ int ObDDLResolver::resolve_hash_or_key_partition_basic_infos(const peg::Node &no
   }
 
   if (OB_SUCC(ret)) {
-    if (OB_FAIL(ob_write_string(*allocator_, params_.syntax_->source(node), func_expr_name))) {
+    if (OB_FAIL(ob_write_string(*allocator_, partition_expression_source(*params_.syntax_, definition), func_expr_name))) {
     } else if (OB_FAIL(ObSQLUtils::convert_sql_text_to_schema_for_storing(
                   *allocator_, session_info_->get_dtc_params(), func_expr_name))) {
     } else {
@@ -4890,7 +4860,7 @@ int ObDDLResolver::resolve_hash_or_key_partition_basic_infos(const peg::Node &no
 // 2. partition function expr name
 // 3. partition function exprs
 // 4. partition keys (set in this function)
-int ObDDLResolver::resolve_range_partition_basic_infos(const peg::Node &node,
+int ObDDLResolver::resolve_range_partition_basic_infos(const command::BoundPartitionLevel &definition,
                                                        bool is_subpartition,
                                                        ObTableSchema &table_schema,
                                                        ObPartitionFuncType &part_func_type,
@@ -4898,16 +4868,15 @@ int ObDDLResolver::resolve_range_partition_basic_infos(const peg::Node &node,
                                                        ObIArray<ObRawExpr*> &part_func_exprs)
 {
   int ret = OB_SUCCESS;
-  const auto definition = peg::partition_definition(node);
   const peg::Node &partition_fun_node = definition.expression;
   part_func_type = PARTITION_FUNC_TYPE_RANGE;
   ObSEArray<ObString, 4> partition_keys;
-  if (definition.kind == peg::PartitionKind::RangeColumns) {
+  if (definition.family == PartitionFamily::RangeColumns) {
     part_func_type = PARTITION_FUNC_TYPE_RANGE_COLUMNS;
   }
 
   if (OB_SUCC(ret)) {
-    if (OB_FAIL(ob_write_string(*allocator_, params_.syntax_->source(node), func_expr_name))) {
+    if (OB_FAIL(ob_write_string(*allocator_, partition_expression_source(*params_.syntax_, definition), func_expr_name))) {
     } else if (OB_FAIL(ObSQLUtils::convert_sql_text_to_schema_for_storing(
                   *allocator_, session_info_->get_dtc_params(), func_expr_name))) {
     } else if (OB_FAIL(resolve_part_func(params_, partition_fun_node, part_func_type,
@@ -4923,7 +4892,7 @@ int ObDDLResolver::resolve_range_partition_basic_infos(const peg::Node &node,
 // 2. partition function expr name
 // 3. partition function exprs
 // 4. partition keys (set in this function)
-int ObDDLResolver::resolve_list_partition_basic_infos(const peg::Node &node,
+int ObDDLResolver::resolve_list_partition_basic_infos(const command::BoundPartitionLevel &definition,
                                                       bool is_subpartition,
                                                       ObTableSchema &table_schema,
                                                       ObPartitionFuncType &part_func_type,
@@ -4931,16 +4900,15 @@ int ObDDLResolver::resolve_list_partition_basic_infos(const peg::Node &node,
                                                       ObIArray<ObRawExpr*> &part_func_exprs)
 {
   int ret = OB_SUCCESS;
-  const auto definition = peg::partition_definition(node);
   const peg::Node &partition_fun_node = definition.expression;
   part_func_type = PARTITION_FUNC_TYPE_LIST;
   ObSEArray<ObString, 4> partition_keys;
-  if (definition.kind == peg::PartitionKind::ListColumns) {
+  if (definition.family == PartitionFamily::ListColumns) {
     part_func_type = PARTITION_FUNC_TYPE_LIST_COLUMNS;
   }
 
   if (OB_SUCC(ret)) {
-    if (OB_FAIL(ob_write_string(*allocator_, params_.syntax_->source(node), func_expr_name))) {
+    if (OB_FAIL(ob_write_string(*allocator_, partition_expression_source(*params_.syntax_, definition), func_expr_name))) {
     } else if (OB_FAIL(ObSQLUtils::convert_sql_text_to_schema_for_storing(
                   *allocator_, session_info_->get_dtc_params(), func_expr_name))) {
     } else if (OB_FAIL(resolve_part_func(params_, partition_fun_node, part_func_type,
@@ -4952,21 +4920,17 @@ int ObDDLResolver::resolve_list_partition_basic_infos(const peg::Node &node,
 }
 
 int ObDDLResolver::resolve_partition_node(ObPartitionedStmt *stmt,
-                                          const peg::Node &part_node,
+                                          const peg::Node &node,
                                           ObTableSchema &table_schema)
 {
-  int ret = OB_SUCCESS;
-  if (is_hash_type_partition(part_node.kind())) {
-    ret = resolve_partition_hash_or_key(stmt, part_node, false, table_schema);
-  } else if (is_range_type_partition(part_node.kind())) {
-    ret = resolve_partition_range(stmt, part_node, false, table_schema);
-  } else if (is_list_type_partition(part_node.kind())) {
-    ret = resolve_partition_list(stmt, part_node, false, table_schema);
-  } else {
-    ret = OB_INVALID_ARGUMENT;
-    SQL_RESV_LOG(WARN, "node type is invalid.", K(ret), K(part_node.kind()));
-  }
+  return apply_partition(stmt, command::bind_partition_definition(node), table_schema);
+}
 
+int ObDDLResolver::apply_partition(ObPartitionedStmt *stmt,
+                                    const command::BoundPartition &partition,
+                                    ObTableSchema &table_schema)
+{
+  int ret = apply_partition_level(stmt, partition, false, table_schema);
   if (OB_SUCC(ret)) {
     int64_t partnum = 0;
     if (stmt->use_def_sub_part()) {
@@ -4974,120 +4938,106 @@ int ObDDLResolver::resolve_partition_node(ObPartitionedStmt *stmt,
     } else {
       partnum = table_schema.get_all_part_num();
     }
-    if (partnum > ObResolverUtils::get_mysql_max_partition_num()) {
-      ret = common::OB_TOO_MANY_PARTITIONS_ERROR;
+    if (partnum > partition.max_count) {
+      ret = OB_TOO_MANY_PARTITIONS_ERROR;
     }
   }
-
   if (OB_SUCC(ret)) {
     if (PARTITION_LEVEL_ZERO == table_schema.get_part_level()) {
       ret = OB_ERR_UNEXPECTED;
     } else if (OB_FAIL(check_and_set_partition_names(stmt, table_schema))) {
     }
   }
-
   return ret;
 }
 
-int ObDDLResolver::resolve_subpartition_option(ObPartitionedStmt *stmt,
-                                               const peg::Node &subpart_node,
-                                               ObTableSchema &table_schema)
+int ObDDLResolver::apply_partition_level(ObPartitionedStmt *stmt,
+                                          const command::BoundPartition &partition,
+                                          bool is_subpartition,
+                                          ObTableSchema &table_schema)
+{
+  const size_t level = is_subpartition ? 1 : 0;
+  if (level >= partition.levels.size()) {
+    return is_subpartition ? OB_ERR_UNEXPECTED : OB_INVALID_ARGUMENT;
+  }
+  switch (partition.levels[level].family) {
+    case PartitionFamily::Hash:
+    case PartitionFamily::Key:
+      return resolve_partition_hash_or_key(stmt, partition, is_subpartition, table_schema);
+    case PartitionFamily::Range:
+    case PartitionFamily::RangeColumns:
+      return resolve_partition_range(stmt, partition, is_subpartition, table_schema);
+    case PartitionFamily::List:
+    case PartitionFamily::ListColumns:
+      return resolve_partition_list(stmt, partition, is_subpartition, table_schema);
+  }
+  return OB_INVALID_ARGUMENT;
+}
+
+int ObDDLResolver::prepare_subpartition(ObPartitionedStmt *stmt,
+                                          const command::BoundPartition &partition,
+                                          ObTableSchema &table_schema)
 {
   int ret = OB_SUCCESS;
-  if (is_hash_type_partition(subpart_node.kind())) {
-    if (OB_FAIL(resolve_partition_hash_or_key(stmt, subpart_node, true, table_schema))) {
-    }
-  } else if (is_range_type_partition(subpart_node.kind())) {
-    if (OB_FAIL(resolve_partition_range(stmt, subpart_node, true, table_schema))) {
-    }
-  } else if (is_list_type_partition(subpart_node.kind())) {
-    if (OB_FAIL(resolve_partition_list(stmt, subpart_node, true, table_schema))) {
-    }
-  } else {
-    ret = OB_ERR_UNEXPECTED;
-    SQL_RESV_LOG(WARN, "get unexpected subpartition type", K(ret), K(subpart_node.kind()));
+  switch (partition.subpartition_mode) {
+    case PartitionTemplate::Explicit:
+      stmt->set_use_def_sub_part(true);
+      break;
+    case PartitionTemplate::Inferred:
+      table_schema.set_part_level(PARTITION_LEVEL_TWO);
+      stmt->set_use_def_sub_part(true);
+      break;
+    case PartitionTemplate::Individual:
+      if (OB_FAIL(resolve_individual_subpartition(stmt, partition.levels[1], table_schema))) {
+      } else {
+        stmt->set_use_def_sub_part(false);
+      }
+      break;
+    case PartitionTemplate::None:
+      break;
   }
   return ret;
 }
 
 int ObDDLResolver::resolve_individual_subpartition(ObPartitionedStmt *stmt,
-                                                   rust::Slice<const peg::Node> elements,
-                                                   const peg::Node &subpart_node,
-                                                   share::schema::ObTableSchema &table_schema,
-                                                   bool &force_template)
+                                                   const command::BoundPartitionLevel &definition,
+                                                   ObTableSchema &table_schema)
 {
   int ret = OB_SUCCESS;
-  share::schema::ObPartitionFuncType partition_func_type = share::schema::PARTITION_FUNC_TYPE_HASH;
+  ObPartitionFuncType partition_func_type = PARTITION_FUNC_TYPE_HASH;
   ObString func_expr_name;
-  common::ObSEArray<ObRawExpr*, 8> part_func_exprs;
-  table_schema.set_part_level(share::schema::PARTITION_LEVEL_TWO);
-  force_template = false;
+  ObSEArray<ObRawExpr*, 8> part_func_exprs;
+  table_schema.set_part_level(PARTITION_LEVEL_TWO);
 
-  if (OB_ISNULL(stmt)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (is_range_type_partition(subpart_node.kind())) {
-    // range subpartition
-    if (OB_FAIL(resolve_range_partition_basic_infos(subpart_node, true, table_schema,
-                                                    partition_func_type, func_expr_name,
-                                                    part_func_exprs))) {
-    } else if (OB_FAIL(stmt->get_subpart_fun_exprs().assign(part_func_exprs))) {
-    }
-  } else if (is_list_type_partition(subpart_node.kind())) {
-    // list subpartition
-    if (OB_FAIL(resolve_list_partition_basic_infos(subpart_node, true, table_schema,
-                                                   partition_func_type, func_expr_name,
-                                                   part_func_exprs))) {
-    } else if (OB_FAIL(stmt->get_subpart_fun_exprs().assign(part_func_exprs))) {
-    }
-  } else if (is_hash_type_partition(subpart_node.kind())) {
-    /**
-     * Defined hash partitions through subpartitions number, essentially non-template semantics, but before version 2.2.70,
-     * they were processed with template semantics. Backup and recovery require that backups from lower versions can be restored
-     * on higher versions. To maintain compatibility, for hash partitions defined through subpartitions number, it is necessary to
-     * check if there is a definition of non-template secondary partitions in the primary partition definition. If it exists, it is
-     * considered a non-template secondary partition; otherwise, it is considered a templated secondary partition.
-     * e.g. The following t1 is considered a templated secondary partition table, t2 is considered a non-templated secondary partition table
-     *  create table t1 (c1 int, c2 int) partition by range (c1)
-     *  subpartition by hash (c2) subpartitions 3
-     *  (
-     *    partition p0 values less than (100),
-     *    partition p1 values less than (200)
-     *  );
-     *  create table t2 (c1 int, c2 int) partition by range (c1)
-     *  subpartition by hash (c2) subpartitions 3
-     *  (
-     *    partition p0 values less than (100)
-     *    (
-     *      subpartition p0_h1,
-     *      subpartition p0_h2
-     *    ),
-     *    partition p1 values less than (200)
-     *  );
-     */
-    force_template = true;
-    for (size_t i = 0; force_template && i < elements.size(); ++i) {
-      force_template = peg::partition_element(elements[i]).subpartitions.empty();
-    }
-
-    if (OB_SUCC(ret) && !force_template) {
-      if (OB_FAIL(resolve_hash_or_key_partition_basic_infos(subpart_node, true, table_schema,
-                                                            partition_func_type, func_expr_name))) {
-      } else if (peg::partition_definition(subpart_node).has_count) {
-        hash_subpart_num_ = peg::partition_definition(subpart_node).count;
-        if (hash_subpart_num_ <= 0) {
-          ret = common::OB_NO_PARTS_ERROR;
-          LOG_USER_ERROR(OB_NO_PARTS_ERROR);
-        }
+  switch (definition.family) {
+    case PartitionFamily::Range:
+    case PartitionFamily::RangeColumns:
+      OZ(resolve_range_partition_basic_infos(definition, true, table_schema,
+          partition_func_type, func_expr_name, part_func_exprs));
+      OZ(stmt->get_subpart_fun_exprs().assign(part_func_exprs));
+      break;
+    case PartitionFamily::List:
+    case PartitionFamily::ListColumns:
+      OZ(resolve_list_partition_basic_infos(definition, true, table_schema,
+          partition_func_type, func_expr_name, part_func_exprs));
+      OZ(stmt->get_subpart_fun_exprs().assign(part_func_exprs));
+      break;
+    case PartitionFamily::Hash:
+    case PartitionFamily::Key:
+      if (OB_FAIL(resolve_hash_or_key_partition_basic_infos(definition, true, table_schema,
+                                                           partition_func_type, func_expr_name))) {
+      } else if (definition.individual_hash_count <= 0) {
+        ret = OB_NO_PARTS_ERROR;
+        LOG_USER_ERROR(OB_NO_PARTS_ERROR);
       } else {
-        hash_subpart_num_ = 1;
+        hash_subpart_num_ = definition.individual_hash_count;
       }
-    }
+      break;
   }
 
-  if (OB_SUCC(ret) && !force_template) {
+  if (OB_SUCC(ret)) {
     table_schema.get_sub_part_option().set_part_func_type(partition_func_type);
-    if (OB_FAIL(table_schema.get_sub_part_option().set_part_expr(func_expr_name))) {
-    }
+    OZ(table_schema.get_sub_part_option().set_part_expr(func_expr_name));
   }
   return ret;
 }
@@ -5152,16 +5102,15 @@ int ObDDLResolver::resolve_subpartition_elements(ObPartitionedStmt *stmt,
 
 int ObDDLResolver::resolve_partition_hash_or_key(
     ObPartitionedStmt *stmt,
-    const peg::Node &node,
+    const command::BoundPartition &partition,
     const bool is_subpartition,
     ObTableSchema &table_schema)
 {
   int ret = common::OB_SUCCESS;
-  const auto definition = peg::partition_definition(node);
-  const peg::Node *subpartition = definition.has_subpartition ? &peg::partition_subpartition(node) : nullptr;
+  const auto &definition = partition.levels[is_subpartition ? 1 : 0];
+  const bool has_subpartition = !is_subpartition && partition.levels.size() == 2;
   ObString partition_expr;
   ObPartitionFuncType partition_func_type = PARTITION_FUNC_TYPE_HASH;
-  int64_t partition_num = 0;
   ObPartitionOption *partition_option = NULL;
 
   if (OB_ISNULL(stmt)) {
@@ -5173,28 +5122,13 @@ int ObDDLResolver::resolve_partition_hash_or_key(
     partition_option = &(table_schema.get_part_option());
     table_schema.set_part_level(share::schema::PARTITION_LEVEL_ONE);
   }
-  // Determine if the secondary partition is templated
-  if (OB_SUCC(ret)) {
-    if (nullptr != subpartition) {
-      bool force_template = false;
-      if (peg::partition_definition(*subpartition).is_template) {
-        // Template-based secondary partition definition will be parsed later
-        stmt->set_use_def_sub_part(true);
-      } else if (OB_FAIL(resolve_individual_subpartition(stmt,
-                                                         definition.elements,
-                                                         *subpartition,
-                                                         table_schema, force_template))) {
-      } else if (force_template) {
-        stmt->set_use_def_sub_part(true);
-      } else {
-        stmt->set_use_def_sub_part(false);
-      }
-    }
+  if (OB_SUCC(ret) && has_subpartition) {
+    OZ(prepare_subpartition(stmt, partition, table_schema));
   }
 
   // 1. resolve partition type, partition keys, partition expr
   if (OB_SUCC(ret)) {
-    if (OB_FAIL(resolve_hash_or_key_partition_basic_infos(node, is_subpartition, table_schema,
+    if (OB_FAIL(resolve_hash_or_key_partition_basic_infos(definition, is_subpartition, table_schema,
                                                           partition_func_type, partition_expr))) {
     } else {
       partition_option->set_part_func_type(partition_func_type);
@@ -5204,47 +5138,8 @@ int ObDDLResolver::resolve_partition_hash_or_key(
   }
   // 2. Process the definition of each partition
   if (OB_SUCC(ret)) {
-    /**
-     * 1. Only defined the number of partitions (implicitly defined)
-     *    Automatically generate partition names in the order of p0, p1, p2, ...
-     * 2. Only defined partition names (explicitly defined)
-     *    Generate the corresponding number of partitions according to the defined partition names
-     * 3. Used both implicit and explicit definitions simultaneously
-     *    First-level partition: Generate each partition according to the explicitly defined partition names,
-     *                           and check that the number of explicitly defined partitions equals the number
-     *                           of implicitly defined partitions.
-     *    Second-level partition: 1. When second-level partitions are explicitly defined in a template form,
-     *                               simultaneous definition is not allowed.
-     *                            2. When second-level partitions are explicitly defined in a non-template form,
-     *                               simultaneous definition is allowed, and the implicitly and explicitly
-     *                               defined partition counts must match.
-     * 4. Neither explicitly defined nor implicitly defined
-     *    Considered as implicitly defining one partition, i.e., `partitions 1`
-     */
-    if (definition.has_count) {
-      // case 1, 3: partition number is initially set to the implicitly defined quantity
-      partition_num = definition.count;
-    } else if (definition.elements.empty()) {
-      // case 4: partition count is 1
-      partition_num = 1;
-    } else {
-      // case 2: partition number is initially set to 1
-      partition_num = 1;
-    }
-
-    if (definition.has_count &&
-        !definition.elements.empty()) {
-      if (partition_num != definition.elements.size()) {
-        ret = OB_ERR_PARSE_PARTITION_RANGE;
-      }
-    }
-
-    if (OB_FAIL(ret)) {
-    } else if (partition_num <= 0) {
-      ret = common::OB_NO_PARTS_ERROR;
-      LOG_USER_ERROR(OB_NO_PARTS_ERROR);
-    } else if (partition_num > sql::ObResolverUtils::get_mysql_max_partition_num()) {
-      ret = common::OB_TOO_MANY_PARTITIONS_ERROR;
+    const int64_t partition_num = definition.count;
+    if (OB_FAIL(partition_count_error(definition))) {
     } else if (is_subpartition) {
       if (!definition.elements.empty()) {
         // Parse explicitly defined partitions
@@ -5284,8 +5179,8 @@ int ObDDLResolver::resolve_partition_hash_or_key(
   }
   // 6. Parse template-based secondary partition definition
   if (OB_SUCC(ret)) {
-    if (nullptr != subpartition && stmt->use_def_sub_part()) {
-      if (OB_FAIL(resolve_subpartition_option(stmt, *subpartition, table_schema))) {
+    if (has_subpartition && stmt->use_def_sub_part()) {
+      if (OB_FAIL(apply_partition_level(stmt, partition, true, table_schema))) {
       }
     }
   }
@@ -5293,15 +5188,14 @@ int ObDDLResolver::resolve_partition_hash_or_key(
 }
 
 int ObDDLResolver::resolve_partition_range(ObPartitionedStmt *stmt,
-                                           const peg::Node &node,
+                                           const command::BoundPartition &partition,
                                            const bool is_subpartition,
                                            ObTableSchema &table_schema)
 {
   int ret = OB_SUCCESS;
-  const auto definition = peg::partition_definition(node);
-  const peg::Node *subpartition = definition.has_subpartition ? &peg::partition_subpartition(node) : nullptr;
+  const auto &definition = partition.levels[is_subpartition ? 1 : 0];
+  const bool has_subpartition = !is_subpartition && partition.levels.size() == 2;
   ObString func_expr_name;
-  int64_t partition_num = 0;
   share::schema::ObPartitionFuncType part_func_type = share::schema::PARTITION_FUNC_TYPE_RANGE;
   common::ObSEArray<ObRawExpr*, 8> part_func_exprs;
   common::ObSEArray<ObRawExpr*, 8> range_values_exprs;
@@ -5309,8 +5203,8 @@ int ObDDLResolver::resolve_partition_range(ObPartitionedStmt *stmt,
 
   if (OB_ISNULL(stmt)) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (definition.elements.empty()) {
-    ret = OB_ERR_PARSE_PARTITION_RANGE;
+  } else if (definition.count_status == PartitionCountStatus::MissingElements) {
+    ret = partition_count_error(definition);
   } else {
     if (is_subpartition) {
       partition_option = &(table_schema.get_sub_part_option());
@@ -5320,27 +5214,13 @@ int ObDDLResolver::resolve_partition_range(ObPartitionedStmt *stmt,
       table_schema.set_part_level(share::schema::PARTITION_LEVEL_ONE);
     }
 
-    if (OB_SUCC(ret)) {
-      if (nullptr != subpartition) {
-        bool force_template = false;
-        if (peg::partition_definition(*subpartition).is_template) {
-          // Template-based secondary partition definition to be parsed later
-          stmt->set_use_def_sub_part(true);
-        } else if (OB_FAIL(resolve_individual_subpartition(stmt,
-                                                          definition.elements,
-                                                          *subpartition,
-                                                          table_schema, force_template))) {
-        } else if (force_template) {
-          stmt->set_use_def_sub_part(true);
-        } else {
-          stmt->set_use_def_sub_part(false);
-        }
-      }
+    if (OB_SUCC(ret) && has_subpartition) {
+      OZ(prepare_subpartition(stmt, partition, table_schema));
     }
 
     // 1. resolve partition type, partition keys, partition expr
     if (OB_SUCC(ret)) {
-      if (OB_FAIL(resolve_range_partition_basic_infos(node, is_subpartition, table_schema,
+      if (OB_FAIL(resolve_range_partition_basic_infos(definition, is_subpartition, table_schema,
                                                       part_func_type, func_expr_name, part_func_exprs))) {
       } else if (OB_FAIL(partition_option->set_part_expr(func_expr_name))) {
       } else {
@@ -5350,15 +5230,10 @@ int ObDDLResolver::resolve_partition_range(ObPartitionedStmt *stmt,
 
     // 2. resolve range partition define
     if (OB_SUCC(ret)) {
-      if (definition.has_count) {
-        partition_num = definition.count;
-        if (partition_num != definition.elements.size()) {
-          ret = OB_ERR_PARSE_PARTITION_RANGE;
-        }
-      } else {
-        partition_num = definition.elements.size();
+      OZ(partition_count_error(definition));
+      if (OB_SUCC(ret)) {
+        partition_option->set_part_num(definition.count);
       }
-      partition_option->set_part_num(partition_num);
       if (OB_SUCC(ret)) {
         if (OB_FAIL(check_partition_name_duplicate(definition.elements))) {
         } else if (is_subpartition) {
@@ -5383,8 +5258,8 @@ int ObDDLResolver::resolve_partition_range(ObPartitionedStmt *stmt,
     }
     // Parse templated secondary partition definition
     if (OB_SUCC(ret)) {
-      if (nullptr != subpartition && stmt->use_def_sub_part()) {
-        if (OB_FAIL(resolve_subpartition_option(stmt, *subpartition, table_schema))) {
+      if (has_subpartition && stmt->use_def_sub_part()) {
+        if (OB_FAIL(apply_partition_level(stmt, partition, true, table_schema))) {
         }
       }
     }
@@ -5405,24 +5280,23 @@ int ObDDLResolver::resolve_partition_range(ObPartitionedStmt *stmt,
 }
 
 int ObDDLResolver::resolve_partition_list(ObPartitionedStmt *stmt,
-                                          const peg::Node &node,
+                                          const command::BoundPartition &partition,
                                           const bool is_subpartition,
                                           ObTableSchema &table_schema)
 {
   int ret = OB_SUCCESS;
-  const auto definition = peg::partition_definition(node);
-  const peg::Node *subpartition = definition.has_subpartition ? &peg::partition_subpartition(node) : nullptr;
+  const auto &definition = partition.levels[is_subpartition ? 1 : 0];
+  const bool has_subpartition = !is_subpartition && partition.levels.size() == 2;
   ObString func_expr_name;
   ObPartitionOption *partition_option = NULL;
-  int64_t partition_num = 0;
   ObPartitionFuncType part_func_type = PARTITION_FUNC_TYPE_LIST;
   common::ObSEArray<ObRawExpr*, 8> part_func_exprs;
   ObDDLStmt::array_t list_values_exprs;
 
   if (OB_ISNULL(stmt)) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (definition.elements.empty()) {
-    ret = OB_ERR_PARSER_SYNTAX;
+  } else if (definition.count_status == PartitionCountStatus::MissingElements) {
+    ret = partition_count_error(definition);
   } else if (is_subpartition) {
     partition_option = &(table_schema.get_sub_part_option());
     table_schema.set_part_level(share::schema::PARTITION_LEVEL_TWO);
@@ -5431,26 +5305,12 @@ int ObDDLResolver::resolve_partition_list(ObPartitionedStmt *stmt,
     table_schema.set_part_level(share::schema::PARTITION_LEVEL_ONE);
   }
 
-  if (OB_SUCC(ret)) {
-    if (nullptr != subpartition) {
-      bool force_template = false;
-      if (peg::partition_definition(*subpartition).is_template) {
-        // Template-based secondary partition definition will be parsed later
-        stmt->set_use_def_sub_part(true);
-      } else if (OB_FAIL(resolve_individual_subpartition(stmt,
-                                                         definition.elements,
-                                                         *subpartition,
-                                                         table_schema, force_template))) {
-      } else if (force_template) {
-        stmt->set_use_def_sub_part(true);
-      } else {
-        stmt->set_use_def_sub_part(false);
-      }
-    }
+  if (OB_SUCC(ret) && has_subpartition) {
+    OZ(prepare_subpartition(stmt, partition, table_schema));
   }
   // 1. resolve partition type, partition keys, partition expr
   if (OB_SUCC(ret)) {
-    if (OB_FAIL(resolve_list_partition_basic_infos(node, is_subpartition, table_schema,
+    if (OB_FAIL(resolve_list_partition_basic_infos(definition, is_subpartition, table_schema,
                                                    part_func_type, func_expr_name, part_func_exprs))) {
     } else if (OB_FAIL(partition_option->set_part_expr(func_expr_name))) {
     } else {
@@ -5459,17 +5319,10 @@ int ObDDLResolver::resolve_partition_list(ObPartitionedStmt *stmt,
   }
 
   if (OB_SUCC(ret)) {
-    if (definition.has_count) {
-      partition_num = definition.count;
-      if (partition_num != definition.elements.size()) {
-        ret = common::OB_ERR_PARSE_PARTITION_LIST;
-      }
-    } else if (definition.elements.empty()) {
-      partition_num = 0;
-    } else {
-      partition_num = definition.elements.size();
+    OZ(partition_count_error(definition));
+    if (OB_SUCC(ret)) {
+      partition_option->set_part_num(definition.count);
     }
-    partition_option->set_part_num(partition_num);
     if (OB_SUCC(ret)) {
       if (OB_FAIL(check_partition_name_duplicate(definition.elements))) {
       } else if (is_subpartition) {
@@ -5494,8 +5347,8 @@ int ObDDLResolver::resolve_partition_list(ObPartitionedStmt *stmt,
   }
   // Parse templated secondary partition definition
   if (OB_SUCC(ret)) {
-    if (nullptr != subpartition && stmt->use_def_sub_part()) {
-      if (OB_FAIL(resolve_subpartition_option(stmt, *subpartition, table_schema))) {
+    if (has_subpartition && stmt->use_def_sub_part()) {
+      if (OB_FAIL(apply_partition_level(stmt, partition, true, table_schema))) {
       }
     }
   }

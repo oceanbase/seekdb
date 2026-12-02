@@ -1,0 +1,29 @@
+CREATE TABLE table_index_binding (
+  id INT PRIMARY KEY, code INT UNIQUE, title VARCHAR(12), score INT,
+  KEY title_prefix(title(4)) USING BTREE,
+  UNIQUE KEY score_idx(score)
+) ORGANIZATION HEAP;
+INSERT INTO table_index_binding VALUES (1, 11, 'sample', 7);
+SELECT id FROM table_index_binding FORCE INDEX (title_prefix) WHERE title = 'sample';
+SELECT INDEX_NAME, NON_UNIQUE, SEQ_IN_INDEX, COLUMN_NAME, SUB_PART, INDEX_TYPE
+FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE()
+  AND TABLE_NAME = 'table_index_binding' ORDER BY INDEX_NAME, SEQ_IN_INDEX;
+--error 1062
+INSERT INTO table_index_binding VALUES (2, 11, 'other', 8);
+--error 1391
+CREATE TABLE table_index_zero (title VARCHAR(8), KEY title_prefix(title(0)));
+--error 1235
+CREATE TABLE table_index_vec (v VECTOR(3), w VECTOR(3), VECTOR INDEX bad_vec(v, w));
+--error 1070
+CREATE TABLE table_index_wide (k INT, KEY wide_key(
+    k, k, k, k, k, k, k, k, k, k, k, k, k, k, k, k,
+    k, k, k, k, k, k, k, k, k, k, k, k, k, k, k, k,
+    k, k, k, k, k, k, k, k, k, k, k, k, k, k, k, k,
+    k, k, k, k, k, k, k, k, k, k, k, k, k, k, k, k,
+    k));
+DROP TABLE table_index_binding;
+CREATE TABLE table_index_heap (id INT, part INT, PRIMARY KEY(id, part)) ORGANIZATION HEAP;
+SELECT COLUMN_NAME, SEQ_IN_INDEX FROM information_schema.STATISTICS
+WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'table_index_heap' AND INDEX_NAME = 'PRIMARY'
+ORDER BY SEQ_IN_INDEX;
+DROP TABLE table_index_heap;

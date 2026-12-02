@@ -29,7 +29,11 @@ namespace oceanbase
 namespace sql
 {
 
-namespace command { struct CreateTableCompileAdapter; }
+namespace command {
+struct CreateTableCompileAdapter;
+struct CreationIndex;
+struct CreationIndexName;
+}
 
 class ObCreateTableResolver: public ObCreateTableResolverBase
 {
@@ -82,29 +86,21 @@ private:
   int resolve_primary_key_node(const peg::Node &pk_node, common::ObArray<ObColumnResolveStat> &stats);
   int resolve_table_elements(rust::Slice<const peg::Node> elements,
                              common::ObArray<int> &idx_index_node,
-                             common::ObArray<int> &foreign_key_node_position_list,
-                             common::ObArray<int> &table_level_constraint_list,
                              const int resolve_rule);
   int resolve_table_elements_from_select(const peg::Node &query, bool specified_columns);
 
-  int resolve_table_charset_info(rust::Slice<const peg::Node> options);
   //index
   int add_sort_column(const obcall::ObColumnSortItem &sort_column);
-  int generate_index_arg(const bool process_heap_table_primary_key);
+  int generate_index_arg(const command::CreationIndex &index, bool process_heap_table_primary_key);
   int set_index_name();
   int set_index_option_to_arg();
   int set_storing_column();
-  int resolve_index(rust::Slice<const peg::Node> elements, common::ObArray<int> &index_node_position_list);
-  int resolve_index_node(const peg::Node &node);
-  int resolve_index_name(
-      const peg::Node *node,
-      const common::ObString &first_column_name);
-  int resolve_table_level_constraint_for_mysql(
-      rust::Slice<const peg::Node> elements, ObArray<int> &constraint_position_list);
+  int apply_index(const command::CreationIndex &index);
+  int resolve_index_name(const common::ObString *name, const common::ObString &first_column_name);
   int build_partition_key_info(share::schema::ObTableSchema &table_schema,
                                const bool is_subpart);
   //resolve partition option only used in ObCreateTableResolver now.
-  int resolve_partition_option(const peg::Node *node,
+  int resolve_partition_option(const command::BoundPartition &definition,
                                share::schema::ObTableSchema &table_schema);
   //check generated column whether valid
   int check_generated_partition_column(share::schema::ObTableSchema &table_schema);
@@ -120,7 +116,8 @@ private:
   int set_default_micro_index_clustered_(share::schema::ObTableSchema &table_schema);
   int resolve_primary_key_node_in_heap_table(const peg::Node &element,
                                             common::ObArray<ObColumnResolveStat> &stats);
-  int resolve_single_column_primary_key_node(rust::Slice<const peg::Node> columns, ObTableSchema &tbl_schema, bool &process_heap_table_primary_key, ObString &first_column_name);
+  int apply_implicit_index_columns(const rust::Vec<command::CreationIndexName> &columns,
+                                   ObTableSchema &table_schema, ObString &first_column_name);
   int uk_or_heap_table_pk_add_to_index_list(ObArray<int> &index_node_position_list, const int32_t node_index);
   int check_building_domain_index_legal();
 

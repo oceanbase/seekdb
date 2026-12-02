@@ -151,9 +151,8 @@ struct CreateTableCompileAdapter
 {
   ObCreateTableResolver &resolver;
   CreateTableCommandStmt &statement;
+  uint64_t source_database_id = OB_INVALID_ID;
   ObArray<int> indexes;
-  ObArray<int> foreign_keys;
-  ObArray<int> checks;
 
   CreateTableCompileAdapter(ObCreateTableResolver &resolver, CreateTableCommandStmt &statement)
       : resolver(resolver), statement(statement) {}
@@ -198,6 +197,7 @@ struct CreateTableCompileAdapter
     OZ(resolver.set_database_name(database));
     OZ(ob_write_string(*resolver.allocator_, database, statement.get_non_const_db_name()));
     if (OB_SUCC(ret)) {
+      source_database_id = database_id;
       if (!ObCharset::case_insensitive_equal(ObString(OB_SYS_DATABASE_NAME), database)) {
         database_id = resolver.generate_table_id();
       }
@@ -206,55 +206,74 @@ struct CreateTableCompileAdapter
     return ret;
   }
 
-  int options(rust::Slice<const peg::Node> input, TableOptionPass pass)
+  EncodingFact database_encoding() const
   {
     int ret = OB_SUCCESS;
-    switch (pass) {
-      case TableOptionPass::Charset:
-        ret = resolver.resolve_table_charset_info(input);
-        break;
-      case TableOptionPass::Organization:
-        ret = resolver.resolve_table_organization(input);
-        break;
-      case TableOptionPass::Options: {
-        resolver.reset();
-        if (resolver.get_primary_key_size() == 0 || resolver.is_organization_set_to_heap()) {
-          resolver.table_mode_.table_organization_mode_ =
-              resolver.is_organization_set_to_heap() ? TOM_HEAP_ORGANIZED : TOM_INDEX_ORGANIZED;
-          resolver.table_mode_.pk_exists_ = resolver.get_primary_key_size() == 0
-              ? TOM_TABLE_WITHOUT_PK : TOM_TABLE_WITH_PK;
-          resolver.table_mode_.pk_mode_ = TPKM_TABLET_SEQ_PK;
-        }
-        auto &schema = statement.get_create_table_arg().schema_;
-        if (!schema.is_sys_table()) {
-          resolver.pctfree_ = 0;
-        }
-        OZ(resolver.set_default_micro_index_clustered_(schema));
-        OZ(resolver.resolve_table_options(input, false));
-        OZ(resolver.set_table_option_to_schema(schema));
-        OZ(resolver.check_max_row_data_length(schema));
-        if (OB_SUCC(ret)) {
-          schema.set_collation_type(resolver.collation_type_);
-          schema.set_charset_type(resolver.charset_type_);
-        }
-        break;
+    const ObDatabaseSchema *schema = nullptr;
+    EncodingFact fact{};
+    if (OB_FAIL(resolver.schema_checker_->get_database_schema(source_database_id, schema))) {
+    } else if (OB_ISNULL(schema)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else {
+      fact.found = true;
+      fact.charset = static_cast<uint16_t>(schema->get_charset_type());
+      fact.collation = static_cast<uint16_t>(schema->get_collation_type());
+    }
+    fact.code = ret;
+    return fact;
+  }
+
+  void apply_encoding(uint16_t charset, uint16_t collation)
+  {
+    resolver.charset_type_ = static_cast<ObCharsetType>(charset);
+    resolver.collation_type_ = static_cast<ObCollationType>(collation);
+  }
+
+  int options(rust::Slice<const peg::Node> input, uint16_t charset, uint16_t collation)
+  {
+    int ret = OB_SUCCESS;
+    resolver.reset();
+    apply_encoding(charset, collation);
+    if (resolver.get_primary_key_size() == 0 || resolver.is_organization_set_to_heap()) {
+      resolver.table_mode_.table_organization_mode_ =
+          resolver.is_organization_set_to_heap() ? TOM_HEAP_ORGANIZED : TOM_INDEX_ORGANIZED;
+      resolver.table_mode_.pk_exists_ = resolver.get_primary_key_size() == 0
+          ? TOM_TABLE_WITHOUT_PK : TOM_TABLE_WITH_PK;
+      resolver.table_mode_.pk_mode_ = TPKM_TABLET_SEQ_PK;
+    }
+    auto &schema = statement.get_create_table_arg().schema_;
+    if (!schema.is_sys_table()) {
+      resolver.pctfree_ = 0;
+    }
+    OZ(resolver.set_default_micro_index_clustered_(schema));
+    for (size_t i = 0; OB_SUCC(ret) && i < input.size(); ++i) {
+      const auto kind = input[i].kind();
+      if (kind != peg::NodeKind::TableCharset && kind != peg::NodeKind::Collation
+          && kind != peg::NodeKind::Organization) {
+        OZ(resolver.resolve_table_option(input[i], false));
       }
-      default:
-        ret = OB_ERR_UNEXPECTED;
-        break;
+    }
+    OZ(resolver.set_table_option_to_schema(schema));
+    OZ(resolver.check_max_row_data_length(schema));
+    if (OB_SUCC(ret)) {
+      schema.set_collation_type(resolver.collation_type_);
+      schema.set_charset_type(resolver.charset_type_);
     }
     return ret;
   }
 
-  int elements(rust::Slice<const peg::Node> input, TableElementPass pass)
+  int elements(rust::Slice<const peg::Node> input, TableElementPass pass, bool heap_organized,
+      uint16_t charset, uint16_t collation)
   {
+    apply_encoding(charset, collation);
+    resolver.table_organization_ = heap_organized ? ObDDLResolver::OB_HEAP_ORGANIZATION : ObDDLResolver::OB_INDEX_ORGANIZATION;
     ObCreateTableResolver::ResolveRule rule = ObCreateTableResolver::RESOLVE_ALL;
     switch (pass) {
       case TableElementPass::All: break;
       case TableElementPass::Columns: rule = ObCreateTableResolver::RESOLVE_COL_ONLY; break;
       case TableElementPass::Other: rule = ObCreateTableResolver::RESOLVE_NON_COL; break;
     }
-    return resolver.resolve_table_elements(input, indexes, foreign_keys, checks, rule);
+    return resolver.resolve_table_elements(input, indexes, rule);
   }
 
   int query(const peg::Node &node, bool specified_columns)
@@ -262,9 +281,9 @@ struct CreateTableCompileAdapter
     return resolver.resolve_table_elements_from_select(node, specified_columns);
   }
 
-  int part(const peg::Node *node)
+  int part(const BoundPartition &definition)
   {
-    return resolver.resolve_partition_option(node, statement.get_create_table_arg().schema_);
+    return resolver.resolve_partition_option(definition, statement.get_create_table_arg().schema_);
   }
 
   int complete(bool if_not_exists)
@@ -289,14 +308,54 @@ struct CreateTableCompileAdapter
     return ret;
   }
 
-  int relations(rust::Slice<const peg::Node> input, TableRelationPass pass)
+  DefinitionName new_check_name() const
   {
-    switch (pass) {
-      case TableRelationPass::Indexes: return resolver.resolve_index(input, indexes);
-      case TableRelationPass::ForeignKeys: return resolver.resolve_foreign_key(input, foreign_keys);
-      case TableRelationPass::Checks: return resolver.resolve_table_level_constraint_for_mysql(input, checks);
+    return generate_check_name(resolver.params_, sql_bytes(resolver.table_name_));
+  }
+
+  int apply_check(const peg::Node &expression, const ObString &name, bool generated, bool enforced)
+  {
+    return resolver.apply_check_constraint(expression, name, generated, enforced,
+        statement.get_create_table_arg().constraint_list_, nullptr);
+  }
+
+  CreationIndexWork begin_indexes()
+  {
+    resolver.vec_index_col_ids_.reset();
+    resolver.has_vec_index_ = false;
+    resolver.has_fts_index_ = false;
+    CreationIndexWork work{};
+    work.max_columns = OB_USER_MAX_ROWKEY_COLUMN_NUMBER;
+    work.positions.reserve(indexes.count());
+    for (int64_t i = 0; i < indexes.count(); ++i) {
+      work.positions.push_back(static_cast<size_t>(indexes.at(i)));
     }
-    return OB_ERR_UNEXPECTED;
+    return work;
+  }
+
+  int apply_index(const CreationIndex &index)
+  {
+    resolver.reset();
+    resolver.index_attributes_set_ = OB_DEFAULT_INDEX_ATTRIBUTES_SET;
+    return resolver.apply_index(index);
+  }
+
+  int finish_indexes(bool validate)
+  {
+    int ret = OB_SUCCESS;
+    if (validate && (resolver.has_fts_index_ || resolver.has_multivalue_index_ || resolver.has_vec_index_)) {
+      ret = resolver.check_building_domain_index_legal();
+    }
+    resolver.current_index_name_set_.reset();
+    return ret;
+  }
+
+  int apply_foreign_key(const BoundForeignKey &key)
+  {
+    ObCreateForeignKeyArg arg;
+    int ret = resolver.apply_foreign_key(key, arg, false);
+    OZ(statement.get_foreign_key_arg_list().push_back(arg));
+    return ret;
   }
 
   int retain_partitions()
@@ -320,16 +379,21 @@ int32_t initialize_creation_schema(CreateTableCompileAdapter &ctx, TableNameInpu
   return ctx.initialize(name);
 }
 
-int32_t bind_creation_options(CreateTableCompileAdapter &ctx, rust::Slice<const peg::Node> options,
-    TableOptionPass pass) noexcept
+EncodingFact read_creation_database_encoding(const CreateTableCompileAdapter &ctx) noexcept
 {
-  return ctx.options(options, pass);
+  return ctx.database_encoding();
+}
+
+int32_t bind_creation_options(CreateTableCompileAdapter &ctx, rust::Slice<const peg::Node> options,
+    uint16_t charset, uint16_t collation) noexcept
+{
+  return ctx.options(options, charset, collation);
 }
 
 int32_t bind_creation_elements(CreateTableCompileAdapter &ctx, rust::Slice<const peg::Node> elements,
-    TableElementPass pass) noexcept
+    TableElementPass pass, bool heap_organized, uint16_t charset, uint16_t collation) noexcept
 {
-  return ctx.elements(elements, pass);
+  return ctx.elements(elements, pass, heap_organized, charset, collation);
 }
 
 int32_t bind_creation_query(CreateTableCompileAdapter &ctx, const peg::Node &query, bool specified_columns) noexcept
@@ -337,9 +401,9 @@ int32_t bind_creation_query(CreateTableCompileAdapter &ctx, const peg::Node &que
   return ctx.query(query, specified_columns);
 }
 
-int32_t bind_creation_partition(CreateTableCompileAdapter &ctx, rust::Slice<const peg::Node> partition) noexcept
+int32_t apply_creation_partition(CreateTableCompileAdapter &ctx, const BoundPartition &partition) noexcept
 {
-  return ctx.part(partition.empty() ? nullptr : &partition[0]);
+  return ctx.part(partition);
 }
 
 int32_t complete_creation_schema(CreateTableCompileAdapter &ctx, bool if_not_exists) noexcept
@@ -347,10 +411,52 @@ int32_t complete_creation_schema(CreateTableCompileAdapter &ctx, bool if_not_exi
   return ctx.complete(if_not_exists);
 }
 
-int32_t bind_creation_relations(CreateTableCompileAdapter &ctx, rust::Slice<const peg::Node> elements,
-    TableRelationPass pass) noexcept
+CreationIndexWork begin_creation_indexes(CreateTableCompileAdapter &ctx) noexcept
 {
-  return ctx.relations(elements, pass);
+  return ctx.begin_indexes();
+}
+
+int32_t apply_creation_index(CreateTableCompileAdapter &ctx, const CreationIndex &index) noexcept
+{
+  return ctx.apply_index(index);
+}
+
+int32_t finish_creation_indexes(CreateTableCompileAdapter &ctx, bool validate) noexcept
+{
+  return ctx.finish_indexes(validate);
+}
+
+int32_t apply_creation_foreign_key(CreateTableCompileAdapter &ctx, const BoundForeignKey &key) noexcept
+{
+  return ctx.apply_foreign_key(key);
+}
+
+rust::Vec<ExistingCheckName> existing_creation_checks(const CreateTableCompileAdapter &ctx) noexcept
+{
+  const auto &constraints = ctx.statement.get_create_table_arg().constraint_list_;
+  rust::Vec<ExistingCheckName> names;
+  names.reserve(constraints.count());
+  for (int64_t i = 0; i < constraints.count(); ++i) {
+    ExistingCheckName entry{};
+    const auto text = sql_bytes(constraints.at(i).get_constraint_name_str());
+    entry.text.reserve(text.size());
+    for (const auto byte : text) {
+      entry.text.push_back(byte);
+    }
+    names.push_back(std::move(entry));
+  }
+  return names;
+}
+
+DefinitionName generate_creation_check_name(const CreateTableCompileAdapter &ctx) noexcept
+{
+  return ctx.new_check_name();
+}
+
+int32_t apply_creation_check(CreateTableCompileAdapter &ctx, const peg::Node &expression,
+    rust::Slice<const uint8_t> name, bool generated, bool enforced) noexcept
+{
+  return ctx.apply_check(expression, syntax_text(name), generated, enforced);
 }
 
 int32_t retain_creation_partitions(CreateTableCompileAdapter &ctx) noexcept
@@ -379,10 +485,25 @@ int ObCreateTableResolver::resolve(const peg::Node &node)
       statement->set_allocator(*allocator_);
       command::CreateTableCompileAdapter compiler(*this, *statement);
       auto request = command::bind_table_creation(node, compiler);
+      current_foreign_key_name_set_.reset();
       using Status = command::TableCreationStatus;
       switch (request->creation_status()) {
         case Status::Bound:
           statement->set_creation_request(std::move(request));
+          break;
+        case Status::InvalidPartition:
+          ret = OB_INVALID_ARGUMENT;
+          break;
+        case Status::InvalidIndexSource:
+          ret = OB_ERR_UNEXPECTED;
+          break;
+        case Status::TooManyIndexColumns:
+          ret = OB_ERR_TOO_MANY_ROWKEY_COLUMNS;
+          LOG_USER_ERROR(OB_ERR_TOO_MANY_ROWKEY_COLUMNS, OB_USER_MAX_ROWKEY_COLUMN_NUMBER);
+          break;
+        case Status::MultipleVectorColumns:
+          ret = OB_NOT_SUPPORTED;
+          LOG_USER_ERROR(OB_NOT_SUPPORTED, "multi vector index column is");
           break;
         case Status::CompilerError:
           ret = request->creation_compiler_code();
@@ -397,6 +518,33 @@ int ObCreateTableResolver::resolve(const peg::Node &node)
         case Status::ProtectedDatabase:
           ret = OB_OP_NOT_ALLOW;
           break;
+        case Status::UnknownCharset: {
+          ret = OB_ERR_UNKNOWN_CHARSET;
+          const ObString name(syntax_text(request->creation_diagnostic_name()));
+          LOG_USER_ERROR(OB_ERR_UNKNOWN_CHARSET, name.length(), name.ptr());
+          break;
+        }
+        case Status::UnknownCollation: {
+          ret = OB_ERR_UNKNOWN_COLLATION;
+          const ObString name(syntax_text(request->creation_diagnostic_name()));
+          LOG_USER_ERROR(OB_ERR_UNKNOWN_COLLATION, name.length(), name.ptr());
+          break;
+        }
+        case Status::CollationMismatch:
+          ret = OB_ERR_COLLATION_MISMATCH;
+          break;
+        case Status::EmptyCheckName:
+          ret = OB_ERR_ZERO_LENGTH_IDENTIFIER;
+          break;
+        case Status::LongCheckName:
+          ret = OB_ERR_TOO_LONG_IDENT;
+          break;
+        case Status::DuplicateCheckName: {
+          ret = OB_ERR_CONSTRAINT_NAME_DUPLICATE;
+          const ObString name(syntax_text(request->creation_diagnostic_name()));
+          LOG_USER_ERROR(OB_ERR_CONSTRAINT_NAME_DUPLICATE, name.length(), name.ptr());
+          break;
+        }
         case Status::MissingColumns:
           ret = OB_INVALID_ARGUMENT;
           break;
@@ -415,12 +563,12 @@ int ObCreateTableResolver::resolve(const peg::Node &node)
 // Check if the unique index and unique index are built on exactly the same (including order) columns or column families
 
 int ObCreateTableResolver::resolve_partition_option(
-    const peg::Node *node, ObTableSchema &table_schema)
+    const command::BoundPartition &definition, ObTableSchema &table_schema)
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(ObCreateTableResolverBase::resolve_partition_option(node, table_schema))) {
+  if (OB_FAIL(ObCreateTableResolverBase::resolve_partition_option(definition, table_schema))) {
   }
-  if (OB_SUCC(ret) && OB_NOT_NULL(node)) {
+  if (OB_SUCC(ret) && !definition.levels.empty()) {
     if (OB_FAIL(check_generated_partition_column(table_schema))) {
     } else if (OB_FAIL(table_schema.check_primary_key_cover_partition_column())) {
     }
@@ -556,8 +704,6 @@ int ObCreateTableResolver::get_resolve_stats_from_table_schema(
 
 int ObCreateTableResolver::resolve_table_elements(rust::Slice<const peg::Node> elements,
                                                   ObArray<int> &index_node_position_list,
-                                                  ObArray<int> &foreign_key_node_position_list,
-                                                  ObArray<int> &table_level_constraint_list,
                                                   const int resolve_rule) // Query table creation will call twice, first time only parse columns
                                                                           // Second parsing non-column
 {
@@ -571,6 +717,7 @@ int ObCreateTableResolver::resolve_table_elements(rust::Slice<const peg::Node> e
     const peg::Node *primary_node = NULL;
     const peg::Node *primary_node_in_heap_table = NULL;
     ObCreateTableStmt *create_table_stmt = static_cast<ObCreateTableStmt*>(stmt_);
+    int64_t foreign_key_count = 0;
     uint64_t autoinc_column_id = 0;
     int64_t first_timestamp_index = -1;
     int64_t row_data_length = 0;
@@ -736,8 +883,7 @@ int ObCreateTableResolver::resolve_table_elements(rust::Slice<const peg::Node> e
 
           if (OB_SUCC(ret)) {
             if (stat.is_unique_key_) {
-              //consider column with unique_key as a special index node,
-              //then resolve it in resolve_index_node()
+              // Include the column-level UNIQUE in the index binding pass.
               if (OB_FAIL(uk_or_heap_table_pk_add_to_index_list(index_node_position_list, i))) {
               }
             }
@@ -816,15 +962,11 @@ int ObCreateTableResolver::resolve_table_elements(rust::Slice<const peg::Node> e
         } else { /*do nothing*/ }
       } else if (peg::NodeKind::ForeignKey == element->kind()) {
         // FIXME: foreign key maximum quantity limit is the same as index quantity
-        if (OB_MAX_INDEX_PER_TABLE == foreign_key_node_position_list.count()) {
+        if (++foreign_key_count > OB_MAX_INDEX_PER_TABLE) {
           ret = OB_ERR_TOO_MANY_KEYS;
           LOG_USER_ERROR(OB_ERR_TOO_MANY_KEYS, OB_MAX_INDEX_PER_TABLE);
-        } else if (OB_FAIL(foreign_key_node_position_list.push_back(i))){
-        } else { /*do nothing*/ }
-      } else if (peg::NodeKind::CheckConstraint == element->kind()) {
-        if (OB_FAIL(table_level_constraint_list.push_back(i))) {
         }
-      } else {
+      } else if (peg::NodeKind::CheckConstraint != element->kind()) {
         // won't be here
         ret = OB_ERR_UNEXPECTED;
         SQL_RESV_LOG(WARN, "unexpected branch", K(ret));
@@ -1204,7 +1346,8 @@ int ObCreateTableResolver::get_table_schema_for_check(const ObTableSchema *&tabl
   return ret;
 }
 
-int ObCreateTableResolver::generate_index_arg(const bool process_heap_table_primary_key)
+int ObCreateTableResolver::generate_index_arg(const command::CreationIndex &index,
+                                              bool process_heap_table_primary_key)
 {
   int ret = OB_SUCCESS;
 
@@ -1215,73 +1358,73 @@ int ObCreateTableResolver::generate_index_arg(const bool process_heap_table_prim
   } else if (OB_FAIL(set_index_option_to_arg())) {
   } else if(OB_FAIL(set_storing_column())) {
   } else {
+    using Form = command::IndexForm;
+    using Status = command::GlobalIndexStatus;
     ObIndexType type = INDEX_TYPE_IS_NOT;
-    // Index scope defaults to local when it is not specified.
-    if (NOT_SPECIFIED == index_scope_) {
-      // MySQL default index mode is local.
-      global_ = false;
-    } else {
-      global_ = (GLOBAL_INDEX == index_scope_);
-    }
+    Form form = Form::Normal;
+    global_ = index.global;
     ObCreateTableStmt *create_table_stmt = static_cast<ObCreateTableStmt*>(stmt_);
     ObTableSchema &table_schema = create_table_stmt->get_create_table_arg().schema_;
-    if (OB_SUCC(ret)) {
-      if (UNIQUE_KEY == index_keyname_) {
-        if (process_heap_table_primary_key) {
-          type = INDEX_TYPE_HEAP_ORGANIZED_TABLE_PRIMARY;
-        } else if (global_) {
-          type = INDEX_TYPE_UNIQUE_GLOBAL;
-        } else {
-          type = INDEX_TYPE_UNIQUE_LOCAL;
-        }
-      } else if (NORMAL_KEY == index_keyname_) {
-        if (global_) {
-          type = INDEX_TYPE_NORMAL_GLOBAL;
-        } else {
-          type = INDEX_TYPE_NORMAL_LOCAL;
-        }
-      } else if (SPATIAL_KEY == index_keyname_) {
-        if (global_) {
-          type = INDEX_TYPE_SPATIAL_GLOBAL;
-        } else {
-          type = INDEX_TYPE_SPATIAL_LOCAL;
-        }
-      } else if (VEC_KEY == index_keyname_) {
-        if (global_) {
-          ret = OB_NOT_SUPPORTED;
-        }
-        if (OB_SUCC(ret)) {
-          type = INDEX_TYPE_VEC_DELTA_BUFFER_LOCAL; // Need to consider ivf, hnsw, spiv these three modes, where ivf index is divided into ivfflat, ivfsq8, ivfpq three categories
-        }
-      } else if (FTS_KEY == index_keyname_) {
-        if (global_) {
+    switch (index_keyname_) {
+      case UNIQUE_KEY:
+        form = Form::Unique;
+        type = process_heap_table_primary_key ? INDEX_TYPE_HEAP_ORGANIZED_TABLE_PRIMARY
+            : (global_ ? INDEX_TYPE_UNIQUE_GLOBAL : INDEX_TYPE_UNIQUE_LOCAL);
+        break;
+      case NORMAL_KEY:
+        type = global_ ? INDEX_TYPE_NORMAL_GLOBAL : INDEX_TYPE_NORMAL_LOCAL;
+        break;
+      case SPATIAL_KEY:
+        form = Form::Spatial;
+        type = global_ ? INDEX_TYPE_SPATIAL_GLOBAL : INDEX_TYPE_SPATIAL_LOCAL;
+        break;
+      case VEC_KEY:
+        form = Form::Vector;
+        type = INDEX_TYPE_VEC_DELTA_BUFFER_LOCAL;
+        break;
+      case FTS_KEY:
+        form = Form::Fulltext;
+        type = INDEX_TYPE_FTS_INDEX_LOCAL;
+        break;
+      case MULTI_KEY:
+        form = Form::Multivalue;
+        type = INDEX_TYPE_NORMAL_MULTIVALUE_LOCAL;
+        break;
+      case MULTI_UNIQUE_KEY:
+        form = Form::UniqueMultivalue;
+        type = INDEX_TYPE_UNIQUE_MULTIVALUE_LOCAL;
+        break;
+      default:
+        ret = OB_ERR_UNEXPECTED;
+        break;
+    }
+    if (OB_SUCC(ret) && global_) {
+      switch (command::validate_global_index(form, table_schema.is_partitioned_table())) {
+        case Status::Allowed:
+          break;
+        case Status::Fulltext:
           ret = OB_NOT_SUPPORTED;
           LOG_USER_ERROR(OB_NOT_SUPPORTED, "global fulltext index is");
-        } else {
-          // set type to fts_doc_rowkey first, append other fts arg later
-          type = INDEX_TYPE_FTS_INDEX_LOCAL;
-        }
-      } else if (MULTI_KEY == index_keyname_) {
-        if (global_) {
+          break;
+        case Status::SpatialOnPartitionedTable:
           ret = OB_NOT_SUPPORTED;
-        } else {
-          type = INDEX_TYPE_NORMAL_MULTIVALUE_LOCAL;
-        }
-      } else if (MULTI_UNIQUE_KEY == index_keyname_) {
-        if (global_) {
+          LOG_USER_ERROR(OB_NOT_SUPPORTED, "spatial global index");
+          break;
+        case Status::Multivalue:
+        case Status::Vector:
           ret = OB_NOT_SUPPORTED;
-        } else {
-          type = INDEX_TYPE_UNIQUE_MULTIVALUE_LOCAL;
-        }
+          break;
+        case Status::InvalidForm:
+          ret = OB_ERR_UNEXPECTED;
+          break;
       }
     }
-    if(OB_SUCC(ret)) {
+    if (OB_SUCC(ret)) {
       index_arg_.index_type_ = type;
-      //create table with index .the status of index is available
       index_arg_.index_option_.index_status_ = INDEX_STATUS_AVAILABLE;
       index_arg_.index_option_.index_attributes_set_ = index_attributes_set_;
       index_arg_.sql_mode_ = session_info_->get_sql_mode();
-      index_arg_.is_index_scope_specified_ = !(NOT_SPECIFIED == index_scope_);
+      index_arg_.is_index_scope_specified_ = index.scope_specified;
     }
     if (OB_FAIL(ret)) {
       // skip
@@ -1355,62 +1498,9 @@ int ObCreateTableResolver::set_storing_column()
   return ret;
 }
 
-int ObCreateTableResolver::resolve_table_level_constraint_for_mysql(
-    rust::Slice<const peg::Node> elements, ObArray<int>& constraint_position_list)
+int ObCreateTableResolver::apply_index(const command::CreationIndex &index)
 {
   int ret = OB_SUCCESS;
-  if (OB_ISNULL(stmt_)) {
-    ret = OB_NOT_INIT;
-  } else {
-    ObCreateTableStmt* create_table_stmt = static_cast<ObCreateTableStmt*>(stmt_);
-    ObSEArray<ObConstraint, 4>& csts = create_table_stmt->get_create_table_arg().constraint_list_;
-    for (int64_t i = 0; OB_SUCC(ret) && i < constraint_position_list.size(); ++i) {
-      if (OB_UNLIKELY(constraint_position_list.at(i) >= elements.size())) {
-        ret = OB_ERR_UNEXPECTED;
-        SQL_RESV_LOG(WARN, "invalid argument.", K(ret), K(constraint_position_list.at(i)));
-      } else if (OB_FAIL(resolve_check_constraint_node(elements[constraint_position_list.at(i)], csts))) {
-      } else { /*do nothing*/
-      }
-    }
-  }
-  return ret;
-}
-
-int ObCreateTableResolver::resolve_index(
-    rust::Slice<const peg::Node> elements,
-    ObArray<int> &index_node_position_list)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(stmt_)) {
-    ret = OB_NOT_INIT;
-  } else {
-    vec_index_col_ids_.reset();
-    has_vec_index_ = false;
-    has_fts_index_ = false;
-    for (int64_t i = 0; OB_SUCC(ret) && i < index_node_position_list.size(); ++i) {
-      reset();
-      index_attributes_set_ = OB_DEFAULT_INDEX_ATTRIBUTES_SET;
-      index_arg_.reset();
-      if (OB_UNLIKELY(index_node_position_list.at(i) >= elements.size())) {
-        ret = OB_ERR_UNEXPECTED;
-        SQL_RESV_LOG(WARN, "invalid argument.", K(ret), K(index_node_position_list.at(i)));
-      } else if (OB_FAIL(resolve_index_node(elements[index_node_position_list.at(i)]))) {
-      } else { /*do nothing*/ }
-    }
-    if (OB_SUCC(ret) && (has_fts_index_ || has_multivalue_index_ || has_vec_index_)) {
-      if (OB_FAIL(check_building_domain_index_legal())) {
-      }
-    }
-    current_index_name_set_.reset();
-  }
-
-  return ret;
-}
-
-int ObCreateTableResolver::resolve_index_node(const peg::Node &node)
-{
-  int ret = OB_SUCCESS;
-  bool is_index_part_specified = false;
   if (OB_ISNULL(stmt_) || OB_ISNULL(session_info_) || OB_ISNULL(schema_checker_)){
     ret = OB_NOT_INIT;
     SQL_RESV_LOG(WARN, "stmt or session_info or schema_checker is null.",
@@ -1424,49 +1514,42 @@ int ObCreateTableResolver::resolve_index_node(const peg::Node &node)
     ObTableSchema &tbl_schema = create_table_stmt->get_create_table_arg().schema_;
     int64_t vec_index_col_id = 0;
     bool process_heap_table_primary_key = false;
-    if (peg::NodeKind::Index == node.kind()) {
-      const auto definition = peg::index_definition(node);
-      const auto columns = definition.columns;
+    if (index.declared) {
+      const auto &columns = index.columns;
       int64_t index_data_length = 0;
-      index_keyname_ = index_keyname(definition.kind);
-      if (columns.size() > OB_USER_MAX_ROWKEY_COLUMN_NUMBER) {
-        ret = OB_ERR_TOO_MANY_ROWKEY_COLUMNS;
-        LOG_USER_ERROR(OB_ERR_TOO_MANY_ROWKEY_COLUMNS, OB_USER_MAX_ROWKEY_COLUMN_NUMBER);
+      INDEX_KEYNAME declared_kind = NORMAL_KEY;
+      switch (index.form) {
+        case command::IndexForm::Normal: declared_kind = NORMAL_KEY; break;
+        case command::IndexForm::Unique: declared_kind = UNIQUE_KEY; break;
+        case command::IndexForm::Spatial: declared_kind = SPATIAL_KEY; break;
+        case command::IndexForm::Fulltext: declared_kind = FTS_KEY; break;
+        case command::IndexForm::Vector: declared_kind = VEC_KEY; break;
+        default: ret = OB_ERR_UNEXPECTED; break;
       }
+      index_keyname_ = declared_kind;
       bool cnt_func_index_mysql = false;
       bool is_multi_value_index = false;
-      const bool is_vec_index = (index_keyname_ == INDEX_KEYNAME::VEC_KEY);
-      if (OB_FAIL(ret)) {
-      } else if (OB_ISNULL(session_info_)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (is_vec_index && columns.size() >= 2) {
-        ret = OB_NOT_SUPPORTED;
-        LOG_USER_ERROR(OB_NOT_SUPPORTED, "multi vector index column is");
-      }
+      const bool is_vec_index = declared_kind == VEC_KEY;
       for (int32_t i = 0; OB_SUCC(ret) && i < columns.size(); ++i) {
         const auto &index_column = columns[i];
-        const auto &expression = peg::index_column_expression(index_column);
+        const auto &expression = index_column.expression;
         ObString &column_name = sort_item.column_name_;
-        sort_item.is_func_index_ = expression.kind() != peg::NodeKind::Ident;
+        sort_item.is_func_index_ = index_column.functional;
         cnt_func_index_mysql |= sort_item.is_func_index_;
-        const auto expression_text = expression.text();
         const ObString spelling = sort_item.is_func_index_
             ? params_.syntax_->source(expression)
-            : syntax_text(expression_text);
+            : syntax_text(index_column.name);
         if (OB_FAIL(ob_write_string(*allocator_, spelling, column_name))) {
         } else if (OB_FAIL(ObMulValueIndexBuilderUtil::adjust_index_type(column_name,
                              is_multi_value_index, reinterpret_cast<int *>(&index_keyname_)))) {
-        } else if (is_multi_value_index && peg::index_column_has_direction(index_column)) {
+        } else if (is_multi_value_index && index_column.explicit_direction) {
           ret = OB_NOT_SUPPORTED;
           LOG_USER_ERROR(OB_NOT_SUPPORTED, "ASC/DESC for multivalue index is");
-        } else if (peg::index_column_has_prefix(index_column)) {
-          sort_item.prefix_len_ = static_cast<int32_t>(peg::index_column_prefix(index_column));
-          if (sort_item.prefix_len_ == 0) {
-            ret = OB_KEY_PART_0;
-            LOG_USER_ERROR(OB_KEY_PART_0, column_name.length(), column_name.ptr());
-          }
+        } else if (index_column.zero_prefix) {
+          ret = OB_KEY_PART_0;
+          LOG_USER_ERROR(OB_KEY_PART_0, column_name.length(), column_name.ptr());
         } else {
-          sort_item.prefix_len_ = 0;
+          sort_item.prefix_len_ = index_column.prefix;
         }
         if (OB_SUCC(ret)) {
           if (sort_item.is_func_index_) {
@@ -1513,9 +1596,9 @@ int ObCreateTableResolver::resolve_index_node(const peg::Node &node)
                                                                     ObResolverUtils::CHECK_FOR_FUNCTION_INDEX))) {
             } else if (!expr->is_column_ref_expr()) {
               //real index expr, so generate hidden generated column in data table schema
-              if (ob_is_geometry(expr->get_data_type()) || static_cast<int64_t>(INDEX_KEYNAME::SPATIAL_KEY) == index_keyname(definition.kind)) {
+              if (ob_is_geometry(expr->get_data_type()) || static_cast<int64_t>(INDEX_KEYNAME::SPATIAL_KEY) == declared_kind) {
                 ret = OB_ERR_SPATIAL_FUNCTIONAL_INDEX;
-              } else if (ob_is_collection_sql_type(expr->get_data_type()) || static_cast<int64_t>(INDEX_KEYNAME::VEC_KEY) == index_keyname(definition.kind)) {
+              } else if (ob_is_collection_sql_type(expr->get_data_type()) || static_cast<int64_t>(INDEX_KEYNAME::VEC_KEY) == declared_kind) {
                 ret = OB_ERR_FUNCTIONAL_INDEX_ON_FIELD;
               } else if (OB_FAIL(ObIndexBuilderUtil::generate_ordinary_generated_column(*expr,
                                                                                  *session_info_,
@@ -1554,10 +1637,10 @@ int ObCreateTableResolver::resolve_index_node(const peg::Node &node)
               ret = OB_WRONG_SUB_KEY;
               SQL_RESV_LOG(WARN, "prefix length is longer than column length", K(sort_item), K(column_schema->get_data_length()), K(ret));
             } else if (ob_is_collection_sql_type(column_schema->get_data_type())
-                && static_cast<int64_t>(INDEX_KEYNAME::VEC_KEY) != index_keyname(definition.kind)) {
+                && static_cast<int64_t>(INDEX_KEYNAME::VEC_KEY) != declared_kind) {
               ret = OB_NOT_SUPPORTED;
               LOG_USER_ERROR(OB_NOT_SUPPORTED, "vector column index but not vector index is");
-            } else if (column_schema->is_key_forbid_lob() && static_cast<int64_t>(INDEX_KEYNAME::FTS_KEY) != index_keyname(definition.kind) && static_cast<int64_t>(INDEX_KEYNAME::VEC_KEY) != index_keyname(definition.kind)) {
+            } else if (column_schema->is_key_forbid_lob() && static_cast<int64_t>(INDEX_KEYNAME::FTS_KEY) != declared_kind && static_cast<int64_t>(INDEX_KEYNAME::VEC_KEY) != declared_kind) {
               if (column_schema->is_hidden()) {
                 //functional index in mysql mode
                 ret = OB_ERR_FUNCTIONAL_INDEX_ON_LOB;
@@ -1566,13 +1649,13 @@ int ObCreateTableResolver::resolve_index_node(const peg::Node &node)
                 LOG_USER_ERROR(OB_ERR_WRONG_KEY_COLUMN, column_name.length(), column_name.ptr());
               }
             } else if (OB_FAIL(resolve_spatial_index_constraint(*column_schema,
-                columns.size(), index_keyname(definition.kind), false/*false*/,
-                peg::index_column_has_direction(index_column)))) {
+                columns.size(), declared_kind, false/*false*/,
+                index_column.explicit_direction))) {
             } else if (OB_FAIL(resolve_vec_index_constraint(*column_schema,
-                                                            index_keyname(definition.kind),
-                                                            definition.options))) {
+                                                            declared_kind,
+                                                            index.options))) {
             } else if (OB_FAIL(resolve_fts_index_constraint(*column_schema,
-                                                            index_keyname(definition.kind)))) {
+                                                            declared_kind))) {
             } else if (OB_FAIL(resolve_multivalue_index_constraint(*column_schema, index_keyname_))) {
             }
 
@@ -1585,8 +1668,8 @@ int ObCreateTableResolver::resolve_index_node(const peg::Node &node)
 
               if (OB_SUCC(ret)) {
                 if ((index_data_length += length) > OB_MAX_USER_ROW_KEY_LENGTH
-                    && static_cast<int64_t>(INDEX_KEYNAME::FTS_KEY) != index_keyname(definition.kind)
-                    && static_cast<int64_t>(INDEX_KEYNAME::VEC_KEY) != index_keyname(definition.kind)) {
+                    && static_cast<int64_t>(INDEX_KEYNAME::FTS_KEY) != declared_kind
+                    && static_cast<int64_t>(INDEX_KEYNAME::VEC_KEY) != declared_kind) {
                   // text or varchar column is bigger than 16k will be blocked
                   ret = OB_ERR_TOO_LONG_KEY_LENGTH;
                   LOG_USER_ERROR(OB_ERR_TOO_LONG_KEY_LENGTH, OB_MAX_USER_ROW_KEY_LENGTH);
@@ -1623,7 +1706,7 @@ int ObCreateTableResolver::resolve_index_node(const peg::Node &node)
           }
         }
         if (OB_SUCC(ret)) {
-          index_arg_.index_using_type_ = definition.method == peg::IndexMethod::Hash
+          index_arg_.index_using_type_ = index.hash_method
               ? USING_HASH : USING_BTREE;
         }
       }
@@ -1631,91 +1714,29 @@ int ObCreateTableResolver::resolve_index_node(const peg::Node &node)
       if (OB_SUCC(ret) && cnt_func_index_mysql) {
         first_column_name = ObString::make_string("functional_index");
       }
-    } else if (is_organization_set_to_heap() && peg::NodeKind::PrimaryKey == node.kind()) {
-      if (OB_FAIL(resolve_single_column_primary_key_node(peg::primary_key_columns(node), tbl_schema, process_heap_table_primary_key, first_column_name))) {
-      }
     } else {
-      index_keyname_ = UNIQUE_KEY;
-      const auto definition = peg::column_definition(node);
-      const auto names = peg::name_parts(definition.name);
-      const auto &name = names[names.size() - 1];
-      ObString &column_name = sort_item.column_name_;
-      const auto name_text = name.text();
-      if (OB_FAIL(ob_write_string(*allocator_, syntax_text(name_text), column_name))) {
-        return ret;
-      }
-      if (NULL == (column_schema = tbl_schema.get_column_schema(column_name))) {
-        ret = OB_ERR_BAD_FIELD_ERROR;
-        LOG_USER_ERROR(OB_ERR_BAD_FIELD_ERROR, column_name.length(), column_name.ptr(),
-            table_name_.length(), table_name_.ptr());
-      } else if (ob_is_string_tc(column_schema->get_data_type()) && !column_schema->is_string_lob()) {
-        int64_t length = 0;
-        if (OB_FAIL(column_schema->get_byte_length(length, false))) {
-        } else if (length > OB_MAX_USER_ROW_KEY_LENGTH) {
-          ret = OB_ERR_TOO_LONG_KEY_LENGTH;
-          LOG_USER_ERROR(OB_ERR_TOO_LONG_KEY_LENGTH, OB_MAX_USER_ROW_KEY_LENGTH);
-        } else if (length <= 0) {
-          ret = OB_ERR_WRONG_KEY_COLUMN;
-          LOG_USER_ERROR(OB_ERR_WRONG_KEY_COLUMN, column_name.length(), column_name.ptr());
-        } else {
-          // do nothing
+      process_heap_table_primary_key = index.table_primary;
+      if (is_organization_set_to_heap() && index.column_primary) {
+        const auto &args = create_table_stmt->get_index_arg_list();
+        bool has_primary = false;
+        for (int64_t i = 0; i < args.count(); ++i) {
+          has_primary |= INDEX_TYPE_HEAP_ORGANIZED_TABLE_PRIMARY == args.at(i).index_type_;
         }
+        process_heap_table_primary_key = !has_primary;
       }
-      if (OB_SUCC(ret) && is_organization_set_to_heap()) {
-        const auto attributes = definition.attributes;
-        bool has_pk = false;
-        HEAP_VAR(ObCreateIndexStmt, create_index_stmt) {
-          ObSArray<obcall::ObCreateIndexArg> &index_arg_list = create_table_stmt->get_index_arg_list();
-          for (int64_t i = 0; OB_SUCC(ret) && i < index_arg_list.size(); ++i) {
-            ObCreateIndexArg &create_index_arg = index_arg_list.at(i);
-            has_pk |= INDEX_TYPE_HEAP_ORGANIZED_TABLE_PRIMARY == create_index_arg.index_type_;
-          }
-        }
-        if (OB_FAIL(ret)) {
-        } else if (!has_pk) {
-          for (int64_t i = 0; OB_SUCC(ret) && i < attributes.size(); ++i) {
-            const auto &attribute = attributes[i];
-            if (peg::NodeKind::ColumnPrimaryKey == attribute.kind()) {
-              process_heap_table_primary_key = true;
-            }
-          }
-        }
-      }
-      if (OB_SUCC(ret)) {
-          first_column_name = sort_item.column_name_;
-          sort_item.order_type_ = common::ObOrderType::ASC;
-          if (OB_FAIL(add_sort_column(sort_item))) {
-          }
-      }
+      OZ(apply_implicit_index_columns(index.implicit_columns, tbl_schema, first_column_name));
     }
 
     if (OB_SUCC(ret)) {
       has_index_using_type_ = false;
-      if (OB_FAIL(resolve_index_name(
-          peg::NodeKind::Index == node.kind() && peg::index_definition(node).has_name
-              ? &peg::index_definition_name(node) : nullptr,
-          first_column_name))) {
-      } else if (peg::NodeKind::Index == node.kind() && OB_FAIL(resolve_table_options(peg::index_definition(node).options, true))) {
+      const ObString user_name = syntax_text(index.name);
+      if (OB_FAIL(resolve_index_name(index.has_name ? &user_name : nullptr, first_column_name))) {
+      } else if (index.declared && OB_FAIL(resolve_table_options(index.options, true, false))) {
         SQL_RESV_LOG(WARN, "resolve index options failed", K(ret));
-      }
-      if (OB_SUCC(ret)) {
-        if (peg::NodeKind::Index == node.kind() && peg::index_definition(node).has_partition) {
-          if (LOCAL_INDEX == index_scope_) {
-            ret = OB_NOT_SUPPORTED;
-            LOG_USER_ERROR(OB_NOT_SUPPORTED, "specify partition option of local index");
-          } else if (NOT_SPECIFIED == index_scope_) {
-            index_scope_ = GLOBAL_INDEX;
-          }
-          is_index_part_specified = true;
-        }
-      }
-
-      if (OB_FAIL(ret)) {
-      } else if (OB_FAIL(generate_index_arg(process_heap_table_primary_key))) {
-      } else if (tbl_schema.is_partitioned_table()
-          && INDEX_TYPE_SPATIAL_GLOBAL == index_arg_.index_type_) {
+      } else if (index.local_with_partition) {
         ret = OB_NOT_SUPPORTED;
-        LOG_USER_ERROR(OB_NOT_SUPPORTED, "spatial global index");
+        LOG_USER_ERROR(OB_NOT_SUPPORTED, "specify partition option of local index");
+      } else if (OB_FAIL(generate_index_arg(index, process_heap_table_primary_key))) {
       } else {
         if (has_index_using_type_) {
           index_arg_.index_using_type_ = index_using_type_;
@@ -1729,8 +1750,8 @@ int ObCreateTableResolver::resolve_index_node(const peg::Node &node)
         ObSArray<obcall::ObCreateIndexArg> &index_arg_list = create_table_stmt->get_index_arg_list();
         index_arg_.index_key_ = static_cast<int64_t>(index_keyname_);
         if (OB_FAIL(create_index_arg.assign(index_arg_))) {
-        } else if (is_index_part_specified) {
-          if (OB_FAIL(resolve_index_partition_node(peg::index_definition_partition(node), &create_index_stmt))) {
+        } else if (!index.partition.empty()) {
+          if (OB_FAIL(resolve_index_partition_node(index.partition[0], &create_index_stmt))) {
           } else {
             resolve_result.get_part_fun_exprs() = create_index_stmt.get_part_fun_exprs();
             resolve_result.get_part_values_exprs() = create_index_stmt.get_part_values_exprs();
@@ -1797,19 +1818,17 @@ int ObCreateTableResolver::resolve_index_node(const peg::Node &node)
 }
 
 int ObCreateTableResolver::resolve_index_name(
-    const peg::Node *node,
+    const ObString *name,
     const ObString &first_column_name)
 {
   int ret =OB_SUCCESS;
   name_generated_type_ = GENERATED_TYPE_USER;
-  if (NULL == node) {
+  if (nullptr == name) {
     if (OB_FAIL(generate_index_name(index_name_, current_index_name_set_, first_column_name))) {
     } else {
       name_generated_type_ = GENERATED_TYPE_SYSTEM;
     }
-  } else if (const auto node_text = node->text();
-             OB_FAIL(ob_write_string(*allocator_,
-      syntax_text(node_text), index_name_))) {
+  } else if (OB_FAIL(ob_write_string(*allocator_, *name, index_name_))) {
   } else {
     //check duplicate for index_name
     ObIndexNameHashWrapper index_key(index_name_);
@@ -1838,42 +1857,6 @@ int ObCreateTableResolver::resolve_index_name(
       ret = OB_ERR_UNEXPECTED;
     } else if (OB_FAIL(session_info_->get_collation_connection(cs_type))) {
     } else if (OB_FAIL(ObSQLUtils::check_index_name(cs_type, index_name_))) {
-    }
-  }
-
-  return ret;
-}
-
-int ObCreateTableResolver::resolve_table_charset_info(rust::Slice<const peg::Node> options) {
-  int ret = OB_SUCCESS;
-  for (const auto &option : options) {
-    if (OB_FAIL(ret)) {
-      break;
-    } else if ((option.kind() == peg::NodeKind::TableCharset || option.kind() == peg::NodeKind::Collation)
-               && OB_FAIL(resolve_table_option(option, false))) {
-    }
-  }
-
-  if (OB_SUCC(ret)) {
-    if (CHARSET_INVALID == charset_type_ && CS_TYPE_INVALID == collation_type_) {
-      // The database character set and collation affect these aspects of server operation:
-      //
-      // For CREATE TABLE statements, the database character set and collation are used as default
-      // values for table definitions if the table character set and collation are not specified.
-      // To override this, provide explicit CHARACTER SET and COLLATE table options.
-      
-      ObString database_name;
-      uint64_t database_id = OB_INVALID_ID;
-      const ObDatabaseSchema *database_schema = NULL;
-      if (OB_FAIL(schema_checker_->get_database_id(database_name_, database_id)))  {
-      } else if (OB_FAIL(schema_checker_->get_database_schema( database_id, database_schema))) {
-      } else if (OB_ISNULL(database_schema)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        charset_type_ = database_schema->get_charset_type();
-        collation_type_ = database_schema->get_collation_type();
-      }
-    } else if (OB_FAIL(ObCharset::check_and_fill_info(charset_type_, collation_type_))) {
     }
   }
 
@@ -2042,19 +2025,17 @@ int ObCreateTableResolver::resolve_primary_key_node_in_heap_table(const peg::Nod
   return ret;
 }
 
-int ObCreateTableResolver::resolve_single_column_primary_key_node(rust::Slice<const peg::Node> columns, ObTableSchema &tbl_schema,
-                                                                  bool &process_heap_table_primary_key, ObString &first_column_name)
+int ObCreateTableResolver::apply_implicit_index_columns(
+    const rust::Vec<command::CreationIndexName> &columns, ObTableSchema &tbl_schema,
+    ObString &first_column_name)
 {
   int ret = OB_SUCCESS;
-  process_heap_table_primary_key = true;
   index_keyname_ = UNIQUE_KEY;
   ObColumnSchemaV2 *column_schema = nullptr;
   for (size_t i = 0; OB_SUCC(ret) && i < columns.size(); ++i) {
     ObColumnSortItem sort_item;
     ObString &column_name = sort_item.column_name_;
-    const auto column_text = columns[i].text();
-    if (OB_FAIL(ob_write_string(*allocator_,
-        syntax_text(column_text), column_name))) {
+    if (OB_FAIL(ob_write_string(*allocator_, syntax_text(columns[i].text), column_name))) {
       break;
     }
     if (NULL == (column_schema = tbl_schema.get_column_schema(column_name))) {

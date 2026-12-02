@@ -1878,17 +1878,6 @@ pub(crate) mod ffi {
         List,
         Default,
     }
-    enum ReferenceEvent {
-        Update,
-        Delete,
-    }
-    enum ReferenceAction {
-        Restrict,
-        Cascade,
-        SetNull,
-        NoAction,
-        SetDefault,
-    }
     enum TableOrganization {
         Index,
         Heap,
@@ -1939,15 +1928,6 @@ pub(crate) mod ffi {
         has_partition: bool,
         if_not_exists: bool,
     }
-    struct PartitionDefinition<'a> {
-        kind: PartitionKind,
-        expression: &'a Node,
-        elements: &'a [Node],
-        has_count: bool,
-        count: u64,
-        has_subpartition: bool,
-        is_template: bool,
-    }
     struct PartitionElement<'a> {
         name: &'a Node,
         engine: &'a [Node],
@@ -1958,18 +1938,6 @@ pub(crate) mod ffi {
     struct AlterSubpartitionAddition<'a> {
         parent: &'a Node,
         elements: &'a [Node],
-    }
-    struct ForeignKeyDefinition<'a> {
-        columns: &'a [Node],
-        parent: &'a Node,
-        parent_columns: &'a [Node],
-        actions: &'a [Node],
-        has_name: bool,
-        has_index_name: bool,
-    }
-    struct ReferentialAction {
-        event: ReferenceEvent,
-        action: ReferenceAction,
     }
     enum ShowFilter {
         None,
@@ -2138,16 +2106,7 @@ pub(crate) mod ffi {
         fn index_column_prefix(node: &Node) -> u64;
         fn primary_key_columns(node: &Node) -> &[Node];
         fn primary_key_method(node: &Node) -> IndexMethod;
-        unsafe fn partition_definition<'a>(node: &'a Node) -> PartitionDefinition<'a>;
-        fn partition_subpartition(node: &Node) -> &Node;
         unsafe fn partition_element<'a>(node: &'a Node) -> PartitionElement<'a>;
-        fn check_constraint_has_name(node: &Node) -> bool;
-        fn check_constraint_name(node: &Node) -> &Node;
-        fn check_constraint_expression(node: &Node) -> &Node;
-        fn check_constraint_enforced(node: &Node) -> bool;
-        unsafe fn foreign_key_definition<'a>(node: &'a Node) -> ForeignKeyDefinition<'a>;
-        fn foreign_key_name(node: &Node) -> &Node;
-        fn referential_action(node: &Node) -> ReferentialAction;
         unsafe fn json_storage_definition<'a>(node: &'a Node) -> JsonStorageDefinition<'a>;
         fn table_option_value(node: &Node) -> &Node;
         fn table_option_text(node: &Node) -> &[u8];
@@ -2156,7 +2115,6 @@ pub(crate) mod ffi {
         fn table_option_names(node: &Node) -> &[Node];
         fn table_option_properties(node: &Node) -> &[Node];
         fn table_option_charset(node: &Node) -> &Node;
-        fn table_option_organization(node: &Node) -> TableOrganization;
         fn table_option_row_format(node: &Node) -> TableRowFormat;
         fn index_option_global(node: &Node) -> bool;
         fn database_name(node: &Node) -> &Node;
@@ -2723,21 +2681,18 @@ use crate::ddl::{
     alter_constraint_enforced, alter_partition_additions, alter_subpartition_addition,
     alter_partition_definition, alter_partition_exchange_name, alter_partition_exchange_table,
     alter_partition_names, alter_table_actions, alter_table_relation, alter_table_renamed_relation,
-    check_constraint_enforced, check_constraint_expression, check_constraint_has_name,
-    check_constraint_name, column_attribute_expression, column_attribute_text, column_definition,
+    column_attribute_expression, column_attribute_text, column_definition,
     column_generation_expression, column_position_name, column_skip_index, column_srid,
     database_name,
-    foreign_key_definition,
-    foreign_key_name,
     index_column_expression, index_column_has_prefix, index_column_prefix, index_definition,
     index_definition_name, index_definition_partition, index_definition_table, index_option_global,
-    partition_definition, partition_element, partition_subpartition, primary_key_columns,
-    primary_key_method, referential_action,
+    partition_element, primary_key_columns,
+    primary_key_method,
     table_definition, table_definition_partition,
     table_definition_query,
     table_option_charset, table_option_engine_name, table_option_names,
     table_option_number, json_storage_definition, table_option_value,
-    table_option_organization, table_option_properties, table_option_row_format, table_option_text,
+    table_option_properties, table_option_row_format, table_option_text,
 
 };
 

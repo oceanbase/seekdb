@@ -34,7 +34,7 @@ use crate::database::{
     ForkSubmission, RecycleDatabaseService,
 };
 use crate::database_definition::{
-    DatabaseEncoding, DefinitionCatalog, DefinitionError, DefinitionService, EncodingKind,
+    DatabaseEncoding, DefinitionCatalog, DefinitionError, DefinitionService, EncodingKind, EncodingLookupResult,
     EncodingOption,
 };
 use crate::ddl_wait::{
@@ -47,7 +47,7 @@ use crate::index_build::{
 };
 use crate::index_definition::{
     self, CreateIndexCommand, IndexDefinitionError, IndexDefinitionService, IndexFlavor,
-    IndexLayout, IndexOptions, IndexPlacement, IndexTable,
+    GlobalIndexError, IndexLayout, IndexTable, TableIndex, TableIndexError, TableIndexPlacement,
 };
 use crate::index_drop::{self, DropIndex, DropIndexCatalog, DropIndexFacts};
 use crate::object_privileges::{
@@ -101,9 +101,11 @@ use crate::table_copy::{
     self, LikeOptions, TableCopy, TableCopyCatalog, TableCopyFacts, TableCopyService, TableName,
     Tables,
 };
+use crate::foreign_key::{Action as ReferenceAction, ActionError, ForeignKeyDeclaration};
+use crate::partition_definition::{CountError, PartitionDefinition, PartitionLevel, SubpartitionLayout};
 use crate::table_creation::{
     ColumnPass, CreateTableService, CreationError, DefinitionTarget, InsertMode, PublishError,
-    PublishedTable, RelatedDefinition, StagingIdentity, TableCreation, TableCreationBindError,
+    PublishedTable, StagingIdentity, TableCreation, TableCreationBindError,
     TableDefinitionCompiler,
 };
 use crate::table_mutation::{
@@ -142,6 +144,54 @@ use std::time::Duration;
 
 #[cxx::bridge(namespace = "oceanbase::sql::command")]
 mod ffi {
+    struct ConstraintName<'a> {
+        text: &'a [u8],
+    }
+    struct ExistingCheckName {
+        text: Vec<u8>,
+    }
+    enum ForeignKeyStatus {
+        Bound,
+        InvalidSyntax,
+        InvalidOptions,
+        SetDefault,
+    }
+    enum ForeignKeyAction {
+        Restrict,
+        Cascade,
+        SetNull,
+        NoAction,
+    }
+    struct ForeignKeyColumn<'a> {
+        text: &'a [u8],
+    }
+    struct BoundForeignKey<'a> {
+        status: ForeignKeyStatus,
+        parent: TableNameInput<'a>,
+        has_name: bool,
+        name: &'a [u8],
+        columns: Vec<ForeignKeyColumn<'a>>,
+        parent_columns: Vec<ForeignKeyColumn<'a>>,
+        on_update: ForeignKeyAction,
+        on_delete: ForeignKeyAction,
+    }
+    enum CheckBindStatus {
+        Bound,
+        InvalidSyntax,
+        NameService,
+        EmptyName,
+        LongName,
+        DuplicateName,
+    }
+    struct BoundCheck<'a> {
+        status: CheckBindStatus,
+        code: i32,
+        name: Vec<u8>,
+        generated: bool,
+        enforced: bool,
+        expression: &'a Node,
+    }
+
     enum ColumnNameStatus {
         Bound,
         WrongDatabase,
@@ -154,15 +204,74 @@ mod ffi {
         status: ColumnNameStatus,
         text: &'a [u8],
     }
-    enum DecimalColumnKind {
+    enum ColumnTypeKind {
         Other,
-        Signed,
-        Unsigned,
+        Integer,
+        Float,
+        Double,
+        Decimal,
+        UnsignedDecimal,
         DecimalInt,
+        Date,
+        DateTime,
+        MySqlDate,
+        MySqlDateTime,
+        Time,
+        Timestamp,
+        Year,
+        Bit,
+        Char,
+        Varchar,
+        TinyText,
+        Text,
+        MediumText,
+        LongText,
+        Enum,
+        Set,
+        CharacterLengthTooLarge,
         InvalidParameter,
+        DisplayWidthTooLarge,
+        InvalidFloatingPrecision,
         PrecisionTooLarge,
         ScaleTooLarge,
         ScaleExceedsPrecision,
+    }
+    struct ColumnTypeOptions {
+        enable_decimal_int: bool,
+        convert_real_to_decimal: bool,
+        mysql_compatible_dates: bool,
+        for_pl: bool,
+    }
+    enum IntegerColumnSize {
+        Tiny,
+        Small,
+        Medium,
+        Regular,
+        Big,
+    }
+    struct CharacterTypeInput<'a> {
+        present: bool,
+        set_length: bool,
+        length: i32,
+        has_charset: bool,
+        charset: &'a [u8],
+        has_collation: bool,
+        collation: &'a [u8],
+        binary_encoding: bool,
+        binary_collation: bool,
+        string_lob: bool,
+        length_error_limit: i32,
+    }
+    struct BoundColumnType<'a> {
+        kind: ColumnTypeKind,
+        integer_size: IntegerColumnSize,
+        is_unsigned: bool,
+        precision: i16,
+        scale: i16,
+        limit: i64,
+        zerofill: bool,
+        parameter: &'a [u8],
+        character: CharacterTypeInput<'a>,
     }
     enum ColumnNullability {
         Pending,
@@ -174,11 +283,9 @@ mod ffi {
     struct BoundColumnDeclaration<'a> {
         name: BoundColumnName<'a>,
         nullability: ColumnNullability,
-        kind: DecimalColumnKind,
-        precision: u64,
-        scale: u64,
-        zerofill: bool,
-        parameter: Vec<u8>,
+        ty: BoundColumnType<'a>,
+        has_collation_override: bool,
+        collation_override: &'a [u8],
     }
 
     enum TaskWaitMode {
@@ -431,10 +538,13 @@ mod ffi {
         UniqueMultivalue,
     }
 
-    enum IndexScope {
-        Default,
-        Local,
-        Global,
+    enum GlobalIndexStatus {
+        Allowed,
+        Fulltext,
+        Multivalue,
+        Vector,
+        SpatialOnPartitionedTable,
+        InvalidForm,
     }
 
     struct IndexTableResult {
@@ -461,7 +571,6 @@ mod ffi {
     struct IndexOptionsResult {
         code: i32,
         form: IndexForm,
-        scope: IndexScope,
     }
 
     struct IndexBuildLayout {
@@ -591,22 +700,10 @@ mod ffi {
         index_results: usize,
     }
 
-    enum TableOptionPass {
-        Charset,
-        Organization,
-        Options,
-    }
-
     enum TableElementPass {
         All,
         Columns,
         Other,
-    }
-
-    enum TableRelationPass {
-        Indexes,
-        ForeignKeys,
-        Checks,
     }
 
     struct CreationTargetFact {
@@ -739,6 +836,79 @@ mod ffi {
         mock_parent: bool,
     }
 
+    struct CreationIndexWork {
+        positions: Vec<usize>,
+        max_columns: usize,
+    }
+
+    struct CreationIndexColumn<'a> {
+        expression: &'a Node,
+        name: &'a [u8],
+        functional: bool,
+        prefix: i32,
+        zero_prefix: bool,
+        explicit_direction: bool,
+    }
+
+    struct CreationIndexName<'a> {
+        text: &'a [u8],
+    }
+
+    struct CreationIndex<'a> {
+        declared: bool,
+        columns: Vec<CreationIndexColumn<'a>>,
+        implicit_columns: Vec<CreationIndexName<'a>>,
+        table_primary: bool,
+        column_primary: bool,
+        form: IndexForm,
+        global: bool,
+        scope_specified: bool,
+        local_with_partition: bool,
+        hash_method: bool,
+        has_name: bool,
+        name: &'a [u8],
+        options: &'a [Node],
+        partition: &'a [Node],
+    }
+
+    enum PartitionFamily {
+        Hash,
+        Key,
+        Range,
+        RangeColumns,
+        List,
+        ListColumns,
+    }
+    enum PartitionCountStatus {
+        Valid,
+        MissingElements,
+        Mismatch,
+        Zero,
+        Limit,
+    }
+    enum PartitionTemplate {
+        None,
+        Explicit,
+        Inferred,
+        Individual,
+    }
+    struct BoundPartitionLevel<'a> {
+        family: PartitionFamily,
+        expression: &'a Node,
+        elements: &'a [Node],
+        span_start: usize,
+        span_end: usize,
+        count_status: PartitionCountStatus,
+        count: i64,
+        individual_hash_count: i64,
+        implicit_key: bool,
+    }
+    struct BoundPartition<'a> {
+        levels: Vec<BoundPartitionLevel<'a>>,
+        subpartition_mode: PartitionTemplate,
+        max_count: i64,
+    }
+
     enum TableCreationStatus {
         Bound,
         NotCreateTable,
@@ -746,7 +916,17 @@ mod ffi {
         Temporary,
         CompilerError,
         MissingColumns,
+        InvalidPartition,
         ProtectedDatabase,
+        UnknownCharset,
+        UnknownCollation,
+        CollationMismatch,
+        EmptyCheckName,
+        LongCheckName,
+        DuplicateCheckName,
+        InvalidIndexSource,
+        TooManyIndexColumns,
+        MultipleVectorColumns,
     }
 
     enum CreationInsertMode {
@@ -1454,6 +1634,13 @@ mod ffi {
         text: &'a [u8],
     }
 
+    struct EncodingNameFact {
+        found: bool,
+        supported: bool,
+        charset: u16,
+        collation: u16,
+    }
+
     struct EncodingFact {
         code: i32,
         found: bool,
@@ -1962,34 +2149,39 @@ mod ffi {
             ctx: Pin<&mut CreateTableCompileAdapter>,
             name: TableNameInput<'_>,
         ) -> i32;
+        fn read_creation_database_encoding(ctx: &CreateTableCompileAdapter) -> EncodingFact;
         fn bind_creation_options(
             ctx: Pin<&mut CreateTableCompileAdapter>,
             options: &[Node],
-            pass: TableOptionPass,
+            charset: u16,
+            collation: u16,
         ) -> i32;
         fn bind_creation_elements(
             ctx: Pin<&mut CreateTableCompileAdapter>,
             elements: &[Node],
             pass: TableElementPass,
+            heap_organized: bool,
+            charset: u16,
+            collation: u16,
         ) -> i32;
         fn bind_creation_query(
             ctx: Pin<&mut CreateTableCompileAdapter>,
             query: &Node,
             specified_columns: bool,
         ) -> i32;
-        fn bind_creation_partition(
-            ctx: Pin<&mut CreateTableCompileAdapter>,
-            partition: &[Node],
-        ) -> i32;
+        fn apply_creation_partition(ctx: Pin<&mut CreateTableCompileAdapter>, partition: &BoundPartition<'_>) -> i32;
         fn complete_creation_schema(
             ctx: Pin<&mut CreateTableCompileAdapter>,
             if_not_exists: bool,
         ) -> i32;
-        fn bind_creation_relations(
-            ctx: Pin<&mut CreateTableCompileAdapter>,
-            elements: &[Node],
-            pass: TableRelationPass,
-        ) -> i32;
+        fn begin_creation_indexes(ctx: Pin<&mut CreateTableCompileAdapter>) -> CreationIndexWork;
+        fn apply_creation_index(ctx: Pin<&mut CreateTableCompileAdapter>, index: &CreationIndex<'_>) -> i32;
+        fn finish_creation_indexes(ctx: Pin<&mut CreateTableCompileAdapter>, validate: bool) -> i32;
+        fn apply_creation_foreign_key(ctx: Pin<&mut CreateTableCompileAdapter>, key: &BoundForeignKey<'_>) -> i32;
+        fn existing_creation_checks(ctx: &CreateTableCompileAdapter) -> Vec<ExistingCheckName>;
+        fn generate_creation_check_name(ctx: &CreateTableCompileAdapter) -> DefinitionName;
+        fn apply_creation_check(ctx: Pin<&mut CreateTableCompileAdapter>, expression: &Node,
+            name: &[u8], generated: bool, enforced: bool) -> i32;
         fn retain_creation_partitions(ctx: Pin<&mut CreateTableCompileAdapter>) -> i32;
         fn bind_creation_hints(ctx: Pin<&mut CreateTableCompileAdapter>, hints: &[Node]) -> i32;
 
@@ -2304,7 +2496,8 @@ mod ffi {
             use_current: bool,
             existing: bool,
         ) -> DefinitionName;
-        fn read_encoding_options(options: &[EncodingLookup<'_>]) -> Vec<EncodingFact>;
+        fn generate_check_name(ctx: &ObResolverParams, table: &[u8]) -> DefinitionName;
+        fn read_encoding_options(options: &[EncodingLookup<'_>]) -> Vec<EncodingNameFact>;
         fn read_server_encoding(ctx: &ObResolverParams) -> EncodingFact;
         fn submit_create_database(
             ctx: &ObExecContext,
@@ -2492,15 +2685,26 @@ mod ffi {
             ctx: Pin<&mut AlterTableExecutionAdapter>,
         ) -> i32;
 
+        unsafe fn bind_partition_definition<'a>(node: &'a Node) -> BoundPartition<'a>;
+        fn validate_global_index(form: IndexForm, table_partitioned: bool) -> GlobalIndexStatus;
+        unsafe fn bind_foreign_key<'a>(node: &'a Node) -> BoundForeignKey<'a>;
+        unsafe fn bind_check_constraint<'a>(
+            node: &'a Node,
+            table: &[u8],
+            existing: &[ConstraintName<'_>],
+            ctx: &ObResolverParams,
+        ) -> BoundCheck<'a>;
         unsafe fn bind_column_name<'a>(
             reference: &'a Node, database: &[u8], table: &[u8],
         ) -> BoundColumnName<'a>;
+        unsafe fn bind_column_type<'a>(
+            node: &'a Node, options: ColumnTypeOptions,
+        ) -> BoundColumnType<'a>;
         unsafe fn bind_column_declaration<'a>(
             node: &'a Node,
             database: &[u8],
             table: &[u8],
-            enable_decimal_int: bool,
-            convert_real_to_decimal: bool,
+            options: ColumnTypeOptions,
         ) -> BoundColumnDeclaration<'a>;
 
         type TableCreationBinding;
@@ -2510,6 +2714,7 @@ mod ffi {
         ) -> Box<TableCreationBinding>;
         fn creation_status(self: &TableCreationBinding) -> TableCreationStatus;
         fn creation_compiler_code(self: &TableCreationBinding) -> i32;
+        fn creation_diagnostic_name(self: &TableCreationBinding) -> &[u8];
         fn creation_database(self: &TableCreationBinding) -> &[u8];
         fn creation_table(self: &TableCreationBinding) -> &[u8];
         fn creation_insert_mode(self: &TableCreationBinding) -> CreationInsertMode;
@@ -3777,6 +3982,30 @@ impl DropDatabaseCatalog for DatabaseCatalogAdapter<'_> {
     }
 }
 
+fn lookup_encoding_options(options: &[EncodingOption<'_>]) -> Vec<EncodingLookupResult> {
+    let lookups: Vec<_> = options
+        .iter()
+        .map(|option| ffi::EncodingLookup {
+            is_charset: matches!(option.kind, EncodingKind::Charset),
+            text: option.text,
+        })
+        .collect();
+    ffi::read_encoding_options(&lookups)
+        .into_iter()
+        .map(|fact| {
+            if !fact.found {
+                EncodingLookupResult::Unknown
+            } else if !fact.supported {
+                EncodingLookupResult::Unsupported
+            } else {
+                EncodingLookupResult::Available(DatabaseEncoding {
+                    charset: fact.charset, collation: fact.collation,
+                })
+            }
+        })
+        .collect()
+}
+
 impl DefinitionCatalog for DatabaseCatalogAdapter<'_> {
     type Error = i32;
 
@@ -3795,23 +4024,11 @@ impl DefinitionCatalog for DatabaseCatalogAdapter<'_> {
         &mut self,
         options: &[EncodingOption<'_>],
     ) -> Vec<Result<Option<DatabaseEncoding>, i32>> {
-        let lookups: Vec<_> = options
-            .iter()
-            .map(|option| ffi::EncodingLookup {
-                is_charset: matches!(option.kind, EncodingKind::Charset),
-                text: option.text,
-            })
-            .collect();
-        ffi::read_encoding_options(&lookups)
-            .into_iter()
-            .map(|fact| {
-                service_result(fact.code)?;
-                Ok(fact.found.then_some(DatabaseEncoding {
-                    charset: fact.charset,
-                    collation: fact.collation,
-                }))
-            })
-            .collect()
+        lookup_encoding_options(options).into_iter().map(|fact| match fact {
+            EncodingLookupResult::Unknown => Ok(None),
+            EncodingLookupResult::Unsupported => Err(ERR_UNEXPECTED),
+            EncodingLookupResult::Available(encoding) => Ok(Some(encoding)),
+        }).collect()
     }
 
     fn server_encoding(&mut self) -> Result<DatabaseEncoding, i32> {
@@ -4583,6 +4800,33 @@ impl From<IndexFlavor> for ffi::IndexForm {
     }
 }
 
+fn index_flavor(form: ffi::IndexForm) -> Option<IndexFlavor> {
+    match form {
+        ffi::IndexForm::Normal => Some(IndexFlavor::Normal),
+        ffi::IndexForm::Unique => Some(IndexFlavor::Unique),
+        ffi::IndexForm::Spatial => Some(IndexFlavor::Spatial),
+        ffi::IndexForm::Fulltext => Some(IndexFlavor::Fulltext),
+        ffi::IndexForm::Vector => Some(IndexFlavor::Vector),
+        ffi::IndexForm::Multivalue => Some(IndexFlavor::Multivalue),
+        ffi::IndexForm::UniqueMultivalue => Some(IndexFlavor::UniqueMultivalue),
+        _ => None,
+    }
+}
+
+fn validate_global_index(form: ffi::IndexForm, table_partitioned: bool) -> ffi::GlobalIndexStatus {
+    use ffi::GlobalIndexStatus as Status;
+    let Some(flavor) = index_flavor(form) else {
+        return Status::InvalidForm;
+    };
+    match index_definition::validate_global_index(flavor, table_partitioned) {
+        Ok(()) => Status::Allowed,
+        Err(GlobalIndexError::Fulltext) => Status::Fulltext,
+        Err(GlobalIndexError::Multivalue) => Status::Multivalue,
+        Err(GlobalIndexError::Vector) => Status::Vector,
+        Err(GlobalIndexError::SpatialOnPartitionedTable) => Status::SpatialOnPartitionedTable,
+    }
+}
+
 struct IndexDefinitionCapability<'a, 'syntax> {
     ctx: Pin<&'a mut ffi::IndexDefinitionAdapter>,
     statement: &'syntax Node,
@@ -4616,7 +4860,7 @@ impl IndexDefinitionService for IndexDefinitionCapability<'_, '_> {
         service_result(ffi::lower_index_name(self.ctx.as_mut(), name))
     }
 
-    fn columns_and_options(&mut self) -> Result<IndexOptions, Self::Error> {
+    fn columns_and_options(&mut self) -> Result<IndexFlavor, Self::Error> {
         let columns: Vec<_> = self
             .syntax
             .columns()
@@ -4636,24 +4880,7 @@ impl IndexDefinitionService for IndexDefinitionCapability<'_, '_> {
             self.syntax.method == IndexMethod::Hash,
         );
         service_result(result.code)?;
-        Ok(IndexOptions {
-            flavor: match result.form {
-                ffi::IndexForm::Normal => IndexFlavor::Normal,
-                ffi::IndexForm::Unique => IndexFlavor::Unique,
-                ffi::IndexForm::Spatial => IndexFlavor::Spatial,
-                ffi::IndexForm::Fulltext => IndexFlavor::Fulltext,
-                ffi::IndexForm::Vector => IndexFlavor::Vector,
-                ffi::IndexForm::Multivalue => IndexFlavor::Multivalue,
-                ffi::IndexForm::UniqueMultivalue => IndexFlavor::UniqueMultivalue,
-                _ => unreachable!("index layout capability validates form"),
-            },
-            placement: match result.scope {
-                ffi::IndexScope::Default => IndexPlacement::Default,
-                ffi::IndexScope::Local => IndexPlacement::Local,
-                ffi::IndexScope::Global => IndexPlacement::Global,
-                _ => unreachable!("index layout capability validates scope"),
-            },
-        })
+        Ok(index_flavor(result.form).expect("index layout capability validates form"))
     }
 
     fn build(&mut self, layout: IndexLayout, inherit_block_size: bool) -> Result<(), Self::Error> {
@@ -6108,29 +6335,25 @@ impl TableDefinitionCompiler for TableDefinitionWire<'_> {
         ))
     }
 
-    fn bind_charset(&mut self, options: &[Node]) -> Result<(), i32> {
-        service_result(ffi::bind_creation_options(
-            self.0.as_mut(),
-            options,
-            ffi::TableOptionPass::Charset,
-        ))
+    fn encoding_options(&mut self, options: &[EncodingOption<'_>]) -> Vec<EncodingLookupResult> {
+        lookup_encoding_options(options)
     }
 
-    fn bind_organization(&mut self, options: &[Node]) -> Result<(), i32> {
-        service_result(ffi::bind_creation_options(
-            self.0.as_mut(),
-            options,
-            ffi::TableOptionPass::Organization,
-        ))
+    fn database_encoding(&mut self) -> Result<DatabaseEncoding, i32> {
+        let fact = ffi::read_creation_database_encoding(self.0.as_ref().get_ref());
+        service_result(fact.code)?;
+        Ok(DatabaseEncoding { charset: fact.charset, collation: fact.collation })
     }
 
-    fn bind_elements(&mut self, elements: &[Node], pass: ColumnPass) -> Result<(), i32> {
+    fn bind_elements(&mut self, elements: &[Node], pass: ColumnPass, organization: sql_parser::TableOrganization, encoding: DatabaseEncoding) -> Result<(), i32> {
         let pass = match pass {
             ColumnPass::AllElements => ffi::TableElementPass::All,
             ColumnPass::Columns => ffi::TableElementPass::Columns,
             ColumnPass::OtherElements => ffi::TableElementPass::Other,
         };
-        service_result(ffi::bind_creation_elements(self.0.as_mut(), elements, pass))
+        service_result(ffi::bind_creation_elements(
+            self.0.as_mut(), elements, pass, organization == sql_parser::TableOrganization::Heap, encoding.charset, encoding.collation,
+        ))
     }
 
     fn bind_query(&mut self, query: &Node, specified_columns: bool) -> Result<(), i32> {
@@ -6141,19 +6364,17 @@ impl TableDefinitionCompiler for TableDefinitionWire<'_> {
         ))
     }
 
-    fn bind_options(&mut self, options: &[Node]) -> Result<(), i32> {
+    fn bind_options(&mut self, options: &[Node], encoding: DatabaseEncoding) -> Result<(), i32> {
         service_result(ffi::bind_creation_options(
             self.0.as_mut(),
             options,
-            ffi::TableOptionPass::Options,
+            encoding.charset,
+            encoding.collation,
         ))
     }
 
-    fn bind_partition(&mut self, partition: Option<&Node>) -> Result<(), i32> {
-        service_result(ffi::bind_creation_partition(
-            self.0.as_mut(),
-            partition.map_or(&[], std::slice::from_ref),
-        ))
+    fn bind_partition(&mut self, partition: Option<&PartitionDefinition<'_>>) -> Result<(), i32> {
+        service_result(ffi::apply_creation_partition(self.0.as_mut(), &partition_wire(partition)))
     }
 
     fn complete_schema(&mut self, if_not_exists: bool) -> Result<(), i32> {
@@ -6163,17 +6384,88 @@ impl TableDefinitionCompiler for TableDefinitionWire<'_> {
         ))
     }
 
-    fn bind_related(&mut self, elements: &[Node], kind: RelatedDefinition) -> Result<(), i32> {
-        let pass = match kind {
-            RelatedDefinition::Indexes => ffi::TableRelationPass::Indexes,
-            RelatedDefinition::ForeignKeys => ffi::TableRelationPass::ForeignKeys,
-            RelatedDefinition::Checks => ffi::TableRelationPass::Checks,
+    fn begin_indexes(&mut self) -> (Vec<usize>, usize) {
+        let work = ffi::begin_creation_indexes(self.0.as_mut());
+        (work.positions, work.max_columns)
+    }
+
+    fn apply_index(&mut self, index: &TableIndex<'_>) -> Result<(), i32> {
+        let default_placement = TableIndexPlacement::DEFAULT;
+        let mut wire = ffi::CreationIndex {
+            declared: false,
+            columns: Vec::new(),
+            implicit_columns: Vec::new(),
+            table_primary: false,
+            column_primary: false,
+            form: ffi::IndexForm::Unique,
+            global: default_placement.global,
+            scope_specified: default_placement.specified,
+            local_with_partition: default_placement.local_with_partition,
+            hash_method: false,
+            has_name: false,
+            name: &[],
+            options: &[],
+            partition: &[],
         };
-        service_result(ffi::bind_creation_relations(
-            self.0.as_mut(),
-            elements,
-            pass,
-        ))
+        match index {
+            TableIndex::Explicit { syntax, columns, placement } => {
+                wire.declared = true;
+                wire.columns = columns.iter().map(|column| {
+                    let prefix = column.prefix.unwrap_or_default() as i32;
+                    ffi::CreationIndexColumn {
+                        expression: column.expression,
+                        name: column.plain_name.unwrap_or_default(),
+                        functional: column.plain_name.is_none(),
+                        prefix,
+                        zero_prefix: column.prefix.is_some() && prefix == 0,
+                        explicit_direction: column.explicit_direction,
+                    }
+                }).collect();
+                wire.form = index_form(syntax.kind);
+                wire.global = placement.global;
+                wire.scope_specified = placement.specified;
+                wire.local_with_partition = placement.local_with_partition;
+                wire.hash_method = syntax.method == IndexMethod::Hash;
+                wire.has_name = syntax.name.is_some();
+                wire.name = syntax.name.unwrap_or_default();
+                wire.options = syntax.options;
+                wire.partition = syntax.partition.map_or(&[], std::slice::from_ref);
+            }
+            TableIndex::PrimaryKey(columns) => {
+                wire.table_primary = true;
+                wire.implicit_columns = columns.iter().map(|column|
+                    ffi::CreationIndexName { text: column.as_text() }).collect();
+            }
+            TableIndex::Column { name, primary } => {
+                wire.column_primary = *primary;
+                wire.implicit_columns.push(ffi::CreationIndexName { text: name });
+            }
+        }
+        service_result(ffi::apply_creation_index(self.0.as_mut(), &wire))
+    }
+
+    fn finish_indexes(&mut self, validate: bool) -> Result<(), i32> {
+        service_result(ffi::finish_creation_indexes(self.0.as_mut(), validate))
+    }
+
+    fn apply_foreign_key(&mut self, key: &ForeignKeyDeclaration<'_>) -> Result<(), i32> {
+        service_result(ffi::apply_creation_foreign_key(self.0.as_mut(), &foreign_key_wire(key)))
+    }
+
+    fn existing_check_names(&self) -> Vec<Box<[u8]>> {
+        ffi::existing_creation_checks(self.0.as_ref().get_ref()).into_iter()
+            .map(|name| name.text.into_boxed_slice()).collect()
+    }
+
+    fn generate_check_name(&mut self) -> Result<Box<[u8]>, i32> {
+        let next = ffi::generate_creation_check_name(self.0.as_ref().get_ref());
+        service_result(next.code)?;
+        Ok(next.name.into_boxed_slice())
+    }
+
+    fn apply_check(&mut self, check: &crate::check_constraint::CheckConstraint<'_>) -> Result<(), i32> {
+        service_result(ffi::apply_creation_check(self.0.as_mut(), check.expression,
+            &check.name, check.generated, check.enforced))
     }
 
     fn retain_partition_expressions(&mut self) -> Result<(), i32> {
@@ -6279,6 +6571,149 @@ impl CreateTableService for CreateTableServiceWire<'_> {
 
 struct TableCreationBinding(Result<Option<TableCreation>, TableCreationBindError<i32>>);
 
+fn partition_level_wire<'a>(level: &PartitionLevel<'a>) -> ffi::BoundPartitionLevel<'a> {
+    use ffi::{PartitionCountStatus as Status, PartitionFamily as Family};
+    use sql_parser::PartitionKind;
+    let family = match level.syntax.kind {
+        PartitionKind::Hash => Family::Hash,
+        PartitionKind::Key => Family::Key,
+        PartitionKind::Range => Family::Range,
+        PartitionKind::RangeColumns => Family::RangeColumns,
+        PartitionKind::List => Family::List,
+        PartitionKind::ListColumns => Family::ListColumns,
+        _ => unreachable!("partition syntax has a supported kind"),
+    };
+    let count_status = match level.count {
+        Ok(_) => Status::Valid,
+        Err(CountError::MissingElements) => Status::MissingElements,
+        Err(CountError::Mismatch) => Status::Mismatch,
+        Err(CountError::Zero) => Status::Zero,
+        Err(CountError::Limit) => Status::Limit,
+    };
+    ffi::BoundPartitionLevel {
+        family,
+        expression: level.syntax.expression,
+        elements: level.syntax.elements,
+        span_start: level.syntax.span.start,
+        span_end: level.syntax.span.end,
+        count_status,
+        count: level.count.unwrap_or_default(),
+        individual_hash_count: level.individual_hash_count,
+        implicit_key: level.syntax.implicit_key(),
+    }
+}
+
+fn partition_wire<'a>(definition: Option<&PartitionDefinition<'a>>) -> ffi::BoundPartition<'a> {
+    use ffi::PartitionTemplate as Template;
+    let Some(definition) = definition else {
+        return ffi::BoundPartition { levels: Vec::new(), subpartition_mode: Template::None, max_count: 0 };
+    };
+    let mut levels = vec![partition_level_wire(&definition.primary)];
+    levels.extend(definition.secondary.as_ref().map(partition_level_wire));
+    let template = match definition.subpartition_layout {
+        SubpartitionLayout::None => Template::None,
+        SubpartitionLayout::ExplicitTemplate => Template::Explicit,
+        SubpartitionLayout::InferredTemplate => Template::Inferred,
+        SubpartitionLayout::Individual => Template::Individual,
+    };
+    ffi::BoundPartition { levels, subpartition_mode: template, max_count: definition.max_count }
+}
+
+fn bind_partition_definition(node: &Node) -> ffi::BoundPartition<'_> {
+    partition_wire(PartitionDefinition::bind(node, config::config::max_partition_num()).as_ref())
+}
+
+fn foreign_key_wire<'a>(key: &ForeignKeyDeclaration<'a>) -> ffi::BoundForeignKey<'a> {
+    use ffi::ForeignKeyStatus as Status;
+    fn action_wire(action: ReferenceAction) -> ffi::ForeignKeyAction {
+        match action {
+            ReferenceAction::Restrict => ffi::ForeignKeyAction::Restrict,
+            ReferenceAction::Cascade => ffi::ForeignKeyAction::Cascade,
+            ReferenceAction::SetNull => ffi::ForeignKeyAction::SetNull,
+            ReferenceAction::NoAction => ffi::ForeignKeyAction::NoAction,
+        }
+    }
+    let (status, update, delete) = match &key.actions {
+        Ok(actions) => (Status::Bound, actions.update, actions.delete),
+        Err(error) => {
+            let status = match error {
+                ActionError::InvalidOptions => Status::InvalidOptions,
+                ActionError::SetDefault => Status::SetDefault,
+            };
+            (status, ReferenceAction::Restrict, ReferenceAction::Restrict)
+        }
+    };
+    ffi::BoundForeignKey {
+        status,
+        parent: table_name_input(&key.parent),
+        has_name: key.name.is_some(),
+        name: key.name.unwrap_or_default(),
+        columns: key.columns.iter().map(|text| ffi::ForeignKeyColumn { text }).collect(),
+        parent_columns: key.parent_columns.iter().map(|text| ffi::ForeignKeyColumn { text }).collect(),
+        on_update: action_wire(update),
+        on_delete: action_wire(delete),
+    }
+}
+
+fn bind_foreign_key(node: &Node) -> ffi::BoundForeignKey<'_> {
+    match node.foreign_key() {
+        Some(syntax) => foreign_key_wire(&ForeignKeyDeclaration::bind(syntax)),
+        None => ffi::BoundForeignKey {
+            status: ffi::ForeignKeyStatus::InvalidSyntax,
+            parent: ffi::TableNameInput { table: &[], database: &[], has_database: false },
+            has_name: false,
+            name: &[],
+            columns: Vec::new(),
+            parent_columns: Vec::new(),
+            on_update: ffi::ForeignKeyAction::Restrict,
+            on_delete: ffi::ForeignKeyAction::Restrict,
+        },
+    }
+}
+
+fn bind_check_constraint<'a>(
+    node: &'a Node,
+    table: &[u8],
+    existing: &[ffi::ConstraintName<'_>],
+    ctx: &ffi::ObResolverParams,
+) -> ffi::BoundCheck<'a> {
+    use crate::check_constraint::{CheckConstraint, CheckError};
+    use ffi::CheckBindStatus as Status;
+    let mut result = ffi::BoundCheck {
+        status: Status::InvalidSyntax,
+        code: 0,
+        name: Vec::new(),
+        generated: false,
+        enforced: false,
+        expression: node,
+    };
+    let Some(syntax) = node.check_constraint() else { return result };
+    match CheckConstraint::bind(syntax, existing.iter().map(|name| name.text), || {
+        let next = ffi::generate_check_name(ctx, table);
+        service_result(next.code)?;
+        Ok(next.name.into_boxed_slice())
+    }) {
+        Ok(check) => {
+            result.status = Status::Bound;
+            result.name = check.name.into_vec();
+            result.generated = check.generated;
+            result.enforced = check.enforced;
+            result.expression = check.expression;
+        }
+        Err(CheckError::NameService(code)) => {
+            result.status = Status::NameService;
+            result.code = code;
+        }
+        Err(CheckError::EmptyName) => result.status = Status::EmptyName,
+        Err(CheckError::LongName) => result.status = Status::LongName,
+        Err(CheckError::DuplicateName(name)) => {
+            result.status = Status::DuplicateName;
+            result.name = name.into_vec();
+        }
+    }
+    result
+}
+
 fn bind_column_name<'a>(
     reference: &'a Node,
     database: &[u8],
@@ -6303,27 +6738,223 @@ fn column_name_result<'a>(
     ffi::BoundColumnName { status, text }
 }
 
+impl<'a> ffi::BoundColumnType<'a> {
+    fn other() -> Self {
+        Self {
+            kind: ffi::ColumnTypeKind::Other,
+            integer_size: ffi::IntegerColumnSize::Regular,
+            is_unsigned: false,
+            precision: 0,
+            scale: 0,
+            limit: 0,
+            zerofill: false,
+            parameter: &[],
+            character: ffi::CharacterTypeInput {
+                present: false,
+                set_length: false,
+                length: 0,
+                has_charset: false,
+                charset: &[],
+                has_collation: false,
+                collation: &[],
+                binary_encoding: false,
+                binary_collation: false,
+                string_lob: false,
+                length_error_limit: 0,
+            },
+        }
+    }
+
+    fn integer(ty: crate::column_definition::IntegerColumnType) -> Self {
+        use ffi::IntegerColumnSize as Size;
+        use sql_types::{IntegerType, IntegerWidth};
+        let (width, is_unsigned) = match ty.ty {
+            IntegerType::Signed(width) => (width, false),
+            IntegerType::Unsigned(width) => (width, true),
+        };
+        Self {
+            kind: ffi::ColumnTypeKind::Integer,
+            integer_size: match width {
+                IntegerWidth::Bits8 => Size::Tiny,
+                IntegerWidth::Bits16 => Size::Small,
+                IntegerWidth::Bits24 => Size::Medium,
+                IntegerWidth::Bits32 => Size::Regular,
+                IntegerWidth::Bits64 => Size::Big,
+            },
+            is_unsigned,
+            precision: ty.display_width,
+            zerofill: ty.zerofill,
+            ..Self::other()
+        }
+    }
+
+    fn from_type(ty: crate::column_definition::ColumnType<'a>) -> Self {
+        use crate::column_definition::{CharacterStorage, ColumnType, DecimalStorage, TemporalStorage};
+        use ffi::ColumnTypeKind as Kind;
+        match ty {
+            ColumnType::Integer(ty) => Self::integer(ty),
+            ColumnType::Decimal(ty) => Self {
+                kind: match ty.storage {
+                    DecimalStorage::Signed => Kind::Decimal,
+                    DecimalStorage::Unsigned => Kind::UnsignedDecimal,
+                    DecimalStorage::DecimalInt => Kind::DecimalInt,
+                },
+                precision: i16::from(ty.ty.precision()),
+                scale: i16::from(ty.ty.scale()),
+                zerofill: ty.zerofill,
+                ..Self::other()
+            },
+            ColumnType::Floating(ty) => Self {
+                kind: if ty.double_precision { Kind::Double } else { Kind::Float },
+                is_unsigned: ty.unsigned,
+                precision: ty.precision,
+                scale: ty.scale,
+                zerofill: ty.zerofill,
+                ..Self::other()
+            },
+            ColumnType::Temporal(ty) => Self {
+                kind: match ty.storage {
+                    TemporalStorage::Date => Kind::Date,
+                    TemporalStorage::DateTime => Kind::DateTime,
+                    TemporalStorage::MySqlDate => Kind::MySqlDate,
+                    TemporalStorage::MySqlDateTime => Kind::MySqlDateTime,
+                    TemporalStorage::Time => Kind::Time,
+                    TemporalStorage::Timestamp => Kind::Timestamp,
+                    TemporalStorage::Year => Kind::Year,
+                },
+                precision: ty.precision,
+                scale: ty.scale,
+                ..Self::other()
+            },
+            ColumnType::Bit(width) => Self {
+                kind: Kind::Bit,
+                precision: width,
+                ..Self::other()
+            },
+            ColumnType::Character(ty) => Self {
+                kind: match ty.storage {
+                    CharacterStorage::Char => Kind::Char,
+                    CharacterStorage::Varchar => Kind::Varchar,
+                    CharacterStorage::TinyText => Kind::TinyText,
+                    CharacterStorage::Text => Kind::Text,
+                    CharacterStorage::MediumText => Kind::MediumText,
+                    CharacterStorage::LongText => Kind::LongText,
+                    CharacterStorage::Enum => Kind::Enum,
+                    CharacterStorage::Set => Kind::Set,
+                },
+                character: ffi::CharacterTypeInput {
+                    present: true,
+                    set_length: ty.length.is_some(),
+                    length: ty.length.unwrap_or_default(),
+                    has_charset: ty.charset.is_some(),
+                    charset: ty.charset.unwrap_or_default(),
+                    has_collation: ty.collation.is_some(),
+                    collation: ty.collation.unwrap_or_default(),
+                    binary_encoding: ty.binary_encoding,
+                    binary_collation: ty.binary_collation,
+                    string_lob: ty.string_lob,
+                    length_error_limit: ty.length_error_limit.unwrap_or_default(),
+                },
+                ..Self::other()
+            },
+        }
+    }
+
+    fn error(error: crate::column_definition::ColumnTypeError<'a>) -> Self {
+        use crate::column_definition::{ColumnTypeError, BIT_WIDTH_LIMIT, DISPLAY_WIDTH_LIMIT, FLOATING_SCALE_LIMIT, TEMPORAL_SCALE_LIMIT};
+        use ffi::ColumnTypeKind as Kind;
+        use sql_decimal::DeclarationError;
+        match error {
+            ColumnTypeError::InvalidParameter(parameter) => Self {
+                kind: Kind::InvalidParameter,
+                parameter,
+                ..Self::other()
+            },
+            ColumnTypeError::DisplayWidthTooLarge => Self {
+                kind: Kind::DisplayWidthTooLarge,
+                limit: i64::from(DISPLAY_WIDTH_LIMIT),
+                ..Self::other()
+            },
+            ColumnTypeError::CharacterLengthTooLarge(limit) => Self {
+                kind: Kind::CharacterLengthTooLarge,
+                limit: i64::from(limit),
+                ..Self::other()
+            },
+            ColumnTypeError::BitWidthTooLarge => Self {
+                kind: Kind::DisplayWidthTooLarge,
+                limit: i64::from(BIT_WIDTH_LIMIT),
+                ..Self::other()
+            },
+            ColumnTypeError::TemporalScaleTooLarge(precision) => Self {
+                kind: Kind::PrecisionTooLarge,
+                precision,
+                limit: i64::from(TEMPORAL_SCALE_LIMIT),
+                ..Self::other()
+            },
+            ColumnTypeError::FloatingScaleTooLarge(scale) => Self {
+                kind: Kind::ScaleTooLarge,
+                scale,
+                limit: i64::from(FLOATING_SCALE_LIMIT),
+                ..Self::other()
+            },
+            ColumnTypeError::InvalidFloatingPrecision => Self {
+                kind: Kind::InvalidFloatingPrecision,
+                ..Self::other()
+            },
+            ColumnTypeError::InvalidDeclaration(error, precision, scale) => Self {
+                kind: match error {
+                    DeclarationError::PrecisionTooLarge => Kind::PrecisionTooLarge,
+                    DeclarationError::ScaleTooLarge => Kind::ScaleTooLarge,
+                    DeclarationError::ScaleExceedsPrecision => Kind::ScaleExceedsPrecision,
+                },
+                precision: precision.min(i16::MAX as u64) as i16,
+                scale: scale.min(i16::MAX as u64) as i16,
+                limit: match error {
+                    DeclarationError::PrecisionTooLarge => i64::from(sql_decimal::MAX_PRECISION),
+                    DeclarationError::ScaleTooLarge => i64::from(sql_decimal::MAX_SCALE),
+                    DeclarationError::ScaleExceedsPrecision => 0,
+                },
+                ..Self::other()
+            },
+        }
+    }
+}
+
+impl From<ffi::ColumnTypeOptions> for crate::column_definition::ColumnTypeOptions {
+    fn from(options: ffi::ColumnTypeOptions) -> Self {
+        Self {
+            enable_decimal_int: options.enable_decimal_int,
+            convert_real_to_decimal: options.convert_real_to_decimal,
+            mysql_compatible_dates: options.mysql_compatible_dates,
+            for_pl: options.for_pl,
+        }
+    }
+}
+
+fn bind_column_type(node: &Node, options: ffi::ColumnTypeOptions) -> ffi::BoundColumnType<'_> {
+    use crate::column_definition::ColumnType;
+    match ColumnType::bind(node, options.into()) {
+        Ok(Some(ty)) => ffi::BoundColumnType::from_type(ty),
+        Ok(None) => ffi::BoundColumnType::other(),
+        Err(error) => ffi::BoundColumnType::error(error),
+    }
+}
+
 fn bind_column_declaration<'a>(
     node: &'a Node,
     database: &[u8],
     table: &[u8],
-    enable_decimal_int: bool,
-    convert_real_to_decimal: bool,
+    options: ffi::ColumnTypeOptions,
 ) -> ffi::BoundColumnDeclaration<'a> {
-    use crate::column_definition::{ColumnDeclaration, ColumnDeclarationError, ColumnNullability, ColumnTypeError, DecimalStorage};
-    use ffi::DecimalColumnKind as Kind;
-    use sql_decimal::DeclarationError;
-
+    use crate::column_definition::{ColumnDeclaration, ColumnDeclarationError, ColumnNullability};
     let mut result = ffi::BoundColumnDeclaration {
         name: column_name_result(Ok(&[])),
         nullability: ffi::ColumnNullability::Pending,
-        kind: Kind::Other,
-        precision: 0,
-        scale: 0,
-        zerofill: false,
-        parameter: Vec::new(),
+        ty: ffi::BoundColumnType::other(),
+        has_collation_override: false,
+        collation_override: &[],
     };
-    match ColumnDeclaration::bind(node, database, table, enable_decimal_int, convert_real_to_decimal) {
+    match ColumnDeclaration::bind(node, database, table, options.into()) {
         Ok(bound) => {
             result.name = column_name_result(Ok(bound.name));
             result.nullability = match bound.nullability {
@@ -6332,15 +6963,9 @@ fn bind_column_declaration<'a>(
                 Some(ColumnNullability::Required) => ffi::ColumnNullability::Required,
                 None => ffi::ColumnNullability::Pending,
             };
-            let Some(column) = bound.decimal else { return result };
-            result.kind = match column.storage {
-                DecimalStorage::Signed => Kind::Signed,
-                DecimalStorage::Unsigned => Kind::Unsigned,
-                DecimalStorage::DecimalInt => Kind::DecimalInt,
-            };
-            result.precision = u64::from(column.ty.precision());
-            result.scale = u64::from(column.ty.scale());
-            result.zerofill = column.zerofill;
+            result.has_collation_override = bound.collation_override.is_some();
+            result.collation_override = bound.collation_override.unwrap_or_default();
+            result.ty = bound.ty.map_or_else(ffi::BoundColumnType::other, ffi::BoundColumnType::from_type);
         }
         Err(ColumnDeclarationError::Name(error)) => {
             result.name = column_name_result(Err(error));
@@ -6349,20 +6974,9 @@ fn bind_column_declaration<'a>(
             result.name = column_name_result(Ok(name));
             result.nullability = ffi::ColumnNullability::Conflicting;
         }
-        Err(ColumnDeclarationError::Type(name, ColumnTypeError::InvalidParameter(text))) => {
+        Err(ColumnDeclarationError::Type(name, error)) => {
             result.name = column_name_result(Ok(name));
-            result.kind = Kind::InvalidParameter;
-            result.parameter = text.to_vec();
-        }
-        Err(ColumnDeclarationError::Type(name, ColumnTypeError::InvalidDeclaration(error, precision, scale))) => {
-            result.name = column_name_result(Ok(name));
-            result.kind = match error {
-                DeclarationError::PrecisionTooLarge => Kind::PrecisionTooLarge,
-                DeclarationError::ScaleTooLarge => Kind::ScaleTooLarge,
-                DeclarationError::ScaleExceedsPrecision => Kind::ScaleExceedsPrecision,
-            };
-            result.precision = precision;
-            result.scale = scale;
+            result.ty = ffi::BoundColumnType::error(error);
         }
     }
     result
@@ -6381,21 +6995,43 @@ fn bind_table_creation(
 impl TableCreationBinding {
     fn creation_status(&self) -> ffi::TableCreationStatus {
         use ffi::TableCreationStatus as Status;
+        use crate::check_constraint::CheckError;
         match self.0 {
             Ok(Some(_)) => Status::Bound,
             Ok(None) => Status::NotCreateTable,
             Err(TableCreationBindError::TemporaryPartitioned) => Status::TemporaryPartitioned,
             Err(TableCreationBindError::Temporary) => Status::Temporary,
             Err(TableCreationBindError::Compiler(_)) => Status::CompilerError,
+            Err(TableCreationBindError::UnknownEncoding(EncodingKind::Charset, _)) => Status::UnknownCharset,
+            Err(TableCreationBindError::UnknownEncoding(EncodingKind::Collation, _)) => Status::UnknownCollation,
+            Err(TableCreationBindError::CollationMismatch) => Status::CollationMismatch,
+            Err(TableCreationBindError::MissingEncodingFact) => Status::CompilerError,
+            Err(TableCreationBindError::Check(CheckError::NameService(_))) => Status::CompilerError,
+            Err(TableCreationBindError::Check(CheckError::EmptyName)) => Status::EmptyCheckName,
+            Err(TableCreationBindError::Check(CheckError::LongName)) => Status::LongCheckName,
+            Err(TableCreationBindError::Check(CheckError::DuplicateName(_))) => Status::DuplicateCheckName,
+            Err(TableCreationBindError::Index(TableIndexError::InvalidSource)) => Status::InvalidIndexSource,
+            Err(TableCreationBindError::Index(TableIndexError::TooManyColumns)) => Status::TooManyIndexColumns,
+            Err(TableCreationBindError::Index(TableIndexError::MultipleVectorColumns)) => Status::MultipleVectorColumns,
             Err(TableCreationBindError::MissingColumns) => Status::MissingColumns,
+            Err(TableCreationBindError::InvalidPartition) => Status::InvalidPartition,
             Err(TableCreationBindError::ProtectedDatabase) => Status::ProtectedDatabase,
         }
     }
 
     fn creation_compiler_code(&self) -> i32 {
         match self.0 {
-            Err(TableCreationBindError::Compiler(code)) => code,
+            Err(TableCreationBindError::Compiler(code))
+            | Err(TableCreationBindError::Check(crate::check_constraint::CheckError::NameService(code))) => code,
             _ => ERR_UNEXPECTED,
+        }
+    }
+
+    fn creation_diagnostic_name(&self) -> &[u8] {
+        match &self.0 {
+            Err(TableCreationBindError::UnknownEncoding(_, name))
+            | Err(TableCreationBindError::Check(crate::check_constraint::CheckError::DuplicateName(name))) => name,
+            _ => &[],
         }
     }
 

@@ -1,0 +1,80 @@
+SET time_zone = '+00:00';
+SET sql_mode = 'STRICT_ALL_TABLES,ALLOW_INVALID_DATES';
+CREATE TABLE temporal_decl (
+id INT PRIMARY KEY,
+dt DATE, stamp TIMESTAMP(3) NULL, wall DATETIME(6), elapsed TIME(4),
+yr YEAR(4), flag BIT, empty_width BIT(0), mask BIT(64)
+);
+SELECT column_name,column_type,datetime_precision,numeric_precision
+FROM information_schema.columns WHERE table_schema = DATABASE()
+AND table_name = 'temporal_decl' ORDER BY ordinal_position;
+column_name	column_type	datetime_precision	numeric_precision
+id	int(11)	NULL	11
+dt	date	NULL	NULL
+stamp	timestamp(3)	3	NULL
+wall	datetime(6)	6	NULL
+elapsed	time(4)	4	NULL
+yr	year(4)	NULL	NULL
+flag	bit(1)	NULL	1
+empty_width	bit(1)	NULL	1
+mask	bit(64)	NULL	64
+INSERT INTO temporal_decl VALUES
+(1,'2024-02-31','2024-02-29 12:00:00.123','2024-02-31 01:02:03.456789',
+'-00:01:02.3456',2024,b'1',b'0',18446744073709551615);
+SELECT dt,stamp,wall,elapsed,yr,flag+0,empty_width+0,mask+0 FROM temporal_decl;
+dt	stamp	wall	elapsed	yr	flag+0	empty_width+0	mask+0
+2024-02-31	2024-02-29 12:00:00.123	2024-02-31 01:02:03.456789	-00:01:02.3456	2024	1	0	18446744073709551615
+ALTER TABLE temporal_decl ADD COLUMN elapsed_default TIME NOT NULL DEFAULT '00:00:00';
+ALTER TABLE temporal_decl MODIFY COLUMN stamp TIMESTAMP(6) NULL;
+SELECT column_name,column_type,datetime_precision,is_nullable
+FROM information_schema.columns WHERE table_schema = DATABASE()
+AND table_name = 'temporal_decl' AND column_name IN ('stamp','elapsed_default')
+ORDER BY ordinal_position;
+column_name	column_type	datetime_precision	is_nullable
+stamp	timestamp(6)	6	YES
+elapsed_default	time	0	NO
+CREATE TABLE bad_date_time (a DATETIME(7));
+ERROR 42000: Too big precision 7 specified for column 'a'. Maximum is 6.
+CREATE TABLE bad_stamp (a TIMESTAMP(7));
+ERROR 42000: Too big precision 7 specified for column 'a'. Maximum is 6.
+ALTER TABLE temporal_decl MODIFY COLUMN elapsed TIME(7);
+ERROR 42000: Too big precision 7 specified for column 'elapsed'. Maximum is 6.
+CREATE TABLE bad_bit (a BIT(65));
+ERROR 42000: Display width out of range for column 'a' (max = 64)
+CREATE TABLE bad_time_literal (a TIME(18446744073709551616));
+ERROR HY000: Type parameter '18446744073709551616' is outside the unsigned integer range
+SELECT d,elapsed FROM JSON_TABLE('["2024-02-29"]', '$[*]'
+  COLUMNS(d DATE PATH '$', elapsed TIME(4) PATH '$.elapsed')) jt;
+d	elapsed
+2024-02-29	NULL
+CREATE PROCEDURE temporal_decl_proc()
+BEGIN
+DECLARE d DATETIME(2) DEFAULT '2024-02-29 01:02:03.45';
+DECLARE t TIME(4) DEFAULT '01:02:03.4567';
+SELECT d,t;
+END//
+CALL temporal_decl_proc();
+d	t
+2024-02-29 01:02:03.45	01:02:03.4567
+DROP PROCEDURE temporal_decl_proc;
+ALTER SYSTEM SET _enable_mysql_compatible_dates = FALSE;
+SET sql_mode = 'STRICT_ALL_TABLES,ALLOW_INVALID_DATES';
+CREATE TABLE temporal_legacy (d DATE, dt DATETIME(3));
+INSERT INTO temporal_legacy VALUES ('2024-02-29','2024-02-29 01:02:03.456');
+INSERT INTO temporal_legacy VALUES ('2024-02-31','2024-02-31 01:02:03.456');
+SELECT d,dt FROM temporal_legacy ORDER BY d,dt;
+d	dt
+2024-02-29	2024-02-29 01:02:03.456
+2024-03-02	2024-03-02 01:02:03.456
+SELECT t.table_name, c.column_name, c.data_type
+FROM oceanbase.__all_table t JOIN oceanbase.__all_column c ON t.table_id = c.table_id
+WHERE (t.table_name = 'temporal_decl' AND c.column_name IN ('dt','wall'))
+OR (t.table_name = 'temporal_legacy' AND c.column_name IN ('d','dt'))
+ORDER BY t.table_name,c.column_name;
+table_name	column_name	data_type
+temporal_decl	dt	41
+temporal_decl	wall	42
+temporal_legacy	d	19
+temporal_legacy	dt	17
+ALTER SYSTEM SET _enable_mysql_compatible_dates = TRUE;
+DROP TABLE temporal_decl,temporal_legacy;

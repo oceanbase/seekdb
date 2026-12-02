@@ -52,6 +52,7 @@ namespace sql
 {
 class ObSchemaChecker;
 namespace peg { struct Node; }
+namespace command { struct BoundColumnType; }
 struct LiteralToken;
 struct LiteralDecodeOptions;
 struct NumericLiteral;
@@ -397,6 +398,9 @@ public:
   static int resolve_type_syntax(const peg::Node &node, peg::TypeSyntax &syntax);
   static int resolve_cast_type(const peg::Node &node, const common::ObString &spelling, ObRawExprResType &target);
   static common::ObGeoType resolve_geometry_type(peg::GeometryType type);
+  static int apply_bound_column_type(const command::BoundColumnType &type,
+                                     const common::ObString &ident_name,
+                                     common::ObDataType &data_type);
   static int resolve_data_type(const peg::Node &type_node,
                                const common::ObString &ident_name,
                                common::ObDataType &data_type,
@@ -405,10 +409,6 @@ public:
                                const bool enable_decimal_int_type,
                                const bool enable_mysql_compatible_dates,
                                const bool convert_real_type_to_decimal = false);
-
-  static int resolve_str_charset_info(const peg::Node &type_node,
-                                      common::ObDataType &data_type,
-                                      const bool is_for_pl_type);
 
   static int resolve_timestamp_node(const bool is_set_null,
                                     const bool is_set_default,

@@ -1,0 +1,16 @@
+CREATE DATABASE definition_encoding_db DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
+CREATE TABLE definition_encoding_db.inherited (v VARCHAR(4));
+CREATE TABLE definition_encoding_db.by_charset (v VARCHAR(4)) CHARACTER SET utf8mb4 CHARACTER SET missing_charset;
+CREATE TABLE definition_encoding_db.by_collation (v VARCHAR(4)) COLLATE utf8mb4_bin COLLATE missing_collation;
+SELECT table_name, table_collation FROM information_schema.tables WHERE table_schema = 'definition_encoding_db' ORDER BY table_name;
+--error 1115
+CREATE TABLE definition_encoding_db.unknown_charset (v INT) CHARACTER SET missing_charset COLLATE missing_collation;
+--error 1273
+CREATE TABLE definition_encoding_db.unknown_collation (v INT) COLLATE missing_collation CHARACTER SET missing_charset;
+--error 1253
+CREATE TABLE definition_encoding_db.mismatch (v INT) CHARACTER SET binary COLLATE utf8mb4_bin;
+--error 1253
+CREATE TABLE definition_encoding_db.unusable (v INT) COLLATE any_cs;
+--error 1115
+CREATE TABLE definition_encoding_db.unusable (v INT) COLLATE any_cs CHARACTER SET missing_charset;
+DROP DATABASE definition_encoding_db;

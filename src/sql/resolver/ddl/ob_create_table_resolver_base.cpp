@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX SQL_RESV
 #include "rust/config.h"
+#include "rust/sql_command.h"
 #include "sql/resolver/ddl/ob_create_table_resolver_base.h"
 
 namespace oceanbase
@@ -36,14 +37,14 @@ ObCreateTableResolverBase::~ObCreateTableResolverBase()
 }
 
 int ObCreateTableResolverBase::resolve_partition_option(
-    const peg::Node *definition, ObTableSchema &table_schema)
+    const command::BoundPartition &definition, ObTableSchema &table_schema)
 {
   int ret = OB_SUCCESS;
   if (OB_ISNULL(stmt_) || OB_ISNULL(allocator_) || OB_ISNULL(session_info_)) {
     ret = OB_NOT_INIT;
     SQL_RESV_LOG(WARN, "failed to build partition key info", KR(ret), KP(session_info_));
-  } else if (definition != nullptr) {
-    ret = resolve_partition_node(static_cast<ObCreateTableStmt *>(stmt_), *definition, table_schema);
+  } else if (!definition.levels.empty()) {
+    ret = apply_partition(static_cast<ObCreateTableStmt *>(stmt_), definition, table_schema);
   }
   return ret;
 }
@@ -207,30 +208,6 @@ int ObCreateTableResolverBase::add_primary_key_part(const ObString &column_name,
   return ret;
 }
 
-
-int ObCreateTableResolverBase::resolve_table_organization(rust::Slice<const peg::Node> options)
-{
-  int ret = OB_SUCCESS;
-  const rust::String organization = config::default_table_organization();
-  table_organization_ = ObString(organization.size(), organization.data()).case_compare("HEAP") == 0
-      ? ObTableOrganizationType::OB_HEAP_ORGANIZATION : ObTableOrganizationType::OB_INDEX_ORGANIZATION;
-  for (const auto &option : options) {
-    if (OB_FAIL(ret)) {
-      break;
-    } else if (option.kind() == peg::NodeKind::Organization) {
-      if (stmt_->get_stmt_type() == stmt::T_CREATE_TABLE) {
-        table_organization_ = peg::table_option_organization(option) == peg::TableOrganization::Heap
-            ? ObTableOrganizationType::OB_HEAP_ORGANIZATION : ObTableOrganizationType::OB_INDEX_ORGANIZATION;
-      } else if (stmt_->get_stmt_type() == stmt::T_ALTER_TABLE) {
-        ret = OB_NOT_SUPPORTED;
-        LOG_USER_ERROR(OB_NOT_SUPPORTED, "specify organization type in alter table query");
-      } else {
-        ret = OB_ERR_UNEXPECTED;
-      }
-    }
-  }
-  return ret;
-}
 
 }//end namespace sql
 }//end namespace oceanbase

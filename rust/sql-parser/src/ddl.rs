@@ -68,9 +68,9 @@ impl Node {
 
 use crate::bridge::ffi::{
     AlterSubpartitionAddition, AnalyzeAction, AnalyzeDefinition, ColumnDefinition, ColumnGeneration, ColumnPosition, ColumnSkipIndexSyntax,
-    ForeignKeyDefinition, JsonStorageDefinition,
-    IndexDefinition, IndexKind, IndexMethod, PartitionDefinition, PartitionElement, PartitionKind,
-    PartitionValues, ReferenceAction, ReferenceEvent, ReferentialAction, TableDefinition,
+    JsonStorageDefinition,
+    IndexDefinition, IndexKind, IndexMethod, PartitionElement, PartitionKind,
+    PartitionValues, TableDefinition,
     TableOrganization, TableRowFormat, TableSelectMode,
 };
 use crate::{
@@ -583,28 +583,48 @@ fn partition_elements(node: &Node) -> &[Node] {
         .map_or(&[], |elements| &elements.children)
 }
 
-pub(crate) fn partition_definition(node: &Node) -> PartitionDefinition<'_> {
-    let count = child(node, Kind::PartitionCount);
-    PartitionDefinition {
-        kind: match node.kind {
+pub struct PartitionSyntax<'a> {
+    pub kind: PartitionKind,
+    pub expression: &'a Node,
+    pub elements: &'a [Node],
+    pub count: Option<u64>,
+    pub subpartition: Option<&'a Node>,
+    pub template: bool,
+    pub span: crate::Span,
+}
+
+impl PartitionSyntax<'_> {
+    pub fn implicit_key(&self) -> bool {
+        matches!(self.kind, PartitionKind::Key)
+            && crate::expression::call_arguments(self.expression).is_empty()
+    }
+}
+
+impl Node {
+    pub fn partition(&self) -> Option<PartitionSyntax<'_>> {
+        let kind = match self.kind {
             Kind::HashPartition => PartitionKind::Hash,
             Kind::KeyPartition => PartitionKind::Key,
             Kind::RangePartition => PartitionKind::Range,
             Kind::RangeColumnsPartition => PartitionKind::RangeColumns,
             Kind::ListPartition => PartitionKind::List,
             Kind::ListColumnsPartition => PartitionKind::ListColumns,
-            _ => unreachable!(),
-        },
-        expression: &child(node, Kind::PartitionExpression).unwrap().children[0],
-        elements: partition_elements(node),
-        has_count: count.is_some(),
-        count: count.map_or(0, |count| count.children[0].value),
-        has_subpartition: subpartition(node).is_some(),
-        is_template: node.value != 0,
+            _ => return None,
+        };
+        Some(PartitionSyntax {
+            kind,
+            expression: &child(self, Kind::PartitionExpression)?.children[0],
+            elements: partition_elements(self),
+            count: child(self, Kind::PartitionCount).map(|count| count.children[0].value),
+            subpartition: subpartition(self),
+            template: self.value != 0,
+            span: self.span(),
+        })
     }
-}
-pub(crate) fn partition_subpartition(node: &Node) -> &Node {
-    subpartition(node).unwrap()
+
+    pub fn has_individual_subpartitions(&self) -> bool {
+        !partition_elements(self).is_empty()
+    }
 }
 
 pub(crate) struct PartitionEntry {
@@ -644,17 +664,25 @@ pub(crate) fn partition_element(node: &Node) -> PartitionElement<'_> {
         subpartitions: partition_elements(node),
     }
 }
-pub(crate) fn check_constraint_has_name(node: &Node) -> bool {
-    node.children[0].kind != Kind::Missing && node.children[0].children[0].kind != Kind::Missing
+pub struct CheckConstraintSyntax<'a> {
+    pub name: Option<&'a [u8]>,
+    pub expression: &'a Node,
+    pub enforced: bool,
 }
-pub(crate) fn check_constraint_name(node: &Node) -> &Node {
-    &node.children[0].children[0]
-}
-pub(crate) fn check_constraint_expression(node: &Node) -> &Node {
-    &node.children[1]
-}
-pub(crate) fn check_constraint_enforced(node: &Node) -> bool {
-    node.children[2].kind == Kind::Enforced
+
+impl Node {
+    pub fn check_constraint(&self) -> Option<CheckConstraintSyntax<'_>> {
+        let [name, expression, state] = self.children.as_slice() else { return None };
+        if self.kind != Kind::CheckConstraint {
+            return None;
+        }
+        let name = name.children.first().filter(|node| node.kind != Kind::Missing);
+        Some(CheckConstraintSyntax {
+            name: name.map(Node::as_text),
+            expression,
+            enforced: state.kind == Kind::Enforced,
+        })
+    }
 }
 pub(crate) struct ForeignKey {
     pub columns: Vec<Node>,
@@ -680,37 +708,74 @@ impl ForeignKey {
     }
 }
 
-pub(crate) fn foreign_key_definition(node: &Node) -> ForeignKeyDefinition<'_> {
-    let parent = child(node, Kind::ForeignKeyParent).unwrap();
-    ForeignKeyDefinition {
-        columns: list(node, Kind::ColumnList),
-        parent: child(parent, Kind::Relation).unwrap(),
-        parent_columns: list(parent, Kind::ColumnList),
-        actions: list(node, Kind::ReferenceOptions),
-        has_name: child(node, Kind::CheckConstraint).is_some(),
-        has_index_name: child(node, Kind::Ident).is_some(),
+#[derive(Clone, Copy)]
+pub enum ReferenceEvent {
+    Update,
+    Delete,
+}
+
+#[derive(Clone, Copy)]
+pub enum ReferenceAction {
+    Restrict,
+    Cascade,
+    SetNull,
+    NoAction,
+    SetDefault,
+}
+
+pub struct ForeignKeySyntax<'a> {
+    pub parent: TableNameSyntax<'a>,
+    pub name: Option<&'a [u8]>,
+    columns: &'a [Node],
+    parent_columns: &'a [Node],
+    actions: &'a [Node],
+}
+
+impl Node {
+    pub fn foreign_key(&self) -> Option<ForeignKeySyntax<'_>> {
+        if self.kind != Kind::ForeignKey {
+            return None;
+        }
+        let parent = child(self, Kind::ForeignKeyParent)?;
+        Some(ForeignKeySyntax {
+            parent: TableNameSyntax::from_relation(child(parent, Kind::Relation)?),
+            name: child(self, Kind::CheckConstraint).map(|name| name.children[0].as_text()),
+            columns: list(self, Kind::ColumnList),
+            parent_columns: list(parent, Kind::ColumnList),
+            actions: list(self, Kind::ReferenceOptions),
+        })
     }
 }
-pub(crate) fn foreign_key_name(node: &Node) -> &Node {
-    &child(node, Kind::CheckConstraint).unwrap().children[0]
-}
-pub(crate) fn referential_action(node: &Node) -> ReferentialAction {
-    ReferentialAction {
-        event: if node.value != 0 {
-            ReferenceEvent::Delete
-        } else {
-            ReferenceEvent::Update
-        },
-        action: match node.children[0].kind {
-            Kind::Restrict => ReferenceAction::Restrict,
-            Kind::Cascade => ReferenceAction::Cascade,
-            Kind::SetNull => ReferenceAction::SetNull,
-            Kind::NoAction => ReferenceAction::NoAction,
-            Kind::SetDefault => ReferenceAction::SetDefault,
-            _ => unreachable!(),
-        },
+
+impl<'a> ForeignKeySyntax<'a> {
+    pub fn columns(&self) -> impl Iterator<Item = &'a [u8]> {
+        self.columns.iter().map(Node::as_text)
+    }
+
+    pub fn parent_columns(&self) -> impl Iterator<Item = &'a [u8]> {
+        self.parent_columns.iter().map(Node::as_text)
+    }
+
+    pub fn actions(&self) -> impl ExactSizeIterator<Item = (ReferenceEvent, ReferenceAction)> + '_ {
+        self.actions.iter().map(|node| {
+            let event = if node.value != 0 {
+                ReferenceEvent::Delete
+            } else {
+                ReferenceEvent::Update
+            };
+            let action = match node.children[0].kind {
+                Kind::Restrict => ReferenceAction::Restrict,
+                Kind::Cascade => ReferenceAction::Cascade,
+                Kind::SetNull => ReferenceAction::SetNull,
+                Kind::NoAction => ReferenceAction::NoAction,
+                Kind::SetDefault => ReferenceAction::SetDefault,
+                _ => unreachable!(),
+            };
+            (event, action)
+        })
     }
 }
+
 pub(crate) fn json_storage_definition(node: &Node) -> JsonStorageDefinition<'_> {
     JsonStorageDefinition { column: &node.children[0], chunks: &node.children[1..] }
 }
@@ -739,11 +804,23 @@ pub(crate) fn table_option_properties(node: &Node) -> &[Node] {
 pub(crate) fn table_option_charset(node: &Node) -> &Node {
     &node.children[0]
 }
-pub(crate) fn table_option_organization(node: &Node) -> TableOrganization {
-    if node.children[0].kind == Kind::OrganizationIndex {
-        TableOrganization::Index
-    } else {
-        TableOrganization::Heap
+impl Node {
+    pub fn table_encoding_option(&self) -> Option<DatabaseOption<'_>> {
+        match self.kind {
+            Kind::TableCharset => Some(DatabaseOption::Charset(table_option_charset(self))),
+            Kind::Collation => Some(DatabaseOption::Collation(self)),
+            _ => None,
+        }
+    }
+
+    pub fn table_organization(&self) -> Option<TableOrganization> {
+        (self.kind == Kind::Organization).then(|| {
+            if self.children[0].kind == Kind::OrganizationIndex {
+                TableOrganization::Index
+            } else {
+                TableOrganization::Heap
+            }
+        })
     }
 }
 pub(crate) fn table_option_row_format(node: &Node) -> TableRowFormat {
@@ -879,25 +956,86 @@ pub struct IndexColumnSyntax<'a> {
     pub explicit_direction: bool,
 }
 
+fn index_key_parts(columns: &[Node]) -> impl ExactSizeIterator<Item = IndexColumnSyntax<'_>> {
+    columns.iter().map(|column| {
+        let expression = index_column_expression(column);
+        IndexColumnSyntax {
+            expression,
+            plain_name: (expression.kind == Kind::Ident).then(|| expression.as_text()),
+            prefix: index_column_has_prefix(column).then(|| index_column_prefix(column)),
+            explicit_direction: index_column_has_direction(column),
+        }
+    })
+}
+
+pub struct TableIndexSyntax<'a> {
+    pub name: Option<&'a [u8]>,
+    pub kind: IndexKind,
+    pub method: IndexMethod,
+    pub partition: Option<&'a Node>,
+    pub options: &'a [Node],
+    columns: &'a [Node],
+}
+
+fn explicit_index_scope(options: &[Node]) -> Option<bool> {
+    options.iter().rev().find(|option| option.kind == Kind::IndexScope).map(index_option_global)
+}
+
+impl<'a> TableIndexSyntax<'a> {
+    pub fn explicit_global(&self) -> Option<bool> {
+        explicit_index_scope(self.options)
+    }
+
+    pub fn columns(&self) -> impl ExactSizeIterator<Item = IndexColumnSyntax<'a>> {
+        index_key_parts(self.columns)
+    }
+}
+
+pub enum TableIndexSource<'a> {
+    Explicit(TableIndexSyntax<'a>),
+    PrimaryKey(&'a [Node]),
+    Column { name: &'a Node, primary: bool },
+}
+
 impl CreateIndexSyntax<'_> {
+    pub fn explicit_global(&self) -> Option<bool> {
+        explicit_index_scope(self.options)
+    }
+
     pub fn has_block_size(&self) -> bool {
         self.options.iter().any(|option| option.kind == Kind::BlockSize)
     }
 
     pub fn columns(&self) -> impl ExactSizeIterator<Item = IndexColumnSyntax<'_>> {
-        self.columns.iter().map(|column| {
-            let expression = index_column_expression(column);
-            IndexColumnSyntax {
-                expression,
-                plain_name: (expression.kind == Kind::Ident).then(|| expression.text.as_bytes()),
-                prefix: index_column_has_prefix(column).then(|| index_column_prefix(column)),
-                explicit_direction: index_column_has_direction(column),
-            }
-        })
+        index_key_parts(self.columns)
     }
 }
 
 impl Node {
+    pub fn table_index_source(&self) -> Option<TableIndexSource<'_>> {
+        match self.kind {
+            Kind::Index => {
+                let definition = index_definition(self);
+                Some(TableIndexSource::Explicit(TableIndexSyntax {
+                    name: definition.has_name.then(|| index_definition_name(self).as_text()),
+                    kind: definition.kind,
+                    method: definition.method,
+                    partition: definition.has_partition.then(|| index_definition_partition(self)),
+                    options: definition.options,
+                    columns: definition.columns,
+                }))
+            }
+            Kind::PrimaryKey => Some(TableIndexSource::PrimaryKey(primary_key_columns(self))),
+            Kind::ColumnDefinition => {
+                let definition = column_definition(self);
+                let name = crate::query::name_parts(definition.name).last()?;
+                let primary = definition.attributes.iter().any(|attr| attr.kind == Kind::ColumnPrimaryKey);
+                Some(TableIndexSource::Column { name, primary })
+            }
+            _ => None,
+        }
+    }
+
     pub fn create_index(&self) -> Option<CreateIndexSyntax<'_>> {
         if self.kind != Kind::CreateIndex {
             return None;

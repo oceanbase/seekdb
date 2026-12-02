@@ -1,0 +1,51 @@
+CREATE TABLE scope_binding (
+id INT PRIMARY KEY, k INT, j INT,
+KEY default_local(k),
+KEY implicit_global(j) PARTITION BY HASH(j) PARTITIONS 2,
+KEY last_global(k, j) LOCAL GLOBAL,
+KEY last_local(j, k) GLOBAL LOCAL
+);
+CREATE INDEX standalone_global ON scope_binding(id, k) LOCAL GLOBAL;
+CREATE INDEX standalone_local ON scope_binding(id, j) GLOBAL LOCAL;
+SHOW CREATE TABLE scope_binding;
+Table	Create Table
+scope_binding	CREATE TABLE `scope_binding` (
+  `id` int(11) NOT NULL,
+  `k` int(11) DEFAULT NULL,
+  `j` int(11) DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `default_local` (`k`) BLOCK_SIZE 16384 LOCAL,
+  KEY `implicit_global` (`j`) BLOCK_SIZE 16384 GLOBAL
+ partition by hash(j)
+(partition `p0`,
+partition `p1`),
+  KEY `last_global` (`k`, `j`) BLOCK_SIZE 16384 GLOBAL,
+  KEY `last_local` (`j`, `k`) BLOCK_SIZE 16384 LOCAL,
+  KEY `standalone_global` (`id`, `k`) BLOCK_SIZE 16384 GLOBAL,
+  KEY `standalone_local` (`id`, `j`) BLOCK_SIZE 16384 LOCAL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+INSERT INTO scope_binding VALUES (1, 7, 8);
+SELECT id FROM scope_binding FORCE INDEX (implicit_global) WHERE j = 8;
+id
+1
+CREATE TABLE scope_bad_local (
+id INT PRIMARY KEY, k INT,
+KEY bad_local(k) LOCAL PARTITION BY HASH(k) PARTITIONS 2
+);
+ERROR 0A000: specify partition option of local index not supported
+CREATE TABLE scope_bad_prefix (
+id INT PRIMARY KEY, k VARCHAR(20),
+KEY bad_prefix(k(0)) LOCAL PARTITION BY HASH(k) PARTITIONS 2
+);
+ERROR HY000: Key part 'k' length cannot be 0
+CREATE TABLE scope_bad_fulltext (
+id INT PRIMARY KEY, content TEXT,
+FULLTEXT KEY bad_fulltext(content) GLOBAL
+);
+ERROR 0A000: global fulltext index is not supported
+CREATE TABLE scope_bad_spatial (
+id INT PRIMARY KEY, p POINT NOT NULL,
+SPATIAL KEY bad_spatial(p) GLOBAL
+) PARTITION BY HASH(id) PARTITIONS 2;
+ERROR 0A000: spatial global index not supported
+DROP TABLE scope_binding;

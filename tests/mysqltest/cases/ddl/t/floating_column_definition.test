@@ -1,0 +1,47 @@
+SET sql_mode = '';
+CREATE TABLE float_decl (
+  a FLOAT, b FLOAT(24), c FLOAT(25), d FLOAT(25) UNSIGNED,
+  e FLOAT(9.7), f FLOAT(0), g DOUBLE(8,3) ZEROFILL, h REAL,
+  wide DOUBLE(255,0), generated_score FLOAT AS (a + 1) STORED
+);
+SELECT column_name, column_type FROM information_schema.columns
+WHERE table_schema = DATABASE() AND table_name = 'float_decl' ORDER BY ordinal_position;
+INSERT INTO float_decl (a,g) VALUES (2.5,1.25);
+SELECT a,g,generated_score FROM float_decl;
+SET sql_mode = 'REAL_AS_FLOAT';
+ALTER TABLE float_decl ADD COLUMN real_added REAL;
+ALTER TABLE float_decl MODIFY COLUMN e FLOAT(4,2);
+SELECT column_name, column_type FROM information_schema.columns
+WHERE table_schema = DATABASE() AND table_name = 'float_decl'
+  AND column_name IN ('h','real_added','e') ORDER BY ordinal_position;
+--error 1063
+CREATE TABLE float_too_precise (a FLOAT(54));
+--error 1425
+CREATE TABLE float_too_much_scale (a FLOAT(256,31));
+--error 1439
+CREATE TABLE float_too_wide (a DOUBLE(256,30));
+--error 1439
+CREATE TABLE float_both_zero (a FLOAT(0,0));
+--error 1427
+CREATE TABLE float_scale_exceeds_width (a DOUBLE(2,3));
+--error 1210
+CREATE TABLE float_bad_literal (a FLOAT(18446744073709551616));
+ALTER SYSTEM SET _enable_convert_real_to_decimal = TRUE;
+CREATE TABLE float_converted (a FLOAT(6,2), b DOUBLE(0,0), c FLOAT(25), d REAL(6,2) UNSIGNED);
+SELECT column_name, column_type FROM information_schema.columns
+WHERE table_schema = DATABASE() AND table_name = 'float_converted' ORDER BY ordinal_position;
+--error 1426
+CREATE TABLE float_conversion_precedence (a FLOAT(66,31));
+SELECT n FROM JSON_TABLE('[1.25]', '$[*]' COLUMNS(n FLOAT(5,2) PATH '$')) AS jt;
+delimiter //;
+CREATE PROCEDURE float_decl_proc()
+BEGIN
+  DECLARE n DOUBLE(6,2) DEFAULT 1.25;
+  DECLARE d DECIMAL(5,2) DEFAULT 2.50;
+  SELECT n,d;
+END//
+delimiter ;//
+CALL float_decl_proc();
+DROP PROCEDURE float_decl_proc;
+ALTER SYSTEM SET _enable_convert_real_to_decimal = FALSE;
+DROP TABLE float_decl, float_converted;

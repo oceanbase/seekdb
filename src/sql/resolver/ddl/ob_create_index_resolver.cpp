@@ -166,11 +166,6 @@ IndexOptionsResult IndexDefinitionAdapter::lower_columns_and_options(const peg::
       case ObDDLResolver::MULTI_UNIQUE_KEY: result.form = IndexForm::UniqueMultivalue; break;
       default: ret = OB_ERR_UNEXPECTED; break;
     }
-    switch (resolver.index_scope_) {
-      case ObDDLResolver::NOT_SPECIFIED: result.scope = IndexScope::Default; break;
-      case ObDDLResolver::LOCAL_INDEX: result.scope = IndexScope::Local; break;
-      case ObDDLResolver::GLOBAL_INDEX: result.scope = IndexScope::Global; break;
-    }
   }
   result.code = ret;
   return result;
@@ -424,7 +419,7 @@ int ObCreateIndexResolver::resolve_index_options(rust::Slice<const peg::Node> op
 {
   int ret = OB_SUCCESS;
   if (!options.empty()) {
-    if (OB_FAIL(resolve_table_options(options, true))) {
+    if (OB_FAIL(resolve_table_options(options, true, false))) {
     } else {
       stmt.set_index_dop(table_dop_);
     }

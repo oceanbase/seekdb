@@ -1,0 +1,18 @@
+CREATE TABLE check_binding_duplicate (v INT, CONSTRAINT c CHECK (v > 0), CONSTRAINT C CHECK (v < 10));
+ERROR HY000: Duplicate check constraint name 'C'.
+CREATE TABLE check_binding_empty (v INT, CONSTRAINT `` CHECK (v > 0));
+ERROR HY000: illegal zero-length identifier
+CREATE TABLE check_binding (v INT CONSTRAINT positive CHECK (v > 0), w INT, CHECK (w <> 0), CONSTRAINT ceiling CHECK (v < 9) NOT ENFORCED);
+SELECT COUNT(*) AS generated_names FROM information_schema.table_constraints WHERE table_schema = DATABASE() AND table_name = 'check_binding' AND LEFT(constraint_name,22) = 'check_binding_OBCHECK_';
+generated_names
+1
+INSERT INTO check_binding VALUES (10,1);
+INSERT INTO check_binding VALUES (0,1);
+ERROR HY000: check constraint violated
+ALTER TABLE check_binding ADD CONSTRAINT check_total CHECK (v+w>2);
+INSERT INTO check_binding VALUES (1,1);
+ERROR HY000: check constraint violated
+SELECT * FROM check_binding;
+v	w
+10	1
+DROP TABLE check_binding;

@@ -1,0 +1,59 @@
+CREATE TABLE integer_decl (
+flag BOOLEAN, tiny TINYINT, small SMALLINT UNSIGNED,
+med MEDIUMINT(0), regular INT(5) ZEROFILL, big BIGINT,
+max_width INT(255), wrapped INT(65537), signed_wrap INT(32768) UNSIGNED,
+gen INT AS (tiny + 1) STORED
+);
+SHOW COLUMNS FROM integer_decl;
+Field	Type	Null	Key	Default	Extra
+flag	tinyint(1)	YES		NULL
+tiny	tinyint(4)	YES		NULL
+small	smallint(5) unsigned	YES		NULL
+med	mediumint(9)	YES		NULL
+regular	int(5) unsigned	YES		NULL
+big	bigint(20)	YES		NULL
+max_width	int(255)	YES		NULL
+wrapped	int(1)	YES		NULL
+signed_wrap	int(10) unsigned	YES		NULL
+gen	int(11)	YES		(`tiny` + 1)	STORED GENERATED
+INSERT INTO integer_decl(flag,tiny,small,med,regular,big) VALUES(1,-2,42,3,4,5);
+SELECT flag,tiny,small,med,regular,big,gen FROM integer_decl;
+flag	tiny	small	med	regular	big	gen
+1	-2	42	3	00004	5	-1
+ALTER TABLE integer_decl ADD COLUMN extra INT(8) UNSIGNED NOT NULL DEFAULT 7;
+ALTER TABLE integer_decl MODIFY COLUMN small SMALLINT(4) ZEROFILL;
+SHOW COLUMNS FROM integer_decl;
+Field	Type	Null	Key	Default	Extra
+flag	tinyint(1)	YES		NULL
+tiny	tinyint(4)	YES		NULL
+small	smallint(4) unsigned	YES		NULL
+med	mediumint(9)	YES		NULL
+regular	int(5) unsigned	YES		NULL
+big	bigint(20)	YES		NULL
+max_width	int(255)	YES		NULL
+wrapped	int(1)	YES		NULL
+signed_wrap	int(10) unsigned	YES		NULL
+gen	int(11)	YES		(`tiny` + 1)	STORED GENERATED
+extra	int(8) unsigned	NO		7
+ALTER TABLE integer_decl MODIFY COLUMN small SMALLINT(256);
+ERROR 42000: Display width out of range for column 'small' (max = 255)
+CREATE TABLE integer_too_wide (a BIGINT(256));
+ERROR 42000: Display width out of range for column 'a' (max = 255)
+CREATE TABLE integer_bad_literal (a INT(18446744073709551616));
+ERROR HY000: Type parameter '18446744073709551616' is outside the unsigned integer range
+SELECT n FROM JSON_TABLE('[1,2]', '$[*]' COLUMNS(n SMALLINT UNSIGNED PATH '$')) AS jt;
+n
+1
+2
+SELECT n FROM JSON_TABLE('[1]', '$[*]' COLUMNS(n INT(256) PATH '$')) AS jt;
+ERROR 42000: Display width out of range for column 'n' (max = 255)
+CREATE PROCEDURE integer_decl_proc()
+BEGIN
+DECLARE a SMALLINT(2) UNSIGNED DEFAULT 5;
+SELECT a;
+END//
+CALL integer_decl_proc();
+a
+5
+DROP PROCEDURE integer_decl_proc;
+DROP TABLE integer_decl;

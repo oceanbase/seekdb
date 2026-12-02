@@ -1,0 +1,14 @@
+--error 3822
+CREATE TABLE check_binding_duplicate (v INT, CONSTRAINT c CHECK (v > 0), CONSTRAINT C CHECK (v < 10));
+--error 5854
+CREATE TABLE check_binding_empty (v INT, CONSTRAINT `` CHECK (v > 0));
+CREATE TABLE check_binding (v INT CONSTRAINT positive CHECK (v > 0), w INT, CHECK (w <> 0), CONSTRAINT ceiling CHECK (v < 9) NOT ENFORCED);
+SELECT COUNT(*) AS generated_names FROM information_schema.table_constraints WHERE table_schema = DATABASE() AND table_name = 'check_binding' AND LEFT(constraint_name,22) = 'check_binding_OBCHECK_';
+INSERT INTO check_binding VALUES (10,1);
+--error 3819
+INSERT INTO check_binding VALUES (0,1);
+ALTER TABLE check_binding ADD CONSTRAINT check_total CHECK (v+w>2);
+--error 3819
+INSERT INTO check_binding VALUES (1,1);
+SELECT * FROM check_binding;
+DROP TABLE check_binding;

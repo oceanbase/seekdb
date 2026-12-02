@@ -1,0 +1,31 @@
+CREATE TABLE partition_default (id INT PRIMARY KEY) PARTITION BY KEY();
+CREATE TABLE partition_named (id INT PRIMARY KEY)
+  PARTITION BY HASH(id) PARTITIONS 2 (PARTITION pa, PARTITION pb);
+CREATE TABLE partition_inferred (a INT, b INT, PRIMARY KEY(a,b))
+  PARTITION BY RANGE(a) SUBPARTITION BY HASH(b) SUBPARTITIONS 2
+  (PARTITION pa VALUES LESS THAN (10), PARTITION pb VALUES LESS THAN (MAXVALUE));
+CREATE TABLE partition_individual (a INT, b INT, PRIMARY KEY(a,b))
+  PARTITION BY RANGE(a) SUBPARTITION BY HASH(b) SUBPARTITIONS 2
+  (PARTITION pa VALUES LESS THAN (10) (SUBPARTITION pa_a, SUBPARTITION pa_b),
+   PARTITION pb VALUES LESS THAN (MAXVALUE));
+CREATE TABLE partition_template (a INT, b INT, PRIMARY KEY(a,b))
+  PARTITION BY LIST(a) SUBPARTITION BY HASH(b)
+  SUBPARTITION TEMPLATE (SUBPARTITION sa, SUBPARTITION sb)
+  (PARTITION pa VALUES IN (1), PARTITION pb VALUES IN (2));
+SELECT TABLE_NAME, PARTITION_NAME, SUBPARTITION_NAME
+FROM information_schema.PARTITIONS WHERE TABLE_SCHEMA = DATABASE()
+  AND TABLE_NAME IN ('partition_default','partition_named','partition_inferred',
+                     'partition_individual','partition_template')
+ORDER BY TABLE_NAME, PARTITION_ORDINAL_POSITION, SUBPARTITION_ORDINAL_POSITION;
+INSERT INTO partition_individual VALUES (1,1),(12,1);
+SELECT a,b FROM partition_individual PARTITION (pb);
+--error 1504
+CREATE TABLE partition_zero (id INT) PARTITION BY HASH(id) PARTITIONS 0;
+--error 1499
+CREATE TABLE partition_limit (id INT) PARTITION BY HASH(id) PARTITIONS 65537;
+--error 1064
+CREATE TABLE partition_mismatch (id INT)
+  PARTITION BY HASH(id) PARTITIONS 3 (PARTITION pa, PARTITION pb);
+--error 1064
+CREATE TABLE partition_range_empty (id INT) PARTITION BY RANGE(id);
+DROP TABLE partition_default, partition_named, partition_inferred, partition_individual, partition_template;

@@ -2,7 +2,7 @@
 # (OceanBase-lite) C++ server. In-tree path dependencies are members automatically.
 [workspace]
 resolver = "2"
-members = ["rust/seekdb-rust", "rust/pl-runtime", "rust/sql-scalar", "rust/sql-decimal", "bazel/prost-codegen"]
+members = ["rust/seekdb-rust", "rust/pl-runtime", "rust/sql-scalar", "rust/sql-decimal", "rust/sql-types", "bazel/prost-codegen"]
 
 [profile.release]
 opt-level = 3

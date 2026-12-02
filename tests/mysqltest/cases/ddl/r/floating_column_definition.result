@@ -1,0 +1,71 @@
+SET sql_mode = '';
+CREATE TABLE float_decl (
+a FLOAT, b FLOAT(24), c FLOAT(25), d FLOAT(25) UNSIGNED,
+e FLOAT(9.7), f FLOAT(0), g DOUBLE(8,3) ZEROFILL, h REAL,
+wide DOUBLE(255,0), generated_score FLOAT AS (a + 1) STORED
+);
+SELECT column_name, column_type FROM information_schema.columns
+WHERE table_schema = DATABASE() AND table_name = 'float_decl' ORDER BY ordinal_position;
+column_name	column_type
+a	float
+b	float
+c	double
+d	float unsigned
+e	float
+f	float
+g	double(8,3) unsigned zerofill
+h	double
+wide	double(255,0)
+generated_score	float
+INSERT INTO float_decl (a,g) VALUES (2.5,1.25);
+SELECT a,g,generated_score FROM float_decl;
+a	g	generated_score
+2.5	0001.250	3.5
+SET sql_mode = 'REAL_AS_FLOAT';
+ALTER TABLE float_decl ADD COLUMN real_added REAL;
+ALTER TABLE float_decl MODIFY COLUMN e FLOAT(4,2);
+SELECT column_name, column_type FROM information_schema.columns
+WHERE table_schema = DATABASE() AND table_name = 'float_decl'
+  AND column_name IN ('h','real_added','e') ORDER BY ordinal_position;
+column_name	column_type
+e	float(4,2)
+h	double
+real_added	float
+CREATE TABLE float_too_precise (a FLOAT(54));
+ERROR 42000: Incorrect column specifier for column 'a'
+CREATE TABLE float_too_much_scale (a FLOAT(256,31));
+ERROR 42000: Too big scale 31 specified for column 'a'. Maximum is 30.
+CREATE TABLE float_too_wide (a DOUBLE(256,30));
+ERROR 42000: Display width out of range for column 'a' (max = 255)
+CREATE TABLE float_both_zero (a FLOAT(0,0));
+ERROR 42000: Display width out of range for column 'a' (max = 255)
+CREATE TABLE float_scale_exceeds_width (a DOUBLE(2,3));
+ERROR 42000: For float(M,D), double(M,D) or decimal(M,D), M must be >= D (column 'a').
+CREATE TABLE float_bad_literal (a FLOAT(18446744073709551616));
+ERROR HY000: Type parameter '18446744073709551616' is outside the unsigned integer range
+ALTER SYSTEM SET _enable_convert_real_to_decimal = TRUE;
+CREATE TABLE float_converted (a FLOAT(6,2), b DOUBLE(0,0), c FLOAT(25), d REAL(6,2) UNSIGNED);
+SELECT column_name, column_type FROM information_schema.columns
+WHERE table_schema = DATABASE() AND table_name = 'float_converted' ORDER BY ordinal_position;
+column_name	column_type
+a	decimal(6,2)
+b	decimal(10,0)
+c	double
+d	decimal(6,2) unsigned
+CREATE TABLE float_conversion_precedence (a FLOAT(66,31));
+ERROR 42000: Too big precision 66 specified for column 'a'. Maximum is 65.
+SELECT n FROM JSON_TABLE('[1.25]', '$[*]' COLUMNS(n FLOAT(5,2) PATH '$')) AS jt;
+n
+1.25
+CREATE PROCEDURE float_decl_proc()
+BEGIN
+DECLARE n DOUBLE(6,2) DEFAULT 1.25;
+DECLARE d DECIMAL(5,2) DEFAULT 2.50;
+SELECT n,d;
+END//
+CALL float_decl_proc();
+n	d
+1.25	2.50
+DROP PROCEDURE float_decl_proc;
+ALTER SYSTEM SET _enable_convert_real_to_decimal = FALSE;
+DROP TABLE float_decl, float_converted;
