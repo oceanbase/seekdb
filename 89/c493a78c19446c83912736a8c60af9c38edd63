@@ -1,0 +1,14 @@
+src/oblib/lib/thread_local/ob_tsi_utils.cpp
+  h_a1f5dc757e55fc 28-29,31-32,34-35,38,41,81
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "89c493a78c19446c83912736a8c60af9c38edd63",
+  "prompts": {},
+  "humans": {
+    "h_a1f5dc757e55fc": {
+      "author": "wangyunlai.wyl <wangyunlai.wyl@U-Y44N21LQ-2319.local>"
+    }
+  }
+}
