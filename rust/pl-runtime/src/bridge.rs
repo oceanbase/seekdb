@@ -87,6 +87,7 @@ mod ffi {
         DuplicateLabel,
         UnknownTarget,
         UnknownSource,
+        UnknownSystemVariable,
         PositionalAfterNamed,
         RestrictedAutocommit,
         ReturnOutsideFunction,
@@ -180,13 +181,21 @@ mod ffi {
         id: u64,
         version: i64,
         output_arguments: Vec<usize>,
-        user_arguments: Vec<UserVariableArgument>,
+        variable_arguments: Vec<VariableArgument>,
     }
 
-    struct UserVariableArgument {
+    enum VariableArgumentScope {
+        User,
+        DefaultSystem,
+        SessionSystem,
+        GlobalSystem,
+    }
+
+    struct VariableArgument {
         index: usize,
         name: Vec<u8>,
-        mode: ProcedureMode,
+        scope: VariableArgumentScope,
+        write_back: bool,
     }
 
     struct BoundSql {
@@ -204,7 +213,7 @@ mod ffi {
 
     enum FirstUseError {
         None,
-        UnsupportedIteration,
+        UnsupportedStatement,
     }
 
     struct BodyCompilation {
@@ -1285,14 +1294,14 @@ fn compile_body(
         Ok(Some(body)) => {
             result.sql_commands = body.sql_commands.into_iter().map(|query| {
                 use crate::CursorAction;
-                use crate::compiler::SettingScope;
+                use crate::compiler::{SettingScope, VariableArgumentScope};
                 use ffi::StatementOp as Op;
                 let mut setting = ffi::VariableSetting {
                     scope: ffi::SettingScope::None, name: Vec::new(), is_default: false,
                 };
                 let mut call = ffi::ProcedureCall {
                     state: ffi::CallState::None, id: 0, version: 0, output_arguments: Vec::new(),
-                    user_arguments: Vec::new(),
+                    variable_arguments: Vec::new(),
                 };
                 let (op, cursor, diagnostic_slots, stacked_diagnostics) = match query.kind {
                     CommandKind::Sql => (Op::Sql, 0, Vec::new(), false),
@@ -1311,19 +1320,21 @@ fn compile_body(
                     CommandKind::Diagnostics { stacked, slots } => (Op::Sql, 0, slots, stacked),
                     CommandKind::Call(procedure) => {
                         match procedure {
-                            ProcedureCall::Invoke { procedure, output_arguments, user_arguments } => {
+                            ProcedureCall::Invoke { procedure, output_arguments, variable_arguments } => {
                                 call.state = ffi::CallState::Resolved;
                                 call.id = procedure.id;
                                 call.version = procedure.version;
                                 call.output_arguments = output_arguments;
-                                call.user_arguments = user_arguments.into_iter().map(|argument| ffi::UserVariableArgument {
+                                call.variable_arguments = variable_arguments.into_iter().map(|argument| ffi::VariableArgument {
                                     index: argument.index,
                                     name: argument.name,
-                                    mode: match argument.mode {
-                                        ProcedureMode::In => ffi::ProcedureMode::In,
-                                        ProcedureMode::Out => ffi::ProcedureMode::Out,
-                                        ProcedureMode::InOut => ffi::ProcedureMode::InOut,
+                                    scope: match argument.scope {
+                                        VariableArgumentScope::User => ffi::VariableArgumentScope::User,
+                                        VariableArgumentScope::DefaultSystem => ffi::VariableArgumentScope::DefaultSystem,
+                                        VariableArgumentScope::SessionSystem => ffi::VariableArgumentScope::SessionSystem,
+                                        VariableArgumentScope::GlobalSystem => ffi::VariableArgumentScope::GlobalSystem,
                                     },
+                                    write_back: argument.write_back,
                                 }).collect();
                             }
                             ProcedureCall::Missing => call.state = ffi::CallState::Missing,
@@ -1357,8 +1368,8 @@ fn compile_body(
             result.cursor_slots = body.cursor_slots;
             match body.program {
                 Ok(program) => result.program.0 = Some(Arc::new(program)),
-                Err(FirstUseError::UnsupportedIteration) => {
-                    result.first_use_error = ffi::FirstUseError::UnsupportedIteration;
+                Err(FirstUseError::UnsupportedIteration | FirstUseError::SystemVariableOutput) => {
+                    result.first_use_error = ffi::FirstUseError::UnsupportedStatement;
                 }
             }
             result.outputs = body.outputs;
@@ -1427,6 +1438,11 @@ fn compile_body(
         Err(CompileError::UnknownSource(name)) => {
             result.name = name;
             BodyStatus::UnknownSource
+        }
+        Err(CompileError::UnknownSystemVariable { name, offset }) => {
+            result.name = name;
+            result.error_offset = offset;
+            BodyStatus::UnknownSystemVariable
         }
         Err(CompileError::PositionalAfterNamed { offset }) => {
             result.error_offset = offset;

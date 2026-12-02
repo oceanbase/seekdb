@@ -581,7 +581,7 @@ pub fn variable_name(expression: &Node) -> &str {
         expression.text.as_str()
     }
 }
-pub(crate) fn variable_scope(expression: &Node) -> VariableScope {
+pub fn variable_scope(expression: &Node) -> VariableScope {
     match expression.value {
         0 => VariableScope::Default,
         1 => VariableScope::Global,
