@@ -1136,7 +1136,7 @@ bool binding::is_candidate(const peg::Node &syntax, const ObResolverParams &para
 int binding::bind(const peg::Node &syntax, const ObResolverParams &params,
                   bool safe_updates, CatalogReader &catalog, StatementBinding &result,
                   rust::Slice<const ValuesTargetColumn> values_target, const InsertSelectUpdate *insert,
-                  bool allow_found_rows)
+                  bool allow_found_rows, TableRequest creating_view)
 {
   int ret = OB_SUCCESS;
   bool decimal_literals = false;
@@ -1186,7 +1186,7 @@ int binding::bind(const peg::Node &syntax, const ObResolverParams &params,
   }
   const ParseInput input{sql_bytes(params.syntax_->original_source()), effects,
                          insert == nullptr ? nullptr : insert->syntax,
-                         parser_mode(params.session_info_->get_sql_mode()), view_stack};
+                         parser_mode(params.session_info_->get_sql_mode()), view_stack, creating_view};
   OX(result = bind_statement(syntax, input,
       insert == nullptr ? TableFacts{} : insert->target.write_target_facts(),
       sql_bytes(params.session_info_->get_database_name()), context, values_target, catalog));
@@ -3367,7 +3367,10 @@ int ObSelectResolver::try_bind_query(const peg::Node &parse_tree, bool &handled,
                       || params_.is_from_create_table_ || params_.is_from_create_view_)
       && binding::is_candidate(parse_tree, params_, insert_source)) {
     ObSEArray<const ObTableSchema *, 4> schemas;
-    const bool allow_views = !params_.is_from_create_view_ && !params_.is_in_view_
+    const binding::TableRequest creating_view = params_.is_from_create_view_
+        ? binding::TableRequest{sql_bytes(get_view_db_name()), sql_bytes(get_view_name())}
+        : binding::TableRequest{};
+    const bool allow_views = (!params_.is_from_create_view_ || !creating_view.name.empty()) && !params_.is_in_view_
         && !session_info_->is_table_name_hidden();
     binding::CatalogReader catalog(params_, schemas, false, allow_views);
     binding::StatementBinding result;
@@ -3399,7 +3402,7 @@ int ObSelectResolver::try_bind_query(const peg::Node &parse_tree, bool &handled,
     OZ(binding::bind(parse_tree, params_, false, catalog, result,
         rust::Slice<const binding::ValuesTargetColumn>(
             values_target.get_data(), static_cast<size_t>(values_target.count())),
-        insert_update, has_calc_found_rows_));
+        insert_update, has_calc_found_rows_, creating_view));
     if (OB_FAIL(ret)) {
       return ret;
     }
