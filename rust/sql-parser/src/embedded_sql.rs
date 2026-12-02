@@ -95,6 +95,31 @@ pub fn rewrite_routine_sql<'a>(
     Some(rewrite_sql_region(statement, source, symbols, statement, range))
 }
 
+fn cursor_select(body: &Node) -> Option<&Node> {
+    if body.kind != Kind::PlSql {
+        return None;
+    }
+    let query = crate::routine::routine_sql_statement(body);
+    (query.kind == Kind::Select
+        && crate::query::into(query).is_none()
+        && !crate::query::query_has_lock(query)).then_some(query)
+}
+
+pub fn is_supported_cursor_query(body: &Node) -> bool {
+    cursor_select(body).is_some()
+}
+
+pub fn rewrite_cursor_query<'a>(
+    body: &'a Node,
+    source: &[u8],
+    symbols: &[SqlSymbolBinding<'_>],
+) -> Option<EmbeddedSql<'a>> {
+    let query = cursor_select(body)?;
+    let range = body.start..body.end;
+    source.get(range.clone())?;
+    Some(rewrite_sql_region(query, source, symbols, query, range))
+}
+
 fn rewrite_sql_region<'a>(
     statement: &'a Node,
     sql: &[u8],

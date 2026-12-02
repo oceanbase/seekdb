@@ -12,23 +12,28 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{Address, Handler, Instruction, Matcher, Program, SignalOperands, SignalTarget, Slot};
+use crate::{
+    Address, CursorAction, Handler, Instruction, Matcher, Program, SignalOperands, SignalTarget,
+    Slot,
+};
 use sql_decimal::{Decimal, DecimalType, DeclarationError};
 use sql_parser::{
     bind_integer_declaration, embedded_sql_symbols,
     expression::{parenthesized_expression, type_syntax},
+    is_supported_cursor_query,
     query::{assignment_target, assignment_value, name_is_wildcard, name_parts},
-    rewrite_routine_sql,
+    rewrite_cursor_query, rewrite_routine_sql,
     routine::{
         block_declarations, block_end_label, block_has_end_label, block_label, block_statements,
         case_branches, condition_declaration_value, condition_error_code, condition_is_sqlstate,
         condition_name, condition_sqlstate, control_alternative, control_body, control_condition,
-        control_has_alternative, declaration_default, declaration_has_default, declaration_names,
-        declaration_type, handler_body, handler_conditions, handler_continues, labeled_body,
-        loop_target, return_expression, routine_body, routine_sql_statement, signal_condition,
+        control_has_alternative, cursor_fetch_targets, cursor_name, cursor_query,
+        declaration_default, declaration_has_default, declaration_names, declaration_type,
+        handler_body, handler_conditions, handler_continues, labeled_body, loop_target,
+        return_expression, routine_body, routine_sql_statement, signal_condition,
         signal_has_condition, signal_item_expression, signal_item_name, signal_items,
     },
-    routine_sql_targets, setting_assignments, BinaryOperator, IntegerDeclaration,
+    routine_sql_targets, setting_assignments, BinaryOperator, EmbeddedSql, IntegerDeclaration,
     IntegerDeclarationError, LiteralKind, Node, NodeKind, SqlSymbolBinding, TypeName,
     UnaryOperator,
 };
@@ -61,6 +66,8 @@ pub enum CompileError {
     UnknownSource(Vec<u8>),
     ReturnOutsideFunction,
     DuplicateCondition(Vec<u8>),
+    DuplicateCursor(Vec<u8>),
+    UnknownCursor(Vec<u8>),
     UnknownCondition(Vec<u8>),
     DuplicateHandler,
     InvalidSignalCondition,
@@ -79,9 +86,17 @@ pub struct CompiledBody {
     pub has_handlers: bool,
     pub has_signal: bool,
     pub sql_commands: Vec<BoundSql>,
+    pub cursor_slots: usize,
+}
+
+pub enum CommandKind {
+    Sql,
+    Cursor(CursorAction, Slot),
 }
 
 pub struct BoundSql {
+    pub kind: CommandKind,
+    pub route_position: Option<Address>,
     pub sql: Vec<u8>,
     pub inputs: Vec<SqlType>,
     pub outputs: Vec<SqlType>,
@@ -115,6 +130,7 @@ enum DeclaredType<'a> {
 enum BlockDeclaration<'a> {
     Local(Declaration<'a>),
     Condition(&'a [u8], &'a Node),
+    Cursor(&'a [u8], &'a Node),
     Handler {
         continues: bool,
         conditions: &'a [Node],
@@ -235,6 +251,11 @@ enum Statement<'a> {
     Return(Input<'a>),
     Signal(SignalStatement<'a>),
     Case(CaseStatement<'a>),
+    Cursor {
+        name: &'a [u8],
+        action: CursorAction,
+        targets: Vec<&'a [u8]>,
+    },
     Sql {
         statement: &'a Node,
         targets: Vec<&'a [u8]>,
@@ -273,6 +294,9 @@ impl<'a> Block<'a> {
                 NodeKind::PlDeclaration => {
                     Some(BlockDeclaration::Local(Declaration::decode(node)?))
                 }
+                NodeKind::PlCursor if is_supported_cursor_query(cursor_query(node)) => Some(
+                    BlockDeclaration::Cursor(identifier(cursor_name(node))?, cursor_query(node)),
+                ),
                 NodeKind::PlConditionDeclaration => Some(BlockDeclaration::Condition(
                     identifier(condition_name(node))?,
                     condition_declaration_value(node),
@@ -344,6 +368,24 @@ impl<'a> Statement<'a> {
                     })
                     .collect::<Option<_>>()?;
                 Some(Self::Set(assignments))
+            }
+            NodeKind::PlOpen | NodeKind::PlFetch | NodeKind::PlClose => {
+                let (action, targets) = match statement.kind() {
+                    NodeKind::PlOpen => (CursorAction::Open, Vec::new()),
+                    NodeKind::PlClose => (CursorAction::Close, Vec::new()),
+                    _ => (
+                        CursorAction::Fetch,
+                        cursor_fetch_targets(statement)
+                            .iter()
+                            .map(identifier)
+                            .collect::<Option<_>>()?,
+                    ),
+                };
+                Some(Self::Cursor {
+                    name: identifier(cursor_name(statement))?,
+                    action,
+                    targets,
+                })
             }
             NodeKind::PlCase => Some(Self::Case(CaseStatement::decode(statement, depth + 1)?)),
             NodeKind::PlIf => {
@@ -572,6 +614,12 @@ struct LabelScope<'a> {
     iterations: Vec<Address>,
 }
 
+struct CursorBinding {
+    slot: Slot,
+    open_command: crate::SqlId,
+    bindings: Box<[NodeId]>,
+}
+
 struct Binder<'a> {
     scopes: Vec<Scope<'a>>,
     slots: usize,
@@ -588,6 +636,7 @@ struct Binder<'a> {
     visible_label_start: usize,
     closed_labels: Vec<(&'a [u8], LabelKind)>,
     invalid_signal_item_code: i32,
+    cursors: HashMap<Vec<u8>, CursorBinding>,
 }
 
 impl<'a> Binder<'a> {
@@ -752,10 +801,14 @@ impl<'a> Binder<'a> {
         let mut skip_handlers = None;
         for declaration in block.declarations {
             match declaration {
-                BlockDeclaration::Local(local) if skip_handlers.is_none() => {
+                BlockDeclaration::Local(local)
+                    if skip_handlers.is_none() && (depth != 2 || self.cursors.is_empty()) =>
+                {
                     self.bind_local(local)?
                 }
-                BlockDeclaration::Condition(name, node) if skip_handlers.is_none() => {
+                BlockDeclaration::Condition(name, node)
+                    if skip_handlers.is_none() && (depth != 2 || self.cursors.is_empty()) =>
+                {
                     let scope = self.scopes.last_mut().ok_or(CompileError::InvalidProgram)?;
                     if scope
                         .conditions
@@ -764,6 +817,15 @@ impl<'a> Binder<'a> {
                     {
                         return Err(CompileError::DuplicateCondition(name.to_vec()));
                     }
+                }
+                BlockDeclaration::Cursor(name, query) if depth == 2 && skip_handlers.is_none() => {
+                    self.declare_cursor(name, query)?;
+                }
+                BlockDeclaration::Cursor(..) => return Err(CompileError::Unsupported),
+                BlockDeclaration::Local(_) | BlockDeclaration::Condition(..)
+                    if skip_handlers.is_none() =>
+                {
+                    return Err(CompileError::Unsupported)
                 }
                 BlockDeclaration::Handler {
                     continues,
@@ -1198,6 +1260,11 @@ impl<'a> Binder<'a> {
                     continue;
                 }
                 Statement::Signal(statement) => self.bind_signal(statement)?,
+                Statement::Cursor {
+                    name,
+                    action,
+                    targets,
+                } => self.bind_cursor(name, action, &targets)?,
                 Statement::Sql { statement, targets } => self.bind_sql(statement, &targets)?,
                 Statement::Return(input) => {
                     let target = self
@@ -1246,7 +1313,11 @@ impl<'a> Binder<'a> {
         Ok(())
     }
 
-    fn bind_sql(&mut self, statement: &Node, targets: &[&[u8]]) -> Result<(), CompileError> {
+    fn rewrite_sql(
+        &self,
+        statement: &'a Node,
+        cursor: bool,
+    ) -> Result<EmbeddedSql<'a>, CompileError> {
         let span = statement.span();
         if self.source.get(span.start..span.end).is_none() {
             return Err(CompileError::Unsupported);
@@ -1261,34 +1332,132 @@ impl<'a> Binder<'a> {
                 })
             })
             .collect();
-        let rewritten = rewrite_routine_sql(statement, self.source, &symbols)
-            .ok_or(CompileError::Unsupported)?;
-        let mut bindings = Vec::with_capacity(rewritten.bindings.len());
-        let mut inputs = Vec::with_capacity(rewritten.bindings.len());
-        for reference in rewritten.bindings {
-            let binding = identifier(reference.node)
-                .and_then(|name| self.lookup(name))
-                .ok_or(CompileError::Unsupported)?;
-            bindings.push(self.emit_expression(Expr::Input(binding.slot)));
-            inputs.push(binding.ty);
+        if cursor {
+            rewrite_cursor_query(statement, self.source, &symbols)
+        } else {
+            rewrite_routine_sql(statement, self.source, &symbols)
         }
-        let destinations = targets
+        .ok_or(CompileError::Unsupported)
+    }
+
+    fn sql_inputs(
+        &mut self,
+        rewritten: &EmbeddedSql<'_>,
+    ) -> Result<(Box<[NodeId]>, Vec<SqlType>), CompileError> {
+        rewritten
+            .bindings
+            .iter()
+            .map(|reference| {
+                let binding = identifier(reference.node)
+                    .and_then(|name| self.lookup(name))
+                    .ok_or(CompileError::Unsupported)?;
+                Ok((self.emit_expression(Expr::Input(binding.slot)), binding.ty))
+            })
+            .collect::<Result<(Vec<_>, Vec<_>), _>>()
+            .map(|(bindings, types)| (bindings.into_boxed_slice(), types))
+    }
+
+    fn sql_outputs(&self, targets: &[&[u8]]) -> Result<Vec<Binding>, CompileError> {
+        targets
             .iter()
             .map(|name| self.lookup(name).ok_or(CompileError::Unsupported))
-            .collect::<Result<Vec<_>, _>>()?;
+            .collect()
+    }
+
+    fn add_sql(&mut self, sql: BoundSql) -> Result<crate::SqlId, CompileError> {
         let command = self
             .sql_commands
             .len()
             .try_into()
             .map_err(|_| CompileError::InvalidProgram)?;
-        self.sql_commands.push(BoundSql {
+        self.sql_commands.push(sql);
+        Ok(command)
+    }
+
+    fn bind_sql(&mut self, statement: &'a Node, targets: &[&[u8]]) -> Result<(), CompileError> {
+        let rewritten = self.rewrite_sql(statement, false)?;
+        let (bindings, inputs) = self.sql_inputs(&rewritten)?;
+        let destinations = self.sql_outputs(targets)?;
+        let command = self.add_sql(BoundSql {
+            kind: CommandKind::Sql,
+            route_position: Some(self.instructions.len()),
             sql: rewritten.sql,
             inputs,
             outputs: destinations.iter().map(|binding| binding.ty).collect(),
-        });
+        })?;
         self.instructions.push(Instruction::Sql {
             command,
-            bindings: bindings.into_boxed_slice(),
+            bindings,
+            outputs: destinations.iter().map(|binding| binding.slot).collect(),
+        });
+        Ok(())
+    }
+
+    fn declare_cursor(&mut self, name: &[u8], query: &'a Node) -> Result<(), CompileError> {
+        let key = name.to_ascii_lowercase();
+        if self.cursors.contains_key(&key) {
+            return Err(CompileError::DuplicateCursor(name.to_vec()));
+        }
+        if self.lookup(name).is_some() {
+            return Err(CompileError::Unsupported);
+        }
+        let slot = self.slots;
+        self.slots += 1;
+        let rewritten = self.rewrite_sql(query, true)?;
+        let (bindings, inputs) = self.sql_inputs(&rewritten)?;
+        let open_command = self.add_sql(BoundSql {
+            kind: CommandKind::Cursor(CursorAction::Open, slot),
+            route_position: None,
+            sql: rewritten.sql,
+            inputs,
+            outputs: Vec::new(),
+        })?;
+        self.cursors.insert(
+            key,
+            CursorBinding {
+                slot,
+                open_command,
+                bindings,
+            },
+        );
+        Ok(())
+    }
+
+    fn bind_cursor(
+        &mut self,
+        name: &[u8],
+        action: CursorAction,
+        targets: &[&[u8]],
+    ) -> Result<(), CompileError> {
+        let cursor = self
+            .cursors
+            .get(&name.to_ascii_lowercase())
+            .ok_or_else(|| CompileError::UnknownCursor(name.to_vec()))?;
+        let slot = cursor.slot;
+        let destinations = self.sql_outputs(targets)?;
+        let (command, bindings) = if action == CursorAction::Open {
+            if self.handler_depth == 0 {
+                // The declaration checks the query, but routing follows the first OPEN.
+                self.sql_commands[cursor.open_command as usize]
+                    .route_position
+                    .get_or_insert(self.instructions.len());
+            }
+            (cursor.open_command, cursor.bindings.clone())
+        } else {
+            let command = self.add_sql(BoundSql {
+                kind: CommandKind::Cursor(action, slot),
+                route_position: None,
+                sql: Vec::new(),
+                inputs: Vec::new(),
+                outputs: destinations.iter().map(|binding| binding.ty).collect(),
+            })?;
+            (command, Box::default())
+        };
+        self.instructions.push(Instruction::Cursor {
+            slot,
+            action,
+            command,
+            bindings,
             outputs: destinations.iter().map(|binding| binding.slot).collect(),
         });
         Ok(())
@@ -1354,6 +1523,7 @@ pub fn compile_routine(
         visible_label_start: 0,
         closed_labels: Vec::new(),
         invalid_signal_item_code,
+        cursors: HashMap::new(),
     };
     let mut outputs = Vec::new();
     for parameter in parameters {
@@ -1393,6 +1563,7 @@ pub fn compile_routine(
     )
     .and_then(|program| program.with_handlers(handlers))
     .map_err(|_| CompileError::InvalidProgram)?;
+    let cursor_slots = program.cursor_slots;
     Ok(Some(CompiledBody {
         program,
         outputs,
@@ -1400,5 +1571,6 @@ pub fn compile_routine(
         has_handlers,
         has_signal,
         sql_commands: binder.sql_commands,
+        cursor_slots,
     }))
 }

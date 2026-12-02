@@ -101,11 +101,11 @@ pub fn loop_target(node: &Node) -> &Node {
     &node.children[0]
 }
 
-pub(crate) fn cursor_name(node: &Node) -> &Node {
+pub fn cursor_name(node: &Node) -> &Node {
     &node.children[0]
 }
 
-pub(crate) fn cursor_query(node: &Node) -> &Node {
+pub fn cursor_query(node: &Node) -> &Node {
     &node.children[3]
 }
 
@@ -116,7 +116,7 @@ pub(crate) fn cursor_fetch_target(mut value: Node) -> Node {
     value
 }
 
-pub(crate) fn cursor_fetch_targets(node: &Node) -> &[Node] {
+pub fn cursor_fetch_targets(node: &Node) -> &[Node] {
     &node.children[1].children[0].children
 }
 

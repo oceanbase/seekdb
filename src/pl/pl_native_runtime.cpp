@@ -1103,6 +1103,12 @@ int compile_routine_body(const share::schema::ObRoutineInfo &routine, const Pars
     case BodyStatus::ReturnOutsideFunction:
       LOG_USER_ERROR(OB_ER_SP_BADRETURN);
       return OB_ER_SP_BADRETURN;
+    case BodyStatus::DuplicateCursor:
+      LOG_USER_ERROR(OB_ERR_SP_DUP_CURSOR, name.length(), name.ptr());
+      return OB_ERR_SP_DUP_CURSOR;
+    case BodyStatus::UnknownCursor:
+      LOG_USER_ERROR(OB_ERR_SP_CURSOR_MISMATCH, name.length(), name.ptr());
+      return OB_ERR_SP_CURSOR_MISMATCH;
     case BodyStatus::DuplicateCondition:
       LOG_USER_ERROR(OB_ERR_SP_DUP_CONDITION, name.length(), name.ptr());
       return OB_ERR_SP_DUP_CONDITION;
@@ -1142,19 +1148,31 @@ int prepare_routine_sql(NativeSqlPrepareContext &context,
   CK (OB_NOT_NULL(context.runtime_));
   ObParser parser(context.allocator_, context.session_.get_sql_mode());
   ObString routing_query;
+  size_t route_position = SIZE_MAX;
   for (const auto &command : sql_commands) {
     if (OB_FAIL(ret)) {
       break;
     }
+    using Op = runtime::StatementOp;
+    NativeOutputs outputs;
+    for (const auto &output : command.outputs) {
+      outputs.types_.push_back(from_routine_type(output));
+      outputs.enum_labels_.push_back(nullptr);
+    }
+    if (command.op == Op::CursorFetch || command.op == Op::CursorClose) {
+      commands.push_back({NativeCursor{command.cursor, command.op, {}, {}, false, false, std::move(outputs)}, {}});
+      continue;
+    }
+    const bool opens_cursor = command.op == Op::CursorOpen;
     const ObString text(command.sql.size(), reinterpret_cast<const char *>(command.sql.data()));
-    NativeSql sql{{}, {}, stmt::T_NONE, false, {}, {}, {}, false};
+    NativeSql sql{{}, {}, stmt::T_NONE, false, std::move(outputs), {}, {}, false};
     OZ (ob_write_string(context.allocator_, text, sql.text_));
     OZ (ObSPIService::prepare_bound_sql(context.allocator_, context.session_, *context.runtime_,
                                        sql.text_, sql.prepared_text_, sql.kind_, sql.for_update_));
     const bool controls_transaction = ObStmt::is_tcl_stmt(sql.kind_);
     const bool modifies_data = ObStmt::is_dml_write_stmt(sql.kind_)
         || controls_transaction || ObStmt::is_savepoint_stmt(sql.kind_);
-    CK (command.outputs.empty() ? modifies_data : sql.kind_ == stmt::T_SELECT);
+    CK ((opens_cursor || !command.outputs.empty()) ? sql.kind_ == stmt::T_SELECT : modifies_data);
     if (OB_SUCC(ret) && controls_transaction) {
       if (context.ast_.is_function() || context.session_.is_for_trigger_package()) {
         ret = OB_ER_COMMIT_NOT_ALLOWED_IN_SF_OR_TRG;
@@ -1179,13 +1197,14 @@ int prepare_routine_sql(NativeSqlPrepareContext &context,
       }
     }
     if (OB_SUCC(ret)) {
-      if (has_table && routing_query.empty()) {
+      if (has_table && command.route_position < route_position) {
         routing_query = sql.text_;
+        route_position = command.route_position;
       }
       if (modifies_data || sql.for_update_) {
         context.ast_.set_modifies_sql_data();
       } else if (!context.ast_.is_modifies_sql_data()) {
-        if (has_table) {
+        if (has_table || opens_cursor) {
           context.ast_.set_reads_sql_data();
         } else if (!context.ast_.is_reads_sql_data()) {
           context.ast_.set_contains_sql();
@@ -1197,11 +1216,12 @@ int prepare_routine_sql(NativeSqlPrepareContext &context,
         const auto type = from_routine_type(input);
         bindings.push_back({type.get_meta_type(), type.get_accuracy(), false});
       }
-      for (const auto &output : command.outputs) {
-        sql.outputs_.types_.push_back(from_routine_type(output));
-        sql.outputs_.enum_labels_.push_back(nullptr);
+      if (opens_cursor) {
+        commands.push_back({NativeCursor{command.cursor, Op::CursorOpen, sql.text_, sql.prepared_text_,
+                            sql.for_update_, false, {}}, std::move(bindings)});
+      } else {
+        commands.push_back({std::move(sql), std::move(bindings)});
       }
-      commands.push_back({std::move(sql), std::move(bindings)});
     }
   }
   if (OB_SUCC(ret) && route_sql != nullptr && route_sql->empty()) {
@@ -1228,7 +1248,7 @@ int ObPLFunction::compile_native_body(const share::schema::ObRoutineInfo &routin
   }
   native_routine_ = OB_NEWx(NativeRoutine, (&get_allocator()), std::move(compilation->program),
       std::move(compilation->outputs), std::move(commands), std::vector<NativeRowField>(),
-      compilation->has_handlers, false, 0);
+      compilation->has_handlers, false, compilation->cursor_slots);
   return native_routine_ == nullptr ? OB_ALLOCATE_MEMORY_FAILED : OB_SUCCESS;
 }
 

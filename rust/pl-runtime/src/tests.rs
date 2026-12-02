@@ -221,6 +221,38 @@ fn run_to_query(runtime: &mut Runtime, frame: FrameId) -> SqlRequest {
 }
 
 #[test]
+fn compiled_cursor_captures_its_binding_at_open() {
+    use crate::compiler::compile_routine;
+    use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
+    use sql_scalar::OverflowPolicy;
+
+    let source = b"PROCEDURE p() BEGIN
+        DECLARE minimum INT DEFAULT 1;
+        DECLARE cur CURSOR FOR SELECT n FROM figures WHERE n >= minimum;
+        SET minimum = 3;
+        OPEN cur;
+        CLOSE cur;
+    END";
+    let parsed = parse(
+        source, SqlMode::default(), ParseMode::Routine,
+        StackBounds { low: 0, high: usize::MAX },
+    ).unwrap_or_else(|_| panic!("stored procedure should parse"));
+    let compiled = compile_routine(parsed.root(), source, &[], None, OverflowPolicy::Error, 0)
+        .expect("cursor should bind")
+        .expect("cursor should compile");
+    let mut runtime = Runtime::default();
+    let commands = compiled.sql_commands;
+    let frame = runtime.enter(Arc::new(compiled.program), vec![]).unwrap();
+    let opened = run_to_query(&mut runtime, frame);
+    assert_eq!(commands[opened.command as usize].sql, b"SELECT n FROM figures WHERE n >= :0");
+    assert_eq!(opened.bindings, [Value::Signed(3)]);
+    runtime.resume(opened.id, SqlReply::Values(vec![]), WarningWindow::default()).unwrap();
+    let closed = run_to_query(&mut runtime, frame);
+    assert_ne!(opened.command, closed.command);
+    assert!(closed.bindings.is_empty());
+}
+
+#[test]
 fn native_loop_yields_one_query_and_resumes_with_its_owned_result() {
     let mut runtime = Runtime::default();
     let frame = runtime

@@ -53,6 +53,8 @@ mod ffi {
         UnknownSource,
         ReturnOutsideFunction,
         DuplicateCondition,
+        DuplicateCursor,
+        UnknownCursor,
         UnknownCondition,
         DuplicateHandler,
         InvalidSignalCondition,
@@ -78,6 +80,9 @@ mod ffi {
     }
 
     struct BoundSql {
+        op: StatementOp,
+        cursor: usize,
+        route_position: usize,
         sql: Vec<u8>,
         inputs: Vec<RoutineType>,
         outputs: Vec<RoutineType>,
@@ -94,6 +99,7 @@ mod ffi {
         has_handlers: bool,
         has_signal: bool,
         sql_commands: Vec<BoundSql>,
+        cursor_slots: usize,
     }
 
     enum ScalarKind {
@@ -961,7 +967,7 @@ fn compile_body(
     strict: bool,
     invalid_signal_item_code: i32,
 ) -> ffi::BodyCompilation {
-    use crate::compiler::{compile_routine, CompileError, Parameter};
+    use crate::compiler::{compile_routine, CommandKind, CompileError, Parameter};
     use ffi::BodyStatus;
     use sql_decimal::DeclarationError;
 
@@ -976,6 +982,7 @@ fn compile_body(
         has_handlers: false,
         has_signal: false,
         sql_commands: Vec::new(),
+        cursor_slots: 0,
     };
     let parameters = parameters.iter().map(|parameter| {
         Some(Parameter {
@@ -998,11 +1005,22 @@ fn compile_body(
     result.status = match compile_routine(syntax, source, &parameters, return_type, overflow, invalid_signal_item_code) {
         Ok(None) | Err(CompileError::Unsupported) => BodyStatus::Unsupported,
         Ok(Some(body)) => {
-            result.sql_commands = body.sql_commands.into_iter().map(|query| ffi::BoundSql {
-                sql: query.sql,
-                inputs: query.inputs.into_iter().map(encode_routine_type).collect(),
-                outputs: query.outputs.into_iter().map(encode_routine_type).collect(),
+            result.sql_commands = body.sql_commands.into_iter().map(|query| {
+                use crate::CursorAction;
+                use ffi::StatementOp as Op;
+                let (op, cursor) = match query.kind {
+                    CommandKind::Sql => (Op::Sql, 0),
+                    CommandKind::Cursor(CursorAction::Open, slot) => (Op::CursorOpen, slot),
+                    CommandKind::Cursor(CursorAction::Fetch, slot) => (Op::CursorFetch, slot),
+                    CommandKind::Cursor(CursorAction::Close, slot) => (Op::CursorClose, slot),
+                };
+                ffi::BoundSql {
+                    op, cursor, route_position: query.route_position.unwrap_or(usize::MAX), sql: query.sql,
+                    inputs: query.inputs.into_iter().map(encode_routine_type).collect(),
+                    outputs: query.outputs.into_iter().map(encode_routine_type).collect(),
+                }
             }).collect();
+            result.cursor_slots = body.cursor_slots;
             result.program.0 = Some(Arc::new(body.program));
             result.outputs = body.outputs;
             result.has_return = body.has_return;
@@ -1048,6 +1066,14 @@ fn compile_body(
         }
         Err(CompileError::InvalidProgram) => BodyStatus::InvalidProgram,
         Err(CompileError::ReturnOutsideFunction) => BodyStatus::ReturnOutsideFunction,
+        Err(CompileError::DuplicateCursor(name)) => {
+            result.name = name;
+            BodyStatus::DuplicateCursor
+        }
+        Err(CompileError::UnknownCursor(name)) => {
+            result.name = name;
+            BodyStatus::UnknownCursor
+        }
         Err(CompileError::DuplicateCondition(name)) => {
             result.name = name;
             BodyStatus::DuplicateCondition
