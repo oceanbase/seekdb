@@ -351,6 +351,7 @@ struct ObResolverParams
        is_mock_prepare_(false),
        is_prepare_stage_(false),
        is_dynamic_sql_(false),
+       is_from_pl_(false),
        statement_id_(common::OB_INVALID_ID),
        resolver_scope_stmt_type_(ObItemType::T_INVALID),
        cur_sql_(),
@@ -423,6 +424,7 @@ public:
   bool is_mock_prepare_;
   bool is_prepare_stage_;
   bool is_dynamic_sql_;
+  bool is_from_pl_;
   uint64_t statement_id_;
   // Record the type of top-level stmt. If it is prepare or outline,
   // Then record the type of stmt to be executed (such as select, insert, etc.)
