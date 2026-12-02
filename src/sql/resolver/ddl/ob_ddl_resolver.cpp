@@ -1223,26 +1223,8 @@ int ObDDLResolver::resolve_column_definition_ref(ObColumnSchemaV2 &column,
                                                   bool is_resolve_for_alter_table)
 {
   int ret = OB_SUCCESS;
-  const auto names = peg::name_parts(node);
   ObString name;
-  if (names.size() == 3) {
-    const auto database_text = names[0].text();
-    const ObString database(syntax_text(database_text));
-    if (database != database_name_) {
-      ret = OB_WRONG_DB_NAME;
-      LOG_USER_ERROR(OB_WRONG_DB_NAME, database.length(), database.ptr());
-    }
-  }
-  if (OB_SUCC(ret) && names.size() >= 2) {
-    const auto &part = names[names.size() - 2];
-    const auto part_text = part.text();
-    const ObString table(syntax_text(part_text));
-    if (table != table_name_) {
-      ret = OB_WRONG_TABLE_NAME;
-      LOG_USER_ERROR(OB_WRONG_TABLE_NAME, table.length(), table.ptr());
-    }
-  }
-  OZ(resolve_column_name(name, &names[names.size() - 1]));
+  OZ(resolve_column_name(name, &node));
   if (OB_SUCC(ret) && is_resolve_for_alter_table) {
     OZ(static_cast<AlterColumnSchema &>(column).set_origin_column_name(name));
   } else if (OB_SUCC(ret)) {
@@ -1254,30 +1236,35 @@ int ObDDLResolver::resolve_column_definition_ref(ObColumnSchemaV2 &column,
 int ObDDLResolver::resolve_column_name(common::ObString &col_name, const peg::Node *node/* column_name */)
 {
   int ret = OB_SUCCESS;
-  if (OB_ISNULL(node) || peg::NodeKind::Ident != node->kind()) {
+  if (OB_ISNULL(node)) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (const auto node_text = node->text();
-             OB_FAIL(ob_write_string(*allocator_, syntax_text(node_text), col_name))) {
   } else {
-    int32_t name_length = col_name.length();
-    const char *name_ptr = col_name.ptr();
-    if (name_length > OB_MAX_COLUMN_NAME_LENGTH * OB_MAX_CHAR_LEN) {
-      ret = OB_ERR_TOO_LONG_IDENT;
-      _SQL_RESV_LOG(WARN, "identifier name '%.*s' is too long, ret=%d",
-                    static_cast<int32_t>(name_length),
-                    name_ptr, ret);
-      LOG_USER_ERROR(OB_ERR_TOO_LONG_IDENT, static_cast<int32_t>(name_length), name_ptr);
-    } else if (0 == name_length) {
-      ret = OB_WRONG_COLUMN_NAME;
-      _SQL_RESV_LOG(WARN, "identifier name '%.*s' is empty, ret=%d",
-                    static_cast<int32_t>(name_length),
-                    name_ptr, ret);
-      LOG_USER_ERROR(OB_WRONG_COLUMN_NAME, static_cast<int32_t>(name_length), name_ptr);
-    } else {
-      ObCollationType cs_type = CS_TYPE_INVALID;
-      if (OB_FAIL(session_info_->get_collation_connection(cs_type))) {
-      } else if (OB_FAIL(ObSQLUtils::check_column_name(cs_type, col_name))) {
-      }
+    const auto bound = command::bind_column_name(*node, sql_bytes(database_name_), sql_bytes(table_name_));
+    const ObString name(syntax_text(bound.text));
+    using Status = command::ColumnNameStatus;
+    switch (bound.status) {
+      case Status::Bound:
+        ret = ob_write_string(*allocator_, name, col_name);
+        break;
+      case Status::WrongDatabase:
+        ret = OB_WRONG_DB_NAME;
+        LOG_USER_ERROR(OB_WRONG_DB_NAME, name.length(), name.ptr());
+        break;
+      case Status::WrongTable:
+        ret = OB_WRONG_TABLE_NAME;
+        LOG_USER_ERROR(OB_WRONG_TABLE_NAME, name.length(), name.ptr());
+        break;
+      case Status::Invalid:
+        ret = OB_WRONG_COLUMN_NAME;
+        LOG_USER_ERROR(OB_WRONG_COLUMN_NAME, name.length(), name.ptr());
+        break;
+      case Status::TooLong:
+        ret = OB_ERR_TOO_LONG_IDENT;
+        LOG_USER_ERROR(OB_ERR_TOO_LONG_IDENT, name.length(), name.ptr());
+        break;
+      case Status::Missing:
+        ret = OB_ERR_UNEXPECTED;
+        break;
     }
   }
   return ret;

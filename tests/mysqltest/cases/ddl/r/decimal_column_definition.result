@@ -16,4 +16,16 @@ SELECT column_name, column_type, numeric_precision, numeric_scale, is_nullable F
 column_name	column_type	numeric_precision	numeric_scale	is_nullable
 v	decimal(7,3)	7	3	NO
 z	decimal(10,0) unsigned	10	0	YES
+CREATE TABLE bad_owner (absent_db.bad_table.v DECIMAL(5,2));
+ERROR 42000: Incorrect database name 'absent_db'
+ALTER TABLE decimal_definition ADD wrong_table.v DECIMAL(5,2);
+ERROR 42000: Incorrect table name 'wrong_table'
+ALTER TABLE decimal_definition ADD `amount ` DECIMAL(5,2);
+ERROR 42000: Incorrect column name 'amount '
+ALTER TABLE decimal_definition ADD decimal_definition.`金额` DECIMAL;
+SELECT column_name, column_type FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'decimal_definition' ORDER BY ordinal_position;
+column_name	column_type
+v	decimal(7,3)
+z	decimal(10,0) unsigned
+金额	decimal(10,0)
 DROP TABLE decimal_definition;

@@ -68,3 +68,44 @@ impl DecimalColumnType {
         Ok(Some(Self { ty, storage, zerofill: syntax.zerofill }))
     }
 }
+
+pub enum ColumnNameError<'a> {
+    WrongDatabase(&'a [u8]),
+    WrongTable(&'a [u8]),
+    Invalid(&'a [u8]),
+    TooLong(&'a [u8]),
+    Missing,
+}
+
+pub fn bind_column_name<'a>(
+    reference: &'a Node,
+    database: &[u8],
+    table: &[u8],
+) -> Result<&'a [u8], ColumnNameError<'a>> {
+    let parts = sql_parser::query::name_parts(reference);
+    let (column, qualifiers) = parts.split_last().ok_or(ColumnNameError::Missing)?;
+    match qualifiers {
+        [db, _] if db.as_text() != database => {
+            return Err(ColumnNameError::WrongDatabase(db.as_text()));
+        }
+        [.., owner] if owner.as_text() != table => {
+            return Err(ColumnNameError::WrongTable(owner.as_text()));
+        }
+        _ => {}
+    }
+    let name = column.as_text();
+    const MAX_CHARACTERS: usize = 128;
+    if name.len() > MAX_CHARACTERS * 3 {
+        return Err(ColumnNameError::TooLong(name));
+    }
+    if name.is_empty() || name.ends_with(b" ") || name.contains(&0xff) {
+        return Err(ColumnNameError::Invalid(name));
+    }
+    let characters: usize = name.utf8_chunks()
+        .map(|chunk| chunk.valid().chars().count() + chunk.invalid().len())
+        .sum();
+    if characters > MAX_CHARACTERS {
+        return Err(ColumnNameError::TooLong(name));
+    }
+    Ok(name)
+}

@@ -142,6 +142,18 @@ use std::time::Duration;
 
 #[cxx::bridge(namespace = "oceanbase::sql::command")]
 mod ffi {
+    enum ColumnNameStatus {
+        Bound,
+        WrongDatabase,
+        WrongTable,
+        Invalid,
+        TooLong,
+        Missing,
+    }
+    struct BoundColumnName<'a> {
+        status: ColumnNameStatus,
+        text: &'a [u8],
+    }
     enum DecimalColumnKind {
         Other,
         Signed,
@@ -2471,6 +2483,9 @@ mod ffi {
             ctx: Pin<&mut AlterTableExecutionAdapter>,
         ) -> i32;
 
+        unsafe fn bind_column_name<'a>(
+            reference: &'a Node, database: &[u8], table: &[u8],
+        ) -> BoundColumnName<'a>;
         fn bind_decimal_column_type(
             node: &Node,
             enable_decimal_int: bool,
@@ -6252,6 +6267,24 @@ impl CreateTableService for CreateTableServiceWire<'_> {
 }
 
 struct TableCreationBinding(Result<Option<TableCreation>, TableCreationBindError<i32>>);
+
+fn bind_column_name<'a>(
+    reference: &'a Node,
+    database: &[u8],
+    table: &[u8],
+) -> ffi::BoundColumnName<'a> {
+    use crate::column_definition::{bind_column_name, ColumnNameError};
+    use ffi::ColumnNameStatus as Status;
+    let (status, text) = match bind_column_name(reference, database, table) {
+        Ok(name) => (Status::Bound, name),
+        Err(ColumnNameError::WrongDatabase(db)) => (Status::WrongDatabase, db),
+        Err(ColumnNameError::WrongTable(table)) => (Status::WrongTable, table),
+        Err(ColumnNameError::Invalid(name)) => (Status::Invalid, name),
+        Err(ColumnNameError::TooLong(name)) => (Status::TooLong, name),
+        Err(ColumnNameError::Missing) => (Status::Missing, &[][..]),
+    };
+    ffi::BoundColumnName { status, text }
+}
 
 fn bind_decimal_column_type(
     node: &Node,

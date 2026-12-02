@@ -11,4 +11,12 @@ ALTER TABLE decimal_definition MODIFY v DECIMAL(7,3) NOT NULL;
 --error 1427
 ALTER TABLE decimal_definition MODIFY v DECIMAL(2,3);
 SELECT column_name, column_type, numeric_precision, numeric_scale, is_nullable FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'decimal_definition' ORDER BY ordinal_position;
+--error 1102
+CREATE TABLE bad_owner (absent_db.bad_table.v DECIMAL(5,2));
+--error 1103
+ALTER TABLE decimal_definition ADD wrong_table.v DECIMAL(5,2);
+--error 1166
+ALTER TABLE decimal_definition ADD `amount ` DECIMAL(5,2);
+ALTER TABLE decimal_definition ADD decimal_definition.`金额` DECIMAL;
+SELECT column_name, column_type FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'decimal_definition' ORDER BY ordinal_position;
 DROP TABLE decimal_definition;

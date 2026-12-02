@@ -390,7 +390,7 @@ pub(crate) fn row_elements(row: &Node) -> &[Node] {
     &row.children
 }
 
-pub(crate) fn name_parts(name: &Node) -> &[Node] {
+pub fn name_parts(name: &Node) -> &[Node] {
     if name.kind == Kind::Ident {
         return std::slice::from_ref(name);
     }
