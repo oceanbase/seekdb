@@ -31,6 +31,7 @@
 #include "sql/resolver/ob_schema_checker.h"
 #include "sql/resolver/expr/numeric_literal.h"
 #include "sql/resolver/expr/literal_decode_options.h"
+#include "sql/resolver/expr/temporal_literal_value.h"
 #include "sql/plan_cache/literal_token.h"
 #include "sql/code_generator/ob_column_index_provider.h"
 #include "query/resolver/ob_partition_type_policy.h"
@@ -2047,6 +2048,15 @@ int ObResolverUtils::resolve_string_literal(const ObString &text, ObObjType valu
   return ret;
 }
 
+int report_invalid_temporal_literal(peg::LiteralKind kind, const ObString &text)
+{
+  const char *name = kind == peg::LiteralKind::Date ? "DATE"
+      : kind == peg::LiteralKind::Time ? "TIME" : "DATETIME";
+  ObCStringHelper helper;
+  LOG_USER_ERROR(OB_ERR_WRONG_VALUE, name, helper.convert(text));
+  return OB_ERR_WRONG_VALUE;
+}
+
 int ObResolverUtils::resolve_literal(const LiteralToken &literal,
                                      const LiteralDecodeOptions &options,
                                      ObIAllocator &allocator, ObObjParam &val,
@@ -2139,79 +2149,26 @@ int ObResolverUtils::resolve_literal(const LiteralToken &literal,
       val.set_param_meta(val.get_meta());
       break;
     }
-    case peg::LiteralKind::Date: {
-      ObString time_str(static_cast<int32_t>(literal.text.length()), literal.text.ptr());
-      ObDateSqlMode date_sql_mode;
-      ObCStringHelper helper;
-      if (FALSE_IT(date_sql_mode.init(options.sql_mode))) {
-      } else if (options.mysql_dates) {
-        ObMySQLDate mdate;
-        if (OB_FAIL(ObTimeConverter::str_to_mdate(time_str, mdate, date_sql_mode))) {
-          ret = OB_ERR_WRONG_VALUE;
-          LOG_USER_ERROR(OB_ERR_WRONG_VALUE, "DATE", helper.convert(time_str));
-        } else {
-          val.set_mysql_date(mdate);
-        }
-      } else {
-        int32_t time_val = 0;
-        if (OB_FAIL(ObTimeConverter::str_to_date(time_str, time_val, date_sql_mode))) {
-          ret = OB_ERR_WRONG_VALUE;
-          LOG_USER_ERROR(OB_ERR_WRONG_VALUE, "DATE", helper.convert(time_str));
-        } else {
-          val.set_date(time_val);
-        }
-      }
-      if (OB_SUCC(ret)) {
-        val.set_scale(0);
-        val.set_param_meta(val.get_meta());
-        literal_prefix = ObString::make_string(LITERAL_PREFIX_DATE);
-      }
-      break;
-    }
-    case peg::LiteralKind::Time: {
-      ObString time_str(static_cast<int32_t>(literal.text.length()), literal.text.ptr());
-      int64_t time_val = 0;
-      ObCStringHelper helper;
-      if (OB_FAIL(ObTimeConverter::str_to_time(time_str, time_val, &scale))) {
-        ret = OB_ERR_WRONG_VALUE;
-        LOG_USER_ERROR(OB_ERR_WRONG_VALUE, "TIME", helper.convert(time_str));
-      } else {
-        val.set_time(time_val);
-        val.set_scale(scale);
-        val.set_param_meta(val.get_meta());
-        literal_prefix = ObString::make_string(MYSQL_LITERAL_PREFIX_TIME);
-      }
-      break;
-    }
+    case peg::LiteralKind::Date:
+    case peg::LiteralKind::Time:
     case peg::LiteralKind::Timestamp: {
-      ObString time_str(static_cast<int32_t>(literal.text.length()), literal.text.ptr());
-      ObDateSqlMode date_sql_mode;
-      ObTimeConvertCtx cvrt_ctx(options.time_zone, false);
-      if (FALSE_IT(date_sql_mode.init(options.sql_mode))) {
-      } else if (FALSE_IT(date_sql_mode.allow_invalid_dates_ = false)) {
-      } else if (options.mysql_dates) {
-        ObMySQLDateTime mdt;
-        ObCStringHelper helper;
-        if( OB_FAIL(ObTimeConverter::str_to_mdatetime(time_str, cvrt_ctx, mdt, &scale, date_sql_mode))) {
-          ret = OB_ERR_WRONG_VALUE;
-          LOG_USER_ERROR(OB_ERR_WRONG_VALUE, "DATETIME", helper.convert(time_str));
-        } else {
-          val.set_mysql_datetime(mdt);
-        }
-      } else {
-        int64_t time_val = 0;
-        ObCStringHelper helper;
-        if (OB_FAIL(ObTimeConverter::str_to_datetime(time_str, cvrt_ctx, time_val, &scale, date_sql_mode))) {
-          ret = OB_ERR_WRONG_VALUE;
-          LOG_USER_ERROR(OB_ERR_WRONG_VALUE, "DATETIME", helper.convert(time_str));
-        } else {
-          val.set_datetime(time_val);
-        }
+      ObObjType type = ObTimeType;
+      const char *prefix = MYSQL_LITERAL_PREFIX_TIME;
+      if (literal.kind == peg::LiteralKind::Date) {
+        type = options.mysql_dates ? ObMySQLDateType : ObDateType;
+        prefix = LITERAL_PREFIX_DATE;
+      } else if (literal.kind == peg::LiteralKind::Timestamp) {
+        type = options.mysql_dates ? ObMySQLDateTimeType : ObDateTimeType;
+        prefix = LITERAL_PREFIX_TIMESTAMP;
       }
-      if (OB_SUCC(ret)) {
+      int64_t value = 0;
+      if (OB_FAIL(decode_temporal_value(type, literal.text, options.sql_mode, value, scale))) {
+        ret = report_invalid_temporal_literal(literal.kind, literal.text);
+      } else {
+        set_temporal_value(val, type, value);
         val.set_scale(scale);
         val.set_param_meta(val.get_meta());
-        literal_prefix = ObString::make_string(LITERAL_PREFIX_TIMESTAMP);
+        literal_prefix = ObString::make_string(prefix);
       }
       break;
     }

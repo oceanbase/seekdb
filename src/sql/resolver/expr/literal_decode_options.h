@@ -44,5 +44,7 @@ struct LiteralDecodeOptions
   const common::ObString *charset;
   NumericSignMode numeric_sign;
 };
+
+int report_invalid_temporal_literal(peg::LiteralKind kind, const common::ObString &text);
 }
 }

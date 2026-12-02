@@ -522,6 +522,7 @@ fn is_insert_scalar(operand: &OperandInput<'_>, allow_predicate: bool) -> bool {
     use crate::predicate::PredicateInput;
     match operand {
         OperandInput::Constant(_)
+        | OperandInput::TemporalLiteral(..)
         | OperandInput::Parameter(_)
         | OperandInput::Column(_)
         | OperandInput::InsertedColumn(_) => true,

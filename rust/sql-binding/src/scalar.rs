@@ -28,8 +28,8 @@ use crate::types::{ColumnType, ScalarType, BINARY_COLLATION, UTF8MB4_GENERAL_CI}
 use crate::window::WindowInput;
 use crate::{
     integral_literal_precision, ordinary_column_path, Arithmetic, ArithmeticOperator, BindError, BitwiseOperator,
-    BoundParameter, ColumnScope, Expression, LiteralForm, ParameterLookup, ParameterType,
-    QueryContext,
+    BoundParameter, BoundTemporalLiteral, ColumnScope, Expression, LiteralForm, ParameterLookup,
+    ParameterType, QueryContext, TemporalConversionError, TemporalKind, TemporalValue,
 };
 
 const UTF8MB4_BIN_COLLATION: u16 = 46;
@@ -39,6 +39,7 @@ pub(crate) enum OperandInput<'sql> {
     Column(&'sql [Node]),
     InsertedColumn(&'sql [Node]),
     Constant(Expression),
+    TemporalLiteral(TemporalKind, &'sql [u8]),
     Parameter(usize),
     Arithmetic(ArithmeticOperator, Box<[Self; 2]>),
     Bitwise(BitwiseOperator, Box<[Self]>),
@@ -112,6 +113,9 @@ impl<'sql> OperandInput<'sql> {
             }
             if literal.kind == LiteralKind::Boolean {
                 return Some(Self::Constant(Expression::Boolean(literal.integer == 1)));
+            }
+            if let Some(kind) = TemporalKind::from_literal(literal.kind, context.mysql_dates) {
+                return Some(Self::TemporalLiteral(kind, literal.text));
             }
             let charset = if literal.kind == LiteralKind::NationalString && !literal.concatenated && literal.charset.is_empty() {
                 "utf8mb4"
@@ -216,7 +220,7 @@ impl<'sql> OperandInput<'sql> {
 
     pub(crate) fn is_constant(&self) -> bool {
         match self {
-            Self::Constant(_) | Self::Parameter(_) => true,
+            Self::Constant(_) | Self::TemporalLiteral(..) | Self::Parameter(_) => true,
             Self::Arithmetic(_, operands) => operands.iter().all(Self::is_constant),
             Self::Bitwise(_, operands) => operands.iter().all(Self::is_constant),
             _ => false,
@@ -289,6 +293,17 @@ impl<'sql> OperandInput<'sql> {
                 }
             }
             Self::Constant(value) => value.clone(),
+            Self::TemporalLiteral(kind, text) => {
+                let converter = context.temporal_converter.ok_or(BindError::TemporalConversion(
+                    TemporalConversionError::Unavailable,
+                ))?;
+                let decoded = converter.convert(*kind, text).map_err(BindError::TemporalConversion)?;
+                let (value, scale) = match decoded {
+                    TemporalValue::Valid { value, scale } => (Ok(value), scale),
+                    TemporalValue::Invalid => (Err((*text).into()), 0),
+                };
+                Expression::TemporalLiteral(BoundTemporalLiteral { kind: *kind, value, scale })
+            }
             Self::Parameter(index) => {
                 let index = *index;
                 let parameter = match parameters.parameter(index) {
@@ -559,6 +574,7 @@ impl Expression {
             Self::Cast { ty, .. } | Self::Bitwise { ty, .. } => return Some(*ty),
             Self::Case(case) => return case.ty,
             Self::Literal(literal) => return Some(literal.ty),
+            Self::TemporalLiteral(literal) => return Some(literal.ty()),
             Self::Aggregate(aggregate) => return aggregate.ty,
             Self::Window(window) => return window.ty(),
             Self::OutputColumn { ty, .. } | Self::OuterOutput { ty, .. } | Self::Subquery { ty, .. } => return *ty,
@@ -636,6 +652,7 @@ fn inferred_string_cast_length(
             Some(number.to_sql_text().len() + 1)
         }
         Expression::Literal(_) => return None,
+        Expression::TemporalLiteral(literal) => return Some((literal.string_length(), true)),
         Expression::SignedInteger { value, .. } => Some(value.to_string().len()),
         Expression::UnsignedInteger { value, .. } => Some(value.to_string().len()),
         Expression::Boolean(_) => Some(1),

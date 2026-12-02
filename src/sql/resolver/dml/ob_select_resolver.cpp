@@ -31,6 +31,7 @@
 #include "sql/resolver/cmd/ob_load_data_stmt.h"
 #include "sql/resolver/expr/numeric_literal.h"
 #include "sql/resolver/expr/literal_decode_options.h"
+#include "sql/resolver/expr/temporal_literal_value.h"
 #include "sql/plan_cache/literal_token.h"
 #include "sql/engine/expr/ob_json_param_type.h"
 
@@ -1001,6 +1002,22 @@ binding::ParameterFact binding::CatalogReader::read_parameter(size_t index) cons
   return result;
 }
 
+static peg::LiteralKind temporal_token_kind(binding::TemporalLiteralKind kind)
+{
+  using Kind = binding::TemporalLiteralKind;
+  switch (kind) {
+    case Kind::Date:
+    case Kind::MysqlDate:
+      return peg::LiteralKind::Date;
+    case Kind::Time:
+      return peg::LiteralKind::Time;
+    case Kind::DateTime:
+    case Kind::MysqlDateTime:
+      return peg::LiteralKind::Timestamp;
+  }
+  return peg::LiteralKind::Date;
+}
+
 binding::ProjectionTemplateBinding binding::CatalogReader::read_projection_template(
     const peg::Node &projection) const
 {
@@ -1098,7 +1115,8 @@ int binding::bind(const peg::Node &syntax, const ObResolverParams &params,
       !params.is_prepare_protocol_ ? OrderParameterMode::Unsupported
           : params.is_prepare_stage_ ? OrderParameterMode::Prepare : OrderParameterMode::Constant,
       mysql_dates,
-      static_cast<uint16_t>(params.is_in_sys_view_ ? ObCharset::get_system_collation() : collation)};
+      static_cast<uint16_t>(params.is_in_sys_view_ ? ObCharset::get_system_collation() : collation),
+      params.session_info_->get_sql_mode()};
   const ParseInput input{sql_bytes(params.syntax_->original_source()), effects,
                          insert == nullptr ? nullptr : insert->syntax};
   OX(result = bind_statement(syntax, input,
@@ -1245,6 +1263,8 @@ int binding::report_error(const Diagnostic &result)
     }
     case Status::CatalogError:
       return result.catalog_error;
+    case Status::TemporalConversionError:
+      return result.catalog_error == OB_SUCCESS ? OB_ERR_UNEXPECTED : result.catalog_error;
     case Status::InvalidWindowPlacement:
       return OB_ERR_INVALID_WINDOW_FUNCTION_PLACE;
     case Status::InvalidWindowUse:
@@ -1433,6 +1453,8 @@ int lower_bound_constant(const binding::ExpressionBinding &expression, ObResolve
                          ObRawExpr *&output);
 int lower_bound_literal(binding::ExpressionKind kind, const ObString &text, uint16_t collation, ObResolverParams &params,
                         ObRawExpr *&output);
+int lower_bound_temporal_literal(const binding::ExpressionBinding &literal, ObResolverParams &params,
+                                 ObRawExpr *&output);
 
 struct BoundExpressions {
   const binding::CatalogReader &catalog;
@@ -1523,17 +1545,25 @@ int BoundExpressions::lower(const binding::ExpressionBinding &value, ObRawExpr *
     case Kind::UnsignedInteger:
       OZ(lower_bound_constant(value, params, expr));
       break;
+    case Kind::TemporalLiteral:
+      OZ(lower_bound_temporal_literal(value, params, expr));
+      break;
     case Kind::TextLiteral:
     case Kind::HexLiteral:
     case Kind::IntroducedHexLiteral:
-    case Kind::DecimalLiteral: {
+    case Kind::DecimalLiteral:
+    case Kind::InvalidTemporalLiteral: {
       CK(value.relation <= bound.literal_bytes.size(),
          value.integer <= bound.literal_bytes.size() - value.relation,
          value.integer <= INT32_MAX);
       if (OB_SUCC(ret)) {
         const auto *text = reinterpret_cast<const char *>(bound.literal_bytes.data() + value.relation);
-        OZ(lower_bound_literal(value.kind, ObString(static_cast<int32_t>(value.integer), text),
-                               value.literal_collation, params, expr));
+        const ObString literal(static_cast<int32_t>(value.integer), text);
+        if (value.kind == Kind::InvalidTemporalLiteral) {
+          ret = report_invalid_temporal_literal(temporal_token_kind(value.temporal_kind), literal);
+        } else {
+          OZ(lower_bound_literal(value.kind, literal, value.literal_collation, params, expr));
+        }
       }
       break;
     }
@@ -2361,6 +2391,44 @@ int lower_bound_constant(const binding::ExpressionBinding &expression, ObResolve
     expr->set_is_literal_bool(type == T_BOOL);
     expr->set_expr_obj_meta(value.get_param_meta());
     expr->set_meta_type(value.get_param_meta());
+    expr->set_accuracy(value.get_accuracy());
+    expr->set_result_flag(value.get_result_flag());
+    output = expr;
+  }
+  OZ(expr->calc_hash());
+  return ret;
+}
+
+int lower_bound_temporal_literal(const binding::ExpressionBinding &literal, ObResolverParams &params,
+                                 ObRawExpr *&output)
+{
+  int ret = OB_SUCCESS;
+  ObObjParam value;
+  set_temporal_value(value, temporal_value_type(literal.temporal_kind), static_cast<int64_t>(literal.integer));
+  value.set_result_flag(NOT_NULL_FLAG);
+  value.set_scale(literal.temporal_scale);
+  value.set_param_meta(value.get_meta());
+  ObItemType type = T_TIMESTAMP;
+  const char *prefix = LITERAL_PREFIX_TIMESTAMP;
+  switch (temporal_token_kind(literal.temporal_kind)) {
+    case peg::LiteralKind::Date:
+      type = T_DATE;
+      prefix = LITERAL_PREFIX_DATE;
+      break;
+    case peg::LiteralKind::Time:
+      type = T_TIME;
+      prefix = MYSQL_LITERAL_PREFIX_TIME;
+      break;
+    default:
+      break;
+  }
+  ObConstRawExpr *expr = nullptr;
+  OZ(params.expr_factory_->create_raw_expr(type, expr));
+  CK(OB_NOT_NULL(expr));
+  if (OB_SUCC(ret)) {
+    expr->set_value(value);
+    expr->set_expr_obj_meta(value.get_param_meta());
+    expr->set_literal_prefix(ObString::make_string(prefix));
     expr->set_accuracy(value.get_accuracy());
     expr->set_result_flag(value.get_result_flag());
     output = expr;

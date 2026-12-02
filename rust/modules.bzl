@@ -58,7 +58,7 @@ MODULES = {
     "sql-parser": {"bridge": "src/bridge.rs"},
     "sql-binding": {
         "bridge": "src/bridge.rs",
-        "headers": ["include/catalog_reader.h"],
+        "headers": ["include/catalog_reader.h", "include/temporal_converter.h"],
         "deps": [":sql_parser_headers"],
     },
     "uuid-generator": {"bridge": "src/bridge.rs"},

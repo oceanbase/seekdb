@@ -1410,6 +1410,7 @@ SQL_UNITY_GROUPS = [
         language = "c++",
         srcs = [
             "src/sql/resolver/expr/ob_raw_expr_resolver_impl.cpp",
+            "src/sql/resolver/expr/temporal_literal_value.cpp",
         ],
     ),
     struct(
