@@ -17,7 +17,7 @@ use crate::{
         LoadDataDefinition, LoadDuplicate, LoadFormatKind, LoadFormatOption, LoadLocation,
     },
     node::{Kind, Node},
-    query::{child, list},
+    query::{assignment_target, assignment_value, child, list},
 };
 
 pub(crate) struct LoadData {
@@ -70,6 +70,20 @@ impl LoadData {
     }
 }
 
+impl Node {
+    pub fn load_data_input_fields(&self) -> Option<&[Node]> {
+        (self.kind == Kind::LoadData).then(|| list(self, Kind::LoadFields))
+    }
+
+    pub fn load_data_assignments(&self) -> Option<impl ExactSizeIterator<Item = (&Node, &Node)>> {
+        (self.kind == Kind::LoadData).then(|| {
+            list(self, Kind::AssignList).iter().map(|assignment| {
+                (assignment_target(assignment), assignment_value(assignment))
+            })
+        })
+    }
+}
+
 pub(crate) fn load_data_definition(node: &Node) -> LoadDataDefinition<'_> {
     let filename = &child(node, Kind::LoadFile).unwrap().children[0];
     let compression = child(node, Kind::LoadCompression).map(|n| &n.children[0]);
@@ -95,7 +109,7 @@ pub(crate) fn load_data_definition(node: &Node) -> LoadDataDefinition<'_> {
         charset: charset.map_or(&[][..], |n| n.text.as_bytes()),
         ignore_rows: child(node, Kind::LoadIgnoreRows).map_or(&[], |n| n.children.as_slice()),
         format_options: list(node, Kind::LoadFormats),
-        input_fields: list(node, Kind::LoadFields),
+        input_fields: node.load_data_input_fields().unwrap(),
         assignments: list(node, Kind::AssignList),
         partitions: list(node, Kind::LoadPartitions),
         hints: list(node, Kind::Hints),

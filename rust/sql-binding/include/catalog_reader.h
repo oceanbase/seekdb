@@ -36,9 +36,21 @@ struct TableFacts;
 struct TableRequest;
 struct ParameterFact;
 struct ProjectionTemplateBinding;
+struct LoadColumnLookup;
 
 bool window_names_equal(rust::Slice<const uint8_t> left, rust::Slice<const uint8_t> right);
 uint16_t charset_collation(rust::Slice<const uint8_t> name);
+size_t fold_load_qualifier(rust::Slice<uint8_t> name);
+bool load_qualifier_matches(rust::Slice<const uint8_t> qualifier, rust::Slice<const uint8_t> database);
+
+class LoadColumnReader {
+public:
+  explicit LoadColumnReader(const share::schema::ObTableSchema &table) : table_(table) {}
+  LoadColumnLookup find_column(rust::Slice<const uint8_t> name) const;
+
+private:
+  const share::schema::ObTableSchema &table_;
+};
 
 class CatalogReader {
 public:

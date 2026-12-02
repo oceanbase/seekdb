@@ -28,14 +28,16 @@ public:
   int resolve(const peg::Node &node);
 private:
   int resolve_filename(const peg::Node &filename, ObLoadDataStmt &statement);
-  int resolve_table(const peg::Node &table, ObLoadDataStmt &statement);
+  int resolve_table(const peg::Node &table, ObLoadDataStmt &statement,
+                    const share::schema::ObTableSchema *&schema);
   int resolve_formats(rust::Slice<const peg::Node> options, ObDataInFileStruct &formats);
   int resolve_fields(rust::Slice<const peg::Node> fields, common::ObNameCaseMode case_mode,
-                     ObLoadDataStmt &statement);
-  int resolve_default_fields(ObLoadDataStmt &statement);
+                     const share::schema::ObTableSchema &schema, ObLoadDataStmt &statement);
   int resolve_assignments(rust::Slice<const peg::Node> assignments, common::ObNameCaseMode case_mode,
-                          ObLoadDataStmt &statement);
-  int build_column_ref_expr(ObQualifiedName &name, ObRawExpr *&expression);
+                          const share::schema::ObTableSchema &schema, ObLoadDataStmt &statement);
+  int lower_assignment_column(const share::schema::ObColumnSchemaV2 &schema,
+                              const common::ObString &name, ObLoadDataStmt &statement,
+                              ObColumnRefRawExpr *&column);
   int resolve_hints(rust::Slice<const peg::Node> hints, ObLoadDataStmt &statement);
   int resolve_partitions(rust::Slice<const peg::Node> names, ObLoadDataStmt &statement);
   int copy_literal(const peg::Node &node, common::ObString &value);

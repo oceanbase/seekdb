@@ -725,6 +725,55 @@ mod ffi {
         generated: bool,
     }
 
+    struct LoadColumnFacts<'a> {
+        id: u64,
+        name: &'a [u8],
+        hidden: bool,
+        invisible: bool,
+        virtual_generated: bool,
+    }
+
+    struct LoadColumnLookup {
+        id: u64,
+        found: bool,
+        hidden: bool,
+        generated: bool,
+    }
+
+    enum LoadFieldKind {
+        Column,
+        Variable,
+        Ignore,
+    }
+
+    struct LoadFieldBinding {
+        kind: LoadFieldKind,
+        column_id: u64,
+        name: Vec<u8>,
+    }
+
+    enum LoadFieldsStatus {
+        Bound,
+        MalformedField,
+        EmptyColumnName,
+        UnknownColumn,
+        UnknownQualifiedColumn,
+        DuplicateColumn,
+        GeneratedAssignment,
+    }
+
+    struct LoadFieldsBinding {
+        status: LoadFieldsStatus,
+        name: Vec<u8>,
+        fields: Vec<LoadFieldBinding>,
+    }
+
+    struct LoadAssignmentTargetBinding {
+        status: LoadFieldsStatus,
+        column_id: u64,
+        name: Vec<u8>,
+    }
+
     unsafe extern "C++" {
         include!("rust/sql_parser.h");
         #[namespace = "oceanbase::sql::peg"]
@@ -746,6 +795,10 @@ mod ffi {
 
         include!("rust/sql-binding/include/catalog_reader.h");
         type CatalogReader;
+        type LoadColumnReader;
+        fn find_column(self: &LoadColumnReader, name: &[u8]) -> LoadColumnLookup;
+        fn fold_load_qualifier(name: &mut [u8]) -> usize;
+        fn load_qualifier_matches(qualifier: &[u8], database: &[u8]) -> bool;
         fn window_names_equal(left: &[u8], right: &[u8]) -> bool;
         fn charset_collation(name: &[u8]) -> u16;
         fn read_tables(
@@ -812,6 +865,112 @@ mod ffi {
 
         fn bind_query_options(syntax: &[Node], allow_found_rows: bool) -> SelectOptionsResult;
         fn bind_query_lock(query: &Node) -> QueryLockBinding;
+        fn bind_load_input_fields(
+            inputs: &[Node],
+            columns: &[LoadColumnFacts<'_>],
+            database: &[u8],
+            lowercase_qualifiers: bool,
+            include_hidden: bool,
+            reader: &LoadColumnReader,
+        ) -> LoadFieldsBinding;
+        fn bind_load_set_target(
+            target: &Node,
+            table: &[u8],
+            lowercase_qualifiers: bool,
+            include_hidden: bool,
+            reader: &LoadColumnReader,
+        ) -> LoadAssignmentTargetBinding;
+    }
+}
+
+fn bind_load_input_fields(
+    inputs: &[sql_parser::Node],
+    columns: &[ffi::LoadColumnFacts<'_>],
+    database: &[u8],
+    lowercase_qualifiers: bool,
+    include_hidden: bool,
+    reader: &ffi::LoadColumnReader,
+) -> ffi::LoadFieldsBinding {
+    use crate::{BoundLoadField, LoadColumn, LoadFieldScope};
+    use ffi::{LoadFieldKind, LoadFieldsStatus};
+
+    let columns: Vec<_> = columns.iter().map(|facts| LoadColumn {
+        id: facts.id,
+        name: facts.name,
+        hidden: facts.hidden,
+        invisible: facts.invisible,
+        virtual_generated: facts.virtual_generated,
+    }).collect();
+    let scope = LoadFieldScope { qualifier: database, lowercase_qualifiers, include_hidden };
+    let (status, name, fields) = match crate::bind_load_fields(inputs, scope, &columns, reader) {
+        Ok(fields) => {
+            let fields = fields.into_iter().map(|field| {
+                let (kind, column_id, name) = match field {
+                    BoundLoadField::Column { id, name } => (LoadFieldKind::Column, id, name),
+                    BoundLoadField::Variable(name) => (LoadFieldKind::Variable, 0, name),
+                    BoundLoadField::Ignored => (LoadFieldKind::Ignore, 0, &[][..]),
+                };
+                ffi::LoadFieldBinding { kind, column_id, name: name.to_vec() }
+            }).collect();
+            (LoadFieldsStatus::Bound, Vec::new(), fields)
+        }
+        Err(error) => {
+            let (status, name) = load_field_error(error);
+            (status, name, Vec::new())
+        }
+    };
+    ffi::LoadFieldsBinding { status, name, fields }
+}
+
+fn bind_load_set_target(
+    target: &sql_parser::Node,
+    table: &[u8],
+    lowercase_qualifiers: bool,
+    include_hidden: bool,
+    reader: &ffi::LoadColumnReader,
+) -> ffi::LoadAssignmentTargetBinding {
+    let scope = crate::LoadFieldScope { qualifier: table, lowercase_qualifiers, include_hidden };
+    let (status, column_id, name) = match crate::bind_load_assignment_target(target, scope, reader) {
+        Ok(column) => (ffi::LoadFieldsStatus::Bound, column.id, column.name.to_vec()),
+        Err(error) => {
+            let (status, name) = load_field_error(error);
+            (status, 0, name)
+        }
+    };
+    ffi::LoadAssignmentTargetBinding { status, column_id, name }
+}
+
+fn load_field_error(error: crate::LoadFieldError<'_>) -> (ffi::LoadFieldsStatus, Vec<u8>) {
+    use crate::LoadFieldError;
+    use ffi::LoadFieldsStatus;
+
+    match error {
+        LoadFieldError::MalformedField => (LoadFieldsStatus::MalformedField, Vec::new()),
+        LoadFieldError::EmptyColumnName => (LoadFieldsStatus::EmptyColumnName, Vec::new()),
+        LoadFieldError::UnknownColumn => (LoadFieldsStatus::UnknownColumn, Vec::new()),
+        LoadFieldError::UnknownQualifiedColumn(name) => (LoadFieldsStatus::UnknownQualifiedColumn, name),
+        LoadFieldError::DuplicateColumn(name) => (LoadFieldsStatus::DuplicateColumn, name.to_vec()),
+        LoadFieldError::GeneratedAssignment(name) => (LoadFieldsStatus::GeneratedAssignment, name.to_vec()),
+    }
+}
+
+impl crate::LoadNames for ffi::LoadColumnReader {
+    fn find_column(&self, name: &[u8]) -> Option<crate::LoadColumnIdentity> {
+        let facts = self.find_column(name);
+        facts.found.then_some(crate::LoadColumnIdentity {
+            id: facts.id, hidden: facts.hidden, generated: facts.generated,
+        })
+    }
+
+    fn fold_qualifier(&self, name: &[u8]) -> Vec<u8> {
+        let mut folded = name.to_vec();
+        let length = ffi::fold_load_qualifier(&mut folded);
+        folded.truncate(length);
+        folded
+    }
+
+    fn qualifier_matches(&self, qualifier: &[u8], database: &[u8]) -> bool {
+        ffi::load_qualifier_matches(qualifier, database)
     }
 }
 
