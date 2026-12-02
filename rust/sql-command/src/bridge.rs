@@ -90,10 +90,11 @@ use crate::session_management::{
 use crate::storage_admin::{self, StorageOutcome, StorageService, Tracepoint};
 use crate::system_variables::{GlobalVariableUpdate, VariableUpdateService};
 use crate::table_alteration::{
-    AddedIndex, AlterBindError, AlterClause, AlterDefinitionCompiler,
-    AlterTableService, AlterationError, ConstraintChanges, ConstraintFact, ConstraintKind,
-    ConstraintValidation, ForeignKeyFact, IndexAction, PreparedAlteration, SubmittedAlteration,
-    TableAlteration, VisibleColumns,
+    AddedIndex, AlterBindError, AlterClause, AlterDefinitionCompiler, AlterTableService,
+    AlterationError, ConstraintChanges, ConstraintFact, ConstraintKind, ConstraintLookup,
+    ConstraintMatches, ConstraintNameError, ConstraintValidation, ForeignKeyFact, IndexAction,
+    IndexMutation, PreparedAlteration, PrimaryKeyDrop, SubmittedAlteration, TableAlteration,
+    VisibleColumns,
 };
 use crate::table_comparison::{
     self, Column, ComparisonCatalog, ComparisonFacts, MergeError, MergeSession, TableComparison,
@@ -153,7 +154,6 @@ mod ffi {
     }
     enum ForeignKeyStatus {
         Bound,
-        InvalidSyntax,
         InvalidOptions,
         SetDefault,
     }
@@ -330,6 +330,7 @@ mod ffi {
 
     struct DefaultTemporalResult {
         code: i32,
+        wrong_value: bool,
         kind: DefaultTemporalKind,
         value: i64,
         scale: i16,
@@ -353,6 +354,9 @@ mod ffi {
         None,
         ColumnReference,
         Concatenation,
+        Date,
+        Time,
+        Timestamp,
     }
 
     enum DefaultValueKind {
@@ -954,7 +958,7 @@ mod ffi {
         scalar: BoundScalarOption<'a>,
         flag: bool,
         text: &'a [u8],
-        names: Vec<CreationIndexName<'a>>,
+        names: Vec<IndexColumnName<'a>>,
         properties: Vec<IndexParserProperty<'a>>,
         parameters: Vec<VectorIndexParameter<'a>>,
         spelling_start: usize,
@@ -1135,7 +1139,7 @@ mod ffi {
     }
 
     struct CreationPrimaryKey<'a> {
-        columns: Vec<CreationIndexName<'a>>,
+        columns: Vec<IndexColumnName<'a>>,
         hash: bool,
         has_comment: bool,
         comment: &'a [u8],
@@ -1243,18 +1247,36 @@ mod ffi {
         ForeignKeyWithOtherActions,
         CheckWithOtherActions,
         RenameToMockParentWithOtherActions,
+        AmbiguousConstraintDrop,
+        AmbiguousConstraintEnforcement,
+        UnsupportedConstraintEnforcement,
+        MissingConstraint,
+        MissingCheck,
+        EmptyCheckName,
+        LongCheckName,
+        DuplicateCheckName,
     }
 
     enum AlterClauseKind {
         RenameTable,
         TableOptions,
         ConvertCharset,
-        Column,
-        Index,
-        Check,
-        CheckState,
-        ForeignKey,
-        DropConstraint,
+    }
+
+    enum ConstraintLookupKind {
+        Drop,
+        Enforcement,
+    }
+
+    struct AlterConstraintMatches {
+        code: i32,
+        check: bool,
+        foreign_key: bool,
+    }
+
+    struct AlterCheckResult {
+        code: i32,
+        found: bool,
     }
 
     struct AlterVisibility {
@@ -1288,14 +1310,14 @@ mod ffi {
         explicit_direction: bool,
     }
 
-    struct CreationIndexName<'a> {
+    struct IndexColumnName<'a> {
         text: &'a [u8],
     }
 
     struct CreationIndex<'a> {
         declared: bool,
         columns: Vec<CreationIndexColumn<'a>>,
-        implicit_columns: Vec<CreationIndexName<'a>>,
+        implicit_columns: Vec<IndexColumnName<'a>>,
         table_primary: bool,
         column_primary: bool,
         form: IndexForm,
@@ -1319,6 +1341,32 @@ mod ffi {
         options: BoundIndexOptions<'a>,
         has_partition: bool,
         partition: BoundPartition<'a>,
+    }
+
+    enum IndexMutationKind {
+        Drop,
+        Rename,
+        Visibility,
+        Parallel,
+        AddPrimary,
+        ReplacePrimary,
+        DropPrimary,
+    }
+
+    enum PrimaryDropMode {
+        Drop,
+        Replacement,
+        UnsupportedCompound,
+    }
+
+    struct BoundIndexMutation<'a> {
+        kind: IndexMutationKind,
+        name: &'a [u8],
+        new_name: &'a [u8],
+        visible: bool,
+        degree: i64,
+        primary_columns: Vec<IndexColumnName<'a>>,
+        primary_drop: PrimaryDropMode,
     }
 
     enum PartitionFamily {
@@ -2598,9 +2646,28 @@ mod ffi {
             ctx: Pin<&mut AlterTableCompileAdapter>,
             kind: AlterClauseKind,
             action: &Node,
-            actions: &[Node],
         ) -> i32;
+        fn register_alteration_constraint_action(ctx: Pin<&mut AlterTableCompileAdapter>);
+        fn existing_alteration_checks(ctx: &AlterTableCompileAdapter) -> Vec<ExistingCheckName>;
+        fn generate_alteration_check_name(ctx: &AlterTableCompileAdapter) -> DefinitionName;
+        fn apply_alteration_check(
+            ctx: Pin<&mut AlterTableCompileAdapter>, expression: &Node,
+            name: &[u8], generated: bool, enforced: bool,
+        ) -> i32;
+        fn apply_alteration_foreign_key(ctx: Pin<&mut AlterTableCompileAdapter>, key: &BoundForeignKey<'_>) -> i32;
+        fn drop_alteration_foreign_key(ctx: Pin<&mut AlterTableCompileAdapter>, name: &[u8]) -> i32;
+        fn drop_alteration_check(ctx: Pin<&mut AlterTableCompileAdapter>, name: &[u8]) -> AlterCheckResult;
+        fn change_alteration_check_enforcement(
+            ctx: Pin<&mut AlterTableCompileAdapter>, name: &[u8], enforced: bool,
+        ) -> AlterCheckResult;
+        fn lookup_alteration_constraint(
+            ctx: &AlterTableCompileAdapter, name: &[u8], lookup: ConstraintLookupKind,
+        ) -> AlterConstraintMatches;
         fn register_alteration_index_addition(ctx: Pin<&mut AlterTableCompileAdapter>);
+        fn apply_alteration_index_mutation(
+            ctx: Pin<&mut AlterTableCompileAdapter>,
+            mutation: &BoundIndexMutation<'_>,
+        ) -> i32;
         fn apply_alteration_partition_change(
             ctx: Pin<&mut AlterTableCompileAdapter>,
             change: &BoundPartitionChange<'_>,
@@ -2613,10 +2680,24 @@ mod ffi {
             ctx: Pin<&mut AlterTableCompileAdapter>,
             plan: &BoundAlterColumns<'_>,
         ) -> i32;
-        fn check_alteration_skip_indexes(ctx: Pin<&mut AlterTableCompileAdapter>) -> i32;
-        fn compile_alteration_drop_column(
+        fn read_alteration_column_target(ctx: &AlterTableCompileAdapter) -> TableNameFact;
+        fn alteration_default_context(ctx: &AlterTableCompileAdapter) -> &DefaultLiteralContext;
+        fn register_alteration_column_drop(ctx: Pin<&mut AlterTableCompileAdapter>) -> i32;
+        fn apply_alteration_column_rename(
             ctx: Pin<&mut AlterTableCompileAdapter>,
-            action: &Node,
+            original: &BoundColumnName<'_>,
+            replacement: &BoundColumnName<'_>,
+        ) -> i32;
+        fn apply_alteration_column_default(
+            ctx: Pin<&mut AlterTableCompileAdapter>,
+            column: &BoundColumnName<'_>,
+            value: &[BoundDefaultValue<'_>],
+        ) -> i32;
+        fn apply_alteration_force_columns(ctx: Pin<&mut AlterTableCompileAdapter>) -> i32;
+        fn check_alteration_skip_indexes(ctx: Pin<&mut AlterTableCompileAdapter>) -> i32;
+        fn apply_alteration_drop_column(
+            ctx: Pin<&mut AlterTableCompileAdapter>,
+            column: &BoundColumnName<'_>,
         ) -> i32;
         fn compile_alteration_add_index(
             ctx: Pin<&mut AlterTableCompileAdapter>,
@@ -3214,6 +3295,7 @@ mod ffi {
             compiler: Pin<&mut AlterTableCompileAdapter>,
         ) -> Box<TableAlterationBinding>;
         fn alteration_status(self: &TableAlterationBinding) -> AlterDefinitionStatus;
+        fn alteration_constraint_name(self: &TableAlterationBinding) -> &[u8];
         fn alteration_compiler_code(self: &TableAlterationBinding) -> i32;
         fn alteration_database(self: &TableAlterationBinding) -> &[u8];
         fn alteration_table(self: &TableAlterationBinding) -> &[u8];
@@ -3224,7 +3306,6 @@ mod ffi {
 
         fn effective_ddl_parallelism(hint: u64, table: u64, session: &ObSQLSessionInfo) -> DdlParallelismDegree;
         fn validate_global_index(form: IndexForm, table_partitioned: bool) -> GlobalIndexStatus;
-        unsafe fn bind_foreign_key<'a>(node: &'a Node) -> BoundForeignKey<'a>;
         unsafe fn bind_check_constraint<'a>(
             node: &'a Node,
             table: &[u8],
@@ -5435,7 +5516,7 @@ fn encode_index_options(options: crate::index_options::IndexOptions<'_>) -> ffi:
                     Kind::Scope
                 }
                 IndexOption::Storing(names) => {
-                    bound.names = names.into_iter().map(|text| ffi::CreationIndexName { text }).collect();
+                    bound.names = names.into_iter().map(|text| ffi::IndexColumnName { text }).collect();
                     Kind::Storing
                 }
                 IndexOption::ParserName(name) => {
@@ -6812,25 +6893,117 @@ impl AlterDefinitionCompiler for AlterDefinitionWire<'_> {
         &mut self,
         clause: AlterClause,
         node: &Node,
-        actions: &[Node],
     ) -> Result<(), i32> {
         use ffi::AlterClauseKind as Wire;
         let kind = match clause {
             AlterClause::RenameTable => Wire::RenameTable,
             AlterClause::TableOptions => Wire::TableOptions,
             AlterClause::ConvertCharset => Wire::ConvertCharset,
-            AlterClause::Column => Wire::Column,
-            AlterClause::Index => Wire::Index,
-            AlterClause::Check => Wire::Check,
-            AlterClause::CheckState => Wire::CheckState,
-            AlterClause::ForeignKey => Wire::ForeignKey,
-            AlterClause::DropConstraint => Wire::DropConstraint,
         };
-        service_result(ffi::compile_alteration_action(self.0.as_mut(), kind, node, actions))
+        service_result(ffi::compile_alteration_action(self.0.as_mut(), kind, node))
+    }
+
+    fn register_constraint_action(&mut self) {
+        ffi::register_alteration_constraint_action(self.0.as_mut())
+    }
+
+    fn existing_check_names(&self) -> Vec<Box<[u8]>> {
+        ffi::existing_alteration_checks(self.0.as_ref().get_ref()).into_iter()
+            .map(|name| name.text.into_boxed_slice()).collect()
+    }
+
+    fn generate_check_name(&mut self) -> Result<Box<[u8]>, i32> {
+        let next = ffi::generate_alteration_check_name(self.0.as_ref().get_ref());
+        service_result(next.code)?;
+        Ok(next.name.into_boxed_slice())
+    }
+
+    fn add_check(&mut self, check: &crate::check_constraint::CheckConstraint<'_>) -> Result<(), i32> {
+        service_result(ffi::apply_alteration_check(self.0.as_mut(), check.expression,
+            &check.name, check.generated, check.enforced))
+    }
+
+    fn add_foreign_key(&mut self, key: &ForeignKeyDeclaration<'_>) -> Result<(), i32> {
+        service_result(ffi::apply_alteration_foreign_key(self.0.as_mut(), &foreign_key_wire(key)))
+    }
+
+    fn drop_foreign_key(&mut self, name: &[u8]) -> Result<(), i32> {
+        service_result(ffi::drop_alteration_foreign_key(self.0.as_mut(), name))
+    }
+
+    fn drop_check(&mut self, name: &[u8]) -> Result<bool, i32> {
+        let result = ffi::drop_alteration_check(self.0.as_mut(), name);
+        service_result(result.code)?;
+        Ok(result.found)
+    }
+
+    fn set_check_enforcement(&mut self, name: &[u8], enforced: bool) -> Result<bool, i32> {
+        let result = ffi::change_alteration_check_enforcement(self.0.as_mut(), name, enforced);
+        service_result(result.code)?;
+        Ok(result.found)
+    }
+
+    fn lookup_constraint(
+        &self,
+        name: &[u8],
+        lookup: ConstraintLookup,
+    ) -> Result<ConstraintMatches, i32> {
+        let lookup = match lookup {
+            ConstraintLookup::Drop => ffi::ConstraintLookupKind::Drop,
+            ConstraintLookup::Enforcement => ffi::ConstraintLookupKind::Enforcement,
+        };
+        let facts = ffi::lookup_alteration_constraint(self.0.as_ref().get_ref(), name, lookup);
+        service_result(facts.code)?;
+        Ok(ConstraintMatches { check: facts.check, foreign_key: facts.foreign_key })
     }
 
     fn register_index_addition(&mut self) {
         ffi::register_alteration_index_addition(self.0.as_mut())
+    }
+
+    fn apply_index_mutation(&mut self, mutation: IndexMutation<'_>) -> Result<(), i32> {
+        use ffi::{IndexMutationKind as Kind, PrimaryDropMode as Mode};
+
+        let mut bound = ffi::BoundIndexMutation {
+            kind: Kind::Drop,
+            name: &[],
+            new_name: &[],
+            visible: false,
+            degree: 0,
+            primary_columns: Vec::new(),
+            primary_drop: Mode::Drop,
+        };
+        match mutation {
+            IndexMutation::Drop(name) => bound.name = name,
+            IndexMutation::Rename { original, replacement } => {
+                bound.kind = Kind::Rename;
+                bound.name = original;
+                bound.new_name = replacement;
+            }
+            IndexMutation::Visibility { name, visible } => {
+                bound.kind = Kind::Visibility;
+                bound.name = name;
+                bound.visible = visible;
+            }
+            IndexMutation::Parallel { name, degree } => {
+                bound.kind = Kind::Parallel;
+                bound.name = name;
+                bound.degree = degree.unwrap_or(0);
+            }
+            IndexMutation::SetPrimary { columns, replace } => {
+                bound.kind = if replace { Kind::ReplacePrimary } else { Kind::AddPrimary };
+                bound.primary_columns = columns.into_iter().map(|text| ffi::IndexColumnName { text }).collect();
+            }
+            IndexMutation::DropPrimary(mode) => {
+                bound.kind = Kind::DropPrimary;
+                bound.primary_drop = match mode {
+                    PrimaryKeyDrop::Drop => Mode::Drop,
+                    PrimaryKeyDrop::Replacement => Mode::Replacement,
+                    PrimaryKeyDrop::UnsupportedCompound => Mode::UnsupportedCompound,
+                };
+            }
+        }
+        service_result(ffi::apply_alteration_index_mutation(self.0.as_mut(), &bound))
     }
 
     fn apply_partition_change(&mut self, change: PartitionChange<'_>) -> Result<(), i32> {
@@ -6916,12 +7089,38 @@ impl AlterDefinitionCompiler for AlterDefinitionWire<'_> {
         service_result(ffi::apply_alteration_columns(self.0.as_mut(), &plan))
     }
 
+    fn register_column_drop(&mut self) -> Result<(), i32> {
+        service_result(ffi::register_alteration_column_drop(self.0.as_mut()))
+    }
+
+    fn rename_column(&mut self, original: &Node, replacement: &Node) -> Result<(), i32> {
+        let target = ffi::read_alteration_column_target(self.0.as_ref().get_ref());
+        let original = bind_column_name(original, &target.database, &target.table);
+        let replacement = bind_column_name(replacement, &target.database, &target.table);
+        service_result(ffi::apply_alteration_column_rename(self.0.as_mut(), &original, &replacement))
+    }
+
+    fn change_column_default(&mut self, column: &Node, value: Option<&Node>) -> Result<(), i32> {
+        let target = ffi::read_alteration_column_target(self.0.as_ref().get_ref());
+        let column = bind_column_name(column, &target.database, &target.table);
+        let value = value.map(|node| {
+            bind_default_value(node, ffi::alteration_default_context(self.0.as_ref().get_ref()))
+        });
+        service_result(ffi::apply_alteration_column_default(self.0.as_mut(), &column, value.as_slice()))
+    }
+
+    fn force_columns(&mut self) -> Result<(), i32> {
+        service_result(ffi::apply_alteration_force_columns(self.0.as_mut()))
+    }
+
     fn check_skip_indexes(&mut self) -> Result<(), i32> {
         service_result(ffi::check_alteration_skip_indexes(self.0.as_mut()))
     }
 
-    fn drop_column(&mut self, action: &Node) -> Result<(), i32> {
-        service_result(ffi::compile_alteration_drop_column(self.0.as_mut(), action))
+    fn drop_column(&mut self, column: &Node) -> Result<(), i32> {
+        let target = ffi::read_alteration_column_target(self.0.as_ref().get_ref());
+        let column = bind_column_name(column, &target.database, &target.table);
+        service_result(ffi::apply_alteration_drop_column(self.0.as_mut(), &column))
     }
 
     fn add_index(&mut self, syntax: TableIndexSyntax<'_>) -> Result<(), i32> {
@@ -6998,10 +7197,21 @@ fn bind_table_alteration(
 impl TableAlterationBinding {
     fn alteration_status(&self) -> ffi::AlterDefinitionStatus {
         use ffi::AlterDefinitionStatus as Status;
+        use crate::check_constraint::CheckError;
         match &self.0 {
             Ok(Some(_)) => Status::Bound,
             Ok(None) => Status::NotAlterTable,
-            Err(AlterBindError::Compiler(_)) => Status::CompilerError,
+            Err(AlterBindError::Compiler(_) | AlterBindError::Check(CheckError::NameService(_))) => Status::CompilerError,
+            Err(AlterBindError::Check(CheckError::EmptyName)) => Status::EmptyCheckName,
+            Err(AlterBindError::Check(CheckError::LongName)) => Status::LongCheckName,
+            Err(AlterBindError::Check(CheckError::DuplicateName(_))) => Status::DuplicateCheckName,
+            Err(AlterBindError::ConstraintName(kind, _)) => match kind {
+                ConstraintNameError::AmbiguousDrop => Status::AmbiguousConstraintDrop,
+                ConstraintNameError::AmbiguousEnforcement => Status::AmbiguousConstraintEnforcement,
+                ConstraintNameError::UnsupportedEnforcement => Status::UnsupportedConstraintEnforcement,
+                ConstraintNameError::Missing => Status::MissingConstraint,
+                ConstraintNameError::MissingCheck => Status::MissingCheck,
+            },
             Err(AlterBindError::UnknownClause) => Status::UnknownClause,
             Err(AlterBindError::ColumnsAndPartitions) => Status::ColumnsAndPartitions,
             Err(AlterBindError::InvisibleColumnsOnly) => Status::InvisibleColumnsOnly,
@@ -7015,8 +7225,17 @@ impl TableAlterationBinding {
 
     fn alteration_compiler_code(&self) -> i32 {
         match self.0 {
-            Err(AlterBindError::Compiler(code)) => code,
+            Err(AlterBindError::Compiler(code) |
+                AlterBindError::Check(crate::check_constraint::CheckError::NameService(code))) => code,
             _ => ERR_UNEXPECTED,
+        }
+    }
+
+    fn alteration_constraint_name(&self) -> &[u8] {
+        match &self.0 {
+            Err(AlterBindError::ConstraintName(_, name) |
+                AlterBindError::Check(crate::check_constraint::CheckError::DuplicateName(name))) => name,
+            _ => &[],
         }
     }
 
@@ -7103,7 +7322,7 @@ impl TableDefinitionCompiler for TableDefinitionWire<'_> {
             columns,
             column_session_status,
             primary_keys: plan.primary_keys.into_iter().map(|key| ffi::CreationPrimaryKey {
-                columns: key.names.iter().map(|node| ffi::CreationIndexName { text: node.as_text() }).collect(),
+                columns: key.names.iter().map(|node| ffi::IndexColumnName { text: node.as_text() }).collect(),
                 hash: key.hash,
                 has_comment: key.comment.is_some(),
                 comment: key.comment.unwrap_or_default(),
@@ -7216,11 +7435,11 @@ impl TableDefinitionCompiler for TableDefinitionWire<'_> {
             TableIndex::PrimaryKey(columns) => {
                 wire.table_primary = true;
                 wire.implicit_columns = columns.iter().map(|column|
-                    ffi::CreationIndexName { text: column.as_text() }).collect();
+                    ffi::IndexColumnName { text: column.as_text() }).collect();
             }
             TableIndex::Column { name, primary } => {
                 wire.column_primary = *primary;
-                wire.implicit_columns.push(ffi::CreationIndexName { text: name });
+                wire.implicit_columns.push(ffi::IndexColumnName { text: name });
             }
         }
         service_result(ffi::apply_creation_index(self.0.as_mut(), &wire))
@@ -7458,22 +7677,6 @@ fn foreign_key_wire<'a>(key: &ForeignKeyDeclaration<'a>) -> ffi::BoundForeignKey
         parent_columns: key.parent_columns.iter().map(|text| ffi::ForeignKeyColumn { text }).collect(),
         on_update: action_wire(update),
         on_delete: action_wire(delete),
-    }
-}
-
-fn bind_foreign_key(node: &Node) -> ffi::BoundForeignKey<'_> {
-    match node.foreign_key() {
-        Some(syntax) => foreign_key_wire(&ForeignKeyDeclaration::bind(syntax)),
-        None => ffi::BoundForeignKey {
-            status: ffi::ForeignKeyStatus::InvalidSyntax,
-            parent: ffi::TableNameInput { table: &[], database: &[], has_database: false },
-            has_name: false,
-            name: &[],
-            columns: Vec::new(),
-            parent_columns: Vec::new(),
-            on_update: ffi::ForeignKeyAction::Restrict,
-            on_delete: ffi::ForeignKeyAction::Restrict,
-        },
     }
 }
 
@@ -8056,20 +8259,26 @@ fn apply_normal_column_attributes(
     output
 }
 
-struct DefaultLiteralWire<'a>(&'a ffi::DefaultLiteralContext);
+struct DefaultLiteralWire<'a> {
+    context: &'a ffi::DefaultLiteralContext,
+    temporal_diagnostic: Option<(ffi::DefaultDiagnostic, Vec<u8>)>,
+}
 
 impl crate::column_default::LiteralServices for DefaultLiteralWire<'_> {
     fn temporal(
         &mut self, kind: crate::column_default::TemporalInput, text: &[u8],
     ) -> Result<crate::column_default::TemporalValue, i32> {
         use crate::column_default::{TemporalInput, TemporalValue};
-        use ffi::{DefaultLiteralKind as Input, DefaultTemporalKind as Output};
-        let kind = match kind {
-            TemporalInput::Date => Input::Date,
-            TemporalInput::Time => Input::Time,
-            TemporalInput::Timestamp => Input::Timestamp,
+        use ffi::{DefaultDiagnostic as Detail, DefaultLiteralKind as Input, DefaultTemporalKind as Output};
+        let (kind, diagnostic) = match kind {
+            TemporalInput::Date => (Input::Date, Detail::Date),
+            TemporalInput::Time => (Input::Time, Detail::Time),
+            TemporalInput::Timestamp => (Input::Timestamp, Detail::Timestamp),
         };
-        let result = ffi::default_temporal(self.0, kind, text);
+        let result = ffi::default_temporal(self.context, kind, text);
+        if result.wrong_value {
+            self.temporal_diagnostic = Some((diagnostic, text.to_vec()));
+        }
         service_result(result.code)?;
         Ok(match result.kind {
             Output::Date => TemporalValue::Date(result.value as i32),
@@ -8108,7 +8317,8 @@ fn bind_default_value<'a>(node: &'a Node, context: &ffi::DefaultLiteralContext) 
         expression_start: 0,
         expression_end: 0,
     };
-    let bound = match column_default::bind(node, &mut DefaultLiteralWire(context)) {
+    let mut services = DefaultLiteralWire { context, temporal_diagnostic: None };
+    let bound = match column_default::bind(node, &mut services) {
         Ok(value) => value,
         Err(failure) => {
             result.status = match failure.error {
@@ -8126,6 +8336,10 @@ fn bind_default_value<'a>(node: &'a Node, context: &ffi::DefaultLiteralContext) 
                 Some(Diagnostic::Concatenation) => Detail::Concatenation,
                 None => Detail::None,
             };
+            if let Some((diagnostic, text)) = services.temporal_diagnostic {
+                result.diagnostic = diagnostic;
+                result.owned_text = text;
+            }
             return result;
         }
     };

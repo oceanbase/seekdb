@@ -1,0 +1,66 @@
+CREATE DATABASE alter_constraint_mutation_binding_db;
+USE alter_constraint_mutation_binding_db;
+CREATE TABLE wc_parent (id INT PRIMARY KEY);
+INSERT INTO wc_parent VALUES (1);
+CREATE TABLE wc_child (id INT PRIMARY KEY, pid INT, n INT, KEY wc_pid(pid), CONSTRAINT wc_positive CHECK (n > 0), CONSTRAINT wc_parent_fk FOREIGN KEY (pid) REFERENCES wc_parent(id));
+--error 1235
+ALTER TABLE wc_child ADD CONSTRAINT wc_many CHECK (n < 20), ADD COLUMN rejected INT;
+--error 3821
+ALTER TABLE wc_child ALTER CHECK absent ENFORCED;
+--error 3940
+ALTER TABLE wc_child ALTER CONSTRAINT absent NOT ENFORCED;
+--error 3941
+ALTER TABLE wc_child ALTER CONSTRAINT wc_parent_fk NOT ENFORCED;
+--error 3821
+ALTER TABLE wc_child DROP CHECK wc_parent_fk;
+--error 1091
+ALTER TABLE wc_child DROP FOREIGN KEY wc_positive;
+--error 3940
+ALTER TABLE wc_child DROP CONSTRAINT absent;
+ALTER TABLE wc_child ALTER CHECK wc_positive NOT ENFORCED;
+INSERT INTO wc_child VALUES (1,1,-5);
+--error 3819
+ALTER TABLE wc_child ALTER CONSTRAINT wc_positive ENFORCED;
+UPDATE wc_child SET n=5 WHERE id=1;
+ALTER TABLE wc_child ALTER CONSTRAINT wc_positive ENFORCED;
+--error 3819
+INSERT INTO wc_child VALUES (2,1,-5);
+ALTER TABLE wc_child ADD CONSTRAINT wc_ceiling CHECK (n < 20);
+ALTER TABLE wc_child ADD CONSTRAINT wc_extra CHECK (n <> 13);
+SELECT constraint_name,constraint_type,enforced FROM information_schema.table_constraints WHERE table_schema=DATABASE() AND table_name='wc_child' ORDER BY constraint_name;
+ALTER TABLE wc_child DROP CHECK (wc_ceiling,wc_extra);
+ALTER TABLE wc_child DROP CONSTRAINT wc_positive;
+INSERT INTO wc_child VALUES (2,1,-5);
+--error 1452
+INSERT INTO wc_child VALUES (3,99,10);
+ALTER TABLE wc_child DROP CONSTRAINT wc_parent_fk;
+INSERT INTO wc_child VALUES (3,99,10);
+SHOW CREATE TABLE wc_child;
+SELECT id,pid,n FROM wc_child ORDER BY id;
+DROP TABLE wc_child,wc_parent;
+CREATE TABLE wc_names (id INT PRIMARY KEY, n INT);
+ALTER TABLE wc_names ADD CHECK (n <> 7) NOT ENFORCED;
+SELECT COUNT(*) AS generated_checks FROM information_schema.table_constraints WHERE table_schema=DATABASE() AND table_name='wc_names' AND LEFT(constraint_name,17)='wc_names_OBCHECK_';
+--error 5854
+ALTER TABLE wc_names ADD CONSTRAINT `` CHECK (n <> 0);
+ALTER TABLE wc_names ADD CONSTRAINT explicit_limit CHECK (n <> 0);
+--error 3822
+ALTER TABLE wc_names ADD CONSTRAINT EXPLICIT_LIMIT CHECK (n >= 0);
+CREATE TABLE wc_names_foreign (id INT PRIMARY KEY);
+--error 3940
+ALTER TABLE wc_names_foreign DROP CONSTRAINT explicit_limit;
+--error 3940
+ALTER TABLE wc_names_foreign ALTER CONSTRAINT explicit_limit NOT ENFORCED;
+DROP TABLE wc_names_foreign,wc_names;
+CREATE TABLE wc_collision_parent (id INT PRIMARY KEY);
+CREATE TABLE wc_collision (id INT PRIMARY KEY, pid INT, CONSTRAINT wc_same CHECK (id > 0), CONSTRAINT wc_same FOREIGN KEY (pid) REFERENCES wc_collision_parent(id));
+--error 3939
+ALTER TABLE wc_collision DROP CONSTRAINT wc_same;
+--error 3939
+ALTER TABLE wc_collision ALTER CONSTRAINT wc_same NOT ENFORCED;
+ALTER TABLE wc_collision ALTER CHECK wc_same NOT ENFORCED;
+ALTER TABLE wc_collision DROP CHECK wc_same;
+ALTER TABLE wc_collision DROP CONSTRAINT wc_same;
+SELECT constraint_name, constraint_type FROM information_schema.table_constraints WHERE table_schema=DATABASE() AND table_name='wc_collision' ORDER BY constraint_name;
+DROP TABLE wc_collision,wc_collision_parent;
+DROP DATABASE alter_constraint_mutation_binding_db;

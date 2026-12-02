@@ -29,6 +29,9 @@ namespace command
 struct AlterTableCompileAdapter;
 struct IndexColumnInput;
 struct BoundAlterIndex;
+struct AlterCheckResult;
+struct IndexColumnName;
+enum class PrimaryDropMode : uint8_t;
 struct PlannedAlterColumn;
 struct PartitionNameInput;
 struct TableNameInput;
@@ -53,20 +56,12 @@ public:
   explicit ObAlterTableResolver(ObResolverParams &params);
   virtual ~ObAlterTableResolver();
   virtual int resolve(const peg::Node &parse_tree);
-  int resolve_index_options(rust::Slice<const peg::Node> actions, const peg::Node &node);
-  int resolve_constraint_options(const peg::Node &node, const bool is_multi_actions);
   int resolve_convert_to_character(const peg::Node &node);
-  int resolve_foreign_key_options(const peg::Node &node);
-  int resolve_alter_column(const peg::Node &node);
   int check_modify_column_allowed(const share::schema::AlterColumnSchema &alter_column_schema,
                                   const share::schema::ObColumnSchemaV2 &origin_col_schema,
                                   const ObColumnResolveStat &stat);
   int check_alter_geo_column_allowed(const share::schema::AlterColumnSchema &alter_column_schema,
                                      const share::schema::ObColumnSchemaV2 &origin_col_schema);
-  int resolve_drop_column(const peg::Node &node,
-                          ObReducedVisibleColSet &reduced_visible_col_set,
-                          ObReducedVisibleColSet &drop_column_names_set);
-  int resolve_rename_column(const peg::Node &node);
   int fill_table_option(const share::schema::ObTableSchema *table_schema);
   //save table option to AlterTableArg
   int set_table_options();
@@ -75,13 +70,19 @@ public:
 
 private:
   friend struct command::AlterTableCompileAdapter;
-  int resolve_column_options(const peg::Node &node);
   int apply_added_columns(const rust::Vec<command::PlannedAlterColumn> &columns,
                           int session_status, ObColumnNameSet &added_columns);
   int apply_modified_columns(const rust::Vec<command::PlannedAlterColumn> &columns,
                              int session_status, ObReducedVisibleColSet &reduced_visibility);
   int apply_changed_column(const command::BoundColumnName &original_name,
                            const command::PlannedAlterColumn &replacement, int session_status);
+  int apply_changed_default(const command::BoundColumnName &column,
+                            rust::Slice<const command::BoundDefaultValue> value);
+  int apply_dropped_column(const command::BoundColumnName &column,
+                           ObReducedVisibleColSet &reduced_visible_col_set,
+                           ObReducedVisibleColSet &drop_column_names_set);
+  int apply_renamed_column(const command::BoundColumnName &original,
+                           const command::BoundColumnName &replacement);
 
   int check_dup_foreign_keys_exist(
       share::schema::ObSchemaGetterGuard *schema_guard,
@@ -102,15 +103,13 @@ private:
 
   int process_timestamp_column(ObColumnResolveStat &stat, share::schema::AlterColumnSchema &alter_column_schema);
   int resolve_add_index(const command::BoundAlterIndex &definition);
-  int resolve_drop_index(const peg::Node &node);
-  int resolve_drop_foreign_key(const peg::Node &node);
-  int resolve_rename_index(const peg::Node &node);
-  int resolve_index_visibility(const peg::Node &node);
-  int resolve_index_parallel(const peg::Node &node);
-  int check_is_drop_primary_key(rust::Slice<const peg::Node> actions, bool &is_drop_primary_key);
-  int resolve_drop_primary(rust::Slice<const peg::Node> actions);
-  int resolve_add_primary(const peg::Node &node);
-  int resolve_alter_primary(rust::Slice<const peg::Node> actions, const peg::Node &node);
+  int apply_dropped_index(const ObString &name);
+  int apply_dropped_foreign_key(const ObString &name);
+  int apply_renamed_index(const ObString &old_name, const ObString &new_name);
+  int apply_index_visibility(const ObString &name, bool visible);
+  int apply_index_parallel(const ObString &name, int64_t degree);
+  int apply_dropped_primary_key(command::PrimaryDropMode mode);
+  int apply_primary_key(const rust::Vec<command::IndexColumnName> &columns, bool replace);
   int generate_index_arg(obcall::ObCreateIndexArg &index_arg, const bool is_unique_key);
   int apply_alter_column_definition(share::schema::AlterColumnSchema &column,
                                     const command::PlannedAlterColumn &plan,
@@ -147,9 +146,10 @@ private:
                                       const ObPartitionLevel exchange_part_level);
   int check_subpart_name(const share::schema::ObPartition &partition,
                          const share::schema::ObSubPartition &subpartition);
-  int resolve_add_constraint(const peg::Node &node);
-  int resolve_drop_constraint(const peg::Node &node);
-  int resolve_constraint_state(const peg::Node &node);
+  int apply_added_check(const peg::Node &expression, const ObString &name, bool generated, bool enforced);
+  const share::schema::ObConstraint *find_table_check(const ObString &name) const;
+  command::AlterCheckResult apply_existing_check(const ObString &name,
+      obcall::ObAlterTableArg::AlterConstraintType action, bool enforced);
   int resolve_stored_partition_function(const share::schema::ObTableSchema &table_schema,
                            const bool is_sub_part,
                            common::ObIArray<ObRawExpr *> &expressions,
@@ -165,7 +165,6 @@ private:
   virtual int get_table_schema_for_check(const share::schema::ObTableSchema *&table_schema) override;
   //int generate_new_schema(const share::schema::ObTableSchema &origin_table_schema,
   //                        share::schema::AlterTableSchema &new_table_schema);
-  int is_exist_item_type(rust::Slice<const peg::Node> actions, const peg::NodeKind kind, bool &is_exist);
   int check_column_in_part_key(const share::schema::ObTableSchema &table_schema,
                                const share::schema::ObColumnSchemaV2 &src_col_schema,
                                const share::schema::ObColumnSchemaV2 &dst_col_schema);

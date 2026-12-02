@@ -1,0 +1,54 @@
+CREATE DATABASE alter_column_mutation_binding_db;
+USE alter_column_mutation_binding_db;
+SET @mutation_saved_mode = @@sql_mode;
+CREATE TABLE column_mutation (id INT PRIMARY KEY, old_label VARCHAR(8) DEFAULT 'orig', obsolete_value INT, protected_value INT, CONSTRAINT cn_check CHECK(protected_value > 0));
+INSERT INTO column_mutation(id,protected_value) VALUES (1,7);
+ALTER TABLE column_mutation ALTER COLUMN old_label SET DEFAULT 'next';
+INSERT INTO column_mutation(id,protected_value) VALUES (2,8);
+ALTER TABLE column_mutation ALTER COLUMN old_label DROP DEFAULT;
+INSERT INTO column_mutation(id,protected_value) VALUES (3,9);
+ALTER TABLE column_mutation RENAME COLUMN old_label TO label;
+ALTER TABLE column_mutation DROP COLUMN protected_value;
+--error 1091
+ALTER TABLE column_mutation DROP COLUMN obsolete_value, DROP COLUMN obsolete_value;
+ALTER TABLE column_mutation ADD COLUMN added_value INT DEFAULT 4, DROP COLUMN obsolete_value;
+--error 1054
+INSERT INTO column_mutation(id,protected_value) VALUES (4,12);
+SHOW CREATE TABLE column_mutation;
+SELECT * FROM column_mutation ORDER BY id;
+--error 1054
+ALTER TABLE column_mutation ALTER COLUMN unknown_value SET DEFAULT 1;
+--error 1054
+ALTER TABLE column_mutation RENAME COLUMN unknown_value TO result_value;
+ALTER TABLE column_mutation FORCE;
+SHOW CREATE TABLE column_mutation;
+DROP TABLE column_mutation;
+CREATE TABLE deferred_old (id INT PRIMARY KEY, obsolete_value INT, retained_value INT DEFAULT 6);
+INSERT INTO deferred_old(id) VALUES(1);
+--error 1103
+ALTER TABLE deferred_old DROP COLUMN deferred_old.obsolete_value, RENAME TO deferred_new;
+SHOW CREATE TABLE deferred_old;
+ALTER TABLE deferred_old DROP COLUMN deferred_new.obsolete_value, RENAME TO deferred_new;
+SHOW CREATE TABLE deferred_new;
+SELECT * FROM deferred_new;
+DROP TABLE deferred_new;
+SET sql_mode = 'STRICT_ALL_TABLES,NO_ZERO_DATE,NO_ZERO_IN_DATE';
+CREATE TABLE default_mutation (id INT PRIMARY KEY, d DATE, t TIME(3), dt DATETIME(3));
+ALTER TABLE default_mutation ALTER COLUMN d SET DEFAULT DATE '2024-02-29';
+ALTER TABLE default_mutation ALTER COLUMN t SET DEFAULT TIME '12:34:56.125';
+ALTER TABLE default_mutation ALTER COLUMN dt SET DEFAULT TIMESTAMP '2024-02-29 12:34:56.125';
+--error 1103
+ALTER TABLE default_mutation ALTER COLUMN wrong_table.d SET DEFAULT DATE '2023-02-29';
+--error 1525
+ALTER TABLE default_mutation ALTER COLUMN d SET DEFAULT DATE '2023-02-29';
+--error 1525
+ALTER TABLE default_mutation ALTER COLUMN t SET DEFAULT TIME '24:61:00';
+--error 1525
+ALTER TABLE default_mutation ALTER COLUMN dt SET DEFAULT TIMESTAMP '2023-02-29 12:34:56.125';
+INSERT INTO default_mutation(id) VALUES (1);
+ALTER TABLE default_mutation ALTER COLUMN d DROP DEFAULT, ALTER COLUMN t DROP DEFAULT, ALTER COLUMN dt DROP DEFAULT;
+INSERT INTO default_mutation(id) VALUES (2);
+SELECT id, d, CAST(t AS CHAR), dt FROM default_mutation ORDER BY id;
+DROP TABLE default_mutation;
+SET sql_mode = @mutation_saved_mode;
+DROP DATABASE alter_column_mutation_binding_db;

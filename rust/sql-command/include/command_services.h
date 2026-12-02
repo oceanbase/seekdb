@@ -41,7 +41,9 @@ DdlParallelismDegree forced_ddl_parallelism(const ObSQLSessionInfo &session) noe
 DdlParallelismEnabled ddl_parallelism_enabled(const ObSQLSessionInfo &session) noexcept;
 
 struct NormalColumnAdapter;
-struct DefaultLiteralContext;
+struct DefaultLiteralContext {
+  ObSQLSessionInfo *session;
+};
 struct BoundDefaultValue;
 struct ColumnAttributeEffect;
 struct PreparedColumnDefault;
@@ -249,24 +251,54 @@ int32_t finish_variable_update(VariableUpdateAdapter &ctx) noexcept;
 struct AlterTableCompileAdapter;
 struct TableMutationName;
 enum class AlterClauseKind : uint8_t;
+enum class ConstraintLookupKind : uint8_t;
+struct AlterConstraintMatches;
+struct AlterCheckResult;
+struct ExistingCheckName;
+struct DefinitionName;
+struct BoundForeignKey;
 struct BoundAlterIndex;
+struct BoundIndexMutation;
 struct AlterVisibility;
 struct AlterConstraintChanges;
 struct AlterOptionsFact;
 TableMutationName resolve_alteration_target(AlterTableCompileAdapter &ctx, TableNameInput name) noexcept;
 int32_t begin_alteration_actions(AlterTableCompileAdapter &ctx) noexcept;
 int32_t compile_alteration_action(AlterTableCompileAdapter &ctx, AlterClauseKind kind,
-    const peg::Node &action, rust::Slice<const peg::Node> actions) noexcept;
+    const peg::Node &action) noexcept;
+void register_alteration_constraint_action(AlterTableCompileAdapter &ctx) noexcept;
+rust::Vec<ExistingCheckName> existing_alteration_checks(const AlterTableCompileAdapter &ctx) noexcept;
+DefinitionName generate_alteration_check_name(const AlterTableCompileAdapter &ctx) noexcept;
+int32_t apply_alteration_check(AlterTableCompileAdapter &ctx, const peg::Node &expression,
+    rust::Slice<const uint8_t> name, bool generated, bool enforced) noexcept;
+int32_t apply_alteration_foreign_key(AlterTableCompileAdapter &ctx, const BoundForeignKey &key) noexcept;
+int32_t drop_alteration_foreign_key(AlterTableCompileAdapter &ctx, rust::Slice<const uint8_t> name) noexcept;
+AlterCheckResult drop_alteration_check(AlterTableCompileAdapter &ctx, rust::Slice<const uint8_t> name) noexcept;
+AlterCheckResult change_alteration_check_enforcement(AlterTableCompileAdapter &ctx,
+    rust::Slice<const uint8_t> name, bool enforced) noexcept;
+AlterConstraintMatches lookup_alteration_constraint(const AlterTableCompileAdapter &ctx,
+    rust::Slice<const uint8_t> name, ConstraintLookupKind lookup) noexcept;
 void register_alteration_index_addition(AlterTableCompileAdapter &ctx) noexcept;
+int32_t apply_alteration_index_mutation(AlterTableCompileAdapter &ctx, const BoundIndexMutation &mutation) noexcept;
 struct BoundPartitionChange;
 int32_t apply_alteration_partition_change(AlterTableCompileAdapter &ctx,
     const BoundPartitionChange &change) noexcept;
 struct AlterColumnFacts;
 struct BoundAlterColumns;
+struct BoundColumnName;
+struct TableNameFact;
 AlterColumnFacts read_alteration_column_facts(const AlterTableCompileAdapter &ctx, bool modifying) noexcept;
 int32_t apply_alteration_columns(AlterTableCompileAdapter &ctx, const BoundAlterColumns &plan) noexcept;
+TableNameFact read_alteration_column_target(const AlterTableCompileAdapter &ctx) noexcept;
+const DefaultLiteralContext &alteration_default_context(const AlterTableCompileAdapter &ctx) noexcept;
+int32_t register_alteration_column_drop(AlterTableCompileAdapter &ctx) noexcept;
+int32_t apply_alteration_column_rename(AlterTableCompileAdapter &ctx,
+    const BoundColumnName &original, const BoundColumnName &replacement) noexcept;
+int32_t apply_alteration_column_default(AlterTableCompileAdapter &ctx,
+    const BoundColumnName &column, rust::Slice<const BoundDefaultValue> value) noexcept;
+int32_t apply_alteration_force_columns(AlterTableCompileAdapter &ctx) noexcept;
 int32_t check_alteration_skip_indexes(AlterTableCompileAdapter &ctx) noexcept;
-int32_t compile_alteration_drop_column(AlterTableCompileAdapter &ctx, const peg::Node &action) noexcept;
+int32_t apply_alteration_drop_column(AlterTableCompileAdapter &ctx, const BoundColumnName &column) noexcept;
 int32_t compile_alteration_add_index(AlterTableCompileAdapter &ctx, const BoundAlterIndex &index) noexcept;
 AlterVisibility alteration_column_visibility(AlterTableCompileAdapter &ctx) noexcept;
 AlterConstraintChanges alteration_constraint_changes(const AlterTableCompileAdapter &ctx) noexcept;
@@ -297,14 +329,12 @@ void observe_failed_alter_index(AlterTableExecutionAdapter &ctx) noexcept;
 struct CreateTableCompileAdapter;
 struct CreationTargetFact;
 struct EncodingFact;
-struct DefinitionName;
 struct ExistingCheckName;
 struct CreationElementPlan;
 struct ColumnBindingFacts;
 struct CreationOptionFacts;
 struct BoundScalarOption;
 struct BoundJsonStorage;
-struct BoundForeignKey;
 CreationTargetFact resolve_creation_target(CreateTableCompileAdapter &ctx, TableNameInput name) noexcept;
 int32_t initialize_creation_schema(CreateTableCompileAdapter &ctx, TableNameInput name) noexcept;
 EncodingFact read_creation_database_encoding(const CreateTableCompileAdapter &ctx) noexcept;

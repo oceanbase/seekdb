@@ -1,0 +1,88 @@
+CREATE DATABASE alter_constraint_mutation_binding_db;
+USE alter_constraint_mutation_binding_db;
+CREATE TABLE wc_parent (id INT PRIMARY KEY);
+INSERT INTO wc_parent VALUES (1);
+CREATE TABLE wc_child (id INT PRIMARY KEY, pid INT, n INT, KEY wc_pid(pid), CONSTRAINT wc_positive CHECK (n > 0), CONSTRAINT wc_parent_fk FOREIGN KEY (pid) REFERENCES wc_parent(id));
+ALTER TABLE wc_child ADD CONSTRAINT wc_many CHECK (n < 20), ADD COLUMN rejected INT;
+ERROR 0A000: Add/modify constraint together with other DDLs not supported
+ALTER TABLE wc_child ALTER CHECK absent ENFORCED;
+ERROR HY000: Check constraint 'absent' is not found in the table.
+ALTER TABLE wc_child ALTER CONSTRAINT absent NOT ENFORCED;
+ERROR HY000: Constraint 'absent' does not exist.
+ALTER TABLE wc_child ALTER CONSTRAINT wc_parent_fk NOT ENFORCED;
+ERROR HY000: Altering constraint enforcement is not supported for the constraint 'wc_parent_fk'. Enforcement state alter is not supported for the PRIMARY, UNIQUE and FOREIGN KEY type constraints.
+ALTER TABLE wc_child DROP CHECK wc_parent_fk;
+ERROR HY000: Check constraint 'wc_parent_fk' is not found in the table.
+ALTER TABLE wc_child DROP FOREIGN KEY wc_positive;
+ERROR 42000: Can't DROP 'wc_positive'; check that column/key exists
+ALTER TABLE wc_child DROP CONSTRAINT absent;
+ERROR HY000: Constraint 'absent' does not exist.
+ALTER TABLE wc_child ALTER CHECK wc_positive NOT ENFORCED;
+INSERT INTO wc_child VALUES (1,1,-5);
+ALTER TABLE wc_child ALTER CONSTRAINT wc_positive ENFORCED;
+ERROR HY000: check constraint violated
+UPDATE wc_child SET n=5 WHERE id=1;
+ALTER TABLE wc_child ALTER CONSTRAINT wc_positive ENFORCED;
+INSERT INTO wc_child VALUES (2,1,-5);
+ERROR HY000: check constraint violated
+ALTER TABLE wc_child ADD CONSTRAINT wc_ceiling CHECK (n < 20);
+ALTER TABLE wc_child ADD CONSTRAINT wc_extra CHECK (n <> 13);
+SELECT constraint_name,constraint_type,enforced FROM information_schema.table_constraints WHERE table_schema=DATABASE() AND table_name='wc_child' ORDER BY constraint_name;
+constraint_name	constraint_type	enforced
+PRIMARY	PRIMARY KEY	YES
+wc_ceiling	CHECK	YES
+wc_extra	CHECK	YES
+wc_parent_fk	FOREIGN KEY	YES
+wc_positive	CHECK	YES
+ALTER TABLE wc_child DROP CHECK (wc_ceiling,wc_extra);
+ALTER TABLE wc_child DROP CONSTRAINT wc_positive;
+INSERT INTO wc_child VALUES (2,1,-5);
+INSERT INTO wc_child VALUES (3,99,10);
+ERROR 23000: Cannot add or update a child row: a foreign key constraint fails
+ALTER TABLE wc_child DROP CONSTRAINT wc_parent_fk;
+INSERT INTO wc_child VALUES (3,99,10);
+SHOW CREATE TABLE wc_child;
+Table	Create Table
+wc_child	CREATE TABLE `wc_child` (
+  `id` int(11) NOT NULL,
+  `pid` int(11) DEFAULT NULL,
+  `n` int(11) DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `wc_pid` (`pid`) BLOCK_SIZE 16384 LOCAL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+SELECT id,pid,n FROM wc_child ORDER BY id;
+id	pid	n
+1	1	5
+2	1	-5
+3	99	10
+DROP TABLE wc_child,wc_parent;
+CREATE TABLE wc_names (id INT PRIMARY KEY, n INT);
+ALTER TABLE wc_names ADD CHECK (n <> 7) NOT ENFORCED;
+SELECT COUNT(*) AS generated_checks FROM information_schema.table_constraints WHERE table_schema=DATABASE() AND table_name='wc_names' AND LEFT(constraint_name,17)='wc_names_OBCHECK_';
+generated_checks
+1
+ALTER TABLE wc_names ADD CONSTRAINT `` CHECK (n <> 0);
+ERROR HY000: illegal zero-length identifier
+ALTER TABLE wc_names ADD CONSTRAINT explicit_limit CHECK (n <> 0);
+ALTER TABLE wc_names ADD CONSTRAINT EXPLICIT_LIMIT CHECK (n >= 0);
+ERROR HY000: Duplicate check constraint name 'EXPLICIT_LIMIT'.
+CREATE TABLE wc_names_foreign (id INT PRIMARY KEY);
+ALTER TABLE wc_names_foreign DROP CONSTRAINT explicit_limit;
+ERROR HY000: Constraint 'explicit_limit' does not exist.
+ALTER TABLE wc_names_foreign ALTER CONSTRAINT explicit_limit NOT ENFORCED;
+ERROR HY000: Constraint 'explicit_limit' does not exist.
+DROP TABLE wc_names_foreign,wc_names;
+CREATE TABLE wc_collision_parent (id INT PRIMARY KEY);
+CREATE TABLE wc_collision (id INT PRIMARY KEY, pid INT, CONSTRAINT wc_same CHECK (id > 0), CONSTRAINT wc_same FOREIGN KEY (pid) REFERENCES wc_collision_parent(id));
+ALTER TABLE wc_collision DROP CONSTRAINT wc_same;
+ERROR HY000: Table has multiple constraints with the name 'wc_same'. Please use constraint specific 'drop' clause.
+ALTER TABLE wc_collision ALTER CONSTRAINT wc_same NOT ENFORCED;
+ERROR HY000: Table has multiple constraints with the name 'wc_same'. Please use constraint specific 'alter' clause.
+ALTER TABLE wc_collision ALTER CHECK wc_same NOT ENFORCED;
+ALTER TABLE wc_collision DROP CHECK wc_same;
+ALTER TABLE wc_collision DROP CONSTRAINT wc_same;
+SELECT constraint_name, constraint_type FROM information_schema.table_constraints WHERE table_schema=DATABASE() AND table_name='wc_collision' ORDER BY constraint_name;
+constraint_name	constraint_type
+PRIMARY	PRIMARY KEY
+DROP TABLE wc_collision,wc_collision_parent;
+DROP DATABASE alter_constraint_mutation_binding_db;

@@ -1,0 +1,90 @@
+CREATE DATABASE alter_column_mutation_binding_db;
+USE alter_column_mutation_binding_db;
+SET @mutation_saved_mode = @@sql_mode;
+CREATE TABLE column_mutation (id INT PRIMARY KEY, old_label VARCHAR(8) DEFAULT 'orig', obsolete_value INT, protected_value INT, CONSTRAINT cn_check CHECK(protected_value > 0));
+INSERT INTO column_mutation(id,protected_value) VALUES (1,7);
+ALTER TABLE column_mutation ALTER COLUMN old_label SET DEFAULT 'next';
+INSERT INTO column_mutation(id,protected_value) VALUES (2,8);
+ALTER TABLE column_mutation ALTER COLUMN old_label DROP DEFAULT;
+INSERT INTO column_mutation(id,protected_value) VALUES (3,9);
+ALTER TABLE column_mutation RENAME COLUMN old_label TO label;
+ALTER TABLE column_mutation DROP COLUMN protected_value;
+ALTER TABLE column_mutation DROP COLUMN obsolete_value, DROP COLUMN obsolete_value;
+ERROR 42000: Can't DROP 'obsolete_value'; check that column/key exists
+ALTER TABLE column_mutation ADD COLUMN added_value INT DEFAULT 4, DROP COLUMN obsolete_value;
+INSERT INTO column_mutation(id,protected_value) VALUES (4,12);
+ERROR 42S22: Unknown column 'protected_value' in 'field list'
+SHOW CREATE TABLE column_mutation;
+Table	Create Table
+column_mutation	CREATE TABLE `column_mutation` (
+  `id` int(11) NOT NULL,
+  `label` varchar(8) DEFAULT NULL,
+  `added_value` int(11) DEFAULT '4',
+  PRIMARY KEY (`id`)
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+SELECT * FROM column_mutation ORDER BY id;
+id	label	added_value
+1	orig	4
+2	next	4
+3	NULL	4
+ALTER TABLE column_mutation ALTER COLUMN unknown_value SET DEFAULT 1;
+ERROR 42S22: Unknown column 'unknown_value' in 'column_mutation'
+ALTER TABLE column_mutation RENAME COLUMN unknown_value TO result_value;
+ERROR 42S22: Unknown column 'unknown_value' in 'column_mutation'
+ALTER TABLE column_mutation FORCE;
+SHOW CREATE TABLE column_mutation;
+Table	Create Table
+column_mutation	CREATE TABLE `column_mutation` (
+  `id` int(11) NOT NULL,
+  `label` varchar(8) DEFAULT NULL,
+  `added_value` int(11) DEFAULT '4',
+  PRIMARY KEY (`id`)
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+DROP TABLE column_mutation;
+CREATE TABLE deferred_old (id INT PRIMARY KEY, obsolete_value INT, retained_value INT DEFAULT 6);
+INSERT INTO deferred_old(id) VALUES(1);
+ALTER TABLE deferred_old DROP COLUMN deferred_old.obsolete_value, RENAME TO deferred_new;
+ERROR 42000: Incorrect table name 'deferred_old'
+SHOW CREATE TABLE deferred_old;
+Table	Create Table
+deferred_old	CREATE TABLE `deferred_old` (
+  `id` int(11) NOT NULL,
+  `obsolete_value` int(11) DEFAULT NULL,
+  `retained_value` int(11) DEFAULT '6',
+  PRIMARY KEY (`id`)
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ALTER TABLE deferred_old DROP COLUMN deferred_new.obsolete_value, RENAME TO deferred_new;
+SHOW CREATE TABLE deferred_new;
+Table	Create Table
+deferred_new	CREATE TABLE `deferred_new` (
+  `id` int(11) NOT NULL,
+  `retained_value` int(11) DEFAULT '6',
+  PRIMARY KEY (`id`)
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+SELECT * FROM deferred_new;
+id	retained_value
+1	6
+DROP TABLE deferred_new;
+SET sql_mode = 'STRICT_ALL_TABLES,NO_ZERO_DATE,NO_ZERO_IN_DATE';
+CREATE TABLE default_mutation (id INT PRIMARY KEY, d DATE, t TIME(3), dt DATETIME(3));
+ALTER TABLE default_mutation ALTER COLUMN d SET DEFAULT DATE '2024-02-29';
+ALTER TABLE default_mutation ALTER COLUMN t SET DEFAULT TIME '12:34:56.125';
+ALTER TABLE default_mutation ALTER COLUMN dt SET DEFAULT TIMESTAMP '2024-02-29 12:34:56.125';
+ALTER TABLE default_mutation ALTER COLUMN wrong_table.d SET DEFAULT DATE '2023-02-29';
+ERROR 42000: Incorrect table name 'wrong_table'
+ALTER TABLE default_mutation ALTER COLUMN d SET DEFAULT DATE '2023-02-29';
+ERROR HY000: Incorrect DATE value: '2023-02-29'
+ALTER TABLE default_mutation ALTER COLUMN t SET DEFAULT TIME '24:61:00';
+ERROR HY000: Incorrect TIME value: '24:61:00'
+ALTER TABLE default_mutation ALTER COLUMN dt SET DEFAULT TIMESTAMP '2023-02-29 12:34:56.125';
+ERROR HY000: Incorrect TIMESTAMP value: '2023-02-29 12:34:56.125'
+INSERT INTO default_mutation(id) VALUES (1);
+ALTER TABLE default_mutation ALTER COLUMN d DROP DEFAULT, ALTER COLUMN t DROP DEFAULT, ALTER COLUMN dt DROP DEFAULT;
+INSERT INTO default_mutation(id) VALUES (2);
+SELECT id, d, CAST(t AS CHAR), dt FROM default_mutation ORDER BY id;
+id	d	CAST(t AS CHAR)	dt
+1	2024-02-29	12:34:56.125	2024-02-29 12:34:56.125
+2	NULL	NULL	NULL
+DROP TABLE default_mutation;
+SET sql_mode = @mutation_saved_mode;
+DROP DATABASE alter_column_mutation_binding_db;

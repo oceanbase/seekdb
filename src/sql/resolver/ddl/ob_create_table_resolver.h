@@ -32,7 +32,7 @@ namespace sql
 namespace command {
 struct CreateTableCompileAdapter;
 struct CreationIndex;
-struct CreationIndexName;
+struct IndexColumnName;
 struct DeclaredCreationColumn;
 struct CreationPrimaryKey;
 struct CreationElementPlan;
@@ -112,7 +112,7 @@ private:
   int set_default_micro_index_clustered_(share::schema::ObTableSchema &table_schema);
   int apply_heap_primary_key(const command::CreationPrimaryKey &key,
                                             common::ObArray<ObColumnResolveStat> &stats);
-  int apply_implicit_index_columns(const rust::Vec<command::CreationIndexName> &columns,
+  int apply_implicit_index_columns(const rust::Vec<command::IndexColumnName> &columns,
                                    ObTableSchema &table_schema, ObString &first_column_name);
   int uk_or_heap_table_pk_add_to_index_list(ObArray<int> &index_node_position_list, const int32_t node_index);
   int check_building_domain_index_legal();

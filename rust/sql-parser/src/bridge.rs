@@ -2006,10 +2006,6 @@ pub(crate) mod ffi {
         fn identifier_requires_quotes(input: &[u8]) -> bool;
         fn decode_binary_literal(text: &[u8], notation: BinaryNotation) -> Vec<u8>;
         fn alter_table_options(node: &Node) -> &[Node];
-        fn alter_index_name(node: &Node) -> &Node;
-        fn alter_index_new_name(node: &Node) -> &Node;
-        fn index_visible(node: &Node) -> bool;
-        fn alter_index_parallel(node: &Node) -> u64;
         fn statistics_clauses(node: &Node) -> &[Node];
         fn statistics_scope(node: &Node) -> StatisticsScope;
         fn statistics_columns(node: &Node) -> &[Node];
@@ -2074,20 +2070,11 @@ pub(crate) mod ffi {
         unsafe fn column_definition<'a>(node: &'a Node) -> ColumnDefinition<'a>;
         fn column_attribute_expression(attribute: &Node) -> &Node;
         fn column_attribute_text(attribute: &Node) -> &[u8];
-        fn primary_key_columns(node: &Node) -> &[Node];
         fn table_option_text(node: &Node) -> &[u8];
         fn table_option_charset(node: &Node) -> &Node;
         fn database_name(node: &Node) -> &Node;
         fn alter_table_relation(node: &Node) -> &Node;
         fn alter_table_actions(node: &Node) -> &[Node];
-        fn alter_column_name(node: &Node) -> &Node;
-        fn alter_column_new_name(node: &Node) -> &Node;
-        fn alter_column_has_default(node: &Node) -> bool;
-        fn alter_column_default(node: &Node) -> &Node;
-        fn alter_constraint_names(node: &Node) -> &[Node];
-        fn alter_constraint_name(node: &Node) -> &Node;
-        fn alter_constraint_check_only(node: &Node) -> bool;
-        fn alter_constraint_enforced(node: &Node) -> bool;
         fn alter_table_renamed_relation(node: &Node) -> &Node;
         fn alter_charset_name(node: &Node) -> &Node;
         fn alter_charset_has_collation(node: &Node) -> bool;
@@ -2616,14 +2603,10 @@ use crate::command::{
 use crate::inspect::embedded_sql_references;
 
 use crate::ddl::{
-    alter_charset_collation, alter_charset_has_collation, alter_charset_name, alter_column_default,
-    alter_column_has_default,
-    alter_column_name, alter_column_new_name, alter_constraint_names, alter_constraint_name, alter_constraint_check_only,
-    alter_constraint_enforced,
+    alter_charset_collation, alter_charset_has_collation, alter_charset_name,
     alter_table_actions, alter_table_relation, alter_table_renamed_relation,
     column_attribute_expression, column_attribute_text, column_definition,
     database_name,
-    primary_key_columns,
     table_definition, table_definition_partition,
     table_definition_query,
     table_option_charset,
@@ -2662,7 +2645,7 @@ use crate::statistics::{
 
 use crate::expression::{cast_array, weight_string_definition, weight_string_level};
 
-use crate::ddl::{alter_index_name, alter_index_new_name, index_visible, alter_index_parallel, alter_table_options};
+use crate::ddl::alter_table_options;
 use crate::lex::{decode_binary_literal, identifier_requires_quotes};
 use crate::embedded_sql::{embedded_sql_symbols, rewrite_embedded_sql};
 

@@ -902,7 +902,7 @@ impl Node {
     }
 
     pub fn index_visible(&self) -> bool {
-        index_visible(self)
+        self.value == 0
     }
 }
 
@@ -1418,29 +1418,55 @@ impl Node {
         }
     }
 }
-pub(crate) fn alter_column_name(node: &Node) -> &Node {
-    &node.children[0]
+
+pub enum AlterColumnMutationSyntax<'a> {
+    Drop(&'a Node),
+    Rename { original: &'a Node, replacement: &'a Node },
+    Default { column: &'a Node, value: Option<&'a Node> },
+    Force,
 }
-pub(crate) fn alter_column_new_name(node: &Node) -> &Node {
-    &node.children[1]
+
+impl Node {
+    pub fn alter_column_mutation(&self) -> Option<AlterColumnMutationSyntax<'_>> {
+        use AlterColumnMutationSyntax::*;
+        match (self.kind, self.children.as_slice()) {
+            (Kind::ColumnDrop, [column]) => Some(Drop(column)),
+            (Kind::ColumnRename, [original, replacement]) => Some(Rename { original, replacement }),
+            (Kind::ColumnAlter, [column, value]) => Some(Default {
+                column,
+                value: (value.kind == Kind::ColumnDefault).then_some(value),
+            }),
+            (Kind::TableForce, []) => Some(Force),
+            _ => None,
+        }
+    }
 }
-pub(crate) fn alter_column_has_default(node: &Node) -> bool {
-    node.children[1].kind == Kind::ColumnDefault
+pub enum AlterConstraintSyntax<'a> {
+    AddCheck(CheckConstraintSyntax<'a>),
+    AddForeignKey(ForeignKeySyntax<'a>),
+    DropChecks(&'a [Node]),
+    DropForeignKey(&'a [u8]),
+    DropNamed(&'a [u8]),
+    SetEnforcement { name: &'a [u8], check_only: bool, enforced: bool },
 }
-pub(crate) fn alter_column_default(node: &Node) -> &Node {
-    &node.children[1]
-}
-pub(crate) fn alter_constraint_names(node: &Node) -> &[Node] {
-    &node.children
-}
-pub(crate) fn alter_constraint_name(node: &Node) -> &Node {
-    &node.children[0]
-}
-pub(crate) fn alter_constraint_check_only(node: &Node) -> bool {
-    node.value != 0
-}
-pub(crate) fn alter_constraint_enforced(node: &Node) -> bool {
-    node.children[1].kind == Kind::Enforced
+
+impl Node {
+    pub fn alter_constraint(&self) -> Option<AlterConstraintSyntax<'_>> {
+        use AlterConstraintSyntax::*;
+        match (self.kind, self.children.as_slice()) {
+            (Kind::CheckConstraint, _) => self.check_constraint().map(AddCheck),
+            (Kind::ForeignKey, _) => self.foreign_key().map(AddForeignKey),
+            (Kind::CheckConstraintDrop, names) => Some(DropChecks(names)),
+            (Kind::ForeignKeyDrop, [name]) => Some(DropForeignKey(name.as_text())),
+            (Kind::DropConstraint, [name]) => Some(DropNamed(name.as_text())),
+            (Kind::AlterCheckConstraint, [name, state]) => Some(SetEnforcement {
+                name: name.as_text(),
+                check_only: self.value != 0,
+                enforced: state.kind == Kind::Enforced,
+            }),
+            _ => None,
+        }
+    }
 }
 pub enum AlterPartitionSyntax<'a> {
     Repartition(&'a Node),
@@ -1581,17 +1607,38 @@ pub(crate) fn restore_table_target(node: &Node) -> &Node {
 pub(crate) fn alter_table_options(node: &Node) -> &[Node] {
     &node.children
 }
-pub(crate) fn alter_index_name(node: &Node) -> &Node {
-    &node.children[0]
+
+pub enum AlterIndexSyntax<'a> {
+    Drop(&'a [u8]),
+    Rename { original: &'a [u8], replacement: &'a [u8] },
+    Visibility { name: &'a [u8], visible: bool },
+    Parallel { name: &'a [u8], degree: u64 },
+    AddPrimary(&'a [Node]),
+    DropPrimary,
 }
-pub(crate) fn index_visible(node: &Node) -> bool {
-    node.value == 0
-}
-pub(crate) fn alter_index_parallel(node: &Node) -> u64 {
-    node.children[1].value
-}
-pub(crate) fn alter_index_new_name(node: &Node) -> &Node {
-    &node.children[1]
+
+impl Node {
+    pub fn alter_index(&self) -> Option<AlterIndexSyntax<'_>> {
+        use AlterIndexSyntax::*;
+        match (self.kind, self.children.as_slice()) {
+            (Kind::IndexDrop, [name]) => Some(Drop(name.as_text())),
+            (Kind::IndexRename, [original, replacement]) => Some(Rename {
+                original: original.as_text(),
+                replacement: replacement.as_text(),
+            }),
+            (Kind::IndexVisibility, [name]) => Some(Visibility {
+                name: name.as_text(),
+                visible: self.index_visible(),
+            }),
+            (Kind::IndexParallel, [name, degree]) => Some(Parallel {
+                name: name.as_text(),
+                degree: degree.value,
+            }),
+            (Kind::PrimaryKey, [columns, ..]) => Some(AddPrimary(&columns.children)),
+            (Kind::PrimaryKeyDrop, []) => Some(DropPrimary),
+            _ => None,
+        }
+    }
 }
 
 fn index_column_has_direction(node: &Node) -> bool {
