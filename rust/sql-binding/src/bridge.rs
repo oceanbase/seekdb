@@ -115,6 +115,7 @@ mod ffi {
         UnknownStarTable,
         QualifiedUsingColumn,
         InvalidAggregate,
+        DistinctNotAllowed,
         InvalidGroupKey,
         NestedGroupRow,
         ConflictingSelectQuantifiers,
@@ -205,6 +206,21 @@ mod ffi {
         NotExists,
         Any,
         All,
+        RowNumber,
+        Rank,
+        DenseRank,
+        PercentRank,
+        CumeDist,
+        Ntile,
+        NthValue,
+        Lead,
+        Lag,
+        Stddev,
+        StddevPop,
+        StddevSamp,
+        Variance,
+        VarPop,
+        VarSamp,
         Count,
         Sum,
         Avg,
@@ -403,23 +419,6 @@ mod ffi {
         values_count: usize,
     }
 
-    enum WindowFunction {
-        RowNumber,
-        Rank,
-        DenseRank,
-        PercentRank,
-        CumeDist,
-        Ntile,
-        NthValue,
-        Lead,
-        Lag,
-        Count,
-        Sum,
-        Avg,
-        Min,
-        Max,
-    }
-
     struct WindowFrame {
         unit: FrameUnit,
         start: FrameBound,
@@ -432,7 +431,7 @@ mod ffi {
     }
 
     struct WindowBinding {
-        function: WindowFunction,
+        function: OperationKind,
         frame: WindowFrame,
         frame_written: bool,
         from_first: bool,
@@ -1487,6 +1486,7 @@ fn diagnostic(error: BindError<i32>) -> ffi::Diagnostic {
         }
         BindError::QualifiedUsingColumn => BindStatus::QualifiedUsingColumn,
         BindError::InvalidAggregate => BindStatus::InvalidAggregate,
+        BindError::DistinctNotAllowed => BindStatus::DistinctNotAllowed,
         BindError::InvalidGroupKey(name) => {
             diagnostic.name = name;
             BindStatus::InvalidGroupKey
@@ -2281,26 +2281,36 @@ impl EncodedExpressions {
         }
     }
 
-    fn window(&mut self, window: crate::Window) -> usize {
+    fn aggregate_operation(function: crate::AggregateFunction) -> ffi::OperationKind {
         use crate::AggregateFunction;
+        match function {
+            AggregateFunction::Count => ffi::OperationKind::Count,
+            AggregateFunction::Sum => ffi::OperationKind::Sum,
+            AggregateFunction::Avg => ffi::OperationKind::Avg,
+            AggregateFunction::Min => ffi::OperationKind::Min,
+            AggregateFunction::Max => ffi::OperationKind::Max,
+            AggregateFunction::Stddev => ffi::OperationKind::Stddev,
+            AggregateFunction::StddevPop => ffi::OperationKind::StddevPop,
+            AggregateFunction::StddevSamp => ffi::OperationKind::StddevSamp,
+            AggregateFunction::Variance => ffi::OperationKind::Variance,
+            AggregateFunction::VarPop => ffi::OperationKind::VarPop,
+            AggregateFunction::VarSamp => ffi::OperationKind::VarSamp,
+        }
+    }
+
+    fn window(&mut self, window: crate::Window) -> usize {
         let function = match window.function {
-            crate::WindowFunction::RowNumber => ffi::WindowFunction::RowNumber,
-            crate::WindowFunction::Rank => ffi::WindowFunction::Rank,
-            crate::WindowFunction::DenseRank => ffi::WindowFunction::DenseRank,
-            crate::WindowFunction::PercentRank => ffi::WindowFunction::PercentRank,
-            crate::WindowFunction::CumeDist => ffi::WindowFunction::CumeDist,
-            crate::WindowFunction::Ntile => ffi::WindowFunction::Ntile,
+            crate::WindowFunction::RowNumber => ffi::OperationKind::RowNumber,
+            crate::WindowFunction::Rank => ffi::OperationKind::Rank,
+            crate::WindowFunction::DenseRank => ffi::OperationKind::DenseRank,
+            crate::WindowFunction::PercentRank => ffi::OperationKind::PercentRank,
+            crate::WindowFunction::CumeDist => ffi::OperationKind::CumeDist,
+            crate::WindowFunction::Ntile => ffi::OperationKind::Ntile,
             crate::WindowFunction::FirstValue | crate::WindowFunction::LastValue
-            | crate::WindowFunction::NthValue => ffi::WindowFunction::NthValue,
-            crate::WindowFunction::Lead => ffi::WindowFunction::Lead,
-            crate::WindowFunction::Lag => ffi::WindowFunction::Lag,
-            crate::WindowFunction::Aggregate(function) => match function {
-                AggregateFunction::Count => ffi::WindowFunction::Count,
-                AggregateFunction::Sum => ffi::WindowFunction::Sum,
-                AggregateFunction::Avg => ffi::WindowFunction::Avg,
-                AggregateFunction::Min => ffi::WindowFunction::Min,
-                AggregateFunction::Max => ffi::WindowFunction::Max,
-            },
+            | crate::WindowFunction::NthValue => ffi::OperationKind::NthValue,
+            crate::WindowFunction::Lead => ffi::OperationKind::Lead,
+            crate::WindowFunction::Lag => ffi::OperationKind::Lag,
+            crate::WindowFunction::Aggregate(function) => Self::aggregate_operation(function),
         };
         let argument_count = window.arguments.len();
         let mut operands = window.arguments;
@@ -2581,15 +2591,8 @@ impl EncodedExpressions {
                 return self.push_operation(binding);
             }
             Expression::Aggregate(aggregate) => {
-                use crate::AggregateFunction;
                 self.has_aggregate = true;
-                let kind = match aggregate.function {
-                    AggregateFunction::Count => ffi::OperationKind::Count,
-                    AggregateFunction::Sum => ffi::OperationKind::Sum,
-                    AggregateFunction::Avg => ffi::OperationKind::Avg,
-                    AggregateFunction::Min => ffi::OperationKind::Min,
-                    AggregateFunction::Max => ffi::OperationKind::Max,
-                };
+                let kind = Self::aggregate_operation(aggregate.function);
                 let mut binding = self.operation(kind, Expression::Null, Expression::Null, aggregate.arguments);
                 binding.distinct = aggregate.distinct;
                 return self.push_operation(binding);

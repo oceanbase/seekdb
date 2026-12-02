@@ -29,6 +29,23 @@ pub enum AggregateFunction {
     Avg,
     Min,
     Max,
+    Stddev,
+    StddevPop,
+    StddevSamp,
+    Variance,
+    VarPop,
+    VarSamp,
+}
+
+impl AggregateFunction {
+    fn is_statistical(self) -> bool {
+        matches!(self, Self::Stddev | Self::StddevPop | Self::StddevSamp
+            | Self::Variance | Self::VarPop | Self::VarSamp)
+    }
+
+    pub(crate) fn check_distinct<E>(self, distinct: bool) -> Result<(), BindError<E>> {
+        if distinct && self.is_statistical() { Err(BindError::DistinctNotAllowed) } else { Ok(()) }
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -54,6 +71,12 @@ impl<'sql> AggregateInput<'sql> {
             NodeKind::Avg => AggregateFunction::Avg,
             NodeKind::Min => AggregateFunction::Min,
             NodeKind::Max => AggregateFunction::Max,
+            NodeKind::Stddev => AggregateFunction::Stddev,
+            NodeKind::StddevPop => AggregateFunction::StddevPop,
+            NodeKind::StddevSamp => AggregateFunction::StddevSamp,
+            NodeKind::Variance => AggregateFunction::Variance,
+            NodeKind::VarPop => AggregateFunction::VarPop,
+            NodeKind::VarSamp => AggregateFunction::VarSamp,
             _ => return None,
         };
         if depth >= MAX_EXPRESSION_DEPTH {
@@ -96,6 +119,7 @@ impl<'sql> AggregateInput<'sql> {
         if !scope.query_aggregates {
             return Ok(None);
         }
+        self.function.check_distinct(self.distinct)?;
         // HAVING aggregate arguments can refer to any input column.
         let argument_scope = if location == ColumnScope::Having {
             ColumnScope::HavingAggregate
@@ -157,6 +181,16 @@ pub(crate) fn result_type(
         });
     }
     let argument = argument?;
+    if function.is_statistical() {
+        let scalar = match argument.scalar_type().map(|ty| ty.scalar) {
+            Some(ScalarType::UnsignedFloat64) => ScalarType::UnsignedFloat64,
+            _ => ScalarType::Float64,
+        };
+        return Some(ColumnType {
+            scalar, nullable: true, precision: -1, scale: -1,
+            length: -1, length_in_characters: false, collation: 63,
+        });
+    }
     let mut ty = match argument.scalar_type() {
         Some(ty) => ty,
         None if matches!(function, Sum | Avg)
@@ -193,7 +227,7 @@ pub(crate) fn result_type(
             function == Avg,
             context.div_precision_increment,
         )),
-        Count => unreachable!(),
+        _ => unreachable!("count and statistical functions have a fixed result type"),
     }
 }
 

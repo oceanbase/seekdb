@@ -1793,6 +1793,28 @@ fn checks_group_positions_and_having_visibility() {
 }
 
 #[test]
+fn statistical_aggregates_bind_nullable_doubles_and_reject_distinct_before_name_lookup() {
+    let context = QueryContext::default();
+    for sql in [
+        &b"SELECT VAR_POP(Id) FROM db.tab"[..],
+        &b"SELECT STDDEV_SAMP(Id) OVER (ORDER BY Id) FROM db.tab"[..],
+    ] {
+        let parsed = parse_query(sql);
+        let query = bind_query(parsed.root(), sql, context, &TestCatalog).unwrap().unwrap();
+        let ty = query.projection[0].expression.scalar_type().unwrap();
+        assert!(ty.scalar == ScalarType::Float64 && ty.nullable);
+    }
+    for sql in [
+        &b"SELECT STDDEV(DISTINCT absent) FROM db.tab"[..],
+        &b"SELECT VARIANCE(DISTINCT absent) OVER () FROM db.tab"[..],
+    ] {
+        let parsed = parse_query(sql);
+        assert!(matches!(bind_query(parsed.root(), sql, context, &TestCatalog),
+            Err(BindError::DistinctNotAllowed)));
+    }
+}
+
+#[test]
 fn binds_a_numeric_having_comparison_against_an_aggregate() {
     let sql = b"SELECT Id AS bucket, SUM(secret) AS total FROM db.tab GROUP BY bucket HAVING total>1";
     let parsed = parse_query(sql);

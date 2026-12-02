@@ -400,6 +400,7 @@ pub enum BindError<CatalogError> {
     UnknownStarTable(Vec<u8>),
     QualifiedUsingColumn,
     InvalidAggregate,
+    DistinctNotAllowed,
     InvalidGroupKey(Vec<u8>),
     NestedGroupRow,
     SelectOptions(SelectOptionError),
