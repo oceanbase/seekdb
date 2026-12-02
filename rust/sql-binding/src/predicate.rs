@@ -56,6 +56,35 @@ pub enum LogicalOperator {
     Xor,
 }
 
+impl LogicalOperator {
+    pub(crate) fn read_operands<'sql>(
+        operator: BinaryOperator,
+        left: &'sql Node,
+        right: &'sql Node,
+    ) -> Option<(Self, impl Iterator<Item = &'sql Node>)> {
+        let logical = match operator {
+            BinaryOperator::LogicalAnd => Self::And,
+            BinaryOperator::LogicalOr => Self::Or,
+            BinaryOperator::LogicalXor => Self::Xor,
+            _ => return None,
+        };
+        let mut pending = vec![right, left];
+        let operands = std::iter::from_fn(move || {
+            while let Some(node) = pending.pop() {
+                if let Some((_, left, right)) = node.binary_expression().filter(|(kind, ..)| {
+                    *kind == operator && logical != Self::Xor
+                }) {
+                    pending.extend([right, left]);
+                } else {
+                    return Some(node);
+                }
+            }
+            None
+        });
+        Some((logical, operands))
+    }
+}
+
 #[derive(Clone, PartialEq)]
 pub enum Predicate {
     NullTest {
@@ -181,24 +210,8 @@ impl<'sql> PredicateInput<'sql> {
             return (!values.is_empty()).then_some(Self::Membership(subject, values, negated));
         }
         let (operator, left, right) = node.binary_expression()?;
-        let logical = match operator {
-            BinaryOperator::LogicalAnd => Some(LogicalOperator::And),
-            BinaryOperator::LogicalOr => Some(LogicalOperator::Or),
-            BinaryOperator::LogicalXor => Some(LogicalOperator::Xor),
-            _ => None,
-        };
-        if let Some(logical) = logical {
-            let mut operands = Vec::new();
-            let mut pending = vec![right, left];
-            while let Some(operand) = pending.pop() {
-                if let Some((_, left, right)) = operand.binary_expression().filter(|(kind, ..)| {
-                    *kind == operator && operator != BinaryOperator::LogicalXor
-                }) {
-                    pending.extend([right, left]);
-                } else {
-                    operands.push(read(operand)?);
-                }
-            }
+        if let Some((logical, inputs)) = LogicalOperator::read_operands(operator, left, right) {
+            let operands = inputs.map(read).collect::<Option<Vec<_>>>()?;
             return Some(Self::Logical(logical, operands));
         }
         let comparison = Comparison::from_binary(operator)?;

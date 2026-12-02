@@ -2004,18 +2004,29 @@ ObItemType bound_operation_type(binding::OperationKind kind)
   }
 }
 
-int BoundExpressions::lower_operands(const binding::OperationBinding &operation, ObOpRawExpr &expr)
+template <typename LowerValue>
+static int append_operation_operands(const OperationBinding &operation,
+                                     const rust::Vec<ExpressionBinding> &operands,
+                                     const LowerValue &lower_value, ObOpRawExpr &expr)
 {
   int ret = OB_SUCCESS;
   const size_t first = operation.first_operand;
   const size_t count = operation.operand_count;
-  CK(first <= bound.operands.size(), count <= bound.operands.size() - first);
+  CK(first <= operands.size(), count <= operands.size() - first);
   for (size_t i = 0; OB_SUCC(ret) && i < count; ++i) {
     ObRawExpr *operand = nullptr;
-    OZ(lower(bound.operands[first + i], operand));
+    OZ(lower_value(operands[first + i], operand));
     OZ(expr.add_param_expr(operand));
   }
   return ret;
+}
+
+int BoundExpressions::lower_operands(const binding::OperationBinding &operation, ObOpRawExpr &expr)
+{
+  return append_operation_operands(operation, bound.operands,
+      [this](const ExpressionBinding &value, ObRawExpr *&result) {
+        return lower(value, result);
+      }, expr);
 }
 
 template <typename LowerValue>
@@ -2079,6 +2090,27 @@ static int build_unary_operation(ObRawExprFactory &factory, ObItemType type,
   int ret = OB_SUCCESS;
   OZ(factory.create_raw_expr(type, node));
   OZ(node->set_param_expr(operand));
+  if (type == T_OP_NOT) {
+    OZ(ObRawExprUtils::try_add_bool_expr(node, factory));
+  }
+  return ret;
+}
+
+template <typename LowerValue>
+static int lower_nary_operation(const OperationBinding &operation,
+                                const rust::Vec<ExpressionBinding> &operands,
+                                ObItemType type, ObRawExprFactory &factory,
+                                const LowerValue &lower_value, ObRawExpr *&expr)
+{
+  int ret = OB_SUCCESS;
+  ObOpRawExpr *node = nullptr;
+  OZ(factory.create_raw_expr(type, node));
+  OZ(node->init_param_exprs(operation.operand_count));
+  OZ(append_operation_operands(operation, operands, lower_value, *node));
+  if (type != T_OP_ROW) {
+    OZ(ObRawExprUtils::try_add_bool_expr(node, factory));
+  }
+  OX(expr = node);
   return ret;
 }
 
@@ -2135,13 +2167,7 @@ int BoundExpressions::lower_operation(const binding::OperationBinding &operation
   } else if (IS_AGGR_FUN(type)) {
     OZ(lower_aggregate(operation, type, expr));
   } else if (kind == Kind::And || kind == Kind::Or || kind == Kind::Xor || kind == Kind::Row) {
-    OZ(params.expr_factory_->create_raw_expr(type, node));
-    OZ(node->init_param_exprs(operation.operand_count));
-    OZ(lower_operands(operation, *node));
-    if (kind != Kind::Row) {
-      OZ(ObRawExprUtils::try_add_bool_expr(node, *params.expr_factory_));
-    }
-    OX(expr = node);
+    OZ(lower_nary_operation(operation, bound.operands, type, *params.expr_factory_, lower_value, expr));
   } else {
     OZ(lower(operation.left, left));
     if (kind == Kind::Truth) {
@@ -2152,9 +2178,6 @@ int BoundExpressions::lower_operation(const binding::OperationBinding &operation
     } else if (kind == Kind::Not || kind == Kind::BitNot || kind == Kind::Exists
                || kind == Kind::NotExists || kind == Kind::Any || kind == Kind::All) {
       OZ(build_unary_operation(*params.expr_factory_, type, left, node));
-      if (kind == Kind::Not) {
-        OZ(ObRawExprUtils::try_add_bool_expr(node, *params.expr_factory_));
-      }
       OX(expr = node);
     } else if (kind == Kind::In || kind == Kind::NotIn) {
       ObOpRawExpr *row = nullptr;
@@ -2201,13 +2224,16 @@ static int lower_load_value(const ExpressionBinding &value, const LoadValueBindi
     } else if (kind == Kind::Case || kind == Kind::ArgumentCase) {
       OZ(lower_case_operation(operation, program.operands, type,
                               *params.expr_factory_, lower_value, expression));
+    } else if (kind == Kind::And || kind == Kind::Or || kind == Kind::Xor) {
+      OZ(lower_nary_operation(operation, program.operands, type,
+                              *params.expr_factory_, lower_value, expression));
     } else {
       ObRawExpr *left = nullptr;
       OZ(lower_value(operation.left, left));
       if (kind == Kind::IsNull || kind == Kind::IsNotNull) {
         OZ(ObRawExprUtils::build_is_not_null_expr(
             *params.expr_factory_, left, kind == Kind::IsNotNull, expression));
-      } else if (kind == Kind::BitNot) {
+      } else if (kind == Kind::Not || kind == Kind::BitNot) {
         ObOpRawExpr *node = nullptr;
         OZ(build_unary_operation(*params.expr_factory_, type, left, node));
         OX(expression = node);

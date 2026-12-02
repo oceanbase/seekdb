@@ -123,6 +123,29 @@ fn load_set_case_binds_file_variable_conditions_and_implicit_else() {
 }
 
 #[test]
+fn load_set_logical_operands_preserve_order_and_negation() {
+    let statement = parse_query(
+        b"LOAD DATA INFILE 'in.csv' INTO TABLE tab (id,@field) SET n=(@field AND TRUE) AND NOT @session",
+    );
+    let (_, value) = statement.root().load_data_assignments().unwrap().next().unwrap();
+    let Some(Expression::Predicate(predicate)) =
+        bind_load_set_value(value, QueryContext::default(), &TestCatalog).unwrap()
+    else {
+        panic!("expected a logical expression");
+    };
+    let Predicate::Logical { operator: LogicalOperator::And, operands } = predicate.as_ref() else {
+        panic!("expected conjunction");
+    };
+    let [Expression::UserVariable(name), Expression::Boolean(true), Expression::Predicate(negated)] =
+        operands.as_slice()
+    else {
+        panic!("expected three operands in source order");
+    };
+    assert_eq!(name, b"field");
+    assert!(matches!(negated.as_ref(), Predicate::Not(Expression::UserVariable(name)) if name == b"session"));
+}
+
+#[test]
 fn load_data_binds_input_positions_and_reports_the_first_bad_field() {
     struct Names;
     impl LoadNames for Names {

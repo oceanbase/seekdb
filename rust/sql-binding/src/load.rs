@@ -19,7 +19,8 @@ use sql_parser::{Node, NodeKind};
 use crate::{
     scalar::{cast_target_collation, MAX_EXPRESSION_DEPTH},
     Arithmetic, ArithmeticOperator, BindError, BitwiseOperator, BoundCase, CastOutput, CatalogSnapshot,
-    ColumnScope, Comparison, Expression, Namespace, OperandInput, ParameterFacts, Predicate, QueryContext,
+    ColumnScope, Comparison, Expression, LogicalOperator, Namespace, OperandInput, ParameterFacts,
+    Predicate, QueryContext,
 };
 
 /// Binds SET values before the load executor supplies the file column types.
@@ -55,6 +56,11 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
             Expression::Predicate(Box::new(Predicate::NullTest { operand, negated }))
         }));
     }
+    if let Some(value) = input.logical_negation() {
+        return Ok(bind_set_value(value, context, catalog, depth + 1)?.map(|operand| {
+            Expression::Predicate(Box::new(Predicate::Not(operand)))
+        }));
+    }
     if let Some(cast) = input.scalar_cast() {
         let Some(value) = bind_set_value(cast.value, context, catalog, depth + 1)? else {
             return Ok(None);
@@ -79,6 +85,16 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
         }));
     }
     if let Some((operator, left, right)) = input.binary_expression() {
+        if let Some((operator, inputs)) = LogicalOperator::read_operands(operator, left, right) {
+            let mut operands = Vec::new();
+            for input in inputs {
+                let Some(operand) = bind_set_value(input, context, catalog, depth + 1)? else {
+                    return Ok(None);
+                };
+                operands.push(operand);
+            }
+            return Ok(Some(Expression::Predicate(Box::new(Predicate::Logical { operator, operands }))));
+        }
         enum Operator {
             Arithmetic(ArithmeticOperator),
             Bitwise(BitwiseOperator),
