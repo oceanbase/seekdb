@@ -93,6 +93,7 @@ pub struct QueryContext<'a> {
     pub allow_found_rows: bool,
     pub values_target: &'a [ValuesTargetColumn<'a>],
     pub connection_collation: u16,
+    pub cast_default_collation: u16,
     pub utf8_connection: bool,
 }
 
@@ -117,6 +118,7 @@ impl Default for QueryContext<'_> {
             allow_found_rows: true,
             values_target: &[],
             connection_collation: 45,
+            cast_default_collation: 45,
             utf8_connection: true,
         }
     }

@@ -448,6 +448,7 @@ pub enum CastTarget {
     Float { precision: u8 },
     Double,
     Temporal { kind: TemporalCastKind, scale: i16 },
+    String { length: i32, binary: bool },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -461,6 +462,7 @@ pub enum TemporalCastKind {
 pub struct CastSyntax<'a> {
     pub value: &'a Node,
     pub target: CastTarget,
+    pub charset: &'a [u8],
 }
 
 impl Node {
@@ -476,6 +478,22 @@ impl Node {
             return None;
         }
         let syntax = type_syntax(target);
+        if matches!(syntax.name, TypeName::Char | TypeName::Binary) {
+            let parameter = syntax.parameters.first()?;
+            let length = match parameter.kind {
+                Kind::Int | Kind::Uint => i32::try_from(parameter.value).ok()?,
+                Kind::Number => parameter.text.as_str().split_once('.')?.0.parse().ok()?,
+                _ => return None,
+            };
+            if length <= 0 {
+                return None;
+            }
+            return Some(CastSyntax {
+                value: cast_argument(node),
+                target: CastTarget::String { length, binary: syntax.name == TypeName::Binary },
+                charset: syntax.charset,
+            });
+        }
         if syntax.parameters.iter().any(|parameter| !matches!(parameter.kind, Kind::Int | Kind::Uint)) {
             return None;
         }
@@ -505,7 +523,7 @@ impl Node {
             TypeName::Year => temporal(TemporalCastKind::Year, syntax.length),
             _ => return None,
         };
-        Some(CastSyntax { value: cast_argument(node), target })
+        Some(CastSyntax { value: cast_argument(node), target, charset: &[] })
     }
 }
 

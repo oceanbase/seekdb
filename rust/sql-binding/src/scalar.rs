@@ -39,7 +39,7 @@ pub(crate) enum OperandInput<'sql> {
     Constant(Expression),
     Parameter(usize),
     Arithmetic(ArithmeticOperator, Box<[Self; 2]>),
-    Cast { value: Box<Self>, target: CastTarget },
+    Cast { value: Box<Self>, target: CastTarget, charset: &'sql [u8] },
     Case(Box<CaseInput<'sql>>),
     Aggregate(AggregateInput<'sql>),
     Window(WindowInput<'sql>),
@@ -141,6 +141,7 @@ impl<'sql> OperandInput<'sql> {
             return Some(Self::Cast {
                 value: Box::new(value),
                 target: cast.target,
+                charset: cast.charset,
             });
         }
         if let Some(case) = CaseInput::read(node, context, depth) {
@@ -263,7 +264,7 @@ impl<'sql> OperandInput<'sql> {
             Self::Aggregate(aggregate) => return aggregate.bind(scope, context, location, parameters),
             Self::Window(window) => return window.bind(scope, context, location, parameters),
             Self::Case(case) => return case.bind(scope, context, location, parameters),
-            Self::Cast { value, target } => {
+            Self::Cast { value, target, charset } => {
                 let Some(value) = value.bind(scope, context, location, parameters)? else {
                     return Ok(None);
                 };
@@ -271,6 +272,7 @@ impl<'sql> OperandInput<'sql> {
                     return Ok(None);
                 }
                 let nullable = || value.scalar_type().is_none_or(|ty| ty.nullable);
+                let mut collation = BINARY_COLLATION;
                 let (scalar, precision, scale, length, nullable) = match *target {
                     CastTarget::Numeric { ty: SqlType::Integer(integer), .. } => {
                         let Some((precision, nullable)) = integer_cast_metadata(&value) else {
@@ -294,6 +296,19 @@ impl<'sql> OperandInput<'sql> {
                         (scalar, i16::from(precision), -1, 0, nullable())
                     }
                     CastTarget::Double => (ScalarType::Float64, -1, -1, 0, nullable()),
+                    CastTarget::String { length, binary } => {
+                        collation = if binary {
+                            BINARY_COLLATION
+                        } else if charset.is_empty() {
+                            context.cast_default_collation
+                        } else if let Some(collation) = parameters.charset_collation(charset) {
+                            collation
+                        } else {
+                            return Ok(None);
+                        };
+                        let (scalar, length) = string_cast_type(length, collation);
+                        (scalar, -1, -1, length, nullable())
+                    }
                     CastTarget::Temporal { kind, scale } => {
                         let (scalar, precision) = match kind {
                             TemporalCastKind::Date if context.mysql_dates => (ScalarType::MysqlDate, 0),
@@ -316,7 +331,7 @@ impl<'sql> OperandInput<'sql> {
                         scale,
                         length,
                         length_in_characters: false,
-                        collation: BINARY_COLLATION,
+                        collation,
                     },
                 }
             }
@@ -463,6 +478,18 @@ impl Expression {
             length_in_characters: false,
             collation: BINARY_COLLATION,
         })
+    }
+}
+
+fn string_cast_type(length: i32, collation: u16) -> (ScalarType, i32) {
+    if collation == BINARY_COLLATION {
+        return (ScalarType::Varchar, length);
+    }
+    match length {
+        ..=512 => (ScalarType::Varchar, length),
+        513..=16_383 => (ScalarType::Text, 16_383),
+        16_384..=4_194_303 => (ScalarType::MediumText, 4_194_303),
+        _ => (ScalarType::LongText, 134_217_727),
     }
 }
 
