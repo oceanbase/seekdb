@@ -19,7 +19,7 @@ use sql_scalar::{
     BinaryOp, BitwiseOp, CalendarDate, CalendarDateTime, CaseSelector, CollationCoercibility,
     Comparison, DecimalDisplay, DecimalOp, DecimalType, DivisionByZero, EnumSetInner, EnumSetKind, EnumSetType,
     FloatingOperation, IntegerOperation, IntegerType, IntegerWidth, Node, OverflowPolicy, SqlCollation, Temporal,
-    SqlType, TextCollation, TextType, Truth, Value, VarcharType,
+    SqlType, TextCollation, TextType, Truth, Value, VarbinaryType, VarcharType,
 };
 use std::sync::Arc;
 
@@ -54,6 +54,7 @@ mod ffi {
         ScaleTooLarge,
         ScaleExceedsPrecision,
         IntegerWidthTooLarge,
+        VarbinaryWidthTooLarge,
         InvalidIntegerParameter,
         DuplicateVariable,
         LabelMismatch,
@@ -80,6 +81,7 @@ mod ffi {
         Unsigned,
         Decimal,
         Varchar,
+        Varbinary,
     }
 
     struct RoutineType {
@@ -87,7 +89,7 @@ mod ffi {
         width: u8,
         precision: u8,
         scale: u8,
-        max_chars: u32,
+        max_length: u32,
         text_collation: ScalarKind,
     }
 
@@ -953,11 +955,15 @@ fn decode_routine_type(spec: &ffi::RoutineType) -> Option<SqlType> {
         Kind::Unsigned => SqlType::Integer(IntegerType::Unsigned(IntegerWidth::from_bits(spec.width)?)),
         Kind::Decimal => SqlType::Decimal(DecimalType::new(spec.precision, spec.scale).ok()?),
         Kind::Varchar => SqlType::Varchar(VarcharType {
-            max_chars: spec.max_chars,
+            max_chars: spec.max_length,
             text: TextType::utf8mb4(
                 native_collation(spec.text_collation)?,
                 CollationCoercibility::Implicit,
             ),
+        }),
+        Kind::Varbinary => SqlType::Varbinary(VarbinaryType {
+            max_bytes: spec.max_length,
+            coercibility: CollationCoercibility::Implicit,
         }),
         _ => return None,
     })
@@ -967,7 +973,7 @@ fn encode_routine_type(ty: SqlType) -> ffi::RoutineType {
     use ffi::{RoutineTypeKind as Kind, ScalarKind};
     let mut spec = ffi::RoutineType {
         kind: Kind::Absent, width: 0, precision: 0, scale: 0,
-        max_chars: 0, text_collation: ScalarKind::Null,
+        max_length: 0, text_collation: ScalarKind::Null,
     };
     match ty {
         SqlType::Integer(ty) => {
@@ -985,13 +991,17 @@ fn encode_routine_type(ty: SqlType) -> ffi::RoutineType {
         }
         SqlType::Varchar(ty) => {
             spec.kind = Kind::Varchar;
-            spec.max_chars = ty.max_chars;
+            spec.max_length = ty.max_chars;
             spec.text_collation = match ty.text.collation {
                 SqlCollation::Native(TextCollation::Utf8mb4Bin) => ScalarKind::Utf8mb4Bin,
                 SqlCollation::Native(TextCollation::Utf8mb4GeneralCi) => ScalarKind::Utf8mb4GeneralCi,
                 SqlCollation::Native(TextCollation::Utf8mb4UnicodeCi) => ScalarKind::Utf8mb4UnicodeCi,
                 SqlCollation::Other(_) => ScalarKind::Null,
             };
+        }
+        SqlType::Varbinary(ty) => {
+            spec.kind = Kind::Varbinary;
+            spec.max_length = ty.max_bytes;
         }
     }
     spec
@@ -1086,6 +1096,11 @@ fn compile_body(
             result.name = name;
             result.precision = sql_parser::INTEGER_DISPLAY_WIDTH_LIMIT as u64;
             BodyStatus::IntegerWidthTooLarge
+        }
+        Err(CompileError::VarbinaryWidthTooLarge(name)) => {
+            result.name = name;
+            result.precision = u64::from(VarbinaryType::MAX_DECLARED_BYTES);
+            BodyStatus::VarbinaryWidthTooLarge
         }
         Err(CompileError::InvalidIntegerParameter(text)) => {
             result.name = text;

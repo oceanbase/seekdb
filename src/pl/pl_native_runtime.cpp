@@ -967,6 +967,9 @@ constexpr struct {
 runtime::RoutineType to_routine_type(const ObDataType &type)
 {
   using runtime::ScalarKind;
+  if (type.get_meta_type().is_varbinary() && type.get_length() >= 0) {
+    return {RoutineTypeKind::Varbinary, 0, 0, 0, static_cast<uint32_t>(type.get_length()), ScalarKind::Null};
+  }
   const auto collation = native_text_kind(type.get_collation_type());
   // MySQL routine declarations record the width without a length qualifier.
   // The PL character cast uses that width in characters for non-binary VARCHAR.
@@ -1009,7 +1012,14 @@ ObDataType from_routine_type(const runtime::RoutineType &spec)
     meta.set_collation_type(collation);
     meta.set_collation_level(CS_LEVEL_IMPLICIT);
     type.set_length_semantics(LS_CHAR);
-    type.set_length(spec.max_chars);
+    type.set_length(spec.max_length);
+  } else if (spec.kind == RoutineTypeKind::Varbinary) {
+    meta.set_varchar();
+    meta.set_collation_type(CS_TYPE_BINARY);
+    meta.set_collation_level(CS_LEVEL_IMPLICIT);
+    type.set_charset_type(CHARSET_BINARY);
+    type.set_length_semantics(LS_BYTE);
+    type.set_length(spec.max_length);
   } else {
     for (const auto &entry : integer_types) {
       if (entry.width == spec.width) {
@@ -1121,6 +1131,10 @@ int compile_routine_body(const share::schema::ObRoutineInfo &routine, const Pars
     case BodyStatus::IntegerWidthTooLarge:
       LOG_USER_ERROR(OB_ERR_TOO_BIG_DISPLAYWIDTH, identifier_text.convert(name), static_cast<int64_t>(result->precision));
       return OB_ERR_TOO_BIG_DISPLAYWIDTH;
+    case BodyStatus::VarbinaryWidthTooLarge:
+      LOG_USER_ERROR(OB_ERR_TOO_LONG_COLUMN_LENGTH,
+          identifier_text.convert(name), static_cast<int>(result->precision));
+      return OB_ERR_TOO_LONG_COLUMN_LENGTH;
     case BodyStatus::InvalidIntegerParameter:
       _LOG_USER_MSG(USER_ERROR, OB_INVALID_ARGUMENT, "Type parameter '%.*s' is outside the unsigned integer range",
           static_cast<int>(name.length()), name.ptr());
