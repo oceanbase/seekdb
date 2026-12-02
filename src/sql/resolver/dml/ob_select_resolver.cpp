@@ -1046,7 +1046,8 @@ bool binding::is_candidate(const peg::Node &syntax, const ObResolverParams &para
 
 int binding::bind(const peg::Node &syntax, const ObResolverParams &params,
                   bool safe_updates, CatalogReader &catalog, StatementBinding &result,
-                  rust::Slice<const ValuesTargetColumn> values_target, const InsertSelectUpdate *insert)
+                  rust::Slice<const ValuesTargetColumn> values_target, const InsertSelectUpdate *insert,
+                  bool allow_found_rows)
 {
   int ret = OB_SUCCESS;
   bool decimal_integers = false;
@@ -1068,7 +1069,7 @@ int binding::bind(const peg::Node &syntax, const ObResolverParams &params,
       static_cast<size_t>(std::max<int64_t>(0, inlist_threshold)),
       case_mode == OB_ORIGIN_AND_SENSITIVE, case_mode == OB_LOWERCASE_AND_INSENSITIVE, safe_updates,
       !params.is_prepare_stage_ && !params.is_dynamic_sql_ && params.secondary_namespace_ == nullptr,
-      params.syntax_->statement() == &syntax,
+      params.syntax_->statement() == &syntax, allow_found_rows,
       static_cast<uint16_t>(collation), ObCharset::charset_type_by_coll(collation) == CHARSET_UTF8MB4,
       !params.is_prepare_protocol_ ? OrderParameterMode::Unsupported
           : params.is_prepare_stage_ ? OrderParameterMode::Prepare : OrderParameterMode::Constant};
@@ -1094,11 +1095,27 @@ static ObStmtScope binding_column_scope(binding::ColumnScope scope)
   }
 }
 
+static int report_select_options_error(binding::BindStatus status)
+{
+  using Status = binding::BindStatus;
+  if (status == Status::ConflictingSelectQuantifiers) {
+    LOG_USER_ERROR(OB_ERR_WRONG_USAGE, "ALL and DISTINCT");
+    return OB_ERR_WRONG_USAGE;
+  } else if (status == Status::MisplacedFoundRows) {
+    LOG_USER_ERROR(OB_ERR_CANT_USE_OPTION_HERE, "SQL_CALC_FOUND_ROWS");
+    return OB_ERR_CANT_USE_OPTION_HERE;
+  }
+  return OB_ERR_UNEXPECTED;
+}
+
 int binding::report_error(const Diagnostic &result)
 {
   using Status = binding::BindStatus;
   const ObString scope = ObString::make_string(get_scope_name(binding_column_scope(result.scope)));
   switch (result.status) {
+    case Status::ConflictingSelectQuantifiers:
+    case Status::MisplacedFoundRows:
+      return report_select_options_error(result.status);
     case Status::MissingParameter:
       return OB_ERR_BIND_VARIABLE_NOT_EXIST;
     case Status::QualifiedUsingColumn:
@@ -2207,6 +2224,7 @@ int ObSelectResolver::lower_bound_set(const binding::StatementBinding &bound,
   const bool values = bound.values_count != 0;
   BoundExpressions expressions{catalog, *statement, params_, bound, *this, {}, outer, {}, ctes};
   if (values) {
+    OZ(apply_select_options(bound.select_options));
     OZ(lower_bound_values(expressions));
   }
   ObSEArray<ObString, 4> column_names;
@@ -2329,6 +2347,7 @@ int ObSelectResolver::lower_bound_query(const binding::StatementBinding &result,
     OZ(lower_bound_set(result, catalog, outer, ctes, cte));
     return ret;
   }
+  OZ(apply_select_options(result.select_options));
   BoundExpressions expressions{catalog, *select_stmt, params_, result, *this, {}, outer, {}, ctes};
   ObSEArray<uint64_t, 8> occurrence_ids;
   ObSEArray<TableItem *, 8> sources;
@@ -2575,7 +2594,7 @@ int ObSelectResolver::try_bind_query(const peg::Node &parse_tree, bool &handled,
     OZ(binding::bind(parse_tree, params_, false, catalog, result,
         rust::Slice<const binding::ValuesTargetColumn>(
             values_target.get_data(), static_cast<size_t>(values_target.count())),
-        insert_update));
+        insert_update, has_calc_found_rows_));
     if (OB_FAIL(ret)) {
       return ret;
     }
@@ -2832,38 +2851,28 @@ int ObSelectResolver::resolve(const peg::Node &parse_tree, binding::InsertSelect
 
 int ObSelectResolver::resolve_query_options(rust::Slice<const peg::Node> options)
 {
+  const auto bound = binding::bind_query_options(options, has_calc_found_rows_);
+  if (bound.status != binding::BindStatus::Bound) {
+    return report_select_options_error(bound.status);
+  }
+  return apply_select_options(bound.options);
+}
+
+int ObSelectResolver::apply_select_options(const binding::SelectOptionsBinding &options)
+{
   int ret = OB_SUCCESS;
-  bool is_distinct = false;
-  bool is_all = false;
   ObSelectStmt *select_stmt = get_select_stmt();
   if (OB_ISNULL(select_stmt)) {
     ret = OB_NOT_INIT;
   } else {
-    for (size_t i = 0; OB_SUCC(ret) && i < options.size(); ++i) {
-      const auto &option = options[i];
-      if (option.kind() == peg::NodeKind::Distinct) {
-        is_distinct = true;
-      } else if (option.kind() == peg::NodeKind::All) {
-        is_all = true;
-      } else if (option.kind() == peg::NodeKind::FoundRows) {
-        if (has_calc_found_rows_) {
-          has_calc_found_rows_ = false;
-          select_stmt->set_calc_found_rows(true);
-        } else {
-          ret = OB_ERR_CANT_USE_OPTION_HERE;
-          LOG_USER_ERROR(OB_ERR_CANT_USE_OPTION_HERE, "SQL_CALC_FOUND_ROWS");
-        }
-      } else if (option.kind() == peg::NodeKind::StraightJoin) {
-        select_stmt->set_select_straight_join(true);
-      }
+    if (options.straight_join) {
+      select_stmt->set_select_straight_join(true);
     }
-  }
-  if (OB_SUCC(ret)) {
-    // Default to all
-    if (is_all && is_distinct) {
-      ret = OB_ERR_WRONG_USAGE;
-      LOG_USER_ERROR(OB_ERR_WRONG_USAGE, "ALL and DISTINCT");
-    } else if (is_distinct) {
+    if (options.calc_found_rows) {
+      has_calc_found_rows_ = false;
+      select_stmt->set_calc_found_rows(true);
+    }
+    if (options.distinct) {
       select_stmt->assign_distinct();
     } else {
       select_stmt->assign_all();

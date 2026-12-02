@@ -306,6 +306,7 @@ impl<'a> Query<'a> {
             matches!(
                 node.kind,
                 Kind::ProjectList
+                    | Kind::SelectOptions
                     | Kind::FromList
                     | Kind::Where
                     | Kind::GroupBy
@@ -328,6 +329,10 @@ impl<'a> Query<'a> {
         let target = into(self.0)?;
         matches!(target.kind, Kind::IntoVariables | Kind::TrailingIntoVariables)
             .then(|| list(target, Kind::IntoVariableList))
+    }
+
+    pub fn options(self) -> &'a [Node] {
+        query_options(self.0)
     }
 
     pub fn has_into(self) -> bool {
@@ -408,7 +413,9 @@ impl<'a> Query<'a> {
     }
 
     pub fn is_literal_query(self, effects: Option<&crate::ParameterEffects>) -> bool {
-        let [projection] = self.0.children.as_slice() else {
+        let ([projection] | [Node { kind: Kind::SelectOptions, .. }, projection]) =
+            self.0.children.as_slice()
+        else {
             return false;
         };
         projection.kind == Kind::ProjectList && self.projections().all(|item| {

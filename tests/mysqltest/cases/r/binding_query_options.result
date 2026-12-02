@@ -1,0 +1,47 @@
+SET ob_enable_plan_cache=OFF;
+CREATE TABLE binding_options (id INT PRIMARY KEY, grp INT);
+INSERT INTO binding_options VALUES (1,10),(2,10),(3,20),(4,30);
+SELECT SQL_CALC_FOUND_ROWS DISTINCT grp FROM binding_options ORDER BY grp LIMIT 1;
+grp
+10
+SELECT FOUND_ROWS();
+FOUND_ROWS()
+3
+SELECT ALL grp FROM binding_options ORDER BY id;
+grp
+10
+10
+20
+30
+SELECT SQL_CALC_FOUND_ROWS id FROM binding_options WHERE id<3
+UNION ALL SELECT id FROM binding_options WHERE id>=3 ORDER BY id LIMIT 1;
+id
+1
+SELECT FOUND_ROWS();
+FOUND_ROWS()
+4
+SELECT 1 UNION ALL SELECT SQL_CALC_FOUND_ROWS 2 LIMIT 1;
+1
+1
+SELECT FOUND_ROWS();
+FOUND_ROWS()
+2
+SELECT ALL DISTINCT missing FROM binding_options;
+ERROR HY000: Incorrect usage of ALL and DISTINCT
+SELECT id FROM binding_options WHERE id<3
+UNION ALL SELECT SQL_CALC_FOUND_ROWS id FROM binding_options WHERE id>=3;
+ERROR 42000: Incorrect usage/placement of 'SQL_CALC_FOUND_ROWS'
+WITH RECURSIVE q(n) AS (SELECT 1 UNION ALL SELECT DISTINCT n+1 FROM q WHERE n<3)
+SELECT * FROM q;
+ERROR HY000: ORDER BY / LIMIT / SELECT DISTINCT / HAVING / WINDOW FUNCTION / GROUP BY in recursive query block of Common Table Expression not supported
+SET ob_enable_plan_cache=ON;
+PREPARE bnd_options FROM 'SELECT SQL_CALC_FOUND_ROWS DISTINCT grp FROM binding_options WHERE id>=? ORDER BY grp LIMIT 1';
+SET @floor=2;
+EXECUTE bnd_options USING @floor;
+grp
+10
+SELECT FOUND_ROWS();
+FOUND_ROWS()
+3
+DEALLOCATE PREPARE bnd_options;
+DROP TABLE binding_options;

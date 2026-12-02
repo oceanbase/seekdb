@@ -56,7 +56,7 @@ bool is_candidate(const peg::Node &syntax, const ObResolverParams &params,
 int bind(const peg::Node &syntax, const ObResolverParams &params,
          bool safe_updates, CatalogReader &catalog, StatementBinding &result,
          rust::Slice<const ValuesTargetColumn> values_target = {},
-         const InsertSelectUpdate *insert = nullptr);
+         const InsertSelectUpdate *insert = nullptr, bool allow_found_rows = false);
 int report_error(const Diagnostic &result);
 
 int initialize_column(const share::schema::ObTableSchema &table_schema,

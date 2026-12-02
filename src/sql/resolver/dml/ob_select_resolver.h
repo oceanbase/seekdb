@@ -40,6 +40,7 @@ struct CteDeclaration;
 struct InsertSelectUpdate;
 struct FileOutputBinding;
 struct CsvSettingBinding;
+struct SelectOptionsBinding;
 }
 
 // Provide an interface class for parsing various subqueries, including where subqueries, union subqueries, view subqueries, generated table subqueries
@@ -225,6 +226,7 @@ public:
 protected:
   virtual int set_select_item(SelectItem &select_item, bool is_auto_gen);
   int resolve_query_options(rust::Slice<const peg::Node> options);
+  int apply_select_options(const binding::SelectOptionsBinding &options);
   virtual int resolve_subquery_info(const common::ObIArray<ObSubQueryInfo> &subquery_info);
   virtual int resolve_column_ref_for_subquery(const ObQualifiedName &q_name, ObRawExpr *&real_ref_expr);
   int check_column_ref_in_group_by_or_field_list(const ObRawExpr *column_ref) const;

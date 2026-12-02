@@ -19,7 +19,7 @@ use sql_parser::{
 
 use crate::{
     BindError, BindingCatalog, BoundParameter, BoundQuery, ColumnType, Expression, OutputColumn,
-    ParameterType, QueryContext, QueryUse, Sources, bind_query_block,
+    ParameterType, QueryContext, QueryUse, SelectOptions, Sources, bind_query_block,
     cte::{CteScope, bind_common_tables},
     namespace::{Namespace, QueryScope, defer_host_group_checks},
     tail::{TailInput, TailScope},
@@ -63,6 +63,8 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
     else {
         return Ok(None);
     };
+    let outer = context;
+    let context = QueryContext { allow_found_rows: false, ..outer };
     let Some(common_tables) = bind_common_tables(query, frame, context, catalog)? else {
         return Ok(None);
     };
@@ -76,11 +78,15 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
     let mut branches = Vec::with_capacity(set.operands.len());
     let mut value_rows = Vec::new();
     let mut projection = Vec::new();
+    let mut value_options = SelectOptions::default();
     for (row, operand) in set.operands.iter().enumerate() {
+        let allow_found_rows = outer.allow_found_rows
+            && (row == 0 || (values && !value_options.calc_found_rows));
+        let branch_context = QueryContext { allow_found_rows, ..context };
         let Some(mut branch) = bind_query_block(
             operand,
             frame.original_sql,
-            context,
+            branch_context,
             catalog,
             frame.depth + 1,
             frame.deferred_child_checks,
@@ -141,6 +147,8 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
         }
 
         if values {
+            value_options.calc_found_rows |= branch.options.calc_found_rows;
+            value_options.straight_join |= branch.options.straight_join;
             value_rows.extend(branch.projection.into_iter().map(|column| column.expression));
         } else {
             branches.push(SetBranch {
@@ -161,7 +169,10 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
         frame,
         context,
         catalog,
-    )
+    ).map(|result| result.map(|mut query| {
+        query.options = value_options;
+        query
+    }))
 }
 
 pub(crate) fn finish_set<'sql, C: BindingCatalog>(
@@ -203,6 +214,7 @@ pub(crate) fn finish_set<'sql, C: BindingCatalog>(
         return Ok(None);
     };
     Ok(Some(BoundQuery {
+        options: SelectOptions::default(),
         output_target: None,
         projection,
         relations: Vec::new(),

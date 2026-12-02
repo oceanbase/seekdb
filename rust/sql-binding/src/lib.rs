@@ -20,6 +20,7 @@ mod cte;
 mod grouping;
 mod insert;
 mod namespace;
+mod options;
 mod output;
 mod parameters;
 mod predicate;
@@ -48,6 +49,7 @@ pub use arithmetic::{Arithmetic, ArithmeticOperator};
 pub use grouping::{BindingWarning, BoundGrouping};
 pub use insert::{BoundInsert, BoundInsertSource, InsertAssignments, InsertRow, InsertRows, WriteColumn};
 pub use output::{FileField, FileFieldKind, FileOutput, OutputTarget};
+pub use options::{SelectOptionError, SelectOptions, bind_select_options};
 use namespace::Namespace;
 pub use parameters::{
     BoundParameter, ParameterFacts, ParameterLookup, ParameterType, ProjectionTemplate,
@@ -79,6 +81,7 @@ pub struct QueryContext<'a> {
     pub allow_union_values: bool,
     pub allow_inserted_values: bool,
     pub allow_into: bool,
+    pub allow_found_rows: bool,
     pub values_target: &'a [ValuesTargetColumn<'a>],
     pub connection_collation: u16,
     pub utf8_connection: bool,
@@ -100,6 +103,7 @@ impl Default for QueryContext<'_> {
             allow_union_values: true,
             allow_inserted_values: false,
             allow_into: true,
+            allow_found_rows: true,
             values_target: &[],
             connection_collation: 45,
             utf8_connection: true,
@@ -132,6 +136,7 @@ pub struct BoundDelete<'sql> {
 }
 
 pub struct BoundQuery<'sql> {
+    pub options: SelectOptions,
     pub output_target: Option<OutputTarget<'sql>>,
     pub projection: Vec<OutputColumn<'sql>>,
     pub relations: Vec<BoundRelation<'sql>>,
@@ -311,6 +316,7 @@ pub enum BindError<CatalogError> {
     InvalidAggregate,
     InvalidGroupKey(Vec<u8>),
     NestedGroupRow,
+    SelectOptions(SelectOptionError),
     Catalog(CatalogError),
 }
 
@@ -475,6 +481,8 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
             })
         });
     }
+    let allow_found_rows = context.allow_found_rows;
+    let context = QueryContext { allow_found_rows: false, ..context };
     let Some(filter) = Conditions::read(query.filter(), context) else {
         return Ok(None);
     };
@@ -530,6 +538,8 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
     else {
         return Ok(None);
     };
+    let options = bind_select_options(query.options(), allow_found_rows)
+        .map_err(BindError::SelectOptions)?;
     let local_ctes = CteScope::definitions(&common_tables, ctes);
     if !common_tables.is_empty() {
         query_scope.ctes = Some(&local_ctes);
@@ -713,6 +723,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
         insert.bind(&namespace, context, catalog);
     }
     Ok(Some(BoundQuery {
+        options,
         output_target,
         projection,
         relations: scope.into_iter().map(|table| table.relation).collect(),

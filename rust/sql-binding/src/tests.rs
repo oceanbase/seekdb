@@ -604,6 +604,30 @@ fn binds_csv_headers_in_order_before_attributes_and_sizes() {
 }
 
 #[test]
+fn carries_found_rows_options_through_constant_and_compound_sets() {
+    let sql = b"SELECT SQL_CALC_FOUND_ROWS DISTINCT 1 UNION ALL SELECT 2 LIMIT 1";
+    let parsed = parse_query(sql);
+    let context = QueryContext::default();
+    let values = bind_query(parsed.root(), sql, context, &TestCatalog).unwrap().unwrap();
+    assert!(matches!(values.set.unwrap().input, SetInput::Values(_)));
+    assert!(values.options.calc_found_rows);
+    assert!(!values.options.distinct);
+
+    let context = QueryContext { allow_union_values: false, ..context };
+    let compound = bind_query(parsed.root(), sql, context, &TestCatalog).unwrap().unwrap();
+    let SetInput::Compound(branches) = compound.set.unwrap().input else {
+        panic!("expected two distinct query scopes");
+    };
+    assert!(branches[0].query.options.calc_found_rows && branches[0].query.options.distinct);
+    assert!(!branches[1].query.options.calc_found_rows);
+
+    let misplaced = b"SELECT id FROM db.tab UNION ALL SELECT SQL_CALC_FOUND_ROWS id FROM db.tab";
+    let parsed = parse_query(misplaced);
+    assert!(matches!(bind_query(parsed.root(), misplaced, context, &TestCatalog),
+        Err(BindError::SelectOptions(SelectOptionError::MisplacedFoundRows))));
+}
+
+#[test]
 fn explicit_parameters_keep_ordinal_and_output_name() {
     let sql = b"SELECT ? AS first, (?), id FROM db.tab";
     let parsed = parse_query(sql);

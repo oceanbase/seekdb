@@ -361,7 +361,8 @@ fn bind_recursive_table<'sql, C: BindingCatalog>(
         return Err(BindError::RecursiveCteOneReference);
     }
     let scope = crate::namespace::Namespace::from_tables(&[]);
-    if step.grouping.is_some()
+    if step.options.distinct
+        || step.grouping.is_some()
         || !step.having.is_empty()
         || !step.order.is_empty()
         || step.limit.is_some()

@@ -82,6 +82,8 @@ mod ffi {
         InvalidAggregate,
         InvalidGroupKey,
         NestedGroupRow,
+        ConflictingSelectQuantifiers,
+        MisplacedFoundRows,
         CatalogError,
     }
 
@@ -284,6 +286,7 @@ mod ffi {
         has_aggregate: bool,
         recursive_set: bool,
         set_operator: SetOperator,
+        select_options: SelectOptionsBinding,
         filter: Vec<OperationBinding>,
         sources: Vec<SourceBinding>,
         from: Vec<usize>,
@@ -295,6 +298,17 @@ mod ffi {
         common_tables: Vec<CommonTableBinding>,
         set_branches: Vec<SetBranchBinding>,
         values_count: usize,
+    }
+
+    struct SelectOptionsBinding {
+        distinct: bool,
+        straight_join: bool,
+        calc_found_rows: bool,
+    }
+
+    struct SelectOptionsResult {
+        status: BindStatus,
+        options: SelectOptionsBinding,
     }
 
     struct IntoVariable {
@@ -520,6 +534,7 @@ mod ffi {
         safe_updates: bool,
         allow_union_values: bool,
         allow_into: bool,
+        allow_found_rows: bool,
         connection_collation: u16,
         utf8_connection: bool,
         order_parameter: OrderParameterMode,
@@ -582,6 +597,8 @@ mod ffi {
             query: &Node,
             effects: *const ParameterEffects,
         ) -> Vec<FileOutputBinding>;
+
+        fn bind_query_options(syntax: &[Node], allow_found_rows: bool) -> SelectOptionsResult;
     }
 }
 
@@ -796,6 +813,7 @@ fn diagnostic(error: BindError<i32>) -> ffi::Diagnostic {
             BindStatus::InvalidGroupKey
         }
         BindError::NestedGroupRow => BindStatus::NestedGroupRow,
+        BindError::SelectOptions(error) => select_options_status(error),
         BindError::Catalog(code) => {
             diagnostic.catalog_error = code;
             BindStatus::CatalogError
@@ -841,6 +859,7 @@ unsafe fn bind_statement(
             allow_union_values: modes.allow_union_values,
             allow_inserted_values: false,
             allow_into: modes.allow_into,
+            allow_found_rows: modes.allow_found_rows,
             values_target: &values_target,
             connection_collation: modes.connection_collation,
             utf8_connection: modes.utf8_connection,
@@ -871,6 +890,29 @@ unsafe fn bind_statement(
     }
 }
 
+fn select_options_status(error: crate::SelectOptionError) -> ffi::BindStatus {
+    match error {
+        crate::SelectOptionError::ConflictingQuantifiers => ffi::BindStatus::ConflictingSelectQuantifiers,
+        crate::SelectOptionError::MisplacedFoundRows => ffi::BindStatus::MisplacedFoundRows,
+    }
+}
+
+fn encode_select_options(options: crate::SelectOptions) -> ffi::SelectOptionsBinding {
+    ffi::SelectOptionsBinding {
+        distinct: options.distinct,
+        straight_join: options.straight_join,
+        calc_found_rows: options.calc_found_rows,
+    }
+}
+
+fn bind_query_options(syntax: &[sql_parser::Node], allow_found_rows: bool) -> ffi::SelectOptionsResult {
+    let (status, options) = match crate::bind_select_options(syntax, allow_found_rows) {
+        Ok(options) => (ffi::BindStatus::Bound, options),
+        Err(error) => (select_options_status(error), crate::SelectOptions::default()),
+    };
+    ffi::SelectOptionsResult { status, options: encode_select_options(options) }
+}
+
 fn empty_binding() -> ffi::StatementBinding {
     use ffi::BindStatus;
     ffi::StatementBinding {
@@ -890,6 +932,7 @@ fn empty_binding() -> ffi::StatementBinding {
         has_aggregate: false,
         recursive_set: false,
         set_operator: sql_parser::SetOperator::None,
+        select_options: encode_select_options(crate::SelectOptions::default()),
         filter: Vec::new(),
         sources: Vec::new(),
         from: Vec::new(),
@@ -1051,6 +1094,7 @@ fn encode_with_insert_update(
     let mut values = Vec::new();
     let (relations, projection, filter) = match statement {
         BoundStatement::Query(query) => {
+            result.select_options = encode_select_options(query.options);
             result.output_target.extend(query.output_target.map(encode_output_target));
             if let Some(set) = query.set {
                 result.set_operator = set.operator;
