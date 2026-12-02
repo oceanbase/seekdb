@@ -1131,8 +1131,11 @@ impl Program {
                     OverflowPolicy::Error => sql_decimal::AssignmentMode::Strict,
                     OverflowPolicy::Clamp => sql_decimal::AssignmentMode::Clamp,
                 };
-                let assignment = sql_decimal::assign_decimal(source, *target, mode).map_err(Error::Decimal)?;
-                Ok(assignment.value.map_or(Value::Null, |decimal| Value::Decimal(Arc::new(decimal))))
+                let context = sql_decimal::AssignmentContext { mode, warn_on_truncation: false };
+                let assignment = sql_decimal::assign_decimal(source, *target, context);
+                assignment.value
+                    .map(|value| value.map_or(Value::Null, |decimal| Value::Decimal(Arc::new(decimal))))
+                    .map_err(Error::Decimal)
             }
             Node::CastEnumSet { input, target, overflow } => target.cast(child(*input)?.as_ref(), *overflow),
             Node::EnumSetToText { input, source, text_type } => source.to_text(child(*input)?.as_ref(), *text_type),
