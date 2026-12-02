@@ -248,17 +248,12 @@ private:
   int resolve_output_format_string(const peg::Node &node, common::ObCharsetType charset,
                                    common::ObString &value);
 
-  int get_refindex_from_named_windows(const peg::Node &reference,
-                                      rust::Slice<const peg::Node> windows,
-                                      int64_t& ref_idx);
   int check_ntile_compatiable_with_mysql(ObWinFunRawExpr *win_expr);
   int check_ntile_validity(const ObRawExpr *expr,
                            bool &is_valid);
   int check_ntile_validity(const ObSelectStmt *expr,
                            bool &is_valid);
   int check_orderby_type_validity(ObWinFunRawExpr *win_expr);
-  int check_duplicated_name_window(ObString &name,
-                                   const ObIArray<ObString> &resolved_name_list);
   int can_find_group_column(ObRawExpr *&col_expr,
                             const common::ObIArray<ObRawExpr*> &exprs,
                             bool &can_find,

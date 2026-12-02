@@ -1108,6 +1108,7 @@ static ObStmtScope binding_column_scope(binding::ColumnScope scope)
     case Scope::Group: return T_GROUP_SCOPE;
     case Scope::Having: return T_HAVING_SCOPE;
     case Scope::Order: return T_ORDER_SCOPE;
+    case Scope::NamedWindow: return T_NAMED_WINDOWS_SCOPE;
     default: return T_FIELD_LIST_SCOPE;
   }
 }
@@ -1250,6 +1251,33 @@ int binding::report_error(const Diagnostic &result)
       const ObString name = syntax_text(result.name);
       LOG_USER_ERROR(OB_ERR_WRONG_PARAMETERS_TO_NATIVE_FCT, name.length(), name.ptr());
       return OB_ERR_WRONG_PARAMETERS_TO_NATIVE_FCT;
+    }
+    case Status::TooManyNamedWindows:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "named windows more than 127");
+      return OB_NOT_SUPPORTED;
+    case Status::MissingWindowDefinition:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "ref not existed window");
+      return OB_NOT_SUPPORTED;
+    case Status::CyclicWindowDefinition:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "circle ref window");
+      return OB_NOT_SUPPORTED;
+    case Status::DuplicateWindowDefinition:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "duplicate window name");
+      return OB_NOT_SUPPORTED;
+    case Status::UnknownWindowDefinition: {
+      const ObString name = syntax_text(result.name);
+      LOG_USER_ERROR(OB_ERR_WINDOW_NAME_IS_NOT_DEFINE, name.length(), name.ptr());
+      return OB_ERR_WINDOW_NAME_IS_NOT_DEFINE;
+    }
+    case Status::InheritedWindowPartition:
+      LOG_USER_ERROR(OB_EER_WINDOW_NO_CHILD_PARTITIONING);
+      return OB_EER_WINDOW_NO_CHILD_PARTITIONING;
+    case Status::InheritedWindowOrder: {
+      const ObString name = syntax_text(result.name);
+      const ObString parent = syntax_text(result.database);
+      LOG_USER_ERROR(OB_EER_WINDOW_NO_REDEFINE_ORDER_BY,
+                     name.length(), name.ptr(), parent.length(), parent.ptr());
+      return OB_EER_WINDOW_NO_REDEFINE_ORDER_BY;
     }
     default:
       return OB_ERR_UNEXPECTED;
@@ -2516,6 +2544,11 @@ int ObSelectResolver::lower_bound_query(const binding::StatementBinding &result,
     }
   }
   OZ(expressions.predicates(result.filter, select_stmt->get_condition_exprs()));
+  CK(result.named_window_column_count <= result.operands.size());
+  for (size_t i = 0; OB_SUCC(ret) && i < result.named_window_column_count; ++i) {
+    ObRawExpr *column = nullptr;
+    OZ(expressions.lower(result.operands[i], column));
+  }
   current_scope_ = T_FIELD_LIST_SCOPE;
   if (!result.grouping.empty() && result.grouping[0].rollup) {
     expr_resv_ctx_.set_new_scope();
@@ -4192,88 +4225,25 @@ int ObSelectResolver::resolve_having_clause(const peg::Node *node)
   return ret;
 }
 
-int ObSelectResolver::get_refindex_from_named_windows(const peg::Node &reference,
-                                                       rust::Slice<const peg::Node> windows,
-                                                       int64_t &ref_idx)
+bool binding::window_names_equal(rust::Slice<const uint8_t> left, rust::Slice<const uint8_t> right)
 {
-  const auto reference_text = reference.text();
-  const ObString reference_name(syntax_text(reference_text));
-  ref_idx = -1;
-  for (size_t i = 0; i < windows.size(); ++i) {
-    const auto &name = peg::named_window_name(windows[i]);
-    const auto name_text = name.text();
-    const ObString candidate(syntax_text(name_text));
-    if (ObCharset::case_insensitive_equal(reference_name, candidate)) {
-      ref_idx = i;
-      break;
-    }
-  }
-  return OB_SUCCESS;
-}
-
-int ObSelectResolver::check_duplicated_name_window(ObString &name,
-                                                   const ObIArray<ObString> &resolved_name_list)
-{
-  int ret = OB_SUCCESS;
-  for (int64_t i = 0; OB_SUCC(ret) && i < resolved_name_list.count(); ++i) {
-    const ObString &cur_name = resolved_name_list.at(i);
-    if (OB_UNLIKELY(ObCharset::case_insensitive_equal(name, cur_name))) {
-      ret =  OB_NOT_SUPPORTED;
-      LOG_USER_ERROR(OB_NOT_SUPPORTED, "duplicate window name");
-    }
-  }
-  return ret;
+  return ObCharset::case_insensitive_equal(syntax_text(left), syntax_text(right));
 }
 
 int ObSelectResolver::resolve_named_windows_clause(rust::Slice<const peg::Node> windows)
 {
   int ret = OB_SUCCESS;
-  if (windows.size() > OB_MAX_NAMED_WINDOW_FUNCTION_NUM) {
-    ret = OB_NOT_SUPPORTED;
-    LOG_USER_ERROR(OB_NOT_SUPPORTED, "named windows more than 127");
-  } else if (!windows.empty()) {
+  if (!windows.empty()) {
     current_scope_ = T_NAMED_WINDOWS_SCOPE;
-    int64_t dependencies[OB_MAX_NAMED_WINDOW_FUNCTION_NUM];
-    int64_t dependency_count = 0;
-    bool resolved[OB_MAX_NAMED_WINDOW_FUNCTION_NUM] = { false };
-    ObSEArray<ObString, 32> names;
-    for (size_t i = 0; OB_SUCC(ret) && i < windows.size(); ++i) {
-      if (resolved[i]) { continue; }
-      dependencies[dependency_count++] = i;
-      while (OB_SUCC(ret) && dependency_count > 0) {
-        const int64_t index = dependencies[dependency_count - 1];
-        const peg::Node &window = windows[index];
-        const peg::Node &definition = peg::named_window_definition(window);
-        int64_t reference_index = -1;
-        bool ready = !peg::window_has_reference(definition);
-        if (!ready) {
-          OZ(get_refindex_from_named_windows(peg::window_reference(definition), windows, reference_index));
-          if (OB_SUCC(ret) && reference_index < 0) {
-            ret = OB_NOT_SUPPORTED;
-            LOG_USER_ERROR(OB_NOT_SUPPORTED, "ref not existed window");
-          } else if (OB_SUCC(ret) && std::find(dependencies, dependencies + dependency_count,
-                                             reference_index) != dependencies + dependency_count) {
-            ret = OB_NOT_SUPPORTED;
-            LOG_USER_ERROR(OB_NOT_SUPPORTED, "circle ref window");
-          } else if (OB_SUCC(ret)) {
-            ready = resolved[reference_index];
-            if (!ready) { dependencies[dependency_count++] = reference_index; }
-          }
-        }
-        if (OB_SUCC(ret) && ready) {
-          const auto &name_node = peg::named_window_name(window);
-          const auto name_node_text = name_node.text();
-          ObString name(syntax_text(name_node_text));
-          ObRawExpr *expression = nullptr;
-          OZ(check_duplicated_name_window(name, names));
-          OZ(names.push_back(name));
-          OZ(resolve_sql_expr(window, expression));
-          if (OB_SUCC(ret)) {
-            resolved[index] = true;
-            --dependency_count;
-          }
-        }
-      }
+    const auto plan = binding::plan_named_windows(windows);
+    for (const size_t index : plan.order) {
+      if (OB_FAIL(ret)) { break; }
+      CK(index < windows.size());
+      ObRawExpr *expression = nullptr;
+      OZ(resolve_sql_expr(windows[index], expression));
+    }
+    if (OB_SUCC(ret) && plan.diagnostic.status != binding::BindStatus::Bound) {
+      ret = binding::report_error(plan.diagnostic);
     }
   }
   return ret;

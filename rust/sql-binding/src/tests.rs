@@ -111,11 +111,11 @@ fn binds_ranking_window_to_input_columns_and_keeps_window_scope() {
     };
     assert!(window.function == WindowFunction::Rank);
     assert!(matches!(
-        window.partition.as_slice(),
+        window.specification.partition.as_slice(),
         [Expression::Column(ValueRef::Column(ColumnRef { id: 20, .. }))]
     ));
     assert!(matches!(
-        window.order.as_slice(),
+        window.specification.order.as_slice(),
         [BoundOrder {
             expression: Expression::Column(ValueRef::Column(ColumnRef { id: 19, .. })),
             descending: true,
@@ -129,6 +129,42 @@ fn binds_ranking_window_to_input_columns_and_keeps_window_scope() {
     assert!(matches!(
         bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog),
         Err(BindError::Window(WindowError::PositionalOrder))
+    ));
+}
+
+#[test]
+fn resolves_named_window_inheritance_before_applying_its_keys() {
+    let sql = b"SELECT ROW_NUMBER() OVER W1 FROM db.tab
+        WINDOW w1 AS (w2 ORDER BY Id), W2 AS (PARTITION BY secret)";
+    let parsed = parse_query(sql);
+    let query = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+        .unwrap()
+        .unwrap();
+    let Expression::Window(window) = &query.projection[0].expression else {
+        panic!("expected bound window");
+    };
+    assert!(matches!(
+        query.named_window_columns.first(),
+        Some(ValueRef::Column(ColumnRef { id: 20, .. }))
+    ));
+    assert!(matches!(
+        window.specification.partition.as_slice(),
+        [Expression::Column(ValueRef::Column(ColumnRef { id: 20, .. }))]
+    ));
+    assert!(matches!(
+        window.specification.order.as_slice(),
+        [BoundOrder {
+            expression: Expression::Column(ValueRef::Column(ColumnRef { id: 19, .. })),
+            ..
+        }]
+    ));
+
+    let sql = b"SELECT ROW_NUMBER() OVER w FROM db.tab
+        WINDOW w AS (ORDER BY missing), w1 AS (w2), w2 AS (w1)";
+    let parsed = parse_query(sql);
+    assert!(matches!(
+        bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog),
+        Err(BindError::UnknownColumn(name, ColumnScope::NamedWindow)) if name == b"missing"
     ));
 }
 

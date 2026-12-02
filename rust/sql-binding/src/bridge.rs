@@ -90,6 +90,13 @@ mod ffi {
         PositionalWindowOrder,
         WindowArgumentCount,
         WindowArgumentQuantifier,
+        TooManyNamedWindows,
+        MissingWindowDefinition,
+        CyclicWindowDefinition,
+        DuplicateWindowDefinition,
+        UnknownWindowDefinition,
+        InheritedWindowPartition,
+        InheritedWindowOrder,
         CatalogError,
     }
 
@@ -108,6 +115,7 @@ mod ffi {
         Group,
         Having,
         Order,
+        NamedWindow,
     }
 
     enum OrderParameterMode {
@@ -275,6 +283,11 @@ mod ffi {
         scope: ColumnScope,
     }
 
+    struct NamedWindowPlan {
+        order: Vec<usize>,
+        diagnostic: Diagnostic,
+    }
+
     enum QueryLockMode {
         Absent,
         Wait,
@@ -297,6 +310,7 @@ mod ffi {
         operations: Vec<OperationBinding>,
         windows: Vec<WindowBinding>,
         operands: Vec<ExpressionBinding>,
+        named_window_column_count: usize,
         literal_bytes: Vec<u8>,
         relations: Vec<TableBinding>,
         projection: Vec<Projection>,
@@ -600,6 +614,7 @@ mod ffi {
 
         include!("rust/sql-binding/include/catalog_reader.h");
         type CatalogReader;
+        fn window_names_equal(left: &[u8], right: &[u8]) -> bool;
         fn read_tables(
             self: Pin<&mut CatalogReader>,
             names: &[TableRequest<'_>],
@@ -612,6 +627,8 @@ mod ffi {
     }
 
     extern "Rust" {
+        fn plan_named_windows(definitions: &[Node]) -> NamedWindowPlan;
+
         fn integral_literal_precision(
             token_length: i16,
             infer_decimal_integer: bool,
@@ -866,6 +883,20 @@ fn diagnostic(error: BindError<i32>) -> ffi::Diagnostic {
                     diagnostic.name = name;
                     BindStatus::WindowArgumentQuantifier
                 }
+                WindowError::TooManyDefinitions => BindStatus::TooManyNamedWindows,
+                WindowError::MissingDefinition => BindStatus::MissingWindowDefinition,
+                WindowError::CyclicDefinition => BindStatus::CyclicWindowDefinition,
+                WindowError::DuplicateDefinition => BindStatus::DuplicateWindowDefinition,
+                WindowError::UnknownDefinition(name) => {
+                    diagnostic.name = name;
+                    BindStatus::UnknownWindowDefinition
+                }
+                WindowError::InheritedPartition => BindStatus::InheritedWindowPartition,
+                WindowError::InheritedOrder { name, parent } => {
+                    diagnostic.name = name;
+                    diagnostic.database = parent;
+                    BindStatus::InheritedWindowOrder
+                }
             }
         }
         BindError::Catalog(code) => {
@@ -874,6 +905,15 @@ fn diagnostic(error: BindError<i32>) -> ffi::Diagnostic {
         }
     };
     diagnostic
+}
+
+fn plan_named_windows(definitions: &[sql_parser::Node]) -> ffi::NamedWindowPlan {
+    let (order, error) = crate::window::named_window_order(definitions, ffi::window_names_equal);
+    let diagnostic = error.map_or_else(
+        || empty_diagnostic(ffi::BindStatus::Bound),
+        |error| diagnostic(BindError::Window(error)),
+    );
+    ffi::NamedWindowPlan { order, diagnostic }
 }
 
 unsafe fn bind_statement(
@@ -997,6 +1037,7 @@ fn empty_binding() -> ffi::StatementBinding {
         operations: Vec::new(),
         windows: Vec::new(),
         operands: Vec::new(),
+        named_window_column_count: 0,
         literal_bytes: Vec::new(),
         relations: Vec::new(),
         projection: Vec::new(),
@@ -1157,6 +1198,12 @@ fn encode_with_insert_update(
     use ffi::BindStatus;
     let mut result = empty_binding();
     let mut expressions = EncodedExpressions::default();
+    if let BoundStatement::Query(query) = &statement {
+        expressions.operands = query.named_window_columns.iter()
+            .map(|column| expressions.expression(Expression::Column(*column)))
+            .collect();
+        result.named_window_column_count = expressions.operands.len();
+    }
     if let Some(update) = insert_update {
         result.insert_source.push(ffi::InsertSourceBinding {
             duplicate_update: vec![expressions.write_assignments(update.assignments)],
@@ -1436,6 +1483,7 @@ impl From<ColumnScope> for ffi::ColumnScope {
             ColumnScope::Group => Self::Group,
             ColumnScope::Having | ColumnScope::HavingAggregate => Self::Having,
             ColumnScope::Order => Self::Order,
+            ColumnScope::NamedWindow => Self::NamedWindow,
         }
     }
 }
@@ -1470,10 +1518,11 @@ impl EncodedExpressions {
             crate::WindowFunction::PercentRank => ffi::WindowFunction::PercentRank,
             crate::WindowFunction::CumeDist => ffi::WindowFunction::CumeDist,
         };
-        let partition = window.partition.into_iter().map(|key| self.expression(key)).collect();
-        let order = self.order(window.order);
+        let crate::BoundWindowSpec { partition, order, sort_text } = window.specification;
+        let partition = partition.into_iter().map(|key| self.expression(key)).collect();
+        let order = self.order(order);
         let index = self.windows.len();
-        self.windows.push(ffi::WindowBinding { function, partition, order, sort_text: window.sort_text });
+        self.windows.push(ffi::WindowBinding { function, partition, order, sort_text });
         index
     }
 

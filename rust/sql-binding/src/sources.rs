@@ -597,6 +597,7 @@ impl<'sql> JoinInput<'sql> {
                     grouping: None,
                     query_aggregates: false,
                     query_windows: false,
+                    named_windows: &[],
                     set_output: false,
                     duplicate_key: None,
                     query: Some(frame),

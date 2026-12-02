@@ -12,13 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use sql_parser::query::SortDirection;
 use sql_parser::{AggregateQuantifier, Node, NodeKind};
+use sql_parser::{expression::WindowSpec, query::SortDirection};
 
 use crate::scalar::{MAX_EXPRESSION_DEPTH, OperandInput};
 use crate::types::{ColumnType, ScalarType};
 use crate::{
     BindError, BindingCatalog, BoundOrder, ColumnScope, Expression, Namespace, QueryContext,
+    ValueRef,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -33,6 +34,11 @@ pub enum WindowFunction {
 #[derive(Clone, PartialEq)]
 pub struct Window {
     pub function: WindowFunction,
+    pub specification: BoundWindowSpec,
+}
+
+#[derive(Clone, Default, PartialEq)]
+pub struct BoundWindowSpec {
     pub partition: Vec<Expression>,
     pub order: Vec<BoundOrder>,
     pub sort_text: Vec<u8>,
@@ -45,13 +51,21 @@ pub enum WindowError {
     PositionalOrder,
     ArgumentCount(Vec<u8>),
     ArgumentQuantifier(Vec<u8>),
+    TooManyDefinitions,
+    MissingDefinition,
+    CyclicDefinition,
+    DuplicateDefinition,
+    UnknownDefinition(Vec<u8>),
+    InheritedPartition,
+    InheritedOrder { name: Vec<u8>, parent: Vec<u8> },
 }
 
 impl Window {
     pub(crate) fn expressions(&self) -> impl Iterator<Item = &Expression> {
-        self.partition
+        self.specification
+            .partition
             .iter()
-            .chain(self.order.iter().map(|key| &key.expression))
+            .chain(self.specification.order.iter().map(|key| &key.expression))
     }
 
     pub(crate) fn ty(&self) -> ColumnType {
@@ -81,6 +95,11 @@ pub(crate) struct WindowInput<'sql> {
     name: &'sql [u8],
     has_arguments: bool,
     quantifier: AggregateQuantifier,
+    specification: WindowSpecInput<'sql>,
+}
+
+struct WindowSpecInput<'sql> {
+    reference: Option<&'sql [u8]>,
     partition: Vec<OperandInput<'sql>>,
     order: Vec<(OperandInput<'sql>, bool)>,
     first_sort: Option<&'sql Node>,
@@ -89,7 +108,7 @@ pub(crate) struct WindowInput<'sql> {
 impl<'sql> WindowInput<'sql> {
     pub(crate) fn read(node: &'sql Node, context: QueryContext<'_>, depth: usize) -> Option<Self> {
         let (call, spec) = node.window_call()?;
-        if depth >= MAX_EXPRESSION_DEPTH || spec.reference().is_some() || spec.has_frame() {
+        if depth >= MAX_EXPRESSION_DEPTH {
             return None;
         }
         let (kind, arguments, quantifier) = call.aggregate_call();
@@ -101,12 +120,64 @@ impl<'sql> WindowInput<'sql> {
             NodeKind::CumeDist => WindowFunction::CumeDist,
             _ => return None,
         };
-        let operand = |node| OperandInput::read_nested(node, context, false, depth + 1);
         Some(Self {
             function,
             name: call.call_name().as_bytes(),
             has_arguments: !arguments.is_empty(),
             quantifier,
+            specification: WindowSpecInput::read(spec, context, depth + 1)?,
+        })
+    }
+
+    pub(crate) fn references_column(&self) -> bool {
+        self.specification.references_column()
+    }
+
+    pub(crate) fn bind<E>(
+        &self,
+        scope: &Namespace<'_, 'sql>,
+        context: QueryContext<'_>,
+        location: ColumnScope,
+        catalog: &impl BindingCatalog<Error = E>,
+    ) -> Result<Option<Expression>, BindError<E>> {
+        if scope.query.is_none() || scope.set_output {
+            return Ok(None);
+        }
+        if !scope.query_windows || !matches!(location, ColumnScope::FieldList | ColumnScope::Order)
+        {
+            return Err(BindError::Window(WindowError::InvalidPlacement));
+        }
+        if self.has_arguments {
+            return Err(BindError::Window(WindowError::ArgumentCount(
+                self.name.to_vec(),
+            )));
+        }
+        if self.quantifier != AggregateQuantifier::Default {
+            return Err(BindError::Window(WindowError::ArgumentQuantifier(
+                self.name.to_vec(),
+            )));
+        }
+        Ok(self
+            .specification
+            .bind(None, scope, context, location, catalog)?
+            .map(|specification| {
+                Expression::Window(Box::new(Window {
+                    function: self.function,
+                    specification,
+                }))
+            }))
+    }
+}
+
+impl<'sql> WindowSpecInput<'sql> {
+    fn read(spec: WindowSpec<'sql>, context: QueryContext<'_>, depth: usize) -> Option<Self> {
+        let reference = spec.reference().map(Node::as_text);
+        if spec.has_frame() || reference.is_some_and(|name| !name.is_ascii()) {
+            return None;
+        }
+        let operand = |node| OperandInput::read_nested(node, context, false, depth);
+        Some(Self {
+            reference,
             partition: spec
                 .partition()
                 .iter()
@@ -125,39 +196,40 @@ impl<'sql> WindowInput<'sql> {
         })
     }
 
-    pub(crate) fn references_column(&self) -> bool {
+    fn references_column(&self) -> bool {
         self.partition
             .iter()
             .chain(self.order.iter().map(|(key, _)| key))
             .any(OperandInput::references_column)
     }
 
-    pub(crate) fn bind<E>(
+    fn bind<E>(
         &self,
+        name: Option<&[u8]>,
         scope: &Namespace<'_, 'sql>,
         context: QueryContext<'_>,
         location: ColumnScope,
         catalog: &impl BindingCatalog<Error = E>,
-    ) -> Result<Option<Expression>, BindError<E>> {
-        let Some(frame) = scope.query else {
-            return Ok(None);
-        };
-        if scope.set_output {
-            return Ok(None);
-        }
-        if !scope.query_windows || !matches!(location, ColumnScope::FieldList | ColumnScope::Order)
-        {
-            return Err(BindError::Window(WindowError::InvalidPlacement));
-        }
-        if self.has_arguments {
-            return Err(BindError::Window(WindowError::ArgumentCount(
-                self.name.to_vec(),
-            )));
-        }
-        if self.quantifier != AggregateQuantifier::Default {
-            return Err(BindError::Window(WindowError::ArgumentQuantifier(
-                self.name.to_vec(),
-            )));
+    ) -> Result<Option<BoundWindowSpec>, BindError<E>> {
+        let mut result = BoundWindowSpec::default();
+        if let Some(reference) = self.reference {
+            let inherited = scope
+                .named_windows
+                .iter()
+                .find(|definition| reference.eq_ignore_ascii_case(definition.name))
+                .ok_or_else(|| {
+                    BindError::Window(WindowError::UnknownDefinition(reference.to_vec()))
+                })?;
+            if !self.partition.is_empty() {
+                return Err(BindError::Window(WindowError::InheritedPartition));
+            }
+            if !self.order.is_empty() && !inherited.specification.order.is_empty() {
+                return Err(BindError::Window(WindowError::InheritedOrder {
+                    name: name.unwrap_or(b"<unnamed window>").to_vec(),
+                    parent: inherited.name.to_vec(),
+                }));
+            }
+            result = inherited.specification.clone();
         }
         if self.order.iter().any(|(key, _)| {
             matches!(
@@ -167,45 +239,198 @@ impl<'sql> WindowInput<'sql> {
         }) {
             return Err(BindError::Window(WindowError::PositionalOrder));
         }
-        let mut partition = Vec::with_capacity(self.partition.len());
+        let bind = |input: &OperandInput<'sql>| -> Result<Option<Expression>, BindError<E>> {
+            let expression = input.bind(scope, context, location, catalog)?;
+            if let Some(value) = &expression {
+                if value.has_window(scope) {
+                    return Err(BindError::Window(WindowError::InvalidUse));
+                }
+                if location == ColumnScope::NamedWindow && value.uses_query_scope(scope) {
+                    return Ok(None);
+                }
+            }
+            Ok(expression)
+        };
         for key in &self.partition {
-            let Some(expression) = key.bind(scope, context, location, catalog)? else {
+            let Some(expression) = bind(key)? else {
                 return Ok(None);
             };
-            if expression.has_window(scope) {
-                return Err(BindError::Window(WindowError::InvalidUse));
-            }
-            partition.push(expression);
+            result.partition.push(expression);
         }
-        let mut order = Vec::with_capacity(self.order.len());
         for (key, descending) in &self.order {
-            let Some(expression) = key.bind(scope, context, location, catalog)? else {
+            let Some(expression) = bind(key)? else {
                 return Ok(None);
             };
-            if expression.has_window(scope) {
-                return Err(BindError::Window(WindowError::InvalidUse));
-            }
-            order.push(BoundOrder {
+            result.order.push(BoundOrder {
                 expression,
                 descending: *descending,
                 nulls_first: !descending,
             });
         }
-        let sort_text = if let Some(node) = self.first_sort {
+        if let Some(node) = self.first_sort {
             let span = node.span();
-            frame
-                .original_sql
+            let sql = scope
+                .query
+                .expect("window requires a query block")
+                .original_sql;
+            result.sort_text = sql
                 .get(span.start..span.end)
                 .ok_or(BindError::InvalidSourceSpan)?
-                .to_vec()
-        } else {
-            Vec::new()
-        };
-        Ok(Some(Expression::Window(Box::new(Window {
-            function: self.function,
-            partition,
-            order,
-            sort_text,
-        }))))
+                .to_vec();
+        }
+        Ok(Some(result))
     }
+}
+
+pub(crate) struct NamedWindow<'sql> {
+    name: &'sql [u8],
+    specification: BoundWindowSpec,
+}
+
+pub(crate) fn named_window_columns(windows: &[NamedWindow<'_>]) -> Vec<ValueRef> {
+    fn collect(expression: &Expression, columns: &mut Vec<ValueRef>) {
+        match expression {
+            Expression::Column(value) => columns.push(*value),
+            Expression::Arithmetic(arithmetic) => {
+                collect(&arithmetic.left, columns);
+                collect(&arithmetic.right, columns);
+            }
+            Expression::Predicate(predicate) => {
+                predicate.any_operand(|operand| {
+                    collect(operand, columns);
+                    false
+                });
+            }
+            Expression::Row(items) => {
+                for item in items {
+                    collect(item, columns);
+                }
+            }
+            _ => (),
+        }
+    }
+    let mut columns = Vec::new();
+    for window in windows {
+        let spec = &window.specification;
+        for key in &spec.partition {
+            collect(key, &mut columns);
+        }
+        for key in &spec.order {
+            collect(&key.expression, &mut columns);
+        }
+    }
+    columns
+}
+
+pub(crate) fn bind_named_windows<'sql, E>(
+    definitions: &'sql [Node],
+    scope: &Namespace<'_, 'sql>,
+    context: QueryContext<'_>,
+    catalog: &impl BindingCatalog<Error = E>,
+) -> Result<Option<Vec<NamedWindow<'sql>>>, BindError<E>> {
+    let (order, error) = named_window_order(definitions, <[u8]>::eq_ignore_ascii_case);
+    let mut windows = Vec::with_capacity(order.len());
+    for index in order {
+        let (name, spec) = named_window(&definitions[index]);
+        let Some(input) = WindowSpecInput::read(spec, context, 0) else {
+            return Ok(None);
+        };
+        let names = Namespace {
+            named_windows: &windows,
+            query_aggregates: false,
+            ..*scope
+        };
+        let Some(specification) = input.bind(
+            Some(name),
+            &names,
+            context,
+            ColumnScope::NamedWindow,
+            catalog,
+        )?
+        else {
+            return Ok(None);
+        };
+        windows.push(NamedWindow {
+            name,
+            specification,
+        });
+    }
+    if let Some(error) = error {
+        return Err(BindError::Window(error));
+    }
+    Ok(Some(windows))
+}
+
+pub(crate) fn native_window_names(definitions: &[Node]) -> bool {
+    definitions.iter().all(|definition| {
+        let (name, spec) = named_window(definition);
+        name.is_ascii()
+            && spec
+                .reference()
+                .is_none_or(|reference| reference.as_text().is_ascii())
+    })
+}
+
+fn named_window(node: &Node) -> (&[u8], WindowSpec<'_>) {
+    node.named_window()
+        .expect("WINDOW definitions contain named windows")
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DefinitionState {
+    Pending,
+    Visiting,
+    Ordered,
+}
+
+pub(crate) fn named_window_order(
+    definitions: &[Node],
+    equal: impl Fn(&[u8], &[u8]) -> bool,
+) -> (Vec<usize>, Option<WindowError>) {
+    let mut order = Vec::new();
+    if definitions.len() > 127 {
+        return (order, Some(WindowError::TooManyDefinitions));
+    }
+    let mut states = vec![DefinitionState::Pending; definitions.len()];
+    let mut pending = Vec::new();
+    for start in 0..definitions.len() {
+        if states[start] == DefinitionState::Ordered {
+            continue;
+        }
+        pending.push(start);
+        states[start] = DefinitionState::Visiting;
+        while let Some(&index) = pending.last() {
+            let (name, spec) = named_window(&definitions[index]);
+            if let Some(reference) = spec.reference() {
+                let reference = reference.as_text();
+                let Some(parent) = definitions
+                    .iter()
+                    .position(|node| equal(reference, named_window(node).0))
+                else {
+                    return (order, Some(WindowError::MissingDefinition));
+                };
+                match states[parent] {
+                    DefinitionState::Pending => {
+                        states[parent] = DefinitionState::Visiting;
+                        pending.push(parent);
+                        continue;
+                    }
+                    DefinitionState::Visiting => {
+                        return (order, Some(WindowError::CyclicDefinition));
+                    }
+                    DefinitionState::Ordered => (),
+                }
+            }
+            if order
+                .iter()
+                .any(|&prior| equal(name, named_window(&definitions[prior]).0))
+            {
+                return (order, Some(WindowError::DuplicateDefinition));
+            }
+            pending.pop();
+            states[index] = DefinitionState::Ordered;
+            order.push(index);
+        }
+    }
+    (order, None)
 }

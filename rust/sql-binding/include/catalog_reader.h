@@ -37,6 +37,8 @@ struct TableRequest;
 struct ParameterFact;
 struct ProjectionTemplateBinding;
 
+bool window_names_equal(rust::Slice<const uint8_t> left, rust::Slice<const uint8_t> right);
+
 class CatalogReader {
 public:
   CatalogReader(ObResolverParams &params,

@@ -363,6 +363,11 @@ impl Node {
     pub fn call_name(&self) -> &str {
         call_name(self)
     }
+
+    pub fn named_window(&self) -> Option<(&[u8], WindowSpec<'_>)> {
+        (self.kind == Kind::NamedWindow)
+            .then(|| (named_window_name(self).as_text(), WindowSpec(named_window_definition(self))))
+    }
 }
 pub(crate) fn aggregate_order(aggregate: &Node) -> &[Node] {
     list(aggregate, Kind::Order)

@@ -72,7 +72,7 @@ pub enum Predicate {
 }
 
 impl Predicate {
-    pub(crate) fn any_operand(&self, test: impl Fn(&Expression) -> bool) -> bool {
+    pub(crate) fn any_operand(&self, mut test: impl FnMut(&Expression) -> bool) -> bool {
         match self {
             Self::NullTest { operand, .. } | Self::Not(operand) | Self::Truth(operand)
             | Self::Exists { query: operand, .. } => {

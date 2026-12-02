@@ -65,7 +65,7 @@ use sources::{BoundFrom, SourceInput};
 pub use sources::{Source, SourceId, Sources};
 pub use tail::{BoundLimit, BoundOrder, BoundTail, LimitValue, OrderParameter};
 pub use update::{AssignmentValue, BoundAssignment, BoundUpdate};
-pub use window::{Window, WindowError, WindowFunction};
+pub use window::{BoundWindowSpec, Window, WindowError, WindowFunction};
 
 pub(crate) trait BindingCatalog: CatalogSnapshot + ParameterFacts {}
 impl<C: CatalogSnapshot + ParameterFacts> BindingCatalog for C {}
@@ -149,6 +149,7 @@ pub struct BoundQuery<'sql> {
     pub relations: Vec<BoundRelation<'sql>>,
     pub sources: Sources,
     pub filter: Vec<Predicate>,
+    pub named_window_columns: Vec<ValueRef>,
     pub grouping: Option<BoundGrouping>,
     pub having: Vec<Predicate>,
     pub warnings: Vec<BindingWarning>,
@@ -288,6 +289,7 @@ pub enum ColumnScope {
     Having,
     HavingAggregate,
     Order,
+    NamedWindow,
 }
 
 #[derive(Debug)]
@@ -474,7 +476,8 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
     }
     let Some(query) = syntax
         .as_query()
-        .filter(|query| query.has_only_binding_clauses(output_target.is_some()))
+        .filter(|query| query.has_only_binding_clauses(output_target.is_some())
+            && window::native_window_names(query.named_windows()))
     else {
         return Ok(None);
     };
@@ -569,6 +572,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
         grouping: None,
         query_aggregates: true,
         query_windows: true,
+        named_windows: &[],
         set_output: false,
         duplicate_key: None,
         query: Some(query_scope),
@@ -576,6 +580,11 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
     let Some(filter) = filter.bind(&namespace, context, ColumnScope::Where, catalog)? else {
         return Ok(None);
     };
+    let Some(windows) = window::bind_named_windows(query.named_windows(), &namespace, context, catalog)?
+    else {
+        return Ok(None);
+    };
+    let namespace = Namespace { named_windows: &windows, ..namespace };
     let mut projection = Vec::with_capacity(expressions.len());
     let mut has_bare_star = false;
     for (item, input) in query.projections().zip(expressions) {
@@ -740,6 +749,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
         relations: scope.into_iter().map(|table| table.relation).collect(),
         sources,
         filter,
+        named_window_columns: window::named_window_columns(&windows),
         grouping,
         having,
         warnings: warnings.into_inner(),

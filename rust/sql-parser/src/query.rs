@@ -323,6 +323,7 @@ impl<'a> Query<'a> {
                     | Kind::CommaLimit
                     | Kind::WithClause
                     | Kind::QueryLock
+                    | Kind::NamedWindows
                     | Kind::Union
                     | Kind::UnionAll
                     | Kind::Intersect
@@ -341,6 +342,10 @@ impl<'a> Query<'a> {
 
     pub fn options(self) -> &'a [Node] {
         query_options(self.0)
+    }
+
+    pub fn named_windows(self) -> &'a [Node] {
+        query_windows(self.0)
     }
 
     pub fn lock(self) -> Option<LockClause<'a>> {
