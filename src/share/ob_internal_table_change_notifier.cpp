@@ -52,7 +52,6 @@ bool is_watched_table(const uint64_t table_id)
 
 InternalTableChangeNotifier::InternalTableChangeNotifier()
   : table_entries_(),
-    is_inited_(false),
     gts_provider_(nullptr)
 {
 }
@@ -68,8 +67,7 @@ int InternalTableChangeNotifier::init(const GtsProvider provider)
   if (OB_ISNULL(provider)) {
     ret = OB_INVALID_ARGUMENT;
     LOG_WARN("GTS provider must not be null", K(ret));
-  } else if (ATOMIC_LOAD(&is_inited_)) {
-  } else {
+  } else if (ATOMIC_LOAD(&gts_provider_) == nullptr) {
     for (const uint64_t table_id : WATCHED_TABLE_IDS) {
       if (OB_FAIL(table_entries_.push_back(TableEntry(table_id)))) {
         LOG_WARN("failed to initialize internal table change registry", K(ret), K(table_id));
@@ -82,8 +80,7 @@ int InternalTableChangeNotifier::init(const GtsProvider provider)
                      &table_entries_.at(0) + table_entries_.count(),
                      TableEntryCompare());
       }
-      gts_provider_ = provider;
-      ATOMIC_STORE(&is_inited_, true);
+      ATOMIC_STORE(&gts_provider_, provider);
       LOG_INFO("InternalTableChangeNotifier inited", "table_count", table_entries_.count());
     } else {
       table_entries_.reset();
@@ -94,8 +91,7 @@ int InternalTableChangeNotifier::init(const GtsProvider provider)
 
 void InternalTableChangeNotifier::destroy()
 {
-  ATOMIC_STORE(&is_inited_, false);
-  gts_provider_ = nullptr;
+  ATOMIC_STORE(&gts_provider_, nullptr);
   table_entries_.destroy();
   LOG_INFO("InternalTableChangeNotifier destroyed");
 }
@@ -131,7 +127,7 @@ void InternalTableChangeNotifier::notify_table_changed(
     const uint64_t table_id,
     const SCN &commit_version)
 {
-  if (ATOMIC_LOAD(&is_inited_)) {
+  if (ATOMIC_LOAD(&gts_provider_) != nullptr) {
     TableEntry *entry = find_table_entry_(table_id);
     if (nullptr != entry) {
       if (OB_UNLIKELY(!commit_version.is_valid())) {
@@ -153,7 +149,7 @@ int InternalTableChangeNotifier::get_change_version(
 {
   int ret = OB_SUCCESS;
   const TableEntry *entry = nullptr;
-  if (!ATOMIC_LOAD(&is_inited_)) {
+  if (ATOMIC_LOAD(&gts_provider_) == nullptr) {
     ret = OB_NOT_INIT;
   } else if (OB_ISNULL(entry = find_table_entry_(table_id))) {
     ret = OB_ENTRY_NOT_EXIST;
@@ -174,13 +170,14 @@ int InternalTableChangeNotifier::is_change_visible(
   int ret = OB_SUCCESS;
   is_visible = false;
   SCN gts;
+  const GtsProvider provider = ATOMIC_LOAD(&gts_provider_);
   if (OB_UNLIKELY(!commit_version.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
     LOG_WARN("invalid commit version for visibility check", K(ret), K(commit_version));
-  } else if (OB_ISNULL(gts_provider_)) {
+  } else if (OB_ISNULL(provider)) {
     ret = OB_NOT_INIT;
     LOG_WARN("GTS provider is not initialized for internal table refresh", K(ret));
-  } else if (OB_FAIL(gts_provider_(gts))) {
+  } else if (OB_FAIL(provider(gts))) {
     LOG_WARN("failed to get GTS for internal table refresh", K(ret));
   } else {
     is_visible = is_commit_version_visible(commit_version, gts);
@@ -190,7 +187,7 @@ int InternalTableChangeNotifier::is_change_visible(
 
 void InternalTableChangeNotifier::mark_all_tables_changed()
 {
-  if (ATOMIC_LOAD(&is_inited_)) {
+  if (ATOMIC_LOAD(&gts_provider_) != nullptr) {
     for (int64_t i = 0; i < table_entries_.count(); ++i) {
       (void)ATOMIC_AAF(&table_entries_.at(i).change_seq_, 1);
     }
@@ -262,10 +259,8 @@ int InternalTableChangeWatcher::check_changed(CheckResult &result)
 int InternalTableChangeWatcher::mark_refreshed()
 {
   int ret = OB_SUCCESS;
-  if (watched_tables_.count() <= 0) {
-    ret = OB_NOT_INIT;
-    LOG_WARN("internal table watcher is not registered", K(ret));
-  } else if (!target_captured_) {
+  OB_ASSERT(watched_tables_.count() > 0);
+  if (!target_captured_) {
     ret = OB_STATE_NOT_MATCH;
     LOG_WARN("no refreshable target captured by internal table watcher",
              K(ret));

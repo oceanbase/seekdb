@@ -78,7 +78,6 @@ private:
   }
 
   common::ObArray<TableEntry> table_entries_;
-  bool is_inited_;
   GtsProvider gts_provider_;
 };
 
