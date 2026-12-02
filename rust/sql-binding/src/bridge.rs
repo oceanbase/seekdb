@@ -369,14 +369,15 @@ mod ffi {
         cte_index: usize,
     }
 
-    struct ValuesColumnAccuracy {
+    struct ValuesColumnBinding {
         type_cell: usize,
         precision: i16,
         length: i32,
+        nullable: bool,
     }
 
     struct ValuesTableBinding {
-        columns: Vec<ValuesColumnAccuracy>,
+        columns: Vec<ValuesColumnBinding>,
         cells: Vec<ExpressionBinding>,
     }
 
@@ -2166,8 +2167,9 @@ fn encode_with_insert_update(
             },
             BoundRelation::Values { column_types, cells } => {
                 result.value_tables.push(ffi::ValuesTableBinding {
-                    columns: column_types.into_iter().map(|column| ffi::ValuesColumnAccuracy {
-                        type_cell: column.type_cell, precision: column.ty.precision, length: column.ty.length,
+                    columns: column_types.into_iter().map(|column| ffi::ValuesColumnBinding {
+                        type_cell: column.type_cell, precision: column.ty.precision,
+                        length: column.ty.length, nullable: column.ty.nullable,
                     }).collect(),
                     cells: cells.into_iter().map(|cell| expressions.expression(cell)).collect(),
                 });

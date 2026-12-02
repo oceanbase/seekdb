@@ -3183,6 +3183,9 @@ int ObDMLResolver::lower_bound_values_table(const binding::ValuesTableBinding &s
     CK(column.type_cell < source.cells.size());
     if (OB_SUCC(ret)) {
       ObRawExprResType type = table->access_exprs_.at(column.type_cell)->get_result_type();
+      if (column.nullable) {
+        type.unset_result_flag(NOT_NULL_FLAG);
+      }
       if (source.cells.size() > width) {
         if (type.is_string_type()) {
           type.set_length(column.length);
