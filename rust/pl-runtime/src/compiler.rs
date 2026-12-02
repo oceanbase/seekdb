@@ -3324,11 +3324,12 @@ impl<'a> Binder<'a> {
         let (bindings, inputs) = match value {
             None => (Box::default(), Vec::new()),
             Some(value) => {
-                let ty = match self.input_type(value)? {
-                    Some(ty) => ty,
-                    None if matches!(value, Input::Literal(Value::Null)) => SIGNED_BIGINT,
-                    None => return Err(CompileError::Unsupported),
-                };
+                let ty = match value {
+                    Input::Integer(_) => self.integer_operand_type(value)?,
+                    Input::Literal(Value::Decimal(value)) => Some(SqlType::Decimal(value.exact_type())),
+                    Input::Literal(Value::Null) => Some(SIGNED_BIGINT),
+                    _ => self.input_type(value)?,
+                }.ok_or(CompileError::Unsupported)?;
                 let input = self.bind_input(value, Some(ty))?;
                 (Box::from([input]), vec![ty])
             }

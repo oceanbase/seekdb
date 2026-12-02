@@ -477,6 +477,32 @@ fn timestamp_choices_compare_each_pair_in_the_legacy_domain() {
 }
 
 #[test]
+fn named_set_binds_numeric_literals_with_their_sql_types() {
+    use crate::compiler::{CommandKind, SettingScope, compile_routine};
+    use sql_decimal::DecimalType;
+    use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
+    use sql_scalar::{IntegerType, IntegerWidth, SqlType};
+
+    let source = b"SET @@GLOBAL.sql_select_limit=10000, @negative=-1,
+                      @wide=18446744073709551615, @fraction=123.40";
+    let parsed = parse(
+        source, SqlMode::default(), ParseMode::Routine, StackBounds { low: 0, high: usize::MAX },
+    ).unwrap();
+    let body = compile_routine(parsed.root(), source, &[], None, COMPILE_OPTIONS)
+        .unwrap().expect("numeric SET literals should compile");
+    let [global, negative, wide, fraction] = body.sql_commands.as_slice() else {
+        panic!("each assignment should have one host command");
+    };
+    let signed = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    assert!(matches!(&global.kind, CommandKind::Setting { name, scope: SettingScope::Global, is_default: false }
+        if name == b"sql_select_limit"));
+    assert_eq!(global.inputs, [signed]);
+    assert_eq!(negative.inputs, [signed]);
+    assert_eq!(wide.inputs, [SqlType::Integer(IntegerType::Unsigned(IntegerWidth::Bits64))]);
+    assert_eq!(fraction.inputs, [SqlType::Decimal(DecimalType::new(5, 2).unwrap())]);
+}
+
+#[test]
 fn mixed_set_preserves_assignment_order_and_skips_the_rest_after_an_error() {
     use crate::compiler::{CommandKind, Parameter, SettingScope, compile_routine};
     use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
