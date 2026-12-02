@@ -125,7 +125,7 @@ struct Cursor {
     index: usize,
     count: usize,
     end: bool,
-    block: Option<Block>,
+    block: Option<(Block, f64)>,
 }
 
 impl Cursor {
@@ -196,6 +196,7 @@ struct Ordered {
     heap: BinaryHeap<Reverse<(DocId, usize)>>,
     started: bool,
     matching: Vec<usize>,
+    unprunable: Option<(DocId, f64)>,
 }
 
 impl Ordered {
@@ -209,6 +210,7 @@ impl Ordered {
             heap,
             started: false,
             matching: reserved(terms)?,
+            unprunable: None,
         })
     }
 
@@ -236,7 +238,13 @@ impl Ordered {
         scoring: &Scoring,
         threshold: f64,
     ) -> Result<bool, Error> {
-        if self.heap.is_empty() {
+        let Some(&Reverse((first, _))) = self.heap.peek() else {
+            return Ok(false);
+        };
+        if self
+            .unprunable
+            .is_some_and(|(last, bound)| first <= last && threshold <= bound)
+        {
             return Ok(false);
         }
         let mut last = [u8::MAX; 16];
@@ -248,28 +256,29 @@ impl Ordered {
                 if posting.id <= last {
                     let contains =
                         |block: &Block| block.first <= posting.id && posting.id <= block.last;
-                    if cursor
-                        .block
-                        .as_ref()
-                        .filter(|block| contains(block))
-                        .is_none()
-                    {
-                        cursor.block = source.block(term, posting.id)?;
+                    if !cursor.block.is_some_and(|(block, _)| contains(&block)) {
+                        cursor.block = source.block(term, posting.id)?.and_then(|block| {
+                            contains(&block)
+                                .then(|| (block, scoring.block_upper_bound(term, block).next_up()))
+                        });
                     }
-                    let Some(block) = cursor.block.filter(contains) else {
+                    let Some((block, contribution)) = cursor.block else {
                         return Ok(false);
                     };
                     last = last.min(block.last);
-                    let contribution = scoring.block_upper_bound(term, block);
                     // Boolean groups can add these weights in a different order.
-                    upper = (upper + contribution.next_up()).next_up();
+                    upper = (upper + contribution).next_up();
                 }
             }
         }
 
         if upper >= threshold {
+            // Recheck when crossing this window or when the heap can prune
+            // against its bound. Walking postings inside it needs no new test.
+            self.unprunable = Some((last, upper));
             return Ok(false);
         }
+        self.unprunable = None;
         self.heap.clear();
         for (term, cursor) in self.cursors.iter_mut().enumerate() {
             if let Some(posting) = cursor.current() {
