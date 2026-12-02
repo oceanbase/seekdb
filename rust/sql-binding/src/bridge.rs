@@ -189,6 +189,12 @@ mod ffi {
         CastString,
         CastBinaryOperator,
         CastJson,
+        BitAnd,
+        BitOr,
+        BitXor,
+        BitShiftLeft,
+        BitShiftRight,
+        BitNot,
     }
 
     enum CatalogScalar {
@@ -1914,6 +1920,23 @@ impl EncodedExpressions {
                     case.otherwise,
                     case.arms.into_iter().flatten().collect(),
                 );
+                return self.push_operation(binding);
+            }
+            Expression::Bitwise { operator, operands, .. } => {
+                use crate::BitwiseOperator;
+                use ffi::OperationKind as Kind;
+                let kind = match operator {
+                    BitwiseOperator::And => Kind::BitAnd,
+                    BitwiseOperator::Or => Kind::BitOr,
+                    BitwiseOperator::Xor => Kind::BitXor,
+                    BitwiseOperator::ShiftLeft => Kind::BitShiftLeft,
+                    BitwiseOperator::ShiftRight => Kind::BitShiftRight,
+                    BitwiseOperator::Not => Kind::BitNot,
+                };
+                let mut operands = operands.into_vec().into_iter();
+                let left = operands.next().expect("bitwise expression has an operand");
+                let right = operands.next().unwrap_or(Expression::Null);
+                let binding = self.operation(kind, left, right, Vec::new());
                 return self.push_operation(binding);
             }
             Expression::Cast { value, target, ty } => {

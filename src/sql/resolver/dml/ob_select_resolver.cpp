@@ -1836,6 +1836,12 @@ ObItemType bound_operation_type(binding::OperationKind kind)
     case Kind::CastString:
     case Kind::CastBinaryOperator:
     case Kind::CastJson: return T_FUN_SYS_CAST;
+    case Kind::BitAnd: return T_OP_BIT_AND;
+    case Kind::BitOr: return T_OP_BIT_OR;
+    case Kind::BitXor: return T_OP_BIT_XOR;
+    case Kind::BitShiftLeft: return T_OP_BIT_LEFT_SHIFT;
+    case Kind::BitShiftRight: return T_OP_BIT_RIGHT_SHIFT;
+    case Kind::BitNot: return T_OP_BIT_NEG;
     case Kind::Between: return T_OP_BTW;
     case Kind::NotBetween: return T_OP_NOT_BTW;
     case Kind::In: return T_OP_IN;
@@ -1900,10 +1906,12 @@ int BoundExpressions::lower_operation(const binding::OperationBinding &operation
     } else if (kind == Kind::IsNull || kind == Kind::IsNotNull) {
       OZ(ObRawExprUtils::build_is_not_null_expr(
           *params.expr_factory_, left, kind == Kind::IsNotNull, expr));
-    } else if (kind == Kind::Not) {
+    } else if (kind == Kind::Not || kind == Kind::BitNot) {
       OZ(params.expr_factory_->create_raw_expr(type, node));
       OZ(node->set_param_expr(left));
-      OZ(ObRawExprUtils::try_add_bool_expr(node, *params.expr_factory_));
+      if (kind == Kind::Not) {
+        OZ(ObRawExprUtils::try_add_bool_expr(node, *params.expr_factory_));
+      }
       OX(expr = node);
     } else if (kind == Kind::Exists || kind == Kind::NotExists
                || kind == Kind::Any || kind == Kind::All) {

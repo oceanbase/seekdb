@@ -14,7 +14,7 @@
 
 use sql_types::{IntegerType::{Signed, Unsigned}, IntegerWidth::{Bits8, Bits64}, SqlType};
 use sql_parser::expression::{CastTarget, StringCastKind, TemporalCastKind};
-use sql_parser::{LiteralKind, Node, ParameterLoweringKind};
+use sql_parser::{BinaryOperator, LiteralKind, Node, ParameterLoweringKind};
 
 use crate::aggregate::AggregateInput;
 use crate::case::CaseInput;
@@ -25,7 +25,7 @@ use crate::tail::{output_column, OutputReference};
 use crate::types::{ColumnType, ScalarType};
 use crate::window::WindowInput;
 use crate::{
-    integral_literal_precision, ordinary_column_path, Arithmetic, ArithmeticOperator, BindError,
+    integral_literal_precision, ordinary_column_path, Arithmetic, ArithmeticOperator, BindError, BitwiseOperator,
     BoundParameter, ColumnScope, Expression, ParameterLookup, ParameterType,
     QueryContext,
 };
@@ -40,6 +40,7 @@ pub(crate) enum OperandInput<'sql> {
     Constant(Expression),
     Parameter(usize),
     Arithmetic(ArithmeticOperator, Box<[Self; 2]>),
+    Bitwise(BitwiseOperator, Box<[Self]>),
     Cast { value: Box<Self>, target: CastTarget, charset: &'sql [u8] },
     Case(Box<CaseInput<'sql>>),
     Aggregate(AggregateInput<'sql>),
@@ -157,7 +158,16 @@ impl<'sql> OperandInput<'sql> {
         if let Some(predicate) = PredicateInput::read(node, context, depth) {
             return Some(Self::Predicate(Box::new(predicate)));
         }
+        if let Some(value) = node.bitwise_negation() {
+            let value = Self::read_nested(value, context, false, depth + 1)?;
+            return Some(Self::Bitwise(BitwiseOperator::Not, Box::new([value])));
+        }
         let (operator, left, right) = node.binary_expression()?;
+        if let Some(operator) = BitwiseOperator::from_binary(operator) {
+            let left = Self::read_nested(left, context, false, depth + 1)?;
+            let right = Self::read_nested(right, context, false, depth + 1)?;
+            return Some(Self::Bitwise(operator, Box::new([left, right])));
+        }
         let operator = if lowering.is_some() {
             ArithmeticOperator::Add
         } else {
@@ -173,6 +183,7 @@ impl<'sql> OperandInput<'sql> {
         match self {
             Self::Constant(_) | Self::Parameter(_) => true,
             Self::Arithmetic(_, operands) => operands.iter().all(Self::is_constant),
+            Self::Bitwise(_, operands) => operands.iter().all(Self::is_constant),
             _ => false,
         }
     }
@@ -181,6 +192,7 @@ impl<'sql> OperandInput<'sql> {
         match self {
             Self::Column(_) | Self::InsertedColumn(_) => true,
             Self::Arithmetic(_, operands) => operands.iter().any(Self::references_column),
+            Self::Bitwise(_, operands) => operands.iter().any(Self::references_column),
             Self::Cast { value, .. } => value.references_column(),
             Self::Case(case) => case.references_column(),
             Self::Aggregate(aggregate) => aggregate.references_column(),
@@ -261,6 +273,34 @@ impl<'sql> OperandInput<'sql> {
                     return Ok(None);
                 };
                 return Ok(Arithmetic::bind(*operator, left, right, context));
+            }
+            Self::Bitwise(operator, operands) => {
+                let mut values = Vec::with_capacity(operands.len());
+                for operand in operands {
+                    let Some(value) = operand.bind(scope, context, location, parameters)? else {
+                        return Ok(None);
+                    };
+                    values.push(value);
+                }
+                if values.iter().any(|value| value.value_width() != 1) {
+                    return Ok(None);
+                }
+                let integer = Unsigned(Bits64);
+                let precision = crate::types::integer_display_precision(integer);
+                let nullable = values.iter().any(|value| value.scalar_type().is_none_or(|ty| ty.nullable));
+                Expression::Bitwise {
+                    operator: *operator,
+                    operands: values.into_boxed_slice(),
+                    ty: ColumnType {
+                        scalar: ScalarType::Integer(integer),
+                        nullable,
+                        precision,
+                        scale: 0,
+                        length: i32::from(precision),
+                        length_in_characters: false,
+                        collation: BINARY_COLLATION,
+                    },
+                }
             }
             Self::Aggregate(aggregate) => return aggregate.bind(scope, context, location, parameters),
             Self::Window(window) => return window.bind(scope, context, location, parameters),
@@ -408,6 +448,7 @@ impl Expression {
                 expression.left.uses_parameter() || expression.right.uses_parameter()
             }
             Self::Case(case) => case.expressions().any(Self::uses_parameter),
+            Self::Bitwise { operands, .. } => operands.iter().any(Self::uses_parameter),
             Self::Cast { value, .. } => value.uses_parameter(),
             Self::Aggregate(aggregate) => aggregate.arguments.iter().any(Expression::uses_parameter),
             Self::Window(window) => window.expressions().any(Expression::uses_parameter),
@@ -423,6 +464,7 @@ impl Expression {
             Self::Subquery { .. } | Self::Quantified { .. } => true,
             Self::Arithmetic(operation) => operation.left.uses_query_scope(scope) || operation.right.uses_query_scope(scope),
             Self::Case(case) => case.expressions().any(|value| value.uses_query_scope(scope)),
+            Self::Bitwise { operands, .. } => operands.iter().any(|value| value.uses_query_scope(scope)),
             Self::Cast { value, .. } => value.uses_query_scope(scope),
             Self::Window(window) => window.expressions().any(|value| value.uses_query_scope(scope)),
             Self::Predicate(test) => test.any_operand(|expr| expr.uses_query_scope(scope)),
@@ -439,6 +481,7 @@ impl Expression {
                 expression.left.has_aggregate(scope) || expression.right.has_aggregate(scope)
             }
             Self::Case(case) => case.expressions().any(|value| value.has_aggregate(scope)),
+            Self::Bitwise { operands, .. } => operands.iter().any(|value| value.has_aggregate(scope)),
             Self::Cast { value, .. } => value.has_aggregate(scope),
             Self::Predicate(predicate) => predicate.any_operand(|value| value.has_aggregate(scope)),
             Self::Row(items) => items.iter().any(|value| value.has_aggregate(scope)),
@@ -451,6 +494,7 @@ impl Expression {
             Self::Window(_) => true,
             Self::Arithmetic(value) => value.left.has_window(scope) || value.right.has_window(scope),
             Self::Case(case) => case.expressions().any(|value| value.has_window(scope)),
+            Self::Bitwise { operands, .. } => operands.iter().any(|value| value.has_window(scope)),
             Self::Cast { value, .. } => value.has_window(scope),
             Self::Predicate(predicate) => predicate.any_operand(|value| value.has_window(scope)),
             Self::Row(items) => items.iter().any(|value| value.has_window(scope)),
@@ -477,7 +521,7 @@ impl Expression {
                 length, precision, ..
             } => (ScalarType::Integer(Unsigned(Bits64)), *length, *precision),
             Self::Arithmetic(expression) => return Some(expression.ty),
-            Self::Cast { ty, .. } => return Some(*ty),
+            Self::Cast { ty, .. } | Self::Bitwise { ty, .. } => return Some(*ty),
             Self::Case(case) => return case.ty,
             Self::Literal(literal) => return Some(literal.ty),
             Self::Aggregate(aggregate) => return aggregate.ty,
@@ -495,6 +539,19 @@ impl Expression {
             length: i32::from(length),
             length_in_characters: false,
             collation: BINARY_COLLATION,
+        })
+    }
+}
+
+impl BitwiseOperator {
+    fn from_binary(operator: BinaryOperator) -> Option<Self> {
+        Some(match operator {
+            BinaryOperator::BitAnd => Self::And,
+            BinaryOperator::BitOr => Self::Or,
+            BinaryOperator::BitXor => Self::Xor,
+            BinaryOperator::ShiftLeft => Self::ShiftLeft,
+            BinaryOperator::ShiftRight => Self::ShiftRight,
+            _ => return None,
         })
     }
 }

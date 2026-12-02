@@ -631,6 +631,11 @@ pub(crate) fn named_window_columns(windows: &[NamedWindow<'_>]) -> Vec<ValueRef>
                 collect(&arithmetic.left, columns);
                 collect(&arithmetic.right, columns);
             }
+            Expression::Bitwise { operands, .. } => {
+                for operand in operands {
+                    collect(operand, columns);
+                }
+            }
             Expression::Case(case) => {
                 for value in case.expressions() {
                     collect(value, columns);

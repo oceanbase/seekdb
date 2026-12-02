@@ -240,6 +240,7 @@ pub enum Expression {
         precision: i16,
     },
     Arithmetic(Box<Arithmetic>),
+    Bitwise { operator: BitwiseOperator, operands: Box<[Expression]>, ty: ColumnType },
     Cast {
         value: Box<Expression>,
         target: CastTarget,
@@ -260,6 +261,16 @@ pub enum Expression {
 pub struct BoundLiteral {
     pub bytes: Vec<u8>,
     pub ty: ColumnType,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum BitwiseOperator {
+    And,
+    Or,
+    Xor,
+    ShiftLeft,
+    ShiftRight,
+    Not,
 }
 
 #[derive(Clone, Copy, PartialEq)]
