@@ -386,6 +386,51 @@ mod ffi {
         expression_end: usize,
     }
 
+    struct ScalarOptionContext {
+        create_table: bool,
+        alter_table: bool,
+        index: bool,
+        user_table: bool,
+        has_session: bool,
+        pctfree_limit: i32,
+        lob_threshold_max: i64,
+    }
+
+    enum ScalarOptionStatus {
+        Unhandled,
+        Apply,
+        UnsignedRequired,
+        InvalidArgument,
+        Unsupported,
+        BlockSize,
+        InvalidConfig,
+        NotAllowed,
+        ParseSql,
+        Unexpected,
+    }
+
+    enum ScalarOptionEffect {
+        None,
+        SemistructEncoding,
+        ProgressiveMerge,
+        MicroIndex,
+        Parallel,
+        BlockSize,
+        TabletSize,
+        PctFree,
+        AutoIncrementCache,
+        LobThreshold,
+        ReadOnly,
+        Organization,
+    }
+
+    struct BoundScalarOption<'a> {
+        status: ScalarOptionStatus,
+        effect: ScalarOptionEffect,
+        value: i64,
+        message: &'a [u8],
+    }
+
     enum ColumnAttributeStorage {
         Text,
         Json,
@@ -2972,6 +3017,7 @@ mod ffi {
         unsafe fn bind_column_name<'a>(
             reference: &'a Node, database: &[u8], table: &[u8],
         ) -> BoundColumnName<'a>;
+        unsafe fn bind_scalar_table_option<'a>(node: &'a Node, facts: ScalarOptionContext) -> BoundScalarOption<'a>;
         fn bind_normal_column_attributes(
             node: &Node, ctx: Pin<&mut NormalColumnAdapter>, facts: ColumnAttributeFacts, allow_default: bool,
         ) -> ColumnAttributeResult;
@@ -7271,6 +7317,58 @@ impl From<ffi::ColumnTypeOptions> for crate::column_definition::ColumnTypeOption
             for_pl: options.for_pl,
         }
     }
+}
+
+fn bind_scalar_table_option(node: &Node, facts: ffi::ScalarOptionContext) -> ffi::BoundScalarOption<'_> {
+    use crate::scalar_table_option::{self, Context, Effect, Error};
+    use ffi::{ScalarOptionEffect as Action, ScalarOptionStatus as Status};
+    let mut result = ffi::BoundScalarOption {
+        status: Status::Unhandled, effect: Action::None, value: 0, message: &[],
+    };
+    let context = Context {
+        create_table: facts.create_table, alter_table: facts.alter_table, index: facts.index,
+        user_table: facts.user_table, has_session: facts.has_session, pctfree_limit: facts.pctfree_limit,
+        lob_threshold_max: facts.lob_threshold_max,
+    };
+    let (effect, value) = match scalar_table_option::bind(node, context) {
+        Ok(Some(bound)) => bound,
+        Ok(None) => return result,
+        Err(error) => {
+            result.status = match error {
+                Error::UnsignedRequired => Status::UnsignedRequired,
+                Error::InvalidArgument(message) => {
+                    result.message = message.as_bytes();
+                    Status::InvalidArgument
+                }
+                Error::Unsupported(message) => {
+                    result.message = message.as_bytes();
+                    Status::Unsupported
+                }
+                Error::BlockSize => Status::BlockSize,
+                Error::InvalidConfig => Status::InvalidConfig,
+                Error::NotAllowed => Status::NotAllowed,
+                Error::ParseSql => Status::ParseSql,
+                Error::Unexpected => Status::Unexpected,
+            };
+            return result;
+        }
+    };
+    result.status = Status::Apply;
+    result.value = value;
+    result.effect = match effect {
+        Effect::SemistructEncoding => Action::SemistructEncoding,
+        Effect::ProgressiveMerge => Action::ProgressiveMerge,
+        Effect::MicroIndex => Action::MicroIndex,
+        Effect::Parallel => Action::Parallel,
+        Effect::BlockSize => Action::BlockSize,
+        Effect::TabletSize => Action::TabletSize,
+        Effect::PctFree => Action::PctFree,
+        Effect::AutoIncrementCache => Action::AutoIncrementCache,
+        Effect::LobThreshold => Action::LobThreshold,
+        Effect::ReadOnly => Action::ReadOnly,
+        Effect::Organization => Action::Organization,
+    };
+    result
 }
 
 struct NormalColumnWire<'a> {

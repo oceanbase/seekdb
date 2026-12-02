@@ -21,6 +21,7 @@ pub mod check_constraint;
 pub mod column_definition;
 mod column_default;
 mod column_attributes;
+mod scalar_table_option;
 mod collection_definition;
 mod enum_set_definition;
 pub mod configuration;

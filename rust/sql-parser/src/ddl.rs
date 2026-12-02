@@ -839,6 +839,25 @@ pub(crate) fn table_option_charset(node: &Node) -> &Node {
     &node.children[0]
 }
 impl Node {
+    pub fn numeric_table_option(&self) -> Option<(u64, bool)> {
+        matches!(
+            self.kind,
+            Kind::ProgressiveMergeNum | Kind::AutoIncrementCacheSize | Kind::MicroIndexClustered
+                | Kind::Parallel | Kind::BlockSize | Kind::TabletSize | Kind::PctFree
+                | Kind::LobInrowThreshold
+        ).then(|| {
+            let value = table_option_value(self);
+            let unsigned = matches!(value.kind(), Kind::Int | Kind::Uint | Kind::SampleInt);
+            (value.value, unsigned)
+        })
+    }
+
+    pub fn semistruct_encoding_name(&self) -> Option<&[u8]> {
+        (self.kind == Kind::SemistructEncodingType).then(|| table_option_text(self))
+    }
+}
+
+impl Node {
     pub fn table_encoding_option(&self) -> Option<DatabaseOption<'_>> {
         match self.kind {
             Kind::TableCharset => Some(DatabaseOption::Charset(table_option_charset(self))),

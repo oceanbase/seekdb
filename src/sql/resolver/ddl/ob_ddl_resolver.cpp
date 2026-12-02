@@ -681,87 +681,121 @@ int ObDDLResolver::resolve_storage_chunk(ObColumnSchemaV2 &column, const peg::No
   return ret;
 }
 
+int ObDDLResolver::apply_scalar_table_option(const command::BoundScalarOption &bound, bool alter_table)
+{
+  using Status = command::ScalarOptionStatus;
+  using Effect = command::ScalarOptionEffect;
+  switch (bound.status) {
+    case Status::Apply: break;
+    case Status::InvalidArgument: {
+      ObCStringHelper helper;
+      LOG_USER_ERROR(OB_INVALID_ARGUMENT, helper.convert(syntax_text(bound.message)));
+      return OB_INVALID_ARGUMENT;
+    }
+    case Status::Unsupported:
+      if (!bound.message.empty()) {
+        ObCStringHelper helper;
+        LOG_USER_ERROR(OB_NOT_SUPPORTED, helper.convert(syntax_text(bound.message)));
+      }
+      return OB_NOT_SUPPORTED;
+    case Status::BlockSize: return OB_ERR_INVALID_BLOCK_SIZE;
+    case Status::InvalidConfig: return OB_INVALID_CONFIG;
+    case Status::NotAllowed: return OB_OP_NOT_ALLOW;
+    case Status::ParseSql: return OB_ERR_PARSE_SQL;
+    default: return OB_ERR_UNEXPECTED;
+  }
+
+  int ret = OB_SUCCESS;
+  int64_t alter_bit = -1;
+  switch (bound.effect) {
+    case Effect::SemistructEncoding:
+      semistruct_encoding_type_.mode_ = bound.value ? ObSemiStructEncodingType::Mode::ENCODING
+                                                   : ObSemiStructEncodingType::Mode::NONE;
+      alter_bit = ObAlterTableArg::SEMISTRUCT_ENCODING_TYPE;
+      break;
+    case Effect::ProgressiveMerge:
+      progressive_merge_num_ = bound.value;
+      alter_bit = ObAlterTableArg::PROGRESSIVE_MERGE_NUM;
+      break;
+    case Effect::MicroIndex:
+      static_cast<ObCreateTableStmt *>(stmt_)->get_create_table_arg().schema_.set_micro_index_clustered(bound.value != 0);
+      break;
+    case Effect::Parallel:
+      table_dop_ = bound.value;
+      alter_bit = ObAlterTableArg::TABLE_DOP;
+      break;
+    case Effect::BlockSize:
+      block_size_ = bound.value;
+      alter_bit = ObAlterTableArg::BLOCK_SIZE;
+      break;
+    case Effect::TabletSize:
+      tablet_size_ = bound.value;
+      alter_bit = ObAlterTableArg::TABLET_SIZE;
+      break;
+    case Effect::PctFree:
+      pctfree_ = static_cast<int32_t>(bound.value);
+      alter_bit = ObAlterTableArg::PCTFREE;
+      break;
+    case Effect::AutoIncrementCache:
+      auto_increment_cache_size_ = bound.value;
+      if (alter_table) {
+        const ObTableSchema *schema = nullptr;
+        OZ(get_table_schema_for_check(schema));
+        if (OB_SUCC(ret)) {
+          if (OB_ISNULL(schema)) {
+            ret = OB_ERR_UNEXPECTED;
+          } else if (auto_increment_cache_size_ != schema->get_auto_increment_cache_size()) {
+            alter_bit = ObAlterTableArg::INCREMENT_CACHE_SIZE;
+          }
+        }
+      }
+      break;
+    case Effect::LobThreshold:
+      lob_inrow_threshold_ = bound.value;
+      is_set_lob_inrow_threshold_ = true;
+      alter_bit = ObAlterTableArg::LOB_INROW_THRESHOLD;
+      break;
+    case Effect::ReadOnly:
+      read_only_ = bound.value != 0;
+      alter_bit = ObAlterTableArg::READ_ONLY;
+      break;
+    case Effect::Organization:
+      break;
+    default:
+      ret = OB_ERR_UNEXPECTED;
+      break;
+  }
+  if (alter_table && alter_bit >= 0) {
+    OZ(alter_table_bitset_.add_member(alter_bit));
+  }
+  return ret;
+}
+
 int ObDDLResolver::resolve_table_option(const peg::Node &option, const bool is_index_option)
 {
   int ret = OB_SUCCESS;
   uint64_t database_id = OB_INVALID_ID;
-  if (option.kind() == peg::NodeKind::ProgressiveMergeNum || option.kind() == peg::NodeKind::AutoIncrementCacheSize) {
-    uint64_t value = 0;
-    if (OB_FAIL(ObResolverUtils::resolve_unsigned_integer(peg::table_option_value(option), "Table option", value))) return ret;
+  const bool create_table = OB_NOT_NULL(stmt_) && stmt_->get_stmt_type() == stmt::T_CREATE_TABLE;
+  const bool alter_table = OB_NOT_NULL(stmt_) && stmt_->get_stmt_type() == stmt::T_ALTER_TABLE;
+  const bool user_table = create_table
+      && static_cast<ObCreateTableStmt *>(stmt_)->get_create_table_arg().schema_.is_user_table();
+  const auto bound = command::bind_scalar_table_option(option, {create_table, alter_table,
+      is_index_option, user_table, OB_NOT_NULL(session_info_), OB_MAX_PCTFREE, OB_MAX_LOB_INROW_THRESHOLD});
+  using Status = command::ScalarOptionStatus;
+  if (bound.status == Status::UnsignedRequired) {
+    _LOG_USER_MSG(USER_ERROR, OB_INVALID_ARGUMENT, "%s requires an unsigned integer", "Table option");
+    return OB_INVALID_ARGUMENT;
   }
   if (OB_ISNULL(stmt_) || OB_ISNULL(allocator_) || OB_ISNULL(schema_checker_)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(schema_checker_->get_database_id(database_name_, database_id))) {
+  } else if (bound.status != Status::Unhandled) {
+    ret = apply_scalar_table_option(bound, alter_table);
   } else {
     switch (option.kind()) {
       case peg::NodeKind::JsonStorage:
         OZ(resolve_json_storage(option));
         break;
-      case peg::NodeKind::SemistructEncodingType: {
-        if (is_index_option) {
-          ret = OB_NOT_SUPPORTED;
-        } else {
-          const auto text = peg::table_option_text(option);
-          const ObString type(syntax_text(text));
-          if (type.empty()) {
-            semistruct_encoding_type_.mode_ = ObSemiStructEncodingType::Mode::NONE;
-          } else if (0 == type.case_compare("encoding")) {
-            semistruct_encoding_type_.mode_ = ObSemiStructEncodingType::Mode::ENCODING;
-          } else {
-            ret = OB_INVALID_ARGUMENT;
-            LOG_USER_ERROR(OB_INVALID_ARGUMENT, "semistruct encoding type, should be none or encoding");
-          }
-          if (OB_SUCC(ret) && stmt::T_ALTER_TABLE == stmt_->get_stmt_type()) {
-            OZ(alter_table_bitset_.add_member(ObAlterTableArg::SEMISTRUCT_ENCODING_TYPE));
-          }
-        }
-        break;
-      }
-      case peg::NodeKind::ProgressiveMergeNum: {
-        if (is_index_option) {
-          ret = OB_NOT_SUPPORTED;
-          LOG_USER_ERROR(OB_NOT_SUPPORTED, "specify progressive merge num in index option");
-        } else {
-          progressive_merge_num_ = peg::table_option_number(option);
-          if (progressive_merge_num_ < 0 || progressive_merge_num_ > MAX_PROGRESSIVE_MERGE_NUM) {
-            ret = OB_INVALID_ARGUMENT;
-            LOG_USER_ERROR(OB_INVALID_ARGUMENT, "progressive_merge_num");
-          } else if (stmt::T_ALTER_TABLE == stmt_->get_stmt_type()) {
-            OZ(alter_table_bitset_.add_member(ObAlterTableArg::PROGRESSIVE_MERGE_NUM));
-          } else if (stmt::T_CREATE_TABLE == stmt_->get_stmt_type()) {
-            const auto &schema = static_cast<ObCreateTableStmt *>(stmt_)->get_create_table_arg().schema_;
-            if (!schema.is_user_table()) {
-              ret = OB_OP_NOT_ALLOW;
-            }
-          } else {
-            ret = OB_ERR_PARSE_SQL;
-          }
-        }
-        break;
-      }
-      case peg::NodeKind::MicroIndexClustered: {
-        if (is_index_option || stmt_->get_stmt_type() != stmt::T_CREATE_TABLE) {
-          ret = OB_NOT_SUPPORTED;
-          LOG_USER_ERROR(OB_NOT_SUPPORTED, "micro_index_clustered outside CREATE TABLE");
-        } else {
-          auto &schema = static_cast<ObCreateTableStmt *>(stmt_)->get_create_table_arg().schema_;
-          schema.set_micro_index_clustered(peg::table_option_number(option) != 0);
-        }
-        break;
-      }
-      case peg::NodeKind::Parallel: {
-        const uint64_t degree = peg::table_option_number(option);
-        if (degree == 0 || degree > INT64_MAX) {
-          ret = OB_INVALID_ARGUMENT;
-          LOG_USER_ERROR(OB_INVALID_ARGUMENT, "positive parallel degree");
-        } else {
-          table_dop_ = static_cast<int64_t>(degree);
-        }
-        if (OB_SUCC(ret) && stmt::T_ALTER_TABLE == stmt_->get_stmt_type()) {
-          OZ(alter_table_bitset_.add_member(ObAlterTableArg::TABLE_DOP));
-        }
-        break;
-      }
       case peg::NodeKind::Engine: {
         const auto &name = peg::table_option_engine_name(option);
         const auto text = name.text();
@@ -773,42 +807,6 @@ int ObDDLResolver::resolve_table_option(const peg::Node &option, const bool is_i
           const ObString spelling = params_.syntax_->source(name);
           LOG_USER_ERROR(OB_ERR_PARSE_SQL, ob_errpkt_strerror(OB_ERR_PARSER_SYNTAX),
                          spelling.length(), spelling.ptr(), 1);
-        }
-        break;
-      }
-      case peg::NodeKind::BlockSize: {
-        const int64_t block_size = peg::table_option_number(option);
-        if (block_size < MIN_BLOCK_SIZE || block_size > MAX_BLOCK_SIZE) {
-          ret = OB_ERR_INVALID_BLOCK_SIZE;
-        } else {
-          block_size_ = block_size;
-        }
-        if (OB_SUCC(ret) && stmt::T_ALTER_TABLE == stmt_->get_stmt_type()) {
-          OZ(alter_table_bitset_.add_member(ObAlterTableArg::BLOCK_SIZE));
-        }
-        break;
-      }
-      case peg::NodeKind::TabletSize: {
-        if (is_index_option) {
-          ret = OB_ERR_UNEXPECTED;
-        } else {
-          tablet_size_ = peg::table_option_number(option);
-          if (tablet_size_ < 0 || tablet_size_ & ((1 << 21) - 1)) {
-            ret = OB_INVALID_CONFIG;
-          }
-          if (OB_SUCC(ret) && stmt::T_ALTER_TABLE == stmt_->get_stmt_type()) {
-            OZ(alter_table_bitset_.add_member(ObAlterTableArg::TABLET_SIZE));
-          }
-        }
-        break;
-      }
-      case peg::NodeKind::PctFree: {
-        pctfree_ = static_cast<int32_t>(peg::table_option_number(option));
-        if (pctfree_ < 0 || pctfree_ >= OB_MAX_PCTFREE) {
-          ret = OB_INVALID_CONFIG;
-        }
-        if (OB_SUCC(ret) && stmt::T_ALTER_TABLE == stmt_->get_stmt_type()) {
-          OZ(alter_table_bitset_.add_member(ObAlterTableArg::PCTFREE));
         }
         break;
       }
@@ -1017,14 +1015,6 @@ int ObDDLResolver::resolve_table_option(const peg::Node &option, const bool is_i
         }
         break;
       }
-      case peg::NodeKind::ReadOnly:
-      case peg::NodeKind::ReadWrite: {
-        read_only_ = option.kind() == peg::NodeKind::ReadOnly;
-        if (stmt::T_ALTER_TABLE == stmt_->get_stmt_type()) {
-          OZ(alter_table_bitset_.add_member(ObAlterTableArg::READ_ONLY));
-        }
-        break;
-      }
       case peg::NodeKind::TableAutoIncrement: {
         if (is_index_option) {
           ret = OB_NOT_SUPPORTED;
@@ -1043,27 +1033,6 @@ int ObDDLResolver::resolve_table_option(const peg::Node &option, const bool is_i
           }
           if (OB_SUCC(ret) && stmt::T_ALTER_TABLE == stmt_->get_stmt_type()) {
             OZ(alter_table_bitset_.add_member(ObAlterTableArg::AUTO_INCREMENT));
-          }
-        }
-        break;
-      }
-      case peg::NodeKind::AutoIncrementCacheSize: {
-        const uint64_t cache_size = peg::table_option_number(option);
-        if (cache_size > 100000000) {
-          ret = OB_INVALID_ARGUMENT;
-          LOG_USER_ERROR(OB_INVALID_ARGUMENT, "table auto_increment_cache_size");
-        } else {
-          auto_increment_cache_size_ = cache_size;
-        }
-        if (OB_SUCC(ret) && stmt_->get_stmt_type() == stmt::T_ALTER_TABLE) {
-          const ObTableSchema *schema = nullptr;
-          OZ(get_table_schema_for_check(schema));
-          if (OB_SUCC(ret)) {
-            if (OB_ISNULL(schema)) {
-              ret = OB_ERR_UNEXPECTED;
-            } else if (auto_increment_cache_size_ != schema->get_auto_increment_cache_size()) {
-              OZ(alter_table_bitset_.add_member(ObAlterTableArg::INCREMENT_CACHE_SIZE));
-            }
           }
         }
         break;
@@ -1099,17 +1068,6 @@ int ObDDLResolver::resolve_table_option(const peg::Node &option, const bool is_i
       case peg::NodeKind::UsingHash: {
         has_index_using_type_ = true;
         index_using_type_ = USING_HASH;
-        break;
-      }
-      case peg::NodeKind::LobInrowThreshold: {
-        ret = resolve_lob_inrow_threshold(option, is_index_option);
-        break;
-      }
-      case peg::NodeKind::Organization: {
-        if (stmt_->get_stmt_type() == stmt::T_ALTER_TABLE) {
-          ret = OB_NOT_SUPPORTED;
-          LOG_USER_ERROR(OB_NOT_SUPPORTED, "organization in the alter table statement");
-        }
         break;
       }
       default: {
@@ -1663,27 +1621,6 @@ int ObDDLResolver::apply_column_srid(ObColumnSchemaV2 &column, uint64_t value)
 
 
 
-
-
-int ObDDLResolver::resolve_lob_inrow_threshold(const peg::Node &option, const bool is_index_option)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(session_info_) || OB_ISNULL(stmt_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (is_index_option) {
-    ret = OB_NOT_SUPPORTED;
-  } else {
-    lob_inrow_threshold_ = peg::table_option_number(option);
-    is_set_lob_inrow_threshold_ = true;
-    if (lob_inrow_threshold_ < OB_MIN_LOB_INROW_THRESHOLD || lob_inrow_threshold_ > OB_MAX_LOB_INROW_THRESHOLD) {
-      ret = OB_INVALID_ARGUMENT;
-      LOG_USER_ERROR(OB_INVALID_ARGUMENT, "lob inrow threshold, should be [0, 786432]");
-    } else if (stmt::T_ALTER_TABLE == stmt_->get_stmt_type()) {
-      OZ(alter_table_bitset_.add_member(ObAlterTableArg::LOB_INROW_THRESHOLD));
-    }
-  }
-  return ret;
-}
 
 
 int ObDDLResolver::cast_default_value(ObSQLSessionInfo *session_info,
