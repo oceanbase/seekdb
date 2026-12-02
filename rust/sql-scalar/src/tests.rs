@@ -143,12 +143,14 @@ fn logical_nodes_preserve_nulls_and_short_circuit() {
             arms: vec![(0, 3), (2, 1)],
             otherwise: Some(3),
             text_type: None,
+            fixed_scales: Vec::new(),
         },
         Node::Case {
             selector: Some(CaseSelector { input: 0, collation: None }),
             arms: vec![(3, 1)],
             otherwise: Some(2),
             text_type: None,
+            fixed_scales: Vec::new(),
         },
     ])
     .unwrap();
@@ -538,6 +540,20 @@ fn floating_values_order_nan_after_numbers_and_treat_signed_zero_as_equal() {
 }
 
 #[test]
+fn fixed_real_assignment_uses_the_target_width_and_rounds_midpoints_to_even() {
+    let target = FloatingType::declare(FloatingWidth::Single, false, 5, Some(2)).unwrap();
+    let program = Program::prepare(vec![
+        Node::Input(0),
+        Node::assignment(0, SqlType::Floating(target), OverflowPolicy::Error),
+        Node::assignment(0, SqlType::Floating(target), OverflowPolicy::Clamp),
+    ]).unwrap();
+    assert_eq!(program.evaluate(1, &[Value::Float64(1.125)]), Ok(Value::Float32(1.12)));
+    assert_eq!(program.evaluate(1, &[Value::Float64(999.990001)]), Ok(Value::Float32(999.99)));
+    assert_eq!(program.evaluate(1, &[Value::Float64(1000.0)]), Err(Error::FloatOutOfRange));
+    assert_eq!(program.evaluate(2, &[Value::Float64(-1000.0)]), Ok(Value::Float32(-999.99)));
+}
+
+#[test]
 fn membership_and_case_convert_only_the_floating_comparison_pairs() {
     let program = Program::prepare(vec![
         Node::Input(0),
@@ -551,12 +567,14 @@ fn membership_and_case_convert_only_the_floating_comparison_pairs() {
             members: vec![1, 2],
             collation: None,
             negated: false,
+            fixed_scales: Vec::new(),
         },
         Node::Case {
             selector: Some(CaseSelector { input: 0, collation: None }),
             arms: vec![(1, 3), (2, 4)],
             otherwise: Some(5),
             text_type: None,
+            fixed_scales: Vec::new(),
         },
     ]).unwrap();
     let mut values = [
@@ -617,7 +635,7 @@ fn procedural_when_evaluates_a_reached_candidate_with_null_selector() {
         signed(1),
         signed(0),
         Node::Binary(BinaryOp::DivSigned(DivisionByZero::Error), 1, 2),
-        Node::CaseWhenEqual { selector: 0, candidate: 3, collation: None },
+        Node::CaseWhenEqual { selector: 0, candidate: 3, operator: BinaryOp::Compare(Comparison::Eq) },
     ]).unwrap();
     assert_eq!(program.evaluate(4, &[]), Err(Error::DivisionByZero));
 }

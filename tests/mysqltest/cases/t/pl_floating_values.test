@@ -37,6 +37,21 @@ BEGIN
   RETURN (i IN (f,j)) + 10*(i BETWEEN j AND f)
     + 100*(CASE i WHEN f THEN 2 WHEN j THEN 1 ELSE 0 END);
 END//
+CREATE FUNCTION fp_quantized(input_value DOUBLE) RETURNS DOUBLE
+BEGIN
+  DECLARE local_value FLOAT(5,2);
+  SET local_value = input_value;
+  RETURN local_value;
+END//
+CREATE FUNCTION fp_scaled_compare(a DOUBLE(10,4), b DOUBLE(10,4), c DOUBLE(10,4)) RETURNS BIGINT
+BEGIN
+  RETURN (a+b=c) + 10*((a+b) IN (c)) + 100*((a+b) BETWEEN c AND c);
+END//
+CREATE FUNCTION fp_late_scale() RETURNS DOUBLE
+BEGIN
+  DECLARE local_value DOUBLE(2,3);
+  RETURN local_value;
+END//
 --error 1063
 CREATE FUNCTION fp_bad_precision() RETURNS DOUBLE
 BEGIN
@@ -55,11 +70,18 @@ SELECT fp_promoted(1E40) AS wide;
 --error 1264
 SELECT fp_single(1E40);
 SELECT fp_mixed(9007199254740992,9007199254740993,1E20) AS mixed;
+SELECT fp_quantized(1.125) AS tie, fp_quantized(999.990001) AS boundary;
+SELECT fp_scaled_compare(0.1,0.2,0.3) AS matches_scale;
+--error 1427
+SELECT fp_late_scale();
 --disable_query_log
 DROP PROCEDURE fp_copy;
 DROP FUNCTION fp_promoted;
 DROP FUNCTION fp_single;
 DROP FUNCTION fp_mixed;
+DROP FUNCTION fp_quantized;
+DROP FUNCTION fp_scaled_compare;
+DROP FUNCTION fp_late_scale;
 DROP TABLE fp_rows;
 SET sql_mode = @saved_floating_values_mode;
 --enable_query_log

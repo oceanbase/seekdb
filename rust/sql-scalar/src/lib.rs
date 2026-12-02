@@ -24,8 +24,9 @@ mod enumset;
 mod temporal;
 pub use sql_decimal::{Decimal, DecimalDisplay, DecimalError};
 pub use sql_types::{
-    BinaryStringType, CharacterType, CollationCoercibility, DecimalType, FloatingType, IntegerType,
-    IntegerWidth, SqlCollation, SqlType, TextCollation, TextType,
+    BinaryStringType, CharacterType, CollationCoercibility, DecimalType, FloatingDeclarationError,
+    FloatingType, FloatingWidth, IntegerType, IntegerWidth, SqlCollation, SqlType, TextCollation,
+    TextType,
 };
 pub use enumset::{EnumSetInner, EnumSetKind, EnumSetType};
 pub use temporal::{CalendarDate, CalendarDateTime, Temporal};
@@ -213,7 +214,11 @@ impl ValueRef<'_> {
         self,
         right: ValueRef<'_>,
         collation: Option<TextCollation>,
+        fixed_scale: Option<u8>,
     ) -> Result<bool, Error> {
+        if let Some(scale) = fixed_scale {
+            return Ok(self.compare_fixed_double(right, scale)?.is_eq());
+        }
         use ValueRef::{Decimal as DecimalValue, Float32, Float64, Signed, Unsigned};
         Ok(match (self, right) {
             (Float32(_) | Float64(_), _) | (_, Float32(_) | Float64(_)) => {
@@ -227,6 +232,30 @@ impl ValueRef<'_> {
             }
             _ => self.compare_with_collation(right, collation)?.is_eq(),
         })
+    }
+
+    fn compare_fixed_double(self, right: ValueRef<'_>, scale: u8) -> Result<Ordering, Error> {
+        const POWERS: [f64; 31] = [
+            1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13,
+            1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22, 1e23, 1e24, 1e25,
+            1e26, 1e27, 1e28, 1e29, 1e30, 1e31,
+        ];
+        let tolerance = 5.0 / POWERS.get(usize::from(scale)).ok_or(Error::TypeMismatch)?;
+        let left = self.to_double()?;
+        let right = right.to_double()?;
+        Ok(if (left - right).abs() < tolerance { Ordering::Equal } else { compare_float(left, right) })
+    }
+
+    fn compare_bound(
+        self,
+        bound: ValueRef<'_>,
+        collation: Option<TextCollation>,
+        fixed_scale: Option<u8>,
+    ) -> Result<Ordering, Error> {
+        match fixed_scale {
+            Some(scale) => self.compare_fixed_double(bound, scale),
+            None => self.compare_with_collation(bound, collation),
+        }
     }
 
     fn integer_bits(self) -> Result<u64, Error> {
@@ -435,6 +464,7 @@ pub enum BinaryOp {
     Bitwise(BitwiseOp),
     Compare(Comparison),
     CompareText(Comparison, TextCollation),
+    CompareFixedDouble(Comparison, u8),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -548,7 +578,7 @@ fn decimal_operand(value: &Value) -> Result<std::borrow::Cow<'_, Decimal>, Error
 impl BinaryOp {
     fn skips_null_right(self) -> bool {
         match self {
-            Self::Compare(op) | Self::CompareText(op, _) => op != Comparison::NullSafeEq,
+            Self::Compare(op) | Self::CompareText(op, _) | Self::CompareFixedDouble(op, _) => op != Comparison::NullSafeEq,
             Self::Bitwise(_) => true,
             _ => false,
         }
@@ -561,6 +591,7 @@ impl BinaryOp {
             return Ok(if matches!(
                 self,
                 Compare(Comparison::NullSafeEq) | CompareText(Comparison::NullSafeEq, _)
+                    | CompareFixedDouble(Comparison::NullSafeEq, _)
             ) {
                 Truth::from(left.is_null() && right.is_null()).into()
             } else {
@@ -574,6 +605,7 @@ impl BinaryOp {
             CompareText(op, collation) => {
                 op.test(left.as_ref().compare_with_collation(right.as_ref(), Some(collation))?)
             }
+            CompareFixedDouble(op, scale) => op.test(left.as_ref().compare_fixed_double(right.as_ref(), scale)?),
             Bitwise(op) => {
                 let left = left.as_ref().integer_bits()?;
                 let right = right.as_ref().integer_bits()?;
@@ -692,6 +724,47 @@ fn compare_float(left: f64, right: f64) -> Ordering {
         .unwrap_or_else(|| left.is_nan().cmp(&right.is_nan()))
 }
 
+fn checked_floating_range(
+    value: f64,
+    min: f64,
+    max: f64,
+    overflow: OverflowPolicy,
+) -> Result<f64, Error> {
+    if value < min || value > max {
+        if overflow == OverflowPolicy::Error {
+            return Err(Error::FloatOutOfRange);
+        }
+        Ok(value.clamp(min, max))
+    } else {
+        Ok(value)
+    }
+}
+
+fn assign_floating(value: Value, target: FloatingType, overflow: OverflowPolicy) -> Result<Value, Error> {
+    if value.is_null() {
+        return Ok(value);
+    }
+    let number = value.as_ref().to_double()?;
+    let single = target.width == FloatingWidth::Single;
+    let at_target_width = |number: f64| if single { f64::from(number as f32) } else { number };
+    let max = if single { f64::from(f32::MAX) } else { f64::MAX };
+    let min = if target.unsigned { 0.0 } else { -max };
+    let mut number = at_target_width(checked_floating_range(number, min, max, overflow)?);
+    if let Some((digits, scale)) = target.fixed_digits() {
+        // Range and rounding use the value after conversion to the target's binary width.
+        let factor = at_target_width(10.0_f64.powf(f64::from(scale)));
+        let units = at_target_width(10.0_f64.powf(f64::from(digits - scale)));
+        let bound = at_target_width(units - at_target_width(1.0 / factor));
+        if number < -bound || number > bound {
+            number = checked_floating_range(number, -bound, bound, overflow)?;
+        } else {
+            let whole = number.floor();
+            number = ((number - whole) * factor).round_ties_even() / factor + whole;
+        }
+    }
+    Ok(if single { Value::Float32(number as f32) } else { Value::Float64(number) })
+}
+
 fn utf8_character_widths(mut bytes: &[u8]) -> impl Iterator<Item = usize> + '_ {
     std::iter::from_fn(move || {
         if bytes.is_empty() {
@@ -797,7 +870,7 @@ pub enum Node {
     CaseWhenEqual {
         selector: NodeId,
         candidate: NodeId,
-        collation: Option<TextCollation>,
+        operator: BinaryOp,
     },
     And(Vec<NodeId>),
     Or(Vec<NodeId>),
@@ -816,12 +889,14 @@ pub enum Node {
         lower: NodeId,
         upper: NodeId,
         collation: Option<TextCollation>,
+        fixed_scales: [Option<u8>; 2],
         negated: bool,
     },
     In {
         input: NodeId,
         members: Vec<NodeId>,
         collation: Option<TextCollation>,
+        fixed_scales: Vec<Option<u8>>,
         negated: bool,
     },
     FirstNonNull {
@@ -832,6 +907,7 @@ pub enum Node {
     CharacterLength(NodeId),
     ToDouble(NodeId),
     ToFloat { input: NodeId, overflow: OverflowPolicy },
+    AssignFloating { input: NodeId, target: FloatingType, overflow: OverflowPolicy },
     NegateDouble(NodeId),
     Sqrt(NodeId),
     Substring {
@@ -898,6 +974,7 @@ pub enum Node {
         arms: Vec<(NodeId, NodeId)>,
         otherwise: Option<NodeId>,
         text_type: Option<TextType>,
+        fixed_scales: Vec<Option<u8>>,
     },
 }
 
@@ -909,8 +986,7 @@ impl Node {
         match target {
             SqlType::Integer(target) => Self::CastInteger { input, target, overflow },
             SqlType::Decimal(target) => Self::AssignDecimal { input, target, overflow },
-            SqlType::Floating(FloatingType::Single) => Self::ToFloat { input, overflow },
-            SqlType::Floating(FloatingType::Double) => Self::ToDouble(input),
+            SqlType::Floating(target) => Self::AssignFloating { input, target, overflow },
             SqlType::Varchar(target) => Self::AssignCharacter {
                 input, target, overflow, assignment: CharacterAssignment::Varying,
             },
@@ -1022,7 +1098,8 @@ impl Program {
                 | Node::AssignBinary { input, .. }
                 | Node::ToBinary(input)
                 | Node::ToUtf8Text { input, .. }
-                | Node::ToFloat { input, .. } => visit(*input)?,
+                | Node::ToFloat { input, .. }
+                | Node::AssignFloating { input, .. } => visit(*input)?,
             }
             costs.push((depth, size));
         }
@@ -1050,10 +1127,7 @@ impl Program {
                 }
                 op.apply(&left, &child(*right)?)
             }
-            Node::CaseWhenEqual { selector, candidate, collation } => {
-                let operator = collation.map_or(BinaryOp::Compare(Comparison::Eq), |collation| {
-                    BinaryOp::CompareText(Comparison::Eq, collation)
-                });
+            Node::CaseWhenEqual { selector, candidate, operator } => {
                 operator.apply(&child(*selector)?, &child(*candidate)?)
             }
             Node::And(children) | Node::Or(children) => {
@@ -1093,7 +1167,7 @@ impl Program {
                 let matches = child(*input)?.truth()? == *expected;
                 Ok(Truth::from(matches ^ *negated).into())
             }
-            Node::Between { input, lower, upper, collation, negated } => {
+            Node::Between { input, lower, upper, collation, fixed_scales, negated } => {
                 let value = child(*input)?;
                 if value.is_null() {
                     return Ok(Value::Null);
@@ -1103,9 +1177,9 @@ impl Program {
                 let upper = child(*upper)?;
                 let value = value.as_ref();
                 let result = if (!lower.is_null()
-                    && value.compare_with_collation(lower.as_ref(), *collation)?.is_lt())
+                    && value.compare_bound(lower.as_ref(), *collation, fixed_scales[0])?.is_lt())
                     || (!upper.is_null()
-                        && value.compare_with_collation(upper.as_ref(), *collation)?.is_gt())
+                        && value.compare_bound(upper.as_ref(), *collation, fixed_scales[1])?.is_gt())
                 {
                     Truth::False
                 } else if lower.is_null() || upper.is_null() {
@@ -1115,17 +1189,19 @@ impl Program {
                 };
                 Ok(if *negated { result.negated() } else { result }.into())
             }
-            Node::In { input, members, collation, negated } => {
+            Node::In { input, members, collation, fixed_scales, negated } => {
                 let value = child(*input)?;
                 if value.is_null() {
                     return Ok(Value::Null);
                 }
                 let mut contains_null = false;
-                for &id in members {
+                for (index, &id) in members.iter().enumerate() {
                     let member = child(id)?;
                     if member.is_null() {
                         contains_null = true;
-                    } else if value.as_ref().equals_in_choice(member.as_ref(), *collation)? {
+                    } else if value.as_ref().equals_in_choice(
+                        member.as_ref(), *collation, fixed_scales.get(index).copied().flatten(),
+                    )? {
                         return Ok(Truth::from(!*negated).into());
                     }
                 }
@@ -1160,18 +1236,12 @@ impl Program {
                 Value::Null => Ok(Value::Null),
                 value => value.as_ref().to_double().map(Value::Float64),
             },
-            Node::ToFloat { input, overflow } => match child(*input)? {
-                Value::Null => Ok(Value::Null),
-                value @ Value::Float32(_) => Ok(value),
-                Value::Float64(value) => {
-                    let bound = f64::from(f32::MAX);
-                    if value.abs() > bound && *overflow == OverflowPolicy::Error {
-                        return Err(Error::FloatOutOfRange);
-                    }
-                    Ok(Value::Float32(value.clamp(-bound, bound) as f32))
-                }
-                _ => Err(Error::TypeMismatch),
-            },
+            Node::ToFloat { input, overflow } => {
+                assign_floating(child(*input)?, FloatingType::SINGLE, *overflow)
+            }
+            Node::AssignFloating { input, target, overflow } => {
+                assign_floating(child(*input)?, *target, *overflow)
+            }
             Node::NegateDouble(input) => match child(*input)? {
                 Value::Null => Ok(Value::Null),
                 Value::Float64(value) => Ok(Value::Float64(-value)),
@@ -1329,7 +1399,7 @@ impl Program {
             Node::CastEnumSet { input, target, overflow } => target.cast(child(*input)?.as_ref(), *overflow),
             Node::EnumSetToText { input, source, text_type } => source.to_text(child(*input)?.as_ref(), *text_type),
             Node::EnumSetToInner { input, source } => source.to_inner(child(*input)?.as_ref()),
-            Node::Case { selector, arms, otherwise, text_type } => {
+            Node::Case { selector, arms, otherwise, text_type, fixed_scales } => {
                 let selector = selector.map(|selector| {
                     child(selector.input).map(|value| (value, selector.collation))
                 }).transpose()?;
@@ -1339,13 +1409,13 @@ impl Program {
                 } else {
                     arms.as_slice()
                 };
-                for &(condition, value) in candidates {
+                for (index, &(condition, value)) in candidates.iter().enumerate() {
                     let condition = child(condition)?;
                     let matches = match &selector {
                         None => condition.truth()? == Truth::True,
                         Some(_) if condition.is_null() => false,
                         Some((selector, collation)) => selector.as_ref()
-                            .equals_in_choice(condition.as_ref(), *collation)?,
+                            .equals_in_choice(condition.as_ref(), *collation, fixed_scales.get(index).copied().flatten())?,
                     };
                     if matches {
                         selected = Some(value);

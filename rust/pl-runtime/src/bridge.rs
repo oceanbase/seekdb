@@ -18,7 +18,8 @@ use crate::{
 use sql_scalar::{
     BinaryOp, BitwiseOp, CalendarDate, CalendarDateTime, CaseSelector, CollationCoercibility,
     Comparison, DecimalDisplay, DecimalOp, DecimalType, DivisionByZero, EnumSetInner, EnumSetKind, EnumSetType,
-    FloatingOperation, FloatingType, IntegerOperation, IntegerType, IntegerWidth, Node, OverflowPolicy, SqlCollation, Temporal,
+    FloatingDeclarationError, FloatingOperation, FloatingType, FloatingWidth, IntegerOperation,
+    IntegerType, IntegerWidth, Node, OverflowPolicy, SqlCollation, Temporal,
     SqlType, TextCollation, TextType, Truth, Value, BinaryStringType, CharacterType,
 };
 use std::sync::Arc;
@@ -54,8 +55,9 @@ mod ffi {
         PrecisionTooLarge,
         ScaleTooLarge,
         ScaleExceedsPrecision,
-        IntegerWidthTooLarge,
+        DisplayWidthTooLarge,
         InvalidFloatingPrecision,
+        FloatingScaleTooLarge,
         StringWidthTooLarge,
         InvalidIntegerParameter,
         DuplicateVariable,
@@ -88,6 +90,8 @@ mod ffi {
         Binary,
         Float,
         Double,
+        UnsignedFloat,
+        UnsignedDouble,
     }
 
     struct RoutineType {
@@ -759,6 +763,7 @@ fn expression(spec: &ffi::ExpressionSpec, slots: usize) -> Option<Node> {
                 lower,
                 upper,
                 collation: native_collation(spec.text_kind),
+                fixed_scales: [None; 2],
                 negated: spec.op == Op::NotBetween,
             })
         }
@@ -768,6 +773,7 @@ fn expression(spec: &ffi::ExpressionSpec, slots: usize) -> Option<Node> {
                 input: *input,
                 members: members.to_vec(),
                 collation: native_collation(spec.text_kind),
+                fixed_scales: Vec::new(),
                 negated: spec.op == Op::NotIn,
             })
         }
@@ -818,6 +824,7 @@ fn expression(spec: &ffi::ExpressionSpec, slots: usize) -> Option<Node> {
                 arms,
                 otherwise: remainder.first().copied(),
                 text_type: text_type(),
+                fixed_scales: Vec::new(),
             })
         }
         Op::Concat if !operands.is_empty() => Some(Node::Concat {
@@ -960,8 +967,16 @@ fn decode_routine_type(spec: &ffi::RoutineType) -> Option<SqlType> {
         Kind::Signed => SqlType::Integer(IntegerType::Signed(IntegerWidth::from_bits(spec.width)?)),
         Kind::Unsigned => SqlType::Integer(IntegerType::Unsigned(IntegerWidth::from_bits(spec.width)?)),
         Kind::Decimal => SqlType::Decimal(DecimalType::new(spec.precision, spec.scale).ok()?),
-        Kind::Float => SqlType::Floating(FloatingType::Single),
-        Kind::Double => SqlType::Floating(FloatingType::Double),
+        Kind::Float | Kind::Double | Kind::UnsignedFloat | Kind::UnsignedDouble => {
+            let width = if matches!(spec.kind, Kind::Float | Kind::UnsignedFloat) {
+                FloatingWidth::Single
+            } else {
+                FloatingWidth::Double
+            };
+            let unsigned = matches!(spec.kind, Kind::UnsignedFloat | Kind::UnsignedDouble);
+            let scale = (spec.scale != u8::MAX).then_some(u64::from(spec.scale));
+            SqlType::Floating(FloatingType::declare(width, unsigned, u64::from(spec.precision), scale).ok()?)
+        }
         Kind::Varchar | Kind::Char => {
             let ty = CharacterType {
                 max_chars: spec.max_length,
@@ -1003,8 +1018,15 @@ fn encode_routine_type(ty: SqlType) -> ffi::RoutineType {
             spec.precision = ty.precision();
             spec.scale = ty.scale();
         }
-        SqlType::Floating(FloatingType::Single) => spec.kind = Kind::Float,
-        SqlType::Floating(FloatingType::Double) => spec.kind = Kind::Double,
+        SqlType::Floating(ty) => {
+            spec.kind = match (ty.width, ty.unsigned) {
+                (FloatingWidth::Single, false) => Kind::Float,
+                (FloatingWidth::Double, false) => Kind::Double,
+                (FloatingWidth::Single, true) => Kind::UnsignedFloat,
+                (FloatingWidth::Double, true) => Kind::UnsignedDouble,
+            };
+            (spec.precision, spec.scale) = ty.fixed_digits().unwrap_or((0, u8::MAX));
+        }
         SqlType::Varchar(text) | SqlType::Char(text) => {
             spec.kind = if matches!(ty, SqlType::Char(_)) { Kind::Char } else { Kind::Varchar };
             let ty = text;
@@ -1113,11 +1135,22 @@ fn compile_body(
         Err(CompileError::IntegerWidthTooLarge(name)) => {
             result.name = name;
             result.precision = sql_parser::INTEGER_DISPLAY_WIDTH_LIMIT as u64;
-            BodyStatus::IntegerWidthTooLarge
+            BodyStatus::DisplayWidthTooLarge
         }
-        Err(CompileError::InvalidFloatingPrecision(name)) => {
+        Err(CompileError::FloatingDeclaration { name, scale, error }) => {
             result.name = name;
-            BodyStatus::InvalidFloatingPrecision
+            match error {
+                FloatingDeclarationError::BinaryPrecision => BodyStatus::InvalidFloatingPrecision,
+                FloatingDeclarationError::DisplayWidth => {
+                    result.precision = u64::from(u8::MAX);
+                    BodyStatus::DisplayWidthTooLarge
+                }
+                FloatingDeclarationError::ScaleTooLarge => {
+                    result.scale = scale.unwrap_or(0);
+                    BodyStatus::FloatingScaleTooLarge
+                }
+                FloatingDeclarationError::ScaleExceedsPrecision => BodyStatus::ScaleExceedsPrecision,
+            }
         }
         Err(CompileError::StringWidthTooLarge { name, limit }) => {
             result.name = name;
