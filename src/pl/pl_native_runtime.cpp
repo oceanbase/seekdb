@@ -985,6 +985,9 @@ runtime::RoutineType to_routine_type(const ObDataType &type)
   if (!type.is_zero_fill()) {
     const auto obj_type = type.get_obj_type();
     const auto scale = type.get_scale();
+    if (obj_type == ObBitType && type.get_precision() > 0 && type.get_precision() <= UINT8_MAX) {
+      return {RoutineTypeKind::Bit, static_cast<uint8_t>(type.get_precision()), 0, 0, 0, ScalarKind::Null};
+    }
     if (ob_is_real_type(obj_type)) {
       const auto kind = obj_type == ObFloatType ? RoutineTypeKind::Float
           : obj_type == ObUFloatType ? RoutineTypeKind::UnsignedFloat
@@ -1018,7 +1021,12 @@ ObDataType from_routine_type(const runtime::RoutineType &spec)
 {
   ObDataType type;
   ObObjMeta meta;
-  if (spec.kind == RoutineTypeKind::Decimal) {
+  if (spec.kind == RoutineTypeKind::Bit) {
+    meta.set_type(ObBitType);
+    meta.set_scale(spec.width);
+    type.set_accuracy(ObAccuracy::DDL_DEFAULT_ACCURACY[ObBitType]);
+    type.set_precision(spec.width);
+  } else if (spec.kind == RoutineTypeKind::Decimal) {
     meta.set_number();
     type.set_precision(spec.precision);
     type.set_scale(spec.scale);

@@ -98,6 +98,52 @@ fn compiles_real_assignments_into_integer_and_decimal_slots() {
 }
 
 #[test]
+fn compiles_bit_declarations_and_preserves_the_value_domain() {
+    use crate::compiler::{Parameter, compile_routine};
+    use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
+    use sql_scalar::{BitType, IntegerType, IntegerWidth, SqlType};
+
+    let flags = SqlType::Bit(BitType::declare(9).unwrap());
+    let signed = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    let parameters = [
+        Parameter { name: b"input_bits", ty: flags, output: false },
+        Parameter { name: b"copied", ty: flags, output: true },
+        Parameter { name: b"matched", ty: signed, output: true },
+    ];
+    let source = b"PROCEDURE p(IN input_bits BIT(9), OUT copied BIT(9), OUT matched BIGINT)
+      BEGIN
+        DECLARE same_bits BIT(9) DEFAULT input_bits;
+        DECLARE sample_bits BIT(9) DEFAULT B'100000001';
+        SET copied = same_bits;
+        SET matched = same_bits = sample_bits;
+      END";
+    let parsed = parse(
+        source, SqlMode::default(), ParseMode::Routine, StackBounds { low: 0, high: usize::MAX },
+    ).unwrap_or_else(|_| panic!("stored procedure should parse"));
+    let body = compile_routine(parsed.root(), source, &parameters, None, COMPILE_OPTIONS)
+        .unwrap()
+        .unwrap();
+    let program = Arc::new(body.program);
+    for (source, expected) in [
+        (Value::Bit(257), Value::Signed(1)),
+        (Value::Bit(1), Value::Signed(0)),
+        (Value::Null, Value::Null),
+    ] {
+        let mut runtime = Runtime::default();
+        let frame = runtime.enter(Arc::clone(&program), vec![source.clone(), Value::Null, Value::Null]).unwrap();
+        assert_eq!(
+            runtime.step(frame, 100),
+            Ok(Event::Complete(Ok(Completion {
+                returned: Return::FellThrough,
+                outputs: vec![source, expected],
+                restore_diagnostics: false,
+                consume_warning: false,
+            }))),
+        );
+    }
+}
+
+#[test]
 fn compiles_and_runs_a_decimal_procedure_from_stored_source() {
     use crate::compiler::{compile_routine, Parameter};
     use sql_decimal::{Decimal, DecimalType};

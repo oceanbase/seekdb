@@ -16,7 +16,7 @@ use crate::{
     Completion, Event, Fault, FrameId, Instruction, Program, RequestId, Return, Runtime, SqlReply,
 };
 use sql_scalar::{
-    BinaryOp, BitwiseOp, CalendarDate, CalendarDateTime, CaseSelector, CollationCoercibility,
+    BinaryOp, BitType, BitwiseOp, CalendarDate, CalendarDateTime, CaseSelector, CollationCoercibility,
     Comparison, DecimalDisplay, DecimalOp, DecimalType, DivisionByZero, EnumSetInner, EnumSetKind, EnumSetType,
     FloatingDeclarationError, FloatingOperation, FloatingType, FloatingWidth, IntegerOperation,
     IntegerType, IntegerWidth, Node, OverflowPolicy, SqlCollation, Temporal,
@@ -93,6 +93,7 @@ mod ffi {
         Double,
         UnsignedFloat,
         UnsignedDouble,
+        Bit,
     }
 
     struct RoutineType {
@@ -968,6 +969,7 @@ fn decode_routine_type(spec: &ffi::RoutineType) -> Option<SqlType> {
     Some(match spec.kind {
         Kind::Signed => SqlType::Integer(IntegerType::Signed(IntegerWidth::from_bits(spec.width)?)),
         Kind::Unsigned => SqlType::Integer(IntegerType::Unsigned(IntegerWidth::from_bits(spec.width)?)),
+        Kind::Bit => SqlType::Bit(BitType::declare(u64::from(spec.width))?),
         Kind::Decimal => SqlType::Decimal(DecimalType::new(spec.precision, spec.scale).ok()?),
         Kind::Float | Kind::Double | Kind::UnsignedFloat | Kind::UnsignedDouble => {
             let width = if matches!(spec.kind, Kind::Float | Kind::UnsignedFloat) {
@@ -1014,6 +1016,10 @@ fn encode_routine_type(ty: SqlType) -> ffi::RoutineType {
             };
             spec.kind = kind;
             spec.width = width as u8;
+        }
+        SqlType::Bit(ty) => {
+            spec.kind = Kind::Bit;
+            spec.width = ty.width();
         }
         SqlType::Decimal(ty) => {
             spec.kind = Kind::Decimal;
@@ -1134,9 +1140,9 @@ fn compile_body(
                 DeclarationError::ScaleExceedsPrecision => BodyStatus::ScaleExceedsPrecision,
             }
         }
-        Err(CompileError::IntegerWidthTooLarge(name)) => {
+        Err(CompileError::DisplayWidthTooLarge { name, limit }) => {
             result.name = name;
-            result.precision = sql_parser::INTEGER_DISPLAY_WIDTH_LIMIT as u64;
+            result.precision = limit;
             BodyStatus::DisplayWidthTooLarge
         }
         Err(CompileError::FloatingDeclaration { name, scale, error }) => {

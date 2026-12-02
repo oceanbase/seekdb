@@ -1,4 +1,6 @@
 --disable_query_log
+SET @saved_bit_sql_mode = @@sql_mode;
+SET sql_mode = 'STRICT_TRANS_TABLES';
 CREATE TABLE bit_rows (id BIGINT PRIMARY KEY, bit_value BIT(9));
 DELIMITER //;
 CREATE PROCEDURE bit_copy(IN id_in BIGINT, IN bits_in BIT(9), IN other_bits BIT(9), OUT bits_out BIT(9), OUT comparison BIGINT)
@@ -15,7 +17,26 @@ BEGIN
   INSERT INTO bit_rows VALUES (id_in, destination);
   SELECT bit_value INTO bits_out FROM bit_rows WHERE id = id_in;
 END//
+CREATE FUNCTION bit_full_pattern(input_value BIGINT) RETURNS BIT(64) RETURN input_value//
+CREATE FUNCTION bit_unpack(input_value BIT(64)) RETURNS BIGINT RETURN input_value//
+CREATE FUNCTION bit_default_width() RETURNS BIT(0)
+BEGIN
+  DECLARE local_bit BIT(0) DEFAULT 1;
+  RETURN local_bit;
+END//
+CREATE FUNCTION bit_decimal_narrow(input_value DECIMAL(12,4)) RETURNS BIT(9) RETURN input_value//
+CREATE FUNCTION bit_from_bytes(input_value VARBINARY(8)) RETURNS BIT(9) RETURN input_value//
+--error 1439
+CREATE PROCEDURE bad_bit_width()
+BEGIN
+  DECLARE too_wide BIT(65);
+END//
 DELIMITER ;//
+SET sql_mode = '';
+DELIMITER //;
+CREATE FUNCTION bit_loose(input_value BIGINT) RETURNS BIT(9) RETURN input_value//
+DELIMITER ;//
+SET sql_mode = 'STRICT_TRANS_TABLES';
 --enable_query_log
 CALL bit_copy(1, B'100000001', B'100000001', @bits_out, @comparison);
 SELECT HEX(@bits_out), @comparison;
@@ -24,7 +45,21 @@ SELECT HEX(@bits_out), @comparison;
 CALL bit_copy(3, NULL, B'100000001', @bits_out, @comparison);
 SELECT HEX(@bits_out), @comparison;
 SELECT id, HEX(bit_value) FROM bit_rows ORDER BY id;
+SELECT HEX(bit_full_pattern(-1)), bit_unpack(18446744073709551615), HEX(bit_default_width());
+SELECT HEX(bit_decimal_narrow(2.5)), HEX(bit_from_bytes(X'0101'));
+--error 1264
+SELECT HEX(bit_decimal_narrow(-0.4));
+--error 1406
+SELECT HEX(bit_from_bytes(X'0200'));
+SELECT HEX(bit_loose(-1)), HEX(bit_loose(512));
 --disable_query_log
 DROP PROCEDURE bit_copy;
+DROP FUNCTION bit_full_pattern;
+DROP FUNCTION bit_unpack;
+DROP FUNCTION bit_default_width;
+DROP FUNCTION bit_decimal_narrow;
+DROP FUNCTION bit_from_bytes;
+DROP FUNCTION bit_loose;
 DROP TABLE bit_rows;
+SET sql_mode = @saved_bit_sql_mode;
 --enable_query_log

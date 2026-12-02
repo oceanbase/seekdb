@@ -24,7 +24,7 @@ mod enumset;
 mod temporal;
 pub use sql_decimal::{Decimal, DecimalDisplay, DecimalError};
 pub use sql_types::{
-    BinaryStringType, CharacterType, CollationCoercibility, DecimalType, FloatingDeclarationError,
+    BinaryStringType, BitType, CharacterType, CollationCoercibility, DecimalType, FloatingDeclarationError,
     FloatingType, FloatingWidth, IntegerType, IntegerWidth, SqlCollation, SqlType, TextCollation,
     TextType,
 };
@@ -202,7 +202,7 @@ impl ValueRef<'_> {
     fn to_double(self) -> Result<f64, Error> {
         match self {
             Self::Signed(value) => Ok(value as f64),
-            Self::Unsigned(value) => Ok(value as f64),
+            Self::Unsigned(value) | Self::Bit(value) => Ok(value as f64),
             Self::Float32(value) => Ok(f64::from(value)),
             Self::Float64(value) => Ok(value),
             Self::Decimal(value) => value.to_sql_text().parse().map_err(|_| Error::FloatOutOfRange),
@@ -356,6 +356,13 @@ fn cast_integer(target: IntegerType, value: &Value, overflow: OverflowPolicy) ->
         Value::Null => Ok(Value::Null),
         Value::Signed(value) => exact_to_integer(target, i128::from(*value), overflow),
         Value::Unsigned(value) => exact_to_integer(target, i128::from(*value), overflow),
+        Value::Bit(value) => {
+            let value = match target {
+                IntegerType::Signed(_) => i128::from(*value as i64),
+                IntegerType::Unsigned(_) => i128::from(*value),
+            };
+            exact_to_integer(target, value, overflow)
+        }
         Value::Decimal(value) => {
             let rounded = if matches!(target, IntegerType::Unsigned(_)) && value.is_negative() {
                 // A negative DECIMAL is outside the unsigned domain even when it rounds to zero.
@@ -369,6 +376,25 @@ fn cast_integer(target: IntegerType, value: &Value, overflow: OverflowPolicy) ->
         Value::Float64(value) => floating_to_integer(target, *value, overflow),
         _ => Err(Error::TypeMismatch),
     }
+}
+
+fn cast_bit(target: BitType, value: &Value, overflow: OverflowPolicy) -> Result<Value, Error> {
+    let bits = match value {
+        Value::Null => return Ok(Value::Null),
+        Value::Binary(bytes) if bytes.len() <= 8 => {
+            bytes.iter().fold(0, |bits, &byte| (bits << 8) | u64::from(byte))
+        }
+        Value::Decimal(_) => {
+            cast_integer(IntegerType::Unsigned(IntegerWidth::Bits64), value, overflow)?
+                .as_ref().integer_bits()?
+        }
+        _ => value.as_ref().integer_bits()?,
+    };
+    let max = target.max_value();
+    if bits > max && overflow == OverflowPolicy::Error {
+        return Err(Error::ValueTooLong);
+    }
+    Ok(Value::Bit(bits.min(max)))
 }
 
 fn exact_to_integer(
@@ -622,7 +648,7 @@ fn decimal_operand(value: &Value) -> Result<std::borrow::Cow<'_, Decimal>, Error
     match value {
         Value::Decimal(value) => Ok(Cow::Borrowed(value)),
         Value::Signed(value) => Ok(Cow::Owned(Decimal::from_integer(i128::from(*value)))),
-        Value::Unsigned(value) => Ok(Cow::Owned(Decimal::from_integer(i128::from(*value)))),
+        Value::Unsigned(value) | Value::Bit(value) => Ok(Cow::Owned(Decimal::from_integer(i128::from(*value)))),
         _ => Err(Error::TypeMismatch),
     }
 }
@@ -994,6 +1020,11 @@ pub enum Node {
         target: IntegerType,
         overflow: OverflowPolicy,
     },
+    CastBit {
+        input: NodeId,
+        target: BitType,
+        overflow: OverflowPolicy,
+    },
     TryInteger(NodeId),
     ReinterpretInteger {
         input: NodeId,
@@ -1037,6 +1068,7 @@ impl Node {
     pub fn assignment(input: NodeId, target: SqlType, overflow: OverflowPolicy) -> Self {
         match target {
             SqlType::Integer(target) => Self::CastInteger { input, target, overflow },
+            SqlType::Bit(target) => Self::CastBit { input, target, overflow },
             SqlType::Decimal(target) => Self::AssignDecimal { input, target, overflow },
             SqlType::Floating(target) => Self::AssignFloating { input, target, overflow },
             SqlType::Varchar(target) => Self::AssignCharacter {
@@ -1141,6 +1173,7 @@ impl Program {
                     }
                 }
                 Node::CastInteger { input, .. }
+                | Node::CastBit { input, .. }
                 | Node::ReinterpretInteger { input, .. }
                 | Node::AssignDecimal { input, .. }
                 | Node::CastEnumSet { input, .. }
@@ -1397,6 +1430,7 @@ impl Program {
                 target,
                 overflow,
             } => cast_integer(*target, &child(*input)?, *overflow),
+            Node::CastBit { input, target, overflow } => cast_bit(*target, &child(*input)?, *overflow),
             Node::TryInteger(input) => match child(*input) {
                 Err(Error::Overflow { .. } | Error::SignedOutOfRange { .. }) => Ok(Value::Null),
                 result => result,
