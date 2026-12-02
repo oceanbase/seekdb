@@ -55,8 +55,6 @@ public:
     return align > 0 && (align & (align - 1)) == 0;
   }
 
-  // Return nullptr on failure or unsupported alignment. Release successful
-  // allocations with free_align() on the same allocator.
   virtual void *alloc_align(const int64_t size, const int64_t align)
   {
     UNUSED(size);
