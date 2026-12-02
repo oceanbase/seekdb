@@ -108,6 +108,19 @@ impl DecimalType {
         Self::new(self.precision + rhs.precision, self.scale + rhs.scale)
     }
 
+    /// Calculation type for SQL division before rounding to the destination.
+    /// Division retains whole groups of nine fractional digits.
+    pub fn bounded_division_type(self, rhs: Self, increment: u8) -> Result<Self, DecimalError> {
+        if increment > MAX_SCALE {
+            return Err(DecimalError::InvalidType);
+        }
+        let round_up = |scale: u8| scale.div_ceil(9) * 9;
+        let scale = (round_up(self.scale) + round_up(rhs.scale))
+            .max(round_up(self.scale + rhs.scale + increment));
+        let integral = self.precision - self.scale + rhs.scale;
+        Self::new((integral + scale).max(1), scale)
+    }
+
     pub fn precision(self) -> u8 {
         self.precision
     }
@@ -288,19 +301,32 @@ impl Decimal {
     }
 
     pub fn div(&self, rhs: &Self, ty: DecimalType) -> Result<Self, DecimalError> {
+        self.divide_with(rhs, ty, round_quotient)
+    }
+
+    pub fn div_truncate(&self, rhs: &Self, ty: DecimalType) -> Result<Self, DecimalError> {
+        self.divide_with(rhs, ty, |numerator, denominator| numerator / denominator)
+    }
+
+    fn divide_with(
+        &self,
+        rhs: &Self,
+        ty: DecimalType,
+        quotient: impl FnOnce(BigInt, &BigInt) -> BigInt,
+    ) -> Result<Self, DecimalError> {
         if rhs.is_zero() {
             return Err(DecimalError::DivisionByZero);
         }
         let numerator_scale = ty.scale + rhs.scale;
-        let quotient = if numerator_scale >= self.scale {
-            round_quotient(self.coefficient_at(numerator_scale), &rhs.coefficient)
+        let coefficient = if numerator_scale >= self.scale {
+            quotient(self.coefficient_at(numerator_scale), &rhs.coefficient)
         } else {
-            round_quotient(
+            quotient(
                 self.coefficient.clone(),
                 &rhs.coefficient_at(self.scale - ty.scale),
             )
         };
-        Self::from_coefficient(quotient, ty)
+        Self::from_coefficient(coefficient, ty)
     }
 
     fn coefficient_at(&self, scale: u8) -> BigInt {

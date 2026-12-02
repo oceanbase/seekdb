@@ -433,6 +433,7 @@ pub enum DecimalOp {
     Sub,
     Mul,
     Div(DivisionByZero),
+    DivTruncate(DivisionByZero),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -559,10 +560,11 @@ impl BinaryOp {
                     DecimalOp::Add => left.add(&right, ty),
                     DecimalOp::Sub => left.sub(&right, ty),
                     DecimalOp::Mul => left.mul(&right, ty),
-                    DecimalOp::Div(DivisionByZero::Null) if right.is_zero() => {
-                        return Ok(Value::Null);
+                    DecimalOp::Div(zero) | DecimalOp::DivTruncate(zero) if right.is_zero() => {
+                        return zero.result();
                     }
                     DecimalOp::Div(_) => left.div(&right, ty),
+                    DecimalOp::DivTruncate(_) => left.div_truncate(&right, ty),
                 };
                 return match result {
                     Ok(value) => Ok(Value::Decimal(Arc::new(value))),

@@ -309,6 +309,25 @@ fn decimal_arithmetic_preserves_the_carry_and_full_width_integer_operand() {
 }
 
 #[test]
+fn sql_division_truncates_at_the_calculation_scale_before_assignment() {
+    let left = DecimalType::new(8, 2).unwrap();
+    let ty = left.bounded_division_type(left, 4).unwrap();
+    assert_eq!(ty.scale(), 18);
+    let destination = DecimalType::new(12, 4).unwrap();
+    let program = Program::prepare(vec![
+        Node::Input(0),
+        Node::Input(1),
+        Node::Binary(BinaryOp::Decimal(DecimalOp::DivTruncate(DivisionByZero::Null), ty), 0, 1),
+        Node::assignment(2, SqlType::Decimal(destination), OverflowPolicy::Error),
+    ]).unwrap();
+    let value = |text: &[u8]| Value::Decimal(Arc::new(Decimal::from_sql_text(text).unwrap()));
+    let input = [value(b"-1.00"), value(b"6.00")];
+    assert_eq!(program.evaluate(2, &input), Ok(value(b"-0.166666666666666666")));
+    assert_eq!(program.evaluate(3, &input), Ok(value(b"-0.1667")));
+    assert_eq!(program.evaluate(2, &[value(b"1.00"), Value::Signed(0)]), Ok(Value::Null));
+}
+
+#[test]
 fn decimal_arithmetic_keeps_precision_and_uses_the_resolved_scale() {
     let wide = DecimalType::new(65, 2).unwrap();
     let unit = DecimalType::new(65, 0).unwrap();
