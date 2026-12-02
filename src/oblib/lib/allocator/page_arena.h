@@ -77,7 +77,7 @@ struct DefaultPageAllocator: public ObIAllocator
   {
     return lib::ObMallocAllocator::get_instance()->alloc_aligned_16(size);
   }
-  int64_t page_alignment() const { return lib::ObMallocAllocator::ALIGNED_ALLOC_ALIGNMENT; }
+  int64_t page_alignment() const { return 16; }
   void free(void *p) { ob_free(p); }
   void freed(const int64_t sz) {UNUSED(sz); /* mostly for effcient bulk stat reporting */ }
   void set_label(const lib::ObLabel &label) {attr_.label_ = label;};
@@ -135,7 +135,7 @@ struct ModulePageAllocator: public ObIAllocator
   }
   int64_t page_alignment() const
   {
-    return nullptr == allocator_ ? lib::ObMallocAllocator::ALIGNED_ALLOC_ALIGNMENT : 1;
+    return nullptr == allocator_ ? 16 : 1;
   }
   void free(void *p)
   {

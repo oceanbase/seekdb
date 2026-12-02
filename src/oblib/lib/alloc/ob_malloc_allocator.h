@@ -32,8 +32,6 @@ class ObMallocAllocator
     : public common::ObIAllocator
 {
 public:
-  static constexpr int64_t ALIGNED_ALLOC_ALIGNMENT = 16;
-
   ObMallocAllocator();
   virtual ~ObMallocAllocator();
 

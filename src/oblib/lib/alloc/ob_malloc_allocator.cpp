@@ -51,13 +51,13 @@ void *ObMallocAllocator::alloc_aligned_16(const int64_t size)
     return nullptr;
   }
 #if defined(OB_HAVE_BUNDLED_JEMALLOC) && !defined(OB_USE_ASAN)
-  return jemalloc_memalign(ALIGNED_ALLOC_ALIGNMENT, static_cast<size_t>(size));
+  return jemalloc_memalign(16, static_cast<size_t>(size));
 #elif defined(_WIN64)
   // The Windows x64 CRT already provides 16-byte alignment.
   return alloc(size);
 #else
   void *ptr = nullptr;
-  return 0 == ::posix_memalign(&ptr, ALIGNED_ALLOC_ALIGNMENT, static_cast<size_t>(size)) ? ptr : nullptr;
+  return 0 == ::posix_memalign(&ptr, 16, static_cast<size_t>(size)) ? ptr : nullptr;
 #endif
 }
 
