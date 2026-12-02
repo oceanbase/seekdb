@@ -497,7 +497,7 @@ pub fn setting_assignments(statement: &Node) -> &[Node] {
     &statement.children
 }
 
-pub(crate) fn setting_scope(assignment: &Node) -> VariableScope {
+pub fn setting_scope(assignment: &Node) -> VariableScope {
     match assignment.value {
         1 => VariableScope::Global,
         2 => VariableScope::Session,

@@ -765,7 +765,7 @@ impl Node {
         })
     }
 }
-pub(crate) fn variable_name(expression: &Node) -> &str {
+pub fn variable_name(expression: &Node) -> &str {
     if matches!(
         expression.kind,
         Kind::GetUserVariable | Kind::UserAssignment

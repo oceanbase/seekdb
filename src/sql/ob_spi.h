@@ -462,6 +462,11 @@ public:
                               const ObSqlExpression* expr,
                               const ObObjParam *value,
                               bool is_default = false);
+  static int spi_set_named_variable(pl::ObPLExecCtx *ctx,
+                                    sql::ObSetVar::SetScopeType scope,
+                                    const ObString &name,
+                                    const ObObjParam &value,
+                                    bool is_default);
   static int spi_query(pl::ObPLExecCtx *ctx,
                        const ObString &sql,
                        int64_t type,

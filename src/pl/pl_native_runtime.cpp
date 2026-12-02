@@ -635,11 +635,20 @@ int assign_session_variable(ObPLExecCtx &ctx, const NativeRoutine &routine, cons
   ObObjParam value;
   if (request.sql_value_.has_value()) {
     OZ (evaluate_sql_scalar(ctx, routine, *request.sql_value_, bindings, value));
+  } else if (request.is_default_ && bindings.empty()) {
+    value.set_null();
   } else {
     CK (bindings.count() == 1);
     OX (value = bindings.at(0));
   }
-  OZ (ObSPIService::spi_set_variable_to_expr(&ctx, request.target_expression_, &value, request.is_default_));
+  if (OB_SUCC(ret)) {
+    if (const auto *target = std::get_if<NativeVariableTarget>(&request.target_); target != nullptr) {
+      ret = ObSPIService::spi_set_named_variable(&ctx, target->scope_, target->name_, value, request.is_default_);
+    } else {
+      ret = ObSPIService::spi_set_variable_to_expr(
+          &ctx, std::get<int64_t>(request.target_), &value, request.is_default_);
+    }
+  }
   return ret;
 }
 
@@ -1331,6 +1340,40 @@ int prepare_routine_sql(NativeSqlPrepareContext &context,
       commands.push_back({NativeCursor{command.cursor, command.op, {}, {}, false, false, std::move(outputs)}, {}});
       continue;
     }
+    std::vector<NativeBinding> bindings;
+    bindings.reserve(command.inputs.size());
+    for (const auto &input : command.inputs) {
+      const auto type = from_routine_type(input);
+      bindings.push_back({type.get_meta_type(), type.get_accuracy(), type.get_obj_type() == ObCharType});
+    }
+    if (command.setting.scope != runtime::SettingScope::None) {
+      const auto &setting = command.setting;
+      const ObString name(setting.name.size(), reinterpret_cast<const char *>(setting.name.data()));
+      const bool user = setting.scope == runtime::SettingScope::User;
+      const auto scope = user ? ObSetVar::SET_SCOPE_NEXT_TRANS
+          : setting.scope == runtime::SettingScope::Global ? ObSetVar::SET_SCOPE_GLOBAL : ObSetVar::SET_SCOPE_SESSION;
+      CK (!name.empty() && command.op == Op::Sql && command.outputs.empty());
+      CK (command.inputs.size() == (setting.is_default ? 0 : 1));
+      if (OB_SUCC(ret) && !user) {
+        if (share::SYS_VAR_INVALID == share::ObSysVarMeta::find_sys_var_id_by_name(name)) {
+          ret = OB_ERR_SP_UNDECLARED_VAR;
+          LOG_USER_ERROR(OB_ERR_SP_UNDECLARED_VAR, name.length(), name.ptr());
+        } else if (0 == name.case_compare("autocommit")) {
+          if (context.ast_.is_function() || context.session_.is_for_trigger_package()) {
+            ret = OB_ER_SP_CANT_SET_AUTOCOMMIT;
+            LOG_USER_ERROR(OB_ER_SP_CANT_SET_AUTOCOMMIT);
+          } else {
+            context.ast_.set_has_set_autocommit_stmt();
+          }
+        }
+      }
+      NativeVariableTarget target{{}, scope};
+      OZ (ob_write_string(context.allocator_, name, target.name_));
+      if (OB_SUCC(ret)) {
+        commands.push_back({NativeSessionAssignment{target, setting.is_default, std::nullopt}, std::move(bindings)});
+      }
+      continue;
+    }
     const bool opens_cursor = command.op == Op::CursorOpen;
     const ObString text(command.sql.size(), reinterpret_cast<const char *>(command.sql.data()));
     NativeSql sql{{}, {}, stmt::T_NONE, false, std::move(outputs), {}, {}, false};
@@ -1385,12 +1428,6 @@ int prepare_routine_sql(NativeSqlPrepareContext &context,
         } else if (!context.ast_.is_reads_sql_data()) {
           context.ast_.set_contains_sql();
         }
-      }
-      std::vector<NativeBinding> bindings;
-      bindings.reserve(command.inputs.size());
-      for (const auto &input : command.inputs) {
-        const auto type = from_routine_type(input);
-        bindings.push_back({type.get_meta_type(), type.get_accuracy(), type.get_obj_type() == ObCharType});
       }
       if (opens_cursor) {
         commands.push_back({NativeCursor{command.cursor, Op::CursorOpen, sql.text_, sql.prepared_text_,
@@ -1682,12 +1719,19 @@ int ObPLExecState::execute()
       }
       ObArenaAllocator bind_allocator("PlSqlBind", OB_MALLOC_NORMAL_BLOCK_SIZE);
       ParamStore bindings{ObWrapperAllocator(bind_allocator)};
+      const auto *setting = std::get_if<NativeSessionAssignment>(&command.operation_);
       for (size_t index = 0; OB_SUCC(ret) && index < result.values.size(); ++index) {
         ObObjParam binding;
         const auto meta = sql_boundary_meta(command.bind_types_[index].meta_);
-        OZ (write_scalar(result.values[index], meta, command.bind_types_[index].accuracy_, bind_allocator, binding));
-        OX (binding.set_param_meta(is_text_kind(result.values[index].kind) ? binding.get_meta() : meta));
+        const auto &value = result.values[index];
+        OZ (write_scalar(value, meta, command.bind_types_[index].accuracy_, bind_allocator, binding));
+        OX (binding.set_param_meta(is_text_kind(value.kind) ? binding.get_meta() : meta));
         OX (binding.set_accuracy(command.bind_types_[index].accuracy_));
+        if (OB_SUCC(ret) && setting != nullptr && std::holds_alternative<NativeVariableTarget>(setting->target_)
+            && value.kind == runtime::ScalarKind::Decimal && !value.has_decimal_display_scale) {
+          // A Rust-initialized DECIMAL local uses its declared scale when printed by SET.
+          binding.set_scale(binding.get_accuracy().get_scale());
+        }
         if (command.bind_types_[index].read_local_) {
           OZ (normalize_local_binding(*ctx.exec_ctx_->get_my_session(), bind_allocator, binding));
         }

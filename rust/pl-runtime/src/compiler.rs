@@ -14,9 +14,9 @@
 
 use crate::{
     Address, CursorAction, Handler, Instruction, Matcher, Program, SignalOperands, SignalTarget,
-    Slot,
+    Slot, WarningScope,
 };
-use sql_decimal::{Decimal, DecimalArithmeticType, DecimalType, DeclarationError};
+use sql_decimal::{Decimal, DecimalArithmeticType, DecimalDisplay, DecimalType, DeclarationError};
 use sql_parser::{
     bind_bit_declaration, bind_integer_declaration, bind_temporal_declaration, decode_binary_literal,
     embedded_sql_symbols,
@@ -24,7 +24,7 @@ use sql_parser::{
         between_lower, between_upper, case_arms, case_condition, case_else, case_has_else,
         case_has_operand, case_operand, case_result, is_test, membership_expressions,
         membership_source, parenthesized_expression, predicate_negated, predicate_subject,
-        type_syntax,
+        type_syntax, variable_name,
     },
     is_supported_cursor_query,
     query::{assignment_target, assignment_value, name_is_wildcard, name_parts},
@@ -39,7 +39,7 @@ use sql_parser::{
         return_expression, routine_sql_statement, signal_condition,
         signal_has_condition, signal_item_expression, signal_item_name, signal_items,
     },
-    routine_sql_targets, setting_assignments, BinaryOperator, EmbeddedSql, IntegerDeclaration,
+    routine_sql_targets, setting_assignments, setting_scope, BinaryOperator, EmbeddedSql, IntegerDeclaration,
     IntegerDeclarationError, LiteralKind, MembershipSource, Node, NodeKind, SqlSymbolBinding,
     TemporalDeclarationError, TypeName, UnaryOperator,
 };
@@ -125,7 +125,15 @@ pub struct CompiledBody {
 pub enum CommandKind {
     Sql,
     Diagnostics { stacked: bool, slots: Vec<Slot> },
+    Setting { name: Vec<u8>, scope: SettingScope, is_default: bool },
     Cursor(CursorAction, Slot),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SettingScope {
+    User,
+    Session,
+    Global,
 }
 
 pub struct BoundSql {
@@ -587,7 +595,7 @@ enum Statement<'a> {
         label: Option<Label<'a>>,
         block: Block<'a>,
     },
-    Set(Vec<(&'a [u8], Input<'a>)>),
+    Set(Vec<Assignment<'a>>),
     Return(Input<'a>),
     Signal(SignalStatement<'a>),
     Case(CaseStatement<'a>),
@@ -614,6 +622,38 @@ enum Statement<'a> {
         label: &'a [u8],
         iterate: bool,
     },
+}
+
+enum Assignment<'a> {
+    Local { name: &'a [u8], value: Input<'a> },
+    Setting { name: &'a [u8], scope: SettingScope, value: Option<Input<'a>> },
+}
+
+impl<'a> Assignment<'a> {
+    fn decode(assignment: &'a Node) -> Option<Self> {
+        let target = assignment_target(assignment);
+        let value = assignment_value(assignment);
+        let scope = match target.kind() {
+            NodeKind::UserVariable => SettingScope::User,
+            NodeKind::SystemVariable if setting_scope(assignment) == sql_parser::VariableScope::Global => {
+                SettingScope::Global
+            }
+            NodeKind::SystemVariable => SettingScope::Session,
+            _ => return Some(Self::Local { name: identifier(target)?, value: Input::decode(value)? }),
+        };
+        let name = variable_name(target).as_bytes();
+        if name.is_empty() || !name.iter().all(|byte| byte.is_ascii_alphanumeric()
+            || matches!(byte, b'_' | b'$')
+            || (scope == SettingScope::User && *byte == b'.'))
+        {
+            return None;
+        }
+        let value = match value.kind() {
+            NodeKind::Default if scope != SettingScope::User => None,
+            _ => Some(Input::decode(value)?),
+        };
+        Some(Self::Setting { name, scope, value })
+    }
 }
 
 struct Block<'a> {
@@ -700,12 +740,7 @@ impl<'a> Statement<'a> {
             NodeKind::VariableSet => {
                 let assignments = setting_assignments(statement)
                     .iter()
-                    .map(|assignment| {
-                        Some((
-                            identifier(assignment_target(assignment))?,
-                            Input::decode(assignment_value(assignment))?,
-                        ))
-                    })
+                    .map(Assignment::decode)
                     .collect::<Option<_>>()?;
                 Some(Self::Set(assignments))
             }
@@ -1150,6 +1185,7 @@ struct Binder<'a> {
     sql_commands: Vec<BoundSql>,
     handlers: Vec<BoundHandler>,
     active_handlers: Vec<usize>,
+    warning_scopes: Vec<WarningScope>,
     handler_depth: usize,
     labels: Vec<LabelScope<'a>>,
     visible_label_start: usize,
@@ -3158,15 +3194,36 @@ impl<'a> Binder<'a> {
                     self.instructions.push(Instruction::Return(Some(result)));
                 }
                 Statement::Set(assignments) => {
-                    for (name, input) in assignments {
-                        let target = self
-                            .lookup(name)
-                            .ok_or_else(|| CompileError::UnknownTarget(name.to_vec()))?;
-                        let expression = self.bind_assignment(&input, target.ty)?;
-                        self.instructions.push(Instruction::Assign {
-                            slot: target.slot,
-                            expression,
-                        });
+                    if assignments.iter().any(|assignment| matches!(
+                        assignment, Assignment::Setting { scope: SettingScope::User, .. }
+                    )) {
+                        self.instructions.push(Instruction::ClearDiagnostics);
+                    }
+                    let first = self.instructions.len();
+                    let compound = assignments.len() > 1;
+                    for assignment in assignments {
+                        match assignment {
+                            Assignment::Local { name, value } => {
+                                let target = self.lookup(name)
+                                    .ok_or_else(|| CompileError::UnknownTarget(name.to_vec()))?;
+                                let expression = self.bind_assignment(&value, target.ty)?;
+                                self.instructions.push(Instruction::Assign { slot: target.slot, expression });
+                            }
+                            Assignment::Setting { name, scope, value } => {
+                                self.bind_setting(name, scope, value.as_ref())?;
+                            }
+                        }
+                    }
+                    if compound {
+                        let end = self.instructions.len();
+                        let mut scopes = (first..end).filter_map(|request| {
+                            matches!(self.instructions[request], Instruction::Sql { .. })
+                                .then_some(WarningScope { request, start: first, end })
+                        }).peekable();
+                        if scopes.peek().is_some() {
+                            self.warning_scopes.extend(scopes);
+                            self.instructions.push(Instruction::ApplyDeferredWarnings);
+                        }
                     }
                 }
                 Statement::If {
@@ -3261,6 +3318,40 @@ impl<'a> Binder<'a> {
             .map_err(|_| CompileError::InvalidProgram)?;
         self.sql_commands.push(sql);
         Ok(command)
+    }
+
+    fn bind_setting(&mut self, name: &[u8], scope: SettingScope, value: Option<&Input<'a>>) -> Result<(), CompileError> {
+        let (bindings, inputs) = match value {
+            None => (Box::default(), Vec::new()),
+            Some(Input::Literal(Value::Decimal(value))) => {
+                let ty = value.exact_type();
+                let value = value.as_ref().clone().with_display(DecimalDisplay::FixedScale(ty.scale()));
+                let input = self.emit_expression(Expr::Constant(Value::Decimal(Arc::new(value))));
+                (Box::from([input]), vec![SqlType::Decimal(ty)])
+            }
+            Some(value) => {
+                let ty = match value {
+                    Input::Integer(_) => self.integer_operand_type(value)?,
+                    Input::Literal(Value::Null) => Some(SIGNED_BIGINT),
+                    _ => self.input_type(value)?,
+                }.ok_or(CompileError::Unsupported)?;
+                // Computed DECIMALs can have a SQL display scale different from their calculation type.
+                if matches!(ty, SqlType::Decimal(_)) && !matches!(value, Input::Variable(_)) {
+                    return Err(CompileError::Unsupported);
+                }
+                let input = self.bind_input(value, Some(ty))?;
+                (Box::from([input]), vec![ty])
+            }
+        };
+        let command = self.add_sql(BoundSql {
+            kind: CommandKind::Setting { name: name.to_vec(), scope, is_default: value.is_none() },
+            route_position: None,
+            sql: Vec::new(),
+            inputs,
+            outputs: Vec::new(),
+        })?;
+        self.instructions.push(Instruction::Sql { command, bindings, outputs: Box::default() });
+        Ok(())
     }
 
     fn bind_sql(&mut self, statement: &'a Node, targets: &[&[u8]]) -> Result<(), CompileError> {
@@ -3391,6 +3482,7 @@ pub fn compile_routine(
             | NodeKind::PlSql
             | NodeKind::PlSignal
             | NodeKind::PlResignal
+            | NodeKind::VariableSet
             | NodeKind::PlLabeledBlock
             | NodeKind::PlLabeledControl
             | NodeKind::PlLoop
@@ -3420,6 +3512,7 @@ pub fn compile_routine(
         sql_commands: Vec::new(),
         handlers: Vec::new(),
         active_handlers: Vec::new(),
+        warning_scopes: Vec::new(),
         handler_depth: 0,
         labels: Vec::new(),
         visible_label_start: 0,
@@ -3465,6 +3558,7 @@ pub fn compile_routine(
         binder.slots,
     )
     .and_then(|program| program.with_handlers(handlers))
+    .and_then(|program| program.with_warning_scopes(binder.warning_scopes))
     .map_err(|_| CompileError::InvalidProgram)?;
     let cursor_slots = program.cursor_slots;
     Ok(Some(CompiledBody {

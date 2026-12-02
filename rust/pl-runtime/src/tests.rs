@@ -477,6 +477,172 @@ fn timestamp_choices_compare_each_pair_in_the_legacy_domain() {
 }
 
 #[test]
+fn named_set_binds_numeric_literals_with_their_sql_types() {
+    use crate::compiler::{CommandKind, SettingScope, compile_routine};
+    use sql_decimal::{DecimalDisplay, DecimalType};
+    use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
+    use sql_scalar::{IntegerType, IntegerWidth, SqlType};
+
+    let source = b"SET @@GLOBAL.sql_select_limit=10000, @negative=-1,
+                      @wide=18446744073709551615, @fraction=123.40";
+    let parsed = parse(
+        source, SqlMode::default(), ParseMode::Routine, StackBounds { low: 0, high: usize::MAX },
+    ).unwrap();
+    let body = compile_routine(parsed.root(), source, &[], None, COMPILE_OPTIONS)
+        .unwrap().expect("numeric SET literals should compile");
+    let [global, negative, wide, fraction] = body.sql_commands.as_slice() else {
+        panic!("each assignment should have one host command");
+    };
+    let signed = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    assert!(matches!(&global.kind, CommandKind::Setting { name, scope: SettingScope::Global, is_default: false }
+        if name == b"sql_select_limit"));
+    assert_eq!(global.inputs, [signed]);
+    assert_eq!(negative.inputs, [signed]);
+    assert_eq!(wide.inputs, [SqlType::Integer(IntegerType::Unsigned(IntegerWidth::Bits64))]);
+    assert_eq!(fraction.inputs, [SqlType::Decimal(DecimalType::new(5, 2).unwrap())]);
+
+    let mut runtime = Runtime::default();
+    let frame = runtime.enter(Arc::new(body.program), vec![]).unwrap();
+    for command in 0..4 {
+        let request = loop {
+            match runtime.step(frame, 100).unwrap() {
+                Event::CheckStatus | Event::ClearDiagnostics => {}
+                Event::Sql(request) => break request,
+                _ => panic!("each assignment should produce a host request"),
+            }
+        };
+        assert_eq!(request.command, command);
+        if command == 3 {
+            assert!(matches!(&request.bindings[..], [Value::Decimal(value)]
+                if value.to_sql_text() == "123.40" && value.display() == DecimalDisplay::FixedScale(2)));
+        }
+        runtime.resume(request.id, SqlReply::Values(vec![]), crate::WarningWindow::default()).unwrap();
+    }
+
+    let computed = b"SET @fraction=123.40+0.00";
+    let parsed = parse(
+        computed, SqlMode::default(), ParseMode::Routine, StackBounds { low: 0, high: usize::MAX },
+    ).unwrap();
+    assert!(compile_routine(parsed.root(), computed, &[], None, COMPILE_OPTIONS).unwrap().is_none());
+}
+
+#[test]
+fn mixed_set_preserves_assignment_order_and_skips_the_rest_after_an_error() {
+    use crate::compiler::{CommandKind, Parameter, SettingScope, compile_routine};
+    use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
+    use sql_scalar::{IntegerType, IntegerWidth, SqlType};
+
+    let source = b"BEGIN
+      DECLARE CONTINUE HANDLER FOR 1298 SET caught=1;
+      DECLARE CONTINUE HANDLER FOR SQLWARNING SET caught=observed;
+      SET caught=0;
+      SET observed=1, @@session.time_zone='+05:30', observed=2, @seen=observed;
+      SET SESSION time_zone=DEFAULT;
+    END";
+    let ty = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    let parameters = [
+        Parameter { name: b"observed", ty, output: true },
+        Parameter { name: b"caught", ty, output: true },
+    ];
+    let parsed = parse(
+        source, SqlMode::default(), ParseMode::Routine, StackBounds { low: 0, high: usize::MAX },
+    ).unwrap_or_else(|error| panic!("SET routine failed to parse: {error:?}"));
+    let body = compile_routine(parsed.root(), source, &parameters, None, COMPILE_OPTIONS)
+        .unwrap().expect("SET should compile");
+    let [session, user, default] = body.sql_commands.as_slice() else {
+        panic!("each nonlocal assignment should have one host command");
+    };
+    assert!(matches!(&session.kind, CommandKind::Setting { name, scope: SettingScope::Session, is_default: false }
+        if name == b"time_zone"));
+    assert!(matches!(&user.kind, CommandKind::Setting { name, scope: SettingScope::User, is_default: false }
+        if name == b"seen"));
+    assert!(matches!(&default.kind, CommandKind::Setting { name, scope: SettingScope::Session, is_default: true }
+        if name == b"time_zone"));
+    let program = Arc::new(body.program);
+    for (fail, warn) in [(false, false), (true, false), (false, true)] {
+        let mut runtime = Runtime::default();
+        let frame = runtime.enter(Arc::clone(&program), vec![]).unwrap();
+        let mut commands = Vec::new();
+        let mut cleared = false;
+        loop {
+            match runtime.step(frame, 100).unwrap() {
+                Event::CheckStatus | Event::HandlerExited => {}
+                Event::ClearDiagnostics => {
+                    assert!(commands.is_empty() && !cleared);
+                    cleared = true;
+                }
+                Event::HandlerBoundary => {
+                    assert!(warn);
+                    assert_eq!(commands, [0, 1]);
+                    assert_eq!(runtime.capture_handler_warning_count(frame, 1).unwrap().condition.mysql_errno, 1265);
+                }
+                Event::Sql(request) => {
+                    assert!(cleared);
+                    commands.push(request.command);
+                    let reply = match request.command {
+                        0 => {
+                            assert!(matches!(&request.bindings[..], [Value::Text(value, _)] if &**value == b"+05:30"));
+                            if fail {
+                                SqlReply::Failure {
+                                    condition: Condition {
+                                        code: 0,
+                                        mysql_errno: 1298,
+                                        diagnostic_code: None,
+                                        sqlstate: *b"HY000",
+                                        message: Box::from(&b"Unknown time zone"[..]),
+                                        severity: Severity::Error,
+                                        internal: false,
+                                    },
+                                    written: Vec::new(),
+                                }
+                            } else if warn {
+                                SqlReply::Warnings {
+                                    values: Vec::new(),
+                                    conditions: vec![Condition {
+                                        code: 0,
+                                        mysql_errno: 1265,
+                                        diagnostic_code: None,
+                                        sqlstate: *b"01000",
+                                        message: Box::from(&b"Data truncated"[..]),
+                                        severity: Severity::Warning,
+                                        internal: false,
+                                    }],
+                                }
+                            } else {
+                                SqlReply::Values(vec![])
+                            }
+                        }
+                        1 => {
+                            assert_eq!(request.bindings, [Value::Signed(2)]);
+                            SqlReply::Values(vec![])
+                        }
+                        2 => {
+                            assert!(request.bindings.is_empty());
+                            SqlReply::Values(vec![])
+                        }
+                        _ => panic!("unexpected SET command"),
+                    };
+                    if let Some(event) = runtime.resume(request.id, reply, WarningWindow { first: 0, total: u32::from(warn), reset: false }).unwrap() {
+                        assert!(fail && matches!(event, Event::HandlerBoundary));
+                        assert_eq!(runtime.capture_handler_warning_count(frame, 1).unwrap().condition.mysql_errno, 1298);
+                    }
+                }
+                Event::Complete(Ok(result)) => {
+                    assert_eq!(commands, if fail { vec![0, 2] } else { vec![0, 1, 2] });
+                    assert_eq!(result.outputs, if fail {
+                        [Value::Signed(1), Value::Signed(1)]
+                    } else {
+                        [Value::Signed(2), Value::Signed(if warn { 2 } else { 0 })]
+                    });
+                    break;
+                }
+                event => panic!("unexpected SET event {event:?}"),
+            }
+        }
+    }
+}
+
+#[test]
 fn compiled_diagnostics_project_local_slots_and_request_the_active_condition() {
     use crate::compiler::{CommandKind, Parameter, compile_routine};
     use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
