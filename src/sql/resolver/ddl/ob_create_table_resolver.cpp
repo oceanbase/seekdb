@@ -1816,11 +1816,8 @@ int ObCreateTableResolver::apply_index(const command::CreationIndex &index)
             ? params_.syntax_->source(expression)
             : syntax_text(index_column.name);
         if (OB_FAIL(ob_write_string(*allocator_, spelling, column_name))) {
-        } else if (OB_FAIL(ObMulValueIndexBuilderUtil::adjust_index_type(column_name,
-                             is_multi_value_index, reinterpret_cast<int *>(&index_keyname_)))) {
-        } else if (is_multi_value_index && index_column.explicit_direction) {
-          ret = OB_NOT_SUPPORTED;
-          LOG_USER_ERROR(OB_NOT_SUPPORTED, "ASC/DESC for multivalue index is");
+        } else if (OB_FAIL(bind_index_key_expression(column_name, index_column.explicit_direction,
+                                                     is_multi_value_index))) {
         } else if (index_column.zero_prefix) {
           ret = OB_KEY_PART_0;
           LOG_USER_ERROR(OB_KEY_PART_0, column_name.length(), column_name.ptr());

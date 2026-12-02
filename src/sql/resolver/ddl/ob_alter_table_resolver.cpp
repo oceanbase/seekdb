@@ -1235,8 +1235,8 @@ int ObAlterTableResolver::resolve_index_column_list(rust::Slice<const command::I
             : syntax_text(column.name);
         OZ(ob_write_string(*allocator_, name, sort_item.column_name_));
         bool is_multi_value_index = false;
-        OZ(share::ObMulValueIndexBuilderUtil::adjust_index_type(sort_item.column_name_,
-            is_multi_value_index, reinterpret_cast<int*>(&index_keyname_)));
+        // ALTER applies its existing sort-order rules after expression binding.
+        OZ(bind_index_key_expression(sort_item.column_name_, false, is_multi_value_index));
         if (OB_FAIL(ret)) {
           //do nothing
         } else if (column.zero_prefix) {

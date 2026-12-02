@@ -298,16 +298,10 @@ int ObCreateIndexResolver::resolve_index_columns(
         sort_item.is_func_index_ = column.functional;
         const ObString spelling = column.functional ? params_.syntax_->source(expression)
             : command::index_definition_text(column.name);
-        if (OB_FAIL(ob_write_string(*allocator_, spelling, sort_item.column_name_))) {
-        }
         bool is_multi_value_index = false;
-        if (OB_SUCC(ret) && OB_FAIL(share::ObMulValueIndexBuilderUtil::adjust_index_type(sort_item.column_name_,
-                                                                  is_multi_value_index,
-                                                                  reinterpret_cast<int*>(&index_keyname_)))) {
-        } else if (is_multi_value_index
-                   && column.explicit_direction) {
-          ret = OB_NOT_SUPPORTED;
-          LOG_USER_ERROR(OB_NOT_SUPPORTED, "ASC/DESC for multivalue index is");
+        if (OB_FAIL(ob_write_string(*allocator_, spelling, sort_item.column_name_))) {
+        } else if (OB_FAIL(bind_index_key_expression(sort_item.column_name_, column.explicit_direction,
+                                                     is_multi_value_index))) {
         } else if (is_multi_value_index) {
           ObCreateIndexArg &index_arg =crt_idx_stmt->get_create_index_arg();
           if (index_keyname_ == MULTI_KEY) {

@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX STORAGE_FTS
 #include "ob_fts_index_builder_util.h"
+#include "rust/sql_command.h"
 #include "sql/resolver/ob_resolver_utils.h"
 #include <inttypes.h>
 #include "ob_index_builder_util.h"
@@ -37,65 +38,6 @@ using namespace share::schema;
 
 namespace share
 {
-namespace
-{
-bool get_function_args(const ObString &expr_string,
-                       const ObString &func_name,
-                       ObString &args)
-{
-  bool matched = false;
-  const ObString trim_expr = expr_string.trim();
-  const int64_t func_len = func_name.length();
-  if (trim_expr.empty() || func_name.empty() || trim_expr.length() <= func_len) {
-  } else if (!trim_expr.prefix_match_ci(func_name)) {
-  } else {
-    ObString tail(trim_expr.length() - func_len, trim_expr.ptr() + func_len);
-    tail = tail.trim();
-    if (tail.length() >= 2 && '(' == tail[0] && ')' == tail[tail.length() - 1]) {
-      args.assign_ptr(tail.ptr() + 1, tail.length() - 2);
-      matched = true;
-    }
-  }
-  return matched;
-}
-
-bool contains_keyword_ci(const ObString &str, const ObString &keyword)
-{
-  bool found = false;
-  const int64_t keyword_len = keyword.length();
-  if (str.empty() || keyword.empty() || str.length() < keyword_len) {
-  } else {
-    for (int64_t i = 0; !found && i + keyword_len <= str.length(); ++i) {
-      found = 0 == ObString(keyword_len, str.ptr() + i).case_compare(keyword);
-    }
-  }
-  return found;
-}
-
-bool is_json_query_asis_expr(const ObString &expr_string)
-{
-  ObString args;
-  return get_function_args(expr_string, ObString::make_string("json_query"), args)
-      && contains_keyword_ci(args, ObString::make_string("asis"));
-}
-
-bool is_json_query_asis_multivalue_expr(const ObString &expr_string)
-{
-  ObString args;
-  return get_function_args(expr_string, ObString::make_string("json_query"), args)
-      && contains_keyword_ci(args, ObString::make_string("asis"))
-      && args.trim().suffix_match_ci(ObString::make_string("multivalue"));
-}
-
-bool is_cast_as_array_expr(const ObString &expr_string)
-{
-  ObString args;
-  return get_function_args(expr_string, ObString::make_string("cast"), args)
-      && contains_keyword_ci(args, ObString::make_string("as"))
-      && args.trim().suffix_match_ci(ObString::make_string("array"));
-}
-} // namespace
-
 int ObFtsIndexBuilderUtil::determine_docid_type(const ObTableSchema &table_schema, ObDocIDType &doc_id_type)
 {
   int ret = OB_SUCCESS;
@@ -2324,40 +2266,6 @@ int ObMulValueIndexBuilderUtil::append_mulvalue_arg(
 }
 
 
-int ObMulValueIndexBuilderUtil::is_multivalue_index_type(
-  const ObString& column_string,
-  bool& is_multi_value_index)
-{
-  INIT_SUCC(ret);
-
-  if (column_string.length() == 0 || column_string.length() > OB_MAX_COLUMN_NAMES_LENGTH) {
-    is_multi_value_index = false;
-  } else {
-    is_multi_value_index = is_cast_as_array_expr(column_string) || is_json_query_asis_expr(column_string);
-  }
-
-  return ret;
-}
-
-int ObMulValueIndexBuilderUtil::adjust_index_type(const ObString& column_string,
-                                          bool& is_multi_value_index,
-                                          int* index_keyname)
-{
-  INIT_SUCC(ret);
-
-  char* buf = nullptr;
-  if (OB_ISNULL(index_keyname)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(is_multivalue_index_type(column_string, is_multi_value_index))) {
-  } else if (!is_multi_value_index) {
-  } else if (*index_keyname == static_cast<int>(sql::ObDDLResolver::NORMAL_KEY)) {
-    *index_keyname = static_cast<int>(sql::ObDDLResolver::MULTI_KEY);
-  } else if (*index_keyname == static_cast<int>(sql::ObDDLResolver::UNIQUE_KEY)) {
-    *index_keyname = static_cast<int>(sql::ObDDLResolver::MULTI_UNIQUE_KEY);
-  }
-  return ret;
-}
-
 int ObMulValueIndexBuilderUtil::get_mulvalue_col(
     const ObTableSchema &data_schema,
     const obcall::ObCreateIndexArg *index_arg,
@@ -2476,11 +2384,9 @@ int ObMulValueIndexBuilderUtil::build_and_generate_multivalue_column_raw(
   int64_t expr_idx = 0;
   for (size_t i = 0; OB_SUCC(ret) && i < sort_items.count(); ++i) {
     ObColumnSortItem& sort_item = sort_items.at(i);
-    bool is_multi_value_index = false;
-    if (sort_item.prefix_len_ > 0) {
-    } else if (!sort_item.is_func_index_) {
-    } else if (OB_FAIL(is_multivalue_index_type(sort_item.column_name_, is_multi_value_index))) {
-    } else if (is_multi_value_index) {
+    if (sort_item.prefix_len_ <= 0 && sort_item.is_func_index_
+        && sql::command::classify_index_expression(sql::sql_bytes(sort_item.column_name_),
+            OB_MAX_COLUMN_NAMES_LENGTH) != sql::command::IndexExpressionKind::Ordinary) {
       is_add_column++;
       expr_idx = i;
       expr_def_string = sort_item.column_name_;
@@ -2637,7 +2543,7 @@ int ObMulValueIndexBuilderUtil::generate_multivalue_column(
       ObString expr_def(pos, expr_def_buf);
       ObColumnSchemaV2 *old_gen_col = NULL;
 
-      size_t expr_str_len = strlen(expr_def_buf);
+      const size_t expr_str_len = strlen(expr_def_buf);
       expr_def.assign_ptr(expr_def_buf, static_cast<ObString::obstr_size_t>(expr_str_len));
 
       if (!force_rebuild && OB_FAIL(data_schema.get_generated_column_by_define(expr_def,
@@ -2712,18 +2618,18 @@ int ObMulValueIndexBuilderUtil::generate_multivalue_column(
           pos = 0;
           ObObj default_value;
           char col_name_buf[OB_MAX_COLUMN_NAMES_LENGTH] = {'\0'};
-          snprintf(expr_def_buf + expr_str_len - 1, OB_MAX_DEFAULT_VALUE_LENGTH - (expr_str_len - 1),
-                 "%s", " multivalue)");
-
-          expr_str_len = strlen(expr_def_buf);
-          expr_def.assign_ptr(expr_def_buf, static_cast<ObString::obstr_size_t>(expr_str_len));
-          default_value.set_varchar(expr_def);
+          const auto array_definition = sql::command::multivalue_array_definition(sql::sql_bytes(expr_def),
+              OB_MAX_DEFAULT_VALUE_LENGTH - 1);
+          default_value.set_varchar(ObString(static_cast<int32_t>(array_definition.size()),
+              reinterpret_cast<const char *>(array_definition.data())));
 
           multival_arr_col.set_data_type(ObJsonType);
           multival_arr_col.set_collation_type(CS_TYPE_UTF8MB4_BIN);
           multival_arr_col.set_accuracy(ObAccuracy::DDL_DEFAULT_ACCURACY[ObJsonType]);
 
-          if (OB_FAIL(databuff_printf(col_name_buf, OB_MAX_COLUMN_NAMES_LENGTH, pos,
+          if (array_definition.empty()) {
+            ret = OB_ERR_UNEXPECTED;
+          } else if (OB_FAIL(databuff_printf(col_name_buf, OB_MAX_COLUMN_NAMES_LENGTH, pos,
                                             "SYS_NC_mvi_arr_%" PRId64 "", /*internal generated column name*/
                                             multival_arr_col.get_column_id()))) {
           } else if (OB_FAIL(multival_arr_col.set_column_name(col_name_buf))) {
@@ -2741,26 +2647,20 @@ int ObMulValueIndexBuilderUtil::generate_multivalue_column(
   return ret;
 }
 
-bool ObMulValueIndexBuilderUtil::is_multivalue_index_column(const ObString& expr_string)
+void ObMulValueIndexBuilderUtil::apply_multivalue_column_flags(const ObString &definition,
+    share::schema::ObColumnSchemaV2 &column)
 {
-  bool bool_ret = false;
-  if (expr_string.length() == 0 || expr_string.length() > OB_MAX_COLUMN_NAMES_LENGTH) {
-  } else {
-    bool_ret = is_json_query_asis_expr(expr_string);
+  using Kind = sql::command::IndexExpressionKind;
+  switch (sql::command::classify_index_expression(sql::sql_bytes(definition), OB_MAX_COLUMN_NAMES_LENGTH)) {
+    case Kind::JsonQueryArray:
+      column.add_column_flag(MULTIVALUE_INDEX_GENERATED_ARRAY_COLUMN_FLAG);
+      break;
+    case Kind::JsonQueryScalar:
+      column.add_column_flag(MULTIVALUE_INDEX_GENERATED_COLUMN_FLAG);
+      break;
+    default:
+      break;
   }
-
-  return bool_ret;
-}
-
-bool ObMulValueIndexBuilderUtil::is_multivalue_array_column(const ObString& expr_string)
-{
-  bool bool_ret = false;
-  if (expr_string.length() == 0 || expr_string.length() > OB_MAX_COLUMN_NAMES_LENGTH) {
-  } else {
-    bool_ret = is_json_query_asis_multivalue_expr(expr_string);
-  }
-
-  return bool_ret;
 }
 
 bool ObMulValueIndexBuilderUtil::is_multivalue_array_column(
@@ -2768,31 +2668,19 @@ bool ObMulValueIndexBuilderUtil::is_multivalue_array_column(
 {
   const ObObj& default_value = column_schema.get_orig_default_value();
   const ObString orig_str = default_value.get_string();
-  return is_multivalue_array_column(orig_str);
+  return sql::command::classify_index_expression(sql::sql_bytes(orig_str), OB_MAX_COLUMN_NAMES_LENGTH)
+      == sql::command::IndexExpressionKind::JsonQueryArray;
 }
 
 
-int ObMulValueIndexBuilderUtil::is_matched_budy_column(
-   const share::schema::ObColumnSchemaV2 &ori_column_schema,
-   const share::schema::ObColumnSchemaV2 &budy_column_schema,
-   bool& is_match)
+bool ObMulValueIndexBuilderUtil::matches_multivalue_array_column(
+   const share::schema::ObColumnSchemaV2 &scalar_column,
+   const share::schema::ObColumnSchemaV2 &array_column)
 {
-  int ret = OB_SUCCESS;
-  const ObObj& default_value = ori_column_schema.get_orig_default_value();
-  const ObObj& budy_default_value = budy_column_schema.get_orig_default_value();
-
-  const ObString orig_str = default_value.get_string();
-  const ObString budy_orig_str = budy_default_value.get_string();
-
-  SMART_VAR(char[OB_MAX_DEFAULT_VALUE_LENGTH], expr_def_buf) {
-    MEMSET(expr_def_buf, 0, OB_MAX_DEFAULT_VALUE_LENGTH);
-    MEMCPY(expr_def_buf, orig_str.ptr(), orig_str.length() - 1);
-    snprintf(expr_def_buf + orig_str.length() - 1, OB_MAX_DEFAULT_VALUE_LENGTH - (orig_str.length() - 1),
-                "%s", " multivalue)");
-    const ObString construct_str(strlen(expr_def_buf), expr_def_buf);
-    is_match = construct_str.compare(budy_orig_str) == 0;
-  }
-  return ret;
+  const ObString scalar = scalar_column.get_orig_default_value().get_string();
+  const ObString array = array_column.get_orig_default_value().get_string();
+  return sql::command::matches_multivalue_array_definition(sql::sql_bytes(scalar), sql::sql_bytes(array),
+      OB_MAX_DEFAULT_VALUE_LENGTH - 1);
 }
 
 int ObMulValueIndexBuilderUtil::set_multivalue_index_table_columns(

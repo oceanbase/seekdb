@@ -1,0 +1,21 @@
+CREATE TABLE mv_cast (id INT PRIMARY KEY,j JSON,INDEX arr((CAST(j->'$.tags' AS UNSIGNED ARRAY))));
+INSERT INTO mv_cast VALUES (1,'{"tags":[4,9]}'),(2,'{"tags":[5]}');
+SHOW CREATE TABLE mv_cast;
+SELECT id FROM mv_cast WHERE 9 MEMBER OF(j->'$.tags') ORDER BY id;
+CREATE TABLE mv_cast_unique (id INT PRIMARY KEY,j JSON,UNIQUE INDEX arr((CAST(j AS UNSIGNED ARRAY))));
+INSERT INTO mv_cast_unique VALUES(1,'[4,9]');
+--error 1062
+INSERT INTO mv_cast_unique VALUES(2,'[9,10]');
+SHOW CREATE TABLE mv_cast_unique;
+SELECT id,j FROM mv_cast_unique ORDER BY id;
+--error 1235
+CREATE TABLE mv_cast_direction (id INT PRIMARY KEY,j JSON,INDEX arr((CAST(j AS UNSIGNED ARRAY)) ASC));
+--error 1235
+CREATE TABLE mv_cast_composite (id INT PRIMARY KEY,j JSON,k JSON,INDEX arr((CAST(j AS UNSIGNED ARRAY)),(CAST(k AS UNSIGNED ARRAY))));
+CREATE TABLE mv_asis (id INT PRIMARY KEY,j JSON,INDEX arr((JSON_QUERY(j,'$.tags' RETURNING UNSIGNED WITHOUT ARRAY WRAPPER ASIS ERROR ON ERROR NULL ON EMPTY NULL ON MISMATCH))));
+INSERT INTO mv_asis VALUES(1,'{"tags":[4,9]}'),(2,'{"tags":[5]}');
+SHOW CREATE TABLE mv_asis;
+SELECT id,j FROM mv_asis ORDER BY id;
+--error 3753
+CREATE TABLE mv_asis_multi (id INT PRIMARY KEY,j JSON,INDEX arr((JSON_QUERY(j,'$.tags' RETURNING UNSIGNED WITHOUT ARRAY WRAPPER ASIS MULTIVALUE))));
+DROP TABLE mv_cast,mv_cast_unique,mv_asis;

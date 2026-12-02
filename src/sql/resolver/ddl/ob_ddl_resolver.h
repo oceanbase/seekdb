@@ -390,6 +390,7 @@ protected:
   static INDEX_KEYNAME index_keyname(command::IndexForm form);
   static int index_form(INDEX_KEYNAME key, command::IndexForm &form);
   static share::schema::ObIndexType index_storage_type(command::IndexStorage storage);
+  int bind_index_key_expression(const common::ObString &spelling, bool explicit_direction, bool &multivalue);
   static int append_vec_hnsw_args(
       const ObPartitionResolveResult &resolve_result,
       const obcall::ObCreateIndexArg &index_arg,
