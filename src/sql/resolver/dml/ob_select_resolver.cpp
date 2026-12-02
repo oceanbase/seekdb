@@ -3118,7 +3118,7 @@ int ObSelectResolver::try_bind_query(const peg::Node &parse_tree, bool &handled,
                       || params_.is_from_create_table_ || params_.is_from_create_view_)
       && binding::is_candidate(parse_tree, params_, insert_source)) {
     ObSEArray<const ObTableSchema *, 4> schemas;
-    const bool allow_views = !insert_source && !params_.is_from_create_view_ && !params_.is_in_view_
+    const bool allow_views = !params_.is_from_create_view_ && !params_.is_in_view_
         && !session_info_->is_table_name_hidden();
     binding::CatalogReader catalog(params_, schemas, false, allow_views);
     binding::StatementBinding result;
