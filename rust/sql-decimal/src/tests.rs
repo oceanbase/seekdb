@@ -15,6 +15,45 @@
 use super::*;
 
 #[test]
+fn real_assignment_rounds_the_shortest_round_tripping_decimal() {
+    let cents = DecimalType::new(16, 2).unwrap();
+    let wide = DecimalType::new(32, 5).unwrap();
+    let scale30 = DecimalType::new(65, 30).unwrap();
+    for (value, target, expected) in [
+        (1.005, cents, "1.01"),
+        (-2.675, cents, "-2.68"),
+        (1_234_567_890_123_456.25, wide, "1234567890123456.20000"),
+        (f64::from(0.1_f32), scale30, "0.100000001490116120000000000000"),
+        (5e-31, scale30, "0.000000000000000000000000000001"),
+        (f64::from_bits(1), scale30, "0.000000000000000000000000000000"),
+    ] {
+        let result = assign_floating_decimal(value, target, AssignmentMode::Strict).unwrap();
+        assert_eq!(result.to_sql_text(), expected);
+    }
+}
+
+#[test]
+fn real_assignment_distinguishes_source_overflow_from_target_range() {
+    let target = DecimalType::new(4, 2).unwrap();
+    assert_eq!(
+        assign_floating_decimal(99.995, target, AssignmentMode::Strict),
+        Err(DecimalError::OutOfRange),
+    );
+    assert_eq!(
+        assign_floating_decimal(-99.995, target, AssignmentMode::Clamp).unwrap().to_sql_text(),
+        "-99.99",
+    );
+    assert_eq!(
+        assign_floating_decimal(1e125, target, AssignmentMode::Clamp).unwrap().to_sql_text(),
+        "99.99",
+    );
+    assert_eq!(
+        assign_floating_decimal(1e126, target, AssignmentMode::Clamp),
+        Err(DecimalError::FloatingSourceOutOfRange),
+    );
+}
+
+#[test]
 fn validates_declarations_in_sql_diagnostic_order() {
     assert_eq!(
         DecimalType::declare(0, 0).unwrap(),

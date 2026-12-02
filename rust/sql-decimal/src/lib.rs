@@ -23,6 +23,7 @@ pub enum DecimalError {
     InvalidType,
     InvalidLiteral,
     OutOfRange,
+    FloatingSourceOutOfRange,
     DivisionByZero,
 }
 
@@ -411,21 +412,76 @@ pub fn assign_decimal(
         && input.scale > target.scale
         && (&input.coefficient % power(input.scale - target.scale)).sign() != Sign::NoSign)
         .then_some(AssignmentWarning::DataTruncated);
-    let value = match input.cast(target) {
-        Err(DecimalError::OutOfRange) if context.mode == AssignmentMode::Clamp => {
-            let limit = power(target.precision) - 1u8;
-            let coefficient = if input.coefficient.sign() == Sign::Minus {
-                -limit
-            } else {
-                limit
-            };
-            Decimal::from_coefficient(coefficient, target)
-        }
-        result => result,
-    };
+    let value = apply_assignment_mode(input.cast(target), input.coefficient.sign(), target, context.mode);
     Assignment {
         value: value.map(Some),
         warning,
+    }
+}
+
+/// Assign a binary floating SQL value using its shortest round-tripping decimal.
+/// Widen FLOAT exactly to DOUBLE before calling this function.
+pub fn assign_floating_decimal(
+    input: f64,
+    target: DecimalType,
+    mode: AssignmentMode,
+) -> Result<Decimal, DecimalError> {
+    // A normalized scientific exponent above 125 overflows the SQL number
+    // conversion before the target DECIMAL applies its range policy.
+    const MAX_NUMBER_EXPONENT: i16 = 125;
+    if !input.is_finite() {
+        return Err(DecimalError::FloatingSourceOutOfRange);
+    }
+    let sign = if input.is_sign_negative() { Sign::Minus } else { Sign::Plus };
+    let value = input.abs();
+    if value == 0.0 {
+        return Decimal::from_coefficient(BigInt::from(0), target);
+    }
+    let shortest = format!("{value:e}");
+    let (mantissa, _) = shortest.split_once('e').ok_or(DecimalError::InvalidLiteral)?;
+    let places = mantissa.len().saturating_sub(2);
+    // At an exact decimal midpoint, use the even significand if it still
+    // round-trips. The shortest formatter can choose the other neighbor.
+    let nearest_even = format!("{value:.places$e}");
+    let text = if nearest_even.parse::<f64>().ok() == Some(value) { &nearest_even } else { &shortest };
+    let (mantissa, exponent) = text.split_once('e').ok_or(DecimalError::InvalidLiteral)?;
+    let exponent = exponent.parse::<i16>().map_err(|_| DecimalError::InvalidLiteral)?;
+    if exponent > MAX_NUMBER_EXPONENT {
+        return Err(DecimalError::FloatingSourceOutOfRange);
+    }
+    if exponent >= i16::from(target.precision - target.scale) {
+        return apply_assignment_mode(Err(DecimalError::OutOfRange), sign, target, mode);
+    }
+    let places = mantissa.len().saturating_sub(2) as i16;
+    let shift = exponent - places + i16::from(target.scale);
+    let adjusted = if shift < -places - 1 {
+        BigInt::from(0)
+    } else {
+        let digits = mantissa.bytes().filter(|&byte| byte != b'.')
+            .fold(0_u64, |digits, byte| digits * 10 + u64::from(byte - b'0'));
+        let coefficient = BigInt::from_biguint(sign, digits.into());
+        if shift >= 0 {
+            coefficient * power(shift as u8)
+        } else {
+            round_quotient(coefficient, &power((-shift) as u8))
+        }
+    };
+    apply_assignment_mode(Decimal::from_coefficient(adjusted, target), sign, target, mode)
+}
+
+fn apply_assignment_mode(
+    result: Result<Decimal, DecimalError>,
+    sign: Sign,
+    target: DecimalType,
+    mode: AssignmentMode,
+) -> Result<Decimal, DecimalError> {
+    match result {
+        Err(DecimalError::OutOfRange) if mode == AssignmentMode::Clamp => {
+            let limit = power(target.precision) - 1u8;
+            let coefficient = if sign == Sign::Minus { -limit } else { limit };
+            Decimal::from_coefficient(coefficient, target)
+        }
+        result => result,
     }
 }
 

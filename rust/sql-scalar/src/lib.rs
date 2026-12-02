@@ -368,8 +368,33 @@ fn cast_integer(target: IntegerType, value: &Value, overflow: OverflowPolicy) ->
             }
             Ok(Value::Unsigned(clamped))
         }
+        (_, Value::Float32(value)) => floating_to_integer(target, f64::from(*value), overflow),
+        (_, Value::Float64(value)) => floating_to_integer(target, *value, overflow),
         _ => Err(Error::TypeMismatch),
     }
+}
+
+fn floating_to_integer(
+    target: IntegerType,
+    value: f64,
+    overflow: OverflowPolicy,
+) -> Result<Value, Error> {
+    const I64_BOUND: f64 = 9_223_372_036_854_775_808.0;
+    const U64_BOUND: f64 = 18_446_744_073_709_551_616.0;
+    let rounded = value.round_ties_even();
+    let (value, in_range) = match target {
+        IntegerType::Signed(_) => {
+            // A floating-point representation of INT64_MAX is exactly 2^63.
+            (Value::Signed(rounded as i64), (-I64_BOUND..=I64_BOUND).contains(&rounded))
+        }
+        IntegerType::Unsigned(_) => {
+            (Value::Unsigned(rounded as u64), (0.0..U64_BOUND).contains(&rounded))
+        }
+    };
+    if !in_range && overflow == OverflowPolicy::Error {
+        return Err(Error::FloatOutOfRange);
+    }
+    cast_integer(target, &value, overflow)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1381,14 +1406,19 @@ impl Program {
             },
             Node::AssignDecimal { input, target, overflow } => {
                 let value = child(*input)?;
-                let source = match &value {
-                    Value::Null => None,
-                    Value::Decimal(decimal) => Some(decimal.as_ref()),
-                    _ => return Err(Error::TypeMismatch),
-                };
                 let mode = match overflow {
                     OverflowPolicy::Error => sql_decimal::AssignmentMode::Strict,
                     OverflowPolicy::Clamp => sql_decimal::AssignmentMode::Clamp,
+                };
+                let source = match &value {
+                    Value::Null => None,
+                    Value::Decimal(decimal) => Some(decimal.as_ref()),
+                    Value::Float32(_) | Value::Float64(_) => {
+                        return sql_decimal::assign_floating_decimal(value.as_ref().to_double()?, *target, mode)
+                            .map(|decimal| Value::Decimal(Arc::new(decimal)))
+                            .map_err(Error::Decimal);
+                    }
+                    _ => return Err(Error::TypeMismatch),
                 };
                 let context = sql_decimal::AssignmentContext { mode, warn_on_truncation: false };
                 let assignment = sql_decimal::assign_decimal(source, *target, context);

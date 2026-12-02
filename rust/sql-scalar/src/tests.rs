@@ -554,6 +554,26 @@ fn fixed_real_assignment_uses_the_target_width_and_rounds_midpoints_to_even() {
 }
 
 #[test]
+fn real_integer_assignment_rounds_before_checking_the_destination() {
+    let signed = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    let unsigned = SqlType::Integer(IntegerType::Unsigned(IntegerWidth::Bits64));
+    let tiny = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits8));
+    let program = Program::prepare(vec![
+        Node::Input(0),
+        Node::assignment(0, signed, OverflowPolicy::Error),
+        Node::assignment(0, unsigned, OverflowPolicy::Error),
+        Node::assignment(0, tiny, OverflowPolicy::Clamp),
+    ]).unwrap();
+    assert_eq!(program.evaluate(1, &[Value::Float64(-1.5)]), Ok(Value::Signed(-2)));
+    assert_eq!(program.evaluate(1, &[Value::Float32(2.5)]), Ok(Value::Signed(2)));
+    assert_eq!(program.evaluate(2, &[Value::Float64(-0.5)]), Ok(Value::Unsigned(0)));
+    assert_eq!(program.evaluate(2, &[Value::Float64(-0.500_000_000_000_000_1)]), Err(Error::FloatOutOfRange));
+    assert_eq!(program.evaluate(1, &[Value::Float64(9_223_372_036_854_775_808.0)]), Ok(Value::Signed(i64::MAX)));
+    assert_eq!(program.evaluate(2, &[Value::Float64(18_446_744_073_709_551_616.0)]), Err(Error::FloatOutOfRange));
+    assert_eq!(program.evaluate(3, &[Value::Float64(127.5)]), Ok(Value::Signed(127)));
+}
+
+#[test]
 fn membership_and_case_convert_only_the_floating_comparison_pairs() {
     let program = Program::prepare(vec![
         Node::Input(0),

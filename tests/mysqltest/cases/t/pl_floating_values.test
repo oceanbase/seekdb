@@ -52,6 +52,9 @@ BEGIN
   DECLARE local_value DOUBLE(2,3);
   RETURN local_value;
 END//
+CREATE FUNCTION fp_real_integer(input_value DOUBLE) RETURNS BIGINT RETURN input_value//
+CREATE FUNCTION fp_real_decimal(input_value DOUBLE) RETURNS DECIMAL(16,2) RETURN input_value//
+CREATE FUNCTION fp_real_wide(input_value DOUBLE) RETURNS DECIMAL(32,5) RETURN input_value//
 --error 1063
 CREATE FUNCTION fp_bad_precision() RETURNS DOUBLE
 BEGIN
@@ -74,6 +77,10 @@ SELECT fp_quantized(1.125) AS tie, fp_quantized(999.990001) AS boundary;
 SELECT fp_scaled_compare(0.1,0.2,0.3) AS matches_scale;
 --error 1427
 SELECT fp_late_scale();
+SELECT fp_real_integer(2.5E0) AS nearest_even, fp_real_integer(9223372036854775808E0) AS limit_value;
+SELECT fp_real_decimal(1.005E0) AS cents, fp_real_wide(1234567890123456.25E0) AS decimal_tie;
+--error 1264
+SELECT fp_real_decimal(1E126);
 --disable_query_log
 DROP PROCEDURE fp_copy;
 DROP FUNCTION fp_promoted;
@@ -82,6 +89,9 @@ DROP FUNCTION fp_mixed;
 DROP FUNCTION fp_quantized;
 DROP FUNCTION fp_scaled_compare;
 DROP FUNCTION fp_late_scale;
+DROP FUNCTION fp_real_integer;
+DROP FUNCTION fp_real_decimal;
+DROP FUNCTION fp_real_wide;
 DROP TABLE fp_rows;
 SET sql_mode = @saved_floating_values_mode;
 --enable_query_log

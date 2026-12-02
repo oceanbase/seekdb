@@ -1772,6 +1772,9 @@ int ObPLExecState::execute()
       case Kind::ValueOutOfRange:
         ret = OB_DATA_OUT_OF_RANGE;
         break;
+      case Kind::NumericOverflow:
+        ret = OB_NUMERIC_OVERFLOW;
+        break;
       case Kind::StringTooLong:
         ret = OB_SIZE_OVERFLOW;
         break;

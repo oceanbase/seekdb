@@ -318,6 +318,7 @@ mod ffi {
         ReturnValue,
         Overflow,
         ValueOutOfRange,
+        NumericOverflow,
         StringTooLong,
         ValueTooLong,
         DataTruncated,
@@ -1458,6 +1459,9 @@ impl From<Event> for ffi::StepResult {
             Event::Complete(Err(Fault::Scalar(sql_scalar::Error::NegationOverflow))) => {
                 Self::new(Kind::NegationOverflow)
             }
+            Event::Complete(Err(Fault::Scalar(sql_scalar::Error::Decimal(
+                sql_scalar::DecimalError::FloatingSourceOutOfRange,
+            )))) => Self::new(Kind::NumericOverflow),
             Event::Complete(Err(Fault::Scalar(
                 sql_scalar::Error::SignedOutOfRange { .. }
                 | sql_scalar::Error::UnsignedOutOfRange { .. }

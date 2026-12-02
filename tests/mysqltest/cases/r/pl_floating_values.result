@@ -29,3 +29,11 @@ matches_scale
 111
 SELECT fp_late_scale();
 ERROR 42000: For float(M,D), double(M,D) or decimal(M,D), M must be >= D (column 'local_value').
+SELECT fp_real_integer(2.5E0) AS nearest_even, fp_real_integer(9223372036854775808E0) AS limit_value;
+nearest_even	limit_value
+2	9223372036854775807
+SELECT fp_real_decimal(1.005E0) AS cents, fp_real_wide(1234567890123456.25E0) AS decimal_tie;
+cents	decimal_tie
+1.01	1234567890123456.20000
+SELECT fp_real_decimal(1E126);
+ERROR 22003: Result value was out of range when casting varchar to number

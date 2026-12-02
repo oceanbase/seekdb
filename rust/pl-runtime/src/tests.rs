@@ -49,6 +49,55 @@ fn stored_body_rejects_nested_create_without_binding_its_return() {
 }
 
 #[test]
+fn compiles_real_assignments_into_integer_and_decimal_slots() {
+    use crate::compiler::{compile_routine, Parameter};
+    use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
+    use sql_scalar::{Decimal, DecimalType, FloatingType, IntegerType, IntegerWidth, SqlType};
+
+    let decimal = SqlType::Decimal(DecimalType::new(16, 2).unwrap());
+    let signed = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    let unsigned = SqlType::Integer(IntegerType::Unsigned(IntegerWidth::Bits64));
+    let parameters = [
+        Parameter { name: b"amount", ty: SqlType::Floating(FloatingType::DOUBLE), output: false },
+        Parameter { name: b"credit", ty: SqlType::Floating(FloatingType::SINGLE), output: false },
+        Parameter { name: b"cents", ty: decimal, output: true },
+        Parameter { name: b"whole", ty: signed, output: true },
+        Parameter { name: b"count_out", ty: unsigned, output: true },
+    ];
+    let source = b"PROCEDURE p(IN amount DOUBLE, IN credit FLOAT,
+        OUT cents DECIMAL(16,2), OUT whole BIGINT, OUT count_out BIGINT UNSIGNED)
+      BEGIN
+        DECLARE rounded DECIMAL(16,2) DEFAULT amount;
+        SET cents = rounded;
+        SET whole = amount;
+        SET count_out = credit;
+      END";
+    let parsed = parse(
+        source, SqlMode::default(), ParseMode::Routine, StackBounds { low: 0, high: usize::MAX },
+    ).unwrap_or_else(|_| panic!("stored procedure should parse"));
+    let body = compile_routine(parsed.root(), source, &parameters, None, COMPILE_OPTIONS)
+        .unwrap()
+        .unwrap();
+    let mut runtime = Runtime::default();
+    let frame = runtime.enter(Arc::new(body.program), vec![
+        Value::Float64(1.005), Value::Float32(-0.5), Value::Null, Value::Null, Value::Null,
+    ]).unwrap();
+    assert_eq!(
+        runtime.step(frame, 100),
+        Ok(Event::Complete(Ok(Completion {
+            returned: Return::FellThrough,
+            outputs: vec![
+                Value::Decimal(Arc::new(Decimal::from_sql_text(b"1.01").unwrap())),
+                Value::Signed(1),
+                Value::Unsigned(0),
+            ],
+            restore_diagnostics: false,
+            consume_warning: false,
+        }))),
+    );
+}
+
+#[test]
 fn compiles_and_runs_a_decimal_procedure_from_stored_source() {
     use crate::compiler::{compile_routine, Parameter};
     use sql_decimal::{Decimal, DecimalType};
