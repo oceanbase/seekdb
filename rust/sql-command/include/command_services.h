@@ -33,7 +33,16 @@ enum class PrivilegeObject : uint8_t;
 
 namespace command
 {
+struct NormalColumnAdapter;
 struct DefaultLiteralContext;
+struct BoundDefaultValue;
+struct ColumnAttributeEffect;
+struct PreparedColumnDefault;
+int32_t apply_column_attribute(NormalColumnAdapter &ctx, ColumnAttributeEffect effect) noexcept;
+const DefaultLiteralContext &column_literal_context(const NormalColumnAdapter &ctx) noexcept;
+PreparedColumnDefault prepare_column_default(NormalColumnAdapter &ctx, const BoundDefaultValue &value) noexcept;
+bool stored_column_default_is_null(const NormalColumnAdapter &ctx) noexcept;
+
 struct DefaultTemporalResult;
 struct DefaultFloatResult;
 enum class DefaultLiteralKind : uint8_t;

@@ -67,7 +67,7 @@ impl Node {
 }
 
 use crate::bridge::ffi::{
-    AlterSubpartitionAddition, AnalyzeAction, AnalyzeDefinition, ColumnDefinition, ColumnGeneration, ColumnPosition, ColumnSkipIndexSyntax,
+    AlterSubpartitionAddition, AnalyzeAction, AnalyzeDefinition, ColumnDefinition, ColumnGeneration, ColumnPosition,
     JsonStorageDefinition,
     IndexDefinition, IndexKind, IndexMethod, PartitionElement, PartitionKind,
     PartitionValues, TableDefinition,
@@ -433,6 +433,23 @@ impl Node {
         child(self, Kind::GeneratedColumn).map(|generated| &generated.children[0])
     }
 
+    pub fn column_timestamp_update_scale(&self) -> Option<i16> {
+        (self.kind == Kind::OnUpdate).then(|| {
+            crate::expression::call_arguments(column_attribute_expression(self))
+                .first()
+                .map_or(0, |argument| crate::expression::integer_literal_value(argument) as i16)
+        })
+    }
+
+    pub fn declared_skip_index(&self) -> Option<(bool, bool)> {
+        (self.kind == Kind::ColumnSkipIndex).then(|| {
+            (
+                child(self, Kind::SkipIndexMinMax).is_some(),
+                child(self, Kind::SkipIndexSum).is_some(),
+            )
+        })
+    }
+
     pub fn column_comment(&self) -> Option<&[u8]> {
         (self.kind == Kind::ColumnComment).then(|| column_attribute_text(self))
     }
@@ -455,16 +472,6 @@ pub(crate) fn column_attribute_text(attribute: &Node) -> &[u8] {
         attribute.children[0].text.as_bytes()
     }
 }
-pub(crate) fn column_srid(attribute: &Node) -> u64 {
-    attribute.children[0].value
-}
-pub(crate) fn column_skip_index(attribute: &Node) -> ColumnSkipIndexSyntax {
-    ColumnSkipIndexSyntax {
-        min_max: child(attribute, Kind::SkipIndexMinMax).is_some(),
-        sum: child(attribute, Kind::SkipIndexSum).is_some(),
-    }
-}
-
 pub(crate) struct Index {
     pub kind: u64,
     pub name: Option<Node>,

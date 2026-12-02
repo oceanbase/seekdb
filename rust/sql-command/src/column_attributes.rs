@@ -1,0 +1,228 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use sql_parser::{Node, NodeKind};
+
+#[derive(Clone, Copy)]
+pub(crate) enum Storage {
+    Text,
+    Json,
+    Geometry,
+    Collection,
+    Other,
+}
+
+pub(crate) struct Capabilities {
+    pub storage: Storage,
+    pub forbid_lob_key: bool,
+    pub udt: bool,
+    pub default_timestamp: bool,
+    pub update_timestamp: bool,
+    pub scale: i16,
+    pub numeric_auto_increment: bool,
+    pub skip_index_forbidden: bool,
+    pub skip_sum_supported: bool,
+    pub collation_supported: bool,
+}
+
+pub(crate) struct InitialState {
+    pub nullable: bool,
+    pub auto_increment: bool,
+    pub skip_sum: bool,
+}
+
+pub(crate) struct DefaultValue {
+    pub null: bool,
+    pub timestamp_scale: Option<i16>,
+}
+
+pub(crate) enum Error<E> {
+    Service(E),
+    WrongKey,
+    JsonKey,
+    SpatialKey,
+    DefaultNotAllowed,
+    InvalidDefault,
+    LobDefault,
+    InvalidSyntax,
+    ColumnSpec,
+    OnUpdate,
+    InvalidSrid,
+    SkipIndex,
+    AmbiguousNullability,
+}
+
+pub(crate) enum Action<'a> {
+    Null { nullable: bool },
+    NotNull,
+    PrimaryKey,
+    Unique,
+    AutoIncrement,
+    Comment(&'a [u8]),
+    OnUpdate,
+    Check(&'a Node),
+    Srid(u64),
+    Chunk(&'a Node),
+    SkipIndex { min_max: bool, sum: bool },
+    Collation(&'a [u8]),
+    PublishDefault,
+    PublishChecks,
+    RequireValue,
+}
+
+pub(crate) trait ColumnWriter {
+    type Error;
+    fn apply(&mut self, action: Action<'_>) -> Result<(), Self::Error>;
+    fn prepare_default(&mut self, syntax: &Node) -> Result<DefaultValue, Self::Error>;
+    fn stored_default_is_null(&self) -> bool;
+}
+
+pub(crate) fn bind<E>(
+    attributes: &[Node],
+    column: Capabilities,
+    initial: InitialState,
+    allow_default: bool,
+    writer: &mut impl ColumnWriter<Error = E>,
+) -> Result<(), Error<E>> {
+    if attributes.is_empty() {
+        return Ok(());
+    }
+    let mut nullable = initial.nullable;
+    let mut auto_increment = initial.auto_increment;
+    let mut skip_sum = initial.skip_sum;
+    let mut primary = false;
+    let mut explicit_null = false;
+    let mut explicit_not_null = false;
+    let mut has_default = false;
+    for attribute in attributes {
+        let action = match attribute.kind() {
+            NodeKind::Nullable => {
+                explicit_null = true;
+                nullable = !primary;
+                Action::Null { nullable }
+            }
+            NodeKind::NotNull => {
+                explicit_not_null = true;
+                nullable = false;
+                Action::NotNull
+            }
+            NodeKind::ColumnPrimaryKey | NodeKind::UniqueKey => {
+                if matches!(column.storage, Storage::Collection)
+                    || column.forbid_lob_key
+                    || column.udt
+                {
+                    return Err(Error::WrongKey);
+                }
+                match column.storage {
+                    Storage::Json => return Err(Error::JsonKey),
+                    Storage::Geometry => return Err(Error::SpatialKey),
+                    _ => (),
+                }
+                if attribute.kind() == NodeKind::ColumnPrimaryKey {
+                    primary = true;
+                    nullable = false;
+                    Action::PrimaryKey
+                } else {
+                    Action::Unique
+                }
+            }
+            NodeKind::ColumnDefault => {
+                if !allow_default {
+                    return Err(Error::DefaultNotAllowed);
+                }
+                let value = writer.prepare_default(attribute).map_err(Error::Service)?;
+                if let Some(scale) = value.timestamp_scale {
+                    if !column.default_timestamp || scale != column.scale {
+                        return Err(Error::InvalidDefault);
+                    }
+                }
+                if !value.null {
+                    match column.storage {
+                        Storage::Text => return Err(Error::InvalidDefault),
+                        Storage::Json | Storage::Geometry | Storage::Collection => {
+                            return Err(Error::LobDefault)
+                        }
+                        Storage::Other => (),
+                    }
+                }
+                // The parser keeps the last DEFAULT declaration.
+                has_default = true;
+                Action::PublishDefault
+            }
+            NodeKind::AutoIncrement => {
+                if matches!(
+                    column.storage,
+                    Storage::Text | Storage::Json | Storage::Geometry
+                ) {
+                    return Err(Error::ColumnSpec);
+                }
+                auto_increment = true;
+                Action::AutoIncrement
+            }
+            NodeKind::ColumnComment => {
+                Action::Comment(attribute.column_comment().unwrap_or_default())
+            }
+            NodeKind::OnUpdate => {
+                if !column.update_timestamp
+                    || attribute.column_timestamp_update_scale() != Some(column.scale)
+                {
+                    return Err(Error::OnUpdate);
+                }
+                Action::OnUpdate
+            }
+            NodeKind::CheckConstraint => Action::Check(attribute),
+            NodeKind::Srid => Action::Srid(attribute.declared_srid().ok_or(Error::InvalidSrid)?),
+            NodeKind::StorageChunk => Action::Chunk(attribute),
+            NodeKind::ColumnSkipIndex => {
+                let (min_max, sum) = attribute
+                    .declared_skip_index()
+                    .expect("skip index attribute");
+                // A nonempty declaration validates the previous SUM state.
+                if (min_max || sum)
+                    && (column.skip_index_forbidden || (skip_sum && !column.skip_sum_supported))
+                {
+                    return Err(Error::SkipIndex);
+                }
+                skip_sum = sum;
+                Action::SkipIndex { min_max, sum }
+            }
+            NodeKind::Collation if column.collation_supported => {
+                Action::Collation(attribute.as_text())
+            }
+            NodeKind::Collation | NodeKind::ColumnVisible | NodeKind::ColumnInvisible => continue,
+            _ => return Err(Error::InvalidSyntax),
+        };
+        writer.apply(action).map_err(Error::Service)?;
+    }
+    writer
+        .apply(Action::PublishChecks)
+        .map_err(Error::Service)?;
+    let null_default = writer.stored_default_is_null();
+    if has_default && null_default && !nullable {
+        return Err(Error::InvalidDefault);
+    }
+    if explicit_null && explicit_not_null {
+        return Err(Error::AmbiguousNullability);
+    }
+    if auto_increment {
+        if !null_default {
+            return Err(Error::InvalidDefault);
+        }
+        if !column.numeric_auto_increment {
+            return Err(Error::ColumnSpec);
+        }
+        writer.apply(Action::RequireValue).map_err(Error::Service)?;
+    }
+    Ok(())
+}

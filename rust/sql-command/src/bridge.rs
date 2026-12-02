@@ -386,6 +386,86 @@ mod ffi {
         expression_end: usize,
     }
 
+    enum ColumnAttributeStorage {
+        Text,
+        Json,
+        Geometry,
+        Collection,
+        Other,
+    }
+
+    struct ColumnAttributeFacts {
+        storage: ColumnAttributeStorage,
+        forbid_lob_key: bool,
+        udt: bool,
+        default_timestamp: bool,
+        update_timestamp: bool,
+        scale: i16,
+        numeric_auto_increment: bool,
+        skip_index_forbidden: bool,
+        skip_sum_supported: bool,
+        collation_supported: bool,
+        nullable: bool,
+        auto_increment: bool,
+        skip_sum: bool,
+    }
+
+    enum ColumnAttributeAction {
+        Null,
+        NotNull,
+        PrimaryKey,
+        Unique,
+        AutoIncrement,
+        Comment,
+        OnUpdate,
+        Check,
+        Srid,
+        Chunk,
+        SkipIndex,
+        Collation,
+        PublishDefault,
+        PublishChecks,
+        RequireValue,
+    }
+
+    struct ColumnAttributeEffect<'a> {
+        action: ColumnAttributeAction,
+        text: &'a [u8],
+        node: &'a Node,
+        srid: u64,
+        enabled: bool,
+        sum: bool,
+    }
+
+    struct PreparedColumnDefault {
+        code: i32,
+        null: bool,
+        current_timestamp: bool,
+        scale: i16,
+    }
+
+    enum ColumnAttributeStatus {
+        Valid,
+        Service,
+        WrongKey,
+        JsonKey,
+        SpatialKey,
+        DefaultNotAllowed,
+        InvalidDefault,
+        LobDefault,
+        InvalidSyntax,
+        ColumnSpec,
+        OnUpdate,
+        InvalidSrid,
+        SkipIndex,
+        AmbiguousNullability,
+    }
+
+    struct ColumnAttributeResult {
+        status: ColumnAttributeStatus,
+        code: i32,
+    }
+
     enum GeneratedAttributeKind {
         Null,
         NotNull,
@@ -439,6 +519,7 @@ mod ffi {
         enum_set_members: Vec<BoundEnumSetMember<'a>>,
         generation: BoundColumnGeneration<'a>,
         visibility: ColumnVisibility,
+        has_normal_attributes: bool,
     }
 
     enum TaskWaitMode {
@@ -1878,6 +1959,12 @@ mod ffi {
         #[namespace = "oceanbase::sql"]
         type ObResolverParams;
 
+        type NormalColumnAdapter;
+        fn apply_column_attribute(ctx: Pin<&mut NormalColumnAdapter>, effect: ColumnAttributeEffect<'_>) -> i32;
+        fn column_literal_context(ctx: &NormalColumnAdapter) -> &DefaultLiteralContext;
+        fn prepare_column_default(ctx: Pin<&mut NormalColumnAdapter>, value: &BoundDefaultValue<'_>) -> PreparedColumnDefault;
+        fn stored_column_default_is_null(ctx: &NormalColumnAdapter) -> bool;
+
         type DefaultLiteralContext;
         fn default_temporal(ctx: &DefaultLiteralContext, kind: DefaultLiteralKind, text: &[u8]) -> DefaultTemporalResult;
         fn default_float(text: &[u8]) -> DefaultFloatResult;
@@ -2857,6 +2944,10 @@ mod ffi {
         unsafe fn bind_column_name<'a>(
             reference: &'a Node, database: &[u8], table: &[u8],
         ) -> BoundColumnName<'a>;
+        fn bind_normal_column_attributes(
+            node: &Node, ctx: Pin<&mut NormalColumnAdapter>, facts: ColumnAttributeFacts, allow_default: bool,
+        ) -> ColumnAttributeResult;
+
         unsafe fn bind_default_value<'a>(
             node: &'a Node, context: &DefaultLiteralContext,
         ) -> BoundDefaultValue<'a>;
@@ -7133,6 +7224,130 @@ impl From<ffi::ColumnTypeOptions> for crate::column_definition::ColumnTypeOption
     }
 }
 
+struct NormalColumnWire<'a> {
+    ctx: Pin<&'a mut ffi::NormalColumnAdapter>,
+    declaration: &'a Node,
+}
+
+impl crate::column_attributes::ColumnWriter for NormalColumnWire<'_> {
+    type Error = i32;
+
+    fn apply(&mut self, action: crate::column_attributes::Action<'_>) -> Result<(), i32> {
+        use crate::column_attributes::Action;
+        use ffi::ColumnAttributeAction as Wire;
+        let mut effect = ffi::ColumnAttributeEffect {
+            action: Wire::PublishChecks,
+            text: &[],
+            node: self.declaration,
+            srid: 0,
+            enabled: false,
+            sum: false,
+        };
+        effect.action = match action {
+            Action::Null { nullable } => {
+                effect.enabled = nullable;
+                Wire::Null
+            }
+            Action::NotNull => Wire::NotNull,
+            Action::PrimaryKey => Wire::PrimaryKey,
+            Action::Unique => Wire::Unique,
+            Action::AutoIncrement => Wire::AutoIncrement,
+            Action::Comment(text) => {
+                effect.text = text;
+                Wire::Comment
+            }
+            Action::OnUpdate => Wire::OnUpdate,
+            Action::Check(node) => {
+                effect.node = node;
+                Wire::Check
+            }
+            Action::Srid(srid) => {
+                effect.srid = srid;
+                Wire::Srid
+            }
+            Action::Chunk(node) => {
+                effect.node = node;
+                Wire::Chunk
+            }
+            Action::SkipIndex { min_max, sum } => {
+                effect.enabled = min_max;
+                effect.sum = sum;
+                Wire::SkipIndex
+            }
+            Action::Collation(text) => {
+                effect.text = text;
+                Wire::Collation
+            }
+            Action::PublishDefault => Wire::PublishDefault,
+            Action::PublishChecks => Wire::PublishChecks,
+            Action::RequireValue => Wire::RequireValue,
+        };
+        service_result(ffi::apply_column_attribute(self.ctx.as_mut(), effect))
+    }
+
+    fn prepare_default(&mut self, syntax: &Node) -> Result<crate::column_attributes::DefaultValue, i32> {
+        let bound = bind_default_value(syntax, ffi::column_literal_context(self.ctx.as_ref().get_ref()));
+        let fact = ffi::prepare_column_default(self.ctx.as_mut(), &bound);
+        service_result(fact.code)?;
+        Ok(crate::column_attributes::DefaultValue {
+            null: fact.null,
+            timestamp_scale: fact.current_timestamp.then_some(fact.scale),
+        })
+    }
+
+    fn stored_default_is_null(&self) -> bool {
+        ffi::stored_column_default_is_null(self.ctx.as_ref().get_ref())
+    }
+}
+
+fn bind_normal_column_attributes(
+    node: &Node, ctx: Pin<&mut ffi::NormalColumnAdapter>, facts: ffi::ColumnAttributeFacts, allow_default: bool,
+) -> ffi::ColumnAttributeResult {
+    use crate::column_attributes::{self, Capabilities, Error, InitialState, Storage};
+    use ffi::{ColumnAttributeStatus as Status, ColumnAttributeStorage as Wire};
+    let Some(definition) = node.as_column_definition() else {
+        return ffi::ColumnAttributeResult { status: Status::InvalidSyntax, code: 0 };
+    };
+    let capabilities = Capabilities {
+        storage: match facts.storage {
+            Wire::Text => Storage::Text,
+            Wire::Json => Storage::Json,
+            Wire::Geometry => Storage::Geometry,
+            Wire::Collection => Storage::Collection,
+            _ => Storage::Other,
+        },
+        forbid_lob_key: facts.forbid_lob_key,
+        udt: facts.udt,
+        default_timestamp: facts.default_timestamp,
+        update_timestamp: facts.update_timestamp,
+        scale: facts.scale,
+        numeric_auto_increment: facts.numeric_auto_increment,
+        skip_index_forbidden: facts.skip_index_forbidden,
+        skip_sum_supported: facts.skip_sum_supported,
+        collation_supported: facts.collation_supported,
+    };
+    let initial = InitialState { nullable: facts.nullable, auto_increment: facts.auto_increment, skip_sum: facts.skip_sum };
+    let result = column_attributes::bind(definition.attributes, capabilities, initial, allow_default,
+        &mut NormalColumnWire { ctx, declaration: node });
+    let status = match result {
+        Ok(()) => Status::Valid,
+        Err(Error::Service(code)) => return ffi::ColumnAttributeResult { status: Status::Service, code },
+        Err(Error::WrongKey) => Status::WrongKey,
+        Err(Error::JsonKey) => Status::JsonKey,
+        Err(Error::SpatialKey) => Status::SpatialKey,
+        Err(Error::DefaultNotAllowed) => Status::DefaultNotAllowed,
+        Err(Error::InvalidDefault) => Status::InvalidDefault,
+        Err(Error::LobDefault) => Status::LobDefault,
+        Err(Error::InvalidSyntax) => Status::InvalidSyntax,
+        Err(Error::ColumnSpec) => Status::ColumnSpec,
+        Err(Error::OnUpdate) => Status::OnUpdate,
+        Err(Error::InvalidSrid) => Status::InvalidSrid,
+        Err(Error::SkipIndex) => Status::SkipIndex,
+        Err(Error::AmbiguousNullability) => Status::AmbiguousNullability,
+    };
+    ffi::ColumnAttributeResult { status, code: 0 }
+}
+
 struct DefaultLiteralWire<'a>(&'a ffi::DefaultLiteralContext);
 
 impl crate::column_default::LiteralServices for DefaultLiteralWire<'_> {
@@ -7340,10 +7555,12 @@ fn bind_column_declaration<'a>(
             conflicting_nullability: false,
         },
         visibility: ffi::ColumnVisibility::Implicit,
+        has_normal_attributes: false,
     };
     match ColumnDeclaration::bind(node, database, table, options.into()) {
         Ok(bound) => {
             let definition = node.as_column_definition().expect("bound column definition");
+            result.has_normal_attributes = !definition.attributes.is_empty();
             result.visibility = match bind_visibility(definition.attributes, context.disallow_invisible) {
                 ColumnVisibility::Implicit => ffi::ColumnVisibility::Implicit,
                 ColumnVisibility::Visible => ffi::ColumnVisibility::Visible,

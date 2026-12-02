@@ -1917,10 +1917,6 @@ pub(crate) mod ffi {
         marker: &'a [u8],
         target: &'a [u8],
     }
-    struct ColumnSkipIndexSyntax {
-        min_max: bool,
-        sum: bool,
-    }
 
     struct ColumnDefinition<'a> {
         name: &'a Node,
@@ -2104,8 +2100,6 @@ pub(crate) mod ffi {
         fn column_position_name(node: &Node) -> &Node;
         fn column_attribute_expression(attribute: &Node) -> &Node;
         fn column_attribute_text(attribute: &Node) -> &[u8];
-        fn column_srid(attribute: &Node) -> u64;
-        fn column_skip_index(attribute: &Node) -> ColumnSkipIndexSyntax;
         unsafe fn index_definition<'a>(node: &'a Node) -> IndexDefinition<'a>;
         fn index_definition_name(node: &Node) -> &Node;
         fn index_definition_table(node: &Node) -> &Node;
@@ -2687,7 +2681,7 @@ use crate::ddl::{
     alter_partition_definition, alter_partition_exchange_name, alter_partition_exchange_table,
     alter_partition_names, alter_table_actions, alter_table_relation, alter_table_renamed_relation,
     column_attribute_expression, column_attribute_text, column_definition,
-    column_position_name, column_skip_index, column_srid,
+    column_position_name,
     database_name,
     index_column_expression, index_column_has_prefix, index_column_prefix, index_definition,
     index_definition_name, index_definition_partition, index_definition_table, index_option_global,
