@@ -1,0 +1,23 @@
+CREATE TABLE binding_window_unicode (id INT PRIMARY KEY, n INT);
+INSERT INTO binding_window_unicode VALUES (1,10),(2,20),(3,30);
+SELECT id,ROW_NUMBER() OVER win AS rn FROM binding_window_unicode
+WINDOW `wín` AS (ORDER BY id) ORDER BY id;
+id	rn
+1	1
+2	2
+3	3
+SELECT id,SUM(n) OVER helper AS s FROM binding_window_unicode
+WINDOW helper AS (`WÍN` RANGE 1 PRECEDING),`wín` AS (ORDER BY id) ORDER BY id;
+id	s
+1	10
+2	30
+3	50
+SELECT RANK() OVER `É` FROM binding_window_unicode
+WINDOW `É` AS (ORDER BY id),e AS ();
+ERROR 0A000: duplicate window name not supported
+SELECT RANK() OVER helper FROM binding_window_unicode
+WINDOW helper AS (`é` ORDER BY n),`É` AS (ORDER BY id);
+ERROR HY000: Window 'helper' cannot inherit 'É' since both contain an ORDER BY clause
+SELECT RANK() OVER `MÍSSING` FROM binding_window_unicode WINDOW w AS (ORDER BY id);
+ERROR HY000: Window name 'MÍSSING' is not defined.
+DROP TABLE binding_window_unicode;

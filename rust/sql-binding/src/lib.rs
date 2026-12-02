@@ -478,8 +478,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
     }
     let Some(query) = syntax
         .as_query()
-        .filter(|query| query.has_only_binding_clauses(output_target.is_some())
-            && window::native_window_names(query.named_windows()))
+        .filter(|query| query.has_only_binding_clauses(output_target.is_some()))
     else {
         return Ok(None);
     };

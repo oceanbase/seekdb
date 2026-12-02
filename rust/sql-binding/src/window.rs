@@ -292,7 +292,7 @@ impl<'sql> WindowInput<'sql> {
                 || !self.specification.order.is_empty()
                 || self.specification.reference.is_some_and(|reference| {
                     scope.named_windows.iter().any(|window| {
-                        reference.eq_ignore_ascii_case(window.name)
+                        catalog.window_names_equal(reference, window.name)
                             && !window.specification.order.is_empty()
                     })
                 }))
@@ -426,9 +426,6 @@ impl<'sql> WindowSpecInput<'sql> {
         allow_placeholder: bool,
     ) -> Option<Self> {
         let reference = spec.reference().map(Node::as_text);
-        if reference.is_some_and(|name| !name.is_ascii()) {
-            return None;
-        }
         let operand = |node| OperandInput::read_nested(node, context, false, depth);
         let frame = match spec.frame() {
             Some(frame) => Some(FrameInput::read(frame, context, depth, allow_placeholder)?),
@@ -477,7 +474,7 @@ impl<'sql> WindowSpecInput<'sql> {
             let inherited = scope
                 .named_windows
                 .iter()
-                .find(|definition| reference.eq_ignore_ascii_case(definition.name))
+                .find(|definition| catalog.window_names_equal(reference, definition.name))
                 .ok_or_else(|| {
                     BindError::Window(WindowError::UnknownDefinition(reference.to_vec()))
                 })?;
@@ -672,7 +669,9 @@ pub(crate) fn bind_named_windows<'sql, E>(
     context: QueryContext<'_>,
     catalog: &impl BindingCatalog<Error = E>,
 ) -> Result<Option<Vec<NamedWindow<'sql>>>, BindError<E>> {
-    let (order, error) = named_window_order(definitions, <[u8]>::eq_ignore_ascii_case);
+    let (order, error) = named_window_order(definitions, |left, right| {
+        catalog.window_names_equal(left, right)
+    });
     let mut windows = Vec::with_capacity(order.len());
     for index in order {
         let (name, spec) = named_window(&definitions[index]);
@@ -705,16 +704,6 @@ pub(crate) fn bind_named_windows<'sql, E>(
         return Err(BindError::Window(error));
     }
     Ok(Some(windows))
-}
-
-pub(crate) fn native_window_names(definitions: &[Node]) -> bool {
-    definitions.iter().all(|definition| {
-        let (name, spec) = named_window(definition);
-        name.is_ascii()
-            && spec
-                .reference()
-                .is_none_or(|reference| reference.as_text().is_ascii())
-    })
 }
 
 fn named_window(node: &Node) -> (&[u8], WindowSpec<'_>) {

@@ -738,6 +738,14 @@ struct Catalog<'a>(std::cell::RefCell<core::pin::Pin<&'a mut ffi::CatalogReader>
 impl CatalogSnapshot for Catalog<'_> {
     type Error = i32;
 
+    fn window_names_equal(&self, left: &[u8], right: &[u8]) -> bool {
+        if left.is_ascii() && right.is_ascii() {
+            left.eq_ignore_ascii_case(right)
+        } else {
+            ffi::window_names_equal(left, right)
+        }
+    }
+
     fn read_tables(&self, names: &[TableName<'_>]) -> Vec<Result<RelationLookup, Self::Error>> {
         let requests: Vec<_> = names
             .iter()
