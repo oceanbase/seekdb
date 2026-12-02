@@ -197,6 +197,12 @@ impl TemporalType {
         std::mem::discriminant(&self) == std::mem::discriminant(&other)
     }
 
+    pub fn converts_from_without_context(self, source: Self) -> bool {
+        use TemporalType::*;
+        self.same_kind(source)
+            || matches!((source, self), (Date, DateTime(_) | Time(_)) | (DateTime(_), Date | Time(_)))
+    }
+
     pub fn common_choice_type(self, other: Self) -> Option<Self> {
         use TemporalType::*;
         Some(match (self, other) {

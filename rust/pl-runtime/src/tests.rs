@@ -215,6 +215,75 @@ fn compiled_temporal_choices_keep_null_and_only_convert_the_selected_value() {
 }
 
 #[test]
+fn compiled_civil_time_conversions_preserve_dates_and_cast_precision() {
+    use crate::compiler::{Parameter, compile_routine};
+    use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
+    use sql_scalar::{
+        CalendarDate, CalendarDateTime, FractionalSecondsMode, FractionalSecondsPrecision,
+        IntegerType, IntegerWidth, SqlType, Temporal, TemporalType,
+    };
+
+    let source = b"BEGIN
+        DECLARE d DATE DEFAULT input_value;
+        SET day_out = CAST(input_value AS DATE);
+        SET assigned_clock = input_value;
+        SET cast_clock = CAST(input_value AS TIME(3));
+        SET same_midnight = d IN (input_value, NULL) AND input_value BETWEEN d AND input_value;
+      END";
+    let temporal = SqlType::Temporal;
+    let precise = FractionalSecondsPrecision::new(6).unwrap();
+    let coarse = FractionalSecondsPrecision::new(3).unwrap();
+    let day = temporal(TemporalType::Date);
+    let clock = temporal(TemporalType::Time(coarse));
+    let parameters = [
+        Parameter { name: b"input_value", ty: temporal(TemporalType::DateTime(precise)), output: false },
+        Parameter { name: b"day_out", ty: day, output: true },
+        Parameter { name: b"assigned_clock", ty: clock, output: true },
+        Parameter { name: b"cast_clock", ty: clock, output: true },
+        Parameter { name: b"same_midnight", ty: SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64)), output: true },
+    ];
+    let parsed = parse(
+        source, SqlMode::default(), ParseMode::Routine, StackBounds { low: 0, high: usize::MAX },
+    ).unwrap_or_else(|_| panic!("stored procedure should parse"));
+    let program = Arc::new(compile_routine(
+        parsed.root(), source, &parameters, None,
+        CompileOptions { fractional_seconds_mode: FractionalSecondsMode::Truncate, ..COMPILE_OPTIONS },
+    ).unwrap().unwrap().program);
+    let date = CalendarDate { year: 2024, month: 2, day: 31 };
+    let calendar = Temporal::CalendarDateTime(CalendarDateTime {
+        date, hour: 23, minute: 59, second: 59, microsecond: 999_999,
+    });
+    for (value, expected) in [
+        (Temporal::DateTime(Some(-1)), Temporal::Date(Some(-1))),
+        (calendar, Temporal::CalendarDate(date)),
+    ] {
+        let mut runtime = Runtime::default();
+        let frame = runtime.enter(Arc::clone(&program), vec![Value::Temporal(value)]).unwrap();
+        let Event::Complete(Ok(result)) = runtime.step(frame, 100).unwrap() else {
+            panic!("typed civil time conversions should complete without host SQL");
+        };
+        assert_eq!(result.outputs, [
+            Value::Temporal(expected),
+            Value::Temporal(Temporal::Time(86_399_999_000)),
+            Value::Temporal(Temporal::Time(86_400_000_000)),
+            Value::Null,
+        ]);
+    }
+
+    let mut runtime = Runtime::default();
+    let frame = runtime.enter(program, vec![Value::Temporal(Temporal::DateTime(None))]).unwrap();
+    let Event::Complete(Ok(result)) = runtime.step(frame, 100).unwrap() else {
+        panic!("zero date-time should be converted as a temporal value");
+    };
+    assert_eq!(result.outputs, [
+        Value::Temporal(Temporal::Date(None)),
+        Value::Temporal(Temporal::Time(0)),
+        Value::Temporal(Temporal::Time(0)),
+        Value::Signed(1),
+    ]);
+}
+
+#[test]
 fn compiles_real_assignments_into_integer_and_decimal_slots() {
     use crate::compiler::{compile_routine, Parameter};
     use sql_parser::{parse, ParseMode, SqlMode, StackBounds};

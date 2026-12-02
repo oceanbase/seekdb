@@ -90,6 +90,19 @@ impl Temporal {
             (Self::CalendarDate(date), TemporalType::DateTime(_)) => {
                 Some(Self::CalendarDateTime(CalendarDateTime { date, ..CalendarDateTime::default() }))
             }
+            (Self::DateTime(value), TemporalType::Date) => Some(Self::Date(
+                value.map(|value| i32::try_from(value.div_euclid(MICROS_PER_DAY)))
+                    .transpose().map_err(|_| Error::TypeMismatch)?,
+            )),
+            (Self::CalendarDateTime(value), TemporalType::Date) => Some(Self::CalendarDate(value.date)),
+            (Self::Date(_) | Self::CalendarDate(_), TemporalType::Time(_)) => Some(Self::Time(0)),
+            (Self::DateTime(value), TemporalType::Time(precision)) => {
+                let clock = value.map_or(0, |value| value.rem_euclid(MICROS_PER_DAY));
+                Some(Self::Time(mode.adjust(clock, precision)?))
+            }
+            (Self::CalendarDateTime(value), TemporalType::Time(precision)) => {
+                Some(Self::Time(mode.adjust(value.microseconds_since_midnight(), precision)?))
+            }
             (Self::DateTime(value), TemporalType::DateTime(precision)) => {
                 adjust_epoch(value, precision, mode, Self::DateTime)?
             }
@@ -138,6 +151,12 @@ fn adjust_epoch(
 }
 
 impl CalendarDateTime {
+    fn microseconds_since_midnight(self) -> i64 {
+        let seconds = i64::from(self.hour) * 3600 + i64::from(self.minute) * 60
+            + i64::from(self.second);
+        seconds * 1_000_000 + i64::from(self.microsecond)
+    }
+
     fn adjust(
         mut self,
         precision: FractionalSecondsPrecision,
@@ -148,9 +167,7 @@ impl CalendarDateTime {
         }
         const SECOND: i64 = 1_000_000;
         const DAY_SECONDS: i64 = 86_400;
-        let seconds = i64::from(self.hour) * 3600 + i64::from(self.minute) * 60
-            + i64::from(self.second);
-        let adjusted = mode.adjust(seconds * SECOND + i64::from(self.microsecond), precision)?;
+        let adjusted = mode.adjust(self.microseconds_since_midnight(), precision)?;
         let seconds = adjusted / SECOND;
         if seconds >= DAY_SECONDS {
             self.date = self.date.next_day();
