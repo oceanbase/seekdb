@@ -491,6 +491,19 @@ public:
                                const ObIArray<ObString> *const *output_enum_labels,
                                const BoundSessionOutput *session_outputs,
                                ParamStore &outputs);
+  static int prepare_bound_sql(common::ObIAllocator &allocator,
+                               ObSQLSessionInfo &session,
+                               ObIPLSqlRuntime &pl_sql_runtime,
+                               const ObString &sql,
+                               ObString &prepared_sql,
+                               stmt::StmtType &type,
+                               bool &for_update);
+  static int collect_bound_sql_dependencies(
+      const peg::Node &statement,
+      common::ObIAllocator &allocator,
+      ObSQLSessionInfo &session,
+      share::schema::ObSchemaGetterGuard &schema_guard,
+      ObIArray<share::schema::ObSchemaObjVersion> &dependencies);
   static int spi_prepare(common::ObIAllocator &allocator,
                          ObSQLSessionInfo &session,
                          ObMySQLProxy &sql_proxy,
@@ -1002,12 +1015,6 @@ private:
                                  share::schema::ObSchemaGetterGuard &schema_guard,
                                  sql::ObRawExprFactory &expr_factory,
                                  pl::ObPLBlockNS &secondary_namespace,
-                                 ObSPIPrepareResult &prepare_result);
-
-  static int resolve_ref_objects(const peg::Node &statement,
-                                 common::ObIAllocator &allocator,
-                                 ObSQLSessionInfo &session,
-                                 share::schema::ObSchemaGetterGuard &schema_guard,
                                  ObSPIPrepareResult &prepare_result);
 
   static int calc_dynamic_sqlstr(

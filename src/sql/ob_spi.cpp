@@ -1696,6 +1696,26 @@ int ObSPIService::spi_prepare(common::ObIAllocator &allocator,
                                            origin_source));
 }
 
+int ObSPIService::prepare_bound_sql(ObIAllocator &allocator,
+                                    ObSQLSessionInfo &session,
+                                    ObIPLSqlRuntime &pl_sql_runtime,
+                                    const ObString &sql,
+                                    ObString &prepared_sql,
+                                    stmt::StmtType &type,
+                                    bool &for_update)
+{
+  int ret = OB_SUCCESS;
+  PLPrepareCtx context(session, nullptr, false, false, false);
+  SMART_VAR(PLPrepareResult, prepared) {
+    OZ (pl_sql_runtime.prepare_pl_sql(sql, context, prepared), K(sql));
+    CK (OB_NOT_NULL(prepared.result_set_));
+    OZ (ob_write_string(allocator, prepared.result_set_->get_stmt_ps_sql(), prepared_sql));
+    OX (type = prepared.result_set_->get_stmt_type());
+    OX (for_update = prepared.result_set_->get_is_select_for_update());
+  }
+  return ret;
+}
+
 namespace {
 int bind_embedded_sql(const ParsedSql &parsed, const peg::Node &origin, const ObPLBlockNS &ns,
                       ObIAllocator &allocator, ObString &sql,
@@ -1754,40 +1774,16 @@ int ObSPIService::spi_parse_prepare(common::ObIAllocator &allocator,
     } else if (OB_FAIL(bind_embedded_sql(parsed, origin, *secondary_namespace, allocator,
                                         prepare_result.route_sql_, bindings))) {
     } else {
-      PLPrepareCtx pl_prepare_ctx(session, NULL, false, false, false);
-      SMART_VAR(PLPrepareResult, pl_prepare_result) {
-        CK (OB_NOT_NULL(pl_sql_runtime));
-        OZ (pl_sql_runtime->prepare_pl_sql(
-          prepare_result.route_sql_, pl_prepare_ctx, pl_prepare_result), K(sql));
-        CK (OB_NOT_NULL(pl_prepare_result.result_set_));
-
-
-        if (OB_SUCC(ret)) {
-          OZ (ob_write_string(allocator, pl_prepare_result.result_set_->get_stmt_ps_sql(), prepare_result.ps_sql_));
-          prepare_result.type_ = pl_prepare_result.result_set_->get_stmt_type();
-          prepare_result.for_update_ = pl_prepare_result.result_set_->get_is_select_for_update();
-          prepare_result.has_hidden_rowid_ = false;
-          if (OB_FAIL(ret)) {
-          } else if (OB_FAIL(resolve_exec_params(bindings, parsed.source(), origin_source,
-                                          session,
-                                          schema_guard,
-                                          expr_factory,
-                                          *secondary_namespace,
-                                          prepare_result,
-                                          allocator))) {
-          } else if (OB_FAIL(resolve_into_params(*parsed.statement(),
-                                                session,
-                                                schema_guard,
-                                                expr_factory,
-                                                *secondary_namespace,
-                                                prepare_result))) {
-          } else if (OB_FAIL(resolve_ref_objects(*parsed.statement(), allocator,
-                                                session,
-                                                schema_guard,
-                                                prepare_result))) {
-          }
-        }
-      }
+      CK (OB_NOT_NULL(pl_sql_runtime));
+      OZ (prepare_bound_sql(allocator, session, *pl_sql_runtime, prepare_result.route_sql_,
+                            prepare_result.ps_sql_, prepare_result.type_, prepare_result.for_update_), K(sql));
+      OX (prepare_result.has_hidden_rowid_ = false);
+      OZ (resolve_exec_params(bindings, parsed.source(), origin_source, session, schema_guard,
+                              expr_factory, *secondary_namespace, prepare_result, allocator));
+      OZ (resolve_into_params(*parsed.statement(), session, schema_guard, expr_factory,
+                              *secondary_namespace, prepare_result));
+      OZ (collect_bound_sql_dependencies(*parsed.statement(), allocator, session, schema_guard,
+                                         prepare_result.ref_objects_));
     }
   }
   return ret;
@@ -5112,11 +5108,12 @@ int ObSPIService::resolve_into_params(const peg::Node &statement,
   return ret;
 }
 
-int ObSPIService::resolve_ref_objects(const peg::Node &statement,
-                                      ObIAllocator &allocator,
-                                      ObSQLSessionInfo &session,
-                                      share::schema::ObSchemaGetterGuard &schema_guard,
-                                      ObSPIPrepareResult &prepare_result)
+int ObSPIService::collect_bound_sql_dependencies(
+    const peg::Node &statement,
+    ObIAllocator &allocator,
+    ObSQLSessionInfo &session,
+    share::schema::ObSchemaGetterGuard &schema_guard,
+    ObIArray<ObSchemaObjVersion> &dependencies)
 {
   int ret = OB_SUCCESS;
   for (const auto &reference : peg::embedded_sql_references(statement)) {
@@ -5130,7 +5127,7 @@ int ObSPIService::resolve_ref_objects(const peg::Node &statement,
       if (OB_SUCC(ret) && OB_FAIL(schema_guard.get_table_schema(database, relation, false, schema))) {
         if (ret == OB_TABLE_NOT_EXIST) { ret = OB_SUCCESS; }
       } else if (OB_SUCC(ret) && schema != nullptr) {
-        OZ (prepare_result.ref_objects_.push_back(ObSchemaObjVersion(
+        OZ (dependencies.push_back(ObSchemaObjVersion(
             schema->get_table_id(), schema->get_schema_version(), DEPENDENCY_TABLE)));
       }
     } else if (reference.kind == peg::SqlReferenceKind::Function) {
@@ -5160,7 +5157,7 @@ int ObSPIService::resolve_ref_objects(const peg::Node &statement,
           && OB_FAIL(schema_checker.get_standalone_function_info(udf_info.udf_database_, udf_info.udf_name_, function))) {
         if (ret == OB_ERR_SP_DOES_NOT_EXIST) { ret = OB_SUCCESS; }
       } else if (OB_SUCC(ret) && function != nullptr) {
-        OZ (prepare_result.ref_objects_.push_back(ObSchemaObjVersion(
+        OZ (dependencies.push_back(ObSchemaObjVersion(
             function->get_routine_id(), function->get_schema_version(), DEPENDENCY_FUNCTION)));
       }
     }
