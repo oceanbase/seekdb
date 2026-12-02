@@ -7,6 +7,7 @@
 </picture>
 
 # **Write. Search. Fork. The State Store for AI Agents.**
+[Official seekdb website](https://www.seekdb.ai/)
 
 <p>
     <a href="https://github.com/oceanbase/seekdb/stargazers">
