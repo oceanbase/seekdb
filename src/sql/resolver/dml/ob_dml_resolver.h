@@ -525,7 +525,7 @@ protected:
                                                 bool need_padding,
                                                 bool in_insert_value_list = false);
   int try_add_padding_expr_for_column_conv(const ColumnItem *column, ObRawExpr *&expr);
-  int resolve_generated_column_expr_temp(TableItem *table_item);
+  int resolve_generated_column_expr_temp(TableItem &table_item, const share::schema::ObTableSchema &table_schema);
   int deduce_generated_exprs(common::ObIArray<ObRawExpr*> &exprs);
   int resolve_external_name(ObQualifiedName &q_name,
                             ObIArray<ObQualifiedName> &columns,
