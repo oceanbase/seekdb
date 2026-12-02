@@ -109,6 +109,8 @@ mod ffi {
         RecursiveCteJoin,
         SetColumnCount,
         ValuesTargetColumnCount,
+        EmptyValuesRow,
+        TooManyValuesColumns,
         GeneratedValuesTarget,
         SetOrderTable,
         SubqueryColumnCount,
@@ -363,6 +365,12 @@ mod ffi {
         derived_index: usize,
         cte_level: usize,
         cte_index: usize,
+    }
+
+    struct ValuesLayout<'sql> {
+        rows: &'sql [Node],
+        width: usize,
+        diagnostic: Diagnostic,
     }
 
     struct Diagnostic {
@@ -960,6 +968,8 @@ mod ffi {
         fn bind_query_lock(query: &Node) -> QueryLockBinding;
         fn bind_partitions(nodes: &[Node], table: &TableSchemaReader) -> PartitionBinding;
         // Filename and path slices borrow the statement until the resolver copies them.
+        unsafe fn bind_values_table_rows<'sql>(rows: &'sql [Node], row_alias: bool, target_width: usize,
+                                               max_columns: usize) -> ValuesLayout<'sql>;
         unsafe fn bind_load_source<'sql>(statement: &'sql Node, enabled: bool, client_capable: bool,
                                          session_error: i32) -> LoadSourceBinding<'sql>;
         fn bind_load_format(statement: &Node, no_default_escape: bool) -> LoadFormatBinding;
@@ -1053,6 +1063,17 @@ fn folded_identifier(name: &[u8]) -> Vec<u8> {
     let length = ffi::fold_identifier(&mut folded);
     folded.truncate(length);
     folded
+}
+
+fn bind_values_table_rows(rows: &[sql_parser::Node], row_alias: bool, target_width: usize,
+                          max_columns: usize) -> ffi::ValuesLayout<'_> {
+    let widths = rows.iter().map(|row| sql_parser::query::row_elements(row).len());
+    let layout = crate::values::bind_rows(widths, row_alias.then_some(target_width), max_columns);
+    ffi::ValuesLayout {
+        rows: &rows[..layout.valid_rows],
+        width: layout.width,
+        diagnostic: layout.error.map_or_else(|| empty_diagnostic(ffi::BindStatus::Bound), diagnostic),
+    }
 }
 
 fn bind_load_source(statement: &sql_parser::Node, enabled: bool, client_capable: bool, session_error: i32) -> ffi::LoadSourceBinding<'_> {
@@ -1490,6 +1511,8 @@ fn diagnostic(error: BindError<i32>) -> ffi::Diagnostic {
         BindError::RecursiveCteInvalidBranch => BindStatus::RecursiveCteInvalidBranch,
         BindError::RecursiveCteJoin => BindStatus::RecursiveCteJoin,
         BindError::SetColumnCount => BindStatus::SetColumnCount,
+        BindError::EmptyValuesRow => BindStatus::EmptyValuesRow,
+        BindError::TooManyValuesColumns => BindStatus::TooManyValuesColumns,
         BindError::ValuesTargetColumnCount(row) => {
             diagnostic.catalog_error = row as i32;
             BindStatus::ValuesTargetColumnCount

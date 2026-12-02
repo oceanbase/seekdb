@@ -815,7 +815,7 @@ pub(crate) fn insert_on_duplicate(insert: &Node) -> &[Node] {
 pub(crate) fn insert_replace(insert: &Node) -> bool {
     child(insert, Kind::Replace).is_some()
 }
-pub(crate) fn row_elements(row: &Node) -> &[Node] {
+pub fn row_elements(row: &Node) -> &[Node] {
     &row.children
 }
 

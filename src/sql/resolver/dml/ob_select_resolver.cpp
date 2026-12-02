@@ -1326,6 +1326,10 @@ int binding::report_error(const Diagnostic &result)
       return OB_NOT_SUPPORTED;
     case Status::SetColumnCount:
       return OB_ERR_COLUMN_SIZE;
+    case Status::EmptyValuesRow:
+      return OB_ERR_VALUES_CLAUSE_NEED_HAVE_COLUMN;
+    case Status::TooManyValuesColumns:
+      return OB_ERR_TOO_MANY_COLUMNS;
     case Status::ValuesTargetColumnCount:
       LOG_USER_ERROR(OB_ERR_COULUMN_VALUE_NOT_MATCH, static_cast<int64_t>(result.catalog_error));
       return OB_ERR_COULUMN_VALUE_NOT_MATCH;
