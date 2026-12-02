@@ -22,6 +22,7 @@
 #include "share/rc/ob_server_runtime.h"
 #include "pl/ob_pl_router.h"
 #include "pl/ob_pl_exception_handling.h"
+#include "pl_source_location.h"
 #include "sql/resolver/ddl/ob_ddl_resolver.h"
 #include "sql/resolver/dml/ob_select_resolver.h"
 #include "sql/resolver/expr/ob_raw_expr_wrap_enum_set.h"
@@ -40,26 +41,9 @@ using namespace share::schema;
 namespace pl
 {
 
-namespace {
-struct StatementLocation {
-  int first_column_ = 0;
-  int first_line_ = 0;
-};
-
-StatementLocation statement_location(const ObString &source, const peg::Node &node)
+static PLSourceLocation statement_location(const ObString &source, const peg::Node &node)
 {
-  StatementLocation location{};
-  const auto span = node.span();
-  for (uint64_t i = 0; i < span.start; ++i) {
-    if (source.ptr()[i] == '\n') {
-      ++location.first_line_;
-      location.first_column_ = 0;
-    } else {
-      ++location.first_column_;
-    }
-  }
-  return location;
-}
+  return pl_source_location(source, node.span().start);
 }
 
 const char *ObPLResolver::ANONYMOUS_BLOCK   = "__anonymous_block__";
@@ -9167,34 +9151,7 @@ int ObPLResolver::record_error_line(ObSQLSessionInfo &session_info,
                                     int32_t line,
                                     int32_t col, const ObString &db_name, const ObString &package_name, const ObString &name)
 {
-  int ret = OB_SUCCESS;
-  // PL error lines are 1-based while internal positions are 0-based.
-  line++;
-  col++;
-  const ObWarningBuffer *buf = common::ob_get_tsi_warning_buffer();
-  if (NULL != buf && buf->get_error_line() == 0) {
-      ObSqlString &err_msg = session_info.get_pl_exact_err_msg();
-      err_msg.reset();
-      if (OB_FAIL(err_msg.append_fmt("\nat "))) {
-      } else if (name.case_compare("__anonymous_block__") != 0) {
-        if (!db_name.empty()) {
-         OZ (err_msg.append_fmt("%.*s.", db_name.length(), db_name.ptr()));
-        }
-        if (!package_name.empty()) {
-          if (!session_info.is_for_trigger_package() && !name.empty()) {
-            OZ (err_msg.append_fmt("%.*s.", package_name.length(), package_name.ptr()));
-          } else {
-            OZ (err_msg.append_fmt("%.*s", package_name.length(), package_name.ptr()));
-          }
-        }
-        if (!name.empty() && !session_info.is_for_trigger_package()) {
-          OZ (err_msg.append_fmt("%.*s", name.length(), name.ptr()));
-        }
-      }
-      OZ (err_msg.append_fmt(" line : %d, col : %d", line, col));
-      LOG_USER_ERROR_LINE_COLUMN(line, col);
-  }
-  return ret;
+  return record_pl_error_location(session_info, {line, col}, db_name, package_name, name);
 }
 
 int ObPLResolveCtx::get_user_type(uint64_t type_id, const ObUserDefinedType *&user_type, ObIAllocator *allocator) const
