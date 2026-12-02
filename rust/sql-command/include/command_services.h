@@ -409,6 +409,17 @@ struct PrimaryKeyMember;
 PartitionCoverageColumn read_partition_coverage_column(
     const PartitionKeyCoverageReader &reader, bool subpartition, size_t slot) noexcept;
 PrimaryKeyMember read_primary_key_member(const PartitionKeyCoverageReader &reader, uint64_t column_id) noexcept;
+struct ListRowComparison;
+struct ListAppendComparison;
+struct ListExistingRow;
+enum class ListGroupRelation : uint8_t;
+size_t list_comparison_group_count(const ListRowComparison &ctx) noexcept;
+ListGroupRelation compare_list_group(const ListRowComparison &ctx, size_t group) noexcept;
+size_t list_append_group_count(const ListAppendComparison &ctx, bool proposed) noexcept;
+int64_t list_append_row_count(const ListAppendComparison &ctx, bool proposed, size_t group) noexcept;
+ListExistingRow list_existing_row(const ListAppendComparison &ctx, size_t group, size_t row) noexcept;
+int32_t remember_list_row(ListAppendComparison &ctx, size_t group, size_t row) noexcept;
+bool matches_existing_list_row(const ListAppendComparison &ctx, size_t group, size_t row) noexcept;
 struct RangeBoundPair;
 struct RangeBoundColumn;
 int64_t range_bound_width(const RangeBoundPair &bounds) noexcept;

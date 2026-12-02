@@ -42,6 +42,7 @@ mod partition_bound_order;
 pub mod partition_definition;
 mod partition_expression;
 pub mod partition_keys;
+mod partition_list_membership;
 mod partition_names;
 mod partition_values;
 pub mod recycle_objects;

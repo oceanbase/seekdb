@@ -1752,6 +1752,33 @@ mod ffi {
         Unexpected,
     }
 
+    enum ListBoundStatus {
+        Valid,
+        Unexpected,
+        IncompatibleTypes,
+        Duplicate,
+        DefaultNotLast,
+        AppendAfterDefault,
+        Storage,
+    }
+
+    enum ListGroupRelation {
+        Distinct,
+        Match,
+        Unexpected,
+        IncompatibleTypes,
+    }
+
+    struct ListExistingRow {
+        width: usize,
+        starts_with_maximum: bool,
+    }
+
+    struct ListAppendResult {
+        status: ListBoundStatus,
+        storage_code: i32,
+    }
+
     enum RangeBoundMode {
         NewLayout,
         Append,
@@ -3271,6 +3298,15 @@ mod ffi {
             reader: &PartitionKeyCoverageReader, subpartition: bool, slot: usize,
         ) -> PartitionCoverageColumn;
         fn read_primary_key_member(reader: &PartitionKeyCoverageReader, column_id: u64) -> PrimaryKeyMember;
+        type ListRowComparison;
+        fn list_comparison_group_count(ctx: &ListRowComparison) -> usize;
+        fn compare_list_group(ctx: &ListRowComparison, group: usize) -> ListGroupRelation;
+        type ListAppendComparison;
+        fn list_append_group_count(ctx: &ListAppendComparison, proposed: bool) -> usize;
+        fn list_append_row_count(ctx: &ListAppendComparison, proposed: bool, group: usize) -> i64;
+        fn list_existing_row(ctx: &ListAppendComparison, group: usize, row: usize) -> ListExistingRow;
+        fn remember_list_row(ctx: Pin<&mut ListAppendComparison>, group: usize, row: usize) -> i32;
+        fn matches_existing_list_row(ctx: &ListAppendComparison, group: usize, row: usize) -> bool;
         type RangeBoundPair;
         fn range_bound_width(bounds: &RangeBoundPair) -> i64;
         fn range_bound_column(bounds: &RangeBoundPair, slot: usize) -> RangeBoundColumn;
@@ -3854,6 +3890,9 @@ mod ffi {
         fn bind_partition_value_type(family: PartitionFamily, facts: PartitionValueTypeFacts) -> PartitionValueTypeAction;
         fn partition_column_type_allowed(family: PartitionFamily, column: PartitionColumnType, logical_string: bool) -> bool;
         fn partition_type_requires_range_columns(column: PartitionColumnType) -> bool;
+        fn validate_list_default(group: usize, group_count: usize, width: usize) -> ListBoundStatus;
+        fn validate_new_list_row(ctx: &ListRowComparison) -> ListBoundStatus;
+        fn validate_append_list_rows(ctx: Pin<&mut ListAppendComparison>, subpartition: bool) -> ListAppendResult;
         fn validate_range_bound_pair(bounds: &RangeBoundPair, mode: RangeBoundMode) -> RangeBoundStatus;
         fn check_partition_expression(facts: &PartitionExpressionFacts<'_>) -> PartitionExpressionCheck;
         fn accepts_partition_operand(check: PartitionExpressionCheck, operand: PartitionOperand, unit: &[u8]) -> bool;
@@ -8468,6 +8507,81 @@ fn partition_column_type_allowed(
 fn partition_type_requires_range_columns(column: ffi::PartitionColumnType) -> bool {
     partition_column_type(column)
         .is_some_and(crate::partition_values::ColumnType::requires_range_columns)
+}
+
+fn list_bound_result<E>(result: Result<(), crate::partition_list_membership::Error<E>>) -> ffi::ListBoundStatus {
+    use crate::partition_list_membership::Error;
+    use ffi::ListBoundStatus as Status;
+
+    match result {
+        Ok(()) => Status::Valid,
+        Err(Error::Unexpected) => Status::Unexpected,
+        Err(Error::IncompatibleTypes) => Status::IncompatibleTypes,
+        Err(Error::Duplicate) => Status::Duplicate,
+        Err(Error::DefaultNotLast) => Status::DefaultNotLast,
+        Err(Error::AppendAfterDefault) => Status::AppendAfterDefault,
+        Err(Error::Storage(_)) => Status::Storage,
+    }
+}
+
+fn validate_list_default(group: usize, group_count: usize, width: usize) -> ffi::ListBoundStatus {
+    list_bound_result(crate::partition_list_membership::validate_default(group, group_count, width))
+}
+
+fn validate_new_list_row(ctx: &ffi::ListRowComparison) -> ffi::ListBoundStatus {
+    use crate::partition_list_membership::{validate_new_row, Error};
+    use ffi::ListGroupRelation as Relation;
+
+    let groups = (0..ffi::list_comparison_group_count(ctx)).map(|group| {
+        match ffi::compare_list_group(ctx, group) {
+            Relation::Distinct => Ok(false),
+            Relation::Match => Ok(true),
+            Relation::IncompatibleTypes => Err(Error::IncompatibleTypes),
+            _ => Err(Error::Unexpected),
+        }
+    });
+    list_bound_result(validate_new_row(groups))
+}
+
+struct ListAppendWire<'a>(Pin<&'a mut ffi::ListAppendComparison>);
+
+impl crate::partition_list_membership::AppendRows for ListAppendWire<'_> {
+    type StorageError = i32;
+
+    fn group_count(&self, proposed: bool) -> usize {
+        ffi::list_append_group_count(&self.0, proposed)
+    }
+
+    fn row_count(&self, proposed: bool, group: usize) -> Option<usize> {
+        usize::try_from(ffi::list_append_row_count(&self.0, proposed, group)).ok()
+    }
+
+    fn existing_row(&self, group: usize, row: usize) -> crate::partition_list_membership::ExistingRow {
+        let facts = ffi::list_existing_row(&self.0, group, row);
+        crate::partition_list_membership::ExistingRow {
+            width: facts.width,
+            starts_with_maximum: facts.starts_with_maximum,
+        }
+    }
+
+    fn remember_existing(&mut self, group: usize, row: usize) -> Result<(), i32> {
+        service_result(ffi::remember_list_row(self.0.as_mut(), group, row))
+    }
+
+    fn contains_proposed(&self, group: usize, row: usize) -> bool {
+        ffi::matches_existing_list_row(&self.0, group, row)
+    }
+}
+
+fn validate_append_list_rows(ctx: Pin<&mut ffi::ListAppendComparison>, subpartition: bool) -> ffi::ListAppendResult {
+    use crate::partition_list_membership::{validate_append, Error};
+
+    let result = validate_append(&mut ListAppendWire(ctx), subpartition);
+    let storage_code = match &result {
+        Err(Error::Storage(code)) => *code,
+        _ => 0,
+    };
+    ffi::ListAppendResult { status: list_bound_result(result), storage_code }
 }
 
 impl crate::partition_bound_order::AdjacentBounds for ffi::RangeBoundPair {

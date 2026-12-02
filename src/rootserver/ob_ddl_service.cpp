@@ -12003,7 +12003,7 @@ int ObDDLService::check_alter_add_partitions(const share::schema::ObTableSchema 
     }
 
   } else if (orig_table_schema.is_list_part()) {
-    if (OB_FAIL(check_add_list_partition(orig_table_schema, alter_table_schema))) {
+    if (OB_FAIL(sql::ObPartitionExecutorUtils::check_list_partition_append(orig_table_schema, alter_table_schema))) {
     }
   }
   return ret;
@@ -12125,7 +12125,7 @@ int ObDDLService::check_alter_add_subpartitions(const share::schema::ObTableSche
         }
       }
     } else if (orig_table_schema.is_list_subpart()) {
-      if (OB_FAIL(check_add_list_subpartition(*orig_parts.at(i), *inc_part))) {
+      if (OB_FAIL(sql::ObPartitionExecutorUtils::check_list_partition_append(*orig_parts.at(i), *inc_part))) {
       }
     }
 
@@ -12133,122 +12133,6 @@ int ObDDLService::check_alter_add_subpartitions(const share::schema::ObTableSche
   return ret;
 }
 
-// Check whether the newly added partition has a duplicate value with the old partition
-int ObDDLService::check_add_list_partition(const share::schema::ObPartitionSchema &orig_part,
-                                           const share::schema::ObPartitionSchema &new_part)
-{
-  int ret = OB_SUCCESS;
-  int64_t part_num = new_part.get_partition_num();
-  ObPartition **part_array = new_part.get_part_array();
-  int64_t orig_part_num = orig_part.get_partition_num();
-  ObPartition **orig_part_array = orig_part.get_part_array();
-  common::ObRowkey row_key;
-  if (OB_ISNULL(part_array) || OB_ISNULL(orig_part_array)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    common::hash::ObHashSet<common::ObRowkey> list_row_map;
-    if (OB_FAIL(list_row_map.create(hash::cal_next_prime(part_num),
-                                    ObModIds::OB_SCHEMA,
-                                    ObModIds::OB_SCHEMA))) {
-    } else {
-      for (int64_t i = 0; OB_SUCC(ret) && i < orig_part_num; ++i) {
-        if (OB_ISNULL(orig_part_array[i])) {
-          ret = OB_ERR_UNEXPECTED;
-        } else {
-          const ObIArray<common::ObNewRow>* orig_list_value = &(orig_part_array[i]->get_list_row_values());
-          OB_ASSERT(orig_list_value != nullptr);
-          for (int j = 0; OB_SUCC(ret) && j < orig_list_value->count(); ++j) {
-            const common::ObNewRow *new_row = &(orig_list_value->at(j));
-            if (1 <= new_row->get_count() && new_row->get_cell(0).is_max_value()) {
-              ret = OB_ERR_ADD_PARTITION_TO_DEFAULT_LIST;
-              LOG_USER_ERROR(OB_ERR_ADD_PARTITION_TO_DEFAULT_LIST);
-            } else {
-              row_key.reset();
-              row_key.assign(new_row->cells_, new_row->get_count());
-              if (OB_FAIL(list_row_map.set_refactored(row_key))) {
-              }
-            }
-          }
-        }
-      }// end for
-      for (int64_t i = 0; OB_SUCC(ret) && i < part_num; ++i) {
-        if (OB_ISNULL(part_array[i])) {
-          ret = OB_ERR_UNEXPECTED;
-        } else {
-          const ObIArray<common::ObNewRow>* list_value = &(part_array[i]->get_list_row_values());
-          OB_ASSERT(list_value != nullptr);
-          for (int j = 0; OB_SUCC(ret) && j < list_value->count(); ++j) {
-            row_key.reset();
-            row_key.assign(list_value->at(j).cells_, list_value->at(j).get_count());
-            if (OB_HASH_NOT_EXIST != list_row_map.exist_refactored(row_key)) {
-              ret = OB_ERR_MULTIPLE_DEF_CONST_IN_LIST_PART;
-              LOG_USER_ERROR(OB_ERR_MULTIPLE_DEF_CONST_IN_LIST_PART);
-            }
-          }//end for
-        }
-      }// end for
-    }
-  }
-  return ret;
-}
-
-// Check whether the newly added partition has a duplicate value with the old partition
-int ObDDLService::check_add_list_subpartition(const ObPartition &orig_part, const ObPartition &new_part)
-{
-  int ret = OB_SUCCESS;
-  int64_t subpart_num = new_part.get_subpartition_num();
-  ObSubPartition **subpart_array = new_part.get_subpart_array();
-  int64_t orig_subpart_num = orig_part.get_subpartition_num();
-  ObSubPartition **orig_subpart_array = orig_part.get_subpart_array();
-  common::ObRowkey row_key;
-  if (OB_ISNULL(subpart_array) || OB_ISNULL(orig_subpart_array)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    common::hash::ObHashSet<common::ObRowkey> list_row_map;
-    if (OB_FAIL(list_row_map.create(hash::cal_next_prime(subpart_num),
-                                    "ChkAddLstSPar",
-                                    "ChkAddLstSPar"))) {
-    } else {
-      for (int64_t i = 0; OB_SUCC(ret) && i < orig_subpart_num; ++i) {
-        if (OB_ISNULL(orig_subpart_array[i])) {
-          ret = OB_ERR_UNEXPECTED;
-        } else {
-          const ObIArray<common::ObNewRow>* orig_list_value = &(orig_subpart_array[i]->get_list_row_values());
-          OB_ASSERT(orig_list_value != nullptr);
-          for (int j = 0; OB_SUCC(ret) && j < orig_list_value->count(); ++j) {
-            const common::ObNewRow *new_row = &(orig_list_value->at(j));
-            if (1 == new_row->get_count() && new_row->get_cell(0).is_max_value()) {
-              ret = OB_ERR_ADD_PARTITION_TO_DEFAULT_LIST;
-              LOG_USER_ERROR(OB_ERR_ADD_PARTITION_TO_DEFAULT_LIST);
-            } else {
-              row_key.reset();
-              row_key.assign(new_row->cells_, new_row->get_count());
-              if (OB_FAIL(list_row_map.set_refactored(row_key))) {
-              }
-            }
-          }
-        }
-      }// end for
-      for (int64_t i = 0; OB_SUCC(ret) && i < subpart_num; ++i) {
-        if (OB_ISNULL(subpart_array[i])) {
-          ret = OB_ERR_UNEXPECTED;
-        } else {
-          const ObIArray<common::ObNewRow>* list_value = &(subpart_array[i]->get_list_row_values());
-          OB_ASSERT(list_value != nullptr);
-          for (int j = 0; OB_SUCC(ret) && j < list_value->count(); ++j) {
-            row_key.reset();
-            row_key.assign(list_value->at(j).cells_, list_value->at(j).get_count());
-            if (OB_HASH_NOT_EXIST != list_row_map.exist_refactored(row_key)) {
-              ret = OB_ERR_MULTIPLE_DEF_CONST_IN_LIST_PART;
-              LOG_USER_ERROR(OB_ERR_MULTIPLE_DEF_CONST_IN_LIST_PART);
-            }
-          }//end for
-        }
-      }// end for
-    }
-  }
-  return ret;
-}
 int ObDDLService::alter_table(obcall::ObAlterTableArg &alter_table_arg,
                               obcall::ObAlterTableRes &res)
 {
