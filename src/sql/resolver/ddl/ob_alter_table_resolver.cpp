@@ -1239,16 +1239,12 @@ int ObAlterTableResolver::resolve_index_column_list(rust::Slice<const command::I
             is_multi_value_index, reinterpret_cast<int*>(&index_keyname_)));
         if (OB_FAIL(ret)) {
           //do nothing
-        } else if (column.has_prefix) {
-          sort_item.prefix_len_ = column.prefix;
-          //can't not be zero
-          if (0 == sort_item.prefix_len_) {
-            ret = OB_KEY_PART_0;
-            LOG_USER_ERROR(OB_KEY_PART_0, sort_item.column_name_.length(), sort_item.column_name_.ptr());
-            SQL_RESV_LOG(WARN, "Key part length cannot be 0", K(sort_item), K(ret));
-          }
+        } else if (column.zero_prefix) {
+          ret = OB_KEY_PART_0;
+          LOG_USER_ERROR(OB_KEY_PART_0, sort_item.column_name_.length(), sort_item.column_name_.ptr());
+          SQL_RESV_LOG(WARN, "Key part length cannot be 0", K(sort_item), K(ret));
         } else {
-          sort_item.prefix_len_ = 0;
+          sort_item.prefix_len_ = column.prefix;
         }
         if (OB_SUCC(ret)) {
           const ObColumnSchemaV2 *column_schema = NULL;

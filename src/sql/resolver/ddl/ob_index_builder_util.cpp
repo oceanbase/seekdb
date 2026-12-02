@@ -815,10 +815,8 @@ int ObIndexBuilderUtil::generate_prefix_column(
     if (OB_ISNULL(old_column = data_schema.get_column_schema(sort_item.column_name_))) {
       ret = OB_ERR_KEY_COLUMN_DOES_NOT_EXITS;
       LOG_USER_ERROR(OB_ERR_KEY_COLUMN_DOES_NOT_EXITS, sort_item.column_name_.length(), sort_item.column_name_.ptr());
-    } else if (old_column->is_generated_column()) {
-      ret = OB_NOT_SUPPORTED;
-      LOG_USER_ERROR(OB_NOT_SUPPORTED, "prefix index on generated column");
-    } else if (OB_FAIL(sql::ObDDLResolver::check_prefix_key(sort_item.prefix_len_, *old_column))) {
+    } else if (OB_FAIL(sql::ObDDLResolver::check_index_prefix(
+        sort_item.prefix_len_, *old_column, old_column->is_generated_column()))) {
     } else if (OB_FAIL(databuff_printf(col_name_buf, OB_MAX_COLUMN_NAMES_LENGTH, name_pos, "__substr%d_%" PRId64 "",
                                        sort_item.prefix_len_, old_column->get_column_id()))) {
     } else if ((prefix_col = data_schema.get_column_schema(ObString(name_pos, col_name_buf))) != NULL) {

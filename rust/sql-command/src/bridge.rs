@@ -966,7 +966,7 @@ mod ffi {
         expression: &'a Node,
         name: &'a [u8],
         prefix: i32,
-        has_prefix: bool,
+        zero_prefix: bool,
         functional: bool,
         explicit_direction: bool,
     }
@@ -1446,6 +1446,64 @@ mod ffi {
         bytes: i64,
     }
 
+    enum IndexKeyDiagnostic {
+        Allowed,
+        PrefixType,
+        PrefixLength,
+        GeneratedPrefix,
+        TooLong,
+        WrongColumn,
+        MissingColumn,
+        InvalidColumnId,
+        FunctionalLob,
+        FunctionalJson,
+        Json,
+        Collection,
+    }
+
+    struct InlineIndexWidth {
+        total: i64,
+        limit: i64,
+        bytes: i64,
+        column_length: i32,
+        prefix: i32,
+        declared: bool,
+        form: IndexForm,
+    }
+
+    struct InlineIndexWidthResult {
+        total: i64,
+        diagnostic: IndexKeyDiagnostic,
+    }
+
+    struct InlineIndexAdmission {
+        validate_domain: bool,
+        diagnostic: IndexKeyDiagnostic,
+    }
+
+    struct IndexKeyMemberFact {
+        available: bool,
+        id_matches: bool,
+        prefix: i32,
+        functional: bool,
+        text: bool,
+        forbid_lob: bool,
+        fulltext: bool,
+        blob: bool,
+        extension: bool,
+        json: bool,
+        array_component: bool,
+        string: bool,
+        string_lob: bool,
+        vector: bool,
+    }
+
+    struct IndexKeyResult {
+        code: i32,
+        slot: usize,
+        diagnostic: IndexKeyDiagnostic,
+    }
+
     struct CreationUserColumn {
         code: i32,
         present: bool,
@@ -1633,22 +1691,13 @@ mod ffi {
         mock_parent: bool,
     }
 
-    struct CreationIndexColumn<'a> {
-        expression: &'a Node,
-        name: &'a [u8],
-        functional: bool,
-        prefix: i32,
-        zero_prefix: bool,
-        explicit_direction: bool,
-    }
-
     struct IndexColumnName<'a> {
         text: &'a [u8],
     }
 
     struct CreationIndex<'a> {
         declared: bool,
-        columns: Vec<CreationIndexColumn<'a>>,
+        columns: Vec<IndexColumnInput<'a>>,
         implicit_columns: Vec<IndexColumnName<'a>>,
         table_primary: bool,
         column_primary: bool,
@@ -3309,6 +3358,9 @@ mod ffi {
         fn report_alteration_primary_column_error(
             writer: &AlterPrimaryKeyWriter, diagnostic: PrimaryKeyDiagnostic,
         ) -> i32;
+        type IndexKeyCatalog;
+        fn read_index_key_member(catalog: &IndexKeyCatalog, slot: usize) -> IndexKeyMemberFact;
+        fn read_index_key_bytes(catalog: &IndexKeyCatalog, slot: usize) -> CreationKeyLength;
         type PrimaryKeyExecutionCatalog;
         fn read_execution_primary_vector_info(catalog: &PrimaryKeyExecutionCatalog) -> PrimaryKeyCatalogBool;
         fn read_execution_primary_foreign_key(
@@ -4041,6 +4093,18 @@ mod ffi {
 
         fn effective_ddl_parallelism(hint: u64, table: u64, session: &ObSQLSessionInfo) -> DdlParallelismDegree;
         fn validate_global_index(form: IndexForm, table_partitioned: bool) -> GlobalIndexStatus;
+        fn index_prefix_column(
+            length: i32, column_length: i32, string_class: bool, text_class: bool, generated: bool,
+        ) -> IndexKeyDiagnostic;
+        fn inline_index_admission(
+            form: IndexForm, prefix: i32, column_length: i32,
+            collection: bool, forbid_lob: bool, hidden: bool,
+        ) -> InlineIndexAdmission;
+        fn inline_index_width(input: InlineIndexWidth) -> InlineIndexWidthResult;
+        fn validate_index_key_catalog(
+            catalog: &IndexKeyCatalog, columns: usize, byte_limit: i64,
+            fulltext_bytes: i64, hybrid_vector: bool,
+        ) -> IndexKeyResult;
         unsafe fn bind_column_name<'a>(
             reference: &'a Node, database: &[u8], table: &[u8],
         ) -> BoundColumnName<'a>;
@@ -6246,6 +6310,116 @@ fn validate_global_index(form: ffi::IndexForm, table_partitioned: bool) -> ffi::
     }
 }
 
+impl From<crate::index_key::Diagnostic> for ffi::IndexKeyDiagnostic {
+    fn from(error: crate::index_key::Diagnostic) -> Self {
+        use crate::index_key::Diagnostic::*;
+        match error {
+            PrefixType => Self::PrefixType,
+            PrefixLength => Self::PrefixLength,
+            GeneratedPrefix => Self::GeneratedPrefix,
+            TooLong => Self::TooLong,
+            WrongColumn => Self::WrongColumn,
+            MissingColumn => Self::MissingColumn,
+            InvalidColumnId => Self::InvalidColumnId,
+            FunctionalLob => Self::FunctionalLob,
+            FunctionalJson => Self::FunctionalJson,
+            Json => Self::Json,
+            Collection => Self::Collection,
+        }
+    }
+}
+
+fn index_prefix_column(
+    length: i32,
+    column_length: i32,
+    string_class: bool,
+    text_class: bool,
+    generated: bool,
+) -> ffi::IndexKeyDiagnostic {
+    crate::index_key::check_prefix(length, column_length, string_class, text_class, generated)
+        .err().map_or(ffi::IndexKeyDiagnostic::Allowed, Into::into)
+}
+
+fn inline_index_admission(
+    form: ffi::IndexForm,
+    prefix: i32,
+    column_length: i32,
+    collection: bool,
+    forbid_lob: bool,
+    hidden: bool,
+) -> ffi::InlineIndexAdmission {
+    let flavor = index_flavor(form).unwrap_or(IndexFlavor::Normal);
+    match crate::index_key::inline_admission(flavor, prefix, column_length, collection, forbid_lob, hidden) {
+        Ok(validate_domain) => ffi::InlineIndexAdmission { validate_domain, diagnostic: ffi::IndexKeyDiagnostic::Allowed },
+        Err(error) => ffi::InlineIndexAdmission { validate_domain: false, diagnostic: error.into() },
+    }
+}
+
+fn inline_index_width(input: ffi::InlineIndexWidth) -> ffi::InlineIndexWidthResult {
+    use crate::index_key::{inline_width, InlineWidth};
+
+    let width = InlineWidth {
+        total: input.total,
+        limit: input.limit,
+        bytes: input.bytes,
+        column_length: input.column_length,
+        prefix: input.prefix,
+        flavor: if input.declared { index_flavor(input.form) } else { None },
+    };
+    match inline_width(width) {
+        Ok(total) => ffi::InlineIndexWidthResult { total, diagnostic: ffi::IndexKeyDiagnostic::Allowed },
+        Err(error) => ffi::InlineIndexWidthResult { total: input.total, diagnostic: error.into() },
+    }
+}
+
+impl crate::index_key::KeyCatalog for ffi::IndexKeyCatalog {
+    type Error = i32;
+
+    fn member(&self, slot: usize) -> Option<crate::index_key::KeyMember> {
+        let facts = ffi::read_index_key_member(self, slot);
+        facts.available.then_some(crate::index_key::KeyMember {
+            id_matches: facts.id_matches,
+            prefix: facts.prefix,
+            functional: facts.functional,
+            text: facts.text,
+            forbid_lob: facts.forbid_lob,
+            fulltext: facts.fulltext,
+            blob: facts.blob,
+            extension: facts.extension,
+            json: facts.json,
+            array_component: facts.array_component,
+            string: facts.string,
+            string_lob: facts.string_lob,
+            vector: facts.vector,
+        })
+    }
+
+    fn byte_length(&self, slot: usize) -> Result<i64, i32> {
+        let width = ffi::read_index_key_bytes(self, slot);
+        service_result(width.code)?;
+        Ok(width.bytes)
+    }
+}
+
+fn validate_index_key_catalog(
+    catalog: &ffi::IndexKeyCatalog,
+    columns: usize,
+    byte_limit: i64,
+    fulltext_bytes: i64,
+    hybrid_vector: bool,
+) -> ffi::IndexKeyResult {
+    use crate::index_key::{validate_key, KeyContext, KeyError};
+
+    let context = KeyContext { columns, byte_limit, fulltext_bytes, hybrid_vector };
+    let allowed = ffi::IndexKeyDiagnostic::Allowed;
+    match validate_key(context, catalog) {
+        Ok(()) => ffi::IndexKeyResult { code: 0, slot: 0, diagnostic: allowed },
+        Err(KeyError::Service(code)) => ffi::IndexKeyResult { code, slot: 0, diagnostic: allowed },
+        Err(KeyError::Member { slot, diagnostic }) =>
+            ffi::IndexKeyResult { code: 0, slot, diagnostic: diagnostic.into() },
+    }
+}
+
 impl From<ParallelHint> for ffi::DdlParallelHint {
     fn from(hint: ParallelHint) -> Self {
         Self { degree: hint.degree, has_explicit: hint.explicit }
@@ -6322,12 +6496,13 @@ fn encode_index_options(options: crate::index_options::IndexOptions<'_>) -> ffi:
     }
 }
 
-fn index_column_input(column: IndexColumnSyntax<'_>) -> ffi::IndexColumnInput<'_> {
+fn index_column_input<'a>(column: &IndexColumnSyntax<'a>) -> ffi::IndexColumnInput<'a> {
+    let prefix = column.prefix.unwrap_or_default() as i32;
     ffi::IndexColumnInput {
         expression: column.expression,
         name: column.plain_name.unwrap_or_default(),
-        prefix: column.prefix.unwrap_or_default() as i32,
-        has_prefix: column.prefix.is_some(),
+        prefix,
+        zero_prefix: column.prefix.is_some() && prefix == 0,
         functional: column.plain_name.is_none(),
         explicit_direction: column.explicit_direction,
     }
@@ -6369,7 +6544,7 @@ impl IndexDefinitionService for IndexDefinitionCapability<'_, '_> {
         let columns: Vec<_> = self
             .syntax
             .columns()
-            .map(index_column_input)
+            .map(|column| index_column_input(&column))
             .collect();
         let options = encode_index_options(crate::index_options::IndexOptions::bind(self.syntax.options(), false));
         let result = ffi::lower_index_columns_and_options(
@@ -7936,7 +8111,7 @@ impl AlterDefinitionCompiler for AlterDefinitionWire<'_> {
             hash_method: syntax.method == IndexMethod::Hash,
             has_name: syntax.name.is_some(),
             name: syntax.name.unwrap_or_default(),
-            columns: syntax.columns().map(index_column_input).collect(),
+            columns: syntax.columns().map(|column| index_column_input(&column)).collect(),
             options: encode_index_options(crate::index_options::IndexOptions::bind(syntax.options, true)),
             has_partition: syntax.partition.is_some(),
             partition: bind_optional_partition(syntax.partition),
@@ -8795,17 +8970,7 @@ impl TableDefinitionCompiler for TableDefinitionWire<'_> {
         match index {
             TableIndex::Explicit { syntax, columns, placement } => {
                 wire.declared = true;
-                wire.columns = columns.iter().map(|column| {
-                    let prefix = column.prefix.unwrap_or_default() as i32;
-                    ffi::CreationIndexColumn {
-                        expression: column.expression,
-                        name: column.plain_name.unwrap_or_default(),
-                        functional: column.plain_name.is_none(),
-                        prefix,
-                        zero_prefix: column.prefix.is_some() && prefix == 0,
-                        explicit_direction: column.explicit_direction,
-                    }
-                }).collect();
+                wire.columns = columns.iter().map(index_column_input).collect();
                 wire.form = index_form(syntax.kind);
                 wire.global = placement.global;
                 wire.scope_specified = placement.specified;

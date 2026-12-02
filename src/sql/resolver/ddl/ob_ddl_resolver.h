@@ -40,6 +40,7 @@ struct ObObjCastParams;
 namespace sql
 {
 namespace command {
+enum class IndexKeyDiagnostic : uint8_t;
 struct ColumnAttributeAdapter;
 struct BoundColumnDeclaration;
 struct BoundColumnName;
@@ -185,11 +186,10 @@ public:
   // check whether the column is allowed to be primary key.
   static command::PrimaryKeyTypeFacts primary_key_type_facts(const ObColumnSchemaV2 &column_schema);
   static int report_primary_key_diagnostic(command::PrimaryKeyDiagnostic diagnostic, const ObString &name);
-  static bool is_valid_prefix_key_type(
-      const common::ObObjTypeClass column_type_class);
-  static int check_prefix_key(
+  static int report_index_key_error(command::IndexKeyDiagnostic diagnostic, const ObString &name);
+  static int check_index_prefix(
       const int32_t prefix_len,
-      const share::schema::ObColumnSchemaV2 &column_schema);
+      const share::schema::ObColumnSchemaV2 &column_schema, bool generated = false);
   int resolve_default_value(
       const peg::Node &node,
       ObDefaultValueRes &resolve_res);

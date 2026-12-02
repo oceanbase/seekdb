@@ -1,0 +1,158 @@
+CREATE TABLE ip_inline_ok (id INT PRIMARY KEY, a VARCHAR(2500), b VARCHAR(2500), KEY ix(a(2048),b(2048))) DEFAULT CHARSET=utf8mb4;
+INSERT INTO ip_inline_ok VALUES (1,'a','b');
+SHOW CREATE TABLE ip_inline_ok;
+Table	Create Table
+ip_inline_ok	CREATE TABLE `ip_inline_ok` (
+  `id` int(11) NOT NULL,
+  `a` varchar(2500) DEFAULT NULL,
+  `b` varchar(2500) DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `ix` (`a`(2048), `b`(2048)) BLOCK_SIZE 16384 LOCAL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+SELECT id,a,b FROM ip_inline_ok;
+id	a	b
+1	a	b
+CREATE TABLE ip_inline_over (id INT PRIMARY KEY, a VARCHAR(2500), b VARCHAR(2500), KEY ix(a(2048),b(2049))) DEFAULT CHARSET=utf8mb4;
+ERROR 42000: Specified key was too long; max key length is 16384 bytes
+CREATE TABLE ip_inline_zero (a VARCHAR(30), KEY ix(a(0)));
+ERROR HY000: Key part 'a' length cannot be 0
+CREATE TABLE ip_inline_long (a VARCHAR(30), KEY ix(a(31)));
+ERROR HY000: Incorrect prefix key; the used key part isn't a string, the used length is longer than the key part, or the storage engine doesn't support unique prefix keys
+CREATE TABLE ip_inline_number (a INT, KEY ix(a(1)));
+ERROR HY000: Incorrect prefix key; the used key part isn't a string, the used length is longer than the key part, or the storage engine doesn't support unique prefix keys
+CREATE TABLE ip_inline_text_bad (a TEXT, KEY ix(a));
+ERROR 42000: The used storage engine can't index column 'a'
+CREATE TABLE ip_inline_text_ok (a TEXT, KEY ix(a(8)));
+SHOW CREATE TABLE ip_inline_text_ok;
+Table	Create Table
+ip_inline_text_ok	CREATE TABLE `ip_inline_text_ok` (
+  `a` text DEFAULT NULL,
+  KEY `ix` (`a`(8)) BLOCK_SIZE 16384 LOCAL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+CREATE TABLE ip_inline_dup (a VARCHAR(30), KEY ix(a(2),a(3)));
+ERROR 42S21: Duplicate column name 'a'
+CREATE TABLE ip_inline_dup_late (a VARCHAR(30), KEY ix(a(2),a(31)));
+ERROR HY000: Incorrect prefix key; the used key part isn't a string, the used length is longer than the key part, or the storage engine doesn't support unique prefix keys
+CREATE TABLE ip_alter (id INT PRIMARY KEY, a VARCHAR(2500), b VARCHAR(2500), n INT, t TEXT) DEFAULT CHARSET=utf8mb4;
+ALTER TABLE ip_alter ADD KEY badwidth(a(2048),b(2049));
+ERROR 42000: Specified key was too long; max key length is 16384 bytes
+ALTER TABLE ip_alter ADD KEY badzero(a(0));
+ERROR HY000: Key part 'a' length cannot be 0
+ALTER TABLE ip_alter ADD KEY badlong(a(2501));
+ERROR HY000: Incorrect prefix key; the used key part isn't a string, the used length is longer than the key part, or the storage engine doesn't support unique prefix keys
+ALTER TABLE ip_alter ADD KEY badnumeric(n(1));
+ERROR HY000: Incorrect prefix key; the used key part isn't a string, the used length is longer than the key part, or the storage engine doesn't support unique prefix keys
+ALTER TABLE ip_alter ADD KEY badtext(t);
+ERROR 42000: The used storage engine can't index column 't'
+ALTER TABLE ip_alter ADD KEY baddup(a(2),a(3));
+ERROR 42S21: Duplicate column name 'a'
+ALTER TABLE ip_alter ADD KEY baddup_late(a(2),a(2501));
+ERROR 42S21: Duplicate column name 'a'
+ALTER TABLE ip_alter ADD KEY ix(a(2048),b(2048));
+ALTER TABLE ip_alter ADD KEY ix_text(t(64));
+SHOW CREATE TABLE ip_alter;
+Table	Create Table
+ip_alter	CREATE TABLE `ip_alter` (
+  `id` int(11) NOT NULL,
+  `a` varchar(2500) DEFAULT NULL,
+  `b` varchar(2500) DEFAULT NULL,
+  `n` int(11) DEFAULT NULL,
+  `t` text DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `ix` (`a`(2048), `b`(2048)) BLOCK_SIZE 16384 LOCAL,
+  KEY `ix_text` (`t`(64)) BLOCK_SIZE 16384 LOCAL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+CREATE TABLE ip_standalone (id INT PRIMARY KEY, a VARCHAR(2500), b VARCHAR(2500), n INT, t TEXT) DEFAULT CHARSET=utf8mb4;
+CREATE INDEX badwidth ON ip_standalone(a(2048),b(2049));
+ERROR 42000: Specified key was too long; max key length is 16384 bytes
+CREATE INDEX badzero ON ip_standalone(a(0));
+ERROR HY000: Key part 'a' length cannot be 0
+CREATE INDEX badlong ON ip_standalone(a(2501));
+ERROR HY000: Incorrect prefix key; the used key part isn't a string, the used length is longer than the key part, or the storage engine doesn't support unique prefix keys
+CREATE INDEX badnumeric ON ip_standalone(n(1));
+ERROR HY000: Incorrect prefix key; the used key part isn't a string, the used length is longer than the key part, or the storage engine doesn't support unique prefix keys
+CREATE INDEX badtext ON ip_standalone(t);
+ERROR 42000: The used storage engine can't index column 't'
+CREATE INDEX baddup ON ip_standalone(a(2),a(3));
+ERROR 42S21: Duplicate column name 'a'
+CREATE INDEX baddup_late ON ip_standalone(a(2),a(2501));
+ERROR 42S21: Duplicate column name 'a'
+CREATE INDEX ix ON ip_standalone(a(2048),b(2048));
+CREATE INDEX ix_text ON ip_standalone(t(64));
+SHOW CREATE TABLE ip_standalone;
+Table	Create Table
+ip_standalone	CREATE TABLE `ip_standalone` (
+  `id` int(11) NOT NULL,
+  `a` varchar(2500) DEFAULT NULL,
+  `b` varchar(2500) DEFAULT NULL,
+  `n` int(11) DEFAULT NULL,
+  `t` text DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `ix` (`a`(2048), `b`(2048)) BLOCK_SIZE 16384 LOCAL,
+  KEY `ix_text` (`t`(64)) BLOCK_SIZE 16384 LOCAL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+INSERT INTO ip_alter VALUES (1,'alpha','beta',1,'search'),(2,'nu','xi',2,'other');
+SELECT id,a,b FROM ip_alter FORCE INDEX(ix) WHERE a='alpha' AND b='beta';
+id	a	b
+1	alpha	beta
+SELECT id,t FROM ip_alter FORCE INDEX(ix_text) WHERE t='search';
+id	t
+1	search
+INSERT INTO ip_standalone VALUES (1,'alpha','beta',1,'search'),(2,'nu','xi',2,'other');
+SELECT id,a,b FROM ip_standalone FORCE INDEX(ix) WHERE a='alpha' AND b='beta';
+id	a	b
+1	alpha	beta
+SELECT id,t FROM ip_standalone FORCE INDEX(ix_text) WHERE t='search';
+id	t
+1	search
+CREATE TABLE ip_types_json (id INT PRIMARY KEY,j JSON,KEY ix(j));
+ERROR 42000: JSON column 'j' cannot be used in key specification.
+CREATE TABLE ip_types_blob (id INT PRIMARY KEY,b BLOB,KEY ix(b));
+ERROR 42000: The used storage engine can't index column 'b'
+CREATE TABLE ip_types_blob_ok (id INT PRIMARY KEY,b BLOB,KEY ix(b(7)));
+SHOW CREATE TABLE ip_types_blob_ok;
+Table	Create Table
+ip_types_blob_ok	CREATE TABLE `ip_types_blob_ok` (
+  `id` int(11) NOT NULL,
+  `b` blob DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `ix` (`b`(7)) BLOCK_SIZE 16384 LOCAL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+CREATE TABLE ip_types_string (id INT PRIMARY KEY,s STRING,KEY ix(s));
+INSERT INTO ip_types_string VALUES (1,'value');
+SELECT id,s FROM ip_types_string FORCE INDEX(ix) WHERE s='value';
+id	s
+1	value
+CREATE TABLE ip_types_gen (id INT PRIMARY KEY,s VARCHAR(20), g VARCHAR(20) AS (LOWER(s)) STORED,KEY ix(g(5)));
+ERROR 0A000: prefix index on generated column not supported
+CREATE TABLE ip_types_gen_long (id INT PRIMARY KEY,s VARCHAR(20), g VARCHAR(20) AS (LOWER(s)) STORED,KEY ix(g(21)));
+ERROR HY000: Incorrect prefix key; the used key part isn't a string, the used length is longer than the key part, or the storage engine doesn't support unique prefix keys
+CREATE TABLE ip_types_alt (id INT PRIMARY KEY,j JSON,b BLOB,s VARCHAR(20),g VARCHAR(20) AS (LOWER(s)) STORED);
+ALTER TABLE ip_types_alt ADD KEY gen_long(g(21));
+ERROR 0A000: prefix index on generated column not supported
+ALTER TABLE ip_types_alt ADD KEY gen_prefix(g(5));
+ERROR 0A000: prefix index on generated column not supported
+ALTER TABLE ip_types_alt ADD KEY json_key(j);
+ERROR 42000: JSON column 'j' cannot be used in key specification.
+CREATE INDEX blob_bad ON ip_types_alt(b);
+ERROR 42000: The used storage engine can't index column 'b'
+CREATE INDEX blob_good ON ip_types_alt(b(7));
+INSERT INTO ip_types_alt (id,j,b,s) VALUES (1,'{"k":1}',X'616263','ABC');
+SELECT id,HEX(b),g FROM ip_types_alt FORCE INDEX(blob_good) WHERE b=X'616263';
+id	HEX(b)	g
+1	616263	abc
+SHOW CREATE TABLE ip_types_alt;
+Table	Create Table
+ip_types_alt	CREATE TABLE `ip_types_alt` (
+  `id` int(11) NOT NULL,
+  `j` json DEFAULT NULL,
+  `b` blob DEFAULT NULL,
+  `s` varchar(20) DEFAULT NULL,
+  `g` varchar(20) GENERATED ALWAYS AS (LOWER(`s`)) STORED,
+  PRIMARY KEY (`id`),
+  KEY `blob_good` (`b`(7)) BLOCK_SIZE 16384 LOCAL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+CREATE TABLE ip_types_bytes (id INT PRIMARY KEY,a VARBINARY(9000),b VARBINARY(9000), KEY ix(a(8000),b(8384)));
+CREATE TABLE ip_types_bytes_over (id INT PRIMARY KEY,a VARBINARY(9000),b VARBINARY(9000), KEY ix(a(8000),b(8385)));
+ERROR 42000: Specified key was too long; max key length is 16384 bytes
+DROP TABLE ip_inline_ok,ip_inline_text_ok,ip_alter,ip_standalone,ip_types_blob_ok,ip_types_string,ip_types_alt,ip_types_bytes;
