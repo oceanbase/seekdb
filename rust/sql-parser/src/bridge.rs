@@ -2015,7 +2015,6 @@ pub(crate) mod ffi {
         fn integer_literal_is_nonnegative(value: i64, text: &[u8]) -> bool;
         fn identifier_requires_quotes(input: &[u8]) -> bool;
         fn decode_binary_literal(text: &[u8], notation: BinaryNotation) -> Vec<u8>;
-        fn alter_table_options(node: &Node) -> &[Node];
         fn statistics_clauses(node: &Node) -> &[Node];
         fn statistics_scope(node: &Node) -> StatisticsScope;
         fn statistics_columns(node: &Node) -> &[Node];
@@ -2080,15 +2079,7 @@ pub(crate) mod ffi {
         unsafe fn column_definition<'a>(node: &'a Node) -> ColumnDefinition<'a>;
         fn column_attribute_expression(attribute: &Node) -> &Node;
         fn column_attribute_text(attribute: &Node) -> &[u8];
-        fn table_option_text(node: &Node) -> &[u8];
-        fn table_option_charset(node: &Node) -> &Node;
         fn database_name(node: &Node) -> &Node;
-        fn alter_table_relation(node: &Node) -> &Node;
-        fn alter_table_actions(node: &Node) -> &[Node];
-        fn alter_table_renamed_relation(node: &Node) -> &Node;
-        fn alter_charset_name(node: &Node) -> &Node;
-        fn alter_charset_has_collation(node: &Node) -> bool;
-        fn alter_charset_collation(node: &Node) -> &Node;
         unsafe fn embedded_sql_references<'a>(statement: &'a Node) -> Vec<SqlReference<'a>>;
         unsafe fn embedded_sql_symbols<'a>(statement: &'a Node, sql: &[u8]) -> Vec<SqlSymbol<'a>>;
         unsafe fn rewrite_embedded_sql<'a>(
@@ -2620,15 +2611,10 @@ use crate::command::{
 use crate::inspect::embedded_sql_references;
 
 use crate::ddl::{
-    alter_charset_collation, alter_charset_has_collation, alter_charset_name,
-    alter_table_actions, alter_table_relation, alter_table_renamed_relation,
     column_attribute_expression, column_attribute_text, column_definition,
     database_name,
     table_definition, table_definition_partition,
     table_definition_query,
-    table_option_charset,
-    table_option_text,
-
 };
 
 use crate::command::{
@@ -2662,7 +2648,6 @@ use crate::statistics::{
 
 use crate::expression::{cast_array, weight_string_definition, weight_string_level};
 
-use crate::ddl::alter_table_options;
 use crate::lex::{decode_binary_literal, identifier_requires_quotes};
 use crate::embedded_sql::{embedded_sql_symbols, rewrite_embedded_sql};
 

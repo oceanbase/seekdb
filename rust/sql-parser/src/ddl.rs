@@ -854,7 +854,7 @@ impl<'a> ForeignKeySyntax<'a> {
 fn table_option_value(node: &Node) -> &Node {
     &node.children[0]
 }
-pub(crate) fn table_option_text(node: &Node) -> &[u8] {
+fn table_option_text(node: &Node) -> &[u8] {
     if node.kind == Kind::Collation {
         node.text.as_bytes()
     } else {
@@ -906,7 +906,7 @@ impl Node {
     }
 }
 
-pub(crate) fn table_option_charset(node: &Node) -> &Node {
+fn table_option_charset(node: &Node) -> &Node {
     &node.children[0]
 }
 impl Node {
@@ -1376,7 +1376,7 @@ pub(crate) fn drop_index_name(node: &Node) -> &Node {
 pub(crate) fn drop_index_relation(node: &Node) -> &Node {
     &node.children[1]
 }
-pub(crate) fn alter_table_relation(node: &Node) -> &Node {
+fn alter_table_relation(node: &Node) -> &Node {
     &node.children[0]
 }
 pub struct AlterTableSyntax<'a> {
@@ -1395,7 +1395,7 @@ impl Node {
     }
 }
 
-pub(crate) fn alter_table_actions(node: &Node) -> &[Node] {
+fn alter_table_actions(node: &Node) -> &[Node] {
     &node.children[1].children
 }
 pub enum AlterColumnDeclarationSyntax<'a> {
@@ -1500,17 +1500,25 @@ impl Node {
         })
     }
 }
-pub(crate) fn alter_table_renamed_relation(node: &Node) -> &Node {
-    &node.children[0]
+pub enum AlterTableOptionSyntax<'a> {
+    Rename(TableNameSyntax<'a>),
+    Options(&'a [Node]),
+    Convert { charset: &'a [u8], collation: Option<&'a [u8]> },
 }
-pub(crate) fn alter_charset_name(node: &Node) -> &Node {
-    &node.children[0]
-}
-pub(crate) fn alter_charset_has_collation(node: &Node) -> bool {
-    node.children[1].kind != Kind::Missing
-}
-pub(crate) fn alter_charset_collation(node: &Node) -> &Node {
-    &node.children[1]
+
+impl Node {
+    pub fn alter_table_option(&self) -> Option<AlterTableOptionSyntax<'_>> {
+        use AlterTableOptionSyntax::*;
+        match (self.kind, self.children.as_slice()) {
+            (Kind::TableRename, [relation]) => Some(Rename(TableNameSyntax::from_relation(relation))),
+            (Kind::TableOptions, options) => Some(Options(options)),
+            (Kind::ConvertTableCharset, [charset, collation]) => Some(Convert {
+                charset: charset.as_text(),
+                collation: (collation.kind != Kind::Missing).then(|| collation.as_text()),
+            }),
+            _ => None,
+        }
+    }
 }
 
 pub(crate) fn optimize_relations(node: &Node) -> &[Node] {
@@ -1602,10 +1610,6 @@ pub(crate) fn restore_table_has_target(node: &Node) -> bool {
 }
 pub(crate) fn restore_table_target(node: &Node) -> &Node {
     &node.children[1]
-}
-
-pub(crate) fn alter_table_options(node: &Node) -> &[Node] {
-    &node.children
 }
 
 pub enum AlterIndexSyntax<'a> {

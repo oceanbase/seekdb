@@ -135,27 +135,72 @@ struct AlterTableCompileAdapter
     return ret;
   }
 
-  int compile(AlterClauseKind clause, const peg::Node &node)
+  int rename_table(TableNameInput name)
+  {
+    statement.inc_alter_table_action_count();
+    statement.set_alter_table_option();
+    int ret = resolver.validate_table_option_target();
+    ObString database;
+    bool explicit_database = false;
+    OZ(resolver.resolve_table_name(syntax_text(name.table), name.has_database, syntax_text(name.database),
+        resolver.table_name_, database, explicit_database));
+    if (OB_SUCC(ret) && resolver.table_name_.empty()) {
+      ret = OB_WRONG_TABLE_NAME;
+      LOG_USER_ERROR(OB_WRONG_TABLE_NAME, resolver.table_name_.length(), resolver.table_name_.ptr());
+    }
+    OZ(resolver.alter_table_bitset_.add_member(ObAlterTableArg::TABLE_NAME));
+    if (OB_SUCC(ret)) {
+      resolver.database_name_ = database;
+    }
+    return ret;
+  }
+
+  TableOptionFacts begin_options()
+  {
+    statement.inc_alter_table_action_count();
+    statement.set_alter_table_option();
+    return {OB_SUCCESS, {false, true, false, false, OB_NOT_NULL(resolver.session_info_),
+        OB_MAX_PCTFREE, OB_MAX_LOB_INROW_THRESHOLD}, {OB_MIN_LOB_CHUNK_SIZE, OB_MAX_LOB_CHUNK_SIZE}};
+  }
+
+  void begin_conversion()
+  {
+    statement.inc_alter_table_action_count();
+    statement.set_convert_to_character();
+  }
+
+  AlterEncodingState default_encoding(bool charset) const
+  {
+    const int ret = resolver.validate_table_option_target();
+    const bool set = charset ? resolver.charset_type_ != CHARSET_INVALID
+                             : resolver.collation_type_ != CS_TYPE_INVALID;
+    return {ret, set};
+  }
+
+  int apply_encoding(bool charset, uint16_t id, bool conversion)
   {
     int ret = OB_SUCCESS;
-    statement.inc_alter_table_action_count();
-    switch (clause) {
-      case AlterClauseKind::RenameTable:
-        statement.set_alter_table_option();
-        ret = resolver.resolve_table_option(node, false);
-        break;
-      case AlterClauseKind::TableOptions:
-        statement.set_alter_table_option();
-        ret = resolver.resolve_alter_table_option_list(node);
-        break;
-      case AlterClauseKind::ConvertCharset:
-        statement.set_convert_to_character();
-        ret = resolver.resolve_convert_to_character(node);
-        break;
-      default:
-        ret = OB_ERR_UNEXPECTED;
-        break;
+    if (charset) {
+      resolver.charset_type_ = static_cast<ObCharsetType>(id);
+    } else {
+      resolver.collation_type_ = static_cast<ObCollationType>(id);
     }
+    if (!conversion) {
+      OZ(resolver.alter_table_bitset_.add_member(
+          charset ? ObAlterTableArg::CHARSET_TYPE : ObAlterTableArg::COLLATION_TYPE));
+    }
+    return ret;
+  }
+
+  int apply_scalar_option(const BoundScalarOption &option)
+  {
+    return resolver.apply_bound_scalar_option(option, true, false);
+  }
+
+  int apply_json_storage(const BoundJsonStorage &option)
+  {
+    int ret = resolver.validate_table_option_target();
+    OZ(resolver.apply_json_storage(option));
     return ret;
   }
 
@@ -562,10 +607,58 @@ int32_t begin_alteration_actions(AlterTableCompileAdapter &ctx) noexcept
   return ctx.begin_actions();
 }
 
-int32_t compile_alteration_action(AlterTableCompileAdapter &ctx, AlterClauseKind kind,
-    const peg::Node &action) noexcept
+int32_t apply_alteration_rename(AlterTableCompileAdapter &ctx, TableNameInput name) noexcept
 {
-  return ctx.compile(kind, action);
+  return ctx.rename_table(name);
+}
+
+TableOptionFacts begin_alteration_table_options(AlterTableCompileAdapter &ctx) noexcept
+{
+  return ctx.begin_options();
+}
+
+void begin_alteration_conversion(AlterTableCompileAdapter &ctx) noexcept
+{
+  ctx.begin_conversion();
+}
+
+AlterEncodingState read_alteration_default_encoding(const AlterTableCompileAdapter &ctx, bool charset) noexcept
+{
+  return ctx.default_encoding(charset);
+}
+
+AlterEncodingId lookup_alteration_encoding(bool charset, rust::Slice<const uint8_t> name) noexcept
+{
+  const ObString text(syntax_text(name));
+  if (charset) {
+    const auto type = ObCharset::charset_type(text);
+    if (type == CHARSET_INVALID) {
+      LOG_USER_ERROR(OB_ERR_UNKNOWN_CHARSET, text.length(), text.ptr());
+      return {OB_ERR_UNKNOWN_CHARSET, 0};
+    }
+    return {OB_SUCCESS, static_cast<uint16_t>(type)};
+  }
+  const auto type = ObCharset::collation_type(text);
+  if (type == CS_TYPE_INVALID) {
+    LOG_USER_ERROR(OB_ERR_UNKNOWN_COLLATION, text.length(), text.ptr());
+    return {OB_ERR_UNKNOWN_COLLATION, 0};
+  }
+  return {OB_SUCCESS, static_cast<uint16_t>(type)};
+}
+
+int32_t apply_alteration_encoding(AlterTableCompileAdapter &ctx, bool charset, uint16_t id, bool conversion) noexcept
+{
+  return ctx.apply_encoding(charset, id, conversion);
+}
+
+int32_t apply_alteration_scalar_option(AlterTableCompileAdapter &ctx, const BoundScalarOption &option) noexcept
+{
+  return ctx.apply_scalar_option(option);
+}
+
+int32_t apply_alteration_json_storage(AlterTableCompileAdapter &ctx, const BoundJsonStorage &option) noexcept
+{
+  return ctx.apply_json_storage(option);
 }
 
 void register_alteration_constraint_action(AlterTableCompileAdapter &ctx) noexcept
@@ -741,7 +834,7 @@ int ObAlterTableResolver::resolve(const peg::Node &parse_tree)
   } else {
     stmt_ = statement;
     HEAP_VAR(command::AlterTableCompileAdapter, compiler, *this, *statement) {
-      auto request = command::bind_table_alteration(parse_tree, compiler);
+      auto request = command::bind_table_alteration(parse_tree, compiler, table_option_compressors());
       using Status = command::AlterDefinitionStatus;
       switch (request->alteration_status()) {
         case Status::Bound:
@@ -2248,46 +2341,6 @@ int ObAlterTableResolver::apply_repartition(const command::BoundPartition &parti
     } else if (OB_FAIL(table_schema.set_origin_table_name(origin_table_name))) {
     } else if (OB_FAIL(table_schema.set_origin_database_name(origin_database_name))) {
     }
-  }
-  return ret;
-}
-
-int ObAlterTableResolver::resolve_convert_to_character(const peg::Node &node)
-{
-  int ret = OB_SUCCESS;
-  const auto &name = peg::alter_charset_name(node);
-  const auto name_text = name.text();
-  ObString charset(syntax_text(name_text));
-  charset = charset.trim();
-  const ObCharsetType charset_type = ObCharset::charset_type(charset);
-  if (CHARSET_INVALID == charset_type) {
-    ret = OB_ERR_UNKNOWN_CHARSET;
-    LOG_USER_ERROR(OB_ERR_UNKNOWN_CHARSET, charset.length(), charset.ptr());
-  } else {
-    charset_type_ = charset_type;
-  }
-  if (OB_SUCC(ret) && peg::alter_charset_has_collation(node)) {
-    const auto &name = peg::alter_charset_collation(node);
-    const auto name_text = name.text();
-    ObString collation(syntax_text(name_text));
-    collation = collation.trim();
-    const ObCollationType collation_type = ObCharset::collation_type(collation);
-    if (CS_TYPE_INVALID == collation_type) {
-      ret = OB_ERR_UNKNOWN_COLLATION;
-      LOG_USER_ERROR(OB_ERR_UNKNOWN_COLLATION, collation.length(), collation.ptr());
-    } else {
-      collation_type_ = collation_type;
-    }
-  }
-  return ret;
-}
-
-int ObAlterTableResolver::resolve_alter_table_option_list(const peg::Node &node)
-{
-  int ret = OB_SUCCESS;
-  const auto options = peg::alter_table_options(node);
-  for (size_t i = 0; OB_SUCC(ret) && i < options.size(); ++i) {
-    OZ(resolve_table_option(options[i], false));
   }
   return ret;
 }

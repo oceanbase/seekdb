@@ -229,7 +229,7 @@ struct CreateTableCompileAdapter
     resolver.collation_type_ = static_cast<ObCollationType>(collation);
   }
 
-  CreationOptionFacts begin_options(uint16_t charset, uint16_t collation)
+  TableOptionFacts begin_options(uint16_t charset, uint16_t collation)
   {
     resolver.reset();
     apply_encoding(charset, collation);
@@ -394,7 +394,7 @@ EncodingFact read_creation_database_encoding(const CreateTableCompileAdapter &ct
   return ctx.database_encoding();
 }
 
-CreationOptionFacts begin_creation_options(CreateTableCompileAdapter &ctx, uint16_t charset, uint16_t collation) noexcept
+TableOptionFacts begin_creation_options(CreateTableCompileAdapter &ctx, uint16_t charset, uint16_t collation) noexcept
 {
   return ctx.begin_options(charset, collation);
 }

@@ -420,9 +420,6 @@ protected:
       const common::ObString &database_name);
   int apply_index_options(const command::BoundIndexOptions &options);
   int apply_index_option(const command::BoundIndexOption &option);
-  int resolve_table_option(
-      const peg::Node &option,
-      const bool is_index_option);
   int apply_json_storage(const command::BoundJsonStorage &storage);
   int resolve_column_name(common::ObString &col_name, const peg::Node *node);
   command::ColumnBindingFacts column_binding_facts(bool disallow_invisible) const;

@@ -90,9 +90,9 @@ use crate::session_management::{
 use crate::storage_admin::{self, StorageOutcome, StorageService, Tracepoint};
 use crate::system_variables::{GlobalVariableUpdate, VariableUpdateService};
 use crate::table_alteration::{
-    AddedIndex, AlterBindError, AlterClause, AlterDefinitionCompiler, AlterTableService,
+    AddedIndex, AlterBindError, AlterDefinitionCompiler, AlterTableService,
     AlterationError, ConstraintChanges, ConstraintFact, ConstraintKind, ConstraintLookup,
-    ConstraintMatches, ConstraintNameError, ConstraintValidation, ForeignKeyFact, IndexAction,
+    ConstraintMatches, ConstraintNameError, ConstraintValidation, EncodingApplication, ForeignKeyFact, IndexAction,
     IndexMutation, PreparedAlteration, PrimaryKeyDrop, SubmittedAlteration, TableAlteration,
     VisibleColumns,
 };
@@ -469,7 +469,7 @@ mod ffi {
         max_bytes: u64,
     }
 
-    struct CreationOptionFacts {
+    struct TableOptionFacts {
         code: i32,
         scalar: ScalarOptionContext,
         chunk: StorageChunkLimits,
@@ -1257,10 +1257,14 @@ mod ffi {
         DuplicateCheckName,
     }
 
-    enum AlterClauseKind {
-        RenameTable,
-        TableOptions,
-        ConvertCharset,
+    struct AlterEncodingState {
+        code: i32,
+        set: bool,
+    }
+
+    struct AlterEncodingId {
+        code: i32,
+        id: u16,
     }
 
     enum ConstraintLookupKind {
@@ -2642,10 +2646,23 @@ mod ffi {
             name: TableNameInput<'_>,
         ) -> TableMutationName;
         fn begin_alteration_actions(ctx: Pin<&mut AlterTableCompileAdapter>) -> i32;
-        fn compile_alteration_action(
-            ctx: Pin<&mut AlterTableCompileAdapter>,
-            kind: AlterClauseKind,
-            action: &Node,
+        fn apply_alteration_rename(
+            ctx: Pin<&mut AlterTableCompileAdapter>, name: TableNameInput<'_>,
+        ) -> i32;
+        fn begin_alteration_table_options(ctx: Pin<&mut AlterTableCompileAdapter>) -> TableOptionFacts;
+        fn begin_alteration_conversion(ctx: Pin<&mut AlterTableCompileAdapter>);
+        fn read_alteration_default_encoding(
+            ctx: &AlterTableCompileAdapter, charset: bool,
+        ) -> AlterEncodingState;
+        fn lookup_alteration_encoding(charset: bool, name: &[u8]) -> AlterEncodingId;
+        fn apply_alteration_encoding(
+            ctx: Pin<&mut AlterTableCompileAdapter>, charset: bool, id: u16, conversion: bool,
+        ) -> i32;
+        fn apply_alteration_scalar_option(
+            ctx: Pin<&mut AlterTableCompileAdapter>, option: &BoundScalarOption<'_>,
+        ) -> i32;
+        fn apply_alteration_json_storage(
+            ctx: Pin<&mut AlterTableCompileAdapter>, option: &BoundJsonStorage<'_>,
         ) -> i32;
         fn register_alteration_constraint_action(ctx: Pin<&mut AlterTableCompileAdapter>);
         fn existing_alteration_checks(ctx: &AlterTableCompileAdapter) -> Vec<ExistingCheckName>;
@@ -2766,7 +2783,7 @@ mod ffi {
             ctx: Pin<&mut CreateTableCompileAdapter>,
             charset: u16,
             collation: u16,
-        ) -> CreationOptionFacts;
+        ) -> TableOptionFacts;
         fn apply_creation_scalar_option(
             ctx: Pin<&mut CreateTableCompileAdapter>, bound: &BoundScalarOption<'_>,
         ) -> i32;
@@ -3293,6 +3310,7 @@ mod ffi {
         fn bind_table_alteration(
             statement: &Node,
             compiler: Pin<&mut AlterTableCompileAdapter>,
+            compressors: &[TableCompressorName<'_>],
         ) -> Box<TableAlterationBinding>;
         fn alteration_status(self: &TableAlterationBinding) -> AlterDefinitionStatus;
         fn alteration_constraint_name(self: &TableAlterationBinding) -> &[u8];
@@ -3315,18 +3333,10 @@ mod ffi {
         unsafe fn bind_column_name<'a>(
             reference: &'a Node, database: &[u8], table: &[u8],
         ) -> BoundColumnName<'a>;
-        unsafe fn bind_scalar_table_option<'a>(
-            node: &'a Node,
-            facts: ScalarOptionContext,
-            compressors: &'a [TableCompressorName<'a>],
-        ) -> BoundScalarOption<'a>;
         unsafe fn configured_table_compressor<'a>(
             name: &[u8],
             compressors: &'a [TableCompressorName<'a>],
         ) -> &'a [u8];
-        unsafe fn bind_json_storage<'a>(
-            node: &'a Node, limits: StorageChunkLimits,
-        ) -> BoundJsonStorage<'a>;
         fn apply_normal_column_attributes(
             attributes: &[Node], ctx: Pin<&mut NormalColumnAdapter>, facts: ColumnAttributeFacts,
         ) -> ColumnAttributeResult;
@@ -6889,18 +6899,43 @@ impl AlterDefinitionCompiler for AlterDefinitionWire<'_> {
         service_result(ffi::begin_alteration_actions(self.0.as_mut()))
     }
 
-    fn compile_action(
-        &mut self,
-        clause: AlterClause,
-        node: &Node,
-    ) -> Result<(), i32> {
-        use ffi::AlterClauseKind as Wire;
-        let kind = match clause {
-            AlterClause::RenameTable => Wire::RenameTable,
-            AlterClause::TableOptions => Wire::TableOptions,
-            AlterClause::ConvertCharset => Wire::ConvertCharset,
-        };
-        service_result(ffi::compile_alteration_action(self.0.as_mut(), kind, node))
+    fn rename_table(&mut self, name: TableNameSyntax<'_>) -> Result<(), i32> {
+        service_result(ffi::apply_alteration_rename(self.0.as_mut(), table_name_input(&name)))
+    }
+
+    fn begin_table_options(&mut self) -> (crate::scalar_table_option::Context, crate::storage_chunk::Limits) {
+        let facts = ffi::begin_alteration_table_options(self.0.as_mut());
+        (facts.scalar.into(), facts.chunk.into())
+    }
+
+    fn begin_conversion(&mut self) {
+        ffi::begin_alteration_conversion(self.0.as_mut())
+    }
+
+    fn default_encoding_is_set(&self, kind: EncodingKind) -> Result<bool, i32> {
+        let fact = ffi::read_alteration_default_encoding(
+            self.0.as_ref().get_ref(), matches!(kind, EncodingKind::Charset));
+        service_result(fact.code)?;
+        Ok(fact.set)
+    }
+
+    fn lookup_encoding(&self, kind: EncodingKind, name: &[u8]) -> Result<u16, i32> {
+        let fact = ffi::lookup_alteration_encoding(matches!(kind, EncodingKind::Charset), name);
+        service_result(fact.code)?;
+        Ok(fact.id)
+    }
+
+    fn apply_encoding(&mut self, kind: EncodingKind, id: u16, application: EncodingApplication) -> Result<(), i32> {
+        service_result(ffi::apply_alteration_encoding(self.0.as_mut(),
+            matches!(kind, EncodingKind::Charset), id, matches!(application, EncodingApplication::Conversion)))
+    }
+
+    fn apply_scalar_option(&mut self, option: crate::scalar_table_option::Binding<'_>) -> Result<(), i32> {
+        service_result(ffi::apply_alteration_scalar_option(self.0.as_mut(), &encode_scalar_table_option(option)))
+    }
+
+    fn apply_json_storage(&mut self, option: crate::storage_chunk::JsonStorage<'_>) -> Result<(), i32> {
+        service_result(ffi::apply_alteration_json_storage(self.0.as_mut(), &encode_json_storage(option)))
     }
 
     fn register_constraint_action(&mut self) {
@@ -7187,10 +7222,12 @@ struct TableAlterationBinding(Result<Option<TableAlteration>, AlterBindError<i32
 fn bind_table_alteration(
     statement: &Node,
     compiler: Pin<&mut ffi::AlterTableCompileAdapter>,
+    compressors: &[ffi::TableCompressorName<'_>],
 ) -> Box<TableAlterationBinding> {
     Box::new(TableAlterationBinding(TableAlteration::bind(
         statement,
         &mut AlterDefinitionWire(compiler),
+        compressors.iter().map(|name| name.text),
     )))
 }
 
@@ -7976,15 +8013,6 @@ impl From<ffi::ScalarOptionContext> for crate::scalar_table_option::Context {
             lob_threshold_max: facts.lob_threshold_max,
         }
     }
-}
-
-fn bind_scalar_table_option<'a>(
-    node: &'a Node,
-    facts: ffi::ScalarOptionContext,
-    compressors: &'a [ffi::TableCompressorName<'a>],
-) -> ffi::BoundScalarOption<'a> {
-    let bound = crate::scalar_table_option::bind(node, facts.into(), compressors.iter().map(|name| name.text));
-    encode_scalar_table_option(bound)
 }
 
 fn encode_scalar_table_option(bound: crate::scalar_table_option::Binding<'_>) -> ffi::BoundScalarOption<'_> {
