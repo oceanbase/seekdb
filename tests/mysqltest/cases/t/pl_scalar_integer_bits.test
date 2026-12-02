@@ -28,6 +28,11 @@ CREATE FUNCTION bitand_order(a BIGINT,b BIGINT) RETURNS BIGINT UNSIGNED DETERMIN
 BEGIN
  RETURN a & (b + 1);
 END//
+CREATE PROCEDURE typed_bits(IN source BIGINT, IN mask BIGINT, OUT result TINYINT)
+BEGIN
+ DECLARE unsigned_mask BIGINT UNSIGNED DEFAULT CAST(mask AS UNSIGNED);
+ SET result=CAST(CAST(source AS UNSIGNED) & unsigned_mask AS SIGNED);
+END//
 DELIMITER ;//
 --enable_query_log
 SELECT bitcalc(13,7,1) AS masks, bitcalc(1,0,64) AS out_of_range, bitcalc(NULL,0,1) AS null_operand;
@@ -43,7 +48,15 @@ SHOW WARNINGS;
 SELECT bitand_order(NULL,9223372036854775807) AS short_circuit;
 --error 1690
 SELECT bitand_order(1,9223372036854775807);
+CALL typed_bits(15,5,@result);
+SELECT @result;
+CALL typed_bits(NULL,5,@result);
+SELECT @result;
+--error 1264
+CALL typed_bits(255,255,@result);
+SHOW WARNINGS;
 --disable_query_log
+DROP PROCEDURE typed_bits;
 DROP FUNCTION bitcalc;
 DROP FUNCTION bitshift;
 DROP FUNCTION bitinvert;

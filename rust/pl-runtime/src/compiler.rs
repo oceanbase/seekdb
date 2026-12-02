@@ -41,8 +41,8 @@ use sql_parser::{
     routine_sql_targets, setting_assignments,
 };
 use sql_scalar::{
-    BinaryOp, Comparison, IntegerType, IntegerWidth, Node as Expr, NodeId, OverflowPolicy,
-    Program as Expressions, SqlType, Truth, Value,
+    BinaryOp, BitwiseOp, Comparison, DivisionByZero, IntegerOperation, IntegerType, IntegerWidth,
+    Node as Expr, NodeId, OverflowPolicy, Program as Expressions, SqlType, Truth, Value,
 };
 use std::{collections::HashMap, ops::Range, sync::Arc};
 
@@ -107,12 +107,17 @@ pub struct BoundSql {
 
 const MAX_SCALAR_SOURCE_DEPTH: usize = 60;
 const SIGNED_BIGINT: SqlType = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+const UNSIGNED_BIGINT: SqlType = SqlType::Integer(IntegerType::Unsigned(IntegerWidth::Bits64));
 
 enum Input<'a> {
     Variable(&'a [u8]),
     Literal(Value),
     Integer(i128),
     Arithmetic(BinaryOp, Box<[Input<'a>; 2]>),
+    Bitwise(BitwiseOp, Box<[Input<'a>; 2]>),
+    InvertBits(Box<Input<'a>>),
+    NegateInteger(Box<Input<'a>>),
+    IntegerCast(IntegerType, Box<Input<'a>>),
     Predicate(Box<Predicate<'a>>),
 }
 
@@ -518,28 +523,55 @@ impl<'a> Input<'a> {
         if let Some(predicate) = Predicate::decode(node, depth + 1) {
             return Some(Self::Predicate(Box::new(predicate)));
         }
+        if let Some((operand, target)) = node.integer_cast() {
+            return Some(Self::IntegerCast(
+                target,
+                Box::new(Self::decode_at(operand, depth + 1)?),
+            ));
+        }
         if let Some(binary) = node.as_binary() {
-            let operation = match binary.operator() {
-                BinaryOperator::Add => BinaryOp::AddSigned,
-                BinaryOperator::Subtract => BinaryOp::SubSigned,
-                BinaryOperator::Multiply => BinaryOp::MulSigned,
-                _ => return None,
-            };
-            return Some(Self::Arithmetic(
-                operation,
-                Box::new([
+            let operands = || {
+                Some(Box::new([
                     Self::decode_at(binary.left(), depth + 1)?,
                     Self::decode_at(binary.right(), depth + 1)?,
-                ]),
-            ));
+                ]))
+            };
+            return Some(match binary.operator() {
+                BinaryOperator::Add => Self::Arithmetic(BinaryOp::AddSigned, operands()?),
+                BinaryOperator::Subtract => Self::Arithmetic(BinaryOp::SubSigned, operands()?),
+                BinaryOperator::Multiply => Self::Arithmetic(BinaryOp::MulSigned, operands()?),
+                BinaryOperator::BitAnd => Self::Bitwise(BitwiseOp::And, operands()?),
+                BinaryOperator::BitOr => Self::Bitwise(BitwiseOp::Or, operands()?),
+                BinaryOperator::BitXor => Self::Bitwise(BitwiseOp::Xor, operands()?),
+                BinaryOperator::ShiftLeft => Self::Bitwise(BitwiseOp::LeftShift, operands()?),
+                BinaryOperator::ShiftRight => Self::Bitwise(BitwiseOp::RightShift, operands()?),
+                _ => return None,
+            });
         }
         if let Some(name) = identifier(node) {
             return Some(Self::Variable(name));
         }
         let (node, sign) = match node.as_unary() {
-            Some(unary) if unary.operator() == UnaryOperator::Minus => (unary.operand(), "-"),
-            Some(unary) if unary.operator() == UnaryOperator::Plus => (unary.operand(), ""),
-            Some(_) => return None,
+            Some(unary) => {
+                let operand = unary.operand();
+                match unary.operator() {
+                    UnaryOperator::Minus if operand.as_literal().is_some() => (operand, "-"),
+                    UnaryOperator::Minus => {
+                        return Some(Self::NegateInteger(Box::new(Self::decode_at(
+                            operand,
+                            depth + 1,
+                        )?)));
+                    }
+                    UnaryOperator::Plus => (operand, ""),
+                    UnaryOperator::BitwiseNot => {
+                        return Some(Self::InvertBits(Box::new(Self::decode_at(
+                            operand,
+                            depth + 1,
+                        )?)));
+                    }
+                    _ => return None,
+                }
+            }
             None => (node, ""),
         };
         let literal = node.as_literal()?;
@@ -762,9 +794,67 @@ impl<'a> Binder<'a> {
                 .lookup(name)
                 .map(|binding| Some(binding.ty))
                 .ok_or_else(|| CompileError::UnknownSource(name.to_vec())),
-            Input::Arithmetic(..) | Input::Predicate(_) => Ok(Some(SIGNED_BIGINT)),
+            Input::Arithmetic(operation, operands) => {
+                Ok(Some(self.arithmetic_operation(*operation, operands)?.1))
+            }
+            Input::Bitwise(..) | Input::InvertBits(_) => Ok(Some(UNSIGNED_BIGINT)),
+            Input::Predicate(_) | Input::NegateInteger(_) => Ok(Some(SIGNED_BIGINT)),
+            Input::IntegerCast(ty, _) => Ok(Some(SqlType::Integer(*ty))),
             _ => Ok(None),
         }
+    }
+
+    fn arithmetic_operation(
+        &self,
+        operation: BinaryOp,
+        operands: &[Input<'_>; 2],
+    ) -> Result<(BinaryOp, SqlType), CompileError> {
+        let unsigned = match operation {
+            BinaryOp::AddSigned => IntegerOperation::Add,
+            BinaryOp::MulSigned => IntegerOperation::Mul,
+            _ => return Ok((operation, SIGNED_BIGINT)),
+        };
+        let [left, right] = operands;
+        if matches!(
+            self.input_type(left)?,
+            Some(SqlType::Integer(IntegerType::Unsigned(_)))
+        ) && matches!(
+            self.input_type(right)?,
+            Some(SqlType::Integer(IntegerType::Unsigned(_)))
+        ) {
+            return Ok((
+                BinaryOp::Unsigned(unsigned, DivisionByZero::Error),
+                UNSIGNED_BIGINT,
+            ));
+        }
+        Ok((operation, SIGNED_BIGINT))
+    }
+
+    fn check_input_type(target: Option<SqlType>, source: SqlType) -> Result<(), CompileError> {
+        match (target, source) {
+            (None, _)
+            | (Some(SqlType::Decimal(_)), SqlType::Decimal(_))
+            | (
+                Some(SqlType::Integer(IntegerType::Signed(_))),
+                SqlType::Integer(IntegerType::Signed(_)),
+            )
+            | (
+                Some(SqlType::Integer(IntegerType::Unsigned(_))),
+                SqlType::Integer(IntegerType::Unsigned(_)),
+            ) => Ok(()),
+            _ => Err(CompileError::Unsupported),
+        }
+    }
+
+    fn bind_integer_operand(&mut self, input: &Input<'_>) -> Result<NodeId, CompileError> {
+        let ty = match input {
+            Input::Integer(value) if i64::try_from(*value).is_ok() => Some(SIGNED_BIGINT),
+            Input::Integer(value) if u64::try_from(*value).is_ok() => Some(UNSIGNED_BIGINT),
+            Input::Literal(Value::Null) => None,
+            _ if matches!(self.input_type(input)?, Some(SqlType::Integer(_))) => None,
+            _ => return Err(CompileError::Unsupported),
+        };
+        self.bind_input(input, ty)
     }
 
     fn bind_input(
@@ -777,19 +867,8 @@ impl<'a> Binder<'a> {
                 let binding = self
                     .lookup(name)
                     .ok_or_else(|| CompileError::UnknownSource(name.to_vec()))?;
-                match (target, binding.ty) {
-                    (None, _)
-                    | (Some(SqlType::Decimal(_)), SqlType::Decimal(_))
-                    | (
-                        Some(SqlType::Integer(IntegerType::Signed(_))),
-                        SqlType::Integer(IntegerType::Signed(_)),
-                    )
-                    | (
-                        Some(SqlType::Integer(IntegerType::Unsigned(_))),
-                        SqlType::Integer(IntegerType::Unsigned(_)),
-                    ) => Expr::Input(binding.slot),
-                    _ => return Err(CompileError::Unsupported),
-                }
+                Self::check_input_type(target, binding.ty)?;
+                Expr::Input(binding.slot)
             }
             Input::Literal(value) => {
                 if !value.is_null() && matches!(target, Some(SqlType::Integer(_))) {
@@ -798,23 +877,38 @@ impl<'a> Binder<'a> {
                 Expr::Constant(value.clone())
             }
             Input::Predicate(predicate) => {
-                if target.is_some_and(|target| {
-                    !matches!(target, SqlType::Integer(IntegerType::Signed(_)))
-                }) {
-                    return Err(CompileError::Unsupported);
-                }
+                Self::check_input_type(target, SIGNED_BIGINT)?;
                 self.bind_predicate(predicate)?
             }
             Input::Arithmetic(operation, operands) => {
-                if target.is_some_and(|target| {
-                    !matches!(target, SqlType::Integer(IntegerType::Signed(_)))
-                }) {
-                    return Err(CompileError::Unsupported);
-                }
+                let (operation, ty) = self.arithmetic_operation(*operation, operands)?;
+                Self::check_input_type(target, ty)?;
                 let [left, right] = operands.as_ref();
-                let left = self.bind_input(left, Some(SIGNED_BIGINT))?;
-                let right = self.bind_input(right, Some(SIGNED_BIGINT))?;
-                Expr::Binary(*operation, left, right)
+                let left = self.bind_input(left, Some(ty))?;
+                let right = self.bind_input(right, Some(ty))?;
+                Expr::Binary(operation, left, right)
+            }
+            Input::Bitwise(operation, operands) => {
+                Self::check_input_type(target, UNSIGNED_BIGINT)?;
+                let [left, right] = operands.as_ref();
+                let left = self.bind_integer_operand(left)?;
+                let right = self.bind_integer_operand(right)?;
+                Expr::Binary(BinaryOp::Bitwise(*operation), left, right)
+            }
+            Input::InvertBits(input) => {
+                Self::check_input_type(target, UNSIGNED_BIGINT)?;
+                Expr::InvertBits(self.bind_integer_operand(input)?)
+            }
+            Input::NegateInteger(input) => {
+                Self::check_input_type(target, SIGNED_BIGINT)?;
+                Expr::NegateInteger(self.bind_input(input, Some(SIGNED_BIGINT))?)
+            }
+            Input::IntegerCast(ty, input) => {
+                Self::check_input_type(target, SqlType::Integer(*ty))?;
+                Expr::ReinterpretInteger {
+                    input: self.bind_integer_operand(input)?,
+                    signed: matches!(ty, IntegerType::Signed(_)),
+                }
             }
             Input::Integer(value) => Expr::Constant(match target {
                 Some(SqlType::Integer(IntegerType::Signed(_))) => {

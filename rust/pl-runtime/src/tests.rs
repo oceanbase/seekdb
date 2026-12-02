@@ -193,6 +193,49 @@ fn compiled_membership_returns_signed_truth_and_stops_on_a_match() {
 }
 
 #[test]
+fn compiled_integer_casts_and_bitwise_assignment_keep_runtime_bits() {
+    use crate::compiler::{Parameter, compile_routine};
+    use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
+    use sql_scalar::{IntegerType, IntegerWidth, OverflowPolicy, SqlType};
+
+    let ty = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    let parameters = [
+        Parameter { name: b"source", ty, output: false },
+        Parameter { name: b"result", ty, output: true },
+    ];
+    let source = b"PROCEDURE p(IN source BIGINT, OUT result BIGINT) BEGIN
+        DECLARE bits BIGINT UNSIGNED DEFAULT CAST(source AS UNSIGNED);
+        SET result = CAST(bits >> 1 AS SIGNED);
+    END";
+    let parsed = parse(
+        source, SqlMode::default(), ParseMode::Routine,
+        StackBounds { low: 0, high: usize::MAX },
+    ).unwrap_or_else(|_| panic!("stored procedure should parse"));
+    let compiled = compile_routine(parsed.root(), source, &parameters, None, OverflowPolicy::Error, 0)
+        .expect("integer casts should bind")
+        .expect("integer bit expressions should compile without a SQL host");
+    assert!(compiled.sql_commands.is_empty());
+    let program = Arc::new(compiled.program);
+    for (source, expected) in [
+        (Value::Signed(-1), Value::Signed(i64::MAX)),
+        (Value::Signed(20), Value::Signed(10)),
+        (Value::Null, Value::Null),
+    ] {
+        let mut runtime = Runtime::default();
+        let frame = runtime.enter(Arc::clone(&program), vec![source, Value::Null]).unwrap();
+        assert_eq!(
+            runtime.step(frame, 100),
+            Ok(Event::Complete(Ok(Completion {
+                returned: Return::FellThrough,
+                outputs: vec![expected],
+                restore_diagnostics: false,
+                consume_warning: false,
+            }))),
+        );
+    }
+}
+
+#[test]
 fn oversized_membership_uses_the_legacy_compiler() {
     use crate::compiler::{Parameter, compile_routine};
     use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
