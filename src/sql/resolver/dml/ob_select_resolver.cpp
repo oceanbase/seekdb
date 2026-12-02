@@ -2367,7 +2367,12 @@ int lower_bound_literal(binding::ExpressionKind kind, const ObString &text, ObRe
     ObString owned;
     value.set_result_flag(NOT_NULL_FLAG);
     OZ(params.session_info_->get_collation_connection(collation));
-    OZ(ob_write_string(allocator, text, owned));
+    // Literal width inference distinguishes a zero-length value from an absent buffer.
+    if (text.empty()) {
+      owned = ObString::make_string("");
+    } else {
+      OZ(ob_write_string(allocator, text, owned));
+    }
     OZ(ObResolverUtils::resolve_string_literal(owned, ObVarcharType, collation, nullptr,
                                                false, allocator, value));
   } else {
