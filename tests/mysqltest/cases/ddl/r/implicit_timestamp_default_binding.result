@@ -1,0 +1,94 @@
+SET @ts_mode = @@sql_mode;
+SET @ts_explicit_defaults = @@explicit_defaults_for_timestamp;
+SET @ts_zone = @@time_zone;
+SET SESSION time_zone = '+00:00';
+SET SESSION sql_mode = '';
+SET SESSION explicit_defaults_for_timestamp = OFF;
+SET SESSION timestamp = 1700000000;
+CREATE TABLE ts_implicit (id INT PRIMARY KEY, tag INT, first_ts TIMESTAMP, second_ts TIMESTAMP, optional_ts TIMESTAMP NULL);
+SELECT column_name,is_nullable,column_default,NULLIF(extra,'') AS extra FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='ts_implicit' ORDER BY ordinal_position;
+column_name	is_nullable	column_default	extra
+id	NO	NULL	NULL
+tag	YES	NULL	NULL
+first_ts	NO	CURRENT_TIMESTAMP	on update current_timestamp
+second_ts	NO	0000-00-00 00:00:00	NULL
+optional_ts	YES	NULL	NULL
+INSERT INTO ts_implicit(id,tag) VALUES (1,7);
+SELECT id,tag,CAST(first_ts AS CHAR),CAST(second_ts AS CHAR),CAST(optional_ts AS CHAR) FROM ts_implicit;
+id	tag	CAST(first_ts AS CHAR)	CAST(second_ts AS CHAR)	CAST(optional_ts AS CHAR)
+1	7	2023-11-14 22:13:20	0000-00-00 00:00:00	NULL
+SET SESSION timestamp = 1700000030;
+UPDATE ts_implicit SET tag=8 WHERE id=1;
+SELECT id,tag,CAST(first_ts AS CHAR),CAST(second_ts AS CHAR),CAST(optional_ts AS CHAR) FROM ts_implicit;
+id	tag	CAST(first_ts AS CHAR)	CAST(second_ts AS CHAR)	CAST(optional_ts AS CHAR)
+1	8	2023-11-14 22:13:50	0000-00-00 00:00:00	NULL
+CREATE TABLE ts_first_null (id INT PRIMARY KEY, first_ts TIMESTAMP NULL, second_ts TIMESTAMP);
+SELECT column_name,is_nullable,column_default,NULLIF(extra,'') AS extra FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='ts_first_null' ORDER BY ordinal_position;
+column_name	is_nullable	column_default	extra
+id	NO	NULL	NULL
+first_ts	YES	NULL	NULL
+second_ts	NO	0000-00-00 00:00:00	NULL
+CREATE TABLE ts_bad_explicit_null (t TIMESTAMP DEFAULT NULL);
+ERROR 42000: Invalid default value for 't'
+CREATE TABLE ts_default_only (first_ts TIMESTAMP DEFAULT '2001-02-03 04:05:06', second_ts TIMESTAMP NULL DEFAULT NULL);
+SELECT column_name,is_nullable,column_default,NULLIF(extra,'') AS extra FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='ts_default_only' ORDER BY ordinal_position;
+column_name	is_nullable	column_default	extra
+first_ts	NO	2001-02-03 04:05:06	NULL
+second_ts	YES	NULL	NULL
+CREATE TABLE ts_update_only (t TIMESTAMP ON UPDATE CURRENT_TIMESTAMP);
+SELECT column_name,is_nullable,column_default,NULLIF(extra,'') AS extra FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='ts_update_only';
+column_name	is_nullable	column_default	extra
+t	NO	0000-00-00 00:00:00	on update current_timestamp
+SET SESSION timestamp = 1700000000.125;
+CREATE TABLE ts_generated_first (source_value DATETIME, calculated TIMESTAMP AS (source_value) STORED, next_ts TIMESTAMP);
+SELECT column_name,is_nullable,column_default,NULLIF(extra,'') AS extra FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='ts_generated_first' ORDER BY ordinal_position;
+column_name	is_nullable	column_default	extra
+source_value	YES	NULL	NULL
+calculated	YES	`source_value`	STORED GENERATED
+next_ts	NO	0000-00-00 00:00:00	NULL
+INSERT INTO ts_generated_first(source_value) VALUES ('2024-02-01 01:02:03');
+SELECT CAST(calculated AS CHAR), CAST(next_ts AS CHAR) FROM ts_generated_first;
+CAST(calculated AS CHAR)	CAST(next_ts AS CHAR)
+2024-02-01 01:02:03	0000-00-00 00:00:00
+CREATE TABLE ts_explicit_required (first_ts TIMESTAMP(3) NOT NULL, optional_ts TIMESTAMP NULL);
+INSERT INTO ts_explicit_required () VALUES ();
+SELECT CAST(first_ts AS CHAR), CAST(optional_ts AS CHAR) FROM ts_explicit_required;
+CAST(first_ts AS CHAR)	CAST(optional_ts AS CHAR)
+2023-11-14 22:13:20.125	NULL
+ALTER TABLE ts_explicit_required ADD COLUMN other_ts TIMESTAMP NULL;
+SELECT column_name,is_nullable,column_default,NULLIF(extra,'') AS extra FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='ts_explicit_required' ORDER BY ordinal_position;
+column_name	is_nullable	column_default	extra
+first_ts	NO	CURRENT_TIMESTAMP	on update current_timestamp(3)
+optional_ts	YES	NULL	NULL
+other_ts	YES	NULL	NULL
+DROP TABLE ts_generated_first, ts_explicit_required;
+SET SESSION sql_mode = 'STRICT_TRANS_TABLES,NO_ZERO_DATE';
+CREATE TABLE ts_no_zero_first (t TIMESTAMP);
+CREATE TABLE ts_no_zero_second (first_ts TIMESTAMP, second_ts TIMESTAMP);
+ERROR 42000: Invalid default value for 'second_ts'
+CREATE TABLE ts_no_zero_update (t TIMESTAMP ON UPDATE CURRENT_TIMESTAMP);
+ERROR 42000: Invalid default value for 't'
+CREATE TABLE ts_no_zero_optional (first_ts TIMESTAMP, second_ts TIMESTAMP NULL);
+SET SESSION explicit_defaults_for_timestamp = ON;
+CREATE TABLE ts_explicit (id INT PRIMARY KEY, first_ts TIMESTAMP, second_ts TIMESTAMP DEFAULT NULL);
+INSERT INTO ts_explicit(id) VALUES (1);
+SELECT id,first_ts,second_ts FROM ts_explicit;
+id	first_ts	second_ts
+1	NULL	NULL
+SELECT column_name,is_nullable,column_default,NULLIF(extra,'') AS extra FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='ts_explicit' ORDER BY ordinal_position;
+column_name	is_nullable	column_default	extra
+id	NO	NULL	NULL
+first_ts	YES	NULL	NULL
+second_ts	YES	NULL	NULL
+ALTER TABLE ts_explicit ADD COLUMN optional_ts TIMESTAMP;
+SELECT column_name,is_nullable,column_default,NULLIF(extra,'') AS extra FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='ts_explicit' ORDER BY ordinal_position;
+column_name	is_nullable	column_default	extra
+id	NO	NULL	NULL
+first_ts	YES	NULL	NULL
+second_ts	YES	NULL	NULL
+optional_ts	YES	NULL	NULL
+DROP TABLE ts_implicit,ts_first_null,ts_default_only,ts_update_only,ts_no_zero_first,ts_no_zero_optional,ts_explicit;
+SET SESSION timestamp = DEFAULT;
+SET SESSION explicit_defaults_for_timestamp = @ts_explicit_defaults;
+SET SESSION sql_mode = @ts_mode;
+SET SESSION time_zone = @ts_zone;

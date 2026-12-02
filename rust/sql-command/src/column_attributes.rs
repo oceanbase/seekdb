@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::check_constraint::{CheckConstraint, CheckError};
 use crate::storage_chunk::{self, Limits};
 use sql_parser::{Node, NodeKind};
 
@@ -51,6 +52,8 @@ pub(crate) struct DefaultValue {
 
 pub(crate) enum Error<E> {
     Service(E),
+    Check(CheckError<E>),
+    InvalidCheck,
     WrongKey,
     JsonKey,
     SpatialKey,
@@ -63,6 +66,8 @@ pub(crate) enum Error<E> {
     Chunk(storage_chunk::Error),
     SkipIndex,
     AmbiguousNullability,
+    GeneratedPrimaryKey,
+    GeneratedCheckOnAlter,
 }
 
 pub(crate) enum Action<'a> {
@@ -73,7 +78,6 @@ pub(crate) enum Action<'a> {
     AutoIncrement,
     Comment(&'a [u8]),
     OnUpdate,
-    Check(&'a Node),
     Srid(u64),
     Chunk(u64),
     SkipIndex { min_max: bool, sum: bool },
@@ -88,6 +92,55 @@ pub(crate) trait ColumnWriter {
     fn apply(&mut self, action: Action<'_>) -> Result<(), Self::Error>;
     fn prepare_default(&mut self, syntax: &Node) -> Result<DefaultValue, Self::Error>;
     fn stored_default_is_null(&self) -> bool;
+    fn existing_check_names(&self) -> Result<Vec<Box<[u8]>>, Self::Error>;
+    fn generate_check_name(&mut self) -> Result<Box<[u8]>, Self::Error>;
+    fn apply_check(&mut self, check: &CheckConstraint<'_>) -> Result<(), Self::Error>;
+}
+
+fn apply_check<E>(attribute: &Node, writer: &mut impl ColumnWriter<Error = E>) -> Result<(), Error<E>> {
+    let syntax = attribute.check_constraint().ok_or(Error::InvalidCheck)?;
+    let names = writer.existing_check_names().map_err(Error::Service)?;
+    let check = CheckConstraint::bind(syntax, names.iter().map(Box::as_ref), || {
+        writer.generate_check_name()
+    }).map_err(Error::Check)?;
+    writer.apply_check(&check).map_err(Error::Service)
+}
+
+pub(crate) fn apply_generated<E>(
+    attributes: &[Node],
+    create: bool,
+    writer: &mut impl ColumnWriter<Error = E>,
+) -> Result<(), Error<E>> {
+    let mut nullable = false;
+    let mut required = false;
+    for attribute in attributes {
+        let action = match attribute.kind() {
+            NodeKind::Nullable => {
+                nullable = true;
+                Action::Null { nullable: true }
+            }
+            NodeKind::NotNull => {
+                required = true;
+                Action::NotNull
+            }
+            NodeKind::UniqueKey => Action::Unique,
+            NodeKind::ColumnPrimaryKey => return Err(Error::GeneratedPrimaryKey),
+            NodeKind::ColumnComment => Action::Comment(attribute.column_comment().unwrap_or_default()),
+            NodeKind::CheckConstraint if create => {
+                apply_check(attribute, writer)?;
+                continue;
+            }
+            NodeKind::CheckConstraint => return Err(Error::GeneratedCheckOnAlter),
+            NodeKind::Srid => Action::Srid(attribute.declared_srid().ok_or(Error::InvalidSrid)?),
+            NodeKind::ColumnVisible | NodeKind::ColumnInvisible => continue,
+            _ => return Err(Error::InvalidSyntax),
+        };
+        writer.apply(action).map_err(Error::Service)?;
+    }
+    if nullable && required {
+        return Err(Error::AmbiguousNullability);
+    }
+    Ok(())
 }
 
 pub(crate) fn bind<E>(
@@ -179,7 +232,10 @@ pub(crate) fn bind<E>(
                 }
                 Action::OnUpdate
             }
-            NodeKind::CheckConstraint => Action::Check(attribute),
+            NodeKind::CheckConstraint => {
+                apply_check(attribute, writer)?;
+                continue;
+            }
             NodeKind::Srid => Action::Srid(attribute.declared_srid().ok_or(Error::InvalidSrid)?),
             NodeKind::StorageChunk => {
                 if !matches!(column.storage, Storage::Json) {

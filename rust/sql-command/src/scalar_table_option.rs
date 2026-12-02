@@ -78,7 +78,7 @@ pub(crate) fn compressor_name<'a>(
         .find(|candidate| candidate.eq_ignore_ascii_case(name))
 }
 
-fn trim_sql_space(name: &[u8]) -> &[u8] {
+pub(crate) fn trim_sql_space(name: &[u8]) -> &[u8] {
     let is_non_space = |byte: &u8| !matches!(byte, b' ' | b'\t'..=b'\r');
     match (
         name.iter().position(is_non_space),

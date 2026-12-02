@@ -386,12 +386,6 @@ public:
                                const bool convert_real_type_to_decimal = false,
                                common::ObGeoType *geometry_type = nullptr);
 
-  static int resolve_timestamp_node(const bool is_set_null,
-                                    const bool is_set_default,
-                                    const bool is_first_timestamp_column,
-                                    ObSQLSessionInfo *session,
-                                    share::schema::ObColumnSchemaV2 &column);
-
   static int resolve_columns_for_const_expr(ObRawExpr *&expr, ObArray<ObQualifiedName> &columns, ObResolverParams &resolve_params);
   static int resolve_const_expr(ObResolverParams &params,
                                 const peg::Node &node,

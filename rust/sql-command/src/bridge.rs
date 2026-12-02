@@ -90,9 +90,9 @@ use crate::session_management::{
 use crate::storage_admin::{self, StorageOutcome, StorageService, Tracepoint};
 use crate::system_variables::{GlobalVariableUpdate, VariableUpdateService};
 use crate::table_alteration::{
-    AddedIndex, AlterBindError, AlterClause, AlterDefinitionCompiler, AlterTableService,
+    AddedIndex, AlterBindError, AlterDefinitionCompiler, AlterTableService,
     AlterationError, ConstraintChanges, ConstraintFact, ConstraintKind, ConstraintLookup,
-    ConstraintMatches, ConstraintNameError, ConstraintValidation, ForeignKeyFact, IndexAction,
+    ConstraintMatches, ConstraintNameError, ConstraintValidation, EncodingApplication, ForeignKeyFact, IndexAction,
     IndexMutation, PreparedAlteration, PrimaryKeyDrop, SubmittedAlteration, TableAlteration,
     VisibleColumns,
 };
@@ -146,11 +146,12 @@ use std::time::Duration;
 
 #[cxx::bridge(namespace = "oceanbase::sql::command")]
 mod ffi {
-    struct ConstraintName<'a> {
-        text: &'a [u8],
-    }
     struct ExistingCheckName {
         text: Vec<u8>,
+    }
+    struct ColumnCheckNames {
+        code: i32,
+        names: Vec<ExistingCheckName>,
     }
     enum ForeignKeyStatus {
         Bound,
@@ -176,23 +177,6 @@ mod ffi {
         on_update: ForeignKeyAction,
         on_delete: ForeignKeyAction,
     }
-    enum CheckBindStatus {
-        Bound,
-        InvalidSyntax,
-        NameService,
-        EmptyName,
-        LongName,
-        DuplicateName,
-    }
-    struct BoundCheck<'a> {
-        status: CheckBindStatus,
-        code: i32,
-        name: Vec<u8>,
-        generated: bool,
-        enforced: bool,
-        expression: &'a Node,
-    }
-
     enum ColumnNameStatus {
         Bound,
         WrongDatabase,
@@ -392,6 +376,27 @@ mod ffi {
         expression_end: usize,
     }
 
+    struct TimestampDefaultFacts {
+        explicit_defaults: bool,
+        generated: bool,
+        first: bool,
+        declared_nullable: bool,
+        has_default: bool,
+        default_is_null: bool,
+        on_update: bool,
+        no_zero_date: bool,
+    }
+
+    enum ImplicitTimestampDefault {
+        Keep,
+        Required,
+        Nullable,
+        CurrentTimestamp,
+        Zero,
+        Null,
+        InvalidDefault,
+    }
+
     struct ScalarOptionContext {
         create_table: bool,
         alter_table: bool,
@@ -469,7 +474,7 @@ mod ffi {
         max_bytes: u64,
     }
 
-    struct CreationOptionFacts {
+    struct TableOptionFacts {
         code: i32,
         scalar: ScalarOptionContext,
         chunk: StorageChunkLimits,
@@ -523,7 +528,6 @@ mod ffi {
         AutoIncrement,
         Comment,
         OnUpdate,
-        Check,
         Srid,
         Chunk,
         SkipIndex,
@@ -536,7 +540,6 @@ mod ffi {
     struct ColumnAttributeEffect<'a> {
         action: ColumnAttributeAction,
         text: &'a [u8],
-        check: &'a [Node],
         srid: u64,
         chunk_bytes: u64,
         enabled: bool,
@@ -565,42 +568,26 @@ mod ffi {
         Chunk,
         SkipIndex,
         AmbiguousNullability,
+        EmptyCheckName,
+        LongCheckName,
+        DuplicateCheckName,
+        GeneratedPrimaryKey,
+        GeneratedCheckOnAlter,
     }
 
     struct ColumnAttributeResult {
         status: ColumnAttributeStatus,
         code: i32,
         chunk_status: StorageChunkStatus,
+        check_name: Vec<u8>,
     }
 
-    enum GeneratedAttributeKind {
-        Null,
-        NotNull,
-        Unique,
-        Comment,
-        Check,
-        Srid,
-        InvalidSrid,
-        PrimaryKey,
-        CheckOnAlter,
-        Unsupported,
-    }
-
-    struct BoundGeneratedAttribute<'a> {
-        kind: GeneratedAttributeKind,
-        text: &'a [u8],
-        check: &'a [Node],
-        srid: u64,
-    }
-
-    struct BoundColumnGeneration<'a> {
+    struct BoundColumnGeneration {
         present: bool,
         expression_start: usize,
         expression_end: usize,
         stored: bool,
         pad_char: bool,
-        attributes: Vec<BoundGeneratedAttribute<'a>>,
-        conflicting_nullability: bool,
     }
 
     enum ColumnVisibility {
@@ -612,7 +599,6 @@ mod ffi {
 
     #[derive(Clone, Copy)]
     struct ColumnDeclarationContext {
-        create: bool,
         pad_char: bool,
         disallow_invisible: bool,
     }
@@ -657,9 +643,9 @@ mod ffi {
         collation_override: &'a [u8],
         collection_descriptor: Vec<u8>,
         enum_set_members: Vec<BoundEnumSetMember<'a>>,
-        generation: BoundColumnGeneration<'a>,
+        generation: BoundColumnGeneration,
         visibility: ColumnVisibility,
-        normal_attributes: &'a [Node],
+        attributes: &'a [Node],
     }
 
     enum TaskWaitMode {
@@ -1133,9 +1119,27 @@ mod ffi {
         slot: usize,
     }
 
-    struct DeclaredCreationColumn<'a> {
-        spelling: &'a [u8],
-        definition: BoundColumnDeclaration<'a>,
+    struct CreationColumnNameLimits {
+        columns: usize,
+        length: usize,
+    }
+
+    enum CreationColumnNameStatus {
+        Valid,
+        TooMany,
+        Invalid,
+        InvalidByte,
+        TooLong,
+        Duplicate,
+    }
+
+    struct CreationProjectionName<'a> {
+        text: &'a [u8],
+    }
+
+    struct CreationProjectionNameCheck {
+        status: CreationColumnNameStatus,
+        index: usize,
     }
 
     struct CreationPrimaryKey<'a> {
@@ -1148,7 +1152,7 @@ mod ffi {
     struct CreationElementPlan<'a> {
         has_declarations: bool,
         query_columns: bool,
-        columns: Vec<DeclaredCreationColumn<'a>>,
+        columns: Vec<BoundColumnDeclaration<'a>>,
         column_session_status: i32,
         primary_keys: Vec<CreationPrimaryKey<'a>>,
         steps: Vec<CreationElementStep>,
@@ -1257,10 +1261,14 @@ mod ffi {
         DuplicateCheckName,
     }
 
-    enum AlterClauseKind {
-        RenameTable,
-        TableOptions,
-        ConvertCharset,
+    struct AlterEncodingState {
+        code: i32,
+        set: bool,
+    }
+
+    struct AlterEncodingId {
+        code: i32,
+        id: u16,
     }
 
     enum ConstraintLookupKind {
@@ -1454,6 +1462,7 @@ mod ffi {
         TemporaryPartitioned,
         Temporary,
         CompilerError,
+        ColumnName,
         MissingColumns,
         InvalidPartition,
         ProtectedDatabase,
@@ -2277,11 +2286,17 @@ mod ffi {
         #[namespace = "oceanbase::sql"]
         type ObResolverParams;
 
-        type NormalColumnAdapter;
-        fn apply_column_attribute(ctx: Pin<&mut NormalColumnAdapter>, effect: ColumnAttributeEffect<'_>) -> i32;
-        fn column_literal_context(ctx: &NormalColumnAdapter) -> &DefaultLiteralContext;
-        fn prepare_column_default(ctx: Pin<&mut NormalColumnAdapter>, value: &BoundDefaultValue<'_>) -> PreparedColumnDefault;
-        fn stored_column_default_is_null(ctx: &NormalColumnAdapter) -> bool;
+        type ColumnAttributeAdapter;
+        fn apply_column_attribute(ctx: Pin<&mut ColumnAttributeAdapter>, effect: ColumnAttributeEffect<'_>) -> i32;
+        fn column_literal_context(ctx: &ColumnAttributeAdapter) -> &DefaultLiteralContext;
+        fn prepare_column_default(ctx: Pin<&mut ColumnAttributeAdapter>, value: &BoundDefaultValue<'_>) -> PreparedColumnDefault;
+        fn stored_column_default_is_null(ctx: &ColumnAttributeAdapter) -> bool;
+        fn existing_column_checks(ctx: &ColumnAttributeAdapter) -> ColumnCheckNames;
+        fn generate_column_check_name(ctx: &ColumnAttributeAdapter) -> DefinitionName;
+        fn apply_column_check(
+            ctx: Pin<&mut ColumnAttributeAdapter>, expression: &Node,
+            name: &[u8], generated: bool, enforced: bool,
+        ) -> i32;
 
         type DefaultLiteralContext;
         fn default_temporal(ctx: &DefaultLiteralContext, kind: DefaultLiteralKind, text: &[u8]) -> DefaultTemporalResult;
@@ -2642,10 +2657,23 @@ mod ffi {
             name: TableNameInput<'_>,
         ) -> TableMutationName;
         fn begin_alteration_actions(ctx: Pin<&mut AlterTableCompileAdapter>) -> i32;
-        fn compile_alteration_action(
-            ctx: Pin<&mut AlterTableCompileAdapter>,
-            kind: AlterClauseKind,
-            action: &Node,
+        fn apply_alteration_rename(
+            ctx: Pin<&mut AlterTableCompileAdapter>, name: TableNameInput<'_>,
+        ) -> i32;
+        fn begin_alteration_table_options(ctx: Pin<&mut AlterTableCompileAdapter>) -> TableOptionFacts;
+        fn begin_alteration_conversion(ctx: Pin<&mut AlterTableCompileAdapter>);
+        fn read_alteration_default_encoding(
+            ctx: &AlterTableCompileAdapter, charset: bool,
+        ) -> AlterEncodingState;
+        fn lookup_alteration_encoding(charset: bool, name: &[u8]) -> AlterEncodingId;
+        fn apply_alteration_encoding(
+            ctx: Pin<&mut AlterTableCompileAdapter>, charset: bool, id: u16, conversion: bool,
+        ) -> i32;
+        fn apply_alteration_scalar_option(
+            ctx: Pin<&mut AlterTableCompileAdapter>, option: &BoundScalarOption<'_>,
+        ) -> i32;
+        fn apply_alteration_json_storage(
+            ctx: Pin<&mut AlterTableCompileAdapter>, option: &BoundJsonStorage<'_>,
         ) -> i32;
         fn register_alteration_constraint_action(ctx: Pin<&mut AlterTableCompileAdapter>);
         fn existing_alteration_checks(ctx: &AlterTableCompileAdapter) -> Vec<ExistingCheckName>;
@@ -2766,7 +2794,7 @@ mod ffi {
             ctx: Pin<&mut CreateTableCompileAdapter>,
             charset: u16,
             collation: u16,
-        ) -> CreationOptionFacts;
+        ) -> TableOptionFacts;
         fn apply_creation_scalar_option(
             ctx: Pin<&mut CreateTableCompileAdapter>, bound: &BoundScalarOption<'_>,
         ) -> i32;
@@ -2775,6 +2803,10 @@ mod ffi {
         ) -> i32;
         fn finish_creation_options(ctx: Pin<&mut CreateTableCompileAdapter>) -> i32;
         fn read_creation_column_facts(ctx: &CreateTableCompileAdapter) -> ColumnBindingFacts;
+        fn creation_column_name_limits() -> CreationColumnNameLimits;
+        fn creation_column_name_chars(name: &[u8]) -> usize;
+        fn creation_column_name_hash(name: &[u8]) -> u64;
+        fn creation_column_names_equal(left: &[u8], right: &[u8]) -> bool;
         fn apply_creation_elements(
             ctx: Pin<&mut CreateTableCompileAdapter>,
             plan: &CreationElementPlan<'_>,
@@ -3114,7 +3146,6 @@ mod ffi {
             use_current: bool,
             existing: bool,
         ) -> DefinitionName;
-        fn generate_check_name(ctx: &ObResolverParams, table: &[u8]) -> DefinitionName;
         fn read_encoding_options(options: &[EncodingLookup<'_>]) -> Vec<EncodingNameFact>;
         fn read_server_encoding(ctx: &ObResolverParams) -> EncodingFact;
         fn submit_create_database(
@@ -3293,6 +3324,7 @@ mod ffi {
         fn bind_table_alteration(
             statement: &Node,
             compiler: Pin<&mut AlterTableCompileAdapter>,
+            compressors: &[TableCompressorName<'_>],
         ) -> Box<TableAlterationBinding>;
         fn alteration_status(self: &TableAlterationBinding) -> AlterDefinitionStatus;
         fn alteration_constraint_name(self: &TableAlterationBinding) -> &[u8];
@@ -3306,30 +3338,20 @@ mod ffi {
 
         fn effective_ddl_parallelism(hint: u64, table: u64, session: &ObSQLSessionInfo) -> DdlParallelismDegree;
         fn validate_global_index(form: IndexForm, table_partitioned: bool) -> GlobalIndexStatus;
-        unsafe fn bind_check_constraint<'a>(
-            node: &'a Node,
-            table: &[u8],
-            existing: &[ConstraintName<'_>],
-            ctx: &ObResolverParams,
-        ) -> BoundCheck<'a>;
         unsafe fn bind_column_name<'a>(
             reference: &'a Node, database: &[u8], table: &[u8],
         ) -> BoundColumnName<'a>;
-        unsafe fn bind_scalar_table_option<'a>(
-            node: &'a Node,
-            facts: ScalarOptionContext,
-            compressors: &'a [TableCompressorName<'a>],
-        ) -> BoundScalarOption<'a>;
         unsafe fn configured_table_compressor<'a>(
             name: &[u8],
             compressors: &'a [TableCompressorName<'a>],
         ) -> &'a [u8];
-        unsafe fn bind_json_storage<'a>(
-            node: &'a Node, limits: StorageChunkLimits,
-        ) -> BoundJsonStorage<'a>;
         fn apply_normal_column_attributes(
-            attributes: &[Node], ctx: Pin<&mut NormalColumnAdapter>, facts: ColumnAttributeFacts,
+            attributes: &[Node], ctx: Pin<&mut ColumnAttributeAdapter>, facts: ColumnAttributeFacts,
         ) -> ColumnAttributeResult;
+        fn apply_generated_column_attributes(
+            attributes: &[Node], ctx: Pin<&mut ColumnAttributeAdapter>, create: bool,
+        ) -> ColumnAttributeResult;
+        fn implicit_timestamp_default(facts: TimestampDefaultFacts) -> ImplicitTimestampDefault;
 
         unsafe fn bind_default_value<'a>(
             node: &'a Node, context: &DefaultLiteralContext,
@@ -3357,6 +3379,11 @@ mod ffi {
         fn creation_status(self: &TableCreationBinding) -> TableCreationStatus;
         fn creation_compiler_code(self: &TableCreationBinding) -> i32;
         fn creation_diagnostic_name(self: &TableCreationBinding) -> &[u8];
+        fn creation_column_name_status(self: &TableCreationBinding) -> CreationColumnNameStatus;
+        fn validate_creation_projection_names(
+            names: &[CreationProjectionName<'_>],
+            max_length: usize,
+        ) -> CreationProjectionNameCheck;
         fn creation_database(self: &TableCreationBinding) -> &[u8];
         fn creation_table(self: &TableCreationBinding) -> &[u8];
         fn creation_insert_mode(self: &TableCreationBinding) -> CreationInsertMode;
@@ -6889,18 +6916,43 @@ impl AlterDefinitionCompiler for AlterDefinitionWire<'_> {
         service_result(ffi::begin_alteration_actions(self.0.as_mut()))
     }
 
-    fn compile_action(
-        &mut self,
-        clause: AlterClause,
-        node: &Node,
-    ) -> Result<(), i32> {
-        use ffi::AlterClauseKind as Wire;
-        let kind = match clause {
-            AlterClause::RenameTable => Wire::RenameTable,
-            AlterClause::TableOptions => Wire::TableOptions,
-            AlterClause::ConvertCharset => Wire::ConvertCharset,
-        };
-        service_result(ffi::compile_alteration_action(self.0.as_mut(), kind, node))
+    fn rename_table(&mut self, name: TableNameSyntax<'_>) -> Result<(), i32> {
+        service_result(ffi::apply_alteration_rename(self.0.as_mut(), table_name_input(&name)))
+    }
+
+    fn begin_table_options(&mut self) -> (crate::scalar_table_option::Context, crate::storage_chunk::Limits) {
+        let facts = ffi::begin_alteration_table_options(self.0.as_mut());
+        (facts.scalar.into(), facts.chunk.into())
+    }
+
+    fn begin_conversion(&mut self) {
+        ffi::begin_alteration_conversion(self.0.as_mut())
+    }
+
+    fn default_encoding_is_set(&self, kind: EncodingKind) -> Result<bool, i32> {
+        let fact = ffi::read_alteration_default_encoding(
+            self.0.as_ref().get_ref(), matches!(kind, EncodingKind::Charset));
+        service_result(fact.code)?;
+        Ok(fact.set)
+    }
+
+    fn lookup_encoding(&self, kind: EncodingKind, name: &[u8]) -> Result<u16, i32> {
+        let fact = ffi::lookup_alteration_encoding(matches!(kind, EncodingKind::Charset), name);
+        service_result(fact.code)?;
+        Ok(fact.id)
+    }
+
+    fn apply_encoding(&mut self, kind: EncodingKind, id: u16, application: EncodingApplication) -> Result<(), i32> {
+        service_result(ffi::apply_alteration_encoding(self.0.as_mut(),
+            matches!(kind, EncodingKind::Charset), id, matches!(application, EncodingApplication::Conversion)))
+    }
+
+    fn apply_scalar_option(&mut self, option: crate::scalar_table_option::Binding<'_>) -> Result<(), i32> {
+        service_result(ffi::apply_alteration_scalar_option(self.0.as_mut(), &encode_scalar_table_option(option)))
+    }
+
+    fn apply_json_storage(&mut self, option: crate::storage_chunk::JsonStorage<'_>) -> Result<(), i32> {
+        service_result(ffi::apply_alteration_json_storage(self.0.as_mut(), &encode_json_storage(option)))
     }
 
     fn register_constraint_action(&mut self) {
@@ -7187,10 +7239,12 @@ struct TableAlterationBinding(Result<Option<TableAlteration>, AlterBindError<i32
 fn bind_table_alteration(
     statement: &Node,
     compiler: Pin<&mut ffi::AlterTableCompileAdapter>,
+    compressors: &[ffi::TableCompressorName<'_>],
 ) -> Box<TableAlterationBinding> {
     Box::new(TableAlterationBinding(TableAlteration::bind(
         statement,
         &mut AlterDefinitionWire(compiler),
+        compressors.iter().map(|name| name.text),
     )))
 }
 
@@ -7267,6 +7321,14 @@ impl TableAlterationBinding {
 
 struct TableDefinitionWire<'a>(Pin<&'a mut ffi::CreateTableCompileAdapter>);
 
+fn creation_column_collation() -> crate::table_creation::ColumnNameCollation {
+    crate::table_creation::ColumnNameCollation {
+        character_count: ffi::creation_column_name_chars,
+        hash: ffi::creation_column_name_hash,
+        equal: ffi::creation_column_names_equal,
+    }
+}
+
 impl TableDefinitionCompiler for TableDefinitionWire<'_> {
     type Error = i32;
 
@@ -7296,6 +7358,15 @@ impl TableDefinitionCompiler for TableDefinitionWire<'_> {
         Ok(DatabaseEncoding { charset: fact.charset, collation: fact.collation })
     }
 
+    fn column_name_limits(&self) -> (usize, usize) {
+        let limits = ffi::creation_column_name_limits();
+        (limits.columns, limits.length)
+    }
+
+    fn column_name_collation(&self) -> crate::table_creation::ColumnNameCollation {
+        creation_column_collation()
+    }
+
     fn apply_element_plan(
         &mut self,
         plan: TableElementPlan<'_>,
@@ -7308,11 +7379,10 @@ impl TableDefinitionCompiler for TableDefinitionWire<'_> {
             (Vec::new(), 0)
         } else {
             let facts = ffi::read_creation_column_facts(self.0.as_ref().get_ref());
-            let columns = plan.columns.into_iter().map(|column| ffi::DeclaredCreationColumn {
-                spelling: column.name,
-                definition: bind_column_declaration(
+            let columns = plan.columns.into_iter().map(|column| {
+                bind_column_declaration(
                     column.declaration, &target.database, &target.table, facts.options, facts.context,
-                ),
+                )
             }).collect();
             (columns, facts.code)
         };
@@ -7680,49 +7750,6 @@ fn foreign_key_wire<'a>(key: &ForeignKeyDeclaration<'a>) -> ffi::BoundForeignKey
     }
 }
 
-fn bind_check_constraint<'a>(
-    node: &'a Node,
-    table: &[u8],
-    existing: &[ffi::ConstraintName<'_>],
-    ctx: &ffi::ObResolverParams,
-) -> ffi::BoundCheck<'a> {
-    use crate::check_constraint::{CheckConstraint, CheckError};
-    use ffi::CheckBindStatus as Status;
-    let mut result = ffi::BoundCheck {
-        status: Status::InvalidSyntax,
-        code: 0,
-        name: Vec::new(),
-        generated: false,
-        enforced: false,
-        expression: node,
-    };
-    let Some(syntax) = node.check_constraint() else { return result };
-    match CheckConstraint::bind(syntax, existing.iter().map(|name| name.text), || {
-        let next = ffi::generate_check_name(ctx, table);
-        service_result(next.code)?;
-        Ok(next.name.into_boxed_slice())
-    }) {
-        Ok(check) => {
-            result.status = Status::Bound;
-            result.name = check.name.into_vec();
-            result.generated = check.generated;
-            result.enforced = check.enforced;
-            result.expression = check.expression;
-        }
-        Err(CheckError::NameService(code)) => {
-            result.status = Status::NameService;
-            result.code = code;
-        }
-        Err(CheckError::EmptyName) => result.status = Status::EmptyName,
-        Err(CheckError::LongName) => result.status = Status::LongName,
-        Err(CheckError::DuplicateName(name)) => {
-            result.status = Status::DuplicateName;
-            result.name = name.into_vec();
-        }
-    }
-    result
-}
-
 fn bind_column_name<'a>(
     reference: &'a Node,
     database: &[u8],
@@ -7978,15 +8005,6 @@ impl From<ffi::ScalarOptionContext> for crate::scalar_table_option::Context {
     }
 }
 
-fn bind_scalar_table_option<'a>(
-    node: &'a Node,
-    facts: ffi::ScalarOptionContext,
-    compressors: &'a [ffi::TableCompressorName<'a>],
-) -> ffi::BoundScalarOption<'a> {
-    let bound = crate::scalar_table_option::bind(node, facts.into(), compressors.iter().map(|name| name.text));
-    encode_scalar_table_option(bound)
-}
-
 fn encode_scalar_table_option(bound: crate::scalar_table_option::Binding<'_>) -> ffi::BoundScalarOption<'_> {
     use crate::scalar_table_option::{Effect, Error, TableMode};
     use ffi::{ScalarOptionEffect as Action, ScalarOptionStatus as Status};
@@ -8126,11 +8144,11 @@ fn encode_json_storage(storage: crate::storage_chunk::JsonStorage<'_>) -> ffi::B
     ffi::BoundJsonStorage { column: storage.column, status, chunk_bytes }
 }
 
-struct NormalColumnWire<'a> {
-    ctx: Pin<&'a mut ffi::NormalColumnAdapter>,
+struct ColumnAttributeWire<'a> {
+    ctx: Pin<&'a mut ffi::ColumnAttributeAdapter>,
 }
 
-impl crate::column_attributes::ColumnWriter for NormalColumnWire<'_> {
+impl crate::column_attributes::ColumnWriter for ColumnAttributeWire<'_> {
     type Error = i32;
 
     fn apply(&mut self, action: crate::column_attributes::Action<'_>) -> Result<(), i32> {
@@ -8139,7 +8157,6 @@ impl crate::column_attributes::ColumnWriter for NormalColumnWire<'_> {
         let mut effect = ffi::ColumnAttributeEffect {
             action: Wire::PublishChecks,
             text: &[],
-            check: &[],
             srid: 0,
             chunk_bytes: 0,
             enabled: false,
@@ -8159,10 +8176,6 @@ impl crate::column_attributes::ColumnWriter for NormalColumnWire<'_> {
                 Wire::Comment
             }
             Action::OnUpdate => Wire::OnUpdate,
-            Action::Check(node) => {
-                effect.check = std::slice::from_ref(node);
-                Wire::Check
-            }
             Action::Srid(srid) => {
                 effect.srid = srid;
                 Wire::Srid
@@ -8200,18 +8213,33 @@ impl crate::column_attributes::ColumnWriter for NormalColumnWire<'_> {
     fn stored_default_is_null(&self) -> bool {
         ffi::stored_column_default_is_null(self.ctx.as_ref().get_ref())
     }
+
+    fn existing_check_names(&self) -> Result<Vec<Box<[u8]>>, i32> {
+        let result = ffi::existing_column_checks(self.ctx.as_ref().get_ref());
+        service_result(result.code)?;
+        Ok(result.names.into_iter().map(|name| name.text.into_boxed_slice()).collect())
+    }
+
+    fn generate_check_name(&mut self) -> Result<Box<[u8]>, i32> {
+        let result = ffi::generate_column_check_name(self.ctx.as_ref().get_ref());
+        service_result(result.code)?;
+        Ok(result.name.into_boxed_slice())
+    }
+
+    fn apply_check(&mut self, check: &crate::check_constraint::CheckConstraint<'_>) -> Result<(), i32> {
+        service_result(ffi::apply_column_check(
+            self.ctx.as_mut(), check.expression, &check.name, check.generated, check.enforced,
+        ))
+    }
 }
 
 fn apply_normal_column_attributes(
     attributes: &[Node],
-    ctx: Pin<&mut ffi::NormalColumnAdapter>,
+    ctx: Pin<&mut ffi::ColumnAttributeAdapter>,
     facts: ffi::ColumnAttributeFacts,
 ) -> ffi::ColumnAttributeResult {
-    use crate::column_attributes::{self, Capabilities, Error, InitialState, Storage};
-    use ffi::{ColumnAttributeStatus as Status, ColumnAttributeStorage as Wire};
-    let mut output = ffi::ColumnAttributeResult {
-        status: Status::InvalidSyntax, code: 0, chunk_status: ffi::StorageChunkStatus::Valid,
-    };
+    use crate::column_attributes::{self, Capabilities, InitialState, Storage};
+    use ffi::ColumnAttributeStorage as Wire;
     let capabilities = Capabilities {
         storage: match facts.storage {
             Wire::Text => Storage::Text,
@@ -8232,12 +8260,47 @@ fn apply_normal_column_attributes(
         chunk_limits: facts.chunk_limits.into(),
     };
     let initial = InitialState { nullable: facts.nullable, auto_increment: facts.auto_increment, skip_sum: facts.skip_sum };
-    let result = column_attributes::bind(attributes, capabilities, initial,
-        &mut NormalColumnWire { ctx });
+    column_attribute_result(column_attributes::bind(
+        attributes, capabilities, initial, &mut ColumnAttributeWire { ctx },
+    ))
+}
+
+fn apply_generated_column_attributes(
+    attributes: &[Node],
+    ctx: Pin<&mut ffi::ColumnAttributeAdapter>,
+    create: bool,
+) -> ffi::ColumnAttributeResult {
+    column_attribute_result(crate::column_attributes::apply_generated(
+        attributes, create, &mut ColumnAttributeWire { ctx },
+    ))
+}
+
+fn column_attribute_result(
+    result: Result<(), crate::column_attributes::Error<i32>>,
+) -> ffi::ColumnAttributeResult {
+    use crate::check_constraint::CheckError;
+    use crate::column_attributes::Error;
+    use ffi::ColumnAttributeStatus as Status;
+    let mut output = ffi::ColumnAttributeResult {
+        status: Status::InvalidSyntax,
+        code: 0,
+        chunk_status: ffi::StorageChunkStatus::Valid,
+        check_name: Vec::new(),
+    };
     output.status = match result {
         Ok(()) => Status::Valid,
-        Err(Error::Service(code)) => {
+        Err(Error::Service(code) | Error::Check(CheckError::NameService(code))) => {
             output.code = code;
+            Status::Service
+        }
+        Err(Error::Check(CheckError::EmptyName)) => Status::EmptyCheckName,
+        Err(Error::Check(CheckError::LongName)) => Status::LongCheckName,
+        Err(Error::Check(CheckError::DuplicateName(name))) => {
+            output.check_name = name.into_vec();
+            Status::DuplicateCheckName
+        }
+        Err(Error::InvalidCheck) => {
+            output.code = ERR_UNEXPECTED;
             Status::Service
         }
         Err(Error::WrongKey) => Status::WrongKey,
@@ -8255,6 +8318,8 @@ fn apply_normal_column_attributes(
         }
         Err(Error::SkipIndex) => Status::SkipIndex,
         Err(Error::AmbiguousNullability) => Status::AmbiguousNullability,
+        Err(Error::GeneratedPrimaryKey) => Status::GeneratedPrimaryKey,
+        Err(Error::GeneratedCheckOnAlter) => Status::GeneratedCheckOnAlter,
     };
     output
 }
@@ -8297,6 +8362,38 @@ impl crate::column_default::LiteralServices for DefaultLiteralWire<'_> {
 
     fn date_unit(&mut self, name: &[u8], fallback: i64) -> i64 {
         ffi::default_date_unit(name, fallback)
+    }
+}
+
+fn implicit_timestamp_default(facts: ffi::TimestampDefaultFacts) -> ffi::ImplicitTimestampDefault {
+    use crate::column_default::{
+        self, DeclaredTimestampDefault as Declared, ImplicitTimestampDefault as Effective,
+        TimestampDefaultContext,
+    };
+    use ffi::ImplicitTimestampDefault as Wire;
+    let declared_default = if !facts.has_default {
+        Declared::Implicit
+    } else if facts.default_is_null {
+        Declared::Null
+    } else {
+        Declared::Value
+    };
+    match column_default::implicit_timestamp_default(TimestampDefaultContext {
+        explicit_defaults: facts.explicit_defaults,
+        generated: facts.generated,
+        first: facts.first,
+        declared_nullable: facts.declared_nullable,
+        declared_default,
+        on_update: facts.on_update,
+        no_zero_date: facts.no_zero_date,
+    }) {
+        Effective::Keep => Wire::Keep,
+        Effective::Required => Wire::Required,
+        Effective::Nullable => Wire::Nullable,
+        Effective::CurrentTimestamp => Wire::CurrentTimestamp,
+        Effective::Zero => Wire::Zero,
+        Effective::Null => Wire::Null,
+        Effective::InvalidDefault => Wire::InvalidDefault,
     }
 }
 
@@ -8457,7 +8554,7 @@ fn bind_column_declaration<'a>(
 ) -> ffi::BoundColumnDeclaration<'a> {
     use crate::column_definition::{
         bind_generated_column, bind_visibility, ColumnDeclaration, ColumnDeclarationError, ColumnNullability,
-        ColumnVisibility, GeneratedAttribute,
+        ColumnVisibility,
     };
     let mut result = ffi::BoundColumnDeclaration {
         name: column_name_result(Ok(&[])),
@@ -8473,11 +8570,9 @@ fn bind_column_declaration<'a>(
             expression_end: 0,
             stored: false,
             pad_char: false,
-            attributes: Vec::new(),
-            conflicting_nullability: false,
         },
         visibility: ffi::ColumnVisibility::Implicit,
-        normal_attributes: &[],
+        attributes: &[],
     };
     match ColumnDeclaration::bind(node, database, table, options.into()) {
         Ok(bound) => {
@@ -8488,33 +8583,17 @@ fn bind_column_declaration<'a>(
                 ColumnVisibility::Invisible => ffi::ColumnVisibility::Invisible,
                 ColumnVisibility::Forbidden => ffi::ColumnVisibility::Forbidden,
             };
-            if let Some(generated) = bind_generated_column(node, &definition, context.create, context.pad_char) {
-                use ffi::GeneratedAttributeKind as Kind;
+            if let Some(generated) = bind_generated_column(node, &definition, context.pad_char) {
                 result.generation = ffi::BoundColumnGeneration {
                     present: true,
                     expression_start: generated.expression.start,
                     expression_end: generated.expression.end,
                     stored: generated.stored,
                     pad_char: generated.pad_char,
-                    conflicting_nullability: generated.conflicting_nullability,
-                    attributes: generated.attributes.into_iter().map(|attribute| {
-                        let (kind, text, check, srid) = match attribute {
-                            GeneratedAttribute::Null => (Kind::Null, &[][..], &[][..], 0),
-                            GeneratedAttribute::NotNull => (Kind::NotNull, &[][..], &[][..], 0),
-                            GeneratedAttribute::Unique => (Kind::Unique, &[][..], &[][..], 0),
-                            GeneratedAttribute::Comment(text) => (Kind::Comment, text, &[][..], 0),
-                            GeneratedAttribute::Check(check) => (Kind::Check, &[][..], std::slice::from_ref(check), 0),
-                            GeneratedAttribute::Srid(srid) => (Kind::Srid, &[][..], &[][..], srid),
-                            GeneratedAttribute::InvalidSrid => (Kind::InvalidSrid, &[][..], &[][..], 0),
-                            GeneratedAttribute::PrimaryKey => (Kind::PrimaryKey, &[][..], &[][..], 0),
-                            GeneratedAttribute::CheckOnAlter => (Kind::CheckOnAlter, &[][..], &[][..], 0),
-                            GeneratedAttribute::Unsupported => (Kind::Unsupported, &[][..], &[][..], 0),
-                        };
-                        ffi::BoundGeneratedAttribute { kind, text, check, srid }
-                    }).collect(),
                 };
-            } else if bound.nullability.is_none() {
-                result.normal_attributes = definition.attributes;
+            }
+            if result.generation.present || bound.nullability.is_none() {
+                result.attributes = definition.attributes;
             }
             result.name = column_name_result(Ok(bound.name));
             result.nullability = match bound.nullability {
@@ -8556,6 +8635,37 @@ fn bind_table_creation(
     )))
 }
 
+fn creation_column_status(
+    error: crate::table_creation::ColumnNameError,
+) -> ffi::CreationColumnNameStatus {
+    use crate::table_creation::ColumnNameError as Error;
+    use ffi::CreationColumnNameStatus as Status;
+    match error {
+        Error::TooMany => Status::TooMany,
+        Error::Invalid => Status::Invalid,
+        Error::InvalidByte => Status::InvalidByte,
+        Error::TooLong => Status::TooLong,
+        Error::Duplicate => Status::Duplicate,
+    }
+}
+
+fn validate_creation_projection_names(
+    names: &[ffi::CreationProjectionName<'_>],
+    max_length: usize,
+) -> ffi::CreationProjectionNameCheck {
+    use crate::table_creation::{validate_column_names, ColumnNames};
+    let (index, status) = match validate_column_names(
+        names.iter().map(|name| name.text),
+        ColumnNames::Projection,
+        max_length,
+        creation_column_collation(),
+    ) {
+        Ok(()) => (0, ffi::CreationColumnNameStatus::Valid),
+        Err((index, error)) => (index, creation_column_status(error)),
+    };
+    ffi::CreationProjectionNameCheck { status, index }
+}
+
 impl TableCreationBinding {
     fn creation_status(&self) -> ffi::TableCreationStatus {
         use ffi::TableCreationStatus as Status;
@@ -8566,6 +8676,7 @@ impl TableCreationBinding {
             Err(TableCreationBindError::TemporaryPartitioned) => Status::TemporaryPartitioned,
             Err(TableCreationBindError::Temporary) => Status::Temporary,
             Err(TableCreationBindError::Compiler(_)) => Status::CompilerError,
+            Err(TableCreationBindError::ColumnName(_, _)) => Status::ColumnName,
             Err(TableCreationBindError::UnknownEncoding(EncodingKind::Charset, _)) => Status::UnknownCharset,
             Err(TableCreationBindError::UnknownEncoding(EncodingKind::Collation, _)) => Status::UnknownCollation,
             Err(TableCreationBindError::CollationMismatch) => Status::CollationMismatch,
@@ -8594,8 +8705,16 @@ impl TableCreationBinding {
     fn creation_diagnostic_name(&self) -> &[u8] {
         match &self.0 {
             Err(TableCreationBindError::UnknownEncoding(_, name))
+            | Err(TableCreationBindError::ColumnName(_, name))
             | Err(TableCreationBindError::Check(crate::check_constraint::CheckError::DuplicateName(name))) => name,
             _ => &[],
+        }
+    }
+
+    fn creation_column_name_status(&self) -> ffi::CreationColumnNameStatus {
+        match self.0 {
+            Err(TableCreationBindError::ColumnName(error, _)) => creation_column_status(error),
+            _ => ffi::CreationColumnNameStatus::Valid,
         }
     }
 

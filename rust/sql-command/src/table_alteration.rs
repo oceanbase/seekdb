@@ -13,13 +13,15 @@
 // limitations under the License.
 
 use crate::check_constraint::{CheckConstraint, CheckError};
+use crate::database_definition::EncodingKind;
 use crate::ddl_parallelism::ParallelHint;
 use crate::foreign_key::ForeignKeyDeclaration;
 use crate::partition_definition::PartitionChange;
+use crate::{scalar_table_option, storage_chunk};
 use crate::table_copy::TableName;
 use sql_parser::{
     AlterColumnDeclarationSyntax, AlterColumnMutationSyntax, AlterConstraintSyntax, AlterIndexSyntax,
-    Node, NodeKind, TableIndexSyntax, TableNameSyntax,
+    AlterTableOptionSyntax, DatabaseOption, Node, NodeKind, TableIndexSyntax, TableNameSyntax,
 };
 
 pub struct TableAlteration {
@@ -242,11 +244,9 @@ impl TableAlteration {
     }
 }
 
-#[derive(Clone, Copy)]
-pub enum AlterClause {
-    RenameTable,
-    TableOptions,
-    ConvertCharset,
+pub(crate) enum EncodingApplication {
+    Default,
+    Conversion,
 }
 
 pub enum PrimaryKeyDrop {
@@ -323,16 +323,21 @@ pub enum ConstraintNameError {
     MissingCheck,
 }
 
-pub trait AlterDefinitionCompiler {
+pub(crate) trait AlterDefinitionCompiler {
     type Error;
 
     fn target(&mut self, name: TableNameSyntax<'_>) -> Result<TableName, Self::Error>;
     fn begin_actions(&mut self) -> Result<(), Self::Error>;
-    fn compile_action(
-        &mut self,
-        clause: AlterClause,
-        node: &Node,
+    fn rename_table(&mut self, name: TableNameSyntax<'_>) -> Result<(), Self::Error>;
+    fn begin_table_options(&mut self) -> (scalar_table_option::Context, storage_chunk::Limits);
+    fn begin_conversion(&mut self);
+    fn default_encoding_is_set(&self, kind: EncodingKind) -> Result<bool, Self::Error>;
+    fn lookup_encoding(&self, kind: EncodingKind, name: &[u8]) -> Result<u16, Self::Error>;
+    fn apply_encoding(
+        &mut self, kind: EncodingKind, id: u16, application: EncodingApplication,
     ) -> Result<(), Self::Error>;
+    fn apply_scalar_option(&mut self, option: scalar_table_option::Binding<'_>) -> Result<(), Self::Error>;
+    fn apply_json_storage(&mut self, option: storage_chunk::JsonStorage<'_>) -> Result<(), Self::Error>;
     fn register_constraint_action(&mut self);
     fn existing_check_names(&self) -> Vec<Box<[u8]>>;
     fn generate_check_name(&mut self) -> Result<Box<[u8]>, Self::Error>;
@@ -382,13 +387,48 @@ pub enum AlterBindError<E> {
     RenameToMockParentWithOtherActions,
 }
 
-fn classify_clause(action: &Node) -> Option<AlterClause> {
-    Some(match action.kind() {
-        NodeKind::TableRename => AlterClause::RenameTable,
-        NodeKind::TableOptions => AlterClause::TableOptions,
-        NodeKind::ConvertTableCharset => AlterClause::ConvertCharset,
-        _ => return None,
-    })
+fn bind_table_option_action<'a, C: AlterDefinitionCompiler>(
+    action: AlterTableOptionSyntax<'a>,
+    compiler: &mut C,
+    compressors: impl Iterator<Item = &'a [u8]> + Clone,
+) -> Result<(), C::Error> {
+    use scalar_table_option::trim_sql_space;
+
+    match action {
+        AlterTableOptionSyntax::Rename(name) => compiler.rename_table(name),
+        AlterTableOptionSyntax::Options(options) => {
+            let (context, limits) = compiler.begin_table_options();
+            for option in options {
+                let encoding = match option.table_encoding_option() {
+                    Some(DatabaseOption::Charset(name)) => Some((EncodingKind::Charset, name)),
+                    Some(DatabaseOption::Collation(name)) => Some((EncodingKind::Collation, name)),
+                    _ => None,
+                };
+                if let Some((kind, name)) = encoding {
+                    if !compiler.default_encoding_is_set(kind)? {
+                        let id = compiler.lookup_encoding(kind, trim_sql_space(name.as_text()))?;
+                        compiler.apply_encoding(kind, id, EncodingApplication::Default)?;
+                    }
+                } else if let Some(storage) = storage_chunk::bind_json_storage(option, limits) {
+                    compiler.apply_json_storage(storage)?;
+                } else {
+                    let bound = scalar_table_option::bind(option, context, compressors.clone());
+                    compiler.apply_scalar_option(bound)?;
+                }
+            }
+            Ok(())
+        }
+        AlterTableOptionSyntax::Convert { charset, collation } => {
+            compiler.begin_conversion();
+            for (kind, name) in [(EncodingKind::Charset, Some(charset)), (EncodingKind::Collation, collation)] {
+                if let Some(name) = name {
+                    let id = compiler.lookup_encoding(kind, trim_sql_space(name))?;
+                    compiler.apply_encoding(kind, id, EncodingApplication::Conversion)?;
+                }
+            }
+            Ok(())
+        }
+    }
 }
 
 fn bind_constraint_action<C: AlterDefinitionCompiler>(
@@ -449,9 +489,10 @@ fn bind_constraint_action<C: AlterDefinitionCompiler>(
     }
 }
 
-fn bind_actions<C: AlterDefinitionCompiler>(
-    actions: &[Node],
+fn bind_actions<'a, C: AlterDefinitionCompiler>(
+    actions: &'a [Node],
     compiler: &mut C,
+    compressors: impl Iterator<Item = &'a [u8]> + Clone,
 ) -> Result<bool, AlterBindError<C::Error>> {
     use AlterBindError::*;
 
@@ -508,8 +549,8 @@ fn bind_actions<C: AlterDefinitionCompiler>(
             bind_constraint_action(constraint, actions.len() > 1, compiler)?;
             continue;
         }
-        let clause = classify_clause(action).ok_or(UnknownClause)?;
-        compiler.compile_action(clause, action).map_err(Compiler)?;
+        let option = action.alter_table_option().ok_or(UnknownClause)?;
+        bind_table_option_action(option, compiler, compressors.clone()).map_err(Compiler)?;
     }
     compiler.check_skip_indexes().map_err(Compiler)?;
     for column in &deferred_columns {
@@ -539,9 +580,10 @@ fn bind_actions<C: AlterDefinitionCompiler>(
 }
 
 impl TableAlteration {
-    pub fn bind<C: AlterDefinitionCompiler>(
-        statement: &Node,
+    pub(crate) fn bind<'a, C: AlterDefinitionCompiler>(
+        statement: &'a Node,
         compiler: &mut C,
+        compressors: impl Iterator<Item = &'a [u8]> + Clone,
     ) -> Result<Option<Self>, AlterBindError<C::Error>> {
         use AlterBindError::*;
 
@@ -549,7 +591,7 @@ impl TableAlteration {
             return Ok(None);
         };
         let name = compiler.target(syntax.name).map_err(Compiler)?;
-        let exchange_partition = bind_actions(syntax.actions, compiler)?;
+        let exchange_partition = bind_actions(syntax.actions, compiler, compressors)?;
         let mock_parent = compiler.finalize_table_options().map_err(Compiler)?;
         if mock_parent && syntax.actions.len() > 1 {
             return Err(RenameToMockParentWithOtherActions);

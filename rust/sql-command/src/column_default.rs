@@ -85,6 +85,53 @@ pub(crate) struct BoundDefault<'a> {
     pub expression: Option<Span>,
 }
 
+pub(crate) enum DeclaredTimestampDefault {
+    Implicit,
+    Null,
+    Value,
+}
+
+pub(crate) struct TimestampDefaultContext {
+    pub explicit_defaults: bool,
+    pub generated: bool,
+    pub first: bool,
+    pub declared_nullable: bool,
+    pub declared_default: DeclaredTimestampDefault,
+    pub on_update: bool,
+    pub no_zero_date: bool,
+}
+
+pub(crate) enum ImplicitTimestampDefault {
+    Keep,
+    Required,
+    Nullable,
+    CurrentTimestamp,
+    Zero,
+    Null,
+    InvalidDefault,
+}
+
+pub(crate) fn implicit_timestamp_default(
+    context: TimestampDefaultContext,
+) -> ImplicitTimestampDefault {
+    use DeclaredTimestampDefault as Declared;
+    use ImplicitTimestampDefault as Effective;
+    if context.explicit_defaults || context.generated {
+        return Effective::Keep;
+    }
+    match (context.declared_nullable, context.declared_default) {
+        (true, Declared::Implicit) => Effective::Null,
+        (true, Declared::Null | Declared::Value) => Effective::Nullable,
+        (false, Declared::Null) => Effective::InvalidDefault,
+        (false, Declared::Value) => Effective::Required,
+        (false, Declared::Implicit) if context.first && !context.on_update => {
+            Effective::CurrentTimestamp
+        }
+        (false, Declared::Implicit) if context.no_zero_date => Effective::InvalidDefault,
+        (false, Declared::Implicit) => Effective::Zero,
+    }
+}
+
 enum Frame<'a> {
     Negate(bool),
     Arguments(DefaultArguments<'a>, DefaultForm),
