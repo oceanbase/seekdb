@@ -27,6 +27,77 @@ const COMPILE_OPTIONS: CompileOptions = CompileOptions {
 };
 
 #[test]
+fn stored_body_rejects_nested_create_without_binding_its_return() {
+    use crate::compiler::{CompileError, compile_routine};
+    use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
+
+    for (source, expected) in [
+        (b"CREATE FUNCTION inner_f() RETURNS DOUBLE RETURN 2.3".as_slice(), true),
+        (b"CREATE PROCEDURE inner_p() SET @nested_result=1".as_slice(), true),
+        (b"RETURN 2.3".as_slice(), false),
+    ] {
+        let parsed = parse(
+            source, SqlMode::default(), ParseMode::Routine, StackBounds { low: 0, high: usize::MAX },
+        ).unwrap_or_else(|_| panic!("stored body should parse"));
+        let result = compile_routine(parsed.root(), source, &[], None, COMPILE_OPTIONS);
+        if expected {
+            assert!(matches!(result, Err(CompileError::NestedRoutineDefinition)));
+        } else {
+            assert!(matches!(result, Err(CompileError::ReturnOutsideFunction)));
+        }
+    }
+}
+
+#[test]
+fn compiles_real_assignments_into_integer_and_decimal_slots() {
+    use crate::compiler::{compile_routine, Parameter};
+    use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
+    use sql_scalar::{Decimal, DecimalType, FloatingType, IntegerType, IntegerWidth, SqlType};
+
+    let decimal = SqlType::Decimal(DecimalType::new(16, 2).unwrap());
+    let signed = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    let unsigned = SqlType::Integer(IntegerType::Unsigned(IntegerWidth::Bits64));
+    let parameters = [
+        Parameter { name: b"amount", ty: SqlType::Floating(FloatingType::DOUBLE), output: false },
+        Parameter { name: b"credit", ty: SqlType::Floating(FloatingType::SINGLE), output: false },
+        Parameter { name: b"cents", ty: decimal, output: true },
+        Parameter { name: b"whole", ty: signed, output: true },
+        Parameter { name: b"count_out", ty: unsigned, output: true },
+    ];
+    let source = b"PROCEDURE p(IN amount DOUBLE, IN credit FLOAT,
+        OUT cents DECIMAL(16,2), OUT whole BIGINT, OUT count_out BIGINT UNSIGNED)
+      BEGIN
+        DECLARE rounded DECIMAL(16,2) DEFAULT amount;
+        SET cents = rounded;
+        SET whole = amount;
+        SET count_out = credit;
+      END";
+    let parsed = parse(
+        source, SqlMode::default(), ParseMode::Routine, StackBounds { low: 0, high: usize::MAX },
+    ).unwrap_or_else(|_| panic!("stored procedure should parse"));
+    let body = compile_routine(parsed.root(), source, &parameters, None, COMPILE_OPTIONS)
+        .unwrap()
+        .unwrap();
+    let mut runtime = Runtime::default();
+    let frame = runtime.enter(Arc::new(body.program), vec![
+        Value::Float64(1.005), Value::Float32(-0.5), Value::Null, Value::Null, Value::Null,
+    ]).unwrap();
+    assert_eq!(
+        runtime.step(frame, 100),
+        Ok(Event::Complete(Ok(Completion {
+            returned: Return::FellThrough,
+            outputs: vec![
+                Value::Decimal(Arc::new(Decimal::from_sql_text(b"1.01").unwrap())),
+                Value::Signed(1),
+                Value::Unsigned(0),
+            ],
+            restore_diagnostics: false,
+            consume_warning: false,
+        }))),
+    );
+}
+
+#[test]
 fn compiles_and_runs_a_decimal_procedure_from_stored_source() {
     use crate::compiler::{compile_routine, Parameter};
     use sql_decimal::{Decimal, DecimalType};

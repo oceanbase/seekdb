@@ -53,3 +53,21 @@ SELECT @step_value;
 5
 CALL signed_wide(9223372036854775807, @step_value);
 ERROR 22003: BIGINT value is out of range in ''(9223372036854775807 + 1)''
+SELECT decimal_to_unsigned(18446744073709551615.49), unsigned_to_decimal(18446744073709551615);
+decimal_to_unsigned(18446744073709551615.49)	unsigned_to_decimal(18446744073709551615)
+18446744073709551615	18446744073709551615.00
+SELECT decimal_to_unsigned(-0.4);
+ERROR 22003: Out of range value for column
+SELECT unsigned_literal_error();
+ERROR 22003: Out of range value for column
+CALL decimal_to_small(-2.5, @small_value, @overflowed);
+SELECT @small_value, @overflowed;
+@small_value	@overflowed
+-3	0
+CALL decimal_to_small(127.5, @small_value, @overflowed);
+SELECT @small_value, @overflowed;
+@small_value	@overflowed
+11	1
+SELECT relaxed_unsigned(-1);
+relaxed_unsigned(-1)
+0

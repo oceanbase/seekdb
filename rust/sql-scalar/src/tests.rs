@@ -143,12 +143,14 @@ fn logical_nodes_preserve_nulls_and_short_circuit() {
             arms: vec![(0, 3), (2, 1)],
             otherwise: Some(3),
             text_type: None,
+            fixed_scales: Vec::new(),
         },
         Node::Case {
             selector: Some(CaseSelector { input: 0, collation: None }),
             arms: vec![(3, 1)],
             otherwise: Some(2),
             text_type: None,
+            fixed_scales: Vec::new(),
         },
     ])
     .unwrap();
@@ -468,6 +470,38 @@ fn unsigned_casts_use_the_resolved_width_and_preserve_u64_values() {
 }
 
 #[test]
+fn exact_numeric_casts_round_before_checking_width_and_preserve_unsigned_magnitude() {
+    let signed = IntegerType::Signed(IntegerWidth::Bits8);
+    let unsigned = IntegerType::Unsigned(IntegerWidth::Bits64);
+    let decimal = |text: &str| Value::Decimal(Arc::new(Decimal::from_sql_text(text.as_bytes()).unwrap()));
+    let strict = OverflowPolicy::Error;
+    let loose = OverflowPolicy::Clamp;
+
+    assert_eq!(cast_integer(signed, &decimal("-2.5"), strict), Ok(Value::Signed(-3)));
+    assert_eq!(cast_integer(signed, &decimal("127.49"), strict), Ok(Value::Signed(127)));
+    assert_eq!(
+        cast_integer(signed, &decimal("127.5"), strict),
+        Err(Error::SignedOutOfRange { width: IntegerWidth::Bits8, value: 128 }),
+    );
+    assert_eq!(cast_integer(unsigned, &decimal("-0.4"), strict), Err(Error::IntegerDomainOutOfRange));
+    assert_eq!(cast_integer(unsigned, &decimal("-0.4"), loose), Ok(Value::Unsigned(0)));
+    assert_eq!(cast_integer(unsigned, &Value::Signed(-1), strict), Err(Error::IntegerDomainOutOfRange));
+    assert_eq!(cast_integer(signed, &Value::Unsigned(200), loose), Ok(Value::Signed(127)));
+    assert_eq!(
+        cast_integer(unsigned, &decimal("18446744073709551615.49"), strict),
+        Ok(Value::Unsigned(u64::MAX)),
+    );
+    assert_eq!(
+        cast_integer(unsigned, &decimal("18446744073709551615.5"), strict),
+        Err(Error::IntegerDomainOutOfRange),
+    );
+    assert_eq!(
+        cast_integer(unsigned, &decimal("9999999999999999999999999999999999999999"), loose),
+        Ok(Value::Unsigned(u64::MAX)),
+    );
+}
+
+#[test]
 fn borrowed_values_have_explicit_null_order_and_can_outlive_input_buffers() {
     let owned = {
         let row_bytes = vec![0, 255];
@@ -538,6 +572,40 @@ fn floating_values_order_nan_after_numbers_and_treat_signed_zero_as_equal() {
 }
 
 #[test]
+fn fixed_real_assignment_uses_the_target_width_and_rounds_midpoints_to_even() {
+    let target = FloatingType::declare(FloatingWidth::Single, false, 5, Some(2)).unwrap();
+    let program = Program::prepare(vec![
+        Node::Input(0),
+        Node::assignment(0, SqlType::Floating(target), OverflowPolicy::Error),
+        Node::assignment(0, SqlType::Floating(target), OverflowPolicy::Clamp),
+    ]).unwrap();
+    assert_eq!(program.evaluate(1, &[Value::Float64(1.125)]), Ok(Value::Float32(1.12)));
+    assert_eq!(program.evaluate(1, &[Value::Float64(999.990001)]), Ok(Value::Float32(999.99)));
+    assert_eq!(program.evaluate(1, &[Value::Float64(1000.0)]), Err(Error::FloatOutOfRange));
+    assert_eq!(program.evaluate(2, &[Value::Float64(-1000.0)]), Ok(Value::Float32(-999.99)));
+}
+
+#[test]
+fn real_integer_assignment_rounds_before_checking_the_destination() {
+    let signed = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    let unsigned = SqlType::Integer(IntegerType::Unsigned(IntegerWidth::Bits64));
+    let tiny = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits8));
+    let program = Program::prepare(vec![
+        Node::Input(0),
+        Node::assignment(0, signed, OverflowPolicy::Error),
+        Node::assignment(0, unsigned, OverflowPolicy::Error),
+        Node::assignment(0, tiny, OverflowPolicy::Clamp),
+    ]).unwrap();
+    assert_eq!(program.evaluate(1, &[Value::Float64(-1.5)]), Ok(Value::Signed(-2)));
+    assert_eq!(program.evaluate(1, &[Value::Float32(2.5)]), Ok(Value::Signed(2)));
+    assert_eq!(program.evaluate(2, &[Value::Float64(-0.5)]), Ok(Value::Unsigned(0)));
+    assert_eq!(program.evaluate(2, &[Value::Float64(-0.500_000_000_000_000_1)]), Err(Error::FloatOutOfRange));
+    assert_eq!(program.evaluate(1, &[Value::Float64(9_223_372_036_854_775_808.0)]), Ok(Value::Signed(i64::MAX)));
+    assert_eq!(program.evaluate(2, &[Value::Float64(18_446_744_073_709_551_616.0)]), Err(Error::FloatOutOfRange));
+    assert_eq!(program.evaluate(3, &[Value::Float64(127.5)]), Ok(Value::Signed(127)));
+}
+
+#[test]
 fn membership_and_case_convert_only_the_floating_comparison_pairs() {
     let program = Program::prepare(vec![
         Node::Input(0),
@@ -551,12 +619,14 @@ fn membership_and_case_convert_only_the_floating_comparison_pairs() {
             members: vec![1, 2],
             collation: None,
             negated: false,
+            fixed_scales: Vec::new(),
         },
         Node::Case {
             selector: Some(CaseSelector { input: 0, collation: None }),
             arms: vec![(1, 3), (2, 4)],
             otherwise: Some(5),
             text_type: None,
+            fixed_scales: Vec::new(),
         },
     ]).unwrap();
     let mut values = [
@@ -617,7 +687,7 @@ fn procedural_when_evaluates_a_reached_candidate_with_null_selector() {
         signed(1),
         signed(0),
         Node::Binary(BinaryOp::DivSigned(DivisionByZero::Error), 1, 2),
-        Node::CaseWhenEqual { selector: 0, candidate: 3, collation: None },
+        Node::CaseWhenEqual { selector: 0, candidate: 3, operator: BinaryOp::Compare(Comparison::Eq) },
     ]).unwrap();
     assert_eq!(program.evaluate(4, &[]), Err(Error::DivisionByZero));
 }

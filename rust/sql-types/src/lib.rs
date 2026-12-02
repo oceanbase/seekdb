@@ -28,16 +28,88 @@ pub enum SqlType {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum FloatingType {
+pub enum FloatingWidth {
     Single,
     Double,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FloatingType {
+    pub width: FloatingWidth,
+    pub unsigned: bool,
+    accuracy: FloatingAccuracy,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum FloatingAccuracy {
+    Unscaled,
+    Fixed { digits: u8, scale: u8 },
+    Expression { scale: u8 },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FloatingDeclarationError {
+    BinaryPrecision,
+    DisplayWidth,
+    ScaleTooLarge,
+    ScaleExceedsPrecision,
+}
+
 impl FloatingType {
-    pub fn from_binary_precision(bits: u64) -> Option<Self> {
-        match bits {
-            0..=24 => Some(Self::Single),
-            25..=53 => Some(Self::Double),
+    pub const MAX_SCALE: u8 = 30;
+    pub const SINGLE: Self = Self::unscaled(FloatingWidth::Single, false);
+    pub const DOUBLE: Self = Self::unscaled(FloatingWidth::Double, false);
+
+    pub const fn unscaled(width: FloatingWidth, unsigned: bool) -> Self {
+        Self { width, unsigned, accuracy: FloatingAccuracy::Unscaled }
+    }
+
+    pub fn declare(
+        width: FloatingWidth,
+        unsigned: bool,
+        precision: u64,
+        scale: Option<u64>,
+    ) -> Result<Self, FloatingDeclarationError> {
+        use FloatingDeclarationError::*;
+        if let Some(scale) = scale {
+            if scale > u64::from(Self::MAX_SCALE) {
+                return Err(ScaleTooLarge);
+            }
+            if precision > u64::from(u8::MAX) || precision == 0 && scale == 0 {
+                return Err(DisplayWidth);
+            }
+            if precision < scale {
+                return Err(ScaleExceedsPrecision);
+            }
+            return Ok(Self {
+                width,
+                unsigned,
+                accuracy: FloatingAccuracy::Fixed { digits: precision as u8, scale: scale as u8 },
+            });
+        }
+        if precision > 53 {
+            return Err(BinaryPrecision);
+        }
+        let width = if !unsigned && precision > 24 { FloatingWidth::Double } else { width };
+        Ok(Self::unscaled(width, unsigned))
+    }
+
+    pub fn computed(width: FloatingWidth, scale: Option<u8>) -> Self {
+        let accuracy = scale.filter(|&scale| scale <= Self::MAX_SCALE)
+            .map_or(FloatingAccuracy::Unscaled, |scale| FloatingAccuracy::Expression { scale });
+        Self { width, unsigned: false, accuracy }
+    }
+
+    pub const fn scale(self) -> Option<u8> {
+        match self.accuracy {
+            FloatingAccuracy::Unscaled => None,
+            FloatingAccuracy::Fixed { scale, .. } | FloatingAccuracy::Expression { scale } => Some(scale),
+        }
+    }
+
+    pub const fn fixed_digits(self) -> Option<(u8, u8)> {
+        match self.accuracy {
+            FloatingAccuracy::Fixed { digits, scale } => Some((digits, scale)),
             _ => None,
         }
     }

@@ -351,8 +351,14 @@ pub(crate) fn scalar_condition(error: sql_scalar::Error) -> Option<Condition> {
         Error::ValueTooLong => (1406, *b"22001", Box::from(&b"Data too long for column"[..])),
         Error::DataTruncated => (1265, *b"01000", Box::from(&b"Data truncated for argument"[..])),
         Error::NegationOverflow => (1690, *b"22003", Box::from(&b"value is out of range"[..])),
+        Error::Decimal(sql_scalar::DecimalError::FloatingSourceOutOfRange) => (
+            1264,
+            *b"22003",
+            Box::from(&b"Result value was out of range when casting varchar to number"[..]),
+        ),
         Error::SignedOutOfRange { .. }
         | Error::UnsignedOutOfRange { .. }
+        | Error::IntegerDomainOutOfRange
         | Error::FloatOutOfRange
         | Error::Decimal(sql_scalar::DecimalError::OutOfRange) => {
             (1264, *b"22003", Box::from(&b"Out of range value for column"[..]))

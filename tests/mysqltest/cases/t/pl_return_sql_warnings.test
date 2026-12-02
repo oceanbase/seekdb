@@ -26,6 +26,12 @@ BEGIN
 END//
 DELIMITER ;//
 --enable_query_log
+--error 1303
+CREATE PROCEDURE outer_p() CREATE FUNCTION inner_f() RETURNS DOUBLE RETURN 2.3;
+--error 1303
+CREATE PROCEDURE outer_procedure() CREATE PROCEDURE inner_p() SET @nested_result=1;
+--error 1313
+CREATE PROCEDURE ordinary_return() RETURN 2.3;
 SET @handled_return = 0, @handled_if = 0;
 SELECT return_warn(7);
 SHOW WARNINGS;

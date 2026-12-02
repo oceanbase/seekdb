@@ -35,7 +35,7 @@ use sql_parser::{
         control_has_alternative, cursor_fetch_targets, cursor_name, cursor_query,
         declaration_default, declaration_has_default, declaration_names, declaration_type,
         handler_body, handler_conditions, handler_continues, labeled_body, loop_target,
-        return_expression, routine_body, routine_sql_statement, signal_condition,
+        return_expression, routine_sql_statement, signal_condition,
         signal_has_condition, signal_item_expression, signal_item_name, signal_items,
     },
     routine_sql_targets, setting_assignments, BinaryOperator, EmbeddedSql, IntegerDeclaration,
@@ -44,8 +44,9 @@ use sql_parser::{
 };
 use sql_scalar::{
     BinaryOp, BinaryStringType, BitwiseOp, CaseSelector, CharacterAssignment, CharacterType,
-    CollationCoercibility, Comparison, DecimalOp, DivisionByZero, FloatingOperation, FloatingType,
-    IntegerOperation, IntegerType, IntegerWidth, Node as Expr, NodeId, OverflowPolicy,
+    CollationCoercibility, Comparison, DecimalOp, DivisionByZero, FloatingDeclarationError,
+    FloatingOperation, FloatingType, FloatingWidth, IntegerOperation, IntegerType, IntegerWidth,
+    Node as Expr, NodeId, OverflowPolicy,
     Program as Expressions, SqlCollation, SqlType, TextCollation, TextType, Truth, Value,
 };
 use std::{collections::HashMap, ops::Range, sync::Arc};
@@ -76,7 +77,11 @@ pub enum CompileError {
         error: DeclarationError,
     },
     IntegerWidthTooLarge(Vec<u8>),
-    InvalidFloatingPrecision(Vec<u8>),
+    FloatingDeclaration {
+        name: Vec<u8>,
+        scale: Option<u64>,
+        error: FloatingDeclarationError,
+    },
     StringWidthTooLarge {
         name: Vec<u8>,
         limit: u32,
@@ -88,6 +93,7 @@ pub enum CompileError {
     UnknownTarget(Vec<u8>),
     UnknownSource(Vec<u8>),
     ReturnOutsideFunction,
+    NestedRoutineDefinition,
     DuplicateCondition(Vec<u8>),
     DuplicateCursor(Vec<u8>),
     UnknownCursor(Vec<u8>),
@@ -128,7 +134,7 @@ pub struct BoundSql {
 const MAX_SCALAR_SOURCE_DEPTH: usize = 60;
 const SIGNED_BIGINT: SqlType = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
 const UNSIGNED_BIGINT: SqlType = SqlType::Integer(IntegerType::Unsigned(IntegerWidth::Bits64));
-const DOUBLE: SqlType = SqlType::Floating(FloatingType::Double);
+const DOUBLE: SqlType = SqlType::Floating(FloatingType::DOUBLE);
 
 #[derive(Clone, Copy)]
 enum ArithmeticType {
@@ -145,6 +151,14 @@ impl ArithmeticType {
             Self::Integer(ty) => Some(SqlType::Integer(ty)),
             Self::Decimal(ty) => Some(SqlType::Decimal(ty.calculation_type())),
             Self::Floating(ty) => Some(SqlType::Floating(ty)),
+        }
+    }
+
+    fn scale(self) -> Option<u8> {
+        match self {
+            Self::Null | Self::Integer(_) => Some(0),
+            Self::Decimal(ty) => Some(ty.sql_scale()),
+            Self::Floating(ty) => ty.scale(),
         }
     }
 }
@@ -407,7 +421,12 @@ enum DeclaredType<'a> {
         scale: u64,
     },
     Integer(Result<IntegerDeclaration, IntegerDeclarationError<'a>>),
-    Floating { precision: u64, double: bool },
+    Floating {
+        width: FloatingWidth,
+        unsigned: bool,
+        precision: u64,
+        scale: Option<u64>,
+    },
     Character {
         width: u64,
         collation: Option<TextCollation>,
@@ -738,11 +757,13 @@ impl<'a> Declaration<'a> {
             }
             Ok(None)
                 if matches!(syntax.name, TypeName::Float | TypeName::Double)
-                    && !syntax.is_unsigned && !syntax.zerofill && !syntax.has_scale =>
+                    && !syntax.zerofill =>
             {
                 DeclaredType::Floating {
+                    width: if syntax.name == TypeName::Double { FloatingWidth::Double } else { FloatingWidth::Single },
+                    unsigned: syntax.is_unsigned,
                     precision: syntax.precision,
-                    double: syntax.name == TypeName::Double,
+                    scale: syntax.has_scale.then_some(syntax.scale),
                 }
             }
             Ok(None)
@@ -1173,7 +1194,12 @@ impl<'a> Binder<'a> {
             Input::Predicate(_) => Ok(Some(SIGNED_BIGINT)),
             Input::Negate(operand) => {
                 let ty = self.input_type(operand)?;
-                Ok(Some(if matches!(ty, Some(SqlType::Floating(_))) { DOUBLE } else { SIGNED_BIGINT }))
+                Ok(Some(match ty {
+                    Some(SqlType::Floating(ty)) => SqlType::Floating(FloatingType::computed(
+                        FloatingWidth::Double, ty.scale(),
+                    )),
+                    _ => SIGNED_BIGINT,
+                }))
             }
             Input::IntegerCast(ty, _) => Ok(Some(SqlType::Integer(*ty))),
             _ => Ok(None),
@@ -1326,7 +1352,7 @@ impl<'a> Binder<'a> {
                 IntegerOperation::Mul => FloatingOperation::Mul,
                 _ => return Err(CompileError::Unsupported),
             };
-            return Ok(self.floating_operation(operation));
+            return Ok(self.floating_operation(operation, left, right));
         }
         if matches!(left, ArithmeticType::Decimal(_)) || matches!(right, ArithmeticType::Decimal(_))
         {
@@ -1370,10 +1396,22 @@ impl<'a> Binder<'a> {
         ))
     }
 
-    fn floating_operation(&self, operation: FloatingOperation) -> (BinaryOp, ArithmeticType) {
+    fn floating_operation(
+        &self,
+        operation: FloatingOperation,
+        left: ArithmeticType,
+        right: ArithmeticType,
+    ) -> (BinaryOp, ArithmeticType) {
+        let scale = left.scale().zip(right.scale()).and_then(|(left, right)| {
+            if matches!(operation, FloatingOperation::Div) {
+                left.max(right).checked_add(self.options.div_precision_increment?)
+            } else {
+                Some(left.max(right))
+            }
+        });
         (
             BinaryOp::Floating(operation, self.options.division_by_zero),
-            ArithmeticType::Floating(FloatingType::Double),
+            ArithmeticType::Floating(FloatingType::computed(FloatingWidth::Double, scale)),
         )
     }
 
@@ -1385,7 +1423,7 @@ impl<'a> Binder<'a> {
         let left = self.arithmetic_operand_type(numerator)?;
         let right = self.arithmetic_operand_type(denominator)?;
         if matches!(left, ArithmeticType::Floating(_)) || matches!(right, ArithmeticType::Floating(_)) {
-            return Ok(self.floating_operation(FloatingOperation::Div));
+            return Ok(self.floating_operation(FloatingOperation::Div, left, right));
         }
         let left = Self::decimal_arithmetic_type(numerator, left);
         let right = Self::decimal_arithmetic_type(denominator, right);
@@ -1491,6 +1529,7 @@ impl<'a> Binder<'a> {
         let mut string: Option<StringType> = None;
         let mut all_strings_fixed = true;
         let mut floating = None;
+        let mut result_scale = Some(0);
         for value in values {
             let ty = match self.choice_operand_type(value)? {
                 ChoiceType::String { ty, fixed } => {
@@ -1503,11 +1542,12 @@ impl<'a> Binder<'a> {
                 }
                 ChoiceType::Numeric(ty) => ty,
             };
+            result_scale = result_scale.zip(ty.scale()).map(|(previous, next)| previous.max(next));
             match ty {
                 ArithmeticType::Null => continue,
-                ArithmeticType::Floating(width) => {
-                    if floating.is_none() || width == FloatingType::Double {
-                        floating = Some(width);
+                ArithmeticType::Floating(ty) => {
+                    if floating.is_none() || ty.width == FloatingWidth::Double {
+                        floating = Some(ty.width);
                     }
                     continue;
                 }
@@ -1551,7 +1591,7 @@ impl<'a> Binder<'a> {
         }
         if let Some(width) = floating {
             if string.is_some()
-                || (is_ifnull && width == FloatingType::Single
+                || (is_ifnull && width == FloatingWidth::Single
                     && matches!(result, ArithmeticType::Decimal(_)))
             {
                 return Err(CompileError::Unsupported);
@@ -1559,9 +1599,11 @@ impl<'a> Binder<'a> {
             let width = if is_ifnull && matches!(result, ArithmeticType::Null) {
                 width
             } else {
-                FloatingType::Double
+                FloatingWidth::Double
             };
-            return Ok(ChoiceType::Numeric(ArithmeticType::Floating(width)));
+            return Ok(ChoiceType::Numeric(ArithmeticType::Floating(FloatingType::computed(
+                width, result_scale,
+            ))));
         }
         match (string, result) {
             (Some(ty), ArithmeticType::Null) => Ok(ChoiceType::String {
@@ -1587,8 +1629,9 @@ impl<'a> Binder<'a> {
             return Ok(self.coerce_string_to_binary(id, source.value_type(), target.value_type()));
         };
         let convert = match (source, target) {
-            (ArithmeticType::Floating(FloatingType::Double) | ArithmeticType::Null, ArithmeticType::Floating(FloatingType::Double)) => return Ok(id),
-            (_, ArithmeticType::Floating(FloatingType::Double)) => Expr::ToDouble(id),
+            (source, ArithmeticType::Floating(target)) if target.width == FloatingWidth::Double => {
+                return Ok(self.widen_to_double(id, source.value_type()));
+            }
             (ArithmeticType::Integer(_), ArithmeticType::Decimal(_)) => Expr::IntegerToDecimal(id),
             (
                 ArithmeticType::Integer(IntegerType::Unsigned(_)),
@@ -1607,7 +1650,7 @@ impl<'a> Binder<'a> {
         input: &Input<'_>,
         ty: ChoiceType,
     ) -> Result<NodeId, CompileError> {
-        if ty.value_type() == Some(DOUBLE) {
+        if matches!(ty, ChoiceType::Numeric(ArithmeticType::Floating(_))) {
             self.bind_numeric_value(input).map(|(id, _)| id)
         } else {
             self.bind_choice_value(input, ty)
@@ -1621,6 +1664,12 @@ impl<'a> Binder<'a> {
                 arms,
                 otherwise,
             } => {
+                let fixed_scales = if let Some(input) = selector {
+                    arms.iter().map(|arm| self.fixed_double_scale(input, &arm[0]))
+                        .collect::<Result<Vec<_>, _>>()?
+                } else {
+                    Vec::new()
+                };
                 let (selector, selector_type) = if let Some(input) = selector {
                     let ty = self.merge_choice_types(
                         std::iter::once(input).chain(arms.iter().map(|arm| &arm[0])),
@@ -1659,6 +1708,7 @@ impl<'a> Binder<'a> {
                     arms,
                     otherwise,
                     text_type: ty.text_type(),
+                    fixed_scales,
                 })
             }
             Choice::FirstNonNull { values, .. } => Ok(Expr::FirstNonNull {
@@ -1728,7 +1778,7 @@ impl<'a> Binder<'a> {
     }
 
     fn widen_to_double(&mut self, input: NodeId, source: Option<SqlType>) -> NodeId {
-        if source == Some(DOUBLE) {
+        if matches!(source, Some(SqlType::Floating(ty)) if ty.width == FloatingWidth::Double) {
             input
         } else {
             self.emit_expression(Expr::ToDouble(input))
@@ -1837,7 +1887,7 @@ impl<'a> Binder<'a> {
             Input::Negate(operand) => {
                 let ty = self.input_type(input)?.ok_or(CompileError::InvalidProgram)?;
                 Self::check_input_type(target, ty)?;
-                if ty == DOUBLE {
+                if matches!(ty, SqlType::Floating(_)) {
                     Expr::NegateDouble(self.bind_as_double(operand)?)
                 } else {
                     Expr::NegateInteger(self.bind_input(operand, Some(SIGNED_BIGINT))?)
@@ -1877,17 +1927,17 @@ impl<'a> Binder<'a> {
         let input_id = match target {
             SqlType::Varbinary(_) | SqlType::Binary(_) => self.bind_string_argument(input, true)?,
             SqlType::Char(_) => self.bind_string_argument(input, false)?,
-            SqlType::Floating(width) => {
+            SqlType::Floating(_) => {
                 let (input, source) = self.bind_numeric_value(input)?;
                 if source == Some(target) {
                     return Ok(input);
                 }
-                let input = self.widen_to_double(input, source);
-                if width == FloatingType::Double {
-                    return Ok(input);
-                }
                 input
             }
+            SqlType::Decimal(_) if matches!(input, Input::Integer(_)) => {
+                self.bind_input(input, Some(target))?
+            }
+            SqlType::Integer(_) | SqlType::Decimal(_) => self.bind_numeric_value(input)?.0,
             _ => self.bind_input(input, Some(target))?,
         };
         let overflow = self.options.overflow;
@@ -1913,10 +1963,16 @@ impl<'a> Binder<'a> {
     fn bind_local(&mut self, declaration: Declaration<'a>) -> Result<(), CompileError> {
         let before = self.instructions.len();
         let ty = match declaration.ty {
-            DeclaredType::Floating { precision, double } => {
-                let ty = FloatingType::from_binary_precision(precision)
-                    .ok_or_else(|| CompileError::InvalidFloatingPrecision(declaration.names[0].to_vec()))?;
-                SqlType::Floating(if double { FloatingType::Double } else { ty })
+            DeclaredType::Floating { width, unsigned, precision, scale } => {
+                let ty = match FloatingType::declare(width, unsigned, precision, scale) {
+                    Ok(ty) => ty,
+                    Err(error) => return Err(CompileError::FloatingDeclaration {
+                        name: declaration.names[0].to_vec(),
+                        scale,
+                        error,
+                    }),
+                };
+                SqlType::Floating(ty)
             }
             DeclaredType::Decimal { precision, scale } => {
                 SqlType::Decimal(DecimalType::declare(precision, scale).map_err(|error| {
@@ -2300,6 +2356,32 @@ impl<'a> Binder<'a> {
         }
     }
 
+    fn fixed_double_scale(&self, left: &Input<'_>, right: &Input<'_>) -> Result<Option<u8>, CompileError> {
+        let left_type = self.input_type(left)?;
+        let right_type = self.input_type(right)?;
+        if ![left_type, right_type].into_iter().any(
+            |ty| matches!(ty, Some(SqlType::Floating(ty)) if ty.scale().is_some()),
+        ) {
+            return Ok(None);
+        }
+        let left = self.arithmetic_operand_type(left)?;
+        let right = self.arithmetic_operand_type(right)?;
+        Ok(left.scale().zip(right.scale()).map(|(left, right)| left.max(right))
+            .filter(|&scale| scale <= FloatingType::MAX_SCALE))
+    }
+
+    fn floating_comparison(
+        &self,
+        operation: Comparison,
+        left: &Input<'_>,
+        right: &Input<'_>,
+    ) -> Result<BinaryOp, CompileError> {
+        Ok(self.fixed_double_scale(left, right)?.map_or(
+            BinaryOp::Compare(operation),
+            |scale| BinaryOp::CompareFixedDouble(operation, scale),
+        ))
+    }
+
     fn bind_predicate(&mut self, predicate: &Predicate<'_>) -> Result<Expr, CompileError> {
         Ok(match predicate {
             Predicate::Logical(operation, operands) => {
@@ -2343,7 +2425,7 @@ impl<'a> Binder<'a> {
                 let comparison_type = Self::comparison_type(left_type, right_type)?;
                 if comparison_type == Some(DOUBLE) {
                     return Ok(Expr::Binary(
-                        BinaryOp::Compare(*operation),
+                        self.floating_comparison(*operation, left, right)?,
                         self.bind_as_double(left)?,
                         self.bind_as_double(right)?,
                     ));
@@ -2368,6 +2450,10 @@ impl<'a> Binder<'a> {
                     lower: self.bind_comparison_input(lower, ty)?,
                     upper: self.bind_comparison_input(upper, ty)?,
                     collation: Self::comparison_collation(ty)?,
+                    fixed_scales: [
+                        self.fixed_double_scale(value, lower)?,
+                        self.fixed_double_scale(value, upper)?,
+                    ],
                     negated: *negated,
                 }
             }
@@ -2377,6 +2463,12 @@ impl<'a> Binder<'a> {
                 negated,
             } => {
                 let ty = self.compound_comparison_type(std::iter::once(subject).chain(members))?;
+                let fixed_scales = if ty == Some(DOUBLE) {
+                    members.iter().map(|member| self.fixed_double_scale(subject, member))
+                        .collect::<Result<Vec<_>, _>>()?
+                } else {
+                    Vec::new()
+                };
                 let mut bind_member = |input| {
                     if ty == Some(DOUBLE) {
                         self.bind_numeric_value(input).map(|(id, _)| id)
@@ -2393,6 +2485,7 @@ impl<'a> Binder<'a> {
                     input,
                     members,
                     collation: Self::comparison_collation(ty)?,
+                    fixed_scales,
                     negated: *negated,
                 }
             }
@@ -2426,14 +2519,14 @@ impl<'a> Binder<'a> {
 
     fn bind_case(&mut self, statement: CaseStatement<'a>) -> Result<(), CompileError> {
         let mut checks = Vec::new();
-        let selector = if let Some(input) = statement.selector {
-            let mut ty = self.input_type(&input)?;
+        let selector = if let Some(input) = &statement.selector {
+            let mut ty = self.input_type(input)?;
             if ty.is_none() && matches!(input, Input::Integer(_)) {
                 for (test, _) in &statement.arms {
                     if let CaseTest::Equal(value) = test {
                         ty = self.input_type(value)?;
                         if matches!(ty, Some(SqlType::Floating(_))) {
-                            ty = self.integer_operand_type(&input)?;
+                            ty = self.integer_operand_type(input)?;
                         }
                         if ty.is_some() {
                             break;
@@ -2441,7 +2534,7 @@ impl<'a> Binder<'a> {
                     }
                 }
             }
-            let expression = self.bind_input(&input, ty)?;
+            let expression = self.bind_input(input, ty)?;
             let slot = self.slots;
             self.slots += 1;
             checks.push(self.instructions.len());
@@ -2476,6 +2569,15 @@ impl<'a> Binder<'a> {
                         return Err(CompileError::Unsupported);
                     }
                     let comparison_type = Self::comparison_type(*ty, value_type)?;
+                    let operator = if comparison_type == Some(DOUBLE) {
+                        let input = statement.selector.as_ref().ok_or(CompileError::InvalidProgram)?;
+                        self.floating_comparison(Comparison::Eq, input, &value)?
+                    } else {
+                        Self::comparison_collation(comparison_type)?.map_or(
+                            BinaryOp::Compare(Comparison::Eq),
+                            |collation| BinaryOp::CompareText(Comparison::Eq, collation),
+                        )
+                    };
                     // Procedural CASE compares each reached WHEN even when the stored selector is NULL.
                     let (selector, candidate) = if comparison_type == Some(DOUBLE) {
                         (self.widen_to_double(*selector, *ty), self.bind_as_double(&value)?)
@@ -2489,7 +2591,7 @@ impl<'a> Binder<'a> {
                     self.emit_expression(Expr::CaseWhenEqual {
                         selector,
                         candidate,
-                        collation: Self::comparison_collation(comparison_type)?,
+                        operator,
                     })
                 }
                 CaseTest::Predicate(predicate) => self.bind_condition(&predicate)?,
@@ -2891,7 +2993,7 @@ impl<'a> Binder<'a> {
     }
 }
 
-/// Compile a routine whose formal parameters and result type are already registered.
+/// Compile the stored body of a routine whose formal parameters and result type are registered.
 /// Returns `None` for bodies outside the currently supported subset.
 pub fn compile_routine(
     syntax: &Node,
@@ -2900,14 +3002,13 @@ pub fn compile_routine(
     return_type: Option<SqlType>,
     options: CompileOptions,
 ) -> Result<Option<CompiledBody>, CompileError> {
-    let root = if matches!(
+    if matches!(
         syntax.kind(),
         NodeKind::CreateProcedure | NodeKind::CreateFunction
     ) {
-        routine_body(syntax)
-    } else {
-        syntax
-    };
+        return Err(CompileError::NestedRoutineDefinition);
+    }
+    let root = syntax;
     if !matches!(
         root.kind(),
         NodeKind::PlBlock
