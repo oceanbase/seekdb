@@ -47,6 +47,8 @@ mod ffi {
         IntegerWidthTooLarge,
         InvalidIntegerParameter,
         DuplicateVariable,
+        LabelMismatch,
+        DuplicateLabel,
         UnknownTarget,
         UnknownSource,
         ReturnOutsideFunction,
@@ -1030,6 +1032,11 @@ fn compile_body(
             result.name = name;
             BodyStatus::DuplicateVariable
         }
+        Err(CompileError::LabelMismatch(name)) => {
+            result.name = name;
+            BodyStatus::LabelMismatch
+        }
+        Err(CompileError::DuplicateLabel) => BodyStatus::DuplicateLabel,
         Err(CompileError::UnknownTarget(name)) => {
             result.name = name;
             BodyStatus::UnknownTarget

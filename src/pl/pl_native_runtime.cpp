@@ -1091,6 +1091,11 @@ int compile_routine_body(const share::schema::ObRoutineInfo &routine, const Pars
     case BodyStatus::DuplicateVariable:
       LOG_USER_ERROR(OB_ERR_SP_DUP_VAR, name.length(), name.ptr());
       return OB_ERR_SP_DUP_VAR;
+    case BodyStatus::LabelMismatch:
+      LOG_USER_ERROR(OB_ERR_SP_LILABEL_MISMATCH, name.length(), name.ptr());
+      return OB_ERR_SP_LILABEL_MISMATCH;
+    case BodyStatus::DuplicateLabel:
+      return OB_ERR_REDEFINE_LABEL;
     case BodyStatus::UnknownTarget:
     case BodyStatus::UnknownSource:
       LOG_USER_ERROR(OB_ERR_SP_UNDECLARED_VAR, name.length(), name.ptr());

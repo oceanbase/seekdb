@@ -20,13 +20,13 @@ use sql_parser::{
     query::{assignment_target, assignment_value, name_is_wildcard, name_parts},
     rewrite_routine_sql,
     routine::{
-        block_declarations, block_statements, condition_declaration_value, condition_error_code,
-        condition_is_sqlstate, condition_name, condition_sqlstate, control_alternative,
-        control_body, control_condition, control_has_alternative, declaration_default,
-        declaration_has_default, declaration_names, declaration_type, handler_body,
-        handler_conditions, handler_continues, return_expression, routine_body,
-        routine_sql_statement, signal_condition, signal_has_condition, signal_item_expression,
-        signal_item_name, signal_items,
+        block_declarations, block_end_label, block_has_end_label, block_label, block_statements,
+        condition_declaration_value, condition_error_code, condition_is_sqlstate, condition_name,
+        condition_sqlstate, control_alternative, control_body, control_condition,
+        control_has_alternative, declaration_default, declaration_has_default, declaration_names,
+        declaration_type, handler_body, handler_conditions, handler_continues, labeled_body,
+        loop_target, return_expression, routine_body, routine_sql_statement, signal_condition,
+        signal_has_condition, signal_item_expression, signal_item_name, signal_items,
     },
     routine_sql_targets, setting_assignments, BinaryOperator, IntegerDeclaration,
     IntegerDeclarationError, LiteralKind, Node, NodeKind, SqlSymbolBinding, TypeName,
@@ -55,6 +55,8 @@ pub enum CompileError {
     IntegerWidthTooLarge(Vec<u8>),
     InvalidIntegerParameter(Vec<u8>),
     DuplicateVariable(Vec<u8>),
+    LabelMismatch(Vec<u8>),
+    DuplicateLabel,
     UnknownTarget(Vec<u8>),
     UnknownSource(Vec<u8>),
     ReturnOutsideFunction,
@@ -166,8 +168,22 @@ impl<'a> SignalStatement<'a> {
     }
 }
 
+struct Label<'a> {
+    start: &'a [u8],
+    end: Option<&'a [u8]>,
+}
+
+enum LoopCondition<'a> {
+    Always,
+    While(Predicate<'a>),
+    Until(Predicate<'a>),
+}
+
 enum Statement<'a> {
-    Block(Block<'a>),
+    Block {
+        label: Option<Label<'a>>,
+        block: Block<'a>,
+    },
     Set(Vec<(&'a [u8], Input<'a>)>),
     Return(Input<'a>),
     Signal(SignalStatement<'a>),
@@ -180,9 +196,14 @@ enum Statement<'a> {
         body: Vec<Statement<'a>>,
         alternative: Vec<Statement<'a>>,
     },
-    While {
-        condition: Predicate<'a>,
+    Loop {
+        label: Option<Label<'a>>,
+        condition: LoopCondition<'a>,
         body: Vec<Statement<'a>>,
+    },
+    LoopControl {
+        label: &'a [u8],
+        iterate: bool,
     },
 }
 
@@ -236,8 +257,23 @@ impl<'a> Statement<'a> {
     }
 
     fn decode(statement: &'a Node, depth: usize) -> Option<Self> {
+        let (label, statement) = match statement.kind() {
+            NodeKind::PlLabeledBlock | NodeKind::PlLabeledControl => {
+                let start = identifier(block_label(statement))?;
+                let end = if block_has_end_label(statement) {
+                    Some(identifier(block_end_label(statement))?)
+                } else {
+                    None
+                };
+                (Some(Label { start, end }), labeled_body(statement))
+            }
+            _ => (None, statement),
+        };
         match statement.kind() {
-            NodeKind::PlBlock => Some(Self::Block(Block::decode(statement, depth)?)),
+            NodeKind::PlBlock => Some(Self::Block {
+                label,
+                block: Block::decode(statement, depth)?,
+            }),
             NodeKind::PlReturn => Some(Self::Return(Input::decode(return_expression(statement))?)),
             NodeKind::PlSignal | NodeKind::PlResignal => {
                 Some(Self::Signal(SignalStatement::decode(statement)?))
@@ -273,9 +309,25 @@ impl<'a> Statement<'a> {
                     alternative,
                 })
             }
-            NodeKind::PlWhile => Some(Self::While {
-                condition: Predicate::decode(control_condition(statement))?,
-                body: Self::decode_list(control_body(statement), depth + 1)?,
+            NodeKind::PlWhile | NodeKind::PlLoop | NodeKind::PlRepeat => {
+                let condition = match statement.kind() {
+                    NodeKind::PlWhile => {
+                        LoopCondition::While(Predicate::decode(control_condition(statement))?)
+                    }
+                    NodeKind::PlRepeat => {
+                        LoopCondition::Until(Predicate::decode(control_condition(statement))?)
+                    }
+                    _ => LoopCondition::Always,
+                };
+                Some(Self::Loop {
+                    label,
+                    condition,
+                    body: Self::decode_list(control_body(statement), depth + 1)?,
+                })
+            }
+            NodeKind::PlLeave | NodeKind::PlIterate => Some(Self::LoopControl {
+                label: identifier(loop_target(statement))?,
+                iterate: statement.kind() == NodeKind::PlIterate,
             }),
             _ => None,
         }
@@ -434,6 +486,13 @@ impl BoundHandler {
     }
 }
 
+struct LabelScope<'a> {
+    name: &'a [u8],
+    is_loop: bool,
+    leaves: Vec<Address>,
+    iterations: Vec<Address>,
+}
+
 struct Binder<'a> {
     scopes: Vec<Scope<'a>>,
     slots: usize,
@@ -446,6 +505,9 @@ struct Binder<'a> {
     handlers: Vec<BoundHandler>,
     active_handlers: Vec<usize>,
     handler_depth: usize,
+    labels: Vec<LabelScope<'a>>,
+    visible_label_start: usize,
+    closed_labels: Vec<(&'a [u8], bool)>,
     invalid_signal_item_code: i32,
 }
 
@@ -625,7 +687,10 @@ impl<'a> Binder<'a> {
                     let entry = self.instructions.len();
                     self.scopes.push(Scope::default());
                     self.handler_depth += 1;
+                    let visible_label_start = self.visible_label_start;
+                    self.visible_label_start = self.labels.len();
                     self.bind_statements(body)?;
+                    self.visible_label_start = visible_label_start;
                     self.handler_depth -= 1;
                     self.scopes.pop();
                     self.instructions.push(Instruction::EndHandler);
@@ -805,14 +870,140 @@ impl<'a> Binder<'a> {
         }
     }
 
+    fn begin_label(&mut self, label: &Label<'a>, is_loop: bool) -> Result<(), CompileError> {
+        if let Some(end) = label.end {
+            if !end.eq_ignore_ascii_case(label.start) {
+                return Err(CompileError::LabelMismatch(end.to_vec()));
+            }
+        }
+        if self.labels[self.visible_label_start..]
+            .iter()
+            .any(|scope| scope.name == label.start)
+        {
+            return Err(CompileError::DuplicateLabel);
+        }
+        self.labels.push(LabelScope {
+            name: label.start,
+            is_loop,
+            leaves: Vec::new(),
+            iterations: Vec::new(),
+        });
+        Ok(())
+    }
+
+    fn end_label(&mut self, iterate_at: Address) -> Result<(), CompileError> {
+        let scope = self.labels.pop().ok_or(CompileError::InvalidProgram)?;
+        self.closed_labels.push((scope.name, scope.is_loop));
+        let end = self.instructions.len();
+        for address in scope.leaves {
+            self.instructions[address] = Instruction::Jump(end);
+        }
+        for address in scope.iterations {
+            self.instructions[address] = Instruction::Jump(iterate_at);
+        }
+        Ok(())
+    }
+
+    fn bind_loop(
+        &mut self,
+        label: Option<Label<'a>>,
+        condition: LoopCondition<'a>,
+        body: Vec<Statement<'a>>,
+    ) -> Result<(), CompileError> {
+        if let Some(label) = &label {
+            self.begin_label(label, true)?;
+        }
+        let entry = self.instructions.len();
+        let while_condition = if let LoopCondition::While(ref predicate) = condition {
+            let condition = self.bind_condition(predicate)?;
+            self.instructions.push(Instruction::Branch {
+                condition,
+                otherwise: 0,
+            });
+            Some(condition)
+        } else {
+            None
+        };
+        self.bind_statements(body)?;
+        let test = self.instructions.len();
+        let iterate_at = if let LoopCondition::Until(predicate) = condition {
+            let condition = self.bind_condition(&predicate)?;
+            self.instructions.push(Instruction::Branch {
+                condition,
+                otherwise: entry,
+            });
+            self.protect(test..test + 1, test + 1);
+            test
+        } else {
+            self.instructions.push(Instruction::Jump(entry));
+            entry
+        };
+        if let Some(condition) = while_condition {
+            let end = self.instructions.len();
+            self.instructions[entry] = Instruction::Branch {
+                condition,
+                otherwise: end,
+            };
+            self.protect(entry..entry + 1, end);
+        }
+        if label.is_some() {
+            self.end_label(iterate_at)?;
+        }
+        Ok(())
+    }
+
+    fn bind_loop_control(&mut self, label: &[u8], iterate: bool) -> Result<(), CompileError> {
+        let scope = self.labels[self.visible_label_start..]
+            .iter_mut()
+            .rev()
+            .find(|scope| (!iterate || scope.is_loop) && label.eq_ignore_ascii_case(scope.name));
+        let Some(scope) = scope else {
+            // The old resolver sometimes accepts an ended label at CREATE and
+            // only the cold compiler rejects the jump. Preserve that boundary.
+            if self
+                .closed_labels
+                .iter()
+                .any(|(name, is_loop)| (!iterate || *is_loop) && label.eq_ignore_ascii_case(name))
+            {
+                return Err(CompileError::Unsupported);
+            }
+            return Err(CompileError::LabelMismatch(label.to_vec()));
+        };
+        let address = self.instructions.len();
+        self.instructions.push(Instruction::Jump(0));
+        if iterate {
+            scope.iterations.push(address);
+        } else {
+            scope.leaves.push(address);
+        }
+        Ok(())
+    }
+
     fn bind_statements(&mut self, statements: Vec<Statement<'a>>) -> Result<(), CompileError> {
         for statement in statements {
             let start = self.instructions.len();
             let mut protected_end = None;
             match statement {
-                Statement::Block(block) => {
+                Statement::Block { label, block } => {
+                    if let Some(label) = &label {
+                        self.begin_label(label, false)?;
+                    }
                     self.bind_block(block)?;
+                    if label.is_some() {
+                        self.end_label(0)?;
+                    }
                     continue;
+                }
+                Statement::Loop {
+                    label,
+                    condition,
+                    body,
+                } => {
+                    self.bind_loop(label, condition, body)?;
+                    continue;
+                }
+                Statement::LoopControl { label, iterate } => {
+                    self.bind_loop_control(label, iterate)?
                 }
                 Statement::Signal(statement) => self.bind_signal(statement)?,
                 Statement::Sql { statement, targets } => self.bind_sql(statement, &targets)?,
@@ -855,21 +1046,6 @@ impl<'a> Binder<'a> {
                     self.bind_statements(alternative)?;
                     self.instructions[skip_alternative] =
                         Instruction::Jump(self.instructions.len());
-                }
-                Statement::While { condition, body } => {
-                    let condition = self.bind_condition(&condition)?;
-                    let branch = self.instructions.len();
-                    self.instructions.push(Instruction::Branch {
-                        condition,
-                        otherwise: 0,
-                    });
-                    protected_end = Some(self.instructions.len());
-                    self.bind_statements(body)?;
-                    self.instructions.push(Instruction::Jump(branch));
-                    self.instructions[branch] = Instruction::Branch {
-                        condition,
-                        otherwise: self.instructions.len(),
-                    };
                 }
             }
             let end = self.instructions.len();
@@ -952,6 +1128,11 @@ pub fn compile_routine(
             | NodeKind::PlSql
             | NodeKind::PlSignal
             | NodeKind::PlResignal
+            | NodeKind::PlLabeledBlock
+            | NodeKind::PlLabeledControl
+            | NodeKind::PlLoop
+            | NodeKind::PlRepeat
+            | NodeKind::PlWhile
     ) {
         return Ok(None);
     }
@@ -959,7 +1140,7 @@ pub fn compile_routine(
         return Ok(None);
     };
     if return_type.is_none()
-        && matches!(&statement, Statement::Block(block)
+        && matches!(&statement, Statement::Block { label: None, block }
         if block.declarations.is_empty() && block.statements.is_empty())
     {
         return Ok(None);
@@ -976,6 +1157,9 @@ pub fn compile_routine(
         handlers: Vec::new(),
         active_handlers: Vec::new(),
         handler_depth: 0,
+        labels: Vec::new(),
+        visible_label_start: 0,
+        closed_labels: Vec::new(),
         invalid_signal_item_code,
     };
     let mut outputs = Vec::new();

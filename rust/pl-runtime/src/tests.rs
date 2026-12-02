@@ -104,6 +104,48 @@ fn compiled_select_into_binds_scope_slots_and_consumes_the_reply() {
     );
 }
 
+#[test]
+fn repeat_iterate_checks_until_before_reentering_the_body() {
+    use crate::compiler::{compile_routine, Parameter};
+    use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
+    use sql_scalar::{IntegerType, IntegerWidth, OverflowPolicy, SqlType};
+
+    let parameters = [Parameter {
+        name: b"result",
+        ty: SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits32)),
+        output: true,
+    }];
+    let source = b"PROCEDURE p(OUT result INT) BEGIN
+        SET result = 0;
+        again: REPEAT
+            IF result = 0 THEN
+                SET result = 1;
+                ITERATE AGAIN;
+            END IF;
+            SET result = 99;
+            LEAVE again;
+        UNTIL result = 1 END REPEAT again;
+    END";
+    let parsed = parse(
+        source, SqlMode::default(), ParseMode::Routine,
+        StackBounds { low: 0, high: usize::MAX },
+    ).unwrap_or_else(|_| panic!("stored procedure should parse"));
+    let compiled = compile_routine(parsed.root(), source, &parameters, None, OverflowPolicy::Error, 0)
+        .expect("stored procedure should bind")
+        .expect("labeled repeat should compile");
+    let mut runtime = Runtime::default();
+    let frame = runtime.enter(Arc::new(compiled.program), vec![Value::Null]).unwrap();
+    assert_eq!(
+        runtime.step(frame, 100),
+        Ok(Event::Complete(Ok(Completion {
+            returned: Return::FellThrough,
+            outputs: vec![Value::Signed(1)],
+            restore_diagnostics: false,
+            consume_warning: false,
+        }))),
+    );
+}
+
 fn expressions() -> Expressions {
     Expressions::prepare(vec![
         Node::Input(0),

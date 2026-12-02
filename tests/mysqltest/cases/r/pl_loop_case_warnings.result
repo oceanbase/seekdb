@@ -10,3 +10,9 @@ CALL warning_case(3, @selected, @caught);
 SELECT @selected, @caught;
 @selected	@caught
 20	20
+CALL labeled_repeat(@repeat_result);
+SHOW WARNINGS;
+Level	Code	Message
+SELECT @repeat_result;
+@repeat_result
+2

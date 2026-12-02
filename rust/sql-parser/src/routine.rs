@@ -33,19 +33,19 @@ pub fn block_statements(node: &Node) -> &[Node] {
     }
 }
 
-pub(crate) fn labeled_body(node: &Node) -> &Node {
+pub fn labeled_body(node: &Node) -> &Node {
     &node.children[1]
 }
 
-pub(crate) fn block_label(node: &Node) -> &Node {
+pub fn block_label(node: &Node) -> &Node {
     &node.children[0]
 }
 
-pub(crate) fn block_has_end_label(node: &Node) -> bool {
+pub fn block_has_end_label(node: &Node) -> bool {
     node.children[2].kind != Kind::Missing
 }
 
-pub(crate) fn block_end_label(node: &Node) -> &Node {
+pub fn block_end_label(node: &Node) -> &Node {
     &node.children[2]
 }
 
@@ -97,7 +97,7 @@ pub fn return_expression(node: &Node) -> &Node {
     &node.children[0]
 }
 
-pub(crate) fn loop_target(node: &Node) -> &Node {
+pub fn loop_target(node: &Node) -> &Node {
     &node.children[0]
 }
 

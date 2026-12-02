@@ -1,6 +1,8 @@
 --disable_query_log
 SET @old_creators = @@global.log_bin_trust_function_creators;
 SET GLOBAL log_bin_trust_function_creators = 1;
+CREATE TABLE label_keys (id INT PRIMARY KEY);
+INSERT INTO label_keys VALUES (1);
 DELIMITER //;
 CREATE FUNCTION warn_until(n BIGINT) RETURNS BIGINT
 BEGIN
@@ -34,6 +36,20 @@ BEGIN
     WHEN 0 THEN SET selected = 20;
   END CASE;
 END//
+CREATE PROCEDURE labeled_repeat(OUT result INT)
+BEGIN
+  DECLARE CONTINUE HANDLER FOR 1062 SET result = 1;
+  SET result = 0;
+  again: REPEAT
+    INSERT INTO label_keys VALUES (1);
+    IF result = 1 THEN
+      SET result = 2;
+      ITERATE AGAIN;
+    END IF;
+    SET result = 99;
+    LEAVE again;
+  UNTIL result = 2 END REPEAT again;
+END//
 DELIMITER ;//
 --enable_query_log
 CALL warning_loops(@n, @cw, @cr);
@@ -42,7 +58,12 @@ CALL warning_case(2, @selected, @caught);
 SELECT @selected, @caught;
 CALL warning_case(3, @selected, @caught);
 SELECT @selected, @caught;
+CALL labeled_repeat(@repeat_result);
+SHOW WARNINGS;
+SELECT @repeat_result;
 --disable_query_log
+DROP PROCEDURE labeled_repeat;
+DROP TABLE label_keys;
 DROP PROCEDURE warning_case;
 DROP PROCEDURE warning_loops;
 DROP FUNCTION warn_until;
