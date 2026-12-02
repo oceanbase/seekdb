@@ -75,6 +75,7 @@ pub struct QueryContext<'a> {
     pub case_sensitive_table_names: bool,
     pub lowercase_table_names: bool,
     pub allow_union_values: bool,
+    pub allow_inserted_values: bool,
     pub values_target: &'a [ValuesTargetColumn<'a>],
     pub connection_collation: u16,
     pub utf8_connection: bool,
@@ -94,6 +95,7 @@ impl Default for QueryContext<'_> {
             case_sensitive_table_names: false,
             lowercase_table_names: false,
             allow_union_values: true,
+            allow_inserted_values: false,
             values_target: &[],
             connection_collation: 45,
             utf8_connection: true,
@@ -195,6 +197,7 @@ pub enum Expression {
     Boolean(bool),
     Parameter(BoundParameter),
     Column(ValueRef),
+    InsertedValue(ColumnRef),
     OuterColumn { levels: usize, value: ValueRef },
     OuterOutput { levels: usize, index: usize, ty: Option<ColumnType> },
     Subquery { index: usize, width: usize, ty: Option<ColumnType>, set: bool },
@@ -492,6 +495,7 @@ fn bind_query_block<'sql, C: BindingCatalog>(
         grouping: None,
         query_aggregates: true,
         set_output: false,
+        duplicate_key: None,
         query: Some(query_scope),
     };
     let Some(filter) = filter.bind(&namespace, context, ColumnScope::Where, catalog)? else {

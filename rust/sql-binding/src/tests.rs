@@ -462,6 +462,48 @@ fn insert_set_preserves_name_errors_before_generated_assignment_checks() {
 }
 
 #[test]
+fn duplicate_update_distinguishes_inserted_values_from_existing_columns() {
+    let sql = b"INSERT INTO db.tab(id) VALUES(7) ON DUPLICATE KEY UPDATE id=VALUES(id)+id";
+    let parsed = parse_query(sql);
+    let Ok(Some(BoundStatement::Insert(insert))) = bind_statement(
+        parsed.root(),
+        sql,
+        StatementContext { query: QueryContext::default(), safe_updates: false },
+        &TestCatalog,
+    ) else {
+        panic!("expected INSERT")
+    };
+    let update = insert.duplicate_update.expect("bound duplicate update");
+    assert!(update.error.is_none());
+    let [assignment] = update.assignments.as_slice() else { panic!("expected single assignment") };
+    let AssignmentValue::Scalar(Expression::Arithmetic(arithmetic)) = &assignment.value else {
+        panic!("expected arithmetic")
+    };
+    assert!(matches!(arithmetic.left, Expression::InsertedValue(column) if column.id == assignment.target.id));
+    assert!(matches!(arithmetic.right, Expression::Column(ValueRef::Column(column)) if column.id == assignment.target.id));
+}
+
+#[test]
+fn duplicate_update_binds_aliased_values_by_output_position() {
+    let sql = b"INSERT INTO db.tab(id) VALUES(7) AS incoming(new_id) ON DUPLICATE KEY UPDATE id=incoming.new_id";
+    let parsed = parse_query(sql);
+    let Ok(Some(BoundStatement::Insert(insert))) = bind_statement(
+        parsed.root(),
+        sql,
+        StatementContext { query: QueryContext::default(), safe_updates: false },
+        &TestCatalog,
+    ) else {
+        panic!("expected INSERT")
+    };
+    let update = insert.duplicate_update.expect("bound duplicate update");
+    assert!(update.error.is_none());
+    assert!(matches!(update.assignments.as_slice(), [BoundAssignment {
+        target,
+        value: AssignmentValue::Scalar(Expression::Column(ValueRef::Column(source))),
+    }] if target.relation == RelationId(0) && source.relation == RelationId(1) && source.id == 0));
+}
+
+#[test]
 fn explicit_parameters_keep_ordinal_and_output_name() {
     let sql = b"SELECT ? AS first, (?), id FROM db.tab";
     let parsed = parse_query(sql);

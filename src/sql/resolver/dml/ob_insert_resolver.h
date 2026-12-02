@@ -30,6 +30,7 @@ class ObSelectResolver;
 namespace binding {
 class CatalogReader;
 struct StatementBinding;
+struct Diagnostic;
 }
 
 class ObInsertResolver : public ObDelUpdResolver
@@ -66,6 +67,11 @@ private:
                                    ObInsertTableInfo &table_info);
   int resolve_insert_assign(rust::Slice<const peg::Node> assignments,
                             const binding::StatementBinding &bound, const binding::CatalogReader &catalog);
+  int resolve_bound_insert_assignments(const binding::StatementBinding &bound,
+                                       const rust::Vec<binding::AssignmentBinding> &assignments,
+                                       const binding::Diagnostic &diagnostic,
+                                       const binding::CatalogReader &catalog,
+                                       common::ObIArray<ObTableAssignment> &tables_assign, ObStmtScope scope);
   int fill_insert_stmt_default_value();
   int check_and_fill_default_value(int64_t col_index, const ColumnItem *column);
   int check_and_build_default_expr(const ColumnItem *column, ObRawExpr* &expr);
@@ -77,7 +83,9 @@ private:
   int set();
   int resolve_source(const peg::Node &query, TableItem *table_item,
                      const binding::StatementBinding &bound, const binding::CatalogReader &catalog);
-  virtual int resolve_insert_update_assignment(rust::Slice<const peg::Node> assignments, ObInsertTableInfo& table_info) override;
+  int resolve_insert_update_assignment(rust::Slice<const peg::Node> assignments, ObInsertTableInfo &table_info,
+                                       const binding::StatementBinding &bound,
+                                       const binding::CatalogReader &catalog);
   int replace_column_to_default(ObRawExpr *&origin);
   int resolve_insert_constraint();
   int check_view_insertable();

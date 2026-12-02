@@ -25,7 +25,7 @@ namespace oceanbase
 namespace sql
 {
 
-namespace binding { struct StatementBinding; }
+namespace binding { struct AssignmentBinding; }
 
 // all assignments of one table
 struct ObTableAssignment
@@ -65,7 +65,8 @@ protected:
   int apply_assignments(const common::ObIArray<ObColumnRefRawExpr *> &columns,
                         const common::ObIArray<ObRawExpr *> &values,
                         common::ObIArray<ObTableAssignment> &table_assigns,
-                        ObStmtScope scope, const binding::StatementBinding *bound = nullptr);
+                        ObStmtScope scope,
+                        const rust::Vec<binding::AssignmentBinding> *bound = nullptr);
 
   int prepare_assignment_parameter(const ObColumnRefRawExpr &column, ObRawExpr &value);
 
@@ -212,7 +213,6 @@ protected:
   int generate_insert_table_info(const TableItem &table_item,
                                  ObInsertTableInfo &table_info,
                                  bool add_column = true);
-  virtual int resolve_insert_update_assignment(rust::Slice<const peg::Node> assignments, ObInsertTableInfo& table_info);
   int add_relation_columns(ObIArray<ObTableAssignment> &table_assigns);
   int replace_column_ref_for_check_constraint(ObInsertTableInfo& table_info, ObRawExpr *&expr);
   int check_need_match_all_params(const common::ObIArray<ObColumnRefRawExpr*> &value_desc, bool &need_match);

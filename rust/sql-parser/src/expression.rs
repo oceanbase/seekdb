@@ -269,6 +269,23 @@ pub(crate) fn exists_query(expression: &Node) -> &Node {
 pub(crate) fn is_call_expression(expression: &Node) -> bool {
     child(expression, Kind::CallArguments).is_some()
 }
+
+impl Node {
+    pub fn inserted_value_column(&self) -> Option<&Node> {
+        let expression = self.unparenthesized();
+        if expression.kind != Kind::Function
+            || !is_call_expression(expression)
+            || !call_qualifiers(expression).is_empty()
+            || !call_name(expression).eq_ignore_ascii_case("values")
+        {
+            return None;
+        }
+        let [column] = call_arguments(expression) else {
+            return None;
+        };
+        (column.kind == Kind::Column).then_some(column)
+    }
+}
 pub(crate) fn call_name(call: &Node) -> &str {
     if let Some(name) = child(call, Kind::CallName) {
         return name.children.last().unwrap().text.as_str();

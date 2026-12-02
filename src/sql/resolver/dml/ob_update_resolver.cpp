@@ -90,11 +90,11 @@ int ObUpdateResolver::resolve(const peg::Node &query)
     if (bound_in_rust) {
       ObSEArray<ObColumnRefRawExpr *, 8> columns;
       ObSEArray<ObRawExpr *, 8> values;
-      OZ(binding::lower_assignments(bound, catalog, *update_stmt, params_, *this, columns, values));
+      OZ(binding::lower_assignments(bound, bound.assignments, catalog, *update_stmt, params_, *this, columns, values));
       for (int64_t i = 0; OB_SUCC(ret) && i < columns.count(); ++i) {
         OZ(prepare_assignment_parameter(*columns.at(i), *values.at(i)));
       }
-      OZ(apply_assignments(columns, values, tables_assign, current_scope_, &bound));
+      OZ(apply_assignments(columns, values, tables_assign, current_scope_, &bound.assignments));
     } else {
       OZ(resolve_assignments(peg::query_assignments(query), tables_assign, current_scope_));
     }

@@ -89,12 +89,12 @@ int ObDelUpdResolver::resolve_assignments(rust::Slice<const peg::Node> assignmen
 int ObDelUpdResolver::apply_assignments(const ObIArray<ObColumnRefRawExpr *> &column_list,
                                         const ObIArray<ObRawExpr *> &value_list,
                                         ObIArray<ObTableAssignment> &table_assigns,
-                                        ObStmtScope scope, const binding::StatementBinding *bound)
+                                        ObStmtScope scope, const rust::Vec<binding::AssignmentBinding> *bound)
 {
   int ret = OB_SUCCESS;
   ObDMLStmt *stmt = get_stmt();
   if (OB_ISNULL(stmt) || column_list.count() != value_list.count()
-      || (bound != nullptr && bound->assignments.size() != static_cast<size_t>(column_list.count()))) {
+      || (bound != nullptr && bound->size() != static_cast<size_t>(column_list.count()))) {
     ret = OB_ERR_UNEXPECTED;
   } else {
     ObAssignment assignment;
@@ -144,7 +144,7 @@ int ObDelUpdResolver::apply_assignments(const ObIArray<ObColumnRefRawExpr *> &co
         if (bound == nullptr) {
           OZ(check_basic_column_generated(ref_expr, stmt, rejects_generated_write));
         } else {
-          rejects_generated_write = bound->assignments[i].rejects_generated_write;
+          rejects_generated_write = (*bound)[i].rejects_generated_write;
         }
         if (OB_SUCC(ret)) {
           if (T_DEFAULT == expr->get_expr_type()) {
@@ -2443,20 +2443,6 @@ int ObDelUpdResolver::add_select_list_for_set_stmt(ObSelectStmt &select_stmt)
         LOG_WARN("expr is null or is not set op expr", "set op", PC(new_select_item.expr_));
       }
     }
-  }
-  return ret;
-}
-
-int ObDelUpdResolver::resolve_insert_update_assignment(rust::Slice<const peg::Node> assignments, ObInsertTableInfo& table_info)
-{
-  int ret = OB_SUCCESS;
-  ObSEArray<ObTableAssignment, 2> tables_assign;
-  if (OB_FAIL(resolve_assignments(assignments, tables_assign, T_UPDATE_SCOPE))) {
-  } else if (OB_FAIL(resolve_additional_assignments(tables_assign, T_INSERT_SCOPE))) {
-  } else if (tables_assign.count() != 1) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(table_info.assignments_.assign(tables_assign.at(0).assignments_))) {
-  } else if (OB_FAIL(add_relation_columns(tables_assign))) {
   }
   return ret;
 }

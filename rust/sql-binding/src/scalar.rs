@@ -31,6 +31,7 @@ pub(crate) const MAX_EXPRESSION_DEPTH: usize = 64;
 
 pub(crate) enum OperandInput<'sql> {
     Column(&'sql [Node]),
+    InsertedColumn(&'sql [Node]),
     Constant(Expression),
     Parameter(usize),
     Arithmetic(ArithmeticOperator, Box<[Self; 2]>),
@@ -117,6 +118,11 @@ impl<'sql> OperandInput<'sql> {
         if let Some(path) = ordinary_column_path(node) {
             return Some(Self::Column(path));
         }
+        if context.allow_inserted_values {
+            if let Some(column) = node.inserted_value_column() {
+                return ordinary_column_path(column).map(Self::InsertedColumn);
+            }
+        }
         if let Some(query) = node.scalar_query() {
             return Some(Self::Subquery(query));
         }
@@ -143,7 +149,7 @@ impl<'sql> OperandInput<'sql> {
 
     pub(crate) fn references_column(&self) -> bool {
         match self {
-            Self::Column(_) => true,
+            Self::Column(_) | Self::InsertedColumn(_) => true,
             Self::Arithmetic(_, operands) => operands.iter().any(Self::references_column),
             Self::Aggregate(aggregate) => aggregate.references_column(),
             Self::Predicate(predicate) => predicate.references_column(),
@@ -167,6 +173,17 @@ impl<'sql> OperandInput<'sql> {
         parameters: &impl crate::BindingCatalog<Error = E>,
     ) -> Result<Option<Expression>, BindError<E>> {
         let value = match self {
+            Self::InsertedColumn(path) => {
+                let Some(duplicate) = scope.duplicate_key else {
+                    return Ok(None);
+                };
+                let crate::ValueRef::Column(column) =
+                    duplicate.bind_column(path, scope, context, true)?
+                else {
+                    return Ok(None);
+                };
+                Expression::InsertedValue(column)
+            }
             Self::Column(path) if matches!(
                 location, ColumnScope::Group | ColumnScope::Having | ColumnScope::HavingAggregate
             ) => {
@@ -177,20 +194,26 @@ impl<'sql> OperandInput<'sql> {
                     result => result,
                 };
             }
-            Self::Column(path) => match bind_column(path, scope, context, location) {
-                Ok(column) => Expression::Column(column),
-                Err(error @ BindError::UnknownColumn(..)) => {
-                    if let (ColumnScope::Order, [name]) = (location, *path) {
-                        match output_column(scope, name.as_text(), location)? {
-                            OutputReference::Found(expression) => return Ok(Some(expression)),
-                            OutputReference::NeedsParameterEquality => return Ok(None),
-                            OutputReference::Missing => (),
-                        }
-                    }
-                    return bind_outer_column(path, scope, context, location, error);
+            Self::Column(path) => {
+                if let Some(duplicate) = scope.duplicate_key {
+                    return duplicate.bind_column(path, scope, context, false)
+                        .map(|value| Some(Expression::Column(value)));
                 }
-                Err(error) => return Err(error),
-            },
+                match bind_column(path, scope, context, location) {
+                    Ok(column) => Expression::Column(column),
+                    Err(error @ BindError::UnknownColumn(..)) => {
+                        if let (ColumnScope::Order, [name]) = (location, *path) {
+                            match output_column(scope, name.as_text(), location)? {
+                                OutputReference::Found(expression) => return Ok(Some(expression)),
+                                OutputReference::NeedsParameterEquality => return Ok(None),
+                                OutputReference::Missing => (),
+                            }
+                        }
+                        return bind_outer_column(path, scope, context, location, error);
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
             Self::Constant(value) => value.clone(),
             Self::Parameter(index) => {
                 let index = *index;
@@ -299,6 +322,7 @@ impl Expression {
 
     pub fn scalar_type(&self) -> Option<ColumnType> {
         let (scalar, length, precision) = match self {
+            Self::InsertedValue(column) => return Some(column.ty),
             Self::Column(value) | Self::OuterColumn { value, .. } => {
                 let ty = value.ty();
                 return (ty.scalar != ScalarType::Untyped).then_some(ty);

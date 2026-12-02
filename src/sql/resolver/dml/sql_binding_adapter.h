@@ -68,7 +68,8 @@ int lower_filter(const StatementBinding &result, const CatalogReader &catalog,
 int lower_write_tail(const StatementBinding &result, const CatalogReader &catalog,
                      ObDMLStmt &stmt, ObResolverParams &params, ObDMLResolver &resolver);
 
-int lower_assignments(const StatementBinding &result, const CatalogReader &catalog,
+int lower_assignments(const StatementBinding &result, const rust::Vec<AssignmentBinding> &assignments,
+                      const CatalogReader &catalog,
                       ObDMLStmt &stmt, ObResolverParams &params, ObDMLResolver &resolver,
                       common::ObIArray<ObColumnRefRawExpr *> &targets,
                       common::ObIArray<ObRawExpr *> &values);

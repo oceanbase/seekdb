@@ -71,6 +71,7 @@ pub(crate) struct Namespace<'scope, 'sql> {
     pub(crate) grouping: Option<GroupScope<'scope>>,
     pub(crate) query_aggregates: bool,
     pub(crate) set_output: bool,
+    pub(crate) duplicate_key: Option<&'scope crate::insert::DuplicateKeyScope<'scope>>,
     pub(crate) query: Option<QueryScope<'scope, 'sql>>,
 }
 
@@ -84,6 +85,7 @@ impl<'scope, 'sql> Namespace<'scope, 'sql> {
             grouping: None,
             query_aggregates: false,
             set_output: false,
+            duplicate_key: None,
             query: None,
         }
     }

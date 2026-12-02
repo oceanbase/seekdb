@@ -160,6 +160,7 @@ impl Node {
                         | Kind::InsertColumns
                         | Kind::InsertRows
                         | Kind::InsertQuery
+                        | Kind::InsertAliasedRows
                         | Kind::InsertAssignments
                         | Kind::Replace
                         | Kind::Ignore
@@ -181,6 +182,23 @@ impl Node {
     pub fn insert_set_assignments(&self) -> Option<impl ExactSizeIterator<Item = (&Node, &Node)>> {
         let assignments = child(self, Kind::InsertAssignments)?;
         Some(assignments.children.iter().map(assignment_pair))
+    }
+
+    pub fn insert_source_kind(&self) -> InsertSource {
+        insert_source(self)
+    }
+
+    pub fn insert_duplicate_assignments(&self) -> Option<impl ExactSizeIterator<Item = (&Node, &Node)>> {
+        let assignments = child(self, Kind::DuplicateKeyAssignments)?;
+        Some(assignments.children.iter().map(assignment_pair))
+    }
+
+    pub fn insert_values_alias(&self) -> Option<DerivedTable<'_>> {
+        let source = child(self, Kind::InsertAliasedRows)?;
+        let [table] = query_sources(&source.children[0]) else {
+            return None;
+        };
+        table.as_derived_table()
     }
 
     pub fn as_named_table(&self) -> Option<NamedTable<'_>> {

@@ -1369,6 +1369,19 @@ int BoundExpressions::lower(const binding::ExpressionBinding &value, ObRawExpr *
       }
       break;
     }
+    case Kind::InsertedValue: {
+      auto input = value;
+      input.kind = Kind::Column;
+      ObRawExpr *column = nullptr;
+      ObSysFunRawExpr *function = nullptr;
+      OZ(lower(input, column));
+      OZ(params.expr_factory_->create_raw_expr(T_FUN_SYS_VALUES, function));
+      OX(function->set_func_name(ObString::make_string("values")));
+      OZ(function->init_param_exprs(1));
+      OZ(function->add_param_expr(column));
+      OX(expr = function);
+      break;
+    }
     case Kind::PrepareParameter:
     case Kind::Parameter:
       OZ(lower_bound_parameter(value, params, expr));
@@ -1837,13 +1850,14 @@ int binding::lower_write_tail(const StatementBinding &result, const CatalogReade
   return ret;
 }
 
-int binding::lower_assignments(const StatementBinding &result, const CatalogReader &catalog,
+int binding::lower_assignments(const StatementBinding &result, const rust::Vec<AssignmentBinding> &assignments,
+                               const CatalogReader &catalog,
                                ObDMLStmt &stmt, ObResolverParams &params, ObDMLResolver &resolver,
                                ObIArray<ObColumnRefRawExpr *> &targets, ObIArray<ObRawExpr *> &values)
 {
   int ret = OB_SUCCESS;
   BoundExpressions expressions{catalog, stmt, params, result, resolver, {}};
-  for (const auto &assignment : result.assignments) {
+  for (const auto &assignment : assignments) {
     ObRawExpr *target = nullptr;
     ObRawExpr *value = nullptr;
     CK(assignment.target.kind == binding::ExpressionKind::Column);

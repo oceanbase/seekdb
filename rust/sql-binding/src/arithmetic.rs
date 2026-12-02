@@ -181,7 +181,7 @@ impl ArithmeticOperand {
         let integer = ty.scalar.integer_signedness();
         let exact = integer
             .or(match ty.scalar {
-                ScalarType::Decimal => Some(true),
+                ScalarType::Decimal | ScalarType::CompactDecimal => Some(true),
                 ScalarType::UnsignedDecimal => Some(false),
                 _ => None,
             })

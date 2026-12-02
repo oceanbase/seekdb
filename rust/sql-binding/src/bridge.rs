@@ -32,6 +32,7 @@ mod ffi {
         TextLiteral,
         DecimalLiteral,
         Column,
+        InsertedValue,
         Coalesced,
         PrepareParameter,
         Parameter,
@@ -294,6 +295,7 @@ mod ffi {
     }
 
     enum InsertSourceKind {
+        Unbound,
         Rows,
         Assignments,
     }
@@ -303,6 +305,12 @@ mod ffi {
         column_order: Vec<usize>,
         row_ends: Vec<usize>,
         values: Vec<ExpressionBinding>,
+        diagnostic: Diagnostic,
+        duplicate_update: Vec<WriteAssignmentsBinding>,
+    }
+
+    struct WriteAssignmentsBinding {
+        assignments: Vec<AssignmentBinding>,
         diagnostic: Diagnostic,
     }
 
@@ -719,6 +727,7 @@ unsafe fn bind_statement(
             case_sensitive_table_names: modes.case_sensitive_table_names,
             lowercase_table_names: modes.lowercase_table_names,
             allow_union_values: modes.allow_union_values,
+            allow_inserted_values: false,
             values_target: &values_target,
             connection_collation: modes.connection_collation,
             utf8_connection: modes.utf8_connection,
@@ -934,23 +943,25 @@ fn encode_statement(statement: BoundStatement<'_, i32>) -> ffi::StatementBinding
         }
         BoundStatement::Insert(insert) => {
             result.write_columns = insert.columns.into_iter().map(|column| column.id).collect();
-            match insert.source {
+            let mut source = match insert.source {
                 Some(crate::BoundInsertSource::Rows(rows)) => {
-                    result.insert_source.push(expressions.insert_rows(rows));
+                    expressions.insert_rows(rows)
                 }
                 Some(crate::BoundInsertSource::Assignments(source)) => {
-                    result.assignments = source.assignments.into_iter()
-                        .map(|assignment| expressions.assignment(assignment))
-                        .collect();
-                    result.insert_source.push(ffi::InsertSourceBinding {
-                        kind: ffi::InsertSourceKind::Assignments,
-                        column_order: Vec::new(),
-                        row_ends: Vec::new(),
-                        values: Vec::new(),
-                        diagnostic: source.error.map_or_else(|| empty_diagnostic(BindStatus::Bound), diagnostic),
-                    });
+                    let bound = expressions.write_assignments(source);
+                    result.assignments = bound.assignments;
+                    ffi::InsertSourceBinding {
+                        diagnostic: bound.diagnostic,
+                        ..empty_insert_source(ffi::InsertSourceKind::Assignments)
+                    }
                 }
-                None => (),
+                None => empty_insert_source(ffi::InsertSourceKind::Unbound),
+            };
+            if let Some(duplicate) = insert.duplicate_update {
+                source.duplicate_update.push(expressions.write_assignments(duplicate));
+            }
+            if source.kind != ffi::InsertSourceKind::Unbound || !source.duplicate_update.is_empty() {
+                result.insert_source.push(source);
             }
             (vec![BoundRelation::Table(insert.relation)], Vec::new(), Vec::new())
         }
@@ -1057,7 +1068,25 @@ struct EncodedExpressions {
     has_aggregate: bool,
 }
 
+fn empty_insert_source(kind: ffi::InsertSourceKind) -> ffi::InsertSourceBinding {
+    ffi::InsertSourceBinding {
+        kind,
+        column_order: Vec::new(),
+        row_ends: Vec::new(),
+        values: Vec::new(),
+        diagnostic: empty_diagnostic(ffi::BindStatus::Bound),
+        duplicate_update: Vec::new(),
+    }
+}
+
 impl EncodedExpressions {
+    fn write_assignments(&mut self, source: crate::InsertAssignments<i32>) -> ffi::WriteAssignmentsBinding {
+        ffi::WriteAssignmentsBinding {
+            assignments: source.assignments.into_iter().map(|assignment| self.assignment(assignment)).collect(),
+            diagnostic: source.error.map_or_else(|| empty_diagnostic(ffi::BindStatus::Bound), diagnostic),
+        }
+    }
+
     fn assignment(&mut self, assignment: crate::BoundAssignment) -> ffi::AssignmentBinding {
         ffi::AssignmentBinding {
             rejects_generated_write: assignment.rejects_generated_write(),
@@ -1079,11 +1108,9 @@ impl EncodedExpressions {
     fn insert_rows(&mut self, source: crate::InsertRows<i32>) -> ffi::InsertSourceBinding {
         use crate::InsertRow;
         let mut result = ffi::InsertSourceBinding {
-            kind: ffi::InsertSourceKind::Rows,
             column_order: source.column_order,
             row_ends: Vec::with_capacity(source.rows.len()),
-            values: Vec::new(),
-            diagnostic: empty_diagnostic(ffi::BindStatus::Bound),
+            ..empty_insert_source(ffi::InsertSourceKind::Rows)
         };
         for row in source.rows {
             let values = match row {
@@ -1129,6 +1156,9 @@ impl EncodedExpressions {
             Expression::Column(ValueRef::Column(ColumnRef {
                 relation, id, ty, ..
             })) => (ExpressionKind::Column, relation.0, id, 0, ty.precision),
+            Expression::InsertedValue(ColumnRef { relation, id, ty, .. }) => {
+                (ExpressionKind::InsertedValue, relation.0, id, 0, ty.precision)
+            }
             Expression::Column(ValueRef::Coalesced { index, ty }) => {
                 (ExpressionKind::Coalesced, index, 0, 0, ty.precision)
             }
