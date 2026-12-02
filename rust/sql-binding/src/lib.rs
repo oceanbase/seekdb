@@ -279,6 +279,7 @@ pub enum Expression {
     },
     Arithmetic(Box<Arithmetic>),
     Negate(Box<Expression>),
+    Substring { operands: Box<[Expression]>, ty: ColumnType },
     Bitwise { operator: BitwiseOperator, operands: Box<[Expression]>, ty: Option<ColumnType> },
     Cast {
         value: Box<Expression>,

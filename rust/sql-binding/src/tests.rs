@@ -488,6 +488,23 @@ fn stored_views_bind_in_their_own_scope_and_reject_cycles() {
 }
 
 #[test]
+fn substring_of_a_bound_column_preserves_collation_and_derives_projection_width() {
+    let sql = b"SELECT SUBSTR(s,1,2),SUBSTRING(s,3),SUBSTR(s,0,1),SUBSTR(s,11,2),SUBSTR(s,1,0) \
+                FROM (SELECT CAST(id AS CHAR(10)) AS s FROM db.tab) d";
+    let parsed = parse_query(sql);
+    let query = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+        .ok().flatten().expect("substring column projections bind");
+    let BoundRelation::Derived { query: source, .. } = &query.relations[0] else { panic!("derived source") };
+    let input = source.projection[0].expression.scalar_type().unwrap();
+    assert_eq!(query.projection.len(), 5);
+    for (projection, length) in query.projection.iter().zip([2, 8, 10, 0, 0]) {
+        let ty = projection.expression.scalar_type().unwrap();
+        assert!(ty.scalar == ScalarType::Varchar);
+        assert_eq!((ty.length, ty.collation, ty.nullable), (length, input.collation, input.nullable));
+    }
+}
+
+#[test]
 fn bind_temporal_literals_with_an_explicit_value_converter() {
     struct Converter;
 

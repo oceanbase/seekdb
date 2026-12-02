@@ -233,6 +233,7 @@ mod ffi {
         Max,
         Case,
         ArgumentCase,
+        Substring,
         CastSigned,
         CastUnsigned,
         CastDecimal,
@@ -2572,6 +2573,10 @@ impl EncodedExpressions {
                     case.otherwise,
                     case.arms.into_iter().flatten().collect(),
                 );
+                return self.push_operation(binding);
+            }
+            Expression::Substring { operands, .. } => {
+                let binding = self.operation(ffi::OperationKind::Substring, Expression::Null, Expression::Null, operands.into_vec());
                 return self.push_operation(binding);
             }
             Expression::Bitwise { operator, operands, .. } => {
