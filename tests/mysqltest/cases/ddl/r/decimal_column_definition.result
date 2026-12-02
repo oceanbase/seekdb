@@ -1,0 +1,19 @@
+CREATE TABLE decimal_definition (v DECIMAL(5,2));
+SELECT column_name, column_type, numeric_precision, numeric_scale, is_nullable FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'decimal_definition' ORDER BY ordinal_position;
+column_name	column_type	numeric_precision	numeric_scale	is_nullable
+v	decimal(5,2)	5	2	YES
+CREATE TABLE bad_precision (v DECIMAL(66,31));
+ERROR 42000: Too big precision 66 specified for column 'v'. Maximum is 65.
+CREATE TABLE bad_scale (v DECIMAL(5,31));
+ERROR 42000: Too big scale 31 specified for column 'v'. Maximum is 30.
+CREATE TABLE bad_order (v DECIMAL(4,5));
+ERROR 42000: For float(M,D), double(M,D) or decimal(M,D), M must be >= D (column 'v').
+ALTER TABLE decimal_definition ADD COLUMN z DECIMAL(0,0) UNSIGNED;
+ALTER TABLE decimal_definition MODIFY v DECIMAL(7,3) NOT NULL;
+ALTER TABLE decimal_definition MODIFY v DECIMAL(2,3);
+ERROR 42000: For float(M,D), double(M,D) or decimal(M,D), M must be >= D (column 'v').
+SELECT column_name, column_type, numeric_precision, numeric_scale, is_nullable FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'decimal_definition' ORDER BY ordinal_position;
+column_name	column_type	numeric_precision	numeric_scale	is_nullable
+v	decimal(7,3)	7	3	NO
+z	decimal(10,0) unsigned	10	0	YES
+DROP TABLE decimal_definition;

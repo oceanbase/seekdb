@@ -49,6 +49,11 @@ impl Node {
         (self.kind == Kind::Unary).then_some(Unary(self))
     }
 
+    pub fn declared_type(&self) -> Option<TypeSyntax<'_>> {
+        matches!(self.kind, Kind::DataType | Kind::CollectionType | Kind::EnumType | Kind::SetType)
+            .then(|| type_syntax(self))
+    }
+
     pub fn as_literal(&self) -> Option<ExpressionLiteral<'_>> {
         is_literal(self).then(|| expression_literal(self))
     }
