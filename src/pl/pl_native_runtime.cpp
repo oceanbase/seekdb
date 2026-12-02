@@ -1059,10 +1059,15 @@ int compile_routine_body(const share::schema::ObRoutineInfo &routine, const Pars
   }
   const auto source = syntax.source();
   const auto mode = session.get_sql_mode();
+  int64_t div_precision_increment = -1;
+  if (session.get_div_precision_increment(div_precision_increment) != OB_SUCCESS) {
+    div_precision_increment = -1;
+  }
   const runtime::BodyOptions options{
       is_strict_mode(mode),
       is_no_unsigned_subtraction(mode),
       native_division_by_zero_is_error(session),
+      div_precision_increment,
       OB_ERR_WRONG_VALUE_FOR_VAR};
   auto compilation = runtime::compile_body(*syntax.statement(),
                                            {reinterpret_cast<const uint8_t *>(source.ptr()), static_cast<size_t>(source.length())},

@@ -52,6 +52,7 @@ pub struct CompileOptions {
     pub overflow: OverflowPolicy,
     pub no_unsigned_subtraction: bool,
     pub division_by_zero: DivisionByZero,
+    pub div_precision_increment: Option<u8>,
     pub invalid_signal_item_code: i32,
 }
 
@@ -123,6 +124,7 @@ enum Input<'a> {
     Literal(Value),
     Integer(i128),
     Arithmetic(IntegerOperation, Box<[Input<'a>; 2]>),
+    Quotient(Box<[Input<'a>; 2]>),
     Bitwise(BitwiseOp, Box<[Input<'a>; 2]>),
     InvertBits(Box<Input<'a>>),
     NegateInteger(Box<Input<'a>>),
@@ -519,6 +521,14 @@ fn strip_parentheses(mut node: &Node) -> &Node {
 }
 
 impl<'a> Input<'a> {
+    fn has_quotient(&self) -> bool {
+        match self {
+            Self::Quotient(_) => true,
+            Self::Arithmetic(_, operands) => operands.iter().any(Self::has_quotient),
+            _ => false,
+        }
+    }
+
     fn decode(node: &'a Node) -> Option<Self> {
         Self::decode_at(node, 0)
     }
@@ -562,6 +572,7 @@ impl<'a> Input<'a> {
                     Self::Arithmetic(IntegerOperation::Div, operands()?)
                 }
                 BinaryOperator::Modulo => Self::Arithmetic(IntegerOperation::Mod, operands()?),
+                BinaryOperator::Divide => Self::Quotient(operands()?),
                 BinaryOperator::BitAnd => Self::Bitwise(BitwiseOp::And, operands()?),
                 BinaryOperator::BitOr => Self::Bitwise(BitwiseOp::Or, operands()?),
                 BinaryOperator::BitXor => Self::Bitwise(BitwiseOp::Xor, operands()?),
@@ -818,6 +829,7 @@ impl<'a> Binder<'a> {
             Input::Arithmetic(operation, operands) => {
                 Ok(Some(self.arithmetic_operation(*operation, operands)?.1))
             }
+            Input::Quotient(operands) => Ok(Some(SqlType::Decimal(self.quotient_type(operands)?))),
             Input::Bitwise(..) | Input::InvertBits(_) => Ok(Some(UNSIGNED_BIGINT)),
             Input::Predicate(_) | Input::NegateInteger(_) => Ok(Some(SIGNED_BIGINT)),
             Input::IntegerCast(ty, _) => Ok(Some(SqlType::Integer(*ty))),
@@ -863,6 +875,23 @@ impl<'a> Binder<'a> {
             IntegerOperation::Mod => BinaryOp::ModSigned(zero),
         };
         Ok((operation, SIGNED_BIGINT))
+    }
+
+    fn quotient_type(&self, operands: &[Input<'_>; 2]) -> Result<DecimalType, CompileError> {
+        // An outer quotient needs the SQL scale of its operands, which can
+        // differ from the calculation scale of an unassigned quotient.
+        if operands.iter().any(Input::has_quotient) {
+            return Err(CompileError::Unsupported);
+        }
+        let [left, right] = operands;
+        let left = Self::decimal_arithmetic_type(left, self.arithmetic_operand_type(left)?);
+        let right = Self::decimal_arithmetic_type(right, self.arithmetic_operand_type(right)?);
+        let increment = self
+            .options
+            .div_precision_increment
+            .ok_or(CompileError::Unsupported)?;
+        left.bounded_division_type(right, increment)
+            .map_err(|_| CompileError::Unsupported)
     }
 
     fn arithmetic_operand_type(&self, input: &Input<'_>) -> Result<Option<SqlType>, CompileError> {
@@ -955,6 +984,20 @@ impl<'a> Binder<'a> {
                 let left = self.bind_input(left, left_type)?;
                 let right = self.bind_input(right, right_type)?;
                 Expr::Binary(operation, left, right)
+            }
+            Input::Quotient(operands) => {
+                let ty = self.quotient_type(operands)?;
+                Self::check_input_type(target, SqlType::Decimal(ty))?;
+                let [left, right] = operands.as_ref();
+                let left_type = self.arithmetic_operand_type(left)?;
+                let right_type = self.arithmetic_operand_type(right)?;
+                let left = self.bind_input(left, left_type)?;
+                let right = self.bind_input(right, right_type)?;
+                Expr::Binary(
+                    BinaryOp::Decimal(DecimalOp::DivTruncate(self.options.division_by_zero), ty),
+                    left,
+                    right,
+                )
             }
             Input::Bitwise(operation, operands) => {
                 Self::check_input_type(target, UNSIGNED_BIGINT)?;

@@ -20,6 +20,7 @@ const COMPILE_OPTIONS: CompileOptions = CompileOptions {
     overflow: OverflowPolicy::Error,
     no_unsigned_subtraction: false,
     division_by_zero: DivisionByZero::Null,
+    div_precision_increment: Some(4),
     invalid_signal_item_code: 0,
 };
 

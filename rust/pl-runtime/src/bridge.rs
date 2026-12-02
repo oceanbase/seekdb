@@ -36,6 +36,7 @@ mod ffi {
         strict: bool,
         no_unsigned_subtraction: bool,
         division_by_zero_is_error: bool,
+        div_precision_increment: i64,
         invalid_signal_item_code: i32,
     }
 
@@ -1010,6 +1011,7 @@ fn compile_body(
         overflow: if options.strict { OverflowPolicy::Error } else { OverflowPolicy::Clamp },
         no_unsigned_subtraction: options.no_unsigned_subtraction,
         division_by_zero: if options.division_by_zero_is_error { DivisionByZero::Error } else { DivisionByZero::Null },
+        div_precision_increment: u8::try_from(options.div_precision_increment).ok(),
         invalid_signal_item_code: options.invalid_signal_item_code,
     };
     result.status = match compile_routine(syntax, source, &parameters, return_type, options) {
