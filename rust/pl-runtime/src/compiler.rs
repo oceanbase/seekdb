@@ -231,6 +231,7 @@ impl StringType {
 #[derive(Clone, Copy)]
 enum ChoiceType {
     Numeric(ArithmeticType),
+    Bit(BitType),
     String { ty: StringType, fixed: bool },
 }
 
@@ -238,6 +239,7 @@ impl ChoiceType {
     fn value_type(self) -> Option<SqlType> {
         match self {
             Self::Numeric(ty) => ty.value_type(),
+            Self::Bit(ty) => Some(SqlType::Bit(ty)),
             Self::String { ty, fixed: false } => Some(ty.sql_type()),
             Self::String { ty, fixed: true } => Some(match ty {
                 StringType::Text(ty) => SqlType::Char(ty),
@@ -249,7 +251,24 @@ impl ChoiceType {
     fn text_type(self) -> Option<TextType> {
         match self {
             Self::String { ty, .. } => ty.text_type(),
-            Self::Numeric(_) => None,
+            Self::Numeric(_) | Self::Bit(_) => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+enum NumericComparison {
+    Integer,
+    Decimal,
+    Double,
+}
+
+impl NumericComparison {
+    fn for_type(ty: Option<SqlType>) -> Self {
+        match ty {
+            Some(SqlType::Decimal(_)) => Self::Decimal,
+            Some(SqlType::Floating(_)) => Self::Double,
+            _ => Self::Integer,
         }
     }
 }
@@ -1234,7 +1253,8 @@ impl<'a> Binder<'a> {
                     text: self.connection_text(CollationCoercibility::Numeric)?,
                 })
             }
-            ChoiceType::Numeric(ArithmeticType::Decimal(_) | ArithmeticType::Floating(_)) => {
+            ChoiceType::Bit(_)
+            | ChoiceType::Numeric(ArithmeticType::Decimal(_) | ArithmeticType::Floating(_)) => {
                 return Err(CompileError::Unsupported)
             }
         };
@@ -1281,7 +1301,9 @@ impl<'a> Binder<'a> {
     ) -> Result<NodeId, CompileError> {
         let ty = self.choice_operand_type(input)?.value_type();
         let convert = match ty {
-            Some(SqlType::Decimal(_) | SqlType::Floating(_)) => return Err(CompileError::Unsupported),
+            Some(SqlType::Decimal(_) | SqlType::Floating(_) | SqlType::Bit(_)) => {
+                return Err(CompileError::Unsupported);
+            }
             Some(SqlType::Integer(_)) => true,
             Some(SqlType::Varchar(_) | SqlType::Char(_)) => binary,
             _ => false,
@@ -1383,7 +1405,8 @@ impl<'a> Binder<'a> {
         let zero = self.options.division_by_zero;
         if unsigned {
             let operator = if operation == IntegerOperation::Div
-                && (self.is_bit_variable(left_operand) || self.is_bit_variable(right_operand))
+                && (self.bit_operand_type(left_operand)?.is_some()
+                    || self.bit_operand_type(right_operand)?.is_some())
             {
                 BinaryOp::BitDivision(zero)
             } else {
@@ -1450,20 +1473,20 @@ impl<'a> Binder<'a> {
     }
 
     fn arithmetic_operand_type(&self, input: &Input<'_>) -> Result<ArithmeticType, CompileError> {
-        if self.is_bit_variable(input) {
-            return Ok(ArithmeticType::Integer(IntegerType::Unsigned(IntegerWidth::Bits64)));
-        }
         match self.choice_operand_type(input)? {
             ChoiceType::Numeric(ty) => Ok(ty),
+            ChoiceType::Bit(_) => Ok(ArithmeticType::Integer(IntegerType::Unsigned(IntegerWidth::Bits64))),
             ChoiceType::String { .. } => Err(CompileError::Unsupported),
         }
     }
 
-    fn is_bit_variable(&self, input: &Input<'_>) -> bool {
-        let Input::Variable(name) = input else {
-            return false;
-        };
-        self.lookup(name).is_some_and(|binding| matches!(binding.ty, SqlType::Bit(_)))
+    fn bit_operand_type(&self, input: &Input<'_>) -> Result<Option<BitType>, CompileError> {
+        if matches!(input, Input::Variable(_) | Input::Choice(_)) {
+            if let Some(SqlType::Bit(ty)) = self.input_type(input)? {
+                return Ok(Some(ty));
+            }
+        }
+        Ok(None)
     }
 
     fn decimal_arithmetic_type(input: &Input<'_>, ty: ArithmeticType) -> DecimalArithmeticType {
@@ -1533,7 +1556,7 @@ impl<'a> Binder<'a> {
                     Some(SqlType::Decimal(ty)) => ArithmeticType::Decimal(ty.into()),
                     Some(SqlType::Integer(ty)) => ArithmeticType::Integer(ty),
                     Some(SqlType::Floating(ty)) => ArithmeticType::Floating(ty),
-                    Some(SqlType::Bit(_)) => return Err(CompileError::Unsupported),
+                    Some(SqlType::Bit(ty)) => return Ok(ChoiceType::Bit(ty)),
                     None => ArithmeticType::Null,
                 }
             }
@@ -1549,6 +1572,7 @@ impl<'a> Binder<'a> {
         let mut result = ArithmeticType::Null;
         let mut decimal = None;
         let mut string: Option<StringType> = None;
+        let mut bit: Option<BitType> = None;
         let mut all_strings_fixed = true;
         let mut floating = None;
         let mut result_scale = Some(0);
@@ -1563,6 +1587,12 @@ impl<'a> Binder<'a> {
                     continue;
                 }
                 ChoiceType::Numeric(ty) => ty,
+                ChoiceType::Bit(ty) => {
+                    if bit.is_none_or(|previous| previous.width() < ty.width()) {
+                        bit = Some(ty);
+                    }
+                    continue;
+                }
             };
             result_scale = result_scale.zip(ty.scale()).map(|(previous, next)| previous.max(next));
             match ty {
@@ -1610,6 +1640,12 @@ impl<'a> Binder<'a> {
                 }
                 _ => ArithmeticType::Decimal(bound),
             };
+        }
+        if let Some(ty) = bit {
+            if string.is_none() && floating.is_none() && matches!(result, ArithmeticType::Null) {
+                return Ok(ChoiceType::Bit(ty));
+            }
+            return Err(CompileError::Unsupported);
         }
         if let Some(width) = floating {
             if string.is_some()
@@ -1679,6 +1715,62 @@ impl<'a> Binder<'a> {
         }
     }
 
+    fn has_bit_operand<'b>(
+        &self,
+        operands: impl IntoIterator<Item = &'b Input<'b>>,
+    ) -> Result<bool, CompileError> {
+        for operand in operands {
+            if self.bit_operand_type(operand)?.is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn numeric_comparison_type(&self, input: &Input<'_>) -> Result<Option<SqlType>, CompileError> {
+        let ty = self.choice_operand_type(input)?;
+        match ty {
+            ChoiceType::Numeric(_) | ChoiceType::Bit(_) => Ok(ty.value_type()),
+            ChoiceType::String { .. } => Err(CompileError::Unsupported),
+        }
+    }
+
+    fn bind_numeric_comparison_value(&mut self, input: &Input<'_>) -> Result<NodeId, CompileError> {
+        let ty = self.numeric_comparison_type(input)?;
+        self.bind_input(input, ty)
+    }
+
+    fn coerce_numeric_comparison(
+        &mut self,
+        id: NodeId,
+        ty: Option<SqlType>,
+        domain: NumericComparison,
+    ) -> NodeId {
+        match domain {
+            NumericComparison::Double => self.widen_to_double(id, ty),
+            NumericComparison::Decimal if matches!(ty, Some(SqlType::Integer(_) | SqlType::Bit(_))) => {
+                self.emit_expression(Expr::IntegerToDecimal(id))
+            }
+            _ => id,
+        }
+    }
+
+    fn numeric_comparison_pair(
+        &mut self,
+        comparison: Comparison,
+        left: (NodeId, Option<SqlType>),
+        right: (NodeId, Option<SqlType>),
+        fixed_scale: Option<u8>,
+    ) -> (BinaryOp, NodeId, NodeId) {
+        let domain = NumericComparison::for_type(left.1).max(NumericComparison::for_type(right.1));
+        let operator = fixed_scale.map_or(BinaryOp::Compare(comparison), |scale| {
+            BinaryOp::CompareFixedDouble(comparison, scale)
+        });
+        let left = self.coerce_numeric_comparison(left.0, left.1, domain);
+        let right = self.coerce_numeric_comparison(right.0, right.1, domain);
+        (operator, left, right)
+    }
+
     fn bind_choice(&mut self, choice: &Choice<'_>, ty: ChoiceType) -> Result<Expr, CompileError> {
         match choice {
             Choice::Case {
@@ -1693,27 +1785,32 @@ impl<'a> Binder<'a> {
                     Vec::new()
                 };
                 let (selector, selector_type) = if let Some(input) = selector {
-                    let ty = self.merge_choice_types(
-                        std::iter::once(input).chain(arms.iter().map(|arm| &arm[0])),
-                        false,
-                    )?;
-                    let id = self.bind_case_operand(input, ty)?;
+                    let comparisons = std::iter::once(input).chain(arms.iter().map(|arm| &arm[0]));
+                    let (id, ty) = if self.has_bit_operand(comparisons.clone())? {
+                        // Each WHEN chooses its comparison domain against the original selector.
+                        (self.bind_numeric_comparison_value(input)?, None)
+                    } else {
+                        let ty = self.merge_choice_types(comparisons, false)?;
+                        (self.bind_case_operand(input, ty)?, Some(ty))
+                    };
                     (
                         Some(CaseSelector {
                             input: id,
-                            collation: Self::native_text_collation(ty.text_type())?,
+                            collation: Self::native_text_collation(ty.and_then(ChoiceType::text_type))?,
                         }),
                         ty,
                     )
                 } else {
-                    (None, ChoiceType::Numeric(ArithmeticType::Null))
+                    (None, None)
                 };
                 let arms = arms
                     .iter()
                     .map(|[condition, value]| {
                         Ok((
-                            if selector.is_some() {
+                            if let Some(selector_type) = selector_type {
                                 self.bind_case_operand(condition, selector_type)?
+                            } else if selector.is_some() {
+                                self.bind_numeric_comparison_value(condition)?
                             } else {
                                 self.bind_condition(condition)?
                             },
@@ -1805,8 +1902,8 @@ impl<'a> Binder<'a> {
         input: &Input<'_>,
         ty: Option<SqlType>,
     ) -> Result<NodeId, CompileError> {
-        if self.is_bit_variable(input) {
-            let input = self.bind_input(input, None)?;
+        if let Some(ty) = self.bit_operand_type(input)? {
+            let input = self.bind_input(input, Some(SqlType::Bit(ty)))?;
             return Ok(self.emit_expression(Expr::ReinterpretInteger { input, signed: false }));
         }
         self.bind_input(input, ty)
@@ -1927,7 +2024,7 @@ impl<'a> Binder<'a> {
                 Self::check_input_type(target, ty)?;
                 if matches!(ty, SqlType::Floating(_)) {
                     Expr::NegateDouble(self.bind_as_double(operand)?)
-                } else if self.is_bit_variable(operand) {
+                } else if self.bit_operand_type(operand)?.is_some() {
                     Expr::NegateInteger(self.bind_input(operand, None)?)
                 } else {
                     Expr::NegateInteger(self.bind_input(operand, Some(SIGNED_BIGINT))?)
@@ -2493,6 +2590,17 @@ impl<'a> Binder<'a> {
             Predicate::Compare(operation, left, right) => {
                 let left_type = self.input_type(left)?;
                 let right_type = self.input_type(right)?;
+                if matches!(left_type, Some(SqlType::Bit(_))) || matches!(right_type, Some(SqlType::Bit(_))) {
+                    let scale = self.fixed_double_scale(left, right)?;
+                    let left_type = self.numeric_comparison_type(left)?;
+                    let right_type = self.numeric_comparison_type(right)?;
+                    let left = self.bind_input(left, left_type)?;
+                    let right = self.bind_input(right, right_type)?;
+                    let (operator, left, right) = self.numeric_comparison_pair(
+                        *operation, (left, left_type), (right, right_type), scale,
+                    );
+                    return Ok(Expr::Binary(operator, left, right));
+                }
                 let comparison_type = Self::comparison_type(left_type, right_type)?;
                 if comparison_type == Some(DOUBLE) {
                     return Ok(Expr::Binary(
@@ -2514,8 +2622,33 @@ impl<'a> Binder<'a> {
                 )
             }
             Predicate::Between { operands, negated } => {
-                let ty = self.compound_comparison_type(operands.iter())?;
                 let [value, lower, upper] = operands;
+                if self.has_bit_operand(operands)? {
+                    // BETWEEN selects a common domain for the value and both bounds.
+                    let types = [
+                        self.numeric_comparison_type(value)?,
+                        self.numeric_comparison_type(lower)?,
+                        self.numeric_comparison_type(upper)?,
+                    ];
+                    let domain = types.into_iter().map(NumericComparison::for_type).max()
+                        .unwrap_or(NumericComparison::Integer);
+                    let [value_type, lower_type, upper_type] = types;
+                    let input = self.bind_input(value, value_type)?;
+                    let lower_bound = self.bind_input(lower, lower_type)?;
+                    let upper_bound = self.bind_input(upper, upper_type)?;
+                    return Ok(Expr::Between {
+                        input: self.coerce_numeric_comparison(input, value_type, domain),
+                        lower: self.coerce_numeric_comparison(lower_bound, lower_type, domain),
+                        upper: self.coerce_numeric_comparison(upper_bound, upper_type, domain),
+                        collation: None,
+                        fixed_scales: [
+                            self.fixed_double_scale(value, lower)?,
+                            self.fixed_double_scale(value, upper)?,
+                        ],
+                        negated: *negated,
+                    });
+                }
+                let ty = self.compound_comparison_type(operands.iter())?;
                 Expr::Between {
                     input: self.bind_comparison_input(value, ty)?,
                     lower: self.bind_comparison_input(lower, ty)?,
@@ -2533,15 +2666,19 @@ impl<'a> Binder<'a> {
                 members,
                 negated,
             } => {
-                let ty = self.compound_comparison_type(std::iter::once(subject).chain(members))?;
-                let fixed_scales = if ty == Some(DOUBLE) {
+                let comparisons = std::iter::once(subject).chain(members);
+                let bit_comparison = self.has_bit_operand(comparisons.clone())?;
+                let ty = if bit_comparison { None } else { self.compound_comparison_type(comparisons)? };
+                let fixed_scales = if bit_comparison || ty == Some(DOUBLE) {
                     members.iter().map(|member| self.fixed_double_scale(subject, member))
                         .collect::<Result<Vec<_>, _>>()?
                 } else {
                     Vec::new()
                 };
                 let mut bind_member = |input| {
-                    if ty == Some(DOUBLE) {
+                    if bit_comparison {
+                        self.bind_numeric_comparison_value(input)
+                    } else if ty == Some(DOUBLE) {
                         self.bind_numeric_value(input).map(|(id, _)| id)
                     } else {
                         self.bind_comparison_input(input, ty)
@@ -2578,11 +2715,6 @@ impl<'a> Binder<'a> {
     }
 
     fn check_comparable(left: Option<SqlType>, right: Option<SqlType>) -> Result<(), CompileError> {
-        if let (Some(left), Some(right)) = (left, right) {
-            if matches!(left, SqlType::Bit(_)) != matches!(right, SqlType::Bit(_)) {
-                return Err(CompileError::Unsupported);
-            }
-        }
         if matches!(
             (left, right),
             (Some(SqlType::Decimal(_)), Some(SqlType::Integer(_)))
@@ -2595,9 +2727,19 @@ impl<'a> Binder<'a> {
 
     fn bind_case(&mut self, statement: CaseStatement<'a>) -> Result<(), CompileError> {
         let mut checks = Vec::new();
+        let bit_comparison = self.has_bit_operand(statement.selector.iter().chain(
+            statement.arms.iter().filter_map(|(test, _)| match test {
+                CaseTest::Equal(value) => Some(value),
+                CaseTest::Predicate(_) => None,
+            }),
+        ))?;
         let selector = if let Some(input) = &statement.selector {
-            let mut ty = self.input_type(input)?;
-            if ty.is_none() && matches!(input, Input::Integer(_)) {
+            let mut ty = if bit_comparison {
+                self.numeric_comparison_type(input)?
+            } else {
+                self.input_type(input)?
+            };
+            if !bit_comparison && ty.is_none() && matches!(input, Input::Integer(_)) {
                 for (test, _) in &statement.arms {
                     if let CaseTest::Equal(value) = test {
                         ty = self.input_type(value)?;
@@ -2628,48 +2770,58 @@ impl<'a> Binder<'a> {
                 CaseTest::Equal(value) => {
                     let (selector, ty, is_null) =
                         selector.as_ref().ok_or(CompileError::InvalidProgram)?;
-                    let value_type = self.input_type(&value)?;
-                    if ty.is_none()
-                        && matches!(
-                            value_type,
-                            Some(
-                                SqlType::Integer(_)
-                                    | SqlType::Bit(_)
-                                    | SqlType::Varchar(_)
-                                    | SqlType::Varbinary(_)
-                                    | SqlType::Char(_)
-                                    | SqlType::Binary(_)
-                            )
-                        )
-                        && !is_null
-                    {
-                        return Err(CompileError::Unsupported);
-                    }
-                    let comparison_type = Self::comparison_type(*ty, value_type)?;
-                    let operator = if comparison_type == Some(DOUBLE) {
+                    if bit_comparison {
                         let input = statement.selector.as_ref().ok_or(CompileError::InvalidProgram)?;
-                        self.floating_comparison(Comparison::Eq, input, &value)?
+                        let scale = self.fixed_double_scale(input, &value)?;
+                        let value_type = self.numeric_comparison_type(&value)?;
+                        let candidate = self.bind_input(&value, value_type)?;
+                        let (operator, selector, candidate) = self.numeric_comparison_pair(
+                            Comparison::Eq, (*selector, *ty), (candidate, value_type), scale,
+                        );
+                        self.emit_expression(Expr::CaseWhenEqual { selector, candidate, operator })
                     } else {
-                        Self::comparison_collation(comparison_type)?.map_or(
-                            BinaryOp::Compare(Comparison::Eq),
-                            |collation| BinaryOp::CompareText(Comparison::Eq, collation),
-                        )
-                    };
-                    // Procedural CASE compares each reached WHEN even when the stored selector is NULL.
-                    let (selector, candidate) = if comparison_type == Some(DOUBLE) {
-                        (self.widen_to_double(*selector, *ty), self.bind_as_double(&value)?)
-                    } else {
-                        let candidate = self.bind_input(&value, value_type.or(*ty))?;
-                        (
-                            self.coerce_string_to_binary(*selector, *ty, comparison_type),
-                            self.coerce_string_to_binary(candidate, value_type, comparison_type),
-                        )
-                    };
-                    self.emit_expression(Expr::CaseWhenEqual {
-                        selector,
-                        candidate,
-                        operator,
-                    })
+                        let value_type = self.input_type(&value)?;
+                        if ty.is_none()
+                            && matches!(
+                                value_type,
+                                Some(
+                                    SqlType::Integer(_)
+                                        | SqlType::Varchar(_)
+                                        | SqlType::Varbinary(_)
+                                        | SqlType::Char(_)
+                                        | SqlType::Binary(_)
+                                )
+                            )
+                            && !is_null
+                        {
+                            return Err(CompileError::Unsupported);
+                        }
+                        let comparison_type = Self::comparison_type(*ty, value_type)?;
+                        let operator = if comparison_type == Some(DOUBLE) {
+                            let input = statement.selector.as_ref().ok_or(CompileError::InvalidProgram)?;
+                            self.floating_comparison(Comparison::Eq, input, &value)?
+                        } else {
+                            Self::comparison_collation(comparison_type)?.map_or(
+                                BinaryOp::Compare(Comparison::Eq),
+                                |collation| BinaryOp::CompareText(Comparison::Eq, collation),
+                            )
+                        };
+                        // Procedural CASE compares each reached WHEN even when the stored selector is NULL.
+                        let (selector, candidate) = if comparison_type == Some(DOUBLE) {
+                            (self.widen_to_double(*selector, *ty), self.bind_as_double(&value)?)
+                        } else {
+                            let candidate = self.bind_input(&value, value_type.or(*ty))?;
+                            (
+                                self.coerce_string_to_binary(*selector, *ty, comparison_type),
+                                self.coerce_string_to_binary(candidate, value_type, comparison_type),
+                            )
+                        };
+                        self.emit_expression(Expr::CaseWhenEqual {
+                            selector,
+                            candidate,
+                            operator,
+                        })
+                    }
                 }
                 CaseTest::Predicate(predicate) => self.bind_condition(&predicate)?,
             };

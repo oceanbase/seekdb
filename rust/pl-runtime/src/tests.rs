@@ -189,6 +189,71 @@ fn bit_arithmetic_preserves_the_unsigned_operand_and_exact_decimal_result() {
 }
 
 #[test]
+fn bit_predicates_keep_exact_magnitudes_and_compare_in_and_case_pairwise() {
+    use crate::compiler::{Parameter, compile_routine};
+    use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
+    use sql_scalar::{BitType, Decimal, DecimalType, FloatingType, IntegerType, IntegerWidth, SqlType};
+
+    let bits = SqlType::Bit(BitType::declare(64).unwrap());
+    let decimal = SqlType::Decimal(DecimalType::new(24, 2).unwrap());
+    let signed = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    let parameters = [
+        Parameter { name: b"a", ty: bits, output: false },
+        Parameter { name: b"b", ty: signed, output: false },
+        Parameter { name: b"c", ty: decimal, output: false },
+        Parameter { name: b"d", ty: SqlType::Floating(FloatingType::DOUBLE), output: false },
+        Parameter { name: b"outs", ty: signed, output: true },
+        Parameter { name: b"membership", ty: signed, output: true },
+        Parameter { name: b"branch", ty: signed, output: true },
+        Parameter { name: b"within_bounds", ty: signed, output: true },
+        Parameter { name: b"chosen", ty: bits, output: true },
+    ];
+    let source = b"PROCEDURE p(IN a BIT(64), IN b BIGINT, IN c DECIMAL(24,2), IN d DOUBLE,
+                          OUT outs BIGINT, OUT membership BIGINT, OUT branch BIGINT,
+                          OUT within_bounds BIGINT, OUT chosen BIT(64))
+        BEGIN
+            SET outs = a <=> c;
+            SET membership = a IN (b,d);
+            CASE a WHEN b THEN SET branch=1; WHEN d THEN SET branch=2;
+                ELSE SET branch=0; END CASE;
+            SET within_bounds = a BETWEEN b AND c;
+            SET chosen = CASE WHEN a IS NULL THEN NULL ELSE IFNULL(a,a) END;
+        END";
+    let parsed = parse(
+        source, SqlMode::default(), ParseMode::Routine, StackBounds { low: 0, high: usize::MAX },
+    ).unwrap_or_else(|_| panic!("stored procedure should parse"));
+    let body = compile_routine(parsed.root(), source, &parameters, None, COMPILE_OPTIONS)
+        .unwrap()
+        .unwrap();
+    let program = Arc::new(body.program);
+    for (bit, integer, decimal, double, expected) in [
+        (u64::MAX, i64::MAX, b"18446744073709551615.01".as_slice(), 0.0, [0, 0, 0, 1]),
+        (1 << 53 | 1, 1 << 53, b"9007199254740993.00", 0.0, [1, 0, 0, 1]),
+        (1 << 53 | 1, 1 << 53, b"9007199254740993.00", (1u64 << 53) as f64, [1, 1, 2, 1]),
+    ] {
+        let values = vec![
+            Value::Bit(bit),
+            Value::Signed(integer),
+            Value::Decimal(Arc::new(Decimal::from_sql_text(decimal).unwrap())),
+            Value::Float64(double),
+            Value::Null, Value::Null, Value::Null, Value::Null, Value::Null,
+        ];
+        let mut runtime = Runtime::default();
+        let frame = runtime.enter(Arc::clone(&program), values).unwrap();
+        let outputs = expected.into_iter().map(Value::Signed).chain([Value::Bit(bit)]).collect();
+        assert_eq!(
+            runtime.step(frame, 100),
+            Ok(Event::Complete(Ok(Completion {
+                returned: Return::FellThrough,
+                outputs,
+                restore_diagnostics: false,
+                consume_warning: false,
+            }))),
+        );
+    }
+}
+
+#[test]
 fn compiles_and_runs_a_decimal_procedure_from_stored_source() {
     use crate::compiler::{compile_routine, Parameter};
     use sql_decimal::{Decimal, DecimalType};
