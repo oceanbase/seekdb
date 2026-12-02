@@ -14,7 +14,7 @@
 
 use crate::bridge::ffi::{
     WindowDistributionOptions, AggregationSort, AliasForm, ExplainDisplay, ExplainFormat, IndexHintKind, InsertSource,
-    JoinCondition, JoinKind, LockKind, LockWait, MergeDirection, ParallelPolicy, PlanCachePolicy,
+    JoinCondition, JoinKind, MergeDirection, ParallelPolicy, PlanCachePolicy,
     ReadConsistency, SampleMethod, SampleScope, SetOperator,
 };
 pub use crate::bridge::ffi::{NullPlacement, SortDirection};
@@ -22,6 +22,13 @@ use crate::node::{Kind, Node};
 
 #[derive(Clone, Copy)]
 pub struct Query<'a>(&'a Node);
+
+pub enum LockClause<'a> {
+    Wait,
+    NoWait,
+    SkipLocked,
+    Duration(&'a str),
+}
 
 pub struct SortKey<'a> {
     pub expression: &'a Node,
@@ -315,6 +322,7 @@ impl<'a> Query<'a> {
                     | Kind::Limit
                     | Kind::CommaLimit
                     | Kind::WithClause
+                    | Kind::QueryLock
                     | Kind::Union
                     | Kind::UnionAll
                     | Kind::Intersect
@@ -333,6 +341,16 @@ impl<'a> Query<'a> {
 
     pub fn options(self) -> &'a [Node] {
         query_options(self.0)
+    }
+
+    pub fn lock(self) -> Option<LockClause<'a>> {
+        let lock = &child(self.0, Kind::QueryLock)?.children[0];
+        Some(match lock.kind {
+            Kind::SkipLocked => LockClause::SkipLocked,
+            _ if lock.value == u64::MAX && lock.text.is_empty() => LockClause::Wait,
+            _ if lock.start == lock.end => LockClause::NoWait,
+            _ => LockClause::Duration(lock.text.as_str()),
+        })
     }
 
     pub fn has_into(self) -> bool {
@@ -722,25 +740,6 @@ pub(crate) fn limit_has_offset(limit: &Node) -> bool {
 }
 pub(crate) fn limit_offset(limit: &Node) -> &Node {
     &limit.children[usize::from(limit.kind == Kind::Limit)]
-}
-pub(crate) fn lock_kind(lock: &Node) -> LockKind {
-    if lock.kind == Kind::SkipLocked {
-        LockKind::SkipLocked
-    } else {
-        LockKind::Wait
-    }
-}
-pub(crate) fn lock_wait(lock: &Node) -> LockWait {
-    if lock.value == u64::MAX && lock.text.is_empty() {
-        LockWait::Default
-    } else if lock.start == lock.end {
-        LockWait::NoWait
-    } else {
-        LockWait::Duration
-    }
-}
-pub(crate) fn lock_wait_seconds(lock: &Node) -> &str {
-    lock.text.as_str()
 }
 pub(crate) fn cte_name(cte: &Node) -> &Node {
     required(cte, Kind::Ident)

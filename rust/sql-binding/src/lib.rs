@@ -19,6 +19,7 @@ pub mod catalog;
 mod cte;
 mod grouping;
 mod insert;
+mod lock;
 mod namespace;
 mod options;
 mod output;
@@ -48,6 +49,7 @@ pub use aggregate::{Aggregate, AggregateFunction};
 pub use arithmetic::{Arithmetic, ArithmeticOperator};
 pub use grouping::{BindingWarning, BoundGrouping};
 pub use insert::{BoundInsert, BoundInsertSource, InsertAssignments, InsertRow, InsertRows, WriteColumn};
+pub use lock::QueryLock;
 pub use output::{FileField, FileFieldKind, FileOutput, OutputTarget};
 pub use options::{SelectOptionError, SelectOptions, bind_select_options};
 use namespace::Namespace;
@@ -139,6 +141,7 @@ pub struct BoundDelete<'sql> {
 
 pub struct BoundQuery<'sql> {
     pub options: SelectOptions,
+    pub lock: Option<QueryLock>,
     pub output_target: Option<OutputTarget<'sql>>,
     pub projection: Vec<OutputColumn<'sql>>,
     pub relations: Vec<BoundRelation<'sql>>,
@@ -726,6 +729,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
     }
     Ok(Some(BoundQuery {
         options,
+        lock: lock::bind_query_lock(query),
         output_target,
         projection,
         relations: scope.into_iter().map(|table| table.relation).collect(),

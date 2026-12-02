@@ -1197,17 +1197,6 @@ pub(crate) mod ffi {
         AliasedRows,
     }
 
-    enum LockKind {
-        Wait,
-        SkipLocked,
-    }
-
-    enum LockWait {
-        Default,
-        NoWait,
-        Duration,
-    }
-
     enum JoinKind {
         Inner,
         Straight,
@@ -2395,7 +2384,6 @@ pub(crate) mod ffi {
         fn query_has_limit(query: &Node) -> bool;
         fn query_limit(query: &Node) -> &Node;
         fn query_has_lock(query: &Node) -> bool;
-        fn query_lock(query: &Node) -> &Node;
         fn query_hints(query: &Node) -> &[Node];
         fn query_ctes(query: &Node) -> &[Node];
         fn query_recursive(query: &Node) -> bool;
@@ -2418,9 +2406,6 @@ pub(crate) mod ffi {
         fn limit_count(limit: &Node) -> &Node;
         fn limit_has_offset(limit: &Node) -> bool;
         fn limit_offset(limit: &Node) -> &Node;
-        fn lock_kind(lock: &Node) -> LockKind;
-        fn lock_wait(lock: &Node) -> LockWait;
-        fn lock_wait_seconds(lock: &Node) -> &str;
         fn cte_name(cte: &Node) -> &Node;
         fn cte_columns(cte: &Node) -> &[Node];
         fn cte_query(cte: &Node) -> &Node;
@@ -2696,11 +2681,11 @@ use crate::query::{
     insert_assignments, insert_columns, insert_on_duplicate, insert_query, insert_replace, insert_row_alias_table,
     insert_rows, insert_source, insert_target, join_columns, join_condition, join_kind, join_left,
     join_predicate, join_right, limit_count, limit_has_offset, limit_offset,
-    lock_kind, lock_wait, lock_wait_seconds, name_is_wildcard, name_parts,
+    name_is_wildcard, name_parts,
     projection_expression, query_approximate, query_assignments, query_ctes,
     query_filter, query_grouping, query_has_filter, query_has_grouping, query_has_having,
     query_has_limit, query_has_lock, query_having, query_hints, query_ignore,
-    query_into_variables, query_limit, query_lock, query_options, query_order, query_projection,
+    query_into_variables, query_limit, query_options, query_order, query_projection,
     query_recursive, query_set_operands, query_set_operator, query_sources,
     query_vector_parameters, query_windows, relation_database, relation_has_database,
     relation_name, relation_references, row_elements, sample_has_seed, sample_method,

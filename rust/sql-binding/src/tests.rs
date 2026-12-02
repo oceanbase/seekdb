@@ -604,6 +604,27 @@ fn binds_csv_headers_in_order_before_attributes_and_sizes() {
 }
 
 #[test]
+fn binds_query_lock_wait_with_microsecond_boundaries() {
+    for (clause, expected) in [
+        ("FOR UPDATE", QueryLock::DefaultWait),
+        ("LOCK IN SHARE MODE", QueryLock::DefaultWait),
+        ("FOR UPDATE NOWAIT", QueryLock::WaitMicros(0)),
+        ("FOR UPDATE SKIP LOCKED", QueryLock::SkipLocked),
+        ("FOR UPDATE WAIT 0.01", QueryLock::WaitMicros(10_000)),
+        ("FOR UPDATE WAIT 9223372036854.775807", QueryLock::WaitMicros(i64::MAX)),
+        ("FOR UPDATE WAIT 9223372036854.775808", QueryLock::DurationOverflow),
+        ("FOR UPDATE WAIT 0.0000000", QueryLock::InvalidFraction),
+    ] {
+        let sql = format!("SELECT Id FROM db.tab {clause}");
+        let parsed = parse_query(sql.as_bytes());
+        let bound = bind_query(parsed.root(), sql.as_bytes(), QueryContext::default(), &TestCatalog)
+            .unwrap()
+            .unwrap();
+        assert_eq!(bound.lock, Some(expected), "{clause}");
+    }
+}
+
+#[test]
 fn carries_found_rows_options_through_constant_and_compound_sets() {
     let sql = b"SELECT SQL_CALC_FOUND_ROWS DISTINCT 1 UNION ALL SELECT 2 LIMIT 1";
     let parsed = parse_query(sql);

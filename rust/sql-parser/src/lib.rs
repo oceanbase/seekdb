@@ -47,7 +47,7 @@ pub use bridge::ffi::{
     AccountKind, AccountNameForm, AccountIdentity,
     AuthenticationKind, RoleSelection, PrivilegeScope, PrivilegeObject, AccessOptions,
     PrivilegeTarget, ExplainFormat, ExplainDisplay, SetOperator, AliasForm,
-    SortDirection, InsertSource, LockKind, LockWait,
+    SortDirection, InsertSource,
     JoinKind, JoinCondition, SampleMethod, SampleScope, IndexHintKind,
     BinaryNotation, ExpressionLiteral, UnaryOperator, BinaryOperator, MembershipSource,
     ComparisonQuantifier, AggregateQuantifier, VariableScope, TypeName, GeometryType,

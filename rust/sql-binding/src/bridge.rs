@@ -269,6 +269,19 @@ mod ffi {
         scope: ColumnScope,
     }
 
+    enum QueryLockMode {
+        Absent,
+        Wait,
+        SkipLocked,
+        InvalidFraction,
+        DurationOverflow,
+    }
+
+    struct QueryLockBinding {
+        mode: QueryLockMode,
+        wait_us: i64,
+    }
+
     struct StatementBinding {
         diagnostic: Diagnostic,
         filter_diagnostic: Diagnostic,
@@ -287,6 +300,7 @@ mod ffi {
         recursive_set: bool,
         set_operator: SetOperator,
         select_options: SelectOptionsBinding,
+        query_lock: QueryLockBinding,
         filter: Vec<OperationBinding>,
         sources: Vec<SourceBinding>,
         from: Vec<usize>,
@@ -600,6 +614,7 @@ mod ffi {
         ) -> Vec<FileOutputBinding>;
 
         fn bind_query_options(syntax: &[Node], allow_found_rows: bool) -> SelectOptionsResult;
+        fn bind_query_lock(query: &Node) -> QueryLockBinding;
     }
 }
 
@@ -907,6 +922,24 @@ fn encode_select_options(options: crate::SelectOptions) -> ffi::SelectOptionsBin
     }
 }
 
+fn encode_query_lock(lock: Option<crate::QueryLock>) -> ffi::QueryLockBinding {
+    use crate::QueryLock;
+    use ffi::QueryLockMode as Mode;
+    let (mode, wait_us) = match lock {
+        None => (Mode::Absent, 0),
+        Some(QueryLock::DefaultWait) => (Mode::Wait, -1),
+        Some(QueryLock::WaitMicros(micros)) => (Mode::Wait, micros),
+        Some(QueryLock::SkipLocked) => (Mode::SkipLocked, 0),
+        Some(QueryLock::InvalidFraction) => (Mode::InvalidFraction, 0),
+        Some(QueryLock::DurationOverflow) => (Mode::DurationOverflow, 0),
+    };
+    ffi::QueryLockBinding { mode, wait_us }
+}
+
+fn bind_query_lock(query: &sql_parser::Node) -> ffi::QueryLockBinding {
+    encode_query_lock(query.as_query().and_then(crate::lock::bind_query_lock))
+}
+
 fn bind_query_options(syntax: &[sql_parser::Node], allow_found_rows: bool) -> ffi::SelectOptionsResult {
     let (status, options) = match crate::bind_select_options(syntax, allow_found_rows) {
         Ok(options) => (ffi::BindStatus::Bound, options),
@@ -935,6 +968,7 @@ fn empty_binding() -> ffi::StatementBinding {
         recursive_set: false,
         set_operator: sql_parser::SetOperator::None,
         select_options: encode_select_options(crate::SelectOptions::default()),
+        query_lock: encode_query_lock(None),
         filter: Vec::new(),
         sources: Vec::new(),
         from: Vec::new(),
@@ -1097,6 +1131,7 @@ fn encode_with_insert_update(
     let (relations, projection, filter) = match statement {
         BoundStatement::Query(query) => {
             result.select_options = encode_select_options(query.options);
+            result.query_lock = encode_query_lock(query.lock);
             result.output_target.extend(query.output_target.map(encode_output_target));
             if let Some(set) = query.set {
                 result.set_operator = set.operator;

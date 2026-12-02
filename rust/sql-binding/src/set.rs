@@ -215,6 +215,7 @@ pub(crate) fn finish_set<'sql, C: BindingCatalog>(
     };
     Ok(Some(BoundQuery {
         options: SelectOptions::default(),
+        lock: None,
         output_target: None,
         projection,
         relations: Vec::new(),

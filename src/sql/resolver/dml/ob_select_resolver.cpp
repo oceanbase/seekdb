@@ -20,7 +20,6 @@
 #include "sql/syntax.h"
 #include "sql/resolver/dml/sql_binding_adapter.h"
 #include "sql/resolver/dml/ob_del_upd_resolver.h"
-#include "share/ob_time_utility2.h"
 #include "sql/resolver/dml/ob_aggr_expr_push_up_analyzer.h"
 #include "sql/resolver/dml/ob_group_by_checker.h"
 #include "sql/resolver/dml/ob_insert_resolver.h"
@@ -2544,6 +2543,7 @@ int ObSelectResolver::lower_bound_query(const binding::StatementBinding &result,
     has_top_limit_ = false;
   }
   OZ(lower_bound_output_target(result));
+  OZ(apply_query_lock(result.query_lock));
   if (grouped) {
     OZ(select_stmt->formalize_stmt(session_info_));
     OZ(check_group_by());
@@ -2694,7 +2694,9 @@ int ObSelectResolver::resolve_normal_query(const peg::Node &parse_tree)
   OZ( resolve_limit_clause((peg::query_has_limit(parse_tree) ? &peg::query_limit(parse_tree) : nullptr)) );
   OZ( resolve_vector_index_params(peg::query_vector_parameters(parse_tree)));
   OZ( resolve_into_clause(parse_tree) );
-  OZ( resolve_for_update_clause((peg::query_has_lock(parse_tree) ? &peg::query_lock(parse_tree) : nullptr)) );
+  if (OB_SUCC(ret) && peg::query_has_lock(parse_tree)) {
+    OZ(apply_query_lock(binding::bind_query_lock(parse_tree)));
+  }
 
   if (OB_SUCC(ret)) {
     bool has_snapshot_query = false;
@@ -2900,57 +2902,26 @@ int ObSelectResolver::apply_select_options(const binding::SelectOptionsBinding &
   return ret;
 }
 
-int ObSelectResolver::resolve_for_update_clause(const peg::Node *node)
+int ObSelectResolver::apply_query_lock(const binding::QueryLockBinding &lock)
 {
-  int ret = OB_SUCCESS;
-  if (NULL == node) {
-    // do nothing
-  } else {
-    OZ (resolve_for_update_clause_mysql(*node));
-  }
-  return ret;
-}
-
-int ObSelectResolver::resolve_for_update_clause_mysql(const peg::Node &node)
-{
-  int ret = OB_SUCCESS;
-  ObSelectStmt *select_stmt = NULL;
-  int64_t wait_us = -1;
-  bool skip_locked = false;
-  if (OB_ISNULL(select_stmt = get_select_stmt())) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (peg::lock_kind(node) == peg::LockKind::SkipLocked) {
-    skip_locked = true;
-    wait_us = 0;
-  } else if (peg::lock_wait(node) == peg::LockWait::NoWait) {
-    wait_us = 0;
-  } else if (peg::lock_wait(node) == peg::LockWait::Duration) {
-    const auto duration = peg::lock_wait_seconds(node);
-    size_t integer_length = 0;
-    while (integer_length < duration.size() && duration.data()[integer_length] != '.') ++integer_length;
-    int error = 0;
-    const uint64_t seconds = ObCharset::strntoull(duration.data(), integer_length, 10, &error);
-    bool overflow = error != 0 || seconds > INT64_MAX / 1000000ULL;
-    if (!overflow) {
-      int64_t fraction = 0;
-      if (integer_length < duration.size()) {
-        const ObString time_str(syntax_text(duration));
-        int64_t position = integer_length + 1;
-        OZ(ObTimeUtility2::extract_usec(time_str, position, fraction, ObTimeUtility2::DIGTS_SENSITIVE));
-      }
-      if (OB_SUCC(ret)) {
-        overflow = seconds > static_cast<uint64_t>((INT64_MAX - fraction) / 1000000);
-        if (!overflow) wait_us = static_cast<int64_t>(seconds * 1000000ULL) + fraction;
-      }
+  using Mode = binding::QueryLockMode;
+  switch (lock.mode) {
+    case Mode::Absent:
+      return OB_SUCCESS;
+    case Mode::Wait:
+    case Mode::SkipLocked: {
+      auto *statement = get_select_stmt();
+      return statement == nullptr ? OB_ERR_UNEXPECTED
+          : set_for_update_mysql(*statement, lock.wait_us, lock.mode == Mode::SkipLocked);
     }
-    if (overflow) {
-      ret = OB_INVALID_ARGUMENT;
+    case Mode::InvalidFraction:
+      LOG_USER_ERROR(OB_INVALID_ARGUMENT, "extract usec from string");
+      return OB_INVALID_ARGUMENT;
+    case Mode::DurationOverflow:
       _LOG_USER_MSG(USER_ERROR, OB_INVALID_ARGUMENT, "WAIT duration exceeds the supported range");
-    }
+      return OB_INVALID_ARGUMENT;
   }
-  if (OB_SUCC(ret) && OB_FAIL(set_for_update_mysql(*select_stmt, wait_us, skip_locked))) {
-  }
-  return ret;
+  return OB_ERR_UNEXPECTED;
 }
 
 int ObSelectResolver::set_for_update_mysql(ObSelectStmt &stmt, const int64_t wait_us, bool skip_locked)
@@ -2968,73 +2939,6 @@ int ObSelectResolver::set_for_update_mysql(ObSelectStmt &stmt, const int64_t wai
       table_item->for_update_ = true;
       table_item->for_update_wait_us_ = wait_us;
       table_item->skip_locked_ = skip_locked;
-    }
-  }
-  return ret;
-}
-
-/**
- * @brief ObSelectResolver::set_for_update_recursive
- * @param stmt: the targe stmt
- * @param wait_us: for update wait ts
- * @param skip_locked: skip locked
- * @param col: the column of table which should be locked,
- *             if col = NULL, all tables in the stmt should be locked
- * @return
- */
-int ObSelectResolver::set_for_update_recursive(ObSelectStmt &stmt,
-                                               const int64_t wait_us,
-                                               bool skip_locked,
-                                               ObColumnRefRawExpr *col)
-{
-  int ret = OB_SUCCESS;
-  if (stmt.is_set_stmt()) {
-    ret = OB_ERR_FOR_UPDATE_SELECT_VIEW_CANNOT;
-  }
-  for (int64_t i = 0; OB_SUCC(ret) && i < stmt.get_table_size(); ++i) {
-    TableItem *table = NULL;
-    if (OB_ISNULL(table = stmt.get_table_item(i))) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (col != NULL && col->get_table_id() != table->table_id_) {
-      // does not lock this table, skip here
-    } else {
-      table->for_update_ = true;
-      table->for_update_wait_us_ = wait_us;
-      table->skip_locked_ = skip_locked;
-      if (table->is_basic_table()) {
-        ObSEArray<ObColumnRefRawExpr *, 4> rowkeys;
-        if (OB_FAIL(add_all_rowkey_columns_to_stmt(*table, rowkeys, &stmt))) {
-        }
-        for (int64_t j = 0; OB_SUCC(ret) && j < rowkeys.count(); ++j) {
-          if (OB_ISNULL(rowkeys.at(j))) {
-            ret = OB_ERR_UNEXPECTED;
-          } else {
-            rowkeys.at(j)->set_explicited_reference();
-          }
-        }
-      } else if (table->is_generated_table() || table->is_temp_table()) {
-        ObSelectStmt *view = NULL;
-        ObColumnRefRawExpr *view_col = NULL;
-        if (OB_ISNULL(view = table->ref_query_)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (0 == view->get_table_size()) {
-          // table is DUAL, does not need FOR UPDATE
-          table->for_update_ = false;
-        } else if (NULL != col) {
-          int64_t sel_id = col->get_column_id() - OB_APP_MIN_COLUMN_ID;
-          ObRawExpr *sel_expr = NULL;
-          if (OB_UNLIKELY(sel_id < 0 || sel_id >= view->get_select_item_size()) ||
-              OB_ISNULL(sel_expr = view->get_select_item(sel_id).expr_)) {
-            ret = OB_ERR_UNEXPECTED;
-          } else if (OB_UNLIKELY(!sel_expr->is_column_ref_expr())) {
-            ret = OB_ERR_FOR_UPDATE_EXPR_NOT_ALLOWED;
-          } else {
-            view_col = static_cast<ObColumnRefRawExpr*>(sel_expr);
-          }
-        }
-        if (OB_SUCC(ret) && OB_FAIL(set_for_update_recursive(*view, wait_us, skip_locked, view_col))) {
-        }
-      }
     }
   }
   return ret;

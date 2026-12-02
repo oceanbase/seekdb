@@ -1,0 +1,52 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use sql_parser::query::{LockClause, Query};
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum QueryLock {
+    DefaultWait,
+    WaitMicros(i64),
+    SkipLocked,
+    InvalidFraction,
+    DurationOverflow,
+}
+
+pub(crate) fn bind_query_lock(query: Query<'_>) -> Option<QueryLock> {
+    Some(match query.lock()? {
+        LockClause::Wait => QueryLock::DefaultWait,
+        LockClause::NoWait => QueryLock::WaitMicros(0),
+        LockClause::SkipLocked => QueryLock::SkipLocked,
+        LockClause::Duration(seconds) => bind_lock_duration(seconds),
+    })
+}
+
+fn bind_lock_duration(duration: &str) -> QueryLock {
+    let (seconds, fraction) = duration.split_once('.').unwrap_or((duration, ""));
+    let Some(micros) = seconds
+        .parse::<i64>()
+        .ok()
+        .and_then(|value| value.checked_mul(1_000_000))
+    else {
+        return QueryLock::DurationOverflow;
+    };
+    if fraction.len() > 6 {
+        return QueryLock::InvalidFraction;
+    }
+    let fraction_digits = fraction.parse::<i64>().unwrap_or_default();
+    let fraction_micros = fraction_digits * 10_i64.pow((6 - fraction.len()) as u32);
+    micros
+        .checked_add(fraction_micros)
+        .map_or(QueryLock::DurationOverflow, QueryLock::WaitMicros)
+}

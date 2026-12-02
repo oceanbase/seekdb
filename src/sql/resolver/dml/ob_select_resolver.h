@@ -41,6 +41,7 @@ struct InsertSelectUpdate;
 struct FileOutputBinding;
 struct CsvSettingBinding;
 struct SelectOptionsBinding;
+struct QueryLockBinding;
 }
 
 // Provide an interface class for parsing various subqueries, including where subqueries, union subqueries, view subqueries, generated table subqueries
@@ -170,13 +171,8 @@ protected:
                             common::ObIArray<ObRawExpr*> &rollup_exprs,
                             common::ObIArray<OrderItem> &order_items,
                             bool &has_explicit_dir);
-  int resolve_for_update_clause(const peg::Node *node);
+  int apply_query_lock(const binding::QueryLockBinding &lock);
   int set_for_update_mysql(ObSelectStmt &stmt, const int64_t wait_us, bool skip_locked);
-  int set_for_update_recursive(ObSelectStmt &stmt,
-                               const int64_t wait_us,
-                               bool skip_locked,
-                               ObColumnRefRawExpr *col = NULL);
-  int resolve_for_update_clause_mysql(const peg::Node &node);
   int resolve_all_fake_cte_table_columns(const TableItem &table_item, common::ObIArray<ColumnItem> *column_items);
 
   int check_unsupported_operation_in_recursive_branch();
