@@ -18,9 +18,9 @@
 #define OB_STORAGE_BLOCKSSTABLE_OB_MICRO_BLOCK_READER_H_
 
 #include "ob_imicro_block_reader.h"
-#include "ob_micro_block_hash_index.h"
 #include "ob_row_reader.h"
 #include "query/engine/basic/ob_pushdown_filter.h"
+#include <memory>
 
 namespace oceanbase
 {
@@ -32,6 +32,10 @@ class ObTruncateFilterEvaluator;
 }
 namespace blocksstable
 {
+namespace micro_block
+{
+struct Reader;
+}
 
 class ObIMicroBlockFlatReader
 {
@@ -48,14 +52,29 @@ protected:
                          int64_t &row_idx,
                          bool &equal);
   OB_INLINE int init(const ObMicroBlockData &block_data);
+  int read_row(
+      const storage::ObITableReadInfo *read_info,
+      const int64_t index,
+      ObDatumRow &row);
 protected:
-  const ObMicroBlockHeader *header_;
-  const char *data_begin_;
-  const char *data_end_;
-  const int32_t *index_data_;
+  struct RustFlatBatch;
+  int try_project_rust(
+      const int32_t *row_ids,
+      const int64_t row_cap,
+      RustFlatBatch &batch);
+  int read_rust_cell(
+      const RustFlatBatch &batch,
+      const int64_t row_idx,
+      const int64_t col_idx,
+      ObStorageDatum &datum);
+  int read_rust_row(
+      const RustFlatBatch &batch,
+      const int64_t row_idx,
+      ObDatumRow &row_buf);
+  ObMicroBlockHeader metadata_;
+  ObMicroBlockData block_data_;
   // TODO: remove allocator
   ObBlockReaderAllocator allocator_;
-  ObRowReader flat_row_reader_;
 };
 
 class ObMicroBlockReader : public ObIMicroBlockFlatReader, public ObIMicroBlockReader
@@ -80,9 +99,9 @@ public:
       const ObMicroBlockData &block_data,
 	  const ObStorageDatumUtils *datum_utils) override;
   virtual int get_row(const int64_t index, ObDatumRow &row) override;
-  virtual int get_row_header(
+  virtual int get_row_metadata(
       const int64_t row_idx,
-      const ObRowHeader *&row_header) override;
+      MicroBlockRowMeta &row_meta) override;
   int get_logical_row_cnt(
       const int64_t last,
       int64_t &row_idx,
@@ -91,15 +110,10 @@ public:
   int get_multi_version_info(
       const int64_t row_idx,
       const int64_t schema_rowkey_cnt,
-      const ObRowHeader *&row_header,
+      MicroBlockRowMeta &row_meta,
       int64_t &trans_version,
       int64_t &sql_sequence);
   // Filter interface for filter pushdown
-  int filter_pushdown_filter(
-      const sql::ObPushdownFilterExecutor *parent,
-      sql::ObPushdownFilterExecutor &filter,
-      const sql::PushdownFilterInfo &pd_filter_info,
-      common::ObBitmap &result_bitmap);
   int filter_truncate_evaluator(
       storage::ObTruncateFilterEvaluator &evaluator,
       const int64_t start,
@@ -116,8 +130,9 @@ public:
       ObDatumRow &row_buf,
       common::ObIArray<ObSqlDatumInfo> &datum_infos,
       const int64_t datum_offset,
-      sql::ObExprPtrIArray &exprs,
-      sql::ObEvalCtx &eval_ctx);
+      const sql::ObExprPtrIArray &exprs,
+      sql::ObEvalCtx &eval_ctx,
+      const bool use_scratch_datums);
   virtual int get_row_count(
       int32_t col,
       const int32_t *row_ids,
@@ -127,8 +142,8 @@ public:
       int64_t &count) override final;
   virtual int64_t get_column_count() const override
   {
-    OB_ASSERT(nullptr != header_);
-    return header_->column_count_;
+    OB_ASSERT(block_data_.is_valid());
+    return metadata_.column_count_;
   }
   virtual int get_aggregate_result(
       const ObTableIterParam &iter_param,
@@ -167,8 +182,8 @@ public:
       const ObDatumRowkey &rowkey,
       const int64_t begin_idx,
       int64_t &row_idx) override;
-  OB_INLINE bool single_version_rows() { return nullptr != header_ && header_->single_version_rows_; }
-  OB_INLINE bool committed_single_version_rows() { return single_version_rows() && !header_->contain_uncommitted_rows(); }
+  OB_INLINE bool single_version_rows() { return block_data_.is_valid() && metadata_.single_version_rows_; }
+  OB_INLINE bool committed_single_version_rows() { return single_version_rows() && !metadata_.contain_uncommitted_rows(); }
 
   virtual int find_bound(
       const ObDatumRowkey &key,
@@ -180,7 +195,7 @@ public:
   virtual void reserve_reader_memory(bool reserve) override
   { allocator_.set_reserve_memory(reserve); }
   virtual bool has_lob_out_row() const override final
-  { return nullptr != header_ && header_->has_lob_out_row(); }
+  { return block_data_.is_valid() && metadata_.has_lob_out_row(); }
 
 protected:
   virtual int find_bound(
@@ -190,6 +205,14 @@ protected:
       bool &equal,
       int64_t &end_key_begin_idx,
       int64_t &end_key_end_idx) override;
+private:
+  void reset_block();
+  struct FlatScanDeleter
+  {
+    void operator()(micro_block::Reader *scan) const;
+  };
+  std::unique_ptr<micro_block::Reader, FlatScanDeleter> flat_scan_;
+  bool flat_scan_ready_ = false;
 };
 
 class ObMicroBlockGetReader : public ObIMicroBlockFlatReader, public ObIMicroBlockGetReader
@@ -197,8 +220,7 @@ class ObMicroBlockGetReader : public ObIMicroBlockFlatReader, public ObIMicroBlo
 public:
   ObMicroBlockGetReader()
       : ObIMicroBlockFlatReader(),
-        ObIMicroBlockGetReader(),
-        hash_index_()
+        ObIMicroBlockGetReader()
   {}
   virtual ~ObMicroBlockGetReader() {}
   virtual int get_row(
@@ -228,12 +250,6 @@ protected:
                  const ObITableReadInfo &read_info,
                  const ObDatumRowkey &rowkey);
 private:
-  int locate_rowkey_fast_path(const ObDatumRowkey &rowkey,
-                              int64_t &row_idx,
-                              bool &need_binary_search,
-                              bool &found);
-private:
-  ObMicroBlockHashIndex hash_index_;
 };
 
 } //end namespace blocksstable

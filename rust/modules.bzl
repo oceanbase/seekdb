@@ -22,6 +22,10 @@ MODULES = {
         "headers": ["include/posting_source.h"],
         "deps": [":fulltext_headers"],
     },
+    "micro-block": {
+        "bridge": "src/bridge.rs",
+        "headers": ["include/rowkey_callbacks.h"],
+    },
     "standby-rpc": {
         "bridge": "src/bridge.rs",
         "headers": ["include/service.h"],

@@ -15,6 +15,8 @@
  */
 
 #include "ob_micro_block_writer.h"
+#include <new>
+#include "rust/micro_block.h"
 #include "storage/blocksstable/ob_data_store_desc.h"
 
 namespace oceanbase
@@ -23,16 +25,45 @@ using namespace common;
 using namespace storage;
 namespace blocksstable
 {
+struct ObMicroBlockWriter::RustBlockBuffer
+{
+  RustBlockBuffer()
+    : writer(micro_block::new_writer())
+  {}
+  rust::Box<micro_block::Writer> writer;
+};
+
+static int rust_code_to_ret(const micro_block::Code code)
+{
+  switch (code) {
+    case micro_block::Code::Ok:
+      return OB_SUCCESS;
+    case micro_block::Code::InvalidArgument:
+      return OB_INVALID_ARGUMENT;
+    case micro_block::Code::InvalidData:
+      return OB_INVALID_DATA;
+    case micro_block::Code::ChecksumMismatch:
+      return OB_CHECKSUM_ERROR;
+    case micro_block::Code::Unsupported:
+      return OB_NOT_SUPPORTED;
+    case micro_block::Code::OutputTooSmall:
+      return OB_BUF_NOT_ENOUGH;
+    case micro_block::Code::SizeOverflow:
+      return OB_SIZE_OVERFLOW;
+    default:
+      return OB_ERR_UNEXPECTED;
+  }
+}
+
 ObMicroBlockWriter::ObMicroBlockWriter()
   :micro_block_size_limit_(0),
    column_count_(0),
    rowkey_column_count_(0),
    col_desc_array_(nullptr),
    row_count_(0),
-   data_buffer_(),
-   index_buffer_(DEFAULT_INDEX_BUFFER_SIZE),
-   hash_index_builder_(),
-   reuse_hash_index_builder_(false),
+   rust_block_(),
+   column_checksums_(),
+   hash_index_store_desc_(nullptr),
    is_major_(false),
    is_inited_(false)
 {
@@ -101,7 +132,7 @@ int ObMicroBlockWriter::init(const ObDataStoreDesc *data_store_desc)
       }
     }
     if (OB_SUCC(ret)) {
-      if (OB_FAIL(init_hash_index_builder(data_store_desc))) {
+      if (OB_FAIL(init_hash_index_policy(*data_store_desc))) {
       } else {
         is_inited_ = true;
       }
@@ -116,31 +147,32 @@ int ObMicroBlockWriter::inner_init()
   if (OB_UNLIKELY(!is_inited_)) {
     ret = OB_NOT_INIT;
     STORAGE_LOG(WARN, "not init", K(ret));
-  } else if (data_buffer_.length() > 0) {
-    // has been inner_inited, do nothing
-  } else  {
-    if (!data_buffer_.is_inited()) {
-      if (OB_FAIL(data_buffer_.init(DEFAULT_DATA_BUFFER_SIZE))) {
-         } else if (OB_FAIL(index_buffer_.init(DEFAULT_DATA_BUFFER_SIZE, DEFAULT_INDEX_BUFFER_SIZE))) {
+  } else if (0 == row_count_) {
+    column_checksums_.reuse();
+    if (!rust_block_) {
+      rust_block_.reset(new (std::nothrow) RustBlockBuffer());
+      if (!rust_block_) {
+        ret = OB_ALLOCATE_MEMORY_FAILED;
       }
     }
-
-    if (FAILEDx(reserve_header(column_count_, rowkey_column_count_, is_major_))) {
-    } else if (OB_FAIL(index_buffer_.write(static_cast<int32_t>(0)))) {
-    } else if (OB_UNLIKELY(data_buffer_.length() != get_data_base_offset()
-          || index_buffer_.length() != get_index_base_offset())) {
-      ret = OB_ERR_UNEXPECTED;
-      STORAGE_LOG(WARN, "check length failed", K(ret));
+    if (OB_SUCC(ret)) {
+      micro_block::WriterOptions options{};
+      options.row_store_type = common::FLAT_ROW_STORE;
+      options.column_count = static_cast<uint32_t>(column_count_);
+      options.rowkey_column_count = static_cast<uint32_t>(rowkey_column_count_);
+      options.micro_block_size = static_cast<uint64_t>(micro_block_size_limit_);
+      options.block_size_upper_bound = static_cast<uint64_t>(block_size_upper_bound_);
+      options.need_column_checksums = is_major_;
+      options.build_hash_index = nullptr != hash_index_store_desc_;
+      if (OB_FAIL(rust_code_to_ret(micro_block::init_writer(*rust_block_->writer, {}, options)))) {
+      } else if (is_major_ && OB_FAIL(column_checksums_.reserve(column_count_))) {
+      } else if (is_major_) {
+        for (int64_t i = 0; OB_SUCC(ret) && i < column_count_; ++i) {
+          if (OB_FAIL(column_checksums_.push_back(0))) {
+          }
+        }
+      }
     }
-  }
-  return ret;
-}
-
-int ObMicroBlockWriter::try_to_append_row()
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(get_future_block_size() > block_size_upper_bound_)) {
-    ret = OB_BUF_NOT_ENOUGH;
   }
   return ret;
 }
@@ -182,7 +214,7 @@ int ObMicroBlockWriter::process_out_row_columns(const ObDatumRow &row)
 int ObMicroBlockWriter::append_row(const ObDatumRow &row)
 {
   int ret = OB_SUCCESS;
-  int64_t pos = 0;
+  common::ObSEArray<micro_block::InputCell, 64> cells;
   if(!is_inited_) {
     ret = OB_NOT_INIT;
     STORAGE_LOG(WARN, "should init writer before append row", K(ret));
@@ -191,31 +223,76 @@ int ObMicroBlockWriter::append_row(const ObDatumRow &row)
     STORAGE_LOG(WARN, "row was invalid", K(row), K(ret));
   } else if (OB_FAIL(inner_init())) {
   } else if (OB_FAIL(process_out_row_columns(row))) {
+  } else if (OB_UNLIKELY(row.get_column_count() != column_count_)) {
+    ret = OB_INVALID_ARGUMENT;
+    STORAGE_LOG(WARN, "append row column count is not consistent with init column count",
+        K(column_count_), K(row.get_column_count()), K(ret));
+  } else if (OB_FAIL(cells.reserve(column_count_))) {
   } else {
-    if (OB_UNLIKELY(row.get_column_count() != get_header(data_buffer_)->column_count_)) {
-      ret = OB_INVALID_ARGUMENT;
-      STORAGE_LOG(WARN, "append row column count is not consistent with init column count",
-          K(get_header(data_buffer_)->column_count_), K(row.get_column_count()), K(ret));
-    } else if (OB_FAIL(data_buffer_.write_row(row, rowkey_column_count_, pos))) {
-      if (OB_BUF_NOT_ENOUGH != ret) {
-        STORAGE_LOG(WARN, "row writer fail to write row.", K(ret), K(rowkey_column_count_),
-            K(row), K(OB_P(data_buffer_.remain())), K(pos));
-      }
-    } else if (is_exceed_limit()) {
-      STORAGE_LOG(DEBUG, "micro block exceed limit", K(pos),
-          K(get_header(data_buffer_)->row_count_), K(get_block_size()), K(micro_block_size_limit_));
-      data_buffer_.pop_back(pos);
-      ret = OB_BUF_NOT_ENOUGH;
-    } else if (OB_FAIL(try_to_append_row())) {
-      if (OB_UNLIKELY(OB_BUF_NOT_ENOUGH != ret)) {
+    for (int64_t i = 0; OB_SUCC(ret) && i < row.get_column_count(); ++i) {
+      const ObStorageDatum &datum = row.storage_datums_[i];
+      micro_block::InputCell cell;
+      cell.kind = datum.is_null() ? micro_block::InputKind::Null
+          : (datum.is_nop() ? micro_block::InputKind::Nop
+          : (datum.is_outrow() ? micro_block::InputKind::Outrow : micro_block::InputKind::Bytes));
+      if (OB_UNLIKELY(datum.len_ < 0)) {
+        ret = OB_INVALID_DATA;
       } else {
-        data_buffer_.pop_back(pos);
+        cell.length = micro_block::InputKind::Bytes == cell.kind
+                || micro_block::InputKind::Outrow == cell.kind ? datum.len_ : 0;
+        cell.pointer = 0 == cell.length ? 0 : reinterpret_cast<std::size_t>(datum.ptr_);
+        if (OB_UNLIKELY(cell.length > 0 && 0 == cell.pointer)) {
+          ret = OB_INVALID_DATA;
+        } else if (OB_FAIL(cells.push_back(cell))) {
+        }
       }
-    } else if (OB_FAIL(finish_row())) {
-    } else if (OB_FAIL(append_row_to_hash_index(row))) {
-    } else if (get_header(data_buffer_)->has_column_checksum_ && OB_FAIL(checksum_helper_.cal_column_checksum(
-        row, get_header(data_buffer_)->column_checksums_))) {
-      STORAGE_LOG(WARN, "fail to cal column chksum", K(ret), K(row), KPC(get_header(data_buffer_)));
+    }
+    if (OB_FAIL(ret)) {
+      return ret;
+    }
+    micro_block::FlatRowMeta row_meta;
+    row_meta.row_flag = row.row_flag_.get_serialize_flag();
+    row_meta.multi_version_flag = row.mvcc_row_flag_.flag_;
+    row_meta.trans_id = row.trans_id_.get_id();
+    const rust::Slice<const micro_block::InputCell> input(cells.begin(), cells.count());
+    struct HashContext {
+      const ObDatumRow &row;
+      const ObDataStoreDesc *desc;
+    };
+    const HashContext hash_context{row, hash_index_store_desc_};
+    const micro_block::RowkeyHasher hasher(&hash_context, [](const void *opaque, uint64_t &hash) noexcept {
+      const auto &context = *static_cast<const HashContext *>(opaque);
+      int ret = OB_SUCCESS;
+      ObDatumRowkey rowkey;
+      if (OB_ISNULL(context.desc)
+          || context.row.get_column_count() < context.desc->get_schema_rowkey_col_cnt()) {
+        ret = OB_INVALID_ARGUMENT;
+      } else if (OB_FAIL(rowkey.assign(context.row.storage_datums_, context.desc->get_schema_rowkey_col_cnt()))) {
+      } else {
+        ret = rowkey.murmurhash(0, context.desc->get_datum_utils(), hash);
+      }
+      return ret;
+    });
+    micro_block::AppendOptions options{};
+    options.block_size_upper_bound = static_cast<uint64_t>(block_size_upper_bound_);
+    options.rowkey_column_count = static_cast<uint32_t>(rowkey_column_count_);
+    options.row_meta = row_meta;
+    options.skip_hash_index = row.is_ghost_row();
+    options.ends_rowkey = row.mvcc_row_flag_.is_last_multi_version_row();
+    const auto result = micro_block::append_row(*rust_block_->writer, input, options, &hasher);
+    if (OB_SUCCESS != result.hash_error) {
+      ret = result.hash_error;
+      STORAGE_LOG(WARN, "failed to hash flat rowkey", KR(ret), K(row));
+    } else if (OB_FAIL(rust_code_to_ret(result.code))) {
+    } else if (OB_UNLIKELY(result.accepted_rows != static_cast<std::size_t>(row_count_)
+                           + (result.is_full ? 0 : 1))) {
+      ret = OB_INVALID_DATA;
+    } else if (result.is_full) {
+      ret = OB_BUF_NOT_ENOUGH;
+    } else if (FALSE_IT(++row_count_)) {
+    } else if (is_major_ && OB_FAIL(checksum_helper_.cal_column_checksum(
+        row, &column_checksums_[0]))) {
+      STORAGE_LOG(WARN, "fail to cal column chksum", K(ret), K(row));
     } else {
       cal_row_stat(row);
       if (need_cal_row_checksum()
@@ -227,65 +304,39 @@ int ObMicroBlockWriter::append_row(const ObDatumRow &row)
   return ret;
 }
 
-int ObMicroBlockWriter::build_block(char *&buf, int64_t &size)
+int ObMicroBlockWriter::build_block(ObMicroBlockDesc &micro_block_desc)
 {
   int ret = OB_SUCCESS;
   if(!is_inited_){
     ret = OB_NOT_INIT;
     STORAGE_LOG(WARN, "should init writer before append row", K(ret));
-  } else if (OB_UNLIKELY(data_buffer_.length() <= 0)) {
+  } else if (OB_UNLIKELY(!rust_block_ || 0 == row_count_)) {
     ret = OB_ERR_UNEXPECTED;
     STORAGE_LOG(WARN, "unexpected empty block", K(ret));
-  } else if (OB_FAIL(build_hash_index_block())) {
   } else {
-    ObMicroBlockHeader *header = get_header(data_buffer_);
-    if (last_rows_count_ == header->row_count_) {
-      header->single_version_rows_ = 1;
-    }
-    header->row_index_offset_ = static_cast<int32_t>(data_buffer_.length());
-    header->contain_uncommitted_rows_ = contain_uncommitted_row_;
-    header->max_merged_trans_version_ = max_merged_trans_version_;
-    if (OB_LIKELY(!header->has_column_checksum_)) {
-      header->has_min_merged_trans_version_ = 1;
-      header->min_merged_trans_version_ = min_merged_trans_version_;
-    }
-    header->has_string_out_row_ = has_string_out_row_;
-    header->all_lob_in_row_ = !has_lob_out_row_;
-    header->is_last_row_last_flag_ = is_last_row_last_flag_;
-
-    if (data_buffer_.remain() < get_index_size()) {
-      ret = OB_SIZE_OVERFLOW;
-      STORAGE_LOG(WARN, "row data buffer is overflow.",
-          K(data_buffer_.remain()), K(get_index_size()), K(ret));
-    } else if (OB_FAIL(data_buffer_.write(
-            index_buffer_.data(), get_index_size()))) {
+    static const uint64_t empty_checksum = 0;
+    micro_block::FinishOptions options{};
+    options.single_version_rows = last_rows_count_ == row_count_;
+    options.contain_uncommitted_rows = contain_uncommitted_row_;
+    options.is_last_row_last_flag = is_last_row_last_flag_;
+    options.has_string_out_row = has_string_out_row_;
+    options.all_lob_in_row = !has_lob_out_row_;
+    options.has_min_merged_trans_version = !is_major_;
+    options.min_merged_trans_version = min_merged_trans_version_;
+    options.max_merged_trans_version = max_merged_trans_version_;
+    const uint64_t *checksums = is_major_
+        ? reinterpret_cast<const uint64_t *>(&column_checksums_[0]) : &empty_checksum;
+    micro_block::BuildResult result = micro_block::finish_writer(
+        *rust_block_->writer, options,
+        rust::Slice<const uint64_t>(checksums, column_checksums_.count()));
+    if (OB_FAIL(rust_code_to_ret(result.code))) {
+    } else if (OB_UNLIKELY(result.metadata.row_count != static_cast<std::size_t>(row_count_)
+                           || result.payload.empty()
+                           || result.payload.size() > static_cast<std::size_t>(INT64_MAX))) {
+      ret = OB_INVALID_DATA;
     } else {
-      calc_column_checksums_ptr(data_buffer_);
-      buf = data_buffer_.data();
-      size = data_buffer_.length();
-    }
-  }
-  return ret;
-}
-
-int ObMicroBlockWriter::append_hash_index(ObMicroBlockHashIndexBuilder& hash_index_builder)
-{
-  int ret = OB_SUCCESS;
-  get_header(data_buffer_)->contains_hash_index_ = 0;
-  if (hash_index_builder.is_valid()) {
-    if (is_contain_uncommitted_row()) {
-      ret = OB_NOT_SUPPORTED;
-    } else if (data_buffer_.remain() < get_index_size() + hash_index_builder.estimate_size()) {
-      ret = OB_NOT_SUPPORTED;
-      STORAGE_LOG(WARN, "row data buffer is overflow", KR(ret), K(data_buffer_.remain()),
-                  K(get_index_size()));
-    } else if (OB_FAIL(hash_index_builder.build_block(index_buffer_))) {
-      if (ret != OB_NOT_SUPPORTED) {
-        STORAGE_LOG(WARN, "data buffer fail to write hash index.", K(ret));
-      }
-    } else {
-      get_header(data_buffer_)->contains_hash_index_ = 1;
-      get_header(data_buffer_)->hash_index_offset_from_end_ = hash_index_builder.estimate_size();
+      micro_block_desc.set_pending_record(*result.pending,
+          reinterpret_cast<const char *>(result.payload.data()), result.metadata);
     }
   }
   return ret;
@@ -299,9 +350,9 @@ void ObMicroBlockWriter::reset()
   rowkey_column_count_ = 0;
   row_count_ = 0;
   is_major_ = false;
-  data_buffer_.reset();
-  index_buffer_.reset();
-  hash_index_builder_.reset();
+  rust_block_.reset();
+  column_checksums_.reset();
+  hash_index_store_desc_ = nullptr;
   col_desc_array_ = nullptr;
   is_inited_ = false;
 }
@@ -309,115 +360,59 @@ void ObMicroBlockWriter::reset()
 void ObMicroBlockWriter::reuse()
 {
   ObIMicroBlockWriter::reuse();
-  data_buffer_.reuse();
-  index_buffer_.reuse();
-  if (hash_index_builder_.is_valid() || reuse_hash_index_builder_) {
-    reuse_hash_index_builder_ = false;
-    hash_index_builder_.reuse();
-  }
+  column_checksums_.reuse();
   row_count_ = 0;
 }
 
-int ObMicroBlockWriter::finish_row()
+int64_t ObMicroBlockWriter::get_block_size() const
+{
+  int64_t size = 0;
+  if (0 == row_count_) {
+    const uint64_t empty_size = micro_block::writer_stats(nullptr, 0, column_count_, is_major_).block_size;
+    if (empty_size <= static_cast<uint64_t>(INT64_MAX)) {
+      size = empty_size;
+    }
+  } else if (rust_block_) {
+    const micro_block::WriterStatsResult stats = micro_block::writer_stats(&*rust_block_->writer, 0, 0, false);
+    if (micro_block::Code::Ok == stats.code && stats.block_size <= static_cast<uint64_t>(INT64_MAX)) {
+      size = stats.block_size;
+    }
+  }
+  return size;
+}
+
+int64_t ObMicroBlockWriter::get_original_size() const
+{
+  int64_t size = 0;
+  if (row_count_ > 0 && rust_block_) {
+    const micro_block::WriterStatsResult stats = micro_block::writer_stats(&*rust_block_->writer, 0, 0, false);
+    if (micro_block::Code::Ok == stats.code && stats.original_size <= static_cast<uint64_t>(INT64_MAX)) {
+      size = stats.original_size;
+    }
+  }
+  return size;
+}
+
+int ObMicroBlockWriter::init_hash_index_policy(const ObDataStoreDesc &data_store_desc)
 {
   int ret = OB_SUCCESS;
-  if (!is_inited_) {
-    ret = OB_NOT_INIT;
-    STORAGE_LOG(WARN, "should init writer before finish row", K(ret));
-  } else {
-    ObMicroBlockHeader *header = get_header(data_buffer_);
-    int32_t row_offset = static_cast<int32_t>(data_buffer_.length() - header->header_size_);
-    if (OB_FAIL(index_buffer_.write(row_offset))) {
+  if (data_store_desc.get_tablet_id().is_user_tablet()
+      && !data_store_desc.is_major_or_meta_merge_type()
+      && !data_store_desc.is_for_index_or_meta()) {
+    const auto &rowkey_cols = data_store_desc.get_rowkey_col_descs();
+    const int64_t rowkey_count = data_store_desc.get_schema_rowkey_col_cnt();
+    if (OB_UNLIKELY(rowkey_count > rowkey_cols.count())) {
+      ret = OB_ERR_UNEXPECTED;
+      STORAGE_LOG(WARN, "unexpected schema rowkey column count", K(ret), K(rowkey_count), K(rowkey_cols));
     } else {
-      header->row_count_++;
-      row_count_++;
-    }
-  }
-  return ret;
-}
-
-int ObMicroBlockWriter::reserve_header(
-    const int64_t column_count,
-    const int64_t rowkey_column_count,
-    const bool need_calc_column_chksum)
-{
-  int ret = OB_SUCCESS;
-
-  if (column_count < 0) { // column_count of sparse row is 0
-    ret = OB_INVALID_ARGUMENT;
-    STORAGE_LOG(WARN, "column_count was invalid", K(column_count), K(ret));
-  } else {
-    const int32_t header_size = ObMicroBlockHeader::get_serialize_size(column_count, need_calc_column_chksum);
-    if (OB_FAIL(data_buffer_.write_nop(header_size, true))) {
-    } else {
-      ObMicroBlockHeader *header = get_header(data_buffer_);
-      header->magic_ = MICRO_BLOCK_HEADER_MAGIC;
-      header->version_ = MICRO_BLOCK_HEADER_VERSION;
-      header->header_size_ = header_size;
-      header->column_count_ = static_cast<int32_t>(column_count);
-      header->rowkey_column_count_ = static_cast<int32_t>(rowkey_column_count);
-      header->row_store_type_ = FLAT_ROW_STORE;
-      header->has_column_checksum_ = need_calc_column_chksum;
-      if (need_calc_column_chksum) {
-        header->column_checksums_ = reinterpret_cast<int64_t *>(
-            data_buffer_.data() + ObMicroBlockHeader::COLUMN_CHECKSUM_PTR_OFFSET);
+      constexpr int64_t MIN_INTEGER_COLUMNS_FOR_HASH_INDEX = 3;
+      bool should_index = rowkey_count >= MIN_INTEGER_COLUMNS_FOR_HASH_INDEX;
+      for (int64_t i = 0; !should_index && i < rowkey_count; ++i) {
+        should_index = !rowkey_cols.at(i).col_type_.is_integer_type();
       }
-    }
-  }
-
-  return ret;
-}
-
-bool ObMicroBlockWriter::is_exceed_limit()
-{
-  ObMicroBlockHeader *header = get_header(data_buffer_);
-  return header->row_count_ > 0 && get_future_block_size() > micro_block_size_limit_;
-}
-
-int ObMicroBlockWriter::init_hash_index_builder(const ObDataStoreDesc *data_store_desc)
-{
-  int ret = OB_SUCCESS;
-  if (OB_NOT_NULL(data_store_desc) && data_store_desc->get_tablet_id().is_user_tablet()
-      && !data_store_desc->is_major_or_meta_merge_type()
-      && !data_store_desc->is_for_index_or_meta()) {
-    // only build hash index for data block in minor
-    if (OB_FAIL(hash_index_builder_.init_if_needed(data_store_desc))) {
-    }
-  }
-  return ret;
-}
-
-int ObMicroBlockWriter::append_row_to_hash_index(const ObDatumRow &row)
-{
-  int ret = OB_SUCCESS;
-  if (hash_index_builder_.is_valid()) {
-    if (OB_FAIL(hash_index_builder_.add(row))) {
-      if (ret != OB_NOT_SUPPORTED) {
-        STORAGE_LOG(WARN, "Fail to append hash index", KR(ret), K(row));
-      } else {
-        // hash index is not supported for this micro block data
-        // but the hash index builder can be reuse if we call micro_block->reuse()
-        reuse_hash_index_builder_ = true;
-        ret = OB_SUCCESS;
+      if (should_index) {
+        hash_index_store_desc_ = &data_store_desc;
       }
-      hash_index_builder_.reset();
-    }
-  }
-  return ret;
-}
-
-int ObMicroBlockWriter::build_hash_index_block()
-{
-  int ret = OB_SUCCESS;
-  if (hash_index_builder_.is_valid()) {
-    if (OB_FAIL(append_hash_index(hash_index_builder_))) {
-      if (ret != OB_NOT_SUPPORTED) {
-        STORAGE_LOG(WARN, "Fail to append hash index to micro block writer", KR(ret));
-      } else {
-        reuse_hash_index_builder_ = true;
-        ret = OB_SUCCESS;
-      }
-      hash_index_builder_.reset();
     }
   }
   return ret;

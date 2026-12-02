@@ -81,7 +81,7 @@ int ObDataBlockCachePreWarmer::init(const ObITableReadInfo *table_read_info)
   return ret;
 }
 
-int ObDataBlockCachePreWarmer::reserve(const blocksstable::ObMicroBlockDesc &micro_block_desc,
+int ObDataBlockCachePreWarmer::reserve(const blocksstable::ObMicroBlockData &expanded_block,
                                        bool &reserve_succ_flag, const int64_t level)
 {
   int ret = OB_SUCCESS;
@@ -93,18 +93,15 @@ int ObDataBlockCachePreWarmer::reserve(const blocksstable::ObMicroBlockDesc &mic
   } else if (OB_UNLIKELY(nullptr == cache_)) {
     ret = OB_ERR_UNEXPECTED;
     COMMON_LOG(WARN, "The block cache pre warmer is not inited", K(ret), KP(cache_));
-  } else if (OB_UNLIKELY(!micro_block_desc.is_complete_micro_block_memory())) {
+  } else if (OB_UNLIKELY(!expanded_block.is_valid() || !expanded_block.has_admitted_layout() || level < 0)) {
     ret = OB_INVALID_ARGUMENT;
-    COMMON_LOG(WARN, "invalid micro_block_desc argument, header does not point to a complete micro block buffer", K(ret), K(micro_block_desc));
-  } else if (OB_UNLIKELY(!micro_block_desc.is_valid() || level < 0)) {
-    ret = OB_INVALID_ARGUMENT;
-    COMMON_LOG(WARN, "Invalid argument", K(ret), K(micro_block_desc), K(level));
+    COMMON_LOG(WARN, "Invalid argument", K(ret), K(expanded_block), K(level));
   } else if (FALSE_IT(warm_block = fixed_percentage_ > 0 ? warm_block_for_percentage() : warm_block_for_memory(level))) {
   } else if (!warm_block) {
     ret = OB_BUF_NOT_ENOUGH;
   } else {
     if (FALSE_IT(reuse())) {
-    } else if (OB_FAIL(do_reserve_kvpair(micro_block_desc, kvpair_size))) {
+    } else if (OB_FAIL(do_reserve_kvpair(expanded_block, kvpair_size))) {
     } else {
       rest_size_ = MAX(0, rest_size_ - kvpair_size);
       reserve_succ_flag = true;
@@ -177,10 +174,10 @@ bool ObDataBlockCachePreWarmer::warm_block_for_percentage()
 }
 
 int ObDataBlockCachePreWarmer::do_reserve_kvpair(
-    const blocksstable::ObMicroBlockDesc &micro_block_desc,
+    const blocksstable::ObMicroBlockData &expanded_block,
     int64_t &kvpair_size)
 {
-  return cache_->reserve_kvpair(micro_block_desc, inst_handle_,cache_handle_, kvpair_, kvpair_size);
+  return cache_->reserve_kvpair(expanded_block, inst_handle_, cache_handle_, kvpair_, kvpair_size);
 }
 
 int ObDataBlockCachePreWarmer::do_put_kvpair(
@@ -201,7 +198,7 @@ int ObDataBlockCachePreWarmer::do_put_kvpair(
       static_cast<blocksstable::ObMicroBlockCacheKey *>(kvpair_->key_)->set(
         micro_block_desc.macro_id_,
         micro_block_desc.block_offset_,
-        micro_block_desc.buf_size_ + micro_block_desc.header_->header_size_);
+        micro_block_desc.header_->get_stored_size());
     }
     if (OB_FAIL(kvcache.put_kvpair(inst_handle_, kvpair_, cache_handle_))) {
     }
@@ -249,14 +246,13 @@ void ObIndexBlockCachePreWarmer::calculate_base_percentage(const int64_t free_me
 }
 
 int ObIndexBlockCachePreWarmer::do_reserve_kvpair(
-    const blocksstable::ObMicroBlockDesc &micro_block_desc,
+    const blocksstable::ObMicroBlockData &expanded_block,
     int64_t &kvpair_size)
 {
   int ret = OB_SUCCESS;
   allocator_.reuse();
-  blocksstable::ObMicroBlockData micro_data(micro_block_desc.get_block_buf(), micro_block_desc.get_block_size());
   char *allocated_buf = nullptr;
-  if (OB_FAIL(idx_transformer_.transform(micro_data, value_.get_block_data(), allocator_, allocated_buf, table_read_info_))) {
+  if (OB_FAIL(idx_transformer_.transform(expanded_block, value_.get_block_data(), allocator_, allocated_buf, table_read_info_))) {
   } else {
     kvpair_size = sizeof(blocksstable::ObMicroBlockCacheKey) + value_.size();
   }
@@ -280,7 +276,7 @@ int ObIndexBlockCachePreWarmer::do_put_kvpair(
       key_.set(
         micro_block_desc.macro_id_,
         micro_block_desc.block_offset_,
-        micro_block_desc.buf_size_ + micro_block_desc.header_->header_size_);
+        micro_block_desc.header_->get_stored_size());
     }
     if (OB_FAIL(kvcache.put(key_, value_))) {
     }

@@ -114,11 +114,11 @@ public:
       const int32_t *row_ids,
       const int64_t row_cap,
       const int64_t vector_offset,
-      const char **cell_datas,
-      sql::ObExprPtrIArray &exprs,
+      const sql::ObExprPtrIArray &exprs,
       common::ObIArray<ObSqlDatumInfo> &datum_infos,
       const common::ObIArray<blocksstable::ObStorageDatum> *default_datums,
-      const bool is_padding_mode);
+      const bool is_padding_mode,
+      const bool use_scratch_datums = false);
   int64_t get_current_pos() const
   { return current_; }
   OB_INLINE int64_t get_last_pos() const
@@ -176,6 +176,16 @@ private:
       sql::ObBlackFilterExecutor &filter,
       sql::PushdownFilterInfo &pd_filter_info,
       common::ObBitmap &result_bitmap);
+  int apply_white_filter(
+      sql::ObPushdownFilterExecutor *parent,
+      sql::ObWhiteFilterExecutor &filter,
+      sql::PushdownFilterInfo &pd_filter_info,
+      common::ObBitmap &result_bitmap);
+  int apply_scalar_filter(
+      sql::ObPushdownFilterExecutor *parent,
+      sql::ObPhysicalFilterExecutor &filter,
+      sql::PushdownFilterInfo &pd_filter_info,
+      common::ObBitmap &result_bitmap);
 protected:
   bool is_inited_;
   bool reverse_scan_;
@@ -196,8 +206,7 @@ protected:
   const blocksstable::ObSSTable *sstable_;
   ObIMicroBlockReader *reader_;
   ObMicroBlockReader *flat_reader_;
-  ObIMicroBlockDecoder *decoder_;
-  ObMicroBlockDecoder *pax_decoder_;
+  ObMicroBlockDecoder *decoder_;
   const storage::ObTableIterParam *param_;
   storage::ObTableAccessContext *context_;
   ObIAllocator &allocator_;
@@ -325,11 +334,11 @@ protected:
       int64_t &trans_version,
       int64_t &sql_sequence,
       const int64_t index,
-      const ObRowHeader *&row_header);
+      MicroBlockRowMeta &row_meta);
   int check_foreign_key(
       const int64_t trans_version,
       const int64_t sql_sequence,
-      const ObRowHeader *row_header);
+      const MicroBlockRowMeta &row_meta);
   void reuse_cur_micro_row();
 private:
   void reuse_prev_micro_row();
