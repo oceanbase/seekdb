@@ -1,0 +1,11 @@
+load("@rules_rust//rust:defs.bzl", "rust_library")
+
+package(default_visibility = ["//rust:__subpackages__"])
+
+rust_library(
+    name = "sql_types",
+    crate_root = "src/lib.rs",
+    srcs = ["src/lib.rs"],
+    edition = "2021",
+    deps = ["//rust/sql-decimal:sql_decimal"],
+)

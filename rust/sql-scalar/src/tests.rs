@@ -345,15 +345,15 @@ fn unsigned_casts_use_the_resolved_width_and_preserve_u64_values() {
     let narrow = IntegerType::Unsigned(width);
     let full_range = Value::Unsigned(u64::MAX);
     assert_eq!(
-        narrow.convert(&full_range, OverflowPolicy::Error),
+        cast_integer(narrow, &full_range, OverflowPolicy::Error),
         Err(Error::UnsignedOutOfRange { width, value: u64::MAX })
     );
     assert_eq!(
-        narrow.convert(&full_range, OverflowPolicy::Clamp),
+        cast_integer(narrow, &full_range, OverflowPolicy::Clamp),
         Ok(Value::Unsigned(16_777_215))
     );
     assert_eq!(
-        IntegerType::Unsigned(IntegerWidth::Bits64).convert(&full_range, OverflowPolicy::Error),
+        cast_integer(IntegerType::Unsigned(IntegerWidth::Bits64), &full_range, OverflowPolicy::Error),
         Ok(full_range)
     );
 }
