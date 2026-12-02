@@ -826,9 +826,6 @@ pub(crate) fn table_option_text(node: &Node) -> &[u8] {
 pub(crate) fn table_option_number(node: &Node) -> u64 {
     node.children[0].value
 }
-pub(crate) fn table_option_engine_name(node: &Node) -> &Node {
-    &node.children[0]
-}
 pub(crate) fn table_option_names(node: &Node) -> &[Node] {
     &node.children
 }
@@ -852,8 +849,24 @@ impl Node {
         })
     }
 
-    pub fn semistruct_encoding_name(&self) -> Option<&[u8]> {
-        (self.kind == Kind::SemistructEncodingType).then(|| table_option_text(self))
+    pub fn table_option_string(&self) -> Option<&[u8]> {
+        matches!(self.kind, Kind::SemistructEncodingType | Kind::Compression | Kind::TableMode)
+            .then(|| table_option_text(self))
+    }
+
+    pub fn table_option_engine(&self) -> Option<&Node> {
+        (self.kind == Kind::Engine).then(|| table_option_value(self))
+    }
+
+    pub fn table_row_format(&self) -> Option<TableRowFormat> {
+        (self.kind == Kind::StoreFormat).then(|| match self.children[0].value {
+            1 => TableRowFormat::Redundant,
+            2 => TableRowFormat::Compact,
+            3 => TableRowFormat::Dynamic,
+            4 => TableRowFormat::Compressed,
+            5 => TableRowFormat::Condensed,
+            _ => unreachable!(),
+        })
     }
 }
 
@@ -874,16 +887,6 @@ impl Node {
                 TableOrganization::Heap
             }
         })
-    }
-}
-pub(crate) fn table_option_row_format(node: &Node) -> TableRowFormat {
-    match node.children[0].value {
-        1 => TableRowFormat::Redundant,
-        2 => TableRowFormat::Compact,
-        3 => TableRowFormat::Dynamic,
-        4 => TableRowFormat::Compressed,
-        5 => TableRowFormat::Condensed,
-        _ => unreachable!(),
     }
 }
 pub(crate) fn index_option_global(node: &Node) -> bool {

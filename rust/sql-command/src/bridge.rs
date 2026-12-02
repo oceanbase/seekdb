@@ -396,6 +396,10 @@ mod ffi {
         lob_threshold_max: i64,
     }
 
+    struct TableCompressorName<'a> {
+        text: &'a [u8],
+    }
+
     enum ScalarOptionStatus {
         Unhandled,
         Apply,
@@ -406,6 +410,8 @@ mod ffi {
         InvalidConfig,
         NotAllowed,
         ParseSql,
+        InvalidEngine,
+        UnsupportedTableMode,
         Unexpected,
     }
 
@@ -422,13 +428,29 @@ mod ffi {
         LobThreshold,
         ReadOnly,
         Organization,
+        EngineWarning,
+        Compression,
+        RowFormat,
+        TableMode,
+    }
+
+    enum TableMode {
+        Normal,
+        Queuing,
+        Moderate,
+        Super,
+        Extreme,
     }
 
     struct BoundScalarOption<'a> {
         status: ScalarOptionStatus,
         effect: ScalarOptionEffect,
         value: i64,
-        message: &'a [u8],
+        text: &'a [u8],
+        spelling_start: usize,
+        spelling_end: usize,
+        row_format: TableRowFormat,
+        table_mode: TableMode,
     }
 
     enum ColumnAttributeStorage {
@@ -2023,6 +2045,8 @@ mod ffi {
         #[namespace = "oceanbase::sql::peg"]
         type Node = sql_parser::Node;
         #[namespace = "oceanbase::sql::peg"]
+        type TableRowFormat = sql_parser::TableRowFormat;
+        #[namespace = "oceanbase::sql::peg"]
         type Privilege = sql_parser::Privilege;
         #[namespace = "oceanbase::sql::peg"]
         type PrivilegeObject = sql_parser::PrivilegeObject;
@@ -3017,7 +3041,15 @@ mod ffi {
         unsafe fn bind_column_name<'a>(
             reference: &'a Node, database: &[u8], table: &[u8],
         ) -> BoundColumnName<'a>;
-        unsafe fn bind_scalar_table_option<'a>(node: &'a Node, facts: ScalarOptionContext) -> BoundScalarOption<'a>;
+        unsafe fn bind_scalar_table_option<'a>(
+            node: &'a Node,
+            facts: ScalarOptionContext,
+            compressors: &'a [TableCompressorName<'a>],
+        ) -> BoundScalarOption<'a>;
+        unsafe fn configured_table_compressor<'a>(
+            name: &[u8],
+            compressors: &'a [TableCompressorName<'a>],
+        ) -> &'a [u8];
         fn bind_normal_column_attributes(
             node: &Node, ctx: Pin<&mut NormalColumnAdapter>, facts: ColumnAttributeFacts, allow_default: bool,
         ) -> ColumnAttributeResult;
@@ -7319,35 +7351,55 @@ impl From<ffi::ColumnTypeOptions> for crate::column_definition::ColumnTypeOption
     }
 }
 
-fn bind_scalar_table_option(node: &Node, facts: ffi::ScalarOptionContext) -> ffi::BoundScalarOption<'_> {
-    use crate::scalar_table_option::{self, Context, Effect, Error};
+fn bind_scalar_table_option<'a>(
+    node: &'a Node,
+    facts: ffi::ScalarOptionContext,
+    compressors: &'a [ffi::TableCompressorName<'a>],
+) -> ffi::BoundScalarOption<'a> {
+    use crate::scalar_table_option::{self, Context, Effect, Error, TableMode};
     use ffi::{ScalarOptionEffect as Action, ScalarOptionStatus as Status};
     let mut result = ffi::BoundScalarOption {
-        status: Status::Unhandled, effect: Action::None, value: 0, message: &[],
+        status: Status::Unhandled,
+        effect: Action::None,
+        value: 0,
+        text: &[],
+        spelling_start: 0,
+        spelling_end: 0,
+        row_format: sql_parser::TableRowFormat::Dynamic,
+        table_mode: ffi::TableMode::Normal,
     };
     let context = Context {
         create_table: facts.create_table, alter_table: facts.alter_table, index: facts.index,
         user_table: facts.user_table, has_session: facts.has_session, pctfree_limit: facts.pctfree_limit,
         lob_threshold_max: facts.lob_threshold_max,
     };
-    let (effect, value) = match scalar_table_option::bind(node, context) {
+    let (effect, value) = match scalar_table_option::bind(node, context, compressors.iter().map(|name| name.text)) {
         Ok(Some(bound)) => bound,
         Ok(None) => return result,
         Err(error) => {
             result.status = match error {
                 Error::UnsignedRequired => Status::UnsignedRequired,
                 Error::InvalidArgument(message) => {
-                    result.message = message.as_bytes();
+                    result.text = message;
                     Status::InvalidArgument
                 }
                 Error::Unsupported(message) => {
-                    result.message = message.as_bytes();
+                    result.text = message.as_bytes();
                     Status::Unsupported
                 }
                 Error::BlockSize => Status::BlockSize,
                 Error::InvalidConfig => Status::InvalidConfig,
                 Error::NotAllowed => Status::NotAllowed,
                 Error::ParseSql => Status::ParseSql,
+                Error::InvalidEngine(spelling) => {
+                    result.spelling_start = spelling.start;
+                    result.spelling_end = spelling.end;
+                    Status::InvalidEngine
+                }
+                Error::UnsupportedTableMode(name) => {
+                    result.text = name;
+                    Status::UnsupportedTableMode
+                }
                 Error::Unexpected => Status::Unexpected,
             };
             return result;
@@ -7367,8 +7419,40 @@ fn bind_scalar_table_option(node: &Node, facts: ffi::ScalarOptionContext) -> ffi
         Effect::LobThreshold => Action::LobThreshold,
         Effect::ReadOnly => Action::ReadOnly,
         Effect::Organization => Action::Organization,
+        Effect::EngineWarning(name) => {
+            result.text = name;
+            Action::EngineWarning
+        }
+        Effect::Compression(name) => {
+            result.text = name;
+            Action::Compression
+        }
+        Effect::RowFormat(format) => {
+            result.row_format = format;
+            Action::RowFormat
+        }
+        Effect::TableMode(mode) => {
+            result.table_mode = match mode {
+                TableMode::Normal => ffi::TableMode::Normal,
+                TableMode::Queuing => ffi::TableMode::Queuing,
+                TableMode::Moderate => ffi::TableMode::Moderate,
+                TableMode::Super => ffi::TableMode::Super,
+                TableMode::Extreme => ffi::TableMode::Extreme,
+            };
+            Action::TableMode
+        }
     };
     result
+}
+
+fn configured_table_compressor<'a>(
+    name: &[u8],
+    compressors: &'a [ffi::TableCompressorName<'a>],
+) -> &'a [u8] {
+    // The parameter inherits the configured C string boundary.
+    let name = name.split(|byte| *byte == 0).next().unwrap_or_default();
+    crate::scalar_table_option::compressor_name(name, compressors.iter().map(|name| name.text))
+        .unwrap_or_default()
 }
 
 struct NormalColumnWire<'a> {

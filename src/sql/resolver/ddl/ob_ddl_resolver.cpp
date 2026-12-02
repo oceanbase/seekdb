@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX SQL_RESV
 #include "rust/config.h"
 #include "rust/sql_command.h"
+#include <array>
 #include <inttypes.h>
 #include "ob_ddl_resolver.h"
 #include "data_plane/blocksstable/ob_index_block_util.h"
@@ -44,6 +45,19 @@ namespace sql
 {
 namespace
 {
+const auto &table_compressor_names()
+{
+  static const auto names = [] {
+    std::array<command::TableCompressorName, ARRAYSIZEOF(compress_funcs)> result{};
+    for (size_t i = 0; i < result.size(); ++i) {
+      const char *name = compress_funcs[i];
+      result[i].text = {reinterpret_cast<const uint8_t *>(name), strlen(name)};
+    }
+    return result;
+  }();
+  return names;
+}
+
 const peg::Node &partition_value_expression(const peg::Node &syntax)
 {
   const peg::Node *expression = &syntax;
@@ -681,6 +695,22 @@ int ObDDLResolver::resolve_storage_chunk(ObColumnSchemaV2 &column, const peg::No
   return ret;
 }
 
+int ObDDLResolver::resolve_configured_table_compression(ObString &method)
+{
+  const rust::String configured = config::default_compress_func();
+  if (configured.size() >= OB_MAX_HEADER_COMPRESSOR_NAME_LENGTH) {
+    return OB_BUF_NOT_ENOUGH;
+  }
+  const auto &names = table_compressor_names();
+  const auto name = command::configured_table_compressor(
+      {reinterpret_cast<const uint8_t *>(configured.data()), configured.size()}, {names.data(), names.size()});
+  if (name.empty()) {
+    return OB_ERR_UNEXPECTED;
+  }
+  method = syntax_text(name);
+  return OB_SUCCESS;
+}
+
 int ObDDLResolver::apply_scalar_table_option(const command::BoundScalarOption &bound, bool alter_table)
 {
   using Status = command::ScalarOptionStatus;
@@ -689,19 +719,36 @@ int ObDDLResolver::apply_scalar_table_option(const command::BoundScalarOption &b
     case Status::Apply: break;
     case Status::InvalidArgument: {
       ObCStringHelper helper;
-      LOG_USER_ERROR(OB_INVALID_ARGUMENT, helper.convert(syntax_text(bound.message)));
+      LOG_USER_ERROR(OB_INVALID_ARGUMENT, helper.convert(syntax_text(bound.text)));
       return OB_INVALID_ARGUMENT;
     }
     case Status::Unsupported:
-      if (!bound.message.empty()) {
+      if (!bound.text.empty()) {
         ObCStringHelper helper;
-        LOG_USER_ERROR(OB_NOT_SUPPORTED, helper.convert(syntax_text(bound.message)));
+        LOG_USER_ERROR(OB_NOT_SUPPORTED, helper.convert(syntax_text(bound.text)));
       }
       return OB_NOT_SUPPORTED;
     case Status::BlockSize: return OB_ERR_INVALID_BLOCK_SIZE;
     case Status::InvalidConfig: return OB_INVALID_CONFIG;
     case Status::NotAllowed: return OB_OP_NOT_ALLOW;
     case Status::ParseSql: return OB_ERR_PARSE_SQL;
+    case Status::InvalidEngine: {
+      const ObString spelling(bound.spelling_end - bound.spelling_start,
+          params_.syntax_->source().ptr() + bound.spelling_start);
+      LOG_USER_ERROR(OB_ERR_PARSE_SQL, ob_errpkt_strerror(OB_ERR_PARSER_SYNTAX),
+                     spelling.length(), spelling.ptr(), 1);
+      return OB_ERR_PARSE_SQL;
+    }
+    case Status::UnsupportedTableMode: {
+      const ObString name = syntax_text(bound.text);
+      ObSqlString message;
+      if (OB_SUCCESS != message.append_fmt("Table mode %.*s is", name.length(), name.ptr())) {
+        LOG_USER_ERROR(OB_NOT_SUPPORTED, "this table mode is");
+      } else {
+        LOG_USER_ERROR(OB_NOT_SUPPORTED, message.ptr());
+      }
+      return OB_NOT_SUPPORTED;
+    }
     default: return OB_ERR_UNEXPECTED;
   }
 
@@ -761,6 +808,53 @@ int ObDDLResolver::apply_scalar_table_option(const command::BoundScalarOption &b
       break;
     case Effect::Organization:
       break;
+    case Effect::EngineWarning: {
+      const ObString name = syntax_text(bound.text);
+      LOG_USER_WARN(OB_ERR_UNKNOWN_STORAGE_ENGINE, name.length(), name.ptr());
+      break;
+    }
+    case Effect::Compression:
+      if (OB_FAIL(ob_write_string(*allocator_, syntax_text(bound.text), compress_method_))) {
+        ret = OB_ERR_UNEXPECTED;
+      }
+      alter_bit = ObAlterTableArg::COMPRESS_METHOD;
+      break;
+    case Effect::RowFormat:
+      switch (bound.row_format) {
+        case peg::TableRowFormat::Redundant: store_format_ = OB_STORE_FORMAT_REDUNDANT_MYSQL; break;
+        case peg::TableRowFormat::Compact: store_format_ = OB_STORE_FORMAT_COMPACT_MYSQL; break;
+        case peg::TableRowFormat::Dynamic: store_format_ = OB_STORE_FORMAT_DYNAMIC_MYSQL; break;
+        case peg::TableRowFormat::Compressed: store_format_ = OB_STORE_FORMAT_COMPRESSED_MYSQL; break;
+        case peg::TableRowFormat::Condensed: store_format_ = OB_STORE_FORMAT_CONDENSED_MYSQL; break;
+      }
+      OZ(get_row_store_type(store_format_, row_store_type_));
+      alter_bit = ObAlterTableArg::STORE_FORMAT;
+      break;
+    case Effect::TableMode: {
+      using Mode = command::TableMode;
+      switch (bound.table_mode) {
+        case Mode::Normal: table_mode_.mode_flag_ = TABLE_MODE_NORMAL; break;
+        case Mode::Queuing: table_mode_.mode_flag_ = TABLE_MODE_QUEUING; break;
+        case Mode::Moderate: table_mode_.mode_flag_ = TABLE_MODE_QUEUING_MODERATE; break;
+        case Mode::Super: table_mode_.mode_flag_ = TABLE_MODE_QUEUING_SUPER; break;
+        case Mode::Extreme: table_mode_.mode_flag_ = TABLE_MODE_QUEUING_EXTREME; break;
+      }
+      if (alter_table) {
+        const ObTableSchema *schema = nullptr;
+        OZ(alter_table_bitset_.add_member(ObAlterTableArg::TABLE_MODE));
+        OZ(get_table_schema_for_check(schema));
+        if (OB_SUCC(ret)) {
+          if (OB_ISNULL(schema)) {
+            ret = OB_ERR_UNEXPECTED;
+          } else {
+            table_mode_.pk_mode_ = schema->get_table_mode_struct().pk_mode_;
+            table_mode_.pk_exists_ = schema->get_table_mode_struct().pk_exists_;
+            table_mode_.table_organization_mode_ = schema->get_table_mode_struct().table_organization_mode_;
+          }
+        }
+      }
+      break;
+    }
     default:
       ret = OB_ERR_UNEXPECTED;
       break;
@@ -779,8 +873,10 @@ int ObDDLResolver::resolve_table_option(const peg::Node &option, const bool is_i
   const bool alter_table = OB_NOT_NULL(stmt_) && stmt_->get_stmt_type() == stmt::T_ALTER_TABLE;
   const bool user_table = create_table
       && static_cast<ObCreateTableStmt *>(stmt_)->get_create_table_arg().schema_.is_user_table();
+  const auto &compressors = table_compressor_names();
   const auto bound = command::bind_scalar_table_option(option, {create_table, alter_table,
-      is_index_option, user_table, OB_NOT_NULL(session_info_), OB_MAX_PCTFREE, OB_MAX_LOB_INROW_THRESHOLD});
+      is_index_option, user_table, OB_NOT_NULL(session_info_), OB_MAX_PCTFREE, OB_MAX_LOB_INROW_THRESHOLD},
+      {compressors.data(), compressors.size()});
   using Status = command::ScalarOptionStatus;
   if (bound.status == Status::UnsignedRequired) {
     _LOG_USER_MSG(USER_ERROR, OB_INVALID_ARGUMENT, "%s requires an unsigned integer", "Table option");
@@ -796,66 +892,6 @@ int ObDDLResolver::resolve_table_option(const peg::Node &option, const bool is_i
       case peg::NodeKind::JsonStorage:
         OZ(resolve_json_storage(option));
         break;
-      case peg::NodeKind::Engine: {
-        const auto &name = peg::table_option_engine_name(option);
-        const auto text = name.text();
-        const ObString engine_name(syntax_text(text));
-        if (0 == engine_name.case_compare("InnoDB") || 0 == engine_name.case_compare("MyISAM")) {
-          LOG_USER_WARN(OB_ERR_UNKNOWN_STORAGE_ENGINE, engine_name.length(), engine_name.ptr());
-        } else {
-          ret = OB_ERR_PARSE_SQL;
-          const ObString spelling = params_.syntax_->source(name);
-          LOG_USER_ERROR(OB_ERR_PARSE_SQL, ob_errpkt_strerror(OB_ERR_PARSER_SYNTAX),
-                         spelling.length(), spelling.ptr(), 1);
-        }
-        break;
-      }
-      case peg::NodeKind::Compression: {
-        if (is_index_option) {
-          ret = OB_NOT_SUPPORTED;
-          LOG_USER_ERROR(OB_NOT_SUPPORTED, "specify compress method in index option");
-        } else {
-          const auto text = peg::table_option_text(option);
-          ObString method(syntax_text(text));
-          method = method.trim();
-          const char *name = nullptr;
-          for (int i = 0; i < ARRAYSIZEOF(common::compress_funcs) && nullptr == name; ++i) {
-            if (0 == ObString::make_string(compress_funcs[i]).case_compare(method)) {
-              name = compress_funcs[i];
-            }
-          }
-          if (nullptr == name) {
-            ret = OB_INVALID_ARGUMENT;
-            ObCStringHelper helper;
-            LOG_USER_ERROR(OB_INVALID_ARGUMENT, helper.convert(method));
-          } else if (OB_FAIL(ob_write_string(*allocator_, name, compress_method_))) {
-            ret = OB_ERR_UNEXPECTED;
-          }
-          if (OB_SUCC(ret) && stmt::T_ALTER_TABLE == stmt_->get_stmt_type()) {
-            OZ(alter_table_bitset_.add_member(ObAlterTableArg::COMPRESS_METHOD));
-          }
-        }
-        break;
-      }
-      case peg::NodeKind::StoreFormat: {
-        if (is_index_option) {
-          ret = OB_NOT_SUPPORTED;
-          LOG_USER_ERROR(OB_NOT_SUPPORTED, "specify store format in index option");
-        } else {
-          switch (peg::table_option_row_format(option)) {
-            case peg::TableRowFormat::Redundant: store_format_ = OB_STORE_FORMAT_REDUNDANT_MYSQL; break;
-            case peg::TableRowFormat::Compact: store_format_ = OB_STORE_FORMAT_COMPACT_MYSQL; break;
-            case peg::TableRowFormat::Dynamic: store_format_ = OB_STORE_FORMAT_DYNAMIC_MYSQL; break;
-            case peg::TableRowFormat::Compressed: store_format_ = OB_STORE_FORMAT_COMPRESSED_MYSQL; break;
-            case peg::TableRowFormat::Condensed: store_format_ = OB_STORE_FORMAT_CONDENSED_MYSQL; break;
-          }
-          OZ(ObDDLResolver::get_row_store_type(store_format_, row_store_type_));
-          if (OB_SUCC(ret) && stmt::T_ALTER_TABLE == stmt_->get_stmt_type()) {
-            OZ(alter_table_bitset_.add_member(ObAlterTableArg::STORE_FORMAT));
-          }
-        }
-        break;
-      }
       case peg::NodeKind::IndexScope: {
         index_scope_ = peg::index_option_global(option) ? GLOBAL_INDEX : LOCAL_INDEX;
         break;
@@ -930,45 +966,6 @@ int ObDDLResolver::resolve_table_option(const peg::Node &option, const bool is_i
         }
         if (OB_SUCC(ret) && stmt::T_ALTER_TABLE == stmt_->get_stmt_type() && !is_index_option) {
           OZ(alter_table_bitset_.add_member(ObAlterTableArg::COMMENT));
-        }
-        break;
-      }
-      case peg::NodeKind::TableMode: {
-        const auto text = peg::table_option_text(option);
-        ObString table_mode(syntax_text(text));
-        if (0 == table_mode.case_compare("normal")) {
-          table_mode_.mode_flag_ = TABLE_MODE_NORMAL;
-        } else if (0 == table_mode.case_compare("queuing")) {
-          table_mode_.mode_flag_ = TABLE_MODE_QUEUING;
-        } else if (0 == table_mode.case_compare("moderate")) {
-          table_mode_.mode_flag_ = TABLE_MODE_QUEUING_MODERATE;
-        } else if (0 == table_mode.case_compare("super")) {
-          table_mode_.mode_flag_ = TABLE_MODE_QUEUING_SUPER;
-        } else if (0 == table_mode.case_compare("extreme")) {
-          table_mode_.mode_flag_ = TABLE_MODE_QUEUING_EXTREME;
-        } else {
-          ret = OB_NOT_SUPPORTED;
-          int tmp_ret = OB_SUCCESS;
-          ObSqlString err_msg;
-          if (OB_TMP_FAIL(err_msg.append_fmt("Table mode %.*s is", table_mode.length(), table_mode.ptr()))) {
-            LOG_USER_ERROR(OB_NOT_SUPPORTED, "this table mode is");
-          } else {
-            LOG_USER_ERROR(OB_NOT_SUPPORTED, err_msg.ptr());
-          }
-        }
-        if (OB_SUCC(ret) && stmt::T_ALTER_TABLE == stmt_->get_stmt_type()) {
-          OZ(alter_table_bitset_.add_member(ObAlterTableArg::TABLE_MODE));
-          const ObTableSchema *tbl_schema = nullptr;
-          OZ(get_table_schema_for_check(tbl_schema));
-          if (OB_SUCC(ret)) {
-            if (OB_ISNULL(tbl_schema)) {
-              ret = OB_ERR_UNEXPECTED;
-            } else {
-              table_mode_.pk_mode_ = tbl_schema->get_table_mode_struct().pk_mode_;
-              table_mode_.pk_exists_ = tbl_schema->get_table_mode_struct().pk_exists_;
-              table_mode_.table_organization_mode_ = tbl_schema->get_table_mode_struct().table_organization_mode_;
-            }
-          }
         }
         break;
       }

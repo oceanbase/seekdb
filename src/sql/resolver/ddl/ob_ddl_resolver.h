@@ -462,6 +462,7 @@ protected:
   int apply_column_srid(share::schema::ObColumnSchemaV2 &column, uint64_t value);
   int check_skip_index(share::schema::ObTableSchema &table_schema);
   int apply_scalar_table_option(const command::BoundScalarOption &bound, bool alter_table);
+  static int resolve_configured_table_compression(ObString &method);
 
 
   virtual int add_storing_column(
