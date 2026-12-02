@@ -113,31 +113,6 @@ int ObExprFrameInfo::assign(const ObExprFrameInfo &other,
           }
       } // end for
     } // for end
-    if (OB_SUCC(ret)) {
-      // deep copy extra info & inner function ptrs
-      for (int i = 0; OB_SUCC(ret) && i < other.rt_exprs_.count(); i++) {
-        if (ObExprExtraInfoFactory::is_registered(other.rt_exprs_.at(i).type_)) {
-          if (OB_ISNULL(other.rt_exprs_.at(i).extra_info_)) {
-            // do nothing
-          } else if (OB_FAIL(other.rt_exprs_.at(i).extra_info_->deep_copy(allocator,
-                                                                other.rt_exprs_.at(i).type_,
-                                                                rt_exprs_.at(i).extra_info_))) {
-          }
-        }
-
-        // copy inner function ptrs
-        if (OB_SUCC(ret) && other.rt_exprs_.at(i).inner_func_cnt_ > 0) {
-          int64_t func_cnt = other.rt_exprs_.at(i).inner_func_cnt_;
-          void *funcs_buf = NULL;
-          if (OB_ISNULL(funcs_buf = allocator.alloc(sizeof(void *) * func_cnt))) {
-            ret = OB_ALLOCATE_MEMORY_FAILED;
-          } else {
-            MEMCPY(funcs_buf, other.rt_exprs_.at(i).inner_functions_, func_cnt * sizeof(void *));
-            rt_exprs_.at(i).inner_functions_ = (void **)funcs_buf;
-          }
-        }
-      } // end for
-    }
   }
   // allocate args memory for all rt exprs
   if (OB_SUCC(ret)) {
