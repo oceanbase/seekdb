@@ -221,7 +221,6 @@ private:
 class ObLoadDataStmt : public ObCMDStmt
 {
 public:
-  static const int MAX_DELIMIT_STR_LEN = 50;
   struct FieldOrVarStruct
   {
     FieldOrVarStruct() : field_or_var_name_(),

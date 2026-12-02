@@ -14,7 +14,7 @@
 
 use std::{borrow::Cow, collections::HashSet};
 
-use sql_parser::{Node, NodeKind};
+use sql_parser::{LoadFormatKind, Node, NodeKind};
 
 use crate::{
     scalar::{cast_target_collation, MAX_EXPRESSION_DEPTH},
@@ -22,6 +22,44 @@ use crate::{
     ColumnScope, Comparison, Expression, LogicalOperator, Namespace, OperandInput, ParameterFacts,
     Predicate, QueryContext,
 };
+
+/// Explicit byte separators override the executor's CSV defaults.
+#[derive(Default)]
+pub struct LoadFileFormat {
+    pub separators: Vec<(LoadFormatKind, Vec<u8>)>,
+    pub optionally_enclosed: bool,
+    pub non_ascii: bool,
+}
+
+impl LoadFileFormat {
+    pub fn bind(statement: &Node, no_default_escape: bool) -> Option<Self> {
+        use LoadFormatKind as Kind;
+        let mut format = Self::default();
+        if no_default_escape {
+            format.separators.push((Kind::Escaped, Vec::new()));
+        }
+        for option in statement.load_format_options()? {
+            let bytes = crate::output::file_literal_bytes(&option.value.literal()?);
+            let kind = if option.kind == Kind::OptionallyEnclosed {
+                format.optionally_enclosed = true;
+                Kind::Enclosed
+            } else {
+                option.kind
+            };
+            if let Some((_, previous)) = format.separators.iter_mut().find(|(key, _)| *key == kind) {
+                *previous = bytes;
+            } else {
+                format.separators.push((kind, bytes));
+            }
+        }
+        for (kind, bytes) in &format.separators {
+            let limit = if matches!(*kind, Kind::Escaped | Kind::Enclosed) { 1 } else { 50 };
+            if bytes.len() > limit { return None; }
+            format.non_ascii |= !bytes.is_ascii();
+        }
+        Some(format)
+    }
+}
 
 /// Binds SET values before the load executor supplies the file column types.
 /// A value of `None` leaves the expression to the existing scalar resolver.
