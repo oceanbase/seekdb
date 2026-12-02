@@ -1935,6 +1935,13 @@ fn encode_csv_setting(setting: crate::output::CsvSetting<'_>) -> ffi::CsvSetting
     ffi::CsvSettingBinding { kind, text: text.to_vec(), integer, expression, origin, values: Vec::new() }
 }
 
+fn encode_common_tables(definitions: Vec<crate::BoundCommonTable<'_>>) -> Vec<ffi::CommonTableBinding> {
+    definitions.into_iter().map(|definition| ffi::CommonTableBinding {
+        name: definition.name.to_vec(),
+        query: encode_derived(definition.query, definition.column_aliases),
+    }).collect()
+}
+
 fn encode_statement(statement: BoundStatement<'_, i32>) -> ffi::StatementBinding {
     encode_with_insert_update(statement, None)
 }
@@ -1987,12 +1994,7 @@ fn encode_with_insert_update(
                     crate::SetInput::Values(rows) => values = rows,
                 }
             }
-            result.common_tables = query.common_tables.into_iter().map(|definition| {
-                ffi::CommonTableBinding {
-                    name: definition.name.to_vec(),
-                    query: encode_derived(definition.query, definition.column_aliases),
-                }
-            }).collect();
+            result.common_tables = encode_common_tables(query.common_tables);
             result.subqueries = query.subqueries.into_iter()
                 .map(|child| encode_statement(BoundStatement::Query(child))).collect();
             if query.grouping.is_some() || !query.having.is_empty() {
@@ -2029,6 +2031,7 @@ fn encode_with_insert_update(
         }
         BoundStatement::Delete(delete) => {
             result.delete_targets = delete.targets.into_iter().map(|target| target.0).collect();
+            result.common_tables = encode_common_tables(delete.from.common_tables);
             expressions.sources(delete.from.sources, &mut result);
             result.subqueries = delete.from.subqueries.into_iter().map(|query| {
                 encode_statement(BoundStatement::Query(query))
@@ -2039,6 +2042,7 @@ fn encode_with_insert_update(
         BoundStatement::Update(update) => {
             result.assignments = update.assignments.into_iter()
                 .map(|assignment| expressions.assignment(assignment)).collect();
+            result.common_tables = encode_common_tables(update.from.common_tables);
             expressions.sources(update.from.sources, &mut result);
             result.subqueries = update.from.subqueries.into_iter().map(|query| {
                 encode_statement(BoundStatement::Query(query))

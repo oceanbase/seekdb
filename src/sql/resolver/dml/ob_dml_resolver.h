@@ -340,6 +340,9 @@ public:
                                  const binding::OuterScope *outer,
                                  const binding::CteScope *ctes,
                                  const ObString *cte_name, ObSelectStmt *&query);
+  int lower_bound_common_tables(const binding::StatementBinding &result, const binding::CatalogReader &catalog,
+                                const binding::OuterScope *outer, const binding::CteScope &local_ctes,
+                                ObDMLStmt &stmt);
   int lower_bound_sources(binding::BoundExpressions &expressions, bool register_namespace);
   int lower_write_sources(const binding::StatementBinding &bound, const binding::CatalogReader &catalog,
                           ObIArray<ObRawExpr *> &coalesced);

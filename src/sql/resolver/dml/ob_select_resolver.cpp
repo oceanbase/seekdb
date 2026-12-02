@@ -1776,7 +1776,10 @@ int BoundExpressions::lower_subquery(const binding::ExpressionBinding &value, Ob
       ObSelectStmt *query = child.create_stmt<ObSelectStmt>();
       CK(OB_NOT_NULL(query));
       OZ(child.resolve_outline_data_hints());
-      OZ(SMART_CALL(child.lower_bound_query(bound.subqueries[value.relation], catalog, false, &scope, ctes)));
+      const CteScope write_ctes{&stmt.get_cte_definitions(), nullptr};
+      const CteScope *visible_ctes = !stmt.is_select_stmt() && !stmt.get_cte_definitions().empty()
+          ? &write_ctes : ctes;
+      OZ(SMART_CALL(child.lower_bound_query(bound.subqueries[value.relation], catalog, false, &scope, visible_ctes)));
       OZ(resolver.attach_subquery(*reference, *query));
       OX(subquery_refs.at(value.relation) = reference);
     }
@@ -3173,6 +3176,37 @@ int ObDMLResolver::lower_bound_sources(binding::BoundExpressions &expressions, b
   return ret;
 }
 
+int ObDMLResolver::lower_bound_common_tables(const binding::StatementBinding &result,
+                                             const binding::CatalogReader &catalog,
+                                             const binding::OuterScope *outer,
+                                             const binding::CteScope &local_ctes,
+                                             ObDMLStmt &stmt)
+{
+  int ret = OB_SUCCESS;
+  const binding::CteScope *ctes = local_ctes.parent;
+  for (const auto &definition : result.common_tables) {
+    if (OB_FAIL(ret)) { break; }
+    ObSelectStmt *query = nullptr;
+    const ObString name = syntax_text(definition.name);
+    OZ(lower_bound_query_relation(definition.query, catalog, outer, ctes, &name, query));
+    TableItem *item = nullptr;
+    OX(item = stmt.create_table_item(*allocator_));
+    CK(OB_NOT_NULL(item));
+    OZ(ob_write_string(*allocator_, name, item->table_name_));
+    if (OB_SUCC(ret)) {
+      item->alias_name_ = item->table_name_;
+      item->ref_query_ = query;
+      item->table_id_ = generate_table_id();
+      item->type_ = TableItem::GENERATED_TABLE;
+      item->cte_type_ = query->is_recursive_union() ? TableItem::RECURSIVE_CTE : TableItem::NORMAL_CTE;
+      item->has_cte_column_aliases_ = !definition.query.column_aliases.empty();
+      OZ(stmt.add_cte_definition(item));
+    }
+    ctes = &local_ctes;
+  }
+  return ret;
+}
+
 int ObDMLResolver::lower_write_sources(const binding::StatementBinding &bound,
                                       const binding::CatalogReader &catalog,
                                       ObIArray<ObRawExpr *> &coalesced)
@@ -3181,7 +3215,10 @@ int ObDMLResolver::lower_write_sources(const binding::StatementBinding &bound,
   auto *stmt = get_stmt();
   CK(OB_NOT_NULL(stmt));
   if (OB_SUCC(ret)) {
-    binding::BoundExpressions expressions{catalog, *stmt, params_, bound, *this, {}};
+    const binding::CteScope local{&stmt->get_cte_definitions(), nullptr};
+    OZ(lower_bound_common_tables(bound, catalog, nullptr, local, *stmt));
+    binding::BoundExpressions expressions{catalog, *stmt, params_, bound, *this, {}, nullptr, {},
+                                          bound.common_tables.empty() ? nullptr : &local};
     OZ(lower_bound_sources(expressions, true));
     OZ(append(coalesced, expressions.coalesced));
   }
@@ -3214,24 +3251,8 @@ int ObSelectResolver::lower_bound_query(const binding::StatementBinding &result,
     OZ(lower_bound_output_target(result));
   }
   const binding::CteScope local_ctes{&select_stmt->get_cte_definitions(), ctes};
-  for (const auto &definition : result.common_tables) {
-    if (OB_FAIL(ret)) { break; }
-    ObSelectStmt *query = nullptr;
-    const ObString name = syntax_text(definition.name);
-    OZ(lower_bound_query_relation(definition.query, catalog, outer, ctes, &name, query));
-    TableItem *item = nullptr;
-    OX(item = select_stmt->create_table_item(*allocator_));
-    CK(OB_NOT_NULL(item));
-    OZ(ob_write_string(*allocator_, name, item->table_name_));
-    if (OB_SUCC(ret)) {
-      item->alias_name_ = item->table_name_;
-      item->ref_query_ = query;
-      item->table_id_ = generate_table_id();
-      item->type_ = TableItem::GENERATED_TABLE;
-      item->cte_type_ = query->is_recursive_union() ? TableItem::RECURSIVE_CTE : TableItem::NORMAL_CTE;
-      item->has_cte_column_aliases_ = !definition.query.column_aliases.empty();
-      OZ(select_stmt->add_cte_definition(item));
-    }
+  OZ(lower_bound_common_tables(result, catalog, outer, local_ctes, *select_stmt));
+  if (!result.common_tables.empty()) {
     ctes = &local_ctes;
   }
   if (result.set_operator != peg::SetOperator::None) {

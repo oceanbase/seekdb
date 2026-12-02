@@ -174,6 +174,7 @@ pub enum BoundStatement<'sql, E> {
 }
 
 pub struct BoundWriteFrom<'sql> {
+    pub common_tables: Vec<BoundCommonTable<'sql>>,
     pub relations: Vec<BoundRelation<'sql>>,
     pub sources: Sources,
     pub subqueries: Vec<BoundQuery<'sql>>,
@@ -581,7 +582,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
         }
     }
     let mut query_scope = query_scope;
-    let Some(common_tables) = cte::bind_common_tables(query, query_scope, context, catalog)?
+    let Some(common_tables) = cte::bind_common_tables(query.with_clause(), query_scope, context, catalog)?
     else {
         return Ok(None);
     };
@@ -844,6 +845,17 @@ struct WriteScope<'sql> {
 }
 
 impl<'sql> WriteScope<'sql> {
+    fn common_tables<C: BindingCatalog>(
+        &self,
+        syntax: &'sql Node,
+        frame: namespace::QueryScope<'_, 'sql>,
+        context: QueryContext<'sql>,
+        catalog: &C,
+    ) -> Result<Option<Vec<BoundCommonTable<'sql>>>, BindError<C::Error>> {
+        let definitions = cte::bind_common_tables(syntax.with_clause(), frame, context, catalog);
+        if self.deferred_child_checks.get() { Ok(None) } else { definitions }
+    }
+
     fn frame(&self, original_sql: &'sql [u8], context: QueryContext<'sql>) -> namespace::QueryScope<'_, 'sql> {
         namespace::QueryScope {
             original_sql,
@@ -867,8 +879,13 @@ impl<'sql> BoundFrom<'sql> {
         }
     }
 
-    fn into_write_from(self, subqueries: Vec<BoundQuery<'sql>>) -> BoundWriteFrom<'sql> {
+    fn into_write_from(
+        self,
+        common_tables: Vec<BoundCommonTable<'sql>>,
+        subqueries: Vec<BoundQuery<'sql>>,
+    ) -> BoundWriteFrom<'sql> {
         BoundWriteFrom {
+            common_tables,
             relations: self.scope.into_iter().map(|table| table.relation).collect(),
             sources: self.sources,
             subqueries,
@@ -886,7 +903,7 @@ fn bind_write_from<'sql, C: BindingCatalog>(
         [source] => source.as_named_table(),
         _ => None,
     };
-    if let Some(target) = named {
+    if let Some(target) = named.filter(|_| frame.ctes.is_none()) {
         return Ok(bind_write_target(target, frame.original_sql, context, catalog)?
             .filter(|table| !table.has_triggers)
             .map(|table| BoundFrom {

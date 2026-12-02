@@ -1946,6 +1946,38 @@ fn resolves_common_tables_in_definition_order_and_through_nested_scopes() {
 }
 
 #[test]
+fn write_sources_and_filter_subqueries_respect_common_table_shadowing() {
+    let context = || StatementContext {
+        query: QueryContext { default_database: b"db", ..QueryContext::default() },
+        safe_updates: false,
+    };
+    let sql = b"WITH tab(k) AS (SELECT Id FROM db.tab) UPDATE db.tab d JOIN tab q ON d.Id=q.k SET d.Id=q.k";
+    let syntax = parse_query(sql);
+    let Some(BoundStatement::Update(update)) =
+        bind_statement(syntax.root(), sql, context(), &TestCatalog).unwrap() else {
+            panic!("expected a bound update");
+        };
+    assert!(matches!(&update.from.relations[..], [BoundRelation::Table(target),
+        BoundRelation::CommonTable { reference: CommonTableRef { levels: 0, index: 0 }, .. }]
+        if target.id == 910));
+    assert_eq!(update.assignments[0].target.id, 19);
+
+    let sql = b"WITH tab(k) AS (SELECT Id FROM db.tab) DELETE FROM db.tab WHERE Id IN (SELECT k FROM tab)";
+    let syntax = parse_query(sql);
+    let Some(BoundStatement::Delete(delete)) =
+        bind_statement(syntax.root(), sql, context(), &TestCatalog).unwrap() else {
+            panic!("expected a bound delete");
+        };
+    assert!(matches!(delete.from.subqueries[0].relations[0],
+        BoundRelation::CommonTable { reference: CommonTableRef { levels: 0, index: 0 }, .. }));
+    for sql in [b"WITH tab AS (SELECT Id FROM db.tab) DELETE FROM tab".as_slice(),
+                b"WITH tab AS (SELECT Id FROM db.tab) UPDATE tab SET Id=1"] {
+        let syntax = parse_query(sql);
+        assert!(bind_statement(syntax.root(), sql, context(), &TestCatalog).unwrap().is_none());
+    }
+}
+
+#[test]
 fn checks_unused_definitions_and_keeps_explicit_cte_alias_case() {
     let sql = b"WITH q(k,K) AS (SELECT Id, secret FROM db.tab) SELECT q.* FROM q";
     let parsed = parse_query(sql);

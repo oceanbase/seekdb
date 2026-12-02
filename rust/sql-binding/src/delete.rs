@@ -49,7 +49,14 @@ pub(crate) fn bind_delete<'sql, C: CatalogSnapshot + ParameterFacts>(
         return Ok(None);
     }
     let scope = WriteScope::default();
-    let frame = scope.frame(original_sql, context.query);
+    let mut frame = scope.frame(original_sql, context.query);
+    let Some(common_tables) = scope.common_tables(syntax, frame, context.query, catalog)? else {
+        return Ok(None);
+    };
+    let ctes = crate::cte::CteScope::definitions(&common_tables, None);
+    if !common_tables.is_empty() {
+        frame.ctes = Some(&ctes);
+    }
     let Some(from) = bind_write_from(delete.sources(), frame, context.query, catalog)? else {
         return Ok(None);
     };
@@ -87,8 +94,11 @@ pub(crate) fn bind_delete<'sql, C: CatalogSnapshot + ParameterFacts>(
             tail = Ok(Some(order));
         }
     }
+    if !common_tables.is_empty() && (matches!(filter, Ok(None)) || matches!(tail, Ok(None))) {
+        return Ok(None);
+    }
     Ok(Some(BoundDelete {
-        from: from.into_write_from(scope.subqueries.into_inner()),
+        from: from.into_write_from(common_tables, scope.subqueries.into_inner()),
         targets,
         filter,
         tail,
