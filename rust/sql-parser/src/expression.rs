@@ -472,6 +472,7 @@ pub enum CastTarget {
     Numeric { ty: sql_types::SqlType, zero_decimal_precision: bool },
     Float { precision: u8 },
     Double,
+    Json,
     Temporal { kind: TemporalCastKind, scale: i16 },
     String { length: i32, kind: StringCastKind },
 }
@@ -556,6 +557,7 @@ impl Node {
                 CastTarget::Float { precision: syntax.precision as u8 }
             }
             TypeName::Double => CastTarget::Double,
+            TypeName::Json => CastTarget::Json,
             TypeName::Date => temporal(TemporalCastKind::Date, syntax.length),
             TypeName::DateTime if syntax.scale <= 6 => temporal(TemporalCastKind::DateTime, syntax.scale),
             TypeName::Time if syntax.scale <= 6 => temporal(TemporalCastKind::Time, syntax.scale),

@@ -18,7 +18,7 @@ use sql_parser::BinaryOperator;
 use crate::types::{ColumnType, ScalarType};
 use crate::{BoundParameter, Expression, QueryContext};
 
-const BINARY_COLLATION: u16 = 63;
+use crate::types::BINARY_COLLATION;
 const MAX_DECIMAL_PRECISION: i16 = 81;
 const MAX_DECIMAL_SCALE: i16 = 30;
 
@@ -199,6 +199,7 @@ impl ArithmeticOperand {
                     | ScalarType::Float64
                     | ScalarType::UnsignedFloat32
                     | ScalarType::UnsignedFloat64
+                    | ScalarType::HexString
             )
             || (matches!(
                 expression,

@@ -1,0 +1,57 @@
+SELECT _binary 'ab' AS binary_text,_binary X'6162' AS binary_hex,
+_utf8mb4 X'c3a9' AS utf8_hex,_utf8mb3 'é猫🙂' AS utf8_text,N'é猫🙂' AS national;
+binary_text	binary_hex	utf8_hex	utf8_text	national
+ab	ab	é	é猫🙂	é猫🙂
+SELECT _utf8 'é' '猫' AS ucat,N'é' '猫' AS ncat,_binary 'a' 'b' AS bcat;
+ucat	ncat	bcat
+é猫	é猫	ab
+SELECT _utf8mb4 X'ff' AS invalid_utf8;
+ERROR HY000: Invalid utf8mb4 character string: 'FF'
+SELECT CAST(_binary X'6162' AS JSON) AS binary_json,CAST(_utf8mb4 X'5b315d' AS JSON) AS json_doc;
+binary_json	json_doc
+"base64:type253:YWI="	[1]
+CREATE TABLE binder_charset (id INT PRIMARY KEY,s VARBINARY(20),t VARCHAR(20));
+INSERT INTO binder_charset VALUES (1,_binary X'6162',_utf8mb4 X'c3a9'),(2,_binary 'ab',N'é'),(3,NULL,NULL);
+SELECT id,s,t FROM binder_charset WHERE s=_binary X'6162' AND t=_utf8mb4 'é' ORDER BY id;
+id	s	t
+1	ab	é
+2	ab	é
+CREATE TABLE binder_charset_ctas AS SELECT _binary X'6162' AS b,_utf8mb4 X'c3a9' AS u,N'é猫' AS n,
+_binary '' AS eb WHERE 1=0;
+SELECT column_name,column_type,is_nullable,character_maximum_length,collation_name FROM information_schema.columns
+WHERE table_schema=DATABASE() AND table_name='binder_charset_ctas' ORDER BY ordinal_position;
+column_name	column_type	is_nullable	character_maximum_length	collation_name
+b	varbinary(2)	NO	2	NULL
+u	varchar(1)	NO	1	utf8mb4_general_ci
+n	varchar(2)	NO	2	utf8mb4_general_ci
+eb	varbinary(0)	NO	0	NULL
+DROP TABLE binder_charset_ctas;
+CREATE VIEW binder_charset_v AS SELECT id,_binary X'6162' AS b,_utf8mb4 X'c3a9' AS h,N'é猫' AS n FROM binder_charset;
+SELECT * FROM binder_charset_v ORDER BY id;
+id	b	h	n
+1	ab	é	é猫
+2	ab	é	é猫
+3	ab	é	é猫
+DROP VIEW binder_charset_v;
+PREPARE binder_charset_ps FROM 'SELECT ? = _binary X''6162'' AS same_bits,_utf8mb4 X''c3a9'' AS introduced';
+SET @cast_value=_binary 'ab';
+EXECUTE binder_charset_ps USING @cast_value;
+same_bits	introduced
+1	é
+SET @cast_value=NULL;
+EXECUTE binder_charset_ps USING @cast_value;
+same_bits	introduced
+NULL	é
+DEALLOCATE PREPARE binder_charset_ps;
+UPDATE binder_charset SET s=_binary X'6163',t=N'é猫' WHERE id=1;
+INSERT INTO binder_charset VALUES(4,_binary 'abc',_utf8mb4 X'c3a9');
+SELECT id,s,t FROM binder_charset ORDER BY id;
+id	s	t
+1	ac	é猫
+2	ab	é
+3	NULL	NULL
+4	abc	é
+DROP TABLE binder_charset;
+SET NAMES utf8mb4 COLLATE utf8mb4_general_ci;
+SELECT _utf8 'abc' AS a,'abc' AS a ORDER BY a;
+ERROR 23000: Column 'a' in order clause is ambiguous

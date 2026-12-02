@@ -1,0 +1,29 @@
+CREATE TABLE binder_json_cast (id INT PRIMARY KEY, n BIGINT, s VARCHAR(40), j JSON);
+INSERT INTO binder_json_cast VALUES (1,16777217,'{"a":1}',CAST('[1,true]' AS JSON)),
+(2,-100,'["é猫🙂",null]',CAST('{"a":"é猫🙂"}' AS JSON)),(3,NULL,NULL,NULL);
+SELECT CAST(NULL AS JSON) AS sql_nil,CAST('null' AS JSON) AS json_nil,
+CAST(BINARY '{"n":1}' AS JSON) AS binary_value,CAST(18446744073709551615 AS JSON) AS max_unsigned;
+SELECT id,CAST(s AS JSON) AS doc,CAST(n AS JSON) AS number,CAST(j AS JSON) AS copied
+FROM binder_json_cast ORDER BY id;
+SELECT CAST(CAST('[1,"é"]' AS JSON) AS CHAR) AS rendered;
+--error 3141
+SELECT CAST('' AS JSON);
+--error 3141
+SELECT CAST('not a document' AS JSON);
+CREATE TABLE binder_json_ctas AS SELECT CAST(s AS JSON) AS doc FROM binder_json_cast;
+SELECT column_name,column_type,is_nullable FROM information_schema.columns
+WHERE table_schema=DATABASE() AND table_name='binder_json_ctas';
+DROP TABLE binder_json_ctas;
+CREATE VIEW binder_json_v AS SELECT id,CAST(s AS JSON) AS doc FROM binder_json_cast;
+SELECT * FROM binder_json_v ORDER BY id;
+DROP VIEW binder_json_v;
+PREPARE binder_json_ps FROM 'SELECT CAST(? AS JSON) AS doc';
+SET @cast_value='["é猫🙂",null]';
+EXECUTE binder_json_ps USING @cast_value;
+SET @cast_value=NULL;
+EXECUTE binder_json_ps USING @cast_value;
+DEALLOCATE PREPARE binder_json_ps;
+UPDATE binder_json_cast SET j=CAST(s AS JSON) WHERE id=1;
+INSERT INTO binder_json_cast(id,j) VALUES(4,CAST('true' AS JSON));
+SELECT id,j FROM binder_json_cast ORDER BY id;
+DROP TABLE binder_json_cast;

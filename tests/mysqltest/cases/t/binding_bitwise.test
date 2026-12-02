@@ -1,0 +1,33 @@
+CREATE TABLE binder_bitwise (id INT PRIMARY KEY,n BIGINT,u BIGINT UNSIGNED,s VARCHAR(20),d DECIMAL(8,2),b BIT(8));
+INSERT INTO binder_bitwise VALUES
+(1,-1,18446744073709551615,'12.99',2.50,10),
+(2,-9223372036854775808,128,'oops',-2.50,128),(3,NULL,NULL,NULL,NULL,NULL);
+SELECT 9&6 AS a,9|6 AS o,9^6 AS x,1<<63 AS l,1<<64 AS z,18446744073709551615>>63 AS r,~0 AS neg;
+SELECT -1&-1 AS same_bits,~NULL AS nil,NULL<<1 AS nil_l,1>>-1 AS negative_shift;
+SELECT id,n&u AS a,n|u AS o,n^u AS x,n<<u AS l,u>>n AS r,~n AS inv
+FROM binder_bitwise ORDER BY id;
+SELECT id,s&15 AS string_bits,d|1 AS decimal_bits,b^1 AS bit_column,~s AS inv
+FROM binder_bitwise ORDER BY id;
+SELECT id,CASE WHEN n IS NULL THEN NULL ELSE (n&255)+1 END AS v
+FROM binder_bitwise ORDER BY id;
+--error 1241
+SELECT (1,2)&3;
+--error 1241
+SELECT ~(1,2);
+CREATE TABLE binder_bitwise_ctas AS SELECT (n&255) AS a,~u AS b,n<<1 AS c FROM binder_bitwise;
+SELECT column_name,column_type,is_nullable,numeric_precision,numeric_scale FROM information_schema.columns
+WHERE table_schema=DATABASE() AND table_name='binder_bitwise_ctas' ORDER BY ordinal_position;
+DROP TABLE binder_bitwise_ctas;
+CREATE VIEW binder_bitwise_v AS SELECT id,n&255 AS a,~u AS b,n<<1 AS c FROM binder_bitwise;
+SELECT * FROM binder_bitwise_v ORDER BY id;
+DROP VIEW binder_bitwise_v;
+PREPARE binder_bitwise_ps FROM 'SELECT ?&255 AS masked,~? AS inv,1<<? AS shifted';
+SET @bits=-1, @shift=63;
+EXECUTE binder_bitwise_ps USING @bits,@bits,@shift;
+SET @bits=NULL, @shift=64;
+EXECUTE binder_bitwise_ps USING @bits,@bits,@shift;
+DEALLOCATE PREPARE binder_bitwise_ps;
+UPDATE binder_bitwise SET u=(u&255)^1 WHERE id=1;
+INSERT INTO binder_bitwise(id,n,u) VALUES(4,3|4,1<<63);
+SELECT id,n,u FROM binder_bitwise ORDER BY id;
+DROP TABLE binder_bitwise;

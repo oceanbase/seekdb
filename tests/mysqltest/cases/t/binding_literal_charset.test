@@ -1,0 +1,30 @@
+SELECT _binary 'ab' AS binary_text,_binary X'6162' AS binary_hex,
+_utf8mb4 X'c3a9' AS utf8_hex,_utf8mb3 'é猫🙂' AS utf8_text,N'é猫🙂' AS national;
+SELECT _utf8 'é' '猫' AS ucat,N'é' '猫' AS ncat,_binary 'a' 'b' AS bcat;
+--error 1300
+SELECT _utf8mb4 X'ff' AS invalid_utf8;
+SELECT CAST(_binary X'6162' AS JSON) AS binary_json,CAST(_utf8mb4 X'5b315d' AS JSON) AS json_doc;
+CREATE TABLE binder_charset (id INT PRIMARY KEY,s VARBINARY(20),t VARCHAR(20));
+INSERT INTO binder_charset VALUES (1,_binary X'6162',_utf8mb4 X'c3a9'),(2,_binary 'ab',N'é'),(3,NULL,NULL);
+SELECT id,s,t FROM binder_charset WHERE s=_binary X'6162' AND t=_utf8mb4 'é' ORDER BY id;
+CREATE TABLE binder_charset_ctas AS SELECT _binary X'6162' AS b,_utf8mb4 X'c3a9' AS u,N'é猫' AS n,
+_binary '' AS eb WHERE 1=0;
+SELECT column_name,column_type,is_nullable,character_maximum_length,collation_name FROM information_schema.columns
+WHERE table_schema=DATABASE() AND table_name='binder_charset_ctas' ORDER BY ordinal_position;
+DROP TABLE binder_charset_ctas;
+CREATE VIEW binder_charset_v AS SELECT id,_binary X'6162' AS b,_utf8mb4 X'c3a9' AS h,N'é猫' AS n FROM binder_charset;
+SELECT * FROM binder_charset_v ORDER BY id;
+DROP VIEW binder_charset_v;
+PREPARE binder_charset_ps FROM 'SELECT ? = _binary X''6162'' AS same_bits,_utf8mb4 X''c3a9'' AS introduced';
+SET @cast_value=_binary 'ab';
+EXECUTE binder_charset_ps USING @cast_value;
+SET @cast_value=NULL;
+EXECUTE binder_charset_ps USING @cast_value;
+DEALLOCATE PREPARE binder_charset_ps;
+UPDATE binder_charset SET s=_binary X'6163',t=N'é猫' WHERE id=1;
+INSERT INTO binder_charset VALUES(4,_binary 'abc',_utf8mb4 X'c3a9');
+SELECT id,s,t FROM binder_charset ORDER BY id;
+DROP TABLE binder_charset;
+SET NAMES utf8mb4 COLLATE utf8mb4_general_ci;
+--error 1052
+SELECT _utf8 'abc' AS a,'abc' AS a ORDER BY a;

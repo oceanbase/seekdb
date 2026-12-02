@@ -30,6 +30,7 @@ mod scalar;
 mod set;
 mod sources;
 mod tail;
+mod temporal;
 pub mod types;
 mod update;
 mod window;
@@ -47,9 +48,13 @@ use catalog::{CatalogSnapshot, Column, ColumnType, RelationLookup, TableName};
 pub use cte::{BoundCommonTable, CommonTableRef};
 use cte::CteScope;
 use sql_parser::{expression::CastTarget, query::NamedTable, Node, NodeKind, ParameterEffects};
+pub use temporal::{
+    BoundTemporalLiteral, TemporalConversionError, TemporalConverter, TemporalKind, TemporalValue,
+};
 
 pub use aggregate::{Aggregate, AggregateFunction};
 pub use arithmetic::{Arithmetic, ArithmeticOperator};
+pub use bridge::RuntimeTemporalConverter;
 pub use case::BoundCase;
 pub use grouping::{BindingWarning, BoundGrouping};
 pub use insert::{BoundInsert, BoundInsertSource, InsertAssignments, InsertRow, InsertRows, WriteColumn};
@@ -77,6 +82,7 @@ impl<C: CatalogSnapshot + ParameterFacts> BindingCatalog for C {}
 pub struct QueryContext<'a> {
     pub decimal_literals: bool,
     pub mysql_dates: bool,
+    pub temporal_converter: Option<&'a dyn TemporalConverter>,
     pub infer_decimal_integer: bool,
     pub min_integer_precision: i16,
     pub no_unsigned_subtraction: bool,
@@ -102,6 +108,7 @@ impl Default for QueryContext<'_> {
         Self {
             decimal_literals: false,
             mysql_dates: false,
+            temporal_converter: None,
             infer_decimal_integer: false,
             min_integer_precision: 0,
             no_unsigned_subtraction: false,
@@ -219,6 +226,7 @@ pub struct OutputColumn<'sql> {
 pub enum Expression {
     Null,
     Literal(Box<BoundLiteral>),
+    TemporalLiteral(BoundTemporalLiteral),
     DateUnit(Vec<u8>),
     Boolean(bool),
     Parameter(BoundParameter),
@@ -240,6 +248,7 @@ pub enum Expression {
         precision: i16,
     },
     Arithmetic(Box<Arithmetic>),
+    Bitwise { operator: BitwiseOperator, operands: Box<[Expression]>, ty: ColumnType },
     Cast {
         value: Box<Expression>,
         target: CastTarget,
@@ -258,8 +267,26 @@ pub enum Expression {
 
 #[derive(Clone, PartialEq)]
 pub struct BoundLiteral {
-    pub bytes: Vec<u8>,
+    pub bytes: Box<[u8]>,
     pub ty: ColumnType,
+    pub form: LiteralForm,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum LiteralForm {
+    Text,
+    Hex,
+    Decimal,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum BitwiseOperator {
+    And,
+    Or,
+    Xor,
+    ShiftLeft,
+    ShiftRight,
+    Not,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -343,6 +370,7 @@ pub enum BindError<CatalogError> {
     SelectOptions(SelectOptionError),
     Window(WindowError),
     Catalog(CatalogError),
+    TemporalConversion(TemporalConversionError),
 }
 
 pub fn bind_statement<'sql, C: CatalogSnapshot + ParameterFacts>(

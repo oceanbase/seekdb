@@ -12,9 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::borrow::Cow;
+
 use sql_types::{IntegerType::{Signed, Unsigned}, IntegerWidth::{Bits8, Bits64}, SqlType};
 use sql_parser::expression::{CastTarget, StringCastKind, TemporalCastKind};
-use sql_parser::{LiteralKind, Node, ParameterLoweringKind};
+use sql_parser::{BinaryOperator, LiteralKind, Node, ParameterLoweringKind};
 
 use crate::aggregate::AggregateInput;
 use crate::case::CaseInput;
@@ -22,23 +24,25 @@ use crate::grouping::bind_column_reference;
 use crate::namespace::{bind_column, bind_outer_column, bind_subquery, Namespace};
 use crate::predicate::PredicateInput;
 use crate::tail::{output_column, OutputReference};
-use crate::types::{ColumnType, ScalarType};
+use crate::types::{ColumnType, ScalarType, BINARY_COLLATION, UTF8MB4_GENERAL_CI};
 use crate::window::WindowInput;
 use crate::{
-    integral_literal_precision, ordinary_column_path, Arithmetic, ArithmeticOperator, BindError,
-    BoundParameter, ColumnScope, Expression, ParameterLookup, ParameterType,
-    QueryContext,
+    integral_literal_precision, ordinary_column_path, Arithmetic, ArithmeticOperator, BindError, BitwiseOperator,
+    BoundParameter, BoundTemporalLiteral, ColumnScope, Expression, LiteralForm, ParameterLookup,
+    ParameterType, QueryContext, TemporalConversionError, TemporalKind, TemporalValue,
 };
 
-const BINARY_COLLATION: u16 = 63;
+const UTF8MB4_BIN_COLLATION: u16 = 46;
 pub(crate) const MAX_EXPRESSION_DEPTH: usize = 64;
 
 pub(crate) enum OperandInput<'sql> {
     Column(&'sql [Node]),
     InsertedColumn(&'sql [Node]),
     Constant(Expression),
+    TemporalLiteral(TemporalKind, &'sql [u8]),
     Parameter(usize),
     Arithmetic(ArithmeticOperator, Box<[Self; 2]>),
+    Bitwise(BitwiseOperator, Box<[Self]>),
     Cast { value: Box<Self>, target: CastTarget, charset: &'sql [u8] },
     Case(Box<CaseInput<'sql>>),
     Aggregate(AggregateInput<'sql>),
@@ -110,8 +114,45 @@ impl<'sql> OperandInput<'sql> {
             if literal.kind == LiteralKind::Boolean {
                 return Some(Self::Constant(Expression::Boolean(literal.integer == 1)));
             }
-            if literal.kind == LiteralKind::String && literal.charset.is_empty() {
-                return text_literal(literal.text, context).map(Self::Constant);
+            if let Some(kind) = TemporalKind::from_literal(literal.kind, context.mysql_dates) {
+                return Some(Self::TemporalLiteral(kind, literal.text));
+            }
+            let charset = if literal.kind == LiteralKind::NationalString && !literal.concatenated && literal.charset.is_empty() {
+                "utf8mb4"
+            } else {
+                literal.charset
+            };
+            if matches!(literal.kind, LiteralKind::String | LiteralKind::NationalString)
+                || (literal.kind == LiteralKind::Binary && !charset.is_empty())
+            {
+                let (collation, utf8) = match charset {
+                    "" => (context.connection_collation, context.utf8_connection),
+                    "utf8mb4" => (UTF8MB4_GENERAL_CI, true),
+                    "binary" => (BINARY_COLLATION, false),
+                    _ => return None,
+                };
+                let (bytes, form) = if literal.kind == LiteralKind::Binary {
+                    (Cow::Owned(sql_parser::decode_binary_literal(literal.text, literal.binary_notation)), LiteralForm::Hex)
+                } else {
+                    (Cow::Borrowed(literal.text), LiteralForm::Text)
+                };
+                return text_literal(bytes, collation, utf8, form).map(Self::Constant);
+            }
+            if literal.kind == LiteralKind::Binary && literal.charset.is_empty() {
+                let bytes = sql_parser::decode_binary_literal(literal.text, literal.binary_notation);
+                return Some(Self::Constant(Expression::Literal(Box::new(crate::BoundLiteral {
+                    form: LiteralForm::Hex,
+                    ty: ColumnType {
+                        scalar: ScalarType::HexString,
+                        nullable: false,
+                        precision: -1,
+                        scale: 0,
+                        length: i32::try_from(bytes.len()).ok()?,
+                        length_in_characters: false,
+                        collation: BINARY_COLLATION,
+                    },
+                    bytes: bytes.into_boxed_slice(),
+                }))));
             }
             return numeric_literal(
                 literal.kind,
@@ -156,7 +197,16 @@ impl<'sql> OperandInput<'sql> {
         if let Some(predicate) = PredicateInput::read(node, context, depth) {
             return Some(Self::Predicate(Box::new(predicate)));
         }
+        if let Some(value) = node.bitwise_negation() {
+            let value = Self::read_nested(value, context, false, depth + 1)?;
+            return Some(Self::Bitwise(BitwiseOperator::Not, Box::new([value])));
+        }
         let (operator, left, right) = node.binary_expression()?;
+        if let Some(operator) = BitwiseOperator::from_binary(operator) {
+            let left = Self::read_nested(left, context, false, depth + 1)?;
+            let right = Self::read_nested(right, context, false, depth + 1)?;
+            return Some(Self::Bitwise(operator, Box::new([left, right])));
+        }
         let operator = if lowering.is_some() {
             ArithmeticOperator::Add
         } else {
@@ -170,8 +220,9 @@ impl<'sql> OperandInput<'sql> {
 
     pub(crate) fn is_constant(&self) -> bool {
         match self {
-            Self::Constant(_) | Self::Parameter(_) => true,
+            Self::Constant(_) | Self::TemporalLiteral(..) | Self::Parameter(_) => true,
             Self::Arithmetic(_, operands) => operands.iter().all(Self::is_constant),
+            Self::Bitwise(_, operands) => operands.iter().all(Self::is_constant),
             _ => false,
         }
     }
@@ -180,6 +231,7 @@ impl<'sql> OperandInput<'sql> {
         match self {
             Self::Column(_) | Self::InsertedColumn(_) => true,
             Self::Arithmetic(_, operands) => operands.iter().any(Self::references_column),
+            Self::Bitwise(_, operands) => operands.iter().any(Self::references_column),
             Self::Cast { value, .. } => value.references_column(),
             Self::Case(case) => case.references_column(),
             Self::Aggregate(aggregate) => aggregate.references_column(),
@@ -241,6 +293,17 @@ impl<'sql> OperandInput<'sql> {
                 }
             }
             Self::Constant(value) => value.clone(),
+            Self::TemporalLiteral(kind, text) => {
+                let converter = context.temporal_converter.ok_or(BindError::TemporalConversion(
+                    TemporalConversionError::Unavailable,
+                ))?;
+                let decoded = converter.convert(*kind, text).map_err(BindError::TemporalConversion)?;
+                let (value, scale) = match decoded {
+                    TemporalValue::Valid { value, scale } => (Ok(value), scale),
+                    TemporalValue::Invalid => (Err((*text).into()), 0),
+                };
+                Expression::TemporalLiteral(BoundTemporalLiteral { kind: *kind, value, scale })
+            }
             Self::Parameter(index) => {
                 let index = *index;
                 let parameter = match parameters.parameter(index) {
@@ -260,6 +323,34 @@ impl<'sql> OperandInput<'sql> {
                     return Ok(None);
                 };
                 return Ok(Arithmetic::bind(*operator, left, right, context));
+            }
+            Self::Bitwise(operator, operands) => {
+                let mut values = Vec::with_capacity(operands.len());
+                for operand in operands {
+                    let Some(value) = operand.bind(scope, context, location, parameters)? else {
+                        return Ok(None);
+                    };
+                    values.push(value);
+                }
+                if values.iter().any(|value| value.value_width() != 1) {
+                    return Ok(None);
+                }
+                let integer = Unsigned(Bits64);
+                let precision = crate::types::integer_display_precision(integer);
+                let nullable = values.iter().any(|value| value.scalar_type().is_none_or(|ty| ty.nullable));
+                Expression::Bitwise {
+                    operator: *operator,
+                    operands: values.into_boxed_slice(),
+                    ty: ColumnType {
+                        scalar: ScalarType::Integer(integer),
+                        nullable,
+                        precision,
+                        scale: 0,
+                        length: i32::from(precision),
+                        length_in_characters: false,
+                        collation: BINARY_COLLATION,
+                    },
+                }
             }
             Self::Aggregate(aggregate) => return aggregate.bind(scope, context, location, parameters),
             Self::Window(window) => return window.bind(scope, context, location, parameters),
@@ -297,6 +388,14 @@ impl<'sql> OperandInput<'sql> {
                         (scalar, i16::from(precision), -1, 0, nullable())
                     }
                     CastTarget::Double => (ScalarType::Float64, -1, -1, 0, nullable()),
+                    CastTarget::Json => {
+                        collation = UTF8MB4_BIN_COLLATION;
+                        let Some((length, characters)) = inferred_string_cast_length(&value, collation, context) else {
+                            return Ok(None);
+                        };
+                        length_in_characters = characters;
+                        (ScalarType::Json, -1, -1, length, nullable())
+                    }
                     CastTarget::String { length, kind } => {
                         collation = if kind != StringCastKind::Char {
                             BINARY_COLLATION
@@ -399,6 +498,7 @@ impl Expression {
                 expression.left.uses_parameter() || expression.right.uses_parameter()
             }
             Self::Case(case) => case.expressions().any(Self::uses_parameter),
+            Self::Bitwise { operands, .. } => operands.iter().any(Self::uses_parameter),
             Self::Cast { value, .. } => value.uses_parameter(),
             Self::Aggregate(aggregate) => aggregate.arguments.iter().any(Expression::uses_parameter),
             Self::Window(window) => window.expressions().any(Expression::uses_parameter),
@@ -414,6 +514,7 @@ impl Expression {
             Self::Subquery { .. } | Self::Quantified { .. } => true,
             Self::Arithmetic(operation) => operation.left.uses_query_scope(scope) || operation.right.uses_query_scope(scope),
             Self::Case(case) => case.expressions().any(|value| value.uses_query_scope(scope)),
+            Self::Bitwise { operands, .. } => operands.iter().any(|value| value.uses_query_scope(scope)),
             Self::Cast { value, .. } => value.uses_query_scope(scope),
             Self::Window(window) => window.expressions().any(|value| value.uses_query_scope(scope)),
             Self::Predicate(test) => test.any_operand(|expr| expr.uses_query_scope(scope)),
@@ -430,6 +531,7 @@ impl Expression {
                 expression.left.has_aggregate(scope) || expression.right.has_aggregate(scope)
             }
             Self::Case(case) => case.expressions().any(|value| value.has_aggregate(scope)),
+            Self::Bitwise { operands, .. } => operands.iter().any(|value| value.has_aggregate(scope)),
             Self::Cast { value, .. } => value.has_aggregate(scope),
             Self::Predicate(predicate) => predicate.any_operand(|value| value.has_aggregate(scope)),
             Self::Row(items) => items.iter().any(|value| value.has_aggregate(scope)),
@@ -442,6 +544,7 @@ impl Expression {
             Self::Window(_) => true,
             Self::Arithmetic(value) => value.left.has_window(scope) || value.right.has_window(scope),
             Self::Case(case) => case.expressions().any(|value| value.has_window(scope)),
+            Self::Bitwise { operands, .. } => operands.iter().any(|value| value.has_window(scope)),
             Self::Cast { value, .. } => value.has_window(scope),
             Self::Predicate(predicate) => predicate.any_operand(|value| value.has_window(scope)),
             Self::Row(items) => items.iter().any(|value| value.has_window(scope)),
@@ -468,9 +571,10 @@ impl Expression {
                 length, precision, ..
             } => (ScalarType::Integer(Unsigned(Bits64)), *length, *precision),
             Self::Arithmetic(expression) => return Some(expression.ty),
-            Self::Cast { ty, .. } => return Some(*ty),
+            Self::Cast { ty, .. } | Self::Bitwise { ty, .. } => return Some(*ty),
             Self::Case(case) => return case.ty,
             Self::Literal(literal) => return Some(literal.ty),
+            Self::TemporalLiteral(literal) => return Some(literal.ty()),
             Self::Aggregate(aggregate) => return aggregate.ty,
             Self::Window(window) => return window.ty(),
             Self::OutputColumn { ty, .. } | Self::OuterOutput { ty, .. } | Self::Subquery { ty, .. } => return *ty,
@@ -486,6 +590,19 @@ impl Expression {
             length: i32::from(length),
             length_in_characters: false,
             collation: BINARY_COLLATION,
+        })
+    }
+}
+
+impl BitwiseOperator {
+    fn from_binary(operator: BinaryOperator) -> Option<Self> {
+        Some(match operator {
+            BinaryOperator::BitAnd => Self::And,
+            BinaryOperator::BitOr => Self::Or,
+            BinaryOperator::BitXor => Self::Xor,
+            BinaryOperator::ShiftLeft => Self::ShiftLeft,
+            BinaryOperator::ShiftRight => Self::ShiftRight,
+            _ => return None,
         })
     }
 }
@@ -514,11 +631,16 @@ fn inferred_string_cast_length(
     }
     let ty = value.scalar_type()?;
     let literal_length = match value {
-        Expression::Literal(literal) if ty.scalar == Varchar => {
+        Expression::Literal(literal) if literal.form == LiteralForm::Hex && literal.bytes.is_empty() => {
+            return Some((-1, false));
+        }
+        Expression::Literal(literal) if matches!(ty.scalar, Varchar | HexString) => {
             let bytes = &literal.bytes;
             let size = if collation == BINARY_COLLATION {
                 bytes.len()
-            } else if collation == context.connection_collation && context.utf8_connection {
+            } else if context.utf8_connection
+                && (collation == context.connection_collation || collation == UTF8MB4_BIN_COLLATION)
+            {
                 std::str::from_utf8(bytes).ok()?.trim_end_matches(' ').chars().count()
             } else {
                 return None;
@@ -530,6 +652,7 @@ fn inferred_string_cast_length(
             Some(number.to_sql_text().len() + 1)
         }
         Expression::Literal(_) => return None,
+        Expression::TemporalLiteral(literal) => return Some((literal.string_length(), true)),
         Expression::SignedInteger { value, .. } => Some(value.to_string().len()),
         Expression::UnsignedInteger { value, .. } => Some(value.to_string().len()),
         Expression::Boolean(_) => Some(1),
@@ -551,7 +674,7 @@ fn inferred_string_cast_length(
         Date | MysqlDate => 10,
         Year => 4,
         Bit => (i32::from(if ty.scale > 0 { ty.scale } else { 64 }) + 7) / 8,
-        Varchar | Character | TinyText | Text | MediumText | LongText | Json => {
+        Varchar | Character | TinyText | Text | MediumText | LongText | Json | HexString => {
             return Some((ty.length, ty.length_in_characters));
         }
         Untyped => return None,
@@ -575,7 +698,7 @@ fn integer_cast_metadata(value: &Expression) -> Option<(i16, bool)> {
                 i32::from(ty.precision.max(default))
             }
         }
-        ScalarType::Character | ScalarType::Varchar => ty.length,
+        ScalarType::Character | ScalarType::Varchar | ScalarType::HexString => ty.length,
         ScalarType::Decimal | ScalarType::UnsignedDecimal | ScalarType::CompactDecimal
             if ty.precision > 0 && ty.scale >= 0 =>
         {
@@ -587,17 +710,18 @@ fn integer_cast_metadata(value: &Expression) -> Option<(i16, bool)> {
     Some((i16::try_from(length.min(21)).ok()?, ty.nullable))
 }
 
-fn text_literal(text: &[u8], context: QueryContext<'_>) -> Option<Expression> {
+fn text_literal(text: Cow<'_, [u8]>, collation: u16, utf8: bool, form: LiteralForm) -> Option<Expression> {
     i32::try_from(text.len()).ok()?;
-    let length = if text.is_ascii() || context.connection_collation == BINARY_COLLATION {
+    let length = if text.is_ascii() || collation == BINARY_COLLATION {
         text.len()
-    } else if context.utf8_connection {
-        std::str::from_utf8(text).ok()?.chars().count()
+    } else if utf8 {
+        std::str::from_utf8(&text).ok()?.chars().count()
     } else {
         return None;
     };
     Some(Expression::Literal(Box::new(crate::BoundLiteral {
-        bytes: text.to_vec(),
+        bytes: text.into_owned().into_boxed_slice(),
+        form,
         ty: ColumnType {
             scalar: ScalarType::Varchar,
             nullable: false,
@@ -605,7 +729,7 @@ fn text_literal(text: &[u8], context: QueryContext<'_>) -> Option<Expression> {
             scale: -1,
             length: i32::try_from(length).ok()?,
             length_in_characters: true,
-            collation: context.connection_collation,
+            collation,
         },
     })))
 }
@@ -629,7 +753,8 @@ fn decimal_literal(text: &[u8], context: QueryContext<'_>) -> Option<Expression>
         return None;
     }
     Some(Expression::Literal(Box::new(crate::BoundLiteral {
-        bytes: text.to_vec(),
+        bytes: text.into(),
+        form: LiteralForm::Decimal,
         ty: ColumnType {
             scalar: if context.decimal_literals {
                 ScalarType::CompactDecimal

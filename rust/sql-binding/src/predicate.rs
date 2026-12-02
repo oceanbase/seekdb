@@ -421,6 +421,9 @@ fn matching_constant_types(left: &Expression, right: &Expression) -> bool {
         (Expression::Literal(left), Expression::Literal(right)) => {
             same_decimal_bound_type(left.ty, right.ty)
         }
+        (Expression::TemporalLiteral(left), Expression::TemporalLiteral(right)) => {
+            left.kind == right.kind
+        }
         (Expression::SignedInteger { .. }, Expression::SignedInteger { .. })
         | (Expression::UnsignedInteger { .. }, Expression::UnsignedInteger { .. })
         | (Expression::Boolean(_), Expression::Boolean(_))
@@ -527,5 +530,13 @@ fn comparable_expressions(left: &Expression, right: &Expression) -> bool {
     let (Some(left), Some(right)) = (left.scalar_type(), right.scalar_type()) else {
         return true;
     };
-    same_comparison_type(left, right) || (left.scalar.is_numeric() && right.scalar.is_numeric())
+    same_comparison_type(left, right)
+        || (left.scalar.is_numeric() && right.scalar.is_numeric())
+        || (left.scalar == right.scalar
+            && matches!(left.scalar, ScalarType::Time | ScalarType::DateTime | ScalarType::MysqlDateTime | ScalarType::Timestamp))
+        || (left.collation == crate::types::BINARY_COLLATION && right.collation == crate::types::BINARY_COLLATION && matches!(
+            (left.scalar, right.scalar),
+            (ScalarType::HexString, ScalarType::Varchar | ScalarType::Character)
+                | (ScalarType::Varchar | ScalarType::Character, ScalarType::HexString)
+        ))
 }

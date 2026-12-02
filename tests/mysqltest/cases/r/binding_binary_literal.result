@@ -1,0 +1,53 @@
+SELECT X'6162' AS quoted_hex,0x6162 AS hex_prefix,B'01100001' AS quoted_bits,0b01100001 AS bit_prefix;
+quoted_hex	hex_prefix	quoted_bits	bit_prefix
+ab	ab	a	a
+SELECT 0xF+1 AS odd_nibble,B'100000001'+0 AS wide_bits,~0x00 AS complement;
+odd_nibble	wide_bits	complement
+16	257	18446744073709551615
+SELECT X'' AS empty_hex,B'' AS empty_bits,0x00&0xff AS zero;
+empty_hex	empty_bits	zero
+		0
+SELECT CAST(0x100 AS SIGNED) AS signed_value,CAST(0x6162 AS JSON) AS json_blob;
+signed_value	json_blob
+256	"base64:type15:YWI="
+CREATE TABLE binder_binary (id INT PRIMARY KEY,s VARBINARY(20),n BIGINT UNSIGNED);
+INSERT INTO binder_binary VALUES(1,X'6162',10),(2,0x63,15),(3,NULL,NULL);
+SELECT id,s,n&0xff AS masked FROM binder_binary WHERE s=X'6162' OR s=0x63 ORDER BY id;
+id	s	masked
+1	ab	10
+2	c	15
+CREATE TABLE binder_binary_ctas AS SELECT X'6162' AS h,0xF AS odd,B'101' AS b,X'' AS e WHERE 1=0;
+SELECT column_name,column_type,is_nullable,character_maximum_length FROM information_schema.columns
+WHERE table_schema=DATABASE() AND table_name='binder_binary_ctas' ORDER BY ordinal_position;
+column_name	column_type	is_nullable	character_maximum_length
+h	varbinary(2)	NO	2
+odd	varbinary(1)	NO	1
+b	varbinary(1)	NO	1
+e	varbinary(0)	NO	0
+DROP TABLE binder_binary_ctas;
+CREATE VIEW binder_binary_v AS SELECT id,0x6162 AS hx,B'01100001' AS bt FROM binder_binary;
+SELECT * FROM binder_binary_v ORDER BY id;
+id	hx	bt
+1	ab	a
+2	ab	a
+3	ab	a
+DROP VIEW binder_binary_v;
+PREPARE binder_binary_ps FROM 'SELECT ? & 0xff AS masked,? = X\'6162\' AS equal_bits';
+SET @bits=-1,@bytes=X'6162';
+EXECUTE binder_binary_ps USING @bits,@bytes;
+masked	equal_bits
+255	1
+SET @bits=NULL;
+EXECUTE binder_binary_ps USING @bits,@bytes;
+masked	equal_bits
+NULL	1
+DEALLOCATE PREPARE binder_binary_ps;
+UPDATE binder_binary SET s=0b01100001,n=n & 0x101 WHERE id=1;
+INSERT INTO binder_binary VALUES(4,X'6162',B'1000'|0x3);
+SELECT id,HEX(s) AS bytes,n FROM binder_binary ORDER BY id;
+id	bytes	n
+1	61	0
+2	63	15
+3	NULL	NULL
+4	6162	11
+DROP TABLE binder_binary;

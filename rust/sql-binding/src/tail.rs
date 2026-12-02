@@ -254,6 +254,7 @@ pub(crate) fn output_column<E>(
             if matches!(
                 (left, right),
                 (Expression::Arithmetic(_), Expression::Arithmetic(_))
+                    | (Expression::Bitwise { .. }, Expression::Bitwise { .. })
                     | (Expression::Predicate(_), Expression::Predicate(_))
             ) && (left.uses_parameter() || right.uses_parameter())
             {

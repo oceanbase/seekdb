@@ -65,7 +65,7 @@ MODULES = {
     "pl-runtime": {"bridge": "src/bridge.rs", "deps": [":sql_parser_headers"]},
     "sql-binding": {
         "bridge": "src/bridge.rs",
-        "headers": ["include/catalog_reader.h"],
+        "headers": ["include/catalog_reader.h", "include/temporal_converter.h"],
         "deps": [":sql_parser_headers"],
     },
     "uuid-generator": {"bridge": "src/bridge.rs"},

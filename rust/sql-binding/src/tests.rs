@@ -24,6 +24,52 @@ use std::convert::Infallible;
 
 struct TestCatalog;
 
+#[test]
+fn bind_temporal_literals_with_an_explicit_value_converter() {
+    struct Converter;
+
+    impl TemporalConverter for Converter {
+        fn convert(&self, kind: TemporalKind, text: &[u8]) -> Result<TemporalValue, TemporalConversionError> {
+            match (kind, text) {
+                (TemporalKind::Date, b"2024-02-29") => Ok(TemporalValue::Valid { value: 19782, scale: 0 }),
+                (TemporalKind::MysqlDate, b"2024-02-29") => Ok(TemporalValue::Valid { value: 1036381, scale: 0 }),
+                (TemporalKind::Time, b"-02:03:04.12") => Ok(TemporalValue::Valid { value: -7384120000, scale: 2 }),
+                (TemporalKind::Date, b"2026-02-29") => Ok(TemporalValue::Invalid),
+                _ => Err(TemporalConversionError::System(-4013)),
+            }
+        }
+    }
+
+    let sql = b"SELECT DATE '2024-02-29', CAST(TIME '-02:03:04.12' AS CHAR)";
+    let parsed = parse_query(sql);
+    assert!(matches!(
+        bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog),
+        Err(BindError::TemporalConversion(TemporalConversionError::Unavailable))
+    ));
+    let context = QueryContext { temporal_converter: Some(&Converter), ..QueryContext::default() };
+    for (mysql_dates, scalar) in [(false, ScalarType::Date), (true, ScalarType::MysqlDate)] {
+        let context = QueryContext { mysql_dates, ..context };
+        let query = bind_query(parsed.root(), sql, context, &TestCatalog).ok().flatten().expect("bind temporal values");
+        assert!(matches!(query.projection[0].expression.scalar_type(), Some(ty)
+            if ty.scalar == scalar && !ty.nullable && ty.scale == 0));
+        assert!(matches!(query.projection[1].expression.scalar_type(), Some(ty)
+            if ty.scalar == ScalarType::Varchar && ty.length == 12));
+    }
+
+    let sql = b"SELECT DATE '2026-02-29'";
+    let parsed = parse_query(sql);
+    let query = bind_query(parsed.root(), sql, context, &TestCatalog).ok().flatten().expect("defer invalid value");
+    assert!(matches!(&query.projection[0].expression, Expression::TemporalLiteral(value)
+        if matches!(&value.value, Err(text) if text.as_ref() == b"2026-02-29")));
+
+    let sql = b"SELECT TIMESTAMP '2024-02-29'";
+    let parsed = parse_query(sql);
+    assert!(matches!(
+        bind_query(parsed.root(), sql, context, &TestCatalog),
+        Err(BindError::TemporalConversion(TemporalConversionError::System(-4013)))
+    ));
+}
+
 impl CatalogSnapshot for TestCatalog {
     type Error = Infallible;
 
@@ -1438,9 +1484,9 @@ fn binds_decimal_and_utf8_literals_in_constant_union_rows() {
         panic!("expected VALUES rows");
     };
     assert!(matches!(&rows[0], Expression::Literal(value)
-        if value.bytes == b"0.08" && value.ty.precision == 2 && value.ty.scale == 2));
+        if value.bytes.as_ref() == b"0.08" && value.ty.precision == 2 && value.ty.scale == 2));
     assert!(matches!(&rows[1], Expression::Literal(value)
-        if value.bytes == "ø".as_bytes() && value.ty.length == 1 && value.ty.collation == 45));
+        if value.bytes.as_ref() == "ø".as_bytes() && value.ty.length == 1 && value.ty.collation == 45));
     assert!(matches!(&rows[2], Expression::Literal(value) if value.ty.precision == 4));
 }
 

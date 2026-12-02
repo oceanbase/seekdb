@@ -30,6 +30,9 @@
 #include "sql/rewrite/ob_transform_utils.h"
 #include "sql/resolver/cmd/ob_load_data_stmt.h"
 #include "sql/resolver/expr/numeric_literal.h"
+#include "sql/resolver/expr/literal_decode_options.h"
+#include "sql/resolver/expr/temporal_literal_value.h"
+#include "sql/plan_cache/literal_token.h"
 #include "sql/engine/expr/ob_json_param_type.h"
 
 #include "sql/executor/ob_memory_tracker.h"
@@ -828,6 +831,7 @@ std::optional<binding::CatalogScalar> catalog_scalar(ObObjType type)
     case ObMySQLDateTimeType: return Scalar::MysqlDateTime;
     case ObCharType: return Scalar::Character;
     case ObVarcharType: return Scalar::Varchar;
+    case ObHexStringType: return Scalar::HexString;
     case ObTinyTextType: return Scalar::TinyText;
     case ObTextType: return Scalar::Text;
     case ObMediumTextType: return Scalar::MediumText;
@@ -998,6 +1002,22 @@ binding::ParameterFact binding::CatalogReader::read_parameter(size_t index) cons
   return result;
 }
 
+static peg::LiteralKind temporal_token_kind(binding::TemporalLiteralKind kind)
+{
+  using Kind = binding::TemporalLiteralKind;
+  switch (kind) {
+    case Kind::Date:
+    case Kind::MysqlDate:
+      return peg::LiteralKind::Date;
+    case Kind::Time:
+      return peg::LiteralKind::Time;
+    case Kind::DateTime:
+    case Kind::MysqlDateTime:
+      return peg::LiteralKind::Timestamp;
+  }
+  return peg::LiteralKind::Date;
+}
+
 binding::ProjectionTemplateBinding binding::CatalogReader::read_projection_template(
     const peg::Node &projection) const
 {
@@ -1095,7 +1115,8 @@ int binding::bind(const peg::Node &syntax, const ObResolverParams &params,
       !params.is_prepare_protocol_ ? OrderParameterMode::Unsupported
           : params.is_prepare_stage_ ? OrderParameterMode::Prepare : OrderParameterMode::Constant,
       mysql_dates,
-      static_cast<uint16_t>(params.is_in_sys_view_ ? ObCharset::get_system_collation() : collation)};
+      static_cast<uint16_t>(params.is_in_sys_view_ ? ObCharset::get_system_collation() : collation),
+      params.session_info_->get_sql_mode()};
   const ParseInput input{sql_bytes(params.syntax_->original_source()), effects,
                          insert == nullptr ? nullptr : insert->syntax};
   OX(result = bind_statement(syntax, input,
@@ -1242,6 +1263,8 @@ int binding::report_error(const Diagnostic &result)
     }
     case Status::CatalogError:
       return result.catalog_error;
+    case Status::TemporalConversionError:
+      return result.catalog_error == OB_SUCCESS ? OB_ERR_UNEXPECTED : result.catalog_error;
     case Status::InvalidWindowPlacement:
       return OB_ERR_INVALID_WINDOW_FUNCTION_PLACE;
     case Status::InvalidWindowUse:
@@ -1324,9 +1347,9 @@ int binding::lower_table(const TableBinding &relation, const ObTableSchema &sche
   dependency.object_id_ = relation.id;
   dependency.object_type_ = DEPENDENCY_TABLE;
   dependency.version_ = relation.version;
-  dependency.is_db_explicit_ = relation.database_explicit;
+  dependency.is_db_explicit_ = params.is_in_view_ || relation.database_explicit;
   OZ(stmt.add_global_dependency_table(dependency));
-  OZ(stmt.add_ref_obj_version(OB_INVALID_ID, schema.get_database_id(), ObObjectType::VIEW,
+  OZ(stmt.add_ref_obj_version(resolver.get_view_ref_id(), schema.get_database_id(), ObObjectType::VIEW,
       dependency, allocator));
   OZ(stmt.add_bound_table_item(*item));
   if (schema.get_part_level() != PARTITION_LEVEL_ZERO || !schema.get_simple_index_infos().empty()) {
@@ -1428,8 +1451,10 @@ int lower_bound_parameter(const binding::ExpressionBinding &expression, ObResolv
                           ObRawExpr *&output);
 int lower_bound_constant(const binding::ExpressionBinding &expression, ObResolverParams &params,
                          ObRawExpr *&output);
-int lower_bound_literal(binding::ExpressionKind kind, const ObString &text, ObResolverParams &params,
+int lower_bound_literal(binding::ExpressionKind kind, const ObString &text, uint16_t collation, ObResolverParams &params,
                         ObRawExpr *&output);
+int lower_bound_temporal_literal(const binding::ExpressionBinding &literal, ObResolverParams &params,
+                                 ObRawExpr *&output);
 
 struct BoundExpressions {
   const binding::CatalogReader &catalog;
@@ -1520,15 +1545,25 @@ int BoundExpressions::lower(const binding::ExpressionBinding &value, ObRawExpr *
     case Kind::UnsignedInteger:
       OZ(lower_bound_constant(value, params, expr));
       break;
+    case Kind::TemporalLiteral:
+      OZ(lower_bound_temporal_literal(value, params, expr));
+      break;
     case Kind::TextLiteral:
-    case Kind::DecimalLiteral: {
+    case Kind::HexLiteral:
+    case Kind::IntroducedHexLiteral:
+    case Kind::DecimalLiteral:
+    case Kind::InvalidTemporalLiteral: {
       CK(value.relation <= bound.literal_bytes.size(),
          value.integer <= bound.literal_bytes.size() - value.relation,
          value.integer <= INT32_MAX);
       if (OB_SUCC(ret)) {
         const auto *text = reinterpret_cast<const char *>(bound.literal_bytes.data() + value.relation);
-        OZ(lower_bound_literal(value.kind, ObString(static_cast<int32_t>(value.integer), text),
-                               params, expr));
+        const ObString literal(static_cast<int32_t>(value.integer), text);
+        if (value.kind == Kind::InvalidTemporalLiteral) {
+          ret = report_invalid_temporal_literal(temporal_token_kind(value.temporal_kind), literal);
+        } else {
+          OZ(lower_bound_literal(value.kind, literal, value.literal_collation, params, expr));
+        }
       }
       break;
     }
@@ -1613,6 +1648,7 @@ int BoundExpressions::lower_subquery(const binding::ExpressionBinding &value, Ob
       ObSelectResolver child(params);
       child.set_current_level(resolver.get_current_level() + 1);
       child.set_current_view_level(resolver.get_current_view_level());
+      child.set_view_ref_id(resolver.get_view_ref_id());
       child.set_parent_namespace_resolver(&resolver);
       child.set_is_sub_stmt(true);
       ObSelectStmt *query = child.create_stmt<ObSelectStmt>();
@@ -1834,7 +1870,14 @@ ObItemType bound_operation_type(binding::OperationKind kind)
     case Kind::CastFloat:
     case Kind::CastDouble:
     case Kind::CastString:
-    case Kind::CastBinaryOperator: return T_FUN_SYS_CAST;
+    case Kind::CastBinaryOperator:
+    case Kind::CastJson: return T_FUN_SYS_CAST;
+    case Kind::BitAnd: return T_OP_BIT_AND;
+    case Kind::BitOr: return T_OP_BIT_OR;
+    case Kind::BitXor: return T_OP_BIT_XOR;
+    case Kind::BitShiftLeft: return T_OP_BIT_LEFT_SHIFT;
+    case Kind::BitShiftRight: return T_OP_BIT_RIGHT_SHIFT;
+    case Kind::BitNot: return T_OP_BIT_NEG;
     case Kind::Between: return T_OP_BTW;
     case Kind::NotBetween: return T_OP_NOT_BTW;
     case Kind::In: return T_OP_IN;
@@ -1899,10 +1942,12 @@ int BoundExpressions::lower_operation(const binding::OperationBinding &operation
     } else if (kind == Kind::IsNull || kind == Kind::IsNotNull) {
       OZ(ObRawExprUtils::build_is_not_null_expr(
           *params.expr_factory_, left, kind == Kind::IsNotNull, expr));
-    } else if (kind == Kind::Not) {
+    } else if (kind == Kind::Not || kind == Kind::BitNot) {
       OZ(params.expr_factory_->create_raw_expr(type, node));
       OZ(node->set_param_expr(left));
-      OZ(ObRawExprUtils::try_add_bool_expr(node, *params.expr_factory_));
+      if (kind == Kind::Not) {
+        OZ(ObRawExprUtils::try_add_bool_expr(node, *params.expr_factory_));
+      }
       OX(expr = node);
     } else if (kind == Kind::Exists || kind == Kind::NotExists
                || kind == Kind::Any || kind == Kind::All) {
@@ -1949,6 +1994,7 @@ int BoundExpressions::lower_cast(const binding::OperationBinding &operation, ObR
     case Kind::CastDouble: type = ObDoubleType; break;
     case Kind::CastString: type = ObCharType; break;
     case Kind::CastBinaryOperator: type = ObVarcharType; break;
+    case Kind::CastJson: type = ObJsonType; break;
     default: ret = OB_ERR_UNEXPECTED; break;
   }
   ObRawExpr *value = nullptr;
@@ -2354,26 +2400,69 @@ int lower_bound_constant(const binding::ExpressionBinding &expression, ObResolve
   return ret;
 }
 
-int lower_bound_literal(binding::ExpressionKind kind, const ObString &text, ObResolverParams &params,
+int lower_bound_temporal_literal(const binding::ExpressionBinding &literal, ObResolverParams &params,
+                                 ObRawExpr *&output)
+{
+  int ret = OB_SUCCESS;
+  ObObjParam value;
+  set_temporal_value(value, temporal_value_type(literal.temporal_kind), static_cast<int64_t>(literal.integer));
+  value.set_result_flag(NOT_NULL_FLAG);
+  value.set_scale(literal.temporal_scale);
+  value.set_param_meta(value.get_meta());
+  ObItemType type = T_TIMESTAMP;
+  const char *prefix = LITERAL_PREFIX_TIMESTAMP;
+  switch (temporal_token_kind(literal.temporal_kind)) {
+    case peg::LiteralKind::Date:
+      type = T_DATE;
+      prefix = LITERAL_PREFIX_DATE;
+      break;
+    case peg::LiteralKind::Time:
+      type = T_TIME;
+      prefix = MYSQL_LITERAL_PREFIX_TIME;
+      break;
+    default:
+      break;
+  }
+  ObConstRawExpr *expr = nullptr;
+  OZ(params.expr_factory_->create_raw_expr(type, expr));
+  CK(OB_NOT_NULL(expr));
+  if (OB_SUCC(ret)) {
+    expr->set_value(value);
+    expr->set_expr_obj_meta(value.get_param_meta());
+    expr->set_literal_prefix(ObString::make_string(prefix));
+    expr->set_accuracy(value.get_accuracy());
+    expr->set_result_flag(value.get_result_flag());
+    output = expr;
+  }
+  OZ(expr->calc_hash());
+  return ret;
+}
+
+int lower_bound_literal(binding::ExpressionKind kind, const ObString &text, uint16_t collation, ObResolverParams &params,
                         ObRawExpr *&output)
 {
   int ret = OB_SUCCESS;
   const bool is_text = kind == binding::ExpressionKind::TextLiteral;
+  const bool is_hex = kind == binding::ExpressionKind::HexLiteral;
+  const bool introduced_hex = kind == binding::ExpressionKind::IntroducedHexLiteral;
   ObObjParam value;
   ObString literal_prefix;
   auto &allocator = params.expr_factory_->get_allocator();
-  if (is_text) {
-    ObCollationType collation = CS_TYPE_INVALID;
+  if (is_hex) {
+    ObString owned;
+    OZ(ob_write_string(allocator, text, owned));
+    const LiteralToken literal{peg::LiteralKind::Binary, 0, owned, {}, false, 0};
+    OZ(ObResolverUtils::resolve_literal(literal, LiteralDecodeOptions{}, allocator, value, literal_prefix));
+  } else if (is_text || introduced_hex) {
     ObString owned;
     value.set_result_flag(NOT_NULL_FLAG);
-    OZ(params.session_info_->get_collation_connection(collation));
     // Literal width inference distinguishes a zero-length value from an absent buffer.
-    if (text.empty()) {
+    if (is_text && text.empty()) {
       owned = ObString::make_string("");
     } else {
       OZ(ob_write_string(allocator, text, owned));
     }
-    OZ(ObResolverUtils::resolve_string_literal(owned, ObVarcharType, collation, nullptr,
+    OZ(ObResolverUtils::resolve_string_literal(owned, ObVarcharType, static_cast<ObCollationType>(collation), nullptr,
                                                false, allocator, value));
   } else {
     bool decimal_integers = false;
@@ -2385,7 +2474,7 @@ int lower_bound_literal(binding::ExpressionKind kind, const ObString &text, ObRe
   }
 
   ObConstRawExpr *expr = nullptr;
-  OZ(params.expr_factory_->create_raw_expr(is_text ? T_VARCHAR : T_NUMBER, expr));
+  OZ(params.expr_factory_->create_raw_expr(is_hex || introduced_hex ? T_HEX_STRING : is_text ? T_VARCHAR : T_NUMBER, expr));
   CK(OB_NOT_NULL(expr));
   if (OB_SUCC(ret)) {
     expr->set_value(value);
@@ -2464,6 +2553,7 @@ int ObSelectResolver::lower_bound_query_relation(const binding::DerivedBinding &
   ObSelectResolver child(params_);
   child.set_current_level(current_level_);
   child.set_current_view_level(current_view_level_);
+  child.set_view_ref_id(get_view_ref_id());
   child.set_parent_namespace_resolver(get_parent_namespace_resolver());
   child.set_is_sub_stmt(!is_cte);
   query = child.create_stmt<ObSelectStmt>();
@@ -2562,6 +2652,7 @@ int ObSelectResolver::lower_bound_set(const binding::StatementBinding &bound,
     ObSelectResolver child(params_);
     child.set_current_level(current_level_);
     child.set_current_view_level(current_view_level_);
+    child.set_view_ref_id(get_view_ref_id());
     child.set_in_set_query(true);
     child.set_is_left_child(i == 0);
     child.set_parent_namespace_resolver(get_parent_namespace_resolver());
@@ -2901,7 +2992,10 @@ int ObSelectResolver::try_bind_query(const peg::Node &parse_tree, bool &handled,
   handled = false;
   // INSERT SELECT has a separate source namespace with no outer tables.
   const bool insert_source = upper_insert_resolver_ != nullptr;
-  if (OB_SUCC(ret) && (has_top_limit_ || insert_source
+  const bool stored_view = params_.is_in_view_ && !params_.is_in_sys_view_
+      && get_view_ref_id() != OB_INVALID_ID && session_info_ != nullptr
+      && !session_info_->is_table_name_hidden();
+  if (OB_SUCC(ret) && (has_top_limit_ || insert_source || stored_view
                       || params_.is_from_create_table_ || params_.is_from_create_view_)
       && binding::is_candidate(parse_tree, params_, insert_source)) {
     ObSEArray<const ObTableSchema *, 4> schemas;

@@ -234,8 +234,16 @@ impl Node {
     }
 
     pub fn logical_negation(&self) -> Option<&Self> {
+        self.negated_operand(ffi::UnaryOperator::LogicalNot)
+    }
+
+    pub fn bitwise_negation(&self) -> Option<&Self> {
+        self.negated_operand(ffi::UnaryOperator::BitwiseNot)
+    }
+
+    fn negated_operand(&self, operator: ffi::UnaryOperator) -> Option<&Self> {
         let node = self.unparenthesized();
-        (node.kind == Kind::Unary && node.unary_operator() == ffi::UnaryOperator::LogicalNot)
+        (node.kind == Kind::Unary && node.unary_operator() == operator)
             .then(|| crate::expression::unary_operand(node))
     }
 

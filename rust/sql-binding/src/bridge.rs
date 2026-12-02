@@ -21,7 +21,8 @@ use crate::{
     integral_literal_precision, ArithmeticOperator, AssignmentValue, BindError, BoundParameter,
     BoundStatement, BoundTail, ColumnRef, ColumnScope, Comparison, Expression, LogicalOperator,
     OrderParameter, ParameterFacts, ParameterLookup, ParameterType, Predicate, ProjectionTemplate,
-    QueryContext, Source, StatementContext, ValueRef,
+    QueryContext, Source, StatementContext, TemporalConversionError, TemporalConverter, TemporalKind,
+    TemporalValue, ValueRef,
 };
 
 #[cxx::bridge(namespace = "oceanbase::sql::binding")]
@@ -49,6 +50,31 @@ mod ffi {
         Subquery,
         Window,
         DateUnit,
+        HexLiteral,
+        IntroducedHexLiteral,
+        TemporalLiteral,
+        InvalidTemporalLiteral,
+    }
+
+    enum TemporalLiteralKind {
+        Date,
+        Time,
+        DateTime,
+        MysqlDate,
+        MysqlDateTime,
+    }
+
+    enum TemporalConversionStatus {
+        Value,
+        InvalidValue,
+        Error,
+    }
+
+    struct TemporalConversion {
+        status: TemporalConversionStatus,
+        value: i64,
+        scale: i16,
+        error: i32,
     }
 
     enum BindStatus {
@@ -105,6 +131,7 @@ mod ffi {
         InheritedWindowFrame,
         InheritedWindowOrder,
         CatalogError,
+        TemporalConversionError,
     }
 
     enum LookupStatus {
@@ -188,6 +215,13 @@ mod ffi {
         CastDouble,
         CastString,
         CastBinaryOperator,
+        CastJson,
+        BitAnd,
+        BitOr,
+        BitXor,
+        BitShiftLeft,
+        BitShiftRight,
+        BitNot,
     }
 
     enum CatalogScalar {
@@ -223,6 +257,7 @@ mod ffi {
         LongText,
         Bit,
         Json,
+        HexString,
     }
 
     struct CatalogColumn {
@@ -617,10 +652,13 @@ mod ffi {
     struct ExpressionBinding {
         kind: ExpressionKind,
         levels: u8,
+        literal_collation: u16,
         relation: usize,
         integer: u64,
         length: i16,
         precision: i16,
+        temporal_kind: TemporalLiteralKind,
+        temporal_scale: i16,
     }
 
     struct OperationBinding {
@@ -661,6 +699,7 @@ mod ffi {
         order_parameter: OrderParameterMode,
         mysql_dates: bool,
         cast_default_collation: u16,
+        sql_mode: u64,
     }
 
     struct ParseInput<'a> {
@@ -703,6 +742,13 @@ mod ffi {
             self: &CatalogReader,
             projection: &Node,
         ) -> ProjectionTemplateBinding;
+
+        include!("rust/sql-binding/include/temporal_converter.h");
+        fn convert_temporal_literal(
+            kind: TemporalLiteralKind,
+            text: &[u8],
+            sql_mode: u64,
+        ) -> TemporalConversion;
     }
 
     extern "Rust" {
@@ -754,6 +800,49 @@ mod ffi {
 }
 
 struct Catalog<'a>(std::cell::RefCell<core::pin::Pin<&'a mut ffi::CatalogReader>>);
+
+pub struct RuntimeTemporalConverter {
+    sql_mode: u64,
+    invalid_temporal: std::cell::Cell<bool>,
+}
+
+impl RuntimeTemporalConverter {
+    pub fn new(sql_mode: u64) -> Self {
+        Self {
+            sql_mode,
+            invalid_temporal: std::cell::Cell::new(false),
+        }
+    }
+}
+
+impl From<TemporalKind> for ffi::TemporalLiteralKind {
+    fn from(kind: TemporalKind) -> Self {
+        match kind {
+            TemporalKind::Date => Self::Date,
+            TemporalKind::Time => Self::Time,
+            TemporalKind::DateTime => Self::DateTime,
+            TemporalKind::MysqlDate => Self::MysqlDate,
+            TemporalKind::MysqlDateTime => Self::MysqlDateTime,
+        }
+    }
+}
+
+impl TemporalConverter for RuntimeTemporalConverter {
+    fn convert(&self, kind: TemporalKind, text: &[u8]) -> Result<TemporalValue, TemporalConversionError> {
+        let result = ffi::convert_temporal_literal(kind.into(), text, self.sql_mode);
+        match result.status {
+            ffi::TemporalConversionStatus::Value => Ok(TemporalValue::Valid {
+                value: result.value,
+                scale: result.scale,
+            }),
+            ffi::TemporalConversionStatus::InvalidValue => {
+                self.invalid_temporal.set(true);
+                Ok(TemporalValue::Invalid)
+            }
+            _ => Err(TemporalConversionError::System(result.error)),
+        }
+    }
+}
 
 impl CatalogSnapshot for Catalog<'_> {
     type Error = i32;
@@ -848,6 +937,7 @@ fn column_type(fact: ffi::TypeFacts) -> ColumnType {
             ffi::CatalogScalar::LongText => ScalarType::LongText,
             ffi::CatalogScalar::Bit => ScalarType::Bit,
             ffi::CatalogScalar::Json => ScalarType::Json,
+            ffi::CatalogScalar::HexString => ScalarType::HexString,
             _ => unreachable!("catalog reader emits a supported scalar type"),
         },
         nullable: fact.nullable,
@@ -1018,6 +1108,12 @@ fn diagnostic(error: BindError<i32>) -> ffi::Diagnostic {
             diagnostic.catalog_error = code;
             BindStatus::CatalogError
         }
+        BindError::TemporalConversion(error) => {
+            if let TemporalConversionError::System(code) = error {
+                diagnostic.catalog_error = code;
+            }
+            BindStatus::TemporalConversionError
+        }
     };
     diagnostic
 }
@@ -1121,10 +1217,12 @@ unsafe fn bind_statement(
             generated: column.generated,
         })
         .collect();
+    let temporal_converter = RuntimeTemporalConverter::new(modes.sql_mode);
     let context = StatementContext {
         query: QueryContext {
             decimal_literals: modes.decimal_literals,
             mysql_dates: modes.mysql_dates,
+            temporal_converter: Some(&temporal_converter),
             infer_decimal_integer: modes.infer_decimal_integer,
             min_integer_precision: modes.min_integer_precision,
             no_unsigned_subtraction: modes.no_unsigned_subtraction,
@@ -1168,6 +1266,10 @@ unsafe fn bind_statement(
     match bound {
         Ok(Some(statement)) => encode_with_insert_update(statement, insert.and_then(|insert| insert.update)),
         Ok(None) => empty_binding(),
+        // The resolver's expression lowering can report the invalid value before a later bind error.
+        Err(error)
+            if temporal_converter.invalid_temporal.get()
+                && !matches!(error, BindError::TemporalConversion(_)) => empty_binding(),
         Err(error) => ffi::StatementBinding {
             diagnostic: diagnostic(error),
             ..empty_binding()
@@ -1812,6 +1914,9 @@ impl EncodedExpressions {
     fn expression(&mut self, expression: Expression) -> ffi::ExpressionBinding {
         use ffi::ExpressionKind;
         let mut levels = 0;
+        let mut literal_collation = 0;
+        let mut temporal_kind = ffi::TemporalLiteralKind::Date;
+        let mut temporal_scale = 0;
         let (kind, relation, integer, length, precision) = match expression {
             Expression::OutputColumn { index, .. } => {
                 (ExpressionKind::OutputColumn, index, 0, 0, 0)
@@ -1825,15 +1930,31 @@ impl EncodedExpressions {
                 (ExpressionKind::DateUnit, offset, length, 0, 0)
             }
             Expression::Literal(literal) => {
-                let kind = if literal.ty.scalar == crate::types::ScalarType::Varchar {
-                    ExpressionKind::TextLiteral
-                } else {
-                    ExpressionKind::DecimalLiteral
+                use crate::LiteralForm;
+                let kind = match literal.form {
+                    LiteralForm::Text => ExpressionKind::TextLiteral,
+                    LiteralForm::Hex if literal.ty.scalar == crate::types::ScalarType::HexString => ExpressionKind::HexLiteral,
+                    LiteralForm::Hex => ExpressionKind::IntroducedHexLiteral,
+                    LiteralForm::Decimal => ExpressionKind::DecimalLiteral,
                 };
+                literal_collation = literal.ty.collation;
                 let offset = self.literal_bytes.len();
                 let length = literal.bytes.len() as u64;
-                self.literal_bytes.extend(literal.bytes);
+                self.literal_bytes.extend_from_slice(&literal.bytes);
                 (kind, offset, length, 0, 0)
+            }
+            Expression::TemporalLiteral(literal) => {
+                temporal_kind = literal.kind.into();
+                temporal_scale = literal.scale;
+                match literal.value {
+                    Ok(value) => (ExpressionKind::TemporalLiteral, 0, value as u64, 0, 0),
+                    Err(text) => {
+                        let offset = self.literal_bytes.len();
+                        let length = text.len() as u64;
+                        self.literal_bytes.extend_from_slice(&text);
+                        (ExpressionKind::InvalidTemporalLiteral, offset, length, 0, 0)
+                    }
+                }
             }
             Expression::Parameter(BoundParameter::Prepare { index }) => {
                 (ExpressionKind::PrepareParameter, 0, index as u64, 0, 0)
@@ -1915,6 +2036,23 @@ impl EncodedExpressions {
                 );
                 return self.push_operation(binding);
             }
+            Expression::Bitwise { operator, operands, .. } => {
+                use crate::BitwiseOperator;
+                use ffi::OperationKind as Kind;
+                let kind = match operator {
+                    BitwiseOperator::And => Kind::BitAnd,
+                    BitwiseOperator::Or => Kind::BitOr,
+                    BitwiseOperator::Xor => Kind::BitXor,
+                    BitwiseOperator::ShiftLeft => Kind::BitShiftLeft,
+                    BitwiseOperator::ShiftRight => Kind::BitShiftRight,
+                    BitwiseOperator::Not => Kind::BitNot,
+                };
+                let mut operands = operands.into_vec().into_iter();
+                let left = operands.next().expect("bitwise expression has an operand");
+                let right = operands.next().unwrap_or(Expression::Null);
+                let binding = self.operation(kind, left, right, Vec::new());
+                return self.push_operation(binding);
+            }
             Expression::Cast { value, target, ty } => {
                 use ffi::OperationKind as Kind;
                 let numeric_accuracy = |kind, precision: i16, scale: i16| {
@@ -1931,6 +2069,7 @@ impl EncodedExpressions {
                     ),
                     CastTarget::Float { precision } => numeric_accuracy(Kind::CastFloat, i16::from(precision), -1),
                     CastTarget::Double => numeric_accuracy(Kind::CastDouble, -1, -1),
+                    CastTarget::Json => numeric_accuracy(Kind::CastJson, 0, 0),
                     CastTarget::Temporal { kind, scale } => {
                         let kind = match kind {
                             TemporalCastKind::Date => Kind::CastDate,
@@ -1986,10 +2125,13 @@ impl EncodedExpressions {
         ffi::ExpressionBinding {
             kind,
             levels,
+            literal_collation,
             relation,
             integer,
             length,
             precision,
+            temporal_kind,
+            temporal_scale,
         }
     }
 
@@ -2022,10 +2164,13 @@ impl EncodedExpressions {
         let reference = ffi::ExpressionBinding {
             kind: ffi::ExpressionKind::Operation,
             levels: 0,
+            literal_collation: 0,
             relation: self.operations.len(),
             integer: 0,
             length: 0,
             precision: 0,
+            temporal_kind: ffi::TemporalLiteralKind::Date,
+            temporal_scale: 0,
         };
         self.operations.push(binding);
         reference
