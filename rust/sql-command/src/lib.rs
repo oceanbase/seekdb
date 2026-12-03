@@ -29,6 +29,7 @@ mod alter_column_dependencies;
 mod alter_column_rewrite;
 mod alter_column_route;
 mod alter_column_tasks;
+mod alter_index_tasks;
 mod alter_table_tasks;
 mod column_storage_type;
 mod schema_columns;

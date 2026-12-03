@@ -23,18 +23,30 @@ pub(crate) enum Work {
 pub(crate) enum Task {
     Empty,
     Normal,
+    AddOnline,
     AddInstant,
+    AddOffline,
     CompoundInstant,
     Drop,
     DropInstant,
     Redefinition,
+    Modify,
+    AddPrimary,
+    DropPrimary,
+    ReplacePrimary,
     Other(Work),
 }
 
 impl Task {
-    fn work(self) -> Work {
+    pub(crate) fn work(self) -> Work {
         match self {
-            Self::Drop | Self::Redefinition => Work::DoubleTable,
+            Self::AddOffline
+            | Self::Drop
+            | Self::Redefinition
+            | Self::Modify
+            | Self::AddPrimary
+            | Self::DropPrimary
+            | Self::ReplacePrimary => Work::DoubleTable,
             Self::Other(work) => work,
             _ => Work::Metadata,
         }

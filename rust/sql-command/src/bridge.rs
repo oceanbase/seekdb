@@ -1724,14 +1724,68 @@ mod ffi {
     enum AlterTableTaskKind {
         Empty,
         Normal,
+        AddOnline,
         AddInstant,
+        AddOffline,
         CompoundInstant,
         Drop,
         DropInstant,
         Redefinition,
+        Modify,
+        AddPrimary,
+        DropPrimary,
+        ReplacePrimary,
         OtherMetadata,
         OtherSingleTable,
         OtherDoubleTable,
+    }
+
+    enum IndexTaskAction {
+        Add,
+        Drop,
+        Rename,
+        OtherIndex,
+        AddPrimary,
+        DropPrimary,
+        ReplacePrimary,
+        DropForeignKey,
+    }
+
+    struct AlterIndexActionFact {
+        code: i32,
+        action: IndexTaskAction,
+        fulltext_or_multivalue: bool,
+    }
+
+    struct HeapIndexNameMatches {
+        code: i32,
+        source: bool,
+        destination: bool,
+    }
+
+    enum AlterIndexTaskError {
+        None,
+        Catalog,
+        Allocation,
+        ReusesSpecialName,
+        TooManySpecialIndexes,
+        HeapCatalog,
+        RenameFromReserved,
+        RenameToReserved,
+        ReservedName,
+        OfflineWithIndex,
+        CompoundPrimary,
+        PrimaryOnHeap,
+        MultiplePrimaryKeys,
+    }
+
+    struct AlterIndexTaskResult {
+        task: AlterTableTaskKind,
+        drops_and_adds: bool,
+        error: AlterIndexTaskError,
+        code: i32,
+        slot: usize,
+        previous_slot: usize,
     }
 
     enum AlterTableTaskError {
@@ -2840,17 +2894,6 @@ mod ffi {
         available: bool,
         modify: bool,
         declares_primary_key: bool,
-    }
-
-    enum PrimaryTaskRoute {
-        Add,
-        Replace,
-        Drop,
-        Redefine,
-        Heap,
-        Compound,
-        MultiplePrimaryKeys,
-        Unexpected,
     }
 
     enum PrimaryApplicationPlan {
@@ -4737,7 +4780,6 @@ mod ffi {
         fn read_execution_primary_child_rowkey(
             catalog: &PrimaryKeyExecutionCatalog, foreign_key: usize, column: usize,
         ) -> PrimaryKeyCatalogBool;
-        type PrimaryRoutingColumns;
         type CheckRefillCatalog;
         type CheckRefillWriter;
         fn read_stored_check(catalog: &CheckRefillCatalog, slot: usize) -> StoredCheckFact;
@@ -4986,7 +5028,6 @@ mod ffi {
         fn read_removal_partition_name(
             catalog: &PartitionRemovalCatalog, requested: bool, index: i64,
         ) -> CatalogRemovalName<'_>;
-        fn read_primary_routing_column(columns: &PrimaryRoutingColumns, index: usize) -> PrimaryRoutingColumn;
         fn apply_alteration_partition_change(
             ctx: Pin<&mut AlterTableCompileAdapter>,
             change: &BoundPartitionChange<'_>,
@@ -5201,6 +5242,13 @@ mod ffi {
         fn read_column_promotion_stored_action(reader: &ColumnPromotionReader, slot: usize) -> ColumnPromotionStoredAction;
         fn read_column_promotion_partition_key(reader: &ColumnPromotionReader, slot: usize) -> ColumnRouteBool;
         fn read_column_promotion_lob(reader: Pin<&mut ColumnPromotionReader>) -> ColumnPromotionLob;
+        type AlterIndexTaskReader;
+        fn read_alter_index_action(reader: &AlterIndexTaskReader, slot: usize) -> AlterIndexActionFact;
+        fn read_alter_index_drop_kind(reader: Pin<&mut AlterIndexTaskReader>, slot: usize) -> ColumnRouteBool;
+        fn alter_index_reuses_dropped_name(reader: &AlterIndexTaskReader, drop_slot: usize, rename_slot: usize) -> bool;
+        fn prepare_alter_heap_names(reader: Pin<&mut AlterIndexTaskReader>, slot: usize) -> ColumnRouteIndexCount;
+        fn compare_alter_heap_names(reader: Pin<&mut AlterIndexTaskReader>, action_slot: usize, index_slot: usize) -> HeapIndexNameMatches;
+        fn read_alter_index_column(reader: &AlterIndexTaskReader, slot: usize) -> PrimaryRoutingColumn;
         type AlterTableTaskReader;
         fn read_alter_task_has_lob(reader: &AlterTableTaskReader) -> ColumnRouteBool;
         fn check_alter_task_foreign_keys(reader: &AlterTableTaskReader, task: AlterTableTaskKind) -> i32;
@@ -5900,10 +5948,6 @@ mod ffi {
             action: PrimaryExecutionAction, facts: PrimaryExecutionFacts,
             catalog: &PrimaryKeyExecutionCatalog,
         ) -> PrimaryExecutionCheck;
-        fn route_primary_key_task(
-            action: PrimaryExecutionAction, has_task: bool, heap: bool,
-            column_count: usize, columns: &PrimaryRoutingColumns,
-        ) -> PrimaryTaskRoute;
         fn check_table_skip_indexes(
             columns: &SkipIndexColumns, column_count: usize, limit: u64,
         ) -> SkipIndexCheck;
@@ -5953,6 +5997,10 @@ mod ffi {
             reader: Pin<&mut ColumnPromotionReader>, task: ColumnTaskKind,
             facts: &ColumnTaskPromotionFacts,
         ) -> ColumnTaskPromotionResult;
+        fn route_alter_index_tasks(
+            reader: Pin<&mut AlterIndexTaskReader>, task: AlterTableTaskKind,
+            actions: usize, columns: usize, heap: bool,
+        ) -> AlterIndexTaskResult;
         fn route_alter_table_task(
             reader: Pin<&mut AlterTableTaskReader>, task: AlterTableTaskKind,
             facts: &AlterTableTaskFacts,
@@ -10720,40 +10768,6 @@ fn validate_primary_key_execution(
     }
 }
 
-fn route_primary_key_task(
-    action: ffi::PrimaryExecutionAction,
-    has_task: bool,
-    heap: bool,
-    column_count: usize,
-    columns: &ffi::PrimaryRoutingColumns,
-) -> ffi::PrimaryTaskRoute {
-    use crate::primary_key::{self, ChangeAction, ColumnChange, Task, TaskError};
-    use ffi::PrimaryTaskRoute as Route;
-
-    let Ok(action) = ChangeAction::try_from(action) else {
-        return Route::Unexpected;
-    };
-    let changes = (0..column_count).map(|index| {
-        let member = ffi::read_primary_routing_column(columns, index);
-        member.available
-            .then_some(ColumnChange {
-                modify: member.modify,
-                declares_primary_key: member.declares_primary_key,
-            })
-            .ok_or(())
-    });
-    match primary_key::route_task(action, has_task, heap, changes) {
-        Ok(Task::Add) => Route::Add,
-        Ok(Task::Replace) => Route::Replace,
-        Ok(Task::Drop) => Route::Drop,
-        Ok(Task::Redefine) => Route::Redefine,
-        Err(TaskError::Heap) => Route::Heap,
-        Err(TaskError::Compound) => Route::Compound,
-        Err(TaskError::MultiplePrimaryKeys) => Route::MultiplePrimaryKeys,
-        Err(TaskError::Catalog(())) => Route::Unexpected,
-    }
-}
-
 fn native_stored_check_kind(kind: ffi::StoredCheckKind) -> Option<crate::check_constraint::StoredKind> {
     use crate::check_constraint::StoredKind;
     match kind {
@@ -15424,6 +15438,110 @@ impl crate::alter_table_tasks::Catalog for AlterTaskCatalog<'_> {
     }
 }
 
+struct AlterIndexTaskCatalog<'a>(Pin<&'a mut ffi::AlterIndexTaskReader>);
+
+impl crate::alter_index_tasks::Catalog for AlterIndexTaskCatalog<'_> {
+    type Error = i32;
+
+    fn action(&self, slot: usize) -> Result<crate::alter_index_tasks::Action, i32> {
+        use crate::{alter_index_tasks::Action, primary_key::ChangeAction};
+        use ffi::IndexTaskAction as Wire;
+        let fact = ffi::read_alter_index_action(&self.0, slot);
+        service_result(fact.code)?;
+        Ok(match fact.action {
+            Wire::Add => Action::Add { fulltext_or_multivalue: fact.fulltext_or_multivalue },
+            Wire::Drop => Action::Drop,
+            Wire::Rename => Action::Rename,
+            Wire::OtherIndex => Action::OtherIndex,
+            Wire::AddPrimary => Action::Primary(ChangeAction::Add),
+            Wire::DropPrimary => Action::Primary(ChangeAction::Drop),
+            Wire::ReplacePrimary => Action::Primary(ChangeAction::Replace),
+            Wire::DropForeignKey => Action::DropForeignKey,
+            _ => return Err(ERR_UNEXPECTED),
+        })
+    }
+
+    fn drops_special_index(&mut self, slot: usize) -> Result<bool, i32> {
+        column_route_bool(ffi::read_alter_index_drop_kind(self.0.as_mut(), slot))
+    }
+
+    fn reuses_dropped_name(&self, drop_slot: usize, rename_slot: usize) -> bool {
+        ffi::alter_index_reuses_dropped_name(&self.0, drop_slot, rename_slot)
+    }
+
+    fn prepare_heap_names(&mut self, slot: usize) -> Result<usize, i32> {
+        let result = ffi::prepare_alter_heap_names(self.0.as_mut(), slot);
+        service_result(result.code).map(|()| result.count)
+    }
+
+    fn heap_name_matches(
+        &mut self,
+        action_slot: usize,
+        index_slot: usize,
+    ) -> Result<crate::alter_index_tasks::HeapNameMatches, i32> {
+        let result = ffi::compare_alter_heap_names(self.0.as_mut(), action_slot, index_slot);
+        service_result(result.code)?;
+        Ok(crate::alter_index_tasks::HeapNameMatches {
+            source: result.source,
+            destination: result.destination,
+        })
+    }
+
+    fn column_change(&self, slot: usize) -> Result<crate::primary_key::ColumnChange, i32> {
+        let column = ffi::read_alter_index_column(&self.0, slot);
+        column.available.then_some(crate::primary_key::ColumnChange {
+            modify: column.modify,
+            declares_primary_key: column.declares_primary_key,
+        }).ok_or(ERR_UNEXPECTED)
+    }
+}
+
+fn route_alter_index_tasks(
+    reader: Pin<&mut ffi::AlterIndexTaskReader>,
+    task: ffi::AlterTableTaskKind,
+    actions: usize,
+    columns: usize,
+    heap: bool,
+) -> ffi::AlterIndexTaskResult {
+    use crate::alter_index_tasks::{self, Error, State};
+    use ffi::AlterIndexTaskError as Wire;
+    let mut state = State { task: native_alter_table_task(task), drops_and_adds: false };
+    let mut result = ffi::AlterIndexTaskResult {
+        task,
+        drops_and_adds: false,
+        slot: 0,
+        previous_slot: actions,
+        code: 0,
+        error: Wire::None,
+    };
+    if let Err((slot, error)) = alter_index_tasks::route(&mut AlterIndexTaskCatalog(reader), &mut state, actions, columns, heap) {
+        result.slot = slot;
+        result.error = match error {
+            Error::Catalog(code) => {
+                result.code = code;
+                Wire::Catalog
+            }
+            Error::Allocation => Wire::Allocation,
+            Error::ReusesSpecialName => Wire::ReusesSpecialName,
+            Error::TooManySpecialIndexes => Wire::TooManySpecialIndexes,
+            Error::HeapCatalog => Wire::HeapCatalog,
+            Error::RenameFromReserved => Wire::RenameFromReserved,
+            Error::RenameToReserved => Wire::RenameToReserved,
+            Error::ReservedName => Wire::ReservedName,
+            Error::OfflineWithIndex => Wire::OfflineWithIndex,
+            Error::CompoundPrimary(previous) => {
+                result.previous_slot = previous.unwrap_or(actions);
+                Wire::CompoundPrimary
+            }
+            Error::PrimaryOnHeap => Wire::PrimaryOnHeap,
+            Error::MultiplePrimaryKeys => Wire::MultiplePrimaryKeys,
+        };
+    }
+    result.task = alter_table_task_kind(state.task);
+    result.drops_and_adds = state.drops_and_adds;
+    result
+}
+
 fn alter_table_task_kind(task: crate::alter_table_tasks::Task) -> ffi::AlterTableTaskKind {
     use crate::alter_table_tasks::{Task, Work};
     use ffi::AlterTableTaskKind as Wire;
@@ -15431,10 +15549,16 @@ fn alter_table_task_kind(task: crate::alter_table_tasks::Task) -> ffi::AlterTabl
         Task::Empty => Wire::Empty,
         Task::Normal => Wire::Normal,
         Task::AddInstant => Wire::AddInstant,
+        Task::AddOnline => Wire::AddOnline,
         Task::CompoundInstant => Wire::CompoundInstant,
+        Task::AddOffline => Wire::AddOffline,
         Task::Drop => Wire::Drop,
         Task::DropInstant => Wire::DropInstant,
         Task::Redefinition => Wire::Redefinition,
+        Task::Modify => Wire::Modify,
+        Task::AddPrimary => Wire::AddPrimary,
+        Task::DropPrimary => Wire::DropPrimary,
+        Task::ReplacePrimary => Wire::ReplacePrimary,
         Task::Other(Work::Metadata) => Wire::OtherMetadata,
         Task::Other(Work::SingleTable) => Wire::OtherSingleTable,
         Task::Other(Work::DoubleTable) => Wire::OtherDoubleTable,
@@ -15448,10 +15572,16 @@ fn native_alter_table_task(kind: ffi::AlterTableTaskKind) -> crate::alter_table_
         Wire::Empty => Task::Empty,
         Wire::Normal => Task::Normal,
         Wire::AddInstant => Task::AddInstant,
+        Wire::AddOnline => Task::AddOnline,
         Wire::CompoundInstant => Task::CompoundInstant,
+        Wire::AddOffline => Task::AddOffline,
         Wire::Drop => Task::Drop,
         Wire::DropInstant => Task::DropInstant,
         Wire::Redefinition => Task::Redefinition,
+        Wire::Modify => Task::Modify,
+        Wire::AddPrimary => Task::AddPrimary,
+        Wire::DropPrimary => Task::DropPrimary,
+        Wire::ReplacePrimary => Task::ReplacePrimary,
         Wire::OtherSingleTable => Task::Other(Work::SingleTable),
         Wire::OtherDoubleTable => Task::Other(Work::DoubleTable),
         _ => Task::Other(Work::Metadata),

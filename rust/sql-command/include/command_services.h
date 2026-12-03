@@ -391,7 +391,6 @@ PrimaryForeignKeyFact read_execution_primary_foreign_key(const PrimaryKeyExecuti
     size_t index) noexcept;
 PrimaryKeyCatalogBool read_execution_primary_child_rowkey(const PrimaryKeyExecutionCatalog &catalog,
     size_t foreign_key, size_t column) noexcept;
-struct PrimaryRoutingColumns;
 struct PartitionRemovalCatalog;
 struct ExchangePartitionCatalog;
 struct ExchangeCompatibilityCatalog;
@@ -616,7 +615,6 @@ CatalogRemovalForeignKey read_removal_foreign_key(const PartitionRemovalCatalog 
 CatalogRemovalName read_removal_partition_name(const PartitionRemovalCatalog &catalog,
                                               bool requested, int64_t index) noexcept;
 struct PrimaryRoutingColumn;
-PrimaryRoutingColumn read_primary_routing_column(const PrimaryRoutingColumns &columns, size_t index) noexcept;
 struct BoundPartitionChange;
 int32_t apply_alteration_partition_change(AlterTableCompileAdapter &ctx,
     const BoundPartitionChange &change) noexcept;
@@ -793,6 +791,15 @@ ColumnRouteBool read_column_promotion_stored(const ColumnPromotionReader &reader
 ColumnPromotionStoredAction read_column_promotion_stored_action(const ColumnPromotionReader &reader, size_t slot) noexcept;
 ColumnRouteBool read_column_promotion_partition_key(const ColumnPromotionReader &reader, size_t slot) noexcept;
 ColumnPromotionLob read_column_promotion_lob(ColumnPromotionReader &reader) noexcept;
+struct AlterIndexTaskReader;
+struct AlterIndexActionFact;
+struct HeapIndexNameMatches;
+AlterIndexActionFact read_alter_index_action(const AlterIndexTaskReader &reader, size_t slot) noexcept;
+ColumnRouteBool read_alter_index_drop_kind(AlterIndexTaskReader &reader, size_t slot) noexcept;
+bool alter_index_reuses_dropped_name(const AlterIndexTaskReader &reader, size_t drop_slot, size_t rename_slot) noexcept;
+ColumnRouteIndexCount prepare_alter_heap_names(AlterIndexTaskReader &reader, size_t slot) noexcept;
+HeapIndexNameMatches compare_alter_heap_names(AlterIndexTaskReader &reader, size_t action_slot, size_t index_slot) noexcept;
+PrimaryRoutingColumn read_alter_index_column(const AlterIndexTaskReader &reader, size_t slot) noexcept;
 struct AlterTableTaskReader;
 enum class AlterTableTaskKind : uint8_t;
 ColumnRouteBool read_alter_task_has_lob(const AlterTableTaskReader &reader) noexcept;

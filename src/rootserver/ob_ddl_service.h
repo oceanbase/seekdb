@@ -1520,9 +1520,6 @@ private:
       ObDDLSQLTransaction &trans,
       ObDDLTaskRecord &task_record,
       const int64_t snapshot_version = 0);
-  int check_alter_heap_table_index(const obcall::ObIndexArg::IndexActionType type,
-                                   const ObTableSchema &orig_table_schema,
-                                   obcall::ObIndexArg *index_arg);
   int validate_rename_table_args(const ObTableSchema *table_schema);
 
 public:

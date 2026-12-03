@@ -474,18 +474,6 @@ int32_t apply_local_index_partition_name(LocalIndexPartitionCatalog &catalog, bo
                                                : catalog.index_parent->get_part_name());
 }
 
-struct PrimaryRoutingColumns
-{
-  const schema::AlterTableSchema &schema;
-};
-
-PrimaryRoutingColumn read_primary_routing_column(const PrimaryRoutingColumns &columns, size_t index) noexcept
-{
-  const auto *column = static_cast<const schema::AlterColumnSchema *>(columns.schema.get_column_schema_by_idx(index));
-  return column == nullptr ? PrimaryRoutingColumn{false, false, false}
-      : PrimaryRoutingColumn{true, column->alter_type_ == schema::OB_DDL_MODIFY_COLUMN, column->is_primary_key_};
-}
-
 struct CheckRefillCatalog
 {
   const schema::ObTableSchema &requested;
@@ -1129,6 +1117,12 @@ static AlterTableTaskKind alter_table_task_kind(ObDDLType task)
   switch (task) {
     case DDL_INVALID: return AlterTableTaskKind::Empty;
     case DDL_NORMAL_TYPE: return AlterTableTaskKind::Normal;
+    case DDL_ADD_COLUMN_ONLINE: return AlterTableTaskKind::AddOnline;
+    case DDL_ADD_COLUMN_OFFLINE: return AlterTableTaskKind::AddOffline;
+    case DDL_MODIFY_COLUMN: return AlterTableTaskKind::Modify;
+    case DDL_ADD_PRIMARY_KEY: return AlterTableTaskKind::AddPrimary;
+    case DDL_DROP_PRIMARY_KEY: return AlterTableTaskKind::DropPrimary;
+    case DDL_ALTER_PRIMARY_KEY: return AlterTableTaskKind::ReplacePrimary;
     case DDL_ADD_COLUMN_INSTANT: return AlterTableTaskKind::AddInstant;
     case DDL_COMPOUND_INSTANT: return AlterTableTaskKind::CompoundInstant;
     case DDL_DROP_COLUMN: return AlterTableTaskKind::Drop;
@@ -1149,6 +1143,12 @@ static ObDDLType alter_table_task_type(AlterTableTaskKind task, ObDDLType catalo
   switch (task) {
     case AlterTableTaskKind::Empty: return DDL_INVALID;
     case AlterTableTaskKind::Normal: return DDL_NORMAL_TYPE;
+    case AlterTableTaskKind::AddOnline: return DDL_ADD_COLUMN_ONLINE;
+    case AlterTableTaskKind::AddOffline: return DDL_ADD_COLUMN_OFFLINE;
+    case AlterTableTaskKind::Modify: return DDL_MODIFY_COLUMN;
+    case AlterTableTaskKind::AddPrimary: return DDL_ADD_PRIMARY_KEY;
+    case AlterTableTaskKind::DropPrimary: return DDL_DROP_PRIMARY_KEY;
+    case AlterTableTaskKind::ReplacePrimary: return DDL_ALTER_PRIMARY_KEY;
     case AlterTableTaskKind::AddInstant: return DDL_ADD_COLUMN_INSTANT;
     case AlterTableTaskKind::CompoundInstant: return DDL_COMPOUND_INSTANT;
     case AlterTableTaskKind::Drop: return DDL_DROP_COLUMN;
@@ -1156,6 +1156,189 @@ static ObDDLType alter_table_task_type(AlterTableTaskKind task, ObDDLType catalo
     case AlterTableTaskKind::Redefinition: return DDL_TABLE_REDEFINITION;
     default: return catalog_task;
   }
+}
+
+struct AlterIndexTaskReader
+{
+  rootserver::ObDDLService &service;
+  const ObAlterTableArg &argument;
+  const schema::ObTableSchema &original;
+  const schema::ObTableSchema &table;
+  schema::ObSchemaGetterGuard &guard;
+  ObArenaAllocator heap_names{"HeapTblCheck", OB_MALLOC_NORMAL_BLOCK_SIZE};
+  schema::ObSchemaGetterGuard heap_guard;
+  ObString heap_index_name;
+
+  const ObIndexArg *action(size_t slot) const { return argument.index_arg_list_.at(slot); }
+};
+
+AlterIndexActionFact read_alter_index_action(const AlterIndexTaskReader &reader, size_t slot) noexcept
+{
+  const auto *index = reader.action(slot);
+  if (index == nullptr) {
+    return {OB_INVALID_ARGUMENT, IndexTaskAction::OtherIndex, false};
+  }
+  switch (index->index_action_type_) {
+    case ObIndexArg::ADD_INDEX:
+      return {OB_SUCCESS, IndexTaskAction::Add, schema::is_fts_or_multivalue_index(
+          static_cast<const ObCreateIndexArg *>(index)->index_type_)};
+    case ObIndexArg::DROP_INDEX:
+      return {OB_SUCCESS, IndexTaskAction::Drop, false};
+    case ObIndexArg::RENAME_INDEX:
+      return {OB_SUCCESS, IndexTaskAction::Rename, false};
+    case ObIndexArg::REBUILD_INDEX:
+    case ObIndexArg::ALTER_INDEX:
+    case ObIndexArg::ALTER_INDEX_PARALLEL:
+      return {OB_SUCCESS, IndexTaskAction::OtherIndex, false};
+    case ObIndexArg::ADD_PRIMARY_KEY:
+      return {OB_SUCCESS, IndexTaskAction::AddPrimary, false};
+    case ObIndexArg::DROP_PRIMARY_KEY:
+      return {OB_SUCCESS, IndexTaskAction::DropPrimary, false};
+    case ObIndexArg::ALTER_PRIMARY_KEY:
+      return {OB_SUCCESS, IndexTaskAction::ReplacePrimary, false};
+    case ObIndexArg::DROP_FOREIGN_KEY:
+      return {OB_SUCCESS, IndexTaskAction::DropForeignKey, false};
+    default:
+      return {OB_ERR_UNEXPECTED, IndexTaskAction::OtherIndex, false};
+  }
+}
+
+ColumnRouteBool read_alter_index_drop_kind(AlterIndexTaskReader &reader, size_t slot) noexcept
+{
+  const auto &drop = *static_cast<const ObDropIndexArg *>(reader.action(slot));
+  const schema::ObTableSchema *index = nullptr;
+  const int ret = reader.service.get_index_schema_by_name(
+      reader.argument.alter_table_schema_.get_table_id(), reader.table.get_database_id(), drop,
+      reader.guard, index);
+  if (ret != OB_SUCCESS || index == nullptr) {
+    return {ret == OB_SUCCESS ? OB_TABLE_NOT_EXIST : ret, false};
+  }
+  return {OB_SUCCESS, index->is_fts_or_multivalue_index() || index->is_vec_index()};
+}
+
+bool alter_index_reuses_dropped_name(const AlterIndexTaskReader &reader, size_t drop_slot, size_t rename_slot) noexcept
+{
+  const auto &drop = *reader.action(drop_slot);
+  const auto &rename = *static_cast<const ObRenameIndexArg *>(reader.action(rename_slot));
+  return schema::ObIndexNameHashWrapper(drop.index_name_) == schema::ObIndexNameHashWrapper(rename.new_index_name_);
+}
+
+ColumnRouteIndexCount prepare_alter_heap_names(AlterIndexTaskReader &reader, size_t slot) noexcept
+{
+  int ret = OB_SUCCESS;
+  (void)reader.heap_guard.reset();
+  reader.heap_names.reset();
+  reader.heap_index_name.reset();
+  if (OB_FAIL(schema::ObTableSchema::build_index_table_name(reader.heap_names,
+          reader.original.get_table_id(), reader.action(slot)->index_name_, reader.heap_index_name))) {
+  } else if (OB_FAIL(reader.service.get_schema_service().get_runtime_schema_guard(reader.heap_guard))) {
+  }
+  return {ret, static_cast<size_t>(reader.original.get_simple_index_infos().count())};
+}
+
+HeapIndexNameMatches compare_alter_heap_names(AlterIndexTaskReader &reader, size_t action_slot,
+    size_t index_slot) noexcept
+{
+  int ret = OB_SUCCESS;
+  const auto &original = reader.original;
+  const schema::ObTableSchema *index = nullptr;
+  if (OB_FAIL(reader.heap_guard.get_table_schema(original.get_simple_index_infos().at(index_slot).table_id_, index))) {
+    return {ret, false, false};
+  } else if (index == nullptr) {
+    return {OB_ERR_UNEXPECTED, false, false};
+  } else if (index->get_index_type() != schema::INDEX_TYPE_HEAP_ORGANIZED_TABLE_PRIMARY) {
+    return {OB_SUCCESS, false, false};
+  }
+
+  const schema::ObIndexSchemaHashWrapper existing(original.get_database_id(),
+      original.get_table_id(), index->get_table_name_str());
+  const auto *action = reader.action(action_slot);
+  if (action->index_action_type_ != ObIndexArg::RENAME_INDEX) {
+    const schema::ObIndexSchemaHashWrapper requested(original.get_database_id(),
+        original.get_table_id(), reader.heap_index_name);
+    return {OB_SUCCESS, false, requested == existing};
+  }
+
+  const auto &rename = *static_cast<const ObRenameIndexArg *>(action);
+  ObString source;
+  ObString destination;
+  if (OB_FAIL(schema::ObTableSchema::build_index_table_name(reader.heap_names,
+          original.get_table_id(), rename.origin_index_name_, source))) {
+  } else if (OB_FAIL(schema::ObTableSchema::build_index_table_name(reader.heap_names,
+          original.get_table_id(), rename.new_index_name_, destination))) {
+  } else {
+    const schema::ObIndexSchemaHashWrapper from(original.get_database_id(), index->get_data_table_id(), source);
+    const schema::ObIndexSchemaHashWrapper to(original.get_database_id(), index->get_data_table_id(), destination);
+    return {OB_SUCCESS, from == existing, to == existing};
+  }
+  return {ret, false, false};
+}
+
+PrimaryRoutingColumn read_alter_index_column(const AlterIndexTaskReader &reader, size_t slot) noexcept
+{
+  const auto *column = static_cast<const schema::AlterColumnSchema *>(
+      reader.argument.alter_table_schema_.get_column_schema_by_idx(slot));
+  return column == nullptr ? PrimaryRoutingColumn{false, false, false}
+      : PrimaryRoutingColumn{true, column->alter_type_ == schema::OB_DDL_MODIFY_COLUMN, column->is_primary_key_};
+}
+
+static int apply_alter_index_tasks(const AlterIndexTaskReader &reader, const AlterIndexTaskResult &result,
+    ObDDLType &task, bool &drops_and_adds)
+{
+  task = alter_table_task_type(result.task, task);
+  drops_and_adds = result.drops_and_adds;
+  switch (result.error) {
+    case AlterIndexTaskError::None: return OB_SUCCESS;
+    case AlterIndexTaskError::Catalog: return result.code;
+    case AlterIndexTaskError::Allocation: return OB_ALLOCATE_MEMORY_FAILED;
+    case AlterIndexTaskError::MultiplePrimaryKeys: return OB_ERR_MULTIPLE_PRI_KEY;
+    case AlterIndexTaskError::HeapCatalog: return OB_NOT_SUPPORTED;
+    case AlterIndexTaskError::ReusesSpecialName:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "dropping an fts or multivalue index and renaming another index "
+          "to the droped index name in a single ALTER TABLE statement");
+      return OB_NOT_SUPPORTED;
+    case AlterIndexTaskError::TooManySpecialIndexes:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED,
+          "adding many fulltext or multivalue indexes at the same time is a high-risk operation, which is");
+      return OB_OP_NOT_ALLOW;
+    default: break;
+  }
+
+  const auto &action = *reader.action(result.slot);
+  const char *name = ObIndexArg::to_type_str(action.index_action_type_);
+  char message[number::ObNumber::MAX_PRINTABLE_SIZE] = {0};
+  switch (result.error) {
+    case AlterIndexTaskError::RenameFromReserved: {
+      const auto &rename = static_cast<const ObRenameIndexArg &>(action);
+      (void)snprintf(message, sizeof(message),
+          "can't RENAME '%s'; RENAME from a column/key that is reserved by heap table is is",
+          rename.origin_index_name_.ptr());
+      break;
+    }
+    case AlterIndexTaskError::RenameToReserved:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED,
+          "switch to another name; RENAME a column/key to a name that is reserved by heap table is");
+      return OB_NOT_SUPPORTED;
+    case AlterIndexTaskError::ReservedName:
+      (void)snprintf(message, sizeof(message), "can't %s '%s'; %s with a name that is reserved by heap table is",
+          name, action.index_name_.ptr(), name);
+      break;
+    case AlterIndexTaskError::OfflineWithIndex:
+      (void)snprintf(message, sizeof(message), "%s and %s in single statment", reader.service.ddl_type_str(task), name);
+      break;
+    case AlterIndexTaskError::CompoundPrimary: {
+      const auto previous = result.previous_slot < reader.argument.index_arg_list_.size()
+          ? reader.action(result.previous_slot)->index_action_type_ : ObIndexArg::INVALID_ACTION;
+      (void)snprintf(message, sizeof(message), "%s and %s in single statment", ObIndexArg::to_type_str(previous), name);
+      break;
+    }
+    case AlterIndexTaskError::PrimaryOnHeap:
+      (void)snprintf(message, sizeof(message), "%s in heap organized table", name);
+      break;
+    default: return OB_ERR_UNEXPECTED;
+  }
+  LOG_USER_ERROR(OB_NOT_SUPPORTED, message);
+  return OB_NOT_SUPPORTED;
 }
 
 struct AlterTableTaskReader
@@ -3309,279 +3492,27 @@ static sql::command::PrimaryExecutionAction primary_execution_action(ObIndexArg:
   }
 }
 
-int ObDDLService::check_alter_heap_table_index(const obcall::ObIndexArg::IndexActionType type,
-                                               const ObTableSchema &orig_table_schema,
-                                               obcall::ObIndexArg *index_arg)
-{
-  int ret = OB_SUCCESS;
-  ObString index_table_name;
-  char err_msg[number::ObNumber::MAX_PRINTABLE_SIZE] = {0};
-  
-  ObArenaAllocator allocator("HeapTblCheck", OB_MALLOC_NORMAL_BLOCK_SIZE);
-  if (OB_ISNULL(index_arg)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(ObTableSchema::build_index_table_name(allocator,
-                                                      orig_table_schema.get_table_id(),
-                                                      index_arg->index_name_,
-                                                      index_table_name))) {
-  }
-  const ObIArray<ObAuxTableMetaInfo> &simple_index_infos = orig_table_schema.get_simple_index_infos();
-  ObSchemaGetterGuard schema_guard;
-  const ObTableSchema *index_schema = NULL;
-  if (OB_FAIL(ret)) {
-  } else if (OB_FAIL(schema_service_->get_runtime_schema_guard(schema_guard))) {
-  }
-  ObIndexSchemaHashWrapper dest_index_schema_name_wrapper(orig_table_schema.get_database_id(),
-                                                         orig_table_schema.get_table_id(),
-                                                         index_table_name);
-  for (int64_t i = 0; OB_SUCC(ret) && i < simple_index_infos.count(); i++) {
-    if (OB_FAIL(schema_guard.get_table_schema( simple_index_infos.at(i).table_id_, index_schema))) {
-    } else if (OB_ISNULL(index_schema)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (ObIndexType::INDEX_TYPE_HEAP_ORGANIZED_TABLE_PRIMARY != index_schema->get_index_type()) {
-      continue;
-    }
-    ObIndexSchemaHashWrapper orgin_index_schema_name_wrapper(orig_table_schema.get_database_id(),
-                                                             orig_table_schema.get_table_id(),
-                                                             index_schema->get_table_name_str());
-    //RENAME_INDEX ddl needs to check whether it reuses the primary key name in the heap table
-    if (OB_FAIL(ret)) {
-    } else if (ObIndexArg::RENAME_INDEX == type) {
-      ObRenameIndexArg *rename_index_arg = static_cast<ObRenameIndexArg *>(index_arg);
-      const ObString &ori_index_name = rename_index_arg->origin_index_name_;
-      const ObString &new_index_name = rename_index_arg->new_index_name_;
-      ObString ori_index_table_name;
-      ObString new_index_table_name;
-      if (OB_FAIL(ObTableSchema::build_index_table_name(allocator,
-                                                        orig_table_schema.get_table_id(),
-                                                        ori_index_name,
-                                                        ori_index_table_name))) {
-      } else if (OB_FAIL(ObTableSchema::build_index_table_name(allocator,
-                                                        orig_table_schema.get_table_id(),
-                                                        new_index_name,
-                                                        new_index_table_name))) {
-      }
-      ObIndexSchemaHashWrapper rename_from_name_wrapper(orig_table_schema.get_database_id(),
-                                                        index_schema->get_data_table_id(),
-                                                        ori_index_table_name);
-      ObIndexSchemaHashWrapper rename_to_name_wrapper(orig_table_schema.get_database_id(),
-                                                      index_schema->get_data_table_id(),
-                                                      new_index_table_name);
-      if (OB_FAIL(ret)) {
-      } else if (rename_from_name_wrapper == orgin_index_schema_name_wrapper) {
-        ret = OB_NOT_SUPPORTED;
-        (void)snprintf(err_msg, sizeof(err_msg), "can't RENAME '%s'; RENAME from a column/key that is reserved by heap table is is",
-                      ori_index_name.ptr());
-        LOG_USER_ERROR(OB_NOT_SUPPORTED, err_msg);
-      } else if (rename_to_name_wrapper == orgin_index_schema_name_wrapper) {
-        ret = OB_NOT_SUPPORTED;
-        (void)snprintf(err_msg, sizeof(err_msg), "switch to another name; RENAME a column/key to a name that is reserved by heap table is");
-        LOG_USER_ERROR(OB_NOT_SUPPORTED, err_msg);
-      }
-    } else if (dest_index_schema_name_wrapper == orgin_index_schema_name_wrapper) {
-      ret = OB_NOT_SUPPORTED;
-      (void)snprintf(err_msg, sizeof(err_msg), "can't %s '%s'; %s with a name that is reserved by heap table is",
-                      ObIndexArg::to_type_str(type),
-                      index_arg->index_name_.ptr(),
-                      ObIndexArg::to_type_str(type));
-      LOG_USER_ERROR(OB_NOT_SUPPORTED, err_msg);
-    }
-  }
-  return ret;
-}
 int ObDDLService::check_alter_table_index(const obcall::ObAlterTableArg &alter_table_arg,
                                           const ObTableSchema &orig_table_schema,
                                           ObDDLType &ddl_type,
                                           share::schema::ObSchemaGetterGuard &schema_guard,
                                           bool &has_drop_and_add_index)
 {
+  using namespace sql::command;
   int ret = OB_SUCCESS;
-  char err_msg[number::ObNumber::MAX_PRINTABLE_SIZE] = {0};
-  ObIndexArg::IndexActionType last_type = ObIndexArg::INVALID_ACTION;
-  const ObSArray<ObIndexArg *> &index_arg_list = alter_table_arg.index_arg_list_;
-  bool has_drop_index = false;
-  bool has_create_index = false;
-  bool is_add_many_fts_indexes = false;
-  bool is_drop_fts_or_multivalue_or_vector_index = false;
-  common::ObArray<ObString> dropping_indexes;
-  const share::schema::ObTableSchema *table_schema = nullptr;
-  int64_t data_table_id = alter_table_arg.alter_table_schema_.get_table_id();
-  
   has_drop_and_add_index = false;
-  if (OB_FAIL(schema_guard.get_table_schema( data_table_id, table_schema))) {
-  } else if (OB_ISNULL(table_schema)) {
+  const auto &altered = alter_table_arg.alter_table_schema_;
+  const ObTableSchema *table = nullptr;
+  if (OB_FAIL(schema_guard.get_table_schema(altered.get_table_id(), table))) {
+  } else if (table == nullptr) {
     ret = OB_ERR_UNEXPECTED;
-  }
-  for (int64_t i = 0; OB_SUCC(ret) && i < index_arg_list.size(); ++i) {
-    ObIndexArg *index_arg = const_cast<ObIndexArg *>(index_arg_list.at(i));
-    if (OB_ISNULL(index_arg)) {
-      ret = OB_INVALID_ARGUMENT;
-    } else {
-      const ObIndexArg::IndexActionType type = index_arg->index_action_type_;
-      ObCreateIndexArg *create_index_arg = nullptr;
-      bool is_add_fts_or_multivalue_index = false;
-      if (ObIndexArg::ADD_INDEX == type) {
-        ObCreateIndexArg *create_index_arg = static_cast<ObCreateIndexArg *>(index_arg);
-        if (OB_ISNULL(create_index_arg)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else {
-          is_add_fts_or_multivalue_index = share::schema::is_fts_or_multivalue_index(create_index_arg->index_type_);
-        }
-      } else if (ObIndexArg::DROP_INDEX == type) {
-        ObDropIndexArg *drop_index_arg = static_cast<ObDropIndexArg *>(index_arg);
-        ObTableSchema *index_schema = nullptr;
-        if (OB_ISNULL(drop_index_arg)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else {
-          const share::schema::ObTableSchema *index_schema = nullptr;
-          const int64_t index_table_id = drop_index_arg->index_table_id_;
-          if (OB_FAIL(get_index_schema_by_name(data_table_id,
-                                               table_schema->get_database_id(),
-                                               *drop_index_arg,
-                                               schema_guard,
-                                               index_schema))) {
-          } else if (OB_ISNULL(index_schema)) {
-            ret = OB_TABLE_NOT_EXIST;
-          } else {
-            is_drop_fts_or_multivalue_or_vector_index = index_schema->is_fts_or_multivalue_index()
-                                                        || index_schema->is_vec_index();
-            if (is_drop_fts_or_multivalue_or_vector_index &&
-                OB_FAIL(dropping_indexes.push_back(drop_index_arg->index_name_))) {
-            }
-          }
-        }
-      } else if (ObIndexArg::RENAME_INDEX == type) {
-        ObRenameIndexArg *rename_index_arg = static_cast<ObRenameIndexArg *>(index_arg);
-        if (OB_ISNULL(rename_index_arg)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else {
-          ObString &new_index_name = rename_index_arg->new_index_name_;
-          for (int64_t i = 0; OB_SUCC(ret) && i < dropping_indexes.count(); ++i) {
-            ObString &dropping_index_name = dropping_indexes.at(i);
-            if (ObIndexNameHashWrapper(dropping_index_name) == ObIndexNameHashWrapper(new_index_name)) {
-              ret = OB_NOT_SUPPORTED;
-              LOG_USER_ERROR(OB_NOT_SUPPORTED, "dropping an fts or multivalue index and renaming another index " \
-                  "to the droped index name in a single ALTER TABLE statement");
-            }
-          }
-        }
-      }
-      if (OB_SUCC(ret)) {
-      switch(type) {
-        case ObIndexArg::DROP_PRIMARY_KEY:
-        case ObIndexArg::ADD_PRIMARY_KEY:
-        case ObIndexArg::ALTER_PRIMARY_KEY: {
-          using Route = sql::command::PrimaryTaskRoute;
-          const auto &altered = alter_table_arg.alter_table_schema_;
-          const sql::command::PrimaryRoutingColumns columns{altered};
-          const size_t count = alter_table_arg.is_alter_columns_ && altered.column_begin() != altered.column_end()
-              ? static_cast<size_t>(altered.get_column_count()) : 0;
-          switch (sql::command::route_primary_key_task(primary_execution_action(type),
-                  !is_invalid_ddl_type(ddl_type), orig_table_schema.is_heap_organized_table(), count, columns)) {
-            case Route::Add:
-              ddl_type = DDL_ADD_PRIMARY_KEY;
-              break;
-            case Route::Replace:
-              ddl_type = DDL_ALTER_PRIMARY_KEY;
-              break;
-            case Route::Drop:
-              ddl_type = DDL_DROP_PRIMARY_KEY;
-              break;
-            case Route::Redefine:
-              ddl_type = DDL_TABLE_REDEFINITION;
-              break;
-            case Route::Compound:
-              ret = OB_NOT_SUPPORTED;
-              (void)snprintf(err_msg, sizeof(err_msg), "%s and %s in single statment",
-                  ObIndexArg::to_type_str(last_type), ObIndexArg::to_type_str(type));
-              LOG_USER_ERROR(OB_NOT_SUPPORTED, err_msg);
-              break;
-            case Route::Heap:
-              ret = OB_NOT_SUPPORTED;
-              (void)snprintf(err_msg, sizeof(err_msg), "%s in heap organized table", ObIndexArg::to_type_str(type));
-              LOG_USER_ERROR(OB_NOT_SUPPORTED, err_msg);
-              break;
-            case Route::MultiplePrimaryKeys:
-              ret = OB_ERR_MULTIPLE_PRI_KEY;
-              break;
-            default:
-              ret = OB_ERR_UNEXPECTED;
-              break;
-          }
-          if (OB_SUCC(ret)) {
-            last_type = type;
-          }
-          break;
-        }
-        case ObIndexArg::ADD_INDEX:
-        case ObIndexArg::REBUILD_INDEX:
-        case ObIndexArg::DROP_INDEX:
-        case ObIndexArg::ALTER_INDEX:
-        case ObIndexArg::ALTER_INDEX_PARALLEL:
-        case ObIndexArg::RENAME_INDEX: {
-          // offline ddl cannot appear at the same time with other ddl
-          if (orig_table_schema.is_heap_organized_table() &&
-              OB_FAIL(check_alter_heap_table_index(type, orig_table_schema, index_arg))) {
-            ret = OB_NOT_SUPPORTED;
-          }
-          if (OB_FAIL(ret)) {
-          } else if ((DDL_MODIFY_COLUMN == ddl_type || DDL_ADD_COLUMN_OFFLINE == ddl_type
-              || DDL_ADD_COLUMN_ONLINE == ddl_type || DDL_TABLE_REDEFINITION == ddl_type
-              || DDL_ADD_COLUMN_INSTANT == ddl_type)
-              && ObIndexArg::ADD_INDEX == type) {
-            // TODO(shuangcan): distinguish simple table and double table ddl
-            ddl_type = ObDDLType::DDL_TABLE_REDEFINITION;
-            last_type = type;
-          } else if (is_long_running_ddl(ddl_type)) {
-            ret = OB_NOT_SUPPORTED;
-            (void)snprintf(err_msg, sizeof(err_msg), "%s and %s in single statment",
-                          ddl_type_str(ddl_type), ObIndexArg::to_type_str(type));
-            LOG_USER_ERROR(OB_NOT_SUPPORTED, err_msg);
-          } else {
-            ddl_type = ObDDLType::DDL_NORMAL_TYPE;
-            last_type = type;
-          }
-          break;
-        }
-        case ObIndexArg::DROP_FOREIGN_KEY: {
-          if (DDL_DROP_COLUMN == ddl_type) {
-             // Drop column handles the related foreign key update.
-          } else if (is_long_running_ddl(ddl_type)) {
-            ret = OB_NOT_SUPPORTED;
-            (void)snprintf(err_msg, sizeof(err_msg), "%s and %s in single statment",
-                          ddl_type_str(ddl_type), ObIndexArg::to_type_str(type));
-            LOG_USER_ERROR(OB_NOT_SUPPORTED, err_msg);
-          } else {
-            ddl_type = ObDDLType::DDL_NORMAL_TYPE;
-            last_type = type;
-          }
-          break;
-        }
-        default: {
-          ret = OB_ERR_UNEXPECTED;
-        }
-      }
-      }
-      if (OB_SUCC(ret)) {
-        if (!has_drop_index) {
-          has_drop_index = ObIndexArg::DROP_INDEX == type;
-        }
-        if (!has_create_index) {
-          has_create_index = ObIndexArg::ADD_INDEX == type;
-        }
-        if (!has_drop_and_add_index) {
-          has_drop_and_add_index = has_drop_index && has_create_index;
-        }
-        if (!is_add_many_fts_indexes) {
-          is_add_many_fts_indexes =  is_add_fts_or_multivalue_index;
-        } else if (is_add_fts_or_multivalue_index) {
-          ret = OB_OP_NOT_ALLOW;
-          LOG_USER_ERROR(OB_NOT_SUPPORTED,
-              "adding many fulltext or multivalue indexes at the same time is a high-risk operation, which is");
-        }
-
-      }
-    }
+  } else {
+    const size_t columns = alter_table_arg.is_alter_columns_ && altered.column_begin() != altered.column_end()
+        ? static_cast<size_t>(altered.get_column_count()) : 0;
+    AlterIndexTaskReader reader{*this, alter_table_arg, orig_table_schema, *table, schema_guard};
+    const auto result = route_alter_index_tasks(reader, alter_table_task_kind(ddl_type),
+        static_cast<size_t>(alter_table_arg.index_arg_list_.size()), columns, orig_table_schema.is_heap_organized_table());
+    ret = apply_alter_index_tasks(reader, result, ddl_type, has_drop_and_add_index);
   }
   return ret;
 }
