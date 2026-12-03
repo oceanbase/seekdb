@@ -40,7 +40,7 @@ use sql_parser::{
         signal_has_condition, signal_item_expression, signal_item_name, signal_items,
     },
     routine_sql_targets, setting_assignments, setting_scope, BinaryOperator, EmbeddedSql, IntegerDeclaration,
-    IntegerDeclarationError, LiteralKind, MembershipSource, Node, NodeKind, PlCallExpression, SqlSymbolBinding,
+    IntegerDeclarationError, LiteralKind, MembershipSource, Node, NodeKind, PlSqlExpression, SqlSymbolBinding,
     TemporalDeclarationError, TypeName, UnaryOperator,
 };
 use sql_scalar::{
@@ -136,6 +136,7 @@ pub enum FirstUseError {
 
 pub enum CommandKind {
     Sql,
+    ScalarQuery { offset: usize },
     Diagnostics { stacked: bool, slots: Vec<Slot> },
     Setting { name: Vec<u8>, scope: SettingScope, is_default: bool },
     Call(ProcedureCall),
@@ -519,7 +520,7 @@ enum Predicate<'a> {
 struct Declaration<'a> {
     names: Vec<&'a [u8]>,
     ty: DeclaredType<'a>,
-    default: Option<Input<'a>>,
+    default: Option<AssignmentValue<'a>>,
 }
 
 enum DeclaredType<'a> {
@@ -671,7 +672,7 @@ struct CallArgument<'a> {
 enum CallOperand<'a> {
     Scalar(Input<'a>),
     Variable { name: &'a [u8], scope: VariableArgumentScope },
-    SqlExpression(PlCallExpression<'a>),
+    SqlExpression(PlSqlExpression<'a>),
 }
 
 impl<'a> CallArgument<'a> {
@@ -698,7 +699,7 @@ impl<'a> CallArgument<'a> {
                 scope,
             },
             None => Input::decode(value).map(CallOperand::Scalar).or_else(|| {
-                PlCallExpression::new(value)
+                PlSqlExpression::new(value)
                     .filter(|expression| name.is_none() || !expression.is_query())
                     .map(CallOperand::SqlExpression)
             })?,
@@ -751,7 +752,7 @@ enum Statement<'a> {
     },
     Set(Vec<Assignment<'a>>),
     Call(&'a Node, Vec<CallArgument<'a>>),
-    Return(Input<'a>),
+    Return(AssignmentValue<'a>),
     Signal(SignalStatement<'a>),
     Case(CaseStatement<'a>),
     Cursor {
@@ -780,27 +781,40 @@ enum Statement<'a> {
 }
 
 enum Assignment<'a> {
-    Unqualified { name: &'a [u8], value: Option<Input<'a>> },
+    Unqualified { name: &'a [u8], value: Option<AssignmentValue<'a>> },
     Setting { name: &'a [u8], scope: SettingScope, value: Option<Input<'a>> },
+}
+
+enum AssignmentValue<'a> {
+    Scalar(Input<'a>),
+    Query(PlSqlExpression<'a>),
+}
+
+impl<'a> AssignmentValue<'a> {
+    fn decode(node: &'a Node) -> Option<Self> {
+        Input::decode(node).map(Self::Scalar)
+            .or_else(|| PlSqlExpression::subquery(node).map(Self::Query))
+    }
 }
 
 impl<'a> Assignment<'a> {
     fn decode(assignment: &'a Node) -> Option<Self> {
         let target = assignment_target(assignment);
         let value = assignment_value(assignment);
-        let value = match value.kind() {
-            NodeKind::Default if target.kind() != NodeKind::UserVariable => None,
-            _ => Some(Input::decode(value)?),
-        };
+        let is_default = value.kind() == NodeKind::Default && target.kind() != NodeKind::UserVariable;
         let scope = match target.kind() {
             NodeKind::UserVariable => SettingScope::User,
             NodeKind::SystemVariable if setting_scope(assignment) == sql_parser::VariableScope::Global => {
                 SettingScope::Global
             }
             NodeKind::SystemVariable => SettingScope::Session,
-            _ => return Some(Self::Unqualified { name: identifier(target)?, value }),
+            _ => return Some(Self::Unqualified {
+                name: identifier(target)?,
+                value: if is_default { None } else { Some(AssignmentValue::decode(value)?) },
+            }),
         };
         let name = host_variable_name(target, scope == SettingScope::User)?;
+        let value = if is_default { None } else { Some(Input::decode(value)?) };
         Some(Self::Setting { name, scope, value })
     }
 }
@@ -882,7 +896,7 @@ impl<'a> Statement<'a> {
                 label,
                 block: Block::decode(statement, depth)?,
             }),
-            NodeKind::PlReturn => Some(Self::Return(Input::decode(return_expression(statement))?)),
+            NodeKind::PlReturn => Some(Self::Return(AssignmentValue::decode(return_expression(statement))?)),
             NodeKind::PlSignal | NodeKind::PlResignal => {
                 Some(Self::Signal(SignalStatement::decode(statement)?))
             }
@@ -1030,7 +1044,7 @@ impl<'a> Declaration<'a> {
             .map(identifier)
             .collect::<Option<_>>()?;
         let default = if declaration_has_default(node) {
-            Some(Input::decode(declaration_default(node))?)
+            Some(AssignmentValue::decode(declaration_default(node))?)
         } else {
             None
         };
@@ -1277,6 +1291,12 @@ impl<'a> Predicate<'a> {
 struct Binding {
     slot: Slot,
     ty: SqlType,
+}
+
+struct BoundSqlExpression {
+    sql: Vec<u8>,
+    values: Box<[NodeId]>,
+    locals: Vec<Binding>,
 }
 
 #[derive(Default)]
@@ -2519,18 +2539,25 @@ impl<'a> Binder<'a> {
                 });
             }
         };
-        let default = declaration
-            .default
-            .as_ref()
-            .map(|input| self.bind_assignment(input, ty))
-            .transpose()?
-            .unwrap_or_else(|| self.emit_expression(Expr::Constant(Value::Null)));
-        for name in declaration.names {
-            let binding = self.declare(name, ty)?;
-            self.instructions.push(Instruction::Assign {
-                slot: binding.slot,
-                expression: default,
-            });
+        match declaration.default {
+            Some(AssignmentValue::Query(query)) => {
+                let (command, bindings) = self.bind_scalar_query(&query, ty)?;
+                for name in declaration.names {
+                    let binding = self.declare(name, ty)?;
+                    self.assign_query(command, bindings.clone(), binding.slot);
+                }
+            }
+            default => {
+                let expression = match default {
+                    Some(AssignmentValue::Scalar(input)) => self.bind_assignment(&input, ty)?,
+                    None => self.emit_expression(Expr::Constant(Value::Null)),
+                    Some(AssignmentValue::Query(_)) => unreachable!(),
+                };
+                for name in declaration.names {
+                    let binding = self.declare(name, ty)?;
+                    self.instructions.push(Instruction::Assign { slot: binding.slot, expression });
+                }
+            }
         }
         let after = self.instructions.len();
         self.protect(before..after, after);
@@ -3352,7 +3379,16 @@ impl<'a> Binder<'a> {
                     let target = self
                         .return_type
                         .ok_or(CompileError::ReturnOutsideFunction)?;
-                    let result = self.bind_assignment(&input, target)?;
+                    let result = match input {
+                        AssignmentValue::Scalar(input) => self.bind_assignment(&input, target)?,
+                        AssignmentValue::Query(query) => {
+                            let (command, bindings) = self.bind_scalar_query(&query, target)?;
+                            let slot = self.slots;
+                            self.slots += 1;
+                            self.assign_query(command, bindings, slot);
+                            self.emit_expression(Expr::Input(slot))
+                        }
+                    };
                     self.instructions.push(Instruction::Return(Some(result)));
                 }
                 Statement::Set(assignments) => {
@@ -3368,10 +3404,23 @@ impl<'a> Binder<'a> {
                             Assignment::Unqualified { name, value } => {
                                 if let Some(target) = self.lookup(name) {
                                     let value = value.as_ref().ok_or(CompileError::Unsupported)?;
-                                    let expression = self.bind_assignment(value, target.ty)?;
-                                    self.instructions.push(Instruction::Assign { slot: target.slot, expression });
+                                    match value {
+                                        AssignmentValue::Scalar(input) => {
+                                            let expression = self.bind_assignment(input, target.ty)?;
+                                            self.instructions.push(Instruction::Assign { slot: target.slot, expression });
+                                        }
+                                        AssignmentValue::Query(query) => {
+                                            let (command, bindings) = self.bind_scalar_query(query, target.ty)?;
+                                            self.assign_query(command, bindings, target.slot);
+                                        }
+                                    }
                                 } else {
-                                    self.bind_setting(name, SettingScope::Session, value.as_ref())?;
+                                    let input = match &value {
+                                        Some(AssignmentValue::Scalar(input)) => Some(input),
+                                        None => None,
+                                        Some(AssignmentValue::Query(_)) => return Err(CompileError::Unsupported),
+                                    };
+                                    self.bind_setting(name, SettingScope::Session, input)?;
                                 }
                             }
                             Assignment::Setting { name, scope, value } => {
@@ -3468,6 +3517,43 @@ impl<'a> Binder<'a> {
             .map(|(bindings, types)| (bindings.into_boxed_slice(), types))
     }
 
+    fn bind_sql_expression(
+        &mut self,
+        expression: &PlSqlExpression<'a>,
+    ) -> Result<BoundSqlExpression, CompileError> {
+        let mut symbols = Vec::new();
+        for symbol in embedded_sql_symbols(expression.expression(), self.source) {
+            if let Some(binding) = self.lookup(&symbol.name) {
+                symbols.push(SqlSymbolBinding {
+                    node: symbol.node, parameter: binding.slot as i64,
+                });
+            } else if !expression.is_query() {
+                return Err(CompileError::Unsupported);
+            }
+        }
+        let rewritten = expression.rewrite(self.source, &symbols).ok_or(CompileError::Unsupported)?;
+        let (values, locals) = self.sql_inputs(&rewritten)?;
+        Ok(BoundSqlExpression { sql: rewritten.sql, values, locals })
+    }
+
+    fn bind_scalar_query(
+        &mut self, query: &PlSqlExpression<'a>, output: SqlType,
+    ) -> Result<(crate::SqlId, Box<[NodeId]>), CompileError> {
+        let BoundSqlExpression { sql, values, locals } = self.bind_sql_expression(query)?;
+        let command = self.add_sql(BoundSql {
+            kind: CommandKind::ScalarQuery { offset: query.expression().span().start },
+            route_position: None,
+            sql,
+            inputs: locals.into_iter().map(|binding| binding.ty).collect(),
+            outputs: vec![output],
+        })?;
+        Ok((command, values))
+    }
+
+    fn assign_query(&mut self, command: crate::SqlId, bindings: Box<[NodeId]>, destination: Slot) {
+        self.instructions.push(Instruction::Sql { command, bindings, outputs: Box::new([destination]) });
+    }
+
     fn sql_outputs(&self, targets: &[&[u8]]) -> Result<Vec<Binding>, CompileError> {
         targets
             .iter()
@@ -3541,28 +3627,16 @@ impl<'a> Binder<'a> {
                                     if formal.mode != ProcedureMode::In {
                                         return Err(CompileError::Unsupported);
                                     }
-                                    let mut symbols = Vec::new();
-                                    for symbol in embedded_sql_symbols(expression.expression(), self.source) {
-                                        if let Some(binding) = self.lookup(&symbol.name) {
-                                            symbols.push(SqlSymbolBinding {
-                                                node: symbol.node, parameter: binding.slot as i64,
-                                            });
-                                        } else if !expression.is_query() {
-                                            return Err(CompileError::Unsupported);
-                                        }
-                                    }
-                                    let rewritten = expression.rewrite(self.source, &symbols)
-                                        .ok_or(CompileError::Unsupported)?;
-                                    let (nodes, types) = self.sql_inputs(&rewritten)?;
+                                    let BoundSqlExpression { sql, values, locals } = self.bind_sql_expression(expression)?;
                                     expression_arguments.push(ExpressionArgument {
                                         index,
-                                        sql: rewritten.sql,
-                                        input_count: nodes.len(),
+                                        sql,
+                                        input_count: values.len(),
                                         is_query: expression.is_query(),
                                         offset: arguments[actual].offset,
                                     });
-                                    expression_bindings.extend(nodes);
-                                    expression_inputs.extend(types.into_iter().map(|binding| binding.ty));
+                                    expression_bindings.extend(values);
+                                    expression_inputs.extend(locals.into_iter().map(|binding| binding.ty));
                                     inputs.push(formal.ty);
                                     bindings.push(self.emit_expression(Expr::Constant(Value::Null)));
                                     clear_diagnostics = true;

@@ -710,6 +710,46 @@ fn call_sql_expression_reads_the_current_local() {
 }
 
 #[test]
+fn typed_subqueries_initialize_assign_and_return_current_values() {
+    use crate::compiler::{CommandKind, compile_routine};
+    use sql_decimal::{Decimal, DecimalType};
+    use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
+    use sql_scalar::SqlType;
+
+    let source = b"BEGIN
+        DECLARE amount DECIMAL(8,3) DEFAULT (SELECT 7.250);
+        SET amount=(SELECT amount + 1);
+        RETURN (SELECT amount + 2);
+    END";
+    let ty = SqlType::Decimal(DecimalType::new(8, 3).unwrap());
+    let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
+        StackBounds { low: 0, high: usize::MAX }).unwrap();
+    let compiled = compile_routine(parsed.root(), source, &[], Some(ty), COMPILE_OPTIONS)
+        .unwrap().unwrap();
+    assert_eq!(compiled.sql_commands.len(), 3);
+    for command in &compiled.sql_commands {
+        assert!(matches!(command.kind, CommandKind::ScalarQuery { .. }));
+        assert_eq!(command.outputs, [ty]);
+    }
+    let decimal = |bytes: &[u8]| Value::Decimal(Arc::new(Decimal::from_sql_text(bytes).unwrap()));
+    let mut runtime = Runtime::default();
+    let frame = runtime.enter(Arc::new(compiled.program.unwrap()), vec![]).unwrap();
+    for (command, bindings, result) in [
+        (0, vec![], decimal(b"7.250")),
+        (1, vec![decimal(b"7.250")], decimal(b"8.250")),
+        (2, vec![decimal(b"8.250")], decimal(b"10.250")),
+    ] {
+        let request = run_to_query(&mut runtime, frame);
+        assert_eq!((request.command, request.bindings), (command, bindings));
+        assert_eq!(runtime.resume(request.id, SqlReply::Values(vec![result]), WarningWindow::default()), Ok(None));
+    }
+    let Ok(Event::Complete(Ok(completion))) = runtime.step(frame, 100) else {
+        panic!("expected the function to complete");
+    };
+    assert_eq!(completion.returned, Return::Value(decimal(b"10.250")));
+}
+
+#[test]
 fn handler_wrapped_iterate_has_a_first_use_error_even_when_unreachable() {
     use crate::compiler::{FirstUseError, compile_routine};
     use sql_parser::{ParseMode, SqlMode, StackBounds, parse};

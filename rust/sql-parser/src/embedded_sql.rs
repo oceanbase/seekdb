@@ -127,13 +127,23 @@ pub fn rewrite_cursor_query<'a>(
     Some(rewrite_sql_region(query, source, symbols, query, range, false))
 }
 
-/// A CALL operand whose evaluation requires the SQL host.
-pub struct PlCallExpression<'a> {
+/// A PL scalar expression whose evaluation requires the SQL host.
+pub struct PlSqlExpression<'a> {
     expression: &'a Node,
     is_query: bool,
 }
 
-impl<'a> PlCallExpression<'a> {
+impl<'a> PlSqlExpression<'a> {
+    pub fn subquery(expression: &'a Node) -> Option<Self> {
+        let expression = if expression.kind == Kind::PlSubquery {
+            let [projection] = crate::query::query_projection(expression) else { return None };
+            projection_expression(projection)
+        } else {
+            expression
+        };
+        is_pl_scalar_query(expression).then_some(Self { expression, is_query: true })
+    }
+
     pub fn new(expression: &'a Node) -> Option<Self> {
         let is_query = is_pl_scalar_query(expression);
         (is_query || is_session_expression(expression)).then_some(Self { expression, is_query })

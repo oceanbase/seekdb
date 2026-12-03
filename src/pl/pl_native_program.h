@@ -128,6 +128,7 @@ struct NativeSqlScalar
   int64_t expression_;
   std::vector<size_t> input_slots_;
   bool returns_value_;
+  size_t local_slot_count_ = 0;
 };
 
 struct NativeVariableTarget

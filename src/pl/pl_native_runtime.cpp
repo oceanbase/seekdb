@@ -650,7 +650,7 @@ int evaluate_sql_scalar(ObPLExecCtx &ctx, const NativeRoutine &routine, const Na
                         ObObjParam &value)
 {
   int ret = OB_SUCCESS;
-  ScalarBindings inputs(ctx, routine, request.input_slots_);
+  ScalarBindings inputs(ctx, routine, request.input_slots_, request.local_slot_count_);
   OZ (inputs.install(bindings));
   OZ (ObSPIService::spi_calc_expr_at_idx(&ctx, request.expression_, OB_INVALID_INDEX, &value));
   return ret;
@@ -1468,9 +1468,9 @@ static int prepare_call_scalar(NativeSqlPrepareContext &context, const ObString 
   return ret;
 }
 
-static int prepare_call_query(NativeSqlPrepareContext &context, const ObString &text,
-                              const std::vector<NativeBinding> &bindings, size_t start,
-                              size_t input_count, ObRawExpr *&output)
+static int prepare_scalar_query(NativeSqlPrepareContext &context, const ObString &text,
+                                const std::vector<NativeBinding> &bindings, size_t start,
+                                size_t input_count, const ObDataType *expected_type, ObRawExpr *&output)
 {
   int ret = OB_SUCCESS;
   ObString sql;
@@ -1497,12 +1497,19 @@ static int prepare_call_query(NativeSqlPrepareContext &context, const ObString &
   OX (expression->set_ps_sql(prepared));
   OX (expression->set_stmt_type(kind));
   OX (expression->set_is_called_in_sql(false));
-  ObCollationType collation = CS_TYPE_INVALID;
-  OZ (context.session_.get_collation_connection(collation));
   ObRawExprResType type;
-  type.set_type(ObVarcharType);
-  type.set_collation_type(collation);
-  type.set_collation_level(CS_LEVEL_IMPLICIT);
+  if (expected_type == nullptr) {
+    type.set_type(ObVarcharType);
+  } else {
+    type.set_meta(expected_type->get_meta_type());
+    type.set_accuracy(expected_type->get_accuracy());
+  }
+  if (expected_type == nullptr || type.get_collation_type() == CS_TYPE_INVALID) {
+    ObCollationType collation = CS_TYPE_INVALID;
+    OZ (context.session_.get_collation_connection(collation));
+    type.set_collation_type(collation);
+    type.set_collation_level(CS_LEVEL_IMPLICIT);
+  }
   OX (expression->set_subquery_result_type(type));
   for (size_t slot = 0; OB_SUCC(ret) && slot < input_count; ++slot) {
     const auto &binding = bindings.at(start + slot);
@@ -1522,6 +1529,12 @@ static int prepare_call_query(NativeSqlPrepareContext &context, const ObString &
   }
   OZ (expression->formalize(&context.session_));
   OX (output = expression);
+  if (OB_SUCC(ret)) {
+    if (!context.ast_.is_modifies_sql_data()) {
+      context.ast_.set_reads_sql_data();
+    }
+    context.ast_.set_external_state();
+  }
   return ret;
 }
 
@@ -1582,7 +1595,7 @@ static int prepare_resolved_call(NativeSqlPrepareContext &context, const runtime
     CK (argument.index < argument_count);
     ObRawExpr *expression = nullptr;
     if (argument.is_query) {
-      OZ (prepare_call_query(context, text, bindings, expression_input, argument.input_count, expression));
+      OZ (prepare_scalar_query(context, text, bindings, expression_input, argument.input_count, nullptr, expression));
     } else {
       OZ (prepare_call_scalar(context, text, bindings, expression_input, argument, expression));
     }
@@ -1590,9 +1603,6 @@ static int prepare_resolved_call(NativeSqlPrepareContext &context, const runtime
     if (OB_SUCC(ret)) {
       for (size_t slot = 0; slot < argument.input_count; ++slot) {
         input.slots_.push_back(slot);
-      }
-      if (argument.is_query && !context.ast_.is_modifies_sql_data()) {
-        context.ast_.set_reads_sql_data();
       }
       context.ast_.set_external_state();
       call.expression_inputs_.push_back(std::move(input));
@@ -1634,6 +1644,24 @@ int prepare_routine_sql(NativeSqlPrepareContext &context,
     for (const auto &input : command.inputs) {
       const auto type = from_routine_type(input);
       bindings.push_back({type.get_meta_type(), type.get_accuracy(), type.get_obj_type() == ObCharType});
+    }
+    if (command.op == Op::ScalarQuery) {
+      CK (outputs.types_.size() == 1);
+      const ObString text(command.sql.size(), reinterpret_cast<const char *>(command.sql.data()));
+      NativeSqlScalar scalar{context.ast_.get_expr_count(), {}, true, bindings.size()};
+      ObRawExpr *expression = nullptr;
+      OZ (prepare_scalar_query(context, text, bindings, 0, bindings.size(), &outputs.types_.front(), expression));
+      OZ (context.ast_.add_expr(expression));
+      if (OB_SUCC(ret)) {
+        for (size_t slot = 0; slot < bindings.size(); ++slot) {
+          scalar.input_slots_.push_back(slot);
+        }
+        commands.push_back({std::move(scalar), std::move(bindings)});
+      } else {
+        record_pl_error_location(context.session_, pl_source_location(context.source_, command.source_offset),
+                                 context.ast_.get_db_name(), context.ast_.get_package_name(), context.ast_.get_name());
+      }
+      continue;
     }
     if (command.procedure.state != runtime::CallState::None) {
       const auto &procedure = command.procedure;

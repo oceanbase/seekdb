@@ -211,6 +211,7 @@ mod ffi {
         op: StatementOp,
         cursor: usize,
         route_position: usize,
+        source_offset: usize,
         sql: Vec<u8>,
         inputs: Vec<RoutineType>,
         outputs: Vec<RoutineType>,
@@ -395,6 +396,7 @@ mod ffi {
         ClearDiagnostics,
         ApplyDeferredWarnings,
         Sql,
+        ScalarQuery,
         CachedSessionRead,
         CursorOpen,
         CursorFetch,
@@ -1321,8 +1323,13 @@ fn compile_body(
                     state: ffi::CallState::None, id: 0, version: 0, output_arguments: Vec::new(),
                     variable_arguments: Vec::new(), expression_arguments: Vec::new(),
                 };
+                let mut source_offset = 0;
                 let (op, cursor, diagnostic_slots, stacked_diagnostics) = match query.kind {
                     CommandKind::Sql => (Op::Sql, 0, Vec::new(), false),
+                    CommandKind::ScalarQuery { offset } => {
+                        source_offset = offset;
+                        (Op::ScalarQuery, 0, Vec::new(), false)
+                    }
                     CommandKind::Setting { name, scope, is_default } => {
                         setting = ffi::VariableSetting {
                             scope: match scope {
@@ -1381,7 +1388,7 @@ fn compile_body(
                     }
                 };
                 ffi::BoundSql {
-                    op, cursor, route_position: query.route_position.unwrap_or(usize::MAX), sql: query.sql,
+                    op, cursor, route_position: query.route_position.unwrap_or(usize::MAX), source_offset, sql: query.sql,
                     inputs: query.inputs.into_iter().map(|ty| encode_routine_type(ty, calendar_dates)).collect(),
                     outputs: query.outputs.into_iter().map(|ty| encode_routine_type(ty, calendar_dates)).collect(),
                     diagnostic_slots,
