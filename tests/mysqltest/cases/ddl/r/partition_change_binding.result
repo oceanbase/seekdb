@@ -302,4 +302,161 @@ apal_template	p1	p1ss1
 apal_template	p2	c20
 apal_template	p2	c21
 DROP TABLE apal_one, apal_template, apal_hash, apal_range, apal_list;
+CREATE TABLE aprm_plain (id INT PRIMARY KEY);
+ALTER TABLE aprm_plain DROP PARTITION missing;
+ERROR HY000: Partition management on a not partitioned table is not possible
+ALTER TABLE aprm_plain TRUNCATE SUBPARTITION missing;
+ERROR HY000: Partition management on a not partitioned table is not possible
+CREATE TABLE aprm_hash (id INT PRIMARY KEY) PARTITION BY HASH(id) PARTITIONS 2;
+ALTER TABLE aprm_hash DROP PARTITION p0;
+ERROR 0A000: Drop hash partition not supported
+ALTER TABLE aprm_hash TRUNCATE PARTITION p0;
+ERROR 0A000: Drop hash partition not supported
+ALTER TABLE aprm_hash DROP SUBPARTITION missing;
+ERROR HY000: table is not partitioned by composite partition method
+CREATE TABLE aprm_composite_hash (a INT,b INT,PRIMARY KEY(a,b)) PARTITION BY RANGE(a) SUBPARTITION BY HASH(b) SUBPARTITIONS 2 (PARTITION p0 VALUES LESS THAN(10),PARTITION p1 VALUES LESS THAN(20));
+SELECT PARTITION_NAME,SUBPARTITION_NAME FROM information_schema.PARTITIONS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='aprm_composite_hash' ORDER BY PARTITION_ORDINAL_POSITION,SUBPARTITION_ORDINAL_POSITION;
+PARTITION_NAME	SUBPARTITION_NAME
+p0	p0sp0
+p0	p0sp1
+p1	p1sp0
+p1	p1sp1
+ALTER TABLE aprm_composite_hash DROP SUBPARTITION missing;
+ERROR 0A000: Drop hash subpartition not supported
+ALTER TABLE aprm_composite_hash TRUNCATE SUBPARTITION missing;
+ERROR 0A000: Drop hash subpartition not supported
+CREATE TABLE aprm_range (id INT PRIMARY KEY) PARTITION BY RANGE(id) (PARTITION p0 VALUES LESS THAN(10),PARTITION p1 VALUES LESS THAN(20),PARTITION p2 VALUES LESS THAN(30));
+INSERT INTO aprm_range VALUES(1),(11),(21);
+ALTER TABLE aprm_range DROP PARTITION (p1,P1);
+ERROR HY000: Duplicate partition name 'P1'
+ALTER TABLE aprm_range DROP PARTITION (p1,missing);
+ERROR HY000: Error in list of partitions to DROP
+ALTER TABLE aprm_range TRUNCATE PARTITION missing;
+ERROR HY000: Error in list of partitions to DROP
+SELECT id FROM aprm_range ORDER BY id;
+id
+1
+11
+21
+ALTER TABLE aprm_range TRUNCATE PARTITION p1;
+SELECT id FROM aprm_range ORDER BY id;
+id
+1
+21
+INSERT INTO aprm_range VALUES(12);
+ALTER TABLE aprm_range DROP PARTITION p1;
+SELECT id FROM aprm_range ORDER BY id;
+id
+1
+21
+SHOW CREATE TABLE aprm_range;
+Table	Create Table
+aprm_range	CREATE TABLE `aprm_range` (
+  `id` int(11) NOT NULL,
+  PRIMARY KEY (`id`)
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ partition by range(id)
+(partition `p0` values less than (10),
+partition `p2` values less than (30))
+CREATE TABLE aprm_range_list (a INT,b INT,PRIMARY KEY(a,b)) PARTITION BY RANGE(a) SUBPARTITION BY LIST(b) (PARTITION p0 VALUES LESS THAN(10) (SUBPARTITION c0 VALUES IN(1),SUBPARTITION other0 VALUES IN(DEFAULT)),PARTITION p1 VALUES LESS THAN(20) (SUBPARTITION c1 VALUES IN(1),SUBPARTITION other1 VALUES IN(DEFAULT)));
+INSERT INTO aprm_range_list VALUES(1,1),(1,2),(11,1),(11,2);
+ALTER TABLE aprm_range_list DROP SUBPARTITION (c1,C1);
+ERROR HY000: Duplicate partition name 'C1'
+ALTER TABLE aprm_range_list DROP SUBPARTITION (c1,missing);
+ERROR HY000: Cannot remove all partitions, use DROP TABLE instead
+ALTER TABLE aprm_range_list TRUNCATE SUBPARTITION missing;
+ERROR HY000: Partition entry not exists
+SELECT a,b FROM aprm_range_list ORDER BY a,b;
+a	b
+1	1
+1	2
+11	1
+11	2
+ALTER TABLE aprm_range_list TRUNCATE SUBPARTITION c1;
+SELECT a,b FROM aprm_range_list ORDER BY a,b;
+a	b
+1	1
+1	2
+11	2
+INSERT INTO aprm_range_list VALUES(12,1);
+ALTER TABLE aprm_range_list DROP SUBPARTITION c1;
+SELECT a,b FROM aprm_range_list ORDER BY a,b;
+a	b
+1	1
+1	2
+11	2
+SHOW CREATE TABLE aprm_range_list;
+Table	Create Table
+aprm_range_list	CREATE TABLE `aprm_range_list` (
+  `a` int(11) NOT NULL,
+  `b` int(11) NOT NULL,
+  PRIMARY KEY (`a`, `b`)
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ partition by range(a) subpartition by list(b)
+(partition `p0` values less than (10) (
+subpartition `c0` values in (1),
+subpartition `other0` values in (DEFAULT)),
+partition `p1` values less than (20) (
+subpartition `other1` values in (DEFAULT)))
+CREATE TABLE aprs_list (a INT) PARTITION BY LIST(a) (PARTITION p0 VALUES IN(0),PARTITION p1 VALUES IN(1),PARTITION p2 VALUES IN(2));
+INSERT INTO aprs_list VALUES(0),(1),(2);
+ALTER TABLE aprs_list TRUNCATE PARTITION p1,P1;
+ERROR HY000: Duplicate partition name 'P1'
+ALTER TABLE aprs_list DROP PARTITION p0,p1,absent;
+ERROR HY000: Cannot remove all partitions, use DROP TABLE instead
+SELECT a FROM aprs_list ORDER BY a;
+a
+0
+1
+2
+ALTER TABLE aprs_list TRUNCATE PARTITION p0,p1,absent;
+ERROR HY000: Error in list of partitions to DROP
+SELECT a FROM aprs_list ORDER BY a;
+a
+0
+1
+2
+ALTER TABLE aprs_list TRUNCATE PARTITION p0,p1,p2;
+SELECT a FROM aprs_list ORDER BY a;
+a
+SHOW CREATE TABLE aprs_list;
+Table	Create Table
+aprs_list	CREATE TABLE `aprs_list` (
+  `a` int(11) DEFAULT NULL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ partition by list(a)
+(partition `p0` values in (0),
+partition `p1` values in (1),
+partition `p2` values in (2))
+CREATE TABLE aprs_children (a INT,b INT) PARTITION BY RANGE(a) SUBPARTITION BY LIST(b) (PARTITION p0 VALUES LESS THAN(10) (SUBPARTITION c0 VALUES IN(0),SUBPARTITION other0 VALUES IN(DEFAULT)),PARTITION p1 VALUES LESS THAN(20) (SUBPARTITION c1 VALUES IN(1),SUBPARTITION other1 VALUES IN(DEFAULT)));
+INSERT INTO aprs_children VALUES(1,0),(1,2),(11,1),(11,2);
+ALTER TABLE aprs_children TRUNCATE SUBPARTITION c0,C0;
+ERROR HY000: Duplicate partition name 'C0'
+ALTER TABLE aprs_children DROP SUBPARTITION c0,other0;
+ERROR HY000: Cannot remove all partitions, use DROP TABLE instead
+SELECT a,b FROM aprs_children ORDER BY a,b;
+a	b
+1	0
+1	2
+11	1
+11	2
+ALTER TABLE aprs_children TRUNCATE SUBPARTITION c0,other0;
+SELECT a,b FROM aprs_children ORDER BY a,b;
+a	b
+11	1
+11	2
+SHOW CREATE TABLE aprs_children;
+Table	Create Table
+aprs_children	CREATE TABLE `aprs_children` (
+  `a` int(11) DEFAULT NULL,
+  `b` int(11) DEFAULT NULL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ partition by range(a) subpartition by list(b)
+(partition `p0` values less than (10) (
+subpartition `c0` values in (0),
+subpartition `other0` values in (DEFAULT)),
+partition `p1` values less than (20) (
+subpartition `c1` values in (1),
+subpartition `other1` values in (DEFAULT)))
+DROP TABLE aprm_plain, aprm_hash, aprm_composite_hash, aprm_range, aprm_range_list, aprs_list, aprs_children;
 DROP DATABASE ddl_partition_binding;

@@ -2301,6 +2301,20 @@ mod ffi {
         text: &'a [u8],
     }
 
+    enum PartitionRemovalStatus {
+        Valid,
+        Unpartitioned,
+        NotComposite,
+        HashPartition,
+        HashSubpartition,
+        MissingNames,
+        Duplicate,
+    }
+    struct PartitionRemovalResult {
+        status: PartitionRemovalStatus,
+        duplicate: usize,
+    }
+
     struct BoundPartitionChange<'a> {
         kind: PartitionChangeKind,
         partition: BoundPartition<'a>,
@@ -4447,6 +4461,10 @@ mod ffi {
         ) -> PartitionCoverageResult;
         fn plan_subpartition_elements(family: SubpartitionFamily, elements: &[BoundPartitionElement<'_>],
             hash_count: i64, key_width: i64, alter_add: bool) -> SubpartitionElementsPlan;
+        fn validate_partition_removal(
+            names: &[PartitionNameInput<'_>], subpartition: bool, partitioned: bool,
+            composite: bool, parent_hash: bool, child_hash: bool,
+        ) -> PartitionRemovalResult;
         fn plan_added_partition_layout(elements: &[BoundPartitionElement<'_>], single_level: bool,
             has_template: bool, template_valid: bool, hash_children: bool) -> AddedPartitionPlan;
         fn write_default_added_subpartition_name(parent: &[u8], buffer: &mut [u8]) -> HashPartitionNameResult;
@@ -10152,6 +10170,33 @@ fn plan_subpartition_elements(
         Plan::RequiresValuesIn => (Action::RequiresValuesIn, 0, 0),
     };
     ffi::SubpartitionElementsPlan { action, count, value_width }
+}
+
+fn validate_partition_removal(
+    names: &[ffi::PartitionNameInput<'_>], subpartition: bool, partitioned: bool,
+    composite: bool, parent_hash: bool, child_hash: bool,
+) -> ffi::PartitionRemovalResult {
+    use crate::partition_definition::{self, RemovalError as Error, RemovalLayout as Layout};
+    use ffi::PartitionRemovalStatus as Status;
+    let layout = if !partitioned {
+        Layout::Unpartitioned
+    } else if composite {
+        Layout::Composite { parent_hash, child_hash }
+    } else {
+        Layout::SingleLevel { hash: parent_hash }
+    };
+    let (status, duplicate) = match partition_definition::validate_partition_removal(
+        layout, subpartition, names, |name| name.text, ffi::creation_column_names_equal,
+    ) {
+        Ok(()) => (Status::Valid, 0),
+        Err(Error::Unpartitioned) => (Status::Unpartitioned, 0),
+        Err(Error::NotComposite) => (Status::NotComposite, 0),
+        Err(Error::HashPartition) => (Status::HashPartition, 0),
+        Err(Error::HashSubpartition) => (Status::HashSubpartition, 0),
+        Err(Error::MissingNames) => (Status::MissingNames, 0),
+        Err(Error::Duplicate(index)) => (Status::Duplicate, index),
+    };
+    ffi::PartitionRemovalResult { status, duplicate }
 }
 
 fn plan_added_partition_layout(

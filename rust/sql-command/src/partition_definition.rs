@@ -191,6 +191,53 @@ pub enum PartitionRemoval {
     TruncateSubpartition,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum RemovalLayout {
+    Unpartitioned,
+    SingleLevel { hash: bool },
+    Composite { parent_hash: bool, child_hash: bool },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum RemovalError {
+    Unpartitioned,
+    NotComposite,
+    HashPartition,
+    HashSubpartition,
+    MissingNames,
+    Duplicate(usize),
+}
+
+pub(crate) fn validate_partition_removal<'a, T>(
+    layout: RemovalLayout,
+    subpartition: bool,
+    names: &[T],
+    name: impl Fn(&T) -> &'a [u8],
+    equal: impl Fn(&[u8], &[u8]) -> bool,
+) -> Result<(), RemovalError> {
+    use RemovalError as Error;
+    use RemovalLayout as Layout;
+
+    match (layout, subpartition) {
+        (Layout::Unpartitioned, _) => return Err(Error::Unpartitioned),
+        (Layout::SingleLevel { .. }, true) => return Err(Error::NotComposite),
+        (Layout::SingleLevel { hash: true } | Layout::Composite { parent_hash: true, .. }, false) => {
+            return Err(Error::HashPartition);
+        }
+        (Layout::Composite { child_hash: true, .. }, true) => return Err(Error::HashSubpartition),
+        _ => (),
+    }
+    if names.is_empty() {
+        return Err(Error::MissingNames);
+    }
+    for (index, target) in names.iter().enumerate() {
+        if names[..index].iter().any(|previous| equal(name(target), name(previous))) {
+            return Err(Error::Duplicate(index));
+        }
+    }
+    Ok(())
+}
+
 pub enum PartitionChange<'a> {
     Repartition(Option<PartitionDefinition<'a>>),
     Add(PartitionElements<'a>),
@@ -284,6 +331,25 @@ impl<'a> PartitionDefinition<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removal_checks_layout_before_names_and_reports_first_duplicate() {
+        use RemovalError as Error;
+        use RemovalLayout as Layout;
+
+        let repeated: [&[u8]; 4] = [b"p0", b"other", b"P0", b"OTHER"];
+        let validate = |layout, subpartition, names: &[&[u8]]| {
+            validate_partition_removal(layout, subpartition, names, |name| *name, <[u8]>::eq_ignore_ascii_case)
+        };
+        assert_eq!(validate(Layout::Unpartitioned, false, &[]), Err(Error::Unpartitioned));
+        assert_eq!(validate(Layout::SingleLevel { hash: true }, true, &repeated), Err(Error::NotComposite));
+        assert_eq!(validate(Layout::SingleLevel { hash: true }, false, &repeated), Err(Error::HashPartition));
+        let composite = Layout::Composite { parent_hash: false, child_hash: true };
+        assert_eq!(validate(composite, true, &repeated), Err(Error::HashSubpartition));
+        assert_eq!(validate(composite, false, &[]), Err(Error::MissingNames));
+        assert_eq!(validate(composite, false, &repeated[..2]), Ok(()));
+        assert_eq!(validate(composite, false, &repeated), Err(Error::Duplicate(2)));
+    }
 
     #[test]
     fn adding_partitions_binds_children_against_the_existing_layout() {

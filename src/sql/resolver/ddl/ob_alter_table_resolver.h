@@ -122,13 +122,13 @@ private:
                           const share::schema::ObPartitionOption &part_option,
                           ObTableStmt *alter_stmt,
                           share::schema::ObTableSchema &alter_table_schema);
-  int resolve_drop_partition(const rust::Vec<command::PartitionNameInput> &names,
-                             const share::schema::ObTableSchema &orig_table_schema);
+  int apply_removed_partitions(const rust::Vec<command::PartitionNameInput> &names,
+                               const share::schema::ObTableSchema &orig_table_schema);
   int resolve_add_subpartition(rust::Slice<const uint8_t> parent,
                                const rust::Vec<command::BoundPartitionElement> &elements,
                                const share::schema::ObTableSchema &orig_table_schema);
-  int resolve_drop_subpartition(const rust::Vec<command::PartitionNameInput> &names,
-                                const share::schema::ObTableSchema &orig_table_schema);
+  int apply_removed_subpartitions(const rust::Vec<command::PartitionNameInput> &names,
+                                  const share::schema::ObTableSchema &orig_table_schema);
   int resolve_exchange_partition(rust::Slice<const uint8_t> name,
                                  const command::TableNameInput &table,
                                  const share::schema::ObTableSchema &orig_table_schema);
@@ -141,8 +141,6 @@ private:
                                       const ObTableSchema &exchange_table_schema,
                                       const ObString &orig_part_name,
                                       const ObPartitionLevel exchange_part_level);
-  int check_subpart_name(const share::schema::ObPartition &partition,
-                         const share::schema::ObSubPartition &subpartition);
   int apply_added_check(const peg::Node &expression, const ObString &name, bool generated, bool enforced);
   const share::schema::ObConstraint *find_table_check(const ObString &name) const;
   command::AlterCheckResult apply_existing_check(const ObString &name,
