@@ -1811,12 +1811,13 @@ static int bind_standalone_function(NativeSqlPrepareContext &context, ObSchemaCh
     if (OB_SUCC(ret) && parts == 2) {
       // PL checks the caller's package namespaces before treating a qualifier as a database.
       const auto &qualifier = name.access_idents_.at(0).access_name_;
-      const ObPackageInfo *package = nullptr;
-      OZ (context.schema_guard_.get_package_info(database, qualifier, PACKAGE_TYPE, package));
-      if (OB_SUCC(ret) && package == nullptr && database != OB_SYS_DATABASE_ID) {
-        OZ (context.schema_guard_.get_package_info(OB_SYS_DATABASE_ID, qualifier, PACKAGE_TYPE, package));
+      bool package_exists = false;
+      OZ (context.schema_guard_.check_package_exist(database, qualifier, share::schema::PACKAGE_TYPE, package_exists));
+      if (OB_SUCC(ret) && !package_exists && database != OB_SYS_DATABASE_ID) {
+        OZ (context.schema_guard_.check_package_exist(
+            OB_SYS_DATABASE_ID, qualifier, share::schema::PACKAGE_TYPE, package_exists));
       }
-      OV (package == nullptr, OB_NOT_SUPPORTED);
+      OV (!package_exists, OB_NOT_SUPPORTED);
       ObNameCaseMode case_mode = OB_ORIGIN_AND_INSENSITIVE;
       OZ (context.session_.get_name_case_mode(case_mode));
       OZ (ob_write_string(context.allocator_, qualifier, function_db));
