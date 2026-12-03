@@ -2143,9 +2143,12 @@ static std::pair<ObItemType, const char *> bound_system_function(binding::Operat
     case Kind::Floor: return {T_FUN_SYS_FLOOR, "floor"};
     case Kind::Sqrt: return {T_FUN_SYS_SQRT, N_SQRT};
     case Kind::Exp: return {T_FUN_SYS_EXP, N_EXP};
+    case Kind::Log2: return {T_FUN_SYS_LOG_TWO, N_LOG2};
+    case Kind::Log10: return {T_FUN_SYS_LOG_TEN, N_LOG10};
     case Kind::Round: return {T_FUN_SYS_ROUND, N_ROUND};
     case Kind::Truncate: return {T_FUN_SYS_TRUNCATE, N_TRUNCATE};
     case Kind::Power: return {T_OP_POW, N_POW};
+    case Kind::Logarithm: return {T_FUN_SYS_LOG, N_LOG};
     case Kind::IfNull: return {T_FUN_SYS_IFNULL, N_IFNULL};
     case Kind::Coalesce: return {T_FUN_SYS_COALESCE, N_COALESCE};
     case Kind::NullIf: return {T_FUN_SYS_NULLIF, N_NULLIF};

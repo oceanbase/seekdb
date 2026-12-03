@@ -43,6 +43,8 @@ pub enum UnaryNumericFunction {
     Floor,
     Sqrt,
     Exp,
+    Log2,
+    Log10,
 }
 
 #[derive(Clone, Copy)]
@@ -51,6 +53,7 @@ pub enum ScalarFunction {
     Round,
     Truncate,
     Power,
+    Logarithm,
     IfNull,
     Coalesce,
     NullIf,
@@ -494,12 +497,20 @@ impl Node {
             ScalarFunction::UnaryNumeric(UnaryNumericFunction::Sqrt)
         } else if name.eq_ignore_ascii_case("exp") && arguments.len() == 1 {
             ScalarFunction::UnaryNumeric(UnaryNumericFunction::Exp)
+        } else if name.eq_ignore_ascii_case("log2") && arguments.len() == 1 {
+            ScalarFunction::UnaryNumeric(UnaryNumericFunction::Log2)
+        } else if name.eq_ignore_ascii_case("log10") && arguments.len() == 1 {
+            ScalarFunction::UnaryNumeric(UnaryNumericFunction::Log10)
         } else if name.eq_ignore_ascii_case("round") && matches!(arguments.len(), 1 | 2) {
             ScalarFunction::Round
         } else if name.eq_ignore_ascii_case("truncate") && arguments.len() == 2 {
             ScalarFunction::Truncate
         } else if (name.eq_ignore_ascii_case("pow") || name.eq_ignore_ascii_case("power")) && arguments.len() == 2 {
             ScalarFunction::Power
+        } else if (name.eq_ignore_ascii_case("log") && matches!(arguments.len(), 1 | 2))
+            || (name.eq_ignore_ascii_case("ln") && arguments.len() == 1)
+        {
+            ScalarFunction::Logarithm
         } else if name.eq_ignore_ascii_case("ifnull") && arguments.len() == 2 {
             ScalarFunction::IfNull
         } else if name.eq_ignore_ascii_case("coalesce") && !arguments.is_empty() {

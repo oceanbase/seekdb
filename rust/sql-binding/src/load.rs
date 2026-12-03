@@ -101,6 +101,7 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
             ScalarFunction::Round => Expression::Round { name: name.as_bytes().into(), operands, ty: None },
             ScalarFunction::Truncate => Expression::Truncate { operands, ty: None },
             ScalarFunction::Power => Expression::Power { name: name.as_bytes().into(), operands, ty: None },
+            ScalarFunction::Logarithm => crate::scalar::logarithm(name, operands.into_vec(), None),
             ScalarFunction::IfNull => Expression::IfNull { name: name.as_bytes().into(), operands, ty: None },
             ScalarFunction::Coalesce => Expression::Coalesce { operands, ty: None },
             ScalarFunction::NullIf => Expression::NullIf { name: name.as_bytes().into(), operands, ty: None },

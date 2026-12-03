@@ -256,9 +256,12 @@ mod ffi {
         Floor,
         Sqrt,
         Exp,
+        Log2,
+        Log10,
         Round,
         Truncate,
         Power,
+        Logarithm,
         IfNull,
         Coalesce,
         NullIf,
@@ -3454,6 +3457,7 @@ impl EncodedExpressions {
                 return self.push_operation(binding);
             }
             value @ (Expression::UnaryNumeric { .. } | Expression::Round { .. } | Expression::Power { .. }
+                | Expression::Logarithm { .. }
                 | Expression::IfNull { .. } | Expression::NullIf { .. }) => {
                 let (kind, name, operands) = match value {
                     Expression::UnaryNumeric { function, name, operands, .. } => {
@@ -3466,11 +3470,14 @@ impl EncodedExpressions {
                             UnaryNumericFunction::Floor => ffi::OperationKind::Floor,
                             UnaryNumericFunction::Sqrt => ffi::OperationKind::Sqrt,
                             UnaryNumericFunction::Exp => ffi::OperationKind::Exp,
+                            UnaryNumericFunction::Log2 => ffi::OperationKind::Log2,
+                            UnaryNumericFunction::Log10 => ffi::OperationKind::Log10,
                         };
                         (kind, name, operands)
                     }
                     Expression::Round { name, operands, .. } => (ffi::OperationKind::Round, name, operands),
                     Expression::Power { name, operands, .. } => (ffi::OperationKind::Power, name, operands),
+                    Expression::Logarithm { name, operands, .. } => (ffi::OperationKind::Logarithm, name, operands),
                     Expression::IfNull { name, operands, .. } => (ffi::OperationKind::IfNull, name, operands),
                     Expression::NullIf { name, operands, .. } => (ffi::OperationKind::NullIf, name, operands),
                     _ => unreachable!(),
