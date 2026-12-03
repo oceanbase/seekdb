@@ -2303,7 +2303,7 @@ unsafe fn bind_statement(
             max_query_block_name_len: modes.max_query_block_name_len,
             values_source_max_columns: modes.values_source_max_columns,
             allow_inserted_values: false,
-            allow_into: modes.allow_into,
+            allow_into: modes.allow_into && syntax.kind() == sql_parser::NodeKind::Select,
             into_variables: match modes.into_variable_mode {
                 ffi::IntoVariableMode::Text => crate::output::IntoVariables::Text,
                 ffi::IntoVariableMode::Prepared => crate::output::IntoVariables::Prepared,

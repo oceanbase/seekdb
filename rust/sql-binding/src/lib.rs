@@ -652,10 +652,14 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
     let Some(query) = syntax.as_query() else {
         return Ok(None);
     };
-    let into_in_set_branch = usage == QueryUse::SetBranch && context.allow_into && query.has_into();
-    if !query.has_only_binding_clauses(output_target.is_some() || into_in_set_branch)
-        || !options::approximate_query_has_valid_shape(query)
-    {
+    let inappropriate_into = if query.has_only_binding_clauses(output_target.is_some()) {
+        false
+    } else if usage != QueryUse::Select && context.allow_into && query.has_only_binding_clauses(true) {
+        true
+    } else {
+        return Ok(None);
+    };
+    if !options::approximate_query_has_valid_shape(query) {
         return Ok(None);
     }
     let subqueries = RefCell::new(Vec::new());
@@ -665,7 +669,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
         fulltext: &fulltext, parent, ctes, subqueries: &subqueries, view,
     };
     if let Some(set) = query.set_query() {
-        if into_in_set_branch {
+        if inappropriate_into {
             return Err(BindError::InappropriateInto);
         }
         if !query.hints().is_empty() {
@@ -945,7 +949,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
     else {
         return Ok(None);
     };
-    if into_in_set_branch {
+    if inappropriate_into {
         return if warnings.borrow().is_empty() {
             Err(BindError::InappropriateInto)
         } else {
