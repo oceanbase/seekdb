@@ -206,6 +206,89 @@ pub(crate) enum RemovalNameSource {
     Existing,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SubpartitionRemoval {
+    Drop,
+    Truncate,
+}
+
+pub(crate) struct SubpartitionRemovalParent {
+    pub id: i64,
+    pub visible_children: usize,
+    pub configured_children: i64,
+}
+
+pub(crate) trait SubpartitionRemovalCatalog {
+    type Error;
+
+    fn requested_name(&self, index: usize) -> Result<&[u8], Self::Error>;
+    fn parent(&self, index: usize) -> Result<SubpartitionRemovalParent, Self::Error>;
+    fn child_name(&self, parent: usize, child: usize) -> Result<&[u8], Self::Error>;
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct SubpartitionRoute {
+    pub parent: usize,
+    pub child: usize,
+    pub group: usize,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum SubpartitionRouteError<E> {
+    Read(E),
+    Unknown,
+    LastChild,
+    OtherParent,
+}
+
+pub(crate) fn route_subpartition_removal<C: SubpartitionRemovalCatalog>(
+    operation: SubpartitionRemoval,
+    requests: usize,
+    parents: usize,
+    catalog: &C,
+    equal: impl Fn(&[u8], &[u8]) -> bool,
+) -> Result<Vec<SubpartitionRoute>, SubpartitionRouteError<C::Error>> {
+    use std::collections::HashMap;
+    use SubpartitionRouteError as Error;
+
+    let search = |name: &[u8], candidates: std::ops::Range<usize>| {
+        for index in candidates {
+            let parent = catalog.parent(index).map_err(Error::Read)?;
+            for child in 0..parent.visible_children {
+                let other = catalog.child_name(index, child).map_err(Error::Read)?;
+                if equal(name, other) {
+                    return Ok(Some((index, child, parent)));
+                }
+            }
+        }
+        Ok(None)
+    };
+
+    let mut routes: Vec<SubpartitionRoute> = Vec::with_capacity(requests);
+    let mut groups = HashMap::new();
+    for index in 0..requests {
+        let name = catalog.requested_name(index).map_err(Error::Read)?;
+        let group = if operation == SubpartitionRemoval::Drop { routes.first() } else { None };
+        let located = if let Some(first) = group {
+            match search(name, first.parent..first.parent + 1)? {
+                Some(located) => located,
+                None if search(name, 0..parents)?.is_some() => return Err(Error::OtherParent),
+                None => return Err(Error::Unknown),
+            }
+        } else {
+            search(name, 0..parents)?.ok_or(Error::Unknown)?
+        };
+        let (parent, child, fact) = located;
+        if operation == SubpartitionRemoval::Drop && index == 0 && fact.configured_children <= requests as i64 {
+            return Err(Error::LastChild);
+        }
+        let next_group = groups.len();
+        let group = *groups.entry(fact.id).or_insert(next_group);
+        routes.push(SubpartitionRoute { parent, child, group });
+    }
+    Ok(routes)
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum CatalogRemovalError<E> {
     MissingRequest,
@@ -416,6 +499,49 @@ impl<'a> PartitionDefinition<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subpartition_routes_keep_first_group_order_and_drop_diagnostic_priority() {
+        use SubpartitionRemoval::{Drop, Truncate};
+        use SubpartitionRouteError::{LastChild, OtherParent, Unknown};
+
+        struct Catalog<'a>(&'a [&'a [u8]]);
+        impl SubpartitionRemovalCatalog for Catalog<'_> {
+            type Error = ();
+
+            fn requested_name(&self, index: usize) -> Result<&[u8], ()> {
+                Ok(self.0[index])
+            }
+
+            fn parent(&self, index: usize) -> Result<SubpartitionRemovalParent, ()> {
+                Ok(SubpartitionRemovalParent {
+                    id: 10 - index as i64,
+                    visible_children: 2,
+                    configured_children: if index == 1 { 2 } else { 3 },
+                })
+            }
+
+            fn child_name(&self, parent: usize, child: usize) -> Result<&[u8], ()> {
+                let names: [[&[u8]; 2]; 2] = [[b"pa", b"pb"], [b"qa", b"qb"]];
+                Ok(names[parent][child])
+            }
+        }
+        let route = |operation, names: &[&[u8]]| {
+            route_subpartition_removal(operation, names.len(), 2, &Catalog(names), <[u8]>::eq_ignore_ascii_case)
+        };
+        assert_eq!(route(Drop, &[b"qa", b"absent"]), Err(LastChild));
+        assert_eq!(route(Drop, &[b"pa", b"qa"]), Err(OtherParent));
+        assert_eq!(route(Drop, &[b"pa", b"absent"]), Err(Unknown));
+        assert_eq!(route(Drop, &[b"pa", b"pb"]), Ok(vec![
+            SubpartitionRoute { parent: 0, child: 0, group: 0 },
+            SubpartitionRoute { parent: 0, child: 1, group: 0 },
+        ]));
+        assert_eq!(route(Truncate, &[b"QA", b"pb", b"qb"]), Ok(vec![
+            SubpartitionRoute { parent: 1, child: 0, group: 0 },
+            SubpartitionRoute { parent: 0, child: 1, group: 1 },
+            SubpartitionRoute { parent: 1, child: 1, group: 0 },
+        ]));
+    }
 
     #[test]
     fn catalog_removal_checks_references_and_counts_before_names() {

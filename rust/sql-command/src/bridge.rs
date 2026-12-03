@@ -2353,6 +2353,29 @@ mod ffi {
         status: CatalogRemovalStatus,
     }
 
+    struct CatalogSubpartitionParent {
+        code: i32,
+        id: i64,
+        visible_children: usize,
+        configured_children: i64,
+    }
+    struct CatalogSubpartitionRoute {
+        parent: usize,
+        child: usize,
+        group: usize,
+    }
+    enum SubpartitionRoutingStatus {
+        Routed,
+        Unknown,
+        LastChild,
+        OtherParent,
+    }
+    struct SubpartitionRoutingResult {
+        code: i32,
+        status: SubpartitionRoutingStatus,
+        routes: Vec<CatalogSubpartitionRoute>,
+    }
+
     struct BoundPartitionChange<'a> {
         kind: PartitionChangeKind,
         partition: BoundPartition<'a>,
@@ -3641,6 +3664,16 @@ mod ffi {
         ) -> PrimaryKeyCatalogBool;
         type PrimaryRoutingColumns;
         type PartitionRemovalCatalog;
+        type SubpartitionRemovalCatalog;
+        fn read_subpartition_removal_request(
+            catalog: &SubpartitionRemovalCatalog, index: usize,
+        ) -> CatalogRemovalName<'_>;
+        fn read_subpartition_removal_parent(
+            catalog: &SubpartitionRemovalCatalog, index: usize,
+        ) -> CatalogSubpartitionParent;
+        fn read_subpartition_removal_child(
+            catalog: &SubpartitionRemovalCatalog, parent: usize, child: usize,
+        ) -> CatalogRemovalName<'_>;
         fn read_removal_foreign_key(catalog: &PartitionRemovalCatalog, index: usize) -> CatalogRemovalForeignKey;
         fn read_removal_partition_name(
             catalog: &PartitionRemovalCatalog, requested: bool, index: i64,
@@ -4511,6 +4544,9 @@ mod ffi {
         fn validate_catalog_partition_removal(
             operation: CatalogRemovalOperation, facts: CatalogRemovalFacts, catalog: &PartitionRemovalCatalog,
         ) -> CatalogRemovalResult;
+        fn route_catalog_subpartition_removal(
+            catalog: &SubpartitionRemovalCatalog, truncate: bool, requests: usize, parents: usize,
+        ) -> SubpartitionRoutingResult;
         fn plan_added_partition_layout(elements: &[BoundPartitionElement<'_>], single_level: bool,
             has_template: bool, template_valid: bool, hash_children: bool) -> AddedPartitionPlan;
         fn write_default_added_subpartition_name(parent: &[u8], buffer: &mut [u8]) -> HashPartitionNameResult;
@@ -10216,6 +10252,51 @@ fn plan_subpartition_elements(
         Plan::RequiresValuesIn => (Action::RequiresValuesIn, 0, 0),
     };
     ffi::SubpartitionElementsPlan { action, count, value_width }
+}
+
+impl crate::partition_definition::SubpartitionRemovalCatalog for ffi::SubpartitionRemovalCatalog {
+    type Error = i32;
+
+    fn requested_name(&self, index: usize) -> Result<&[u8], Self::Error> {
+        let fact = ffi::read_subpartition_removal_request(self, index);
+        service_result(fact.code).map(|()| fact.name)
+    }
+
+    fn parent(&self, index: usize) -> Result<crate::partition_definition::SubpartitionRemovalParent, Self::Error> {
+        let fact = ffi::read_subpartition_removal_parent(self, index);
+        service_result(fact.code)?;
+        Ok(crate::partition_definition::SubpartitionRemovalParent {
+            id: fact.id,
+            visible_children: fact.visible_children,
+            configured_children: fact.configured_children,
+        })
+    }
+
+    fn child_name(&self, parent: usize, child: usize) -> Result<&[u8], Self::Error> {
+        let fact = ffi::read_subpartition_removal_child(self, parent, child);
+        service_result(fact.code).map(|()| fact.name)
+    }
+}
+
+fn route_catalog_subpartition_removal(
+    catalog: &ffi::SubpartitionRemovalCatalog, truncate: bool, requests: usize, parents: usize,
+) -> ffi::SubpartitionRoutingResult {
+    use crate::partition_definition::{self, SubpartitionRemoval, SubpartitionRouteError as Error};
+    use ffi::SubpartitionRoutingStatus as Status;
+    let operation = if truncate { SubpartitionRemoval::Truncate } else { SubpartitionRemoval::Drop };
+    let result = partition_definition::route_subpartition_removal(
+        operation, requests, parents, catalog, ffi::creation_column_names_equal,
+    );
+    let (code, status, routes) = match result {
+        Ok(routes) => (0, Status::Routed, routes.into_iter().map(|route| ffi::CatalogSubpartitionRoute {
+            parent: route.parent, child: route.child, group: route.group,
+        }).collect()),
+        Err(Error::Read(code)) => (code, Status::Routed, Vec::new()),
+        Err(Error::Unknown) => (0, Status::Unknown, Vec::new()),
+        Err(Error::LastChild) => (0, Status::LastChild, Vec::new()),
+        Err(Error::OtherParent) => (0, Status::OtherParent, Vec::new()),
+    };
+    ffi::SubpartitionRoutingResult { code, status, routes }
 }
 
 fn validate_catalog_partition_removal(

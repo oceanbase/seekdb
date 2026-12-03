@@ -162,6 +162,44 @@ CatalogRemovalName read_removal_partition_name(const PartitionRemovalCatalog &ca
                          : CatalogRemovalName{OB_SUCCESS, sql_bytes(part->get_part_name())};
 }
 
+struct SubpartitionRemovalCatalog
+{
+  const schema::ObTableSchema &original;
+  const schema::ObPartition &requested;
+
+  const schema::ObPartition *parent(size_t index) const noexcept
+  {
+    const auto *parts = original.get_part_array();
+    return parts == nullptr ? nullptr : parts[index];
+  }
+};
+
+CatalogRemovalName read_subpartition_removal_request(const SubpartitionRemovalCatalog &catalog, size_t index) noexcept
+{
+  const auto *children = catalog.requested.get_subpart_array();
+  const auto *child = children == nullptr ? nullptr : children[index];
+  return child == nullptr ? CatalogRemovalName{OB_ERR_UNEXPECTED, {}}
+                          : CatalogRemovalName{OB_SUCCESS, sql_bytes(child->get_part_name())};
+}
+
+CatalogSubpartitionParent read_subpartition_removal_parent(const SubpartitionRemovalCatalog &catalog,
+                                                           size_t index) noexcept
+{
+  const auto *part = catalog.parent(index);
+  return part == nullptr ? CatalogSubpartitionParent{OB_ERR_UNEXPECTED, 0, 0, 0}
+      : CatalogSubpartitionParent{OB_SUCCESS, part->get_part_id(),
+          static_cast<size_t>(std::max(int64_t{0}, part->get_subpartition_num())), part->get_sub_part_num()};
+}
+
+CatalogRemovalName read_subpartition_removal_child(const SubpartitionRemovalCatalog &catalog,
+                                                   size_t parent, size_t child) noexcept
+{
+  const auto *children = catalog.parent(parent)->get_subpart_array();
+  const auto *part = children == nullptr ? nullptr : children[child];
+  return part == nullptr ? CatalogRemovalName{OB_ERR_UNEXPECTED, {}}
+                         : CatalogRemovalName{OB_SUCCESS, sql_bytes(part->get_part_name())};
+}
+
 struct PrimaryRoutingColumns
 {
   const schema::AlterTableSchema &schema;
@@ -8785,49 +8823,6 @@ int ObDDLService::check_can_alter_table_constraints(
   return ret;
 }
 
-int ObDDLService::get_partition_by_subpart_name(const ObTableSchema &orig_table_schema,
-                                                const ObSubPartition &subpart_name,
-                                                const ObPartition *&part,
-                                                const ObSubPartition *&subpart)
-{
-  int ret = OB_SUCCESS;
-  if (part != NULL) {
-    ObSubPartIterator sub_iter(orig_table_schema, *part, CHECK_PARTITION_MODE_NORMAL);
-    while (OB_SUCC(ret) && OB_SUCC(sub_iter.next(subpart))) {
-      if (OB_ISNULL(subpart)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (ObCharset::case_insensitive_equal(subpart_name.get_part_name(),
-                                                   subpart->get_part_name())) {
-        break;
-      }
-    }
-  } else {
-    ObPartIterator iter(orig_table_schema, CHECK_PARTITION_MODE_NORMAL);
-    while (OB_SUCC(ret) && OB_SUCC(iter.next(part))) {
-      if (OB_ISNULL(part)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        ObSubPartIterator sub_iter(orig_table_schema, *part, CHECK_PARTITION_MODE_NORMAL);
-        subpart = NULL;
-        while (OB_SUCC(ret) && OB_SUCC(sub_iter.next(subpart))) {
-          if (OB_ISNULL(subpart)) {
-            ret = OB_ERR_UNEXPECTED;
-          } else if (ObCharset::case_insensitive_equal(subpart_name.get_part_name(),
-                                                       subpart->get_part_name())) {
-            break;
-          }
-        }
-        if (OB_ITER_END == ret) {
-          ret = OB_SUCCESS;
-        } else {
-          break;
-        }
-      }
-    }
-  }
-  return ret;
-}
-
 int ObDDLService::gen_inc_table_schema_for_add_part(
     const ObTableSchema &orig_table_schema,
     AlterTableSchema &inc_table_schema)
@@ -9010,60 +9005,54 @@ int ObDDLService::gen_inc_table_schema_for_drop_part(
 }
 
 
+static int subpartition_routing_error(const sql::command::SubpartitionRoutingResult &result)
+{
+  using Status = sql::command::SubpartitionRoutingStatus;
+  if (result.code != OB_SUCCESS) {
+    return result.code;
+  }
+  switch (result.status) {
+    case Status::Routed: return OB_SUCCESS;
+    case Status::Unknown:
+      LOG_USER_ERROR(OB_PARTITION_NOT_EXIST);
+      return OB_PARTITION_NOT_EXIST;
+    case Status::LastChild:
+      LOG_USER_ERROR(OB_ERR_DROP_LAST_PARTITION);
+      return OB_ERR_DROP_LAST_PARTITION;
+    case Status::OtherParent:
+      LOG_USER_ERROR(OB_INVALID_PARTITION);
+      return OB_INVALID_PARTITION;
+  }
+  return OB_ERR_UNEXPECTED;
+}
+
+static sql::command::SubpartitionRoutingResult route_subpartition_removal(
+    const ObTableSchema &original, const ObPartition &requested, bool truncate)
+{
+  const sql::command::SubpartitionRemovalCatalog catalog{original, requested};
+  return sql::command::route_catalog_subpartition_removal(catalog, truncate,
+      static_cast<size_t>(std::max(int64_t{0}, requested.get_subpartition_num())),
+      static_cast<size_t>(std::max(int64_t{0}, original.get_first_part_num())));
+}
+
 int ObDDLService::gen_inc_table_schema_for_drop_subpart(const ObTableSchema &orig_table_schema,
                                                         AlterTableSchema &inc_table_schema)
 {
   int ret = OB_SUCCESS;
-  ObPartition *inc_part = NULL;
-  if (1 != inc_table_schema.get_partition_num()) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_ISNULL(inc_part = inc_table_schema.get_part_array()[0])) {
+  auto *parts = inc_table_schema.get_part_array();
+  if (inc_table_schema.get_partition_num() != 1 || OB_ISNULL(parts) || OB_ISNULL(parts[0])) {
     ret = OB_ERR_UNEXPECTED;
   } else {
-    const ObPartition *part = NULL;
-    for (int64_t i = 0; OB_SUCC(ret) && i < inc_part->get_subpartition_num(); i++) {
-      ObSubPartition *inc_subpart = inc_part->get_subpart_array()[i];
-      if (OB_ISNULL(inc_subpart)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (i == 0) {
-        const ObSubPartition *subpart = NULL;
-        if (OB_FAIL(get_partition_by_subpart_name(orig_table_schema, *inc_subpart, part, subpart))) {
-          if (OB_ITER_END == ret) {
-            ret = OB_PARTITION_NOT_EXIST;
-            LOG_USER_ERROR(OB_PARTITION_NOT_EXIST);
-          } else {
-          }
-        } else if (OB_ISNULL(part) || OB_ISNULL(subpart)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (part->get_sub_part_num() <= inc_part->get_subpartition_num()) {
-          ret = OB_ERR_DROP_LAST_PARTITION;
-          LOG_USER_ERROR(OB_ERR_DROP_LAST_PARTITION);
-        } else if (OB_FAIL(inc_subpart->assign(*subpart))) {
-        } else {
-          inc_part->set_part_id(part->get_part_id());
-        }
-      } else if (OB_ISNULL(part)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        const ObSubPartition *subpart = NULL;
-        if (OB_FAIL(get_partition_by_subpart_name(orig_table_schema, *inc_subpart, part, subpart))) {
-          if (OB_ITER_END == ret) {
-            part = NULL;
-            if (OB_FAIL(get_partition_by_subpart_name(orig_table_schema, *inc_subpart, part, subpart))) {
-              if (OB_ITER_END == ret) {
-                ret = OB_PARTITION_NOT_EXIST;
-                LOG_USER_ERROR(OB_PARTITION_NOT_EXIST);
-              } else {
-              }
-            } else if (OB_ISNULL(part) || OB_ISNULL(subpart)) {
-              ret = OB_ERR_UNEXPECTED;
-            } else {
-              ret = OB_INVALID_PARTITION;
-              LOG_USER_ERROR(OB_INVALID_PARTITION);
-            }
-          } else {
-          }
-        } else if (OB_FAIL(inc_subpart->assign(*subpart))) {
+    auto &requested = *parts[0];
+    const auto plan = route_subpartition_removal(orig_table_schema, requested, false);
+    if (OB_FAIL(subpartition_routing_error(plan))) {
+    } else {
+      for (size_t i = 0; OB_SUCC(ret) && i < plan.routes.size(); ++i) {
+        const auto &route = plan.routes[i];
+        const auto &parent = *orig_table_schema.get_part_array()[route.parent];
+        if (OB_FAIL(requested.get_subpart_array()[i]->assign(*parent.get_subpart_array()[route.child]))) {
+        } else if (i == 0) {
+          requested.set_part_id(parent.get_part_id());
         }
       }
     }
@@ -9114,63 +9103,44 @@ int ObDDLService::gen_inc_table_schema_for_trun_part(
   return ret;
 }
 
-// sql puts the subpartitions of multiple partitions that may exist
-// into one partition and transfers it
-// This function generates the necessary partitions
-// and puts all the subpartitions in the right position
 int ObDDLService::gen_inc_table_schema_for_trun_subpart(
     const ObTableSchema &orig_table_schema,
     AlterTableSchema &inc_table_schema,
     AlterTableSchema &del_table_schema)
 {
   int ret = OB_SUCCESS;
-  ObPartition *inc_part_p = NULL;
-  ObPartition inc_part_set;
-  if (OB_ISNULL(inc_table_schema.get_part_array())) {
+  const auto *parts = inc_table_schema.get_part_array();
+  if (OB_ISNULL(parts) || OB_ISNULL(parts[0])) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_ISNULL(inc_part_p = inc_table_schema.get_part_array()[0])) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(inc_part_set.assign(*inc_part_p))) {
   } else {
-    inc_table_schema.reset_partition_array();
-    for (int64_t i = 0; OB_SUCC(ret) && i < inc_part_set.get_subpartition_num(); i++) {
-      const ObPartition *inc_part = NULL;
-      const ObSubPartition *orig_subpart = NULL;
-      const ObPartition *orig_part = NULL;
-      ObSubPartition *inc_subpart = inc_part_set.get_subpart_array()[i];
-      if (OB_ISNULL(inc_subpart)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(get_partition_by_subpart_name(orig_table_schema, *inc_subpart, orig_part, orig_subpart))) {
-        if (OB_ITER_END == ret) {
-          ret = OB_PARTITION_NOT_EXIST;
-          LOG_USER_ERROR(OB_PARTITION_NOT_EXIST);
-        } else {
+    const auto plan = route_subpartition_removal(orig_table_schema, *parts[0], true);
+    if (OB_FAIL(subpartition_routing_error(plan))) {
+    } else {
+      inc_table_schema.reset_partition_array();
+      for (const auto &route : plan.routes) {
+        const auto &original = *orig_table_schema.get_part_array()[route.parent];
+        const auto &child = *original.get_subpart_array()[route.child];
+        if (route.group == static_cast<size_t>(inc_table_schema.get_partition_num())) {
+          ObPartition parent;
+          parent.set_part_id(original.get_part_id());
+          if (OB_FAIL(parent.add_partition(child))) {
+            break;
+          } else if (OB_FAIL(inc_table_schema.add_partition(parent))) {
+            break;
+          }
+        } else if (OB_FAIL(inc_table_schema.get_part_array()[route.group]->add_partition(child))) {
+          break;
         }
-      } else if (OB_ISNULL(orig_part) || OB_ISNULL(orig_subpart)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (0 != i && OB_FAIL(get_part_by_part_id(
-                 inc_table_schema, orig_part->get_part_id(), inc_part))) {
-      } else if (OB_ISNULL(inc_part)) {
-        ObPartition new_part;
-        new_part.set_part_id(orig_part->get_part_id());
-        if (OB_FAIL(new_part.add_partition(*orig_subpart))){
-        } else if (OB_FAIL(inc_table_schema.add_partition(new_part))) {
-        }
-      } else if (OB_FAIL(const_cast<ObPartition*>(inc_part)->add_partition(*orig_subpart))) {
       }
-    }
-    if (OB_SUCC(ret)) {
-      ObPartition **part_array = inc_table_schema.get_part_array();
-      const int64_t part_num = inc_table_schema.get_partition_num();
-      inc_table_schema.set_part_num(part_num);
-      if (OB_ISNULL(part_array)) {
-        ret = OB_ERR_UNEXPECTED;
-      }
-      for (int64_t i = 0; OB_SUCC(ret) && i < part_num; i++) {
-        if (OB_ISNULL(part_array[i])) {
+      if (OB_SUCC(ret)) {
+        const int64_t count = inc_table_schema.get_partition_num();
+        inc_table_schema.set_part_num(count);
+        auto *groups = inc_table_schema.get_part_array();
+        if (OB_ISNULL(groups)) {
           ret = OB_ERR_UNEXPECTED;
-        } else {
-          part_array[i]->set_sub_part_num(part_array[i]->get_subpartition_num());
+        }
+        for (int64_t i = 0; OB_SUCC(ret) && i < count; ++i) {
+          groups[i]->set_sub_part_num(groups[i]->get_subpartition_num());
         }
       }
     }
@@ -9179,7 +9149,6 @@ int ObDDLService::gen_inc_table_schema_for_trun_subpart(
   }
   return ret;
 }
-
 
 const char* ObDDLService::ddl_type_str(const ObDDLType ddl_type)
 {
@@ -9227,23 +9196,6 @@ const char* ObDDLService::ddl_type_str(const ObDDLType ddl_type)
   }
 
   return str;
-}
-
-int ObDDLService::get_part_by_part_id(
-    const ObPartitionSchema &partition_schema,
-    const int64_t part_id,
-    const ObPartition *&part)
-{
-  int ret = OB_SUCCESS;
-  part = NULL;
-  for (int64_t i = 0; OB_SUCC(ret) && i < partition_schema.get_partition_num(); i++) {
-    const ObPartition *it = partition_schema.get_part_array()[i];
-    if (OB_NOT_NULL(it) && it->get_part_id() == part_id) {
-      part = it;
-      break;
-    }
-  }
-  return ret;
 }
 
 int ObDDLService::make_index_unusable_(common::ObIAllocator &allocator,

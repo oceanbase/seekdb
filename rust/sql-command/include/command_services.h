@@ -337,8 +337,14 @@ PrimaryKeyCatalogBool read_execution_primary_child_rowkey(const PrimaryKeyExecut
     size_t foreign_key, size_t column) noexcept;
 struct PrimaryRoutingColumns;
 struct PartitionRemovalCatalog;
+struct SubpartitionRemovalCatalog;
 struct CatalogRemovalForeignKey;
 struct CatalogRemovalName;
+struct CatalogSubpartitionParent;
+CatalogRemovalName read_subpartition_removal_request(const SubpartitionRemovalCatalog &catalog, size_t index) noexcept;
+CatalogSubpartitionParent read_subpartition_removal_parent(const SubpartitionRemovalCatalog &catalog, size_t index) noexcept;
+CatalogRemovalName read_subpartition_removal_child(const SubpartitionRemovalCatalog &catalog,
+                                                  size_t parent, size_t child) noexcept;
 CatalogRemovalForeignKey read_removal_foreign_key(const PartitionRemovalCatalog &catalog, size_t index) noexcept;
 CatalogRemovalName read_removal_partition_name(const PartitionRemovalCatalog &catalog,
                                               bool requested, int64_t index) noexcept;

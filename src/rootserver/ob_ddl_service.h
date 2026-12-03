@@ -1741,10 +1741,6 @@ private:
   int check_has_multi_autoinc(share::schema::ObTableSchema &table_schema);
 
 private:
-  int get_partition_by_subpart_name(const share::schema::ObTableSchema &orig_table_schema,
-                                    const share::schema::ObSubPartition &subpart_name,
-                                    const share::schema::ObPartition *&part,
-                                    const share::schema::ObSubPartition *&subpart);
   int gen_inc_table_schema_for_add_part(
       const share::schema::ObTableSchema &orig_table_schema,
       share::schema::AlterTableSchema &inc_table_schema);
@@ -1813,10 +1809,6 @@ private:
       const share::schema::ObTableSchema &orig_table_schema,
       share::schema::AlterTableSchema &inc_table_schema,
       share::schema::AlterTableSchema &del_table_schema); 
-  int get_part_by_part_id(
-      const share::schema::ObPartitionSchema &partition_schema,
-      const int64_t part_id,
-      const share::schema::ObPartition *&part);
 
   int get_obj_privs_ora(const uint64_t obj_id,
                         const uint64_t obj_type,
