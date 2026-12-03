@@ -3481,7 +3481,7 @@ int ObDDLService::deal_with_cst_for_alter_table(
         if (foreign_key_arg.is_parent_table_mock_) {
           if (OB_NOT_NULL(parent_schema)) {
             ret = OB_ERR_UNEXPECTED;
-          } else if (OB_FAIL(gen_mock_fk_parent_table_for_create_fk(schema_guard, foreign_key_arg, NULL, foreign_key_info,
+          } else if (OB_FAIL(gen_mock_fk_parent_table_for_create_fk(schema_guard, foreign_key_arg, foreign_key_info,
                              mock_fk_parent_table_schema))) {
           }
         } else if (OB_ISNULL(parent_schema)) {
@@ -6713,98 +6713,115 @@ int ObDDLService::alter_table_index(obcall::ObAlterTableArg &alter_table_arg,
 
 // MockFKParentTable begin
 
+int ObDDLService::bind_mock_parent_columns(const ObCreateForeignKeyArg &argument,
+                                             const ObMockFKParentTableSchema *original,
+                                             bool alter,
+                                             ObForeignKeyInfo &foreign_key,
+                                             ObMockFKParentTableSchema &staged)
+{
+  using namespace sql::command;
+  const auto read_columns = [](const ObMockFKParentTableSchema &parent) {
+    rust::Vec<MockParentNamedColumn> result;
+    const auto &columns = parent.get_column_array();
+    result.reserve(columns.count());
+    for (int64_t i = 0; i < columns.count(); ++i) {
+      result.push_back({sql::sql_bytes(columns.at(i).second), columns.at(i).first});
+    }
+    return result;
+  };
+  const auto staged_columns = read_columns(staged);
+  const auto original_columns = original == nullptr ? rust::Vec<MockParentNamedColumn>{} : read_columns(*original);
+  rust::Vec<IndexColumnName> requested;
+  requested.reserve(argument.parent_columns_.count());
+  for (int64_t i = 0; i < argument.parent_columns_.count(); ++i) {
+    requested.push_back({sql::sql_bytes(argument.parent_columns_.at(i))});
+  }
+  const MockParentBindingRequest request{
+      alter,
+      staged.get_operation_type() != MOCK_FK_PARENT_TABLE_OP_CREATE_TABLE_BY_ADD_FK_IN_CHILD_TBALE,
+      original != nullptr,
+      rust::Slice<const MockParentNamedColumn>(staged_columns.data(), staged_columns.size()),
+      rust::Slice<const MockParentNamedColumn>(original_columns.data(), original_columns.size()),
+      rust::Slice<const IndexColumnName>(requested.data(), requested.size())};
+  const auto plan = sql::command::bind_mock_parent_columns(request);
+  if (plan.status == MockParentBindingStatus::DuplicateColumn) {
+    const ObString &name = argument.parent_columns_.at(plan.duplicate_slot);
+    LOG_USER_ERROR(OB_ERR_COLUMN_DUPLICATE, name.length(), name.ptr());
+    return OB_ERR_COLUMN_DUPLICATE;
+  } else if (plan.status != MockParentBindingStatus::Bound) {
+    return OB_ERR_UNEXPECTED;
+  }
+
+  int ret = OB_SUCCESS;
+  for (size_t i = 0; OB_SUCC(ret) && i < plan.columns.size(); ++i) {
+    const auto &column = plan.columns[i];
+    if (column.insert && OB_FAIL(staged.add_column_info_to_column_array(
+        std::make_pair(column.id, argument.parent_columns_.at(i))))) {
+    } else if (OB_FAIL(foreign_key.parent_column_ids_.push_back(column.id))) {
+    }
+  }
+  if (OB_SUCC(ret)) {
+    switch (plan.operation) {
+      case MockParentBindingOperation::CreateParent:
+        staged.set_operation_type(MOCK_FK_PARENT_TABLE_OP_CREATE_TABLE_BY_ADD_FK_IN_CHILD_TBALE);
+        break;
+      case MockParentBindingOperation::AddColumns:
+        staged.set_operation_type(MOCK_FK_PARENT_TABLE_OP_ADD_COLUMN);
+        break;
+      case MockParentBindingOperation::Version:
+        staged.set_operation_type(MOCK_FK_PARENT_TABLE_OP_UPDATE_SCHEMA_VERSION);
+        break;
+      default:
+        ret = OB_ERR_UNEXPECTED;
+        break;
+    }
+  }
+  return ret;
+}
+
 int ObDDLService::gen_mock_fk_parent_table_for_create_fk(
     share::schema::ObSchemaGetterGuard &schema_guard,
     const ObCreateForeignKeyArg &foreign_key_arg,
-    const ObMockFKParentTableSchema *tmp_mock_fk_parent_table_ptr,
     ObForeignKeyInfo &foreign_key_info,
     ObMockFKParentTableSchema &mock_fk_parent_table_schema)
 {
   int ret = OB_SUCCESS;
   if (!foreign_key_arg.is_parent_table_mock_) {
-    ret = OB_ERR_UNEXPECTED;
+    return OB_ERR_UNEXPECTED;
+  }
+  mock_fk_parent_table_schema.reset();
+  const ObMockFKParentTableSchema *original = nullptr;
+  const ObDatabaseSchema *database = nullptr;
+  if (OB_FAIL(schema_guard.get_database_schema(foreign_key_arg.parent_database_, database))) {
+  } else if (database == nullptr) {
+    ret = OB_ERR_BAD_DATABASE;
+    LOG_USER_ERROR(OB_ERR_BAD_DATABASE, foreign_key_arg.parent_database_.length(), foreign_key_arg.parent_database_.ptr());
+  } else if (OB_INVALID_ID == database->get_database_id()) {
+    ret = OB_ERR_BAD_DATABASE;
+  } else if (database->is_in_recyclebin()) {
+    ret = OB_ERR_OPERATION_ON_RECYCLE_OBJECT;
+  } else if (OB_FAIL(schema_guard.get_mock_fk_parent_table_schema_with_name(database->get_database_id(),
+      foreign_key_arg.parent_table_, original))) {
+  } else if (original == nullptr) {
+    uint64_t parent_id = OB_INVALID_ID;
+    ObSchemaService *schema_service = schema_service_->get_schema_service();
+    if (schema_service == nullptr) {
+      ret = OB_ERR_SYS;
+      LOG_ERROR("schema_service must not null", K(ret));
+    } else if (OB_FAIL(schema_service->fetch_new_table_id(parent_id))) {
+    } else if (OB_FAIL(mock_fk_parent_table_schema.set_mock_fk_parent_table_name(foreign_key_arg.parent_table_))) {
+    } else {
+      mock_fk_parent_table_schema.set_operation_type(MOCK_FK_PARENT_TABLE_OP_CREATE_TABLE_BY_ADD_FK_IN_CHILD_TBALE);
+      mock_fk_parent_table_schema.set_database_id(database->get_database_id());
+      mock_fk_parent_table_schema.set_mock_fk_parent_table_id(parent_id);
+    }
+  } else if (OB_FAIL(mock_fk_parent_table_schema.assign(*original))) {
   } else {
-    mock_fk_parent_table_schema.reset();
-    const ObMockFKParentTableSchema *mock_fk_parent_table_ptr = NULL;
-    const ObDatabaseSchema *db_schema = NULL;
-    if (OB_FAIL(schema_guard.get_database_schema(
-                foreign_key_arg.parent_database_, db_schema))) {
-    } else if (NULL == db_schema) {
-      ret = OB_ERR_BAD_DATABASE;
-      LOG_USER_ERROR(OB_ERR_BAD_DATABASE, foreign_key_arg.parent_database_.length(), foreign_key_arg.parent_database_.ptr());
-    } else if (OB_INVALID_ID == db_schema->get_database_id()) {
-      ret = OB_ERR_BAD_DATABASE;
-    } else if (db_schema->is_in_recyclebin()) {
-      ret = OB_ERR_OPERATION_ON_RECYCLE_OBJECT;
-    } else if (OB_FAIL(schema_guard.get_mock_fk_parent_table_schema_with_name(db_schema->get_database_id(),
-               foreign_key_arg.parent_table_,
-               mock_fk_parent_table_ptr))) {
-    } else if (NULL != tmp_mock_fk_parent_table_ptr && NULL != mock_fk_parent_table_ptr) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (NULL != tmp_mock_fk_parent_table_ptr) {
-      mock_fk_parent_table_ptr = tmp_mock_fk_parent_table_ptr;
-    }
-    if (OB_FAIL(ret)) {
-    } else if (OB_ISNULL(mock_fk_parent_table_ptr)) { // mock_fk_parent_table is not exist, need to add a new one
-      uint64_t mock_fk_parent_table_id = OB_INVALID_ID;
-      ObSchemaService *schema_service = schema_service_->get_schema_service();
-      if (OB_ISNULL(schema_service)) {
-        ret = OB_ERR_SYS;
-        LOG_ERROR("schema_service must not null", K(ret));
-      } else if (OB_FAIL(schema_service->fetch_new_table_id(mock_fk_parent_table_id))) {
-      } else {
-        mock_fk_parent_table_schema.set_operation_type(ObMockFKParentTableOperationType::MOCK_FK_PARENT_TABLE_OP_CREATE_TABLE_BY_ADD_FK_IN_CHILD_TBALE);
-        
-        mock_fk_parent_table_schema.set_database_id(db_schema->get_database_id());
-        mock_fk_parent_table_schema.set_mock_fk_parent_table_id(mock_fk_parent_table_id);
-        mock_fk_parent_table_schema.set_mock_fk_parent_table_name(foreign_key_arg.parent_table_);
-        uint64_t column_id = OB_INVALID_ID;
-        uint64_t max_used_column_id = 0;
-        bool is_column_exist = false;
-        for (int64_t j = 0; OB_SUCC(ret) && j < foreign_key_arg.parent_columns_.count(); ++j) {
-          mock_fk_parent_table_schema.get_column_id_by_column_name(foreign_key_arg.parent_columns_.at(j), column_id, is_column_exist);
-          if (is_column_exist) {
-            ret = OB_ERR_COLUMN_DUPLICATE;
-            LOG_USER_ERROR(OB_ERR_COLUMN_DUPLICATE, foreign_key_arg.parent_columns_.at(j).length(), foreign_key_arg.parent_columns_.at(j).ptr());
-          } else if (OB_FAIL(mock_fk_parent_table_schema.add_column_info_to_column_array(std::make_pair(++max_used_column_id, foreign_key_arg.parent_columns_.at(j))))) {
-            LOG_WARN("fail to add_column_info_to_column_array for mock_fk_parent_table_schema", K(max_used_column_id), K(foreign_key_arg.parent_columns_.at(j)));
-          } else if (OB_FAIL(foreign_key_info.parent_column_ids_.push_back(max_used_column_id))) {
-          }
-        }
-      }
-    } else { // mock_fk_parent_table is already exist, need to add new columns or update schema version
-      bool is_alter_table = (NULL == tmp_mock_fk_parent_table_ptr);
-      mock_fk_parent_table_schema.assign(*mock_fk_parent_table_ptr);
-      if (is_alter_table) {
-        mock_fk_parent_table_schema.reset_column_array();
-      }
-      uint64_t max_used_column_id = mock_fk_parent_table_ptr->get_column_array().at(mock_fk_parent_table_ptr->get_column_array().count() - 1).first;
-      bool is_column_exist = false;
-      uint64_t column_id = OB_INVALID_ID;
-      for (int64_t j = 0; OB_SUCC(ret) && j < foreign_key_arg.parent_columns_.count(); ++j) {
-        mock_fk_parent_table_ptr->get_column_id_by_column_name(foreign_key_arg.parent_columns_.at(j), column_id, is_column_exist);
-        if (is_column_exist) {
-          if (OB_FAIL(foreign_key_info.parent_column_ids_.push_back(column_id))) {
-          }
-        } else if (!is_column_exist) {
-          if (OB_FAIL(mock_fk_parent_table_schema.add_column_info_to_column_array(std::make_pair(++max_used_column_id, foreign_key_arg.parent_columns_.at(j))))) {
-            LOG_WARN("fail to add_column_info_to_column_array for mock_fk_parent_table_schema", K(max_used_column_id), K(foreign_key_arg.parent_columns_.at(j)));
-          } else if (OB_FAIL(foreign_key_info.parent_column_ids_.push_back(max_used_column_id))) {
-          }
-        }
-      }
-      if (OB_SUCC(ret)) {
-        if (is_alter_table) { // alter table add fk
-          if (mock_fk_parent_table_schema.get_column_array().empty()) {
-            mock_fk_parent_table_schema.set_operation_type(ObMockFKParentTableOperationType::MOCK_FK_PARENT_TABLE_OP_UPDATE_SCHEMA_VERSION);
-          } else {
-            mock_fk_parent_table_schema.set_operation_type(ObMockFKParentTableOperationType::MOCK_FK_PARENT_TABLE_OP_ADD_COLUMN);
-          }
-        } else { // create table add fk
-          mock_fk_parent_table_schema.set_operation_type(ObMockFKParentTableOperationType::MOCK_FK_PARENT_TABLE_OP_CREATE_TABLE_BY_ADD_FK_IN_CHILD_TBALE);
-        }
-      }
-    }
+    mock_fk_parent_table_schema.reset_column_array();
+    mock_fk_parent_table_schema.set_operation_type(MOCK_FK_PARENT_TABLE_OP_UPDATE_SCHEMA_VERSION);
+  }
+  if (OB_SUCC(ret)) {
+    ret = bind_mock_parent_columns(foreign_key_arg, original, true, foreign_key_info, mock_fk_parent_table_schema);
   }
   return ret;
 }

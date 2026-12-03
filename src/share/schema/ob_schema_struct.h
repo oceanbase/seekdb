@@ -6094,7 +6094,6 @@ public:
   void reset_column_array() { column_array_.reset(); }
   inline const ObMockFKParentTableColumnArray &get_column_array() const {return column_array_;}
   void get_column_name_by_column_id(const uint64_t column_id, common::ObString &column_name, bool &is_column_exist) const;
-  void get_column_id_by_column_name(const common::ObString column_name, uint64_t &column_id, bool &is_column_exist) const;
 
   inline void set_operation_type(const ObMockFKParentTableOperationType operation_type) { operation_type_ = operation_type; }
   inline ObMockFKParentTableOperationType get_operation_type() const { return operation_type_; }

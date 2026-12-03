@@ -3043,6 +3043,44 @@ mod ffi {
         DropColumns,
     }
 
+    struct MockParentNamedColumn<'a> {
+        name: &'a [u8],
+        id: u64,
+    }
+
+    struct MockParentBindingRequest<'a> {
+        alter: bool,
+        existing: bool,
+        has_original: bool,
+        staged: &'a [MockParentNamedColumn<'a>],
+        original: &'a [MockParentNamedColumn<'a>],
+        requested: &'a [IndexColumnName<'a>],
+    }
+
+    enum MockParentBindingStatus {
+        Bound,
+        DuplicateColumn,
+        MissingCatalogColumns,
+    }
+
+    enum MockParentBindingOperation {
+        CreateParent,
+        AddColumns,
+        Version,
+    }
+
+    struct MockParentColumnBinding {
+        id: u64,
+        insert: bool,
+    }
+
+    struct MockParentBindingResult {
+        status: MockParentBindingStatus,
+        duplicate_slot: usize,
+        operation: MockParentBindingOperation,
+        columns: Vec<MockParentColumnBinding>,
+    }
+
     struct CreationIndex<'a> {
         declared: bool,
         columns: Vec<IndexColumnInput<'a>>,
@@ -6317,6 +6355,7 @@ mod ffi {
             request: &IndexMetadataRequest<'_>,
         ) -> IndexAlterNameResult;
         fn remove_mock_parent_keys(writer: Pin<&mut MockParentRemovalWriter>, count: usize) -> i32;
+        fn bind_mock_parent_columns(request: &MockParentBindingRequest<'_>) -> MockParentBindingResult;
         fn record_index_add_name(history: &mut IndexNameHistory, name: &[u8]) -> IndexAlterNameResult;
         fn find_duplicate_auxiliary_index_name(names: &[IndexColumnName<'_>]) -> usize;
         fn index_prefix_column(
@@ -9091,6 +9130,43 @@ fn remove_mock_parent_keys(writer: Pin<&mut ffi::MockParentRemovalWriter>, count
         Ok(()) => 0,
         Err(RemovalError::Catalog(code)) => code,
         Err(RemovalError::MissingColumn(_)) => ERR_UNEXPECTED,
+    }
+}
+
+fn bind_mock_parent_columns(request: &ffi::MockParentBindingRequest<'_>) -> ffi::MockParentBindingResult {
+    use crate::mock_fk_parent::{self, BindError, BindMode, BindingOperation, NamedColumn};
+    use ffi::{MockParentBindingOperation as Operation, MockParentBindingStatus as Status};
+
+    let mode = if request.alter { BindMode::AlterTable } else { BindMode::CreateTable };
+    fn column<'a>(column: &ffi::MockParentNamedColumn<'a>) -> NamedColumn<'a> {
+        NamedColumn { name: column.name, id: column.id }
+    }
+    let staged: Vec<_> = request.staged.iter().map(column).collect();
+    let original: Option<Vec<_>> = request.has_original.then(|| request.original.iter().map(column).collect());
+    match mock_fk_parent::bind_columns(
+        mode, request.existing, &staged, original.as_deref(),
+        request.requested.iter().map(|item| item.text),
+    ) {
+        Ok(plan) => ffi::MockParentBindingResult {
+            status: Status::Bound,
+            duplicate_slot: 0,
+            operation: match plan.operation {
+                BindingOperation::CreateParent => Operation::CreateParent,
+                BindingOperation::AddColumns => Operation::AddColumns,
+                BindingOperation::Version => Operation::Version,
+            },
+            columns: plan.columns.into_iter().map(|column| ffi::MockParentColumnBinding {
+                id: column.id,
+                insert: column.insert,
+            }).collect(),
+        },
+        Err(error) => {
+            let (status, duplicate_slot) = match error {
+                BindError::DuplicateColumn(slot) => (Status::DuplicateColumn, slot),
+                BindError::MissingCatalogColumns => (Status::MissingCatalogColumns, 0),
+            };
+            ffi::MockParentBindingResult { status, duplicate_slot, operation: Operation::Version, columns: Vec::new() }
+        }
     }
 }
 

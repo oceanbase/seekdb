@@ -14,6 +14,115 @@
 
 use std::collections::{HashMap, HashSet};
 
+pub(crate) struct NamedColumn<'a> {
+    pub name: &'a [u8],
+    pub id: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BindMode {
+    CreateTable,
+    AlterTable,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum BindError {
+    MissingCatalogColumns,
+    DuplicateColumn(usize),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum BindingOperation {
+    CreateParent,
+    AddColumns,
+    Version,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct ColumnBinding {
+    pub id: u64,
+    pub insert: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct BindingPlan {
+    pub operation: BindingOperation,
+    pub columns: Vec<ColumnBinding>,
+}
+
+pub(crate) fn bind_columns<'a>(
+    mode: BindMode,
+    existing: bool,
+    staged: &[NamedColumn<'a>],
+    original: Option<&[NamedColumn<'a>]>,
+    requested: impl Iterator<Item = &'a [u8]>,
+) -> Result<BindingPlan, BindError> {
+    let mut last_id = if let Some(column) = staged.last() {
+        column.id
+    } else if existing {
+        original
+            .and_then(<[NamedColumn<'_>]>::last)
+            .ok_or(BindError::MissingCatalogColumns)?
+            .id
+    } else {
+        0
+    };
+    let mut pending = HashMap::new();
+    for column in staged {
+        pending.entry(column.name).or_insert(column.id);
+    }
+    let original_by_name = original.map(|columns| {
+        let mut names = HashMap::with_capacity(columns.len());
+        for column in columns {
+            names.entry(column.name).or_insert(column.id);
+        }
+        names
+    });
+    let mut bindings = Vec::new();
+    let mut adds_columns = !staged.is_empty();
+    let reuse_pending = mode == BindMode::CreateTable || !existing;
+    for (slot, name) in requested.enumerate() {
+        let id = if let Some(id) = pending.get(name).copied() {
+            if mode == BindMode::AlterTable && !existing {
+                return Err(BindError::DuplicateColumn(slot));
+            }
+            Some(id)
+        } else if existing {
+            original_by_name
+                .as_ref()
+                .ok_or(BindError::MissingCatalogColumns)?
+                .get(name)
+                .copied()
+        } else {
+            None
+        };
+        if let Some(id) = id {
+            bindings.push(ColumnBinding { id, insert: false });
+        } else {
+            last_id = last_id.wrapping_add(1);
+            if reuse_pending {
+                pending.insert(name, last_id);
+            }
+            bindings.push(ColumnBinding {
+                id: last_id,
+                insert: true,
+            });
+            adds_columns = true;
+        }
+    }
+    let operation = if !existing {
+        BindingOperation::CreateParent
+    } else if adds_columns {
+        BindingOperation::AddColumns
+    } else {
+        BindingOperation::Version
+    };
+    Ok(BindingPlan {
+        operation,
+        columns: bindings,
+    })
+}
+
 pub(crate) struct RemovedKey {
     pub parent: u64,
     pub id: u64,
@@ -123,6 +232,123 @@ mod tests {
     use super::*;
 
     const REMOVED: [(u64, u64); 4] = [(200, 12), (100, 10), (200, 13), (300, 40)];
+
+    #[test]
+    fn create_table_reuses_columns_added_by_previous_foreign_keys() {
+        let original = [NamedColumn { name: b"a", id: 1 }];
+        let staged = [NamedColumn { name: b"b", id: 3 }];
+        let plan = bind_columns(
+            BindMode::CreateTable,
+            true,
+            &staged,
+            Some(&original),
+            [b"a", b"b", b"c", b"c"]
+                .into_iter()
+                .map(|name| name.as_slice()),
+        )
+        .unwrap();
+        assert_eq!(plan.operation, BindingOperation::AddColumns);
+        assert_eq!(
+            plan.columns,
+            [
+                ColumnBinding {
+                    id: 1,
+                    insert: false
+                },
+                ColumnBinding {
+                    id: 3,
+                    insert: false
+                },
+                ColumnBinding {
+                    id: 4,
+                    insert: true
+                },
+                ColumnBinding {
+                    id: 4,
+                    insert: false
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn alter_binding_uses_catalog_names_when_the_parent_exists() {
+        let original = [
+            NamedColumn { name: b"a", id: 1 },
+            NamedColumn { name: b"b", id: 2 },
+        ];
+        let plan = bind_columns(
+            BindMode::AlterTable,
+            true,
+            &[],
+            Some(&original),
+            [b"a", b"c", b"c"].into_iter().map(|name| name.as_slice()),
+        )
+        .unwrap();
+        assert_eq!(plan.operation, BindingOperation::AddColumns);
+        assert_eq!(
+            plan.columns,
+            [
+                ColumnBinding {
+                    id: 1,
+                    insert: false
+                },
+                ColumnBinding {
+                    id: 3,
+                    insert: true
+                },
+                ColumnBinding {
+                    id: 4,
+                    insert: true
+                },
+            ]
+        );
+        let reuse = bind_columns(
+            BindMode::AlterTable,
+            true,
+            &[],
+            Some(&original),
+            [b"b".as_slice()].into_iter(),
+        )
+        .unwrap();
+        assert_eq!(reuse.operation, BindingOperation::Version);
+        assert_eq!(
+            reuse.columns,
+            [ColumnBinding {
+                id: 2,
+                insert: false
+            }]
+        );
+    }
+
+    #[test]
+    fn duplicate_new_column_matches_the_ddl_path() {
+        let names = [b"a".as_slice(), b"a".as_slice()];
+        assert_eq!(
+            bind_columns(BindMode::AlterTable, false, &[], None, names.into_iter()),
+            Err(BindError::DuplicateColumn(1))
+        );
+        let plan =
+            bind_columns(BindMode::CreateTable, false, &[], None, names.into_iter()).unwrap();
+        assert_eq!(plan.operation, BindingOperation::CreateParent);
+        assert_eq!(
+            plan.columns,
+            [
+                ColumnBinding {
+                    id: 1,
+                    insert: true
+                },
+                ColumnBinding {
+                    id: 1,
+                    insert: false
+                },
+            ]
+        );
+        assert_eq!(
+            bind_columns(BindMode::CreateTable, true, &[], None, names.into_iter()),
+            Err(BindError::MissingCatalogColumns)
+        );
+    }
 
     #[derive(Default)]
     struct Writer {

@@ -7314,18 +7314,6 @@ void ObMockFKParentTableSchema::get_column_name_by_column_id(
   }
 }
 
-void ObMockFKParentTableSchema::get_column_id_by_column_name(
-    const common::ObString column_name, uint64_t &column_id, bool &is_column_exist) const
-{
-  is_column_exist = false;
-  for (int64_t i = 0; !is_column_exist && i < column_array_.count(); ++i) {
-    if (0 == column_array_.at(i).second.compare(column_name)) {
-      column_id = column_array_.at(i).first;
-      is_column_exist = true;
-    }
-  }
-}
-
 // ObMockFKParentTableSchema end
 
 OB_DEF_SERIALIZE(ObSkipIndexColumnAttr)

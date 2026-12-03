@@ -268,9 +268,14 @@ public:
   int gen_mock_fk_parent_table_for_create_fk(
       share::schema::ObSchemaGetterGuard &schema_guard,
       const obcall::ObCreateForeignKeyArg &foreign_key_arg,
-      const ObMockFKParentTableSchema *mock_fk_parent_table_ptr,
       ObForeignKeyInfo &foreign_key_info,
       ObMockFKParentTableSchema &mock_fk_parent_table_schema);
+  static int bind_mock_parent_columns(
+      const obcall::ObCreateForeignKeyArg &foreign_key_arg,
+      const ObMockFKParentTableSchema *original,
+      bool alter,
+      ObForeignKeyInfo &foreign_key_info,
+      ObMockFKParentTableSchema &staged);
 
   int gen_mock_fk_parent_table_for_drop_table(
       share::schema::ObSchemaService *schema_service,
