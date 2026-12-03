@@ -90,9 +90,204 @@ pub(crate) fn prepare<E>(
     (storage, admission)
 }
 
+pub(crate) struct ApplicationRequest {
+    pub copy_global_schema: bool,
+    pub index_partitioned: bool,
+    pub empty_table: bool,
+    pub text_or_array: bool,
+    pub fulltext: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Step {
+    CopyGlobalSchema,
+    CopyArgument,
+    UseRowkeyDoc,
+    GenerateAuxName,
+    MarkAvailable,
+    BindIndexExpressions,
+    LockTable,
+    BuildSchema { infer_columns: bool },
+    InsertSchema,
+    RecordSchemaVersion,
+    CreateTablets { table_empty: bool },
+    ObtainSnapshot,
+    PublishSchema,
+}
+
+pub(crate) trait Application {
+    type Error;
+
+    fn uses_tablet_sequence(&self) -> Result<bool, Self::Error>;
+    fn has_rowkey_doc(&mut self) -> Result<bool, Self::Error>;
+    fn has_tablets(&self) -> bool;
+    fn apply(&mut self, step: Step) -> Result<(), Self::Error>;
+}
+
+pub(crate) fn apply_index<A: Application>(
+    application: &mut A,
+    request: ApplicationRequest,
+) -> Result<(), A::Error> {
+    if request.copy_global_schema {
+        application.apply(Step::CopyGlobalSchema)?;
+    }
+    let tablet_sequence = application.uses_tablet_sequence()?;
+    application.apply(Step::CopyArgument)?;
+    let creates_rowkey_doc =
+        tablet_sequence && request.text_or_array && !application.has_rowkey_doc()?;
+    if creates_rowkey_doc {
+        application.apply(Step::UseRowkeyDoc)?;
+    }
+    if request.fulltext || creates_rowkey_doc {
+        application.apply(Step::GenerateAuxName)?;
+    }
+    if request.empty_table {
+        application.apply(Step::MarkAvailable)?;
+    }
+    application.apply(Step::BindIndexExpressions)?;
+    if creates_rowkey_doc {
+        application.apply(Step::LockTable)?;
+    }
+    application.apply(Step::BuildSchema {
+        infer_columns: !request.index_partitioned,
+    })?;
+    application.apply(Step::InsertSchema)?;
+    if request.empty_table {
+        application.apply(Step::RecordSchemaVersion)?;
+    }
+    if application.has_tablets() {
+        application.apply(Step::CreateTablets {
+            table_empty: request.empty_table,
+        })?;
+    }
+    if creates_rowkey_doc {
+        application.apply(Step::ObtainSnapshot)?;
+    }
+    application.apply(Step::PublishSchema)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const APPLICATION: ApplicationRequest = ApplicationRequest {
+        copy_global_schema: false,
+        index_partitioned: false,
+        empty_table: false,
+        text_or_array: true,
+        fulltext: true,
+    };
+
+    struct Writer {
+        tablet_sequence: bool,
+        rowkey_doc: Result<bool, &'static str>,
+        looked_up: bool,
+        fail_at: Option<Step>,
+        steps: Vec<Step>,
+    }
+
+    impl Writer {
+        fn new() -> Self {
+            Self {
+                tablet_sequence: true,
+                rowkey_doc: Ok(false),
+                looked_up: false,
+                fail_at: None,
+                steps: Vec::new(),
+            }
+        }
+    }
+
+    impl Application for Writer {
+        type Error = &'static str;
+
+        fn uses_tablet_sequence(&self) -> Result<bool, Self::Error> {
+            Ok(self.tablet_sequence)
+        }
+
+        fn has_rowkey_doc(&mut self) -> Result<bool, Self::Error> {
+            self.looked_up = true;
+            self.rowkey_doc
+        }
+
+        fn has_tablets(&self) -> bool {
+            true
+        }
+
+        fn apply(&mut self, step: Step) -> Result<(), Self::Error> {
+            self.steps.push(step);
+            if self.fail_at == Some(step) {
+                return Err("write failed");
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn creates_and_locks_a_missing_companion_before_publishing_with_a_snapshot() {
+        let mut writer = Writer::new();
+        assert_eq!(apply_index(&mut writer, APPLICATION), Ok(()));
+        assert!(writer.looked_up);
+        assert_eq!(
+            writer.steps,
+            [
+                Step::CopyArgument,
+                Step::UseRowkeyDoc,
+                Step::GenerateAuxName,
+                Step::BindIndexExpressions,
+                Step::LockTable,
+                Step::BuildSchema {
+                    infer_columns: true
+                },
+                Step::InsertSchema,
+                Step::CreateTablets { table_empty: false },
+                Step::ObtainSnapshot,
+                Step::PublishSchema,
+            ]
+        );
+    }
+
+    #[test]
+    fn reuses_a_companion_for_multivalue_and_skips_lookup_for_heap_fulltext() {
+        let mut writer = Writer::new();
+        writer.rowkey_doc = Ok(true);
+        let multivalue = ApplicationRequest {
+            fulltext: false,
+            ..APPLICATION
+        };
+        assert_eq!(apply_index(&mut writer, multivalue), Ok(()));
+        assert!(writer.looked_up);
+        assert!(!writer.steps.contains(&Step::GenerateAuxName));
+        assert!(!writer.steps.contains(&Step::UseRowkeyDoc));
+        assert!(!writer.steps.contains(&Step::ObtainSnapshot));
+
+        let mut writer = Writer::new();
+        writer.tablet_sequence = false;
+        assert_eq!(apply_index(&mut writer, APPLICATION), Ok(()));
+        assert!(!writer.looked_up);
+        assert!(writer.steps.contains(&Step::GenerateAuxName));
+        assert!(!writer.steps.contains(&Step::LockTable));
+        assert!(!writer.steps.contains(&Step::ObtainSnapshot));
+    }
+
+    #[test]
+    fn stops_on_catalog_and_physical_write_errors() {
+        let mut writer = Writer::new();
+        writer.rowkey_doc = Err("lookup failed");
+        assert_eq!(apply_index(&mut writer, APPLICATION), Err("lookup failed"));
+        assert_eq!(writer.steps, [Step::CopyArgument]);
+
+        for failed in [
+            Step::CreateTablets { table_empty: false },
+            Step::ObtainSnapshot,
+        ] {
+            let mut writer = Writer::new();
+            writer.fail_at = Some(failed);
+            assert_eq!(apply_index(&mut writer, APPLICATION), Err("write failed"));
+            assert_eq!(writer.steps.last(), Some(&failed));
+            assert!(!writer.steps.contains(&Step::PublishSchema));
+        }
+    }
 
     const REQUEST: Request = Request {
         kind: Kind::Ordinary,

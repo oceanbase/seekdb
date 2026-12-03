@@ -99,6 +99,89 @@ int32_t check_online_index_task_conflict(const OnlineIndexTaskCatalog &catalog) 
   return catalog.service.check_fts_index_conflict(catalog.table_id);
 }
 
+struct OnlineIndexWriter
+{
+  rootserver::ObDDLService &service;
+  rootserver::ObIndexBuilder &builder;
+  rootserver::ObDDLOperator &ddl_operator;
+  rootserver::ObDDLSQLTransaction &trans;
+  schema::ObSchemaGetterGuard &schema_guard;
+  ObArenaAllocator &allocator;
+  const schema::ObTableSchema &original_table;
+  schema::ObTableSchema &table;
+  ObCreateIndexArg &request;
+  ObCreateIndexArg &build_argument;
+  schema::ObTableSchema &index_schema;
+  uint64_t data_format_version;
+  int64_t &max_schema_version;
+  int64_t &snapshot;
+  ObArray<schema::ObColumnSchemaV2 *> generated_columns;
+};
+
+OnlineIndexFact read_online_index_docid(const OnlineIndexWriter &writer) noexcept
+{
+  ObDocIDType type = ObDocIDType::INVALID;
+  const int ret = ObFtsIndexBuilderUtil::determine_docid_type(writer.original_table, type);
+  return {ret, type == ObDocIDType::TABLET_SEQUENCE};
+}
+
+OnlineIndexFact lookup_online_index_rowkey_doc(OnlineIndexWriter &writer) noexcept
+{
+  bool exists = false;
+  const int ret = ObFtsIndexBuilderUtil::check_fts_aux_index_schema_exist(writer.table,
+      writer.build_argument, schema::INDEX_TYPE_ROWKEY_DOC_ID_LOCAL, writer.schema_guard,
+      writer.service, writer.allocator, exists);
+  return {ret, exists};
+}
+
+bool online_index_has_tablets(const OnlineIndexWriter &writer) noexcept
+{
+  return writer.index_schema.has_tablet();
+}
+
+int32_t apply_online_index_step(OnlineIndexWriter &writer, OnlineIndexStep step, bool flag) noexcept
+{
+  using namespace rootserver;
+  switch (step) {
+    case OnlineIndexStep::CopyGlobalSchema:
+      return writer.index_schema.assign(writer.request.index_schema_);
+    case OnlineIndexStep::CopyArgument:
+      return writer.build_argument.assign(writer.request);
+    case OnlineIndexStep::UseRowkeyDoc:
+      writer.build_argument.index_type_ = schema::INDEX_TYPE_ROWKEY_DOC_ID_LOCAL;
+      return OB_SUCCESS;
+    case OnlineIndexStep::GenerateAuxName:
+      return ObFtsIndexBuilderUtil::generate_fts_aux_index_name(writer.build_argument, &writer.allocator);
+    case OnlineIndexStep::MarkAvailable:
+      writer.build_argument.index_option_.index_status_ = schema::INDEX_STATUS_AVAILABLE;
+      return OB_SUCCESS;
+    case OnlineIndexStep::BindIndexExpressions:
+      return ObIndexBuilderUtil::adjust_expr_index_args(
+          writer.build_argument, writer.table, writer.allocator, writer.generated_columns);
+    case OnlineIndexStep::LockTable:
+      return ObDDLLock::lock_table_in_trans(writer.table, EXCLUSIVE, writer.trans);
+    case OnlineIndexStep::BuildSchema:
+      return writer.builder.generate_schema(
+          writer.build_argument, writer.table, flag, true, writer.index_schema);
+    case OnlineIndexStep::InsertSchema:
+      return writer.ddl_operator.alter_table_create_index(
+          writer.table, writer.generated_columns, writer.index_schema, writer.trans);
+    case OnlineIndexStep::RecordSchemaVersion:
+      writer.max_schema_version = std::max(writer.max_schema_version, writer.index_schema.get_schema_version());
+      return OB_SUCCESS;
+    case OnlineIndexStep::CreateTablets:
+      return writer.service.create_index_tablet(writer.index_schema, writer.trans, writer.schema_guard,
+          true, writer.data_format_version, flag);
+    case OnlineIndexStep::ObtainSnapshot:
+      return ObDDLTaskUtil::write_defensive_and_obtain_snapshot(writer.trans, writer.table,
+          writer.index_schema, writer.service.get_schema_service().get_schema_service(), writer.snapshot);
+    case OnlineIndexStep::PublishSchema:
+      return writer.request.index_schema_.assign(writer.index_schema);
+    default:
+      return OB_ERR_UNEXPECTED;
+  }
+}
+
 struct IndexCatalogNames
 {
   rootserver::ObDDLService &service;
@@ -6316,86 +6399,21 @@ int ObDDLService::alter_table_index(obcall::ObAlterTableArg &alter_table_arg,
               name, name, table_name);
         }
         if (OB_SUCC(ret)) {
-          HEAP_VARS_3((ObTableSchema, index_schema),
-                      (obcall::ObCreateIndexArg, my_arg),
-                      (obcall::ObCreateIndexArg, tmp_arg)){
-            ObArray<ObColumnSchemaV2*> gen_columns;
-            if (preparation.storage == Storage::GlobalStorage) {
-              if (OB_FAIL(ret)) {
-              } else if (OB_FAIL(index_schema.assign(create_index_arg->index_schema_))) {
-              }
-            }
-            bool global_index_without_column_info = !create_index_arg->index_schema_.is_partitioned_table();
-
-            common::ObDocIDType doc_id_type = ObDocIDType::INVALID;
-            if (OB_FAIL(ret)) {
-            } else if (OB_FAIL(ObFtsIndexBuilderUtil::determine_docid_type(origin_table_schema, doc_id_type))) {
-            }
-
-            const bool need_rowkey_doc = (doc_id_type == ObDocIDType::TABLET_SEQUENCE);
-            bool rowkey_doc_exist = false;
-            bool is_generate_rowkey_doc = false;
-            if (OB_FAIL(ret)) {
-            } else if (OB_FAIL(my_arg.assign(*create_index_arg))) {
-            } else if (need_rowkey_doc && share::schema::is_fts_or_multivalue_index(my_arg.index_type_)) {
-              if (OB_FAIL(ObFtsIndexBuilderUtil::check_fts_aux_index_schema_exist(new_table_schema,
-                                                                                  my_arg,
-                                                                                  INDEX_TYPE_ROWKEY_DOC_ID_LOCAL,
-                                                                                  schema_guard,
-                                                                                  *this,
-                                                                                  allocator,
-                                                                                  rowkey_doc_exist))) {
-              } else if (!rowkey_doc_exist) {
-                // 1. generate rowkey doc schema if not exist
-                // 2. otherwise generate fts index aux schema
-                my_arg.index_type_ = INDEX_TYPE_ROWKEY_DOC_ID_LOCAL;
-                is_generate_rowkey_doc = true;
-              }
-            }
-
-            if (OB_FAIL(ret)) {
-            } else if (share::schema::is_fts_index(my_arg.index_type_) &&
-                OB_FAIL(ObFtsIndexBuilderUtil::generate_fts_aux_index_name(my_arg, &allocator))) {
-            } else if (is_only_add_index_on_empty_table && FALSE_IT(my_arg.index_option_.index_status_ = INDEX_STATUS_AVAILABLE)) {
-            } else if (OB_FAIL(ObIndexBuilderUtil::adjust_expr_index_args(
-                    my_arg, new_table_schema, allocator, gen_columns))) {
-            } else if (is_generate_rowkey_doc &&
-                       OB_FAIL(ObDDLLock::lock_table_in_trans(new_table_schema, transaction::tablelock::EXCLUSIVE, trans))) {
-            } else if (OB_FAIL(index_builder.generate_schema(my_arg,
-                                                             new_table_schema,
-                                                             global_index_without_column_info,
-                                                             true, /*generate_id*/
-                                                             index_schema))) {
-            } else if (OB_FAIL(ddl_operator.alter_table_create_index(new_table_schema,
-                                                                    gen_columns,
-                                                                    index_schema,
-                                                                    trans))) {
-            } else if (is_only_add_index_on_empty_table
-                       && FALSE_IT(max_schema_version = std::max(max_schema_version, index_schema.get_schema_version()))) {
+          HEAP_VARS_2((ObTableSchema, index_schema), (ObCreateIndexArg, build_arg)) {
+            const sql::command::OnlineIndexApplicationRequest application{
+                preparation.storage == Storage::GlobalStorage,
+                create_index_arg->index_schema_.is_partitioned_table(),
+                is_only_add_index_on_empty_table,
+                share::schema::is_fts_or_multivalue_index(create_index_arg->index_type_),
+                share::schema::is_fts_index(create_index_arg->index_type_)};
+            sql::command::OnlineIndexWriter writer{*this, index_builder, ddl_operator, trans,
+                schema_guard, allocator, origin_table_schema, new_table_schema, *create_index_arg,
+                build_arg, index_schema, data_format_version, max_schema_version, new_fetched_snapshot, {}};
+            if (OB_FAIL(sql::command::apply_online_index(writer, application))) {
             } else {
-              // The index data is stored separately from the main table,
-              // the partition needs to be built, and insert ori_schema_version in the outer insert
-              if (index_schema.has_tablet()
-                  && OB_FAIL(create_index_tablet(index_schema, trans, schema_guard, true/*need_check_tablet_cnt*/, data_format_version, is_only_add_index_on_empty_table))) {
-              }
-
-              if (OB_SUCC(ret) && is_generate_rowkey_doc) {
-                if (OB_FAIL(ObDDLTaskUtil::write_defensive_and_obtain_snapshot(trans,
-                                                                           new_table_schema,
-                                                                           index_schema,
-                                                                           get_schema_service().get_schema_service(),
-                                                                           new_fetched_snapshot))) {
-                }
-              }
-
-              if (OB_SUCC(ret)) {
-                const ObString &name = create_index_arg->index_name_;
-                if (OB_FAIL(create_index_arg->index_schema_.assign(index_schema))) {
-                } else {
-                  ret = report_index_name_conflict(sql::command::record_index_add_name(*history, sql::sql_bytes(name)),
-                      name, name, table_name);
-                }
-              }
+              const ObString &name = create_index_arg->index_name_;
+              ret = report_index_name_conflict(sql::command::record_index_add_name(*history, sql::sql_bytes(name)),
+                  name, name, table_name);
             }
           }
         }

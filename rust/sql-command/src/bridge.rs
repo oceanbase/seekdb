@@ -2041,6 +2041,35 @@ mod ffi {
         storage: OnlineIndexAddStorage,
     }
 
+    struct OnlineIndexApplicationRequest {
+        copy_global_schema: bool,
+        index_partitioned: bool,
+        empty_table: bool,
+        text_or_array: bool,
+        fulltext: bool,
+    }
+
+    struct OnlineIndexFact {
+        code: i32,
+        value: bool,
+    }
+
+    enum OnlineIndexStep {
+        CopyGlobalSchema,
+        CopyArgument,
+        UseRowkeyDoc,
+        GenerateAuxName,
+        MarkAvailable,
+        BindIndexExpressions,
+        LockTable,
+        BuildSchema,
+        InsertSchema,
+        RecordSchemaVersion,
+        CreateTablets,
+        ObtainSnapshot,
+        PublishSchema,
+    }
+
     struct OnlineTaskSchemaVersion {
         code: i32,
         version: i64,
@@ -5552,7 +5581,12 @@ mod ffi {
         type OnlineAlterValidation;
         type OnlineAlterTransaction;
         type OnlineIndexTaskCatalog;
+        type OnlineIndexWriter;
         fn check_online_index_task_conflict(catalog: &OnlineIndexTaskCatalog) -> i32;
+        fn read_online_index_docid(writer: &OnlineIndexWriter) -> OnlineIndexFact;
+        fn lookup_online_index_rowkey_doc(writer: Pin<&mut OnlineIndexWriter>) -> OnlineIndexFact;
+        fn online_index_has_tablets(writer: &OnlineIndexWriter) -> bool;
+        fn apply_online_index_step(writer: Pin<&mut OnlineIndexWriter>, step: OnlineIndexStep, flag: bool) -> i32;
         fn read_online_not_null_plan(reader: Pin<&mut OnlineAlterValidation>) -> OnlineNotNullPlan;
         fn prepare_online_validation_step(reader: Pin<&mut OnlineAlterValidation>, step: OnlineAlterStep) -> i32;
         fn read_online_runtime_options(reader: &OnlineAlterTransaction) -> OnlineAlterOptions;
@@ -6350,6 +6384,7 @@ mod ffi {
         fn guard_online_alter_drops(has_drops: bool, instant: bool, task: AlterTableTaskKind) -> bool;
         fn execute_online_alter(reader: Pin<&mut OnlineAlterTransaction>, request: &OnlineAlterRequest) -> i32;
         fn prepare_online_index_add(catalog: &OnlineIndexTaskCatalog, request: &OnlineIndexAddRequest) -> OnlineIndexAddPlan;
+        fn apply_online_index(writer: Pin<&mut OnlineIndexWriter>, request: &OnlineIndexApplicationRequest) -> i32;
         fn execute_offline_alter(
             transaction: Pin<&mut OfflineAlterTransaction>, request: &OfflineAlterRequest,
         ) -> i32;
@@ -16434,6 +16469,63 @@ fn prepare_online_index_add(
         Admission::Conflict(code) => (code, Status::Create),
     };
     ffi::OnlineIndexAddPlan { code, status, storage }
+}
+
+struct OnlineIndexApplication<'a>(Pin<&'a mut ffi::OnlineIndexWriter>);
+
+impl crate::alter_online_index::Application for OnlineIndexApplication<'_> {
+    type Error = i32;
+
+    fn uses_tablet_sequence(&self) -> Result<bool, i32> {
+        let fact = ffi::read_online_index_docid(&self.0);
+        service_result(fact.code)?;
+        Ok(fact.value)
+    }
+
+    fn has_rowkey_doc(&mut self) -> Result<bool, i32> {
+        let fact = ffi::lookup_online_index_rowkey_doc(self.0.as_mut());
+        service_result(fact.code)?;
+        Ok(fact.value)
+    }
+
+    fn has_tablets(&self) -> bool {
+        ffi::online_index_has_tablets(&self.0)
+    }
+
+    fn apply(&mut self, step: crate::alter_online_index::Step) -> Result<(), i32> {
+        use crate::alter_online_index::Step;
+        use ffi::OnlineIndexStep as Wire;
+        let (step, flag) = match step {
+            Step::CopyGlobalSchema => (Wire::CopyGlobalSchema, false),
+            Step::CopyArgument => (Wire::CopyArgument, false),
+            Step::UseRowkeyDoc => (Wire::UseRowkeyDoc, false),
+            Step::GenerateAuxName => (Wire::GenerateAuxName, false),
+            Step::MarkAvailable => (Wire::MarkAvailable, false),
+            Step::BindIndexExpressions => (Wire::BindIndexExpressions, false),
+            Step::LockTable => (Wire::LockTable, false),
+            Step::BuildSchema { infer_columns } => (Wire::BuildSchema, infer_columns),
+            Step::InsertSchema => (Wire::InsertSchema, false),
+            Step::RecordSchemaVersion => (Wire::RecordSchemaVersion, false),
+            Step::CreateTablets { table_empty } => (Wire::CreateTablets, table_empty),
+            Step::ObtainSnapshot => (Wire::ObtainSnapshot, false),
+            Step::PublishSchema => (Wire::PublishSchema, false),
+        };
+        service_result(ffi::apply_online_index_step(self.0.as_mut(), step, flag))
+    }
+}
+
+fn apply_online_index(
+    writer: Pin<&mut ffi::OnlineIndexWriter>, request: &ffi::OnlineIndexApplicationRequest,
+) -> i32 {
+    use crate::alter_online_index::{self, ApplicationRequest};
+    let request = ApplicationRequest {
+        copy_global_schema: request.copy_global_schema,
+        index_partitioned: request.index_partitioned,
+        empty_table: request.empty_table,
+        text_or_array: request.text_or_array,
+        fulltext: request.fulltext,
+    };
+    alter_online_index::apply_index(&mut OnlineIndexApplication(writer), request).err().unwrap_or(0)
 }
 
 fn execute_online_alter(reader: Pin<&mut ffi::OnlineAlterTransaction>, request: &ffi::OnlineAlterRequest) -> i32 {
