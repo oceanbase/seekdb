@@ -494,7 +494,7 @@ fn values_query_exposes_integer_rows_and_ordinal_column_names() {
     let bound = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
         .unwrap().expect("integer VALUES source binds");
     let BoundRelation::Derived { query, .. } = &bound.relations[0] else { panic!("expected derived source") };
-    let BoundRelation::Values { column_types, cells } = &query.relations[0] else { panic!("expected VALUES") };
+    let BoundRelation::Values { column_types, cells, .. } = &query.relations[0] else { panic!("expected VALUES") };
     assert_eq!(column_types.iter().map(|column| column.ty.precision).collect::<Vec<_>>(), [20, 20]);
     assert!(bound.projection.iter().all(|p| p.expression.scalar_type().unwrap().precision == 20));
     assert_eq!(cells.iter().map(|cell| match cell {
@@ -517,6 +517,20 @@ fn generated_source_names_skip_visible_aliases_and_share_the_supplied_sequence()
     let (id, values) = GeneratedSourceKind::Values.allocate(id, |_| false).unwrap();
     assert_eq!((id, values.as_slice()), (3, b"VALUES_TABLE3".as_slice()));
     assert!(GeneratedSourceKind::View.allocate(i64::MAX, |_| false).is_none());
+}
+
+#[test]
+fn implicit_generator_names_follow_preceding_values_and_skip_alias_collisions() {
+    let sql = b"WITH c AS (VALUES ROW(1)) SELECT FUNC_TABLE3.* FROM c AS FUNC_TABLE2, TABLE(GENERATOR(2))";
+    let parsed = parse_query(sql);
+    let sequence = std::cell::Cell::new(0);
+    let context = QueryContext { generated_source_sequence: Some(&sequence), ..QueryContext::default() };
+    let query = bind_query(parsed.root(), sql, context, &TestCatalog)
+        .unwrap().expect("implicit function table binds after allocating its name");
+    assert!(matches!(&query.relations[1],
+        BoundRelation::Generator { alias, generated_id: Some(3), .. } if alias.as_ref() == b"FUNC_TABLE3"));
+    assert_eq!(query.projection[0].display_name.as_ref(), b"COLUMN_VALUE");
+    assert_eq!(sequence.get(), 3);
 }
 
 #[test]

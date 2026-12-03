@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet},
     ops::Range,
 };
@@ -356,7 +357,9 @@ impl<'sql> SourceInput<'sql> {
                             completed.push(Subtree { id, first_table: input.leaves });
                             input.leaves += 1;
                             input.nodes.push((id, SourceInputNode::Values(rows)));
-                        } else if let Some(table) = node.as_generator_table().filter(|table| table.alias.is_some()) {
+                        } else if let Some(table) = node.as_generator_table()
+                            .filter(|table| table.alias.is_some() || context.generated_source_sequence.is_some())
+                        {
                             completed.push(Subtree { id, first_table: input.leaves });
                             input.leaves += 1;
                             input.nodes.push((id, SourceInputNode::Generator(table)));
@@ -494,9 +497,16 @@ impl<'sql> SourceInput<'sql> {
                     Source::Table(relation)
                 }
                 SourceInputNode::Values(syntax) => {
-                    let Some((value_table, columns)) = crate::values::bind_values_table(syntax, context, catalog)? else {
+                    let Some((mut value_table, columns)) = crate::values::bind_values_table(syntax, context, catalog)? else {
                         return Ok(None);
                     };
+                    if let Some(sequence) = context.generated_source_sequence {
+                        let Some((id, name)) = allocate_scoped_source_name(GeneratedSourceKind::Values, sequence, &scope) else {
+                            return Ok(None);
+                        };
+                        let BoundRelation::Values { generated, .. } = &mut value_table else { unreachable!() };
+                        *generated = Some((id, name));
+                    }
                     let relation = RelationId(scope.len());
                     scope.push(ScopedTable { id: relation, relation: value_table, columns, has_triggers: false, null_extended: false });
                     if let Some(rows) = &mut rows {
@@ -508,9 +518,6 @@ impl<'sql> SourceInput<'sql> {
                     if rows.is_some() {
                         return Ok(None);
                     }
-                    let Some(alias) = table.alias.map(Node::as_text).filter(|name| ordinary_identifier(name)) else {
-                        return Ok(None);
-                    };
                     let Some(input @ (crate::OperandInput::Constant(Expression::SignedInteger { .. }) |
                                       crate::OperandInput::Parameter(_))) = crate::OperandInput::read(table.argument, context) else {
                         return Ok(None);
@@ -522,10 +529,23 @@ impl<'sql> SourceInput<'sql> {
                         ScalarType::Integer(sql_types::IntegerType::Signed(_)))) {
                         return Ok(None);
                     }
-                    check_table_alias(&scope, &[], alias, context)?;
+                    let (alias, generated_id) = if let Some(alias) = table.alias {
+                        let alias = alias.as_text();
+                        if !ordinary_identifier(alias) {
+                            return Ok(None);
+                        }
+                        check_table_alias(&scope, &[], alias, context)?;
+                        (Cow::Borrowed(alias), None)
+                    } else {
+                        let Some((id, name)) = context.generated_source_sequence.and_then(|sequence| {
+                            allocate_scoped_source_name(GeneratedSourceKind::Function, sequence, &scope)
+                        }) else { return Ok(None) };
+                        (Cow::Owned(name), Some(id))
+                    };
                     let relation = RelationId(scope.len());
                     scope.push(ScopedTable {
-                        id: relation, relation: BoundRelation::Generator { argument, alias, name: table.name },
+                        id: relation,
+                        relation: BoundRelation::Generator { argument, alias, name: table.name, generated_id },
                         columns: vec![Column {
                             id: 0, name: b"COLUMN_VALUE".to_vec(), visibility: ColumnVisibility::Visible,
                             generated: false, not_null_for_read: false,
@@ -569,6 +589,18 @@ impl<'sql> SourceInput<'sql> {
             row,
         }))
     }
+}
+
+fn allocate_scoped_source_name(
+    kind: GeneratedSourceKind,
+    sequence: &std::cell::Cell<i64>,
+    scope: &Scope<'_>,
+) -> Option<(i64, Vec<u8>)> {
+    let result = kind.allocate(sequence.get(), |candidate| {
+        scope.iter().any(|table| table.relation.visible_name().eq_ignore_ascii_case(candidate))
+    })?;
+    sequence.set(result.0);
+    Some(result)
 }
 
 fn bind_derived_table<'sql, C: CatalogSnapshot + ParameterFacts>(

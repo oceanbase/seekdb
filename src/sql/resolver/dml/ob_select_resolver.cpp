@@ -1175,6 +1175,7 @@ int binding::bind(const peg::Node &syntax, const ObResolverParams &params,
       case_mode == OB_ORIGIN_AND_SENSITIVE, case_mode == OB_LOWERCASE_AND_INSENSITIVE, safe_updates,
       !params.is_prepare_stage_ && !params.is_dynamic_sql_ && params.secondary_namespace_ == nullptr
           && !params.is_from_create_table_ && !params.is_from_create_view_,
+      params.query_ctx_ == nullptr ? 0 : params.query_ctx_->subquery_count_,
       binding_root(params) != nullptr && binding_root(params)->kind() != peg::NodeKind::Insert
           ? static_cast<size_t>(common::OB_USER_ROW_MAX_COLUMNS_COUNT) : 0,
       binding_root(params) == &syntax, allow_found_rows,
@@ -3158,7 +3159,15 @@ int ObDMLResolver::lower_bound_values_table(const binding::ValuesTableBinding &s
   if (OB_SUCC(ret) && OB_ISNULL(item = stmt.create_table_item(*allocator_))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
   }
-  OZ(stmt.generate_values_table_name(*allocator_, item->table_name_));
+  if (source.generated_name.empty()) {
+    OZ(stmt.generate_values_table_name(*allocator_, item->table_name_));
+  } else {
+    OZ(ob_write_string(*allocator_, syntax_text(source.generated_name), item->table_name_));
+    if (OB_SUCC(ret)) {
+      auto &last_id = stmt.get_query_ctx()->subquery_count_;
+      last_id = std::max(last_id, source.generated_id);
+    }
+  }
   if (OB_SUCC(ret)) {
     void *buffer = allocator_->alloc(sizeof(ObValuesTableDef));
     if (OB_ISNULL(buffer)) {
@@ -3268,6 +3277,10 @@ int ObDMLResolver::lower_bound_sources(binding::BoundExpressions &expressions, b
             OZ(expressions.lower(generator.argument, argument));
             CK(OB_NOT_NULL(argument));
             OZ(lower_bound_generator(alias, syntax_text(generator.name), *argument, table_id, item));
+            if (OB_SUCC(ret) && generator.generated_id > 0) {
+              auto &last_id = stmt.get_query_ctx()->subquery_count_;
+              last_id = std::max(last_id, generator.generated_id);
+            }
           }
         } else if (relation.view) {
           CK(relation.derived_index > 0, relation.derived_index <= result.derived.size());

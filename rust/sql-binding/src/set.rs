@@ -164,6 +164,12 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
         }
     }
 
+    if values {
+        if let Some(sequence) = context.generated_source_sequence {
+            let Some(next) = sequence.get().checked_add(1) else { return Ok(None) };
+            sequence.set(next);
+        }
+    }
     finish_set(
         BoundSet {
             operator: set.operator,

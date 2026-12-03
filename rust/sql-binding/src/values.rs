@@ -113,7 +113,7 @@ pub(crate) fn bind_values_table<'sql, C: crate::BindingCatalog>(
             not_null_for_read: !column.ty.nullable, generated: false, ty: column.ty,
         }
     }).collect();
-    Ok(Some((crate::BoundRelation::Values { column_types, cells }, columns)))
+    Ok(Some((crate::BoundRelation::Values { column_types, cells, generated: None }, columns)))
 }
 
 #[cfg(test)]

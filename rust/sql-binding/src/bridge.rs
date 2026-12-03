@@ -411,11 +411,14 @@ mod ffi {
     struct ValuesTableBinding {
         columns: Vec<ValuesColumnBinding>,
         cells: Vec<ExpressionBinding>,
+        generated_name: Vec<u8>,
+        generated_id: i64,
     }
 
     struct GeneratorBinding {
         name: Vec<u8>,
         argument: ExpressionBinding,
+        generated_id: i64,
     }
 
     enum GeneratedSourceKind {
@@ -791,6 +794,7 @@ mod ffi {
         lowercase_table_names: bool,
         safe_updates: bool,
         allow_union_values: bool,
+        initial_subquery_id: i64,
         values_source_max_columns: usize,
         allow_into: bool,
         allow_found_rows: bool,
@@ -1839,6 +1843,7 @@ unsafe fn bind_statement(
     let temporal_converter = RuntimeTemporalConverter::new(modes.sql_mode);
     let view_definitions = (input.view_stack.low < input.view_stack.high)
         .then(|| crate::ViewDefinitions::new(input.view_mode, input.view_stack));
+    let generated_source_sequence = core::cell::Cell::new(modes.initial_subquery_id);
     let context = StatementContext {
         query: QueryContext {
             decimal_literals: modes.decimal_literals,
@@ -1864,6 +1869,7 @@ unsafe fn bind_statement(
             case_sensitive_table_names: modes.case_sensitive_table_names,
             lowercase_table_names: modes.lowercase_table_names,
             allow_union_values: modes.allow_union_values,
+            generated_source_sequence: Some(&generated_source_sequence),
             values_source_max_columns: modes.values_source_max_columns,
             allow_inserted_values: false,
             allow_into: modes.allow_into,
@@ -2277,8 +2283,10 @@ fn encode_with_insert_update(
                 database_explicit: table.database_explicit,
                 ..Default::default()
             },
-            BoundRelation::Values { column_types, cells } => {
+            BoundRelation::Values { column_types, cells, generated } => {
+                let (generated_id, generated_name) = generated.unwrap_or_default();
                 result.value_tables.push(ffi::ValuesTableBinding {
+                    generated_id, generated_name,
                     columns: column_types.into_iter().map(|column| ffi::ValuesColumnBinding {
                         type_cell: column.type_cell, precision: column.ty.precision,
                         length: column.ty.length, nullable: column.ty.nullable,
@@ -2287,9 +2295,10 @@ fn encode_with_insert_update(
                 });
                 ffi::TableBinding { values_table_index: result.value_tables.len(), ..Default::default() }
             }
-            BoundRelation::Generator { argument, alias, name } => {
+            BoundRelation::Generator { argument, alias, name, generated_id } => {
                 result.generators.push(ffi::GeneratorBinding {
                     name: name.to_vec(), argument: expressions.expression(argument),
+                    generated_id: generated_id.unwrap_or_default(),
                 });
                 ffi::TableBinding {
                     generator_index: result.generators.len(), alias: alias.to_vec(), ..Default::default()
