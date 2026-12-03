@@ -1,0 +1,16 @@
+bazel/third_party/targets.bzl
+  h_a1f5dc757e55fc 97
+src/oblib/lib/lock/cond.cpp
+  h_a1f5dc757e55fc 40-44
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6a200dbd213bca3de4da1770fdda6de0bf590335",
+  "prompts": {},
+  "humans": {
+    "h_a1f5dc757e55fc": {
+      "author": "wangyunlai.wyl <wangyunlai.wyl@U-Y44N21LQ-2319.local>"
+    }
+  }
+}
