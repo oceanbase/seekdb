@@ -1942,6 +1942,7 @@ struct OnlineAlterTransaction
   ObTableLockOwnerID validation_owner;
 
   int apply(const OnlineAlterCommand &command);
+  int probe_empty_index_table();
   OnlineTaskSchemaVersion task_schema_version() const;
   int collect_index_tablets(bool increments);
   int submit_index_build(size_t slot, bool use_snapshot);
@@ -1989,13 +1990,15 @@ OnlineTaskIndexEntry read_online_index_task_action(const OnlineAlterTransaction 
   using Action = OnlineTaskIndexAction;
   const auto *index = reader.alter_table_arg.index_arg_list_.at(slot);
   if (index == nullptr) {
-    return {OB_INVALID_ARGUMENT, Action::Other};
+    return {OB_INVALID_ARGUMENT, Action::Other, false};
   }
   switch (index->index_action_type_) {
-    case ObIndexArg::ADD_INDEX: return {OB_SUCCESS, Action::Add};
-    case ObIndexArg::REBUILD_INDEX: return {OB_SUCCESS, Action::Rebuild};
-    case ObIndexArg::DROP_INDEX: return {OB_SUCCESS, Action::Drop};
-    default: return {OB_SUCCESS, Action::Other};
+    case ObIndexArg::ADD_INDEX:
+      return {OB_SUCCESS, Action::Add, schema::is_index_support_empty_table_opt(
+          static_cast<const ObCreateIndexArg *>(index)->index_type_)};
+    case ObIndexArg::REBUILD_INDEX: return {OB_SUCCESS, Action::Rebuild, false};
+    case ObIndexArg::DROP_INDEX: return {OB_SUCCESS, Action::Drop, false};
+    default: return {OB_SUCCESS, Action::Other, false};
   }
 }
 
@@ -2145,6 +2148,22 @@ int OnlineAlterTransaction::lock_rename()
   return ret;
 }
 
+int OnlineAlterTransaction::probe_empty_index_table()
+{
+  const schema::ObSysVariableSchema *variables = nullptr;
+  const int ret = schema_guard.get_sys_variable_schema(variables);
+  if (ret != OB_SUCCESS) {
+    return ret;
+  }
+  if (variables == nullptr) {
+    return OB_ERR_UNEXPECTED;
+  }
+  return rootserver::ObCreateIndexOnEmptyTableHelper::check_create_index_on_empty_table_opt(
+      service, trans, *variables, alter_table_schema.get_origin_database_name(), new_table_schema,
+      schema::ObIndexType::INDEX_TYPE_IS_NOT, alter_table_arg.data_version_, alter_table_arg.sql_mode_,
+      is_only_add_index_on_empty_table);
+}
+
 int OnlineAlterTransaction::apply(const OnlineAlterCommand &command)
 {
   using namespace rootserver;
@@ -2157,9 +2176,7 @@ int OnlineAlterTransaction::apply(const OnlineAlterCommand &command)
       return ObDependencyDDLHelper::modify_dep_obj_status(trans, orig_table_schema->get_table_id(),
           ddl_operator, service.get_schema_service());
     case OnlineAlterStep::CheckEmptyIndex:
-      return service.check_is_only_add_index_on_empty_table(schema_guard, trans,
-          alter_table_schema.get_origin_database_name(), new_table_schema, alter_table_arg,
-          is_only_add_index_on_empty_table);
+      return probe_empty_index_table();
     case OnlineAlterStep::LockRename:
       return lock_rename();
     case OnlineAlterStep::ApplyColumns: {
@@ -10867,47 +10884,6 @@ int ObDDLService::check_need_add_progressive_round(
   return ret;
 }
 
-int ObDDLService::check_is_only_add_index_on_empty_table(ObSchemaGetterGuard &schema_guard, ObMySQLTransaction &trans,
-                                                         const ObString &database_name,
-                                                         const share::schema::ObTableSchema &table_schema,
-                                                         const obcall::ObAlterTableArg &alter_table_arg,
-                                                         bool &is_only_creata_index_on_empty_table)
-{
-  int ret = OB_SUCCESS;
-  is_only_creata_index_on_empty_table = false;
-  const ObSArray<ObIndexArg *> &index_arg_list = alter_table_arg.index_arg_list_;
-  if (alter_table_arg.is_only_alter_index() && 0 < index_arg_list.count()) {
-    is_only_creata_index_on_empty_table = true;
-  }
-  for (int64_t i = 0; OB_SUCC(ret) && i < index_arg_list.size() && is_only_creata_index_on_empty_table; ++i) {
-    ObIndexArg *index_arg = const_cast<ObIndexArg *>(index_arg_list.at(i));
-    ObCreateIndexArg *create_index_arg = static_cast<ObCreateIndexArg *>(index_arg);
-    if (OB_ISNULL(index_arg) || OB_ISNULL(create_index_arg)) {
-      ret = OB_INVALID_ARGUMENT;
-    } else if (index_arg->index_action_type_ != ObIndexArg::ADD_INDEX || !share::schema::is_index_support_empty_table_opt(create_index_arg->index_type_)) {
-      is_only_creata_index_on_empty_table = false;
-    }
-  }
-  if (OB_SUCC(ret) && is_only_creata_index_on_empty_table) {
-    const ObSysVariableSchema *sys_var_schema = nullptr;
-    
-    if (OB_FAIL(schema_guard.get_sys_variable_schema( sys_var_schema))) {
-    } else if (OB_ISNULL(sys_var_schema)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(ObCreateIndexOnEmptyTableHelper::check_create_index_on_empty_table_opt(*this,
-                                                                                       trans,
-                                                                                       *sys_var_schema,
-                                                                                       database_name,
-                                                                                       table_schema,
-                                                                                       ObIndexType::INDEX_TYPE_IS_NOT,
-                                                                                       alter_table_arg.data_version_,
-                                                                                       alter_table_arg.sql_mode_,
-                                                                                       is_only_creata_index_on_empty_table))) {
-    }
-  }
-  return ret;
-}
-
 //fix me :Check whether the newly added index column covers the partition column --by rongxuan.lc
 // It can be repaired after the featrue that add index in alter_table statement
 int ObDDLService::alter_table_in_trans(obcall::ObAlterTableArg &alter_table_arg,
@@ -10994,6 +10970,7 @@ int ObDDLService::alter_table_in_trans(obcall::ObAlterTableArg &alter_table_arg,
         const OnlineAlterRequest request{alter_table_task_kind(ddl_type), alter_table_arg.is_alter_columns_,
             alter_table_arg.is_alter_indexs_, online_constraint_action(alter_table_arg.alter_constraint_type_),
             online_partition_action(alter_table_arg), alter_table_arg.is_alter_partitions_,
+            alter_table_arg.is_convert_to_character_,
             alter_table_arg.has_rename_action(), orig_table_schema->is_user_table(), need_update_index_table};
         ret = execute_online_alter(online, request);
         const bool is_commit = OB_SUCC(ret);

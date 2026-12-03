@@ -1160,16 +1160,6 @@ public:
     tz_info_wrap_.set_tz_info_map(tz_info_map);
   }
   int is_alter_comment(bool &is_alter_comment) const;
-  inline bool is_only_alter_index() const
-  {
-    return is_alter_indexs_
-       && !is_alter_columns_
-       && !is_alter_options_
-       && !is_alter_partitions_
-       && !is_convert_to_character_
-       && alter_constraint_type_ ==  CONSTRAINT_NO_OPERATION;
-  }
-
   TO_STRING_KV(K_(session_id),
                K_(alter_part_type),
                K_(index_arg_list),

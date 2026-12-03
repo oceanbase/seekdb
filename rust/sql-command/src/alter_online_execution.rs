@@ -81,6 +81,7 @@ impl Partition {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct Request {
     pub task: Task,
     pub columns: bool,
@@ -88,6 +89,7 @@ pub(crate) struct Request {
     pub constraint: ConstraintAction,
     pub partition: Partition,
     pub alters_partitions: bool,
+    pub converts_charset: bool,
     pub rename: bool,
     pub user_table: bool,
     pub update_index_options: bool,
@@ -210,7 +212,15 @@ pub(crate) fn execute<T: Transaction>(
     if invalidates_dependencies(request.columns, initial.alter_options && request.rename) {
         transaction.apply(Step::InvalidateDependencies)?;
     }
-    transaction.apply(Step::CheckEmptyIndex)?;
+    if request.indexes
+        && !request.columns
+        && !initial.alter_options
+        && !request.alters_partitions
+        && !request.converts_charset
+        && matches!(request.constraint, ConstraintAction::None)
+    {
+        transaction.apply(Step::CheckEmptyIndex)?;
+    }
     if rename_lock {
         transaction.apply(Step::LockRename)?;
     }
@@ -306,6 +316,7 @@ mod tests {
     #[derive(Default)]
     struct Trace {
         steps: Vec<Step>,
+        alter_options: bool,
         empty_index: bool,
         fail_on: Option<Step>,
         not_null_reads: usize,
@@ -316,7 +327,7 @@ mod tests {
 
         fn options(&self) -> Options {
             Options {
-                alter_options: true,
+                alter_options: self.alter_options,
                 has_options: true,
                 progressive_merge: true,
                 idempotent: true,
@@ -365,6 +376,7 @@ mod tests {
         constraint: ConstraintAction::None,
         partition: Partition::Other,
         alters_partitions: false,
+        converts_charset: false,
         rename: false,
         user_table: true,
         update_index_options: false,
@@ -435,6 +447,7 @@ mod tests {
             ),
             Ok(())
         );
+        assert!(trace.steps.contains(&Step::CheckEmptyIndex));
         assert!(trace.steps.contains(&Step::ApplyIndexes));
         assert!(!trace
             .steps
@@ -458,11 +471,43 @@ mod tests {
         );
         assert_eq!(
             trace.steps,
-            [
-                Step::InvalidateDependencies,
-                Step::CheckEmptyIndex,
-                Step::LockRename
-            ]
+            [Step::InvalidateDependencies, Step::LockRename]
         );
+    }
+
+    #[test]
+    fn does_not_probe_for_mixed_index_alterations() {
+        let indexes = Request {
+            indexes: true,
+            ..REQUEST
+        };
+        for request in [
+            Request {
+                columns: true,
+                ..indexes
+            },
+            Request {
+                alters_partitions: true,
+                ..indexes
+            },
+            Request {
+                converts_charset: true,
+                ..indexes
+            },
+            Request {
+                constraint: ConstraintAction::Add,
+                ..indexes
+            },
+        ] {
+            let mut trace = Trace::default();
+            assert_eq!(execute(&mut trace, request), Ok(()));
+            assert!(!trace.steps.contains(&Step::CheckEmptyIndex));
+        }
+        let mut trace = Trace {
+            alter_options: true,
+            ..Trace::default()
+        };
+        assert_eq!(execute(&mut trace, indexes), Ok(()));
+        assert!(!trace.steps.contains(&Step::CheckEmptyIndex));
     }
 }

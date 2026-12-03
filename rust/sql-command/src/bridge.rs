@@ -1992,6 +1992,7 @@ mod ffi {
     struct OnlineTaskIndexEntry {
         code: i32,
         action: OnlineTaskIndexAction,
+        supports_empty_table: bool,
     }
 
     struct OnlineTaskIndexBuild {
@@ -2038,6 +2039,7 @@ mod ffi {
         constraint: OnlineConstraintAction,
         partition: OnlinePartitionAction,
         alters_partitions: bool,
+        converts_charset: bool,
         rename: bool,
         user_table: bool,
         update_index_options: bool,
@@ -16136,6 +16138,7 @@ impl crate::alter_online_execution::Transaction for OnlineAlterPlan<'_> {
         use crate::alter_online_submission as submission;
 
         match step {
+            Step::CheckEmptyIndex if !submission::all_indexes_support_empty_table(self)? => Ok(()),
             Step::StoreIndexSchemaVersions => submission::store_index_versions(self),
             Step::SubmitIndexTasks { include_increments, include_decrements } => {
                 submission::submit_index_tasks(self, include_increments, include_decrements)
@@ -16168,7 +16171,7 @@ impl crate::alter_online_submission::IndexTasks for OnlineAlterPlan<'_> {
         let entry = ffi::read_online_index_task_action(&self.0, slot);
         service_result(entry.code)?;
         Ok(match entry.action {
-            Wire::Add => IndexAction::Add,
+            Wire::Add => IndexAction::Add { supports_empty_table: entry.supports_empty_table },
             Wire::Rebuild => IndexAction::Rebuild,
             Wire::Drop => IndexAction::Drop,
             _ => IndexAction::Other,
@@ -16356,6 +16359,7 @@ fn execute_online_alter(reader: Pin<&mut ffi::OnlineAlterTransaction>, request: 
         constraint: online_constraint(request.constraint),
         partition: online_partition(request.partition),
         alters_partitions: request.alters_partitions,
+        converts_charset: request.converts_charset,
         rename: request.rename,
         user_table: request.user_table,
         update_index_options: request.update_index_options,

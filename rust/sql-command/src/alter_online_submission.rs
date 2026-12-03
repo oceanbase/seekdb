@@ -16,7 +16,7 @@ use crate::alter_online_execution::ForeignKey;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum IndexAction {
-    Add,
+    Add { supports_empty_table: bool },
     Rebuild,
     Drop,
     Other,
@@ -54,10 +54,27 @@ pub(crate) trait IndexTasks {
     fn drop_index(&mut self, slot: usize) -> Result<(), Self::Error>;
 }
 
+pub(crate) fn all_indexes_support_empty_table<T: IndexTasks>(
+    transaction: &T,
+) -> Result<bool, T::Error> {
+    let count = transaction.index_count();
+    for slot in 0..count {
+        if !matches!(
+            transaction.index_action(slot)?,
+            IndexAction::Add {
+                supports_empty_table: true
+            }
+        ) {
+            return Ok(false);
+        }
+    }
+    Ok(count > 0)
+}
+
 pub(crate) fn store_index_versions<T: IndexTasks>(transaction: &mut T) -> Result<(), T::Error> {
     let version = transaction.last_schema_version()?;
     for slot in 0..transaction.index_count() {
-        if transaction.index_action(slot)? == IndexAction::Add {
+        if matches!(transaction.index_action(slot)?, IndexAction::Add { .. }) {
             transaction.store_index_version(slot, version)?;
         }
     }
@@ -81,7 +98,7 @@ pub(crate) fn submit_index_tasks<T: IndexTasks>(
     }
     for slot in 0..count {
         match transaction.index_action(slot)? {
-            IndexAction::Add | IndexAction::Rebuild => {
+            IndexAction::Add { .. } | IndexAction::Rebuild => {
                 let index = transaction.index_build(slot);
                 if !index.primary && !index.vector {
                     transaction.build_index(slot, index.has_document_rowkey)?;
@@ -373,13 +390,40 @@ mod tests {
     }
 
     #[test]
+    fn probes_empty_tables_only_for_nonempty_lists_of_supported_adds() {
+        let mut trace = Trace::default();
+        assert_eq!(all_indexes_support_empty_table(&trace), Ok(false));
+        let ordinary = Some(IndexAction::Add {
+            supports_empty_table: true,
+        });
+        let special = Some(IndexAction::Add {
+            supports_empty_table: false,
+        });
+        trace.indexes = vec![ordinary, ordinary];
+        assert_eq!(all_indexes_support_empty_table(&trace), Ok(true));
+        trace.indexes = vec![ordinary, special, None];
+        assert_eq!(all_indexes_support_empty_table(&trace), Ok(false));
+        trace.indexes = vec![ordinary, Some(IndexAction::Drop), None];
+        assert_eq!(all_indexes_support_empty_table(&trace), Ok(false));
+        trace.indexes = vec![ordinary, None, special];
+        assert_eq!(
+            all_indexes_support_empty_table(&trace),
+            Err(Event::Index(1))
+        );
+    }
+
+    #[test]
     fn records_only_new_index_versions_and_stops_at_an_invalid_action() {
         let mut trace = Trace {
             indexes: vec![
-                Some(IndexAction::Add),
+                Some(IndexAction::Add {
+                    supports_empty_table: true,
+                }),
                 Some(IndexAction::Rebuild),
                 None,
-                Some(IndexAction::Add),
+                Some(IndexAction::Add {
+                    supports_empty_table: true,
+                }),
             ],
             ..Trace::default()
         };
@@ -400,7 +444,9 @@ mod tests {
     fn submits_index_builds_in_order_after_collecting_changed_tablets() {
         let mut trace = Trace {
             indexes: vec![
-                Some(IndexAction::Add),
+                Some(IndexAction::Add {
+                    supports_empty_table: false,
+                }),
                 Some(IndexAction::Rebuild),
                 Some(IndexAction::Drop),
             ],
