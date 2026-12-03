@@ -166,6 +166,7 @@ void Thread::wait()
 {
 #ifdef _WIN32
   if (pth_ != nullptr) {
+    int ret = 0;
     DWORD wait_ret = WaitForSingleObject(static_cast<HANDLE>(pth_), INFINITE);
     if (wait_ret != WAIT_OBJECT_0) {
       LOG_ERROR("WaitForSingleObject failed", K(wait_ret), K(errno));
