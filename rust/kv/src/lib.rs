@@ -17,7 +17,8 @@
 //!
 //! Commits write only modified tree paths and overflow pages, sync them, then
 //! publish one of two checksummed root pages and sync again. Concurrent commits
-//! share root publication; callers wait for durability before returning. No WAL, SLOG,
+//! share root publication; callers wait for the final sync or write barrier.
+//! On macOS, acknowledged commits may still be in the device cache. No WAL, SLOG,
 //! database dependency, full key index, or background thread is required.
 //! The module owns `data`, `lock`, and a rebuildable `allocation.tmp` in its
 //! directory. Opening scans the two recovery trees to rebuild allocation
@@ -298,7 +299,7 @@ impl Store {
     }
 
     /// Serializes read/modify/write. Commit releases the writer while waiting
-    /// for durability; later writers may build on its staged root. Do not reenter
+    /// for publication; later writers may build on its staged root. Do not reenter
     /// this method from a transaction. Existing snapshots remain readable.
     pub fn begin(&self) -> Result<Transaction<'_>> {
         let mut writer = self.shared.writer.lock().map_err(|_| Error::Poisoned)?;
@@ -363,7 +364,7 @@ impl Shared {
         self.committed.notify_all();
     }
 
-    fn wait_durable(&self, generation: u64) -> Result<u64> {
+    fn wait_published(&self, generation: u64) -> Result<u64> {
         let mut writer = self.writer.lock().map_err(|_| Error::Poisoned)?;
         loop {
             self.check()?;
@@ -383,7 +384,7 @@ impl Shared {
             };
             drop(writer);
             // New transactions build on head while this immutable root syncs.
-            // Their retire generations are newer than both durable roots, so
+            // Their retire generations are newer than both published roots, so
             // they cannot reuse pages referenced by this publication.
             let result = self.publish(root, slot);
             flush.finished = true;
@@ -411,7 +412,7 @@ impl Shared {
     fn publish(&self, root: Root, slot: usize) -> Result<()> {
         #[cfg(test)]
         tests::at("before-data-sync")?;
-        self.data.sync_all()?;
+        file_io::order_file_writes(&self.data)?;
         #[cfg(test)]
         tests::at("after-data-sync")?;
         let buffer = encode_root(root);
@@ -424,7 +425,8 @@ impl Shared {
         write_all_at(&self.data, &buffer, slot as u64 * PAGE_SIZE as u64)?;
         #[cfg(test)]
         tests::at("after-root-write")?;
-        self.data.sync_all()?;
+        // The installed root must precede later reuse of retired pages.
+        file_io::order_file_writes(&self.data)?;
         #[cfg(test)]
         tests::at("after-root-sync")?;
         Ok(())
@@ -759,9 +761,9 @@ impl Transaction<'_> {
         shared.walk_value(value, self.writer.allocation.pages, |id, _| self.retire(id))
     }
 
-    /// Returns only after this transaction and its predecessors are durable.
-    /// On publication failure, durability is uncertain and the store requires
-    /// reopening. A failed group must not release potentially published pages.
+    /// Returns after the transaction's root is synced or ordered for writeback.
+    /// On publication failure, the store requires reopening. A failed group
+    /// must not release potentially published pages.
     pub fn commit(mut self) -> Result<CommitInfo> {
         self.check()?;
         let generation = if self.dirty {
@@ -774,7 +776,7 @@ impl Transaction<'_> {
         };
         if self.dirty {
             // Retiring before publication is safe: allocation remains pinned by
-            // both durable roots (and readers), which precede this generation.
+            // both published roots (and readers), which precede this generation.
             self.completed = true;
             for &page in &self.retired {
                 if let Err(error) = self.writer.allocation.retire(page, generation) {
@@ -793,7 +795,7 @@ impl Transaction<'_> {
         let shared = self.shared;
         drop(self);
         // Read-only transactions can depend on a staged predecessor too.
-        let root_writes = shared.wait_durable(generation)?;
+        let root_writes = shared.wait_published(generation)?;
         info.pages_written += root_writes;
         info.bytes_written += root_writes * PAGE_SIZE as u64;
         Ok(info)

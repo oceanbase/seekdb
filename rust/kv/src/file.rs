@@ -70,6 +70,7 @@ pub(crate) fn open(
     }
     let data = options().open(path)?;
     sync_directory(directory, durability, summary)?;
+    file_io::order_device_writes(&data)?;
     let length = data.metadata()?.len();
     let pages = length / PAGE_SIZE as u64;
     if pages < 2 {
@@ -120,7 +121,7 @@ fn initialize(
     for slot in 0..2 {
         write_all_at(&file, &encode_root(root), slot * PAGE_SIZE as u64)?;
     }
-    file.sync_all()?;
+    file_io::order_file_writes(&file)?;
     drop(file);
     publish_file(&temporary, destination)?;
     sync_directory(directory, durability, summary)?;
