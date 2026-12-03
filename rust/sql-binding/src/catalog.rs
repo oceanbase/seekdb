@@ -37,7 +37,7 @@ pub trait CatalogSnapshot {
         names.iter().map(|_| Ok(RelationLookup::Unsupported)).collect()
     }
 
-    fn window_names_equal(&self, left: &[u8], right: &[u8]) -> bool {
+    fn identifier_names_equal(&self, left: &[u8], right: &[u8]) -> bool {
         left.eq_ignore_ascii_case(right)
     }
 

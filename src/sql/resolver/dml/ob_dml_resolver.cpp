@@ -2780,98 +2780,88 @@ int ObDMLResolver::add_unnest_column(TableItem &table_item, ObString column_name
   return ret;
 }
 
-int ObDMLResolver::resolve_json_table_item(const peg::Node &parse_tree, TableItem *&tbl_item)
+int ObDMLResolver::resolve_json_table_item(const peg::Node &parse_tree, TableItem *&item)
+{
+  int ret = OB_SUCCESS;
+  ObRawExpr *document = nullptr;
+  ObString alias;
+  if (OB_ISNULL(get_stmt()) || OB_ISNULL(allocator_)) {
+    ret = OB_NOT_INIT;
+  }
+  OZ(resolve_sql_expr(peg::json_document(parse_tree), document));
+  CK(OB_NOT_NULL(document));
+  OZ(document->deduce_type(session_info_));
+  if (OB_SUCC(ret)) {
+    if (!peg::table_has_alias(parse_tree)) {
+      ret = OB_ERR_TABLE_WITHOUT_ALIAS;
+    } else {
+      OZ(ob_write_string(*allocator_, syntax_text(peg::table_alias(parse_tree).text()), alias));
+    }
+  }
+  if (OB_SUCC(ret)) {
+    const auto layout = binding::bind_json_table_columns(parse_tree);
+    OZ(materialize_json_table(*document, alias, generate_table_id(), peg::json_path(parse_tree),
+                               {layout.data(), layout.size()}, item));
+  }
+  return ret;
+}
+
+int ObDMLResolver::materialize_json_table(ObRawExpr &document, const ObString &alias, uint64_t table_id,
+                                         const peg::Node &path,
+                                         rust::Slice<const binding::JsonTableColumnBinding> layout,
+                                         TableItem *&item)
 {
   int ret = OB_SUCCESS;
   ObDMLStmt *stmt = get_stmt();
-  ObRawExpr *json_doc_expr = NULL;
-  TableItem *item = NULL;
-  ObJsonTableDef* table_def = NULL;
-  const peg::Node &document = peg::json_document(parse_tree);
-  const peg::Node &path_node = peg::json_path(parse_tree);
-  // json document node
-  if (OB_FAIL(ret)) {
-  } else if ((OB_ISNULL(stmt) || OB_ISNULL(allocator_))) {
-    ret = OB_NOT_INIT;
-  } else {
-    OZ (resolve_sql_expr(document, json_doc_expr));
-    CK (OB_NOT_NULL(json_doc_expr));
-    OZ (json_doc_expr->deduce_type(session_info_));
-  }
-
+  ObJsonTableDef *definition = nullptr;
+  ObDmlJtColDef *root = nullptr;
+  CK(OB_NOT_NULL(stmt), OB_NOT_NULL(allocator_));
   if (OB_SUCC(ret)) {
-    char* table_buf = static_cast<char*>(allocator_->alloc(sizeof(ObJsonTableDef)));
-    if (OB_ISNULL(table_buf)) {
+    void *buffer = allocator_->alloc(sizeof(ObJsonTableDef));
+    if (OB_ISNULL(buffer)) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else {
-      table_def = static_cast<ObJsonTableDef*>(new (table_buf) ObJsonTableDef());
-      if (OB_FAIL(table_def->doc_exprs_.push_back(json_doc_expr))) {
-      } else {
-        table_def->table_type_ = MulModeTableType::OB_ORA_JSON_TABLE_TYPE;
+      definition = new (buffer) ObJsonTableDef();
+      definition->table_type_ = MulModeTableType::OB_ORA_JSON_TABLE_TYPE;
+      OZ(definition->doc_exprs_.push_back(&document));
+    }
+  }
+  if (OB_SUCC(ret) && OB_ISNULL(item = stmt->create_table_item(*allocator_))) {
+    ret = OB_ALLOCATE_MEMORY_FAILED;
+  }
+  if (OB_SUCC(ret)) {
+    item->table_name_ = alias;
+    item->alias_name_ = alias;
+    item->table_id_ = table_id;
+    item->type_ = TableItem::JSON_TABLE;
+    item->json_table_def_ = definition;
+    OZ(stmt->add_table_item(session_info_, item));
+  }
+  if (OB_SUCC(ret)) {
+    void *buffer = allocator_->alloc(sizeof(ObDmlJtColDef));
+    if (OB_ISNULL(buffer)) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+    } else {
+      root = new (buffer) ObDmlJtColDef();
+      root->table_id_ = table_id;
+      auto &info = root->col_base_info_;
+      info.col_type_ = NESTED_COL_TYPE;
+      info.on_error_ = JSN_VALUE_IMPLICIT;
+      info.on_empty_ = JSN_VALUE_IMPLICIT;
+      info.parent_id_ = -1;
+      info.id_ = 0;
+      ObString path_str;
+      OZ(resolve_str_const(path, path_str));
+      if (OB_SUCC(ret) && path_str.empty()) {
+        ret = OB_ERR_JSON_PATH_EXPRESSION_SYNTAX_ERROR;
+        LOG_USER_ERROR(OB_ERR_JSON_PATH_EXPRESSION_SYNTAX_ERROR, 0, "");
       }
+      OZ(ob_write_string(*allocator_, path_str, info.path_));
     }
   }
-
-  // json table alias node
-  ObDmlJtColDef* root_col_def = NULL;
-  if (OB_SUCC(ret)) {
-    ObString alias_name;
-    if (!peg::table_has_alias(parse_tree)) {
-      ret = OB_ERR_TABLE_WITHOUT_ALIAS;
-    } else if (OB_ISNULL(item = stmt->create_table_item(*allocator_))) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else {
-      const auto &alias = peg::table_alias(parse_tree);
-      const auto alias_text = alias.text();
-      OZ(ob_write_string(*allocator_, syntax_text(alias_text), alias_name));
-    }
-    OX (item->table_name_ = alias_name);
-    OX (item->alias_name_ = alias_name);
-    OX (item->table_id_ = generate_table_id());
-    OX (item->type_ = TableItem::JSON_TABLE);
-    OX (item->json_table_def_ = table_def);
-    OX (tbl_item = item);
-
-    OZ (stmt->add_table_item(session_info_, item));
-
-    if (OB_FAIL(ret)) {
-    } else if (OB_ISNULL(root_col_def = static_cast<ObDmlJtColDef*>(allocator_->alloc(sizeof(ObDmlJtColDef))))) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else {
-      root_col_def = new (root_col_def) ObDmlJtColDef();
-      root_col_def->table_id_ = item->table_id_;
-      root_col_def->col_base_info_.col_type_ = NESTED_COL_TYPE;
-    }
-  }
-
-  // path node process
-  if (OB_SUCC(ret)) {
-    ObString path_str;
-    OZ(resolve_str_const(path_node, path_str));
-    if (OB_SUCC(ret) && path_str.empty()) {
-      ret = OB_ERR_JSON_PATH_EXPRESSION_SYNTAX_ERROR;
-      LOG_USER_ERROR(OB_ERR_JSON_PATH_EXPRESSION_SYNTAX_ERROR, 0, "");
-    }
-    ObIAllocator& alloc_ref = *allocator_;
-    if (OB_SUCC(ret) && OB_FAIL(ob_write_string(alloc_ref, path_str, root_col_def->col_base_info_.path_))) {
-    }
-  }
-
-  if (OB_SUCC(ret)) {
-    root_col_def->col_base_info_.on_error_ = JSN_VALUE_IMPLICIT;
-    root_col_def->col_base_info_.on_empty_ = JSN_VALUE_IMPLICIT;
-  }
-
-  // column node process
-  if (OB_FAIL(ret)) {
-  } else if (OB_FAIL(json_table_infos_.push_back(root_col_def))) {
-  } else {
-    const auto layout = binding::bind_json_table_columns(parse_tree);
-    root_col_def->col_base_info_.parent_id_ = -1;
-    root_col_def->col_base_info_.id_ = 0;
-    OZ(table_def->all_cols_.push_back(&root_col_def->col_base_info_));
-    OZ(lower_json_table_columns({layout.data(), layout.size()}, 0, layout.size(), item, root_col_def));
-  }
+  OZ(json_table_infos_.push_back(root));
+  OZ(definition->all_cols_.push_back(&root->col_base_info_));
+  OZ(lower_json_table_columns(layout, 0, layout.size(), item, root));
   return ret;
 }
 
@@ -5748,7 +5738,7 @@ int ObDMLResolver::resolve_json_table_regular_column(const binding::JsonTableCol
   return ret;
 }
 
-int ObDMLResolver::resolve_json_table_nested_column(const peg::Node &column,
+int ObDMLResolver::resolve_json_table_nested_column(const peg::Node &path_node,
                                                     ObDmlJtColDef *&definition)
 {
   int ret = OB_SUCCESS;
@@ -5759,7 +5749,7 @@ int ObDMLResolver::resolve_json_table_nested_column(const peg::Node &column,
     definition = new (buffer) ObDmlJtColDef();
     definition->col_base_info_.col_type_ = NESTED_COL_TYPE;
     ObString path;
-    OZ(resolve_str_const(peg::json_path(column), path));
+    OZ(resolve_str_const(path_node, path));
     if (OB_SUCC(ret) && path.empty()) {
       ret = OB_INVALID_ARGUMENT;
     } else if (OB_SUCC(ret) && path.ptr()[0] != '$') {

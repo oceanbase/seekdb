@@ -1104,7 +1104,7 @@ pub(crate) fn fulltext_mode(expression: &Node) -> FulltextMode {
 pub(crate) fn json_document(expression: &Node) -> &Node {
     &expression.children[0]
 }
-pub(crate) fn json_path(expression: &Node) -> &Node {
+pub fn json_path(expression: &Node) -> &Node {
     if expression.kind == Kind::JsonColumn {
         &expression.children[if expression.value == 5 { 0 } else { 3 }]
     } else {
@@ -1234,7 +1234,7 @@ pub fn json_column_kind(column: &Node) -> JsonColumnKind {
 pub fn json_column_name(column: &Node) -> &Node {
     &column.children[0]
 }
-pub(crate) fn json_column_type(column: &Node) -> &Node {
+pub fn json_column_type(column: &Node) -> &Node {
     &column.children[1]
 }
 pub fn json_nested_columns(column: &Node) -> &[Node] {

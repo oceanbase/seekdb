@@ -45,6 +45,7 @@ struct VectorQueryOptionsBinding;
 struct ValuesTableBinding;
 struct UnnestSourceBinding;
 struct JsonTableColumnBinding;
+struct JsonTableSourceBinding;
 struct BoundExpressions;
 struct DerivedBinding;
 struct OuterScope;
@@ -357,6 +358,11 @@ public:
                             uint64_t table_id, TableItem *&item);
   int lower_bound_unnest(const binding::UnnestSourceBinding &source, const ObString &table_name,
                          uint64_t table_id, binding::BoundExpressions &expressions, TableItem *&item);
+  int lower_bound_json_table(const binding::JsonTableSourceBinding &source, const ObString &alias,
+                             uint64_t table_id, binding::BoundExpressions &expressions, TableItem *&item);
+  int materialize_json_table(ObRawExpr &document, const ObString &alias, uint64_t table_id,
+                             const peg::Node &path,
+                             rust::Slice<const binding::JsonTableColumnBinding> layout, TableItem *&item);
   int lower_bound_sources(binding::BoundExpressions &expressions, bool register_namespace);
   int lower_write_sources(const binding::StatementBinding &bound, const binding::CatalogReader &catalog,
                           ObIArray<ObRawExpr *> &coalesced);

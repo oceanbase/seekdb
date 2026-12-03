@@ -70,6 +70,7 @@ impl Drop for Node {
     }
 }
 
+#[derive(Clone)]
 pub(crate) enum Operator {
     Unary(ffi::UnaryOperator),
     Binary(ffi::BinaryOperator),
@@ -188,6 +189,37 @@ impl Select {
 }
 
 impl Node {
+    /// Owns a syntax fragment when a bound statement outlives its parsed definition.
+    pub fn copy_subtree(&self) -> Self {
+        fn shallow(node: &Node) -> Node {
+            Node {
+                kind: node.kind,
+                children: Vec::with_capacity(node.children.len()),
+                text: node.text.clone(),
+                start: node.start,
+                end: node.end,
+                value: node.value,
+                depth: node.depth,
+                operator: node.operator.clone(),
+            }
+        }
+
+        let mut pending = vec![(shallow(self), self.children.iter())];
+        loop {
+            let next = pending.last_mut().expect("syntax fragment").1.next();
+            if let Some(child) = next {
+                pending.push((shallow(child), child.children.iter()));
+            } else {
+                let (node, _) = pending.pop().expect("syntax fragment");
+                if let Some((parent, _)) = pending.last_mut() {
+                    parent.children.push(node);
+                } else {
+                    return node;
+                }
+            }
+        }
+    }
+
     pub fn kind(&self) -> Kind { self.kind }
     pub fn as_text(&self) -> &[u8] { self.text.as_bytes() }
     pub fn span(&self) -> ffi::Span { ffi::Span { start: self.start, end: self.end } }

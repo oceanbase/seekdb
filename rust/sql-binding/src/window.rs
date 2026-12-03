@@ -299,7 +299,7 @@ impl<'sql> WindowInput<'sql> {
                 || !self.specification.order.is_empty()
                 || self.specification.reference.is_some_and(|reference| {
                     scope.named_windows.iter().any(|window| {
-                        catalog.window_names_equal(reference, window.name)
+                        catalog.identifier_names_equal(reference, window.name)
                             && !window.specification.order.is_empty()
                     })
                 }))
@@ -475,7 +475,7 @@ impl<'sql> WindowSpecInput<'sql> {
             let inherited = scope
                 .named_windows
                 .iter()
-                .find(|definition| catalog.window_names_equal(reference, definition.name))
+                .find(|definition| catalog.identifier_names_equal(reference, definition.name))
                 .ok_or_else(|| {
                     BindError::Window(WindowError::UnknownDefinition(reference.to_vec()))
                 })?;
@@ -686,7 +686,7 @@ pub(crate) fn bind_named_windows<'sql, E>(
     catalog: &impl BindingCatalog<Error = E>,
 ) -> Result<Option<Vec<NamedWindow<'sql>>>, BindError<E>> {
     let (order, error) = named_window_order(definitions, |left, right| {
-        catalog.window_names_equal(left, right)
+        catalog.identifier_names_equal(left, right)
     });
     let mut windows = Vec::with_capacity(order.len());
     for index in order {

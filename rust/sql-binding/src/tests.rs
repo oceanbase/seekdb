@@ -944,6 +944,26 @@ fn generator_table_exposes_column_value_through_star_only() {
 }
 
 #[test]
+fn json_table_exposes_ordinality_and_value_columns_in_the_query_scope() {
+    let sql = b"SELECT j.pos,j.x+1 FROM JSON_TABLE('[1]','$[*]' COLUMNS(        pos FOR ORDINALITY,NESTED PATH '$' COLUMNS(x INT PATH '$'))) j";
+    let parsed = parse_query(sql);
+    let query = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+        .unwrap().unwrap();
+    let BoundRelation::JsonTable(source) = &query.relations[0] else {
+        panic!("expected a bound JSON table source");
+    };
+    assert_eq!(source.name, b"j");
+    assert_eq!(source.columns.len(), 3);
+    assert!(matches!(query.projection[0].expression.scalar_type().unwrap().scalar,
+        ScalarType::Integer(Signed(Bits64))));
+    let Expression::Arithmetic(expression) = &query.projection[1].expression else {
+        panic!("expected a bound expression over a JSON_TABLE column");
+    };
+    assert!(matches!(expression.left,
+        Expression::Column(ValueRef::Column(column)) if column.id == 1));
+}
+
+#[test]
 fn json_table_layout_keeps_nested_paths_and_output_ordinals_in_source_order() {
     let parsed = parse_query(b"SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS(\
         first_col FOR ORDINALITY, NESTED PATH '$' COLUMNS(\

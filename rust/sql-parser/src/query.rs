@@ -61,6 +61,14 @@ pub struct Delete<'a> {
 pub struct Projection<'a>(&'a Node);
 
 #[derive(Clone, Copy)]
+pub struct JsonTable<'a> {
+    pub syntax: &'a Node,
+    pub document: &'a Node,
+    pub path: &'a Node,
+    pub alias: Option<&'a Node>,
+}
+
+#[derive(Clone, Copy)]
 pub struct NamedTable<'a> {
     pub database: Option<&'a Node>,
     pub name: &'a Node,
@@ -304,6 +312,15 @@ impl Node {
             argument,
             alias: table_has_alias(self).then(|| table_alias(self)),
             name: call_name(call).as_bytes(),
+        })
+    }
+
+    pub fn as_json_table(&self) -> Option<JsonTable<'_>> {
+        (self.kind == Kind::JsonTable).then(|| JsonTable {
+            syntax: self,
+            document: crate::expression::json_document(self),
+            path: crate::expression::json_path(self),
+            alias: table_has_alias(self).then(|| table_alias(self)),
         })
     }
 

@@ -437,6 +437,7 @@ mod ffi {
         values_table_index: usize,
         generator_index: usize,
         unnest_index: usize,
+        json_table_index: usize,
         view: bool,
         derived_index: usize,
         cte_level: usize,
@@ -588,6 +589,11 @@ mod ffi {
         argument: ExpressionBinding,
     }
 
+    struct JsonTableSourceBinding {
+        document: ExpressionBinding,
+        definition: Box<JsonTableDefinition>,
+    }
+
     struct UnnestSourceBinding {
         columns: Vec<BoundUnnestColumn>,
     }
@@ -682,6 +688,7 @@ mod ffi {
         value_tables: Vec<ValuesTableBinding>,
         generators: Vec<GeneratorBinding>,
         unnest_sources: Vec<UnnestSourceBinding>,
+        json_tables: Vec<JsonTableSourceBinding>,
         common_tables: Vec<CommonTableBinding>,
         set_branches: Vec<SetBranchBinding>,
         values_count: usize,
@@ -1253,6 +1260,9 @@ mod ffi {
         fn bind_access_path_hint(hint: &Node, maximum_length: usize) -> AccessPathHint;
         fn bind_query_lock(query: &Node) -> QueryLockBinding;
         unsafe fn bind_unnest<'sql>(table: &'sql Node) -> UnnestBinding<'sql>;
+        type JsonTableDefinition;
+        fn bound_json_table_path(definition: &JsonTableDefinition) -> &Node;
+        unsafe fn bound_json_table_columns<'sql>(definition: &'sql JsonTableDefinition) -> Vec<JsonTableColumnBinding<'sql>>;
         unsafe fn bind_json_table_columns<'sql>(table: &'sql Node) -> Vec<JsonTableColumnBinding<'sql>>;
         fn allocate_source_name(kind: GeneratedSourceKind, last_id: i64,
                                 occupied: &[OccupiedSourceName<'_>]) -> GeneratedSourceName;
@@ -1347,18 +1357,40 @@ fn allocate_source_name(
     }
 }
 
-fn bind_json_table_columns(table: &sql_parser::Node) -> Vec<ffi::JsonTableColumnBinding<'_>> {
-    crate::sources::bind_json_table_columns(table, ffi::identifier_names_equal).into_iter().map(|column| ffi::JsonTableColumnBinding {
-        syntax: column.syntax, id: column.id, parent: column.parent,
-        output: column.output, end: column.end, kind: column.kind,
-        name: column.name, name_quoted: column.name_quoted,
+use crate::sources::{JsonTableColumn, JsonTableDefinition, JsonTableName};
+
+fn json_table_column_binding<'a, S, N>(
+    column: &JsonTableColumn<S, N>,
+    syntax: &'a sql_parser::Node,
+    name: &'a [u8],
+) -> ffi::JsonTableColumnBinding<'a> {
+    ffi::JsonTableColumnBinding {
+        syntax, id: column.id, parent: column.parent, output: column.output,
+        end: column.end, kind: column.kind, name, name_quoted: column.name_quoted,
         name_status: match column.name_status {
-            crate::sources::JsonTableName::Valid => ffi::JsonTableName::Valid,
-            crate::sources::JsonTableName::Missing => ffi::JsonTableName::Missing,
-            crate::sources::JsonTableName::TrailingSpace => ffi::JsonTableName::TrailingSpace,
-            crate::sources::JsonTableName::Duplicate => ffi::JsonTableName::Duplicate,
+            JsonTableName::Valid => ffi::JsonTableName::Valid,
+            JsonTableName::Missing => ffi::JsonTableName::Missing,
+            JsonTableName::TrailingSpace => ffi::JsonTableName::TrailingSpace,
+            JsonTableName::Duplicate => ffi::JsonTableName::Duplicate,
         },
-    }).collect()
+    }
+}
+
+fn bind_json_table_columns(table: &sql_parser::Node) -> Vec<ffi::JsonTableColumnBinding<'_>> {
+    crate::sources::bind_json_table_columns(table, ffi::identifier_names_equal)
+        .iter()
+        .map(|column| json_table_column_binding(column, column.syntax, column.name))
+        .collect()
+}
+
+fn bound_json_table_path(definition: &JsonTableDefinition) -> &sql_parser::Node {
+    &definition.path
+}
+
+fn bound_json_table_columns(definition: &JsonTableDefinition) -> Vec<ffi::JsonTableColumnBinding<'_>> {
+    definition.columns.iter()
+        .map(|column| json_table_column_binding(column, &column.syntax, &column.name))
+        .collect()
 }
 
 fn bind_unnest(node: &sql_parser::Node) -> ffi::UnnestBinding<'_> {
@@ -1634,7 +1666,7 @@ impl TemporalConverter for RuntimeTemporalConverter {
 impl CatalogSnapshot for Catalog<'_> {
     type Error = i32;
 
-    fn window_names_equal(&self, left: &[u8], right: &[u8]) -> bool {
+    fn identifier_names_equal(&self, left: &[u8], right: &[u8]) -> bool {
         if left.is_ascii() && right.is_ascii() {
             left.eq_ignore_ascii_case(right)
         } else {
@@ -2477,6 +2509,7 @@ fn empty_binding() -> ffi::StatementBinding {
         relations: Vec::new(),
         generators: Vec::new(),
         unnest_sources: Vec::new(),
+        json_tables: Vec::new(),
         projection: Vec::new(),
         projection_templates: Vec::new(),
         write_columns: Vec::new(),
@@ -2821,6 +2854,18 @@ fn encode_with_insert_update(
                     cells: cells.into_iter().map(|cell| expressions.expression(cell)).collect(),
                 });
                 ffi::TableBinding { values_table_index: result.value_tables.len(), ..Default::default() }
+            }
+            BoundRelation::JsonTable(source) => {
+                result.json_tables.push(ffi::JsonTableSourceBinding {
+                    document: expressions.expression(source.document),
+                    definition: Box::new(JsonTableDefinition {
+                        path: source.path.copy_subtree(),
+                        columns: source.columns.into_iter().map(JsonTableColumn::into_owned).collect(),
+                    }),
+                });
+                ffi::TableBinding {
+                    json_table_index: result.json_tables.len(), alias: source.name.to_vec(), ..Default::default()
+                }
             }
             BoundRelation::Unnest { name, columns } => {
                 let columns = columns.into_iter().map(|(name, argument)| ffi::BoundUnnestColumn {

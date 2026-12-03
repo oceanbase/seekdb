@@ -19,7 +19,7 @@ use std::{
 };
 
 use sql_parser::{
-    query::{DerivedTable, GeneratorTable, JoinConstraint, NamedTable, UnnestTable},
+    query::{DerivedTable, GeneratorTable, JoinConstraint, JsonTable, NamedTable, UnnestTable},
     JoinKind, Node,
 };
 
@@ -78,23 +78,51 @@ pub(crate) enum JsonTableName {
     Duplicate,
 }
 
-pub(crate) struct JsonTableColumn<'sql> {
-    pub syntax: &'sql Node,
+pub(crate) struct JsonTableColumn<S, N> {
+    pub syntax: S,
     pub id: i32,
     pub parent: i32,
     pub output: usize,
     pub end: usize,
     pub kind: sql_parser::JsonColumnKind,
-    pub name: &'sql [u8],
+    pub name: N,
     pub name_quoted: bool,
     pub name_status: JsonTableName,
+}
+
+pub struct BoundJsonTable<'sql> {
+    pub(crate) name: &'sql [u8],
+    pub(crate) document: Expression,
+    pub(crate) path: &'sql Node,
+    pub(crate) columns: Vec<JsonTableColumn<&'sql Node, &'sql [u8]>>,
+}
+
+pub struct JsonTableDefinition {
+    pub(crate) path: Node,
+    pub(crate) columns: Vec<JsonTableColumn<Node, Vec<u8>>>,
+}
+
+impl JsonTableColumn<&Node, &[u8]> {
+    pub(crate) fn into_owned(self) -> JsonTableColumn<Node, Vec<u8>> {
+        JsonTableColumn {
+            syntax: self.syntax.copy_subtree(),
+            id: self.id,
+            parent: self.parent,
+            output: self.output,
+            end: self.end,
+            kind: self.kind,
+            name: self.name.to_vec(),
+            name_quoted: self.name_quoted,
+            name_status: self.name_status,
+        }
+    }
 }
 
 pub(crate) fn bind_json_table_columns(
     table: &Node,
     names_equal: impl Fn(&[u8], &[u8]) -> bool,
-) -> Vec<JsonTableColumn<'_>> {
-    use sql_parser::expression::{json_column_kind, json_column_name, json_nested_columns, json_table_columns};
+) -> Vec<JsonTableColumn<&Node, &[u8]>> {
+    use sql_parser::expression::{json_column_kind, json_column_name, json_nested_columns, json_path, json_table_columns};
     use sql_parser::query::identifier_is_quoted;
     use sql_parser::JsonColumnKind;
 
@@ -102,7 +130,7 @@ pub(crate) fn bind_json_table_columns(
         nodes: &'sql [Node],
         parent: i32,
         output: &mut usize,
-        layout: &mut Vec<JsonTableColumn<'sql>>,
+        layout: &mut Vec<JsonTableColumn<&'sql Node, &'sql [u8]>>,
         names_equal: &impl Fn(&[u8], &[u8]) -> bool,
     ) {
         for syntax in nodes {
@@ -126,7 +154,8 @@ pub(crate) fn bind_json_table_columns(
                 (name, identifier_is_quoted(identifier), status)
             };
             layout.push(JsonTableColumn {
-                syntax, id, parent, output: *output, end: index + 1, kind, name, name_quoted, name_status,
+                syntax: if kind == JsonColumnKind::Nested { json_path(syntax) } else { syntax },
+                id, parent, output: *output, end: index + 1, kind, name, name_quoted, name_status,
             });
             if kind == JsonColumnKind::Nested {
                 append(json_nested_columns(syntax), id, output, layout, names_equal);
@@ -221,6 +250,7 @@ enum SourceInputNode<'sql> {
     Values(&'sql [Node]),
     Generator(GeneratorTable<'sql>),
     Unnest(UnnestTable<'sql>),
+    JsonTable(JsonTable<'sql>),
     Join(JoinInput<'sql>),
 }
 
@@ -372,6 +402,10 @@ impl<'sql> SourceInput<'sql> {
                             completed.push(Subtree { id, first_table: input.leaves });
                             input.leaves += 1;
                             input.nodes.push((id, SourceInputNode::Generator(table)));
+                        } else if let Some(table) = node.as_json_table() {
+                            completed.push(Subtree { id, first_table: input.leaves });
+                            input.leaves += 1;
+                            input.nodes.push((id, SourceInputNode::JsonTable(table)));
                         } else if let Some(table) = node.as_unnest_table() {
                             completed.push(Subtree { id, first_table: input.leaves });
                             input.leaves += 1;
@@ -590,6 +624,17 @@ impl<'sql> SourceInput<'sql> {
                     });
                     Source::Table(relation)
                 }
+                SourceInputNode::JsonTable(table) => {
+                    let Some(relation) = bind_json_table_source(table, &scope, frame, context, catalog)? else {
+                        return Ok(None);
+                    };
+                    let relation_id = relation.id;
+                    if let Some(rows) = &mut rows {
+                        rows.rows[id.0] = Some(JoinRow::from_table(&relation));
+                    }
+                    scope.push(relation);
+                    Source::Table(relation_id)
+                }
                 SourceInputNode::Unnest(table) => {
                     let Some(relation) = bind_unnest_source(table, &scope, frame, context, catalog)? else {
                         return Ok(None);
@@ -752,6 +797,89 @@ pub(crate) fn check_table_alias<E>(
         return Err(BindError::DuplicateTable(name.to_vec()));
     }
     Ok(())
+}
+
+fn bind_json_table_source<'sql, C: CatalogSnapshot + ParameterFacts>(
+    table: JsonTable<'sql>,
+    scope: &Scope<'sql>,
+    frame: QueryScope<'_, 'sql>,
+    context: QueryContext<'_>,
+    catalog: &C,
+) -> Result<Option<ScopedTable<'sql>>, BindError<C::Error>> {
+    let Some(alias) = table.alias else { return Ok(None) };
+    let name = alias.as_text();
+    let namespace = Namespace { query: Some(frame), ..Namespace::from_tables(scope) };
+    let Some(input) = crate::OperandInput::read(table.document, context) else { return Ok(None) };
+    let document = match input.bind(&namespace, context, ColumnScope::From, catalog) {
+        Ok(Some(document)) if document.value_width() == 1 => document,
+        Ok(_) | Err(BindError::UnknownColumn(..)) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    check_table_alias(scope, &[], name, context)?;
+    let layout = bind_json_table_columns(table.syntax, |left, right| catalog.identifier_names_equal(left, right));
+    let columns = layout.iter()
+        .filter(|column| column.kind != sql_parser::JsonColumnKind::Nested)
+        .map(|column| Column {
+            id: column.output as u64,
+            name: column.name.to_vec(),
+            visibility: ColumnVisibility::Visible,
+            not_null_for_read: false,
+            generated: false,
+            ty: json_table_column_type(column),
+        })
+        .collect();
+    // SQL type construction and path validation can fail before a projection diagnostic.
+    frame.deferred_child_checks.set(true);
+    Ok(Some(ScopedTable {
+        id: RelationId(scope.len()),
+        relation: BoundRelation::JsonTable(BoundJsonTable { name, document, path: table.path, columns: layout }),
+        columns,
+        has_triggers: false,
+        null_extended: false,
+    }))
+}
+
+fn json_table_column_type(column: &JsonTableColumn<&Node, &[u8]>) -> ColumnType {
+    use sql_parser::{JsonColumnKind, TypeName};
+    use sql_types::{IntegerType::{Signed, Unsigned}, IntegerWidth::*};
+
+    let mut ty = ColumnType {
+        scalar: ScalarType::Untyped,
+        nullable: true,
+        precision: -1,
+        scale: -1,
+        length: -1,
+        collation: crate::types::BINARY_COLLATION,
+        length_in_characters: false,
+    };
+    if column.kind == JsonColumnKind::Ordinality {
+        ty.scalar = ScalarType::Integer(Signed(Bits64));
+        ty.precision = crate::types::integer_display_precision(Signed(Bits32));
+        ty.scale = 0;
+        ty.length = i32::from(ty.precision);
+        return ty;
+    }
+    let syntax = sql_parser::expression::type_syntax(sql_parser::expression::json_column_type(column.syntax));
+    let width = match syntax.name {
+        TypeName::TinyInteger | TypeName::Boolean => Bits8,
+        TypeName::SmallInteger => Bits16,
+        TypeName::MediumInteger => Bits24,
+        TypeName::Integer => Bits32,
+        TypeName::BigInteger => Bits64,
+        _ => return ty,
+    };
+    let integer = if syntax.is_unsigned || syntax.zerofill { Unsigned(width) } else { Signed(width) };
+    ty.scalar = ScalarType::Integer(integer);
+    ty.precision = if syntax.name == TypeName::Boolean {
+        1
+    } else if syntax.has_length && (1..=255).contains(&syntax.length) {
+        syntax.length as i16
+    } else {
+        crate::types::integer_display_precision(integer)
+    };
+    ty.scale = 0;
+    ty.length = i32::from(ty.precision);
+    ty
 }
 
 fn bind_unnest_source<'sql, C: CatalogSnapshot + ParameterFacts>(

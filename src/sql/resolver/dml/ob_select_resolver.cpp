@@ -1735,9 +1735,14 @@ int BoundExpressions::lower(const binding::ExpressionBinding &value, ObRawExpr *
         CK(OB_NOT_NULL(column), OB_NOT_NULL(column->expr_));
         OX(expr = column->expr_);
       } else if (OB_SUCC(ret) && table->is_json_table()) {
-        const auto *column = stmt.get_column_item_by_id(table->table_id_, value.integer);
-        CK(OB_NOT_NULL(column), OB_NOT_NULL(column->expr_));
-        OX(expr = column->expr_);
+        CK(OB_NOT_NULL(table->json_table_def_));
+        if (OB_SUCC(ret)) {
+          const uint64_t column_id = table->json_table_def_->table_type_ == MulModeTableType::OB_UNNEST_TABLE_TYPE
+              ? value.integer : OB_APP_MIN_COLUMN_ID + value.integer;
+          const auto *column = stmt.get_column_item_by_id(table->table_id_, column_id);
+          CK(OB_NOT_NULL(column), OB_NOT_NULL(column->expr_));
+          OX(expr = column->expr_);
+        }
       } else if (OB_SUCC(ret) && table->is_fake_cte_table()) {
         const ObTableSchema *schema = ctes == nullptr ? nullptr : ctes->working_schema();
         CK(OB_NOT_NULL(schema));
@@ -3450,6 +3455,23 @@ int ObDMLResolver::lower_bound_unnest(const binding::UnnestSourceBinding &source
   return ret;
 }
 
+int ObDMLResolver::lower_bound_json_table(const binding::JsonTableSourceBinding &source,
+                                         const ObString &alias, uint64_t table_id,
+                                         binding::BoundExpressions &expressions, TableItem *&item)
+{
+  int ret = OB_SUCCESS;
+  ObRawExpr *document = nullptr;
+  OZ(expressions.lower(source.document, document));
+  CK(OB_NOT_NULL(document));
+  OZ(document->deduce_type(session_info_));
+  if (OB_SUCC(ret)) {
+    const auto layout = binding::bound_json_table_columns(*source.definition);
+    OZ(materialize_json_table(*document, alias, table_id, binding::bound_json_table_path(*source.definition),
+                               {layout.data(), layout.size()}, item));
+  }
+  return ret;
+}
+
 int ObDMLResolver::lower_bound_sources(binding::BoundExpressions &expressions, bool register_namespace)
 {
   int ret = OB_SUCCESS;
@@ -3475,6 +3497,12 @@ int ObDMLResolver::lower_bound_sources(binding::BoundExpressions &expressions, b
         if (relation.values_table_index != 0) {
           CK(relation.values_table_index <= result.value_tables.size());
           OZ(lower_bound_values_table(result.value_tables[relation.values_table_index - 1], expressions, table_id, item));
+        } else if (relation.json_table_index != 0) {
+          CK(relation.json_table_index <= result.json_tables.size());
+          ObString alias;
+          OZ(ob_write_string(*allocator_, syntax_text(relation.alias), alias));
+          OZ(lower_bound_json_table(result.json_tables[relation.json_table_index - 1],
+                                    alias, table_id, expressions, item));
         } else if (relation.unnest_index != 0) {
           CK(relation.unnest_index <= result.unnest_sources.size());
           ObString alias;
