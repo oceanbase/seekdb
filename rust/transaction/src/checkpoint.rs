@@ -172,14 +172,18 @@ impl FrozenCheckpoint {
             reserved_until: state.reserved_until,
             transactions: state
                 .transactions
-                .iter()
+                .checkpoint_entries()
+                // A purely local read can finish after this cutoff without a WAL decision.
+                // Buffered writers still need an active outcome if recovery aborts their work.
+                .filter(|(_, entry)| entry.part != 0 || entry.current_sequence() != 0)
                 .map(|(&id, entry)| FrozenTransaction {
                     id,
                     part: entry.part,
                     sequence: entry.checkpoint_sequence(),
-                    outcome: entry.outcome,
+                    outcome: entry.outcome(),
                     undo: entry
-                        .undo
+                        .visibility
+                        .undo_ranges()
                         .iter()
                         .map(|(&after, &through)| (after, through))
                         .collect(),
@@ -187,8 +191,7 @@ impl FrozenCheckpoint {
                 .collect(),
             rows: state
                 .rows
-                .checkpoint_rows(&state.transactions, &state.retired_tablets, held_floor)
-                .collect(),
+                .checkpoint_rows(&state.transactions, &state.retired_tablets, held_floor),
             discarded_versions: state
                 .discarded_versions
                 .iter()
@@ -431,7 +434,7 @@ impl Checkpoint {
             entry.sequence = reader.u64()?;
             let tag = reader.take(1)?[0];
             let version = reader.u64()?;
-            entry.outcome = match (tag, version) {
+            let outcome = match (tag, version) {
                 (0, 0) => Outcome::Active,
                 (2, version)
                     if entry.part > 0 && version > 0 && version <= state.latest_version =>
@@ -441,6 +444,9 @@ impl Checkpoint {
                 (3, 0) if entry.part > 0 => Outcome::Aborted,
                 _ => return Err(Error::InvalidCheckpoint),
             };
+            if outcome != Outcome::Active {
+                entry.visibility.publish(outcome);
+            }
             if entry.part == 0 && entry.sequence != 0 {
                 return Err(Error::InvalidCheckpoint);
             }
@@ -450,15 +456,16 @@ impl Checkpoint {
                 if after >= through
                     || through > entry.sequence
                     || entry
-                        .undo
+                        .visibility
+                        .undo_ranges()
                         .last_key_value()
                         .is_some_and(|(_, &end)| end >= after)
                 {
                     return Err(Error::InvalidCheckpoint);
                 }
-                entry.undo.insert(after, through);
+                entry.visibility.undo(after, through);
             }
-            state.transactions.insert(TxId(id), entry);
+            state.transactions.restore(TxId(id), entry);
         }
 
         let min_row_len = if format >= 11 { 42 } else { 41 };
@@ -489,8 +496,8 @@ impl Checkpoint {
             };
             let key = reader.take(key_len as usize)?;
             let data = reader.row_data(value_len, CHECKPOINT_DELETE_FLAG)?;
-            state.transactions.get_mut(&tx).unwrap().row_count += 1;
-            state.rows.install_version(tablet, tx, sequence, key, data, was_present);
+            state.transactions[&tx].visibility.resident_rows.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            state.rows.install_version(tablet, tx, sequence, key, data, was_present, &state.transactions[&tx].visibility);
         }
         if format >= 2 {
             let entries = count(&mut reader, 16)?;

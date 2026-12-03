@@ -246,8 +246,8 @@ impl Recovery {
             if id.0 > state.reserved_until {
                 return Err(Error::InvalidLog);
             }
-            let entry = state.transactions.entry(id).or_default();
-            if entry.outcome != Outcome::Active || entry.part.checked_add(1) != Some(part)
+            let entry = state.transactions.replay_entry(id);
+            if entry.outcome() != Outcome::Active || entry.part.checked_add(1) != Some(part)
                 || entry.sequence.checked_add(1) != Some(chunk.first)
             {
                 return Err(Error::InvalidLog);
@@ -278,7 +278,7 @@ impl Recovery {
             let (last_part, outcome) = state
                 .transactions
                 .get(&id)
-                .map_or((0, Outcome::Active), |entry| (entry.part, entry.outcome));
+                .map_or((0, Outcome::Active), |entry| (entry.part, entry.outcome()));
             if id.0 > state.reserved_until
                 || last_part.checked_add(1) != Some(part)
                 || outcome != Outcome::Active
@@ -422,7 +422,7 @@ impl Recovery {
             .unwrap()
             .transactions
             .get(&id)
-            .map(|entry| entry.outcome))
+            .map(|entry| entry.outcome()))
     }
 
     /// Record the drained LS replay frontier before opening local append.
@@ -508,7 +508,7 @@ fn apply(state: &mut State, scn: u64, id: TxId, part: u64, event: Decoded<'_>) -
     if id.0 > state.reserved_until {
         return Err(Error::InvalidLog);
     }
-    let entry = state.transactions.entry(id).or_default();
+    let entry = state.transactions.replay_entry(id);
     if entry.part.checked_add(1) != Some(part) {
         return Err(Error::InvalidLog);
     }
@@ -517,28 +517,28 @@ fn apply(state: &mut State, scn: u64, id: TxId, part: u64, event: Decoded<'_>) -
             tablet,
             first,
             rows,
-        } if entry.outcome == Outcome::Active && entry.sequence.checked_add(1) == Some(first) => {
+        } if entry.outcome() == Outcome::Active && entry.sequence.checked_add(1) == Some(first) => {
             entry.sequence = entry
                 .sequence
                 .checked_add(rows.len() as u64)
                 .ok_or(Error::InvalidLog)?;
-            state.rows.install(tablet, id, first, &rows);
-            entry.row_count += rows.len();
+            state.rows.install(tablet, id, first, &rows, &entry.visibility);
+            entry.visibility.resident_rows.fetch_add(rows.len(), std::sync::atomic::Ordering::Relaxed);
         }
         Decoded::Undo { after, through }
-            if entry.outcome == Outcome::Active && after < through && through == entry.sequence =>
+            if entry.outcome() == Outcome::Active && after < through && through == entry.sequence =>
         {
             entry.undo(after, through);
         }
         Decoded::BranchUndo(ranges)
-            if entry.outcome == Outcome::Active
+            if entry.outcome() == Outcome::Active
                 && ranges.last().is_some_and(|range| range.through <= entry.sequence) =>
         {
             for range in ranges {
                 entry.undo(range.after, range.through);
             }
         }
-        Decoded::Decision(decision) if entry.outcome == Outcome::Active
+        Decoded::Decision(decision) if entry.outcome() == Outcome::Active
             && (decision != Decision::Commit || scn > state.latest_version) =>
         {
             state.apply_decision::<&[u8]>(id, part, decision, scn, &[]);

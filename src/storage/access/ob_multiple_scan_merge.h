@@ -90,7 +90,8 @@ private:
   const data_plane::ILocalReadView *local_view_ = nullptr;
   const common::ObIArray<blocksstable::ObDatumRange> *local_ranges_ = nullptr;
   int64_t local_range_index_ = 0;
-  std::vector<data_plane::LocalScanChange> local_page_;
+  std::unique_ptr<data_plane::ILocalScanPage> local_page_;
+  std::vector<std::unique_ptr<data_plane::ILocalScanPage>> retired_local_pages_;
   size_t local_index_ = 0;
   bool local_end_ = false;
   bool physical_end_ = false;

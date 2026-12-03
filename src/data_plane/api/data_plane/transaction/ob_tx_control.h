@@ -17,6 +17,7 @@
 #ifndef OCEANBASE_DATA_PLANE_API_TRANSACTION_OB_TX_CONTROL_H_
 #define OCEANBASE_DATA_PLANE_API_TRANSACTION_OB_TX_CONTROL_H_
 
+#include <functional>
 #include <memory>
 #include <optional>
 #include <stdint.h>
@@ -85,8 +86,19 @@ struct LocalPointChange
 
 struct LocalScanChange
 {
-  std::string key;
-  LocalPointChange change;
+  std::string_view key;
+  std::string_view value;
+  bool deleted = false;
+  bool own_write = false;
+  uint64_t version = 0;
+};
+
+class ILocalScanPage
+{
+public:
+  virtual ~ILocalScanPage() = default;
+  virtual size_t size() const = 0;
+  virtual LocalScanChange get(size_t index) const = 0;
 };
 
 struct LocalPointKey
@@ -120,7 +132,7 @@ public:
   virtual int read_point_changes(std::string_view bytes, const std::vector<LocalPointKey> &keys,
                                  std::vector<LocalPointChange> &changes) const = 0;
   virtual int scan_changes(LocalScanBound lower, LocalScanBound upper, bool reverse, size_t limit,
-                           std::vector<LocalScanChange> &changes) const = 0;
+                           std::unique_ptr<ILocalScanPage> &page) const = 0;
 };
 
 class ILocalReadView
@@ -227,11 +239,18 @@ public:
   virtual int release_savepoint(const common::ObString &name) = 0;
 };
 
+struct LocalCommitResult
+{
+  int status;
+  bool accepted;
+};
+
 class ILocalWritableTransaction : public ILocalTransaction
 {
 public:
   ILocalWritableTransaction *writable() final { return this; }
   bool is_read_only() const final { return false; }
+  virtual LocalCommitResult submit_row_commit(std::function<void(int)> completed) = 0;
 
   virtual int enable_parallel() = 0;
   virtual bool has_parallel_statement() const = 0;

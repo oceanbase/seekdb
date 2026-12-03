@@ -183,7 +183,7 @@ int ObLSService::start()
     ret = OB_ERR_UNEXPECTED;
   } else {
     auto pool = std::make_unique<common::occam::ObOccamThreadPool>();
-    if (OB_FAIL(pool->init(2, 10, "TxnRollback", share::server_run_wrapper()))) {
+    if (OB_FAIL(pool->init(16, 10, "TxnCompletion", share::server_run_wrapper()))) {
       return ret;
     }
     {
@@ -243,6 +243,59 @@ data_plane::LocalRollbackResult ObLSService::rollback_transaction(
   }
   int *status = nullptr;
   return {OB_FAIL(result.get(status)) ? ret : *status, true};
+}
+
+int ObLSService::dispatch_commit_response(const std::function<void()> &complete)
+{
+  constexpr size_t batch_size = 8;
+  constexpr size_t queue_capacity = 1024;
+  std::lock_guard guard(rollback_pool_lock_);
+  if (rollback_pool_ == nullptr) {
+    return OB_NOT_RUNNING;
+  } else if (responses_.size() >= queue_capacity) {
+    return OB_EAGAIN;
+  }
+  responses_.push_back(complete);
+  if (response_workers_ > 0 &&
+      (response_workers_ >= 16 || responses_.size() <= response_workers_ * batch_size)) {
+    return OB_SUCCESS;
+  }
+
+  ObFuture<int> result;
+  const int ret = rollback_pool_->commit_task(result, [this]() {
+    std::function<void()> batch[batch_size];
+    for (;;) {
+      size_t count = 0;
+      {
+        std::lock_guard guard(rollback_pool_lock_);
+        if (responses_.empty()) {
+          --response_workers_;
+          if (--pending_rollbacks_ == 0) {
+            rollback_drained_.notify_all();
+          }
+          return OB_SUCCESS;
+        }
+        while (count < batch_size && !responses_.empty()) {
+          batch[count++] = std::move(responses_.front());
+          responses_.pop_front();
+        }
+      }
+      for (size_t i = 0; i < count; ++i) {
+        batch[i]();
+        batch[i] = nullptr;
+      }
+    }
+  });
+  if (!result.is_valid()) {
+    if (response_workers_ == 0) {
+      responses_.pop_back();
+      return ret;
+    }
+  } else {
+    ++response_workers_;
+    ++pending_rollbacks_;
+  }
+  return OB_SUCCESS;
 }
 
 int ObLSService::inner_create_ls_(const ObRestoreStatus &restore_status,

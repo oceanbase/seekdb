@@ -100,8 +100,17 @@ public:
                         const common::ObIArray<share::schema::ObColDesc> &projection,
                         common::ObIAllocator &allocator,
                         blocksstable::ObDatumRow &row, bool require_full_projection = false);
+  static int decode_row_borrowed(::rust::Slice<const uint8_t> bytes,
+                                 const common::ObIArray<share::schema::ObColDesc> &projection,
+                                 common::ObIAllocator &allocator,
+                                 blocksstable::ObDatumRow &row);
 
 private:
+  static int decode_row_impl(::rust::Slice<const uint8_t> bytes,
+                             const common::ObIArray<share::schema::ObColDesc> &projection,
+                             common::ObIAllocator &allocator,
+                             blocksstable::ObDatumRow &row, bool require_full_projection, bool borrow);
+
   int prepare_value_columns();
 
   const common::ObIArray<share::schema::ObColDesc> &columns_;

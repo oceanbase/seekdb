@@ -325,13 +325,22 @@ mod ffi {
     }
 
     struct ScanChange {
-        key: Vec<u8>,
-        change: PointChange,
+        key: ScanSlice,
+        value: ScanSlice,
+        deleted: bool,
+        own_write: bool,
+        version: u64,
+    }
+
+    struct ScanSlice {
+        address: usize,
+        len: usize,
     }
 
     struct ScanChanges {
         code: Code,
         rows: Vec<ScanChange>,
+        owner: Box<ScanPageOwner>,
     }
 
     struct TabletDmlCounts {
@@ -386,8 +395,16 @@ mod ffi {
         replay_scn: u64,
     }
 
+    struct SubmitCommitResult {
+        code: Code,
+        accepted: bool,
+    }
+
     unsafe extern "C++" {
         include!("rust/wal.h");
+        include!("rust/transaction/include/commit_notification.h");
+        type CommitNotification;
+        fn complete(self: Pin<&mut CommitNotification>, code: Code);
 
         #[namespace = "oceanbase::wal::wal_rs"]
         #[cxx_name = "Stream"]
@@ -395,6 +412,7 @@ mod ffi {
     }
 
     extern "Rust" {
+        type ScanPageOwner;
         type RecoveryHandle;
         fn open_transaction_recovery(stream: &WalStream, image: &[u8]) -> Box<RecoveryHandle>;
         fn open_imported_transaction_recovery(
@@ -697,6 +715,9 @@ mod ffi {
         fn open_held_snapshot(self: &EngineHandle, id: u64) -> Box<SnapshotHandle>;
         fn stage_tablet_removal(self: &EngineHandle, tx: &TransactionHandle, tablets: &[u64]) -> Code;
         fn commit_with_storage(self: &EngineHandle, tx: &TransactionHandle) -> Box<StorageCommitHandle>;
+        fn submit_row_commit(
+            self: &EngineHandle, tx: &TransactionHandle, completion: UniquePtr<CommitNotification>,
+        ) -> SubmitCommitResult;
         fn status(self: &StorageCommitHandle) -> Code;
         fn version(self: &StorageCommitHandle) -> u64;
         fn effect_count(self: &StorageCommitHandle) -> usize;
@@ -812,6 +833,10 @@ fn select_row_source(
         Err(_) => ffi::RowSource::Undetermined,
     }
 }
+
+// The callback is transferred as an exclusive owner and only invoked by
+// the transaction publisher after it releases all engine locks.
+unsafe impl Send for ffi::CommitNotification {}
 
 impl From<&Error> for Code {
     fn from(value: &Error) -> Self {
@@ -1253,6 +1278,11 @@ impl LockReleaseHandle {
 
 struct SnapshotHandle(Result<Snapshot>);
 struct PhysicalReadHandle(Result<crate::PhysicalReadLease>);
+#[allow(dead_code)]
+enum ScanPageOwner {
+    Borrowed(crate::txn::ScanPageBorrow),
+    Empty,
+}
 struct StatementHandle(Result<Statement>);
 struct ParallelStatementHandle(Result<crate::ParallelStatement>);
 struct ParallelLaunchHandle(Result<crate::ParallelLaunch>);
@@ -2172,6 +2202,23 @@ impl EngineHandle {
         status(&self.with_engine(|engine| engine.stage_tablet_removal(tx.0.as_ref()?, &ids)))
     }
 
+    fn submit_row_commit(
+        &self, tx: &TransactionHandle, mut completion: cxx::UniquePtr<ffi::CommitNotification>,
+    ) -> ffi::SubmitCommitResult {
+        if completion.is_null() {
+            return ffi::SubmitCommitResult { code: Code::InvalidHandle, accepted: false };
+        }
+        let submitted = self.with_engine(|engine| {
+            engine.submit_row_commit(tx.0.as_ref()?, move |result| {
+                completion.pin_mut().complete(status(&result));
+            })
+        });
+        ffi::SubmitCommitResult {
+            code: status(&submitted),
+            accepted: submitted.unwrap_or(false),
+        }
+    }
+
     fn commit_with_storage(&self, tx: &TransactionHandle) -> Box<StorageCommitHandle> {
         Box::new(StorageCommitHandle((|| {
             self.0.as_ref()?.commit_with_storage(tx.0.as_ref()?)
@@ -2731,6 +2778,12 @@ impl PhysicalReadHandle {
         request: &ScanRequest,
         bytes: &[u8],
     ) -> ffi::ScanChanges {
+        self.scan_borrowed_changes(request, bytes)
+    }
+}
+
+impl PhysicalReadHandle {
+    fn scan_borrowed_changes(&self, request: &ScanRequest, bytes: &[u8]) -> ffi::ScanChanges {
         match self.0.as_ref().map_err(|err| *err).and_then(|lease| {
             let range = ScanRange {
                 lower: scan_bound(bytes, &request.lower)?,
@@ -2738,21 +2791,37 @@ impl PhysicalReadHandle {
                 reverse: request.reverse,
                 limit: request.limit,
             };
-            lease.scan_changes(range)
+            lease.scan_borrowed_page(range)
         }) {
-            Ok(rows) => ffi::ScanChanges {
-                code: Code::Ok,
-                rows: rows
-                    .into_iter()
-                    .map(|row| ffi::ScanChange {
-                        key: row.key,
-                        change: bridge_change(row.value, row.version),
-                    })
-                    .collect(),
-            },
+            Ok(page) => {
+                let crate::mvcc::BorrowedScanPage { rows: borrowed, borrow } = page;
+                let rows = borrowed.iter().map(|row| {
+                    let (own_write, version) = match row.version {
+                        VisibleVersion::OwnWrite => (true, 0),
+                        VisibleVersion::Committed { version } => (false, version),
+                    };
+                    let key = row.key();
+                    let value = row.value();
+                    ffi::ScanChange {
+                        key: ffi::ScanSlice { address: key.as_ptr() as usize, len: key.len() },
+                        value: value.map_or(ffi::ScanSlice { address: 0, len: 0 }, |value| {
+                            ffi::ScanSlice { address: value.as_ptr() as usize, len: value.len() }
+                        }),
+                        deleted: value.is_none(),
+                        own_write,
+                        version,
+                    }
+                }).collect();
+                ffi::ScanChanges {
+                    code: Code::Ok,
+                    rows,
+                    owner: Box::new(ScanPageOwner::Borrowed(borrow)),
+                }
+            }
             Err(error) => ffi::ScanChanges {
                 code: Code::from(&error),
                 rows: Vec::new(),
+                owner: Box::new(ScanPageOwner::Empty),
             },
         }
     }

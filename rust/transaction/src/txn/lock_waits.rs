@@ -169,7 +169,7 @@ impl State {
 
     fn suspended_child(&self, parent: TxId) -> Option<TxId> {
         let child = self.transactions.get(&parent)?.live.suspended_on?;
-        (self.transactions.get(&child)?.outcome == Outcome::Active).then_some(child)
+        (self.transactions.get(&child)?.outcome() == Outcome::Active).then_some(child)
     }
 }
 
@@ -183,8 +183,8 @@ impl Engine {
         let mut state = self.state.write().unwrap();
         state.running()?;
         if parent >= child.id
-            || state.transactions.get(&parent).is_none_or(|entry| entry.outcome != Outcome::Active)
-            || state.transactions[&child.id].outcome != Outcome::Active
+            || state.transactions.get(&parent).is_none_or(|entry| entry.outcome() != Outcome::Active)
+            || state.transactions[&child.id].outcome() != Outcome::Active
             || state.live.lock_waits.waiting_edge(parent).is_some()
             || state.live.lock_waits.waiting_edge(child.id).is_some()
             || state.suspended_child(child.id).is_some()

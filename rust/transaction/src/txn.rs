@@ -13,6 +13,8 @@
 // limitations under the License.
 
 mod parallel;
+mod directory;
+pub(crate) use directory::TransactionDirectory;
 mod lock_waits;
 
 use lock_waits::{LockWaits, WaitEnd};
@@ -28,26 +30,28 @@ pub use parallel::{ParallelLaunch, ParallelLockWait, ParallelStatement, Partitio
 use parallel::{BranchRead, ParallelScope};
 
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque, btree_map::Entry},
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
     num::{NonZeroU64, NonZeroUsize},
-    ops::Deref,
+    ops::{Bound, Bound::{Excluded, Included, Unbounded}, Deref},
     sync::{
         Arc, Condvar, Mutex, MutexGuard, RwLock, RwLockWriteGuard, Weak,
-        atomic::{AtomicU64, AtomicUsize, Ordering},
+        mpsc::{self, Receiver, SyncSender, TrySendError},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     thread,
     time::Instant,
 };
 
-use wal::{DurableApply, Stream, TrackedAppend};
+use wal::{DurableApply, Stream, TrackedAppend, TrackedAppendBatch};
 
 use crate::{
     change_stream::{ChangeCheckpoint, ChangeCheckpointKey, ChangeStream},
     checkpoint::{Checkpoint, FrozenCheckpoint, FrozenTablet},
     log::{self, Event},
     mvcc::{
-        Dml, FrozenTabletRow, Mutation, PointChange, Rows, ScanChange, ScanRange, TabletId, TabletRowsExport,
-        VisibleVersion,
+        BorrowedScanPage, BorrowedScanRow, Dml, FrozenTabletRow, Mutation, OwnedScanRow, PointChange,
+        Rows, ScanBorrowTracker, ScanChange, ScanPage, ScanPageRow, ScanRange, TabletId,
+        TabletRowsExport, VisibleVersion,
     },
     StorageEffect,
 };
@@ -187,6 +191,7 @@ enum WriteMode<'a> {
 enum TransactionOperation {
     Idle,
     InstallingEffects,
+    Committing,
     RollbackRequired,
     DeadlockVictim,
     Parallel(Arc<ParallelScope>),
@@ -224,10 +229,10 @@ impl Transaction {
 
     fn lock_for_rollback(&self) -> Result<MutexGuard<'_, TransactionOperation>> {
         let operation = self.operation.lock().unwrap();
-        if matches!(*operation, TransactionOperation::InstallingEffects) {
-            Err(Error::EffectsPending)
-        } else {
-            Ok(operation)
+        match *operation {
+            TransactionOperation::InstallingEffects => Err(Error::EffectsPending),
+            TransactionOperation::Committing => Err(Error::Finished),
+            _ => Ok(operation),
         }
     }
 
@@ -236,8 +241,28 @@ impl Transaction {
     }
 }
 
+const SNAPSHOT_SHARDS: usize = 16;
+static NEXT_SNAPSHOT_SHARD: AtomicUsize = AtomicUsize::new(0);
+
+thread_local! {
+    static SNAPSHOT_SHARD: usize = NEXT_SNAPSHOT_SHARD.fetch_add(1, Ordering::Relaxed) % SNAPSHOT_SHARDS;
+}
+
 #[derive(Default)]
-struct SnapshotReservations(Mutex<SnapshotPins>);
+struct SnapshotReservations([SnapshotShard; SNAPSHOT_SHARDS]);
+
+#[derive(Default)]
+#[repr(align(64))]
+struct SnapshotShard(Mutex<SnapshotPins>);
+
+#[derive(Default)]
+struct PhysicalReadPins(Mutex<PhysicalReadPinState>);
+
+#[derive(Default)]
+struct PhysicalReadPinState {
+    leases: BTreeMap<TabletId, BTreeMap<Option<crate::TabletPublication>, usize>>,
+    dependencies: BTreeMap<TabletId, crate::TabletPublication>,
+}
 
 #[derive(Default)]
 struct SnapshotPins {
@@ -255,45 +280,50 @@ impl SnapshotReservations {
         version: u64,
         deadline: Option<Instant>,
     ) -> Result<SnapshotReservation> {
-        let mut pins = self.0.lock().unwrap();
+        let shard = SNAPSHOT_SHARD.with(|shard| *shard);
+        let mut pins = self.0[shard].0.lock().unwrap();
         if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
             return Err(Error::TimedOut);
         }
         *pins.live.entry(version).or_default() += 1;
-        Ok(self.reservation(version, None))
+        Ok(self.reservation(shard, version, None))
     }
 
     fn reserve_timed(self: &Arc<Self>, version: u64, deadline: Instant) -> SnapshotReservation {
-        *self.0.lock().unwrap().timed.entry((version, deadline)).or_default() += 1;
-        self.reservation(version, Some(deadline))
+        let shard = SNAPSHOT_SHARD.with(|shard| *shard);
+        *self.0[shard].0.lock().unwrap().timed.entry((version, deadline)).or_default() += 1;
+        self.reservation(shard, version, Some(deadline))
     }
 
-    fn reservation(self: &Arc<Self>, version: u64, deadline: Option<Instant>) -> SnapshotReservation {
+    fn reservation(self: &Arc<Self>, shard: usize, version: u64, deadline: Option<Instant>) -> SnapshotReservation {
         SnapshotReservation {
             reservations: Arc::clone(self),
+            shard,
             version,
             deadline,
         }
     }
 
     fn oldest(&self) -> Option<u64> {
-        let mut pins = self.0.lock().unwrap();
-        let live = pins.live.first_key_value().map(|(&version, _)| version);
-        if !pins.timed.is_empty() {
-            let now = Instant::now();
-            while let Some((&(version, deadline), _)) = pins.timed.first_key_value() {
-                if deadline > now {
-                    return Some(live.map_or(version, |live| live.min(version)));
-                }
+        // Reclamation must see one retention boundary across all shards.
+        // Pin and release touch only one shard. This is the only multi-shard
+        // operation, and it always takes the locks in array order.
+        let mut shards = self.0.each_ref().map(|shard| shard.0.lock().unwrap());
+        let now = Instant::now();
+        shards.iter_mut().filter_map(|pins| {
+            while pins.timed.first_key_value().is_some_and(|(&(_, deadline), _)| deadline <= now) {
                 pins.timed.pop_first();
             }
-        }
-        live
+            pins.live.first_key_value().map(|(&version, _)| version)
+                .into_iter().chain(pins.timed.first_key_value().map(|(&(version, _), _)| version))
+                .min()
+        }).min()
     }
 }
 
 struct SnapshotReservation {
     reservations: Arc<SnapshotReservations>,
+    shard: usize,
     version: u64,
     deadline: Option<Instant>,
 }
@@ -309,7 +339,7 @@ impl Drop for SnapshotReservation {
             }
         }
 
-        let mut pins = self.reservations.0.lock().unwrap();
+        let mut pins = self.reservations.0[self.shard].0.lock().unwrap();
         if let Some(deadline) = self.deadline {
             release(pins.timed.entry((self.version, deadline)));
         } else {
@@ -319,9 +349,16 @@ impl Drop for SnapshotReservation {
 }
 
 #[derive(Clone)]
+struct SnapshotTransaction {
+    visibility: Arc<TxVisibility>,
+    read: Arc<Mutex<TransactionReadState>>,
+}
+
+#[derive(Clone)]
 pub struct Snapshot {
     reader: Reader,
     view: ReadView,
+    transaction: Option<SnapshotTransaction>,
     statement: Option<u64>,
     branch: Option<Arc<BranchRead>>,
     _reservation: Arc<SnapshotReservation>,
@@ -354,7 +391,7 @@ impl Snapshot {
         if version < state.read_floor(&self.reader.snapshots) {
             return Err(Error::SnapshotExpired);
         }
-        Ok(self.reader.make_snapshot(ReadView { version, transaction: None }))
+        Ok(self.reader.make_snapshot(ReadView { version, transaction: None }, None))
     }
 
     /// Bind a live read to the exact pinned physical tables that back it.
@@ -364,16 +401,53 @@ impl Snapshot {
         tablet: TabletId,
         coverage: Option<crate::TabletPublication>,
     ) -> Result<PhysicalReadLease> {
-        let mut state = self.reader.state.write().unwrap();
-        self.reader.validate_snapshot(&state, self)?;
         if coverage.is_some_and(|proof| proof.tablet != tablet
             || proof.from_exclusive >= proof.through || proof.replay_lsn == 0)
         {
             return Err(Error::InvalidVersion);
         }
-        state.require_physical_coverage(tablet, coverage)?;
-        *state.live.physical_read_pins.entry(tablet).or_default().entry(coverage).or_default() += 1;
-        Ok(PhysicalReadLease { snapshot: self.clone(), tablet, coverage })
+        if self.reader.fenced.load(Ordering::Acquire) {
+            return Err(Error::Fenced);
+        }
+        let _view = self.validate_view()?;
+        let mut pins = self.reader.physical_read_pins.0.lock().unwrap();
+        if self.reader.fenced.load(Ordering::Acquire) {
+            return Err(Error::Fenced);
+        }
+        if pins.dependencies.get(&tablet).is_some_and(|required| {
+            !coverage.is_some_and(|proof| proof.covers(*required))
+        }) {
+            return Err(Error::PhysicalMergeRequired);
+        }
+        *pins.leases.entry(tablet).or_default().entry(coverage).or_default() += 1;
+        Ok(PhysicalReadLease {
+            snapshot: self.clone(),
+            tablet,
+            coverage,
+            prefetched: Mutex::new(None),
+        })
+    }
+
+    fn validate_view(&self) -> Result<Option<MutexGuard<'_, TransactionReadState>>> {
+        if self.branch.as_ref().is_some_and(|branch| !branch.is_valid()) {
+            return Err(Error::InvalidSnapshot);
+        }
+        let Some(own) = self.view.transaction else { return Ok(None) };
+        let transaction = self.transaction.as_ref().ok_or(Error::InvalidSnapshot)?;
+        let read = transaction.read.lock().unwrap();
+        if transaction.visibility.outcome() != Outcome::Active
+            || read.savepoints.as_deref().is_some_and(|points| {
+                range_contains(&points.invalid_views, own.view_clock)
+            })
+        {
+            return Err(Error::InvalidSnapshot);
+        }
+        if self.statement.is_some_and(|index| {
+            read.savepoints.as_deref().is_none_or(|points| !points.boundaries.contains_key(&index))
+        }) {
+            return Err(Error::InvalidStatement);
+        }
+        Ok(Some(read))
     }
 
     fn view_for(&self, tablet: TabletId) -> ReadView {
@@ -392,6 +466,63 @@ pub struct PhysicalReadLease {
     snapshot: Snapshot,
     tablet: TabletId,
     coverage: Option<crate::TabletPublication>,
+    prefetched: Mutex<Option<PrefetchedScan>>,
+}
+
+pub(crate) struct ScanPageBorrow {
+    _state: Arc<RwLock<State>>,
+    tracker: Arc<ScanBorrowTracker>,
+}
+
+impl ScanPageBorrow {
+    fn new(state: Arc<RwLock<State>>, tracker: Arc<ScanBorrowTracker>) -> Self {
+        tracker.acquire();
+        Self { _state: state, tracker }
+    }
+}
+
+impl Drop for ScanPageBorrow {
+    fn drop(&mut self) {
+        self.tracker.release();
+    }
+}
+
+pub(crate) const PREFETCH_PHYSICAL_SCAN: bool = true;
+
+struct PrefetchedScan {
+    lower: Bound<Vec<u8>>,
+    upper: Bound<Vec<u8>>,
+    reverse: bool,
+    page: BorrowedScanPage,
+}
+
+impl PrefetchedScan {
+    fn new(range: ScanRange<'_>, page: BorrowedScanPage) -> Self {
+        fn owned(bound: Bound<&[u8]>) -> Bound<Vec<u8>> {
+            match bound {
+                Included(key) => Included(key.to_vec()),
+                Excluded(key) => Excluded(key.to_vec()),
+                Unbounded => Unbounded,
+            }
+        }
+        Self { lower: owned(range.lower), upper: owned(range.upper), reverse: range.reverse, page }
+    }
+
+    fn matches(&self, range: &ScanRange<'_>) -> bool {
+        fn matches(stored: &Bound<Vec<u8>>, current: Bound<&[u8]>) -> bool {
+            match (stored, current) {
+                (Included(stored), Included(current)) | (Excluded(stored), Excluded(current)) => {
+                    stored.as_slice() == current
+                }
+                (Unbounded, Unbounded) => true,
+                _ => false,
+            }
+        }
+        self.reverse == range.reverse
+            && matches(&self.lower, range.lower)
+            && matches(&self.upper, range.upper)
+            && range.limit <= 128
+    }
 }
 
 impl PhysicalReadLease {
@@ -408,13 +539,24 @@ impl PhysicalReadLease {
     }
 
     pub fn check_physical_scan_range(&self, range: ScanRange<'_>) -> Result<()> {
-        let range = ScanRange { limit: 1, ..range };
-        let changes = self.snapshot.reader.scan_rows(
-            &self.snapshot, self.tablet, range, self.coverage, |_, _, version| {
-                (!self.coverage.is_some_and(|proof| proof.covers_version(version))).then_some(())
-            },
-        )?;
-        if changes.is_empty() { Ok(()) } else { Err(Error::PhysicalMergeRequired) }
+        if !PREFETCH_PHYSICAL_SCAN {
+            let range = ScanRange { limit: 1, ..range };
+            let changes = self.snapshot.reader.scan_rows(
+                &self.snapshot, self.tablet, range, self.coverage, |_, _, version| {
+                    (!self.coverage.is_some_and(|proof| proof.covers_version(version))).then_some(())
+                },
+            )?;
+            return if changes.is_empty() { Ok(()) } else { Err(Error::PhysicalMergeRequired) };
+        }
+        let prefetched = PrefetchedScan::new(
+            ScanRange { limit: 128, ..range },
+            self.snapshot.reader.scan_borrowed_page(
+                &self.snapshot, self.tablet, ScanRange { limit: 128, ..range }, self.coverage,
+            )?,
+        );
+        let merge_required = !prefetched.page.rows.is_empty();
+        *self.prefetched.lock().unwrap() = merge_required.then_some(prefetched);
+        if merge_required { Err(Error::PhysicalMergeRequired) } else { Ok(()) }
     }
 
     /// Return visible point changes in request order. Absence delegates the key
@@ -444,14 +586,13 @@ impl PhysicalReadLease {
             self.tablet,
             self.snapshot.view_for(self.tablet),
             range,
-            &state.transactions,
             version_budget,
             |version| !self.coverage.is_some_and(|proof| proof.covers_version(version)),
         ))
     }
 
-    /// Estimate a wholly resident tablet after the bounded exact count runs
-    /// out of budget. The caller must have selected no physical rows.
+    /// Count a wholly resident tablet exactly when affordable, otherwise sample
+    /// its keys under the same budget. The caller must have selected no physical rows.
     pub fn estimate_resident_rows(&self, version_budget: usize) -> Result<Option<usize>> {
         let reader = &self.snapshot.reader;
         let state = reader.state.read().unwrap();
@@ -463,7 +604,6 @@ impl PhysicalReadLease {
         Ok(state.rows.estimate_live_rows(
             self.tablet,
             self.snapshot.view_for(self.tablet),
-            &state.transactions,
             version_budget,
             |version| !self.coverage.is_some_and(|proof| proof.covers_version(version)),
         ))
@@ -471,14 +611,34 @@ impl PhysicalReadLease {
 
     /// Poll another page over the same pinned physical tables.
     pub fn scan_changes(&self, range: ScanRange<'_>) -> Result<Vec<ScanChange>> {
-        self.snapshot.reader.scan_overlay(&self.snapshot, self.tablet, range, self.coverage)
+        self.scan_page(range).map(ScanPage::into_changes)
+    }
+
+    pub(crate) fn scan_page(&self, range: ScanRange<'_>) -> Result<ScanPage> {
+        self.snapshot.reader.scan_page(&self.snapshot, self.tablet, range, self.coverage)
+    }
+
+    pub(crate) fn scan_owned_page(&self, range: ScanRange<'_>) -> Result<Vec<OwnedScanRow>> {
+        self.snapshot.reader.scan_owned_page(&self.snapshot, self.tablet, range, self.coverage)
+    }
+
+    pub(crate) fn scan_borrowed_page(&self, range: ScanRange<'_>) -> Result<BorrowedScanPage> {
+        if PREFETCH_PHYSICAL_SCAN {
+            let mut prefetched = self.prefetched.lock().unwrap();
+            if prefetched.as_ref().is_some_and(|page| page.matches(&range)) {
+                let mut page = prefetched.take().unwrap().page;
+                page.rows.truncate(range.limit);
+                return Ok(page);
+            }
+        }
+        self.snapshot.reader.scan_borrowed_page(&self.snapshot, self.tablet, range, self.coverage)
     }
 }
 
 impl Drop for PhysicalReadLease {
     fn drop(&mut self) {
-        let mut state = self.snapshot.reader.state.write().unwrap();
-        let pins = state.live.physical_read_pins.get_mut(&self.tablet).unwrap();
+        let mut all_pins = self.snapshot.reader.physical_read_pins.0.lock().unwrap();
+        let pins = all_pins.leases.get_mut(&self.tablet).unwrap();
         let Entry::Occupied(mut pin) = pins.entry(self.coverage) else {
             unreachable!("a physical read lease owns a pin");
         };
@@ -487,7 +647,7 @@ impl Drop for PhysicalReadLease {
             pin.remove();
         }
         if pins.is_empty() {
-            state.live.physical_read_pins.remove(&self.tablet);
+            all_pins.leases.remove(&self.tablet);
         }
     }
 }
@@ -662,12 +822,83 @@ impl Savepoints {
 }
 
 pub(crate) struct TxEntry {
-    pub outcome: Outcome,
+    pub(crate) visibility: Arc<TxVisibility>,
     pub part: u64,
     pub sequence: u64,
-    pub(crate) row_count: usize,
-    pub(crate) undo: BTreeMap<u64, u64>,
     live: LiveTransaction,
+}
+
+/// Process-local visibility shared by the transaction table and all of its rows.
+/// State serializes publication and undo updates. A writer holding a row latch
+/// reads the published outcome atomically and checks undo through the undo lock.
+pub(crate) struct TxVisibility {
+    state: AtomicU64,
+    commit_version: AtomicU64,
+    buffered_rows: AtomicU64,
+    pub(crate) resident_rows: AtomicUsize,
+    has_undo: AtomicBool,
+    undo: RwLock<BTreeMap<u64, u64>>,
+}
+
+impl Default for TxVisibility {
+    fn default() -> Self {
+        Self {
+            state: AtomicU64::new(0),
+            commit_version: AtomicU64::new(0),
+            buffered_rows: AtomicU64::new(0),
+            resident_rows: AtomicUsize::new(0),
+            has_undo: AtomicBool::new(false),
+            undo: RwLock::new(BTreeMap::new()),
+        }
+    }
+}
+
+impl TxVisibility {
+    const ACTIVE: u64 = 0;
+    const ABORTED: u64 = 1;
+    const COMMITTED: u64 = 2;
+
+    pub(crate) fn outcome(&self) -> Outcome {
+        match self.state.load(Ordering::Acquire) {
+            Self::ACTIVE => Outcome::Active,
+            Self::ABORTED => Outcome::Aborted,
+            Self::COMMITTED => Outcome::Committed {
+                version: self.commit_version.load(Ordering::Relaxed),
+            },
+            _ => unreachable!(),
+        }
+    }
+
+    pub(crate) fn publish(&self, outcome: Outcome) {
+        let state = match outcome {
+            Outcome::Active => panic!("cannot republish an active transaction"),
+            Outcome::Aborted => Self::ABORTED,
+            Outcome::Committed { version } => {
+                self.commit_version.store(version, Ordering::Relaxed);
+                Self::COMMITTED
+            }
+        };
+        assert_eq!(self.state.swap(state, Ordering::Release), Self::ACTIVE);
+    }
+
+    pub(crate) fn undo(&self, after: u64, through: u64) {
+        let mut undo = self.undo.write().unwrap();
+        insert_range(&mut undo, after, through);
+        self.has_undo.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn is_undone(&self, sequence: u64) -> bool {
+        self.has_undo.load(Ordering::Acquire)
+            && range_contains(&self.undo.read().unwrap(), sequence)
+    }
+
+    pub(crate) fn rolled_back(&self, sequence: u64) -> bool {
+        self.outcome() == Outcome::Aborted || self.is_undone(sequence)
+    }
+
+    pub(crate) fn undo_ranges(&self) -> std::sync::RwLockReadGuard<'_, BTreeMap<u64, u64>> {
+        self.undo.read().unwrap()
+    }
 }
 
 #[derive(Default)]
@@ -677,50 +908,68 @@ struct LiveTransaction {
     read_only: bool,
     handle: Weak<Mutex<TransactionOperation>>,
     deadline: Option<Instant>,
-    buffered_rows: u64,
-    savepoints: Option<Box<Savepoints>>,
+    // Statement boundaries and the repeatable-read reservation share one
+    // owner. When both locks are needed, acquire the engine State guard first.
+    read: Arc<Mutex<TransactionReadState>>,
     effects: Option<Arc<log::EffectBatch>>,
     suspended_on: Option<TxId>,
+    writer: Mutex<ActiveWriter>,
+}
+
+#[derive(Default)]
+struct TransactionReadState {
+    reservation: Option<SnapshotReservation>,
+    savepoints: Option<Box<Savepoints>>,
+}
+
+impl TransactionReadState {
+    fn version(&self) -> Option<u64> {
+        self.reservation.as_ref().map(|reservation| reservation.version)
+    }
+
+    fn view_clock(&self) -> u64 {
+        self.savepoints.as_deref().map_or(0, |points| points.view_clock)
+    }
 }
 
 impl Default for TxEntry {
     fn default() -> Self {
         Self {
-            outcome: Outcome::Active,
+            visibility: Arc::new(TxVisibility::default()),
             part: 0,
             sequence: 0,
-            row_count: 0,
-            undo: BTreeMap::new(),
             live: LiveTransaction::default(),
         }
     }
 }
 
 impl TxEntry {
-    fn last_part(&self) -> u64 {
-        self.part + u64::from(self.live.buffered_rows != 0)
+    pub(crate) fn outcome(&self) -> Outcome {
+        self.visibility.outcome()
     }
 
     pub(crate) fn checkpoint_sequence(&self) -> u64 {
-        self.sequence - self.live.buffered_rows
+        self.sequence
+    }
+
+    pub(crate) fn current_sequence(&self) -> u64 {
+        self.sequence + self.visibility.buffered_rows.load(Ordering::Acquire)
+    }
+
+    fn read_state(&self) -> MutexGuard<'_, TransactionReadState> {
+        self.live.read.lock().unwrap()
     }
 
     fn view_clock(&self) -> u64 {
-        self.live.savepoints
-            .as_deref()
-            .map_or(0, |points| points.view_clock)
+        self.read_state().view_clock()
     }
 
     pub fn is_undone(&self, sequence: u64) -> bool {
-        range_contains(&self.undo, sequence)
-    }
-
-    pub(crate) fn rolled_back(&self, sequence: u64) -> bool {
-        self.outcome == Outcome::Aborted || self.is_undone(sequence)
+        self.visibility.is_undone(sequence)
     }
 
     pub fn undo(&mut self, after: u64, through: u64) {
-        insert_range(&mut self.undo, after, through);
+        self.visibility.undo(after, through);
     }
 }
 
@@ -788,18 +1037,13 @@ struct DmlDelta {
 struct ActiveWriter {
     tablets: BTreeMap<TabletId, ActiveTabletWrite>,
     first_lsn: Option<u64>,
-    buffered_redo: Option<BufferedRedo>,
+    buffered_redo: Option<Arc<Mutex<log::RedoBuffer>>>,
     dml_stats: Vec<DmlDelta>,
 }
 
-const MAX_BUFFERED_REDO_BYTES: usize = 16 * 1024;
 const MAX_REDO_BUFFER_BUDGET: usize = 4 * 1024 * 1024;
 
-struct BufferedRedo {
-    tablet: TabletId,
-    payload: Vec<u8>,
-}
-
+#[derive(Clone, Copy)]
 struct ActiveTabletWrite {
     oldest_schema: Option<NonZeroU64>,
     first_version: Option<u64>,
@@ -821,7 +1065,7 @@ pub(crate) struct State {
     pub(crate) retained_history_floor: Option<u64>,
     pub(crate) held_write_reservations: BTreeMap<TabletId, WriteReservationId>,
     pub(crate) held_object_locks: BTreeMap<ObjectLock, HeldObjectLock>,
-    pub transactions: BTreeMap<TxId, TxEntry>,
+    pub transactions: TransactionDirectory,
     pub latest_version: u64,
     pub catalog_version: u64,
     pub reserved_until: u64,
@@ -835,34 +1079,46 @@ struct LiveState {
     next_outcome_sweep: Option<TxId>,
     selected_checkpoint_tablets: Vec<TabletId>,
     selected_checkpoint_generation: u64,
-    physical_read_pins: BTreeMap<TabletId, BTreeMap<Option<crate::TabletPublication>, usize>>,
     row_locks: RowLocks,
     locks_by_transaction: BTreeMap<TxId, Vec<RowLockKey>>,
     schema_locks: BTreeMap<TxId, BTreeMap<SchemaResource, SchemaLockMode>>,
-    active_writers: BTreeMap<TxId, ActiveWriter>,
-    buffered_redo_bytes: usize,
+    buffered_redo_bytes: AtomicUsize,
     committed_dml_stats: BTreeMap<TabletId, DmlCounts>,
     tablet_write_reservations: BTreeMap<TabletId, TabletWriteReservation>,
     object_lock_transactions: BTreeSet<TxId>,
     transient_object_locks: BTreeMap<TxId, Vec<(LockObject, ObjectLockMode)>>,
-    repeatable_reads: BTreeMap<TxId, SnapshotReservation>,
-    last_id: u64,
+    last_id: AtomicU64,
     admission_closed: bool,
-    undecided: usize,
+    undecided: AtomicUsize,
     fenced: bool,
     lock_waits: LockWaits,
 }
 
 impl State {
-    fn confirm_buffered_redo(&mut self, id: TxId, position: wal::AppendResult) {
-        let writer = self.live.active_writers.get_mut(&id).unwrap();
-        let redo = writer.buffered_redo.take().unwrap();
-        self.live.buffered_redo_bytes -= redo.payload.capacity();
-        writer.first_lsn.get_or_insert(position.lsn);
-        writer.tablets.get_mut(&redo.tablet).unwrap().first_version.get_or_insert(position.scn);
+    fn last_part(&self, id: TxId) -> u64 {
+        let writer = self.transactions[&id].live.writer.lock().unwrap();
+        let buffered = writer.buffered_redo.as_ref();
+        self.transactions[&id].part + buffered.map_or(0, |redo| redo.lock().unwrap().records as u64)
+    }
+
+    fn buffered_records(&self, id: TxId) -> Vec<Vec<u8>> {
+        self.transactions[&id].live.writer.lock().unwrap().buffered_redo.as_ref()
+            .map(|redo| redo.lock().unwrap().iter().map(|(_, record)| record.to_vec()).collect()).unwrap_or_default()
+    }
+
+    fn confirm_buffered_redo(&mut self, id: TxId, applied: &[DurableApply]) {
+        let writer = self.transactions.get_mut(&id).unwrap().live.writer.get_mut().unwrap();
+        let buffer = writer.buffered_redo.take().unwrap();
+        let redo = buffer.lock().unwrap();
+        debug_assert_eq!(applied.len(), redo.records);
+        self.live.buffered_redo_bytes.fetch_sub(redo.capacity(), Ordering::Relaxed);
+        writer.first_lsn.get_or_insert(applied[0].position().lsn);
+        for ((tablet, _), receipt) in redo.iter().zip(applied) {
+            writer.tablets.get_mut(&tablet).unwrap().first_version.get_or_insert(receipt.position().scn);
+        }
         let entry = self.transactions.get_mut(&id).unwrap();
-        entry.part += 1;
-        entry.live.buffered_rows = 0;
+        entry.part += redo.records as u64;
+        entry.sequence += entry.visibility.buffered_rows.swap(0, Ordering::AcqRel);
     }
 
     fn running(&self) -> Result<()> {
@@ -880,13 +1136,7 @@ impl State {
         Ok(())
     }
 
-    fn check_write_keys<'a>(
-        &self,
-        tx: &Transaction,
-        target: WriteTarget,
-        mut keys: impl Iterator<Item = &'a [u8]> + Clone,
-        statement_version: Option<u64>,
-    ) -> Result<()> {
+    fn check_write_admission(&self, tx: &Transaction, target: WriteTarget) -> Result<()> {
         let tablet = target.tablet;
         if self.retired_tablets.contains_key(&tablet) {
             return Err(Error::StaleWrite);
@@ -900,6 +1150,18 @@ impl State {
         if self.write_schema_versions.get(&tablet).is_some_and(|&minimum| target.schema_version < Some(minimum)) {
             return Err(Error::StaleSchema);
         }
+        Ok(())
+    }
+
+    fn check_write_keys<'a>(
+        &self,
+        tx: &Transaction,
+        target: WriteTarget,
+        mut keys: impl Iterator<Item = &'a [u8]> + Clone,
+        statement_version: Option<u64>,
+    ) -> Result<()> {
+        self.check_write_admission(tx, target)?;
+        let tablet = target.tablet;
         let locks = self.live.row_locks.get(&tablet);
         if keys.clone().any(|key| {
             locks
@@ -907,7 +1169,7 @@ impl State {
                 .is_some_and(|&owner| owner != tx.id)
                 || self
                     .rows
-                    .latest_writer(tablet, key, &self.transactions)
+                    .latest_writer(tablet, key)
                     .is_some_and(|(writer, outcome)| {
                         writer != tx.id && !matches!(outcome, Outcome::Committed { .. })
                     })
@@ -917,7 +1179,7 @@ impl State {
 
         let read_version = statement_version.or_else(|| {
             if tx.isolation == Isolation::RepeatableRead {
-                self.live.repeatable_reads.get(&tx.id).map(|reservation| reservation.version)
+                self.transactions[&tx.id].read_state().version()
             } else {
                 None
             }
@@ -930,7 +1192,7 @@ impl State {
             };
             if keys.any(|key| {
                 matches!(
-                    self.rows.visible_version(tablet, latest_committed, key, &self.transactions),
+                    self.rows.visible_version(tablet, latest_committed, key),
                     Some((_, VisibleVersion::Committed { version: committed }))
                         if committed > version
                 )
@@ -958,7 +1220,7 @@ impl State {
         // A schema floor can advance while a durable reservation already excludes DML.
         if (!advancing_write_schema && self.held_write_reservations.contains_key(&tablet))
             || self.live.tablet_write_reservations.get(&tablet).is_some_and(|reservation| reservation.owner != owner)
-            || self.live.active_writers.values().any(|writer| writer.tablets.contains_key(&tablet))
+            || self.transactions.active_entries().any(|(_, e)| e.live.writer.lock().unwrap().tablets.contains_key(&tablet))
             || self.live.row_locks.get(&tablet).is_some_and(|locks| !locks.is_empty())
             || self.tablet_object_lock_conflicts(owner, tablet, lock_mode)
         {
@@ -977,7 +1239,7 @@ impl State {
                 .and_then(|locks| locks.get(*key).copied())
                 .filter(|&holder| holder != tx)
                 .or_else(|| {
-                    let (holder, outcome) = self.rows.latest_writer(tablet, key, &self.transactions)?;
+                    let (holder, outcome) = self.rows.latest_writer(tablet, key)?;
                     (holder != tx && outcome == Outcome::Active).then_some(holder)
                 })
         })
@@ -1012,7 +1274,7 @@ impl State {
         if self.discarded_versions.get(&tablet).is_some_and(|&discarded| lower_exclusive < discarded) {
             return Err(Error::PhysicalMergeRequired);
         }
-        self.rows.committed_tablet_rows(tablet, lower_exclusive, through, &self.transactions)
+        self.rows.committed_tablet_rows(tablet, lower_exclusive, through)
     }
 
     fn fence(&mut self) {
@@ -1076,7 +1338,7 @@ impl State {
                     && update.locks_for(tablet).any(|lock| conflicts(lock.mode))
             })
             || (self.live.lock_waits.has_conflicting_request(tx, tablet, requested)
-                && !self.live.active_writers.get(&tx).is_some_and(|writer| writer.tablets.contains_key(&tablet_id))
+                && !self.transactions.get(&tx).is_some_and(|e| e.live.writer.lock().unwrap().tablets.contains_key(&tablet_id))
                 && !self.live.row_locks.get(&tablet_id).is_some_and(|locks| locks.values().any(|&owner| owner == tx))
                 && !self.live.transient_object_locks.get(&tx).is_some_and(|locks| {
                     locks.iter().any(|&(object, mode)| object == tablet && mode.covers(requested))
@@ -1089,7 +1351,7 @@ impl State {
             if self.held_write_reservations.contains_key(&tablet)
                 || self.live.tablet_write_reservations.get(&tablet).is_some_and(|reservation| reservation.owner != tx)
                 || (!mode.compatible(ObjectLockMode::RowExclusive)
-                    && (self.live.active_writers.iter().any(|(&owner, writer)| owner != tx && writer.tablets.contains_key(&tablet))
+                    && (self.transactions.active_entries().any(|(&owner, e)| owner != tx && e.live.writer.lock().unwrap().tablets.contains_key(&tablet))
                         || self.live.row_locks.get(&tablet).is_some_and(|locks| locks.values().any(|&owner| owner != tx))))
             {
                 return Err(Error::Conflict);
@@ -1142,9 +1404,7 @@ impl State {
             Decision::Commit => Outcome::Committed { version },
             Decision::Abort => Outcome::Aborted,
         };
-        let entry = self.transactions.entry(tx).or_default();
-        entry.part = part;
-        entry.outcome = outcome;
+        self.transactions.decide(tx, part, outcome);
         if decision != Decision::Commit {
             return outcome;
         }
@@ -1258,26 +1518,36 @@ pub struct Reader {
     owner: Arc<()>,
     pub(crate) state: Arc<RwLock<State>>,
     snapshots: Arc<SnapshotReservations>,
+    physical_read_pins: Arc<PhysicalReadPins>,
+    fenced: Arc<AtomicBool>,
 }
 
 impl Reader {
     pub(crate) fn new(mut state: State) -> Self {
         state.live.selected_checkpoint_tablets = state.physical_dependencies.keys().copied().collect();
+        let physical_read_pins = PhysicalReadPins(Mutex::new(PhysicalReadPinState {
+            dependencies: state.physical_dependencies.clone(),
+            ..Default::default()
+        }));
+        let fenced = AtomicBool::new(state.live.fenced);
         Self {
             owner: Arc::new(()),
             state: Arc::new(RwLock::new(state)),
             snapshots: Arc::default(),
+            physical_read_pins: Arc::new(physical_read_pins),
+            fenced: Arc::new(fenced),
         }
     }
 
     pub(crate) fn fence(&self) {
+        self.fenced.store(true, Ordering::Release);
         self.state.write().unwrap().fence();
     }
 
     pub(crate) fn snapshot_at(&self, version: u64) -> Result<Snapshot> {
         let state = self.state.read().unwrap();
         state.running()?;
-        Ok(self.make_snapshot(ReadView { version, transaction: None }))
+        Ok(self.make_snapshot(ReadView { version, transaction: None }, None))
     }
 
     pub(crate) fn effect_source_rows(
@@ -1297,10 +1567,15 @@ impl Reader {
             .map(|export| export.rows)
     }
 
-    fn make_snapshot(&self, view: ReadView) -> Snapshot {
+    fn make_snapshot(&self, view: ReadView, transaction: Option<&TxEntry>) -> Snapshot {
+        debug_assert_eq!(view.transaction.is_some(), transaction.is_some());
         Snapshot {
             reader: self.clone(),
             view,
+            transaction: transaction.map(|entry| SnapshotTransaction {
+                visibility: Arc::clone(&entry.visibility),
+                read: Arc::clone(&entry.live.read),
+            }),
             statement: None,
             branch: None,
             _reservation: Arc::new(self.snapshots.reserve(view.version)),
@@ -1348,7 +1623,7 @@ impl Reader {
             .map(|key| {
                 state
                     .rows
-                    .get(tablet, view, key, &state.transactions)
+                    .get(tablet, view, key)
             })
             .collect())
     }
@@ -1373,35 +1648,83 @@ impl Reader {
                 let (value, version) =
                     state
                         .rows
-                        .visible_version(tablet, view, key, &state.transactions)?;
+                        .visible_version(tablet, view, key)?;
                 if coverage.is_some_and(|proof| proof.covers_version(version)) {
                     return None;
                 }
                 Some(PointChange {
-                    value: value.map(<[u8]>::to_vec),
+                    value: value.map(|value| value.to_vec()),
                     version,
                 })
             })
             .collect())
     }
 
-    fn scan_overlay(
+    fn scan_page(
         &self,
         snapshot: &Snapshot,
         tablet: TabletId,
         range: ScanRange<'_>,
         coverage: Option<crate::TabletPublication>,
-    ) -> Result<Vec<ScanChange>> {
-        self.scan_rows(snapshot, tablet, range, coverage, |key, value, version| {
+    ) -> Result<ScanPage> {
+        let owned = self.scan_owned_page(snapshot, tablet, range, coverage)?;
+        let mut bytes = Vec::new();
+        let rows = owned.into_iter().map(|row| {
+            ScanPageRow::append(&mut bytes, &row.key, row.value.as_deref(), row.version)
+        }).collect();
+        Ok(ScanPage { bytes, rows })
+    }
+
+    fn scan_owned_page(
+        &self,
+        snapshot: &Snapshot,
+        tablet: TabletId,
+        range: ScanRange<'_>,
+        coverage: Option<crate::TabletPublication>,
+    ) -> Result<Vec<OwnedScanRow>> {
+        self.scan_with(snapshot, tablet, range, coverage, |key, value, version| {
             if coverage.is_some_and(|proof| proof.covers_version(version)) {
                 return None;
             }
-            Some(ScanChange {
-                key: key.to_vec(),
-                value: value.map(<[u8]>::to_vec),
+            Some(OwnedScanRow {
+                key: Arc::clone(key),
+                value: value.map(Arc::clone),
                 version,
             })
         })
+    }
+
+    fn scan_borrowed_page(
+        &self,
+        snapshot: &Snapshot,
+        tablet: TabletId,
+        range: ScanRange<'_>,
+        coverage: Option<crate::TabletPublication>,
+    ) -> Result<BorrowedScanPage> {
+        let state = self.state.read().unwrap();
+        self.validate_snapshot(&state, snapshot)?;
+        if state.tablet_retired_at(tablet, snapshot.version()) {
+            return Ok(BorrowedScanPage {
+                rows: Vec::new(),
+                borrow: ScanPageBorrow::new(Arc::clone(&self.state), state.rows.scan_borrow_tracker()),
+            });
+        }
+        state.require_physical_coverage(tablet, coverage)?;
+        if range.is_empty()? {
+            return Ok(BorrowedScanPage {
+                rows: Vec::new(),
+                borrow: ScanPageBorrow::new(Arc::clone(&self.state), state.rows.scan_borrow_tracker()),
+            });
+        }
+        let borrow = ScanPageBorrow::new(Arc::clone(&self.state), state.rows.scan_borrow_tracker());
+        let rows = state.rows.scan(tablet, snapshot.view_for(tablet), range, |key, value, version| {
+            if coverage.is_some_and(|proof| proof.covers_version(version)) {
+                return None;
+            }
+            Some(BorrowedScanRow::new(key, value.map(Arc::as_ref), version))
+        });
+        drop(state);
+        Ok(BorrowedScanPage { rows, borrow })
     }
 
     fn scan_rows<T>(
@@ -1410,7 +1733,20 @@ impl Reader {
         tablet: TabletId,
         range: ScanRange<'_>,
         coverage: Option<crate::TabletPublication>,
-        project: impl FnMut(&[u8], Option<&[u8]>, VisibleVersion) -> Option<T>,
+        mut project: impl FnMut(&[u8], Option<&[u8]>, VisibleVersion) -> Option<T>,
+    ) -> Result<Vec<T>> {
+        self.scan_with(snapshot, tablet, range, coverage, |key, value, version| {
+            project(key, value.map(Arc::as_ref), version)
+        })
+    }
+
+    fn scan_with<T>(
+        &self,
+        snapshot: &Snapshot,
+        tablet: TabletId,
+        range: ScanRange<'_>,
+        coverage: Option<crate::TabletPublication>,
+        project: impl FnMut(&Arc<[u8]>, Option<&Arc<[u8]>>, VisibleVersion) -> Option<T>,
     ) -> Result<Vec<T>> {
         let state = self.state.read().unwrap();
         self.validate_snapshot(&state, snapshot)?;
@@ -1423,34 +1759,13 @@ impl Reader {
         }
         Ok(state
             .rows
-            .scan(tablet, snapshot.view_for(tablet), range, &state.transactions, project))
+            .scan(tablet, snapshot.view_for(tablet), range, project))
     }
 
     fn validate_snapshot(&self, state: &State, snapshot: &Snapshot) -> Result<()> {
         self.check_owner(&snapshot.reader.owner)?;
         state.running()?;
-        if snapshot.branch.as_ref().is_some_and(|branch| !branch.is_valid()) {
-            return Err(Error::InvalidSnapshot);
-        }
-        if let Some(own) = snapshot.view.transaction {
-            let entry = state.transactions.get(&own.tx).ok_or(Error::InvalidSnapshot)?;
-            if entry.outcome != Outcome::Active
-                || entry
-                    .live.savepoints
-                    .as_deref()
-                    .is_some_and(|points| range_contains(&points.invalid_views, own.view_clock))
-            {
-                return Err(Error::InvalidSnapshot);
-            }
-            if snapshot.statement.is_some_and(|index| {
-                entry
-                    .live.savepoints
-                    .as_deref()
-                    .is_none_or(|points| !points.boundaries.contains_key(&index))
-            }) {
-                return Err(Error::InvalidStatement);
-            }
-        }
+        snapshot.validate_view()?;
         Ok(())
     }
 }
@@ -1479,7 +1794,7 @@ impl DeadlineQueue {
                     while let Some((id, operation)) = queue.next() {
                         let Some(engine) = engine.upgrade() else { break };
                         let operation = operation.lock().unwrap();
-                        if !matches!(*operation, TransactionOperation::InstallingEffects) {
+                        if !matches!(*operation, TransactionOperation::InstallingEffects | TransactionOperation::Committing) {
                             if let TransactionOperation::Parallel(scope) = &*operation {
                                 scope.seal(true);
                             }
@@ -1540,27 +1855,394 @@ impl DeadlineQueue {
     }
 }
 
+type CommitCallback = Box<dyn FnOnce(Result<Outcome>) + Send>;
+
+type PendingCommits = BTreeMap<u64, PendingCommit>;
+
+#[derive(Default)]
+struct PendingCommit {
+    turn: Arc<CommitTurn>,
+    rows: Option<RowPublication>,
+    notify: Option<CommitCallback>,
+}
+
+#[derive(Clone, Copy, Default)]
+enum CommitStatus {
+    #[default]
+    Waiting,
+    Head,
+    Published(Outcome),
+    Fenced,
+}
+
+#[derive(Default)]
+struct CommitTurn {
+    status: Mutex<CommitStatus>,
+    changed: Condvar,
+}
+
+impl CommitTurn {
+    fn wait(&self) -> CommitStatus {
+        *self.changed.wait_while(self.status.lock().unwrap(), |status| {
+            matches!(*status, CommitStatus::Waiting)
+        }).unwrap()
+    }
+
+    fn wait_outcome(&self) -> Result<Outcome> {
+        let status = self.changed.wait_while(self.status.lock().unwrap(), |status| {
+            matches!(*status, CommitStatus::Waiting | CommitStatus::Head)
+        }).unwrap();
+        match *status {
+            CommitStatus::Published(outcome) => Ok(outcome),
+            CommitStatus::Fenced => Err(Error::CommitUnknown),
+            _ => unreachable!("wait returns only after a decision"),
+        }
+    }
+
+    fn signal(&self, status: CommitStatus) {
+        *self.status.lock().unwrap() = status;
+        self.changed.notify_one();
+    }
+}
+
+struct RowPublication {
+    id: TxId,
+    part: u64,
+    receipt: RowCommitReceipt,
+}
+
+enum RowCommitReceipt {
+    Queued(TrackedAppendBatch),
+    #[cfg(test)]
+    Observed(DurableCommit),
+}
+
+impl RowCommitReceipt {
+    fn is_complete(&self) -> bool {
+        match self {
+            Self::Queued(ticket) => ticket.is_complete(),
+            #[cfg(test)]
+            Self::Observed(_) => true,
+        }
+    }
+}
+
+fn release_decision_resources(
+    deadlines: &DeadlineQueue,
+    state: &mut State,
+    id: TxId,
+    outcome: Outcome,
+    wait_end: WaitEnd,
+) {
+    state.live.undecided.fetch_sub(1, Ordering::Relaxed);
+    state.release_row_locks(id, 0);
+    state.live.schema_locks.remove(&id);
+    state.live.object_lock_transactions.remove(&id);
+    state.live.transient_object_locks.remove(&id);
+    {
+        let writer = std::mem::take(state.transactions.get_mut(&id).unwrap().live.writer.get_mut().unwrap());
+        if let Some(redo) = writer.buffered_redo.as_ref() {
+            // A terminal decision publishes its buffered rows and drops the
+            // writer in the same critical section.
+            state.live.buffered_redo_bytes.fetch_sub(redo.lock().unwrap().capacity(), Ordering::Relaxed);
+        }
+        if matches!(outcome, Outcome::Committed { .. }) {
+            let entry = &state.transactions[&id];
+            for delta in writer.dml_stats {
+                if !entry.is_undone(delta.first) {
+                    state.live.committed_dml_stats.entry(delta.tablet).or_default().add(delta.counts);
+                }
+            }
+        }
+    }
+    state.live.tablet_write_reservations.retain(|_, reservation| reservation.owner != id);
+    let entry = state.transactions.get_mut(&id).unwrap();
+    entry.sequence += entry.visibility.buffered_rows.swap(0, Ordering::AcqRel);
+    if let Some(deadline) = entry.live.deadline.take() {
+        deadlines.remove(deadline, id);
+    }
+    *entry.read_state() = TransactionReadState::default();
+    entry.live.effects = None;
+    entry.live.suspended_on = None;
+    state.live.lock_waits.finish(id, wait_end);
+}
+
+const MAX_DEFERRED_COMMITS: usize = 4096;
+type DeferredGroup = Vec<DeferredCommit>;
+
+struct DeferredCommit {
+    id: TxId,
+    part: u64,
+    records: Vec<Vec<u8>>,
+    bytes: usize,
+    notify: CommitCallback,
+}
+
+struct DeferredPermit(Arc<AtomicUsize>);
+
+impl DeferredPermit {
+    fn take(outstanding: &Arc<AtomicUsize>) -> Option<Self> {
+        outstanding.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+            (count < MAX_DEFERRED_COMMITS).then_some(count + 1)
+        }).ok()?;
+        Some(Self(Arc::clone(outstanding)))
+    }
+}
+
+impl Drop for DeferredPermit {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+struct CommitPublisher {
+    reader: Reader,
+    deadlines: Arc<DeadlineQueue>,
+    pending: Mutex<PendingCommits>,
+    ready: Condvar,
+    stopped: AtomicBool,
+    failed_callbacks: Mutex<Vec<CommitCallback>>,
+    #[cfg(test)]
+    before_mark_applied: Arc<Mutex<Option<CommitHook>>>,
+}
+
+impl CommitPublisher {
+    fn stop(&self) {
+        let _pending = self.pending.lock().unwrap();
+        self.stopped.store(true, Ordering::Relaxed);
+        self.ready.notify_one();
+    }
+
+    fn fence_pending(&self, pending: &mut PendingCommits) {
+        self.reader.fence();
+        self.deadlines.stop();
+        self.stopped.store(true, Ordering::Relaxed);
+        self.ready.notify_one();
+        self.failed_callbacks.lock().unwrap().extend(std::mem::take(pending).into_values().filter_map(|entry| {
+            entry.turn.signal(CommitStatus::Fenced);
+            entry.notify
+        }));
+    }
+
+    fn report_unknown(callbacks: Vec<CommitCallback>) {
+        for callback in callbacks {
+            callback(Err(Error::CommitUnknown));
+        }
+    }
+
+    fn wake_head(&self, pending: &PendingCommits) {
+        if let Some((_, next)) = pending.first_key_value() {
+            if next.rows.is_some() {
+                self.ready.notify_one();
+            } else {
+                next.turn.signal(CommitStatus::Head);
+            }
+        }
+    }
+
+    fn run(&self) {
+        loop {
+            let pending = self.ready.wait_while(self.pending.lock().unwrap(), |pending| {
+                !self.stopped.load(Ordering::Relaxed)
+                    && !pending.first_key_value().is_some_and(|(_, entry)| entry.rows.is_some())
+            }).unwrap();
+            if self.stopped.load(Ordering::Relaxed) {
+                let callbacks = std::mem::take(&mut *self.failed_callbacks.lock().unwrap());
+                drop(pending);
+                Self::report_unknown(callbacks);
+                return;
+            }
+            let lsn = *pending.first_key_value().unwrap().0;
+            if self.publish_rows(lsn, pending).is_err() {
+                let mut pending = self.pending.lock().unwrap();
+                self.fence_pending(&mut pending);
+            }
+        }
+    }
+
+    fn reserve_deferred(
+        &self,
+        wal: &Stream,
+        receiver: Receiver<DeferredCommit>,
+        admission: &Mutex<()>,
+        lifetime: &RwLock<()>,
+    ) {
+        let mut carry: Option<DeferredCommit> = None;
+        while let Some(first) = carry.take().or_else(|| receiver.recv().ok()) {
+            let mut count = first.records.len();
+            let mut bytes = first.bytes;
+            let mut group = DeferredGroup::with_capacity(32);
+            group.push(first);
+            while group.len() < 32 {
+                let Ok(next) = receiver.try_recv() else { break };
+                count += next.records.len();
+                bytes += next.bytes;
+                if count > wal::MAX_APPEND_BATCH_REQUESTS || bytes > wal::MAX_APPEND_BATCH_BYTES {
+                    carry = Some(next);
+                    break;
+                }
+                group.push(next);
+            }
+            self.reserve_group(wal, group, admission, lifetime);
+        }
+    }
+
+    fn reserve_group(
+        &self,
+        wal: &Stream,
+        group: DeferredGroup,
+        admission: &Mutex<()>,
+        lifetime: &RwLock<()>,
+    ) {
+        let (records, completions): (Vec<_>, Vec<_>) = group.into_iter().map(|request| {
+            (request.records, (request.id, request.part, request.notify))
+        }).unzip();
+        let admission_guard = admission.lock().unwrap();
+        let tickets = {
+            let _lifetime = lifetime.read().unwrap();
+            if self.reader.fenced.load(Ordering::Acquire) {
+                Err(wal::Error::Closed)
+            } else {
+                wal.submit_grouped_for_apply(records)
+            }
+        };
+        let mut pending = self.pending.lock().unwrap();
+        if let Ok(tickets) = tickets {
+            if !self.reader.fenced.load(Ordering::Acquire) {
+                let wake = pending.is_empty();
+                for ((id, part, notify), ticket) in completions.into_iter().zip(tickets) {
+                    let lsn = ticket.position().lsn;
+                    let rows = Some(RowPublication { id, part, receipt: RowCommitReceipt::Queued(ticket) });
+                    pending.insert(lsn, PendingCommit { rows, notify: Some(notify), ..PendingCommit::default() });
+                }
+                if wake {
+                    self.ready.notify_one();
+                }
+                return;
+            }
+        }
+        self.fence_pending(&mut pending);
+        drop(pending);
+        drop(admission_guard);
+        for (_, _, notify) in completions {
+            notify(Err(Error::CommitUnknown));
+        }
+    }
+
+    fn publish_rows<'a>(&'a self, lsn: u64, mut pending: MutexGuard<'a, PendingCommits>) -> Result<()> {
+        const MAX_PUBLICATION_BATCH: usize = 32;
+        // Keep the queue head registered until application is acknowledged
+        // while producers keep admitting transactions in reservation order.
+        let first = pending.get_mut(&lsn).unwrap().rows.take().unwrap();
+        drop(pending);
+        let mut ready = vec![self.await_rows(first)?];
+        pending = self.pending.lock().unwrap();
+        if pending.first_key_value().map(|(&head, _)| head) != Some(lsn) {
+            return Err(Error::CommitUnknown);
+        }
+        let mut following = Vec::new();
+        for entry in pending.values_mut().skip(1).take(MAX_PUBLICATION_BATCH - 1) {
+            if !entry.rows.as_ref().is_some_and(|rows| rows.receipt.is_complete()) {
+                break;
+            }
+            following.push(entry.rows.take().unwrap());
+        }
+        drop(pending);
+        for rows in following {
+            ready.push(self.await_rows(rows)?);
+        }
+
+        let mut state = self.reader.state.write().unwrap();
+        state.running().map_err(|_| Error::CommitUnknown)?;
+        let mut receipts = Vec::new();
+        let mut completed = Vec::with_capacity(ready.len());
+        for (id, part, mut apply) in ready {
+            let position = apply.decision.position();
+            let outcome = state.apply_decision::<&[u8]>(id, part, Decision::Commit, position.scn, &[]);
+            release_decision_resources(&self.deadlines, &mut state, id, outcome, WaitEnd::Cancelled);
+            receipts.append(&mut apply.redo);
+            receipts.push(apply.decision);
+            completed.push((id, outcome));
+        }
+        drop(state);
+        #[cfg(test)]
+        if let Some(callback) = self.before_mark_applied.lock().unwrap().clone() {
+            for &(id, _) in &completed {
+                callback(id);
+            }
+        }
+        let decision = receipts.pop().expect("the publication head has a durable decision");
+        let marked = decision.mark_applied_with(receipts);
+        pending = self.pending.lock().unwrap();
+        if marked.is_err() {
+            return Err(Error::CommitUnknown);
+        }
+        if pending.first_key_value().map(|(&head, _)| head) != Some(lsn) {
+            return Err(Error::CommitUnknown);
+        }
+        let mut callbacks = Vec::new();
+        for (_, outcome) in completed {
+            let (_, entry) = pending.pop_first().expect("published entries are at the head");
+            if let Some(notify) = entry.notify {
+                callbacks.push((notify, outcome));
+            } else {
+                entry.turn.signal(CommitStatus::Published(outcome));
+            }
+        }
+        self.wake_head(&pending);
+        drop(pending);
+        for (notify, outcome) in callbacks {
+            notify(Ok(outcome));
+        }
+        Ok(())
+    }
+
+    fn await_rows(&self, rows: RowPublication) -> Result<(TxId, u64, DurableCommit)> {
+        let apply = match rows.receipt {
+            RowCommitReceipt::Queued(ticket) => {
+                let (redo, decision) = ticket.wait().map_err(|_| Error::CommitUnknown)?;
+                #[cfg(test)]
+                crate::tests::crash_after_durable_commit();
+                DurableCommit { decision, redo }
+            }
+            #[cfg(test)]
+            RowCommitReceipt::Observed(apply) => apply,
+        };
+        Ok((rows.id, rows.part, apply))
+    }
+}
+
 pub struct Engine {
     reader: Reader,
     wal: Stream,
-    append_lifetime: RwLock<()>,
+    append_lifetime: Arc<RwLock<()>>,
     redo_buffer_budget: AtomicUsize,
     reserve_ids: Mutex<()>,
     checkpoint_generation: AtomicU64,
     deadlines: Arc<DeadlineQueue>,
-    // Reserve in WAL order, then advance snapshot visibility in that same order.
-    pending_commits: Mutex<VecDeque<u64>>,
-    published: Condvar,
+    // Reservation and queue registration share one order, independent of publication.
+    commit_admission: Arc<Mutex<()>>,
+    publisher: Arc<CommitPublisher>,
+    deferred: SyncSender<DeferredCommit>,
+    deferred_count: Arc<AtomicUsize>,
     #[cfg(test)]
     pub(crate) before_publish: Mutex<Option<CommitHook>>,
     #[cfg(test)]
-    pub(crate) before_mark_applied: Mutex<Option<CommitHook>>,
+    pub(crate) before_row_install: Mutex<Option<CommitHook>>,
+    #[cfg(test)]
+    pub(crate) before_row_wait: Mutex<Option<CommitHook>>,
+    #[cfg(test)]
+    pub(crate) before_mark_applied: Arc<Mutex<Option<CommitHook>>>,
     #[cfg(test)]
     pub(crate) before_enqueue: Mutex<Option<AppendHook>>,
 }
 
 impl Drop for Engine {
     fn drop(&mut self) {
+        if self.deferred_count.load(Ordering::Relaxed) != 0 {
+            self.fence_unpublished_effects();
+        }
+        self.publisher.stop();
         self.deadlines.stop();
         self.state.write().unwrap().live.lock_waits.wake_all();
     }
@@ -1580,17 +2262,22 @@ pub struct EffectCommit {
     transaction: TxId,
     part: u64,
     operation: Arc<Mutex<TransactionOperation>>,
-    apply: Option<DurableApply>,
+    apply: Option<DurableCommit>,
     effects: Arc<log::EffectBatch>,
+}
+
+struct DurableCommit {
+    decision: DurableApply,
+    redo: Vec<DurableApply>,
 }
 
 impl EffectCommit {
     pub fn version(&self) -> u64 {
-        self.apply.as_ref().unwrap().position().scn
+        self.apply.as_ref().unwrap().decision.position().scn
     }
 
     pub fn lsn(&self) -> u64 {
-        self.apply.as_ref().unwrap().position().lsn
+        self.apply.as_ref().unwrap().decision.position().lsn
     }
 
     /// The last published row version before this durable decision.
@@ -1654,13 +2341,10 @@ impl Engine {
         let expired = {
             let mut state = self.state.write().unwrap();
             state.running()?;
-            let mut candidates = state.transactions.range(state.live.next_outcome_sweep.unwrap_or(TxId(0))..);
-            let ids: Vec<_> = candidates.by_ref().take(4096).filter_map(|(&id, entry)| {
-                (entry.outcome != Outcome::Active && entry.row_count == 0 && entry.live.handle.strong_count() == 0)
-                    .then_some(id)
-            }).collect();
-            state.live.next_outcome_sweep = candidates.next().map(|(&id, _)| id);
-            ids.into_iter().map(|id| state.transactions.remove(&id).unwrap()).collect::<Vec<_>>()
+            let start = state.live.next_outcome_sweep.unwrap_or(TxId(0));
+            let (next, expired) = state.transactions.collect_expired(start, 4096);
+            state.live.next_outcome_sweep = next;
+            expired
         };
         drop(expired);
         let frozen = {
@@ -1778,7 +2462,7 @@ impl Engine {
         {
             return 0;
         }
-        state.rows.unpublished_committed_bytes(tablet, published_through, limit, &state.transactions)
+        state.rows.unpublished_committed_bytes(tablet, published_through, limit)
     }
 
     /// Remove all covered versions through the oldest live snapshot.
@@ -1826,8 +2510,9 @@ impl Engine {
             }
             let through = state.latest_version.min(installed.through)
                 .min(self.snapshots.oldest().unwrap_or(u64::MAX));
+            let mut pins = self.physical_read_pins.0.lock().unwrap();
             if through <= installed.from_exclusive
-                || state.live.physical_read_pins.get(&installed.tablet).is_some_and(|pins| {
+                || pins.leases.get(&installed.tablet).is_some_and(|pins| {
                     pins.keys().any(|proof| !proof.is_some_and(|proof| proof.covers(installed)))
                 })
             {
@@ -1843,6 +2528,7 @@ impl Engine {
                 let prior = discarded_versions.entry(installed.tablet).or_default();
                 *prior = (*prior).max(discarded);
                 physical_dependencies.insert(installed.tablet, installed);
+                pins.dependencies.insert(installed.tablet, installed);
             }
             (reclaimed, rows.has_pending_committed_reclaim(installed.tablet))
         };
@@ -1900,20 +2586,39 @@ impl Engine {
     }
 
     pub(crate) fn start(wal: Stream, reader: Reader) -> Result<Self> {
+        let (deferred, receiver) = mpsc::sync_channel(1024);
+        let deadlines = Arc::new(DeadlineQueue::default());
+        #[cfg(test)]
+        let before_mark_applied = Arc::new(Mutex::new(None));
         let engine = Self {
+            publisher: Arc::new(CommitPublisher {
+                reader: reader.clone(),
+                deadlines: Arc::clone(&deadlines),
+                pending: Mutex::new(PendingCommits::new()),
+                ready: Condvar::new(),
+                stopped: AtomicBool::new(false),
+                failed_callbacks: Mutex::new(Vec::new()),
+                #[cfg(test)]
+                before_mark_applied: Arc::clone(&before_mark_applied),
+            }),
             reader,
             wal,
-            append_lifetime: RwLock::new(()),
+            append_lifetime: Arc::default(),
             redo_buffer_budget: AtomicUsize::new(MAX_REDO_BUFFER_BUDGET),
             reserve_ids: Mutex::new(()),
             checkpoint_generation: AtomicU64::new(0),
-            deadlines: Arc::default(),
-            pending_commits: Mutex::new(VecDeque::new()),
-            published: Condvar::new(),
+            deadlines,
+            commit_admission: Arc::default(),
+            deferred,
+            deferred_count: Arc::default(),
             #[cfg(test)]
             before_publish: Mutex::new(None),
             #[cfg(test)]
-            before_mark_applied: Mutex::new(None),
+            before_row_install: Mutex::new(None),
+            #[cfg(test)]
+            before_row_wait: Mutex::new(None),
+            #[cfg(test)]
+            before_mark_applied,
             #[cfg(test)]
             before_enqueue: Mutex::new(None),
         };
@@ -1921,6 +2626,19 @@ impl Engine {
             engine.reader.fence();
             return Err(error);
         }
+        let publisher = Arc::clone(&engine.publisher);
+        std::thread::Builder::new()
+            .name("txn-publisher".into())
+            .spawn(move || publisher.run())
+            .map_err(|_| Error::Exhausted)?;
+        let publisher = Arc::clone(&engine.publisher);
+        let admission = Arc::clone(&engine.commit_admission);
+        let lifetime = Arc::clone(&engine.append_lifetime);
+        let wal = engine.wal.clone();
+        std::thread::Builder::new()
+            .name("txn-intake".into())
+            .spawn(move || publisher.reserve_deferred(&wal, receiver, &admission, &lifetime))
+            .map_err(|_| Error::Exhausted)?;
         Ok(engine)
     }
 
@@ -1951,14 +2669,15 @@ impl Engine {
         explicit: bool,
     ) -> Result<Transaction> {
         loop {
-            let mut state = self.state.write().unwrap();
+            let state = self.state.read().unwrap();
             state.accepting()?;
-            if state.live.last_id < state.reserved_until {
-                self.wal.check_local_append_enabled().map_err(Error::Wal)?;
-                state.live.last_id += 1;
-                let id = TxId(state.live.last_id);
+            self.wal.check_local_append_enabled().map_err(Error::Wal)?;
+            if let Ok(previous) = state.live.last_id.try_update(Ordering::Relaxed, Ordering::Relaxed, |last| {
+                (last < state.reserved_until).then(|| last + 1)
+            }) {
+                let id = TxId(previous + 1);
                 let tx = self.handle(id, isolation, read_only, deadline);
-                state.transactions.insert(
+                state.transactions.admit(
                     id,
                     TxEntry {
                         live: LiveTransaction {
@@ -1972,7 +2691,7 @@ impl Engine {
                         ..TxEntry::default()
                     },
                 );
-                state.live.undecided += 1;
+                state.live.undecided.fetch_add(1, Ordering::Relaxed);
                 if let Some(deadline) = deadline {
                     self.deadlines.insert(deadline, &tx);
                 }
@@ -1996,7 +2715,7 @@ impl Engine {
     pub fn transactions_drained(&self) -> Result<bool> {
         let state = self.state.read().unwrap();
         state.running()?;
-        if !state.live.admission_closed || state.live.undecided != 0 {
+        if !state.live.admission_closed || state.live.undecided.load(Ordering::Relaxed) != 0 {
             return Ok(false);
         }
         drop(state);
@@ -2011,29 +2730,31 @@ impl Engine {
     /// Revoke retained handles after the instance has drained WAL writes and application.
     pub fn retire(&self) {
         // Commit submission takes the publication queue before the append lease.
-        let mut pending = self.pending_commits.lock().unwrap();
+        let mut pending = self.publisher.pending.lock().unwrap();
         let _enqueues = self.append_lifetime.write().unwrap();
-        self.fence_pending(&mut pending);
+        self.publisher.fence_pending(&mut pending);
     }
 
     fn reserve_ids(&self) -> Result<()> {
         const ID_BLOCK_SIZE: u64 = 1024;
         let _reserving = self.reserve_ids.lock().unwrap();
-        let through = {
+        let (previous, through) = {
             let state = self.state.read().unwrap();
             state.accepting()?;
-            if state.live.last_id < state.reserved_until {
+            if state.live.last_id.load(Ordering::Relaxed) < state.reserved_until {
                 return Ok(());
             }
             let through = state.reserved_until.saturating_add(ID_BLOCK_SIZE);
             if through == state.reserved_until {
                 return Err(Error::Exhausted);
             }
-            through
+            (state.reserved_until, through)
         };
+        let admissions = directory::Admissions::new(previous, through);
         let apply = self.append(log::encode(TxId(0), 0, Event::ReserveIds(through))?)?;
         let mut state = self.state.write().unwrap();
         state.running()?;
+        state.transactions.reserve_admissions(admissions);
         state.reserved_until = through;
         drop(state);
         self.check_append(apply.mark_applied())
@@ -2065,7 +2786,7 @@ impl Engine {
         state.accepting()?;
         self.wal.check_local_append_enabled().map_err(Error::Wal)?;
         Ok(state.held_snapshots.get(&id).map(|&version| {
-            self.make_snapshot(ReadView { version, transaction: None })
+            self.make_snapshot(ReadView { version, transaction: None }, None)
         }))
     }
 
@@ -2087,8 +2808,8 @@ impl Engine {
                 return Err(Error::ReplayIncomplete);
             }
             let checkpoint = ChangeCheckpoint {
-                replay_lsn: state.live.active_writers.values()
-                    .filter_map(|writer| writer.first_lsn)
+                replay_lsn: state.transactions.active_entries()
+                    .filter_map(|(_, e)| e.live.writer.lock().unwrap().first_lsn)
                     .min()
                     .unwrap_or(boundary.curr_lsn),
                 delivered_through_lsn: boundary.curr_lsn,
@@ -2165,21 +2886,22 @@ impl Engine {
             return Ok(());
         }
         let operation = self.lock_active_operation(tx)?;
-        let mut state = self.state.write().unwrap();
+        let state = self.state.read().unwrap();
         state.running()?;
         let entry = &state.transactions[&tx.id];
-        if entry.outcome != Outcome::Active {
+            if entry.outcome() != Outcome::Active {
             return Err(Error::Finished);
         }
+        let mut read = entry.read_state();
         if entry.part == 0
-            && entry.live.savepoints.is_none()
+            && read.savepoints.is_none()
             && entry.live.effects.is_none()
             && !state.live.locks_by_transaction.contains_key(&tx.id)
             && !state.live.schema_locks.contains_key(&tx.id)
             && !state.live.transient_object_locks.contains_key(&tx.id)
             && !state.live.tablet_write_reservations.values().any(|reservation| reservation.owner == tx.id)
         {
-            state.live.repeatable_reads.remove(&tx.id);
+            read.reservation = None;
             drop(operation);
             tx.isolation = isolation;
         }
@@ -2195,17 +2917,10 @@ impl Engine {
         };
         let state = self.state.read().unwrap();
         state.running()?;
-        if let Some(tx) = transaction.filter(|tx| {
-            tx.isolation == Isolation::RepeatableRead && !state.live.repeatable_reads.contains_key(&tx.id)
-        }) {
-            drop(state);
-            let mut state = self.state.write().unwrap();
-            state.running()?;
-            self.pin_repeatable_read(&mut state, tx)?;
-            self.snapshot_locked(&state, Some(tx))
-        } else {
-            self.snapshot_locked(&state, transaction)
+        if let Some(tx) = transaction {
+            self.pin_repeatable_read(&state, tx)?;
         }
+        self.snapshot_locked(&state, transaction)
     }
 
     /// Include the durable applied WAL interval after the last commit.
@@ -2217,16 +2932,17 @@ impl Engine {
         state.running()?;
         let applied = self.wal.apply_progress().map_err(Error::Wal)?.end_scn;
         let version = state.latest_version.max(applied);
-        Ok(self.reader.make_snapshot(ReadView { version, transaction: None }))
+        Ok(self.reader.make_snapshot(ReadView { version, transaction: None }, None))
     }
 
-    fn pin_repeatable_read(&self, state: &mut State, tx: &Transaction) -> Result<()> {
+    fn pin_repeatable_read(&self, state: &State, tx: &Transaction) -> Result<()> {
         if tx.isolation == Isolation::RepeatableRead {
-            if state.transactions[&tx.id].outcome != Outcome::Active {
+            let entry = &state.transactions[&tx.id];
+            if entry.outcome() != Outcome::Active {
                 return Err(Error::Finished);
             }
             let version = state.latest_version;
-            state.live.repeatable_reads.entry(tx.id).or_insert_with(|| self.snapshots.reserve(version));
+            entry.read_state().reservation.get_or_insert_with(|| self.snapshots.reserve(version));
         }
         Ok(())
     }
@@ -2240,28 +2956,29 @@ impl Engine {
             version: state.latest_version,
             transaction: None,
         };
-        if let Some(tx) = transaction {
-            let entry = &state.transactions[&tx.id];
-            if entry.outcome != Outcome::Active {
+        let entry = transaction.map(|tx| &state.transactions[&tx.id]);
+        if let Some((tx, entry)) = transaction.zip(entry) {
+            if entry.outcome() != Outcome::Active {
                 return Err(Error::Finished);
             }
+            let read = entry.read_state();
             if tx.isolation == Isolation::RepeatableRead {
-                view.version = state.live.repeatable_reads.get(&tx.id).ok_or(Error::InvalidSnapshot)?.version;
+                view.version = read.version().ok_or(Error::InvalidSnapshot)?;
             }
             view.transaction = Some(OwnWrites {
                 tx: tx.id,
-                sequence: entry.sequence,
-                view_clock: entry.view_clock(),
+                sequence: entry.current_sequence(),
+                view_clock: read.view_clock(),
             });
         }
-        Ok(self.reader.make_snapshot(view))
+        Ok(self.reader.make_snapshot(view, entry))
     }
 
     fn validate_statement(&self, state: &State, tx: TxId, statement: &Statement) -> Result<()> {
         self.check_owner(&statement.boundary.owner)?;
         if statement.boundary.tx != tx
             || !state.transactions[&tx]
-                .live.savepoints
+                .read_state().savepoints
                 .as_deref()
                 .is_some_and(|points| points.boundaries.contains_key(&statement.boundary.index))
         {
@@ -2287,7 +3004,7 @@ impl Engine {
         let _operation = self.lock_active_operation(tx)?;
         let mut state = self.state.write().unwrap();
         state.running()?;
-        if state.transactions[&tx.id].outcome != Outcome::Active {
+        if state.transactions[&tx.id].outcome() != Outcome::Active {
             return Err(Error::Finished);
         }
         self.wal.check_local_append_enabled().map_err(Error::Wal)?;
@@ -2327,7 +3044,7 @@ impl Engine {
     ) -> Result<Option<LockRelease>> {
         self.watch_row_blocker(tx, |state| {
             state.running()?;
-            if state.transactions[&tx.id].outcome != Outcome::Active {
+            if state.transactions[&tx.id].outcome() != Outcome::Active {
                 return Err(Error::Finished);
             }
             Ok(state.write_blocker(tx.id, tablet, keys))
@@ -2346,7 +3063,7 @@ impl Engine {
         let target = target.into();
         self.watch_row_blocker(tx, |state| {
             state.running()?;
-            if state.transactions[&tx.id].outcome != Outcome::Active {
+            if state.transactions[&tx.id].outcome() != Outcome::Active {
                 return Err(Error::Finished);
             }
             self.validate_statement(state, tx.id, statement)?;
@@ -2381,18 +3098,7 @@ impl Engine {
             }) {
                 return Ok(Some(holder));
             }
-            for (writer, outcome) in state.rows.writers_in_range(tablet, &range, &state.transactions) {
-                if writer != tx.id {
-                    match outcome {
-                        Outcome::Committed { version } if version > statement.snapshot.version() => {
-                            return Err(Error::StaleWrite);
-                        }
-                        Outcome::Active => return Ok(Some(writer)),
-                        _ => {}
-                    }
-                }
-            }
-            Ok(None)
+            state.rows.range_write_blocker(tablet, &range, tx.id, statement.snapshot.version())
         })
     }
 
@@ -2432,7 +3138,7 @@ impl Engine {
         let _operation = self.lock_write_operation(tx, parallel)?;
         let mut state = self.state.write().unwrap();
         state.running()?;
-        if state.transactions[&tx.id].outcome != Outcome::Active {
+        if state.transactions[&tx.id].outcome() != Outcome::Active {
             return Err(Error::Finished);
         }
         self.validate_statement(&state, tx.id, statement)?;
@@ -2541,24 +3247,25 @@ impl Engine {
             return Err(Error::ReadOnly);
         }
         let _operation = self.lock_write_operation(tx, parallel)?;
-        let (mut part, first, through, statement_version) = {
+        let (part, first, through, statement_version, buffered) = {
             let state = self.state.read().unwrap();
             state.running()?;
             let entry = &state.transactions[&tx.id];
-            if entry.outcome != Outcome::Active {
+            if entry.outcome() != Outcome::Active {
                 return Err(Error::Finished);
             }
             self.validate_statement(&state, tx.id, statement)?;
             let statement_version = matches!(mode, WriteMode::Write).then(|| statement.snapshot.version());
-            let part = entry.part.checked_add(1).ok_or(Error::Exhausted)?;
-            let first = entry.sequence.checked_add(1).ok_or(Error::Exhausted)?;
+            let part = state.last_part(tx.id).checked_add(1).ok_or(Error::Exhausted)?;
+            let first = entry.current_sequence().checked_add(1).ok_or(Error::Exhausted)?;
             let through = entry
-                .sequence
+                .current_sequence()
                 .checked_add(mutations.len() as u64)
                 .ok_or(Error::Exhausted)?;
-            (part, first, through, statement_version)
+            let buffered = entry.live.writer.lock().unwrap().buffered_redo.clone();
+            (part, first, through, statement_version, buffered)
         };
-        let mut payload = log::encode(
+        let payload = log::encode(
             tx.id,
             part,
             Event::Redo {
@@ -2567,20 +3274,19 @@ impl Engine {
                 rows: mutations,
             },
         )?;
-        let can_buffer = parallel.is_none() && payload.len() <= MAX_BUFFERED_REDO_BYTES;
-        let (has_buffer, extend_buffer) = {
-            let state = self.state.read().unwrap();
-            match state.live.active_writers.get(&tx.id).and_then(|writer| writer.buffered_redo.as_ref()) {
-                Some(redo) => (true, can_buffer && redo.tablet == tablet
-                    && log::can_extend_redo(&redo.payload, &payload, MAX_BUFFERED_REDO_BYTES)),
-                None => (false, false),
+        let can_buffer = parallel.is_none() && log::RedoBuffer::fits_empty(&payload);
+        let reuse_buffer = match buffered {
+            Some(redo) if can_buffer && {
+                let state = self.state.read().unwrap();
+                let budget = self.redo_buffer_budget.load(Ordering::Relaxed);
+                redo.lock().unwrap().reserve(&payload, &state.live.buffered_redo_bytes, budget)
+            } => true,
+            Some(_) => {
+                self.flush_buffered_redo(tx.id)?;
+                false
             }
+            None => false,
         };
-        if has_buffer && !extend_buffer {
-            part = part.checked_add(1).ok_or(Error::Exhausted)?;
-            self.flush_buffered_redo(tx.id)?;
-            log::set_redo_part(&mut payload, part);
-        }
         let records = if payload.len() <= wal::MAX_LOG_BODY_SIZE {
             1
         } else {
@@ -2591,123 +3297,145 @@ impl Engine {
         if can_buffer {
             self.check_append(self.wal.check_local_append_enabled())?;
         }
-        let mut state = self.state.write().unwrap();
-        state.running()?;
-        self.pin_repeatable_read(&mut state, tx)?;
-        state.check_write_keys(
-            tx,
-            target,
-            mutations.iter().map(|mutation| mutation.key),
-            statement_version,
-        )?;
-        if let Some(affected) = affected_rows {
-            let entry = &state.transactions[&tx.id];
-            let view = ReadView {
-                version: state.latest_version,
-                transaction: Some(OwnWrites {
-                    tx: tx.id,
-                    sequence: entry.sequence,
-                    view_clock: entry.view_clock(),
-                }),
+        loop {
+            let state = loop {
+                let state = self.state.read().unwrap();
+                if state.rows.contains_tablet(tablet) { break state; }
+                drop(state);
+                let mut state = self.state.write().unwrap();
+                state.running()?;
+                state.rows.ensure_tablet(tablet);
             };
-            let mut pending = BTreeMap::new();
-            *affected = mutations
-                .iter()
-                .filter(|mutation| {
-                    let exists = pending.get(mutation.key).copied().unwrap_or_else(|| {
-                        !matches!(
-                            state.rows.visible_version(tablet, view, mutation.key, &state.transactions),
-                            Some((None, _))
-                        )
-                    });
-                    pending.insert(mutation.key, mutation.data.value().is_some());
-                    exists
-                })
-                .count();
-        }
-
-        if let WriteMode::Insert(base) = mode {
-            if state.physical_dependencies.get(&tablet).is_some_and(|required| {
-                base.physical_after > required.from_exclusive
-                    || base.physical_through < required.through.min(state.discarded_versions[&tablet])
-            }) {
-                return Err(Error::PhysicalMergeRequired);
-            }
-            let base_limit = state.live.repeatable_reads.get(&tx.id)
-                .map_or(state.latest_version, |reservation| reservation.version);
-            if base.upper_version > base_limit || base.physical_through > base_limit
-                || base.physical_after > base.physical_through
-            {
-                return Err(Error::PhysicalMergeRequired);
-            }
-            let entry = &state.transactions[&tx.id];
-            let view = ReadView {
-                version: state.latest_version,
-                transaction: Some(OwnWrites {
-                    tx: tx.id,
-                    sequence: entry.sequence,
-                    view_clock: entry.view_clock(),
-                }),
-            };
-            let mut keys = BTreeSet::new();
-            for (index, row) in mutations.iter().enumerate() {
-                let change = state
-                    .rows
-                    .visible_version(tablet, view, row.key, &state.transactions);
-                let covered_by_storage = match change {
-                    Some((_, VisibleVersion::Committed { version })) => {
-                        let covered = base.physical_after < version && version <= base.physical_through;
-                        if !covered && version <= base.upper_version {
-                            return Err(Error::PhysicalMergeRequired);
-                        }
-                        covered
-                    }
-                    _ => false,
-                };
-                let exists = match change {
-                    Some((value, _)) if !covered_by_storage => value.is_some(),
-                    _ => base.rows[index] == BaseRow::Present,
-                };
-                if exists || !keys.insert(row.key) {
-                    return Err(Error::DuplicateKey { row: index });
+            state.running()?;
+            self.pin_repeatable_read(&state, tx)?;
+            state.check_write_admission(tx, target)?;
+            if let Some(locks) = state.live.row_locks.get(&tablet) {
+                if mutations.iter().any(|row| locks.get(row.key).is_some_and(|owner| *owner != tx.id)) {
+                    return Err(Error::Conflict);
                 }
             }
-        }
-
-        let budget = self.redo_buffer_budget.load(Ordering::Relaxed);
-        let available = budget.saturating_sub(state.live.buffered_redo_bytes);
-        let new_buffer = !extend_buffer && can_buffer && available >= MAX_BUFFERED_REDO_BYTES
-            && payload.try_reserve_exact(MAX_BUFFERED_REDO_BYTES - payload.len()).is_ok()
-            && payload.capacity() <= available;
-        if new_buffer {
-            state.live.buffered_redo_bytes += payload.capacity();
-        }
-        let writer = state.live.active_writers.entry(tx.id).or_default();
-        let write = writer.tablets.entry(tablet).or_insert(ActiveTabletWrite {
-            oldest_schema: target.schema_version,
-            first_version: None,
-        });
-        write.oldest_schema = write.oldest_schema.min(target.schema_version);
-        // Versions reserve these keys while I/O is outstanding. Snapshot creation
-        // for this transaction waits for the operation guard before observing them.
-        state.rows.install(tablet, tx.id, first, mutations);
-        if extend_buffer || new_buffer {
-            let writer = state.live.active_writers.get_mut(&tx.id).unwrap();
-            if let Some(redo) = writer.buffered_redo.as_mut() {
-                log::extend_redo(&mut redo.payload, &payload);
-            } else {
-                writer.buffered_redo = Some(BufferedRedo { tablet, payload });
+            if let WriteMode::Insert(base) = mode {
+                if state.physical_dependencies.get(&tablet).is_some_and(|required| {
+                    base.physical_after > required.from_exclusive
+                        || base.physical_through < required.through.min(state.discarded_versions[&tablet])
+                }) {
+                    return Err(Error::PhysicalMergeRequired);
+                }
+                let base_limit = state.transactions[&tx.id].read_state().version().unwrap_or(state.latest_version);
+                if base.upper_version > base_limit || base.physical_through > base_limit
+                    || base.physical_after > base.physical_through
+                {
+                    return Err(Error::PhysicalMergeRequired);
+                }
             }
-            if dml_counts != DmlCounts::default() {
+            let entry = &state.transactions[&tx.id];
+            let visibility = Arc::clone(&entry.visibility);
+            let read_version = statement_version.or_else(|| {
+                (tx.isolation == Isolation::RepeatableRead).then(|| entry.read_state().version()).flatten()
+            });
+            let view = ReadView {
+                version: state.latest_version,
+                transaction: Some(OwnWrites { tx: tx.id, sequence: entry.current_sequence(), view_clock: entry.view_clock() }),
+            };
+
+            let chains = state.rows.reserve_batch(tablet, mutations);
+            let mut guards = match chains.try_lock() {
+                Ok(guards) => guards,
+                Err(busy) => {
+                    // A row latch can outlive State. Sleeping under State would block
+                    // unrelated transactions that need to publish a commit.
+                    drop(state);
+                    #[cfg(test)]
+                    {
+                        let hook = self.before_row_wait.lock().unwrap().clone();
+                        if let Some(hook) = hook { hook(tx.id); }
+                    }
+                    drop(busy.lock().unwrap());
+                    let mut state = self.state.write().unwrap();
+                    for row in mutations { state.rows.cancel_reservation(tablet, row); }
+                    drop(state);
+                    self.check_deadline_locked(tx)?;
+                    continue;
+                }
+            };
+            let mut writer = entry.live.writer.lock().unwrap();
+            let previous = writer.tablets.get(&tablet).copied();
+            let write = writer.tablets.entry(tablet).or_insert(ActiveTabletWrite {
+                oldest_schema: target.schema_version, first_version: None,
+            });
+            write.oldest_schema = write.oldest_schema.min(target.schema_version);
+            // The operation guard excludes decisions for this transaction. Register
+            // the tablet first so DDL observes the writer throughout staging.
+            let budget = self.redo_buffer_budget.load(Ordering::Relaxed);
+            let new_buffer = if can_buffer && !reuse_buffer {
+                let mut buffer = log::RedoBuffer::default();
+                buffer.reserve(&payload, &state.live.buffered_redo_bytes, budget).then_some(buffer)
+            } else {
+                None
+            };
+            let allocated = new_buffer.as_ref().map_or(0, log::RedoBuffer::capacity);
+            if let Some(buffer) = new_buffer {
+                writer.buffered_redo = Some(Arc::new(Mutex::new(buffer)));
+            }
+            let buffered = writer.buffered_redo.clone();
+            if buffered.is_some() && dml_counts != DmlCounts::default() {
                 writer.dml_stats.push(DmlDelta { tablet, first, counts: dml_counts });
             }
-            let entry = state.transactions.get_mut(&tx.id).unwrap();
-            entry.sequence = through;
-            entry.live.buffered_rows += mutations.len() as u64;
-            entry.row_count += mutations.len();
-            return Ok(log::UndoRange { after: first - 1, through });
+            drop(writer);
+            drop(state);
+
+            #[cfg(test)]
+            {
+                let hook = self.before_row_install.lock().unwrap().clone();
+                if let Some(hook) = hook { hook(tx.id); }
+            }
+            let base = match mode { WriteMode::Insert(base) => Some(base), WriteMode::Write => None };
+            let stage = guards.stage(tx.id, first, mutations, view, read_version, base, affected_rows.is_some(), &visibility);
+            drop(guards);
+            drop(chains);
+            if let (Some(redo), Ok(count)) = (&buffered, &stage) {
+                if !self.reader.fenced.load(Ordering::Acquire) {
+                    redo.lock().unwrap().push(&payload);
+                    visibility.resident_rows.fetch_add(mutations.len(), Ordering::Relaxed);
+                    visibility.buffered_rows.fetch_add(mutations.len() as u64, Ordering::Release);
+                    if let Some(affected) = affected_rows { *affected = *count; }
+                    return Ok(log::UndoRange { after: first - 1, through });
+                }
+            }
+            let mut state = self.state.write().unwrap();
+            let installed = stage.is_ok();
+            let stage = stage.and_then(|count| match if self.reader.fenced.load(Ordering::Acquire) { Err(Error::Fenced) } else { state.running() } {
+                Ok(()) => Ok(count),
+                Err(error) => {
+                    state.rows.remove_staged(tablet, tx.id, first, mutations);
+                    Err(error)
+                }
+            });
+            match stage {
+                Ok(count) => {
+                    if let Some(affected) = affected_rows { *affected = count; }
+                }
+                Err(error) => {
+                    if !installed {
+                        for row in mutations { state.rows.cancel_reservation(tablet, row); }
+                    }
+                    let writer = state.transactions.get_mut(&tx.id).unwrap().live.writer.get_mut().unwrap();
+                    if buffered.is_some() && dml_counts != DmlCounts::default() {
+                        writer.dml_stats.pop();
+                    }
+                    if allocated != 0 {
+                        writer.buffered_redo.take();
+
+                    }
+                    if let Some(old) = previous { writer.tablets.insert(tablet, old); } else { writer.tablets.remove(&tablet); }
+                    state.live.buffered_redo_bytes.fetch_sub(allocated, Ordering::Relaxed);
+                    state.live.lock_waits.notify_release(tx.id);
+                    return Err(error);
+                }
+            }
+            drop(state);
+            break;
         }
-        drop(state);
         let (apply, earlier) = match self.append_redo(tx.id, tablet, part, first, payload) {
             Err(error @ Error::Wal(wal::Error::LocalAppendDisabled)) => {
                 let mut state = self.state.write().unwrap();
@@ -2719,7 +3447,7 @@ impl Engine {
         };
 
         let mut state = self.state.write().unwrap();
-        let writer = state.live.active_writers.get_mut(&tx.id).unwrap();
+        let writer = state.transactions.get_mut(&tx.id).unwrap().live.writer.get_mut().unwrap();
         if dml_counts != DmlCounts::default() {
             writer.dml_stats.push(DmlDelta { tablet, first, counts: dml_counts });
         }
@@ -2731,7 +3459,7 @@ impl Engine {
         let entry = state.transactions.get_mut(&tx.id).unwrap();
         entry.sequence = through;
         entry.part = last_part;
-        entry.row_count += mutations.len();
+        entry.visibility.resident_rows.fetch_add(mutations.len(), Ordering::Relaxed);
         drop(state);
         self.check_append(apply.mark_applied())?;
         // Keep the applied frontier before the first fragment until the
@@ -2772,27 +3500,33 @@ impl Engine {
     }
 
     fn flush_buffered_redo(&self, id: TxId) -> Result<()> {
-        let payload = {
+        let records = {
             let state = self.state.read().unwrap();
             state.running()?;
-            let Some(redo) = state.live.active_writers.get(&id).and_then(|writer| writer.buffered_redo.as_ref()) else {
-                return Ok(());
-            };
-            redo.payload.clone()
+            state.buffered_records(id)
         };
-        let apply = self.append(payload)?;
-        self.state.write().unwrap().confirm_buffered_redo(id, apply.position());
-        self.check_append(apply.mark_applied())
+        if records.is_empty() {
+            return Ok(());
+        }
+        #[cfg(test)]
+        self.pause_before_enqueue();
+        let ticket = self.submit_append(|wal| wal.submit_owned_batch_for_apply(records),
+            |error| self.handle_append_error(error))?;
+        let (mut preceding, last) = self.check_append(ticket.wait())?;
+        preceding.push(last);
+        self.state.write().unwrap().confirm_buffered_redo(id, &preceding);
+        let last = preceding.pop().expect("the append batch has a durable tail");
+        self.check_append(last.mark_applied_with(preceding))
     }
 
     pub fn begin_statement(&self, tx: &Transaction) -> Result<Statement> {
         self.check_owner(&tx.owner)?;
         let _operation = self.lock_active_operation(tx)?;
-        let mut state = self.state.write().unwrap();
+        let state = self.state.read().unwrap();
         state.running()?;
-        self.pin_repeatable_read(&mut state, tx)?;
+        self.pin_repeatable_read(&state, tx)?;
         let mut snapshot = self.snapshot_locked(&state, Some(tx))?;
-        let boundary = self.create_savepoint(&mut state, tx, None)?;
+        let boundary = self.create_savepoint(&state, tx, None)?;
         snapshot.statement = Some(boundary.index);
         Ok(Statement { snapshot, boundary })
     }
@@ -2821,7 +3555,7 @@ impl Engine {
         let mut snapshot = statement.snapshot.clone();
         snapshot.view.transaction = Some(OwnWrites {
             tx: tx.id,
-            sequence: entry.sequence,
+            sequence: entry.current_sequence(),
             view_clock: entry.view_clock(),
         });
         Ok(snapshot)
@@ -2853,14 +3587,14 @@ impl Engine {
         if rollback {
             self.rollback_to_locked(tx, boundary.index, true)
         } else {
-            let mut state = self.state.write().unwrap();
+            let state = self.state.read().unwrap();
             state.running()?;
-            let entry = state.transactions.get_mut(&tx.id).unwrap();
-            if entry.outcome != Outcome::Active {
+            let entry = &state.transactions[&tx.id];
+            if entry.outcome() != Outcome::Active {
                 return Err(Error::Finished);
             }
             if entry
-                .live.savepoints
+                .read_state().savepoints
                 .as_deref_mut()
                 .and_then(|points| points.boundaries.remove(&boundary.index))
                 .is_none()
@@ -2876,16 +3610,17 @@ impl Engine {
     pub fn refresh_retry_snapshot(&self, tx: &Transaction) -> Result<()> {
         self.check_owner(&tx.owner)?;
         let _operation = self.lock_active_operation(tx)?;
-        let mut state = self.state.write().unwrap();
+        let state = self.state.read().unwrap();
         state.running()?;
         let entry = &state.transactions[&tx.id];
-        if entry.outcome != Outcome::Active {
+        if entry.outcome() != Outcome::Active {
             return Err(Error::Finished);
         }
-        let live_rows = entry.sequence != 0 && entry.undo.get(&0) != Some(&entry.sequence);
+        let live_rows = entry.current_sequence() != 0 && entry.visibility.undo_ranges().get(&0) != Some(&entry.current_sequence());
+        let mut read = entry.read_state();
         if live_rows
             || entry.live.effects.is_some()
-            || entry.live.savepoints.as_ref().is_some_and(|points| !points.boundaries.is_empty())
+            || read.savepoints.as_ref().is_some_and(|points| !points.boundaries.is_empty())
             || state.live.locks_by_transaction.contains_key(&tx.id)
             || state.live.schema_locks.contains_key(&tx.id)
             || state.live.transient_object_locks.contains_key(&tx.id)
@@ -2893,16 +3628,16 @@ impl Engine {
         {
             return Err(Error::InvalidStatement);
         }
-        state.live.repeatable_reads.remove(&tx.id);
+        read.reservation = None;
         Ok(())
     }
 
     pub fn savepoint(&self, tx: &Transaction) -> Result<Savepoint> {
         self.check_owner(&tx.owner)?;
         let _operation = self.lock_active_operation(tx)?;
-        let mut state = self.state.write().unwrap();
+        let state = self.state.read().unwrap();
         state.running()?;
-        self.create_savepoint(&mut state, tx, None)
+        self.create_savepoint(&state, tx, None)
     }
 
     /// Discard an anonymous savepoint while retaining the writes made after it.
@@ -2914,14 +3649,14 @@ impl Engine {
         }
         let operation = tx.lock_operation()?;
         operation.require_serial()?;
-        let mut state = self.state.write().unwrap();
+        let state = self.state.read().unwrap();
         state.running()?;
-        let entry = state.transactions.get_mut(&tx.id).unwrap();
-        if entry.outcome != Outcome::Active {
+        let entry = &state.transactions[&tx.id];
+        if entry.outcome() != Outcome::Active {
             return Err(Error::Finished);
         }
         entry
-            .live.savepoints
+            .read_state().savepoints
             .as_deref_mut()
             .and_then(|points| points.boundaries.remove(&point.index))
             .ok_or(Error::InvalidSavepoint)?;
@@ -2932,13 +3667,14 @@ impl Engine {
     pub fn begin_savepoint_scope(&self, tx: &Transaction) -> Result<SavepointScope> {
         self.check_owner(&tx.owner)?;
         let _operation = self.lock_active_operation(tx)?;
-        let mut state = self.state.write().unwrap();
+        let state = self.state.read().unwrap();
         state.running()?;
-        let entry = state.transactions.get_mut(&tx.id).unwrap();
-        if entry.outcome != Outcome::Active {
+        let entry = &state.transactions[&tx.id];
+        if entry.outcome() != Outcome::Active {
             return Err(Error::Finished);
         }
-        let points = entry.live.savepoints.get_or_insert_with(Default::default);
+        let mut read = entry.read_state();
+        let points = read.savepoints.get_or_insert_with(Default::default);
         let index = points.view_clock.checked_add(1).ok_or(Error::Exhausted)?;
         points.view_clock = index;
         points.scopes.push(index);
@@ -2953,13 +3689,14 @@ impl Engine {
             return Err(Error::InvalidSavepoint);
         }
         let _operation = self.lock_active_operation(tx)?;
-        let mut state = self.state.write().unwrap();
+        let state = self.state.read().unwrap();
         state.running()?;
-        let entry = state.transactions.get_mut(&tx.id).unwrap();
-        if entry.outcome != Outcome::Active {
+        let entry = &state.transactions[&tx.id];
+        if entry.outcome() != Outcome::Active {
             return Err(Error::Finished);
         }
-        let points = entry.live.savepoints.as_deref_mut().ok_or(Error::InvalidSavepoint)?;
+        let mut read = entry.read_state();
+        let points = read.savepoints.as_deref_mut().ok_or(Error::InvalidSavepoint)?;
         if points.scopes.last().copied() != Some(scope.index) {
             return Err(Error::InvalidSavepoint);
         }
@@ -2984,21 +3721,22 @@ impl Engine {
         let state = self.state.read().unwrap();
         state.running()?;
         let entry = &state.transactions[&tx.id];
-        if entry.outcome != Outcome::Active {
+        if entry.outcome() != Outcome::Active {
             return Err(Error::Finished);
         }
         let (sequence, effect_count) = match since {
             Some(name) => {
-                let points = entry.live.savepoints.as_deref().ok_or(Error::InvalidSavepoint)?;
+                let read = entry.read_state();
+                let points = read.savepoints.as_deref().ok_or(Error::InvalidSavepoint)?;
                 let index = points.named_point(name).ok_or(Error::InvalidSavepoint)?;
                 let point = &points.boundaries[&index];
                 (point.sequence, point.effect_count)
             }
             None => (0, 0),
         };
-        let all_rows_undone = entry.undo.range(..entry.sequence).next_back()
-            .is_some_and(|(&after, &through)| after <= sequence && through >= entry.sequence);
-        Ok((sequence < entry.sequence && !all_rows_undone)
+        let all_rows_undone = entry.visibility.undo_ranges().range(..entry.current_sequence()).next_back()
+            .is_some_and(|(&after, &through)| after <= sequence && through >= entry.current_sequence());
+        Ok((sequence < entry.current_sequence() && !all_rows_undone)
             || entry.live.effects.as_deref().is_some_and(|effects| effects.len() > effect_count))
     }
 
@@ -3006,15 +3744,15 @@ impl Engine {
         validate_savepoint_name(name)?;
         self.check_owner(&tx.owner)?;
         let _operation = self.lock_active_operation(tx)?;
-        let mut state = self.state.write().unwrap();
+        let state = self.state.read().unwrap();
         state.running()?;
         if !replace
-            && state.transactions[&tx.id].live.savepoints.as_deref()
+            && state.transactions[&tx.id].read_state().savepoints.as_deref()
                 .is_some_and(|points| points.named_point(name).is_some())
         {
             return Ok(());
         }
-        self.create_savepoint(&mut state, tx, Some(name)).map(|_| ())
+        self.create_savepoint(&state, tx, Some(name)).map(|_| ())
     }
 
     pub fn rollback_to_named(&self, tx: &Transaction, name: &[u8]) -> Result<()> {
@@ -3024,11 +3762,12 @@ impl Engine {
             let state = self.state.read().unwrap();
             state.running()?;
             let entry = &state.transactions[&tx.id];
-            if entry.outcome != Outcome::Active {
+            if entry.outcome() != Outcome::Active {
                 return Err(Error::Finished);
             }
-            entry
-                .live.savepoints
+            let read = entry.read_state();
+            read
+                .savepoints
                 .as_deref()
                 .and_then(|points| points.named_point(name))
                 .ok_or(Error::InvalidSavepoint)?
@@ -3039,14 +3778,15 @@ impl Engine {
     pub fn release_savepoint_named(&self, tx: &Transaction, name: &[u8]) -> Result<()> {
         self.check_owner(&tx.owner)?;
         let _operation = self.lock_active_operation(tx)?;
-        let mut state = self.state.write().unwrap();
+        let state = self.state.read().unwrap();
         state.running()?;
-        let entry = state.transactions.get_mut(&tx.id).unwrap();
-        if entry.outcome != Outcome::Active {
+        let entry = &state.transactions[&tx.id];
+        if entry.outcome() != Outcome::Active {
             return Err(Error::Finished);
         }
-        let points = entry
-            .live.savepoints
+        let mut read = entry.read_state();
+        let points = read
+            .savepoints
             .as_deref_mut()
             .ok_or(Error::InvalidSavepoint)?;
         let index = points.named_point(name).ok_or(Error::InvalidSavepoint)?;
@@ -3058,15 +3798,16 @@ impl Engine {
 
     fn create_savepoint(
         &self,
-        state: &mut State,
+        state: &State,
         tx: &Transaction,
         name: Option<&[u8]>,
     ) -> Result<Savepoint> {
-        let entry = state.transactions.get_mut(&tx.id).unwrap();
-        if entry.outcome != Outcome::Active {
+        let entry = &state.transactions[&tx.id];
+        if entry.outcome() != Outcome::Active {
             return Err(Error::Finished);
         }
-        let points = entry.live.savepoints.get_or_insert_with(Default::default);
+        let mut read = entry.read_state();
+        let points = read.savepoints.get_or_insert_with(Default::default);
         let index = points.view_clock.checked_add(1).ok_or(Error::Exhausted)?;
         if let Some(previous) = name.and_then(|name| points.named_point(name)) {
             points.boundaries.remove(&previous);
@@ -3075,7 +3816,7 @@ impl Engine {
         points.boundaries.insert(
             index,
             SavepointEntry {
-                sequence: entry.sequence,
+                sequence: entry.current_sequence(),
                 row_lock_count: state.live.locks_by_transaction.get(&tx.id).map_or(0, Vec::len),
                 object_lock_count: state.live.transient_object_locks.get(&tx.id).map_or(0, Vec::len),
                 effect_count: entry.live.effects.as_deref().map_or(0, log::EffectBatch::len),
@@ -3104,11 +3845,12 @@ impl Engine {
             let state = self.state.read().unwrap();
             state.running()?;
             let entry = &state.transactions[&tx.id];
-            if entry.outcome != Outcome::Active {
+            if entry.outcome() != Outcome::Active {
                 return Err(Error::Finished);
             }
-            let point = entry
-                .live.savepoints
+            let read = entry.read_state();
+            let point = read
+                .savepoints
                 .as_deref()
                 .and_then(|points| points.boundaries.get(&index))
                 .ok_or(if release {
@@ -3116,11 +3858,11 @@ impl Engine {
                 } else {
                     Error::InvalidSavepoint
                 })?;
-            let next_view_clock = entry.view_clock().checked_add(1).ok_or(Error::Exhausted)?;
+            let next_view_clock = read.view_clock().checked_add(1).ok_or(Error::Exhausted)?;
             (
-                entry.last_part(),
+                state.last_part(tx.id),
                 point.sequence,
-                entry.sequence,
+                entry.current_sequence(),
                 point.row_lock_count,
                 point.object_lock_count,
                 point.effect_count,
@@ -3152,13 +3894,15 @@ impl Engine {
         }
         // Views issued after the target inherit at least its clock. Views
         // issued after this rollback use a new clock outside the invalid range.
-        let points = entry.live.savepoints.as_deref_mut().unwrap();
+        let mut read = entry.read_state();
+        let points = read.savepoints.as_deref_mut().unwrap();
         insert_range(&mut points.invalid_views, index - 1, points.view_clock);
         points.view_clock = next_view_clock;
         points.scopes.retain(|&scope| scope < index);
         points
             .boundaries
             .retain(|id, _| *id < index || (!release && *id == index));
+        drop(read);
         if discarded_effects {
             state.live.tablet_write_reservations.retain(|_, reservation| {
                 reservation.owner != tx.id
@@ -3242,7 +3986,7 @@ impl Engine {
             }
         }
         let entry = state.transactions.get_mut(&id).unwrap();
-        if entry.outcome != Outcome::Active {
+        if entry.outcome() != Outcome::Active {
             return Err(Error::Finished);
         }
         if let Some((owner, true)) = effect.write_reservation() {
@@ -3289,7 +4033,7 @@ impl Engine {
         held_owner: Option<ObjectLockOwner>,
     ) -> Result<()> {
         state.running()?;
-        if state.transactions[&id].outcome != Outcome::Active {
+        if state.transactions[&id].outcome() != Outcome::Active {
             return Err(Error::Finished);
         }
         for &(object, mode) in locks {
@@ -3360,7 +4104,7 @@ impl Engine {
         let _operation = self.lock_active_operation(tx)?;
         let mut state = self.state.write().unwrap();
         state.running()?;
-        if state.transactions[&tx.id].outcome != Outcome::Active {
+        if state.transactions[&tx.id].outcome() != Outcome::Active {
             return Err(Error::Finished);
         }
         self.wal.check_local_append_enabled().map_err(Error::Wal)?;
@@ -3439,7 +4183,7 @@ impl Engine {
             let entry = &state.transactions[&tx.id];
             match &entry.live.effects {
                 Some(effects) => {
-                    let part = entry.last_part().checked_add(1).ok_or(Error::Exhausted)?;
+                    let part = state.last_part(tx.id).checked_add(1).ok_or(Error::Exhausted)?;
                     let payload = log::encode(tx.id, part, Event::CommitEffects(effects))?;
                     Some((part, payload))
                 }
@@ -3454,7 +4198,7 @@ impl Engine {
         };
         self.flush_buffered_redo(tx.id)?;
         let apply = self.enqueue_commit(tx.id, payload)?;
-        let (pending, state) = self.wait_for_commit(apply.position().lsn)?;
+        let (pending, state) = self.wait_for_commit(apply.decision.position().lsn)?;
         let effects = Arc::clone(state.transactions[&tx.id].live.effects.as_ref().unwrap());
         drop(state);
         drop(pending);
@@ -3483,36 +4227,36 @@ impl Engine {
     pub fn tablet_write_blocker(&self, tablet: TabletId, barrier: TabletWriteBarrier) -> Result<Option<TxId>> {
         let state = self.state.read().unwrap();
         state.running()?;
-        Ok(state.live.active_writers.iter().find_map(|(&tx, writer)| {
+        let blocker = state.transactions.active_entries().find_map(|(&tx, entry)| {
+            let writer = entry.live.writer.lock().unwrap();
             let write = writer.tablets.get(&tablet)?;
             let crosses = match barrier {
                 TabletWriteBarrier::Schema(version) => write.oldest_schema < Some(version),
                 TabletWriteBarrier::Version(version) => write.first_version.is_none_or(|first| first < version),
             };
             crosses.then_some(tx)
-        }))
+        });
+        Ok(blocker)
     }
 
     /// Read activity without holding the transaction state while the caller consumes it.
     pub fn active_transactions(&self) -> Result<Vec<TransactionActivity>> {
         let state = self.state.read().unwrap();
         state.running()?;
-        if state.live.undecided == 0 {
+        if state.live.undecided.load(Ordering::Relaxed) == 0 {
             return Ok(Vec::new());
         }
-        let mut activity = Vec::with_capacity(state.live.undecided);
-        for (&id, entry) in &state.transactions {
-            if entry.outcome == Outcome::Active {
-                activity.push(TransactionActivity {
-                    id,
-                    client_id: entry.live.client_id,
-                    explicit: entry.live.explicit,
-                    read_only: entry.live.read_only,
-                    sequence: entry.sequence,
-                    has_writes: entry.row_count > 0 || entry.live.effects.is_some(),
-                    read_version: state.live.repeatable_reads.get(&id).map(|reservation| reservation.version),
-                });
-            }
+        let mut activity = Vec::with_capacity(state.live.undecided.load(Ordering::Relaxed));
+        for (&id, entry) in state.transactions.active_entries() {
+            activity.push(TransactionActivity {
+                id,
+                client_id: entry.live.client_id,
+                explicit: entry.live.explicit,
+                read_only: entry.live.read_only,
+                sequence: entry.current_sequence(),
+                has_writes: entry.visibility.resident_rows.load(Ordering::Acquire) > 0 || entry.live.effects.is_some(),
+                read_version: entry.read_state().version(),
+            });
         }
         Ok(activity)
     }
@@ -3520,7 +4264,7 @@ impl Engine {
     pub fn outcome(&self, id: TxId) -> Result<Option<Outcome>> {
         let state = self.state.read().unwrap();
         state.running()?;
-        Ok(state.transactions.get(&id).map(|entry| entry.outcome))
+        Ok(state.transactions.get(&id).map(|entry| entry.outcome()))
     }
 
     /// Read the outcome while a handle keeps it retained.
@@ -3592,7 +4336,7 @@ impl Engine {
         if !committing {
             if outcome.is_ok() {
                 *operation = TransactionOperation::Idle;
-            } else if self.state.read().unwrap().transactions[&tx.id].outcome == Outcome::Active {
+            } else if self.state.read().unwrap().transactions[&tx.id].outcome() == Outcome::Active {
                 // A failed abort must remain retryable without admitting a later commit.
                 *operation = TransactionOperation::RollbackRequired;
             }
@@ -3602,16 +4346,28 @@ impl Engine {
 
     fn decide_locked(&self, id: TxId, decision: Decision, wait_end: WaitEnd) -> Result<Outcome> {
         let part = {
-            let state = self.state.read().unwrap();
+            let mut state = self.state.write().unwrap();
             state.running()?;
             let entry = &state.transactions[&id];
             if entry.live.effects.is_some() && decision == Decision::Commit {
                 return Err(Error::EffectsPending);
             }
-            match (decision, entry.outcome) {
+            match (decision, entry.outcome()) {
                 (Decision::Commit, Outcome::Committed { .. })
-                | (Decision::Abort, Outcome::Aborted) => return Ok(entry.outcome),
-                (_, Outcome::Active) => entry.last_part(),
+                | (Decision::Abort, Outcome::Aborted) => return Ok(entry.outcome()),
+                (Decision::Commit, Outcome::Active) if state.last_part(id) == 0 => {
+                    // No WAL record or staged effect depends on this decision.
+                    // Keep the live handle idempotent without advancing either frontier.
+                    if let Err(error) = self.wal.check_local_append_enabled() {
+                        drop(state);
+                        return Err(self.handle_append_error(error));
+                    }
+                    let outcome = Outcome::Committed { version: state.latest_version };
+                    state.transactions.decide(id, 0, outcome);
+                    release_decision_resources(&self.deadlines, &mut state, id, outcome, wait_end);
+                    return Ok(outcome);
+                }
+                (_, Outcome::Active) => state.last_part(id),
                 _ => return Err(Error::Finished),
             }
         };
@@ -3625,44 +4381,124 @@ impl Engine {
         let position = apply.position();
         let mut state = self.state.write().unwrap();
         let outcome = state.apply_decision::<&[u8]>(id, next_part, decision, position.scn, &[]);
-        self.release_decision_resources(&mut state, id, outcome, wait_end);
+        release_decision_resources(&self.deadlines, &mut state, id, outcome, wait_end);
         drop(state);
         self.check_append(apply.mark_applied())?;
         Ok(outcome)
     }
 
-    fn commit_durable(&self, id: TxId, part: u64) -> Result<Outcome> {
-        let payload = log::encode(id, part, Event::Decision(Decision::Commit))?;
-        let apply = self.enqueue_commit(id, payload)?;
-        self.publish_commit(id, part, apply, &[])
+    /// Submit a row-only decision. A successful admission transfers the
+    /// callback and leaves commit publication with the engine.
+    pub fn submit_row_commit(
+        &self,
+        tx: &Transaction,
+        notify: impl FnOnce(Result<Outcome>) + Send + 'static,
+    ) -> Result<bool> {
+        self.check_owner(&tx.owner)?;
+        let mut operation = self.lock_active_operation(tx)?;
+        let id = tx.id;
+        let (part, mut records) = {
+            let state = self.state.read().unwrap();
+            state.running()?;
+            let entry = &state.transactions[&id];
+            let part = state.last_part(id);
+            if entry.outcome() != Outcome::Active || entry.live.effects.is_some() || part == 0 {
+                return Ok(false);
+            }
+            (part.checked_add(1).ok_or(Error::Exhausted)?, state.buffered_records(id))
+        };
+        records.push(log::encode(id, part, Event::Decision(Decision::Commit))?);
+        let bytes = records.iter().map(Vec::len).sum();
+        if records.len() > wal::MAX_APPEND_BATCH_REQUESTS || bytes > wal::MAX_APPEND_BATCH_BYTES {
+            return Ok(false);
+        }
+        let Some(permit) = DeferredPermit::take(&self.deferred_count) else { return Ok(false) };
+        let notify = Box::new(move |result| {
+            drop(permit);
+            notify(result)
+        });
+        match self.deferred.try_send(DeferredCommit { id, part, records, bytes, notify }) {
+            Ok(()) => {
+                *operation = TransactionOperation::Committing;
+                Ok(true)
+            }
+            Err(TrySendError::Full(_)) => Ok(false),
+            Err(TrySendError::Disconnected(_)) => Err(Error::Fenced),
+        }
     }
 
-    fn enqueue_commit(&self, id: TxId, payload: Vec<u8>) -> Result<DurableApply> {
+    fn commit_durable(&self, id: TxId, part: u64) -> Result<Outcome> {
+        let payload = log::encode(id, part, Event::Decision(Decision::Commit))?;
+        #[cfg(test)]
+        let observe = self.before_publish.lock().unwrap().is_some();
+        #[cfg(test)]
+        if observe {
+            let ticket = self.reserve_commit(id, payload, |ticket| {
+                (PendingCommit::default(), ticket)
+            })?;
+            let lsn = ticket.position().lsn;
+            let receipt = RowCommitReceipt::Observed(self.wait_commit(id, ticket)?);
+            let mut pending = self.publisher.pending.lock().unwrap();
+            let entry = pending.get_mut(&lsn).ok_or(Error::CommitUnknown)?;
+            entry.rows = Some(RowPublication { id, part, receipt });
+            let turn = Arc::clone(&entry.turn);
+            self.publisher.wake_head(&pending);
+            drop(pending);
+            return turn.wait_outcome();
+        }
+        let turn = self.reserve_commit(id, payload, |ticket| {
+            let rows = Some(RowPublication { id, part, receipt: RowCommitReceipt::Queued(ticket) });
+            let turn = Arc::new(CommitTurn::default());
+            (PendingCommit { turn: Arc::clone(&turn), rows, notify: None }, turn)
+        })?;
+        turn.wait_outcome()
+    }
+
+    fn enqueue_commit(&self, id: TxId, payload: Vec<u8>) -> Result<DurableCommit> {
+        let ticket = self.reserve_commit(id, payload, |ticket| (PendingCommit::default(), ticket))?;
+        self.wait_commit(id, ticket)
+    }
+
+    fn reserve_commit<T>(
+        &self,
+        id: TxId,
+        payload: Vec<u8>,
+        register: impl FnOnce(TrackedAppendBatch) -> (PendingCommit, T),
+    ) -> Result<T> {
         #[cfg(test)]
         self.pause_before_enqueue();
-        let (redo, ticket) = {
-            let mut pending = self.pending_commits.lock().unwrap();
-            let buffered = self.state.read().unwrap().live.active_writers.get(&id)
-                .and_then(|writer| writer.buffered_redo.as_ref())
-                .map(|redo| redo.payload.clone());
-            let on_error = |error| self.handle_wal_error(error, &mut pending);
-            let (redo, ticket) = if let Some(buffered) = buffered {
-                let [redo, commit] = self.submit_append(
-                    |wal| wal.submit_owned_pair_for_apply(buffered, payload), on_error)?;
-                (Some(redo), commit)
+        let mut records = self.state.read().unwrap().buffered_records(id);
+        let result = {
+            let _admission = self.commit_admission.lock().unwrap();
+            let on_error = |error| self.handle_append_error(error);
+            let ticket = if records.is_empty() {
+                self.enqueue(payload, 0, on_error)?.into()
             } else {
-                (None, self.enqueue(payload, 0, on_error)?)
+                records.push(payload);
+                self.submit_append(|wal| wal.submit_owned_batch_for_apply(records), on_error)?
             };
-            pending.push_back(ticket.position().lsn);
-            (redo, ticket)
+            let mut pending = self.publisher.pending.lock().unwrap();
+            // Retirement may fence the engine after a durable reservation was accepted.
+            if self.reader.fenced.load(Ordering::Acquire) {
+                return Err(Error::CommitUnknown);
+            }
+            let lsn = ticket.position().lsn;
+            let (entry, result) = register(ticket);
+            let wake = pending.is_empty() && entry.rows.is_some();
+            pending.insert(lsn, entry);
+            if wake {
+                self.publisher.ready.notify_one();
+            }
+            result
         };
-        let apply = self.check_append(ticket.wait()).map_err(|_| Error::CommitUnknown)?;
-        if let Some(redo) = redo {
-            let redo = self.check_append(redo.wait()).map_err(|_| Error::CommitUnknown)?;
-            self.state.write().unwrap().confirm_buffered_redo(id, redo.position());
-            self.check_append(redo.mark_applied()).map_err(|_| Error::CommitUnknown)?;
-        }
+        Ok(result)
+    }
 
+    fn wait_commit(&self, id: TxId, ticket: TrackedAppendBatch) -> Result<DurableCommit> {
+        let (redo, decision) = self.check_append(ticket.wait()).map_err(|_| Error::CommitUnknown)?;
+
+        #[cfg(not(test))]
+        let _ = id;
         #[cfg(test)]
         {
             let callback = self.before_publish.lock().unwrap().clone();
@@ -3671,82 +4507,53 @@ impl Engine {
             }
             crate::tests::crash_after_durable_commit();
         }
-        Ok(apply)
+        Ok(DurableCommit { decision, redo })
     }
 
     fn wait_for_commit(
         &self,
         lsn: u64,
-    ) -> Result<(MutexGuard<'_, VecDeque<u64>>, RwLockWriteGuard<'_, State>)> {
-        let mut pending = self.pending_commits.lock().unwrap();
-        loop {
-            let state = self.state.write().unwrap();
-            state.running().map_err(|_| Error::CommitUnknown)?;
-            if pending.front() == Some(&lsn) {
-                return Ok((pending, state));
+    ) -> Result<(MutexGuard<'_, PendingCommits>, RwLockWriteGuard<'_, State>)> {
+        let mut pending = self.publisher.pending.lock().unwrap();
+        if pending.first_key_value().map(|(&head, _)| head) != Some(lsn) {
+            let turn = Arc::clone(&pending.get(&lsn).ok_or(Error::CommitUnknown)?.turn);
+            drop(pending);
+            if !matches!(turn.wait(), CommitStatus::Head) {
+                return Err(Error::CommitUnknown);
             }
-            drop(state);
-            pending = self.published.wait(pending).unwrap();
+            pending = self.publisher.pending.lock().unwrap();
+            if pending.first_key_value().map(|(&head, _)| head) != Some(lsn) {
+                return Err(Error::CommitUnknown);
+            }
         }
+        let state = self.state.write().unwrap();
+        state.running().map_err(|_| Error::CommitUnknown)?;
+        Ok((pending, state))
     }
 
     fn publish_commit(
         &self,
         id: TxId,
         part: u64,
-        apply: DurableApply,
+        apply: DurableCommit,
         effects: &[StorageEffect<Box<[u8]>>],
     ) -> Result<Outcome> {
-        let receipt = apply.position();
+        let receipt = apply.decision.position();
         let (mut pending, mut state) = self.wait_for_commit(receipt.lsn)?;
         let outcome = state.apply_decision(id, part, Decision::Commit, receipt.scn, effects);
-        self.release_decision_resources(&mut state, id, outcome, WaitEnd::Cancelled);
+        release_decision_resources(&self.deadlines, &mut state, id, outcome, WaitEnd::Cancelled);
         drop(state);
         #[cfg(test)]
         if let Some(callback) = self.before_mark_applied.lock().unwrap().clone() {
             callback(id);
         }
-        if apply.mark_applied().is_err() {
-            self.fence_pending(&mut pending);
+        if apply.decision.mark_applied_with(apply.redo).is_err() {
+            self.publisher.fence_pending(&mut pending);
             return Err(Error::CommitUnknown);
         }
-        pending.pop_front();
-        self.published.notify_all();
+        pending.pop_first();
+        self.publisher.wake_head(&pending);
         Ok(outcome)
-    }
-
-    fn release_decision_resources(
-        &self,
-        state: &mut State,
-        id: TxId,
-        outcome: Outcome,
-        wait_end: WaitEnd,
-    ) {
-        state.live.undecided -= 1;
-        state.release_row_locks(id, 0);
-        state.live.schema_locks.remove(&id);
-        state.live.object_lock_transactions.remove(&id);
-        state.live.transient_object_locks.remove(&id);
-        if let Some(writer) = state.live.active_writers.remove(&id) {
-            if matches!(outcome, Outcome::Committed { .. }) {
-                let entry = &state.transactions[&id];
-                for delta in writer.dml_stats {
-                    if !entry.is_undone(delta.first) {
-                        state.live.committed_dml_stats.entry(delta.tablet).or_default().add(delta.counts);
-                    }
-                }
-            }
-        }
-        state.live.tablet_write_reservations.retain(|_, reservation| reservation.owner != id);
-        state.live.repeatable_reads.remove(&id);
-        let entry = state.transactions.get_mut(&id).unwrap();
-        if let Some(deadline) = entry.live.deadline.take() {
-            self.deadlines.remove(deadline, id);
-        }
-        entry.live.savepoints = None;
-        entry.live.effects = None;
-        entry.live.suspended_on = None;
-        state.live.lock_waits.finish(id, wait_end);
     }
 
     #[cfg(test)]
@@ -3792,33 +4599,15 @@ impl Engine {
     }
 
     fn handle_append_error(&self, error: wal::Error) -> Error {
-        let mut pending = self.pending_commits.lock().unwrap();
-        self.handle_wal_error(error, &mut pending)
-    }
-
-    fn handle_wal_error(&self, error: wal::Error, pending: &mut VecDeque<u64>) -> Error {
-        if error == wal::Error::LocalAppendDisabled {
-            Error::Wal(error)
-        } else {
-            self.fence(error, pending)
+        if error != wal::Error::LocalAppendDisabled {
+            self.fence_unpublished_effects();
         }
-    }
-
-    fn fence_unpublished_effects(&self) {
-        let mut pending = self.pending_commits.lock().unwrap();
-        self.fence_pending(&mut pending);
-    }
-
-    fn fence(&self, error: wal::Error, pending: &mut VecDeque<u64>) -> Error {
-        self.fence_pending(pending);
         Error::Wal(error)
     }
 
-    fn fence_pending(&self, pending: &mut VecDeque<u64>) {
-        self.state.write().unwrap().fence();
-        self.deadlines.stop();
-        pending.clear();
-        self.published.notify_all();
+    fn fence_unpublished_effects(&self) {
+        let mut pending = self.publisher.pending.lock().unwrap();
+        self.publisher.fence_pending(&mut pending);
     }
 
     fn finish_replay(&self) -> Result<()> {
@@ -3826,12 +4615,12 @@ impl Engine {
             let mut state = self.state.write().unwrap();
             let pending: Vec<_> = state
                 .transactions
-                .iter()
-                .filter_map(|(&id, entry)| (entry.outcome == Outcome::Active).then_some(id))
+                .active_entries()
+                .map(|(&id, _)| id)
                 .collect();
             // A promoted engine must skip the unused suffix of the last durable ID reservation.
-            state.live.last_id = state.reserved_until;
-            state.live.undecided = pending.len();
+            state.live.last_id.store(state.reserved_until, Ordering::Relaxed);
+            state.live.undecided.store(pending.len(), Ordering::Relaxed);
             pending
         };
         for id in pending {

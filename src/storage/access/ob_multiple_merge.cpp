@@ -505,17 +505,16 @@ int ObMultipleMerge::check_local_physical_range(const ObDatumRange &range) const
   return read->check_physical_scan(lower, upper);
 }
 
-int ObMultipleMerge::select_local_point_change(const data_plane::LocalPointChange &change,
-                                               const ObDatumRowkey *physical_key,
-                                               bool &use_local)
+int ObMultipleMerge::select_local_change(const bool found, const bool own_write, const uint64_t version,
+                                         const ObDatumRowkey *physical_key, bool &use_local)
 {
   namespace native_tx = transaction::transaction_rs;
   using native_tx::RowSource;
-  if (!change.found) {
+  if (!found) {
     use_local = false;
     return OB_SUCCESS;
   }
-  if (change.own_write) {
+  if (own_write) {
     use_local = true;
     return OB_SUCCESS;
   }
@@ -552,18 +551,18 @@ int ObMultipleMerge::select_local_point_change(const data_plane::LocalPointChang
   // A major snapshot may advance without adding a new physical row version.
   const uint64_t upper = regular_tables ? MAX(physical_upper, major_upper) : declared_upper;
   if (covered_tables && can_use_coverage && filters_truncated_rows
-      && coverage.from_version_ < change.version && change.version <= coverage.through_version_) {
+      && coverage.from_version_ < version && version <= coverage.through_version_) {
     use_local = false;
     return OB_SUCCESS;
   }
   const uint64_t independent_upper = covered_tables && can_use_coverage ? coverage.from_version_ : upper;
   const bool can_probe_minor = regular_tables && can_use_coverage && !filters_truncated_rows
-      && change.version > static_cast<uint64_t>(major_table_version_);
-  RowSource source = native_tx::select_row_source(false, change.version, independent_upper, false);
+      && version > static_cast<uint64_t>(major_table_version_);
+  RowSource source = native_tx::select_row_source(false, version, independent_upper, false);
   if (source == RowSource::Undetermined && can_probe_minor) {
     if (physical_key == nullptr) {
       // The ordered scan has no physical candidate for this key.
-      source = native_tx::select_row_source(false, change.version, major_upper, false);
+      source = native_tx::select_row_source(false, version, major_upper, false);
     } else {
       uint64_t exact = 0;
       bool deleted = false;
@@ -571,7 +570,7 @@ int ObMultipleMerge::select_local_point_change(const data_plane::LocalPointChang
       if (OB_SUCCESS != ret) {
         return ret;
       }
-      source = native_tx::select_row_source(false, change.version,
+      source = native_tx::select_row_source(false, version,
                                             exact > 0 ? exact : major_upper, exact > 0);
       // A newer sparse physical UPDATE may need columns from the intervening
       // Rust row. A tombstone is conclusive without reconstructing those values.
@@ -650,29 +649,33 @@ int ObMultipleMerge::probe_local_minor_version(const ObDatumRowkey &key,
   return ret;
 }
 
-int ObMultipleMerge::apply_local_point_change(const data_plane::LocalPointChange &change,
-                                             ObDatumRow &row)
+int ObMultipleMerge::apply_local_change(const bool deleted, const bool own_write, const uint64_t version,
+                                        const std::string_view value, const bool borrow, ObDatumRow &row)
 {
   nop_pos_.reset();
-  if (change.deleted) {
+  if (deleted) {
     row.reuse();
     row.count_ = 0;
     row.row_flag_.set_flag(ObDmlFlag::DF_DELETE);
     return OB_SUCCESS;
   }
-  local_row_allocator_.reuse();
+  if (!borrow) {
+    local_row_allocator_.reuse();
+  }
   const auto &iter_param = access_param_->iter_param_;
   const auto &read_info = *iter_param.get_read_info();
-  int ret = TransactionRowBatch::decode_row(
-      {change.value.data(), change.value.size()}, read_info.get_columns_desc(),
-      local_row_allocator_, row);
+  const ::rust::Slice<const uint8_t> bytes{
+      reinterpret_cast<const uint8_t *>(value.data()), value.size()};
+  int ret = borrow
+      ? TransactionRowBatch::decode_row_borrowed(bytes, read_info.get_columns_desc(), local_row_allocator_, row)
+      : TransactionRowBatch::decode_row(bytes, read_info.get_columns_desc(), local_row_allocator_, row);
   if (OB_SUCC(ret) && iter_param.need_scn_) {
     const int64_t column = read_info.get_trans_col_index();
     if (column < 0 || column >= row.count_) {
       ret = OB_ERR_UNEXPECTED;
     } else {
-      const int64_t version = change.own_write ? SCN::max_scn().get_val_for_tx() : change.version;
-      row.storage_datums_[column].set_int(version);
+      const int64_t scn = own_write ? SCN::max_scn().get_val_for_tx() : version;
+      row.storage_datums_[column].set_int(scn);
     }
   }
   return ret;

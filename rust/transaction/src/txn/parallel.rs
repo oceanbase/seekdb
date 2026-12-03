@@ -528,7 +528,7 @@ impl Engine {
             let state = self.state.read().unwrap();
             state.running()?;
             let entry = &state.transactions[&tx.id];
-            if entry.outcome != Outcome::Active {
+            if entry.outcome() != Outcome::Active {
                 return Err(Error::Finished);
             }
             entry.part
@@ -567,7 +567,7 @@ impl Engine {
         self.validate_statement(&state, tx.id, statement)?;
         let entry = &state.transactions[&tx.id];
         if entry.view_clock() != statement.boundary.index
-            || statement.snapshot.view.transaction.map(|own| own.sequence) != Some(entry.sequence)
+            || statement.snapshot.view.transaction.map(|own| own.sequence) != Some(entry.current_sequence())
         {
             return Err(Error::InvalidStatement);
         }

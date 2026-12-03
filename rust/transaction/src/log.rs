@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use std::num::NonZeroU64;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use wal::MAX_LOG_BODY_SIZE;
 
@@ -395,27 +396,103 @@ pub(crate) enum Event<'a> {
 }
 
 const REDO_TAG_OFFSET: usize = LOG_BASE_HEADER.len() + MAGIC.len();
-const REDO_PART_OFFSET: usize = REDO_TAG_OFFSET + 1 + size_of::<u64>();
 const REDO_ROW_COUNT_OFFSET: usize = HEADER_LEN + 2 * size_of::<u64>();
 const REDO_ROWS_OFFSET: usize = REDO_ROW_COUNT_OFFSET + size_of::<u32>();
 
-/// These helpers receive only records just encoded as Event::Redo. The caller
-/// owns Tablet identity and the continuity of the transaction's row sequences.
-pub(crate) fn can_extend_redo(head: &[u8], tail: &[u8], limit: usize) -> bool {
-    head[REDO_TAG_OFFSET] == tail[REDO_TAG_OFFSET]
-        && head.len() + (tail.len() - REDO_ROWS_OFFSET) <= limit
+/// A transaction's ordered redo records share one allocation. The length
+/// prefixes are private to this buffer. Each WAL record retains its own
+/// tablet, part and row sequences for independent replay and change delivery.
+#[derive(Default)]
+pub(crate) struct RedoBuffer {
+    bytes: Vec<u8>,
+    last: usize,
+    pub records: usize,
 }
 
-pub(crate) fn extend_redo(head: &mut Vec<u8>, tail: &[u8]) {
-    let range = REDO_ROW_COUNT_OFFSET..REDO_ROWS_OFFSET;
-    let count = u32::from_le_bytes(head[range.clone()].try_into().unwrap())
-        + u32::from_le_bytes(tail[range.clone()].try_into().unwrap());
-    head[range].copy_from_slice(&count.to_le_bytes());
-    head.extend_from_slice(&tail[REDO_ROWS_OFFSET..]);
-}
+impl RedoBuffer {
+    pub const BYTES: usize = 16 * 1024;
+    const PREFIX: usize = size_of::<u16>();
 
-pub(crate) fn set_redo_part(payload: &mut [u8], part: u64) {
-    payload[REDO_PART_OFFSET..HEADER_LEN].copy_from_slice(&part.to_le_bytes());
+    pub fn fits_empty(record: &[u8]) -> bool {
+        record.len() + Self::PREFIX <= Self::BYTES
+    }
+
+    pub fn capacity(&self) -> usize {
+        self.bytes.capacity()
+    }
+
+    fn joins_last(&self, record: &[u8]) -> bool {
+        let start = self.last + Self::PREFIX;
+        self.records > 0 && self.bytes[start + REDO_TAG_OFFSET] == record[REDO_TAG_OFFSET]
+            && self.bytes[start + HEADER_LEN..start + HEADER_LEN + 8] == record[HEADER_LEN..HEADER_LEN + 8]
+    }
+
+    fn required(&self, record: &[u8]) -> Option<usize> {
+        let required = if self.joins_last(record) {
+            self.bytes.len() + record.len() - REDO_ROWS_OFFSET
+        } else {
+            if self.records + 1 >= wal::MAX_APPEND_BATCH_REQUESTS {
+                return None;
+            }
+            self.bytes.len() + Self::PREFIX + record.len()
+        };
+        (required <= Self::BYTES).then_some(required)
+    }
+
+    /// Charge only resident capacity. Grow geometrically on subsequent writes.
+    /// A rejected growth leaves the buffered records and their charge intact.
+    pub fn reserve(&mut self, record: &[u8], used: &AtomicUsize, limit: usize) -> bool {
+        let Some(required) = self.required(record) else { return false };
+        if required <= self.capacity() {
+            return true;
+        }
+        let target = required.next_power_of_two();
+        if target - self.capacity() > limit.saturating_sub(used.load(Ordering::Relaxed)) {
+            return false;
+        }
+        let mut bytes = Vec::new();
+        if bytes.try_reserve_exact(target).is_err() {
+            return false;
+        }
+        let increase = bytes.capacity() - self.capacity();
+        if used.try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+            current.checked_add(increase).filter(|&size| size <= limit)
+        }).is_err() {
+            return false;
+        }
+        bytes.extend_from_slice(&self.bytes);
+        self.bytes = bytes;
+        true
+    }
+
+    pub fn push(&mut self, record: &[u8]) {
+        debug_assert!(self.required(record).is_some_and(|size| size <= self.capacity()));
+        if self.joins_last(record) {
+            let pos = self.last + Self::PREFIX + REDO_ROW_COUNT_OFFSET;
+            let count = u32::from_le_bytes(self.bytes[pos..pos + 4].try_into().unwrap())
+                + u32::from_le_bytes(record[REDO_ROW_COUNT_OFFSET..REDO_ROWS_OFFSET].try_into().unwrap());
+            self.bytes[pos..pos + 4].copy_from_slice(&count.to_le_bytes());
+            self.bytes.extend_from_slice(&record[REDO_ROWS_OFFSET..]);
+        } else {
+            self.last = self.bytes.len();
+            self.records += 1;
+            self.bytes.extend_from_slice(&[0; Self::PREFIX]);
+            self.bytes.extend_from_slice(record);
+        }
+        let len = (self.bytes.len() - self.last - Self::PREFIX) as u16;
+        self.bytes[self.last..self.last + Self::PREFIX].copy_from_slice(&len.to_le_bytes());
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (TabletId, &[u8])> {
+        let mut rest = self.bytes.as_slice();
+        std::iter::from_fn(move || {
+            let (prefix, body) = rest.split_first_chunk::<{ Self::PREFIX }>()?;
+            let (record, tail) = body.split_at(u16::from_le_bytes(*prefix) as usize);
+            rest = tail;
+            let tablet = TabletId(u64::from_le_bytes(record[HEADER_LEN..HEADER_LEN + 8].try_into().unwrap()));
+            Some((tablet, record))
+        })
+    }
 }
 
 pub(crate) fn encode(id: TxId, part: u64, event: Event<'_>) -> Result<Vec<u8>> {

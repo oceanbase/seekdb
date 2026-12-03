@@ -241,10 +241,12 @@ int ObSingleMerge::inner_get_next_row(ObDatumRow &row)
 {
   int ret = OB_SUCCESS;
   bool use_local = false;
-  if (rowkey_ != nullptr && OB_FAIL(select_local_point_change(local_change_, rowkey_, use_local))) {
+  if (rowkey_ != nullptr && OB_FAIL(select_local_change(local_change_.found, local_change_.own_write,
+                                                        local_change_.version, rowkey_, use_local))) {
     rowkey_ = nullptr;
   } else if (use_local) {
-    if (OB_FAIL(apply_local_point_change(local_change_, row))) {
+    if (OB_FAIL(apply_local_change(local_change_.deleted, local_change_.own_write, local_change_.version,
+        {reinterpret_cast<const char *>(local_change_.value.data()), local_change_.value.size()}, false, row))) {
     } else if (local_change_.deleted) {
       ret = OB_ITER_END;
     } else {

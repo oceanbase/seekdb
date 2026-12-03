@@ -24,7 +24,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
@@ -34,8 +34,8 @@ const MANIFEST_SIZE: usize = 128;
 const MANIFEST_FILE_SIZE: usize = MANIFEST_SIZE * 2;
 const MANIFEST_MAGIC: &[u8; 8] = b"WALMAN01";
 const DIO_ALIGNMENT: usize = 4096;
-const MAX_APPEND_BATCH_REQUESTS: usize = 128;
-const MAX_APPEND_BATCH_BYTES: usize = 2 * 1024 * 1024;
+pub const MAX_APPEND_BATCH_REQUESTS: usize = 128;
+pub const MAX_APPEND_BATCH_BYTES: usize = 2 * 1024 * 1024;
 
 pub struct ImportedGroup<'a> {
     pub source_lsn: u64,
@@ -97,6 +97,49 @@ impl TrackedAppend {
     }
 }
 
+/// Records queued together in WAL order and tracked in the application frontier.
+pub struct TrackedAppendBatch {
+    preceding: Vec<AppendResult>,
+    last: AppendResult,
+    inner: Arc<StreamInner>,
+}
+
+impl TrackedAppendBatch {
+    pub fn position(&self) -> AppendResult {
+        self.last
+    }
+
+    pub fn is_complete(&self) -> bool {
+        self.inner.durable_end_lsn.load(Ordering::Acquire) >= self.last.end_lsn
+    }
+
+    /// A durable tail proves all earlier records in this batch are durable.
+    pub fn wait(self) -> Result<(Vec<DurableApply>, DurableApply)> {
+        if !self.is_complete() {
+            let state = self.inner.state.lock().map_err(|_| Error::Io)?;
+            let state = self.inner.changed.wait_while(state, |state| {
+                state.end_lsn < self.last.end_lsn && state.check_open().is_ok()
+            }).map_err(|_| Error::Io)?;
+            if state.end_lsn < self.last.end_lsn {
+                state.check_open()?;
+                return Err(Error::Corrupt);
+            }
+        }
+        let preceding = self.preceding.into_iter().map(|receipt| DurableApply {
+            receipt,
+            inner: Arc::clone(&self.inner),
+        }).collect();
+        let last = DurableApply { receipt: self.last, inner: self.inner };
+        Ok((preceding, last))
+    }
+}
+
+impl From<TrackedAppend> for TrackedAppendBatch {
+    fn from(last: TrackedAppend) -> Self {
+        Self { preceding: Vec::new(), last: last.position(), inner: last.inner }
+    }
+}
+
 /// Dropping this receipt leaves the application watermark pinned.
 #[must_use]
 pub struct DurableApply {
@@ -110,9 +153,27 @@ impl DurableApply {
     }
 
     pub fn mark_applied(self) -> Result<()> {
+        self.mark_applied_with(Vec::new())
+    }
+
+    /// Advance application after publishing a decision and its preceding records together.
+    pub fn mark_applied_with(self, preceding: Vec<Self>) -> Result<()> {
         let mut state = self.inner.state.lock().map_err(|_| Error::Io)?;
+        let mut limit = self.receipt.lsn;
+        for receipt in preceding.iter().rev() {
+            if !Arc::ptr_eq(&self.inner, &receipt.inner)
+                || receipt.receipt.lsn >= limit
+                || !state.pending_apply.contains_key(&receipt.receipt.lsn)
+            {
+                return Err(Error::Invalid);
+            }
+            limit = receipt.receipt.lsn;
+        }
         if state.pending_apply.remove(&self.receipt.lsn).is_none() {
             return Err(Error::Invalid);
+        }
+        for receipt in preceding {
+            state.pending_apply.remove(&receipt.receipt.lsn);
         }
         Ok(())
     }
@@ -331,11 +392,9 @@ struct State {
 
 #[derive(Default)]
 struct AppendQueue {
-    local_append_epoch: u64,
     pending_appends: Vec<PendingAppend>,
     pending_append_bytes: usize,
     worker_started: bool,
-    closed: bool,
 }
 
 type FlushCallback = Arc<dyn Fn(u64, u64) + Send + Sync + 'static>;
@@ -343,6 +402,11 @@ type FailureCallback = Arc<dyn Fn(&WriteFailure) + Send + Sync + 'static>;
 
 struct StreamInner {
     state: Mutex<State>,
+    durable_end_lsn: AtomicU64,
+    // Transitions take the append queue lock, so blocked producers cannot miss
+    // a fence. Admission probes only need the published state.
+    local_append_epoch: AtomicU64,
+    appends_closed: AtomicBool,
     appends: Mutex<AppendQueue>,
     worker_closed: Mutex<bool>,
     flush_callback: OnceLock<FlushCallback>,
@@ -444,7 +508,10 @@ impl Stream {
         });
         Self {
             inner: Arc::new(StreamInner {
+                durable_end_lsn: AtomicU64::new(state.end_lsn),
                 state: Mutex::new(state),
+                local_append_epoch: AtomicU64::new(0),
+                appends_closed: AtomicBool::new(false),
                 appends: Mutex::new(AppendQueue::default()),
                 worker_closed: Mutex::new(false),
                 flush_callback: OnceLock::new(),
@@ -513,22 +580,24 @@ impl Stream {
     /// Control admission for every local append handle sharing this stream.
     /// Requests already enqueued remain eligible for durability.
     pub fn set_local_append_enabled(&self, enabled: bool) -> Result<()> {
-        let mut queue = self.lock_appends()?;
-        if queue.closed {
+        let _queue = self.lock_appends()?;
+        if self.inner.appends_closed.load(Ordering::Acquire) {
             return Err(Error::Closed);
         }
-        if (queue.local_append_epoch & 1 == 0) != enabled {
-            queue.local_append_epoch = queue.local_append_epoch.wrapping_add(1);
+        if (self.inner.local_append_epoch.load(Ordering::Acquire) & 1 == 0) != enabled {
+            self.inner.local_append_epoch.fetch_add(1, Ordering::Release);
             self.inner.append_changed.notify_all();
         }
         Ok(())
     }
 
     pub fn check_local_append_enabled(&self) -> Result<()> {
-        let queue = self.lock_appends()?;
-        if queue.closed {
+        if self.inner.appends.is_poisoned() {
+            return Err(Error::Io);
+        }
+        if self.inner.appends_closed.load(Ordering::Acquire) {
             Err(Error::Closed)
-        } else if queue.local_append_epoch & 1 != 0 {
+        } else if self.inner.local_append_epoch.load(Ordering::Acquire) & 1 != 0 {
             Err(Error::LocalAppendDisabled)
         } else {
             Ok(())
@@ -538,7 +607,7 @@ impl Stream {
     /// Wait for the local tail accepted before fencing to become durable.
     pub fn wait_fenced_local_append(&self, timeout: Duration) -> Result<()> {
         let queue = self.lock_appends()?;
-        if queue.local_append_epoch & 1 == 0 {
+        if self.inner.local_append_epoch.load(Ordering::Acquire) & 1 == 0 {
             return Err(Error::Invalid);
         }
         let state = self.lock()?;
@@ -587,47 +656,80 @@ impl Stream {
         self.submit_tracked(Cow::Owned(payload), ref_scn)
     }
 
-    /// Admit two tracked records together. Both reservations become visible
-    /// before the append worker can start processing the first record.
-    pub fn submit_owned_pair_for_apply(
-        &self,
-        first: Vec<u8>,
-        second: Vec<u8>,
-    ) -> Result<[TrackedAppend; 2]> {
-        let bytes = first.len().saturating_add(second.len());
-        if first.is_empty() || second.is_empty() || bytes > MAX_APPEND_BATCH_BYTES {
+    /// Reserve all records under one admission guard, in their supplied order.
+    /// The worker can batch their writes and each record keeps its own apply receipt.
+    pub fn submit_owned_batch_for_apply(&self, records: Vec<Vec<u8>>) -> Result<TrackedAppendBatch> {
+        if records.is_empty() || records.len() > MAX_APPEND_BATCH_REQUESTS {
             return Err(Error::Invalid);
         }
-        let mut queue = self.lock_append_admission(2, bytes)?;
+        let bytes = records.iter().try_fold(0usize, |total, record| {
+            if record.is_empty() || record.len() > MAX_LOG_BODY_SIZE {
+                return Err(Error::Invalid);
+            }
+            total.checked_add(record.len()).ok_or(Error::Invalid)
+        })?;
+        if bytes > MAX_APPEND_BATCH_BYTES {
+            return Err(Error::Invalid);
+        }
+        let mut queue = self.lock_append_admission(records.len(), bytes)?;
         let mut state = self.lock()?;
         state.check_writable()?;
         self.ensure_worker(&mut queue)?;
-        let before_scn = state.reserved_end_scn;
-        let first_position = State::next_reservation(state.reserved_end_lsn, before_scn, first.len(), 0)?;
-        let second_position = State::next_reservation(first_position.end_lsn, first_position.end_scn, second.len(), 0)?;
-        state.reserved_end_lsn = second_position.end_lsn;
-        state.reserved_end_scn = second_position.end_scn;
-        state.pending_apply.insert(first_position.lsn, before_scn);
-        state.pending_apply.insert(second_position.lsn, first_position.end_scn);
-        state.unflushed_appends += 2;
+        let mut end_lsn = state.reserved_end_lsn;
+        let mut end_scn = state.reserved_end_scn;
+        let mut positions = Vec::with_capacity(records.len());
+        for record in &records {
+            let reserved = State::next_reservation(end_lsn, end_scn, record.len(), 0)?;
+            end_lsn = reserved.end_lsn;
+            end_scn = reserved.end_scn;
+            positions.push(reserved);
+        }
+        // Publish only after every reservation succeeds.
+        let mut before_scn = state.reserved_end_scn;
+        for pos in &positions {
+            state.pending_apply.insert(pos.lsn, before_scn);
+            before_scn = pos.end_scn;
+        }
+        state.reserved_end_lsn = end_lsn;
+        state.reserved_end_scn = end_scn;
+        state.unflushed_appends += positions.len();
         drop(state);
-        let tickets = [(first, first_position), (second, second_position)].map(|(payload, reserved)| {
-            let completion = Arc::new(AppendCompletion::default());
+        let last = positions.pop().expect("the append batch has at least one record");
+        for (payload, result) in records.into_iter().zip(positions.iter().copied().chain([last])) {
             queue.enqueue_append(PendingAppend {
                 bytes_len: payload.len(),
                 payload,
                 ref_scn: 0,
-                completion: Some(Arc::clone(&completion)),
-                result: reserved,
+                completion: None,
+                result,
             });
-            TrackedAppend {
-                durable: DurableAppend { reserved, completion },
-                inner: Arc::clone(&self.inner),
-            }
-        });
+        }
         drop(queue);
         self.inner.append_changed.notify_one();
-        Ok(tickets)
+        Ok(TrackedAppendBatch {
+            preceding: positions,
+            last,
+            inner: Arc::clone(&self.inner),
+        })
+    }
+
+    /// Reserve ordered groups in one admission while preserving each group's
+    /// durability position and per-record application receipts.
+    pub fn submit_grouped_for_apply(
+        &self,
+        groups: Vec<Vec<Vec<u8>>>,
+    ) -> Result<Vec<TrackedAppendBatch>> {
+        if groups.iter().any(Vec::is_empty) {
+            return Err(Error::Invalid);
+        }
+        let lengths: Vec<_> = groups.iter().map(Vec::len).collect();
+        let batch = self.submit_owned_batch_for_apply(groups.into_iter().flatten().collect())?;
+        let mut positions = batch.preceding.into_iter().chain([batch.last]);
+        Ok(lengths.into_iter().map(|length| {
+            let preceding = positions.by_ref().take(length - 1).collect();
+            let last = positions.next().expect("each group has a final position");
+            TrackedAppendBatch { preceding, last, inner: Arc::clone(&batch.inner) }
+        }).collect())
     }
 
     fn submit_tracked(&self, payload: Cow<'_, [u8]>, ref_scn: u64) -> Result<TrackedAppend> {
@@ -710,15 +812,15 @@ impl Stream {
 
     fn lock_append_admission(&self, count: usize, bytes: usize) -> Result<MutexGuard<'_, AppendQueue>> {
         let mut queue = self.lock_appends()?;
-        if queue.closed {
+        if self.inner.appends_closed.load(Ordering::Acquire) {
             return Err(Error::Closed);
         }
-        let epoch = queue.local_append_epoch;
+        let epoch = self.inner.local_append_epoch.load(Ordering::Acquire);
         if epoch & 1 != 0 {
             return Err(Error::LocalAppendDisabled);
         }
-        while !queue.closed
-            && queue.local_append_epoch == epoch
+        while !self.inner.appends_closed.load(Ordering::Acquire)
+            && self.inner.local_append_epoch.load(Ordering::Acquire) == epoch
             && !queue.can_queue_appends(count, bytes)
         {
             queue = self
@@ -727,10 +829,10 @@ impl Stream {
                 .wait(queue)
                 .map_err(|_| Error::Io)?;
         }
-        if queue.closed {
+        if self.inner.appends_closed.load(Ordering::Acquire) {
             return Err(Error::Closed);
         }
-        if queue.local_append_epoch != epoch {
+        if self.inner.local_append_epoch.load(Ordering::Acquire) != epoch {
             return Err(Error::LocalAppendDisabled);
         }
         Ok(queue)
@@ -749,9 +851,16 @@ impl Stream {
     }
 
     fn run_append_worker(inner: Arc<StreamInner>) {
+        let collect = std::env::var("SEEKDB_INSERT_WAL_COLLECT_US")
+            .ok().and_then(|value| value.parse::<u64>().ok()).unwrap_or(0).min(2_000);
+        let collect = Duration::from_micros(collect);
+        let mut recently_busy = false;
         loop {
-            match Self::take_next_append_batch(&inner) {
-                Ok(Some(requests)) => Self::execute_append_batch(&inner, requests),
+            match Self::take_next_append_batch(&inner, collect, recently_busy) {
+                Ok(Some((requests, busy))) => {
+                    recently_busy = busy;
+                    Self::execute_append_batch(&inner, requests);
+                }
                 Ok(None) => break,
                 Err(failure) => {
                     let state = inner.state.lock().ok();
@@ -765,12 +874,15 @@ impl Stream {
 
     fn take_next_append_batch(
         inner: &StreamInner,
-    ) -> std::result::Result<Option<Vec<PendingAppend>>, WriteFailure> {
+        collect: Duration,
+        recently_busy: bool,
+    ) -> std::result::Result<Option<(Vec<PendingAppend>, bool)>, WriteFailure> {
         let mut queue = inner
             .appends
             .lock()
             .map_err(|_| WriteFailure::new(Error::Io, "lock append queue"))?;
-        while queue.pending_appends.is_empty() && !queue.closed {
+        let had_work = !queue.pending_appends.is_empty();
+        while queue.pending_appends.is_empty() && !inner.appends_closed.load(Ordering::Acquire) {
             queue = inner
                 .append_changed
                 .wait(queue)
@@ -779,9 +891,21 @@ impl Stream {
         if queue.pending_appends.is_empty() {
             return Ok(None);
         }
+        const WRITE_BATCH_EFFICIENCY_TARGET: usize = 32;
+        if !collect.is_zero()
+            && (had_work || recently_busy)
+            && queue.pending_appends.len() < WRITE_BATCH_EFFICIENCY_TARGET
+        {
+            (queue, _) = inner.append_changed.wait_timeout_while(queue, collect, |queue| {
+                !inner.appends_closed.load(Ordering::Acquire) && inner.local_append_epoch.load(Ordering::Acquire) & 1 == 0
+                    && queue.pending_appends.len() < WRITE_BATCH_EFFICIENCY_TARGET
+                    && queue.pending_append_bytes < MAX_APPEND_BATCH_BYTES
+            }).map_err(|_| WriteFailure::new(Error::Io, "collect append requests"))?;
+        }
         let requests = queue.take_append_batch();
+        let busy = had_work || requests.len() > 1;
         inner.append_changed.notify_all();
-        Ok(Some(requests))
+        Ok(Some((requests, busy)))
     }
 
     fn finish_append_worker(inner: &StreamInner) {
@@ -790,7 +914,7 @@ impl Stream {
                 .appends
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            queue.closed = true;
+            inner.appends_closed.store(true, Ordering::Release);
             queue.pending_append_bytes = 0;
             std::mem::take(&mut queue.pending_appends)
         };
@@ -853,6 +977,7 @@ impl Stream {
             State::fail_write(&self.inner, Some(state), Vec::new(), failure);
             return Err(code);
         }
+        self.inner.durable_end_lsn.store(state.end_lsn, Ordering::Release);
         state.reserved_end_lsn = state.end_lsn;
         state.reserved_end_scn = state.end_scn;
         Ok(AppendResult {
@@ -1007,8 +1132,8 @@ impl Stream {
 
     pub fn close(&self) -> Result<()> {
         let worker_started = {
-            let mut queue = self.lock_appends()?;
-            queue.closed = true;
+            let queue = self.lock_appends()?;
+            self.inner.appends_closed.store(true, Ordering::Release);
             queue.worker_started
         };
         self.inner.append_changed.notify_all();
@@ -1605,8 +1730,9 @@ impl State {
         }
         state.io_in_progress = false;
         state.unflushed_appends = state.unflushed_appends.saturating_sub(requests.len());
-        inner.changed.notify_all();
         state.publish_append_batch(&plan);
+        inner.durable_end_lsn.store(state.end_lsn, Ordering::Release);
+        inner.changed.notify_all();
         let flush_result = requests.last().map(|request| request.result);
         drop(state);
         for request in requests {
@@ -3470,6 +3596,65 @@ mod tests {
             }
         }
         assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn tracked_batch_rejects_invalid_input_without_reserving_a_prefix() {
+        let directory = Directory::new();
+        let stream = Stream::create(&directory.0.to_string_lossy(), base(), 0);
+        let start = stream.applied_tail().unwrap();
+        for records in [Vec::new(), vec![vec![1], vec![]], vec![vec![1]; MAX_APPEND_BATCH_REQUESTS + 1]] {
+            assert!(matches!(stream.submit_owned_batch_for_apply(records), Err(Error::Invalid)));
+            assert_eq!(start, stream.applied_tail().unwrap());
+        }
+        let records = vec![vec![1], vec![2], vec![3]];
+        let ticket = stream.submit_owned_batch_for_apply(records.clone()).unwrap();
+        let (preceding, last) = ticket.wait().unwrap();
+        last.mark_applied().unwrap();
+        assert!(matches!(stream.applied_tail(), Err(Error::ApplyPending)));
+        for receipt in preceding {
+            receipt.mark_applied().unwrap();
+        }
+        let end = stream.applied_tail().unwrap();
+        let mut cursor = stream.cursor(start.curr_lsn, false);
+        for record in records {
+            assert_eq!(cursor.next(end.prev_scn), Ok(Next::Entry));
+            assert_eq!(cursor.payload(), record);
+        }
+        assert_eq!(cursor.next(end.prev_scn), Ok(Next::End));
+    }
+
+    #[test]
+    fn grouped_appends_return_each_groups_own_application_receipts() {
+        let directory = Directory::new();
+        let stream = Stream::create(&directory.0.to_string_lossy(), base(), 0);
+        let start = stream.applied_tail().unwrap();
+        let groups = vec![vec![vec![1], vec![2]], vec![vec![3], vec![4], vec![5]]];
+        let mut tickets = stream.submit_grouped_for_apply(groups.clone()).unwrap().into_iter();
+        let first = tickets.next().unwrap();
+        let second = tickets.next().unwrap();
+        let first_position = first.position();
+        let second_position = second.position();
+        assert!(tickets.next().is_none());
+        assert!(first_position.lsn < second_position.lsn);
+
+        let (second_redo, second_decision) = second.wait().unwrap();
+        assert_eq!(second_decision.position(), second_position);
+        assert_eq!(second_redo.len(), 2);
+        second_decision.mark_applied_with(second_redo).unwrap();
+        assert!(matches!(stream.applied_tail(), Err(Error::ApplyPending)));
+        let (first_redo, first_decision) = first.wait().unwrap();
+        assert_eq!(first_decision.position(), first_position);
+        assert_eq!(first_redo.len(), 1);
+        first_decision.mark_applied_with(first_redo).unwrap();
+
+        let end = stream.applied_tail().unwrap();
+        let mut cursor = stream.cursor(start.curr_lsn, false);
+        for payload in groups.into_iter().flatten() {
+            assert_eq!(cursor.next(end.prev_scn), Ok(Next::Entry));
+            assert_eq!(cursor.payload(), payload);
+        }
+        assert_eq!(cursor.next(end.prev_scn), Ok(Next::End));
     }
 
     #[test]

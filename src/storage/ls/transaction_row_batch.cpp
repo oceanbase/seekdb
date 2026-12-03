@@ -698,6 +698,20 @@ int TransactionRowBatch::decode_row(const ::rust::Slice<const uint8_t> bytes,
                                     const ObIArray<ObColDesc> &projection, ObIAllocator &allocator,
                                     ObDatumRow &row, const bool require_full_projection)
 {
+  return decode_row_impl(bytes, projection, allocator, row, require_full_projection, false);
+}
+
+int TransactionRowBatch::decode_row_borrowed(const ::rust::Slice<const uint8_t> bytes,
+                                             const ObIArray<ObColDesc> &projection, ObIAllocator &allocator,
+                                             ObDatumRow &row)
+{
+  return decode_row_impl(bytes, projection, allocator, row, false, true);
+}
+
+int TransactionRowBatch::decode_row_impl(const ::rust::Slice<const uint8_t> bytes,
+                                         const ObIArray<ObColDesc> &projection, ObIAllocator &allocator,
+                                         ObDatumRow &row, const bool require_full_projection, const bool borrow)
+{
   int ret = OB_SUCCESS;
   int64_t pos = 0;
   int32_t format = 0;
@@ -760,6 +774,11 @@ int TransactionRowBatch::decode_row(const ::rust::Slice<const uint8_t> bytes,
         value.set_string(data + field->offset, (field->tag & ~INROW_LOB_TAG) - 1);
         if (inrow_lob && !projection.at(i).col_type_.is_lob_storage()) {
           ret = OB_DESERIALIZE_ERROR;
+        } else if (borrow) {
+          datum.shallow_copy_from_datum(value);
+          if (inrow_lob) {
+            datum.set_has_lob_header();
+          }
         } else if (OB_FAIL(datum.deep_copy_from_datum(value, allocator))) {
         } else if (inrow_lob) {
           datum.set_has_lob_header();

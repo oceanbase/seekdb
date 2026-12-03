@@ -17,6 +17,8 @@
 #ifndef OCEABASE_STORAGE_LS_SERVICE_
 #define OCEABASE_STORAGE_LS_SERVICE_
 
+#include <deque>
+#include <functional>
 #include <condition_variable>
 #include <mutex>
 #include <optional>
@@ -85,6 +87,7 @@ public:
   int lease_transaction_engine(TransactionEngineLease &lease, int64_t deadline_us);
   data_plane::LocalRollbackResult rollback_transaction(
       std::unique_ptr<data_plane::ILocalTransaction> &tx, int64_t deadline_us);
+  int dispatch_commit_response(const std::function<void()> &complete);
   int admit_transaction_read(
       std::optional<::rust::Box<transaction::transaction_rs::SnapshotHandle>> &snapshot,
       int64_t deadline_us, bool include_applied_wal = false);
@@ -155,6 +158,8 @@ private:
   std::mutex rollback_pool_lock_;
   std::condition_variable rollback_drained_;
   int64_t pending_rollbacks_ = 0;
+  int64_t response_workers_ = 0;
+  std::deque<std::function<void()>> responses_;
   std::unique_ptr<common::occam::ObOccamThreadPool> rollback_pool_;
 
   DISALLOW_COPY_AND_ASSIGN(ObLSService);

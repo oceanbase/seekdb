@@ -14,17 +14,22 @@
 
 use std::{
     cmp::Reverse,
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
+    hash::{BuildHasher, BuildHasherDefault, DefaultHasher},
     num::NonZeroUsize,
     ops::{
         Bound,
         Bound::{Excluded, Included, Unbounded},
         Deref,
     },
-    sync::Arc,
+    ptr::NonNull,
+    sync::{
+        Arc, Mutex, MutexGuard, RwLock, TryLockError,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
-use crate::txn::{Error, Outcome, ReadView, Result, TxEntry, TxId};
+use crate::txn::{Error, Outcome, ReadView, Result, ScanPageBorrow, TransactionDirectory, TxId, TxVisibility};
 
 /// Complete row contents or a deletion with optional lossless storage rowkey bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -168,6 +173,80 @@ pub struct ScanChange {
 }
 
 #[derive(Debug, PartialEq, Eq)]
+pub(crate) struct ScanPage {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) rows: Vec<ScanPageRow>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct ScanPageRow {
+    pub(crate) key: std::ops::Range<usize>,
+    pub(crate) value: Option<std::ops::Range<usize>>,
+    pub(crate) version: VisibleVersion,
+}
+
+pub(crate) struct OwnedScanRow {
+    pub(crate) key: Arc<[u8]>,
+    pub(crate) value: Option<Arc<[u8]>>,
+    pub(crate) version: VisibleVersion,
+}
+
+pub(crate) struct BorrowedScanPage {
+    pub(crate) rows: Vec<BorrowedScanRow>,
+    pub(crate) borrow: ScanPageBorrow,
+}
+
+/// The page borrow prevents reclamation of every allocation referenced here.
+pub(crate) struct BorrowedScanRow {
+    key: NonNull<[u8]>,
+    value: Option<NonNull<[u8]>>,
+    pub(crate) version: VisibleVersion,
+}
+
+impl BorrowedScanRow {
+    pub(crate) fn new(key: &[u8], value: Option<&[u8]>, version: VisibleVersion) -> Self {
+        Self { key: NonNull::from(key), value: value.map(NonNull::from), version }
+    }
+
+    pub(crate) fn key(&self) -> &[u8] {
+        unsafe { self.key.as_ref() }
+    }
+
+    pub(crate) fn value(&self) -> Option<&[u8]> {
+        self.value.map(|value| unsafe { value.as_ref() })
+    }
+}
+
+impl ScanPage {
+    pub(crate) fn into_changes(self) -> Vec<ScanChange> {
+        let Self { bytes, rows } = self;
+        rows.into_iter()
+            .map(|row| ScanChange {
+                key: bytes[row.key].to_vec(),
+                value: row.value.map(|range| bytes[range].to_vec()),
+                version: row.version,
+            })
+            .collect()
+    }
+}
+
+impl ScanPageRow {
+    pub(crate) fn append(
+        bytes: &mut Vec<u8>, key: &[u8], value: Option<&[u8]>, version: VisibleVersion,
+    ) -> Self {
+        let key_start = bytes.len();
+        bytes.extend_from_slice(key);
+        let key = key_start..bytes.len();
+        let value = value.map(|value| {
+            let start = bytes.len();
+            bytes.extend_from_slice(value);
+            start..bytes.len()
+        });
+        Self { key, value, version }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
 pub struct PointChange {
     /// A missing value is a visible deletion of this key.
     pub value: Option<Vec<u8>>,
@@ -217,30 +296,95 @@ impl VisibleVersion {
     }
 }
 
-struct Version {
+pub(crate) struct Version {
     tx: TxId,
     sequence: u64,
+    visibility: Arc<TxVisibility>,
     was_present: Option<bool>,
     data: RowData<Arc<[u8]>>,
+}
+
+impl Version {
+    pub(crate) fn from_mutation(tx: TxId, sequence: u64, mutation: &Mutation<'_>, visibility: Arc<TxVisibility>) -> Self {
+        Self {
+            tx, sequence, visibility, data: mutation.data.map(Arc::from),
+            was_present: mutation.dml.map(|dml| !matches!(dml, Dml::Insert)),
+        }
+    }
+}
+
+// A resident key owns a reference in the dense slots and a slot number in the
+// ordered index in addition to its key bytes.
+fn resident_key_bytes(key: &[u8]) -> usize {
+    key.len() + size_of::<Arc<[u8]>>() + size_of::<usize>()
 }
 
 fn version_bytes(data: &RowData<Arc<[u8]>>) -> usize {
     size_of::<Version>() + data.as_deref().payload().map_or(0, <[u8]>::len)
 }
 
-fn committed_at(row: &Version, entry: &TxEntry) -> Option<u64> {
-    match entry.outcome {
-        Outcome::Committed { version } if !entry.rolled_back(row.sequence) => Some(version),
+fn committed_at(row: &Version) -> Option<u64> {
+    match row.visibility.outcome() {
+        Outcome::Committed { version } if !row.visibility.is_undone(row.sequence) => Some(version),
         _ => None,
     }
 }
 
 #[derive(Default)]
 pub(crate) struct Rows {
-    tablets: BTreeMap<TabletId, TabletRows>,
-    retained_bytes: usize,
+    tablets: BTreeMap<TabletId, RwLock<TabletRows>>,
+    retained_bytes: AtomicUsize,
     reclaim_pass: Option<ReclaimPass>,
     committed_reclaim_after: BTreeMap<TabletId, Arc<[u8]>>,
+    scan_borrows: Arc<ScanBorrowTracker>,
+}
+
+#[derive(Default)]
+pub(crate) struct ScanBorrowTracker {
+    active: AtomicUsize,
+    retired: Mutex<RetiredScanRows>,
+}
+
+#[derive(Default)]
+struct RetiredScanRows {
+    keys: Vec<Arc<[u8]>>,
+    versions: Vec<Version>,
+}
+
+impl ScanBorrowTracker {
+    pub(crate) fn acquire(&self) {
+        self.active.fetch_add(1, Ordering::AcqRel);
+    }
+
+    pub(crate) fn release(&self) {
+        if self.active.fetch_sub(1, Ordering::AcqRel) == 1 {
+            let retired = {
+                let mut retained = self.retired.lock().unwrap();
+                if self.active.load(Ordering::Acquire) == 0 {
+                    std::mem::take(&mut *retained)
+                } else {
+                    RetiredScanRows::default()
+                }
+            };
+            drop(retired);
+        }
+    }
+
+    fn is_borrowed(&self) -> bool {
+        self.active.load(Ordering::Acquire) != 0
+    }
+
+    fn retire_key(&self, key: Arc<[u8]>) {
+        if self.is_borrowed() {
+            self.retired.lock().unwrap().keys.push(key);
+        }
+    }
+
+    fn retire_versions(&self, versions: Vec<Version>) {
+        if self.is_borrowed() {
+            self.retired.lock().unwrap().versions.extend(versions);
+        }
+    }
 }
 
 type RowKey = (TabletId, Arc<[u8]>);
@@ -276,7 +420,38 @@ pub struct FrozenTabletRow {
     pub logical_row_delta: Option<i8>,
 }
 
-type TabletRows = BTreeMap<Arc<[u8]>, Vec<Version>>;
+// Key ranges follow the ordered index. Whole-table estimates address the same
+// version chains by slot, independent of key encoding and insertion order.
+#[derive(Default)]
+struct TabletRows {
+    by_key: BTreeMap<Arc<[u8]>, usize>,
+    slots: Vec<(Arc<[u8]>, Arc<Mutex<Vec<Version>>>)>,
+}
+
+impl TabletRows {
+    fn get(&self, key: &[u8]) -> Option<&Arc<Mutex<Vec<Version>>>> {
+        Some(&self.slots[*self.by_key.get(key)?].1)
+    }
+
+    fn remove(&mut self, key: &[u8]) -> (Arc<[u8]>, Vec<Version>) {
+        let slot = self.by_key.remove(key).unwrap();
+        let removed = self.slots.swap_remove(slot);
+        if let Some((moved_key, _)) = self.slots.get(slot) {
+            *self.by_key.get_mut(moved_key).unwrap() = slot;
+        }
+        if self.slots.len() >= 16 && self.slots.len() == self.slots.capacity() / 4 {
+            self.slots.shrink_to_fit();
+        }
+        let versions = std::mem::take(&mut *removed.1.lock().unwrap());
+        (removed.0, versions)
+    }
+
+    fn range<R: std::ops::RangeBounds<[u8]>>(
+        &self, bounds: R,
+    ) -> impl DoubleEndedIterator<Item = (&Arc<[u8]>, &Arc<Mutex<Vec<Version>>>)> {
+        self.by_key.range::<[u8], _>(bounds).map(|(key, &slot)| (key, &self.slots[slot].1))
+    }
+}
 
 pub(crate) struct TabletRowsExport {
     pub rows: Vec<FrozenTabletRow>,
@@ -292,6 +467,99 @@ pub(crate) struct FrozenRow {
     pub was_present: Option<bool>,
 }
 
+type VersionChain = Arc<Mutex<Vec<Version>>>;
+
+pub(crate) enum BatchChains<'a> {
+    One(VersionChain),
+    Many(BTreeMap<&'a [u8], VersionChain>),
+}
+
+pub(crate) enum LockedChains<'a> {
+    One(MutexGuard<'a, Vec<Version>>),
+    Many(BTreeMap<&'a [u8], MutexGuard<'a, Vec<Version>>>),
+}
+
+impl BatchChains<'_> {
+    pub(crate) fn try_lock(&self) -> std::result::Result<LockedChains<'_>, VersionChain> {
+        fn acquire(chain: &VersionChain) -> std::result::Result<MutexGuard<'_, Vec<Version>>, VersionChain> {
+            match chain.try_lock() {
+                Ok(guard) => Ok(guard),
+                Err(TryLockError::WouldBlock) => Err(Arc::clone(chain)),
+                Err(TryLockError::Poisoned(error)) => panic!("poisoned row version chain: {error}"),
+            }
+        }
+        match self {
+            Self::One(chain) => acquire(chain).map(LockedChains::One),
+            Self::Many(chains) => chains.iter().map(|(&key, chain)| {
+                acquire(chain).map(|guard| (key, guard))
+            }).collect::<std::result::Result<_, _>>().map(LockedChains::Many),
+        }
+    }
+}
+
+impl LockedChains<'_> {
+    pub(crate) fn stage(
+        &mut self, tx: TxId, first: u64, mutations: &[Mutation<'_>], view: ReadView,
+        read_version: Option<u64>, base: Option<crate::InsertBase<'_>>, count_affected: bool,
+        visibility: &Arc<TxVisibility>,
+    ) -> Result<usize> {
+        let mut pending = BTreeMap::new();
+        let mut affected = 0;
+        for row in mutations {
+            let chain = self.versions(row.key);
+            if latest_writer(chain).is_some_and(|(owner, outcome)| {
+                owner != tx && !matches!(outcome, Outcome::Committed { version } if version <= view.version)
+            }) {
+                return Err(Error::Conflict);
+            }
+            if let Some(read_version) = read_version.filter(|v| *v < view.version) {
+                let committed = ReadView { version: view.version, transaction: None };
+                if matches!(visible(chain.iter().rev(), committed),
+                    Some((_, VisibleVersion::Committed { version })) if version > read_version) {
+                    return Err(Error::StaleWrite);
+                }
+            }
+        }
+        for (index, row) in mutations.iter().enumerate() {
+            let chain = self.versions(row.key);
+            let change = visible(chain.iter().rev(), view);
+            if let Some(base) = base {
+                let covered = if let Some((_, VisibleVersion::Committed { version })) = change {
+                    let covered = base.physical_after < version && version <= base.physical_through;
+                    if !covered && version <= base.upper_version {
+                        return Err(Error::PhysicalMergeRequired);
+                    }
+                    covered
+                } else { false };
+                let exists = match change {
+                    Some((value, _)) if !covered => value.is_some(),
+                    _ => base.rows[index] == crate::BaseRow::Present,
+                };
+                if exists || (mutations.len() > 1 && pending.insert(row.key, true).is_some()) {
+                    return Err(Error::DuplicateKey { row: index });
+                }
+            } else if count_affected {
+                let before = pending.insert(row.key, row.data.value().is_some())
+                    .unwrap_or(!matches!(change, Some((None, _))));
+                affected += usize::from(before);
+            }
+        }
+        for (index, row) in mutations.iter().enumerate() {
+            self.versions(row.key).push(Version::from_mutation(
+                tx, first + index as u64, row, Arc::clone(visibility),
+            ));
+        }
+        Ok(affected)
+    }
+
+    fn versions(&mut self, key: &[u8]) -> &mut Vec<Version> {
+        match self {
+            Self::One(chain) => chain,
+            Self::Many(chains) => chains.get_mut(key).unwrap(),
+        }
+    }
+}
+
 impl Rows {
     pub(crate) fn tablets(&self) -> impl Iterator<Item = TabletId> + '_ {
         self.tablets.keys().copied()
@@ -305,23 +573,29 @@ impl Rows {
         &self,
         tablet: TabletId,
         key: &[u8],
-        transactions: &BTreeMap<TxId, TxEntry>,
     ) -> Option<(TxId, Outcome)> {
-        latest_writer(self.tablets.get(&tablet)?.get(key)?, transactions)
+        latest_writer(&self.tablets.get(&tablet)?.read().unwrap().get(key)?.lock().unwrap())
     }
 
-    pub(crate) fn writers_in_range<'a>(
-        &'a self,
-        tablet: TabletId,
-        range: &ScanRange<'a>,
-        transactions: &'a BTreeMap<TxId, TxEntry>,
-    ) -> impl Iterator<Item = (TxId, Outcome)> + 'a {
-        let bounds = (range.lower, range.upper);
-        self.tablets
-            .get(&tablet)
-            .into_iter()
-            .flat_map(move |rows| rows.range::<[u8], _>(bounds))
-            .filter_map(|(_, versions)| latest_writer(versions, transactions))
+    pub(crate) fn range_write_blocker(
+        &self, tablet: TabletId, range: &ScanRange<'_>, tx: TxId, snapshot: u64,
+    ) -> Result<Option<TxId>> {
+        if let Some(rows) = self.tablets.get(&tablet) {
+            for (_, versions) in rows.read().unwrap().range((range.lower, range.upper)) {
+                match latest_writer(&versions.lock().unwrap()) {
+                    Some((other, Outcome::Active)) if other != tx => return Ok(Some(other)),
+                    Some((other, Outcome::Committed { version })) if other != tx && version > snapshot => {
+                        return Err(Error::StaleWrite);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    pub(crate) fn ensure_tablet(&mut self, tablet: TabletId) {
+        self.tablets.entry(tablet).or_default();
     }
 
     pub(crate) fn install(
@@ -330,13 +604,15 @@ impl Rows {
         tx: TxId,
         sequence: u64,
         mutations: &[Mutation<'_>],
+        visibility: &Arc<TxVisibility>,
     ) {
         for (index, mutation) in mutations.iter().enumerate() {
             let was_present = mutation.dml.map(|dml| !matches!(dml, Dml::Insert));
-            self.install_version(tablet, tx, sequence + index as u64, mutation.key, mutation.data, was_present);
+            self.install_version(tablet, tx, sequence + index as u64, mutation.key, mutation.data, was_present, visibility);
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn install_version(
         &mut self,
         tablet: TabletId,
@@ -345,20 +621,61 @@ impl Rows {
         key: &[u8],
         data: RowData<&[u8]>,
         was_present: Option<bool>,
+        visibility: &Arc<TxVisibility>,
     ) {
-        let version = Version { tx, sequence, was_present, data: data.map(Arc::from) };
-        self.retained_bytes += version_bytes(&version.data);
-        let rows = self.tablets.entry(tablet).or_default();
-        if let Some(versions) = rows.get_mut(key) {
-            versions.push(version);
-        } else {
-            self.retained_bytes += key.len();
-            rows.insert(Arc::from(key), vec![version]);
+        self.ensure_tablet(tablet);
+        let chain = self.reserve_version(tablet, key, data);
+        chain.lock().unwrap().push(Version {
+            tx, sequence, visibility: Arc::clone(visibility), was_present, data: data.map(Arc::from),
+        });
+    }
+
+    pub(crate) fn reserve_batch<'a>(&self, tablet: TabletId, rows: &[Mutation<'a>]) -> BatchChains<'a> {
+        if let [row] = rows {
+            return BatchChains::One(self.reserve_version(tablet, row.key, row.data));
+        }
+        let mut chains = BTreeMap::new();
+        for row in rows {
+            chains.entry(row.key).or_insert(self.reserve_version(tablet, row.key, row.data));
+        }
+        BatchChains::Many(chains)
+    }
+
+    fn reserve_version(
+        &self, tablet: TabletId, key: &[u8], data: RowData<&[u8]>,
+    ) -> Arc<Mutex<Vec<Version>>> {
+        self.retained_bytes.fetch_add(size_of::<Version>() + data.payload().map_or(0, <[u8]>::len), Ordering::Relaxed);
+        let mut rows = self.tablets[&tablet].write().unwrap();
+        if let Some(&slot) = rows.by_key.get(key) {
+            return Arc::clone(&rows.slots[slot].1);
+        }
+        self.retained_bytes.fetch_add(resident_key_bytes(key), Ordering::Relaxed);
+        let key = Arc::<[u8]>::from(key);
+        let chain = Arc::new(Mutex::new(Vec::new()));
+        let slot = rows.slots.len();
+        rows.by_key.insert(Arc::clone(&key), slot);
+        rows.slots.push((key, Arc::clone(&chain)));
+        chain
+    }
+
+    pub(crate) fn cancel_reservation(&mut self, tablet: TabletId, row: &Mutation<'_>) {
+        self.retained_bytes.fetch_sub(size_of::<Version>() + row.data.payload().map_or(0, <[u8]>::len), Ordering::Relaxed);
+        let Some(rows) = self.tablets.get_mut(&tablet).map(|r| r.get_mut().unwrap()) else { return };
+        if rows.get(row.key).is_some_and(|chain| chain.lock().unwrap().is_empty()) {
+            rows.remove(row.key);
+            self.retained_bytes.fetch_sub(resident_key_bytes(row.key), Ordering::Relaxed);
+            if rows.slots.is_empty() {
+                self.tablets.remove(&tablet);
+            }
         }
     }
 
     pub(crate) fn retained_bytes(&self) -> usize {
-        self.retained_bytes
+        self.retained_bytes.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn scan_borrow_tracker(&self) -> Arc<ScanBorrowTracker> {
+        Arc::clone(&self.scan_borrows)
     }
 
     pub(crate) fn remove_staged(
@@ -368,22 +685,29 @@ impl Rows {
         first: u64,
         mutations: &[Mutation<'_>],
     ) {
-        let rows = self.tablets.get_mut(&tablet).unwrap();
+        let rows = self.tablets.get_mut(&tablet).unwrap().get_mut().unwrap();
         for mutation in mutations {
-            if let Some(versions) = rows.get_mut(mutation.key) {
+            if let Some(&slot) = rows.by_key.get(mutation.key) {
+                let mut versions = rows.slots[slot].1.lock().unwrap();
+                let mut removed = Vec::new();
                 while versions
                     .last()
                     .is_some_and(|row| row.tx == tx && row.sequence >= first)
                 {
-                    self.retained_bytes -= version_bytes(&versions.pop().unwrap().data);
+                    let version = versions.pop().unwrap();
+                    self.retained_bytes.fetch_sub(version_bytes(&version.data), Ordering::Relaxed);
+                    removed.push(version);
                 }
+                self.scan_borrows.retire_versions(removed);
                 if versions.is_empty() {
-                    self.retained_bytes -= mutation.key.len();
-                    rows.remove(mutation.key);
+                    drop(versions);
+                    self.retained_bytes.fetch_sub(resident_key_bytes(mutation.key), Ordering::Relaxed);
+                    let (key, _) = rows.remove(mutation.key);
+                    self.scan_borrows.retire_key(key);
                 }
             }
         }
-        if rows.is_empty() {
+        if rows.slots.is_empty() {
             self.tablets.remove(&tablet);
         }
     }
@@ -392,19 +716,23 @@ impl Rows {
     /// the end of the final key so that its version chain is compacted once.
     pub(crate) fn reclaim_invisible(
         &mut self,
-        transactions: &mut BTreeMap<TxId, TxEntry>,
+        transactions: &mut TransactionDirectory,
         retired: &BTreeMap<TabletId, u64>,
         read_floor: u64,
         version_budget: usize,
     ) -> Vec<RowData<Arc<[u8]>>> {
+        if self.scan_borrows.is_borrowed() {
+            return Vec::new();
+        }
         let (after, through) = match self.reclaim_pass.take() {
             Some(pass) => (Some(pass.after), pass.through),
             None => {
-                let Some((&tablet, rows)) = self.tablets.last_key_value() else {
+                let Some((tablet, key)) = self.tablets.iter().rev().find_map(|(&tablet, rows)| {
+                    rows.read().unwrap().by_key.last_key_value().map(|(key, _)| (tablet, key.clone()))
+                }) else {
                     return Vec::new();
                 };
-                let (key, _) = rows.last_key_value().unwrap();
-                (None, (tablet, Arc::clone(key)))
+                (None, (tablet, key))
             }
         };
         let tablet_start = after
@@ -424,10 +752,10 @@ impl Rows {
             } else {
                 Unbounded
             };
-            for (key, chain) in rows.range::<[u8], _>((key_start, key_end)) {
+            for (key, chain) in rows.read().unwrap().range((key_start, key_end)) {
                 let position = (tablet, Arc::clone(key));
                 keys.push(position);
-                examined += chain.len();
+                examined += chain.lock().unwrap().len();
                 if examined >= version_budget {
                     break 'tablets;
                 }
@@ -445,30 +773,30 @@ impl Rows {
 
         let mut reclaimed = Vec::new();
         for (tablet, key) in keys {
-            let rows = self.tablets.get_mut(&tablet).unwrap();
-            let chain = rows.get_mut(&key).unwrap();
+            let rows = self.tablets.get_mut(&tablet).unwrap().get_mut().unwrap();
+            let mut chain = rows.slots[rows.by_key[&key]].1.lock().unwrap();
             let retired = retired.get(&tablet).is_some_and(|&version| version <= read_floor);
             reclaimed.extend(
                 chain
                     .extract_if(.., |row| {
-                        let entry = transactions.get_mut(&row.tx).unwrap();
-                        let remove = retired || entry.rolled_back(row.sequence);
+                        let remove = retired || row.visibility.rolled_back(row.sequence);
                         if remove {
-                            entry.row_count -= 1;
+                            transactions[&row.tx].visibility.resident_rows.fetch_sub(1, Ordering::Relaxed);
                         }
                         remove
                     })
                     .map(|row| row.data),
             );
             if chain.is_empty() {
-                self.retained_bytes -= key.len();
+                drop(chain);
+                self.retained_bytes.fetch_sub(resident_key_bytes(&key), Ordering::Relaxed);
                 rows.remove(&key);
-                if rows.is_empty() {
+                if rows.slots.is_empty() {
                     self.tablets.remove(&tablet);
                 }
             }
         }
-        self.retained_bytes -= reclaimed.iter().map(version_bytes).sum::<usize>();
+        self.retained_bytes.fetch_sub(reclaimed.iter().map(version_bytes).sum::<usize>(), Ordering::Relaxed);
         reclaimed
     }
 
@@ -482,29 +810,32 @@ impl Rows {
         through: u64,
         physical_after: u64,
         version_budget: NonZeroUsize,
-        transactions: &mut BTreeMap<TxId, TxEntry>,
+        transactions: &mut TransactionDirectory,
         discarded_through: &mut u64,
     ) -> Vec<RowData<Arc<[u8]>>> {
+        if self.scan_borrows.is_borrowed() {
+            return Vec::new();
+        }
         let after = self.committed_reclaim_after.remove(&tablet);
-        let Some(rows) = self.tablets.get_mut(&tablet) else {
+        let Some(rows) = self.tablets.get_mut(&tablet).map(|r| r.get_mut().unwrap()) else {
             return Vec::new();
         };
         let start = after.as_deref().map_or(Unbounded, Excluded);
-        let mut keys = rows.range_mut::<[u8], _>((start, Unbounded)).peekable();
+        let mut keys = rows.by_key.range::<[u8], _>((start, Unbounded)).peekable();
         let mut reclaimed = Vec::new();
         let mut empty_keys = Vec::new();
         let mut remaining = version_budget.get();
-        while let Some((key, chain)) = keys.next() {
+        while let Some((key, &slot)) = keys.next() {
+            let mut chain = rows.slots[slot].1.lock().unwrap();
             remaining = remaining.saturating_sub(chain.len());
             reclaimed.extend(
                 chain
                     .extract_if(.., |row| {
-                        let entry = transactions.get_mut(&row.tx).unwrap();
                         if let Some(version) =
-                            committed_at(row, entry).filter(|&version| physical_after < version && version <= through)
+                            committed_at(row).filter(|&version| physical_after < version && version <= through)
                         {
                             *discarded_through = (*discarded_through).max(version);
-                            entry.row_count -= 1;
+                            transactions[&row.tx].visibility.resident_rows.fetch_sub(1, Ordering::Relaxed);
                             true
                         } else {
                             false
@@ -524,12 +855,12 @@ impl Rows {
         }
         for key in empty_keys {
             rows.remove(&key);
-            self.retained_bytes -= key.len();
+            self.retained_bytes.fetch_sub(resident_key_bytes(&key), Ordering::Relaxed);
         }
-        if rows.is_empty() {
+        if rows.slots.is_empty() {
             self.tablets.remove(&tablet);
         }
-        self.retained_bytes -= reclaimed.iter().map(version_bytes).sum::<usize>();
+        self.retained_bytes.fetch_sub(reclaimed.iter().map(version_bytes).sum::<usize>(), Ordering::Relaxed);
         reclaimed
     }
 
@@ -538,14 +869,14 @@ impl Rows {
         tablet: TabletId,
         published_through: u64,
         limit: usize,
-        transactions: &BTreeMap<TxId, TxEntry>,
     ) -> usize {
         let mut bytes = 0usize;
         if let Some(rows) = self.tablets.get(&tablet) {
-            for (key, chain) in rows {
+            let rows = rows.read().unwrap();
+            for (key, chain) in rows.range(..) {
                 let mut key_bytes = key.len();
-                for row in chain {
-                    if committed_at(row, &transactions[&row.tx])
+                for row in chain.lock().unwrap().iter() {
+                    if committed_at(row)
                         .is_some_and(|version| version > published_through)
                     {
                         bytes = bytes.saturating_add(key_bytes).saturating_add(version_bytes(&row.data));
@@ -565,23 +896,21 @@ impl Rows {
         tablet: TabletId,
         lower_exclusive: u64,
         through: u64,
-        transactions: &BTreeMap<TxId, TxEntry>,
     ) -> Result<TabletRowsExport> {
         let mut export = TabletRowsExport { rows: Vec::new(), logical_row_delta: Some(0) };
-        let Some(rows) = self.tablets.get(&tablet) else {
+        let Some(rows) = self.tablets.get(&tablet).map(|r| r.read().unwrap()) else {
             return Ok(export);
         };
-        let mut versions = Vec::new();
-        for (key, chain) in rows {
+        for (key, chain) in rows.range(..) {
+            let chain = chain.lock().unwrap();
+            let mut versions = Vec::new();
             versions.extend(chain.iter().filter_map(|row| {
-                let entry = &transactions[&row.tx];
-                let Outcome::Committed { version } = entry.outcome else {
+                let Outcome::Committed { version } = row.visibility.outcome() else {
                     return None;
                 };
                 (version > lower_exclusive
                     && version <= through
-                    && row.sequence <= entry.sequence
-                    && !entry.is_undone(row.sequence))
+                    && !row.visibility.is_undone(row.sequence))
                 .then_some((version, row))
             }));
             let was_present = versions.iter().min_by_key(|(version, row)| (*version, row.sequence))
@@ -615,31 +944,25 @@ impl Rows {
 
     pub(crate) fn checkpoint_rows<'a>(
         &'a self,
-        transactions: &'a BTreeMap<TxId, TxEntry>,
+        transactions: &'a TransactionDirectory,
         retired: &'a BTreeMap<TabletId, u64>,
         held_floor: u64,
-    ) -> impl Iterator<Item = FrozenRow> + 'a {
-        self.tablets
-            .iter()
-            .filter(move |(tablet, _)| retired.get(tablet).is_none_or(|&version| held_floor < version))
-            .flat_map(move |(&tablet, rows)| {
-                rows.iter().flat_map(move |(key, versions)| {
-                    versions.iter().filter_map(move |row| {
-                        let entry = &transactions[&row.tx];
-                        // A write can reserve its key before it reaches the WAL queue.
-                        (row.sequence <= entry.checkpoint_sequence() && !entry.rolled_back(row.sequence)).then(
-                            || FrozenRow {
-                                tablet,
-                                tx: row.tx,
-                                sequence: row.sequence,
-                                key: Arc::clone(key),
-                                data: row.data.clone(),
-                                was_present: row.was_present,
-                            },
-                        )
-                    })
-                })
-            })
+    ) -> Vec<FrozenRow> {
+        let mut frozen = Vec::new();
+        for (&tablet, rows) in &self.tablets {
+            if retired.get(&tablet).is_some_and(|&version| held_floor >= version) { continue; }
+            for (key, versions) in rows.read().unwrap().range(..) {
+                for row in versions.lock().unwrap().iter() {
+                    if row.sequence <= transactions[&row.tx].checkpoint_sequence()
+                        && !row.visibility.rolled_back(row.sequence)
+                    {
+                        frozen.push(FrozenRow { tablet, tx: row.tx, sequence: row.sequence,
+                            key: Arc::clone(key), data: row.data.clone(), was_present: row.was_present });
+                    }
+                }
+            }
+        }
+        frozen
     }
 
     pub(crate) fn get(
@@ -647,30 +970,19 @@ impl Rows {
         tablet: TabletId,
         view: ReadView,
         key: &[u8],
-        transactions: &BTreeMap<TxId, TxEntry>,
     ) -> Option<Vec<u8>> {
-        self.visible_value(tablet, view, key, transactions)
-            .map(<[u8]>::to_vec)
+        self.visible_version(tablet, view, key)?.0.map(|value| value.to_vec())
     }
 
-    pub(crate) fn visible_value<'a>(
-        &'a self,
+    pub(crate) fn visible_version(
+        &self,
         tablet: TabletId,
         view: ReadView,
         key: &[u8],
-        transactions: &BTreeMap<TxId, TxEntry>,
-    ) -> Option<&'a [u8]> {
-        self.visible_version(tablet, view, key, transactions)?.0
-    }
-
-    pub(crate) fn visible_version<'a>(
-        &'a self,
-        tablet: TabletId,
-        view: ReadView,
-        key: &[u8],
-        transactions: &BTreeMap<TxId, TxEntry>,
-    ) -> Option<(Option<&'a [u8]>, VisibleVersion)> {
-        visible(self.tablets.get(&tablet)?.get(key)?, view, transactions)
+    ) -> Option<(Option<Arc<[u8]>>, VisibleVersion)> {
+        let rows = self.tablets.get(&tablet)?.read().unwrap();
+        let versions = rows.get(key)?.lock().unwrap();
+        visible(versions.iter().rev(), view).map(|(value, version)| (value.cloned(), version))
     }
 
     pub(crate) fn count_visible_rows(
@@ -678,25 +990,25 @@ impl Rows {
         tablet: TabletId,
         view: ReadView,
         range: ScanRange<'_>,
-        transactions: &BTreeMap<TxId, TxEntry>,
         mut version_budget: usize,
         include: impl Fn(VisibleVersion) -> bool,
     ) -> (usize, bool) {
-        let Some(rows) = self.tablets.get(&tablet) else {
+        let Some(rows) = self.tablets.get(&tablet).map(|r| r.read().unwrap()) else {
             return (0, true);
         };
         if matches!((range.lower, range.upper), (Bound::Unbounded, Bound::Unbounded))
-            && rows.len() > version_budget
+            && rows.slots.len() > version_budget
         {
             return (0, false);
         }
         let mut count = 0;
-        for (_, versions) in rows.range::<[u8], _>((range.lower, range.upper)) {
+        for (_, versions) in rows.range((range.lower, range.upper)) {
+            let versions = versions.lock().unwrap();
             let Some(remaining) = version_budget.checked_sub(versions.len()) else {
                 return (count, false);
             };
             version_budget = remaining;
-            count += usize::from(visible(versions, view, transactions)
+            count += usize::from(visible(versions.iter().rev(), view)
                 .is_some_and(|(value, version)| value.is_some() && include(version)));
         }
         (count, true)
@@ -706,33 +1018,53 @@ impl Rows {
         &self,
         tablet: TabletId,
         view: ReadView,
-        transactions: &BTreeMap<TxId, TxEntry>,
         version_budget: usize,
         include: impl Fn(VisibleVersion) -> bool,
     ) -> Option<usize> {
-        let rows = self.tablets.get(&tablet)?;
+        let Some(rows) = self.tablets.get(&tablet).map(|r| r.read().unwrap()) else {
+            return Some(0);
+        };
+        let total = rows.slots.len();
+        if total <= version_budget && rows.slots.iter()
+            .try_fold(version_budget, |left, (_, chain)| left.checked_sub(chain.lock().unwrap().len())).is_some()
+        {
+            return Some(rows.slots.iter().filter(|(_, chain)| {
+                visible(chain.lock().unwrap().iter().rev(), view)
+                    .is_some_and(|(value, version)| value.is_some() && include(version))
+            }).count());
+        }
         if version_budget < 2 {
             return None;
         }
-        // Sampling both ends avoids treating every physical key as a live row
-        // while bounding reads independently of the size of the tablet.
+        // Draw slots without replacement. A sparse Fisher-Yates shuffle takes
+        // space proportional to the sample, even for a very large tablet.
+        let hasher = BuildHasherDefault::<DefaultHasher>::default();
+        let mut swaps = HashMap::new();
+        let mut remaining = version_budget;
         let mut sampled = 0;
-        let mut live = 0;
-        let sample_limit = version_budget / 2;
-        let mut runs = rows.values();
-        for reverse in [false, true] {
-            let mut remaining = sample_limit;
-            while let Some(versions) = if reverse { runs.next_back() } else { runs.next() } {
-                let Some(budget) = remaining.checked_sub(versions.len()) else {
-                    break;
-                };
-                remaining = budget;
-                sampled += 1;
-                live += usize::from(visible(versions, view, transactions)
-                    .is_some_and(|(value, version)| value.is_some() && include(version)));
+        let mut live = 0usize;
+        while sampled < total && remaining > 0 {
+            let available = total - sampled;
+            let bits = hasher.hash_one((tablet.0, sampled));
+            let pick = ((u128::from(bits) * available as u128) >> 64) as usize;
+            let last = swaps.remove(&(available - 1)).unwrap_or(available - 1);
+            let slot = if pick == available - 1 {
+                last
+            } else {
+                swaps.insert(pick, last).unwrap_or(pick)
+            };
+            let chain = rows.slots[slot].1.lock().unwrap();
+            let limit = remaining;
+            let candidates = chain.iter().rev().take(limit).inspect(|_| remaining -= 1);
+            let found = visible(candidates, view);
+            if found.is_none() && chain.len() > limit {
+                // The snapshot might see an older version beyond the budget.
+                break;
             }
+            live += usize::from(found.is_some_and(|(value, version)| value.is_some() && include(version)));
+            sampled += 1;
         }
-        (sampled > 0).then(|| ((live as u128 * rows.len() as u128) / sampled as u128) as usize)
+        (sampled > 0).then(|| ((live as u128 * total as u128) / sampled as u128) as usize)
     }
 
     pub(crate) fn scan<T>(
@@ -740,13 +1072,12 @@ impl Rows {
         tablet: TabletId,
         view: ReadView,
         range: ScanRange<'_>,
-        transactions: &BTreeMap<TxId, TxEntry>,
-        mut project: impl FnMut(&[u8], Option<&[u8]>, VisibleVersion) -> Option<T>,
+        mut project: impl FnMut(&Arc<[u8]>, Option<&Arc<[u8]>>, VisibleVersion) -> Option<T>,
     ) -> Vec<T> {
-        let Some(rows) = self.tablets.get(&tablet) else {
+        let Some(rows) = self.tablets.get(&tablet).map(|r| r.read().unwrap()) else {
             return Vec::new();
         };
-        let mut entries = rows.range::<[u8], _>((range.lower, range.upper));
+        let mut entries = rows.range((range.lower, range.upper));
         std::iter::from_fn(|| {
             if range.reverse {
                 entries.next_back()
@@ -755,7 +1086,8 @@ impl Rows {
             }
         })
         .filter_map(|(key, versions)| {
-            let (value, version) = visible(versions, view, transactions)?;
+            let versions = versions.lock().unwrap();
+            let (value, version) = visible(versions.iter().rev(), view)?;
             project(key, value, version)
         })
         .take(range.limit)
@@ -765,32 +1097,40 @@ impl Rows {
 
 fn latest_writer(
     versions: &[Version],
-    transactions: &BTreeMap<TxId, TxEntry>,
 ) -> Option<(TxId, Outcome)> {
     versions.iter().rev().find_map(|row| {
-        let entry = &transactions[&row.tx];
-        (!entry.rolled_back(row.sequence)).then_some((row.tx, entry.outcome))
+        let outcome = row.visibility.outcome();
+        (outcome != Outcome::Aborted && !row.visibility.is_undone(row.sequence)).then_some((row.tx, outcome))
     })
 }
 
 fn visible<'a>(
-    versions: &'a [Version],
+    mut newest_first: impl Iterator<Item = &'a Version>,
     view: ReadView,
-    transactions: &BTreeMap<TxId, TxEntry>,
-) -> Option<(Option<&'a [u8]>, VisibleVersion)> {
-    versions.iter().rev().find_map(|row| {
-        let entry = &transactions[&row.tx];
-        if entry.rolled_back(row.sequence) {
-            return None;
-        }
+) -> Option<(Option<&'a Arc<[u8]>>, VisibleVersion)> {
+    newest_first.find_map(|row| {
+        let outcome = row.visibility.outcome();
         let version = match view.transaction {
-            Some(own) if own.tx == row.tx && row.sequence <= own.sequence => VisibleVersion::OwnWrite,
+            Some(own) if own.tx == row.tx && row.sequence <= own.sequence => {
+                if outcome == Outcome::Aborted || row.visibility.is_undone(row.sequence) {
+                    return None;
+                }
+                VisibleVersion::OwnWrite
+            }
             Some(own) if own.tx == row.tx => return None,
-            _ => match entry.outcome {
-                Outcome::Committed { version } if version <= view.version => VisibleVersion::Committed { version },
+            _ => match outcome {
+                Outcome::Committed { version } if version <= view.version => {
+                    if row.visibility.is_undone(row.sequence) {
+                        return None;
+                    }
+                    VisibleVersion::Committed { version }
+                }
                 _ => return None,
             },
         };
-        Some((row.data.as_deref().value(), version))
+        Some((match &row.data {
+            RowData::Value(value) => Some(value),
+            RowData::Delete(_) => None,
+        }, version))
     })
 }

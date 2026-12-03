@@ -181,7 +181,7 @@ fn savepoint_undo_and_subsequent_write_follow_the_buffered_redo() {
 }
 
 #[test]
-fn buffered_inserts_keep_a_durable_prefix_across_checkpoint_and_rollback() {
+fn cross_tablet_redo_stays_private_until_savepoint_rollback_and_replays_in_order() {
     let (dir, wal) = new_wal();
     let engine = replay_wal(wal.clone(), None, &[]).unwrap();
     let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
@@ -194,15 +194,12 @@ fn buffered_inserts_keep_a_durable_prefix_across_checkpoint_and_rollback() {
         engine.insert_statement_batch(&tx, &statement, tablet, &[Mutation::insert(key, b"value")], empty_base(&[BaseRow::Absent])).unwrap();
     }
     assert_eq!(wal.progress().unwrap().end_lsn, start);
-    // Changing Tablets closes the first redo record and leaves a volatile tail.
+    // Switching Tablets starts another record in the same private buffer.
     engine.insert_statement_batch(&tx, &statement, other, &[Mutation::insert(b"c", b"value")], empty_base(&[BaseRow::Absent])).unwrap();
     engine.end_statement(&tx, &statement, false).unwrap();
 
     let progress = wal.progress().unwrap();
-    let mut cursor = wal.cursor(start, false);
-    assert_eq!(cursor.next(progress.end_scn).unwrap(), Next::Entry);
-    assert_eq!(cursor.next(progress.end_scn).unwrap(), Next::End);
-    drop(cursor);
+    assert_eq!(progress.end_lsn, start);
     let own = engine.snapshot(Some(&tx)).unwrap();
     assert_eq!(engine.read_batch(&own, other, &[b"c"]).unwrap(), [Some(b"value".to_vec())]);
     let checkpoint = engine.checkpoint().unwrap();
@@ -223,6 +220,77 @@ fn buffered_inserts_keep_a_durable_prefix_across_checkpoint_and_rollback() {
 }
 
 #[test]
+fn cross_tablet_redo_keeps_order_when_the_batch_spills() {
+    let (dir, wal) = new_wal();
+    let engine = replay_wal(wal.clone(), None, &[]).unwrap();
+    let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    let start = wal.applied_tail().unwrap();
+    let statement = engine.begin_statement(&tx).unwrap();
+    let count = wal::MAX_APPEND_BATCH_REQUESTS + 1;
+    for n in 0..count {
+        let tablet = TabletId(9 + (n % 2) as u64);
+        engine.write_statement_batch(&tx, &statement, tablet,
+            &[Mutation::insert(&(n as u32).to_be_bytes(), b"value")]).unwrap();
+    }
+    engine.end_statement(&tx, &statement, false).unwrap();
+    let checkpoint = engine.checkpoint().unwrap();
+    assert!(checkpoint.replay_lsn() > start.curr_lsn);
+    wal.set_local_append_enabled(false).unwrap();
+    assert_eq!(engine.commit(&tx), Err(Error::Wal(wal::Error::LocalAppendDisabled)));
+    wal.set_local_append_enabled(true).unwrap();
+    let version = engine.commit(&tx).unwrap();
+    drop((tx, engine, wal));
+
+    let wal = Stream::open(dir.0.to_str().unwrap());
+    let engine = replay_wal(wal.clone(), Some(checkpoint.bytes()), &[]).unwrap();
+    let view = engine.snapshot(None).unwrap();
+    for n in 0..count {
+        let tablet = TabletId(9 + (n % 2) as u64);
+        assert_eq!(engine.read_batch(&view, tablet, &[&(n as u32).to_be_bytes()]).unwrap(),
+            [Some(b"value".to_vec())]);
+    }
+    let mut stream = ChangeStream::open(wal, ChangeCheckpoint::default()).unwrap();
+    let budget = NonZeroUsize::new(count * 2).unwrap();
+    let ChangePoll::Ready(commit) = stream.poll(version, budget).unwrap() else {
+        panic!("missing cross-tablet commit");
+    };
+    let lease = stream.dispatch_commit(commit).unwrap();
+    let actual: Vec<_> = lease.net_changes().unwrap().map(|(tablet, change)| (tablet.0, change.key)).collect();
+    let mut expected: Vec<_> = (0..count)
+        .map(|n| (9 + (n % 2) as u64, (n as u32).to_be_bytes().to_vec())).collect();
+    expected.sort();
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn small_writers_share_redo_budget_until_their_decision() {
+    let (_dir, wal) = new_wal();
+    let engine = replay_wal(wal.clone(), None, &[]).unwrap();
+    engine.set_memory_budget(4 * 1024 * 1024);
+    let tablet = TabletId(9);
+    let mut writers = Vec::new();
+    for _ in 0..8 {
+        let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+        let statement = engine.begin_statement(&tx).unwrap();
+        writers.push((tx, statement));
+    }
+    let start = wal.progress().unwrap().end_lsn;
+    for (index, (tx, statement)) in writers.iter().enumerate() {
+        engine.insert_statement_batch(tx, statement, tablet,
+            &[Mutation::insert(&[index as u8], b"value")], empty_base(&[BaseRow::Absent])).unwrap();
+    }
+    assert_eq!(wal.progress().unwrap().end_lsn, start);
+    for (tx, statement) in writers {
+        engine.end_statement(&tx, &statement, false).unwrap();
+        engine.commit(&tx).unwrap();
+    }
+    let snapshot = engine.snapshot(None).unwrap();
+    for key in 0..8 {
+        assert_eq!(engine.read_batch(&snapshot, tablet, &[&[key]]).unwrap(), [Some(b"value".to_vec())]);
+    }
+}
+
+#[test]
 fn buffered_redo_capacity_returns_on_commit() {
     let (_dir, wal) = new_wal();
     let engine = replay_wal(wal.clone(), None, &[]).unwrap();
@@ -234,7 +302,7 @@ fn buffered_redo_capacity_returns_on_commit() {
     let other_stmt = engine.begin_statement(&other).unwrap();
     let start = wal.progress().unwrap().end_lsn;
 
-    engine.insert_statement_batch(&owner, &owner_stmt, tablet, &[Mutation::insert(b"owner", b"value")], empty_base(&[BaseRow::Absent])).unwrap();
+    engine.insert_statement_batch(&owner, &owner_stmt, tablet, &[Mutation::insert(b"owner", &[0; 12 * 1024])], empty_base(&[BaseRow::Absent])).unwrap();
     assert_eq!(wal.progress().unwrap().end_lsn, start);
     engine.insert_statement_batch(&other, &other_stmt, tablet, &[Mutation::insert(b"sync", b"value")], empty_base(&[BaseRow::Absent])).unwrap();
     assert!(wal.progress().unwrap().end_lsn > start);
@@ -1239,7 +1307,7 @@ fn rust_outcome_reclamation_preserves_rows_live_handles_and_recovery() {
             .unwrap();
     assert_eq!(reopened.outcome(held_id), Ok(None));
     assert_eq!(reopened.outcome(aborted_id), Ok(None));
-    assert_eq!(reopened.outcome(active_id), Ok(Some(Outcome::Aborted)));
+    assert_eq!(reopened.outcome(active_id), Ok(None));
     reopened.checkpoint().unwrap();
     assert_eq!(reopened.outcome(visible_id), Ok(Some(Outcome::Committed { version: visible_version })));
     assert_eq!(

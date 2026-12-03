@@ -17,7 +17,7 @@ use std::{
     num::{NonZeroU64, NonZeroUsize},
     ops::Bound::{Excluded, Included, Unbounded},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{Arc, atomic::{AtomicU64, Ordering}},
 };
 
 #[path = "test_support.rs"]
@@ -639,10 +639,57 @@ fn estimates_large_resident_tablets_using_the_pinned_visibility() {
     let range = || ScanRange { lower: Unbounded, upper: Unbounded, reverse: false, limit: 0 };
     assert!(!before.bounded_uncovered_rows(range(), 4).unwrap().1);
     assert_eq!(before.estimate_resident_rows(4), Ok(Some(16)));
-    assert_eq!(after.estimate_resident_rows(4), Ok(Some(10)));
+    // A four-key sample can include or miss the one deleted key.
+    assert!(matches!(after.estimate_resident_rows(4), Ok(Some(12 | 16))));
     assert_eq!(after.estimate_resident_rows(1), Ok(None));
     assert!(!after.bounded_uncovered_rows(range(), 16).unwrap().1);
-    assert_eq!(after.estimate_resident_rows(16), Ok(Some(14)));
+    assert_eq!(after.estimate_resident_rows(16), Ok(Some(15)));
+}
+
+#[test]
+fn resident_estimates_cover_clustered_and_periodic_deletes_at_the_pinned_snapshot() {
+    let fixture = Fixture::new();
+    let engine = replay_wal(fixture.create_wal(), None, &[]).unwrap();
+    let keys: Vec<_> = (0u32..2048).map(u32::to_be_bytes).collect();
+    for (layout, tablet) in [TabletId(1), TabletId(2), TabletId(3)].into_iter().enumerate() {
+        let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
+        let inserts: Vec<_> = keys.iter().map(|key| put(key, b"x")).collect();
+        fixture_write(&engine, &writer, tablet, &inserts).unwrap();
+        engine.commit(&writer).unwrap();
+        let before = engine.snapshot(None).unwrap().pin_physical(tablet, None).unwrap();
+        let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
+        let deletes: Vec<_> = keys.iter().enumerate().filter(|(i, _)| match layout {
+            0 => !(768..1280).contains(i),
+            1 => (256..1792).contains(i),
+            _ => i % 4 != 0,
+        }).map(|(_, key)| Mutation::delete(key)).collect();
+        fixture_write(&engine, &writer, tablet, &deletes).unwrap();
+        engine.commit(&writer).unwrap();
+        let after = engine.snapshot(None).unwrap().pin_physical(tablet, None).unwrap();
+        assert_eq!(before.estimate_resident_rows(1024), Ok(Some(2048)));
+        let estimate = after.estimate_resident_rows(1024).unwrap().unwrap();
+        // 512 live keys. Allow sampling error without prescribing the sample.
+        assert!(estimate.abs_diff(512) <= 64, "layout {layout}, estimate {estimate}");
+    }
+}
+
+#[test]
+fn unresolved_version_chain_does_not_count_as_a_deleted_key() {
+    let fixture = Fixture::new();
+    let engine = replay_wal(fixture.create_wal(), None, &[]).unwrap();
+    let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    fixture_write(&engine, &writer, TEST_TABLET, &[put(KEY, b"first")]).unwrap();
+    engine.commit(&writer).unwrap();
+    let old = engine.snapshot(None).unwrap().pin_physical(TEST_TABLET, None).unwrap();
+    let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    for _ in 0..4 {
+        fixture_write(&engine, &writer, TEST_TABLET, &[put(KEY, b"newer")]).unwrap();
+    }
+    engine.commit(&writer).unwrap();
+    let new = engine.snapshot(None).unwrap().pin_physical(TEST_TABLET, None).unwrap();
+    assert_eq!(old.estimate_resident_rows(2), Ok(None));
+    assert_eq!(old.estimate_resident_rows(5), Ok(Some(1)));
+    assert_eq!(new.estimate_resident_rows(2), Ok(Some(1)));
 }
 
 #[test]
@@ -699,7 +746,8 @@ fn admitted_physical_scan_requires_a_merge_even_for_a_tombstone() {
 #[test]
 fn read_only_transaction_rejects_mutations_without_publishing_rows() {
     let fixture = Fixture::new();
-    let engine = replay_wal(fixture.create_wal(), None, &[]).unwrap();
+    let wal = fixture.create_wal();
+    let engine = replay_wal(wal.clone(), None, &[]).unwrap();
     let tx = engine.begin(Isolation::RepeatableRead, true).unwrap();
     let snapshot = engine.snapshot(Some(&tx)).unwrap();
 
@@ -715,14 +763,16 @@ fn read_only_transaction_rejects_mutations_without_publishing_rows() {
     engine.savepoint_named(&tx, b"readonly").unwrap();
     engine.rollback_to_named(&tx, b"readonly").unwrap();
     let id = tx.id();
+    let tail = wal.applied_tail().unwrap();
     let version = engine.commit(&tx).unwrap();
+    assert_eq!(engine.commit(&tx), Ok(version));
+    assert_eq!(engine.outcome(id), Ok(Some(Outcome::Committed { version })));
+    assert_eq!(wal.applied_tail().unwrap(), tail);
+    let checkpoint = engine.checkpoint().unwrap();
     drop(engine);
 
-    let engine = fixture.reopen();
-    assert_eq!(
-        engine.outcome(id).unwrap(),
-        Some(Outcome::Committed { version })
-    );
+    let engine = replay_wal(wal, Some(checkpoint.bytes()), &[]).unwrap();
+    assert_eq!(engine.outcome(id), Ok(None));
     assert_eq!(read(&engine, &engine.snapshot(None).unwrap()), None);
 }
 
@@ -1237,6 +1287,229 @@ fn one_transaction_writes_two_tablets_and_scans_at_a_statement_snapshot() {
             })),
         Err(Error::InvalidBatch)
     );
+}
+
+#[test]
+fn scan_pages_own_packed_rows_across_snapshots_and_resume_keys() {
+    type ExpectedRow<'a> = (&'a [u8], Option<&'a [u8]>, VisibleVersion);
+
+    let fixture = Fixture::new();
+    let engine = replay_wal(fixture.create_wal(), None, &[]).unwrap();
+    let tablet = TabletId(41);
+    let initial = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    fixture_write(&engine, &initial, tablet, &[
+        put(b"a", b"a1"), put(b"b", b"b1"), put(b"c", b"c1"),
+    ]).unwrap();
+    let first_version = engine.commit(&initial).unwrap();
+    let old = engine.snapshot(None).unwrap();
+
+    let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    fixture_write(&engine, &writer, tablet, &[
+        put(b"a", b"a2"), Mutation::delete(b"b"), put(b"d", b"d2"),
+    ]).unwrap();
+    let savepoint = engine.savepoint(&writer).unwrap();
+    fixture_write(&engine, &writer, tablet, &[put(b"e", b"discard")]).unwrap();
+    engine.rollback_to(&writer, &savepoint).unwrap();
+
+    let check_page = |page: &crate::mvcc::ScanPage, expected: &[ExpectedRow]| {
+        assert_eq!(page.rows.len(), expected.len());
+        let mut offset = 0;
+        for (row, (key, value, version)) in page.rows.iter().zip(expected) {
+            assert_eq!(row.key.start, offset);
+            assert_eq!(&page.bytes[row.key.clone()], *key);
+            offset = row.key.end;
+            assert_eq!(row.value.as_ref().map(|range| &page.bytes[range.clone()]), *value);
+            if let Some(range) = &row.value {
+                assert_eq!(range.start, offset);
+                offset = range.end;
+            }
+            assert_eq!(row.version, *version);
+        }
+        assert_eq!(offset, page.bytes.len());
+    };
+
+    let own = engine.snapshot(Some(&writer)).unwrap();
+    let own_page = own.pin_physical(tablet, None).unwrap().scan_page(ScanRange {
+        lower: Included(b"a"), upper: Unbounded, reverse: false, limit: 2,
+    }).unwrap();
+    check_page(&own_page, &[
+        (b"a", Some(b"a2"), VisibleVersion::OwnWrite),
+        (b"b", None, VisibleVersion::OwnWrite),
+    ]);
+
+    let second_version = engine.commit(&writer).unwrap();
+    let newest = engine.snapshot(None).unwrap();
+    let lease = newest.pin_physical(tablet, None).unwrap();
+    let first = lease.scan_page(ScanRange {
+        lower: Included(b"a"), upper: Unbounded, reverse: false, limit: 2,
+    }).unwrap();
+    check_page(&first, &[
+        (b"a", Some(b"a2"), VisibleVersion::Committed { version: second_version }),
+        (b"b", None, VisibleVersion::Committed { version: second_version }),
+    ]);
+    let resume = first.rows.last().unwrap().key.clone();
+    let resume_key = first.bytes[resume].to_vec();
+    let second = lease.scan_page(ScanRange {
+        lower: Excluded(&resume_key), upper: Unbounded, reverse: false, limit: 2,
+    }).unwrap();
+    check_page(&second, &[
+        (b"c", Some(b"c1"), VisibleVersion::Committed { version: first_version }),
+        (b"d", Some(b"d2"), VisibleVersion::Committed { version: second_version }),
+    ]);
+    let reverse = lease.scan_page(ScanRange {
+        lower: Unbounded, upper: Unbounded, reverse: true, limit: 2,
+    }).unwrap();
+    check_page(&reverse, &[
+        (b"d", Some(b"d2"), VisibleVersion::Committed { version: second_version }),
+        (b"c", Some(b"c1"), VisibleVersion::Committed { version: first_version }),
+    ]);
+    let reverse_resume = reverse.rows.last().unwrap().key.clone();
+    let reverse_key = reverse.bytes[reverse_resume].to_vec();
+    let reverse_second = lease.scan_page(ScanRange {
+        lower: Unbounded, upper: Excluded(&reverse_key), reverse: true, limit: 2,
+    }).unwrap();
+    check_page(&reverse_second, &[
+        (b"b", None, VisibleVersion::Committed { version: second_version }),
+        (b"a", Some(b"a2"), VisibleVersion::Committed { version: second_version }),
+    ]);
+    drop(lease);
+    assert_eq!(&first.bytes[first.rows[0].key.clone()], b"a");
+
+    let old_page = old.pin_physical(tablet, None).unwrap().scan_page(ScanRange {
+        lower: Included(b"a"), upper: Unbounded, reverse: false, limit: 4,
+    }).unwrap();
+    check_page(&old_page, &[
+        (b"a", Some(b"a1"), VisibleVersion::Committed { version: first_version }),
+        (b"b", Some(b"b1"), VisibleVersion::Committed { version: first_version }),
+        (b"c", Some(b"c1"), VisibleVersion::Committed { version: first_version }),
+    ]);
+}
+
+#[test]
+fn borrowed_scan_rows_outlive_rollback_of_staged_versions() {
+    let fixture = Fixture::new();
+    let engine = replay_wal(fixture.create_wal(), None, &[]).unwrap();
+    let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    fixture_write(&engine, &writer, TEST_TABLET, &[put(KEY, b"staged")]).unwrap();
+
+    let snapshot = engine.snapshot(Some(&writer)).unwrap();
+    let page = snapshot
+        .pin_physical(TEST_TABLET, None)
+        .unwrap()
+        .scan_borrowed_page(ScanRange {
+            lower: Included(KEY),
+            upper: Unbounded,
+            reverse: false,
+            limit: 1,
+        })
+        .unwrap();
+    assert_eq!(page.rows.len(), 1);
+    assert_eq!(page.rows[0].key(), KEY);
+    assert_eq!(page.rows[0].value(), Some(b"staged".as_slice()));
+
+    drop(snapshot);
+    engine.abort(&writer).unwrap();
+    assert_eq!(page.rows[0].key(), KEY);
+    assert_eq!(page.rows[0].value(), Some(b"staged".as_slice()));
+    drop(page);
+    assert_eq!(read(&engine, &engine.snapshot(None).unwrap()), None);
+}
+
+#[test]
+fn prefetched_borrowed_rows_outlive_rollback_of_staged_versions() {
+    let fixture = Fixture::new();
+    let engine = replay_wal(fixture.create_wal(), None, &[]).unwrap();
+    let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    fixture_write(&engine, &writer, TEST_TABLET, &[put(KEY, b"staged")]).unwrap();
+
+    let snapshot = engine.snapshot(Some(&writer)).unwrap();
+    let lease = snapshot.pin_physical(TEST_TABLET, None).unwrap();
+    let range = || ScanRange {
+        lower: Included(KEY),
+        upper: Unbounded,
+        reverse: false,
+        limit: 1,
+    };
+    assert_eq!(lease.check_physical_scan_range(range()), Err(Error::PhysicalMergeRequired));
+    drop(snapshot);
+    engine.abort(&writer).unwrap();
+
+    let page = lease.scan_borrowed_page(range()).unwrap();
+    assert_eq!(page.rows.len(), 1);
+    assert_eq!(page.rows[0].key(), KEY);
+    assert_eq!(page.rows[0].value(), Some(b"staged".as_slice()));
+    drop(page);
+    drop(lease);
+    assert_eq!(read(&engine, &engine.snapshot(None).unwrap()), None);
+}
+
+#[test]
+fn disjoint_keys_in_one_tablet_can_finish_while_one_version_chain_is_locked() {
+    use std::{sync::{mpsc, Mutex}, thread, time::Duration};
+
+    let fixture = Fixture::new();
+    let engine = replay_wal(fixture.create_wal(), None, &[]).unwrap();
+    let first = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    let second = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    let blocked = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    let first_id = first.id();
+    let (entered, ready) = mpsc::channel();
+    let (resume, wait) = mpsc::channel();
+    let wait = Mutex::new(wait);
+    let timeout = Duration::from_secs(5);
+    *engine.before_row_install.lock().unwrap() = Some(Arc::new(move |id| {
+        if id == first_id {
+            entered.send(()).unwrap();
+            wait.lock().unwrap().recv_timeout(timeout).unwrap();
+        }
+    }));
+    let (waiting, observed_wait) = mpsc::channel();
+    let blocked_id = blocked.id();
+    *engine.before_row_wait.lock().unwrap() = Some(Arc::new(move |id| {
+        if id == blocked_id { let _ = waiting.send(()); }
+    }));
+    thread::scope(|threads| {
+        let a = threads.spawn(|| fixture_insert(&engine, &first, TEST_TABLET, &[put(b"a", b"1")]));
+        ready.recv_timeout(timeout).unwrap();
+        let contender = threads.spawn(|| fixture_insert(&engine, &blocked, TEST_TABLET, &[put(b"a", b"other")]));
+        observed_wait.recv_timeout(timeout).unwrap();
+        fixture_insert(&engine, &second, TEST_TABLET, &[put(b"b", b"2")]).unwrap();
+        engine.commit(&second).unwrap();
+        resume.send(()).unwrap();
+        a.join().unwrap().unwrap();
+        assert_eq!(contender.join().unwrap(), Err(Error::Conflict));
+    });
+    engine.abort(&blocked).unwrap();
+    engine.commit(&first).unwrap();
+    let view = engine.snapshot(None).unwrap();
+    assert_eq!(engine.read_batch(&view, TEST_TABLET, &[b"a", b"b"]).unwrap(),
+               [Some(b"1".to_vec()), Some(b"2".to_vec())]);
+}
+
+#[test]
+fn concurrent_first_inserts_of_one_key_reserve_one_version_chain() {
+    use std::{sync::Barrier, thread};
+
+    let fixture = Fixture::new();
+    let engine = replay_wal(fixture.create_wal(), None, &[]).unwrap();
+    let writers: Vec<_> = (0..8).map(|_| engine.begin(Isolation::ReadCommitted, false).unwrap()).collect();
+    let start = Barrier::new(writers.len());
+    let results = thread::scope(|threads| {
+        writers.iter().map(|writer| threads.spawn(|| {
+            start.wait();
+            fixture_insert(&engine, writer, TEST_TABLET, &[put(KEY, b"winner")])
+        })).collect::<Vec<_>>().into_iter().map(|t| t.join().unwrap()).collect::<Vec<_>>()
+    });
+    let mut winners = 0;
+    for (writer, result) in writers.iter().zip(results) {
+        match result {
+            Ok(()) => { engine.commit(writer).unwrap(); winners += 1; }
+            Err(Error::Conflict) => engine.abort(writer).unwrap(),
+            other => panic!("unexpected insert result {other:?}"),
+        }
+    }
+    assert_eq!(winners, 1);
+    assert_eq!(read(&engine, &engine.snapshot(None).unwrap()), Some(b"winner".to_vec()));
 }
 
 #[test]
@@ -1934,12 +2207,14 @@ fn checkpoint_replays_wal_suffix_across_tablets_and_savepoint_rollback() {
 fn retained_row_bytes_follow_staging_and_reclamation() {
     let mut rows = crate::mvcc::Rows::default();
     let writes = [put(KEY, b"first"), put(KEY, b"second")];
-    rows.install(TEST_TABLET, TxId(1), 1, &writes[..1]);
+    let visibility = Arc::new(crate::txn::TxVisibility::default());
+    rows.install(TEST_TABLET, TxId(1), 1, &writes[..1], &visibility);
     let first = rows.retained_bytes();
     assert!(first >= KEY.len() + b"first".len());
-    rows.install(TEST_TABLET, TxId(1), 2, &writes[1..]);
-    let version_overhead = first - KEY.len() - b"first".len();
-    assert_eq!(rows.retained_bytes() - first, version_overhead + b"second".len());
+    rows.install(TEST_TABLET, TxId(1), 2, &writes[1..], &visibility);
+    let second_version = rows.retained_bytes() - first;
+    rows.install(TEST_TABLET, TxId(1), 3, &writes[..1], &visibility);
+    assert_eq!(rows.retained_bytes() - first, 2 * second_version - b"second".len() + b"first".len());
     rows.remove_staged(TEST_TABLET, TxId(1), 2, &writes[1..]);
     assert_eq!(rows.retained_bytes(), first);
     rows.remove_staged(TEST_TABLET, TxId(1), 1, &writes[..1]);
@@ -1962,6 +2237,47 @@ fn retained_row_bytes_follow_staging_and_reclamation() {
     let wal = Stream::open(fixture.0.to_str().unwrap());
     let restored = replay_wal(wal, Some(image.bytes()), &[]).unwrap();
     assert_eq!(restored.retained_row_bytes(), first);
+}
+
+#[test]
+fn row_versions_share_one_visibility_state_without_scan_clones() {
+    let mut rows = crate::mvcc::Rows::default();
+    let first = Arc::new(crate::txn::TxVisibility::default());
+    rows.install(TEST_TABLET, TxId(1), 1, &[put(b"a", b"a1"), put(KEY, b"v1")], &first);
+    first.publish(crate::Outcome::Committed { version: 1 });
+
+    let second = Arc::new(crate::txn::TxVisibility::default());
+    rows.install(TEST_TABLET, TxId(2), 1, &[put(b"a", b"undone"), put(KEY, b"v2")], &second);
+    second.undo(0, 1);
+    second.publish(crate::Outcome::Committed { version: 2 });
+
+    let aborted = Arc::new(crate::txn::TxVisibility::default());
+    rows.install(TEST_TABLET, TxId(3), 1, &[put(KEY, b"aborted")], &aborted);
+    aborted.publish(crate::Outcome::Aborted);
+
+    let scan = |rows: &crate::mvcc::Rows, version| {
+        rows.scan(
+            TEST_TABLET,
+            crate::txn::ReadView { version, transaction: None },
+            ScanRange { lower: Unbounded, upper: Unbounded, reverse: false, limit: 10 },
+            |key, value, _| Some((key.to_vec(), value.map(|value| value.to_vec()))),
+        )
+    };
+    assert!(scan(&rows, 0).is_empty());
+    assert_eq!(scan(&rows, 1), [(b"a".to_vec(), Some(b"a1".to_vec())), (KEY.to_vec(), Some(b"v1".to_vec()))]);
+    assert_eq!(scan(&rows, 2), [(b"a".to_vec(), Some(b"a1".to_vec())), (KEY.to_vec(), Some(b"v2".to_vec()))]);
+    assert_eq!(scan(&rows, 3), scan(&rows, 2));
+
+    let references = Arc::strong_count(&second);
+    assert_eq!(references, 3);
+    for _ in 0..8 {
+        assert_eq!(scan(&rows, 2).len(), 2);
+        assert_eq!(Arc::strong_count(&second), references);
+    }
+    drop(rows);
+    assert_eq!(Arc::strong_count(&first), 1);
+    assert_eq!(Arc::strong_count(&second), 1);
+    assert_eq!(Arc::strong_count(&aborted), 1);
 }
 
 #[test]
@@ -2555,6 +2871,40 @@ fn admission_closes_before_durable_transactions_are_drained() {
             Err(Error::Fenced)
         );
     });
+}
+
+#[test]
+fn submitted_commit_completes_only_after_wal_application() {
+    use std::{sync::{Arc, Mutex, mpsc}, time::Duration};
+
+    let fixture = Fixture::new();
+    let wal = fixture.create_wal();
+    let engine = replay_wal(wal.clone(), None, &[]).unwrap();
+    let transaction = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    fixture_write(&engine, &transaction, TEST_TABLET, &[put(KEY, b"async")]).unwrap();
+
+    let (published_tx, published) = mpsc::channel();
+    let (apply_tx, apply) = mpsc::channel();
+    let (finished_tx, finished) = mpsc::channel();
+    let apply = Mutex::new(apply);
+    let timeout = Duration::from_secs(10);
+    *engine.before_mark_applied.lock().unwrap() = Some(Arc::new(move |_| {
+        published_tx.send(()).unwrap();
+        apply.lock().unwrap().recv_timeout(timeout).unwrap();
+    }));
+
+    assert!(engine.submit_row_commit(&transaction, move |outcome| {
+        finished_tx.send(outcome).unwrap();
+    }).unwrap());
+    published.recv_timeout(timeout).unwrap();
+    assert_eq!(engine.abort(&transaction), Err(Error::Finished));
+    assert!(matches!(finished.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    assert!(wal.apply_progress().unwrap().has_pending);
+    apply_tx.send(()).unwrap();
+    let outcome = finished.recv_timeout(timeout).unwrap().unwrap();
+    assert_eq!(engine.transaction_outcome(&transaction), Ok(outcome));
+    assert!(matches!(outcome, Outcome::Committed { .. }));
+    assert!(!wal.apply_progress().unwrap().has_pending);
 }
 
 #[test]
@@ -3417,7 +3767,7 @@ fn row_lock_validates_statement_and_recovery_starts_without_transient_locks() {
     let recovered = replay_wal(wal, Some(checkpoint.bytes()), &[]).unwrap();
     assert_eq!(
         recovered.outcome(owner.id()).unwrap(),
-        Some(Outcome::Aborted)
+        None
     );
     assert_eq!(
         read(&recovered, &recovered.snapshot(None).unwrap()),
@@ -3934,6 +4284,7 @@ fn retiring_wakes_commits_queued_behind_physical_installation() {
     };
 
     let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    fixture_write(&engine, &writer, TabletId(2), &[put(KEY, b"queued")]).unwrap();
     let id = writer.id();
     let (durable, appended) = mpsc::sync_channel(1);
     *engine.before_publish.lock().unwrap() = Some(Arc::new(move |_| durable.send(()).unwrap()));
@@ -4698,4 +5049,21 @@ fn historical_read_floor_survives_checkpoint_and_wal_replay() {
     let current = replayed.snapshot_at_applied_wal().unwrap();
     assert!(matches!(current.committed_at(first_version), Err(Error::SnapshotExpired)));
     assert_eq!(read(&replayed, &current), Some(b"second".to_vec()));
+}
+
+#[test]
+fn ended_statement_and_aborted_transaction_cannot_pin_physical_tables() {
+    let fixture = Fixture::new();
+    let engine = replay_wal(fixture.create_wal(), None, &[]).unwrap();
+    let transaction = engine.begin(Isolation::RepeatableRead, false).unwrap();
+    let first = engine.begin_statement(&transaction).unwrap();
+    let old = engine.statement_snapshot(&first).unwrap();
+    assert!(old.pin_physical(TEST_TABLET, None).is_ok());
+    engine.end_statement(&transaction, &first, false).unwrap();
+    assert!(matches!(old.pin_physical(TEST_TABLET, None), Err(Error::InvalidStatement)));
+
+    let second = engine.begin_statement(&transaction).unwrap();
+    let current = engine.statement_snapshot(&second).unwrap();
+    engine.abort(&transaction).unwrap();
+    assert!(matches!(current.pin_physical(TEST_TABLET, None), Err(Error::InvalidSnapshot)));
 }

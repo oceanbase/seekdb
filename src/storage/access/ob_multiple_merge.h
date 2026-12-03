@@ -124,11 +124,10 @@ protected:
   virtual int get_range_count() const { return 1; }
   int build_extra_access_ctx();
   int get_access_ctx(ObTabletID tablet_id, ObTableAccessContext *&access_ctx);
-  int select_local_point_change(const data_plane::LocalPointChange &change,
-                                const blocksstable::ObDatumRowkey *physical_key,
-                                bool &use_local);
-  int apply_local_point_change(const data_plane::LocalPointChange &change,
-                               blocksstable::ObDatumRow &row);
+  int select_local_change(bool found, bool own_write, uint64_t version,
+                          const blocksstable::ObDatumRowkey *physical_key, bool &use_local);
+  int apply_local_change(bool deleted, bool own_write, uint64_t version, std::string_view value,
+                         bool borrow, blocksstable::ObDatumRow &row);
 private:
   int probe_local_minor_version(const blocksstable::ObDatumRowkey &key,
                                 uint64_t &version, bool &deleted);

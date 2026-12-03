@@ -98,6 +98,43 @@ native_tx::BoundKind local_bound_kind(const LocalScanBound &bound)
   return {reinterpret_cast<const uint8_t *>(key.data()), key.size()};
 }
 
+class LocalScanPage final : public ILocalScanPage
+{
+public:
+  explicit LocalScanPage(native_tx::ScanChanges page) : page_(std::move(page)) {}
+
+  int validate() const
+  {
+    for (const auto &row : page_.rows) {
+      if (!valid_slice(row.key) || !valid_slice(row.value) || (row.deleted && row.value.len != 0)) {
+        return common::OB_DESERIALIZE_ERROR;
+      }
+    }
+    return common::OB_SUCCESS;
+  }
+
+  size_t size() const override { return page_.rows.size(); }
+
+  LocalScanChange get(const size_t index) const override
+  {
+    const auto &row = page_.rows[index];
+    return {view(row.key), view(row.value), row.deleted, row.own_write, row.version};
+  }
+
+private:
+  bool valid_slice(const native_tx::ScanSlice &slice) const
+  {
+    return slice.len == 0 || slice.address != 0;
+  }
+
+  std::string_view view(const native_tx::ScanSlice &slice) const
+  {
+    return {reinterpret_cast<const char *>(slice.address), slice.len};
+  }
+
+  native_tx::ScanChanges page_;
+};
+
 class LocalPhysicalRead final : public ILocalPhysicalRead
 {
 public:
@@ -163,7 +200,7 @@ public:
 
   int scan_changes(const LocalScanBound lower,
                    const LocalScanBound upper, const bool reverse, const size_t limit,
-                   std::vector<LocalScanChange> &changes) const override
+                   std::unique_ptr<ILocalScanPage> &page) const override
   {
     const auto pack = [](const LocalScanBound bound, std::string &bytes) -> native_tx::ScanBound {
       const auto kind = !bound.key ? native_tx::BoundKind::Unbounded
@@ -178,16 +215,16 @@ public:
     const native_tx::ScanRequest request{pack(lower, bytes), pack(upper, bytes), limit, reverse};
     auto result = lease_->scan_changes(request,
         {reinterpret_cast<const uint8_t *>(bytes.data()), bytes.size()});
-    if (result.code == native_tx::Code::Ok) {
-      changes.clear();
-      changes.reserve(result.rows.size());
-      for (const auto &row : result.rows) {
-        changes.push_back({
-            std::string(reinterpret_cast<const char *>(row.key.data()), row.key.size()),
-            copy_change(row.change)});
-      }
+    if (result.code != native_tx::Code::Ok) {
+      return local_transaction_error(result.code);
     }
-    return local_transaction_error(result.code);
+    auto next = std::make_unique<LocalScanPage>(std::move(result));
+    const int ret = next->validate();
+    if (OB_SUCCESS != ret) {
+      return ret;
+    }
+    page = std::move(next);
+    return OB_SUCCESS;
   }
 
 private:
@@ -547,6 +584,30 @@ public:
 
   ~LocalPrimaryReadTransaction() override { destroy_transaction(); }
   bool is_read_only() const override { return true; }
+};
+
+class LocalCommitNotification final : public native_tx::CommitNotification
+{
+public:
+  LocalCommitNotification(uint64_t id, std::function<void(int)> callback)
+    : transaction_id_(id), callback_(std::move(callback)) {}
+
+  void complete(native_tx::Code code) noexcept override
+  {
+    auto complete_response = [id = transaction_id_, callback = std::move(callback_),
+                              status = local_transaction_error(code)]() {
+      notify_native_waiters(id);
+      callback(status == common::OB_TRANS_TIMEOUT ? common::OB_TRANS_ROLLBACKED : status);
+    };
+    auto *service = share::server_service<storage::ObLSService>();
+    if (service == nullptr || service->dispatch_commit_response(complete_response) != common::OB_SUCCESS) {
+      complete_response();
+    }
+  }
+
+private:
+  uint64_t transaction_id_;
+  std::function<void(int)> callback_;
 };
 
 class LocalTransaction final
@@ -1080,6 +1141,25 @@ public:
       ret = finish(false);
     }
     return ret;
+  }
+
+  LocalCommitResult submit_row_commit(std::function<void(int)> completed) override
+  {
+    if (!tx_ || statement_ || !outer_statements_.empty()) {
+      return {common::OB_SUCCESS, false};
+    }
+    std::unique_ptr<native_tx::CommitNotification> notification(
+        new (std::nothrow) LocalCommitNotification(id(), std::move(completed)));
+    if (!notification) {
+      return {common::OB_ALLOCATE_MEMORY_FAILED, false};
+    }
+    const auto result = lease_.get()->submit_row_commit(**tx_, std::move(notification));
+    if (result.accepted) {
+      tx_.reset();
+    }
+    const int status = result.code == native_tx::Code::TimedOut
+        ? common::OB_TRANS_ROLLBACKED : local_transaction_error(result.code);
+    return {status, result.accepted};
   }
 
   int finish(const bool rollback) override

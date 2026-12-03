@@ -306,6 +306,22 @@ static int finish_local_transaction(ObBasicSessionInfo &session, const bool roll
   return ret;
 }
 
+static data_plane::LocalCommitResult submit_local_commit(
+    ObSQLSessionInfo &session, ObEndTransAsyncCallback &callback)
+{
+  ObBasicSessionInfo::LockGuard guard(session.get_thread_data_lock());
+  auto &tx = session.local_transaction();
+  auto *writer = tx ? tx->writable() : nullptr;
+  if (writer == nullptr) {
+    return {OB_SUCCESS, false};
+  }
+  auto result = writer->submit_row_commit([&callback](int result) { callback.callback(result); });
+  if (result.accepted) {
+    tx.reset();
+  }
+  return result;
+}
+
 // Keep the handle after an interrupt so a subsequent COMMIT sees the abort.
 static int abort_local_transaction(ObBasicSessionInfo &session)
 {
@@ -385,11 +401,21 @@ int ObSqlTransControl::do_end_trans_(ObSQLSessionInfo *session,
   } else if (is_rollback || callback == nullptr) {
     ret = finish_local_transaction(*session, is_rollback);
   } else if (OB_FAIL(inc_session_ref(session))) {
-  } else if (OB_FAIL(finish_local_transaction(*session, false))) {
-    session->get_session_manager()->revert_session(session);
   } else {
     callback->handout();
-    callback->callback(OB_SUCCESS);
+    const auto submitted = submit_local_commit(*session, *callback);
+    ret = submitted.status;
+    if (!submitted.accepted) {
+      if (OB_SUCC(ret)) {
+        ret = finish_local_transaction(*session, false);
+      }
+      if (OB_SUCC(ret)) {
+        callback->callback(OB_SUCCESS);
+      } else {
+        callback->handin();
+        session->get_session_manager()->revert_session(session);
+      }
+    }
   }
 
   bool print_log = OB_FAIL(ret);

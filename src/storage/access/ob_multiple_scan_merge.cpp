@@ -492,6 +492,7 @@ void ObMultipleScanMerge::set_local_ranges(
 void ObMultipleScanMerge::reset_local_cursor()
 {
   reset_local_page();
+  retired_local_pages_.clear();
   local_range_index_ = 0;
   physical_end_ = false;
   local_key_.reset();
@@ -499,7 +500,7 @@ void ObMultipleScanMerge::reset_local_cursor()
 
 void ObMultipleScanMerge::reset_local_page()
 {
-  std::vector<data_plane::LocalScanChange>().swap(local_page_);
+  local_page_.reset();
   local_index_ = 0;
   local_end_ = false;
 }
@@ -514,7 +515,8 @@ int ObMultipleScanMerge::encode_local_key(const ObStorageDatum *datums, ObSqlStr
 int ObMultipleScanMerge::load_local_page(const ObDatumRange &range)
 {
   constexpr size_t PAGE_ROWS = 128;
-  if (local_index_ < local_page_.size() || local_end_) {
+  const size_t current_size = local_page_ == nullptr ? 0 : local_page_->size();
+  if (local_index_ < current_size || local_end_) {
     return OB_SUCCESS;
   }
   const bool reverse = access_ctx_->query_flag_.is_reverse_scan();
@@ -523,6 +525,7 @@ int ObMultipleScanMerge::load_local_page(const ObDatumRange &range)
   data_plane::LocalScanBound start;
   data_plane::LocalScanBound end;
   int ret = OB_SUCCESS;
+  std::string resume_key;
   if (!range.get_start_key().is_min_rowkey()) {
     if (OB_FAIL(encode_local_key(range.get_start_key().get_datum_ptr(), start_key))) {
     } else {
@@ -536,14 +539,21 @@ int ObMultipleScanMerge::load_local_page(const ObDatumRange &range)
     }
   }
   if (OB_SUCC(ret)) {
-    if (!local_page_.empty()) {
-      (reverse ? end : start) = {local_page_.back().key, false};
+    if (current_size > 0) {
+      const std::string_view key = local_page_->get(current_size - 1).key;
+      resume_key.assign(key.data(), key.size());
+      (reverse ? end : start) = {resume_key, false};
     }
-    std::vector<data_plane::LocalScanChange> page;
+    std::unique_ptr<data_plane::ILocalScanPage> page;
     if (OB_FAIL(local_physical_read()->scan_changes(start, end, reverse, PAGE_ROWS, page))) {
+    } else if (page == nullptr) {
+      ret = OB_ERR_UNEXPECTED;
     } else {
-      local_end_ = page.size() < PAGE_ROWS;
-      local_page_.swap(page);
+      local_end_ = page->size() < PAGE_ROWS;
+      if (local_page_ != nullptr) {
+        retired_local_pages_.push_back(std::move(local_page_));
+      }
+      local_page_ = std::move(page);
       local_index_ = 0;
     }
   }
@@ -580,7 +590,12 @@ int ObMultipleScanMerge::next_local_merge_row(ObDatumRow &row)
     if (OB_FAIL(ret)) {
     } else if (OB_FAIL(load_local_page(range))) {
     } else {
-      const bool has_local = local_index_ < local_page_.size();
+      const size_t local_size = local_page_ == nullptr ? 0 : local_page_->size();
+      const bool has_local = local_index_ < local_size;
+      data_plane::LocalScanChange local_change;
+      if (has_local) {
+        local_change = local_page_->get(local_index_);
+      }
       bool has_physical = !physical_end_;
       const ObScanMergeLoserTreeItem *top = nullptr;
       if (has_physical && (has_local || local_ranges_ != nullptr)) {
@@ -600,8 +615,7 @@ int ObMultipleScanMerge::next_local_merge_row(ObDatumRow &row)
         if (OB_FAIL(encode_local_key(top->row_->storage_datums_, local_key_))) {
         } else {
           const std::string_view physical(local_key_.ptr(), local_key_.length());
-          const std::string_view local = local_page_[local_index_].key;
-          cmp = reverse ? physical.compare(local) : local.compare(physical);
+          cmp = reverse ? physical.compare(local_change.key) : local_change.key.compare(physical);
         }
       }
       if (OB_FAIL(ret)) {
@@ -614,16 +628,18 @@ int ObMultipleScanMerge::next_local_merge_row(ObDatumRow &row)
         INC_AND_CHECK_INTERRUPT_IN_SCAN(access_ctx_, filt_del_count_);
         continue;
       } else if (has_local && (!has_physical || cmp <= 0)) {
-        const auto &change = local_page_[local_index_++].change;
+        ++local_index_;
         ObDatumRowkey physical_key;
         const bool same_key = cmp == 0;
         const auto &info = *access_param_->iter_param_.get_read_info();
         bool use_local = false;
         if (same_key && OB_FAIL(physical_key.assign(top->row_->storage_datums_,
                                                        info.get_schema_rowkey_count()))) {
-        } else if (OB_FAIL(select_local_point_change(change, same_key ? &physical_key : nullptr, use_local))) {
+        } else if (OB_FAIL(select_local_change(true, local_change.own_write, local_change.version,
+                                               same_key ? &physical_key : nullptr, use_local))) {
         } else if (same_key && OB_FAIL(inner_merge_row(row))) {
-        } else if (use_local && OB_FAIL(apply_local_point_change(change, row))) {
+        } else if (use_local && OB_FAIL(apply_local_change(local_change.deleted, local_change.own_write,
+                                                           local_change.version, local_change.value, true, row))) {
         } else if (use_local) {
           row.scan_index_ = local_range_index_;
         } else if (!same_key) {

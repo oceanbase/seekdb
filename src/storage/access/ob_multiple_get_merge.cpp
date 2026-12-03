@@ -232,9 +232,11 @@ int ObMultipleGetMerge::inner_get_next_row(ObDatumRow &row)
         } else {
           const auto &change = local_changes_[index];
           bool use_local = false;
-          if (OB_FAIL(select_local_point_change(change, &rowkeys_->at(get_row_range_idx_), use_local))) {
+          if (OB_FAIL(select_local_change(change.found, change.own_write, change.version,
+                                          &rowkeys_->at(get_row_range_idx_), use_local))) {
           } else if (use_local) {
-            ret = apply_local_point_change(change, fuse_row);
+            ret = apply_local_change(change.deleted, change.own_write, change.version,
+                {reinterpret_cast<const char *>(change.value.data()), change.value.size()}, false, fuse_row);
           }
         }
       }
