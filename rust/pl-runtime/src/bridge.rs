@@ -43,6 +43,7 @@ mod ffi {
         fn package_name_exists(context: &NativeSqlPrepareContext, name: &[u8]) -> bool;
         fn lookup_package_variable(context: &NativeSqlPrepareContext, name: &[u8]) -> PackageVariable;
         fn overload_cast_supported(source: &RoutineType, target: &RoutineType) -> bool;
+        fn session_argument_type(context: &NativeSqlPrepareContext, name: &[u8], scope: VariableArgumentScope) -> RoutineType;
         fn record_types_compatible(context: &NativeSqlPrepareContext, source: u64, target: u64) -> bool;
         fn system_variable_exists(name: &[u8]) -> bool;
         fn time_zone_offset(zone: &ObTimeZoneInfo, seconds: i64, from_utc: bool, offset: &mut i32) -> TimeZoneLookup;
@@ -1320,6 +1321,16 @@ fn encode_routine_type(ty: SqlType, calendar_dates: bool) -> ffi::RoutineType {
     spec
 }
 
+fn encode_variable_argument_scope(scope: crate::compiler::VariableArgumentScope) -> ffi::VariableArgumentScope {
+    use crate::compiler::VariableArgumentScope as Scope;
+    match scope {
+        Scope::User => ffi::VariableArgumentScope::User,
+        Scope::DefaultSystem => ffi::VariableArgumentScope::DefaultSystem,
+        Scope::SessionSystem => ffi::VariableArgumentScope::SessionSystem,
+        Scope::GlobalSystem => ffi::VariableArgumentScope::GlobalSystem,
+    }
+}
+
 fn compile_body(
     syntax: &sql_parser::Node,
     source: &[u8],
@@ -1450,6 +1461,10 @@ fn compile_body(
     let can_cast = |source, target| ffi::overload_cast_supported(
         &encode_routine_type(source, calendar_dates), &encode_routine_type(target, calendar_dates),
     );
+    let session_argument_type = |name: &[u8], scope| {
+        let ty = ffi::session_argument_type(context, name, encode_variable_argument_scope(scope));
+        decode_routine_type(&ty, calendar_dates)
+    };
     let record_types_compatible = |source, target| ffi::record_types_compatible(context, source, target);
     let options = CompileOptions {
         overflow: if options.strict { OverflowPolicy::Error } else { OverflowPolicy::Clamp },
@@ -1470,6 +1485,7 @@ fn compile_body(
             sql_scalar::DateRepresentation::Epoch
         },
         system_variable_exists: ffi::system_variable_exists,
+        session_argument_type: &session_argument_type,
         in_trigger: options.in_trigger,
         procedure_lookup: &procedure_lookup,
         package_scope: options.in_package.then_some(crate::compiler::PackageScope {
@@ -1505,7 +1521,7 @@ fn compile_body(
         Ok(Some(body)) => {
             result.sql_commands = body.sql_commands.into_iter().map(|query| {
                 use crate::CursorAction;
-                use crate::compiler::{SettingScope, VariableArgumentScope};
+                use crate::compiler::SettingScope;
                 use ffi::StatementOp as Op;
                 let mut setting = ffi::VariableSetting {
                     scope: ffi::SettingScope::None, name: Vec::new(), is_default: false,
@@ -1614,12 +1630,7 @@ fn compile_body(
                                 call.variable_arguments = variable_arguments.into_iter().map(|argument| ffi::VariableArgument {
                                     index: argument.index,
                                     name: argument.name,
-                                    scope: match argument.scope {
-                                        VariableArgumentScope::User => ffi::VariableArgumentScope::User,
-                                        VariableArgumentScope::DefaultSystem => ffi::VariableArgumentScope::DefaultSystem,
-                                        VariableArgumentScope::SessionSystem => ffi::VariableArgumentScope::SessionSystem,
-                                        VariableArgumentScope::GlobalSystem => ffi::VariableArgumentScope::GlobalSystem,
-                                    },
+                                    scope: encode_variable_argument_scope(argument.scope),
                                     write_back: argument.write_back,
                                 }).collect();
                                 call.package_arguments = package_arguments.into_iter().map(|argument| ffi::PackageArgument {

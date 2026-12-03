@@ -28,6 +28,7 @@ const COMPILE_OPTIONS: CompileOptions<'static> = CompileOptions {
     date_representation: sql_scalar::DateRepresentation::Epoch,
     system_variable_exists: |name| [b"time_zone".as_slice(), b"sql_select_limit", b"autocommit"]
         .iter().any(|setting| name.eq_ignore_ascii_case(setting)),
+    session_argument_type: &|_, _| None,
     in_trigger: false,
     procedure_lookup: &|_| crate::compiler::ProcedureLookup::Unsupported,
     package_scope: None,
@@ -766,6 +767,53 @@ fn package_overload_ranks_only_the_defaults_it_uses() {
         } else {
             assert!(matches!(compiled, Err(CompileError::AmbiguousPackageCall { .. })));
         }
+    }
+}
+
+#[test]
+fn package_overload_uses_the_sql_type_of_session_arguments() {
+    use crate::compiler::{
+        compile_routine, CommandKind, PackageScope, ProcedureCall, ProcedureLookup, ProcedureMode,
+        ProcedureParameter, ProcedureParameterType, ProcedureSignature, ProcedureTarget, VariableArgumentScope,
+    };
+    use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
+    use sql_scalar::{IntegerType, IntegerWidth, SqlType, TemporalType};
+
+    let date = SqlType::Temporal(TemporalType::Date);
+    let integer = SqlType::Integer(IntegerType::Unsigned(IntegerWidth::Bits64));
+    let lookup = |_: &sql_parser::Node| {
+        ProcedureLookup::Overloads([(1, date), (2, integer)].map(|(slot, ty)| ProcedureSignature {
+            name: b"choose".to_vec(),
+            target: ProcedureTarget::PackageMember { slot },
+            parameters: vec![ProcedureParameter {
+                name: b"payload".to_vec(),
+                mode: ProcedureMode::In,
+                ty: ProcedureParameterType::Scalar(ty),
+                default_argument: ParameterDefault::None,
+            }],
+        }).into())
+    };
+    let options = CompileOptions {
+        procedure_lookup: &lookup,
+        session_argument_type: &|name, scope| match (name, scope) {
+            (b"value_in", VariableArgumentScope::User) => Some(date),
+            (b"sql_select_limit", VariableArgumentScope::GlobalSystem) => Some(integer),
+            _ => None,
+        },
+        package_scope: Some(PackageScope {
+            name_exists: &|_| false, variable: &|_| None, can_cast: &|_, _| true,
+        }),
+        ..COMPILE_OPTIONS
+    };
+    for (source, expected) in [("CALL choose(@value_in)", 1), ("CALL choose(@@global.sql_select_limit)", 2)] {
+        let bytes = source.as_bytes();
+        let syntax = parse(bytes, SqlMode::default(), ParseMode::Routine, StackBounds { low: 0, high: usize::MAX })
+            .unwrap();
+        let body = compile_routine(syntax.root(), bytes, &[], None, options).unwrap().unwrap();
+        let [call] = body.sql_commands.as_slice() else { panic!("expected one CALL") };
+        assert!(matches!(&call.kind, CommandKind::Call(ProcedureCall::Invoke {
+            procedure: ProcedureTarget::PackageMember { slot }, variable_arguments, ..
+        }) if *slot == expected && variable_arguments.len() == 1));
     }
 }
 

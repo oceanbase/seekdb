@@ -30,10 +30,14 @@ namespace runtime
 struct ProcedureSignatures;
 struct PackageVariable;
 struct RoutineType;
+enum class VariableArgumentScope : std::uint8_t;
 ProcedureSignatures lookup_procedure(const NativeSqlPrepareContext &context, const sql::peg::Node &call) noexcept;
 bool package_name_exists(const NativeSqlPrepareContext &context, rust::Slice<const std::uint8_t> name) noexcept;
 PackageVariable lookup_package_variable(const NativeSqlPrepareContext &context, rust::Slice<const std::uint8_t> name) noexcept;
 bool overload_cast_supported(const RoutineType &source, const RoutineType &target) noexcept;
+RoutineType session_argument_type(const NativeSqlPrepareContext &context,
+                                  rust::Slice<const std::uint8_t> name,
+                                  VariableArgumentScope scope) noexcept;
 bool record_types_compatible(const NativeSqlPrepareContext &context, std::uint64_t source, std::uint64_t target) noexcept;
 }
 }

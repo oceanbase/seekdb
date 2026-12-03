@@ -1203,6 +1203,33 @@ bool runtime::overload_cast_supported(const RoutineType &source, const RoutineTy
                         target_type.get_obj_type(), target_type.get_collation_type());
 }
 
+static ObSetVar::SetScopeType system_argument_scope(runtime::VariableArgumentScope scope)
+{
+  using Scope = runtime::VariableArgumentScope;
+  return scope == Scope::GlobalSystem ? ObSetVar::SET_SCOPE_GLOBAL
+      : scope == Scope::SessionSystem ? ObSetVar::SET_SCOPE_SESSION : ObSetVar::SET_SCOPE_NEXT_TRANS;
+}
+
+runtime::RoutineType runtime::session_argument_type(const NativeSqlPrepareContext &context,
+                                                     rust::Slice<const std::uint8_t> bytes,
+                                                     VariableArgumentScope scope) noexcept
+{
+  ObArenaAllocator allocator("PLCallArgType");
+  ObRawExprFactory factory(allocator);
+  const ObString name(bytes.size(), reinterpret_cast<const char *>(bytes.data()));
+  ObRawExpr *expression = nullptr;
+  const int ret = scope == VariableArgumentScope::User
+      ? ObRawExprUtils::build_get_user_var(factory, name, expression, &context.session_)
+      : ObRawExprUtils::build_get_sys_var(factory, name, system_argument_scope(scope), expression, &context.session_);
+  ObDataType type;
+  if (ret != OB_SUCCESS || expression == nullptr
+      || ObRawExprUtils::extract_real_result_type(*expression, context.session_, type) != OB_SUCCESS
+      || type.get_meta_type().is_decimal_int()) {
+    return {RoutineTypeKind::Absent, 0, 0, 0, 0, ScalarKind::Null};
+  }
+  return to_routine_type(type);
+}
+
 static rust::Vec<uint8_t> copy_identifier(const ObString &name)
 {
   rust::Vec<uint8_t> result;
@@ -1998,8 +2025,7 @@ static int prepare_resolved_call(NativeSqlPrepareContext &context, const runtime
       OZ (ObRawExprUtils::build_get_user_var(factory, name, value, &context.session_));
     } else {
       ObString owned_name;
-      const auto scope = variable.scope == Scope::GlobalSystem ? ObSetVar::SET_SCOPE_GLOBAL
-          : variable.scope == Scope::SessionSystem ? ObSetVar::SET_SCOPE_SESSION : ObSetVar::SET_SCOPE_NEXT_TRANS;
+      const auto scope = system_argument_scope(variable.scope);
       CK (!variable.write_back);
       OZ (ob_write_string(factory.get_allocator(), name, owned_name));
       OZ (ObRawExprUtils::build_get_sys_var(factory, owned_name, scope, value, &context.session_));

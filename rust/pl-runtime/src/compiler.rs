@@ -66,6 +66,7 @@ pub struct CompileOptions<'a> {
     pub fractional_seconds_mode: FractionalSecondsMode,
     pub date_representation: DateRepresentation,
     pub system_variable_exists: fn(&[u8]) -> bool,
+    pub session_argument_type: &'a dyn Fn(&[u8], VariableArgumentScope) -> Option<SqlType>,
     pub in_trigger: bool,
     pub procedure_lookup: &'a dyn Fn(&Node) -> ProcedureLookup,
     pub package_scope: Option<PackageScope<'a>>,
@@ -4317,6 +4318,10 @@ impl<'a> Binder<'a> {
                 Some(RecordOperand::Parameter(record)) => return Ok(OverloadOperand::Record(record)),
                 Some(RecordOperand::Trigger(_)) => return Err(CompileError::Unsupported),
                 None => {}
+            }
+            if let CallOperand::Variable { name, scope } = argument.operand {
+                let ty = (self.options.session_argument_type)(name, scope).ok_or(CompileError::Unsupported)?;
+                return Ok(OverloadOperand::Scalar(ty, classify(ty)));
             }
             let ty = actual_types(index).ok_or(CompileError::Unsupported)?;
             let CallOperand::Scalar(input) = &argument.operand else {
