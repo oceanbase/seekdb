@@ -58,7 +58,7 @@ fn numeric_parameter_defaults_keep_exact_values_and_defer_invalid_casts() {
     let bind = |source: &[u8], ty| {
         let parsed = parse(source, SqlMode::default(), ParseMode::PlExpression,
             StackBounds { low: 0, high: usize::MAX }).unwrap();
-        compile_parameter_default(parsed.root(), ty, false)
+        compile_parameter_default(parsed.root(), ty, false, sql_scalar::DateRepresentation::Epoch)
     };
 
     assert_eq!(bind(b"-128", signed), Some(Value::Signed(-128)));
@@ -88,7 +88,7 @@ fn floating_and_bit_parameter_defaults_use_the_declared_assignment() {
     let bind = |source: &[u8], ty| {
         let parsed = parse(source, SqlMode::default(), ParseMode::PlExpression,
             StackBounds { low: 0, high: usize::MAX }).unwrap();
-        compile_parameter_default(parsed.root(), ty, false)
+        compile_parameter_default(parsed.root(), ty, false, sql_scalar::DateRepresentation::Epoch)
     };
 
     assert_eq!(bind(b"1.23456789e0", single), Some(Value::Float32(1.2345679)));
@@ -117,7 +117,7 @@ fn string_parameter_defaults_use_character_or_byte_width_and_keep_literal_bytes(
     let bind = |source: &str, ty, source_is_utf8| {
         let parsed = parse(source.as_bytes(), SqlMode::default(), ParseMode::PlExpression,
             StackBounds { low: 0, high: usize::MAX }).unwrap();
-        compile_parameter_default(parsed.root(), ty, source_is_utf8)
+        compile_parameter_default(parsed.root(), ty, source_is_utf8, sql_scalar::DateRepresentation::Epoch)
     };
 
     assert_eq!(bind("'é猫x'", SqlType::Varchar(chars), true), Some(Value::Text(Arc::from("é猫x".as_bytes()), text)));
@@ -130,6 +130,43 @@ fn string_parameter_defaults_use_character_or_byte_width_and_keep_literal_bytes(
     assert_eq!(bind("X'00FF'", SqlType::Binary(bytes), false), Some(Value::Binary(Arc::from(&[0, 255][..]))));
     assert_eq!(bind("b'0000000011111111'", SqlType::Varbinary(bytes), false), Some(Value::Binary(Arc::from(&[0, 255][..]))));
     assert_eq!(bind("X'00010203'", SqlType::Binary(bytes), true), None);
+}
+
+#[test]
+fn temporal_parameter_defaults_round_and_keep_the_declared_date_representation() {
+    use crate::compiler::compile_parameter_default;
+    use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
+    use sql_scalar::{
+        CalendarDate, CalendarDateTime, DateRepresentation, FractionalSecondsPrecision, SqlType,
+        Temporal, TemporalType,
+    };
+
+    let bind = |source: &[u8], ty, dates| {
+        let parsed = parse(source, SqlMode::default(), ParseMode::PlExpression,
+            StackBounds { low: 0, high: usize::MAX }).unwrap();
+        compile_parameter_default(parsed.root(), SqlType::Temporal(ty), true, dates)
+    };
+    let calendar = DateRepresentation::Calendar;
+    let epoch = DateRepresentation::Epoch;
+    let millis = FractionalSecondsPrecision::new(3).unwrap();
+    let date = CalendarDate { year: 2024, month: 2, day: 29 };
+    assert_eq!(bind(b"DATE '2024-02-29'", TemporalType::Date, calendar), Some(Value::Temporal(Temporal::CalendarDate(date))));
+    assert_eq!(bind(b"'2024-02-29'", TemporalType::Date, epoch), Some(Value::Temporal(Temporal::Date(Some(19782)))));
+    assert_eq!(bind(b"'2023-02-29'", TemporalType::Date, calendar), None);
+    assert_eq!(bind(b"'0000-00-00'", TemporalType::Date, epoch), None);
+    let midnight = b"'1999-12-31 23:59:59.9995'";
+    let new_year = CalendarDateTime {
+        date: CalendarDate { year: 2000, month: 1, day: 1 },
+        ..CalendarDateTime::default()
+    };
+    assert_eq!(bind(midnight, TemporalType::DateTime(millis), calendar), Some(Value::Temporal(Temporal::CalendarDateTime(new_year))));
+    assert_eq!(bind(midnight, TemporalType::DateTime(millis), epoch), Some(Value::Temporal(Temporal::DateTime(Some(946_684_800_000_000)))));
+    assert_eq!(bind(b"'9999-12-31 23:59:59.9995'", TemporalType::DateTime(millis), calendar), None);
+    assert_eq!(bind(b"'-01:02:03.4565'", TemporalType::Time(millis), epoch), Some(Value::Temporal(Temporal::Time(-3_723_456_000))));
+    assert_eq!(bind(b"'839:00:00'", TemporalType::Time(millis), epoch), None);
+    assert_eq!(bind(b"'2024-02-29 23:59:59.123'", TemporalType::Timestamp(millis), calendar), None);
+    assert_eq!(bind(b"2024", TemporalType::Year, epoch), Some(Value::Temporal(Temporal::Year(2024))));
+    assert_eq!(bind(b"2156", TemporalType::Year, epoch), None);
 }
 
 #[test]

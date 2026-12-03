@@ -1375,8 +1375,12 @@ fn compile_parameter_default(
     target: ffi::RoutineType,
     source_collation: ffi::ScalarKind,
 ) -> ffi::CompiledParameterDefault {
-    let value = decode_routine_type(&target, false).and_then(|ty| {
-        crate::compiler::compile_parameter_default(syntax, ty, native_collation(source_collation).is_some())
+    use ffi::RoutineTypeKind as Kind;
+    use sql_scalar::DateRepresentation;
+    let calendar_dates = matches!(target.kind, Kind::CalendarDate | Kind::CalendarDateTime);
+    let dates = if calendar_dates { DateRepresentation::Calendar } else { DateRepresentation::Epoch };
+    let value = decode_routine_type(&target, calendar_dates).and_then(|ty| {
+        crate::compiler::compile_parameter_default(syntax, ty, native_collation(source_collation).is_some(), dates)
     });
     ffi::CompiledParameterDefault {
         supported: value.is_some(),

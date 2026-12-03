@@ -78,8 +78,55 @@ const MAX_DATETIME_MICROSECONDS: i64 = 253_402_300_799_999_999;
 const MICROS_PER_DAY: i64 = 86_400_000_000;
 const MICROS_PER_SECOND: i64 = 1_000_000;
 const DAYS_BEFORE_EPOCH: i64 = 719_527;
+const MAX_TIME_MICROSECONDS: i64 = (838 * 3600 + 59 * 60 + 59) * MICROS_PER_SECOND;
 
 impl Temporal {
+    /// Parse canonical DATE, DATETIME and TIME literals. The full SQL conversion
+    /// rules, including invalid-date modes, can be handled by the caller.
+    pub fn parse_canonical_literal(
+        text: &[u8],
+        target: TemporalType,
+        dates: DateRepresentation,
+        mode: FractionalSecondsMode,
+    ) -> Option<Self> {
+        let value = match target {
+            TemporalType::Date => {
+                let (date, days) = parse_date(text)?;
+                match dates {
+                    DateRepresentation::Epoch => Self::Date(Some(i32::try_from(days).ok()?)),
+                    DateRepresentation::Calendar => Self::CalendarDate(date),
+                }
+            }
+            TemporalType::DateTime(_) => {
+                let (date, clock) = text.split_at_checked(10)?;
+                let (date, days) = parse_date(date)?;
+                let (hour, minute, second, microsecond) = parse_clock(clock.strip_prefix(b" ")?, 2)?;
+                if hour > 23 {
+                    return None;
+                }
+                let calendar = CalendarDateTime { date, hour: hour as u8, minute, second, microsecond };
+                match dates {
+                    DateRepresentation::Epoch => {
+                        Self::DateTime(Some(days * MICROS_PER_DAY + calendar.microseconds_since_midnight()))
+                    }
+                    DateRepresentation::Calendar => Self::CalendarDateTime(calendar),
+                }
+            }
+            TemporalType::Time(_) => {
+                let (clock, sign) = text.strip_prefix(b"-").map_or((text, 1), |clock| (clock, -1));
+                let (hour, minute, second, microsecond) = parse_clock(clock, 3)?;
+                let seconds = i64::from(hour) * 3600 + i64::from(minute) * 60 + i64::from(second);
+                let magnitude = seconds * MICROS_PER_SECOND + i64::from(microsecond);
+                if magnitude > MAX_TIME_MICROSECONDS {
+                    return None;
+                }
+                Self::Time(sign * magnitude)
+            }
+            _ => return None,
+        };
+        value.assign(target, mode, dates, TemporalContext::default(), OverflowPolicy::Error).ok()?
+    }
+
     /// Date-time and timestamp offsets are in microseconds. Timestamp offsets
     /// are UTC. A TIME value is a signed duration in microseconds.
     pub fn compare(self, right: Self) -> Option<Ordering> {
@@ -225,6 +272,47 @@ impl Temporal {
         };
         Ok(value)
     }
+}
+
+fn parse_digits(text: &[u8]) -> Option<u32> {
+    if text.is_empty() || text.len() > 6 || !text.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    Some(text.iter().fold(0, |value, digit| value * 10 + u32::from(digit - b'0')))
+}
+
+fn parse_date(text: &[u8]) -> Option<(CalendarDate, i64)> {
+    let [_, _, _, _, b'-', _, _, b'-', _, _] = text else { return None };
+    let date = CalendarDate {
+        year: parse_digits(&text[..4])? as u16,
+        month: parse_digits(&text[5..7])? as u8,
+        day: parse_digits(&text[8..])? as u8,
+    };
+    (date.year != 0).then_some(())?;
+    Some((date, date.to_days().ok()?))
+}
+
+fn parse_clock(text: &[u8], max_hour_digits: usize) -> Option<(u16, u8, u8, u32)> {
+    let mut parts = text.splitn(3, |&byte| byte == b':');
+    let hour = parts.next()?;
+    let minute = parts.next()?;
+    let tail = parts.next()?;
+    let (second, microsecond) = if let Some(dot) = tail.iter().position(|&byte| byte == b'.') {
+        let fraction = &tail[dot + 1..];
+        if fraction.len() > 6 {
+            return None;
+        }
+        (&tail[..dot], parse_digits(fraction)? * 10_u32.pow(6 - fraction.len() as u32))
+    } else {
+        (tail, 0)
+    };
+    if !(2..=max_hour_digits).contains(&hour.len()) || minute.len() != 2 || second.len() != 2 {
+        return None;
+    }
+    let hour = parse_digits(hour)? as u16;
+    let minute = parse_digits(minute)? as u8;
+    let second = parse_digits(second)? as u8;
+    (minute < 60 && second < 60).then_some((hour, minute, second, microsecond))
 }
 
 fn local_datetime_from_time(duration: i64, context: TemporalContext<'_>) -> Result<i64, Error> {

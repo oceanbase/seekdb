@@ -2882,6 +2882,11 @@ static int prepare_package_defaults(NativeSqlPrepareContext &context, const ObPL
             ObObj value;
             ObConstRawExpr *expression = nullptr;
             OZ (write_scalar(compiled.value, type->get_meta_type(), type->get_accuracy(), context.allocator_, value));
+            const auto kind = compiled.value.kind;
+            if (kind == runtime::ScalarKind::DateTime || kind == runtime::ScalarKind::CalendarDateTime
+                || kind == runtime::ScalarKind::Time) {
+              OX (value.set_scale(type->get_scale()));
+            }
             OZ (context.ast_.get_expr_factory().create_raw_expr(
                 static_cast<ObItemType>(value.get_meta().get_type()), expression));
             CK (OB_NOT_NULL(expression));

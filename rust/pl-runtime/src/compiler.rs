@@ -50,7 +50,7 @@ use sql_scalar::{
     CollationCoercibility, Comparison, DateRepresentation, DecimalOp, DivisionByZero, FloatingDeclarationError,
     FloatingOperation, FloatingType, FloatingWidth, FractionalSecondsMode, IntegerOperation,
     IntegerType, IntegerWidth, Node as Expr, NodeId, OverflowPolicy, Program as Expressions,
-    SqlCollation, SqlType, TemporalType, TextCollation, TextType, Truth, Value,
+    SqlCollation, SqlType, Temporal, TemporalType, TextCollation, TextType, Truth, Value,
 };
 use std::{collections::{HashMap, HashSet}, ops::Range, sync::Arc};
 
@@ -5175,13 +5175,34 @@ impl<'a> Binder<'a> {
 }
 
 /// Bind a literal parameter default with the routine assignment rules.
-pub fn compile_parameter_default(syntax: &Node, target: SqlType, source_is_utf8: bool) -> Option<Value> {
+pub fn compile_parameter_default(
+    syntax: &Node,
+    target: SqlType,
+    source_is_utf8: bool,
+    dates: DateRepresentation,
+) -> Option<Value> {
     use sql_decimal::{AssignmentContext, AssignmentMode, assign_decimal};
 
+    // Package defaults use the SQL column conversion's rounding, independent of caller mode.
+    let temporal = |text, target| Temporal::parse_canonical_literal(
+        text, target, dates, FractionalSecondsMode::Round,
+    ).map(Value::Temporal);
+    let literal = strip_parentheses(syntax);
+    match (literal.kind(), target) {
+        (NodeKind::DateLiteral, SqlType::Temporal(target @ TemporalType::Date))
+        | (NodeKind::TimeLiteral, SqlType::Temporal(target @ TemporalType::Time(_))) => {
+            return temporal(literal.as_literal()?.text, target);
+        }
+        _ => {}
+    }
     let input = Input::decode(syntax)?;
     // Parameter default constants keep the literal bytes, including for fixed-width types.
     match (input, target) {
         (Input::Literal(Value::Null), _) => Some(Value::Null),
+        (Input::String(bytes, _), SqlType::Temporal(target)) if source_is_utf8 => temporal(bytes, target),
+        (Input::Integer(year @ (0 | 1901..=2155)), SqlType::Temporal(TemporalType::Year)) => {
+            Some(Value::Temporal(Temporal::Year(year as u16)))
+        }
         (Input::String(bytes, chars), SqlType::Varchar(target) | SqlType::Char(target))
             if source_is_utf8 && chars <= target.max_chars =>
         {
