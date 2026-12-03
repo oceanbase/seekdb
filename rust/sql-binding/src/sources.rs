@@ -335,6 +335,15 @@ struct JoinRows {
 }
 
 impl JoinRows {
+    fn visible_prefix(&self) -> JoinRow {
+        let mut prefix = JoinRow::default();
+        for row in self.rows.iter().flatten() {
+            prefix.columns.extend_from_slice(&row.columns);
+            prefix.full_keys.extend_from_slice(&row.full_keys);
+        }
+        prefix
+    }
+
     fn finish(mut self, roots: &[SourceId], names_equal: impl Fn(&[u8], &[u8]) -> bool) -> JoinRow {
         let mut root_rows = Vec::with_capacity(roots.len());
         let mut overrides = HashMap::new();
@@ -493,8 +502,8 @@ impl<'sql> SourceInput<'sql> {
             }
             input.roots.push(completed.pop().expect("FROM root").id);
         }
-        // RIGHT JOIN can change visibility order. USING and NATURAL require a merged parent row.
-        if has_lateral && (has_right_join || input.needs_rows) {
+        // RIGHT JOIN can change the order of visible sources.
+        if has_lateral && has_right_join {
             return None;
         }
         Some(input)
@@ -674,8 +683,9 @@ impl<'sql> SourceInput<'sql> {
                     Source::Table(relation_id)
                 }
                 SourceInputNode::Derived(table) => {
+                    let lateral_row = rows.as_ref().filter(|_| table.lateral).map(JoinRows::visible_prefix);
                     let Some(relation) = bind_derived_table(
-                        table, &mut scope, frame, context, catalog,
+                        table, &mut scope, lateral_row.as_ref(), frame, context, catalog,
                     )? else {
                         return Ok(None);
                     };
@@ -734,6 +744,7 @@ fn allocate_scoped_source_name(
 fn bind_derived_table<'sql, C: CatalogSnapshot + ParameterFacts>(
     table: DerivedTable<'sql>,
     scope: &mut Vec<ScopedTable<'sql>>,
+    lateral_row: Option<&JoinRow>,
     frame: QueryScope<'_, 'sql>,
     context: QueryContext<'_>,
     catalog: &C,
@@ -742,7 +753,12 @@ fn bind_derived_table<'sql, C: CatalogSnapshot + ParameterFacts>(
     if alias.is_some_and(|name| !crate::supported_identifier(name)) {
         return Ok(None);
     }
-    let lateral_scope = Namespace { query: Some(frame), ..Namespace::from_tables(scope) };
+    let lateral_scope = Namespace {
+        query: Some(frame),
+        rows: lateral_row.map(|row| [row.columns.as_slice(), &[]]),
+        full_keys: lateral_row.map_or(&[], |row| row.full_keys.as_slice()),
+        ..Namespace::from_tables(scope)
+    };
     let parent = if table.lateral {
         Some(ParentScope { namespace: &lateral_scope, location: ColumnScope::From, lateral: true })
     } else {
@@ -1159,6 +1175,13 @@ impl<'sql> JoinInput<'sql> {
         let kind = self.kind;
         let left = self.left;
         let right = self.right;
+        if matches!(self.constraint, ConstraintInput::Natural)
+            && scope[self.tables.clone()].iter().any(|source| {
+                matches!(source.relation, BoundRelation::Derived { lateral: true, .. })
+            })
+        {
+            return Ok(None);
+        }
         let (conditions, keys) = if let Some(rows) = rows {
             let mut left_row = rows.rows[left.0].take().expect("left output");
             let mut right_row = rows.rows[right.0].take().expect("right output");

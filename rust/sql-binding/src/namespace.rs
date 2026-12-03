@@ -83,6 +83,7 @@ impl ParentScope<'_, '_> {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct RowColumn {
     pub(crate) name: Vec<u8>,
     pub(crate) value: ValueRef,
@@ -90,6 +91,7 @@ pub(crate) struct RowColumn {
     pub(crate) visible: bool,
 }
 
+#[derive(Clone)]
 pub(crate) struct FullJoinKeys {
     pub(crate) tables: Range<usize>,
     pub(crate) names: Vec<Vec<u8>>,
