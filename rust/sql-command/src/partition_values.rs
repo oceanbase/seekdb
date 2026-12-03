@@ -389,10 +389,139 @@ pub(crate) fn bind_elements<'a, W: ElementWriter>(
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum DefaultElementKind {
+    Hash,
+    Range { width: i64 },
+    List,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum DefaultElementError<E> {
+    Name(crate::partition_names::HashNameError),
+    Write(E),
+}
+
+pub(crate) trait DefaultElementWriter {
+    type Error;
+
+    fn set_count(&mut self, count: i64);
+    fn append_hash(&mut self, ordinal: i64, name: &[u8]) -> Result<(), Self::Error>;
+    fn begin_value(&mut self, list: bool) -> Result<(), Self::Error>;
+    fn append_maximum(&mut self) -> Result<(), Self::Error>;
+    fn append_value(&mut self, ordinal: i64) -> Result<(), Self::Error>;
+}
+
+pub(crate) fn generate_default_elements<W: DefaultElementWriter>(
+    writer: &mut W,
+    kind: DefaultElementKind,
+    target: ElementTarget,
+    count: i64,
+    parent_name: &[u8],
+    name_buffer: &mut [u8],
+) -> Result<(), DefaultElementError<W::Error>> {
+    use DefaultElementError::{Name, Write};
+    use DefaultElementKind::{Hash, List, Range};
+
+    writer.set_count(count);
+    match kind {
+        Hash => {
+            let parent = (target == ElementTarget::IndividualChild).then_some(parent_name);
+            for ordinal in 0..count {
+                let size = crate::partition_names::write_hash_name(ordinal, false, parent, name_buffer).map_err(Name)?;
+                writer.append_hash(ordinal, &name_buffer[..size]).map_err(Write)?;
+            }
+        }
+        Range { .. } | List if target == ElementTarget::Template => {}
+        Range { .. } | List => {
+            let (list, width) = match kind {
+                Range { width } => (false, width),
+                _ => (true, 1),
+            };
+            for ordinal in 0..count {
+                writer.begin_value(list).map_err(Write)?;
+                for _ in 0..width {
+                    writer.append_maximum().map_err(Write)?;
+                }
+                writer.append_value(ordinal).map_err(Write)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn default_partition_elements_keep_count_order_names_and_bound_values() {
+        use DefaultElementKind::{Hash, List, Range};
+        use ElementTarget::{IndividualChild, Template};
+
+        #[derive(Debug, PartialEq, Eq)]
+        enum Step {
+            Count(i64),
+            Hash(i64, Vec<u8>),
+            Begin(bool),
+            Maximum,
+            Value(i64),
+        }
+
+        #[derive(Default)]
+        struct Writer(Vec<Step>);
+
+        impl DefaultElementWriter for Writer {
+            type Error = ();
+
+            fn set_count(&mut self, count: i64) {
+                self.0.push(Step::Count(count));
+            }
+
+            fn append_hash(&mut self, ordinal: i64, name: &[u8]) -> Result<(), ()> {
+                self.0.push(Step::Hash(ordinal, name.to_vec()));
+                Ok(())
+            }
+
+            fn begin_value(&mut self, list: bool) -> Result<(), ()> {
+                self.0.push(Step::Begin(list));
+                Ok(())
+            }
+
+            fn append_maximum(&mut self) -> Result<(), ()> {
+                self.0.push(Step::Maximum);
+                Ok(())
+            }
+
+            fn append_value(&mut self, ordinal: i64) -> Result<(), ()> {
+                self.0.push(Step::Value(ordinal));
+                Ok(())
+            }
+        }
+
+        let mut buffer = [0; 5];
+        let mut writer = Writer::default();
+        assert_eq!(generate_default_elements(&mut writer, Hash, IndividualChild, 2, b"p", &mut buffer), Ok(()));
+        assert_eq!(writer.0, [Step::Count(2), Step::Hash(0, b"psp0".to_vec()), Step::Hash(1, b"psp1".to_vec())]);
+
+        writer.0.clear();
+        assert_eq!(
+            generate_default_elements(&mut writer, Hash, IndividualChild, 1, b"pp", &mut buffer),
+            Err(DefaultElementError::Name(crate::partition_names::HashNameError::BufferTooSmall)),
+        );
+        assert_eq!(writer.0, [Step::Count(1)]);
+
+        writer.0.clear();
+        assert_eq!(generate_default_elements(&mut writer, Range { width: 2 }, IndividualChild, 1, b"", &mut buffer), Ok(()));
+        assert_eq!(writer.0, [Step::Count(1), Step::Begin(false), Step::Maximum, Step::Maximum, Step::Value(0)]);
+
+        writer.0.clear();
+        assert_eq!(generate_default_elements(&mut writer, List, IndividualChild, 1, b"", &mut buffer), Ok(()));
+        assert_eq!(writer.0, [Step::Count(1), Step::Begin(true), Step::Maximum, Step::Value(0)]);
+        writer.0.clear();
+        assert_eq!(generate_default_elements(&mut writer, List, Template, 1, b"", &mut buffer), Ok(()));
+        assert_eq!(writer.0, [Step::Count(1)]);
+    }
     #[test]
     fn partition_elements_preserve_width_diagnostics_and_hash_ordinals() {
         use ElementBindingError::*;

@@ -1333,4 +1333,14 @@ CREATE TABLE pe_rnull(a INT,b INT) PARTITION BY RANGE COLUMNS(a,b) (PARTITION p0
 ERROR HY000: Not allowed to use NULL value in VALUES LESS THAN
 CREATE TABLE pe_hash_bad(a INT) PARTITION BY HASH(a) (PARTITION paaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,PARTITION p1);
 ERROR 42000: Identifier name is too long
+CREATE TABLE pd_cap60(a INT,b INT,PRIMARY KEY(a,b)) PARTITION BY RANGE(a) SUBPARTITION BY HASH(b) SUBPARTITIONS 2 (PARTITION p0 VALUES LESS THAN(10) (SUBPARTITION c0,SUBPARTITION c1), PARTITION pxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx VALUES LESS THAN(20));
+CREATE TABLE pd_cap61(a INT,b INT,PRIMARY KEY(a,b)) PARTITION BY RANGE(a) SUBPARTITION BY HASH(b) SUBPARTITIONS 2 (PARTITION p0 VALUES LESS THAN(10) (SUBPARTITION c0,SUBPARTITION c1), PARTITION pxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx VALUES LESS THAN(20));
+ERROR HY000: Internal error
+SELECT TABLE_NAME,PARTITION_NAME,LENGTH(SUBPARTITION_NAME),SUBPARTITION_ORDINAL_POSITION FROM information_schema.PARTITIONS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('pd_cap60','pd_cap61') ORDER BY 1,PARTITION_ORDINAL_POSITION,4;
+TABLE_NAME	PARTITION_NAME	LENGTH(SUBPARTITION_NAME)	SUBPARTITION_ORDINAL_POSITION
+pd_cap60	p0	2	1
+pd_cap60	p0	2	2
+pd_cap60	pxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx	63	1
+pd_cap60	pxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx	63	2
+DROP TABLE pd_cap60;
 DROP DATABASE ddl_partition_binding;

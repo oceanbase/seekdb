@@ -62,6 +62,8 @@ struct BoundForeignKey;
 struct BoundPartition;
 struct PartitionFunctionBinder;
 struct PartitionElementWriter;
+struct DefaultPartitionElementWriter;
+enum class DefaultPartitionElementKind : uint8_t;
 struct BoundPartitionLevel;
 struct BoundPartitionElement;
 struct SubpartitionElementsPlan;
@@ -448,6 +450,7 @@ protected:
   friend struct command::ColumnAttributeAdapter;
   friend struct command::PartitionFunctionBinder;
   friend struct command::PartitionElementWriter;
+  friend struct command::DefaultPartitionElementWriter;
   int apply_bound_default_value(const command::BoundDefaultValue &bound, ObDefaultValueRes &resolve_res);
   int apply_column_attributes(share::schema::ObColumnSchemaV2 &column,
                               rust::Slice<const peg::Node> attributes,
@@ -578,17 +581,14 @@ protected:
                                         const ObIArray<ObRawExpr *> &part_func_exprs,
                                         ObIArray<ObRawExpr *> &list_value_exprs);
 
-  int generate_default_hash_part(const int64_t partition_num,
-                                 share::schema::ObTableSchema &table_schema);
-
-  int generate_default_hash_subpart(ObPartitionedStmt *stmt,
-                                    const int64_t partition_num,
-                                    share::schema::ObTableSchema &table_schema,
-                                    share::schema::ObPartition *partition);
-
-  int generate_default_value_subpart(ObPartitionedStmt *stmt,
-      ObTableSchema &table_schema, ObPartition &partition,
-      const command::SubpartitionElementsPlan &plan, ObIArray<ObRawExpr *> &values);
+  int generate_default_partition_elements(ObPartitionedStmt *stmt,
+                                          share::schema::ObTableSchema &table_schema,
+                                          command::DefaultPartitionElementKind kind,
+                                          bool is_subpartition,
+                                          int64_t count,
+                                          share::schema::ObPartition *parent = nullptr,
+                                          int64_t width = 0,
+                                          ObIArray<ObRawExpr *> *values = nullptr);
 
   int finalize_partition_layout(ObPartitionedStmt *stmt,
                                 share::schema::ObTableSchema &table_schema, int64_t max_count);

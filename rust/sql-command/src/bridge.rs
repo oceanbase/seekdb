@@ -2416,6 +2416,9 @@ mod ffi {
     enum PartitionElementTarget { Parent, ParentWithTemplate, Template, IndividualChild }
     enum PartitionElementBindingStatus { Bound, InvalidMode, RangeWidth, TemplateWithChildren, HashTemplateWithChildren }
     struct PartitionElementBindingResult { code: i32, status: PartitionElementBindingStatus }
+    enum DefaultPartitionElementKind { Hash, RangeMax, ListDefault }
+    enum DefaultPartitionElementStatus { Generated, InvalidMode, InvalidIndex, NameTooLong }
+    struct DefaultPartitionElementResult { code: i32, status: DefaultPartitionElementStatus }
     enum PartitionKeyExpressionStatus { Bound, EmptyList, TooManyFields, NestedRow, GeneratedWithUdf, Duplicate }
     struct PartitionKeyExpressionResult { code: i32, status: PartitionKeyExpressionStatus, key: usize }
     struct PartitionKeyExpressionFact { code: i32, generated_with_udf: bool }
@@ -3925,6 +3928,12 @@ mod ffi {
         type PartitionSchemaFormatCatalog;
         type PartitionKeyExpressionBinder;
         type PartitionElementWriter;
+        type DefaultPartitionElementWriter;
+        fn set_default_partition_count(writer: Pin<&mut DefaultPartitionElementWriter>, count: i64);
+        fn append_default_hash_partition(writer: Pin<&mut DefaultPartitionElementWriter>, ordinal: i64, name: &[u8]) -> i32;
+        fn begin_default_partition_value(writer: Pin<&mut DefaultPartitionElementWriter>, list: bool) -> i32;
+        fn append_default_partition_maximum(writer: Pin<&mut DefaultPartitionElementWriter>) -> i32;
+        fn append_default_value_partition(writer: Pin<&mut DefaultPartitionElementWriter>, ordinal: i64) -> i32;
         fn write_partition_element_name(writer: Pin<&mut PartitionElementWriter>, slot: usize) -> i32;
         fn write_partition_element_values(writer: Pin<&mut PartitionElementWriter>, plan: &PartitionValuePlan<'_>,
             is_range: bool) -> i32;
@@ -5001,6 +5010,10 @@ mod ffi {
             writer: Pin<&mut PartitionElementWriter>, elements: &[BoundPartitionElement<'_>],
             family: PartitionElementKind, target: PartitionElementTarget, key_count: usize,
         ) -> PartitionElementBindingResult;
+        fn generate_default_partition_elements(
+            writer: Pin<&mut DefaultPartitionElementWriter>, kind: DefaultPartitionElementKind,
+            target: PartitionElementTarget, count: i64, width: i64, parent_name: &[u8], name_buffer: &mut [u8],
+        ) -> DefaultPartitionElementResult;
         fn bind_partition_key_expressions(
             binder: Pin<&mut PartitionKeyExpressionBinder>, node: &Node, field_limit: usize, check_duplicates: bool,
         ) -> PartitionKeyExpressionResult;
@@ -10463,12 +10476,24 @@ impl crate::partition_values::ElementWriter for PartitionElementWire<'_> {
     }
 }
 
+fn partition_element_target(target: ffi::PartitionElementTarget) -> Option<crate::partition_values::ElementTarget> {
+    use crate::partition_values::ElementTarget;
+    use ffi::PartitionElementTarget as Target;
+    match target {
+        Target::Parent => Some(ElementTarget::Parent),
+        Target::ParentWithTemplate => Some(ElementTarget::ParentWithTemplate),
+        Target::Template => Some(ElementTarget::Template),
+        Target::IndividualChild => Some(ElementTarget::IndividualChild),
+        _ => None,
+    }
+}
+
 fn bind_partition_elements(
     writer: Pin<&mut ffi::PartitionElementWriter>, elements: &[ffi::BoundPartitionElement<'_>],
     family: ffi::PartitionElementKind, target: ffi::PartitionElementTarget, key_count: usize,
 ) -> ffi::PartitionElementBindingResult {
-    use crate::partition_values::{Element, ElementBindingError as Error, ElementFamily, ElementTarget, bind_elements};
-    use ffi::{PartitionElementBindingStatus as Status, PartitionElementKind as Kind, PartitionElementTarget as Target};
+    use crate::partition_values::{Element, ElementBindingError as Error, ElementFamily, bind_elements};
+    use ffi::{PartitionElementBindingStatus as Status, PartitionElementKind as Kind};
 
     let family = match family {
         Kind::Hash => ElementFamily::Hash,
@@ -10476,12 +10501,8 @@ fn bind_partition_elements(
         Kind::List => ElementFamily::List,
         _ => return ffi::PartitionElementBindingResult { code: 0, status: Status::InvalidMode },
     };
-    let target = match target {
-        Target::Parent => ElementTarget::Parent,
-        Target::ParentWithTemplate => ElementTarget::ParentWithTemplate,
-        Target::Template => ElementTarget::Template,
-        Target::IndividualChild => ElementTarget::IndividualChild,
-        _ => return ffi::PartitionElementBindingResult { code: 0, status: Status::InvalidMode },
+    let Some(target) = partition_element_target(target) else {
+        return ffi::PartitionElementBindingResult { code: 0, status: Status::InvalidMode };
     };
     let elements = elements.iter().map(|element| Element {
         family: if element.kind == Kind::Range { ElementFamily::Range } else { ElementFamily::List },
@@ -10497,6 +10518,60 @@ fn bind_partition_elements(
         Err(Error::HashTemplateWithChildren) => (0, Status::HashTemplateWithChildren),
     };
     ffi::PartitionElementBindingResult { code, status }
+}
+
+struct DefaultPartitionElementWire<'a>(Pin<&'a mut ffi::DefaultPartitionElementWriter>);
+
+impl crate::partition_values::DefaultElementWriter for DefaultPartitionElementWire<'_> {
+    type Error = i32;
+
+    fn set_count(&mut self, count: i64) {
+        ffi::set_default_partition_count(self.0.as_mut(), count);
+    }
+
+    fn append_hash(&mut self, ordinal: i64, name: &[u8]) -> Result<(), i32> {
+        service_result(ffi::append_default_hash_partition(self.0.as_mut(), ordinal, name))
+    }
+
+    fn begin_value(&mut self, list: bool) -> Result<(), i32> {
+        service_result(ffi::begin_default_partition_value(self.0.as_mut(), list))
+    }
+
+    fn append_maximum(&mut self) -> Result<(), i32> {
+        service_result(ffi::append_default_partition_maximum(self.0.as_mut()))
+    }
+
+    fn append_value(&mut self, ordinal: i64) -> Result<(), i32> {
+        service_result(ffi::append_default_value_partition(self.0.as_mut(), ordinal))
+    }
+}
+
+fn generate_default_partition_elements(
+    writer: Pin<&mut ffi::DefaultPartitionElementWriter>, kind: ffi::DefaultPartitionElementKind,
+    target: ffi::PartitionElementTarget, count: i64, width: i64, parent_name: &[u8], name_buffer: &mut [u8],
+) -> ffi::DefaultPartitionElementResult {
+    use crate::partition_names::HashNameError;
+    use crate::partition_values::{DefaultElementError as Error, DefaultElementKind, generate_default_elements};
+    use ffi::{DefaultPartitionElementKind as Kind, DefaultPartitionElementStatus as Status};
+
+    let kind = match kind {
+        Kind::Hash => DefaultElementKind::Hash,
+        Kind::RangeMax => DefaultElementKind::Range { width },
+        Kind::ListDefault => DefaultElementKind::List,
+        _ => return ffi::DefaultPartitionElementResult { code: 0, status: Status::InvalidMode },
+    };
+    let Some(target) = partition_element_target(target) else {
+        return ffi::DefaultPartitionElementResult { code: 0, status: Status::InvalidMode };
+    };
+    let (code, status) = match generate_default_elements(
+        &mut DefaultPartitionElementWire(writer), kind, target, count, parent_name, name_buffer,
+    ) {
+        Ok(()) => (0, Status::Generated),
+        Err(Error::Write(code)) => (code, Status::Generated),
+        Err(Error::Name(HashNameError::InvalidIndex)) => (0, Status::InvalidIndex),
+        Err(Error::Name(HashNameError::BufferTooSmall)) => (0, Status::NameTooLong),
+    };
+    ffi::DefaultPartitionElementResult { code, status }
 }
 
 fn partition_family(family: ffi::PartitionFamily) -> crate::partition_values::Family {

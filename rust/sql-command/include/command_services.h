@@ -399,6 +399,13 @@ struct PartitionSchemaFormatCatalog;
 struct PartitionKeyExpressionBinder;
 struct PartitionFunctionBinder;
 struct PartitionElementWriter;
+struct DefaultPartitionElementWriter;
+void set_default_partition_count(DefaultPartitionElementWriter &writer, int64_t count) noexcept;
+int32_t append_default_hash_partition(DefaultPartitionElementWriter &writer, int64_t ordinal,
+    rust::Slice<const uint8_t> name) noexcept;
+int32_t begin_default_partition_value(DefaultPartitionElementWriter &writer, bool list) noexcept;
+int32_t append_default_partition_maximum(DefaultPartitionElementWriter &writer) noexcept;
+int32_t append_default_value_partition(DefaultPartitionElementWriter &writer, int64_t ordinal) noexcept;
 struct PartitionValuePlan;
 int32_t write_partition_element_name(PartitionElementWriter &writer, size_t slot) noexcept;
 int32_t write_partition_element_values(PartitionElementWriter &writer, const PartitionValuePlan &plan,
