@@ -1208,6 +1208,20 @@ static const peg::Node *binding_root(const ObResolverParams &params)
       ? &peg::explain_statement(*statement) : statement;
 }
 
+static bool is_insert_source_query(const peg::Node *statement, const peg::Node &syntax)
+{
+  return statement != nullptr && statement->kind() == peg::NodeKind::Insert
+      && peg::insert_source(*statement) == peg::InsertSource::Query
+      && &peg::insert_query(*statement) == &syntax;
+}
+
+static bool is_ctas_query(const peg::Node *statement, const peg::Node &syntax)
+{
+  return statement != nullptr && statement->kind() == peg::NodeKind::CreateTable
+      && peg::table_definition(*statement).select_mode != peg::TableSelectMode::None
+      && &peg::table_definition_query(*statement) == &syntax;
+}
+
 bool binding::is_candidate(const peg::Node &syntax, const ObResolverParams &params,
                            bool allow_insert_source, bool generated_hybrid_query)
 {
@@ -1216,12 +1230,8 @@ bool binding::is_candidate(const peg::Node &syntax, const ObResolverParams &para
   if (session == nullptr || statement == nullptr) {
     return false;
   }
-  const bool insert_source = allow_insert_source && statement->kind() == peg::NodeKind::Insert
-      && peg::insert_source(*statement) == peg::InsertSource::Query
-      && &peg::insert_query(*statement) == &syntax;
-  const bool create_table = params.is_from_create_table_ && statement->kind() == peg::NodeKind::CreateTable
-      && peg::table_definition(*statement).select_mode != peg::TableSelectMode::None
-      && &peg::table_definition_query(*statement) == &syntax;
+  const bool insert_source = allow_insert_source && is_insert_source_query(statement, syntax);
+  const bool create_table = params.is_from_create_table_ && is_ctas_query(statement, syntax);
   const bool create_view = params.is_from_create_view_ && statement->kind() == peg::NodeKind::CreateView
       && &peg::view_definition(*statement).query == &syntax;
   const bool direct = (statement == &syntax || insert_source)
@@ -1279,8 +1289,8 @@ int binding::bind(const peg::Node &syntax, const ObResolverParams &params,
   const bool procedural_into = params.is_from_pl_ || params.secondary_namespace_ != nullptr
       || (params.is_dynamic_sql_ && !params.is_prepare_protocol_);
   const auto *root = binding_root(params);
-  const bool insert_source = root != nullptr && root->kind() == peg::NodeKind::Insert
-      && peg::insert_source(*root) == peg::InsertSource::Query && &peg::insert_query(*root) == &syntax;
+  const bool restrict_nested_into = is_insert_source_query(root, syntax)
+      || (params.is_from_create_table_ && is_ctas_query(root, syntax));
   const Context context{decimal_literals, sql_auto_is_null, infer_decimal_integer,
       params.session_info_->get_min_const_integer_precision(),
       is_no_unsigned_subtraction(params.session_info_->get_sql_mode()), static_cast<int16_t>(div_precision_increment),
@@ -1293,7 +1303,7 @@ int binding::bind(const peg::Node &syntax, const ObResolverParams &params,
       static_cast<size_t>(OB_MAX_QB_NAME_LENGTH),
       root != nullptr && root->kind() != peg::NodeKind::Insert
           ? static_cast<size_t>(common::OB_USER_ROW_MAX_COLUMNS_COUNT) : 0,
-      root == &syntax && !generated_hybrid_query, insert_source,
+      root == &syntax && !generated_hybrid_query, restrict_nested_into,
       procedural_into
           ? IntoVariableMode::Procedural
           : params.is_prepare_protocol_ ? IntoVariableMode::Prepared : IntoVariableMode::Text,
