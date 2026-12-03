@@ -1278,6 +1278,9 @@ int binding::bind(const peg::Node &syntax, const ObResolverParams &params,
       && !ObStmt::is_ddl_stmt(statement_type, true) && !ObStmt::is_show_stmt(statement_type);
   const bool procedural_into = params.is_from_pl_ || params.secondary_namespace_ != nullptr
       || (params.is_dynamic_sql_ && !params.is_prepare_protocol_);
+  const auto *root = binding_root(params);
+  const bool insert_source = root != nullptr && root->kind() == peg::NodeKind::Insert
+      && peg::insert_source(*root) == peg::InsertSource::Query && &peg::insert_query(*root) == &syntax;
   const Context context{decimal_literals, sql_auto_is_null, infer_decimal_integer,
       params.session_info_->get_min_const_integer_precision(),
       is_no_unsigned_subtraction(params.session_info_->get_sql_mode()), static_cast<int16_t>(div_precision_increment),
@@ -1288,9 +1291,9 @@ int binding::bind(const peg::Node &syntax, const ObResolverParams &params,
       params.query_ctx_ == nullptr ? 0 : params.query_ctx_->subquery_count_,
       params.query_ctx_ == nullptr ? 0 : params.query_ctx_->anonymous_view_count_,
       static_cast<size_t>(OB_MAX_QB_NAME_LENGTH),
-      binding_root(params) != nullptr && binding_root(params)->kind() != peg::NodeKind::Insert
+      root != nullptr && root->kind() != peg::NodeKind::Insert
           ? static_cast<size_t>(common::OB_USER_ROW_MAX_COLUMNS_COUNT) : 0,
-      binding_root(params) == &syntax && !generated_hybrid_query,
+      root == &syntax && !generated_hybrid_query, insert_source,
       procedural_into
           ? IntoVariableMode::Procedural
           : params.is_prepare_protocol_ ? IntoVariableMode::Prepared : IntoVariableMode::Text,
