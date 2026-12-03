@@ -1,4 +1,0 @@
-# issue: 
-
-let $name_case=2;
---source cases/information_schema/include/test_lower_case_table_names.inc

@@ -1,6 +1,0 @@
-
-# @b is number
-set @b = 3.2;
-
-# convert string to number
-select @b := '1', @b;

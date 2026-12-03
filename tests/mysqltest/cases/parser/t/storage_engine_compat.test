@@ -1,0 +1,56 @@
+# Fixed-engine compatibility surface: InnoDB and MyISAM are the accepted external
+# compatibility names (both map to seekdb's fixed storage engine).
+--disable_warnings
+DROP TABLE IF EXISTS engine_compat, engine_compat_quoted, engine_compat_dquoted, engine_compat_myisam;
+--enable_warnings
+
+SELECT @@session.default_storage_engine, @@global.default_storage_engine;
+SHOW SESSION VARIABLES LIKE 'default_storage_engine';
+SHOW GLOBAL VARIABLES LIKE 'default_storage_engine';
+SHOW ENGINES;
+
+CREATE TABLE engine_compat (c1 INT) ENGINE=iNnOdB;
+SHOW WARNINGS;
+SHOW CREATE TABLE engine_compat;
+--replace_column 3 # 4 # 5 # 6 # 7 # 8 # 9 # 10 # 11 # 12 # 13 # 14 # 15 # 16 # 17 # 18 #
+SHOW TABLE STATUS LIKE 'engine_compat';
+SELECT ENGINE FROM INFORMATION_SCHEMA.TABLES
+WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'engine_compat';
+
+CREATE TABLE engine_compat_quoted (c1 INT) ENGINE='InNoDb';
+SHOW WARNINGS;
+CREATE TABLE engine_compat_dquoted (c1 INT) ENGINE="innodb";
+SHOW WARNINGS;
+
+CREATE TABLE engine_compat_myisam (c1 INT) ENGINE=MyISAM;
+SHOW WARNINGS;
+SHOW CREATE TABLE engine_compat_myisam;
+
+--error ER_PARSE_ERROR
+CREATE TABLE engine_bad (c1 INT) ENGINE='MEMORY';
+--error ER_PARSE_ERROR
+CREATE TABLE engine_bad (c1 INT) ENGINE=FEDERATED;
+--error ER_PARSE_ERROR
+CREATE TABLE engine_bad (c1 INT) ENGINE=MERGE;
+--error ER_PARSE_ERROR
+CREATE TABLE engine_bad (c1 INT) ENGINE=NDB;
+--error ER_PARSE_ERROR
+CREATE TABLE engine_bad (c1 INT) ENGINE=CSV;
+--error ER_PARSE_ERROR
+CREATE TABLE engine_bad (c1 INT) ENGINE=ARCHIVE;
+
+SET SESSION default_storage_engine='innodb';
+SELECT @@session.default_storage_engine;
+SET GLOBAL default_storage_engine='InNoDb';
+SELECT @@global.default_storage_engine;
+SET SESSION default_storage_engine=DEFAULT;
+SET GLOBAL default_storage_engine=DEFAULT;
+SELECT @@session.default_storage_engine, @@global.default_storage_engine;
+--error ER_WRONG_VALUE_FOR_VAR
+SET SESSION default_storage_engine='MyISAM';
+--error ER_WRONG_VALUE_FOR_VAR
+SET GLOBAL default_storage_engine='MEMORY';
+--error ER_WRONG_TYPE_FOR_VAR
+SET SESSION default_storage_engine=0;
+
+DROP TABLE engine_compat, engine_compat_quoted, engine_compat_dquoted, engine_compat_myisam;
