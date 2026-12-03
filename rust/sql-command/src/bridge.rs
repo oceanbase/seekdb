@@ -2059,6 +2059,20 @@ mod ffi {
         count: i64,
         value_width: i64,
     }
+    enum AddedPartitionAction {
+        SingleLevel,
+        ReuseTemplate,
+        ExplicitChildren,
+        DefaultChild,
+        MissingElements,
+        NotComposite,
+        MixedChildren,
+    }
+    struct AddedPartitionPlan {
+        action: AddedPartitionAction,
+        template_valid: bool,
+        default_hash_count: i64,
+    }
     enum PartitionElementKind {
         Hash,
         Range,
@@ -4433,6 +4447,9 @@ mod ffi {
         ) -> PartitionCoverageResult;
         fn plan_subpartition_elements(family: SubpartitionFamily, elements: &[BoundPartitionElement<'_>],
             hash_count: i64, key_width: i64, alter_add: bool) -> SubpartitionElementsPlan;
+        fn plan_added_partition_layout(elements: &[BoundPartitionElement<'_>], single_level: bool,
+            has_template: bool, template_valid: bool, hash_children: bool) -> AddedPartitionPlan;
+        fn write_default_added_subpartition_name(parent: &[u8], buffer: &mut [u8]) -> HashPartitionNameResult;
         fn write_hash_partition_name(index: i64, uppercase: bool, individual: bool,
             parent: &[u8], buffer: &mut [u8]) -> HashPartitionNameResult;
         fn preflight_partition_names(elements: &[BoundPartitionElement<'_>], limit: usize) -> PartitionNameResult;
@@ -10137,6 +10154,30 @@ fn plan_subpartition_elements(
     ffi::SubpartitionElementsPlan { action, count, value_width }
 }
 
+fn plan_added_partition_layout(
+    elements: &[ffi::BoundPartitionElement<'_>], single_level: bool,
+    has_template: bool, template_valid: bool, hash_children: bool,
+) -> ffi::AddedPartitionPlan {
+    use crate::partition_definition::{self, AddedPartitionLayout as Layout, AddedPartitionLayoutError as Error};
+    use ffi::AddedPartitionAction as Action;
+
+    let (action, template_valid, default_hash_count) = match partition_definition::plan_added_partition_layout(
+        elements.iter().map(|element| !element.subpartitions.is_empty()),
+        single_level, has_template, template_valid, hash_children,
+    ) {
+        Ok(Layout::SingleLevel) => (Action::SingleLevel, false, 0),
+        Ok(Layout::ReuseTemplate { valid }) => (Action::ReuseTemplate, valid, 0),
+        Ok(Layout::ExplicitChildren { template_valid }) => (Action::ExplicitChildren, template_valid, 0),
+        Ok(Layout::DefaultChild { template_valid, hash_count }) => {
+            (Action::DefaultChild, template_valid, hash_count.unwrap_or_default())
+        }
+        Err(Error::MissingElements) => (Action::MissingElements, false, 0),
+        Err(Error::NotComposite) => (Action::NotComposite, false, 0),
+        Err(Error::MixedChildren) => (Action::MixedChildren, false, 0),
+    };
+    ffi::AddedPartitionPlan { action, template_valid, default_hash_count }
+}
+
 fn bind_optional_partition(node: Option<&Node>) -> ffi::BoundPartition<'_> {
     let definition = node.and_then(|node| PartitionDefinition::bind(node, config::config::max_partition_num()));
     partition_wire(definition.as_ref())
@@ -11193,6 +11234,10 @@ fn write_hash_partition_name(
         Err(HashNameError::BufferTooSmall) => (Status::BufferTooSmall, 0),
     };
     ffi::HashPartitionNameResult { status, length }
+}
+
+fn write_default_added_subpartition_name(parent: &[u8], buffer: &mut [u8]) -> ffi::HashPartitionNameResult {
+    write_hash_partition_name(0, false, true, parent, buffer)
 }
 
 fn partition_name_collation() -> crate::partition_names::Collation {

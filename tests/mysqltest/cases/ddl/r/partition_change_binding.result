@@ -159,4 +159,147 @@ list_bound_values	CREATE TABLE `list_bound_values` (
 partition `p0` values in ((1,2)),
 partition `other_values` values in (DEFAULT))
 DROP TABLE list_bound_values;
+CREATE TABLE apal_one (a INT PRIMARY KEY) PARTITION BY RANGE(a) (PARTITION p0 VALUES LESS THAN(10));
+ALTER TABLE apal_one ADD PARTITION (PARTITION p1 VALUES LESS THAN(20) (SUBPARTITION bad_a));
+ERROR HY000: table is not partitioned by composite partition method
+ALTER TABLE apal_one ADD PARTITION (PARTITION p1 VALUES LESS THAN(20));
+INSERT INTO apal_one VALUES(5),(15);
+SELECT a FROM apal_one PARTITION(p1) ORDER BY a;
+a
+15
+CREATE TABLE apal_template (a INT,b INT,PRIMARY KEY(a,b),KEY ib(b)) PARTITION BY RANGE(a) SUBPARTITION BY HASH(b) SUBPARTITION TEMPLATE (SUBPARTITION s0,SUBPARTITION s1) (PARTITION p0 VALUES LESS THAN(10));
+ALTER TABLE apal_template ADD PARTITION (PARTITION p1 VALUES LESS THAN(20));
+SHOW CREATE TABLE apal_template;
+Table	Create Table
+apal_template	CREATE TABLE `apal_template` (
+  `a` int(11) NOT NULL,
+  `b` int(11) NOT NULL,
+  PRIMARY KEY (`a`, `b`),
+  KEY `ib` (`b`) BLOCK_SIZE 16384 LOCAL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ partition by range(a) subpartition by hash(b) subpartition template (
+subpartition `s0`,
+subpartition `s1`)
+(partition `p0` values less than (10),
+partition `p1` values less than (20))
+ALTER TABLE apal_template ADD PARTITION (PARTITION p2 VALUES LESS THAN(30) (SUBPARTITION c20,SUBPARTITION c21));
+SHOW CREATE TABLE apal_template;
+Table	Create Table
+apal_template	CREATE TABLE `apal_template` (
+  `a` int(11) NOT NULL,
+  `b` int(11) NOT NULL,
+  PRIMARY KEY (`a`, `b`),
+  KEY `ib` (`b`) BLOCK_SIZE 16384 LOCAL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ partition by range(a) subpartition by hash(b)
+(partition `p0` values less than (10) (
+subpartition `p0ss0`,
+subpartition `p0ss1`),
+partition `p1` values less than (20) (
+subpartition `p1ss0`,
+subpartition `p1ss1`),
+partition `p2` values less than (30) (
+subpartition `c20`,
+subpartition `c21`))
+ALTER TABLE apal_template ADD PARTITION (PARTITION p3 VALUES LESS THAN(40) (SUBPARTITION c30),PARTITION p4 VALUES LESS THAN(50));
+ERROR 0A000: Add partition with subpartition and add another partition without subpartition  not supported
+SHOW CREATE TABLE apal_template;
+Table	Create Table
+apal_template	CREATE TABLE `apal_template` (
+  `a` int(11) NOT NULL,
+  `b` int(11) NOT NULL,
+  PRIMARY KEY (`a`, `b`),
+  KEY `ib` (`b`) BLOCK_SIZE 16384 LOCAL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ partition by range(a) subpartition by hash(b)
+(partition `p0` values less than (10) (
+subpartition `p0ss0`,
+subpartition `p0ss1`),
+partition `p1` values less than (20) (
+subpartition `p1ss0`,
+subpartition `p1ss1`),
+partition `p2` values less than (30) (
+subpartition `c20`,
+subpartition `c21`))
+INSERT INTO apal_template VALUES(12,8),(22,9);
+SELECT a,b FROM apal_template PARTITION(p2) ORDER BY a,b;
+a	b
+22	9
+CREATE TABLE apal_hash (a INT,b INT,PRIMARY KEY(a,b),KEY ib(b)) PARTITION BY RANGE(a) SUBPARTITION BY HASH(b) SUBPARTITIONS 2 (PARTITION p0 VALUES LESS THAN(10) (SUBPARTITION c0,SUBPARTITION c1));
+ALTER TABLE apal_hash ADD PARTITION (PARTITION `区域` VALUES LESS THAN(20),PARTITION End9 VALUES LESS THAN(30));
+SHOW CREATE TABLE apal_hash;
+Table	Create Table
+apal_hash	CREATE TABLE `apal_hash` (
+  `a` int(11) NOT NULL,
+  `b` int(11) NOT NULL,
+  PRIMARY KEY (`a`, `b`),
+  KEY `ib` (`b`) BLOCK_SIZE 16384 LOCAL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ partition by range(a) subpartition by hash(b)
+(partition `p0` values less than (10) (
+subpartition `c0`,
+subpartition `c1`),
+partition `区域` values less than (20) (
+subpartition `区域sp0`),
+partition `End9` values less than (30) (
+subpartition `End9sp0`))
+INSERT INTO apal_hash VALUES(1,4),(12,8),(22,9);
+SELECT a,b FROM apal_hash FORCE INDEX(ib) WHERE b=8;
+a	b
+12	8
+CREATE TABLE apal_range (a INT,b INT,PRIMARY KEY(a,b)) PARTITION BY RANGE(a) SUBPARTITION BY RANGE(b) (PARTITION p0 VALUES LESS THAN(10) (SUBPARTITION pa VALUES LESS THAN(5)));
+ALTER TABLE apal_range ADD PARTITION (PARTITION PartR9 VALUES LESS THAN(20));
+SHOW CREATE TABLE apal_range;
+Table	Create Table
+apal_range	CREATE TABLE `apal_range` (
+  `a` int(11) NOT NULL,
+  `b` int(11) NOT NULL,
+  PRIMARY KEY (`a`, `b`)
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ partition by range(a) subpartition by range(b)
+(partition `p0` values less than (10) (
+subpartition `pa` values less than (5)),
+partition `PartR9` values less than (20) (
+subpartition `PartR9sp0` values less than (MAXVALUE)))
+INSERT INTO apal_range VALUES(12,9);
+SELECT a,b FROM apal_range PARTITION(PartR9) ORDER BY a,b;
+a	b
+12	9
+CREATE TABLE apal_list (a INT,b INT,PRIMARY KEY(a,b)) PARTITION BY LIST(a) SUBPARTITION BY LIST(b) (PARTITION p0 VALUES IN(1) (SUBPARTITION pa VALUES IN(5)));
+ALTER TABLE apal_list ADD PARTITION (PARTITION PartL9 VALUES IN(2));
+SHOW CREATE TABLE apal_list;
+Table	Create Table
+apal_list	CREATE TABLE `apal_list` (
+  `a` int(11) NOT NULL,
+  `b` int(11) NOT NULL,
+  PRIMARY KEY (`a`, `b`)
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ partition by list(a) subpartition by list(b)
+(partition `p0` values in (1) (
+subpartition `pa` values in (5)),
+partition `PartL9` values in (2) (
+subpartition `PartL9sp0` values in (DEFAULT)))
+INSERT INTO apal_list VALUES(2,9);
+SELECT a,b FROM apal_list PARTITION(PartL9) ORDER BY a,b;
+a	b
+2	9
+SELECT TABLE_NAME,PARTITION_NAME,SUBPARTITION_NAME FROM information_schema.PARTITIONS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME LIKE 'apal_%' ORDER BY TABLE_NAME,PARTITION_ORDINAL_POSITION,SUBPARTITION_ORDINAL_POSITION;
+TABLE_NAME	PARTITION_NAME	SUBPARTITION_NAME
+apal_hash	p0	c0
+apal_hash	p0	c1
+apal_hash	区域	区域sp0
+apal_hash	End9	End9sp0
+apal_list	p0	pa
+apal_list	PartL9	PartL9sp0
+apal_one	p0	NULL
+apal_one	p1	NULL
+apal_range	p0	pa
+apal_range	PartR9	PartR9sp0
+apal_template	p0	p0ss0
+apal_template	p0	p0ss1
+apal_template	p1	p1ss0
+apal_template	p1	p1ss1
+apal_template	p2	c20
+apal_template	p2	c21
+DROP TABLE apal_one, apal_template, apal_hash, apal_range, apal_list;
 DROP DATABASE ddl_partition_binding;

@@ -57,6 +57,51 @@ pub(crate) enum SubpartitionFamily {
 }
 
 #[derive(Debug, PartialEq, Eq)]
+pub(crate) enum AddedPartitionLayout {
+    SingleLevel,
+    ReuseTemplate { valid: bool },
+    ExplicitChildren { template_valid: bool },
+    DefaultChild { template_valid: bool, hash_count: Option<i64> },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum AddedPartitionLayoutError {
+    MissingElements,
+    NotComposite,
+    MixedChildren,
+}
+
+pub(crate) fn plan_added_partition_layout(
+    mut explicit_children: impl Iterator<Item = bool>,
+    single_level: bool,
+    has_template: bool,
+    template_valid: bool,
+    hash_children: bool,
+) -> Result<AddedPartitionLayout, AddedPartitionLayoutError> {
+    use AddedPartitionLayout as Layout;
+    use AddedPartitionLayoutError as Error;
+
+    let first = explicit_children.next().ok_or(Error::MissingElements)?;
+    if single_level {
+        return if first || explicit_children.any(|explicit| explicit) {
+            Err(Error::NotComposite)
+        } else {
+            Ok(Layout::SingleLevel)
+        };
+    }
+    if explicit_children.any(|explicit| explicit != first) {
+        return Err(Error::MixedChildren);
+    }
+    if first {
+        Ok(Layout::ExplicitChildren { template_valid: template_valid && !has_template })
+    } else if has_template {
+        Ok(Layout::ReuseTemplate { valid: template_valid })
+    } else {
+        Ok(Layout::DefaultChild { template_valid, hash_count: hash_children.then_some(1) })
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) enum SubpartitionElementsPlan {
     Hash,
     Range,
@@ -239,6 +284,34 @@ impl<'a> PartitionDefinition<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adding_partitions_binds_children_against_the_existing_layout() {
+        use AddedPartitionLayout as Layout;
+        use AddedPartitionLayoutError as Error;
+
+        let plan = |children: [bool; 2], single_level, has_template, template_valid, hash_children| {
+            plan_added_partition_layout(children.into_iter(), single_level, has_template, template_valid, hash_children)
+        };
+        assert_eq!(plan([false, false], true, false, false, false), Ok(Layout::SingleLevel));
+        assert_eq!(plan([false, true], true, false, false, false), Err(Error::NotComposite));
+        assert_eq!(plan([false, true], false, true, true, true), Err(Error::MixedChildren));
+        assert_eq!(plan([true, false], false, true, true, true), Err(Error::MixedChildren));
+        assert_eq!(plan([false, false], false, true, false, true), Ok(Layout::ReuseTemplate { valid: false }));
+        assert_eq!(plan([false, false], false, true, true, true), Ok(Layout::ReuseTemplate { valid: true }));
+        assert_eq!(
+            plan([true, true], false, true, true, true),
+            Ok(Layout::ExplicitChildren { template_valid: false }),
+        );
+        assert_eq!(
+            plan([false, false], false, false, false, true),
+            Ok(Layout::DefaultChild { template_valid: false, hash_count: Some(1) }),
+        );
+        assert_eq!(
+            plan([false, false], false, false, false, false),
+            Ok(Layout::DefaultChild { template_valid: false, hash_count: None }),
+        );
+    }
 
     #[test]
     fn individual_defaults_use_each_family_and_bound_width() {

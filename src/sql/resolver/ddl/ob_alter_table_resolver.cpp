@@ -1548,102 +1548,90 @@ int ObAlterTableResolver::resolve_add_partition(const rust::Vec<command::BoundPa
   alter_table_schema.set_part_level(orig_table_schema.get_part_level());
   if (OB_FAIL(resolve_stored_partition_function(orig_table_schema, false,
       alter_stmt->get_part_fun_exprs(), dummy_part_keys))) {
-  } else if (share::schema::PARTITION_LEVEL_ONE == orig_table_schema.get_part_level()) {
-    // First-level partitioned table with first-level partitioning
-    for (int64_t i = 0; OB_SUCC(ret) && i < elements.size(); ++i) {
-      if (!elements[i].subpartitions.empty()) {
-        ret = OB_ERR_NOT_COMPOSITE_PARTITION;
-      }
-    }
-    if (OB_SUCC(ret)) {
-      if (OB_FAIL(inner_add_partition(elements, part_func_type, part_option,
-                                      alter_stmt, alter_table_schema))) {
-      }
-    }
   } else {
-    // Non-template secondary partition table plus one-level partition, supports user-defined secondary partitions under one-level partition
-    // 1. no_subpart == true: subpart info is the template of table.
-    // 2. no_subpart == false: subpart info is specified by clause.
-    bool no_subpart = false;
-    if (OB_SUCC(ret)) {
-      no_subpart = elements[0].subpartitions.empty();
-    }
-    for (int64_t i = 0; OB_SUCC(ret) && i < elements.size(); ++i) {
-      if ((!no_subpart && elements[i].subpartitions.empty())
-          || (no_subpart && !elements[i].subpartitions.empty())) {
+    using Action = command::AddedPartitionAction;
+    const auto plan = command::plan_added_partition_layout(
+        rust::Slice<const command::BoundPartitionElement>(elements.data(), elements.size()),
+        PARTITION_LEVEL_ONE == orig_table_schema.get_part_level(),
+        orig_table_schema.has_sub_part_template_def(),
+        orig_table_schema.sub_part_template_def_valid(),
+        orig_table_schema.is_hash_like_subpart());
+    switch (plan.action) {
+      case Action::NotComposite:
+        ret = OB_ERR_NOT_COMPOSITE_PARTITION;
+        break;
+      case Action::MixedChildren:
         ret = OB_NOT_SUPPORTED;
         LOG_USER_ERROR(OB_NOT_SUPPORTED, "Add partition with subpartition and add another partition without subpartition ");
-      }
-    }
-
-    // In ddl_service, we will use alter_table_schema.sub_part_template_def_valid()
-    // to determine whether to set new_table_schema sub_part_template_def as valid.
-    if (OB_FAIL(ret)) {
-    } else if (orig_table_schema.sub_part_template_def_valid()) {
-      alter_table_schema.set_sub_part_template_def_valid();
-    } else {
-      alter_table_schema.unset_sub_part_template_def_valid();
-    }
-
-    if (OB_FAIL(ret)) {
-    } else if (no_subpart && orig_table_schema.has_sub_part_template_def()) {
-      bool generated = false;
-      if (OB_FAIL(inner_add_partition(elements, part_func_type, part_option,
-                 alter_stmt, alter_table_schema))) {
-      } else if (OB_FAIL(alter_table_schema.try_assign_def_subpart_array(orig_table_schema))) {
-      } else if (OB_FAIL(alter_table_schema.try_generate_subpart_by_template(generated))) {
-      } else if (!generated) {
+        break;
+      case Action::MissingElements:
         ret = OB_ERR_UNEXPECTED;
-      }
-      alter_stmt->set_use_def_sub_part(false);
-    } else {
-      if (!no_subpart && orig_table_schema.has_sub_part_template_def()) {
-        // add partition to subpartition template table with subpartition info specified by clause
-        // set sub_part_template_def to invalid, which is only used for schema printer
-        alter_table_schema.unset_sub_part_template_def_valid();
-      }
-      const ObSubPartitionOption &subpart_option = orig_table_schema.get_sub_part_option();
-      const ObPartitionFuncType subpart_type = subpart_option.get_part_func_type();
-      alter_stmt->set_use_def_sub_part(false);
-      // First set up sub part option, parsing the definition of secondary partition depends on
-      alter_table_schema.get_sub_part_option() = orig_table_schema.get_sub_part_option();
-      alter_table_schema.get_part_option() = orig_table_schema.get_part_option();
-      if (no_subpart && orig_table_schema.is_hash_like_subpart()) {
-        hash_subpart_num_ = 1;
-      }
-      /* set subpartition key info */
-      OZ (alter_table_schema.assign_subpartition_key_info(
-                            orig_table_schema.get_subpartition_key_info()));
-      OZ(resolve_stored_partition_function(orig_table_schema, true,
-          alter_stmt->get_subpart_fun_exprs(), dummy_part_keys));
-      OZ (inner_add_partition(elements, part_func_type, part_option,
-                              alter_stmt, alter_table_schema));
-      if (OB_SUCC(ret) && no_subpart) {
-        const int64_t part_num = alter_table_schema.get_partition_num();
-        ObPartition **part_array = alter_table_schema.get_part_array();
-        if (OB_ISNULL(part_array) || part_num <= 0) {
-          ret = OB_INVALID_ARGUMENT;
+        break;
+      case Action::SingleLevel:
+        OZ(inner_add_partition(elements, part_func_type, part_option, alter_stmt, alter_table_schema));
+        break;
+      case Action::ReuseTemplate:
+      case Action::ExplicitChildren:
+      case Action::DefaultChild: {
+        // DDL service uses this flag to decide how to present the template in the new schema.
+        if (plan.template_valid) {
+          alter_table_schema.set_sub_part_template_def_valid();
         } else {
-          const int64_t BUF_SIZE = OB_MAX_PARTITION_NAME_LENGTH;
-          char buf[BUF_SIZE];
-          ObSubPartition *subpart;
-          for (int64_t i = 0; i < part_num && OB_SUCC(ret); ++i) {
-            ObPartition *part = part_array[i];
-            MEMSET(buf, 0, BUF_SIZE);
-            int64_t pos = 0;
-            ObString sub_part_name;
-            if (OB_ISNULL(part) || OB_ISNULL(part->get_subpart_array()) ||
-               OB_ISNULL(subpart = part->get_subpart_array()[0])) {
-              ret = OB_ERR_UNEXPECTED;
-            } else if (OB_FAIL(databuff_printf(buf, BUF_SIZE, pos, "%s%s",
-                      part->get_part_name().ptr(), "sp0"))) {
-            } else if (FALSE_IT(sub_part_name.assign_ptr(buf, static_cast<int32_t>(strlen(buf))))) {
-            } else if (OB_FAIL(subpart->set_part_name(sub_part_name))) {
+          alter_table_schema.unset_sub_part_template_def_valid();
+        }
+
+        if (Action::ReuseTemplate == plan.action) {
+          bool generated = false;
+          if (OB_FAIL(inner_add_partition(elements, part_func_type, part_option,
+                                          alter_stmt, alter_table_schema))) {
+          } else if (OB_FAIL(alter_table_schema.try_assign_def_subpart_array(orig_table_schema))) {
+          } else if (OB_FAIL(alter_table_schema.try_generate_subpart_by_template(generated))) {
+          } else if (!generated) {
+            ret = OB_ERR_UNEXPECTED;
+          }
+          alter_stmt->set_use_def_sub_part(false);
+        } else {
+          alter_stmt->set_use_def_sub_part(false);
+          alter_table_schema.get_sub_part_option() = orig_table_schema.get_sub_part_option();
+          alter_table_schema.get_part_option() = part_option;
+          if (plan.default_hash_count > 0) {
+            hash_subpart_num_ = plan.default_hash_count;
+          }
+          OZ(alter_table_schema.assign_subpartition_key_info(orig_table_schema.get_subpartition_key_info()));
+          OZ(resolve_stored_partition_function(orig_table_schema, true,
+              alter_stmt->get_subpart_fun_exprs(), dummy_part_keys));
+          OZ(inner_add_partition(elements, part_func_type, part_option, alter_stmt, alter_table_schema));
+          if (OB_SUCC(ret) && Action::DefaultChild == plan.action) {
+            const int64_t part_num = alter_table_schema.get_partition_num();
+            ObPartition **part_array = alter_table_schema.get_part_array();
+            if (OB_ISNULL(part_array) || part_num <= 0) {
+              ret = OB_INVALID_ARGUMENT;
             } else {
-              subpart->set_is_empty_partition_name(false);
+              for (int64_t i = 0; i < part_num && OB_SUCC(ret); ++i) {
+                ObPartition *part = part_array[i];
+                ObSubPartition *subpart = nullptr;
+                if (OB_ISNULL(part) || OB_ISNULL(part->get_subpart_array()) ||
+                    OB_ISNULL(subpart = part->get_subpart_array()[0])) {
+                  ret = OB_ERR_UNEXPECTED;
+                } else {
+                  char buf[OB_MAX_PARTITION_NAME_LENGTH];
+                  const auto name = command::write_default_added_subpartition_name(
+                      sql_bytes(part->get_part_name()),
+                      rust::Slice<uint8_t>(reinterpret_cast<uint8_t *>(buf), sizeof(buf)));
+                  if (command::HashPartitionNameStatus::BufferTooSmall == name.status) {
+                    ret = OB_SIZE_OVERFLOW;
+                  } else if (command::HashPartitionNameStatus::Written != name.status) {
+                    ret = OB_ERR_UNEXPECTED;
+                  } else if (OB_FAIL(subpart->set_part_name(ObString(static_cast<int32_t>(name.length), buf)))) {
+                  } else {
+                    subpart->set_is_empty_partition_name(false);
+                  }
+                }
+              }
             }
           }
         }
+        break;
       }
     }
   }
