@@ -18,13 +18,23 @@ use sql_parser::{
     external_format_option, file_option, load_format_option,
 };
 
-use crate::QueryContext;
+use crate::{BindError, QueryContext};
 
 pub enum OutputTarget<'sql> {
     Variables(Vec<Vec<u8>>),
     File(Box<FileOutput<'sql>>),
     UndeclaredVariable(&'sql [u8]),
     UnsupportedPreparedVariable,
+}
+
+impl OutputTarget<'_> {
+    pub(crate) fn variable_error<E>(&self) -> Option<BindError<E>> {
+        match self {
+            Self::UndeclaredVariable(name) => Some(BindError::UndeclaredIntoVariable(name.to_vec())),
+            Self::UnsupportedPreparedVariable => Some(BindError::UnsupportedPreparedIntoVariable),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -121,7 +131,7 @@ pub(crate) fn bind_target<'sql>(
         for variable in variables {
             if variable.kind() == NodeKind::UserVariable {
                 names.push((context.fold_identifier)(variable.as_text()));
-            } else if variable.kind() == NodeKind::Ident && query.set_query().is_none() {
+            } else if variable.kind() == NodeKind::Ident {
                 return match context.into_variables {
                     IntoVariables::Procedural => None,
                     IntoVariables::Text => Some(Some(OutputTarget::UndeclaredVariable(variable.as_text()))),

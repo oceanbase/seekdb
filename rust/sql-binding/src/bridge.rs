@@ -2018,6 +2018,11 @@ fn diagnostic(error: BindError<i32>) -> ffi::Diagnostic {
         BindError::InvalidSourceSpan => BindStatus::InvalidSourceSpan,
         BindError::MissingParameter => BindStatus::MissingParameter,
         BindError::ViewVariable => BindStatus::ViewVariable,
+        BindError::UndeclaredIntoVariable(name) => {
+            diagnostic.name = name;
+            BindStatus::UndeclaredIntoVariable
+        }
+        BindError::UnsupportedPreparedIntoVariable => BindStatus::UnsupportedPreparedIntoVariable,
         BindError::NoDatabase => BindStatus::NoDatabase,
         BindError::SafeUpdatesRequiresFilter => BindStatus::SafeUpdatesRequiresFilter,
         BindError::MissingTable { database, name } => {
@@ -2712,12 +2717,8 @@ fn encode_output_target(target: crate::OutputTarget<'_>) -> ffi::OutputTargetBin
             output.variables = names.into_iter().map(|name| ffi::IntoVariable { name }).collect();
         }
         OutputTarget::File(file) => output.file.push(encode_file_output(*file)),
-        OutputTarget::UndeclaredVariable(name) => {
-            output.diagnostic.status = BindStatus::UndeclaredIntoVariable;
-            output.diagnostic.name = name.to_vec();
-        }
-        OutputTarget::UnsupportedPreparedVariable => {
-            output.diagnostic.status = BindStatus::UnsupportedPreparedIntoVariable;
+        invalid @ (OutputTarget::UndeclaredVariable(_) | OutputTarget::UnsupportedPreparedVariable) => {
+            output.diagnostic = diagnostic(invalid.variable_error().expect("invalid INTO variable"));
         }
     }
     output

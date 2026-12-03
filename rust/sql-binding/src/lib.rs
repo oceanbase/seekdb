@@ -493,6 +493,8 @@ pub enum BindError<CatalogError> {
     InvalidSourceSpan,
     MissingParameter,
     ViewVariable,
+    UndeclaredIntoVariable(Vec<u8>),
+    UnsupportedPreparedIntoVariable,
     NoDatabase,
     SafeUpdatesRequiresFilter,
     MissingTable { database: Vec<u8>, name: Vec<u8> },
@@ -585,6 +587,11 @@ fn bind_root_query<'sql, C: BindingCatalog>(
     } else {
         None
     };
+    if syntax.as_query().is_some_and(|query| query.set_query().is_some()) {
+        if let Some(error) = output_target.as_ref().and_then(OutputTarget::variable_error) {
+            return Err(error);
+        }
+    }
     // Set statements check the file target before resolving their branches.
     let output_before_diagnostic = matches!(&output_target, Some(OutputTarget::File(file))
         if file.charset.is_some() || file.invalid_delimiter
