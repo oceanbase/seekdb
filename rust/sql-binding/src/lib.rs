@@ -38,6 +38,7 @@ mod temporal;
 pub mod types;
 mod update;
 mod values;
+mod vector;
 mod view;
 mod window;
 mod window_frame;
@@ -91,6 +92,7 @@ use sources::{BoundFrom, SourceInput};
 pub use sources::{Source, SourceId, Sources};
 pub use tail::{BoundLimit, BoundOrder, BoundTail, LimitValue, OrderParameter};
 pub use update::{AssignmentValue, BoundAssignment, BoundUpdate};
+pub use vector::VectorFunction;
 pub use view::ViewDefinitions;
 use view::ViewScope;
 pub use window::{BoundWindowSpec, Window, WindowError, WindowFunction};
@@ -304,6 +306,7 @@ pub enum Expression {
     Arithmetic(Box<Arithmetic>),
     Negate(Box<Expression>),
     Substring { operands: Box<[Expression]>, ty: ColumnType },
+    VectorCall { function: VectorFunction, operands: Box<[Expression]>, ty: Option<ColumnType> },
     Bitwise { operator: BitwiseOperator, operands: Box<[Expression]>, ty: Option<ColumnType> },
     Cast {
         value: Box<Expression>,

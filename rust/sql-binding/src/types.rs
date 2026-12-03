@@ -58,6 +58,8 @@ pub enum ScalarType {
     Bit,
     Json,
     HexString,
+    DenseVector(u16),
+    SparseVector,
 }
 
 impl ScalarType {

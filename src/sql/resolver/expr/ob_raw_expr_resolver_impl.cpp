@@ -1423,26 +1423,18 @@ int ObRawExprResolverImpl::process_vector_func_node(const peg::Node &node, ObRaw
   ObSysFunRawExpr *function = nullptr;
   const bool similarity = node.kind() == peg::NodeKind::VectorSimilarity;
   const auto arguments = peg::call_arguments(node);
-  const auto metric = peg::vector_metric(node);
+  const auto metric = binding::vector_metric_code(node);
   OZ(ctx_.expr_factory_.create_raw_expr(similarity ? T_FUN_SYS_VECTOR_SIMILARITY : T_FUN_SYS_VECTOR_DISTANCE, function));
   OX(function->set_func_name(similarity ? N_VECTOR_SIMILARITY : N_VECTOR_DISTANCE));
-  OZ(function->init_param_exprs(arguments.size() + (metric != peg::VectorMetric::Unspecified)));
+  OZ(function->init_param_exprs(arguments.size() + (metric >= 0)));
   for (const auto &argument : arguments) {
     ObRawExpr *value = nullptr;
     OZ(SMART_CALL(recursive_resolve(argument, value)));
     OZ(function->add_param_expr(value));
   }
-  if (OB_SUCC(ret) && metric != peg::VectorMetric::Unspecified) {
-    int64_t value = 0;
-    switch (metric) {
-      case peg::VectorMetric::Cosine: value = 0; break;
-      case peg::VectorMetric::Dot: value = 1; break;
-      case peg::VectorMetric::Euclidean: value = 2; break;
-      case peg::VectorMetric::Manhattan: value = 3; break;
-      default: break;
-    }
+  if (OB_SUCC(ret) && metric >= 0) {
     ObRawExpr *argument = nullptr;
-    OZ(build_implicit_literal({peg::LiteralKind::Integer, static_cast<uint64_t>(value), {}, {}, false, 0}, argument));
+    OZ(build_implicit_literal({peg::LiteralKind::Integer, static_cast<uint64_t>(metric), {}, {}, false, 0}, argument));
     OZ(function->add_param_expr(argument));
   }
   OX(expr = function);

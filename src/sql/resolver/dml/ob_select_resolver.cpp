@@ -18,6 +18,7 @@
 #include "sql/resolver/dml/ob_select_resolver.h"
 #include <inttypes.h>
 #include "lib/ob_date_unit_type.h"
+#include "lib/ob_name_def.h"
 #include "lib/utility/ob_common_utility.h"
 #include "sql/syntax.h"
 #include "sql/resolver/dml/sql_binding_adapter.h"
@@ -1016,14 +1017,24 @@ binding::TableFacts binding::CatalogReader::read_table_facts(const ObTableSchema
     const bool index_expression = use_ != CatalogUse::Write &&
         (column->is_prefix_column() || column->is_func_idx_column());
     if ((!column->is_hidden() || index_expression) && !column->is_shadow_column()) {
-      const auto scalar = catalog_scalar(column->get_data_type());
+      auto scalar = catalog_scalar(column->get_data_type());
+      uint16_t vector_dimensions = 0;
+      if (column->is_collection() && column->get_extended_type_info().count() == 1) {
+        const auto vector = classify_vector_column(sql_bytes(column->get_extended_type_info().at(0)));
+        if (vector.kind == VectorColumnKind::Dense) {
+          scalar = CatalogScalar::DenseVector;
+          vector_dimensions = vector.dimensions;
+        } else if (vector.kind == VectorColumnKind::Sparse) {
+          scalar = CatalogScalar::SparseVector;
+        }
+      }
       if (!scalar || (use_ == CatalogUse::Delete && column->is_default_expr_v2_column())) {
         return facts;
       }
       const TypeFacts type{*scalar, column->is_nullable(), column->get_accuracy().get_precision(),
           column->get_accuracy().get_scale(), column->get_accuracy().get_length(),
           column->get_accuracy().get_length_semantics() == LS_CHAR,
-          static_cast<uint16_t>(column->get_collation_type())};
+          static_cast<uint16_t>(column->get_collation_type()), vector_dimensions};
       facts.columns.push_back(CatalogColumn{column->get_column_id(),
           copy_name(column->get_column_name_str()), column->is_hidden(), column->is_invisible_column(), column->is_not_null_for_read(),
           column->is_generated_column(), type});
@@ -1065,7 +1076,7 @@ binding::ParameterFact binding::CatalogReader::read_parameter(size_t index) cons
         result.ty = TypeFacts{*scalar, (param.get_result_flag() & NOT_NULL_FLAG) == 0,
             param.get_accuracy().get_precision(), param.get_accuracy().get_scale(),
             param.get_accuracy().get_length(), param.get_accuracy().get_length_semantics() == LS_CHAR,
-            static_cast<uint16_t>(meta.get_collation_type())};
+            static_cast<uint16_t>(meta.get_collation_type()), 0};
       }
     }
   }
@@ -1993,6 +2004,27 @@ int BoundExpressions::lower_limit()
   return ret;
 }
 
+static std::pair<ObItemType, const char *> bound_system_function(binding::OperationKind kind)
+{
+  using Kind = binding::OperationKind;
+  switch (kind) {
+    case Kind::Substring: return {T_FUN_SYS_SUBSTR, N_SUBSTR};
+    case Kind::VectorArray: return {T_FUN_SYS_ARRAY, N_ARRAY};
+    case Kind::VectorL1Distance: return {T_FUN_SYS_L1_DISTANCE, N_VECTOR_L1_DISTANCE};
+    case Kind::VectorL2Distance: return {T_FUN_SYS_L2_DISTANCE, N_VECTOR_L2_DISTANCE};
+    case Kind::VectorL2Squared: return {T_FUN_SYS_L2_SQUARED, N_VECTOR_L2_SQUARED};
+    case Kind::VectorCosineDistance: return {T_FUN_SYS_COSINE_DISTANCE, N_VECTOR_COS_DISTANCE};
+    case Kind::VectorInnerProduct: return {T_FUN_SYS_INNER_PRODUCT, N_VECTOR_INNER_PRODUCT};
+    case Kind::VectorNegativeInnerProduct: return {T_FUN_SYS_NEGATIVE_INNER_PRODUCT, N_VECTOR_NEGATIVE_INNER_PRODUCT};
+    case Kind::VectorL2Similarity: return {T_FUN_SYS_VECTOR_L2_SIMILARITY, N_VECTOR_L2_SIMILARITY};
+    case Kind::VectorCosineSimilarity: return {T_FUN_SYS_VECTOR_COS_SIMILARITY, N_VECTOR_COS_SIMILARITY};
+    case Kind::VectorInnerProductSimilarity: return {T_FUN_SYS_VECTOR_IP_SIMILARITY, N_VECTOR_INNER_PRODUCT_SIMILARITY};
+    case Kind::VectorDistance: return {T_FUN_SYS_VECTOR_DISTANCE, N_VECTOR_DISTANCE};
+    case Kind::VectorSimilarity: return {T_FUN_SYS_VECTOR_SIMILARITY, N_VECTOR_SIMILARITY};
+    default: return {T_INVALID, nullptr};
+  }
+}
+
 ObItemType bound_operation_type(binding::OperationKind kind)
 {
   using Kind = binding::OperationKind;
@@ -2014,7 +2046,6 @@ ObItemType bound_operation_type(binding::OperationKind kind)
     case Kind::Or: return T_OP_OR;
     case Kind::Xor: return T_OP_XOR;
     case Kind::Not: return T_OP_NOT;
-    case Kind::Substring: return T_FUN_SYS_SUBSTR;
     case Kind::CastSigned:
     case Kind::CastUnsigned:
     case Kind::CastDecimal:
@@ -2262,10 +2293,10 @@ int BoundExpressions::lower_operation(const binding::OperationBinding &operation
     OZ(lower_scalar_cast(operation, params, lower_value, expr));
   } else if (kind == Kind::Case || kind == Kind::ArgumentCase) {
     OZ(lower_case_operation(operation, bound.operands, type, *params.expr_factory_, lower_value, expr));
-  } else if (kind == Kind::Substring) {
+  } else if (const auto function_spec = bound_system_function(kind); function_spec.second != nullptr) {
     ObSysFunRawExpr *function = nullptr;
-    OZ(params.expr_factory_->create_raw_expr(type, function));
-    OX(function->set_func_name(ObString::make_string("substr")));
+    OZ(params.expr_factory_->create_raw_expr(function_spec.first, function));
+    OX(function->set_func_name(ObString::make_string(function_spec.second)));
     OZ(function->init_param_exprs(operation.operand_count));
     OZ(append_operation_operands(operation, bound.operands, lower_value, *function));
     OX(expr = function);

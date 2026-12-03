@@ -378,6 +378,26 @@ pub(crate) fn aggregate_quantifier(aggregate: &Node) -> AggregateQuantifier {
 }
 
 impl Node {
+    pub fn unqualified_function(&self) -> Option<(&str, &[Node])> {
+        let call = self.unparenthesized();
+        if call.kind != Kind::Function || aggregate_quantifier(call) != AggregateQuantifier::Default {
+            return None;
+        }
+        let [name] = child(call, Kind::CallName)?.children.as_slice() else { return None };
+        (name.value == 0).then(|| (name.text.as_str(), call_arguments(call)))
+    }
+
+    pub fn array_literal_elements(&self) -> Option<&[Node]> {
+        let call = self.unparenthesized();
+        (call.kind == Kind::ArrayLiteral).then(|| call_arguments(call))
+    }
+
+    pub fn vector_metric_call(&self) -> Option<(bool, &[Node], VectorMetric)> {
+        let call = self.unparenthesized();
+        matches!(call.kind, Kind::VectorDistance | Kind::VectorSimilarity)
+            .then(|| (call.kind == Kind::VectorSimilarity, call_arguments(call), vector_metric(call)))
+    }
+
     pub fn substring_arguments(&self) -> Option<&[Node]> {
         let call = self.unparenthesized();
         if call.kind != Kind::Function || !call_qualifiers(call).is_empty() || call_name(call) != "substr" {

@@ -2359,7 +2359,6 @@ pub(crate) mod ffi {
         fn lambda_parameters(lambda: &Node) -> &[Node];
         fn lambda_body(lambda: &Node) -> &Node;
         fn collection_lambda(call: &Node) -> &Node;
-        fn vector_metric(call: &Node) -> VectorMetric;
         fn fulltext_columns(expression: &Node) -> &[Node];
         fn fulltext_search(expression: &Node) -> &Node;
         fn fulltext_options(expression: &Node) -> &Node;
@@ -2529,7 +2528,7 @@ use crate::expression::{
     quantified_comparison, quantified_query,
     type_syntax,
     unary_operand, unary_operator, variable_assignment_value, variable_name,
-    variable_scope, vector_metric, window_definition, window_frame, window_function,
+    variable_scope, window_definition, window_frame, window_function,
     window_has_frame, window_has_reference, window_nth_origin, window_null_treatment, window_order,
     window_partition, window_reference,
 };

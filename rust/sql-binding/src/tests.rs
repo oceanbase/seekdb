@@ -123,6 +123,25 @@ fn table_index_hint_uses_the_first_clause_even_when_it_is_empty() {
 }
 
 #[test]
+fn vector_calls_bind_columns_in_scope_and_preserve_metric_and_array_operands() {
+    let sql = b"SELECT vector_distance(t.v,[1,-2,0],MANHATTAN) AS d FROM vector_tab t ORDER BY d";
+    let parsed = parse_query(sql);
+    let context = QueryContext { default_database: b"db", ..QueryContext::default() };
+    let bound = bind_query(parsed.root(), sql, context, &TestCatalog).unwrap().unwrap();
+    let call = &bound.projection[0].expression;
+    let Expression::VectorCall { function: VectorFunction::Distance, operands, .. } = call else {
+        panic!("expected a bound vector distance");
+    };
+    let [column, array, metric] = operands.as_ref() else { panic!("expected the two arguments and metric") };
+    assert!(matches!(column.scalar_type().unwrap().scalar, ScalarType::DenseVector(3)));
+    assert!(matches!(array, Expression::VectorCall { function: VectorFunction::Array, operands, .. }
+        if operands.len() == 3));
+    assert!(matches!(metric, Expression::SignedInteger { value: 3, .. }));
+    assert!(matches!(call.scalar_type().unwrap().scalar, ScalarType::Float64));
+    assert!(matches!(bound.order[0].expression, Expression::OutputColumn { index: 0, .. }));
+}
+
+#[test]
 fn approximate_query_options_preserve_value_spelling_and_first_error() {
     use VectorQueryOptionError as Error;
 
@@ -944,6 +963,11 @@ fn test_table(name: TableName<'_>) -> RelationLookup {
                 })
                 .collect(),
         })
+    } else if name.database == b"db" && name.name == b"vector_tab" {
+        let RelationLookup::Table(mut table) = test_table(TableName { database: b"db", name: b"tab" }) else { unreachable!() };
+        table.columns[0].ty.scalar = ScalarType::DenseVector(3);
+        table.columns[0].name = b"v".to_vec();
+        RelationLookup::Table(table)
     } else if name.database == b"db" && name.name == b"indexed" {
         let RelationLookup::Table(mut table) = test_table(TableName { database: b"db", name: b"tab" }) else { unreachable!() };
         let mut prefix = table.columns[1].clone();

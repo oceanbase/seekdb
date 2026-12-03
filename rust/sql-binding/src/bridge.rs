@@ -238,6 +238,18 @@ mod ffi {
         Case,
         ArgumentCase,
         Substring,
+        VectorArray,
+        VectorL1Distance,
+        VectorL2Distance,
+        VectorL2Squared,
+        VectorCosineDistance,
+        VectorInnerProduct,
+        VectorNegativeInnerProduct,
+        VectorL2Similarity,
+        VectorCosineSimilarity,
+        VectorInnerProductSimilarity,
+        VectorDistance,
+        VectorSimilarity,
         CastSigned,
         CastUnsigned,
         CastDecimal,
@@ -293,6 +305,19 @@ mod ffi {
         Bit,
         Json,
         HexString,
+        DenseVector,
+        SparseVector,
+    }
+
+    enum VectorColumnKind {
+        Unsupported,
+        Dense,
+        Sparse,
+    }
+
+    struct VectorColumnType {
+        kind: VectorColumnKind,
+        dimensions: u16,
     }
 
     struct CatalogColumn {
@@ -313,6 +338,7 @@ mod ffi {
         length: i32,
         length_in_characters: bool,
         collation: u16,
+        vector_dimensions: u16,
     }
 
     enum ParameterStatus {
@@ -1124,6 +1150,8 @@ mod ffi {
         fn bind_sampling(syntax: &Node) -> SamplingBinding;
         fn approximate_query_has_valid_shape(syntax: &Node) -> bool;
         fn bind_vector_query_options(syntax: &Node, source: &[u8]) -> VectorQueryOptionsBinding;
+        fn classify_vector_column(type_name: &[u8]) -> VectorColumnType;
+        fn vector_metric_code(syntax: &Node) -> i64;
         unsafe fn bind_query_block_name<'sql>(hints: &'sql [Node], maximum_length: usize) -> &'sql [u8];
         fn bind_access_path_hint(hint: &Node, maximum_length: usize) -> AccessPathHint;
         fn bind_query_lock(query: &Node) -> QueryLockBinding;
@@ -1631,6 +1659,8 @@ fn column_type(fact: ffi::TypeFacts) -> ColumnType {
             ffi::CatalogScalar::Bit => ScalarType::Bit,
             ffi::CatalogScalar::Json => ScalarType::Json,
             ffi::CatalogScalar::HexString => ScalarType::HexString,
+            ffi::CatalogScalar::DenseVector => ScalarType::DenseVector(fact.vector_dimensions),
+            ffi::CatalogScalar::SparseVector => ScalarType::SparseVector,
             _ => unreachable!("catalog reader emits a supported scalar type"),
         },
         nullable: fact.nullable,
@@ -2133,6 +2163,20 @@ fn bind_sampling(syntax: &sql_parser::Node) -> ffi::SamplingBinding {
 
 fn approximate_query_has_valid_shape(syntax: &sql_parser::Node) -> bool {
     syntax.as_query().is_none_or(crate::approximate_query_has_valid_shape)
+}
+
+fn classify_vector_column(type_name: &[u8]) -> ffi::VectorColumnType {
+    let (kind, dimensions) = match crate::vector::vector_column_type(type_name) {
+        Some(ScalarType::DenseVector(dimensions)) => (ffi::VectorColumnKind::Dense, dimensions),
+        Some(ScalarType::SparseVector) => (ffi::VectorColumnKind::Sparse, 0),
+        _ => (ffi::VectorColumnKind::Unsupported, 0),
+    };
+    ffi::VectorColumnType { kind, dimensions }
+}
+
+fn vector_metric_code(syntax: &sql_parser::Node) -> i64 {
+    syntax.vector_metric_call().and_then(|(_, _, metric)| crate::vector::metric_code(metric))
+        .unwrap_or(-1)
 }
 
 fn bind_vector_query_options(
@@ -3026,6 +3070,26 @@ impl EncodedExpressions {
             Expression::Substring { operands, .. } => {
                 let binding = self.operation(ffi::OperationKind::Substring, Expression::Null, Expression::Null, operands.into_vec());
                 return self.push_operation(binding);
+            }
+            Expression::VectorCall { function, operands, .. } => {
+                use crate::VectorFunction as Function;
+                use ffi::OperationKind as Kind;
+                let kind = match function {
+                    Function::Array => Kind::VectorArray,
+                    Function::L1Distance => Kind::VectorL1Distance,
+                    Function::L2Distance => Kind::VectorL2Distance,
+                    Function::L2Squared => Kind::VectorL2Squared,
+                    Function::CosineDistance => Kind::VectorCosineDistance,
+                    Function::InnerProduct => Kind::VectorInnerProduct,
+                    Function::NegativeInnerProduct => Kind::VectorNegativeInnerProduct,
+                    Function::L2Similarity => Kind::VectorL2Similarity,
+                    Function::CosineSimilarity => Kind::VectorCosineSimilarity,
+                    Function::InnerProductSimilarity => Kind::VectorInnerProductSimilarity,
+                    Function::Distance => Kind::VectorDistance,
+                    Function::Similarity => Kind::VectorSimilarity,
+                };
+                let bound = self.operation(kind, Expression::Null, Expression::Null, operands.into_vec());
+                return self.push_operation(bound);
             }
             Expression::Bitwise { operator, operands, .. } => {
                 use crate::BitwiseOperator;
