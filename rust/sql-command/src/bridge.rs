@@ -311,6 +311,40 @@ mod ffi {
         ShortChildColumn,
     }
 
+    enum ForeignKeyIndexBinding {
+        Resolver,
+        SelfUnique,
+        SelfPrefix,
+    }
+
+    enum ForeignKeyReferenceKind {
+        Missing,
+        Primary,
+        Unique,
+        Prefix,
+    }
+
+    struct ForeignKeyReferencePlan {
+        code: i32,
+        kind: ForeignKeyReferenceKind,
+        has_id: bool,
+        id: u64,
+    }
+
+    struct ForeignKeyIndexFacts {
+        code: i32,
+        present: bool,
+        has_id: bool,
+        id: u64,
+        unique: bool,
+        column_count: usize,
+    }
+
+    struct ForeignKeyIndexCount {
+        code: i32,
+        count: usize,
+    }
+
     struct EnumSetMemberFact<'a> {
         bytes: &'a [u8],
         character_count: i32,
@@ -5265,6 +5299,14 @@ mod ffi {
         fn read_foreign_key_column_pair(
             reader: Pin<&mut ForeignKeyColumnReader>, slot: usize,
         ) -> ForeignKeyStoragePair;
+        type ForeignKeyIndexCatalog;
+        fn read_foreign_key_primary_key(catalog: Pin<&mut ForeignKeyIndexCatalog>) -> ForeignKeyIndexFacts;
+        fn count_foreign_key_indexes(catalog: Pin<&mut ForeignKeyIndexCatalog>) -> ForeignKeyIndexCount;
+        fn read_foreign_key_index(
+            catalog: Pin<&mut ForeignKeyIndexCatalog>, slot: usize, unique_only: bool,
+        ) -> ForeignKeyIndexFacts;
+        fn foreign_key_index_column(catalog: &ForeignKeyIndexCatalog, slot: usize) -> &[u8];
+        fn foreign_key_column_names_equal(left: &[u8], right: &[u8]) -> bool;
         fn drop_alteration_foreign_key(ctx: Pin<&mut AlterTableCompileAdapter>, name: &[u8]) -> i32;
         fn drop_alteration_check(ctx: Pin<&mut AlterTableCompileAdapter>, name: &[u8]) -> AlterCheckResult;
         fn change_alteration_check_enforcement(
@@ -6472,6 +6514,13 @@ mod ffi {
             reader: Pin<&mut ForeignKeyColumnReader>, child_count: usize, parent_count: usize,
             max_columns: usize, same_table: bool,
         ) -> ForeignKeyColumnDiagnostic;
+        fn bind_foreign_key_reference_index(
+            catalog: Pin<&mut ForeignKeyIndexCatalog>, mode: ForeignKeyIndexBinding,
+            referenced: &[IndexColumnName<'_>],
+        ) -> ForeignKeyReferencePlan;
+        fn foreign_key_columns_match_key(
+            referenced: &[IndexColumnName<'_>], columns: &[IndexColumnName<'_>],
+        ) -> bool;
         fn record_index_add_name(history: &mut IndexNameHistory, name: &[u8]) -> IndexAlterNameResult;
         fn find_duplicate_auxiliary_index_name(names: &[IndexColumnName<'_>]) -> usize;
         fn index_prefix_column(
@@ -9459,6 +9508,81 @@ fn validate_foreign_key_column_types(
         Err(ColumnError::Incompatible) => Wire::Incompatible,
         Err(ColumnError::ShortChildColumn) => Wire::ShortChildColumn,
     }
+}
+
+struct ForeignKeyIndexes<'a>(Pin<&'a mut ffi::ForeignKeyIndexCatalog>);
+
+fn foreign_key_index_facts(fact: ffi::ForeignKeyIndexFacts) -> crate::foreign_key::ReferenceIndex {
+    crate::foreign_key::ReferenceIndex {
+        id: fact.has_id.then_some(fact.id),
+        unique: fact.unique,
+        column_count: fact.column_count,
+    }
+}
+
+impl crate::foreign_key::IndexCatalog for ForeignKeyIndexes<'_> {
+    type Error = i32;
+
+    fn primary(&mut self) -> Result<crate::foreign_key::ReferenceIndex, i32> {
+        let fact = ffi::read_foreign_key_primary_key(self.0.as_mut());
+        service_result(fact.code).map(|()| foreign_key_index_facts(fact))
+    }
+
+    fn index_count(&mut self) -> Result<usize, i32> {
+        let result = ffi::count_foreign_key_indexes(self.0.as_mut());
+        service_result(result.code).map(|()| result.count)
+    }
+
+    fn index(&mut self, slot: usize, unique_only: bool) -> Result<Option<crate::foreign_key::ReferenceIndex>, i32> {
+        let fact = ffi::read_foreign_key_index(self.0.as_mut(), slot, unique_only);
+        service_result(fact.code).map(|()| fact.present.then(|| foreign_key_index_facts(fact)))
+    }
+
+    fn column(&self, slot: usize) -> &[u8] {
+        ffi::foreign_key_index_column(&self.0, slot)
+    }
+}
+
+fn bind_foreign_key_reference_index(
+    catalog: Pin<&mut ffi::ForeignKeyIndexCatalog>,
+    mode: ffi::ForeignKeyIndexBinding,
+    referenced: &[ffi::IndexColumnName<'_>],
+) -> ffi::ForeignKeyReferencePlan {
+    use crate::foreign_key::{self, IndexBinding, Reference};
+    use ffi::{ForeignKeyIndexBinding as Wire, ForeignKeyReferenceKind as Kind};
+
+    let mode = match mode {
+        Wire::Resolver => IndexBinding::Resolver,
+        Wire::SelfUnique => IndexBinding::SelfUnique,
+        Wire::SelfPrefix => IndexBinding::SelfPrefix,
+        _ => return ffi::ForeignKeyReferencePlan {
+            code: ERR_UNEXPECTED, kind: Kind::Missing, has_id: false, id: 0,
+        },
+    };
+    let referenced: Vec<_> = referenced.iter().map(|name| name.text).collect();
+    let (code, kind, id) = match foreign_key::bind_reference_index(
+        &mut ForeignKeyIndexes(catalog), mode, &referenced, ffi::foreign_key_column_names_equal,
+    ) {
+        Ok(Some(Reference::Primary)) => (0, Kind::Primary, None),
+        Ok(Some(Reference::Unique(id))) => (0, Kind::Unique, id),
+        Ok(Some(Reference::Prefix(id))) => (0, Kind::Prefix, id),
+        Ok(None) => (0, Kind::Missing, None),
+        Err(code) => (code, Kind::Missing, None),
+    };
+    ffi::ForeignKeyReferencePlan { code, kind, has_id: id.is_some(), id: id.unwrap_or(0) }
+}
+
+fn foreign_key_columns_match_key(
+    referenced: &[ffi::IndexColumnName<'_>],
+    columns: &[ffi::IndexColumnName<'_>],
+) -> bool {
+    if referenced.len() != columns.len() {
+        return false;
+    }
+    let referenced: Vec<_> = referenced.iter().map(|name| name.text).collect();
+    crate::foreign_key::matches_prefix(
+        &referenced, columns.iter().map(|name| name.text), ffi::foreign_key_column_names_equal,
+    )
 }
 
 fn find_duplicate_auxiliary_index_name(names: &[ffi::IndexColumnName<'_>]) -> usize {

@@ -48,6 +48,15 @@ struct ForeignKeyColumnReader;
 struct ForeignKeyStoragePair;
 bool foreign_key_columns_share_name(const ForeignKeyColumnReader &reader, size_t slot) noexcept;
 ForeignKeyStoragePair read_foreign_key_column_pair(ForeignKeyColumnReader &reader, size_t slot) noexcept;
+struct ForeignKeyIndexCatalog;
+struct ForeignKeyIndexFacts;
+struct ForeignKeyIndexCount;
+ForeignKeyIndexFacts read_foreign_key_primary_key(ForeignKeyIndexCatalog &catalog) noexcept;
+ForeignKeyIndexCount count_foreign_key_indexes(ForeignKeyIndexCatalog &catalog) noexcept;
+ForeignKeyIndexFacts read_foreign_key_index(
+    ForeignKeyIndexCatalog &catalog, size_t slot, bool unique_only) noexcept;
+rust::Slice<const uint8_t> foreign_key_index_column(const ForeignKeyIndexCatalog &catalog, size_t slot) noexcept;
+bool foreign_key_column_names_equal(rust::Slice<const uint8_t> left, rust::Slice<const uint8_t> right) noexcept;
 struct CheckRefillCatalog;
 struct CheckRefillWriter;
 struct CheckRenameCatalog;

@@ -3911,147 +3911,173 @@ int ObResolverUtils::check_dup_foreign_keys_exist(
 
   return ret;
 }
-// description: check if the foreign key columns of the main table satisfy unique constraint or primary key constraint
-//
-// @param [in] parent_table_schema  parent table schema
-// @param [in] schema_checker       ObSchemaChecker
-// @param [in] parent_columns       foreign key column names of the parent table
-// @param [in] index_arg_list       An array of args for all indexes of the sub-table (Note: The index information of the sub-table will only be in index_arg_list when there is a self-reference)
-// @param [out] is_match            Whether the foreign key column of the main table satisfies the check for unique constraint or primary key constraint
-//
-// @return oceanbase error code defined in lib/ob_errno.def
+namespace command
+{
+struct ForeignKeyIndexCatalog
+{
+  const ObTableSchema &parent;
+  ObSchemaChecker *checker;
+  const ObSArray<ObCreateIndexArg> *declared;
+  const ObIArray<ObTableSchema> *staged;
+  ObSEArray<ObAuxTableMetaInfo, 16> auxiliary;
+  ObSEArray<ObString, 8> columns;
+};
+
+ForeignKeyIndexFacts read_foreign_key_primary_key(ForeignKeyIndexCatalog &catalog) noexcept
+{
+  int ret = OB_SUCCESS;
+  catalog.columns.reuse();
+  const auto &key = catalog.parent.get_rowkey_info();
+  for (int64_t i = 0; OB_SUCC(ret) && i < key.get_size(); ++i) {
+    uint64_t id = OB_INVALID_ID;
+    const ObColumnSchemaV2 *column = nullptr;
+    if (OB_FAIL(key.get_column_id(i, id))) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (nullptr == (column = catalog.parent.get_column_schema(id))) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (!column->is_hidden() && !column->is_shadow_column()) {
+      ret = catalog.columns.push_back(column->get_column_name_str());
+    }
+  }
+  return {ret, true, true, catalog.parent.get_table_id(), true,
+      static_cast<size_t>(catalog.columns.count())};
+}
+
+ForeignKeyIndexCount count_foreign_key_indexes(ForeignKeyIndexCatalog &catalog) noexcept
+{
+  if (catalog.staged != nullptr) {
+    return {OB_SUCCESS, static_cast<size_t>(catalog.staged->count() - 1)};
+  }
+  if (catalog.declared != nullptr) {
+    return {OB_SUCCESS, static_cast<size_t>(catalog.declared->count())};
+  }
+  const int code = catalog.parent.get_simple_index_infos(catalog.auxiliary);
+  return {code, static_cast<size_t>(catalog.auxiliary.count())};
+}
+
+ForeignKeyIndexFacts read_foreign_key_index(
+    ForeignKeyIndexCatalog &catalog, size_t slot, bool unique_only) noexcept
+{
+  int ret = OB_SUCCESS;
+  catalog.columns.reuse();
+  if (catalog.declared != nullptr) {
+    const auto &index = catalog.declared->at(slot);
+    for (int64_t i = 0; OB_SUCC(ret) && i < index.index_columns_.count(); ++i) {
+      if (OB_FAIL(catalog.columns.push_back(index.index_columns_.at(i).column_name_))) {
+        ret = OB_ERR_UNEXPECTED;
+      }
+    }
+    return {ret, true, false, OB_INVALID_ID, index.is_unique_primary_index(),
+        static_cast<size_t>(catalog.columns.count())};
+  }
+
+  const ObTableSchema *index = nullptr;
+  if (catalog.staged != nullptr) {
+    index = &catalog.staged->at(slot + 1);
+    if (index->get_data_table_id() != catalog.parent.get_table_id()) {
+      ret = OB_INVALID_ARGUMENT;
+    }
+  } else if (OB_FAIL(catalog.checker->get_table_schema(catalog.auxiliary.at(slot).table_id_, index))) {
+  } else if (index == nullptr) {
+    ret = OB_ERR_UNEXPECTED;
+  }
+
+  if (OB_FAIL(ret)) {
+    return {ret, false, false, OB_INVALID_ID, false, 0};
+  }
+  const bool unique = index->is_unique_index();
+  if (unique_only && !unique) {
+    return {OB_SUCCESS, false, false, OB_INVALID_ID, false, 0};
+  }
+  const auto &key = index->get_index_info();
+  for (int64_t i = 0; OB_SUCC(ret) && i < key.get_size(); ++i) {
+    const auto *part = key.get_column(i);
+    const auto *column = part == nullptr ? nullptr : index->get_column_schema(part->column_id_);
+    if (column == nullptr) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (!column->is_hidden() && !column->is_shadow_column()) {
+      ret = catalog.columns.push_back(column->get_column_name_str());
+    }
+  }
+  return {ret, true, true, index->get_table_id(), unique, static_cast<size_t>(catalog.columns.count())};
+}
+
+rust::Slice<const uint8_t> foreign_key_index_column(const ForeignKeyIndexCatalog &catalog, size_t slot) noexcept
+{
+  return sql_bytes(catalog.columns.at(slot));
+}
+
+bool foreign_key_column_names_equal(rust::Slice<const uint8_t> left, rust::Slice<const uint8_t> right) noexcept
+{
+  return ObColumnSchemaHashWrapper(syntax_text(left)) == ObColumnSchemaHashWrapper(syntax_text(right));
+}
+
+static int index_reference_names(const ObIArray<ObString> &columns, ObIArray<IndexColumnName> &names)
+{
+  int ret = OB_SUCCESS;
+  for (int64_t i = 0; OB_SUCC(ret) && i < columns.count(); ++i) {
+    ret = names.push_back({sql_bytes(columns.at(i))});
+  }
+  return ret;
+}
+}  // namespace command
+
 int ObResolverUtils::foreign_key_column_match_index_column(const ObTableSchema &parent_table_schema,
                                                            ObSchemaChecker &schema_checker,
                                                            const ObIArray<ObString> &parent_columns,
                                                            const ObSArray<ObCreateIndexArg> &index_arg_list,
-                                                           share::schema::ObForeignKeyRefType &fk_ref_type,
+                                                           ObForeignKeyRefType &fk_ref_type,
                                                            uint64_t &ref_cst_id,
                                                            bool &is_match)
 {
   int ret = OB_SUCCESS;
+  using Kind = command::ForeignKeyReferenceKind;
   is_match = false;
-  // Prioritize match pk, uk, if neither exists then match non-unique index.
-  // match pk, uk if fk_ref_type will be PRIMARY_KEY or UNIQUE, match non-unique index if it is NON_UNIQUE.
-  // Behavior: if there are multiple match non-unique indexes, choose the last one. If there are multiple match pk, uk, choose the first one.
-  bool is_pk_uk_match = false;
-  bool tmp_is_match = false;
-  // 1.Check parent columns (foreign key columns in the parent table) whether they match rowkey columns (primary key columns in the parent table)
-  // Through rowkey_info get the primary key column names of the parent table, then put them into pk_columns
-  const ObRowkeyInfo &rowkey_info = parent_table_schema.get_rowkey_info();
-  common::ObSEArray<ObString, 8> pk_columns;
-  for (int64_t i = 0; OB_SUCC(ret) && i < rowkey_info.get_size(); ++i) {
-    uint64_t column_id = 0;
-    const ObColumnSchemaV2 *col_schema = NULL;
-    if (OB_FAIL(rowkey_info.get_column_id(i, column_id))) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (NULL == (col_schema = parent_table_schema.get_column_schema(column_id))) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (col_schema->is_hidden() || col_schema->is_shadow_column()) {
-      // do nothing
-    } else if(OB_FAIL(pk_columns.push_back(col_schema->get_column_name()))) {
-    } else { } // do nothing
-  }
-  if (OB_SUCC(ret)) {
-    // Check if the foreign key column of the parent table matches the primary key column
-    // check_match_columns: Only allow complete match. E.g. (a, b, c) matches (a, b, c)
-    // check_partial_match_columns: allow matching a prefix, such as (a, b) matching (a, b, c)
-    if (OB_FAIL(check_partial_match_columns(parent_columns, pk_columns, tmp_is_match))) {
-    }
-
-    if (OB_FAIL(ret)) {
-      // do nothing
-    } else if (tmp_is_match) {
+  ObSEArray<command::IndexColumnName, 8> names;
+  if (OB_FAIL(command::index_reference_names(parent_columns, names))) {
+  } else {
+    const auto *declared = index_arg_list.empty() ? nullptr : &index_arg_list;
+    command::ForeignKeyIndexCatalog catalog{parent_table_schema, &schema_checker, declared, nullptr, {}, {}};
+    const auto result = command::bind_foreign_key_reference_index(
+        catalog, command::ForeignKeyIndexBinding::Resolver,
+        {names.get_data(), static_cast<size_t>(names.count())});
+    ret = result.code;
+    if (OB_SUCC(ret) && result.kind != Kind::Missing) {
       is_match = true;
-      if (parent_columns.count() == pk_columns.count()) {
-        // Completely match all columns of a primary key
-        fk_ref_type = FK_REF_TYPE_PRIMARY_KEY;
-        is_pk_uk_match = true;
-      } else {
-        fk_ref_type = FK_REF_TYPE_NON_UNIQUE_KEY;
-        ref_cst_id = parent_table_schema.get_table_id();
+      switch (result.kind) {
+        case Kind::Primary: fk_ref_type = FK_REF_TYPE_PRIMARY_KEY; break;
+        case Kind::Unique: fk_ref_type = FK_REF_TYPE_UNIQUE_KEY; break;
+        case Kind::Prefix: fk_ref_type = FK_REF_TYPE_NON_UNIQUE_KEY; break;
+        default: ret = OB_ERR_UNEXPECTED; break;
       }
-    } else if (index_arg_list.count() > 0) {
-      // 2. match index in index_arg_list
-      // Only when creating a self-referencing foreign key during create table, index_arg_list will have the index information of the subtable
-      // When a self-dependency occurs, the index information of the parent table needs to be obtained from the CreateTableArg of the child table,
-      // Because the parent table and child table are the same table, so the parent table information has not been published to the table schema at this time
-      // Now take all the indexes from the sub-table one by one and compare them with the foreign key column of the parent table to check if self-reference is satisfied
-      // Non-unique indexes are accepted for foreign key matching.
-      for (int64_t i = 0; OB_SUCC(ret) && !is_pk_uk_match && i < index_arg_list.count(); ++i) {
-        SMART_VAR(ObCreateIndexArg, index_arg) {
-          if (OB_FAIL(index_arg.assign(index_arg_list.at(i)))) {
-          } else {
-            ObSEArray<ObString, 8> key_columns;
-            // Through index_arg get the index column, then put it into key_columns
-            for (int64_t j = 0; OB_SUCC(ret) && j < index_arg.index_columns_.count(); ++j) {
-              const ObColumnSortItem &sort_item = index_arg.index_columns_.at(j);
-              if(OB_FAIL(key_columns.push_back(sort_item.column_name_))) {
-                ret = OB_ERR_UNEXPECTED;
-              }
-            }
+      if (OB_SUCC(ret) && result.has_id) {
+        ref_cst_id = result.id;
+      }
+    }
+  }
+  return ret;
+}
 
-            if (OB_FAIL(ret)) {
-            } else {
-              if (OB_FAIL(check_partial_match_columns(parent_columns, key_columns, tmp_is_match))) {
-              } else if (tmp_is_match) {
-                is_match = true;
-                /* unique when and only when index is unique index and all columns match */
-                if (index_arg.is_unique_primary_index() && parent_columns.count() == key_columns.count()) {
-                  fk_ref_type = FK_REF_TYPE_UNIQUE_KEY;
-                  is_pk_uk_match = true;
-                } else {
-                  fk_ref_type = FK_REF_TYPE_NON_UNIQUE_KEY;
-                }
-                // RS end would handle ObDDLService::get_uk_cst_id_for_self_ref / ObDDLService::get_index_cst_id_for_self_ref
-                // Fill in arg.ref_cst_id_
-              }
-            }
-          }
-        }
-      }
-    } else {
-      // 3. match parent table other index
-      ObSEArray<ObAuxTableMetaInfo, 16> simple_index_infos;
-      if (OB_FAIL(parent_table_schema.get_simple_index_infos(simple_index_infos))) {
-      }
-      // Enumerate all index
-      for (int64_t i = 0; OB_SUCC(ret) && !is_pk_uk_match && i < simple_index_infos.count(); ++i) {
-        const ObTableSchema *index_table_schema = NULL;
-        if (OB_FAIL(schema_checker.get_table_schema( simple_index_infos.at(i).table_id_, index_table_schema))) {
-        } else if (OB_ISNULL(index_table_schema)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else {
-          const ObColumnSchemaV2 *index_col = NULL;
-          const ObIndexInfo &index_info = index_table_schema->get_index_info();
-          ObSEArray<ObString, 8> key_columns;
-          // Extract all columns of the current index
-          for (int64_t i = 0; OB_SUCC(ret) && i < index_info.get_size(); ++i) {
-            if (OB_ISNULL(index_col = index_table_schema->get_column_schema(index_info.get_column(i)->column_id_))) {
-              ret = OB_ERR_UNEXPECTED;
-            } else if (index_col->is_hidden() || index_col->is_shadow_column()) {
-              // do nothing
-            } else if(OB_FAIL(key_columns.push_back(index_col->get_column_name()))) {
-            } else { } // do nothing
-          }
-
-          if (OB_FAIL(ret)) {
-            // do nothing
-          } else {
-            if (OB_FAIL(check_partial_match_columns(parent_columns, key_columns, tmp_is_match))) {
-            } else if (tmp_is_match) {
-              is_match = true;
-              /* unique when and only when index is unique index and all columns match */
-              if (index_table_schema->is_unique_index() && parent_columns.count() == key_columns.count()) {
-                fk_ref_type = FK_REF_TYPE_UNIQUE_KEY;
-                is_pk_uk_match = true;
-              } else {
-                fk_ref_type = FK_REF_TYPE_NON_UNIQUE_KEY;
-              }
-              ref_cst_id = index_table_schema->get_table_id();
-            }
-          }
-        }
-      }
+int ObResolverUtils::bind_self_foreign_key_index(const ObIArray<ObTableSchema> &table_schemas,
+    const ObCreateForeignKeyArg &arg, ObForeignKeyInfo &foreign_key_info)
+{
+  int ret = OB_SUCCESS;
+  const bool unique = arg.fk_ref_type_ == FK_REF_TYPE_UNIQUE_KEY;
+  ObSEArray<command::IndexColumnName, 8> names;
+  if (table_schemas.empty()) {
+    ret = unique ? OB_SUCCESS : OB_INVALID_ARGUMENT;
+  } else if (!unique && !table_schemas.at(0).is_user_table()) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_FAIL(command::index_reference_names(arg.parent_columns_, names))) {
+  } else {
+    command::ForeignKeyIndexCatalog catalog{table_schemas.at(0), nullptr, nullptr, &table_schemas, {}, {}};
+    const auto mode = unique ? command::ForeignKeyIndexBinding::SelfUnique : command::ForeignKeyIndexBinding::SelfPrefix;
+    const auto result = command::bind_foreign_key_reference_index(
+        catalog, mode, {names.get_data(), static_cast<size_t>(names.count())});
+    ret = result.code;
+    if (OB_SUCC(ret) && result.has_id) {
+      foreign_key_info.fk_ref_type_ = arg.fk_ref_type_;
+      foreign_key_info.ref_cst_id_ = result.id;
     }
   }
   return ret;
@@ -4183,63 +4209,26 @@ bool ObResolverUtils::is_match_columns_with_order(
 
   return dup_foreign_keys_exist;
 }
-// description: check if the foreign key columns in the sub-table match the primary key columns or unique index columns in the parent table, the order can be inconsistent
-//              eg: parent table: unique key(c1, c2)
-//                  child table:  references(c2, c1)
-//
-// @param [in] parent_columns  foreign key column names in the parent table
-// @param [in] key_columns     primary key column names or unique index column names in the parent table
-//
-// @return oceanbase error code defined in lib/ob_errno.def
 int ObResolverUtils::check_match_columns(const ObIArray<ObString> &parent_columns,
                                          const ObIArray<ObString> &key_columns,
                                          bool &is_match)
 {
   int ret = OB_SUCCESS;
   is_match = false;
-  if (parent_columns.count() == key_columns.count() && parent_columns.count() > 0) {
-    if (OB_FAIL(check_partial_match_columns(parent_columns, key_columns, is_match))) {
+  if (parent_columns.count() == key_columns.count() && !parent_columns.empty()) {
+    ObSEArray<command::IndexColumnName, 8> parent;
+    ObSEArray<command::IndexColumnName, 8> key;
+    if (OB_FAIL(command::index_reference_names(parent_columns, parent))) {
+    } else if (OB_FAIL(command::index_reference_names(key_columns, key))) {
+    } else {
+      is_match = command::foreign_key_columns_match_key(
+          {parent.get_data(), static_cast<size_t>(parent.count())},
+          {key.get_data(), static_cast<size_t>(key.count())});
     }
   }
   return ret;
 }
 
-// description: check if the foreign key columns in the child table match a prefix of the columns in one index of the parent table, the order can be inconsistent
-//              index can be non-unique
-//              eg: parent table: create index t1_index on t1(a1, a2, a3)
-//                  child table: references t1(a2, a1)
-//
-// @param [in] parent_columns  foreign key column names in the child table (these columns belong to the parent table, so they are called parent_columns)
-// @param [in] key_columns     primary key column names or unique index column names in the parent table
-//
-// @return oceanbase error code defined in lib/ob_errno.def
-int ObResolverUtils::check_partial_match_columns(const ObIArray<ObString> &parent_columns,
-                                         const ObIArray<ObString> &key_columns,
-                                         bool &is_match)
-{
-  int ret = OB_SUCCESS;
-  is_match = false;
-  if (parent_columns.count() <= key_columns.count() && parent_columns.count() > 0) {
-    bool is_tmp_match = true;
-    /* For each column in parent columns, find the corresponding column in key columns. The foreign key ensures there are no duplicate columns in key, so it is correct */
-    for (int64_t i = 0; is_tmp_match && i < parent_columns.count(); ++i) {
-      bool has_col = false;
-      /* find key columns corresponding columns */
-      for (int64_t j = 0; !has_col && j < parent_columns.count(); j++) {
-        if (ObColumnSchemaHashWrapper(key_columns.at(i)) == ObColumnSchemaHashWrapper(parent_columns.at(j))) {
-          has_col = true;
-        }
-      }
-      if (!has_col) {
-        is_tmp_match = false;
-      }
-    }
-    if (is_tmp_match) {
-      is_match = true;
-    }
-  }
-  return ret;
-}
 // description: check the number and type of foreign key columns in the parent and child tables when creating a foreign key
 //
 // @param [in] child_table_schema   schema of the child table

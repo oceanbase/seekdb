@@ -399,12 +399,9 @@ int ObCreateTableHelper::generate_foreign_keys_()
           if (FK_REF_TYPE_PRIMARY_KEY == foreign_key_arg.fk_ref_type_) {
             foreign_key_info.fk_ref_type_ = FK_REF_TYPE_PRIMARY_KEY;
             foreign_key_info.ref_cst_id_ = common::OB_INVALID_ID;
-          } else if (FK_REF_TYPE_UNIQUE_KEY == foreign_key_arg.fk_ref_type_) {
-            if (OB_FAIL(ddl_service_->get_uk_cst_id_for_self_ref(new_tables_, foreign_key_arg, foreign_key_info))) {
-            }
-          } else if (FK_REF_TYPE_NON_UNIQUE_KEY == foreign_key_arg.fk_ref_type_) {
-            if (OB_FAIL(ddl_service_->get_index_cst_id_for_self_ref(new_tables_, foreign_key_arg, foreign_key_info))) {
-            }
+          } else if (FK_REF_TYPE_UNIQUE_KEY == foreign_key_arg.fk_ref_type_
+                     || FK_REF_TYPE_NON_UNIQUE_KEY == foreign_key_arg.fk_ref_type_) {
+            ret = sql::ObResolverUtils::bind_self_foreign_key_index(new_tables_, foreign_key_arg, foreign_key_info);
           } else {
             ret = OB_ERR_UNEXPECTED;
           }

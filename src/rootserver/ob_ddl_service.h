@@ -471,12 +471,6 @@ public:
                                                           char *buf,
                                                           const int64_t &buf_len,
                                                           int64_t &pos) const;
-  int get_uk_cst_id_for_self_ref(const ObIArray<share::schema::ObTableSchema> &table_schemas,
-                                 const obcall::ObCreateForeignKeyArg &foreign_key_arg,
-                                 share::schema::ObForeignKeyInfo &foreign_key_info);
-  int get_index_cst_id_for_self_ref(const ObIArray<share::schema::ObTableSchema> &table_schemas,
-                                    const obcall::ObCreateForeignKeyArg &foreign_key_arg,
-                                    share::schema::ObForeignKeyInfo &foreign_key_info);
   int check_constraint_name_is_exist(share::schema::ObSchemaGetterGuard &schema_guard,
                                      const share::schema::ObTableSchema &table_schema,
                                      const common::ObString &constraint_name,

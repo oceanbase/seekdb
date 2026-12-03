@@ -158,9 +158,171 @@ pub(crate) fn validate_columns(
     Ok(())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum IndexBinding {
+    Resolver,
+    SelfUnique,
+    SelfPrefix,
+}
+
+pub(crate) struct ReferenceIndex {
+    pub id: Option<u64>,
+    pub unique: bool,
+    pub column_count: usize,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Reference {
+    Primary,
+    Unique(Option<u64>),
+    Prefix(Option<u64>),
+}
+
+pub(crate) trait IndexCatalog {
+    type Error;
+
+    fn primary(&mut self) -> Result<ReferenceIndex, Self::Error>;
+    fn index_count(&mut self) -> Result<usize, Self::Error>;
+    fn index(&mut self, slot: usize, unique_only: bool) -> Result<Option<ReferenceIndex>, Self::Error>;
+    fn column(&self, slot: usize) -> &[u8];
+}
+
+pub(crate) fn matches_prefix<'a>(
+    referenced: &[&[u8]],
+    columns: impl ExactSizeIterator<Item = &'a [u8]>,
+    equal: impl Fn(&[u8], &[u8]) -> bool,
+) -> bool {
+    !referenced.is_empty()
+        && referenced.len() <= columns.len()
+        && columns.take(referenced.len()).all(|column| {
+            referenced.iter().any(|reference| equal(column, reference))
+        })
+}
+
+pub(crate) fn bind_reference_index<C: IndexCatalog>(
+    catalog: &mut C,
+    mode: IndexBinding,
+    referenced: &[&[u8]],
+    equal: impl Fn(&[u8], &[u8]) -> bool,
+) -> Result<Option<Reference>, C::Error> {
+    let matches = |catalog: &C, key: &ReferenceIndex| {
+        matches_prefix(referenced, (0..key.column_count).map(|slot| catalog.column(slot)), &equal)
+    };
+    if mode != IndexBinding::SelfUnique {
+        let primary = catalog.primary()?;
+        if matches(catalog, &primary) {
+            return Ok(Some(if mode == IndexBinding::Resolver && referenced.len() == primary.column_count {
+                Reference::Primary
+            } else {
+                Reference::Prefix(primary.id)
+            }));
+        }
+    }
+    let mut fallback = None;
+    for slot in 0..catalog.index_count()? {
+        let Some(index) = catalog.index(slot, mode == IndexBinding::SelfUnique)? else {
+            continue;
+        };
+        let complete = referenced.len() == index.column_count;
+        if (mode == IndexBinding::SelfUnique && (!index.unique || !complete))
+            || !matches(catalog, &index)
+        {
+            continue;
+        }
+        if mode != IndexBinding::SelfPrefix && index.unique && complete {
+            return Ok(Some(Reference::Unique(index.id)));
+        }
+        let reference = Reference::Prefix(index.id);
+        if mode == IndexBinding::SelfPrefix {
+            return Ok(Some(reference));
+        }
+        fallback = Some(reference);
+    }
+    Ok(fallback)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    type Key = (u64, bool, &'static [&'static [u8]]);
+
+    struct Indexes {
+        primary: &'static [&'static [u8]],
+        keys: &'static [Result<Key, ()>],
+        columns: &'static [&'static [u8]],
+    }
+
+    impl IndexCatalog for Indexes {
+        type Error = ();
+
+        fn primary(&mut self) -> Result<ReferenceIndex, ()> {
+            self.columns = self.primary;
+            Ok(ReferenceIndex { id: Some(9), unique: true, column_count: self.columns.len() })
+        }
+
+        fn index_count(&mut self) -> Result<usize, ()> {
+            Ok(self.keys.len())
+        }
+
+        fn index(&mut self, slot: usize, unique_only: bool) -> Result<Option<ReferenceIndex>, ()> {
+            let (id, unique, columns) = self.keys[slot]?;
+            self.columns = columns;
+            Ok((!unique_only || unique).then_some(ReferenceIndex {
+                id: Some(id),
+                unique,
+                column_count: columns.len(),
+            }))
+        }
+
+        fn column(&self, slot: usize) -> &[u8] {
+            self.columns[slot]
+        }
+    }
+
+    #[test]
+    fn reference_indexes_keep_primary_prefix_and_first_full_unique_priority() {
+        let mut catalog = Indexes {
+            primary: &[b"a", b"b"],
+            keys: &[Err(())],
+            columns: &[],
+        };
+        let bind = |catalog: &mut Indexes, referenced: &[&[u8]]| {
+            bind_reference_index(catalog, IndexBinding::Resolver, referenced, u8_slice_eq)
+        };
+        assert_eq!(bind(&mut catalog, &[b"b", b"a"]), Ok(Some(Reference::Primary)));
+        assert_eq!(bind(&mut catalog, &[b"a"]), Ok(Some(Reference::Prefix(Some(9)))));
+        assert_eq!(bind(&mut catalog, &[b"b"]), Err(()));
+        catalog.keys = &[Ok((10, false, &[b"c", b"d"])), Ok((11, true, &[b"d", b"c"])), Err(())];
+        assert_eq!(bind(&mut catalog, &[b"c", b"d"]), Ok(Some(Reference::Unique(Some(11)))));
+    }
+
+    fn u8_slice_eq(left: &[u8], right: &[u8]) -> bool {
+        left.eq_ignore_ascii_case(right)
+    }
+
+    #[test]
+    fn physical_self_reference_takes_first_prefix_while_resolver_takes_last() {
+        let mut catalog = Indexes {
+            primary: &[b"p"],
+            keys: &[Ok((10, false, &[b"a", b"b", b"c"])), Ok((11, false, &[b"b", b"a"]))],
+            columns: &[],
+        };
+        for (mode, wanted) in [(IndexBinding::Resolver, 11), (IndexBinding::SelfPrefix, 10)] {
+            assert_eq!(
+                bind_reference_index(&mut catalog, mode, &[b"B", b"A"], u8_slice_eq),
+                Ok(Some(Reference::Prefix(Some(wanted))))
+            );
+        }
+        assert_eq!(
+            bind_reference_index(&mut catalog, IndexBinding::SelfUnique, &[b"a", b"b"], u8_slice_eq),
+            Ok(None)
+        );
+        assert_eq!(
+            bind_reference_index(&mut catalog, IndexBinding::Resolver, &[b"c"], u8_slice_eq),
+            Ok(None)
+        );
+    }
 
     fn column(code: i32, class: StorageClass, collation: i32, length: i32) -> StorageColumn {
         StorageColumn { code, class, collation, length }

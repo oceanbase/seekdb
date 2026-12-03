@@ -556,9 +556,10 @@ public:
   static int check_match_columns(const common::ObIArray<ObString> &parent_columns,
                                  const common::ObIArray<ObString> &key_columns,
                                  bool &is_match);
-  static int check_partial_match_columns(const ObIArray<ObString> &parent_columns,
-                                         const ObIArray<ObString> &key_columns,
-                                         bool &is_match);
+  static int bind_self_foreign_key_index(
+      const common::ObIArray<share::schema::ObTableSchema> &table_schemas,
+      const obcall::ObCreateForeignKeyArg &arg,
+      share::schema::ObForeignKeyInfo &foreign_key_info);
   static int check_foreign_key_columns_type(
       const share::schema::ObTableSchema &child_table_schema,
       const share::schema::ObTableSchema &parent_table_schema,
