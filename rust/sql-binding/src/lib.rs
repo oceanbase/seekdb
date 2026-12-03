@@ -1326,12 +1326,6 @@ fn ordinary_identifier(name: &[u8]) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
 }
 
-fn column_named<'a>(columns: &'a [Column], name: &[u8]) -> Option<&'a Column> {
-    columns
-        .iter()
-        .find(|column| column.name.eq_ignore_ascii_case(name))
-}
-
 fn qualified_name(path: &[Node], lowercase: usize) -> Vec<u8> {
     let mut name = Vec::new();
     for (index, part) in path.iter().enumerate() {

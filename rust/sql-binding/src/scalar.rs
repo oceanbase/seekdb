@@ -242,7 +242,9 @@ impl<'sql> OperandInput<'sql> {
         }
         if context.allow_inserted_values {
             if let Some(column) = node.inserted_value_column() {
-                return ordinary_column_path(column, false).map(Self::InsertedColumn);
+                return ordinary_column_path(column, false)
+                    .or_else(|| context.unicode_column_names.then(|| crate::unicode_column_path(column)).flatten())
+                    .map(Self::InsertedColumn);
             }
         }
         if let Some(query) = node.scalar_query() {
@@ -453,7 +455,7 @@ impl<'sql> OperandInput<'sql> {
                 let Some(duplicate) = scope.duplicate_key else {
                     return Ok(None);
                 };
-                return duplicate.bind_column(path, scope, context, true);
+                return duplicate.bind_column(path, scope, context, true, parameters);
             }
             Self::Column(path) if matches!(
                 location, ColumnScope::Group | ColumnScope::Having | ColumnScope::HavingAggregate
@@ -467,7 +469,7 @@ impl<'sql> OperandInput<'sql> {
             }
             Self::Column(path) => {
                 if let Some(duplicate) = scope.duplicate_key {
-                    return duplicate.bind_column(path, scope, context, false);
+                    return duplicate.bind_column(path, scope, context, false, parameters);
                 }
                 let column = if context.unicode_column_names || location == ColumnScope::Order {
                     bind_catalog_column(path, scope, context, location, parameters)

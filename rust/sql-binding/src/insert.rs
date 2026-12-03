@@ -20,8 +20,8 @@ use crate::{namespace::QueryScope, update::AssignmentInput};
 use crate::{
     AssignmentValue, BindError, BindingCatalog, BoundAssignment, BoundRelation, Column,
     ColumnRef, ColumnScope, ColumnType, ColumnVisibility, Expression, Namespace, OperandInput, QueryContext,
-    RelationId, RelationLookup, ScopedTable, ValueRef, bind_catalog_write_target, bind_write_target, column_named,
-    ordinary_identifier, qualified_name, source_names, table_name_matches,
+    RelationId, RelationLookup, ScopedTable, ValueRef, bind_catalog_write_target, bind_write_target,
+    ordinary_identifier, qualified_name, source_names, table_name_matches, unicode_identifier,
 };
 
 pub struct BoundInsert<'sql, E> {
@@ -76,12 +76,13 @@ impl DuplicateKeyScope<'_, '_> {
         scope: &Namespace<'_, '_>,
         context: QueryContext<'_>,
         inserted_value: bool,
+        catalog: &impl BindingCatalog<Error = E>,
     ) -> Result<Option<Expression>, BindError<E>> {
-        let value = match self.bind_target_column(path, scope, context, inserted_value) {
+        let value = match self.bind_target_column(path, scope, context, inserted_value, catalog) {
             Ok(value) => value,
             Err(BindError::UnknownColumn(..)) if let Some(select) = self.select => {
-                let ValueRef::Column(column) = crate::namespace::bind_column(
-                    path, select.namespace, context, ColumnScope::FieldList,
+                let ValueRef::Column(column) = crate::namespace::bind_catalog_column(
+                    path, select.namespace, context, ColumnScope::FieldList, catalog,
                 )? else {
                     return Ok(None);
                 };
@@ -115,9 +116,10 @@ impl DuplicateKeyScope<'_, '_> {
         scope: &Namespace<'_, '_>,
         context: QueryContext<'_>,
         inserted_value: bool,
+        catalog: &impl BindingCatalog<Error = E>,
     ) -> Result<ValueRef, BindError<E>> {
         let target_scope =
-            || crate::namespace::bind_column(path, scope, context, ColumnScope::FieldList);
+            || crate::namespace::bind_catalog_column(path, scope, context, ColumnScope::FieldList, catalog);
         let Some(alias) = &self.alias else {
             return target_scope();
         };
@@ -148,8 +150,7 @@ impl DuplicateKeyScope<'_, '_> {
                         .aliases
                         .get(index)
                         .map_or(column.name.as_slice(), Node::as_text);
-                    output_name
-                        .eq_ignore_ascii_case(name)
+                    catalog.identifier_names_equal(output_name, name)
                         .then_some(ValueRef::Column(ColumnRef {
                             relation: RelationId(1),
                             id: index as u64,
@@ -172,7 +173,7 @@ impl DuplicateKeyScope<'_, '_> {
         let written = alias
             .target_columns
             .iter()
-            .any(|column| column.name.eq_ignore_ascii_case(name));
+            .any(|column| catalog.identifier_names_equal(&column.name, name));
         if inserted_value {
             return if written {
                 target_scope()
@@ -203,6 +204,7 @@ impl<'sql, E> InsertSelect<'sql, E> {
         catalog: &impl BindingCatalog<Error = E>,
     ) -> Option<()> {
         let input = self.syntax.insert_duplicate_assignments()?;
+        let context = QueryContext { unicode_column_names: true, ..context };
         let (target, _) = self.syntax.simple_insert_target()?;
         let target = bind_catalog_write_target(
             source_names(target, context)?, Ok(self.target.take()?),
@@ -263,10 +265,12 @@ pub(crate) fn bind_insert<'sql, C: BindingCatalog>(
     let Some((target, columns)) = syntax.simple_insert_target() else {
         return Ok(None);
     };
+    let context = QueryContext { unicode_column_names: true, ..context };
     let Some(explicit_columns) = columns
         .iter()
         .map(|column| match column.column_path()? {
-            [name] if ordinary_identifier(name.as_text()) && !name.as_text().starts_with(b"__") => {
+            [name] if (ordinary_identifier(name.as_text()) || unicode_identifier(name.as_text()))
+                && !name.as_text().starts_with(b"__") => {
                 Some(name.as_text())
             }
             _ => None,
@@ -302,9 +306,9 @@ pub(crate) fn bind_insert<'sql, C: BindingCatalog>(
         explicit_columns
             .iter()
             .map(|name| {
-                let column = column_named(&table.columns, name).ok_or_else(|| {
-                    BindError::UnknownColumn(name.to_vec(), ColumnScope::FieldList)
-                })?;
+                let column = table.columns.iter()
+                    .find(|column| catalog.identifier_names_equal(&column.name, name))
+                    .ok_or_else(|| BindError::UnknownColumn(name.to_vec(), ColumnScope::FieldList))?;
                 if !seen.insert(column.id) {
                     return Err(BindError::DuplicateWriteColumn(column.name.clone()));
                 }
@@ -356,7 +360,7 @@ fn bind_duplicate_update<'sql, C: BindingCatalog>(
             || !derived
                 .columns
                 .iter()
-                .all(|column| ordinary_identifier(column.as_text()))
+                .all(|column| ordinary_identifier(column.as_text()) || unicode_identifier(column.as_text()))
         {
             return None;
         }
