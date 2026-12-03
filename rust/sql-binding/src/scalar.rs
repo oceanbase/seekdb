@@ -1122,8 +1122,16 @@ fn string_edit_type(
     }
     let source = &operands[0];
     if function == StringEditFunction::Reverse {
-        if let Some(ColumnType { scalar: ScalarType::Array { element, depth }, nullable, .. }) = source.scalar_type() {
-            return Some(crate::array::collection_type(element, depth, nullable));
+        if let Some(ty) = source.scalar_type() {
+            match ty.scalar {
+                ScalarType::Array { element, depth } => {
+                    return Some(crate::array::collection_type(element, depth, ty.nullable));
+                }
+                ScalarType::DenseVector(dimensions) => {
+                    return Some(crate::array::dense_vector_type(dimensions, ty.nullable));
+                }
+                _ => {}
+            }
         }
     }
     let connection_collation = context.connection_collation;

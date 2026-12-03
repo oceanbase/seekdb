@@ -173,10 +173,7 @@ pub(crate) fn array_child_type(input: &Expression) -> Option<ColumnType> {
         ScalarType::Array {
             element: ArrayElement::Vector(dimensions),
             depth: 1,
-        } => ColumnType {
-            scalar: ScalarType::DenseVector(dimensions),
-            ..collection_type(ArrayElement::Vector(dimensions), 1, true)
-        },
+        } => dense_vector_type(dimensions, true),
         ScalarType::Array { element, depth } if depth > 1 => {
             collection_type(element, depth - 1, true)
         }
@@ -278,6 +275,13 @@ pub(crate) fn collection_type(element: ArrayElement, depth: u8, nullable: bool) 
         length: MAX_COLLECTION_LENGTH,
         length_in_characters: false,
         collation: COLLECTION_COLLATION,
+    }
+}
+
+pub(crate) fn dense_vector_type(dimensions: u16, nullable: bool) -> ColumnType {
+    ColumnType {
+        scalar: ScalarType::DenseVector(dimensions),
+        ..collection_type(ArrayElement::Vector(dimensions), 1, nullable)
     }
 }
 
