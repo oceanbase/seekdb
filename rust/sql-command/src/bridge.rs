@@ -3081,6 +3081,28 @@ mod ffi {
         columns: Vec<MockParentColumnBinding>,
     }
 
+    struct MockParentDropKey {
+        self_reference: bool,
+        child_is_dropping: bool,
+        child_is_target: bool,
+    }
+
+    struct MockParentDropChild {
+        code: i32,
+        same_database: bool,
+    }
+
+    enum MockParentDropRejection {
+        Referenced,
+        MultipleTables,
+        CrossDatabase,
+    }
+
+    struct MockParentDropResult {
+        code: i32,
+        create_parent: bool,
+    }
+
     struct CreationIndex<'a> {
         declared: bool,
         columns: Vec<IndexColumnInput<'a>>,
@@ -5036,6 +5058,14 @@ mod ffi {
         fn stage_mock_parent_update(
             writer: Pin<&mut MockParentRemovalWriter>, slot: usize, update: MockParentUpdate, columns: &[usize],
         ) -> i32;
+        type MockParentDropWriter;
+        fn read_mock_parent_drop_key(writer: &MockParentDropWriter, slot: usize) -> MockParentDropKey;
+        fn lookup_mock_parent_drop_child(writer: Pin<&mut MockParentDropWriter>, slot: usize) -> MockParentDropChild;
+        fn reject_mock_parent_drop(writer: &MockParentDropWriter, reason: MockParentDropRejection) -> i32;
+        fn begin_mock_parent_for_drop(writer: Pin<&mut MockParentDropWriter>) -> i32;
+        fn add_mock_parent_drop_key(writer: Pin<&mut MockParentDropWriter>, slot: usize) -> i32;
+        fn read_mock_parent_drop_columns(writer: &MockParentDropWriter, slot: usize) -> Vec<u64>;
+        fn add_mock_parent_drop_column(writer: Pin<&mut MockParentDropWriter>, column: u64) -> i32;
         fn lower_index_columns_and_options(
             ctx: Pin<&mut IndexDefinitionAdapter>,
             columns: &[IndexColumnInput<'_>],
@@ -6356,6 +6386,10 @@ mod ffi {
         ) -> IndexAlterNameResult;
         fn remove_mock_parent_keys(writer: Pin<&mut MockParentRemovalWriter>, count: usize) -> i32;
         fn bind_mock_parent_columns(request: &MockParentBindingRequest<'_>) -> MockParentBindingResult;
+        fn prepare_mock_parent_for_drop(
+            writer: Pin<&mut MockParentDropWriter>, count: usize, is_child: bool,
+            foreign_key_checks: bool, multiple_tables: bool,
+        ) -> MockParentDropResult;
         fn record_index_add_name(history: &mut IndexNameHistory, name: &[u8]) -> IndexAlterNameResult;
         fn find_duplicate_auxiliary_index_name(names: &[IndexColumnName<'_>]) -> usize;
         fn index_prefix_column(
@@ -9167,6 +9201,68 @@ fn bind_mock_parent_columns(request: &ffi::MockParentBindingRequest<'_>) -> ffi:
             };
             ffi::MockParentBindingResult { status, duplicate_slot, operation: Operation::Version, columns: Vec::new() }
         }
+    }
+}
+
+struct MockParentDrop<'a>(Pin<&'a mut ffi::MockParentDropWriter>);
+
+impl crate::mock_fk_parent::DropCatalog for MockParentDrop<'_> {
+    type Error = i32;
+
+    fn key(&self, slot: usize) -> crate::mock_fk_parent::DropKey {
+        let key = ffi::read_mock_parent_drop_key(&self.0, slot);
+        crate::mock_fk_parent::DropKey {
+            self_reference: key.self_reference,
+            child_is_dropping: key.child_is_dropping,
+            child_is_target: key.child_is_target,
+        }
+    }
+
+    fn lookup_child(&mut self, slot: usize) -> Result<bool, i32> {
+        let child = ffi::lookup_mock_parent_drop_child(self.0.as_mut(), slot);
+        service_result(child.code).map(|()| child.same_database)
+    }
+
+    fn reject(&self, reason: crate::mock_fk_parent::DropRejection) -> i32 {
+        use crate::mock_fk_parent::DropRejection;
+        use ffi::MockParentDropRejection as Wire;
+        let wire = match reason {
+            DropRejection::Referenced => Wire::Referenced,
+            DropRejection::MultipleTables => Wire::MultipleTables,
+            DropRejection::CrossDatabase => Wire::CrossDatabase,
+        };
+        ffi::reject_mock_parent_drop(&self.0, wire)
+    }
+
+    fn begin_parent(&mut self) -> Result<(), i32> {
+        service_result(ffi::begin_mock_parent_for_drop(self.0.as_mut()))
+    }
+
+    fn add_key(&mut self, slot: usize) -> Result<(), i32> {
+        service_result(ffi::add_mock_parent_drop_key(self.0.as_mut(), slot))
+    }
+
+    fn key_columns(&self, slot: usize) -> Vec<u64> {
+        ffi::read_mock_parent_drop_columns(&self.0, slot)
+    }
+
+    fn add_column(&mut self, column: u64) -> Result<(), i32> {
+        service_result(ffi::add_mock_parent_drop_column(self.0.as_mut(), column))
+    }
+}
+
+fn prepare_mock_parent_for_drop(
+    writer: Pin<&mut ffi::MockParentDropWriter>,
+    count: usize,
+    is_child: bool,
+    foreign_key_checks: bool,
+    multiple_tables: bool,
+) -> ffi::MockParentDropResult {
+    match crate::mock_fk_parent::prepare_parent_for_drop(
+        &mut MockParentDrop(writer), count, is_child, foreign_key_checks, multiple_tables,
+    ) {
+        Ok(create_parent) => ffi::MockParentDropResult { code: 0, create_parent },
+        Err(code) => ffi::MockParentDropResult { code, create_parent: false },
     }
 }
 

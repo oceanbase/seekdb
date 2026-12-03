@@ -277,16 +277,6 @@ public:
       ObForeignKeyInfo &foreign_key_info,
       ObMockFKParentTableSchema &staged);
 
-  int gen_mock_fk_parent_table_for_drop_table(
-      share::schema::ObSchemaService *schema_service,
-      share::schema::ObSchemaGetterGuard &schema_guard,
-      const obcall::ObDropTableArg &drop_table_arg,
-      const DropTableIdHashSet &drop_table_set,
-      const ObIArray<ObForeignKeyInfo> &foreign_key_infos,
-      const ObForeignKeyInfo &violated_foreign_key_info,
-      const ObTableSchema *table_schema,
-      ObMockFKParentTableSchema &mock_fk_parent_table_schema);
-
   int check_fk_columns_type_for_replacing_mock_fk_parent_table(
       share::schema::ObSchemaGetterGuard &schema_guard,
       const ObTableSchema &real_parent_table_schema,

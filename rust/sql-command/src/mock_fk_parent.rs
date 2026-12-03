@@ -227,9 +227,179 @@ pub(crate) fn remove_keys<C: Catalog>(
     Ok(())
 }
 
+pub(crate) struct DropKey {
+    pub self_reference: bool,
+    pub child_is_dropping: bool,
+    pub child_is_target: bool,
+}
+
+pub(crate) enum DropRejection {
+    Referenced,
+    MultipleTables,
+    CrossDatabase,
+}
+
+pub(crate) trait DropCatalog {
+    type Error;
+
+    fn key(&self, slot: usize) -> DropKey;
+    fn lookup_child(&mut self, slot: usize) -> Result<bool, Self::Error>;
+    fn reject(&self, reason: DropRejection) -> Self::Error;
+    fn begin_parent(&mut self) -> Result<(), Self::Error>;
+    fn add_key(&mut self, slot: usize) -> Result<(), Self::Error>;
+    fn key_columns(&self, slot: usize) -> Vec<u64>;
+    fn add_column(&mut self, column: u64) -> Result<(), Self::Error>;
+}
+
+pub(crate) fn prepare_parent_for_drop<C: DropCatalog>(
+    catalog: &mut C,
+    key_count: usize,
+    is_child: bool,
+    foreign_key_checks: bool,
+    multiple_tables: bool,
+) -> Result<bool, C::Error> {
+    let Some((violated, key)) = (0..key_count)
+        .map(|slot| (slot, catalog.key(slot)))
+        .find(|(_, key)| !(key.child_is_dropping || is_child && key.child_is_target))
+    else {
+        return Ok(false);
+    };
+    let same_database = catalog.lookup_child(violated)?;
+    if foreign_key_checks {
+        return Err(catalog.reject(DropRejection::Referenced));
+    }
+    if multiple_tables {
+        return Err(catalog.reject(DropRejection::MultipleTables));
+    }
+    if !same_database {
+        return Err(catalog.reject(DropRejection::CrossDatabase));
+    }
+    catalog.begin_parent()?;
+    if key.child_is_target {
+        return Ok(true);
+    }
+    let mut seen = HashSet::new();
+    for slot in 0..key_count {
+        let key = catalog.key(slot);
+        if key.child_is_dropping || key.self_reference {
+            continue;
+        }
+        catalog.add_key(slot)?;
+        for column in catalog.key_columns(slot) {
+            if seen.insert(column) {
+                catalog.add_column(column)?;
+            }
+        }
+    }
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum DropEvent {
+        Child(usize),
+        Begin,
+        Key(usize),
+        Column(u64),
+    }
+
+    struct DropWriter {
+        child: Result<bool, &'static str>,
+        events: Vec<DropEvent>,
+    }
+
+    impl DropCatalog for DropWriter {
+        type Error = &'static str;
+
+        fn key(&self, slot: usize) -> DropKey {
+            DropKey {
+                self_reference: slot == 1,
+                child_is_dropping: slot == 0,
+                child_is_target: slot == 1,
+            }
+        }
+
+        fn lookup_child(&mut self, slot: usize) -> Result<bool, Self::Error> {
+            self.events.push(DropEvent::Child(slot));
+            self.child
+        }
+
+        fn reject(&self, reason: DropRejection) -> Self::Error {
+            match reason {
+                DropRejection::Referenced => "referenced",
+                DropRejection::MultipleTables => "multiple tables",
+                DropRejection::CrossDatabase => "cross database",
+            }
+        }
+
+        fn begin_parent(&mut self) -> Result<(), Self::Error> {
+            self.events.push(DropEvent::Begin);
+            Ok(())
+        }
+
+        fn add_key(&mut self, slot: usize) -> Result<(), Self::Error> {
+            self.events.push(DropEvent::Key(slot));
+            Ok(())
+        }
+
+        fn key_columns(&self, slot: usize) -> Vec<u64> {
+            if slot == 2 {
+                vec![17, 16]
+            } else {
+                vec![16, 17, 18]
+            }
+        }
+
+        fn add_column(&mut self, column: u64) -> Result<(), Self::Error> {
+            self.events.push(DropEvent::Column(column));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn drop_parent_preserves_first_violating_key_and_diagnostic_priority() {
+        for (child, checks, multiple, expected) in [
+            (Err("lookup failed"), true, true, "lookup failed"),
+            (Ok(false), true, true, "referenced"),
+            (Ok(false), false, true, "multiple tables"),
+            (Ok(false), false, false, "cross database"),
+        ] {
+            let mut writer = DropWriter {
+                child,
+                events: Vec::new(),
+            };
+            assert_eq!(
+                prepare_parent_for_drop(&mut writer, 4, true, checks, multiple),
+                Err(expected)
+            );
+            assert_eq!(writer.events, [DropEvent::Child(2)]);
+        }
+    }
+
+    #[test]
+    fn drop_parent_retains_only_surviving_key_columns_in_first_reference_order() {
+        use DropEvent::*;
+        let mut writer = DropWriter {
+            child: Ok(true),
+            events: Vec::new(),
+        };
+        assert_eq!(
+            prepare_parent_for_drop(&mut writer, 2, true, false, false),
+            Ok(false)
+        );
+        assert!(writer.events.is_empty());
+        assert_eq!(
+            prepare_parent_for_drop(&mut writer, 4, true, false, false),
+            Ok(true)
+        );
+        assert_eq!(
+            writer.events,
+            [Child(2), Begin, Key(2), Column(17), Column(16), Key(3), Column(18)]
+        );
+    }
 
     const REMOVED: [(u64, u64); 4] = [(200, 12), (100, 10), (200, 13), (300, 40)];
 

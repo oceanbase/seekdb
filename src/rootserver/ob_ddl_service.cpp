@@ -374,6 +374,100 @@ int32_t stage_mock_parent_update(MockParentRemovalWriter &writer, size_t slot, M
   return ret;
 }
 
+struct MockParentDropWriter
+{
+  schema::ObSchemaService &service;
+  schema::ObSchemaGetterGuard &guard;
+  const schema::ObTableSchema &table;
+  const schema::DropTableIdHashSet &dropping;
+  schema::ObMockFKParentTableSchema &staged;
+  const schema::ObTableSchema *child = nullptr;
+  const schema::ObForeignKeyInfo *violated = nullptr;
+};
+
+MockParentDropKey read_mock_parent_drop_key(const MockParentDropWriter &writer, size_t slot) noexcept
+{
+  const auto &key = writer.table.get_foreign_key_infos().at(slot);
+  return {key.child_table_id_ == key.parent_table_id_,
+          OB_HASH_EXIST == writer.dropping.exist_refactored(key.child_table_id_),
+          key.child_table_id_ == writer.table.get_table_id()};
+}
+
+MockParentDropChild lookup_mock_parent_drop_child(MockParentDropWriter &writer, size_t slot) noexcept
+{
+  int ret = OB_SUCCESS;
+  writer.violated = &writer.table.get_foreign_key_infos().at(slot);
+  if (OB_FAIL(writer.guard.get_table_schema(writer.violated->child_table_id_, writer.child))) {
+  } else if (writer.child == nullptr) {
+    ret = OB_ERR_UNEXPECTED;
+  }
+  return {ret, OB_SUCC(ret) && writer.child->get_database_id() == writer.table.get_database_id()};
+}
+
+int32_t reject_mock_parent_drop(const MockParentDropWriter &writer, MockParentDropRejection reason) noexcept
+{
+  switch (reason) {
+    case MockParentDropRejection::Referenced: {
+      const auto &table = writer.table.get_table_name_str();
+      const auto &key = writer.violated->foreign_key_name_;
+      const auto &child = writer.child->get_table_name_str();
+      LOG_USER_ERROR(OB_ERR_TABLE_IS_REFERENCED,
+          table.length(), table.ptr(), key.length(), key.ptr(), child.length(), child.ptr());
+      return OB_ERR_TABLE_IS_REFERENCED;
+    }
+    case MockParentDropRejection::MultipleTables:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "drop fk parent table and more tables in one sql");
+      return OB_NOT_SUPPORTED;
+    case MockParentDropRejection::CrossDatabase:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "drop fk parent table which has child tables in different database");
+      return OB_NOT_SUPPORTED;
+    default:
+      return OB_ERR_UNEXPECTED;
+  }
+}
+
+int32_t begin_mock_parent_for_drop(MockParentDropWriter &writer) noexcept
+{
+  int ret = OB_SUCCESS;
+  uint64_t id = OB_INVALID_ID;
+  if (OB_FAIL(writer.service.fetch_new_table_id(id))) {
+  } else {
+    writer.staged.set_database_id(writer.table.get_database_id());
+    writer.staged.set_mock_fk_parent_table_id(id);
+    writer.staged.set_mock_fk_parent_table_name(writer.table.get_table_name_str());
+  }
+  return ret;
+}
+
+int32_t add_mock_parent_drop_key(MockParentDropWriter &writer, size_t slot) noexcept
+{
+  schema::ObForeignKeyInfo key = writer.table.get_foreign_key_infos().at(slot);
+  key.set_parent_table_id(writer.staged.get_mock_fk_parent_table_id());
+  key.set_is_parent_table_mock(true);
+  key.set_fk_ref_type(schema::FK_REF_TYPE_INVALID);
+  key.set_ref_cst_id(0);
+  return writer.staged.add_foreign_key_info(key);
+}
+
+rust::Vec<uint64_t> read_mock_parent_drop_columns(const MockParentDropWriter &writer, size_t slot) noexcept
+{
+  const auto &columns = writer.table.get_foreign_key_infos().at(slot).parent_column_ids_;
+  rust::Vec<uint64_t> ids;
+  ids.reserve(columns.count());
+  for (int64_t i = 0; i < columns.count(); ++i) {
+    ids.push_back(columns.at(i));
+  }
+  return ids;
+}
+
+int32_t add_mock_parent_drop_column(MockParentDropWriter &writer, uint64_t column) noexcept
+{
+  const auto *schema = writer.table.get_column_schema(column);
+  return schema == nullptr ? OB_ERR_UNEXPECTED
+      : writer.staged.add_column_info_to_column_array(
+          std::make_pair(schema->get_column_id(), schema->get_column_name_str()));
+}
+
 struct PrimaryKeyExecutionCatalog
 {
   const schema::ObTableSchema &original;
@@ -6830,92 +6924,6 @@ int ObDDLService::gen_mock_fk_parent_table_for_create_fk(
   }
   if (OB_SUCC(ret)) {
     ret = bind_mock_parent_columns(foreign_key_arg, original, true, foreign_key_info, mock_fk_parent_table_schema);
-  }
-  return ret;
-}
-
-int ObDDLService::gen_mock_fk_parent_table_for_drop_table(
-    share::schema::ObSchemaService *schema_service,
-    share::schema::ObSchemaGetterGuard &schema_guard,
-    const obcall::ObDropTableArg &drop_table_arg,
-    const DropTableIdHashSet &drop_table_set,
-    const ObIArray<ObForeignKeyInfo> &foreign_key_infos,
-    const ObForeignKeyInfo &violated_foreign_key_info,
-    const ObTableSchema *table_schema,
-    ObMockFKParentTableSchema &mock_fk_parent_table_schema)
-{
-  int ret = OB_SUCCESS;
-  const ObTableSchema *child_table_schema = NULL;
-  if (OB_FAIL(schema_guard.get_table_schema( violated_foreign_key_info.child_table_id_, child_table_schema))) {
-  } else if (OB_ISNULL(child_table_schema)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (drop_table_arg.foreign_key_checks_) {
-    ret = OB_ERR_TABLE_IS_REFERENCED;
-    LOG_USER_ERROR(OB_ERR_TABLE_IS_REFERENCED,
-                   table_schema->get_table_name_str().length(), table_schema->get_table_name_str().ptr(),
-                   violated_foreign_key_info.foreign_key_name_.length(), violated_foreign_key_info.foreign_key_name_.ptr(),
-                   child_table_schema->get_table_name_str().length(), child_table_schema->get_table_name_str().ptr());
-  } else if (!drop_table_arg.foreign_key_checks_) {
-    ret = OB_SUCCESS;
-    uint64_t mock_fk_parent_table_id = OB_INVALID_ID;
-    if (drop_table_arg.tables_.count() > 1) {
-      ret = OB_NOT_SUPPORTED;
-      LOG_USER_ERROR(OB_NOT_SUPPORTED, "drop fk parent table and more tables in one sql");
-    } else if (child_table_schema->get_database_id() != table_schema->get_database_id()) {
-      ret = OB_NOT_SUPPORTED;
-      LOG_USER_ERROR(OB_NOT_SUPPORTED, "drop fk parent table which has child tables in different database");
-    } else if (OB_FAIL(schema_service->fetch_new_table_id(mock_fk_parent_table_id))) {
-    } else {
-      // mock_fk_parent_table_ptr = &mock_fk_parent_table_schema;
-      
-      mock_fk_parent_table_schema.set_database_id(table_schema->get_database_id());
-      mock_fk_parent_table_schema.set_mock_fk_parent_table_id(mock_fk_parent_table_id);
-      mock_fk_parent_table_schema.set_mock_fk_parent_table_name(table_schema->get_table_name_str());
-    }
-    if (OB_SUCC(ret)) {
-      for (int64_t i = 0; OB_SUCC(ret) && i < foreign_key_infos.count(); ++i) {
-        ObForeignKeyInfo tmp_foreign_key_info = foreign_key_infos.at(i);
-        if (OB_HASH_EXIST == drop_table_set.exist_refactored(tmp_foreign_key_info.child_table_id_)) {
-          // do-nothing.
-          // child table will be dropped in the same drop table SQL. multiple transactions update the schema, but the schema cache is not refreshed.
-        } else if (tmp_foreign_key_info.child_table_id_ == tmp_foreign_key_info.parent_table_id_) {
-          // do nothing, self referenced fk should be dropped.
-        } else if (table_schema->get_table_id() != violated_foreign_key_info.child_table_id_) {
-          // The difference of foreign_key_info between orig_parent_table and mock_fk_parent_table is only parent_table_id.
-          // parent_column_ids are all the same.
-          const int64_t invalid_cst_id = 0;
-          tmp_foreign_key_info.set_parent_table_id(mock_fk_parent_table_schema.get_mock_fk_parent_table_id());
-          tmp_foreign_key_info.set_is_parent_table_mock(true);
-          tmp_foreign_key_info.set_fk_ref_type(FK_REF_TYPE_INVALID);
-          tmp_foreign_key_info.set_ref_cst_id(invalid_cst_id);
-          if (OB_FAIL(mock_fk_parent_table_schema.add_foreign_key_info(tmp_foreign_key_info))) {
-          } else {
-            // add column info of foreign_key_infos to mock_fk_parent_table_schema info
-            for (int64_t j = 0; OB_SUCC(ret) && j < foreign_key_infos.at(i).parent_column_ids_.count(); ++j) {
-              const ObColumnSchemaV2 * parent_column_schema = NULL;
-              if (OB_ISNULL(parent_column_schema = table_schema->get_column_schema(foreign_key_infos.at(i).parent_column_ids_.at(j)))){
-                ret = OB_ERR_UNEXPECTED;
-              } else {
-                bool is_existed = false;
-                // check if column info is in mock_fk_parent_table_schema already
-                for (int64_t k = 0; !is_existed && k < mock_fk_parent_table_schema.get_column_array().count(); ++k) {
-                  if (parent_column_schema->get_column_id() == mock_fk_parent_table_schema.get_column_array().at(k).first
-                      && 0 == parent_column_schema->get_column_name_str().compare(mock_fk_parent_table_schema.get_column_array().at(k).second)) {
-                    is_existed = true;
-                  }
-                }
-                if (!is_existed) {
-                  if (OB_FAIL(mock_fk_parent_table_schema.add_column_info_to_column_array(std::make_pair(parent_column_schema->get_column_id(), parent_column_schema->get_column_name_str())))) {
-                  }
-                }
-              }
-            }
-          }
-        } else {
-          // This fk is only a self reference fk, do nothing
-        }
-      }
-    }
   }
   return ret;
 }
@@ -16879,48 +16887,15 @@ int ObDDLService::drop_table(const ObDropTableArg &drop_table_arg, const obcall:
           } else {
             ddl_stmt_str = drop_sql.string();
           }
-          // Check foreign key constraints
-          if (OB_SUCC(ret)) {
-            // If it is the parent table in the foreign key constraint, drop is not allowed
-            if (OB_FAIL(ret)) {
-            } else if (!is_cascade_constrains && table_schema->is_parent_table()) {
-              int64_t violated_fk_index = -1;
-              const ObIArray<ObForeignKeyInfo> &foreign_key_infos = table_schema->get_foreign_key_infos();
-              if (table_schema->is_child_table()) { // deal with self reference fk
-                for (int64_t i = 0; OB_SUCC(ret) && i < foreign_key_infos.count(); i++) {
-                  const ObForeignKeyInfo &foreign_key_info = foreign_key_infos.at(i);
-                  if (OB_HASH_EXIST == drop_table_set.exist_refactored(foreign_key_info.child_table_id_)) {
-                    // do-nothing, Because multiple transactions update the schema, but the schema cache is not refreshed,
-                    // you need to check that the filter sub-table has been dropped, and the current table can be dropped
-                  } else if (table_schema->get_table_id() != foreign_key_info.child_table_id_) {
-                    violated_fk_index = i;
-                    ret = OB_ERR_TABLE_IS_REFERENCED;
-                  } else { } // do-nothing This table is only a child table, not a parent table of any table, can drop
-                }
-              } else {
-                // Check whether the sub-tables are all drop
-                for (int64_t i = 0; OB_SUCC(ret) && i < foreign_key_infos.count(); i++) {
-                  const ObForeignKeyInfo &foreign_key_info = foreign_key_infos.at(i);
-                  if (OB_HASH_EXIST == drop_table_set.exist_refactored(foreign_key_info.child_table_id_)) {
-                    // do-nothing
-                  } else {
-                    violated_fk_index = i;
-                    ret = OB_ERR_TABLE_IS_REFERENCED;
-                  }
-                }
-              }
-              if (OB_ERR_TABLE_IS_REFERENCED == ret) {
-                const ObForeignKeyInfo &foreign_key_info = foreign_key_infos.at(violated_fk_index);
-                if (OB_FAIL(gen_mock_fk_parent_table_for_drop_table(
-                    schema_service, schema_guard, drop_table_arg, drop_table_set, foreign_key_infos,
-                    foreign_key_info, table_schema, mock_fk_parent_table_schema))) {
-                } else {
-                  mock_fk_parent_table_ptr = &mock_fk_parent_table_schema;
-                }
-              }
-            } else {
-              // normal table or table_schema->is_child_table()
-              // do-nothing
+          if (OB_SUCC(ret) && !is_cascade_constrains && table_schema->is_parent_table()) {
+            sql::command::MockParentDropWriter writer{
+                *schema_service, schema_guard, *table_schema, drop_table_set, mock_fk_parent_table_schema};
+            const auto preparation = sql::command::prepare_mock_parent_for_drop(
+                writer, table_schema->get_foreign_key_infos().count(), table_schema->is_child_table(),
+                drop_table_arg.foreign_key_checks_, drop_table_arg.tables_.count() > 1);
+            ret = preparation.code;
+            if (OB_SUCC(ret) && preparation.create_parent) {
+              mock_fk_parent_table_ptr = &mock_fk_parent_table_schema;
             }
           }
           if (OB_SUCC(ret)) {
