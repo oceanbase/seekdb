@@ -256,6 +256,7 @@ mod ffi {
         Floor,
         Round,
         Truncate,
+        Power,
         IfNull,
         Coalesce,
         NullIf,
@@ -3450,7 +3451,7 @@ impl EncodedExpressions {
                 let binding = self.operation(ffi::OperationKind::Truncate, Expression::Null, Expression::Null, operands.into_vec());
                 return self.push_operation(binding);
             }
-            value @ (Expression::UnaryNumeric { .. } | Expression::Round { .. }
+            value @ (Expression::UnaryNumeric { .. } | Expression::Round { .. } | Expression::Power { .. }
                 | Expression::IfNull { .. } | Expression::NullIf { .. }) => {
                 let (kind, name, operands) = match value {
                     Expression::UnaryNumeric { function, name, operands, .. } => {
@@ -3465,6 +3466,7 @@ impl EncodedExpressions {
                         (kind, name, operands)
                     }
                     Expression::Round { name, operands, .. } => (ffi::OperationKind::Round, name, operands),
+                    Expression::Power { name, operands, .. } => (ffi::OperationKind::Power, name, operands),
                     Expression::IfNull { name, operands, .. } => (ffi::OperationKind::IfNull, name, operands),
                     Expression::NullIf { name, operands, .. } => (ffi::OperationKind::NullIf, name, operands),
                     _ => unreachable!(),
