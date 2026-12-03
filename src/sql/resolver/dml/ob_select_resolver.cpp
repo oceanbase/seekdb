@@ -3212,6 +3212,7 @@ int ObDMLResolver::lower_bound_generator(const ObString &alias, ObRawExpr &argum
   ColumnItem *value_column = nullptr;
   OZ(params_.expr_factory_->create_raw_expr(T_FUN_SYS_GENERATOR, generator));
   OX(generator->set_func_name(ObString::make_string("generator")));
+  OZ(generator->init_param_exprs(1));
   OZ(generator->add_param_expr(&argument));
   OZ(generator->deduce_type(session_info_));
   if (OB_SUCC(ret) && OB_ISNULL(item = get_stmt()->create_table_item(*allocator_))) {
