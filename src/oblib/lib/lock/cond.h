@@ -29,33 +29,6 @@
 #include "lib/oblog/ob_log.h"
 #include "lib/wait_event/ob_wait_event.h"
 
-#ifdef _WIN32
-inline int ob_pthread_cond_timedwait_us(std::condition_variable *__restrict __cond,
-                                        std::mutex *__restrict __mutex,
-                                        int64_t timeout_us,
-                                        bool use_monotonic)
-{
-  (void)use_monotonic;
-  std::unique_lock<std::mutex> ul(*__mutex, std::adopt_lock);
-  const std::cv_status status =
-      __cond->wait_for(ul, std::chrono::microseconds(timeout_us));
-  (void)ul.release();
-  return (std::cv_status::timeout == status) ? ETIMEDOUT : 0;
-}
-#else
-extern "C" {
-// Portable timed wait with relative timeout in microseconds.
-// On macOS, uses pthread_cond_timedwait_relative_np to avoid clock drift issues.
-// On Linux, computes absolute time using the specified clock and uses pthread_cond_timedwait.
-// use_monotonic: true for CLOCK_MONOTONIC (when pthread_cond uses pthread_condattr_setclock),
-//                false for CLOCK_REALTIME (when pthread_cond uses default attr).
-extern int ob_pthread_cond_timedwait_us(pthread_cond_t *__restrict __cond,
-                                        pthread_mutex_t *__restrict __mutex,
-                                        int64_t timeout_us,
-                                        bool use_monotonic = false);
-}
-#endif
-
 namespace obutil
 {
 template<class T> class ObMonitor;
@@ -79,7 +52,7 @@ public:
   void broadcast();
   bool wait(const Mutex& mutex) const;
   bool timed_wait(const Mutex& mutex, const ObSysTime& timeout) const;
-  inline int timed_wait_us(const Mutex& mutex, const int64_t timeout_us) const;
+  int timed_wait_us(const Mutex& mutex, const int64_t timeout_us) const;
 private:
   DISALLOW_COPY_AND_ASSIGN(Cond);
 private:
@@ -127,43 +100,5 @@ Cond::wait_impl(const Mutex& mutex) const
 #endif
   return ret;
 }
-
-inline bool
-Cond::timed_wait_impl(const Mutex& mutex, const ObSysTime& timeout) const
-{
-  bool ret = true;
-  if (timeout < ObSysTime::microSeconds(0)) {
-    _OB_LOG(ERROR,"%s","InvalidTimeoutException");
-    ret = false;
-  } else {
-    typedef Mutex::LockState LockState;
-
-    LockState state;
-    mutex.unlock(state);
-
-    // Use portable timed wait with relative timeout to avoid clock drift issues on macOS
-    // Note: Cond class uses pthread_condattr_setclock(CLOCK_MONOTONIC) on Linux, so pass true
-    const int rc = ob_pthread_cond_timedwait_us(&_cond, state.mutex, timeout.toMicroSeconds(), true);
-    mutex.lock(state);
-
-    if (rc != 0) {
-      if ( rc != ETIMEDOUT ) {
-        _OB_LOG(ERROR,"%s","ThreadSyscallException");
-        ret = false;
-      }
-    }
-  }
-  return ret;
-}
 }// end namespace
-
-inline int obutil::Cond::timed_wait_us(const Mutex& mutex, const int64_t timeout_us) const
-{
-  typedef Mutex::LockState LockState;
-  LockState state;
-  mutex.unlock(state);
-  const int rc = ob_pthread_cond_timedwait_us(&_cond, state.mutex, timeout_us, true);
-  mutex.lock(state);
-  return rc;
-}
 #endif
