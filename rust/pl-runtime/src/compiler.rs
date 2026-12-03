@@ -4046,12 +4046,18 @@ impl<'a> Binder<'a> {
         can_cast: &dyn Fn(SqlType, SqlType) -> bool,
     ) -> Result<ProcedureSignature, CompileError> {
         let actual_classes = arguments.iter().enumerate().map(|(index, argument)| {
-            match (&argument.operand, actual_types(index)) {
-                (CallOperand::Scalar(Input::Variable(_) | Input::Integer(_) | Input::String(..)), Some(ty)) => {
-                    CallTypeClass::of(ty).map(|class| (ty, class)).ok_or(CompileError::Unsupported)
-                }
-                _ => Err(CompileError::Unsupported),
+            let ty = actual_types(index).ok_or(CompileError::Unsupported)?;
+            let CallOperand::Scalar(input) = &argument.operand else {
+                return Err(CompileError::Unsupported);
+            };
+            match (input, ty) {
+                (Input::Variable(_) | Input::Integer(_) | Input::String(..), _)
+                | (Input::Literal(Value::Decimal(_)) | Input::Arithmetic(..), SqlType::Decimal(_)) => {}
+                (Input::TextBuiltin(builtin), SqlType::Varchar(_) | SqlType::Varbinary(_))
+                    if matches!(builtin.as_ref(), TextBuiltin::Concat(_)) => {}
+                _ => return Err(CompileError::Unsupported),
             }
+            CallTypeClass::of(ty).map(|class| (ty, class)).ok_or(CompileError::Unsupported)
         }).collect::<Result<Vec<_>, _>>()?;
         let mut matches = Vec::new();
         for candidate in candidates {
