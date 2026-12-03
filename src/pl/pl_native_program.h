@@ -156,6 +156,7 @@ struct NativeTypedAssignment
   bool not_null_;
   std::optional<NativeSqlScalar> sql_value_;
   bool uses_trigger_diagnostics_ = false;
+  bool sql_value_is_converted_ = false;
 };
 
 struct NativeSignalInputs

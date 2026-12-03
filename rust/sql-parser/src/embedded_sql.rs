@@ -171,7 +171,12 @@ impl<'a> PlSqlExpression<'a> {
 
     pub fn new(expression: &'a Node) -> Option<Self> {
         let is_query = is_pl_scalar_query(expression);
-        (is_query || is_session_expression(expression)).then_some(Self { expression, is_query })
+        (is_query || pl_scalar_reads_session(expression) == Some(true)).then_some(Self { expression, is_query })
+    }
+
+    /// An expression whose names will be bound to local PL slots.
+    pub fn local_scalar(expression: &'a Node) -> Option<Self> {
+        (pl_scalar_reads_session(expression) == Some(false)).then_some(Self { expression, is_query: false })
     }
 
     pub fn expression(&self) -> &'a Node {
@@ -198,7 +203,7 @@ impl<'a> PlSqlExpression<'a> {
     }
 }
 
-fn is_session_expression(expression: &Node) -> bool {
+fn pl_scalar_reads_session(expression: &Node) -> Option<bool> {
     use crate::bridge::ffi::BinaryOperator;
     use crate::expression::{call_arguments, is_literal};
 
@@ -230,27 +235,23 @@ fn is_session_expression(expression: &Node) -> bool {
                 | BinaryOperator::LogicalOr | BinaryOperator::LogicalXor
             )) => pending.extend(&node.children),
             Kind::Cast => {
-                let Some(argument) = node.integer_cast().map(|(operand, _)| operand)
-                    .or_else(|| node.temporal_cast().map(|(operand, _)| operand)) else {
-                    return false;
-                };
+                let argument = node.integer_cast().map(|(operand, _)| operand)
+                    .or_else(|| node.temporal_cast().map(|(operand, _)| operand))?;
                 pending.push(argument);
             }
             Kind::If | Kind::IsNull => pending.extend(call_arguments(node)),
             Kind::Function => {
-                let Some((name, arguments)) = node.unqualified_call() else {
-                    return false;
-                };
+                let (name, arguments) = node.unqualified_call()?;
                 if !is_scalar_call_function(name) {
-                    return false;
+                    return None;
                 }
                 pending.extend(arguments);
             }
             _ if is_literal(node) && node.kind != Kind::Parameter => {}
-            _ => return false,
+            _ => return None,
         }
     }
-    reads_session
+    Some(reads_session)
 }
 
 fn is_scalar_call_function(name: &str) -> bool {

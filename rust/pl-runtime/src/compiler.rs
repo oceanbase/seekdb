@@ -169,7 +169,7 @@ pub enum FirstUseError {
 
 pub enum CommandKind {
     Sql { user_outputs: Vec<UserVariableOutput> },
-    ConvertAssignment { trigger_field: bool },
+    ConvertAssignment { trigger_field: bool, expression_offset: usize },
     ScalarQuery { offset: usize, mode: QueryMode },
     CaseCompare,
     Diagnostics { stacked: bool, slots: Vec<Slot> },
@@ -947,13 +947,13 @@ enum Assignment<'a> {
 }
 
 enum RoutineValue<'a> {
-    Scalar(Input<'a>),
+    Scalar { input: Input<'a>, syntax: &'a Node },
     Query(PlSqlExpression<'a>),
 }
 
 impl<'a> RoutineValue<'a> {
     fn decode(node: &'a Node) -> Option<Self> {
-        Input::decode(node).map(Self::Scalar)
+        Input::decode(node).map(|input| Self::Scalar { input, syntax: node })
             .or_else(|| PlSqlExpression::subquery(node).map(Self::Query))
     }
 }
@@ -3029,7 +3029,7 @@ impl<'a> Binder<'a> {
         &mut self, input: &RoutineValue<'a>, warnings: &mut Vec<Address>,
     ) -> Result<NodeId, CompileError> {
         match input {
-            RoutineValue::Scalar(input) => self.bind_condition(input),
+            RoutineValue::Scalar { input, .. } => self.bind_condition(input),
             RoutineValue::Query(query) => {
                 let ty = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits8));
                 self.eval_scalar_query(query, ty, QueryMode::Predicate, warnings)
@@ -3359,14 +3359,14 @@ impl<'a> Binder<'a> {
         let start = self.instructions.len();
         let mut warnings = Vec::new();
         let scalar_selector = statement.selector.as_ref().and_then(|selector| match selector {
-            RoutineValue::Scalar(input) => Some(input),
+            RoutineValue::Scalar { input, .. } => Some(input),
             RoutineValue::Query(_) => None,
         });
         let sql_comparison = matches!(statement.selector, Some(RoutineValue::Query(_)))
             || statement.arms.iter().any(|(test, _)| matches!(test, CaseTest::Equal(RoutineValue::Query(_))));
         let bit_comparison = !sql_comparison && self.has_bit_operand(scalar_selector.into_iter().chain(
             statement.arms.iter().filter_map(|(test, _)| match test {
-                CaseTest::Equal(RoutineValue::Scalar(value)) => Some(value),
+                CaseTest::Equal(RoutineValue::Scalar { input: value, .. }) => Some(value),
                 _ => None,
             }),
         ))?;
@@ -3392,7 +3392,7 @@ impl<'a> Binder<'a> {
             };
             if !bit_comparison && ty.is_none() && matches!(input, Input::Integer(_)) {
                 for (test, _) in &statement.arms {
-                    if let CaseTest::Equal(RoutineValue::Scalar(value)) = test {
+                    if let CaseTest::Equal(RoutineValue::Scalar { input: value, .. }) = test {
                         ty = self.input_type(value)?;
                         if matches!(ty, Some(SqlType::Floating(_))) {
                             ty = self.integer_operand_type(input)?;
@@ -3427,7 +3427,7 @@ impl<'a> Binder<'a> {
                         (selector, ty.ok_or(CompileError::InvalidProgram)?), (candidate, candidate_ty), &mut warnings,
                     )?
                 }
-                CaseTest::Equal(RoutineValue::Scalar(value)) => {
+                CaseTest::Equal(RoutineValue::Scalar { input: value, .. }) => {
                     let (selector, ty, is_null) =
                         selector.as_ref().ok_or(CompileError::InvalidProgram)?;
                     if bit_comparison {
@@ -3522,7 +3522,7 @@ impl<'a> Binder<'a> {
         &mut self, value: &RoutineValue<'a>, mode: QueryMode, warnings: &mut Vec<Address>,
     ) -> Result<(NodeId, SqlType), CompileError> {
         match value {
-            RoutineValue::Scalar(input) => {
+            RoutineValue::Scalar { input, .. } => {
                 let ty = self.scalar_argument_type(input)?;
                 Ok((self.bind_input(input, Some(ty))?, ty))
             }
@@ -3727,7 +3727,7 @@ impl<'a> Binder<'a> {
                     let mut warnings = Vec::new();
                     for value in values {
                         match value {
-                            RoutineValue::Scalar(input) => {
+                            RoutineValue::Scalar { input, .. } => {
                                 let expression = self.bind_input(&input, None)?;
                                 self.instructions.push(Instruction::Evaluate(expression));
                             }
@@ -3771,7 +3771,7 @@ impl<'a> Binder<'a> {
                                     if let Some(scope) = self.options.package_scope {
                                         let variable = (scope.variable)(name).filter(|var| var.writable)
                                             .ok_or(CompileError::Unsupported)?;
-                                        let Some(value @ RoutineValue::Scalar(_)) = &value else {
+                                        let Some(value @ RoutineValue::Scalar { .. }) = &value else {
                                             return Err(CompileError::Unsupported);
                                         };
                                         let assignment = self.bind_assignment_with_package_reads(value, variable.ty, false)?;
@@ -3789,7 +3789,7 @@ impl<'a> Binder<'a> {
                                         continue;
                                     }
                                     let input = match &value {
-                                        Some(RoutineValue::Scalar(input)) => Some(input),
+                                        Some(RoutineValue::Scalar { input, .. }) => Some(input),
                                         None => None,
                                         Some(RoutineValue::Query(_)) => return Err(CompileError::Unsupported),
                                     };
@@ -3962,18 +3962,36 @@ impl<'a> Binder<'a> {
     fn bind_assignment_value(
         &mut self, value: &RoutineValue<'a>, target: SqlType, trigger_field: bool,
     ) -> Result<BoundAssignment, CompileError> {
-        let input = match value {
-            RoutineValue::Scalar(input) => input,
+        let (input, syntax) = match value {
+            RoutineValue::Scalar { input, syntax } => (input, *syntax),
             RoutineValue::Query(query) => {
                 let (command, bindings) = self.bind_scalar_query(query, Some(target), QueryMode::Declared)?;
                 return Ok(BoundAssignment::Host(command, bindings));
             }
         };
         if matches!(target, SqlType::Temporal(_)) {
+            if self.contains_temporal_text_cast(input)? && matches!(self.input_type(input)?, Some(SqlType::Temporal(_))) {
+                let expression = PlSqlExpression::local_scalar(syntax).ok_or(CompileError::Unsupported)?;
+                let BoundSqlExpression { sql, values, locals } = self.bind_sql_expression(&expression)?;
+                let command = self.add_sql(BoundSql {
+                    kind: CommandKind::ConvertAssignment {
+                        trigger_field, expression_offset: syntax.span().start,
+                    },
+                    route_position: None,
+                    route_sql: Vec::new(),
+                    sql,
+                    inputs: locals.into_iter().map(|binding| binding.ty).collect(),
+                    outputs: vec![target],
+                })?;
+                return Ok(BoundAssignment::Host(command, values));
+            }
             if let Some(source @ (SqlType::Char(_) | SqlType::Varchar(_))) = self.input_type(input)? {
                 let value = self.bind_input(input, Some(source))?;
                 let command = self.add_sql(BoundSql {
-                    kind: CommandKind::ConvertAssignment { trigger_field },
+                    kind: CommandKind::ConvertAssignment {
+                        trigger_field,
+                        expression_offset: syntax.span().start,
+                    },
                     route_position: None,
                     route_sql: Vec::new(),
                     sql: Vec::new(),
@@ -3984,6 +4002,25 @@ impl<'a> Binder<'a> {
             }
         }
         self.bind_assignment(input, target).map(BoundAssignment::Scalar)
+    }
+
+    fn contains_temporal_text_cast(&self, input: &Input<'_>) -> Result<bool, CompileError> {
+        match input {
+            Input::TemporalCast(_, operand) => Ok(matches!(
+                self.input_type(operand)?, Some(SqlType::Char(_) | SqlType::Varchar(_))
+            )),
+            Input::Choice(choice) => {
+                // Keep the choice and its casts in a single lazy SQL scalar expression.
+                let Choice::FirstNonNull { values, .. } = choice.as_ref() else { return Ok(false) };
+                for value in values {
+                    if self.contains_temporal_text_cast(value)? {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
+            _ => Ok(false),
+        }
     }
 
     fn emit_assignment(&mut self, assignment: &BoundAssignment, slot: Slot) {
@@ -4004,7 +4041,7 @@ impl<'a> Binder<'a> {
     fn bind_assignment_with_package_reads(
         &mut self, value: &RoutineValue<'a>, target: SqlType, trigger_field: bool,
     ) -> Result<BoundAssignment, CompileError> {
-        if let (Some(scope), RoutineValue::Scalar(input)) = (self.options.package_scope, value) {
+        if let (Some(scope), RoutineValue::Scalar { input, .. }) = (self.options.package_scope, value) {
             self.load_package_operands(input, scope)?;
         }
         let result = self.bind_assignment_value(value, target, trigger_field);

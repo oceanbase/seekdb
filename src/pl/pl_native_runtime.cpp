@@ -744,6 +744,8 @@ int convert_assignment(ObPLExecCtx &ctx, const NativeRoutine &routine, const Nat
     ObDataType type = request.type_;
     if (request.not_null_ && source.is_null()) {
       ret = OB_ERR_NUMERIC_OR_VALUE_ERROR;
+    } else if (request.sql_value_is_converted_) {
+      OX (converted = source);
     } else {
       OZ (ObSPIService::spi_copy_datum(&ctx, &allocator, &source, &converted, &type));
     }
@@ -1662,7 +1664,8 @@ static int compile_body(const peg::Node &syntax, const NativeSqlPrepareContext &
 // Resolve the host scalar with the types of the Rust-bound local operands.
 static int prepare_sql_scalar(NativeSqlPrepareContext &context, const ObString &text,
                                const std::vector<NativeBinding> &bindings, size_t start,
-                               size_t count, size_t offset, bool case_compare, ObRawExpr *&expression)
+                               size_t count, size_t offset, bool case_compare, ObRawExpr *&expression,
+                               const ObDataType *assignment_type = nullptr)
 {
   int ret = OB_SUCCESS;
   ObParser parser(context.allocator_, context.session_.get_sql_mode());
@@ -1704,6 +1707,11 @@ static int prepare_sql_scalar(NativeSqlPrepareContext &context, const ObString &
     return code;
   };
   OZ (formalize());
+  if (OB_SUCC(ret) && assignment_type != nullptr) {
+    OZ (ObRawExprUtils::build_column_conv_expr(&context.session_, factory,
+        assignment_type->get_obj_type(), assignment_type->get_collation_type(),
+        assignment_type->get_accuracy_value(), true, nullptr, nullptr, expression, true /* is_in_pl */));
+  }
   bool transformed = false;
   OZ (ObTransformPreProcess::transform_expr(factory, context.session_, expression, transformed));
   // The rewriter types replacement nodes. Re-deducing their already-typed
@@ -1947,9 +1955,27 @@ int prepare_routine_sql(NativeSqlPrepareContext &context,
       bindings.push_back({type.get_meta_type(), type.get_accuracy(), type.get_obj_type() == ObCharType});
     }
     if (command.op == Op::ConvertAssignment) {
-      CK (bindings.size() == 1 && outputs.types_.size() == 1);
-      OX (commands.push_back({NativeTypedAssignment{outputs.types_.front(), false, std::nullopt,
-                                    command.assignment_to_trigger_field}, std::move(bindings)}));
+      CK (outputs.types_.size() == 1);
+      std::optional<NativeSqlScalar> scalar;
+      if (command.sql.empty()) {
+        CK (bindings.size() == 1);
+      }
+      // Use the PL column conversion when assignment precision must truncate.
+      if (OB_SUCC(ret) && (!command.sql.empty() || is_time_truncate_fractional(context.session_.get_sql_mode()))) {
+        const ObString text = command.sql.empty() ? ObString::make_string("?")
+            : ObString(command.sql.size(), reinterpret_cast<const char *>(command.sql.data()));
+        ObRawExpr *expression = nullptr;
+        OZ (prepare_sql_scalar(context, text, bindings, 0, bindings.size(), command.source_offset,
+                                false, expression, &outputs.types_.front()));
+        scalar.emplace(NativeSqlScalar{context.ast_.get_expr_count(), {}, true, bindings.size()});
+        OZ (context.ast_.add_expr(expression));
+        for (size_t slot = 0; slot < bindings.size(); ++slot) {
+          scalar->input_slots_.push_back(slot);
+        }
+      }
+      const bool converted = scalar.has_value();
+      OX (commands.push_back({NativeTypedAssignment{outputs.types_.front(), false, std::move(scalar),
+                                command.assignment_to_trigger_field, converted}, std::move(bindings)}));
       continue;
     }
     if (command.package_access != runtime::PackageAccess::None) {

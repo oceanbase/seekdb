@@ -1,0 +1,12 @@
+CALL temporal_text_precision('2024-02-29 23:59:59.9999999', @cast_value, @assigned_value);
+SELECT @cast_value AS cast_value, @assigned_value AS assigned_value;
+cast_value	assigned_value
+2024-03-01 00:00:00.00	2024-02-29 23:59:59.99
+CALL temporal_text_choice('2024-02-29', 'bad', @observed, @error_number);
+SELECT @observed AS observed, @error_number AS error_number;
+observed	error_number
+2024-02-29	0
+CALL temporal_text_choice(NULL, 'bad', @observed, @error_number);
+SELECT @observed AS observed, @error_number AS error_number;
+observed	error_number
+2026-01-12	1292

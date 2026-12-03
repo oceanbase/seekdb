@@ -1500,8 +1500,9 @@ fn compile_body(
                         (Op::ScalarQuery, 0, Vec::new(), false)
                     }
                     CommandKind::CaseCompare => (Op::CaseCompare, 0, Vec::new(), false),
-                    CommandKind::ConvertAssignment { trigger_field } => {
+                    CommandKind::ConvertAssignment { trigger_field, expression_offset } => {
                         assignment_to_trigger_field = trigger_field;
+                        source_offset = expression_offset;
                         (Op::ConvertAssignment, 0, Vec::new(), false)
                     }
                     CommandKind::Setting { name, scope, is_default } => {
