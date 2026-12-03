@@ -1157,11 +1157,18 @@ fn string_edit_type(
                 ScalarType::Integer(_) => matches!(source, Expression::Column(_) | Expression::OuterColumn { .. }),
                 _ => false,
             });
-            if !supported_source && !null_source {
-                return None;
-            }
+            let source_width = match source {
+                Expression::SignedInteger { value, .. } if *value > 0 => {
+                    i32::from(crate::types::integer_display_precision(Signed(Bits64)))
+                }
+                Expression::UnsignedInteger { .. } => {
+                    i32::from(crate::types::integer_display_precision(Unsigned(Bits64)))
+                }
+                _ if supported_source || null_source => output.length,
+                _ => return None,
+            };
             let width = match &operands[1] {
-                Expression::SignedInteger { value, .. } => Some(i64::from(output.length).checked_mul(*value)?),
+                Expression::SignedInteger { value, .. } => Some(i64::from(source_width).checked_mul(*value)?),
                 count if crate::set::is_null_output(count) => None,
                 count @ (Expression::Column(_) | Expression::OuterColumn { .. })
                     if count.scalar_type().is_some_and(|ty| matches!(ty.scalar, ScalarType::Integer(_))) =>
