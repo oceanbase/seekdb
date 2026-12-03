@@ -2406,6 +2406,26 @@ mod ffi {
         has_in_list: bool,
         has_fulltext: bool,
     }
+    struct GeneratedReferenceFacts {
+        system_function: bool,
+        qualified: bool,
+    }
+    enum GeneratedReferenceLookup { Table, Resolved }
+    struct GeneratedDependencyFacts {
+        found: bool,
+        hidden: bool,
+        generated: bool,
+        auto_increment: bool,
+        has_column_group: bool,
+    }
+    enum GeneratedReferenceStatus {
+        Bound, InvalidReference, QualifiedColumn, MissingColumn, GeneratedDependency, AutoIncrementDependency,
+    }
+    struct GeneratedReferenceResult {
+        code: i32,
+        status: GeneratedReferenceStatus,
+        reference: usize,
+    }
     enum PartitionKeyBindingMode { Key, Expression, Other }
     struct PartitionKeyReferenceFacts {
         system_function: bool,
@@ -4000,6 +4020,13 @@ mod ffi {
         fn formalize_partition_scalar(binder: Pin<&mut PartitionScalarBinder>) -> i32;
         fn validate_partition_scalar_functions(binder: Pin<&mut PartitionScalarBinder>) -> i32;
         fn validate_partition_scalar_type(binder: Pin<&mut PartitionScalarBinder>) -> i32;
+        type GeneratedReferenceBinder;
+        fn read_generated_reference(binder: &GeneratedReferenceBinder, slot: usize) -> GeneratedReferenceFacts;
+        fn lookup_generated_dependency(binder: Pin<&mut GeneratedReferenceBinder>, slot: usize,
+            source: GeneratedReferenceLookup) -> GeneratedDependencyFacts;
+        fn write_generated_dependency(binder: Pin<&mut GeneratedReferenceBinder>, slot: usize) -> i32;
+        fn add_generated_dependency_group(binder: Pin<&mut GeneratedReferenceBinder>) -> i32;
+        fn mark_generated_dependency_source(binder: Pin<&mut GeneratedReferenceBinder>);
         type PartitionKeyReferenceBinder;
         fn read_partition_key_reference(binder: &PartitionKeyReferenceBinder, slot: usize) -> PartitionKeyReferenceFacts;
         fn replace_partition_key_function(binder: Pin<&mut PartitionKeyReferenceBinder>, slot: usize) -> i32;
@@ -5118,6 +5145,9 @@ mod ffi {
         fn bind_resolved_partition_scalar(
             binder: Pin<&mut PartitionScalarBinder>, facts: PartitionResolvedExpressionFacts,
         ) -> PartitionScalarResult;
+        fn bind_generated_references(
+            binder: Pin<&mut GeneratedReferenceBinder>, references: usize,
+        ) -> GeneratedReferenceResult;
         fn bind_resolved_partition_key(
             binder: Pin<&mut PartitionKeyReferenceBinder>,
             facts: PartitionResolvedExpressionFacts, mode: PartitionKeyBindingMode,
@@ -10587,6 +10617,66 @@ fn bind_partition_key_expressions(
         Err(ExpressionListError::Duplicate(key)) => (0, Status::Duplicate, key),
     };
     ffi::PartitionKeyExpressionResult { code, status, key }
+}
+
+struct GeneratedReferenceWire<'a>(Pin<&'a mut ffi::GeneratedReferenceBinder>);
+
+impl crate::generated_column::DependencyBinder for GeneratedReferenceWire<'_> {
+    type Error = i32;
+
+    fn reference(&self, slot: usize) -> crate::generated_column::Reference {
+        let facts = ffi::read_generated_reference(self.0.as_ref().get_ref(), slot);
+        crate::generated_column::Reference { system_function: facts.system_function, qualified: facts.qualified }
+    }
+
+    fn lookup(
+        &mut self, slot: usize, source: crate::generated_column::Lookup,
+    ) -> Option<crate::generated_column::Dependency> {
+        use crate::generated_column::{Dependency, Lookup};
+        use ffi::GeneratedReferenceLookup as Source;
+
+        let source = match source {
+            Lookup::Table => Source::Table,
+            Lookup::Resolved => Source::Resolved,
+        };
+        let facts = ffi::lookup_generated_dependency(self.0.as_mut(), slot, source);
+        facts.found.then_some(Dependency {
+            hidden: facts.hidden,
+            generated: facts.generated,
+            auto_increment: facts.auto_increment,
+            has_column_group: facts.has_column_group,
+        })
+    }
+
+    fn bind_column(&mut self, slot: usize) -> Result<(), i32> {
+        service_result(ffi::write_generated_dependency(self.0.as_mut(), slot))
+    }
+
+    fn add_column_group(&mut self) -> Result<(), i32> {
+        service_result(ffi::add_generated_dependency_group(self.0.as_mut()))
+    }
+
+    fn mark_source_column(&mut self) {
+        ffi::mark_generated_dependency_source(self.0.as_mut());
+    }
+}
+
+fn bind_generated_references(
+    binder: Pin<&mut ffi::GeneratedReferenceBinder>, references: usize,
+) -> ffi::GeneratedReferenceResult {
+    use crate::generated_column::{ReferenceError as Error, bind_dependencies};
+    use ffi::GeneratedReferenceStatus as Status;
+
+    let (code, status, reference) = match bind_dependencies(&mut GeneratedReferenceWire(binder), references) {
+        Ok(()) => (0, Status::Bound, 0),
+        Err(Error::Engine(code)) => (code, Status::Bound, 0),
+        Err(Error::InvalidReference(slot)) => (0, Status::InvalidReference, slot),
+        Err(Error::QualifiedColumn(slot)) => (0, Status::QualifiedColumn, slot),
+        Err(Error::MissingColumn(slot)) => (0, Status::MissingColumn, slot),
+        Err(Error::GeneratedDependency) => (0, Status::GeneratedDependency, 0),
+        Err(Error::AutoIncrementDependency) => (0, Status::AutoIncrementDependency, 0),
+    };
+    ffi::GeneratedReferenceResult { code, status, reference }
 }
 
 struct PartitionScalarWire<'a>(Pin<&'a mut ffi::PartitionScalarBinder>);

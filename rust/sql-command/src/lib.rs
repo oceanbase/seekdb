@@ -21,6 +21,7 @@ pub mod check_constraint;
 pub mod column_definition;
 mod column_default;
 mod column_attributes;
+mod generated_column;
 mod scalar_table_option;
 mod storage_chunk;
 mod collection_definition;

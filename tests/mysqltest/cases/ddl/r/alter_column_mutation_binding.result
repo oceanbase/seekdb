@@ -98,4 +98,16 @@ ALTER TABLE pg_literal ADD COLUMN g VARCHAR(16) GENERATED ALWAYS AS (CONCAT('c',
 ALTER TABLE pg_existing DROP COLUMN b;
 ERROR HY000: Column 'b' has a generated column dependency
 DROP TABLE pg_drop_last, pg_literal, pg_existing;
+CREATE TABLE pge_missing (id INT PRIMARY KEY,g INT GENERATED ALWAYS AS (missing+1) STORED);
+ERROR 42S22: Unknown column 'missing' in 'generated column function'
+CREATE TABLE pge_qualified (a INT,g INT GENERATED ALWAYS AS (pge_qualified.a+1) VIRTUAL);
+ERROR 42S22: Unknown column 'pge_qualified.a' in 'generated column function'
+CREATE TABLE pge_generated (a INT,g INT GENERATED ALWAYS AS (a+1) STORED,h INT GENERATED ALWAYS AS (g+1) VIRTUAL);
+ERROR HY000: 'Defining a generated column on generated column(s)' is not supported for generated columns.
+CREATE TABLE pge_auto (id INT PRIMARY KEY AUTO_INCREMENT,g BIGINT GENERATED ALWAYS AS (id+1) STORED);
+ERROR 0A000: generated column refer to auto-increment column not supported
+CREATE TABLE pge_main (id INT PRIMARY KEY,a INT,b INT,s VARCHAR(10),g BIGINT GENERATED ALWAYS AS (ABS(a)+b+a) STORED,v VARCHAR(16) GENERATED ALWAYS AS (CONCAT(s,'z')) VIRTUAL,KEY ig(g));
+ALTER TABLE pge_main ADD COLUMN invalid INT GENERATED ALWAYS AS (g+1) VIRTUAL;
+ERROR HY000: 'Defining a generated column on generated column(s)' is not supported for generated columns.
+DROP TABLE pge_main;
 DROP DATABASE alter_column_mutation_binding_db;

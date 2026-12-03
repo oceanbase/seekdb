@@ -406,6 +406,16 @@ int32_t replace_partition_scalar_function(PartitionScalarBinder &binder, size_t 
 int32_t formalize_partition_scalar(PartitionScalarBinder &binder) noexcept;
 int32_t validate_partition_scalar_functions(PartitionScalarBinder &binder) noexcept;
 int32_t validate_partition_scalar_type(PartitionScalarBinder &binder) noexcept;
+struct GeneratedReferenceBinder;
+struct GeneratedReferenceFacts;
+struct GeneratedDependencyFacts;
+enum class GeneratedReferenceLookup : uint8_t;
+GeneratedReferenceFacts read_generated_reference(const GeneratedReferenceBinder &binder, size_t slot) noexcept;
+GeneratedDependencyFacts lookup_generated_dependency(GeneratedReferenceBinder &binder, size_t slot,
+    GeneratedReferenceLookup source) noexcept;
+int32_t write_generated_dependency(GeneratedReferenceBinder &binder, size_t slot) noexcept;
+int32_t add_generated_dependency_group(GeneratedReferenceBinder &binder) noexcept;
+void mark_generated_dependency_source(GeneratedReferenceBinder &binder) noexcept;
 struct PartitionKeyReferenceBinder;
 struct PartitionKeyReferenceFacts;
 PartitionKeyReferenceFacts read_partition_key_reference(const PartitionKeyReferenceBinder &binder, size_t slot) noexcept;

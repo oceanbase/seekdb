@@ -2907,6 +2907,99 @@ int ObResolverUtils::generate_subschema_id(ObSQLSessionInfo &session_info,
   }
   return ret;
 }
+namespace command
+{
+struct GeneratedReferenceBinder
+{
+  ObSQLSessionInfo &session;
+  ObTableSchema &table;
+  ObIArray<ObColumnSchemaV2 *> &resolved_columns;
+  const ObIArray<ObQualifiedName> &references;
+  ObColumnSchemaV2 &generated_column;
+  ObColumnSchemaV2 *source_column = nullptr;
+};
+
+GeneratedReferenceFacts read_generated_reference(const GeneratedReferenceBinder &binder, size_t slot) noexcept
+{
+  const auto &reference = binder.references.at(slot);
+  return {reference.is_sys_func(), !reference.database_name_.empty() || !reference.tbl_name_.empty()};
+}
+
+GeneratedDependencyFacts lookup_generated_dependency(GeneratedReferenceBinder &binder, size_t slot,
+    GeneratedReferenceLookup source) noexcept
+{
+  const auto &name = binder.references.at(slot).col_name_;
+  binder.source_column = source == GeneratedReferenceLookup::Table ? binder.table.get_column_schema(name)
+      : ObResolverUtils::get_column_schema_from_array(binder.resolved_columns, name);
+  const auto *column = binder.source_column;
+  return column == nullptr ? GeneratedDependencyFacts{}
+      : GeneratedDependencyFacts{true, column->is_hidden(), column->is_generated_column(),
+            column->is_autoincrement(), column->get_udt_set_id() > 0};
+}
+
+int32_t write_generated_dependency(GeneratedReferenceBinder &binder, size_t slot) noexcept
+{
+  int ret = OB_SUCCESS;
+  const auto &reference = binder.references.at(slot);
+  OZ(ObRawExprUtils::init_column_expr(*binder.source_column, &binder.session, *reference.ref_expr_));
+  OZ(binder.generated_column.add_cascaded_column_id(binder.source_column->get_column_id()));
+  return ret;
+}
+
+int32_t add_generated_dependency_group(GeneratedReferenceBinder &binder) noexcept
+{
+  int ret = OB_SUCCESS;
+  ObSEArray<ObColumnSchemaV2 *, 1> hidden_columns;
+  const auto &column = *binder.source_column;
+  OZ(binder.table.get_column_schema_in_same_col_group(column.get_column_id(), column.get_udt_set_id(), hidden_columns));
+  for (int64_t i = 0; OB_SUCC(ret) && i < hidden_columns.count(); ++i) {
+    OZ(binder.generated_column.add_cascaded_column_id(hidden_columns.at(i)->get_column_id()));
+  }
+  return ret;
+}
+
+void mark_generated_dependency_source(GeneratedReferenceBinder &binder) noexcept
+{
+  binder.source_column->add_column_flag(GENERATED_DEPS_CASCADE_FLAG);
+}
+
+static int report_generated_reference(const GeneratedReferenceResult &result,
+    const ObIArray<ObQualifiedName> &references)
+{
+  if (result.code != OB_SUCCESS) {
+    return result.code;
+  }
+  switch (result.status) {
+    case GeneratedReferenceStatus::Bound:
+      return OB_SUCCESS;
+    case GeneratedReferenceStatus::InvalidReference: {
+      const int ret = OB_ERR_UNEXPECTED;
+      const auto &reference = references.at(result.reference);
+      LOG_WARN("generated column expr has invalid qualified name", K(reference));
+      return ret;
+    }
+    case GeneratedReferenceStatus::QualifiedColumn:
+    case GeneratedReferenceStatus::MissingColumn: {
+      const auto &reference = references.at(result.reference);
+      const ObString name = result.status == GeneratedReferenceStatus::QualifiedColumn
+          ? concat_qualified_name(reference.database_name_, reference.tbl_name_, reference.col_name_)
+          : reference.col_name_;
+      const ObString scope("generated column function");
+      LOG_USER_ERROR(OB_ERR_BAD_FIELD_ERROR, name.length(), name.ptr(), scope.length(), scope.ptr());
+      return OB_ERR_BAD_FIELD_ERROR;
+    }
+    case GeneratedReferenceStatus::GeneratedDependency:
+      LOG_USER_ERROR(OB_ERR_UNSUPPORTED_ACTION_ON_GENERATED_COLUMN,
+                     "Defining a generated column on generated column(s)");
+      return OB_ERR_UNSUPPORTED_ACTION_ON_GENERATED_COLUMN;
+    case GeneratedReferenceStatus::AutoIncrementDependency:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "generated column refer to auto-increment column");
+      return OB_NOT_SUPPORTED;
+  }
+  return OB_ERR_UNEXPECTED;
+}
+} // namespace command
+
 // Parse the list expression by first looking for dependent columns in column_schema of table_schema, if not found, then look in resolved_cols
 int ObResolverUtils::resolve_generated_column_expr(ObResolverParams &params,
                                                    const peg::Node &node,
@@ -2919,10 +3012,7 @@ int ObResolverUtils::resolve_generated_column_expr(ObResolverParams &params,
                                                    bool coltype_not_defined)
 {
   int ret = OB_SUCCESS;
-  ObColumnSchemaV2 *col_schema = NULL;
   ObSEArray<ObQualifiedName, 2> columns;
-  ObSEArray<std::pair<ObRawExpr*, ObRawExpr*>, 2> ref_sys_exprs;
-  ObSEArray<ObRawExpr *, 6> real_exprs;
   ObSQLSessionInfo *session_info = params.session_info_;
   ObRawExprFactory *expr_factory = params.expr_factory_;
   if (OB_ISNULL(expr_factory) || OB_ISNULL(session_info)) {
@@ -2935,54 +3025,9 @@ int ObResolverUtils::resolve_generated_column_expr(ObResolverParams &params,
                                                                  params.schema_checker_,
                                                                  check_status))) {
   }
-  for (int64_t i = 0; OB_SUCC(ret) && i < columns.count(); ++i) {
-    const ObQualifiedName &q_name = columns.at(i);
-    if (q_name.is_sys_func()) {
-      ret = OB_ERR_UNEXPECTED;
-      LOG_WARN("generated column expr has invalid qualified name", K(q_name));
-    } else if (q_name.database_name_.length() > 0 || q_name.tbl_name_.length() > 0) {
-      ret = OB_ERR_BAD_FIELD_ERROR;
-      ObString scope_name = "generated column function";
-      ObString col_name = concat_qualified_name(q_name.database_name_, q_name.tbl_name_, q_name.col_name_);
-      LOG_USER_ERROR(OB_ERR_BAD_FIELD_ERROR, col_name.length(), col_name.ptr(), scope_name.length(), scope_name.ptr());
-    } else if (FALSE_IT(col_schema = tbl_schema.get_column_schema(q_name.col_name_) == NULL ?
-                                     get_column_schema_from_array(resolved_cols, q_name.col_name_) :
-                                     tbl_schema.get_column_schema(q_name.col_name_))) {
-    }
-
-    if (OB_SUCC(ret)) {
-      {
-        if (NULL == col_schema || (col_schema->is_hidden())) {
-          ret = OB_ERR_BAD_FIELD_ERROR;
-          ObString scope_name = "generated column function";
-          LOG_USER_ERROR(OB_ERR_BAD_FIELD_ERROR, q_name.col_name_.length(), q_name.col_name_.ptr(),
-                        scope_name.length(), scope_name.ptr());
-        } else if (col_schema->is_generated_column()) {
-          ret = OB_ERR_UNSUPPORTED_ACTION_ON_GENERATED_COLUMN;
-          LOG_USER_ERROR(OB_ERR_UNSUPPORTED_ACTION_ON_GENERATED_COLUMN,
-                        "Defining a generated column on generated column(s)");
-        } else if (col_schema->is_autoincrement()) {
-          ret = OB_NOT_SUPPORTED;
-          LOG_USER_ERROR(OB_NOT_SUPPORTED, "generated column refer to auto-increment column");
-        } else if (OB_FAIL(ObRawExprUtils::init_column_expr(*col_schema, session_info, *q_name.ref_expr_))) {
-        } else if (OB_FAIL(generated_column.add_cascaded_column_id(col_schema->get_column_id()))) {
-        } else {
-          if (col_schema->get_udt_set_id() > 0) {
-            ObSEArray<ObColumnSchemaV2 *, 1> hidden_cols;
-            if (OB_FAIL(tbl_schema.get_column_schema_in_same_col_group(col_schema->get_column_id(), col_schema->get_udt_set_id(), hidden_cols))) {
-            } else {
-              for (int i = 0; i < hidden_cols.count() && OB_SUCC(ret); i++) {
-                uint64_t cascaded_column_id = hidden_cols.at(i)->get_column_id();
-                if (OB_FAIL(generated_column.add_cascaded_column_id(cascaded_column_id))) {
-                }
-              }
-            }
-          }
-          col_schema->add_column_flag(GENERATED_DEPS_CASCADE_FLAG);
-          OZ (real_exprs.push_back(q_name.ref_expr_));
-        }
-      }
-    }
+  if (OB_SUCC(ret)) {
+    command::GeneratedReferenceBinder binder{*session_info, tbl_schema, resolved_cols, columns, generated_column};
+    ret = command::report_generated_reference(command::bind_generated_references(binder, columns.count()), columns);
   }
 
   if (OB_SUCC(ret)) {
