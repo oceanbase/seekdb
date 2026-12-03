@@ -4330,10 +4330,22 @@ fn compile_body(
             | NodeKind::PlRepeat
             | NodeKind::PlWhile
             | NodeKind::PlCase
+            | NodeKind::PlStatements
     ) {
         return Ok(None);
     }
-    let Some(statement) = Statement::decode(root, 0) else {
+    let statement = if root.kind() == NodeKind::PlStatements {
+        if options.package_scope.is_none() {
+            return Ok(None);
+        }
+        Statement::decode_list(root, 1).map(|statements| Statement::Block {
+            label: None,
+            block: Block { declarations: Vec::new(), statements },
+        })
+    } else {
+        Statement::decode(root, 0)
+    };
+    let Some(statement) = statement else {
         return Ok(None);
     };
     if trigger.is_none() && return_type.is_none()

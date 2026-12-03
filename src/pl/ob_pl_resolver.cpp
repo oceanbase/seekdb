@@ -8995,13 +8995,16 @@ int ObPLResolver::resolve_routine_block(const peg::Node *parse_tree,
       if (routine_ast.has_native_body()) {
         LOG_TRACE("compiled trigger PL body in Rust", "routine", routine_ast.get_name(), K(ret));
       }
-    } else if (OB_SUCC(ret) && route_sql != nullptr && !resolve_ctx_.session_info_.is_for_trigger_package()
+    } else if (OB_SUCC(ret) && !resolve_ctx_.session_info_.is_for_trigger_package()
+               && (route_sql != nullptr || routine_info.get_routine_id() == ObPLRoutineTable::INIT_ROUTINE_IDX)
                && current_block_->get_namespace().get_block_type() == ObPLBlockNS::BLOCK_PACKAGE_BODY
                && (routine_info.is_procedure() || routine_info.is_function())) {
       NativeSqlPrepareContext context{resolve_ctx_.allocator_, resolve_ctx_.session_info_, resolve_ctx_.schema_guard_,
                                       resolve_ctx_.params_.pl_sql_runtime_, routine_ast, source_,
                                       &current_block_->get_namespace(), external_ns_.get_parent_ns()};
-      OZ (compile_package_routine_body(*routine_block, context, routine_info, *route_sql));
+      ObString initialization_route;
+      OZ (compile_package_routine_body(*routine_block, context, routine_info,
+                                      route_sql == nullptr ? initialization_route : *route_sql));
       if (routine_ast.has_native_body()) {
         LOG_TRACE("compiled package PL body in Rust", "package", routine_ast.get_package_name(),
                   "routine", routine_ast.get_name(), K(ret));
