@@ -1430,7 +1430,7 @@ AlterTaskConstraint read_alter_task_constraint(const ConstraintTaskReader &reade
   const auto begin = reader.argument.alter_table_schema_.constraint_begin();
   const auto *constraint = begin == nullptr ? nullptr : begin[slot];
   if (constraint == nullptr || constraint->get_constraint_type() != schema::CONSTRAINT_TYPE_NOT_NULL) {
-    return {constraint != nullptr, false, 0, false, 0, false};
+    return {constraint != nullptr, false, 0, false, 0, constraint != nullptr && constraint->get_need_validate_data()};
   }
   const auto count = static_cast<size_t>(constraint->get_column_cnt());
   const uint64_t id = count == 0 ? OB_INVALID_ID : *constraint->cst_col_begin();
@@ -1934,19 +1934,29 @@ struct OnlineAlterTransaction
   ObArray<const schema::ObTableSchema*> inc_table_schema_ptrs;
   ObArray<const schema::ObTableSchema*> del_table_schema_ptrs;
 
+  ObArray<ObTabletID> task_inc_tablets;
+  ObArray<ObTabletID> task_del_tablets;
+  ConstraintTaskReader copied_constraints{const_alter_table_arg};
+  const schema::ObTableSchema *validation_parent = nullptr;
+  std::optional<rootserver::ObDDLTaskRecord> validation_task;
+  ObTableLockOwnerID validation_owner;
+
   int apply(const OnlineAlterCommand &command);
+  OnlineTaskSchemaVersion task_schema_version() const;
+  int collect_index_tablets(bool increments);
+  int submit_index_build(size_t slot, bool use_snapshot);
+  int submit_index_drop(size_t slot);
+  int prepare_validation_parent(uint64_t id);
+  int create_validation_task(OnlineValidationKind kind, uint64_t id);
+  int apply_validation_step(OnlineValidationStep step);
   int compare_progressive_columns(bool &needs_round) const;
   int lock_rename();
   int apply_partition_schema();
   int replace_mock_parent();
-  int store_index_versions();
   int prepare_partition_tablets();
   int drop_partition_tablets();
   int create_partition_tablets(bool need_check_tablet_cnt);
   int cleanup_instant_drop();
-  int submit_index_tasks(bool include_increments, bool include_decrements);
-  int record_constraint_validation();
-  int record_foreign_key_validation();
 };
 
 OnlineAlterOptions read_online_runtime_options(const OnlineAlterTransaction &reader) noexcept
@@ -1967,6 +1977,143 @@ bool read_online_empty_index_fast_path(const OnlineAlterTransaction &reader) noe
 size_t read_online_copied_fk_count(const OnlineAlterTransaction &reader) noexcept
 {
   return static_cast<size_t>(reader.const_alter_table_arg.foreign_key_arg_list_.count());
+}
+
+size_t read_online_index_task_count(const OnlineAlterTransaction &reader) noexcept
+{
+  return static_cast<size_t>(reader.alter_table_arg.index_arg_list_.size());
+}
+
+OnlineTaskIndexEntry read_online_index_task_action(const OnlineAlterTransaction &reader, size_t slot) noexcept
+{
+  using Action = OnlineTaskIndexAction;
+  const auto *index = reader.alter_table_arg.index_arg_list_.at(slot);
+  if (index == nullptr) {
+    return {OB_INVALID_ARGUMENT, Action::Other};
+  }
+  switch (index->index_action_type_) {
+    case ObIndexArg::ADD_INDEX: return {OB_SUCCESS, Action::Add};
+    case ObIndexArg::REBUILD_INDEX: return {OB_SUCCESS, Action::Rebuild};
+    case ObIndexArg::DROP_INDEX: return {OB_SUCCESS, Action::Drop};
+    default: return {OB_SUCCESS, Action::Other};
+  }
+}
+
+OnlineTaskIndexBuild read_online_index_task_build(const OnlineAlterTransaction &reader, size_t slot) noexcept
+{
+  const auto &index = *static_cast<const ObCreateIndexArg *>(reader.alter_table_arg.index_arg_list_.at(slot));
+  return {index.index_type_ == schema::INDEX_TYPE_PRIMARY, schema::is_vec_index(index.index_type_),
+      index.index_schema_.is_rowkey_doc_id()};
+}
+
+OnlineTaskSchemaVersion OnlineAlterTransaction::task_schema_version() const
+{
+  int64_t version = OB_INVALID_VERSION;
+  const int ret = service.get_last_schema_version(version);
+  return {ret, version};
+}
+
+OnlineTaskSchemaVersion read_online_task_schema_version(const OnlineAlterTransaction &reader) noexcept
+{
+  return reader.task_schema_version();
+}
+
+int32_t store_online_index_version(OnlineAlterTransaction &reader, size_t slot, int64_t version) noexcept
+{
+  const auto &index = *static_cast<const ObCreateIndexArg *>(reader.alter_table_arg.index_arg_list_.at(slot));
+  return reader.ddl_operator.insert_ori_schema_version(reader.trans, index.index_schema_.get_table_id(), version);
+}
+
+int OnlineAlterTransaction::collect_index_tablets(bool increments)
+{
+  return increments
+      ? service.get_tablets_with_table_id_(inc_table_schemas, new_table_schema.get_table_id(), task_inc_tablets)
+      : service.get_tablets_with_table_id_(del_table_schemas, new_table_schema.get_table_id(), task_del_tablets);
+}
+
+int32_t collect_online_index_tablets(OnlineAlterTransaction &reader, bool increments) noexcept
+{
+  return reader.collect_index_tablets(increments);
+}
+
+bool online_indexes_applied_by_alter(const OnlineAlterTransaction &reader) noexcept
+{
+  return reader.alter_table_arg.is_alter_indexs_;
+}
+
+int32_t submit_online_index_build(OnlineAlterTransaction &reader, size_t slot, bool use_snapshot) noexcept
+{
+  return reader.submit_index_build(slot, use_snapshot);
+}
+
+int32_t submit_online_index_drop(OnlineAlterTransaction &reader, size_t slot) noexcept
+{
+  return reader.submit_index_drop(slot);
+}
+
+const ConstraintTaskReader &online_copied_constraints(const OnlineAlterTransaction &reader) noexcept
+{
+  return reader.copied_constraints;
+}
+
+OnlineTaskConstraintId record_online_constraint_response(OnlineAlterTransaction &reader) noexcept
+{
+  const auto begin = reader.alter_table_schema.constraint_begin();
+  if (begin == nullptr || *begin == nullptr) {
+    return {OB_ERR_UNEXPECTED, 0};
+  }
+  const uint64_t id = (*begin)->get_constraint_id();
+  reader.res.constriant_id_ = id;
+  reader.res.schema_version_ = reader.new_table_schema.get_schema_version();
+  return {OB_SUCCESS, id};
+}
+
+OnlineNotNullPlan read_online_copied_not_null_plan(OnlineAlterTransaction &reader) noexcept
+{
+  bool added = false;
+  bool existing = false;
+  const int ret = rootserver::ObAlterTableConstraintChecker::need_modify_not_null_constraint_validate(
+      reader.service, reader.const_alter_table_arg, added, existing);
+  return {ret, existing, added};
+}
+
+void record_online_validation_version(OnlineAlterTransaction &reader) noexcept
+{
+  reader.res.schema_version_ = reader.new_table_schema.get_schema_version();
+}
+
+OnlineForeignKeyFacts read_online_copied_foreign_key(const OnlineAlterTransaction &reader) noexcept
+{
+  return online_foreign_key_facts(reader.const_alter_table_arg);
+}
+
+size_t read_online_foreign_key_object_count(const OnlineAlterTransaction &reader) noexcept
+{
+  return static_cast<size_t>(reader.alter_table_schema.get_foreign_key_infos().count());
+}
+
+OnlineForeignKeyObject match_online_foreign_key_object(const OnlineAlterTransaction &reader, size_t slot) noexcept
+{
+  const auto &requested = reader.const_alter_table_arg.foreign_key_arg_list_.at(0);
+  const auto &stored = reader.alter_table_schema.get_foreign_key_infos().at(slot);
+  return {requested.foreign_key_name_.compare(stored.foreign_key_name_) == 0,
+      stored.foreign_key_id_ != OB_INVALID_ID, stored.foreign_key_id_,
+      stored.parent_table_id_ != stored.child_table_id_, stored.parent_table_id_};
+}
+
+int32_t prepare_online_validation_parent(OnlineAlterTransaction &reader, uint64_t id) noexcept
+{
+  return reader.prepare_validation_parent(id);
+}
+
+int32_t create_online_validation_task(OnlineAlterTransaction &reader, OnlineValidationKind kind, uint64_t id) noexcept
+{
+  return reader.create_validation_task(kind, id);
+}
+
+int32_t apply_online_validation_step(OnlineAlterTransaction &reader, OnlineValidationStep step) noexcept
+{
+  return reader.apply_validation_step(step);
 }
 
 ColumnRouteBool compare_online_progressive_columns(const OnlineAlterTransaction &reader) noexcept
@@ -2057,8 +2204,6 @@ int OnlineAlterTransaction::apply(const OnlineAlterCommand &command)
       return replace_mock_parent();
     case OnlineAlterStep::StoreMockForeignKeyParents:
       return ddl_operator.deal_with_mock_fk_parent_tables(trans, schema_guard, mock_fk_parent_table_schema_array);
-    case OnlineAlterStep::StoreIndexSchemaVersions:
-      return store_index_versions();
     case OnlineAlterStep::PreparePartitionTablets:
       return prepare_partition_tablets();
     case OnlineAlterStep::DropPartitionTablets:
@@ -2067,12 +2212,6 @@ int OnlineAlterTransaction::apply(const OnlineAlterCommand &command)
       return create_partition_tablets(command.flag);
     case OnlineAlterStep::CleanupInstantDrop:
       return cleanup_instant_drop();
-    case OnlineAlterStep::SubmitIndexTasks:
-      return submit_index_tasks(command.flag, command.second_flag);
-    case OnlineAlterStep::RecordConstraintValidation:
-      return record_constraint_validation();
-    case OnlineAlterStep::RecordForeignKeyValidation:
-      return record_foreign_key_validation();
     default: return OB_ERR_UNEXPECTED;
   }
 }
@@ -2147,31 +2286,6 @@ int OnlineAlterTransaction::replace_mock_parent()
             *orig_table_schema, unique_index_schemas, mock_fk_parent_table_schema))) {
         } else if (OB_FAIL(mock_fk_parent_table_schema_array.push_back(mock_fk_parent_table_schema))) {
         }
-      }
-    }
-  }
-  return ret;
-}
-
-int OnlineAlterTransaction::store_index_versions()
-{
-  using namespace rootserver;
-  using namespace share::schema;
-  int ret = OB_SUCCESS;
-  int64_t last_schema_version = OB_INVALID_VERSION;
-  if (OB_SUCC(ret)) {
-    if (OB_FAIL(service.get_last_schema_version(last_schema_version))) {
-    }
-  }
-  for (int64_t i = 0; OB_SUCC(ret) && i < alter_table_arg.index_arg_list_.size(); ++i) {
-    const ObIndexArg *index_arg = alter_table_arg.index_arg_list_.at(i);
-    if (OB_ISNULL(index_arg)) {
-      ret = OB_INVALID_ARGUMENT;
-    } else if (index_arg->index_action_type_ == ObIndexArg::ADD_INDEX) {
-      const ObCreateIndexArg *create_index_arg = static_cast<const ObCreateIndexArg *>(index_arg);
-      const ObTableSchema &index_schema = create_index_arg->index_schema_;
-      if (OB_FAIL(ddl_operator.insert_ori_schema_version(
-          trans, index_schema.get_table_id(), last_schema_version))) {
       }
     }
   }
@@ -2262,191 +2376,88 @@ int OnlineAlterTransaction::cleanup_instant_drop()
   return ret;
 }
 
-int OnlineAlterTransaction::submit_index_tasks(bool include_increments, bool include_decrements)
+int OnlineAlterTransaction::submit_index_build(size_t slot, bool use_snapshot)
 {
-  using namespace rootserver;
-  using namespace share::schema;
   int ret = OB_SUCCESS;
   rootserver::ObIndexBuilder index_builder(service);
-  const ObSArray<ObIndexArg *> &index_arg_list = alter_table_arg.index_arg_list_;
-  const int64_t new_table_id = new_table_schema.get_table_id();
-  ObArray<ObTabletID> inc_tablet_ids;
-  ObArray<ObTabletID> del_tablet_ids;
-  if (index_arg_list.count() > 0) {
-    if (include_increments) {
-      if (OB_FAIL(service.get_tablets_with_table_id_(inc_table_schemas, new_table_id, inc_tablet_ids))) {
-      }
-    }
-    if (include_decrements) {
-      if (FAILEDx(service.get_tablets_with_table_id_(del_table_schemas, new_table_id, del_tablet_ids))) {
-      }
-    }
-
-  }
-  for (int64_t i = 0; OB_SUCC(ret) && i < index_arg_list.size(); ++i) {
-    ObIndexArg *index_arg = const_cast<ObIndexArg *>(index_arg_list.at(i));
-    rootserver::ObDDLTaskRecord task_record;
-    if (OB_ISNULL(index_arg)) {
-      ret = OB_INVALID_ARGUMENT;
-    } else if (ObIndexArg::ADD_INDEX == index_arg->index_action_type_
-               || ObIndexArg::REBUILD_INDEX == index_arg->index_action_type_) {
-      ObCreateIndexArg *create_index_arg = static_cast<ObCreateIndexArg *>(index_arg);
-      ObTableSchema &index_schema = create_index_arg->index_schema_;
-      if (INDEX_TYPE_PRIMARY == create_index_arg->index_type_ ||
-          is_vec_index(create_index_arg->index_type_)) {
-      } else if (OB_FAIL(index_builder.submit_build_index_task(trans,
-                                                          *create_index_arg,
-                                                          orig_table_schema,
-                                                          &inc_tablet_ids,
-                                                          &del_tablet_ids,
-                                                          &index_schema,
-                                                          alter_table_arg.parallelism_,
-                                                          data_format_version,
-                                                          alter_table_arg.allocator_,
-                                                          task_record,
-                                                          index_schema.is_rowkey_doc_id() ? new_fetched_snapshot : 0))) {
-      } else if (OB_FAIL(ddl_tasks.push_back(task_record))) {
-      } else {
-        res.task_id_ = task_record.task_id_;
-        res.ddl_need_retry_at_executor_ = task_record.ddl_need_retry_at_executor_;
-        ObDDLRes ddl_res;
-
-
-        ddl_res.schema_id_ = create_index_arg->index_schema_.get_schema_version();
-        ddl_res.task_id_ = task_record.task_id_;
-        obcall::ObAlterTableResArg arg(TABLE_SCHEMA,
-                                      create_index_arg->index_schema_.get_table_id(),
-                                      create_index_arg->index_schema_.get_schema_version());
-        if (OB_FAIL(res.res_arg_array_.push_back(arg))) {
-        } else if (OB_FAIL(res.ddl_res_array_.push_back(ddl_res))) {
-        }
-      }
-    // TODO @wenyu alter table drop index submit drop index task in alter_table_index() now.
-    //             should be unified here
-    } else if (ObIndexArg::DROP_INDEX == index_arg->index_action_type_ && !alter_table_arg.is_alter_indexs_) {
-      ObDropIndexArg *drop_index_arg = static_cast<ObDropIndexArg *>(index_arg);
-      if (OB_ISNULL(drop_index_arg)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(service.drop_index_to_scheduler_(trans, schema_guard, alter_table_arg.allocator_ , *orig_table_schema,
-                                                  &inc_tablet_ids, &del_tablet_ids, drop_index_arg,
-                                                  ddl_operator, res, ddl_tasks))) {
-      }
-    }
-  }
-  return ret;
-}
-
-int OnlineAlterTransaction::record_constraint_validation()
-{
-  using namespace rootserver;
-  using namespace share::schema;
-  int ret = OB_SUCCESS;
-  ObTableSchema::const_constraint_iterator iter = alter_table_schema.constraint_begin();
-  /*
-    * observer need return while create index, create constraint or modify constraint.
-    * in the resolver phase, it ensures that no other actions will happen at the same time while alter table.
-    * check constraint need return constriant_id_ and schema_version_. other constraint return schema_version_.
-    * the schema version is data table after finish alter table.
-  */
-  const bool need_check = service.need_check_constraint_validity(const_alter_table_arg);
-  res.constriant_id_ = (*iter)->get_constraint_id();
-  res.schema_version_ = new_table_schema.get_schema_version();
-  if (need_check) {
-    bool need_modify_notnull_validate = false;
-    bool is_add_not_null_col = false;
-    if (OB_FAIL(rootserver::ObAlterTableConstraintChecker::need_modify_not_null_constraint_validate(
-          service, const_alter_table_arg, is_add_not_null_col, need_modify_notnull_validate))) {
-    } else {
-      rootserver::ObDDLTaskRecord task_record;
-      ObTableLockOwnerID owner_id;
-      ddl_type = is_add_not_null_col ?
-                 ObDDLType::DDL_ADD_NOT_NULL_COLUMN : ObDDLType::DDL_CHECK_CONSTRAINT;
-      rootserver::ObCreateDDLTaskParam param(ddl_type,
-                                &new_table_schema,
-                                nullptr,
-                                (*iter)->get_constraint_id(),
-                                new_table_schema.get_schema_version(),
-                                0/*parallelsim*/,
-                                &alter_table_arg.allocator_,
-                                &const_alter_table_arg);
-      if (OB_FAIL(rootserver::ObSysDDLSchedulerUtil::create_ddl_task(param, trans, task_record))) {
-      } else if (OB_FAIL(owner_id.convert_from_value(ObLockOwnerType::DEFAULT_OWNER_TYPE,
-                                                     task_record.task_id_))) {
-      } else if (OB_FAIL(ObDDLLock::lock_for_common_ddl(new_table_schema,
-                                                        owner_id,
-                                                        trans))) {
-      } else if (OB_FAIL(ddl_tasks.push_back(task_record))) {
-      } else {
-        res.task_id_ = task_record.task_id_;
-      }
-    }
-  }
-  return ret;
-}
-
-int OnlineAlterTransaction::record_foreign_key_validation()
-{
-  using namespace rootserver;
-  using namespace share::schema;
-  int ret = OB_SUCCESS;
-  if (1 != const_alter_table_arg.foreign_key_arg_list_.count()) {
-    ret = OB_ERR_UNEXPECTED;
+  auto &index = *static_cast<ObCreateIndexArg *>(alter_table_arg.index_arg_list_.at(slot));
+  auto &index_schema = index.index_schema_;
+  rootserver::ObDDLTaskRecord task_record;
+  if (OB_FAIL(index_builder.submit_build_index_task(trans, index, orig_table_schema,
+      &task_inc_tablets, &task_del_tablets, &index_schema, alter_table_arg.parallelism_, data_format_version,
+      alter_table_arg.allocator_, task_record, use_snapshot ? new_fetched_snapshot : 0))) {
+  } else if (OB_FAIL(ddl_tasks.push_back(task_record))) {
   } else {
-    const ObCreateForeignKeyArg &foreign_key_arg = const_alter_table_arg.foreign_key_arg_list_.at(0);
-    int64_t fk_id = OB_INVALID_ID;
-    res.schema_version_ = new_table_schema.get_schema_version();
-    const auto facts = online_foreign_key_facts(const_alter_table_arg);
-    if (validates_online_foreign_key(facts)) {
-      const ObIArray<ObForeignKeyInfo> &fk_infos = alter_table_schema.get_foreign_key_infos();
-      const ObTableSchema *parent_table_schema = nullptr;
-      rootserver::ObDDLTaskRecord task_record;
-      for (int64_t i = 0; OB_SUCC(ret) && i < fk_infos.count(); ++i) {
-        const ObForeignKeyInfo fk_info = fk_infos.at(i);
-        if (0 == foreign_key_arg.foreign_key_name_.compare(fk_info.foreign_key_name_)) {
-          fk_id = fk_info.foreign_key_id_;
-          if (fk_info.parent_table_id_ != fk_info.child_table_id_) {
-            // add fk parent table obj info for ddl task record
-            const_alter_table_arg.based_schema_object_infos_.reset();
-            if (OB_FAIL(schema_guard.get_table_schema( fk_info.parent_table_id_, parent_table_schema))) {
-            } else if (OB_ISNULL(parent_table_schema)) {
-              ret = OB_TABLE_NOT_EXIST;
-            } else if (OB_FAIL(const_alter_table_arg.based_schema_object_infos_.push_back(ObBasedSchemaObjectInfo(
-                    parent_table_schema->get_table_id(), TABLE_SCHEMA, parent_table_schema->get_schema_version())))) {
-            }
-          }
-          break;
-        }
-      }
-      if (OB_FAIL(ret)) {
-      } else if (OB_INVALID_ID == fk_id) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        ObTableLockOwnerID owner_id;
-        rootserver::ObCreateDDLTaskParam param(ObDDLType::DDL_FOREIGN_KEY_CONSTRAINT,
-                                   &new_table_schema,
-                                   nullptr,
-                                   fk_id,
-                                   new_table_schema.get_schema_version(),
-                                   0/*parallelism*/,
-                                   &alter_table_arg.allocator_,
-                                   &const_alter_table_arg);
-        if (OB_FAIL(rootserver::ObSysDDLSchedulerUtil::create_ddl_task(param, trans, task_record))) {
-        } else if (OB_FAIL(owner_id.convert_from_value(ObLockOwnerType::DEFAULT_OWNER_TYPE,
-                                                       task_record.task_id_))) {
-        } else if (nullptr != parent_table_schema && OB_FAIL(ObDDLLock::lock_for_common_ddl(*parent_table_schema,
-                                                                                            owner_id,
-                                                                                            trans))) {
-        } else if (OB_FAIL(ObDDLLock::lock_for_common_ddl(new_table_schema,
-                                                          owner_id,
-                                                          trans))) {
-        } else if (OB_FAIL(ddl_tasks.push_back(task_record))) {
-        } else {
-          res.task_id_ = task_record.task_id_;
-        }
-      }
+    res.task_id_ = task_record.task_id_;
+    res.ddl_need_retry_at_executor_ = task_record.ddl_need_retry_at_executor_;
+    ObDDLRes ddl_res;
+    ddl_res.schema_id_ = index_schema.get_schema_version();
+    ddl_res.task_id_ = task_record.task_id_;
+    ObAlterTableResArg arg(schema::TABLE_SCHEMA, index_schema.get_table_id(), index_schema.get_schema_version());
+    if (OB_FAIL(res.res_arg_array_.push_back(arg))) {
+    } else if (OB_FAIL(res.ddl_res_array_.push_back(ddl_res))) {
     }
   }
   return ret;
+}
+
+int OnlineAlterTransaction::submit_index_drop(size_t slot)
+{
+  // Explicit DROP INDEX is submitted during index application.
+  auto *drop = static_cast<ObDropIndexArg *>(alter_table_arg.index_arg_list_.at(slot));
+  return service.drop_index_to_scheduler_(trans, schema_guard, alter_table_arg.allocator_, *orig_table_schema,
+      &task_inc_tablets, &task_del_tablets, drop, ddl_operator, res, ddl_tasks);
+}
+
+int OnlineAlterTransaction::prepare_validation_parent(uint64_t id)
+{
+  int ret = OB_SUCCESS;
+  auto &based = const_alter_table_arg.based_schema_object_infos_;
+  based.reset();
+  if (OB_FAIL(schema_guard.get_table_schema(id, validation_parent))) {
+  } else if (validation_parent == nullptr) {
+    ret = OB_TABLE_NOT_EXIST;
+  } else if (OB_FAIL(based.push_back(ObBasedSchemaObjectInfo(validation_parent->get_table_id(),
+      schema::TABLE_SCHEMA, validation_parent->get_schema_version())))) {
+  }
+  return ret;
+}
+
+int OnlineAlterTransaction::create_validation_task(OnlineValidationKind kind, uint64_t id)
+{
+  ObDDLType type = DDL_INVALID;
+  switch (kind) {
+    case OnlineValidationKind::Check: type = DDL_CHECK_CONSTRAINT; break;
+    case OnlineValidationKind::NotNull: type = DDL_ADD_NOT_NULL_COLUMN; break;
+    case OnlineValidationKind::ForeignKey: type = DDL_FOREIGN_KEY_CONSTRAINT; break;
+    default: return OB_ERR_UNEXPECTED;
+  }
+  if (kind != OnlineValidationKind::ForeignKey) {
+    ddl_type = type;
+  }
+  rootserver::ObCreateDDLTaskParam param(type, &new_table_schema, nullptr, static_cast<int64_t>(id),
+      new_table_schema.get_schema_version(), 0 /* parallelism */, &alter_table_arg.allocator_, &const_alter_table_arg);
+  return rootserver::ObSysDDLSchedulerUtil::create_ddl_task(param, trans, validation_task.emplace());
+}
+
+int OnlineAlterTransaction::apply_validation_step(OnlineValidationStep step)
+{
+  switch (step) {
+    case OnlineValidationStep::BindLockOwner:
+      return validation_owner.convert_from_value(ObLockOwnerType::DEFAULT_OWNER_TYPE, validation_task->task_id_);
+    case OnlineValidationStep::LockParent:
+      return ObDDLLock::lock_for_common_ddl(*validation_parent, validation_owner, trans);
+    case OnlineValidationStep::LockChild:
+      return ObDDLLock::lock_for_common_ddl(new_table_schema, validation_owner, trans);
+    case OnlineValidationStep::RecordTask: {
+      const int ret = ddl_tasks.push_back(*validation_task);
+      if (ret == OB_SUCCESS) {
+        res.task_id_ = validation_task->task_id_;
+      }
+      return ret;
+    }
+    default: return OB_ERR_UNEXPECTED;
+  }
 }
 
 } // namespace sql::command
@@ -20567,21 +20578,6 @@ int ObDDLService::check_has_multi_autoinc(ObTableSchema &table_schema)
     }
   }
   return ret;
-}
-
-bool ObDDLService::need_check_constraint_validity(const obcall::ObAlterTableArg &alter_table_arg) const
-{
-  bool need_check_validity = false;
-  ObTableSchema::const_constraint_iterator iter =
-      alter_table_arg.alter_table_schema_.constraint_begin();
-  // a ddl query add at most one constraint before.
-  // after support not null constraint, in order to support alter table add multiple
-  // not null columns, we have to support a ddl query add multiple constraint.
-  for (; !need_check_validity
-          && iter != alter_table_arg.alter_table_schema_.constraint_end(); iter++) {
-    need_check_validity = (*iter)->get_need_validate_data();
-  }
-  return need_check_validity;
 }
 
 int ObDDLService::recompile_all_views_batch(const ObIArray<uint64_t > &view_ids)

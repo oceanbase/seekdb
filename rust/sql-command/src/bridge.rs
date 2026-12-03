@@ -1970,21 +1970,65 @@ mod ffi {
         StoreSchema,
         ReplaceMockForeignKeyParent,
         StoreMockForeignKeyParents,
-        StoreIndexSchemaVersions,
         PreparePartitionTablets,
         DropPartitionTablets,
         CreatePartitionTablets,
         CleanupInstantDrop,
-        SubmitIndexTasks,
-        RecordConstraintValidation,
-        RecordForeignKeyValidation,
     }
 
     struct OnlineAlterCommand {
         step: OnlineAlterStep,
         flag: bool,
-        second_flag: bool,
         partition: OnlinePartitionAction,
+    }
+
+    enum OnlineTaskIndexAction {
+        Other,
+        Add,
+        Rebuild,
+        Drop,
+    }
+
+    struct OnlineTaskIndexEntry {
+        code: i32,
+        action: OnlineTaskIndexAction,
+    }
+
+    struct OnlineTaskIndexBuild {
+        primary: bool,
+        vector: bool,
+        has_document_rowkey: bool,
+    }
+
+    struct OnlineTaskSchemaVersion {
+        code: i32,
+        version: i64,
+    }
+
+    struct OnlineTaskConstraintId {
+        code: i32,
+        id: u64,
+    }
+
+    struct OnlineForeignKeyObject {
+        matched: bool,
+        valid_id: bool,
+        id: u64,
+        external_parent: bool,
+        parent_id: u64,
+    }
+
+    enum OnlineValidationKind {
+        Check,
+        NotNull,
+        ForeignKey,
+    }
+
+    enum OnlineValidationStep {
+        BindLockOwner,
+        LockParent,
+        LockChild,
+        RecordTask,
     }
 
     struct OnlineAlterRequest {
@@ -5470,6 +5514,25 @@ mod ffi {
         fn read_online_runtime_options(reader: &OnlineAlterTransaction) -> OnlineAlterOptions;
         fn read_online_empty_index_fast_path(reader: &OnlineAlterTransaction) -> bool;
         fn read_online_copied_fk_count(reader: &OnlineAlterTransaction) -> usize;
+        fn read_online_index_task_count(reader: &OnlineAlterTransaction) -> usize;
+        fn read_online_index_task_action(reader: &OnlineAlterTransaction, slot: usize) -> OnlineTaskIndexEntry;
+        fn read_online_index_task_build(reader: &OnlineAlterTransaction, slot: usize) -> OnlineTaskIndexBuild;
+        fn read_online_task_schema_version(reader: &OnlineAlterTransaction) -> OnlineTaskSchemaVersion;
+        fn store_online_index_version(reader: Pin<&mut OnlineAlterTransaction>, slot: usize, version: i64) -> i32;
+        fn collect_online_index_tablets(reader: Pin<&mut OnlineAlterTransaction>, increments: bool) -> i32;
+        fn online_indexes_applied_by_alter(reader: &OnlineAlterTransaction) -> bool;
+        fn submit_online_index_build(reader: Pin<&mut OnlineAlterTransaction>, slot: usize, use_snapshot: bool) -> i32;
+        fn submit_online_index_drop(reader: Pin<&mut OnlineAlterTransaction>, slot: usize) -> i32;
+        fn online_copied_constraints(reader: &OnlineAlterTransaction) -> &ConstraintTaskReader;
+        fn record_online_constraint_response(reader: Pin<&mut OnlineAlterTransaction>) -> OnlineTaskConstraintId;
+        fn read_online_copied_not_null_plan(reader: Pin<&mut OnlineAlterTransaction>) -> OnlineNotNullPlan;
+        fn record_online_validation_version(reader: Pin<&mut OnlineAlterTransaction>);
+        fn read_online_copied_foreign_key(reader: &OnlineAlterTransaction) -> OnlineForeignKeyFacts;
+        fn read_online_foreign_key_object_count(reader: &OnlineAlterTransaction) -> usize;
+        fn match_online_foreign_key_object(reader: &OnlineAlterTransaction, slot: usize) -> OnlineForeignKeyObject;
+        fn prepare_online_validation_parent(reader: Pin<&mut OnlineAlterTransaction>, id: u64) -> i32;
+        fn create_online_validation_task(reader: Pin<&mut OnlineAlterTransaction>, kind: OnlineValidationKind, id: u64) -> i32;
+        fn apply_online_validation_step(reader: Pin<&mut OnlineAlterTransaction>, step: OnlineValidationStep) -> i32;
         fn compare_online_progressive_columns(reader: &OnlineAlterTransaction) -> ColumnRouteBool;
         fn apply_online_alter_step(reader: Pin<&mut OnlineAlterTransaction>, command: &OnlineAlterCommand) -> i32;
         type OfflineAlterTransaction;
@@ -6242,7 +6305,6 @@ mod ffi {
         fn prepare_online_alter_progressive(reader: Pin<&mut OnlineAlterTransaction>, columns: bool) -> i32;
         fn guard_online_alter_drops(has_drops: bool, instant: bool, task: AlterTableTaskKind) -> bool;
         fn execute_online_alter(reader: Pin<&mut OnlineAlterTransaction>, request: &OnlineAlterRequest) -> i32;
-        fn validates_online_foreign_key(facts: &OnlineForeignKeyFacts) -> bool;
         fn execute_offline_alter(
             transaction: Pin<&mut OfflineAlterTransaction>, request: &OfflineAlterRequest,
         ) -> i32;
@@ -16009,10 +16071,6 @@ fn online_foreign_key(facts: &ffi::OnlineForeignKeyFacts) -> crate::alter_online
     }
 }
 
-fn validates_online_foreign_key(facts: &ffi::OnlineForeignKeyFacts) -> bool {
-    online_foreign_key(facts).defers_activation()
-}
-
 struct OnlineValidation<'a>(Pin<&'a mut ffi::OnlineAlterValidation>);
 
 impl crate::alter_online_execution::ValidationPreparation for OnlineValidation<'_> {
@@ -16032,7 +16090,8 @@ impl crate::alter_online_execution::ValidationPreparation for OnlineValidation<'
     }
 
     fn prepare(&mut self, step: crate::alter_online_execution::Step) -> Result<(), i32> {
-        service_result(ffi::prepare_online_validation_step(self.0.as_mut(), online_alter_command(step).step))
+        let command = online_alter_command(step).ok_or(ERR_UNEXPECTED)?;
+        service_result(ffi::prepare_online_validation_step(self.0.as_mut(), command.step))
     }
 }
 
@@ -16073,18 +16132,171 @@ impl crate::alter_online_execution::Transaction for OnlineAlterPlan<'_> {
     }
 
     fn apply(&mut self, step: crate::alter_online_execution::Step) -> Result<(), i32> {
-        service_result(ffi::apply_online_alter_step(self.0.as_mut(), &online_alter_command(step)))
+        use crate::alter_online_execution::Step;
+        use crate::alter_online_submission as submission;
+
+        match step {
+            Step::StoreIndexSchemaVersions => submission::store_index_versions(self),
+            Step::SubmitIndexTasks { include_increments, include_decrements } => {
+                submission::submit_index_tasks(self, include_increments, include_decrements)
+            }
+            Step::RecordConstraintValidation => submission::validate_constraint(self),
+            Step::RecordForeignKeyValidation => submission::validate_foreign_key(self)
+                .map_err(|error| match error {
+                    submission::ValidationError::Catalog(code) => code,
+                    submission::ValidationError::InvalidForeignKeyCount
+                    | submission::ValidationError::MissingForeignKey => ERR_UNEXPECTED,
+                }),
+            _ => {
+                let command = online_alter_command(step).ok_or(ERR_UNEXPECTED)?;
+                service_result(ffi::apply_online_alter_step(self.0.as_mut(), &command))
+            }
+        }
     }
 }
 
-fn online_alter_command(step: crate::alter_online_execution::Step) -> ffi::OnlineAlterCommand {
+impl crate::alter_online_submission::IndexTasks for OnlineAlterPlan<'_> {
+    type Error = i32;
+
+    fn index_count(&self) -> usize {
+        ffi::read_online_index_task_count(&self.0)
+    }
+
+    fn index_action(&self, slot: usize) -> Result<crate::alter_online_submission::IndexAction, i32> {
+        use crate::alter_online_submission::IndexAction;
+        use ffi::OnlineTaskIndexAction as Wire;
+        let entry = ffi::read_online_index_task_action(&self.0, slot);
+        service_result(entry.code)?;
+        Ok(match entry.action {
+            Wire::Add => IndexAction::Add,
+            Wire::Rebuild => IndexAction::Rebuild,
+            Wire::Drop => IndexAction::Drop,
+            _ => IndexAction::Other,
+        })
+    }
+
+    fn last_schema_version(&self) -> Result<i64, i32> {
+        let version = ffi::read_online_task_schema_version(&self.0);
+        service_result(version.code)?;
+        Ok(version.version)
+    }
+
+    fn store_index_version(&mut self, slot: usize, version: i64) -> Result<(), i32> {
+        service_result(ffi::store_online_index_version(self.0.as_mut(), slot, version))
+    }
+
+    fn collect_tablets(&mut self, increments: bool) -> Result<(), i32> {
+        service_result(ffi::collect_online_index_tablets(self.0.as_mut(), increments))
+    }
+
+    fn index_build(&self, slot: usize) -> crate::alter_online_submission::IndexBuild {
+        let fact = ffi::read_online_index_task_build(&self.0, slot);
+        crate::alter_online_submission::IndexBuild {
+            primary: fact.primary,
+            vector: fact.vector,
+            has_document_rowkey: fact.has_document_rowkey,
+        }
+    }
+
+    fn indexes_applied_by_alter(&self) -> bool {
+        ffi::online_indexes_applied_by_alter(&self.0)
+    }
+
+    fn build_index(&mut self, slot: usize, use_snapshot: bool) -> Result<(), i32> {
+        service_result(ffi::submit_online_index_build(self.0.as_mut(), slot, use_snapshot))
+    }
+
+    fn drop_index(&mut self, slot: usize) -> Result<(), i32> {
+        service_result(ffi::submit_online_index_drop(self.0.as_mut(), slot))
+    }
+}
+
+impl crate::alter_online_submission::ValidationTasks for OnlineAlterPlan<'_> {
+    type Error = i32;
+
+    fn constraint_count(&self) -> usize {
+        ffi::read_alter_task_constraints(ffi::online_copied_constraints(&self.0)).count
+    }
+
+    fn constraint_needs_validation(&self, slot: usize) -> Result<bool, i32> {
+        let fact = ffi::read_alter_task_constraint(ffi::online_copied_constraints(&self.0), slot);
+        fact.available.then_some(fact.validate).ok_or(ERR_UNEXPECTED)
+    }
+
+    fn record_constraint_response(&mut self) -> Result<u64, i32> {
+        let response = ffi::record_online_constraint_response(self.0.as_mut());
+        service_result(response.code)?;
+        Ok(response.id)
+    }
+
+    fn validates_new_not_null_column(&mut self) -> Result<bool, i32> {
+        let plan = ffi::read_online_copied_not_null_plan(self.0.as_mut());
+        service_result(plan.code)?;
+        Ok(plan.added)
+    }
+
+    fn record_schema_version(&mut self) {
+        ffi::record_online_validation_version(self.0.as_mut());
+    }
+
+    fn copied_foreign_key_count(&self) -> usize {
+        ffi::read_online_copied_fk_count(&self.0)
+    }
+
+    fn copied_foreign_key(&self) -> crate::alter_online_execution::ForeignKey {
+        online_foreign_key(&ffi::read_online_copied_foreign_key(&self.0))
+    }
+
+    fn foreign_key_object_count(&self) -> usize {
+        ffi::read_online_foreign_key_object_count(&self.0)
+    }
+
+    fn matching_foreign_key(&self, slot: usize) -> Option<crate::alter_online_submission::ForeignKeyObject> {
+        let fact = ffi::match_online_foreign_key_object(&self.0, slot);
+        fact.matched.then_some(crate::alter_online_submission::ForeignKeyObject {
+            id: fact.valid_id.then_some(fact.id),
+            parent_to_lock: fact.external_parent.then_some(fact.parent_id),
+        })
+    }
+
+    fn prepare_parent(&mut self, id: u64) -> Result<(), i32> {
+        service_result(ffi::prepare_online_validation_parent(self.0.as_mut(), id))
+    }
+
+    fn create_task(&mut self, kind: crate::alter_online_submission::ValidationKind, id: u64) -> Result<(), i32> {
+        use crate::alter_online_submission::ValidationKind;
+        let kind = match kind {
+            ValidationKind::Check => ffi::OnlineValidationKind::Check,
+            ValidationKind::NotNull => ffi::OnlineValidationKind::NotNull,
+            ValidationKind::ForeignKey => ffi::OnlineValidationKind::ForeignKey,
+        };
+        service_result(ffi::create_online_validation_task(self.0.as_mut(), kind, id))
+    }
+
+    fn bind_lock_owner(&mut self) -> Result<(), i32> {
+        service_result(ffi::apply_online_validation_step(self.0.as_mut(), ffi::OnlineValidationStep::BindLockOwner))
+    }
+
+    fn lock_parent(&mut self) -> Result<(), i32> {
+        service_result(ffi::apply_online_validation_step(self.0.as_mut(), ffi::OnlineValidationStep::LockParent))
+    }
+
+    fn lock_child(&mut self) -> Result<(), i32> {
+        service_result(ffi::apply_online_validation_step(self.0.as_mut(), ffi::OnlineValidationStep::LockChild))
+    }
+
+    fn record_task(&mut self) -> Result<(), i32> {
+        service_result(ffi::apply_online_validation_step(self.0.as_mut(), ffi::OnlineValidationStep::RecordTask))
+    }
+}
+
+fn online_alter_command(step: crate::alter_online_execution::Step) -> Option<ffi::OnlineAlterCommand> {
     use crate::alter_online_execution::Step;
     use ffi::OnlineAlterStep as Wire;
 
     let mut command = ffi::OnlineAlterCommand {
         step: Wire::CheckEmptyIndex,
         flag: false,
-        second_flag: false,
         partition: ffi::OnlinePartitionAction::Other,
     };
     command.step = match step {
@@ -16120,7 +16332,6 @@ fn online_alter_command(step: crate::alter_online_execution::Step) -> ffi::Onlin
         }
         Step::ReplaceMockForeignKeyParent => Wire::ReplaceMockForeignKeyParent,
         Step::StoreMockForeignKeyParents => Wire::StoreMockForeignKeyParents,
-        Step::StoreIndexSchemaVersions => Wire::StoreIndexSchemaVersions,
         Step::PreparePartitionTablets => Wire::PreparePartitionTablets,
         Step::DropPartitionTablets => Wire::DropPartitionTablets,
         Step::CreatePartitionTablets(enforce_limit) => {
@@ -16128,15 +16339,12 @@ fn online_alter_command(step: crate::alter_online_execution::Step) -> ffi::Onlin
             Wire::CreatePartitionTablets
         }
         Step::CleanupInstantDrop => Wire::CleanupInstantDrop,
-        Step::SubmitIndexTasks { include_increments, include_decrements } => {
-            command.flag = include_increments;
-            command.second_flag = include_decrements;
-            Wire::SubmitIndexTasks
-        }
-        Step::RecordConstraintValidation => Wire::RecordConstraintValidation,
-        Step::RecordForeignKeyValidation => Wire::RecordForeignKeyValidation,
+        Step::StoreIndexSchemaVersions
+        | Step::SubmitIndexTasks { .. }
+        | Step::RecordConstraintValidation
+        | Step::RecordForeignKeyValidation => return None,
     };
-    command
+    Some(command)
 }
 
 fn execute_online_alter(reader: Pin<&mut ffi::OnlineAlterTransaction>, request: &ffi::OnlineAlterRequest) -> i32 {
