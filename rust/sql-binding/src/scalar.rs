@@ -1160,11 +1160,14 @@ fn string_edit_type(
             const REPEAT_VARCHAR_WIDTH: i32 = 512;
             const MAX_TEXT_LENGTH: i32 = 65_535;
             let null_source = crate::set::is_null_output(source);
-            let supported_source = source.scalar_type().is_some_and(|ty| match ty.scalar {
+            let source_scalar = source.scalar_type().map(|ty| ty.scalar);
+            let supported_source = source_scalar.is_some_and(|scalar| match scalar {
                 ScalarType::Character | ScalarType::Varchar | ScalarType::HexString
                 | ScalarType::TinyText | ScalarType::Text | ScalarType::MediumText
                 | ScalarType::LongText => true,
-                ScalarType::Integer(_) => matches!(source, Expression::Column(_) | Expression::OuterColumn { .. }),
+                ScalarType::Integer(_) | ScalarType::Decimal | ScalarType::UnsignedDecimal | ScalarType::CompactDecimal => {
+                    matches!(source, Expression::Column(_) | Expression::OuterColumn { .. })
+                }
                 _ => false,
             });
             let source_width = match source {
@@ -1175,7 +1178,10 @@ fn string_edit_type(
                 Expression::UnsignedInteger { .. } => {
                     i32::from(crate::types::integer_display_precision(Unsigned(Bits64)))
                 }
-                _ if supported_source || null_source => output.length,
+                _ if supported_source || null_source => {
+                    // Unsigned decimal columns do not reserve a character for the sign.
+                    output.length - i32::from(source_scalar == Some(ScalarType::UnsignedDecimal))
+                }
                 _ => return None,
             };
             let width = match &operands[1] {
