@@ -148,6 +148,59 @@ static RowWidthLayout row_width_layout(const share::schema::ObTableSchema &table
       is_inner_table(table.get_table_id()), OB_MAX_USER_ROW_LENGTH, OB_MAX_OBJECT_NAME_LENGTH,
       OB_MAX_VARCHAR_LENGTH_KEY, table.get_lob_inrow_threshold()};
 }
+
+struct SchemaColumnReader
+{
+  const share::schema::ObTableSchema &table;
+};
+
+SchemaColumnFacts read_schema_column(const SchemaColumnReader &reader, size_t slot) noexcept
+{
+  using namespace common;
+  const auto *column = reader.table.column_begin()[slot];
+  SchemaColumnFacts result{};
+  if (column != nullptr) {
+    const auto type = column->get_data_type();
+    result.present = true;
+    result.id = column->get_column_id();
+    result.rowkey_position = column->get_rowkey_position() > 0;
+    result.rowkey = column->is_rowkey_column();
+    result.indexed = column->is_index_column();
+    result.user_index_key = column->get_index_position() != 0;
+    result.partition_key = column->is_part_key_column();
+    result.subpartition_key = column->is_subpart_key_column();
+    result.hidden = column->is_hidden();
+    result.shadow = column->is_shadow_column();
+    result.stored = column->is_column_stored_in_sstable();
+    result.fulltext = column->is_fulltext_column();
+    result.declared_length = column->get_data_length();
+    if (type == ObVarcharType) {
+      result.column_type = SchemaColumnType::Varchar;
+    } else if (ob_is_text_tc(type) || ob_is_json_tc(type) || ob_is_geometry_tc(type)) {
+      result.column_type = SchemaColumnType::Lob;
+      result.lob_limit = ObAccuracy::MAX_ACCURACY[type].get_length();
+    } else {
+      result.column_type = SchemaColumnType::Other;
+    }
+  }
+  return result;
+}
+
+RowWidthLength measure_schema_varchar(const SchemaColumnReader &reader, size_t slot) noexcept
+{
+  int64_t bytes = 0;
+  const int ret = reader.table.column_begin()[slot]->get_byte_length(bytes, false);
+  return {ret, bytes};
+}
+
+void warn_schema_column_id(const SchemaColumnReader &reader, size_t slot) noexcept
+{
+  using namespace common;
+  const auto *column = reader.table.column_begin()[slot];
+  LOG_WARN_RET(OB_INVALID_ERROR, "column id is greater than max_used_column_id",
+               "column_name", column->get_column_name(),
+               "column_id", column->get_column_id(), "max_used_column_id", reader.table.get_max_used_column_id());
+}
 } // namespace oceanbase::sql::command
 
 namespace oceanbase
@@ -1305,173 +1358,84 @@ int ObTableSchema::assign_constraint(const ObTableSchema &src_schema)
 
 int ObTableSchema::check_valid(const bool count_varchar_size_by_byte) const
 {
-  int ret = OB_SUCCESS;
-
-  if (!ObSimpleTableSchemaV2::is_valid()) {
-    ret = OB_INVALID_ERROR;
-    LOG_WARN_RET(OB_INVALID_ERROR, "schema is invalid", K_(error_ret));
-  }
-
-  if (OB_FAIL(ret) || is_view_table()) {
-    // no need checking other options for view
-  } else {
-    if (is_virtual_table(table_id_) && 0 > rowkey_column_num_) {
-      ret = OB_INVALID_ERROR;
+  const sql::command::SchemaColumnLayout layout{
+    ObSimpleTableSchemaV2::is_valid(), is_view_table(), is_virtual_table(table_id_),
+    is_sys_table() || is_vir_table(), is_index_table(), is_table() || is_tmp_table(),
+    is_storage_index_table(), column_array_ != nullptr,
+    {rowkey_column_num_, index_column_num_, part_key_column_num_, subpart_key_column_num_},
+    OB_MAX_ROWKEY_COLUMN_NUMBER, OB_MAX_PARTITION_KEY_COLUMN_NUMBER, max_used_column_id_,
+    OB_MAX_TMP_COLUMN_ID, OB_MAX_VARCHAR_LENGTH, OB_MAX_OBJECT_NAME_LENGTH, get_lob_inrow_threshold(),
+    OB_MAX_USER_ROW_LENGTH, OB_MAX_USER_ROW_KEY_LENGTH, OB_MAX_ROW_KEY_LENGTH
+  };
+  const auto result = sql::command::validate_schema_columns({*this}, layout, column_cnt_, count_varchar_size_by_byte);
+  using Status = sql::command::SchemaColumnStatus;
+  const int64_t amount = result.amount;
+  const int64_t limit = result.limit;
+  switch (result.status) {
+    case Status::Allowed:
+      return result.code;
+    case Status::BaseSchema:
+      LOG_WARN_RET(OB_INVALID_ERROR, "schema is invalid", K_(error_ret));
+      break;
+    case Status::RowkeyCount:
       LOG_WARN_RET(OB_INVALID_ERROR, "invalid rowkey_column_num:", K_(table_name), K_(rowkey_column_num));
-      //TODO:(xiyu) confirm to delte it
-    } else if (!is_virtual_table(table_id_) && 1 > rowkey_column_num_) {
-      ret = OB_INVALID_ERROR;
+      break;
+    case Status::NoPrimaryKey:
       LOG_WARN_RET(OB_INVALID_ERROR, "no primary key specified:", K_(table_name));
-    } else if (index_column_num_ < 0 || index_column_num_ > OB_MAX_ROWKEY_COLUMN_NUMBER) {
-      ret = OB_INVALID_ERROR;
+      break;
+    case Status::IndexCount:
       LOG_WARN_RET(OB_INVALID_ERROR, "invalid index_column_num", K_(table_name), K_(index_column_num));
-    } else if (part_key_column_num_ > OB_MAX_PARTITION_KEY_COLUMN_NUMBER) {
-      ret = OB_INVALID_ERROR;
+      break;
+    case Status::PartitionCount:
       LOG_WARN_RET(OB_INVALID_ERROR, "partition key column num invalid", K_(table_name),
-          K_(part_key_column_num), K(OB_MAX_PARTITION_KEY_COLUMN_NUMBER));
-    } else {
-      int64_t def_rowkey_col = 0;
-      int64_t def_index_col = 0;
-      int64_t def_part_key_col = 0;
-      int64_t def_subpart_key_col = 0;
-      int64_t varchar_col_total_length = 0;
-      int64_t rowkey_varchar_col_length = 0;
-      ObColumnSchemaV2 *column = NULL;
-
-      if (NULL == column_array_) {
-        ret = OB_INVALID_ERROR;
-        LOG_WARN_RET(OB_INVALID_ERROR, "The column_array is NULL.");
-      }
-      for (int64_t i = 0; OB_SUCC(ret) && i < column_cnt_; ++i) {
-        if (NULL == (column = column_array_[i])) {
-          ret = OB_INVALID_ERROR;
-          LOG_WARN_RET(OB_INVALID_ERROR, "The column is NULL.");
-        } else {
-          if (column->get_rowkey_position() > 0) {
-            ++def_rowkey_col;
-            if ((column->get_column_id() > max_used_column_id_)
-                && (column->get_column_id() <= common::OB_MAX_TMP_COLUMN_ID)) {
-              ret = OB_INVALID_ERROR;
-              LOG_WARN_RET(OB_INVALID_ERROR, "column id is greater than max_used_column_id, ",
-                        "column_name", column->get_column_name(),
-                        "column_id", column->get_column_id(),
-                        K_(max_used_column_id));
-            }
-          }
-
-          if (column->is_index_column()) {
-            ++def_index_col;
-            if (column->get_column_id() > max_used_column_id_) {
-              ret = OB_INVALID_ERROR;
-              LOG_WARN_RET(OB_INVALID_ERROR, "column id is greater than max_used_column_id, ",
-                       "column_name", column->get_column_name(),
-                       "column_id", column->get_column_id(),
-                       K_(max_used_column_id));
-            }
-          }
-          if (column->is_part_key_column()) {
-            ++def_part_key_col;
-          }
-          if (column->is_subpart_key_column()) {
-            ++def_subpart_key_col;
-          }
-
-          // TODO@nijia.nj data_length should be checked according specified charset
-          if ((is_table() || is_tmp_table()) && !column->is_column_stored_in_sstable()) {
-            // When the column is a virtual generated column in the table, the column will not be stored,
-            // so there is no need to calculate its length
-          } else if (is_storage_index_table() && column->is_fulltext_column()) {
-            // The full text column in the index only counts the length of one word segment
-            varchar_col_total_length += OB_MAX_OBJECT_NAME_LENGTH;
-          } else {
-            int64_t varchar_col_len = 0;
-            if (ObVarcharType == column->get_data_type()) {
-              if (OB_MAX_VARCHAR_LENGTH < column->get_data_length()) {
-                ret = OB_INVALID_ERROR;
-                LOG_WARN_RET(OB_INVALID_ERROR, "length of varchar column is larger than the max allowed length, ",
-                    "data_length", column->get_data_length(),
-                    "column_name", column->get_column_name(),
-                    K(OB_MAX_VARCHAR_LENGTH));
-              } else {
-                if (count_varchar_size_by_byte) {
-                  if (OB_FAIL(column->get_byte_length(varchar_col_len, false))) {
-                  }
-                } else {
-                  varchar_col_len = column->get_data_length();
-                }
-                varchar_col_total_length += varchar_col_len;
-              }
-              if (OB_FAIL(ret)) {
-              } else if (column->is_rowkey_column() && !column->is_hidden()) {
-                if (is_index_table() && 0 == column->get_index_position()) {
-                  // Non-user-created index columns in the index table are not counted in rowkey_varchar_col_length
-                } else {
-                  rowkey_varchar_col_length += varchar_col_len;
-                }
-              }
-            } else if (ob_is_text_tc(column->get_data_type()) || ob_is_json_tc(column->get_data_type())
-                       || ob_is_geometry_tc(column->get_data_type())) {
-              ObLength max_length = 0;
-              max_length = ObAccuracy::MAX_ACCURACY[column->get_data_type()].get_length();
-              if (max_length < column->get_data_length()) {
-                ret = OB_INVALID_ERROR;
-                LOG_WARN_RET(OB_INVALID_ERROR, "length of text/blob column is larger than the max allowed length, ",
-                    "data_length", column->get_data_length(), "column_name",
-                    column->get_column_name(), K(max_length));
-              } else if (!column->is_shadow_column()) {
-                // TODO @hanhui need seperate inline memtable length from store length
-                varchar_col_total_length += min(column->get_data_length(), get_lob_inrow_threshold());
-              }
-            }
-          }
-        }
-      }
-
-      if (OB_SUCC(ret)) {
-        // Internal and virtual schemas are not constrained by user-table row
-        // length limits; their column definitions are owned by the server.
-        const int64_t max_row_length = is_sys_table() || is_vir_table() ?
-                                                                INT64_MAX : OB_MAX_USER_ROW_LENGTH;
-        const int64_t max_rowkey_length = is_sys_table() || is_vir_table() ?
-                                                OB_MAX_ROW_KEY_LENGTH : OB_MAX_USER_ROW_KEY_LENGTH;
-        if (max_row_length < varchar_col_total_length) {
-          LOG_WARN_RET(OB_INVALID_ERROR, "total length of varchar columns is larger than the max allowed length",
-                   K(varchar_col_total_length), K(max_row_length));
-          const ObString &col_name = column->get_column_name_str();
-          ret = OB_INVALID_ERROR;
-          LOG_USER_ERROR(OB_ERR_VARCHAR_TOO_LONG,
-                         static_cast<int>(varchar_col_total_length), max_row_length, col_name.ptr());
-        } else if (max_rowkey_length < rowkey_varchar_col_length) {
-          ret = OB_ERR_TOO_LONG_KEY_LENGTH;
-          LOG_WARN_RET(OB_INVALID_ERROR, "total length of varchar primary key columns is larger than the max allowed length",
-                   K(rowkey_varchar_col_length), K(max_rowkey_length));
-          LOG_USER_ERROR(OB_ERR_TOO_LONG_KEY_LENGTH, max_rowkey_length);
-        }
-      }
-      if (OB_SUCC(ret)) {
-        if (def_rowkey_col != rowkey_column_num_) {
-          ret = OB_INVALID_ERROR;
-          LOG_WARN_RET(OB_INVALID_ERROR, "rowkey_column_num not equal with defined_num",
-                   K_(rowkey_column_num), K(def_rowkey_col), K_(table_name));
-        }
-      }
-      if (OB_SUCC(ret)) {
-        if (def_index_col != index_column_num_) {
-          ret = OB_INVALID_ERROR;
-          LOG_WARN_RET(OB_INVALID_ERROR, "index_column_num not equal with defined_num",
-                   K_(index_column_num), K(def_index_col), K_(table_name));
-        }
-      }
-      if (OB_SUCC(ret)) {
-        if (def_part_key_col != part_key_column_num_ || def_subpart_key_col != subpart_key_column_num_) {
-          ret = OB_INVALID_ERROR;
-          LOG_WARN_RET(OB_INVALID_ERROR, "partition key column num not equal with the defined num",
-                   K_(part_key_column_num), K(def_part_key_col), K_(table_name));
-        }
-      }
+                   K_(part_key_column_num), K(OB_MAX_PARTITION_KEY_COLUMN_NUMBER));
+      break;
+    case Status::MissingColumnArray:
+      LOG_WARN_RET(OB_INVALID_ERROR, "The column_array is NULL.");
+      break;
+    case Status::MissingColumn:
+      LOG_WARN_RET(OB_INVALID_ERROR, "The column is NULL.");
+      break;
+    case Status::ColumnId:
+      break;
+    case Status::VarcharLength:
+    case Status::LobLength: {
+      const auto *column = column_array_[result.slot];
+      const bool varchar = result.status == Status::VarcharLength;
+      const int64_t maximum = varchar ? OB_MAX_VARCHAR_LENGTH : limit;
+      LOG_WARN_RET(OB_INVALID_ERROR, varchar ? "length of varchar column is larger than the max allowed length"
+                                           : "length of text/blob column is larger than the max allowed length",
+                   "data_length", column->get_data_length(), "column_name", column->get_column_name(), K(maximum));
+      break;
     }
+    case Status::RowWidth: {
+      LOG_WARN_RET(OB_INVALID_ERROR, "total length of varchar columns is larger than the max allowed length",
+                   "varchar_col_total_length", amount, "max_row_length", limit);
+      const ObString &name = column_array_[result.slot]->get_column_name_str();
+      LOG_USER_ERROR(OB_ERR_VARCHAR_TOO_LONG, static_cast<int>(amount), limit, name.ptr());
+      break;
+    }
+    case Status::RowkeyWidth:
+      LOG_WARN_RET(OB_INVALID_ERROR, "total length of varchar primary key columns is larger than the max allowed length",
+                   "rowkey_varchar_col_length", amount, "max_rowkey_length", limit);
+      LOG_USER_ERROR(OB_ERR_TOO_LONG_KEY_LENGTH, limit);
+      return OB_ERR_TOO_LONG_KEY_LENGTH;
+    case Status::RowkeyMismatch:
+      LOG_WARN_RET(OB_INVALID_ERROR, "rowkey_column_num not equal with defined_num",
+                   K_(rowkey_column_num), "def_rowkey_col", amount, K_(table_name));
+      break;
+    case Status::IndexMismatch:
+      LOG_WARN_RET(OB_INVALID_ERROR, "index_column_num not equal with defined_num",
+                   K_(index_column_num), "def_index_col", amount, K_(table_name));
+      break;
+    case Status::PartitionMismatch:
+      LOG_WARN_RET(OB_INVALID_ERROR, "partition key column num not equal with the defined num",
+                   K_(part_key_column_num), "def_part_key_col", amount, K_(table_name));
+      break;
+    default:
+      return OB_ERR_UNEXPECTED;
   }
-  return ret;
+  return OB_INVALID_ERROR;
 }
 
 bool ObTableSchema::is_valid() const

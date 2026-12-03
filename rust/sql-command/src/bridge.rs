@@ -1260,6 +1260,86 @@ mod ffi {
         index: usize,
     }
 
+    struct SchemaColumnCounts {
+        rowkey: i64,
+        index: i64,
+        partition: i64,
+        subpartition: i64,
+    }
+
+    struct SchemaColumnLayout {
+        base_valid: bool,
+        view: bool,
+        virtual_table: bool,
+        internal_width_limits: bool,
+        index_table: bool,
+        virtual_columns_unstored: bool,
+        storage_index: bool,
+        column_array_present: bool,
+        counts: SchemaColumnCounts,
+        max_index_columns: i64,
+        max_partition_columns: i64,
+        max_used_column_id: u64,
+        max_temporary_column_id: u64,
+        varchar_limit: i64,
+        fulltext_word_bytes: i64,
+        lob_inrow_bytes: i64,
+        user_row_bytes: i64,
+        user_rowkey_bytes: i64,
+        internal_rowkey_bytes: i64,
+    }
+
+    enum SchemaColumnType {
+        Varchar,
+        Lob,
+        Other,
+    }
+
+    struct SchemaColumnFacts {
+        present: bool,
+        id: u64,
+        rowkey_position: bool,
+        rowkey: bool,
+        indexed: bool,
+        user_index_key: bool,
+        partition_key: bool,
+        subpartition_key: bool,
+        hidden: bool,
+        shadow: bool,
+        stored: bool,
+        fulltext: bool,
+        declared_length: i64,
+        column_type: SchemaColumnType,
+        lob_limit: i64,
+    }
+
+    enum SchemaColumnStatus {
+        Allowed,
+        BaseSchema,
+        RowkeyCount,
+        NoPrimaryKey,
+        IndexCount,
+        PartitionCount,
+        MissingColumnArray,
+        MissingColumn,
+        ColumnId,
+        VarcharLength,
+        LobLength,
+        RowWidth,
+        RowkeyWidth,
+        RowkeyMismatch,
+        IndexMismatch,
+        PartitionMismatch,
+    }
+
+    struct SchemaColumnResult {
+        code: i32,
+        status: SchemaColumnStatus,
+        slot: usize,
+        amount: i64,
+        limit: i64,
+    }
+
     enum RowWidthCheck {
         Add,
         Replace,
@@ -4633,6 +4713,10 @@ mod ffi {
         fn read_implicit_key_column(reader: &ImplicitPartitionKeyReader, slot: usize) -> ImplicitKeyColumnFact;
         type PartitionKeyCoverageReader;
         type HeapIndexCoverageReader;
+        type SchemaColumnReader;
+        fn read_schema_column(reader: &SchemaColumnReader, slot: usize) -> SchemaColumnFacts;
+        fn measure_schema_varchar(reader: &SchemaColumnReader, slot: usize) -> RowWidthLength;
+        fn warn_schema_column_id(reader: &SchemaColumnReader, slot: usize);
         type RowWidthReader;
         fn read_row_width_column(reader: &RowWidthReader, slot: usize) -> RowWidthColumn;
         fn read_row_width_length(reader: &RowWidthReader, slot: usize, for_change: bool) -> RowWidthLength;
@@ -5333,6 +5417,9 @@ mod ffi {
         fn check_schema_row_width(
             reader: &RowWidthReader, check: RowWidthCheck, layout: RowWidthLayout, count: usize,
         ) -> RowWidthResult;
+        fn validate_schema_columns(
+            reader: &SchemaColumnReader, layout: &SchemaColumnLayout, count: usize, count_varchar_bytes: bool,
+        ) -> SchemaColumnResult;
         fn check_partition_key_coverage(
             reader: &PartitionKeyCoverageReader, partitioned: bool, has_primary_key: bool,
             partition_keys: usize, subpartition_keys: usize,
@@ -14144,6 +14231,104 @@ fn check_index_partition_coverage(
         Ok(()) => ffi::IndexPartitionResult { code: 0, status: Status::Allowed },
         Err(IndexPartitionError::Read(code)) => ffi::IndexPartitionResult { code, status: Status::Allowed },
         Err(IndexPartitionError::Diagnostic(status)) => ffi::IndexPartitionResult { code: 0, status: status.into() },
+    }
+}
+
+struct SchemaColumnCatalog<'a>(&'a ffi::SchemaColumnReader);
+
+impl crate::schema_columns::Reader for SchemaColumnCatalog<'_> {
+    type Error = i32;
+
+    fn column(&self, slot: usize) -> Option<crate::schema_columns::Column> {
+        use crate::schema_columns::{Column, ColumnType};
+        let fact = ffi::read_schema_column(self.0, slot);
+        fact.present.then_some(Column {
+            id: fact.id,
+            rowkey_position: fact.rowkey_position,
+            rowkey: fact.rowkey,
+            indexed: fact.indexed,
+            user_index_key: fact.user_index_key,
+            partition_key: fact.partition_key,
+            subpartition_key: fact.subpartition_key,
+            hidden: fact.hidden,
+            shadow: fact.shadow,
+            stored: fact.stored,
+            fulltext: fact.fulltext,
+            declared_length: fact.declared_length,
+            column_type: match fact.column_type {
+                ffi::SchemaColumnType::Varchar => ColumnType::Varchar,
+                ffi::SchemaColumnType::Lob => ColumnType::Lob { maximum: fact.lob_limit },
+                _ => ColumnType::Other,
+            },
+        })
+    }
+
+    fn varchar_bytes(&self, slot: usize) -> Result<i64, i32> {
+        let length = ffi::measure_schema_varchar(self.0, slot);
+        service_result(length.code).map(|()| length.bytes)
+    }
+
+    fn warn_column_id(&self, slot: usize) {
+        ffi::warn_schema_column_id(self.0, slot);
+    }
+}
+
+fn validate_schema_columns(
+    reader: &ffi::SchemaColumnReader,
+    layout: &ffi::SchemaColumnLayout,
+    count: usize,
+    count_varchar_bytes: bool,
+) -> ffi::SchemaColumnResult {
+    use crate::schema_columns::{self, ColumnCounts, Error, Invalid, Layout};
+    use ffi::SchemaColumnStatus as Status;
+
+    let layout = Layout {
+        base_valid: layout.base_valid,
+        view: layout.view,
+        virtual_table: layout.virtual_table,
+        internal_width_limits: layout.internal_width_limits,
+        index_table: layout.index_table,
+        virtual_columns_unstored: layout.virtual_columns_unstored,
+        storage_index: layout.storage_index,
+        column_array_present: layout.column_array_present,
+        counts: ColumnCounts {
+            rowkey: layout.counts.rowkey, index: layout.counts.index,
+            partition: layout.counts.partition, subpartition: layout.counts.subpartition,
+        },
+        max_index_columns: layout.max_index_columns,
+        max_partition_columns: layout.max_partition_columns,
+        max_used_column_id: layout.max_used_column_id,
+        max_temporary_column_id: layout.max_temporary_column_id,
+        varchar_limit: layout.varchar_limit,
+        fulltext_word_bytes: layout.fulltext_word_bytes,
+        lob_inrow_bytes: layout.lob_inrow_bytes,
+        user_row_bytes: layout.user_row_bytes,
+        user_rowkey_bytes: layout.user_rowkey_bytes,
+        internal_rowkey_bytes: layout.internal_rowkey_bytes,
+    };
+    match schema_columns::validate(&SchemaColumnCatalog(reader), &layout, count, count_varchar_bytes) {
+        Ok(()) => ffi::SchemaColumnResult { code: 0, status: Status::Allowed, slot: 0, amount: 0, limit: 0 },
+        Err(Error::Read(code)) => ffi::SchemaColumnResult { code, status: Status::Allowed, slot: 0, amount: 0, limit: 0 },
+        Err(Error::Invalid { slot, reason }) => {
+            let (status, amount, limit) = match reason {
+                Invalid::BaseSchema => (Status::BaseSchema, 0, 0),
+                Invalid::RowkeyCount => (Status::RowkeyCount, 0, 0),
+                Invalid::NoPrimaryKey => (Status::NoPrimaryKey, 0, 0),
+                Invalid::IndexCount => (Status::IndexCount, 0, 0),
+                Invalid::PartitionCount => (Status::PartitionCount, 0, 0),
+                Invalid::MissingColumnArray => (Status::MissingColumnArray, 0, 0),
+                Invalid::MissingColumn => (Status::MissingColumn, 0, 0),
+                Invalid::ColumnId => (Status::ColumnId, 0, 0),
+                Invalid::VarcharLength => (Status::VarcharLength, 0, 0),
+                Invalid::LobLength { maximum } => (Status::LobLength, 0, maximum),
+                Invalid::RowWidth { bytes, limit } => (Status::RowWidth, bytes, limit),
+                Invalid::RowkeyWidth { bytes, limit } => (Status::RowkeyWidth, bytes, limit),
+                Invalid::RowkeyMismatch { actual } => (Status::RowkeyMismatch, actual, 0),
+                Invalid::IndexMismatch { actual } => (Status::IndexMismatch, actual, 0),
+                Invalid::PartitionMismatch { actual } => (Status::PartitionMismatch, actual, 0),
+            };
+            ffi::SchemaColumnResult { code: 0, status, slot, amount, limit }
+        }
     }
 }
 
