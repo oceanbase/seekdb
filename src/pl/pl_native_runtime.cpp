@@ -435,7 +435,7 @@ int write_scalar(const runtime::Scalar &value, const ObObjMeta &meta, const ObAc
   return ret;
 }
 
-int normalize_fixed_string_binding(ObSQLSessionInfo &session, ObIAllocator &allocator, ObObjParam &binding)
+int normalize_local_binding(ObSQLSessionInfo &session, ObIAllocator &allocator, ObObjParam &binding)
 {
   int ret = OB_SUCCESS;
   if (binding.get_type() != ObCharType) {
@@ -2157,12 +2157,12 @@ runtime::SqlArgumentType runtime::sql_argument_type(const NativeSqlPrepareContex
     // A CALL subquery is exposed to PL as text regardless of its projection type.
     ObRawExprResType result;
     if (scalar_query_result_type(context.session_, nullptr, result) != OB_SUCCESS) {
-      return {absent, false};
+      return {absent, false, UINT8_MAX};
     }
     ObDataType type;
     type.set_meta_type(result.get_obj_meta());
     type.set_length(0);
-    return {to_routine_type(type), false};
+    return {to_routine_type(type), false, UINT8_MAX};
   }
 
   ObArenaAllocator allocator("PLExprType");
@@ -2183,31 +2183,31 @@ runtime::SqlArgumentType runtime::sql_argument_type(const NativeSqlPrepareContex
   const auto functions = stored_function || case_function ? StoredFunctions::Required : StoredFunctions::Allowed;
   if (prepare_sql_scalar(probe, text, bindings, 0, bindings.size(), 0, false,
                          expression, nullptr, false, functions) != OB_SUCCESS) {
-    return {absent, false};
+    return {absent, false, UINT8_MAX};
   }
   if (stored_function) {
     // The body uses the SQL host's conversion for the expression's destination.
-    return {absent, true};
+    return {absent, true, UINT8_MAX};
   }
   if (ObRawExprUtils::extract_real_result_type(*expression, context.session_, type) != OB_SUCCESS) {
-    return {absent, false};
+    return {absent, false, UINT8_MAX};
   }
   if (case_function) {
     // The comparison also uses the producer's SQL metadata when it is bound.
-    return {to_routine_type(type), false};
+    return {to_routine_type(type), false, static_cast<uint8_t>(type.get_meta_type().get_collation_level())};
   }
   if (ObResolverUtils::get_type_and_type_id(expression, match_type, type_id) != OB_SUCCESS
       || type.get_meta_type().is_decimal_int()) {
-    return {absent, false};
+    return {absent, false, UINT8_MAX};
   }
   if (ob_is_clob(match_type, type.get_collation_type())) {
     // A uniquely bound CALL forwards the SQL value to the host parameter converter.
-    return {absent, true};
+    return {absent, true, UINT8_MAX};
   }
   auto meta = type.get_meta_type();
   meta.set_type(match_type);
   type.set_meta_type(meta);
-  return {to_routine_type(type), false};
+  return {to_routine_type(type), false, UINT8_MAX};
 }
 
 static int prepare_bound_scalar_query(NativeSqlPrepareContext &context, const ObString &text,
@@ -2520,9 +2520,11 @@ int prepare_routine_sql(NativeSqlPrepareContext &context,
             if (OB_SUCC(ret)) {
               const auto &type = source_expr->get_result_type();
               const auto &meta = type.get_obj_meta();
-              // Fixed binary comparisons use the declared width. Character
-              // results keep the bytes produced by SQL without local trimming.
-              binding = {meta, type.get_accuracy(), meta.is_char() && meta.is_binary()};
+              // The routine type bridge normalizes SQL binary types before
+              // comparison. Character results retain their SQL metadata.
+              if (!meta.is_varbinary_or_binary()) {
+                binding = {meta, type.get_accuracy(), false};
+              }
             }
           } else if (command.case_text_levels[i] != UINT8_MAX) {
             binding.meta_.set_collation_level(static_cast<ObCollationLevel>(command.case_text_levels[i]));
@@ -3197,8 +3199,8 @@ int ObPLExecState::execute()
           // A Rust-initialized DECIMAL local uses its declared scale when printed by SET.
           binding.set_scale(binding.get_accuracy().get_scale());
         }
-        if (command.bind_types_[index].normalize_fixed_string_) {
-          OZ (normalize_fixed_string_binding(*ctx.exec_ctx_->get_my_session(), bind_allocator, binding));
+        if (command.bind_types_[index].read_local_) {
+          OZ (normalize_local_binding(*ctx.exec_ctx_->get_my_session(), bind_allocator, binding));
         }
         OX (binding.set_need_to_check_type(true));
         return ret;

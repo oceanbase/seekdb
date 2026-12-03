@@ -168,6 +168,7 @@ mod ffi {
     struct SqlArgumentType {
         scalar: RoutineType,
         host_only: bool,
+        case_text_level: u8,
     }
 
     #[repr(u8)]
@@ -1495,7 +1496,13 @@ fn compile_body(
         if ty.host_only {
             Some(crate::compiler::SqlArgumentType::HostOnly)
         } else {
-            decode_routine_type(&ty.scalar, calendar_dates).map(crate::compiler::SqlArgumentType::Scalar)
+            let mut scalar = decode_routine_type(&ty.scalar, calendar_dates)?;
+            if ty.case_text_level != u8::MAX {
+                if let SqlType::Char(text) | SqlType::Varchar(text) = &mut scalar {
+                    text.text.coercibility = CollationCoercibility::try_from(ty.case_text_level).ok()?;
+                }
+            }
+            Some(crate::compiler::SqlArgumentType::Scalar(scalar))
         }
     };
     let record_types_compatible = |source, target| ffi::record_types_compatible(context, source, target);

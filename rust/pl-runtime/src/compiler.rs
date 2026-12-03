@@ -3736,12 +3736,23 @@ impl<'a> Binder<'a> {
     fn bind_sql_case_comparison(
         &mut self, selector: CaseOperand, candidate: CaseOperand, warnings: &mut Vec<Address>,
     ) -> Result<NodeId, CompileError> {
+        let selector_type = selector.ty.ok_or(CompileError::InvalidProgram)?;
+        let candidate_type = candidate.ty.ok_or(CompileError::InvalidProgram)?;
+        if selector.function_result.is_some() || candidate.function_result.is_some() {
+            if let (Some(left), Some(right)) = (
+                StringType::from_sql_type(selector_type).and_then(StringType::text_type),
+                StringType::from_sql_type(candidate_type).and_then(StringType::text_type),
+            ) {
+                // Let the legacy resolver report incompatible SQL collations.
+                left.merge_utf8mb4(right).ok_or(CompileError::Unsupported)?;
+            }
+        }
         let command = self.add_sql(BoundSql {
             kind: CommandKind::CaseCompare { function_results: [selector.function_result, candidate.function_result] },
             route_position: None,
             route_sql: Vec::new(),
             sql: Vec::new(),
-            inputs: vec![selector.ty.ok_or(CompileError::InvalidProgram)?, candidate.ty.ok_or(CompileError::InvalidProgram)?],
+            inputs: vec![selector_type, candidate_type],
             outputs: vec![SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits8))],
         })?;
         let slot = self.slots;

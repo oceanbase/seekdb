@@ -33,7 +33,7 @@ struct NativeBinding
 {
   common::ObObjMeta meta_;
   common::ObAccuracy accuracy_;
-  bool normalize_fixed_string_ = false;
+  bool read_local_ = false;
 };
 
 struct NativeRowField
