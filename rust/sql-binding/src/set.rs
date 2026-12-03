@@ -264,6 +264,7 @@ pub(crate) fn is_null_output(expression: &Expression) -> bool {
             | Expression::IfNull { ty: None, .. }
             | Expression::Coalesce { ty: None, .. }
             | Expression::Truncate { ty: None, .. }
+            | Expression::StringLength { kind: sql_parser::expression::StringLengthKind::Characters, ty: None, .. }
             | Expression::Parameter(BoundParameter::Value {
                 ty: ParameterType::Null,
                 ..

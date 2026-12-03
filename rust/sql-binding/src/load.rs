@@ -102,6 +102,9 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
             ScalarFunction::Truncate => Expression::Truncate { operands, ty: None },
             ScalarFunction::Power => Expression::Power { name: name.as_bytes().into(), operands, ty: None },
             ScalarFunction::Logarithm => crate::scalar::logarithm(name, operands.into_vec(), None),
+            ScalarFunction::StringLength(kind) => Expression::StringLength {
+                kind, name: name.as_bytes().into(), operands, ty: None,
+            },
             ScalarFunction::Lower | ScalarFunction::Upper => Expression::CaseConversion {
                 uppercase: matches!(function, ScalarFunction::Upper), name: name.as_bytes().into(), operands, ty: None,
             },

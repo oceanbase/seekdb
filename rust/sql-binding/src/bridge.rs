@@ -278,6 +278,9 @@ mod ffi {
         ConcatWs,
         Lower,
         Upper,
+        Length,
+        CharLength,
+        BitLength,
         IfNull,
         Coalesce,
         NullIf,
@@ -3479,7 +3482,7 @@ impl EncodedExpressions {
             }
             value @ (Expression::Numeric { .. } | Expression::Round { .. } | Expression::Power { .. }
                 | Expression::Logarithm { .. }
-                | Expression::Concat { .. } | Expression::CaseConversion { .. }
+                | Expression::Concat { .. } | Expression::CaseConversion { .. } | Expression::StringLength { .. }
                 | Expression::IfNull { .. } | Expression::NullIf { .. }) => {
                 let (kind, name, operands) = match value {
                     Expression::Numeric { function, name, operands, .. } => {
@@ -3511,6 +3514,15 @@ impl EncodedExpressions {
                     Expression::Round { name, operands, .. } => (ffi::OperationKind::Round, name, operands),
                     Expression::Power { name, operands, .. } => (ffi::OperationKind::Power, name, operands),
                     Expression::Logarithm { name, operands, .. } => (ffi::OperationKind::Logarithm, name, operands),
+                    Expression::StringLength { kind, name, operands, .. } => {
+                        use sql_parser::expression::StringLengthKind;
+                        let kind = match kind {
+                            StringLengthKind::Bytes => ffi::OperationKind::Length,
+                            StringLengthKind::Characters => ffi::OperationKind::CharLength,
+                            StringLengthKind::Bits => ffi::OperationKind::BitLength,
+                        };
+                        (kind, name, operands)
+                    }
                     Expression::CaseConversion { uppercase, name, operands, .. } => {
                         (if uppercase { ffi::OperationKind::Upper } else { ffi::OperationKind::Lower }, name, operands)
                     }

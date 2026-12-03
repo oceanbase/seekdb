@@ -67,11 +67,19 @@ pub enum ScalarFunction {
     Logarithm,
     Concat,
     ConcatWs,
+    StringLength(StringLengthKind),
     Lower,
     Upper,
     IfNull,
     Coalesce,
     NullIf,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum StringLengthKind {
+    Bytes,
+    Characters,
+    Bits,
 }
 
 impl Node {
@@ -533,6 +541,11 @@ impl Node {
             ("lcase", 1, 1, Lower),
             ("upper", 1, 1, Upper),
             ("ucase", 1, 1, Upper),
+            ("length", 1, 1, StringLength(StringLengthKind::Bytes)),
+            ("octet_length", 1, 1, StringLength(StringLengthKind::Bytes)),
+            ("char_length", 1, 1, StringLength(StringLengthKind::Characters)),
+            ("character_length", 1, 1, StringLength(StringLengthKind::Characters)),
+            ("bit_length", 1, 1, StringLength(StringLengthKind::Bits)),
             ("ifnull", 2, 2, IfNull),
             ("coalesce", 1, usize::MAX, Coalesce),
             ("nullif", 2, 2, NullIf),

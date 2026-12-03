@@ -2164,6 +2164,9 @@ static std::pair<ObItemType, const char *> bound_system_function(binding::Operat
     case Kind::ConcatWs: return {T_FUN_CNN_WS, N_CONCAT_WS};
     case Kind::Lower: return {T_FUN_SYS_LOWER, N_LOWER};
     case Kind::Upper: return {T_FUN_SYS_UPPER, N_UPPER};
+    case Kind::Length: return {T_FUN_SYS_LENGTH, N_LENGTH};
+    case Kind::CharLength: return {T_FUN_SYS_CHAR_LENGTH, N_CHAR_LENGTH};
+    case Kind::BitLength: return {T_FUN_SYS_BIT_LENGTH, N_BIT_LENGTH};
     case Kind::IfNull: return {T_FUN_SYS_IFNULL, N_IFNULL};
     case Kind::Coalesce: return {T_FUN_SYS_COALESCE, N_COALESCE};
     case Kind::NullIf: return {T_FUN_SYS_NULLIF, N_NULLIF};
