@@ -133,7 +133,7 @@ pub struct QueryContext<'a> {
     pub max_query_block_name_len: usize,
     pub allow_inserted_values: bool,
     pub allow_into: bool,
-    pub(crate) reject_write_derived_into: bool,
+    pub(crate) into_restriction: IntoRestriction,
     pub(crate) into_variables: output::IntoVariables,
     pub allow_found_rows: bool,
     /// The query is defining a view and uses view expression rules.
@@ -177,7 +177,7 @@ impl Default for QueryContext<'_> {
             max_query_block_name_len: 20,
             allow_inserted_values: false,
             allow_into: true,
-            reject_write_derived_into: false,
+            into_restriction: IntoRestriction::None,
             into_variables: output::IntoVariables::default(),
             allow_found_rows: true,
             view_definition: false,
@@ -246,6 +246,23 @@ enum QueryUse {
     Scalar,
     Set,
     Exists,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum IntoRestriction {
+    None,
+    Derived,
+    Nested,
+}
+
+impl QueryUse {
+    fn rejects_into(self, context: QueryContext<'_>) -> bool {
+        match (self, context.into_restriction) {
+            (Self::Select, _) => false,
+            (_, IntoRestriction::Nested) | (Self::Derived, IntoRestriction::Derived) => true,
+            _ => context.allow_into,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -647,10 +664,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
     };
     let inappropriate_into = if query.has_only_binding_clauses(output_target.is_some()) {
         false
-    } else if ((usage != QueryUse::Select && context.allow_into)
-        || (usage == QueryUse::Derived && context.reject_write_derived_into))
-        && query.has_only_binding_clauses(true)
-    {
+    } else if usage.rejects_into(context) && query.has_only_binding_clauses(true) {
         true
     } else {
         return Ok(None);
@@ -1116,7 +1130,7 @@ fn bind_write_from<'sql, C: BindingCatalog>(
         return Ok(None);
     };
     // Apply the INTO restriction while binding write sources.
-    let context = QueryContext { reject_write_derived_into: true, ..context };
+    let context = QueryContext { into_restriction: IntoRestriction::Derived, ..context };
     let result = input.bind(frame, context, catalog);
     if frame.deferred_child_checks.get() || (frame.deferred_fulltext_checks.get() && result.is_err()) {
         return Ok(None);

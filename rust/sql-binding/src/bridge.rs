@@ -1073,7 +1073,7 @@ mod ffi {
         max_query_block_name_len: usize,
         values_source_max_columns: usize,
         allow_into: bool,
-        reject_write_derived_into: bool,
+        restrict_nested_into: bool,
         into_variable_mode: IntoVariableMode,
         allow_found_rows: bool,
         connection_collation: u16,
@@ -2305,7 +2305,11 @@ unsafe fn bind_statement(
             values_source_max_columns: modes.values_source_max_columns,
             allow_inserted_values: false,
             allow_into: modes.allow_into && syntax.kind() == sql_parser::NodeKind::Select,
-            reject_write_derived_into: modes.reject_write_derived_into,
+            into_restriction: if modes.restrict_nested_into {
+                crate::IntoRestriction::Nested
+            } else {
+                crate::IntoRestriction::None
+            },
             into_variables: match modes.into_variable_mode {
                 ffi::IntoVariableMode::Text => crate::output::IntoVariables::Text,
                 ffi::IntoVariableMode::Prepared => crate::output::IntoVariables::Prepared,
