@@ -2998,6 +2998,100 @@ static int report_generated_reference(const GeneratedReferenceResult &result,
   }
   return OB_ERR_UNEXPECTED;
 }
+struct GeneratedExpressionFinalizer
+{
+  ObSQLSessionInfo &session;
+  ObRawExprFactory &factory;
+  ObSchemaChecker *schema_checker;
+  ObTableSchema &table;
+  ObColumnSchemaV2 &column;
+  ObRawExpr *&source;
+  ObRawExprResType cast_target{};
+  ObRawExpr *validation = nullptr;
+};
+
+int32_t formalize_generated_source(GeneratedExpressionFinalizer &finalizer) noexcept
+{
+  return finalizer.source->formalize(&finalizer.session);
+}
+
+int32_t resolve_generated_collection_target(GeneratedExpressionFinalizer &finalizer) noexcept
+{
+  int ret = OB_SUCCESS;
+  uint16_t subschema_id = 0;
+  OZ(ObResolverUtils::generate_subschema_id(finalizer.session,
+      finalizer.column.get_extended_type_info(), subschema_id));
+  OX(finalizer.cast_target.set_subschema_id(subschema_id));
+  return ret;
+}
+
+int32_t erase_generated_operand_casts(GeneratedExpressionFinalizer &finalizer) noexcept
+{
+  return ObRawExprUtils::erase_operand_implicit_cast(finalizer.source, finalizer.source);
+}
+
+int32_t prepare_generated_validation_expression(GeneratedExpressionFinalizer &finalizer,
+    bool use_declared_cast) noexcept
+{
+  if (use_declared_cast) {
+    return ObRawExprUtils::try_add_cast_expr_above(&finalizer.factory, &finalizer.session,
+        *finalizer.source, finalizer.cast_target, finalizer.validation);
+  }
+  finalizer.validation = finalizer.source;
+  return OB_SUCCESS;
+}
+
+int32_t formalize_generated_validation_expression(GeneratedExpressionFinalizer &finalizer) noexcept
+{
+  return finalizer.validation->formalize(&finalizer.session, true);
+}
+
+GeneratedPurityResult check_generated_function_purity(GeneratedExpressionFinalizer &finalizer) noexcept
+{
+  const int ret = ObRawExprUtils::check_is_valid_generated_col(finalizer.validation, finalizer.factory.get_allocator());
+  if (ret == OB_ERR_ONLY_PURE_FUNC_CANBE_VIRTUAL_COLUMN_EXPRESSION) {
+    return {OB_SUCCESS, false};
+  }
+  return {ret, ret == OB_SUCCESS};
+}
+
+int32_t extract_generated_local_variables(GeneratedExpressionFinalizer &finalizer) noexcept
+{
+  return finalizer.validation == nullptr ? OB_ERR_UNEXPECTED
+      : ObRawExprUtils::extract_local_vars_for_gencol(finalizer.validation, &finalizer.session, finalizer.column);
+}
+
+int32_t serialize_generated_source(GeneratedExpressionFinalizer &finalizer) noexcept
+{
+  return ObDDLResolver::print_expr_to_default_value(*finalizer.source, finalizer.column,
+      finalizer.schema_checker, finalizer.session.get_timezone_info());
+}
+
+int32_t validate_serialized_generated_source(GeneratedExpressionFinalizer &finalizer) noexcept
+{
+  return ObRawExprUtils::check_generated_column_expr_str(
+      finalizer.column.get_cur_default_value().get_string(), finalizer.session, finalizer.table);
+}
+
+static GeneratedPurity generated_purity(ObResolverUtils::PureFunctionCheckStatus status)
+{
+  switch (status) {
+    case ObResolverUtils::CHECK_FOR_GENERATED_COLUMN: return GeneratedPurity::GeneratedColumn;
+    case ObResolverUtils::CHECK_FOR_FUNCTION_INDEX: return GeneratedPurity::FunctionalIndex;
+    default: return GeneratedPurity::Unchecked;
+  }
+}
+
+static int report_generated_finalization(const GeneratedFinalizationResult &result)
+{
+  switch (result.status) {
+    case GeneratedFinalizationStatus::Finished: return result.code;
+    case GeneratedFinalizationStatus::DisallowedGeneratedFunction:
+      return OB_ERR_ONLY_PURE_FUNC_CANBE_VIRTUAL_COLUMN_EXPRESSION;
+    case GeneratedFinalizationStatus::DisallowedIndexedFunction: return OB_ERR_ONLY_PURE_FUNC_CANBE_INDEXED;
+  }
+  return OB_ERR_UNEXPECTED;
+}
 } // namespace command
 
 // Parse the list expression by first looking for dependent columns in column_schema of table_schema, if not found, then look in resolved_cols
@@ -3031,64 +3125,15 @@ int ObResolverUtils::resolve_generated_column_expr(ObResolverParams &params,
   }
 
   if (OB_SUCC(ret)) {
-    OZ (expr->formalize(session_info));
-    const ObObjType expr_datatype = expr->get_result_type().get_type();
-    const ObCollationType expr_cs_type = expr->get_result_type().get_collation_type();
-    const ObObjType dst_datatype = generated_column.get_data_type();
-    const ObCollationType dst_cs_type = generated_column.get_collation_type();
-    if (OB_SUCC(ret) && generated_column.is_generated_column()) {
-      //set local session info for generate columns
-      ObRawExprResType cast_dst_type;
-      cast_dst_type.set_meta(generated_column.get_meta_type());
-      cast_dst_type.set_accuracy(generated_column.get_accuracy());
-      cast_dst_type.set_collation_level(CS_LEVEL_IMPLICIT);
-      ObRawExpr *expr_with_implicit_cast = NULL;
-      if (ob_is_collection_sql_type(cast_dst_type.get_type())) {
-        uint16_t subschema_id = 0;
-        if (OB_FAIL(generate_subschema_id(*session_info, generated_column.get_extended_type_info(), subschema_id))) {
-        } else {
-          cast_dst_type.set_subschema_id(subschema_id);
-        }
-      }
-      //only formalize once
-      if (OB_FAIL(ret)) {
-      } else if (OB_FAIL(ObRawExprUtils::erase_operand_implicit_cast(expr, expr))) {
-      } else if (coltype_not_defined) {
-        expr_with_implicit_cast = expr;
-        if (OB_FAIL(expr_with_implicit_cast->formalize(session_info, true))) {
-        }
-      } else if (OB_FAIL(ObRawExprUtils::try_add_cast_expr_above(expr_factory, session_info,
-                          *expr, cast_dst_type, expr_with_implicit_cast))) {
-      } else if (OB_FAIL(expr_with_implicit_cast->formalize(session_info, true))) {
-      }
-      if (OB_SUCC(ret) &&
-        (ObResolverUtils::CHECK_FOR_FUNCTION_INDEX == check_status ||
-         ObResolverUtils::CHECK_FOR_GENERATED_COLUMN == check_status)) {
-        if (OB_FAIL(ObRawExprUtils::check_is_valid_generated_col(expr_with_implicit_cast, expr_factory->get_allocator()))) {
-          if (OB_ERR_ONLY_PURE_FUNC_CANBE_VIRTUAL_COLUMN_EXPRESSION == ret
-                  && ObResolverUtils::CHECK_FOR_FUNCTION_INDEX == check_status) {
-            ret = OB_ERR_ONLY_PURE_FUNC_CANBE_INDEXED;
-          } else {
-          }
-        }
-      }
-      if (OB_SUCC(ret)) {
-        if (OB_ISNULL(expr_with_implicit_cast)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else {
-          if (OB_FAIL(ObRawExprUtils::extract_local_vars_for_gencol(expr_with_implicit_cast,
-                                                                    session_info,
-                                                                    generated_column))) {
-          }
-        }
-      }
-    }
-    if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(ObDDLResolver::print_expr_to_default_value(*expr, generated_column,
-                                                                  params.schema_checker_, session_info->get_timezone_info()))) {
-    } else if (OB_FAIL(ObRawExprUtils::check_generated_column_expr_str(
-        generated_column.get_cur_default_value().get_string(), *session_info, tbl_schema))) {
-    }
+    command::GeneratedExpressionFinalizer finalizer{
+        *session_info, *expr_factory, params.schema_checker_, tbl_schema, generated_column, expr};
+    finalizer.cast_target.set_meta(generated_column.get_meta_type());
+    finalizer.cast_target.set_accuracy(generated_column.get_accuracy());
+    finalizer.cast_target.set_collation_level(CS_LEVEL_IMPLICIT);
+    const command::GeneratedFinalizationFacts facts{generated_column.is_generated_column(),
+        ob_is_collection_sql_type(finalizer.cast_target.get_type()), coltype_not_defined,
+        command::generated_purity(check_status)};
+    ret = command::report_generated_finalization(command::finish_generated_expression(finalizer, facts));
   }
   return ret;
 }

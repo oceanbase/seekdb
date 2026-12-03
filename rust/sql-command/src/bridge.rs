@@ -2426,6 +2426,17 @@ mod ffi {
         status: GeneratedReferenceStatus,
         reference: usize,
     }
+    enum GeneratedPurity { Unchecked, GeneratedColumn, FunctionalIndex }
+    struct GeneratedFinalizationFacts {
+        generated: bool,
+        collection: bool,
+        infer_type: bool,
+        purity: GeneratedPurity,
+    }
+    struct GeneratedPurityResult { code: i32, pure: bool }
+    enum GeneratedFinalizationStatus { Finished, DisallowedGeneratedFunction, DisallowedIndexedFunction }
+    struct GeneratedFinalizationResult { code: i32, status: GeneratedFinalizationStatus }
+    enum GeneratedResultType { KeepDeclared, Expression, EmptyVarchar }
     enum PartitionKeyBindingMode { Key, Expression, Other }
     struct PartitionKeyReferenceFacts {
         system_function: bool,
@@ -4027,6 +4038,17 @@ mod ffi {
         fn write_generated_dependency(binder: Pin<&mut GeneratedReferenceBinder>, slot: usize) -> i32;
         fn add_generated_dependency_group(binder: Pin<&mut GeneratedReferenceBinder>) -> i32;
         fn mark_generated_dependency_source(binder: Pin<&mut GeneratedReferenceBinder>);
+        type GeneratedExpressionFinalizer;
+        fn formalize_generated_source(finalizer: Pin<&mut GeneratedExpressionFinalizer>) -> i32;
+        fn resolve_generated_collection_target(finalizer: Pin<&mut GeneratedExpressionFinalizer>) -> i32;
+        fn erase_generated_operand_casts(finalizer: Pin<&mut GeneratedExpressionFinalizer>) -> i32;
+        fn prepare_generated_validation_expression(finalizer: Pin<&mut GeneratedExpressionFinalizer>,
+            use_declared_cast: bool) -> i32;
+        fn formalize_generated_validation_expression(finalizer: Pin<&mut GeneratedExpressionFinalizer>) -> i32;
+        fn check_generated_function_purity(finalizer: Pin<&mut GeneratedExpressionFinalizer>) -> GeneratedPurityResult;
+        fn extract_generated_local_variables(finalizer: Pin<&mut GeneratedExpressionFinalizer>) -> i32;
+        fn serialize_generated_source(finalizer: Pin<&mut GeneratedExpressionFinalizer>) -> i32;
+        fn validate_serialized_generated_source(finalizer: Pin<&mut GeneratedExpressionFinalizer>) -> i32;
         type PartitionKeyReferenceBinder;
         fn read_partition_key_reference(binder: &PartitionKeyReferenceBinder, slot: usize) -> PartitionKeyReferenceFacts;
         fn replace_partition_key_function(binder: Pin<&mut PartitionKeyReferenceBinder>, slot: usize) -> i32;
@@ -5148,6 +5170,10 @@ mod ffi {
         fn bind_generated_references(
             binder: Pin<&mut GeneratedReferenceBinder>, references: usize,
         ) -> GeneratedReferenceResult;
+        fn finish_generated_expression(
+            finalizer: Pin<&mut GeneratedExpressionFinalizer>, facts: GeneratedFinalizationFacts,
+        ) -> GeneratedFinalizationResult;
+        fn generated_result_type(declared: bool, null_expression: bool) -> GeneratedResultType;
         fn bind_resolved_partition_key(
             binder: Pin<&mut PartitionKeyReferenceBinder>,
             facts: PartitionResolvedExpressionFacts, mode: PartitionKeyBindingMode,
@@ -10677,6 +10703,86 @@ fn bind_generated_references(
         Err(Error::AutoIncrementDependency) => (0, Status::AutoIncrementDependency, 0),
     };
     ffi::GeneratedReferenceResult { code, status, reference }
+}
+
+struct GeneratedExpressionWire<'a>(Pin<&'a mut ffi::GeneratedExpressionFinalizer>);
+
+impl crate::generated_column::ExpressionFinalizer for GeneratedExpressionWire<'_> {
+    type Error = i32;
+
+    fn formalize_source(&mut self) -> Result<(), i32> {
+        service_result(ffi::formalize_generated_source(self.0.as_mut()))
+    }
+
+    fn resolve_collection_target(&mut self) -> Result<(), i32> {
+        service_result(ffi::resolve_generated_collection_target(self.0.as_mut()))
+    }
+
+    fn erase_operand_casts(&mut self) -> Result<(), i32> {
+        service_result(ffi::erase_generated_operand_casts(self.0.as_mut()))
+    }
+
+    fn prepare_validation_expression(&mut self, use_declared_cast: bool) -> Result<(), i32> {
+        service_result(ffi::prepare_generated_validation_expression(self.0.as_mut(), use_declared_cast))
+    }
+
+    fn formalize_validation_expression(&mut self) -> Result<(), i32> {
+        service_result(ffi::formalize_generated_validation_expression(self.0.as_mut()))
+    }
+
+    fn is_pure(&mut self) -> Result<bool, i32> {
+        let result = ffi::check_generated_function_purity(self.0.as_mut());
+        service_result(result.code).map(|()| result.pure)
+    }
+
+    fn extract_local_variables(&mut self) -> Result<(), i32> {
+        service_result(ffi::extract_generated_local_variables(self.0.as_mut()))
+    }
+
+    fn serialize_source(&mut self) -> Result<(), i32> {
+        service_result(ffi::serialize_generated_source(self.0.as_mut()))
+    }
+
+    fn validate_serialized_source(&mut self) -> Result<(), i32> {
+        service_result(ffi::validate_serialized_generated_source(self.0.as_mut()))
+    }
+}
+
+fn finish_generated_expression(
+    finalizer: Pin<&mut ffi::GeneratedExpressionFinalizer>,
+    facts: ffi::GeneratedFinalizationFacts,
+) -> ffi::GeneratedFinalizationResult {
+    use crate::generated_column::{Finalization, FinalizationError as Error, Purity, finish_expression};
+    use ffi::{GeneratedFinalizationStatus as Status, GeneratedPurity as Check};
+
+    let facts = Finalization {
+        generated: facts.generated,
+        collection: facts.collection,
+        infer_type: facts.infer_type,
+        purity: match facts.purity {
+            Check::GeneratedColumn => Purity::GeneratedColumn,
+            Check::FunctionalIndex => Purity::FunctionalIndex,
+            _ => Purity::Unchecked,
+        },
+    };
+    let (code, status) = match finish_expression(&mut GeneratedExpressionWire(finalizer), facts) {
+        Ok(()) => (0, Status::Finished),
+        Err(Error::Engine(code)) => (code, Status::Finished),
+        Err(Error::DisallowedGeneratedFunction) => (0, Status::DisallowedGeneratedFunction),
+        Err(Error::DisallowedIndexedFunction) => (0, Status::DisallowedIndexedFunction),
+    };
+    ffi::GeneratedFinalizationResult { code, status }
+}
+
+fn generated_result_type(declared: bool, null_expression: bool) -> ffi::GeneratedResultType {
+    use crate::generated_column::{self, InferredType};
+    use ffi::GeneratedResultType as Type;
+
+    match generated_column::generated_result_type(declared, null_expression) {
+        InferredType::KeepDeclared => Type::KeepDeclared,
+        InferredType::Expression => Type::Expression,
+        InferredType::EmptyVarchar => Type::EmptyVarchar,
+    }
 }
 
 struct PartitionScalarWire<'a>(Pin<&'a mut ffi::PartitionScalarBinder>);

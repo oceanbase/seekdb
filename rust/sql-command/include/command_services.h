@@ -416,6 +416,18 @@ GeneratedDependencyFacts lookup_generated_dependency(GeneratedReferenceBinder &b
 int32_t write_generated_dependency(GeneratedReferenceBinder &binder, size_t slot) noexcept;
 int32_t add_generated_dependency_group(GeneratedReferenceBinder &binder) noexcept;
 void mark_generated_dependency_source(GeneratedReferenceBinder &binder) noexcept;
+struct GeneratedExpressionFinalizer;
+struct GeneratedPurityResult;
+int32_t formalize_generated_source(GeneratedExpressionFinalizer &finalizer) noexcept;
+int32_t resolve_generated_collection_target(GeneratedExpressionFinalizer &finalizer) noexcept;
+int32_t erase_generated_operand_casts(GeneratedExpressionFinalizer &finalizer) noexcept;
+int32_t prepare_generated_validation_expression(GeneratedExpressionFinalizer &finalizer,
+    bool use_declared_cast) noexcept;
+int32_t formalize_generated_validation_expression(GeneratedExpressionFinalizer &finalizer) noexcept;
+GeneratedPurityResult check_generated_function_purity(GeneratedExpressionFinalizer &finalizer) noexcept;
+int32_t extract_generated_local_variables(GeneratedExpressionFinalizer &finalizer) noexcept;
+int32_t serialize_generated_source(GeneratedExpressionFinalizer &finalizer) noexcept;
+int32_t validate_serialized_generated_source(GeneratedExpressionFinalizer &finalizer) noexcept;
 struct PartitionKeyReferenceBinder;
 struct PartitionKeyReferenceFacts;
 PartitionKeyReferenceFacts read_partition_key_reference(const PartitionKeyReferenceBinder &binder, size_t slot) noexcept;

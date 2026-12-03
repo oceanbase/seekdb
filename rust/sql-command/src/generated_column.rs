@@ -88,9 +88,161 @@ pub(crate) fn bind_dependencies<B: DependencyBinder>(
     Ok(())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Purity {
+    Unchecked,
+    GeneratedColumn,
+    FunctionalIndex,
+}
+
+pub(crate) struct Finalization {
+    pub generated: bool,
+    pub collection: bool,
+    pub infer_type: bool,
+    pub purity: Purity,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum FinalizationError<E> {
+    Engine(E),
+    DisallowedGeneratedFunction,
+    DisallowedIndexedFunction,
+}
+
+pub(crate) trait ExpressionFinalizer {
+    type Error;
+
+    fn formalize_source(&mut self) -> Result<(), Self::Error>;
+    fn resolve_collection_target(&mut self) -> Result<(), Self::Error>;
+    fn erase_operand_casts(&mut self) -> Result<(), Self::Error>;
+    fn prepare_validation_expression(&mut self, use_declared_cast: bool) -> Result<(), Self::Error>;
+    fn formalize_validation_expression(&mut self) -> Result<(), Self::Error>;
+    fn is_pure(&mut self) -> Result<bool, Self::Error>;
+    fn extract_local_variables(&mut self) -> Result<(), Self::Error>;
+    fn serialize_source(&mut self) -> Result<(), Self::Error>;
+    fn validate_serialized_source(&mut self) -> Result<(), Self::Error>;
+}
+
+pub(crate) fn finish_expression<F: ExpressionFinalizer>(
+    finalizer: &mut F,
+    facts: Finalization,
+) -> Result<(), FinalizationError<F::Error>> {
+    use FinalizationError::{DisallowedGeneratedFunction, DisallowedIndexedFunction, Engine};
+
+    finalizer.formalize_source().map_err(Engine)?;
+    if facts.generated {
+        if facts.collection {
+            finalizer.resolve_collection_target().map_err(Engine)?;
+        }
+        finalizer.erase_operand_casts().map_err(Engine)?;
+        finalizer.prepare_validation_expression(!facts.infer_type).map_err(Engine)?;
+        finalizer.formalize_validation_expression().map_err(Engine)?;
+        if facts.purity != Purity::Unchecked && !finalizer.is_pure().map_err(Engine)? {
+            return Err(if facts.purity == Purity::FunctionalIndex {
+                DisallowedIndexedFunction
+            } else {
+                DisallowedGeneratedFunction
+            });
+        }
+        finalizer.extract_local_variables().map_err(Engine)?;
+    }
+    finalizer.serialize_source().map_err(Engine)?;
+    finalizer.validate_serialized_source().map_err(Engine)
+}
+
+pub(crate) enum InferredType {
+    KeepDeclared,
+    Expression,
+    EmptyVarchar,
+}
+
+pub(crate) fn generated_result_type(declared: bool, null_expression: bool) -> InferredType {
+    if declared {
+        InferredType::KeepDeclared
+    } else if null_expression {
+        InferredType::EmptyVarchar
+    } else {
+        InferredType::Expression
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Default)]
+    struct Finalizer {
+        impure: bool,
+        events: Vec<&'static str>,
+    }
+
+    impl ExpressionFinalizer for Finalizer {
+        type Error = ();
+
+        fn formalize_source(&mut self) -> Result<(), ()> {
+            self.events.push("formalize source");
+            Ok(())
+        }
+
+        fn resolve_collection_target(&mut self) -> Result<(), ()> {
+            self.events.push("collection target");
+            Ok(())
+        }
+
+        fn erase_operand_casts(&mut self) -> Result<(), ()> {
+            self.events.push("erase casts");
+            Ok(())
+        }
+
+        fn prepare_validation_expression(&mut self, use_declared_cast: bool) -> Result<(), ()> {
+            self.events.push(if use_declared_cast { "cast" } else { "infer" });
+            Ok(())
+        }
+
+        fn formalize_validation_expression(&mut self) -> Result<(), ()> {
+            self.events.push("formalize validation");
+            Ok(())
+        }
+
+        fn is_pure(&mut self) -> Result<bool, ()> {
+            self.events.push("purity");
+            Ok(!self.impure)
+        }
+
+        fn extract_local_variables(&mut self) -> Result<(), ()> {
+            self.events.push("locals");
+            Ok(())
+        }
+
+        fn serialize_source(&mut self) -> Result<(), ()> {
+            self.events.push("serialize source");
+            Ok(())
+        }
+
+        fn validate_serialized_source(&mut self) -> Result<(), ()> {
+            self.events.push("validate serialized");
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn validates_the_cast_before_locals_and_serializes_the_source() {
+        let mut finalizer = Finalizer::default();
+        let facts = Finalization { generated: true, collection: true, infer_type: false, purity: Purity::GeneratedColumn };
+        assert_eq!(finish_expression(&mut finalizer, facts), Ok(()));
+        assert_eq!(finalizer.events, [
+            "formalize source", "collection target", "erase casts", "cast", "formalize validation",
+            "purity", "locals", "serialize source", "validate serialized",
+        ]);
+    }
+
+    #[test]
+    fn rejects_an_impure_index_before_storing_the_expression() {
+        let mut finalizer = Finalizer { impure: true, ..Finalizer::default() };
+        let facts = Finalization { generated: true, collection: false, infer_type: true, purity: Purity::FunctionalIndex };
+        assert_eq!(finish_expression(&mut finalizer, facts), Err(FinalizationError::DisallowedIndexedFunction));
+        assert_eq!(finalizer.events, ["formalize source", "erase casts", "infer", "formalize validation", "purity"]);
+    }
 
     #[derive(Default)]
     struct Binder {

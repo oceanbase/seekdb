@@ -2465,20 +2465,26 @@ int ObDDLResolver::check_default_value(ObObj &default_value,
     } else if (OB_FAIL(resolve_generated_column_expr(expr_str, allocator, table_schema, resolved_cols,
             column, session_info, schema_checker, expr, expr_factory, coltype_not_defined))) {
     } else {
-      if (OB_SUCC(ret) && column.get_meta_type().is_null()) {
-        //column type not defined, use the deduced type from generated column expr
-        if (expr->get_result_type().is_null()) {
-          ObAccuracy varchar_accuracy(0);
+      const auto inference = command::generated_result_type(
+          !column.get_meta_type().is_null(), expr->get_result_type().is_null());
+      switch (inference) {
+        case command::GeneratedResultType::KeepDeclared:
+          break;
+        case command::GeneratedResultType::EmptyVarchar: {
+          ObAccuracy accuracy(0);
+          accuracy.length_semantics_ = session_info->get_actual_length_semantics();
           column.set_data_type(ObVarcharType);
           column.set_collation_type(session_info->get_local_collation_connection());
-          varchar_accuracy.length_semantics_ = session_info->get_actual_length_semantics();
-          column.set_accuracy(varchar_accuracy);
-        } else {
+          column.set_accuracy(accuracy);
+          OZ(adjust_string_column_length_within_max(column));
+          break;
+        }
+        case command::GeneratedResultType::Expression:
           column.set_data_type(expr->get_data_type());
           column.set_collation_type(expr->get_collation_type());
           column.set_accuracy(expr->get_accuracy());
-        }
-        OZ (adjust_string_column_length_within_max(column));
+          OZ(adjust_string_column_length_within_max(column));
+          break;
       }
     }
   } else if (column.is_default_expr_v2_column()) {
