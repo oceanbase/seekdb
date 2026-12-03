@@ -534,6 +534,20 @@ fn implicit_generator_names_follow_preceding_values_and_skip_alias_collisions() 
 }
 
 #[test]
+fn literal_union_passes_its_allocated_name_to_the_optimizer_adapter() {
+    let sql = b"SELECT 1 AS n UNION ALL SELECT 2";
+    let parsed = parse_query(sql);
+    let sequence = std::cell::Cell::new(4);
+    let context = QueryContext { generated_source_sequence: Some(&sequence), ..QueryContext::default() };
+    let query = bind_query(parsed.root(), sql, context, &TestCatalog)
+        .unwrap().expect("literal union binds");
+    let SetInput::Values { rows, generated } = query.set.unwrap().input else { panic!("expected VALUES rows") };
+    assert_eq!(rows.len(), 2);
+    assert_eq!(generated, Some((5, b"VALUES_TABLE5".to_vec())));
+    assert_eq!(sequence.get(), 5);
+}
+
+#[test]
 fn generator_table_exposes_column_value_through_star_only() {
     let sql = b"SELECT g.* FROM TABLE(GENERATOR(3)) g";
     let parsed = parse_query(sql);
@@ -1568,7 +1582,7 @@ fn carries_found_rows_options_through_constant_and_compound_sets() {
     let parsed = parse_query(sql);
     let context = QueryContext::default();
     let values = bind_query(parsed.root(), sql, context, &TestCatalog).unwrap().unwrap();
-    assert!(matches!(values.set.unwrap().input, SetInput::Values(_)));
+    assert!(matches!(values.set.unwrap().input, SetInput::Values { .. }));
     assert!(values.options.calc_found_rows);
     assert!(!values.options.distinct);
 
@@ -2242,7 +2256,7 @@ fn binds_constant_union_rows_and_preserves_prepare_shape() {
     let query = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
         .unwrap().unwrap();
     let set = query.set.unwrap();
-    let SetInput::Values(rows) = set.input else { panic!("expected VALUES rows") };
+    let SetInput::Values { rows, .. } = set.input else { panic!("expected VALUES rows") };
     assert!(matches!(&rows[..], [
         Expression::SignedInteger { value: 2, .. }, Expression::Null,
         Expression::SignedInteger { value: 1, .. }, Expression::SignedInteger { value: 3, .. },
@@ -2284,7 +2298,7 @@ fn binds_decimal_and_utf8_literals_in_constant_union_rows() {
     let query = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
         .unwrap()
         .unwrap();
-    let SetInput::Values(rows) = query.set.unwrap().input else {
+    let SetInput::Values { rows, .. } = query.set.unwrap().input else {
         panic!("expected VALUES rows");
     };
     assert!(matches!(&rows[0], Expression::Literal(value)

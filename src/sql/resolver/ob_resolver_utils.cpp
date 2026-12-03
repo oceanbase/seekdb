@@ -5462,18 +5462,19 @@ int ObResolverUtils::create_values_table_query(ObSQLSessionInfo *session_info,
                                                ObRawExprFactory *expr_factory,
                                                ObQueryCtx *query_ctx,
                                                ObSelectStmt *select_stmt,
-                                               ObValuesTableDef *table_def)
+                                               ObValuesTableDef *table_def,
+                                               const ObString &assigned_name)
 {
   int ret = OB_SUCCESS;
   TableItem *table_item = NULL;
-  ObString alias_name;
+  ObString alias_name = assigned_name;
   if (OB_ISNULL(session_info) || OB_ISNULL(allocator) || OB_ISNULL(expr_factory) ||
       OB_ISNULL(query_ctx)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_ISNULL(table_item = select_stmt->create_table_item(*allocator))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
     LOG_ERROR("create table item failed");
-  } else if (OB_FAIL(select_stmt->generate_values_table_name(*allocator, alias_name))) {
+  } else if (alias_name.empty() && OB_FAIL(select_stmt->generate_values_table_name(*allocator, alias_name))) {
   } else {
     table_item->table_id_ = query_ctx->available_tb_id_--;
     table_item->table_name_ = alias_name;

@@ -3052,8 +3052,16 @@ int ObSelectResolver::lower_bound_values(binding::BoundExpressions &expressions)
     OZ(ObOptimizerUtil::try_add_cast_to_select_list(allocator_, session_info_, params_.expr_factory_,
         table->column_cnt_, statement.is_set_distinct(), table->access_exprs_, &table->column_types_));
     OZ(estimate_values_table_stats(*table));
+    ObString generated_name;
+    if (OB_SUCC(ret) && !bound.set_values_name.empty()) {
+      OZ(ob_write_string(*allocator_, syntax_text(bound.set_values_name), generated_name));
+    }
     OZ(ObResolverUtils::create_values_table_query(session_info_, allocator_, params_.expr_factory_,
-                                                 params_.query_ctx_, &statement, table));
+                                                 params_.query_ctx_, &statement, table, generated_name));
+    if (OB_SUCC(ret) && !generated_name.empty()) {
+      auto &last_id = params_.query_ctx_->subquery_count_;
+      last_id = std::max(last_id, bound.set_values_id);
+    }
   }
   return ret;
 }

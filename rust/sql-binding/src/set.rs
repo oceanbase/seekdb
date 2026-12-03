@@ -39,7 +39,7 @@ pub struct BoundSet<'sql> {
 pub enum SetInput<'sql> {
     Compound(Vec<SetBranch<'sql>>),
     Recursive(Box<[BoundQuery<'sql>; 2]>),
-    Values(Vec<Expression>),
+    Values { rows: Vec<Expression>, generated: Option<(i64, Vec<u8>)> },
 }
 
 pub struct SetBranch<'sql> {
@@ -164,16 +164,22 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
         }
     }
 
-    if values {
+    let input = if values {
+        let mut generated = None;
         if let Some(sequence) = context.generated_source_sequence {
-            let Some(next) = sequence.get().checked_add(1) else { return Ok(None) };
-            sequence.set(next);
+            let Some((id, name)) = crate::sources::GeneratedSourceKind::Values
+                .allocate(sequence.get(), |_| false) else { return Ok(None) };
+            sequence.set(id);
+            generated = Some((id, name));
         }
-    }
+        SetInput::Values { rows: value_rows, generated }
+    } else {
+        SetInput::Compound(branches)
+    };
     finish_set(
         BoundSet {
             operator: set.operator,
-            input: if values { SetInput::Values(value_rows) } else { SetInput::Compound(branches) },
+            input,
         },
         projection,
         common_tables,
@@ -213,12 +219,12 @@ pub(crate) fn finish_set<'sql, C: BindingCatalog>(
         ..Namespace::from_tables(&[])
     };
     let tail = match tail.bind(&scope, context, catalog) {
-        Err(BindError::SetOrderTable(_)) if matches!(set.input, SetInput::Values(_)) => {
+        Err(BindError::SetOrderTable(_)) if matches!(set.input, SetInput::Values { .. }) => {
             // Qualified references can use the VALUES table name assigned by the optimizer.
             return Ok(None);
         }
         Err(BindError::UnknownColumn(name, crate::ColumnScope::Order))
-            if matches!(set.input, SetInput::Values(_))
+            if matches!(set.input, SetInput::Values { .. })
                 && name.to_ascii_lowercase().starts_with(b"column_") => return Ok(None),
         result => result?,
     };

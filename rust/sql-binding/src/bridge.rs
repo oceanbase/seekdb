@@ -505,6 +505,8 @@ mod ffi {
         common_tables: Vec<CommonTableBinding>,
         set_branches: Vec<SetBranchBinding>,
         values_count: usize,
+        set_values_name: Vec<u8>,
+        set_values_id: i64,
     }
 
     struct WindowFrame {
@@ -2001,6 +2003,8 @@ fn empty_binding() -> ffi::StatementBinding {
         common_tables: Vec::new(),
         set_branches: Vec::new(),
         values_count: 0,
+        set_values_name: Vec::new(),
+        set_values_id: 0,
     }
 }
 
@@ -2183,7 +2187,13 @@ fn encode_with_insert_update(
                             pull_up: false,
                         }).collect();
                     }
-                    crate::SetInput::Values(rows) => values = rows,
+                    crate::SetInput::Values { rows, generated } => {
+                        values = rows;
+                        if let Some((id, name)) = generated {
+                            result.set_values_name = name;
+                            result.set_values_id = id;
+                        }
+                    }
                 }
             }
             result.common_tables = encode_common_tables(query.common_tables);

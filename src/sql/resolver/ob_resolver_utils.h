@@ -720,7 +720,8 @@ public:
                                        ObRawExprFactory *expr_factory,
                                        ObQueryCtx *query_ctx,
                                        ObSelectStmt *select_stmt,
-                                       ObValuesTableDef *table_def);
+                                       ObValuesTableDef *table_def,
+                                       const ObString &assigned_name = ObString());
 
   static int64_t get_mysql_max_partition_num();
   static int generate_subschema_id(ObSQLSessionInfo &session_info, 
