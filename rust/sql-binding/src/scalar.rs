@@ -88,7 +88,6 @@ pub(crate) enum OperandInput<'sql> {
     ViewVariable,
     Arithmetic(ArithmeticOperator, Box<[Self; 2]>),
     Bitwise(BitwiseOperator, Box<[Self]>),
-    Substring(Box<[Self]>),
     Numeric(NumericFunction, &'sql str, Box<[Self]>),
     Round(&'sql str, Box<[Self]>),
     Truncate(Box<[Self]>),
@@ -275,17 +274,13 @@ impl<'sql> OperandInput<'sql> {
         if node.is_match_score() {
             return Some(Self::MatchScore);
         }
-        if let Some(arguments) = node.substring_arguments() {
-            let operands = arguments.iter().map(|arg| Self::read_nested(arg, context, false, depth + 1))
-                .collect::<Option<Box<[_]>>>()?;
-            return Some(Self::Substring(operands));
-        }
         if let Some((function, name, arguments)) = node.scalar_function() {
             let operands = arguments.iter()
                 .map(|arg| match function {
                     ScalarFunction::Round => Self::read_array_operand(arg, context, depth + 1),
                     ScalarFunction::StringEdit(StringEditFunction::Repeat | StringEditFunction::Space
-                        | StringEditFunction::Left | StringEditFunction::Right | StringEditFunction::SubstringIndex
+                        | StringEditFunction::Left | StringEditFunction::Right | StringEditFunction::Substring
+                        | StringEditFunction::SubstringIndex
                         | StringEditFunction::Elt | StringEditFunction::MakeSet | StringEditFunction::ExportSet)
                     | ScalarFunction::StringLocation(StringLocationFunction::Locate)
                         if arg.as_unary().is_some_and(|unary| {
@@ -428,7 +423,7 @@ impl<'sql> OperandInput<'sql> {
             Self::Column(_) | Self::InsertedColumn(_) | Self::MatchAgainst(..)
             | Self::ElasticMatch { .. } | Self::MatchScore => true,
             Self::Arithmetic(_, operands) => operands.iter().any(Self::references_column),
-            Self::Bitwise(_, operands) | Self::Substring(operands) | Self::Numeric(_, _, operands)
+            Self::Bitwise(_, operands) | Self::Numeric(_, _, operands)
             | Self::Round(_, operands) | Self::Truncate(operands) | Self::Power(_, operands)
             | Self::Logarithm(_, operands) | Self::Concat(_, operands) | Self::CaseConversion(_, _, operands) | Self::StringLength(_, _, operands) | Self::StringLocation(_, _, operands) | Self::Trim(_, _, operands) | Self::StringEdit(_, _, operands)
             | Self::IfNull(_, operands) | Self::Coalesce(operands)
@@ -633,7 +628,7 @@ impl<'sql> OperandInput<'sql> {
                     }),
                 }
             }
-            Self::Substring(operands) | Self::Numeric(_, _, operands) | Self::Round(_, operands)
+            Self::Numeric(_, _, operands) | Self::Round(_, operands)
             | Self::Truncate(operands) | Self::Power(_, operands) | Self::Logarithm(_, operands) | Self::IfNull(_, operands)
             | Self::Coalesce(operands) | Self::NullIf(_, operands) | Self::Concat(_, operands) | Self::CaseConversion(_, _, operands) | Self::StringLength(_, _, operands) | Self::StringLocation(_, _, operands) | Self::Trim(_, _, operands) | Self::StringEdit(_, _, operands) => {
                 let mut values = Vec::with_capacity(operands.len());
@@ -751,10 +746,7 @@ impl<'sql> OperandInput<'sql> {
                         let Some(ty) = nullif_type(&values) else { return Ok(None) };
                         Expression::NullIf { name: name.as_bytes().into(), operands: values.into_boxed_slice(), ty: Some(ty) }
                     }
-                    _ => {
-                        let Some(ty) = substring_type(&values) else { return Ok(None) };
-                        Expression::Substring { operands: values.into_boxed_slice(), ty }
-                    }
+                    _ => unreachable!(),
                 }
             }
             Self::ArrayLambda(lambda) => return lambda.bind(scope, context, location, parameters),
@@ -935,7 +927,7 @@ impl Expression {
                 expression.left.uses_parameter() || expression.right.uses_parameter()
             }
             Self::Case(case) => case.expressions().any(Self::uses_parameter),
-            Self::Bitwise { operands, .. } | Self::Substring { operands, .. }
+            Self::Bitwise { operands, .. }
             | Self::Numeric { operands, .. } | Self::Round { operands, .. }
             | Self::Truncate { operands, .. } | Self::Power { operands, .. }
             | Self::Logarithm { operands, .. } | Self::IfNull { operands, .. } | Self::Concat { operands, .. } | Self::CaseConversion { operands, .. } | Self::StringLength { operands, .. } | Self::StringLocation { operands, .. } | Self::Trim { operands, .. } | Self::StringEdit { operands, .. }
@@ -960,7 +952,7 @@ impl Expression {
             Self::Subquery { .. } | Self::Quantified { .. } => true,
             Self::Arithmetic(operation) => operation.left.uses_query_scope(scope) || operation.right.uses_query_scope(scope),
             Self::Case(case) => case.expressions().any(|value| value.uses_query_scope(scope)),
-            Self::Bitwise { operands, .. } | Self::Substring { operands, .. }
+            Self::Bitwise { operands, .. }
             | Self::Numeric { operands, .. } | Self::Round { operands, .. }
             | Self::Truncate { operands, .. } | Self::Power { operands, .. }
             | Self::Logarithm { operands, .. } | Self::IfNull { operands, .. } | Self::Concat { operands, .. } | Self::CaseConversion { operands, .. } | Self::StringLength { operands, .. } | Self::StringLocation { operands, .. } | Self::Trim { operands, .. } | Self::StringEdit { operands, .. }
@@ -984,7 +976,7 @@ impl Expression {
                 expression.left.has_aggregate(scope) || expression.right.has_aggregate(scope)
             }
             Self::Case(case) => case.expressions().any(|value| value.has_aggregate(scope)),
-            Self::Bitwise { operands, .. } | Self::Substring { operands, .. }
+            Self::Bitwise { operands, .. }
             | Self::Numeric { operands, .. } | Self::Round { operands, .. }
             | Self::Truncate { operands, .. } | Self::Power { operands, .. }
             | Self::Logarithm { operands, .. } | Self::IfNull { operands, .. } | Self::Concat { operands, .. } | Self::CaseConversion { operands, .. } | Self::StringLength { operands, .. } | Self::StringLocation { operands, .. } | Self::Trim { operands, .. } | Self::StringEdit { operands, .. }
@@ -1004,7 +996,7 @@ impl Expression {
             Self::Window(_) => true,
             Self::Arithmetic(value) => value.left.has_window(scope) || value.right.has_window(scope),
             Self::Case(case) => case.expressions().any(|value| value.has_window(scope)),
-            Self::Bitwise { operands, .. } | Self::Substring { operands, .. }
+            Self::Bitwise { operands, .. }
             | Self::Numeric { operands, .. } | Self::Round { operands, .. }
             | Self::Truncate { operands, .. } | Self::Power { operands, .. }
             | Self::Logarithm { operands, .. } | Self::IfNull { operands, .. } | Self::Concat { operands, .. } | Self::CaseConversion { operands, .. } | Self::StringLength { operands, .. } | Self::StringLocation { operands, .. } | Self::Trim { operands, .. } | Self::StringEdit { operands, .. }
@@ -1039,7 +1031,6 @@ impl Expression {
             } => (ScalarType::Integer(Unsigned(Bits64)), *length, *precision),
             Self::Arithmetic(expression) => return expression.ty,
             Self::Cast { output, .. } => return output.scalar_type(),
-            Self::Substring { ty, .. } => return Some(*ty),
             Self::Numeric { ty, .. } | Self::Round { ty, .. } | Self::IfNull { ty, .. } | Self::Coalesce { ty, .. }
             | Self::Truncate { ty, .. } | Self::Power { ty, .. } | Self::Logarithm { ty, .. }
             | Self::NullIf { ty, .. } | Self::Concat { ty, .. } | Self::CaseConversion { ty, .. } | Self::StringLength { ty, .. } | Self::StringLocation { ty, .. } | Self::Trim { ty, .. } | Self::StringEdit { ty, .. } => return *ty,
@@ -1322,6 +1313,7 @@ fn string_edit_type(
             };
             Some(ColumnType { scalar, length, ..output })
         }
+        StringEditFunction::Substring => substring_type(operands, output, context),
         StringEditFunction::SubstringIndex => {
             integer_width_input(&operands[2])?;
             let collation = string_pair_collation(source, output, &operands[1], connection_collation)?;
@@ -1941,35 +1933,68 @@ fn round_type(operands: &[Expression]) -> Option<ColumnType> {
     })
 }
 
-fn substring_type(operands: &[Expression]) -> Option<ColumnType> {
-    let (input, start, length) = match operands {
-        [input, start] => (input, start, None),
-        [input, start, length] => (input, start, Some(length)),
-        _ => return None,
-    };
-    if !matches!(input, Expression::Column(_) | Expression::OuterColumn { .. }
-        | Expression::OutputColumn { .. } | Expression::OuterOutput { .. }) {
-        return None;
+fn substring_type(operands: &[Expression], output: ColumnType, context: QueryContext<'_>) -> Option<ColumnType> {
+    use ScalarType::*;
+
+    fn literal_position(operand: &Expression) -> Option<Option<i64>> {
+        string_integer_input(operand)?;
+        Some(match operand {
+            Expression::SignedInteger { value, .. } => Some(*value),
+            _ => None,
+        })
     }
-    let ty = input.scalar_type()?;
-    if !matches!(ty.scalar, ScalarType::Character | ScalarType::Varchar) {
-        return None;
+
+    let start = literal_position(&operands[1])?.unwrap_or(1);
+    let count = operands.get(2).map(literal_position).unwrap_or(Some(None))?;
+    if !matches!(count, Some(1..=512)) {
+        let lob = match output.scalar {
+            TinyText => Some((Text, WIDTH_FOR_TEXT_RESULT / 4)),
+            Text | MediumText | LongText => Some((LongText, MAX_LONG_TEXT_LENGTH / 4)),
+            _ => None,
+        };
+        if let Some((scalar, length)) = lob {
+            return Some(ColumnType { scalar, length, ..output });
+        }
     }
-    let Expression::SignedInteger { value: start, .. } = start else { return None };
-    let width = i64::from(ty.length);
-    let count = match length {
-        Some(Expression::SignedInteger { value, .. }) => *value,
-        Some(_) => return None,
-        None => width,
-    };
-    let length = if count <= 0 || *start > width || width <= 0 {
+
+    let width = i64::from(output.length);
+    let count = count.unwrap_or(width);
+    let mut length = substring_declared_width(width, start, count) as i32;
+    if let Expression::Literal(literal) = &operands[0] {
+        if matches!(literal.form, LiteralForm::Text | LiteralForm::Hex) && length > 0 {
+            let bytes = &literal.bytes;
+            length = if output.collation == BINARY_COLLATION {
+                let (first, end) = literal_substring_range(start, count, i64::try_from(bytes.len()).ok()?);
+                end - first
+            } else if context.utf8_connection && output.collation == context.connection_collation {
+                let text = std::str::from_utf8(bytes).ok()?;
+                let (first, end) = literal_substring_range(start, count, i64::try_from(text.chars().count()).ok()?);
+                text.chars().skip(first).take(end - first).map(char::len_utf8).sum()
+            } else {
+                return None;
+            }.try_into().ok()?;
+        }
+    }
+    Some(ColumnType { scalar: Varchar, length, ..output })
+}
+
+pub(crate) fn substring_declared_width(width: i64, start: i64, count: i64) -> i64 {
+    if width <= 0 || count <= 0 || start > width {
         0
-    } else if *start > 0 {
-        count.min(width - *start + 1)
+    } else if start > 0 {
+        count.min(width - start + 1)
     } else {
         width
-    };
-    Some(ColumnType { scalar: ScalarType::Varchar, length: length as i32, ..ty })
+    }
+}
+
+fn literal_substring_range(start: i64, count: i64, char_count: i64) -> (usize, usize) {
+    let first = if start >= 0 { start - 1 } else { char_count + start };
+    if !(0..char_count).contains(&first) {
+        (0, 0)
+    } else {
+        (first as usize, (first + count.min(char_count - first)) as usize)
+    }
 }
 
 impl BitwiseOperator {

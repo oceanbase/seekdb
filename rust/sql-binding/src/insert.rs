@@ -536,7 +536,8 @@ fn is_insert_scalar(operand: &OperandInput<'_>, allow_predicate: bool) -> bool {
         OperandInput::Arithmetic(_, operands) => operands
             .iter()
             .all(|operand| is_insert_scalar(operand, allow_predicate)),
-        OperandInput::Bitwise(_, operands) | OperandInput::Substring(operands) | OperandInput::Round(_, operands) | OperandInput::IfNull(_, operands) | OperandInput::Coalesce(operands) | OperandInput::NullIf(_, operands)
+        OperandInput::Bitwise(_, operands) | OperandInput::Round(_, operands) | OperandInput::IfNull(_, operands) | OperandInput::Coalesce(operands) | OperandInput::NullIf(_, operands)
+        | OperandInput::StringEdit(sql_parser::expression::StringEditFunction::Substring, _, operands)
         | OperandInput::MapCall(_, operands)
         | OperandInput::ArrayCall(_, operands)
         | OperandInput::VectorCall(_, _, operands) => operands

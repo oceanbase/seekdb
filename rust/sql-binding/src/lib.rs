@@ -359,7 +359,6 @@ pub enum Expression {
     Negate(Box<Expression>),
     LambdaParameter(usize),
     ArrayLambda { function: LambdaFunction, operands: Box<[Expression]>, ty: Option<ColumnType> },
-    Substring { operands: Box<[Expression]>, ty: ColumnType },
     Numeric {
         function: sql_parser::expression::NumericFunction,
         name: Box<[u8]>,

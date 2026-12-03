@@ -637,7 +637,8 @@ pub(crate) fn named_window_columns(windows: &[NamedWindow<'_>]) -> Vec<ValueRef>
                 collect(&arithmetic.left, columns);
                 collect(&arithmetic.right, columns);
             }
-            Expression::Bitwise { operands, .. } | Expression::Substring { operands, .. } | Expression::Round { operands, .. } | Expression::IfNull { operands, .. } | Expression::Coalesce { operands, .. } | Expression::NullIf { operands, .. }
+            Expression::Bitwise { operands, .. } | Expression::Round { operands, .. } | Expression::IfNull { operands, .. } | Expression::Coalesce { operands, .. } | Expression::NullIf { operands, .. }
+            | Expression::StringEdit { function: sql_parser::expression::StringEditFunction::Substring, operands, .. }
             | Expression::ArrayCall { operands, .. }
             | Expression::MapCall { operands, .. }
             | Expression::ArrayLambda { operands, .. }

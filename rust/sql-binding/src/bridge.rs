@@ -1377,6 +1377,7 @@ mod ffi {
         fn bind_query_lock(query: &Node) -> QueryLockBinding;
         fn classify_string_width(width: i64) -> StringWidthClass;
         fn export_set_width(on_width: i32, off_width: i32, separator_width: i32) -> i32;
+        fn substring_declared_width(width: i64, start: i64, count: i64) -> i64;
         fn decoded_padding_width(source: &[u8], padding: &[u8], count: i64, packet_limit: i64, binary: bool) -> i64;
         unsafe fn bind_unnest<'sql>(table: &'sql Node) -> UnnestBinding<'sql>;
         unsafe fn bind_hybrid_search_argument<'sql>(syntax: &'sql Node) -> HybridSearchArgumentBinding<'sql>;
@@ -2460,6 +2461,10 @@ fn decoded_padding_width(source: &[u8], padding: &[u8], count: i64, packet_limit
 
 fn export_set_width(on_width: i32, off_width: i32, separator_width: i32) -> i32 {
     crate::scalar::export_set_width(on_width, off_width, separator_width)
+}
+
+fn substring_declared_width(width: i64, start: i64, count: i64) -> i64 {
+    crate::scalar::substring_declared_width(width, start, count)
 }
 
 fn bind_query_options(syntax: &[sql_parser::Node], allow_found_rows: bool) -> ffi::SelectOptionsResult {
@@ -3580,10 +3585,6 @@ impl EncodedExpressions {
                 );
                 return self.push_operation(binding);
             }
-            Expression::Substring { operands, .. } => {
-                let binding = self.operation(ffi::OperationKind::Substring, Expression::Null, Expression::Null, operands.into_vec());
-                return self.push_operation(binding);
-            }
             Expression::Coalesce { operands, .. } => {
                 let binding = self.operation(ffi::OperationKind::Coalesce, Expression::Null, Expression::Null, operands.into_vec());
                 return self.push_operation(binding);
@@ -3644,6 +3645,7 @@ impl EncodedExpressions {
                             StringEditFunction::Left => ffi::OperationKind::StringLeft,
                             StringEditFunction::Right => ffi::OperationKind::StringRight,
                             StringEditFunction::Reverse => ffi::OperationKind::StringReverse,
+                            StringEditFunction::Substring => ffi::OperationKind::Substring,
                             StringEditFunction::SubstringIndex => ffi::OperationKind::SubstringIndex,
                             StringEditFunction::Elt => ffi::OperationKind::Elt,
                             StringEditFunction::MakeSet => ffi::OperationKind::MakeSet,

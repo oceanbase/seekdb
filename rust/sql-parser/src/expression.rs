@@ -112,6 +112,7 @@ pub enum StringEditFunction {
     Left,
     Right,
     Reverse,
+    Substring,
     SubstringIndex,
     Elt,
     MakeSet,
@@ -531,15 +532,6 @@ impl Node {
             .then(|| (call.kind == Kind::VectorSimilarity, call_arguments(call), vector_metric(call)))
     }
 
-    pub fn substring_arguments(&self) -> Option<&[Node]> {
-        let call = self.unparenthesized();
-        if call.kind != Kind::Function || !call_qualifiers(call).is_empty() || call_name(call) != "substr" {
-            return None;
-        }
-        let arguments = call_arguments(call);
-        matches!(arguments.len(), 2 | 3).then_some(arguments)
-    }
-
     pub fn scalar_function(&self) -> Option<(ScalarFunction, &str, &[Node])> {
         use NumericFunction::*;
         use ScalarFunction::*;
@@ -599,6 +591,7 @@ impl Node {
             ("left", 2, 2, StringEdit(StringEditFunction::Left)),
             ("right", 2, 2, StringEdit(StringEditFunction::Right)),
             ("reverse", 1, 1, StringEdit(StringEditFunction::Reverse)),
+            ("substr", 2, 3, StringEdit(StringEditFunction::Substring)),
             ("substring_index", 3, 3, StringEdit(StringEditFunction::SubstringIndex)),
             ("elt", 2, usize::MAX, StringEdit(StringEditFunction::Elt)),
             ("make_set", 2, usize::MAX, StringEdit(StringEditFunction::MakeSet)),

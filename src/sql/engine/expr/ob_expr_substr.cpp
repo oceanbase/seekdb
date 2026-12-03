@@ -20,6 +20,7 @@
 #include "sql/session/ob_sql_session_info.h"
 #include "sql/engine/expr/ob_expr_lob_utils.h"
 #include "data_plane/encoding/ob_ascii_util.h"
+#include "rust/sql_binding.h"
 
 namespace oceanbase
 {
@@ -68,9 +69,8 @@ int ObExprSubstr::calc_result_length(ObExprResType *types_array,
   }
   if (OB_SUCC(ret)) {
     LOG_DEBUG("substr calc len", K(result_len), K(substr_len), K(start_pos), K(types_array[0].get_param()));
-    if (0 >= result_len || 0 >= substr_len || start_pos > result_len) {
-      res_len = 0;
-    } else {
+    res_len = binding::substring_declared_width(result_len, start_pos, substr_len);
+    if (res_len > 0) {
       const ObObj &text_obj = types_array[0].get_param();
       // According to whether parameter 0 is a constant to distinguish the calculation
       if (ob_is_string_type(text_obj.get_type()) && OB_SUCC(text_obj.get_string(str_text))) {
@@ -94,13 +94,6 @@ int ObExprSubstr::calc_result_length(ObExprResType *types_array,
           if (LS_CHAR == types_array[0].get_length_semantics()) {
             mbmaxlen = 1;
           }
-          if (start_pos > 0 && substr_len > 0) {
-            if (start_pos <= INT64_MAX - substr_len && start_pos + substr_len <= result_len + 1) {
-              res_len = substr_len;
-            } else {
-              res_len = result_len - start_pos + 1;
-            }
-          } 
           if (types_array[0].is_lob() && res_len > OB_MAX_LONGTEXT_LENGTH / mbmaxlen) {
             res_len = OB_MAX_LONGTEXT_LENGTH / mbmaxlen;
           }
