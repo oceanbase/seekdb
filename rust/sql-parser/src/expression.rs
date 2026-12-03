@@ -41,6 +41,8 @@ pub enum UnaryNumericFunction {
     Ceil,
     Ceiling,
     Floor,
+    Sqrt,
+    Exp,
 }
 
 #[derive(Clone, Copy)]
@@ -488,6 +490,10 @@ impl Node {
             ScalarFunction::UnaryNumeric(UnaryNumericFunction::Ceiling)
         } else if name.eq_ignore_ascii_case("floor") && arguments.len() == 1 {
             ScalarFunction::UnaryNumeric(UnaryNumericFunction::Floor)
+        } else if name.eq_ignore_ascii_case("sqrt") && arguments.len() == 1 {
+            ScalarFunction::UnaryNumeric(UnaryNumericFunction::Sqrt)
+        } else if name.eq_ignore_ascii_case("exp") && arguments.len() == 1 {
+            ScalarFunction::UnaryNumeric(UnaryNumericFunction::Exp)
         } else if name.eq_ignore_ascii_case("round") && matches!(arguments.len(), 1 | 2) {
             ScalarFunction::Round
         } else if name.eq_ignore_ascii_case("truncate") && arguments.len() == 2 {

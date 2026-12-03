@@ -598,6 +598,12 @@ impl<'sql> OperandInput<'sql> {
                             UnaryNumericFunction::Ceil | UnaryNumericFunction::Ceiling | UnaryNumericFunction::Floor => {
                                 ceil_floor_type(&values[0])
                             }
+                            UnaryNumericFunction::Sqrt | UnaryNumericFunction::Exp => {
+                                let input = &values[0];
+                                let nullable = *function == UnaryNumericFunction::Exp
+                                    || input.scalar_type().is_none_or(|ty| ty.nullable);
+                                (input.value_width() == 1).then(|| double_result_type(nullable))
+                            }
                         };
                         let Some(ty) = ty else { return Ok(None) };
                         Expression::UnaryNumeric {
@@ -617,11 +623,8 @@ impl<'sql> OperandInput<'sql> {
                         if values.iter().any(|value| value.value_width() != 1) {
                             return Ok(None);
                         }
-                        let ty = ColumnType {
-                            scalar: ScalarType::Float64, precision: -1, scale: -1, length: -1,
-                            nullable: values.iter().any(|value| value.scalar_type().is_none_or(|ty| ty.nullable)),
-                            length_in_characters: false, collation: BINARY_COLLATION,
-                        };
+                        let nullable = values.iter().any(|value| value.scalar_type().is_none_or(|ty| ty.nullable));
+                        let ty = double_result_type(nullable);
                         Expression::Power { name: name.as_bytes().into(), operands: values.into_boxed_slice(), ty: Some(ty) }
                     }
                     Self::IfNull(name, _) => {
@@ -1079,14 +1082,18 @@ fn ifnull_type(operands: &[Expression]) -> Option<Option<ColumnType>> {
     }))
 }
 
+fn double_result_type(nullable: bool) -> ColumnType {
+    ColumnType {
+        scalar: ScalarType::Float64, nullable, precision: -1, scale: -1, length: -1,
+        length_in_characters: false, collation: BINARY_COLLATION,
+    }
+}
+
 fn abs_type(input: &Expression) -> Option<ColumnType> {
     use ScalarType::*;
 
     if crate::set::is_null_output(input) {
-        return Some(ColumnType {
-            scalar: Float64, nullable: true, precision: -1, scale: -1, length: -1,
-            length_in_characters: false, collation: BINARY_COLLATION,
-        });
+        return Some(double_result_type(true));
     }
     let source = input.scalar_type()?;
     let mut ty = source;

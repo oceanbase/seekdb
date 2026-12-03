@@ -254,6 +254,8 @@ mod ffi {
         Ceil,
         Ceiling,
         Floor,
+        Sqrt,
+        Exp,
         Round,
         Truncate,
         Power,
@@ -3462,6 +3464,8 @@ impl EncodedExpressions {
                             UnaryNumericFunction::Ceil => ffi::OperationKind::Ceil,
                             UnaryNumericFunction::Ceiling => ffi::OperationKind::Ceiling,
                             UnaryNumericFunction::Floor => ffi::OperationKind::Floor,
+                            UnaryNumericFunction::Sqrt => ffi::OperationKind::Sqrt,
+                            UnaryNumericFunction::Exp => ffi::OperationKind::Exp,
                         };
                         (kind, name, operands)
                     }

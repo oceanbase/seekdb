@@ -2141,6 +2141,8 @@ static std::pair<ObItemType, const char *> bound_system_function(binding::Operat
     case Kind::Ceil: return {T_FUN_SYS_CEIL, "ceil"};
     case Kind::Ceiling: return {T_FUN_SYS_CEILING, "ceiling"};
     case Kind::Floor: return {T_FUN_SYS_FLOOR, "floor"};
+    case Kind::Sqrt: return {T_FUN_SYS_SQRT, N_SQRT};
+    case Kind::Exp: return {T_FUN_SYS_EXP, N_EXP};
     case Kind::Round: return {T_FUN_SYS_ROUND, N_ROUND};
     case Kind::Truncate: return {T_FUN_SYS_TRUNCATE, N_TRUNCATE};
     case Kind::Power: return {T_OP_POW, N_POW};
