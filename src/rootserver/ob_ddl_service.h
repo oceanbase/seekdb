@@ -1714,10 +1714,6 @@ private:
                                                 const obcall::ObAlterTableArg &alter_table_arg);
   int check_alter_rename_subpartitions_(const share::schema::ObTableSchema &orig_table_schema,
                                                 const obcall::ObAlterTableArg &alter_table_arg);
-  int check_alter_add_partitions(const share::schema::ObTableSchema &orig_table_schema,
-                                 obcall::ObAlterTableArg &alter_table_arg);
-  int check_alter_add_subpartitions(const share::schema::ObTableSchema &orig_table_schema,
-                                 const obcall::ObAlterTableArg &alter_table_arg);
   int is_list_values_equal(const common::ObIArray<common::ObNewRow> &fir_values,
                            const common::ObIArray<common::ObNewRow> &sed_values,
                            bool &equal);

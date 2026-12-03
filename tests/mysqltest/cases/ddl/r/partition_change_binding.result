@@ -736,4 +736,125 @@ SELECT a,b,c FROM lipx_child_swap FORCE INDEX(ic) WHERE c IN(11,31) ORDER BY a,b
 a	b	c
 1	1	11
 DROP TABLE lipx_parent, lipx_swap, lipx_child, lipx_child_swap;
+CREATE TABLE pac_range (a INT PRIMARY KEY) PARTITION BY RANGE(a) (PARTITION low_a VALUES LESS THAN(10),PARTITION middle_a VALUES LESS THAN(20));
+ALTER TABLE pac_range ADD PARTITION (PARTITION Middle_A VALUES LESS THAN(15));
+ERROR HY000: Duplicate partition name 'Middle_A'
+ALTER TABLE pac_range ADD PARTITION (PARTITION lower_a VALUES LESS THAN(19));
+ERROR HY000: VALUES LESS THAN value must be strictly increasing for each partition
+ALTER TABLE pac_range ADD PARTITION (PARTITION equal_a VALUES LESS THAN(20));
+ERROR HY000: VALUES LESS THAN value must be strictly increasing for each partition
+ALTER TABLE pac_range ADD PARTITION (PARTITION next_a VALUES LESS THAN(30),PARTITION last_a VALUES LESS THAN(MAXVALUE));
+INSERT INTO pac_range VALUES(1),(19),(25),(31);
+SELECT a FROM pac_range PARTITION(next_a,last_a) ORDER BY a;
+a
+25
+31
+SHOW CREATE TABLE pac_range;
+Table	Create Table
+pac_range	CREATE TABLE `pac_range` (
+  `a` int(11) NOT NULL,
+  PRIMARY KEY (`a`)
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ partition by range(a)
+(partition `low_a` values less than (10),
+partition `middle_a` values less than (20),
+partition `next_a` values less than (30),
+partition `last_a` values less than (MAXVALUE))
+CREATE TABLE pac_list (a INT,b INT,PRIMARY KEY(a,b)) PARTITION BY LIST COLUMNS(a,b) (PARTITION first_a VALUES IN((1,1),(1,2)),PARTITION second_a VALUES IN((2,2)));
+ALTER TABLE pac_list ADD PARTITION (PARTITION FIRST_A VALUES IN((2,2)));
+ERROR HY000: Duplicate partition name 'FIRST_A'
+ALTER TABLE pac_list ADD PARTITION (PARTITION duplicate_value VALUES IN((2,2)));
+ERROR HY000: Multiple definition of same constant in list partitioning
+ALTER TABLE pac_list ADD PARTITION (PARTITION third_a VALUES IN((3,3)),PARTITION remainder VALUES IN(DEFAULT));
+ALTER TABLE pac_list ADD PARTITION (PARTITION another_default VALUES IN(DEFAULT));
+ERROR HY000: cannot add partition when DEFAULT partition exists
+INSERT INTO pac_list VALUES(3,3),(4,4);
+SELECT a,b FROM pac_list PARTITION(third_a,remainder) ORDER BY a,b;
+a	b
+3	3
+4	4
+SHOW CREATE TABLE pac_list;
+Table	Create Table
+pac_list	CREATE TABLE `pac_list` (
+  `a` int(11) NOT NULL,
+  `b` int(11) NOT NULL,
+  PRIMARY KEY (`a`, `b`)
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ partition by list columns(a,b)
+(partition `first_a` values in ((1,1),(1,2)),
+partition `second_a` values in ((2,2)),
+partition `third_a` values in ((3,3)),
+partition `remainder` values in (DEFAULT))
+CREATE TABLE pac_child (a INT,b INT,PRIMARY KEY(a,b),KEY ib(b)) PARTITION BY RANGE(a) SUBPARTITION BY RANGE(b) (PARTITION first_a VALUES LESS THAN(10) (SUBPARTITION small_b VALUES LESS THAN(5),SUBPARTITION large_b VALUES LESS THAN(10)),PARTITION second_a VALUES LESS THAN(20) (SUBPARTITION mid_b VALUES LESS THAN(5),SUBPARTITION mid_last VALUES LESS THAN(10)));
+ALTER TABLE pac_child ADD PARTITION (PARTITION FIRST_A VALUES LESS THAN(12) (SUBPARTITION small_b VALUES LESS THAN(5)));
+ERROR HY000: Duplicate partition name 'FIRST_A'
+ALTER TABLE pac_child ADD PARTITION (PARTITION lower_a VALUES LESS THAN(18) (SUBPARTITION LARGE_B VALUES LESS THAN(5)));
+ERROR HY000: Duplicate partition name large_b
+ALTER TABLE pac_child MODIFY PARTITION first_a ADD SUBPARTITION (SUBPARTITION second_a VALUES LESS THAN(8));
+ERROR HY000: Duplicate partition name second_a
+ALTER TABLE pac_child MODIFY PARTITION first_a ADD SUBPARTITION (SUBPARTITION MID_B VALUES LESS THAN(8));
+ERROR HY000: Duplicate partition name mid_b
+ALTER TABLE pac_child MODIFY PARTITION first_a ADD SUBPARTITION (SUBPARTITION low_end VALUES LESS THAN(9));
+ERROR HY000: VALUES LESS THAN value must be strictly increasing for each partition
+ALTER TABLE pac_child MODIFY PARTITION first_a ADD SUBPARTITION (SUBPARTITION new_end VALUES LESS THAN(15));
+ALTER TABLE pac_child ADD PARTITION (PARTITION third_a VALUES LESS THAN(30) (SUBPARTITION third_b VALUES LESS THAN(20)));
+INSERT INTO pac_child VALUES(1,12),(21,15);
+SELECT a,b FROM pac_child FORCE INDEX(ib) WHERE b IN(12,15) ORDER BY a,b;
+a	b
+1	12
+21	15
+SHOW CREATE TABLE pac_child;
+Table	Create Table
+pac_child	CREATE TABLE `pac_child` (
+  `a` int(11) NOT NULL,
+  `b` int(11) NOT NULL,
+  PRIMARY KEY (`a`, `b`),
+  KEY `ib` (`b`) BLOCK_SIZE 16384 LOCAL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ partition by range(a) subpartition by range(b)
+(partition `first_a` values less than (10) (
+subpartition `small_b` values less than (5),
+subpartition `large_b` values less than (10),
+subpartition `new_end` values less than (15)),
+partition `second_a` values less than (20) (
+subpartition `mid_b` values less than (5),
+subpartition `mid_last` values less than (10)),
+partition `third_a` values less than (30) (
+subpartition `third_b` values less than (20)))
+CREATE TABLE pac_list_child (a INT,b INT,PRIMARY KEY(a,b),KEY ib(b)) PARTITION BY LIST(a) SUBPARTITION BY LIST(b) (PARTITION pa VALUES IN(1) (SUBPARTITION sa VALUES IN(1)),PARTITION pb VALUES IN(2) (SUBPARTITION sb VALUES IN(2)));
+ALTER TABLE pac_list_child MODIFY PARTITION pa ADD SUBPARTITION (SUBPARTITION SB VALUES IN(1));
+ERROR HY000: Duplicate partition name sb
+ALTER TABLE pac_list_child MODIFY PARTITION pa ADD SUBPARTITION (SUBPARTITION conflict_values VALUES IN(1));
+ERROR HY000: Multiple definition of same constant in list partitioning
+ALTER TABLE pac_list_child MODIFY PARTITION pa ADD SUBPARTITION (SUBPARTITION p2 VALUES IN(2));
+ALTER TABLE pac_list_child MODIFY PARTITION pa ADD SUBPARTITION (SUBPARTITION p_other VALUES IN(DEFAULT));
+ALTER TABLE pac_list_child MODIFY PARTITION pa ADD SUBPARTITION (SUBPARTITION another_value VALUES IN(3));
+ERROR HY000: cannot add partition when DEFAULT partition exists
+ALTER TABLE pac_list_child ADD PARTITION (PARTITION pc VALUES IN(3) (SUBPARTITION p3 VALUES IN(1)));
+INSERT INTO pac_list_child VALUES(1,1),(1,2),(1,3),(2,2),(3,1);
+SELECT a,b FROM pac_list_child FORCE INDEX(ib) WHERE b IN(1,2,3) ORDER BY a,b;
+a	b
+1	1
+1	2
+1	3
+2	2
+3	1
+SHOW CREATE TABLE pac_list_child;
+Table	Create Table
+pac_list_child	CREATE TABLE `pac_list_child` (
+  `a` int(11) NOT NULL,
+  `b` int(11) NOT NULL,
+  PRIMARY KEY (`a`, `b`),
+  KEY `ib` (`b`) BLOCK_SIZE 16384 LOCAL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ partition by list(a) subpartition by list(b)
+(partition `pa` values in (1) (
+subpartition `sa` values in (1),
+subpartition `p2` values in (2),
+subpartition `p_other` values in (DEFAULT)),
+partition `pb` values in (2) (
+subpartition `sb` values in (2)),
+partition `pc` values in (3) (
+subpartition `p3` values in (1)))
+DROP TABLE pac_range, pac_list, pac_child, pac_list_child;
 DROP DATABASE ddl_partition_binding;

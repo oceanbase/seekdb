@@ -162,6 +162,70 @@ CatalogRemovalName read_removal_partition_name(const PartitionRemovalCatalog &ca
                          : CatalogRemovalName{OB_SUCCESS, sql_bytes(part->get_part_name())};
 }
 
+struct PartitionAppendCatalog
+{
+  const schema::ObTableSchema &original;
+  const schema::AlterTableSchema &increment;
+
+  const schema::ObPartition *parent(bool proposed, int64_t slot) const noexcept
+  {
+    const auto *parts = proposed ? increment.get_part_array() : original.get_part_array();
+    return parts == nullptr ? nullptr : parts[slot];
+  }
+
+  const schema::ObSubPartition *child(bool proposed, int64_t parent_slot, int64_t slot) const noexcept
+  {
+    const auto *part = parent(proposed, parent_slot);
+    const auto *children = part == nullptr ? nullptr : part->get_subpart_array();
+    return children == nullptr ? nullptr : children[slot];
+  }
+
+  const schema::ObBasePartition *bound(CatalogAppendGroup group, bool proposed, int64_t slot) const noexcept
+  {
+    return group.subpartition ? static_cast<const schema::ObBasePartition *>(
+        child(proposed, proposed ? group.proposed : group.existing, slot)) : parent(proposed, slot);
+  }
+};
+
+CatalogAppendParent read_append_parent(const PartitionAppendCatalog &catalog, bool proposed, int64_t slot) noexcept
+{
+  const auto *part = catalog.parent(proposed, slot);
+  return part == nullptr ? CatalogAppendParent{OB_ERR_UNEXPECTED, {}, 0, false}
+      : CatalogAppendParent{OB_SUCCESS, sql_bytes(part->get_part_name()), part->get_subpartition_num(),
+                            part->get_subpart_array() != nullptr};
+}
+
+CatalogRemovalName read_append_child(const PartitionAppendCatalog &catalog, bool proposed, int64_t parent,
+                                     int64_t slot) noexcept
+{
+  const auto *child = catalog.child(proposed, parent, slot);
+  return child == nullptr ? CatalogRemovalName{OB_ERR_UNEXPECTED, {}}
+                          : CatalogRemovalName{OB_SUCCESS, sql_bytes(child->get_part_name())};
+}
+
+CatalogAppendRangeResult compare_append_range(const PartitionAppendCatalog &catalog,
+    CatalogAppendGroup group, bool previous_proposed, int64_t previous, int64_t next) noexcept
+{
+  const auto *left = catalog.bound(group, previous_proposed, previous);
+  const auto *right = catalog.bound(group, true, next);
+  if (left == nullptr || right == nullptr) {
+    return {OB_ERR_UNEXPECTED, false};
+  }
+  return {OB_SUCCESS, ObPartitionExecutorUtils::check_range_partition_append(
+      left->get_high_bound_val(), right->get_high_bound_val()) == OB_SUCCESS};
+}
+
+int32_t check_append_list(const PartitionAppendCatalog &catalog, CatalogAppendGroup group) noexcept
+{
+  if (group.subpartition) {
+    const auto *left = catalog.parent(false, group.existing);
+    const auto *right = catalog.parent(true, group.proposed);
+    return left == nullptr || right == nullptr ? OB_ERR_UNEXPECTED
+        : ObPartitionExecutorUtils::check_list_partition_append(*left, *right);
+  }
+  return ObPartitionExecutorUtils::check_list_partition_append(catalog.original, catalog.increment);
+}
+
 struct SubpartitionRemovalCatalog
 {
   const schema::ObTableSchema &original;
@@ -11596,6 +11660,55 @@ static int check_partition_removal(const ObTableSchema &original, const AlterTab
   return OB_ERR_UNEXPECTED;
 }
 
+static int check_partition_append(const ObTableSchema &original, const AlterTableSchema &increment,
+                                  bool subpartition)
+{
+  using Family = sql::command::CatalogAppendFamily;
+  using Status = sql::command::CatalogAppendStatus;
+  const bool range = subpartition ? original.is_range_subpart() : original.is_range_part();
+  const bool list = subpartition ? original.is_list_subpart() : original.is_list_part();
+  const sql::command::PartitionAppendCatalog catalog{original, increment};
+  const sql::command::CatalogAppendFacts facts{
+      original.get_part_level() != PARTITION_LEVEL_ZERO,
+      original.get_part_level() == PARTITION_LEVEL_TWO,
+      range ? Family::Range : list ? Family::List : Family::Unsupported,
+      original.get_part_array() != nullptr,
+      increment.get_part_array() != nullptr,
+      original.get_first_part_num(),
+      subpartition ? increment.get_partition_num() : increment.get_part_option().get_part_num(),
+      original.get_all_part_num(),
+      ObResolverUtils::get_mysql_max_partition_num(),
+  };
+  const auto result = sql::command::validate_catalog_partition_append(catalog, facts, subpartition);
+  if (result.code != OB_SUCCESS) {
+    return result.code;
+  }
+  switch (result.status) {
+    case Status::Valid: return OB_SUCCESS;
+    case Status::InvalidLayout: return OB_ERR_UNEXPECTED;
+    case Status::NotPartitioned: return OB_ERR_PARTITION_MGMT_ON_NONPARTITIONED;
+    case Status::RequiresRangeOrList: return OB_ERR_ONLY_ON_RANGE_LIST_PARTITION;
+    case Status::Limit: return OB_TOO_MANY_PARTITIONS_ERROR;
+    case Status::DuplicateParent:
+      LOG_USER_ERROR(OB_ERR_SAME_NAME_PARTITION, static_cast<int32_t>(result.name.size()),
+                     reinterpret_cast<const char *>(result.name.data()));
+      return OB_ERR_SAME_NAME_PARTITION;
+    case Status::DuplicateChild:
+      LOG_USER_ERROR(OB_ERR_SAME_NAME_SUBPARTITION, static_cast<int32_t>(result.name.size()),
+                     reinterpret_cast<const char *>(result.name.data()));
+      return OB_ERR_SAME_NAME_SUBPARTITION;
+    case Status::UnknownParent:
+      LOG_USER_ERROR(OB_PARTITION_NOT_EXIST);
+      return OB_PARTITION_NOT_EXIST;
+    case Status::RangeOrder:
+      if (!subpartition) {
+        LOG_USER_ERROR(OB_ERR_ADD_PART_BOUN_NOT_INC);
+      }
+      return OB_ERR_ADD_PART_BOUN_NOT_INC;
+  }
+  return OB_ERR_UNEXPECTED;
+}
+
 // Check various conditions of partition management
 int ObDDLService::check_alter_partitions(const ObTableSchema &orig_table_schema,
                                          obcall::ObAlterTableArg &alter_table_arg)
@@ -11619,11 +11732,9 @@ int ObDDLService::check_alter_partitions(const ObTableSchema &orig_table_schema,
     if (OB_FAIL(check_alter_rename_subpartitions_(orig_table_schema, alter_table_arg))) {
     }
   } else if (obcall::ObAlterTableArg::ADD_PARTITION == alter_part_type) {
-    if (OB_FAIL(check_alter_add_partitions(orig_table_schema, alter_table_arg))) {
-    }
+    ret = check_partition_append(orig_table_schema, alter_table_arg.alter_table_schema_, false);
   } else if (obcall::ObAlterTableArg::ADD_SUB_PARTITION == alter_part_type) {
-    if (OB_FAIL(check_alter_add_subpartitions(orig_table_schema, alter_table_arg))) {
-    }
+    ret = check_partition_append(orig_table_schema, alter_table_arg.alter_table_schema_, true);
   } else {
     ret = OB_ERR_UNEXPECTED;
   }
@@ -11734,231 +11845,6 @@ int ObDDLService::check_alter_rename_subpartitions_(const share::schema::ObTable
       } else if (OB_FAIL(orig_table_schema.get_subpartition_by_name(origin_partition_name, part, subpart))) {
       }
     }
-  }
-  return ret;
-}
-
-// add partition
-//1. ensure it is partition table
-//2. The number of new partitions cannot exceed the limit of the number of partitions
-//3. The partition name of the newly added partition cannot conflict with the previous partition
-//4. Partition type, currently only supports list or range partition
-//5. The value of the newly added partition is consistent with the previous one
-int ObDDLService::check_alter_add_partitions(const share::schema::ObTableSchema &orig_table_schema,
-                                             obcall::ObAlterTableArg &alter_table_arg)
-{
-  int ret = OB_SUCCESS;
-  AlterTableSchema &alter_table_schema = alter_table_arg.alter_table_schema_;
-  const int64_t inc_part_num = alter_table_schema.get_part_option().get_part_num();
-  const int64_t orig_part_num = orig_table_schema.get_part_option().get_part_num();
-  ObPartition **inc_part_array = alter_table_schema.get_part_array();
-  ObPartition **orig_part_array = orig_table_schema.get_part_array();
-  const ObPartitionLevel part_level = orig_table_schema.get_part_level();
-  const ObPartitionOption &part_option = orig_table_schema.get_part_option();
-
-  if (OB_ISNULL(inc_part_array)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_ISNULL(orig_part_array)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (PARTITION_LEVEL_ZERO == part_level) {
-    ret = OB_ERR_PARTITION_MGMT_ON_NONPARTITIONED;
-  } else if (!part_option.is_range_part() && !part_option.is_list_part()) {
-    ret = OB_ERR_ONLY_ON_RANGE_LIST_PARTITION;
-  } else if (ObResolverUtils::get_mysql_max_partition_num()
-                       < orig_table_schema.get_all_part_num() + inc_part_num) {
-    ret = OB_TOO_MANY_PARTITIONS_ERROR;
-  }
-  for (int64_t i = 0; OB_SUCC(ret) && i < inc_part_num; ++i) {
-      ObCheckPartitionMode check_partition_mode = CHECK_PARTITION_MODE_NORMAL;
-      ObPartIterator iter(orig_table_schema, check_partition_mode);
-      const ObPartition *part = NULL;
-      ObPartition *inc_part = inc_part_array[i];
-      while (OB_SUCC(ret) && OB_SUCC(iter.next(part))) {
-        if (OB_ISNULL(part) || OB_ISNULL(inc_part)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (ObCharset::case_insensitive_equal(part->get_part_name(),
-                                                     inc_part->get_part_name())) {
-          ret = OB_ERR_SAME_NAME_PARTITION;
-          LOG_USER_ERROR(OB_ERR_SAME_NAME_PARTITION, inc_part_array[i]->get_part_name().length(),
-                         inc_part_array[i]->get_part_name().ptr());
-        } else if (PARTITION_LEVEL_TWO == orig_table_schema.get_part_level()) {
-          if (0 == inc_part->get_subpartition_num() || OB_ISNULL(inc_part->get_subpart_array())) {
-            ret = OB_ERR_UNEXPECTED;
-          } else {
-            for (int j = 0; OB_SUCC(ret) && j < inc_part->get_subpartition_num(); j++) {
-              ObSubPartition *subpart = NULL;
-              ObSubPartition *inc_subpart = inc_part->get_subpart_array()[j];
-              int64_t k = 0, subpart_num = part->get_subpartition_num();
-              for (k = 0; OB_SUCC(ret) && k < subpart_num; k++) {
-                subpart = part->get_subpart_array()[k];
-                if (OB_ISNULL(subpart) || OB_ISNULL(inc_subpart)) {
-                  ret = OB_ERR_UNEXPECTED;
-                } else if (ObCharset::case_insensitive_equal(subpart->get_part_name(),
-                                                             inc_subpart->get_part_name())) {
-                  ret = OB_ERR_SAME_NAME_SUBPARTITION;
-                  LOG_USER_ERROR(OB_ERR_SAME_NAME_SUBPARTITION, subpart->get_part_name().length(),
-                                 subpart->get_part_name().ptr());
-                }
-              }
-            }
-          }
-        }
-      }
-      if (OB_ITER_END == ret) {
-        ret = OB_SUCCESS;
-      }
-  }// end for
-
-  // check the part of inc part is increased
-  if (OB_FAIL(ret)) {
-  } else if (orig_table_schema.is_range_part()) {
-    const ObRowkey *rowkey_last = NULL;
-    if (OB_ISNULL(orig_part_array[orig_part_num - 1])) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      rowkey_last = &orig_part_array[orig_part_num - 1]->get_high_bound_val();
-    }
-    if (OB_FAIL(ret)) {
-    } else {
-      OB_ASSERT(rowkey_last != nullptr);
-    }
-    for (int64_t i = 0; OB_SUCC(ret) && i < inc_part_num; ++i) {
-      const ObRowkey *rowkey_cur = &inc_part_array[i]->get_high_bound_val();
-
-      if (OB_FAIL(sql::ObPartitionExecutorUtils::check_range_partition_append(*rowkey_last, *rowkey_cur))) {
-        LOG_USER_ERROR(OB_ERR_ADD_PART_BOUN_NOT_INC);
-      } else {
-        rowkey_last = rowkey_cur;
-      }
-    }
-
-  } else if (orig_table_schema.is_list_part()) {
-    if (OB_FAIL(sql::ObPartitionExecutorUtils::check_list_partition_append(orig_table_schema, alter_table_schema))) {
-    }
-  }
-  return ret;
-}
-
-int ObDDLService::check_alter_add_subpartitions(const share::schema::ObTableSchema &orig_table_schema,
-                                             const obcall::ObAlterTableArg &alter_table_arg)
-{
-  int ret = OB_SUCCESS;
-  const AlterTableSchema &alter_table_schema = alter_table_arg.alter_table_schema_;
-  int64_t part_num = 0;
-  ObArray<const ObPartition*> orig_parts;
-
-  // get count of all partitions
-  for (int64_t i = 0; OB_SUCC(ret) && i < alter_table_schema.get_partition_num(); i++) {
-    if (OB_ISNULL(alter_table_schema.get_part_array()[i])) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      part_num += alter_table_schema.get_part_array()[i]->get_subpartition_num();
-    }
-  }
-
-  ObPartition **part_array = alter_table_schema.get_part_array();
-  const ObPartitionLevel part_level = orig_table_schema.get_part_level();
-  const ObSubPartitionOption &subpart_option = orig_table_schema.get_sub_part_option();
-
-  if (OB_SUCC(ret) && OB_ISNULL(part_array)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (PARTITION_LEVEL_ZERO == part_level) {
-    ret = OB_ERR_PARTITION_MGMT_ON_NONPARTITIONED;
-  } else if (!subpart_option.is_range_part() && !subpart_option.is_list_part()) {
-    ret = OB_ERR_ONLY_ON_RANGE_LIST_PARTITION;
-  } else if (ObResolverUtils::get_mysql_max_partition_num()
-                        < orig_table_schema.get_all_part_num() + part_num) {
-    ret = OB_TOO_MANY_PARTITIONS_ERROR;
-  }
-
-  // To add a subpartition separately, verify whether the partition exists
-  // and whether the subpartition does not exist
-  for (int64_t i = 0; OB_SUCC(ret) && i < alter_table_schema.get_partition_num(); ++i) {
-    ObCheckPartitionMode check_partition_mode = CHECK_PARTITION_MODE_NORMAL;
-    ObPartIterator iter(orig_table_schema, check_partition_mode);
-    const ObPartition *part = NULL;
-    const ObPartition *inc_part = part_array[i];
-    if (OB_ISNULL(inc_part)
-        || 0 == inc_part->get_subpartition_num()
-        || OB_ISNULL(inc_part->get_subpart_array())) {
-      ret = OB_ERR_UNEXPECTED;
-    }
-    while (OB_SUCC(ret) && OB_SUCC(iter.next(part))) {
-      if (OB_ISNULL(part) || OB_ISNULL(inc_part)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (ObCharset::case_insensitive_equal(part->get_part_name(),
-                                                   inc_part->get_part_name())) {
-        if (OB_FAIL(orig_parts.push_back(part))) {
-        }
-      }
-
-      for (int j = 0; OB_SUCC(ret) && j < inc_part->get_subpartition_num(); j++) {
-        ObSubPartition *subpart = NULL;
-        ObSubPartition *inc_subpart = inc_part->get_subpart_array()[j];
-        if (OB_ISNULL(inc_subpart)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (ObCharset::case_insensitive_equal(part->get_part_name(),
-                                                    inc_subpart->get_part_name())) {
-          ret = OB_ERR_SAME_NAME_SUBPARTITION;
-          LOG_USER_ERROR(OB_ERR_SAME_NAME_SUBPARTITION, inc_subpart->get_part_name().length(),
-                         inc_subpart->get_part_name().ptr());
-        }
-        int64_t k = 0, subpart_num = part->get_subpartition_num();
-        for (k = 0; OB_SUCC(ret) && k < subpart_num; k++) {
-          subpart = part->get_subpart_array()[k];
-          if (OB_ISNULL(subpart) || OB_ISNULL(inc_subpart)) {
-            ret = OB_ERR_UNEXPECTED;
-          } else if (ObCharset::case_insensitive_equal(subpart->get_part_name(),
-                                                       inc_subpart->get_part_name())) {
-            ret = OB_ERR_SAME_NAME_SUBPARTITION;
-            LOG_USER_ERROR(OB_ERR_SAME_NAME_SUBPARTITION, subpart->get_part_name().length(),
-                            subpart->get_part_name().ptr());
-          }
-        }
-      }
-    }
-    if (OB_ITER_END == ret) {
-      if (OB_UNLIKELY(orig_parts.empty())) {
-        ret = OB_PARTITION_NOT_EXIST;
-        LOG_USER_ERROR(OB_PARTITION_NOT_EXIST);
-      } else {
-        ret = OB_SUCCESS;
-      }
-    }
-  }// end for
-
-  // check whether the value of list and range is valid
-  for (int64_t i = 0; OB_SUCC(ret) && i < alter_table_schema.get_partition_num(); ++i) {
-    ObPartition *inc_part = part_array[i];
-    int64_t inc_subpart_num = inc_part->get_subpartition_num();
-    ObSubPartition ** inc_subpart_array = inc_part->get_subpart_array();
-
-    if (OB_ISNULL(inc_part) || OB_ISNULL(inc_subpart_array) || 0 == inc_subpart_num) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (alter_table_schema.get_partition_num() != orig_parts.count()) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (orig_table_schema.is_range_subpart()) {
-      const int64_t orig_subpart_num = orig_parts.at(i)->get_subpartition_num();
-      ObSubPartition **orig_subpart_array = orig_parts.at(i)->get_subpart_array();
-      if (OB_ISNULL(orig_subpart_array) || OB_ISNULL(orig_subpart_array[orig_subpart_num - 1])) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        const ObRowkey *rowkey_last =
-          &(orig_subpart_array[orig_subpart_num - 1]->get_high_bound_val());
-        for (int64_t j = 0; OB_SUCC(ret) && j < inc_subpart_num; ++j) {
-          const ObRowkey *rowkey_cur =
-            &inc_subpart_array[j]->get_high_bound_val();
-          if (OB_FAIL(sql::ObPartitionExecutorUtils::check_range_partition_append(*rowkey_last, *rowkey_cur))) {
-          } else {
-            rowkey_last = rowkey_cur;
-          }
-        }
-      }
-    } else if (orig_table_schema.is_list_subpart()) {
-      if (OB_FAIL(sql::ObPartitionExecutorUtils::check_list_partition_append(*orig_parts.at(i), *inc_part))) {
-      }
-    }
-
   }
   return ret;
 }

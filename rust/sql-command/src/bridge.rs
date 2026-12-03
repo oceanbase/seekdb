@@ -2352,6 +2352,39 @@ mod ffi {
         code: i32,
         status: CatalogRemovalStatus,
     }
+    enum CatalogAppendFamily { Range, List, Unsupported }
+    struct CatalogAppendFacts {
+        partitioned: bool,
+        composite: bool,
+        family: CatalogAppendFamily,
+        has_existing: bool,
+        has_proposed: bool,
+        existing_count: i64,
+        proposed_count: i64,
+        total: i64,
+        limit: i64,
+    }
+    struct CatalogAppendParent<'a> {
+        code: i32,
+        name: &'a [u8],
+        child_count: i64,
+        has_children: bool,
+    }
+    struct CatalogAppendGroup {
+        subpartition: bool,
+        existing: i64,
+        proposed: i64,
+    }
+    struct CatalogAppendRangeResult { code: i32, increasing: bool }
+    enum CatalogAppendStatus {
+        Valid, InvalidLayout, NotPartitioned, RequiresRangeOrList, Limit,
+        DuplicateParent, DuplicateChild, UnknownParent, RangeOrder,
+    }
+    struct CatalogAppendResult {
+        code: i32,
+        status: CatalogAppendStatus,
+        name: Vec<u8>,
+    }
     struct CatalogPartitionRoutingResult {
         check: CatalogRemovalResult,
         slots: Vec<i64>,
@@ -3701,6 +3734,18 @@ mod ffi {
         ) -> PrimaryKeyCatalogBool;
         type PrimaryRoutingColumns;
         type PartitionRemovalCatalog;
+        type PartitionAppendCatalog;
+        fn read_append_parent(
+            catalog: &PartitionAppendCatalog, proposed: bool, slot: i64,
+        ) -> CatalogAppendParent<'_>;
+        fn read_append_child(
+            catalog: &PartitionAppendCatalog, proposed: bool, parent: i64, slot: i64,
+        ) -> CatalogRemovalName<'_>;
+        fn compare_append_range(
+            catalog: &PartitionAppendCatalog, group: CatalogAppendGroup,
+            previous_proposed: bool, previous: i64, next: i64,
+        ) -> CatalogAppendRangeResult;
+        fn check_append_list(catalog: &PartitionAppendCatalog, group: CatalogAppendGroup) -> i32;
         type LocalIndexPartitionCatalog;
         fn local_index_partition_child_count(catalog: &LocalIndexPartitionCatalog, parent: usize) -> PartitionNameCount;
         fn select_local_index_parent(
@@ -4594,6 +4639,9 @@ mod ffi {
         fn route_catalog_partition_removal(
             catalog: &PartitionRemovalCatalog, requests: i64, existing: i64,
         ) -> CatalogPartitionRoutingResult;
+        fn validate_catalog_partition_append(
+            catalog: &PartitionAppendCatalog, facts: CatalogAppendFacts, subpartition: bool,
+        ) -> CatalogAppendResult;
         fn map_local_index_partition_names(
             catalog: Pin<&mut LocalIndexPartitionCatalog>, context: LocalIndexPartitionContext, subpartition: bool,
         ) -> LocalIndexPartitionResult;
@@ -10431,6 +10479,80 @@ fn map_local_index_partition_names(
         Err(Error::Catalog(code)) => (code, Status::Mapped),
     };
     ffi::LocalIndexPartitionResult { code, status }
+}
+
+fn append_group_wire(group: crate::partition_append::Group) -> ffi::CatalogAppendGroup {
+    use crate::partition_append::Group;
+    match group {
+        Group::Partitions => ffi::CatalogAppendGroup { subpartition: false, existing: 0, proposed: 0 },
+        Group::Children { existing, proposed } => ffi::CatalogAppendGroup { subpartition: true, existing, proposed },
+    }
+}
+
+impl crate::partition_append::Catalog for ffi::PartitionAppendCatalog {
+    type Error = i32;
+
+    fn parent(&self, proposed: bool, slot: i64) -> Result<crate::partition_append::Parent<'_>, i32> {
+        let fact = ffi::read_append_parent(self, proposed, slot);
+        service_result(fact.code)?;
+        Ok(crate::partition_append::Parent { name: fact.name, child_count: fact.child_count, has_children: fact.has_children })
+    }
+
+    fn child(&self, proposed: bool, parent: i64, slot: i64) -> Result<&[u8], i32> {
+        let fact = ffi::read_append_child(self, proposed, parent, slot);
+        service_result(fact.code).map(|()| fact.name)
+    }
+
+    fn range_pair(
+        &self, group: crate::partition_append::Group, previous_proposed: bool, previous: i64, next: i64,
+    ) -> Result<bool, i32> {
+        let result = ffi::compare_append_range(self, append_group_wire(group), previous_proposed, previous, next);
+        service_result(result.code).map(|()| result.increasing)
+    }
+
+    fn list_values(&self, group: crate::partition_append::Group) -> Result<(), i32> {
+        service_result(ffi::check_append_list(self, append_group_wire(group)))
+    }
+}
+
+fn validate_catalog_partition_append(
+    catalog: &ffi::PartitionAppendCatalog, facts: ffi::CatalogAppendFacts, subpartition: bool,
+) -> ffi::CatalogAppendResult {
+    use crate::partition_append::{self, Error, Facts, Family};
+    use ffi::CatalogAppendStatus as Status;
+    let result = partition_append::validate(
+        catalog,
+        Facts {
+            partitioned: facts.partitioned,
+            composite: facts.composite,
+            family: match facts.family {
+                ffi::CatalogAppendFamily::Range => Family::Range,
+                ffi::CatalogAppendFamily::List => Family::List,
+                _ => Family::Unsupported,
+            },
+            has_existing: facts.has_existing,
+            has_proposed: facts.has_proposed,
+            existing_count: facts.existing_count,
+            proposed_count: facts.proposed_count,
+            total: facts.total,
+            limit: facts.limit,
+        },
+        subpartition,
+        ffi::creation_column_names_equal,
+    );
+    let (code, status, name) = match result {
+        Ok(()) => (0, Status::Valid, Vec::new()),
+        Err(Error::Catalog(code)) => (code, Status::Valid, Vec::new()),
+        Err(Error::InvalidLayout) => (0, Status::InvalidLayout, Vec::new()),
+        Err(Error::NotPartitioned) => (0, Status::NotPartitioned, Vec::new()),
+        Err(Error::RequiresRangeOrList) => (0, Status::RequiresRangeOrList, Vec::new()),
+        Err(Error::Limit) => (0, Status::Limit, Vec::new()),
+        Err(Error::DuplicateParent(name)) => (0, Status::DuplicateParent, name),
+        Err(Error::DuplicateChild(name)) => (0, Status::DuplicateChild, name),
+        Err(Error::UnknownParent) => (0, Status::UnknownParent, Vec::new()),
+        Err(Error::RangeOrder) => (0, Status::RangeOrder, Vec::new()),
+    };
+    ffi::CatalogAppendResult { code, status, name }
 }
 
 fn catalog_partition_removal_name(

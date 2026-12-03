@@ -337,6 +337,17 @@ PrimaryKeyCatalogBool read_execution_primary_child_rowkey(const PrimaryKeyExecut
     size_t foreign_key, size_t column) noexcept;
 struct PrimaryRoutingColumns;
 struct PartitionRemovalCatalog;
+struct PartitionAppendCatalog;
+struct CatalogAppendParent;
+struct CatalogAppendGroup;
+struct CatalogAppendRangeResult;
+struct CatalogRemovalName;
+CatalogAppendParent read_append_parent(const PartitionAppendCatalog &catalog, bool proposed, int64_t slot) noexcept;
+CatalogRemovalName read_append_child(const PartitionAppendCatalog &catalog, bool proposed,
+                                     int64_t parent, int64_t slot) noexcept;
+CatalogAppendRangeResult compare_append_range(const PartitionAppendCatalog &catalog,
+    CatalogAppendGroup group, bool previous_proposed, int64_t previous, int64_t next) noexcept;
+int32_t check_append_list(const PartitionAppendCatalog &catalog, CatalogAppendGroup group) noexcept;
 struct LocalIndexPartitionCatalog;
 struct LocalIndexPartitionPair;
 struct LocalIndexPartitionEquality;
@@ -350,7 +361,6 @@ LocalIndexPartitionEquality local_index_partition_values_match(const LocalIndexP
 int32_t apply_local_index_partition_name(LocalIndexPartitionCatalog &catalog, bool child) noexcept;
 struct SubpartitionRemovalCatalog;
 struct CatalogRemovalForeignKey;
-struct CatalogRemovalName;
 struct CatalogSubpartitionParent;
 CatalogRemovalName read_subpartition_removal_request(const SubpartitionRemovalCatalog &catalog, size_t index) noexcept;
 CatalogSubpartitionParent read_subpartition_removal_parent(const SubpartitionRemovalCatalog &catalog, size_t index) noexcept;
