@@ -102,6 +102,7 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
             ScalarFunction::Truncate => Expression::Truncate { operands, ty: None },
             ScalarFunction::Power => Expression::Power { name: name.as_bytes().into(), operands, ty: None },
             ScalarFunction::Logarithm => crate::scalar::logarithm(name, operands.into_vec(), None),
+            ScalarFunction::Concat => Expression::Concat { name: Some(name.as_bytes().into()), operands, ty: None },
             ScalarFunction::IfNull => Expression::IfNull { name: name.as_bytes().into(), operands, ty: None },
             ScalarFunction::Coalesce => Expression::Coalesce { operands, ty: None },
             ScalarFunction::NullIf => Expression::NullIf { name: name.as_bytes().into(), operands, ty: None },
@@ -210,6 +211,7 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
             Arithmetic(ArithmeticOperator),
             Bitwise(BitwiseOperator),
             Comparison(Comparison),
+            Concat,
         }
         let operator = match (
             ArithmeticOperator::from_syntax(operator),
@@ -219,6 +221,7 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
             (Some(operator), _, _) => Operator::Arithmetic(operator),
             (_, Some(operator), _) => Operator::Bitwise(operator),
             (_, _, Some(operator)) => Operator::Comparison(operator),
+            _ if operator == sql_parser::BinaryOperator::Concat => Operator::Concat,
             _ => return Ok(None),
         };
         let Some(left) = bind_set_value(left, context, catalog, depth + 1)? else {
@@ -239,6 +242,7 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
             Operator::Comparison(operator) => {
                 Expression::Predicate(Box::new(Predicate::Compare { operator, left, right }))
             }
+            Operator::Concat => Expression::Concat { name: None, operands: Box::new([left, right]), ty: None },
         };
         return Ok(Some(value));
     }

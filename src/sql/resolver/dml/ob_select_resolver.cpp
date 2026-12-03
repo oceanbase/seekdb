@@ -2160,6 +2160,7 @@ static std::pair<ObItemType, const char *> bound_system_function(binding::Operat
     case Kind::Truncate: return {T_FUN_SYS_TRUNCATE, N_TRUNCATE};
     case Kind::Power: return {T_OP_POW, N_POW};
     case Kind::Logarithm: return {T_FUN_SYS_LOG, N_LOG};
+    case Kind::Concat: return {T_OP_CNN, N_CONCAT};
     case Kind::IfNull: return {T_FUN_SYS_IFNULL, N_IFNULL};
     case Kind::Coalesce: return {T_FUN_SYS_COALESCE, N_COALESCE};
     case Kind::NullIf: return {T_FUN_SYS_NULLIF, N_NULLIF};
@@ -2214,6 +2215,7 @@ ObItemType bound_operation_type(binding::OperationKind kind)
 {
   using Kind = binding::OperationKind;
   switch (kind) {
+    case Kind::ConcatOperator: return T_OP_CNN;
     case Kind::Add: return T_OP_ADD;
     case Kind::Subtract: return T_OP_MINUS;
     case Kind::Multiply: return T_OP_MUL;

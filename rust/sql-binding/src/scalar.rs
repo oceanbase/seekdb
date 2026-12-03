@@ -91,6 +91,7 @@ pub(crate) enum OperandInput<'sql> {
     Truncate(Box<[Self]>),
     Power(&'sql str, Box<[Self]>),
     Logarithm(&'sql str, Box<[Self]>),
+    Concat(Option<&'sql str>, Box<[Self]>),
     IfNull(&'sql str, Box<[Self]>),
     Coalesce(Box<[Self]>),
     NullIf(&'sql str, Box<[Self]>),
@@ -280,6 +281,7 @@ impl<'sql> OperandInput<'sql> {
                 ScalarFunction::Truncate => Self::Truncate(operands),
                 ScalarFunction::Power => Self::Power(name, operands),
                 ScalarFunction::Logarithm => Self::Logarithm(name, operands),
+                ScalarFunction::Concat => Self::Concat(Some(name), operands),
                 ScalarFunction::IfNull => Self::IfNull(name, operands),
                 ScalarFunction::Coalesce => Self::Coalesce(operands),
                 ScalarFunction::NullIf => Self::NullIf(name, operands),
@@ -331,6 +333,11 @@ impl<'sql> OperandInput<'sql> {
             return Some(Self::Bitwise(BitwiseOperator::Not, Box::new([value])));
         }
         let (operator, left, right) = node.binary_expression()?;
+        if operator == BinaryOperator::Concat {
+            let left = Self::read_nested(left, context, false, depth + 1)?;
+            let right = Self::read_nested(right, context, false, depth + 1)?;
+            return Some(Self::Concat(None, Box::new([left, right])));
+        }
         if let Some(operator) = BitwiseOperator::from_binary(operator) {
             let left = Self::read_nested(left, context, false, depth + 1)?;
             let right = Self::read_nested(right, context, false, depth + 1)?;
@@ -392,7 +399,7 @@ impl<'sql> OperandInput<'sql> {
             Self::Arithmetic(_, operands) => operands.iter().any(Self::references_column),
             Self::Bitwise(_, operands) | Self::Substring(operands) | Self::Numeric(_, _, operands)
             | Self::Round(_, operands) | Self::Truncate(operands) | Self::Power(_, operands)
-            | Self::Logarithm(_, operands)
+            | Self::Logarithm(_, operands) | Self::Concat(_, operands)
             | Self::IfNull(_, operands) | Self::Coalesce(operands)
             | Self::NullIf(_, operands) | Self::ArrayCall(_, operands) | Self::MapCall(_, operands)
             | Self::VectorCall(_, _, operands) =>
@@ -587,7 +594,7 @@ impl<'sql> OperandInput<'sql> {
             }
             Self::Substring(operands) | Self::Numeric(_, _, operands) | Self::Round(_, operands)
             | Self::Truncate(operands) | Self::Power(_, operands) | Self::Logarithm(_, operands) | Self::IfNull(_, operands)
-            | Self::Coalesce(operands) | Self::NullIf(_, operands) => {
+            | Self::Coalesce(operands) | Self::NullIf(_, operands) | Self::Concat(_, operands) => {
                 let mut values = Vec::with_capacity(operands.len());
                 for operand in operands {
                     let Some(value) = operand.bind(scope, context, location, parameters)? else { return Ok(None) };
@@ -650,6 +657,13 @@ impl<'sql> OperandInput<'sql> {
                     Self::Coalesce(_) => {
                         let Some(ty) = coalesce_type(&values) else { return Ok(None) };
                         Expression::Coalesce { operands: values.into_boxed_slice(), ty }
+                    }
+                    Self::Concat(name, _) => {
+                        let Some(ty) = concat_type(&values, context.connection_collation) else { return Ok(None) };
+                        Expression::Concat {
+                            name: name.map(|name| name.as_bytes().into()),
+                            operands: values.into_boxed_slice(), ty: Some(ty),
+                        }
                     }
                     Self::NullIf(name, _) => {
                         let Some(ty) = nullif_type(&values) else { return Ok(None) };
@@ -842,7 +856,7 @@ impl Expression {
             Self::Bitwise { operands, .. } | Self::Substring { operands, .. }
             | Self::Numeric { operands, .. } | Self::Round { operands, .. }
             | Self::Truncate { operands, .. } | Self::Power { operands, .. }
-            | Self::Logarithm { operands, .. } | Self::IfNull { operands, .. }
+            | Self::Logarithm { operands, .. } | Self::IfNull { operands, .. } | Self::Concat { operands, .. }
             | Self::Coalesce { operands, .. } | Self::NullIf { operands, .. }
             | Self::ArrayCall { operands, .. } | Self::ArrayLambda { operands, .. }
             | Self::MapCall { operands, .. } | Self::VectorCall { operands, .. } =>
@@ -867,7 +881,7 @@ impl Expression {
             Self::Bitwise { operands, .. } | Self::Substring { operands, .. }
             | Self::Numeric { operands, .. } | Self::Round { operands, .. }
             | Self::Truncate { operands, .. } | Self::Power { operands, .. }
-            | Self::Logarithm { operands, .. } | Self::IfNull { operands, .. }
+            | Self::Logarithm { operands, .. } | Self::IfNull { operands, .. } | Self::Concat { operands, .. }
             | Self::Coalesce { operands, .. } | Self::NullIf { operands, .. }
             | Self::ArrayCall { operands, .. } | Self::ArrayLambda { operands, .. }
             | Self::MapCall { operands, .. } | Self::VectorCall { operands, .. } =>
@@ -891,7 +905,7 @@ impl Expression {
             Self::Bitwise { operands, .. } | Self::Substring { operands, .. }
             | Self::Numeric { operands, .. } | Self::Round { operands, .. }
             | Self::Truncate { operands, .. } | Self::Power { operands, .. }
-            | Self::Logarithm { operands, .. } | Self::IfNull { operands, .. }
+            | Self::Logarithm { operands, .. } | Self::IfNull { operands, .. } | Self::Concat { operands, .. }
             | Self::Coalesce { operands, .. } | Self::NullIf { operands, .. }
             | Self::ArrayCall { operands, .. } | Self::ArrayLambda { operands, .. }
             | Self::MapCall { operands, .. } | Self::VectorCall { operands, .. } =>
@@ -911,7 +925,7 @@ impl Expression {
             Self::Bitwise { operands, .. } | Self::Substring { operands, .. }
             | Self::Numeric { operands, .. } | Self::Round { operands, .. }
             | Self::Truncate { operands, .. } | Self::Power { operands, .. }
-            | Self::Logarithm { operands, .. } | Self::IfNull { operands, .. }
+            | Self::Logarithm { operands, .. } | Self::IfNull { operands, .. } | Self::Concat { operands, .. }
             | Self::Coalesce { operands, .. } | Self::NullIf { operands, .. }
             | Self::ArrayCall { operands, .. } | Self::ArrayLambda { operands, .. }
             | Self::MapCall { operands, .. } | Self::VectorCall { operands, .. } =>
@@ -946,7 +960,7 @@ impl Expression {
             Self::Substring { ty, .. } => return Some(*ty),
             Self::Numeric { ty, .. } | Self::Round { ty, .. } | Self::IfNull { ty, .. } | Self::Coalesce { ty, .. }
             | Self::Truncate { ty, .. } | Self::Power { ty, .. } | Self::Logarithm { ty, .. }
-            | Self::NullIf { ty, .. } => return *ty,
+            | Self::NullIf { ty, .. } | Self::Concat { ty, .. } => return *ty,
             Self::MatchAgainst { .. } | Self::ElasticMatch { .. } | Self::MatchScore => return Some(ColumnType {
                 scalar: ScalarType::Float64, nullable: true, precision: -1, scale: -1, length: -1,
                 length_in_characters: false, collation: BINARY_COLLATION,
@@ -1005,6 +1019,89 @@ fn nullif_type(operands: &[Expression]) -> Option<ColumnType> {
     }
     ty.nullable = true;
     Some(ty)
+}
+
+fn concat_type(operands: &[Expression], connection_collation: u16) -> Option<ColumnType> {
+    use ScalarType::*;
+
+    const MAX_VARCHAR_LENGTH: i32 = 1_048_576;
+    const LONG_TEXT_LENGTH: i32 = 134_217_727;
+    const IMPLICIT_COLLATION: u8 = 2;
+    const COERCIBLE_COLLATION: u8 = 4;
+    let mut length = 0i32;
+    let mut lob = false;
+    let mut numeric = false;
+    let mut text_collation = None;
+    for operand in operands {
+        if crate::set::is_null_output(operand) {
+            continue;
+        }
+        let ty = operand.scalar_type()?;
+        let width = match ty.scalar {
+            Varchar | Character | TinyText | Text | MediumText | LongText | HexString => {
+                lob |= matches!(ty.scalar, Text | MediumText | LongText);
+                let rank = match operand {
+                    Expression::Column(_) | Expression::OuterColumn { .. } => Some(IMPLICIT_COLLATION),
+                    Expression::Literal(_) => Some(COERCIBLE_COLLATION),
+                    _ => None,
+                };
+                text_collation = Some(match text_collation {
+                    Some(previous) => concat_collation(previous, (ty.collation, rank))?,
+                    None => (ty.collation, rank),
+                });
+                ty.length
+            }
+            Integer(_) => {
+                numeric = true;
+                i32::from(ty.precision)
+            }
+            Decimal | CompactDecimal | UnsignedDecimal if ty.precision >= 0 && ty.scale >= 0 => {
+                numeric = true;
+                i32::from(ty.precision) + i32::from(ty.scale > 0) + 1
+            }
+            _ => return None,
+        };
+        if width < 0 {
+            return None;
+        }
+        length = length.checked_add(width)?;
+    }
+    let collation = text_collation.map_or(
+        if numeric { connection_collation } else { BINARY_COLLATION }, |(collation, _)| collation,
+    );
+    let (scalar, length) = if lob {
+        (LongText, LONG_TEXT_LENGTH)
+    } else {
+        (Varchar, if length == 0 { MAX_VARCHAR_LENGTH } else { length.min(MAX_VARCHAR_LENGTH) })
+    };
+    Some(ColumnType {
+        scalar, nullable: true, precision: -1, scale: -1, length,
+        length_in_characters: collation != BINARY_COLLATION, collation,
+    })
+}
+
+fn concat_collation(left: (u16, Option<u8>), right: (u16, Option<u8>)) -> Option<(u16, Option<u8>)> {
+    let (left_id, left_rank) = left;
+    let (right_id, right_rank) = right;
+    if left_id == right_id {
+        return Some((left_id, left_rank.zip(right_rank).map(|(left, right)| left.min(right))));
+    }
+    // The binary charset can participate with any charset. For two text collations,
+    // only the known binary and general collations of the same charset can be compared here.
+    let binary = left_id == BINARY_COLLATION || right_id == BINARY_COLLATION;
+    if !binary && !matches!((left_id, right_id), (UTF8MB4_BIN_COLLATION, UTF8MB4_GENERAL_CI)
+        | (UTF8MB4_GENERAL_CI, UTF8MB4_BIN_COLLATION))
+    {
+        return None;
+    }
+    let (left_rank, right_rank) = (left_rank?, right_rank?);
+    if left_rank < right_rank || (left_rank == right_rank
+        && matches!(left_id, BINARY_COLLATION | UTF8MB4_BIN_COLLATION))
+    {
+        Some(left)
+    } else {
+        Some(right)
+    }
 }
 
 fn coalesce_type(operands: &[Expression]) -> Option<Option<ColumnType>> {

@@ -273,6 +273,8 @@ mod ffi {
         Truncate,
         Power,
         Logarithm,
+        Concat,
+        ConcatOperator,
         IfNull,
         Coalesce,
         NullIf,
@@ -3467,8 +3469,14 @@ impl EncodedExpressions {
                 let binding = self.operation(ffi::OperationKind::Truncate, Expression::Null, Expression::Null, operands.into_vec());
                 return self.push_operation(binding);
             }
+            Expression::Concat { name: None, operands, .. } => {
+                let [left, right]: [Expression; 2] = operands.into_vec().try_into().ok().expect("binary concat");
+                let binding = self.operation(ffi::OperationKind::ConcatOperator, left, right, Vec::new());
+                return self.push_operation(binding);
+            }
             value @ (Expression::Numeric { .. } | Expression::Round { .. } | Expression::Power { .. }
                 | Expression::Logarithm { .. }
+                | Expression::Concat { name: Some(_), .. }
                 | Expression::IfNull { .. } | Expression::NullIf { .. }) => {
                 let (kind, name, operands) = match value {
                     Expression::Numeric { function, name, operands, .. } => {
@@ -3500,6 +3508,7 @@ impl EncodedExpressions {
                     Expression::Round { name, operands, .. } => (ffi::OperationKind::Round, name, operands),
                     Expression::Power { name, operands, .. } => (ffi::OperationKind::Power, name, operands),
                     Expression::Logarithm { name, operands, .. } => (ffi::OperationKind::Logarithm, name, operands),
+                    Expression::Concat { name: Some(name), operands, .. } => (ffi::OperationKind::Concat, name, operands),
                     Expression::IfNull { name, operands, .. } => (ffi::OperationKind::IfNull, name, operands),
                     Expression::NullIf { name, operands, .. } => (ffi::OperationKind::NullIf, name, operands),
                     _ => unreachable!(),
