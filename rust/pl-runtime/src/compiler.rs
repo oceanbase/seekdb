@@ -780,6 +780,23 @@ enum SignalItem<'a> {
     Message(&'a Node),
 }
 
+fn native_signal_integer(node: &Node) -> Option<Input<'_>> {
+    match Input::decode(node)? {
+        value @ (Input::Variable(_) | Input::Literal(Value::Null)) => Some(value),
+        Input::Integer(value) if i32::try_from(value).is_ok() => Some(Input::Integer(value)),
+        _ => None,
+    }
+}
+
+fn native_signal_message(node: &Node) -> Option<Value> {
+    let literal = node.as_literal()?;
+    match literal.kind {
+        LiteralKind::String => Some(Value::Binary(Arc::from(literal.text))),
+        LiteralKind::Null => Some(Value::Null),
+        _ => None,
+    }
+}
+
 struct SignalStatement<'a> {
     resignal: bool,
     condition: Option<&'a Node>,
@@ -3061,6 +3078,13 @@ impl<'a> Binder<'a> {
     }
 
     fn bind_signal(&mut self, statement: SignalStatement<'a>) -> Result<(), CompileError> {
+        if statement.resignal && self.handler_depth == 0 && statement.items.iter().any(|item| match item {
+            SignalItem::Errno(node) => native_signal_integer(node).is_none(),
+            SignalItem::Message(node) => native_signal_message(node).is_none(),
+        }) {
+            // The old compiler defers this error to the RESIGNAL statement.
+            return Err(CompileError::Unsupported);
+        }
         let sqlstate = statement
             .condition
             .map(|node| {
@@ -3093,14 +3117,7 @@ impl<'a> Binder<'a> {
         } else {
             None
         };
-        let native_message = text.and_then(|node| {
-            let literal = node.as_literal()?;
-            match literal.kind {
-                LiteralKind::String => Some(Value::Binary(Arc::from(literal.text))),
-                LiteralKind::Null => Some(Value::Null),
-                _ => None,
-            }
-        });
+        let native_message = text.and_then(native_signal_message);
         let first_request = self.instructions.len();
         let (mysql_errno, message) =
             if (errno.is_none() || native_errno.is_some()) && (text.is_none() || native_message.is_some()) {
@@ -3138,10 +3155,8 @@ impl<'a> Binder<'a> {
     }
 
     fn signal_integer(&self, node: &'a Node) -> Result<Option<Input<'a>>, CompileError> {
-        let input = match Input::decode(node) {
-            Some(value @ (Input::Variable(_) | Input::Literal(Value::Null))) => value,
-            Some(Input::Integer(value)) if i32::try_from(value).is_ok() => Input::Integer(value),
-            _ => return Ok(None),
+        let Some(input) = native_signal_integer(node) else {
+            return Ok(None);
         };
         if matches!(&input, Input::Variable(name) if self.lookup(name).is_none())
             && self.options.package_scope.is_some()
