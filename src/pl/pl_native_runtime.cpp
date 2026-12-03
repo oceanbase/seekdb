@@ -1691,6 +1691,12 @@ static int compile_body(const peg::Node &syntax, const NativeSqlPrepareContext &
   ObCStringHelper identifier_text;
   switch (result->status) {
     case BodyStatus::Compiled:
+      if (result->references_package_state) {
+        context.ast_.set_rps();
+      }
+      if (result->references_session_state) {
+        context.ast_.set_external_state();
+      }
       return OB_SUCCESS;
     case BodyStatus::PrecisionTooLarge: {
       const auto precision = static_cast<int16_t>(std::min<uint64_t>(result->precision, INT16_MAX));

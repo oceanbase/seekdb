@@ -177,6 +177,8 @@ pub struct CompiledBody {
     pub has_return: bool,
     pub has_handlers: bool,
     pub has_signal: bool,
+    pub references_package_state: bool,
+    pub references_session_state: bool,
     pub sql_commands: Vec<BoundSql>,
     pub cursor_slots: usize,
     pub trigger_fields: Vec<BoundTriggerField>,
@@ -775,11 +777,6 @@ enum BlockDeclaration<'a> {
     },
 }
 
-enum SignalItem<'a> {
-    Errno(&'a Node),
-    Message(&'a Node),
-}
-
 fn native_signal_integer(node: &Node) -> Option<Input<'_>> {
     match Input::decode(node)? {
         value @ (Input::Variable(_) | Input::Literal(Value::Null)) => Some(value),
@@ -800,27 +797,16 @@ fn native_signal_message(node: &Node) -> Option<Value> {
 struct SignalStatement<'a> {
     resignal: bool,
     condition: Option<&'a Node>,
-    items: Vec<SignalItem<'a>>,
+    items: &'a [Node],
 }
 
 impl<'a> SignalStatement<'a> {
-    fn decode(node: &'a Node) -> Option<Self> {
-        let items = signal_items(node)
-            .iter()
-            .map(|item| {
-                let value = signal_item_expression(item);
-                match signal_item_name(item) {
-                    "MYSQL_ERRNO" => Some(SignalItem::Errno(value)),
-                    "MESSAGE_TEXT" => Some(SignalItem::Message(value)),
-                    _ => None,
-                }
-            })
-            .collect::<Option<Vec<_>>>()?;
-        Some(Self {
+    fn decode(node: &'a Node) -> Self {
+        Self {
             resignal: node.kind() == NodeKind::PlResignal,
             condition: signal_has_condition(node).then(|| signal_condition(node)),
-            items,
-        })
+            items: signal_items(node),
+        }
     }
 }
 
@@ -1176,7 +1162,7 @@ impl<'a> Statement<'a> {
             NodeKind::PlDo => Some(Self::Do(do_expressions(statement).iter()
                 .map(RoutineValue::decode_with_function).collect::<Option<_>>()?)),
             NodeKind::PlSignal | NodeKind::PlResignal => {
-                Some(Self::Signal(SignalStatement::decode(statement)?))
+                Some(Self::Signal(SignalStatement::decode(statement)))
             }
             NodeKind::PlSql => {
                 let targets = routine_sql_targets(statement)?;
@@ -1735,6 +1721,8 @@ struct Binder<'a> {
     positional_types: &'a [SqlType],
     trigger: TriggerBindings,
     package_reads: HashMap<Vec<u8>, Binding>,
+    references_package_state: bool,
+    references_session_state: bool,
     unbound_package_functions: HashSet<*const Node>,
 }
 
@@ -3078,9 +3066,15 @@ impl<'a> Binder<'a> {
     }
 
     fn bind_signal(&mut self, statement: SignalStatement<'a>) -> Result<(), CompileError> {
-        if statement.resignal && self.handler_depth == 0 && statement.items.iter().any(|item| match item {
-            SignalItem::Errno(node) => native_signal_integer(node).is_none(),
-            SignalItem::Message(node) => native_signal_message(node).is_none(),
+        let has_attributes = statement.items.iter()
+            .any(|item| !matches!(signal_item_name(item), "MYSQL_ERRNO" | "MESSAGE_TEXT"));
+        if statement.resignal && self.handler_depth == 0 && statement.items.iter().any(|item| {
+            let value = signal_item_expression(item);
+            match signal_item_name(item) {
+                "MYSQL_ERRNO" => native_signal_integer(value).is_none(),
+                "MESSAGE_TEXT" => native_signal_message(value).is_none(),
+                _ => true,
+            }
         }) {
             // The old compiler defers this error to the RESIGNAL statement.
             return Err(CompileError::Unsupported);
@@ -3103,12 +3097,24 @@ impl<'a> Binder<'a> {
             return Err(CompileError::ResignalOutsideHandler);
         }
         let (mut errno, mut text) = (None, None);
+        let mut attributes = HashSet::new();
         for item in statement.items {
-            let (destination, value, name) = match item {
-                SignalItem::Errno(value) => (&mut errno, value, "MYSQL_ERRNO"),
-                SignalItem::Message(value) => (&mut text, value, "MESSAGE_TEXT"),
+            let value = signal_item_expression(item);
+            let (destination, name) = match signal_item_name(item) {
+                "MYSQL_ERRNO" => (&mut errno, "MYSQL_ERRNO"),
+                "MESSAGE_TEXT" => (&mut text, "MESSAGE_TEXT"),
+                name => {
+                    if !attributes.insert(name) {
+                        return Err(CompileError::Unsupported);
+                    }
+                    self.bind_signal_attribute(value)?;
+                    continue;
+                }
             };
             if destination.replace(value).is_some() {
+                if has_attributes {
+                    return Err(CompileError::Unsupported);
+                }
                 return Err(CompileError::DuplicateSignalItem(name));
             }
         }
@@ -3151,6 +3157,46 @@ impl<'a> Binder<'a> {
                 invalid_item_code: self.options.invalid_signal_item_code,
             }));
         self.defer_sql_warnings(first_request, &requests.collect::<Vec<_>>());
+        Ok(())
+    }
+
+    // The diagnostic executor consumes only MYSQL_ERRNO and MESSAGE_TEXT.
+    // Resolve the other attributes for name checking and routine metadata.
+    fn bind_signal_attribute(&mut self, node: &Node) -> Result<(), CompileError> {
+        match node.kind() {
+            NodeKind::UserVariable => {
+                host_variable_name(node, true).ok_or(CompileError::Unsupported)?;
+                self.references_session_state = true;
+            }
+            NodeKind::SystemVariable => {
+                let name = host_variable_name(node, false).ok_or(CompileError::Unsupported)?;
+                let scope = match variable_scope(node) {
+                    sql_parser::VariableScope::Default | sql_parser::VariableScope::Session =>
+                        VariableArgumentScope::SessionSystem,
+                    sql_parser::VariableScope::Global => VariableArgumentScope::GlobalSystem,
+                    _ => return Err(CompileError::Unsupported),
+                };
+                if !(self.options.system_variable_exists)(name)
+                    || (self.options.session_argument_type)(name, scope).is_none()
+                {
+                    return Err(CompileError::Unsupported);
+                }
+                self.references_session_state = true;
+            }
+            _ => {
+                if let Some(name) = identifier(node) {
+                    if self.lookup(name).is_none() {
+                        self.options.package_scope.and_then(|scope| (scope.variable)(name))
+                            .ok_or(CompileError::Unsupported)?;
+                        self.references_package_state = true;
+                    }
+                } else if let Some((row, name)) = trigger_field_reference(node) {
+                    self.trigger.lookup(row, name)?;
+                } else if !matches!(Input::decode(node), Some(Input::Literal(_) | Input::Integer(_) | Input::String(..))) {
+                    return Err(CompileError::Unsupported);
+                }
+            }
+        }
         Ok(())
     }
 
@@ -5215,6 +5261,8 @@ fn compile_body(
         positional_types,
         trigger,
         package_reads: HashMap::new(),
+        references_package_state: false,
+        references_session_state: false,
         unbound_package_functions,
     };
     let mut outputs = Vec::new();
@@ -5284,6 +5332,8 @@ fn compile_body(
         has_return,
         has_handlers,
         has_signal,
+        references_package_state: binder.references_package_state,
+        references_session_state: binder.references_session_state,
         sql_commands: binder.sql_commands,
         cursor_slots,
         trigger_fields: binder.trigger.fields,

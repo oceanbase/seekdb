@@ -366,6 +366,8 @@ mod ffi {
         has_return: bool,
         has_handlers: bool,
         has_signal: bool,
+        references_package_state: bool,
+        references_session_state: bool,
         sql_commands: Vec<BoundSql>,
         cursor_slots: usize,
         trigger_fields: Vec<BoundTriggerField>,
@@ -1386,6 +1388,8 @@ fn compile_body(
         has_return: false,
         has_handlers: false,
         has_signal: false,
+        references_package_state: false,
+        references_session_state: false,
         sql_commands: Vec::new(),
         cursor_slots: 0,
         trigger_fields: Vec::new(),
@@ -1776,6 +1780,8 @@ fn compile_body(
             result.has_return = body.has_return;
             result.has_handlers = body.has_handlers;
             result.has_signal = body.has_signal;
+            result.references_package_state = body.references_package_state;
+            result.references_session_state = body.references_session_state;
             BodyStatus::Compiled
         }
         Err(CompileError::Declaration { name, precision, scale, error }) => {
