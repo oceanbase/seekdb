@@ -483,6 +483,7 @@ mod ffi {
         ClearDiagnostics,
         ApplyDeferredWarnings,
         Sql,
+        SetUserVariableFromQuery,
         ScalarQuery,
         ScopedScalar,
         CaseCompare,
@@ -1517,6 +1518,11 @@ fn compile_body(
                             is_default,
                         };
                         (Op::Sql, 0, Vec::new(), false)
+                    }
+                    CommandKind::SetUserVariableFromQuery { name, offset } => {
+                        setting = ffi::VariableSetting { scope: ffi::SettingScope::User, name, is_default: false };
+                        source_offset = offset;
+                        (Op::SetUserVariableFromQuery, 0, Vec::new(), false)
                     }
                     CommandKind::Diagnostics { stacked, slots } => (Op::Sql, 0, slots, stacked),
                     CommandKind::ReadPackageVariable(variable) | CommandKind::WritePackageVariable(variable) => {

@@ -34,6 +34,14 @@ BEGIN
   SET @dynamic_value = (SELECT value FROM dynamic_source WHERE id = key_to_find);
   SELECT @dynamic_value INTO seen;
 END//
+CREATE PROCEDURE dynamic_compound(IN n BIGINT, OUT caught INT)
+BEGIN
+  DECLARE CONTINUE HANDLER FOR 1242 SET caught = 1242;
+  SET @before_query = 10,
+      @dynamic_value = (SELECT value FROM dynamic_source WHERE id >= n AND id >= n),
+      @after_query = 20;
+  SET caught = 0;
+END//
 DELIMITER ;//
 SET @pl_double = NULL, @pl_original = NULL;
 --enable_query_log
@@ -51,9 +59,17 @@ SELECT @dynamic_value, @seen;
 CALL dynamic_into(10, @seen);
 SELECT @dynamic_value, @seen;
 --disable_query_log
+INSERT INTO dynamic_source VALUES (11, 33);
+--enable_query_log
+SET @before_query = 1, @dynamic_value = 2, @after_query = 3, @caught = 4;
+--error 1242
+CALL dynamic_compound(0, @caught);
+SELECT @before_query, @dynamic_value, @after_query, @caught;
+--disable_query_log
 DROP PROCEDURE set_session_values;
 DROP PROCEDURE prepared_write;
 DROP PROCEDURE dynamic_into;
+DROP PROCEDURE dynamic_compound;
 DROP TABLE prepared_rows;
 DROP TABLE dynamic_source;
 --enable_query_log

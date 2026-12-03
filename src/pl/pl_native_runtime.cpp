@@ -1728,15 +1728,11 @@ static int prepare_sql_scalar(NativeSqlPrepareContext &context, const ObString &
   return ret;
 }
 
-static int prepare_scalar_query(NativeSqlPrepareContext &context, const ObString &text,
-                                const std::vector<NativeBinding> &bindings, size_t start,
-                                size_t input_count, const ObDataType *expected_type, bool ignore_failure,
-                                ObRawExpr *&output)
+static int prepare_bound_scalar_query(NativeSqlPrepareContext &context, const ObString &text,
+                                      ObString &sql, ObString &prepared)
 {
   int ret = OB_SUCCESS;
-  ObString sql;
   OZ (ob_write_string(context.allocator_, text, sql));
-  ObString prepared;
   stmt::StmtType kind = stmt::T_NONE;
   bool for_update = false;
   OZ (ObSPIService::prepare_bound_sql(context.allocator_, context.session_, *context.runtime_,
@@ -1750,13 +1746,31 @@ static int prepare_scalar_query(NativeSqlPrepareContext &context, const ObString
   OZ (ObSPIService::collect_bound_sql_dependencies(*parsed.statement(), context.allocator_,
         context.session_, context.schema_guard_, dependencies));
   OZ (ObPLDependencyUtil::add_dependency_objects(&context.ast_.get_dependency_table(), dependencies));
+  if (OB_SUCC(ret)) {
+    if (!context.ast_.is_modifies_sql_data()) {
+      context.ast_.set_reads_sql_data();
+    }
+    context.ast_.set_external_state();
+  }
+  return ret;
+}
+
+static int prepare_scalar_query(NativeSqlPrepareContext &context, const ObString &text,
+                                const std::vector<NativeBinding> &bindings, size_t start,
+                                size_t input_count, const ObDataType *expected_type, bool ignore_failure,
+                                ObRawExpr *&output)
+{
+  int ret = OB_SUCCESS;
+  ObString sql;
+  ObString prepared;
+  OZ (prepare_bound_scalar_query(context, text, sql, prepared));
   auto &factory = context.ast_.get_expr_factory();
   ObPlQueryRefRawExpr *expression = nullptr;
   OZ (factory.create_raw_expr(T_FUN_SUBQUERY, expression));
   CK (OB_NOT_NULL(expression));
   OX (expression->set_route_sql(sql));
   OX (expression->set_ps_sql(prepared));
-  OX (expression->set_stmt_type(kind));
+  OX (expression->set_stmt_type(stmt::T_SELECT));
   OX (expression->set_is_called_in_sql(false));
   ObRawExprResType type;
   if (expected_type == nullptr) {
@@ -1793,12 +1807,29 @@ static int prepare_scalar_query(NativeSqlPrepareContext &context, const ObString
   }
   OZ (expression->formalize(&context.session_));
   OX (output = expression);
-  if (OB_SUCC(ret)) {
-    if (!context.ast_.is_modifies_sql_data()) {
-      context.ast_.set_reads_sql_data();
-    }
-    context.ast_.set_external_state();
-  }
+  return ret;
+}
+
+static int prepare_user_variable_query(NativeSqlPrepareContext &context, const ObString &text,
+                                       const ObString &name, NativeDynamicSql &request)
+{
+  int ret = OB_SUCCESS;
+  ObString sql;
+  ObString prepared;
+  OZ (prepare_bound_scalar_query(context, text, sql, prepared));
+  auto &factory = context.ast_.get_expr_factory();
+  ObCollationType collation = CS_TYPE_INVALID;
+  OZ (context.session_.get_collation_connection(collation));
+  ObConstRawExpr *sql_expr = nullptr;
+  OZ (ObRawExprUtils::build_const_string_expr(factory, ObCharType, prepared, collation, sql_expr));
+  OX (request.sql_expression_ = context.ast_.get_expr_count());
+  OZ (context.ast_.add_expr(sql_expr));
+  ObRawExpr *target = nullptr;
+  OZ (ObRawExprUtils::build_get_user_var(factory, name, target, &context.session_));
+  OZ (ObRawExprUtils::extract_real_result_type(*target, context.session_, request.target_type_));
+  OX (request.target_expression_ = context.ast_.get_expr_count());
+  OZ (context.ast_.add_expr(target));
+  OX (request.integer_range_ = ObPLIntegerRange().range_);
   return ret;
 }
 
@@ -2063,6 +2094,18 @@ int prepare_routine_sql(NativeSqlPrepareContext &context,
       const auto &setting = command.setting;
       const ObString name(setting.name.size(), reinterpret_cast<const char *>(setting.name.data()));
       const bool user = setting.scope == runtime::SettingScope::User;
+      if (command.op == Op::SetUserVariableFromQuery) {
+        CK (user && !name.empty() && !setting.is_default && command.outputs.empty());
+        const ObString text(command.sql.size(), reinterpret_cast<const char *>(command.sql.data()));
+        NativeDynamicSql request{};
+        OZ (prepare_user_variable_query(context, text, name, request));
+        OX (commands.push_back({std::move(request), std::move(bindings)}));
+        if (OB_FAIL(ret)) {
+          record_pl_error_location(context.session_, pl_source_location(context.source_, command.source_offset),
+                                   context.ast_.get_db_name(), context.ast_.get_package_name(), context.ast_.get_name());
+        }
+        continue;
+      }
       const auto scope = user ? ObSetVar::SET_SCOPE_NEXT_TRANS
           : setting.scope == runtime::SettingScope::Global ? ObSetVar::SET_SCOPE_GLOBAL : ObSetVar::SET_SCOPE_SESSION;
       CK (!name.empty() && command.op == Op::Sql && command.outputs.empty());

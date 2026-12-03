@@ -23,3 +23,9 @@ CALL dynamic_into(10, @seen);
 SELECT @dynamic_value, @seen;
 @dynamic_value	@seen
 NULL	NULL
+SET @before_query = 1, @dynamic_value = 2, @after_query = 3, @caught = 4;
+CALL dynamic_compound(0, @caught);
+ERROR 21000: Subquery returns more than 1 row
+SELECT @before_query, @dynamic_value, @after_query, @caught;
+@before_query	@dynamic_value	@after_query	@caught
+10	2	3	4

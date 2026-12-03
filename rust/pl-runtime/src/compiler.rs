@@ -174,6 +174,7 @@ pub enum CommandKind {
     CaseCompare,
     Diagnostics { stacked: bool, slots: Vec<Slot> },
     Setting { name: Vec<u8>, scope: SettingScope, is_default: bool },
+    SetUserVariableFromQuery { name: Vec<u8>, offset: usize },
     Call(ProcedureCall),
     ReadPackageVariable(PackageVariable),
     WritePackageVariable(PackageVariable),
@@ -944,7 +945,7 @@ impl<'a> SqlTarget<'a> {
 
 enum Assignment<'a> {
     Unqualified { name: &'a [u8], value: Option<RoutineValue<'a>> },
-    Setting { name: &'a [u8], scope: SettingScope, value: Option<Input<'a>> },
+    Setting { name: &'a [u8], scope: SettingScope, value: Option<RoutineValue<'a>> },
     TriggerField { row: TriggerRow, name: &'a [u8], value: RoutineValue<'a> },
 }
 
@@ -990,7 +991,7 @@ impl<'a> Assignment<'a> {
             }),
         };
         let name = host_variable_name(target, scope == SettingScope::User)?;
-        let value = if is_default { None } else { Some(Input::decode(value)?) };
+        let value = if is_default { None } else { Some(RoutineValue::decode(value)?) };
         Some(Self::Setting { name, scope, value })
     }
 }
@@ -1606,6 +1607,7 @@ struct Binder<'a> {
     sql_commands: Vec<BoundSql>,
     handlers: Vec<BoundHandler>,
     active_handlers: Vec<usize>,
+    expanded_set_ranges: Vec<Range<Address>>,
     warning_scopes: Vec<WarningScope>,
     handler_depth: usize,
     labels: Vec<LabelScope<'a>>,
@@ -3022,11 +3024,28 @@ impl<'a> Binder<'a> {
     }
 
     fn protect(&mut self, range: Range<Address>, resume: Address) {
+        self.protect_statement(range, resume, true);
+    }
+
+    fn protect_statement(&mut self, range: Range<Address>, resume: Address, protect_continue: bool) {
         if !range.is_empty() {
             for &handler in &self.active_handlers {
-                self.handlers[handler]
-                    .protected
-                    .push((range.clone(), resume));
+                let handler = &mut self.handlers[handler];
+                if protect_continue || !handler.continues {
+                    handler.protected.push((range.clone(), resume));
+                }
+            }
+        }
+    }
+
+    fn protect_expanded_sets(&mut self, first: usize) {
+        let resume = self.instructions.len();
+        for range in self.expanded_set_ranges.drain(first..) {
+            for &handler in &self.active_handlers {
+                let handler = &mut self.handlers[handler];
+                if handler.continues {
+                    handler.protected.push((range.clone(), resume));
+                }
             }
         }
     }
@@ -3069,12 +3088,24 @@ impl<'a> Binder<'a> {
     }
 
     fn finish_sql_warnings(&mut self, start: Address, requests: &[Address]) {
+        let end = self.instructions.len();
+        self.defer_sql_warnings(start, requests);
+        self.protect(end..self.instructions.len(), self.instructions.len());
+    }
+
+    fn defer_sql_warnings(&mut self, start: Address, requests: &[Address]) {
         if !requests.is_empty() {
             let end = self.instructions.len();
             self.warning_scopes.extend(requests.iter().map(|&request| WarningScope { request, start, end }));
             self.instructions.push(Instruction::ApplyDeferredWarnings);
-            self.protect(end..end + 1, end + 1);
         }
+    }
+
+    fn finish_set_warnings(&mut self, start: Address) {
+        let requests = (start..self.instructions.len())
+            .filter(|&index| matches!(self.instructions[index], Instruction::Sql { .. }))
+            .collect::<Vec<_>>();
+        self.defer_sql_warnings(start, &requests);
     }
 
     fn native_text_collation(
@@ -3377,6 +3408,7 @@ impl<'a> Binder<'a> {
     fn bind_case(&mut self, statement: CaseStatement<'a>) -> Result<(), CompileError> {
         let mut checks = Vec::new();
         let start = self.instructions.len();
+        let expanded = self.expanded_set_ranges.len();
         let mut warnings = Vec::new();
         let scalar_selector = statement.selector.as_ref().and_then(|selector| match selector {
             RoutineValue::Scalar { input, .. } => Some(input),
@@ -3548,6 +3580,7 @@ impl<'a> Binder<'a> {
         for range in checks {
             self.protect(range, self.instructions.len());
         }
+        self.protect_expanded_sets(expanded);
         Ok(())
     }
 
@@ -3652,6 +3685,7 @@ impl<'a> Binder<'a> {
         let entry = self.instructions.len();
         let mut warnings = Vec::new();
         let mut predicates = Vec::new();
+        let expanded = self.expanded_set_ranges.len();
         let while_condition = if let LoopCondition::While(ref predicate) = condition {
             let condition = self.bind_control_predicate(predicate, &mut warnings)?;
             let branch = self.instructions.len();
@@ -3692,6 +3726,7 @@ impl<'a> Binder<'a> {
         for range in predicates {
             self.protect(range, self.instructions.len());
         }
+        self.protect_expanded_sets(expanded);
         Ok(())
     }
 
@@ -3732,6 +3767,7 @@ impl<'a> Binder<'a> {
         for statement in statements {
             let start = self.instructions.len();
             let mut protected_end = None;
+            let mut protect_continue = true;
             match statement {
                 Statement::Block { label, block } => {
                     if let Some(label) = &label {
@@ -3804,7 +3840,7 @@ impl<'a> Binder<'a> {
                     )) {
                         self.instructions.push(Instruction::ClearDiagnostics);
                     }
-                    let first = self.instructions.len();
+                    let mut first = self.instructions.len();
                     let mut defer_warnings = assignments.len() > 1;
                     for assignment in assignments {
                         match assignment {
@@ -3841,7 +3877,21 @@ impl<'a> Binder<'a> {
                                 }
                             }
                             Assignment::Setting { name, scope, value } => {
-                                self.bind_setting(name, scope, value.as_ref())?;
+                                match &value {
+                                    Some(RoutineValue::Scalar { input, .. }) => self.bind_setting(name, scope, Some(input))?,
+                                    Some(RoutineValue::Sql { expression, .. }) if scope == SettingScope::User => {
+                                        // In PL this SET expands into sibling statements before CONTINUE wraps
+                                        // ordinary statements. Block-wide EXIT handlers still cover the group.
+                                        protect_continue = false;
+                                        if defer_warnings {
+                                            self.finish_set_warnings(first);
+                                        }
+                                        self.bind_user_variable_query(name, expression)?;
+                                        first = self.instructions.len();
+                                    }
+                                    Some(RoutineValue::Sql { .. }) => return Err(CompileError::Unsupported),
+                                    None => self.bind_setting(name, scope, None)?,
+                                }
                             }
                             Assignment::TriggerField { row, name, value } => {
                                 let (target, _) = self.trigger.write(row, name)?;
@@ -3850,10 +3900,10 @@ impl<'a> Binder<'a> {
                         }
                     }
                     if defer_warnings {
-                        let end = self.instructions.len();
-                        let requests = (first..end).filter(|&index| matches!(self.instructions[index], Instruction::Sql { .. }))
-                            .collect::<Vec<_>>();
-                        self.finish_sql_warnings(first, &requests);
+                        self.finish_set_warnings(first);
+                    }
+                    if !protect_continue && self.active_handlers.iter().any(|&index| self.handlers[index].continues) {
+                        self.expanded_set_ranges.push(start..self.instructions.len());
                     }
                 }
                 Statement::If {
@@ -3862,6 +3912,7 @@ impl<'a> Binder<'a> {
                     alternative,
                 } => {
                     let mut warnings = Vec::new();
+                    let expanded = self.expanded_set_ranges.len();
                     let condition = self.bind_control_predicate(&condition, &mut warnings)?;
                     let branch = self.instructions.len();
                     self.instructions.push(Instruction::Branch {
@@ -3880,10 +3931,11 @@ impl<'a> Binder<'a> {
                     self.instructions[skip_alternative] =
                         Instruction::Jump(self.instructions.len());
                     self.finish_sql_warnings(start, &warnings);
+                    self.protect_expanded_sets(expanded);
                 }
             }
             let end = self.instructions.len();
-            self.protect(start..protected_end.unwrap_or(end), end);
+            self.protect_statement(start..protected_end.unwrap_or(end), end, protect_continue);
         }
         Ok(())
     }
@@ -4524,6 +4576,20 @@ impl<'a> Binder<'a> {
         Ok(())
     }
 
+    fn bind_user_variable_query(&mut self, name: &[u8], query: &PlSqlExpression<'a>) -> Result<(), CompileError> {
+        let BoundSqlExpression { sql, values, locals } = self.bind_sql_expression(query)?;
+        let command = self.add_sql(BoundSql {
+            kind: CommandKind::SetUserVariableFromQuery { name: name.to_vec(), offset: query.expression().span().start },
+            route_position: None,
+            route_sql: Vec::new(),
+            sql,
+            inputs: locals.into_iter().map(|binding| binding.ty).collect(),
+            outputs: Vec::new(),
+        })?;
+        self.instructions.push(Instruction::Sql { command, bindings: values, outputs: Box::default() });
+        Ok(())
+    }
+
     fn bind_sql(&mut self, statement: &'a Node, targets: &[SqlTarget<'a>]) -> Result<(), CompileError> {
         let rewritten = self.rewrite_sql(statement, false)?;
         let (bindings, inputs) = self.sql_inputs(&rewritten)?;
@@ -4759,6 +4825,7 @@ fn compile_body(
         sql_commands: Vec::new(),
         handlers: Vec::new(),
         active_handlers: Vec::new(),
+        expanded_set_ranges: Vec::new(),
         warning_scopes: Vec::new(),
         handler_depth: 0,
         labels: Vec::new(),
