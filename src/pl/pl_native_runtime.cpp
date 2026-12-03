@@ -1900,8 +1900,8 @@ static int prepare_sql_scalar(NativeSqlPrepareContext &context, const ObString &
       nullptr, &parameters, nullptr, *parsed.statement(), parsed.source(), expression, columns,
       variables, aggregates, windows, subqueries, functions, operators, false));
   CK (OB_NOT_NULL(expression));
-  CK (aggregates.empty() && windows.empty() && subqueries.empty() && functions.empty());
-  OV (allow_stored_function || columns.empty(), OB_NOT_SUPPORTED);
+  CK ((allow_stored_function || columns.empty())
+      && aggregates.empty() && windows.empty() && subqueries.empty() && functions.empty());
   ObSEArray<ObRawExpr *, 2> bound;
   for (int64_t i = 0; OB_SUCC(ret) && i < columns.count(); ++i) {
     ObRawExpr *function = nullptr;
