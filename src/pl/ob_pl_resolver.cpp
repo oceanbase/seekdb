@@ -8992,11 +8992,22 @@ int ObPLResolver::resolve_routine_block(const peg::Node *parse_tree,
       // CREATE TRIGGER has already validated OLD and NEW against the firing event.
       OZ (resolver.compile_trigger_row_body(*routine_block, source_, routine_ast, TG_TIMING_EVENT_INVALID,
                                            0 == routine_ast.get_name().case_compare("before_row"), *route_sql));
-      if (routine_ast.has_native_trigger()) {
+      if (routine_ast.has_native_body()) {
         LOG_TRACE("compiled trigger PL body in Rust", "routine", routine_ast.get_name(), K(ret));
       }
+    } else if (OB_SUCC(ret) && route_sql != nullptr && !resolve_ctx_.session_info_.is_for_trigger_package()
+               && current_block_->get_namespace().get_block_type() == ObPLBlockNS::BLOCK_PACKAGE_BODY
+               && (routine_info.is_procedure() || routine_info.is_function())) {
+      NativeSqlPrepareContext context{resolve_ctx_.allocator_, resolve_ctx_.session_info_, resolve_ctx_.schema_guard_,
+                                      resolve_ctx_.params_.pl_sql_runtime_, routine_ast, source_,
+                                      &current_block_->get_namespace(), external_ns_.get_parent_ns()};
+      OZ (compile_package_routine_body(*routine_block, context, routine_info, *route_sql));
+      if (routine_ast.has_native_body()) {
+        LOG_TRACE("compiled package PL body in Rust", "package", routine_ast.get_package_name(),
+                  "routine", routine_ast.get_name(), K(ret));
+      }
     }
-    if (OB_SUCC(ret) && !routine_ast.has_native_trigger()) {
+    if (OB_SUCC(ret) && !routine_ast.has_native_body()) {
       OZ (resolver.resolve_root(routine_block, routine_ast));
     }
     if (OB_SUCC(ret)) {
@@ -9049,7 +9060,7 @@ int ObPLResolver::resolve_routine_def(const peg::Node *parse_tree,
     OZ (resolve_routine_block(&peg::subprogram_definition(*parse_tree), *routine_info, *routine_ast, &route_sql));
     OX (routine_ast->get_body()->set_location(
       statement_location(source_, *parse_tree).first_line_, statement_location(source_, *parse_tree).first_column_));
-    if (OB_SUCC(ret) && !routine_ast->has_native_trigger()) {
+    if (OB_SUCC(ret) && !routine_ast->has_native_body()) {
       OZ (ObPLRouter::analyze_stmt(routine_ast->get_body(), route_sql));
     }
     if (OB_FAIL(ret)) {

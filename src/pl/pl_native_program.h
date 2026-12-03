@@ -227,6 +227,8 @@ struct NativeSqlPrepareContext
   sql::ObIPLSqlRuntime *runtime_;
   ObPLFunctionAST &ast_;
   common::ObString source_;
+  const ObPLBlockNS *package_body_ = nullptr;
+  const ObPLBlockNS *package_spec_ = nullptr;
 };
 
 bool native_division_by_zero_is_error(const sql::ObSQLSessionInfo &session);
@@ -235,6 +237,8 @@ int compile_routine_body(const share::schema::ObRoutineInfo &routine, const sql:
 int compile_trigger_body(const peg::Node &syntax, NativeSqlPrepareContext &context,
                          const ObRecordType *old_row, const ObRecordType *new_row,
                          bool writable_new, common::ObString &route_sql);
+int compile_package_routine_body(const peg::Node &syntax, NativeSqlPrepareContext &context,
+                                 const ObPLRoutineInfo &routine, common::ObString &route_sql);
 int prepare_routine_sql(NativeSqlPrepareContext &context,
                             const rust::Vec<runtime::BoundSql> &sql_commands,
                             std::vector<NativeCommand> &commands,

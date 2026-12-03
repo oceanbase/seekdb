@@ -14,6 +14,8 @@
 
 #pragma once
 
+#include "rust/cxx.h"
+
 namespace oceanbase::sql::peg
 {
 struct Node;
@@ -27,5 +29,6 @@ namespace runtime
 {
 struct ProcedureSignature;
 ProcedureSignature lookup_procedure(const NativeSqlPrepareContext &context, const sql::peg::Node &call) noexcept;
+bool package_name_exists(const NativeSqlPrepareContext &context, rust::Slice<const std::uint8_t> name) noexcept;
 }
 }

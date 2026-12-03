@@ -315,7 +315,7 @@ impl Node {
         (column.kind == Kind::Column).then_some(column)
     }
 }
-pub(crate) fn call_name(call: &Node) -> &str {
+pub fn call_name(call: &Node) -> &str {
     if let Some(name) = child(call, Kind::CallName) {
         return name.children.last().unwrap().text.as_str();
     }
@@ -340,7 +340,7 @@ pub(crate) fn call_name(call: &Node) -> &str {
         _ => unreachable!(),
     }
 }
-pub(crate) fn call_qualifiers(call: &Node) -> &[Node] {
+pub fn call_qualifiers(call: &Node) -> &[Node] {
     child(call, Kind::CallName).map_or(&[], |name| &name.children[..name.children.len() - 1])
 }
 pub(crate) fn call_arguments(mut call: &Node) -> &[Node] {

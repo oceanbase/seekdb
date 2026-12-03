@@ -249,7 +249,7 @@ int ObPLRouter::simple_resolve(ObPLFunctionAST &func_ast, ObString &route_sql, b
       const bool writable_new = trigger_event == TG_BEFORE_INSERT || trigger_event == TG_BEFORE_UPDATE;
       OZ (resolver.compile_trigger_row_body(*syntax.statement(), syntax.source(), func_ast,
                                            trigger_event, writable_new, route_sql));
-      native_body = func_ast.has_native_trigger();
+      native_body = func_ast.has_native_body();
       if (native_body) {
         LOG_TRACE("validated trigger PL body in Rust", "routine", routine_info_.get_routine_name(), K(ret));
       }

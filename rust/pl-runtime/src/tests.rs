@@ -30,6 +30,7 @@ const COMPILE_OPTIONS: CompileOptions<'static> = CompileOptions {
         .iter().any(|setting| name.eq_ignore_ascii_case(setting)),
     in_trigger: false,
     procedure_lookup: &|_| crate::compiler::ProcedureLookup::Unsupported,
+    package_scope: None,
 };
 
 #[test]

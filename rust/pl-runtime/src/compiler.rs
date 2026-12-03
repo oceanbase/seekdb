@@ -67,6 +67,12 @@ pub struct CompileOptions<'a> {
     pub system_variable_exists: fn(&[u8]) -> bool,
     pub in_trigger: bool,
     pub procedure_lookup: &'a dyn Fn(&Node) -> ProcedureLookup,
+    pub package_scope: Option<PackageScope<'a>>,
+}
+
+#[derive(Clone, Copy)]
+pub struct PackageScope<'a> {
+    pub name_exists: &'a dyn Fn(&[u8]) -> bool,
 }
 
 pub struct Parameter<'a> {
@@ -3666,6 +3672,9 @@ impl<'a> Binder<'a> {
                                 if let Some(target) = self.lookup(name) {
                                     self.assign_value(target, value.as_ref().ok_or(CompileError::Unsupported)?)?;
                                 } else {
+                                    if self.options.package_scope.is_some() {
+                                        return Err(CompileError::Unsupported);
+                                    }
                                     let input = match &value {
                                         Some(RoutineValue::Scalar(input)) => Some(input),
                                         None => None,
@@ -3733,18 +3742,7 @@ impl<'a> Binder<'a> {
         }
         let query = routine_sql_statement(statement);
         let diagnostics = routine_diagnostics_stacked(statement).is_some();
-        let mut symbols = Vec::new();
-        self.bind_trigger_sql_fields(query, &mut symbols)?;
-        for symbol in embedded_sql_symbols(query, self.source) {
-            if let Some(binding) = self.lookup(&symbol.name) {
-                symbols.push(SqlSymbolBinding {
-                    node: symbol.node,
-                    parameter: binding.slot as i64,
-                });
-            } else if diagnostics {
-                return Err(CompileError::Unsupported);
-            }
-        }
+        let symbols = self.bind_sql_symbols(query, diagnostics)?;
         if cursor {
             rewrite_cursor_query(statement, self.source, &symbols)
         } else {
@@ -3782,20 +3780,38 @@ impl<'a> Binder<'a> {
         &mut self,
         expression: &PlSqlExpression<'a>,
     ) -> Result<BoundSqlExpression, CompileError> {
+        let symbols = self.bind_sql_symbols(expression.expression(), !expression.is_query())?;
+        let rewritten = expression.rewrite(self.source, &symbols).ok_or(CompileError::Unsupported)?;
+        let (values, locals) = self.sql_inputs(&rewritten)?;
+        Ok(BoundSqlExpression { sql: rewritten.sql, values, locals })
+    }
+
+    fn bind_sql_symbols(&self, syntax: &'a Node, locals_only: bool) -> Result<Vec<SqlSymbolBinding<'a>>, CompileError> {
+        if let Some(scope) = self.options.package_scope {
+            for reference in sql_parser::embedded_sql_references(syntax) {
+                if reference.kind == sql_parser::SqlReferenceKind::Column {
+                    let parts = name_parts(reference.node);
+                    if let Some(first) = parts.first() {
+                        let name = first.as_text();
+                        if (parts.len() != 1 || self.lookup(name).is_none()) && (scope.name_exists)(name) {
+                            return Err(CompileError::Unsupported);
+                        }
+                    }
+                }
+            }
+        }
         let mut symbols = Vec::new();
-        self.bind_trigger_sql_fields(expression.expression(), &mut symbols)?;
-        for symbol in embedded_sql_symbols(expression.expression(), self.source) {
+        self.bind_trigger_sql_fields(syntax, &mut symbols)?;
+        for symbol in embedded_sql_symbols(syntax, self.source) {
             if let Some(binding) = self.lookup(&symbol.name) {
                 symbols.push(SqlSymbolBinding {
                     node: symbol.node, parameter: binding.slot as i64,
                 });
-            } else if !expression.is_query() {
+            } else if locals_only {
                 return Err(CompileError::Unsupported);
             }
         }
-        let rewritten = expression.rewrite(self.source, &symbols).ok_or(CompileError::Unsupported)?;
-        let (values, locals) = self.sql_inputs(&rewritten)?;
-        Ok(BoundSqlExpression { sql: rewritten.sql, values, locals })
+        Ok(symbols)
     }
 
     fn bind_trigger_sql_fields(
@@ -4168,6 +4184,17 @@ pub fn compile_routine(
     return_type: Option<SqlType>,
     options: CompileOptions<'_>,
 ) -> Result<Option<CompiledBody>, CompileError> {
+    if let Some(scope) = options.package_scope {
+        use sql_parser::expression::{call_name, call_qualifiers};
+        let refers_to_package = sql_parser::embedded_sql_references(syntax).into_iter().any(|reference| {
+            reference.kind == sql_parser::SqlReferenceKind::Function
+                && ((scope.name_exists)(call_name(reference.node).as_bytes())
+                    || call_qualifiers(reference.node).iter().any(|qualifier| (scope.name_exists)(qualifier.as_text())))
+        });
+        if refers_to_package {
+            return Ok(None);
+        }
+    }
     compile_body(syntax, source, parameters, &[], return_type, None, options)
 }
 

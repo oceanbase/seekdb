@@ -40,6 +40,7 @@ mod ffi {
         #[namespace = "oceanbase::pl"]
         type NativeSqlPrepareContext;
         fn lookup_procedure(context: &NativeSqlPrepareContext, call: &SyntaxNode) -> ProcedureSignature;
+        fn package_name_exists(context: &NativeSqlPrepareContext, name: &[u8]) -> bool;
         fn system_variable_exists(name: &[u8]) -> bool;
         fn time_zone_offset(zone: &ObTimeZoneInfo, seconds: i64, from_utc: bool, offset: &mut i32) -> TimeZoneLookup;
     }
@@ -64,6 +65,7 @@ mod ffi {
         in_trigger: bool,
         anonymous: bool,
         trigger_row_start: usize,
+        in_package: bool,
     }
 
     struct RoutineParameter {
@@ -1333,6 +1335,7 @@ fn compile_body(
     };
     let anonymous = options.anonymous;
     let trigger_row_start = options.trigger_row_start;
+    let package_name_exists = |name: &[u8]| ffi::package_name_exists(context, name);
     let options = CompileOptions {
         overflow: if options.strict { OverflowPolicy::Error } else { OverflowPolicy::Clamp },
         no_unsigned_subtraction: options.no_unsigned_subtraction,
@@ -1354,6 +1357,7 @@ fn compile_body(
         system_variable_exists: ffi::system_variable_exists,
         in_trigger: options.in_trigger,
         procedure_lookup: &procedure_lookup,
+        package_scope: options.in_package.then_some(crate::compiler::PackageScope { name_exists: &package_name_exists }),
     };
     let compiled = if trigger_row_start > 0 {
         use sql_parser::query::TriggerRow;

@@ -31,6 +31,7 @@ mod fts;
 #[allow(clippy::too_many_arguments)]
 mod grammar;
 mod inspect;
+pub use inspect::embedded_sql_references;
 mod lex;
 mod node;
 pub mod numeric;

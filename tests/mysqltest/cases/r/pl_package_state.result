@@ -19,3 +19,11 @@ CALL pl_counter.call_with_package_var(@still_total);
 SELECT @still_total,pl_counter.current_count() AS count;
 @still_total	count
 15	15
+CALL pl_scalar_scope.adjust(7.250,@adjusted);
+SELECT @adjusted;
+@adjusted
+7.375
+CALL pl_scalar_scope.store_shadow(42);
+SELECT pl_scalar_scope.read_shadow() AS stored_private, @@session.sort_buffer_size=@original_sort_buffer_size AS same_session;
+stored_private	same_session
+42	1

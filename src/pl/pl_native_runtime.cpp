@@ -1007,16 +1007,16 @@ ObPLFunction::~ObPLFunction()
 
 ObPLFunctionAST::~ObPLFunctionAST()
 {
-  if (native_trigger_ != nullptr) {
-    native_trigger_->~NativeRoutine();
+  if (native_body_ != nullptr) {
+    native_body_->~NativeRoutine();
   }
 }
 
-NativeRoutine *ObPLFunctionAST::take_native_trigger()
+NativeRoutine *ObPLFunctionAST::take_native_body()
 {
-  auto *trigger = native_trigger_;
-  native_trigger_ = nullptr;
-  return trigger;
+  auto *body = native_body_;
+  native_body_ = nullptr;
+  return body;
 }
 
 namespace
@@ -1193,6 +1193,10 @@ runtime::ProcedureSignature runtime::lookup_procedure(const NativeSqlPrepareCont
 {
   ProcedureSignature result{};
   result.state = CallState::None;
+  // A package can shadow a catalog routine with a sibling declaration.
+  if (context.package_body_ != nullptr) {
+    return result;
+  }
   const auto names = peg::routine_call_names(call);
   if (names.empty() || names.size() > 2) {
     return result;
@@ -1243,6 +1247,34 @@ runtime::ProcedureSignature runtime::lookup_procedure(const NativeSqlPrepareCont
   result.id = routine->get_routine_id();
   result.version = routine->get_schema_version();
   return result;
+}
+
+bool runtime::package_name_exists(const NativeSqlPrepareContext &context, rust::Slice<const std::uint8_t> name) noexcept
+{
+  const ObString spelling(name.size(), reinterpret_cast<const char *>(name.data()));
+  for (const auto *scope : {context.package_body_, context.package_spec_}) {
+    if (scope == nullptr) {
+      continue;
+    }
+    if (ObCharset::case_insensitive_equal(spelling, scope->get_package_name())) {
+      return true;
+    }
+    const auto *symbols = scope->get_symbol_table();
+    for (int64_t i = 0; i < scope->get_symbols().count(); ++i) {
+      const auto *variable = symbols->get_symbol(scope->get_symbols().at(i));
+      if (variable != nullptr && ObCharset::case_insensitive_equal(spelling, variable->get_name())) {
+        return true;
+      }
+    }
+    for (int64_t i = 0; i < scope->get_routines().count(); ++i) {
+      const ObPLRoutineInfo *routine = nullptr;
+      if (scope->get_routine_info(scope->get_routines().at(i), routine) != OB_SUCCESS
+          || (routine != nullptr && ObCharset::case_insensitive_equal(spelling, routine->get_name()))) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 bool native_division_by_zero_is_error(const ObSQLSessionInfo &session)
@@ -1329,13 +1361,15 @@ static int compile_body(const peg::Node &syntax, const NativeSqlPrepareContext &
       calendar_dates,
       session.is_for_trigger_package(),
       anonymous,
-      trigger_row_start};
+      trigger_row_start,
+      context.package_body_ != nullptr};
   auto compilation = runtime::compile_body(syntax,
                                            {reinterpret_cast<const uint8_t *>(source.ptr()), static_cast<size_t>(source.length())},
                                            parameters,
                                            trigger_fields,
                                            result_type, options, context);
-  if (compilation.status == BodyStatus::Unsupported) {
+  if (compilation.status == BodyStatus::Unsupported
+      || (context.package_body_ != nullptr && compilation.status != BodyStatus::Compiled)) {
     return OB_SUCCESS;
   }
   const ObString name(compilation.name.size(), reinterpret_cast<const char *>(compilation.name.data()));
@@ -1910,6 +1944,73 @@ static int compile_anonymous_body(const ParsedSql &syntax, const NativeSqlPrepar
   return compile_body(*syntax.statement(), context, {parameters.data(), parameters.size()}, no_result, true, compilation);
 }
 
+static int install_compiled_body(NativeSqlPrepareContext &context, runtime::BodyCompilation &compilation,
+                                 ObString &route_sql, std::vector<NativeRowField> row_fields)
+{
+  int ret = OB_SUCCESS;
+  std::vector<NativeCommand> commands;
+  OZ (prepare_routine_sql(context, compilation.sql_commands, commands, &route_sql, row_fields));
+  if (OB_SUCC(ret)) {
+    auto *native = OB_NEWx(NativeRoutine, (&context.allocator_), std::move(compilation.program),
+        std::move(compilation.outputs), std::move(commands), std::move(row_fields),
+        compilation.has_handlers, context.ast_.get_expr_count() != 0, compilation.cursor_slots);
+    CK (OB_NOT_NULL(native));
+    OX (context.ast_.set_native_body(native));
+    OX (context.ast_.set_is_all_sql_stmt(false));
+    if (compilation.has_return) {
+      context.ast_.set_return();
+    }
+    if (compilation.has_signal && !context.ast_.is_reads_sql_data() && !context.ast_.is_modifies_sql_data()) {
+      context.ast_.set_contains_sql();
+    }
+  }
+  return ret;
+}
+
+int compile_package_routine_body(const peg::Node &syntax, NativeSqlPrepareContext &context,
+                                 const ObPLRoutineInfo &routine, ObString &route_sql)
+{
+  std::vector<runtime::RoutineParameter> parameters;
+  parameters.reserve(routine.get_params().count());
+  for (int64_t index = 0; index < routine.get_params().count(); ++index) {
+    const auto *parameter = routine.get_params().at(index);
+    if (parameter == nullptr || !parameter->get_default_value().empty() || parameter->is_default_cast()
+        || parameter->get_type().is_pl_integer_type() || parameter->get_type().is_not_null()) {
+      return OB_SUCCESS;
+    }
+    const auto *data_type = parameter->get_type().get_data_type();
+    if (data_type == nullptr) {
+      return OB_SUCCESS;
+    }
+    const auto type = to_routine_type(*data_type);
+    if (type.kind == RoutineTypeKind::Absent) {
+      return OB_SUCCESS;
+    }
+    parameters.push_back({copy_identifier(parameter->get_name()), type, !parameter->is_in_param()});
+  }
+  runtime::RoutineType result_type{RoutineTypeKind::Absent, 0, 0, 0, 0, runtime::ScalarKind::Null};
+  if (routine.is_function()) {
+    const auto &result = context.ast_.get_ret_type();
+    const auto *data_type = result.get_data_type();
+    if (data_type == nullptr || result.is_pl_integer_type() || result.is_not_null()) {
+      return OB_SUCCESS;
+    }
+    result_type = to_routine_type(*data_type);
+    if (result_type.kind == RoutineTypeKind::Absent) {
+      return OB_SUCCESS;
+    }
+  }
+  int ret = OB_SUCCESS;
+  std::optional<runtime::BodyCompilation> compilation;
+  OZ (compile_body(syntax, context, {parameters.data(), parameters.size()}, result_type, false, compilation));
+  if (OB_SUCC(ret) && compilation.has_value()
+      && compilation->first_use_error == runtime::FirstUseError::None
+      && (!routine.is_function() || compilation->has_return)) {
+    OZ (install_compiled_body(context, *compilation, route_sql, {}));
+  }
+  return ret;
+}
+
 int compile_trigger_body(const peg::Node &syntax, NativeSqlPrepareContext &context,
                          const ObRecordType *old_row, const ObRecordType *new_row,
                          bool writable_new, ObString &route_sql)
@@ -1953,19 +2054,7 @@ int compile_trigger_body(const peg::Node &syntax, NativeSqlPrepareContext &conte
       bound.written_ = field.written;
       bound_fields.push_back(bound);
     }
-    std::vector<NativeCommand> commands;
-    OZ (prepare_routine_sql(context, compilation->sql_commands, commands, &route_sql, bound_fields));
-    if (OB_SUCC(ret)) {
-      auto *native = OB_NEWx(NativeRoutine, (&context.allocator_), std::move(compilation->program),
-          std::move(compilation->outputs), std::move(commands), std::move(bound_fields),
-          compilation->has_handlers, context.ast_.get_expr_count() != 0, compilation->cursor_slots);
-      CK (OB_NOT_NULL(native));
-      OX (context.ast_.set_native_trigger(native));
-      OX (context.ast_.set_is_all_sql_stmt(false));
-      if (compilation->has_signal && !context.ast_.is_reads_sql_data() && !context.ast_.is_modifies_sql_data()) {
-        context.ast_.set_contains_sql();
-      }
-    }
+    OZ (install_compiled_body(context, *compilation, route_sql, std::move(bound_fields)));
   }
   return ret;
 }
@@ -2003,7 +2092,7 @@ int ObPLFunction::prepare_routine(ObPLFunctionAST &ast, const ObSQLSessionInfo &
   if (native_routine_ != nullptr) {
     return OB_INIT_TWICE;
   }
-  native_routine_ = ast.has_native_trigger() ? ast.take_native_trigger()
+  native_routine_ = ast.has_native_body() ? ast.take_native_body()
       : prepare_native_routine(*this, ast.get_body(), session);
   LOG_TRACE("prepared native PL routine", "routine", get_function_name(), "proc_type", get_proc_type(),
       "prepared", native_routine_ != nullptr);

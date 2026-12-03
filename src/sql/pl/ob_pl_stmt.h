@@ -1508,9 +1508,9 @@ public:
       has_incomplete_rt_dep_error_(false) {}
   virtual ~ObPLFunctionAST();
 
-  bool has_native_trigger() const { return native_trigger_ != nullptr; }
-  void set_native_trigger(NativeRoutine *trigger) { native_trigger_ = trigger; }
-  NativeRoutine *take_native_trigger();
+  bool has_native_body() const { return native_body_ != nullptr; }
+  void set_native_body(NativeRoutine *body) { native_body_ = body; }
+  NativeRoutine *take_native_body();
 
   inline void set_db_name(const common::ObString &db_name) { db_name_ = db_name; }
   inline const common::ObString &get_package_name() const { return package_name_; }
@@ -1560,7 +1560,7 @@ private:
   bool is_all_sql_stmt_;
   bool has_return_;
   bool has_incomplete_rt_dep_error_;
-  NativeRoutine *native_trigger_ = nullptr;
+  NativeRoutine *native_body_ = nullptr;
 };
 
 enum ObPLStmtType

@@ -73,7 +73,7 @@ fn collect_columns(node: &Node, columns: &mut Vec<ColumnReference>) {
     }
 }
 
-pub(crate) fn embedded_sql_references(statement: &Node) -> Vec<bridge::ffi::SqlReference<'_>> {
+pub fn embedded_sql_references(statement: &Node) -> Vec<bridge::ffi::SqlReference<'_>> {
     fn visit<'a>(node: &'a Node, bound: &mut Vec<&'a str>, references: &mut Vec<bridge::ffi::SqlReference<'a>>) {
         use bridge::ffi::{SqlReference, SqlReferenceKind as Role};
         if node.kind == Kind::Lambda {
