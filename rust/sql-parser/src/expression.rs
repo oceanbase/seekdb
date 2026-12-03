@@ -101,6 +101,8 @@ pub enum StringEditFunction {
     RightPad,
     Left,
     Right,
+    Reverse,
+    SubstringIndex,
 }
 
 impl Node {
@@ -578,6 +580,8 @@ impl Node {
             ("rpad", 3, 3, StringEdit(StringEditFunction::RightPad)),
             ("left", 2, 2, StringEdit(StringEditFunction::Left)),
             ("right", 2, 2, StringEdit(StringEditFunction::Right)),
+            ("reverse", 1, 1, StringEdit(StringEditFunction::Reverse)),
+            ("substring_index", 3, 3, StringEdit(StringEditFunction::SubstringIndex)),
             ("ifnull", 2, 2, IfNull),
             ("coalesce", 1, usize::MAX, Coalesce),
             ("nullif", 2, 2, NullIf),

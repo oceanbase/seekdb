@@ -281,7 +281,7 @@ impl<'sql> OperandInput<'sql> {
                 .map(|arg| match function {
                     ScalarFunction::Round => Self::read_array_operand(arg, context, depth + 1),
                     ScalarFunction::StringEdit(StringEditFunction::Repeat | StringEditFunction::Space
-                        | StringEditFunction::Left | StringEditFunction::Right)
+                        | StringEditFunction::Left | StringEditFunction::Right | StringEditFunction::SubstringIndex)
                         if arg.as_unary().is_some_and(|unary| {
                             let operand = unary.operand();
                             operand.kind() != NodeKind::Parenthesized && operand.literal().is_some()
@@ -1207,17 +1207,7 @@ fn string_edit_type(
         StringEditFunction::LeftPad | StringEditFunction::RightPad => {
             let count = integer_width_input(&operands[1])?;
             let padding = &operands[2];
-            let pad_type = string_result_type(padding, connection_collation)?;
-            let collation = if crate::set::is_null_output(source) {
-                pad_type.collation
-            } else if crate::set::is_null_output(padding) {
-                output.collation
-            } else {
-                merge_string_collation(
-                    (output.collation, string_collation_rank(source)),
-                    (pad_type.collation, string_collation_rank(padding)),
-                )?.0
-            };
+            let collation = string_pair_collation(source, output, padding, connection_collation)?;
             let (scalar, length) = match count {
                 WidthInput::Literal(value) if value >= 0 => {
                     let width = literal_padding_width(source, padding, value, collation, context)?;
@@ -1248,6 +1238,24 @@ fn string_edit_type(
                 return None;
             }
             Some(ColumnType { scalar: ScalarType::Varchar, ..output })
+        }
+        StringEditFunction::Reverse => {
+            let (scalar, length) = match output.scalar {
+                ScalarType::TinyText => (ScalarType::Varchar, 255),
+                ScalarType::Text | ScalarType::MediumText | ScalarType::LongText => {
+                    (ScalarType::LongText, MAX_LONG_TEXT_LENGTH / 4)
+                }
+                _ => (ScalarType::Varchar, output.length),
+            };
+            Some(ColumnType { scalar, length, ..output })
+        }
+        StringEditFunction::SubstringIndex => {
+            integer_width_input(&operands[2])?;
+            let collation = string_pair_collation(source, output, &operands[1], connection_collation)?;
+            Some(ColumnType {
+                scalar: ScalarType::Varchar, collation,
+                length_in_characters: collation != BINARY_COLLATION, ..output
+            })
         }
     }
 }
@@ -1403,6 +1411,22 @@ fn string_collation_rank(operand: &Expression) -> Option<u8> {
         Expression::Column(_) | Expression::OuterColumn { .. } => Some(IMPLICIT),
         Expression::Literal(_) => Some(COERCIBLE),
         _ => None,
+    }
+}
+
+fn string_pair_collation(
+    left: &Expression, left_type: ColumnType, right: &Expression, connection_collation: u16,
+) -> Option<u16> {
+    let right_type = string_result_type(right, connection_collation)?;
+    if crate::set::is_null_output(left) {
+        Some(right_type.collation)
+    } else if crate::set::is_null_output(right) {
+        Some(left_type.collation)
+    } else {
+        merge_string_collation(
+            (left_type.collation, string_collation_rank(left)),
+            (right_type.collation, string_collation_rank(right)),
+        ).map(|(collation, _)| collation)
     }
 }
 
