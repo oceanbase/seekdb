@@ -913,7 +913,7 @@ impl<'a> CallArgument<'a> {
                     }
                     (CallOperand::SqlExpression(expression), false)
                 } else {
-                    (CallOperand::SqlExpression(PlSqlExpression::call_builtin(value)?), true)
+                    (CallOperand::SqlExpression(PlSqlExpression::call_function(value)?), true)
                 }
             }
         };
@@ -4526,12 +4526,18 @@ impl<'a> Binder<'a> {
         let mut ordered = false;
         let call = match lookup {
             ProcedureLookup::Unsupported | ProcedureLookup::Overloads(_) => unreachable!(),
-            ProcedureLookup::Missing => ProcedureCall::Missing,
+            ProcedureLookup::Missing => {
+                if arguments.iter().any(|argument| argument.check_sql_type) {
+                    return Err(CompileError::Unsupported);
+                }
+                ProcedureCall::Missing
+            }
             ProcedureLookup::Found { procedure, parameters } => {
                 let package_call = package_scope.is_some() || !matches!(procedure, ProcedureTarget::Standalone { .. });
                 match associate_call_arguments(arguments, &parameters) {
                     CallAssociation::WrongArity => match procedure {
-                        ProcedureTarget::Standalone { id, version } if !package_call => {
+                        ProcedureTarget::Standalone { id, version } if !package_call
+                            && !arguments.iter().any(|argument| argument.check_sql_type) => {
                             ProcedureCall::WrongArity { id, version }
                         }
                         _ => return Err(CompileError::Unsupported),

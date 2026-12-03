@@ -31,6 +31,7 @@
 #include "share/object/ob_decint_scale_util.h"
 #include "share/object/ob_obj_cast.h"
 #include "share/ob_lob_access_utils.h"
+#include "share/rc/ob_server_runtime.h"
 #include "share/system_variable/ob_sys_var_meta.h"
 #include "sql/engine/dml/ob_trigger_handler.h"
 #include "sql/engine/expr/ob_expr_lob_utils.h"
@@ -1792,11 +1793,59 @@ static int compile_body(const peg::Node &syntax, const NativeSqlPrepareContext &
   }
 }
 
+static int bind_standalone_function(NativeSqlPrepareContext &context, ObSchemaChecker &checker,
+                                    ObQualifiedName &name, ObRawExpr *&expression)
+{
+  using namespace share::schema;
+  int ret = OB_SUCCESS;
+  OV (name.ref_expr_ == expression && name.access_idents_.count() == 1
+      && name.access_idents_.at(0).is_pl_udf(), OB_NOT_SUPPORTED);
+  if (OB_SUCC(ret)) {
+    auto &udf = name.access_idents_.at(0).udf_info_;
+    const auto &caller_db = context.ast_.get_db_name();
+    uint64_t database = OB_INVALID_ID;
+    const ObRoutineInfo *routine = nullptr;
+    OZ (checker.get_database_id(caller_db.empty() ? context.session_.get_database_name() : caller_db, database));
+    OZ (checker.get_standalone_function_info(database, udf.udf_name_, routine));
+    OV (OB_NOT_NULL(routine) && !routine->has_accessible_by_clause() && !routine->is_aggregate()
+        && udf.param_names_.empty() && udf.udf_param_num_ == routine->get_param_count(), OB_NOT_SUPPORTED);
+    const auto supports_type = [](const ObRoutineParam *param) {
+      return param != nullptr && to_routine_type(param->get_param_type()).kind != RoutineTypeKind::Absent;
+    };
+    OV (supports_type(static_cast<const ObRoutineParam *>(routine->get_ret_info())), OB_NOT_SUPPORTED);
+    for (int64_t index = 0; OB_SUCC(ret) && index < routine->get_param_count(); ++index) {
+      ObRoutineParam *parameter = nullptr;
+      OZ (routine->get_routine_param(index, parameter));
+      OV (supports_type(parameter) && !parameter->is_out_param() && !parameter->is_inout_param(), OB_NOT_SUPPORTED);
+    }
+    auto *sql_proxy = GCTX.sql_proxy_;
+    CK (OB_NOT_NULL(sql_proxy));
+    auto &enum_set = context.ast_.get_enum_set_ctx();
+    ObResolverParams params;
+    params.allocator_ = &context.allocator_;
+    params.session_info_ = &context.session_;
+    params.schema_checker_ = &checker;
+    params.expr_factory_ = &context.ast_.get_expr_factory();
+    params.sql_proxy_ = sql_proxy;
+    OZ (ObRawExprUtils::resolve_udf_common_info(udf.udf_database_, udf.udf_package_, routine->get_routine_id(),
+        OB_INVALID_ID, ObSEArray<int64_t, 1>{}, routine->get_schema_version(), OB_INVALID_VERSION,
+        routine->is_deterministic(), false, false, routine->get_type_id(), udf));
+    OZ (ObRawExprUtils::resolve_udf_param_types(routine, context.schema_guard_, context.session_,
+        context.allocator_, *sql_proxy, udf, enum_set));
+    OZ (ObRawExprUtils::resolve_udf_param_exprs(params, routine, udf, enum_set));
+    OZ (ObPLDependencyUtil::add_dependency_object_impl(context.ast_.get_dependency_table(),
+        ObSchemaObjVersion(routine->get_routine_id(), routine->get_schema_version(), DEPENDENCY_FUNCTION)));
+    OX (expression = udf.ref_expr_);
+  }
+  return ret;
+}
+
 // Resolve the host scalar with the types of the Rust-bound local operands.
 static int prepare_sql_scalar(NativeSqlPrepareContext &context, const ObString &text,
                                const std::vector<NativeBinding> &bindings, size_t start,
                                size_t count, size_t offset, bool control_cast_warnings, ObRawExpr *&expression,
-                               const ObDataType *assignment_type = nullptr, bool report_location = true)
+                               const ObDataType *assignment_type = nullptr, bool report_location = true,
+                               bool allow_stored_function = false)
 {
   int ret = OB_SUCCESS;
   ObParser parser(context.allocator_, context.session_.get_sql_mode());
@@ -1827,7 +1876,11 @@ static int prepare_sql_scalar(NativeSqlPrepareContext &context, const ObString &
       nullptr, &parameters, nullptr, *parsed.statement(), parsed.source(), expression, columns,
       variables, aggregates, windows, subqueries, functions, operators, false));
   CK (OB_NOT_NULL(expression));
-  CK (columns.empty() && aggregates.empty() && windows.empty() && subqueries.empty() && functions.empty());
+  CK (aggregates.empty() && windows.empty() && subqueries.empty() && functions.empty());
+  if (OB_SUCC(ret) && !columns.empty()) {
+    OV (allow_stored_function && columns.count() == 1, OB_NOT_SUPPORTED);
+    OZ (bind_standalone_function(context, checker, columns.at(0), expression));
+  }
   OZ (ObRawExprUtils::resolve_op_exprs_for_comparison_implicit_cast(factory, &context.session_, operators));
   OZ (ObRawExprUtils::set_call_in_pl(expression));
   const auto previous = context.session_.get_stmt_type();
@@ -1908,6 +1961,7 @@ runtime::SqlArgumentType runtime::sql_argument_type(const NativeSqlPrepareContex
 
   ObArenaAllocator allocator("PLCallExprType");
   ObPLFunctionAST ast(allocator);
+  ast.set_db_name(context.ast_.get_db_name());
   NativeSqlPrepareContext probe{allocator, context.session_, context.schema_guard_, context.runtime_, ast, {}};
   const auto bindings = make_native_bindings(inputs);
   const ObString text(sql.size(), reinterpret_cast<const char *>(sql.data()));
@@ -1917,7 +1971,7 @@ runtime::SqlArgumentType runtime::sql_argument_type(const NativeSqlPrepareContex
   ObDataType type;
   // The selected compiler reports diagnostics when it binds the expression.
   ObWarningBufferIgnoreScope discard_type_diagnostics;
-  if (prepare_sql_scalar(probe, text, bindings, 0, bindings.size(), 0, false, expression, nullptr, false) != OB_SUCCESS
+  if (prepare_sql_scalar(probe, text, bindings, 0, bindings.size(), 0, false, expression, nullptr, false, true) != OB_SUCCESS
       || ObResolverUtils::get_type_and_type_id(expression, match_type, type_id) != OB_SUCCESS
       || ObRawExprUtils::extract_real_result_type(*expression, context.session_, type) != OB_SUCCESS
       || type.get_meta_type().is_decimal_int()) {
@@ -2134,7 +2188,7 @@ static int prepare_resolved_call(NativeSqlPrepareContext &context, const runtime
                                nullptr, false, expression));
     } else {
       OZ (prepare_sql_scalar(context, text, bindings, expression_input, argument.input_count,
-                              argument.offset, false, expression));
+                              argument.offset, false, expression, nullptr, true, true));
     }
     OZ (context.ast_.add_expr(expression));
     if (OB_SUCC(ret)) {

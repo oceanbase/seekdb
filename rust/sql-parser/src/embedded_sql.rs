@@ -183,16 +183,18 @@ impl<'a> PlSqlExpression<'a> {
         (pl_scalar_reads_session(expression) == Some(false)).then_some(Self { expression, is_query: false })
     }
 
-    /// SQL builtins supported as host-evaluated procedure arguments.
-    pub fn call_builtin(expression: &'a Node) -> Option<Self> {
-        let mut has_builtin = false;
-        pl_scalar_syntax(expression, |name| {
+    /// Function expressions that need validation in the SQL host before CALL binding.
+    pub fn call_function(expression: &'a Node) -> Option<Self> {
+        let root = expression.unparenthesized();
+        let mut has_candidate = false;
+        pl_scalar_syntax(expression, |node, name| {
             let supported = ["sin", "cos", "pow", "power", "replace", "repeat"]
                 .iter().any(|function| name.eq_ignore_ascii_case(function));
-            has_builtin |= supported;
-            supported || is_scalar_call_function(name)
+            let candidate = supported || std::ptr::eq(node, root);
+            has_candidate |= candidate;
+            candidate || is_scalar_call_function(name)
         })?;
-        has_builtin.then_some(Self { expression, is_query: false })
+        has_candidate.then_some(Self { expression, is_query: false })
     }
 
     pub fn expression(&self) -> &'a Node {
@@ -220,10 +222,10 @@ impl<'a> PlSqlExpression<'a> {
 }
 
 fn pl_scalar_reads_session(expression: &Node) -> Option<bool> {
-    pl_scalar_syntax(expression, is_scalar_call_function)
+    pl_scalar_syntax(expression, |_, name| is_scalar_call_function(name))
 }
 
-fn pl_scalar_syntax(expression: &Node, mut accepts_function: impl FnMut(&str) -> bool) -> Option<bool> {
+fn pl_scalar_syntax(expression: &Node, mut accepts_function: impl FnMut(&Node, &str) -> bool) -> Option<bool> {
     use crate::bridge::ffi::BinaryOperator;
     use crate::expression::{call_arguments, is_literal};
 
@@ -262,7 +264,7 @@ fn pl_scalar_syntax(expression: &Node, mut accepts_function: impl FnMut(&str) ->
             Kind::If | Kind::IsNull => pending.extend(call_arguments(node)),
             Kind::Function => {
                 let (name, arguments) = node.unqualified_call()?;
-                if !accepts_function(name) {
+                if !accepts_function(node, name) {
                     return None;
                 }
                 pending.extend(arguments);
