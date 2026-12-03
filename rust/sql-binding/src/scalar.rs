@@ -280,6 +280,14 @@ impl<'sql> OperandInput<'sql> {
             let operands = arguments.iter()
                 .map(|arg| match function {
                     ScalarFunction::Round => Self::read_array_operand(arg, context, depth + 1),
+                    ScalarFunction::StringEdit(StringEditFunction::Repeat)
+                        if arg.as_unary().is_some_and(|unary| {
+                            let operand = unary.operand();
+                            operand.kind() != NodeKind::Parenthesized && operand.literal().is_some()
+                        }) =>
+                    {
+                        Self::read_array_operand(arg, context, depth + 1)
+                    }
                     _ => Self::read_nested(arg, context, false, depth + 1),
                 })
                 .collect::<Option<Box<[_]>>>()?;
@@ -1158,8 +1166,9 @@ fn string_edit_type(
                 _ => false,
             });
             let source_width = match source {
-                Expression::SignedInteger { value, .. } if *value > 0 => {
+                Expression::SignedInteger { value, .. } if *value != 0 && *value != i64::MIN => {
                     i32::from(crate::types::integer_display_precision(Signed(Bits64)))
+                        + i32::from(*value < 0)
                 }
                 Expression::UnsignedInteger { .. } => {
                     i32::from(crate::types::integer_display_precision(Unsigned(Bits64)))
