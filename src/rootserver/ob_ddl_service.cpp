@@ -6720,17 +6720,24 @@ int ObDDLService::bind_mock_parent_columns(const ObCreateForeignKeyArg &argument
                                              ObMockFKParentTableSchema &staged)
 {
   using namespace sql::command;
-  const auto read_columns = [](const ObMockFKParentTableSchema &parent) {
-    rust::Vec<MockParentNamedColumn> result;
+  const auto read_columns = [](const ObMockFKParentTableSchema &parent,
+                              ObArray<MockParentNamedColumn> &result) {
     const auto &columns = parent.get_column_array();
-    result.reserve(columns.count());
-    for (int64_t i = 0; i < columns.count(); ++i) {
-      result.push_back({sql::sql_bytes(columns.at(i).second), columns.at(i).first});
+    int ret = result.reserve(columns.count());
+    for (int64_t i = 0; OB_SUCC(ret) && i < columns.count(); ++i) {
+      ret = result.push_back({sql::sql_bytes(columns.at(i).second), columns.at(i).first});
     }
-    return result;
+    return ret;
   };
-  const auto staged_columns = read_columns(staged);
-  const auto original_columns = original == nullptr ? rust::Vec<MockParentNamedColumn>{} : read_columns(*original);
+  ObArray<MockParentNamedColumn> staged_columns;
+  ObArray<MockParentNamedColumn> original_columns;
+  int ret = read_columns(staged, staged_columns);
+  if (OB_SUCC(ret) && original != nullptr) {
+    ret = read_columns(*original, original_columns);
+  }
+  if (OB_FAIL(ret)) {
+    return ret;
+  }
   rust::Vec<IndexColumnName> requested;
   requested.reserve(argument.parent_columns_.count());
   for (int64_t i = 0; i < argument.parent_columns_.count(); ++i) {
@@ -6740,8 +6747,10 @@ int ObDDLService::bind_mock_parent_columns(const ObCreateForeignKeyArg &argument
       alter,
       staged.get_operation_type() != MOCK_FK_PARENT_TABLE_OP_CREATE_TABLE_BY_ADD_FK_IN_CHILD_TBALE,
       original != nullptr,
-      rust::Slice<const MockParentNamedColumn>(staged_columns.data(), staged_columns.size()),
-      rust::Slice<const MockParentNamedColumn>(original_columns.data(), original_columns.size()),
+      rust::Slice<const MockParentNamedColumn>(
+          staged_columns.empty() ? nullptr : &staged_columns.at(0), staged_columns.count()),
+      rust::Slice<const MockParentNamedColumn>(
+          original_columns.empty() ? nullptr : &original_columns.at(0), original_columns.count()),
       rust::Slice<const IndexColumnName>(requested.data(), requested.size())};
   const auto plan = sql::command::bind_mock_parent_columns(request);
   if (plan.status == MockParentBindingStatus::DuplicateColumn) {
@@ -6752,7 +6761,6 @@ int ObDDLService::bind_mock_parent_columns(const ObCreateForeignKeyArg &argument
     return OB_ERR_UNEXPECTED;
   }
 
-  int ret = OB_SUCCESS;
   for (size_t i = 0; OB_SUCC(ret) && i < plan.columns.size(); ++i) {
     const auto &column = plan.columns[i];
     if (column.insert && OB_FAIL(staged.add_column_info_to_column_array(
