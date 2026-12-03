@@ -34,7 +34,7 @@ fn round_binds_scientific_literals_and_floating_division() {
         let query = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
             .unwrap()
             .expect("ROUND binds for both spellings");
-        let Expression::Round { ty, .. } = &query.projection[0].expression else {
+        let Expression::Round { ty: Some(ty), .. } = &query.projection[0].expression else {
             panic!("expected ROUND expression");
         };
         assert!(ty.scalar == ScalarType::Float64);

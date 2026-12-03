@@ -34,6 +34,13 @@ pub enum CollectionChildren<'a> {
     SparseVector,
 }
 
+#[derive(Clone, Copy)]
+pub enum ScalarFunction {
+    Round,
+    IfNull,
+    Coalesce,
+}
+
 impl Node {
     pub(crate) fn odbc_escape(action: &str, operand: Self, start: usize, end: usize) -> Result<Self, &'static str> {
         let action = if action.eq_ignore_ascii_case("d") {
@@ -456,25 +463,18 @@ impl Node {
         matches!(arguments.len(), 2 | 3).then_some(arguments)
     }
 
-    pub fn round_call(&self) -> Option<(&str, &[Node])> {
+    pub fn scalar_function(&self) -> Option<(ScalarFunction, &str, &[Node])> {
         let (name, arguments) = self.unqualified_function()?;
-        (name.eq_ignore_ascii_case("round") && matches!(arguments.len(), 1 | 2))
-            .then_some((name, arguments))
-    }
-
-    pub fn ifnull_call(&self) -> Option<(&str, &[Node; 2])> {
-        let (name, arguments) = self.unqualified_function()?;
-        if name.eq_ignore_ascii_case("ifnull") {
-            Some((name, arguments.try_into().ok()?))
+        let function = if name.eq_ignore_ascii_case("round") && matches!(arguments.len(), 1 | 2) {
+            ScalarFunction::Round
+        } else if name.eq_ignore_ascii_case("ifnull") && arguments.len() == 2 {
+            ScalarFunction::IfNull
+        } else if name.eq_ignore_ascii_case("coalesce") && !arguments.is_empty() {
+            ScalarFunction::Coalesce
         } else {
-            None
-        }
-    }
-
-    pub fn coalesce_arguments(&self) -> Option<&[Node]> {
-        let (name, arguments) = self.unqualified_function()?;
-        (name.eq_ignore_ascii_case("coalesce") && !arguments.is_empty())
-            .then_some(arguments)
+            return None;
+        };
+        Some((function, name, arguments))
     }
 
     pub fn match_against(&self) -> Option<(FulltextMode, &[Node], &Node)> {

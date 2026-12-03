@@ -2377,6 +2377,37 @@ static int lower_nary_operation(const OperationBinding &operation,
 }
 
 template <typename LowerValue>
+static int lower_system_function(const OperationBinding &operation,
+                                 const rust::Vec<ExpressionBinding> &operands,
+                                 const rust::Vec<uint8_t> &literal_bytes,
+                                 const std::pair<ObItemType, const char *> &function_spec,
+                                 ObRawExprFactory &factory,
+                                 const LowerValue &lower_value, ObRawExpr *&expr)
+{
+  int ret = OB_SUCCESS;
+  ObSysFunRawExpr *function = nullptr;
+  ObString name = ObString::make_string(function_spec.second);
+  if (operation.function_name_length != 0) {
+    const auto offset = operation.function_name_offset;
+    const auto length = operation.function_name_length;
+    CK(offset <= literal_bytes.size(), length <= literal_bytes.size() - offset);
+    if (OB_SUCC(ret)) {
+      const auto *text = reinterpret_cast<const char *>(literal_bytes.data() + offset);
+      OZ(ob_write_string(factory.get_allocator(), ObString(length, text), name));
+    }
+  }
+  OZ(factory.create_raw_expr(function_spec.first, function));
+  OX(function->set_func_name(name));
+  if (operation.kind == OperationKind::ArrayMembership) {
+    OX(function->set_reverse_param_order(true));
+  }
+  OZ(function->init_param_exprs(operation.operand_count));
+  OZ(append_operation_operands(operation, operands, lower_value, *function));
+  OX(expr = function);
+  return ret;
+}
+
+template <typename LowerValue>
 static int lower_case_operation(const OperationBinding &operation,
                                 const rust::Vec<ExpressionBinding> &operands,
                                 ObItemType type, ObRawExprFactory &factory,
@@ -2520,25 +2551,8 @@ int BoundExpressions::lower_operation(const binding::OperationBinding &operation
   } else if (kind == Kind::Case || kind == Kind::ArgumentCase) {
     OZ(lower_case_operation(operation, bound.operands, type, *params.expr_factory_, lower_value, expr));
   } else if (const auto function_spec = bound_system_function(kind); function_spec.second != nullptr) {
-    ObSysFunRawExpr *function = nullptr;
-    ObString name = ObString::make_string(function_spec.second);
-    if (operation.function_name_length != 0) {
-      const auto offset = operation.function_name_offset;
-      const auto length = operation.function_name_length;
-      CK(offset <= bound.literal_bytes.size(), length <= bound.literal_bytes.size() - offset);
-      if (OB_SUCC(ret)) {
-        const auto *text = reinterpret_cast<const char *>(bound.literal_bytes.data() + offset);
-        OZ(ob_write_string(params.expr_factory_->get_allocator(), ObString(length, text), name));
-      }
-    }
-    OZ(params.expr_factory_->create_raw_expr(function_spec.first, function));
-    OX(function->set_func_name(name));
-    if (kind == Kind::ArrayMembership) {
-      OX(function->set_reverse_param_order(true));
-    }
-    OZ(function->init_param_exprs(operation.operand_count));
-    OZ(append_operation_operands(operation, bound.operands, lower_value, *function));
-    OX(expr = function);
+    OZ(lower_system_function(operation, bound.operands, bound.literal_bytes, function_spec,
+                             *params.expr_factory_, lower_value, expr));
   } else if (IS_ARRAY_MAP_OP(type)) {
     OZ(lower_array_lambda(operation, type, expr));
   } else if (operation.aggregation != binding::Aggregation::None) {
@@ -2604,6 +2618,9 @@ static int lower_load_value(const ExpressionBinding &value, const LoadValueBindi
     } else if (kind == Kind::Case || kind == Kind::ArgumentCase) {
       OZ(lower_case_operation(operation, program.operands, type,
                               *params.expr_factory_, lower_value, expression));
+    } else if (const auto function_spec = bound_system_function(kind); function_spec.second != nullptr) {
+      OZ(lower_system_function(operation, program.operands, program.literal_bytes, function_spec,
+                               *params.expr_factory_, lower_value, expression));
     } else if (kind == Kind::And || kind == Kind::Or || kind == Kind::Xor) {
       OZ(lower_nary_operation(operation, program.operands, type,
                               *params.expr_factory_, lower_value, expression));

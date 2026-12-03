@@ -15,7 +15,7 @@
 use std::borrow::Cow;
 
 use sql_types::{IntegerType::{Signed, Unsigned}, IntegerWidth::{Bits8, Bits64}};
-use sql_parser::expression::{CastTarget, StringCastKind, TemporalCastKind};
+use sql_parser::expression::{CastTarget, ScalarFunction, StringCastKind, TemporalCastKind};
 use sql_parser::{BinaryOperator, LiteralKind, Node, NodeKind, ParameterLoweringKind};
 
 use crate::aggregate::AggregateInput;
@@ -262,23 +262,18 @@ impl<'sql> OperandInput<'sql> {
                 .collect::<Option<Box<[_]>>>()?;
             return Some(Self::Substring(operands));
         }
-        if let Some((name, arguments)) = node.round_call() {
+        if let Some((function, name, arguments)) = node.scalar_function() {
             let operands = arguments.iter()
-                .map(|arg| Self::read_array_operand(arg, context, depth + 1))
+                .map(|arg| match function {
+                    ScalarFunction::Round => Self::read_array_operand(arg, context, depth + 1),
+                    _ => Self::read_nested(arg, context, false, depth + 1),
+                })
                 .collect::<Option<Box<[_]>>>()?;
-            return Some(Self::Round(name, operands));
-        }
-        if let Some((name, arguments)) = node.ifnull_call() {
-            let operands = arguments.iter()
-                .map(|arg| Self::read_nested(arg, context, false, depth + 1))
-                .collect::<Option<Box<[_]>>>()?;
-            return Some(Self::IfNull(name, operands));
-        }
-        if let Some(arguments) = node.coalesce_arguments() {
-            let operands = arguments.iter()
-                .map(|arg| Self::read_nested(arg, context, false, depth + 1))
-                .collect::<Option<Box<[_]>>>()?;
-            return Some(Self::Coalesce(operands));
+            return Some(match function {
+                ScalarFunction::Round => Self::Round(name, operands),
+                ScalarFunction::IfNull => Self::IfNull(name, operands),
+                ScalarFunction::Coalesce => Self::Coalesce(operands),
+            });
         }
         if let Some(lambda) = crate::lambda::LambdaInput::read(node, context, depth) {
             return Some(Self::ArrayLambda(Box::new(lambda)));
@@ -585,7 +580,7 @@ impl<'sql> OperandInput<'sql> {
                 match self {
                     Self::Round(name, _) => {
                         let Some(ty) = round_type(&values) else { return Ok(None) };
-                        Expression::Round { name: name.as_bytes().into(), operands: values.into_boxed_slice(), ty }
+                        Expression::Round { name: name.as_bytes().into(), operands: values.into_boxed_slice(), ty: Some(ty) }
                     }
                     Self::IfNull(name, _) => {
                         let Some(ty) = ifnull_type(&values) else { return Ok(None) };
@@ -859,8 +854,8 @@ impl Expression {
             } => (ScalarType::Integer(Unsigned(Bits64)), *length, *precision),
             Self::Arithmetic(expression) => return expression.ty,
             Self::Cast { output, .. } => return output.scalar_type(),
-            Self::Substring { ty, .. } | Self::Round { ty, .. } => return Some(*ty),
-            Self::IfNull { ty, .. } | Self::Coalesce { ty, .. } => return *ty,
+            Self::Substring { ty, .. } => return Some(*ty),
+            Self::Round { ty, .. } | Self::IfNull { ty, .. } | Self::Coalesce { ty, .. } => return *ty,
             Self::MatchAgainst { .. } | Self::ElasticMatch { .. } | Self::MatchScore => return Some(ColumnType {
                 scalar: ScalarType::Float64, nullable: true, precision: -1, scale: -1, length: -1,
                 length_in_characters: false, collation: BINARY_COLLATION,

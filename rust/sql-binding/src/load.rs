@@ -83,6 +83,23 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
     if let Some(name) = input.user_variable_reference() {
         return Ok(Some(Expression::UserVariable(name.to_vec())));
     }
+    if let Some((function, name, arguments)) = input.scalar_function() {
+        use sql_parser::expression::ScalarFunction;
+        let mut operands = Vec::with_capacity(arguments.len());
+        for argument in arguments {
+            let Some(value) = bind_set_value(argument, context, catalog, depth + 1)? else {
+                return Ok(None);
+            };
+            operands.push(value);
+        }
+        let operands = operands.into_boxed_slice();
+        // The LOAD executor supplies the file variable types after resolution.
+        return Ok(Some(match function {
+            ScalarFunction::Round => Expression::Round { name: name.as_bytes().into(), operands, ty: None },
+            ScalarFunction::IfNull => Expression::IfNull { name: name.as_bytes().into(), operands, ty: None },
+            ScalarFunction::Coalesce => Expression::Coalesce { operands, ty: None },
+        }));
+    }
     if let Some(case) = input.case_expression() {
         let value = BoundCase::bind_parts(case.operand(), case.arms(), case.otherwise(), |node| {
             bind_set_value(node, context, catalog, depth + 1)
