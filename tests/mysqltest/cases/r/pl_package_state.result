@@ -38,3 +38,11 @@ ERROR 22003: Out of range value for column
 SELECT @stored AS output_value, pl_scalar_scope.read_projection() AS stored_value;
 output_value	stored_value
 71	7.250
+CALL pl_scalar_scope.read_table_projection(@projected);
+SELECT @projected AS projected, CAST(@projected * 1000 AS SIGNED) AS scaled;
+projected	scaled
+40	40000
+CALL pl_scalar_scope.read_local_projection(@projected);
+SELECT @projected AS projected, CAST(@projected * 1000 AS SIGNED) AS scaled;
+projected	scaled
+22	21500

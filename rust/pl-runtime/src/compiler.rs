@@ -4001,7 +4001,9 @@ impl<'a> Binder<'a> {
     }
 
     fn bind_sql_symbols(&self, syntax: &'a Node, locals_only: bool) -> Result<Vec<SqlSymbolBinding<'a>>, CompileError> {
-        if let Some(scope) = self.options.package_scope {
+        // Embedded SQL resolves non-local names through SQL, including names shared with package state.
+        // A scoped PL scalar still needs the package resolver for those names.
+        if let Some(scope) = self.options.package_scope.filter(|_| locals_only) {
             for reference in sql_parser::embedded_sql_references(syntax) {
                 if reference.kind == sql_parser::SqlReferenceKind::Column {
                     let parts = name_parts(reference.node);
