@@ -3444,7 +3444,7 @@ int ObSelectResolver::lower_bound_query(const binding::StatementBinding &result,
   select_stmt->assign_all();
   const bool grouped = result.has_aggregate || !result.grouping.empty();
   const bool strict_group = grouped && is_only_full_group_by_on(session_info_->get_sql_mode());
-  const bool has_bound_hints = !result.query_block_name.empty() || !result.query_timeouts.empty();
+  const bool has_bound_hints = !result.query_block_name.empty() || !result.query_hints.empty();
   if (strict_group) {
     OZ(standard_group_checker_.init(select_stmt, session_info_, params_.schema_checker_));
   }
@@ -3470,10 +3470,19 @@ int ObSelectResolver::lower_bound_query(const binding::StatementBinding &result,
     auto &query_hint = select_stmt->get_query_ctx()->get_query_hint_for_update();
     if (!query_hint.has_outline_data() && !query_hint.has_user_def_outline()) {
       ObGlobalHint global;
-      for (const auto timeout : result.query_timeouts) {
-        global.merge_query_timeout_hint(timeout);
+      ObSEArray<ObHint*, 8> hints;
+      for (const auto &bound : result.query_hints) {
+        if (OB_FAIL(ret)) { break; }
+        if (bound.is_timeout) {
+          global.merge_query_timeout_hint(bound.timeout);
+        } else {
+          ObOptHint *hint = nullptr;
+          OZ(lower_access_path_hint(bound.access_path, hint));
+          OZ(hints.push_back(hint));
+        }
       }
       OZ(query_hint.get_global_hint().merge_global_hint(global));
+      OZ(query_hint.append_hints(select_stmt->get_stmt_id(), hints));
     }
     ObString name;
     if (!result.query_block_name.empty()) {

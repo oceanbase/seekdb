@@ -7344,7 +7344,7 @@ int ObDMLResolver::resolve_optimize_hint(const peg::Node &hint_node,
     case peg::NodeKind::NoIndex:
     case peg::NodeKind::IndexAsc:
     case peg::NodeKind::IndexDesc:
-      OZ(resolve_index_hint(hint_node, opt_hint));
+      OZ(lower_access_path_hint(binding::bind_access_path_hint(hint_node, OB_MAX_QB_NAME_LENGTH), opt_hint));
       break;
     case peg::NodeKind::UnionMerge:
       OZ(resolve_union_merge_hint(hint_node, opt_hint));
@@ -7442,27 +7442,31 @@ int ObDMLResolver::resolve_table_parallel_hint(const peg::Node &hint_node, ObOpt
   return ret;
 }
 
-int ObDMLResolver::resolve_index_hint(const peg::Node &hint_node, ObOptHint *&opt_hint)
+int ObDMLResolver::lower_access_path_hint(const binding::AccessPathHint &bound, ObOptHint *&opt_hint)
 {
   int ret = OB_SUCCESS;
   opt_hint = nullptr;
   ObIndexHint *hint = nullptr;
   ObString qb_name;
-  OZ(ObQueryHint::create_hint(allocator_, semantic_hint_type(hint_node.kind()), hint));
-  OZ(resolve_qb_name_node(query_block_in_hint(hint_node), qb_name));
-  OZ(resolve_table_relation_in_hint(peg::hint_tables(hint_node)[0], hint->get_table()));
+  const ObString database = syntax_text(bound.database);
+  bool explicit_database = false;
+  OZ(ObQueryHint::create_hint(allocator_, semantic_hint_type(bound.kind), hint));
+  if (!bound.query_block.empty()) {
+    OZ(ob_write_string(*allocator_, syntax_text(bound.query_block), qb_name));
+  }
+  if (!bound.table_query_block.empty()) {
+    OZ(ob_write_string(*allocator_, syntax_text(bound.table_query_block), hint->get_table().qb_name_));
+  }
+  OZ(resolve_table_name(syntax_text(bound.table), bound.database_explicit, database,
+                        hint->get_table().table_name_, hint->get_table().db_name_,
+                        explicit_database, true));
+  if (!bound.index.empty()) {
+    OZ(ob_write_string(*allocator_, syntax_text(bound.index), hint->get_index_name()));
+  }
   if (OB_SUCC(ret)) {
-    if (hint->get_hint_type() != T_FULL_HINT && hint->get_hint_type() != T_USE_DAS_HINT) {
-      const peg::Node &name = peg::hint_index_name(hint_node);
-      const auto name_text = name.text();
-      OZ(ob_write_string(*allocator_, syntax_text(name_text), hint->get_index_name()));
-      hint->get_index_prefix() = peg::hint_has_index_prefix(hint_node)
-          ? static_cast<int64_t>(peg::integer_literal_value(peg::hint_index_prefix(hint_node))) : -1;
-    }
-    if (OB_SUCC(ret)) {
-      hint->set_qb_name(qb_name);
-      opt_hint = hint;
-    }
+    hint->get_index_prefix() = bound.index_prefix;
+    hint->set_qb_name(qb_name);
+    opt_hint = hint;
   }
   return ret;
 }

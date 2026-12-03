@@ -189,7 +189,7 @@ pub struct BoundWriteFrom<'sql> {
 
 pub struct BoundQuery<'sql> {
     pub options: SelectOptions,
-    pub(crate) hints: options::QueryHints,
+    pub(crate) hints: options::QueryHints<'sql>,
     pub lock: Option<QueryLock>,
     pub output_target: Option<OutputTarget<'sql>>,
     pub projection: Vec<OutputColumn<'sql>>,
@@ -557,8 +557,8 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
     let Some(hints) = options::bind_query_hints(query.hints(), context.max_query_block_name_len) else {
         return Ok(None);
     };
-    if !hints.timeouts.is_empty() {
-        // The host can emit timeout warnings before reporting a binding error.
+    if !hints.items.is_empty() {
+        // Hint warnings and catalog name diagnostics precede errors from the query body.
         deferred_child_checks.set(true);
     }
     let allow_found_rows = context.allow_found_rows;

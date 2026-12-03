@@ -377,6 +377,23 @@ mod ffi {
         exclude: bool,
     }
 
+    struct AccessPathHint {
+        kind: NodeKind,
+        query_block: Vec<u8>,
+        table_query_block: Vec<u8>,
+        database: Vec<u8>,
+        database_explicit: bool,
+        table: Vec<u8>,
+        index: Vec<u8>,
+        index_prefix: i64,
+    }
+
+    struct QueryHintBinding {
+        is_timeout: bool,
+        timeout: i64,
+        access_path: AccessPathHint,
+    }
+
     struct UnnestColumn<'sql> {
         argument: &'sql Node,
         name: &'sql [u8],
@@ -512,7 +529,7 @@ mod ffi {
         set_branches: Vec<SetBranchBinding>,
         values_count: usize,
         query_block_name: Vec<u8>,
-        query_timeouts: Vec<i64>,
+        query_hints: Vec<QueryHintBinding>,
         set_values_name: Vec<u8>,
         set_values_id: i64,
     }
@@ -965,6 +982,8 @@ mod ffi {
         #[namespace = "oceanbase::sql::peg"]
         type SetOperator = sql_parser::SetOperator;
         #[namespace = "oceanbase::sql::peg"]
+        type NodeKind = sql_parser::NodeKind;
+        #[namespace = "oceanbase::sql::peg"]
         type JsonColumnKind = sql_parser::JsonColumnKind;
         #[namespace = "oceanbase::sql::peg"]
         type LoadFormatKind = sql_parser::LoadFormatKind;
@@ -1055,6 +1074,7 @@ mod ffi {
         fn bind_query_options(syntax: &[Node], allow_found_rows: bool) -> SelectOptionsResult;
         fn bind_table_index_hints(hints: &[Node]) -> Vec<TableIndexHint>;
         unsafe fn bind_query_block_name<'sql>(hints: &'sql [Node], maximum_length: usize) -> &'sql [u8];
+        fn bind_access_path_hint(hint: &Node, maximum_length: usize) -> AccessPathHint;
         fn bind_query_lock(query: &Node) -> QueryLockBinding;
         unsafe fn bind_unnest<'sql>(table: &'sql Node) -> UnnestBinding<'sql>;
         unsafe fn bind_json_table_columns<'sql>(table: &'sql Node) -> Vec<JsonTableColumnBinding<'sql>>;
@@ -1982,6 +2002,38 @@ fn bind_query_block_name(hints: &[sql_parser::Node], maximum_length: usize) -> &
     crate::options::query_block_name(hints, maximum_length)
 }
 
+fn bind_access_path_hint(hint: &sql_parser::Node, maximum_length: usize) -> ffi::AccessPathHint {
+    crate::options::bind_access_path_hint(hint, maximum_length)
+        .map_or_else(empty_access_path_hint, encode_access_path_hint)
+}
+
+fn empty_access_path_hint() -> ffi::AccessPathHint {
+    ffi::AccessPathHint {
+        kind: sql_parser::NodeKind::Missing,
+        query_block: Vec::new(),
+        table_query_block: Vec::new(),
+        database: Vec::new(),
+        database_explicit: false,
+        table: Vec::new(),
+        index: Vec::new(),
+        index_prefix: -1,
+    }
+}
+
+fn encode_access_path_hint(bound: sql_parser::query::AccessPathHint<'_>) -> ffi::AccessPathHint {
+    let (index, index_prefix) = bound.index.unwrap_or((&[], -1));
+    ffi::AccessPathHint {
+        kind: bound.kind,
+        query_block: bound.query_block.unwrap_or_default().to_vec(),
+        table_query_block: bound.table_query_block.unwrap_or_default().to_vec(),
+        database: bound.database.unwrap_or_default().to_vec(),
+        database_explicit: bound.database.is_some(),
+        table: bound.table.to_vec(),
+        index: index.to_vec(),
+        index_prefix,
+    }
+}
+
 fn bind_table_index_hints(hints: &[sql_parser::Node]) -> Vec<ffi::TableIndexHint> {
     encode_table_index_hints(crate::options::bind_table_index_hints(hints))
 }
@@ -2032,7 +2084,7 @@ fn empty_binding() -> ffi::StatementBinding {
         set_branches: Vec::new(),
         values_count: 0,
         query_block_name: Vec::new(),
-        query_timeouts: Vec::new(),
+        query_hints: Vec::new(),
         set_values_name: Vec::new(),
         set_values_id: 0,
     }
@@ -2200,7 +2252,18 @@ fn encode_with_insert_update(
         BoundStatement::Query(query) => {
             result.select_options = encode_select_options(query.options);
             result.query_block_name = query.hints.name;
-            result.query_timeouts = query.hints.timeouts;
+            result.query_hints = query.hints.items.into_iter().map(|hint| match hint {
+                crate::options::QueryHint::Timeout(timeout) => ffi::QueryHintBinding {
+                    is_timeout: true,
+                    timeout,
+                    access_path: empty_access_path_hint(),
+                },
+                crate::options::QueryHint::AccessPath(access_path) => ffi::QueryHintBinding {
+                    is_timeout: false,
+                    timeout: 0,
+                    access_path: encode_access_path_hint(access_path),
+                },
+            }).collect();
             result.query_lock = encode_query_lock(query.lock);
             result.output_target.extend(query.output_target.map(encode_output_target));
             if let Some(set) = query.set {

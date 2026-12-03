@@ -1113,6 +1113,37 @@ pub(crate) fn hint_has_query_block(hint: &Node) -> bool {
 pub fn hint_query_block(hint: &Node) -> &Node {
     query_block(hint).unwrap()
 }
+
+pub struct AccessPathHint<'sql> {
+    pub kind: Kind,
+    pub query_block: Option<&'sql [u8]>,
+    pub table_query_block: Option<&'sql [u8]>,
+    pub database: Option<&'sql [u8]>,
+    pub table: &'sql [u8],
+    pub index: Option<(&'sql [u8], i64)>,
+}
+
+pub fn access_path_hint(hint: &Node) -> Option<AccessPathHint<'_>> {
+    let index = match hint.kind {
+        Kind::FullScan | Kind::UseDas | Kind::NoUseDas => None,
+        Kind::IndexScan | Kind::NoIndex | Kind::IndexAsc | Kind::IndexDesc => Some((
+            hint_index_name(hint).as_text(),
+            if hint_has_index_prefix(hint) { hint_index_prefix(hint).value as i64 } else { -1 },
+        )),
+        _ => return None,
+    };
+    let table = &hint_tables(hint)[0];
+    let relation = hint_table_relation(table);
+    Some(AccessPathHint {
+        kind: hint.kind,
+        query_block: query_block(hint).map(Node::as_text),
+        table_query_block: hint_table_has_query_block(table).then(|| hint_table_query_block(table).as_text()),
+        database: relation_has_database(relation).then(|| relation_database(relation).as_text()),
+        table: relation_name(relation).as_text(),
+        index,
+    })
+}
+
 pub(crate) fn hint_tables(hint: &Node) -> &[Node] {
     if matches!(hint.kind, Kind::HintTables | Kind::JoinHintTables) {
         return &hint.children;

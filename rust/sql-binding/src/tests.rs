@@ -29,16 +29,42 @@ fn query_hints_preserve_name_conflicts_and_timeout_order() {
     let bind = |sql| {
         let parsed = parse_query(sql);
         bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
-            .unwrap().map(|query| query.hints)
+            .unwrap().map(|query| {
+                (query.hints.name, query.hints.items.into_iter().filter_map(|hint| match hint {
+                    options::QueryHint::Timeout(timeout) => Some(timeout),
+                    options::QueryHint::AccessPath(_) => None,
+                }).collect::<Vec<_>>())
+            })
     };
-    let query = bind(
+    let (name, timeouts) = bind(
         b"SELECT /*+ QB_NAME(abcdefghijklmnopqrstuvwxyz) QUERY_TIMEOUT(400000) QB_NAME(q) QUERY_TIMEOUT(200000) */ 1",
     ).unwrap();
-    assert_eq!(query.name, b"Q");
-    assert_eq!(query.timeouts, [400000, 200000]);
-    let query = bind(b"SELECT /*+ QB_NAME(q) QB_NAME(q) */ 1").unwrap();
-    assert!(query.name.is_empty());
-    assert!(bind(b"SELECT /*+ QB_NAME(q) FULL(tab) */ 1 FROM tab").is_none());
+    assert_eq!(name, b"Q");
+    assert_eq!(timeouts, [400000, 200000]);
+    let (name, _) = bind(b"SELECT /*+ QB_NAME(q) QB_NAME(q) */ 1").unwrap();
+    assert!(name.is_empty());
+    assert!(bind(b"SELECT /*+ QB_NAME(q) LEADING(tab) */ 1 FROM tab").is_none());
+}
+
+#[test]
+fn access_path_hints_preserve_qualified_names_prefix_and_order() {
+    use options::QueryHint::{AccessPath, Timeout};
+    let sql = b"SELECT /*+ QB_NAME(q) INDEX_DESC(@q db.s@inner n_idx -2) QUERY_TIMEOUT(400000) NO_USE_DAS(@abcdefghijklmnopqrstuvwxyz s) */ id FROM tab s";
+    let parsed = parse_query(sql);
+    let context = QueryContext { default_database: b"db", ..QueryContext::default() };
+    let query = bind_query(parsed.root(), sql, context, &TestCatalog).unwrap().unwrap();
+    let [AccessPath(index), Timeout(400000), AccessPath(das)] = query.hints.items.as_slice() else {
+        panic!("expected the hints in source order");
+    };
+    assert!(index.kind == NodeKind::IndexDesc);
+    assert_eq!(index.query_block, Some(b"Q".as_slice()));
+    assert_eq!(index.table_query_block, Some(b"INNER".as_slice()));
+    assert_eq!(index.database, Some(b"db".as_slice()));
+    assert_eq!(index.table, b"s");
+    assert_eq!(index.index, Some((b"n_idx".as_slice(), -2)));
+    assert!(das.kind == NodeKind::NoUseDas);
+    assert_eq!(das.query_block, None);
+    assert_eq!(das.index, None);
 }
 
 #[test]

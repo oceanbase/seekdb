@@ -38,6 +38,7 @@ class CatalogReader;
 struct StatementBinding;
 struct TableBinding;
 struct TableIndexHint;
+struct AccessPathHint;
 struct ValuesTableBinding;
 struct JsonTableColumnBinding;
 struct BoundExpressions;
@@ -365,6 +366,7 @@ public:
   int resolve_all_generated_table_columns(const TableItem &table_item,
                                           common::ObIArray<ColumnItem> &column_items);
 protected:
+  int lower_access_path_hint(const binding::AccessPathHint &bound, ObOptHint *&opt_hint);
   virtual int resolve_generate_table(const peg::Node &table_node,
                                           TableItem *&tbl_item);
 
@@ -675,7 +677,6 @@ private:
                             bool &resolved_hint,
                             ObIArray<ObHint*> &hints);
   int resolve_table_parallel_hint(const peg::Node &hint_node, ObOptHint *&opt_hint);
-  int resolve_index_hint(const peg::Node &hint_node, ObOptHint *&opt_hint);
   int resolve_union_merge_hint(const peg::Node &hint_node, ObOptHint *&opt_hint);
   int lower_table_index_hints(const TableItem &table, const rust::Vec<binding::TableIndexHint> &hints);
   int resolve_join_order_hint(const peg::Node &hint_node, ObOptHint *&opt_hint);

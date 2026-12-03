@@ -28,9 +28,14 @@ pub(crate) fn bind_table_index_hints(hints: &[Node]) -> Option<TableIndexHints<'
 }
 
 #[derive(Default)]
-pub(crate) struct QueryHints {
+pub(crate) struct QueryHints<'sql> {
     pub(crate) name: Vec<u8>,
-    pub(crate) timeouts: Vec<i64>,
+    pub(crate) items: Vec<QueryHint<'sql>>,
+}
+
+pub(crate) enum QueryHint<'sql> {
+    Timeout(i64),
+    AccessPath(query::AccessPathHint<'sql>),
 }
 
 pub(crate) fn query_block_name(hints: &[Node], maximum_length: usize) -> &[u8] {
@@ -44,18 +49,25 @@ pub(crate) fn query_block_name(hints: &[Node], maximum_length: usize) -> &[u8] {
     }
 }
 
-pub(crate) fn bind_query_hints(hints: &[Node], maximum_length: usize) -> Option<QueryHints> {
-    let mut timeouts = Vec::new();
+pub(crate) fn bind_access_path_hint(hint: &Node, maximum_length: usize) -> Option<query::AccessPathHint<'_>> {
+    let mut bound = query::access_path_hint(hint)?;
+    bound.query_block = bound.query_block.filter(|name| name.len() <= maximum_length);
+    bound.table_query_block = bound.table_query_block.filter(|name| name.len() <= maximum_length);
+    Some(bound)
+}
+
+pub(crate) fn bind_query_hints(hints: &[Node], maximum_length: usize) -> Option<QueryHints<'_>> {
+    let mut items = Vec::new();
     for hint in hints {
         match hint.kind() {
             NodeKind::QbName => {}
-            NodeKind::QueryTimeout => timeouts.push(
-                sql_parser::expression::integer_literal_value(sql_parser::query::hint_timeout(hint)) as i64,
-            ),
-            _ => return None,
+            NodeKind::QueryTimeout => items.push(QueryHint::Timeout(
+                sql_parser::expression::integer_literal_value(query::hint_timeout(hint)) as i64,
+            )),
+            _ => items.push(QueryHint::AccessPath(bind_access_path_hint(hint, maximum_length)?)),
         }
     }
-    Some(QueryHints { name: query_block_name(hints, maximum_length).to_vec(), timeouts })
+    Some(QueryHints { name: query_block_name(hints, maximum_length).to_vec(), items })
 }
 
 #[derive(Default)]
