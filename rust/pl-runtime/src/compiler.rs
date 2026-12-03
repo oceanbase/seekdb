@@ -235,6 +235,9 @@ enum CallTypeClass {
     Bit,
     Date,
     DateTime,
+    CalendarDateTime,
+    Time,
+    Year,
 }
 
 #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
@@ -245,8 +248,8 @@ enum OverloadMatch {
 }
 
 impl CallTypeClass {
-    fn of(ty: SqlType) -> Option<Self> {
-        Some(match ty {
+    fn of(ty: SqlType, dates: DateRepresentation) -> Self {
+        match ty {
             SqlType::Decimal(_) => Self::Decimal,
             SqlType::Floating(ty) => match ty.width {
                 FloatingWidth::Single => Self::Float,
@@ -257,10 +260,15 @@ impl CallTypeClass {
             SqlType::Char(_) | SqlType::Varchar(_) | SqlType::Binary(_) | SqlType::Varbinary(_) => Self::String,
             SqlType::Bit(_) => Self::Bit,
             SqlType::Temporal(TemporalType::Date) => Self::Date,
-            SqlType::Temporal(TemporalType::DateTime(_)) => Self::DateTime,
-            // The host's temporal type classes depend on the date representation.
-            SqlType::Temporal(_) => return None,
-        })
+            // Epoch DATETIME shares the SQL type class of TIMESTAMP.
+            SqlType::Temporal(TemporalType::DateTime(_)) => match dates {
+                DateRepresentation::Epoch => Self::DateTime,
+                DateRepresentation::Calendar => Self::CalendarDateTime,
+            },
+            SqlType::Temporal(TemporalType::Timestamp(_)) => Self::DateTime,
+            SqlType::Temporal(TemporalType::Time(_)) => Self::Time,
+            SqlType::Temporal(TemporalType::Year) => Self::Year,
+        }
     }
 
     fn numeric_preference(self) -> Option<u8> {
@@ -4039,12 +4047,14 @@ impl<'a> Binder<'a> {
     }
 
     fn select_package_overload(
+        &self,
         offset: usize,
         candidates: Vec<ProcedureSignature>,
         arguments: &[CallArgument<'_>],
         actual_types: impl Fn(usize) -> Option<SqlType>,
         can_cast: &dyn Fn(SqlType, SqlType) -> bool,
     ) -> Result<ProcedureSignature, CompileError> {
+        let classify = |ty| CallTypeClass::of(ty, self.options.date_representation);
         let actual_classes = arguments.iter().enumerate().map(|(index, argument)| {
             let ty = actual_types(index).ok_or(CompileError::Unsupported)?;
             let CallOperand::Scalar(input) = &argument.operand else {
@@ -4057,15 +4067,14 @@ impl<'a> Binder<'a> {
                     if matches!(builtin.as_ref(), TextBuiltin::Concat(_)) => {}
                 _ => return Err(CompileError::Unsupported),
             }
-            CallTypeClass::of(ty).map(|class| (ty, class)).ok_or(CompileError::Unsupported)
+            Ok((ty, classify(ty)))
         }).collect::<Result<Vec<_>, _>>()?;
         let mut matches = Vec::new();
         for candidate in candidates {
             let CallAssociation::Matched(association) = associate_call_arguments(arguments, &candidate.parameters) else {
                 continue;
             };
-            let classes = candidate.parameters.iter().map(|formal| CallTypeClass::of(formal.ty))
-                .collect::<Option<Vec<_>>>().ok_or(CompileError::Unsupported)?;
+            let classes = candidate.parameters.iter().map(|formal| classify(formal.ty)).collect::<Vec<_>>();
             let Some(quality) = association.into_iter().zip(candidate.parameters.iter().zip(&classes))
                 .filter_map(|(actual, (formal, class))| actual.map(|index| (actual_classes[index], (formal.ty, *class))))
                 .try_fold(OverloadMatch::SameClasses, |rank, ((source, source_class), (target, target_class))| {
@@ -4148,7 +4157,7 @@ impl<'a> Binder<'a> {
                     // Package DECIMAL fields can carry a host decimal-integer storage type.
                     if package_variable.is_some() && matches!(ty, Some(SqlType::Decimal(_))) { None } else { ty }
                 };
-                let selected = Self::select_package_overload(
+                let selected = self.select_package_overload(
                     statement.span().start, candidates, arguments, actual_type, scope.can_cast,
                 )?;
                 ProcedureLookup::Found { procedure: selected.target, parameters: selected.parameters }
