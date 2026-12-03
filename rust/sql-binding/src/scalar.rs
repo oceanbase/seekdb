@@ -1136,7 +1136,12 @@ fn string_location_type(operands: &[Expression], connection_collation: u16) -> O
     let second = &operands[1];
     string_pair_collation(first, string_result_type(first, connection_collation)?, second, connection_collation)?;
     if let Some(start) = operands.get(2) {
-        integer_width_input(start)?;
+        if !crate::set::is_null_output(start) {
+            let scalar = start.scalar_type()?.scalar;
+            if !scalar.is_numeric() && !matches!(scalar, ScalarType::Character | ScalarType::Varchar | ScalarType::HexString) {
+                return None;
+            }
+        }
     }
     let nullable = [first, second].iter().any(|operand| operand.scalar_type().is_none_or(|ty| ty.nullable));
     let integer = Signed(Bits64);
