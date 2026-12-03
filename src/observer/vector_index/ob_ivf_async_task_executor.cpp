@@ -408,6 +408,37 @@ int ObIvfAsyncTaskExector::generate_aux_table_info_map(ObIvfAuxTableInfoMap &aux
   return ret;
 }
 
+int ObIvfAsyncTaskExector::load_cleanup_task(uint64_t &task_trace_base_num)
+{
+  int ret = OB_SUCCESS;
+  ObPluginVectorIndexMgr *index_mgr = nullptr;
+  ObSchemaGetterGuard schema_guard;
+  if (IS_NOT_INIT) {
+    ret = OB_NOT_INIT;
+  } else if (OB_FAIL(get_index_mgr(index_mgr))) {
+  } else if (OB_ISNULL(ls_)) {
+    ret = OB_ERR_NULL_VALUE;
+  } else if (0 == index_mgr->get_ivf_cache_mgr_map().size()) {
+    // No cache remains to reclaim.
+  } else if (OB_FAIL(ObMultiVersionSchemaService::get_instance().get_runtime_schema_guard(
+                 schema_guard))) {
+  } else {
+    ObVecIndexTaskCtxArray task_status_array;
+    LoadTaskCallback load_task_func(
+        index_mgr->get_async_task_opt(), *ls_, task_status_array, schema_guard, task_trace_base_num);
+    if (OB_FAIL(index_mgr->get_ivf_cache_mgr_map().foreach_refactored(load_task_func))) {
+    } else if (OB_FAIL(insert_new_task(task_status_array))) {
+    }
+    if (OB_FAIL(ret) && !task_status_array.empty()) {
+      int tmp_ret = OB_SUCCESS;
+      if (OB_TMP_FAIL(clear_task_ctxs(index_mgr->get_async_task_opt(), task_status_array))) {
+        LOG_WARN("failed to clear IVF cleanup task contexts", K(tmp_ret));
+      }
+    }
+  }
+  return ret;
+}
+
 int ObIvfAsyncTaskExector::load_task(uint64_t &task_trace_base_num)
 {
   int ret = OB_SUCCESS;
@@ -417,7 +448,8 @@ int ObIvfAsyncTaskExector::load_task(uint64_t &task_trace_base_num)
   if (IS_NOT_INIT) {
     ret = OB_NOT_INIT;
   // vector_index_optimize_duty_time only constrains AUTO-triggered per-tablet
-  // IVF maintenance task creation here. MANUAL tasks (dbms_vector.rebuild_index
+  // IVF LOAD task creation here. Deleted cache cleanup runs independently.
+  // MANUAL tasks (dbms_vector.rebuild_index
   // and the auto-registered <vidx>_rebuild sched job) go through a separate
   // path (ObVecTaskManager::create_task) and must not be blocked by it.
   } else if (OB_FAIL(ObVecIndexAsyncTaskUtil::in_active_time(is_active_time))) {
@@ -434,9 +466,7 @@ int ObIvfAsyncTaskExector::load_task(uint64_t &task_trace_base_num)
         index_mgr->get_async_task_opt(), *ls_, task_status_array, schema_guard, task_trace_base_num);
     ObIvfAuxTableInfoMap aux_table_info_map;
 
-    if (OB_FAIL(index_mgr->get_ivf_cache_mgr_map().foreach_refactored(
-            load_task_func))) {
-    } else if (OB_FAIL(generate_aux_table_info_map(aux_table_info_map))) {
+    if (OB_FAIL(generate_aux_table_info_map(aux_table_info_map))) {
     } else if (OB_FAIL(aux_table_info_map.foreach_refactored(load_task_func))) {
     } else if (OB_FAIL(insert_new_task(task_status_array))) {
     }
