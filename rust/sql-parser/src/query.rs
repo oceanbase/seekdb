@@ -1024,13 +1024,13 @@ pub(crate) fn table_alias(table: &Node) -> &Node {
 }
 
 pub(crate) fn query_qualifier_names(query: &Node) -> Vec<&Node> {
-    let mut tables: Vec<_> = query_sources(query).iter().collect();
+    let mut tables: Vec<_> = query_sources(query).iter().rev().collect();
     let mut names = Vec::new();
     while let Some(table) = tables.pop() {
         if table_has_alias(table) {
             names.push(table_alias(table));
         } else if table.kind == Kind::JoinedTable {
-            tables.extend([join_left(table), join_right(table)]);
+            tables.extend([join_right(table), join_left(table)]);
         } else if table.kind == Kind::Table && table_source(table).kind == Kind::Relation {
             names.push(relation_name(table_source(table)));
         }

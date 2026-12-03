@@ -428,29 +428,68 @@ pub fn routine_body(node: &Node) -> &Node {
     node.children.last().unwrap()
 }
 
+#[derive(Clone, Copy)]
+struct VisibleQueryScope {
+    index: usize,
+    qualifier_count: usize,
+}
+
+struct QueryScope<'a> {
+    qualifiers: Vec<&'a Node>,
+    enclosing: Option<VisibleQueryScope>,
+}
+
+fn has_sql_qualifier(scopes: &[QueryScope<'_>], mut visible: Option<VisibleQueryScope>, qualifier: &[u8]) -> bool {
+    while let Some(scope) = visible {
+        let query = &scopes[scope.index];
+        if query.qualifiers[..scope.qualifier_count].iter().any(|name| name.as_text().eq_ignore_ascii_case(qualifier)) {
+            return true;
+        }
+        visible = query.enclosing;
+    }
+    false
+}
+
 /// Find uses that need access to a procedural record beyond forwarding it whole.
 pub fn routine_needs_record_access(root: &Node, identifier: &[u8]) -> bool {
-    use crate::query::{name_parts, query_qualifier_names};
+    use crate::query::{cte_query, name_parts, query_qualifier_names, table_alias, table_has_alias, table_lateral, table_source};
     let mut scopes = Vec::new();
     let mut pending = vec![(root, None)];
     while let Some((node, scope)) = pending.pop() {
         let scope = if node.kind == Kind::Select {
             let index = scopes.len();
-            scopes.push(query_qualifier_names(node));
-            Some(index)
+            let qualifiers = query_qualifier_names(node);
+            let qualifier_count = qualifiers.len();
+            scopes.push(QueryScope { qualifiers, enclosing: scope });
+            Some(VisibleQueryScope { index, qualifier_count })
         } else {
             scope
         };
+        if node.kind == Kind::CommonTable {
+            let enclosing = scope.and_then(|visible| scopes[visible.index].enclosing);
+            pending.push((cte_query(node), enclosing));
+            continue;
+        }
+        if node.kind == Kind::Table && table_source(node).kind == Kind::Select {
+            // Ordinary derived tables see enclosing query blocks. LATERAL also sees
+            // sources to the left of the derived table in its own query block.
+            let enclosing = scope.and_then(|visible| scopes[visible.index].enclosing);
+            let lateral = scope.filter(|_| table_lateral(node) && table_has_alias(node)).and_then(|visible| {
+                scopes[visible.index].qualifiers[..visible.qualifier_count].iter()
+                    .position(|name| std::ptr::eq(*name, table_alias(node)))
+                    .map(|qualifier_count| VisibleQueryScope { qualifier_count, ..visible })
+            });
+            pending.push((table_source(node), lateral.or(enclosing)));
+            pending.extend(node.children[1..].iter().map(|child| (child, scope)));
+            continue;
+        }
         if scope.is_some() && node.kind == Kind::Relation {
             continue;
         }
-        let qualifiers = scope.map_or(&[][..], |index| scopes[index].as_slice());
         if node.kind == Kind::Column
-            && matches!(name_parts(node), [qualifier, _] if qualifiers.iter().any(|name| {
-                name.as_text().eq_ignore_ascii_case(qualifier.as_text())
-            }))
+            && matches!(name_parts(node), [qualifier, _] if has_sql_qualifier(&scopes, scope, qualifier.as_text()))
         {
-            // SQL owns names qualified by a source in this query block.
+            // SQL owns names qualified by a visible source.
             continue;
         }
         if node.kind == Kind::PlCall {
@@ -471,7 +510,9 @@ pub fn routine_needs_record_access(root: &Node, identifier: &[u8]) -> bool {
             continue;
         }
         if node.kind == Kind::Ident && node.as_text().eq_ignore_ascii_case(identifier)
-            && !qualifiers.iter().any(|name| std::ptr::eq(*name, node))
+            && !scope.is_some_and(|visible| {
+                scopes[visible.index].qualifiers[..visible.qualifier_count].iter().any(|name| std::ptr::eq(*name, node))
+            })
         {
             return true;
         }
