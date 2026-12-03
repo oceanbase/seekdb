@@ -148,6 +148,7 @@ pub(crate) fn bind_view<'sql, C: BindingCatalog>(
         database_explicit: source.database_explicit,
         index_hints: source.index_hints,
         sampling: source.sampling,
+        snapshot: None,
     };
     let Some(definition) = definitions.read(view) else {
         return Ok(None);

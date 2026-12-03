@@ -67,6 +67,7 @@ pub struct NamedTable<'a> {
     pub alias: Option<&'a Node>,
     pub index_hints: &'a [Node],
     pub sampling: Option<&'a Node>,
+    pub snapshot: Option<&'a Node>,
 }
 
 pub struct SamplingClause<'a> {
@@ -80,6 +81,7 @@ pub struct DerivedTable<'a> {
     pub query: &'a Node,
     pub alias: Option<&'a Node>,
     pub columns: &'a [Node],
+    pub snapshot: Option<&'a Node>,
 }
 
 pub struct UnnestTable<'a> {
@@ -247,7 +249,7 @@ impl Node {
 
     pub fn as_named_table(&self) -> Option<NamedTable<'_>> {
         self.as_named_query_table()
-            .filter(|table| table.index_hints.is_empty() && table.sampling.is_none())
+            .filter(|table| table.index_hints.is_empty() && table.sampling.is_none() && table.snapshot.is_none())
     }
 
     pub fn as_named_query_table(&self) -> Option<NamedTable<'_>> {
@@ -258,7 +260,8 @@ impl Node {
             return None;
         };
         if relation.kind != Kind::Relation
-            || !attributes.iter().all(|node| matches!(node.kind, Kind::TableAlias | Kind::TableIndexHints | Kind::Sample))
+            || !attributes.iter().all(|node| matches!(node.kind,
+                Kind::TableAlias | Kind::TableIndexHints | Kind::Sample | Kind::Snapshot))
         {
             return None;
         }
@@ -268,6 +271,7 @@ impl Node {
             alias: table_has_alias(self).then(|| table_alias(self)),
             index_hints: table_index_hints(self),
             sampling: child(self, Kind::Sample),
+            snapshot: child(self, Kind::Snapshot).map(|node| &node.children[0]),
         })
     }
 
@@ -314,7 +318,7 @@ impl Node {
         };
         if query.kind != Kind::Select
             || !attributes.iter().all(|node| {
-                matches!(node.kind, Kind::TableAlias | Kind::DerivedColumns | Kind::ParenthesizedTable)
+                matches!(node.kind, Kind::TableAlias | Kind::DerivedColumns | Kind::ParenthesizedTable | Kind::Snapshot)
             })
         {
             return None;
@@ -323,6 +327,7 @@ impl Node {
             query,
             alias: table_has_alias(self).then(|| table_alias(self)),
             columns: table_columns(self),
+            snapshot: child(self, Kind::Snapshot).map(|node| &node.children[0]),
         })
     }
 

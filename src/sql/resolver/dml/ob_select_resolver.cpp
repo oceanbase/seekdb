@@ -1603,7 +1603,8 @@ struct BoundExpressions {
 
 static int lower_scalar_leaf(const binding::ExpressionBinding &value,
                              const rust::Vec<uint8_t> &literal_bytes,
-                             ObResolverParams &params, ObRawExpr *&expr)
+                             ObResolverParams &params, ObRawExpr *&expr,
+                             ObDMLStmt *stmt = nullptr)
 {
   using Kind = binding::ExpressionKind;
   int ret = OB_SUCCESS;
@@ -1644,7 +1645,18 @@ static int lower_scalar_leaf(const binding::ExpressionBinding &value,
         if (value.kind == Kind::InvalidTemporalLiteral) {
           ret = report_invalid_temporal_literal(temporal_token_kind(value.temporal_kind), literal);
         } else if (value.kind == Kind::UserVariable) {
-          OZ(ObRawExprUtils::build_get_user_var(*params.expr_factory_, literal, expr));
+          if (stmt == nullptr) {
+            OZ(ObRawExprUtils::build_get_user_var(*params.expr_factory_, literal, expr));
+          } else {
+            ObVarInfo info;
+            info.type_ = USER_VAR;
+            ObSEArray<ObVarInfo, 1> variables;
+            OZ(ob_write_string(params.expr_factory_->get_allocator(), literal, info.name_));
+            OZ(ObRawExprUtils::build_get_user_var(*params.expr_factory_, info.name_, expr, nullptr,
+                                                 stmt->get_query_ctx(), &stmt->get_user_vars()));
+            OZ(variables.push_back(info));
+            OZ(ObRawExprUtils::merge_variables(variables, stmt->get_query_ctx()->variables_));
+          }
         } else {
           OZ(lower_bound_literal(value.kind, literal, value.literal_collation, params, expr));
         }
@@ -1747,7 +1759,7 @@ int BoundExpressions::lower(const binding::ExpressionBinding &value, ObRawExpr *
       OZ(lower_window(bound.windows[value.relation], expr));
       break;
     default:
-      ret = lower_scalar_leaf(value, bound.literal_bytes, params, expr);
+      ret = lower_scalar_leaf(value, bound.literal_bytes, params, expr, &stmt);
       break;
   }
   return ret;
@@ -3356,6 +3368,18 @@ int ObDMLResolver::lower_bound_sources(binding::BoundExpressions &expressions, b
             OZ(lower_sampling(relation.sampling, *item));
           }
         }
+        if (!relation.snapshot.empty()) {
+          ObRawExpr *snapshot = nullptr;
+          CK(OB_NOT_NULL(item));
+          OZ(expressions.lower(relation.snapshot[0], snapshot));
+          CK(OB_NOT_NULL(snapshot));
+          OZ(lower_snapshot(*snapshot, *item));
+          if (OB_SUCC(ret) && (relation.view || relation.derived_index != 0)) {
+            OZ(set_snapshot_info_for_view(item->ref_query_, item));
+            OX(item->snapshot_query_expr_ = nullptr);
+            OX(item->snapshot_query_type_ = TableItem::NOT_USING);
+          }
+        }
       }
     } else {
       ResolverJoinInfo compatibility;
@@ -3595,6 +3619,13 @@ int ObSelectResolver::lower_bound_query(const binding::StatementBinding &result,
   }
   OZ(lower_bound_output_target(result));
   OZ(apply_query_lock(result.query_lock));
+  if (OB_SUCC(ret) && select_stmt->has_for_update()) {
+    bool has_snapshot = false;
+    OZ(check_stmt_has_snapshot_query(select_stmt, true, has_snapshot));
+    if (OB_SUCC(ret) && has_snapshot) {
+      ret = OB_ERR_SNAPSHOT_QUERY_WITH_UPDATE;
+    }
+  }
   if (grouped) {
     OZ(select_stmt->formalize_stmt(session_info_));
     OZ(check_group_by());

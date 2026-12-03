@@ -351,7 +351,7 @@ impl<'sql> SourceInput<'sql> {
                         next_id += 1;
                         if let Some(table) = node.as_named_query_table()
                             .filter(|table| allow_table_options
-                                || (table.index_hints.is_empty() && table.sampling.is_none()))
+                                || (table.index_hints.is_empty() && table.sampling.is_none() && table.snapshot.is_none()))
                         {
                             completed.push(Subtree {
                                 id,
@@ -370,7 +370,9 @@ impl<'sql> SourceInput<'sql> {
                             completed.push(Subtree { id, first_table: input.leaves });
                             input.leaves += 1;
                             input.nodes.push((id, SourceInputNode::Generator(table)));
-                        } else if let Some(table) = node.as_derived_table() {
+                        } else if let Some(table) = node.as_derived_table()
+                            .filter(|table| allow_table_options || table.snapshot.is_none())
+                        {
                             completed.push(Subtree {
                                 id,
                                 first_table: input.leaves,
@@ -443,12 +445,12 @@ impl<'sql> SourceInput<'sql> {
             } else {
                 None
             };
-            Some((source, name, cte))
+            Some((source, name, cte, table.snapshot))
         }).collect() else {
             return Ok(None);
         };
         let mut lookups = read_catalog_tables(
-            named.iter().filter_map(|(source, _, cte)| cte.is_none().then_some(source)),
+            named.iter().filter_map(|(source, _, cte, _)| cte.is_none().then_some(source)),
             catalog,
             frame.view.inside_definition(),
         ).into_iter();
@@ -462,9 +464,9 @@ impl<'sql> SourceInput<'sql> {
         for (id, node) in self.nodes {
             let source = match node {
                 SourceInputNode::Table => {
-                    let (source, name, cte) = named.next().expect("named FROM source");
+                    let (source, name, cte, snapshot) = named.next().expect("named FROM source");
                     let relation = if let Some((reference, columns)) = cte {
-                        if source.index_hints.is_some() {
+                        if source.index_hints.is_some() || snapshot.is_some() {
                             return Ok(None);
                         }
                         let relation = match reference {
@@ -499,6 +501,18 @@ impl<'sql> SourceInput<'sql> {
                         else {
                             return Ok(None);
                         };
+                        if let Some(snapshot) = snapshot {
+                            frame.deferred_child_checks.set(true);
+                            let Some(snapshot) = bind_snapshot(snapshot, context, catalog, 0)? else {
+                                return Ok(None);
+                            };
+                            match &mut scope[relation.0].relation {
+                                BoundRelation::Table(table) | BoundRelation::View { table, .. } => {
+                                    table.snapshot = Some(Box::new(snapshot));
+                                }
+                                _ => unreachable!("catalog relation"),
+                            }
+                        }
                         relation
                     };
                     if let Some(rows) = &mut rows {
@@ -631,6 +645,15 @@ fn bind_derived_table<'sql, C: CatalogSnapshot + ParameterFacts>(
         return Ok(None);
     };
     defer_host_group_checks(&query, frame.deferred_child_checks);
+    let snapshot = if let Some(snapshot) = table.snapshot {
+        frame.deferred_child_checks.set(true);
+        let Some(snapshot) = bind_snapshot(snapshot, context, catalog, 0)? else {
+            return Ok(None);
+        };
+        Some(Box::new(snapshot))
+    } else {
+        None
+    };
     if !table.columns.is_empty() && table.columns.len() != query.projection.len() {
         return Err(BindError::DerivedColumnCount);
     }
@@ -658,12 +681,42 @@ fn bind_derived_table<'sql, C: CatalogSnapshot + ParameterFacts>(
             query: Box::new(query),
             alias,
             column_aliases: aliases,
+            snapshot,
         },
         columns,
         has_triggers: false,
         null_extended: false,
     });
     Ok(Some(id))
+}
+
+fn bind_snapshot<C: CatalogSnapshot + ParameterFacts>(
+    syntax: &Node,
+    context: QueryContext<'_>,
+    catalog: &C,
+    depth: usize,
+) -> Result<Option<Expression>, BindError<C::Error>> {
+    use crate::{Arithmetic, ArithmeticOperator, OperandInput};
+
+    if depth >= crate::scalar::MAX_EXPRESSION_DEPTH {
+        return Ok(None);
+    }
+    if let Some(name) = syntax.user_variable_reference() {
+        return Ok((context.creating_view.is_none() && !context.view_definition)
+            .then(|| Expression::UserVariable(name.to_vec())));
+    }
+    if let Some((operator, left, right)) = syntax.binary_expression() {
+        if let Some(operator) = ArithmeticOperator::from_syntax(operator) {
+            if let (Some(left), Some(right)) = (bind_snapshot(left, context, catalog, depth + 1)?,
+                                               bind_snapshot(right, context, catalog, depth + 1)?) {
+                return Ok(Some(Expression::Arithmetic(Box::new(Arithmetic { operator, left, right, ty: None }))));
+            }
+        }
+    }
+    if let Some(input) = OperandInput::read(syntax, context).filter(OperandInput::is_constant) {
+        return input.bind(&Namespace::from_tables(&[]), context, ColumnScope::From, catalog);
+    }
+    Ok(None)
 }
 
 pub(crate) fn check_table_alias<E>(

@@ -1720,51 +1720,42 @@ int ObDMLResolver::check_snapshot_expr_validity(ObRawExpr *expr, bool &has_colum
 int ObDMLResolver::resolve_snapshot_query_node(const peg::Node *time_node, TableItem *table_item)
 {
   int ret = OB_SUCCESS;
-  const peg::Node *tmp_time_node = time_node;
   bool has_column = false;
+  ObRawExpr *expr = nullptr;
   if (OB_ISNULL(time_node) || OB_ISNULL(table_item) || OB_ISNULL(session_info_)) {
     ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(resolve_sql_expr(*time_node, expr))) {
+  } else if (OB_ISNULL(expr)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (T_REF_QUERY == expr->get_expr_type()) {
+    ret = OB_ERR_INVALID_SUBQUERY_USE;
+  } else if (OB_FAIL(check_snapshot_expr_validity(expr, has_column))) {
+  } else if (has_column) {
+    ret = OB_ERR_COLUMN_NOT_ALLOWED;
   } else {
-    if (OB_NOT_NULL(tmp_time_node)) {
-      ObRawExpr *expr = nullptr;
-      ObQueryCtx *query_ctx = NULL;
-      if (OB_FAIL(resolve_sql_expr(*tmp_time_node, expr))) {
-      } else if (OB_ISNULL(expr)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (T_REF_QUERY == expr->get_expr_type()) {
-        ret = OB_ERR_INVALID_SUBQUERY_USE;
-      } else if (OB_FAIL(check_snapshot_expr_validity(expr, has_column))) {
-      } else if (has_column) {
-        ret = OB_ERR_COLUMN_NOT_ALLOWED;
-      } else {
-        table_item->snapshot_query_expr_ = expr;
-        table_item->snapshot_query_type_ = TableItem::USING_SCN;
-      }
-    }
-    if (OB_SUCC(ret)) {
-      // try add cast expr in static typing engine.
-      ObRawExpr *&expr = table_item->snapshot_query_expr_;
-      ObSysFunRawExpr *dst_expr = NULL;
-      CK(NULL != expr);
-      CK(NULL != params_.expr_factory_);
-      OZ(expr->formalize(session_info_));
-      const bool use_default_cm = true;
-      ObCastMode cm = 0;
-      if (TableItem::USING_SCN == table_item->snapshot_query_type_
-          && ObUInt64Type != expr->get_result_type().get_type()) {
-        ObRawExprResType res_type;
-        res_type.set_uint64();
-        res_type.set_accuracy(ObAccuracy::DDL_DEFAULT_ACCURACY[ObUInt64Type]);
-        OZ(ObRawExprUtils::create_cast_expr(*params_.expr_factory_, expr, res_type, dst_expr,
-                                            session_info_, use_default_cm, cm));
-        if (OB_SUCC(ret)) {
-          expr = dst_expr;
-        }
-      }
-    }
+    OZ(lower_snapshot(*expr, *table_item));
   }
   return ret;
 }
+
+int ObDMLResolver::lower_snapshot(ObRawExpr &value, TableItem &table)
+{
+  int ret = OB_SUCCESS;
+  ObRawExpr *expr = &value;
+  OZ(expr->formalize(session_info_));
+  if (OB_SUCC(ret) && ObUInt64Type != expr->get_result_type().get_type()) {
+    ObRawExprResType type;
+    type.set_uint64();
+    type.set_accuracy(ObAccuracy::DDL_DEFAULT_ACCURACY[ObUInt64Type]);
+    ObSysFunRawExpr *cast = nullptr;
+    OZ(ObRawExprUtils::create_cast_expr(*params_.expr_factory_, expr, type, cast, session_info_, true, 0));
+    OX(expr = cast);
+  }
+  OX(table.snapshot_query_expr_ = expr);
+  OX(table.snapshot_query_type_ = TableItem::USING_SCN);
+  return ret;
+}
+
 // For subquery or view snapshot resolution, retain existing snapshot attributes if the table already has them.
 // When there are no relevant snapshot attributes, set the table to the outer view or subquery snapshot attribute, for example:
 // select * from ((select * from t1 as of snapshot scn1, t2) as of snapshot scn2);

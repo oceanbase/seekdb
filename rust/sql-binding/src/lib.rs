@@ -233,6 +233,7 @@ pub enum BoundRelation<'sql> {
         query: Box<BoundQuery<'sql>>,
         alias: Option<&'sql [u8]>,
         column_aliases: Vec<&'sql [u8]>,
+        snapshot: Option<Box<Expression>>,
     },
     CommonTable {
         reference: CommonTableRef,
@@ -258,6 +259,7 @@ pub struct BoundTable<'sql> {
     pub database_explicit: bool,
     pub(crate) index_hints: Option<options::TableIndexHints<'sql>>,
     pub(crate) sampling: Option<options::Sampling>,
+    pub(crate) snapshot: Option<Box<Expression>>,
 }
 
 pub struct OutputColumn<'sql> {
@@ -1100,6 +1102,7 @@ fn append_relation<'sql, E>(
             database_explicit,
             index_hints,
             sampling,
+            snapshot: None,
         }),
         columns: table.columns,
         has_triggers: table.has_triggers,

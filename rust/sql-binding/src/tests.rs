@@ -25,6 +25,26 @@ use std::convert::Infallible;
 struct TestCatalog;
 
 #[test]
+fn snapshot_binding_keeps_each_explicit_source_expression() {
+    let sql = b"SELECT v.id FROM (SELECT id FROM tab AS OF SNAPSHOT (@inner_scn + 1)) AS OF SNAPSHOT @outer_scn v";
+    let parsed = parse_query(sql);
+    let context = QueryContext { default_database: b"db", ..QueryContext::default() };
+    let query = bind_query(parsed.root(), sql, context, &TestCatalog).unwrap().unwrap();
+    let BoundRelation::Derived { snapshot, query, .. } = &query.relations[0] else {
+        panic!("expected a derived source");
+    };
+    assert!(matches!(snapshot.as_deref(), Some(Expression::UserVariable(name)) if name == b"outer_scn"));
+    let BoundRelation::Table(table) = &query.relations[0] else {
+        panic!("expected an inner table");
+    };
+    let Some(Expression::Arithmetic(expression)) = table.snapshot.as_deref() else {
+        panic!("expected the inner arithmetic expression");
+    };
+    assert!(matches!(&expression.left, Expression::UserVariable(name) if name == b"inner_scn"));
+    assert!(matches!(expression.right, Expression::SignedInteger { value: 1, .. }));
+}
+
+#[test]
 fn query_hints_preserve_name_conflicts_and_timeout_order() {
     let bind = |sql| {
         let parsed = parse_query(sql);

@@ -364,6 +364,7 @@ mod ffi {
         database_explicit: bool,
         index_hints: Vec<TableIndexHint>,
         sampling: SamplingBinding,
+        snapshot: Vec<ExpressionBinding>,
         working_table: bool,
         values_table_index: usize,
         generator_index: usize,
@@ -2453,6 +2454,7 @@ fn encode_with_insert_update(
                 database_explicit: table.database_explicit,
                 index_hints: encode_table_index_hints(table.index_hints),
                 sampling: table.sampling.map_or_else(Default::default, encode_sampling),
+                snapshot: table.snapshot.into_iter().map(|value| expressions.expression(*value)).collect(),
                 ..Default::default()
             },
             BoundRelation::Values { column_types, cells, generated } => {
@@ -2476,11 +2478,12 @@ fn encode_with_insert_update(
                     generator_index: result.generators.len(), alias: alias.to_vec(), ..Default::default()
                 }
             }
-            BoundRelation::Derived { query, alias, column_aliases } => {
+            BoundRelation::Derived { query, alias, column_aliases, snapshot } => {
                 result.derived.push(encode_derived(*query, column_aliases));
                 ffi::TableBinding {
                     alias: alias.unwrap_or_default().to_vec(),
                     derived_index: result.derived.len(),
+                    snapshot: snapshot.into_iter().map(|value| expressions.expression(*value)).collect(),
                     ..Default::default()
                 }
             }
@@ -2495,6 +2498,7 @@ fn encode_with_insert_update(
                     database_explicit: table.database_explicit,
                     index_hints: encode_table_index_hints(table.index_hints),
                     sampling: table.sampling.map_or_else(Default::default, encode_sampling),
+                    snapshot: table.snapshot.into_iter().map(|value| expressions.expression(*value)).collect(),
                     view: true,
                     derived_index: result.derived.len(),
                     ..Default::default()
