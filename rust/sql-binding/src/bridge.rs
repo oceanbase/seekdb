@@ -299,6 +299,8 @@ mod ffi {
         StringInsert,
         StringRepeat,
         StringSpace,
+        Lpad,
+        Rpad,
         IfNull,
         Coalesce,
         NullIf,
@@ -3612,6 +3614,8 @@ impl EncodedExpressions {
                             StringEditFunction::Insert => ffi::OperationKind::StringInsert,
                             StringEditFunction::Repeat => ffi::OperationKind::StringRepeat,
                             StringEditFunction::Space => ffi::OperationKind::StringSpace,
+                            StringEditFunction::LeftPad => ffi::OperationKind::Lpad,
+                            StringEditFunction::RightPad => ffi::OperationKind::Rpad,
                         };
                         (kind, name, operands)
                     }

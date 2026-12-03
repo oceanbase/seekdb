@@ -97,6 +97,8 @@ pub enum StringEditFunction {
     Insert,
     Repeat,
     Space,
+    LeftPad,
+    RightPad,
 }
 
 impl Node {
@@ -570,6 +572,8 @@ impl Node {
             ("insert", 4, 4, StringEdit(StringEditFunction::Insert)),
             ("repeat", 2, 2, StringEdit(StringEditFunction::Repeat)),
             ("space", 1, 1, StringEdit(StringEditFunction::Space)),
+            ("lpad", 3, 3, StringEdit(StringEditFunction::LeftPad)),
+            ("rpad", 3, 3, StringEdit(StringEditFunction::RightPad)),
             ("ifnull", 2, 2, IfNull),
             ("coalesce", 1, usize::MAX, Coalesce),
             ("nullif", 2, 2, NullIf),

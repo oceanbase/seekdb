@@ -1146,7 +1146,7 @@ fn string_edit_type(
             } else {
                 let left = (output.collation, string_collation_rank(source));
                 let right = (replacement_type.collation, string_collation_rank(replacement));
-                concat_collation(left, right)?.0
+                merge_string_collation(left, right)?.0
             };
             Some(ColumnType {
                 scalar: ScalarType::Varchar,
@@ -1200,6 +1200,27 @@ fn string_edit_type(
             Some(ColumnType {
                 scalar, length, collation: connection_collation,
                 length_in_characters: connection_collation != BINARY_COLLATION, ..output
+            })
+        }
+        StringEditFunction::LeftPad | StringEditFunction::RightPad => {
+            if matches!(integer_width_input(&operands[1])?, WidthInput::Literal(_)) {
+                return None;
+            }
+            let padding = &operands[2];
+            let pad_type = string_result_type(padding, connection_collation)?;
+            let collation = if crate::set::is_null_output(source) {
+                pad_type.collation
+            } else if crate::set::is_null_output(padding) {
+                output.collation
+            } else {
+                merge_string_collation(
+                    (output.collation, string_collation_rank(source)),
+                    (pad_type.collation, string_collation_rank(padding)),
+                )?.0
+            };
+            Some(ColumnType {
+                scalar: ScalarType::LongText, length: MAX_VARCHAR_LENGTH, collation,
+                length_in_characters: collation != BINARY_COLLATION, ..output
             })
         }
     }
@@ -1326,7 +1347,7 @@ fn concat_type(
                 lob |= matches!(ty.scalar, Text | MediumText | LongText);
                 let rank = string_collation_rank(operand);
                 text_collation = Some(match text_collation {
-                    Some(previous) => concat_collation(previous, (ty.collation, rank))?,
+                    Some(previous) => merge_string_collation(previous, (ty.collation, rank))?,
                     None => (ty.collation, rank),
                 });
                 ty.length
@@ -1364,7 +1385,7 @@ fn concat_type(
     })
 }
 
-fn concat_collation(left: (u16, Option<u8>), right: (u16, Option<u8>)) -> Option<(u16, Option<u8>)> {
+fn merge_string_collation(left: (u16, Option<u8>), right: (u16, Option<u8>)) -> Option<(u16, Option<u8>)> {
     let (left_id, left_rank) = left;
     let (right_id, right_rank) = right;
     if left_id == right_id {
