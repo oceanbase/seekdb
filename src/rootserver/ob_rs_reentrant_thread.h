@@ -43,13 +43,13 @@ public:
 #ifdef __APPLE__
     uint64_t thread_id = 0;
     pthread_threadid_np(NULL, &thread_id);
-    thread_id_ = (pid_t)thread_id;
+    thread_id_ = (int)thread_id;
 #elif defined(__EMSCRIPTEN__)
-    thread_id_ = static_cast<pid_t>(lib::ob_get_thread_id());
+    thread_id_ = static_cast<int>(lib::ob_get_thread_id());
 #elif defined(_WIN32)
-    thread_id_ = (pid_t)GetCurrentThreadId();
+    thread_id_ = (int)GetCurrentThreadId();
 #else
-    thread_id_ = (pid_t)syscall(__NR_gettid); // only called by thread self
+    thread_id_ = (int)syscall(__NR_gettid); // only called by thread self
 #endif
     run3();
   }
@@ -64,7 +64,7 @@ public:
   int start();
   void stop();
   void wait();
-  pid_t get_thread_id() const { return thread_id_; }
+  int get_thread_id() const { return thread_id_; }
   TO_STRING_KV("name", get_thread_name());
 
 private:
@@ -72,7 +72,7 @@ private:
   // =0 :pause check thread;
   // =-1 :close check thread;
   int64_t last_run_timestamp_;
-  pid_t thread_id_;
+  int thread_id_;
 };
 
 }//ns rootserver
