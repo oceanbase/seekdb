@@ -78,6 +78,7 @@ namespace wal
 namespace sql::command
 {
 struct IndexCatalogNames;
+struct ColumnPromotionReader;
 struct IndexNameHistory;
 }
 namespace rootserver
@@ -94,6 +95,7 @@ class ObDDLService : public query::ObIAuxIndexSchemaChecker
 public:
   friend class ObPLDDLService;
   friend struct sql::command::IndexCatalogNames;
+  friend struct sql::command::ColumnPromotionReader;
   ObDDLService();
   virtual ~ObDDLService() {}
 
@@ -1077,30 +1079,11 @@ int check_will_be_having_domain_index_operation(
                                     const share::schema::ObColumnSchemaV2 &orig_column_schema,
                                     share::schema::AlterColumnSchema &alter_column_schema,
                                     bool &is_offline) const;
-  int check_is_modify_partition_key(const ObTableSchema &orig_table_schema,
-                                    const AlterTableSchema &alter_table_schema,
-                                    bool &is_modify_partition_key);
-  int check_exist_stored_gen_col(const ObTableSchema &orig_table_schema,
-                                 const AlterTableSchema &alter_table_schema,
-                                 bool &is_exist);
-
   int check_alter_unused_column(const share::schema::ObSchemaOperationType &operation_type,
                                 const share::schema::ObColumnSchemaV2 *orig_column_schema);
   int check_long_run_ddl_has_index_(const ObTableSchema *orig_table_schema,
                                     obcall::ObAlterTableArg &alter_table_arg,
                                     ObSchemaGetterGuard &schema_guard);
-  int check_mysql_drop_column_with_index_(obcall::ObAlterTableArg &alter_table_arg,
-                                          share::schema::ObSchemaGetterGuard &schema_guard,
-                                          const share::schema::ObTableSchema &orig_table_schema,
-                                          ObDDLType &ddl_type);
-  int check_need_table_redifinition_for_ddl_(const ObTableSchema &orig_table_schema,
-                                             const AlterTableSchema &alter_table_schema,
-                                             const ObDDLType &ddl_type,
-                                             bool &need_table_redefinition);
-  int handle_drop_all_lob_columns_(const ObTableSchema &orig_table_schema,
-                                   const uint64_t drop_lob_cols_cnt,
-                                   const ObDDLType ddl_type,
-                                   obcall::ObAlterTableArg &alter_table_arg);
   int check_alter_table_column(obcall::ObAlterTableArg &alter_table_arg,
                                const share::schema::ObTableSchema &orig_table_schema,
                                share::schema::ObSchemaGetterGuard &schema_guard,

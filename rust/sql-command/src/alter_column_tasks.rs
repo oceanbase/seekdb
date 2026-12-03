@@ -25,6 +25,7 @@ pub(crate) enum Task {
     TableRedefinition,
     Modify,
     ModifyAutoincrement,
+    AlterPartition,
     Other,
 }
 
@@ -305,6 +306,128 @@ impl State {
     }
 }
 
+pub(crate) struct StoredAction {
+    pub stored_generated: bool,
+    pub operation: Operation,
+}
+
+pub(crate) trait PromotionCatalog {
+    type Error;
+
+    fn check_service(&self) -> Result<(), Self::Error>;
+    fn load_indexes(&mut self) -> Result<usize, Self::Error>;
+    fn load_dropped_columns(&mut self) -> Result<usize, Self::Error>;
+    fn select_index(&mut self, slot: usize) -> Result<(), Self::Error>;
+    fn index_contains_dropped_column(&self, slot: usize) -> Result<bool, Self::Error>;
+    fn drop_instant_enabled(&self) -> bool;
+    fn original_has_stored_column(&self, slot: usize) -> Result<bool, Self::Error>;
+    fn stored_action(&self, slot: usize) -> Result<StoredAction, Self::Error>;
+    fn modifies_partition_key(&self, slot: usize) -> Result<bool, Self::Error>;
+    fn next_lob_column(&mut self) -> Result<Option<bool>, Self::Error>;
+}
+
+pub(crate) struct PromotionFacts {
+    pub original_count: usize,
+    pub action_count: usize,
+    pub lob_drops: u64,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum PromotionError<E> {
+    Catalog(E),
+    UnexpectedStoredAction,
+}
+
+// The operation class can become more restrictive before the next catalog check.
+pub(crate) fn promote<C: PromotionCatalog>(
+    catalog: &mut C,
+    facts: &PromotionFacts,
+    task: &mut Task,
+) -> Result<bool, PromotionError<C::Error>> {
+    use PromotionError::Catalog;
+
+    catalog.check_service().map_err(Catalog)?;
+    if *task == Task::Drop && indexed_drop(catalog).map_err(Catalog)? {
+        *task = Task::TableRedefinition;
+    }
+
+    if matches!(
+        *task,
+        Task::Drop | Task::AddOffline | Task::ColumnRedefinition
+    ) && !(catalog.drop_instant_enabled() && *task == Task::Drop)
+        && retains_stored_column(catalog, facts)?
+    {
+        *task = Task::TableRedefinition;
+    }
+
+    if matches!(
+        *task,
+        Task::Modify
+            | Task::Drop
+            | Task::AddOffline
+            | Task::ColumnRedefinition
+            | Task::TableRedefinition
+            | Task::AlterPartition
+    ) {
+        for slot in 0..facts.action_count {
+            if catalog.modifies_partition_key(slot).map_err(Catalog)? {
+                *task = Task::AlterPartition;
+                break;
+            }
+        }
+    }
+
+    if *task == Task::Drop && facts.lob_drops > 0 {
+        let mut lob_columns = 0;
+        while let Some(lob) = catalog.next_lob_column().map_err(Catalog)? {
+            lob_columns += u64::from(lob);
+        }
+        return Ok(facts.lob_drops == lob_columns);
+    }
+    Ok(false)
+}
+
+fn indexed_drop<C: PromotionCatalog>(catalog: &mut C) -> Result<bool, C::Error> {
+    let index_count = catalog.load_indexes()?;
+    let drops = catalog.load_dropped_columns()?;
+    for index in 0..index_count {
+        catalog.select_index(index)?;
+        for slot in 0..drops {
+            if catalog.index_contains_dropped_column(slot)? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+fn retains_stored_column<C: PromotionCatalog>(
+    catalog: &C,
+    facts: &PromotionFacts,
+) -> Result<bool, PromotionError<C::Error>> {
+    let mut count = 0i64;
+    for slot in 0..facts.original_count {
+        count += i64::from(
+            catalog
+                .original_has_stored_column(slot)
+                .map_err(PromotionError::Catalog)?,
+        );
+    }
+    for slot in 0..facts.action_count {
+        let action = catalog
+            .stored_action(slot)
+            .map_err(PromotionError::Catalog)?;
+        if action.stored_generated {
+            match action.operation {
+                Operation::Add => return Ok(true),
+                Operation::Drop => count -= 1,
+                _ => return Err(PromotionError::UnexpectedStoredAction),
+            }
+        }
+    }
+    Ok(count > 0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -490,5 +613,192 @@ mod tests {
         assert_eq!(state.task, Task::TableRedefinition);
         assert!(state.retry_at_executor);
         assert_eq!(state.lob_drops, 1);
+    }
+}
+
+#[cfg(test)]
+mod promotion_tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+
+    struct Catalog {
+        reads: RefCell<Vec<&'static str>>,
+        indexed: bool,
+        instant: bool,
+        stored: bool,
+        operation: Operation,
+        partition: Result<bool, &'static str>,
+        lobs: VecDeque<bool>,
+    }
+
+    impl Default for Catalog {
+        fn default() -> Self {
+            Self {
+                reads: RefCell::new(Vec::new()),
+                indexed: false,
+                instant: false,
+                stored: false,
+                operation: Operation::Modify,
+                partition: Ok(false),
+                lobs: VecDeque::new(),
+            }
+        }
+    }
+
+    impl PromotionCatalog for Catalog {
+        type Error = &'static str;
+
+        fn check_service(&self) -> Result<(), Self::Error> {
+            self.reads.borrow_mut().push("service");
+            Ok(())
+        }
+
+        fn load_indexes(&mut self) -> Result<usize, Self::Error> {
+            self.reads.get_mut().push("indexes");
+            Ok(1)
+        }
+
+        fn load_dropped_columns(&mut self) -> Result<usize, Self::Error> {
+            self.reads.get_mut().push("drops");
+            Ok(1)
+        }
+
+        fn select_index(&mut self, _: usize) -> Result<(), Self::Error> {
+            self.reads.get_mut().push("index");
+            Ok(())
+        }
+
+        fn index_contains_dropped_column(&self, _: usize) -> Result<bool, Self::Error> {
+            self.reads.borrow_mut().push("member");
+            Ok(self.indexed)
+        }
+
+        fn drop_instant_enabled(&self) -> bool {
+            self.reads.borrow_mut().push("instant");
+            self.instant
+        }
+
+        fn original_has_stored_column(&self, _: usize) -> Result<bool, Self::Error> {
+            self.reads.borrow_mut().push("stored original");
+            Ok(self.stored)
+        }
+
+        fn stored_action(&self, _: usize) -> Result<StoredAction, Self::Error> {
+            self.reads.borrow_mut().push("stored action");
+            Ok(StoredAction {
+                stored_generated: self.operation != Operation::Modify,
+                operation: self.operation,
+            })
+        }
+
+        fn modifies_partition_key(&self, _: usize) -> Result<bool, Self::Error> {
+            self.reads.borrow_mut().push("partition");
+            self.partition
+        }
+
+        fn next_lob_column(&mut self) -> Result<Option<bool>, Self::Error> {
+            self.reads.get_mut().push("lob");
+            Ok(self.lobs.pop_front())
+        }
+    }
+
+    fn facts(lob_drops: u64) -> PromotionFacts {
+        PromotionFacts {
+            original_count: 1,
+            action_count: 1,
+            lob_drops,
+        }
+    }
+
+    #[test]
+    fn indexed_drop_wins_before_generated_and_lob_reads() {
+        let mut catalog = Catalog {
+            indexed: true,
+            stored: true,
+            partition: Err("partition unavailable"),
+            ..Catalog::default()
+        };
+        let mut task = Task::Drop;
+        assert_eq!(
+            promote(&mut catalog, &facts(1), &mut task),
+            Err(PromotionError::Catalog("partition unavailable"))
+        );
+        assert_eq!(task, Task::TableRedefinition);
+        assert_eq!(
+            *catalog.reads.get_mut(),
+            [
+                "service",
+                "indexes",
+                "drops",
+                "index",
+                "member",
+                "partition"
+            ]
+        );
+    }
+
+    #[test]
+    fn retained_generated_columns_promote_before_partition_override() {
+        let mut catalog = Catalog {
+            stored: true,
+            ..Catalog::default()
+        };
+        let mut task = Task::ColumnRedefinition;
+        assert_eq!(promote(&mut catalog, &facts(0), &mut task), Ok(false));
+        assert_eq!(task, Task::TableRedefinition);
+        assert_eq!(
+            *catalog.reads.get_mut(),
+            [
+                "service",
+                "instant",
+                "stored original",
+                "stored action",
+                "partition"
+            ]
+        );
+
+        task = Task::ColumnRedefinition;
+        catalog.operation = Operation::Drop;
+        catalog.partition = Ok(true);
+        assert_eq!(promote(&mut catalog, &facts(0), &mut task), Ok(false));
+        assert_eq!(task, Task::AlterPartition);
+    }
+
+    #[test]
+    fn instant_drop_scans_lobs_only_when_some_are_dropped() {
+        let mut catalog = Catalog {
+            instant: true,
+            stored: true,
+            lobs: [true, false, true].into(),
+            ..Catalog::default()
+        };
+        let mut task = Task::Drop;
+        assert_eq!(promote(&mut catalog, &facts(1), &mut task), Ok(false));
+        assert_eq!(task, Task::Drop);
+        assert_eq!(
+            *catalog.reads.get_mut(),
+            [
+                "service",
+                "indexes",
+                "drops",
+                "index",
+                "member",
+                "instant",
+                "partition",
+                "lob",
+                "lob",
+                "lob",
+                "lob"
+            ]
+        );
+
+        catalog.lobs = [true, false, true].into();
+        assert_eq!(promote(&mut catalog, &facts(2), &mut task), Ok(true));
+        assert_eq!(task, Task::Drop);
+
+        catalog.reads.get_mut().clear();
+        assert_eq!(promote(&mut catalog, &facts(0), &mut task), Ok(false));
+        assert!(!catalog.reads.get_mut().contains(&"lob"));
     }
 }

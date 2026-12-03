@@ -1606,6 +1606,7 @@ mod ffi {
         TableRedefinition,
         Modify,
         ModifyAutoincrement,
+        AlterPartition,
         Other,
     }
 
@@ -1694,6 +1695,30 @@ mod ffi {
     struct ColumnTaskUpdate {
         state: ColumnTaskState,
         error: ColumnTaskError,
+    }
+
+    struct ColumnTaskPromotionFacts {
+        original_count: usize,
+        action_count: usize,
+        lob_drops: u64,
+    }
+
+    struct ColumnPromotionStoredAction {
+        code: i32,
+        operation: ColumnTaskOperation,
+        stored_generated: bool,
+    }
+
+    struct ColumnPromotionLob {
+        code: i32,
+        end: bool,
+        lob: bool,
+    }
+
+    struct ColumnTaskPromotionResult {
+        code: i32,
+        task: ColumnTaskKind,
+        force_inplace: bool,
     }
 
     enum AlterColumnStatus {
@@ -5116,6 +5141,16 @@ mod ffi {
         fn read_column_task_add(reader: &ColumnTaskPreflightReader, slot: usize) -> ColumnTaskAddResult;
         fn read_column_task_drop(reader: &ColumnTaskPreflightReader, slot: usize) -> ColumnTaskDropFacts;
         fn read_column_task_drop_instant() -> bool;
+        type ColumnPromotionReader;
+        fn check_column_promotion_service(reader: &ColumnPromotionReader) -> i32;
+        fn load_column_promotion_indexes(reader: Pin<&mut ColumnPromotionReader>) -> ColumnRouteIndexCount;
+        fn load_column_promotion_drops(reader: Pin<&mut ColumnPromotionReader>) -> ColumnRouteIndexCount;
+        fn select_column_promotion_index(reader: Pin<&mut ColumnPromotionReader>, slot: usize) -> i32;
+        fn read_column_promotion_index_drop(reader: &ColumnPromotionReader, slot: usize) -> ColumnRouteBool;
+        fn read_column_promotion_stored(reader: &ColumnPromotionReader, slot: usize) -> ColumnRouteBool;
+        fn read_column_promotion_stored_action(reader: &ColumnPromotionReader, slot: usize) -> ColumnPromotionStoredAction;
+        fn read_column_promotion_partition_key(reader: &ColumnPromotionReader, slot: usize) -> ColumnRouteBool;
+        fn read_column_promotion_lob(reader: Pin<&mut ColumnPromotionReader>) -> ColumnPromotionLob;
         type AlterDependencyReader;
         fn alter_dependency_types(reader: &AlterDependencyReader) -> &ColumnTypeReader;
         fn refresh_alter_dependency_indexes(reader: Pin<&mut AlterDependencyReader>) -> AlterDependencyIndexes;
@@ -5854,6 +5889,10 @@ mod ffi {
             state: &ColumnTaskState, operation: ColumnTaskOperation, facts: &ColumnTaskModifyFacts,
         ) -> ColumnTaskUpdate;
         fn merge_column_task_metadata(state: &ColumnTaskState) -> ColumnTaskUpdate;
+        fn promote_column_task(
+            reader: Pin<&mut ColumnPromotionReader>, task: ColumnTaskKind,
+            facts: &ColumnTaskPromotionFacts,
+        ) -> ColumnTaskPromotionResult;
         fn validate_alter_column_dependencies(
             reader: Pin<&mut AlterDependencyReader>, facts: &AlterDependencyChange, offline: bool,
         ) -> AlterDependencyResult;
@@ -15170,29 +15209,35 @@ fn column_task_kind(kind: crate::alter_column_tasks::Task) -> ffi::ColumnTaskKin
         Task::TableRedefinition => Wire::TableRedefinition,
         Task::Modify => Wire::Modify,
         Task::ModifyAutoincrement => Wire::ModifyAutoincrement,
+        Task::AlterPartition => Wire::AlterPartition,
         Task::Other => Wire::Other,
     }
 }
 
-fn column_task_state(state: &ffi::ColumnTaskState) -> crate::alter_column_tasks::State {
-    use crate::alter_column_tasks::{State, Task};
+fn native_column_task_kind(kind: ffi::ColumnTaskKind) -> crate::alter_column_tasks::Task {
+    use crate::alter_column_tasks::Task;
     use ffi::ColumnTaskKind as Wire;
 
-    State {
-        task: match state.task {
-            Wire::Empty => Task::Empty,
-            Wire::Normal => Task::Normal,
-            Wire::AddOnline => Task::AddOnline,
-            Wire::AddInstant => Task::AddInstant,
-            Wire::CompoundInstant => Task::CompoundInstant,
-            Wire::AddOffline => Task::AddOffline,
-            Wire::Drop => Task::Drop,
-            Wire::ColumnRedefinition => Task::ColumnRedefinition,
-            Wire::TableRedefinition => Task::TableRedefinition,
-            Wire::Modify => Task::Modify,
-            Wire::ModifyAutoincrement => Task::ModifyAutoincrement,
-            _ => Task::Other,
-        },
+    match kind {
+        Wire::Empty => Task::Empty,
+        Wire::Normal => Task::Normal,
+        Wire::AddOnline => Task::AddOnline,
+        Wire::AddInstant => Task::AddInstant,
+        Wire::CompoundInstant => Task::CompoundInstant,
+        Wire::AddOffline => Task::AddOffline,
+        Wire::Drop => Task::Drop,
+        Wire::ColumnRedefinition => Task::ColumnRedefinition,
+        Wire::TableRedefinition => Task::TableRedefinition,
+        Wire::Modify => Task::Modify,
+        Wire::ModifyAutoincrement => Task::ModifyAutoincrement,
+        Wire::AlterPartition => Task::AlterPartition,
+        _ => Task::Other,
+    }
+}
+
+fn column_task_state(state: &ffi::ColumnTaskState) -> crate::alter_column_tasks::State {
+    crate::alter_column_tasks::State {
+        task: native_column_task_kind(state.task),
         retry_at_executor: state.retry_at_executor,
         lob_drops: state.lob_drops,
     }
@@ -15262,6 +15307,84 @@ fn merge_column_task_metadata(state: &ffi::ColumnTaskState) -> ffi::ColumnTaskUp
     let mut state = column_task_state(state);
     state.metadata_only(crate::alter_column_tasks::Operation::Alter);
     column_task_update(state, Ok(()))
+}
+
+struct ColumnPromotionCatalog<'a>(Pin<&'a mut ffi::ColumnPromotionReader>);
+
+impl crate::alter_column_tasks::PromotionCatalog for ColumnPromotionCatalog<'_> {
+    type Error = i32;
+
+    fn check_service(&self) -> Result<(), i32> {
+        service_result(ffi::check_column_promotion_service(&self.0))
+    }
+
+    fn load_indexes(&mut self) -> Result<usize, i32> {
+        let result = ffi::load_column_promotion_indexes(self.0.as_mut());
+        service_result(result.code).map(|()| result.count)
+    }
+
+    fn load_dropped_columns(&mut self) -> Result<usize, i32> {
+        let result = ffi::load_column_promotion_drops(self.0.as_mut());
+        service_result(result.code).map(|()| result.count)
+    }
+
+    fn select_index(&mut self, slot: usize) -> Result<(), i32> {
+        service_result(ffi::select_column_promotion_index(self.0.as_mut(), slot))
+    }
+
+    fn index_contains_dropped_column(&self, slot: usize) -> Result<bool, i32> {
+        let result = ffi::read_column_promotion_index_drop(&self.0, slot);
+        service_result(result.code).map(|()| result.value)
+    }
+
+    fn drop_instant_enabled(&self) -> bool {
+        ffi::read_column_task_drop_instant()
+    }
+
+    fn original_has_stored_column(&self, slot: usize) -> Result<bool, i32> {
+        let result = ffi::read_column_promotion_stored(&self.0, slot);
+        service_result(result.code).map(|()| result.value)
+    }
+
+    fn stored_action(&self, slot: usize) -> Result<crate::alter_column_tasks::StoredAction, i32> {
+        let result = ffi::read_column_promotion_stored_action(&self.0, slot);
+        service_result(result.code)?;
+        Ok(crate::alter_column_tasks::StoredAction {
+            stored_generated: result.stored_generated,
+            operation: column_task_operation(result.operation),
+        })
+    }
+
+    fn modifies_partition_key(&self, slot: usize) -> Result<bool, i32> {
+        let result = ffi::read_column_promotion_partition_key(&self.0, slot);
+        service_result(result.code).map(|()| result.value)
+    }
+
+    fn next_lob_column(&mut self) -> Result<Option<bool>, i32> {
+        let result = ffi::read_column_promotion_lob(self.0.as_mut());
+        service_result(result.code).map(|()| (!result.end).then_some(result.lob))
+    }
+}
+
+fn promote_column_task(
+    reader: Pin<&mut ffi::ColumnPromotionReader>,
+    task: ffi::ColumnTaskKind,
+    facts: &ffi::ColumnTaskPromotionFacts,
+) -> ffi::ColumnTaskPromotionResult {
+    use crate::alter_column_tasks::{self, PromotionError, PromotionFacts};
+
+    let mut task = native_column_task_kind(task);
+    let facts = PromotionFacts {
+        original_count: facts.original_count,
+        action_count: facts.action_count,
+        lob_drops: facts.lob_drops,
+    };
+    let (code, force_inplace) = match alter_column_tasks::promote(&mut ColumnPromotionCatalog(reader), &facts, &mut task) {
+        Ok(force_inplace) => (0, force_inplace),
+        Err(PromotionError::Catalog(code)) => (code, false),
+        Err(PromotionError::UnexpectedStoredAction) => (ERR_UNEXPECTED, false),
+    };
+    ffi::ColumnTaskPromotionResult { code, task: column_task_kind(task), force_inplace }
 }
 
 struct AlterDependencyCatalog<'a>(Pin<&'a mut ffi::AlterDependencyReader>);

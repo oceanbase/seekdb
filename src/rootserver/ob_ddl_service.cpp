@@ -971,6 +971,7 @@ static ObDDLType column_task_type(ColumnTaskKind task)
     case ColumnTaskKind::TableRedefinition: return DDL_TABLE_REDEFINITION;
     case ColumnTaskKind::Modify: return DDL_MODIFY_COLUMN;
     case ColumnTaskKind::ModifyAutoincrement: return DDL_MODIFY_AUTO_INCREMENT;
+    case ColumnTaskKind::AlterPartition: return DDL_ALTER_PARTITION_BY;
     default: return DDL_INVALID;
   }
 }
@@ -1024,6 +1025,103 @@ static int prepare_column_task_aggregation(const schema::ObTableSchema &table,
     return OB_ERR_CANT_DROP_FIELD_OR_KEY;
   }
   return result.invalid_operation ? OB_INVALID_ARGUMENT : result.code;
+}
+
+struct ColumnPromotionReader
+{
+  rootserver::ObDDLService &service;
+  const schema::ObTableSchema &original;
+  const ObAlterTableArg &argument;
+  schema::ObSchemaGetterGuard &guard;
+  schema::ObColumnIterByPrevNextID columns;
+  ObSEArray<schema::ObAuxTableMetaInfo, 16> indexes;
+  ObArray<uint64_t> drops;
+  const schema::ObTableSchema *index = nullptr;
+
+  const schema::AlterColumnSchema *action(size_t slot) const
+  {
+    return static_cast<const schema::AlterColumnSchema *>(argument.alter_table_schema_.column_begin()[slot]);
+  }
+
+  int check_service() const { return service.check_inner_stat(); }
+  int load_dropped_columns() { return service.get_all_dropped_column_ids(argument, original, drops); }
+};
+
+int32_t check_column_promotion_service(const ColumnPromotionReader &reader) noexcept
+{
+  return reader.check_service();
+}
+
+ColumnRouteIndexCount load_column_promotion_indexes(ColumnPromotionReader &reader) noexcept
+{
+  const int ret = reader.original.get_simple_index_infos(reader.indexes);
+  return {ret, static_cast<size_t>(reader.indexes.count())};
+}
+
+ColumnRouteIndexCount load_column_promotion_drops(ColumnPromotionReader &reader) noexcept
+{
+  const int ret = reader.load_dropped_columns();
+  return {ret, static_cast<size_t>(reader.drops.count())};
+}
+
+int32_t select_column_promotion_index(ColumnPromotionReader &reader, size_t slot) noexcept
+{
+  reader.index = nullptr;
+  const int ret = reader.guard.get_table_schema(reader.indexes.at(slot).table_id_, reader.index);
+  if (ret != OB_SUCCESS) {
+    return ret;
+  } else if (reader.index == nullptr) {
+    return OB_TABLE_NOT_EXIST;
+  }
+  return reader.index->is_in_recyclebin() ? OB_ERR_UNEXPECTED : OB_SUCCESS;
+}
+
+ColumnRouteBool read_column_promotion_index_drop(const ColumnPromotionReader &reader, size_t slot) noexcept
+{
+  bool found = false;
+  const int ret = reader.index->has_column(reader.drops.at(slot), found);
+  return {ret, found};
+}
+
+ColumnRouteBool read_column_promotion_stored(const ColumnPromotionReader &reader, size_t slot) noexcept
+{
+  const auto *column = reader.original.column_begin()[slot];
+  return column == nullptr ? ColumnRouteBool{OB_ERR_UNEXPECTED, false}
+                           : ColumnRouteBool{OB_SUCCESS, column->is_stored_generated_column()};
+}
+
+ColumnPromotionStoredAction read_column_promotion_stored_action(
+    const ColumnPromotionReader &reader, size_t slot) noexcept
+{
+  const auto *column = reader.action(slot);
+  return column == nullptr
+      ? ColumnPromotionStoredAction{OB_ERR_UNEXPECTED, ColumnTaskOperation::Unknown, false}
+      : ColumnPromotionStoredAction{OB_SUCCESS, column_task_operation(column->alter_type_),
+            column->is_stored_generated_column()};
+}
+
+ColumnRouteBool read_column_promotion_partition_key(
+    const ColumnPromotionReader &reader, size_t slot) noexcept
+{
+  const auto *column = reader.action(slot);
+  if (column == nullptr) {
+    return {OB_ERR_UNEXPECTED, false};
+  }
+  bool found = false;
+  const int ret = reader.original.is_column_in_partition_key(column->get_column_id(), found);
+  return {ret, found};
+}
+
+ColumnPromotionLob read_column_promotion_lob(ColumnPromotionReader &reader) noexcept
+{
+  const schema::ObColumnSchemaV2 *column = nullptr;
+  const int ret = reader.columns.next(column);
+  if (ret == OB_ITER_END) {
+    return {OB_SUCCESS, true, false};
+  } else if (ret != OB_SUCCESS || column == nullptr) {
+    return {ret == OB_SUCCESS ? OB_ERR_UNEXPECTED : ret, false, false};
+  }
+  return {OB_SUCCESS, false, is_lob_storage(column->get_data_type())};
 }
 
 } // namespace sql::command
@@ -2794,69 +2892,6 @@ int ObDDLService::check_alter_column_is_offline(
   return result.code;
 }
 
-// check wheter the hidden table of offline ddl contains stored generated column.
-int ObDDLService::check_exist_stored_gen_col(
-    const ObTableSchema &orig_table_schema,
-    const AlterTableSchema &alter_table_schema,
-    bool &is_exist)
-{
-  int ret = OB_SUCCESS;
-  is_exist = false;
-  int64_t column_cnt = 0;
-  AlterColumnSchema *alter_column_schema = nullptr;
-  ObTableSchema::const_column_iterator it_begin = orig_table_schema.column_begin();
-  ObTableSchema::const_column_iterator it_end = orig_table_schema.column_end();
-  for (; OB_SUCC(ret) && it_begin != it_end; it_begin++) {
-    ObColumnSchemaV2 *column_schema = (*it_begin);
-    if (OB_ISNULL(column_schema)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (column_schema->is_stored_generated_column()) {
-      column_cnt++;
-    } else {/* do nothing. */}
-  }
-  it_begin = alter_table_schema.column_begin();
-  it_end = alter_table_schema.column_end();
-  for (; OB_SUCC(ret) && !is_exist && it_begin != it_end; it_begin++) {
-    if (OB_ISNULL(alter_column_schema = static_cast<AlterColumnSchema *>(*it_begin))) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (alter_column_schema->is_stored_generated_column()) {
-      if (OB_DDL_DROP_COLUMN == alter_column_schema->alter_type_) {
-        column_cnt--;
-      } else if (OB_DDL_ADD_COLUMN == alter_column_schema->alter_type_) {
-        is_exist = true;
-      } else {
-        ret = OB_ERR_UNEXPECTED;
-      }
-    }
-  }
-  if (OB_FAIL(ret)) {
-  } else if (!is_exist && column_cnt > 0) {
-    is_exist = true;
-  } else {/* do nothing. */}
-  return ret;
-}
-
-int ObDDLService::check_is_modify_partition_key(const ObTableSchema &orig_table_schema,
-                                                const AlterTableSchema &alter_table_schema,
-                                                bool &is_modify_partition_key)
-{
-  int ret = OB_SUCCESS;
-  is_modify_partition_key = false;
-  const common::ObPartitionKeyInfo &partition_keys = orig_table_schema.get_partition_key_info();
-  const common::ObPartitionKeyInfo &subpartition_keys = orig_table_schema.get_subpartition_key_info();
-  ObTableSchema::const_column_iterator iter = alter_table_schema.column_begin();
-  ObTableSchema::const_column_iterator iter_end = alter_table_schema.column_end();
-  AlterColumnSchema *alter_column_schema = nullptr;
-  for(; OB_SUCC(ret) && !is_modify_partition_key && iter != iter_end; iter++) {
-    if (OB_ISNULL(alter_column_schema = static_cast<AlterColumnSchema *>(*iter))) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(orig_table_schema.is_column_in_partition_key(alter_column_schema->get_column_id(),
-                                                                    is_modify_partition_key))) {
-    }
-  }
-  return ret;
-}
-
 int ObDDLService::check_is_alter_decimal_int_offline(const share::ObDDLType &ddl_type,
                                                      const ObTableSchema &table_schema,
                                                      const AlterTableSchema &alter_table_schema,
@@ -2912,48 +2947,6 @@ int ObDDLService::check_alter_unused_column(const ObSchemaOperationType &operati
   return ret;
 }
 
-int ObDDLService::check_mysql_drop_column_with_index_(obcall::ObAlterTableArg &alter_table_arg,
-                                                      share::schema::ObSchemaGetterGuard &schema_guard,
-                                                      const share::schema::ObTableSchema &orig_table_schema,
-                                                      ObDDLType &ddl_type)
-{
-  int ret = OB_SUCCESS;
-  ObArray<uint64_t> drop_cols_id_arr;
-  // TODO(xingrui.cwh) after miyuan support mutli or other type index do offline ddl,
-  // delete check_has_domain_index and check_has_vec_domain_index constraint
-  bool has_vec_index = false;
-  bool has_fts_or_multivalue_index = false;
-  
-  const uint64_t table_id = orig_table_schema.get_table_id();
-  ObSEArray<ObAuxTableMetaInfo, 16> simple_index_infos;
-  if (OB_FAIL(check_inner_stat())) {
-  } else if (ObDDLType::DDL_DROP_COLUMN != ddl_type) {
-    // ignore
-  } else if (OB_FAIL(orig_table_schema.get_simple_index_infos(simple_index_infos))) {
-  } else if (OB_FAIL(get_all_dropped_column_ids(alter_table_arg, orig_table_schema, drop_cols_id_arr))) {
-  } else {
-    bool has_this_col = false;
-    int64_t index_count = simple_index_infos.count();
-    for (int64_t i = 0; OB_SUCC(ret) && i < index_count && !has_this_col; i++) {
-      const ObTableSchema *index_schema = nullptr;
-      if (OB_FAIL(schema_guard.get_table_schema( simple_index_infos.at(i).table_id_, index_schema))) {
-      } else if (OB_ISNULL(index_schema)) {
-        ret = OB_TABLE_NOT_EXIST;
-      } else if (OB_UNLIKELY(index_schema->is_in_recyclebin())) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        FOREACH_CNT_X(each_col_id, drop_cols_id_arr, OB_SUCC(ret) && !has_this_col) {
-          if (OB_FAIL(index_schema->has_column(*each_col_id, has_this_col))) {
-          } else if (has_this_col) {
-            ddl_type = DDL_TABLE_REDEFINITION;
-          }
-        }
-      }
-    }
-  }
-  return ret;
-}
-
 int is_list_part_val_changed(const ObBasePartition &orig_part, const ObBasePartition &new_part)
 {
   int ret = OB_SUCCESS;
@@ -2979,59 +2972,6 @@ int is_list_part_val_changed(const ObBasePartition &orig_part, const ObBaseParti
   return ret;
 }
 
-int ObDDLService::check_need_table_redifinition_for_ddl_(const ObTableSchema &orig_table_schema,
-                                                         const AlterTableSchema &alter_table_schema,
-                                                         const ObDDLType &ddl_type,
-                                                         bool &need_table_redefinition)
-{
-  int ret = OB_SUCCESS;
-  bool is_exist_stored_gen_col = false; // whether the target table contain stored generated column.
-  if (share::schema::check_can_drop_column_instant()
-      && ObDDLType::DDL_DROP_COLUMN == ddl_type) {
-    // drop column can do online ddl
-  } else if (OB_FAIL(check_exist_stored_gen_col(orig_table_schema,
-                                                alter_table_schema,
-                                                is_exist_stored_gen_col))) {
-  } else if (is_exist_stored_gen_col) {
-    need_table_redefinition = true;
-  }
-  return ret;
-}
-
-int ObDDLService::handle_drop_all_lob_columns_(const ObTableSchema &orig_table_schema,
-                                               const uint64_t drop_lob_cols_cnt,
-                                               const ObDDLType ddl_type,
-                                               obcall::ObAlterTableArg &alter_table_arg)
-{
-  int ret = OB_SUCCESS;
-  if (ObDDLType::DDL_DROP_COLUMN == ddl_type && drop_lob_cols_cnt > 0) {
-    // DDL_DROP_COLUMN will be replaced with DDL_DROP_COLUMN_INSTANT
-    // And to drop all lob columns needs to change ddl_type to DDL_TABLE_REDEFINITION,
-    // so as to execute offline drop column.
-    int64_t lob_cols_cnt_in_table = 0;
-    const ObColumnSchemaV2 *col = nullptr;
-    ObColumnIterByPrevNextID iter(orig_table_schema);
-    while (OB_SUCC(ret)) {
-      if (OB_FAIL(iter.next(col))) {
-        if (OB_ITER_END == ret) {
-          ret = OB_SUCCESS;
-          break;
-        } else {
-        }
-      } else if (OB_ISNULL(col)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (is_lob_storage(col->get_data_type())) {
-        lob_cols_cnt_in_table++;
-      }
-    }
-    if (OB_SUCC(ret)) {
-      alter_table_arg.alter_algorithm_ = drop_lob_cols_cnt == lob_cols_cnt_in_table ?
-        obcall::ObAlterTableArg::AlterAlgorithm::INPLACE : alter_table_arg.alter_algorithm_; // to execute offline.
-    }
-  }
-  return ret;
-}
-
 int ObDDLService::check_alter_table_column(obcall::ObAlterTableArg &alter_table_arg,
                                            const ObTableSchema &orig_table_schema,
                                            ObSchemaGetterGuard &schema_guard,
@@ -3040,7 +2980,6 @@ int ObDDLService::check_alter_table_column(obcall::ObAlterTableArg &alter_table_
 {
   using namespace sql::command;
   int ret = OB_SUCCESS;
-  bool is_modify_partition_key = false;
   common::ObIAllocator &allocator = alter_table_arg.allocator_;
   const AlterTableSchema &alter_table_schema = alter_table_arg.alter_table_schema_;
   AlterColumnSchema *alter_column_schema = NULL;
@@ -3151,28 +3090,20 @@ int ObDDLService::check_alter_table_column(obcall::ObAlterTableArg &alter_table_
       }
     }
   }
+  if (OB_SUCC(ret)) {
+    ColumnPromotionReader reader{*this, orig_table_schema, alter_table_arg, schema_guard,
+        schema::ObColumnIterByPrevNextID(orig_table_schema), {}, {}};
+    const ColumnTaskPromotionFacts facts{static_cast<size_t>(orig_table_schema.get_column_count()),
+        static_cast<size_t>(alter_table_schema.get_column_count()), tasks.lob_drops};
+    const auto result = promote_column_task(reader, tasks.task, facts);
+    tasks.task = result.task;
+    if (result.force_inplace) {
+      alter_table_arg.alter_algorithm_ = ObAlterTableArg::AlterAlgorithm::INPLACE;
+    }
+    ret = result.code;
+  }
   ddl_type = column_task_type(tasks.task);
   ddl_need_retry_at_executor = tasks.retry_at_executor;
-  bool need_table_redifinition = false;
-  if (FAILEDx(check_mysql_drop_column_with_index_(alter_table_arg, schema_guard, orig_table_schema,
-                                                  ddl_type))) {
-  } else if (is_column_redifinition_like_ddl_type(ddl_type)
-            && OB_FAIL(check_need_table_redifinition_for_ddl_(orig_table_schema,
-                                                              alter_table_schema, ddl_type, need_table_redifinition))) {
-  } else if (need_table_redifinition) {
-    ddl_type = ObDDLType::DDL_TABLE_REDEFINITION;
-  }
-  if (OB_FAIL(ret)) {
-  } else if (is_double_table_long_running_ddl(ddl_type)
-             && OB_FAIL(check_is_modify_partition_key(orig_table_schema,
-                                                      alter_table_schema,
-                                                      is_modify_partition_key))) {
-  } else if (is_modify_partition_key) {
-    ddl_type = ObDDLType::DDL_ALTER_PARTITION_BY;
-  }
-  if (FAILEDx(handle_drop_all_lob_columns_(orig_table_schema, tasks.lob_drops,
-                                           ddl_type, alter_table_arg))) {
-  }
   return ret;
 }
 

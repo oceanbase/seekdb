@@ -781,6 +781,18 @@ ColumnTaskActionFact read_column_task_action(const ColumnTaskPreflightReader &re
 ColumnTaskAddResult read_column_task_add(const ColumnTaskPreflightReader &reader, size_t slot) noexcept;
 ColumnTaskDropFacts read_column_task_drop(const ColumnTaskPreflightReader &reader, size_t slot) noexcept;
 bool read_column_task_drop_instant() noexcept;
+struct ColumnPromotionReader;
+struct ColumnPromotionStoredAction;
+struct ColumnPromotionLob;
+int32_t check_column_promotion_service(const ColumnPromotionReader &reader) noexcept;
+ColumnRouteIndexCount load_column_promotion_indexes(ColumnPromotionReader &reader) noexcept;
+ColumnRouteIndexCount load_column_promotion_drops(ColumnPromotionReader &reader) noexcept;
+int32_t select_column_promotion_index(ColumnPromotionReader &reader, size_t slot) noexcept;
+ColumnRouteBool read_column_promotion_index_drop(const ColumnPromotionReader &reader, size_t slot) noexcept;
+ColumnRouteBool read_column_promotion_stored(const ColumnPromotionReader &reader, size_t slot) noexcept;
+ColumnPromotionStoredAction read_column_promotion_stored_action(const ColumnPromotionReader &reader, size_t slot) noexcept;
+ColumnRouteBool read_column_promotion_partition_key(const ColumnPromotionReader &reader, size_t slot) noexcept;
+ColumnPromotionLob read_column_promotion_lob(ColumnPromotionReader &reader) noexcept;
 struct AlterDependencyReader;
 struct AlterDependencyIndexes;
 struct AlterDependencyIndex;
