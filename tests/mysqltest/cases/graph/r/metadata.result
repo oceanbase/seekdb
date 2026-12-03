@@ -180,6 +180,11 @@ REVOKE SELECT(id) ON test.meta_person FROM graph_meta_reader;
 EXECUTE graph_metadata_priv USING @db;
 visible_graphs
 0
+DEALLOCATE PREPARE graph_metadata_priv;
+GRANT SHOW DATABASES ON *.* TO graph_meta_reader;
+SELECT COUNT(*) AS visible_schemas FROM information_schema.SCHEMATA WHERE SCHEMA_NAME='test';
+visible_schemas
+1
 SELECT COUNT(*) AS hidden_rows FROM information_schema.PROPERTY_GRAPHS;
 hidden_rows
 0
@@ -204,11 +209,14 @@ hidden_rows
 SELECT COUNT(*) AS hidden_rows FROM information_schema.PROPERTY_GRAPH_PROPERTY_DEFINITIONS;
 hidden_rows
 0
-DEALLOCATE PREPARE graph_metadata_priv;
 DROP USER graph_meta_reader;
 graph_metadata_lifecycle
 PREPARE graph_metadata_lifecycle FROM 'SELECT COUNT(*) AS definitions FROM information_schema.PROPERTY_GRAPH_PROPERTY_DEFINITIONS WHERE GRAPH_SCHEMA=DATABASE() AND GRAPH_NAME=?';
 SET @graph='meta_z';
+EXECUTE graph_metadata_lifecycle USING @graph;
+definitions
+1
+TRUNCATE TABLE meta_person;
 EXECUTE graph_metadata_lifecycle USING @graph;
 definitions
 1
