@@ -1161,7 +1161,9 @@ fn string_edit_type(
             const MAX_TEXT_LENGTH: i32 = 65_535;
             let null_source = crate::set::is_null_output(source);
             let supported_source = source.scalar_type().is_some_and(|ty| match ty.scalar {
-                ScalarType::Character | ScalarType::Varchar | ScalarType::HexString => true,
+                ScalarType::Character | ScalarType::Varchar | ScalarType::HexString
+                | ScalarType::TinyText | ScalarType::Text | ScalarType::MediumText
+                | ScalarType::LongText => true,
                 ScalarType::Integer(_) => matches!(source, Expression::Column(_) | Expression::OuterColumn { .. }),
                 _ => false,
             });
