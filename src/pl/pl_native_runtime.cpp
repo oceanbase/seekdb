@@ -28,6 +28,7 @@
 #include "lib/utility/ob_defer.h"
 #include "share/mysql_errno.h"
 #include "share/object/ob_decint_scale_util.h"
+#include "share/object/ob_obj_cast.h"
 #include "share/ob_lob_access_utils.h"
 #include "share/system_variable/ob_sys_var_meta.h"
 #include "sql/engine/dml/ob_trigger_handler.h"
@@ -1181,6 +1182,14 @@ ObDataType from_routine_type(const runtime::RoutineType &spec)
   return type;
 }
 } // namespace
+
+bool runtime::overload_cast_supported(const RoutineType &source, const RoutineType &target) noexcept
+{
+  const auto source_type = from_routine_type(source);
+  const auto target_type = from_routine_type(target);
+  return cast_supported(source_type.get_obj_type(), source_type.get_collation_type(),
+                        target_type.get_obj_type(), target_type.get_collation_type());
+}
 
 static rust::Vec<uint8_t> copy_identifier(const ObString &name)
 {

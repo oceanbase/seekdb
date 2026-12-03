@@ -74,6 +74,7 @@ pub struct CompileOptions<'a> {
 pub struct PackageScope<'a> {
     pub name_exists: &'a dyn Fn(&[u8]) -> bool,
     pub variable: &'a dyn Fn(&[u8]) -> Option<PackageVariable>,
+    pub can_cast: &'a dyn Fn(SqlType, SqlType) -> bool,
 }
 
 #[derive(Clone, Copy)]
@@ -231,28 +232,35 @@ enum CallTypeClass {
     Signed,
     Unsigned,
     String,
+    Bit,
+    Date,
+    DateTime,
 }
 
 #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
 enum OverloadMatch {
     SameClasses,
     NumericConversion,
-    StringConversion,
+    ImplicitCast,
 }
 
 impl CallTypeClass {
     fn of(ty: SqlType) -> Option<Self> {
-        match ty {
-            SqlType::Decimal(_) => Some(Self::Decimal),
-            SqlType::Floating(ty) => Some(match ty.width {
+        Some(match ty {
+            SqlType::Decimal(_) => Self::Decimal,
+            SqlType::Floating(ty) => match ty.width {
                 FloatingWidth::Single => Self::Float,
                 FloatingWidth::Double => Self::Double,
-            }),
-            SqlType::Integer(IntegerType::Signed(_)) => Some(Self::Signed),
-            SqlType::Integer(IntegerType::Unsigned(_)) => Some(Self::Unsigned),
-            SqlType::Char(_) | SqlType::Varchar(_) | SqlType::Binary(_) | SqlType::Varbinary(_) => Some(Self::String),
-            _ => None,
-        }
+            },
+            SqlType::Integer(IntegerType::Signed(_)) => Self::Signed,
+            SqlType::Integer(IntegerType::Unsigned(_)) => Self::Unsigned,
+            SqlType::Char(_) | SqlType::Varchar(_) | SqlType::Binary(_) | SqlType::Varbinary(_) => Self::String,
+            SqlType::Bit(_) => Self::Bit,
+            SqlType::Temporal(TemporalType::Date) => Self::Date,
+            SqlType::Temporal(TemporalType::DateTime(_)) => Self::DateTime,
+            // The host's temporal type classes depend on the date representation.
+            SqlType::Temporal(_) => return None,
+        })
     }
 
     fn numeric_preference(self) -> Option<u8> {
@@ -261,17 +269,17 @@ impl CallTypeClass {
             Self::Float => Some(1),
             Self::Double => Some(2),
             Self::Signed | Self::Unsigned => Some(3),
-            Self::String => None,
+            _ => None,
         }
     }
 
     fn match_quality(self, formal: Self) -> OverloadMatch {
         if self == formal {
             OverloadMatch::SameClasses
-        } else if self != Self::String && formal != Self::String {
+        } else if self.numeric_preference().is_some() && formal.numeric_preference().is_some() {
             OverloadMatch::NumericConversion
         } else {
-            OverloadMatch::StringConversion
+            OverloadMatch::ImplicitCast
         }
     }
 }
@@ -4035,25 +4043,31 @@ impl<'a> Binder<'a> {
         candidates: Vec<ProcedureSignature>,
         arguments: &[CallArgument<'_>],
         actual_types: impl Fn(usize) -> Option<SqlType>,
+        can_cast: &dyn Fn(SqlType, SqlType) -> bool,
     ) -> Result<ProcedureSignature, CompileError> {
         let actual_classes = arguments.iter().enumerate().map(|(index, argument)| {
             match (&argument.operand, actual_types(index)) {
                 (CallOperand::Scalar(Input::Variable(_) | Input::Integer(_) | Input::String(..)), Some(ty)) => {
-                    CallTypeClass::of(ty).ok_or(CompileError::Unsupported)
+                    CallTypeClass::of(ty).map(|class| (ty, class)).ok_or(CompileError::Unsupported)
                 }
                 _ => Err(CompileError::Unsupported),
             }
         }).collect::<Result<Vec<_>, _>>()?;
         let mut matches = Vec::new();
         for candidate in candidates {
-            let classes = candidate.parameters.iter().map(|formal| CallTypeClass::of(formal.ty))
-                .collect::<Option<Vec<_>>>().ok_or(CompileError::Unsupported)?;
             let CallAssociation::Matched(association) = associate_call_arguments(arguments, &candidate.parameters) else {
                 continue;
             };
-            let quality = association.into_iter().zip(&classes).filter_map(|(actual, formal)| {
-                actual.map(|index| actual_classes[index].match_quality(*formal))
-            }).max().unwrap_or(OverloadMatch::SameClasses);
+            let classes = candidate.parameters.iter().map(|formal| CallTypeClass::of(formal.ty))
+                .collect::<Option<Vec<_>>>().ok_or(CompileError::Unsupported)?;
+            let Some(quality) = association.into_iter().zip(candidate.parameters.iter().zip(&classes))
+                .filter_map(|(actual, (formal, class))| actual.map(|index| (actual_classes[index], (formal.ty, *class))))
+                .try_fold(OverloadMatch::SameClasses, |rank, ((source, source_class), (target, target_class))| {
+                    let quality = source_class.match_quality(target_class);
+                    (quality == OverloadMatch::SameClasses || can_cast(source, target)).then(|| rank.max(quality))
+                }) else {
+                continue;
+            };
             matches.push((candidate, classes, quality));
         }
         let best = matches.iter().map(|(_, _, quality)| *quality).min().ok_or(CompileError::Unsupported)?;
@@ -4077,7 +4091,7 @@ impl<'a> Binder<'a> {
                 continue;
             }
             // A differing formal class can break a tie only if every candidate is numeric there.
-            if matches.iter().any(|(_, classes, _)| classes[index] == CallTypeClass::String) {
+            if matches.iter().any(|(_, classes, _)| classes[index].numeric_preference().is_none()) {
                 return Err(ambiguous());
             }
             let preferred = matches.iter().enumerate()
@@ -4122,10 +4136,15 @@ impl<'a> Binder<'a> {
         let selected_overload = matches!(lookup, ProcedureLookup::Overloads(_));
         let lookup = match lookup {
             ProcedureLookup::Overloads(candidates) => {
-                let selected = Self::select_package_overload(statement.span().start, candidates, arguments, |index| {
+                let scope = package_scope.ok_or(CompileError::Unsupported)?;
+                let actual_type = |index: usize| {
                     let (ty, package_variable) = actuals[index];
-                    if package_variable.is_none() { ty } else { None }
-                })?;
+                    // Package DECIMAL fields can carry a host decimal-integer storage type.
+                    if package_variable.is_some() && matches!(ty, Some(SqlType::Decimal(_))) { None } else { ty }
+                };
+                let selected = Self::select_package_overload(
+                    statement.span().start, candidates, arguments, actual_type, scope.can_cast,
+                )?;
                 ProcedureLookup::Found { procedure: selected.target, parameters: selected.parameters }
             }
             lookup => lookup,
@@ -4192,7 +4211,7 @@ impl<'a> Binder<'a> {
                                 }
                             }
                             if let Some(variable) = package_variable {
-                                if formal.mode != ProcedureMode::In && !variable.writable {
+                                if formal.mode != ProcedureMode::In && (selected_overload || !variable.writable) {
                                     return Err(CompileError::Unsupported);
                                 }
                                 // The current call interface evaluates package OUT operands without writing them back.

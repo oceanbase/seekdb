@@ -42,6 +42,7 @@ mod ffi {
         fn lookup_procedure(context: &NativeSqlPrepareContext, call: &SyntaxNode) -> ProcedureSignatures;
         fn package_name_exists(context: &NativeSqlPrepareContext, name: &[u8]) -> bool;
         fn lookup_package_variable(context: &NativeSqlPrepareContext, name: &[u8]) -> PackageVariable;
+        fn overload_cast_supported(source: &RoutineType, target: &RoutineType) -> bool;
         fn system_variable_exists(name: &[u8]) -> bool;
         fn time_zone_offset(zone: &ObTimeZoneInfo, seconds: i64, from_utc: bool, offset: &mut i32) -> TimeZoneLookup;
     }
@@ -1402,6 +1403,9 @@ fn compile_body(
             writable: variable.writable,
         })
     };
+    let can_cast = |source, target| ffi::overload_cast_supported(
+        &encode_routine_type(source, calendar_dates), &encode_routine_type(target, calendar_dates),
+    );
     let options = CompileOptions {
         overflow: if options.strict { OverflowPolicy::Error } else { OverflowPolicy::Clamp },
         no_unsigned_subtraction: options.no_unsigned_subtraction,
@@ -1424,7 +1428,7 @@ fn compile_body(
         in_trigger: options.in_trigger,
         procedure_lookup: &procedure_lookup,
         package_scope: options.in_package.then_some(crate::compiler::PackageScope {
-            name_exists: &package_name_exists, variable: &package_variable,
+            name_exists: &package_name_exists, variable: &package_variable, can_cast: &can_cast,
         }),
     };
     let compiled = if trigger_row_start > 0 {
