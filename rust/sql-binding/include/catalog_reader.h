@@ -63,7 +63,10 @@ public:
                 bool include_hidden_rowid = false)
       : params_(params), tables_(tables),
         use_(use), allow_views_(allow_views), include_hidden_rowid_(include_hidden_rowid) {}
-  rust::Vec<TableFacts> read_tables(rust::Slice<const TableRequest> names, bool persistent_only);
+  rust::Vec<TableFacts> read_tables(rust::Slice<const TableRequest> names, bool persistent_only,
+                                  bool include_hidden_rowid);
+  rust::Vec<uint8_t> generate_hybrid_query(const peg::Node &source) const;
+  bool can_generate_hybrid_query() const;
   bool allow_views() const { return allow_views_; }
   bool includes_hidden_rowid() const { return include_hidden_rowid_; }
   TableFacts write_target_facts() const;
@@ -75,8 +78,9 @@ public:
                                    rust::Vec<uint64_t> &ids) const;
 
 private:
-  TableFacts read_table(const TableRequest &request);
-  TableFacts read_table_facts(const share::schema::ObTableSchema &schema) const;
+  TableFacts read_table(const TableRequest &request, bool include_hidden_rowid);
+  TableFacts read_table_facts(const share::schema::ObTableSchema &schema,
+                             bool include_hidden_rowid = false) const;
   ObResolverParams &params_;
   common::ObIArray<const share::schema::ObTableSchema *> &tables_;
   CatalogUse use_;

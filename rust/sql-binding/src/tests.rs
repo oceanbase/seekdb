@@ -40,6 +40,7 @@ fn bound_table_retains_selected_leaf_ids_and_name_order() {
 
 #[test]
 fn accepts_generated_query_hint_after_the_host_enables_the_rowid() {
+    const GENERATED: &[u8] = b"SELECT /*+ opt_param('hidden_column_visible', 'true') */`Id`, `body`, (`body` = _utf8mb4 X'7365636F6E64') as `_score` FROM `db`.`tab` WHERE `body` = _utf8mb4 X'7365636F6E64' ORDER BY `_score` DESC, `__pk_increment` LIMIT 10";
     struct Heap;
     impl CatalogSnapshot for Heap {
         type Error = Infallible;
@@ -60,22 +61,31 @@ fn accepts_generated_query_hint_after_the_host_enables_the_rowid() {
                 Ok(RelationLookup::Table(table))
             }).collect()
         }
+
+        fn generate_hybrid_query(&self, _: &Node) -> Option<Vec<u8>> {
+            Some(GENERATED.to_vec())
+        }
     }
     impl ParameterFacts for Heap {
         fn parameter(&self, index: usize) -> ParameterLookup { TestCatalog.parameter(index) }
         fn projection_template(&self, _: &Node) -> Option<ProjectionTemplate> { None }
     }
-    let sql = b"SELECT /*+ opt_param('hidden_column_visible', 'true') */`Id`, `body`, (`body` = _utf8mb4 X'7365636F6E64') as `_score` FROM `db`.`tab` WHERE `body` = _utf8mb4 X'7365636F6E64' ORDER BY `_score` DESC, `__pk_increment` LIMIT 10";
-    let parsed = parse_query(sql);
+    let parsed = parse_query(GENERATED);
     let bind = |hidden_rowid_visible| {
         bind_query(
-            parsed.root(), sql,
+            parsed.root(), GENERATED,
             QueryContext { hidden_rowid_visible, ..QueryContext::default() },
             &Heap,
         ).unwrap()
     };
     assert!(bind(false).is_none());
     assert!(bind(true).is_some());
+    let sql = b"SELECT h._score FROM HYBRID_SEARCH('db.tab', '{}') h";
+    let parsed = parse_query(sql);
+    let definitions = ViewDefinitions::new(SqlMode::default(), StackBounds { low: 0, high: usize::MAX });
+    let context = QueryContext { view_definitions: Some(&definitions), ..QueryContext::default() };
+    let query = bind_query(parsed.root(), sql, context, &Heap).unwrap().unwrap();
+    assert_eq!(query.projection[0].display_name.as_ref(), b"_score");
 }
 
 #[test]

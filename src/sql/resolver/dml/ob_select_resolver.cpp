@@ -19,6 +19,7 @@
 #include <inttypes.h>
 #include "lib/ob_date_unit_type.h"
 #include "lib/ob_name_def.h"
+#include "lib/oblog/ob_warning_buffer.h"
 #include "lib/utility/ob_common_utility.h"
 #include "sql/syntax.h"
 #include "sql/resolver/dml/sql_binding_adapter.h"
@@ -898,8 +899,69 @@ private:
 };
 }
 
+binding::HybridSearchQueries::HybridSearchQueries(ObResolverParams &params)
+  : params_(params), previous_(params.hybrid_search_queries_)
+{
+  if (previous_ == nullptr) {
+    params_.hybrid_search_queries_ = this;
+  }
+}
+
+binding::HybridSearchQueries::~HybridSearchQueries()
+{
+  params_.hybrid_search_queries_ = previous_;
+}
+
+bool binding::HybridSearchQueries::find(const peg::Node &source, ObString &sql) const
+{
+  for (const auto &query : queries_) {
+    if (query.source == &source) {
+      sql = query.sql;
+      return true;
+    }
+  }
+  return false;
+}
+
+int binding::HybridSearchQueries::remember(const peg::Node &source, const ObString &sql)
+{
+  return queries_.push_back(Query{&source, sql});
+}
+
+bool binding::CatalogReader::can_generate_hybrid_query() const
+{
+  return params_.hybrid_search_queries_ != nullptr && params_.query_ctx_ != nullptr;
+}
+
+rust::Vec<uint8_t> binding::CatalogReader::generate_hybrid_query(const peg::Node &source) const
+{
+  if (!can_generate_hybrid_query()) {
+    return {};
+  }
+  bool enabled = false;
+  bool specified = false;
+  const auto &options = params_.query_ctx_->get_global_hint().opt_params_;
+  if (OB_SUCCESS != options.get_bool_opt_param(
+          ObOptParamHint::OptParamType::HIDDEN_COLUMN_VISIBLE, enabled, specified)
+      || (specified && !enabled)) {
+    return {};
+  }
+  ObString sql;
+  auto &queries = *params_.hybrid_search_queries_;
+  if (!queries.find(source, sql)) {
+    ObWarningBufferIgnoreScope warnings;
+    if (OB_SUCCESS != translate_hybrid_search_query(params_, source, sql)
+        || ob_get_tsi_warning_buffer()->get_total_warning_count() != 0
+        || sql.empty()
+        || OB_SUCCESS != queries.remember(source, sql)) {
+      return {};
+    }
+  }
+  return copy_name(sql);
+}
+
 rust::Vec<binding::TableFacts> binding::CatalogReader::read_tables(
-    rust::Slice<const TableRequest> names, bool persistent_only)
+    rust::Slice<const TableRequest> names, bool persistent_only, bool include_hidden_rowid)
 {
   PersistentCatalogScope visibility(persistent_only ? params_.schema_checker_->get_schema_guard() : nullptr);
   rust::Vec<TableFacts> result;
@@ -909,7 +971,7 @@ rust::Vec<binding::TableFacts> binding::CatalogReader::read_tables(
     TableFacts facts{};
     facts.status = LookupStatus::Unsupported;
     if (continue_lookup && !name.database.empty()) {
-      facts = read_table(name);
+      facts = read_table(name, include_hidden_rowid || include_hidden_rowid_);
     }
     continue_lookup = facts.status == LookupStatus::Table || facts.status == LookupStatus::View;
     result.push_back(std::move(facts));
@@ -935,7 +997,7 @@ static binding::TableFacts read_view_facts(const ObTableSchema &schema, const Ob
   return facts;
 }
 
-binding::TableFacts binding::CatalogReader::read_table(const TableRequest &request)
+binding::TableFacts binding::CatalogReader::read_table(const TableRequest &request, bool include_hidden_rowid)
 {
   TableFacts facts{};
   facts.status = LookupStatus::Unsupported;
@@ -975,7 +1037,7 @@ binding::TableFacts binding::CatalogReader::read_table(const TableRequest &reque
   } else if (schema != nullptr && schema->is_user_table() && !schema->is_ctas_tmp_table()
       && !schema->is_in_recyclebin() && schema->get_constraint_count() == 0
       && schema->get_foreign_key_infos().empty()) {
-    facts = read_table_facts(*schema);
+    facts = read_table_facts(*schema, include_hidden_rowid);
     if (facts.status == LookupStatus::Table && OB_FAIL(tables_.push_back(schema))) {
       facts.status = LookupStatus::Error;
       facts.error = ret;
@@ -993,7 +1055,7 @@ binding::TableFacts binding::CatalogReader::write_target_facts() const
   return schema->is_view_table() ? read_view_facts(*schema, params_) : read_table_facts(*schema);
 }
 
-binding::TableFacts binding::CatalogReader::read_table_facts(const ObTableSchema &schema) const
+binding::TableFacts binding::CatalogReader::read_table_facts(const ObTableSchema &schema, bool include_hidden_rowid) const
 {
   TableFacts facts{};
   facts.status = LookupStatus::Unsupported;
@@ -1017,7 +1079,7 @@ binding::TableFacts binding::CatalogReader::read_table_facts(const ObTableSchema
     }
     const bool index_expression = use_ != CatalogUse::Write &&
         (column->is_prefix_column() || column->is_func_idx_column());
-    const bool hidden_rowid = include_hidden_rowid_
+    const bool hidden_rowid = include_hidden_rowid
         && column->get_column_id() == OB_HIDDEN_PK_INCREMENT_COLUMN_ID;
     if ((!column->is_hidden() || index_expression || hidden_rowid) && !column->is_shadow_column()) {
       auto scalar = catalog_scalar(column->get_data_type());
@@ -1217,7 +1279,7 @@ int binding::bind(const peg::Node &syntax, const ObResolverParams &params,
       catalog.includes_hidden_rowid(),
       params.session_info_->get_sql_mode()};
   peg::StackBounds view_stack{};
-  if (catalog.allow_views()) {
+  if (catalog.allow_views() || catalog.can_generate_hybrid_query()) {
     void *address = nullptr;
     size_t size = 0;
     if (OB_SUCCESS == get_stackattr(address, size)) {
@@ -3536,12 +3598,18 @@ int ObDMLResolver::lower_bound_sources(binding::BoundExpressions &expressions, b
                                       catalog, table_id, item));
         } else if (relation.derived_index != 0) {
           CK(relation.derived_index <= result.derived.size());
+          if (relation.hybrid_search) {
+            OZ(binding::enable_hybrid_search_rowid(*stmt.get_query_ctx()));
+          }
           ObSelectStmt *query = nullptr;
           OZ(lower_bound_query_relation(result.derived[relation.derived_index - 1],
                                         catalog, expressions.outer, ctes, nullptr, query));
           ObString alias;
           OZ(ob_write_string(*allocator_, syntax_text(relation.alias), alias));
           OZ(resolve_generate_table_item(query, alias, item, table_id));
+          if (OB_SUCC(ret) && relation.hybrid_search) {
+            stmt.get_query_ctx()->has_hybrid_search_ = true;
+          }
         } else if (relation.cte_index != 0) {
           const TableItem *definition = ctes == nullptr ? nullptr
               : ctes->definition(relation.cte_level, relation.cte_index - 1);

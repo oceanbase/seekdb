@@ -315,6 +315,7 @@ public:
 };
 
 class ParsedSql;
+namespace binding { class HybridSearchQueries; }
 
 struct ObResolverParams
 {
@@ -403,6 +404,7 @@ public:
   const ParamStore *param_list_;
   const ParameterizationResult *parameterization_;
   const ParsedSql *syntax_;
+  binding::HybridSearchQueries *hybrid_search_queries_ = nullptr;
   const SelectItemParamInfoMap *select_item_param_infos_;
   int64_t prepare_param_count_;
   ExternalParams external_param_info_;

@@ -2565,12 +2565,12 @@ int ObDMLResolver::resolve_generate_table_item(ObSelectStmt *ref_query,
   return ret;
 }
 
-int ObDMLResolver::resolve_hybrid_search_item(const peg::Node &table_node, TableItem *&table_item)
+int binding::translate_hybrid_search_query(ObResolverParams &params, const peg::Node &source,
+                                           ObString &query)
 {
   int ret = OB_SUCCESS;
-  const auto &source = peg::table_source(table_node);
   const ParamStore empty_parameters;
-  const ParamStore &parameters = params_.param_list_ == nullptr ? empty_parameters : *params_.param_list_;
+  const ParamStore &parameters = params.param_list_ == nullptr ? empty_parameters : *params.param_list_;
   const auto argument_text = [&](const peg::Node &node, ObString &text, const char *type_requirement) {
     int ret = OB_SUCCESS;
     const auto bound = binding::bind_hybrid_search_argument(node);
@@ -2581,9 +2581,9 @@ int ObDMLResolver::resolve_hybrid_search_item(const peg::Node &table_node, Table
       case Kind::Text: {
         ObCollationType collation = CS_TYPE_INVALID;
         ObObjParam literal;
-        OZ(session_info_->get_collation_connection(collation));
+        OZ(params.session_info_->get_collation_connection(collation));
         OZ(ObResolverUtils::resolve_string_literal(syntax_text(bound.bytes), ObVarcharType, collation,
-                                                   nullptr, false, *allocator_, literal));
+                                                   nullptr, false, *params.allocator_, literal));
         OX(value = literal);
         break;
       }
@@ -2593,10 +2593,10 @@ int ObDMLResolver::resolve_hybrid_search_item(const peg::Node &table_node, Table
       case Kind::UserVariable: {
         ObString variable_name;
         ObSessionVariable variable;
-        OZ(ob_write_string(*allocator_, syntax_text(bound.bytes), variable_name));
+        OZ(ob_write_string(*params.allocator_, syntax_text(bound.bytes), variable_name));
         if (OB_SUCC(ret)) {
           ObCharset::casedn(CS_TYPE_UTF8MB4_GENERAL_CI, variable_name);
-          OZ(session_info_->get_user_variable(variable_name, variable));
+          OZ(params.session_info_->get_user_variable(variable_name, variable));
           OX(value = variable.value_);
         }
         break;
@@ -2609,9 +2609,9 @@ int ObDMLResolver::resolve_hybrid_search_item(const peg::Node &table_node, Table
         LOG_USER_ERROR(OB_INVALID_ARGUMENT, type_requirement);
         break;
       case Kind::Constant:
-        OZ(ObResolverUtils::resolve_const_expr(params_, node, expression, nullptr));
-        OZ(ObSQLUtils::calc_const_expr(session_info_, *expression, value, *allocator_, parameters,
-                                     session_info_->get_cur_exec_ctx()));
+        OZ(ObResolverUtils::resolve_const_expr(params, node, expression, nullptr));
+        OZ(ObSQLUtils::calc_const_expr(params.session_info_, *expression, value, *params.allocator_, parameters,
+                                     params.session_info_->get_cur_exec_ctx()));
         break;
       default:
         ret = OB_ERR_UNEXPECTED;
@@ -2635,22 +2635,37 @@ int ObDMLResolver::resolve_hybrid_search_item(const peg::Node &table_node, Table
   argument.table_name_ = table_name;
   argument.search_params_ = search_parameters;
   argument.search_type_ = share::ObHybridSearchArg::SearchType::GET_SQL;
-  ObString query;
-  OZ(executor.init(session_info_->get_cur_exec_ctx(), argument));
+  OZ(executor.init(params.session_info_->get_cur_exec_ctx(), argument));
   OZ(executor.execute_get_sql(query));
+  return ret;
+}
+
+int binding::enable_hybrid_search_rowid(ObQueryCtx &query)
+{
+  int ret = OB_SUCCESS;
+  auto &global_hint = const_cast<ObGlobalHint &>(query.get_query_hint_for_update().get_global_hint());
+  bool enabled = false;
+  OZ(global_hint.opt_params_.has_enable_opt_param(ObOptParamHint::OptParamType::HIDDEN_COLUMN_VISIBLE, enabled));
+  if (OB_SUCC(ret) && !enabled) {
+    ObObj value;
+    value.set_varchar("true");
+    OZ(global_hint.opt_params_.add_opt_param_hint(ObOptParamHint::OptParamType::HIDDEN_COLUMN_VISIBLE, value));
+  }
+  return ret;
+}
+
+int ObDMLResolver::resolve_hybrid_search_item(const peg::Node &table_node, TableItem *&table_item)
+{
+  int ret = OB_SUCCESS;
+  const auto &source = peg::table_source(table_node);
+  ObString query;
+  if (params_.hybrid_search_queries_ == nullptr || !params_.hybrid_search_queries_->find(source, query)) {
+    OZ(binding::translate_hybrid_search_query(params_, source, query));
+  }
   ParsedSql parsed;
   ObParser parser(*allocator_, session_info_->get_sql_mode());
   OZ(parser.parse(query, parsed));
-  if (OB_SUCC(ret)) {
-    auto &global_hint = const_cast<ObGlobalHint &>(get_stmt()->get_query_ctx()->get_query_hint_for_update().get_global_hint());
-    bool enabled = false;
-    global_hint.opt_params_.has_enable_opt_param(ObOptParamHint::OptParamType::HIDDEN_COLUMN_VISIBLE, enabled);
-    if (!enabled) {
-      ObObj value;
-      value.set_varchar("true");
-      OZ(global_hint.opt_params_.add_opt_param_hint(ObOptParamHint::OptParamType::HIDDEN_COLUMN_VISIBLE, value));
-    }
-  }
+  OZ(binding::enable_hybrid_search_rowid(*get_stmt()->get_query_ctx()));
   if (OB_SUCC(ret)) {
     const ParsedSql *previous = params_.syntax_;
     params_.syntax_ = &parsed;

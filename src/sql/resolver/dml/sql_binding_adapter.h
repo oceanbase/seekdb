@@ -18,6 +18,7 @@
 
 #include <optional>
 #include "lib/container/ob_se_array.h"
+#include "lib/string/ob_string.h"
 #include "rust/sql_binding.h"
 
 namespace oceanbase::common {
@@ -43,11 +44,36 @@ class ObRawExprFactory;
 class ObColumnRefRawExpr;
 class ObSQLSessionInfo;
 struct ObResolverParams;
+struct ObQueryCtx;
 struct ObWindow;
 struct TableItem;
 struct ColumnItem;
 
 namespace binding {
+
+// Retains successful translations while trying the native and compatibility paths of one statement.
+class HybridSearchQueries {
+public:
+  explicit HybridSearchQueries(ObResolverParams &params);
+  ~HybridSearchQueries();
+  HybridSearchQueries(const HybridSearchQueries &) = delete;
+  HybridSearchQueries &operator=(const HybridSearchQueries &) = delete;
+  bool find(const peg::Node &source, common::ObString &sql) const;
+  int remember(const peg::Node &source, const common::ObString &sql);
+
+private:
+  struct Query {
+    const peg::Node *source;
+    common::ObString sql;
+  };
+  ObResolverParams &params_;
+  HybridSearchQueries *previous_;
+  common::ObSEArray<Query, 2> queries_;
+};
+
+int translate_hybrid_search_query(ObResolverParams &params, const peg::Node &source,
+                                  common::ObString &query);
+int enable_hybrid_search_rowid(ObQueryCtx &query);
 
 struct InsertSelectUpdate {
   const CatalogReader &target;

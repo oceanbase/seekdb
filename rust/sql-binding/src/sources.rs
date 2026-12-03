@@ -19,7 +19,7 @@ use std::{
 };
 
 use sql_parser::{
-    query::{DerivedTable, GeneratorTable, JoinConstraint, JsonTable, NamedTable, UnnestTable},
+    query::{DerivedTable, GeneratorTable, HybridSearchTable, JoinConstraint, JsonTable, NamedTable, UnnestTable},
     JoinKind, LiteralKind, Node, NodeKind, UnaryOperand,
 };
 
@@ -247,6 +247,7 @@ pub(crate) struct BoundFrom<'sql> {
 enum SourceInputNode<'sql> {
     Table,
     Derived(DerivedTable<'sql>),
+    HybridSearch(HybridSearchTable<'sql>),
     Values(&'sql [Node]),
     Generator(GeneratorTable<'sql>),
     Unnest(UnnestTable<'sql>),
@@ -406,6 +407,10 @@ impl<'sql> SourceInput<'sql> {
                             completed.push(Subtree { id, first_table: input.leaves });
                             input.leaves += 1;
                             input.nodes.push((id, SourceInputNode::JsonTable(table)));
+                        } else if let Some(table) = node.as_hybrid_search_table().filter(|_| allow_table_options) {
+                            completed.push(Subtree { id, first_table: input.leaves });
+                            input.leaves += 1;
+                            input.nodes.push((id, SourceInputNode::HybridSearch(table)));
                         } else if let Some(table) = node.as_unnest_table() {
                             completed.push(Subtree { id, first_table: input.leaves });
                             input.leaves += 1;
@@ -493,6 +498,7 @@ impl<'sql> SourceInput<'sql> {
             named.iter().filter_map(|(source, _, cte, _, _)| cte.is_none().then_some(source)),
             catalog,
             frame.view.inside_definition(),
+            context.hidden_rowid_visible,
         ).into_iter();
         let mut named = named.into_iter();
         let mut scope = Vec::with_capacity(count);
@@ -652,6 +658,19 @@ impl<'sql> SourceInput<'sql> {
                     }
                     Source::Table(relation)
                 }
+                SourceInputNode::HybridSearch(table) => {
+                    if table.alias.is_none() && count > 1 {
+                        return Ok(None);
+                    }
+                    let Some(relation) = bind_hybrid_search_table(table, &mut scope, frame, context, catalog)?
+                    else {
+                        return Ok(None);
+                    };
+                    if let Some(rows) = &mut rows {
+                        rows.rows[id.0] = Some(JoinRow::from_table(&scope[relation.0]));
+                    }
+                    Source::Table(relation)
+                }
                 SourceInputNode::Join(join) => {
                     let Some(source) =
                         join.bind(id, &mut scope, rows.as_mut(), frame, context, catalog)?
@@ -714,11 +733,52 @@ fn bind_derived_table<'sql, C: CatalogSnapshot + ParameterFacts>(
     } else {
         None
     };
-    if !table.columns.is_empty() && table.columns.len() != query.projection.len() {
+    let aliases = table.columns.iter().map(Node::as_text).collect();
+    append_derived_table(query, alias, aliases, snapshot, false, scope, context)
+}
+
+fn bind_hybrid_search_table<'sql, C: CatalogSnapshot + ParameterFacts>(
+    table: HybridSearchTable<'sql>,
+    scope: &mut Vec<ScopedTable<'sql>>,
+    frame: QueryScope<'_, 'sql>,
+    context: QueryContext<'_>,
+    catalog: &C,
+) -> Result<Option<RelationId>, BindError<C::Error>> {
+    let alias = table.alias.map(Node::as_text);
+    if frame.view.inside_definition() || alias.is_some_and(|name| !ordinary_identifier(name)) {
+        return Ok(None);
+    }
+    let Some(sql) = catalog.generate_hybrid_query(table.source) else { return Ok(None) };
+    let Some((syntax, sql)) = frame.view.parse_generated(sql) else { return Ok(None) };
+    frame.deferred_child_checks.set(true);
+    let generated = QueryContext {
+        parameterization: None,
+        allow_into: false,
+        allow_found_rows: false,
+        allow_inserted_values: false,
+        hidden_rowid_visible: true,
+        ..context
+    };
+    let Some(query) = bind_query_block(
+        syntax, sql, generated, catalog, frame.depth + 1,
+        frame.deferred_child_checks, None, frame.ctes, frame.view, QueryUse::Select,
+    )? else { return Ok(None) };
+    append_derived_table(query, alias, Vec::new(), None, true, scope, context)
+}
+
+fn append_derived_table<'sql, E>(
+    query: crate::BoundQuery<'sql>,
+    alias: Option<&'sql [u8]>,
+    aliases: Vec<&'sql [u8]>,
+    snapshot: Option<Box<Expression>>,
+    hybrid_search: bool,
+    scope: &mut Vec<ScopedTable<'sql>>,
+    context: QueryContext<'_>,
+) -> Result<Option<RelationId>, BindError<E>> {
+    if !aliases.is_empty() && aliases.len() != query.projection.len() {
         return Err(BindError::DerivedColumnCount);
     }
     let rollup = query.grouping.as_ref().is_some_and(|grouping| grouping.rollup);
-    let aliases: Vec<_> = table.columns.iter().map(Node::as_text).collect();
     let mut names = HashSet::with_capacity(query.projection.len());
     let mut columns = Vec::with_capacity(query.projection.len());
     for (index, output) in query.projection.iter().enumerate() {
@@ -742,6 +802,7 @@ fn bind_derived_table<'sql, C: CatalogSnapshot + ParameterFacts>(
             alias,
             column_aliases: aliases,
             snapshot,
+            hybrid_search,
         },
         columns,
         has_triggers: false,

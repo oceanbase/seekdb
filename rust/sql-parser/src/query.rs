@@ -105,6 +105,11 @@ pub struct GeneratorTable<'a> {
     pub name: &'a [u8],
 }
 
+pub struct HybridSearchTable<'a> {
+    pub source: &'a Node,
+    pub alias: Option<&'a Node>,
+}
+
 #[derive(Clone, Copy)]
 pub struct WithClause<'a>(Option<&'a Node>);
 
@@ -327,6 +332,14 @@ impl Node {
             syntax: self,
             document: crate::expression::json_document(self),
             path: crate::expression::json_path(self),
+            alias: table_has_alias(self).then(|| table_alias(self)),
+        })
+    }
+
+    pub fn as_hybrid_search_table(&self) -> Option<HybridSearchTable<'_>> {
+        let source = child(self, Kind::HybridSearchTable)?;
+        Some(HybridSearchTable {
+            source,
             alias: table_has_alias(self).then(|| table_alias(self)),
         })
     }

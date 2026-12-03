@@ -14,7 +14,7 @@
 
 use std::{cell::RefCell, collections::{hash_map::Entry, HashMap}, rc::Rc};
 
-use sql_parser::{ParseMode, Parsed, SqlMode, StackBounds};
+use sql_parser::{Node, ParseMode, Parsed, SqlMode, StackBounds};
 
 use crate::{
     bind_query_block, catalog::View, namespace::{defer_host_group_checks, Namespace, QueryScope},
@@ -53,18 +53,19 @@ pub(crate) fn has_write_sources(query: &BoundQuery<'_>) -> bool {
         })
 }
 
-/// Keeps parsed definitions from one catalog snapshot alive for a binding request.
+/// Keeps parsed stored and generated definitions alive for one binding request.
 pub struct ViewDefinitions {
     mode: SqlMode,
     bounds: StackBounds,
     entries: RefCell<DefinitionCache>,
+    generated: RefCell<Vec<Box<StoredDefinition>>>,
 }
 
 type DefinitionCache = Option<HashMap<(u64, i64), Rc<StoredDefinition>>>;
 
 impl ViewDefinitions {
     pub fn new(mode: SqlMode, bounds: StackBounds) -> Self {
-        Self { mode, bounds, entries: RefCell::new(None) }
+        Self { mode, bounds, entries: RefCell::new(None), generated: RefCell::new(Vec::new()) }
     }
 
     fn read(&self, view: View) -> Option<&StoredDefinition> {
@@ -91,6 +92,20 @@ impl ViewDefinitions {
         drop(entries);
         Some(unsafe { &*definition })
     }
+
+    fn parse_generated(&self, sql: Vec<u8>) -> Option<(&Node, &[u8])> {
+        let bounds = StackBounds { low: self.bounds.low, high: self.bounds.high };
+        let parsed = sql_parser::parse(&sql, self.mode, ParseMode::Sql, bounds).ok()?;
+        if parsed.parameters() != 0 || parsed.is_pl() {
+            return None;
+        }
+        let definition = Box::new(StoredDefinition { sql, parsed });
+        let ptr = core::ptr::from_ref(definition.as_ref());
+        self.generated.borrow_mut().push(definition);
+        // SAFETY: The append-only owner retains the immutable heap allocation until the request ends.
+        let definition = unsafe { &*ptr };
+        Some((definition.parsed.root(), &definition.sql))
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -111,6 +126,10 @@ impl<'sql> ViewScope<'_, 'sql> {
 
     pub(crate) fn inside_definition(self) -> bool {
         self.ancestor.is_some()
+    }
+
+    pub(crate) fn parse_generated(self, sql: Vec<u8>) -> Option<(&'sql sql_parser::Node, &'sql [u8])> {
+        self.definitions?.parse_generated(sql)
     }
 }
 

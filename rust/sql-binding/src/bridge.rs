@@ -440,6 +440,7 @@ mod ffi {
         json_table_index: usize,
         view: bool,
         derived_index: usize,
+        hybrid_search: bool,
         cte_level: usize,
         cte_index: usize,
     }
@@ -1203,7 +1204,9 @@ mod ffi {
             self: Pin<&mut CatalogReader>,
             names: &[TableRequest<'_>],
             persistent_only: bool,
+            include_hidden_rowid: bool,
         ) -> Vec<TableFacts>;
+        fn generate_hybrid_query(self: &CatalogReader, source: &Node) -> Vec<u8>;
         fn read_parameter(self: &CatalogReader, index: usize) -> ParameterFact;
         fn read_projection_template(
             self: &CatalogReader,
@@ -1719,16 +1722,25 @@ impl CatalogSnapshot for Catalog<'_> {
     }
 
     fn read_tables(&self, names: &[TableName<'_>]) -> Vec<Result<RelationLookup, Self::Error>> {
-        self.lookup_tables(names, false)
+        self.lookup_tables(names, false, false)
     }
 
     fn read_view_tables(&self, names: &[TableName<'_>]) -> Vec<Result<RelationLookup, Self::Error>> {
-        self.lookup_tables(names, true)
+        self.lookup_tables(names, true, false)
+    }
+
+    fn read_hybrid_tables(&self, names: &[TableName<'_>]) -> Vec<Result<RelationLookup, Self::Error>> {
+        self.lookup_tables(names, false, true)
+    }
+
+    fn generate_hybrid_query(&self, source: &sql_parser::Node) -> Option<Vec<u8>> {
+        let sql = self.0.borrow().generate_hybrid_query(source);
+        (!sql.is_empty()).then_some(sql)
     }
 }
 
 impl Catalog<'_> {
-    fn lookup_tables(&self, names: &[TableName<'_>], persistent_only: bool) -> Vec<Result<RelationLookup, i32>> {
+    fn lookup_tables(&self, names: &[TableName<'_>], persistent_only: bool, include_hidden_rowid: bool) -> Vec<Result<RelationLookup, i32>> {
         let requests: Vec<_> = names
             .iter()
             .map(|name| ffi::TableRequest {
@@ -1739,7 +1751,7 @@ impl Catalog<'_> {
         self.0
             .borrow_mut()
             .as_mut()
-            .read_tables(&requests, persistent_only)
+            .read_tables(&requests, persistent_only, include_hidden_rowid)
             .into_iter()
             .map(table_lookup)
             .collect()
@@ -2917,11 +2929,12 @@ fn encode_with_insert_update(
                     generator_index: result.generators.len(), alias: alias.to_vec(), ..Default::default()
                 }
             }
-            BoundRelation::Derived { query, alias, column_aliases, snapshot } => {
+            BoundRelation::Derived { query, alias, column_aliases, snapshot, hybrid_search } => {
                 result.derived.push(encode_derived(*query, column_aliases));
                 ffi::TableBinding {
                     alias: alias.unwrap_or_default().to_vec(),
                     derived_index: result.derived.len(),
+                    hybrid_search,
                     snapshot: snapshot.into_iter().map(|value| expressions.expression(*value)).collect(),
                     ..Default::default()
                 }

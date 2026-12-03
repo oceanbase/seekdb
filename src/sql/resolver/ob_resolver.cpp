@@ -22,6 +22,7 @@
 #include "sql/resolver/dml/ob_insert_resolver.h"
 #include "sql/resolver/dml/ob_update_resolver.h"
 #include "sql/resolver/dml/ob_delete_resolver.h"
+#include "sql/resolver/dml/sql_binding_adapter.h"
 #include "sql/resolver/tcl/transaction_resolver.h"
 #include "sql/resolver/prepare/prepared_command_resolver.h"
 #include "sql/resolver/dcl/access_control_resolver.h"
@@ -149,6 +150,7 @@ int ObResolver::resolve_anonymous(const ParsedSql &parsed, ObStmt *&stmt)
 int ObResolver::resolve(const peg::Node &statement, ObStmt *&stmt)
 {
   ACTIVE_SESSION_FLAG_SETTER_GUARD(in_resolve);
+  binding::HybridSearchQueries hybrid_search_queries(params_);
   int ret = OB_SUCCESS;
   stmt::StmtType type = stmt::T_NONE;
   if (OB_ISNULL(params_.allocator_) || OB_ISNULL(params_.schema_checker_)

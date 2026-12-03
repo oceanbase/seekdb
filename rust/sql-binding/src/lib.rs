@@ -251,6 +251,7 @@ pub enum BoundRelation<'sql> {
         alias: Option<&'sql [u8]>,
         column_aliases: Vec<&'sql [u8]>,
         snapshot: Option<Box<Expression>>,
+        hybrid_search: bool,
     },
     CommonTable {
         reference: CommonTableRef,
@@ -1025,7 +1026,7 @@ fn bind_write_target<'sql, C: BindingCatalog>(
     let Some(source) = source_names(target, context) else {
         return Ok(None);
     };
-    let lookup = read_catalog_tables([&source], catalog, false).pop().expect("one write target");
+    let lookup = read_catalog_tables([&source], catalog, false, false).pop().expect("one write target");
     let Some(mut table) = bind_catalog_write_target(
         source, lookup, original_sql, ViewScope::root(context.view_definitions), context, catalog,
     )? else {
@@ -1095,6 +1096,7 @@ fn read_catalog_tables<'a, 'sql: 'a, C: CatalogSnapshot>(
     sources: impl IntoIterator<Item = &'a SourceName<'sql>>,
     catalog: &C,
     in_view: bool,
+    hidden_rowid_visible: bool,
 ) -> Vec<Result<RelationLookup, C::Error>> {
     let names: Vec<_> = sources.into_iter()
         .map(|source| TableName {
@@ -1106,6 +1108,8 @@ fn read_catalog_tables<'a, 'sql: 'a, C: CatalogSnapshot>(
         Vec::new()
     } else if in_view {
         catalog.read_view_tables(&names)
+    } else if hidden_rowid_visible {
+        catalog.read_hybrid_tables(&names)
     } else {
         catalog.read_tables(&names)
     };
