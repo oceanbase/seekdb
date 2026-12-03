@@ -68,6 +68,7 @@ pub enum ScalarFunction {
     Concat,
     ConcatWs,
     StringLength(StringLengthKind),
+    Trim(TrimFunction),
     Lower,
     Upper,
     IfNull,
@@ -80,6 +81,13 @@ pub enum StringLengthKind {
     Bytes,
     Characters,
     Bits,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum TrimFunction {
+    Trim,
+    Left,
+    Right,
 }
 
 impl Node {
@@ -546,13 +554,18 @@ impl Node {
             ("char_length", 1, 1, StringLength(StringLengthKind::Characters)),
             ("character_length", 1, 1, StringLength(StringLengthKind::Characters)),
             ("bit_length", 1, 1, StringLength(StringLengthKind::Bits)),
+            ("trim", 1, 3, Trim(TrimFunction::Trim)),
+            ("ltrim", 1, 1, Trim(TrimFunction::Left)),
+            ("rtrim", 1, 1, Trim(TrimFunction::Right)),
             ("ifnull", 2, 2, IfNull),
             ("coalesce", 1, usize::MAX, Coalesce),
             ("nullif", 2, 2, NullIf),
         ];
         let (name, arguments) = self.unqualified_function()?;
         FUNCTIONS.iter().find_map(|&(spelling, min, max, function)| {
-            (name.eq_ignore_ascii_case(spelling) && (min..=max).contains(&arguments.len()))
+            let valid_trim = !matches!(function, Trim(TrimFunction::Trim)) || arguments.len() <= 1
+                || arguments[0].kind == Kind::DefaultInt;
+            (name.eq_ignore_ascii_case(spelling) && (min..=max).contains(&arguments.len()) && valid_trim)
                 .then_some((function, name, arguments))
         })
     }

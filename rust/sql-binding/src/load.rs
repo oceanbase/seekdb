@@ -102,6 +102,9 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
             ScalarFunction::Truncate => Expression::Truncate { operands, ty: None },
             ScalarFunction::Power => Expression::Power { name: name.as_bytes().into(), operands, ty: None },
             ScalarFunction::Logarithm => crate::scalar::logarithm(name, operands.into_vec(), None),
+            ScalarFunction::Trim(function) => Expression::Trim {
+                function, name: name.as_bytes().into(), operands, ty: None,
+            },
             ScalarFunction::StringLength(kind) => Expression::StringLength {
                 kind, name: name.as_bytes().into(), operands, ty: None,
             },

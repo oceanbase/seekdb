@@ -338,6 +338,12 @@ pub enum Expression {
     Truncate { operands: Box<[Expression]>, ty: Option<ColumnType> },
     Power { name: Box<[u8]>, operands: Box<[Expression]>, ty: Option<ColumnType> },
     Logarithm { name: Box<[u8]>, operands: Box<[Expression]>, ty: Option<ColumnType> },
+    Trim {
+        function: sql_parser::expression::TrimFunction,
+        name: Box<[u8]>,
+        operands: Box<[Expression]>,
+        ty: Option<ColumnType>,
+    },
     StringLength {
         kind: sql_parser::expression::StringLengthKind,
         name: Box<[u8]>,

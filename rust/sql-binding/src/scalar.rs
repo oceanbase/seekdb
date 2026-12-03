@@ -15,7 +15,7 @@
 use std::borrow::Cow;
 
 use sql_types::{IntegerType::{Signed, Unsigned}, IntegerWidth::{Bits8, Bits64}};
-use sql_parser::expression::{CastTarget, ScalarFunction, StringCastKind, TemporalCastKind, NumericFunction, StringLengthKind};
+use sql_parser::expression::{CastTarget, ScalarFunction, StringCastKind, TemporalCastKind, NumericFunction, StringLengthKind, TrimFunction};
 use sql_parser::{BinaryOperator, LiteralKind, Node, NodeKind, ParameterLoweringKind};
 
 use crate::aggregate::AggregateInput;
@@ -93,6 +93,7 @@ pub(crate) enum OperandInput<'sql> {
     Logarithm(&'sql str, Box<[Self]>),
     CaseConversion(bool, &'sql str, Box<[Self]>),
     StringLength(StringLengthKind, &'sql str, Box<[Self]>),
+    Trim(TrimFunction, &'sql str, Box<[Self]>),
     Concat(crate::ConcatSyntax<&'sql str>, Box<[Self]>),
     IfNull(&'sql str, Box<[Self]>),
     Coalesce(Box<[Self]>),
@@ -283,6 +284,7 @@ impl<'sql> OperandInput<'sql> {
                 ScalarFunction::Truncate => Self::Truncate(operands),
                 ScalarFunction::Power => Self::Power(name, operands),
                 ScalarFunction::Logarithm => Self::Logarithm(name, operands),
+                ScalarFunction::Trim(function) => Self::Trim(function, name, operands),
                 ScalarFunction::StringLength(kind) => Self::StringLength(kind, name, operands),
                 ScalarFunction::Lower | ScalarFunction::Upper => {
                     Self::CaseConversion(matches!(function, ScalarFunction::Upper), name, operands)
@@ -406,7 +408,7 @@ impl<'sql> OperandInput<'sql> {
             Self::Arithmetic(_, operands) => operands.iter().any(Self::references_column),
             Self::Bitwise(_, operands) | Self::Substring(operands) | Self::Numeric(_, _, operands)
             | Self::Round(_, operands) | Self::Truncate(operands) | Self::Power(_, operands)
-            | Self::Logarithm(_, operands) | Self::Concat(_, operands) | Self::CaseConversion(_, _, operands) | Self::StringLength(_, _, operands)
+            | Self::Logarithm(_, operands) | Self::Concat(_, operands) | Self::CaseConversion(_, _, operands) | Self::StringLength(_, _, operands) | Self::Trim(_, _, operands)
             | Self::IfNull(_, operands) | Self::Coalesce(operands)
             | Self::NullIf(_, operands) | Self::ArrayCall(_, operands) | Self::MapCall(_, operands)
             | Self::VectorCall(_, _, operands) =>
@@ -601,7 +603,7 @@ impl<'sql> OperandInput<'sql> {
             }
             Self::Substring(operands) | Self::Numeric(_, _, operands) | Self::Round(_, operands)
             | Self::Truncate(operands) | Self::Power(_, operands) | Self::Logarithm(_, operands) | Self::IfNull(_, operands)
-            | Self::Coalesce(operands) | Self::NullIf(_, operands) | Self::Concat(_, operands) | Self::CaseConversion(_, _, operands) | Self::StringLength(_, _, operands) => {
+            | Self::Coalesce(operands) | Self::NullIf(_, operands) | Self::Concat(_, operands) | Self::CaseConversion(_, _, operands) | Self::StringLength(_, _, operands) | Self::Trim(_, _, operands) => {
                 let mut values = Vec::with_capacity(operands.len());
                 for operand in operands {
                     let Some(value) = operand.bind(scope, context, location, parameters)? else { return Ok(None) };
@@ -664,6 +666,16 @@ impl<'sql> OperandInput<'sql> {
                     Self::Coalesce(_) => {
                         let Some(ty) = coalesce_type(&values) else { return Ok(None) };
                         Expression::Coalesce { operands: values.into_boxed_slice(), ty }
+                    }
+                    Self::Trim(function, name, _) => {
+                        if values.iter().any(|value| value.value_width() != 1) {
+                            return Ok(None);
+                        }
+                        let Some(ty) = values.last().and_then(|input| string_result_type(input, context.connection_collation))
+                            else { return Ok(None) };
+                        Expression::Trim {
+                            function: *function, name: name.as_bytes().into(), operands: values.into_boxed_slice(), ty: Some(ty),
+                        }
                     }
                     Self::StringLength(kind, name, _) => {
                         let Some(ty) = string_length_type(*kind, &values[0]) else { return Ok(None) };
@@ -878,7 +890,7 @@ impl Expression {
             Self::Bitwise { operands, .. } | Self::Substring { operands, .. }
             | Self::Numeric { operands, .. } | Self::Round { operands, .. }
             | Self::Truncate { operands, .. } | Self::Power { operands, .. }
-            | Self::Logarithm { operands, .. } | Self::IfNull { operands, .. } | Self::Concat { operands, .. } | Self::CaseConversion { operands, .. } | Self::StringLength { operands, .. }
+            | Self::Logarithm { operands, .. } | Self::IfNull { operands, .. } | Self::Concat { operands, .. } | Self::CaseConversion { operands, .. } | Self::StringLength { operands, .. } | Self::Trim { operands, .. }
             | Self::Coalesce { operands, .. } | Self::NullIf { operands, .. }
             | Self::ArrayCall { operands, .. } | Self::ArrayLambda { operands, .. }
             | Self::MapCall { operands, .. } | Self::VectorCall { operands, .. } =>
@@ -903,7 +915,7 @@ impl Expression {
             Self::Bitwise { operands, .. } | Self::Substring { operands, .. }
             | Self::Numeric { operands, .. } | Self::Round { operands, .. }
             | Self::Truncate { operands, .. } | Self::Power { operands, .. }
-            | Self::Logarithm { operands, .. } | Self::IfNull { operands, .. } | Self::Concat { operands, .. } | Self::CaseConversion { operands, .. } | Self::StringLength { operands, .. }
+            | Self::Logarithm { operands, .. } | Self::IfNull { operands, .. } | Self::Concat { operands, .. } | Self::CaseConversion { operands, .. } | Self::StringLength { operands, .. } | Self::Trim { operands, .. }
             | Self::Coalesce { operands, .. } | Self::NullIf { operands, .. }
             | Self::ArrayCall { operands, .. } | Self::ArrayLambda { operands, .. }
             | Self::MapCall { operands, .. } | Self::VectorCall { operands, .. } =>
@@ -927,7 +939,7 @@ impl Expression {
             Self::Bitwise { operands, .. } | Self::Substring { operands, .. }
             | Self::Numeric { operands, .. } | Self::Round { operands, .. }
             | Self::Truncate { operands, .. } | Self::Power { operands, .. }
-            | Self::Logarithm { operands, .. } | Self::IfNull { operands, .. } | Self::Concat { operands, .. } | Self::CaseConversion { operands, .. } | Self::StringLength { operands, .. }
+            | Self::Logarithm { operands, .. } | Self::IfNull { operands, .. } | Self::Concat { operands, .. } | Self::CaseConversion { operands, .. } | Self::StringLength { operands, .. } | Self::Trim { operands, .. }
             | Self::Coalesce { operands, .. } | Self::NullIf { operands, .. }
             | Self::ArrayCall { operands, .. } | Self::ArrayLambda { operands, .. }
             | Self::MapCall { operands, .. } | Self::VectorCall { operands, .. } =>
@@ -947,7 +959,7 @@ impl Expression {
             Self::Bitwise { operands, .. } | Self::Substring { operands, .. }
             | Self::Numeric { operands, .. } | Self::Round { operands, .. }
             | Self::Truncate { operands, .. } | Self::Power { operands, .. }
-            | Self::Logarithm { operands, .. } | Self::IfNull { operands, .. } | Self::Concat { operands, .. } | Self::CaseConversion { operands, .. } | Self::StringLength { operands, .. }
+            | Self::Logarithm { operands, .. } | Self::IfNull { operands, .. } | Self::Concat { operands, .. } | Self::CaseConversion { operands, .. } | Self::StringLength { operands, .. } | Self::Trim { operands, .. }
             | Self::Coalesce { operands, .. } | Self::NullIf { operands, .. }
             | Self::ArrayCall { operands, .. } | Self::ArrayLambda { operands, .. }
             | Self::MapCall { operands, .. } | Self::VectorCall { operands, .. } =>
@@ -982,7 +994,7 @@ impl Expression {
             Self::Substring { ty, .. } => return Some(*ty),
             Self::Numeric { ty, .. } | Self::Round { ty, .. } | Self::IfNull { ty, .. } | Self::Coalesce { ty, .. }
             | Self::Truncate { ty, .. } | Self::Power { ty, .. } | Self::Logarithm { ty, .. }
-            | Self::NullIf { ty, .. } | Self::Concat { ty, .. } | Self::CaseConversion { ty, .. } | Self::StringLength { ty, .. } => return *ty,
+            | Self::NullIf { ty, .. } | Self::Concat { ty, .. } | Self::CaseConversion { ty, .. } | Self::StringLength { ty, .. } | Self::Trim { ty, .. } => return *ty,
             Self::MatchAgainst { .. } | Self::ElasticMatch { .. } | Self::MatchScore => return Some(ColumnType {
                 scalar: ScalarType::Float64, nullable: true, precision: -1, scale: -1, length: -1,
                 length_in_characters: false, collation: BINARY_COLLATION,
@@ -1072,17 +1084,25 @@ fn string_length_type(kind: StringLengthKind, input: &Expression) -> Option<Opti
 fn case_conversion_type(input: &Expression, connection_collation: u16) -> Option<ColumnType> {
     use ScalarType::*;
 
+    let mut ty = string_result_type(input, connection_collation)?;
+    ty.scalar = match ty.scalar {
+        TinyText => Varchar,
+        Text | MediumText | LongText => LongText,
+        scalar => scalar,
+    };
+    Some(ty)
+}
+
+fn string_result_type(input: &Expression, connection_collation: u16) -> Option<ColumnType> {
+    use ScalarType::*;
+
     let (scalar, length, collation, length_in_characters) = if crate::set::is_null_output(input) {
         (Varchar, 0, BINARY_COLLATION, false)
     } else {
         let ty = input.scalar_type()?;
         match ty.scalar {
-            Varchar | Character | HexString | TinyText => {
-                (Varchar, ty.length, ty.collation, ty.length_in_characters)
-            }
-            Text | MediumText | LongText => {
-                (LongText, ty.length, ty.collation, ty.length_in_characters)
-            }
+            Varchar | Character | HexString => (Varchar, ty.length, ty.collation, ty.length_in_characters),
+            TinyText | Text | MediumText | LongText => (ty.scalar, ty.length, ty.collation, ty.length_in_characters),
             Integer(_) => (Varchar, i32::from(ty.precision), connection_collation, true),
             Decimal | CompactDecimal | UnsignedDecimal if ty.precision >= 0 && ty.scale >= 0 => {
                 let length = i32::from(ty.precision) + i32::from(ty.scale > 0) + 1;
