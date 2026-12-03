@@ -69,6 +69,7 @@ pub enum ScalarFunction {
     ConcatWs,
     StringLength(StringLengthKind),
     Trim(TrimFunction),
+    StringEdit(StringEditFunction),
     Lower,
     Upper,
     IfNull,
@@ -88,6 +89,12 @@ pub enum TrimFunction {
     Trim,
     Left,
     Right,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum StringEditFunction {
+    Replace,
+    Insert,
 }
 
 impl Node {
@@ -557,6 +564,8 @@ impl Node {
             ("trim", 1, 3, Trim(TrimFunction::Trim)),
             ("ltrim", 1, 1, Trim(TrimFunction::Left)),
             ("rtrim", 1, 1, Trim(TrimFunction::Right)),
+            ("replace", 3, 3, StringEdit(StringEditFunction::Replace)),
+            ("insert", 4, 4, StringEdit(StringEditFunction::Insert)),
             ("ifnull", 2, 2, IfNull),
             ("coalesce", 1, usize::MAX, Coalesce),
             ("nullif", 2, 2, NullIf),

@@ -2170,6 +2170,8 @@ static std::pair<ObItemType, const char *> bound_system_function(binding::Operat
     case Kind::Trim: return {T_FUN_SYS_TRIM, N_TRIM};
     case Kind::Ltrim: return {T_FUN_SYS_LTRIM, N_LTRIM};
     case Kind::Rtrim: return {T_FUN_SYS_RTRIM, N_RTRIM};
+    case Kind::StringReplace: return {T_FUN_SYS_REPLACE, N_REPLACE};
+    case Kind::StringInsert: return {T_FUN_SYS_INSERT, N_INSERT};
     case Kind::IfNull: return {T_FUN_SYS_IFNULL, N_IFNULL};
     case Kind::Coalesce: return {T_FUN_SYS_COALESCE, N_COALESCE};
     case Kind::NullIf: return {T_FUN_SYS_NULLIF, N_NULLIF};
