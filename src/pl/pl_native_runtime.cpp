@@ -1948,7 +1948,8 @@ int prepare_routine_sql(NativeSqlPrepareContext &context,
     }
     if (command.op == Op::ConvertAssignment) {
       CK (bindings.size() == 1 && outputs.types_.size() == 1);
-      OX (commands.push_back({NativeTypedAssignment{outputs.types_.front(), false, std::nullopt}, std::move(bindings)}));
+      OX (commands.push_back({NativeTypedAssignment{outputs.types_.front(), false, std::nullopt,
+                                    command.assignment_to_trigger_field}, std::move(bindings)}));
       continue;
     }
     if (command.package_access != runtime::PackageAccess::None) {

@@ -169,7 +169,7 @@ pub enum FirstUseError {
 
 pub enum CommandKind {
     Sql { user_outputs: Vec<UserVariableOutput> },
-    ConvertAssignment,
+    ConvertAssignment { trigger_field: bool },
     ScalarQuery { offset: usize, mode: QueryMode },
     CaseCompare,
     Diagnostics { stacked: bool, slots: Vec<Slot> },
@@ -2788,7 +2788,7 @@ impl<'a> Binder<'a> {
             }
         };
         let assignment = match &declaration.default {
-            Some(value) => self.bind_assignment_value(value, ty)?,
+            Some(value) => self.bind_assignment_value(value, ty, false)?,
             None => BoundAssignment::Scalar(self.emit_expression(Expr::Constant(Value::Null))),
         };
         for name in declaration.names {
@@ -3771,7 +3771,7 @@ impl<'a> Binder<'a> {
                         match assignment {
                             Assignment::Unqualified { name, value } => {
                                 if let Some(target) = self.lookup(name) {
-                                    self.assign_value(target, value.as_ref().ok_or(CompileError::Unsupported)?)?;
+                                    self.assign_value(target, value.as_ref().ok_or(CompileError::Unsupported)?, false)?;
                                 } else {
                                     if let Some(scope) = self.options.package_scope {
                                         let variable = (scope.variable)(name).filter(|var| var.writable)
@@ -3803,7 +3803,7 @@ impl<'a> Binder<'a> {
                             }
                             Assignment::TriggerField { row, name, value } => {
                                 let (target, _) = self.trigger.write(row, name)?;
-                                self.assign_value(target, &value)?;
+                                self.assign_value(target, &value, true)?;
                             }
                         }
                     }
@@ -3961,7 +3961,9 @@ impl<'a> Binder<'a> {
         self.instructions.push(Instruction::Sql { command, bindings, outputs: Box::new([destination]) });
     }
 
-    fn bind_assignment_value(&mut self, value: &RoutineValue<'a>, target: SqlType) -> Result<BoundAssignment, CompileError> {
+    fn bind_assignment_value(
+        &mut self, value: &RoutineValue<'a>, target: SqlType, trigger_field: bool,
+    ) -> Result<BoundAssignment, CompileError> {
         let input = match value {
             RoutineValue::Scalar(input) => input,
             RoutineValue::Query(query) => {
@@ -3973,7 +3975,7 @@ impl<'a> Binder<'a> {
             if let Some(source @ (SqlType::Char(_) | SqlType::Varchar(_))) = self.input_type(input)? {
                 let value = self.bind_input(input, Some(source))?;
                 let command = self.add_sql(BoundSql {
-                    kind: CommandKind::ConvertAssignment,
+                    kind: CommandKind::ConvertAssignment { trigger_field },
                     route_position: None,
                     route_sql: Vec::new(),
                     sql: Vec::new(),
@@ -3995,11 +3997,11 @@ impl<'a> Binder<'a> {
         }
     }
 
-    fn assign_value(&mut self, target: Binding, value: &RoutineValue<'a>) -> Result<(), CompileError> {
+    fn assign_value(&mut self, target: Binding, value: &RoutineValue<'a>, trigger_field: bool) -> Result<(), CompileError> {
         if let (Some(scope), RoutineValue::Scalar(input)) = (self.options.package_scope, value) {
             self.load_package_operands(input, scope)?;
         }
-        let assignment = self.bind_assignment_value(value, target.ty);
+        let assignment = self.bind_assignment_value(value, target.ty, trigger_field);
         self.package_reads.clear();
         self.emit_assignment(&assignment?, target.slot);
         Ok(())

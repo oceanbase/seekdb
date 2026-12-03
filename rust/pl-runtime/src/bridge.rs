@@ -276,6 +276,7 @@ mod ffi {
 
     struct BoundSql {
         op: StatementOp,
+        assignment_to_trigger_field: bool,
         cursor: usize,
         route_position: usize,
         route_sql: Vec<u8>,
@@ -1474,6 +1475,7 @@ fn compile_body(
                     host_defaults: Vec::new(),
                 };
                 let mut source_offset = 0;
+                let mut assignment_to_trigger_field = false;
                 let mut query_mode = ffi::ScalarQueryMode::Declared;
                 let mut user_outputs = Vec::new();
                 let mut package_access = ffi::PackageAccess::None;
@@ -1498,7 +1500,10 @@ fn compile_body(
                         (Op::ScalarQuery, 0, Vec::new(), false)
                     }
                     CommandKind::CaseCompare => (Op::CaseCompare, 0, Vec::new(), false),
-                    CommandKind::ConvertAssignment => (Op::ConvertAssignment, 0, Vec::new(), false),
+                    CommandKind::ConvertAssignment { trigger_field } => {
+                        assignment_to_trigger_field = trigger_field;
+                        (Op::ConvertAssignment, 0, Vec::new(), false)
+                    }
                     CommandKind::Setting { name, scope, is_default } => {
                         setting = ffi::VariableSetting {
                             scope: match scope {
@@ -1593,7 +1598,7 @@ fn compile_body(
                     }
                 };
                 ffi::BoundSql {
-                    op, cursor, route_position: query.route_position.unwrap_or(usize::MAX),
+                    op, assignment_to_trigger_field, cursor, route_position: query.route_position.unwrap_or(usize::MAX),
                     route_sql: query.route_sql, source_offset, query_mode, sql: query.sql,
                     inputs: query.inputs.into_iter().map(|ty| encode_routine_type(ty, calendar_dates)).collect(),
                     outputs: query.outputs.into_iter().map(|ty| encode_routine_type(ty, calendar_dates)).collect(),
