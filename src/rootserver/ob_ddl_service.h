@@ -81,6 +81,7 @@ struct IndexCatalogNames;
 struct ColumnPromotionReader;
 struct AlterTableTaskReader;
 struct OfflineAlterTransaction;
+struct OnlineAlterTransaction;
 struct IndexNameHistory;
 }
 namespace rootserver
@@ -100,6 +101,7 @@ public:
   friend struct sql::command::ColumnPromotionReader;
   friend struct sql::command::AlterTableTaskReader;
   friend struct sql::command::OfflineAlterTransaction;
+  friend struct sql::command::OnlineAlterTransaction;
   ObDDLService();
   virtual ~ObDDLService() {}
 
@@ -1787,7 +1789,6 @@ private:
     return !(orig_key == (new_key));
   }
 
-  bool need_modify_dep_obj_status(const obcall::ObAlterTableArg &alter_table_arg) const;
   int build_hidden_table_index_schema_(
       const share::schema::ObTableSchema &hidden_table_schema,
       share::schema::ObTableSchema &index_schema);

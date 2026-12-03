@@ -1732,6 +1732,8 @@ mod ffi {
         DropInstant,
         ColumnRedefinition,
         ModifyAutoincrement,
+        CreateIndex,
+        CreateLocalPartitionedIndex,
         Redefinition,
         Modify,
         AddPrimary,
@@ -1924,6 +1926,108 @@ mod ffi {
         applies_constraints: bool,
         convert_character: bool,
         index_count: usize,
+    }
+
+    enum OnlineConstraintAction {
+        None,
+        Add,
+        ChangeState,
+        Other,
+    }
+
+    enum OnlinePartitionAction {
+        Other,
+        Add,
+        Drop,
+        Truncate,
+        Rename,
+        AddSub,
+        DropSub,
+        TruncateSub,
+        RenameSub,
+    }
+
+    enum OnlineAlterStep {
+        SnapshotValidation,
+        DeferForeignKey,
+        DeferNotNull,
+        HideNewNotNullColumns,
+        IncreaseProgressiveRound,
+        InvalidateDependencies,
+        CheckEmptyIndex,
+        LockRename,
+        ApplyColumns,
+        NormalizeAutoIncrement,
+        ApplyOptions,
+        BuildRenameDefense,
+        LockOptions,
+        ApplyForeignKeys,
+        RebuildRenameTriggers,
+        ApplyIndexes,
+        ApplyConstraints,
+        ApplyPartitionSchema,
+        UpdateAutoIncrement,
+        StoreSchema,
+        ReplaceMockForeignKeyParent,
+        StoreMockForeignKeyParents,
+        StoreIndexSchemaVersions,
+        PreparePartitionTablets,
+        DropPartitionTablets,
+        CreatePartitionTablets,
+        CleanupInstantDrop,
+        SubmitIndexTasks,
+        RecordConstraintValidation,
+        RecordForeignKeyValidation,
+    }
+
+    struct OnlineAlterCommand {
+        step: OnlineAlterStep,
+        flag: bool,
+        second_flag: bool,
+        partition: OnlinePartitionAction,
+    }
+
+    struct OnlineAlterRequest {
+        task: AlterTableTaskKind,
+        columns: bool,
+        indexes: bool,
+        constraint: OnlineConstraintAction,
+        partition: OnlinePartitionAction,
+        alters_partitions: bool,
+        rename: bool,
+        user_table: bool,
+        update_index_options: bool,
+    }
+
+    struct OnlineAlterOptions {
+        alter_options: bool,
+        has_options: bool,
+        progressive_merge: bool,
+        idempotent: bool,
+        has_foreign_key_updates: bool,
+        rename: bool,
+        auto_increment_option: bool,
+        has_auto_increment: bool,
+    }
+
+    struct OnlineValidationRequest {
+        constraint: OnlineConstraintAction,
+        foreign_key_count: usize,
+        foreign_key: OnlineForeignKeyFacts,
+    }
+
+    struct OnlineForeignKeyFacts {
+        checks_enabled: bool,
+        needs_validation: bool,
+        validates: bool,
+        changes_state: bool,
+        changes_validation: bool,
+    }
+
+    struct OnlineNotNullPlan {
+        code: i32,
+        existing: bool,
+        added: bool,
     }
 
     struct AlterTableTaskResult {
@@ -5359,6 +5463,15 @@ mod ffi {
         type ConstraintTaskReader;
         fn read_alter_task_constraints(reader: &ConstraintTaskReader) -> AlterTaskConstraints;
         fn read_alter_task_constraint(reader: &ConstraintTaskReader, slot: usize) -> AlterTaskConstraint;
+        type OnlineAlterValidation;
+        type OnlineAlterTransaction;
+        fn read_online_not_null_plan(reader: Pin<&mut OnlineAlterValidation>) -> OnlineNotNullPlan;
+        fn prepare_online_validation_step(reader: Pin<&mut OnlineAlterValidation>, step: OnlineAlterStep) -> i32;
+        fn read_online_runtime_options(reader: &OnlineAlterTransaction) -> OnlineAlterOptions;
+        fn read_online_empty_index_fast_path(reader: &OnlineAlterTransaction) -> bool;
+        fn read_online_copied_fk_count(reader: &OnlineAlterTransaction) -> usize;
+        fn compare_online_progressive_columns(reader: &OnlineAlterTransaction) -> ColumnRouteBool;
+        fn apply_online_alter_step(reader: Pin<&mut OnlineAlterTransaction>, command: &OnlineAlterCommand) -> i32;
         type OfflineAlterTransaction;
         fn read_offline_primary_key_action(transaction: &OfflineAlterTransaction, slot: usize) -> ColumnRouteBool;
         fn read_offline_not_null_validation(transaction: Pin<&mut OfflineAlterTransaction>) -> ColumnRouteBool;
@@ -6125,10 +6238,14 @@ mod ffi {
             actions: usize, columns: usize, heap: bool,
         ) -> AlterIndexTaskResult;
         fn plan_alter_not_null_validation(reader: &ConstraintTaskReader) -> NotNullValidationPlan;
+        fn prepare_online_alter_validation(reader: Pin<&mut OnlineAlterValidation>, request: &OnlineValidationRequest) -> i32;
+        fn prepare_online_alter_progressive(reader: Pin<&mut OnlineAlterTransaction>, columns: bool) -> i32;
+        fn guard_online_alter_drops(has_drops: bool, instant: bool, task: AlterTableTaskKind) -> bool;
+        fn execute_online_alter(reader: Pin<&mut OnlineAlterTransaction>, request: &OnlineAlterRequest) -> i32;
+        fn validates_online_foreign_key(facts: &OnlineForeignKeyFacts) -> bool;
         fn execute_offline_alter(
             transaction: Pin<&mut OfflineAlterTransaction>, request: &OfflineAlterRequest,
         ) -> i32;
-        fn alter_invalidates_dependencies(columns: bool, rename: bool) -> bool;
         fn route_alter_table_task(
             reader: Pin<&mut AlterTableTaskReader>, task: AlterTableTaskKind,
             facts: &AlterTableTaskFacts,
@@ -15792,6 +15909,8 @@ fn alter_table_task_kind(task: crate::alter_table_tasks::Task) -> ffi::AlterTabl
         Task::Drop => Wire::Drop,
         Task::DropInstant => Wire::DropInstant,
         Task::ModifyAutoincrement => Wire::ModifyAutoincrement,
+        Task::CreateLocalPartitionedIndex => Wire::CreateLocalPartitionedIndex,
+        Task::CreateIndex => Wire::CreateIndex,
         Task::ColumnRedefinition => Wire::ColumnRedefinition,
         Task::Redefinition => Wire::Redefinition,
         Task::Modify => Wire::Modify,
@@ -15820,6 +15939,8 @@ fn native_alter_table_task(kind: ffi::AlterTableTaskKind) -> crate::alter_table_
         Wire::Drop => Task::Drop,
         Wire::DropInstant => Task::DropInstant,
         Wire::ModifyAutoincrement => Task::ModifyAutoincrement,
+        Wire::CreateLocalPartitionedIndex => Task::CreateLocalPartitionedIndex,
+        Wire::CreateIndex => Task::CreateIndex,
         Wire::ColumnRedefinition => Task::ColumnRedefinition,
         Wire::Redefinition => Task::Redefinition,
         Wire::Modify => Task::Modify,
@@ -15832,6 +15953,220 @@ fn native_alter_table_task(kind: ffi::AlterTableTaskKind) -> crate::alter_table_
         Wire::OtherSingleTable => Task::Other(Work::SingleTable),
         Wire::OtherDoubleTable => Task::Other(Work::DoubleTable),
         _ => Task::Other(Work::Metadata),
+    }
+}
+
+fn online_constraint(action: ffi::OnlineConstraintAction) -> crate::alter_online_execution::ConstraintAction {
+    use crate::alter_online_execution::ConstraintAction;
+    use ffi::OnlineConstraintAction as Wire;
+    match action {
+        Wire::None => ConstraintAction::None,
+        Wire::Add => ConstraintAction::Add,
+        Wire::ChangeState => ConstraintAction::ChangeState,
+        _ => ConstraintAction::Other,
+    }
+}
+
+fn online_partition(action: ffi::OnlinePartitionAction) -> crate::alter_online_execution::Partition {
+    use crate::alter_online_execution::Partition;
+    use ffi::OnlinePartitionAction as Wire;
+    match action {
+        Wire::Add => Partition::Add,
+        Wire::Drop => Partition::Drop,
+        Wire::Truncate => Partition::Truncate,
+        Wire::Rename => Partition::Rename,
+        Wire::AddSub => Partition::AddSub,
+        Wire::DropSub => Partition::DropSub,
+        Wire::TruncateSub => Partition::TruncateSub,
+        Wire::RenameSub => Partition::RenameSub,
+        _ => Partition::Other,
+    }
+}
+
+fn online_partition_wire(action: crate::alter_online_execution::Partition) -> ffi::OnlinePartitionAction {
+    use crate::alter_online_execution::Partition;
+    use ffi::OnlinePartitionAction as Wire;
+    match action {
+        Partition::Add => Wire::Add,
+        Partition::Drop => Wire::Drop,
+        Partition::Truncate => Wire::Truncate,
+        Partition::Rename => Wire::Rename,
+        Partition::AddSub => Wire::AddSub,
+        Partition::DropSub => Wire::DropSub,
+        Partition::TruncateSub => Wire::TruncateSub,
+        Partition::RenameSub => Wire::RenameSub,
+        Partition::Other => Wire::Other,
+    }
+}
+
+fn online_foreign_key(facts: &ffi::OnlineForeignKeyFacts) -> crate::alter_online_execution::ForeignKey {
+    crate::alter_online_execution::ForeignKey {
+        checks_enabled: facts.checks_enabled,
+        needs_validation: facts.needs_validation,
+        validates: facts.validates,
+        changes_state: facts.changes_state,
+        changes_validation: facts.changes_validation,
+    }
+}
+
+fn validates_online_foreign_key(facts: &ffi::OnlineForeignKeyFacts) -> bool {
+    online_foreign_key(facts).defers_activation()
+}
+
+struct OnlineValidation<'a>(Pin<&'a mut ffi::OnlineAlterValidation>);
+
+impl crate::alter_online_execution::ValidationPreparation for OnlineValidation<'_> {
+    type Error = i32;
+
+    fn not_null_plan(&mut self) -> Result<crate::alter_online_execution::Nullability, i32> {
+        use crate::alter_online_execution::Nullability;
+        let plan = ffi::read_online_not_null_plan(self.0.as_mut());
+        service_result(plan.code)?;
+        Ok(if plan.existing {
+            Nullability::ExistingColumns
+        } else if plan.added {
+            Nullability::NewColumns
+        } else {
+            Nullability::NoValidation
+        })
+    }
+
+    fn prepare(&mut self, step: crate::alter_online_execution::Step) -> Result<(), i32> {
+        service_result(ffi::prepare_online_validation_step(self.0.as_mut(), online_alter_command(step).step))
+    }
+}
+
+fn prepare_online_alter_validation(
+    reader: Pin<&mut ffi::OnlineAlterValidation>, request: &ffi::OnlineValidationRequest,
+) -> i32 {
+    let fk = (request.foreign_key_count == 1).then(|| online_foreign_key(&request.foreign_key));
+    crate::alter_online_execution::prepare_validation(
+        online_constraint(request.constraint), request.foreign_key_count, fk, &mut OnlineValidation(reader),
+    ).err().unwrap_or(0)
+}
+
+struct OnlineAlterPlan<'a>(Pin<&'a mut ffi::OnlineAlterTransaction>);
+
+impl crate::alter_online_execution::Transaction for OnlineAlterPlan<'_> {
+    type Error = i32;
+
+    fn options(&self) -> crate::alter_online_execution::Options {
+        let facts = ffi::read_online_runtime_options(&self.0);
+        crate::alter_online_execution::Options {
+            alter_options: facts.alter_options,
+            has_options: facts.has_options,
+            progressive_merge: facts.progressive_merge,
+            idempotent: facts.idempotent,
+            has_foreign_key_updates: facts.has_foreign_key_updates,
+            rename: facts.rename,
+            auto_increment_option: facts.auto_increment_option,
+            has_auto_increment: facts.has_auto_increment,
+        }
+    }
+
+    fn empty_index_fast_path(&self) -> bool {
+        ffi::read_online_empty_index_fast_path(&self.0)
+    }
+
+    fn copied_foreign_keys(&self) -> usize {
+        ffi::read_online_copied_fk_count(&self.0)
+    }
+
+    fn apply(&mut self, step: crate::alter_online_execution::Step) -> Result<(), i32> {
+        service_result(ffi::apply_online_alter_step(self.0.as_mut(), &online_alter_command(step)))
+    }
+}
+
+fn online_alter_command(step: crate::alter_online_execution::Step) -> ffi::OnlineAlterCommand {
+    use crate::alter_online_execution::Step;
+    use ffi::OnlineAlterStep as Wire;
+
+    let mut command = ffi::OnlineAlterCommand {
+        step: Wire::CheckEmptyIndex,
+        flag: false,
+        second_flag: false,
+        partition: ffi::OnlinePartitionAction::Other,
+    };
+    command.step = match step {
+        Step::SnapshotValidation => Wire::SnapshotValidation,
+        Step::DeferForeignKey => Wire::DeferForeignKey,
+        Step::DeferNotNull => Wire::DeferNotNull,
+        Step::HideNewNotNullColumns => Wire::HideNewNotNullColumns,
+        Step::IncreaseProgressiveRound => Wire::IncreaseProgressiveRound,
+        Step::InvalidateDependencies => Wire::InvalidateDependencies,
+        Step::CheckEmptyIndex => Wire::CheckEmptyIndex,
+        Step::LockRename => Wire::LockRename,
+        Step::ApplyColumns => Wire::ApplyColumns,
+        Step::NormalizeAutoIncrement => Wire::NormalizeAutoIncrement,
+        Step::ApplyOptions(update) => {
+            command.flag = update;
+            Wire::ApplyOptions
+        }
+        Step::BuildRenameDefense => Wire::BuildRenameDefense,
+        Step::LockOptions(strict) => {
+            command.flag = strict;
+            Wire::LockOptions
+        }
+        Step::ApplyForeignKeys => Wire::ApplyForeignKeys,
+        Step::RebuildRenameTriggers => Wire::RebuildRenameTriggers,
+        Step::ApplyIndexes => Wire::ApplyIndexes,
+        Step::ApplyConstraints => Wire::ApplyConstraints,
+        Step::ApplyPartitionSchema => Wire::ApplyPartitionSchema,
+        Step::UpdateAutoIncrement => Wire::UpdateAutoIncrement,
+        Step::StoreSchema { partitions, operation } => {
+            command.flag = partitions;
+            command.partition = online_partition_wire(operation);
+            Wire::StoreSchema
+        }
+        Step::ReplaceMockForeignKeyParent => Wire::ReplaceMockForeignKeyParent,
+        Step::StoreMockForeignKeyParents => Wire::StoreMockForeignKeyParents,
+        Step::StoreIndexSchemaVersions => Wire::StoreIndexSchemaVersions,
+        Step::PreparePartitionTablets => Wire::PreparePartitionTablets,
+        Step::DropPartitionTablets => Wire::DropPartitionTablets,
+        Step::CreatePartitionTablets(enforce_limit) => {
+            command.flag = enforce_limit;
+            Wire::CreatePartitionTablets
+        }
+        Step::CleanupInstantDrop => Wire::CleanupInstantDrop,
+        Step::SubmitIndexTasks { include_increments, include_decrements } => {
+            command.flag = include_increments;
+            command.second_flag = include_decrements;
+            Wire::SubmitIndexTasks
+        }
+        Step::RecordConstraintValidation => Wire::RecordConstraintValidation,
+        Step::RecordForeignKeyValidation => Wire::RecordForeignKeyValidation,
+    };
+    command
+}
+
+fn execute_online_alter(reader: Pin<&mut ffi::OnlineAlterTransaction>, request: &ffi::OnlineAlterRequest) -> i32 {
+    use crate::alter_online_execution::{self, Request};
+    alter_online_execution::execute(&mut OnlineAlterPlan(reader), Request {
+        task: native_alter_table_task(request.task),
+        columns: request.columns,
+        indexes: request.indexes,
+        constraint: online_constraint(request.constraint),
+        partition: online_partition(request.partition),
+        alters_partitions: request.alters_partitions,
+        rename: request.rename,
+        user_table: request.user_table,
+        update_index_options: request.update_index_options,
+    }).err().unwrap_or(0)
+}
+
+fn guard_online_alter_drops(has_drops: bool, instant: bool, task: ffi::AlterTableTaskKind) -> bool {
+    crate::alter_online_execution::guard_drop_columns(has_drops, instant, native_alter_table_task(task))
+}
+
+fn prepare_online_alter_progressive(reader: Pin<&mut ffi::OnlineAlterTransaction>, columns: bool) -> i32 {
+    use crate::alter_online_execution::{self, Step, Transaction};
+    let mut plan = OnlineAlterPlan(reader);
+    let facts = plan.options();
+    match alter_online_execution::progressive_round(columns, facts.alter_options, facts.progressive_merge,
+            || column_route_bool(ffi::compare_online_progressive_columns(&plan.0))) {
+        Ok(true) => plan.apply(Step::IncreaseProgressiveRound).err().unwrap_or(0),
+        Ok(false) => 0,
+        Err(error) => error,
     }
 }
 
@@ -15899,11 +16234,6 @@ fn execute_offline_alter(
         Err(Error::InvalidTask) => ERR_UNEXPECTED,
     }
 }
-
-fn alter_invalidates_dependencies(columns: bool, rename: bool) -> bool {
-    crate::alter_offline_execution::invalidates_dependencies(columns, rename)
-}
-
 
 fn route_alter_table_task(
     reader: Pin<&mut ffi::AlterTableTaskReader>,

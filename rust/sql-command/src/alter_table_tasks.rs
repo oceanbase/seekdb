@@ -31,6 +31,8 @@ pub(crate) enum Task {
     DropInstant,
     ColumnRedefinition,
     ModifyAutoincrement,
+    CreateIndex,
+    CreateLocalPartitionedIndex,
     Redefinition,
     Modify,
     AddPrimary,
@@ -55,7 +57,9 @@ impl Task {
             | Self::ReplacePrimary
             | Self::PartitionBy
             | Self::ConvertCharacter => Work::DoubleTable,
-            Self::ModifyAutoincrement => Work::SingleTable,
+            Self::ModifyAutoincrement | Self::CreateIndex | Self::CreateLocalPartitionedIndex => {
+                Work::SingleTable
+            }
             Self::Other(work) => work,
             _ => Work::Metadata,
         }
