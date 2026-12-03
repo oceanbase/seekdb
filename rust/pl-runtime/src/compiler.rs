@@ -5174,6 +5174,37 @@ impl<'a> Binder<'a> {
     }
 }
 
+/// Convert a numeric or NULL parameter default when conversion cannot truncate or warn.
+pub fn compile_numeric_parameter_default(syntax: &Node, target: SqlType) -> Option<Value> {
+    use sql_decimal::{AssignmentContext, AssignmentMode, assign_decimal};
+
+    let input = Input::decode(syntax)?;
+    match (input, target) {
+        (Input::Literal(Value::Null), _) => Some(Value::Null),
+        (Input::Integer(value), SqlType::Integer(IntegerType::Signed(width))) => {
+            let sign = i128::from(width.unsigned_max() >> 1) + 1;
+            (-sign..sign).contains(&value).then_some(Value::Signed(value as i64))
+        }
+        (Input::Integer(value), SqlType::Integer(IntegerType::Unsigned(width))) => {
+            (0..=i128::from(width.unsigned_max())).contains(&value).then_some(Value::Unsigned(value as u64))
+        }
+        (input, SqlType::Decimal(target)) => {
+            let exact = match input {
+                Input::Integer(value) => Arc::new(Decimal::from_sql_text(value.to_string().as_bytes()).ok()?),
+                Input::Literal(Value::Decimal(value)) => value,
+                _ => return None,
+            };
+            let context = AssignmentContext { mode: AssignmentMode::Strict, warn_on_truncation: true };
+            let assigned = assign_decimal(Some(&exact), target, context);
+            if assigned.warning.is_some() {
+                return None;
+            }
+            assigned.value.ok()?.map(|value| Value::Decimal(Arc::new(value)))
+        }
+        _ => None,
+    }
+}
+
 /// Compile the stored body of a routine whose formal parameters and result type are registered.
 /// Returns `None` for bodies outside the currently supported subset.
 pub fn compile_routine(

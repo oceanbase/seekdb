@@ -2835,8 +2835,73 @@ static int install_compiled_body(NativeSqlPrepareContext &context, runtime::Body
   return ret;
 }
 
+struct NativeParameterDefault
+{
+  ObPLRoutineParam *parameter_;
+  ObString inherited_;
+  ObRawExpr *expression_;
+  int64_t slot_;
+};
+
+static int prepare_package_defaults(NativeSqlPrepareContext &context, const ObPLRoutineInfo &routine,
+                                    const ObPLRoutineInfo *header, std::vector<NativeParameterDefault> &defaults,
+                                    bool &supported)
+{
+  int ret = OB_SUCCESS;
+  const auto &params = routine.get_params();
+  supported = header == nullptr || header->get_params().count() == params.count();
+  for (int64_t slot = 0; OB_SUCC(ret) && supported && slot < params.count(); ++slot) {
+    auto *parameter = params.at(slot);
+    const auto *declaration = header == nullptr ? nullptr : header->get_params().at(slot);
+    CK (OB_NOT_NULL(parameter));
+    CK (header == nullptr || OB_NOT_NULL(declaration));
+    if (OB_FAIL(ret)) {
+      break;
+    }
+    const auto &body_default = parameter->get_default_value();
+    const auto &effective = declaration == nullptr ? body_default : declaration->get_default_value();
+    if (declaration != nullptr && !body_default.empty() && body_default != effective) {
+      // The legacy comparator handles differing source expressions and diagnostics.
+      supported = false;
+    } else if (!effective.empty()) {
+      const auto *type = parameter->get_type().get_data_type();
+      supported = type != nullptr && parameter->is_in_param() && !parameter->get_type().is_not_null();
+      if (supported) {
+        ObString text = effective;
+        ParsedSql parsed;
+        OZ (ObSQLUtils::convert_sql_text_from_schema_for_resolve(
+            context.allocator_, context.session_.get_dtc_params(), text));
+        OZ (ObRawExprUtils::parse_default_expr_from_str(text, context.allocator_, parsed));
+        CK (OB_NOT_NULL(parsed.statement()));
+        if (OB_SUCC(ret)) {
+          auto compiled = runtime::compile_parameter_default(*parsed.statement(), to_routine_type(*type));
+          supported = compiled.supported;
+          if (supported) {
+            ObObj value;
+            ObConstRawExpr *expression = nullptr;
+            OZ (write_scalar(compiled.value, type->get_meta_type(), type->get_accuracy(), context.allocator_, value));
+            OZ (context.ast_.get_expr_factory().create_raw_expr(
+                static_cast<ObItemType>(value.get_meta().get_type()), expression));
+            CK (OB_NOT_NULL(expression));
+            OX (expression->set_value(value));
+            const auto statement = context.session_.get_stmt_type();
+            context.session_.set_stmt_type(stmt::T_NONE);
+            OZ (expression->formalize(&context.session_));
+            context.session_.set_stmt_type(statement);
+            ObRawExpr *raw_expression = expression;
+            OZ (ObRawExprUtils::set_call_in_pl(raw_expression));
+            OX (defaults.push_back({parameter, body_default.empty() ? effective : ObString(), raw_expression, slot}));
+          }
+        }
+      }
+    }
+  }
+  return ret;
+}
+
 int compile_package_routine_body(const peg::Node &syntax, NativeSqlPrepareContext &context,
-                                 const ObPLRoutineInfo &routine, ObString &route_sql)
+                                 const ObPLRoutineInfo &routine, ObString &route_sql,
+                                 const ObPLRoutineInfo *header, bool *tried_before_resolver)
 {
   std::vector<runtime::RoutineParameter> parameters;
   parameters.reserve(routine.get_params().count());
@@ -2871,12 +2936,38 @@ int compile_package_routine_body(const peg::Node &syntax, NativeSqlPrepareContex
     }
   }
   int ret = OB_SUCCESS;
+  std::vector<NativeParameterDefault> defaults;
+  if (tried_before_resolver != nullptr) {
+    OZ (prepare_package_defaults(context, routine, header, defaults, *tried_before_resolver));
+    if (OB_SUCC(ret) && !*tried_before_resolver) {
+      return OB_SUCCESS;
+    }
+  }
+  // Local signature lookup must see inherited defaults during body binding.
+  for (auto &entry : defaults) {
+    if (OB_SUCC(ret) && !entry.inherited_.empty()) {
+      entry.parameter_->set_default_value(entry.inherited_);
+    }
+  }
   std::optional<runtime::BodyCompilation> compilation;
   OZ (compile_body(syntax, context, {parameters.data(), parameters.size()}, result_type, false, compilation));
   if (OB_SUCC(ret) && compilation.has_value()
       && compilation->first_use_error == runtime::FirstUseError::None
       && (!routine.is_function() || compilation->has_return)) {
+    for (const auto &entry : defaults) {
+      const auto *variable = context.ast_.get_symbol_table().get_symbol(entry.slot_);
+      CK (OB_NOT_NULL(variable));
+      OZ (context.ast_.add_expr(entry.expression_));
+      OX (const_cast<ObPLVar *>(variable)->set_default(context.ast_.get_expr_count() - 1));
+    }
     OZ (install_compiled_body(context, *compilation, route_sql, {}));
+  }
+  if (!context.ast_.has_native_body()) {
+    for (auto &entry : defaults) {
+      if (!entry.inherited_.empty()) {
+        entry.parameter_->get_default_value().reset();
+      }
+    }
   }
   return ret;
 }

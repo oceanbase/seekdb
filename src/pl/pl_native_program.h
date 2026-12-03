@@ -249,7 +249,8 @@ int compile_trigger_body(const peg::Node &syntax, NativeSqlPrepareContext &conte
                          const ObRecordType *old_row, const ObRecordType *new_row,
                          bool writable_new, common::ObString &route_sql);
 int compile_package_routine_body(const peg::Node &syntax, NativeSqlPrepareContext &context,
-                                 const ObPLRoutineInfo &routine, common::ObString &route_sql);
+                                 const ObPLRoutineInfo &routine, common::ObString &route_sql,
+                                 const ObPLRoutineInfo *header = nullptr, bool *tried_before_resolver = nullptr);
 int prepare_routine_sql(NativeSqlPrepareContext &context,
                             const rust::Vec<runtime::BoundSql> &sql_commands,
                             std::vector<NativeCommand> &commands,

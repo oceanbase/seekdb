@@ -47,6 +47,32 @@ const COMPILE_OPTIONS: CompileOptions<'static> = CompileOptions {
 };
 
 #[test]
+fn numeric_parameter_defaults_keep_exact_values_and_defer_invalid_casts() {
+    use crate::compiler::compile_numeric_parameter_default;
+    use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
+    use sql_scalar::{DecimalType, IntegerType, IntegerWidth, SqlType};
+
+    let signed = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits8));
+    let unsigned = SqlType::Integer(IntegerType::Unsigned(IntegerWidth::Bits8));
+    let decimal = SqlType::Decimal(DecimalType::new(5, 2).unwrap());
+    let bind = |source: &[u8], ty| {
+        let parsed = parse(source, SqlMode::default(), ParseMode::PlExpression,
+            StackBounds { low: 0, high: usize::MAX }).unwrap();
+        compile_numeric_parameter_default(parsed.root(), ty)
+    };
+
+    assert_eq!(bind(b"-128", signed), Some(Value::Signed(-128)));
+    assert_eq!(bind(b"128", signed), None);
+    assert_eq!(bind(b"255", unsigned), Some(Value::Unsigned(255)));
+    assert_eq!(bind(b"-1", unsigned), None);
+    assert_eq!(bind(b"NULL", signed), Some(Value::Null));
+    assert!(matches!(bind(b"1.250", decimal), Some(Value::Decimal(value)) if value.to_sql_text() == "1.25"));
+    assert_eq!(bind(b"1.251", decimal), None);
+    assert_eq!(bind(b"1000", decimal), None);
+    assert_eq!(bind(b"1 + 1", signed), None);
+}
+
+#[test]
 fn stored_body_rejects_nested_create_without_binding_its_return() {
     use crate::compiler::{CompileError, compile_routine};
     use sql_parser::{parse, ParseMode, SqlMode, StackBounds};

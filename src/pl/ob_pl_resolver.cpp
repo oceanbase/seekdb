@@ -8962,13 +8962,15 @@ int ObPLResolver::resolve_routine_block(const peg::Node *parse_tree,
     const bool use_native_package = !resolve_ctx_.session_info_.is_for_trigger_package()
         && (route_sql != nullptr || routine_info.get_routine_id() == ObPLRoutineTable::INIT_ROUTINE_IDX)
         && in_package_body && (routine_info.is_procedure() || routine_info.is_function());
-    const auto compile_native_package = [&]() {
+    const auto compile_native_package = [&](const ObPLRoutineInfo *header = nullptr,
+                                            bool *tried_before_resolver = nullptr) {
       NativeSqlPrepareContext context{resolve_ctx_.allocator_, resolve_ctx_.session_info_, resolve_ctx_.schema_guard_,
                                       resolve_ctx_.params_.pl_sql_runtime_, routine_ast, source_,
                                       &package_scope, parent_scope};
       ObString initialization_route;
       const int ret = compile_package_routine_body(*routine_block, context, routine_info,
-                                                  route_sql == nullptr ? initialization_route : *route_sql);
+                                                  route_sql == nullptr ? initialization_route : *route_sql,
+                                                  header, tried_before_resolver);
       if (routine_ast.has_native_body()) {
         LOG_TRACE("compiled package PL body in Rust", "package", routine_ast.get_package_name(),
                   "routine", routine_ast.get_name(), K(ret));
@@ -8981,12 +8983,11 @@ int ObPLResolver::resolve_routine_block(const peg::Node *parse_tree,
           ? parent_scope->get_routine_info(&routine_info, parent_routine)
           : OB_SUCCESS;
     };
-    const auto needs_parameter_resolution = [](const ObPLRoutineInfo &info) {
+    const auto needs_type_expansion = [](const ObPLRoutineInfo &info) {
       const auto &params = info.get_params();
       for (int64_t i = 0; i < params.count(); ++i) {
         const auto *param = params.at(i);
-        if (param == nullptr || !param->get_default_value().empty()
-            || param->get_type().is_cursor_type() || param->get_type().is_composite_type()
+        if (param == nullptr || param->get_type().is_cursor_type() || param->get_type().is_composite_type()
             || param->get_type().get_user_type_id() != OB_INVALID_ID) {
           return true;
         }
@@ -8994,17 +8995,14 @@ int ObPLResolver::resolve_routine_block(const peg::Node *parse_tree,
       return false;
     };
     const ObPLRoutineInfo *parent_routine_info = nullptr;
-    const bool can_check_parent_early = use_native_package && !needs_parameter_resolution(routine_info)
+    const bool can_check_parent_early = use_native_package && !needs_type_expansion(routine_info)
         && (!routine_info.is_function() || (!routine_ast.get_ret_type().is_composite_type()
             && routine_ast.get_ret_type().get_user_type_id() == OB_INVALID_ID));
     bool tried_native_package = false;
     if (can_check_parent_early) {
       OZ (find_parent(parent_routine_info));
-      if (OB_SUCC(ret) && (parent_routine_info == nullptr
-          || (parent_routine_info->get_params().count() == routine_info.get_params().count()
-              && !needs_parameter_resolution(*parent_routine_info)))) {
-        tried_native_package = true;
-        OZ (compile_native_package());
+      if (OB_SUCC(ret) && (parent_routine_info == nullptr || !needs_type_expansion(*parent_routine_info))) {
+        OZ (compile_native_package(parent_routine_info, &tried_native_package));
         if (routine_ast.has_native_body() && OB_ISNULL(routine_ast.get_body())) {
           LOG_TRACE("installed native package body without legacy root", "package", routine_ast.get_package_name(),
                     "routine", routine_ast.get_name());

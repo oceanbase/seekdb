@@ -166,6 +166,11 @@ mod ffi {
         text_collation: ScalarKind,
     }
 
+    struct CompiledParameterDefault {
+        supported: bool,
+        value: Scalar,
+    }
+
     struct SqlArgumentType {
         scalar: RoutineType,
         host_only: bool,
@@ -685,6 +690,7 @@ mod ffi {
             options: BodyOptions,
             context: &NativeSqlPrepareContext,
         ) -> BodyCompilation;
+        fn compile_parameter_default(syntax: &SyntaxNode, target: RoutineType) -> CompiledParameterDefault;
         fn prepare(
             expressions: &[ExpressionSpec],
             statements: &[StatementSpec],
@@ -1357,6 +1363,15 @@ fn encode_variable_argument_scope(scope: crate::compiler::VariableArgumentScope)
         Scope::DefaultSystem => ffi::VariableArgumentScope::DefaultSystem,
         Scope::SessionSystem => ffi::VariableArgumentScope::SessionSystem,
         Scope::GlobalSystem => ffi::VariableArgumentScope::GlobalSystem,
+    }
+}
+
+fn compile_parameter_default(syntax: &sql_parser::Node, target: ffi::RoutineType) -> ffi::CompiledParameterDefault {
+    let value = decode_routine_type(&target, false)
+        .and_then(|ty| crate::compiler::compile_numeric_parameter_default(syntax, ty));
+    ffi::CompiledParameterDefault {
+        supported: value.is_some(),
+        value: value.unwrap_or(Value::Null).into(),
     }
 }
 
