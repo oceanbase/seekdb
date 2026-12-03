@@ -54,6 +54,8 @@ use sql_scalar::{
 };
 use std::{collections::HashMap, ops::Range, sync::Arc};
 
+type SqlArgumentTypeResolver<'a> = dyn Fn(&[u8], &[SqlType], bool) -> Option<SqlType> + 'a;
+
 #[derive(Clone, Copy)]
 pub struct CompileOptions<'a> {
     pub overflow: OverflowPolicy,
@@ -67,6 +69,7 @@ pub struct CompileOptions<'a> {
     pub date_representation: DateRepresentation,
     pub system_variable_exists: fn(&[u8]) -> bool,
     pub session_argument_type: &'a dyn Fn(&[u8], VariableArgumentScope) -> Option<SqlType>,
+    pub sql_argument_type: &'a SqlArgumentTypeResolver<'a>,
     pub in_trigger: bool,
     pub procedure_lookup: &'a dyn Fn(&Node) -> ProcedureLookup,
     pub package_scope: Option<PackageScope<'a>>,
@@ -4026,29 +4029,35 @@ impl<'a> Binder<'a> {
             .bindings
             .iter()
             .map(|reference| {
-                let binding = if reference.node.kind() == NodeKind::Parameter {
-                    let slot = placeholder_index(reference.node);
-                    let ty = *self.positional_types.get(slot).ok_or(CompileError::Unsupported)?;
-                    Binding { slot, ty }
-                } else if let Some((row, name)) = trigger_field_reference(reference.node) {
-                    self.trigger.lookup(row, name)?.local
-                } else {
-                    identifier(reference.node)
-                        .and_then(|name| self.lookup(name))
-                        .ok_or(CompileError::Unsupported)?
-                };
+                let binding = self.sql_input_binding(reference.node)?;
                 Ok((self.emit_expression(Expr::Input(binding.slot)), binding))
             })
             .collect::<Result<(Vec<_>, Vec<_>), _>>()
             .map(|(bindings, types)| (bindings.into_boxed_slice(), types))
     }
 
+    fn sql_input_binding(&self, node: &Node) -> Result<Binding, CompileError> {
+        if node.kind() == NodeKind::Parameter {
+            let slot = placeholder_index(node);
+            let ty = *self.positional_types.get(slot).ok_or(CompileError::Unsupported)?;
+            Ok(Binding { slot, ty })
+        } else if let Some((row, name)) = trigger_field_reference(node) {
+            Ok(self.trigger.lookup(row, name)?.local)
+        } else {
+            identifier(node).and_then(|name| self.lookup(name)).ok_or(CompileError::Unsupported)
+        }
+    }
+
+    fn rewrite_sql_expression(&self, expression: &PlSqlExpression<'a>) -> Result<EmbeddedSql<'a>, CompileError> {
+        let symbols = self.bind_sql_symbols(expression.expression(), !expression.is_query())?;
+        expression.rewrite(self.source, &symbols).ok_or(CompileError::Unsupported)
+    }
+
     fn bind_sql_expression(
         &mut self,
         expression: &PlSqlExpression<'a>,
     ) -> Result<BoundSqlExpression, CompileError> {
-        let symbols = self.bind_sql_symbols(expression.expression(), !expression.is_query())?;
-        let rewritten = expression.rewrite(self.source, &symbols).ok_or(CompileError::Unsupported)?;
+        let rewritten = self.rewrite_sql_expression(expression)?;
         let (values, locals) = self.sql_inputs(&rewritten)?;
         Ok(BoundSqlExpression { sql: rewritten.sql, values, locals })
     }
@@ -4324,6 +4333,15 @@ impl<'a> Binder<'a> {
             }
             if let CallOperand::Variable { name, scope } = argument.operand {
                 let ty = (self.options.session_argument_type)(name, scope).ok_or(CompileError::Unsupported)?;
+                return Ok(OverloadOperand::Scalar(ty, classify(ty)));
+            }
+            if let CallOperand::SqlExpression(expression) = &argument.operand {
+                let rewritten = self.rewrite_sql_expression(expression)?;
+                let inputs = rewritten.bindings.iter().map(|reference| {
+                    self.sql_input_binding(reference.node).map(|binding| binding.ty)
+                }).collect::<Result<Vec<_>, _>>()?;
+                let ty = (self.options.sql_argument_type)(&rewritten.sql, &inputs, expression.is_query())
+                    .ok_or(CompileError::Unsupported)?;
                 return Ok(OverloadOperand::Scalar(ty, classify(ty)));
             }
             let ty = actual_types(index).ok_or(CompileError::Unsupported)?;

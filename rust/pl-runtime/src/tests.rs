@@ -29,6 +29,7 @@ const COMPILE_OPTIONS: CompileOptions<'static> = CompileOptions {
     system_variable_exists: |name| [b"time_zone".as_slice(), b"sql_select_limit", b"autocommit"]
         .iter().any(|setting| name.eq_ignore_ascii_case(setting)),
     session_argument_type: &|_, _| None,
+    sql_argument_type: &|_, _, _| None,
     in_trigger: false,
     procedure_lookup: &|_| crate::compiler::ProcedureLookup::Unsupported,
     package_scope: None,
@@ -906,6 +907,57 @@ fn package_call_uses_host_sql_inputs_and_omitted_defaults() {
         assert_eq!(host_defaults, &[2]);
         assert!(matches!(expression_arguments.as_slice(), [input]
             if input.index == 0 && input.is_query == query && input.input_count == 1));
+    }
+}
+
+#[test]
+fn package_overload_ranks_sql_inputs_by_the_host_result_type() {
+    use crate::compiler::{
+        compile_routine, CommandKind, PackageScope, Parameter, ProcedureCall, ProcedureLookup, ProcedureMode,
+        ProcedureParameter, ProcedureParameterType, ProcedureSignature, ProcedureTarget,
+    };
+    use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
+    use sql_scalar::{
+        CharacterType, CollationCoercibility, IntegerType, IntegerWidth, SqlType, TextCollation, TextType,
+    };
+
+    let integer = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    let text = SqlType::Varchar(CharacterType {
+        max_chars: 40,
+        text: TextType::utf8mb4(TextCollation::Utf8mb4UnicodeCi, CollationCoercibility::Implicit),
+    });
+    let lookup = |_: &sql_parser::Node| {
+        ProcedureLookup::Overloads([(1, integer), (2, text)].map(|(slot, ty)| ProcedureSignature {
+            name: b"choose".to_vec(),
+            target: ProcedureTarget::PackageMember { slot },
+            parameters: vec![ProcedureParameter {
+                name: b"payload".to_vec(), mode: ProcedureMode::In, ty: ProcedureParameterType::Scalar(ty),
+                default_argument: ParameterDefault::None,
+            }],
+        }).into())
+    };
+    let options = CompileOptions {
+        procedure_lookup: &lookup,
+        sql_argument_type: &|sql, inputs, is_query| {
+            assert_eq!(inputs, &[integer]);
+            assert_eq!(sql.starts_with(b"SELECT "), is_query);
+            Some(if is_query { text } else { integer })
+        },
+        package_scope: Some(PackageScope {
+            name_exists: &|_| false, variable: &|_| None, can_cast: &|_, _| true,
+        }),
+        ..COMPILE_OPTIONS
+    };
+    let parameters = [Parameter { name: b"delta", ty: integer, output: false }];
+    for (source, expected) in [("CALL choose(@value+delta)", 1), ("CALL choose((SELECT delta))", 2)] {
+        let bytes = source.as_bytes();
+        let syntax = parse(bytes, SqlMode::default(), ParseMode::Routine, StackBounds { low: 0, high: usize::MAX })
+            .unwrap();
+        let body = compile_routine(syntax.root(), bytes, &parameters, None, options).unwrap().unwrap();
+        let [call] = body.sql_commands.as_slice() else { panic!("expected one CALL") };
+        assert!(matches!(&call.kind, CommandKind::Call(ProcedureCall::Invoke {
+            procedure: ProcedureTarget::PackageMember { slot }, expression_arguments, ..
+        }) if *slot == expected && expression_arguments.len() == 1));
     }
 }
 

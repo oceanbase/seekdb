@@ -37,6 +37,7 @@
 #include "sql/ob_sql_utils.h"
 #include "sql/resolver/expr/ob_raw_expr_util.h"
 #include "sql/resolver/ob_schema_checker.h"
+#include "sql/resolver/ob_resolver_utils.h"
 #include "sql/resolver/ob_stmt.h"
 #include "sql/rewrite/ob_transform_pre_process.h"
 
@@ -1795,7 +1796,7 @@ static int compile_body(const peg::Node &syntax, const NativeSqlPrepareContext &
 static int prepare_sql_scalar(NativeSqlPrepareContext &context, const ObString &text,
                                const std::vector<NativeBinding> &bindings, size_t start,
                                size_t count, size_t offset, bool control_cast_warnings, ObRawExpr *&expression,
-                               const ObDataType *assignment_type = nullptr)
+                               const ObDataType *assignment_type = nullptr, bool report_location = true)
 {
   int ret = OB_SUCCESS;
   ObParser parser(context.allocator_, context.session_.get_sql_mode());
@@ -1851,11 +1852,81 @@ static int prepare_sql_scalar(NativeSqlPrepareContext &context, const ObString &
   if (OB_SUCC(ret) && control_cast_warnings) {
     OZ (ObRawExprUtils::set_control_cast_warnings(expression));
   }
-  if (OB_FAIL(ret)) {
+  if (OB_FAIL(ret) && report_location) {
     record_pl_error_location(context.session_, pl_source_location(context.source_, offset),
                              context.ast_.get_db_name(), context.ast_.get_package_name(), context.ast_.get_name());
   }
   return ret;
+}
+
+static int scalar_query_result_type(const ObSQLSessionInfo &session, const ObDataType *expected_type,
+                                    ObRawExprResType &type)
+{
+  int ret = OB_SUCCESS;
+  if (expected_type == nullptr) {
+    type.set_type(ObVarcharType);
+  } else {
+    type.set_meta(expected_type->get_meta_type());
+    type.set_accuracy(expected_type->get_accuracy());
+  }
+  if (expected_type == nullptr || type.get_collation_type() == CS_TYPE_INVALID) {
+    ObCollationType collation = CS_TYPE_INVALID;
+    OZ (session.get_collation_connection(collation));
+    type.set_collation_type(collation);
+    type.set_collation_level(CS_LEVEL_IMPLICIT);
+  }
+  return ret;
+}
+
+static std::vector<NativeBinding> make_native_bindings(rust::Slice<const runtime::RoutineType> inputs)
+{
+  std::vector<NativeBinding> bindings;
+  bindings.reserve(inputs.size());
+  for (const auto &input : inputs) {
+    const auto type = from_routine_type(input);
+    bindings.push_back({type.get_meta_type(), type.get_accuracy(), type.get_obj_type() == ObCharType});
+  }
+  return bindings;
+}
+
+runtime::RoutineType runtime::sql_argument_type(const NativeSqlPrepareContext &context,
+                                                rust::Slice<const std::uint8_t> sql,
+                                                rust::Slice<const RoutineType> inputs, bool is_query) noexcept
+{
+  const RoutineType absent{RoutineTypeKind::Absent, 0, 0, 0, 0, ScalarKind::Null};
+  if (is_query) {
+    // A CALL subquery is exposed to PL as text regardless of its projection type.
+    ObRawExprResType result;
+    if (scalar_query_result_type(context.session_, nullptr, result) != OB_SUCCESS) {
+      return absent;
+    }
+    ObDataType type;
+    type.set_meta_type(result.get_obj_meta());
+    type.set_length(0);
+    return to_routine_type(type);
+  }
+
+  ObArenaAllocator allocator("PLCallExprType");
+  ObPLFunctionAST ast(allocator);
+  NativeSqlPrepareContext probe{allocator, context.session_, context.schema_guard_, context.runtime_, ast, {}};
+  const auto bindings = make_native_bindings(inputs);
+  const ObString text(sql.size(), reinterpret_cast<const char *>(sql.data()));
+  ObRawExpr *expression = nullptr;
+  ObObjType match_type = ObMaxType;
+  std::uint64_t type_id = OB_INVALID_ID;
+  ObDataType type;
+  // The selected compiler reports diagnostics when it binds the expression.
+  ObWarningBufferIgnoreScope discard_type_diagnostics;
+  if (prepare_sql_scalar(probe, text, bindings, 0, bindings.size(), 0, false, expression, nullptr, false) != OB_SUCCESS
+      || ObResolverUtils::get_type_and_type_id(expression, match_type, type_id) != OB_SUCCESS
+      || ObRawExprUtils::extract_real_result_type(*expression, context.session_, type) != OB_SUCCESS
+      || type.get_meta_type().is_decimal_int()) {
+    return absent;
+  }
+  auto meta = type.get_meta_type();
+  meta.set_type(match_type);
+  type.set_meta_type(meta);
+  return to_routine_type(type);
 }
 
 static int prepare_bound_scalar_query(NativeSqlPrepareContext &context, const ObString &text,
@@ -1903,18 +1974,7 @@ static int prepare_scalar_query(NativeSqlPrepareContext &context, const ObString
   OX (expression->set_stmt_type(stmt::T_SELECT));
   OX (expression->set_is_called_in_sql(false));
   ObRawExprResType type;
-  if (expected_type == nullptr) {
-    type.set_type(ObVarcharType);
-  } else {
-    type.set_meta(expected_type->get_meta_type());
-    type.set_accuracy(expected_type->get_accuracy());
-  }
-  if (expected_type == nullptr || type.get_collation_type() == CS_TYPE_INVALID) {
-    ObCollationType collation = CS_TYPE_INVALID;
-    OZ (context.session_.get_collation_connection(collation));
-    type.set_collation_type(collation);
-    type.set_collation_level(CS_LEVEL_IMPLICIT);
-  }
+  OZ (scalar_query_result_type(context.session_, expected_type, type));
   OX (expression->set_subquery_result_type(type));
   if (OB_SUCC(ret) && ignore_failure) {
     expression->set_ignore_fail();
@@ -2113,12 +2173,7 @@ int prepare_routine_sql(NativeSqlPrepareContext &context,
       commands.push_back({NativeCursor{command.cursor, command.op, {}, {}, false, false, std::move(outputs)}, {}});
       continue;
     }
-    std::vector<NativeBinding> bindings;
-    bindings.reserve(command.inputs.size());
-    for (const auto &input : command.inputs) {
-      const auto type = from_routine_type(input);
-      bindings.push_back({type.get_meta_type(), type.get_accuracy(), type.get_obj_type() == ObCharType});
-    }
+    auto bindings = make_native_bindings({command.inputs.data(), command.inputs.size()});
     if (command.op == Op::ConvertAssignment) {
       CK (outputs.types_.size() == 1);
       std::optional<NativeSqlScalar> scalar;

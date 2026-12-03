@@ -38,6 +38,8 @@ bool overload_cast_supported(const RoutineType &source, const RoutineType &targe
 RoutineType session_argument_type(const NativeSqlPrepareContext &context,
                                   rust::Slice<const std::uint8_t> name,
                                   VariableArgumentScope scope) noexcept;
+RoutineType sql_argument_type(const NativeSqlPrepareContext &context, rust::Slice<const std::uint8_t> sql,
+                              rust::Slice<const RoutineType> inputs, bool is_query) noexcept;
 bool record_types_compatible(const NativeSqlPrepareContext &context, std::uint64_t source, std::uint64_t target) noexcept;
 }
 }
