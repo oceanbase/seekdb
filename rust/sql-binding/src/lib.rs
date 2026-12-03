@@ -133,6 +133,7 @@ pub struct QueryContext<'a> {
     pub max_query_block_name_len: usize,
     pub allow_inserted_values: bool,
     pub allow_into: bool,
+    pub(crate) into_variables: output::IntoVariables,
     pub allow_found_rows: bool,
     /// The query is defining a view and uses view expression rules.
     pub view_definition: bool,
@@ -175,6 +176,7 @@ impl Default for QueryContext<'_> {
             max_query_block_name_len: 20,
             allow_inserted_values: false,
             allow_into: true,
+            into_variables: output::IntoVariables::default(),
             allow_found_rows: true,
             view_definition: false,
             hidden_rowid_visible: false,

@@ -23,6 +23,16 @@ use crate::QueryContext;
 pub enum OutputTarget<'sql> {
     Variables(Vec<Vec<u8>>),
     File(Box<FileOutput<'sql>>),
+    UndeclaredVariable(&'sql [u8]),
+    UnsupportedPreparedVariable,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) enum IntoVariables {
+    #[default]
+    Procedural,
+    Text,
+    Prepared,
 }
 
 pub struct FileOutput<'sql> {
@@ -107,11 +117,20 @@ pub(crate) fn bind_target<'sql>(
         return Some(None);
     };
     if let Some(variables) = query.into_variables() {
-        let names = variables.iter().map(|variable| {
-            let name = variable.as_text();
-            (variable.kind() == NodeKind::UserVariable)
-                .then(|| (context.fold_identifier)(name))
-        }).collect::<Option<_>>()?;
+        let mut names = Vec::with_capacity(variables.len());
+        for variable in variables {
+            if variable.kind() == NodeKind::UserVariable {
+                names.push((context.fold_identifier)(variable.as_text()));
+            } else if variable.kind() == NodeKind::Ident && query.set_query().is_none() {
+                return match context.into_variables {
+                    IntoVariables::Procedural => None,
+                    IntoVariables::Text => Some(Some(OutputTarget::UndeclaredVariable(variable.as_text()))),
+                    IntoVariables::Prepared => Some(Some(OutputTarget::UnsupportedPreparedVariable)),
+                };
+            } else {
+                return None;
+            }
+        }
         return Some(Some(OutputTarget::Variables(names)));
     }
     let Some((kind, file)) = query.into_file() else {

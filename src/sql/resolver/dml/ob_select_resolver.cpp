@@ -1276,6 +1276,8 @@ int binding::bind(const peg::Node &syntax, const ObResolverParams &params,
   const stmt::StmtType statement_type = params.session_info_->get_stmt_type();
   const bool infer_decimal_integer = decimal_literals
       && !ObStmt::is_ddl_stmt(statement_type, true) && !ObStmt::is_show_stmt(statement_type);
+  const bool procedural_into = params.is_from_pl_ || params.secondary_namespace_ != nullptr
+      || (params.is_dynamic_sql_ && !params.is_prepare_protocol_);
   const Context context{decimal_literals, sql_auto_is_null, infer_decimal_integer,
       params.session_info_->get_min_const_integer_precision(),
       is_no_unsigned_subtraction(params.session_info_->get_sql_mode()), static_cast<int16_t>(div_precision_increment),
@@ -1288,7 +1290,11 @@ int binding::bind(const peg::Node &syntax, const ObResolverParams &params,
       static_cast<size_t>(OB_MAX_QB_NAME_LENGTH),
       binding_root(params) != nullptr && binding_root(params)->kind() != peg::NodeKind::Insert
           ? static_cast<size_t>(common::OB_USER_ROW_MAX_COLUMNS_COUNT) : 0,
-      binding_root(params) == &syntax && !generated_hybrid_query, allow_found_rows,
+      binding_root(params) == &syntax && !generated_hybrid_query,
+      procedural_into
+          ? IntoVariableMode::Procedural
+          : params.is_prepare_protocol_ ? IntoVariableMode::Prepared : IntoVariableMode::Text,
+      allow_found_rows,
       static_cast<uint16_t>(collation), ObCharset::charset_type_by_coll(collation) == CHARSET_UTF8MB4,
       !params.is_prepare_protocol_ ? OrderParameterMode::Unsupported
           : params.is_prepare_stage_ ? OrderParameterMode::Prepare : OrderParameterMode::Constant,
@@ -1358,6 +1364,14 @@ int binding::report_error(const Diagnostic &result)
       return OB_ERR_BIND_VARIABLE_NOT_EXIST;
     case Status::ViewVariable:
       return OB_ERR_VIEW_SELECT_CONTAIN_QUESTIONMARK;
+    case Status::UndeclaredIntoVariable: {
+      const ObString name = syntax_text(result.name);
+      LOG_USER_ERROR(OB_ERR_SP_UNDECLARED_VAR, name.length(), name.ptr());
+      return OB_ERR_SP_UNDECLARED_VAR;
+    }
+    case Status::UnsupportedPreparedIntoVariable:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "dynamic sql into variable not a question mark");
+      return OB_NOT_SUPPORTED;
     case Status::QualifiedUsingColumn:
       return OB_ERR_QUALIFIER_EXISTS_FOR_USING_COLUMN;
     case Status::DistinctNotAllowed: return OB_DISTINCT_NOT_ALLOWED;
@@ -5749,6 +5763,9 @@ int ObSelectResolver::lower_bound_output_target(const binding::StatementBinding 
   if (!bound.output_target.empty()) {
     const auto &target = bound.output_target[0];
     current_scope_ = T_INTO_SCOPE;
+    if (target.diagnostic.status != binding::BindStatus::Bound) {
+      return binding::report_error(target.diagnostic);
+    }
     auto *select = get_select_stmt();
     CK(OB_NOT_NULL(select), OB_NOT_NULL(allocator_));
     void *buffer = nullptr;

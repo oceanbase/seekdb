@@ -130,6 +130,8 @@ mod ffi {
         NestedGroupRow,
         ConflictingSelectQuantifiers,
         MisplacedFoundRows,
+        UndeclaredIntoVariable,
+        UnsupportedPreparedIntoVariable,
         InvalidWindowPlacement,
         InvalidWindowUse,
         WindowFrameSyntax,
@@ -175,6 +177,12 @@ mod ffi {
         Unsupported,
         Prepare,
         Constant,
+    }
+
+    enum IntoVariableMode {
+        Procedural,
+        Text,
+        Prepared,
     }
 
     enum SourceKind {
@@ -808,6 +816,7 @@ mod ffi {
     }
 
     struct OutputTargetBinding {
+        diagnostic: Diagnostic,
         variables: Vec<IntoVariable>,
         file: Vec<FileOutputBinding>,
     }
@@ -1063,6 +1072,7 @@ mod ffi {
         max_query_block_name_len: usize,
         values_source_max_columns: usize,
         allow_into: bool,
+        into_variable_mode: IntoVariableMode,
         allow_found_rows: bool,
         connection_collation: u16,
         utf8_connection: bool,
@@ -2287,6 +2297,11 @@ unsafe fn bind_statement(
             values_source_max_columns: modes.values_source_max_columns,
             allow_inserted_values: false,
             allow_into: modes.allow_into,
+            into_variables: match modes.into_variable_mode {
+                ffi::IntoVariableMode::Text => crate::output::IntoVariables::Text,
+                ffi::IntoVariableMode::Prepared => crate::output::IntoVariables::Prepared,
+                _ => crate::output::IntoVariables::Procedural,
+            },
             allow_found_rows: modes.allow_found_rows,
             view_definition: modes.view_definition,
             hidden_rowid_visible: modes.hidden_rowid_visible,
@@ -2685,17 +2700,27 @@ unsafe fn bind_file_destination(
 }
 
 fn encode_output_target(target: crate::OutputTarget<'_>) -> ffi::OutputTargetBinding {
+    use ffi::BindStatus;
     use crate::OutputTarget;
+    let mut output = ffi::OutputTargetBinding {
+        diagnostic: empty_diagnostic(BindStatus::Bound),
+        variables: Vec::new(),
+        file: Vec::new(),
+    };
     match target {
-        OutputTarget::Variables(names) => ffi::OutputTargetBinding {
-            variables: names.into_iter().map(|name| ffi::IntoVariable { name }).collect(),
-            file: Vec::new(),
-        },
-        OutputTarget::File(file) => ffi::OutputTargetBinding {
-            variables: Vec::new(),
-            file: vec![encode_file_output(*file)],
-        },
+        OutputTarget::Variables(names) => {
+            output.variables = names.into_iter().map(|name| ffi::IntoVariable { name }).collect();
+        }
+        OutputTarget::File(file) => output.file.push(encode_file_output(*file)),
+        OutputTarget::UndeclaredVariable(name) => {
+            output.diagnostic.status = BindStatus::UndeclaredIntoVariable;
+            output.diagnostic.name = name.to_vec();
+        }
+        OutputTarget::UnsupportedPreparedVariable => {
+            output.diagnostic.status = BindStatus::UnsupportedPreparedIntoVariable;
+        }
     }
+    output
 }
 
 fn encode_file_output(file: crate::FileOutput<'_>) -> ffi::FileOutputBinding {
