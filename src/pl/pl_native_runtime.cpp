@@ -1295,6 +1295,39 @@ static std::optional<runtime::ProcedureSignatures> lookup_package_procedure(cons
   return result;
 }
 
+static int build_call_record_type(const NativeSqlPrepareContext &context, ObIAllocator &allocator,
+                                  ObPLEnumSetCtx &enum_set_ctx, const ObTableSchema &table, ObRecordType *&record)
+{
+  ObPLPackageGuard package_guard{};
+  ObMySQLProxy sql_proxy;
+  ObPLResolveCtx resolve_ctx(allocator, context.session_, context.schema_guard_, package_guard, sql_proxy, false);
+  resolve_ctx.enum_set_ctx_ = &enum_set_ctx;
+  return ObPLResolver::build_record_type_by_schema(resolve_ctx, &table, record);
+}
+
+bool runtime::record_types_compatible(const NativeSqlPrepareContext &context, std::uint64_t source,
+                                      std::uint64_t target) noexcept
+{
+  const ObTableSchema *source_table = nullptr;
+  const ObTableSchema *target_table = nullptr;
+  if (context.schema_guard_.get_table_schema(source, source_table) != OB_SUCCESS || source_table == nullptr
+      || context.schema_guard_.get_table_schema(target, target_table) != OB_SUCCESS || target_table == nullptr) {
+    return false;
+  }
+  ObArenaAllocator allocator("PlCallRowtype");
+  ObPLEnumSetCtx enum_set_ctx(allocator);
+  ObRecordType *actual = nullptr;
+  ObRecordType *formal = nullptr;
+  DEFER(if (actual != nullptr) { actual->~ObRecordType(); });
+  DEFER(if (formal != nullptr) { formal->~ObRecordType(); });
+  bool compatible = false;
+  return build_call_record_type(context, allocator, enum_set_ctx, *source_table, actual) == OB_SUCCESS
+      && actual != nullptr
+      && build_call_record_type(context, allocator, enum_set_ctx, *target_table, formal) == OB_SUCCESS
+      && formal != nullptr
+      && actual->is_compatble(*formal, compatible) == OB_SUCCESS && compatible;
+}
+
 static bool compatible_trigger_records(const NativeSqlPrepareContext &context, const ObTableSchema &table,
                                        bool &accepts_old, bool &accepts_new)
 {
@@ -1310,12 +1343,8 @@ static bool compatible_trigger_records(const NativeSqlPrepareContext &context, c
 
   ObArenaAllocator allocator("PlCallRowtype");
   ObPLEnumSetCtx enum_set_ctx(allocator);
-  ObPLPackageGuard package_guard{};
-  ObMySQLProxy sql_proxy;
-  ObPLResolveCtx resolve_ctx(allocator, context.session_, context.schema_guard_, package_guard, sql_proxy, false);
-  resolve_ctx.enum_set_ctx_ = &enum_set_ctx;
   ObRecordType *formal = nullptr;
-  const int code = ObPLResolver::build_record_type_by_schema(resolve_ctx, &table, formal);
+  const int code = build_call_record_type(context, allocator, enum_set_ctx, table, formal);
   DEFER(if (formal != nullptr) { formal->~ObRecordType(); });
   if (code != OB_SUCCESS || formal == nullptr) {
     return false;
@@ -1346,18 +1375,21 @@ static runtime::ProcedureSignatures catalog_procedure_signature(const NativeSqlP
     const auto type = to_routine_type(parameter->get_param_type());
     bool accepts_old = false;
     bool accepts_new = false;
+    uint64_t record_table_id = 0;
     if (type.kind == runtime::RoutineTypeKind::Absent) {
       const ObTableSchema *table = nullptr;
+      const bool trigger_rows = context.trigger_rows_[0] != nullptr || context.trigger_rows_[1] != nullptr;
       if (package == nullptr || mode != Mode::In || !parameter->is_table_row_type()
-          || (context.trigger_rows_[0] == nullptr && context.trigger_rows_[1] == nullptr)
+          || (!trigger_rows && context.package_body_ == nullptr)
           || context.schema_guard_.get_table_schema(parameter->get_type_owner(), parameter->get_type_name(),
                                                     false, table) != OB_SUCCESS
-          || table == nullptr || !compatible_trigger_records(context, *table, accepts_old, accepts_new)) {
+          || table == nullptr || (trigger_rows && !compatible_trigger_records(context, *table, accepts_old, accepts_new))) {
         return result;
       }
+      record_table_id = table->get_table_id();
     }
     signature.parameters.push_back({copy_identifier(parameter->get_param_name()), mode, type,
-                                    false, accepts_old, accepts_new, 0});
+                                    false, accepts_old, accepts_new, record_table_id});
   }
   result.state = runtime::CallState::Resolved;
   if (package != nullptr) {

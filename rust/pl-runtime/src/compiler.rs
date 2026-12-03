@@ -70,6 +70,7 @@ pub struct CompileOptions<'a> {
     pub procedure_lookup: &'a dyn Fn(&Node) -> ProcedureLookup,
     pub package_scope: Option<PackageScope<'a>>,
     pub record_parameters: &'a [RecordParameter<'a>],
+    pub record_types_compatible: &'a dyn Fn(u64, u64) -> bool,
 }
 
 pub struct RecordParameter<'a> {
@@ -218,8 +219,7 @@ pub struct ProcedureParameter {
 #[derive(Clone, Copy)]
 pub enum ProcedureParameterType {
     Scalar(SqlType),
-    TriggerRecord { old: bool, new: bool },
-    PackageRecord { table_id: u64 },
+    Record { table_id: u64, accepts_old: bool, accepts_new: bool },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -4446,8 +4446,9 @@ impl<'a> Binder<'a> {
                     }
                     CallAssociation::Matched(association) => {
                         let reads_package_argument = actuals.iter().any(|(_, variable)| variable.is_some());
-                        let has_record_formal = parameters.iter().any(|formal| {
-                            matches!(formal.ty, ProcedureParameterType::TriggerRecord { .. })
+                        let has_trigger_record_formal = parameters.iter().any(|formal| {
+                            matches!(formal.ty, ProcedureParameterType::Record { accepts_old: true, .. }
+                                | ProcedureParameterType::Record { accepts_new: true, .. })
                         });
                         if !reads_package_argument && association.iter().any(Option::is_none)
                             && arguments.iter().any(|argument| {
@@ -4483,12 +4484,15 @@ impl<'a> Binder<'a> {
                                 (ProcedureParameterType::Scalar(ty), None) => ty,
                                 (record_type, operand) => {
                                     let parameter = match (record_type, operand) {
-                                        (ProcedureParameterType::TriggerRecord { old: true, .. },
+                                        (ProcedureParameterType::Record { accepts_old: true, .. },
                                             Some(RecordOperand::Trigger(TriggerRow::Old))) => 0,
-                                        (ProcedureParameterType::TriggerRecord { new: true, .. },
+                                        (ProcedureParameterType::Record { accepts_new: true, .. },
                                             Some(RecordOperand::Trigger(TriggerRow::New))) => 1,
-                                        (ProcedureParameterType::PackageRecord { table_id },
-                                            Some(RecordOperand::Parameter(source))) if table_id == source.table_id => source.position,
+                                        (ProcedureParameterType::Record { table_id, .. },
+                                            Some(RecordOperand::Parameter(source)))
+                                            if table_id == source.table_id
+                                                || (self.options.record_types_compatible)(source.table_id, table_id) =>
+                                            source.position,
                                         _ => return Err(CompileError::Unsupported),
                                     };
                                     if formal.mode != ProcedureMode::In {
@@ -4501,7 +4505,7 @@ impl<'a> Binder<'a> {
                                     continue;
                                 }
                             };
-                            let record_call_user_out = has_record_formal && formal.mode == ProcedureMode::Out
+                            let record_call_user_out = has_trigger_record_formal && formal.mode == ProcedureMode::Out
                                 && matches!(operand, CallOperand::Variable { scope: VariableArgumentScope::User, .. });
                             if package_call && !selected_overload && !record_call_user_out {
                                 let Some(ty) = actual_type else { return Err(CompileError::Unsupported) };

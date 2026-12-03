@@ -32,6 +32,7 @@ const COMPILE_OPTIONS: CompileOptions<'static> = CompileOptions {
     procedure_lookup: &|_| crate::compiler::ProcedureLookup::Unsupported,
     package_scope: None,
     record_parameters: &[],
+    record_types_compatible: &|_, _| false,
 };
 
 #[test]
@@ -532,7 +533,7 @@ fn trigger_call_binds_a_whole_row_by_formal_position() {
         parameters: vec![
             ProcedureParameter {
                 name: b"row_value".to_vec(), mode: ProcedureMode::In, defaulted: false,
-                ty: ProcedureParameterType::TriggerRecord { old: false, new: true },
+                ty: ProcedureParameterType::Record { table_id: 31, accepts_old: false, accepts_new: true },
             },
             ProcedureParameter {
                 name: b"answer".to_vec(), mode: ProcedureMode::Out, defaulted: false,
@@ -575,13 +576,18 @@ fn package_call_forwards_a_record_parameter_by_its_own_slot() {
     let ty = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
     let parameters = [Parameter { name: b"amount", ty, output: true }];
     let records = [RecordParameter { position: 1, name: b"incoming", table_id: 31 }];
-    for table_id in [31, 97] {
+    for (table_id, supported) in [(31, true), (97, true), (17, false)] {
+        let procedure = if table_id == 31 {
+            ProcedureTarget::PackageMember { slot: 3 }
+        } else {
+            ProcedureTarget::CatalogPackageMember { package: 19, slot: 3, version: 4 }
+        };
         let lookup = |_: &sql_parser::Node| ProcedureLookup::Found {
-            procedure: ProcedureTarget::PackageMember { slot: 3 },
+            procedure,
             parameters: vec![
                 ProcedureParameter {
                     name: b"incoming".to_vec(), mode: ProcedureMode::In, defaulted: false,
-                    ty: ProcedureParameterType::PackageRecord { table_id },
+                    ty: ProcedureParameterType::Record { table_id, accepts_old: false, accepts_new: false },
                 },
                 ProcedureParameter {
                     name: b"answer".to_vec(), mode: ProcedureMode::Out, defaulted: false,
@@ -589,9 +595,14 @@ fn package_call_forwards_a_record_parameter_by_its_own_slot() {
                 },
             ],
         };
-        let options = CompileOptions { procedure_lookup: &lookup, record_parameters: &records, ..COMPILE_OPTIONS };
+        let options = CompileOptions {
+            procedure_lookup: &lookup,
+            record_parameters: &records,
+            record_types_compatible: &|source, target| (source, target) == (31, 97),
+            ..COMPILE_OPTIONS
+        };
         let compiled = compile_routine(syntax.root(), source, &parameters, None, options).unwrap();
-        if table_id == 31 {
+        if supported {
             let body = compiled.unwrap();
             let [call] = body.sql_commands.as_slice() else { panic!("expected one CALL") };
             assert!(matches!(&call.kind, CommandKind::Call(ProcedureCall::Invoke { record_arguments, .. })

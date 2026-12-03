@@ -43,6 +43,7 @@ mod ffi {
         fn package_name_exists(context: &NativeSqlPrepareContext, name: &[u8]) -> bool;
         fn lookup_package_variable(context: &NativeSqlPrepareContext, name: &[u8]) -> PackageVariable;
         fn overload_cast_supported(source: &RoutineType, target: &RoutineType) -> bool;
+        fn record_types_compatible(context: &NativeSqlPrepareContext, source: u64, target: u64) -> bool;
         fn system_variable_exists(name: &[u8]) -> bool;
         fn time_zone_offset(zone: &ObTimeZoneInfo, seconds: i64, from_utc: bool, offset: &mut i32) -> TimeZoneLookup;
     }
@@ -1386,12 +1387,12 @@ fn compile_body(
                     ffi::ProcedureMode::InOut => ProcedureMode::InOut,
                     _ => return None,
                 };
-                let ty = if parameter.accepts_old_record || parameter.accepts_new_record {
-                    ProcedureParameterType::TriggerRecord {
-                        old: parameter.accepts_old_record, new: parameter.accepts_new_record,
+                let ty = if parameter.record_table_id != 0 {
+                    ProcedureParameterType::Record {
+                        table_id: parameter.record_table_id,
+                        accepts_old: parameter.accepts_old_record,
+                        accepts_new: parameter.accepts_new_record,
                     }
-                } else if parameter.record_table_id != 0 {
-                    ProcedureParameterType::PackageRecord { table_id: parameter.record_table_id }
                 } else {
                     ProcedureParameterType::Scalar(decode_routine_type(&parameter.ty, calendar_dates)?)
                 };
@@ -1437,6 +1438,7 @@ fn compile_body(
     let can_cast = |source, target| ffi::overload_cast_supported(
         &encode_routine_type(source, calendar_dates), &encode_routine_type(target, calendar_dates),
     );
+    let record_types_compatible = |source, target| ffi::record_types_compatible(context, source, target);
     let options = CompileOptions {
         overflow: if options.strict { OverflowPolicy::Error } else { OverflowPolicy::Clamp },
         no_unsigned_subtraction: options.no_unsigned_subtraction,
@@ -1462,6 +1464,7 @@ fn compile_body(
             name_exists: &package_name_exists, variable: &package_variable, can_cast: &can_cast,
         }),
         record_parameters: &record_parameters,
+        record_types_compatible: &record_types_compatible,
     };
     let compiled = if trigger_row_start > 0 {
         use sql_parser::query::TriggerRow;
