@@ -770,6 +770,52 @@ fn package_overload_ranks_only_the_defaults_it_uses() {
 }
 
 #[test]
+fn session_call_arguments_keep_the_callees_default_marker() {
+    use crate::compiler::{
+        compile_routine, CommandKind, Parameter, ProcedureCall, ProcedureLookup, ProcedureMode,
+        ProcedureParameter, ProcedureParameterType, ProcedureTarget, VariableArgumentScope,
+    };
+    use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
+    use sql_scalar::{IntegerType, IntegerWidth, SqlType};
+
+    let ty = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    let lookup = |_: &sql_parser::Node| ProcedureLookup::Found {
+        procedure: ProcedureTarget::CatalogPackageMember { package: 2, slot: 3, version: 4 },
+        parameters: [
+            (b"value_in".as_slice(), ProcedureMode::In, ParameterDefault::None),
+            (b"answer", ProcedureMode::Out, ParameterDefault::None),
+            (b"optional", ProcedureMode::In, ParameterDefault::Exact),
+        ].into_iter().map(|(name, mode, default_argument)| ProcedureParameter {
+            name: name.to_vec(), mode, ty: ProcedureParameterType::Scalar(ty), default_argument,
+        }).collect(),
+    };
+    let options = CompileOptions { procedure_lookup: &lookup, ..COMPILE_OPTIONS };
+    let parameters = [Parameter { name: b"answer", ty, output: true }];
+    for (source, expected_scope) in [
+        ("CALL fill(answer=>@answer,value_in=>@source)", Some(VariableArgumentScope::User)),
+        ("CALL fill(answer=>@answer,value_in=>@@session.sql_select_limit)", Some(VariableArgumentScope::SessionSystem)),
+        ("CALL fill(7,answer)", None),
+    ] {
+        let bytes = source.as_bytes();
+        let syntax = parse(bytes, SqlMode::default(), ParseMode::Routine, StackBounds { low: 0, high: usize::MAX })
+            .unwrap();
+        let body = compile_routine(syntax.root(), bytes, &parameters, None, options).unwrap().unwrap();
+        let [call] = body.sql_commands.as_slice() else { panic!("expected one CALL") };
+        let CommandKind::Call(ProcedureCall::Invoke { variable_arguments, host_defaults, .. }) = &call.kind else {
+            panic!("expected a bound procedure");
+        };
+        if let Some(scope) = expected_scope {
+            assert_eq!(host_defaults, &[2]);
+            assert!(matches!(variable_arguments.as_slice(), [input, output]
+                if input.index == 0 && input.scope == scope && !input.write_back
+                && output.index == 1 && output.scope == VariableArgumentScope::User && output.write_back));
+        } else {
+            assert!(host_defaults.is_empty() && variable_arguments.is_empty());
+        }
+    }
+}
+
+#[test]
 fn procedure_call_binds_inputs_and_writes_aliased_outputs_in_order() {
     use crate::compiler::{
         compile_routine, CommandKind, Parameter, ProcedureCall, ProcedureLookup, ProcedureMode,
