@@ -2193,12 +2193,7 @@ runtime::SqlArgumentType runtime::sql_argument_type(const NativeSqlPrepareContex
     return {absent, false};
   }
   if (case_function) {
-    const auto &meta = type.get_meta_type();
-    // CASE compares the evaluated value with SQL type information. Fixed
-    // strings would acquire local-variable padding at the scalar boundary.
-    if (meta.is_char() || (meta.is_varchar_or_char() && meta.get_collation_level() != CS_LEVEL_IMPLICIT)) {
-      return {absent, false};
-    }
+    // The comparison also uses the producer's SQL metadata when it is bound.
     return {to_routine_type(type), false};
   }
   if (ObResolverUtils::get_type_and_type_id(expression, match_type, type_id) != OB_SUCCESS
@@ -2513,6 +2508,24 @@ int prepare_routine_sql(NativeSqlPrepareContext &context,
       ObRawExpr *expression = nullptr;
       if (command.op == Op::CaseCompare) {
         CK (bindings.size() == 2 && returns_value);
+        for (size_t i = 0; OB_SUCC(ret) && i < bindings.size(); ++i) {
+          auto &binding = bindings[i];
+          const auto source = command.case_function_results[i];
+          if (source != SIZE_MAX) {
+            CK (source < commands.size());
+            const auto *scalar = OB_SUCC(ret) ? std::get_if<NativeSqlScalar>(&commands[source].operation_) : nullptr;
+            CK (scalar != nullptr && scalar->returns_value_);
+            const auto *source_expr = OB_SUCC(ret) ? context.ast_.get_expr(scalar->expression_) : nullptr;
+            CK (source_expr != nullptr);
+            if (OB_SUCC(ret)) {
+              const auto &type = source_expr->get_result_type();
+              // A SQL result already has its padding and collation.
+              binding = {type.get_obj_meta(), type.get_accuracy(), false};
+            }
+          } else if (command.case_text_levels[i] != UINT8_MAX) {
+            binding.meta_.set_collation_level(static_cast<ObCollationLevel>(command.case_text_levels[i]));
+          }
+        }
         OZ (prepare_sql_scalar(context, ObString::make_string("? = ?"), bindings, 0, bindings.size(),
                                 command.source_offset, true, expression));
       } else if (command.op == Op::ScopedScalar || command.op == Op::FunctionScalar) {

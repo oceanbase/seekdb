@@ -1391,7 +1391,11 @@ fn simple_case_preserves_the_stored_function_type_and_skips_later_operands() {
     assert_eq!(runtime.resume(selector.id, SqlReply::Values(vec![amount.clone()]),
         WarningWindow::default()), Ok(None));
     let comparison = run_to_query(&mut runtime, frame);
-    assert_eq!(compiled.sql_commands[comparison.command as usize].inputs[0], operand_type);
+    let comparison_command = &compiled.sql_commands[comparison.command as usize];
+    assert_eq!(comparison_command.inputs[0], operand_type);
+    assert!(matches!(comparison_command.kind, crate::compiler::CommandKind::CaseCompare {
+        function_results: [Some(command), None],
+    } if command == selector.command));
     assert_eq!(comparison.bindings, [amount.clone(), amount]);
     assert_eq!(runtime.resume(comparison.id, SqlReply::Values(vec![Value::Signed(1)]),
         WarningWindow::default()), Ok(None));

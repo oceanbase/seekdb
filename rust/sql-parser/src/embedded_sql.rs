@@ -189,7 +189,7 @@ impl<'a> PlSqlExpression<'a> {
     /// Function expressions that need validation in the SQL host.
     pub fn function(expression: &'a Node) -> Option<Self> {
         let mut has_function = false;
-        pl_scalar_syntax(expression, |_, _| {
+        pl_scalar_syntax(expression, true, |_, _| {
             has_function = true;
             true
         })?;
@@ -225,12 +225,14 @@ impl<'a> PlSqlExpression<'a> {
 }
 
 fn pl_scalar_reads_session(expression: &Node) -> Option<bool> {
-    pl_scalar_syntax(expression, |node, name| {
+    pl_scalar_syntax(expression, false, |node, name| {
         crate::expression::call_qualifiers(node).is_empty() && is_scalar_call_function(name)
     })
 }
 
-fn pl_scalar_syntax(expression: &Node, mut accepts_function: impl FnMut(&Node, &str) -> bool) -> Option<bool> {
+fn pl_scalar_syntax(
+    expression: &Node, explicit_collation: bool, mut accepts_function: impl FnMut(&Node, &str) -> bool,
+) -> Option<bool> {
     use crate::bridge::ffi::BinaryOperator;
     use crate::expression::{call_arguments, call_name, call_qualifiers, is_literal};
 
@@ -246,6 +248,7 @@ fn pl_scalar_syntax(expression: &Node, mut accepts_function: impl FnMut(&Node, &
                 pending.extend(&node.children);
             }
             Kind::Missing => {}
+            Kind::SetCollation if explicit_collation => pending.push(node.explicit_collation()?.0),
             // A parent operator can re-deduce a decimal quotient with a
             // different SQL result scale. Keep that path on the PL resolver.
             Kind::Binary if std::ptr::eq(node, root) && node.as_binary()

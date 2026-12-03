@@ -205,7 +205,7 @@ pub enum CommandKind {
     Sql { user_outputs: Vec<UserVariableOutput> },
     ConvertAssignment { trigger_field: bool, expression_offset: usize },
     SqlValue { offset: usize, mode: QueryMode, is_query: bool, requires_function: bool },
-    CaseCompare,
+    CaseCompare { function_results: [Option<crate::SqlId>; 2] },
     Diagnostics { stacked: bool, slots: Vec<Slot> },
     Setting { name: Vec<u8>, scope: SettingScope, is_default: bool },
     SetUserVariableFromQuery { name: Vec<u8>, offset: usize },
@@ -1643,6 +1643,13 @@ struct BoundSqlValue {
     command: crate::SqlId,
     bindings: Box<[NodeId]>,
     output: Option<SqlType>,
+}
+
+#[derive(Clone, Copy)]
+struct CaseOperand {
+    value: NodeId,
+    ty: Option<SqlType>,
+    function_result: Option<crate::SqlId>,
 }
 
 #[derive(Default)]
@@ -3548,18 +3555,16 @@ impl<'a> Binder<'a> {
         ))?;
         let selector = if sql_comparison {
             let input = statement.selector.as_ref().ok_or(CompileError::InvalidProgram)?;
-            let (value, ty) = self.bind_sql_case_value(input, QueryMode::CaseSelector, &mut warnings)?;
+            let mut selector = self.bind_sql_case_value(input, QueryMode::CaseSelector, &mut warnings)?;
             // Evaluate the selector once, regardless of how many WHEN arms are reached.
-            let selector = if matches!(input, RoutineValue::Sql { .. }) {
-                value
-            } else {
+            if !matches!(input, RoutineValue::Sql { .. }) {
                 let slot = self.slots;
                 self.slots += 1;
-                self.instructions.push(Instruction::Assign { slot, expression: value });
-                self.emit_expression(Expr::Input(slot))
-            };
+                self.instructions.push(Instruction::Assign { slot, expression: selector.value });
+                selector.value = self.emit_expression(Expr::Input(slot));
+            }
             checks.push(start..self.instructions.len());
-            Some((selector, Some(ty), false))
+            Some((selector, false))
         } else if let Some(input) = scalar_selector {
             let mut ty = if bit_comparison {
                 self.numeric_comparison_type(input)?
@@ -3586,7 +3591,9 @@ impl<'a> Binder<'a> {
             self.instructions
                 .push(Instruction::Assign { slot, expression });
             let is_null = matches!(input, Input::Literal(Value::Null));
-            Some((self.emit_expression(Expr::Input(slot)), ty, is_null))
+            Some((CaseOperand {
+                value: self.emit_expression(Expr::Input(slot)), ty, function_result: None,
+            }, is_null))
         } else {
             None
         };
@@ -3596,15 +3603,13 @@ impl<'a> Binder<'a> {
             let test_start = self.instructions.len();
             let condition = match test {
                 CaseTest::Equal(value) if sql_comparison => {
-                    let (selector, ty, _) = selector.ok_or(CompileError::InvalidProgram)?;
-                    let (candidate, candidate_ty) =
+                    let (selector, _) = selector.ok_or(CompileError::InvalidProgram)?;
+                    let candidate =
                         self.bind_sql_case_value(&value, QueryMode::CaseOperand, &mut warnings)?;
-                    self.bind_sql_case_comparison(
-                        (selector, ty.ok_or(CompileError::InvalidProgram)?), (candidate, candidate_ty), &mut warnings,
-                    )?
+                    self.bind_sql_case_comparison(selector, candidate, &mut warnings)?
                 }
                 CaseTest::Equal(RoutineValue::Scalar { input: value, .. }) => {
-                    let (selector, ty, is_null) =
+                    let (CaseOperand { value: selector, ty, .. }, is_null) =
                         selector.as_ref().ok_or(CompileError::InvalidProgram)?;
                     if bit_comparison {
                         let input = scalar_selector.ok_or(CompileError::InvalidProgram)?;
@@ -3697,7 +3702,7 @@ impl<'a> Binder<'a> {
 
     fn bind_sql_case_value(
         &mut self, value: &RoutineValue<'a>, mode: QueryMode, warnings: &mut Vec<Address>,
-    ) -> Result<(NodeId, SqlType), CompileError> {
+    ) -> Result<CaseOperand, CompileError> {
         match value {
             RoutineValue::Scalar { input, syntax } => {
                 let ty = self.scalar_argument_type(input)?;
@@ -3707,7 +3712,7 @@ impl<'a> Binder<'a> {
                 } else {
                     self.bind_input(input, Some(ty))?
                 };
-                Ok((value, ty))
+                Ok(CaseOperand { value, ty: Some(ty), function_result: None })
             }
             RoutineValue::Sql { expression, ty } => {
                 let output = match ty {
@@ -3719,27 +3724,30 @@ impl<'a> Binder<'a> {
                     }
                 };
                 let BoundSqlValue { command, bindings, output } = self.bind_sql_value(expression, output, mode)?;
-                let ty = output.ok_or(CompileError::InvalidProgram)?;
-                Ok((self.emit_sql_value(command, bindings, warnings), ty))
+                Ok(CaseOperand {
+                    value: self.emit_sql_value(command, bindings, warnings),
+                    ty: output,
+                    function_result: expression.requires_function().then_some(command),
+                })
             }
         }
     }
 
     fn bind_sql_case_comparison(
-        &mut self, selector: (NodeId, SqlType), candidate: (NodeId, SqlType), warnings: &mut Vec<Address>,
+        &mut self, selector: CaseOperand, candidate: CaseOperand, warnings: &mut Vec<Address>,
     ) -> Result<NodeId, CompileError> {
         let command = self.add_sql(BoundSql {
-            kind: CommandKind::CaseCompare,
+            kind: CommandKind::CaseCompare { function_results: [selector.function_result, candidate.function_result] },
             route_position: None,
             route_sql: Vec::new(),
             sql: Vec::new(),
-            inputs: vec![selector.1, candidate.1],
+            inputs: vec![selector.ty.ok_or(CompileError::InvalidProgram)?, candidate.ty.ok_or(CompileError::InvalidProgram)?],
             outputs: vec![SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits8))],
         })?;
         let slot = self.slots;
         self.slots += 1;
         warnings.push(self.instructions.len());
-        self.assign_query(command, Box::new([selector.0, candidate.0]), slot);
+        self.assign_query(command, Box::new([selector.value, candidate.value]), slot);
         Ok(self.emit_expression(Expr::Input(slot)))
     }
 
