@@ -131,14 +131,15 @@ impl<'sql> CaseInput<'sql> {
         )? else {
             return Ok(None);
         };
-        let Some(ty) = result_type(
+        if let Some(ty) = result_type(
             bound.arms.iter()
                 .map(|arm| &arm[1])
                 .chain(std::iter::once(&bound.otherwise)),
-        ) else {
+        ) {
+            bound.ty = ty;
+        } else if scope.lambda.is_none() {
             return Ok(None);
-        };
-        bound.ty = ty;
+        }
         Ok(Some(Expression::Case(Box::new(bound))))
     }
 }

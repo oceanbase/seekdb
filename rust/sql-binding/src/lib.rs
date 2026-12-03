@@ -22,6 +22,7 @@ mod cte;
 mod delete;
 mod grouping;
 mod insert;
+mod lambda;
 mod load;
 mod load_source;
 mod lock;
@@ -94,6 +95,7 @@ pub use sources::{Source, SourceId, Sources};
 pub use tail::{BoundLimit, BoundOrder, BoundTail, LimitValue, OrderParameter};
 pub use update::{AssignmentValue, BoundAssignment, BoundUpdate};
 pub use array::ArrayFunction;
+pub use lambda::LambdaFunction;
 pub use vector::VectorFunction;
 pub use view::ViewDefinitions;
 use view::ViewScope;
@@ -308,6 +310,8 @@ pub enum Expression {
     },
     Arithmetic(Box<Arithmetic>),
     Negate(Box<Expression>),
+    LambdaParameter(usize),
+    ArrayLambda { function: LambdaFunction, operands: Box<[Expression]>, ty: Option<ColumnType> },
     Substring { operands: Box<[Expression]>, ty: ColumnType },
     ArrayCall { function: ArrayFunction, operands: Box<[Expression]>, ty: Option<ColumnType> },
     VectorCall { function: VectorFunction, operands: Box<[Expression]>, ty: Option<ColumnType> },
@@ -438,6 +442,8 @@ pub enum BindError<CatalogError> {
     QualifiedUsingColumn,
     InvalidAggregate,
     DistinctNotAllowed,
+    DuplicateLambdaParameter,
+    LambdaArgumentCount,
     InvalidGroupKey(Vec<u8>),
     NestedGroupRow,
     SelectOptions(SelectOptionError),
@@ -669,6 +675,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
         set_output: false,
         duplicate_key: None,
         query: Some(query_scope),
+        lambda: None,
     };
     let Some(filter) = filter.bind(&namespace, context, ColumnScope::Where, catalog)? else {
         return Ok(None);

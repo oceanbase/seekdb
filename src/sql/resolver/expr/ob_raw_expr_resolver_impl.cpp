@@ -253,7 +253,7 @@ int infer_json_returning_type(ObIAllocator &allocator, ObString &path,
 ObRawExprResolverImpl::ObRawExprResolverImpl(ObExprResolveContext &ctx)
     : ctx_(ctx),
       is_contains_assignment_(false),
-      lambda_parameters_(nullptr)
+      lambda_scope_(nullptr)
 {
 }
 
@@ -1559,37 +1559,18 @@ int ObRawExprResolverImpl::extract_var_exprs(ObRawExpr *expr, ObIArray<ObVarRawE
   return ret;
 }
 
-int ObRawExprResolverImpl::check_lambda_params_duplicated(const peg::Node &lambda)
-{
-  int ret = OB_SUCCESS;
-  const auto parameters = peg::lambda_parameters(lambda);
-  for (size_t i = 0; OB_SUCC(ret) && i < parameters.size(); ++i) {
-    const ObString parameter_name = syntax_text(parameters[i].text());
-    for (size_t j = 0; OB_SUCC(ret) && j < i; ++j) {
-      if (parameter_name.compare_equal(syntax_text(parameters[j].text()))) {
-        ret = OB_ERR_PARAM_DUPLICATE;
-      }
-    }
-  }
-  return ret;
-}
-
 int ObRawExprResolverImpl::process_lambda_func_node(const peg::Node &node, ObRawExpr *&expr)
 {
   int ret = OB_SUCCESS;
   ObSysFunRawExpr *function = nullptr;
   ObRawExpr *body = nullptr;
-  ObSEArray<ObString, 4> names;
-  OZ (check_lambda_params_duplicated(node));
-  for (const auto &name : peg::lambda_parameters(node)) {
-    const auto name_text = name.text();
-    OZ (names.push_back(syntax_text(name_text)));
-  }
-  if (OB_SUCC(ret)) {
-    const auto *outer = lambda_parameters_;
-    lambda_parameters_ = &names;
+  if (peg::lambda_has_duplicate_parameters(node)) {
+    ret = OB_ERR_PARAM_DUPLICATE;
+  } else {
+    const auto *outer = lambda_scope_;
+    lambda_scope_ = &node;
     ret = recursive_resolve(peg::lambda_body(node), body);
-    lambda_parameters_ = outer;
+    lambda_scope_ = outer;
   }
   if (OB_SUCC(ret) && !body->is_const_raw_expr() && !body->is_const_or_param_expr()
       && !body->is_column_ref_expr() && !body->is_sys_func_expr() && !body->is_op_expr()
@@ -1692,13 +1673,12 @@ int ObRawExprResolverImpl::process_column_ref_node(const peg::Node &node, ObRawE
 {
   int ret = OB_SUCCESS;
   int64_t lambda_index = -1;
-  if (lambda_parameters_ != nullptr) {
+  if (lambda_scope_ != nullptr) {
     const auto parts = peg::name_parts(node);
     if (parts.size() == 1 && !peg::name_is_wildcard(node)) {
-      const ObString name = syntax_text(parts[0].text());
-      for (int64_t i = 0; i < lambda_parameters_->count() && lambda_index < 0; ++i) {
-        if (name.compare_equal(lambda_parameters_->at(i))) { lambda_index = i; }
-      }
+      const auto name = parts[0].text();
+      lambda_index = peg::lambda_parameter_index(*lambda_scope_, rust::Slice<const uint8_t>(
+          reinterpret_cast<const uint8_t *>(name.data()), name.size()));
     }
   }
   if (lambda_index >= 0) {
@@ -2429,17 +2409,15 @@ int ObRawExprResolverImpl::process_case_node(const peg::Node &node, ObRawExpr *&
 
 int ObRawExprResolverImpl::process_sub_query_node(const peg::Node &node, ObRawExpr *&expr)
 {
-  if (lambda_parameters_ != nullptr) {
+  if (lambda_scope_ != nullptr) {
     const rust::Slice<const uint8_t> sql(reinterpret_cast<const uint8_t *>(ctx_.syntax_source_.ptr()),
                                         ctx_.syntax_source_.length());
     for (const auto &symbol : peg::embedded_sql_symbols(node, sql)) {
-      if (symbol.node.kind() != peg::NodeKind::Column) continue;
-      const ObString name(syntax_text(symbol.name));
-      for (int64_t i = 0; i < lambda_parameters_->count(); ++i) {
-        if (lambda_parameters_->at(i) == name) {
-          LOG_USER_ERROR(OB_NOT_SUPPORTED, "expr in lambda function");
-          return OB_NOT_SUPPORTED;
-        }
+      if (symbol.node.kind() == peg::NodeKind::Column
+          && peg::lambda_parameter_index(*lambda_scope_, rust::Slice<const uint8_t>(
+              symbol.name.data(), symbol.name.size())) >= 0) {
+        LOG_USER_ERROR(OB_NOT_SUPPORTED, "expr in lambda function");
+        return OB_NOT_SUPPORTED;
       }
     }
   }

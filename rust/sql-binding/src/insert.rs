@@ -536,6 +536,7 @@ fn is_insert_scalar(operand: &OperandInput<'_>, allow_predicate: bool) -> bool {
         | OperandInput::VectorCall(_, _, operands) => operands
             .iter()
             .all(|operand| is_insert_scalar(operand, allow_predicate)),
+        OperandInput::ArrayLambda(lambda) => lambda.operands().all(|operand| is_insert_scalar(operand, true)),
         OperandInput::Cast { value, .. } => is_insert_scalar(value, allow_predicate),
         OperandInput::NumericSigns(value, _) => is_insert_scalar(value, allow_predicate),
         OperandInput::Case(case) => case.operands().all(|operand| is_insert_scalar(operand, true)),

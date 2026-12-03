@@ -392,6 +392,45 @@ impl Node {
         (call.kind == Kind::ArrayLiteral).then(|| call_arguments(call))
     }
 
+    pub fn array_lambda_call(&self) -> Option<(Kind, &Node, &[Node])> {
+        let call = self.unparenthesized();
+        matches!(call.kind, Kind::ArrayMap | Kind::ArrayFilter | Kind::ArrayFirst | Kind::ArraySortBy)
+            .then(|| (call.kind, collection_lambda(call), call_arguments(call)))
+    }
+
+    pub fn lambda_signature(&self) -> (&[Node], &Node) {
+        (lambda_parameters(self), lambda_body(self))
+    }
+
+    pub fn lambda_parameter(&self, name: &[u8]) -> Option<usize> {
+        lambda_parameters(self).iter().position(|parameter| parameter.as_text() == name)
+    }
+
+    pub fn lambda_body_references_column(&self) -> bool {
+        let mut pending = vec![(self, lambda_body(self))];
+        while let Some((lambda, expression)) = pending.pop() {
+            if let Some(path) = expression.column_path() {
+                if !matches!(path, [name] if lambda.lambda_parameter(name.as_text()).is_some()) {
+                    return true;
+                }
+            } else if expression.as_query().is_some() || expression.scalar_query().is_some() {
+                continue;
+            } else if expression.kind == Kind::Lambda {
+                pending.push((expression, lambda_body(expression)));
+            } else {
+                pending.extend(expression.children.iter().map(|child| (lambda, child)));
+            }
+        }
+        false
+    }
+
+    pub fn has_duplicate_lambda_parameters(&self) -> bool {
+        let parameters = lambda_parameters(self);
+        parameters.iter().enumerate().any(|(index, parameter)| {
+            parameters[..index].iter().any(|previous| previous.as_text() == parameter.as_text())
+        })
+    }
+
     pub fn array_membership_operands(&self) -> Option<&[Node]> {
         let call = self.unparenthesized();
         (call.kind == Kind::ArrayMembership).then(|| call_arguments(call))
@@ -1008,6 +1047,12 @@ pub(crate) fn frame_bound_unit(bound: &Node) -> &Node {
 }
 pub(crate) fn lambda_parameters(lambda: &Node) -> &[Node] {
     &lambda.children[0].children
+}
+pub(crate) fn lambda_parameter_index(lambda: &Node, name: &[u8]) -> i64 {
+    lambda.lambda_parameter(name).map_or(-1, |index| index as i64)
+}
+pub(crate) fn lambda_has_duplicate_parameters(lambda: &Node) -> bool {
+    lambda.has_duplicate_lambda_parameters()
 }
 pub(crate) fn lambda_body(lambda: &Node) -> &Node {
     &lambda.children[1]

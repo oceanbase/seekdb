@@ -58,6 +58,7 @@ mod ffi {
         InvalidTemporalLiteral,
         ZeroDate,
         UserVariable,
+        LambdaParameter,
     }
 
     enum TemporalLiteralKind {
@@ -122,6 +123,8 @@ mod ffi {
         QualifiedUsingColumn,
         InvalidAggregate,
         DistinctNotAllowed,
+        DuplicateLambdaParameter,
+        LambdaArgumentCount,
         InvalidGroupKey,
         NestedGroupRow,
         ConflictingSelectQuantifiers,
@@ -239,6 +242,10 @@ mod ffi {
         ArgumentCase,
         Substring,
         ArrayAgg,
+        ArrayMap,
+        ArrayFilter,
+        ArrayFirst,
+        ArraySortBy,
         ArrayConstruct,
         ArrayLength,
         ArrayCardinality,
@@ -1899,6 +1906,8 @@ fn diagnostic(error: BindError<i32>) -> ffi::Diagnostic {
         BindError::QualifiedUsingColumn => BindStatus::QualifiedUsingColumn,
         BindError::InvalidAggregate => BindStatus::InvalidAggregate,
         BindError::DistinctNotAllowed => BindStatus::DistinctNotAllowed,
+        BindError::DuplicateLambdaParameter => BindStatus::DuplicateLambdaParameter,
+        BindError::LambdaArgumentCount => BindStatus::LambdaArgumentCount,
         BindError::InvalidGroupKey(name) => {
             diagnostic.name = name;
             BindStatus::InvalidGroupKey
@@ -3248,6 +3257,21 @@ impl EncodedExpressions {
             Expression::Substring { operands, .. } => {
                 let binding = self.operation(ffi::OperationKind::Substring, Expression::Null, Expression::Null, operands.into_vec());
                 return self.push_operation(binding);
+            }
+            Expression::LambdaParameter(index) => (ExpressionKind::LambdaParameter, index, 0, 0, 0),
+            Expression::ArrayLambda { function, operands, .. } => {
+                use crate::lambda::LambdaFunction;
+                use ffi::OperationKind as Kind;
+                let kind = match function {
+                    LambdaFunction::Map => Kind::ArrayMap,
+                    LambdaFunction::Filter => Kind::ArrayFilter,
+                    LambdaFunction::First => Kind::ArrayFirst,
+                    LambdaFunction::SortBy => Kind::ArraySortBy,
+                };
+                let mut operands = operands.into_vec().into_iter();
+                let body = operands.next().expect("bound lambda body");
+                let bound = self.operation(kind, body, Expression::Null, operands.collect());
+                return self.push_operation(bound);
             }
             Expression::ArrayCall { function, operands, .. } => {
                 use crate::ArrayFunction as Function;

@@ -85,7 +85,6 @@ private:
   int process_geo_func_node(const peg::Node &node, ObRawExpr *&expr);
   int build_lambda_parameter(int64_t index, ObRawExpr *&expr);
   int extract_var_exprs(ObRawExpr *expr, ObIArray<ObVarRawExpr *> &var_exprs);
-  int check_lambda_params_duplicated(const peg::Node &lambda);
   int process_lambda_func_node(const peg::Node &node, ObRawExpr *&expr);
   int process_array_map_func_node(const peg::Node &node, ObRawExpr *&expr);
   int process_left_value_node(const peg::Node &node, ObRawExpr *&expr);
@@ -161,7 +160,7 @@ private:
   }
   ObExprResolveContext &ctx_;
   bool is_contains_assignment_;
-  const common::ObIArray<common::ObString> *lambda_parameters_;
+  const peg::Node *lambda_scope_;
 };
 } // namespace sql
 } // namespace oceanbase

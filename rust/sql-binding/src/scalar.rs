@@ -87,6 +87,7 @@ pub(crate) enum OperandInput<'sql> {
     Bitwise(BitwiseOperator, Box<[Self]>),
     Substring(Box<[Self]>),
     NumericSigns(Box<Self>, usize),
+    ArrayLambda(Box<crate::lambda::LambdaInput<'sql>>),
     ArrayCall(crate::ArrayFunction, Box<[Self]>),
     VectorCall(crate::VectorFunction, sql_parser::VectorMetric, Box<[Self]>),
     Cast { value: Box<Self>, target: CastTarget, charset: &'sql [u8] },
@@ -236,6 +237,9 @@ impl<'sql> OperandInput<'sql> {
                 .collect::<Option<Box<[_]>>>()?;
             return Some(Self::Substring(operands));
         }
+        if let Some(lambda) = crate::lambda::LambdaInput::read(node, context, depth) {
+            return Some(Self::ArrayLambda(Box::new(lambda)));
+        }
         if let Some((function, arguments)) = crate::ArrayFunction::read(node) {
             let operands = arguments.iter()
                 .map(|argument| Self::read_array_operand(argument, context, depth + 1))
@@ -289,7 +293,7 @@ impl<'sql> OperandInput<'sql> {
         Some(Self::Arithmetic(operator, Box::new([left, right])))
     }
 
-    fn read_array_operand(node: &'sql Node, context: QueryContext<'_>, depth: usize) -> Option<Self> {
+    pub(crate) fn read_array_operand(node: &'sql Node, context: QueryContext<'_>, depth: usize) -> Option<Self> {
         use sql_parser::UnaryOperand;
         if let Some(element) = Self::read_nested(node, context, false, depth) {
             return Some(element);
@@ -333,6 +337,7 @@ impl<'sql> OperandInput<'sql> {
             Self::Arithmetic(_, operands) => operands.iter().any(Self::references_column),
             Self::Bitwise(_, operands) | Self::Substring(operands) | Self::ArrayCall(_, operands) | Self::VectorCall(_, _, operands) =>
                 operands.iter().any(Self::references_column),
+            Self::ArrayLambda(lambda) => lambda.references_column(),
             Self::Cast { value, .. } => value.references_column(),
             Self::NumericSigns(value, _) => value.references_column(),
             Self::Case(case) => case.references_column(),
@@ -358,6 +363,11 @@ impl<'sql> OperandInput<'sql> {
         location: ColumnScope,
         parameters: &impl crate::BindingCatalog<Error = E>,
     ) -> Result<Option<Expression>, BindError<E>> {
+        if let (Self::Column([name]), Some(lambda)) = (self, scope.lambda) {
+            if let Some(index) = lambda.lambda_parameter(name.as_text()) {
+                return Ok(Some(Expression::LambdaParameter(index)));
+            }
+        }
         let value = match self {
             Self::InsertedColumn(path) => {
                 let Some(duplicate) = scope.duplicate_key else {
@@ -425,6 +435,12 @@ impl<'sql> OperandInput<'sql> {
                 let Some(right) = right.bind(scope, context, location, parameters)? else {
                     return Ok(None);
                 };
+                if scope.lambda.is_some() && left.value_width() == 1 && right.value_width() == 1 {
+                    // The host assigns local variable types when it materializes the array inputs.
+                    return Ok(Some(Expression::Arithmetic(Box::new(Arithmetic {
+                        operator: *operator, left, right, ty: None,
+                    }))));
+                }
                 return Ok(Arithmetic::bind(*operator, left, right, context));
             }
             Self::Bitwise(operator, operands) => {
@@ -464,6 +480,7 @@ impl<'sql> OperandInput<'sql> {
                 let Some(ty) = substring_type(&values) else { return Ok(None) };
                 Expression::Substring { operands: values.into_boxed_slice(), ty }
             }
+            Self::ArrayLambda(lambda) => return lambda.bind(scope, context, location, parameters),
             Self::ArrayCall(function, operands) => {
                 let mut values = Vec::with_capacity(operands.len());
                 for operand in operands {
@@ -629,7 +646,7 @@ impl Expression {
                 expression.left.uses_parameter() || expression.right.uses_parameter()
             }
             Self::Case(case) => case.expressions().any(Self::uses_parameter),
-            Self::Bitwise { operands, .. } | Self::Substring { operands, .. } | Self::ArrayCall { operands, .. } | Self::VectorCall { operands, .. } =>
+            Self::Bitwise { operands, .. } | Self::Substring { operands, .. } | Self::ArrayCall { operands, .. } | Self::ArrayLambda { operands, .. } | Self::VectorCall { operands, .. } =>
                 operands.iter().any(Self::uses_parameter),
             Self::Negate(value) | Self::Cast { value, .. } => value.uses_parameter(),
             Self::Aggregate(aggregate) => aggregate.arguments.iter()
@@ -648,7 +665,7 @@ impl Expression {
             Self::Subquery { .. } | Self::Quantified { .. } => true,
             Self::Arithmetic(operation) => operation.left.uses_query_scope(scope) || operation.right.uses_query_scope(scope),
             Self::Case(case) => case.expressions().any(|value| value.uses_query_scope(scope)),
-            Self::Bitwise { operands, .. } | Self::Substring { operands, .. } | Self::ArrayCall { operands, .. } | Self::VectorCall { operands, .. } =>
+            Self::Bitwise { operands, .. } | Self::Substring { operands, .. } | Self::ArrayCall { operands, .. } | Self::ArrayLambda { operands, .. } | Self::VectorCall { operands, .. } =>
                 operands.iter().any(|value| value.uses_query_scope(scope)),
             Self::Negate(value) | Self::Cast { value, .. } => value.uses_query_scope(scope),
             Self::Window(window) => window.expressions().any(|value| value.uses_query_scope(scope)),
@@ -666,7 +683,7 @@ impl Expression {
                 expression.left.has_aggregate(scope) || expression.right.has_aggregate(scope)
             }
             Self::Case(case) => case.expressions().any(|value| value.has_aggregate(scope)),
-            Self::Bitwise { operands, .. } | Self::Substring { operands, .. } | Self::ArrayCall { operands, .. } | Self::VectorCall { operands, .. } =>
+            Self::Bitwise { operands, .. } | Self::Substring { operands, .. } | Self::ArrayCall { operands, .. } | Self::ArrayLambda { operands, .. } | Self::VectorCall { operands, .. } =>
                 operands.iter().any(|value| value.has_aggregate(scope)),
             Self::Negate(value) | Self::Cast { value, .. } => value.has_aggregate(scope),
             Self::Predicate(predicate) => predicate.any_operand(|value| value.has_aggregate(scope)),
@@ -680,7 +697,7 @@ impl Expression {
             Self::Window(_) => true,
             Self::Arithmetic(value) => value.left.has_window(scope) || value.right.has_window(scope),
             Self::Case(case) => case.expressions().any(|value| value.has_window(scope)),
-            Self::Bitwise { operands, .. } | Self::Substring { operands, .. } | Self::ArrayCall { operands, .. } | Self::VectorCall { operands, .. } =>
+            Self::Bitwise { operands, .. } | Self::Substring { operands, .. } | Self::ArrayCall { operands, .. } | Self::ArrayLambda { operands, .. } | Self::VectorCall { operands, .. } =>
                 operands.iter().any(|value| value.has_window(scope)),
             Self::Negate(value) | Self::Cast { value, .. } => value.has_window(scope),
             Self::Predicate(predicate) => predicate.any_operand(|value| value.has_window(scope)),
@@ -710,7 +727,7 @@ impl Expression {
             Self::Arithmetic(expression) => return expression.ty,
             Self::Cast { output, .. } => return output.scalar_type(),
             Self::Substring { ty, .. } => return Some(*ty),
-            Self::ArrayCall { ty, .. } | Self::VectorCall { ty, .. } => return *ty,
+            Self::ArrayCall { ty, .. } | Self::ArrayLambda { ty, .. } | Self::VectorCall { ty, .. } => return *ty,
             Self::Bitwise { ty, .. } => return *ty,
             Self::Case(case) => return case.ty,
             Self::Literal(literal) => return Some(literal.ty),
@@ -721,7 +738,7 @@ impl Expression {
             Self::Predicate(predicate) => return Some(predicate.ty()),
             Self::Boolean(_) => (ScalarType::Integer(Signed(Bits8)), 1, 1),
             Self::Null | Self::Negate(_) | Self::DateUnit(_) | Self::UserVariable(_) | Self::Parameter(_)
-            | Self::Row(_) | Self::Quantified { .. } => return None,
+            | Self::Row(_) | Self::Quantified { .. } | Self::LambdaParameter(_) => return None,
         };
         Some(ColumnType {
             scalar,

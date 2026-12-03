@@ -77,6 +77,7 @@ pub(crate) struct Namespace<'scope, 'sql> {
     pub(crate) set_output: bool,
     pub(crate) duplicate_key: Option<&'scope crate::insert::DuplicateKeyScope<'scope, 'sql>>,
     pub(crate) query: Option<QueryScope<'scope, 'sql>>,
+    pub(crate) lambda: Option<&'sql Node>,
 }
 
 impl<'scope, 'sql> Namespace<'scope, 'sql> {
@@ -93,6 +94,7 @@ impl<'scope, 'sql> Namespace<'scope, 'sql> {
             set_output: false,
             duplicate_key: None,
             query: None,
+            lambda: None,
         }
     }
 
@@ -133,6 +135,14 @@ pub(crate) fn bind_subquery<'sql, E>(
     let Some(frame) = scope.query else {
         return Ok(None);
     };
+    if scope.lambda.is_some_and(|lambda| {
+        sql_parser::embedded_sql_symbols(syntax, frame.original_sql).iter().any(|symbol| {
+            symbol.node.kind() == sql_parser::NodeKind::Column
+                && lambda.lambda_parameter(&symbol.name).is_some()
+        })
+    }) {
+        return Ok(None);
+    }
     let Some(query) = bind_query_block(
         syntax,
         frame.original_sql,

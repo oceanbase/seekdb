@@ -2360,6 +2360,8 @@ pub(crate) mod ffi {
         fn frame_bound_has_unit(bound: &Node) -> bool;
         fn frame_bound_unit(bound: &Node) -> &Node;
         fn lambda_parameters(lambda: &Node) -> &[Node];
+        fn lambda_parameter_index(lambda: &Node, name: &[u8]) -> i64;
+        fn lambda_has_duplicate_parameters(lambda: &Node) -> bool;
         fn lambda_body(lambda: &Node) -> &Node;
         fn collection_lambda(call: &Node) -> &Node;
         fn fulltext_columns(expression: &Node) -> &[Node];
@@ -2524,7 +2526,8 @@ use crate::expression::{
     is_literal, is_test, json_column_type,
     json_document, json_empty_default, json_error_default,
     json_options, json_path, json_returning,
-    lambda_body, lambda_parameters, like_escape, like_has_escape,
+    lambda_body, lambda_has_duplicate_parameters, lambda_parameter_index, lambda_parameters,
+    like_escape, like_has_escape,
     logical_operands, membership_expressions, membership_query, membership_source, named_argument_name,
     named_argument_value, named_window_definition, named_window_name, parenthesized_expression,
     odbc_action, odbc_operand, placeholder_index, predicate_negated, predicate_subject,

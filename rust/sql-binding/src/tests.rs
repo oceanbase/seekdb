@@ -207,6 +207,59 @@ fn array_access_binds_the_child_type_and_preserves_membership_order() {
 }
 
 #[test]
+fn nested_array_lambdas_bind_inner_body_and_outer_input_separately() {
+    let sql = b"SELECT array_map((x,y) -> (array_map(y -> (y+1), x)), [[1],[2,3]], [4,5])";
+    let parsed = parse_query(sql);
+    let bound = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+        .unwrap().unwrap();
+    let Expression::ArrayLambda { function: crate::LambdaFunction::Map, operands, .. } =
+        &bound.projection[0].expression
+    else {
+        panic!("expected a bound outer array lambda");
+    };
+    let Expression::ArrayLambda { operands: inner, .. } = &operands[0] else {
+        panic!("expected a bound inner array lambda");
+    };
+    let [Expression::Arithmetic(body), Expression::LambdaParameter(0)] = inner.as_ref() else {
+        panic!("expected the enclosing array argument and the inner body");
+    };
+    assert!(matches!(body.left, Expression::LambdaParameter(0)));
+    assert!(matches!(body.right, Expression::SignedInteger { value: 1, .. }));
+}
+
+#[test]
+fn lambda_parameter_names_are_case_sensitive_and_duplicates_precede_arity() {
+    let bind = |sql: &'static [u8]| {
+        let syntax = parse_query(sql);
+        bind_query(syntax.root(), sql, QueryContext::default(), &TestCatalog)
+            .map(|query| query.is_some())
+    };
+    let sql = b"SELECT array_map((a,A) -> (a-A), [5], [2]), array_map(x -> (1), [1]), \
+        array_map(x -> (CASE WHEN x>1 THEN x ELSE 0 END), [1,2])";
+    let syntax = parse_query(sql);
+    let query = bind_query(syntax.root(), sql, QueryContext::default(), &TestCatalog)
+        .unwrap().unwrap();
+    let Expression::ArrayLambda { operands, .. } = &query.projection[0].expression else {
+        panic!("expected a bound two-argument lambda");
+    };
+    let Expression::Arithmetic(body) = &operands[0] else { panic!("expected subtraction") };
+    assert!(matches!(body.left, Expression::LambdaParameter(0)));
+    assert!(matches!(body.right, Expression::LambdaParameter(1)));
+    assert!(matches!(query.projection[1].expression.scalar_type().unwrap().scalar,
+        ScalarType::Array { element: crate::types::ArrayElement::Integer(Signed(Bits64)), depth: 1 }));
+    assert!(matches!(&query.projection[2].expression, Expression::ArrayLambda { operands, .. }
+        if matches!(operands[0], Expression::Case(_))));
+    assert!(matches!(
+        bind(b"SELECT array_map((a,a) -> (a), [1])"),
+        Err(BindError::DuplicateLambdaParameter)
+    ));
+    assert!(matches!(
+        bind(b"SELECT array_map((a,b) -> (a), [1])"),
+        Err(BindError::LambdaArgumentCount)
+    ));
+}
+
+#[test]
 fn array_agg_binds_distinct_and_its_own_ordering() {
     let sql = b"SELECT array_agg(DISTINCT a ORDER BY 1 DESC NULLS FIRST, a ASC) FROM array_tab";
     let parsed = parse_query(sql);

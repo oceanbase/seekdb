@@ -149,19 +149,7 @@ fn result_type(function: ArrayFunction, operands: &[Expression]) -> Option<Colum
             if is_null(index) {
                 return None;
             }
-            match input.scalar_type()?.scalar {
-                ScalarType::Array {
-                    element: ArrayElement::Vector(dimensions),
-                    depth: 1,
-                } => ColumnType {
-                    scalar: ScalarType::DenseVector(dimensions),
-                    ..collection_type(ArrayElement::Vector(dimensions), 1, true)
-                },
-                ScalarType::Array { element, depth } if depth > 1 => {
-                    collection_type(element, depth - 1, true)
-                }
-                _ => element_type(scalar_element(input)?)?,
-            }
+            array_child_type(input)?
         }
         Position => integer_type(Signed(Bits64), 20, 20),
         Distinct | Compact | Sort | Slice => {
@@ -177,6 +165,22 @@ fn result_type(function: ArrayFunction, operands: &[Expression]) -> Option<Colum
         // These functions derive their type from operand conversion or collection merging.
         ToString | Concat | Append | Prepend | Remove | Difference | Range | Union | Intersect
         | Except => return None,
+    })
+}
+
+pub(crate) fn array_child_type(input: &Expression) -> Option<ColumnType> {
+    Some(match input.scalar_type()?.scalar {
+        ScalarType::Array {
+            element: ArrayElement::Vector(dimensions),
+            depth: 1,
+        } => ColumnType {
+            scalar: ScalarType::DenseVector(dimensions),
+            ..collection_type(ArrayElement::Vector(dimensions), 1, true)
+        },
+        ScalarType::Array { element, depth } if depth > 1 => {
+            collection_type(element, depth - 1, true)
+        }
+        _ => element_type(scalar_element(input)?)?,
     })
 }
 

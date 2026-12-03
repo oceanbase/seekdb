@@ -1268,6 +1268,10 @@ int binding::report_error(const Diagnostic &result)
     case Status::QualifiedUsingColumn:
       return OB_ERR_QUALIFIER_EXISTS_FOR_USING_COLUMN;
     case Status::DistinctNotAllowed: return OB_DISTINCT_NOT_ALLOWED;
+    case Status::DuplicateLambdaParameter: return OB_ERR_PARAM_DUPLICATE;
+    case Status::LambdaArgumentCount:
+      LOG_USER_ERROR(OB_ERR_PARAM_SIZE, static_cast<int>(sizeof("lambda function") - 1), "lambda function");
+      return OB_ERR_PARAM_SIZE;
     case Status::InvalidAggregate:
       return OB_ERR_INVALID_GROUP_FUNC_USE;
     case Status::InvalidGroupKey: {
@@ -1600,6 +1604,7 @@ struct BoundExpressions {
   const CteScope *ctes = nullptr;
   const ObIArray<ObRawExpr *> *insert_source_columns = nullptr;
   const ObIArray<ObRawExpr *> *write_coalesced = nullptr;
+  const ObIArray<ObRawExpr *> *lambda_inputs = nullptr;
 
   int lower(const binding::ExpressionBinding &expression, ObRawExpr *&expr);
   int lower_outer(binding::ExpressionBinding expression, ObRawExpr *&expr);
@@ -1609,6 +1614,7 @@ struct BoundExpressions {
   int lower_window(const binding::WindowBinding &window, ObRawExpr *&expr);
   int share(ObRawExpr *&expr);
   int lower_operation(const binding::OperationBinding &operation, ObRawExpr *&expr, size_t index);
+  int lower_array_lambda(const binding::OperationBinding &operation, ObItemType type, ObRawExpr *&expr);
   int lower_aggregate(size_t index, const binding::OperationBinding &operation,
                       ObItemType type, ObRawExpr *&expr);
   int create_aggregate(ObItemType type, size_t first, size_t count,
@@ -1752,6 +1758,18 @@ int BoundExpressions::lower(const binding::ExpressionBinding &value, ObRawExpr *
       OZ(function->init_param_exprs(1));
       OZ(function->add_param_expr(column));
       OX(expr = function);
+      break;
+    }
+    case Kind::LambdaParameter: {
+      CK(OB_NOT_NULL(lambda_inputs));
+      CK(value.relation < static_cast<size_t>(lambda_inputs->count()));
+      ObVarRawExpr *parameter = nullptr;
+      OZ(params.expr_factory_->create_raw_expr(T_EXEC_VAR, parameter));
+      if (OB_SUCC(ret)) {
+        parameter->set_ref_index(value.relation);
+        parameter->set_ref_expr(lambda_inputs->at(value.relation));
+        expr = parameter;
+      }
       break;
     }
     case Kind::Operation:
@@ -2122,6 +2140,10 @@ ObItemType bound_operation_type(binding::OperationKind kind)
     case Kind::AggregateBitOr: return T_FUN_SYS_BIT_OR;
     case Kind::AggregateBitXor: return T_FUN_SYS_BIT_XOR;
     case Kind::Count: return T_FUN_COUNT;
+    case Kind::ArrayMap: return T_FUNC_SYS_ARRAY_MAP;
+    case Kind::ArrayFilter: return T_FUNC_SYS_ARRAY_FILTER;
+    case Kind::ArrayFirst: return T_FUNC_SYS_ARRAY_FIRST;
+    case Kind::ArraySortBy: return T_FUNC_SYS_ARRAY_SORTBY;
     case Kind::ArrayAgg: return T_FUNC_SYS_ARRAY_AGG;
     case Kind::Sum: return T_FUN_SUM;
     case Kind::Avg: return T_FUN_AVG;
@@ -2333,6 +2355,8 @@ int BoundExpressions::lower_operation(const binding::OperationBinding &operation
     OZ(function->init_param_exprs(operation.operand_count));
     OZ(append_operation_operands(operation, bound.operands, lower_value, *function));
     OX(expr = function);
+  } else if (IS_ARRAY_MAP_OP(type)) {
+    OZ(lower_array_lambda(operation, type, expr));
   } else if (operation.aggregation != binding::Aggregation::None) {
     OZ(lower_aggregate(index, operation, type, expr));
   } else if (kind == Kind::And || kind == Kind::Or || kind == Kind::Xor || kind == Kind::Row) {
@@ -2449,6 +2473,39 @@ int try_lower_load_value(const peg::Node &syntax, ObResolverParams &params,
           : report_error(value.diagnostic);
     }
   }
+  return ret;
+}
+
+int BoundExpressions::lower_array_lambda(const binding::OperationBinding &operation,
+                                         ObItemType type, ObRawExpr *&expr)
+{
+  int ret = OB_SUCCESS;
+  const size_t first = operation.first_operand;
+  const size_t count = operation.operand_count;
+  CK(first <= bound.operands.size(), count <= bound.operands.size() - first);
+  ObSEArray<ObRawExpr *, 4> arrays;
+  for (size_t i = 0; OB_SUCC(ret) && i < count; ++i) {
+    ObRawExpr *array = nullptr;
+    OZ(lower(bound.operands[first + i], array));
+    OZ(arrays.push_back(array));
+  }
+  ObRawExpr *body = nullptr;
+  if (OB_SUCC(ret)) {
+    const auto *outer = lambda_inputs;
+    lambda_inputs = &arrays;
+    ret = lower(operation.left, body);
+    lambda_inputs = outer;
+  }
+  ObSysFunRawExpr *function = nullptr;
+  OZ(params.expr_factory_->create_raw_expr(type, function));
+  // The raw expression printer uses this spelling for the collection lambda family.
+  OX(function->set_func_name(ObString::make_string("array_map")));
+  OZ(function->init_param_exprs(count + 1));
+  OZ(function->add_param_expr(body));
+  for (auto *array : arrays) {
+    OZ(function->add_param_expr(array));
+  }
+  OX(expr = function);
   return ret;
 }
 

@@ -886,6 +886,7 @@ impl<'sql> JoinInput<'sql> {
                     set_output: false,
                     duplicate_key: None,
                     query: Some(frame),
+                    lambda: None,
                 };
                 return conditions
                     .bind(&namespace, context, ColumnScope::On, parameters)
