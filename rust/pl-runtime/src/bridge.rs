@@ -264,6 +264,7 @@ mod ffi {
         slot: usize,
         in_body: bool,
         writable: bool,
+        decimal_int: bool,
         ty: RoutineType,
     }
 
@@ -1401,6 +1402,7 @@ fn compile_body(
             in_body: variable.in_body,
             ty: decode_routine_type(&variable.ty, calendar_dates)?,
             writable: variable.writable,
+            decimal_int: variable.decimal_int,
         })
     };
     let can_cast = |source, target| ffi::overload_cast_supported(

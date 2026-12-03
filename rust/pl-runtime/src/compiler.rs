@@ -83,6 +83,7 @@ pub struct PackageVariable {
     pub in_body: bool,
     pub ty: SqlType,
     pub writable: bool,
+    pub decimal_int: bool,
 }
 
 pub struct Parameter<'a> {
@@ -4154,8 +4155,8 @@ impl<'a> Binder<'a> {
                 let scope = package_scope.ok_or(CompileError::Unsupported)?;
                 let actual_type = |index: usize| {
                     let (ty, package_variable) = actuals[index];
-                    // Package DECIMAL fields can carry a host decimal-integer storage type.
-                    if package_variable.is_some() && matches!(ty, Some(SqlType::Decimal(_))) { None } else { ty }
+                    // DECIMAL stored as DecimalInt has a different host overload class.
+                    if package_variable.is_some_and(|variable| variable.decimal_int) { None } else { ty }
                 };
                 let selected = self.select_package_overload(
                     statement.span().start, candidates, arguments, actual_type, scope.can_cast,
@@ -4226,7 +4227,7 @@ impl<'a> Binder<'a> {
                                 }
                             }
                             if let Some(variable) = package_variable {
-                                if formal.mode != ProcedureMode::In && (selected_overload || !variable.writable) {
+                                if formal.mode != ProcedureMode::In && !variable.writable {
                                     return Err(CompileError::Unsupported);
                                 }
                                 // The current call interface evaluates package OUT operands without writing them back.

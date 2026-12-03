@@ -1427,6 +1427,7 @@ runtime::PackageVariable runtime::lookup_package_variable(const NativeSqlPrepare
           result.slot = slot;
           result.in_body = scope == context.package_body_;
           result.writable = !variable->is_readonly() && !variable->is_not_null() && !type.is_not_null();
+          result.decimal_int = type.get_data_type()->get_meta_type().is_decimal_int();
           result.ty = to_routine_type(*type.get_data_type());
         }
         return result;
