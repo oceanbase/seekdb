@@ -2352,6 +2352,10 @@ mod ffi {
         code: i32,
         status: CatalogRemovalStatus,
     }
+    struct CatalogPartitionRoutingResult {
+        check: CatalogRemovalResult,
+        slots: Vec<i64>,
+    }
 
     struct CatalogSubpartitionParent {
         code: i32,
@@ -4544,6 +4548,9 @@ mod ffi {
         fn validate_catalog_partition_removal(
             operation: CatalogRemovalOperation, facts: CatalogRemovalFacts, catalog: &PartitionRemovalCatalog,
         ) -> CatalogRemovalResult;
+        fn route_catalog_partition_removal(
+            catalog: &PartitionRemovalCatalog, requests: i64, existing: i64,
+        ) -> CatalogPartitionRoutingResult;
         fn route_catalog_subpartition_removal(
             catalog: &SubpartitionRemovalCatalog, truncate: bool, requests: usize, parents: usize,
         ) -> SubpartitionRoutingResult;
@@ -10299,10 +10306,50 @@ fn route_catalog_subpartition_removal(
     ffi::SubpartitionRoutingResult { code, status, routes }
 }
 
+fn catalog_partition_removal_name(
+    catalog: &ffi::PartitionRemovalCatalog, source: crate::partition_definition::RemovalNameSource, index: i64,
+) -> Result<&[u8], i32> {
+    use crate::partition_definition::RemovalNameSource;
+    let fact = ffi::read_removal_partition_name(catalog, matches!(source, RemovalNameSource::Requested), index);
+    service_result(fact.code).map(|()| fact.name)
+}
+
+fn catalog_partition_removal_result(
+    result: Result<(), crate::partition_definition::CatalogRemovalError<i32>>,
+) -> ffi::CatalogRemovalResult {
+    use crate::partition_definition::CatalogRemovalError as Error;
+    use ffi::CatalogRemovalStatus as Status;
+    let status = match result {
+        Ok(()) => Status::Valid,
+        Err(Error::Read(code)) => return ffi::CatalogRemovalResult { code, status: Status::Valid },
+        Err(Error::MissingRequest) => Status::MissingRequest,
+        Err(Error::NotPartitioned) => Status::NotPartitioned,
+        Err(Error::RequiresRangeOrList) => Status::RequiresRangeOrList,
+        Err(Error::ForeignKey) => Status::ForeignKey,
+        Err(Error::LastPartition) => Status::LastPartition,
+        Err(Error::UnknownPartition) => Status::UnknownPartition,
+    };
+    ffi::CatalogRemovalResult { code: 0, status }
+}
+
+fn route_catalog_partition_removal(
+    catalog: &ffi::PartitionRemovalCatalog, requests: i64, existing: i64,
+) -> ffi::CatalogPartitionRoutingResult {
+    let mut slots = Vec::new();
+    let result = crate::partition_definition::visit_catalog_partition_targets(
+        requests, existing, |source, index| catalog_partition_removal_name(catalog, source, index),
+        ffi::creation_column_names_equal, |slot| slots.push(slot),
+    );
+    if result.is_err() {
+        slots.clear();
+    }
+    ffi::CatalogPartitionRoutingResult { check: catalog_partition_removal_result(result), slots }
+}
+
 fn validate_catalog_partition_removal(
     operation: ffi::CatalogRemovalOperation, facts: ffi::CatalogRemovalFacts, catalog: &ffi::PartitionRemovalCatalog,
 ) -> ffi::CatalogRemovalResult {
-    use crate::partition_definition::{self, CatalogRemovalError as Error, RemovalCatalogFacts, RemovalNameSource};
+    use crate::partition_definition::{self, RemovalCatalogFacts};
     use ffi::CatalogRemovalOperation as Operation;
     use ffi::CatalogRemovalStatus as Status;
     let operation = match operation {
@@ -10327,23 +10374,10 @@ fn validate_catalog_partition_removal(
             let key = ffi::read_removal_foreign_key(catalog, index);
             (key.parent, key.child)
         }),
-        |source, index| {
-            let fact = ffi::read_removal_partition_name(catalog, matches!(source, RemovalNameSource::Requested), index);
-            service_result(fact.code).map(|()| fact.name)
-        },
+        |source, index| catalog_partition_removal_name(catalog, source, index),
         ffi::creation_column_names_equal,
     );
-    let status = match result {
-        Ok(()) => Status::Valid,
-        Err(Error::Read(code)) => return ffi::CatalogRemovalResult { code, status: Status::Valid },
-        Err(Error::MissingRequest) => Status::MissingRequest,
-        Err(Error::NotPartitioned) => Status::NotPartitioned,
-        Err(Error::RequiresRangeOrList) => Status::RequiresRangeOrList,
-        Err(Error::ForeignKey) => Status::ForeignKey,
-        Err(Error::LastPartition) => Status::LastPartition,
-        Err(Error::UnknownPartition) => Status::UnknownPartition,
-    };
-    ffi::CatalogRemovalResult { code: 0, status }
+    catalog_partition_removal_result(result)
 }
 
 fn validate_partition_removal(

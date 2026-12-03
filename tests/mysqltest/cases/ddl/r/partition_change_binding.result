@@ -607,4 +607,58 @@ p1	d2
 p1	other1
 p2	other2
 DROP TABLE child_routes;
+CREATE TABLE parent_routes (a INT,b INT,v INT,PRIMARY KEY(a,b),KEY ib(b)) PARTITION BY RANGE(a) SUBPARTITION BY LIST(b) (   PARTITION low_a VALUES LESS THAN(10) (SUBPARTITION low_b VALUES IN(1),SUBPARTITION low_other VALUES IN(DEFAULT)),   PARTITION `区域` VALUES LESS THAN(20) (SUBPARTITION middle_b VALUES IN(1),SUBPARTITION middle_other VALUES IN(DEFAULT)),   PARTITION high_a VALUES LESS THAN(30) (SUBPARTITION high_b VALUES IN(1),SUBPARTITION high_other VALUES IN(DEFAULT)),   PARTITION max_a VALUES LESS THAN(MAXVALUE) (SUBPARTITION max_b VALUES IN(1),SUBPARTITION max_other VALUES IN(DEFAULT)));
+CREATE INDEX ig ON parent_routes(v) GLOBAL PARTITION BY HASH(v) PARTITIONS 3;
+INSERT INTO parent_routes VALUES(1,1,41),(1,2,42),(11,1,51),(11,2,52),(21,1,61),(21,2,62),(31,1,71),(31,2,72);
+ALTER TABLE parent_routes TRUNCATE PARTITION High_A,missing;
+ERROR HY000: Error in list of partitions to DROP
+SELECT a,b,v FROM parent_routes FORCE INDEX(ig) WHERE v IN(41,51,61,71) ORDER BY a,b;
+a	b	v
+1	1	41
+11	1	51
+21	1	61
+31	1	71
+ALTER TABLE parent_routes TRUNCATE PARTITION High_A,`区域`;
+SELECT a,b,v FROM parent_routes FORCE INDEX(ib) WHERE b=1 ORDER BY a,b;
+a	b	v
+1	1	41
+31	1	71
+SELECT a,b,v FROM parent_routes FORCE INDEX(ig) WHERE v IN(41,51,61,71) ORDER BY a,b;
+a	b	v
+1	1	41
+31	1	71
+INSERT INTO parent_routes VALUES(12,1,53),(22,1,63);
+ALTER TABLE parent_routes DROP PARTITION (high_a,low_a);
+SELECT a,b,v FROM parent_routes FORCE INDEX(ig) WHERE v IN(41,53,63,71) ORDER BY a,b;
+a	b	v
+12	1	53
+31	1	71
+SHOW CREATE TABLE parent_routes;
+Table	Create Table
+parent_routes	CREATE TABLE `parent_routes` (
+  `a` int(11) NOT NULL,
+  `b` int(11) NOT NULL,
+  `v` int(11) DEFAULT NULL,
+  PRIMARY KEY (`a`, `b`),
+  KEY `ib` (`b`) BLOCK_SIZE 16384 LOCAL,
+  KEY `ig` (`v`) BLOCK_SIZE 16384 GLOBAL
+ partition by hash(v)
+(partition `p0`,
+partition `p1`,
+partition `p2`)
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ partition by range(a) subpartition by list(b)
+(partition `区域` values less than (20) (
+subpartition `middle_b` values in (1),
+subpartition `middle_other` values in (DEFAULT)),
+partition `max_a` values less than (MAXVALUE) (
+subpartition `max_b` values in (1),
+subpartition `max_other` values in (DEFAULT)))
+SELECT PARTITION_NAME,SUBPARTITION_NAME FROM information_schema.PARTITIONS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='parent_routes' ORDER BY PARTITION_ORDINAL_POSITION,SUBPARTITION_ORDINAL_POSITION;
+PARTITION_NAME	SUBPARTITION_NAME
+区域	middle_b
+区域	middle_other
+max_a	max_b
+max_a	max_other
+DROP TABLE parent_routes;
 DROP DATABASE ddl_partition_binding;

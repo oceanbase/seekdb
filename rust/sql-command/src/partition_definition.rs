@@ -339,22 +339,31 @@ pub(crate) fn validate_catalog_removal<'a, E>(
     if matches!(operation, Drop) && facts.requested_count >= facts.existing_count {
         return Err(Error::LastPartition);
     }
-    for requested in 0..facts.requested_count {
-        if facts.existing_count <= 0 {
+    visit_catalog_partition_targets(facts.requested_count, facts.existing_count, read_name, equal, |_| ())
+}
+
+pub(crate) fn visit_catalog_partition_targets<'a, E>(
+    requests: i64,
+    existing: i64,
+    read_name: impl Fn(RemovalNameSource, i64) -> Result<&'a [u8], E>,
+    equal: impl Fn(&[u8], &[u8]) -> bool,
+    mut visit: impl FnMut(i64),
+) -> Result<(), CatalogRemovalError<E>> {
+    use CatalogRemovalError as Error;
+    for requested in 0..requests {
+        if existing <= 0 {
             return Err(Error::UnknownPartition);
         }
         let target = read_name(RemovalNameSource::Requested, requested).map_err(Error::Read)?;
-        let mut found = false;
-        for existing in 0..facts.existing_count {
-            let name = read_name(RemovalNameSource::Existing, existing).map_err(Error::Read)?;
+        let mut matched = None;
+        for slot in 0..existing {
+            let name = read_name(RemovalNameSource::Existing, slot).map_err(Error::Read)?;
             if equal(name, target) {
-                found = true;
+                matched = Some(slot);
                 break;
             }
         }
-        if !found {
-            return Err(Error::UnknownPartition);
-        }
+        visit(matched.ok_or(Error::UnknownPartition)?);
     }
     Ok(())
 }
@@ -499,6 +508,25 @@ impl<'a> PartitionDefinition<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn partition_routes_match_first_catalog_slot_in_request_order() {
+        use RemovalNameSource::{Existing, Requested};
+        let catalog: [&[u8]; 4] = [b"p0", b"p1", b"P1", b"p3"];
+        let requests: [&[u8]; 2] = [b"P3", b"P1"];
+        let mut slots = Vec::new();
+        visit_catalog_partition_targets(
+            requests.len() as i64,
+            catalog.len() as i64,
+            |source, index| match source {
+                Requested => Ok::<_, ()>(requests[index as usize]),
+                Existing => Ok(catalog[index as usize]),
+            },
+            <[u8]>::eq_ignore_ascii_case,
+            |slot| slots.push(slot),
+        ).unwrap();
+        assert_eq!(slots, vec![3, 1]);
+    }
 
     #[test]
     fn subpartition_routes_keep_first_group_order_and_drop_diagnostic_priority() {

@@ -8975,35 +8975,42 @@ int ObDDLService::gen_inc_table_schema_for_rename_subpart_(
   return ret;
 }
 
-int ObDDLService::gen_inc_table_schema_for_drop_part(
-    const ObTableSchema &orig_table_schema,
-    AlterTableSchema &inc_table_schema)
+static int materialize_partition_removal(const ObTableSchema &original,
+                                         AlterTableSchema &increment,
+                                         AlterTableSchema *deleted)
 {
   int ret = OB_SUCCESS;
-  const int64_t inc_part_num = inc_table_schema.get_part_option().get_part_num();
-  ObPartition **inc_part_array = inc_table_schema.get_part_array();
-  for (int64_t i = 0; i < inc_part_num && OB_SUCC(ret); ++i) {
-    ObPartition *inc_part = inc_part_array[i];
-    ObCheckPartitionMode check_partition_mode = CHECK_PARTITION_MODE_NORMAL;
-    ObPartIterator iter(orig_table_schema, check_partition_mode);
-    const ObPartition *part = NULL;
-    while (OB_SUCC(ret) && OB_SUCC(iter.next(part))) {
-      if (OB_ISNULL(part) || OB_ISNULL(inc_part)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (ObCharset::case_insensitive_equal(inc_part->get_part_name(),
-                                                   part->get_part_name())) {
-        if (OB_FAIL(inc_part->assign(*part))) {
-        }
-        break;
-      }
-    }
-    if (OB_ITER_END == ret) {
+  const int64_t count = increment.get_part_option().get_part_num();
+  auto *inc_parts = increment.get_part_array();
+  auto *del_parts = deleted == nullptr ? nullptr : deleted->get_part_array();
+  if ((count > 0 && OB_ISNULL(inc_parts))
+      || (deleted != nullptr && (OB_ISNULL(inc_parts) || OB_ISNULL(del_parts)
+                                 || count != deleted->get_part_option().get_part_num()))) {
+    ret = OB_ERR_UNEXPECTED;
+  } else {
+    using Status = sql::command::CatalogRemovalStatus;
+    const sql::command::PartitionRemovalCatalog catalog{original, increment};
+    const auto plan = sql::command::route_catalog_partition_removal(catalog, count, original.get_first_part_num());
+    if (plan.check.code != OB_SUCCESS) {
+      ret = plan.check.code;
+    } else if (plan.check.status == Status::UnknownPartition) {
       ret = OB_PARTITION_NOT_EXIST;
+    } else if (plan.check.status != Status::Valid) {
+      ret = OB_ERR_UNEXPECTED;
+    } else {
+      const auto *original_parts = original.get_part_array();
+      for (size_t i = 0; OB_SUCC(ret) && i < plan.slots.size(); ++i) {
+        const auto &part = *original_parts[plan.slots[i]];
+        if (del_parts != nullptr && OB_ISNULL(del_parts[i])) {
+          ret = OB_ERR_UNEXPECTED;
+        } else if (OB_FAIL(inc_parts[i]->assign(part))) {
+        } else if (del_parts != nullptr && OB_FAIL(del_parts[i]->assign(part))) {
+        }
+      }
     }
   }
   return ret;
 }
-
 
 static int subpartition_routing_error(const sql::command::SubpartitionRoutingResult &result)
 {
@@ -9054,49 +9061,6 @@ int ObDDLService::gen_inc_table_schema_for_drop_subpart(const ObTableSchema &ori
         } else if (i == 0) {
           requested.set_part_id(parent.get_part_id());
         }
-      }
-    }
-  }
-  return ret;
-}
-
-int ObDDLService::gen_inc_table_schema_for_trun_part(
-    const ObTableSchema &orig_table_schema,
-    AlterTableSchema &inc_table_schema,
-    AlterTableSchema &del_table_schema)
-{
-  int ret = OB_SUCCESS;
-  const int64_t inc_part_num = inc_table_schema.get_part_option().get_part_num();
-  ObPartition **inc_part_array = inc_table_schema.get_part_array();
-  const int64_t del_part_num = del_table_schema.get_part_option().get_part_num();
-  ObPartition **del_part_array = del_table_schema.get_part_array();
-  if (OB_ISNULL(inc_part_array) || OB_ISNULL(del_part_array)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (inc_part_num != del_part_num) {
-    ret = OB_ERR_UNEXPECTED;
-  }
-  for (int64_t i = 0; i < inc_part_num && OB_SUCC(ret); ++i) {
-    ObPartition *inc_part = inc_part_array[i];
-    ObPartition *del_part = del_part_array[i];
-    if (OB_ISNULL(inc_part) || OB_ISNULL(del_part)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      ObCheckPartitionMode check_partition_mode = CHECK_PARTITION_MODE_NORMAL;
-      ObPartIterator iter(orig_table_schema, check_partition_mode);
-      const ObPartition *part = NULL;
-      while (OB_SUCC(ret) && OB_SUCC(iter.next(part))) {
-        if (OB_ISNULL(part)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (ObCharset::case_insensitive_equal(inc_part->get_part_name(),
-                                                     part->get_part_name())) {
-          if (OB_FAIL(inc_part->assign(*part))) {
-          } else if (OB_FAIL(del_part->assign(*part))) {
-          }
-          break;
-        }
-      }
-      if (OB_ITER_END == ret) {
-        ret = OB_PARTITION_NOT_EXIST;
       }
     }
   }
@@ -9815,7 +9779,7 @@ int ObDDLService::alter_table_partitions(const obcall::ObAlterTableArg &alter_ta
     }
   } else if (obcall::ObAlterTableArg::DROP_PARTITION == op_type) {
     if (OB_FAIL(fix_local_idx_part_name_(orig_data_table_schema, orig_table_schema, inc_table_schema))) {
-    } else if (OB_FAIL(gen_inc_table_schema_for_drop_part(orig_table_schema, inc_table_schema))) {
+    } else if (OB_FAIL(materialize_partition_removal(orig_table_schema, inc_table_schema, nullptr))) {
     } else if (OB_FAIL(lock_partitions(trans, inc_table_schema))) {
     } else if (OB_FAIL(ddl_operator.drop_table_partitions(orig_table_schema,
                                                           inc_table_schema,
@@ -9835,8 +9799,7 @@ int ObDDLService::alter_table_partitions(const obcall::ObAlterTableArg &alter_ta
     }
   } else if (obcall::ObAlterTableArg::TRUNCATE_PARTITION == op_type) {
     if (OB_FAIL(fix_local_idx_part_name_(orig_data_table_schema, orig_table_schema, inc_table_schema))) {
-    } else if (OB_FAIL(gen_inc_table_schema_for_trun_part(
-                orig_table_schema, inc_table_schema, del_table_schema))) {
+    } else if (OB_FAIL(materialize_partition_removal(orig_table_schema, inc_table_schema, &del_table_schema))) {
     } else if (OB_FAIL(lock_partitions(trans, del_table_schema))) {
     } else if (OB_FAIL(generate_object_id_for_partition_schema(inc_table_schema))) {
     } else if (OB_FAIL(generate_tablet_id(inc_table_schema))) {
