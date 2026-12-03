@@ -1655,18 +1655,19 @@ int prepare_routine_sql(NativeSqlPrepareContext &context,
       bindings.push_back({type.get_meta_type(), type.get_accuracy(), type.get_obj_type() == ObCharType});
     }
     if (command.op == Op::ScalarQuery || command.op == Op::CaseCompare) {
-      CK (outputs.types_.size() == 1);
+      const bool returns_value = !outputs.types_.empty();
+      CK (outputs.types_.size() <= 1);
       const ObString text(command.sql.size(), reinterpret_cast<const char *>(command.sql.data()));
-      NativeSqlScalar scalar{context.ast_.get_expr_count(), {}, true, bindings.size()};
+      NativeSqlScalar scalar{context.ast_.get_expr_count(), {}, returns_value, bindings.size()};
       ObRawExpr *expression = nullptr;
       if (command.op == Op::CaseCompare) {
-        CK (bindings.size() == 2);
+        CK (bindings.size() == 2 && returns_value);
         OZ (prepare_sql_scalar(context, ObString::make_string("? = ?"), bindings, 0, bindings.size(),
                                 command.source_offset, true, expression));
       } else {
         using Mode = runtime::ScalarQueryMode;
         const auto mode = command.query_mode;
-        const auto *expected_type = mode == Mode::CaseSelector || mode == Mode::CaseOperand
+        const auto *expected_type = !returns_value || mode == Mode::CaseSelector || mode == Mode::CaseOperand
             ? nullptr : &outputs.types_.front();
         OZ (prepare_scalar_query(context, text, bindings, 0, bindings.size(), expected_type,
                                  mode == Mode::Predicate || mode == Mode::CaseOperand, expression));

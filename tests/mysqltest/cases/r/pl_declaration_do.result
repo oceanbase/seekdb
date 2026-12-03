@@ -10,3 +10,7 @@ id	argument
 45	135
 99	42
 DO (SELECT argument FROM events WHERE id = 99);
+CALL evaluate_queries(13, @observed, @caught);
+SELECT @observed, @caught;
+@observed	@caught
+13	1

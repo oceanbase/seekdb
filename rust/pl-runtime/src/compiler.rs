@@ -34,7 +34,7 @@ use sql_parser::{
         case_branches, condition_declaration_value, condition_error_code, condition_is_sqlstate,
         condition_name, condition_sqlstate, control_alternative, control_body, control_condition,
         control_has_alternative, cursor_fetch_targets, cursor_name, cursor_query,
-        declaration_default, declaration_has_default, declaration_names, declaration_type,
+        declaration_default, declaration_has_default, declaration_names, declaration_type, do_expressions,
         handler_body, handler_conditions, handler_continues, labeled_body, loop_target,
         return_expression, routine_call_arguments, routine_sql_statement, signal_condition,
         signal_has_condition, signal_item_expression, signal_item_name, signal_items,
@@ -760,6 +760,7 @@ enum Statement<'a> {
     },
     Set(Vec<Assignment<'a>>),
     Call(&'a Node, Vec<CallArgument<'a>>),
+    Do(Vec<RoutineValue<'a>>),
     Return(RoutineValue<'a>),
     Signal(SignalStatement<'a>),
     Case(CaseStatement<'a>),
@@ -905,6 +906,8 @@ impl<'a> Statement<'a> {
                 block: Block::decode(statement, depth)?,
             }),
             NodeKind::PlReturn => Some(Self::Return(RoutineValue::decode(return_expression(statement))?)),
+            NodeKind::PlDo => Some(Self::Do(do_expressions(statement).iter()
+                .map(RoutineValue::decode).collect::<Option<_>>()?)),
             NodeKind::PlSignal | NodeKind::PlResignal => {
                 Some(Self::Signal(SignalStatement::decode(statement)?))
             }
@@ -2549,7 +2552,7 @@ impl<'a> Binder<'a> {
         };
         match declaration.default {
             Some(RoutineValue::Query(query)) => {
-                let (command, bindings) = self.bind_scalar_query(&query, ty, QueryMode::Declared)?;
+                let (command, bindings) = self.bind_scalar_query(&query, Some(ty), QueryMode::Declared)?;
                 for name in declaration.names {
                     let binding = self.declare(name, ty)?;
                     self.assign_query(command, bindings.clone(), binding.slot);
@@ -2812,7 +2815,7 @@ impl<'a> Binder<'a> {
     fn eval_scalar_query(
         &mut self, query: &PlSqlExpression<'a>, ty: SqlType, mode: QueryMode, warnings: &mut Vec<Address>,
     ) -> Result<NodeId, CompileError> {
-        let (command, bindings) = self.bind_scalar_query(query, ty, mode)?;
+        let (command, bindings) = self.bind_scalar_query(query, Some(ty), mode)?;
         let slot = self.slots;
         self.slots += 1;
         warnings.push(self.instructions.len());
@@ -3493,6 +3496,26 @@ impl<'a> Binder<'a> {
                 } => self.bind_cursor(name, action, &targets)?,
                 Statement::Sql { statement, targets } => self.bind_sql(statement, &targets)?,
                 Statement::Call(statement, arguments) => self.bind_call(statement, &arguments)?,
+                Statement::Do(values) => {
+                    let compound = values.len() > 1;
+                    let mut warnings = Vec::new();
+                    for value in values {
+                        match value {
+                            RoutineValue::Scalar(input) => {
+                                let expression = self.bind_input(&input, None)?;
+                                self.instructions.push(Instruction::Evaluate(expression));
+                            }
+                            RoutineValue::Query(query) => {
+                                let (command, bindings) = self.bind_scalar_query(&query, None, QueryMode::Declared)?;
+                                if compound {
+                                    warnings.push(self.instructions.len());
+                                }
+                                self.instructions.push(Instruction::Sql { command, bindings, outputs: Box::new([]) });
+                            }
+                        }
+                    }
+                    self.finish_sql_warnings(start, &warnings);
+                }
                 Statement::Return(input) => {
                     let target = self
                         .return_type
@@ -3500,7 +3523,7 @@ impl<'a> Binder<'a> {
                     let result = match input {
                         RoutineValue::Scalar(input) => self.bind_assignment(&input, target)?,
                         RoutineValue::Query(query) => {
-                            let (command, bindings) = self.bind_scalar_query(&query, target, QueryMode::Declared)?;
+                            let (command, bindings) = self.bind_scalar_query(&query, Some(target), QueryMode::Declared)?;
                             let slot = self.slots;
                             self.slots += 1;
                             self.assign_query(command, bindings, slot);
@@ -3529,7 +3552,7 @@ impl<'a> Binder<'a> {
                                             self.instructions.push(Instruction::Assign { slot: target.slot, expression });
                                         }
                                         RoutineValue::Query(query) => {
-                                            let (command, bindings) = self.bind_scalar_query(query, target.ty, QueryMode::Declared)?;
+                                            let (command, bindings) = self.bind_scalar_query(query, Some(target.ty), QueryMode::Declared)?;
                                             self.assign_query(command, bindings, target.slot);
                                         }
                                     }
@@ -3653,7 +3676,7 @@ impl<'a> Binder<'a> {
     }
 
     fn bind_scalar_query(
-        &mut self, query: &PlSqlExpression<'a>, output: SqlType, mode: QueryMode,
+        &mut self, query: &PlSqlExpression<'a>, output: Option<SqlType>, mode: QueryMode,
     ) -> Result<(crate::SqlId, Box<[NodeId]>), CompileError> {
         let BoundSqlExpression { sql, values, locals } = self.bind_sql_expression(query)?;
         let command = self.add_sql(BoundSql {
@@ -3661,7 +3684,7 @@ impl<'a> Binder<'a> {
             route_position: None,
             sql,
             inputs: locals.into_iter().map(|binding| binding.ty).collect(),
-            outputs: vec![output],
+            outputs: output.into_iter().collect(),
         })?;
         Ok((command, values))
     }
@@ -3988,6 +4011,7 @@ pub fn compile_routine(
         root.kind(),
         NodeKind::PlBlock
             | NodeKind::PlReturn
+            | NodeKind::PlDo
             | NodeKind::PlSql
             | NodeKind::PlSignal
             | NodeKind::PlResignal

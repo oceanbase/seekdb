@@ -16,13 +16,25 @@ BEGIN
   DO record_value(a + 2), record_value(a + 3);
   SET total = a + b + c;
 END//
+CREATE PROCEDURE evaluate_queries(IN chosen BIGINT, OUT observed BIGINT, OUT caught BIGINT)
+BEGIN
+  DECLARE CONTINUE HANDLER FOR 1242 SET caught = 1;
+  SET caught = 0;
+  DO (SELECT @do_observed := chosen),
+     (SELECT argument FROM events),
+     (SELECT @do_observed := 999);
+  SET observed = (SELECT @do_observed);
+END//
 DELIMITER ;//
 --enable_query_log
 CALL execute_values(99, @total);
 SELECT @total;
 SELECT * FROM events ORDER BY id, argument;
 DO (SELECT argument FROM events WHERE id = 99);
+CALL evaluate_queries(13, @observed, @caught);
+SELECT @observed, @caught;
 --disable_query_log
+DROP PROCEDURE evaluate_queries;
 DROP PROCEDURE execute_values;
 DROP FUNCTION record_value;
 DROP TABLE events;

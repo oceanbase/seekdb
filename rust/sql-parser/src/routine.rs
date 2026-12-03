@@ -14,7 +14,7 @@
 
 use crate::node::{Kind, Node};
 
-pub(crate) fn do_expressions(node: &Node) -> &[Node] {
+pub fn do_expressions(node: &Node) -> &[Node] {
     &node.children
 }
 
