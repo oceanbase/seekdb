@@ -1150,6 +1150,7 @@ fn string_edit_type(
         }
         StringEditFunction::Repeat => {
             const REPEAT_VARCHAR_WIDTH: i32 = 512;
+            const MAX_TEXT_LENGTH: i32 = 65_535;
             let source_is_character = source.scalar_type().is_some_and(|ty| {
                 matches!(ty.scalar, ScalarType::Character | ScalarType::Varchar)
             });
@@ -1160,10 +1161,14 @@ fn string_edit_type(
                 return None;
             }
             let width = i64::from(output.length).checked_mul(count)?;
-            (width <= i64::from(REPEAT_VARCHAR_WIDTH)).then_some(ColumnType {
-                length: REPEAT_VARCHAR_WIDTH,
-                ..output
-            })
+            let (scalar, length) = if width <= i64::from(REPEAT_VARCHAR_WIDTH) {
+                (ScalarType::Varchar, REPEAT_VARCHAR_WIDTH)
+            } else if width <= i64::from(MAX_TEXT_LENGTH) {
+                (ScalarType::Text, MAX_TEXT_LENGTH / 4)
+            } else {
+                (ScalarType::LongText, MAX_LONG_TEXT_LENGTH / 4)
+            };
+            Some(ColumnType { scalar, length, ..output })
         }
     }
 }
