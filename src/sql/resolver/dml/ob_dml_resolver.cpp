@@ -4493,7 +4493,12 @@ int32_t binding::TableSchemaReader::read_partition_ids(rust::Slice<const uint8_t
 int binding::lower_partitions(rust::Slice<const peg::Node> nodes, const ObTableSchema &schema,
                               ObIAllocator &allocator, ObIArray<uint64_t> &ids, ObIArray<ObString> &names)
 {
-  const auto bound = bind_partitions(nodes, TableSchemaReader(schema));
+  return lower_partitions(bind_partitions(nodes, TableSchemaReader(schema)), schema, allocator, ids, names);
+}
+
+int binding::lower_partitions(const PartitionBinding &bound, const ObTableSchema &schema,
+                              ObIAllocator &allocator, ObIArray<uint64_t> &ids, ObIArray<ObString> &names)
+{
   int ret = bound.error;
   if (ret == OB_UNKNOWN_PARTITION) {
     const ObString name = syntax_text(bound.failed_name);

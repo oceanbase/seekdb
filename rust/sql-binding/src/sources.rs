@@ -351,7 +351,8 @@ impl<'sql> SourceInput<'sql> {
                         next_id += 1;
                         if let Some(table) = node.as_named_query_table()
                             .filter(|table| allow_table_options
-                                || (table.index_hints.is_empty() && table.sampling.is_none() && table.snapshot.is_none()))
+                                || (table.index_hints.is_empty() && table.sampling.is_none()
+                                    && table.snapshot.is_none()))
                         {
                             completed.push(Subtree {
                                 id,
@@ -445,12 +446,12 @@ impl<'sql> SourceInput<'sql> {
             } else {
                 None
             };
-            Some((source, name, cte, table.snapshot))
+            Some((source, name, cte, table.snapshot, table.partitions))
         }).collect() else {
             return Ok(None);
         };
         let mut lookups = read_catalog_tables(
-            named.iter().filter_map(|(source, _, cte, _)| cte.is_none().then_some(source)),
+            named.iter().filter_map(|(source, _, cte, _, _)| cte.is_none().then_some(source)),
             catalog,
             frame.view.inside_definition(),
         ).into_iter();
@@ -464,9 +465,9 @@ impl<'sql> SourceInput<'sql> {
         for (id, node) in self.nodes {
             let source = match node {
                 SourceInputNode::Table => {
-                    let (source, name, cte, snapshot) = named.next().expect("named FROM source");
+                    let (source, name, cte, snapshot, partitions) = named.next().expect("named FROM source");
                     let relation = if let Some((reference, columns)) = cte {
-                        if source.index_hints.is_some() || snapshot.is_some() {
+                        if source.index_hints.is_some() || snapshot.is_some() || !partitions.is_empty() {
                             return Ok(None);
                         }
                         let relation = match reference {
@@ -501,6 +502,9 @@ impl<'sql> SourceInput<'sql> {
                         else {
                             return Ok(None);
                         };
+                        if crate::bind_source_partitions(&mut scope[relation.0].relation, partitions, catalog).is_none() {
+                            return Ok(None);
+                        }
                         if let Some(snapshot) = snapshot {
                             frame.deferred_child_checks.set(true);
                             let Some(snapshot) = bind_snapshot(snapshot, context, catalog, 0)? else {

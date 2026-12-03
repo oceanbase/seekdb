@@ -260,6 +260,7 @@ pub struct BoundTable<'sql> {
     pub(crate) index_hints: Option<options::TableIndexHints<'sql>>,
     pub(crate) sampling: Option<options::Sampling>,
     pub(crate) snapshot: Option<Box<Expression>>,
+    pub(crate) partitions: Option<Box<PartitionSelection>>,
 }
 
 pub struct OutputColumn<'sql> {
@@ -990,9 +991,32 @@ fn bind_write_target<'sql, C: BindingCatalog>(
         return Ok(None);
     };
     let lookup = read_catalog_tables([&source], catalog, false).pop().expect("one write target");
-    bind_catalog_write_target(
+    let Some(mut table) = bind_catalog_write_target(
         source, lookup, original_sql, ViewScope::root(context.view_definitions), context, catalog,
-    )
+    )? else {
+        return Ok(None);
+    };
+    if bind_source_partitions(&mut table.relation, target.partitions, catalog).is_none() {
+        return Ok(None);
+    }
+    Ok(Some(table))
+}
+
+fn bind_source_partitions(
+    relation: &mut BoundRelation<'_>,
+    partitions: &[Node],
+    catalog: &impl CatalogSnapshot,
+) -> Option<()> {
+    if !partitions.is_empty() {
+        if let BoundRelation::Table(table) = relation {
+            table.partitions = Some(Box::new(PartitionSelection::bind(
+                partitions,
+                |name| catalog.fold_partition_name(name),
+                |name| catalog.read_partition_ids(table.id, name).ok_or(()),
+            ).ok()?));
+        }
+    }
+    Some(())
 }
 
 fn bind_catalog_write_target<'sql, C: BindingCatalog>(
@@ -1103,6 +1127,7 @@ fn append_relation<'sql, E>(
             index_hints,
             sampling,
             snapshot: None,
+            partitions: None,
         }),
         columns: table.columns,
         has_triggers: table.has_triggers,

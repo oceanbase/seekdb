@@ -66,6 +66,9 @@ int bind(const peg::Node &syntax, const ObResolverParams &params,
 int lower_partitions(rust::Slice<const peg::Node> nodes, const share::schema::ObTableSchema &schema,
                      common::ObIAllocator &allocator, common::ObIArray<uint64_t> &ids,
                      common::ObIArray<common::ObString> &names);
+int lower_partitions(const PartitionBinding &bound, const share::schema::ObTableSchema &schema,
+                     common::ObIAllocator &allocator, common::ObIArray<uint64_t> &ids,
+                     common::ObIArray<common::ObString> &names);
 int report_error(const Diagnostic &result);
 int try_lower_load_value(const peg::Node &syntax, ObResolverParams &params,
                          ObRawExpr *&expression, bool &bound);

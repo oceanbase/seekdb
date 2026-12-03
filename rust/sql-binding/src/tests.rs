@@ -25,6 +25,20 @@ use std::convert::Infallible;
 struct TestCatalog;
 
 #[test]
+fn bound_table_retains_selected_leaf_ids_and_name_order() {
+    let sql = b"SELECT id FROM tab PARTITION (PARENT,leaf,PARENT)";
+    let parsed = parse_query(sql);
+    let context = QueryContext { default_database: b"db", ..QueryContext::default() };
+    let bound = bind_query(parsed.root(), sql, context, &TestCatalog).unwrap().unwrap();
+    let BoundRelation::Table(table) = &bound.relations[0] else {
+        panic!("expected a base table");
+    };
+    let selection = table.partitions.as_deref().unwrap();
+    assert_eq!(selection.ids, [81, 82]);
+    assert_eq!(selection.names, [b"parent".to_vec(), b"leaf".to_vec(), b"parent".to_vec()]);
+}
+
+#[test]
 fn snapshot_binding_keeps_each_explicit_source_expression() {
     let sql = b"SELECT v.id FROM (SELECT id FROM tab AS OF SNAPSHOT (@inner_scn + 1)) AS OF SNAPSHOT @outer_scn v";
     let parsed = parse_query(sql);
@@ -826,6 +840,14 @@ fn bind_temporal_literals_with_an_explicit_value_converter() {
 
 impl CatalogSnapshot for TestCatalog {
     type Error = Infallible;
+
+    fn read_partition_ids(&self, id: u64, name: &[u8]) -> Option<Vec<u64>> {
+        match (id, name) {
+            (910, b"parent") => Some(vec![81, 82]),
+            (910, b"leaf") => Some(vec![82]),
+            _ => None,
+        }
+    }
 
     fn read_tables(&self, names: &[TableName<'_>]) -> Vec<Result<RelationLookup, Self::Error>> {
         names.iter().map(|name| Ok(test_table(*name))).collect()

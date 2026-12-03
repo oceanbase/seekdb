@@ -365,6 +365,7 @@ mod ffi {
         index_hints: Vec<TableIndexHint>,
         sampling: SamplingBinding,
         snapshot: Vec<ExpressionBinding>,
+        partitions: PartitionBinding,
         working_table: bool,
         values_table_index: usize,
         generator_index: usize,
@@ -882,6 +883,7 @@ mod ffi {
         bytes: Vec<u8>,
     }
 
+    #[derive(Default)]
     struct PartitionBinding {
         names: Vec<PartitionName>,
         ids: Vec<u64>,
@@ -1026,6 +1028,7 @@ mod ffi {
 
         include!("rust/sql-binding/include/catalog_reader.h");
         type CatalogReader;
+        fn read_table_partition_ids(self: &CatalogReader, id: u64, name: &[u8], ids: &mut Vec<u64>) -> i32;
         type TableSchemaReader;
         fn find_column(self: &TableSchemaReader, name: &[u8]) -> LoadColumnLookup;
         fn read_partition_ids(self: &TableSchemaReader, name: &[u8], ids: &mut Vec<u64>) -> i32;
@@ -1233,15 +1236,18 @@ fn bind_partitions(nodes: &[sql_parser::Node], table: &ffi::TableSchemaReader) -
         }
     });
     match result {
-        Ok(selection) => ffi::PartitionBinding {
-            names: selection.names.into_iter().map(|bytes| ffi::PartitionName { bytes }).collect(),
-            ids: selection.ids,
-            error: 0,
-            failed_name: Vec::new(),
-        },
+        Ok(selection) => encode_partition_selection(selection),
         Err((failed_name, error)) => ffi::PartitionBinding {
             names: Vec::new(), ids: Vec::new(), error, failed_name,
         },
+    }
+}
+
+fn encode_partition_selection(selection: crate::PartitionSelection) -> ffi::PartitionBinding {
+    ffi::PartitionBinding {
+        names: selection.names.into_iter().map(|bytes| ffi::PartitionName { bytes }).collect(),
+        ids: selection.ids,
+        ..Default::default()
     }
 }
 
@@ -1491,6 +1497,15 @@ impl CatalogSnapshot for Catalog<'_> {
     fn charset_collation(&self, name: &[u8]) -> Option<u16> {
         let collation = ffi::charset_collation(name);
         (collation != 0).then_some(collation)
+    }
+
+    fn fold_partition_name(&self, name: &[u8]) -> Vec<u8> {
+        folded_identifier(name)
+    }
+
+    fn read_partition_ids(&self, table: u64, name: &[u8]) -> Option<Vec<u64>> {
+        let mut ids = Vec::new();
+        (self.0.borrow().read_table_partition_ids(table, name, &mut ids) == 0).then_some(ids)
     }
 
     fn read_tables(&self, names: &[TableName<'_>]) -> Vec<Result<RelationLookup, Self::Error>> {
@@ -2455,6 +2470,7 @@ fn encode_with_insert_update(
                 index_hints: encode_table_index_hints(table.index_hints),
                 sampling: table.sampling.map_or_else(Default::default, encode_sampling),
                 snapshot: table.snapshot.into_iter().map(|value| expressions.expression(*value)).collect(),
+                partitions: table.partitions.map_or_else(Default::default, |selection| encode_partition_selection(*selection)),
                 ..Default::default()
             },
             BoundRelation::Values { column_types, cells, generated } => {

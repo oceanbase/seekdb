@@ -44,6 +44,15 @@ pub trait CatalogSnapshot {
     fn charset_collation(&self, _name: &[u8]) -> Option<u16> {
         None
     }
+
+    fn fold_partition_name(&self, name: &[u8]) -> Vec<u8> {
+        name.to_ascii_lowercase()
+    }
+
+    /// Resolves the named partition to physical leaf IDs from this catalog snapshot.
+    fn read_partition_ids(&self, _table: u64, _name: &[u8]) -> Option<Vec<u64>> {
+        None
+    }
 }
 
 pub struct Table {

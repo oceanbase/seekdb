@@ -69,6 +69,8 @@ public:
   ProjectionTemplateBinding read_projection_template(const peg::Node &projection) const;
   const share::schema::ObTableSchema *table(size_t index) const;
   const share::schema::ObTableSchema *table_by_id(uint64_t id, size_t local_index) const;
+  int32_t read_table_partition_ids(uint64_t id, rust::Slice<const uint8_t> name,
+                                   rust::Vec<uint64_t> &ids) const;
 
 private:
   TableFacts read_table(const TableRequest &request);

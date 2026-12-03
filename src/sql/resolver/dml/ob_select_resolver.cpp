@@ -865,6 +865,13 @@ const ObTableSchema *binding::CatalogReader::table_by_id(uint64_t id, size_t loc
   return nullptr;
 }
 
+int32_t binding::CatalogReader::read_table_partition_ids(uint64_t id, rust::Slice<const uint8_t> name,
+                                                         rust::Vec<uint64_t> &ids) const
+{
+  const auto *schema = table_by_id(id, 0);
+  return schema == nullptr ? OB_ERR_UNEXPECTED : TableSchemaReader(*schema).read_partition_ids(name, ids);
+}
+
 namespace {
 class PersistentCatalogScope {
 public:
@@ -3026,6 +3033,10 @@ int binding::lower_write_relation(const StatementBinding &bound, const CatalogRe
       const auto *schema = catalog.table(0);
       CK(OB_NOT_NULL(schema));
       OZ(lower_table(relation, *schema, occurrence_id, stmt, params, resolver, item));
+      if (!relation.partitions.names.empty()) {
+        OZ(lower_partitions(relation.partitions, *schema, *params.allocator_,
+                            item->part_ids_, item->part_names_));
+      }
     }
   }
   return ret;
@@ -3363,6 +3374,10 @@ int ObDMLResolver::lower_bound_sources(binding::BoundExpressions &expressions, b
           }
           if (!relation.index_hints.empty()) {
             OZ(lower_table_index_hints(*item, relation.index_hints));
+          }
+          if (!relation.partitions.names.empty()) {
+            OZ(binding::lower_partitions(relation.partitions, *schema, *allocator_,
+                                         item->part_ids_, item->part_names_));
           }
           if (relation.sampling.status != binding::SamplingStatus::Absent) {
             OZ(lower_sampling(relation.sampling, *item));

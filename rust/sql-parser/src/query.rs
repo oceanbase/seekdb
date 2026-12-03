@@ -68,6 +68,7 @@ pub struct NamedTable<'a> {
     pub index_hints: &'a [Node],
     pub sampling: Option<&'a Node>,
     pub snapshot: Option<&'a Node>,
+    pub partitions: &'a [Node],
 }
 
 pub struct SamplingClause<'a> {
@@ -211,7 +212,10 @@ impl Node {
         {
             return None;
         }
-        let table = insert_target(self).as_named_table()?;
+        let table = insert_target(self).as_named_query_table()?;
+        if !table.index_hints.is_empty() || table.sampling.is_some() || table.snapshot.is_some() {
+            return None;
+        }
         table.alias.is_none().then(|| (table, insert_columns(self)))
     }
 
@@ -249,7 +253,8 @@ impl Node {
 
     pub fn as_named_table(&self) -> Option<NamedTable<'_>> {
         self.as_named_query_table()
-            .filter(|table| table.index_hints.is_empty() && table.sampling.is_none() && table.snapshot.is_none())
+            .filter(|table| table.index_hints.is_empty() && table.sampling.is_none()
+                && table.snapshot.is_none() && table.partitions.is_empty())
     }
 
     pub fn as_named_query_table(&self) -> Option<NamedTable<'_>> {
@@ -261,7 +266,7 @@ impl Node {
         };
         if relation.kind != Kind::Relation
             || !attributes.iter().all(|node| matches!(node.kind,
-                Kind::TableAlias | Kind::TableIndexHints | Kind::Sample | Kind::Snapshot))
+                Kind::TableAlias | Kind::TableIndexHints | Kind::Sample | Kind::Snapshot | Kind::UsePartition))
         {
             return None;
         }
@@ -272,6 +277,7 @@ impl Node {
             index_hints: table_index_hints(self),
             sampling: child(self, Kind::Sample),
             snapshot: child(self, Kind::Snapshot).map(|node| &node.children[0]),
+            partitions: table_partitions(self),
         })
     }
 
