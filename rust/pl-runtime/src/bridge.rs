@@ -216,10 +216,16 @@ mod ffi {
         sql: Vec<u8>,
         inputs: Vec<RoutineType>,
         outputs: Vec<RoutineType>,
+        user_outputs: Vec<UserVariableOutput>,
         diagnostic_slots: Vec<usize>,
         stacked_diagnostics: bool,
         setting: VariableSetting,
         procedure: ProcedureCall,
+    }
+
+    struct UserVariableOutput {
+        column: usize,
+        name: Vec<u8>,
     }
 
     enum ScalarQueryMode {
@@ -1334,8 +1340,14 @@ fn compile_body(
                 };
                 let mut source_offset = 0;
                 let mut query_mode = ffi::ScalarQueryMode::Declared;
+                let mut user_outputs = Vec::new();
                 let (op, cursor, diagnostic_slots, stacked_diagnostics) = match query.kind {
-                    CommandKind::Sql => (Op::Sql, 0, Vec::new(), false),
+                    CommandKind::Sql { user_outputs: targets } => {
+                        user_outputs = targets.into_iter().map(|target| ffi::UserVariableOutput {
+                            column: target.column, name: target.name,
+                        }).collect();
+                        (Op::Sql, 0, Vec::new(), false)
+                    }
                     CommandKind::ScalarQuery { offset, mode } => {
                         source_offset = offset;
                         use crate::compiler::QueryMode as Mode;
@@ -1409,6 +1421,7 @@ fn compile_body(
                     op, cursor, route_position: query.route_position.unwrap_or(usize::MAX), source_offset, query_mode, sql: query.sql,
                     inputs: query.inputs.into_iter().map(|ty| encode_routine_type(ty, calendar_dates)).collect(),
                     outputs: query.outputs.into_iter().map(|ty| encode_routine_type(ty, calendar_dates)).collect(),
+                    user_outputs,
                     diagnostic_slots,
                     stacked_diagnostics,
                     setting,

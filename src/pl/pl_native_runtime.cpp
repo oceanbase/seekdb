@@ -1730,6 +1730,29 @@ int prepare_routine_sql(NativeSqlPrepareContext &context,
     OZ (ob_write_string(context.allocator_, text, sql.text_));
     OZ (ObSPIService::prepare_bound_sql(context.allocator_, context.session_, *context.runtime_,
                                        sql.text_, sql.prepared_text_, sql.kind_, sql.for_update_));
+    if (!command.user_outputs.empty()) {
+      CK (!opens_cursor && sql.kind_ == stmt::T_SELECT);
+      OX (sql.session_outputs_.resize(sql.outputs_.types_.size() + command.user_outputs.size()));
+      for (const auto &target : command.user_outputs) {
+        if (OB_FAIL(ret)) {
+          break;
+        }
+        const ObString name(target.name.size(), reinterpret_cast<const char *>(target.name.data()));
+        CK (!name.empty() && target.column <= sql.outputs_.types_.size());
+        ObRawExpr *expression = nullptr;
+        const int64_t expression_index = context.ast_.get_expr_count();
+        OZ (ObRawExprUtils::build_get_user_var(context.ast_.get_expr_factory(), name, expression, &context.session_));
+        ObDataType type;
+        OZ (ObRawExprUtils::extract_real_result_type(*expression, context.session_, type));
+        OZ (context.ast_.add_expr(expression));
+        if (OB_SUCC(ret)) {
+          sql.outputs_.types_.insert(sql.outputs_.types_.begin() + target.column, type);
+          sql.outputs_.enum_labels_.insert(sql.outputs_.enum_labels_.begin() + target.column, nullptr);
+          sql.session_outputs_[target.column] = {expression_index, false, ObPLIntegerRange().range_};
+        }
+      }
+      OX (context.ast_.set_external_state());
+    }
     const bool controls_transaction = ObStmt::is_tcl_stmt(sql.kind_);
     const bool modifies_data = ObStmt::is_dml_write_stmt(sql.kind_)
         || controls_transaction || ObStmt::is_savepoint_stmt(sql.kind_);
@@ -1740,7 +1763,7 @@ int prepare_routine_sql(NativeSqlPrepareContext &context,
         sql.stacked_diagnostics_ = command.stacked_diagnostics;
       }
     } else {
-      CK ((opens_cursor || !command.outputs.empty()) ? sql.kind_ == stmt::T_SELECT : modifies_data);
+      CK ((opens_cursor || !sql.outputs_.types_.empty()) ? sql.kind_ == stmt::T_SELECT : modifies_data);
     }
     if (OB_SUCC(ret) && controls_transaction) {
       if (context.ast_.is_function() || context.session_.is_for_trigger_package()) {

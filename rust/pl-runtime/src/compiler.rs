@@ -135,13 +135,18 @@ pub enum FirstUseError {
 }
 
 pub enum CommandKind {
-    Sql,
+    Sql { user_outputs: Vec<UserVariableOutput> },
     ScalarQuery { offset: usize, mode: QueryMode },
     CaseCompare,
     Diagnostics { stacked: bool, slots: Vec<Slot> },
     Setting { name: Vec<u8>, scope: SettingScope, is_default: bool },
     Call(ProcedureCall),
     Cursor(CursorAction, Slot),
+}
+
+pub struct UserVariableOutput {
+    pub column: usize,
+    pub name: Vec<u8>,
 }
 
 pub enum QueryMode {
@@ -771,7 +776,7 @@ enum Statement<'a> {
     },
     Sql {
         statement: &'a Node,
-        targets: Vec<&'a [u8]>,
+        targets: Vec<SqlTarget<'a>>,
     },
     If {
         condition: RoutineValue<'a>,
@@ -787,6 +792,22 @@ enum Statement<'a> {
         label: &'a [u8],
         iterate: bool,
     },
+}
+
+enum SqlTarget<'a> {
+    Local(&'a [u8]),
+    UserVariable(&'a [u8]),
+}
+
+impl<'a> SqlTarget<'a> {
+    fn decode(target: &'a Node) -> Option<Self> {
+        match target.kind() {
+            NodeKind::UserVariable | NodeKind::GetUserVariable => {
+                host_variable_name(target, true).map(Self::UserVariable)
+            }
+            _ => identifier(target).map(Self::Local),
+        }
+    }
 }
 
 enum Assignment<'a> {
@@ -915,7 +936,7 @@ impl<'a> Statement<'a> {
                 let targets = routine_sql_targets(statement)?;
                 Some(Self::Sql {
                     statement,
-                    targets: targets.iter().map(identifier).collect::<Option<_>>()?,
+                    targets: targets.iter().map(SqlTarget::decode).collect::<Option<_>>()?,
                 })
             }
             NodeKind::VariableSet => {
@@ -3886,7 +3907,7 @@ impl<'a> Binder<'a> {
         Ok(())
     }
 
-    fn bind_sql(&mut self, statement: &'a Node, targets: &[&[u8]]) -> Result<(), CompileError> {
+    fn bind_sql(&mut self, statement: &'a Node, targets: &[SqlTarget<'a>]) -> Result<(), CompileError> {
         let rewritten = self.rewrite_sql(statement, false)?;
         let (bindings, inputs) = self.sql_inputs(&rewritten)?;
         let (kind, route_position, outputs, destinations) =
@@ -3896,12 +3917,26 @@ impl<'a> Binder<'a> {
                 let destinations = slots.iter().copied().collect();
                 (CommandKind::Diagnostics { stacked, slots }, None, Vec::new(), destinations)
             } else {
-                let destinations = self.sql_outputs(targets)?;
+                let mut user_outputs = Vec::new();
+                let mut outputs = Vec::new();
+                let mut destinations = Vec::new();
+                for (column, target) in targets.iter().enumerate() {
+                    match target {
+                        SqlTarget::Local(name) => {
+                            let binding = self.lookup(name).ok_or(CompileError::Unsupported)?;
+                            outputs.push(binding.ty);
+                            destinations.push(binding.slot);
+                        }
+                        SqlTarget::UserVariable(name) => {
+                            user_outputs.push(UserVariableOutput { column, name: name.to_vec() });
+                        }
+                    }
+                }
                 (
-                    CommandKind::Sql,
+                    CommandKind::Sql { user_outputs },
                     Some(self.instructions.len()),
-                    destinations.iter().map(|binding| binding.ty).collect(),
-                    destinations.iter().map(|binding| binding.slot).collect(),
+                    outputs,
+                    destinations.into_boxed_slice(),
                 )
             };
         let command = self.add_sql(BoundSql {
