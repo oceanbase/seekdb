@@ -239,6 +239,7 @@ pub struct BoundQuery<'sql> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum QueryUse {
     Select,
+    SetBranch,
     Scalar,
     Set,
     Exists,
@@ -495,6 +496,7 @@ pub enum BindError<CatalogError> {
     ViewVariable,
     UndeclaredIntoVariable(Vec<u8>),
     UnsupportedPreparedIntoVariable,
+    InappropriateInto,
     NoDatabase,
     SafeUpdatesRequiresFilter,
     MissingTable { database: Vec<u8>, name: Vec<u8> },
@@ -647,13 +649,15 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
     if depth >= 32 {
         return Ok(None);
     }
-    let Some(query) = syntax
-        .as_query()
-        .filter(|query| query.has_only_binding_clauses(output_target.is_some()))
-        .filter(|query| options::approximate_query_has_valid_shape(*query))
-    else {
+    let Some(query) = syntax.as_query() else {
         return Ok(None);
     };
+    let into_in_set_branch = usage == QueryUse::SetBranch && context.allow_into && query.has_into();
+    if !query.has_only_binding_clauses(output_target.is_some() || into_in_set_branch)
+        || !options::approximate_query_has_valid_shape(query)
+    {
+        return Ok(None);
+    }
     let subqueries = RefCell::new(Vec::new());
     let fulltext = Cell::default();
     let query_scope = namespace::QueryScope {
@@ -661,6 +665,9 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
         fulltext: &fulltext, parent, ctes, subqueries: &subqueries, view,
     };
     if let Some(set) = query.set_query() {
+        if into_in_set_branch {
+            return Err(BindError::InappropriateInto);
+        }
         if !query.hints().is_empty() {
             return Ok(None);
         }
@@ -938,6 +945,13 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
     else {
         return Ok(None);
     };
+    if into_in_set_branch {
+        return if warnings.borrow().is_empty() {
+            Err(BindError::InappropriateInto)
+        } else {
+            Ok(None)
+        };
+    }
     if let Some(insert) = insert {
         insert.bind(&namespace, query_scope, context, catalog);
     }

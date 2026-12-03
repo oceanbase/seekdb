@@ -132,6 +132,7 @@ mod ffi {
         MisplacedFoundRows,
         UndeclaredIntoVariable,
         UnsupportedPreparedIntoVariable,
+        InappropriateInto,
         InvalidWindowPlacement,
         InvalidWindowUse,
         WindowFrameSyntax,
@@ -2023,6 +2024,7 @@ fn diagnostic(error: BindError<i32>) -> ffi::Diagnostic {
             BindStatus::UndeclaredIntoVariable
         }
         BindError::UnsupportedPreparedIntoVariable => BindStatus::UnsupportedPreparedIntoVariable,
+        BindError::InappropriateInto => BindStatus::InappropriateInto,
         BindError::NoDatabase => BindStatus::NoDatabase,
         BindError::SafeUpdatesRequiresFilter => BindStatus::SafeUpdatesRequiresFilter,
         BindError::MissingTable { database, name } => {

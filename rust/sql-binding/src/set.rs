@@ -98,7 +98,7 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
             frame.parent,
             ctes,
             frame.view,
-            QueryUse::Select,
+            QueryUse::SetBranch,
         )?
         else {
             return Ok(None);
