@@ -170,6 +170,7 @@ struct NativeSignalInputs
   int64_t errno_expression_;
   int64_t message_expression_;
   std::vector<size_t> input_slots_;
+  size_t local_slot_count_ = 0;
 };
 
 struct NativeDynamicSql

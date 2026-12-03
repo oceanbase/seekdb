@@ -26,3 +26,5 @@ CALL named_integer_signal(65536);
 ERROR 42000: Variable 'MYSQL_ERRNO' can't be set to the value of '65536'
 CALL function_signal();
 ERROR 45008: from a stored function
+CALL local_signal();
+ERROR 45008: from a local variable

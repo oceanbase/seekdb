@@ -702,7 +702,7 @@ int convert_signal_inputs(ObPLExecCtx &ctx, const NativeRoutine &routine, const 
                            const ParamStore &bindings, ParamStore &outputs)
 {
   int ret = OB_SUCCESS;
-  ScalarBindings inputs(ctx, routine, request.input_slots_);
+  ScalarBindings inputs(ctx, routine, request.input_slots_, request.local_slot_count_);
   OZ (inputs.install(bindings));
   auto convert = [&](int64_t expression, ObObjType type, ObObjParam &result) {
     int ret = OB_SUCCESS;
@@ -2512,7 +2512,7 @@ int prepare_routine_sql(NativeSqlPrepareContext &context,
       if (OB_SUCC(ret)) {
         const bool errno_value = command.signal_value == runtime::SignalValueKind::ErrorNumber;
         NativeSignalInputs request{errno_value ? index : OB_INVALID_INDEX,
-                                   errno_value ? OB_INVALID_INDEX : index, {}};
+                                   errno_value ? OB_INVALID_INDEX : index, {}, bindings.size()};
         for (size_t slot = 0; slot < bindings.size(); ++slot) {
           request.input_slots_.push_back(slot);
         }

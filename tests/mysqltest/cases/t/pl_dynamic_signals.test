@@ -28,6 +28,12 @@ CREATE PROCEDURE function_signal()
 BEGIN
   SIGNAL SQLSTATE '45008' SET MYSQL_ERRNO = dynamic_signal_errno, MESSAGE_TEXT = dynamic_signal_text;
 END//
+CREATE PROCEDURE local_signal()
+BEGIN
+  DECLARE dynamic_signal_errno INT DEFAULT 32201;
+  DECLARE dynamic_signal_text VARCHAR(100) DEFAULT 'from a local variable';
+  SIGNAL SQLSTATE '45008' SET MYSQL_ERRNO = dynamic_signal_errno, MESSAGE_TEXT = dynamic_signal_text;
+END//
 DELIMITER ;//
 --enable_query_log
 --error 32000
@@ -54,7 +60,10 @@ CALL named_integer_signal(32100);
 CALL named_integer_signal(65536);
 --error 32200
 CALL function_signal();
+--error 32201
+CALL local_signal();
 --disable_query_log
+DROP PROCEDURE local_signal;
 DROP PROCEDURE function_signal;
 DROP FUNCTION dynamic_signal_text;
 DROP FUNCTION dynamic_signal_errno;
