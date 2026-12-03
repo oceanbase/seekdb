@@ -87,6 +87,7 @@ pub(crate) enum OperandInput<'sql> {
     Bitwise(BitwiseOperator, Box<[Self]>),
     Substring(Box<[Self]>),
     NumericSigns(Box<Self>, usize),
+    ArrayCall(crate::ArrayFunction, Box<[Self]>),
     VectorCall(crate::VectorFunction, sql_parser::VectorMetric, Box<[Self]>),
     Cast { value: Box<Self>, target: CastTarget, charset: &'sql [u8] },
     Case(Box<CaseInput<'sql>>),
@@ -235,19 +236,16 @@ impl<'sql> OperandInput<'sql> {
                 .collect::<Option<Box<[_]>>>()?;
             return Some(Self::Substring(operands));
         }
+        if let Some((function, arguments)) = crate::ArrayFunction::read(node) {
+            let operands = arguments.iter()
+                .map(|argument| Self::read_array_operand(argument, context, depth + 1))
+                .collect::<Option<Box<[_]>>>()?;
+            return Some(Self::ArrayCall(function, operands));
+        }
         if let Some((function, arguments, metric)) = crate::VectorFunction::read(node) {
-            let operands = arguments.iter().map(|argument| {
-                if let Some(elements) = argument.array_literal_elements() {
-                    let elements = elements.iter()
-                        .map(|element| Self::read_vector_element(element, context, depth + 2))
-                        .collect::<Option<Box<[_]>>>()?;
-                    Some(Self::VectorCall(
-                        crate::VectorFunction::Array, sql_parser::VectorMetric::Unspecified, elements,
-                    ))
-                } else {
-                    Self::read_nested(argument, context, false, depth + 1)
-                }
-            }).collect::<Option<Box<[_]>>>()?;
+            let operands = arguments.iter()
+                .map(|argument| Self::read_nested(argument, context, false, depth + 1))
+                .collect::<Option<Box<[_]>>>()?;
             return Some(Self::VectorCall(function, metric, operands));
         }
         if let Some(cast) = node.scalar_cast() {
@@ -291,7 +289,7 @@ impl<'sql> OperandInput<'sql> {
         Some(Self::Arithmetic(operator, Box::new([left, right])))
     }
 
-    fn read_vector_element(node: &'sql Node, context: QueryContext<'_>, depth: usize) -> Option<Self> {
+    fn read_array_operand(node: &'sql Node, context: QueryContext<'_>, depth: usize) -> Option<Self> {
         use sql_parser::UnaryOperand;
         if let Some(element) = Self::read_nested(node, context, false, depth) {
             return Some(element);
@@ -301,7 +299,7 @@ impl<'sql> OperandInput<'sql> {
         }
         let signs = node.numeric_signs()?;
         let operand = match signs.operand {
-            UnaryOperand::Resolve(node) => Self::read_vector_element(node, context, depth + 1)?,
+            UnaryOperand::Resolve(node) => Self::read_array_operand(node, context, depth + 1)?,
             UnaryOperand::MinimumInteger(span) => {
                 let length = i16::try_from(span.len()).ok()?;
                 Self::Constant(Expression::SignedInteger {
@@ -333,7 +331,7 @@ impl<'sql> OperandInput<'sql> {
         match self {
             Self::Column(_) | Self::InsertedColumn(_) => true,
             Self::Arithmetic(_, operands) => operands.iter().any(Self::references_column),
-            Self::Bitwise(_, operands) | Self::Substring(operands) | Self::VectorCall(_, _, operands) =>
+            Self::Bitwise(_, operands) | Self::Substring(operands) | Self::ArrayCall(_, operands) | Self::VectorCall(_, _, operands) =>
                 operands.iter().any(Self::references_column),
             Self::Cast { value, .. } => value.references_column(),
             Self::NumericSigns(value, _) => value.references_column(),
@@ -465,6 +463,19 @@ impl<'sql> OperandInput<'sql> {
                 }
                 let Some(ty) = substring_type(&values) else { return Ok(None) };
                 Expression::Substring { operands: values.into_boxed_slice(), ty }
+            }
+            Self::ArrayCall(function, operands) => {
+                let mut values = Vec::with_capacity(operands.len());
+                for operand in operands {
+                    let Some(value) = operand.bind(scope, context, location, parameters)? else {
+                        return Ok(None);
+                    };
+                    if value.value_width() != 1 {
+                        return Ok(None);
+                    }
+                    values.push(value);
+                }
+                crate::array::bind_array_call(*function, values)
             }
             Self::VectorCall(function, metric, operands) => {
                 let mut values = Vec::with_capacity(operands.len());
@@ -618,7 +629,7 @@ impl Expression {
                 expression.left.uses_parameter() || expression.right.uses_parameter()
             }
             Self::Case(case) => case.expressions().any(Self::uses_parameter),
-            Self::Bitwise { operands, .. } | Self::Substring { operands, .. } | Self::VectorCall { operands, .. } =>
+            Self::Bitwise { operands, .. } | Self::Substring { operands, .. } | Self::ArrayCall { operands, .. } | Self::VectorCall { operands, .. } =>
                 operands.iter().any(Self::uses_parameter),
             Self::Negate(value) | Self::Cast { value, .. } => value.uses_parameter(),
             Self::Aggregate(aggregate) => aggregate.arguments.iter().any(Expression::uses_parameter),
@@ -635,7 +646,7 @@ impl Expression {
             Self::Subquery { .. } | Self::Quantified { .. } => true,
             Self::Arithmetic(operation) => operation.left.uses_query_scope(scope) || operation.right.uses_query_scope(scope),
             Self::Case(case) => case.expressions().any(|value| value.uses_query_scope(scope)),
-            Self::Bitwise { operands, .. } | Self::Substring { operands, .. } | Self::VectorCall { operands, .. } =>
+            Self::Bitwise { operands, .. } | Self::Substring { operands, .. } | Self::ArrayCall { operands, .. } | Self::VectorCall { operands, .. } =>
                 operands.iter().any(|value| value.uses_query_scope(scope)),
             Self::Negate(value) | Self::Cast { value, .. } => value.uses_query_scope(scope),
             Self::Window(window) => window.expressions().any(|value| value.uses_query_scope(scope)),
@@ -653,7 +664,7 @@ impl Expression {
                 expression.left.has_aggregate(scope) || expression.right.has_aggregate(scope)
             }
             Self::Case(case) => case.expressions().any(|value| value.has_aggregate(scope)),
-            Self::Bitwise { operands, .. } | Self::Substring { operands, .. } | Self::VectorCall { operands, .. } =>
+            Self::Bitwise { operands, .. } | Self::Substring { operands, .. } | Self::ArrayCall { operands, .. } | Self::VectorCall { operands, .. } =>
                 operands.iter().any(|value| value.has_aggregate(scope)),
             Self::Negate(value) | Self::Cast { value, .. } => value.has_aggregate(scope),
             Self::Predicate(predicate) => predicate.any_operand(|value| value.has_aggregate(scope)),
@@ -667,7 +678,7 @@ impl Expression {
             Self::Window(_) => true,
             Self::Arithmetic(value) => value.left.has_window(scope) || value.right.has_window(scope),
             Self::Case(case) => case.expressions().any(|value| value.has_window(scope)),
-            Self::Bitwise { operands, .. } | Self::Substring { operands, .. } | Self::VectorCall { operands, .. } =>
+            Self::Bitwise { operands, .. } | Self::Substring { operands, .. } | Self::ArrayCall { operands, .. } | Self::VectorCall { operands, .. } =>
                 operands.iter().any(|value| value.has_window(scope)),
             Self::Negate(value) | Self::Cast { value, .. } => value.has_window(scope),
             Self::Predicate(predicate) => predicate.any_operand(|value| value.has_window(scope)),
@@ -697,7 +708,7 @@ impl Expression {
             Self::Arithmetic(expression) => return expression.ty,
             Self::Cast { output, .. } => return output.scalar_type(),
             Self::Substring { ty, .. } => return Some(*ty),
-            Self::VectorCall { ty, .. } => return *ty,
+            Self::ArrayCall { ty, .. } | Self::VectorCall { ty, .. } => return *ty,
             Self::Bitwise { ty, .. } => return *ty,
             Self::Case(case) => return case.ty,
             Self::Literal(literal) => return Some(literal.ty),
@@ -836,7 +847,7 @@ fn inferred_string_cast_length(
         Varchar | Character | TinyText | Text | MediumText | LongText | Json | HexString => {
             return Some((ty.length, ty.length_in_characters));
         }
-        Untyped | DenseVector(_) | SparseVector | NumericArray(_) => return None,
+        Untyped | DenseVector(_) | SparseVector | Array { .. } => return None,
     };
     Some((length, false))
 }

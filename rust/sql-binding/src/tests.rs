@@ -129,10 +129,10 @@ fn vector_properties_preserve_numeric_array_elements_and_result_types() {
 
     let signed = collection_column_type(b"ARRAY(INT)");
     let unsigned = collection_column_type(b"ARRAY(INT UNSIGNED)");
-    assert!(matches!(signed, Some(ScalarType::NumericArray(ArrayElement::Integer(Signed(Bits32))))));
-    assert!(matches!(unsigned, Some(ScalarType::NumericArray(ArrayElement::Integer(Unsigned(Bits32))))));
+    assert!(matches!(signed, Some(ScalarType::Array { element: ArrayElement::Integer(Signed(Bits32)), depth: 1 })));
+    assert!(matches!(unsigned, Some(ScalarType::Array { element: ArrayElement::Integer(Unsigned(Bits32)), depth: 1 })));
     assert!(signed != unsigned);
-    assert!(collection_column_type(b"ARRAY(ARRAY(FLOAT))").is_none());
+    assert!(matches!(collection_column_type(b"ARRAY(ARRAY(FLOAT))"), Some(ScalarType::Array { element: ArrayElement::Float32, depth: 2 })));
 
     let sql = b"SELECT vector_dims(a) AS d,vector_norm(a) AS n FROM array_tab";
     let parsed = parse_query(sql);
@@ -143,6 +143,38 @@ fn vector_properties_preserve_numeric_array_elements_and_result_types() {
     assert_eq!((dims.nullable, dims.precision, dims.scale), (true, 20, 0));
     let norm = bound.projection[1].expression.scalar_type().unwrap();
     assert!(matches!(norm.scalar, ScalarType::Float64) && norm.nullable);
+}
+
+#[test]
+fn array_calls_preserve_nested_shapes_and_bind_scalar_metadata() {
+    use crate::types::ArrayElement;
+    use crate::ArrayFunction;
+
+    let sql = b"SELECT [[1,2],[3]] AS nested, array_length([[1,2],[3]]), \
+        cardinality([[1,2],[3]]), array_sum(ARRAY(1,NULL,3)), array_sum(a), array_max(a) \
+        FROM array_tab";
+    let parsed = parse_query(sql);
+    let context = QueryContext { default_database: b"db", ..QueryContext::default() };
+    let bound = bind_query(parsed.root(), sql, context, &TestCatalog).unwrap().unwrap();
+    let ty = |index: usize| bound.projection[index].expression.scalar_type().unwrap();
+    assert!(matches!(ty(0).scalar, ScalarType::Array {
+        element: ArrayElement::Integer(Signed(Bits64)), depth: 2
+    }));
+    assert!(matches!(bound.projection[1].expression, Expression::ArrayCall {
+        function: ArrayFunction::Length, ..
+    }));
+    assert!(matches!(bound.projection[2].expression, Expression::ArrayCall {
+        function: ArrayFunction::Cardinality, ..
+    }));
+    assert!(matches!(ty(1).scalar, ScalarType::Integer(Unsigned(Bits32))));
+    assert!(ty(1) == ty(2));
+    assert!(matches!(ty(3).scalar, ScalarType::Integer(Signed(Bits64))));
+    assert!(matches!(ty(4).scalar, ScalarType::Float64));
+    assert!(matches!(ty(5).scalar, ScalarType::Float32));
+    assert!(matches!(
+        crate::types::collection_column_type(b"ARRAY(ARRAY(VARCHAR(10)))"),
+        Some(ScalarType::Array { element: ArrayElement::Varchar(10), depth: 2 })
+    ));
 }
 
 #[test]
@@ -157,7 +189,7 @@ fn vector_calls_bind_columns_in_scope_and_preserve_metric_and_array_operands() {
     };
     let [column, array, metric] = operands.as_ref() else { panic!("expected the two arguments and metric") };
     assert!(matches!(column.scalar_type().unwrap().scalar, ScalarType::DenseVector(3)));
-    assert!(matches!(array, Expression::VectorCall { function: VectorFunction::Array, operands, .. }
+    assert!(matches!(array, Expression::ArrayCall { function: crate::ArrayFunction::Construct, operands, .. }
         if operands.len() == 3));
     assert!(matches!(metric, Expression::SignedInteger { value: 3, .. }));
     assert!(matches!(call.scalar_type().unwrap().scalar, ScalarType::Float64));
@@ -1014,7 +1046,7 @@ fn test_table(name: TableName<'_>) -> RelationLookup {
         })
     } else if name.database == b"db" && name.name == b"array_tab" {
         let RelationLookup::Table(mut table) = test_table(TableName { database: b"db", name: b"tab" }) else { unreachable!() };
-        table.columns[0].ty.scalar = ScalarType::NumericArray(crate::types::ArrayElement::Float32);
+        table.columns[0].ty.scalar = ScalarType::Array { element: crate::types::ArrayElement::Float32, depth: 1 };
         table.columns[0].name = b"a".to_vec();
         RelationLookup::Table(table)
     } else if name.database == b"db" && name.name == b"vector_tab" {

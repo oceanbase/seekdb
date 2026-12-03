@@ -14,6 +14,7 @@
 
 mod aggregate;
 mod arithmetic;
+mod array;
 mod bridge;
 mod case;
 pub mod catalog;
@@ -92,6 +93,7 @@ use sources::{BoundFrom, SourceInput};
 pub use sources::{Source, SourceId, Sources};
 pub use tail::{BoundLimit, BoundOrder, BoundTail, LimitValue, OrderParameter};
 pub use update::{AssignmentValue, BoundAssignment, BoundUpdate};
+pub use array::ArrayFunction;
 pub use vector::VectorFunction;
 pub use view::ViewDefinitions;
 use view::ViewScope;
@@ -307,6 +309,7 @@ pub enum Expression {
     Arithmetic(Box<Arithmetic>),
     Negate(Box<Expression>),
     Substring { operands: Box<[Expression]>, ty: ColumnType },
+    ArrayCall { function: ArrayFunction, operands: Box<[Expression]>, ty: Option<ColumnType> },
     VectorCall { function: VectorFunction, operands: Box<[Expression]>, ty: Option<ColumnType> },
     Bitwise { operator: BitwiseOperator, operands: Box<[Expression]>, ty: Option<ColumnType> },
     Cast {

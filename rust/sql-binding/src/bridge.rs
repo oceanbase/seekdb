@@ -238,7 +238,31 @@ mod ffi {
         Case,
         ArgumentCase,
         Substring,
-        VectorArray,
+        ArrayConstruct,
+        ArrayLength,
+        ArrayCardinality,
+        ArraySum,
+        ArrayAverage,
+        ArrayMin,
+        ArrayMax,
+        ArrayContains,
+        ArrayPosition,
+        ArrayToString,
+        ArrayConcat,
+        ArrayDistinct,
+        ArrayCompact,
+        ArraySort,
+        ArraySlice,
+        ArrayAppend,
+        ArrayPrepend,
+        ArrayRemove,
+        ArrayOverlaps,
+        ArrayContainsAll,
+        ArrayDifference,
+        ArrayRange,
+        ArrayUnion,
+        ArrayIntersect,
+        ArrayExcept,
         VectorL1Distance,
         VectorL2Distance,
         VectorL2Squared,
@@ -314,8 +338,8 @@ mod ffi {
 
     struct CollectionColumnType {
         scalar: CatalogScalar,
-        vector_dimensions: u16,
-        is_numeric_array: bool,
+        collection_width: u32,
+        array_depth: u8,
     }
 
     struct CatalogColumn {
@@ -336,8 +360,8 @@ mod ffi {
         length: i32,
         length_in_characters: bool,
         collation: u16,
-        vector_dimensions: u16,
-        is_numeric_array: bool,
+        collection_width: u32,
+        array_depth: u8,
     }
 
     enum ParameterStatus {
@@ -1697,20 +1721,22 @@ fn column_type(fact: ffi::TypeFacts) -> ColumnType {
         ffi::CatalogScalar::Bit => ScalarType::Bit,
         ffi::CatalogScalar::Json => ScalarType::Json,
         ffi::CatalogScalar::HexString => ScalarType::HexString,
-        ffi::CatalogScalar::DenseVector => ScalarType::DenseVector(fact.vector_dimensions),
+        ffi::CatalogScalar::DenseVector => ScalarType::DenseVector(fact.collection_width as u16),
         ffi::CatalogScalar::SparseVector => ScalarType::SparseVector,
         _ => unreachable!("catalog reader emits a supported scalar type"),
     };
-    let scalar = if fact.is_numeric_array {
+    let scalar = if fact.array_depth != 0 {
         let element = match scalar {
             ScalarType::Integer(kind) => ArrayElement::Integer(kind),
             ScalarType::Float32 => ArrayElement::Float32,
             ScalarType::Float64 => ArrayElement::Float64,
             ScalarType::UnsignedFloat32 => ArrayElement::UnsignedFloat32,
             ScalarType::UnsignedFloat64 => ArrayElement::UnsignedFloat64,
-            _ => unreachable!("catalog reader emits a supported numeric array element"),
+            ScalarType::Varchar => ArrayElement::Varchar(fact.collection_width),
+            ScalarType::DenseVector(dimensions) => ArrayElement::Vector(dimensions),
+            _ => unreachable!("catalog reader emits a supported array element"),
         };
-        ScalarType::NumericArray(element)
+        ScalarType::Array { element, depth: fact.array_depth }
     } else {
         scalar
     };
@@ -2221,11 +2247,13 @@ fn approximate_query_has_valid_shape(syntax: &sql_parser::Node) -> bool {
 fn classify_collection_column(type_name: &[u8]) -> ffi::CollectionColumnType {
     use crate::types::ArrayElement;
     use ffi::CatalogScalar as Scalar;
-    let (scalar, vector_dimensions, is_numeric_array) = match crate::types::collection_column_type(type_name) {
-        Some(ScalarType::DenseVector(dimensions)) => (Scalar::DenseVector, dimensions, false),
-        Some(ScalarType::SparseVector) => (Scalar::SparseVector, 0, false),
-        Some(ScalarType::NumericArray(element)) => {
+    let (scalar, collection_width, array_depth) = match crate::types::collection_column_type(type_name) {
+        Some(ScalarType::DenseVector(dimensions)) => (Scalar::DenseVector, u32::from(dimensions), 0),
+        Some(ScalarType::SparseVector) => (Scalar::SparseVector, 0, 0),
+        Some(ScalarType::Array { element, depth }) => {
             let scalar = match element {
+                ArrayElement::Varchar(width) => return ffi::CollectionColumnType { scalar: Scalar::Varchar, collection_width: width, array_depth: depth },
+                ArrayElement::Vector(dimensions) => return ffi::CollectionColumnType { scalar: Scalar::DenseVector, collection_width: u32::from(dimensions), array_depth: depth },
                 ArrayElement::Integer(Signed(Bits8)) => Scalar::Signed8,
                 ArrayElement::Integer(Signed(Bits16)) => Scalar::Signed16,
                 ArrayElement::Integer(Signed(Bits24)) => Scalar::Signed24,
@@ -2241,11 +2269,11 @@ fn classify_collection_column(type_name: &[u8]) -> ffi::CollectionColumnType {
                 ArrayElement::UnsignedFloat32 => Scalar::UnsignedFloat32,
                 ArrayElement::UnsignedFloat64 => Scalar::UnsignedFloat64,
             };
-            (scalar, 0, true)
+            (scalar, 0, depth)
         }
-        _ => (Scalar::Unsupported, 0, false),
+        _ => (Scalar::Unsupported, 0, 0),
     };
-    ffi::CollectionColumnType { scalar, vector_dimensions, is_numeric_array }
+    ffi::CollectionColumnType { scalar, collection_width, array_depth }
 }
 
 fn vector_metric_code(syntax: &sql_parser::Node) -> i64 {
@@ -3208,11 +3236,43 @@ impl EncodedExpressions {
                 let binding = self.operation(ffi::OperationKind::Substring, Expression::Null, Expression::Null, operands.into_vec());
                 return self.push_operation(binding);
             }
+            Expression::ArrayCall { function, operands, .. } => {
+                use crate::ArrayFunction as Function;
+                use ffi::OperationKind as Kind;
+                let kind = match function {
+                    Function::Construct => Kind::ArrayConstruct,
+                    Function::Length => Kind::ArrayLength,
+                    Function::Cardinality => Kind::ArrayCardinality,
+                    Function::Sum => Kind::ArraySum,
+                    Function::Average => Kind::ArrayAverage,
+                    Function::Min => Kind::ArrayMin,
+                    Function::Max => Kind::ArrayMax,
+                    Function::Contains => Kind::ArrayContains,
+                    Function::Position => Kind::ArrayPosition,
+                    Function::ToString => Kind::ArrayToString,
+                    Function::Concat => Kind::ArrayConcat,
+                    Function::Distinct => Kind::ArrayDistinct,
+                    Function::Compact => Kind::ArrayCompact,
+                    Function::Sort => Kind::ArraySort,
+                    Function::Slice => Kind::ArraySlice,
+                    Function::Append => Kind::ArrayAppend,
+                    Function::Prepend => Kind::ArrayPrepend,
+                    Function::Remove => Kind::ArrayRemove,
+                    Function::Overlaps => Kind::ArrayOverlaps,
+                    Function::ContainsAll => Kind::ArrayContainsAll,
+                    Function::Difference => Kind::ArrayDifference,
+                    Function::Range => Kind::ArrayRange,
+                    Function::Union => Kind::ArrayUnion,
+                    Function::Intersect => Kind::ArrayIntersect,
+                    Function::Except => Kind::ArrayExcept,
+                };
+                let bound = self.operation(kind, Expression::Null, Expression::Null, operands.into_vec());
+                return self.push_operation(bound);
+            }
             Expression::VectorCall { function, operands, .. } => {
                 use crate::VectorFunction as Function;
                 use ffi::OperationKind as Kind;
                 let kind = match function {
-                    Function::Array => Kind::VectorArray,
                     Function::L1Distance => Kind::VectorL1Distance,
                     Function::L2Distance => Kind::VectorL2Distance,
                     Function::L2Squared => Kind::VectorL2Squared,

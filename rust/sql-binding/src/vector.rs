@@ -15,12 +15,11 @@
 use sql_parser::{Node, VectorMetric};
 use sql_types::{IntegerType::Signed, IntegerWidth::Bits64};
 
-use crate::{BoundOrder, Expression, OutputColumn, ValueRef, VectorQueryOptionError, VectorQueryOptions};
-use crate::types::{BINARY_COLLATION, ColumnType, ScalarType};
+use crate::{ArrayFunction, BoundOrder, Expression, OutputColumn, ValueRef, VectorQueryOptionError, VectorQueryOptions};
+use crate::types::{ArrayElement, BINARY_COLLATION, ColumnType, ScalarType};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VectorFunction {
-    Array,
     L1Distance,
     L2Distance,
     L2Squared,
@@ -153,7 +152,7 @@ fn is_bound_vector_constant(expression: &Expression) -> bool {
     match expression {
         Expression::Null | Expression::Literal(_) | Expression::SignedInteger { .. }
         | Expression::UnsignedInteger { .. } | Expression::Parameter(_) => true,
-        Expression::VectorCall { function: VectorFunction::Array, operands, .. } => {
+        Expression::ArrayCall { function: ArrayFunction::Construct, operands, .. } => {
             operands.iter().all(is_bound_vector_constant)
         }
         _ => false,
@@ -191,52 +190,52 @@ pub(crate) fn bind_vector_call(
     metric: VectorMetric,
     mut operands: Vec<Expression>,
 ) -> Option<Expression> {
-    let ty = if function == VectorFunction::Array {
-        if !operands.iter().all(is_numeric_element) {
-            return None;
-        }
-        None
-    } else {
-        if !operands.iter().all(is_vector_operand) {
-            return None;
-        }
-        if let Some(metric) = metric_code(metric) {
-            operands.push(Expression::SignedInteger { value: metric, length: 1, precision: 1 });
-        }
-        let (scalar, precision, scale, length) = if function == VectorFunction::Dimensions {
-            (ScalarType::Integer(Signed(Bits64)), 20, 0, 20)
-        } else {
-            (ScalarType::Float64, -1, -1, -1)
-        };
-        Some(ColumnType {
-            scalar,
-            nullable: true,
-            precision,
-            scale,
-            length,
-            length_in_characters: false,
-            collation: BINARY_COLLATION,
-        })
-    };
-    Some(Expression::VectorCall { function, operands: operands.into_boxed_slice(), ty })
-}
-
-fn is_numeric_element(expression: &Expression) -> bool {
-    match expression {
-        Expression::Null | Expression::Parameter(_) => true,
-        Expression::Negate(inner) => is_numeric_element(inner),
-        _ => expression.scalar_type().is_some_and(|ty| ty.scalar.is_numeric()),
+    if !operands.iter().all(is_vector_operand) {
+        return None;
     }
+    if let Some(metric) = metric_code(metric) {
+        operands.push(Expression::SignedInteger { value: metric, length: 1, precision: 1 });
+    }
+    let (scalar, precision, scale, length) = if function == VectorFunction::Dimensions {
+        (ScalarType::Integer(Signed(Bits64)), 20, 0, 20)
+    } else {
+        (ScalarType::Float64, -1, -1, -1)
+    };
+    let ty = Some(ColumnType {
+        scalar,
+        nullable: true,
+        precision,
+        scale,
+        length,
+        length_in_characters: false,
+        collation: BINARY_COLLATION,
+    });
+    Some(Expression::VectorCall { function, operands: operands.into_boxed_slice(), ty })
 }
 
 fn is_vector_operand(expression: &Expression) -> bool {
     match expression {
-        Expression::Null | Expression::Parameter(_) | Expression::VectorCall { function: VectorFunction::Array, .. } => true,
+        Expression::Null | Expression::Parameter(_) => true,
+        Expression::ArrayCall { function: ArrayFunction::Construct, operands, .. } => {
+            operands.iter().all(is_numeric_array_element)
+        }
         _ => expression.scalar_type().is_some_and(|ty| {
-            matches!(ty.scalar, ScalarType::DenseVector(_) | ScalarType::SparseVector | ScalarType::NumericArray(_)
+            matches!(ty.scalar, ScalarType::DenseVector(_) | ScalarType::SparseVector | ScalarType::Array {
+                    depth: 1,
+                    element: ArrayElement::Integer(_) | ArrayElement::Float32 | ArrayElement::Float64
+                        | ArrayElement::UnsignedFloat32 | ArrayElement::UnsignedFloat64,
+                }
                 | ScalarType::Character | ScalarType::Varchar | ScalarType::TinyText
                 | ScalarType::Text | ScalarType::MediumText | ScalarType::LongText)
         }),
+    }
+}
+
+fn is_numeric_array_element(expression: &Expression) -> bool {
+    match expression {
+        Expression::Null | Expression::Parameter(_) => true,
+        Expression::Negate(inner) => is_numeric_array_element(inner),
+        _ => expression.scalar_type().is_some_and(|ty| ty.scalar.is_numeric()),
     }
 }
 

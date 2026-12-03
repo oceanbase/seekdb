@@ -1018,14 +1018,14 @@ binding::TableFacts binding::CatalogReader::read_table_facts(const ObTableSchema
         (column->is_prefix_column() || column->is_func_idx_column());
     if ((!column->is_hidden() || index_expression) && !column->is_shadow_column()) {
       auto scalar = catalog_scalar(column->get_data_type());
-      uint16_t vector_dimensions = 0;
-      bool is_numeric_array = false;
+      uint32_t collection_width = 0;
+      uint8_t array_depth = 0;
       if (column->is_collection() && column->get_extended_type_info().count() == 1) {
         const auto collection = classify_collection_column(sql_bytes(column->get_extended_type_info().at(0)));
         if (collection.scalar != CatalogScalar::Unsupported) {
           scalar = collection.scalar;
-          vector_dimensions = collection.vector_dimensions;
-          is_numeric_array = collection.is_numeric_array;
+          collection_width = collection.collection_width;
+          array_depth = collection.array_depth;
         }
       }
       if (!scalar || (use_ == CatalogUse::Delete && column->is_default_expr_v2_column())) {
@@ -1034,7 +1034,7 @@ binding::TableFacts binding::CatalogReader::read_table_facts(const ObTableSchema
       const TypeFacts type{*scalar, column->is_nullable(), column->get_accuracy().get_precision(),
           column->get_accuracy().get_scale(), column->get_accuracy().get_length(),
           column->get_accuracy().get_length_semantics() == LS_CHAR,
-          static_cast<uint16_t>(column->get_collation_type()), vector_dimensions, is_numeric_array};
+          static_cast<uint16_t>(column->get_collation_type()), collection_width, array_depth};
       facts.columns.push_back(CatalogColumn{column->get_column_id(),
           copy_name(column->get_column_name_str()), column->is_hidden(), column->is_invisible_column(), column->is_not_null_for_read(),
           column->is_generated_column(), type});
@@ -1076,7 +1076,7 @@ binding::ParameterFact binding::CatalogReader::read_parameter(size_t index) cons
         result.ty = TypeFacts{*scalar, (param.get_result_flag() & NOT_NULL_FLAG) == 0,
             param.get_accuracy().get_precision(), param.get_accuracy().get_scale(),
             param.get_accuracy().get_length(), param.get_accuracy().get_length_semantics() == LS_CHAR,
-            static_cast<uint16_t>(meta.get_collation_type()), 0, false};
+            static_cast<uint16_t>(meta.get_collation_type()), 0, 0};
       }
     }
   }
@@ -2009,7 +2009,31 @@ static std::pair<ObItemType, const char *> bound_system_function(binding::Operat
   using Kind = binding::OperationKind;
   switch (kind) {
     case Kind::Substring: return {T_FUN_SYS_SUBSTR, N_SUBSTR};
-    case Kind::VectorArray: return {T_FUN_SYS_ARRAY, N_ARRAY};
+    case Kind::ArrayConstruct: return {T_FUN_SYS_ARRAY, N_ARRAY};
+    case Kind::ArrayLength: return {T_FUNC_SYS_ARRAY_LENGTH, N_ARRAY_LENGTH};
+    case Kind::ArrayCardinality: return {T_FUNC_SYS_ARRAY_CARDINALITY, N_ARRAY_CARDINALITY};
+    case Kind::ArraySum: return {T_FUNC_SYS_ARRAY_SUM, N_ARRAY_SUM};
+    case Kind::ArrayAverage: return {T_FUNC_SYS_ARRAY_AVG, N_ARRAY_AVG};
+    case Kind::ArrayMin: return {T_FUNC_SYS_ARRAY_MIN, N_ARRAY_MIN};
+    case Kind::ArrayMax: return {T_FUNC_SYS_ARRAY_MAX, N_ARRAY_MAX};
+    case Kind::ArrayContains: return {T_FUNC_SYS_ARRAY_CONTAINS, N_ARRAY_CONTAINS};
+    case Kind::ArrayPosition: return {T_FUNC_SYS_ARRAY_POSITION, N_ARRAY_POSITION};
+    case Kind::ArrayToString: return {T_FUNC_SYS_ARRAY_TO_STRING, N_ARRAY_TO_STRING};
+    case Kind::ArrayConcat: return {T_FUNC_SYS_ARRAY_CONCAT, N_ARRAY_CONCAT};
+    case Kind::ArrayDistinct: return {T_FUNC_SYS_ARRAY_DISTINCT, N_ARRAY_DISTINCT};
+    case Kind::ArrayCompact: return {T_FUNC_SYS_ARRAY_COMPACT, N_ARRAY_COMPACT};
+    case Kind::ArraySort: return {T_FUNC_SYS_ARRAY_SORT, N_ARRAY_SORT};
+    case Kind::ArraySlice: return {T_FUNC_SYS_ARRAY_SLICE, N_ARRAY_SLICE};
+    case Kind::ArrayAppend: return {T_FUNC_SYS_ARRAY_APPEND, N_ARRAY_APPEND};
+    case Kind::ArrayPrepend: return {T_FUNC_SYS_ARRAY_PREPEND, N_ARRAY_PREPEND};
+    case Kind::ArrayRemove: return {T_FUNC_SYS_ARRAY_REMOVE, N_ARRAY_REMOVE};
+    case Kind::ArrayOverlaps: return {T_FUNC_SYS_ARRAY_OVERLAPS, N_ARRAY_OVERLAPS};
+    case Kind::ArrayContainsAll: return {T_FUNC_SYS_ARRAY_CONTAINS_ALL, N_ARRAY_CONTAINS_ALL};
+    case Kind::ArrayDifference: return {T_FUNC_SYS_ARRAY_DIFFERENCE, N_ARRAY_DIFFERENCE};
+    case Kind::ArrayRange: return {T_FUNC_SYS_ARRAY_RANGE, N_ARRAY_RANGE};
+    case Kind::ArrayUnion: return {T_FUNC_SYS_ARRAY_UNION, N_ARRAY_UNION};
+    case Kind::ArrayIntersect: return {T_FUNC_SYS_ARRAY_INTERSECT, N_ARRAY_INTERSECT};
+    case Kind::ArrayExcept: return {T_FUNC_SYS_ARRAY_EXCEPT, N_ARRAY_EXCEPT};
     case Kind::VectorL1Distance: return {T_FUN_SYS_L1_DISTANCE, N_VECTOR_L1_DISTANCE};
     case Kind::VectorL2Distance: return {T_FUN_SYS_L2_DISTANCE, N_VECTOR_L2_DISTANCE};
     case Kind::VectorL2Squared: return {T_FUN_SYS_L2_SQUARED, N_VECTOR_L2_SQUARED};
