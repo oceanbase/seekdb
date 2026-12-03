@@ -5555,36 +5555,13 @@ int ObDMLResolver::resolve_function_table_column_item(const TableItem &table_ite
 
 
 
-int ObDMLResolver::resolve_json_table_check_dup_name(const ObJsonTableDef* table_def,
-                                                     const ObString& column_name,
-                                                     bool& exists)
-{
-  int ret = OB_SUCCESS;
-  exists = false;
-  if (OB_ISNULL(table_def)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    for (size_t i = 0; i < table_def->all_cols_.count(); ++i) {
-      const ObJtColBaseInfo *info = table_def->all_cols_.at(i);
-      if (OB_ISNULL(info)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (info->col_type_ == static_cast<int32_t>(NESTED_COL_TYPE)) {
-      } else if (ObCharset::case_insensitive_equal(info->col_name_, column_name)) {
-        exists = true;
-        break;
-      }
-    }
-  }
-
-  return ret;
-}
-int ObDMLResolver::resolve_json_table_column_type(const peg::Node &column,
+int ObDMLResolver::resolve_json_table_column_type(const peg::Node &column, bool ordinality,
                                                   ObDataType &data_type,
                                                   ObDmlJtColDef *definition)
 {
   int ret = OB_SUCCESS;
   data_type.set_collation_level(CS_LEVEL_IMPLICIT);
-  if (peg::json_column_kind(column) == peg::JsonColumnKind::Ordinality) {
+  if (ordinality) {
     data_type.set_int();
     data_type.set_accuracy(ObAccuracy::DDL_DEFAULT_ACCURACY[ObInt32Type]);
   } else {
@@ -5662,44 +5639,44 @@ static JsnValueType json_table_response(peg::JsonResponse response)
   }
 }
 
-int ObDMLResolver::resolve_json_table_regular_column(const peg::Node &column,
+int ObDMLResolver::resolve_json_table_regular_column(const binding::JsonTableColumnBinding &bound,
                                                      TableItem *table,
-                                                     ObDmlJtColDef *&definition,
-                                                     const binding::JsonTableColumnBinding &bound)
+                                                     ObDmlJtColDef *&definition)
 {
   int ret = OB_SUCCESS;
-  bool exists = false;
   const int64_t column_id = OB_APP_MIN_COLUMN_ID + bound.output;
-  const auto kind = peg::json_column_kind(column);
-  const auto &name = peg::json_column_name(column);
-  const auto name_text = name.text();
+  const auto &column = bound.syntax;
+  const auto kind = bound.kind;
+  const bool ordinality = kind == peg::JsonColumnKind::Ordinality;
+  const ObString name = syntax_text(bound.name);
   void *buffer = allocator_->alloc(sizeof(ObDmlJtColDef));
   ObDataType data_type;
   ColumnItem *item = nullptr;
   if (OB_ISNULL(buffer)) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (name_text.empty()) {
+  } else if (bound.name_status == binding::JsonTableName::Missing) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (syntax_text(name_text).ptr()[name_text.size() - 1] == ' ') {
+  } else if (bound.name_status == binding::JsonTableName::TrailingSpace) {
     ret = OB_WRONG_COLUMN_NAME;
-    LOG_USER_ERROR(OB_WRONG_COLUMN_NAME, static_cast<int32_t>(name_text.size()), syntax_text(name_text).ptr());
+    LOG_USER_ERROR(OB_WRONG_COLUMN_NAME, name.length(), name.ptr());
   } else {
     definition = new (buffer) ObDmlJtColDef();
     auto &info = definition->col_base_info_;
-    OZ(ob_write_string(*allocator_, syntax_text(name_text), info.col_name_));
-    info.is_name_quoted_ = peg::identifier_is_quoted(name);
-    info.col_type_ = kind == peg::JsonColumnKind::Ordinality ? COL_TYPE_ORDINALITY
+    OZ(ob_write_string(*allocator_, name, info.col_name_));
+    info.is_name_quoted_ = bound.name_quoted;
+    info.col_type_ = ordinality ? COL_TYPE_ORDINALITY
         : kind == peg::JsonColumnKind::Exists ? COL_TYPE_EXISTS : COL_TYPE_VALUE;
-    if (kind != peg::JsonColumnKind::Ordinality) {
+    if (!ordinality) {
       OZ(resolve_str_const(peg::json_path(column), info.path_));
       const auto options = peg::json_options(column);
       info.on_error_ = json_table_response(options.on_error);
       info.on_empty_ = json_table_response(options.on_empty);
       info.truncate_ = options.truncate;
     }
-    OZ(resolve_json_table_check_dup_name(table->json_table_def_, info.col_name_, exists));
-    if (OB_SUCC(ret) && exists) { ret = OB_NON_UNIQ_ERROR; }
-    OZ(resolve_json_table_column_type(column, data_type, definition));
+    if (OB_SUCC(ret) && bound.name_status == binding::JsonTableName::Duplicate) {
+      ret = OB_NON_UNIQ_ERROR;
+    }
+    OZ(resolve_json_table_column_type(column, ordinality, data_type, definition));
     OZ(generate_json_table_output_column_item(table, data_type, info.col_name_, column_id, item));
     if (OB_SUCC(ret)) {
       info.parent_id_ = bound.parent;
@@ -5758,7 +5735,7 @@ int ObDMLResolver::lower_json_table_columns(
   for (size_t index = begin; OB_SUCC(ret) && index < end;) {
     const auto &bound = layout[index];
     ObDmlJtColDef *child = nullptr;
-    if (bound.nested) {
+    if (bound.kind == peg::JsonColumnKind::Nested) {
       OZ(resolve_json_table_nested_column(bound.syntax, child));
       OX(child->col_base_info_.parent_id_ = bound.parent);
       OX(child->col_base_info_.id_ = bound.id);
@@ -5766,7 +5743,7 @@ int ObDMLResolver::lower_json_table_columns(
       OZ(lower_json_table_columns(layout, index + 1, bound.end, table, child));
       OZ(definition->nested_cols_.push_back(child));
     } else {
-      OZ(resolve_json_table_regular_column(bound.syntax, table, child, bound));
+      OZ(resolve_json_table_regular_column(bound, table, child));
       OZ(definition->regular_cols_.push_back(child));
     }
     index = bound.end;

@@ -5087,7 +5087,7 @@ int ObSelectResolver::resolve_having_clause(const peg::Node *node)
   return ret;
 }
 
-bool binding::window_names_equal(rust::Slice<const uint8_t> left, rust::Slice<const uint8_t> right)
+bool binding::identifier_names_equal(rust::Slice<const uint8_t> left, rust::Slice<const uint8_t> right)
 {
   return ObCharset::case_insensitive_equal(syntax_text(left), syntax_text(right));
 }

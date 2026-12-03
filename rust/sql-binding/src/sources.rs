@@ -37,17 +37,32 @@ pub struct SourceId(pub usize);
 
 pub(crate) struct BoundUnnest<'sql>(UnnestTable<'sql>);
 
+#[derive(Clone, Copy)]
+pub(crate) enum JsonTableName {
+    Valid,
+    Missing,
+    TrailingSpace,
+    Duplicate,
+}
+
 pub(crate) struct JsonTableColumn<'sql> {
     pub syntax: &'sql Node,
     pub id: i32,
     pub parent: i32,
     pub output: usize,
     pub end: usize,
-    pub nested: bool,
+    pub kind: sql_parser::JsonColumnKind,
+    pub name: &'sql [u8],
+    pub name_quoted: bool,
+    pub name_status: JsonTableName,
 }
 
-pub(crate) fn bind_json_table_columns(table: &Node) -> Vec<JsonTableColumn<'_>> {
-    use sql_parser::expression::{json_column_kind, json_nested_columns, json_table_columns};
+pub(crate) fn bind_json_table_columns(
+    table: &Node,
+    names_equal: impl Fn(&[u8], &[u8]) -> bool,
+) -> Vec<JsonTableColumn<'_>> {
+    use sql_parser::expression::{json_column_kind, json_column_name, json_nested_columns, json_table_columns};
+    use sql_parser::query::identifier_is_quoted;
     use sql_parser::JsonColumnKind;
 
     fn append<'sql>(
@@ -55,14 +70,33 @@ pub(crate) fn bind_json_table_columns(table: &Node) -> Vec<JsonTableColumn<'_>> 
         parent: i32,
         output: &mut usize,
         layout: &mut Vec<JsonTableColumn<'sql>>,
+        names_equal: &impl Fn(&[u8], &[u8]) -> bool,
     ) {
         for syntax in nodes {
             let index = layout.len();
             let id = index as i32 + 1;
-            let nested = json_column_kind(syntax) == JsonColumnKind::Nested;
-            layout.push(JsonTableColumn { syntax, id, parent, output: *output, end: index + 1, nested });
-            if nested {
-                append(json_nested_columns(syntax), id, output, layout);
+            let kind = json_column_kind(syntax);
+            let (name, name_quoted, name_status) = if kind == JsonColumnKind::Nested {
+                (b"".as_slice(), false, JsonTableName::Valid)
+            } else {
+                let identifier = json_column_name(syntax);
+                let name = identifier.as_text();
+                let status = if name.is_empty() {
+                    JsonTableName::Missing
+                } else if name.ends_with(b" ") {
+                    JsonTableName::TrailingSpace
+                } else if layout.iter().any(|previous| previous.kind != JsonColumnKind::Nested && names_equal(previous.name, name)) {
+                    JsonTableName::Duplicate
+                } else {
+                    JsonTableName::Valid
+                };
+                (name, identifier_is_quoted(identifier), status)
+            };
+            layout.push(JsonTableColumn {
+                syntax, id, parent, output: *output, end: index + 1, kind, name, name_quoted, name_status,
+            });
+            if kind == JsonColumnKind::Nested {
+                append(json_nested_columns(syntax), id, output, layout, names_equal);
                 layout[index].end = layout.len();
             } else {
                 *output += 1;
@@ -72,7 +106,7 @@ pub(crate) fn bind_json_table_columns(table: &Node) -> Vec<JsonTableColumn<'_>> 
 
     let mut layout = Vec::new();
     let mut next_output = 0;
-    append(json_table_columns(table), 0, &mut next_output, &mut layout);
+    append(json_table_columns(table), 0, &mut next_output, &mut layout, &names_equal);
     layout
 }
 

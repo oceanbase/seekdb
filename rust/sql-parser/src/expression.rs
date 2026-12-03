@@ -1152,7 +1152,7 @@ pub fn json_column_kind(column: &Node) -> JsonColumnKind {
         _ => unreachable!(),
     }
 }
-pub(crate) fn json_column_name(column: &Node) -> &Node {
+pub fn json_column_name(column: &Node) -> &Node {
     &column.children[0]
 }
 pub(crate) fn json_column_type(column: &Node) -> &Node {

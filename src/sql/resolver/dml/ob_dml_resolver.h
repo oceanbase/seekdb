@@ -556,11 +556,7 @@ protected:
 
   int check_json_table_column_constrain(ObDmlJtColDef *col_def);
 
-  int resolve_json_table_check_dup_name(const ObJsonTableDef* table_def,
-                                            const ObString& column_name,
-                                            bool& exists);
-
-  int resolve_json_table_column_type(const peg::Node &column,
+  int resolve_json_table_column_type(const peg::Node &column, bool ordinality,
                                      ObDataType &data_type,
                                      ObDmlJtColDef *col_def);
   int generate_json_table_output_column_item(TableItem *table_item,
@@ -568,8 +564,8 @@ protected:
                                           const ObString &column_name,
                                           int64_t column_id,
                                           ColumnItem *&col_item);
-  int resolve_json_table_regular_column(const peg::Node &syntax, TableItem *table_item,
-                                        ObDmlJtColDef *&col_def, const binding::JsonTableColumnBinding &bound);
+  int resolve_json_table_regular_column(const binding::JsonTableColumnBinding &bound, TableItem *table_item,
+                                        ObDmlJtColDef *&col_def);
   int resolve_json_table_nested_column(const peg::Node &syntax, ObDmlJtColDef *&col_def);
   int lower_json_table_columns(rust::Slice<const binding::JsonTableColumnBinding> layout,
                                size_t begin, size_t end, TableItem *table_item, ObDmlJtColDef *definition);

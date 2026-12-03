@@ -2377,8 +2377,6 @@ pub(crate) mod ffi {
         fn json_options(expression: &Node) -> JsonOptions;
         fn json_error_default(expression: &Node) -> &Node;
         fn json_empty_default(expression: &Node) -> &Node;
-        fn json_column_kind(column: &Node) -> JsonColumnKind;
-        fn json_column_name(column: &Node) -> &Node;
         fn json_column_type(column: &Node) -> &Node;
         fn hint_has_query_block(hint: &Node) -> bool;
         fn hint_query_block(hint: &Node) -> &Node;
@@ -2530,7 +2528,7 @@ use crate::expression::{
     frame_end, frame_has_end, frame_start,
     frame_unit, fulltext_columns, fulltext_mode, fulltext_search, fulltext_options,
     fulltext_column_reference, fulltext_column_boost, integer_literal_value,
-    is_literal, is_test, json_column_kind, json_column_name, json_column_type,
+    is_literal, is_test, json_column_type,
     json_document, json_empty_default, json_error_default,
     json_options, json_path, json_returning,
     lambda_body, lambda_parameters, like_escape, like_has_escape,

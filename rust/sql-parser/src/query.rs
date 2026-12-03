@@ -609,7 +609,7 @@ pub(crate) fn explain_has_statement_id(explain: &Node) -> bool {
 pub(crate) fn explain_statement_id(explain: &Node) -> &Node {
     &required(explain, Kind::ExplainStatementId).children[0]
 }
-pub(crate) fn identifier_is_quoted(identifier: &Node) -> bool {
+pub fn identifier_is_quoted(identifier: &Node) -> bool {
     identifier.value != 0
 }
 

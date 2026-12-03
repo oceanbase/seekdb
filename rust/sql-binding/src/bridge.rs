@@ -381,13 +381,23 @@ mod ffi {
         columns: Vec<UnnestColumn<'sql>>,
     }
 
+    enum JsonTableName {
+        Valid,
+        Missing,
+        TrailingSpace,
+        Duplicate,
+    }
+
     struct JsonTableColumnBinding<'sql> {
         syntax: &'sql Node,
         id: i32,
         parent: i32,
         output: usize,
         end: usize,
-        nested: bool,
+        kind: JsonColumnKind,
+        name: &'sql [u8],
+        name_quoted: bool,
+        name_status: JsonTableName,
     }
 
     struct ValuesColumnBinding {
@@ -916,6 +926,8 @@ mod ffi {
         #[namespace = "oceanbase::sql::peg"]
         type SetOperator = sql_parser::SetOperator;
         #[namespace = "oceanbase::sql::peg"]
+        type JsonColumnKind = sql_parser::JsonColumnKind;
+        #[namespace = "oceanbase::sql::peg"]
         type LoadFormatKind = sql_parser::LoadFormatKind;
         #[namespace = "oceanbase::sql::peg"]
         type LoadDuplicate = sql_parser::LoadDuplicate;
@@ -937,7 +949,7 @@ mod ffi {
         fn read_partition_ids(self: &TableSchemaReader, name: &[u8], ids: &mut Vec<u64>) -> i32;
         fn fold_identifier(name: &mut [u8]) -> usize;
         fn load_qualifier_matches(qualifier: &[u8], database: &[u8]) -> bool;
-        fn window_names_equal(left: &[u8], right: &[u8]) -> bool;
+        fn identifier_names_equal(left: &[u8], right: &[u8]) -> bool;
         fn charset_collation(name: &[u8]) -> u16;
         fn read_tables(
             self: Pin<&mut CatalogReader>,
@@ -1075,9 +1087,16 @@ fn bind_load_rhs(
 }
 
 fn bind_json_table_columns(table: &sql_parser::Node) -> Vec<ffi::JsonTableColumnBinding<'_>> {
-    crate::sources::bind_json_table_columns(table).into_iter().map(|column| ffi::JsonTableColumnBinding {
+    crate::sources::bind_json_table_columns(table, ffi::identifier_names_equal).into_iter().map(|column| ffi::JsonTableColumnBinding {
         syntax: column.syntax, id: column.id, parent: column.parent,
-        output: column.output, end: column.end, nested: column.nested,
+        output: column.output, end: column.end, kind: column.kind,
+        name: column.name, name_quoted: column.name_quoted,
+        name_status: match column.name_status {
+            crate::sources::JsonTableName::Valid => ffi::JsonTableName::Valid,
+            crate::sources::JsonTableName::Missing => ffi::JsonTableName::Missing,
+            crate::sources::JsonTableName::TrailingSpace => ffi::JsonTableName::TrailingSpace,
+            crate::sources::JsonTableName::Duplicate => ffi::JsonTableName::Duplicate,
+        },
     }).collect()
 }
 
@@ -1355,7 +1374,7 @@ impl CatalogSnapshot for Catalog<'_> {
         if left.is_ascii() && right.is_ascii() {
             left.eq_ignore_ascii_case(right)
         } else {
-            ffi::window_names_equal(left, right)
+            ffi::identifier_names_equal(left, right)
         }
     }
 
@@ -1671,7 +1690,7 @@ fn diagnostic(error: BindError<i32>) -> ffi::Diagnostic {
 }
 
 fn plan_named_windows(definitions: &[sql_parser::Node]) -> ffi::NamedWindowPlan {
-    let (order, error) = crate::window::named_window_order(definitions, ffi::window_names_equal);
+    let (order, error) = crate::window::named_window_order(definitions, ffi::identifier_names_equal);
     let diagnostic = error.map_or_else(
         || empty_diagnostic(ffi::BindStatus::Bound),
         |error| diagnostic(BindError::Window(error)),

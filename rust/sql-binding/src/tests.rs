@@ -512,14 +512,24 @@ fn json_table_layout_keeps_nested_paths_and_output_ordinals_in_source_order() {
         value_col INT PATH '$', NESTED PATH '$' COLUMNS(deep_col FOR ORDINALITY)),\
         tail_col INT PATH '$')) j");
     let table = &parsed.root().as_query().unwrap().sources()[0];
-    let columns = crate::sources::bind_json_table_columns(table);
+    let columns = crate::sources::bind_json_table_columns(table, <[u8]>::eq_ignore_ascii_case);
     let layout: Vec<_> = columns.iter().map(|column| {
-        (column.id, column.parent, column.output, column.end, column.nested)
+        (column.id, column.parent, column.output, column.end, column.kind == sql_parser::JsonColumnKind::Nested)
     }).collect();
     assert_eq!(layout, [
         (1, 0, 0, 1, false), (2, 0, 1, 5, true), (3, 2, 1, 3, false),
         (4, 2, 2, 5, true), (5, 4, 2, 5, false), (6, 0, 3, 6, false),
     ]);
+}
+
+#[test]
+fn json_table_marks_duplicate_nested_names_and_quoted_names_with_trailing_space() {
+    let parsed = parse_query(b"SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS(        a FOR ORDINALITY, NESTED PATH '$' COLUMNS(`A` INT PATH '$', `bad ` INT PATH '$'))) j");
+    let table = &parsed.root().as_query().unwrap().sources()[0];
+    let columns = crate::sources::bind_json_table_columns(table, <[u8]>::eq_ignore_ascii_case);
+    assert!(columns[2].name_quoted);
+    assert!(matches!(columns[2].name_status, crate::sources::JsonTableName::Duplicate));
+    assert!(matches!(columns[3].name_status, crate::sources::JsonTableName::TrailingSpace));
 }
 
 #[test]

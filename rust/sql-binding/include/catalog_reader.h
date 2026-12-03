@@ -38,7 +38,7 @@ struct ParameterFact;
 struct ProjectionTemplateBinding;
 struct LoadColumnLookup;
 
-bool window_names_equal(rust::Slice<const uint8_t> left, rust::Slice<const uint8_t> right);
+bool identifier_names_equal(rust::Slice<const uint8_t> left, rust::Slice<const uint8_t> right);
 uint16_t charset_collation(rust::Slice<const uint8_t> name);
 size_t fold_identifier(rust::Slice<uint8_t> name);
 bool load_qualifier_matches(rust::Slice<const uint8_t> qualifier, rust::Slice<const uint8_t> database);
