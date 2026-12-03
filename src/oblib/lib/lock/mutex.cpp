@@ -29,17 +29,17 @@ ObUtilMutex::~ObUtilMutex()
 
 bool ObUtilMutex::trylock() const
 {
-  return _mutex.try_lock();
+  return mutex_.try_lock();
 }
 
 void ObUtilMutex::lock() const
 {
-  _mutex.lock();
+  mutex_.lock();
 }
 
 void ObUtilMutex::unlock() const
 {
-  _mutex.unlock();
+  mutex_.unlock();
 }
 
 bool ObUtilMutex::will_unlock() const

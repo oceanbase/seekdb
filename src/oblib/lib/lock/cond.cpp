@@ -29,12 +29,12 @@ Cond::~Cond()
 
 void Cond::signal()
 {
-  _cond.notify_one();
+  cond_.notify_one();
 }
 
 void Cond::broadcast()
 {
-  _cond.notify_all();
+  cond_.notify_all();
 }
 
 bool Cond::timed_wait_impl(const Mutex& mutex, const ObSysTime& timeout) const
@@ -45,7 +45,7 @@ bool Cond::timed_wait_impl(const Mutex& mutex, const ObSysTime& timeout) const
     ret = false;
   } else {
     std::unique_lock<const Mutex> ul(mutex, std::adopt_lock);
-    (void)_cond.wait_for(ul, std::chrono::microseconds(timeout.toMicroSeconds()));
+    (void)cond_.wait_for(ul, std::chrono::microseconds(timeout.toMicroSeconds()));
     (void)ul.release();
   }
   return ret;
@@ -55,7 +55,7 @@ int Cond::timed_wait_us(const Mutex& mutex, const int64_t timeout_us) const
 {
   std::unique_lock<const Mutex> ul(mutex, std::adopt_lock);
   const bool timed_out =
-      std::cv_status::timeout == _cond.wait_for(ul, std::chrono::microseconds(timeout_us));
+      std::cv_status::timeout == cond_.wait_for(ul, std::chrono::microseconds(timeout_us));
   (void)ul.release();
   return timed_out ? ETIMEDOUT : 0;
 }

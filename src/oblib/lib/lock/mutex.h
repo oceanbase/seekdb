@@ -49,7 +49,7 @@ private:
   ObUtilMutex(const ObUtilMutex&);
   ObUtilMutex& operator=(const ObUtilMutex&);
 
-  mutable std::mutex _mutex;
+  mutable std::mutex mutex_;
 };
 typedef ObUtilMutex Mutex;
 }//end namespace

@@ -57,14 +57,14 @@ private:
   bool wait_impl(const Mutex& mutex) const;
   bool timed_wait_impl(const Mutex& mutex, const ObSysTime& timeout) const;
 
-  mutable std::condition_variable_any _cond;
+  mutable std::condition_variable_any cond_;
 };
 
 inline bool
 Cond::wait_impl(const Mutex& mutex) const
 {
   std::unique_lock<const Mutex> ul(mutex, std::adopt_lock);
-  _cond.wait(ul);
+  cond_.wait(ul);
   (void)ul.release();
   return true;
 }
