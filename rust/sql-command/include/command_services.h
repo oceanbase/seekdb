@@ -157,8 +157,9 @@ int32_t load_mock_parent_for_removal(MockParentRemovalWriter &writer, uint64_t p
 rust::Vec<uint64_t> read_mock_parent_keys(const MockParentRemovalWriter &writer, size_t slot) noexcept;
 int32_t retain_mock_parent_keys(MockParentRemovalWriter &writer, size_t slot,
     rust::Slice<const size_t> keys) noexcept;
-rust::Vec<uint64_t> read_mock_parent_columns(const MockParentRemovalWriter &writer, size_t slot,
-    bool original) noexcept;
+rust::Vec<uint64_t> read_mock_parent_columns(const MockParentRemovalWriter &writer, size_t slot) noexcept;
+rust::Vec<uint64_t> read_mock_parent_key_columns(const MockParentRemovalWriter &writer, size_t slot,
+    size_t key) noexcept;
 int32_t stage_mock_parent_update(MockParentRemovalWriter &writer, size_t slot, MockParentUpdate update,
     rust::Slice<const size_t> columns) noexcept;
 size_t index_name_character_width(rust::Slice<const uint8_t> bytes) noexcept;

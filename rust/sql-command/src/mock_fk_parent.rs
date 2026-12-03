@@ -21,9 +21,15 @@ pub(crate) struct RemovedKey {
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Update {
-    Version,
+    Version(Vec<usize>),
     DropParent,
     DropColumns(Vec<usize>),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum RemovalError<E> {
+    Catalog(E),
+    MissingColumn(u64),
 }
 
 pub(crate) trait Catalog {
@@ -33,19 +39,54 @@ pub(crate) trait Catalog {
     fn load_parent(&mut self, parent: u64) -> Result<(), Self::Error>;
     fn original_keys(&self, slot: usize) -> Vec<u64>;
     fn retain_keys(&mut self, slot: usize, keys: &[usize]) -> Result<(), Self::Error>;
-    fn columns(&self, slot: usize, original: bool) -> Vec<u64>;
+    fn original_columns(&self, slot: usize) -> Vec<u64>;
+    fn key_columns(&self, slot: usize, key: usize) -> Vec<u64>;
     fn stage_update(&mut self, slot: usize, update: Update) -> Result<(), Self::Error>;
 }
 
-pub(crate) fn remove_keys<C: Catalog>(catalog: &mut C, count: usize) -> Result<(), C::Error> {
+fn project_columns(
+    original: Vec<u64>,
+    references: impl Iterator<Item = u64>,
+) -> Result<Update, u64> {
+    let mut slots = HashMap::with_capacity(original.len());
+    for (slot, column) in original.iter().copied().enumerate() {
+        slots.entry(column).or_insert(slot);
+    }
+    let mut seen = HashSet::new();
+    let mut projection = Vec::new();
+    for column in references {
+        if seen.insert(column) {
+            projection.push(*slots.get(&column).ok_or(column)?);
+        }
+    }
+    if projection.len() == original.len() {
+        Ok(Update::Version(projection))
+    } else if projection.is_empty() {
+        Ok(Update::DropParent)
+    } else {
+        let removed = original
+            .into_iter()
+            .enumerate()
+            .filter_map(|(slot, id)| (!seen.contains(&id)).then_some(slot))
+            .collect();
+        Ok(Update::DropColumns(removed))
+    }
+}
+
+pub(crate) fn remove_keys<C: Catalog>(
+    catalog: &mut C,
+    count: usize,
+) -> Result<(), RemovalError<C::Error>> {
     let mut parent_slots = HashMap::new();
     let mut removed_keys = Vec::<HashSet<u64>>::new();
     for slot in 0..count {
-        let key = catalog.removed_key(slot)?;
+        let key = catalog.removed_key(slot).map_err(RemovalError::Catalog)?;
         let group = match parent_slots.entry(key.parent) {
             std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
             std::collections::hash_map::Entry::Vacant(entry) => {
-                catalog.load_parent(key.parent)?;
+                catalog
+                    .load_parent(key.parent)
+                    .map_err(RemovalError::Catalog)?;
                 let group = removed_keys.len();
                 entry.insert(group);
                 removed_keys.push(HashSet::new());
@@ -62,23 +103,17 @@ pub(crate) fn remove_keys<C: Catalog>(catalog: &mut C, count: usize) -> Result<(
             .enumerate()
             .filter_map(|(i, id)| (!removed.contains(&id)).then_some(i))
             .collect();
-        catalog.retain_keys(slot, &retained)?;
-        let original = catalog.columns(slot, true);
-        let retained = catalog.columns(slot, false);
-        let update = if original.len() == retained.len() {
-            Update::Version
-        } else if retained.is_empty() {
-            Update::DropParent
-        } else {
-            let retained: HashSet<_> = retained.into_iter().collect();
-            let removed = original
-                .into_iter()
-                .enumerate()
-                .filter_map(|(i, id)| (!retained.contains(&id)).then_some(i))
-                .collect();
-            Update::DropColumns(removed)
-        };
-        catalog.stage_update(slot, update)?;
+        catalog
+            .retain_keys(slot, &retained)
+            .map_err(RemovalError::Catalog)?;
+        let references = retained
+            .into_iter()
+            .flat_map(|key| catalog.key_columns(slot, key));
+        let update = project_columns(catalog.original_columns(slot), references)
+            .map_err(RemovalError::MissingColumn)?;
+        catalog
+            .stage_update(slot, update)
+            .map_err(RemovalError::Catalog)?;
     }
     Ok(())
 }
@@ -128,14 +163,20 @@ mod tests {
             Ok(())
         }
 
-        fn columns(&self, slot: usize, original: bool) -> Vec<u64> {
-            match (self.loaded[slot], original) {
-                (200, true) => vec![21, 22],
-                (200, false) => vec![22],
-                (100, _) => vec![11],
-                (300, true) => vec![31],
-                (300, false) => vec![],
-                (parent, _) => panic!("unexpected parent {parent}"),
+        fn original_columns(&self, slot: usize) -> Vec<u64> {
+            match self.loaded[slot] {
+                200 => vec![21, 22],
+                100 => vec![11],
+                300 => vec![31],
+                parent => panic!("unexpected parent {parent}"),
+            }
+        }
+
+        fn key_columns(&self, slot: usize, key: usize) -> Vec<u64> {
+            match (self.loaded[slot], key) {
+                (200, 0) => vec![22],
+                (100, 1) => vec![11],
+                pair => panic!("unexpected retained key {pair:?}"),
             }
         }
 
@@ -155,7 +196,7 @@ mod tests {
             writer.updates,
             [
                 (0, Update::DropColumns(vec![0])),
-                (1, Update::Version),
+                (1, Update::Version(vec![0])),
                 (2, Update::DropParent),
             ]
         );
@@ -167,9 +208,33 @@ mod tests {
             fail_loading: Some(100),
             ..Writer::default()
         };
-        assert_eq!(remove_keys(&mut writer, REMOVED.len()), Err(100));
+        assert_eq!(
+            remove_keys(&mut writer, REMOVED.len()),
+            Err(RemovalError::Catalog(100))
+        );
         assert_eq!(writer.loaded, [200]);
         assert!(writer.retained.is_empty());
         assert!(writer.updates.is_empty());
+    }
+
+    #[test]
+    fn projects_distinct_columns_in_first_reference_order() {
+        assert_eq!(
+            project_columns(vec![10, 20, 30], [30, 10, 30, 20, 10].into_iter()),
+            Ok(Update::Version(vec![2, 0, 1]))
+        );
+        assert_eq!(
+            project_columns(vec![10, 20, 30, 40], [30, 10, 30].into_iter()),
+            Ok(Update::DropColumns(vec![1, 3]))
+        );
+    }
+
+    #[test]
+    fn detects_references_absent_from_the_original_parent() {
+        assert_eq!(project_columns(vec![10, 20], [20, 30].into_iter()), Err(30));
+        assert_eq!(
+            project_columns(vec![], [].into_iter()),
+            Ok(Update::Version(vec![]))
+        );
     }
 }

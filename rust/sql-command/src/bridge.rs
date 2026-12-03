@@ -4993,7 +4993,8 @@ mod ffi {
         fn load_mock_parent_for_removal(writer: Pin<&mut MockParentRemovalWriter>, parent: u64) -> i32;
         fn read_mock_parent_keys(writer: &MockParentRemovalWriter, slot: usize) -> Vec<u64>;
         fn retain_mock_parent_keys(writer: Pin<&mut MockParentRemovalWriter>, slot: usize, keys: &[usize]) -> i32;
-        fn read_mock_parent_columns(writer: &MockParentRemovalWriter, slot: usize, original: bool) -> Vec<u64>;
+        fn read_mock_parent_columns(writer: &MockParentRemovalWriter, slot: usize) -> Vec<u64>;
+        fn read_mock_parent_key_columns(writer: &MockParentRemovalWriter, slot: usize, key: usize) -> Vec<u64>;
         fn stage_mock_parent_update(
             writer: Pin<&mut MockParentRemovalWriter>, slot: usize, update: MockParentUpdate, columns: &[usize],
         ) -> i32;
@@ -9064,15 +9065,19 @@ impl crate::mock_fk_parent::Catalog for MockParentRemoval<'_> {
         service_result(ffi::retain_mock_parent_keys(self.0.as_mut(), slot, keys))
     }
 
-    fn columns(&self, slot: usize, original: bool) -> Vec<u64> {
-        ffi::read_mock_parent_columns(&self.0, slot, original)
+    fn original_columns(&self, slot: usize) -> Vec<u64> {
+        ffi::read_mock_parent_columns(&self.0, slot)
+    }
+
+    fn key_columns(&self, slot: usize, key: usize) -> Vec<u64> {
+        ffi::read_mock_parent_key_columns(&self.0, slot, key)
     }
 
     fn stage_update(&mut self, slot: usize, update: crate::mock_fk_parent::Update) -> Result<(), i32> {
         use crate::mock_fk_parent::Update;
         use ffi::MockParentUpdate as Wire;
         let (kind, columns): (_, &[_]) = match &update {
-            Update::Version => (Wire::Version, &[]),
+            Update::Version(columns) => (Wire::Version, columns),
             Update::DropParent => (Wire::DropParent, &[]),
             Update::DropColumns(columns) => (Wire::DropColumns, columns),
         };
@@ -9081,7 +9086,12 @@ impl crate::mock_fk_parent::Catalog for MockParentRemoval<'_> {
 }
 
 fn remove_mock_parent_keys(writer: Pin<&mut ffi::MockParentRemovalWriter>, count: usize) -> i32 {
-    crate::mock_fk_parent::remove_keys(&mut MockParentRemoval(writer), count).err().unwrap_or(0)
+    use crate::mock_fk_parent::{self, RemovalError};
+    match mock_fk_parent::remove_keys(&mut MockParentRemoval(writer), count) {
+        Ok(()) => 0,
+        Err(RemovalError::Catalog(code)) => code,
+        Err(RemovalError::MissingColumn(_)) => ERR_UNEXPECTED,
+    }
 }
 
 fn find_duplicate_auxiliary_index_name(names: &[ffi::IndexColumnName<'_>]) -> usize {

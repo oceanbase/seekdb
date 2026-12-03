@@ -319,18 +319,28 @@ int32_t retain_mock_parent_keys(MockParentRemovalWriter &writer, size_t slot,
       return ret;
     }
   }
-  return staged.reconstruct_column_array_by_foreign_key_infos(original);
+  return ret;
 }
 
-rust::Vec<uint64_t> read_mock_parent_columns(const MockParentRemovalWriter &writer, size_t slot,
-    bool original) noexcept
+rust::Vec<uint64_t> read_mock_parent_columns(const MockParentRemovalWriter &writer, size_t slot) noexcept
 {
-  const auto &columns = original ? writer.originals.at(slot)->get_column_array()
-                                 : writer.staged.at(slot).get_column_array();
+  const auto &columns = writer.originals.at(slot)->get_column_array();
   rust::Vec<uint64_t> ids;
   ids.reserve(columns.count());
   for (int64_t i = 0; i < columns.count(); ++i) {
     ids.push_back(columns.at(i).first);
+  }
+  return ids;
+}
+
+rust::Vec<uint64_t> read_mock_parent_key_columns(const MockParentRemovalWriter &writer, size_t slot,
+    size_t key) noexcept
+{
+  const auto &columns = writer.originals.at(slot)->get_foreign_key_infos().at(key).parent_column_ids_;
+  rust::Vec<uint64_t> ids;
+  ids.reserve(columns.count());
+  for (int64_t i = 0; i < columns.count(); ++i) {
+    ids.push_back(columns.at(i));
   }
   return ids;
 }
@@ -353,16 +363,13 @@ int32_t stage_mock_parent_update(MockParentRemovalWriter &writer, size_t slot, M
       break;
     case MockParentUpdate::DropColumns:
       staged.set_operation_type(schema::MOCK_FK_PARENT_TABLE_OP_DROP_COLUMN);
-      staged.reset_column_array();
-      for (size_t column : columns) {
-        if (OB_FAIL(staged.add_column_info_to_column_array(original_columns.at(column)))) {
-          return ret;
-        }
-      }
       break;
     default:
       ret = OB_ERR_UNEXPECTED;
       break;
+  }
+  for (size_t i = 0; OB_SUCC(ret) && i < columns.size(); ++i) {
+    ret = staged.add_column_info_to_column_array(original_columns.at(columns[i]));
   }
   return ret;
 }

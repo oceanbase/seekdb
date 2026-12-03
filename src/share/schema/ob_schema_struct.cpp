@@ -7326,30 +7326,6 @@ void ObMockFKParentTableSchema::get_column_id_by_column_name(
   }
 }
 
-int ObMockFKParentTableSchema::reconstruct_column_array_by_foreign_key_infos(const ObMockFKParentTableSchema* orig_mock_fk_parent_table_ptr)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(orig_mock_fk_parent_table_ptr)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    reset_column_array();
-    for (int64_t i = 0; OB_SUCC(ret) && i < foreign_key_infos_.count(); ++i) {
-      for (int64_t j = 0; OB_SUCC(ret) && j < foreign_key_infos_.at(i).parent_column_ids_.count(); ++j) {
-        ObString column_name;
-        bool is_column_exist = false;
-        get_column_name_by_column_id(foreign_key_infos_.at(i).parent_column_ids_.at(j), column_name, is_column_exist);
-        if (!is_column_exist) {
-          orig_mock_fk_parent_table_ptr->get_column_name_by_column_id(foreign_key_infos_.at(i).parent_column_ids_.at(j), column_name, is_column_exist);
-          if (!is_column_exist) {
-            ret = OB_ERR_UNEXPECTED;
-          } else if (OB_FAIL(add_column_info_to_column_array(std::make_pair(foreign_key_infos_.at(i).parent_column_ids_.at(j), column_name)))) {
-          }
-        }
-      }
-    }
-  }
-  return ret;
-}
 // ObMockFKParentTableSchema end
 
 OB_DEF_SERIALIZE(ObSkipIndexColumnAttr)
