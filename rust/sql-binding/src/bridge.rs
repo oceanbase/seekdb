@@ -1098,6 +1098,7 @@ mod ffi {
         hidden_rowid_visible: bool,
         allow_stored_rowid_hint: bool,
         sql_mode: u64,
+        max_allowed_packet: i64,
     }
 
     struct ParseInput<'a> {
@@ -2351,6 +2352,7 @@ unsafe fn bind_statement(
             connection_collation: modes.connection_collation,
             cast_default_collation: modes.cast_default_collation,
             utf8_connection: modes.utf8_connection,
+            max_allowed_packet: (modes.max_allowed_packet > 0).then_some(modes.max_allowed_packet),
         },
         safe_updates: modes.safe_updates,
     };

@@ -692,7 +692,7 @@ impl<'sql> OperandInput<'sql> {
                         Expression::Coalesce { operands: values.into_boxed_slice(), ty }
                     }
                     Self::StringEdit(function, name, _) => {
-                        let Some(ty) = string_edit_type(*function, &values, context.connection_collation) else {
+                        let Some(ty) = string_edit_type(*function, &values, context) else {
                             return Ok(None);
                         };
                         Expression::StringEdit {
@@ -1114,12 +1114,13 @@ fn string_length_type(kind: StringLengthKind, input: &Expression) -> Option<Opti
 }
 
 fn string_edit_type(
-    function: StringEditFunction, operands: &[Expression], connection_collation: u16,
+    function: StringEditFunction, operands: &[Expression], context: QueryContext<'_>,
 ) -> Option<ColumnType> {
     if operands.iter().any(|operand| operand.value_width() != 1) {
         return None;
     }
     let source = &operands[0];
+    let connection_collation = context.connection_collation;
     let output = string_result_type(source, connection_collation)?;
     match function {
         StringEditFunction::Replace => {
@@ -1203,9 +1204,17 @@ fn string_edit_type(
             })
         }
         StringEditFunction::LeftPad | StringEditFunction::RightPad => {
-            if matches!(integer_width_input(&operands[1])?, WidthInput::Literal(_)) {
-                return None;
-            }
+            let (scalar, length) = match integer_width_input(&operands[1])? {
+                WidthInput::Literal(value)
+                    if value >= 0 && matches!(source, Expression::Column(_) | Expression::OuterColumn { .. }) =>
+                {
+                    let width = value.min(context.max_allowed_packet?);
+                    let (scalar, _) = StringWidthClass::classify(width).result_type();
+                    (scalar, i32::try_from(width.min(i64::from(MAX_VARCHAR_LENGTH))).ok()?)
+                }
+                WidthInput::Literal(_) => return None,
+                WidthInput::Null | WidthInput::Dynamic => (ScalarType::LongText, MAX_VARCHAR_LENGTH),
+            };
             let padding = &operands[2];
             let pad_type = string_result_type(padding, connection_collation)?;
             let collation = if crate::set::is_null_output(source) {
@@ -1219,7 +1228,7 @@ fn string_edit_type(
                 )?.0
             };
             Some(ColumnType {
-                scalar: ScalarType::LongText, length: MAX_VARCHAR_LENGTH, collation,
+                scalar, length, collation,
                 length_in_characters: collation != BINARY_COLLATION, ..output
             })
         }

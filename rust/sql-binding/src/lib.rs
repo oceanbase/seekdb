@@ -147,6 +147,7 @@ pub struct QueryContext<'a> {
     pub connection_collation: u16,
     pub cast_default_collation: u16,
     pub utf8_connection: bool,
+    pub(crate) max_allowed_packet: Option<i64>,
 }
 
 impl Default for QueryContext<'_> {
@@ -188,6 +189,7 @@ impl Default for QueryContext<'_> {
             connection_collation: 45,
             cast_default_collation: 45,
             utf8_connection: true,
+            max_allowed_packet: None,
         }
     }
 }

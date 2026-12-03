@@ -1258,6 +1258,7 @@ int binding::bind(const peg::Node &syntax, const ObResolverParams &params,
   bool mysql_dates = false;
   bool sql_auto_is_null = false;
   int64_t div_precision_increment = 0;
+  int64_t max_allowed_packet = 0;
   ObNameCaseMode case_mode = OB_NAME_CASE_INVALID;
   ObCollationType collation = CS_TYPE_INVALID;
   OZ(ObSQLUtils::check_enable_decimalint(params.session_info_, decimal_literals));
@@ -1266,6 +1267,7 @@ int binding::bind(const peg::Node &syntax, const ObResolverParams &params,
   OZ(params.session_info_->get_collation_connection(collation));
   OZ(params.session_info_->get_div_precision_increment(div_precision_increment));
   OZ(params.session_info_->get_sql_auto_is_null(sql_auto_is_null));
+  (void)params.session_info_->get_max_allowed_packet(max_allowed_packet);
   int64_t inlist_threshold = params.session_info_->get_inlist_rewrite_threshold();
   bool allow_stored_rowid_hint = false;
   if (params.query_ctx_ != nullptr) {
@@ -1316,7 +1318,7 @@ int binding::bind(const peg::Node &syntax, const ObResolverParams &params,
       params.is_from_create_view_,
       catalog.includes_hidden_rowid(),
       allow_stored_rowid_hint,
-      params.session_info_->get_sql_mode()};
+      params.session_info_->get_sql_mode(), max_allowed_packet};
   peg::StackBounds view_stack{};
   if (catalog.allow_views() || catalog.can_generate_hybrid_query()) {
     void *address = nullptr;
