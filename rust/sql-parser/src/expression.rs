@@ -90,6 +90,7 @@ pub enum StringLocationFunction {
     Locate,
     Instr,
     Position,
+    FindInSet,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -580,6 +581,7 @@ impl Node {
             ("locate", 2, 3, StringLocation(StringLocationFunction::Locate)),
             ("instr", 2, 2, StringLocation(StringLocationFunction::Instr)),
             ("position", 2, 2, StringLocation(StringLocationFunction::Position)),
+            ("find_in_set", 2, 2, StringLocation(StringLocationFunction::FindInSet)),
             ("trim", 1, 3, Trim(TrimFunction::Trim)),
             ("ltrim", 1, 1, Trim(TrimFunction::Left)),
             ("rtrim", 1, 1, Trim(TrimFunction::Right)),

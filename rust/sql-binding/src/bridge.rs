@@ -295,6 +295,7 @@ mod ffi {
         Locate,
         Instr,
         Position,
+        FindInSet,
         Trim,
         Ltrim,
         Rtrim,
@@ -3662,6 +3663,7 @@ impl EncodedExpressions {
                             StringLocationFunction::Locate => ffi::OperationKind::Locate,
                             StringLocationFunction::Instr => ffi::OperationKind::Instr,
                             StringLocationFunction::Position => ffi::OperationKind::Position,
+                            StringLocationFunction::FindInSet => ffi::OperationKind::FindInSet,
                         };
                         (kind, name, operands)
                     }

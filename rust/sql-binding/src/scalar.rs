@@ -723,7 +723,7 @@ impl<'sql> OperandInput<'sql> {
                         }
                     }
                     Self::StringLocation(function, name, _) => {
-                        let Some(ty) = string_location_type(&values, context.connection_collation) else {
+                        let Some(ty) = string_location_type(*function, &values, context.connection_collation) else {
                             return Ok(None);
                         };
                         Expression::StringLocation {
@@ -1128,7 +1128,9 @@ fn string_length_type(kind: StringLengthKind, input: &Expression) -> Option<Opti
     }))
 }
 
-fn string_location_type(operands: &[Expression], connection_collation: u16) -> Option<ColumnType> {
+fn string_location_type(
+    function: StringLocationFunction, operands: &[Expression], connection_collation: u16,
+) -> Option<ColumnType> {
     if operands.iter().any(|operand| operand.value_width() != 1) {
         return None;
     }
@@ -1144,7 +1146,10 @@ fn string_location_type(operands: &[Expression], connection_collation: u16) -> O
         }
     }
     let nullable = [first, second].iter().any(|operand| operand.scalar_type().is_none_or(|ty| ty.nullable));
-    let integer = Signed(Bits64);
+    let integer = match function {
+        StringLocationFunction::FindInSet => Unsigned(Bits64),
+        _ => Signed(Bits64),
+    };
     let precision = crate::types::integer_display_precision(integer);
     Some(ColumnType {
         scalar: ScalarType::Integer(integer), nullable, precision, scale: 0, length: i32::from(precision),
