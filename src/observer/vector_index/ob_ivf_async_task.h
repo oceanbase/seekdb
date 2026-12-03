@@ -30,7 +30,7 @@ class ObPluginVectorIndexAdaptor;
 class ObIvfAsyncTask : public ObVecIndexIAsyncTask
 {
 public:
-  ObIvfAsyncTask() : ObVecIndexIAsyncTask(ObMemAttr()) {}
+  ObIvfAsyncTask() : ObVecIndexIAsyncTask() {}
   virtual ~ObIvfAsyncTask() {}
   int do_work() override;
 

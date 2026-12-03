@@ -92,7 +92,6 @@ public:
   ObCompactionProgressMgr()
    : ObInfoRingArray(allocator_)
   {
-    allocator_.set_attr(ObMemAttr());
   }
   ~ObCompactionProgressMgr() {}
   static int server_module_init(ObCompactionProgressMgr* &progress_mgr);

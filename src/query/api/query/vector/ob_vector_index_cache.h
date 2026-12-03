@@ -52,8 +52,6 @@ struct ObIvfAuxTableInfo
         pq_centroid_tablet_ids_(),
         type_(ObVectorIndexAlgorithmType::VIAT_MAX)
   {
-    centroid_tablet_ids_.set_attr(ObMemAttr());
-    pq_centroid_tablet_ids_.set_attr(ObMemAttr());
   }
   ~ObIvfAuxTableInfo() {
     reset();

@@ -39,8 +39,7 @@ public:
     timer_service_ = &(ObTimerService::get_instance());
   }
   ~ObTimer();
-  int init(const char* timer_name = nullptr,
-           const ObMemAttr &attr = ObMemAttr()); // init and start
+  int init(const char* timer_name = nullptr); // init and start
   bool inited() const;
   int start();  // only start
   void stop();  // only stop

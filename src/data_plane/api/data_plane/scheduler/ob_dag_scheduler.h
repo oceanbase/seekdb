@@ -104,8 +104,6 @@ public:
       : indegree_(0),
         lock_(common::ObLatchIds::WORK_DAG_LOCK)
   {
-    parent_.set_attr(ObMemAttr());
-    children_.set_attr(ObMemAttr());
   }
   virtual ~ObINodeWithChild() { reset(); }
 

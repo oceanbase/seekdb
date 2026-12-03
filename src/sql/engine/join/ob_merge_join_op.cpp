@@ -134,8 +134,6 @@ int ObMergeJoinOp::inner_open()
   } else if (OB_FAIL(init_mem_context())) {
   } else if (MY_SPEC.is_vectorized()) {
     
-    match_groups_.set_attr(ObMemAttr());
-    output_cache_.set_attr(ObMemAttr());
     const ObIArray<ObMergeJoinSpec::EqualConditionInfo> &equal_cond_infos =
                                                           MY_SPEC.equal_cond_infos_;
     const int64_t left_width = left_->get_spec().width_;
@@ -760,8 +758,7 @@ int ObMergeJoinOp::init_mem_context()
     ObSQLSessionInfo *session = ctx_.get_my_session();
     
     lib::ContextParam param;
-    param.set_mem_attr(
-                        ObCtxIds::WORK_AREA)
+    param
       .set_malloc_backing(get_workarea_backing_allocator())
       .set_properties(lib::USE_TL_PAGE_OPTIONAL);
     if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(mem_context_, param))) {

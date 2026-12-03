@@ -268,7 +268,6 @@ int ObSubQueryIterator::init_mem_entity()
 {
   int ret = OB_SUCCESS;
   lib::ContextParam param;
-  param.set_mem_attr(ObMemAttr(ObCtxIds::DEFAULT_CTX_ID));
   param.set_properties(lib::USE_TL_PAGE_OPTIONAL);
   if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(mem_entity_, param))) {
   } else if (OB_ISNULL(mem_entity_)) {
@@ -662,8 +661,7 @@ int ObSubPlanFilterOp::inner_open()
     ObSQLSessionInfo *session = ctx_.get_my_session();
     
     lib::ContextParam param;
-    param.set_mem_attr(
-                       ObCtxIds::WORK_AREA)
+    param
       .set_malloc_backing(get_workarea_backing_allocator())
       .set_properties(lib::USE_TL_PAGE_OPTIONAL);
     if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(last_store_row_mem_, param))) {
@@ -1259,7 +1257,7 @@ int ObSubPlanFilterOp::handle_update_set()
   const int64_t extra_size = 0;
   if (NULL == update_set_mem_) {
     lib::ContextParam param;
-    param.set_mem_attr(ObCtxIds::WORK_AREA)
+    param
       .set_malloc_backing(get_workarea_backing_allocator())
       .set_properties(lib::USE_TL_PAGE_OPTIONAL);
     if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(update_set_mem_, param))) {

@@ -578,7 +578,7 @@ public:
   common::ObSArray<ObTZRevertTypeInfo> &get_next_tz_revt_types() { return tz_revt_types_[get_next_idx() % 2]; }
   int calc_revt_types();
   bool operator==(const ObTimeZoneInfoPos &other) const;
-  void set_tz_type_attr(const lib::ObMemAttr &attr);
+  void set_tz_type_attr();
   virtual int timezone_to_str(char *buf, const int64_t len, int64_t &pos) const;
   VIRTUAL_TO_STRING_KV("tz_name", common::ObString(common::OB_MAX_TZ_NAME_LEN, tz_name_),
                        "tz_id", tz_id_,
@@ -674,7 +674,7 @@ class ObTZInfoMap
 public:
   ObTZInfoMap() : inited_(false), id_map_(&id_map_buf_), name_map_(&name_map_buf_), offset_map_(&offset_map_buf_) {}
   ~ObTZInfoMap() { destroy(); }
-  int init(const lib::ObMemAttr &attr);
+  int init();
   void destroy();
   bool is_inited() { return inited_; }
   int get_tz_info_by_id(const int64_t tz_id, ObTimeZoneInfoPos &tz_info_by_id);

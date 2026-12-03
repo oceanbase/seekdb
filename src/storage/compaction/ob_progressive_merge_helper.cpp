@@ -176,7 +176,6 @@ int ObProgressiveMergeHelper::collect_macro_info(
 {
   int ret = OB_SUCCESS;
   ObArenaAllocator tmp_allocator;
-  tmp_allocator.set_attr(ObMemAttr());
   ObSSTableSecMetaIterator *sec_meta_iter = nullptr;
   ObDataMacroBlockMeta macro_meta;
   bool last_is_small_data_macro = false;

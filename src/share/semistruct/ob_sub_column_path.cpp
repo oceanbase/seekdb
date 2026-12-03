@@ -134,7 +134,6 @@ int ObSubColumnPathItem::compare(const ObSubColumnPathItem &other, const bool us
 
 ObSubColumnPath::ObSubColumnPath()
 {
-  items_.set_attr(ObMemAttr());
 }
 
 OB_DEF_SERIALIZE_SIZE(ObSubColumnPath)

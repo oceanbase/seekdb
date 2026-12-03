@@ -181,7 +181,7 @@ int ObDASDomainIdMergeIter::inner_init(ObDASIterParam &param)
   } else {
     ObDASDomainIdMergeIterParam &merge_param = static_cast<ObDASDomainIdMergeIterParam &>(param);
     lib::ContextParam param;
-    param.set_mem_attr(ObCtxIds::DEFAULT_CTX_ID).set_properties(lib::USE_TL_PAGE_OPTIONAL);
+    param.set_properties(lib::USE_TL_PAGE_OPTIONAL);
     if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(merge_memctx_, param))) {
     } else {
       common::ObArenaAllocator& alloc = get_arena_allocator();
@@ -479,7 +479,6 @@ int ObDASDomainIdMergeIter::init_rowkey_domain_scan_param(
   int ret = OB_SUCCESS;
   
   
-  scan_param.key_ranges_.set_attr(ObMemAttr());
   if (OB_UNLIKELY(!tablet_id.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_ISNULL(ctdef) || OB_ISNULL(rtdef)) {
@@ -542,7 +541,7 @@ int ObDASDomainIdMergeIter::init_rowkey_domain_scan_param(
 int ObDASDomainIdMergeIter::concat_row()
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator allocator(ObMemAttr());
+  ObArenaAllocator allocator;
   if (OB_FAIL(data_table_iter_->get_next_row())) {
     if (OB_ITER_END == ret && is_no_sample_) {
       int tmp_ret = ret;
@@ -592,7 +591,7 @@ int ObDASDomainIdMergeIter::concat_row()
 int ObDASDomainIdMergeIter::concat_rows(int64_t &count, int64_t capacity)
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator allocator(ObMemAttr());
+  ObArenaAllocator allocator;
   int64_t data_row_cnt = 0;
   int64_t rowkey_domain_row_cnt = 0;
   ObArray<share::ObDomainIdUtils::DomainIds> domain_ids;
@@ -674,7 +673,7 @@ int ObDASDomainIdMergeIter::concat_rows(int64_t &count, int64_t capacity)
 int ObDASDomainIdMergeIter::sorted_merge_join_row()
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator allocator(ObMemAttr());
+  ObArenaAllocator allocator;
   common::ObRowkey data_table_rowkey;
   if (OB_FAIL(data_table_iter_->get_next_row()) && OB_ITER_END != ret) {
   } else if (OB_ITER_END == ret) {
@@ -710,7 +709,7 @@ int ObDASDomainIdMergeIter::sorted_merge_join_row()
 int ObDASDomainIdMergeIter::sorted_merge_join_rows(int64_t &count, int64_t capacity)
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator allocator(ObMemAttr());
+  ObArenaAllocator allocator;
   common::ObArray<common::ObRowkey> rowkeys_in_data_table;
   common::ObArray<share::ObDomainIdUtils::DomainIds> domain_ids;
   bool is_iter_end = false;
@@ -1046,7 +1045,7 @@ int ObDASDomainIdMergeIter::get_rowkeys_and_domain_ids(
 int ObDASDomainIdMergeIter::multi_get_row()
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator allocator(ObMemAttr());
+  ObArenaAllocator allocator;
   common::ObRowkey data_table_rowkey;
   if (OB_FAIL(data_table_iter_->get_next_row())) {
     if (OB_ITER_END != ret) {
@@ -1118,7 +1117,7 @@ int ObDASDomainIdMergeIter::multi_get_row()
 int ObDASDomainIdMergeIter::multi_get_rows(int64_t &count, int64_t capacity)
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator allocator(ObMemAttr());
+  ObArenaAllocator allocator;
   int64_t data_row_cnt = 0;
   ObArray<share::ObDomainIdUtils::DomainIds> domain_ids;
 

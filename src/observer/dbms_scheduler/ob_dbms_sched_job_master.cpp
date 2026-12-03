@@ -56,7 +56,7 @@ int ObDBMSSchedJobMaster::init(common::ObMySQLProxy *sql_proxy,
           ) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(table_operator_.init(sql_proxy))) {
-  } else if (OB_FAIL(alive_jobs_.create(1024, ObMemAttr()))) {
+  } else if (OB_FAIL(alive_jobs_.create(1024))) {
   } else if (OB_FAIL(thread_cond_.init(ObWaitEventIds::REENTRANT_THREAD_COND_WAIT))) {
   } else if (OB_ISNULL(ObCurTraceId::get())) {
     ret = OB_ERR_UNEXPECTED;

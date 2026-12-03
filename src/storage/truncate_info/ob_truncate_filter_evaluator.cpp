@@ -102,8 +102,6 @@ struct ObTruncateFilterEvaluator::Impl
       referenced_columns_(),
       infos_()
   {
-    referenced_columns_.set_attr(ObMemAttr());
-    infos_.set_attr(ObMemAttr());
   }
 
   template <typename T>

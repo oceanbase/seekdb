@@ -306,14 +306,13 @@ int ObDeadLockDetectorMgr::InnerAllocHandle::InnerFactory::create(const UserBina
 {
   int ret = OB_SUCCESS;
 
-  ObMemAttr attr;
   int64_t alived_count = ATOMIC_LOAD(&create_count_) - ATOMIC_LOAD(&release_count_);
   if (alived_count > 50 * 1000) {// limit in 5w active nodes
     ret = OB_ERR_UNEXPECTED;
     DETECT_LOG(WARN, "too many detector", K(alived_count), KR(ret));
   } else if (nullptr ==
      (p_detector =
-     (ObIDeadLockDetector *)ob_malloc(sizeof(ObLCLNode), attr))) {
+     (ObIDeadLockDetector *)ob_malloc(sizeof(ObLCLNode)))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
     DETECT_LOG(WARN, "DetectorFactory alloc new detector failed", KR(ret));
   } else {
@@ -391,11 +390,10 @@ int ObDeadLockDetectorMgr::init()
     DETECT_LOG(WARN, "deadlock detector manager init twice", PRINT_WRAPPER);
   } else if (OB_FAIL(ObDeadLockInnerTableService::init())) {
   } else {
-    ObMemAttr attr;
     if (OB_FAIL(time_wheel_.init(TIME_WHEEL_PRECISION_US,
                                  TIMER_THREAD_COUNT,
                                  DETECTOR_TIMER_NAME))) {
-    } else if (OB_FAIL(detector_map_.init(attr))) {
+    } else if (OB_FAIL(detector_map_.init())) {
     } else if (FALSE_IT(detector_map_inited = true)) {
     } else if (OB_FAIL(local_task_queue_.init(this))) {
     } else {
@@ -616,7 +614,6 @@ int ObDeadLockDetectorMgr::process_parent_notification_(const UserBinaryKey &par
     detector_map_.revert(p_detector);
   } else if (OB_ENTRY_NOT_EXIST == ret) {
     ret = OB_SUCCESS;
-    ObMemAttr attr;
     ObDeadLockDetectorMgr *p_deadlock_detector_mgr = ::oceanbase::share::server_service<::oceanbase::share::detector::ObDeadLockDetectorMgr>();
     if (OB_ISNULL(p_deadlock_detector_mgr)) {
       ret = OB_ERR_UNEXPECTED;
@@ -629,7 +626,7 @@ int ObDeadLockDetectorMgr::process_parent_notification_(const UserBinaryKey &par
                                                               ObSharedGuard<char> ptr;
                                                               ptr.assign((char*)"detector", [](char*){});
                                                               report_info.set_module_name(ptr);
-                                                              char *buffer = (char*)ob_malloc(sizeof(char) * 128, attr);
+                                                              char *buffer = (char*)ob_malloc(sizeof(char) * 128);
                                                               if (OB_NOT_NULL(buffer)) {
                                                                 binary_key.to_string(buffer, 128);
                                                                 ptr.assign(buffer, [](char* p){ ob_free(p); });

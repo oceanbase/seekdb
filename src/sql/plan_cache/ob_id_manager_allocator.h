@@ -38,9 +38,8 @@ public:
 
 
   void *alloc(const int64_t sz) override { return alloc_(sz); }
-  void* alloc(const int64_t size, const ObMemAttr &attr) override
+  void* alloc(const int64_t size) override
   {
-    UNUSED(attr);
     return alloc(size);
   }
   void free(void *ptr) override { free_(ptr); }
@@ -59,7 +58,6 @@ private:
 
   common::ObSmallAllocator small_alloc_;
   common::ObMalloc m_alloc_;
-  lib::ObMemAttr mem_attr_;
   int64_t object_size_;
   bool inited_;
 

@@ -71,8 +71,7 @@ int ObStandardGroupChecker::check_only_full_group_by()
   } else if (!has_group_) {
     // do nothing
   } else {
-    ObArenaAllocator alloc(OB_MALLOC_NORMAL_BLOCK_SIZE,
-                            ObCtxIds::DEFAULT_CTX_ID);
+    ObArenaAllocator alloc(OB_MALLOC_NORMAL_BLOCK_SIZE);
     ObRawExprFactory expr_factory(alloc);
     ObFdItemFactory fd_item_factory(alloc);
     ObStandardGroupVisitor visitor(this);

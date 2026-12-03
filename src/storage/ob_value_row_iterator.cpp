@@ -146,7 +146,6 @@ ObRowGetter::ObRowGetter(ObIAllocator &allocator, ObTablet &tablet)
     allocator_(allocator),
     cached_iter_node_(nullptr)
 {
-  output_projector_.set_attr(ObMemAttr());
 }
 
 ObRowGetter::~ObRowGetter()

@@ -50,8 +50,7 @@ int deepcopy(const transaction::ObTransID &trans_id,
           MDS_LOG(WARN, "fail to assign old ctx to new", KR(ret), K(IDX));
         }
       } else if (CLICK() &&
-          OB_ISNULL(p_impl = (ImplType *)allocator.alloc(sizeof(ImplType),
-                                                         ObMemAttr(ObCtxIds::MDS_CTX_ID)))) {
+          OB_ISNULL(p_impl = (ImplType *)allocator.alloc(sizeof(ImplType)))) {
         ret = OB_ALLOCATE_MEMORY_FAILED;
         MDS_LOG(WARN, "alloc memory failed", KR(ret), K(IDX));
       } else {
@@ -128,9 +127,7 @@ int MdsFactory::create_buffer_ctx(const transaction::ObTxDataSourceType &data_so
       int64_t type_id = BufferCtxBindingTypeId<BUFFER_CTX_TYPE>::value;\
       BUFFER_CTX_TYPE *ctx_impl = (BUFFER_CTX_TYPE *)\
                                    allocator.alloc(sizeof(BUFFER_CTX_TYPE),\
-                                                   ObMemAttr(\
-                                                   "MDS_CTX_CREATE",\
-                                                   ObCtxIds::MDS_CTX_ID));\
+                                                   );\
       if (OB_ISNULL(ctx_impl)) {\
         ret = OB_ALLOCATE_MEMORY_FAILED;\
         MDS_LOG(WARN, "alloc memory failed", KR(ret));\

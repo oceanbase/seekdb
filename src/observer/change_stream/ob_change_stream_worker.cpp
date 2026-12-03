@@ -330,7 +330,6 @@ int ObCSWorker::init(int64_t executor_count)
   } else {
     executor_count_ = executor_count;
     
-    const common::ObMemAttr attr;
     void *buf = ob_malloc(executor_count_ * sizeof(ObCSExecutor *));
     if (OB_ISNULL(buf)) {
       ret = common::OB_ALLOCATE_MEMORY_FAILED;

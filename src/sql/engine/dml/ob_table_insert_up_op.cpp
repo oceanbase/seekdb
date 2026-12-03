@@ -179,10 +179,8 @@ int ObTableInsertUpOp::inner_open_with_das()
                                                              use_response_snapshot))) {
   } else {
      // init update das_ref
-     ObMemAttr mem_attr;
      
 upd_rtctx_.das_ref_.set_expr_frame_info(expr_frame_info);
-     upd_rtctx_.das_ref_.set_mem_attr(mem_attr);
   }
   return ret;
 }

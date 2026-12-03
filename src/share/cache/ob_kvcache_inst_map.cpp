@@ -327,7 +327,6 @@ void ObKVCacheInstMap::print_all_cache_info()
 
   if (OB_LIKELY(is_inited_)) {
     ContextParam param;
-    param.set_mem_attr();
     CREATE_WITH_TEMP_CONTEXT(param) {
       static const int64_t BUFLEN = 1 << 17;
       char *buf = (char *)ctxalp(BUFLEN);

@@ -100,9 +100,8 @@ void *ProtectedStackAllocator::__alloc(const uint64_t ctx_id,
   void *ptr = nullptr;
 
   const ssize_t ps = page_size();
-  ObMemAttr attr(ctx_id);
   // page at bottom will be used as guard-page
-  char *buffer = (char *)ob_malloc(size, attr);
+  char *buffer = (char *)ob_malloc(size);
   if (OB_ISNULL(buffer)) {
     LOG_ERROR_RET(OB_ALLOCATE_MEMORY_FAILED, "CO_STACK alloc failed", K(size));
   } else {

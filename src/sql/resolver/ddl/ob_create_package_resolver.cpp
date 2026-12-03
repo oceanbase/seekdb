@@ -446,7 +446,7 @@ int ObCreatePackageBodyResolver::resolve(const peg::Node &parse_tree)
 
     lib::ContextParam param;
     lib::MemoryContext memory_context;
-    OX (param.set_mem_attr(ObCtxIds::DEFAULT_CTX_ID)
+    OX (param
         .set_properties(lib::USE_TL_PAGE_OPTIONAL)
         .set_page_size(OB_MALLOC_MIDDLE_BLOCK_SIZE));
     CK (OB_NOT_NULL(CURRENT_CONTEXT));

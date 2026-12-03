@@ -1912,9 +1912,9 @@ int ObServer::init_config_module()
   if (!self_addr_.is_valid()) {
     ret = OB_INVALID_ARGUMENT;
     LOG_ERROR("local address isn't valid", K(self_addr_), KR(ret));
-  } else if (OB_FAIL(server_gtimer_.init("ServerGTimer", ObMemAttr()))) {
-  } else if (OB_FAIL(sql_mem_timer_.init("SqlMemTimer", ObMemAttr()))) {
-  } else if (OB_FAIL(ctas_clean_up_timer_.init("CTASCleanUp", ObMemAttr()))) {
+  } else if (OB_FAIL(server_gtimer_.init("ServerGTimer"))) {
+  } else if (OB_FAIL(sql_mem_timer_.init("SqlMemTimer"))) {
+  } else if (OB_FAIL(ctas_clean_up_timer_.init("CTASCleanUp"))) {
   }
 
   return ret;

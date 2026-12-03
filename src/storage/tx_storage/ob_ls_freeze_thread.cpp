@@ -92,10 +92,9 @@ int ObLSFreezeThread::init()
                                                       "LSFreeze"))) {
   } else {
     inited_ = true;
-    ObMemAttr memattr;
     for (int64_t i = 0; OB_SUCC(ret) && i < MAX_FREE_TASK_NUM; i++) {
       ObLSFreezeTask *ptr
-        = (ObLSFreezeTask *)ob_malloc(sizeof(ObLSFreezeTask), memattr);
+        = (ObLSFreezeTask *)ob_malloc(sizeof(ObLSFreezeTask));
       if (NULL == ptr) {
         ret = OB_ALLOCATE_MEMORY_FAILED;
       } else {

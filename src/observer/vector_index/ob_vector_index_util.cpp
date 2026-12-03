@@ -2980,7 +2980,7 @@ int ObVectorIndexUtil::check_index_param(
     const int64_t default_nbits_value = 8;
     hash::ObHashSet<ObString> param_set;
     if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(param_set.create(parameters.size(), lib::ObMemAttr()))) {
+    } else if (OB_FAIL(param_set.create(parameters.size()))) {
     }
 
     for (const auto &parameter : parameters) {

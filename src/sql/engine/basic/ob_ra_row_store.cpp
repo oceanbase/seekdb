@@ -231,8 +231,7 @@ void *ObRARowStore::alloc_blk_mem(const int64_t size)
   int ret = OB_SUCCESS;
   if (size < 0) {
   } else {
-    ObMemAttr attr(ctx_id_);
-    void *mem = allocator_.alloc(size + sizeof(LinkNode), attr);
+    void *mem = allocator_.alloc(size + sizeof(LinkNode));
     if (NULL == mem) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else {
@@ -489,7 +488,6 @@ int ObRARowStore::add_row(const common::ObNewRow &row)
     ObNewRow &r = const_cast<ObNewRow &>(row);
     if (keep_projector_ && NULL != row.projector_ && row.projector_size_ > 0) {
       if (OB_ISNULL(projector_)) {
-        ObMemAttr attr(ctx_id_);
         projector_size_ = row.projector_size_;
         const int64_t size = projector_size_ * sizeof(*projector_);
         projector_ = static_cast<int32_t *>(allocator_.alloc(size));

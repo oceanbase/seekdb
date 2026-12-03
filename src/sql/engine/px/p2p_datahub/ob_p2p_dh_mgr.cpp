@@ -53,11 +53,11 @@ void ObP2PDatahubManager::destroy()
 template<typename T>
 int ObP2PDatahubManager::alloc_msg(
     common::ObIAllocator &allocator,
-    T *&msg_ptr, const ObMemAttr &mem_attr)
+    T *&msg_ptr)
 {
   int ret = OB_SUCCESS;
   void *ptr = nullptr;
-  if (OB_ISNULL(ptr = (allocator.alloc(sizeof(T), mem_attr)))) {
+  if (OB_ISNULL(ptr = (allocator.alloc(sizeof(T))))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else {
     msg_ptr = new(ptr) T();
@@ -73,8 +73,7 @@ int ObP2PDatahubManager::alloc_msg(
 #define ALLOC_MSG_HELPER(msg_type, detail_class)                                                   \
   case ObP2PDatahubMsgBase::msg_type: {                                                            \
     detail_class *new_msg = nullptr;                                                               \
-    ObMemAttr attr;                                                     \
-    if (OB_FAIL(alloc_msg<detail_class>(allocator, new_msg, attr))) {                              \
+    if (OB_FAIL(alloc_msg<detail_class>(allocator, new_msg))) {                              \
       LOG_WARN("fail to alloc msg", K(ret));                                                       \
     } else {                                                                                       \
       msg_ptr = new_msg;                                                                           \

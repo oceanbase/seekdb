@@ -149,7 +149,6 @@ public:
   OB_INLINE const ObGroupRowItem *get(const ObGroupRowItem &item);
   OB_INLINE void prefetch(const ObBatchRows &brs, uint64_t *hash_vals) const;
   int init(ObIAllocator *allocator,
-          lib::ObMemAttr &mem_attr,
           const common::ObIArray<ObExpr *> &gby_exprs,
           ObEvalCtx *eval_ctx,
           const common::ObIArray<ObCmpFunc> *cmp_funcs,

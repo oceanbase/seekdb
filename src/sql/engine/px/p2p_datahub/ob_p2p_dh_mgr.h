@@ -58,7 +58,7 @@ public:
   int publish_local_copy(ObP2PDatahubMsgBase &msg);
   int publish_local_msg(ObP2PDatahubMsgBase &msg);
   template<typename T>
-  int alloc_msg(const ObMemAttr &attr, T *&msg_ptr)
+  int alloc_msg( T *&msg_ptr)
   {
     int ret = OB_SUCCESS;
     void *ptr = nullptr;
@@ -85,7 +85,7 @@ public:
 private:
   template<typename T>
   int alloc_msg(common::ObIAllocator &allocator,
-                T *&msg_ptr, const ObMemAttr &mem_attr);
+                T *&msg_ptr);
 private:
   static const int64_t BUCKET_NUM = 10000;
 private:

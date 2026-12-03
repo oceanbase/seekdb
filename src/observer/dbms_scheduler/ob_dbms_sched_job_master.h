@@ -85,7 +85,7 @@ public:
       is_leader_(false),
       wokeup_(false),
       schema_service_(NULL),
-      allocator_(ObMemAttr(), OB_MALLOC_NORMAL_BLOCK_SIZE, block_alloc_),
+      allocator_( OB_MALLOC_NORMAL_BLOCK_SIZE, block_alloc_),
       alive_jobs_(),
       wait_vector_(0, NULL) {}
 

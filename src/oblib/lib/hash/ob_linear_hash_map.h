@@ -380,8 +380,7 @@ public:
     cnter_(),
     mem_mgr_(),
     seg_ref_(NULL),
-    foreach_L_lmt_(0),
-    memattr_()
+    foreach_L_lmt_(0)
     {}
   virtual ~ObLinearHashMap()
   {
@@ -393,9 +392,9 @@ public:
   // m_seg_sz and s_seg_sz are the sizes of micro-segment and standard-segment.
   // Set m_seg_sz = 0 to disable micro-segment.
   // dir_init_sz is the initial size of directory, it doubles when overflows.
-  int init(const ObMemAttr &mem_attr);
   int init();
-  int init(uint64_t m_seg_sz, uint64_t s_seg_sz, uint64_t dir_init_sz, const ObMemAttr &mem_attr);
+  int init();
+  int init(uint64_t m_seg_sz, uint64_t s_seg_sz, uint64_t dir_init_sz);
   int destroy();
   // Load factor control.
   int set_load_factor_lmt(double lower_lmt, double upper_lmt);
@@ -561,7 +560,6 @@ private:
   int16_t foreach_L_lmt_arr_[LP_L_CNT];
   uint64_t foreach_L_lmt_;
   // Memory attr.
-  ObMemAttr memattr_;
 
 private:
   DISALLOW_COPY_AND_ASSIGN(ObLinearHashMap);
@@ -643,12 +641,8 @@ template <typename Key, typename Value, typename MemMgrTag>
 int ObLinearHashMap<Key, Value, MemMgrTag>::HashMapMemMgrCore::init()
 {
   int ret = OB_SUCCESS;
-  dir_alloc_.set_attr(ObMemAttr());
-  cnter_alloc_.set_attr(ObMemAttr());
-  map_array_.set_attr(ObMemAttr());
   // Init node alloc.
-  ret = node_alloc_.init(static_cast<int64_t>(sizeof(Node)),
-                         ObMemAttr());
+  ret = node_alloc_.init(static_cast<int64_t>(sizeof(Node)));
   if (OB_FAIL(ret)) {
   }
   return ret;
@@ -878,7 +872,7 @@ void ObLinearHashMap<Key, Value, MemMgrTag>::BlurredIterator::rewind_randomly()
 
 // Public functions.
 template <typename Key, typename Value, typename MemMgrTag>
-int ObLinearHashMap<Key, Value, MemMgrTag>::init(const ObMemAttr &mem_attr)
+int ObLinearHashMap<Key, Value, MemMgrTag>::init()
 {
   return init(OB_MALLOC_NORMAL_BLOCK_SIZE, /* Small segment. */
               OB_MALLOC_BIG_BLOCK_SIZE, /* Large segment. */
@@ -889,19 +883,17 @@ int ObLinearHashMap<Key, Value, MemMgrTag>::init(const ObMemAttr &mem_attr)
 template <typename Key, typename Value, typename MemMgrTag>
 int ObLinearHashMap<Key, Value, MemMgrTag>::init()
 {
-  return init(ObMemAttr());
+  return init();
 }
 
 template <typename Key, typename Value, typename MemMgrTag>
-int ObLinearHashMap<Key, Value, MemMgrTag>::init(uint64_t m_seg_sz, uint64_t s_seg_sz, uint64_t dir_init_sz,
-    const ObMemAttr &mem_attr)
+int ObLinearHashMap<Key, Value, MemMgrTag>::init(uint64_t m_seg_sz, uint64_t s_seg_sz, uint64_t dir_init_sz)
 {
   const double LOAD_FCT_DEF_U_LMT = 1;
   const double LOAD_FCT_DEF_L_LMT = 0.01;
 
   int ret = OB_SUCCESS;
   /* Memory alloc from MemMgr, and its static, so label no longer used. */
-  memattr_ = mem_attr;
   load_factor_u_limit_ = LOAD_FCT_DEF_U_LMT;
   load_factor_l_limit_ = LOAD_FCT_DEF_L_LMT;
   load_factor_ = 0.0;
@@ -1202,7 +1194,7 @@ typename ObLinearHashMap<Key, Value, MemMgrTag>::Bucket*
 ObLinearHashMap<Key, Value, MemMgrTag>::cons_seg_(uint64_t seg_sz)
 {
   Bucket *ret = NULL;
-  if (NULL == (ret = static_cast<Bucket*>(ob_malloc(seg_sz, memattr_)))) {
+  if (NULL == (ret = static_cast<Bucket*>(ob_malloc(seg_sz)))) {
     LIB_LOG_RET(WARN, OB_ALLOCATE_MEMORY_FAILED, "failed to alloc segment", K(seg_sz));
   } else {
 DISABLE_WARNING_GCC_PUSH

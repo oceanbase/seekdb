@@ -45,7 +45,6 @@ ObWkbConstIterator<T, O>::ObWkbConstIterator(const self& iter, bool do_array_ass
 {
   int ret = OB_SUCCESS; // for log
   if (iter.offsets_ptr_ != nullptr && do_array_assign) {
-    ObMemAttr mem_attr;
     void *buf = ob_malloc(sizeof(ObWkbIterOffsetArray));
     if (nullptr == buf || nullptr == (offsets_ptr_ = new(buf) ObWkbIterOffsetArray(*iter.offsets_ptr_))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
@@ -105,7 +104,6 @@ const typename ObWkbConstIterator<T, O>::self& ObWkbConstIterator<T, O>::operato
       *iter.offsets_ptr_ = *iter.offsets_ptr_;
     } else {
       int ret = OB_SUCCESS; // for log
-      ObMemAttr mem_attr;
       void *buf = ob_malloc(sizeof(ObWkbIterOffsetArray));
       if (nullptr == buf || nullptr == (offsets_ptr_ = new(buf) ObWkbIterOffsetArray(*iter.offsets_ptr_))) {
         ret = OB_ALLOCATE_MEMORY_FAILED;
@@ -334,7 +332,6 @@ void ObWkbUtils::get_sub_addr_common(const T& obj,
   INIT_SUCC(ret);
   bool enable_offset_info = true;
   if (offsets == nullptr) {
-    ObMemAttr mem_attr;
     void *buf = ob_malloc(sizeof(ObWkbIterOffsetArray));
     if (nullptr == buf || nullptr == (offsets = new(buf) ObWkbIterOffsetArray())) {
       ret = OB_ALLOCATE_MEMORY_FAILED;

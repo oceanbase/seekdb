@@ -238,7 +238,7 @@ int ObTableLockService::ObOBJLockGarbageCollector::init(common::ObMySQLProxy &sq
 int ObTableLockService::ObOBJLockGarbageCollector::start()
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(timer_.init("OBJLockGC", ObMemAttr()))) {
+  if (OB_FAIL(timer_.init("OBJLockGC"))) {
   } else if (OB_FAIL(timer_.schedule(timer_task_,
                                  GARBAGE_COLLECT_EXEC_INTERVAL,
                                  true /* repeat */,

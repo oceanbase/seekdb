@@ -78,7 +78,7 @@ int ObMaterialOpImpl::init(ObEvalCtx *eval_ctx,
     io_event_observer_ = observer;
     if (OB_ISNULL(mem_context_)) {
       lib::ContextParam param;
-      param.set_mem_attr(ObCtxIds::WORK_AREA)
+      param
         .set_malloc_backing(get_workarea_backing_allocator())
         .set_properties(lib::USE_TL_PAGE_OPTIONAL);
       if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(mem_context_, param))) {

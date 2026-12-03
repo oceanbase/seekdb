@@ -40,7 +40,7 @@ int ObFlyingTabletPointerMap::init()
   if (is_inited_) {
     ret = OB_INIT_TWICE;
   } else if (OB_FAIL(map_.create(bucket_num))) {
-  } else if (OB_FAIL(bucket_lock_.init(bucket_num, ObLatchIds::DEFAULT_BUCKET_LOCK, ObMemAttr()))) {
+  } else if (OB_FAIL(bucket_lock_.init(bucket_num, ObLatchIds::DEFAULT_BUCKET_LOCK))) {
   } else {
     is_inited_ = true;
   }

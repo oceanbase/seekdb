@@ -31,8 +31,6 @@ namespace oceanbase
 namespace sql
 {
 
-#define MEMORY_ATTR ObMemAttr()
-
 /**
  * ObFileReadParam
  */

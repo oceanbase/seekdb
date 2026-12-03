@@ -24,7 +24,6 @@ namespace oceanbase
 {
 namespace common
 {
-using lib::ObMemAttr;
 class ObAllocAlign
 {
 public:
@@ -70,17 +69,8 @@ public:
   /************************************************************************/
   /*                     New Interface (Under construction)               */
   /************************************************************************/
-  // Use attr passed in by set_attr().
   virtual ~ObIAllocator() {};
   virtual void *alloc(const int64_t size) = 0;
-  virtual void* alloc(const int64_t size, const ObMemAttr &attr) = 0;
-  virtual void* realloc(const void *ptr, const int64_t size, const ObMemAttr &attr)
-  {
-    UNUSED(ptr);
-    UNUSED(size);
-    UNUSED(attr);
-    return nullptr;
-  }
   virtual void *realloc(void *ptr, const int64_t oldsz, const int64_t newsz)
   {
     UNUSED(ptr);
@@ -93,11 +83,6 @@ public:
   {
     return ObAllocAlign::alloc_align(size, align,
         [this](const int64_t size) { return this->alloc(size); });
-  }
-  virtual void *alloc_align(const int64_t size, const int64_t align, const ObMemAttr &attr) final
-  {
-    return ObAllocAlign::alloc_align(size, align,
-        [this](const int64_t size, const ObMemAttr &attr) { return this->alloc(size, attr); }, attr);
   }
   virtual void free_align(void *ptr) final
   {
@@ -113,8 +98,6 @@ public:
   }
   virtual void reset() {}
   virtual void reuse() {}
-
-  virtual void set_attr(const ObMemAttr &attr) { UNUSED(attr); }
 
   virtual ObIAllocator &operator=(const ObIAllocator &that) {
     UNUSED(that);

@@ -33,7 +33,7 @@ public:
 
 public:
   virtual void *alloc(const int64_t sz);
-  void *alloc(const int64_t size, const ObMemAttr &attr);
+  void *alloc(const int64_t size);
   virtual void *realloc(void *ptr, const int64_t oldsz, const int64_t newsz) { return arena_.realloc(ptr, oldsz, newsz); }
   virtual void free(void *ptr) { arena_.free(ptr); }
   int64_t used() const { return arena_.used(); }

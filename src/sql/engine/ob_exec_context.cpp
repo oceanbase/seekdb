@@ -385,7 +385,7 @@ void ObExecContext::set_my_session(ObSQLSessionInfo *session)
     session_mgr_ = session->get_session_manager();
   }
   if (OB_NOT_NULL(session)) {
-    set_mem_attr(ObMemAttr(ObCtxIds::EXECUTE_CTX_ID));
+
   }
 }
 
@@ -497,7 +497,7 @@ int ObExecContext::get_temp_expr_eval_ctx(const ObTempExpr &temp_expr,
   int ret = OB_SUCCESS;
   if (use_temp_expr_ctx_cache_) {
     if (!temp_expr_ctx_map_.created()) {
-      OZ(temp_expr_ctx_map_.create(8, ObMemAttr()));
+      OZ(temp_expr_ctx_map_.create(8));
     }
     if (OB_SUCC(ret)) {
       int64_t ctx_ptr = 0;
@@ -736,7 +736,6 @@ int ObExecContext::get_convert_charset_allocator(ObArenaAllocator *&allocator)
     } else {
       lib::ContextParam param;
       param.set_properties(lib::USE_TL_PAGE_OPTIONAL)
-           .set_mem_attr(common::ObCtxIds::DEFAULT_CTX_ID);
       if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(convert_allocator_, param))) {
       }
     }
@@ -758,7 +757,6 @@ int ObExecContext::get_malloc_allocator(ObIAllocator *&allocator)
     } else {
       lib::ContextParam param;
       param.set_properties(lib::USE_TL_PAGE_OPTIONAL)
-           .set_mem_attr(common::ObCtxIds::DEFAULT_CTX_ID);
       if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(mem_context_, param))) {
       }
     }

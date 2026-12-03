@@ -37,7 +37,6 @@ void ObConnectResAlloc::free_value(ObConnectResource* tz_info)
 ObConnectResHashNode* ObConnectResAlloc::alloc_node(ObConnectResource* value)
 {
   
-  ObMemAttr attr;
   return OB_NEW(ObConnectResHashNode);
 }
 
@@ -120,7 +119,6 @@ int ObConnectResourceMgr::get_or_insert_user_resource(const uint64_t user_id,
     if (OB_ENTRY_NOT_EXIST == ret) {
       ret = OB_SUCCESS;
       // not exist, alloc and insert
-      ObMemAttr attr;
       if (OB_ISNULL(user_res = OB_NEW(ObConnectResource))) {
         ret = OB_ALLOCATE_MEMORY_FAILED;
       } else {

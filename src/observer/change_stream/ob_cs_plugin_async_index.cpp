@@ -946,7 +946,7 @@ int ObCSAsyncIndexProcessor::insert_vector_index_log_batch_(
     const ObCSVecIndexInfo &target_vec_info)
 {
   int ret = common::OB_SUCCESS;
-  common::ObArenaAllocator das_allocator(common::ObMemAttr());
+  common::ObArenaAllocator das_allocator;
   sql::ObDASTaskFactory das_factory(das_allocator);
   transaction::ObTxDesc *tx_desc = nullptr;
   sql::ObIDASTaskOp *das_op = nullptr;
@@ -1100,7 +1100,7 @@ int ObCSAsyncIndexProcessor::write_to_vsag_(
         if (insert_count == 0) {
           // No INSERT events to add, success
         } else {
-          common::ObArenaAllocator tmp_allocator(common::ObMemAttr());
+          common::ObArenaAllocator tmp_allocator;
           int64_t *vids = nullptr;
           float *vectors = nullptr;
           const int64_t dim = vec_info.dim_;

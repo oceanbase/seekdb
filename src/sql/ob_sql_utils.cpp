@@ -413,7 +413,7 @@ int ObSQLUtils::se_calc_const_expr(ObSQLSessionInfo *session,
   int ret = OB_SUCCESS;
   OB_ASSERT(NULL != session);
   lib::ContextParam param;
-  param.set_mem_attr(ObCtxIds::DEFAULT_CTX_ID)
+  param
     .set_properties(lib::USE_TL_PAGE_OPTIONAL)
     .set_page_size(OB_MALLOC_BIG_BLOCK_SIZE);
   bool use_tmp_phy_plan_ctx = !(out_ctx != NULL
@@ -471,7 +471,6 @@ int ObSQLUtils::se_calc_const_expr(ObSQLSessionInfo *session,
                     phy_plan_ctx->get_datum_param_store().count())) {
         LinkExecCtxGuard link_guard(*session, exec_ctx);
         exec_ctx.set_my_session(session);
-        exec_ctx.set_mem_attr(ObMemAttr(ObCtxIds::EXECUTE_CTX_ID));
         exec_ctx.set_physical_plan_ctx(phy_plan_ctx);
         if (NULL != out_ctx) {
           // Calculable expressions execute in a short-lived context.  Keep the

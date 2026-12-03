@@ -60,59 +60,33 @@ inline size_t get_align_offset(void *p, const int64_t alignment)
 
 struct DefaultPageAllocator: public ObIAllocator
 {
-  DefaultPageAllocator()
-    : attr_() {};
-  DefaultPageAllocator(const lib::ObMemAttr &attr)
-    : attr_(attr) {};
+  DefaultPageAllocator() {}
   virtual ~DefaultPageAllocator() {};
-  void *alloc(const int64_t sz)
+  void *alloc(const int64_t sz) override
   {
-    return alloc(sz, attr_);
+    return ob_malloc(sz);
   }
-  void *alloc(const int64_t size, const ObMemAttr &attr)
-  {
-    return ob_malloc(size, attr);
-  }
-  void free(void *p) { ob_free(p); }
-  void freed(const int64_t sz) {UNUSED(sz); /* mostly for effcient bulk stat reporting */ }
-  void set_ctx_id(int64_t ctx_id) { attr_.ctx_id_ = ctx_id; }
-  void set_attr(const lib::ObMemAttr &attr) { attr_ = attr; }
+  void free(void *p) override { ob_free(p); }
+  void freed(const int64_t sz) { UNUSED(sz); /* mostly for effcient bulk stat reporting */ }
   void *mod_alloc(const int64_t sz)
   {
-    ObMemAttr malloc_attr = attr_;
-    return ob_malloc(sz, malloc_attr);
+    return ob_malloc(sz);
   }
-private:
-  lib::ObMemAttr attr_;
 };
 
 struct ModulePageAllocator: public ObIAllocator
 {
-  explicit ModulePageAllocator(int64_t ctx_id = 0)
-    : ModulePageAllocator(ObMemAttr(ctx_id)) {}
-  ModulePageAllocator(const lib::ObMemAttr &attr, ObIAllocator *allocator = nullptr)
-    : allocator_(allocator), attr_(attr) {}
-  ModulePageAllocator(const ModulePageAllocator &that)
-    : allocator_(that.allocator_), attr_(that.attr_) {}
+  ModulePageAllocator() : allocator_(nullptr) {}
   explicit ModulePageAllocator(ObIAllocator &allocator)
-      : allocator_(&allocator), attr_()
-   {
-     attr_.ctx_id_ = 0;
-   }
+      : allocator_(&allocator) {}
+  ModulePageAllocator(const ModulePageAllocator &that)
+    : allocator_(that.allocator_) {}
   virtual ~ModulePageAllocator() {}
-  void set_ctx_id(int64_t ctx_id) { attr_.ctx_id_ = ctx_id; }
-  void set_attr(const lib::ObMemAttr &attr) { attr_ = attr; }
-  const lib::ObMemAttr &get_attr() const { return attr_; }
-  void *alloc(const int64_t sz)
+  void *alloc(const int64_t sz) override
   {
-    return nullptr != allocator_ && 0 == attr_.ctx_id_
-        ? allocator_->alloc(sz) : alloc(sz, attr_);
+    return nullptr != allocator_ ? allocator_->alloc(sz) : ob_malloc(sz);
   }
-  void *alloc(const int64_t size, const ObMemAttr &attr)
-  {
-    return nullptr == allocator_ ? ob_malloc(size, attr) : allocator_->alloc(size, attr);
-  }
-  void free(void *p)
+  void free(void *p) override
   {
     if (nullptr == allocator_) {
       ob_free(p);
@@ -120,18 +94,16 @@ struct ModulePageAllocator: public ObIAllocator
       allocator_->free(p);
     }
   }
-  void freed(const int64_t sz) {UNUSED(sz); /* mostly for effcient bulk stat reporting */ }
+  void freed(const int64_t sz) { UNUSED(sz); /* mostly for effcient bulk stat reporting */ }
   void set_allocator(ObIAllocator *allocator) { allocator_ = allocator; }
   ModulePageAllocator &operator=(const ModulePageAllocator &that) {
     if (this != &that) {
       allocator_ = that.allocator_;
-      attr_ = that.attr_;
     }
     return *this;
   }
 protected:
   ObIAllocator *allocator_;
-  lib::ObMemAttr attr_;
 };
 
 /**
@@ -498,8 +470,6 @@ public: // API
 
   int64_t page_size() const { return page_size_; }
 
-  void set_ctx_id(int64_t ctx_id) { page_allocator_.set_ctx_id(ctx_id); }
-  void set_attr(const lib::ObMemAttr &attr) { page_allocator_.set_attr(attr); }
   const PageAllocatorT &get_page_allocator() { return page_allocator_; }
   /** allocate sz bytes */
   CharT *_alloc(const int64_t sz)
@@ -541,12 +511,6 @@ public: // API
                                return _alloc(raw_size);
                              });
   }
-  CharT *alloc(const int64_t sz, const lib::ObMemAttr &attr)
-  {
-    UNUSED(attr);
-    return alloc(sz);
-  }
-
   template<class T>
   T *new_object()
   {
@@ -921,16 +885,11 @@ typedef PageArena<char, ModulePageAllocator> ModuleArena;
 class ObArenaAllocator final : public ObIAllocator
 {
 public:
-  explicit ObArenaAllocator(const int64_t page_size = OB_MALLOC_NORMAL_BLOCK_SIZE,
-                            int64_t ctx_id = 0)
-    : arena_(page_size, ModulePageAllocator(ctx_id)), tracker_(nullptr) {}
+  explicit ObArenaAllocator(const int64_t page_size = OB_MALLOC_NORMAL_BLOCK_SIZE)
+    : arena_(page_size, ModulePageAllocator()), tracker_(nullptr) {}
   ObArenaAllocator(ObIAllocator &allocator,
                    const int64_t page_size = OB_MALLOC_NORMAL_BLOCK_SIZE)
-    : arena_(page_size, ModulePageAllocator(allocator)), tracker_(nullptr) {};
-  ObArenaAllocator(const lib::ObMemAttr &attr,
-                   const int64_t page_size = OB_MALLOC_NORMAL_BLOCK_SIZE,
-                   ObIAllocator *backing = nullptr)
-    : arena_(page_size, ModulePageAllocator(attr, backing)), tracker_(nullptr) {}
+    : arena_(page_size, ModulePageAllocator(allocator)), tracker_(nullptr) {}
   virtual ~ObArenaAllocator()
   {
     update_tracker(-arena_.total());
@@ -942,11 +901,6 @@ public:
     void *ptr = arena_.alloc_aligned(sz);
     update_tracker(arena_.total() - old_total);
     return ptr;
-  }
-  void *alloc(const int64_t size, const ObMemAttr &attr)
-  {
-    UNUSED(attr);
-    return alloc(size);
   }
   virtual void *alloc_aligned(const int64_t sz, const int64_t align)
   {
@@ -988,7 +942,6 @@ public:
     update_tracker(arena_.total() - old_total);
     return reverted;
   }
-  void set_ctx_id(int64_t ctx_id) { arena_.set_ctx_id(ctx_id); }
   void set_memory_tracker(MemoryUsageTracker *tracker)
   {
     if (tracker_ != tracker) {
@@ -996,10 +949,6 @@ public:
       tracker_ = tracker;
       update_tracker(arena_.total());
     }
-  }
-  void set_attr(const ObMemAttr &attr) override
-  {
-    arena_.set_attr(attr);
   }
   ModuleArena &get_arena() { return arena_; }
   int64_t to_string(char *buf, int64_t len) const
@@ -1034,11 +983,6 @@ public:
   {
     ObSpinLockGuard guard(lock_);
     return arena_.alloc(sz);
-  }
-  void *alloc(const int64_t sz, const ObMemAttr &attr) override
-  {
-    ObSpinLockGuard guard(lock_);
-    return arena_.alloc(sz, attr);
   }
   //[[deprecated("Arena is not allowed to call free(ptr), use clear() instead")]]
   void free(void *ptr) override

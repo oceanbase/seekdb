@@ -291,7 +291,6 @@ int ObKVCacheHazardStation::print_current_status() const
     COMMON_LOG(WARN, "This hazard station is not inited", K(ret), K(inited_));
   } else {
     lib::ContextParam param;
-    param.set_mem_attr();
     CREATE_WITH_TEMP_CONTEXT(param) {
       int64_t ctxpos = 0;
       int64_t total_nodes_num = 0;

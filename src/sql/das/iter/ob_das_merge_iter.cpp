@@ -229,7 +229,7 @@ int ObDASMergeIter::inner_init(ObDASIterParam &param)
     should_scan_index_ = merge_param.should_scan_index_;
     is_vectorized_ = merge_param.is_vectorized_;
     das_ref_ = new (das_ref_buf_) ObDASRef(*eval_ctx_, *exec_ctx_);
-    das_ref_->set_mem_attr(ObMemAttr());
+
     das_ref_->set_expr_frame_info(merge_param.frame_info_);
     used_for_keep_order_ = merge_param.used_for_keep_order_;
     merge_type_ = used_for_keep_order_ ? SORT_MERGE : SEQUENTIAL_MERGE;

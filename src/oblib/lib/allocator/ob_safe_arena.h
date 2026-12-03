@@ -41,10 +41,10 @@ public:
     return arena_alloc_.alloc(sz);
   }
 
-  virtual void* alloc(const int64_t sz, const ObMemAttr &attr) override
+  virtual void* alloc(const int64_t sz) override
   {
     ObSpinLockGuard guard(lock_);
-    return arena_alloc_.alloc(sz, attr);
+    return arena_alloc_.alloc(sz);
   }
 
   virtual void free(void *ptr) override

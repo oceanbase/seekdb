@@ -453,7 +453,6 @@ private:
   static const int64_t DAS_WRITE_ROW_LIST_LEN = 128;
 private:
   common::ObIAllocator *das_alloc_;
-  common::ObMemAttr mem_attr_;
   BufferList buffer_list_;
   ObChunkDatumStore *datum_store_;
   DmlShadowRow *dml_shadow_row_;

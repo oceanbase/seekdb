@@ -168,7 +168,7 @@ int ObServerRuntimeController::start()
     ret = OB_NOT_INIT;
   } else {
     if (!timer_.inited()
-        && OB_FAIL(timer_.init("ServerRuntimeTimer", ObMemAttr()))) {
+        && OB_FAIL(timer_.init("ServerRuntimeTimer"))) {
       LOG_ERROR("create multi runtime timer failed", K(ret));
     } else if (OB_FAIL(timer_.start())) {
     } else {
@@ -177,7 +177,7 @@ int ObServerRuntimeController::start()
     if (OB_FAIL(ret)) {
     } else if (OB_FAIL(timer_.schedule(*this, TIME_SLICE_PERIOD, true/*is_repeat*/))) {
     } else if (!memory_printer_timer_.inited()
-        && OB_FAIL(memory_printer_timer_.init("MemPrinter", ObMemAttr()))) {
+        && OB_FAIL(memory_printer_timer_.init("MemPrinter"))) {
       LOG_ERROR("create memory printer timer failed", K(ret));
     } else if (OB_FAIL(memory_printer_timer_.start())) {
     } else if (OB_FAIL(printer.register_timer_task(memory_printer_timer_))) {
@@ -896,7 +896,7 @@ int ObSharedTimer::server_module_init(ObSharedTimer *&st)
 {
   int ret = common::OB_SUCCESS;
   if (st != NULL) {
-    if (OB_FAIL(st->timer_.init("TntSharedTimer", common::ObMemAttr()))) {
+    if (OB_FAIL(st->timer_.init("TntSharedTimer"))) {
     }
   }
   return ret;

@@ -41,7 +41,6 @@ public:
   virtual ~ObSqlString();
 
   bool is_valid() const;
-  void set_attr(const lib::ObMemAttr &attr) { allocator_.set_attr(attr); }
   void reset();
   void reuse();
   int reserve(const int64_t size);

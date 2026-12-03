@@ -192,7 +192,6 @@ int ObDASHNSWScanIter::inner_init(ObDASIterParam &param)
 
     if (OB_ISNULL(mem_context_)) {
       lib::ContextParam param;
-      param.set_mem_attr(ObCtxIds::DEFAULT_CTX_ID);
       if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(mem_context_, param))) {
       }
     }
@@ -2275,9 +2274,7 @@ int ObDASHNSWScanIter::init_rel_map(ObPluginVectorIndexAdaptor* adaptor)
   if (rel_map_.created()) {
     rel_map_.reuse();
   } else {
-    ObMemAttr bucket_attr;
-    ObMemAttr node_attr;
-    if (OB_FAIL(rel_map_.create(MAX_HNSW_BRUTE_FORCE_SIZE, bucket_attr, node_attr))) {
+    if (OB_FAIL(rel_map_.create(MAX_HNSW_BRUTE_FORCE_SIZE))) {
     }
   }
   return ret;

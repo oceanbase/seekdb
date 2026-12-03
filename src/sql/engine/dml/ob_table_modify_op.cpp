@@ -675,11 +675,9 @@ void ObTableModifyOp::clear_dml_evaluated_flag()
 
 OB_INLINE int ObTableModifyOp::init_das_dml_ctx()
 {
-  ObMemAttr memattr(ObCtxIds::EXECUTE_CTX_ID);
   dml_rtctx_.das_ref_.set_expr_frame_info(nullptr != MY_SPEC.expr_frame_info_
                                         ? MY_SPEC.expr_frame_info_
                                         : &MY_SPEC.plan_->get_expr_frame_info());
-  dml_rtctx_.das_ref_.set_mem_attr(memattr);
   return OB_SUCCESS;
 }
 

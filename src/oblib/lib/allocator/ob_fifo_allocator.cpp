@@ -46,7 +46,6 @@ ObFIFOAllocator::~ObFIFOAllocator()
 
 int ObFIFOAllocator::init(ObIAllocator *allocator,
          const int64_t page_size,
-         const ObMemAttr &attr,
          const int64_t init_size,
          const int64_t idle_size,
          const int64_t max_size)
@@ -70,7 +69,6 @@ int ObFIFOAllocator::init(ObIAllocator *allocator,
       allocator_ = allocator;
     }
     page_size_ = page_size;
-    attr_ = attr;
     // reserve
     if (init_size > 0) {
       if (OB_FAIL(sync_idle(init_size, max_size))) {
@@ -272,9 +270,8 @@ void *ObFIFOAllocator::alloc(const int64_t size)
   return inner_alloc_align(size, 16);
 }
 
-void *ObFIFOAllocator::alloc(const int64_t size, const ObMemAttr &attr)
+void *ObFIFOAllocator::alloc(const int64_t size)
 {
-  UNUSED(attr);
   return inner_alloc_align(size, 16);
 }
 

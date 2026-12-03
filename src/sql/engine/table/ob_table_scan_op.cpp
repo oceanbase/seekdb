@@ -406,8 +406,7 @@ OB_INLINE int ObTableScanOp::reuse_table_rescan_allocator()
   if (OB_ISNULL(table_rescan_allocator_)) {
     ObSQLSessionInfo *my_session = GET_MY_SESSION(ctx_);
     lib::ContextParam param;
-    ObMemAttr attr(ObCtxIds::DEFAULT_CTX_ID);
-    param.set_mem_attr(attr)
+    param
        .set_properties(lib::USE_TL_PAGE_OPTIONAL);
     lib::MemoryContext mem_context;
     if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(mem_context, param))) {

@@ -467,8 +467,7 @@ ObRowStore::BlockInfo* ObRowStore::new_block(int64_t block_size)
   BlockInfo *block = NULL;
   block_size = common::ObRowUtil::normalize_store_block_size(block_size);
   // Make sure all memory is allocated under the active runtime context.
-  ObMemAttr attr(ctx_id_);
-  block = static_cast<BlockInfo *>(alloc_.alloc(block_size, attr));
+  block = static_cast<BlockInfo *>(alloc_.alloc(block_size));
   if (OB_ISNULL(block)) {
     OB_LOG_RET(WARN, common::OB_ERR_UNEXPECTED, "no memory");
   } else {
@@ -639,9 +638,8 @@ int ObRowStore::init_pre_project_row(int64_t count)
       ret = OB_INVALID_ARGUMENT;
       OB_LOG(WARN, "invalid count", K(count), K(ret));
     } else {
-      ObMemAttr attr(ctx_id_);
       pre_project_buf_ = static_cast<ObObj *>(
-          alloc_.alloc(count * sizeof(ObObj), attr));
+          alloc_.alloc(count * sizeof(ObObj)));
       if (OB_UNLIKELY(NULL == pre_project_buf_)) {
         ret = OB_ERR_UNEXPECTED;
         OB_LOG(WARN, "invalid count", K(count), K(ret));
@@ -718,7 +716,6 @@ void ObRowStore::dump() const
   row.cells_ = inline_objs;
   char *buf = NULL;
   if (INLINE_OBJS_SIZE < col_count_) {
-    ObMemAttr attr;
     buf = static_cast<char *>(ob_malloc(sizeof(ObObj) * col_count_));
     if (OB_ISNULL(buf)) {
       OB_LOG(WARN, "failed to alloc memory for objs");

@@ -110,14 +110,13 @@ int ObSharedMacroBlockMgr::init(storage_io::BlockOwner &blocks)
   if (OB_UNLIKELY(is_inited_)) {
     ret = OB_INIT_TWICE;
   } else if (OB_FAIL(common_header.set_attr(ObMacroBlockCommonHeader::MacroBlockType::SharedSSTableData))) {
-  } else if (OB_ISNULL(common_header_buf_ = reinterpret_cast<char*>(ob_malloc(header_size_,
-      ObMemAttr())))) {
+  } else if (OB_ISNULL(common_header_buf_ = reinterpret_cast<char*>(ob_malloc(header_size_)))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else if (FALSE_IT(MEMSET(common_header_buf_, 9, header_size_))) {
   } else if (OB_FAIL(common_header.build_serialized_header(common_header_buf_, common_header.get_serialize_size()))) {
   } else if (OB_FAIL(block_used_size_.init())) {
   } else if (OB_FAIL(defragment_timer_.init(
-      "SSTableDefrag", ObMemAttr()))) {
+      "SSTableDefrag"))) {
   } else {
     blocks_ = &blocks;
     is_inited_ = true;

@@ -765,7 +765,7 @@ public:
 public:
   ObWindowFunctionOp(ObExecContext &exec_ctx, const ObOpSpec &spec, ObOpInput *input)
     : ObOperator(exec_ctx, spec, input),
-      local_allocator_(lib::ObMemAttr(ObCtxIds::WORK_AREA),
+      local_allocator_(
                        OB_MALLOC_NORMAL_BLOCK_SIZE, &get_workarea_backing_allocator()),
       stat_(ProcessStatus::PARTIAL),
       input_rows_(),

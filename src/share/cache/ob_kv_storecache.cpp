@@ -207,8 +207,8 @@ int ObKVGlobalCache::init(
   } else if (OB_FAIL(store_.init(max_cache_size, block_size, cache_memory_limit))) {
   } else if (OB_FAIL(map_.init(hash::cal_next_prime(bucket_num), &store_, &insts_))) {
   } else if (OB_FAIL(insts_.init(MAX_CACHE_NUM, configs_, map_.get_node_allocator()))) {
-  } else if (OB_FAIL(wash_timer_.init("KVCacheWash", ObMemAttr()))) {
-  } else if (OB_FAIL(replace_timer_.init("KVCacheRep", ObMemAttr()))) {
+  } else if (OB_FAIL(wash_timer_.init("KVCacheWash"))) {
+  } else if (OB_FAIL(replace_timer_.init("KVCacheRep"))) {
   } else if (FALSE_IT(cache_wash_interval_ = cache_wash_interval)) {
   } else if (OB_FAIL(reload_config(runtime_options))) {
   } else {

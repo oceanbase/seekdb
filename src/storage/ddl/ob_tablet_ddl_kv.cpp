@@ -35,7 +35,6 @@ using namespace oceanbase::transaction;
 ObBlockMetaTree::ObBlockMetaTree()
   : is_inited_(false), macro_blocks_(), arena_(OB_MALLOC_NORMAL_BLOCK_SIZE), tree_allocator_(arena_), block_tree_(tree_allocator_), datum_utils_(nullptr)
 {
-  macro_blocks_.set_attr(ObMemAttr());
 }
 
 ObBlockMetaTree::~ObBlockMetaTree()
@@ -51,12 +50,11 @@ int ObBlockMetaTree::init(const ObTablet &tablet,
                           const ObSSTable *first_ddl_sstable)
 {
   int ret = OB_SUCCESS;
-  const ObMemAttr mem_attr;
   if (OB_UNLIKELY(is_inited_)) {
     ret = OB_INIT_TWICE;
   } else if (OB_UNLIKELY(!table_key.is_valid() || data_format_version <= 0 || OB_ISNULL(storage_schema))) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (FALSE_IT(arena_.set_attr(mem_attr))) {
+  } else if (FALSE_IT(arena_)) {
   } else if (OB_FAIL(block_tree_.init())) {
   } else if (OB_FAIL(ObTabletDDLUtil::prepare_index_data_desc(tablet,
                                                               table_key,
@@ -695,7 +693,6 @@ int ObDDLKV::init(const ObTabletID &tablet_id,
 
 {
   int ret = OB_SUCCESS;
-  const lib::ObMemAttr attr;
   if (OB_UNLIKELY(is_inited_)) {
     ret = OB_INIT_TWICE;
   } else if (OB_UNLIKELY(!tablet_id.is_valid()
@@ -710,7 +707,7 @@ int ObDDLKV::init(const ObTabletID &tablet_id,
     TRANS_LOG(ERROR, "cannot set start ts now", K(ret), KPC(this));
   } else if (OB_UNLIKELY(!(storage::is_full_ddl_kv(ddl_kv_type)))) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(ddl_memtable_allocator_.init(OB_MALLOC_NORMAL_BLOCK_SIZE, attr, 1/*cache count*/))) {
+  } else if (OB_FAIL(ddl_memtable_allocator_.init(OB_MALLOC_NORMAL_BLOCK_SIZE, 1/*cache count*/))) {
   }
 
   if (OB_SUCC(ret)) {

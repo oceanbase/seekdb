@@ -30,7 +30,7 @@ class ObStringHolder
 {
   static constexpr int64_t TINY_STR_SIZE = 32;// no need count '\0'
 public:
-  ObStringHolder(const lib::ObMemAttr &attr=ObMemAttr())
+  ObStringHolder()
     : buffer_(nullptr), len_(0), attr_() {}
   ~ObStringHolder() { reset(); }
   void reset() {
@@ -127,7 +127,6 @@ private:
   char *buffer_;
   int64_t len_;
   char local_buffer_for_tiny_str_[TINY_STR_SIZE];
-  lib::ObMemAttr attr_;
 };
 
 }

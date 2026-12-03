@@ -999,7 +999,7 @@ int ObCacheSSTableHelper::batch_cache_sstable_meta(
     ObTabletTableStore *table_store)
 {
   int ret = OB_SUCCESS;
-  common::ObArenaAllocator tmp_allocator(ObMemAttr());
+  common::ObArenaAllocator tmp_allocator;
   ObSafeArenaAllocator safe_allocator(tmp_allocator);
   common::ObSEArray<ObStorageMetaValue::MetaType, 8> meta_types;
   common::ObSEArray<ObStorageMetaKey, 8> cache_keys;

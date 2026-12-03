@@ -34,7 +34,6 @@ int ObDtlMemManager::init()
   int ret = OB_SUCCESS;
   char *buf = nullptr;
   hash_cnt_ = next_pow2(::oceanbase::config::_px_chunklist_count_ratio()) * HASH_CNT;
-  ObMemAttr attr;
   buf = reinterpret_cast<char*>(ob_malloc(hash_cnt_ * sizeof(ObDtlChannelMemManager)));
   if (nullptr == buf) {
     ret = OB_ALLOCATE_MEMORY_FAILED;

@@ -31,7 +31,7 @@ namespace storage
 ObMdsMergeMultiVersionRowStore::ObMdsMergeMultiVersionRowStore()
   : data_store_desc_(nullptr),
     macro_writer_(nullptr),
-    row_queue_allocator_(ObMemAttr()),
+    row_queue_allocator_(),
     shadow_row_(),
     cur_key_(),
     last_key_(),
@@ -202,7 +202,7 @@ int ObMdsMergeMultiVersionRowStore::dump_shadow_row()
 ObMdsMiniMergeOperator::ObMdsMiniMergeOperator()
   : is_inited_(false),
     row_store_(),
-    cur_allocator_(ObMemAttr()),
+    cur_allocator_(),
     cur_row_()
 {
 }
@@ -273,7 +273,7 @@ int ObTabletDumpMediumMds2MiniOperator::operator()(const mds::MdsDumpKV &kv)
 ------------------------------------------ObMdsTableMiniMerger-----------------------------------
 */
 ObMdsTableMiniMerger::ObMdsTableMiniMerger()
-  : allocator_(ObMemAttr()),
+  : allocator_(),
     data_desc_(),
     macro_writer_(),
     sstable_builder_(false/*not use double buffer*/),

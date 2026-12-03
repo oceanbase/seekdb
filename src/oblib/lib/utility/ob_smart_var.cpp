@@ -30,8 +30,7 @@ ERRSIM_POINT_DEF(ERRSIM_SMART_VAR);
 void *OB_WEAK_SYMBOL smart_alloc(const int64_t nbyte)
 {
   int ret = ERRSIM_SMART_VAR ? : OB_SUCCESS;
-  ObMemAttr attr;
-return OB_SUCCESS == ret ? lib::ctxalf(nbyte, attr) : nullptr;
+  return OB_SUCCESS == ret ? lib::ctxalf(nbyte) : nullptr;
 }
 
 void OB_WEAK_SYMBOL smart_free(void *ptr)

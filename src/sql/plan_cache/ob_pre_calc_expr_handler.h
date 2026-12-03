@@ -52,9 +52,7 @@ public:
 
   void init(common::ObIAllocator *pc_alloc)
   {
-    lib::ObMemAttr attr;
     attr.ctx_id_ = common::ObCtxIds::PLAN_CACHE_CTX_ID;
-    alloc_.set_attr(attr);
     pc_alloc_ = pc_alloc;
   }
 

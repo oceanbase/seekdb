@@ -82,7 +82,7 @@ int ObSchemaReleaseTimeTask::init(ObServerSchemaUpdater &schema_updater)
     ret = OB_INIT_TWICE;
   } else {
     schema_updater_ = &schema_updater;
-    if (OB_FAIL(timer_.init("SchemaRelease", ObMemAttr()))) {
+    if (OB_FAIL(timer_.init("SchemaRelease"))) {
     } else if (OB_FAIL(schedule_())) {
     } else {
       is_inited_ = true;

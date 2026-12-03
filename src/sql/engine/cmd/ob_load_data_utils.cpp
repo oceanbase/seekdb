@@ -175,12 +175,9 @@ int ObGetAllJobStatusOp::get_next_job_status(ObLoadDataStat *&job_status)
 int ObGlobalLoadDataStatMap::init()
 {
   int ret = OB_SUCCESS;
-  ObMemAttr attr;
   if (IS_INIT) {
     ret = OB_INIT_TWICE;
-  } else if (OB_FAIL(map_.create(bucket_num,
-                                 attr,
-                                 attr))) {
+  } else if (OB_FAIL(map_.create(bucket_num))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else {
     is_inited_ = true;

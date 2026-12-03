@@ -101,20 +101,18 @@ int ObPsCache::init(const int64_t hash_bucket)
   int ret = OB_SUCCESS;
   lib::ObMutexGuard guard(mutex_);
   if (!inited_) {
-    ObMemAttr attr;
 
     lib::ContextParam param;
     param.set_properties(lib::ALLOC_THREAD_SAFE |
                         lib::RETURN_MALLOC_DEFAULT)
     .set_parallel(4)
-    .set_mem_attr(attr);
     if (OB_FAIL(stmt_id_map_.create(hash::cal_next_prime(hash_bucket)))) {
     } else if (OB_FAIL(stmt_info_map_.create(hash::cal_next_prime(hash_bucket)))) {
     } else if (OB_FAIL(ROOT_CONTEXT->CREATE_CONTEXT(
         mem_context_,
         param))) {
     } else if (FALSE_IT(evict_task_.ps_cache_ = this)) {
-    } else if (OB_FAIL(evict_timer_.init("PsCacheEvict", ObMemAttr()))) {
+    } else if (OB_FAIL(evict_timer_.init("PsCacheEvict"))) {
     } else if (OB_FAIL(evict_timer_.schedule(evict_task_, config::plan_cache_evict_interval(), true))) {
     } else if (OB_ISNULL(mem_context_)) {
       ret = OB_ERR_UNEXPECTED;

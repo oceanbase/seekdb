@@ -76,14 +76,13 @@ protected:
   typedef common::ObFixedQueue<Node> NodeQueue;
 public:
   ObBaseResourcePool(const int64_t max_free_list_num,
-                     common::ObIAllocator *allocator,
-                     const lib::ObMemAttr &mem_attr)
+                     common::ObIAllocator *allocator)
     : max_free_list_num_(max_free_list_num),
-      mem_attr_(mem_attr),
+      mem_attr_(),
       allocator_(allocator),
       inner_allocated_num_(0),
       inner_used_num_(0),
-      free_list_allocator_(ObMemAttr(mem_attr.ctx_id_),
+      free_list_allocator_(
                            OB_MALLOC_NORMAL_BLOCK_SIZE),
       slice_max_used_num_(0),
       max_idle_num_(0),
@@ -256,7 +255,6 @@ protected:
   }
 protected:
   const int64_t max_free_list_num_;
-  const lib::ObMemAttr mem_attr_;
   common::ObIAllocator *allocator_;
   volatile int64_t inner_allocated_num_;
   volatile int64_t inner_used_num_;
@@ -287,8 +285,7 @@ private:
 template <class T>
 ObResourcePool<T>::ObResourcePool()
   : ObBaseResourcePool<T>(MAX_FREE_LIST_NUM,
-                          &allocator_,
-                          lib::ObMemAttr())
+                          &allocator_)
 {
   int ret = OB_SUCCESS;
   const int64_t page_size =

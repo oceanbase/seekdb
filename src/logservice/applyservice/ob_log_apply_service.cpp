@@ -902,7 +902,7 @@ int ObLogApplyService::init(Env *wal_env,
       common::APPLY_TASK_QUEUE_SIZE + 1,
       "ApplySrv"))) {
   } else if (OB_FAIL(common::ObLinkQueueThreadPool::set_adaptive_thread(1, 1))) {
-  } else if (OB_FAIL(lock_.init(ObMemAttr()))) {
+  } else if (OB_FAIL(lock_.init())) {
   } else {
     is_inited_ = true;
     CLOG_LOG(INFO, "ObLogApplyService init success", K(is_inited_));
@@ -975,7 +975,6 @@ int ObLogApplyService::create_status()
 {
   int ret = OB_SUCCESS;
   ObApplyStatus *apply_status = NULL;
-  ObMemAttr attr;
   if (IS_NOT_INIT) {
     ret = OB_NOT_INIT;
     CLOG_LOG(ERROR, "apply service not init", K(ret));

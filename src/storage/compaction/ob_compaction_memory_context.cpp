@@ -104,8 +104,6 @@ void ObCompactionMemoryContext::inner_init(const ObTabletMergeDagParam &param)
           ? ObCtxIds::MERGE_RESERVE_CTX_ID
           : ObCtxIds::MERGE_NORMAL_CTX_ID;
 
-  lib::ObMemAttr arena_attr(ctx_id_);
-  lib::ObMemAttr free_attr(ctx_id_);
 
   if (is_mini_merge(param.merge_type_)) {
   } else if (is_major_merge_type(param.merge_type_)) {
@@ -118,8 +116,6 @@ void ObCompactionMemoryContext::inner_init(const ObTabletMergeDagParam &param)
   }
 
 
-  inner_arena_.set_attr(arena_attr);
-  free_alloc_.set_attr(free_attr);
   if (ObCtxIds::DEFAULT_CTX_ID != ctx_id_) {
     SET_MEM_CTX(*this);
   }

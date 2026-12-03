@@ -94,19 +94,19 @@ ObSimpleSysVariableSchema &ObSimpleSysVariableSchema::operator =(const ObSimpleS
 
 ObSysVariableMgr::ObSysVariableMgr() :
     is_inited_(false),
-    local_allocator_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
+    local_allocator_(),
     allocator_(local_allocator_),
-    sys_variable_infos_(0, NULL, lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
-    sys_variable_map_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE))
+    sys_variable_infos_(0, NULL),
+    sys_variable_map_()
   {
   }
 
 ObSysVariableMgr::ObSysVariableMgr(common::ObIAllocator &allocator) :
     is_inited_(false),
-    local_allocator_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
+    local_allocator_(),
     allocator_(allocator),
-    sys_variable_infos_(0, NULL, lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
-    sys_variable_map_(ObMemAttr(ObCtxIds::SCHEMA_SERVICE))
+    sys_variable_infos_(0, NULL),
+    sys_variable_map_()
 {
 }
 

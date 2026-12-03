@@ -42,7 +42,6 @@ class ObPLAllocator1 : public common::ObIAllocator
 public:
   explicit ObPLAllocator1(common::ObIAllocator *parent_alloc) :
     is_inited_(false),
-    memattr_(ObMemAttr(ObCtxIds::DEFAULT_CTX_ID)),
     parent_allocator_(parent_alloc),
     allocator_(nullptr),
     use_malloc_(false) {}
@@ -53,12 +52,8 @@ public:
   int init(ObIAllocator *alloc);
   bool is_inited() const { return is_inited_; }
 
-  virtual void *alloc(const int64_t size, const ObMemAttr &attr);
-  virtual void *alloc(const int64_t size)
-  {
-    return alloc(size, memattr_);
-  }
-  virtual void* realloc(const void *ptr, const int64_t size, const ObMemAttr &attr);
+  virtual void *alloc(const int64_t size) override;
+  virtual void* realloc(void *ptr, const int64_t oldsz, const int64_t newsz) override;
   virtual void free(void *ptr);
   void reset();
   void destroy();
@@ -83,13 +78,10 @@ public:
     }
     return total;
   }
-  const ObMemAttr &get_attr() { return memattr_; }
-
-  TO_STRING_KV(K_(is_inited), K_(memattr));
+  TO_STRING_KV(K_(is_inited));
 
 private:
   bool is_inited_;
-  ObMemAttr memattr_;
   common::ObIAllocator *parent_allocator_;
   common::ObBlockAllocMgr alloc_mgr_;
   common::ObIAllocator *allocator_;

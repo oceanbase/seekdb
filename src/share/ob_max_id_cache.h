@@ -71,7 +71,6 @@ private:
   int remove_cache_(ObMaxIdCache *cache);
 private:
   ObMaxIdCache *runtime_cache_ = nullptr;
-  ObMemAttr attr_;
   ObArenaAllocator allocator_;
   bool inited_;
   common::ObLatch latch_;

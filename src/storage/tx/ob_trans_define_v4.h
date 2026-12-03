@@ -482,7 +482,7 @@ class ObTxDescMgr final
 public:
   ObTxDescMgr(ObTransService &txs): inited_(false), stoped_(true), tx_id_allocator_(), txs_(txs) {}
  ~ObTxDescMgr() { inited_ = false; stoped_ = true; }
-  int init(std::function<int(ObTransID&)> tx_id_allocator, const lib::ObMemAttr &mem_attr);
+  int init(std::function<int(ObTransID&)> tx_id_allocator);
   int start();
   int stop();
   int wait();

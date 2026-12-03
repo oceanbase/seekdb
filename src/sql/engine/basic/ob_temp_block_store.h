@@ -341,7 +341,7 @@ public:
   void set_io_event_observer(ObIOEventObserver *io_observer) { io_observer_ = io_observer; }
   // set iteration age for inner reader.
   void set_allocator(common::ObIAllocator &alloc) { allocator_ = &alloc; }
-  void set_inner_allocator_attr(const lib::ObMemAttr &attr) { inner_allocator_.set_attr(attr); }
+
   void set_dir_id(int64_t dir_id) { io_.dir_id_ = dir_id; }
   void set_iteration_age(IterationAge *age) { inner_reader_.set_iteration_age(age); }
   inline void set_mem_used(const int64_t mem_used) { mem_used_ = mem_used; }

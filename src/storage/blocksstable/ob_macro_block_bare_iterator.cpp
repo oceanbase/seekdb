@@ -26,7 +26,7 @@ namespace blocksstable
 {
 
 ObMicroBlockBareIterator::ObMicroBlockBareIterator()
-  : allocator_(ObMemAttr()),
+  : allocator_(),
     macro_block_buf_(nullptr), macro_block_buf_size_(0),
     macro_reader_{}, index_reader_{}, common_header_(),
     macro_block_header_(), reader_(nullptr), micro_reader_helper_(),

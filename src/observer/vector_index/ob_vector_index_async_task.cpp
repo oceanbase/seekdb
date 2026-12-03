@@ -141,7 +141,7 @@ int ObVecAsyncTaskScheduler::init(ObMySQLProxy &sql_proxy)
   if (IS_INIT) {
     ret = OB_INIT_TWICE;
   } else if (OB_FAIL(timer_.init(
-      "VecIdxManager", ObMemAttr()))) {
+      "VecIdxManager"))) {
   } else if (OB_FAIL(vec_history_task_.init(sql_proxy))) {
   } else {
     is_inited_ = true;

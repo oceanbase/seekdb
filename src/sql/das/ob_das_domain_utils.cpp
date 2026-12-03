@@ -63,7 +63,7 @@ int ObFTIndexRowCache::init(
 {
   int ret = OB_SUCCESS;
   lib::ContextParam param;
-  param.set_mem_attr(ObCtxIds::DEFAULT_CTX_ID).set_properties(lib::USE_TL_PAGE_OPTIONAL);
+  param.set_properties(lib::USE_TL_PAGE_OPTIONAL);
   if (OB_UNLIKELY(is_inited_)) {
     ret = OB_INIT_TWICE;
   } else if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(merge_memctx_, param))) {
@@ -293,7 +293,7 @@ int ObDASDomainUtils::build_ft_doc_word_infos(
     ret = OB_INVALID_ARGUMENT;
   } else if (0 == fulltext.length()) {
     ret = OB_ITER_END;
-  } else if (OB_FAIL(ft_word_map.create(ft_word_bkt_cnt, common::ObMemAttr()))) {
+  } else if (OB_FAIL(ft_word_map.create(ft_word_bkt_cnt))) {
   } else if (OB_FAIL(segment_and_calc_word_count(allocator,
                                                  helper,
                                                  ft_obj_meta,
@@ -1096,7 +1096,7 @@ int ObFTDMLIterator::scan_ft_word_rows(const ObChunkDatumStore::StoredRow *store
     }
   }
   if (OB_SUCC(ret) && (config::_enable_defensive_check() == 2)) {
-    common::ObArenaAllocator allocator(lib::ObMemAttr());
+    common::ObArenaAllocator allocator;
     const common::ObString &parser_str = das_ctdef_->table_param_.get_data_table().get_fts_parser_name();
     const common::ObString &parser_property_str = das_ctdef_->table_param_.get_data_table().get_fts_parser_property();
     storage::ObFTParseHelper ft_parse_helper;

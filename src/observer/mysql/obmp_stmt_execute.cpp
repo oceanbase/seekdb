@@ -1746,7 +1746,7 @@ OB_NOINLINE int ObMPStmtExecute::process_retry(ObSQLSessionInfo &session,
   int ret = OB_SUCCESS;
   //create a temporary memory context to process retry, avoid memory bloat caused by retries
   lib::ContextParam param;
-  param.set_mem_attr(ObCtxIds::DEFAULT_CTX_ID)
+  param
     .set_properties(lib::USE_TL_PAGE_OPTIONAL)
     .set_page_size(!lib::is_mini_mode() ? OB_MALLOC_BIG_BLOCK_SIZE
                                         : OB_MALLOC_MIDDLE_BLOCK_SIZE);

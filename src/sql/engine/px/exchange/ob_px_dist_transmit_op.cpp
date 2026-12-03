@@ -486,7 +486,7 @@ int ObPxDistTransmitOp::build_row_sample_piece_msg(int64_t expected_range_count,
           &ctx_, MY_SPEC.px_est_size_factor_, row_count, row_count));
 
   lib::ContextParam param;
-  param.set_mem_attr(ObCtxIds::WORK_AREA)
+  param
       .set_malloc_backing(get_workarea_backing_allocator());
   OZ(CURRENT_CONTEXT->CREATE_CONTEXT(mem_context_, param));
   sampled_input_rows_.set_mem_stat(&sql_mem_processor_);

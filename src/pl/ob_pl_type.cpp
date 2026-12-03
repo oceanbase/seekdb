@@ -1427,7 +1427,7 @@ int ObPLCursorInfo::prepare_entity(ObSQLSessionInfo &session,
     
     lib::MemoryContext parent_entity = session.get_cursor_cache().mem_context_;
     lib::ContextParam param;
-    param.set_mem_attr(ObCtxIds::DEFAULT_CTX_ID)
+    param
       .set_page_size(OB_MALLOC_NORMAL_BLOCK_SIZE);
     OV (OB_NOT_NULL(parent_entity));
     OZ (parent_entity->CREATE_CONTEXT(entity, param));

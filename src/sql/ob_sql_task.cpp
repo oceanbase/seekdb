@@ -113,10 +113,9 @@ ObSqlTaskFactory &ObSqlTaskFactory::get_instance()
 
 ObSqlTask *ObSqlTaskFactory::alloc_()
 {
-  ObMemAttr memattr;
   void *ptr = NULL;
   ObSqlTask *task = NULL;
-  if (NULL != (ptr = ob_malloc(sizeof(ObSqlTask), memattr))) {
+  if (NULL != (ptr = ob_malloc(sizeof(ObSqlTask)))) {
     task = new(ptr) ObSqlTask();
   }
   return task;

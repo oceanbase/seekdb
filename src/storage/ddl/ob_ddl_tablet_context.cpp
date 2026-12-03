@@ -142,7 +142,7 @@ int ObDDLSlice::pop_chunk(ObChunk *&chunk_data)
 }
 
 ObDDLTabletContext::ObDDLTabletContext()
-  : is_inited_(false), arena_(ObMemAttr()),
+  : is_inited_(false), arena_(),
     slice_count_(0), table_slice_offset_(0), scan_task_(nullptr),
     lob_read_service_(nullptr),
     last_lob_id_(0), last_autoinc_val_(0), bucket_count_(0),
@@ -191,7 +191,7 @@ int ObDDLTabletContext::init(
     tablet_id_ = tablet_id;
     lob_read_service_ = &lob_read_service;
     bucket_count_ = ddl_thread_count * 2;
-    if (OB_FAIL(slice_map_.create(bucket_count_, ObMemAttr()))) {
+    if (OB_FAIL(slice_map_.create(bucket_count_))) {
     } else if (OB_FAIL(bucket_lock_.init(bucket_count_))) {
     } else {
       ObLS *ls = nullptr;

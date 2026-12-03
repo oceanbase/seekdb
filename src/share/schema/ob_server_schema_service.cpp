@@ -117,7 +117,6 @@ int ObServerSchemaService::init(ObMySQLProxy *sql_proxy,
                                 ObSchemaService &schema_backend)
 {
   int ret = OB_SUCCESS;
-  auto attr = lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE);
   if (OB_ISNULL(sql_proxy)
      || NULL != schema_service_
      || !sql_proxy->is_inited()) {
@@ -2534,7 +2533,7 @@ int ObServerSchemaService::init_schema_struct()
 #define INIT_RUNTIME_MEM_MGR(member) \
     if (OB_FAIL(ret)) { \
     } else if (OB_ISNULL(member)) { \
-      void *buff = ob_malloc(sizeof(ObSchemaMemMgr), lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)); \
+      void *buff = ob_malloc(sizeof(ObSchemaMemMgr)); \
       ObSchemaMemMgr *schema_mem_mgr = NULL; \
       if (OB_ISNULL(buff)) { \
         ret = OB_ALLOCATE_MEMORY_FAILED; \
@@ -2845,7 +2844,6 @@ int ObServerSchemaService::try_fetch_publish_core_schemas(
       }
       if (OB_SUCC(ret)) {
         ObSchemaMgr *schema_mgr_for_cache = NULL;
-        auto attr = lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE);
         ObArenaAllocator allocator;
         ObArray<ObSimpleTableSchemaV2*> simple_core_schemas(
                          common::OB_MALLOC_NORMAL_BLOCK_SIZE,
@@ -2905,7 +2903,6 @@ int ObServerSchemaService::try_fetch_publish_sys_schemas(
                K(schema_status), K(schema_version), K(new_schema_version));
     } else if (!sys_schema_change) {
       ObSchemaMgr *schema_mgr_for_cache = NULL;
-      auto attr = lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE);
       ObArenaAllocator allocator;
       ObArray<ObSimpleTableSchemaV2*> simple_sys_schemas(
                        common::OB_MALLOC_NORMAL_BLOCK_SIZE,
@@ -3017,7 +3014,6 @@ int ObServerSchemaService::refresh_runtime_full_schema(
     }
 
     if (OB_SUCC(ret)) {
-      auto attr = lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE);
       ObArenaAllocator allocator;
       #define INIT_ARRAY(TYPE, name) \
         ObArray<TYPE> name(common::OB_MALLOC_NORMAL_BLOCK_SIZE, \

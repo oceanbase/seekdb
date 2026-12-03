@@ -90,7 +90,7 @@ int ObIndexBlockDataHeader::deep_copy_transformed_index_block(
 }
 
 ObIndexBlockDataTransformer::ObIndexBlockDataTransformer()
-  : allocator_(ObMemAttr()), micro_reader_helper_() {}
+  : allocator_(), micro_reader_helper_() {}
 
 ObIndexBlockDataTransformer::~ObIndexBlockDataTransformer()
 {

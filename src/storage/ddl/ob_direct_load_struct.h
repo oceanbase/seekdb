@@ -242,7 +242,7 @@ public:
       data_format_version_(0),
       snapshot_version_(0),
       table_key_(),
-      arena_(ObMemAttr()),
+      arena_(),
       user_data_()
   { }
   bool is_valid() const

@@ -383,10 +383,9 @@ int ObIvfAsyncTaskExector::generate_aux_table_info_map(ObIvfAuxTableInfoMap &aux
 {
   int ret = OB_SUCCESS;
   ObSEArray<uint64_t, DEFAULT_TABLE_ID_ARRAY_SIZE> table_id_array;
-  ObMemAttr memattr;
   if (OB_FAIL(ObVecIndexAsyncTaskUtil::get_table_ids(table_id_array))) {
   } else if (!table_id_array.empty() &&
-             OB_FAIL(aux_table_info_map.create(DEFAULT_TABLE_ID_ARRAY_SIZE, memattr, memattr))) {
+             OB_FAIL(aux_table_info_map.create(DEFAULT_TABLE_ID_ARRAY_SIZE))) {
   }
   int64_t start_idx = 0;
   int64_t end_idx = 0;

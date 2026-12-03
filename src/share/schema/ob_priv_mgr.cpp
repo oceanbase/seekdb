@@ -30,37 +30,37 @@ using namespace common;
 using namespace common::hash;
 
 ObPrivMgr::ObPrivMgr()
-  : local_allocator_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
+  : local_allocator_(),
     allocator_(local_allocator_),
-    db_privs_(0, NULL, lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
-    table_privs_(0, NULL, lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
-    table_priv_map_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
-    routine_privs_(0, NULL, lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
-    routine_priv_map_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
-    column_privs_sort_by_name_(0, NULL, lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
-    column_privs_sort_by_id_(0, NULL, lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
-    obj_privs_(0, NULL, lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
-    obj_priv_map_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
-    sys_privs_(0, NULL, lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
-    obj_mysql_privs_(0, NULL, lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
-    obj_mysql_priv_map_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE))
+    db_privs_(0, NULL),
+    table_privs_(0, NULL),
+    table_priv_map_(),
+    routine_privs_(0, NULL),
+    routine_priv_map_(),
+    column_privs_sort_by_name_(0, NULL),
+    column_privs_sort_by_id_(0, NULL),
+    obj_privs_(0, NULL),
+    obj_priv_map_(),
+    sys_privs_(0, NULL),
+    obj_mysql_privs_(0, NULL),
+    obj_mysql_priv_map_()
 {}
 
 ObPrivMgr::ObPrivMgr(ObIAllocator &allocator)
-  : local_allocator_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
+  : local_allocator_(),
     allocator_(allocator),
-    db_privs_(0, NULL, lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
-    table_privs_(0, NULL, lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
-    table_priv_map_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
-    routine_privs_(0, NULL, lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
-    routine_priv_map_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
-    column_privs_sort_by_name_(0, NULL, lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
-    column_privs_sort_by_id_(0, NULL, lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
-    obj_privs_(0, NULL, lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
-    obj_priv_map_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
-    sys_privs_(0, NULL, lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
-    obj_mysql_privs_(0, NULL, lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
-    obj_mysql_priv_map_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE))
+    db_privs_(0, NULL),
+    table_privs_(0, NULL),
+    table_priv_map_(),
+    routine_privs_(0, NULL),
+    routine_priv_map_(),
+    column_privs_sort_by_name_(0, NULL),
+    column_privs_sort_by_id_(0, NULL),
+    obj_privs_(0, NULL),
+    obj_priv_map_(),
+    sys_privs_(0, NULL),
+    obj_mysql_privs_(0, NULL),
+    obj_mysql_priv_map_()
 {}
 
 ObPrivMgr::~ObPrivMgr()

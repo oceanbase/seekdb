@@ -98,8 +98,7 @@ int ObTransService::init(const ObAddr &self,
   } else if (OB_FAIL(timer_.init("TransTimeWheel"))) {
   } else if (OB_FAIL(ObLinkQueueThreadPool::init(1, msg_task_cnt, "TransService"))) {
   } else if (OB_FAIL(tx_desc_mgr_.init(std::bind(&ObTransService::gen_trans_id,
-                                                 this, std::placeholders::_1),
-                                       ObMemAttr()))) {
+                                                 this, std::placeholders::_1)))) {
   } else if (OB_FAIL(tx_ctx_mgr_.init(ts_mgr, this))) {
   } else if (OB_FAIL(tx_timestamp_waiter_.init(ts_mgr))) {
   } else if (OB_FAIL(read_only_checker_.init())) {

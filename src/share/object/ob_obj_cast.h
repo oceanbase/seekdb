@@ -254,9 +254,8 @@ struct ObObjCastParams
     }
     return ret;
   }
-  void *alloc(const int64_t size, const lib::ObMemAttr &attr) const
+  void *alloc(const int64_t size) const
   {
-    UNUSED(attr);
     return alloc(size);
   }
 

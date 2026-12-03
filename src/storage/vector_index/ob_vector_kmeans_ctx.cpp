@@ -51,7 +51,6 @@ int ObKmeansCtx::init(
     LOG_USER_ERROR(OB_INVALID_ARGUMENT,
                    "ivf vector index param nlist_value * sample_per_nlist_value should less than int64_max");
   } else {
-    sample_vectors_.set_attr(ObMemAttr());
     
     sample_dim_ = dim;
     dim_ = sample_dim_ / pq_m;

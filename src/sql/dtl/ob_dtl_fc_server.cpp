@@ -39,7 +39,7 @@ int ObDfc::server_module_new(ObDfc *&dfc_manager)
 {
   int ret = OB_SUCCESS;
   
-  dfc_manager = static_cast<ObDfc *> (ob_malloc(sizeof(ObDfc), ObMemAttr()));
+  dfc_manager = static_cast<ObDfc *> (ob_malloc(sizeof(ObDfc)));
   if (OB_ISNULL(dfc_manager)) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else if (FALSE_IT(new (dfc_manager) ObDfc{})) {

@@ -239,7 +239,7 @@ struct ObMdsEventBuffer {
   struct DefaultAllocator : public ObIAllocator
   {
     void *alloc(const int64_t size)  { return ob_malloc(size); }
-    void *alloc(const int64_t size, const ObMemAttr &attr) { return ob_malloc(size); }
+    void *alloc(const int64_t size) { return ob_malloc(size); }
     void free(void *ptr) { ob_free(ptr); }
     static DefaultAllocator &get_instance() { static DefaultAllocator alloc; return alloc; }
     static int64_t get_alloc_times() { return ATOMIC_LOAD(&get_instance().alloc_times_); }

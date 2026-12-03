@@ -188,7 +188,6 @@ int ObStaticMergeParam::init_static_info(ObTabletHandle &tablet_handle)
 int ObStaticMergeParam::init_multi_version_column_descs()
 {
   int ret = OB_SUCCESS;
-  multi_version_column_descs_.set_attr(ObMemAttr());
   const bool is_major = is_major_or_meta_merge_type(get_merge_type());
   if (OB_UNLIKELY(!multi_version_column_descs_.empty())) {
     ret = OB_ERR_UNEXPECTED;
@@ -1086,7 +1085,7 @@ int ObBasicTabletMergeCtx::prepare_from_medium_compaction_info(const ObMediumCom
 int ObBasicTabletMergeCtx::alloc_mds_info_compaction_filter()
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator tmp_allocator(ObMemAttr());
+  ObArenaAllocator tmp_allocator;
   ObMdsInfoDistinctMgr mds_info_mgr;
   int64_t schema_rowkey_cnt = 0;
   ObVersionRange read_version_range(get_read_base_version(), get_merge_version());

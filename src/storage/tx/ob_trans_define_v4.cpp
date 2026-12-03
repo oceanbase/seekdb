@@ -1378,12 +1378,12 @@ ObTxWriteState::~ObTxWriteState()
   flag_.reset();
 }
 
-int ObTxDescMgr::init(std::function<int(ObTransID&)> tx_id_allocator, const lib::ObMemAttr &mem_attr)
+int ObTxDescMgr::init(std::function<int(ObTransID&)> tx_id_allocator)
 {
   int ret = OB_SUCCESS;
   OV(!inited_, OB_INIT_TWICE);
   OV(stoped_);
-  OZ(map_.init(mem_attr));
+  OZ(map_.init());
   if (OB_SUCC(ret)) {
     tx_id_allocator_ = tx_id_allocator;
     inited_ = true;

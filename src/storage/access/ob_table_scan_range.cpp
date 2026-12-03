@@ -33,8 +33,6 @@ ObTableScanRange::ObTableScanRange()
     is_inited_(false),
     owns_rowkey_datums_(true)
 {
-  rowkeys_.set_attr(ObMemAttr());
-  ranges_.set_attr(ObMemAttr());
 }
 
 void ObTableScanRange::reset()

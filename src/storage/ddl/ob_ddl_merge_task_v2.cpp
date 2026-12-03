@@ -321,7 +321,7 @@ int ObDDLMergeAssembleTask::process()
 {
   int ret = OB_SUCCESS;
   ObIDDLMergeHelper *merge_helper = nullptr;
-  ObArenaAllocator allocator(ObMemAttr());
+  ObArenaAllocator allocator;
   ObTabletID target_tablet_id;
   ObWriteTabletParam *tablet_param = nullptr;
   ObTabletHandle tablet_handle;

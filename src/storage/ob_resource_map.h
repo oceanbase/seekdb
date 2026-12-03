@@ -165,9 +165,9 @@ class ObResourceMap
 public:
   ObResourceMap();
   virtual ~ObResourceMap();
-  int init(const int64_t bucket_num, const ObMemAttr &attr,
+  int init(const int64_t bucket_num,
       const int64_t total_limit, const int64_t hold_limit, const int64_t page_size);
-  int init(const int64_t bucket_num, const ObMemAttr &attr, common::ObIAllocator &allocator);
+  int init(const int64_t bucket_num, common::ObIAllocator &allocator);
   int get(const Key &key, ObResourceHandle<Value> &handle);
   template <typename Callback = ObResourceDefaultCallback<Key, Value>>
   int set(const Key &key, Value &value, Callback callback = ObResourceDefaultCallback<Key, Value>());
@@ -209,7 +209,6 @@ ObResourceMap<Key, Value>::~ObResourceMap()
 template <typename Key, typename Value>
 int ObResourceMap<Key, Value>::init(
     const int64_t bucket_num,
-    const ObMemAttr &attr,
     const int64_t total_limit,
     const int64_t hold_limit,
     const int64_t page_size)
@@ -224,23 +223,22 @@ int ObResourceMap<Key, Value>::init(
     ret = common::OB_INVALID_ARGUMENT;
     STORAGE_LOG(WARN, "invalid argument", K(ret), K(bucket_num), K(total_limit), K(hold_limit),
         K(page_size));
-  } else if (OB_FAIL(bucket_lock_.init(bkt_num, ObLatchIds::DEFAULT_BUCKET_LOCK, ObMemAttr()))) {
-  } else if (OB_FAIL(map_.create(bkt_num, attr, attr))) {
+  } else if (OB_FAIL(bucket_lock_.init(bkt_num, ObLatchIds::DEFAULT_BUCKET_LOCK))) {
+  } else if (OB_FAIL(map_.create(bkt_num))) {
   } else if (OB_UNLIKELY(bkt_num != map_.bucket_count())) {
     ret = OB_ERR_UNEXPECTED;
     STORAGE_LOG(WARN, "lock buckets isn't equal to map buckets, which could cause concurrency issues", K(ret),
         K(bkt_num), K(map_.bucket_count()));
-  } else if (OB_FAIL(default_allocator_.init(page_size, attr, total_limit))) {
+  } else if (OB_FAIL(default_allocator_.init(page_size, total_limit))) {
   } else {
-    default_allocator_.set_attr(attr);
     is_inited_ = true;
-    STORAGE_LOG(INFO, "init resource map success", K(ret), K(attr), K(bkt_num));
+    STORAGE_LOG(INFO, "init resource map success", K(ret), K(bkt_num));
   }
   return ret;
 }
 
 template <typename Key, typename Value>
-int ObResourceMap<Key, Value>::init(const int64_t bucket_num, const ObMemAttr &attr, common::ObIAllocator &allocator)
+int ObResourceMap<Key, Value>::init(const int64_t bucket_num, common::ObIAllocator &allocator)
 {
   int ret = OB_SUCCESS;
   
@@ -251,8 +249,8 @@ int ObResourceMap<Key, Value>::init(const int64_t bucket_num, const ObMemAttr &a
   } else if (OB_UNLIKELY(bucket_num <= 0)) {
     ret = common::OB_INVALID_ARGUMENT;
     STORAGE_LOG(WARN, "invalid argument", K(ret), K(bucket_num));
-  } else if (OB_FAIL(bucket_lock_.init(bkt_num, ObLatchIds::DEFAULT_BUCKET_LOCK, ObMemAttr()))) {
-  } else if (OB_FAIL(map_.create(bkt_num, attr, attr))) {
+  } else if (OB_FAIL(bucket_lock_.init(bkt_num, ObLatchIds::DEFAULT_BUCKET_LOCK))) {
+  } else if (OB_FAIL(map_.create(bkt_num))) {
     STORAGE_LOG(WARN, "fail to create map", K(ret));
   } else if (OB_UNLIKELY(bkt_num != map_.bucket_count())) {
     ret = OB_ERR_UNEXPECTED;
@@ -261,7 +259,7 @@ int ObResourceMap<Key, Value>::init(const int64_t bucket_num, const ObMemAttr &a
   } else {
     allocator_ = &allocator;
     is_inited_ = true;
-    STORAGE_LOG(INFO, "init resource map success", K(ret), K(attr), K(bkt_num));
+    STORAGE_LOG(INFO, "init resource map success", K(ret), K(bkt_num));
   }
   return ret;
 }
@@ -316,12 +314,11 @@ int ObResourceMap<Key, Value>::set(const Key &key, Value &value, Callback callba
   uint64_t hash_val = 0;
   if (OB_FAIL(hash_func_(key, hash_val))) {
   } else {
-    lib::ObMemAttr attr;
     common::ObBucketHashWLockGuard guard(bucket_lock_, hash_val);
     if (OB_UNLIKELY(!is_inited_)) {
       ret = common::OB_NOT_INIT;
       STORAGE_LOG(WARN, "ObResourceMap has not been inited", K(ret));
-    } else if (OB_ISNULL(buf = static_cast<char *>(allocator_->alloc(buf_size, attr)))) {
+    } else if (OB_ISNULL(buf = static_cast<char *>(allocator_->alloc(buf_size)))) {
       ret = common::OB_ALLOCATE_MEMORY_FAILED;
       STORAGE_LOG(WARN, "fail to allocate memory", K(ret), K(buf_size));
     } else {

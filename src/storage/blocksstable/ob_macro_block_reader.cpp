@@ -32,7 +32,6 @@ ObMacroBlockReader::ObMacroBlockReader()
      allocator_(OB_MALLOC_NORMAL_BLOCK_SIZE)
 {
   if (share::is_reserve_mode()) {
-    allocator_.set_ctx_id(ObCtxIds::MERGE_RESERVE_CTX_ID);
   }
 }
 

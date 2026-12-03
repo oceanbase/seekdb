@@ -593,7 +593,7 @@ int ObDDLScheduler::DDLScanTask::init()
   FLOG_INFO("[DDLScanTask] begin init ddl scan task");
   if (OB_UNLIKELY(timer_.inited())) {
     ret = OB_STATE_NOT_MATCH;
-  } else if (OB_FAIL(timer_.init("DDLScanTask", common::ObMemAttr()))) {
+  } else if (OB_FAIL(timer_.init("DDLScanTask"))) {
   }
   FLOG_INFO("[DDLScanTask] finish init ddl scan task", KR(ret));
   return ret;
@@ -647,7 +647,7 @@ int ObDDLScheduler::HeartBeatCheckTask::init()
   FLOG_INFO("[HeartBeatCheckTask] begin init heart beat check task");
   if (OB_UNLIKELY(timer_.inited())) {
     ret = OB_STATE_NOT_MATCH;
-  } else if (OB_FAIL(timer_.init("HeartBeatCheck", common::ObMemAttr()))) {
+  } else if (OB_FAIL(timer_.init("HeartBeatCheck"))) {
   }
   FLOG_INFO("[HeartBeatCheckTask] finish init heart beat check task", KR(ret));
   return ret;
@@ -1426,8 +1426,7 @@ int ObDDLScheduler::copy_table_dependents(const ObDDLTaskID &task_id,
   int ret = OB_SUCCESS;
   ObCopyTableDepCallback cb;
   common::hash::ObHashMap<ObString, bool> infos;
-  lib::ObMemAttr attr;
-  if (OB_FAIL(infos.create(5, attr, attr))) {
+  if (OB_FAIL(infos.create(5))) {
   } else if (OB_FAIL(infos.set_refactored("is_copy_constraints", is_copy_constraints))) {
   } else if (OB_FAIL(infos.set_refactored("is_copy_indexes", is_copy_indexes))) {
   } else if (OB_FAIL(infos.set_refactored("is_copy_triggers", is_copy_triggers))) {

@@ -118,24 +118,24 @@ int64_t ObSimpleOutlineSchema::get_convert_size() const
 }
 
 ObOutlineMgr::ObOutlineMgr()
-    : local_allocator_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
+    : local_allocator_(),
       allocator_(local_allocator_),
-      outline_infos_(0, NULL, lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
-      outline_id_map_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
-      outline_name_map_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
-      signature_map_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
-      sql_id_map_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE))
+      outline_infos_(0, NULL),
+      outline_id_map_(),
+      outline_name_map_(),
+      signature_map_(),
+      sql_id_map_()
 {
 }
 
 ObOutlineMgr::ObOutlineMgr(ObIAllocator &allocator)
-    : local_allocator_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
+    : local_allocator_(),
       allocator_(allocator),
-      outline_infos_(0, NULL, lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
-      outline_id_map_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
-      outline_name_map_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
-      signature_map_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
-      sql_id_map_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE))
+      outline_infos_(0, NULL),
+      outline_id_map_(),
+      outline_name_map_(),
+      signature_map_(),
+      sql_id_map_()
 {
 }
 

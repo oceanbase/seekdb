@@ -47,7 +47,7 @@ namespace storage
 ObDDLTableMergeDag::ObDDLTableMergeDag()
   : ObIDag(ObDagType::DAG_TYPE_DDL_KV_MERGE),
     is_inited_(false),
-    arena_(ObMemAttr()),
+    arena_(),
     ddl_param_(),
     tablet_ctx_(nullptr)
 {
@@ -326,7 +326,7 @@ int wait_lob_tablet_major_exist(const ObDirectLoadType &direct_load_type, ObLS *
   int ret = OB_SUCCESS;
   ObTabletBindingMdsUserData ddl_data;
   const ObTabletMeta &tablet_meta = tablet.get_tablet_meta();
-  ObArenaAllocator allocator(ObMemAttr());
+  ObArenaAllocator allocator;
   ObTabletDDLCompleteMdsUserData ddl_complete;
   if (OB_FAIL(tablet.ObITabletMdsInterface::get_ddl_data(share::SCN::max_scn(), ddl_data))) {
   } else if (ddl_data.lob_meta_tablet_id_.is_valid()) {

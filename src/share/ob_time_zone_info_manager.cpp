@@ -53,8 +53,7 @@ int ObTimeZoneInfoManager::init()
   if (OB_UNLIKELY(inited_)) {
     ret = OB_INIT_TWICE;
   } else {
-    ObMemAttr attr;
-    if (OB_FAIL(tz_info_map_.init(attr))) {
+    if (OB_FAIL(tz_info_map_.init())) {
     } else {
       inited_ = true;
     }
@@ -163,7 +162,6 @@ int ObTimeZoneInfoManager::set_tz_info_map(ObTimeZoneInfoPos *&stored_tz_info,
   ObTimeZoneInfoPos *tz_pos_value = NULL;
   ObTZNameIDInfo *name_id_value = NULL;
   bool is_equal = false;
-  lib::ObMemAttr attr1;
   if (NULL == stored_tz_info) {
     if (OB_ISNULL(tz_pos_value = op_alloc(ObTimeZoneInfoPos))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
@@ -171,7 +169,7 @@ int ObTimeZoneInfoManager::set_tz_info_map(ObTimeZoneInfoPos *&stored_tz_info,
     } else if (OB_ISNULL(name_id_value = op_alloc(ObTZNameIDInfo))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
       LOG_ERROR("fail to alloc memory for ObTZNameIDInfo ", K(ret));
-    } else if (FALSE_IT(tz_pos_value->set_tz_type_attr(attr1))) {
+    } else if (FALSE_IT(tz_pos_value->set_tz_type_attr())) {
     } else if (OB_FAIL(tz_pos_value->assign(new_tz_info))) {
     } else if (FALSE_IT(name_id_value->set(new_tz_info.get_tz_id(), new_tz_info.get_tz_name()))) {
     } else if (OB_FAIL(tz_info_map.id_map_->insert_and_get(new_tz_info.get_tz_id(), tz_pos_value))) {
@@ -247,10 +245,9 @@ int ObTimeZoneInfoManager::calc_tz_info_offsets(ObTZInfoMap &tz_info_map)
   if (OB_ISNULL(tz_info_map.id_map_)) {
     ret = OB_NOT_INIT;
   } else {
-    ObMemAttr attr;
     if (tz_info_map.offset_map_buf_.created()) {
       tz_info_map.offset_map_buf_.clear();
-    } else if (OB_FAIL(tz_info_map.offset_map_buf_.create(ObTZInfoMap::TZ_OFFSET_BUCKET_NUM, attr))) {
+    } else if (OB_FAIL(tz_info_map.offset_map_buf_.create(ObTZInfoMap::TZ_OFFSET_BUCKET_NUM))) {
     }
     tz_info_map.offset_map_ = &tz_info_map.offset_map_buf_;
     ObTZInfoIDPosMap::Iterator iter(*tz_info_map.id_map_);

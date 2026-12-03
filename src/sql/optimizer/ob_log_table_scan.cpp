@@ -4221,8 +4221,6 @@ int ObLogTableScan::check_das_need_scan_with_domain_id()
   }
   // only for get ivfflat index table id
   ObSEArray<uint64_t, 8> vec_id_cols(OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator());
-  with_domain_types_.set_attr(ObMemAttr());
-  domain_table_ids_.set_attr(ObMemAttr());
   if (OB_FAIL(ret)) {
   } else if (!(stmt->is_delete_stmt() || stmt->is_update_stmt() || stmt->is_select_stmt())) {
     // just skip, nothing to do

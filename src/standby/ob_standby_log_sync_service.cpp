@@ -194,7 +194,7 @@ int ObStandbyLogSyncService::init_()
     ret = OB_INIT_TWICE;
   } else if (config_->embedded_mode_) {
     is_inited_ = true;
-  } else if (OB_FAIL(timer_.init("StbyLogSync", ObMemAttr()))) {
+  } else if (OB_FAIL(timer_.init("StbyLogSync"))) {
     LOG_WARN("failed to init standby log sync timer", KR(ret));
   } else {
     is_inited_ = true;

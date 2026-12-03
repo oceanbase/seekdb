@@ -55,7 +55,7 @@ public:
   ObArrayHashMap(): lock_(common::ObLatchIds::HASH_MAP_LOCK), size_(0), capacity_(0), items_(NULL) {}
   ~ObArrayHashMap() { destroy(); }
 
-  int init(const lib::ObMemAttr attr, int64_t capacity)
+  int init( int64_t capacity)
   {
     int ret = OB_SUCCESS;
     if (capacity <= 0) {
@@ -73,8 +73,7 @@ public:
 
   int init(int64_t capacity)
   {
-    ObMemAttr attr;
-    return init(attr, capacity);
+    return init(capacity);
   }
 
   void destroy()

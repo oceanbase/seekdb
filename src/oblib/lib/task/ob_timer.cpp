@@ -27,9 +27,8 @@ namespace common
 using namespace obutil;
 using namespace lib;
 
-int ObTimer::init(const char* timer_name, const ObMemAttr &attr)
+int ObTimer::init(const char* timer_name)
 {
-  UNUSED(attr);
   int ret = OB_SUCCESS;
   if (ObTimerService::get_instance().is_never_started()) {
     if (OB_FAIL(ObTimerService::get_instance().start())) {

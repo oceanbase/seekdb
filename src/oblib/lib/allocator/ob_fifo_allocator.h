@@ -93,15 +93,13 @@ public:
 
   int init(ObIAllocator *allocator,
            const int64_t page_size,
-           const ObMemAttr &attr,
            const int64_t init_size=0,
            const int64_t idle_size=0,
            const int64_t max_size=INT64_MAX);
   void reset();
   void *alloc(const int64_t size);
-  void *alloc(const int64_t size, const ObMemAttr &attr);
+  void *alloc(const int64_t size);
   void free(void *p);
-  void set_attr(const ObMemAttr &attr) { attr_ = attr; }
   int set_idle(const int64_t idle_size, const bool sync=false);
   int set_max(const int64_t max_size, const bool sync=false);
   int64_t get_max() const { return max_size_; }
@@ -153,7 +151,6 @@ private:
   // default allocator
   common::ObMalloc malloc_allocator_;
   int64_t page_size_;
-  ObMemAttr attr_;
   int64_t idle_size_;
   int64_t max_size_;
   PageList free_page_list_;

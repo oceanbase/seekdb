@@ -38,8 +38,7 @@ int ObRFBloomFilterMsg::deep_copy_msg(ObP2PDatahubMsgBase *&new_msg_ptr)
 {
   int ret = OB_SUCCESS;
   ObRFBloomFilterMsg *bf_msg = nullptr;
-  ObMemAttr attr;
-  if (OB_FAIL(PX_P2P_DH.alloc_msg<ObRFBloomFilterMsg>(attr, bf_msg))) {
+  if (OB_FAIL(PX_P2P_DH.alloc_msg<ObRFBloomFilterMsg>(bf_msg))) {
   } else if (OB_FAIL(bf_msg->assign(*this))) {
   } else {
     new_msg_ptr = bf_msg;
@@ -382,8 +381,7 @@ int ObRFRangeFilterMsg::deep_copy_msg(ObP2PDatahubMsgBase *&new_msg_ptr)
 {
   int ret = OB_SUCCESS;
   ObRFRangeFilterMsg *rf_msg = nullptr;
-  ObMemAttr attr;
-  if (OB_FAIL(PX_P2P_DH.alloc_msg<ObRFRangeFilterMsg>(attr, rf_msg))) {
+  if (OB_FAIL(PX_P2P_DH.alloc_msg<ObRFRangeFilterMsg>(rf_msg))) {
   } else if (OB_FAIL(rf_msg->assign(*this))) {
   } else {
     for (int i = 0; i < rf_msg->lower_bounds_.count() && OB_SUCC(ret); ++i) {
@@ -845,8 +843,7 @@ int ObRFInFilterMsg::deep_copy_msg(ObP2PDatahubMsgBase *&new_msg_ptr)
   int ret = OB_SUCCESS;
   ObRFInFilterMsg *in_msg = nullptr;
   int64_t row_cnt = max(serial_rows_.count(), 1);
-  ObMemAttr attr;
-  if (OB_FAIL(PX_P2P_DH.alloc_msg<ObRFInFilterMsg>(attr, in_msg))) {
+  if (OB_FAIL(PX_P2P_DH.alloc_msg<ObRFInFilterMsg>(in_msg))) {
   } else if (OB_FAIL(in_msg->assign(*this))) {
   } else if (OB_FAIL(in_msg->rows_set_.create(row_cnt * 2))) {
   } else {

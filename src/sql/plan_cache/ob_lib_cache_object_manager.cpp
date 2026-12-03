@@ -46,14 +46,13 @@ int ObLCObjectManager::alloc(ObCacheObjGuard& guard,
 {
   int ret = OB_SUCCESS;
   lib::MemoryContext entity = NULL;
-  ObMemAttr mem_attr;
   ObILibCacheObject *cache_obj = NULL;
   
   mem_attr.ctx_id_ = ObCtxIds::PLAN_CACHE_CTX_ID;
   if (ns <= NS_INVALID || ns >= NS_MAX || OB_ISNULL(LC_CO_ALLOC[ns])) {
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(parent_context->CREATE_CONTEXT(entity,
-                     lib::ContextParam().set_mem_attr(mem_attr)))) {
+                     lib::ContextParam()))) {
   } else if (OB_ISNULL(entity)) {
     ret = OB_ERR_UNEXPECTED;
   } else {

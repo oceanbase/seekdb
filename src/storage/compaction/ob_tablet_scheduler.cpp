@@ -394,7 +394,6 @@ int ObTabletScheduler::try_update_upper_trans_version_and_gc_sstable(
         // The new_upper_trans array comes from the old table store. The last minor
         // table's end_scn is used to detect concurrent table-store updates.
         ObSEArray<int64_t, 8> new_upper_trans;
-        new_upper_trans.set_attr(ObMemAttr());
         UpdateUpperTransParam upper_trans_param;
         upper_trans_param.new_upper_trans_ = &new_upper_trans;
         if (OB_TMP_FAIL(ObGCUpperTransHelper::check_need_gc_or_update_upper_trans_version(
@@ -837,7 +836,6 @@ int ObTabletScheduler::schedule_minor_merge(
     int tmp_ret = OB_SUCCESS;
     bool schedule_minor_flag = true;
     ObSEArray<ObTabletID, MERGE_BACTH_FREEZE_CNT> need_fast_freeze_tablets;
-    need_fast_freeze_tablets.set_attr(ObMemAttr());
     int64_t start_time_us = 0;
     while (OB_SUCC(ret)) { // process the remaining tablets
       bool need_fast_freeze_flag = false;

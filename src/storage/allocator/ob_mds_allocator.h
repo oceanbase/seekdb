@@ -44,9 +44,8 @@ public:
   void destroy() { is_inited_ = false; }
   void *alloc(const int64_t size, const int64_t expire_ts);
   virtual void *alloc(const int64_t size) override;
-  virtual void *alloc(const int64_t size, const ObMemAttr &attr) override;
+  virtual void *alloc(const int64_t size) override;
   virtual void free(void *ptr) override;
-  virtual void set_attr(const ObMemAttr &attr) override;
   int64_t hold() { return allocator_.hold(); }
   TO_STRING_KV(K(is_inited_), KP(this), KP(throttle_tool_), KP(&block_alloc_), KP(&allocator_));
 
@@ -61,9 +60,8 @@ private:
 struct ObBufferCtxAllocator : public ObIAllocator// for now, it is just a wrapper of server_malloc
 {
   virtual void *alloc(const int64_t size) override;
-  virtual void *alloc(const int64_t size, const ObMemAttr &attr) override;
+  virtual void *alloc(const int64_t size) override;
   virtual void free(void *ptr) override;
-  virtual void set_attr(const ObMemAttr &) override {}
 };
 
 class ObMdsThrottleGuard

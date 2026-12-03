@@ -450,12 +450,12 @@ public:
   typedef typename SubMap::Iterator iterator;
 
   explicit ObPointerHashMap()
-    : ObPointerHashMap(lib::ObMemAttr())
+    : ObPointerHashMap()
   {
   }
 
-  explicit ObPointerHashMap(const lib::ObMemAttr &attr)
-      : sub_map_count_(0), sub_map_mem_size_(default_size), allocator_(attr)
+  explicit ObPointerHashMap()
+      : sub_map_count_(0), sub_map_mem_size_(default_size), allocator_()
   {
     memset(sub_maps_, 0, sizeof(sub_maps_));
   }

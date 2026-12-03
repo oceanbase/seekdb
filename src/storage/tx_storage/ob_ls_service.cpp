@@ -183,9 +183,8 @@ int ObLSService::inner_create_ls_(const ObRestoreStatus &restore_status,
 {
   int ret = OB_SUCCESS;
   const char *OB_LS_MODE = "ObLS";
-  ObMemAttr memattr(OB_LS_MODE);
   void *buf = NULL;
-  if (OB_ISNULL(buf = ls_allocator_.alloc(sizeof(ObLS), memattr))) {
+  if (OB_ISNULL(buf = ls_allocator_.alloc(sizeof(ObLS)))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else if (FALSE_IT(ls = new (buf) ObLS(*block_file_))) {
 
@@ -758,7 +757,6 @@ namespace share
 OB_WEAK_SYMBOL int ObTxDataAllocator::init()
 {
   int ret = OB_SUCCESS;
-  ObMemAttr mem_attr;
   mem_attr.ctx_id_ = ObCtxIds::TX_DATA_TABLE;
   ObSharedMemAllocMgr *share_mem_alloc_mgr = ::oceanbase::share::server_service<::oceanbase::share::ObSharedMemAllocMgr>();
   throttle_tool_ = &(share_mem_alloc_mgr->share_resource_throttle_tool());
@@ -769,7 +767,7 @@ OB_WEAK_SYMBOL int ObTxDataAllocator::init()
     ret = OB_ERR_UNEXPECTED;
     SHARE_LOG(WARN, "throttle tool is unexpected null", KP(throttle_tool_), KP(share_mem_alloc_mgr));
   } else if (OB_FAIL(slice_allocator_.init(
-                 storage::TX_DATA_SLICE_SIZE, OB_MALLOC_NORMAL_BLOCK_SIZE, block_alloc_, mem_attr))) {
+                 storage::TX_DATA_SLICE_SIZE, OB_MALLOC_NORMAL_BLOCK_SIZE, block_alloc_))) {
   } else {
     slice_allocator_.set_nway(ObTxDataAllocator::ALLOC_TX_DATA_MAX_CONCURRENCY);
     is_inited_ = true;

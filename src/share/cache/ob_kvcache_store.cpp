@@ -122,8 +122,7 @@ int ObKVCacheStore::init(const int64_t max_cache_size,
     ATOMIC_STORE(&cache_memory_limit_, cache_memory_limit);
     max_mb_num_ = compute_mb_handle_num(max_cache_size, block_size);
     if (NULL == (mb_handles_ = static_cast<ObKVMemBlockHandle*>(
-                            buf = ob_malloc((sizeof(ObKVMemBlockHandle) + sizeof(ObKVMemBlockHandle*)) * max_mb_num_,
-                                ObMemAttr(ObCtxIds::DEFAULT_CTX_ID))))) {
+                            buf = ob_malloc((sizeof(ObKVMemBlockHandle) + sizeof(ObKVMemBlockHandle*)) * max_mb_num_)))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
       COMMON_LOG(ERROR, "Fail to allocate memory for mb_handles_, ", K_(max_mb_num), K(ret));
     } else if (FALSE_IT(mb_handles = mb_handles_)) {
@@ -755,7 +754,6 @@ int ObKVCacheStore::print_memblock_info(ObDLink* head)
     COMMON_LOG(WARN, "Unexpected nullptr", K(ret), KP(head));
   } else {
     ContextParam param;
-    param.set_mem_attr();
     CREATE_WITH_TEMP_CONTEXT(param) {
       static const int64_t BUFLEN = 1 << 18;
       char *buf = (char *)ctxalp(BUFLEN);
@@ -1137,7 +1135,7 @@ void *ObKVCacheStore::alloc_mb(const int64_t block_size)
     ret = OB_INVALID_ARGUMENT;
     COMMON_LOG(WARN, "invalid arguments", K(ret), K(block_size), K_(block_size));
   } else if (NULL == (ptr = ob_malloc(
-      block_size, ObMemAttr(ObCtxIds::KVSTORE_CACHE_ID)))) {
+      block_size))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
     COMMON_LOG(WARN, "failed to alloc cache mem block", K(block_size));
   }

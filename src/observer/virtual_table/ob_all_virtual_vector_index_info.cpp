@@ -35,7 +35,7 @@ int ObVectorIndexInfoIterator::open()
     ret = OB_INIT_TWICE;
     SERVER_LOG(WARN, "The ObVectorIndexInfoIterator has been opened", K(ret));
   } else if (OB_FAIL(service->get_snapshot_ids(complete_tablet_ids_, partial_tablet_ids_))) {
-  } else if (OB_FAIL(ptr_set_.create(MAX_PTR_SET_VALUES, ObMemAttr()))) {
+  } else if (OB_FAIL(ptr_set_.create(MAX_PTR_SET_VALUES))) {
   } else if (OB_FAIL(service->get_cache_ids(cache_tablet_ids_))) {
   } else {
     index_idx_ = 0;

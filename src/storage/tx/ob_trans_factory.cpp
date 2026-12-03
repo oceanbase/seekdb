@@ -88,12 +88,11 @@ ObLSTxCtxMgr *ObLSTxCtxMgrFactory::alloc()
 {
   void *ptr = NULL;
   ObLSTxCtxMgr *partition_trans_ctx_mgr = NULL;
-  ObMemAttr memattr(ObCtxIds::TRANS_CTX_MGR_ID);
   if (REACH_TIME_INTERVAL(TRANS_MEM_STAT_INTERVAL)) {
     TRANS_LOG(INFO, "ObLSTxCtxMgr statistics",
       K_(alloc_count), K_(release_count), "used", alloc_count_ - release_count_);
   }
-  if (NULL != (ptr = ob_malloc(sizeof(ObLSTxCtxMgr), memattr))) {
+  if (NULL != (ptr = ob_malloc(sizeof(ObLSTxCtxMgr)))) {
     partition_trans_ctx_mgr = new(ptr) ObLSTxCtxMgr;
     (void)ATOMIC_FAA(&alloc_count_, 1);
   }

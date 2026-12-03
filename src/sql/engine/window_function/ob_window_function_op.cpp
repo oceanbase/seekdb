@@ -1103,11 +1103,6 @@ int ObWindowFunctionOp::init()
   }
   if (OB_SUCC(ret)) {
     
-    ObMemAttr attr;
-    participator_whole_msg_array_.set_attr(attr);
-    pby_hash_values_.set_attr(attr);
-    pby_hash_values_sets_.set_attr(attr);
-    pby_expr_cnt_idx_array_.set_attr(attr);
     FuncAllocer func_alloc;
     func_alloc.local_allocator_ = &local_allocator_;
     int64_t prev_pushdown_pby_col_count = -1;
@@ -1338,7 +1333,7 @@ int ObWindowFunctionOp::init_mem_context()
     ObSQLSessionInfo *session = ctx_.get_my_session();
     
     lib::ContextParam param;
-    param.set_mem_attr(ObCtxIds::WORK_AREA)
+    param
          .set_malloc_backing(get_workarea_backing_allocator())
          .set_properties(lib::USE_TL_PAGE_OPTIONAL);
     if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(mem_context_, param))) {

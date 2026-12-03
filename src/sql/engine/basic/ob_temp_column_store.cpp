@@ -280,16 +280,14 @@ void ObTempColumnStore::reuse()
 
 int ObTempColumnStore::init(const IVectorPtrs &vectors,
                             const int64_t max_batch_size,
-                            const ObMemAttr &mem_attr,
                             const int64_t mem_limit,
                             const bool enable_dump,
                             const ObCompressorType compressor_type)
 {
   int ret = OB_SUCCESS;
-  mem_attr_ = mem_attr;
   col_cnt_ = vectors.count();
   max_batch_size_ = max_batch_size;
-  ObTempBlockStore::set_inner_allocator_attr(mem_attr);
+
   OZ(ObTempBlockStore::init(mem_limit, enable_dump, mem_attr.ctx_id_, compressor_type));
   OZ(init_batch_ctx(vectors));
   inited_ = true;
@@ -298,7 +296,6 @@ int ObTempColumnStore::init(const IVectorPtrs &vectors,
 
 int ObTempColumnStore::init(const common::ObIArray<query::ObSpillColumnDesc> &col_array,
                             const int64_t max_batch_size,
-                            const lib::ObMemAttr &mem_attr,
                             const int64_t mem_limit,
                             const bool enable_dump,
                             const common::ObCompressorType compressor_type)
@@ -307,7 +304,7 @@ int ObTempColumnStore::init(const common::ObIArray<query::ObSpillColumnDesc> &co
   ObArenaAllocator arena;
   ObArray<ObIVector *> vectors;
   if (OB_FAIL(init_vectors(col_array, arena, vectors))) {
-  } else if (OB_FAIL(init(vectors, max_batch_size, mem_attr, mem_limit, enable_dump, compressor_type))) {
+  } else if (OB_FAIL(init(vectors, max_batch_size, mem_limit, enable_dump, compressor_type))) {
   }
   return ret;
 }
@@ -417,7 +414,6 @@ int ObTempColumnStore::init_batch_ctx(const IVectorPtrs &vectors)
     } else {
       char *begin = mem;
       batch_ctx_ = new (mem) BatchCtx();
-      batch_ctx_->lengths_.set_attr(mem_attr_);
       batch_ctx_->max_batch_size_ = max_batch_size;
       if (OB_FAIL(batch_ctx_->lengths_.prepare_allocate(col_cnt_))) {
       } else {

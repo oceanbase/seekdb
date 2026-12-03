@@ -100,11 +100,9 @@ void ObIndexBlockTreePath::reset()
 int ObIndexBlockTreePath::init()
 {
   int ret = OB_SUCCESS;
-  ObMemAttr mem_attr;
   if (OB_FAIL(allocator_.init(
       lib::ObMallocAllocator::get_instance(),
-      OB_MALLOC_MIDDLE_BLOCK_SIZE,
-      mem_attr))) {
+      OB_MALLOC_MIDDLE_BLOCK_SIZE))) {
   } else if (OB_FAIL(item_stack_.acquire_next_item_ptr(next_item_))) {
   }
   return ret;

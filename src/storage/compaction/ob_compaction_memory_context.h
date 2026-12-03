@@ -153,7 +153,6 @@ public:
     if (NULL == ref_mem_ctx_) {
       ref_mem_ctx_ = &mem_ctx;
     }
-    allocator_.set_ctx_id(ref_mem_ctx_->get_ctx_id());
   }  
   void unbind_mem_ctx() { ref_mem_ctx_ = nullptr; }
   common::ObArenaAllocator &get_arena_allocator() { return allocator_; }
@@ -166,9 +165,9 @@ public:
     }
     return buf;
   }
-  virtual void* alloc(const int64_t size, const ObMemAttr &attr) override
+  virtual void* alloc(const int64_t size) override
   {
-    void *buf = allocator_.alloc(size, attr);
+    void *buf = allocator_.alloc(size);
     if (OB_NOT_NULL(buf)) {
       update_mem_monitor();
     }
@@ -194,8 +193,8 @@ public:
   DELEGATE_WITHOUT_RET(allocator_, reuse);
   DELEGATE_WITH_RET(allocator_, set_tracer, bool);
   DELEGATE_WITH_RET(allocator_, revert_tracer, bool);
-  DELEGATE_WITHOUT_RET(allocator_, set_ctx_id);
-  DELEGATE_WITHOUT_RET(allocator_, set_attr);
+
+
   DELEGATE_WITH_RET(allocator_, get_arena, ModuleArena&);
   DELEGATE_WITH_RET(allocator_, mprotect_arena_allocator, int);
   CONST_DELEGATE_WITH_RET(allocator_, used, int64_t);
@@ -245,10 +244,10 @@ public:
     ObSpinLockGuard guard(lock_);
     return allocator_.alloc(sz);
   }
-  virtual void* alloc(const int64_t size, const ObMemAttr &attr) override
+  virtual void* alloc(const int64_t size) override
   {
     ObSpinLockGuard guard(lock_);
-    return allocator_.alloc(size, attr);
+    return allocator_.alloc(size);
   }
   DELEGATE_WITH_SPIN_LOCK(allocator_, lock_, clear, void);
   DELEGATE_WITH_SPIN_LOCK(allocator_, lock_, reuse, void);

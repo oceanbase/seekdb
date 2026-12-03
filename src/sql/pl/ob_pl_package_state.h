@@ -78,17 +78,15 @@ class ObPLPackageState
 public:
   ObPLPackageState(uint64_t package_id,
                    const ObPackageStateVersion &state_version)
-      : parent_alloc_(ObMemAttr(), OB_MALLOC_NORMAL_BLOCK_SIZE),
+      : parent_alloc_( OB_MALLOC_NORMAL_BLOCK_SIZE),
         inner_allocator_(&parent_alloc_),
-        cursor_allocator_(ObMemAttr(), OB_MALLOC_NORMAL_BLOCK_SIZE),
+        cursor_allocator_( OB_MALLOC_NORMAL_BLOCK_SIZE),
         package_id_(package_id),
         state_version_(state_version),
         types_(),
         vars_(),
         has_instantiated_(false)
   {
-    types_.set_attr(ObMemAttr());
-    vars_.set_attr(ObMemAttr());
   }
   virtual ~ObPLPackageState()
   {

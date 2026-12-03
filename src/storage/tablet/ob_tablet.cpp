@@ -76,7 +76,7 @@ namespace storage
 #define IO_AND_DESERIALIZE(allocator, meta_addr, meta_ptr, args...)                                         \
   do {                                                                                                      \
     if (OB_SUCC(ret)) {                                                                                     \
-      ObArenaAllocator io_allocator((common::ObMemAttr()));                                  \
+      ObArenaAllocator io_allocator(());                                  \
       char *io_buf = nullptr;                                                                               \
       int64_t buf_len = -1;                                                                                 \
       int64_t io_pos = 0;                                                                                   \
@@ -458,9 +458,8 @@ int ObTablet::init_for_merge(
   int ret = OB_SUCCESS;
   int64_t max_sync_schema_version = 0;
   int64_t input_max_sync_schema_version = 0;
-  common::ObArenaAllocator tmp_arena_allocator(common::ObMemAttr());
+  common::ObArenaAllocator tmp_arena_allocator;
   if (share::is_reserve_mode()) {
-    tmp_arena_allocator.set_ctx_id(ObCtxIds::MERGE_RESERVE_CTX_ID);
   }
 
   ObTabletMemberWrapper<ObTabletTableStore> old_table_store_wrapper;
@@ -549,7 +548,7 @@ int ObTablet::init_for_defragment(
     const ObTablet &old_tablet)
 {
   int ret = OB_SUCCESS;
-  common::ObArenaAllocator tmp_arena_allocator(common::ObMemAttr());
+  common::ObArenaAllocator tmp_arena_allocator;
   ObTabletMemberWrapper<ObTabletTableStore> old_table_store_wrapper;
   const ObTabletTableStore *old_table_store = nullptr;
   ObStorageSchema *old_storage_schema = nullptr;
@@ -610,7 +609,7 @@ int ObTablet::init_for_sstable_replace(
 {
   int ret = OB_SUCCESS;
   allocator_ = &allocator;
-  common::ObArenaAllocator tmp_arena_allocator(common::ObMemAttr());
+  common::ObArenaAllocator tmp_arena_allocator;
   ObTabletMemberWrapper<ObTabletTableStore> old_table_store_wrapper;
   const ObTabletTableStore *old_table_store = nullptr;
   ObStorageSchema *old_storage_schema = nullptr;
@@ -842,7 +841,7 @@ int ObTablet::get_truncate_info_newest_version(int64_t &newest_commit_version, i
     }
   }
   if (!cache_valid) {
-    ObArenaAllocator tmp_allocator(ObMemAttr());
+    ObArenaAllocator tmp_allocator;
     ObTruncateInfoArray tmp_array;
     SCN max_readable_scn;
     if (OB_FAIL(OB_TS_MGR.get_gts_sync(config::rpc_timeout(), max_readable_scn))) {
@@ -1086,7 +1085,7 @@ int ObTablet::update_tablet_status_from_sstable(const bool expect_persist_status
     ret = OB_ERR_UNEXPECTED;
     LOG_WARN("unexpected ls inner tablet to update last persisted tablet status", K(ret));
   } else {
-    ObArenaAllocator allocator(ObMemAttr(ObCtxIds::DEFAULT_CTX_ID));
+    ObArenaAllocator allocator;
     ObTabletCreateDeleteMdsUserData last_tablet_status;
 
     if (OB_FAIL((read_data_from_mds_sstable<mds::DummyKey, ObTabletCreateDeleteMdsUserData>(
@@ -1185,7 +1184,7 @@ int ObTablet::init_with_mds_sstable(
   TIMEGUARD_INIT(STORAGE, 10_ms);
   int ret = OB_SUCCESS;
   allocator_ = &allocator;
-  common::ObArenaAllocator tmp_arena_allocator(common::ObMemAttr());
+  common::ObArenaAllocator tmp_arena_allocator;
   ObTabletMemberWrapper<ObTabletTableStore> old_table_store_wrapper;
   const ObTabletTableStore *old_table_store = nullptr;
   ObStorageSchema *old_storage_schema = nullptr;
@@ -1278,9 +1277,8 @@ int ObTablet::init_empty_shell(
 int ObTablet::check_sstable_column_checksum() const
 {
   int ret = OB_SUCCESS;
-  common::ObArenaAllocator allocator(common::ObMemAttr());
+  common::ObArenaAllocator allocator;
   if (share::is_reserve_mode()) {
-    allocator.set_ctx_id(ObCtxIds::MERGE_RESERVE_CTX_ID);
   }
   ObStorageSchema *storage_schema = nullptr;
   ObTableStoreIterator iter;
@@ -1497,7 +1495,7 @@ int ObTablet::deserialize_post_work(common::ObArenaAllocator &allocator)
 
   if (OB_FAIL(ret)) {
   } else {
-    ObArenaAllocator arena_allocator(common::ObMemAttr());
+    ObArenaAllocator arena_allocator;
     ObStorageSchema *schema = nullptr;
     if (!storage_schema_addr_.addr_.is_none()) {
       if (OB_FAIL(load_storage_schema(arena_allocator, schema))) {
@@ -1622,7 +1620,7 @@ int ObTablet::deserialize(
   ObMetaObjBufferHeader &buf_header = ObMetaObjBufferHelper::get_buffer_header(tablet_buf);
   int64_t remain = buf_header.buf_len_ - sizeof(ObTablet);
   int64_t start_pos = sizeof(ObTablet);
-  ObArenaAllocator allocator(common::ObMemAttr());
+  ObArenaAllocator allocator;
   ObDDLKV **ddl_kvs_addr = nullptr;
   int64_t ddl_kv_count = 0;
   ObTabletBlockHeader header;
@@ -2227,7 +2225,7 @@ int ObTablet::lock_row(
   } else if (OB_FAIL(guard.refresh_and_protect_memtable_for_write(relative_table))) {
   }
   if (OB_SUCC(ret)) {
-    ObArenaAllocator allocator((common::ObMemAttr()));
+    ObArenaAllocator allocator(());
     ObMemtable *write_memtable = nullptr;
     ObTableIterParam param;
     ObTableAccessContext context;
@@ -2258,7 +2256,7 @@ int ObTablet::lock_row(
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(guard.refresh_and_protect_memtable_for_write(relative_table))) {
   } else {
-    ObArenaAllocator allocator((common::ObMemAttr()));
+    ObArenaAllocator allocator(());
     ObMemtable *write_memtable = nullptr;
     ObTableIterParam param;
     ObTableAccessContext context;
@@ -2280,7 +2278,7 @@ int ObTablet::check_row_locked_by_myself(
 {
   int ret = OB_SUCCESS;
   int tmp_ret = OB_SUCCESS;
-  ObArenaAllocator allocator((common::ObMemAttr()));
+  ObArenaAllocator allocator(());
   ObMemtable *write_memtable = nullptr;
   ObTableIterParam param;
   ObTableAccessContext context;
@@ -2540,7 +2538,7 @@ int ObTablet::update_row(
     } else if (OB_FAIL(guard.refresh_and_protect_memtable_for_write(relative_table))) {
     } else if (OB_FAIL(prepare_memtable(relative_table, store_ctx, write_memtable))) {
     } else {
-      ObArenaAllocator allocator(common::ObMemAttr());
+      ObArenaAllocator allocator;
       ObTableIterParam param;
       ObTableAccessContext context;
       const ObMemtableSetArg arg(&new_row,
@@ -2626,7 +2624,7 @@ int ObTablet::insert_rows(
     } else if (OB_FAIL(guard.refresh_and_protect_memtable_for_write(relative_table))) {
     } else if (OB_FAIL(prepare_memtable(relative_table, store_ctx, write_memtable))) {
     } else {
-      ObArenaAllocator allocator(common::ObMemAttr());
+      ObArenaAllocator allocator;
       ObTableIterParam param;
       ObTableAccessContext &context = rows_info.get_access_context();
       const ObMemtableSetArg arg(rows_info.rows_,
@@ -2671,7 +2669,7 @@ int ObTablet::insert_row(
     } else if (OB_FAIL(guard.refresh_and_protect_memtable_for_write(relative_table))) {
     } else if (OB_FAIL(prepare_memtable(relative_table, store_ctx, write_memtable))) {
     } else {
-      ObArenaAllocator allocator(common::ObMemAttr());
+      ObArenaAllocator allocator;
       ObTableIterParam param;
       ObTableAccessContext context;
       const ObMemtableSetArg arg(&row,
@@ -2819,7 +2817,7 @@ int ObTablet::get_schema_version_from_storage_schema(int64_t &schema_version) co
   int ret = OB_SUCCESS;
   const common::ObTabletID &tablet_id = tablet_meta_.tablet_id_;
   ObStorageSchema *storage_schema = nullptr;
-  ObArenaAllocator arena_allocator(common::ObMemAttr());
+  ObArenaAllocator arena_allocator;
   if (IS_NOT_INIT) {
     ret = OB_NOT_INIT;
   } else if (OB_FAIL(load_storage_schema(arena_allocator, storage_schema))) {
@@ -3242,7 +3240,7 @@ int ObTablet::fetch_tablet_autoinc_seq_cache(
     share::ObTabletAutoincInterval &result)
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator allocator(common::ObMemAttr());
+  ObArenaAllocator allocator;
   ObTabletAutoincSeq autoinc_seq;
   mds::MdsWriter writer;// will be removed later
   mds::TwoPhaseCommitState trans_stat;// will be removed later
@@ -3302,7 +3300,7 @@ int ObTablet::get_kept_snapshot_info(
 
   int64_t min_medium_snapshot = INT64_MAX;
   if (!is_ls_inner_tablet()) {
-    common::ObArenaAllocator allocator(common::ObMemAttr());
+    common::ObArenaAllocator allocator;
     ObMdsReadInfoCollector unused_collector;
     SMART_VARS_2((ObTableScanParam, scan_param), (ObTabletMediumInfoReader, medium_info_reader)) {
       if (OB_FAIL((ObMdsScanParamHelper::build_customized_scan_param<ObMediumCompactionInfoKey, ObMediumCompactionInfo>(
@@ -3448,7 +3446,7 @@ int ObTablet::write_sync_tablet_seq_log(ObTabletAutoincSeq &autoinc_seq,
 int ObTablet::update_tablet_autoinc_seq(const uint64_t autoinc_seq, const bool is_tablet_creating)
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator allocator(common::ObMemAttr());
+  ObArenaAllocator allocator;
   ObTabletAutoincSeq curr_autoinc_seq;
   mds::MdsWriter writer;// will be removed later
   mds::TwoPhaseCommitState trans_stat;// will be removed later
@@ -3705,7 +3703,6 @@ int ObTablet::get_tablet_runtime_info_by_sstable(
   int64_t required_size = 0;
   share::ObFreezeInfo freeze_info;
   ObArray<int64_t> column_checksums;
-  column_checksums.set_attr(ObMemAttr());
   ObSSTable *table = nullptr;
   if (OB_UNLIKELY(nullptr == main_major || report_major_snapshot != main_major->get_snapshot_version())) {
     ret = OB_ERR_UNEXPECTED;
@@ -4023,7 +4020,6 @@ int ObTablet::check_medium_list() const
     } else if (OB_NOT_NULL(last_major = table_store_wrapper.get_member()->get_major_sstables().get_boundary_table(true/*last*/))) {
       ObArenaAllocator allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
       if (share::is_reserve_mode()) {
-        allocator.set_ctx_id(ObCtxIds::MERGE_RESERVE_CTX_ID);
       }
       common::ObSEArray<compaction::ObMediumCompactionInfo*, 1> medium_info_array;
       if (OB_FAIL(read_medium_array(allocator, medium_info_array))) {

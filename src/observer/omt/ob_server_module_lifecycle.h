@@ -25,7 +25,6 @@ template<class T>
 typename std::enable_if<std::is_pointer<T>::value, int>::type server_module_new_default(T &m)
 {
   int ret = oceanbase::common::OB_SUCCESS;
-  oceanbase::ObMemAttr attr;
   void *buf = oceanbase::ob_malloc(sizeof(typename std::remove_pointer<T>::type));
   if (OB_ISNULL(buf)) {
     ret = oceanbase::common::OB_ALLOCATE_MEMORY_FAILED;

@@ -33,9 +33,9 @@ void *MultimodeAlloctor::alloc(const int64_t sz)
   return arena_.alloc(sz);
 }
 
-void *MultimodeAlloctor::alloc(const int64_t size, const ObMemAttr &attr)
+void *MultimodeAlloctor::alloc(const int64_t size)
 {
-  return arena_.alloc(size, attr);
+  return arena_.alloc(size);
 }
 
 

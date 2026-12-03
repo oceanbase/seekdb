@@ -102,8 +102,6 @@ class ObTopKFrequencyHistograms
       
       
       
-      used_list_.set_attr(ObMemAttr());
-      free_list_.set_attr(ObMemAttr());
     }
 
     int read_result(const ObObj &result_obj);

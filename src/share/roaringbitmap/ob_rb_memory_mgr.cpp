@@ -160,10 +160,9 @@ int ObRbMemMgr::init()
 {
   int ret = OB_SUCCESS;
   
-  lib::ObMemAttr mem_attr;
   if (IS_INIT) {
     ret = OB_INIT_TWICE;
-  } else if (OB_FAIL(allocator_.init(OB_MALLOC_BIG_BLOCK_SIZE, block_alloc_, mem_attr))) {
+  } else if (OB_FAIL(allocator_.init(OB_MALLOC_BIG_BLOCK_SIZE, block_alloc_))) {
   } else {
     allocator_.set_nway(RB_ALLOC_CONCURRENCY);
     vec_idx_used_ = 0;

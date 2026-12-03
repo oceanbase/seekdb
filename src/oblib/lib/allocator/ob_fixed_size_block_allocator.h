@@ -129,7 +129,7 @@ ObFixedSizeBlockAllocator<SIZE>::ObFixedSizeBlockAllocator() :
     lock_(common::ObLatchIds::FIXED_SIZE_ALLOCATOR_LOCK),
     total_block_num_(0),
     max_block_num_(0),
-    allocator_(ObMemAttr()),
+    allocator_(),
     free_blocks_(),
     block_buf_list_(allocator_)
 {
@@ -147,12 +147,10 @@ int ObFixedSizeBlockAllocator<SIZE>::init(const int64_t block_num)
     COMMON_LOG(WARN, "invalid argument", K(ret), K(block_num));
   } else if (OB_FAIL(init_max_block_num())) {
   } else {
-    ObMemAttr attr;
     ObSpinLockGuard guard(lock_);
     if (IS_NOT_INIT) {
-      if (OB_FAIL(free_blocks_.init(max_block_num_, global_default_allocator, attr))) {
+      if (OB_FAIL(free_blocks_.init(max_block_num_, global_default_allocator))) {
       } else {
-        allocator_.set_attr(attr);
         if (OB_FAIL(expand(block_num))) {
         }
       }

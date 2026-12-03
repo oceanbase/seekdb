@@ -45,7 +45,6 @@ int ObSortColumnIdArray::build(
   } else if (col_cnt > BUILD_HASH_MAP_TABLET_CNT_THRESHOLD) { // build hash map
     ret = build_hash_map(column_descs);
   } else {
-    array_.set_attr(ObMemAttr());
     ret = build_sort_array(column_descs);
   }
   if (OB_SUCC(ret)) {
@@ -153,7 +152,6 @@ ObTableCkmItems::ObTableCkmItems()
     sort_col_id_array_(),
     ckm_sum_array_()
 {
-  ckm_sum_array_.set_attr(ObMemAttr());
 }
 
 ObTableCkmItems::~ObTableCkmItems()

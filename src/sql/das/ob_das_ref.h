@@ -108,7 +108,6 @@ public:
   DASOpResultIter begin_result_iter();
   DASTaskIter begin_task_iter() { return batched_tasks_.begin(); }
   ObDASTaskFactory &get_das_factory() { return das_factory_; }
-  void set_mem_attr(const common::ObMemAttr &memattr) { das_alloc_.set_attr(memattr); }
   ObExecContext &get_exec_ctx() { return exec_ctx_; }
   template <typename DASOp>
   bool has_das_op(const DASRuntimeTabletAccess *tablet_access, DASOp *&das_op,

@@ -218,12 +218,6 @@ ObSSTableMergeRes::ObSSTableMergeRes()
     root_macro_seq_(0)
 {
   if (share::is_reserve_mode()) {
-    ObMemAttr attr(ObCtxIds::MERGE_RESERVE_CTX_ID);
-    data_block_ids_.set_attr(attr);
-    other_block_ids_.set_attr(attr);
-    data_block_holds_.set_attr(attr);
-    other_block_holds_.set_attr(attr);
-    data_column_checksums_.set_attr(attr);
   }
 }
 

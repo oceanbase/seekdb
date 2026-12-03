@@ -388,7 +388,6 @@ int ObPluginVectorIndexLoadScheduler::execute_adapter_maintenance(ObIArray<uint6
                     VEC_INDEX_LOAD_TIME_NORMAL_THRESHOLD);
 
   ObVecIdxSharedTableInfoMap shared_table_info_map;
-  ObMemAttr memattr;
   if (IS_NOT_INIT) {
     ret = OB_NOT_INIT;
   } else {
@@ -398,7 +397,7 @@ int ObPluginVectorIndexLoadScheduler::execute_adapter_maintenance(ObIArray<uint6
   if (current_memory_config_ != 0) { // has memory for new adapter
 
     if (!vec_table_id_array.empty()
-        && OB_FAIL(shared_table_info_map.create(DEFAULT_TABLE_ARRAY_SIZE, memattr, memattr))) {
+        && OB_FAIL(shared_table_info_map.create(DEFAULT_TABLE_ARRAY_SIZE))) {
     }
 
     int64_t start_idx = 0;
@@ -1058,8 +1057,7 @@ int ObPluginVectorIndexLoadScheduler::submit_log_()
     if (log_size > ObVectorIndexSyncLogCb::VECTOR_INDEX_SYNC_LOG_MAX_LENGTH) {
       ret = OB_SIZE_OVERFLOW;
     } else if (OB_ISNULL(cb_.log_buffer_)) {
-      cb_.log_buffer_ = static_cast<char *>(ob_malloc(ObVectorIndexSyncLogCb::VECTOR_INDEX_SYNC_LOG_MAX_LENGTH,
-                                                      ObMemAttr()));
+      cb_.log_buffer_ = static_cast<char *>(ob_malloc(ObVectorIndexSyncLogCb::VECTOR_INDEX_SYNC_LOG_MAX_LENGTH));
       if (OB_ISNULL(cb_.log_buffer_)) {
         ret = OB_ALLOCATE_MEMORY_FAILED;
       }
@@ -1339,7 +1337,7 @@ int ObVectorIndexTask::process()
 
     while(!need_stop && OB_SUCC(ret)) {
       lib::ContextParam param;
-      param.set_mem_attr(ObCtxIds::DEFAULT_CTX_ID)
+      param
         .set_properties(lib::USE_TL_PAGE_OPTIONAL);
       CREATE_WITH_TEMP_CONTEXT(param) {
         if (OB_FAIL(process_one())) {

@@ -40,7 +40,7 @@ int ObExternalTabletCntMap::init(const int64_t bucket_num)
   } else if (bucket_num <= 0) {
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(ex_tablet_map_.create(bucket_num))) {
-  } else if (OB_FAIL(bucket_lock_.init(bucket_num, ObLatchIds::DEFAULT_BUCKET_LOCK, ObMemAttr()))) {
+  } else if (OB_FAIL(bucket_lock_.init(bucket_num, ObLatchIds::DEFAULT_BUCKET_LOCK))) {
   } else {
     is_inited_ = true;
   }

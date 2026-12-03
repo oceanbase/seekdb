@@ -83,7 +83,6 @@ int ObHashGroupBySpec::add_group_expr(ObExpr *expr)
 //When there is stored_row_ reserved_cells, use stored_row_'s reserved_cells_ for calc equal.
 //Other use row_.
 int ObGroupRowHashTable::init(ObIAllocator *allocator,
-                              lib::ObMemAttr &mem_attr,
                               const ObIArray<ObExpr *> &gby_exprs,
                               ObEvalCtx *eval_ctx,
                               const common::ObIArray<ObCmpFunc> *cmp_funcs,
@@ -91,7 +90,7 @@ int ObGroupRowHashTable::init(ObIAllocator *allocator,
 {
   int ret = OB_SUCCESS;
   if (OB_FAIL(ObExtendHashTable<ObGroupRowItem>::init(
-              allocator, mem_attr, initial_size))) {
+              allocator, initial_size))) {
   } else if (OB_ISNULL(eval_ctx)) {
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(eval_ctx->get_datum_access_ctx(datum_access_ctx_))) {
@@ -193,8 +192,6 @@ int ObHashGroupByOp::inner_open()
   int ret = OB_SUCCESS;
   reset();
   void *store_row_buf = nullptr;
-  ObMemAttr bucket_attr;
-  ObMemAttr node_attr;
   if (OB_FAIL(ObGroupByOp::inner_open())) {
   } else if (OB_FAIL(eval_ctx_.get_datum_access_ctx(datum_access_ctx_))) {
   } else if (OB_FAIL(ObSqlMemMgrProcessor::init_work_area_context(mem_context_))) {
@@ -204,7 +201,6 @@ int ObHashGroupByOp::inner_open()
     int64_t est_hash_mem_size = 0;
     int64_t estimate_mem_size = 0;
     int64_t init_size = 0;
-    ObMemAttr attr(ObCtxIds::WORK_AREA);
     if (OB_FAIL(ObPxEstimateSizeUtil::get_px_size(&ctx_,
                                                   MY_SPEC.px_est_size_factor_,
                                                   est_group_cnt,
@@ -230,7 +226,6 @@ int ObHashGroupByOp::inner_open()
     } else if (OB_FAIL(append(all_groupby_exprs_, dup_groupby_exprs_))) {
     } else if (OB_FAIL(local_group_rows_.init(
                 &mem_context_->get_malloc_allocator(),
-                attr,
                 dup_groupby_exprs_,
                 &eval_ctx_,
                 &MY_SPEC.cmp_funcs_,
@@ -239,7 +234,7 @@ int ObHashGroupByOp::inner_open()
     } else if (OB_FAIL(group_store_.init(0, ObCtxIds::WORK_AREA, false /* disable dump */, 0))) {
     } else if (MY_SPEC.by_pass_enabled_ && OB_FAIL(init_by_pass_op())) {
     } else if (bypass_ctrl_.by_pass_ctrl_enabled_ && MY_SPEC.skew_detection_enabled_
-               && OB_FAIL(popular_map_.create(SKEW_HEAP_SIZE * 2, bucket_attr, node_attr))) {
+               && OB_FAIL(popular_map_.create(SKEW_HEAP_SIZE * 2))) {
     } else if (bypass_ctrl_.by_pass_ctrl_enabled_ &&
                MY_SPEC.llc_ndv_est_enabled_ &&
                OB_FAIL(llc_est_.init_llc_map(mem_context_->get_arena_allocator()))) {

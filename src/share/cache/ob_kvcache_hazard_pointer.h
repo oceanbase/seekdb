@@ -68,7 +68,6 @@ private:
     HazardPointer* hazptr_;
   };
   ControlPointer* ctrl_ptr_;
-  static lib::ObMemAttr attr_;
 };
 
 template<typename Node>

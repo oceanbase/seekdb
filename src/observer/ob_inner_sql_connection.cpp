@@ -195,8 +195,7 @@ int ObInnerSQLConnection::create_impl(
       ret = OB_ALLOCATE_MEMORY_FAILED;
     }
   } else {
-    void *mem = ob_malloc(sizeof(ObInnerSQLConnection),
-                          ObMemAttr());
+    void *mem = ob_malloc(sizeof(ObInnerSQLConnection));
     if (OB_ISNULL(mem)) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else {

@@ -124,7 +124,7 @@ const ObNumber &ObNumber::get_zero()
   return one;
 }
 
-uint32_t *ObNumber::alloc_(IAllocator &allocator, const int64_t num, const lib::ObMemAttr *attr)
+uint32_t *ObNumber::alloc_(IAllocator &allocator, const int64_t num)
 {
   if (0 >= num) {
     digits_ = NULL;
@@ -442,7 +442,7 @@ int ObNumber::from_sci_(const char *str, const int64_t length, IAllocator &alloc
 }
 
 int ObNumber::from_v1_(const char *str, const int64_t length, IAllocator &allocator, int &warning,
-    int16_t *precision, int16_t *scale, const lib::ObMemAttr *attr)
+    int16_t *precision, int16_t *scale)
 {
   int ret = OB_SUCCESS;
   uint32_t digits[MAX_CALC_LEN];
@@ -466,7 +466,7 @@ int ObNumber::from_v1_(const char *str, const int64_t length, IAllocator &alloca
     ret = OB_ERROR_OUT_OF_RANGE;
     LIB_LOG(WARN,  "out of range, ret = %d , length = %d",
                   K(ret), K(nb.number_.d_.len_));
-  } else if (OB_ISNULL(digits_ = alloc_(allocator, nb.number_.d_.len_, attr))) {
+  } else if (OB_ISNULL(digits_ = alloc_(allocator, nb.number_.d_.len_))) {
     _OB_LOG(WARN, "alloc digits fail, length=%hhu", nb.number_.d_.len_);
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else {
@@ -478,7 +478,7 @@ int ObNumber::from_v1_(const char *str, const int64_t length, IAllocator &alloca
 }
 
 int ObNumber::from_v2_(const char *str, const int64_t length, IAllocator &allocator, int &warning,
-    int16_t *precision, int16_t *scale, const lib::ObMemAttr *attr, const bool do_rounding)
+    int16_t *precision, int16_t *scale, const bool do_rounding)
 {
   int ret = OB_SUCCESS;
   uint32_t digits[MAX_CALC_LEN] = {};
@@ -502,7 +502,7 @@ int ObNumber::from_v2_(const char *str, const int64_t length, IAllocator &alloca
   } else if (OB_UNLIKELY(nb.number_.d_.len_ > ObNumber::MAX_CALC_LEN)) {
     ret = OB_ERROR_OUT_OF_RANGE;
     LIB_LOG(WARN,  "out of range", K(ret), K(nb.number_.d_.len_));
-  } else if (OB_ISNULL(digits_ = alloc_(allocator, nb.number_.d_.len_, attr))) {
+  } else if (OB_ISNULL(digits_ = alloc_(allocator, nb.number_.d_.len_))) {
     _OB_LOG(WARN, "alloc digits fail, length=%hhu", nb.number_.d_.len_);
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else {
@@ -654,7 +654,7 @@ int ObNumber::construct_digits_(const char *str, const int64_t start_idx,
 }
 
 int ObNumber::from_v3_(const char *str, const int64_t length, IAllocator &allocator, int &warning,
-    int16_t *precision, int16_t *scale, const lib::ObMemAttr *attr, const bool do_rounding)
+    int16_t *precision, int16_t *scale, const bool do_rounding)
 {
   int ret = OB_SUCCESS;
   uint32_t digits[OB_CALC_BUFFER_SIZE] ={}; // Only save up to 72 significant digits, occupying 9 uint32s, with extra digits rounded
@@ -686,7 +686,7 @@ int ObNumber::from_v3_(const char *str, const int64_t length, IAllocator &alloca
     if (0 == d.len_) {
       set_zero();
     /* Step 5: construct ObNumber */
-    } else if (OB_ISNULL(digits_ = alloc_(allocator, d.len_, attr))) {
+    } else if (OB_ISNULL(digits_ = alloc_(allocator, d.len_))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
       _OB_LOG(ERROR, "alloc digits fail, length=%hhu", d.len_);
     } else {
@@ -1142,7 +1142,6 @@ int ObNumber::extract_valid_int64_with_round(int64_t &value) const
   }
   return ret;
 }
-
 
 
 bool ObNumber::is_valid_int() const
@@ -1661,7 +1660,6 @@ int ObNumber::round_scale_v3_(const int64_t scale, const bool using_floating_sca
   }
   return ret;
 }
-
 
 
 //if number=x.5  number.round_even_number() = nearest even number
@@ -5903,8 +5901,6 @@ int ObCalcVector::ensure(const int64_t size)
   }
   return ret;
 }
-
-
 
 
 }

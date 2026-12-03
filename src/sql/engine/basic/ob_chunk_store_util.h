@@ -265,12 +265,12 @@ public:
   }
 
   template <typename LinkNode, typename List>
-  static void *allocate_linked_block(common::ObIAllocator *allocator, const lib::ObMemAttr &attr,
+  static void *allocate_linked_block(common::ObIAllocator *allocator,
                                      const int64_t size, List *list)
   {
     void *block = nullptr;
     if (OB_LIKELY(size >= 0)) {
-      void *mem = allocator->alloc(size + sizeof(LinkNode), attr);
+      void *mem = allocator->alloc(size + sizeof(LinkNode));
       if (nullptr != mem) {
         LinkNode *node = new (mem) LinkNode;
         if (nullptr != list && OB_UNLIKELY(!list->add_last(node))) {

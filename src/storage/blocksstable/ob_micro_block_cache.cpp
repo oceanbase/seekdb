@@ -425,7 +425,6 @@ int ObIMicroBlockIOCallback::get_macro_block_reader(
       ret = OB_ALLOCATE_MEMORY_FAILED;
     }
   } else { // not use thread local reader
-    ObMemAttr attr;
     if (OB_ISNULL(reader = static_cast<ObMacroBlockReader *>(ob_malloc(sizeof(ObMacroBlockReader))))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else {
@@ -881,7 +880,6 @@ int ObDataMicroBlockCache::init(const char *cache_name)
       cache_name))) {
   } else if (OB_FAIL(allocator_.init(mem_limit, OB_MALLOC_MIDDLE_BLOCK_SIZE, OB_MALLOC_MIDDLE_BLOCK_SIZE))) {
   } else {
-    allocator_.set_attr(ObMemAttr());
   }
   return ret;
 }

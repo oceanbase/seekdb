@@ -100,19 +100,17 @@ enum { MAX_CALLBACK_LIST_COUNT = 64 };
 class TransModulePageAllocator : public common::ModulePageAllocator
 {
 public:
-  TransModulePageAllocator(
-                           int64_t ctx_id = 0)
-    : ModulePageAllocator(ctx_id) {}
+  TransModulePageAllocator() : ModulePageAllocator() {}
   explicit TransModulePageAllocator(common::ObIAllocator &allocator)
     : ModulePageAllocator(allocator) {}
   virtual ~TransModulePageAllocator() {}
   void *alloc(const int64_t sz)
   {
-    return ModulePageAllocator::alloc(sz, attr_);
+    return ModulePageAllocator::alloc(sz);
   }
-  void *alloc(const int64_t sz, const ObMemAttr &attr)
+  void *alloc(const int64_t sz)
   {
-    return ModulePageAllocator::alloc(sz, attr);
+    return ModulePageAllocator::alloc(sz);
   }
   void free(void *ptr)
   {

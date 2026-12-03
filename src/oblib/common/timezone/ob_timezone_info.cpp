@@ -644,12 +644,8 @@ int ObTimeZoneInfoPos::timezone_to_str(char *buf, const int64_t buf_len, int64_t
   return ret;
 }
 
-void ObTimeZoneInfoPos::set_tz_type_attr(const lib::ObMemAttr &attr)
+void ObTimeZoneInfoPos::set_tz_type_attr()
 {
-  tz_tran_types_[0].set_attr(attr);
-  tz_tran_types_[1].set_attr(attr);
-  tz_revt_types_[0].set_attr(attr);
-  tz_revt_types_[1].set_attr(attr);
 }
 
 bool ObTimeZoneInfoPos::operator==(const ObTimeZoneInfoPos &other) const
@@ -750,14 +746,14 @@ void ObTZNameIDAlloc::free_node(ObTZNameHashNode *node)
   op_free(node);
 }
 
-int ObTZInfoMap::init(const lib::ObMemAttr &attr)
+int ObTZInfoMap::init()
 {
   // offset_map will be init in ObTimeZoneInfoManager when necessary
   int ret = OB_SUCCESS;
   if (OB_UNLIKELY(inited_)) {
     ret = OB_INIT_TWICE;
-  } else if (OB_FAIL(id_map_buf_.init(attr))) {
-  } else if (OB_FAIL(name_map_buf_.init(attr))) {
+  } else if (OB_FAIL(id_map_buf_.init())) {
+  } else if (OB_FAIL(name_map_buf_.init())) {
   } else {
     inited_ = true;
   }
@@ -773,7 +769,6 @@ void ObTZInfoMap::destroy()
   name_map_buf_.destroy();
   offset_map_buf_.destroy();
 }
-
 
 
 int ObTZInfoMap::get_tz_info_by_id(const int64_t tz_id, ObTimeZoneInfoPos &tz_info_by_id)

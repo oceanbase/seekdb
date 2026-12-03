@@ -187,11 +187,10 @@ int ObVectorStore::check_need_group_by(const ObTableAccessParam &param)
                   0 == param.iter_param_.group_by_cols_project_->count())) {
     ret = OB_INVALID_ARGUMENT;
   } else {
-    ObMemAttr attr;
     common::hash::ObHashSet<int32_t> col_offset_set;
     const int32_t group_by_col_offset = param.iter_param_.group_by_cols_project_->at(0);
     const int32_t agg_expr_cnt = nullptr == param.aggregate_exprs_ ? 0 : param.aggregate_exprs_->count();
-    if (OB_FAIL(col_offset_set.create((agg_expr_cnt + 1) * 2, attr))) {
+    if (OB_FAIL(col_offset_set.create((agg_expr_cnt + 1) * 2))) {
     }
     for (int64_t i = 0; OB_SUCC(ret) && i < agg_expr_cnt; ++i) {
       int32_t col_offset = param.iter_param_.agg_cols_project_->at(i);

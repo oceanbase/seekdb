@@ -59,13 +59,11 @@ public:
     
   }
   virtual ~RingBufferAlloc() { }
-  virtual void* alloc(const int64_t size) { return alloc(size, mem_attr_); }
-  virtual void* alloc(const int64_t size, const ObMemAttr& attr)
+  virtual void* alloc(const int64_t size) { return alloc(size); }
+  virtual void* alloc(const int64_t size)
   { return ob_malloc(size); }
   virtual void free(void* ptr) { ob_free(ptr); }
-  virtual void set_attr(const ObMemAttr& attr) { mem_attr_ = attr; }
 private:
-  ObMemAttr mem_attr_;
   DISALLOW_COPY_AND_ASSIGN(RingBufferAlloc);
 };
 

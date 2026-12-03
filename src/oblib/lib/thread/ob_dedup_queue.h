@@ -122,7 +122,6 @@ public:
       ptr = NULL;
     }
   }
-  void set_attr(const ObMemAttr &attr) { UNUSED(attr); }
   void inc_ref() {}
   void dec_ref() {}
   void clear() {}
@@ -155,7 +154,6 @@ public:
 public:
   int add_task(const IObDedupTask &task);
   int64_t task_count() const { return task_queue_.get_total(); }
-  void set_attr(const lib::ObMemAttr &attr) { allocator_.set_attr(attr); }
 public:
   void run1() override;
 private:

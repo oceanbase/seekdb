@@ -188,7 +188,6 @@ int ObIDiagnoseInfoMgr::init(bool with_map,
     max_size = upper_align(max_size, page_size_);
     if (OB_FAIL(allocator_.init(lib::ObMallocAllocator::get_instance(),
                                     page_size_,
-                                    lib::ObMemAttr(),
                                     0,
                                     max_size,
                                     max_size))) {

@@ -113,7 +113,7 @@ public:
 class ObHybridVectorRefreshTask : public ObVecIndexIAsyncTask
 {
 public:
-  ObHybridVectorRefreshTask() : ObVecIndexIAsyncTask(ObMemAttr()) {}
+  ObHybridVectorRefreshTask() : ObVecIndexIAsyncTask() {}
   virtual ~ObHybridVectorRefreshTask() {}
   virtual void check_task_free() override {
     all_finished_ = true;

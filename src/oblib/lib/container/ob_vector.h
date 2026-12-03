@@ -94,8 +94,7 @@ public:
 public:
   explicit ObVector(Allocator *alloc = NULL);
   explicit ObVector(int64_t size, Allocator *alloc = NULL);
-  explicit ObVector(int64_t size, Allocator *alloc,
-                    const lib::ObMemAttr &attr);
+  explicit ObVector(int64_t size, Allocator *alloc);
   virtual ~ObVector();
   int assign(const ObVector &other);
   ObVector<T, Allocator> &operator=(const ObVector<T, Allocator> &other);
@@ -185,9 +184,8 @@ public:
   ObSortedVector() {}
   explicit ObSortedVector(int64_t size, Allocator *alloc = NULL)
       : vector_(size, alloc) {}
-  ObSortedVector(int64_t size, Allocator *alloc,
-                 const lib::ObMemAttr &attr)
-      : vector_(size, alloc, attr) {}
+  ObSortedVector(int64_t size, Allocator *alloc)
+      : vector_(size, alloc) {}
   virtual ~ObSortedVector() {}
   int assign(const ObSortedVector &other)
   {

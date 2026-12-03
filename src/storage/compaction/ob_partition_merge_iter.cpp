@@ -893,7 +893,6 @@ ObPartitionMinorRowMergeIter::ObPartitionMinorRowMergeIter(common::ObIAllocator 
     nop_pos_[i] = nullptr;
   }
   if (share::is_reserve_mode()) {
-    obj_copy_allocator_.set_ctx_id(ObCtxIds::MERGE_RESERVE_CTX_ID);
   }
 }
 

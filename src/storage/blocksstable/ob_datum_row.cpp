@@ -82,7 +82,6 @@ ObDatumRow::ObDatumRow()
     trans_info_(nullptr)
 {
   if (share::is_reserve_mode()) {
-    local_allocator_.set_ctx_id(ObCtxIds::MERGE_RESERVE_CTX_ID);
   }
 }
 

@@ -320,10 +320,9 @@ protected:
   void init_retry_alloc()
   {
     if (nullptr == retry_alloc_) {
-      ObMemAttr attr;
       
 retry_alloc_ = new(&retry_alloc_buf_) common::ObArenaAllocator();
-      retry_alloc_->set_attr(attr);
+
     }
   }
   // For DASScanOp, essentially it is a wrapper for the PartitionService's table_scan() interface,

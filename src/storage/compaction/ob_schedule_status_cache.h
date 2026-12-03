@@ -99,7 +99,7 @@ public:
   }
   ObTabletStatusCache()
     : tablet_id_(),
-      allocator_(ObMemAttr()),
+      allocator_(),
       medium_list_(nullptr),
       tablet_merge_finish_(false),
       execute_state_(EXECUTE_STATE_MAX),
