@@ -5023,7 +5023,7 @@ int ObDDLResolver::generate_default_partition_elements(ObPartitionedStmt *stmt,
     const auto &name = parent->get_part_name();
     parent_name = {reinterpret_cast<const uint8_t *>(name.ptr()), static_cast<size_t>(name.length())};
   }
-  uint8_t name_buffer[OB_MAX_PARTITION_NAME_LENGTH];
+  uint8_t name_buffer[OB_MAX_PARTITION_NAME_LENGTH]{};
   command::DefaultPartitionElementWriter writer{*this, table_schema, parent, target, values};
   const auto result = command::generate_default_partition_elements(
       writer, kind, target, count, width, parent_name, {name_buffer, sizeof(name_buffer)});
