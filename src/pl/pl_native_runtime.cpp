@@ -1262,9 +1262,7 @@ static std::optional<runtime::ProcedureSignatures> lookup_package_procedure(cons
     signature.parameters.reserve(parameters.count());
     for (int64_t idx = 0; idx < parameters.count(); ++idx) {
       const auto *parameter = parameters.at(idx);
-      // A converted default can affect ranking only when there are competing signatures.
-      if (parameter == nullptr || (has_overloads && parameter->is_default_cast())
-          || parameter->get_type().is_pl_integer_type() || parameter->get_type().is_not_null()) {
+      if (parameter == nullptr || parameter->get_type().is_pl_integer_type() || parameter->get_type().is_not_null()) {
         return result;
       }
       const uint64_t record_table_id = package_record_parameter_table(*parameter);
@@ -1285,7 +1283,10 @@ static std::optional<runtime::ProcedureSignatures> lookup_package_procedure(cons
       if (defaulted && (mode != Mode::In || record_table_id != 0)) {
         return result;
       }
-      signature.parameters.push_back({copy_identifier(parameter->get_name()), mode, type, defaulted,
+      using Default = runtime::ParameterDefault;
+      const auto default_argument = !defaulted ? Default::None
+          : parameter->is_default_cast() ? Default::RequiresCast : Default::Exact;
+      signature.parameters.push_back({copy_identifier(parameter->get_name()), mode, type, default_argument,
                                       false, false, record_table_id});
     }
     signature.id = candidate->get_routine_id();
@@ -1390,7 +1391,7 @@ static runtime::ProcedureSignatures catalog_procedure_signature(const NativeSqlP
       record_table_id = table->get_table_id();
     }
     signature.parameters.push_back({copy_identifier(parameter->get_param_name()), mode, type,
-                                    false, accepts_old, accepts_new, record_table_id});
+                                    runtime::ParameterDefault::None, accepts_old, accepts_new, record_table_id});
   }
   result.state = runtime::CallState::Resolved;
   if (package != nullptr) {

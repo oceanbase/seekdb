@@ -209,11 +209,18 @@ pub enum ProcedureMode {
     InOut,
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub enum ParameterDefault {
+    None,
+    Exact,
+    RequiresCast,
+}
+
 pub struct ProcedureParameter {
     pub name: Vec<u8>,
     pub mode: ProcedureMode,
     pub ty: ProcedureParameterType,
-    pub defaulted: bool,
+    pub default_argument: ParameterDefault,
 }
 
 #[derive(Clone, Copy)]
@@ -917,7 +924,9 @@ fn associate_call_arguments(
             return CallAssociation::WrongArity;
         }
     }
-    if actual_by_formal.iter().zip(parameters).any(|(actual, formal)| actual.is_none() && !formal.defaulted) {
+    if actual_by_formal.iter().zip(parameters).any(|(actual, formal)| {
+        actual.is_none() && formal.default_argument == ParameterDefault::None
+    }) {
         CallAssociation::WrongArity
     } else {
         CallAssociation::Matched(actual_by_formal)
@@ -4327,9 +4336,16 @@ impl<'a> Binder<'a> {
                 ProcedureParameterType::Record { .. } => CallTypeClass::Record,
             }).collect::<Vec<_>>();
             let Some(quality) = association.into_iter().zip(candidate.parameters.iter().zip(&classes))
-                .filter_map(|(actual, formal)| actual.map(|index| (&actual_classes[index], formal)))
                 .try_fold(OverloadMatch::SameClasses, |rank, (actual, (formal, target_class))| {
-                    match (actual, formal.ty) {
+                    let Some(index) = actual else {
+                        // Only an omitted input participates through its registered default.
+                        return Some(if formal.default_argument == ParameterDefault::RequiresCast {
+                            OverloadMatch::ImplicitCast
+                        } else {
+                            rank
+                        });
+                    };
+                    match (&actual_classes[index], formal.ty) {
                         (OverloadOperand::Scalar(source, source_class), ProcedureParameterType::Scalar(target)) => {
                             let quality = source_class.match_quality(*target_class);
                             (quality == OverloadMatch::SameClasses || can_cast(*source, target)).then(|| rank.max(quality))

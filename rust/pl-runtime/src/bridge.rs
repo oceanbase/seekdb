@@ -189,11 +189,17 @@ mod ffi {
         InOut,
     }
 
+    enum ParameterDefault {
+        None,
+        Exact,
+        RequiresCast,
+    }
+
     struct ProcedureParameter {
         name: Vec<u8>,
         mode: ProcedureMode,
         ty: RoutineType,
-        defaulted: bool,
+        default_argument: ParameterDefault,
         accepts_old_record: bool,
         accepts_new_record: bool,
         record_table_id: u64,
@@ -1325,7 +1331,7 @@ fn compile_body(
 ) -> ffi::BodyCompilation {
     use crate::compiler::{
         compile_anonymous, compile_routine, compile_trigger, CommandKind, CompileError, CompileOptions,
-        FirstUseError, Parameter, TriggerField,
+        FirstUseError, Parameter, ParameterDefault, TriggerField,
         ProcedureCall, ProcedureLookup, ProcedureMode, ProcedureParameter, ProcedureSignature, ProcedureTarget,
         ProcedureParameterType, RecordParameter,
     };
@@ -1387,6 +1393,12 @@ fn compile_body(
                     ffi::ProcedureMode::InOut => ProcedureMode::InOut,
                     _ => return None,
                 };
+                let default_argument = match parameter.default_argument {
+                    ffi::ParameterDefault::None => ParameterDefault::None,
+                    ffi::ParameterDefault::Exact => ParameterDefault::Exact,
+                    ffi::ParameterDefault::RequiresCast => ParameterDefault::RequiresCast,
+                    _ => return None,
+                };
                 let ty = if parameter.record_table_id != 0 {
                     ProcedureParameterType::Record {
                         table_id: parameter.record_table_id,
@@ -1400,7 +1412,7 @@ fn compile_body(
                     name: parameter.name,
                     mode,
                     ty,
-                    defaulted: parameter.defaulted,
+                    default_argument,
                 })
             }).collect::<Option<Vec<_>>>()?;
             let target = match signature.target {

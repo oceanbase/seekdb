@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::*;
-use crate::compiler::CompileOptions;
+use crate::compiler::{CompileOptions, ParameterDefault};
 use sql_scalar::{BinaryOp, Comparison, DivisionByZero, Node, OverflowPolicy};
 
 const COMPILE_OPTIONS: CompileOptions<'static> = CompileOptions {
@@ -587,11 +587,11 @@ fn trigger_call_binds_a_whole_row_by_formal_position() {
         procedure: ProcedureTarget::CatalogPackageMember { package: 19, slot: 3, version: 4 },
         parameters: vec![
             ProcedureParameter {
-                name: b"row_value".to_vec(), mode: ProcedureMode::In, defaulted: false,
+                name: b"row_value".to_vec(), mode: ProcedureMode::In, default_argument: ParameterDefault::None,
                 ty: ProcedureParameterType::Record { table_id: 31, accepts_old: false, accepts_new: true },
             },
             ProcedureParameter {
-                name: b"answer".to_vec(), mode: ProcedureMode::Out, defaulted: false,
+                name: b"answer".to_vec(), mode: ProcedureMode::Out, default_argument: ParameterDefault::None,
                 ty: ProcedureParameterType::Scalar(SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64))),
             },
         ],
@@ -641,11 +641,11 @@ fn package_call_forwards_a_record_parameter_by_its_own_slot() {
             procedure,
             parameters: vec![
                 ProcedureParameter {
-                    name: b"incoming".to_vec(), mode: ProcedureMode::In, defaulted: false,
+                    name: b"incoming".to_vec(), mode: ProcedureMode::In, default_argument: ParameterDefault::None,
                     ty: ProcedureParameterType::Record { table_id, accepts_old: false, accepts_new: false },
                 },
                 ProcedureParameter {
-                    name: b"answer".to_vec(), mode: ProcedureMode::Out, defaulted: false,
+                    name: b"answer".to_vec(), mode: ProcedureMode::Out, default_argument: ParameterDefault::None,
                     ty: ProcedureParameterType::Scalar(ty),
                 },
             ],
@@ -686,7 +686,7 @@ fn package_overload_prefers_the_declared_record_type_to_a_structural_cast() {
                 name: b"choose_row".to_vec(),
                 target: ProcedureTarget::PackageMember { slot: table_id },
                 parameters: vec![ProcedureParameter {
-                    name: b"incoming".to_vec(), mode: ProcedureMode::In, defaulted: false,
+                    name: b"incoming".to_vec(), mode: ProcedureMode::In, default_argument: ParameterDefault::None,
                     ty: ProcedureParameterType::Record { table_id, accepts_old: false, accepts_new: false },
                 }],
             }).collect())
@@ -701,6 +701,62 @@ fn package_overload_prefers_the_declared_record_type_to_a_structural_cast() {
             ..COMPILE_OPTIONS
         };
         let compiled = compile_routine(syntax.root(), source, &[], None, options);
+        if let Some(expected) = expected {
+            let body = compiled.unwrap().unwrap();
+            let [call] = body.sql_commands.as_slice() else { panic!("expected one CALL") };
+            assert!(matches!(&call.kind, CommandKind::Call(ProcedureCall::Invoke {
+                procedure: ProcedureTarget::PackageMember { slot }, ..
+            }) if *slot == expected));
+        } else {
+            assert!(matches!(compiled, Err(CompileError::AmbiguousPackageCall { .. })));
+        }
+    }
+}
+
+#[test]
+fn package_overload_ranks_only_the_defaults_it_uses() {
+    use crate::compiler::{
+        compile_routine, CommandKind, CompileError, PackageScope, Parameter, ProcedureCall,
+        ProcedureLookup, ProcedureMode, ProcedureParameter, ProcedureParameterType, ProcedureSignature,
+        ProcedureTarget,
+    };
+    use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
+    use sql_scalar::{IntegerType, IntegerWidth, SqlType, TemporalType};
+
+    let date = SqlType::Temporal(TemporalType::Date);
+    let integer = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    let parameters = [Parameter { name: b"stamp", ty: date, output: false }];
+    for (source, second_default, expected) in [
+        ("CALL choose()", ParameterDefault::Exact, Some(2)),
+        ("CALL choose(payload=>stamp)", ParameterDefault::Exact, Some(1)),
+        ("CALL choose()", ParameterDefault::RequiresCast, None),
+    ] {
+        let lookup = |_: &sql_parser::Node| {
+            ProcedureLookup::Overloads([
+                (1, date, ParameterDefault::RequiresCast),
+                (2, integer, second_default),
+            ].map(|(slot, ty, default_argument)| ProcedureSignature {
+                name: b"choose".to_vec(),
+                target: ProcedureTarget::PackageMember { slot },
+                parameters: vec![ProcedureParameter {
+                    name: b"payload".to_vec(),
+                    mode: ProcedureMode::In,
+                    ty: ProcedureParameterType::Scalar(ty),
+                    default_argument,
+                }],
+            }).into())
+        };
+        let options = CompileOptions {
+            procedure_lookup: &lookup,
+            package_scope: Some(PackageScope {
+                name_exists: &|_| false, variable: &|_| None, can_cast: &|_, _| true,
+            }),
+            ..COMPILE_OPTIONS
+        };
+        let bytes = source.as_bytes();
+        let syntax = parse(bytes, SqlMode::default(), ParseMode::Routine, StackBounds { low: 0, high: usize::MAX })
+            .unwrap();
+        let compiled = compile_routine(syntax.root(), bytes, &parameters, None, options);
         if let Some(expected) = expected {
             let body = compiled.unwrap().unwrap();
             let [call] = body.sql_commands.as_slice() else { panic!("expected one CALL") };
@@ -730,7 +786,7 @@ fn procedure_call_binds_inputs_and_writes_aliased_outputs_in_order() {
             (b"amount".as_slice(), ProcedureMode::In),
             (b"current", ProcedureMode::InOut),
             (b"next", ProcedureMode::Out),
-        ].into_iter().map(|(name, mode)| ProcedureParameter { name: name.to_vec(), mode, ty: crate::compiler::ProcedureParameterType::Scalar(ty), defaulted: false }).collect(),
+        ].into_iter().map(|(name, mode)| ProcedureParameter { name: name.to_vec(), mode, ty: crate::compiler::ProcedureParameterType::Scalar(ty), default_argument: ParameterDefault::None }).collect(),
     };
     let options = CompileOptions { procedure_lookup: &lookup, ..COMPILE_OPTIONS };
     let parameters = [Parameter { name: b"result", ty, output: true }];
@@ -780,8 +836,8 @@ fn procedure_call_binds_a_user_variable_to_the_host() {
     let lookup = |_: &sql_parser::Node| ProcedureLookup::Found {
         procedure: ProcedureTarget::Standalone { id: 14, version: 51 },
         parameters: vec![
-            ProcedureParameter { name: b"input".to_vec(), mode: ProcedureMode::In, ty: crate::compiler::ProcedureParameterType::Scalar(ty), defaulted: false },
-            ProcedureParameter { name: b"result".to_vec(), mode: ProcedureMode::Out, ty: crate::compiler::ProcedureParameterType::Scalar(ty), defaulted: false },
+            ProcedureParameter { name: b"input".to_vec(), mode: ProcedureMode::In, ty: crate::compiler::ProcedureParameterType::Scalar(ty), default_argument: ParameterDefault::None },
+            ProcedureParameter { name: b"result".to_vec(), mode: ProcedureMode::Out, ty: crate::compiler::ProcedureParameterType::Scalar(ty), default_argument: ParameterDefault::None },
         ],
     };
     let options = CompileOptions { procedure_lookup: &lookup, ..COMPILE_OPTIONS };
@@ -833,8 +889,8 @@ fn procedure_call_retains_system_variable_scope_and_rejects_output_at_first_use(
     let lookup = |_: &sql_parser::Node| ProcedureLookup::Found {
         procedure: ProcedureTarget::Standalone { id: 14, version: 51 },
         parameters: vec![
-            ProcedureParameter { name: b"input".to_vec(), mode: ProcedureMode::In, ty: crate::compiler::ProcedureParameterType::Scalar(ty), defaulted: false },
-            ProcedureParameter { name: b"result".to_vec(), mode: ProcedureMode::Out, ty: crate::compiler::ProcedureParameterType::Scalar(ty), defaulted: false },
+            ProcedureParameter { name: b"input".to_vec(), mode: ProcedureMode::In, ty: crate::compiler::ProcedureParameterType::Scalar(ty), default_argument: ParameterDefault::None },
+            ProcedureParameter { name: b"result".to_vec(), mode: ProcedureMode::Out, ty: crate::compiler::ProcedureParameterType::Scalar(ty), default_argument: ParameterDefault::None },
         ],
     };
     let options = CompileOptions {
@@ -882,7 +938,7 @@ fn call_sql_expression_reads_the_current_local() {
     let ty = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
     let lookup = |_: &sql_parser::Node| ProcedureLookup::Found {
         procedure: ProcedureTarget::Standalone { id: 14, version: 51 },
-        parameters: vec![ProcedureParameter { name: b"input".to_vec(), mode: ProcedureMode::In, ty: crate::compiler::ProcedureParameterType::Scalar(ty), defaulted: false }],
+        parameters: vec![ProcedureParameter { name: b"input".to_vec(), mode: ProcedureMode::In, ty: crate::compiler::ProcedureParameterType::Scalar(ty), default_argument: ParameterDefault::None }],
     };
     let options = CompileOptions { procedure_lookup: &lookup, ..COMPILE_OPTIONS };
     for (operand, prepared, local_count, is_query) in [
