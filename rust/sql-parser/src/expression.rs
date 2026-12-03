@@ -38,6 +38,9 @@ pub enum CollectionChildren<'a> {
 pub enum UnaryNumericFunction {
     Abs,
     Sign,
+    Ceil,
+    Ceiling,
+    Floor,
 }
 
 #[derive(Clone, Copy)]
@@ -477,6 +480,12 @@ impl Node {
             ScalarFunction::UnaryNumeric(UnaryNumericFunction::Abs)
         } else if name.eq_ignore_ascii_case("sign") && arguments.len() == 1 {
             ScalarFunction::UnaryNumeric(UnaryNumericFunction::Sign)
+        } else if name.eq_ignore_ascii_case("ceil") && arguments.len() == 1 {
+            ScalarFunction::UnaryNumeric(UnaryNumericFunction::Ceil)
+        } else if name.eq_ignore_ascii_case("ceiling") && arguments.len() == 1 {
+            ScalarFunction::UnaryNumeric(UnaryNumericFunction::Ceiling)
+        } else if name.eq_ignore_ascii_case("floor") && arguments.len() == 1 {
+            ScalarFunction::UnaryNumeric(UnaryNumericFunction::Floor)
         } else if name.eq_ignore_ascii_case("round") && matches!(arguments.len(), 1 | 2) {
             ScalarFunction::Round
         } else if name.eq_ignore_ascii_case("ifnull") && arguments.len() == 2 {

@@ -251,6 +251,9 @@ mod ffi {
         Substring,
         Abs,
         Sign,
+        Ceil,
+        Ceiling,
+        Floor,
         Round,
         IfNull,
         Coalesce,
@@ -3450,6 +3453,9 @@ impl EncodedExpressions {
                         let kind = match function {
                             UnaryNumericFunction::Abs => ffi::OperationKind::Abs,
                             UnaryNumericFunction::Sign => ffi::OperationKind::Sign,
+                            UnaryNumericFunction::Ceil => ffi::OperationKind::Ceil,
+                            UnaryNumericFunction::Ceiling => ffi::OperationKind::Ceiling,
+                            UnaryNumericFunction::Floor => ffi::OperationKind::Floor,
                         };
                         (kind, name, operands)
                     }

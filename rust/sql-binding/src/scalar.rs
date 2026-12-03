@@ -29,7 +29,7 @@ use crate::window::WindowInput;
 use crate::{
     integral_literal_precision, ordinary_column_path, Arithmetic, ArithmeticOperator, BindError, BitwiseOperator,
     BoundParameter, BoundTemporalLiteral, ColumnScope, Expression, LiteralForm, ParameterLookup,
-    ParameterType, QueryContext, TemporalConversionError, TemporalKind, TemporalValue,
+    ParameterType, QueryContext, TemporalConversionError, TemporalKind, TemporalValue, ValueRef,
 };
 
 const UTF8MB4_BIN_COLLATION: u16 = 46;
@@ -589,6 +589,9 @@ impl<'sql> OperandInput<'sql> {
                         let ty = match function {
                             UnaryNumericFunction::Abs => abs_type(&values[0]),
                             UnaryNumericFunction::Sign => sign_type(&values[0]),
+                            UnaryNumericFunction::Ceil | UnaryNumericFunction::Ceiling | UnaryNumericFunction::Floor => {
+                                ceil_floor_type(&values[0])
+                            }
                         };
                         let Some(ty) = ty else { return Ok(None) };
                         Expression::UnaryNumeric {
@@ -1084,6 +1087,37 @@ fn sign_type(mut input: &Expression) -> Option<ColumnType> {
         scalar: ScalarType::Integer(integer), nullable, precision, scale: 0,
         length: i32::from(precision), length_in_characters: false, collation: BINARY_COLLATION,
     })
+}
+
+fn ceil_floor_type(input: &Expression) -> Option<ColumnType> {
+    use ScalarType::*;
+
+    let mut ty = abs_type(input)?;
+    ty.scalar = match ty.scalar {
+        UnsignedFloat64 => Float64,
+        Decimal | UnsignedDecimal | CompactDecimal
+            if matches!(input, Expression::Column(ValueRef::Column(_))
+                | Expression::OuterColumn { value: ValueRef::Column(_), .. }) => {
+            if ty.precision < 0 || ty.scale < 0 {
+                return None;
+            }
+            // A fractional value can gain an integral digit when rounded away from zero.
+            if (ty.scale > 0 && ty.precision - ty.scale <= 17) || (ty.scale == 0 && ty.precision <= 18) {
+                Integer(Signed(Bits64))
+            } else if ty.scalar == CompactDecimal {
+                CompactDecimal
+            } else {
+                Decimal
+            }
+        }
+        scalar => scalar,
+    };
+    ty.scale = 0;
+    if ty.scalar == Float64 {
+        ty.precision = 17;
+        ty.length = 17;
+    }
+    Some(ty)
 }
 
 fn round_type(operands: &[Expression]) -> Option<ColumnType> {
