@@ -149,11 +149,10 @@ pub(crate) fn bind_common_tables<'sql, C: BindingCatalog>(
             bind_recursive_table(table, &column_aliases, frame, context, catalog)?
         } else {
             let output = if context.allow_into && syntax.has_into() && syntax.set_query().is_none() {
-                let Some(Some(target @ OutputTarget::Variables(_))) = bind_target(table.query, context)
-                else {
-                    return Ok(None);
-                };
-                Some(target)
+                match bind_target(table.query, context) {
+                    Some(Some(target)) if !matches!(target, OutputTarget::File(_)) => Some(target),
+                    _ => return Ok(None),
+                }
             } else {
                 None
             };
@@ -175,6 +174,10 @@ pub(crate) fn bind_common_tables<'sql, C: BindingCatalog>(
         let Some(query) = query else {
             return Ok(None);
         };
+        defer_host_group_checks(&query, frame.deferred_child_checks);
+        if let Some(error) = query.output_target.as_ref().and_then(OutputTarget::variable_error) {
+            return Err(error);
+        }
         if query.output_target.is_some() && query.projection.iter().any(|column| {
             column.expression.scalar_type().is_none_or(|ty| matches!(
                 ty.scalar,
@@ -185,7 +188,6 @@ pub(crate) fn bind_common_tables<'sql, C: BindingCatalog>(
             // A cast applied while materializing INTO can change downstream column types.
             return Ok(None);
         }
-        defer_host_group_checks(&query, frame.deferred_child_checks);
         let Some(columns) = table_columns(&query, &column_aliases, context)? else {
             return Ok(None);
         };
