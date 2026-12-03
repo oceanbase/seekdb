@@ -598,13 +598,17 @@ impl<'sql> OperandInput<'sql> {
                         let ty = match function {
                             NumericFunction::Abs => abs_type(&values[0]),
                             NumericFunction::Sign => sign_type(&values[0]),
+                            NumericFunction::Pi => Some(ColumnType {
+                                precision: 8, scale: 6, length: 8, ..double_result_type(true)
+                            }),
                             NumericFunction::Ceil | NumericFunction::Ceiling | NumericFunction::Floor => {
                                 ceil_floor_type(&values[0])
                             }
                             NumericFunction::Sqrt | NumericFunction::Exp
                             | NumericFunction::Log2 | NumericFunction::Log10
                             | NumericFunction::Sin | NumericFunction::Cos | NumericFunction::Tan
-                            | NumericFunction::Asin | NumericFunction::Acos | NumericFunction::Atan | NumericFunction::Atan2 => {
+                            | NumericFunction::Asin | NumericFunction::Acos | NumericFunction::Atan | NumericFunction::Atan2
+                            | NumericFunction::Degrees | NumericFunction::Radians => {
                                 let nullable = matches!(function, NumericFunction::Exp | NumericFunction::Sin
                                     | NumericFunction::Cos | NumericFunction::Tan | NumericFunction::Asin | NumericFunction::Acos)
                                     || (matches!(function, NumericFunction::Atan | NumericFunction::Atan2) && values.len() == 1)

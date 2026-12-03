@@ -52,6 +52,9 @@ pub enum NumericFunction {
     Acos,
     Atan,
     Atan2,
+    Degrees,
+    Radians,
+    Pi,
 }
 
 #[derive(Clone, Copy)]
@@ -509,6 +512,9 @@ impl Node {
             ("acos", 1, 1, Numeric(Acos)),
             ("atan", 1, 2, Numeric(Atan)),
             ("atan2", 1, 2, Numeric(Atan2)),
+            ("degrees", 1, 1, Numeric(Degrees)),
+            ("radians", 1, 1, Numeric(Radians)),
+            ("pi", 0, 0, Numeric(Pi)),
             ("round", 1, 2, Round),
             ("truncate", 2, 2, Truncate),
             ("pow", 2, 2, Power),

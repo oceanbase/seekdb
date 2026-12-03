@@ -265,6 +265,9 @@ mod ffi {
         Acos,
         Atan,
         Atan2,
+        Degrees,
+        Radians,
+        Pi,
         Round,
         Truncate,
         Power,
@@ -3486,6 +3489,9 @@ impl EncodedExpressions {
                             NumericFunction::Acos => ffi::OperationKind::Acos,
                             NumericFunction::Atan => ffi::OperationKind::Atan,
                             NumericFunction::Atan2 => ffi::OperationKind::Atan2,
+                            NumericFunction::Degrees => ffi::OperationKind::Degrees,
+                            NumericFunction::Radians => ffi::OperationKind::Radians,
+                            NumericFunction::Pi => ffi::OperationKind::Pi,
                         };
                         (kind, name, operands)
                     }
