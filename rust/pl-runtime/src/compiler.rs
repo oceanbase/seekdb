@@ -3767,12 +3767,9 @@ impl<'a> Binder<'a> {
         condition: LoopCondition<'a>,
         body: Vec<Statement<'a>>,
     ) -> Result<(), CompileError> {
+        let wrapped = label.is_some() && !matches!(condition, LoopCondition::Always)
+            && self.active_handlers.iter().any(|&index| self.handlers[index].continues);
         if let Some(label) = &label {
-            let wrapped = !matches!(condition, LoopCondition::Always)
-                && self
-                    .active_handlers
-                    .iter()
-                    .any(|&index| self.handlers[index].continues);
             let kind = if wrapped {
                 LabelKind::HandlerWrappedLoop
             } else {
@@ -3817,10 +3814,15 @@ impl<'a> Binder<'a> {
             };
             *otherwise = end;
         }
-        if label.is_some() {
+        if label.is_some() && !wrapped {
             self.end_label(iterate_at)?;
         }
         self.finish_sql_warnings(entry, &warnings);
+        if wrapped {
+            // The legacy label belongs to the synthetic block outside the
+            // loop, so LEAVE bypasses warning handling on normal termination.
+            self.end_label(iterate_at)?;
+        }
         for range in predicates {
             self.protect(range, self.instructions.len());
         }
