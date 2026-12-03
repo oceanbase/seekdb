@@ -3180,7 +3180,9 @@ impl<'a> Binder<'a> {
         let (sql, values, inputs) = if package.is_some() {
             (Vec::new(), Vec::new().into_boxed_slice(), Vec::new())
         } else {
-            let expression = PlSqlExpression::local_scalar(node).or_else(|| PlSqlExpression::new(node))
+            let expression = PlSqlExpression::local_scalar(node)
+                .or_else(|| PlSqlExpression::new(node))
+                .or_else(|| self.options.in_trigger.then(|| PlSqlExpression::trigger_field(node)).flatten())
                 .ok_or(CompileError::Unsupported)?;
             let BoundSqlExpression { sql, values, locals } = self.bind_sql_expression(&expression)?;
             (sql, values, locals.into_iter().map(|binding| binding.ty).collect())

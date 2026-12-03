@@ -186,6 +186,12 @@ impl<'a> PlSqlExpression<'a> {
             .then_some(Self { expression, is_query: false, requires_function: false })
     }
 
+    /// A single OLD or NEW field to bind against the trigger row.
+    pub fn trigger_field(expression: &'a Node) -> Option<Self> {
+        trigger_field_reference(expression)
+            .map(|_| Self { expression, is_query: false, requires_function: false })
+    }
+
     /// Function expressions that need validation in the SQL host.
     pub fn function(expression: &'a Node) -> Option<Self> {
         let mut has_function = false;
