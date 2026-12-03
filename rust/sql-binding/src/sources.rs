@@ -37,6 +37,45 @@ pub struct SourceId(pub usize);
 
 pub(crate) struct BoundUnnest<'sql>(UnnestTable<'sql>);
 
+pub(crate) struct JsonTableColumn<'sql> {
+    pub syntax: &'sql Node,
+    pub id: i32,
+    pub parent: i32,
+    pub output: usize,
+    pub end: usize,
+    pub nested: bool,
+}
+
+pub(crate) fn bind_json_table_columns(table: &Node) -> Vec<JsonTableColumn<'_>> {
+    use sql_parser::expression::{json_column_kind, json_nested_columns, json_table_columns};
+    use sql_parser::JsonColumnKind;
+
+    fn append<'sql>(
+        nodes: &'sql [Node],
+        parent: i32,
+        output: &mut usize,
+        layout: &mut Vec<JsonTableColumn<'sql>>,
+    ) {
+        for syntax in nodes {
+            let index = layout.len();
+            let id = index as i32 + 1;
+            let nested = json_column_kind(syntax) == JsonColumnKind::Nested;
+            layout.push(JsonTableColumn { syntax, id, parent, output: *output, end: index + 1, nested });
+            if nested {
+                append(json_nested_columns(syntax), id, output, layout);
+                layout[index].end = layout.len();
+            } else {
+                *output += 1;
+            }
+        }
+    }
+
+    let mut layout = Vec::new();
+    let mut next_output = 0;
+    append(json_table_columns(table), 0, &mut next_output, &mut layout);
+    layout
+}
+
 impl<'sql> BoundUnnest<'sql> {
     pub fn bind(table: UnnestTable<'sql>) -> Option<Self> {
         (table.columns.is_empty() || table.columns.len() == table.arguments.len()).then_some(Self(table))

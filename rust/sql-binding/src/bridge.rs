@@ -381,6 +381,15 @@ mod ffi {
         columns: Vec<UnnestColumn<'sql>>,
     }
 
+    struct JsonTableColumnBinding<'sql> {
+        syntax: &'sql Node,
+        id: i32,
+        parent: i32,
+        output: usize,
+        end: usize,
+        nested: bool,
+    }
+
     struct ValuesColumnBinding {
         type_cell: usize,
         precision: i16,
@@ -995,6 +1004,7 @@ mod ffi {
         fn bind_query_options(syntax: &[Node], allow_found_rows: bool) -> SelectOptionsResult;
         fn bind_query_lock(query: &Node) -> QueryLockBinding;
         unsafe fn bind_unnest<'sql>(table: &'sql Node) -> UnnestBinding<'sql>;
+        unsafe fn bind_json_table_columns<'sql>(table: &'sql Node) -> Vec<JsonTableColumnBinding<'sql>>;
         fn bind_partitions(nodes: &[Node], table: &TableSchemaReader) -> PartitionBinding;
         fn values_column_name(index: usize) -> Vec<u8>;
         // The accepted rows borrow the parser tree while the host materializes their cells.
@@ -1062,6 +1072,13 @@ fn bind_load_rhs(
         operands: program.operands,
         literal_bytes: program.literal_bytes,
     }
+}
+
+fn bind_json_table_columns(table: &sql_parser::Node) -> Vec<ffi::JsonTableColumnBinding<'_>> {
+    crate::sources::bind_json_table_columns(table).into_iter().map(|column| ffi::JsonTableColumnBinding {
+        syntax: column.syntax, id: column.id, parent: column.parent,
+        output: column.output, end: column.end, nested: column.nested,
+    }).collect()
 }
 
 fn bind_unnest(node: &sql_parser::Node) -> ffi::UnnestBinding<'_> {

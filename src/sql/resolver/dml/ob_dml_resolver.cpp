@@ -2797,8 +2797,6 @@ int ObDMLResolver::resolve_json_table_item(const peg::Node &parse_tree, TableIte
   ObRawExpr *json_doc_expr = NULL;
   TableItem *item = NULL;
   ObJsonTableDef* table_def = NULL;
-  int64_t cur_column_id = OB_APP_MIN_COLUMN_ID;
-  int32_t id = 0;
   const peg::Node &document = peg::json_document(parse_tree);
   const peg::Node &path_node = peg::json_path(parse_tree);
   // json document node
@@ -2877,8 +2875,12 @@ int ObDMLResolver::resolve_json_table_item(const peg::Node &parse_tree, TableIte
   // column node process
   if (OB_FAIL(ret)) {
   } else if (OB_FAIL(json_table_infos_.push_back(root_col_def))) {
-  } else if (OB_FAIL(resolve_json_table_column_item(peg::json_table_columns(parse_tree), item,
-                                                    root_col_def, -1, id, cur_column_id))) {
+  } else {
+    const auto layout = binding::bind_json_table_columns(parse_tree);
+    root_col_def->col_base_info_.parent_id_ = -1;
+    root_col_def->col_base_info_.id_ = 0;
+    OZ(table_def->all_cols_.push_back(&root_col_def->col_base_info_));
+    OZ(lower_json_table_columns({layout.data(), layout.size()}, 0, layout.size(), item, root_col_def));
   }
   return ret;
 }
@@ -5663,11 +5665,11 @@ static JsnValueType json_table_response(peg::JsonResponse response)
 int ObDMLResolver::resolve_json_table_regular_column(const peg::Node &column,
                                                      TableItem *table,
                                                      ObDmlJtColDef *&definition,
-                                                     int32_t parent, int32_t &id,
-                                                     int64_t &column_id)
+                                                     const binding::JsonTableColumnBinding &bound)
 {
   int ret = OB_SUCCESS;
   bool exists = false;
+  const int64_t column_id = OB_APP_MIN_COLUMN_ID + bound.output;
   const auto kind = peg::json_column_kind(column);
   const auto &name = peg::json_column_name(column);
   const auto name_text = name.text();
@@ -5700,11 +5702,11 @@ int ObDMLResolver::resolve_json_table_regular_column(const peg::Node &column,
     OZ(resolve_json_table_column_type(column, data_type, definition));
     OZ(generate_json_table_output_column_item(table, data_type, info.col_name_, column_id, item));
     if (OB_SUCC(ret)) {
-      info.parent_id_ = parent;
-      info.id_ = id++;
+      info.parent_id_ = bound.parent;
+      info.id_ = bound.id;
       item->col_idx_ = table->json_table_def_->all_cols_.count();
       info.data_type_ = data_type;
-      info.output_column_idx_ = column_id++;
+      info.output_column_idx_ = column_id;
       OZ(table->json_table_def_->all_cols_.push_back(&info));
       OZ(check_json_table_column_constrain(definition));
       if (OB_SUCC(ret) && kind == peg::JsonColumnKind::Value) {
@@ -5724,10 +5726,7 @@ int ObDMLResolver::resolve_json_table_regular_column(const peg::Node &column,
 }
 
 int ObDMLResolver::resolve_json_table_nested_column(const peg::Node &column,
-                                                    TableItem *table,
-                                                    ObDmlJtColDef *&definition,
-                                                    int32_t parent, int32_t &id,
-                                                    int64_t &column_id)
+                                                    ObDmlJtColDef *&definition)
 {
   int ret = OB_SUCCESS;
   void *buffer = allocator_->alloc(sizeof(ObDmlJtColDef));
@@ -5747,33 +5746,30 @@ int ObDMLResolver::resolve_json_table_nested_column(const peg::Node &column,
     } else if (OB_SUCC(ret)) {
       definition->col_base_info_.path_ = path;
     }
-    OZ(resolve_json_table_column_item(peg::json_nested_columns(column), table,
-                                     definition, parent, id, column_id));
   }
   return ret;
 }
 
-int ObDMLResolver::resolve_json_table_column_item(rust::Slice<const peg::Node> columns,
-                                                  TableItem *table,
-                                                  ObDmlJtColDef *definition,
-                                                  int32_t parent, int32_t &id,
-                                                  int64_t &column_id)
+int ObDMLResolver::lower_json_table_columns(
+    rust::Slice<const binding::JsonTableColumnBinding> layout, size_t begin, size_t end,
+    TableItem *table, ObDmlJtColDef *definition)
 {
   int ret = OB_SUCCESS;
-  const int32_t current_id = id++;
-  definition->col_base_info_.parent_id_ = parent;
-  definition->col_base_info_.id_ = current_id;
-  OZ(table->json_table_def_->all_cols_.push_back(&definition->col_base_info_));
-  for (const auto &column : columns) {
-    if (OB_FAIL(ret)) { break; }
+  for (size_t index = begin; OB_SUCC(ret) && index < end;) {
+    const auto &bound = layout[index];
     ObDmlJtColDef *child = nullptr;
-    if (peg::json_column_kind(column) == peg::JsonColumnKind::Nested) {
-      OZ(resolve_json_table_nested_column(column, table, child, current_id, id, column_id));
+    if (bound.nested) {
+      OZ(resolve_json_table_nested_column(bound.syntax, child));
+      OX(child->col_base_info_.parent_id_ = bound.parent);
+      OX(child->col_base_info_.id_ = bound.id);
+      OZ(table->json_table_def_->all_cols_.push_back(&child->col_base_info_));
+      OZ(lower_json_table_columns(layout, index + 1, bound.end, table, child));
       OZ(definition->nested_cols_.push_back(child));
     } else {
-      OZ(resolve_json_table_regular_column(column, table, child, current_id, id, column_id));
+      OZ(resolve_json_table_regular_column(bound.syntax, table, child, bound));
       OZ(definition->regular_cols_.push_back(child));
     }
+    index = bound.end;
   }
   return ret;
 }

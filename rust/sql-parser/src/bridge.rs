@@ -2377,11 +2377,9 @@ pub(crate) mod ffi {
         fn json_options(expression: &Node) -> JsonOptions;
         fn json_error_default(expression: &Node) -> &Node;
         fn json_empty_default(expression: &Node) -> &Node;
-        fn json_table_columns(table: &Node) -> &[Node];
         fn json_column_kind(column: &Node) -> JsonColumnKind;
         fn json_column_name(column: &Node) -> &Node;
         fn json_column_type(column: &Node) -> &Node;
-        fn json_nested_columns(column: &Node) -> &[Node];
         fn hint_has_query_block(hint: &Node) -> bool;
         fn hint_query_block(hint: &Node) -> &Node;
         fn hint_tables(hint: &Node) -> &[Node];
@@ -2534,8 +2532,8 @@ use crate::expression::{
     fulltext_column_reference, fulltext_column_boost, integer_literal_value,
     is_literal, is_test, json_column_kind, json_column_name, json_column_type,
     json_document, json_empty_default, json_error_default,
-    json_nested_columns, json_options, json_path, json_returning,
-    json_table_columns, lambda_body, lambda_parameters, like_escape, like_has_escape,
+    json_options, json_path, json_returning,
+    lambda_body, lambda_parameters, like_escape, like_has_escape,
     logical_operands, membership_expressions, membership_query, membership_source, named_argument_name,
     named_argument_value, named_window_definition, named_window_name, parenthesized_expression,
     odbc_action, odbc_operand, placeholder_index, predicate_negated, predicate_subject,

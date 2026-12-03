@@ -506,6 +506,23 @@ fn values_query_exposes_integer_rows_and_ordinal_column_names() {
 }
 
 #[test]
+fn json_table_layout_keeps_nested_paths_and_output_ordinals_in_source_order() {
+    let parsed = parse_query(b"SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS(\
+        first_col FOR ORDINALITY, NESTED PATH '$' COLUMNS(\
+        value_col INT PATH '$', NESTED PATH '$' COLUMNS(deep_col FOR ORDINALITY)),\
+        tail_col INT PATH '$')) j");
+    let table = &parsed.root().as_query().unwrap().sources()[0];
+    let columns = crate::sources::bind_json_table_columns(table);
+    let layout: Vec<_> = columns.iter().map(|column| {
+        (column.id, column.parent, column.output, column.end, column.nested)
+    }).collect();
+    assert_eq!(layout, [
+        (1, 0, 0, 1, false), (2, 0, 1, 5, true), (3, 2, 1, 3, false),
+        (4, 2, 2, 5, true), (5, 4, 2, 5, false), (6, 0, 3, 6, false),
+    ]);
+}
+
+#[test]
 fn unnest_matches_column_names_to_arguments_and_rejects_partial_aliases() {
     for (sql, name, columns) in [
         ("SELECT * FROM UNNEST([1],[2])", "unnest", ["unnest","unnest"]),

@@ -1140,10 +1140,10 @@ pub(crate) fn json_empty_default(expression: &Node) -> &Node {
         &expression.children[6]
     }
 }
-pub(crate) fn json_table_columns(table: &Node) -> &[Node] {
+pub fn json_table_columns(table: &Node) -> &[Node] {
     &table.children[3].children
 }
-pub(crate) fn json_column_kind(column: &Node) -> JsonColumnKind {
+pub fn json_column_kind(column: &Node) -> JsonColumnKind {
     match column.value {
         1 => JsonColumnKind::Ordinality,
         2 => JsonColumnKind::Exists,
@@ -1158,7 +1158,7 @@ pub(crate) fn json_column_name(column: &Node) -> &Node {
 pub(crate) fn json_column_type(column: &Node) -> &Node {
     &column.children[1]
 }
-pub(crate) fn json_nested_columns(column: &Node) -> &[Node] {
+pub fn json_nested_columns(column: &Node) -> &[Node] {
     &column.children[1].children
 }
 

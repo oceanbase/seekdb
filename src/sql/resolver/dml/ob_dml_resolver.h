@@ -38,6 +38,7 @@ class CatalogReader;
 struct StatementBinding;
 struct TableBinding;
 struct ValuesTableBinding;
+struct JsonTableColumnBinding;
 struct BoundExpressions;
 struct DerivedBinding;
 struct OuterScope;
@@ -567,24 +568,11 @@ protected:
                                           const ObString &column_name,
                                           int64_t column_id,
                                           ColumnItem *&col_item);
-  int resolve_json_table_regular_column(const peg::Node &parse_tree,
-                                        TableItem *table_item,
-                                        ObDmlJtColDef *&col_def,
-                                        int32_t parent,
-                                        int32_t& id,
-                                        int64_t& column_id);
-  int resolve_json_table_nested_column(const peg::Node &parse_tree,
-                                        TableItem *table_item,
-                                        ObDmlJtColDef *&col_def,
-                                        int32_t parent,
-                                        int32_t& id,
-                                        int64_t& column_id);
-  int resolve_json_table_column_item(rust::Slice<const peg::Node> columns,
-                                      TableItem *table_item,
-                                      ObDmlJtColDef* col,
-                                      int32_t parent,
-                                      int32_t& id,
-                                      int64_t& column_id);
+  int resolve_json_table_regular_column(const peg::Node &syntax, TableItem *table_item,
+                                        ObDmlJtColDef *&col_def, const binding::JsonTableColumnBinding &bound);
+  int resolve_json_table_nested_column(const peg::Node &syntax, ObDmlJtColDef *&col_def);
+  int lower_json_table_columns(rust::Slice<const binding::JsonTableColumnBinding> layout,
+                               size_t begin, size_t end, TableItem *table_item, ObDmlJtColDef *definition);
   int resolve_json_table_column_item(const TableItem &table_item,
                                          const ObString &column_name,
                                          ColumnItem *&col_item);
