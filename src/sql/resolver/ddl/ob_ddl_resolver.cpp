@@ -4693,7 +4693,7 @@ struct PartitionElementWriter
     ObRawExpr *value = nullptr;
     OZ(key_exprs->at(slot, key));
     CK(OB_NOT_NULL(key));
-    OZ(ObResolverUtils::resolve_partition_range_value_expr(resolver.params_, expression, name, part_type, *key, value));
+    OZ(ObResolverUtils::bind_partition_scalar_expression(resolver.params_, expression, name, part_type, *key, value));
     ObIArray<ObRawExpr *> &output = row == nullptr ? *value_exprs : group;
     OZ(output.push_back(value));
     return ret;

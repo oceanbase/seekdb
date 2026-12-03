@@ -615,4 +615,12 @@ CREATE TABLE pv_range_null_first(a INT,b INT) PARTITION BY RANGE COLUMNS(a,b) (P
 CREATE TABLE pv_list_error(a INT,b INT) PARTITION BY LIST COLUMNS(a,b) (PARTITION p0 VALUES IN((missing,2),3));
 --error 1653
 CREATE TABLE pv_list_shape(a INT,b INT) PARTITION BY LIST COLUMNS(a,b) (PARTITION p0 VALUES IN((1,2),3));
+--error 1564
+CREATE TABLE ps_named_subquery(a INT) PARTITION BY RANGE(a) (PARTITION p0 VALUES LESS THAN(missing + (SELECT 1)));
+--error 1109
+CREATE TABLE ps_unknown_database(a INT) PARTITION BY RANGE(a) (PARTITION p0 VALUES LESS THAN(missing_db.missing_t.col));
+--error 1305
+CREATE TABLE ps_unknown_fn(a INT) PARTITION BY RANGE(a) (PARTITION p0 VALUES LESS THAN(missing_fn(1)));
+--error 1582
+CREATE TABLE ps_date_arity(a INT) PARTITION BY RANGE(a) (PARTITION p0 VALUES LESS THAN(TO_DAYS(1,2)));
 DROP DATABASE ddl_partition_binding;

@@ -422,13 +422,12 @@ public:
                                const ObQualifiedName &q_name,
                                const ObColumnRefRawExpr &col_ref,
                                bool &is_hit);
-  static int resolve_columns_for_partition_range_value_expr(ObRawExpr *&expr, ObArray<ObQualifiedName> &columns);
-  static int resolve_partition_range_value_expr(ObResolverParams &params,
-                                                const peg::Node &node,
-                                                const common::ObString &part_name,
-                                                const share::schema::ObPartitionFuncType part_type,
-                                                const ObRawExpr &part_func_expr,
-                                                ObRawExpr *&part_value_expr);
+  static int bind_partition_scalar_expression(ObResolverParams &params,
+                                              const peg::Node &node,
+                                              const common::ObString &part_name,
+                                              const share::schema::ObPartitionFuncType part_type,
+                                              const ObRawExpr &part_func_expr,
+                                              ObRawExpr *&part_value_expr);
   static int resolve_columns_for_partition_expr(ObResolverParams &params,
                                                 ObRawExpr *&expr,
                                                 common::ObIArray<ObQualifiedName> &columns,
@@ -521,10 +520,6 @@ public:
                                       const share::schema::ObTableSchema &table_schema,
                                       ObRawExpr *&partition_key_expr,
                                       common::ObIArray<ObQualifiedName> *qualified_names);
-  static int check_partition_value_expr_for_range(const common::ObString &part_name,
-                                                  const ObRawExpr &part_func_expr,
-                                                  ObRawExpr &part_value_expr,
-                                                  const share::schema::ObPartitionFuncType part_type);
   static int check_column_valid_for_partition(const ObRawExpr &part_expr,
                                               const share::schema::ObPartitionFuncType part_func_type,
                                               const share::schema::ObTableSchema &tbl_schema);
@@ -737,8 +732,6 @@ private:
                         char **endptr, int *err);
   static bool is_synonymous_type(ObObjType type1, ObObjType type2);
 private:
-  static int log_err_msg_for_partition_value(const ObQualifiedName &name);
-
   static const common::ObString stmt_type_string[];
 
   // disallow construct

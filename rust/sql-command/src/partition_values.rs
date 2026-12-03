@@ -190,6 +190,87 @@ pub(crate) fn value_type_action(
     }
 }
 
+pub(crate) struct ScalarExpressionFacts {
+    pub references: usize,
+    pub has_subquery: bool,
+    pub has_udf: bool,
+    pub has_in_list: bool,
+    pub has_fulltext: bool,
+}
+
+pub(crate) struct ScalarReferenceFacts {
+    pub system_function: bool,
+    pub has_table: bool,
+    pub has_column: bool,
+    pub has_access: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ScalarReferenceError {
+    UnknownTable,
+    UnknownColumn,
+    UnknownFunction,
+    MissingName,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ScalarExpressionError<E> {
+    Engine(E),
+    Subquery,
+    Reference(usize, ScalarReferenceError),
+    Udf,
+    InList,
+    Fulltext,
+}
+
+pub(crate) trait ScalarExpressionBinder {
+    type Error;
+
+    fn reference(&self, slot: usize) -> ScalarReferenceFacts;
+    fn replace_system_function(&mut self, slot: usize) -> Result<(), Self::Error>;
+    fn formalize(&mut self) -> Result<(), Self::Error>;
+    fn validate_functions(&mut self) -> Result<(), Self::Error>;
+    fn validate_type(&mut self) -> Result<(), Self::Error>;
+}
+
+pub(crate) fn bind_scalar_expression<B: ScalarExpressionBinder>(
+    binder: &mut B,
+    facts: &ScalarExpressionFacts,
+) -> Result<(), ScalarExpressionError<B::Error>> {
+    use ScalarExpressionError::{Engine, Fulltext, InList, Reference, Subquery, Udf};
+    use ScalarReferenceError::{MissingName, UnknownColumn, UnknownFunction, UnknownTable};
+
+    if facts.has_subquery {
+        return Err(Subquery);
+    }
+    for slot in 0..facts.references {
+        let name = binder.reference(slot);
+        if name.system_function {
+            binder.replace_system_function(slot).map_err(Engine)?;
+        } else {
+            let error = match (name.has_table, name.has_column, name.has_access) {
+                (true, true, _) => UnknownTable,
+                (_, true, _) => UnknownColumn,
+                (_, false, true) => UnknownFunction,
+                _ => MissingName,
+            };
+            return Err(Reference(slot, error));
+        }
+    }
+    if facts.has_udf {
+        return Err(Udf);
+    }
+    if facts.has_in_list {
+        return Err(InList);
+    }
+    if facts.has_fulltext {
+        return Err(Fulltext);
+    }
+    binder.formalize().map_err(Engine)?;
+    binder.validate_functions().map_err(Engine)?;
+    binder.validate_type().map_err(Engine)
+}
+
 enum Value<'a> {
     Scalar { expression: &'a Node, key: usize },
     Maximum,
@@ -770,5 +851,77 @@ mod tests {
             matches!(plan.values[0], Value::Scalar { expression, key: 0 } if expression.kind() == NodeKind::Column)
         );
         assert!(matches!(plan.values[1], Value::Scalar { key: 1, .. }));
+    }
+
+    #[test]
+    fn scalar_binding_keeps_subquery_and_reference_diagnostics_in_order() {
+        use ScalarExpressionError::{Engine, Reference, Subquery, Udf};
+        use ScalarReferenceError::UnknownTable;
+
+        #[derive(Default)]
+        struct Binder {
+            replaced: Vec<usize>,
+            checked: Vec<&'static str>,
+            reject_functions: bool,
+        }
+
+        impl ScalarExpressionBinder for Binder {
+            type Error = &'static str;
+
+            fn reference(&self, slot: usize) -> ScalarReferenceFacts {
+                ScalarReferenceFacts {
+                    system_function: slot == 0,
+                    has_table: slot == 1,
+                    has_column: slot == 1,
+                    has_access: true,
+                }
+            }
+
+            fn replace_system_function(&mut self, slot: usize) -> Result<(), Self::Error> {
+                self.replaced.push(slot);
+                Ok(())
+            }
+
+            fn formalize(&mut self) -> Result<(), Self::Error> {
+                self.checked.push("formalize");
+                Ok(())
+            }
+
+            fn validate_functions(&mut self) -> Result<(), Self::Error> {
+                self.checked.push("functions");
+                if self.reject_functions { Err("disallowed function") } else { Ok(()) }
+            }
+
+            fn validate_type(&mut self) -> Result<(), Self::Error> {
+                self.checked.push("type");
+                Ok(())
+            }
+        }
+
+        let mut binder = Binder::default();
+        let mut facts = ScalarExpressionFacts {
+            references: 2,
+            has_subquery: true,
+            has_udf: true,
+            has_in_list: true,
+            has_fulltext: true,
+        };
+        assert_eq!(bind_scalar_expression(&mut binder, &facts), Err(Subquery));
+        assert!(binder.replaced.is_empty());
+        facts.has_subquery = false;
+        assert_eq!(
+            bind_scalar_expression(&mut binder, &facts),
+            Err(Reference(1, UnknownTable)),
+        );
+        assert_eq!(binder.replaced, [0]);
+        facts.references = 0;
+        assert_eq!(bind_scalar_expression(&mut binder, &facts), Err(Udf));
+        assert!(binder.checked.is_empty());
+        facts.has_udf = false;
+        facts.has_in_list = false;
+        facts.has_fulltext = false;
+        binder.reject_functions = true;
+        assert_eq!(bind_scalar_expression(&mut binder, &facts), Err(Engine("disallowed function")));
+        assert_eq!(binder.checked, ["formalize", "functions"]);
     }
 }

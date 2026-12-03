@@ -1351,4 +1351,12 @@ CREATE TABLE pv_list_error(a INT,b INT) PARTITION BY LIST COLUMNS(a,b) (PARTITIO
 ERROR 42S22: Unknown column 'missing' in 'partition function'
 CREATE TABLE pv_list_shape(a INT,b INT) PARTITION BY LIST COLUMNS(a,b) (PARTITION p0 VALUES IN((1,2),3));
 ERROR HY000: Inconsistency in usage of column lists for partitioning
+CREATE TABLE ps_named_subquery(a INT) PARTITION BY RANGE(a) (PARTITION p0 VALUES LESS THAN(missing + (SELECT 1)));
+ERROR HY000: This partition function is not allowed
+CREATE TABLE ps_unknown_database(a INT) PARTITION BY RANGE(a) (PARTITION p0 VALUES LESS THAN(missing_db.missing_t.col));
+ERROR 42S02: Unknown table 'missing_t' in missing_db
+CREATE TABLE ps_unknown_fn(a INT) PARTITION BY RANGE(a) (PARTITION p0 VALUES LESS THAN(missing_fn(1)));
+ERROR 42000: FUNCTION missing_fn does not exist
+CREATE TABLE ps_date_arity(a INT) PARTITION BY RANGE(a) (PARTITION p0 VALUES LESS THAN(TO_DAYS(1,2)));
+ERROR 42000: Incorrect parameter count in the call to native function 'TO_DAYS'
 DROP DATABASE ddl_partition_binding;

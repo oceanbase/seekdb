@@ -399,6 +399,13 @@ struct PartitionSchemaFormatCatalog;
 struct PartitionKeyExpressionBinder;
 struct PartitionFunctionBinder;
 struct PartitionElementWriter;
+struct PartitionScalarBinder;
+struct PartitionScalarReferenceFacts;
+PartitionScalarReferenceFacts read_partition_scalar_reference(const PartitionScalarBinder &binder, size_t slot) noexcept;
+int32_t replace_partition_scalar_function(PartitionScalarBinder &binder, size_t slot) noexcept;
+int32_t formalize_partition_scalar(PartitionScalarBinder &binder) noexcept;
+int32_t validate_partition_scalar_functions(PartitionScalarBinder &binder) noexcept;
+int32_t validate_partition_scalar_type(PartitionScalarBinder &binder) noexcept;
 struct DefaultPartitionElementWriter;
 void set_default_partition_count(DefaultPartitionElementWriter &writer, int64_t count) noexcept;
 int32_t append_default_hash_partition(DefaultPartitionElementWriter &writer, int64_t ordinal,

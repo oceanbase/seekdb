@@ -2393,6 +2393,34 @@ mod ffi {
         Other,
     }
 
+    struct PartitionScalarExpressionFacts {
+        references: usize,
+        has_subquery: bool,
+        has_udf: bool,
+        has_in_list: bool,
+        has_fulltext: bool,
+    }
+    struct PartitionScalarReferenceFacts {
+        system_function: bool,
+        has_table: bool,
+        has_column: bool,
+        has_access: bool,
+    }
+    enum PartitionScalarStatus {
+        Bound,
+        Subquery,
+        UnknownTable,
+        UnknownColumn,
+        UnknownFunction,
+        Udf,
+        Fulltext,
+        Unexpected,
+    }
+    struct PartitionScalarResult {
+        code: i32,
+        status: PartitionScalarStatus,
+        reference: usize,
+    }
     enum PartitionElementTarget { Parent, ParentWithTemplate, Template, IndividualChild }
     enum PartitionElementBindingStatus {
         Bound, InvalidMode, RangeWidth, NullRange, RangeRow, ListShape,
@@ -3911,6 +3939,12 @@ mod ffi {
         type PartitionSchemaFormatCatalog;
         type PartitionKeyExpressionBinder;
         type PartitionElementWriter;
+        type PartitionScalarBinder;
+        fn read_partition_scalar_reference(binder: &PartitionScalarBinder, slot: usize) -> PartitionScalarReferenceFacts;
+        fn replace_partition_scalar_function(binder: Pin<&mut PartitionScalarBinder>, slot: usize) -> i32;
+        fn formalize_partition_scalar(binder: Pin<&mut PartitionScalarBinder>) -> i32;
+        fn validate_partition_scalar_functions(binder: Pin<&mut PartitionScalarBinder>) -> i32;
+        fn validate_partition_scalar_type(binder: Pin<&mut PartitionScalarBinder>) -> i32;
         type DefaultPartitionElementWriter;
         fn set_default_partition_count(writer: Pin<&mut DefaultPartitionElementWriter>, count: i64);
         fn append_default_hash_partition(writer: Pin<&mut DefaultPartitionElementWriter>, ordinal: i64, name: &[u8]) -> i32;
@@ -4993,6 +5027,9 @@ mod ffi {
         fn write_hash_partition_name(index: i64, uppercase: bool, individual: bool,
             parent: &[u8], buffer: &mut [u8]) -> HashPartitionNameResult;
         fn preflight_partition_names(elements: &[BoundPartitionElement<'_>], limit: usize) -> PartitionNameResult;
+        fn bind_resolved_partition_scalar(
+            binder: Pin<&mut PartitionScalarBinder>, facts: PartitionScalarExpressionFacts,
+        ) -> PartitionScalarResult;
         fn bind_partition_elements(
             writer: Pin<&mut PartitionElementWriter>, elements: &[BoundPartitionElement<'_>],
             family: PartitionElementKind, target: PartitionElementTarget, key_count: usize,
@@ -10412,6 +10449,72 @@ fn bind_partition_key_expressions(
         Err(ExpressionListError::Duplicate(key)) => (0, Status::Duplicate, key),
     };
     ffi::PartitionKeyExpressionResult { code, status, key }
+}
+
+struct PartitionScalarWire<'a>(Pin<&'a mut ffi::PartitionScalarBinder>);
+
+impl crate::partition_values::ScalarExpressionBinder for PartitionScalarWire<'_> {
+    type Error = i32;
+
+    fn reference(&self, slot: usize) -> crate::partition_values::ScalarReferenceFacts {
+        let facts = ffi::read_partition_scalar_reference(self.0.as_ref().get_ref(), slot);
+        crate::partition_values::ScalarReferenceFacts {
+            system_function: facts.system_function,
+            has_table: facts.has_table,
+            has_column: facts.has_column,
+            has_access: facts.has_access,
+        }
+    }
+
+    fn replace_system_function(&mut self, slot: usize) -> Result<(), i32> {
+        service_result(ffi::replace_partition_scalar_function(self.0.as_mut(), slot))
+    }
+
+    fn formalize(&mut self) -> Result<(), i32> {
+        service_result(ffi::formalize_partition_scalar(self.0.as_mut()))
+    }
+
+    fn validate_functions(&mut self) -> Result<(), i32> {
+        service_result(ffi::validate_partition_scalar_functions(self.0.as_mut()))
+    }
+
+    fn validate_type(&mut self) -> Result<(), i32> {
+        service_result(ffi::validate_partition_scalar_type(self.0.as_mut()))
+    }
+}
+
+fn bind_resolved_partition_scalar(
+    binder: Pin<&mut ffi::PartitionScalarBinder>,
+    facts: ffi::PartitionScalarExpressionFacts,
+) -> ffi::PartitionScalarResult {
+    use crate::partition_values::{ScalarExpressionError as Error, ScalarExpressionFacts, ScalarReferenceError, bind_scalar_expression};
+    use ffi::PartitionScalarStatus as Status;
+
+    let facts = ScalarExpressionFacts {
+        references: facts.references,
+        has_subquery: facts.has_subquery,
+        has_udf: facts.has_udf,
+        has_in_list: facts.has_in_list,
+        has_fulltext: facts.has_fulltext,
+    };
+    let (code, status, reference) = match bind_scalar_expression(&mut PartitionScalarWire(binder), &facts) {
+        Ok(()) => (0, Status::Bound, 0),
+        Err(Error::Engine(code)) => (code, Status::Bound, 0),
+        Err(Error::Subquery) => (0, Status::Subquery, 0),
+        Err(Error::Reference(slot, error)) => {
+            let status = match error {
+                ScalarReferenceError::UnknownTable => Status::UnknownTable,
+                ScalarReferenceError::UnknownColumn => Status::UnknownColumn,
+                ScalarReferenceError::UnknownFunction => Status::UnknownFunction,
+                ScalarReferenceError::MissingName => Status::Unexpected,
+            };
+            (0, status, slot)
+        }
+        Err(Error::Udf) => (0, Status::Udf, 0),
+        Err(Error::Fulltext) => (0, Status::Fulltext, 0),
+        Err(Error::InList) => (0, Status::Unexpected, 0),
+    };
+    ffi::PartitionScalarResult { code, status, reference }
 }
 
 struct PartitionElementWire<'a>(Pin<&'a mut ffi::PartitionElementWriter>);
