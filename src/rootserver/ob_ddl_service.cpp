@@ -333,16 +333,21 @@ rust::Vec<uint64_t> read_mock_parent_columns(const MockParentRemovalWriter &writ
   return ids;
 }
 
-rust::Vec<uint64_t> read_mock_parent_key_columns(const MockParentRemovalWriter &writer, size_t slot,
-    size_t key) noexcept
+static rust::Vec<uint64_t> mock_parent_reference_columns(const schema::ObForeignKeyInfo &key)
 {
-  const auto &columns = writer.originals.at(slot)->get_foreign_key_infos().at(key).parent_column_ids_;
+  const auto &columns = key.parent_column_ids_;
   rust::Vec<uint64_t> ids;
   ids.reserve(columns.count());
   for (int64_t i = 0; i < columns.count(); ++i) {
     ids.push_back(columns.at(i));
   }
   return ids;
+}
+
+rust::Vec<uint64_t> read_mock_parent_key_columns(const MockParentRemovalWriter &writer, size_t slot,
+    size_t key) noexcept
+{
+  return mock_parent_reference_columns(writer.originals.at(slot)->get_foreign_key_infos().at(key));
 }
 
 int32_t stage_mock_parent_update(MockParentRemovalWriter &writer, size_t slot, MockParentUpdate update,
@@ -451,13 +456,7 @@ int32_t add_mock_parent_drop_key(MockParentDropWriter &writer, size_t slot) noex
 
 rust::Vec<uint64_t> read_mock_parent_drop_columns(const MockParentDropWriter &writer, size_t slot) noexcept
 {
-  const auto &columns = writer.table.get_foreign_key_infos().at(slot).parent_column_ids_;
-  rust::Vec<uint64_t> ids;
-  ids.reserve(columns.count());
-  for (int64_t i = 0; i < columns.count(); ++i) {
-    ids.push_back(columns.at(i));
-  }
-  return ids;
+  return mock_parent_reference_columns(writer.table.get_foreign_key_infos().at(slot));
 }
 
 int32_t add_mock_parent_drop_column(MockParentDropWriter &writer, uint64_t column) noexcept
@@ -466,6 +465,95 @@ int32_t add_mock_parent_drop_column(MockParentDropWriter &writer, uint64_t colum
   return schema == nullptr ? OB_ERR_UNEXPECTED
       : writer.staged.add_column_info_to_column_array(
           std::make_pair(schema->get_column_id(), schema->get_column_name_str()));
+}
+
+struct MockParentReplacementWriter
+{
+  const schema::ObTableSchema &parent;
+  const schema::ObMockFKParentTableSchema &original;
+  const ObIArray<const schema::ObTableSchema *> &indexes;
+  schema::ObMockFKParentTableSchema &staged;
+  bool normalize_rowkey_error;
+};
+
+rust::Vec<uint64_t> read_replacement_foreign_key(const MockParentReplacementWriter &writer, size_t slot) noexcept
+{
+  return mock_parent_reference_columns(writer.original.get_foreign_key_infos().at(slot));
+}
+
+MockParentReplacementColumn lookup_replacement_column(
+    const MockParentReplacementWriter &writer, uint64_t column) noexcept
+{
+  bool present = false;
+  ObString name;
+  writer.original.get_column_name_by_column_id(column, name, present);
+  const auto *physical = present ? writer.parent.get_column_schema(name) : nullptr;
+  return physical == nullptr ? MockParentReplacementColumn{OB_ERR_UNEXPECTED, OB_INVALID_ID}
+                             : MockParentReplacementColumn{OB_SUCCESS, physical->get_column_id()};
+}
+
+MockParentReplacementColumns read_replacement_primary_key(const MockParentReplacementWriter &writer) noexcept
+{
+  MockParentReplacementColumns result{OB_SUCCESS, {}};
+  const auto &key = writer.parent.get_rowkey_info();
+  for (int64_t i = 0; i < key.get_size(); ++i) {
+    uint64_t id = OB_INVALID_ID;
+    const int code = key.get_column_id(i, id);
+    if (code != OB_SUCCESS) {
+      result.code = writer.normalize_rowkey_error ? OB_ERR_UNEXPECTED : code;
+      break;
+    }
+    const auto *column = writer.parent.get_column_schema(id);
+    if (column == nullptr) {
+      result.code = OB_ERR_UNEXPECTED;
+      break;
+    }
+    if (!column->is_hidden() && !column->is_shadow_column()) {
+      result.columns.push_back(column->get_column_id());
+    }
+  }
+  return result;
+}
+
+MockParentReplacementIndex read_replacement_index(const MockParentReplacementWriter &writer, size_t slot) noexcept
+{
+  const auto &index = *writer.indexes.at(slot);
+  MockParentReplacementIndex result{OB_SUCCESS, index.is_unique_index(), index.get_table_id(), {}};
+  if (result.unique) {
+    const auto &key = index.get_index_info();
+    for (int64_t i = 0; i < key.get_size(); ++i) {
+      const auto id = key.get_column(i)->column_id_;
+      const auto *column = index.get_column_schema(id);
+      if (column == nullptr) {
+        result.code = OB_ERR_UNEXPECTED;
+        break;
+      }
+      if (!column->is_hidden() && !column->is_shadow_column()) {
+        result.columns.push_back(id);
+      }
+    }
+  }
+  return result;
+}
+
+int32_t stage_replacement_foreign_key(MockParentReplacementWriter &writer, size_t slot,
+    rust::Slice<const uint64_t> columns, bool unique, uint64_t index_id) noexcept
+{
+  int ret = OB_SUCCESS;
+  auto &key = writer.staged.get_foreign_key_infos().at(slot);
+  key.parent_column_ids_.reuse();
+  for (uint64_t column : columns) {
+    if (OB_FAIL(key.parent_column_ids_.push_back(column))) {
+      return ret;
+    }
+  }
+  key.parent_table_id_ = writer.parent.get_table_id();
+  key.is_parent_table_mock_ = false;
+  key.fk_ref_type_ = unique ? schema::FK_REF_TYPE_UNIQUE_KEY : schema::FK_REF_TYPE_PRIMARY_KEY;
+  if (unique) {
+    key.ref_cst_id_ = index_id;
+  }
+  return ret;
 }
 
 struct PrimaryKeyExecutionCatalog
@@ -6985,35 +7073,17 @@ int ObDDLService::check_fk_columns_type_for_replacing_mock_fk_parent_table(
   return ret;
 }
 
-int ObDDLService::get_uk_cst_id_for_replacing_mock_fk_parent_table(
-    const ObIArray<const share::schema::ObTableSchema*> &index_table_schemas,
-    share::schema::ObForeignKeyInfo &foreign_key_info)
+int ObDDLService::bind_mock_parent_replacement(
+    const ObTableSchema &parent,
+    const ObMockFKParentTableSchema &original,
+    const ObIArray<const ObTableSchema *> &indexes,
+    ObMockFKParentTableSchema &staged,
+    bool normalize_rowkey_error)
 {
-  int ret = OB_SUCCESS;
-  bool is_match = false;
-  for (int64_t i = 0; OB_SUCC(ret) && !is_match && i < index_table_schemas.count(); ++i) {
-    const ObTableSchema *index_table_schema = index_table_schemas.at(i);
-    if (index_table_schema->is_unique_index()) {
-      const ObColumnSchemaV2 *index_col = NULL;
-      const ObIndexInfo &index_info = index_table_schema->get_index_info();
-      ObArray<uint64_t> uk_columns;
-      for (int64_t j = 0; OB_SUCC(ret) && j < index_info.get_size(); ++j) {
-        if (OB_ISNULL(index_col = index_table_schema->get_column_schema(index_info.get_column(j)->column_id_))) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (index_col->is_hidden() || index_col->is_shadow_column()) { // do nothing
-        } else if (OB_FAIL(uk_columns.push_back(index_info.get_column(j)->column_id_))) {
-        }
-      }
-      if (OB_SUCC(ret)) {
-        if (OB_FAIL(sql::ObResolverUtils::check_match_columns(foreign_key_info.parent_column_ids_, uk_columns, is_match))) {
-        } else if (is_match) {
-          foreign_key_info.fk_ref_type_ = FK_REF_TYPE_UNIQUE_KEY;
-          foreign_key_info.ref_cst_id_ = index_table_schema->get_table_id();
-        }
-      }
-    }
-  }
-  return ret;
+  sql::command::MockParentReplacementWriter writer{parent, original, indexes, staged, normalize_rowkey_error};
+  const auto result = sql::command::bind_mock_parent_replacement(
+      writer, original.get_foreign_key_infos().count(), indexes.count());
+  return result.missing_key ? OB_ERR_CANNOT_ADD_FOREIGN : result.code;
 }
 
 // replace mock fk parent table with real fk parent table
@@ -7034,57 +7104,8 @@ int ObDDLService::gen_mock_fk_parent_table_for_replacing_mock_fk_parent_table(
   } else if (FALSE_IT(mock_fk_parent_table_schema.set_operation_type(share::schema::ObMockFKParentTableOperationType::MOCK_FK_PARENT_TABLE_OP_REPLACED_BY_REAL_PREANT_TABLE))) {
   } else if (OB_FAIL(check_fk_columns_type_for_replacing_mock_fk_parent_table(schema_guard, real_parent_table, mock_fk_parent_table_ptr))) {
   } else {
-    const ObIArray<ObForeignKeyInfo> &ori_mock_fk_infos_array = mock_fk_parent_table_ptr->get_foreign_key_infos();
-    // modify the parent column id of fk, make it fit with real parent table
-    // mock_column_id -> column_name -> real_column_id
-    bool is_column_exist = false;
-    for (int64_t i = 0; OB_SUCC(ret) && i < ori_mock_fk_infos_array.count(); ++i) {
-      mock_fk_parent_table_schema.get_foreign_key_infos().at(i).parent_column_ids_.reuse();
-      mock_fk_parent_table_schema.get_foreign_key_infos().at(i).fk_ref_type_ = FK_REF_TYPE_INVALID;
-      mock_fk_parent_table_schema.get_foreign_key_infos().at(i).is_parent_table_mock_ = false;
-      mock_fk_parent_table_schema.get_foreign_key_infos().at(i).parent_table_id_ = real_parent_table.get_table_id();
-      for (int64_t j = 0;  OB_SUCC(ret) && j < ori_mock_fk_infos_array.at(i).parent_column_ids_.count(); ++j) {
-        uint64_t mock_parent_table_column_id = ori_mock_fk_infos_array.at(i).parent_column_ids_.at(j);
-        ObString column_name;
-        mock_fk_parent_table_ptr->get_column_name_by_column_id(mock_parent_table_column_id, column_name, is_column_exist);
-        if (!is_column_exist) {
-          ret = OB_ERR_UNEXPECTED;
-        } else {
-          const ObColumnSchemaV2 *col_schema = NULL;
-          if (OB_ISNULL(col_schema = real_parent_table.get_column_schema(column_name))) {
-            ret = OB_ERR_UNEXPECTED;
-          } else if (OB_FAIL(mock_fk_parent_table_schema.get_foreign_key_infos().at(i).parent_column_ids_.push_back(col_schema->get_column_id()))) {
-          }
-        }
-      }
-      // check and mofidy ref cst type and ref cst id of fk
-      const ObRowkeyInfo &rowkey_info = real_parent_table.get_rowkey_info();
-      common::ObArray<uint64_t> pk_column_ids;
-      for (int64_t i = 0; OB_SUCC(ret) && i < rowkey_info.get_size(); ++i) {
-        uint64_t column_id = 0;
-        const ObColumnSchemaV2 *col_schema = NULL;
-        if (OB_FAIL(rowkey_info.get_column_id(i, column_id))) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (OB_ISNULL(col_schema = real_parent_table.get_column_schema(column_id))) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (col_schema->is_hidden() || col_schema->is_shadow_column()) {
-          // do nothing
-        } else if(OB_FAIL(pk_column_ids.push_back(col_schema->get_column_id()))) {
-        }
-      }
-      bool is_match = false;
-      if (OB_FAIL(ret)) {
-      } else if (OB_FAIL(sql::ObResolverUtils::check_match_columns(pk_column_ids, mock_fk_parent_table_schema.get_foreign_key_infos().at(i).parent_column_ids_, is_match))) {
-      } else if (is_match) {
-        mock_fk_parent_table_schema.get_foreign_key_infos().at(i).fk_ref_type_ = FK_REF_TYPE_PRIMARY_KEY;
-      } else { // pk is not match, check if uk match
-        if (OB_FAIL(get_uk_cst_id_for_replacing_mock_fk_parent_table(
-            uk_index_schemas, mock_fk_parent_table_schema.get_foreign_key_infos().at(i)))) {
-        } else if (FK_REF_TYPE_INVALID == mock_fk_parent_table_schema.get_foreign_key_infos().at(i).fk_ref_type_) {
-          ret = OB_ERR_CANNOT_ADD_FOREIGN;
-        }
-      }
-    }
+    ret = bind_mock_parent_replacement(real_parent_table, *mock_fk_parent_table_ptr,
+        uk_index_schemas, mock_fk_parent_table_schema, true);
   }
 
   return ret;

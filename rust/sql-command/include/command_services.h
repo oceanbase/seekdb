@@ -173,6 +173,17 @@ int32_t begin_mock_parent_for_drop(MockParentDropWriter &writer) noexcept;
 int32_t add_mock_parent_drop_key(MockParentDropWriter &writer, size_t slot) noexcept;
 rust::Vec<uint64_t> read_mock_parent_drop_columns(const MockParentDropWriter &writer, size_t slot) noexcept;
 int32_t add_mock_parent_drop_column(MockParentDropWriter &writer, uint64_t column) noexcept;
+struct MockParentReplacementWriter;
+struct MockParentReplacementColumn;
+struct MockParentReplacementColumns;
+struct MockParentReplacementIndex;
+rust::Vec<uint64_t> read_replacement_foreign_key(const MockParentReplacementWriter &writer, size_t slot) noexcept;
+MockParentReplacementColumn lookup_replacement_column(
+    const MockParentReplacementWriter &writer, uint64_t column) noexcept;
+MockParentReplacementColumns read_replacement_primary_key(const MockParentReplacementWriter &writer) noexcept;
+MockParentReplacementIndex read_replacement_index(const MockParentReplacementWriter &writer, size_t slot) noexcept;
+int32_t stage_replacement_foreign_key(MockParentReplacementWriter &writer, size_t slot,
+    rust::Slice<const uint64_t> columns, bool unique, uint64_t index_id) noexcept;
 size_t index_name_character_width(rust::Slice<const uint8_t> bytes) noexcept;
 bool index_name_byte_is_space(uint8_t byte) noexcept;
 bool resolver_index_name_exists(const IndexResolverNames &names, rust::Slice<const uint8_t> candidate) noexcept;

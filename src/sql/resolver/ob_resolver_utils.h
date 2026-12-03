@@ -556,9 +556,6 @@ public:
   static int check_match_columns(const common::ObIArray<ObString> &parent_columns,
                                  const common::ObIArray<ObString> &key_columns,
                                  bool &is_match);
-  static int check_match_columns(const common::ObIArray<uint64_t> &parent_columns,
-                                 const common::ObIArray<uint64_t> &key_columns,
-                                 bool &is_match);
   static int check_partial_match_columns(const ObIArray<ObString> &parent_columns,
                                          const ObIArray<ObString> &key_columns,
                                          bool &is_match);

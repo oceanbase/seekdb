@@ -4204,40 +4204,6 @@ int ObResolverUtils::check_match_columns(const ObIArray<ObString> &parent_column
   return ret;
 }
 
-int ObResolverUtils::check_match_columns(
-    const common::ObIArray<uint64_t> &parent_columns,
-    const common::ObIArray<uint64_t> &key_columns,
-    bool &is_match)
-{
-  int ret = OB_SUCCESS;
-  is_match = false;
-  ObSEArray<uint64_t, 8> tmp_parent_columns;
-  ObSEArray<uint64_t, 8> tmp_key_columns;
-  if (parent_columns.count() == key_columns.count() && parent_columns.count() > 0) {
-    for (int64_t i = 0; OB_SUCC(ret) && i < parent_columns.count(); ++i) {
-      if(OB_FAIL(tmp_parent_columns.push_back(parent_columns.at(i)))) {
-      } else if(OB_FAIL(tmp_key_columns.push_back(key_columns.at(i)))) {
-      }
-    }
-    if (OB_SUCC(ret)) {
-      if (tmp_parent_columns.count() == tmp_key_columns.count()
-          && tmp_parent_columns.count() > 0) {
-        lib::ob_sort(tmp_parent_columns.begin(), tmp_parent_columns.end());
-        lib::ob_sort(tmp_key_columns.begin(), tmp_key_columns.end());
-        bool is_tmp_match = true;
-        for (int64_t i = 0; is_tmp_match && i < tmp_parent_columns.count(); ++i) {
-          if (tmp_parent_columns.at(i) != tmp_key_columns.at(i)) {
-            is_tmp_match = false;
-          }
-        }
-        if (is_tmp_match) {
-          is_match = true;
-        }
-      }
-    }
-  }
-  return ret;
-}
 // description: check if the foreign key columns in the child table match a prefix of the columns in one index of the parent table, the order can be inconsistent
 //              index can be non-unique
 //              eg: parent table: create index t1_index on t1(a1, a2, a3)

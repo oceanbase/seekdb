@@ -294,9 +294,178 @@ pub(crate) fn prepare_parent_for_drop<C: DropCatalog>(
     Ok(true)
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ReplacementReference {
+    Primary,
+    Unique(u64),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ReplacementError<E> {
+    Catalog(E),
+    NoMatchingKey,
+}
+
+pub(crate) struct UniqueKey {
+    pub id: u64,
+    pub columns: Vec<u64>,
+}
+
+pub(crate) trait ReplacementCatalog {
+    type Error;
+
+    fn referenced_columns(&self, slot: usize) -> Vec<u64>;
+    fn real_column(&self, mock_column: u64) -> Result<u64, Self::Error>;
+    fn primary_columns(&self) -> Result<Vec<u64>, Self::Error>;
+    fn unique_key(&self, slot: usize) -> Result<Option<UniqueKey>, Self::Error>;
+    fn stage(
+        &mut self,
+        slot: usize,
+        columns: &[u64],
+        reference: ReplacementReference,
+    ) -> Result<(), Self::Error>;
+}
+
+pub(crate) fn bind_replacement<C: ReplacementCatalog>(
+    catalog: &mut C,
+    foreign_key_count: usize,
+    index_count: usize,
+) -> Result<(), ReplacementError<C::Error>> {
+    use ReplacementError::{Catalog, NoMatchingKey};
+
+    for slot in 0..foreign_key_count {
+        let columns = catalog
+            .referenced_columns(slot)
+            .into_iter()
+            .map(|column| catalog.real_column(column))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(Catalog)?;
+        let mut sorted = columns.clone();
+        sorted.sort_unstable();
+        let matches = |mut candidate: Vec<u64>| {
+            if sorted.is_empty() || sorted.len() != candidate.len() {
+                return false;
+            }
+            candidate.sort_unstable();
+            candidate == sorted
+        };
+        let reference = if matches(catalog.primary_columns().map_err(Catalog)?) {
+            ReplacementReference::Primary
+        } else {
+            let mut reference = None;
+            for index in 0..index_count {
+                let Some(key) = catalog.unique_key(index).map_err(Catalog)? else {
+                    continue;
+                };
+                if matches(key.columns) {
+                    reference = Some(ReplacementReference::Unique(key.id));
+                    break;
+                }
+            }
+            reference.ok_or(NoMatchingKey)?
+        };
+        catalog.stage(slot, &columns, reference).map_err(Catalog)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Default)]
+    struct Replacement {
+        primary: Vec<u64>,
+        indexes: Vec<Result<Option<UniqueKey>, &'static str>>,
+        staged: Vec<(usize, Vec<u64>, ReplacementReference)>,
+    }
+
+    impl ReplacementCatalog for Replacement {
+        type Error = &'static str;
+
+        fn referenced_columns(&self, slot: usize) -> Vec<u64> {
+            if slot == 0 {
+                vec![2, 1]
+            } else {
+                vec![3, 2]
+            }
+        }
+
+        fn real_column(&self, column: u64) -> Result<u64, Self::Error> {
+            Ok(column + 10)
+        }
+
+        fn primary_columns(&self) -> Result<Vec<u64>, Self::Error> {
+            Ok(self.primary.clone())
+        }
+
+        fn unique_key(&self, slot: usize) -> Result<Option<UniqueKey>, Self::Error> {
+            self.indexes[slot].as_ref().map_err(|error| *error).map(|key| {
+                key.as_ref().map(|key| UniqueKey {
+                    id: key.id,
+                    columns: key.columns.clone(),
+                })
+            })
+        }
+
+        fn stage(
+            &mut self,
+            slot: usize,
+            columns: &[u64],
+            reference: ReplacementReference,
+        ) -> Result<(), Self::Error> {
+            self.staged.push((slot, columns.to_vec(), reference));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn replacement_binds_primary_then_first_unique_without_reordering_reference_columns() {
+        let mut catalog = Replacement {
+            primary: vec![11, 12],
+            indexes: vec![
+                Ok(None),
+                Ok(Some(UniqueKey { id: 41, columns: vec![12, 13] })),
+                Err("unreadable index"),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(bind_replacement(&mut catalog, 1, 3), Ok(()));
+        assert_eq!(
+            catalog.staged,
+            [(0, vec![12, 11], ReplacementReference::Primary)]
+        );
+        catalog.staged.clear();
+        assert_eq!(bind_replacement(&mut catalog, 2, 3), Ok(()));
+        assert_eq!(
+            catalog.staged,
+            [
+                (0, vec![12, 11], ReplacementReference::Primary),
+                (1, vec![13, 12], ReplacementReference::Unique(41)),
+            ]
+        );
+    }
+
+    #[test]
+    fn replacement_rejects_partial_keys_and_keeps_catalog_failure_order() {
+        let mut catalog = Replacement {
+            primary: vec![11],
+            indexes: vec![
+                Ok(Some(UniqueKey { id: 41, columns: vec![11, 12, 13] })),
+                Err("unreadable index"),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            bind_replacement(&mut catalog, 1, 1),
+            Err(ReplacementError::NoMatchingKey)
+        );
+        assert_eq!(
+            bind_replacement(&mut catalog, 1, 2),
+            Err(ReplacementError::Catalog("unreadable index"))
+        );
+        assert!(catalog.staged.is_empty());
+    }
 
     #[derive(Debug, PartialEq, Eq)]
     enum DropEvent {

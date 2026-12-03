@@ -3103,6 +3103,28 @@ mod ffi {
         create_parent: bool,
     }
 
+    struct MockParentReplacementColumn {
+        code: i32,
+        id: u64,
+    }
+
+    struct MockParentReplacementColumns {
+        code: i32,
+        columns: Vec<u64>,
+    }
+
+    struct MockParentReplacementIndex {
+        code: i32,
+        unique: bool,
+        id: u64,
+        columns: Vec<u64>,
+    }
+
+    struct MockParentReplacementResult {
+        code: i32,
+        missing_key: bool,
+    }
+
     struct CreationIndex<'a> {
         declared: bool,
         columns: Vec<IndexColumnInput<'a>>,
@@ -5066,6 +5088,23 @@ mod ffi {
         fn add_mock_parent_drop_key(writer: Pin<&mut MockParentDropWriter>, slot: usize) -> i32;
         fn read_mock_parent_drop_columns(writer: &MockParentDropWriter, slot: usize) -> Vec<u64>;
         fn add_mock_parent_drop_column(writer: Pin<&mut MockParentDropWriter>, column: u64) -> i32;
+        type MockParentReplacementWriter;
+        fn read_replacement_foreign_key(
+            writer: &MockParentReplacementWriter, slot: usize,
+        ) -> Vec<u64>;
+        fn lookup_replacement_column(
+            writer: &MockParentReplacementWriter, column: u64,
+        ) -> MockParentReplacementColumn;
+        fn read_replacement_primary_key(
+            writer: &MockParentReplacementWriter,
+        ) -> MockParentReplacementColumns;
+        fn read_replacement_index(
+            writer: &MockParentReplacementWriter, slot: usize,
+        ) -> MockParentReplacementIndex;
+        fn stage_replacement_foreign_key(
+            writer: Pin<&mut MockParentReplacementWriter>, slot: usize,
+            columns: &[u64], unique: bool, index_id: u64,
+        ) -> i32;
         fn lower_index_columns_and_options(
             ctx: Pin<&mut IndexDefinitionAdapter>,
             columns: &[IndexColumnInput<'_>],
@@ -6390,6 +6429,9 @@ mod ffi {
             writer: Pin<&mut MockParentDropWriter>, count: usize, is_child: bool,
             foreign_key_checks: bool, multiple_tables: bool,
         ) -> MockParentDropResult;
+        fn bind_mock_parent_replacement(
+            writer: Pin<&mut MockParentReplacementWriter>, key_count: usize, index_count: usize,
+        ) -> MockParentReplacementResult;
         fn record_index_add_name(history: &mut IndexNameHistory, name: &[u8]) -> IndexAlterNameResult;
         fn find_duplicate_auxiliary_index_name(names: &[IndexColumnName<'_>]) -> usize;
         fn index_prefix_column(
@@ -9264,6 +9306,68 @@ fn prepare_mock_parent_for_drop(
         Ok(create_parent) => ffi::MockParentDropResult { code: 0, create_parent },
         Err(code) => ffi::MockParentDropResult { code, create_parent: false },
     }
+}
+
+struct MockParentReplacement<'a>(Pin<&'a mut ffi::MockParentReplacementWriter>);
+
+impl crate::mock_fk_parent::ReplacementCatalog for MockParentReplacement<'_> {
+    type Error = i32;
+
+    fn referenced_columns(&self, slot: usize) -> Vec<u64> {
+        ffi::read_replacement_foreign_key(&self.0, slot)
+    }
+
+    fn real_column(&self, column: u64) -> Result<u64, i32> {
+        let result = ffi::lookup_replacement_column(&self.0, column);
+        service_result(result.code).map(|()| result.id)
+    }
+
+    fn primary_columns(&self) -> Result<Vec<u64>, i32> {
+        let result = ffi::read_replacement_primary_key(&self.0);
+        service_result(result.code).map(|()| result.columns)
+    }
+
+    fn unique_key(&self, slot: usize) -> Result<Option<crate::mock_fk_parent::UniqueKey>, i32> {
+        let result = ffi::read_replacement_index(&self.0, slot);
+        service_result(result.code).map(|()| {
+            result.unique.then_some(crate::mock_fk_parent::UniqueKey {
+                id: result.id,
+                columns: result.columns,
+            })
+        })
+    }
+
+    fn stage(
+        &mut self,
+        slot: usize,
+        columns: &[u64],
+        reference: crate::mock_fk_parent::ReplacementReference,
+    ) -> Result<(), i32> {
+        use crate::mock_fk_parent::ReplacementReference;
+        let (unique, index_id) = match reference {
+            ReplacementReference::Primary => (false, 0),
+            ReplacementReference::Unique(id) => (true, id),
+        };
+        service_result(ffi::stage_replacement_foreign_key(
+            self.0.as_mut(), slot, columns, unique, index_id,
+        ))
+    }
+}
+
+fn bind_mock_parent_replacement(
+    writer: Pin<&mut ffi::MockParentReplacementWriter>,
+    key_count: usize,
+    index_count: usize,
+) -> ffi::MockParentReplacementResult {
+    use crate::mock_fk_parent::{self, ReplacementError};
+    let (code, missing_key) = match mock_fk_parent::bind_replacement(
+        &mut MockParentReplacement(writer), key_count, index_count,
+    ) {
+        Ok(()) => (0, false),
+        Err(ReplacementError::NoMatchingKey) => (0, true),
+        Err(ReplacementError::Catalog(code)) => (code, false),
+    };
+    ffi::MockParentReplacementResult { code, missing_key }
 }
 
 fn find_duplicate_auxiliary_index_name(names: &[ffi::IndexColumnName<'_>]) -> usize {

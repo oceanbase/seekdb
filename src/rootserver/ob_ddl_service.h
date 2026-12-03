@@ -281,9 +281,12 @@ public:
       share::schema::ObSchemaGetterGuard &schema_guard,
       const ObTableSchema &real_parent_table_schema,
       const ObMockFKParentTableSchema *&mock_parent_table_schema);
-  int get_uk_cst_id_for_replacing_mock_fk_parent_table(
+  static int bind_mock_parent_replacement(
+      const ObTableSchema &parent,
+      const ObMockFKParentTableSchema &original,
       const ObIArray<const share::schema::ObTableSchema*> &index_table_schemas,
-      share::schema::ObForeignKeyInfo &foreign_key_info);
+      ObMockFKParentTableSchema &staged,
+      bool normalize_rowkey_error);
   int gen_mock_fk_parent_table_for_replacing_mock_fk_parent_table(
       share::schema::ObSchemaGetterGuard &schema_guard,
       const uint64_t drop_mock_fk_parent_table_id,
