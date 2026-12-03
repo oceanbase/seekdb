@@ -1604,7 +1604,7 @@ int ObDMLResolver::resolve_basic_table_without_cte(const peg::Node &parse_tree, 
       } else if (OB_FAIL(resolve_table_constraint_items(table_item, table_schema))) {
       } else if (stmt->is_select_stmt() && OB_FAIL(resolve_geo_mbr_column())) {
       } else if (!index_hints.empty() &&
-                 OB_FAIL(resolve_index_hint(*table_item, index_hints))) {
+                 OB_FAIL(lower_table_index_hints(*table_item, binding::bind_table_index_hints(index_hints)))) {
       }
 
       if (OB_SUCCESS == ret && table_item->is_view_table_) {
@@ -7489,7 +7489,8 @@ int ObDMLResolver::resolve_union_merge_hint(const peg::Node &hint_node, ObOptHin
   return ret;
 }
 
-int ObDMLResolver::resolve_index_hint(const TableItem &table, rust::Slice<const peg::Node> hints)
+int ObDMLResolver::lower_table_index_hints(const TableItem &table,
+                                           const rust::Vec<binding::TableIndexHint> &hints)
 {
   int ret = OB_SUCCESS;
   ObDMLStmt *stmt = get_stmt();
@@ -7497,17 +7498,14 @@ int ObDMLResolver::resolve_index_hint(const TableItem &table, rust::Slice<const 
   if (OB_ISNULL(stmt) || OB_ISNULL(query_ctx = stmt->get_query_ctx())) {
     ret = OB_NOT_INIT;
   } else if (!query_ctx->get_query_hint().has_outline_data() && !hints.empty()) {
-    const peg::Node &first = hints[0];
-    const ObItemType type = peg::index_hint_kind(first) == peg::IndexHintKind::Ignore
-        ? T_NO_INDEX_HINT : T_INDEX_HINT;
     ObSEArray<ObHint*, 2> index_hints;
-    for (const peg::Node &name : peg::index_hint_names(first)) {
+    for (const auto &bound : hints) {
       ObIndexHint *hint = nullptr;
+      const ObItemType type = bound.exclude ? T_NO_INDEX_HINT : T_INDEX_HINT;
       OZ(ObQueryHint::create_hint(allocator_, type, hint));
       OZ(index_hints.push_back(hint));
       if (OB_SUCC(ret)) {
-        const auto name_text = name.text();
-        OZ(ob_write_string(*allocator_, syntax_text(name_text), hint->get_index_name()));
+        OZ(ob_write_string(*allocator_, syntax_text(bound.name), hint->get_index_name()));
         hint->get_table().set_table(table);
       }
     }

@@ -256,6 +256,7 @@ pub struct BoundTable<'sql> {
     pub name: Vec<u8>,
     pub alias: Option<&'sql [u8]>,
     pub database_explicit: bool,
+    pub(crate) index_hints: Option<options::TableIndexHints<'sql>>,
 }
 
 pub struct OutputColumn<'sql> {
@@ -595,7 +596,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
     {
         return Ok(None);
     }
-    let Some(sources) = SourceInput::read(query.sources(), context) else {
+    let Some(sources) = SourceInput::read(query.sources(), context, true) else {
         return Ok(None);
     };
     let has_sources = !query.sources().is_empty();
@@ -878,6 +879,7 @@ struct SourceName<'sql> {
     name: Vec<u8>,
     alias: Option<&'sql [u8]>,
     database_explicit: bool,
+    index_hints: Option<options::TableIndexHints<'sql>>,
 }
 
 #[derive(Default)]
@@ -954,7 +956,7 @@ fn bind_write_from<'sql, C: BindingCatalog>(
                 row: None,
             }));
     }
-    let Some(input) = SourceInput::read(sources, context) else {
+    let Some(input) = SourceInput::read(sources, context, false) else {
         return Ok(None);
     };
     let result = input.bind(frame, context, catalog);
@@ -1059,6 +1061,7 @@ fn append_relation<'sql, E>(
         name,
         alias,
         database_explicit,
+        index_hints,
     } = source;
     if database.is_empty() {
         return Err(BindError::NoDatabase);
@@ -1092,6 +1095,7 @@ fn append_relation<'sql, E>(
             name,
             alias,
             database_explicit,
+            index_hints,
         }),
         columns: table.columns,
         has_triggers: table.has_triggers,
@@ -1125,6 +1129,7 @@ fn source_names<'sql>(
         name,
         alias,
         database_explicit: source.database.is_some(),
+        index_hints: options::bind_table_index_hints(source.index_hints),
     })
 }
 

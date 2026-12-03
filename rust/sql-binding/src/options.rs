@@ -12,7 +12,20 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use sql_parser::{Node, NodeKind};
+use sql_parser::{IndexHintKind, Node, NodeKind, query};
+
+pub(crate) struct TableIndexHints<'sql> {
+    pub(crate) exclude: bool,
+    pub(crate) names: Vec<&'sql [u8]>,
+}
+
+pub(crate) fn bind_table_index_hints(hints: &[Node]) -> Option<TableIndexHints<'_>> {
+    let first = hints.first()?;
+    Some(TableIndexHints {
+        exclude: query::index_hint_kind(first) == IndexHintKind::Ignore,
+        names: query::index_hint_names(first).iter().map(Node::as_text).collect(),
+    })
+}
 
 #[derive(Default)]
 pub(crate) struct QueryHints {

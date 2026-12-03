@@ -42,6 +42,27 @@ fn query_hints_preserve_name_conflicts_and_timeout_order() {
 }
 
 #[test]
+fn table_index_hint_uses_the_first_clause_even_when_it_is_empty() {
+    let context = QueryContext { default_database: b"db", ..QueryContext::default() };
+    for (sql, exclude, names) in [
+        (b"SELECT id FROM tab FORCE INDEX(first_key) IGNORE INDEX(second_key)".as_slice(), false,
+            [b"first_key".as_slice()].as_slice()),
+        (b"SELECT id FROM tab IGNORE INDEX(first_key) USE INDEX(second_key)".as_slice(), true,
+            [b"first_key".as_slice()].as_slice()),
+        (b"SELECT id FROM tab USE INDEX() FORCE INDEX(second_key)".as_slice(), false, &[]),
+    ] {
+        let parsed = parse_query(sql);
+        let query = bind_query(parsed.root(), sql, context, &TestCatalog).unwrap().unwrap();
+        let BoundRelation::Table(table) = &query.relations[0] else {
+            panic!("expected a named table");
+        };
+        let hints = table.index_hints.as_ref().unwrap();
+        assert_eq!(hints.exclude, exclude);
+        assert_eq!(hints.names, names);
+    }
+}
+
+#[test]
 fn load_set_cast_preserves_the_declaration_until_file_types_are_available() {
     let statement = parse_query(
         b"LOAD DATA INFILE 'in.csv' INTO TABLE tab (id,@field) SET n=CAST(@field AS DECIMAL(0)), s=CAST(@field AS CHAR(1))",

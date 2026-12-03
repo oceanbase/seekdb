@@ -327,7 +327,11 @@ impl JoinRows {
 }
 
 impl<'sql> SourceInput<'sql> {
-    pub(crate) fn read(roots: &'sql [Node], context: QueryContext<'_>) -> Option<Self> {
+    pub(crate) fn read(
+        roots: &'sql [Node],
+        context: QueryContext<'_>,
+        allow_index_hints: bool,
+    ) -> Option<Self> {
         let mut input = Self {
             names: Vec::new(),
             leaves: 0,
@@ -345,7 +349,9 @@ impl<'sql> SourceInput<'sql> {
                     Visit::Enter(node) => {
                         let id = SourceId(next_id);
                         next_id += 1;
-                        if let Some(table) = node.as_named_table() {
+                        if let Some(table) = node.as_named_query_table()
+                            .filter(|table| allow_index_hints || table.index_hints.is_empty())
+                        {
                             completed.push(Subtree {
                                 id,
                                 first_table: input.leaves,
@@ -457,6 +463,9 @@ impl<'sql> SourceInput<'sql> {
                 SourceInputNode::Table => {
                     let (source, name, cte) = named.next().expect("named FROM source");
                     let relation = if let Some((reference, columns)) = cte {
+                        if source.index_hints.is_some() {
+                            return Ok(None);
+                        }
                         let relation = match reference {
                             crate::cte::CteReference::Definition(reference) => {
                                 BoundRelation::CommonTable { reference, name, alias: source.alias }

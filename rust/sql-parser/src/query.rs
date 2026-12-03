@@ -65,6 +65,7 @@ pub struct NamedTable<'a> {
     pub database: Option<&'a Node>,
     pub name: &'a Node,
     pub alias: Option<&'a Node>,
+    pub index_hints: &'a [Node],
 }
 
 pub struct DerivedTable<'a> {
@@ -237,19 +238,26 @@ impl Node {
     }
 
     pub fn as_named_table(&self) -> Option<NamedTable<'_>> {
+        self.as_named_query_table().filter(|table| table.index_hints.is_empty())
+    }
+
+    pub fn as_named_query_table(&self) -> Option<NamedTable<'_>> {
         if self.kind != Kind::Table {
             return None;
         }
         let [relation, attributes @ ..] = self.children.as_slice() else {
             return None;
         };
-        if relation.kind != Kind::Relation || !attributes.iter().all(|node| node.kind == Kind::TableAlias) {
+        if relation.kind != Kind::Relation
+            || !attributes.iter().all(|node| matches!(node.kind, Kind::TableAlias | Kind::TableIndexHints))
+        {
             return None;
         }
         Some(NamedTable {
             database: relation_has_database(relation).then(|| relation_database(relation)),
             name: relation_name(relation),
             alias: table_has_alias(self).then(|| table_alias(self)),
+            index_hints: table_index_hints(self),
         })
     }
 
@@ -962,7 +970,7 @@ pub(crate) fn sample_has_seed(sample: &Node) -> bool {
 pub(crate) fn sample_seed(sample: &Node) -> &Node {
     &sample.children[2]
 }
-pub(crate) fn index_hint_kind(hint: &Node) -> IndexHintKind {
+pub fn index_hint_kind(hint: &Node) -> IndexHintKind {
     match hint.children[0].kind {
         Kind::Use => IndexHintKind::Use,
         Kind::Force => IndexHintKind::Force,
@@ -970,7 +978,7 @@ pub(crate) fn index_hint_kind(hint: &Node) -> IndexHintKind {
         _ => unreachable!(),
     }
 }
-pub(crate) fn index_hint_names(hint: &Node) -> &[Node] {
+pub fn index_hint_names(hint: &Node) -> &[Node] {
     list(hint, Kind::Names)
 }
 pub(crate) fn joined_table(kind: Kind, left: Node, right: Node, condition: Node) -> Result<Node, &'static str> {

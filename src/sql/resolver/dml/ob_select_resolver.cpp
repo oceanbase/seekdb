@@ -2965,6 +2965,9 @@ int ObDMLResolver::lower_bound_view_relation(const binding::TableBinding &relati
     OZ(binding::register_view_version(*stmt, *schema, *allocator_));
     OZ(stmt->add_bound_table_item(*item));
   }
+  if (!relation.index_hints.empty()) {
+    OZ(lower_table_index_hints(*item, relation.index_hints));
+  }
   if (OB_SUCC(ret)) {
     PersistentCatalogScope visibility(params_.schema_checker_->get_schema_guard());
     ObViewStateGuard view_state(params_);
@@ -3342,6 +3345,9 @@ int ObDMLResolver::lower_bound_sources(binding::BoundExpressions &expressions, b
           OZ(binding::lower_table(relation, *schema, table_id, stmt, params_, *this, item));
           if (OB_SUCC(ret) && stmt.is_select_stmt() && schema->has_generated_column()) {
             OZ(resolve_generated_column_expr_temp(*item, *schema));
+          }
+          if (!relation.index_hints.empty()) {
+            OZ(lower_table_index_hints(*item, relation.index_hints));
           }
         }
       }

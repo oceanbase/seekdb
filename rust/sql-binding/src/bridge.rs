@@ -362,6 +362,7 @@ mod ffi {
         name: Vec<u8>,
         alias: Vec<u8>,
         database_explicit: bool,
+        index_hints: Vec<TableIndexHint>,
         working_table: bool,
         values_table_index: usize,
         generator_index: usize,
@@ -369,6 +370,11 @@ mod ffi {
         derived_index: usize,
         cte_level: usize,
         cte_index: usize,
+    }
+
+    struct TableIndexHint {
+        name: Vec<u8>,
+        exclude: bool,
     }
 
     struct UnnestColumn<'sql> {
@@ -1047,6 +1053,7 @@ mod ffi {
         ) -> Vec<FileOutputBinding>;
 
         fn bind_query_options(syntax: &[Node], allow_found_rows: bool) -> SelectOptionsResult;
+        fn bind_table_index_hints(hints: &[Node]) -> Vec<TableIndexHint>;
         unsafe fn bind_query_block_name<'sql>(hints: &'sql [Node], maximum_length: usize) -> &'sql [u8];
         fn bind_query_lock(query: &Node) -> QueryLockBinding;
         unsafe fn bind_unnest<'sql>(table: &'sql Node) -> UnnestBinding<'sql>;
@@ -1975,6 +1982,18 @@ fn bind_query_block_name(hints: &[sql_parser::Node], maximum_length: usize) -> &
     crate::options::query_block_name(hints, maximum_length)
 }
 
+fn bind_table_index_hints(hints: &[sql_parser::Node]) -> Vec<ffi::TableIndexHint> {
+    encode_table_index_hints(crate::options::bind_table_index_hints(hints))
+}
+
+fn encode_table_index_hints(hints: Option<crate::options::TableIndexHints<'_>>) -> Vec<ffi::TableIndexHint> {
+    let Some(hints) = hints else { return Vec::new() };
+    hints.names.into_iter().map(|name| ffi::TableIndexHint {
+        name: name.to_vec(),
+        exclude: hints.exclude,
+    }).collect()
+}
+
 fn empty_binding() -> ffi::StatementBinding {
     use ffi::BindStatus;
     ffi::StatementBinding {
@@ -2304,6 +2323,7 @@ fn encode_with_insert_update(
                 name: table.name,
                 alias: table.alias.unwrap_or_default().to_vec(),
                 database_explicit: table.database_explicit,
+                index_hints: encode_table_index_hints(table.index_hints),
                 ..Default::default()
             },
             BoundRelation::Values { column_types, cells, generated } => {
@@ -2344,6 +2364,7 @@ fn encode_with_insert_update(
                     name: table.name,
                     alias: table.alias.unwrap_or_default().to_vec(),
                     database_explicit: table.database_explicit,
+                    index_hints: encode_table_index_hints(table.index_hints),
                     view: true,
                     derived_index: result.derived.len(),
                     ..Default::default()

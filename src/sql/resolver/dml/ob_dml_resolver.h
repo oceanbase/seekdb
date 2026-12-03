@@ -37,6 +37,7 @@ namespace binding {
 class CatalogReader;
 struct StatementBinding;
 struct TableBinding;
+struct TableIndexHint;
 struct ValuesTableBinding;
 struct JsonTableColumnBinding;
 struct BoundExpressions;
@@ -676,7 +677,7 @@ private:
   int resolve_table_parallel_hint(const peg::Node &hint_node, ObOptHint *&opt_hint);
   int resolve_index_hint(const peg::Node &hint_node, ObOptHint *&opt_hint);
   int resolve_union_merge_hint(const peg::Node &hint_node, ObOptHint *&opt_hint);
-  int resolve_index_hint(const TableItem &table, rust::Slice<const peg::Node> hints);
+  int lower_table_index_hints(const TableItem &table, const rust::Vec<binding::TableIndexHint> &hints);
   int resolve_join_order_hint(const peg::Node &hint_node, ObOptHint *&opt_hint);
   int resolve_join_hint(const peg::Node &hint_node, ObIArray<ObHint*> &hints);
   int resolve_join_filter_hint(const peg::Node &hint_node, ObOptHint *&opt_hint);
