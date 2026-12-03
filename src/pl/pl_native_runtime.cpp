@@ -1981,9 +1981,11 @@ static int bind_pl_function(NativeSqlPrepareContext &context, ObSchemaChecker &c
     if (OB_SUCC(ret) && candidates.empty()) {
       OZ (checker.get_standalone_function_info(database, udf.udf_name_, catalog));
       OX (routine = catalog);
-    } else if (OB_SUCC(ret) && candidates.count() == 1) {
+    } else if (OB_SUCC(ret) && candidates.count() == 1 && candidates.at(0) != nullptr
+               && udf.udf_param_num_ == candidates.at(0)->get_param_count()) {
       OX (routine = candidates.at(0));
     } else if (OB_SUCC(ret)) {
+      // Even a single package signature needs matching when an argument is omitted.
       OZ (pick_package_function(context, parameters, *sql_proxy, udf, candidates, routine));
     }
     OZ (check_scalar_function(routine));
@@ -1991,7 +1993,7 @@ static int bind_pl_function(NativeSqlPrepareContext &context, ObSchemaChecker &c
       OX (catalog = static_cast<const ObRoutineInfo *>(routine));
       OV (!catalog->is_aggregate(), OB_NOT_SUPPORTED);
     }
-    OV (udf.udf_param_num_ == routine->get_param_count(), OB_NOT_SUPPORTED);
+    OV (!candidates.empty() || udf.udf_param_num_ == routine->get_param_count(), OB_NOT_SUPPORTED);
     const auto *member = local ? static_cast<const ObPLRoutineInfo *>(routine) : nullptr;
     if (OB_SUCC(ret) && member != nullptr) {
       OZ (ObRawExprUtils::resolve_udf_common_info(function_db, scope->get_package_name(), member->get_routine_id(),
