@@ -418,6 +418,23 @@ mod ffi {
         argument: ExpressionBinding,
     }
 
+    enum GeneratedSourceKind {
+        View,
+        Temp,
+        AnonymousView,
+        Function,
+        Values,
+    }
+
+    struct OccupiedSourceName<'sql> {
+        name: &'sql [u8],
+    }
+
+    struct GeneratedSourceName {
+        id: i64,
+        name: Vec<u8>,
+    }
+
     struct ValuesLayout<'sql> {
         rows: &'sql [Node],
         width: usize,
@@ -1024,6 +1041,8 @@ mod ffi {
         fn bind_query_lock(query: &Node) -> QueryLockBinding;
         unsafe fn bind_unnest<'sql>(table: &'sql Node) -> UnnestBinding<'sql>;
         unsafe fn bind_json_table_columns<'sql>(table: &'sql Node) -> Vec<JsonTableColumnBinding<'sql>>;
+        fn allocate_source_name(kind: GeneratedSourceKind, last_id: i64,
+                                occupied: &[OccupiedSourceName<'_>]) -> GeneratedSourceName;
         fn bind_partitions(nodes: &[Node], table: &TableSchemaReader) -> PartitionBinding;
         fn values_column_name(index: usize) -> Vec<u8>;
         // The accepted rows borrow the parser tree while the host materializes their cells.
@@ -1090,6 +1109,28 @@ fn bind_load_rhs(
         operations: program.operations,
         operands: program.operands,
         literal_bytes: program.literal_bytes,
+    }
+}
+
+fn allocate_source_name(
+    kind: ffi::GeneratedSourceKind,
+    last_id: i64,
+    occupied: &[ffi::OccupiedSourceName<'_>],
+) -> ffi::GeneratedSourceName {
+    use crate::sources::GeneratedSourceKind;
+    let kind = match kind {
+        ffi::GeneratedSourceKind::View => GeneratedSourceKind::View,
+        ffi::GeneratedSourceKind::Temp => GeneratedSourceKind::Temp,
+        ffi::GeneratedSourceKind::AnonymousView => GeneratedSourceKind::AnonymousView,
+        ffi::GeneratedSourceKind::Function => GeneratedSourceKind::Function,
+        ffi::GeneratedSourceKind::Values => GeneratedSourceKind::Values,
+        _ => return ffi::GeneratedSourceName { id: last_id, name: Vec::new() },
+    };
+    match kind.allocate(last_id, |candidate| {
+        occupied.iter().any(|item| item.name.eq_ignore_ascii_case(candidate))
+    }) {
+        Some((id, name)) => ffi::GeneratedSourceName { id, name },
+        None => ffi::GeneratedSourceName { id: last_id, name: Vec::new() },
     }
 }
 

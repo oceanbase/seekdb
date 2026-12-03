@@ -42,6 +42,10 @@ class ObDMLStmt;
 class ObStmtExprVisitor;
 class ObStmtExprGetter;
 
+namespace binding {
+enum class GeneratedSourceKind : uint8_t;
+}
+
 enum MulModeTableType {
   INVALID_TABLE_TYPE = 0,
   OB_ORA_JSON_TABLE_TYPE, // 1
@@ -844,11 +848,6 @@ public:
   int generate_anonymous_view_name(ObIAllocator &allocator, ObString &view_name);
   int generate_func_table_name(ObIAllocator &allocator, ObString &table_name);
   int generate_values_table_name(ObIAllocator &allocator, ObString &table_name);
-  int append_id_to_view_name(char *buf,
-                             int64_t buf_len,
-                             int64_t &pos,
-                             bool is_temp = false,
-                             bool is_anonymous = false);
   int32_t get_table_bit_index(uint64_t table_id) const;
   int set_table_bit_index(uint64_t table_id);
   int assign_tables_hash(const ObDMLStmtTableHash &tables_hash);
@@ -1080,6 +1079,8 @@ public:
                                 const bool is_generate_column = false) const;
 
 protected:
+  int generate_source_name(ObIAllocator &allocator, ObString &name,
+                           binding::GeneratedSourceKind kind, int64_t &last_id);
   template <typename RelationSet, typename AppendTable>
   int append_tables_in_relids(const RelationSet &table_set, AppendTable append_table) const;
   template <typename RelationSet>

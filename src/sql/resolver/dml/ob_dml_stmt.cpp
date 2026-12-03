@@ -19,6 +19,7 @@
 #include <inttypes.h>
 #include "sql/rewrite/ob_transform_utils.h"
 #include "sql/optimizer/ob_logical_operator.h"
+#include "rust/sql_binding.h"
 using namespace oceanbase::sql;
 using namespace oceanbase::common;
 using namespace oceanbase::share::schema;
@@ -2297,106 +2298,49 @@ int ObDMLStmt::add_bound_table_item(TableItem &table_item)
 
 int ObDMLStmt::generate_view_name(ObIAllocator &allocator, ObString &view_name, bool is_temp)
 {
-  int ret = OB_SUCCESS;
-  int64_t pos = 0;
-  const uint64_t OB_MAX_SUBQUERY_NAME_LENGTH = 64;
-  const char *SUBQUERY_VIEW = is_temp ? "TEMP" : "VIEW";
-  char buf[OB_MAX_SUBQUERY_NAME_LENGTH];
-  int64_t buf_len = OB_MAX_SUBQUERY_NAME_LENGTH;
-  if (OB_FAIL(BUF_PRINTF("%s", SUBQUERY_VIEW))) {
-  } else if (OB_FAIL(append_id_to_view_name(buf, OB_MAX_SUBQUERY_NAME_LENGTH, pos, is_temp))) {
-  } else {
-    ObString generate_name(pos, buf);
-    if (OB_FAIL(ob_write_string(allocator, generate_name, view_name))) {
-    }
-  }
-  return ret;
+  using Kind = binding::GeneratedSourceKind;
+  return is_temp
+      ? generate_source_name(allocator, view_name, Kind::Temp, get_query_ctx()->temp_table_count_)
+      : generate_source_name(allocator, view_name, Kind::View, get_query_ctx()->subquery_count_);
 }
 
 int ObDMLStmt::generate_func_table_name(ObIAllocator &allocator, ObString &table_name)
 {
-  int ret = OB_SUCCESS;
-  int64_t pos = 0;
-  const uint64_t OB_MAX_SUBQUERY_NAME_LENGTH = 64;
-  const char *SUBQUERY_VIEW = "FUNC_TABLE";
-  char buf[OB_MAX_SUBQUERY_NAME_LENGTH];
-  int64_t buf_len = OB_MAX_SUBQUERY_NAME_LENGTH;
-  if (OB_FAIL(BUF_PRINTF("%s", SUBQUERY_VIEW))) {
-  } else if (OB_FAIL(append_id_to_view_name(buf, OB_MAX_SUBQUERY_NAME_LENGTH, pos, false))) {
-  } else {
-    ObString generate_name(pos, buf);
-    if (OB_FAIL(ob_write_string(allocator, generate_name, table_name))) {
-    }
-  }
-  return ret;
+  return generate_source_name(allocator, table_name, binding::GeneratedSourceKind::Function,
+                              get_query_ctx()->subquery_count_);
 }
 
 int ObDMLStmt::generate_values_table_name(ObIAllocator &allocator, ObString &table_name)
 {
-  int ret = OB_SUCCESS;
-  int64_t pos = 0;
-  const uint64_t OB_MAX_SUBQUERY_NAME_LENGTH = 64;
-  const char *SUBQUERY_VIEW = "VALUES_TABLE";
-  char buf[OB_MAX_SUBQUERY_NAME_LENGTH];
-  int64_t buf_len = OB_MAX_SUBQUERY_NAME_LENGTH;
-  if (OB_FAIL(BUF_PRINTF("%s", SUBQUERY_VIEW))) {
-  } else if (OB_FAIL(append_id_to_view_name(buf, OB_MAX_SUBQUERY_NAME_LENGTH, pos, false))) {
-  } else {
-    ObString generate_name(pos, buf);
-    if (OB_FAIL(ob_write_string(allocator, generate_name, table_name))) {
-    }
-  }
-  return ret;
+  return generate_source_name(allocator, table_name, binding::GeneratedSourceKind::Values,
+                              get_query_ctx()->subquery_count_);
 }
 
 int ObDMLStmt::generate_anonymous_view_name(ObIAllocator &allocator, ObString &view_name)
 {
-  int ret = OB_SUCCESS;
-  int64_t pos = 0;
-  const uint64_t OB_MAX_SUBQUERY_NAME_LENGTH = 64;
-  const char *SUBQUERY_VIEW = "ANONYMOUS_VIEW";
-  char buf[OB_MAX_SUBQUERY_NAME_LENGTH];
-  int64_t buf_len = OB_MAX_SUBQUERY_NAME_LENGTH;
-  if (OB_FAIL(BUF_PRINTF("%s", SUBQUERY_VIEW))) {
-  } else if (OB_FAIL(append_id_to_view_name(buf, OB_MAX_SUBQUERY_NAME_LENGTH, pos, false, true))) {
-  } else {
-    ObString generate_name(pos, buf);
-    if (OB_FAIL(ob_write_string(allocator, generate_name, view_name))) {
-    }
-  }
-  return ret;
+  return generate_source_name(allocator, view_name, binding::GeneratedSourceKind::AnonymousView,
+                              get_query_ctx()->anonymous_view_count_);
 }
 
-int ObDMLStmt::append_id_to_view_name(char *buf, int64_t buf_len, int64_t &pos, bool is_temp, bool is_anonymous)
+int ObDMLStmt::generate_source_name(ObIAllocator &allocator, ObString &name,
+                                   binding::GeneratedSourceKind kind, int64_t &last_id)
 {
   int ret = OB_SUCCESS;
-  if (OB_ISNULL(buf)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (pos >= buf_len) {
-    ret = OB_SIZE_OVERFLOW;
-  } else {
-    bool find_unique = false;
-    int64_t old_pos = pos;
-    do {
-      pos = old_pos;
-      int64_t id = is_anonymous ?
-                   get_query_ctx()->get_anonymous_view_id() :
-                   (is_temp ?
-                   get_query_ctx()->get_temp_table_id() :
-                   get_query_ctx()->get_new_subquery_id());
-      if (OB_FAIL(BUF_PRINTF("%" PRId64 "", id))) {
-      } else {
-        bool find_dup = false;
-        for (int64_t i = 0; !find_dup && i < table_items_.count(); ++i) {
-          const ObString &tname = table_items_.at(i)->alias_name_.length() > 0 ?
-              table_items_.at(i)->alias_name_ : table_items_.at(i)->table_name_;
-          if (0 == tname.case_compare(buf)) {
-            find_dup = true;
-          } else {}
-        }
-        find_unique = !find_dup;
-      }
-    } while(!find_unique && OB_SUCC(ret));
+  ObSEArray<binding::OccupiedSourceName, 8> occupied;
+  for (int64_t i = 0; OB_SUCC(ret) && i < table_items_.count(); ++i) {
+    const auto &table = *table_items_.at(i);
+    const ObString &visible_name = table.alias_name_.empty() ? table.table_name_ : table.alias_name_;
+    OZ(occupied.push_back({sql_bytes(visible_name)}));
+  }
+  if (OB_SUCC(ret)) {
+    const auto generated = binding::allocate_source_name(
+        kind, last_id, {occupied.get_data(), static_cast<size_t>(occupied.count())});
+    if (generated.name.empty()) {
+      ret = OB_SIZE_OVERFLOW;
+    } else {
+      last_id = generated.id;
+      OZ(ob_write_string(allocator, syntax_text(generated.name), name));
+    }
   }
   return ret;
 }

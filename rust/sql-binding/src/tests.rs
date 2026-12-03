@@ -506,6 +506,20 @@ fn values_query_exposes_integer_rows_and_ordinal_column_names() {
 }
 
 #[test]
+fn generated_source_names_skip_visible_aliases_and_share_the_supplied_sequence() {
+    use crate::sources::GeneratedSourceKind;
+
+    let (id, function) = GeneratedSourceKind::Function.allocate(0, |candidate| {
+        candidate.eq_ignore_ascii_case(b"func_table1")
+    }).unwrap();
+    assert_eq!((id, function.as_slice()), (2, b"FUNC_TABLE2".as_slice()));
+
+    let (id, values) = GeneratedSourceKind::Values.allocate(id, |_| false).unwrap();
+    assert_eq!((id, values.as_slice()), (3, b"VALUES_TABLE3".as_slice()));
+    assert!(GeneratedSourceKind::View.allocate(i64::MAX, |_| false).is_none());
+}
+
+#[test]
 fn generator_table_exposes_column_value_through_star_only() {
     let sql = b"SELECT g.* FROM TABLE(GENERATOR(3)) g";
     let parsed = parse_query(sql);

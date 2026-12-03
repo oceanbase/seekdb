@@ -33,6 +33,38 @@ use crate::{
 };
 
 #[derive(Clone, Copy)]
+pub(crate) enum GeneratedSourceKind {
+    View,
+    Temp,
+    AnonymousView,
+    Function,
+    Values,
+}
+
+impl GeneratedSourceKind {
+    pub(crate) fn allocate(
+        self,
+        mut last_id: i64,
+        mut is_taken: impl FnMut(&[u8]) -> bool,
+    ) -> Option<(i64, Vec<u8>)> {
+        let prefix = match self {
+            Self::View => "VIEW",
+            Self::Temp => "TEMP",
+            Self::AnonymousView => "ANONYMOUS_VIEW",
+            Self::Function => "FUNC_TABLE",
+            Self::Values => "VALUES_TABLE",
+        };
+        loop {
+            last_id = last_id.checked_add(1)?;
+            let name = format!("{prefix}{last_id}").into_bytes();
+            if !is_taken(&name) {
+                return Some((last_id, name));
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 pub struct SourceId(pub usize);
 
 pub(crate) struct BoundUnnest<'sql>(UnnestTable<'sql>);
