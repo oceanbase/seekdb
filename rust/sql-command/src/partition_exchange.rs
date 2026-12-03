@@ -216,9 +216,143 @@ fn parent_count<C: Catalog>(catalog: &mut C) -> Result<i64, Error<C::Error>> {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum AuxiliaryKind {
+    LocalIndex,
+    LobMeta,
+    LobPiece,
+    Other,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum AuxiliaryError<E> {
+    Catalog(E),
+    InvalidKind,
+    Definitions,
+    Allocation,
+}
+
+pub(crate) trait AuxiliaryCatalog {
+    type Error;
+
+    fn kind(&self, incoming: bool, slot: usize) -> Result<AuxiliaryKind, Self::Error>;
+    fn index_name(&self, incoming: bool, slot: usize) -> Result<&[u8], Self::Error>;
+    fn check_index(&mut self, base: usize, incoming: usize) -> Result<(), Self::Error>;
+    fn record(&mut self, base: usize, incoming: usize) -> Result<(), Self::Error>;
+}
+
+pub(crate) fn map_auxiliary_tables<C: AuxiliaryCatalog>(
+    catalog: &mut C,
+    base_count: usize,
+    incoming_count: usize,
+) -> Result<(), AuxiliaryError<C::Error>> {
+    use AuxiliaryKind::{LobMeta, LobPiece, LocalIndex};
+
+    if base_count != incoming_count {
+        return Err(AuxiliaryError::Definitions);
+    }
+    let mut used = Vec::new();
+    used.try_reserve_exact(incoming_count)
+        .map_err(|_| AuxiliaryError::Allocation)?;
+    used.resize(incoming_count, false);
+    for base in 0..base_count {
+        let base_kind = catalog.kind(false, base).map_err(AuxiliaryError::Catalog)?;
+        if matches!(base_kind, AuxiliaryKind::Other) {
+            return Err(AuxiliaryError::InvalidKind);
+        }
+        let mut paired = false;
+        for (incoming, used) in used.iter_mut().enumerate() {
+            let kind = catalog.kind(true, incoming).map_err(AuxiliaryError::Catalog)?;
+            if *used {
+                continue;
+            }
+            match (base_kind, kind) {
+                (LocalIndex, LocalIndex) => {
+                    let base_name = catalog.index_name(false, base).map_err(AuxiliaryError::Catalog)?;
+                    let incoming_name = catalog.index_name(true, incoming).map_err(AuxiliaryError::Catalog)?;
+                    if base_name != incoming_name {
+                        continue;
+                    }
+                    catalog.check_index(base, incoming).map_err(AuxiliaryError::Catalog)?;
+                }
+                (LobMeta, LobMeta) | (LobPiece, LobPiece) => {}
+                _ => continue,
+            }
+            catalog.record(base, incoming).map_err(AuxiliaryError::Catalog)?;
+            *used = true;
+            paired = true;
+            break;
+        }
+        if !paired {
+            return Err(AuxiliaryError::Definitions);
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct AuxiliaryTables<'a> {
+        base: &'a [(AuxiliaryKind, &'a [u8])],
+        incoming: &'a [(AuxiliaryKind, &'a [u8])],
+        incompatible: Option<usize>,
+        pairs: Vec<(usize, usize)>,
+    }
+
+    impl AuxiliaryCatalog for AuxiliaryTables<'_> {
+        type Error = usize;
+
+        fn kind(&self, incoming: bool, slot: usize) -> Result<AuxiliaryKind, usize> {
+            Ok(if incoming { self.incoming } else { self.base }[slot].0)
+        }
+
+        fn index_name(&self, incoming: bool, slot: usize) -> Result<&[u8], usize> {
+            Ok(if incoming { self.incoming } else { self.base }[slot].1)
+        }
+
+        fn check_index(&mut self, _: usize, incoming: usize) -> Result<(), usize> {
+            if self.incompatible == Some(incoming) { Err(incoming) } else { Ok(()) }
+        }
+
+        fn record(&mut self, base: usize, incoming: usize) -> Result<(), usize> {
+            self.pairs.push((base, incoming));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn auxiliary_pairing_uses_exact_index_names_and_lob_kinds_once() {
+        use AuxiliaryKind::*;
+        let mut catalog = AuxiliaryTables {
+            base: &[(LocalIndex, b"I"), (LocalIndex, b"i"), (LobMeta, b""), (LobPiece, b"")],
+            incoming: &[(LobPiece, b""), (LocalIndex, b"i"), (LobMeta, b""), (LocalIndex, b"I")],
+            incompatible: None,
+            pairs: Vec::new(),
+        };
+        assert_eq!(map_auxiliary_tables(&mut catalog, 4, 4), Ok(()));
+        assert_eq!(catalog.pairs, [(0, 3), (1, 1), (2, 2), (3, 0)]);
+
+        catalog.base = &[(LocalIndex, b"i"), (LocalIndex, b"i")];
+        catalog.incoming = &[(LocalIndex, b"i"), (LocalIndex, b"I")];
+        catalog.pairs.clear();
+        assert_eq!(map_auxiliary_tables(&mut catalog, 2, 2), Err(AuxiliaryError::Definitions));
+        assert_eq!(catalog.pairs, [(0, 0)]);
+    }
+
+    #[test]
+    fn auxiliary_pairing_returns_the_first_matching_indexes_compatibility_error() {
+        use AuxiliaryKind::LocalIndex;
+        let mut catalog = AuxiliaryTables {
+            base: &[(LocalIndex, b"i"), (LocalIndex, b"j")],
+            incoming: &[(LocalIndex, b"i"), (LocalIndex, b"i")],
+            incompatible: Some(0),
+            pairs: Vec::new(),
+        };
+        assert_eq!(map_auxiliary_tables(&mut catalog, 2, 2), Err(AuxiliaryError::Catalog(0)));
+        assert!(catalog.pairs.is_empty());
+    }
 
     #[test]
     fn tablet_sources_follow_the_admitted_exchange_and_require_valid_source_indexes() {

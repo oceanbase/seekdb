@@ -28,6 +28,7 @@ namespace oceanbase
 namespace sql::command
 {
 struct ExchangeCompatibilityCatalog;
+struct ExchangeAuxiliaryCatalog;
 }
 
 namespace share
@@ -93,6 +94,7 @@ static inline bool is_partition_exchange_between_subpart_and_part(const ObPartit
 class ObPartitionExchange
 {
   friend struct sql::command::ExchangeCompatibilityCatalog;
+  friend struct sql::command::ExchangeAuxiliaryCatalog;
 public:
   explicit ObPartitionExchange(ObDDLService &ddl_service,
                                const bool is_part_id_exchanged = true);
@@ -189,17 +191,6 @@ protected:
   int generate_auxiliary_table_mapping_(const ObTableSchema &base_data_table_schema,
                                         const ObTableSchema &inc_data_table_schema,
                                         ObSchemaGetterGuard &schema_guard);
-  int generate_local_storage_index_and_lob_table_mapping_(const ObTableSchema &base_table_schema,
-                                                          ObIArray<const ObTableSchema*> &inc_table_schemas,
-                                                          ObIArray<bool> &used_nt_schema_flag);
-  int generate_local_storage_index_table_mapping_in_mysql_mode_(const ObTableSchema &base_table_schema,
-                                                                ObIArray<const ObTableSchema*> &inc_table_schemas,
-                                                                ObIArray<bool> &used_nt_schema_flag,
-                                                                bool &find_related_nt_schema);
-  int generate_lob_table_mapping_(const ObTableSchema &base_table_schema,
-                                  ObIArray<const ObTableSchema*> &inc_table_schemas,
-                                  ObIArray<bool> &used_nt_schema_flag,
-                                  bool &find_related_nt_schema);
   int update_index_status_(const uint64_t table_id,
                            const share::schema::ObIndexStatus status,
                            const bool in_offline_ddl_white_list,

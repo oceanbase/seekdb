@@ -1457,6 +1457,11 @@ mod ffi {
         ForeignKeys, Autoincrement, OriginalDefault, GeneratedKind, Allocation,
     }
     struct ExchangeCompatibilityResult { code: i32, status: ExchangeCompatibilityStatus }
+    enum ExchangeAuxiliaryKind { LocalIndex, LobMeta, LobPiece, Other }
+    struct ExchangeAuxiliaryMember { code: i32, kind: ExchangeAuxiliaryKind }
+    struct ExchangeAuxiliaryName<'a> { code: i32, name: &'a [u8] }
+    enum ExchangeAuxiliaryStatus { Mapped, InvalidKind, Definitions, Allocation }
+    struct ExchangeAuxiliaryResult { code: i32, status: ExchangeAuxiliaryStatus }
 
     struct PartitionNameFact {
         code: i32,
@@ -3864,6 +3869,19 @@ mod ffi {
         type ExchangePartitionCatalog;
         type ExchangeTabletCatalog;
         type ExchangeCompatibilityCatalog;
+        type ExchangeAuxiliaryCatalog;
+        fn read_exchange_auxiliary_member(
+            catalog: &ExchangeAuxiliaryCatalog, incoming: bool, slot: usize,
+        ) -> ExchangeAuxiliaryMember;
+        unsafe fn read_exchange_auxiliary_name<'a>(
+            catalog: &'a ExchangeAuxiliaryCatalog, incoming: bool, slot: usize,
+        ) -> ExchangeAuxiliaryName<'a>;
+        fn check_exchange_auxiliary_index(
+            catalog: Pin<&mut ExchangeAuxiliaryCatalog>, base: usize, incoming: usize,
+        ) -> i32;
+        fn record_exchange_auxiliary_pair(
+            catalog: Pin<&mut ExchangeAuxiliaryCatalog>, base: usize, incoming: usize,
+        ) -> i32;
         fn check_exchange_dependency(catalog: &ExchangeCompatibilityCatalog, dependency: ExchangeDependency) -> i32;
         fn next_exchange_column(catalog: Pin<&mut ExchangeCompatibilityCatalog>, incoming: bool) -> ExchangeColumn;
         fn read_exchange_column_pair(catalog: &ExchangeCompatibilityCatalog) -> ExchangeColumnPair;
@@ -4848,6 +4866,9 @@ mod ffi {
         fn validate_exchange_compatibility(
             catalog: Pin<&mut ExchangeCompatibilityCatalog>, facts: ExchangeTableFacts, data_table: bool,
         ) -> ExchangeCompatibilityResult;
+        fn map_exchange_auxiliary_tables(
+            catalog: Pin<&mut ExchangeAuxiliaryCatalog>, base_count: usize, incoming_count: usize,
+        ) -> ExchangeAuxiliaryResult;
         fn map_local_index_partition_names(
             catalog: Pin<&mut LocalIndexPartitionCatalog>, context: LocalIndexPartitionContext, subpartition: bool,
         ) -> LocalIndexPartitionResult;
@@ -10912,6 +10933,56 @@ fn validate_exchange_compatibility(
         Err(Error::Allocation) => (0, Status::Allocation),
     };
     ffi::ExchangeCompatibilityResult { code, status }
+}
+
+struct ExchangeAuxiliaryWire<'a>(Pin<&'a mut ffi::ExchangeAuxiliaryCatalog>);
+
+impl crate::partition_exchange::AuxiliaryCatalog for ExchangeAuxiliaryWire<'_> {
+    type Error = i32;
+
+    fn kind(&self, incoming: bool, slot: usize) -> Result<crate::partition_exchange::AuxiliaryKind, i32> {
+        use crate::partition_exchange::AuxiliaryKind;
+        use ffi::ExchangeAuxiliaryKind as Wire;
+        let member = ffi::read_exchange_auxiliary_member(&self.0, incoming, slot);
+        service_result(member.code)?;
+        Ok(match member.kind {
+            Wire::LocalIndex => AuxiliaryKind::LocalIndex,
+            Wire::LobMeta => AuxiliaryKind::LobMeta,
+            Wire::LobPiece => AuxiliaryKind::LobPiece,
+            _ => AuxiliaryKind::Other,
+        })
+    }
+
+    fn index_name(&self, incoming: bool, slot: usize) -> Result<&[u8], i32> {
+        // The bytes borrow immutable table schemas pinned by the caller's schema guard.
+        let result = unsafe { ffi::read_exchange_auxiliary_name(&self.0, incoming, slot) };
+        service_result(result.code).map(|()| result.name)
+    }
+
+    fn check_index(&mut self, base: usize, incoming: usize) -> Result<(), i32> {
+        service_result(ffi::check_exchange_auxiliary_index(self.0.as_mut(), base, incoming))
+    }
+
+    fn record(&mut self, base: usize, incoming: usize) -> Result<(), i32> {
+        service_result(ffi::record_exchange_auxiliary_pair(self.0.as_mut(), base, incoming))
+    }
+}
+
+fn map_exchange_auxiliary_tables(
+    catalog: Pin<&mut ffi::ExchangeAuxiliaryCatalog>, base_count: usize, incoming_count: usize,
+) -> ffi::ExchangeAuxiliaryResult {
+    use crate::partition_exchange::{AuxiliaryError, map_auxiliary_tables};
+    use ffi::ExchangeAuxiliaryStatus as Status;
+    let (code, status) = match map_auxiliary_tables(
+        &mut ExchangeAuxiliaryWire(catalog), base_count, incoming_count,
+    ) {
+        Ok(()) => (0, Status::Mapped),
+        Err(AuxiliaryError::Catalog(code)) => (code, Status::Mapped),
+        Err(AuxiliaryError::InvalidKind) => (0, Status::InvalidKind),
+        Err(AuxiliaryError::Definitions) => (0, Status::Definitions),
+        Err(AuxiliaryError::Allocation) => (0, Status::Allocation),
+    };
+    ffi::ExchangeAuxiliaryResult { code, status }
 }
 
 struct ExchangeTabletWire<'a>(Pin<&'a mut ffi::ExchangeTabletCatalog>);

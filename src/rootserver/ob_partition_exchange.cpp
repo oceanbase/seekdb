@@ -272,6 +272,66 @@ bool compare_exchange_constraint(const ExchangeCompatibilityCatalog &catalog, si
   return catalog.base.constraint_begin()[base]->is_match_partition_exchange_constraint_conditions(
       *catalog.incoming.constraint_begin()[incoming]);
 }
+
+struct ExchangeAuxiliaryCatalog
+{
+  rootserver::ObPartitionExchange &exchange;
+  const ObIArray<const ObTableSchema *> &base;
+  const ObIArray<const ObTableSchema *> &incoming;
+
+  int check_index(size_t base_slot, size_t incoming_slot)
+  {
+    return exchange.check_exchange_compatibility_(
+        *base.at(base_slot), *incoming.at(incoming_slot), nullptr, nullptr);
+  }
+
+  int record(size_t base_slot, size_t incoming_slot)
+  {
+    return exchange.used_pt_nt_id_map_.set_refactored(
+        base.at(base_slot)->get_table_id(), incoming.at(incoming_slot)->get_table_id());
+  }
+};
+
+ExchangeAuxiliaryMember read_exchange_auxiliary_member(const ExchangeAuxiliaryCatalog &catalog,
+    bool incoming, size_t slot) noexcept
+{
+  using Kind = ExchangeAuxiliaryKind;
+  const auto *schema = (incoming ? catalog.incoming : catalog.base).at(slot);
+  if (schema == nullptr) {
+    return {OB_ERR_UNEXPECTED, Kind::Other};
+  }
+  if (schema->is_index_local_storage()) {
+    return {OB_SUCCESS, Kind::LocalIndex};
+  }
+  if (schema->is_aux_lob_meta_table()) {
+    return {OB_SUCCESS, Kind::LobMeta};
+  }
+  if (schema->is_aux_lob_piece_table()) {
+    return {OB_SUCCESS, Kind::LobPiece};
+  }
+  return {OB_SUCCESS, Kind::Other};
+}
+
+ExchangeAuxiliaryName read_exchange_auxiliary_name(const ExchangeAuxiliaryCatalog &catalog,
+    bool incoming, size_t slot) noexcept
+{
+  ObString name;
+  const int ret = (incoming ? catalog.incoming : catalog.base).at(slot)->get_index_name(name);
+  if (ret != OB_SUCCESS) {
+    return {ret, {}};
+  }
+  return {OB_SUCCESS, {reinterpret_cast<const uint8_t *>(name.ptr()), static_cast<size_t>(name.length())}};
+}
+
+int32_t check_exchange_auxiliary_index(ExchangeAuxiliaryCatalog &catalog, size_t base, size_t incoming) noexcept
+{
+  return catalog.check_index(base, incoming);
+}
+
+int32_t record_exchange_auxiliary_pair(ExchangeAuxiliaryCatalog &catalog, size_t base, size_t incoming) noexcept
+{
+  return catalog.record(base, incoming);
+}
 } // namespace sql::command
 
 namespace rootserver
@@ -1515,103 +1575,25 @@ int ObPartitionExchange::generate_auxiliary_table_mapping_(const ObTableSchema &
   int ret = OB_SUCCESS;
   ObArray<const ObTableSchema*> base_table_schemas;
   ObArray<const ObTableSchema*> inc_table_schemas;
-  ObArray<bool> used_nt_schema_flag;
-  bool is_equal = false;
   if (OB_UNLIKELY(!used_pt_nt_id_map_.created())) {
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(get_local_storage_index_and_lob_table_schemas_(base_data_table_schema, base_table_schemas, unused_pt_index_id_, schema_guard))) {
   } else if (OB_FAIL(get_local_storage_index_and_lob_table_schemas_(inc_data_table_schema, inc_table_schemas, unused_nt_index_id_, schema_guard))) {
-  } else if (OB_UNLIKELY(base_table_schemas.count() != inc_table_schemas.count())) {
-    ret = OB_TABLES_DIFFERENT_DEFINITIONS;
   } else {
-    for (int64_t i = 0; OB_SUCC(ret) && i < inc_table_schemas.count(); i++) {
-      if (OB_FAIL(used_nt_schema_flag.push_back(false))) {
-      }
+    using Status = sql::command::ExchangeAuxiliaryStatus;
+    sql::command::ExchangeAuxiliaryCatalog catalog{*this, base_table_schemas, inc_table_schemas};
+    const auto result = sql::command::map_exchange_auxiliary_tables(
+        catalog, base_table_schemas.count(), inc_table_schemas.count());
+    if (result.code != OB_SUCCESS) {
+      return result.code;
     }
-    for (int64_t i = 0; OB_SUCC(ret) && i < base_table_schemas.count(); i++) {
-      // for each base table, find a one-to-one corresponding table in the inc table
-      if (OB_FAIL(generate_local_storage_index_and_lob_table_mapping_(*base_table_schemas.at(i), inc_table_schemas, used_nt_schema_flag))) {
-      }
+    switch (result.status) {
+      case Status::Mapped: return OB_SUCCESS;
+      case Status::InvalidKind: return OB_INVALID_ARGUMENT;
+      case Status::Definitions: return OB_TABLES_DIFFERENT_DEFINITIONS;
+      case Status::Allocation: return OB_ALLOCATE_MEMORY_FAILED;
     }
-  }
-  return ret;
-}
-
-int ObPartitionExchange::generate_local_storage_index_and_lob_table_mapping_(const ObTableSchema &base_table_schema,
-                                                                             ObIArray<const ObTableSchema*> &inc_table_schemas,
-                                                                             ObIArray<bool> &used_nt_schema_flag)
-{
-  int ret = OB_SUCCESS;
-  bool find_related_nt_schema = false;
-  if (OB_UNLIKELY((!base_table_schema.is_index_local_storage() && !base_table_schema.is_aux_lob_table()) || inc_table_schemas.count() != used_nt_schema_flag.count())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (base_table_schema.is_index_local_storage()) {
-    if (OB_FAIL(generate_local_storage_index_table_mapping_in_mysql_mode_(base_table_schema, inc_table_schemas, used_nt_schema_flag, find_related_nt_schema))) {
-    } else if (!find_related_nt_schema) {
-      ret = OB_TABLES_DIFFERENT_DEFINITIONS;
-    }
-  } else if (OB_FAIL(generate_lob_table_mapping_(base_table_schema, inc_table_schemas, used_nt_schema_flag, find_related_nt_schema))){
-  } else if (!find_related_nt_schema) {
-    ret = OB_TABLES_DIFFERENT_DEFINITIONS;
-  }
-  return ret;
-}
-
-int ObPartitionExchange::generate_local_storage_index_table_mapping_in_mysql_mode_(const ObTableSchema &base_table_schema,
-                                                                                   ObIArray<const ObTableSchema*> &inc_table_schemas,
-                                                                                   ObIArray<bool> &used_nt_schema_flag,
-                                                                                   bool &find_related_nt_schema)
-{
-  int ret = OB_SUCCESS;
-  find_related_nt_schema = false;
-  if (OB_UNLIKELY(!base_table_schema.is_index_local_storage() || inc_table_schemas.count() != used_nt_schema_flag.count())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    for (int64_t i = 0; OB_SUCC(ret) && !find_related_nt_schema && i < inc_table_schemas.count(); i++) {
-      ObString pt_index_name;
-      ObString nt_index_name;
-      if (OB_ISNULL(inc_table_schemas.at(i))) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (!inc_table_schemas.at(i)->is_index_local_storage() || used_nt_schema_flag.at(i)) {
-      } else if (OB_FAIL(base_table_schema.get_index_name(pt_index_name))) {
-      } else if (OB_FAIL(inc_table_schemas.at(i)->get_index_name(nt_index_name))) {
-      } else if (0 == pt_index_name.compare(nt_index_name)) {
-        if (OB_FAIL(check_exchange_compatibility_(base_table_schema, *inc_table_schemas.at(i), nullptr, nullptr))) {
-        } else {
-          find_related_nt_schema = true;
-          used_nt_schema_flag.at(i) = true;
-          if (OB_FAIL(used_pt_nt_id_map_.set_refactored(base_table_schema.get_table_id(), inc_table_schemas.at(i)->get_table_id()))) {
-          }
-        }
-      } else {
-      }
-    }
-  }
-  return ret;
-}
-
-int ObPartitionExchange::generate_lob_table_mapping_(const ObTableSchema &base_table_schema,
-                                                     ObIArray<const ObTableSchema*> &inc_table_schemas,
-                                                     ObIArray<bool> &used_nt_schema_flag,
-                                                     bool &find_related_nt_schema)
-{
-  int ret = OB_SUCCESS;
-  bool is_equal = false;
-  find_related_nt_schema = false;
-  if (OB_UNLIKELY(!base_table_schema.is_aux_lob_table() || inc_table_schemas.count() != used_nt_schema_flag.count())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    for (int64_t i = 0; OB_SUCC(ret) && !find_related_nt_schema && i < inc_table_schemas.count(); i++) {
-      if (OB_ISNULL(inc_table_schemas.at(i))) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (!inc_table_schemas.at(i)->is_aux_lob_table() || used_nt_schema_flag.at(i)) {
-      } else if ((base_table_schema.is_aux_lob_meta_table() && inc_table_schemas.at(i)->is_aux_lob_meta_table()) || (base_table_schema.is_aux_lob_piece_table() && inc_table_schemas.at(i)->is_aux_lob_piece_table())) {
-        find_related_nt_schema = true;
-        used_nt_schema_flag.at(i) = true;
-        if (OB_FAIL(used_pt_nt_id_map_.set_refactored(base_table_schema.get_table_id(), inc_table_schemas.at(i)->get_table_id()))) {
-        }
-      }
-    }
+    ret = OB_ERR_UNEXPECTED;
   }
   return ret;
 }

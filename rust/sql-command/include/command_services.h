@@ -339,6 +339,15 @@ struct PrimaryRoutingColumns;
 struct PartitionRemovalCatalog;
 struct ExchangePartitionCatalog;
 struct ExchangeCompatibilityCatalog;
+struct ExchangeAuxiliaryCatalog;
+struct ExchangeAuxiliaryMember;
+struct ExchangeAuxiliaryName;
+ExchangeAuxiliaryMember read_exchange_auxiliary_member(const ExchangeAuxiliaryCatalog &catalog,
+    bool incoming, size_t slot) noexcept;
+ExchangeAuxiliaryName read_exchange_auxiliary_name(const ExchangeAuxiliaryCatalog &catalog,
+    bool incoming, size_t slot) noexcept;
+int32_t check_exchange_auxiliary_index(ExchangeAuxiliaryCatalog &catalog, size_t base, size_t incoming) noexcept;
+int32_t record_exchange_auxiliary_pair(ExchangeAuxiliaryCatalog &catalog, size_t base, size_t incoming) noexcept;
 struct ExchangeColumn;
 struct ExchangeColumnPair;
 struct ExchangeValueEquality;

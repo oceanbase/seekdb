@@ -512,4 +512,17 @@ ALTER TABLE pxc_base EXCHANGE PARTITION lo WITH TABLE pxc_swap WITHOUT VALIDATIO
 SELECT a,b,c FROM pxc_base FORCE INDEX(ic) WHERE c IN(11,12,21) ORDER BY a;
 SELECT a,b,c FROM pxc_swap FORCE INDEX(ic) WHERE c IN(11,12) ORDER BY a;
 DROP TABLE px_base, px_format, px_type, px_default, px_nullable, px_auto, px_no_index, px_check, px_good, px_gbase, px_gother, px_same, pxc_base, pxc_swap, pxc_wrong;
+CREATE TABLE pax_base (a INT PRIMARY KEY,b INT,c INT,body LONGTEXT,KEY ib(b),KEY ic(c)) PARTITION BY RANGE(a) (PARTITION lo VALUES LESS THAN(10),PARTITION hi VALUES LESS THAN(MAXVALUE));
+CREATE TABLE pax_bad (a INT PRIMARY KEY,b INT,c INT,body LONGTEXT,KEY jb(b),KEY jc(c));
+CREATE TABLE pax_swap (a INT PRIMARY KEY,b INT,c INT,body LONGTEXT,KEY ic(c),KEY ib(b));
+INSERT INTO pax_base VALUES(1,2,3,REPEAT('a',19000)),(11,12,13,REPEAT('b',22000));
+INSERT INTO pax_swap VALUES(2,4,6,REPEAT('xy',12000));
+--error 1736
+ALTER TABLE pax_base EXCHANGE PARTITION lo WITH TABLE pax_bad WITHOUT VALIDATION;
+SELECT a,b,c,LENGTH(body),MD5(body) FROM pax_base FORCE INDEX(ib) WHERE b IN(2,4,12) ORDER BY a;
+ALTER TABLE pax_base EXCHANGE PARTITION lo WITH TABLE pax_swap WITHOUT VALIDATION;
+SELECT a,b,c,LENGTH(body),MD5(body) FROM pax_base FORCE INDEX(ib) WHERE b IN(2,4,12) ORDER BY a;
+SELECT a,b,c,LENGTH(body),MD5(body) FROM pax_base FORCE INDEX(ic) WHERE c IN(3,6,13) ORDER BY a;
+SELECT a,b,c,LENGTH(body),MD5(body) FROM pax_swap FORCE INDEX(ib) WHERE b IN(2,4) ORDER BY a;
+SELECT a,b,c,LENGTH(body),MD5(body) FROM pax_swap FORCE INDEX(ic) WHERE c IN(3,6) ORDER BY a;
 DROP DATABASE ddl_partition_binding;

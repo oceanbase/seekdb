@@ -1166,4 +1166,30 @@ SELECT a,b,c FROM pxc_swap FORCE INDEX(ic) WHERE c IN(11,12) ORDER BY a;
 a	b	c
 1	2	11
 DROP TABLE px_base, px_format, px_type, px_default, px_nullable, px_auto, px_no_index, px_check, px_good, px_gbase, px_gother, px_same, pxc_base, pxc_swap, pxc_wrong;
+CREATE TABLE pax_base (a INT PRIMARY KEY,b INT,c INT,body LONGTEXT,KEY ib(b),KEY ic(c)) PARTITION BY RANGE(a) (PARTITION lo VALUES LESS THAN(10),PARTITION hi VALUES LESS THAN(MAXVALUE));
+CREATE TABLE pax_bad (a INT PRIMARY KEY,b INT,c INT,body LONGTEXT,KEY jb(b),KEY jc(c));
+CREATE TABLE pax_swap (a INT PRIMARY KEY,b INT,c INT,body LONGTEXT,KEY ic(c),KEY ib(b));
+INSERT INTO pax_base VALUES(1,2,3,REPEAT('a',19000)),(11,12,13,REPEAT('b',22000));
+INSERT INTO pax_swap VALUES(2,4,6,REPEAT('xy',12000));
+ALTER TABLE pax_base EXCHANGE PARTITION lo WITH TABLE pax_bad WITHOUT VALIDATION;
+ERROR HY000: Tables have different definitions
+SELECT a,b,c,LENGTH(body),MD5(body) FROM pax_base FORCE INDEX(ib) WHERE b IN(2,4,12) ORDER BY a;
+a	b	c	LENGTH(body)	MD5(body)
+1	2	3	19000	006bb2ecb497c40d06f234653a28fbb8
+11	12	13	22000	43dc71301848e7ab81fa108767f8b4ef
+ALTER TABLE pax_base EXCHANGE PARTITION lo WITH TABLE pax_swap WITHOUT VALIDATION;
+SELECT a,b,c,LENGTH(body),MD5(body) FROM pax_base FORCE INDEX(ib) WHERE b IN(2,4,12) ORDER BY a;
+a	b	c	LENGTH(body)	MD5(body)
+2	4	6	24000	b802938d97bd43ee59dd81cc60c39528
+11	12	13	22000	43dc71301848e7ab81fa108767f8b4ef
+SELECT a,b,c,LENGTH(body),MD5(body) FROM pax_base FORCE INDEX(ic) WHERE c IN(3,6,13) ORDER BY a;
+a	b	c	LENGTH(body)	MD5(body)
+2	4	6	24000	b802938d97bd43ee59dd81cc60c39528
+11	12	13	22000	43dc71301848e7ab81fa108767f8b4ef
+SELECT a,b,c,LENGTH(body),MD5(body) FROM pax_swap FORCE INDEX(ib) WHERE b IN(2,4) ORDER BY a;
+a	b	c	LENGTH(body)	MD5(body)
+1	2	3	19000	006bb2ecb497c40d06f234653a28fbb8
+SELECT a,b,c,LENGTH(body),MD5(body) FROM pax_swap FORCE INDEX(ic) WHERE c IN(3,6) ORDER BY a;
+a	b	c	LENGTH(body)	MD5(body)
+1	2	3	19000	006bb2ecb497c40d06f234653a28fbb8
 DROP DATABASE ddl_partition_binding;
