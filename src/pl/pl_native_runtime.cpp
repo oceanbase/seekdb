@@ -2869,12 +2869,14 @@ static int prepare_package_defaults(NativeSqlPrepareContext &context, const ObPL
       if (supported) {
         ObString text = effective;
         ParsedSql parsed;
+        const auto dtc_params = context.session_.get_dtc_params();
         OZ (ObSQLUtils::convert_sql_text_from_schema_for_resolve(
-            context.allocator_, context.session_.get_dtc_params(), text));
+            context.allocator_, dtc_params, text));
         OZ (ObRawExprUtils::parse_default_expr_from_str(text, context.allocator_, parsed));
         CK (OB_NOT_NULL(parsed.statement()));
         if (OB_SUCC(ret)) {
-          auto compiled = runtime::compile_parameter_default(*parsed.statement(), to_routine_type(*type));
+          auto compiled = runtime::compile_parameter_default(
+              *parsed.statement(), to_routine_type(*type), native_text_kind(dtc_params.connection_collation_));
           supported = compiled.supported;
           if (supported) {
             ObObj value;

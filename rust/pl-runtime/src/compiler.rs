@@ -5174,13 +5174,29 @@ impl<'a> Binder<'a> {
     }
 }
 
-/// Convert a numeric or NULL parameter default when conversion cannot truncate or warn.
-pub fn compile_numeric_parameter_default(syntax: &Node, target: SqlType) -> Option<Value> {
+/// Bind a literal parameter default whose conversion is exact.
+pub fn compile_parameter_default(syntax: &Node, target: SqlType, source_is_utf8: bool) -> Option<Value> {
     use sql_decimal::{AssignmentContext, AssignmentMode, assign_decimal};
 
     let input = Input::decode(syntax)?;
+    // Parameter default constants keep the literal bytes, including for fixed-width types.
     match (input, target) {
         (Input::Literal(Value::Null), _) => Some(Value::Null),
+        (Input::String(bytes, chars), SqlType::Varchar(target) | SqlType::Char(target))
+            if source_is_utf8 && chars <= target.max_chars =>
+        {
+            Some(Value::Text(Arc::from(bytes), target.text))
+        }
+        (Input::String(bytes, _), SqlType::Varbinary(target) | SqlType::Binary(target))
+            if source_is_utf8 && bytes.len() <= target.max_bytes as usize =>
+        {
+            Some(Value::Binary(Arc::from(bytes)))
+        }
+        (Input::Literal(Value::Binary(bytes)), SqlType::Varbinary(target) | SqlType::Binary(target))
+            if bytes.len() <= target.max_bytes as usize =>
+        {
+            Some(Value::Binary(bytes))
+        }
         (Input::Integer(value), SqlType::Integer(IntegerType::Signed(width))) => {
             let sign = i128::from(width.unsigned_max() >> 1) + 1;
             (-sign..sign).contains(&value).then_some(Value::Signed(value as i64))

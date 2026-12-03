@@ -48,7 +48,7 @@ const COMPILE_OPTIONS: CompileOptions<'static> = CompileOptions {
 
 #[test]
 fn numeric_parameter_defaults_keep_exact_values_and_defer_invalid_casts() {
-    use crate::compiler::compile_numeric_parameter_default;
+    use crate::compiler::compile_parameter_default;
     use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
     use sql_scalar::{DecimalType, IntegerType, IntegerWidth, SqlType};
 
@@ -58,7 +58,7 @@ fn numeric_parameter_defaults_keep_exact_values_and_defer_invalid_casts() {
     let bind = |source: &[u8], ty| {
         let parsed = parse(source, SqlMode::default(), ParseMode::PlExpression,
             StackBounds { low: 0, high: usize::MAX }).unwrap();
-        compile_numeric_parameter_default(parsed.root(), ty)
+        compile_parameter_default(parsed.root(), ty, false)
     };
 
     assert_eq!(bind(b"-128", signed), Some(Value::Signed(-128)));
@@ -70,6 +70,33 @@ fn numeric_parameter_defaults_keep_exact_values_and_defer_invalid_casts() {
     assert_eq!(bind(b"1.251", decimal), None);
     assert_eq!(bind(b"1000", decimal), None);
     assert_eq!(bind(b"1 + 1", signed), None);
+}
+
+#[test]
+fn string_parameter_defaults_use_character_or_byte_width_and_keep_literal_bytes() {
+    use crate::compiler::compile_parameter_default;
+    use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
+    use sql_scalar::{BinaryStringType, CharacterType, CollationCoercibility, SqlType, TextCollation, TextType};
+
+    let text = TextType::utf8mb4(TextCollation::Utf8mb4Bin, CollationCoercibility::Implicit);
+    let chars = CharacterType { max_chars: 3, text };
+    let bytes = BinaryStringType { max_bytes: 3, coercibility: CollationCoercibility::Implicit };
+    let bind = |source: &str, ty, source_is_utf8| {
+        let parsed = parse(source.as_bytes(), SqlMode::default(), ParseMode::PlExpression,
+            StackBounds { low: 0, high: usize::MAX }).unwrap();
+        compile_parameter_default(parsed.root(), ty, source_is_utf8)
+    };
+
+    assert_eq!(bind("'é猫x'", SqlType::Varchar(chars), true), Some(Value::Text(Arc::from("é猫x".as_bytes()), text)));
+    assert_eq!(bind("'é猫x'", SqlType::Varchar(chars), false), None);
+    assert_eq!(bind("'ab '", SqlType::Char(chars), true), Some(Value::Text(Arc::from(&b"ab "[..]), text)));
+    assert_eq!(bind("'é猫x '", SqlType::Char(chars), true), None);
+    assert_eq!(bind("'é'", SqlType::Varbinary(bytes), true), Some(Value::Binary(Arc::from("é".as_bytes()))));
+    assert_eq!(bind("'é'", SqlType::Varbinary(bytes), false), None);
+    assert_eq!(bind("'é猫'", SqlType::Varbinary(bytes), true), None);
+    assert_eq!(bind("X'00FF'", SqlType::Binary(bytes), false), Some(Value::Binary(Arc::from(&[0, 255][..]))));
+    assert_eq!(bind("b'0000000011111111'", SqlType::Varbinary(bytes), false), Some(Value::Binary(Arc::from(&[0, 255][..]))));
+    assert_eq!(bind("X'00010203'", SqlType::Binary(bytes), true), None);
 }
 
 #[test]
