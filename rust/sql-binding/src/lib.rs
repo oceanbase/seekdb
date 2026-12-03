@@ -119,6 +119,7 @@ pub struct QueryContext<'a> {
     pub div_precision_increment: i16,
     pub inlist_rewrite_threshold: usize,
     pub order_parameter: OrderParameter,
+    pub(crate) unicode_order_columns: bool,
     pub parameterization: Option<&'a ParameterEffects>,
     pub default_database: &'a [u8],
     pub case_sensitive_table_names: bool,
@@ -158,6 +159,7 @@ impl Default for QueryContext<'_> {
             div_precision_increment: 4,
             inlist_rewrite_threshold: usize::MAX,
             order_parameter: OrderParameter::Unsupported,
+            unicode_order_columns: false,
             parameterization: None,
             default_database: &[],
             case_sensitive_table_names: false,
@@ -1302,6 +1304,17 @@ fn ordinary_column_path(node: &Node, hidden_rowid_visible: bool) -> Option<&[Nod
                     && (hidden_rowid_visible || !name.as_text().eq_ignore_ascii_case(b"__pk_increment"))
             })
     })
+}
+
+fn order_column_path(node: &Node) -> Option<&[Node]> {
+    let path = node.column_path()?;
+    let [qualifier @ .., name] = path else { return None };
+    if qualifier.len() > 2 || !qualifier.iter().all(|part| ordinary_identifier(part.as_text())) {
+        return None;
+    }
+    let name = std::str::from_utf8(name.as_text()).ok()?;
+    (!name.is_ascii() && name.chars().count() <= 64
+        && name.chars().all(|character| character.is_alphanumeric() || character == '_')).then_some(path)
 }
 
 fn ordinary_identifier(name: &[u8]) -> bool {

@@ -68,7 +68,6 @@ struct SortInput<'sql> {
 
 enum OrderInput<'sql> {
     Position(i32),
-    Alias(&'sql [u8]),
     Expression(OperandInput<'sql>),
 }
 
@@ -85,6 +84,7 @@ impl<'sql> TailInput<'sql> {
         context: QueryContext<'_>,
         scope: TailScope,
     ) -> Option<Self> {
+        let sort_context = QueryContext { unicode_order_columns: scope == TailScope::Select, ..context };
         let mut keys = Vec::with_capacity(order.len());
         for sort in order {
             let descending = sort.direction == SortDirection::Descending;
@@ -111,12 +111,7 @@ impl<'sql> TailInput<'sql> {
                         }
                     }
                 }
-                _ => match sort.expression.column_path() {
-                    Some([name]) if scope == TailScope::Select && !name.as_text().is_ascii() => {
-                        OrderInput::Alias(name.as_text())
-                    }
-                    _ => OrderInput::Expression(OperandInput::read(sort.expression, context)?),
-                },
+                _ => OrderInput::Expression(OperandInput::read(sort.expression, sort_context)?),
             };
             keys.push(SortInput {
                 value,
@@ -170,12 +165,6 @@ impl<'sql> TailInput<'sql> {
                         index,
                         ty: column.expression.scalar_type(),
                     }
-                }
-                OrderInput::Alias(name) => {
-                    let OutputReference::Found(expression) = order_output_column(scope, name, parameters)? else {
-                        return Ok(None);
-                    };
-                    expression
                 }
                 OrderInput::Expression(operand) => {
                     let preferred = if let OperandInput::Column([name]) = operand {

@@ -21,7 +21,7 @@ use sql_parser::{BinaryOperator, LiteralKind, Node, NodeKind, ParameterLoweringK
 use crate::aggregate::AggregateInput;
 use crate::case::CaseInput;
 use crate::grouping::bind_column_reference;
-use crate::namespace::{bind_column, bind_outer_column, bind_subquery, FulltextMatches, Namespace};
+use crate::namespace::{bind_column, bind_order_column, bind_outer_column, bind_subquery, FulltextMatches, Namespace};
 use crate::predicate::PredicateInput;
 use crate::tail::{order_output_column, OutputReference};
 use crate::types::{ColumnType, ScalarType, BINARY_COLLATION, UTF8MB4_GENERAL_CI};
@@ -235,7 +235,9 @@ impl<'sql> OperandInput<'sql> {
             )
             .map(Self::Constant);
         }
-        if let Some(path) = ordinary_column_path(node, context.hidden_rowid_visible) {
+        if let Some(path) = ordinary_column_path(node, context.hidden_rowid_visible)
+            .or_else(|| context.unicode_order_columns.then(|| crate::order_column_path(node)).flatten())
+        {
             return Some(Self::Column(path));
         }
         if context.allow_inserted_values {
@@ -467,7 +469,12 @@ impl<'sql> OperandInput<'sql> {
                 if let Some(duplicate) = scope.duplicate_key {
                     return duplicate.bind_column(path, scope, context, false);
                 }
-                match bind_column(path, scope, context, location) {
+                let column = if location == ColumnScope::Order {
+                    bind_order_column(path, scope, context, parameters)
+                } else {
+                    bind_column(path, scope, context, location)
+                };
+                match column {
                     Ok(column) => Expression::Column(column),
                     Err(error @ BindError::UnknownColumn(..)) => {
                         if let (ColumnScope::Order, [name]) = (location, *path) {
@@ -476,6 +483,11 @@ impl<'sql> OperandInput<'sql> {
                                 OutputReference::NeedsParameterEquality => return Ok(None),
                                 OutputReference::Missing => (),
                             }
+                        }
+                        if location == ColumnScope::Order && scope.query.is_some_and(|frame| frame.parent.is_some())
+                            && path.iter().any(|name| !name.as_text().is_ascii())
+                        {
+                            return Ok(None);
                         }
                         return bind_outer_column(path, scope, context, location, error);
                     }

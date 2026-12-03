@@ -277,6 +277,27 @@ pub(crate) fn bind_column<E>(
     context: QueryContext<'_>,
     location: ColumnScope,
 ) -> Result<ValueRef, BindError<E>> {
+    bind_column_matching(path, scope, context, location, &<[u8]>::eq_ignore_ascii_case)
+}
+
+pub(crate) fn bind_order_column<E>(
+    path: &[Node],
+    scope: &Namespace<'_, '_>,
+    context: QueryContext<'_>,
+    catalog: &impl crate::BindingCatalog<Error = E>,
+) -> Result<ValueRef, BindError<E>> {
+    bind_column_matching(path, scope, context, ColumnScope::Order, &|left, right| {
+        catalog.identifier_names_equal(left, right)
+    })
+}
+
+fn bind_column_matching<E>(
+    path: &[Node],
+    scope: &Namespace<'_, '_>,
+    context: QueryContext<'_>,
+    location: ColumnScope,
+    names_equal: &impl Fn(&[u8], &[u8]) -> bool,
+) -> Result<ValueRef, BindError<E>> {
     let [qualifier @ .., name] = path else {
         unreachable!("nonempty column path")
     };
@@ -306,7 +327,7 @@ pub(crate) fn bind_column<E>(
             return unique(
                 rows.into_iter()
                     .flatten()
-                    .filter(|column| column.name.eq_ignore_ascii_case(name))
+                    .filter(|column| names_equal(&column.name, name))
                     .map(|column| column.value),
                 diagnostic,
                 location,
@@ -323,7 +344,7 @@ pub(crate) fn bind_column<E>(
                     1
                 };
                 table.columns.iter()
-                    .filter(move |column| column.name.eq_ignore_ascii_case(name))
+                    .filter(move |column| names_equal(&column.name, name))
                     .take(limit)
                     .filter_map(move |column| {
                         let reference = table.column_ref(column);
