@@ -394,7 +394,9 @@ pub(crate) fn validate_execution<C: ExecutionCatalog>(
             auxiliary_tables,
             auxiliary_limit,
             ..
-        } if indexes >= index_limit || auxiliary_tables >= auxiliary_limit => {
+        } if crate::index_definition::index_capacity_exhausted(
+            indexes, index_limit, auxiliary_tables, auxiliary_limit,
+        ) => {
             Err(Operation(IndexLimit))
         }
         ExecutionChange::Add {

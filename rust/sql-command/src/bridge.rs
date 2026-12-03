@@ -2001,6 +2001,46 @@ mod ffi {
         has_document_rowkey: bool,
     }
 
+    enum OnlineIndexAddKind {
+        Ordinary,
+        TextOrArray,
+        Global,
+        Primary,
+    }
+
+    struct OnlineIndexAddRequest {
+        kind: OnlineIndexAddKind,
+        internal: bool,
+        table_partitioned: bool,
+        index_partitioned: bool,
+        has_rowkey: bool,
+        without_primary_key: bool,
+        indexes: i64,
+        index_limit: i64,
+        auxiliary_tables: i64,
+        auxiliary_limit: i64,
+    }
+
+    enum OnlineIndexAddStatus {
+        Create,
+        SkipPrimary,
+        DuplicatePrimary,
+        UnsupportedPrimary,
+        IndexLimit,
+    }
+
+    enum OnlineIndexAddStorage {
+        Current,
+        GlobalLocalStorage,
+        GlobalStorage,
+    }
+
+    struct OnlineIndexAddPlan {
+        code: i32,
+        status: OnlineIndexAddStatus,
+        storage: OnlineIndexAddStorage,
+    }
+
     struct OnlineTaskSchemaVersion {
         code: i32,
         version: i64,
@@ -5511,6 +5551,8 @@ mod ffi {
         fn read_alter_task_constraint(reader: &ConstraintTaskReader, slot: usize) -> AlterTaskConstraint;
         type OnlineAlterValidation;
         type OnlineAlterTransaction;
+        type OnlineIndexTaskCatalog;
+        fn check_online_index_task_conflict(catalog: &OnlineIndexTaskCatalog) -> i32;
         fn read_online_not_null_plan(reader: Pin<&mut OnlineAlterValidation>) -> OnlineNotNullPlan;
         fn prepare_online_validation_step(reader: Pin<&mut OnlineAlterValidation>, step: OnlineAlterStep) -> i32;
         fn read_online_runtime_options(reader: &OnlineAlterTransaction) -> OnlineAlterOptions;
@@ -6307,6 +6349,7 @@ mod ffi {
         fn prepare_online_alter_progressive(reader: Pin<&mut OnlineAlterTransaction>, columns: bool) -> i32;
         fn guard_online_alter_drops(has_drops: bool, instant: bool, task: AlterTableTaskKind) -> bool;
         fn execute_online_alter(reader: Pin<&mut OnlineAlterTransaction>, request: &OnlineAlterRequest) -> i32;
+        fn prepare_online_index_add(catalog: &OnlineIndexTaskCatalog, request: &OnlineIndexAddRequest) -> OnlineIndexAddPlan;
         fn execute_offline_alter(
             transaction: Pin<&mut OfflineAlterTransaction>, request: &OfflineAlterRequest,
         ) -> i32;
@@ -16348,6 +16391,49 @@ fn online_alter_command(step: crate::alter_online_execution::Step) -> Option<ffi
         | Step::RecordForeignKeyValidation => return None,
     };
     Some(command)
+}
+
+fn prepare_online_index_add(
+    catalog: &ffi::OnlineIndexTaskCatalog,
+    request: &ffi::OnlineIndexAddRequest,
+) -> ffi::OnlineIndexAddPlan {
+    use crate::alter_online_index::{self, Admission, Kind, Layout};
+    use ffi::{OnlineIndexAddKind as WireKind, OnlineIndexAddStatus as Status};
+
+    let request = alter_online_index::Request {
+        kind: match request.kind {
+            WireKind::TextOrArray => Kind::TextOrArray,
+            WireKind::Global => Kind::Global,
+            WireKind::Primary => Kind::Primary,
+            _ => Kind::Ordinary,
+        },
+        internal: request.internal,
+        table_partitioned: request.table_partitioned,
+        index_partitioned: request.index_partitioned,
+        has_rowkey: request.has_rowkey,
+        without_primary_key: request.without_primary_key,
+        indexes: request.indexes,
+        index_limit: request.index_limit,
+        auxiliary_tables: request.auxiliary_tables,
+        auxiliary_limit: request.auxiliary_limit,
+    };
+    let (storage, admission) = alter_online_index::prepare(&request, || {
+        service_result(ffi::check_online_index_task_conflict(catalog))
+    });
+    let storage = match storage {
+        Layout::Current => ffi::OnlineIndexAddStorage::Current,
+        Layout::GlobalLocalStorage => ffi::OnlineIndexAddStorage::GlobalLocalStorage,
+        Layout::GlobalStorage => ffi::OnlineIndexAddStorage::GlobalStorage,
+    };
+    let (code, status) = match admission {
+        Admission::Create => (0, Status::Create),
+        Admission::SkipPrimary => (0, Status::SkipPrimary),
+        Admission::DuplicatePrimary => (0, Status::DuplicatePrimary),
+        Admission::UnsupportedPrimary => (0, Status::UnsupportedPrimary),
+        Admission::IndexLimit => (0, Status::IndexLimit),
+        Admission::Conflict(code) => (code, Status::Create),
+    };
+    ffi::OnlineIndexAddPlan { code, status, storage }
 }
 
 fn execute_online_alter(reader: Pin<&mut ffi::OnlineAlterTransaction>, request: &ffi::OnlineAlterRequest) -> i32 {

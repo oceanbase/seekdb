@@ -88,6 +88,17 @@ using namespace transaction::tablelock;
 
 namespace sql::command
 {
+struct OnlineIndexTaskCatalog
+{
+  rootserver::ObDDLService &service;
+  uint64_t table_id;
+};
+
+int32_t check_online_index_task_conflict(const OnlineIndexTaskCatalog &catalog) noexcept
+{
+  return catalog.service.check_fts_index_conflict(catalog.table_id);
+}
+
 struct IndexCatalogNames
 {
   rootserver::ObDDLService &service;
@@ -6216,6 +6227,28 @@ int ObDDLService::check_index_on_foreign_key(const ObTableSchema *index_table_sc
   return ret;
 }
 
+static sql::command::OnlineIndexAddKind online_index_add_kind(ObIndexType type)
+{
+  using Kind = sql::command::OnlineIndexAddKind;
+  switch (type) {
+    case INDEX_TYPE_PRIMARY: return Kind::Primary;
+    case INDEX_TYPE_NORMAL_GLOBAL:
+    case INDEX_TYPE_UNIQUE_GLOBAL:
+    case INDEX_TYPE_SPATIAL_GLOBAL: return Kind::Global;
+    default: return share::schema::is_fts_or_multivalue_index(type) ? Kind::TextOrArray : Kind::Ordinary;
+  }
+}
+
+static ObIndexType global_index_local_storage_type(ObIndexType type)
+{
+  switch (type) {
+    case INDEX_TYPE_NORMAL_GLOBAL: return INDEX_TYPE_NORMAL_GLOBAL_LOCAL_STORAGE;
+    case INDEX_TYPE_UNIQUE_GLOBAL: return INDEX_TYPE_UNIQUE_GLOBAL_LOCAL_STORAGE;
+    case INDEX_TYPE_SPATIAL_GLOBAL: return INDEX_TYPE_SPATIAL_GLOBAL_LOCAL_STORAGE;
+    default: return type;
+  }
+}
+
 int ObDDLService::alter_table_index(obcall::ObAlterTableArg &alter_table_arg,
                                     const ObTableSchema &origin_table_schema,
                                     ObTableSchema &new_table_schema,
@@ -6238,47 +6271,41 @@ int ObDDLService::alter_table_index(obcall::ObAlterTableArg &alter_table_arg,
   int64_t max_schema_version = 0;
   auto history = sql::command::new_index_name_history(OB_MAX_COLUMN_NUMBER);
   const sql::command::IndexCatalogNames catalog{*this, origin_table_schema, schema_guard};
+  const sql::command::OnlineIndexTaskCatalog tasks{*this, origin_table_schema.get_table_id()};
   const ObString &table_name = origin_table_schema.get_table_name_str();
   for (int64_t i = 0; OB_SUCC(ret) && i < index_arg_list.size(); ++i) {
     ObIndexArg *index_arg = index_arg_list.at(i);
-    int64_t index_count = new_table_schema.get_index_count();
-    int64_t index_aux_count = new_table_schema.get_index_tid_count();
     if (OB_ISNULL(index_arg)) {
       ret = OB_INVALID_ARGUMENT;
     } else {
       if (index_arg->index_action_type_ == ObIndexArg::ADD_INDEX) {
         ObCreateIndexArg *create_index_arg = static_cast<ObCreateIndexArg *>(index_arg);
-        const bool is_check_fts_index_conflict = !create_index_arg->is_inner_ && share::schema::is_fts_or_multivalue_index(create_index_arg->index_type_);
-        if (is_check_fts_index_conflict && OB_FAIL(check_fts_index_conflict( origin_table_schema.get_table_id()))) {
-          if (OB_EAGAIN != ret) {
-          }
-        } else if (OB_MAX_AUX_TABLE_PER_MAIN_TABLE <= index_aux_count || OB_MAX_INDEX_PER_TABLE <= index_count) {
+        using Storage = sql::command::OnlineIndexAddStorage;
+        using Status = sql::command::OnlineIndexAddStatus;
+        const sql::command::OnlineIndexAddRequest request{
+            online_index_add_kind(create_index_arg->index_type_), create_index_arg->is_inner_,
+            new_table_schema.is_partitioned_table(), create_index_arg->index_schema_.is_partitioned_table(),
+            new_table_schema.get_rowkey_column_num() > 0, new_table_schema.is_table_without_pk(),
+            new_table_schema.get_index_count(), OB_MAX_INDEX_PER_TABLE, new_table_schema.get_index_tid_count(),
+            OB_MAX_AUX_TABLE_PER_MAIN_TABLE};
+        const auto preparation = sql::command::prepare_online_index_add(tasks, request);
+        if (preparation.storage == Storage::GlobalLocalStorage) {
+          create_index_arg->index_type_ = global_index_local_storage_type(create_index_arg->index_type_);
+        }
+        if (preparation.code != OB_SUCCESS) {
+          ret = preparation.code;
+        } else if (preparation.status == Status::IndexLimit) {
           ret = OB_ERR_TOO_MANY_KEYS;
           LOG_USER_ERROR(OB_ERR_TOO_MANY_KEYS, OB_MAX_INDEX_PER_TABLE);
           LOG_WARN("too many index or index aux for table!",
-                   K(index_count), K(OB_MAX_INDEX_PER_TABLE), K(index_aux_count), K(OB_MAX_AUX_TABLE_PER_MAIN_TABLE));
-        }
-        if (!new_table_schema.is_partitioned_table()
-            && !create_index_arg->index_schema_.is_partitioned_table()) {
-          if (INDEX_TYPE_NORMAL_GLOBAL == create_index_arg->index_type_) {
-            create_index_arg->index_type_ = INDEX_TYPE_NORMAL_GLOBAL_LOCAL_STORAGE;
-          } else if (INDEX_TYPE_UNIQUE_GLOBAL == create_index_arg->index_type_) {
-            create_index_arg->index_type_ = INDEX_TYPE_UNIQUE_GLOBAL_LOCAL_STORAGE;
-          } else if (INDEX_TYPE_SPATIAL_GLOBAL == create_index_arg->index_type_) {
-            create_index_arg->index_type_ = INDEX_TYPE_SPATIAL_GLOBAL_LOCAL_STORAGE;
-          }
-        }
-        if (OB_SUCC(ret)) {
-          if (create_index_arg->index_type_ == INDEX_TYPE_PRIMARY) {
-            if (new_table_schema.get_rowkey_column_num() > 0) {
-              if (new_table_schema.is_table_without_pk()) {
-                ret = OB_NOT_SUPPORTED;
-              } else {
-                ret = OB_ERR_MULTIPLE_PRI_KEY;
-              }
-            }
-            continue;
-          }
+                   "index_count", request.indexes, K(OB_MAX_INDEX_PER_TABLE),
+                   "index_aux_count", request.auxiliary_tables, K(OB_MAX_AUX_TABLE_PER_MAIN_TABLE));
+        } else if (preparation.status == Status::DuplicatePrimary) {
+          ret = OB_ERR_MULTIPLE_PRI_KEY;
+        } else if (preparation.status == Status::UnsupportedPrimary) {
+          ret = OB_NOT_SUPPORTED;
+        } else if (preparation.status == Status::SkipPrimary) {
+          continue;
         }
         if (OB_FAIL(ret)) {
         } else if (create_index_arg->index_name_.empty()) {
@@ -6293,10 +6320,7 @@ int ObDDLService::alter_table_index(obcall::ObAlterTableArg &alter_table_arg,
                       (obcall::ObCreateIndexArg, my_arg),
                       (obcall::ObCreateIndexArg, tmp_arg)){
             ObArray<ObColumnSchemaV2*> gen_columns;
-            bool global_storage = INDEX_TYPE_NORMAL_GLOBAL == create_index_arg->index_type_
-                                  || INDEX_TYPE_UNIQUE_GLOBAL == create_index_arg->index_type_
-                                  || INDEX_TYPE_SPATIAL_GLOBAL == create_index_arg->index_type_;
-            if (global_storage) {
+            if (preparation.storage == Storage::GlobalStorage) {
               if (OB_FAIL(ret)) {
               } else if (OB_FAIL(index_schema.assign(create_index_arg->index_schema_))) {
               }

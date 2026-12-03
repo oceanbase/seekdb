@@ -173,6 +173,15 @@ impl IndexPlacement {
     }
 }
 
+pub(crate) fn index_capacity_exhausted(
+    indexes: i64,
+    index_limit: i64,
+    auxiliary_tables: i64,
+    auxiliary_limit: i64,
+) -> bool {
+    indexes >= index_limit || auxiliary_tables >= auxiliary_limit
+}
+
 pub enum GlobalIndexError {
     Fulltext,
     Multivalue,

@@ -818,6 +818,8 @@ AlterTaskConstraints read_alter_task_constraints(const ConstraintTaskReader &rea
 AlterTaskConstraint read_alter_task_constraint(const ConstraintTaskReader &reader, size_t slot) noexcept;
 struct OnlineAlterValidation;
 struct OnlineAlterTransaction;
+struct OnlineIndexTaskCatalog;
+int32_t check_online_index_task_conflict(const OnlineIndexTaskCatalog &catalog) noexcept;
 struct OnlineNotNullPlan;
 struct OnlineAlterOptions;
 struct OnlineAlterCommand;

@@ -33,6 +33,7 @@ mod alter_column_tasks;
 mod alter_index_tasks;
 mod alter_offline_execution;
 mod alter_online_execution;
+mod alter_online_index;
 mod alter_online_submission;
 mod alter_table_tasks;
 mod column_storage_type;
