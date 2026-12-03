@@ -125,6 +125,7 @@ pub struct QueryContext<'a> {
     pub allow_union_values: bool,
     pub values_source_max_columns: usize,
     pub generated_source_sequence: Option<&'a Cell<i64>>,
+    pub anonymous_view_sequence: Option<&'a Cell<i64>>,
     pub max_query_block_name_len: usize,
     pub allow_inserted_values: bool,
     pub allow_into: bool,
@@ -161,6 +162,7 @@ impl Default for QueryContext<'_> {
             allow_union_values: true,
             values_source_max_columns: 4096,
             generated_source_sequence: None,
+            anonymous_view_sequence: None,
             max_query_block_name_len: 20,
             allow_inserted_values: false,
             allow_into: true,
@@ -248,7 +250,8 @@ pub enum BoundRelation<'sql> {
     },
     Derived {
         query: Box<BoundQuery<'sql>>,
-        alias: Option<&'sql [u8]>,
+        alias: Cow<'sql, [u8]>,
+        anonymous_id: Option<i64>,
         column_aliases: Vec<&'sql [u8]>,
         snapshot: Option<Box<Expression>>,
         hybrid_search: bool,
@@ -1290,7 +1293,7 @@ impl BoundRelation<'_> {
     fn visible_name(&self) -> &[u8] {
         match self {
             Self::Table(table) | Self::View { table, .. } => table.alias.unwrap_or(&table.name),
-            Self::Derived { alias, .. } => alias.unwrap_or_default(),
+            Self::Derived { alias, .. } => alias,
             Self::Generator { alias, .. } => alias,
             Self::Unnest { name, .. } => name,
             Self::JsonTable(source) => source.name,

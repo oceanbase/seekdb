@@ -1272,6 +1272,7 @@ int binding::bind(const peg::Node &syntax, const ObResolverParams &params,
       !params.is_prepare_stage_ && !params.is_dynamic_sql_ && params.secondary_namespace_ == nullptr
           && !params.is_from_create_table_ && !params.is_from_create_view_,
       params.query_ctx_ == nullptr ? 0 : params.query_ctx_->subquery_count_,
+      params.query_ctx_ == nullptr ? 0 : params.query_ctx_->anonymous_view_count_,
       static_cast<size_t>(OB_MAX_QB_NAME_LENGTH),
       binding_root(params) != nullptr && binding_root(params)->kind() != peg::NodeKind::Insert
           ? static_cast<size_t>(common::OB_USER_ROW_MAX_COLUMNS_COUNT) : 0,
@@ -3681,6 +3682,10 @@ int ObDMLResolver::lower_bound_sources(binding::BoundExpressions &expressions, b
           ObString alias;
           OZ(ob_write_string(*allocator_, syntax_text(relation.alias), alias));
           OZ(resolve_generate_table_item(query, alias, item, table_id));
+          if (OB_SUCC(ret) && relation.anonymous_id > 0) {
+            auto &last_id = stmt.get_query_ctx()->anonymous_view_count_;
+            last_id = std::max(last_id, relation.anonymous_id);
+          }
           if (OB_SUCC(ret) && relation.hybrid_search) {
             stmt.get_query_ctx()->has_hybrid_search_ = true;
           }

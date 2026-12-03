@@ -446,6 +446,7 @@ mod ffi {
         view: bool,
         derived_index: usize,
         hybrid_search: bool,
+        anonymous_id: i64,
         cte_level: usize,
         cte_index: usize,
     }
@@ -1011,6 +1012,7 @@ mod ffi {
         safe_updates: bool,
         allow_union_values: bool,
         initial_subquery_id: i64,
+        initial_anonymous_view_id: i64,
         max_query_block_name_len: usize,
         values_source_max_columns: usize,
         allow_into: bool,
@@ -2184,6 +2186,7 @@ unsafe fn bind_statement(
     let view_definitions = (input.view_stack.low < input.view_stack.high)
         .then(|| crate::ViewDefinitions::new(input.view_mode, input.view_stack));
     let generated_source_sequence = core::cell::Cell::new(modes.initial_subquery_id);
+    let anonymous_view_sequence = core::cell::Cell::new(modes.initial_anonymous_view_id);
     let context = StatementContext {
         query: QueryContext {
             decimal_literals: modes.decimal_literals,
@@ -2210,6 +2213,7 @@ unsafe fn bind_statement(
             lowercase_table_names: modes.lowercase_table_names,
             allow_union_values: modes.allow_union_values,
             generated_source_sequence: Some(&generated_source_sequence),
+            anonymous_view_sequence: Some(&anonymous_view_sequence),
             max_query_block_name_len: modes.max_query_block_name_len,
             values_source_max_columns: modes.values_source_max_columns,
             allow_inserted_values: false,
@@ -2934,12 +2938,13 @@ fn encode_with_insert_update(
                     generator_index: result.generators.len(), alias: alias.to_vec(), ..Default::default()
                 }
             }
-            BoundRelation::Derived { query, alias, column_aliases, snapshot, hybrid_search } => {
+            BoundRelation::Derived { query, alias, anonymous_id, column_aliases, snapshot, hybrid_search } => {
                 result.derived.push(encode_derived(*query, column_aliases));
                 ffi::TableBinding {
-                    alias: alias.unwrap_or_default().to_vec(),
+                    alias: alias.into_owned(),
                     derived_index: result.derived.len(),
                     hybrid_search,
+                    anonymous_id: anonymous_id.unwrap_or_default(),
                     snapshot: snapshot.into_iter().map(|value| expressions.expression(*value)).collect(),
                     ..Default::default()
                 }

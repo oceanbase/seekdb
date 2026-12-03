@@ -659,9 +659,6 @@ impl<'sql> SourceInput<'sql> {
                     Source::Table(relation)
                 }
                 SourceInputNode::HybridSearch(table) => {
-                    if table.alias.is_none() && count > 1 {
-                        return Ok(None);
-                    }
                     let Some(relation) = bind_hybrid_search_table(table, &mut scope, frame, context, catalog)?
                     else {
                         return Ok(None);
@@ -791,15 +788,26 @@ fn append_derived_table<'sql, E>(
         }
         columns.push(query_output_column(output, index, name, rollup));
     }
-    if let Some(alias) = alias {
+    let (alias, anonymous_id) = if let Some(alias) = alias {
         check_table_alias(scope, &[], alias, context)?;
-    }
+        (Cow::Borrowed(alias), None)
+    } else if let Some(sequence) = context.anonymous_view_sequence {
+        let Some((id, name)) =
+            allocate_scoped_source_name(GeneratedSourceKind::AnonymousView, sequence, scope)
+        else {
+            return Ok(None);
+        };
+        (Cow::Owned(name), Some(id))
+    } else {
+        (Cow::Borrowed(&[][..]), None)
+    };
     let id = RelationId(scope.len());
     scope.push(ScopedTable {
         id,
         relation: BoundRelation::Derived {
             query: Box::new(query),
             alias,
+            anonymous_id,
             column_aliases: aliases,
             snapshot,
             hybrid_search,
