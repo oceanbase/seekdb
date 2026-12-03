@@ -392,6 +392,11 @@ impl Node {
         (call.kind == Kind::ArrayLiteral).then(|| call_arguments(call))
     }
 
+    pub fn array_membership_operands(&self) -> Option<&[Node]> {
+        let call = self.unparenthesized();
+        (call.kind == Kind::ArrayMembership).then(|| call_arguments(call))
+    }
+
     pub fn vector_metric_call(&self) -> Option<(bool, &[Node], VectorMetric)> {
         let call = self.unparenthesized();
         matches!(call.kind, Kind::VectorDistance | Kind::VectorSimilarity)

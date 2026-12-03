@@ -178,6 +178,35 @@ fn array_calls_preserve_nested_shapes_and_bind_scalar_metadata() {
 }
 
 #[test]
+fn array_access_binds_the_child_type_and_preserves_membership_order() {
+    use crate::ArrayFunction;
+    use crate::types::ArrayElement;
+
+    let sql = b"SELECT element_at([[1,2],[3]],1) AS child, \
+        element_at(element_at([[1,2],[3]],1),2) AS value_at, 3 = ANY([1,2,3])";
+    let parsed = parse_query(sql);
+    let bound = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+        .unwrap().unwrap();
+    assert!(matches!(
+        bound.projection[0].expression.scalar_type().unwrap().scalar,
+        ScalarType::Array { element: ArrayElement::Integer(Signed(Bits64)), depth: 1 }
+    ));
+    assert!(matches!(
+        bound.projection[1].expression.scalar_type().unwrap().scalar,
+        ScalarType::Integer(Signed(Bits64))
+    ));
+    let Expression::ArrayCall { function: ArrayFunction::Membership, operands, .. } =
+        &bound.projection[2].expression
+    else {
+        panic!("expected array membership");
+    };
+    assert!(matches!(operands.as_ref(), [
+        Expression::SignedInteger { value: 3, .. },
+        Expression::ArrayCall { function: ArrayFunction::Construct, .. },
+    ]));
+}
+
+#[test]
 fn vector_calls_bind_columns_in_scope_and_preserve_metric_and_array_operands() {
     let sql = b"SELECT vector_distance(t.v,[1,-2,0],MANHATTAN) AS d FROM vector_tab t ORDER BY d";
     let parsed = parse_query(sql);

@@ -2016,7 +2016,9 @@ static std::pair<ObItemType, const char *> bound_system_function(binding::Operat
     case Kind::ArrayAverage: return {T_FUNC_SYS_ARRAY_AVG, N_ARRAY_AVG};
     case Kind::ArrayMin: return {T_FUNC_SYS_ARRAY_MIN, N_ARRAY_MIN};
     case Kind::ArrayMax: return {T_FUNC_SYS_ARRAY_MAX, N_ARRAY_MAX};
-    case Kind::ArrayContains: return {T_FUNC_SYS_ARRAY_CONTAINS, N_ARRAY_CONTAINS};
+    case Kind::ArrayContains:
+    case Kind::ArrayMembership: return {T_FUNC_SYS_ARRAY_CONTAINS, N_ARRAY_CONTAINS};
+    case Kind::ArrayElementAt: return {T_FUNC_SYS_ELEMENT_AT, N_ELEMENT_AT};
     case Kind::ArrayPosition: return {T_FUNC_SYS_ARRAY_POSITION, N_ARRAY_POSITION};
     case Kind::ArrayToString: return {T_FUNC_SYS_ARRAY_TO_STRING, N_ARRAY_TO_STRING};
     case Kind::ArrayConcat: return {T_FUNC_SYS_ARRAY_CONCAT, N_ARRAY_CONCAT};
@@ -2323,6 +2325,9 @@ int BoundExpressions::lower_operation(const binding::OperationBinding &operation
     ObSysFunRawExpr *function = nullptr;
     OZ(params.expr_factory_->create_raw_expr(function_spec.first, function));
     OX(function->set_func_name(ObString::make_string(function_spec.second)));
+    if (kind == Kind::ArrayMembership) {
+      OX(function->set_reverse_param_order(true));
+    }
     OZ(function->init_param_exprs(operation.operand_count));
     OZ(append_operation_operands(operation, bound.operands, lower_value, *function));
     OX(expr = function);

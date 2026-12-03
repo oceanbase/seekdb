@@ -34,6 +34,8 @@ pub enum ArrayFunction {
     Min,
     Max,
     Contains,
+    Membership,
+    ElementAt,
     Position,
     ToString,
     Concat,
@@ -58,6 +60,9 @@ impl ArrayFunction {
         if let Some(elements) = node.array_literal_elements() {
             return Some((Self::Construct, elements));
         }
+        if let Some(operands) = node.array_membership_operands() {
+            return Some((Self::Membership, operands));
+        }
         let (name, arguments) = node.unqualified_function()?;
         use ArrayFunction::*;
         [
@@ -68,6 +73,7 @@ impl ArrayFunction {
             ("array_min", Min, 1, 1),
             ("array_max", Max, 1, 1),
             ("array_contains", Contains, 2, 2),
+            ("element_at", ElementAt, 2, 2),
             ("array_position", Position, 2, 2),
             ("array_to_string", ToString, 2, 3),
             ("array_concat", Concat, 1, usize::MAX),
@@ -135,7 +141,28 @@ fn result_type(function: ArrayFunction, operands: &[Expression]) -> Option<Colum
                 element_type(scalar_element(input)?)?
             }
         }
-        Contains | ContainsAll | Overlaps => integer_type(Signed(Bits32), 20, 20),
+        Contains | Membership | ContainsAll | Overlaps => integer_type(Signed(Bits32), 20, 20),
+        ElementAt => {
+            let [input, index] = operands else {
+                return None;
+            };
+            if is_null(index) {
+                return None;
+            }
+            match input.scalar_type()?.scalar {
+                ScalarType::Array {
+                    element: ArrayElement::Vector(dimensions),
+                    depth: 1,
+                } => ColumnType {
+                    scalar: ScalarType::DenseVector(dimensions),
+                    ..collection_type(ArrayElement::Vector(dimensions), 1, true)
+                },
+                ScalarType::Array { element, depth } if depth > 1 => {
+                    collection_type(element, depth - 1, true)
+                }
+                _ => element_type(scalar_element(input)?)?,
+            }
+        }
         Position => integer_type(Signed(Bits64), 20, 20),
         Distinct | Compact | Sort | Slice => {
             let ty = operands.first()?.scalar_type()?;
