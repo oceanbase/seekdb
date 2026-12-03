@@ -517,6 +517,12 @@ fn generator_table_exposes_column_value_through_star_only() {
     let parsed = parse_query(sql);
     assert!(matches!(bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog),
         Err(BindError::UnknownColumn(..))));
+    let sql = b"SELECT g.* FROM TABLE(GeNeRaToR(3)) g ORDER BY g.COLUMN_VALUE DESC";
+    let parsed = parse_query(sql);
+    let query = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+        .unwrap().expect("qualified generated output can be sorted after star expansion");
+    assert!(matches!(query.relations[0], BoundRelation::Generator { name: b"GeNeRaToR", .. }));
+    assert!(query.order[0].descending);
 }
 
 #[test]

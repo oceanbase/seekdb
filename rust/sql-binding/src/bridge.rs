@@ -413,6 +413,11 @@ mod ffi {
         cells: Vec<ExpressionBinding>,
     }
 
+    struct GeneratorBinding {
+        name: Vec<u8>,
+        argument: ExpressionBinding,
+    }
+
     struct ValuesLayout<'sql> {
         rows: &'sql [Node],
         width: usize,
@@ -476,7 +481,7 @@ mod ffi {
         derived: Vec<DerivedBinding>,
         subqueries: Vec<StatementBinding>,
         value_tables: Vec<ValuesTableBinding>,
-        generators: Vec<ExpressionBinding>,
+        generators: Vec<GeneratorBinding>,
         common_tables: Vec<CommonTableBinding>,
         set_branches: Vec<SetBranchBinding>,
         values_count: usize,
@@ -2241,8 +2246,10 @@ fn encode_with_insert_update(
                 });
                 ffi::TableBinding { values_table_index: result.value_tables.len(), ..Default::default() }
             }
-            BoundRelation::Generator { argument, alias } => {
-                result.generators.push(expressions.expression(argument));
+            BoundRelation::Generator { argument, alias, name } => {
+                result.generators.push(ffi::GeneratorBinding {
+                    name: name.to_vec(), argument: expressions.expression(argument),
+                });
                 ffi::TableBinding {
                     generator_index: result.generators.len(), alias: alias.to_vec(), ..Default::default()
                 }

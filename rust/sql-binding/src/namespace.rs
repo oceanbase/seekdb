@@ -281,12 +281,21 @@ pub(crate) fn bind_column<E>(
     }
     let (table, value) = unique(
         scope.tables.iter().filter_map(|table| {
-            if matches!(table.relation, crate::BoundRelation::Generator { .. })
-                || !matches_qualifiers(qualifier, &table.relation, context)
-            {
+            if !matches_qualifiers(qualifier, &table.relation, context) {
                 return None;
             }
-            column_named(&table.columns, name).map(|column| (table, table.column_ref(column)))
+            let reference = table.column_ref(column_named(&table.columns, name)?);
+            if matches!(table.relation, crate::BoundRelation::Generator { .. }) {
+                let projected = location == ColumnScope::Order && !qualifier.is_empty()
+                    && scope.output.is_some_and(|outputs| outputs.iter().any(|column| {
+                        matches!(column.expression, Expression::Column(ValueRef::Column(output))
+                            if output.relation == reference.relation && output.id == reference.id)
+                    }));
+                if !projected {
+                    return None;
+                }
+            }
+            Some((table, reference))
         }),
         diagnostic,
         location,

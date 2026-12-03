@@ -3204,14 +3204,16 @@ int ObDMLResolver::lower_bound_values_table(const binding::ValuesTableBinding &s
   return ret;
 }
 
-int ObDMLResolver::lower_bound_generator(const ObString &alias, ObRawExpr &argument,
-                                         uint64_t table_id, TableItem *&item)
+int ObDMLResolver::lower_bound_generator(const ObString &alias, const ObString &name,
+                                         ObRawExpr &argument, uint64_t table_id, TableItem *&item)
 {
   int ret = OB_SUCCESS;
   ObSysFunRawExpr *generator = nullptr;
   ColumnItem *value_column = nullptr;
+  ObString owned_name;
+  OZ(ob_write_string(*allocator_, name, owned_name));
   OZ(params_.expr_factory_->create_raw_expr(T_FUN_SYS_GENERATOR, generator));
-  OX(generator->set_func_name(ObString::make_string("generator")));
+  OX(generator->set_func_name(owned_name));
   OZ(generator->init_param_exprs(1));
   OZ(generator->add_param_expr(&argument));
   OZ(generator->deduce_type(session_info_));
@@ -3261,9 +3263,12 @@ int ObDMLResolver::lower_bound_sources(binding::BoundExpressions &expressions, b
           ObString alias;
           ObRawExpr *argument = nullptr;
           OZ(ob_write_string(*allocator_, syntax_text(relation.alias), alias));
-          OZ(expressions.lower(result.generators[relation.generator_index - 1], argument));
-          CK(OB_NOT_NULL(argument));
-          OZ(lower_bound_generator(alias, *argument, table_id, item));
+          if (OB_SUCC(ret)) {
+            const auto &generator = result.generators[relation.generator_index - 1];
+            OZ(expressions.lower(generator.argument, argument));
+            CK(OB_NOT_NULL(argument));
+            OZ(lower_bound_generator(alias, syntax_text(generator.name), *argument, table_id, item));
+          }
         } else if (relation.view) {
           CK(relation.derived_index > 0, relation.derived_index <= result.derived.size());
           OZ(lower_bound_view_relation(relation, result.derived[relation.derived_index - 1].query,

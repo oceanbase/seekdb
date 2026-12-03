@@ -218,7 +218,7 @@ pub struct BoundValuesColumn {
 
 pub enum BoundRelation<'sql> {
     Values { column_types: Vec<BoundValuesColumn>, cells: Vec<Expression> },
-    Generator { argument: Expression, alias: &'sql [u8] },
+    Generator { argument: Expression, alias: &'sql [u8], name: &'sql [u8] },
     Table(BoundTable<'sql>),
     View {
         table: BoundTable<'sql>,

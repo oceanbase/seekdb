@@ -493,7 +493,7 @@ impl<'sql> SourceInput<'sql> {
                     check_table_alias(&scope, &[], alias, context)?;
                     let relation = RelationId(scope.len());
                     scope.push(ScopedTable {
-                        id: relation, relation: BoundRelation::Generator { argument, alias },
+                        id: relation, relation: BoundRelation::Generator { argument, alias, name: table.name },
                         columns: vec![Column {
                             id: 0, name: b"COLUMN_VALUE".to_vec(), visibility: ColumnVisibility::Visible,
                             generated: false, not_null_for_read: false,
