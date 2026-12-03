@@ -211,6 +211,9 @@ mod ffi {
         In,
         NotIn,
         Truth,
+        MatchAgainst,
+        MatchAgainstBoolean,
+        MatchAgainstPhrase,
         Row,
         Exists,
         NotExists,
@@ -3406,6 +3409,20 @@ impl EncodedExpressions {
             Expression::Substring { operands, .. } => {
                 let binding = self.operation(ffi::OperationKind::Substring, Expression::Null, Expression::Null, operands.into_vec());
                 return self.push_operation(binding);
+            }
+            Expression::MatchAgainst { mode, columns, search } => {
+                use sql_parser::FulltextMode;
+                let kind = match mode {
+                    FulltextMode::Natural => ffi::OperationKind::MatchAgainst,
+                    FulltextMode::Boolean => ffi::OperationKind::MatchAgainstBoolean,
+                    FulltextMode::Phrase => ffi::OperationKind::MatchAgainstPhrase,
+                    _ => unreachable!("unsupported match mode is not bound"),
+                };
+                let operation = self.operation(
+                    kind, *search, Expression::Null,
+                    columns.into_vec().into_iter().map(Expression::Column).collect(),
+                );
+                return self.push_operation(operation);
             }
             Expression::LambdaParameter(index) => (ExpressionKind::LambdaParameter, index, 0, 0, 0),
             Expression::ArrayLambda { function, operands, .. } => {

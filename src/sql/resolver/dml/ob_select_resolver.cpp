@@ -1680,6 +1680,7 @@ struct BoundExpressions {
   const ObIArray<ObRawExpr *> *insert_source_columns = nullptr;
   const ObIArray<ObRawExpr *> *write_coalesced = nullptr;
   const ObIArray<ObRawExpr *> *lambda_inputs = nullptr;
+  ObSEArray<ObMatchFunRawExpr *, 1> match_exprs{};
 
   int lower(const binding::ExpressionBinding &expression, ObRawExpr *&expr);
   int lower_outer(binding::ExpressionBinding expression, ObRawExpr *&expr);
@@ -1689,15 +1690,17 @@ struct BoundExpressions {
   int lower_window(const binding::WindowBinding &window, ObRawExpr *&expr);
   int share(ObRawExpr *&expr);
   int lower_operation(const binding::OperationBinding &operation, ObRawExpr *&expr, size_t index);
+  int lower_match_against(const binding::OperationBinding &operation, ObRawExpr *&expr);
+  int resolve_matches(ObRawExpr *&expr, ObStmtScope scope);
   int lower_array_lambda(const binding::OperationBinding &operation, ObItemType type, ObRawExpr *&expr);
   int lower_aggregate(size_t index, const binding::OperationBinding &operation,
                       ObItemType type, ObRawExpr *&expr);
   int create_aggregate(ObItemType type, size_t first, size_t count,
                        bool distinct, ObAggFunRawExpr *&aggregate);
-  int lower_order(const binding::OrderBinding &key, OrderItem &item);
+  int lower_order(const binding::OrderBinding &key, OrderItem &item, ObStmtScope scope = T_ORDER_SCOPE);
   int lower_limit();
   int predicates(const rust::Vec<binding::OperationBinding> &predicates,
-                 ObIArray<ObRawExpr *> &conditions);
+                 ObIArray<ObRawExpr *> &conditions, ObStmtScope scope);
   int join_keys(const rust::Vec<binding::JoinKeyBinding> &keys, ResolverJoinInfo *compatibility);
 };
 
@@ -2069,13 +2072,14 @@ int BoundExpressions::lower_window(const binding::WindowBinding &window, ObRawEx
   return ret;
 }
 
-int BoundExpressions::lower_order(const binding::OrderBinding &key, OrderItem &item)
+int BoundExpressions::lower_order(const binding::OrderBinding &key, OrderItem &item, ObStmtScope scope)
 {
   int ret = OB_SUCCESS;
   item.order_type_ = key.descending
       ? (key.nulls_first ? NULLS_FIRST_DESC : NULLS_LAST_DESC)
       : (key.nulls_first ? NULLS_FIRST_ASC : NULLS_LAST_ASC);
   OZ(lower(key.expression, item.expr_));
+  OZ(resolve_matches(item.expr_, scope));
   if (key.expression.kind != binding::ExpressionKind::OutputColumn) {
     OZ(share(item.expr_));
   }
@@ -2417,6 +2421,50 @@ static int lower_between(const OperationBinding &operation,
   return ret;
 }
 
+int BoundExpressions::lower_match_against(const binding::OperationBinding &operation, ObRawExpr *&expr)
+{
+  int ret = OB_SUCCESS;
+  using Kind = binding::OperationKind;
+  ObMatchFunRawExpr *match = nullptr;
+  CK(operation.first_operand <= bound.operands.size(),
+     operation.operand_count > 0,
+     operation.operand_count <= bound.operands.size() - operation.first_operand);
+  OZ(params.expr_factory_->create_raw_expr(T_FUN_MATCH_AGAINST, match));
+  for (size_t i = 0; OB_SUCC(ret) && i < operation.operand_count; ++i) {
+    ObRawExpr *column = nullptr;
+    OZ(lower(bound.operands[operation.first_operand + i], column));
+    OZ(match->get_match_columns().push_back(column));
+  }
+  ObRawExpr *search = nullptr;
+  OZ(lower(operation.left, search));
+  OZ(search->extract_info());
+  if (OB_SUCC(ret) && !search->is_static_const_expr()) {
+    ret = OB_NOT_SUPPORTED;
+    LOG_USER_ERROR(OB_NOT_SUPPORTED, "non-const search query");
+  }
+  if (OB_SUCC(ret)) {
+    const auto mode = operation.kind == Kind::MatchAgainstBoolean ? ObMatchAgainstMode::BOOLEAN_MODE
+        : operation.kind == Kind::MatchAgainstPhrase ? ObMatchAgainstMode::MATCH_PHRASE_MODE
+        : ObMatchAgainstMode::NATURAL_LANGUAGE_MODE;
+    match->set_search_key(search);
+    match->set_mode_flag(mode);
+  }
+  OZ(match->extract_info());
+  OZ(match_exprs.push_back(match));
+  OX(expr = match);
+  return ret;
+}
+
+int BoundExpressions::resolve_matches(ObRawExpr *&expr, ObStmtScope scope)
+{
+  if (match_exprs.empty()) {
+    return OB_SUCCESS;
+  }
+  const int ret = resolver.resolve_match_against_exprs(expr, match_exprs, scope);
+  match_exprs.reuse();
+  return ret;
+}
+
 int BoundExpressions::lower_operation(const binding::OperationBinding &operation, ObRawExpr *&expr, size_t index)
 {
   using Kind = binding::OperationKind;
@@ -2428,7 +2476,9 @@ int BoundExpressions::lower_operation(const binding::OperationBinding &operation
   const auto lower_value = [this](const ExpressionBinding &value, ObRawExpr *&result) {
     return lower(value, result);
   };
-  if (type == T_FUN_SYS_CAST) {
+  if (kind == Kind::MatchAgainst || kind == Kind::MatchAgainstBoolean || kind == Kind::MatchAgainstPhrase) {
+    OZ(lower_match_against(operation, expr));
+  } else if (type == T_FUN_SYS_CAST) {
     OZ(lower_scalar_cast(operation, params, lower_value, expr));
   } else if (kind == Kind::Case || kind == Kind::ArgumentCase) {
     OZ(lower_case_operation(operation, bound.operands, type, *params.expr_factory_, lower_value, expr));
@@ -2665,7 +2715,7 @@ int BoundExpressions::lower_condition_subqueries(const binding::OperationBinding
 }
 
 int BoundExpressions::predicates(const rust::Vec<binding::OperationBinding> &predicates,
-                                 ObIArray<ObRawExpr *> &conditions)
+                                 ObIArray<ObRawExpr *> &conditions, ObStmtScope scope)
 {
   int ret = OB_SUCCESS;
   // Correlations register outer columns before the condition registers its own columns.
@@ -2679,6 +2729,7 @@ int BoundExpressions::predicates(const rust::Vec<binding::OperationBinding> &pre
     ObRawExpr *predicate = nullptr;
     ObRawExpr *condition = nullptr;
     OZ(lower_operation(test, predicate, bound.operations.size()));
+    OZ(resolve_matches(predicate, scope));
     OZ(share(predicate));
     OZ(predicate->formalize(params.session_info_));
     OZ(ObRawExprUtils::try_create_bool_expr(predicate, condition, *params.expr_factory_));
@@ -2754,7 +2805,7 @@ int lower_join(const binding::SourceBinding &source, uint64_t id,
       OZ(joined->single_table_ids_.push_back(child->table_id_));
     }
   }
-  OZ(expressions.predicates(source.conditions, joined->join_conditions_));
+  OZ(expressions.predicates(source.conditions, joined->join_conditions_, T_ON_SCOPE));
   OZ(expressions.join_keys(source.keys, compatibility));
   item = joined;
   return ret;
@@ -2827,7 +2878,7 @@ int binding::lower_filter(const StatementBinding &result, const CatalogReader &c
 {
   BoundExpressions expressions{catalog, stmt, params, result, resolver, {}};
   expressions.write_coalesced = coalesced;
-  return expressions.predicates(result.filter, stmt.get_condition_exprs());
+  return expressions.predicates(result.filter, stmt.get_condition_exprs(), T_WHERE_SCOPE);
 }
 
 int binding::lower_write_tail(const StatementBinding &result, const CatalogReader &catalog,
@@ -2864,6 +2915,7 @@ int binding::lower_assignments(const StatementBinding &result, const rust::Vec<A
     CK(assignment.target.kind == binding::ExpressionKind::Column);
     OZ(expressions.lower(assignment.target, target));
     OZ(expressions.lower(assignment.value, value));
+    OZ(expressions.resolve_matches(value, stmt.is_insert_stmt() ? T_INSERT_SCOPE : T_UPDATE_SCOPE));
     if (stmt.is_insert_stmt() || assignment.value.kind == binding::ExpressionKind::Operation) {
       OZ(expressions.share(value));
     }
@@ -3815,7 +3867,7 @@ int ObSelectResolver::lower_bound_query(const binding::StatementBinding &result,
   }
   BoundExpressions expressions{catalog, *select_stmt, params_, result, *this, {}, outer, {}, ctes};
   OZ(lower_bound_sources(expressions, insert_source));
-  OZ(expressions.predicates(result.filter, select_stmt->get_condition_exprs()));
+  OZ(expressions.predicates(result.filter, select_stmt->get_condition_exprs(), T_WHERE_SCOPE));
   CK(result.named_window_column_count <= result.operands.size());
   for (size_t i = 0; OB_SUCC(ret) && i < result.named_window_column_count; ++i) {
     ObRawExpr *column = nullptr;
@@ -3830,6 +3882,7 @@ int ObSelectResolver::lower_bound_query(const binding::StatementBinding &result,
     if (OB_FAIL(ret)) { break; }
     SelectItem item;
     OZ(expressions.lower(column.expression, item.expr_));
+    OZ(expressions.resolve_matches(item.expr_, T_FIELD_LIST_SCOPE));
     if (column.expression.kind == binding::ExpressionKind::Operation
         || column.expression.kind == binding::ExpressionKind::Subquery
         || column.expression.kind == binding::ExpressionKind::Window) {
@@ -3864,7 +3917,7 @@ int ObSelectResolver::lower_bound_query(const binding::StatementBinding &result,
       for (const auto &key : group.keys) {
         if (OB_FAIL(ret)) { break; }
         OrderItem item;
-        OZ(expressions.lower_order(key, item));
+        OZ(expressions.lower_order(key, item, T_GROUP_SCOPE));
         OZ((group.rollup ? select_stmt->get_rollup_exprs()
                          : select_stmt->get_group_exprs()).push_back(item.expr_));
         if (strict_group) {
@@ -3886,7 +3939,7 @@ int ObSelectResolver::lower_bound_query(const binding::StatementBinding &result,
     }
     if (!group.having.empty()) {
       current_scope_ = T_HAVING_SCOPE;
-      OZ(expressions.predicates(group.having, select_stmt->get_having_exprs()));
+      OZ(expressions.predicates(group.having, select_stmt->get_having_exprs(), T_HAVING_SCOPE));
     }
   }
   if (!result.order.empty()) {

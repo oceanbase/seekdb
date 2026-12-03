@@ -456,6 +456,12 @@ impl Node {
         matches!(arguments.len(), 2 | 3).then_some(arguments)
     }
 
+    pub fn match_against(&self) -> Option<(FulltextMode, &[Node], &Node)> {
+        let node = self.unparenthesized();
+        (node.kind == Kind::MatchAgainst)
+            .then(|| (fulltext_mode(node), fulltext_columns(node), fulltext_search(node)))
+    }
+
     pub fn aggregate_call(&self) -> (Kind, &[Node], AggregateQuantifier) {
         let node = self.unparenthesized();
         (node.kind(), call_arguments(node), aggregate_quantifier(node))

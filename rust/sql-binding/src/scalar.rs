@@ -86,6 +86,7 @@ pub(crate) enum OperandInput<'sql> {
     Arithmetic(ArithmeticOperator, Box<[Self; 2]>),
     Bitwise(BitwiseOperator, Box<[Self]>),
     Substring(Box<[Self]>),
+    MatchAgainst(sql_parser::FulltextMode, &'sql [Node], Box<Self>),
     NumericSigns(Box<Self>, usize),
     ArrayLambda(Box<crate::lambda::LambdaInput<'sql>>),
     MapCall(crate::MapFunction, Box<[Self]>),
@@ -233,6 +234,14 @@ impl<'sql> OperandInput<'sql> {
         if depth >= MAX_EXPRESSION_DEPTH {
             return None;
         }
+        if let Some((mode, columns, search)) = node.match_against() {
+            use sql_parser::FulltextMode;
+            if !matches!(mode, FulltextMode::Natural | FulltextMode::Boolean | FulltextMode::Phrase) {
+                return None;
+            }
+            let search = Self::read_nested(search, context, false, depth + 1)?;
+            return search.is_constant().then(|| Self::MatchAgainst(mode, columns, Box::new(search)));
+        }
         if let Some(arguments) = node.substring_arguments() {
             let operands = arguments.iter().map(|arg| Self::read_nested(arg, context, false, depth + 1))
                 .collect::<Option<Box<[_]>>>()?;
@@ -340,7 +349,7 @@ impl<'sql> OperandInput<'sql> {
 
     pub(crate) fn references_column(&self) -> bool {
         match self {
-            Self::Column(_) | Self::InsertedColumn(_) => true,
+            Self::Column(_) | Self::InsertedColumn(_) | Self::MatchAgainst(..) => true,
             Self::Arithmetic(_, operands) => operands.iter().any(Self::references_column),
             Self::Bitwise(_, operands) | Self::Substring(operands) | Self::ArrayCall(_, operands) | Self::MapCall(_, operands) | Self::VectorCall(_, _, operands) =>
                 operands.iter().any(Self::references_column),
@@ -412,6 +421,32 @@ impl<'sql> OperandInput<'sql> {
                 }
             }
             Self::Constant(value) => value.clone(),
+            Self::MatchAgainst(mode, columns, search) => {
+                if matches!(location, ColumnScope::From | ColumnScope::NamedWindow)
+                    || (*mode == sql_parser::FulltextMode::Phrase
+                        && !matches!(location, ColumnScope::Where | ColumnScope::Having))
+                {
+                    return Ok(None);
+                }
+                if let Some(frame) = scope.query {
+                    // The physical index lookup can report an error before later query clauses.
+                    frame.deferred_child_checks.set(true);
+                }
+                let mut references = Vec::with_capacity(columns.len());
+                for node in *columns {
+                    let Some(path) = ordinary_column_path(node, false) else { return Ok(None) };
+                    let Some(Expression::Column(value @ crate::ValueRef::Column(_))) =
+                        Self::Column(path).bind(scope, context, location, parameters)?
+                    else {
+                        return Ok(None);
+                    };
+                    references.push(value);
+                }
+                let Some(search) = search.bind(scope, context, location, parameters)? else {
+                    return Ok(None);
+                };
+                Expression::MatchAgainst { mode: *mode, columns: references.into(), search: Box::new(search) }
+            }
             Self::TemporalLiteral(kind, text) => {
                 let converter = context.temporal_converter.ok_or(BindError::TemporalConversion(
                     TemporalConversionError::Unavailable,
@@ -657,6 +692,7 @@ impl Expression {
     pub(crate) fn uses_parameter(&self) -> bool {
         match self {
             Self::Parameter(_) | Self::Subquery { .. } => true,
+            Self::MatchAgainst { search, .. } => search.uses_parameter(),
             Self::Quantified { query, .. } => query.uses_parameter(),
             Self::Arithmetic(expression) => {
                 expression.left.uses_parameter() || expression.right.uses_parameter()
@@ -743,6 +779,10 @@ impl Expression {
             Self::Arithmetic(expression) => return expression.ty,
             Self::Cast { output, .. } => return output.scalar_type(),
             Self::Substring { ty, .. } => return Some(*ty),
+            Self::MatchAgainst { .. } => return Some(ColumnType {
+                scalar: ScalarType::Float64, nullable: true, precision: -1, scale: -1, length: -1,
+                length_in_characters: false, collation: BINARY_COLLATION,
+            }),
             Self::MapCall { ty, .. } | Self::ArrayCall { ty, .. } | Self::ArrayLambda { ty, .. } | Self::VectorCall { ty, .. } => return *ty,
             Self::Bitwise { ty, .. } => return *ty,
             Self::Case(case) => return case.ty,

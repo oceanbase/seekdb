@@ -321,6 +321,11 @@ pub enum Expression {
     LambdaParameter(usize),
     ArrayLambda { function: LambdaFunction, operands: Box<[Expression]>, ty: Option<ColumnType> },
     Substring { operands: Box<[Expression]>, ty: ColumnType },
+    MatchAgainst {
+        mode: sql_parser::FulltextMode,
+        columns: Box<[ValueRef]>,
+        search: Box<Expression>,
+    },
     MapCall { function: MapFunction, operands: Box<[Expression]>, ty: Option<ColumnType> },
     ArrayCall { function: ArrayFunction, operands: Box<[Expression]>, ty: Option<ColumnType> },
     VectorCall { function: VectorFunction, operands: Box<[Expression]>, ty: Option<ColumnType> },
