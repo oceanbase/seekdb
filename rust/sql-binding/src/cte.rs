@@ -149,10 +149,10 @@ pub(crate) fn bind_common_tables<'sql, C: BindingCatalog>(
             bind_recursive_table(table, &column_aliases, frame, context, catalog)?
         } else {
             let output = if context.allow_into && syntax.has_into() && syntax.set_query().is_none() {
-                match bind_target(table.query, context) {
-                    Some(Some(target)) if !matches!(target, OutputTarget::File(_)) => Some(target),
-                    _ => return Ok(None),
-                }
+                let Some(output) = bind_target(table.query, context) else {
+                    return Ok(None);
+                };
+                output
             } else {
                 None
             };
@@ -178,13 +178,19 @@ pub(crate) fn bind_common_tables<'sql, C: BindingCatalog>(
         if let Some(error) = query.output_target.as_ref().and_then(OutputTarget::variable_error) {
             return Err(error);
         }
-        if query.output_target.is_some() && query.projection.iter().any(|column| {
-            column.expression.scalar_type().is_none_or(|ty| matches!(
-                ty.scalar,
-                ScalarType::DateTime | ScalarType::Timestamp | ScalarType::Date | ScalarType::Time
-                    | ScalarType::Year | ScalarType::MysqlDate | ScalarType::MysqlDateTime
-            ))
-        }) {
+        if matches!(query.output_target, Some(OutputTarget::File(_))) {
+            // File destination validation can precede diagnostics in the outer query.
+            frame.deferred_child_checks.set(true);
+        }
+        if matches!(query.output_target, Some(OutputTarget::Variables(_)))
+            && query.projection.iter().any(|column| {
+                column.expression.scalar_type().is_none_or(|ty| matches!(
+                    ty.scalar,
+                    ScalarType::DateTime | ScalarType::Timestamp | ScalarType::Date | ScalarType::Time
+                        | ScalarType::Year | ScalarType::MysqlDate | ScalarType::MysqlDateTime
+                ))
+            })
+        {
             // A cast applied while materializing INTO can change downstream column types.
             return Ok(None);
         }
