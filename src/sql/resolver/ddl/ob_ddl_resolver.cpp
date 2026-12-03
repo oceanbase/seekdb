@@ -4633,6 +4633,17 @@ int ObDDLResolver::resolve_partition_list(ObPartitionedStmt *stmt,
   }
   return ret;
 }
+static int make_partition_maximum(ObIAllocator &allocator, ObRawExpr *&value)
+{
+  auto *buffer = allocator.alloc(sizeof(ObConstRawExpr));
+  if (buffer == nullptr) {
+    return OB_ALLOCATE_MEMORY_FAILED;
+  }
+  value = new (buffer) ObConstRawExpr();
+  value->set_data_type(ObMaxType);
+  return OB_SUCCESS;
+}
+
 namespace command
 {
 static void set_partition_element_count(ObTableSchema &schema, ObPartition *parent,
@@ -4665,6 +4676,8 @@ struct PartitionElementWriter
   const ObIArray<ObRawExpr *> *key_exprs;
   ObIArray<ObRawExpr *> *value_exprs;
   ObString name;
+  ObSEArray<ObRawExpr *, 16> group{};
+  ObOpRawExpr *row = nullptr;
 
   int write_name(size_t slot)
   {
@@ -4673,11 +4686,54 @@ struct PartitionElementWriter
     return resolver.resolve_partition_element(elements[slot], name, scratch);
   }
 
-  int write_values(const PartitionValuePlan &plan, bool is_range)
+  int write_scalar(const peg::Node &expression, size_t slot)
   {
-    return is_range
-        ? resolver.resolve_range_partition_values(plan, name, part_type, *key_exprs, *value_exprs)
-        : resolver.resolve_list_partition_values(plan, name, part_type, *key_exprs, *value_exprs);
+    int ret = OB_SUCCESS;
+    ObRawExpr *key = nullptr;
+    ObRawExpr *value = nullptr;
+    OZ(key_exprs->at(slot, key));
+    CK(OB_NOT_NULL(key));
+    OZ(ObResolverUtils::resolve_partition_range_value_expr(resolver.params_, expression, name, part_type, *key, value));
+    ObIArray<ObRawExpr *> &output = row == nullptr ? *value_exprs : group;
+    OZ(output.push_back(value));
+    return ret;
+  }
+
+  int write_maximum()
+  {
+    int ret = OB_SUCCESS;
+    ObRawExpr *value = nullptr;
+    OZ(make_partition_maximum(*resolver.allocator_, value));
+    OZ(row == nullptr ? value_exprs->push_back(value) : row->set_param_expr(value));
+    return ret;
+  }
+
+  int begin_row()
+  {
+    int ret = OB_SUCCESS;
+    CK(OB_NOT_NULL(resolver.params_.expr_factory_));
+    OZ(resolver.params_.expr_factory_->create_raw_expr(T_OP_ROW, row));
+    if (OB_SUCC(ret) && OB_ISNULL(row)) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+    }
+    return ret;
+  }
+
+  int append_row_group()
+  {
+    int ret = OB_SUCCESS;
+    for (int64_t i = 0; OB_SUCC(ret) && i < group.count(); ++i) {
+      OZ(row->add_param_expr(group.at(i)));
+    }
+    group.reset();
+    return ret;
+  }
+
+  int finish_row()
+  {
+    const int ret = value_exprs->push_back(row);
+    row = nullptr;
+    return ret;
   }
 
   int append(bool set_ordinal, size_t ordinal)
@@ -4715,10 +4771,34 @@ int32_t write_partition_element_name(PartitionElementWriter &writer, size_t slot
   return writer.write_name(slot);
 }
 
-int32_t write_partition_element_values(PartitionElementWriter &writer, const PartitionValuePlan &plan,
-    bool is_range) noexcept
+int32_t write_partition_scalar(PartitionElementWriter &writer, const peg::Node &expression, size_t key) noexcept
 {
-  return writer.write_values(plan, is_range);
+  return writer.write_scalar(expression, key);
+}
+
+int32_t write_partition_maximum(PartitionElementWriter &writer) noexcept
+{
+  return writer.write_maximum();
+}
+
+int32_t begin_partition_value_row(PartitionElementWriter &writer) noexcept
+{
+  return writer.begin_row();
+}
+
+int32_t reserve_partition_value_row(PartitionElementWriter &writer, size_t capacity) noexcept
+{
+  return writer.row->init_param_exprs(capacity);
+}
+
+int32_t append_partition_value_group(PartitionElementWriter &writer) noexcept
+{
+  return writer.append_row_group();
+}
+
+int32_t finish_partition_value_row(PartitionElementWriter &writer) noexcept
+{
+  return writer.finish_row();
 }
 
 int32_t append_partition_element(PartitionElementWriter &writer, bool set_ordinal, size_t ordinal) noexcept
@@ -4776,7 +4856,10 @@ int ObDDLResolver::bind_partition_elements(ObPartitionedStmt *stmt,
     switch (result.status) {
       case Status::Bound: return OB_SUCCESS;
       case Status::InvalidMode: return OB_ERR_UNEXPECTED;
-      case Status::RangeWidth: return OB_ERR_PARTITION_COLUMN_LIST_ERROR;
+      case Status::RangeWidth:
+      case Status::ListShape: return OB_ERR_PARTITION_COLUMN_LIST_ERROR;
+      case Status::NullRange: return OB_EER_NULL_IN_VALUES_LESS_THAN;
+      case Status::RangeRow: return OB_ERR_PARSER_SYNTAX;
       case Status::TemplateWithChildren: return OB_ERR_PARSE_SQL;
       case Status::HashTemplateWithChildren: return OB_INVALID_SUB_PARTITION_TYPE;
     }
@@ -4792,110 +4875,6 @@ int ObDDLResolver::bind_partition_elements(ObPartitionedStmt *stmt,
     ObPartition partition;
     return bind(partition, templated ? Target::ParentWithTemplate : Target::Parent);
   }
-}
-
-namespace
-{
-int partition_value_status(command::PartitionValueStatus status)
-{
-  using Status = command::PartitionValueStatus;
-  switch (status) {
-    case Status::Bound: return OB_SUCCESS;
-    case Status::RangeWidth:
-    case Status::ListShape: return OB_ERR_PARTITION_COLUMN_LIST_ERROR;
-    case Status::NullRange: return OB_EER_NULL_IN_VALUES_LESS_THAN;
-    case Status::RangeRow: return OB_ERR_PARSER_SYNTAX;
-  }
-  return OB_ERR_UNEXPECTED;
-}
-
-int make_partition_maximum(ObIAllocator &allocator, ObRawExpr *&value)
-{
-  auto *buffer = allocator.alloc(sizeof(ObConstRawExpr));
-  if (buffer == nullptr) {
-    return OB_ALLOCATE_MEMORY_FAILED;
-  }
-  value = new (buffer) ObConstRawExpr();
-  value->set_data_type(ObMaxType);
-  return OB_SUCCESS;
-}
-
-int apply_partition_value_group(ObResolverParams &params, ObIAllocator &allocator,
-    rust::Slice<const command::BoundPartitionScalar> group, const ObString &name, ObPartitionFuncType part_type,
-    const ObIArray<ObRawExpr *> &keys, ObIArray<ObRawExpr *> &output)
-{
-  int ret = OB_SUCCESS;
-  for (const auto &bound : group) {
-    if (OB_FAIL(ret)) {
-      break;
-    }
-    ObRawExpr *value = nullptr;
-    if (bound.expression.empty()) {
-      OZ(make_partition_maximum(allocator, value));
-    } else {
-      ObRawExpr *key = nullptr;
-      if (OB_FAIL(keys.at(bound.key, key))) {
-      } else if (OB_ISNULL(key)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        OZ(ObResolverUtils::resolve_partition_range_value_expr(params, bound.expression[0], name,
-            part_type, *key, value));
-      }
-    }
-    OZ(output.push_back(value));
-  }
-  return ret;
-}
-} // namespace
-
-int ObDDLResolver::resolve_range_partition_values(const command::PartitionValuePlan &plan,
-    const ObString &partition_name, ObPartitionFuncType part_type,
-    const ObIArray<ObRawExpr *> &part_func_exprs, ObIArray<ObRawExpr *> &range_value_exprs)
-{
-  int ret = OB_SUCCESS;
-  OZ(apply_partition_value_group(params_, *allocator_, {plan.values.data(), plan.values.size()}, partition_name,
-      part_type, part_func_exprs, range_value_exprs));
-  OZ(partition_value_status(plan.status));
-  return ret;
-}
-
-int ObDDLResolver::resolve_list_partition_values(const command::PartitionValuePlan &plan,
-    const ObString &partition_name, const ObPartitionFuncType part_type,
-    const ObIArray<ObRawExpr *> &part_func_exprs, ObIArray<ObRawExpr *> &list_value_exprs)
-{
-  int ret = OB_SUCCESS;
-  ObOpRawExpr *row = nullptr;
-  if (OB_ISNULL(params_.expr_factory_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(params_.expr_factory_->create_raw_expr(T_OP_ROW, row))) {
-  } else if (OB_ISNULL(row)) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else {
-    if (plan.default_list) {
-      ObRawExpr *value = nullptr;
-      OZ(make_partition_maximum(*allocator_, value));
-      OZ(row->set_param_expr(value));
-    } else {
-      ObSEArray<ObRawExpr *, 16> values;
-      size_t start = 0;
-      for (size_t index = 0; OB_SUCC(ret) && index < plan.group_ends.size(); ++index) {
-        const size_t end = plan.group_ends[index];
-        values.reset();
-        OZ(apply_partition_value_group(params_, *allocator_, {plan.values.data() + start, end - start},
-            partition_name, part_type, part_func_exprs, values));
-        start = end;
-        if (index == 0) {
-          OZ(row->init_param_exprs(plan.list_group_count * values.count()));
-        }
-        for (int64_t i = 0; OB_SUCC(ret) && i < values.count(); ++i) {
-          OZ(row->add_param_expr(values.at(i)));
-        }
-      }
-      OZ(partition_value_status(plan.status));
-    }
-  }
-  OZ(list_value_exprs.push_back(row));
-  return ret;
 }
 
 namespace command

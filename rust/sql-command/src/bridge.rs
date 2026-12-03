@@ -2234,14 +2234,6 @@ mod ffi {
         subpartitions: Vec<BoundPartitionElement<'a>>,
     }
 
-    enum PartitionValueStatus {
-        Bound,
-        RangeWidth,
-        NullRange,
-        RangeRow,
-        ListShape,
-    }
-
     enum PartitionColumnType {
         Missing,
         Signed,
@@ -2401,20 +2393,11 @@ mod ffi {
         Other,
     }
 
-    struct BoundPartitionScalar<'a> {
-        expression: &'a [Node],
-        key: usize,
-    }
-
-    struct PartitionValuePlan<'a> {
-        values: Vec<BoundPartitionScalar<'a>>,
-        group_ends: Vec<usize>,
-        list_group_count: usize,
-        default_list: bool,
-        status: PartitionValueStatus,
-    }
     enum PartitionElementTarget { Parent, ParentWithTemplate, Template, IndividualChild }
-    enum PartitionElementBindingStatus { Bound, InvalidMode, RangeWidth, TemplateWithChildren, HashTemplateWithChildren }
+    enum PartitionElementBindingStatus {
+        Bound, InvalidMode, RangeWidth, NullRange, RangeRow, ListShape,
+        TemplateWithChildren, HashTemplateWithChildren,
+    }
     struct PartitionElementBindingResult { code: i32, status: PartitionElementBindingStatus }
     enum DefaultPartitionElementKind { Hash, RangeMax, ListDefault }
     enum DefaultPartitionElementStatus { Generated, InvalidMode, InvalidIndex, NameTooLong }
@@ -3935,8 +3918,12 @@ mod ffi {
         fn append_default_partition_maximum(writer: Pin<&mut DefaultPartitionElementWriter>) -> i32;
         fn append_default_value_partition(writer: Pin<&mut DefaultPartitionElementWriter>, ordinal: i64) -> i32;
         fn write_partition_element_name(writer: Pin<&mut PartitionElementWriter>, slot: usize) -> i32;
-        fn write_partition_element_values(writer: Pin<&mut PartitionElementWriter>, plan: &PartitionValuePlan<'_>,
-            is_range: bool) -> i32;
+        fn write_partition_scalar(writer: Pin<&mut PartitionElementWriter>, expression: &Node, key: usize) -> i32;
+        fn write_partition_maximum(writer: Pin<&mut PartitionElementWriter>) -> i32;
+        fn begin_partition_value_row(writer: Pin<&mut PartitionElementWriter>) -> i32;
+        fn reserve_partition_value_row(writer: Pin<&mut PartitionElementWriter>, capacity: usize) -> i32;
+        fn append_partition_value_group(writer: Pin<&mut PartitionElementWriter>) -> i32;
+        fn finish_partition_value_row(writer: Pin<&mut PartitionElementWriter>) -> i32;
         fn append_partition_element(writer: Pin<&mut PartitionElementWriter>, set_ordinal: bool, ordinal: usize) -> i32;
         fn bind_partition_element_children(writer: Pin<&mut PartitionElementWriter>, slot: usize) -> i32;
         fn finish_partition_elements(writer: Pin<&mut PartitionElementWriter>, count: usize);
@@ -10427,29 +10414,6 @@ fn bind_partition_key_expressions(
     ffi::PartitionKeyExpressionResult { code, status, key }
 }
 
-fn partition_value_wire(plan: crate::partition_values::Plan<'_>) -> ffi::PartitionValuePlan<'_> {
-    use crate::partition_values::{Error, Value};
-    use ffi::PartitionValueStatus as Status;
-    ffi::PartitionValuePlan {
-        values: plan.values.into_iter().map(|value| match value {
-            Value::Scalar { expression, key } => ffi::BoundPartitionScalar {
-                expression: std::slice::from_ref(expression), key,
-            },
-            Value::Maximum => ffi::BoundPartitionScalar { expression: &[], key: 0 },
-        }).collect(),
-        group_ends: plan.group_ends,
-        list_group_count: plan.list_group_count,
-        default_list: plan.default_list,
-        status: match plan.error {
-            None => Status::Bound,
-            Some(Error::RangeWidth) => Status::RangeWidth,
-            Some(Error::NullRange) => Status::NullRange,
-            Some(Error::RangeRow) => Status::RangeRow,
-            Some(Error::ListShape) => Status::ListShape,
-        },
-    }
-}
-
 struct PartitionElementWire<'a>(Pin<&'a mut ffi::PartitionElementWriter>);
 
 impl crate::partition_values::ElementWriter for PartitionElementWire<'_> {
@@ -10459,8 +10423,28 @@ impl crate::partition_values::ElementWriter for PartitionElementWire<'_> {
         service_result(ffi::write_partition_element_name(self.0.as_mut(), slot))
     }
 
-    fn values(&mut self, plan: crate::partition_values::Plan<'_>, is_range: bool) -> Result<(), i32> {
-        service_result(ffi::write_partition_element_values(self.0.as_mut(), &partition_value_wire(plan), is_range))
+    fn scalar(&mut self, expression: &ffi::Node, key: usize) -> Result<(), i32> {
+        service_result(ffi::write_partition_scalar(self.0.as_mut(), expression, key))
+    }
+
+    fn maximum(&mut self) -> Result<(), i32> {
+        service_result(ffi::write_partition_maximum(self.0.as_mut()))
+    }
+
+    fn begin_row(&mut self) -> Result<(), i32> {
+        service_result(ffi::begin_partition_value_row(self.0.as_mut()))
+    }
+
+    fn reserve_row(&mut self, capacity: usize) -> Result<(), i32> {
+        service_result(ffi::reserve_partition_value_row(self.0.as_mut(), capacity))
+    }
+
+    fn append_row_group(&mut self) -> Result<(), i32> {
+        service_result(ffi::append_partition_value_group(self.0.as_mut()))
+    }
+
+    fn finish_row(&mut self) -> Result<(), i32> {
+        service_result(ffi::finish_partition_value_row(self.0.as_mut()))
     }
 
     fn append(&mut self, ordinal: Option<usize>) -> Result<(), i32> {
@@ -10514,6 +10498,9 @@ fn bind_partition_elements(
         Ok(()) => (0, Status::Bound),
         Err(Error::Write(code)) => (code, Status::Bound),
         Err(Error::RangeWidth) => (0, Status::RangeWidth),
+        Err(Error::NullRange) => (0, Status::NullRange),
+        Err(Error::RangeRow) => (0, Status::RangeRow),
+        Err(Error::ListShape) => (0, Status::ListShape),
         Err(Error::TemplateWithChildren) => (0, Status::TemplateWithChildren),
         Err(Error::HashTemplateWithChildren) => (0, Status::HashTemplateWithChildren),
     };

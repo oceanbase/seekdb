@@ -1343,4 +1343,12 @@ pd_cap60	p0	2	2
 pd_cap60	pxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx	63	1
 pd_cap60	pxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx	63	2
 DROP TABLE pd_cap60;
+CREATE TABLE pv_range_error(a INT,b INT) PARTITION BY RANGE COLUMNS(a,b) (PARTITION p0 VALUES LESS THAN(missing,NULL));
+ERROR 42S22: Unknown column 'missing' in 'partition function'
+CREATE TABLE pv_range_null_first(a INT,b INT) PARTITION BY RANGE COLUMNS(a,b) (PARTITION p0 VALUES LESS THAN(NULL,missing));
+ERROR HY000: Not allowed to use NULL value in VALUES LESS THAN
+CREATE TABLE pv_list_error(a INT,b INT) PARTITION BY LIST COLUMNS(a,b) (PARTITION p0 VALUES IN((missing,2),3));
+ERROR 42S22: Unknown column 'missing' in 'partition function'
+CREATE TABLE pv_list_shape(a INT,b INT) PARTITION BY LIST COLUMNS(a,b) (PARTITION p0 VALUES IN((1,2),3));
+ERROR HY000: Inconsistency in usage of column lists for partitioning
 DROP DATABASE ddl_partition_binding;

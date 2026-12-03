@@ -190,12 +190,13 @@ pub(crate) fn value_type_action(
     }
 }
 
-pub(crate) enum Value<'a> {
+enum Value<'a> {
     Scalar { expression: &'a Node, key: usize },
     Maximum,
 }
 
-pub(crate) enum Error {
+#[derive(Debug, PartialEq, Eq)]
+enum ValueError {
     RangeWidth,
     NullRange,
     RangeRow,
@@ -203,21 +204,21 @@ pub(crate) enum Error {
 }
 
 #[derive(Default)]
-pub(crate) struct Plan<'a> {
-    pub values: Vec<Value<'a>>,
-    pub group_ends: Vec<usize>,
-    pub list_group_count: usize,
-    pub default_list: bool,
+struct Plan<'a> {
+    values: Vec<Value<'a>>,
+    group_ends: Vec<usize>,
+    list_group_count: usize,
+    default_list: bool,
     // Apply successful groups before returning a shape error. The scalar
     // binder may report an earlier error in one of those groups.
-    pub error: Option<Error>,
+    error: Option<ValueError>,
 }
 
 impl<'a> Plan<'a> {
-    pub(crate) fn range(values: &'a [Node], key_count: usize) -> Self {
+    fn range(values: &'a [Node], key_count: usize) -> Self {
         if values.len() != key_count {
             return Self {
-                error: Some(Error::RangeWidth),
+                error: Some(ValueError::RangeWidth),
                 ..Self::default()
             };
         }
@@ -228,11 +229,11 @@ impl<'a> Plan<'a> {
         for (key, expression) in values.iter().enumerate() {
             let value = match expression.partition_value().expression.kind() {
                 NodeKind::Null => {
-                    plan.error = Some(Error::NullRange);
+                    plan.error = Some(ValueError::NullRange);
                     break;
                 }
                 NodeKind::ExprList => {
-                    plan.error = Some(Error::RangeRow);
+                    plan.error = Some(ValueError::RangeRow);
                     break;
                 }
                 NodeKind::MaxValue => Value::Maximum,
@@ -243,7 +244,7 @@ impl<'a> Plan<'a> {
         plan
     }
 
-    pub(crate) fn list(values: &'a [Node], default_list: bool, key_count: usize) -> Self {
+    fn list(values: &'a [Node], default_list: bool, key_count: usize) -> Self {
         if default_list {
             return Self {
                 default_list: true,
@@ -256,7 +257,7 @@ impl<'a> Plan<'a> {
         if !tuples && key_count > 1 {
             if values.len() != key_count {
                 return Self {
-                    error: Some(Error::ListShape),
+                    error: Some(ValueError::ListShape),
                     ..Self::default()
                 };
             }
@@ -275,13 +276,13 @@ impl<'a> Plan<'a> {
         for value in values {
             let value = value.partition_value();
             if (value.expression.kind() == NodeKind::ExprList) != tuples {
-                plan.error = Some(Error::ListShape);
+                plan.error = Some(ValueError::ListShape);
                 break;
             }
             match value.row {
                 Some(row) if row.len() == key_count => plan.values.extend(bindings(row)),
                 Some(_) => {
-                    plan.error = Some(Error::ListShape);
+                    plan.error = Some(ValueError::ListShape);
                     break;
                 }
                 None => plan.values.push(Value::Scalar {
@@ -338,6 +339,9 @@ impl<'a> Element<'a> {
 pub(crate) enum ElementBindingError<E> {
     Write(E),
     RangeWidth,
+    NullRange,
+    RangeRow,
+    ListShape,
     TemplateWithChildren,
     HashTemplateWithChildren,
 }
@@ -346,10 +350,62 @@ pub(crate) trait ElementWriter {
     type Error;
 
     fn name(&mut self, slot: usize) -> Result<(), Self::Error>;
-    fn values(&mut self, plan: Plan<'_>, is_range: bool) -> Result<(), Self::Error>;
+    fn scalar(&mut self, expression: &Node, key: usize) -> Result<(), Self::Error>;
+    fn maximum(&mut self) -> Result<(), Self::Error>;
+    fn begin_row(&mut self) -> Result<(), Self::Error>;
+    fn reserve_row(&mut self, capacity: usize) -> Result<(), Self::Error>;
+    fn append_row_group(&mut self) -> Result<(), Self::Error>;
+    fn finish_row(&mut self) -> Result<(), Self::Error>;
     fn append(&mut self, ordinal: Option<usize>) -> Result<(), Self::Error>;
     fn children(&mut self, slot: usize) -> Result<(), Self::Error>;
     fn finish(&mut self, count: usize);
+}
+
+fn write_values<W: ElementWriter>(writer: &mut W, values: &[Value<'_>]) -> Result<(), W::Error> {
+    for value in values {
+        match value {
+            Value::Scalar { expression, key } => writer.scalar(expression, *key)?,
+            Value::Maximum => writer.maximum()?,
+        }
+    }
+    Ok(())
+}
+
+impl<E> From<ValueError> for ElementBindingError<E> {
+    fn from(error: ValueError) -> Self {
+        match error {
+            ValueError::RangeWidth => Self::RangeWidth,
+            ValueError::NullRange => Self::NullRange,
+            ValueError::RangeRow => Self::RangeRow,
+            ValueError::ListShape => Self::ListShape,
+        }
+    }
+}
+
+fn apply_list<W: ElementWriter>(
+    writer: &mut W,
+    plan: Plan<'_>,
+) -> Result<(), ElementBindingError<W::Error>> {
+    use ElementBindingError::Write;
+
+    writer.begin_row().map_err(Write)?;
+    if plan.default_list {
+        writer.maximum().map_err(Write)?;
+    } else {
+        let mut start = 0;
+        for (group, end) in plan.group_ends.into_iter().enumerate() {
+            write_values(writer, &plan.values[start..end]).map_err(Write)?;
+            if group == 0 {
+                writer.reserve_row(plan.list_group_count * (end - start)).map_err(Write)?;
+            }
+            writer.append_row_group().map_err(Write)?;
+            start = end;
+        }
+        if let Some(error) = plan.error {
+            return Err(error.into());
+        }
+    }
+    writer.finish_row().map_err(Write)
 }
 
 pub(crate) fn bind_elements<'a, W: ElementWriter>(
@@ -365,7 +421,7 @@ pub(crate) fn bind_elements<'a, W: ElementWriter>(
     for (slot, element) in elements.enumerate() {
         let range_plan = if family == ElementFamily::Range {
             let plan = element.plan(key_count);
-            if matches!(plan.error, Some(Error::RangeWidth)) {
+            if matches!(plan.error, Some(ValueError::RangeWidth)) {
                 return Err(RangeWidth);
             }
             Some(plan)
@@ -374,9 +430,12 @@ pub(crate) fn bind_elements<'a, W: ElementWriter>(
         };
         writer.name(slot).map_err(Write)?;
         if let Some(plan) = range_plan {
-            writer.values(plan, true).map_err(Write)?;
+            write_values(writer, &plan.values).map_err(Write)?;
+            if let Some(error) = plan.error {
+                return Err(error.into());
+            }
         } else if family == ElementFamily::List {
-            writer.values(element.plan(key_count), false).map_err(Write)?;
+            apply_list(writer, element.plan(key_count))?;
         }
         writer.append((family == ElementFamily::Hash).then_some(slot)).map_err(Write)?;
         if target == ElementTarget::Parent {
@@ -531,6 +590,12 @@ mod tests {
         #[derive(Debug, PartialEq, Eq)]
         enum Step {
             Name(usize),
+            Scalar(usize),
+            Maximum,
+            BeginRow,
+            ReserveRow(usize),
+            AppendRowGroup,
+            FinishRow,
             Append(Option<usize>),
             Children(usize),
             Finish(usize),
@@ -539,6 +604,7 @@ mod tests {
         #[derive(Default)]
         struct Writer {
             fail_name: bool,
+            fail_scalar: bool,
             steps: Vec<Step>,
         }
 
@@ -550,8 +616,34 @@ mod tests {
                 if self.fail_name { Err(()) } else { Ok(()) }
             }
 
-            fn values(&mut self, _: Plan<'_>, _: bool) -> Result<(), ()> {
-                panic!("the test must finish or fail before applying values")
+            fn scalar(&mut self, _: &Node, key: usize) -> Result<(), ()> {
+                self.steps.push(Step::Scalar(key));
+                if self.fail_scalar { Err(()) } else { Ok(()) }
+            }
+
+            fn maximum(&mut self) -> Result<(), ()> {
+                self.steps.push(Step::Maximum);
+                Ok(())
+            }
+
+            fn begin_row(&mut self) -> Result<(), ()> {
+                self.steps.push(Step::BeginRow);
+                Ok(())
+            }
+
+            fn reserve_row(&mut self, capacity: usize) -> Result<(), ()> {
+                self.steps.push(Step::ReserveRow(capacity));
+                Ok(())
+            }
+
+            fn append_row_group(&mut self) -> Result<(), ()> {
+                self.steps.push(Step::AppendRowGroup);
+                Ok(())
+            }
+
+            fn finish_row(&mut self) -> Result<(), ()> {
+                self.steps.push(Step::FinishRow);
+                Ok(())
             }
 
             fn append(&mut self, ordinal: Option<usize>) -> Result<(), ()> {
@@ -585,6 +677,29 @@ mod tests {
         writer.steps.clear();
         assert_eq!(bind_elements(&mut writer, [element(Hash, true)].into_iter(), Hash, Parent, 0), Ok(()));
         assert_eq!(writer.steps, [Step::Name(0), Step::Append(Some(0)), Step::Children(0), Step::Finish(1)]);
+
+        let parsed = parse(
+            b"CREATE TABLE t (a INT, b INT) PARTITION BY LIST COLUMNS(a,b) (PARTITION p VALUES IN ((missing, 2), 3))",
+            SqlMode::default(),
+            ParseMode::Sql,
+            StackBounds { low: 0, high: usize::MAX },
+        )
+        .unwrap_or_else(|_| panic!("test SQL must parse"));
+        let table = parsed.root().create_table().unwrap();
+        let partition = table.partition.unwrap().partition().unwrap();
+        let syntax = partition.elements[0].partition_element().unwrap();
+        let elements = || [Element { values: syntax.values, ..element(List, false) }].into_iter();
+        writer.steps.clear();
+        writer.fail_scalar = true;
+        assert_eq!(bind_elements(&mut writer, elements(), List, Parent, 2), Err(Write(())));
+        assert_eq!(writer.steps, [Step::Name(0), Step::BeginRow, Step::Scalar(0)]);
+        writer.steps.clear();
+        writer.fail_scalar = false;
+        assert_eq!(bind_elements(&mut writer, elements(), List, Parent, 2), Err(ListShape));
+        assert_eq!(writer.steps, [
+            Step::Name(0), Step::BeginRow, Step::Scalar(0), Step::Scalar(1),
+            Step::ReserveRow(4), Step::AppendRowGroup,
+        ]);
     }
     use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
 
@@ -649,7 +764,7 @@ mod tests {
         let partition = table.partition.unwrap().partition().unwrap();
         let element = partition.elements[0].partition_element().unwrap();
         let plan = Plan::list(element.values, element.default_value, 2);
-        assert!(matches!(plan.error, Some(Error::ListShape)));
+        assert_eq!(plan.error, Some(ValueError::ListShape));
         assert_eq!(plan.group_ends, [2]);
         assert!(
             matches!(plan.values[0], Value::Scalar { expression, key: 0 } if expression.kind() == NodeKind::Column)

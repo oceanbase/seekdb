@@ -406,10 +406,13 @@ int32_t append_default_hash_partition(DefaultPartitionElementWriter &writer, int
 int32_t begin_default_partition_value(DefaultPartitionElementWriter &writer, bool list) noexcept;
 int32_t append_default_partition_maximum(DefaultPartitionElementWriter &writer) noexcept;
 int32_t append_default_value_partition(DefaultPartitionElementWriter &writer, int64_t ordinal) noexcept;
-struct PartitionValuePlan;
 int32_t write_partition_element_name(PartitionElementWriter &writer, size_t slot) noexcept;
-int32_t write_partition_element_values(PartitionElementWriter &writer, const PartitionValuePlan &plan,
-    bool is_range) noexcept;
+int32_t write_partition_scalar(PartitionElementWriter &writer, const peg::Node &expression, size_t key) noexcept;
+int32_t write_partition_maximum(PartitionElementWriter &writer) noexcept;
+int32_t begin_partition_value_row(PartitionElementWriter &writer) noexcept;
+int32_t reserve_partition_value_row(PartitionElementWriter &writer, size_t capacity) noexcept;
+int32_t append_partition_value_group(PartitionElementWriter &writer) noexcept;
+int32_t finish_partition_value_row(PartitionElementWriter &writer) noexcept;
 int32_t append_partition_element(PartitionElementWriter &writer, bool set_ordinal, size_t ordinal) noexcept;
 int32_t bind_partition_element_children(PartitionElementWriter &writer, size_t slot) noexcept;
 void finish_partition_elements(PartitionElementWriter &writer, size_t count) noexcept;

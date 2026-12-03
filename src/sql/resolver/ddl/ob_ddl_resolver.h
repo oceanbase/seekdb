@@ -67,7 +67,6 @@ enum class DefaultPartitionElementKind : uint8_t;
 struct BoundPartitionLevel;
 struct BoundPartitionElement;
 struct SubpartitionElementsPlan;
-struct PartitionValuePlan;
 struct PrimaryKeyTypeFacts;
 enum class PrimaryKeyDiagnostic : uint8_t;
 }
@@ -568,18 +567,6 @@ protected:
                               share::schema::ObPartition *parent = nullptr,
                               const ObIArray<ObRawExpr *> *part_func_exprs = nullptr,
                               ObIArray<ObRawExpr *> *value_exprs = nullptr);
-
-  int resolve_range_partition_values(const command::PartitionValuePlan &plan,
-                                         const ObString &partition_name,
-                                         const share::schema::ObPartitionFuncType part_type,
-                                         const ObIArray<ObRawExpr *> &part_func_exprs,
-                                         ObIArray<ObRawExpr *> &range_value_exprs);
-
-  int resolve_list_partition_values(const command::PartitionValuePlan &plan,
-                                        const ObString &partition_name,
-                                        const share::schema::ObPartitionFuncType part_type,
-                                        const ObIArray<ObRawExpr *> &part_func_exprs,
-                                        ObIArray<ObRawExpr *> &list_value_exprs);
 
   int generate_default_partition_elements(ObPartitionedStmt *stmt,
                                           share::schema::ObTableSchema &table_schema,
