@@ -28,6 +28,12 @@ BEGIN
   SIGNAL SQLSTATE '01000' SET MESSAGE_TEXT = 'warn', MYSQL_ERRNO = 30003;
   SET n = n + 10;
 END//
+CREATE PROCEDURE deferred_resignal(IN run_stmt INT, OUT n BIGINT)
+BEGIN
+  SET n = 1;
+  IF run_stmt THEN RESIGNAL; END IF;
+  SET n = 2;
+END//
 DELIMITER ;//
 --enable_query_log
 --error ER_DUP_ENTRY
@@ -39,7 +45,19 @@ SHOW WARNINGS;
 CALL warning_resignal(@n);
 SHOW WARNINGS;
 SELECT @n;
+--disable_warnings
+CALL deferred_resignal(0,@n);
+--enable_warnings
+--replace_column 3 <message>
+SHOW WARNINGS;
+SELECT @n;
+SET @n = 41;
+--error 1645
+CALL deferred_resignal(1,@n);
+SHOW WARNINGS;
+SELECT @n;
 --disable_query_log
+DROP PROCEDURE deferred_resignal;
 DROP PROCEDURE warning_resignal;
 DROP PROCEDURE nested_resignal;
 DROP PROCEDURE bare_duplicate;

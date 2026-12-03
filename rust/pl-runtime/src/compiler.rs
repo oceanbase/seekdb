@@ -77,6 +77,7 @@ pub struct CompileOptions<'a> {
     pub division_by_zero: DivisionByZero,
     pub div_precision_increment: Option<u8>,
     pub invalid_signal_item_code: i32,
+    pub inactive_resignal: &'a dyn Fn() -> crate::Condition,
     pub connection_collation: Option<TextCollation>,
     pub pad_char_to_full_length: bool,
     pub fractional_seconds_mode: FractionalSecondsMode,
@@ -164,7 +165,6 @@ pub enum CompileError {
     DuplicateHandler,
     InvalidSignalCondition,
     DuplicateSignalItem(&'static str),
-    ResignalOutsideHandler,
     BadSqlState(Vec<u8>),
     DeclarationAfterHandler,
     Unsupported,
@@ -177,6 +177,7 @@ pub struct CompiledBody {
     pub has_return: bool,
     pub has_handlers: bool,
     pub has_signal: bool,
+    pub has_deferred_error: bool,
     pub references_package_state: bool,
     pub references_session_state: bool,
     pub sql_commands: Vec<BoundSql>,
@@ -1723,6 +1724,7 @@ struct Binder<'a> {
     package_reads: HashMap<Vec<u8>, Binding>,
     references_package_state: bool,
     references_session_state: bool,
+    has_deferred_error: bool,
     unbound_package_functions: HashSet<*const Node>,
 }
 
@@ -3066,19 +3068,14 @@ impl<'a> Binder<'a> {
     }
 
     fn bind_signal(&mut self, statement: SignalStatement<'a>) -> Result<(), CompileError> {
+        let inactive_resignal = statement.resignal && self.handler_depth == 0;
+        if inactive_resignal && statement.condition.is_none() {
+            // Without an explicit condition, the legacy diagnostic precedes SET item binding.
+            self.emit_inactive_resignal();
+            return Ok(());
+        }
         let has_attributes = statement.items.iter()
             .any(|item| !matches!(signal_item_name(item), "MYSQL_ERRNO" | "MESSAGE_TEXT"));
-        if statement.resignal && self.handler_depth == 0 && statement.items.iter().any(|item| {
-            let value = signal_item_expression(item);
-            match signal_item_name(item) {
-                "MYSQL_ERRNO" => native_signal_integer(value).is_none(),
-                "MESSAGE_TEXT" => native_signal_message(value).is_none(),
-                _ => true,
-            }
-        }) {
-            // The old compiler defers this error to the RESIGNAL statement.
-            return Err(CompileError::Unsupported);
-        }
         let sqlstate = statement
             .condition
             .map(|node| {
@@ -3093,9 +3090,6 @@ impl<'a> Binder<'a> {
                 Self::bind_sqlstate(node)
             })
             .transpose()?;
-        if statement.resignal && self.handler_depth == 0 && sqlstate.is_none() {
-            return Err(CompileError::ResignalOutsideHandler);
-        }
         let (mut errno, mut text) = (None, None);
         let mut attributes = HashSet::new();
         for item in statement.items {
@@ -3112,11 +3106,19 @@ impl<'a> Binder<'a> {
                 }
             };
             if destination.replace(value).is_some() {
-                if has_attributes {
+                if has_attributes || inactive_resignal {
                     return Err(CompileError::Unsupported);
                 }
                 return Err(CompileError::DuplicateSignalItem(name));
             }
+        }
+        if inactive_resignal {
+            // An explicit condition caused the legacy resolver to validate the SET items.
+            for value in [errno, text].into_iter().flatten() {
+                self.bind_signal_attribute(value)?;
+            }
+            self.emit_inactive_resignal();
+            return Ok(());
         }
         let native_errno = if let Some(node) = errno {
             self.signal_integer(node)?
@@ -3142,9 +3144,6 @@ impl<'a> Binder<'a> {
         let requests = first_request..self.instructions.len();
 
         let target = if statement.resignal {
-            if self.handler_depth == 0 {
-                return Err(CompileError::ResignalOutsideHandler);
-            }
             SignalTarget::Resignal(sqlstate)
         } else {
             SignalTarget::Signal(sqlstate.ok_or(CompileError::InvalidProgram)?)
@@ -3158,6 +3157,11 @@ impl<'a> Binder<'a> {
             }));
         self.defer_sql_warnings(first_request, &requests.collect::<Vec<_>>());
         Ok(())
+    }
+
+    fn emit_inactive_resignal(&mut self) {
+        self.instructions.push(Instruction::Raise((self.options.inactive_resignal)()));
+        self.has_deferred_error = true;
     }
 
     // The diagnostic executor consumes only MYSQL_ERRNO and MESSAGE_TEXT.
@@ -5263,6 +5267,7 @@ fn compile_body(
         package_reads: HashMap::new(),
         references_package_state: false,
         references_session_state: false,
+        has_deferred_error: false,
         unbound_package_functions,
     };
     let mut outputs = Vec::new();
@@ -5299,7 +5304,7 @@ fn compile_body(
         .instructions
         .iter()
         .any(|instruction| matches!(instruction, Instruction::Return(_)));
-    let has_signal = binder
+    let has_signal = binder.has_deferred_error || binder
         .instructions
         .iter()
         .any(|instruction| matches!(instruction, Instruction::SignalFromExpressions(_)));
@@ -5332,6 +5337,7 @@ fn compile_body(
         has_return,
         has_handlers,
         has_signal,
+        has_deferred_error: binder.has_deferred_error,
         references_package_state: binder.references_package_state,
         references_session_state: binder.references_session_state,
         sql_commands: binder.sql_commands,

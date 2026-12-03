@@ -1662,12 +1662,15 @@ static int compile_body(const peg::Node &syntax, const NativeSqlPrepareContext &
   if (date_mode_ret != OB_SUCCESS) {
     return date_mode_ret;
   }
-  const runtime::BodyOptions options{
+  const int inactive_resignal = OB_ERR_RESIGNAL_WITHOUT_ACTIVE_HANDLER;
+  runtime::BodyOptions options{
       is_strict_mode(mode),
       is_no_unsigned_subtraction(mode),
       native_division_by_zero_is_error(session),
       div_precision_increment,
       OB_ERR_WRONG_VALUE_FOR_VAR,
+      condition(inactive_resignal, runtime::ConditionSeverity::Error, ob_sqlstate(inactive_resignal),
+                ob_strerror(inactive_resignal), ob_errpkt_errno(inactive_resignal)),
       native_text_kind(session.get_local_collation_connection()),
       is_pad_char_to_full_length(mode),
       is_time_truncate_fractional(mode),
@@ -1680,7 +1683,7 @@ static int compile_body(const peg::Node &syntax, const NativeSqlPrepareContext &
                                            {reinterpret_cast<const uint8_t *>(source.ptr()), static_cast<size_t>(source.length())},
                                            parameters,
                                            trigger_fields,
-                                           result_type, options, context);
+                                           result_type, std::move(options), context);
   if (compilation.status == BodyStatus::Unsupported
       || (context.package_body_ != nullptr && compilation.status != BodyStatus::Compiled
           && compilation.status != BodyStatus::AmbiguousPackageCall)) {
@@ -1696,6 +1699,9 @@ static int compile_body(const peg::Node &syntax, const NativeSqlPrepareContext &
       }
       if (result->references_session_state) {
         context.ast_.set_external_state();
+      }
+      if (result->has_deferred_error) {
+        context.ast_.set_has_incomplete_rt_dep_error(true);
       }
       return OB_SUCCESS;
     case BodyStatus::PrecisionTooLarge: {
@@ -1791,8 +1797,6 @@ static int compile_body(const peg::Node &syntax, const NativeSqlPrepareContext &
     case BodyStatus::DuplicateSignalItem:
       LOG_USER_ERROR(OB_ERR_DUP_SIGNAL_SET, identifier_text.convert(name));
       return OB_ERR_DUP_SIGNAL_SET;
-    case BodyStatus::ResignalOutsideHandler:
-      return OB_ERR_RESIGNAL_WITHOUT_ACTIVE_HANDLER;
     case BodyStatus::DuplicateHandler:
       LOG_USER_ERROR(OB_ERR_SP_DUP_HANDLER);
       return OB_ERR_SP_DUP_HANDLER;

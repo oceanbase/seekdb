@@ -63,6 +63,7 @@ mod ffi {
         division_by_zero_is_error: bool,
         div_precision_increment: i64,
         invalid_signal_item_code: i32,
+        inactive_resignal: ConditionSpec,
         connection_collation: ScalarKind,
         pad_char_to_full_length: bool,
         truncate_fractional_seconds: bool,
@@ -127,7 +128,6 @@ mod ffi {
         DuplicateHandler,
         InvalidSignalCondition,
         DuplicateSignalItem,
-        ResignalOutsideHandler,
         BadSqlState,
         DeclarationAfterHandler,
         InvalidProgram,
@@ -366,6 +366,7 @@ mod ffi {
         has_return: bool,
         has_handlers: bool,
         has_signal: bool,
+        has_deferred_error: bool,
         references_package_state: bool,
         references_session_state: bool,
         sql_commands: Vec<BoundSql>,
@@ -1388,6 +1389,7 @@ fn compile_body(
         has_return: false,
         has_handlers: false,
         has_signal: false,
+        has_deferred_error: false,
         references_package_state: false,
         references_session_state: false,
         sql_commands: Vec::new(),
@@ -1517,12 +1519,14 @@ fn compile_body(
         }
     };
     let record_types_compatible = |source, target| ffi::record_types_compatible(context, source, target);
+    let inactive_resignal = || condition(options.inactive_resignal.clone());
     let options = CompileOptions {
         overflow: if options.strict { OverflowPolicy::Error } else { OverflowPolicy::Clamp },
         no_unsigned_subtraction: options.no_unsigned_subtraction,
         division_by_zero: if options.division_by_zero_is_error { DivisionByZero::Error } else { DivisionByZero::Null },
         div_precision_increment: u8::try_from(options.div_precision_increment).ok(),
         invalid_signal_item_code: options.invalid_signal_item_code,
+        inactive_resignal: &inactive_resignal,
         connection_collation: native_collation(options.connection_collation),
         pad_char_to_full_length: options.pad_char_to_full_length,
         fractional_seconds_mode: if options.truncate_fractional_seconds {
@@ -1780,6 +1784,7 @@ fn compile_body(
             result.has_return = body.has_return;
             result.has_handlers = body.has_handlers;
             result.has_signal = body.has_signal;
+            result.has_deferred_error = body.has_deferred_error;
             result.references_package_state = body.references_package_state;
             result.references_session_state = body.references_session_state;
             BodyStatus::Compiled
@@ -1888,7 +1893,6 @@ fn compile_body(
             result.name = name.as_bytes().to_vec();
             BodyStatus::DuplicateSignalItem
         }
-        Err(CompileError::ResignalOutsideHandler) => BodyStatus::ResignalOutsideHandler,
         Err(CompileError::DuplicateHandler) => BodyStatus::DuplicateHandler,
         Err(CompileError::DeclarationAfterHandler) => BodyStatus::DeclarationAfterHandler,
     };

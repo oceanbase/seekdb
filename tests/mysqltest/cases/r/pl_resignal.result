@@ -18,3 +18,19 @@ Warning	1642	warn
 SELECT @n;
 @n
 12
+CALL deferred_resignal(0,@n);
+SHOW WARNINGS;
+Level	Code	Message
+Warning	9800	<message>
+SELECT @n;
+@n
+2
+SET @n = 41;
+CALL deferred_resignal(1,@n);
+ERROR 0K000: RESIGNAL when handler not active
+SHOW WARNINGS;
+Level	Code	Message
+Error	1645	RESIGNAL when handler not active
+SELECT @n;
+@n
+41
