@@ -53,6 +53,7 @@ mod index_domain;
 mod index_key;
 mod index_name;
 mod index_options;
+mod mock_fk_parent;
 pub mod index_drop;
 pub mod object_privileges;
 pub mod outline_command;

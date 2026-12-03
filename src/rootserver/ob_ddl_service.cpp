@@ -261,6 +261,112 @@ int32_t apply_index_metadata_step(IndexMetadataWriter &writer, IndexMetadataStep
   }
 }
 
+struct MockParentRemovalWriter
+{
+  schema::ObSchemaGetterGuard &guard;
+  const ObIArray<const schema::ObForeignKeyInfo *> &removed;
+  ObIArray<schema::ObMockFKParentTableSchema> &staged;
+  ObArray<const schema::ObMockFKParentTableSchema *> originals;
+};
+
+RemovedMockParentKey read_removed_mock_parent_key(const MockParentRemovalWriter &writer, size_t slot) noexcept
+{
+  const auto *key = writer.removed.at(slot);
+  if (key == nullptr || !key->is_parent_table_mock_) {
+    return {OB_ERR_UNEXPECTED, 0, 0};
+  }
+  return {OB_SUCCESS, key->parent_table_id_, key->foreign_key_id_};
+}
+
+int32_t load_mock_parent_for_removal(MockParentRemovalWriter &writer, uint64_t parent) noexcept
+{
+  int ret = OB_SUCCESS;
+  const schema::ObMockFKParentTableSchema *original = nullptr;
+  schema::ObMockFKParentTableSchema staged;
+  if (OB_FAIL(writer.guard.get_mock_fk_parent_table_schema_with_id(parent, original))) {
+  } else if (original == nullptr) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(staged.assign(*original))) {
+  } else {
+    staged.reset_column_array();
+    staged.reset_foreign_key_infos();
+    if (OB_FAIL(writer.staged.push_back(staged))) {
+    } else if (OB_FAIL(writer.originals.push_back(original))) {
+    }
+  }
+  return ret;
+}
+
+rust::Vec<uint64_t> read_mock_parent_keys(const MockParentRemovalWriter &writer, size_t slot) noexcept
+{
+  const auto &keys = writer.originals.at(slot)->get_foreign_key_infos();
+  rust::Vec<uint64_t> ids;
+  ids.reserve(keys.count());
+  for (int64_t i = 0; i < keys.count(); ++i) {
+    ids.push_back(keys.at(i).foreign_key_id_);
+  }
+  return ids;
+}
+
+int32_t retain_mock_parent_keys(MockParentRemovalWriter &writer, size_t slot,
+    rust::Slice<const size_t> keys) noexcept
+{
+  int ret = OB_SUCCESS;
+  const auto *original = writer.originals.at(slot);
+  auto &staged = writer.staged.at(slot);
+  for (size_t key : keys) {
+    if (OB_FAIL(staged.add_foreign_key_info(original->get_foreign_key_infos().at(key)))) {
+      return ret;
+    }
+  }
+  return staged.reconstruct_column_array_by_foreign_key_infos(original);
+}
+
+rust::Vec<uint64_t> read_mock_parent_columns(const MockParentRemovalWriter &writer, size_t slot,
+    bool original) noexcept
+{
+  const auto &columns = original ? writer.originals.at(slot)->get_column_array()
+                                 : writer.staged.at(slot).get_column_array();
+  rust::Vec<uint64_t> ids;
+  ids.reserve(columns.count());
+  for (int64_t i = 0; i < columns.count(); ++i) {
+    ids.push_back(columns.at(i).first);
+  }
+  return ids;
+}
+
+int32_t stage_mock_parent_update(MockParentRemovalWriter &writer, size_t slot, MockParentUpdate update,
+    rust::Slice<const size_t> columns) noexcept
+{
+  int ret = OB_SUCCESS;
+  auto &staged = writer.staged.at(slot);
+  const auto &original_columns = writer.originals.at(slot)->get_column_array();
+  switch (update) {
+    case MockParentUpdate::Version:
+      staged.set_operation_type(schema::MOCK_FK_PARENT_TABLE_OP_UPDATE_SCHEMA_VERSION);
+      break;
+    case MockParentUpdate::DropParent:
+      if (OB_FAIL(staged.set_column_array(original_columns))) {
+      } else {
+        staged.set_operation_type(schema::MOCK_FK_PARENT_TABLE_OP_DROP_TABLE);
+      }
+      break;
+    case MockParentUpdate::DropColumns:
+      staged.set_operation_type(schema::MOCK_FK_PARENT_TABLE_OP_DROP_COLUMN);
+      staged.reset_column_array();
+      for (size_t column : columns) {
+        if (OB_FAIL(staged.add_column_info_to_column_array(original_columns.at(column)))) {
+          return ret;
+        }
+      }
+      break;
+    default:
+      ret = OB_ERR_UNEXPECTED;
+      break;
+  }
+  return ret;
+}
+
 struct PrimaryKeyExecutionCatalog
 {
   const schema::ObTableSchema &original;
@@ -6438,6 +6544,14 @@ static int change_index_metadata(sql::command::IndexMetadataWriter &writer,
       source, target, writer.table.get_table_name_str());
 }
 
+static int stage_mock_parent_removals(ObSchemaGetterGuard &guard,
+                                      const ObIArray<const ObForeignKeyInfo *> &keys,
+                                      ObIArray<ObMockFKParentTableSchema> &staged)
+{
+  sql::command::MockParentRemovalWriter writer{guard, keys, staged, {}};
+  return sql::command::remove_mock_parent_keys(writer, static_cast<size_t>(keys.count()));
+}
+
 int ObDDLService::alter_table_index(obcall::ObAlterTableArg &alter_table_arg,
                                     const ObTableSchema &origin_table_schema,
                                     ObTableSchema &new_table_schema,
@@ -6580,17 +6694,10 @@ int ObDDLService::alter_table_index(obcall::ObAlterTableArg &alter_table_arg,
   }
   if (OB_SUCC(ret) && !drop_parent_table_mock_foreign_key_infos_array.empty()) {
     ObArray<ObMockFKParentTableSchema> mock_fk_parent_table_schema_array;
-    ObArray<const ObMockFKParentTableSchema*> mock_fk_parent_table_schema_ptr_array;
-    ObSchemaService *schema_service = schema_service_->get_schema_service();
-    if (OB_ISNULL(schema_service)) {
+    if (OB_ISNULL(schema_service_->get_schema_service())) {
       ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(prepare_gen_mock_fk_parent_tables_for_drop_fks(
-        schema_guard,
-        drop_parent_table_mock_foreign_key_infos_array,
-        mock_fk_parent_table_schema_ptr_array,
-        mock_fk_parent_table_schema_array))) {
-    } else if (OB_FAIL(gen_mock_fk_parent_tables_for_drop_fks(
-               schema_guard, mock_fk_parent_table_schema_ptr_array, mock_fk_parent_table_schema_array))) {
+    } else if (OB_FAIL(stage_mock_parent_removals(schema_guard,
+        drop_parent_table_mock_foreign_key_infos_array, mock_fk_parent_table_schema_array))) {
     } else if (OB_FAIL(ddl_operator.deal_with_mock_fk_parent_tables(trans, schema_guard, mock_fk_parent_table_schema_array))) {
     }
   }
@@ -6688,119 +6795,6 @@ int ObDDLService::gen_mock_fk_parent_table_for_create_fk(
           }
         } else { // create table add fk
           mock_fk_parent_table_schema.set_operation_type(ObMockFKParentTableOperationType::MOCK_FK_PARENT_TABLE_OP_CREATE_TABLE_BY_ADD_FK_IN_CHILD_TBALE);
-        }
-      }
-    }
-  }
-  return ret;
-}
-
-int ObDDLService::prepare_gen_mock_fk_parent_tables_for_drop_fks(
-      share::schema::ObSchemaGetterGuard &schema_guard,
-      const ObIArray<const ObForeignKeyInfo*> &foreign_key_info_array,
-      ObIArray<const ObMockFKParentTableSchema*> &mock_fk_parent_table_schema_ptr_array,
-      ObIArray<ObMockFKParentTableSchema> &mock_fk_parent_table_schema_array)
-{
-  int ret = OB_SUCCESS;
-  for (int64_t i = 0; i < foreign_key_info_array.count(); ++i) {
-    const ObForeignKeyInfo* foreign_key_info = foreign_key_info_array.at(i);
-    if (OB_ISNULL(foreign_key_info)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (!foreign_key_info->is_parent_table_mock_) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      bool is_in_array = false;
-      for (int64_t j = 0; OB_SUCC(ret) && !is_in_array && j < mock_fk_parent_table_schema_array.count(); ++j) {
-        if (mock_fk_parent_table_schema_array.at(j).get_mock_fk_parent_table_id() == foreign_key_info->parent_table_id_) {
-          is_in_array = true;
-          if (OB_FAIL(mock_fk_parent_table_schema_array.at(j).add_foreign_key_info(*foreign_key_info))) {
-          }
-        }
-      }
-      if (OB_SUCC(ret) && !is_in_array) {
-        ObMockFKParentTableSchema mock_fk_parent_table_schema;
-        const ObMockFKParentTableSchema *mock_fk_parent_table_ptr = NULL;
-        if (OB_FAIL(schema_guard.get_mock_fk_parent_table_schema_with_id(foreign_key_info->parent_table_id_, mock_fk_parent_table_ptr))) {
-        } else if (OB_ISNULL(mock_fk_parent_table_ptr)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (OB_FAIL(mock_fk_parent_table_schema.assign(*mock_fk_parent_table_ptr))) {
-        } else if (FALSE_IT(mock_fk_parent_table_schema.reset_column_array())){
-        } else if (FALSE_IT(mock_fk_parent_table_schema.reset_foreign_key_infos())) {
-        } else if (OB_FAIL(mock_fk_parent_table_schema.add_foreign_key_info(*foreign_key_info))) {
-        } else if (OB_FAIL(mock_fk_parent_table_schema_array.push_back(mock_fk_parent_table_schema))) {
-        } else if (OB_FAIL(mock_fk_parent_table_schema_ptr_array.push_back(mock_fk_parent_table_ptr))) {
-        }
-      }
-    }
-  }
-  return ret;
-}
-
-int ObDDLService::gen_mock_fk_parent_tables_for_drop_fks(
-    share::schema::ObSchemaGetterGuard &schema_guard,
-    ObIArray<const ObMockFKParentTableSchema*> &mock_fk_parent_table_schema_ptr_array,
-    ObIArray<ObMockFKParentTableSchema> &mock_fk_parent_table_schema_array)
-{
-  int ret = OB_SUCCESS;
-  if (mock_fk_parent_table_schema_ptr_array.count() != mock_fk_parent_table_schema_array.count()) {
-    ret = OB_ERR_UNEXPECTED;
-  }
-  if (OB_SUCC(ret) && !mock_fk_parent_table_schema_array.empty()) {
-    for (int64_t i = 0; OB_SUCC(ret) && i < mock_fk_parent_table_schema_array.count(); ++i) {
-      ObMockFKParentTableSchema &tmp_mock_fk_parent_table_schema = mock_fk_parent_table_schema_array.at(i);
-      const ObMockFKParentTableSchema *orig_mock_fk_parent_table_ptr = mock_fk_parent_table_schema_ptr_array.at(i);
-      ObArray<ObForeignKeyInfo> foreign_key_infos_to_be_deleted;
-      if (OB_FAIL(foreign_key_infos_to_be_deleted.assign(tmp_mock_fk_parent_table_schema.get_foreign_key_infos()))) {
-      } else {
-        tmp_mock_fk_parent_table_schema.reset_foreign_key_infos();
-      }
-      for (int64_t j = 0; OB_SUCC(ret) && j < orig_mock_fk_parent_table_ptr->get_foreign_key_infos().count(); ++j) {
-        bool is_to_be_remained = true;
-        for (int64_t k = 0; is_to_be_remained && k < foreign_key_infos_to_be_deleted.count(); ++k) {
-          if (orig_mock_fk_parent_table_ptr->get_foreign_key_infos().at(j).foreign_key_id_ == foreign_key_infos_to_be_deleted.at(k).foreign_key_id_) {
-            is_to_be_remained = false;
-          }
-        }
-        if (is_to_be_remained) {
-          if (OB_FAIL(tmp_mock_fk_parent_table_schema.add_foreign_key_info(
-                      orig_mock_fk_parent_table_ptr->get_foreign_key_infos().at(j)))) {
-          }
-        }
-      }
-      if (OB_SUCC(ret)) {
-        if (OB_FAIL(tmp_mock_fk_parent_table_schema.reconstruct_column_array_by_foreign_key_infos(orig_mock_fk_parent_table_ptr))) {
-        } else if (tmp_mock_fk_parent_table_schema.get_column_array().count()
-                       == orig_mock_fk_parent_table_ptr->get_column_array().count()) {
-          // If all columns in mock_fk_parent_table_schema are still referenced by other fk, only update schema version
-          tmp_mock_fk_parent_table_schema.set_operation_type(MOCK_FK_PARENT_TABLE_OP_UPDATE_SCHEMA_VERSION);
-        } else if (tmp_mock_fk_parent_table_schema.get_column_array().count() == 0) {
-          // If all columns in mock_fk_parent_table_schema will be dropped, drop this mock_fk_parent_table
-          if (OB_FAIL(tmp_mock_fk_parent_table_schema.set_column_array(orig_mock_fk_parent_table_ptr->get_column_array()))) {
-          } else {
-            tmp_mock_fk_parent_table_schema.set_operation_type(MOCK_FK_PARENT_TABLE_OP_DROP_TABLE);
-          }
-        } else {
-          // If part of columns in mock_fk_parent_table_schema will be dropped, drop columns in this mock_fk_parent_table
-          tmp_mock_fk_parent_table_schema.set_operation_type(MOCK_FK_PARENT_TABLE_OP_DROP_COLUMN);
-          ObMockFKParentTableColumnArray columns_to_be_remained;
-          if (OB_FAIL(columns_to_be_remained.assign(tmp_mock_fk_parent_table_schema.get_column_array()))) {
-          } else {
-            tmp_mock_fk_parent_table_schema.reset_column_array();
-          }
-          for (int64_t i = 0; OB_SUCC(ret) && i < orig_mock_fk_parent_table_ptr->get_column_array().count(); ++i) {
-            bool is_col_to_be_deleted = true;
-            for (int64_t j = 0; is_col_to_be_deleted && j < columns_to_be_remained.count(); ++j) {
-              if (orig_mock_fk_parent_table_ptr->get_column_array().at(i).first == columns_to_be_remained.at(j).first) {
-                is_col_to_be_deleted = false;
-              }
-            }
-            if (is_col_to_be_deleted) {
-              if (OB_FAIL(tmp_mock_fk_parent_table_schema.add_column_info_to_column_array(
-                  std::make_pair(orig_mock_fk_parent_table_ptr->get_column_array().at(i).first,
-                                 orig_mock_fk_parent_table_ptr->get_column_array().at(i).second)))) {
-              }
-            }
-          }
         }
       }
     }
@@ -15661,11 +15655,9 @@ int ObDDLService::drop_table_in_trans(
     }
     // deal with mock_fk_parent_table in drop_table begin
     ObArray<ObMockFKParentTableSchema> mock_fk_parent_table_schema_array;
-    // If table dropped is child table which has mock parent tables, will gen_mock_fk_parent_tables_for_drop_fks
     if (OB_SUCC(ret) && table_schema.get_foreign_key_real_count() > 0) {
       const ObIArray<ObForeignKeyInfo> &foreign_key_infos = table_schema.get_foreign_key_infos();
       ObArray<const ObForeignKeyInfo*> parent_table_mock_foreign_key_info_array;
-      ObArray<const ObMockFKParentTableSchema*> mock_fk_parent_table_schema_ptr_array;
       for (int64_t i = 0; OB_SUCC(ret) && i < foreign_key_infos.count(); i++) {
         const ObForeignKeyInfo &foreign_key_info = foreign_key_infos.at(i);
         if (foreign_key_info.is_parent_table_mock_) {
@@ -15680,17 +15672,9 @@ int ObDDLService::drop_table_in_trans(
           }
         }
       }
-      if (OB_SUCC(ret) && !parent_table_mock_foreign_key_info_array.empty()) {
-        if (OB_FAIL(prepare_gen_mock_fk_parent_tables_for_drop_fks(
-            schema_guard,
-            parent_table_mock_foreign_key_info_array,
-            mock_fk_parent_table_schema_ptr_array,
-            mock_fk_parent_table_schema_array))) {
-        } else if (!mock_fk_parent_table_schema_array.empty()){
-          if (OB_FAIL(gen_mock_fk_parent_tables_for_drop_fks(
-              schema_guard, mock_fk_parent_table_schema_ptr_array, mock_fk_parent_table_schema_array))) {
-          }
-        }
+      if (OB_SUCC(ret) && !parent_table_mock_foreign_key_info_array.empty()
+          && OB_FAIL(stage_mock_parent_removals(schema_guard, parent_table_mock_foreign_key_info_array,
+              mock_fk_parent_table_schema_array))) {
       }
     }
     // If table dropped is real parent table, create mock fk parent table

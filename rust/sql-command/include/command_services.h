@@ -149,6 +149,18 @@ struct IndexNameCatalogFact;
 struct IndexMetadataWriter;
 enum class IndexMetadataStep : uint8_t;
 int32_t apply_index_metadata_step(IndexMetadataWriter &writer, IndexMetadataStep step) noexcept;
+struct MockParentRemovalWriter;
+struct RemovedMockParentKey;
+enum class MockParentUpdate : uint8_t;
+RemovedMockParentKey read_removed_mock_parent_key(const MockParentRemovalWriter &writer, size_t slot) noexcept;
+int32_t load_mock_parent_for_removal(MockParentRemovalWriter &writer, uint64_t parent) noexcept;
+rust::Vec<uint64_t> read_mock_parent_keys(const MockParentRemovalWriter &writer, size_t slot) noexcept;
+int32_t retain_mock_parent_keys(MockParentRemovalWriter &writer, size_t slot,
+    rust::Slice<const size_t> keys) noexcept;
+rust::Vec<uint64_t> read_mock_parent_columns(const MockParentRemovalWriter &writer, size_t slot,
+    bool original) noexcept;
+int32_t stage_mock_parent_update(MockParentRemovalWriter &writer, size_t slot, MockParentUpdate update,
+    rust::Slice<const size_t> columns) noexcept;
 size_t index_name_character_width(rust::Slice<const uint8_t> bytes) noexcept;
 bool index_name_byte_is_space(uint8_t byte) noexcept;
 bool resolver_index_name_exists(const IndexResolverNames &names, rust::Slice<const uint8_t> candidate) noexcept;

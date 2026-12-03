@@ -272,16 +272,6 @@ public:
       ObForeignKeyInfo &foreign_key_info,
       ObMockFKParentTableSchema &mock_fk_parent_table_schema);
 
-  int prepare_gen_mock_fk_parent_tables_for_drop_fks(
-      share::schema::ObSchemaGetterGuard &schema_guard,
-      const ObIArray<const ObForeignKeyInfo*> &foreign_key_info_array,
-      ObIArray<const ObMockFKParentTableSchema*> &mock_fk_parent_table_schema_ptr_array,
-      ObIArray<ObMockFKParentTableSchema> &mock_fk_parent_table_schema_array);
-  int gen_mock_fk_parent_tables_for_drop_fks(
-      share::schema::ObSchemaGetterGuard &schema_guard,
-      ObIArray<const ObMockFKParentTableSchema*> &mock_fk_parent_table_schema_ptr_array,
-      ObIArray<ObMockFKParentTableSchema> &mock_fk_parent_table_schema_array);
-
   int gen_mock_fk_parent_table_for_drop_table(
       share::schema::ObSchemaService *schema_service,
       share::schema::ObSchemaGetterGuard &schema_guard,

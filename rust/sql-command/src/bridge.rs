@@ -3031,6 +3031,18 @@ mod ffi {
         Write,
     }
 
+    struct RemovedMockParentKey {
+        code: i32,
+        parent: u64,
+        id: u64,
+    }
+
+    enum MockParentUpdate {
+        Version,
+        DropParent,
+        DropColumns,
+    }
+
     struct CreationIndex<'a> {
         declared: bool,
         columns: Vec<IndexColumnInput<'a>>,
@@ -4976,6 +4988,15 @@ mod ffi {
         fn read_catalog_index_name(names: &IndexCatalogNames, candidate: &[u8]) -> IndexNameCatalogFact;
         type IndexMetadataWriter;
         fn apply_index_metadata_step(writer: Pin<&mut IndexMetadataWriter>, step: IndexMetadataStep) -> i32;
+        type MockParentRemovalWriter;
+        fn read_removed_mock_parent_key(writer: &MockParentRemovalWriter, slot: usize) -> RemovedMockParentKey;
+        fn load_mock_parent_for_removal(writer: Pin<&mut MockParentRemovalWriter>, parent: u64) -> i32;
+        fn read_mock_parent_keys(writer: &MockParentRemovalWriter, slot: usize) -> Vec<u64>;
+        fn retain_mock_parent_keys(writer: Pin<&mut MockParentRemovalWriter>, slot: usize, keys: &[usize]) -> i32;
+        fn read_mock_parent_columns(writer: &MockParentRemovalWriter, slot: usize, original: bool) -> Vec<u64>;
+        fn stage_mock_parent_update(
+            writer: Pin<&mut MockParentRemovalWriter>, slot: usize, update: MockParentUpdate, columns: &[usize],
+        ) -> i32;
         fn lower_index_columns_and_options(
             ctx: Pin<&mut IndexDefinitionAdapter>,
             columns: &[IndexColumnInput<'_>],
@@ -6294,6 +6315,7 @@ mod ffi {
             names: &IndexCatalogNames, history: &mut IndexNameHistory, writer: Pin<&mut IndexMetadataWriter>,
             request: &IndexMetadataRequest<'_>,
         ) -> IndexAlterNameResult;
+        fn remove_mock_parent_keys(writer: Pin<&mut MockParentRemovalWriter>, count: usize) -> i32;
         fn record_index_add_name(history: &mut IndexNameHistory, name: &[u8]) -> IndexAlterNameResult;
         fn find_duplicate_auxiliary_index_name(names: &[IndexColumnName<'_>]) -> usize;
         fn index_prefix_column(
@@ -9017,6 +9039,49 @@ fn change_index_metadata(
 
 fn record_index_add_name(history: &mut IndexNameHistory, name: &[u8]) -> ffi::IndexAlterNameResult {
     index_alter_name_result(history.record_add(name))
+}
+
+struct MockParentRemoval<'a>(Pin<&'a mut ffi::MockParentRemovalWriter>);
+
+impl crate::mock_fk_parent::Catalog for MockParentRemoval<'_> {
+    type Error = i32;
+
+    fn removed_key(&self, slot: usize) -> Result<crate::mock_fk_parent::RemovedKey, i32> {
+        let key = ffi::read_removed_mock_parent_key(&self.0, slot);
+        service_result(key.code)?;
+        Ok(crate::mock_fk_parent::RemovedKey { parent: key.parent, id: key.id })
+    }
+
+    fn load_parent(&mut self, parent: u64) -> Result<(), i32> {
+        service_result(ffi::load_mock_parent_for_removal(self.0.as_mut(), parent))
+    }
+
+    fn original_keys(&self, slot: usize) -> Vec<u64> {
+        ffi::read_mock_parent_keys(&self.0, slot)
+    }
+
+    fn retain_keys(&mut self, slot: usize, keys: &[usize]) -> Result<(), i32> {
+        service_result(ffi::retain_mock_parent_keys(self.0.as_mut(), slot, keys))
+    }
+
+    fn columns(&self, slot: usize, original: bool) -> Vec<u64> {
+        ffi::read_mock_parent_columns(&self.0, slot, original)
+    }
+
+    fn stage_update(&mut self, slot: usize, update: crate::mock_fk_parent::Update) -> Result<(), i32> {
+        use crate::mock_fk_parent::Update;
+        use ffi::MockParentUpdate as Wire;
+        let (kind, columns): (_, &[_]) = match &update {
+            Update::Version => (Wire::Version, &[]),
+            Update::DropParent => (Wire::DropParent, &[]),
+            Update::DropColumns(columns) => (Wire::DropColumns, columns),
+        };
+        service_result(ffi::stage_mock_parent_update(self.0.as_mut(), slot, kind, columns))
+    }
+}
+
+fn remove_mock_parent_keys(writer: Pin<&mut ffi::MockParentRemovalWriter>, count: usize) -> i32 {
+    crate::mock_fk_parent::remove_keys(&mut MockParentRemoval(writer), count).err().unwrap_or(0)
 }
 
 fn find_duplicate_auxiliary_index_name(names: &[ffi::IndexColumnName<'_>]) -> usize {
