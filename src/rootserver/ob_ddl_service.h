@@ -80,6 +80,7 @@ namespace sql::command
 struct IndexCatalogNames;
 struct ColumnPromotionReader;
 struct AlterTableTaskReader;
+struct OfflineAlterTransaction;
 struct IndexNameHistory;
 }
 namespace rootserver
@@ -98,6 +99,7 @@ public:
   friend struct sql::command::IndexCatalogNames;
   friend struct sql::command::ColumnPromotionReader;
   friend struct sql::command::AlterTableTaskReader;
+  friend struct sql::command::OfflineAlterTransaction;
   ObDDLService();
   virtual ~ObDDLService() {}
 
@@ -973,10 +975,6 @@ private:
   int check_is_offline_ddl(obcall::ObAlterTableArg &alter_table_arg,
                            share::ObDDLType &ddl_type,
                            bool &ddl_need_retry_at_executor);
-  int check_can_bind_tablets(const share::ObDDLType ddl_type,
-                             bool &bind_tablets);
-  int check_ddl_with_primary_key_operation(const obcall::ObAlterTableArg &alter_table_arg,
-                                           bool &with_primary_key_operation);
   int do_offline_ddl_in_trans(obcall::ObAlterTableArg &alter_table_arg,
                               const uint64_t data_format_version,
                               obcall::ObAlterTableRes &res);

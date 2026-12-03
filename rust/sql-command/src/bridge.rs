@@ -1730,6 +1730,8 @@ mod ffi {
         CompoundInstant,
         Drop,
         DropInstant,
+        ColumnRedefinition,
+        ModifyAutoincrement,
         Redefinition,
         Modify,
         AddPrimary,
@@ -1891,6 +1893,37 @@ mod ffi {
         decreases_lob_threshold: bool,
         other_lob_options: bool,
         column_count: usize,
+    }
+
+    enum OfflineAlterStep {
+        InvalidateDependencies,
+        ApplyPrimaryKey,
+        ModifyNotNullValidation,
+        MarkAutoincrement,
+        GuardForce,
+        ApplyColumnChanges,
+        CreateHiddenTable,
+        CreateBoundHiddenTable,
+        ApplyPartitionChanges,
+        ApplyConstraints,
+        ConvertCharacter,
+        LowerLobThreshold,
+        StoreSchema,
+        StoreAssociatedSchema,
+        GuardConflictingTask,
+        SubmitSingleTableTask,
+        SubmitDoubleTableTask,
+    }
+
+    struct OfflineAlterRequest {
+        task: AlterTableTaskKind,
+        columns: bool,
+        rename: bool,
+        force: bool,
+        partitions: bool,
+        applies_constraints: bool,
+        convert_character: bool,
+        index_count: usize,
     }
 
     struct AlterTableTaskResult {
@@ -5326,6 +5359,11 @@ mod ffi {
         type ConstraintTaskReader;
         fn read_alter_task_constraints(reader: &ConstraintTaskReader) -> AlterTaskConstraints;
         fn read_alter_task_constraint(reader: &ConstraintTaskReader, slot: usize) -> AlterTaskConstraint;
+        type OfflineAlterTransaction;
+        fn read_offline_primary_key_action(transaction: &OfflineAlterTransaction, slot: usize) -> ColumnRouteBool;
+        fn read_offline_not_null_validation(transaction: Pin<&mut OfflineAlterTransaction>) -> ColumnRouteBool;
+        fn read_offline_lob_threshold_decrease(transaction: &OfflineAlterTransaction) -> bool;
+        fn apply_offline_alter_step(transaction: Pin<&mut OfflineAlterTransaction>, step: OfflineAlterStep) -> i32;
         type AlterTableTaskReader;
         fn alter_task_constraint_reader(reader: &AlterTableTaskReader) -> &ConstraintTaskReader;
         fn read_alter_constraint_column(reader: &AlterTableTaskReader, slot: usize) -> AlterConstraintColumn;
@@ -6087,6 +6125,10 @@ mod ffi {
             actions: usize, columns: usize, heap: bool,
         ) -> AlterIndexTaskResult;
         fn plan_alter_not_null_validation(reader: &ConstraintTaskReader) -> NotNullValidationPlan;
+        fn execute_offline_alter(
+            transaction: Pin<&mut OfflineAlterTransaction>, request: &OfflineAlterRequest,
+        ) -> i32;
+        fn alter_invalidates_dependencies(columns: bool, rename: bool) -> bool;
         fn route_alter_table_task(
             reader: Pin<&mut AlterTableTaskReader>, task: AlterTableTaskKind,
             facts: &AlterTableTaskFacts,
@@ -15749,6 +15791,8 @@ fn alter_table_task_kind(task: crate::alter_table_tasks::Task) -> ffi::AlterTabl
         Task::AddOffline => Wire::AddOffline,
         Task::Drop => Wire::Drop,
         Task::DropInstant => Wire::DropInstant,
+        Task::ModifyAutoincrement => Wire::ModifyAutoincrement,
+        Task::ColumnRedefinition => Wire::ColumnRedefinition,
         Task::Redefinition => Wire::Redefinition,
         Task::Modify => Wire::Modify,
         Task::AddPrimary => Wire::AddPrimary,
@@ -15775,6 +15819,8 @@ fn native_alter_table_task(kind: ffi::AlterTableTaskKind) -> crate::alter_table_
         Wire::AddOffline => Task::AddOffline,
         Wire::Drop => Task::Drop,
         Wire::DropInstant => Task::DropInstant,
+        Wire::ModifyAutoincrement => Task::ModifyAutoincrement,
+        Wire::ColumnRedefinition => Task::ColumnRedefinition,
         Wire::Redefinition => Task::Redefinition,
         Wire::Modify => Task::Modify,
         Wire::AddPrimary => Task::AddPrimary,
@@ -15788,6 +15834,76 @@ fn native_alter_table_task(kind: ffi::AlterTableTaskKind) -> crate::alter_table_
         _ => Task::Other(Work::Metadata),
     }
 }
+
+struct OfflineAlterPlan<'a>(Pin<&'a mut ffi::OfflineAlterTransaction>);
+
+impl crate::alter_offline_execution::Transaction for OfflineAlterPlan<'_> {
+    type Error = i32;
+
+    fn primary_key_action(&self, slot: usize) -> Result<bool, i32> {
+        column_route_bool(ffi::read_offline_primary_key_action(&self.0, slot))
+    }
+
+    fn needs_not_null_validation(&mut self) -> Result<bool, i32> {
+        column_route_bool(ffi::read_offline_not_null_validation(self.0.as_mut()))
+    }
+
+    fn decreases_lob_threshold(&self) -> bool {
+        ffi::read_offline_lob_threshold_decrease(&self.0)
+    }
+
+    fn apply(&mut self, step: crate::alter_offline_execution::Step) -> Result<(), i32> {
+        use crate::alter_offline_execution::Step;
+        use ffi::OfflineAlterStep as Wire;
+        let step = match step {
+            Step::InvalidateDependencies => Wire::InvalidateDependencies,
+            Step::ApplyPrimaryKey => Wire::ApplyPrimaryKey,
+            Step::ModifyNotNullValidation => Wire::ModifyNotNullValidation,
+            Step::MarkAutoincrement => Wire::MarkAutoincrement,
+            Step::GuardForce => Wire::GuardForce,
+            Step::ApplyColumnChanges => Wire::ApplyColumnChanges,
+            Step::CreateHiddenTable { bind_tablets: true } => Wire::CreateBoundHiddenTable,
+            Step::CreateHiddenTable { bind_tablets: false } => Wire::CreateHiddenTable,
+            Step::ApplyPartitionChanges => Wire::ApplyPartitionChanges,
+            Step::ApplyConstraints => Wire::ApplyConstraints,
+            Step::ConvertCharacter => Wire::ConvertCharacter,
+            Step::LowerLobThreshold => Wire::LowerLobThreshold,
+            Step::StoreSchema { associate_hidden: true } => Wire::StoreAssociatedSchema,
+            Step::StoreSchema { associate_hidden: false } => Wire::StoreSchema,
+            Step::GuardConflictingTask => Wire::GuardConflictingTask,
+            Step::SubmitSingleTableTask => Wire::SubmitSingleTableTask,
+            Step::SubmitDoubleTableTask => Wire::SubmitDoubleTableTask,
+        };
+        service_result(ffi::apply_offline_alter_step(self.0.as_mut(), step))
+    }
+}
+
+fn execute_offline_alter(
+    transaction: Pin<&mut ffi::OfflineAlterTransaction>,
+    request: &ffi::OfflineAlterRequest,
+) -> i32 {
+    use crate::alter_offline_execution::{self, Error, Request};
+    let request = Request {
+        task: native_alter_table_task(request.task),
+        columns: request.columns,
+        rename: request.rename,
+        force: request.force,
+        partitions: request.partitions,
+        applies_constraints: request.applies_constraints,
+        convert_character: request.convert_character,
+        index_count: request.index_count,
+    };
+    match alter_offline_execution::execute(&mut OfflineAlterPlan(transaction), &request) {
+        Ok(()) => 0,
+        Err(Error::Transaction(code)) => code,
+        Err(Error::InvalidTask) => ERR_UNEXPECTED,
+    }
+}
+
+fn alter_invalidates_dependencies(columns: bool, rename: bool) -> bool {
+    crate::alter_offline_execution::invalidates_dependencies(columns, rename)
+}
+
 
 fn route_alter_table_task(
     reader: Pin<&mut ffi::AlterTableTaskReader>,

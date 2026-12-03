@@ -31,6 +31,7 @@ mod alter_column_rewrite;
 mod alter_column_route;
 mod alter_column_tasks;
 mod alter_index_tasks;
+mod alter_offline_execution;
 mod alter_table_tasks;
 mod column_storage_type;
 mod schema_columns;

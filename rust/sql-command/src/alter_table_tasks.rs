@@ -29,6 +29,8 @@ pub(crate) enum Task {
     CompoundInstant,
     Drop,
     DropInstant,
+    ColumnRedefinition,
+    ModifyAutoincrement,
     Redefinition,
     Modify,
     AddPrimary,
@@ -45,6 +47,7 @@ impl Task {
         match self {
             Self::AddOffline
             | Self::Drop
+            | Self::ColumnRedefinition
             | Self::Redefinition
             | Self::Modify
             | Self::AddPrimary
@@ -52,6 +55,7 @@ impl Task {
             | Self::ReplacePrimary
             | Self::PartitionBy
             | Self::ConvertCharacter => Work::DoubleTable,
+            Self::ModifyAutoincrement => Work::SingleTable,
             Self::Other(work) => work,
             _ => Work::Metadata,
         }

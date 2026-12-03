@@ -1112,6 +1112,22 @@ ColumnPromotionLob read_column_promotion_lob(ColumnPromotionReader &reader) noex
   return {OB_SUCCESS, false, is_lob_storage(column->get_data_type())};
 }
 
+static PrimaryExecutionAction primary_execution_action(ObIndexArg::IndexActionType type)
+{
+  using Action = PrimaryExecutionAction;
+  switch (type) {
+    case ObIndexArg::ADD_PRIMARY_KEY:
+      return Action::Add;
+    case ObIndexArg::ALTER_PRIMARY_KEY:
+      return Action::Replace;
+    case ObIndexArg::DROP_PRIMARY_KEY:
+      return Action::Drop;
+    default:
+      return Action::Other;
+  }
+}
+
+
 static AlterTableTaskKind alter_table_task_kind(ObDDLType task)
 {
   switch (task) {
@@ -1130,6 +1146,8 @@ static AlterTableTaskKind alter_table_task_kind(ObDDLType task)
     case DDL_COMPOUND_INSTANT: return AlterTableTaskKind::CompoundInstant;
     case DDL_DROP_COLUMN: return AlterTableTaskKind::Drop;
     case DDL_DROP_COLUMN_INSTANT: return AlterTableTaskKind::DropInstant;
+    case DDL_MODIFY_AUTO_INCREMENT: return AlterTableTaskKind::ModifyAutoincrement;
+    case DDL_COLUMN_REDEFINITION: return AlterTableTaskKind::ColumnRedefinition;
     case DDL_TABLE_REDEFINITION: return AlterTableTaskKind::Redefinition;
     default:
       if (is_double_table_long_running_ddl(task)) {
@@ -1159,6 +1177,8 @@ static ObDDLType alter_table_task_type(AlterTableTaskKind task, ObDDLType catalo
     case AlterTableTaskKind::CompoundInstant: return DDL_COMPOUND_INSTANT;
     case AlterTableTaskKind::Drop: return DDL_DROP_COLUMN;
     case AlterTableTaskKind::DropInstant: return DDL_DROP_COLUMN_INSTANT;
+    case AlterTableTaskKind::ModifyAutoincrement: return DDL_MODIFY_AUTO_INCREMENT;
+    case AlterTableTaskKind::ColumnRedefinition: return DDL_COLUMN_REDEFINITION;
     case AlterTableTaskKind::Redefinition: return DDL_TABLE_REDEFINITION;
     default: return catalog_task;
   }
@@ -1608,6 +1628,164 @@ static int apply_alter_table_task(const AlterTableTaskReader &reader,
       return OB_ERR_UNEXPECTED;
   }
   LOG_USER_ERROR(OB_NOT_SUPPORTED, message);
+  return ret;
+}
+
+struct OfflineAlterTransaction
+{
+  rootserver::ObDDLService &service;
+  ObAlterTableArg &argument;
+  ObAlterTableRes &result;
+  const schema::ObTableSchema &original;
+  schema::ObTableSchema &replacement;
+  schema::ObSchemaGetterGuard &guard;
+  rootserver::ObDDLOperator &ddl_operator;
+  rootserver::ObDDLSQLTransaction &transaction;
+  rootserver::ObDDLTaskRecord &task_record;
+  uint64_t data_format_version;
+  int64_t task_id;
+
+  int apply(OfflineAlterStep step);
+  int apply_constraints();
+  int store_schema(bool associate_hidden);
+  int guard_task_conflict();
+  int submit_task(bool double_table);
+
+  bool decreases_lob_threshold() const
+  {
+    return service.is_dec_table_lob_inrow_threshold(argument, argument.alter_table_schema_, &original);
+  }
+};
+
+ColumnRouteBool read_offline_primary_key_action(const OfflineAlterTransaction &transaction, size_t slot) noexcept
+{
+  const auto *index = transaction.argument.index_arg_list_.at(slot);
+  if (index == nullptr) {
+    return {OB_INVALID_ARGUMENT, false};
+  }
+  return {OB_SUCCESS, primary_execution_action(index->index_action_type_) != PrimaryExecutionAction::Other};
+}
+
+ColumnRouteBool read_offline_not_null_validation(OfflineAlterTransaction &transaction) noexcept
+{
+  bool is_add_not_null_col = false;
+  bool need_modify = false;
+  const int ret = rootserver::ObAlterTableConstraintChecker::need_modify_not_null_constraint_validate(
+      transaction.service, transaction.argument, is_add_not_null_col, need_modify);
+  return {ret, need_modify};
+}
+
+bool read_offline_lob_threshold_decrease(const OfflineAlterTransaction &transaction) noexcept
+{
+  return transaction.decreases_lob_threshold();
+}
+
+int32_t apply_offline_alter_step(OfflineAlterTransaction &transaction, OfflineAlterStep step) noexcept
+{
+  return transaction.apply(step);
+}
+
+int OfflineAlterTransaction::apply(OfflineAlterStep step)
+{
+  auto &altered = argument.alter_table_schema_;
+  switch (step) {
+    case OfflineAlterStep::InvalidateDependencies:
+      return rootserver::ObDependencyDDLHelper::modify_dep_obj_status(
+          transaction, original.get_table_id(), ddl_operator, service.get_schema_service());
+    case OfflineAlterStep::ApplyPrimaryKey:
+      return service.alter_table_primary_key(argument, original, replacement, guard, ddl_operator,
+          transaction, argument.allocator_, data_format_version);
+    case OfflineAlterStep::ModifyNotNullValidation:
+      return rootserver::ObAlterTableConstraintChecker::modify_not_null_constraint_validate(argument, altered);
+    case OfflineAlterStep::MarkAutoincrement:
+      replacement.set_in_offline_ddl_white_list(true);
+      replacement.set_table_state_flag(schema::ObTableStateFlag::TABLE_STATE_OFFLINE_DDL);
+      return OB_SUCCESS;
+    case OfflineAlterStep::GuardForce:
+      return service.check_enable_sys_table_ddl(original, schema::OB_DDL_DROP_COLUMN);
+    case OfflineAlterStep::ApplyColumnChanges: {
+      bool need_redistribute_column_id = false;
+      const int ret = service.check_can_alter_column(altered, original);
+      return ret != OB_SUCCESS ? ret : service.gen_alter_column_new_table_schema_offline(
+          original, altered, replacement, argument, guard, need_redistribute_column_id);
+    }
+    case OfflineAlterStep::CreateHiddenTable:
+    case OfflineAlterStep::CreateBoundHiddenTable:
+      return service.create_user_hidden_table(original, replacement,
+          step == OfflineAlterStep::CreateBoundHiddenTable, guard, guard, ddl_operator,
+          transaction, argument.allocator_, data_format_version);
+    case OfflineAlterStep::ApplyPartitionChanges:
+      return service.alter_table_partition_by(argument, original, replacement, guard, ddl_operator,
+          transaction, data_format_version);
+    case OfflineAlterStep::ApplyConstraints:
+      return apply_constraints();
+    case OfflineAlterStep::ConvertCharacter:
+      return service.convert_to_character(argument, original, replacement, guard, ddl_operator,
+          transaction, data_format_version);
+    case OfflineAlterStep::LowerLobThreshold:
+      replacement.set_lob_inrow_threshold(altered.get_lob_inrow_threshold());
+      return OB_SUCCESS;
+    case OfflineAlterStep::StoreSchema:
+    case OfflineAlterStep::StoreAssociatedSchema:
+      return store_schema(step == OfflineAlterStep::StoreAssociatedSchema);
+    case OfflineAlterStep::GuardConflictingTask:
+      return guard_task_conflict();
+    case OfflineAlterStep::SubmitSingleTableTask:
+    case OfflineAlterStep::SubmitDoubleTableTask:
+      return submit_task(step == OfflineAlterStep::SubmitDoubleTableTask);
+    default:
+      return OB_ERR_UNEXPECTED;
+  }
+}
+
+int OfflineAlterTransaction::apply_constraints()
+{
+  int ret = OB_SUCCESS;
+  const auto type = argument.alter_constraint_type_;
+  HEAP_VAR(schema::AlterTableSchema, altered) {
+    if (OB_FAIL(altered.assign(argument.alter_table_schema_))) {
+    } else if (OB_FAIL(service.refill_column_id_array_for_constraint(type, replacement, guard, altered))) {
+    } else if (OB_FAIL(service.alter_table_constraints(
+        type, guard, original, altered, replacement, ddl_operator, transaction))) {
+    }
+  }
+  return ret;
+}
+
+int OfflineAlterTransaction::store_schema(bool associate_hidden)
+{
+  int ret = OB_SUCCESS;
+  if (OB_FAIL(replacement.sort_column_array_by_column_id())) {
+  } else if (OB_FAIL(ddl_operator.update_table_attribute(replacement, transaction, schema::OB_DDL_ALTER_TABLE))) {
+  } else {
+    argument.alter_table_schema_.set_schema_version(replacement.get_schema_version());
+    if (associate_hidden) {
+      argument.alter_table_schema_.set_association_table_id(replacement.get_table_id());
+    }
+  }
+  return ret;
+}
+
+int OfflineAlterTransaction::guard_task_conflict()
+{
+  bool conflict = false;
+  const int ret = rootserver::ObDDLTaskRecordOperator::check_has_conflict_ddl(
+      &service.get_sql_proxy(), original.get_table_id(), 0, result.ddl_type_, conflict);
+  return ret == OB_SUCCESS && conflict ? OB_EAGAIN : ret;
+}
+
+int OfflineAlterTransaction::submit_task(bool double_table)
+{
+  rootserver::ObCreateDDLTaskParam param(result.ddl_type_, double_table ? &original : &replacement,
+      double_table ? &replacement : nullptr, 0 /* object_id */, replacement.get_schema_version(),
+      argument.parallelism_, &argument.allocator_, &argument, 0 /* parent_task_id */, task_id,
+      double_table && result.ddl_need_retry_at_executor_);
+  param.data_format_version_ = data_format_version;
+  const int ret = rootserver::ObSysDDLSchedulerUtil::create_ddl_task(param, transaction, task_record);
+  if (ret == OB_SUCCESS) {
+    result.task_id_ = task_record.task_id_;
+    result.ddl_need_retry_at_executor_ = task_record.ddl_need_retry_at_executor_;
+  }
   return ret;
 }
 
@@ -3563,21 +3741,6 @@ int ObDDLService::check_alter_table_column(obcall::ObAlterTableArg &alter_table_
   return ret;
 }
 
-static sql::command::PrimaryExecutionAction primary_execution_action(ObIndexArg::IndexActionType type)
-{
-  using Action = sql::command::PrimaryExecutionAction;
-  switch (type) {
-    case ObIndexArg::ADD_PRIMARY_KEY:
-      return Action::Add;
-    case ObIndexArg::ALTER_PRIMARY_KEY:
-      return Action::Replace;
-    case ObIndexArg::DROP_PRIMARY_KEY:
-      return Action::Drop;
-    default:
-      return Action::Other;
-  }
-}
-
 int ObDDLService::check_alter_table_index(const obcall::ObAlterTableArg &alter_table_arg,
                                           const ObTableSchema &orig_table_schema,
                                           ObDDLType &ddl_type,
@@ -3863,7 +4026,7 @@ int ObDDLService::alter_table_primary_key(obcall::ObAlterTableArg &alter_table_a
     if (type == ObIndexArg::ADD_INDEX) {
       continue;
     }
-    const auto action = primary_execution_action(type);
+    const auto action = sql::command::primary_execution_action(type);
     if (action == Action::Other) {
       ret = OB_NOT_SUPPORTED;
       break;
@@ -10992,64 +11155,21 @@ int ObDDLService::check_fk_related_table_ddl(
   return ret;
 }
 
-int ObDDLService::check_can_bind_tablets(const share::ObDDLType ddl_type,
-                                         bool &bind_tablets)
-{
-  int ret = OB_SUCCESS;
-  switch (ddl_type) {
-  case DDL_ADD_COLUMN_OFFLINE:
-  case DDL_DROP_COLUMN:
-  case DDL_COLUMN_REDEFINITION: {
-    bind_tablets = true;
-    break;
-  }
-  default: {
-    bind_tablets = false;
-  }
-  }
-  return ret;
-}
-
-// check if the ddl contains primary key operation.
-int ObDDLService::check_ddl_with_primary_key_operation(
-    const obcall::ObAlterTableArg &alter_table_arg,
-    bool &with_primary_key_operation)
-{
-  int ret = OB_SUCCESS;
-  with_primary_key_operation = false;
-  const ObSArray<ObIndexArg *> &index_arg_list = alter_table_arg.index_arg_list_;
-  for (int64_t i = 0; OB_SUCC(ret) && !with_primary_key_operation && i < index_arg_list.size(); ++i) {
-    ObIndexArg *index_arg = const_cast<ObIndexArg *>(index_arg_list.at(i));
-    if (OB_ISNULL(index_arg)) {
-      ret = OB_INVALID_ARGUMENT;
-    } else {
-      const ObIndexArg::IndexActionType type = index_arg->index_action_type_;
-      with_primary_key_operation = ObIndexArg::DROP_PRIMARY_KEY == type
-                                || ObIndexArg::ADD_PRIMARY_KEY == type
-                                || ObIndexArg::ALTER_PRIMARY_KEY == type;
-    }
-  }
-  return ret;
-}
-
 int ObDDLService::do_offline_ddl_in_trans(obcall::ObAlterTableArg &alter_table_arg,
                                           const uint64_t data_format_version,
                                           obcall::ObAlterTableRes &res)
 {
   int ret = OB_SUCCESS;
-  bool bind_tablets = false;
   ObSchemaGetterGuard schema_guard;
   AlterTableSchema &alter_table_schema = alter_table_arg.alter_table_schema_;
   
   const ObDDLType ddl_type = res.ddl_type_;
-  bool need_redistribute_column_id = false;
   if (OB_UNLIKELY(DDL_INVALID == ddl_type || data_format_version <= 0)) {
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_ISNULL(GCTX.sql_proxy_)) {
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(check_inner_stat())) {
   } else if (OB_FAIL(get_runtime_schema_guard_with_version_in_inner_table(schema_guard))) {
-  } else if (OB_FAIL(check_can_bind_tablets(ddl_type, bind_tablets))) {
   } else {
     ObDDLOperator ddl_operator(*schema_service_, *sql_proxy_);
     ObTableSchema new_table_schema;
@@ -11069,7 +11189,6 @@ int ObDDLService::do_offline_ddl_in_trans(obcall::ObAlterTableArg &alter_table_a
       ObDDLTaskRecord task_record;
       int64_t task_id = 0;
       int64_t refreshed_schema_version = 0;
-      bool with_primary_key_operation = false;
       ObTableLockOwnerID owner_id;
       if (OB_FAIL(schema_guard.get_schema_version(refreshed_schema_version))) {
       } else if (OB_FAIL(trans.start(sql_proxy_, refreshed_schema_version))) {
@@ -11081,181 +11200,22 @@ int ObDDLService::do_offline_ddl_in_trans(obcall::ObAlterTableArg &alter_table_a
                                                          owner_id,
                                                          trans))) {
       }
-      // TODO yiren, refactor it, create user hidden table after alter index/column/part/cst...
-      if (OB_FAIL(ret)) {
-      } else if (need_modify_dep_obj_status(alter_table_arg)
-                 && OB_FAIL(ObDependencyDDLHelper::modify_dep_obj_status(trans, orig_table_schema->get_table_id(),
-                                                      ddl_operator, *schema_service_))) {
-      } else if (OB_FAIL(check_ddl_with_primary_key_operation(alter_table_arg,
-                                                              with_primary_key_operation))) {
-      } else if (with_primary_key_operation) {
-        if (OB_FAIL(alter_table_primary_key(alter_table_arg,
-                            *orig_table_schema,
-                            new_table_schema,
-                            schema_guard,
-                            ddl_operator,
-                            trans,
-                            alter_table_arg.allocator_,
-                            data_format_version))) {
-        }
-      }
-      if (OB_SUCC(ret) && ObDDLType::DDL_TABLE_REDEFINITION == ddl_type) {
-        bool need_modify_notnull_validate = false;
-        bool is_add_not_null_col = false;
-        if (OB_FAIL(ObAlterTableConstraintChecker::need_modify_not_null_constraint_validate(
-            *this, alter_table_arg, is_add_not_null_col, need_modify_notnull_validate))) {
-        } else if (need_modify_notnull_validate && OB_FAIL(ObAlterTableConstraintChecker::modify_not_null_constraint_validate(
-            alter_table_arg, alter_table_schema))) {
-        }
-      }
-      if (OB_SUCC(ret) && (alter_table_arg.is_alter_columns_ ||
-          share::ObDDLTaskType::DELETE_COLUMN_FROM_SCHEMA == alter_table_arg.ddl_task_type_)) {
-        if (ObDDLType::DDL_MODIFY_AUTO_INCREMENT == ddl_type) {
-          new_table_schema.set_in_offline_ddl_white_list(true);
-          new_table_schema.set_table_state_flag(ObTableStateFlag::TABLE_STATE_OFFLINE_DDL);
-        } else {
-          if (share::ObDDLTaskType::DELETE_COLUMN_FROM_SCHEMA == alter_table_arg.ddl_task_type_) {
-            if (OB_FAIL(check_enable_sys_table_ddl(*orig_table_schema, OB_DDL_DROP_COLUMN))) {
-            }
-          } else if (OB_FAIL(check_can_alter_column(alter_table_schema,
-                                                    *orig_table_schema))) {
-          } else if (OB_FAIL(gen_alter_column_new_table_schema_offline(
-                              *orig_table_schema,
-                              alter_table_schema,
-                              new_table_schema,
-                              alter_table_arg,
-                              schema_guard,
-                              need_redistribute_column_id))) {
-          }
-          if (FAILEDx(create_user_hidden_table(*orig_table_schema,
-                                                      new_table_schema,
-                                                      bind_tablets,
-                                                      schema_guard,
-                                                      schema_guard,
-                                                      ddl_operator,
-                                                      trans,
-                                                      alter_table_arg.allocator_,
-                                                      data_format_version,
-                                                      ObString("") /*index_name*/))) {
-          }
-        }
-      }
-      if (OB_SUCC(ret) && alter_table_arg.is_alter_partitions_) {
-        if (OB_FAIL(alter_table_partition_by(alter_table_arg,
-                                                    *orig_table_schema,
-                                                    new_table_schema,
-                                                    schema_guard,
-                                                    ddl_operator,
-                                                    trans,
-                                                    data_format_version))) {
-        }
-      }
-      // table constraints
-      // in offline ddl, alter_table_constraints(DROP_CONSTRAINT) has no effect but bug.
-      if (OB_SUCC(ret)
-          && alter_table_arg.alter_constraint_type_ != obcall::ObAlterTableArg::CONSTRAINT_NO_OPERATION
-          && alter_table_arg.alter_constraint_type_ != obcall::ObAlterTableArg::DROP_CONSTRAINT) {
-        if (ObDDLType::DDL_TABLE_REDEFINITION == ddl_type
-            || ObDDLType::DDL_MODIFY_COLUMN == ddl_type) {
-          HEAP_VAR(AlterTableSchema, tmp_alter_table_schema) {
-            if (OB_FAIL(tmp_alter_table_schema.assign(alter_table_schema))) {
-            } else if (OB_FAIL(refill_column_id_array_for_constraint(alter_table_arg.alter_constraint_type_, new_table_schema, schema_guard, tmp_alter_table_schema))) {
-            } else if (OB_FAIL(alter_table_constraints(
-                alter_table_arg.alter_constraint_type_,
-                schema_guard,
-                *orig_table_schema,
-                tmp_alter_table_schema,
-                new_table_schema,
-                ddl_operator,
-                trans))) {
-            }
-          }
-        }
-      }
-      if (OB_SUCC(ret) && alter_table_arg.is_convert_to_character_) {
-        if (OB_FAIL(convert_to_character(alter_table_arg,
-                                         *orig_table_schema,
-                                         new_table_schema,
-                                         schema_guard,
-                                         ddl_operator,
-                                         trans,
-                                         data_format_version))) {
-        }
-      }
-
-      if (OB_SUCC(ret) && ObDDLType::DDL_TABLE_REDEFINITION == ddl_type
-          && is_dec_table_lob_inrow_threshold(alter_table_arg, alter_table_schema, orig_table_schema)) {
-        new_table_schema.set_lob_inrow_threshold(alter_table_schema.get_lob_inrow_threshold());
-        OZ (create_user_hidden_table(*orig_table_schema,
-                                    new_table_schema,
-                                    false/*bind_tablets*/,
-                                    schema_guard,
-                                    schema_guard,
-                                    ddl_operator,
-                                    trans,
-                                    alter_table_arg.allocator_,
-                                    data_format_version));
-      }
       if (OB_SUCC(ret)) {
-        if (OB_FAIL(new_table_schema.sort_column_array_by_column_id())) {
-        }
-      }
-      if (OB_SUCC(ret)) {
-        ObSchemaOperationType operation_type = OB_DDL_ALTER_TABLE;
-        if (OB_FAIL(ddl_operator.update_table_attribute(new_table_schema,
-                                                        trans,
-                                                        operation_type))) {
-        } else {
-          alter_table_arg.alter_table_schema_.set_schema_version(new_table_schema.get_schema_version());
-          if (ObDDLType::DDL_MODIFY_AUTO_INCREMENT != ddl_type) {
-            alter_table_arg.alter_table_schema_.set_association_table_id(new_table_schema.get_table_id());
-          }
-        }
-      }
-
-      // submit async build index task
-      if (OB_FAIL(ret)) {
-      } else if (is_double_table_long_running_ddl(ddl_type)) {
-        bool has_conflict_ddl = false;
-        ObCreateDDLTaskParam param(ddl_type,
-                                   orig_table_schema,
-                                   &new_table_schema,
-                                   0/*object_id*/,
-                                   new_table_schema.get_schema_version(),
-                                   alter_table_arg.parallelism_,
-                                   &alter_table_arg.allocator_,
-                                   &alter_table_arg,
-                                   0/*parent_task_id*/,
-                                   task_id,
-                                   res.ddl_need_retry_at_executor_);
-        param.data_format_version_ = data_format_version;
-        if (OB_FAIL(ObDDLTaskRecordOperator::check_has_conflict_ddl(sql_proxy_, orig_table_schema->get_table_id(), 0, ddl_type, has_conflict_ddl))) {
-        } else if (has_conflict_ddl) {
-          ret = OB_EAGAIN;
-        } else if (OB_FAIL(ObSysDDLSchedulerUtil::create_ddl_task(param, trans, task_record))) {
-        } else {
-          res.task_id_ = task_record.task_id_;
-          res.ddl_need_retry_at_executor_ = task_record.ddl_need_retry_at_executor_;
-        }
-      } else if (is_simple_table_long_running_ddl(ddl_type)) {
-        ObCreateDDLTaskParam param(ddl_type,
-                                   &new_table_schema,
-                                   nullptr,
-                                   0/*object_id*/,
-                                   new_table_schema.get_schema_version(),
-                                   alter_table_arg.parallelism_,
-                                   &alter_table_arg.allocator_,
-                                   &alter_table_arg,
-                                   0/*parent_task_id*/,
-                                   task_id);
-        param.data_format_version_ = data_format_version;
-        if (OB_FAIL(ObSysDDLSchedulerUtil::create_ddl_task(param, trans, task_record))) {
-        } else {
-          res.task_id_ = task_record.task_id_;
-          res.ddl_need_retry_at_executor_ = task_record.ddl_need_retry_at_executor_;
-        }
-      } else {
-        ret = OB_ERR_UNEXPECTED;
+        using namespace sql::command;
+        const auto constraint = alter_table_arg.alter_constraint_type_;
+        const OfflineAlterRequest request{
+            alter_table_task_kind(ddl_type),
+            alter_table_arg.is_alter_columns_,
+            alter_table_arg.is_alter_options_
+                && alter_table_schema.alter_option_bitset_.has_member(ObAlterTableArg::TABLE_NAME),
+            alter_table_arg.ddl_task_type_ == ObDDLTaskType::DELETE_COLUMN_FROM_SCHEMA,
+            alter_table_arg.is_alter_partitions_,
+            constraint != ObAlterTableArg::CONSTRAINT_NO_OPERATION && constraint != ObAlterTableArg::DROP_CONSTRAINT,
+            alter_table_arg.is_convert_to_character_,
+            static_cast<size_t>(alter_table_arg.index_arg_list_.size())};
+        OfflineAlterTransaction offline{*this, alter_table_arg, res, *orig_table_schema, new_table_schema,
+            schema_guard, ddl_operator, trans, task_record, data_format_version, task_id};
+        ret = execute_offline_alter(offline, request);
       }
 
       if (trans.is_started()) {
@@ -21280,10 +21240,9 @@ int ObDDLService::check_same_subpartition(const ObSubPartition &left, const ObSu
 
 bool ObDDLService::need_modify_dep_obj_status(const obcall::ObAlterTableArg &alter_table_arg) const
 {
-  const AlterTableSchema &alter_table_schema = alter_table_arg.alter_table_schema_;
-  return (alter_table_arg.is_alter_columns_
-          || (alter_table_arg.is_alter_options_
-              && alter_table_schema.alter_option_bitset_.has_member(ObAlterTableArg::TABLE_NAME)));
+  return sql::command::alter_invalidates_dependencies(alter_table_arg.is_alter_columns_,
+      alter_table_arg.is_alter_options_
+          && alter_table_arg.alter_table_schema_.alter_option_bitset_.has_member(ObAlterTableArg::TABLE_NAME));
 }
 
 int ObDDLService::drop_lob(const ObDropLobArg &arg)
