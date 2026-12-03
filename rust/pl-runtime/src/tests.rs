@@ -660,7 +660,7 @@ fn call_sql_expression_reads_the_current_local() {
         ),
         (
             "CASE WHEN local_key=2 THEN CONCAT('x', (SELECT s.amount FROM figures s WHERE s.id=local_key)) ELSE 'y' END",
-            "SELECT CASE WHEN :0=2 THEN CONCAT('x', (SELECT s.amount FROM figures s WHERE s.id=:0)) ELSE 'y' END AS 'subquery'",
+            "SELECT CASE WHEN :0=2 THEN CONCAT('x', (SELECT s.amount FROM figures s WHERE s.id=:1)) ELSE 'y' END AS 'subquery'",
             2,
             true,
         ),

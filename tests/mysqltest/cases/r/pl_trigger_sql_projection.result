@@ -18,3 +18,8 @@ id	amount	seen
 SELECT COUNT(*) FROM trigger_audit;
 COUNT(*)
 0
+UPDATE trigger_update_source SET id=2,label='HHH' WHERE id=0;
+SELECT * FROM trigger_update_target ORDER BY id;
+id	label
+1	EE
+2	HHHHHH

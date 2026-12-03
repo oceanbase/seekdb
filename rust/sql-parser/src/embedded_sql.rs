@@ -58,13 +58,20 @@ enum Replacement<'a> {
     Into,
 }
 
+#[derive(Clone, Copy)]
+enum ParameterStyle {
+    SymbolSlot,
+    Occurrence,
+    QuestionMark,
+}
+
 pub fn rewrite_embedded_sql<'a>(
     statement: &'a Node,
     sql: &[u8],
     symbols: &[SqlSymbolBinding<'_>],
     origin: &'a Node,
 ) -> EmbeddedSql<'a> {
-    rewrite_sql_region(statement, sql, symbols, origin, 0..sql.len(), false)
+    rewrite_sql_region(statement, sql, symbols, origin, 0..sql.len(), ParameterStyle::SymbolSlot)
 }
 
 /// Return the procedural destinations for a supported embedded statement.
@@ -113,7 +120,13 @@ pub fn rewrite_routine_sql<'a>(
     let statement = crate::routine::routine_sql_statement(body_statement);
     let range = body_statement.start..body_statement.end;
     source.get(range.clone())?;
-    Some(rewrite_sql_region(statement, source, symbols, statement, range, false))
+    let style = if statement.kind == Kind::Diagnostics {
+        // The diagnostic executor uses the slot number to alias reads and writes.
+        ParameterStyle::SymbolSlot
+    } else {
+        ParameterStyle::Occurrence
+    };
+    Some(rewrite_sql_region(statement, source, symbols, statement, range, style))
 }
 
 fn cursor_select(body: &Node) -> Option<&Node> {
@@ -136,7 +149,7 @@ pub fn rewrite_cursor_query<'a>(
     let query = cursor_select(body)?;
     let range = body.start..body.end;
     source.get(range.clone())?;
-    Some(rewrite_sql_region(query, source, symbols, query, range, false))
+    Some(rewrite_sql_region(query, source, symbols, query, range, ParameterStyle::Occurrence))
 }
 
 /// A PL scalar expression whose evaluation requires the SQL host.
@@ -173,7 +186,8 @@ impl<'a> PlSqlExpression<'a> {
         let expression = self.expression;
         let range = expression.start..expression.end;
         source.get(range.clone())?;
-        let mut rewritten = rewrite_sql_region(expression, source, symbols, expression, range, !self.is_query);
+        let style = if self.is_query { ParameterStyle::Occurrence } else { ParameterStyle::QuestionMark };
+        let mut rewritten = rewrite_sql_region(expression, source, symbols, expression, range, style);
         if self.is_query {
             let mut sql = b"SELECT ".to_vec();
             sql.append(&mut rewritten.sql);
@@ -293,7 +307,7 @@ fn rewrite_sql_region<'a>(
     symbols: &[SqlSymbolBinding<'_>],
     origin: &'a Node,
     region: std::ops::Range<usize>,
-    question_marks: bool,
+    parameter_style: ParameterStyle,
 ) -> EmbeddedSql<'a> {
     fn placeholders(node: &Node) -> Vec<&Node> {
         let mut nodes: Vec<_> = syntax_literals(node).into_iter()
@@ -355,11 +369,18 @@ fn rewrite_sql_region<'a>(
         output.extend_from_slice(&sql[offset..start]);
         match replacement {
             Replacement::Parameter(node, index) => {
-                if question_marks {
-                    output.push(b'?');
-                } else {
-                    output.push(b':');
-                    output.extend_from_slice(index.to_string().as_bytes());
+                match parameter_style {
+                    ParameterStyle::SymbolSlot => {
+                        output.push(b':');
+                        output.extend_from_slice(index.to_string().as_bytes());
+                    }
+                    ParameterStyle::Occurrence => {
+                        // The Rust SPI request supplies one value per occurrence.
+                        // The SQL parser shares a parameter index for equal named markers.
+                        output.push(b':');
+                        output.extend_from_slice(bindings.len().to_string().as_bytes());
+                    }
+                    ParameterStyle::QuestionMark => output.push(b'?'),
                 }
                 bindings.push(SqlReference {
                     kind: if node.kind == Kind::Parameter { Role::Parameter } else { Role::Column },
@@ -440,5 +461,39 @@ mod tests {
             std::str::from_utf8(&rewritten.sql).unwrap(),
             "SELECT t.amount FROM figures t WHERE t.amount > :0",
         );
+    }
+
+    #[test]
+    fn repeated_trigger_field_keeps_one_host_parameter_per_occurrence() {
+        let source = b"PROCEDURE p() BEGIN
+            UPDATE destination SET id=NEW.id, label=CONCAT(NEW.label,NEW.label) WHERE id=OLD.id;
+        END";
+        let stack = StackBounds { low: 0, high: usize::MAX };
+        let parsed = parse(source, SqlMode::default(), ParseMode::Routine, stack)
+            .unwrap_or_else(|_| panic!("procedure should parse"));
+        let [sql] = routine::block_statements(parsed.root()) else {
+            panic!("expected one embedded statement");
+        };
+        let bindings = crate::query::trigger_field_references(sql).into_iter()
+            .map(|(node, row, name)| SqlSymbolBinding {
+                node,
+                parameter: match (row, name) {
+                    (crate::query::TriggerRow::New, b"id") => 4,
+                    (crate::query::TriggerRow::New, b"label") => 5,
+                    (crate::query::TriggerRow::Old, b"id") => 6,
+                    _ => panic!("unexpected row field"),
+                },
+            })
+            .collect::<Vec<_>>();
+        let rewritten = rewrite_routine_sql(sql, source, &bindings).expect("rewrite UPDATE");
+        assert!(rewritten.parameters_match);
+        assert_eq!(rewritten.bindings.len(), 4);
+        assert_eq!(
+            std::str::from_utf8(&rewritten.sql).unwrap(),
+            "UPDATE destination SET id=:0, label=CONCAT(:1,:2) WHERE id=:3",
+        );
+        let parsed = parse(&rewritten.sql, SqlMode::default(), ParseMode::Sql, StackBounds { low: 0, high: usize::MAX })
+            .unwrap_or_else(|_| panic!("rewritten UPDATE should parse"));
+        assert_eq!(parsed.parameters(), rewritten.bindings.len());
     }
 }
