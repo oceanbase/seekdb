@@ -806,6 +806,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
     };
     let namespace = Namespace {
         tables: &scope,
+        hidden_tables: None,
         rows: row.as_ref().map(|row| [row.columns.as_slice(), &[]]),
         full_keys: row.as_ref().map_or(&[], |row| row.full_keys.as_slice()),
         output: None,

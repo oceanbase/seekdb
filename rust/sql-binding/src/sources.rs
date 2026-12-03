@@ -246,7 +246,7 @@ pub(crate) struct BoundFrom<'sql> {
 
 enum SourceInputNode<'sql> {
     Table,
-    Derived(DerivedTable<'sql>),
+    Derived(DerivedTable<'sql>, Option<LateralPrefix>),
     HybridSearch(HybridSearchTable<'sql>),
     Values(&'sql [Node]),
     Generator(GeneratorTable<'sql>),
@@ -272,13 +272,30 @@ enum ConstraintInput<'sql> {
 }
 
 enum Visit<'sql> {
-    Enter(&'sql Node, usize),
+    Enter(&'sql Node, Option<JoinPrefix>),
     FinishJoin(SourceId, JoinKind, ConstraintInput<'sql>, bool),
 }
 
 struct Subtree {
     id: SourceId,
     first_table: usize,
+}
+
+#[derive(Clone, Copy)]
+struct JoinPrefix {
+    source: SourceId,
+    first_table: usize,
+}
+
+struct LateralPrefix {
+    roots: usize,
+    tables_before_root: usize,
+    sibling: Option<JoinPrefix>,
+}
+
+struct LateralScope {
+    row: Option<JoinRow>,
+    hidden_tables: Option<(usize, usize)>,
 }
 
 fn has_lateral_source(node: &Node) -> bool {
@@ -349,9 +366,10 @@ struct JoinRows {
 }
 
 impl JoinRows {
-    fn visible_prefix(&self) -> JoinRow {
+    fn visible_prefix(&self, roots: &[SourceId], sibling: Option<SourceId>) -> JoinRow {
         let mut prefix = JoinRow::default();
-        for row in self.rows.iter().flatten() {
+        for source in roots.iter().copied().chain(sibling) {
+            let row = self.rows[source.0].as_ref().expect("visible join row");
             prefix.columns.extend_from_slice(&row.columns);
             prefix.full_keys.extend_from_slice(&row.full_keys);
         }
@@ -410,10 +428,11 @@ impl<'sql> SourceInput<'sql> {
         let mut pending = Vec::new();
         let mut completed = Vec::new();
         for root in roots {
-            pending.push(Visit::Enter(root, 0));
+            let tables_before_root = input.leaves;
+            pending.push(Visit::Enter(root, None));
             while let Some(visit) = pending.pop() {
                 match visit {
-                    Visit::Enter(node, join_depth) => {
+                    Visit::Enter(node, sibling) => {
                         let id = SourceId(next_id);
                         next_id += 1;
                         if let Some(table) = node.as_named_query_table()
@@ -453,16 +472,17 @@ impl<'sql> SourceInput<'sql> {
                         } else if let Some(table) = node.as_derived_table()
                             .filter(|table| allow_table_options || table.snapshot.is_none())
                         {
-                            // A nested join can hide an otherwise preceding sibling.
-                            if table.lateral && join_depth > 1 {
-                                return None;
-                            }
                             completed.push(Subtree {
                                 id,
                                 first_table: input.leaves,
                             });
                             input.leaves += 1;
-                            input.nodes.push((id, SourceInputNode::Derived(table)));
+                            let lateral = table.lateral.then_some(LateralPrefix {
+                                roots: input.roots.len(),
+                                tables_before_root,
+                                sibling,
+                            });
+                            input.nodes.push((id, SourceInputNode::Derived(table, lateral)));
                         } else {
                             let join = node.as_joined_table()?;
                             let right_first = join.kind == JoinKind::Right && has_lateral_source(node);
@@ -488,9 +508,11 @@ impl<'sql> SourceInput<'sql> {
                                 }
                             };
                             let (first, second) = if right_first { (join.right, join.left) } else { (join.left, join.right) };
+                            // A child of this join sees the completed FROM roots and the first operand of this join.
+                            let first_prefix = JoinPrefix { source: SourceId(next_id), first_table: input.leaves };
                             pending.push(Visit::FinishJoin(id, join.kind, constraint, right_first));
-                            pending.push(Visit::Enter(second, join_depth + 1));
-                            pending.push(Visit::Enter(first, join_depth + 1));
+                            pending.push(Visit::Enter(second, Some(first_prefix)));
+                            pending.push(Visit::Enter(first, None));
                         }
                     }
                     Visit::FinishJoin(id, kind, constraint, right_first) => {
@@ -700,10 +722,19 @@ impl<'sql> SourceInput<'sql> {
                     scope.push(relation);
                     Source::Table(relation_id)
                 }
-                SourceInputNode::Derived(table) => {
-                    let lateral_row = rows.as_ref().filter(|_| table.lateral).map(JoinRows::visible_prefix);
+                SourceInputNode::Derived(table, prefix) => {
+                    let lateral_scope = prefix.map(|prefix| {
+                        let start = prefix.tables_before_root;
+                        let end = prefix.sibling.map_or(scope.len(), |sibling| sibling.first_table);
+                        LateralScope {
+                            row: rows.as_ref().map(|rows| rows.visible_prefix(
+                                &self.roots[..prefix.roots], prefix.sibling.map(|sibling| sibling.source),
+                            )),
+                            hidden_tables: (start < end).then_some((start, end)),
+                        }
+                    });
                     let Some(relation) = bind_derived_table(
-                        table, &mut scope, lateral_row.as_ref(), frame, context, catalog,
+                        table, &mut scope, lateral_scope.as_ref(), frame, context, catalog,
                     )? else {
                         return Ok(None);
                     };
@@ -762,7 +793,7 @@ fn allocate_scoped_source_name(
 fn bind_derived_table<'sql, C: CatalogSnapshot + ParameterFacts>(
     table: DerivedTable<'sql>,
     scope: &mut Vec<ScopedTable<'sql>>,
-    lateral_row: Option<&JoinRow>,
+    lateral: Option<&LateralScope>,
     frame: QueryScope<'_, 'sql>,
     context: QueryContext<'_>,
     catalog: &C,
@@ -771,10 +802,12 @@ fn bind_derived_table<'sql, C: CatalogSnapshot + ParameterFacts>(
     if alias.is_some_and(|name| !crate::supported_identifier(name)) {
         return Ok(None);
     }
+    let row = lateral.and_then(|scope| scope.row.as_ref());
     let lateral_scope = Namespace {
         query: Some(frame),
-        rows: lateral_row.map(|row| [row.columns.as_slice(), &[]]),
-        full_keys: lateral_row.map_or(&[], |row| row.full_keys.as_slice()),
+        hidden_tables: lateral.and_then(|scope| scope.hidden_tables),
+        rows: row.map(|row| [row.columns.as_slice(), &[]]),
+        full_keys: row.map_or(&[], |row| row.full_keys.as_slice()),
         ..Namespace::from_tables(scope)
     };
     let parent = if table.lateral {
@@ -1305,6 +1338,7 @@ impl<'sql> JoinInput<'sql> {
             ConstraintInput::On(conditions) => {
                 let namespace = Namespace {
                     tables: &scope[self.tables.clone()],
+                    hidden_tables: None,
                     rows: Some([left_row.columns.as_slice(), right_row.columns.as_slice()]),
                     full_keys,
                     output: None,

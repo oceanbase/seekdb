@@ -107,6 +107,7 @@ impl FullJoinKeys {
 #[derive(Clone, Copy)]
 pub(crate) struct Namespace<'scope, 'sql> {
     pub(crate) tables: &'scope Scope<'sql>,
+    pub(crate) hidden_tables: Option<(usize, usize)>,
     pub(crate) rows: Option<[&'scope [RowColumn]; 2]>,
     pub(crate) full_keys: &'scope [FullJoinKeys],
     pub(crate) output: Option<&'scope [OutputColumn<'sql>]>,
@@ -124,6 +125,7 @@ impl<'scope, 'sql> Namespace<'scope, 'sql> {
     pub(crate) fn from_tables(tables: &'scope Scope<'sql>) -> Self {
         Self {
             tables,
+            hidden_tables: None,
             rows: None,
             full_keys: &[],
             output: None,
@@ -361,6 +363,9 @@ fn bind_column_matching<E>(
     }
     let (table, value) = unique(
         scope.tables.iter()
+            .filter(|table| scope.hidden_tables.is_none_or(|(start, end)| {
+                !(start..end).contains(&table.id.0)
+            }))
             .filter(|table| matches_qualifiers(qualifier, &table.relation, context))
             .flat_map(|table| {
                 let limit = if matches!(table.relation, crate::BoundRelation::Unnest { .. }) {
