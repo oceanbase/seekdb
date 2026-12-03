@@ -1923,7 +1923,7 @@ runtime::SqlArgumentType runtime::sql_argument_type(const NativeSqlPrepareContex
       || type.get_meta_type().is_decimal_int()) {
     return {absent, false};
   }
-  if (match_type == ObLongTextType) {
+  if (ob_is_clob(match_type, type.get_collation_type())) {
     // A uniquely bound CALL forwards the SQL value to the host parameter converter.
     return {absent, true};
   }
