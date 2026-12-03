@@ -746,6 +746,11 @@ struct ImplicitPartitionKeyReader;
 struct ImplicitKeyColumnFact;
 ImplicitKeyColumnFact read_implicit_key_column(const ImplicitPartitionKeyReader &reader, size_t slot) noexcept;
 struct PartitionKeyCoverageReader;
+struct HeapIndexCoverageReader;
+struct HeapIndexMember;
+HeapIndexMember read_heap_index_member(const HeapIndexCoverageReader &reader, size_t slot) noexcept;
+int validate_heap_index_partition_coverage(const share::schema::ObTableSchema &table,
+                                           const share::schema::ObTableSchema &index);
 struct PartitionCoverageColumn;
 struct PrimaryKeyMember;
 PartitionCoverageColumn read_partition_coverage_column(

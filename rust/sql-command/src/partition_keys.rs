@@ -377,6 +377,49 @@ pub fn validate_primary_key_coverage<E, Dependencies: IntoIterator<Item = u64>>(
     Ok(())
 }
 
+pub(crate) struct HeapIndexCoverage {
+    pub index_schema: bool,
+    pub table_partitioned: bool,
+    pub table_with_primary_key: bool,
+    pub table_without_primary_key: bool,
+    pub local_storage: bool,
+    pub partition_keys_valid: bool,
+    pub partition_key_count: usize,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum HeapIndexCoverageError<E> {
+    InvalidArgument,
+    Read(E),
+    MissingColumn,
+}
+
+pub(crate) fn validate_heap_index_coverage<E>(
+    facts: HeapIndexCoverage,
+    mut index_contains_partition_column: impl FnMut(usize) -> Result<bool, E>,
+) -> Result<(), HeapIndexCoverageError<E>> {
+    use HeapIndexCoverageError::*;
+
+    if !facts.index_schema {
+        return Err(InvalidArgument);
+    }
+    if !facts.table_partitioned
+        || facts.table_with_primary_key
+        || (facts.table_without_primary_key && facts.local_storage)
+    {
+        return Ok(());
+    }
+    if !facts.partition_keys_valid {
+        return Err(InvalidArgument);
+    }
+    for slot in 0..facts.partition_key_count {
+        if !index_contains_partition_column(slot).map_err(Read)? {
+            return Err(MissingColumn);
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum IndexPartitionDiagnostic {
     LocalIndex,
@@ -665,6 +708,42 @@ pub(crate) fn stored_function_source(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn heap_index_coverage_preserves_validation_and_read_order() {
+        use HeapIndexCoverageError::*;
+
+        let global = || HeapIndexCoverage {
+            index_schema: true,
+            table_partitioned: true,
+            table_with_primary_key: false,
+            table_without_primary_key: true,
+            local_storage: false,
+            partition_keys_valid: true,
+            partition_key_count: 3,
+        };
+        let no_read = |_| -> Result<bool, ()> { panic!("unexpected partition key read") };
+        let local = HeapIndexCoverage { local_storage: true, partition_keys_valid: false, ..global() };
+        assert_eq!(validate_heap_index_coverage(local, no_read), Ok(()));
+        let non_index = HeapIndexCoverage { index_schema: false, table_partitioned: false, ..global() };
+        assert_eq!(validate_heap_index_coverage(non_index, no_read), Err(InvalidArgument));
+
+        let mut reads = Vec::new();
+        let result = validate_heap_index_coverage(global(), |slot| {
+            reads.push(slot);
+            match slot {
+                0 => Ok(true),
+                1 => Ok(false),
+                _ => Err("not reached"),
+            }
+        });
+        assert_eq!(result, Err(MissingColumn));
+        assert_eq!(reads, [0, 1]);
+        assert_eq!(
+            validate_heap_index_coverage(global(), |_| Err("read failed")),
+            Err(Read("read failed")),
+        );
+    }
 
     #[test]
     fn alter_admission_loads_every_index_before_checking_keys() {

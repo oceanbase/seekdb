@@ -1289,8 +1289,6 @@ public:
   virtual int alloc_partition(const ObPartition *&partition);
   virtual int alloc_partition(const ObSubPartition *&subpartition);
   int check_primary_key_cover_partition_column();
-  int check_index_table_cover_partition_keys(const common::ObPartitionKeyInfo &part_key) const;
-  int check_create_index_on_hidden_primary_key(const ObTableSchema &index_table) const;
 
   int get_subpart_ids(const int64_t part_id, common::ObIArray<int64_t> &subpart_ids) const;
 

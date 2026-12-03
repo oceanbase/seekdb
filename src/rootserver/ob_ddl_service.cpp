@@ -914,7 +914,7 @@ int ObDDLService::create_global_index(
 {
   int ret = OB_SUCCESS;
   if (OB_FAIL(check_inner_stat())) {
-  } else if (OB_FAIL(table_schema.check_create_index_on_hidden_primary_key(index_schema))) {
+  } else if (OB_FAIL(sql::command::validate_heap_index_partition_coverage(table_schema, index_schema))) {
   } else if (OB_FAIL(create_index_table(arg, data_format_version, is_table_empty, index_schema, trans))) {
   }
   return ret;
@@ -5097,7 +5097,7 @@ int ObDDLService::generate_aux_index_schema_(ObSchemaGetterGuard &schema_guard,
     }
 
     if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(nonconst_data_schema.check_create_index_on_hidden_primary_key(index_schema))) {
+    } else if (OB_FAIL(sql::command::validate_heap_index_partition_coverage(nonconst_data_schema, index_schema))) {
     } else if (gen_columns.empty() && need_alter_data_table_lob_inrow_threshold) {
       ObDDLOperator ddl_operator(*schema_service_, *sql_proxy_);
       if (OB_FAIL(ddl_operator.alter_table_options(schema_guard,

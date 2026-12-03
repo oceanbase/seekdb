@@ -1260,6 +1260,32 @@ mod ffi {
         index: usize,
     }
 
+    struct HeapIndexCoverageFacts {
+        index_schema: bool,
+        table_partitioned: bool,
+        table_with_primary_key: bool,
+        table_without_primary_key: bool,
+        local_storage: bool,
+        partition_keys_valid: bool,
+        partition_key_count: usize,
+    }
+
+    struct HeapIndexMember {
+        code: i32,
+        contains: bool,
+    }
+
+    enum HeapIndexCoverageStatus {
+        Allowed,
+        InvalidArgument,
+        MissingColumn,
+    }
+
+    struct HeapIndexCoverageResult {
+        code: i32,
+        status: HeapIndexCoverageStatus,
+    }
+
     enum IndexPartitionStatus {
         Allowed,
         LocalIndex,
@@ -4567,6 +4593,8 @@ mod ffi {
         type ImplicitPartitionKeyReader;
         fn read_implicit_key_column(reader: &ImplicitPartitionKeyReader, slot: usize) -> ImplicitKeyColumnFact;
         type PartitionKeyCoverageReader;
+        type HeapIndexCoverageReader;
+        fn read_heap_index_member(reader: &HeapIndexCoverageReader, slot: usize) -> HeapIndexMember;
         fn read_partition_coverage_column(
             reader: &PartitionKeyCoverageReader, subpartition: bool, slot: usize,
         ) -> PartitionCoverageColumn;
@@ -5257,6 +5285,9 @@ mod ffi {
         fn check_index_partition_coverage(
             reader: &IndexPartitionKeyReader, facts: IndexPartitionFacts,
         ) -> IndexPartitionResult;
+        fn check_heap_index_coverage(
+            reader: &HeapIndexCoverageReader, facts: HeapIndexCoverageFacts,
+        ) -> HeapIndexCoverageResult;
         fn check_partition_key_coverage(
             reader: &PartitionKeyCoverageReader, partitioned: bool, has_primary_key: bool,
             partition_keys: usize, subpartition_keys: usize,
@@ -14069,6 +14100,35 @@ fn check_index_partition_coverage(
         Err(IndexPartitionError::Read(code)) => ffi::IndexPartitionResult { code, status: Status::Allowed },
         Err(IndexPartitionError::Diagnostic(status)) => ffi::IndexPartitionResult { code: 0, status: status.into() },
     }
+}
+
+fn check_heap_index_coverage(
+    reader: &ffi::HeapIndexCoverageReader,
+    facts: ffi::HeapIndexCoverageFacts,
+) -> ffi::HeapIndexCoverageResult {
+    use crate::partition_keys::{validate_heap_index_coverage, HeapIndexCoverage, HeapIndexCoverageError};
+    use ffi::HeapIndexCoverageStatus as Status;
+
+    let coverage = HeapIndexCoverage {
+        index_schema: facts.index_schema,
+        table_partitioned: facts.table_partitioned,
+        table_with_primary_key: facts.table_with_primary_key,
+        table_without_primary_key: facts.table_without_primary_key,
+        local_storage: facts.local_storage,
+        partition_keys_valid: facts.partition_keys_valid,
+        partition_key_count: facts.partition_key_count,
+    };
+    let result = validate_heap_index_coverage(coverage, |slot| {
+        let member = ffi::read_heap_index_member(reader, slot);
+        service_result(member.code).map(|()| member.contains)
+    });
+    let (code, status) = match result {
+        Ok(()) => (0, Status::Allowed),
+        Err(HeapIndexCoverageError::InvalidArgument) => (0, Status::InvalidArgument),
+        Err(HeapIndexCoverageError::Read(code)) => (code, Status::Allowed),
+        Err(HeapIndexCoverageError::MissingColumn) => (0, Status::MissingColumn),
+    };
+    ffi::HeapIndexCoverageResult { code, status }
 }
 
 fn check_partition_key_coverage(

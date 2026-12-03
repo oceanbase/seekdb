@@ -1361,7 +1361,7 @@ int ObIndexBuilder::do_create_local_index(
         index_schema.set_index_status(INDEX_STATUS_AVAILABLE);
       }
       if (OB_FAIL(ret)) {
-      } else if (OB_FAIL(new_table_schema.check_create_index_on_hidden_primary_key(index_schema))) {
+      } else if (OB_FAIL(sql::command::validate_heap_index_partition_coverage(new_table_schema, index_schema))) {
       } else if (gen_columns.empty()) {
         if (OB_FAIL(ddl_service_.create_index_table(my_arg, data_format_version, create_index_on_empty_table_opt, index_schema, trans))) {
         }

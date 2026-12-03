@@ -69,6 +69,41 @@ PartitionCoverageColumn read_partition_coverage_column(
   fact.code = ret;
   return fact;
 }
+
+struct HeapIndexCoverageReader
+{
+  const common::ObPartitionKeyInfo &partition_keys;
+  const share::schema::ObTableSchema &index;
+};
+
+HeapIndexMember read_heap_index_member(const HeapIndexCoverageReader &reader, size_t slot) noexcept
+{
+  uint64_t column_id = common::OB_INVALID_ID;
+  const int ret = reader.partition_keys.get_column_id(slot, column_id);
+  return {ret, ret == common::OB_SUCCESS && reader.index.get_column_schema(column_id) != nullptr};
+}
+
+int validate_heap_index_partition_coverage(const share::schema::ObTableSchema &table,
+                                           const share::schema::ObTableSchema &index)
+{
+  using namespace common;
+  const auto &keys = table.get_partition_key_info();
+  const auto result = check_heap_index_coverage({keys, index},
+      {index.is_index_table(), table.is_partitioned_table(), table.is_table_with_pk(),
+       table.is_table_without_pk(), index.is_index_local_storage(), keys.is_valid(),
+       static_cast<size_t>(keys.get_size())});
+  switch (result.status) {
+    case HeapIndexCoverageStatus::Allowed:
+      return result.code;
+    case HeapIndexCoverageStatus::InvalidArgument:
+      return OB_INVALID_ARGUMENT;
+    case HeapIndexCoverageStatus::MissingColumn:
+      LOG_USER_ERROR(OB_OP_NOT_ALLOW, "partition key not in index table");
+      return OB_OP_NOT_ALLOW;
+    default:
+      return OB_ERR_UNEXPECTED;
+  }
+}
 } // namespace oceanbase::sql::command
 
 namespace oceanbase
@@ -5350,44 +5385,6 @@ int ObTableSchema::check_primary_key_cover_partition_column()
   }
   return ret;
 }
-// No primary key table Check whether the newly added index table meets the requirements
-// The index table must contain all partition keys
-int ObTableSchema::check_create_index_on_hidden_primary_key(
-    const ObTableSchema &index_table) const
-{
-  int ret = OB_SUCCESS;
-  if (!index_table.is_index_table()) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (!is_partitioned_table()
-             || is_table_with_pk()
-             || (is_table_without_pk() && index_table.is_index_local_storage())) {
-    // update 2021.11: for 4.0 new heap table, index table doesn't need to cover partition keys
-    // If it is not a non-partitioned table, or is not a hidden primary key, there is no need to check
-  } else if (OB_FAIL(index_table.check_index_table_cover_partition_keys(partition_key_info_))) {
-  }
-  return ret;
-}
-
-int ObTableSchema::check_index_table_cover_partition_keys(
-    const common::ObPartitionKeyInfo &part_key) const
-{
-  int ret = OB_SUCCESS;
-  if (!is_index_table()
-      || !part_key.is_valid()) {
-    ret = OB_INVALID_ARGUMENT;
-  }
-  uint64_t column_id = OB_INVALID_ID;
-  const ObColumnSchemaV2 *column_schema = NULL;
-  for (int64_t i = 0; OB_SUCC(ret) && i < part_key.get_size(); ++i) {
-    if (OB_FAIL(part_key.get_column_id(i, column_id))) {
-    } else if (OB_ISNULL(column_schema = get_column_schema(column_id))) {
-      ret = OB_OP_NOT_ALLOW;
-      LOG_USER_ERROR(OB_OP_NOT_ALLOW, "partition key not in index table");
-    } else { }//do nothing
-  }
-  return ret;
-}
-
 int ObTableSchema::get_subpart_ids(
     const int64_t part_id,
     common::ObIArray<int64_t> &subpart_ids) const
