@@ -280,7 +280,7 @@ impl<'sql> OperandInput<'sql> {
             let operands = arguments.iter()
                 .map(|arg| match function {
                     ScalarFunction::Round => Self::read_array_operand(arg, context, depth + 1),
-                    ScalarFunction::StringEdit(StringEditFunction::Repeat)
+                    ScalarFunction::StringEdit(StringEditFunction::Repeat | StringEditFunction::Space)
                         if arg.as_unary().is_some_and(|unary| {
                             let operand = unary.operand();
                             operand.kind() != NodeKind::Parenthesized && operand.literal().is_some()
@@ -1182,20 +1182,45 @@ fn string_edit_type(
                 }
                 _ => return None,
             };
-            let width = match &operands[1] {
-                Expression::SignedInteger { value, .. } => Some(i64::from(source_width).checked_mul(*value)?),
-                count if crate::set::is_null_output(count) => None,
-                count @ (Expression::Column(_) | Expression::OuterColumn { .. }
-                | Expression::Arithmetic(_) | Expression::Cast { .. })
-                    if count.scalar_type().is_some_and(|ty| matches!(ty.scalar, ScalarType::Integer(_))) =>
-                {
-                    null_source.then_some(0)
-                }
-                _ => return None,
+            let width = match integer_width_input(&operands[1])? {
+                WidthInput::Literal(value) => Some(i64::from(source_width).checked_mul(value)?),
+                WidthInput::Null => None,
+                WidthInput::Dynamic => null_source.then_some(0),
             };
             let (scalar, length) = StringWidthClass::classify(width.unwrap_or(i64::MAX)).result_type();
             Some(ColumnType { scalar, length, ..output })
         }
+        StringEditFunction::Space => {
+            let width = match integer_width_input(source)? {
+                WidthInput::Literal(value) => value,
+                WidthInput::Null => 0,
+                WidthInput::Dynamic => i64::MAX,
+            };
+            let (scalar, length) = StringWidthClass::classify(width).result_type();
+            Some(ColumnType {
+                scalar, length, collation: connection_collation,
+                length_in_characters: connection_collation != BINARY_COLLATION, ..output
+            })
+        }
+    }
+}
+
+enum WidthInput {
+    Literal(i64),
+    Null,
+    Dynamic,
+}
+
+fn integer_width_input(input: &Expression) -> Option<WidthInput> {
+    match input {
+        Expression::SignedInteger { value, .. } => Some(WidthInput::Literal(*value)),
+        input if crate::set::is_null_output(input) => Some(WidthInput::Null),
+        Expression::Column(_) | Expression::OuterColumn { .. } | Expression::Arithmetic(_) | Expression::Cast { .. }
+            if input.scalar_type().is_some_and(|ty| matches!(ty.scalar, ScalarType::Integer(_))) =>
+        {
+            Some(WidthInput::Dynamic)
+        }
+        _ => None,
     }
 }
 

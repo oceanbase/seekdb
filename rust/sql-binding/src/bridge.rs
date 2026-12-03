@@ -298,6 +298,7 @@ mod ffi {
         StringReplace,
         StringInsert,
         StringRepeat,
+        StringSpace,
         IfNull,
         Coalesce,
         NullIf,
@@ -3610,6 +3611,7 @@ impl EncodedExpressions {
                             StringEditFunction::Replace => ffi::OperationKind::StringReplace,
                             StringEditFunction::Insert => ffi::OperationKind::StringInsert,
                             StringEditFunction::Repeat => ffi::OperationKind::StringRepeat,
+                            StringEditFunction::Space => ffi::OperationKind::StringSpace,
                         };
                         (kind, name, operands)
                     }

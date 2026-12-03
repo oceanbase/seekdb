@@ -96,6 +96,7 @@ pub enum StringEditFunction {
     Replace,
     Insert,
     Repeat,
+    Space,
 }
 
 impl Node {
@@ -568,6 +569,7 @@ impl Node {
             ("replace", 3, 3, StringEdit(StringEditFunction::Replace)),
             ("insert", 4, 4, StringEdit(StringEditFunction::Insert)),
             ("repeat", 2, 2, StringEdit(StringEditFunction::Repeat)),
+            ("space", 1, 1, StringEdit(StringEditFunction::Space)),
             ("ifnull", 2, 2, IfNull),
             ("coalesce", 1, usize::MAX, Coalesce),
             ("nullif", 2, 2, NullIf),
