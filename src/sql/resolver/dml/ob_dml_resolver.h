@@ -40,6 +40,8 @@ struct TableBinding;
 struct TableIndexHint;
 struct AccessPathHint;
 struct SamplingBinding;
+struct ApproximateSortBinding;
+struct VectorQueryOptionsBinding;
 struct ValuesTableBinding;
 struct JsonTableColumnBinding;
 struct BoundExpressions;
@@ -399,8 +401,10 @@ protected:
   int resolve_where_clause(const peg::Node *expression);
   int resolve_order_clause(rust::Slice<const peg::Node> order_items, bool is_for_set_query = false);
   int resolve_limit_clause(const peg::Node *node, bool disable_offset = false);
-  int resolve_approx_clause(bool approximate);
-  int resolve_vector_index_params(const peg::Node &query);
+  int resolve_approx_clause(const binding::ApproximateSortBinding *bound = nullptr);
+  int read_approximate_index(const ObColumnRefRawExpr &column, ObItemType type,
+                             bool &is_match, bool &is_index_valid);
+  int apply_vector_index_params(const binding::VectorQueryOptionsBinding &bound);
 public:
   int resolve_hints(rust::Slice<const peg::Node> hints);
   int resolve_outline_data_hints();

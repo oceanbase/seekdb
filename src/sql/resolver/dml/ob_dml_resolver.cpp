@@ -4152,90 +4152,112 @@ int ObDMLResolver::add_all_rowkey_columns_to_stmt(const TableItem &table_item,
   return ret;
 }
 
-int ObDMLResolver::resolve_approx_clause(bool approximate)
+int ObDMLResolver::resolve_approx_clause(const binding::ApproximateSortBinding *bound)
 {
   int ret = OB_SUCCESS;
   ObDMLStmt *stmt = get_stmt();
-  uint64_t data_version = 0;
-  if (OB_ISNULL(stmt) || OB_ISNULL(session_info_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_ISNULL(stmt)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (approximate && stmt->get_order_item_size() == 1) {
-    int order_size = stmt->get_order_item_size();
-    bool found = false;
-    bool has_const = false;
-    bool is_match = false;
-    bool is_vec_index_valid = false;
-    ObRawExpr *tmp_expr = stmt->get_order_item(0).expr_;
-    if (OB_NOT_NULL(tmp_expr) && tmp_expr->is_vector_sort_expr()) {
-      // only order by distance with approx, set it true
-      int size = tmp_expr->get_param_count();
-      for (int i = 0; OB_SUCC(ret) && i < size; ++i) {
-        ObRawExpr *param_expr = tmp_expr->get_param_expr(i);
-        if (OB_ISNULL(param_expr)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (param_expr->is_const_expr()) {
-          has_const = true;
-        } else if (param_expr->is_column_ref_expr()) {
-          const ObColumnRefRawExpr &ref_col_expr = static_cast<const ObColumnRefRawExpr&>(*param_expr);
-          share::schema::ObSchemaGetterGuard *schema_guard = NULL;
-          const ObTableSchema *table_schema = nullptr;
-          const ObString column_name = ref_col_expr.get_column_name();
-          const int64_t column_id = ref_col_expr.get_column_id();
-          int64_t table_id = OB_INVALID_ID;
-          // find real table id
-          for (int64_t i = 0; OB_SUCC(ret) && table_id == OB_INVALID_ID && i < stmt->get_column_size(); ++i) {
-            ColumnItem &column_item = stmt->get_column_items().at(i);
-            if (column_item.column_id_ == column_id) {
-              table_id = column_item.base_tid_;
-            }
-          }
-          if (OB_FAIL(ret)) {
-          } else if (OB_ISNULL(schema_guard = schema_checker_->get_schema_guard())) {
-            ret = OB_ERR_UNEXPECTED;
-          } else if (OB_FAIL(schema_checker_->get_table_schema(
-                                                               table_id,
-                                                               table_schema))) {
-          } else if (OB_ISNULL(table_schema)) {
-            ret = OB_ERR_UNEXPECTED;
-          } else if (OB_FAIL(ObVectorIndexUtil::check_distance_algorithm_match(
-              *schema_guard, *table_schema, column_name, tmp_expr->get_expr_type(), is_match))) {
-          } else if (!is_match) {
-            LOG_WARN("distance expr and index distance algorithm is not match, will not set using index",
-              K(tmp_expr->get_expr_type()));
-          } else if (OB_FAIL(ObVectorIndexUtil::check_vector_index_by_column_name(
-              *schema_guard, *table_schema, column_name, is_vec_index_valid))) {
-          }
-        } else {
-          ret = OB_NOT_SUPPORTED;
-          LOG_USER_ERROR(OB_NOT_SUPPORTED, "Using vector index without column ref or vector const expr is");
+  CK(OB_NOT_NULL(stmt), OB_NOT_NULL(session_info_));
+  const int64_t order_count = OB_SUCC(ret) ? stmt->get_order_item_size() : 0;
+  ObRawExpr *expression = order_count == 1 ? stmt->get_order_item(0).expr_ : nullptr;
+  using Status = binding::ApproximateSortStatus;
+  binding::ApproximateSortBinding resolved{};
+  if (OB_SUCC(ret) && (bound == nullptr || bound->status == Status::NeedsResolvedExpression)) {
+    using Function = binding::ApproximateFunction;
+    using Operand = binding::ApproximateOperand;
+    Function function = Function::Unsupported;
+    ObSEArray<Operand, 4> operands;
+    if (expression != nullptr && expression->is_vector_sort_expr()) {
+      function = expression->get_expr_type() == T_FUN_SYS_INNER_PRODUCT
+          ? Function::InnerProduct : Function::Distance;
+      for (int64_t i = 0; OB_SUCC(ret) && i < expression->get_param_count(); ++i) {
+        const ObRawExpr *operand = expression->get_param_expr(i);
+        OZ(operands.push_back(operand == nullptr ? Operand::Missing
+            : operand->is_const_expr() ? Operand::Constant
+            : operand->is_column_ref_expr() ? Operand::Column : Operand::Unsupported));
+      }
+    }
+    OX(resolved = binding::classify_resolved_approximate_sort(order_count, function,
+        rust::Slice<const Operand>(operands.get_data(), operands.count())));
+    bound = &resolved;
+  }
+  if (OB_SUCC(ret) && bound->operand_prefix > 0) {
+    CK(OB_NOT_NULL(expression), bound->operand_prefix <= static_cast<size_t>(expression->get_param_count()));
+  }
+  bool is_match = false;
+  bool is_index_valid = false;
+  for (size_t i = 0; OB_SUCC(ret) && i < bound->operand_prefix; ++i) {
+    const ObRawExpr *operand = expression->get_param_expr(i);
+    CK(OB_NOT_NULL(operand));
+    if (OB_SUCC(ret) && !operand->is_const_expr() && operand->is_column_ref_expr()) {
+      const auto &column = static_cast<const ObColumnRefRawExpr &>(*operand);
+      OZ(read_approximate_index(column, expression->get_expr_type(), is_match, is_index_valid));
+    }
+  }
+  if (OB_SUCC(ret)) {
+    switch (bound->status) {
+      case Status::Bound:
+        if (is_match && is_index_valid && bound->can_use_index) {
+          stmt->set_has_vec_approx(true);
         }
-      }
-      if (OB_SUCC(ret) && is_match && is_vec_index_valid && tmp_expr->get_expr_type() != T_FUN_SYS_INNER_PRODUCT) {
-        stmt->set_has_vec_approx(true);
-      }
-      if (OB_SUCC(ret) && !has_const) {
-        // if has vector expr, but no const param, not support use vector index
+        break;
+      case Status::MultipleOrderItems:
+        ret = OB_NOT_SUPPORTED;
+        LOG_USER_ERROR(OB_NOT_SUPPORTED, "Multi order by item when using vector index is");
+        break;
+      case Status::UnsupportedFunction:
+        ret = OB_NOT_SUPPORTED;
+        LOG_USER_ERROR(OB_NOT_SUPPORTED, "Using vector index without vector_sort_expr is");
+        break;
+      case Status::UnsupportedOperand:
+        ret = OB_NOT_SUPPORTED;
+        LOG_USER_ERROR(OB_NOT_SUPPORTED, "Using vector index without column ref or vector const expr is");
+        break;
+      case Status::MissingConstant:
         ret = OB_NOT_SUPPORTED;
         LOG_USER_ERROR(OB_NOT_SUPPORTED, "Using vector index without const param is");
-      }
-    } else {
-      ret = OB_NOT_SUPPORTED;
-      LOG_USER_ERROR(OB_NOT_SUPPORTED, "Using vector index without vector_sort_expr is");
+        break;
+      default:
+        ret = OB_ERR_UNEXPECTED;
+        break;
     }
-  } else if (approximate) {
-    ret = OB_NOT_SUPPORTED;
-    LOG_USER_ERROR(OB_NOT_SUPPORTED, "Multi order by item when using vector index is");
   }
   return ret;
 }
 
-int ObDMLResolver::resolve_vector_index_params(const peg::Node &query)
+int ObDMLResolver::read_approximate_index(const ObColumnRefRawExpr &column, ObItemType type,
+                                          bool &is_match, bool &is_index_valid)
+{
+  int ret = OB_SUCCESS;
+  uint64_t table_id = OB_INVALID_ID;
+  const auto &columns = get_stmt()->get_column_items();
+  for (int64_t i = 0; table_id == OB_INVALID_ID && i < columns.count(); ++i) {
+    const auto &item = columns.at(i);
+    if (item.column_id_ == column.get_column_id()) {
+      table_id = item.base_tid_;
+    }
+  }
+  auto *guard = schema_checker_->get_schema_guard();
+  const ObTableSchema *schema = nullptr;
+  const ObString column_name = column.get_column_name();
+  if (OB_ISNULL(guard)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(guard->get_table_schema(table_id, schema))) {
+  } else if (OB_ISNULL(schema)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(ObVectorIndexUtil::check_distance_algorithm_match(
+      *guard, *schema, column_name, type, is_match))) {
+  } else if (!is_match) {
+    LOG_WARN("distance expr and index distance algorithm is not match, will not set using index", K(type));
+  } else {
+    OZ(ObVectorIndexUtil::check_vector_index_by_column_name(*guard, *schema, column_name, is_index_valid));
+  }
+  return ret;
+}
+
+int ObDMLResolver::apply_vector_index_params(const binding::VectorQueryOptionsBinding &bound)
 {
   int ret = OB_SUCCESS;
   using Status = binding::VectorQueryOptionStatus;
-  const auto bound = binding::bind_vector_query_options(query, sql_bytes(params_.syntax_->source()));
   switch (bound.status) {
     case Status::Bound: {
       auto &param = get_stmt()->get_vector_index_query_param();

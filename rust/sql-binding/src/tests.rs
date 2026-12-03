@@ -142,6 +142,32 @@ fn vector_calls_bind_columns_in_scope_and_preserve_metric_and_array_operands() {
 }
 
 #[test]
+fn approximate_statement_binds_sort_and_parameter_diagnostics_at_their_own_phase() {
+    use crate::vector::ApproximateSortStatus;
+    let bind = |sql: &'static [u8]| {
+        let parsed = parse_query(sql);
+        let context = QueryContext { default_database: b"db", ..QueryContext::default() };
+        bind_query(parsed.root(), sql, context, &TestCatalog).unwrap().unwrap().approximate.unwrap()
+    };
+    let ordered = bind(b"SELECT l2_distance(v,[1,0,0]) AS d FROM vector_tab ORDER BY d APPROX LIMIT 1 PARAMETERS(ef_search=0040)");
+    let sort = ordered.sort.unwrap();
+    assert_eq!(sort.status, ApproximateSortStatus::Bound);
+    assert!(sort.can_use_index);
+    assert_eq!(ordered.options.unwrap().ef_search, Some(40));
+
+    let bad_sort = bind(b"SELECT v FROM vector_tab ORDER BY l2_distance(v,v) APPROX LIMIT 1 PARAMETERS(refine_k=`2`)");
+    let sort = bad_sort.sort.unwrap();
+    assert_eq!(sort.status, ApproximateSortStatus::MissingConstant);
+    assert_eq!(sort.operand_prefix, 2);
+    assert_eq!(bad_sort.options, Err(VectorQueryOptionError::InvalidNumber));
+
+    let exact = bind(b"SELECT v FROM vector_tab ORDER BY inner_product(v,[1,0,0]) APPROX LIMIT 1");
+    let sort = exact.sort.unwrap();
+    assert_eq!(sort.status, ApproximateSortStatus::Bound);
+    assert!(!sort.can_use_index);
+}
+
+#[test]
 fn approximate_query_options_preserve_value_spelling_and_first_error() {
     use VectorQueryOptionError as Error;
 
@@ -152,7 +178,7 @@ fn approximate_query_options_preserve_value_spelling_and_first_error() {
         let parsed = parse_query(sql.as_bytes());
         let query = parsed.root().as_query().unwrap();
         assert!(approximate_query_has_valid_shape(query));
-        bind_vector_query_options(query, sql.as_bytes())
+        bind_vector_query_options(query)
     };
     assert_eq!(
         bind("EF_SEARCH=00040,refine_k=1.25,drop_ratio_search=1e-999,similarity=1"),

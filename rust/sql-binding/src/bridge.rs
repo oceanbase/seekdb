@@ -445,6 +445,41 @@ mod ffi {
         similarity: f32,
     }
 
+    enum ApproximateFunction {
+        Unsupported,
+        Distance,
+        InnerProduct,
+    }
+
+    enum ApproximateOperand {
+        Constant,
+        Column,
+        Unsupported,
+        Missing,
+    }
+
+    enum ApproximateSortStatus {
+        NeedsResolvedExpression,
+        Bound,
+        MultipleOrderItems,
+        UnsupportedFunction,
+        UnsupportedOperand,
+        MissingOperand,
+        MissingConstant,
+    }
+
+    struct ApproximateSortBinding {
+        status: ApproximateSortStatus,
+        operand_prefix: usize,
+        can_use_index: bool,
+    }
+
+    struct ApproximateBinding {
+        enabled: bool,
+        sort: ApproximateSortBinding,
+        options: VectorQueryOptionsBinding,
+    }
+
     struct AccessPathHint {
         kind: NodeKind,
         query_block: Vec<u8>,
@@ -588,6 +623,7 @@ mod ffi {
         from: Vec<usize>,
         order: Vec<OrderBinding>,
         limit: Vec<LimitValueBinding>,
+        approximate: ApproximateBinding,
         grouping: Vec<QueryGrouping>,
         derived: Vec<DerivedBinding>,
         subqueries: Vec<StatementBinding>,
@@ -1149,7 +1185,10 @@ mod ffi {
         fn bind_table_index_hints(hints: &[Node]) -> Vec<TableIndexHint>;
         fn bind_sampling(syntax: &Node) -> SamplingBinding;
         fn approximate_query_has_valid_shape(syntax: &Node) -> bool;
-        fn bind_vector_query_options(syntax: &Node, source: &[u8]) -> VectorQueryOptionsBinding;
+        fn bind_vector_query_options(syntax: &Node) -> VectorQueryOptionsBinding;
+        fn classify_resolved_approximate_sort(
+            order_count: usize, function: ApproximateFunction, operands: &[ApproximateOperand],
+        ) -> ApproximateSortBinding;
         fn classify_vector_column(type_name: &[u8]) -> VectorColumnType;
         fn vector_metric_code(syntax: &Node) -> i64;
         unsafe fn bind_query_block_name<'sql>(hints: &'sql [Node], maximum_length: usize) -> &'sql [u8];
@@ -2179,15 +2218,17 @@ fn vector_metric_code(syntax: &sql_parser::Node) -> i64 {
         .unwrap_or(-1)
 }
 
-fn bind_vector_query_options(
-    syntax: &sql_parser::Node,
-    source: &[u8],
+fn bind_vector_query_options(syntax: &sql_parser::Node) -> ffi::VectorQueryOptionsBinding {
+    encode_vector_query_options(syntax.as_query().ok_or(crate::VectorQueryOptionError::InvalidArgument)
+        .and_then(crate::bind_vector_query_options))
+}
+
+fn encode_vector_query_options(
+    bound: Result<crate::VectorQueryOptions, crate::VectorQueryOptionError>,
 ) -> ffi::VectorQueryOptionsBinding {
     use crate::VectorQueryOptionError as Error;
     use ffi::VectorQueryOptionStatus as Status;
 
-    let bound = syntax.as_query().ok_or(Error::InvalidArgument)
-        .and_then(|query| crate::bind_vector_query_options(query, source));
     let (options, status) = match bound {
         Ok(options) => (options, Status::Bound),
         Err(error) => (crate::VectorQueryOptions::default(), match error {
@@ -2208,6 +2249,65 @@ fn bind_vector_query_options(
         drop_ratio_search: options.drop_ratio_search.unwrap_or_default(),
         has_similarity: options.similarity.is_some(),
         similarity: options.similarity.unwrap_or_default(),
+    }
+}
+
+fn encode_approximate_sort(sort: Option<crate::vector::ApproximateSort>) -> ffi::ApproximateSortBinding {
+    use crate::vector::ApproximateSortStatus as Status;
+    use ffi::ApproximateSortStatus as Encoded;
+    let Some(sort) = sort else {
+        return ffi::ApproximateSortBinding {
+            status: Encoded::NeedsResolvedExpression,
+            operand_prefix: 0,
+            can_use_index: false,
+        };
+    };
+    ffi::ApproximateSortBinding {
+        status: match sort.status {
+            Status::Bound => Encoded::Bound,
+            Status::MultipleOrderItems => Encoded::MultipleOrderItems,
+            Status::UnsupportedFunction => Encoded::UnsupportedFunction,
+            Status::UnsupportedOperand => Encoded::UnsupportedOperand,
+            Status::MissingOperand => Encoded::MissingOperand,
+            Status::MissingConstant => Encoded::MissingConstant,
+        },
+        operand_prefix: sort.operand_prefix,
+        can_use_index: sort.can_use_index,
+    }
+}
+
+fn classify_resolved_approximate_sort(
+    order_count: usize,
+    function: ffi::ApproximateFunction,
+    operands: &[ffi::ApproximateOperand],
+) -> ffi::ApproximateSortBinding {
+    use crate::vector::{ApproximateFunction, ApproximateOperand};
+    let function = match function {
+        ffi::ApproximateFunction::Distance => ApproximateFunction::Distance,
+        ffi::ApproximateFunction::InnerProduct => ApproximateFunction::InnerProduct,
+        _ => ApproximateFunction::Unsupported,
+    };
+    let operands = operands.iter().map(|operand| match *operand {
+        ffi::ApproximateOperand::Constant => ApproximateOperand::Constant,
+        ffi::ApproximateOperand::Column => ApproximateOperand::Column,
+        ffi::ApproximateOperand::Unsupported => ApproximateOperand::Unsupported,
+        _ => ApproximateOperand::Missing,
+    });
+    encode_approximate_sort(Some(crate::vector::classify_approximate_sort(order_count, function, operands)))
+}
+
+fn encode_approximate(approximate: Option<crate::vector::BoundApproximate>) -> ffi::ApproximateBinding {
+    match approximate {
+        Some(approximate) => ffi::ApproximateBinding {
+            enabled: true,
+            sort: encode_approximate_sort(approximate.sort),
+            options: encode_vector_query_options(approximate.options),
+        },
+        None => ffi::ApproximateBinding {
+            enabled: false,
+            sort: encode_approximate_sort(None),
+            options: encode_vector_query_options(Ok(crate::VectorQueryOptions::default())),
+        },
     }
 }
 
@@ -2260,6 +2360,7 @@ fn empty_binding() -> ffi::StatementBinding {
         from: Vec::new(),
         order: Vec::new(),
         limit: Vec::new(),
+        approximate: encode_approximate(None),
         grouping: Vec::new(),
         derived: Vec::new(),
         subqueries: Vec::new(),
@@ -2435,6 +2536,7 @@ fn encode_with_insert_update(
     let (relations, projection, filter) = match statement {
         BoundStatement::Query(query) => {
             result.select_options = encode_select_options(query.options);
+            result.approximate = encode_approximate(query.approximate);
             result.query_block_name = query.hints.name;
             result.query_hints = query.hints.items.into_iter().map(|hint| match hint {
                 crate::options::QueryHint::Timeout(timeout) => ffi::QueryHintBinding {

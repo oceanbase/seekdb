@@ -416,6 +416,8 @@ impl<'a> Query<'a> {
                     | Kind::GroupBy
                     | Kind::Having
                     | Kind::Order
+                    | Kind::Approximate
+                    | Kind::VectorParameters
                     | Kind::Limit
                     | Kind::CommaLimit
                     | Kind::WithClause

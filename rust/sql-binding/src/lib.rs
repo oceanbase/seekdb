@@ -207,6 +207,7 @@ pub struct BoundQuery<'sql> {
     pub warnings: Vec<BindingWarning>,
     pub order: Vec<BoundOrder>,
     pub limit: Option<BoundLimit>,
+    pub(crate) approximate: Option<vector::BoundApproximate>,
     pub subqueries: Vec<BoundQuery<'sql>>,
     pub common_tables: Vec<BoundCommonTable<'sql>>,
     pub set: Option<Box<BoundSet<'sql>>>,
@@ -546,6 +547,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
     let Some(query) = syntax
         .as_query()
         .filter(|query| query.has_only_binding_clauses(output_target.is_some()))
+        .filter(|query| options::approximate_query_has_valid_shape(*query))
     else {
         return Ok(None);
     };
@@ -829,6 +831,10 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
     if let Some(insert) = insert {
         insert.bind(&namespace, query_scope, context, catalog);
     }
+    let approximate = query.is_approximate().then(|| vector::BoundApproximate {
+        sort: vector::classify_bound_approximate_sort(&order, &projection),
+        options: options::bind_vector_query_options(query),
+    });
     Ok(Some(BoundQuery {
         options,
         hints,
@@ -844,6 +850,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
         warnings: warnings.into_inner(),
         order,
         limit,
+        approximate,
         subqueries: subqueries.into_inner(),
         common_tables,
         set: None,

@@ -41,15 +41,15 @@ pub fn approximate_query_has_valid_shape(query: query::Query<'_>) -> bool {
 
 pub fn bind_vector_query_options(
     query: query::Query<'_>,
-    source: &[u8],
 ) -> Result<VectorQueryOptions, VectorQueryOptionError> {
     use VectorQueryOptionError as Error;
 
     let mut options = VectorQueryOptions::default();
     for (name, value) in query.vector_parameters() {
-        let span = value.span();
-        let spelling = source.get(span.start..span.end)
-            .and_then(|bytes| str::from_utf8(bytes).ok()).unwrap_or_default();
+        // Numeric nodes retain the exact token. An identifier's text can be unquoted
+        // by the parser, so it must never be used as a numeric spelling.
+        let spelling = (value.kind() == NodeKind::Number)
+            .then(|| str::from_utf8(value.as_text()).ok()).flatten().unwrap_or_default();
         if name.eq_ignore_ascii_case("ef_search") {
             if options.ef_search.is_some() {
                 return Err(Error::Duplicate);

@@ -3658,7 +3658,16 @@ int ObSelectResolver::lower_bound_query(const binding::StatementBinding &result,
     }
     OZ(select_stmt->add_order_item(item));
   }
+  if (OB_SUCC(ret) && result.approximate.enabled) {
+    for (int64_t i = 0; OB_SUCC(ret) && i < select_stmt->get_order_item_size(); ++i) {
+      OZ(select_stmt->get_order_item(i).expr_->formalize(session_info_));
+    }
+    OZ(resolve_approx_clause(&result.approximate.sort));
+  }
   OZ(expressions.lower_limit());
+  if (OB_SUCC(ret) && result.approximate.enabled) {
+    OZ(apply_vector_index_params(result.approximate.options));
+  }
   if (has_top_limit_) {
     OX(select_stmt->set_has_top_limit(!result.limit.empty()));
     has_top_limit_ = false;
@@ -3685,8 +3694,10 @@ int ObSelectResolver::lower_bound_query(const binding::StatementBinding &result,
     }
   }
   if (!grouped) {
-    for (int64_t i = 0; OB_SUCC(ret) && i < select_stmt->get_order_items().count(); ++i) {
-      OZ(select_stmt->get_order_items().at(i).expr_->formalize(session_info_));
+    if (!result.approximate.enabled) {
+      for (int64_t i = 0; OB_SUCC(ret) && i < select_stmt->get_order_items().count(); ++i) {
+        OZ(select_stmt->get_order_items().at(i).expr_->formalize(session_info_));
+      }
     }
     OZ(select_stmt->formalize_stmt(session_info_, false));
   }
@@ -3830,10 +3841,12 @@ int ObSelectResolver::resolve_normal_query(const peg::Node &parse_tree)
   OZ( resolve_having_clause(having) );
 
   OZ( resolve_order_clause(peg::query_order(parse_tree)) );
-  OZ( resolve_approx_clause(peg::query_approximate(parse_tree)));
+  if (OB_SUCC(ret) && peg::query_approximate(parse_tree)) {
+    OZ(resolve_approx_clause());
+  }
   OZ( resolve_limit_clause((peg::query_has_limit(parse_tree) ? &peg::query_limit(parse_tree) : nullptr)) );
   if (OB_SUCC(ret) && !peg::query_vector_parameters(parse_tree).empty()) {
-    OZ(resolve_vector_index_params(parse_tree));
+    OZ(apply_vector_index_params(binding::bind_vector_query_options(parse_tree)));
   }
   OZ( resolve_into_clause(parse_tree) );
   if (OB_SUCC(ret) && peg::query_has_lock(parse_tree)) {
