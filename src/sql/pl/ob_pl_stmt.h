@@ -1493,6 +1493,8 @@ private:
   DISALLOW_COPY_AND_ASSIGN(ObPLAstUnit);
 };
 
+struct NativeRoutine;
+
 class ObPLFunctionAST : public ObPLFunctionBase, public ObPLAstUnit
 {
 public:
@@ -1504,7 +1506,11 @@ public:
       is_all_sql_stmt_(true),
       has_return_(false),
       has_incomplete_rt_dep_error_(false) {}
-  virtual ~ObPLFunctionAST() {}
+  virtual ~ObPLFunctionAST();
+
+  bool has_native_trigger() const { return native_trigger_ != nullptr; }
+  void set_native_trigger(NativeRoutine *trigger) { native_trigger_ = trigger; }
+  NativeRoutine *take_native_trigger();
 
   inline void set_db_name(const common::ObString &db_name) { db_name_ = db_name; }
   inline const common::ObString &get_package_name() const { return package_name_; }
@@ -1554,6 +1560,7 @@ private:
   bool is_all_sql_stmt_;
   bool has_return_;
   bool has_incomplete_rt_dep_error_;
+  NativeRoutine *native_trigger_ = nullptr;
 };
 
 enum ObPLStmtType

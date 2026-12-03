@@ -8,6 +8,8 @@ SELECT * FROM trigger_audit ORDER BY id;
 id	original	updated
 1	1	4
 2	10	13
+11	1	4
+12	10	13
 ROLLBACK;
 SELECT * FROM trigger_base ORDER BY id;
 id	amount	seen

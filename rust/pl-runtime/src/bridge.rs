@@ -63,12 +63,30 @@ mod ffi {
         calendar_dates: bool,
         in_trigger: bool,
         anonymous: bool,
+        trigger_row_start: usize,
     }
 
     struct RoutineParameter {
         name: Vec<u8>,
         ty: RoutineType,
         output: bool,
+    }
+
+    enum TriggerRow {
+        Old,
+        New,
+    }
+
+    struct TriggerField {
+        row: TriggerRow,
+        name: Vec<u8>,
+        ty: RoutineType,
+        writable: bool,
+    }
+
+    struct BoundTriggerField {
+        field: usize,
+        written: bool,
     }
 
     enum BodyStatus {
@@ -255,6 +273,7 @@ mod ffi {
         has_signal: bool,
         sql_commands: Vec<BoundSql>,
         cursor_slots: usize,
+        trigger_fields: Vec<BoundTriggerField>,
     }
 
     enum ScalarKind {
@@ -558,6 +577,7 @@ mod ffi {
             syntax: &SyntaxNode,
             source: &[u8],
             parameters: &[RoutineParameter],
+            trigger_fields: &[TriggerField],
             result_type: RoutineType,
             options: BodyOptions,
             context: &NativeSqlPrepareContext,
@@ -1231,12 +1251,14 @@ fn compile_body(
     syntax: &sql_parser::Node,
     source: &[u8],
     parameters: &[ffi::RoutineParameter],
+    trigger_fields: &[ffi::TriggerField],
     result_type: ffi::RoutineType,
     options: ffi::BodyOptions,
     context: &ffi::NativeSqlPrepareContext,
 ) -> ffi::BodyCompilation {
     use crate::compiler::{
-        compile_anonymous, compile_routine, CommandKind, CompileError, CompileOptions, FirstUseError, Parameter,
+        compile_anonymous, compile_routine, compile_trigger, CommandKind, CompileError, CompileOptions,
+        FirstUseError, Parameter, TriggerField,
         ProcedureCall, ProcedureLookup, ProcedureMode, ProcedureParameter, ProcedureVersion,
     };
     use ffi::BodyStatus;
@@ -1256,6 +1278,7 @@ fn compile_body(
         has_signal: false,
         sql_commands: Vec::new(),
         cursor_slots: 0,
+        trigger_fields: Vec::new(),
     };
     let calendar_dates = options.calendar_dates;
     let parameters = parameters.iter().map(|parameter| {
@@ -1304,6 +1327,7 @@ fn compile_body(
         }
     };
     let anonymous = options.anonymous;
+    let trigger_row_start = options.trigger_row_start;
     let options = CompileOptions {
         overflow: if options.strict { OverflowPolicy::Error } else { OverflowPolicy::Clamp },
         no_unsigned_subtraction: options.no_unsigned_subtraction,
@@ -1326,7 +1350,23 @@ fn compile_body(
         in_trigger: options.in_trigger,
         procedure_lookup: &procedure_lookup,
     };
-    let compiled = if anonymous {
+    let compiled = if trigger_row_start > 0 {
+        use sql_parser::query::TriggerRow;
+        let fields = trigger_fields.iter().map(|field| {
+            Some(TriggerField {
+                row: match field.row {
+                    ffi::TriggerRow::Old => TriggerRow::Old,
+                    ffi::TriggerRow::New => TriggerRow::New,
+                    _ => return None,
+                },
+                name: &field.name,
+                ty: decode_routine_type(&field.ty, calendar_dates)?,
+                writable: field.writable,
+            })
+        }).collect::<Option<Vec<_>>>();
+        let Some(fields) = fields else { return result; };
+        compile_trigger(syntax, source, &fields, trigger_row_start, options)
+    } else if anonymous {
         let positional_types = parameters.iter().map(|parameter| parameter.ty).collect::<Vec<_>>();
         compile_anonymous(syntax, source, &positional_types, options)
     } else {
@@ -1437,6 +1477,9 @@ fn compile_body(
                 }
             }).collect();
             result.cursor_slots = body.cursor_slots;
+            result.trigger_fields = body.trigger_fields.into_iter().map(|field| ffi::BoundTriggerField {
+                field: field.field, written: field.written,
+            }).collect();
             match body.program {
                 Ok(program) => result.program.0 = Some(Arc::new(program)),
                 Err(FirstUseError::UnsupportedIteration | FirstUseError::SystemVariableOutput) => {

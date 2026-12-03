@@ -19,7 +19,10 @@ use crate::bridge::ffi::{
 };
 use crate::inspect::{embedded_sql_references, syntax_literals};
 use crate::node::{Kind, Node};
-use crate::query::{name_is_wildcard, name_parts, projection_alias_form, projection_expression};
+use crate::query::{
+    name_is_wildcard, name_parts, projection_alias_form, projection_expression,
+    trigger_field_reference,
+};
 
 pub fn embedded_sql_symbols<'a>(statement: &'a Node, sql: &[u8]) -> Vec<SqlSymbol<'a>> {
     let mut symbols = Vec::new();
@@ -324,14 +327,10 @@ fn rewrite_sql_region<'a>(
             }
             Role::Into => replacements.push((node.start, node.end, Replacement::Into)),
             Role::Column if !name_is_wildcard(node) => {
-                let names = name_parts(node);
-                if names.len() == 2
-                    && (names[0].text.as_bytes().eq_ignore_ascii_case(b"NEW")
-                        || names[0].text.as_bytes().eq_ignore_ascii_case(b"OLD"))
-                {
-                    replacements.push((node.start, node.end, Replacement::TriggerColumn(node)));
-                } else if let Some(&index) = parameters.get(&(node as *const Node)) {
+                if let Some(&index) = parameters.get(&(node as *const Node)) {
                     replacements.push((node.start, node.end, Replacement::Parameter(node, index)));
+                } else if trigger_field_reference(node).is_some() {
+                    replacements.push((node.start, node.end, Replacement::TriggerColumn(node)));
                 }
             }
             Role::Projection if projection_alias_form(node) == AliasForm::Absent => {

@@ -909,6 +909,40 @@ pub fn name_parts(name: &Node) -> &[Node] {
         .count();
     &name.children[first..first + count]
 }
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum TriggerRow {
+    Old,
+    New,
+}
+
+pub fn trigger_field_reference(node: &Node) -> Option<(TriggerRow, &[u8])> {
+    if node.kind != Kind::Column || name_is_wildcard(node) {
+        return None;
+    }
+    let [row, name] = name_parts(node) else { return None };
+    let row = row.as_text();
+    let row = if row.eq_ignore_ascii_case(b"old") {
+        TriggerRow::Old
+    } else if row.eq_ignore_ascii_case(b"new") {
+        TriggerRow::New
+    } else {
+        return None;
+    };
+    Some((row, name.as_text()))
+}
+
+pub fn trigger_field_references(root: &Node) -> Vec<(&Node, TriggerRow, &[u8])> {
+    let mut pending = vec![root];
+    let mut fields = Vec::new();
+    while let Some(node) = pending.pop() {
+        if let Some((row, name)) = trigger_field_reference(node) {
+            fields.push((node, row, name));
+        }
+        pending.extend(node.children.iter().rev());
+    }
+    fields
+}
 pub fn name_is_wildcard(name: &Node) -> bool {
     name.is_wildcard()
 }

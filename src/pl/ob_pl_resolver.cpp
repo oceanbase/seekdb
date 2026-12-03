@@ -30,6 +30,7 @@
 #include "ob_pl_build.h"
 #include "pl/ob_pl_dependency_util.h"
 #include "pl/ob_pl_package.h"
+#include "pl/pl_native_program.h"
 #include "pl/parser/parse_stmt_item_type.h"
 namespace oceanbase
 {
@@ -8912,7 +8913,8 @@ int ObPLResolver::resolve_routine_decl(const peg::Node *parse_tree,
 
 int ObPLResolver::resolve_routine_block(const peg::Node *parse_tree,
                                         const ObPLRoutineInfo &routine_info,
-                                        ObPLFunctionAST &routine_ast)
+                                        ObPLFunctionAST &routine_ast,
+                                        ObString *route_sql)
 {
   int ret = OB_SUCCESS;
   const peg::Node *routine_block = parse_tree;
@@ -8949,11 +8951,38 @@ int ObPLResolver::resolve_routine_block(const peg::Node *parse_tree,
                                                                 &routine_info))) {
       }
     }
-    if (OB_SUCC(ret)) {
-      if (OB_FAIL(resolver.resolve_root(routine_block, routine_ast))) {
-      } else {
-        OX (const_cast<ObPLBlockNS &>(routine_ast.get_body()->get_namespace()).set_external_ns(NULL));
+    if (OB_SUCC(ret) && route_sql != nullptr && resolve_ctx_.session_info_.is_for_trigger_package()
+        && routine_ast.get_arg_count() == 2
+        && (0 == routine_ast.get_name().case_compare("before_row")
+            || 0 == routine_ast.get_name().case_compare("after_row"))) {
+      const auto &symbols = routine_ast.get_symbol_table();
+      const auto *old_arg = symbols.get_symbol(0);
+      const auto *new_arg = symbols.get_symbol(1);
+      if (old_arg != nullptr && new_arg != nullptr
+          && old_arg->get_type().is_record_type() && new_arg->get_type().is_record_type()) {
+        const auto &ns = resolver.current_block_->get_namespace();
+        const ObUserDefinedType *old_row = nullptr;
+        const ObUserDefinedType *new_row = nullptr;
+        OZ (ns.get_user_type(old_arg->get_type().get_user_type_id(), old_row));
+        OZ (ns.get_user_type(new_arg->get_type().get_user_type_id(), new_row));
+        if (OB_SUCC(ret) && old_row != nullptr && old_row->is_record_type()
+            && new_row != nullptr && new_row->is_record_type()) {
+          NativeSqlPrepareContext context{resolve_ctx_.allocator_, resolve_ctx_.session_info_, resolve_ctx_.schema_guard_,
+                                          resolve_ctx_.params_.pl_sql_runtime_, routine_ast, source_};
+          OZ (compile_trigger_body(*routine_block, context, *static_cast<const ObRecordType *>(old_row),
+                                   *static_cast<const ObRecordType *>(new_row),
+                                   0 == routine_ast.get_name().case_compare("before_row"), *route_sql));
+          if (routine_ast.has_native_trigger()) {
+            LOG_TRACE("compiled trigger PL body in Rust", "routine", routine_ast.get_name(), K(ret));
+          }
+        }
       }
+    }
+    if (OB_SUCC(ret) && !routine_ast.has_native_trigger()) {
+      OZ (resolver.resolve_root(routine_block, routine_ast));
+    }
+    if (OB_SUCC(ret)) {
+      OX (const_cast<ObPLBlockNS &>(routine_ast.get_body()->get_namespace()).set_external_ns(NULL));
     }
   }
   return ret;
@@ -8999,10 +9028,12 @@ int ObPLResolver::resolve_routine_def(const peg::Node *parse_tree,
         routine_ast->set_invoker_db_id(unit_ast.get_invoker_db_id());
       }
     }
-    OZ (resolve_routine_block(&peg::subprogram_definition(*parse_tree), *routine_info, *routine_ast));
+    OZ (resolve_routine_block(&peg::subprogram_definition(*parse_tree), *routine_info, *routine_ast, &route_sql));
     OX (routine_ast->get_body()->set_location(
       statement_location(source_, *parse_tree).first_line_, statement_location(source_, *parse_tree).first_column_));
-    OZ (ObPLRouter::analyze_stmt(routine_ast->get_body(), route_sql));
+    if (OB_SUCC(ret) && !routine_ast->has_native_trigger()) {
+      OZ (ObPLRouter::analyze_stmt(routine_ast->get_body(), route_sql));
+    }
     if (OB_FAIL(ret)) {
     } else if ((ObPLBlockNS::BlockType::BLOCK_PACKAGE_BODY
         == current_block_->get_namespace().get_block_type()

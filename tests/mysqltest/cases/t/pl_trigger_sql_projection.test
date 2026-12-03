@@ -20,6 +20,10 @@ BEGIN
   END IF;
   INSERT INTO trigger_audit VALUES(NEW.id,OLD.amount,NEW.amount);
 END//
+CREATE TRIGGER after_projection AFTER UPDATE ON trigger_base FOR EACH ROW
+BEGIN
+  INSERT INTO trigger_audit VALUES(NEW.id+10,OLD.amount,NEW.amount);
+END//
 DELIMITER ;//
 INSERT INTO trigger_base VALUES (1,1,0), (2,10,0);
 --enable_query_log
@@ -32,5 +36,6 @@ SELECT * FROM trigger_base ORDER BY id;
 SELECT COUNT(*) FROM trigger_audit;
 --disable_query_log
 DROP TRIGGER before_projection;
+DROP TRIGGER after_projection;
 DROP FUNCTION trigger_sql_offset;
 DROP TABLE trigger_base,trigger_lookup,trigger_audit;

@@ -605,7 +605,8 @@ private:
                            bool resolve_routine_def = false); // Whether currently in resolve routine define
   int resolve_routine_block(const peg::Node *parse_tree,
                             const ObPLRoutineInfo &routine_info,
-                            ObPLFunctionAST &routine_ast);
+                            ObPLFunctionAST &routine_ast,
+                            common::ObString *route_sql = nullptr);
   int resolve_routine_def(const peg::Node *parse_tree,
                           ObPLAstUnit &package_ast);
   int resolve_init_routine(const peg::Node *parse_tree, ObPLPackageAST &package_ast);

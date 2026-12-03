@@ -1005,6 +1005,20 @@ ObPLFunction::~ObPLFunction()
   }
 }
 
+ObPLFunctionAST::~ObPLFunctionAST()
+{
+  if (native_trigger_ != nullptr) {
+    native_trigger_->~NativeRoutine();
+  }
+}
+
+NativeRoutine *ObPLFunctionAST::take_native_trigger()
+{
+  auto *trigger = native_trigger_;
+  native_trigger_ = nullptr;
+  return trigger;
+}
+
 namespace
 {
 using RoutineTypeKind = runtime::RoutineTypeKind;
@@ -1239,10 +1253,12 @@ bool native_division_by_zero_is_error(const ObSQLSessionInfo &session)
       && (statement == stmt::T_INSERT || statement == stmt::T_REPLACE || statement == stmt::T_UPDATE);
 }
 
-static int compile_body(const ParsedSql &syntax, const NativeSqlPrepareContext &context,
+static int compile_body(const peg::Node &syntax, const NativeSqlPrepareContext &context,
                         rust::Slice<const runtime::RoutineParameter> parameters,
                         runtime::RoutineType result_type, bool anonymous,
-                        std::optional<runtime::BodyCompilation> &result);
+                        std::optional<runtime::BodyCompilation> &result,
+                        rust::Slice<const runtime::TriggerField> trigger_fields = {},
+                        size_t trigger_row_start = 0);
 
 int compile_routine_body(const share::schema::ObRoutineInfo &routine, const ParsedSql &syntax,
                          const NativeSqlPrepareContext &context, std::optional<runtime::BodyCompilation> &result)
@@ -1278,17 +1294,19 @@ int compile_routine_body(const share::schema::ObRoutineInfo &routine, const Pars
   if (is_function != (result_type.kind != RoutineTypeKind::Absent)) {
     return OB_ERR_UNEXPECTED;
   }
-  return compile_body(syntax, context, {parameters.data(), parameters.size()}, result_type, false, result);
+  return compile_body(*syntax.statement(), context, {parameters.data(), parameters.size()}, result_type, false, result);
 }
 
-static int compile_body(const ParsedSql &syntax, const NativeSqlPrepareContext &context,
+static int compile_body(const peg::Node &syntax, const NativeSqlPrepareContext &context,
                         rust::Slice<const runtime::RoutineParameter> parameters,
                         runtime::RoutineType result_type, bool anonymous,
-                        std::optional<runtime::BodyCompilation> &result)
+                        std::optional<runtime::BodyCompilation> &result,
+                        rust::Slice<const runtime::TriggerField> trigger_fields,
+                        size_t trigger_row_start)
 {
   using runtime::BodyStatus;
   const auto &session = context.session_;
-  const auto source = syntax.source();
+  const auto source = context.source_;
   const auto mode = session.get_sql_mode();
   int64_t div_precision_increment = -1;
   if (session.get_div_precision_increment(div_precision_increment) != OB_SUCCESS) {
@@ -1310,10 +1328,12 @@ static int compile_body(const ParsedSql &syntax, const NativeSqlPrepareContext &
       is_time_truncate_fractional(mode),
       calendar_dates,
       session.is_for_trigger_package(),
-      anonymous};
-  auto compilation = runtime::compile_body(*syntax.statement(),
+      anonymous,
+      trigger_row_start};
+  auto compilation = runtime::compile_body(syntax,
                                            {reinterpret_cast<const uint8_t *>(source.ptr()), static_cast<size_t>(source.length())},
                                            parameters,
+                                           trigger_fields,
                                            result_type, options, context);
   if (compilation.status == BodyStatus::Unsupported) {
     return OB_SUCCESS;
@@ -1877,7 +1897,61 @@ static int compile_anonymous_body(const ParsedSql &syntax, const NativeSqlPrepar
     parameters.push_back({{}, type, false});
   }
   const runtime::RoutineType no_result{RoutineTypeKind::Absent, 0, 0, 0, 0, runtime::ScalarKind::Null};
-  return compile_body(syntax, context, {parameters.data(), parameters.size()}, no_result, true, compilation);
+  return compile_body(*syntax.statement(), context, {parameters.data(), parameters.size()}, no_result, true, compilation);
+}
+
+int compile_trigger_body(const peg::Node &syntax, NativeSqlPrepareContext &context,
+                         const ObRecordType &old_row, const ObRecordType &new_row,
+                         bool writable_new, ObString &route_sql)
+{
+  int ret = OB_SUCCESS;
+  std::vector<runtime::TriggerField> declarations;
+  std::vector<NativeRowField> fields;
+  const ObRecordType *rows[]{&old_row, &new_row};
+  for (int64_t row = 0; row < 2; ++row) {
+    const auto &record = *rows[row];
+    for (int64_t member = 0; member < record.get_record_member_count(); ++member) {
+      const auto *name = record.get_record_member_name(member);
+      const auto *field = record.get_record_member_type(member);
+      const auto *data_type = field == nullptr ? nullptr : field->get_data_type();
+      if (name == nullptr || data_type == nullptr || field->is_pl_integer_type()) {
+        continue;
+      }
+      const auto type = to_routine_type(*data_type);
+      if (type.kind != RoutineTypeKind::Absent) {
+        const bool writable = row == 1 && writable_new && !field->is_not_null()
+            && !data_type->get_meta_type().is_lob() && !data_type->get_meta_type().is_lob_storage();
+        const auto kind = row == 0 ? runtime::TriggerRow::Old : runtime::TriggerRow::New;
+        declarations.push_back({kind, copy_identifier(*name), type, writable});
+        fields.push_back({row, member, *data_type, false});
+      }
+    }
+  }
+  std::optional<runtime::BodyCompilation> compilation;
+  const runtime::RoutineType no_result{RoutineTypeKind::Absent, 0, 0, 0, 0, runtime::ScalarKind::Null};
+  const size_t row_start = context.ast_.get_arg_count() + TRIGGER_TEMPORARIES;
+  OZ (compile_body(syntax, context, {}, no_result, false, compilation,
+                   {declarations.data(), declarations.size()}, row_start));
+  if (OB_SUCC(ret) && compilation.has_value()
+      && compilation->first_use_error == runtime::FirstUseError::None) {
+    std::vector<NativeRowField> bound_fields;
+    for (const auto &field : compilation->trigger_fields) {
+      auto bound = fields.at(field.field);
+      bound.written_ = field.written;
+      bound_fields.push_back(bound);
+    }
+    std::vector<NativeCommand> commands;
+    OZ (prepare_routine_sql(context, compilation->sql_commands, commands, &route_sql));
+    if (OB_SUCC(ret)) {
+      auto *native = OB_NEWx(NativeRoutine, (&context.allocator_), std::move(compilation->program),
+          std::move(compilation->outputs), std::move(commands), std::move(bound_fields),
+          compilation->has_handlers, context.ast_.get_expr_count() != 0, compilation->cursor_slots);
+      CK (OB_NOT_NULL(native));
+      OX (context.ast_.set_native_trigger(native));
+      OX (context.ast_.set_is_all_sql_stmt(false));
+    }
+  }
+  return ret;
 }
 
 int ObPLFunction::compile_native_body(const share::schema::ObRoutineInfo *routine, const ParsedSql &syntax,
@@ -1913,7 +1987,8 @@ int ObPLFunction::prepare_routine(ObPLFunctionAST &ast, const ObSQLSessionInfo &
   if (native_routine_ != nullptr) {
     return OB_INIT_TWICE;
   }
-  native_routine_ = prepare_native_routine(*this, ast.get_body(), session);
+  native_routine_ = ast.has_native_trigger() ? ast.take_native_trigger()
+      : prepare_native_routine(*this, ast.get_body(), session);
   LOG_TRACE("prepared native PL routine", "routine", get_function_name(), "proc_type", get_proc_type(),
       "prepared", native_routine_ != nullptr);
   return native_routine_ == nullptr ? OB_NOT_SUPPORTED : OB_SUCCESS;

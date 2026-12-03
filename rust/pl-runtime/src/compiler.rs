@@ -27,7 +27,8 @@ use sql_parser::{
         predicate_negated, predicate_subject, type_syntax, variable_name, variable_scope,
     },
     is_supported_cursor_query,
-    query::{assignment_target, assignment_value, name_is_wildcard, name_parts},
+    query::{assignment_target, assignment_value, name_is_wildcard, name_parts, trigger_field_reference,
+        trigger_field_references, TriggerRow},
     rewrite_cursor_query, rewrite_routine_sql, routine_diagnostics_stacked,
     routine::{
         block_declarations, block_end_label, block_has_end_label, block_label, block_statements,
@@ -126,6 +127,20 @@ pub struct CompiledBody {
     pub has_signal: bool,
     pub sql_commands: Vec<BoundSql>,
     pub cursor_slots: usize,
+    pub trigger_fields: Vec<BoundTriggerField>,
+}
+
+pub struct TriggerField<'a> {
+    pub row: TriggerRow,
+    pub name: &'a [u8],
+    pub ty: SqlType,
+    pub writable: bool,
+}
+
+pub struct BoundTriggerField {
+    /// Index into the field declarations passed to the compiler.
+    pub field: usize,
+    pub written: bool,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -377,6 +392,7 @@ impl NumericComparison {
 enum Input<'a> {
     Variable(&'a [u8]),
     Positional(usize),
+    TriggerField(TriggerRow, &'a [u8]),
     Literal(Value),
     String(&'a [u8], u32),
     Collate(Box<Input<'a>>, TextCollation),
@@ -814,6 +830,7 @@ impl<'a> SqlTarget<'a> {
 enum Assignment<'a> {
     Unqualified { name: &'a [u8], value: Option<RoutineValue<'a>> },
     Setting { name: &'a [u8], scope: SettingScope, value: Option<Input<'a>> },
+    TriggerField { row: TriggerRow, name: &'a [u8], value: RoutineValue<'a> },
 }
 
 enum RoutineValue<'a> {
@@ -832,6 +849,9 @@ impl<'a> Assignment<'a> {
     fn decode(assignment: &'a Node) -> Option<Self> {
         let target = assignment_target(assignment);
         let value = assignment_value(assignment);
+        if let Some((row, name)) = trigger_field_reference(target) {
+            return Some(Self::TriggerField { row, name, value: RoutineValue::decode(value)? });
+        }
         let is_default = value.kind() == NodeKind::Default && target.kind() != NodeKind::UserVariable;
         let scope = match target.kind() {
             NodeKind::UserVariable => SettingScope::User,
@@ -1178,6 +1198,9 @@ impl<'a> Input<'a> {
         if let Some(name) = identifier(node) {
             return Some(Self::Variable(name));
         }
+        if let Some((row, name)) = trigger_field_reference(node) {
+            return Some(Self::TriggerField(row, name));
+        }
         if node.kind() == NodeKind::Parameter {
             return Some(Self::Positional(placeholder_index(node)));
         }
@@ -1329,6 +1352,47 @@ struct Binding {
     ty: SqlType,
 }
 
+struct TriggerBinding {
+    local: Binding,
+    writable: bool,
+    field_index: usize,
+}
+
+#[derive(Default)]
+struct TriggerBindings {
+    by_name: HashMap<(TriggerRow, Vec<u8>), TriggerBinding>,
+    fields: Vec<BoundTriggerField>,
+}
+
+impl TriggerBindings {
+    fn bind(
+        syntax: &Node, fields: &[TriggerField<'_>], row_start: Slot,
+    ) -> Option<Self> {
+        let available = fields.iter().enumerate().map(|(index, field)| {
+            ((field.row, field.name.to_ascii_lowercase()), (index, field))
+        }).collect::<HashMap<_, _>>();
+        let mut bindings = Self::default();
+        for (_, row, name) in trigger_field_references(syntax) {
+            let key = (row, name.to_ascii_lowercase());
+            if let std::collections::hash_map::Entry::Vacant(entry) = bindings.by_name.entry(key) {
+                let &(field, declaration) = available.get(entry.key())?;
+                let field_index = bindings.fields.len();
+                entry.insert(TriggerBinding {
+                    local: Binding { slot: row_start + field_index, ty: declaration.ty },
+                    writable: declaration.writable,
+                    field_index,
+                });
+                bindings.fields.push(BoundTriggerField { field, written: false });
+            }
+        }
+        Some(bindings)
+    }
+
+    fn lookup(&self, row: TriggerRow, name: &[u8]) -> Result<&TriggerBinding, CompileError> {
+        self.by_name.get(&(row, name.to_ascii_lowercase())).ok_or(CompileError::Unsupported)
+    }
+}
+
 struct BoundSqlExpression {
     sql: Vec<u8>,
     values: Box<[NodeId]>,
@@ -1408,6 +1472,7 @@ struct Binder<'a> {
     closed_labels: Vec<(&'a [u8], LabelKind)>,
     first_use_error: Option<FirstUseError>,
     positional_types: &'a [SqlType],
+    trigger: TriggerBindings,
 }
 
 impl<'a> Binder<'a> {
@@ -1450,6 +1515,7 @@ impl<'a> Binder<'a> {
             Input::Literal(Value::Float64(_)) => Ok(Some(DOUBLE)),
             Input::Positional(index) => self.positional_types.get(*index).copied()
                 .map(Some).ok_or(CompileError::Unsupported),
+            Input::TriggerField(row, name) => Ok(Some(self.trigger.lookup(*row, name)?.local.ty)),
             Input::Variable(name) => self
                 .lookup(name)
                 .map(|binding| Some(binding.ty))
@@ -2278,6 +2344,11 @@ impl<'a> Binder<'a> {
                 let ty = *self.positional_types.get(*index).ok_or(CompileError::Unsupported)?;
                 Self::check_input_type(target, ty)?;
                 Expr::Input(*index)
+            }
+            Input::TriggerField(row, name) => {
+                let binding = self.trigger.lookup(*row, name)?.local;
+                Self::check_input_type(target, binding.ty)?;
+                Expr::Input(binding.slot)
             }
             Input::Literal(value) => {
                 if let Some(ty) = self.input_type(input)? {
@@ -3578,17 +3649,7 @@ impl<'a> Binder<'a> {
                         match assignment {
                             Assignment::Unqualified { name, value } => {
                                 if let Some(target) = self.lookup(name) {
-                                    let value = value.as_ref().ok_or(CompileError::Unsupported)?;
-                                    match value {
-                                        RoutineValue::Scalar(input) => {
-                                            let expression = self.bind_assignment(input, target.ty)?;
-                                            self.instructions.push(Instruction::Assign { slot: target.slot, expression });
-                                        }
-                                        RoutineValue::Query(query) => {
-                                            let (command, bindings) = self.bind_scalar_query(query, Some(target.ty), QueryMode::Declared)?;
-                                            self.assign_query(command, bindings, target.slot);
-                                        }
-                                    }
+                                    self.assign_value(target, value.as_ref().ok_or(CompileError::Unsupported)?)?;
                                 } else {
                                     let input = match &value {
                                         Some(RoutineValue::Scalar(input)) => Some(input),
@@ -3600,6 +3661,15 @@ impl<'a> Binder<'a> {
                             }
                             Assignment::Setting { name, scope, value } => {
                                 self.bind_setting(name, scope, value.as_ref())?;
+                            }
+                            Assignment::TriggerField { row, name, value } => {
+                                let field = self.trigger.lookup(row, name)?;
+                                if row == TriggerRow::Old || !field.writable {
+                                    return Err(CompileError::Unsupported);
+                                }
+                                let (target, field_index) = (field.local, field.field_index);
+                                self.trigger.fields[field_index].written = true;
+                                self.assign_value(target, &value)?;
                             }
                         }
                     }
@@ -3654,6 +3724,7 @@ impl<'a> Binder<'a> {
         let query = routine_sql_statement(statement);
         let diagnostics = routine_diagnostics_stacked(statement).is_some();
         let mut symbols = Vec::new();
+        self.bind_trigger_sql_fields(query, &mut symbols)?;
         for symbol in embedded_sql_symbols(query, self.source) {
             if let Some(binding) = self.lookup(&symbol.name) {
                 symbols.push(SqlSymbolBinding {
@@ -3684,6 +3755,8 @@ impl<'a> Binder<'a> {
                     let slot = placeholder_index(reference.node);
                     let ty = *self.positional_types.get(slot).ok_or(CompileError::Unsupported)?;
                     Binding { slot, ty }
+                } else if let Some((row, name)) = trigger_field_reference(reference.node) {
+                    self.trigger.lookup(row, name)?.local
                 } else {
                     identifier(reference.node)
                         .and_then(|name| self.lookup(name))
@@ -3700,6 +3773,7 @@ impl<'a> Binder<'a> {
         expression: &PlSqlExpression<'a>,
     ) -> Result<BoundSqlExpression, CompileError> {
         let mut symbols = Vec::new();
+        self.bind_trigger_sql_fields(expression.expression(), &mut symbols)?;
         for symbol in embedded_sql_symbols(expression.expression(), self.source) {
             if let Some(binding) = self.lookup(&symbol.name) {
                 symbols.push(SqlSymbolBinding {
@@ -3712,6 +3786,19 @@ impl<'a> Binder<'a> {
         let rewritten = expression.rewrite(self.source, &symbols).ok_or(CompileError::Unsupported)?;
         let (values, locals) = self.sql_inputs(&rewritten)?;
         Ok(BoundSqlExpression { sql: rewritten.sql, values, locals })
+    }
+
+    fn bind_trigger_sql_fields(
+        &self, syntax: &'a Node, symbols: &mut Vec<SqlSymbolBinding<'a>>,
+    ) -> Result<(), CompileError> {
+        if self.trigger.fields.is_empty() {
+            return Ok(());
+        }
+        for (node, row, name) in trigger_field_references(syntax) {
+            let field = self.trigger.lookup(row, name)?;
+            symbols.push(SqlSymbolBinding { node, parameter: field.local.slot as i64 });
+        }
+        Ok(())
     }
 
     fn bind_scalar_query(
@@ -3730,6 +3817,20 @@ impl<'a> Binder<'a> {
 
     fn assign_query(&mut self, command: crate::SqlId, bindings: Box<[NodeId]>, destination: Slot) {
         self.instructions.push(Instruction::Sql { command, bindings, outputs: Box::new([destination]) });
+    }
+
+    fn assign_value(&mut self, target: Binding, value: &RoutineValue<'a>) -> Result<(), CompileError> {
+        match value {
+            RoutineValue::Scalar(input) => {
+                let expression = self.bind_assignment(input, target.ty)?;
+                self.instructions.push(Instruction::Assign { slot: target.slot, expression });
+            }
+            RoutineValue::Query(query) => {
+                let (command, bindings) = self.bind_scalar_query(query, Some(target.ty), QueryMode::Declared)?;
+                self.assign_query(command, bindings, target.slot);
+            }
+        }
+        Ok(())
     }
 
     fn sql_outputs(&self, targets: &[&[u8]]) -> Result<Vec<Binding>, CompileError> {
@@ -4053,7 +4154,7 @@ pub fn compile_routine(
     return_type: Option<SqlType>,
     options: CompileOptions<'_>,
 ) -> Result<Option<CompiledBody>, CompileError> {
-    compile_body(syntax, source, parameters, &[], return_type, options)
+    compile_body(syntax, source, parameters, &[], return_type, None, options)
 }
 
 /// Compile an anonymous body with protocol inputs bound by placeholder ordinal.
@@ -4063,7 +4164,19 @@ pub fn compile_anonymous(
     positional_types: &[SqlType],
     options: CompileOptions<'_>,
 ) -> Result<Option<CompiledBody>, CompileError> {
-    compile_body(syntax, source, &[], positional_types, None, options)
+    compile_body(syntax, source, &[], positional_types, None, None, options)
+}
+
+/// Compile a trigger body with typed OLD and NEW fields provided by the catalog.
+pub fn compile_trigger(
+    syntax: &Node,
+    source: &[u8],
+    fields: &[TriggerField<'_>],
+    row_start: Slot,
+    options: CompileOptions<'_>,
+) -> Result<Option<CompiledBody>, CompileError> {
+    let Some(bindings) = TriggerBindings::bind(syntax, fields, row_start) else { return Ok(None) };
+    compile_body(syntax, source, &[], &[], None, Some((row_start, bindings)), options)
 }
 
 fn compile_body(
@@ -4072,6 +4185,7 @@ fn compile_body(
     parameters: &[Parameter<'_>],
     positional_types: &[SqlType],
     return_type: Option<SqlType>,
+    trigger: Option<(Slot, TriggerBindings)>,
     options: CompileOptions<'_>,
 ) -> Result<Option<CompiledBody>, CompileError> {
     if matches!(
@@ -4109,9 +4223,10 @@ fn compile_body(
     {
         return Ok(None);
     }
+    let (first_slot, trigger) = trigger.unwrap_or_else(|| (positional_types.len(), TriggerBindings::default()));
     let mut binder = Binder {
         scopes: vec![Scope::default()],
-        slots: positional_types.len(),
+        slots: first_slot + trigger.fields.len(),
         instructions: Vec::new(),
         expressions: Vec::new(),
         options,
@@ -4127,6 +4242,7 @@ fn compile_body(
         closed_labels: Vec::new(),
         first_use_error: None,
         positional_types,
+        trigger,
     };
     let mut outputs = Vec::new();
     for parameter in parameters {
@@ -4161,6 +4277,8 @@ fn compile_body(
         .flat_map(BoundHandler::into_handlers)
         .collect();
     let has_handlers = !handlers.is_empty();
+    outputs.extend(binder.trigger.fields.iter().enumerate()
+        .filter_map(|(index, field)| field.written.then_some(first_slot + index)));
     let program = Program::prepare(
         binder.instructions,
         expressions,
@@ -4179,5 +4297,6 @@ fn compile_body(
         has_signal,
         sql_commands: binder.sql_commands,
         cursor_slots,
+        trigger_fields: binder.trigger.fields,
     }))
 }
