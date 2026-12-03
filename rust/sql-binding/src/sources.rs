@@ -305,11 +305,13 @@ impl JoinRow {
         }
     }
 
-    fn using_value<E>(&self, name: &[u8]) -> Result<ValueRef, BindError<E>> {
+    fn using_value<E>(
+        &self, name: &[u8], catalog: &impl crate::BindingCatalog<Error = E>,
+    ) -> Result<ValueRef, BindError<E>> {
         unique(
             self.columns
                 .iter()
-                .filter(|column| column.name.eq_ignore_ascii_case(name))
+                .filter(|column| catalog.identifier_names_equal(&column.name, name))
                 .map(|column| column.value),
             || name.to_vec(),
             ColumnScope::From,
@@ -432,7 +434,8 @@ impl<'sql> SourceInput<'sql> {
                                     ConstraintInput::On(Conditions::read(Some(node), context)?)
                                 }
                                 JoinConstraint::Using(names) => {
-                                    if !names.iter().all(|name| ordinary_identifier(name.as_text()))
+                                    if !names.iter().all(|name| ordinary_identifier(name.as_text())
+                                        || (context.unicode_column_names && crate::unicode_identifier(name.as_text())))
                                     {
                                         return None;
                                     }
@@ -1136,7 +1139,8 @@ impl<'sql> JoinInput<'sql> {
                     star_merges.insert(key.name.to_ascii_lowercase(), merged.value());
                 }
             }
-            let columns = merge_columns(left_row.columns, right_row.columns, kind, &keys);
+            let columns = merge_columns(left_row.columns, right_row.columns, kind, &keys,
+                |left, right| parameters.identifier_names_equal(left, right));
             rows.rows[id.0] = Some(JoinRow {
                 columns,
                 full_keys,
@@ -1209,23 +1213,29 @@ impl<'sql> JoinInput<'sql> {
                     .bind(&namespace, context, ColumnScope::On, parameters)
                     .map(|conditions| conditions.map(|conditions| (conditions, Vec::new())));
             }
-            ConstraintInput::Using(_) | ConstraintInput::Natural
-                if inputs.iter().any(|row| row.columns.iter().any(|column| !column.name.is_ascii())) =>
-            {
-                return Ok(None);
-            }
             ConstraintInput::Using(names) => names.iter().map(Node::as_text).collect(),
-            ConstraintInput::Natural => natural_names(scope, self.tables.clone(), self.right_start),
+            ConstraintInput::Natural => natural_names(scope, self.tables.clone(), self.right_start,
+                |left, right| parameters.identifier_names_equal(left, right)),
         };
+        let unicode_names = names.iter().any(|name| !name.is_ascii())
+            || inputs.iter().any(|row| row.columns.iter().any(|column| !column.name.is_ascii()));
+        if self.kind == JoinKind::Full && unicode_names {
+            return Ok(None);
+        }
         let mut seen = HashSet::with_capacity(names.len());
-        let mut keys = Vec::new();
+        let mut keys: Vec<JoinKey> = Vec::new();
         let mut conditions = Vec::new();
         for name in names {
-            if !seen.insert(name.to_ascii_lowercase()) {
+            let repeated = if unicode_names {
+                keys.iter().any(|key| parameters.identifier_names_equal(&key.name, name))
+            } else {
+                !seen.insert(name.to_ascii_lowercase())
+            };
+            if repeated {
                 continue;
             }
-            let right = right_row.using_value(name)?;
-            let left = left_row.using_value(name)?;
+            let right = right_row.using_value(name, parameters)?;
+            let left = left_row.using_value(name, parameters)?;
             if !comparable_columns(left, right) {
                 return Ok(None);
             }
@@ -1254,20 +1264,23 @@ fn natural_names<'a>(
     scope: &'a Scope<'_>,
     tables: Range<usize>,
     right_start: usize,
+    names_equal: impl Fn(&[u8], &[u8]) -> bool,
 ) -> Vec<&'a [u8]> {
-    let right: HashSet<_> = scope[right_start..tables.end]
-        .iter()
-        .flat_map(|table| &table.columns)
-        .filter(|column| column.visibility != ColumnVisibility::Hidden)
-        .map(|column| column.name.to_ascii_lowercase())
-        .collect();
-    scope[tables.start..right_start]
-        .iter()
-        .flat_map(|table| &table.columns)
-        .filter(|column| column.visibility != ColumnVisibility::Hidden)
-        .map(|column| column.name.as_slice())
-        .filter(|name| right.contains(&name.to_ascii_lowercase()))
-        .collect()
+    let visible_names = |tables: Range<usize>| {
+        scope[tables].iter()
+            .flat_map(|table| &table.columns)
+            .filter(|column| column.visibility != ColumnVisibility::Hidden)
+            .map(|column| column.name.as_slice())
+    };
+    let left = visible_names(tables.start..right_start);
+    let right = visible_names(right_start..tables.end);
+    if left.clone().chain(right.clone()).any(|name| !name.is_ascii()) {
+        let right: Vec<_> = right.collect();
+        left.filter(|left| right.iter().any(|right| names_equal(left, right))).collect()
+    } else {
+        let right: HashSet<_> = right.map(<[u8]>::to_ascii_lowercase).collect();
+        left.filter(|name| right.contains(&name.to_ascii_lowercase())).collect()
+    }
 }
 
 fn merge_columns(
@@ -1275,6 +1288,7 @@ fn merge_columns(
     mut right: Vec<RowColumn>,
     kind: JoinKind,
     keys: &[JoinKey],
+    names_equal: impl Fn(&[u8], &[u8]) -> bool,
 ) -> Vec<RowColumn> {
     if keys.is_empty() {
         left.append(&mut right);
@@ -1288,7 +1302,7 @@ fn merge_columns(
     for mut column in left {
         let key = keys
             .iter()
-            .find(|key| key.name.eq_ignore_ascii_case(&column.name));
+            .find(|key| names_equal(&key.name, &column.name));
         match key {
             Some(key) => {
                 if let Some(merged) = &key.coalesced {
@@ -1303,7 +1317,7 @@ fn merge_columns(
     common.extend(right.into_iter().filter(|column| {
         !keys
             .iter()
-            .any(|key| key.name.eq_ignore_ascii_case(&column.name))
+            .any(|key| names_equal(&key.name, &column.name))
     }));
     common
 }
