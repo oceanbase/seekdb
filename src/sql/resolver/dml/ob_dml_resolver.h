@@ -400,7 +400,7 @@ protected:
   int resolve_order_clause(rust::Slice<const peg::Node> order_items, bool is_for_set_query = false);
   int resolve_limit_clause(const peg::Node *node, bool disable_offset = false);
   int resolve_approx_clause(bool approximate);
-  int resolve_vector_index_params(rust::Slice<const peg::Node> parameters);
+  int resolve_vector_index_params(const peg::Node &query);
 public:
   int resolve_hints(rust::Slice<const peg::Node> hints);
   int resolve_outline_data_hints();

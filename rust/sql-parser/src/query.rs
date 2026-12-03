@@ -498,6 +498,16 @@ impl<'a> Query<'a> {
         limit_parts(self.0)
     }
 
+    pub fn is_approximate(self) -> bool {
+        query_approximate(self.0)
+    }
+
+    pub fn vector_parameters(self) -> impl ExactSizeIterator<Item = (&'a str, &'a Node)> {
+        query_vector_parameters(self.0)
+            .iter()
+            .map(|parameter| (vector_parameter_name(parameter), vector_parameter_value(parameter)))
+    }
+
     pub fn with_clause(self) -> WithClause<'a> {
         self.0.with_clause()
     }

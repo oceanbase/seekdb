@@ -123,6 +123,49 @@ fn table_index_hint_uses_the_first_clause_even_when_it_is_empty() {
 }
 
 #[test]
+fn approximate_query_options_preserve_value_spelling_and_first_error() {
+    use VectorQueryOptionError as Error;
+
+    let bind = |parameters| {
+        let sql = format!(
+            "SELECT id FROM tab ORDER BY l2_distance(v,[1,0,0]) APPROX LIMIT 1 PARAMETERS({parameters})"
+        );
+        let parsed = parse_query(sql.as_bytes());
+        let query = parsed.root().as_query().unwrap();
+        assert!(approximate_query_has_valid_shape(query));
+        bind_vector_query_options(query, sql.as_bytes())
+    };
+    assert_eq!(
+        bind("EF_SEARCH=00040,refine_k=1.25,drop_ratio_search=1e-999,similarity=1"),
+        Ok(VectorQueryOptions {
+            ef_search: Some(40),
+            refine_k: Some(1.25),
+            drop_ratio_search: Some(0.0),
+            similarity: Some(1.0),
+        })
+    );
+    assert_eq!(bind("ef_search=1e1"), Err(Error::InvalidArgument));
+    assert_eq!(bind("ef_search=40,EF_SEARCH=TRUE"), Err(Error::Duplicate));
+    assert_eq!(bind("drop_ratio_search=.91,refine_k=nan"), Err(Error::DropRatioOutOfRange));
+    assert_eq!(bind("refine_k=1e-999"), Err(Error::RefineKOutOfRange));
+    assert_eq!(bind("refine_k=1e999"), Err(Error::InvalidNumber));
+}
+
+#[test]
+fn approximate_query_shape_preserves_the_table_order_and_limit_requirement() {
+    for (sql, expected) in [
+        ("SELECT 1 ORDER BY 1 APPROX LIMIT 1", false),
+        ("SELECT id FROM tab ORDER BY id APPROX", false),
+        ("SELECT id FROM tab UNION SELECT id FROM tab ORDER BY id APPROX LIMIT 1", false),
+        ("SELECT id FROM tab ORDER BY id APPROX LIMIT 0", true),
+        ("SELECT id FROM tab APPROX LIMIT 1", true),
+    ] {
+        let parsed = parse_query(sql.as_bytes());
+        assert_eq!(approximate_query_has_valid_shape(parsed.root().as_query().unwrap()), expected);
+    }
+}
+
+#[test]
 fn sampling_preserves_seed_validation_before_the_percentage_range() {
     fn sample(sql: &[u8]) -> Result<options::Sampling, options::SamplingError> {
         let parsed = parse_query(sql);

@@ -74,7 +74,10 @@ pub use load_source::{BoundLoadSource, LoadPaths, LoadSourceError};
 pub use lock::QueryLock;
 pub use partition::PartitionSelection;
 pub use output::{FileField, FileFieldKind, FileOutput, OutputTarget};
-pub use options::{SelectOptionError, SelectOptions, bind_select_options};
+pub use options::{
+    SelectOptionError, SelectOptions, VectorQueryOptionError, VectorQueryOptions,
+    approximate_query_has_valid_shape, bind_select_options, bind_vector_query_options,
+};
 use namespace::Namespace;
 pub use parameters::{
     BoundParameter, ParameterFacts, ParameterLookup, ParameterType, ProjectionTemplate,

@@ -398,6 +398,27 @@ mod ffi {
         warn_seed_range: bool,
     }
 
+    enum VectorQueryOptionStatus {
+        Bound,
+        InvalidArgument,
+        Duplicate,
+        InvalidNumber,
+        RefineKOutOfRange,
+        DropRatioOutOfRange,
+    }
+
+    struct VectorQueryOptionsBinding {
+        status: VectorQueryOptionStatus,
+        has_ef_search: bool,
+        ef_search: i32,
+        has_refine_k: bool,
+        refine_k: f32,
+        has_drop_ratio_search: bool,
+        drop_ratio_search: f32,
+        has_similarity: bool,
+        similarity: f32,
+    }
+
     struct AccessPathHint {
         kind: NodeKind,
         query_block: Vec<u8>,
@@ -1101,6 +1122,8 @@ mod ffi {
         fn bind_query_options(syntax: &[Node], allow_found_rows: bool) -> SelectOptionsResult;
         fn bind_table_index_hints(hints: &[Node]) -> Vec<TableIndexHint>;
         fn bind_sampling(syntax: &Node) -> SamplingBinding;
+        fn approximate_query_has_valid_shape(syntax: &Node) -> bool;
+        fn bind_vector_query_options(syntax: &Node, source: &[u8]) -> VectorQueryOptionsBinding;
         unsafe fn bind_query_block_name<'sql>(hints: &'sql [Node], maximum_length: usize) -> &'sql [u8];
         fn bind_access_path_hint(hint: &Node, maximum_length: usize) -> AccessPathHint;
         fn bind_query_lock(query: &Node) -> QueryLockBinding;
@@ -2105,6 +2128,42 @@ fn bind_sampling(syntax: &sql_parser::Node) -> ffi::SamplingBinding {
             },
             ..Default::default()
         },
+    }
+}
+
+fn approximate_query_has_valid_shape(syntax: &sql_parser::Node) -> bool {
+    syntax.as_query().is_none_or(crate::approximate_query_has_valid_shape)
+}
+
+fn bind_vector_query_options(
+    syntax: &sql_parser::Node,
+    source: &[u8],
+) -> ffi::VectorQueryOptionsBinding {
+    use crate::VectorQueryOptionError as Error;
+    use ffi::VectorQueryOptionStatus as Status;
+
+    let bound = syntax.as_query().ok_or(Error::InvalidArgument)
+        .and_then(|query| crate::bind_vector_query_options(query, source));
+    let (options, status) = match bound {
+        Ok(options) => (options, Status::Bound),
+        Err(error) => (crate::VectorQueryOptions::default(), match error {
+            Error::InvalidArgument => Status::InvalidArgument,
+            Error::Duplicate => Status::Duplicate,
+            Error::InvalidNumber => Status::InvalidNumber,
+            Error::RefineKOutOfRange => Status::RefineKOutOfRange,
+            Error::DropRatioOutOfRange => Status::DropRatioOutOfRange,
+        }),
+    };
+    ffi::VectorQueryOptionsBinding {
+        status,
+        has_ef_search: options.ef_search.is_some(),
+        ef_search: options.ef_search.unwrap_or_default(),
+        has_refine_k: options.refine_k.is_some(),
+        refine_k: options.refine_k.unwrap_or_default(),
+        has_drop_ratio_search: options.drop_ratio_search.is_some(),
+        drop_ratio_search: options.drop_ratio_search.unwrap_or_default(),
+        has_similarity: options.similarity.is_some(),
+        similarity: options.similarity.unwrap_or_default(),
     }
 }
 

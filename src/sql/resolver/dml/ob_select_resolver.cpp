@@ -3801,7 +3801,9 @@ int ObSelectResolver::resolve_normal_query(const peg::Node &parse_tree)
   OZ( resolve_order_clause(peg::query_order(parse_tree)) );
   OZ( resolve_approx_clause(peg::query_approximate(parse_tree)));
   OZ( resolve_limit_clause((peg::query_has_limit(parse_tree) ? &peg::query_limit(parse_tree) : nullptr)) );
-  OZ( resolve_vector_index_params(peg::query_vector_parameters(parse_tree)));
+  if (OB_SUCC(ret) && !peg::query_vector_parameters(parse_tree).empty()) {
+    OZ(resolve_vector_index_params(parse_tree));
+  }
   OZ( resolve_into_clause(parse_tree) );
   if (OB_SUCC(ret) && peg::query_has_lock(parse_tree)) {
     OZ(apply_query_lock(binding::bind_query_lock(parse_tree)));
@@ -3919,10 +3921,7 @@ int ObSelectResolver::resolve(const peg::Node &parse_tree, binding::InsertSelect
   bool is_stack_overflow = false;
   const int64_t check_try_times = 32;
   if (OB_UNLIKELY((OB_SUCCESS != (ret = TRY_CHECK_MEM_STATUS(check_try_times))))) {
-  } else if (peg::query_approximate(parse_tree)
-      && (peg::query_order(parse_tree).empty() || !peg::query_has_limit(parse_tree)
-          || peg::query_sources(parse_tree).empty()
-          || peg::query_set_operator(parse_tree) != peg::SetOperator::None)) {
+  } else if (!binding::approximate_query_has_valid_shape(parse_tree)) {
     ret = OB_INVALID_ARGUMENT;
     LOG_USER_ERROR(OB_INVALID_ARGUMENT, "APPROX requires a simple table query with ORDER BY and LIMIT");
   } else if (NULL == (select_stmt = create_stmt<ObSelectStmt>())) {

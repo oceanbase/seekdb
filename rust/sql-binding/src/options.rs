@@ -14,6 +14,75 @@
 
 use sql_parser::{IndexHintKind, Node, NodeKind, SampleMethod, SampleScope, query};
 
+#[derive(Debug, Default, PartialEq)]
+pub struct VectorQueryOptions {
+    pub ef_search: Option<i32>,
+    pub refine_k: Option<f32>,
+    pub drop_ratio_search: Option<f32>,
+    pub similarity: Option<f32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VectorQueryOptionError {
+    InvalidArgument,
+    Duplicate,
+    InvalidNumber,
+    RefineKOutOfRange,
+    DropRatioOutOfRange,
+}
+
+pub fn approximate_query_has_valid_shape(query: query::Query<'_>) -> bool {
+    !query.is_approximate()
+        || (query.order().len() > 0
+            && query.limit().is_some()
+            && !query.sources().is_empty()
+            && query.set_query().is_none())
+}
+
+pub fn bind_vector_query_options(
+    query: query::Query<'_>,
+    source: &[u8],
+) -> Result<VectorQueryOptions, VectorQueryOptionError> {
+    use VectorQueryOptionError as Error;
+
+    let mut options = VectorQueryOptions::default();
+    for (name, value) in query.vector_parameters() {
+        let span = value.span();
+        let spelling = source.get(span.start..span.end)
+            .and_then(|bytes| str::from_utf8(bytes).ok()).unwrap_or_default();
+        if name.eq_ignore_ascii_case("ef_search") {
+            if options.ef_search.is_some() {
+                return Err(Error::Duplicate);
+            }
+            let value = spelling.parse::<i32>().ok()
+                .filter(|value| (1..=160_000).contains(value))
+                .filter(|_| spelling.bytes().all(|byte| byte.is_ascii_digit()))
+                .ok_or(Error::InvalidArgument)?;
+            options.ef_search = Some(value);
+        } else {
+            let (target, minimum, maximum, range_error) = if name.eq_ignore_ascii_case("refine_k") {
+                (&mut options.refine_k, 1.0, 1000.0, Error::RefineKOutOfRange)
+            } else if name.eq_ignore_ascii_case("drop_ratio_search") {
+                (&mut options.drop_ratio_search, 0.0, 0.9, Error::DropRatioOutOfRange)
+            } else if name.eq_ignore_ascii_case("similarity") {
+                (&mut options.similarity, 0.0, 1.0, Error::InvalidArgument)
+            } else {
+                return Err(Error::InvalidArgument);
+            };
+            if target.is_some() {
+                return Err(Error::Duplicate);
+            }
+            let value = spelling.parse::<f64>().ok()
+                .filter(|value| value.is_finite()).ok_or(Error::InvalidNumber)?;
+            if !(minimum..=maximum).contains(&value) {
+                return Err(range_error);
+            }
+            *target = Some(value as f32);
+        }
+    }
+    Ok(options)
+}
+
 pub(crate) struct Sampling {
     pub(crate) method: SampleMethod,
     pub(crate) scope: SampleScope,

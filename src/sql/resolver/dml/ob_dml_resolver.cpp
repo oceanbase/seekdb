@@ -4231,15 +4231,44 @@ int ObDMLResolver::resolve_approx_clause(bool approximate)
   return ret;
 }
 
-int ObDMLResolver::resolve_vector_index_params(rust::Slice<const peg::Node> parameters)
+int ObDMLResolver::resolve_vector_index_params(const peg::Node &query)
 {
   int ret = OB_SUCCESS;
-  for (const auto &parameter : parameters) {
-    if (OB_FAIL(ret)) { break; }
-    const auto &name = peg::vector_parameter_name(parameter);
-    const auto &value = peg::vector_parameter_value(parameter);
-    OZ(ObVectorIndexUtil::resolve_query_param(syntax_text(name),
-        params_.syntax_->source(value), get_stmt()->get_vector_index_query_param()));
+  using Status = binding::VectorQueryOptionStatus;
+  const auto bound = binding::bind_vector_query_options(query, sql_bytes(params_.syntax_->source()));
+  switch (bound.status) {
+    case Status::Bound: {
+      auto &param = get_stmt()->get_vector_index_query_param();
+      param.is_set_ef_search_ = bound.has_ef_search;
+      param.ef_search_ = bound.ef_search;
+      param.is_set_refine_k_ = bound.has_refine_k;
+      param.refine_k_ = bound.refine_k;
+      param.is_set_drop_ratio_search_ = bound.has_drop_ratio_search;
+      param.ob_sparse_drop_ratio_search_ = bound.drop_ratio_search;
+      param.is_set_similarity_threshold_ = bound.has_similarity;
+      param.similarity_threshold_ = bound.similarity;
+      break;
+    }
+    case Status::Duplicate:
+      ret = OB_ERR_PARAM_DUPLICATE;
+      break;
+    case Status::InvalidNumber:
+      ret = OB_DATA_OUT_OF_RANGE;
+      break;
+    case Status::RefineKOutOfRange:
+      ret = OB_INVALID_ARGUMENT;
+      LOG_USER_ERROR(OB_INVALID_ARGUMENT, "vector index refine_k value");
+      break;
+    case Status::DropRatioOutOfRange:
+      ret = OB_INVALID_ARGUMENT;
+      LOG_USER_ERROR(OB_INVALID_ARGUMENT, "vector index drop_ratio_search value");
+      break;
+    case Status::InvalidArgument:
+      ret = OB_INVALID_ARGUMENT;
+      break;
+    default:
+      ret = OB_ERR_UNEXPECTED;
+      break;
   }
   return ret;
 }

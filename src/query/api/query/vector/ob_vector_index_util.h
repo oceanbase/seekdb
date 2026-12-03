@@ -497,9 +497,6 @@ public:
       ObVectorIndexParam &param,
       const bool set_default=true);
   static int parse_time_string_to_seconds(const ObString &time_str, int64_t &seconds);
-  static int resolve_query_param(const ObString &name,
-                                 const ObString &value,
-                                 ObVectorIndexQueryParam &query_param);
   static int get_vector_from_text_by_embedding(
       ObIAllocator &allocator,
       const ObString &query_text,
