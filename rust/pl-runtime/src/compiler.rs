@@ -854,6 +854,7 @@ impl<'a> CaseStatement<'a> {
 struct CallArgument<'a> {
     name: Option<&'a [u8]>,
     operand: CallOperand<'a>,
+    check_sql_type: bool,
     syntax: &'a Node,
     offset: usize,
 }
@@ -892,18 +893,25 @@ impl<'a> CallArgument<'a> {
             }),
             _ => None,
         };
-        let operand = match scope {
-            Some(scope) => CallOperand::Variable {
+        let (operand, check_sql_type) = match scope {
+            Some(scope) => (CallOperand::Variable {
                 name: host_variable_name(variable, scope == VariableArgumentScope::User)?,
                 scope,
-            },
-            None => Input::decode(value).map(CallOperand::Scalar).or_else(|| {
-                PlSqlExpression::new(value)
-                    .filter(|expression| name.is_none() || !expression.is_query())
-                    .map(CallOperand::SqlExpression)
-            })?,
+            }, false),
+            None => {
+                if let Some(input) = Input::decode(value) {
+                    (CallOperand::Scalar(input), false)
+                } else if let Some(expression) = PlSqlExpression::new(value) {
+                    if name.is_some() && expression.is_query() {
+                        return None;
+                    }
+                    (CallOperand::SqlExpression(expression), false)
+                } else {
+                    (CallOperand::SqlExpression(PlSqlExpression::call_builtin(value)?), true)
+                }
+            }
         };
-        Some(Self { name, operand, syntax: value, offset: argument.span().start })
+        Some(Self { name, operand, check_sql_type, syntax: value, offset: argument.span().start })
     }
 }
 
@@ -4315,11 +4323,20 @@ impl<'a> Binder<'a> {
         }
     }
 
+    fn sql_expression_argument_type(&self, expression: &PlSqlExpression<'a>) -> Result<SqlType, CompileError> {
+        let rewritten = self.rewrite_sql_expression(expression)?;
+        let inputs = rewritten.bindings.iter().map(|reference| {
+            self.sql_input_binding(reference.node).map(|binding| binding.ty)
+        }).collect::<Result<Vec<_>, _>>()?;
+        (self.options.sql_argument_type)(&rewritten.sql, &inputs, expression.is_query())
+            .ok_or(CompileError::Unsupported)
+    }
+
     fn select_package_overload(
         &self,
         offset: usize,
         candidates: Vec<ProcedureSignature>,
-        arguments: &[CallArgument<'_>],
+        arguments: &[CallArgument<'a>],
         records: &[Option<RecordOperand<'_>>],
         actual_types: impl Fn(usize) -> Option<SqlType>,
         can_cast: &dyn Fn(SqlType, SqlType) -> bool,
@@ -4336,12 +4353,7 @@ impl<'a> Binder<'a> {
                 return Ok(OverloadOperand::Scalar(ty, classify(ty)));
             }
             if let CallOperand::SqlExpression(expression) = &argument.operand {
-                let rewritten = self.rewrite_sql_expression(expression)?;
-                let inputs = rewritten.bindings.iter().map(|reference| {
-                    self.sql_input_binding(reference.node).map(|binding| binding.ty)
-                }).collect::<Result<Vec<_>, _>>()?;
-                let ty = (self.options.sql_argument_type)(&rewritten.sql, &inputs, expression.is_query())
-                    .ok_or(CompileError::Unsupported)?;
+                let ty = self.sql_expression_argument_type(expression)?;
                 return Ok(OverloadOperand::Scalar(ty, classify(ty)));
             }
             let ty = actual_types(index).ok_or(CompileError::Unsupported)?;
@@ -4606,6 +4618,9 @@ impl<'a> Binder<'a> {
                             if let Some(expression) = expression {
                                 if formal.mode != ProcedureMode::In {
                                     return Err(CompileError::Unsupported);
+                                }
+                                if arguments[actual].check_sql_type && !selected_overload {
+                                    self.sql_expression_argument_type(expression)?;
                                 }
                                 let BoundSqlExpression { sql, values, locals } = self.bind_sql_expression(expression)?;
                                 expression_arguments.push(ExpressionArgument {

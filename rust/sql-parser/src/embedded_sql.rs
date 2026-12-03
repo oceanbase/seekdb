@@ -183,6 +183,18 @@ impl<'a> PlSqlExpression<'a> {
         (pl_scalar_reads_session(expression) == Some(false)).then_some(Self { expression, is_query: false })
     }
 
+    /// SQL builtins supported as host-evaluated procedure arguments.
+    pub fn call_builtin(expression: &'a Node) -> Option<Self> {
+        let mut has_builtin = false;
+        pl_scalar_syntax(expression, |name| {
+            let supported = ["sin", "cos", "pow", "power", "replace", "repeat"]
+                .iter().any(|function| name.eq_ignore_ascii_case(function));
+            has_builtin |= supported;
+            supported || is_scalar_call_function(name)
+        })?;
+        has_builtin.then_some(Self { expression, is_query: false })
+    }
+
     pub fn expression(&self) -> &'a Node {
         self.expression
     }
@@ -208,6 +220,10 @@ impl<'a> PlSqlExpression<'a> {
 }
 
 fn pl_scalar_reads_session(expression: &Node) -> Option<bool> {
+    pl_scalar_syntax(expression, is_scalar_call_function)
+}
+
+fn pl_scalar_syntax(expression: &Node, mut accepts_function: impl FnMut(&str) -> bool) -> Option<bool> {
     use crate::bridge::ffi::BinaryOperator;
     use crate::expression::{call_arguments, is_literal};
 
@@ -246,7 +262,7 @@ fn pl_scalar_reads_session(expression: &Node) -> Option<bool> {
             Kind::If | Kind::IsNull => pending.extend(call_arguments(node)),
             Kind::Function => {
                 let (name, arguments) = node.unqualified_call()?;
-                if !is_scalar_call_function(name) {
+                if !accepts_function(name) {
                     return None;
                 }
                 pending.extend(arguments);

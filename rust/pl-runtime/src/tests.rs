@@ -941,7 +941,7 @@ fn package_overload_ranks_sql_inputs_by_the_host_result_type() {
         sql_argument_type: &|sql, inputs, is_query| {
             assert_eq!(inputs, &[integer]);
             assert_eq!(sql.starts_with(b"SELECT "), is_query);
-            Some(if is_query { text } else { integer })
+            Some(if is_query || sql.starts_with(b"REPEAT(") { text } else { integer })
         },
         package_scope: Some(PackageScope {
             name_exists: &|_| false, variable: &|_| None, can_cast: &|_, _| true,
@@ -949,7 +949,11 @@ fn package_overload_ranks_sql_inputs_by_the_host_result_type() {
         ..COMPILE_OPTIONS
     };
     let parameters = [Parameter { name: b"delta", ty: integer, output: false }];
-    for (source, expected) in [("CALL choose(@value+delta)", 1), ("CALL choose((SELECT delta))", 2)] {
+    for (source, expected) in [
+        ("CALL choose(@value+delta)", 1),
+        ("CALL choose((SELECT delta))", 2),
+        ("CALL choose(REPEAT('a',delta))", 2),
+    ] {
         let bytes = source.as_bytes();
         let syntax = parse(bytes, SqlMode::default(), ParseMode::Routine, StackBounds { low: 0, high: usize::MAX })
             .unwrap();
