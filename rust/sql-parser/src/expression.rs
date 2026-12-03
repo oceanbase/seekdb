@@ -544,23 +544,39 @@ pub struct CaseExpression<'a>(&'a Node);
 impl Node {
     pub fn case_expression(&self) -> Option<CaseExpression<'_>> {
         let node = self.unparenthesized();
-        (node.kind == Kind::Case).then_some(CaseExpression(node))
+        match node.kind {
+            Kind::Case => Some(CaseExpression(node)),
+            Kind::If if aggregate_quantifier(node) == AggregateQuantifier::Default
+                && call_arguments(node).len() == 3 => Some(CaseExpression(node)),
+            _ => None,
+        }
     }
 }
 
 impl<'a> CaseExpression<'a> {
     pub fn operand(&self) -> Option<&'a Node> {
-        case_has_operand(self.0).then(|| case_operand(self.0))
+        (self.0.kind == Kind::Case && case_has_operand(self.0)).then(|| case_operand(self.0))
     }
 
     pub fn arms(&self) -> impl ExactSizeIterator<Item = (&'a Node, &'a Node)> {
-        case_arms(self.0)
-            .iter()
-            .map(|arm| (case_condition(arm), case_result(arm)))
+        let (arms, if_result) = if self.0.kind == Kind::If {
+            let arguments = call_arguments(self.0);
+            (&arguments[..1], Some(&arguments[1]))
+        } else {
+            (case_arms(self.0), None)
+        };
+        arms.iter().map(move |arm| match if_result {
+            Some(result) => (arm, result),
+            None => (case_condition(arm), case_result(arm)),
+        })
     }
 
     pub fn otherwise(&self) -> Option<&'a Node> {
-        case_has_else(self.0).then(|| case_else(self.0))
+        if self.0.kind == Kind::If {
+            Some(&call_arguments(self.0)[2])
+        } else {
+            case_has_else(self.0).then(|| case_else(self.0))
+        }
     }
 }
 
