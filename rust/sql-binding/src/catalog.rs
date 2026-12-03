@@ -93,6 +93,7 @@ pub struct Column {
     pub name: Vec<u8>,
     pub visibility: ColumnVisibility,
     pub not_null_for_read: bool,
+    pub auto_increment: bool,
     pub generated: bool,
     pub ty: ColumnType,
 }

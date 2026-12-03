@@ -1304,6 +1304,7 @@ fn test_table(name: TableName<'_>) -> RelationLookup {
                     name: name.as_bytes().to_vec(),
                     visibility: ColumnVisibility::Visible,
                     not_null_for_read: !nullable,
+                    auto_increment: false,
                     generated: false,
                     ty: ColumnType {
                         scalar: ScalarType::Integer(integer),
@@ -1340,6 +1341,12 @@ fn test_table(name: TableName<'_>) -> RelationLookup {
         table.columns[0].ty.scalar = ScalarType::MysqlDateTime;
         table.columns[0].not_null_for_read = true;
         RelationLookup::Table(table)
+    } else if name.database == b"db" && name.name == b"auto_id" {
+        let RelationLookup::Table(mut table) = test_table(TableName { database: b"db", name: b"tab" }) else { unreachable!() };
+        table.columns[0].auto_increment = true;
+        table.columns[0].not_null_for_read = true;
+        table.columns[0].ty.nullable = false;
+        RelationLookup::Table(table)
     } else if name.database == b"db" && name.name == b"tab" {
         RelationLookup::Table(Table {
             id: 910,
@@ -1351,6 +1358,7 @@ fn test_table(name: TableName<'_>) -> RelationLookup {
                     name: b"Id".to_vec(),
                     visibility: ColumnVisibility::Visible,
                     not_null_for_read: false,
+                    auto_increment: false,
                     generated: false,
                     ty: ColumnType {
                         scalar: ScalarType::Integer(Signed(Bits32)),
@@ -1367,6 +1375,7 @@ fn test_table(name: TableName<'_>) -> RelationLookup {
                     name: b"secret".to_vec(),
                     visibility: ColumnVisibility::Invisible,
                     not_null_for_read: true,
+                    auto_increment: false,
                     generated: true,
                     ty: ColumnType {
                         scalar: ScalarType::Integer(Signed(Bits64)),
@@ -1401,6 +1410,23 @@ fn zero_date_in_a_where_clause_keeps_null_extended_rows() {
         if matches!(test.as_ref(), Predicate::Compare { operator: Comparison::Equal,
             right: Expression::TemporalLiteral(BoundTemporalLiteral { kind: TemporalKind::MysqlDateTime,
                 value: TemporalLiteralValue::ZeroDate, .. }), .. })));
+}
+
+#[test]
+fn auto_increment_null_tests_use_the_session_option_only_in_where() {
+    for condition in ["id IS NULL", "ISNULL(id)"] {
+        let sql = format!("SELECT ISNULL(id) FROM db.auto_id WHERE {condition}");
+        let parsed = parse_query(sql.as_bytes());
+        for enabled in [false, true] {
+            let context = QueryContext { sql_auto_is_null: enabled, ..QueryContext::default() };
+            let bound = bind_query(parsed.root(), sql.as_bytes(), context, &TestCatalog).unwrap().unwrap();
+            assert!(matches!(&bound.projection[0].expression, Expression::Predicate(test)
+                if matches!(test.as_ref(), Predicate::NullTest { negated: false, .. })));
+            assert!(matches!(bound.filter.as_slice(),
+                [Predicate::AutoIncrementNullTest { match_last_insert_id, .. }]
+                if *match_last_insert_id == enabled));
+        }
+    }
 }
 
 #[test]

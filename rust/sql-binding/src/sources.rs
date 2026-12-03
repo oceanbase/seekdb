@@ -617,6 +617,7 @@ impl<'sql> SourceInput<'sql> {
                         columns: vec![Column {
                             id: 0, name: b"COLUMN_VALUE".to_vec(), visibility: ColumnVisibility::Visible,
                             generated: false, not_null_for_read: false,
+                            auto_increment: false,
                             ty: ColumnType { scalar: ScalarType::Integer(sql_types::IntegerType::Signed(sql_types::IntegerWidth::Bits64)),
                                 nullable: true, precision: 20, scale: 0, length: 0,
                                 length_in_characters: false, collation: crate::types::BINARY_COLLATION },
@@ -941,6 +942,7 @@ fn bind_json_table_source<'sql, C: CatalogSnapshot + ParameterFacts>(
             name: column.name.to_vec(),
             visibility: ColumnVisibility::Visible,
             not_null_for_read: false,
+            auto_increment: false,
             generated: false,
             ty: json_table_column_type(column),
         })
@@ -1035,6 +1037,7 @@ fn bind_unnest_source<'sql, C: CatalogSnapshot + ParameterFacts>(
             name: name.to_vec(),
             visibility: ColumnVisibility::Visible,
             not_null_for_read: false,
+            auto_increment: false,
             generated: false,
             ty,
         });
@@ -1072,6 +1075,7 @@ pub(crate) fn query_output_column(
         name: name.to_vec(),
         visibility: ColumnVisibility::Visible,
         not_null_for_read: !ty.nullable,
+        auto_increment: false,
         generated: false,
         ty,
     }

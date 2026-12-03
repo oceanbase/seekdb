@@ -91,6 +91,7 @@ pub enum Predicate {
         operand: Expression,
         negated: bool,
     },
+    AutoIncrementNullTest { operand: Expression, match_last_insert_id: bool },
     Compare {
         operator: Comparison,
         left: Expression,
@@ -117,18 +118,29 @@ pub enum Predicate {
 }
 
 impl Predicate {
-    fn null_test(operand: Expression, negated: bool, location: ColumnScope, scope: &Namespace<'_, '_>) -> Self {
-        let zero = match &operand {
+    fn null_test(
+        operand: Expression, negated: bool, location: ColumnScope, scope: &Namespace<'_, '_>,
+        sql_auto_is_null: bool,
+    ) -> Self {
+        let column = match &operand {
             Expression::Column(ValueRef::Column(reference)) if location == ColumnScope::Where && !negated => {
                 let table = &scope.tables[reference.relation.0];
-                crate::BoundTemporalLiteral::zero_date(reference.ty.scalar).filter(|_| {
-                    matches!(table.relation, crate::BoundRelation::Table(_))
-                        && table.columns.iter().any(|column| column.id == reference.id && column.not_null_for_read)
-                })
+                match table.relation {
+                    crate::BoundRelation::Table(_) => table.columns.iter().find(|column| column.id == reference.id),
+                    _ => None,
+                }
             }
             _ => None,
         };
-        let Some(zero) = zero else { return Self::NullTest { operand, negated }; };
+        let zero = column.filter(|column| column.not_null_for_read)
+            .and_then(|column| crate::BoundTemporalLiteral::zero_date(column.ty.scalar));
+        let Some(zero) = zero else {
+            return if column.is_some_and(|column| column.auto_increment) {
+                Self::AutoIncrementNullTest { operand, match_last_insert_id: sql_auto_is_null }
+            } else {
+                Self::NullTest { operand, negated }
+            };
+        };
         // Outer joins still need the ordinary null test for null-extended rows.
         let null = Self::NullTest { operand: operand.clone(), negated: false };
         let equal = Self::Compare {
@@ -190,7 +202,8 @@ impl Predicate {
 
     pub(crate) fn any_operand(&self, mut test: impl FnMut(&Expression) -> bool) -> bool {
         match self {
-            Self::NullTest { operand, .. } | Self::Not(operand) | Self::Truth(operand)
+            Self::NullTest { operand, .. } | Self::AutoIncrementNullTest { operand, .. }
+            | Self::Not(operand) | Self::Truth(operand)
             | Self::Exists { query: operand, .. } => {
                 test(operand)
             }
@@ -215,7 +228,8 @@ impl Predicate {
     pub(crate) fn ty(&self) -> ColumnType {
         let nullable = !matches!(
             self,
-            Self::NullTest { .. } | Self::Exists { .. }
+            Self::NullTest { .. } | Self::AutoIncrementNullTest { match_last_insert_id: false, .. }
+                | Self::Exists { .. }
                 | Self::Compare {
                     operator: Comparison::NullSafeEqual,
                     ..
@@ -339,7 +353,9 @@ impl<'sql> PredicateInput<'sql> {
             };
         }
         let predicate = match self {
-            Self::NullTest(value, negated) => Predicate::null_test(bind!(value), *negated, location, scope),
+            Self::NullTest(value, negated) => {
+                Predicate::null_test(bind!(value), *negated, location, scope, context.sql_auto_is_null)
+            }
             Self::Truth(value) => Predicate::Truth(bind!(value)),
             Self::Not(value) => {
                 let value = bind!(value);

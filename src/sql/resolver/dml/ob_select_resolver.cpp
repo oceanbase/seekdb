@@ -1113,7 +1113,7 @@ binding::TableFacts binding::CatalogReader::read_table_facts(const ObTableSchema
           map_key_scalar, map_key_width};
       facts.columns.push_back(CatalogColumn{column->get_column_id(),
           copy_name(column->get_column_name_str()), column->is_hidden(), column->is_invisible_column(), column->is_not_null_for_read(),
-          column->is_generated_column(), type});
+          column->is_autoincrement(), column->is_generated_column(), type});
     }
   }
   if (OB_ITER_END != ret) {
@@ -1246,6 +1246,7 @@ int binding::bind(const peg::Node &syntax, const ObResolverParams &params,
   int ret = OB_SUCCESS;
   bool decimal_literals = false;
   bool mysql_dates = false;
+  bool sql_auto_is_null = false;
   int64_t div_precision_increment = 0;
   ObNameCaseMode case_mode = OB_NAME_CASE_INVALID;
   ObCollationType collation = CS_TYPE_INVALID;
@@ -1254,6 +1255,7 @@ int binding::bind(const peg::Node &syntax, const ObResolverParams &params,
   OZ(params.session_info_->get_name_case_mode(case_mode));
   OZ(params.session_info_->get_collation_connection(collation));
   OZ(params.session_info_->get_div_precision_increment(div_precision_increment));
+  OZ(params.session_info_->get_sql_auto_is_null(sql_auto_is_null));
   int64_t inlist_threshold = params.session_info_->get_inlist_rewrite_threshold();
   bool allow_stored_rowid_hint = false;
   if (params.query_ctx_ != nullptr) {
@@ -1274,7 +1276,7 @@ int binding::bind(const peg::Node &syntax, const ObResolverParams &params,
   const stmt::StmtType statement_type = params.session_info_->get_stmt_type();
   const bool infer_decimal_integer = decimal_literals
       && !ObStmt::is_ddl_stmt(statement_type, true) && !ObStmt::is_show_stmt(statement_type);
-  const Context context{decimal_literals, infer_decimal_integer,
+  const Context context{decimal_literals, sql_auto_is_null, infer_decimal_integer,
       params.session_info_->get_min_const_integer_precision(),
       is_no_unsigned_subtraction(params.session_info_->get_sql_mode()), static_cast<int16_t>(div_precision_increment),
       static_cast<size_t>(std::max<int64_t>(0, inlist_threshold)),
@@ -2567,6 +2569,12 @@ int BoundExpressions::lower_operation(const binding::OperationBinding &operation
     } else if (kind == Kind::IsNull || kind == Kind::IsNotNull) {
       OZ(ObRawExprUtils::build_is_not_null_expr(
           *params.expr_factory_, left, kind == Kind::IsNotNull, expr));
+    } else if (kind == Kind::AutoIncrementIsNull || kind == Kind::EqualLastInsertId) {
+      OZ(ObRawExprUtils::build_is_not_null_expr(*params.expr_factory_, left, false, expr));
+      if (kind == Kind::EqualLastInsertId) {
+        OZ(ObRawExprUtils::build_equal_last_insert_id_expr(*params.expr_factory_, expr, params.session_info_));
+      }
+      OX(stmt.set_affected_last_insert_id(true));
     } else if (kind == Kind::Not || kind == Kind::BitNot || kind == Kind::Negate || kind == Kind::Exists
                || kind == Kind::NotExists || kind == Kind::Any || kind == Kind::All) {
       OZ(build_unary_operation(*params.expr_factory_, type, left, expr));

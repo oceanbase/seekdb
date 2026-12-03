@@ -250,13 +250,16 @@ impl Node {
 
     pub fn null_test(&self) -> Option<(&Self, bool)> {
         let node = self.unparenthesized();
-        if node.kind == Kind::Is && crate::expression::is_test(node).kind == Kind::Null {
-            Some((
+        match node.kind {
+            Kind::Is if crate::expression::is_test(node).kind == Kind::Null => Some((
                 crate::expression::predicate_subject(node),
                 crate::expression::predicate_negated(node),
-            ))
-        } else {
-            None
+            )),
+            Kind::IsNull if crate::expression::aggregate_quantifier(node) == ffi::AggregateQuantifier::Default => {
+                let [subject] = crate::expression::call_arguments(node) else { return None; };
+                Some((subject, false))
+            }
+            _ => None,
         }
     }
 

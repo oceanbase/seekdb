@@ -195,6 +195,8 @@ mod ffi {
         Modulo,
         IsNull,
         IsNotNull,
+        AutoIncrementIsNull,
+        EqualLastInsertId,
         Equal,
         NullSafeEqual,
         NotEqual,
@@ -373,6 +375,7 @@ mod ffi {
         hidden: bool,
         invisible: bool,
         not_null_for_read: bool,
+        auto_increment: bool,
         generated: bool,
         ty: TypeFacts,
     }
@@ -1009,6 +1012,7 @@ mod ffi {
 
     struct Context {
         decimal_literals: bool,
+        sql_auto_is_null: bool,
         infer_decimal_integer: bool,
         min_integer_precision: i16,
         no_unsigned_subtraction: bool,
@@ -1795,6 +1799,7 @@ fn table_lookup(facts: ffi::TableFacts) -> Result<RelationLookup, i32> {
                         ColumnVisibility::Visible
                     },
                     not_null_for_read: column.not_null_for_read,
+                    auto_increment: column.auto_increment,
                     generated: column.generated,
                     ty: column_type(column.ty),
                 })
@@ -2201,6 +2206,7 @@ unsafe fn bind_statement(
         query: QueryContext {
             decimal_literals: modes.decimal_literals,
             mysql_dates: modes.mysql_dates,
+            sql_auto_is_null: modes.sql_auto_is_null,
             temporal_converter: Some(&temporal_converter),
             view_definitions: view_definitions.as_ref(),
             creating_view: (!input.creating_view.name.is_empty()).then_some(TableName {
@@ -3737,6 +3743,12 @@ impl EncodedExpressions {
         let (kind, left, right, extra) = match predicate {
             Predicate::NullTest { operand, negated } => (
                 if negated { K::IsNotNull } else { K::IsNull },
+                operand,
+                Null,
+                Vec::new(),
+            ),
+            Predicate::AutoIncrementNullTest { operand, match_last_insert_id } => (
+                if match_last_insert_id { K::EqualLastInsertId } else { K::AutoIncrementIsNull },
                 operand,
                 Null,
                 Vec::new(),

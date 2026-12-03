@@ -110,7 +110,7 @@ pub(crate) fn bind_values_table<'sql, C: crate::BindingCatalog>(
         }
         Column {
             id: index as u64, name: values_column_name(index), visibility: ColumnVisibility::Visible,
-            not_null_for_read: !column.ty.nullable, generated: false, ty: column.ty,
+            not_null_for_read: !column.ty.nullable, auto_increment: false, generated: false, ty: column.ty,
         }
     }).collect();
     Ok(Some((crate::BoundRelation::Values { column_types, cells, generated: None }, columns)))

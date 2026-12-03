@@ -110,6 +110,7 @@ impl<C: CatalogSnapshot + ParameterFacts> BindingCatalog for C {}
 pub struct QueryContext<'a> {
     pub decimal_literals: bool,
     pub mysql_dates: bool,
+    pub sql_auto_is_null: bool,
     pub temporal_converter: Option<&'a dyn TemporalConverter>,
     pub view_definitions: Option<&'a ViewDefinitions>,
     pub infer_decimal_integer: bool,
@@ -148,6 +149,7 @@ impl Default for QueryContext<'_> {
         Self {
             decimal_literals: false,
             mysql_dates: false,
+            sql_auto_is_null: false,
             temporal_converter: None,
             view_definitions: None,
             infer_decimal_integer: false,
