@@ -788,13 +788,6 @@ private:
       const transaction::tablelock::ObTableLockPriority lock_priority,
       int64_t &timeout_us,
       transaction::tablelock::ObTableLockOwnerID &owner_id);
-  int calc_partition_object_id_cnt_(
-      const ObPartitionSchema &partition_schema,
-      const bool gen_subpart_only,
-      int64_t &object_cnt);
-  int calc_table_tablet_id_cnt_(
-      const ObTableSchema &table_schema,
-      uint64_t &tablet_cnt);
   int check_alter_domain_column_allowed(
       obcall::ObAlterTableArg &alter_table_arg,
       const ObTableSchema *orig_table_schema);

@@ -138,6 +138,82 @@ PrimaryKeyCatalogBool read_execution_primary_child_rowkey(const PrimaryKeyExecut
                                  : PrimaryKeyCatalogBool{OB_SUCCESS, child_column->is_rowkey_column()};
 }
 
+struct PartitionIdentifierSchema
+{
+  const schema::ObPartitionSchema &schema;
+};
+
+int64_t read_identifier_leaves(const PartitionIdentifierSchema &source) noexcept
+{
+  const auto &schema = source.schema;
+  if (schema.get_part_level() == schema::PARTITION_LEVEL_TWO
+      && schema.get_partition_num() > 0 && schema.get_part_array() == nullptr) {
+    return -1;
+  }
+  return schema.get_all_part_num();
+}
+
+struct PartitionIdentifierWriter
+{
+  schema::ObPartitionSchema &schema;
+  schema::ObTableSchema *table;
+  ObIDGenerator *ids;
+  bool objects;
+};
+
+IdentifierChildren read_identifier_children(const PartitionIdentifierWriter &writer, int64_t parent) noexcept
+{
+  const auto *part = writer.schema.get_part_array()[parent];
+  return part == nullptr ? IdentifierChildren{OB_ERR_UNEXPECTED, 0, false, 0}
+      : IdentifierChildren{OB_SUCCESS, part->get_subpartition_num(),
+                           part->get_subpart_array() != nullptr, part->get_part_id()};
+}
+
+int32_t assign_partition_identifier(PartitionIdentifierWriter &writer, IdentifierTarget target,
+                                    int64_t parent, int64_t child) noexcept
+{
+  int ret = OB_SUCCESS;
+  uint64_t id = OB_INVALID_ID;
+  switch (target) {
+    case IdentifierTarget::SchemaId:
+      writer.table->set_tablet_id(writer.table->get_table_id());
+      break;
+    case IdentifierTarget::Table:
+      if (OB_FAIL(writer.ids->next(id))) {
+      } else {
+        writer.table->set_tablet_id(id);
+      }
+      break;
+    case IdentifierTarget::Parent: {
+      auto *part = writer.schema.get_part_array()[parent];
+      if (OB_ISNULL(part)) {
+        ret = OB_ERR_UNEXPECTED;
+      } else if (OB_FAIL(writer.ids->next(id))) {
+      } else if (writer.objects) {
+        part->set_part_id(id);
+      } else {
+        part->set_tablet_id(id);
+      }
+      break;
+    }
+    case IdentifierTarget::Child: {
+      auto *part = writer.schema.get_part_array()[parent];
+      auto *subpart = part->get_subpart_array()[child];
+      if (OB_ISNULL(subpart)) {
+        ret = OB_ERR_UNEXPECTED;
+      } else if (OB_FAIL(writer.ids->next(id))) {
+      } else if (writer.objects) {
+        subpart->set_part_id(part->get_part_id());
+        subpart->set_sub_part_id(id);
+      } else {
+        subpart->set_tablet_id(id);
+      }
+      break;
+    }
+  }
+  return ret;
+}
+
 struct PartitionRemovalCatalog
 {
   const schema::ObTableSchema &original;
@@ -667,6 +743,49 @@ int ObDDLService::check_create_with_db_id(ObDatabaseSchema &schema)
   return ret;
 }
 
+static sql::command::IdentifierPlan identifier_plan(
+    const ObPartitionSchema &schema, const ObTableSchema *table, bool children_only)
+{
+  using Level = sql::command::IdentifierPartitionLevel;
+  auto level = Level::Invalid;
+  switch (schema.get_part_level()) {
+    case PARTITION_LEVEL_ZERO: level = Level::Table; break;
+    case PARTITION_LEVEL_ONE: level = Level::Partition; break;
+    case PARTITION_LEVEL_TWO: level = Level::Subpartition; break;
+    default: break;
+  }
+  const sql::command::IdentifierFacts facts{
+      level,
+      is_inner_table(schema.get_table_id()),
+      is_sys_table(schema.get_table_id()),
+      table != nullptr && (table->is_vir_table() || table->is_view_table()),
+      schema.get_partition_num(),
+      schema.get_first_part_num(),
+  };
+  return sql::command::plan_partition_identifiers({schema}, facts, table == nullptr, children_only);
+}
+
+static int identifier_plan_error(sql::command::IdentifierStatus status)
+{
+  using Status = sql::command::IdentifierStatus;
+  switch (status) {
+    case Status::Valid: return OB_SUCCESS;
+    case Status::InvalidLayout: return OB_ERR_UNEXPECTED;
+    case Status::InvalidCount: return OB_INVALID_ARGUMENT;
+  }
+  return OB_ERR_UNEXPECTED;
+}
+
+static int apply_identifier_plan(ObPartitionSchema &schema, ObTableSchema *table,
+                                 ObIDGenerator *ids, sql::command::IdentifierRoute route)
+{
+  const bool objects = table == nullptr;
+  sql::command::PartitionIdentifierWriter writer{schema, table, ids, objects};
+  const auto result = sql::command::apply_partition_identifiers(
+      writer, route, objects, schema.get_partition_num(), schema.get_part_array() != nullptr);
+  return result.code != OB_SUCCESS ? result.code : identifier_plan_error(result.status);
+}
+
 int ObDDLService::generate_object_id_for_partition_schemas(
     ObIArray<ObTableSchema> &partition_schemas)
 {
@@ -676,10 +795,10 @@ int ObDDLService::generate_object_id_for_partition_schemas(
 
   for (int64_t i = 0; OB_SUCC(ret) && i < partition_schemas.count(); i++) {
     const ObTableSchema &partition_schema = partition_schemas.at(i);
-    int64_t object_cnt = 0;
-    if (OB_FAIL(calc_partition_object_id_cnt_(partition_schema, gen_subpart_only, object_cnt))) {
+    const auto plan = identifier_plan(partition_schema, nullptr, gen_subpart_only);
+    if (OB_FAIL(identifier_plan_error(plan.status))) {
     } else {
-      total_object_cnt += object_cnt;
+      total_object_cnt += plan.count;
     }
   } // end for
 
@@ -728,116 +847,33 @@ int ObDDLService::get_lock_argument_for_rename_(
   return ret;
 }
 
-int ObDDLService::calc_partition_object_id_cnt_(
-    const ObPartitionSchema &partition_schema,
-    const bool gen_subpart_only,
-    int64_t &object_cnt)
-{
-  int ret = OB_SUCCESS;
-  const int64_t schema_id = partition_schema.get_table_id();
-  const ObPartitionLevel part_level = partition_schema.get_part_level();
-  const int64_t partition_num = partition_schema.get_partition_num();
-  const int64_t first_part_num = partition_schema.get_first_part_num();
-  object_cnt = 0;
-  if (OB_UNLIKELY(part_level >= PARTITION_LEVEL_MAX)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (is_inner_table(schema_id)
-             || PARTITION_LEVEL_ZERO == part_level) {
-    // 1. For non-partitioned schemas'(include view、virtual table):
-    //    object_id is equal to its schema_id.
-    // 2. For partitioned virtual table(list columns only):
-    //    object_id for its partition is hard code by schema.
-    // For the above reasons, we won't allocate object_id for the table.
-    object_cnt = 0;
-  } else if (OB_UNLIKELY(first_part_num != partition_num)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_UNLIKELY(0 >= (object_cnt = partition_schema.get_all_part_num()))) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (PARTITION_LEVEL_TWO == part_level && !gen_subpart_only) {
-    object_cnt += first_part_num;
-  }
-  return ret;
-}
-
-// Actually, object_id can be allocated within the same ddl trans.
-// To avoid refactor more codes, generate_object_id_for_partition_schema() should be called with generate_tablet_id().
-//
-// [@input]gen_subpart_only:
-// - True  : for add/drop subpartition situations, part_id is valid and should not be generated again.
-// - False : other situations.
 int ObDDLService::generate_object_id_for_partition_schema(
     ObPartitionSchema &partition_schema,
-    const bool gen_subpart_only /* = false */,
-    ObIDGenerator *batch_id_generator /* = NULL */)
+    const bool gen_subpart_only,
+    ObIDGenerator *batch_id_generator)
 {
   int ret = OB_SUCCESS;
-  
-  // table_id
-  const int64_t schema_id = partition_schema.get_table_id();
-  ObPartitionLevel part_level = partition_schema.get_part_level();
-  ObPartition** part_array = partition_schema.get_part_array();
-  int64_t partition_num = partition_schema.get_partition_num();
-  int64_t object_cnt = 0;
-  if (OB_FAIL(calc_partition_object_id_cnt_(partition_schema, gen_subpart_only, object_cnt))) {
-  } else if (0 == object_cnt) {
-    // skip
-  } else if (OB_ISNULL(part_array)) {
+  const auto plan = identifier_plan(partition_schema, nullptr, gen_subpart_only);
+  if (OB_FAIL(identifier_plan_error(plan.status))) {
+  } else if (plan.count == 0) {
+  } else if (OB_ISNULL(partition_schema.get_part_array())) {
     ret = OB_ERR_UNEXPECTED;
   } else {
-    ObIDGenerator tmp_id_generator;
-    if (OB_ISNULL(batch_id_generator)) {
+    ObIDGenerator temporary;
+    if (batch_id_generator == nullptr) {
       ObObjectID max_object_id = OB_INVALID_ID;
       ObObjectID min_object_id = OB_INVALID_ID;
       if (OB_ISNULL(schema_service_) || OB_ISNULL(schema_service_->get_schema_service())) {
         ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(schema_service_->get_schema_service()
-                         ->fetch_new_partition_ids(object_cnt, max_object_id))) {
-      } else if (OB_UNLIKELY(0 >= (min_object_id = max_object_id - object_cnt + 1))) {
+      } else if (OB_FAIL(schema_service_->get_schema_service()->fetch_new_partition_ids(plan.count, max_object_id))) {
+      } else if (OB_UNLIKELY(0 >= (min_object_id = max_object_id - plan.count + 1))) {
         ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(tmp_id_generator.init(1/*step*/, min_object_id, max_object_id))) {
+      } else if (OB_FAIL(temporary.init(1, min_object_id, max_object_id))) {
       }
     }
-
-    ObObjectID object_id = OB_INVALID_ID;
-    ObIDGenerator &id_generator = OB_ISNULL(batch_id_generator) ?
-                                  tmp_id_generator :
-                                  *batch_id_generator;
-    // 1. generate object_id for partitions
-    if (OB_SUCC(ret) && !gen_subpart_only) {
-      for (int64_t i = 0; OB_SUCC(ret) && i < partition_num; i++) {
-        ObPartition* part = part_array[i];
-        if (OB_ISNULL(part)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (OB_FAIL(id_generator.next(object_id))) {
-        } else {
-          part->set_part_id(object_id);
-        }
-      } // end for
-    }
-    // 2. generate object_id for subpartitions
-    if (OB_SUCC(ret) && PARTITION_LEVEL_TWO == part_level) {
-      for (int64_t i = 0; OB_SUCC(ret) && i < partition_num; i++) {
-        ObPartition* part = part_array[i];
-        if (OB_ISNULL(part)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (OB_UNLIKELY(part->get_part_id() <= 0)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (OB_ISNULL(part->get_subpart_array())
-                   || part->get_subpartition_num() <= 0) {
-          ret = OB_ERR_UNEXPECTED;
-        } else {
-          for (int64_t j = 0; OB_SUCC(ret) && j < part->get_subpartition_num(); j++) {
-            ObSubPartition *subpart = part->get_subpart_array()[j];
-            if (OB_ISNULL(subpart)) {
-              ret = OB_ERR_UNEXPECTED;
-            } else if (OB_FAIL(id_generator.next(object_id))) {
-            } else {
-              subpart->set_part_id(part->get_part_id());
-              subpart->set_sub_part_id(object_id);
-            }
-          } // end for subpart
-        }
-      } // end for part
+    if (OB_SUCC(ret)) {
+      ret = apply_identifier_plan(partition_schema, nullptr,
+          batch_id_generator == nullptr ? &temporary : batch_id_generator, plan.route);
     }
   }
   return ret;
@@ -855,10 +891,10 @@ int ObDDLService::generate_tables_tablet_id(ObIArray<ObTableSchema> &table_schem
 
   for (int64_t i = 0; OB_SUCC(ret) && i < table_schemas.count(); i++) {
     const ObTableSchema &table_schema = table_schemas.at(i);
-    uint64_t tablet_cnt = 0;
-    if (OB_FAIL(calc_table_tablet_id_cnt_(table_schema, tablet_cnt))) {
+    const auto plan = identifier_plan(table_schema, &table_schema, false);
+    if (OB_FAIL(identifier_plan_error(plan.status))) {
     } else {
-      total_tablet_cnt += tablet_cnt;
+      total_tablet_cnt += plan.count;
     }
   }
 
@@ -879,96 +915,29 @@ int ObDDLService::generate_tables_tablet_id(ObIArray<ObTableSchema> &table_schem
   return ret;
 }
 
-int ObDDLService::calc_table_tablet_id_cnt_(
-    const ObTableSchema &table_schema,
-    uint64_t &tablet_cnt)
-{
-  int ret = OB_SUCCESS;
-  tablet_cnt = 0;
-  if (is_sys_table(table_schema.get_table_id())
-      || table_schema.is_vir_table()
-      || table_schema.is_view_table()) {
-    // 1. sys table use table_id as tablet_id
-    // Virtual tables and views do not have tablet IDs.
-  } else if (OB_UNLIKELY((tablet_cnt = table_schema.get_all_part_num()) <= 0)) {
-    ret = OB_ERR_UNEXPECTED;
-  }
-  return ret;
-}
-
 int ObDDLService::generate_tablet_id(
     ObTableSchema &table_schema,
-    ObIDGenerator *batch_id_generator /* = NULL*/)
+    ObIDGenerator *batch_id_generator)
 {
   int ret = OB_SUCCESS;
-  uint64_t tablet_num = OB_INVALID_ID;
-  if (is_sys_table(table_schema.get_table_id())) {
-    table_schema.set_tablet_id(table_schema.get_table_id());
-  } else if (OB_FAIL(calc_table_tablet_id_cnt_(table_schema, tablet_num))) {
-  } else if (0 == tablet_num) {
-    // skip
+  const auto plan = identifier_plan(table_schema, &table_schema, false);
+  if (OB_FAIL(identifier_plan_error(plan.status))) {
+  } else if (plan.count == 0) {
+    ret = apply_identifier_plan(table_schema, &table_schema, nullptr, plan.route);
   } else {
-    ObIDGenerator tmp_id_generator;
-    if (OB_ISNULL(batch_id_generator)) {
-      
+    ObIDGenerator temporary;
+    if (batch_id_generator == nullptr) {
       uint64_t min_tablet_id = OB_INVALID_ID;
-      uint64_t max_tablet_id = OB_INVALID_ID;
       if (OB_ISNULL(schema_service_) || OB_ISNULL(schema_service_->get_schema_service())) {
         ret = OB_ERR_UNEXPECTED;
         LOG_ERROR("schema service is null", KR(ret), KP_(schema_service));
-      } else if (OB_FAIL(schema_service_->get_schema_service()->fetch_new_tablet_ids(tablet_num, min_tablet_id))) {
-      } else if (FALSE_IT(max_tablet_id = min_tablet_id + tablet_num - 1)) {
-      } else if (OB_FAIL(tmp_id_generator.init(1/*step*/, min_tablet_id, max_tablet_id))) {
+      } else if (OB_FAIL(schema_service_->get_schema_service()->fetch_new_tablet_ids(plan.count, min_tablet_id))) {
+      } else if (OB_FAIL(temporary.init(1, min_tablet_id, min_tablet_id + plan.count - 1))) {
       }
     }
-
-    ObIDGenerator &id_generator = OB_ISNULL(batch_id_generator) ?
-                                  tmp_id_generator :
-                                  *batch_id_generator;
-    uint64_t new_tablet_id = OB_INVALID_ID;
-    ObPartitionLevel part_level = table_schema.get_part_level();
-    if (OB_FAIL(ret)) {
-    } else if (OB_UNLIKELY(part_level >= PARTITION_LEVEL_MAX)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (PARTITION_LEVEL_ZERO == part_level) {
-      if (OB_FAIL(id_generator.next(new_tablet_id))) {
-      } else {
-        (void) table_schema.set_tablet_id(new_tablet_id);
-      }
-    } else {
-      ObPartition **part_array = table_schema.get_part_array();
-      int64_t part_num = table_schema.get_partition_num();
-      if (OB_ISNULL(part_array)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        for (int64_t i = 0; i < part_num && OB_SUCC(ret); i++) {
-          if (OB_ISNULL(part_array[i])) {
-            ret = OB_ERR_UNEXPECTED;
-          } else if (PARTITION_LEVEL_ONE == part_level) {
-            if (OB_FAIL(id_generator.next(new_tablet_id))) {
-            } else {
-              part_array[i]->set_tablet_id(new_tablet_id);
-            }
-          } else if (PARTITION_LEVEL_TWO == part_level) {
-            ObSubPartition **sub_part_array = part_array[i]->get_subpart_array();
-            int64_t sub_part_num = part_array[i]->get_subpartition_num();
-            if (OB_ISNULL(sub_part_array)) {
-              ret = OB_ERR_UNEXPECTED;
-            } else {
-              for (int64_t j = 0; j < sub_part_num && OB_SUCC(ret); j++) {
-                if (OB_ISNULL(sub_part_array[j])) {
-                  ret = OB_ERR_UNEXPECTED;
-                } else if (OB_FAIL(id_generator.next(new_tablet_id))) {
-                } else {
-                  sub_part_array[j]->set_tablet_id(new_tablet_id);
-                }
-              } // end for
-            }
-          } else {
-            ret = OB_NOT_SUPPORTED;
-          }
-        } // end for
-      }
+    if (OB_SUCC(ret)) {
+      ret = apply_identifier_plan(table_schema, &table_schema,
+          batch_id_generator == nullptr ? &temporary : batch_id_generator, plan.route);
     }
   }
   return ret;

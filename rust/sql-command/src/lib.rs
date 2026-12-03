@@ -45,6 +45,7 @@ mod partition_append;
 mod partition_bound_order;
 pub mod partition_definition;
 mod partition_expression;
+mod partition_identifiers;
 pub mod partition_keys;
 mod primary_key;
 mod partition_list_membership;

@@ -885,4 +885,36 @@ p2	se	3	1
 p2	sf	3	2
 区域	s_zone	4	1
 DROP TABLE append_routes;
+CREATE TABLE pi_plain (a INT PRIMARY KEY);
+CREATE TABLE pi_flat (a INT PRIMARY KEY) PARTITION BY RANGE(a) (PARTITION fp0 VALUES LESS THAN(10),PARTITION fp1 VALUES LESS THAN(20),PARTITION fp2 VALUES LESS THAN(30));
+CREATE TABLE pi_children (a INT,b INT,PRIMARY KEY(a,b)) PARTITION BY RANGE(a) SUBPARTITION BY LIST(b) (   PARTITION cp0 VALUES LESS THAN(10) (SUBPARTITION cs0 VALUES IN(1),SUBPARTITION cs1 VALUES IN(2)),   PARTITION cp1 VALUES LESS THAN(20) (SUBPARTITION cs2 VALUES IN(1),SUBPARTITION cs3 VALUES IN(2)));
+INSERT INTO pi_plain VALUES(1);
+INSERT INTO pi_flat VALUES(1),(11),(21);
+INSERT INTO pi_children VALUES(1,1),(1,2),(11,1),(11,2);
+CREATE TABLE pi_saved (name VARCHAR(32) PRIMARY KEY,obj BIGINT,tablet BIGINT);
+INSERT INTO pi_saved SELECT P.part_name,P.part_id,P.tablet_id FROM oceanbase.__all_part P JOIN oceanbase.__all_table T USING(table_id) WHERE T.table_name IN('pi_flat','pi_children');
+INSERT INTO pi_saved SELECT P.sub_part_name,P.sub_part_id,P.tablet_id FROM oceanbase.__all_sub_part P JOIN oceanbase.__all_table T USING(table_id) WHERE T.table_name='pi_children';
+SELECT COUNT(*),COUNT(DISTINCT obj) FROM pi_saved;
+COUNT(*)	COUNT(DISTINCT obj)
+9	9
+ALTER TABLE pi_flat ADD PARTITION (PARTITION fp3 VALUES LESS THAN(40));
+ALTER TABLE pi_children MODIFY PARTITION cp0 ADD SUBPARTITION (SUBPARTITION cs4 VALUES IN(3));
+ALTER TABLE pi_flat TRUNCATE PARTITION fp1;
+ALTER TABLE pi_children TRUNCATE SUBPARTITION cs2;
+SELECT P.part_name,P.part_idx,P.part_id=S.obj AS same_id,P.tablet_id=S.tablet AS same_tablet   FROM oceanbase.__all_part P JOIN oceanbase.__all_table T USING(table_id) LEFT JOIN pi_saved S ON S.name=P.part_name  WHERE T.table_name IN('pi_flat','pi_children') ORDER BY P.part_name;
+part_name	part_idx	same_id	same_tablet
+cp0	0	1	1
+cp1	1	1	1
+fp0	0	1	1
+fp1	1	0	0
+fp2	2	1	1
+fp3	3	NULL	NULL
+SELECT P.sub_part_name,P.sub_part_idx,P.sub_part_id=S.obj AS same_id,P.tablet_id=S.tablet AS same_tablet   FROM oceanbase.__all_sub_part P JOIN oceanbase.__all_table T USING(table_id) LEFT JOIN pi_saved S ON S.name=P.sub_part_name  WHERE T.table_name='pi_children' ORDER BY P.sub_part_name;
+sub_part_name	sub_part_idx	same_id	same_tablet
+cs0	0	1	1
+cs1	1	1	1
+cs2	0	0	0
+cs3	1	1	1
+cs4	2	NULL	NULL
+DROP TABLE pi_plain, pi_flat, pi_children, pi_saved;
 DROP DATABASE ddl_partition_binding;

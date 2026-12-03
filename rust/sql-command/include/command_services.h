@@ -337,6 +337,14 @@ PrimaryKeyCatalogBool read_execution_primary_child_rowkey(const PrimaryKeyExecut
     size_t foreign_key, size_t column) noexcept;
 struct PrimaryRoutingColumns;
 struct PartitionRemovalCatalog;
+struct PartitionIdentifierSchema;
+struct PartitionIdentifierWriter;
+struct IdentifierChildren;
+enum class IdentifierTarget : uint8_t;
+int64_t read_identifier_leaves(const PartitionIdentifierSchema &schema) noexcept;
+IdentifierChildren read_identifier_children(const PartitionIdentifierWriter &writer, int64_t parent) noexcept;
+int32_t assign_partition_identifier(PartitionIdentifierWriter &writer, IdentifierTarget target,
+                                    int64_t parent, int64_t child) noexcept;
 struct PartitionAppendCatalog;
 struct CatalogAppendParent;
 struct CatalogAppendGroup;

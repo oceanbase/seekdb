@@ -2393,6 +2393,25 @@ mod ffi {
         status: CatalogAppendStatus,
         assignments: Vec<CatalogAppendAssignment>,
     }
+    enum IdentifierPartitionLevel { Table, Partition, Subpartition, Invalid }
+    struct IdentifierFacts {
+        level: IdentifierPartitionLevel,
+        inner: bool,
+        system: bool,
+        virtual_or_view: bool,
+        parents: i64,
+        configured_parents: i64,
+    }
+    enum IdentifierRoute { Skip, SchemaId, Table, Parents, Children, ParentsThenChildren, Invalid }
+    enum IdentifierStatus { Valid, InvalidLayout, InvalidCount }
+    struct IdentifierPlan {
+        status: IdentifierStatus,
+        route: IdentifierRoute,
+        count: i64,
+    }
+    enum IdentifierTarget { SchemaId, Table, Parent, Child }
+    struct IdentifierChildren { code: i32, count: i64, has_array: bool, parent_id: i64 }
+    struct IdentifierApplyResult { code: i32, status: IdentifierStatus }
     struct CatalogPartitionRoutingResult {
         check: CatalogRemovalResult,
         slots: Vec<i64>,
@@ -3743,6 +3762,15 @@ mod ffi {
         type PrimaryRoutingColumns;
         type PartitionRemovalCatalog;
         type PartitionAppendCatalog;
+        type PartitionIdentifierSchema;
+        type PartitionIdentifierWriter;
+        fn read_identifier_leaves(schema: &PartitionIdentifierSchema) -> i64;
+        fn read_identifier_children(
+            writer: &PartitionIdentifierWriter, parent: i64,
+        ) -> IdentifierChildren;
+        fn assign_partition_identifier(
+            writer: Pin<&mut PartitionIdentifierWriter>, target: IdentifierTarget, parent: i64, child: i64,
+        ) -> i32;
         fn read_append_parent(
             catalog: &PartitionAppendCatalog, proposed: bool, slot: i64,
         ) -> CatalogAppendParent<'_>;
@@ -4660,6 +4688,13 @@ mod ffi {
         fn plan_catalog_partition_append_indexes(
             catalog: &PartitionAppendCatalog, subpartition: bool, composite: bool, requests: i64, existing: i64,
         ) -> CatalogAppendIndexPlan;
+        fn plan_partition_identifiers(
+            schema: &PartitionIdentifierSchema, facts: IdentifierFacts, objects: bool, children_only: bool,
+        ) -> IdentifierPlan;
+        fn apply_partition_identifiers(
+            writer: Pin<&mut PartitionIdentifierWriter>, route: IdentifierRoute, objects: bool,
+            parents: i64, has_parts: bool,
+        ) -> IdentifierApplyResult;
         fn map_local_index_partition_names(
             catalog: Pin<&mut LocalIndexPartitionCatalog>, context: LocalIndexPartitionContext, subpartition: bool,
         ) -> LocalIndexPartitionResult;
@@ -10549,6 +10584,93 @@ impl crate::partition_append::IndexCatalog for ffi::PartitionAppendCatalog {
         let fact = ffi::read_append_proposed_child_index(self, parent, child);
         service_result(fact.code).map(|()| fact.index)
     }
+}
+
+fn plan_partition_identifiers(
+    schema: &ffi::PartitionIdentifierSchema, facts: ffi::IdentifierFacts, objects: bool, children_only: bool,
+) -> ffi::IdentifierPlan {
+    use crate::partition_identifiers::{self, Error, Facts, Level, Request, Route};
+    use ffi::{IdentifierPartitionLevel as WireLevel, IdentifierRoute as Wire, IdentifierStatus as Status};
+    let facts = Facts {
+        level: match facts.level {
+            WireLevel::Table => Level::Table,
+            WireLevel::Partition => Level::Partition,
+            WireLevel::Subpartition => Level::Subpartition,
+            _ => Level::Invalid,
+        },
+        inner: facts.inner,
+        system: facts.system,
+        virtual_or_view: facts.virtual_or_view,
+        parents: facts.parents,
+        configured_parents: facts.configured_parents,
+    };
+    let request = if objects { Request::Objects { children_only } } else { Request::Tablets };
+    let (status, route, count) = match partition_identifiers::plan(facts, request, || ffi::read_identifier_leaves(schema)) {
+        Ok(plan) => (Status::Valid, match plan.route {
+            Route::Skip => Wire::Skip,
+            Route::SchemaId => Wire::SchemaId,
+            Route::Table => Wire::Table,
+            Route::Parents => Wire::Parents,
+            Route::Children => Wire::Children,
+            Route::ParentsThenChildren => Wire::ParentsThenChildren,
+            Route::Invalid => Wire::Invalid,
+        }, plan.count),
+        Err(Error::InvalidCount) => (Status::InvalidCount, Wire::Skip, 0),
+        Err(_) => (Status::InvalidLayout, Wire::Skip, 0),
+    };
+    ffi::IdentifierPlan { status, route, count }
+}
+
+struct IdentifierWriterWire<'a>(Pin<&'a mut ffi::PartitionIdentifierWriter>);
+
+impl crate::partition_identifiers::Writer for IdentifierWriterWire<'_> {
+    type Error = i32;
+
+    fn children(&self, parent: i64) -> Result<crate::partition_identifiers::Children, i32> {
+        let fact = ffi::read_identifier_children(&self.0, parent);
+        service_result(fact.code)?;
+        Ok(crate::partition_identifiers::Children {
+            count: fact.count, has_array: fact.has_array, parent_id: fact.parent_id,
+        })
+    }
+
+    fn write(&mut self, target: crate::partition_identifiers::Target) -> Result<(), i32> {
+        use crate::partition_identifiers::Target;
+        use ffi::IdentifierTarget as Wire;
+        let (target, parent, child) = match target {
+            Target::SchemaId => (Wire::SchemaId, 0, 0),
+            Target::Table => (Wire::Table, 0, 0),
+            Target::Parent(parent) => (Wire::Parent, parent, 0),
+            Target::Child { parent, slot } => (Wire::Child, parent, slot),
+        };
+        service_result(ffi::assign_partition_identifier(self.0.as_mut(), target, parent, child))
+    }
+}
+
+fn apply_partition_identifiers(
+    writer: Pin<&mut ffi::PartitionIdentifierWriter>, route: ffi::IdentifierRoute, objects: bool,
+    parents: i64, has_parts: bool,
+) -> ffi::IdentifierApplyResult {
+    use crate::partition_identifiers::{self, Error, Request, Route};
+    use ffi::{IdentifierRoute as Wire, IdentifierStatus as Status};
+    let route = match route {
+        Wire::Skip => Route::Skip,
+        Wire::SchemaId => Route::SchemaId,
+        Wire::Table => Route::Table,
+        Wire::Parents => Route::Parents,
+        Wire::Children => Route::Children,
+        Wire::ParentsThenChildren => Route::ParentsThenChildren,
+        _ => Route::Invalid,
+    };
+    let request = if objects { Request::Objects { children_only: false } } else { Request::Tablets };
+    let (code, status) = match partition_identifiers::apply(
+        &mut IdentifierWriterWire(writer), route, request, parents, has_parts,
+    ) {
+        Ok(()) => (0, Status::Valid),
+        Err(Error::Write(code)) => (code, Status::Valid),
+        Err(_) => (0, Status::InvalidLayout),
+    };
+    ffi::IdentifierApplyResult { code, status }
 }
 
 fn plan_catalog_partition_append_indexes(
