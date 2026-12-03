@@ -41,8 +41,7 @@ public:
            const GraphExpandScanDesc &source_scan,
            const GraphExpandScanDesc &target_scan);
   int lookup_vertices(const common::ObIArray<GraphElementIdentity> &requested,
-                      common::ObIArray<GraphElementIdentity> &existing,
-                      GraphVertexLookupPhase phase);
+                      common::ObIArray<GraphElementIdentity> &existing);
   void release();
   int64_t used_memory() const;
   // The next physical access ends the previous lookup's budget-check window.
@@ -78,8 +77,7 @@ private:
       const VertexLookupBinding *&binding) const;
   int lookup_vertices(const VertexLookupBinding &binding,
                       const common::ObIArray<GraphElementIdentity> &requested,
-                      common::ObIArray<GraphElementIdentity> &existing,
-                      GraphVertexLookupPhase phase);
+                      common::ObIArray<GraphElementIdentity> &existing);
   int get_vertex_router(const VertexLookupBinding &binding,
                         TableAccessPlan *&router);
   void destroy_vertex_routers();

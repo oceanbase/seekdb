@@ -38,15 +38,6 @@ static const int64_t GRAPH_EXPAND_MAX_EDGE_PAGE_SIZE = 4096;
 // path for every physical edge row.
 static const int64_t GRAPH_EXPAND_STATUS_CHECK_INTERVAL = 256;
 
-// Distinguishes the anchor-existence lookup from the target-existence lookup
-// performed after an edge page. Access implementations may share machinery,
-// but failure injection and diagnostics must retain the actual phase.
-enum class GraphVertexLookupPhase : uint8_t
-{
-  SOURCE = 0,
-  TARGET
-};
-
 // One page request for the stateful edge cursor. The access implementation
 // owns cursor continuity; callers only state whether this is the first page.
 // Endpoint-only execution omits edge fields that no later graph operation can
@@ -88,8 +79,7 @@ public:
   // access call or release(), which may overwrite that storage.
   virtual int lookup_vertices(
       const common::ObIArray<GraphElementIdentity> &requested,
-      common::ObIArray<GraphElementIdentity> &existing,
-      GraphVertexLookupPhase phase) = 0;
+      common::ObIArray<GraphElementIdentity> &existing) = 0;
 
   // scanned_edges is the number of rows delivered by DAS during this call,
   // before graph SQL filters and full-scan frontier matching.

@@ -350,8 +350,7 @@ int GraphVertexLookup::validate_requested(
 
 int GraphVertexLookup::lookup_vertices(
     const ObIArray<GraphElementIdentity> &requested,
-    ObIArray<GraphElementIdentity> &existing,
-    GraphVertexLookupPhase phase)
+    ObIArray<GraphElementIdentity> &existing)
 {
   int ret = OB_SUCCESS;
   const VertexLookupBinding *binding = nullptr;
@@ -359,9 +358,6 @@ int GraphVertexLookup::lookup_vertices(
   existing.reset();
   if (OB_UNLIKELY(!initialized_)) {
     ret = OB_NOT_INIT;
-  } else if (OB_UNLIKELY(phase != GraphVertexLookupPhase::SOURCE
-                         && phase != GraphVertexLookupPhase::TARGET)) {
-    ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(check_status())) {
   } else if (OB_FAIL(validate_requested(requested, binding))) {
     LOG_WARN("invalid graph vertex lookup request", K(ret), K(requested));
@@ -369,7 +365,7 @@ int GraphVertexLookup::lookup_vertices(
   } else {
     identity_page_allocator_.reuse();
     if (OB_FAIL(lookup_vertices(
-            *binding, requested, existing, phase))) {
+            *binding, requested, existing))) {
       LOG_WARN("failed to look up graph vertices", K(ret), K(requested),
                KPC(binding));
     }
@@ -383,8 +379,7 @@ int GraphVertexLookup::lookup_vertices(
 int GraphVertexLookup::lookup_vertices(
     const VertexLookupBinding &binding,
     const ObIArray<GraphElementIdentity> &requested,
-    ObIArray<GraphElementIdentity> &existing,
-    GraphVertexLookupPhase phase)
+    ObIArray<GraphElementIdentity> &existing)
 {
   int ret = OB_SUCCESS;
   // The prior call closed every task. Reuse only allocator backing; rebuild
@@ -604,18 +599,6 @@ int GraphVertexLookup::lookup_vertices(
                        K(identity), K(result_entry));
             } else if (OB_FAIL(existing.push_back(stable_identity))) {
             }
-          }
-        }
-        // The source-existence lookup happens before edge access. Inject only
-        // after a target result has been appended, while this multi-get's DAS
-        // tasks and a partial output array are both live.
-        if (OB_SUCC(ret) && phase == GraphVertexLookupPhase::TARGET) {
-          const int simulate_error = EVENT_CALL(
-              EventTable::EN_DAS_GRAPH_TARGET_LOOKUP_AFTER_VERTEX_ROW);
-          if (OB_UNLIKELY(OB_SUCCESS != simulate_error)) {
-            ret = simulate_error;
-            LOG_WARN("injected graph target vertex lookup error", K(ret),
-                     "existing_count", existing.count());
           }
         }
       }

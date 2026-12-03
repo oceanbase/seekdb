@@ -80,14 +80,14 @@ int GraphExpandDasAccess::check_status()
 
 int GraphExpandDasAccess::lookup_vertices(
     const ObIArray<GraphElementIdentity> &requested,
-    ObIArray<GraphElementIdentity> &existing, GraphVertexLookupPhase phase)
+    ObIArray<GraphElementIdentity> &existing)
 {
   int ret = OB_SUCCESS;
   if (!initialized_) {
     existing.reset();
     ret = OB_NOT_INIT;
   } else {
-    ret = vertex_lookup_.lookup_vertices(requested, existing, phase);
+    ret = vertex_lookup_.lookup_vertices(requested, existing);
   }
   return ret;
 }

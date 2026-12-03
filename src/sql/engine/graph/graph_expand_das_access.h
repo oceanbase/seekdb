@@ -43,8 +43,7 @@ public:
   bool can_partition_sources() const override
   { return edge_cursor_.can_partition_sources(); }
   int lookup_vertices(const common::ObIArray<GraphElementIdentity> &requested,
-                      common::ObIArray<GraphElementIdentity> &existing,
-                      GraphVertexLookupPhase phase) override;
+                      common::ObIArray<GraphElementIdentity> &existing) override;
   int scan_edges(const common::ObIArray<GraphElementIdentity> &sources,
                  const GraphExpandScanRequest &request,
                  common::ObIArray<GraphExpandEdge> &edges,

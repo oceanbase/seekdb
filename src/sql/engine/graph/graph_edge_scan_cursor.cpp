@@ -690,15 +690,6 @@ int GraphEdgeScanCursor::get_edge_page(
         if (OB_SUCC(ret) && OB_FAIL(check_status())) {
         }
       }
-      // Keep error injection and terminal cleanup observable during probes.
-      if (OB_SUCC(ret)) {
-        const int simulate_error = EVENT_CALL(
-            EventTable::EN_DAS_GRAPH_EXPAND_AFTER_EDGE_ROW);
-        if (OB_UNLIKELY(OB_SUCCESS != simulate_error)) {
-          ret = simulate_error;
-          LOG_WARN("injected graph edge scan error", K(ret), K(scanned_edges));
-        }
-      }
       if (OB_SUCC(ret) && !count_only) {
         bool filtered = false;
         bool matches = false;

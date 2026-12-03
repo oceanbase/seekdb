@@ -45,9 +45,8 @@ public:
   int check_status() override { return child_.check_status(); }
   bool can_partition_sources() const override { return child_.can_partition_sources(); }
   int lookup_vertices(const common::ObIArray<GraphElementIdentity> &requested,
-                      common::ObIArray<GraphElementIdentity> &existing,
-                      GraphVertexLookupPhase phase) override
-  { return child_.lookup_vertices(requested, existing, phase); }
+                      common::ObIArray<GraphElementIdentity> &existing) override
+  { return child_.lookup_vertices(requested, existing); }
   int scan_edges(const common::ObIArray<GraphElementIdentity> &sources,
                  const GraphExpandScanRequest &request,
                  common::ObIArray<GraphExpandEdge> &edges,

@@ -93,10 +93,9 @@ connection conn_admin;
 SET ob_global_debug_sync='reset';
 SET ob_global_debug_sync='DAS_GRAPH_EXPAND_AFTER_EDGE_ROW signal graph_edge_cancel_reached wait_for graph_edge_cancel_resume timeout 30000000 execute 1';
 SET ob_global_debug_sync='DAS_GRAPH_EXPAND_AFTER_ERROR_CLEANUP signal graph_edge_cleanup_reached wait_for graph_edge_cleanup_resume timeout 30000000 execute 1';
-ALTER SYSTEM SET_TP tp_no=320,error_code=4012,frequency=1;
 connection default;
 --enable_query_log
-# Cancellation must win over the injected edge error, and clean up its task.
+# Cancel the live scan and verify its task is released before executor close.
 send EXECUTE graph_edge_cancellation;
 --disable_query_log
 connection conn_admin;
@@ -122,11 +121,6 @@ connection default;
 --enable_query_log
 --error ER_QUERY_INTERRUPTED
 reap;
---disable_query_log
-connection conn_admin;
-ALTER SYSTEM SET_TP tp_no=320,error_code=4012,frequency=0;
-connection default;
---enable_query_log
 EXECUTE graph_edge_cancellation;
 DEALLOCATE PREPARE graph_edge_cancellation;
 

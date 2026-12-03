@@ -199,8 +199,7 @@ int GraphBidirectionalShortest::validate_and_seed(
   } else if (OB_FAIL(check_memory_limit())) {
   } else if (OB_FAIL(side.access_.check_status())) {
   } else if (OB_FAIL(side.access_.lookup_vertices(
-                 side.lookup_request_, side.lookup_existing_,
-                 GraphVertexLookupPhase::SOURCE))) {
+                 side.lookup_request_, side.lookup_existing_))) {
     LOG_WARN("failed to look up shortest-path root", K(ret), K(identity));
   } else if (OB_FAIL(side.access_.check_status())) {
   } else if (OB_UNLIKELY(side.lookup_existing_.count() > 1
