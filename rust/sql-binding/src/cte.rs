@@ -148,7 +148,7 @@ pub(crate) fn bind_common_tables<'sql, C: BindingCatalog>(
             };
             bind_recursive_table(table, &column_aliases, frame, context, catalog)?
         } else {
-            let output = if context.allow_into && syntax.has_into() && syntax.set_query().is_none() {
+            let output = if context.allow_into && syntax.has_into() {
                 let Some(output) = bind_target(table.query, context) else {
                     return Ok(None);
                 };
@@ -182,7 +182,7 @@ pub(crate) fn bind_common_tables<'sql, C: BindingCatalog>(
             // File destination validation can precede diagnostics in the outer query.
             frame.deferred_child_checks.set(true);
         }
-        if matches!(query.output_target, Some(OutputTarget::Variables(_)))
+        if query.set.is_none() && matches!(query.output_target, Some(OutputTarget::Variables(_)))
             && query.projection.iter().any(|column| column.expression.scalar_type().is_none())
         {
             return Ok(None);
@@ -226,7 +226,8 @@ fn table_columns<E>(
     });
     let mut implicit_names = crate::sources::OutputNames::new(output_names.clone(), context);
     let mut columns = Vec::with_capacity(query.projection.len());
-    let into_variables = matches!(query.output_target, Some(OutputTarget::Variables(_)));
+    let casts_into_variables = query.set.is_none()
+        && matches!(query.output_target, Some(OutputTarget::Variables(_)));
     for (index, (output, name)) in query.projection.iter().zip(output_names).enumerate() {
         if std::str::from_utf8(name).is_err() {
             return Ok(None);
@@ -235,7 +236,7 @@ fn table_columns<E>(
             return Err(BindError::DuplicateDerivedColumn(name.to_vec()));
         }
         let mut column = query_output_column(output, index, name, rollup);
-        if into_variables {
+        if casts_into_variables {
             column.ty = variable_projection_type(column.ty, context.connection_collation);
         }
         columns.push(column);

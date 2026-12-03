@@ -590,22 +590,12 @@ fn bind_root_query<'sql, C: BindingCatalog>(
     } else {
         None
     };
-    if syntax.as_query().is_some_and(|query| query.set_query().is_some()) {
-        if let Some(error) = output_target.as_ref().and_then(OutputTarget::variable_error) {
-            return Err(error);
-        }
-    }
-    // Set statements check the file target before resolving their branches.
-    let output_before_diagnostic = matches!(&output_target, Some(OutputTarget::File(file))
-        if file.charset.is_some() || file.invalid_delimiter
-            || !file.options.is_empty() || !file.csv.is_empty())
-        && syntax.as_query().is_some_and(|query| query.set_query().is_some());
     let deferred_child_checks = Cell::new(false);
     let result = bind_query_with_output(
         syntax, original_sql, context, catalog, 0, &deferred_child_checks, None, None,
         ViewScope::root(context.view_definitions), QueryUse::Select, insert, output_target,
     );
-    if result.is_err() && (deferred_child_checks.get() || output_before_diagnostic) {
+    if result.is_err() && deferred_child_checks.get() {
         // Preserve diagnostics that the host can raise before the bound error.
         Ok(None)
     } else {
@@ -672,6 +662,16 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
     if let Some(set) = query.set_query() {
         if inappropriate_into {
             return Err(BindError::InappropriateInto);
+        }
+        if let Some(error) = output_target.as_ref().and_then(OutputTarget::variable_error) {
+            return Err(error);
+        }
+        // Set statements validate the file target before resolving their branches.
+        if matches!(&output_target, Some(OutputTarget::File(file))
+            if file.charset.is_some() || file.invalid_delimiter
+                || !file.options.is_empty() || !file.csv.is_empty())
+        {
+            deferred_child_checks.set(true);
         }
         if !query.hints().is_empty() {
             return Ok(None);
