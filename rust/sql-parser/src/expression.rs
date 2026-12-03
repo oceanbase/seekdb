@@ -471,6 +471,12 @@ impl Node {
         }
     }
 
+    pub fn coalesce_arguments(&self) -> Option<&[Node]> {
+        let (name, arguments) = self.unqualified_function()?;
+        (name.eq_ignore_ascii_case("coalesce") && !arguments.is_empty())
+            .then_some(arguments)
+    }
+
     pub fn match_against(&self) -> Option<(FulltextMode, &[Node], &Node)> {
         let node = self.unparenthesized();
         (node.kind == Kind::MatchAgainst)

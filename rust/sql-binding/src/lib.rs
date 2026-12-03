@@ -328,6 +328,7 @@ pub enum Expression {
     Substring { operands: Box<[Expression]>, ty: ColumnType },
     Round { name: Box<[u8]>, operands: Box<[Expression]>, ty: ColumnType },
     IfNull { name: Box<[u8]>, operands: Box<[Expression]>, ty: Option<ColumnType> },
+    Coalesce { operands: Box<[Expression]>, ty: Option<ColumnType> },
     MatchAgainst {
         mode: sql_parser::FulltextMode,
         columns: Box<[ValueRef]>,

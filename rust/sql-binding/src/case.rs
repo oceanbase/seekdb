@@ -144,7 +144,7 @@ impl<'sql> CaseInput<'sql> {
     }
 }
 
-fn result_type<'a>(values: impl Iterator<Item = &'a Expression>) -> Option<Option<ColumnType>> {
+pub(crate) fn result_type<'a>(values: impl Iterator<Item = &'a Expression>) -> Option<Option<ColumnType>> {
     let mut merged: Option<ColumnType> = None;
     let mut nullable = false;
     let mut integral = 0;

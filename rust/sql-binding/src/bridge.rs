@@ -249,6 +249,7 @@ mod ffi {
         Substring,
         Round,
         IfNull,
+        Coalesce,
         ArrayAgg,
         ArrayMap,
         ArrayFilter,
@@ -3426,6 +3427,10 @@ impl EncodedExpressions {
             }
             Expression::Substring { operands, .. } => {
                 let binding = self.operation(ffi::OperationKind::Substring, Expression::Null, Expression::Null, operands.into_vec());
+                return self.push_operation(binding);
+            }
+            Expression::Coalesce { operands, .. } => {
+                let binding = self.operation(ffi::OperationKind::Coalesce, Expression::Null, Expression::Null, operands.into_vec());
                 return self.push_operation(binding);
             }
             value @ (Expression::Round { .. } | Expression::IfNull { .. }) => {

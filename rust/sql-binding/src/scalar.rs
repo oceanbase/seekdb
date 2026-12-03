@@ -88,6 +88,7 @@ pub(crate) enum OperandInput<'sql> {
     Substring(Box<[Self]>),
     Round(&'sql str, Box<[Self]>),
     IfNull(&'sql str, Box<[Self]>),
+    Coalesce(Box<[Self]>),
     MatchAgainst(sql_parser::FulltextMode, &'sql [Node], Box<Self>),
     ElasticMatch { columns: &'sql [Node], search: Box<Self>, options: Box<Self> },
     MatchScore,
@@ -273,6 +274,12 @@ impl<'sql> OperandInput<'sql> {
                 .collect::<Option<Box<[_]>>>()?;
             return Some(Self::IfNull(name, operands));
         }
+        if let Some(arguments) = node.coalesce_arguments() {
+            let operands = arguments.iter()
+                .map(|arg| Self::read_nested(arg, context, false, depth + 1))
+                .collect::<Option<Box<[_]>>>()?;
+            return Some(Self::Coalesce(operands));
+        }
         if let Some(lambda) = crate::lambda::LambdaInput::read(node, context, depth) {
             return Some(Self::ArrayLambda(Box::new(lambda)));
         }
@@ -378,7 +385,7 @@ impl<'sql> OperandInput<'sql> {
             Self::Column(_) | Self::InsertedColumn(_) | Self::MatchAgainst(..)
             | Self::ElasticMatch { .. } | Self::MatchScore => true,
             Self::Arithmetic(_, operands) => operands.iter().any(Self::references_column),
-            Self::Bitwise(_, operands) | Self::Substring(operands) | Self::Round(_, operands) | Self::IfNull(_, operands) | Self::ArrayCall(_, operands) | Self::MapCall(_, operands) | Self::VectorCall(_, _, operands) =>
+            Self::Bitwise(_, operands) | Self::Substring(operands) | Self::Round(_, operands) | Self::IfNull(_, operands) | Self::Coalesce(operands) | Self::ArrayCall(_, operands) | Self::MapCall(_, operands) | Self::VectorCall(_, _, operands) =>
                 operands.iter().any(Self::references_column),
             Self::ArrayLambda(lambda) => lambda.references_column(),
             Self::Cast { value, .. } => value.references_column(),
@@ -568,7 +575,8 @@ impl<'sql> OperandInput<'sql> {
                     }),
                 }
             }
-            Self::Substring(operands) | Self::Round(_, operands) | Self::IfNull(_, operands) => {
+            Self::Substring(operands) | Self::Round(_, operands) | Self::IfNull(_, operands)
+            | Self::Coalesce(operands) => {
                 let mut values = Vec::with_capacity(operands.len());
                 for operand in operands {
                     let Some(value) = operand.bind(scope, context, location, parameters)? else { return Ok(None) };
@@ -582,6 +590,10 @@ impl<'sql> OperandInput<'sql> {
                     Self::IfNull(name, _) => {
                         let Some(ty) = ifnull_type(&values) else { return Ok(None) };
                         Expression::IfNull { name: name.as_bytes().into(), operands: values.into_boxed_slice(), ty }
+                    }
+                    Self::Coalesce(_) => {
+                        let Some(ty) = coalesce_type(&values) else { return Ok(None) };
+                        Expression::Coalesce { operands: values.into_boxed_slice(), ty }
                     }
                     _ => {
                         let Some(ty) = substring_type(&values) else { return Ok(None) };
@@ -767,7 +779,7 @@ impl Expression {
                 expression.left.uses_parameter() || expression.right.uses_parameter()
             }
             Self::Case(case) => case.expressions().any(Self::uses_parameter),
-            Self::Bitwise { operands, .. } | Self::Substring { operands, .. } | Self::Round { operands, .. } | Self::IfNull { operands, .. } | Self::ArrayCall { operands, .. } | Self::ArrayLambda { operands, .. } | Self::MapCall { operands, .. } | Self::VectorCall { operands, .. } =>
+            Self::Bitwise { operands, .. } | Self::Substring { operands, .. } | Self::Round { operands, .. } | Self::IfNull { operands, .. } | Self::Coalesce { operands, .. } | Self::ArrayCall { operands, .. } | Self::ArrayLambda { operands, .. } | Self::MapCall { operands, .. } | Self::VectorCall { operands, .. } =>
                 operands.iter().any(Self::uses_parameter),
             Self::Negate(value) | Self::Cast { value, .. } => value.uses_parameter(),
             Self::Aggregate(aggregate) => aggregate.arguments.iter()
@@ -786,7 +798,7 @@ impl Expression {
             Self::Subquery { .. } | Self::Quantified { .. } => true,
             Self::Arithmetic(operation) => operation.left.uses_query_scope(scope) || operation.right.uses_query_scope(scope),
             Self::Case(case) => case.expressions().any(|value| value.uses_query_scope(scope)),
-            Self::Bitwise { operands, .. } | Self::Substring { operands, .. } | Self::Round { operands, .. } | Self::IfNull { operands, .. } | Self::ArrayCall { operands, .. } | Self::ArrayLambda { operands, .. } | Self::MapCall { operands, .. } | Self::VectorCall { operands, .. } =>
+            Self::Bitwise { operands, .. } | Self::Substring { operands, .. } | Self::Round { operands, .. } | Self::IfNull { operands, .. } | Self::Coalesce { operands, .. } | Self::ArrayCall { operands, .. } | Self::ArrayLambda { operands, .. } | Self::MapCall { operands, .. } | Self::VectorCall { operands, .. } =>
                 operands.iter().any(|value| value.uses_query_scope(scope)),
             Self::Negate(value) | Self::Cast { value, .. } => value.uses_query_scope(scope),
             Self::Window(window) => window.expressions().any(|value| value.uses_query_scope(scope)),
@@ -804,7 +816,7 @@ impl Expression {
                 expression.left.has_aggregate(scope) || expression.right.has_aggregate(scope)
             }
             Self::Case(case) => case.expressions().any(|value| value.has_aggregate(scope)),
-            Self::Bitwise { operands, .. } | Self::Substring { operands, .. } | Self::Round { operands, .. } | Self::IfNull { operands, .. } | Self::ArrayCall { operands, .. } | Self::ArrayLambda { operands, .. } | Self::MapCall { operands, .. } | Self::VectorCall { operands, .. } =>
+            Self::Bitwise { operands, .. } | Self::Substring { operands, .. } | Self::Round { operands, .. } | Self::IfNull { operands, .. } | Self::Coalesce { operands, .. } | Self::ArrayCall { operands, .. } | Self::ArrayLambda { operands, .. } | Self::MapCall { operands, .. } | Self::VectorCall { operands, .. } =>
                 operands.iter().any(|value| value.has_aggregate(scope)),
             Self::Negate(value) | Self::Cast { value, .. } => value.has_aggregate(scope),
             Self::Predicate(predicate) => predicate.any_operand(|value| value.has_aggregate(scope)),
@@ -818,7 +830,7 @@ impl Expression {
             Self::Window(_) => true,
             Self::Arithmetic(value) => value.left.has_window(scope) || value.right.has_window(scope),
             Self::Case(case) => case.expressions().any(|value| value.has_window(scope)),
-            Self::Bitwise { operands, .. } | Self::Substring { operands, .. } | Self::Round { operands, .. } | Self::IfNull { operands, .. } | Self::ArrayCall { operands, .. } | Self::ArrayLambda { operands, .. } | Self::MapCall { operands, .. } | Self::VectorCall { operands, .. } =>
+            Self::Bitwise { operands, .. } | Self::Substring { operands, .. } | Self::Round { operands, .. } | Self::IfNull { operands, .. } | Self::Coalesce { operands, .. } | Self::ArrayCall { operands, .. } | Self::ArrayLambda { operands, .. } | Self::MapCall { operands, .. } | Self::VectorCall { operands, .. } =>
                 operands.iter().any(|value| value.has_window(scope)),
             Self::Negate(value) | Self::Cast { value, .. } => value.has_window(scope),
             Self::Predicate(predicate) => predicate.any_operand(|value| value.has_window(scope)),
@@ -848,7 +860,7 @@ impl Expression {
             Self::Arithmetic(expression) => return expression.ty,
             Self::Cast { output, .. } => return output.scalar_type(),
             Self::Substring { ty, .. } | Self::Round { ty, .. } => return Some(*ty),
-            Self::IfNull { ty, .. } => return *ty,
+            Self::IfNull { ty, .. } | Self::Coalesce { ty, .. } => return *ty,
             Self::MatchAgainst { .. } | Self::ElasticMatch { .. } | Self::MatchScore => return Some(ColumnType {
                 scalar: ScalarType::Float64, nullable: true, precision: -1, scale: -1, length: -1,
                 length_in_characters: false, collation: BINARY_COLLATION,
@@ -890,6 +902,47 @@ fn bind_match_column<'sql, E>(
         Some(Expression::Column(value @ crate::ValueRef::Column(_))) => Ok(Some(value)),
         _ => Ok(None),
     }
+}
+
+fn coalesce_type(operands: &[Expression]) -> Option<Option<ColumnType>> {
+    use crate::set::is_null_output;
+    use ScalarType::{Array, DenseVector, Float32, Float64, Map, SparseVector};
+    let mut ty = if let Some(common) = crate::case::result_type(operands.iter()) {
+        let Some(ty) = common else { return Some(None) };
+        ty
+    } else {
+        let types = operands.iter().filter(|operand| !is_null_output(operand))
+            .map(Expression::scalar_type);
+        let first = types.clone().next()??;
+        if matches!(first.scalar, Array { .. } | DenseVector(_) | Map { .. } | SparseVector) {
+            if !types.clone().all(|ty| ty.is_some_and(|ty| ty.scalar == first.scalar)) {
+                return None;
+            }
+            first
+        } else {
+            let mut has_real = false;
+            let mut unknown_scale = operands.iter().any(is_null_output);
+            for ty in types {
+                let ty = ty?;
+                if !ty.scalar.is_numeric()
+                    || matches!(ty.scalar, ScalarType::UnsignedFloat32 | ScalarType::UnsignedFloat64)
+                {
+                    return None;
+                }
+                has_real |= matches!(ty.scalar, Float32 | Float64);
+                unknown_scale |= ty.scale == -1;
+            }
+            if !has_real || !unknown_scale {
+                return None;
+            }
+            ColumnType {
+                scalar: Float64, precision: -1, scale: -1, length: -1,
+                length_in_characters: false, nullable: true, collation: BINARY_COLLATION,
+            }
+        }
+    };
+    ty.nullable = operands.iter().all(|operand| operand.scalar_type().is_none_or(|ty| ty.nullable));
+    Some(Some(ty))
 }
 
 fn ifnull_type(operands: &[Expression]) -> Option<Option<ColumnType>> {
