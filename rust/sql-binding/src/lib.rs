@@ -133,6 +133,7 @@ pub struct QueryContext<'a> {
     pub max_query_block_name_len: usize,
     pub allow_inserted_values: bool,
     pub allow_into: bool,
+    pub(crate) reject_write_derived_into: bool,
     pub(crate) into_variables: output::IntoVariables,
     pub allow_found_rows: bool,
     /// The query is defining a view and uses view expression rules.
@@ -176,6 +177,7 @@ impl Default for QueryContext<'_> {
             max_query_block_name_len: 20,
             allow_inserted_values: false,
             allow_into: true,
+            reject_write_derived_into: false,
             into_variables: output::IntoVariables::default(),
             allow_found_rows: true,
             view_definition: false,
@@ -645,7 +647,10 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
     };
     let inappropriate_into = if query.has_only_binding_clauses(output_target.is_some()) {
         false
-    } else if usage != QueryUse::Select && context.allow_into && query.has_only_binding_clauses(true) {
+    } else if ((usage != QueryUse::Select && context.allow_into)
+        || (usage == QueryUse::Derived && context.reject_write_derived_into))
+        && query.has_only_binding_clauses(true)
+    {
         true
     } else {
         return Ok(None);
@@ -1110,6 +1115,8 @@ fn bind_write_from<'sql, C: BindingCatalog>(
     let Some(input) = SourceInput::read(sources, context, false) else {
         return Ok(None);
     };
+    // Apply the INTO restriction while binding write sources.
+    let context = QueryContext { reject_write_derived_into: true, ..context };
     let result = input.bind(frame, context, catalog);
     if frame.deferred_child_checks.get() || (frame.deferred_fulltext_checks.get() && result.is_err()) {
         return Ok(None);

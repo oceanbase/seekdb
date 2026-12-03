@@ -2304,6 +2304,7 @@ unsafe fn bind_statement(
             values_source_max_columns: modes.values_source_max_columns,
             allow_inserted_values: false,
             allow_into: modes.allow_into && syntax.kind() == sql_parser::NodeKind::Select,
+            reject_write_derived_into: false,
             into_variables: match modes.into_variable_mode {
                 ffi::IntoVariableMode::Text => crate::output::IntoVariables::Text,
                 ffi::IntoVariableMode::Prepared => crate::output::IntoVariables::Prepared,
