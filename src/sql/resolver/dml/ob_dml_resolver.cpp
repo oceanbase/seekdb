@@ -688,9 +688,8 @@ int ObDMLResolver::resolve_into_variables(rust::Slice<const peg::Node> variables
       if (OB_SUCC(ret)) {
         if (ch_node->kind() == peg::NodeKind::UserVariable) {
           ObString var_name;
-          const auto ch_node_text = ch_node->text();
-          OZ(ob_write_string(*allocator_, syntax_text(ch_node_text), var_name));
-          ObCharset::casedn(CS_TYPE_UTF8MB4_GENERAL_CI, var_name);
+          const auto name = binding::fold_identifier_name(ch_node->text());
+          OZ(ob_write_string(*allocator_, syntax_text(name), var_name));
           OZ (user_vars.push_back(var_name));
           OZ (user_var_idx.add_member(i));
         } else {

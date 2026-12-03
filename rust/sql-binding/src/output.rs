@@ -109,8 +109,8 @@ pub(crate) fn bind_target<'sql>(
     if let Some(variables) = query.into_variables() {
         let names = variables.iter().map(|variable| {
             let name = variable.as_text();
-            (variable.kind() == NodeKind::UserVariable && name.is_ascii())
-                .then(|| name.to_ascii_lowercase())
+            (variable.kind() == NodeKind::UserVariable)
+                .then(|| (context.fold_identifier)(name))
         }).collect::<Option<_>>()?;
         return Some(Some(OutputTarget::Variables(names)));
     }

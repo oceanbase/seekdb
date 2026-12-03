@@ -1277,6 +1277,8 @@ mod ffi {
     }
 
     extern "Rust" {
+        fn fold_identifier_name(name: &[u8]) -> Vec<u8>;
+
         fn assign_insert_decimal(
             coefficient: &[u8],
             scale: u8,
@@ -1533,7 +1535,7 @@ fn identifier_names_equal(left: &[u8], right: &[u8]) -> bool {
     }
 }
 
-fn fold_relation_name(name: &[u8]) -> Vec<u8> {
+fn fold_identifier_name(name: &[u8]) -> Vec<u8> {
     if name.is_ascii() {
         name.to_ascii_lowercase()
     } else {
@@ -2277,7 +2279,7 @@ unsafe fn bind_statement(
             case_sensitive_table_names: modes.case_sensitive_table_names,
             lowercase_table_names: modes.lowercase_table_names,
             identifier_names_equal,
-            fold_identifier: fold_relation_name,
+            fold_identifier: fold_identifier_name,
             allow_union_values: modes.allow_union_values,
             generated_source_sequence: Some(&generated_source_sequence),
             anonymous_view_sequence: Some(&anonymous_view_sequence),
