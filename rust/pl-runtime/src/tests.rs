@@ -730,7 +730,7 @@ fn typed_subqueries_initialize_assign_and_return_current_values() {
         .unwrap().unwrap();
     assert_eq!(compiled.sql_commands.len(), 3);
     for command in &compiled.sql_commands {
-        assert!(matches!(command.kind, CommandKind::ScalarQuery { .. }));
+        assert!(matches!(command.kind, CommandKind::SqlValue { is_query: true, .. }));
         assert_eq!(command.outputs, [ty]);
     }
     let decimal = |bytes: &[u8]| Value::Decimal(Arc::new(Decimal::from_sql_text(bytes).unwrap()));

@@ -1,0 +1,42 @@
+--disable_query_log
+SET @saved_mode = @@sql_mode;
+SET sql_mode = 'STRICT_TRANS_TABLES,NO_ZERO_DATE,NO_ZERO_IN_DATE';
+DELIMITER //;
+CREATE PROCEDURE temporal_case_selector(IN raw_value VARCHAR(30), OUT observed INT)
+BEGIN
+  CASE CAST(raw_value AS DATE)
+    WHEN DATE '2024-02-29' THEN SET observed = 41;
+    ELSE SET observed = 49;
+  END CASE;
+END//
+CREATE PROCEDURE temporal_case_when(IN supplied DATE, IN raw_value VARCHAR(30), OUT observed INT)
+BEGIN
+  CASE supplied
+    WHEN DATE '2024-02-29' THEN SET observed = 51;
+    WHEN CAST(raw_value AS DATE) THEN SET observed = 52;
+    ELSE SET observed = 59;
+  END CASE;
+END//
+DELIMITER ;//
+SET sql_mode = '';
+--enable_query_log
+CALL temporal_case_selector('2024-02-29', @observed);
+SELECT @observed AS observed;
+SET @observed = 77;
+--error 1292
+CALL temporal_case_selector('bad', @observed);
+SELECT @observed AS observed;
+CALL temporal_case_when('2024-02-29', 'bad', @observed);
+SELECT @observed AS observed;
+CALL temporal_case_when('2024-03-01', '2024-03-01', @observed);
+SELECT @observed AS observed;
+CALL temporal_case_when('2024-03-01', 'bad', @observed);
+SHOW WARNINGS;
+SELECT @observed AS observed;
+CALL temporal_case_when(NULL, NULL, @observed);
+SELECT @observed AS observed;
+--disable_query_log
+DROP PROCEDURE temporal_case_selector;
+DROP PROCEDURE temporal_case_when;
+SET sql_mode = @saved_mode;
+--enable_query_log

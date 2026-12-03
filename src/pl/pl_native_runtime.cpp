@@ -1995,7 +1995,10 @@ int prepare_routine_sql(NativeSqlPrepareContext &context,
       }
       continue;
     }
-    if (command.op == Op::ScalarQuery || command.op == Op::ScalarPredicate || command.op == Op::CaseCompare) {
+    if (command.op == Op::ScalarQuery || command.op == Op::ScopedScalar || command.op == Op::CaseCompare) {
+      using Mode = runtime::ScalarQueryMode;
+      const auto mode = command.query_mode;
+      const bool control_cast_warnings = mode == Mode::Predicate || mode == Mode::CaseOperand;
       const bool returns_value = !outputs.types_.empty();
       CK (outputs.types_.size() <= 1);
       const ObString text(command.sql.size(), reinterpret_cast<const char *>(command.sql.data()));
@@ -2005,17 +2008,15 @@ int prepare_routine_sql(NativeSqlPrepareContext &context,
         CK (bindings.size() == 2 && returns_value);
         OZ (prepare_sql_scalar(context, ObString::make_string("? = ?"), bindings, 0, bindings.size(),
                                 command.source_offset, true, expression));
-      } else if (command.op == Op::ScalarPredicate) {
+      } else if (command.op == Op::ScopedScalar) {
         CK (returns_value);
         OZ (prepare_sql_scalar(context, text, bindings, 0, bindings.size(),
-                                command.source_offset, true, expression));
+                                command.source_offset, control_cast_warnings, expression));
       } else {
-        using Mode = runtime::ScalarQueryMode;
-        const auto mode = command.query_mode;
         const auto *expected_type = !returns_value || mode == Mode::CaseSelector || mode == Mode::CaseOperand
             ? nullptr : &outputs.types_.front();
         OZ (prepare_scalar_query(context, text, bindings, 0, bindings.size(), expected_type,
-                                 mode == Mode::Predicate || mode == Mode::CaseOperand, expression));
+                                 control_cast_warnings, expression));
       }
       OZ (context.ast_.add_expr(expression));
       if (OB_SUCC(ret)) {

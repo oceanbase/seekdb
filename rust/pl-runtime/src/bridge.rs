@@ -484,7 +484,7 @@ mod ffi {
         ApplyDeferredWarnings,
         Sql,
         ScalarQuery,
-        ScalarPredicate,
+        ScopedScalar,
         CaseCompare,
         CachedSessionRead,
         CursorOpen,
@@ -1489,7 +1489,7 @@ fn compile_body(
                         }).collect();
                         (Op::Sql, 0, Vec::new(), false)
                     }
-                    CommandKind::ScalarQuery { offset, mode } => {
+                    CommandKind::SqlValue { offset, mode, is_query } => {
                         source_offset = offset;
                         use crate::compiler::QueryMode as Mode;
                         query_mode = match mode {
@@ -1498,11 +1498,7 @@ fn compile_body(
                             Mode::CaseSelector => ffi::ScalarQueryMode::CaseSelector,
                             Mode::CaseOperand => ffi::ScalarQueryMode::CaseOperand,
                         };
-                        (Op::ScalarQuery, 0, Vec::new(), false)
-                    }
-                    CommandKind::ScalarPredicate { offset } => {
-                        source_offset = offset;
-                        (Op::ScalarPredicate, 0, Vec::new(), false)
+                        (if is_query { Op::ScalarQuery } else { Op::ScopedScalar }, 0, Vec::new(), false)
                     }
                     CommandKind::CaseCompare => (Op::CaseCompare, 0, Vec::new(), false),
                     CommandKind::ConvertAssignment { trigger_field, expression_offset } => {

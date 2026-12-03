@@ -1,0 +1,28 @@
+CALL temporal_case_selector('2024-02-29', @observed);
+SELECT @observed AS observed;
+observed
+41
+SET @observed = 77;
+CALL temporal_case_selector('bad', @observed);
+ERROR 22007: Incorrect value
+SELECT @observed AS observed;
+observed
+77
+CALL temporal_case_when('2024-02-29', 'bad', @observed);
+SELECT @observed AS observed;
+observed
+51
+CALL temporal_case_when('2024-03-01', '2024-03-01', @observed);
+SELECT @observed AS observed;
+observed
+52
+CALL temporal_case_when('2024-03-01', 'bad', @observed);
+SHOW WARNINGS;
+Level	Code	Message
+SELECT @observed AS observed;
+observed
+59
+CALL temporal_case_when(NULL, NULL, @observed);
+SELECT @observed AS observed;
+observed
+59

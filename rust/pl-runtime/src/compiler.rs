@@ -170,8 +170,7 @@ pub enum FirstUseError {
 pub enum CommandKind {
     Sql { user_outputs: Vec<UserVariableOutput> },
     ConvertAssignment { trigger_field: bool, expression_offset: usize },
-    ScalarQuery { offset: usize, mode: QueryMode },
-    ScalarPredicate { offset: usize },
+    SqlValue { offset: usize, mode: QueryMode, is_query: bool },
     CaseCompare,
     Diagnostics { stacked: bool, slots: Vec<Slot> },
     Setting { name: Vec<u8>, scope: SettingScope, is_default: bool },
@@ -779,14 +778,14 @@ impl<'a> CaseStatement<'a> {
         let selector = if selector.kind() == NodeKind::Missing {
             None
         } else {
-            Some(RoutineValue::decode(selector)?)
+            Some(RoutineValue::decode_case_operand(selector)?)
         };
         let arms = case_branches(node)
             .iter()
             .map(|arm| {
                 let condition = control_condition(arm);
                 let test = if selector.is_some() {
-                    CaseTest::Equal(RoutineValue::decode(condition)?)
+                    CaseTest::Equal(RoutineValue::decode_case_operand(condition)?)
                 } else {
                     CaseTest::Predicate(RoutineValue::decode(condition)?)
                 };
@@ -950,13 +949,23 @@ enum Assignment<'a> {
 
 enum RoutineValue<'a> {
     Scalar { input: Input<'a>, syntax: &'a Node },
-    Query(PlSqlExpression<'a>),
+    Sql { expression: PlSqlExpression<'a>, ty: Option<SqlType> },
 }
 
 impl<'a> RoutineValue<'a> {
     fn decode(node: &'a Node) -> Option<Self> {
         Input::decode(node).map(|input| Self::Scalar { input, syntax: node })
-            .or_else(|| PlSqlExpression::subquery(node).map(Self::Query))
+            .or_else(|| PlSqlExpression::subquery(node)
+                .map(|expression| Self::Sql { expression, ty: None }))
+    }
+
+    fn decode_case_operand(node: &'a Node) -> Option<Self> {
+        if strip_parentheses(node).kind() == NodeKind::DateLiteral {
+            let expression = PlSqlExpression::local_scalar(node)?;
+            Some(Self::Sql { expression, ty: Some(SqlType::Temporal(TemporalType::Date)) })
+        } else {
+            Self::decode(node)
+        }
     }
 }
 
@@ -3040,7 +3049,7 @@ impl<'a> Binder<'a> {
                     self.bind_condition(input)
                 }
             }
-            RoutineValue::Query(query) => self.eval_sql_value(query, ty, QueryMode::Predicate, warnings),
+            RoutineValue::Sql { expression: query, .. } => self.eval_sql_value(query, ty, QueryMode::Predicate, warnings),
         }
     }
 
@@ -3367,10 +3376,23 @@ impl<'a> Binder<'a> {
         let mut warnings = Vec::new();
         let scalar_selector = statement.selector.as_ref().and_then(|selector| match selector {
             RoutineValue::Scalar { input, .. } => Some(input),
-            RoutineValue::Query(_) => None,
+            RoutineValue::Sql { .. } => None,
         });
-        let sql_comparison = matches!(statement.selector, Some(RoutineValue::Query(_)))
-            || statement.arms.iter().any(|(test, _)| matches!(test, CaseTest::Equal(RoutineValue::Query(_))));
+        let mut sql_comparison = false;
+        for value in statement.selector.iter().chain(statement.arms.iter().filter_map(|(test, _)| {
+            match test {
+                CaseTest::Equal(value) => Some(value),
+                CaseTest::Predicate(_) => None,
+            }
+        })) {
+            sql_comparison = match value {
+                RoutineValue::Sql { .. } => true,
+                RoutineValue::Scalar { input, .. } => self.contains_temporal_text_cast(input)?,
+            };
+            if sql_comparison {
+                break;
+            }
+        }
         let bit_comparison = !sql_comparison && self.has_bit_operand(scalar_selector.into_iter().chain(
             statement.arms.iter().filter_map(|(test, _)| match test {
                 CaseTest::Equal(RoutineValue::Scalar { input: value, .. }) => Some(value),
@@ -3381,7 +3403,7 @@ impl<'a> Binder<'a> {
             let input = statement.selector.as_ref().ok_or(CompileError::InvalidProgram)?;
             let (value, ty) = self.bind_sql_case_value(input, QueryMode::CaseSelector, &mut warnings)?;
             // Evaluate the selector once, regardless of how many WHEN arms are reached.
-            let selector = if matches!(input, RoutineValue::Query(_)) {
+            let selector = if matches!(input, RoutineValue::Sql { .. }) {
                 value
             } else {
                 let slot = self.slots;
@@ -3491,7 +3513,7 @@ impl<'a> Binder<'a> {
                         })
                     }
                 }
-                CaseTest::Equal(RoutineValue::Query(_)) => return Err(CompileError::InvalidProgram),
+                CaseTest::Equal(RoutineValue::Sql { .. }) => return Err(CompileError::InvalidProgram),
                 CaseTest::Predicate(predicate) => self.bind_control_predicate(&predicate, &mut warnings)?,
             };
             let branch = self.instructions.len();
@@ -3529,14 +3551,25 @@ impl<'a> Binder<'a> {
         &mut self, value: &RoutineValue<'a>, mode: QueryMode, warnings: &mut Vec<Address>,
     ) -> Result<(NodeId, SqlType), CompileError> {
         match value {
-            RoutineValue::Scalar { input, .. } => {
+            RoutineValue::Scalar { input, syntax } => {
                 let ty = self.scalar_argument_type(input)?;
-                Ok((self.bind_input(input, Some(ty))?, ty))
+                let value = if self.contains_temporal_text_cast(input)? {
+                    let expression = PlSqlExpression::local_scalar(syntax).ok_or(CompileError::Unsupported)?;
+                    self.eval_sql_value(&expression, ty, mode, warnings)?
+                } else {
+                    self.bind_input(input, Some(ty))?
+                };
+                Ok((value, ty))
             }
-            RoutineValue::Query(query) => {
-                let text = self.connection_text(CollationCoercibility::Implicit)?;
-                let ty = SqlType::Varchar(CharacterType { max_chars: 0, text });
-                Ok((self.eval_sql_value(query, ty, mode, warnings)?, ty))
+            RoutineValue::Sql { expression, ty } => {
+                let ty = match ty {
+                    Some(ty) => *ty,
+                    None => {
+                        let text = self.connection_text(CollationCoercibility::Implicit)?;
+                        SqlType::Varchar(CharacterType { max_chars: 0, text })
+                    }
+                };
+                Ok((self.eval_sql_value(expression, ty, mode, warnings)?, ty))
             }
         }
     }
@@ -3738,7 +3771,7 @@ impl<'a> Binder<'a> {
                                 let expression = self.bind_input(&input, None)?;
                                 self.instructions.push(Instruction::Evaluate(expression));
                             }
-                            RoutineValue::Query(query) => {
+                            RoutineValue::Sql { expression: query, .. } => {
                                 let (command, bindings) = self.bind_sql_value(&query, None, QueryMode::Declared)?;
                                 if compound {
                                     warnings.push(self.instructions.len());
@@ -3798,7 +3831,7 @@ impl<'a> Binder<'a> {
                                     let input = match &value {
                                         Some(RoutineValue::Scalar { input, .. }) => Some(input),
                                         None => None,
-                                        Some(RoutineValue::Query(_)) => return Err(CompileError::Unsupported),
+                                        Some(RoutineValue::Sql { .. }) => return Err(CompileError::Unsupported),
                                     };
                                     self.bind_setting(name, SettingScope::Session, input)?;
                                 }
@@ -3952,15 +3985,8 @@ impl<'a> Binder<'a> {
     ) -> Result<(crate::SqlId, Box<[NodeId]>), CompileError> {
         let BoundSqlExpression { sql, values, locals } = self.bind_sql_expression(expression)?;
         let offset = expression.expression().span().start;
-        let kind = if expression.is_query() {
-            CommandKind::ScalarQuery { offset, mode }
-        } else if matches!(mode, QueryMode::Predicate) {
-            CommandKind::ScalarPredicate { offset }
-        } else {
-            return Err(CompileError::InvalidProgram);
-        };
         let command = self.add_sql(BoundSql {
-            kind,
+            kind: CommandKind::SqlValue { offset, mode, is_query: expression.is_query() },
             route_position: None,
             route_sql: Vec::new(),
             sql,
@@ -3979,7 +4005,7 @@ impl<'a> Binder<'a> {
     ) -> Result<BoundAssignment, CompileError> {
         let (input, syntax) = match value {
             RoutineValue::Scalar { input, syntax } => (input, *syntax),
-            RoutineValue::Query(query) => {
+            RoutineValue::Sql { expression: query, .. } => {
                 let (command, bindings) = self.bind_sql_value(query, Some(target), QueryMode::Declared)?;
                 return Ok(BoundAssignment::Host(command, bindings));
             }
