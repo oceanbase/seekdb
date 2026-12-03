@@ -42,6 +42,11 @@ BEGIN
       @after_query = 20;
   SET caught = 0;
 END//
+CREATE PROCEDURE set_user_expression(IN amount DECIMAL(8,3))
+BEGIN
+  SET @calculated = COALESCE(@source_amount, amount) + amount,
+      @formatted = CONCAT(@calculated, '!');
+END//
 DELIMITER ;//
 SET @pl_double = NULL, @pl_original = NULL;
 --enable_query_log
@@ -65,11 +70,18 @@ SET @before_query = 1, @dynamic_value = 2, @after_query = 3, @caught = 4;
 --error 1242
 CALL dynamic_compound(0, @caught);
 SELECT @before_query, @dynamic_value, @after_query, @caught;
+SET @source_amount = NULL;
+CALL set_user_expression(7.250);
+SELECT @calculated, @formatted;
+SET @source_amount = 1.125;
+CALL set_user_expression(7.250);
+SELECT @calculated, @formatted;
 --disable_query_log
 DROP PROCEDURE set_session_values;
 DROP PROCEDURE prepared_write;
 DROP PROCEDURE dynamic_into;
 DROP PROCEDURE dynamic_compound;
+DROP PROCEDURE set_user_expression;
 DROP TABLE prepared_rows;
 DROP TABLE dynamic_source;
 --enable_query_log

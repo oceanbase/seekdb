@@ -991,7 +991,18 @@ impl<'a> Assignment<'a> {
             }),
         };
         let name = host_variable_name(target, scope == SettingScope::User)?;
-        let value = if is_default { None } else { Some(RoutineValue::decode(value)?) };
+        let value = if is_default {
+            None
+        } else {
+            let decoded = RoutineValue::decode(value).or_else(|| {
+                if scope != SettingScope::User {
+                    return None;
+                }
+                let expression = PlSqlExpression::user_variable_assignment(value)?;
+                Some(RoutineValue::Sql { expression, ty: None })
+            })?;
+            Some(decoded)
+        };
         Some(Self::Setting { name, scope, value })
     }
 }
