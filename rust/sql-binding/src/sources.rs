@@ -335,12 +335,17 @@ struct JoinRows {
 }
 
 impl JoinRows {
-    fn finish(mut self, roots: &[SourceId]) -> JoinRow {
+    fn finish(mut self, roots: &[SourceId], names_equal: impl Fn(&[u8], &[u8]) -> bool) -> JoinRow {
         let mut root_rows = Vec::with_capacity(roots.len());
         let mut overrides = HashMap::new();
+        let mut unicode_keys = false;
         for root in roots {
             let mut row = self.rows[root.0].take().expect("root output");
-            overrides.extend(row.star_merges.drain());
+            unicode_keys |= row.star_merges.keys().any(|name| !name.is_ascii())
+                || row.columns.iter().any(|column| !column.name.is_ascii());
+            for (name, value) in row.star_merges.drain() {
+                set_star_merge(&mut overrides, name, value, unicode_keys, &names_equal);
+            }
             root_rows.push(row);
         }
         let mut combined = JoinRow::default();
@@ -348,7 +353,12 @@ impl JoinRows {
             if row.joined && !overrides.is_empty() {
                 // Bare stars of joined roots reuse coalesced keys from the joined roots in FROM order.
                 for column in &mut row.columns {
-                    if let Some(value) = overrides.get(&column.name.to_ascii_lowercase()) {
+                    let value = if unicode_keys {
+                        overrides.iter().find_map(|(name, value)| names_equal(name, &column.name).then_some(value))
+                    } else {
+                        overrides.get(&column.name.to_ascii_lowercase())
+                    };
+                    if let Some(value) = value {
                         column.star_value = *value;
                     }
                 }
@@ -683,7 +693,9 @@ impl<'sql> SourceInput<'sql> {
             };
             nodes.push((id, source));
         }
-        let row = rows.map(|rows| rows.finish(&self.roots));
+        let row = rows.map(|rows| rows.finish(&self.roots, |left, right| {
+            catalog.identifier_names_equal(left, right)
+        }));
         Ok(Some(BoundFrom {
             scope,
             sources: Sources {
@@ -1134,9 +1146,14 @@ impl<'sql> JoinInput<'sql> {
             } else {
                 left_row.star_merges
             };
+            let unicode_keys = star_merges.keys().any(|name| !name.is_ascii())
+                || keys.iter().any(|key| !key.name.is_ascii());
             for key in &keys {
                 if let Some(merged) = &key.coalesced {
-                    star_merges.insert(key.name.to_ascii_lowercase(), merged.value());
+                    let name = key.name.to_ascii_lowercase();
+                    set_star_merge(&mut star_merges, name, merged.value(), unicode_keys, &|left, right| {
+                        parameters.identifier_names_equal(left, right)
+                    });
                 }
             }
             let columns = merge_columns(left_row.columns, right_row.columns, kind, &keys,
@@ -1219,9 +1236,6 @@ impl<'sql> JoinInput<'sql> {
         };
         let unicode_names = names.iter().any(|name| !name.is_ascii())
             || inputs.iter().any(|row| row.columns.iter().any(|column| !column.name.is_ascii()));
-        if self.kind == JoinKind::Full && unicode_names {
-            return Ok(None);
-        }
         let mut seen = HashSet::with_capacity(names.len());
         let mut keys: Vec<JoinKey> = Vec::new();
         let mut conditions = Vec::new();
@@ -1256,6 +1270,22 @@ impl<'sql> JoinInput<'sql> {
         }
         Ok(Some((conditions, keys)))
     }
+}
+
+fn set_star_merge(
+    merges: &mut HashMap<Vec<u8>, ValueRef>,
+    name: Vec<u8>,
+    value: ValueRef,
+    unicode_keys: bool,
+    names_equal: &impl Fn(&[u8], &[u8]) -> bool,
+) {
+    if unicode_keys {
+        if let Some((_, existing)) = merges.iter_mut().find(|(key, _)| names_equal(key, &name)) {
+            *existing = value;
+            return;
+        }
+    }
+    merges.insert(name, value);
 }
 
 type JoinConstraintBinding = (Vec<Predicate>, Vec<JoinKey>);
