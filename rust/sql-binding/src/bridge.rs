@@ -296,6 +296,7 @@ mod ffi {
         Instr,
         Position,
         FindInSet,
+        Field,
         Trim,
         Ltrim,
         Rtrim,
@@ -309,6 +310,7 @@ mod ffi {
         StringRight,
         StringReverse,
         SubstringIndex,
+        Elt,
         IfNull,
         Coalesce,
         NullIf,
@@ -3636,6 +3638,7 @@ impl EncodedExpressions {
                             StringEditFunction::Right => ffi::OperationKind::StringRight,
                             StringEditFunction::Reverse => ffi::OperationKind::StringReverse,
                             StringEditFunction::SubstringIndex => ffi::OperationKind::SubstringIndex,
+                            StringEditFunction::Elt => ffi::OperationKind::Elt,
                         };
                         (kind, name, operands)
                     }
@@ -3664,6 +3667,7 @@ impl EncodedExpressions {
                             StringLocationFunction::Instr => ffi::OperationKind::Instr,
                             StringLocationFunction::Position => ffi::OperationKind::Position,
                             StringLocationFunction::FindInSet => ffi::OperationKind::FindInSet,
+                            StringLocationFunction::Field => ffi::OperationKind::Field,
                         };
                         (kind, name, operands)
                     }

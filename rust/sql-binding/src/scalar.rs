@@ -1134,6 +1134,24 @@ fn string_location_type(
     if operands.iter().any(|operand| operand.value_width() != 1) {
         return None;
     }
+    if function == StringLocationFunction::Field {
+        let mut collation = None;
+        for operand in operands.iter().filter(|operand| !crate::set::is_null_output(operand)) {
+            if operand.scalar_type()?.scalar.is_numeric() {
+                continue;
+            }
+            let text = string_result_type(operand, connection_collation)?;
+            let current = (text.collation, string_collation_rank(operand));
+            collation = Some(match collation {
+                Some(previous) => merge_string_collation(previous, current)?,
+                None => current,
+            });
+        }
+        return Some(ColumnType {
+            scalar: ScalarType::Integer(Signed(Bits64)), nullable: true, precision: 3, scale: 0,
+            length: 3, length_in_characters: false, collation: BINARY_COLLATION,
+        });
+    }
     let first = &operands[0];
     let second = &operands[1];
     string_pair_collation(first, string_result_type(first, connection_collation)?, second, connection_collation)?;
@@ -1164,6 +1182,9 @@ fn string_edit_type(
         return None;
     }
     let source = &operands[0];
+    if function == StringEditFunction::Elt {
+        return elt_type(source, &operands[1..], context.connection_collation);
+    }
     if function == StringEditFunction::Reverse {
         if let Some(ty) = source.scalar_type() {
             match ty.scalar {
@@ -1313,7 +1334,39 @@ fn string_edit_type(
                 length_in_characters: collation != BINARY_COLLATION, ..output
             })
         }
+        StringEditFunction::Elt => unreachable!(),
     }
+}
+
+fn elt_type(index: &Expression, choices: &[Expression], connection_collation: u16) -> Option<ColumnType> {
+    if !crate::set::is_null_output(index) {
+        let scalar = index.scalar_type()?.scalar;
+        if !scalar.is_numeric() && !matches!(scalar, ScalarType::Character | ScalarType::Varchar | ScalarType::HexString) {
+            return None;
+        }
+    }
+    let mut collation = None;
+    let mut length = 0;
+    for choice in choices.iter().filter(|choice| !crate::set::is_null_output(choice)) {
+        let ty = string_result_type(choice, connection_collation)?;
+        let current = (ty.collation, string_collation_rank(choice));
+        collation = Some(match collation {
+            Some(previous) => merge_string_collation(previous, current)?,
+            None => current,
+        });
+        let width = match choice {
+            Expression::SignedInteger { value, .. } if *value != i64::MIN => {
+                i32::from(crate::types::integer_display_precision(Signed(Bits64))) + i32::from(*value < 0)
+            }
+            _ => ty.length,
+        };
+        length = length.max(width);
+    }
+    let collation = collation.map_or(BINARY_COLLATION, |(id, _)| id);
+    Some(ColumnType {
+        scalar: ScalarType::Varchar, length, collation, nullable: true, precision: -1, scale: -1,
+        length_in_characters: collation != BINARY_COLLATION,
+    })
 }
 
 fn literal_padding_width(

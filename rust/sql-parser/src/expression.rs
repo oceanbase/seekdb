@@ -91,6 +91,7 @@ pub enum StringLocationFunction {
     Instr,
     Position,
     FindInSet,
+    Field,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -112,6 +113,7 @@ pub enum StringEditFunction {
     Right,
     Reverse,
     SubstringIndex,
+    Elt,
 }
 
 impl Node {
@@ -582,6 +584,7 @@ impl Node {
             ("instr", 2, 2, StringLocation(StringLocationFunction::Instr)),
             ("position", 2, 2, StringLocation(StringLocationFunction::Position)),
             ("find_in_set", 2, 2, StringLocation(StringLocationFunction::FindInSet)),
+            ("field", 2, usize::MAX, StringLocation(StringLocationFunction::Field)),
             ("trim", 1, 3, Trim(TrimFunction::Trim)),
             ("ltrim", 1, 1, Trim(TrimFunction::Left)),
             ("rtrim", 1, 1, Trim(TrimFunction::Right)),
@@ -595,6 +598,7 @@ impl Node {
             ("right", 2, 2, StringEdit(StringEditFunction::Right)),
             ("reverse", 1, 1, StringEdit(StringEditFunction::Reverse)),
             ("substring_index", 3, 3, StringEdit(StringEditFunction::SubstringIndex)),
+            ("elt", 2, usize::MAX, StringEdit(StringEditFunction::Elt)),
             ("ifnull", 2, 2, IfNull),
             ("coalesce", 1, usize::MAX, Coalesce),
             ("nullif", 2, 2, NullIf),
