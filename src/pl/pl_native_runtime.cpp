@@ -435,7 +435,7 @@ int write_scalar(const runtime::Scalar &value, const ObObjMeta &meta, const ObAc
   return ret;
 }
 
-int normalize_local_binding(ObSQLSessionInfo &session, ObIAllocator &allocator, ObObjParam &binding)
+int normalize_fixed_string_binding(ObSQLSessionInfo &session, ObIAllocator &allocator, ObObjParam &binding)
 {
   int ret = OB_SUCCESS;
   if (binding.get_type() != ObCharType) {
@@ -2519,8 +2519,10 @@ int prepare_routine_sql(NativeSqlPrepareContext &context,
             CK (source_expr != nullptr);
             if (OB_SUCC(ret)) {
               const auto &type = source_expr->get_result_type();
-              // A SQL result already has its padding and collation.
-              binding = {type.get_obj_meta(), type.get_accuracy(), false};
+              const auto &meta = type.get_obj_meta();
+              // Fixed binary comparisons use the declared width. Character
+              // results keep the bytes produced by SQL without local trimming.
+              binding = {meta, type.get_accuracy(), meta.is_char() && meta.is_binary()};
             }
           } else if (command.case_text_levels[i] != UINT8_MAX) {
             binding.meta_.set_collation_level(static_cast<ObCollationLevel>(command.case_text_levels[i]));
@@ -3195,8 +3197,8 @@ int ObPLExecState::execute()
           // A Rust-initialized DECIMAL local uses its declared scale when printed by SET.
           binding.set_scale(binding.get_accuracy().get_scale());
         }
-        if (command.bind_types_[index].read_local_) {
-          OZ (normalize_local_binding(*ctx.exec_ctx_->get_my_session(), bind_allocator, binding));
+        if (command.bind_types_[index].normalize_fixed_string_) {
+          OZ (normalize_fixed_string_binding(*ctx.exec_ctx_->get_my_session(), bind_allocator, binding));
         }
         OX (binding.set_need_to_check_type(true));
         return ret;
